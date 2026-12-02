@@ -46,6 +46,7 @@ type logicalInput struct {
 	Method    string               `json:"method"`
 	Params    map[string]any       `json:"params"`
 	Transport *devicewire.NodeCall `json:"transport,omitempty"`
+	Wake      *routedWake          `json:"card_wake,omitempty"`
 }
 type segmentTarget struct {
 	Registered        bool   `json:"registered"`
@@ -1063,6 +1064,15 @@ func (s *Service) drainLogicalInput(ctx context.Context, st logicalSwitchStore, 
 	if queued.Transport != nil {
 		ctx = context.WithValue(ctx, logicalTransportKey{}, *queued.Transport)
 	}
+	if queued.Method == DeviceAssistantSend && queued.Wake == nil {
+		queued.Wake, err = s.queuedRoutedWake(ctx, c.SessionID, queued.Params)
+		if err != nil {
+			return err
+		}
+	}
+	if queued.Wake != nil {
+		ctx = context.WithValue(ctx, routedWakeKey{}, *queued.Wake)
+	}
 	if err = s.putSupervisionInstructions(ctx, c.MachineID, c.SessionID, queued.Params); err != nil {
 		return err
 	}
@@ -1130,6 +1140,11 @@ func (s *Service) drainLogicalInput(ctx context.Context, st logicalSwitchStore, 
 		if !valid {
 			return db.ErrConversationEpoch
 		}
+		if err := s.checkRoutedWake(lease.ctx, queued.Method); err != nil {
+			// Withdrawal is independent of the activated target's ability to receive input.
+			dispatched, sendErr = true, err
+			return nil
+		}
 		if vanishedActiveTarget && current.Switch != nil && current.Switch.Phase == "active" && s.physicalSegmentMissing(lease.ctx, active) {
 			return logicalRefusal(ctx, "unavailable")
 		}
@@ -1157,12 +1172,12 @@ func (s *Service) drainLogicalInput(ctx context.Context, st logicalSwitchStore, 
 	outcome := "accepted"
 	if sendErr != nil {
 		outcome = "in_doubt"
-		if logicalNotTaken(sendErr) {
+		if errors.Is(sendErr, errStandalonePermissionStale) || logicalNotTaken(sendErr) {
 			outcome = "rejected"
 		}
 	}
 	operation := ""
-	if c.Switch != nil {
+	if c.Switch != nil && !errors.Is(sendErr, errStandalonePermissionStale) {
 		operation = c.Switch.OperationID
 	}
 	if err = delivery.ResolveClaimedConversationDelivery(ctx, c.MachineID, c.SessionID, c.Epoch, *input, operation, outcome); err != nil {

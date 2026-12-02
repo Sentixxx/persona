@@ -642,6 +642,10 @@ blocked and again after the queue removal is durable. A pending card gets a fres
 wake against the current route before looking for an earlier send in the transcript, so the previous route's retry
 timer cannot delay the fresh wake.
 
+For the explicit handoff without a supervised to-do (#20059), check the current reviewer and release the route in
+one operation. Retire the wake for that route generation. A late delivery or retry may still refer to the old route
+after the owner can answer, so recheck it before registering another wake.
+
 ## One `todos` event per write, and nothing that copies every finished task on a timer (#5995)
 
 Every `{"type":"todos"}` makes every app read the whole `GET /api/v1/todos` (about 1 MB at ~500 to-dos), and one step of

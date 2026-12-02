@@ -149,7 +149,7 @@ func TestCardWakeSupervisionDigestEscalatesToNextRung(t *testing.T) {
 	e.f.setItems(cardWakeInput(first), placeholder)
 	e.s.assistantTurnSettled(ctx, "server", "lead1")
 	retry := e.noticeWith("lead1", "previous turn left this card unhandled")
-	if !strings.Contains(retry, "interaction_id="+ix.ID) {
+	if !strings.Contains(retry, "interaction_id="+ix.ID) || !strings.Contains(retry, "ask_escalate with todo_id="+e.todo.ID) {
 		t.Fatal("retry did not reissue the exact pending card")
 	}
 	e.f.setItems(cardWakeInput(first), placeholder, cardWakeInput(retry), placeholder)
@@ -192,6 +192,8 @@ func TestGoldenCardWakeRetry(t *testing.T) {
 				Language: lang, Original: "The owner chose A.", OwnerAnswer: true,
 			})+"\n\n"+prompts.RenderCardWakeRetry(prompts.CardWakeRetry{
 				Language: lang, Original: "interaction_id=ix_example",
+			})+"\n\n"+prompts.RenderCardWakeRetry(prompts.CardWakeRetry{
+				Language: lang, Original: "interaction_id=ix_example", TodoID: "todo_example",
 			}))
 	}
 }

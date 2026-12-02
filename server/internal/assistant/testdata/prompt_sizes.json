@@ -34,7 +34,7 @@
   "mcp_tools.assistant#agent_unarchive": 656,
   "mcp_tools.assistant#agents_list": 1944,
   "mcp_tools.assistant#agents_switch": 1981,
-  "mcp_tools.assistant#ask_escalate": 1733,
+  "mcp_tools.assistant#ask_escalate": 1383,
   "mcp_tools.assistant#ask_user": 2929,
   "mcp_tools.assistant#ask_user_withdraw": 353,
   "mcp_tools.assistant#cancel_followup": 209,

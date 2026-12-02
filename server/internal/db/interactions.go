@@ -98,6 +98,25 @@ func (d *DB) UpdateInteractionDeadline(ctx context.Context, id string, created, 
 	return nil
 }
 
+// SaveInteractionHandoff keeps the decision context on the exact pending interaction across manager restarts.
+func (d *DB) SaveInteractionHandoff(ctx context.Context, ix proto.Interaction) error {
+	patch, err := json.Marshal(map[string]any{"delegating": false, "delegate": ix.Delegate, "push_level": ix.PushLevel})
+	if err != nil {
+		return err
+	}
+	tag, err := d.pool.Exec(ctx, `UPDATE interactions SET payload = payload || $5::jsonb
+		WHERE id = $1 AND machine_id = $2 AND session_id = $3 AND status = 'pending' AND `+
+		interactionOccurrenceTimeSQL("payload->>'created_at'")+` = `+interactionOccurrenceTimeSQL("$4::text"),
+		ix.ID, ix.MachineID, ix.SessionID, ix.CreatedAt.Format(time.RFC3339Nano), patch)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return errors.New("interaction handoff was not recorded")
+	}
+	return nil
+}
+
 // InsertResolvedInteraction writes an already-resolved decision in one statement, without ever creating a pending
 // card. Unlike InsertInteraction's idempotent card publication, a duplicate id is an error: an audit record must not
 // silently disappear. The decision and its resolved timestamp become queryable together.

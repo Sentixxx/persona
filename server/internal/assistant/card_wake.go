@@ -26,6 +26,28 @@ type cardWake struct {
 	Done     bool     `json:"done,omitempty"`
 }
 
+// routedWake carries the manager's route proof to both ordinary and deferred sends.
+type routedWake struct {
+	To     string    `json:"to"`
+	Card   string    `json:"card"`
+	At     time.Time `json:"at"`
+	Routed bool      `json:"routed,omitempty"`
+}
+
+type routedWakeKey struct{}
+
+func (s *Service) checkRoutedWake(ctx context.Context, method string) error {
+	w, ok := ctx.Value(routedWakeKey{}).(routedWake)
+	if method != DeviceAssistantSend || !ok {
+		return nil
+	}
+	msg := relayMsg{Card: w.Card, At: w.At, CardRouted: w.Routed}
+	if _, pending := s.pendingStandalonePermission(w.To, msg, time.Now()); !pending {
+		return errStandalonePermissionStale
+	}
+	return nil
+}
+
 func (m relayMsg) watchesCardWake() bool {
 	return m.Tool == askAnswerTool && m.Owner || m.standalonePermission()
 }
@@ -80,6 +102,12 @@ func (s *Service) keepCardWakes(ctx context.Context, wakes map[string]cardWake) 
 	var added []string
 	for id, wake := range wakes {
 		if _, exists := b.st.CardWakes[id]; !exists {
+			// The route can be released between the send's admission and wake registration.
+			if !wake.Msg.Owner {
+				if _, pending := s.pendingStandalonePermission(wake.To, wake.Msg, time.Now()); !pending {
+					wake = wake.retired()
+				}
+			}
 			b.st.CardWakes[id] = wake
 			added = append(added, id)
 		}
@@ -94,6 +122,59 @@ func (s *Service) keepCardWakes(ctx context.Context, wakes map[string]cardWake) 
 		return err
 	}
 	return nil
+}
+
+// retired preserves the identity until expiry so transport reconciliation cannot recreate a handled wake.
+func (w cardWake) retired() cardWake {
+	return cardWake{Done: true, To: w.To, Msg: relayMsg{At: w.Msg.At, Card: w.Msg.Card, CardRouted: w.Msg.CardRouted}}
+}
+
+// queuedRoutedWake recovers the route proof of a wake queued by an older manager.
+// Its once_id is the key already saved before the original send entered the logical queue.
+func (s *Service) queuedRoutedWake(ctx context.Context, to string, params map[string]any) (*routedWake, error) {
+	id, _ := params["once_id"].(string)
+	if id == "" {
+		return nil, nil
+	}
+	b := &s.relays
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !s.relayLocked(ctx) {
+		return nil, errors.New("the card wake could not be read")
+	}
+	w := b.st.CardWakes[id]
+	if w.To != to || w.Msg.Card == "" || w.Msg.Owner {
+		return nil, nil
+	}
+	return &routedWake{To: to, Card: w.Msg.Card, At: w.Msg.At, Routed: w.Msg.CardRouted}, nil
+}
+
+// retireRoutedCardWakes completes only wakes for the route occurrence the reviewer just released.
+func (s *Service) retireRoutedCardWakes(ctx context.Context, to, card string, route askRoute) {
+	b := &s.relays
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !s.relayLocked(ctx) {
+		return
+	}
+	changed := false
+	for id, wake := range b.st.CardWakes {
+		msg := wake.Msg
+		if wake.Done || msg.Owner || wake.To != to || msg.Card != card {
+			continue
+		}
+		at := route.routedAt
+		if msg.CardRouted {
+			at = route.held
+		}
+		if msg.At.Equal(at) {
+			b.st.CardWakes[id] = wake.retired()
+			changed = true
+		}
+	}
+	if changed {
+		s.saveRelayBestEffortLocked()
+	}
 }
 
 // cardWakeTurns reads the exact automated input and its output. Never treat a
@@ -200,8 +281,16 @@ func (s *Service) recoverCardWakes(ctx context.Context, machine string, sess pro
 			s.finishCardWake(ctx, id, wake, nil)
 			continue
 		}
+		var todo string
 		if !msg.Owner {
-			if _, pending := s.pendingStandalonePermission(to, msg, time.Now()); !pending {
+			s.fleet.mu.Lock()
+			p := s.fleet.interactions[msg.Card]
+			pending := msg.pendingCardWakeAt(p, to, time.Now())
+			if pending {
+				todo = p.route.todo
+			}
+			s.fleet.mu.Unlock()
+			if !pending {
 				s.finishCardWake(ctx, id, wake, nil)
 				continue
 			}
@@ -214,7 +303,7 @@ func (s *Service) recoverCardWakes(ctx context.Context, machine string, sess pro
 			retry := relayMsg{From: msg.From, FromTitle: msg.FromTitle, Tool: msg.Tool,
 				At: msg.At, Owner: msg.Owner, Internal: msg.Internal, Card: msg.Card,
 				OnceID: retryID, CardRetried: true, CardRouted: msg.CardRouted, Text: prompts.RenderCardWakeRetry(prompts.CardWakeRetry{
-					Language: s.lang(ctx).Name(), Original: msg.Text, OwnerAnswer: msg.Owner,
+					Language: s.lang(ctx).Name(), Original: msg.Text, OwnerAnswer: msg.Owner, TodoID: todo,
 				})}
 			if s.finishCardWake(ctx, id, wake, &retry) {
 				s.logf("card wake %s in %s: retrying after a turn without action", id, short(to))
@@ -249,9 +338,7 @@ func (s *Service) finishCardWake(ctx context.Context, id string, wake cardWake, 
 		retry.QueuedAt, retry.Depth = time.Now().UTC(), len(old)+1
 		b.st.Queue[wake.To] = append(slices.Clone(old), *retry)
 	}
-	// Keep the identity until expiry in case transport reconciliation sees
-	// the original send again after its turn has already been handled.
-	b.st.CardWakes[id] = cardWake{Done: true, Msg: relayMsg{At: wake.Msg.At}}
+	b.st.CardWakes[id] = wake.retired()
 	if err := s.saveRelayLocked(); err != nil {
 		b.st.CardWakes[id] = wake
 		if retry != nil {

@@ -1161,6 +1161,7 @@ func (s *Service) sendRelay(ctx context.Context, machine, to string, msg relayMs
 		if !pending || s.canonical(cfg.MachineID) != s.canonical(machine) || s.directoryHiddenSession(ix.MachineID, ix.SessionID) {
 			return superviseRoundReply{}, false, errStandalonePermissionStale
 		}
+		ctx = context.WithValue(ctx, routedWakeKey{}, routedWake{To: to, Card: msg.Card, At: msg.At, Routed: msg.CardRouted})
 	}
 	s.availInput(machine, to, relayKind(msg), time.Now())
 	var res superviseRoundReply

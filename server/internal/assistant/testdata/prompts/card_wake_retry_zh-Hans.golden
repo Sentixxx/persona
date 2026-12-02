@@ -2,6 +2,10 @@
 
 The owner chose A.
 
-上一个回合没有处理这张卡片。请在本回合处理。请使用 interaction_answer 回答这张卡片，或在适用时用 ask_escalate 转交。
+上一个回合没有处理这张卡片。请在本回合处理。用 interaction_answer 回答；若需用户决定，用 ask_escalate，传入 此卡的 interaction_id。
+
+interaction_id=ix_example
+
+上一个回合没有处理这张卡片。请在本回合处理。用 interaction_answer 回答；若需用户决定，用 ask_escalate，传入 todo_id=todo_example。
 
 interaction_id=ix_example

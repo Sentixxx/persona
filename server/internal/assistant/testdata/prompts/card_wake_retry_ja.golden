@@ -2,6 +2,10 @@
 
 The owner chose A.
 
-前のターンでこのカードが処理されませんでした。このターンで対応してください。interaction_answer でカードに回答するか、必要に応じて ask_escalate で引き継いでください。
+前のターンでこのカードが処理されませんでした。このターンで対応してください。interaction_answer で回答してください。ユーザーの判断が必要なら、ask_escalate にこのカードの interaction_id を渡してください。
+
+interaction_id=ix_example
+
+前のターンでこのカードが処理されませんでした。このターンで対応してください。interaction_answer で回答してください。ユーザーの判断が必要なら、ask_escalate に todo_id=todo_example を渡してください。
 
 interaction_id=ix_example

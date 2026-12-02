@@ -45,6 +45,10 @@ func (s *Service) resolvePreparedAnswerAt(ctx context.Context, p *pending, r pro
 	r = honest(p.ix, r)
 
 	s.fleet.mu.Lock()
+	if p.handedToOwner && r.AnsweredBy == proto.AnsweredByAssistant {
+		s.fleet.mu.Unlock()
+		return errCardHandedToOwner
+	}
 	if !expected.matches(p.ix) {
 		s.fleet.mu.Unlock()
 		return fmt.Errorf("interaction %s is %w", p.ix.ID, errNotPending)

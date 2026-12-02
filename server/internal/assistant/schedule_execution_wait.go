@@ -55,6 +55,9 @@ func (s *Service) callDevice(ctx context.Context, call DeviceCall) (json.RawMess
 		}
 		res, ok, err := s.logicalCall(ctx, call.Device, call.Method, call.Params)
 		if !ok {
+			if err := s.checkRoutedWake(ctx, call.Method); err != nil {
+				return nil, err
+			}
 			res, ok, err = s.localFleetDeviceCall(ctx, call)
 		}
 		if !ok {

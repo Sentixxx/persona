@@ -596,6 +596,9 @@ func (s *Service) answerApprovalCard(ctx context.Context, self string, ix proto.
 	}
 	if *allow {
 		if why := userApproval(ix); why != "" && !(s.internalCard(ix) && s.inputCardSource(ix, false) == cardConfirmOutbound) {
+			if todo == "" {
+				return "", fmt.Errorf("interaction %s %s: only the user decides it; hand it to them with ask_escalate (interaction_id %s), with your recommendation", ix.ID, why, ix.ID)
+			}
 			return "", fmt.Errorf("interaction %s %s: only the user decides it; hand it to them with ask_escalate (todo_id %s), with your recommendation", ix.ID, why, todo)
 		}
 	}

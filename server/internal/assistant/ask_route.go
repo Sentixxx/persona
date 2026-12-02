@@ -639,13 +639,19 @@ func (s *Service) ringAsks(todo string, ids []string, d *proto.Delegate, esc esc
 	}
 	s.fleet.mu.Unlock()
 	sort.Slice(list, func(i, j int) bool { return list[i].CreatedAt.Before(list[j].CreatedAt) })
+	s.tellRungAsks(list, d != nil, maybeTold, esc)
+	return list
+}
+
+// tellRungAsks publishes cards after their routes have been released under fleet.mu.
+func (s *Service) tellRungAsks(list []proto.Interaction, explicit bool, maybeTold map[string]bool, esc escalation) {
 	pushed := false
 	for _, ix := range list {
-		if d != nil {
+		if explicit {
 			ix = s.suggestOnCard(ix) // a card a supervisor passed up may offer a standing rule (rule_suggest.go)
 		}
 		ix = s.tellApps(ix)
-		if d == nil && (maybeTold[ix.ID] || s.quietSession(ix.MachineID, ix.SessionID)) {
+		if !explicit && (maybeTold[ix.ID] || s.quietSession(ix.MachineID, ix.SessionID)) {
 			continue // a question that may have rung before, or a quiet task's: the apps, no second push
 		}
 		switch {
@@ -667,7 +673,6 @@ func (s *Service) ringAsks(todo string, ids []string, d *proto.Delegate, esc esc
 		}
 		pushed = true
 	}
-	return list
 }
 
 // waitingCards are the pending cards of task t's agents the user has not been told of: held by a supervisor, or put
@@ -722,18 +727,22 @@ func escalateLevel(why string, p0 bool) string {
 	return assistantwire.LevelP1
 }
 
-// toolAskEscalate hands the cards task todo_id's agents wait on to the user, as one, with why and what the
-// supervisor recommends; only the task's supervisor and the main conversation may.
+// toolAskEscalate hands the user a task's waiting cards or one taskless card held by the caller.
 func (s *Service) toolAskEscalate(ctx context.Context, self string, args json.RawMessage) (string, error) {
 	var a struct {
-		TodoID    string `json:"todo_id"`
-		Reason    string `json:"reason"`
-		Recommend string `json:"recommend"`
-		WhyOwner  string `json:"why_owner"`
-		P0        bool   `json:"p0"`
+		TodoID        string `json:"todo_id"`
+		InteractionID string `json:"interaction_id"`
+		Reason        string `json:"reason"`
+		Recommend     string `json:"recommend"`
+		WhyOwner      string `json:"why_owner"`
+		P0            bool   `json:"p0"`
 	}
 	if err := json.Unmarshal(args, &a); err != nil {
 		return "", fmt.Errorf("arguments: %w", err)
+	}
+	todoID, interactionID := strings.TrimSpace(a.TodoID), strings.TrimSpace(a.InteractionID)
+	if (todoID == "") == (interactionID == "") {
+		return "", errors.New("provide exactly one of todo_id and interaction_id")
 	}
 	a.WhyOwner = strings.TrimSpace(a.WhyOwner)
 	if a.WhyOwner != "" && !slices.Contains(whyOwners, a.WhyOwner) {
@@ -744,10 +753,16 @@ func (s *Service) toolAskEscalate(ctx context.Context, self string, args json.Ra
 	if reason == "" {
 		return "", errors.New("reason is required: in a sentence, what the user is to decide")
 	}
+	d := proto.Delegate{Reason: reason, Recommend: recommend}
+	esc := escalation{level: escalateLevel(a.WhyOwner, a.P0), whyOwner: a.WhyOwner}
+	esc.held = esc.level != assistantwire.LevelP0 && s.quietModeOn(ctx)
+	if interactionID != "" {
+		return s.escalateStandaloneAsk(ctx, self, interactionID, d, esc)
+	}
 	if s.ensureTodosLoaded(ctx) != nil {
 		return "", errTodosUnavailable
 	}
-	t, ok := s.todoNow(strings.TrimSpace(a.TodoID))
+	t, ok := s.todoNow(todoID)
 	if !ok || t.DoneAt != nil || t.Supervision == nil {
 		return "", fmt.Errorf("no open supervised task %s", a.TodoID)
 	}
@@ -764,9 +779,7 @@ func (s *Service) toolAskEscalate(ctx context.Context, self string, args json.Ra
 	if len(ids) == 0 {
 		return "", fmt.Errorf("task %s has no card waiting that the user has not been told of", t.ID)
 	}
-	esc := escalation{level: escalateLevel(a.WhyOwner, a.P0), whyOwner: a.WhyOwner}
-	esc.held = esc.level != assistantwire.LevelP0 && s.quietModeOn(ctx)
-	rung := s.ringAsks(t.ID, ids, &proto.Delegate{Reason: reason, Recommend: recommend}, esc)
+	rung := s.ringAsks(t.ID, ids, &d, esc)
 	if len(rung) == 0 {
 		return "", fmt.Errorf("task %s has no card waiting any more", t.ID)
 	}
@@ -779,9 +792,7 @@ func (s *Service) toolAskEscalate(ctx context.Context, self string, args json.Ra
 			Session: short(ix.SessionID), Text: noticeAsk(ix)})
 	}
 	for _, ix := range rung {
-		// card, kind and recommend: what a suggested rule counts the owner's answer against (rule_suggest.go).
-		s.workEvent(ix.MachineID, ix.SessionID, "ask_escalated", map[string]any{"by": self, "todo": t.ID, "card": ix.ID, "kind": ix.Kind, "recommend": recommend,
-			"why_owner": a.WhyOwner, "level": esc.level, "held": esc.held})
+		s.recordAskEscalation(ix, self, t.ID, recommend, esc)
 	}
 	if !main {
 		// The main conversation knows the user was asked, and what this leader recommends: it does not ask again.
@@ -798,6 +809,61 @@ func (s *Service) toolAskEscalate(ctx context.Context, self string, args json.Ra
 	}
 	return fmt.Sprintf("The user is asked now: %d card(s) of task %s went to them as one, with your reason and "+
 		"recommendation. Their answers go to the agents and are kept as the task's decisions; don't ask them the same again.", len(rung), t.ID), nil
+}
+
+func (s *Service) escalateStandaloneAsk(ctx context.Context, self, id string, d proto.Delegate, esc escalation) (string, error) {
+	s.fleet.mu.Lock()
+	p := s.fleet.interactions[id]
+	if self == "" || p == nil || p.claimed || p.told || p.answerDelivery != "" || p.route == nil || !time.Now().Before(p.ix.ExpiresAt) ||
+		p.ix.SessionID == self || p.route.at() != self {
+		s.fleet.mu.Unlock()
+		return "", fmt.Errorf("interaction %s is not a pending card held by you", id)
+	}
+	if todo := p.route.todo; todo != "" {
+		s.fleet.mu.Unlock()
+		return "", fmt.Errorf("interaction %s belongs to a task; escalate with todo_id %s", id, todo)
+	}
+	route := *p.route
+	ix := p.ix
+	ix.Delegating, ix.Delegate, ix.PushLevel = false, &d, esc.level
+	if ix.Resumable {
+		// Save before releasing authority. Restoration must see the same handoff.
+		if err := s.saveStandaloneHandoff(ctx, ix); err != nil {
+			s.fleet.mu.Unlock()
+			return "", fmt.Errorf("could not save the card handoff: %w", err)
+		}
+	}
+	p.route, p.told, p.handedToOwner = nil, true, true
+	p.ix.Delegating, p.ix.Delegate, p.ix.PushLevel = ix.Delegating, ix.Delegate, ix.PushLevel
+	s.fleet.mu.Unlock()
+
+	s.retireRoutedCardWakes(ctx, self, id, route)
+	s.tellRungAsks([]proto.Interaction{ix}, true, nil, esc)
+	s.recordAskEscalation(ix, self, "", d.Recommend, esc)
+	if esc.held {
+		return "The card is in the user's Needs you list and briefing without a push, with your reason and recommendation.", nil
+	}
+	return "The user is asked now, with your reason and recommendation.", nil
+}
+
+type standaloneHandoffStore interface {
+	SaveInteractionHandoff(context.Context, proto.Interaction) error
+}
+
+func (s *Service) saveStandaloneHandoff(ctx context.Context, ix proto.Interaction) error {
+	st, ok := s.store().(standaloneHandoffStore)
+	if !ok {
+		return errNoTable
+	}
+	ctx, cancel := context.WithTimeout(ctx, historyTimeout)
+	defer cancel()
+	return st.SaveInteractionHandoff(ctx, ix)
+}
+
+func (s *Service) recordAskEscalation(ix proto.Interaction, self, todo, recommend string, esc escalation) {
+	// Card, kind and recommend are what a suggested rule counts the owner's answer against (rule_suggest.go).
+	s.workEvent(ix.MachineID, ix.SessionID, "ask_escalated", map[string]any{"by": self, "todo": todo, "card": ix.ID, "kind": ix.Kind,
+		"recommend": recommend, "why_owner": esc.whyOwner, "level": esc.level, "held": esc.held})
 }
 
 // ---- the answers, as the task's decisions ----

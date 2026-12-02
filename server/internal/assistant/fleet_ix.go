@@ -81,6 +81,8 @@ type pending struct {
 	// once tell rings them. A hook claiming its card again in the same manager resumes this pending, and keeps it.
 	// Persona Link's summary notifies by it (fleet_attention.go).
 	told bool
+	// handedToOwner blocks assistant answers that were in flight during an explicit standalone handoff.
+	handedToOwner bool
 	// route: on its way up to the user through its task's supervisors (ask_route.go); nil once it is the user's.
 	route *askRoute
 	// seenTTL and deadlineChanged govern owner-only timed cards whose short countdown starts only
@@ -340,6 +342,7 @@ func (s *Service) nodeInteraction(ctx context.Context, ix proto.Interaction) (pr
 	// Display-copy and exact-proposal identity are manager-owned. A runtime
 	// cannot redirect its waiter, forge an owner-action proposal or waive expiry.
 	ix.MirrorOf, ix.MirrorMain = "", false
+	ix.Delegating, ix.Delegate, ix.PushLevel = false, nil, ""
 	ix.ApprovalBatchID, ix.ApprovalItemID = "", ""
 	ix.OwnerProposal, ix.NoExpiry = false, false
 	ix.OwnerApprovalPhrases = nil
@@ -594,6 +597,7 @@ func (s *Service) waitRegisteredInteraction(ctx context.Context, ix proto.Intera
 		return proto.Resolution{}, err
 	}
 	again := false
+	var restoredHandoff *proto.Interaction
 	if !freshLogical {
 		restartPrepared := false
 		upgradedNoHandBack := false
@@ -704,8 +708,12 @@ func (s *Service) waitRegisteredInteraction(ctx context.Context, ix proto.Intera
 		}
 		s.fleet.mu.Unlock()
 		if ix.Resumable {
-			if err := s.checkRecordedInteractionOccurrence(ctx, ix); err != nil {
+			rec, err := s.recordedInteractionOccurrence(ctx, ix)
+			if err != nil {
 				return proto.Resolution{}, err
+			}
+			if rec != nil && rec.Status == "pending" {
+				restoredHandoff = &rec.Interaction
 			}
 			status, r, ended := s.outcome(ix.ID)
 			if ended {
@@ -718,6 +726,11 @@ func (s *Service) waitRegisteredInteraction(ctx context.Context, ix proto.Intera
 		return proto.Resolution{Dismiss: true}, nil
 	}
 	p := &pending{ix: ix, done: make(chan proto.Resolution, 1), prepared: prepared, seenTTL: seenTTL, deadlineChanged: make(chan struct{}, 1)}
+	if restoredHandoff != nil {
+		p.restoreStandaloneHandoff(*restoredHandoff)
+		ix = p.ix
+	}
+	handed := p.handedToOwner
 	var replaced *pending
 	var dropped []*pending
 	for {
@@ -779,7 +792,9 @@ func (s *Service) waitRegisteredInteraction(ctx context.Context, ix proto.Intera
 		s.recordEndBy(old.ix.ID, "cancelled", db.EndedByCleared, nil)
 		s.finished(old)
 	}
-	if again {
+	if handed {
+		s.show(ix)
+	} else if again {
 		// A card the history has as pending and this manager does not hold was left by a manager that restarted: its
 		// node may claim it before the hub's handshake restores the others (restoreInteractions), so it finds its route
 		// here too (restoreRoute), or the assistant goes on deciding on it (resumeDelegations). Any other is only shown
@@ -1003,23 +1018,36 @@ func (s *Service) orphanLocked(p *pending) bool {
 // exact call identity, and a late approval still never becomes permission to
 // replay that original hook.
 func (s *Service) checkRecordedInteractionOccurrence(ctx context.Context, ix proto.Interaction) error {
+	_, err := s.recordedInteractionOccurrence(ctx, ix)
+	return err
+}
+
+func (s *Service) recordedInteractionOccurrence(ctx context.Context, ix proto.Interaction) (*db.InteractionRecord, error) {
 	if !ix.Detachable && ix.CreatedAt.IsZero() {
-		return nil
+		return nil, nil
 	}
 	st, ok := s.store().(interactionRecorder)
 	if !ok {
-		return nil
+		return nil, nil
 	}
 	readCtx, cancel := context.WithTimeout(ctx, historyTimeout)
 	defer cancel()
 	rec, err := st.InteractionRecord(readCtx, ix.ID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if rec != nil && !sameApprovalOccurrence(ix, rec.Interaction) {
-		return fmt.Errorf("%w: %s", errInteractionIDReused, ix.ID)
+		return nil, fmt.Errorf("%w: %s", errInteractionIDReused, ix.ID)
 	}
-	return nil
+	return rec, nil
+}
+
+// restoreStandaloneHandoff copies only the display metadata written together by the explicit handoff.
+func (p *pending) restoreStandaloneHandoff(stored proto.Interaction) {
+	if stored.Delegate != nil && stored.PushLevel != "" {
+		p.handedToOwner = true
+		p.ix.Delegating, p.ix.Delegate, p.ix.PushLevel = false, stored.Delegate, stored.PushLevel
+	}
 }
 
 // checkRememberedInteractionOccurrence keeps an Always rule for a new request
@@ -1407,6 +1435,10 @@ func (s *Service) resolveActiveAnswer(ctx context.Context, id string, r proto.Re
 	}
 	s.fleet.mu.Lock()
 	p := s.fleet.interactions[id]
+	if p != nil && p.handedToOwner && r.AnsweredBy == proto.AnsweredByAssistant {
+		s.fleet.mu.Unlock()
+		return errCardHandedToOwner
+	}
 	if p != nil && p.prepared != nil {
 		ix := p.ix
 		s.fleet.mu.Unlock()
@@ -2677,6 +2709,7 @@ func (s *Service) restoreInteractionSnapshots(ctx context.Context, store Store, 
 		return
 	}
 	var back, retry []proto.Interaction
+	handed := map[string]bool{}
 	for _, ix := range snapshot {
 		s.restoreInteractionPolicy(ctx, &ix)
 		var entry approvalJournalEntry
@@ -2711,12 +2744,14 @@ func (s *Service) restoreInteractionSnapshots(ctx context.Context, store Store, 
 		}
 		if rec != nil && rec.Status == "pending" && sameDurableApprovalOccurrence(ix, rec.Interaction) {
 			p := &pending{ix: ix, done: make(chan proto.Resolution, 1)}
+			p.restoreStandaloneHandoff(rec.Interaction)
 			if !s.prepareRestoredDetached(p, rec.Interaction, entry) {
 				s.fleet.mu.Unlock()
 				releaseAdmission()
 				continue
 			}
 			m[ix.ID] = p
+			handed[ix.ID] = p.handedToOwner
 			if p.prepared == nil {
 				s.orphanLocked(p)
 			}
@@ -2727,6 +2762,12 @@ func (s *Service) restoreInteractionSnapshots(ctx context.Context, store Store, 
 	}
 	var unrouted []proto.Interaction
 	for _, ix := range back {
+		if handed[ix.ID] {
+			if publish {
+				s.show(ix)
+			}
+			continue
+		}
 		if s.restoreRoute(ctx, ix) {
 			continue
 		}
@@ -2752,6 +2793,8 @@ func (s *Service) restoreInteractionSnapshots(ctx context.Context, store Store, 
 		})
 	}
 }
+
+var errCardHandedToOwner = errors.New("this interaction was handed to the user")
 
 // restoreRoute puts card ix, restored after a restart, back on its way to the supervisor of the task it belongs to:
 // the route lived on the pending card only, and the apps got the card back without it. The ladder is derived now, as

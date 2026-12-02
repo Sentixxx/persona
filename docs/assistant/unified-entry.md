@@ -1187,9 +1187,9 @@ permissions and questions go to its supervising conversation (the main conversat
   unanswered. This does not grant a new task supervisor or authorize the source to answer its own card.
   A supervising conversation's (main, background supervisor, leader) tool permission raised in a turn the owner started
   is the owner's at once: shown with Allow/Deny and pushed, never routed to a reviewer
-  (`ownerStartedSupervisorPermission`, #18719). In a background round it still goes to the reviewer, but it has no
-  to-do to escalate to, so it takes the standalone hold below: once the reviewer lets it pass, it is answerable in the
-  app instead of parked until it expires. No route lists the asker itself as a rung (`askLadder`).
+  (`ownerStartedSupervisorPermission`, #18719). In a background round it goes to the reviewer with the standalone hold
+  below. When the hold expires, the unresolved card becomes answerable in the app. Only another conversation can
+  hold the asker's card (`askLadder`).
   An extension source label is not maintenance authority: routing and execution use the same explicit operation
   predicate. Unknown operations retain their owner gate. Before Assistant setup, manual node questions keep their
   existing interaction; manager-owned internal questions never use that fallback.
@@ -1210,10 +1210,14 @@ permissions and questions go to its supervising conversation (the main conversat
   turn's provenance. Later owner inputs and owner messages queued into that round keep their interactive approval;
   historical routine membership never establishes current reviewer authority. Missing current-turn evidence closes
   the request unanswered. A title or runtime-supplied origin never grants this authority. Their non-owner permissions remain with
-  the task supervisor or main conversation until answered or expired. The designated reviewer can use
+  the task supervisor or main conversation until answered, explicitly handed to the owner, or expired. The designated reviewer can use
   `interaction_answer`, attributed to the assistant, including after route restoration. Missing reviewers or durable
   delivery close the request unanswered. The owner's user/channel side conversations retain immediate Allow/Deny
   (#17771); secrets, private turns and the six owner decision classes keep their existing boundaries.
+- **Explicit handoff without a supervised to-do** (#20059) lets the current reviewer use
+  `ask_escalate {interaction_id, reason, recommend}` for one pending card. The original card goes to Needs you with
+  its decision context and the same push grading as task escalation. Releasing the route retires its wake. A resumable
+  card stays with the owner after restart. Cards on a supervised task use `todo_id`.
 - **Permissions without an open to-do** (#16093): An ordinary tool permission from an Agent gives the main
   conversation a turn when it is available. After a hold of up to five minutes, the next routing tick makes a still
   pending card answerable in the Agent's chat without a push, bot card or Persona Link notification. The hold ends

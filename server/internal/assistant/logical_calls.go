@@ -76,6 +76,9 @@ func (s *Service) logicalPhysical(pc PhysicalCtx, machine, method string, params
 		}
 	}
 	ctx = context.WithValue(ctx, logicalSourceKey{}, true)
+	if err := s.checkRoutedWake(ctx, method); err != nil {
+		return nil, err
+	}
 	if d := s.physicalDevices(); d != nil {
 		if original, ok := ctx.Value(logicalTransportKey{}).(devicewire.NodeCall); ok {
 			original.MachineID, original.Method, original.Params = machine, method, raw
@@ -385,6 +388,9 @@ func (s *Service) logicalCall(ctx context.Context, machine, method string, raw j
 			}
 			physical["history"] = active.SourceHistory
 		}
+		if err := s.checkRoutedWake(ctx, method); err != nil {
+			return err
+		}
 		if active.Ordinal > 1 && (logicalSendMethod(method) || method == assistantwire.DeviceAssistantAnswerAgain) {
 			marker, ok := s.store().(logicalSegmentInputStore)
 			if !ok {
@@ -459,6 +465,9 @@ func marshalLogicalInput(ctx context.Context, method string, p map[string]any) (
 	params := maps.Clone(p)
 	delete(params, "supervision_instructions")
 	queued := logicalInput{Method: method, Params: params}
+	if wake, ok := ctx.Value(routedWakeKey{}).(routedWake); ok {
+		queued.Wake = &wake
+	}
 	if original, ok := ctx.Value(logicalTransportKey{}).(devicewire.NodeCall); ok {
 		original.Params, original.Fallback = nil, nil
 		original.Request = ""
