@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
@@ -605,4 +606,156 @@ func TestNewer(t *testing.T) {
 			t.Errorf("Newer(%q, %q) = %v", c.a, c.b, got)
 		}
 	}
+}
+
+func TestKeeperAndStoreHardening(t *testing.T) {
+	t.Run("empty_backoff_and_non_positive_timings", func(t *testing.T) {
+		fx := newFixture(t, "0.1.0")
+		fx.f.failing["install"] = "offline"
+		synctest.Test(t, func(t *testing.T) {
+			k := NewKeeper(fx.m)
+			k.First = 0
+			k.Every = 0
+			k.Poll = 0
+			k.Backoff = nil
+			got := make(chan proto.ClaudePlugin, 4)
+			defer k.Subscribe(func(st proto.ClaudePlugin) { got <- st })()
+
+			ctx, cancel := context.WithCancel(context.Background())
+			panicked := make(chan any, 1)
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				defer func() {
+					if r := recover(); r != nil {
+						panicked <- r
+					}
+				}()
+				k.Run(ctx)
+			}()
+			t.Cleanup(func() {
+				cancel()
+				<-done
+			})
+
+			select {
+			case r := <-panicked:
+				t.Fatalf("Keeper.Run panicked: %v", r)
+			case st := <-got:
+				if st.State != proto.ClaudePluginError {
+					t.Fatalf("first check status = %+v, want error", st)
+				}
+			}
+
+			fx.f.mu.Lock()
+			delete(fx.f.failing, "install")
+			fx.f.mu.Unlock()
+
+			select {
+			case r := <-panicked:
+				t.Fatalf("Keeper.Run panicked on retry: %v", r)
+			case st := <-got:
+				if st.State != proto.ClaudePluginInstalled {
+					t.Fatalf("retry status = %+v, want installed", st)
+				}
+			}
+		})
+	})
+
+	t.Run("status_and_subscribers_clone_config_dirs", func(t *testing.T) {
+		fx := newFixture(t, "0.1.0")
+		fx.do(t, OpCheck)
+		k := NewKeeper(fx.m)
+		first := k.Status()
+		if first == nil || len(first.ConfigDirs) != 1 {
+			t.Fatalf("initial Status = %+v", first)
+		}
+		first.ConfigDirs[0].State = "mutated-by-caller"
+		if got := k.Status(); got.ConfigDirs[0].State != proto.ClaudePluginInstalled {
+			t.Fatalf("caller mutation leaked into Keeper.Status: %+v", got)
+		}
+
+		defer k.Subscribe(func(st proto.ClaudePlugin) {
+			if len(st.ConfigDirs) > 0 {
+				st.ConfigDirs[0].State = "mutated-by-subscriber"
+			}
+		})()
+		fx.m.Bundle = bundle(t, "0.2.0")
+		st := fx.do(t, OpCheck)
+		k.publish(st, true)
+		if got := k.Status(); got.ConfigDirs[0].State != proto.ClaudePluginInstalled || got.ConfigDirs[0].Version != "0.2.0" {
+			t.Fatalf("subscriber mutation leaked into Keeper.Status: %+v", got)
+		}
+	})
+
+	t.Run("concurrent_atomic_writes", func(t *testing.T) {
+		dir := t.TempDir()
+		market := filepath.Join(dir, "market")
+		var wg sync.WaitGroup
+		errs := make(chan error, 64)
+		for g := range 12 {
+			wg.Add(1)
+			go func(id int) {
+				defer wg.Done()
+				for i := range 8 {
+					st := proto.ClaudePlugin{
+						State:   proto.ClaudePluginInstalled,
+						Version: fmt.Sprintf("0.%d.%d", id, i),
+						Auto:    true,
+					}
+					if err := writeStatus(dir, st); err != nil {
+						errs <- fmt.Errorf("writeStatus: %w", err)
+						return
+					}
+					if _, err := ReadStatus(dir); err != nil {
+						errs <- fmt.Errorf("ReadStatus: %w", err)
+						return
+					}
+					if _, err := syncDir(market, map[string][]byte{
+						"plugin.json": []byte(fmt.Sprintf(`{"v":"%d-%d"}`, id, i)),
+					}); err != nil {
+						errs <- fmt.Errorf("syncDir: %w", err)
+						return
+					}
+				}
+			}(g)
+		}
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("publish_preserves_concurrent_command_status", func(t *testing.T) {
+		fx := newFixture(t, "0.1.0")
+		k := NewKeeper(fx.m)
+		var published []proto.ClaudePlugin
+		defer k.Subscribe(func(st proto.ClaudePlugin) { published = append(published, st) })()
+
+		st, err := fx.m.Do(context.Background(), OpCheck)
+		if err != nil {
+			t.Fatal(err)
+		}
+		other := *fx.m
+		if _, err := other.Do(context.Background(), OpUninstall); err != nil {
+			t.Fatal(err)
+		}
+		st.NextCheck = time.Now().Add(time.Hour).UTC()
+		k.publish(st, true)
+
+		saved, err := ReadStatus(fx.data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if saved.State != proto.ClaudePluginNotInstalled || saved.Auto {
+			t.Fatalf("status file overwritten by stale keeper check: %+v", saved)
+		}
+		if got := k.Status(); got == nil || got.State != proto.ClaudePluginNotInstalled || got.Auto {
+			t.Fatalf("Keeper.Status = %+v, want not_installed with Auto=false", got)
+		}
+		if len(published) == 0 || published[len(published)-1].State != proto.ClaudePluginNotInstalled {
+			t.Fatalf("published = %+v, want final not_installed", published)
+		}
+	})
 }

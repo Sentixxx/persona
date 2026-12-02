@@ -206,15 +206,7 @@ func syncDir(root string, files map[string][]byte) (changed bool, err error) {
 		if old, err := os.ReadFile(p); err == nil && bytes.Equal(old, data) {
 			continue
 		}
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-			return changed, err
-		}
-		tmp := p + ".tmp"
-		if err := os.WriteFile(tmp, data, 0o644); err != nil {
-			return changed, err
-		}
-		if err := os.Rename(tmp, p); err != nil {
-			os.Remove(tmp)
+		if err := writeFileAtomic(p, data, 0o644); err != nil {
 			return changed, err
 		}
 		changed = true
@@ -222,6 +214,9 @@ func syncDir(root string, files map[string][]byte) (changed bool, err error) {
 	var dirs []string
 	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
 			return err
 		}
 		rel, err := filepath.Rel(root, p)
@@ -232,8 +227,11 @@ func syncDir(root string, files map[string][]byte) (changed bool, err error) {
 			dirs = append(dirs, p)
 			return nil
 		}
+		if strings.HasPrefix(d.Name(), ".") && strings.HasSuffix(d.Name(), ".tmp") {
+			return nil
+		}
 		if _, ok := files[filepath.ToSlash(rel)]; !ok {
-			if err := os.Remove(p); err != nil {
+			if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return err
 			}
 			changed = true
