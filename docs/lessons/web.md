@@ -87,6 +87,10 @@ Use `board.counts.needs_you` for the Web attention total. The section's visible 
 do not add to that total, and Batch decide counts the immediate projected rows with an open decision. A merged
 board has hub-wide totals. Read the selected assistant's board when the browser shows one of several assistants.
 
+The canonical board keeps delivered work in Needs you until it is seen (#20161). Use the projected row reason for
+the cue and spoken status. A missing view can use the board's generic owner cue, while a known `finished_unseen`
+view gives the row a quiet completion cue.
+
 ## Keep to-do projections from one list response (#18344)
 
 Read the selected assistant's board from `boards_by_manager` in the same response as its rows. A legacy scoped read

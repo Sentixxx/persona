@@ -290,6 +290,7 @@ const VIEW_REASONS: ReadonlySet<string> = new Set(TODO_REASONS);
 export function viewWaitsOnOwner(todo: Todo): OwnerWait | null | undefined {
   const v = todo.view;
   if (!v || !VIEW_SECTIONS.has(v.section) || !VIEW_REASONS.has(v.reason)) return undefined;
+  if (v.reason === "finished_unseen") return null;
   if (heldDelivery(todo)?.unblock === "user" && v.phase === "needs_you") return "delivery_ok";
   if (v.section === "can_wait") return v.reason === "can_wait" ? "owner_decides" : null;
   if (v.section !== "needs_you") return null;
@@ -317,7 +318,6 @@ export function viewWaitsOnOwner(todo: Todo): OwnerWait | null | undefined {
     case "reported":
     case "superseded":
     case "parked":
-    case "finished_unseen":
     case "finished_recent":
     case "pr_open":
     case "usage_limit":
@@ -412,7 +412,10 @@ export function ownerNeeds(todos: Todo[], lookup: SessionLookup | undefined, now
   for (const td of todos) {
     const hub = hubNeedsYou(td, open);
     if (hub !== undefined) {
-      if (hub) counted.set(td.id, viewWaitsOnOwner(td) || "owner_decides");
+      if (hub) {
+        const need = viewWaitsOnOwner(td);
+        if (need) counted.set(td.id, need);
+      }
       continue;
     }
     const t = placed.get(td.id)!;

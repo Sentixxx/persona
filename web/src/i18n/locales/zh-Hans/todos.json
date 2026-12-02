@@ -1,6 +1,7 @@
 {
   "reopened": "已重新打开待办",
   "completed": "已完成待办",
+  "completed_unread": "已完成，待查看",
   "action_failed": "操作失败：{error}",
   "deleted": "已删除待办",
   "delete_failed": "删除失败：{error}",

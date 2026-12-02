@@ -1,6 +1,7 @@
 {
   "reopened": "ToDoを再開しました",
   "completed": "ToDoを完了しました",
+  "completed_unread": "完了・未読",
   "action_failed": "操作できませんでした：{error}",
   "deleted": "ToDoを削除しました",
   "delete_failed": "削除できませんでした：{error}",

@@ -104,7 +104,8 @@ export function boardAttention(board: TodoBoardProjection, byId: ReadonlyMap<str
     for (const { todo_id } of group.entries) {
       const todo = byId.get(todo_id);
       if (!todo || todo.quiet || (todo.view && todo.view.section !== "needs_you")) continue;
-      attention.set(todo_id, viewWaitsOnOwner(todo) || "owner_decides");
+      const need = viewWaitsOnOwner(todo);
+      if (need !== null) attention.set(todo_id, need ?? "owner_decides");
     }
   }
   return attention;

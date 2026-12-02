@@ -1,9 +1,10 @@
-import { memo, useContext, useLayoutEffect, useState, type MouseEvent, type ReactNode } from "react";
+import { memo, useContext, useId, useLayoutEffect, useState, type MouseEvent, type ReactNode } from "react";
 import { formatDate, t } from "../../../i18n";
 import { useStore } from "../../../lib/store";
 import { reviewBadge } from "../../../lib/supervision";
 import { cancellationReason, seenCanFile } from "../../../lib/todo-details";
 import {
+  isDeliveredUnseen,
   isPersonalSlimRow,
   repoCountOf,
   selectSlimLine2Badges,
@@ -160,12 +161,15 @@ export const TodoListItem = memo(function TodoListItem({
     if ((e.target as HTMLElement).closest("button, a, input, select, textarea, summary")) return;
     activate(e);
   };
+  const cueId = useId();
+  const completionDescription = slim && isDeliveredUnseen(todo) ? cueId : undefined;
   // the row's own button: opens the to-do, or while selecting is the row's checkbox
   const openButton = (
     <button
       type="button"
       data-testid="todo-row-open"
       aria-label={todo.title}
+      aria-describedby={completionDescription}
       role={bulk ? "checkbox" : undefined}
       aria-checked={bulk ? bulk.selected : undefined}
       aria-current={!bulk && selected ? "true" : undefined}
@@ -630,6 +634,7 @@ export const TodoListItem = memo(function TodoListItem({
               {line2Budget.shown.map(renderLine2Badge)}
               {cue && (
                 <span
+                  id={completionDescription}
                   data-testid={cue.testId}
                   data-ask={cue.askOutcome}
                   title={cue.text}

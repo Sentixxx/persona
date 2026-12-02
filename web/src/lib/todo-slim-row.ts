@@ -88,6 +88,11 @@ export function sectionStartsFoldedV2(section: TriageSection): boolean {
   return section === "parked" || section === "shelved" || section === "done" || section === "cancelled";
 }
 
+/** The canonical hub keeps completed work in Needs you until the owner sees it. */
+export function isDeliveredUnseen(todo: Pick<Todo, "view">): boolean {
+  return todo.view?.section === "needs_you" && todo.view.reason === "finished_unseen";
+}
+
 /**
  * Under todos_v2 (#14830), plain personal to-dos render as a single lightweight line (checkbox + title + due date),
  * visually distinct from AI-backed work goals and tasks.
@@ -100,7 +105,7 @@ export function isPersonalSlimRow(
     effectiveSection?: TriageSection;
   },
 ): boolean {
-  if (todo.primary_wait || todo.wait != null || isAgentTask(todo)) return false;
+  if (isDeliveredUnseen(todo) || todo.primary_wait || todo.wait != null || isAgentTask(todo)) return false;
   if (options.hasGoalSummary || options.hasParentGoal) return false;
   if (options.effectiveSection === "parked" || options.effectiveSection === "shelved") return false;
   if (
@@ -324,6 +329,9 @@ export function slimSecondaryCue(
     todosById?: ReadonlyMap<string, Pick<Todo, "id" | "title">>;
   },
 ): SlimSecondaryCue | null {
+  if (isDeliveredUnseen(todo)) {
+    return { tone: "muted", text: t("todos.completed_unread"), testId: "todo-slim-cue" };
+  }
   if (options.failedOpen) {
     return {
       tone: "red",
