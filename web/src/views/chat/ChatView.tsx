@@ -118,7 +118,7 @@ import { PermissionPicker, usePlanMode } from "./PermissionPicker";
 import { permissionsCommand } from "../../lib/permissions-command";
 import { agentMenuLayout, archiveCloseItems, closeItems } from "../AgentMenus";
 import { ChatSidebarButton } from "../ShellSwitch";
-import { appArchiveDeps, offerSessionDelete, restoreAgent, useArchived } from "../../lib/agent-archives";
+import { appArchiveDeps, archiveAgent, archiveOffers, offerSessionDelete, restoreAgent, useArchived } from "../../lib/agent-archives";
 import { UltracodeLostNote } from "./Ultracode";
 import { isUltracodeQueued, ultracodeQueueDone } from "../../lib/ultracode";
 import { ChatActionsContext, liveValue, type ChatActions } from "./chat-actions";
@@ -4040,6 +4040,14 @@ export const Header = memo(function Header({
       {!chrome && actions}
       {showTakeoverButton && session &&
         <Suspense fallback={null}><TakeoverAction key={`${session.machine_id}:${session.session_id}`} session={session} /></Suspense>}
+      {!assistant && !archived && session && archiveOffers(session, features).archive === "ok" && (
+        <IconButton
+          icon="archive"
+          label={t("agentmenus.archive")}
+          onClick={() => void archiveAgent(session, false, appArchiveDeps)}
+          className="text-ink-3"
+        />
+      )}
       {showMore && moreDividerClass !== null && (
         <span aria-hidden data-header-divider className={cx("mx-0.5 h-3.5 w-px shrink-0 bg-line", moreDividerClass)} />
       )}

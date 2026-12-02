@@ -247,3 +247,97 @@ export const appArchiveDeps: ArchiveDeps = {
   refresh: () => refresh(),
   notify: (text, tone, action) => toast(text, tone, action),
 };
+
+export type StaleArchivePreset = "7d" | "3d" | "1d" | "offline";
+
+const PRESET_MS: Record<Exclude<StaleArchivePreset, "offline">, number> = {
+  "1d": 24 * 60 * 60 * 1000,
+  "3d": 3 * 24 * 60 * 60 * 1000,
+  "7d": 7 * 24 * 60 * 60 * 1000,
+};
+
+function sessionActivityMs(s: Session): number | null {
+  const raw = s.updated_at || s.state_since || "";
+  if (!raw || raw.startsWith("0001-01-01")) return null;
+  const ms = Date.parse(raw);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+/** Selects non-busy, archivable Agent sessions matching a stale/offline cleanup preset, oldest first. */
+export function selectStaleArchivableSessions(
+  sessions: readonly Session[],
+  opts: {
+    features: readonly string[];
+    preset: StaleArchivePreset;
+    pinnedKeys?: ReadonlySet<string>;
+    skipPinned?: boolean;
+    nowMs?: number;
+  },
+): Session[] {
+  const now = opts.nowMs ?? Date.now();
+  const skipPinned = opts.skipPinned !== false;
+  const seen = new Set<string>();
+  const matched: Array<{ s: Session; ts: number }> = [];
+
+  for (const s of sessions) {
+    const k = keyOf(s.machine_id, s.session_id);
+    if (seen.has(k)) continue;
+    seen.add(k);
+    if (archiveOffers(s, opts.features).archive !== "ok") continue;
+    if (skipPinned && opts.pinnedKeys?.has(k)) continue;
+
+    if (opts.preset === "offline") {
+      if (activityOf(s) !== "offline" && s.status !== "offline") continue;
+      matched.push({ s, ts: sessionActivityMs(s) ?? 0 });
+      continue;
+    }
+
+    const ts = sessionActivityMs(s);
+    if (ts === null) continue;
+    if (now - ts >= PRESET_MS[opts.preset]) {
+      matched.push({ s, ts });
+    }
+  }
+
+  matched.sort((a, b) => a.ts - b.ts || a.s.session_id.localeCompare(b.s.session_id));
+  return matched.map((x) => x.s);
+}
+
+/** Archives many idle/offline Agent sessions with bounded concurrency, optimistic drop, and one final refresh. */
+export async function archiveAgentsBatch(
+  sessions: readonly Session[],
+  deps: Pick<ArchiveDeps, "archive" | "drop" | "restore" | "refresh">,
+  onProgress?: (done: number, total: number) => void,
+  concurrency = 6,
+): Promise<{ archived: number; failed: number }> {
+  const list = [...sessions];
+  const total = list.length;
+  if (total === 0) return { archived: 0, failed: 0 };
+
+  let cursor = 0;
+  let done = 0;
+  let archived = 0;
+  let failed = 0;
+
+  const worker = async () => {
+    while (cursor < total) {
+      const s = list[cursor++]!;
+      deps.drop(s);
+      try {
+        await deps.archive(s, false);
+        noteArchived(s, true);
+        archived++;
+      } catch {
+        deps.restore(s);
+        failed++;
+      } finally {
+        done++;
+        onProgress?.(done, total);
+      }
+    }
+  };
+
+  await Promise.all(Array.from({ length: Math.min(concurrency, total) }, () => worker()));
+  await deps.refresh().catch(() => {});
+  return { archived, failed };
+}

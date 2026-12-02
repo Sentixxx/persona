@@ -10,6 +10,7 @@ import { firstAndCurrent } from "../lib/persona-nav";
 import { pickMainChat } from "../lib/handoff";
 import { href, navigate, routePath, type Route } from "../lib/router";
 import { rememberSessionRow, useStore } from "../lib/store";
+import { appArchiveDeps, archiveAgent, archiveOffers } from "../lib/agent-archives";
 import { draftLine, rowLine } from "../lib/row-line";
 import { usageLimitLabel } from "../lib/usage-limit";
 import { useLeftDraft } from "../lib/drafts";
@@ -543,6 +544,8 @@ export const SessionRow = memo(function SessionRow({ s: row, k, reg, hover, acti
     href: href(to),
     onClick: (event: React.MouseEvent) => { rememberSessionRow(row); go(to)(event); },
   } : {};
+  const features = useStore((st) => st.features);
+  const quickArchivable = Boolean(onMenu && !keepTrailing && archiveOffers(s, features).archive === "ok");
   const link = (
     <RowTag
       ref={regRow}
@@ -563,7 +566,7 @@ export const SessionRow = memo(function SessionRow({ s: row, k, reg, hover, acti
         endRoom ? "pr-[108px] [@media(hover:none)]:pr-[120px]" : keepTrailing
           // the ⋯ is an in-flow slot of its own, so the anchor itself leaves no room for an overlay
           ? "pr-1 [@media(hover:none)]:pr-1"
-          : cx(onMenu && (active ? "pr-8" : "group-hover/row:pr-8"), onMenu && "[@media(hover:none)]:pr-11"))}
+          : cx(onMenu && (active ? "pr-8" : quickArchivable ? "group-hover/row:pr-14" : "group-hover/row:pr-8"), quickArchivable && active && "group-hover/row:pr-14", onMenu && "[@media(hover:none)]:pr-11"))}
     >
       {/* the coding Agent's bare colored mark + bottom-right cutout hosting engine badge, before its state */}
       {showState && !s.assistant && <CodingAgentAvatar session={s} size={16} markSize={15} ring="canvas" />}
@@ -698,6 +701,25 @@ export const SessionRow = memo(function SessionRow({ s: row, k, reg, hover, acti
       <Icon name="more" size={14} />
     </button>
   );
+  const quickArchiveButton = quickArchivable ? (
+    <button
+      type="button"
+      data-testid="row-quick-archive"
+      aria-label={t("agentmenus.archive")}
+      title={t("agentmenus.archive")}
+      tabIndex={-1}
+      onClick={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        void archiveAgent(s, false, appArchiveDeps);
+      }}
+      className={cx(
+        "absolute top-1/2 right-7 z-20 hidden size-6 -translate-y-1/2 items-center justify-center rounded-[6px] text-ink-3 hover:bg-hover-2 hover:text-ink group-hover/row:flex [@media(hover:none)]:hidden",
+      )}
+    >
+      <Icon name="archive" size={13} />
+    </button>
+  ) : null;
   if (keepTrailing) {
     return (
       <div className="group/row relative flex items-center">
@@ -709,6 +731,7 @@ export const SessionRow = memo(function SessionRow({ s: row, k, reg, hover, acti
   return (
     <div className="group/row relative">
       {link}
+      {quickArchiveButton}
       {menuButton(false)}
     </div>
   );

@@ -68,6 +68,7 @@ import { usePanes } from "../lib/terminal-panes";
 import { buildTerminalTree, filterTerminalTree, shellsOnly, type TermSpace } from "../lib/terminals";
 import type { LinkTargetSpace } from "./LinkTodoDialog";
 import { lazyDialog } from "./LazyOverlay";
+const QuickArchiveDialog = lazyDialog(() => import("./agents/QuickArchiveDialog").then((m) => m.QuickArchiveDialog));
 import { lazyPage } from "../lib/lazy-page";
 import { FoldScope, useFolded } from "../lib/use-folded";
 import { clipsOverflow, glideBox, glideStyle, sameBox, type GlideBox, type Span } from "../lib/glide";
@@ -835,7 +836,7 @@ type EmptyWorkspacesOption = { show: boolean; onToggle: () => void };
 /** The ⋯'s items, the paged list's as the complete list's (#6662). Collapse all / Expand all are the title row's button
  *  alone (#6447). The two display choices (#13727) are switches here, writing the same hub setting Settings › Agents
  *  holds, so a click shows on every device and that page follows; an older hub has neither field and gets no item. */
-function agentListItems({ archives, hover, onNavigate, display, emptyWorkspaces }: { archives: boolean; hover: (k: string | null) => void; onNavigate?: () => void; display: ListDisplay; emptyWorkspaces?: EmptyWorkspacesOption }): MenuItem[] {
+function agentListItems({ archives, hover, onNavigate, onQuickArchive, display, emptyWorkspaces }: { archives: boolean; hover: (k: string | null) => void; onNavigate?: () => void; onQuickArchive?: () => void; display: ListDisplay; emptyWorkspaces?: EmptyWorkspacesOption }): MenuItem[] {
   const set = (change: DisplayChange) => { void saveAgentsDisplay(change); hover(null); };
   const sortable = display.value?.sort_by_activity !== undefined;
   const filterable = display.value?.show_filter !== undefined;
@@ -844,7 +845,8 @@ function agentListItems({ archives, hover, onNavigate, display, emptyWorkspaces 
     ...(sortable ? [{ key: "sort-activity", label: t("sidebar.sort_activity"), icon: "clock" as const, checked: display.sort, keepOpen: true, divider: true, onSelect: () => set({ sort_by_activity: !display.sort }) }] : []),
     ...(filterable ? [{ key: "show-filter", label: t("sidebar.show_list_filter"), icon: "filter" as const, checked: display.filter, keepOpen: true, divider: !sortable, onSelect: () => set({ show_filter: !display.filter }) }] : []),
     ...(emptyWorkspaces ? [{ key: "show-empty-workspaces", label: t("sidebar.show_empty_workspaces"), icon: "folder" as const, checked: emptyWorkspaces.show, keepOpen: true, divider: !sortable && !filterable, onSelect: () => { emptyWorkspaces.onToggle(); hover(null); } }] : []),
-    ...(archives ? [{ key: "archived", label: t("agentmenus.archived_agents"), icon: "archive" as const, divider: hasDisplay, onSelect: () => { navigate({ name: "agent-archives" }); onNavigate?.(); hover(null); } }] : []),
+    ...(archives && onQuickArchive ? [{ key: "quick-archive", label: "清理旧会话…", icon: "archive" as const, divider: hasDisplay, onSelect: () => { onQuickArchive(); hover(null); } }] : []),
+    ...(archives ? [{ key: "archived", label: t("agentmenus.archived_agents"), icon: "archive" as const, divider: hasDisplay && !onQuickArchive, onSelect: () => { navigate({ name: "agent-archives" }); onNavigate?.(); hover(null); } }] : []),
   ];
 }
 
@@ -989,10 +991,11 @@ function BoundedAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate,
   const engaged = useSidebarEngaged(groupsRef);
   const byUpdate = sortByActivity && grouping !== "state";
   const listMenu = useMenu();
+  const [quickArchiveOpen, setQuickArchiveOpen] = useState(false);
   const machineOrder = useMemo(() => machines.map((m) => m.id), [machines]);
   const rowOrder = useMemo(() => machineSessionPresentation(machines), [machines]);
   const rowNeedsYou = useCallback((s: Session) => s.view ? s.view.counted === true : runtimeNeedsYou(s) && !rowCards(getState().interactions, s.machine_id, s.session_id).heldOnly, []);
-  const listItems = agentListItems({ archives, hover, onNavigate, display: { value: displayValue, sort: sortByActivity, filter: showFilter } });
+  const listItems = agentListItems({ archives, hover, onNavigate, onQuickArchive: () => setQuickArchiveOpen(true), display: { value: displayValue, sort: sortByActivity, filter: showFilter } });
   const pagedHeldRows = useMemo(() => {
     if (listQuery.trim()) return [];
     return Object.values(visit.snapshots).filter((s) =>
@@ -1093,6 +1096,7 @@ function BoundedAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate,
       {add && <AgentsAdd onNewAgent={onNewAgent} onNavigate={onNavigate} className={TITLE_ICON_TOUCH} />}
     </div>
     {listMenu.anchor && <Menu anchor={listMenu.anchor} onClose={listMenu.close} align="right" items={listItems} />}
+    {quickArchiveOpen && <QuickArchiveDialog open={quickArchiveOpen} onClose={() => setQuickArchiveOpen(false)} />}
     {!folded && <>
       <HerdrNotices />
       {launches.length > 0 && <Section title={t("sidebar.launching")} folded={launchesFolded} onToggle={toggleLaunches} right={<GroupCount n={launches.length} label={t("sidebar.launching_count", { count: launches.length })} />}>
@@ -1283,6 +1287,7 @@ function LegacyAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate, 
   // the title row's ⋯ (#2812): the archived Agents
 
   const listMenu = useMenu();
+  const [quickArchiveOpen, setQuickArchiveOpen] = useState(false);
   // the quick filter ("All" / "Needs you" / "Unread" / "Working"), stacked on any grouping; what it showed when chosen stays (`kept`)
   const [savedFilter, setFilter] = useState(() => agentFilter(storedValue("persona.agentFilter")));
   const [kept, setKept] = useState<ReadonlySet<string>>(() => new Set());
@@ -1509,6 +1514,7 @@ function LegacyAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate, 
   // the list menu, the paged list's too (agentListItems); with nothing in it the menu's button goes
   const listItems = agentListItems({
     archives, hover, onNavigate,
+    onQuickArchive: () => setQuickArchiveOpen(true),
     display: { value: displayValue, sort: sortByActivity, filter: showFilter },
     emptyWorkspaces: shownGrouping === "repo" && !chatList ? { show: showEmptyWorkspaces, onToggle: toggleShowEmptyWorkspacesPref } : undefined,
   });
@@ -1543,6 +1549,7 @@ function LegacyAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate, 
       </div>
     }>
       {listMenu.anchor && <Menu anchor={listMenu.anchor} onClose={listMenu.close} align="right" items={listItems} />}
+      {quickArchiveOpen && <QuickArchiveDialog open={quickArchiveOpen} onClose={() => setQuickArchiveOpen(false)} />}
       <FoldScope.Provider value={AGENTS_FOLD}>
       <Collapse open={!folded} sidebarFold unclipped>
       <div inert={folded || undefined}>

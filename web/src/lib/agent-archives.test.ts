@@ -3,7 +3,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { ApiError } from "./api";
 import {
-  AGENT_ARCHIVE_CLOSE_FEATURE, AGENT_ARCHIVES_FEATURE, archiveAgent, archiveOffers, closeBusyReason, closeOffer, offerSessionDelete, restoreAgent,
+  AGENT_ARCHIVE_CLOSE_FEATURE, AGENT_ARCHIVES_FEATURE, archiveAgent, archiveAgentsBatch, archiveOffers, closeBusyReason, closeOffer, offerSessionDelete, restoreAgent, selectStaleArchivableSessions,
   type ArchiveDeps, type CloseResult,
 } from "./agent-archives";
 import { t } from "../i18n";
@@ -187,5 +187,78 @@ describe("archiving", () => {
     expect(notes[0].tone).toBe("error");
     expect(notes[0].text).toContain("offline");
     expect(d.refresh).toHaveBeenCalled();
+  });
+});
+
+describe("selectStaleArchivableSessions & archiveAgentsBatch", () => {
+  const now = Date.parse("2026-12-02T12:00:00Z");
+  const features = [AGENT_ARCHIVES_FEATURE];
+  const make = (id: string, extra: Partial<Session>): Session => ({
+    machine_id: "local",
+    session_id: id,
+    title: id,
+    cwd: "/w/app",
+    status: "offline",
+    state: "offline",
+    updated_at: "2026-11-20T12:00:00Z",
+    ...extra,
+  });
+
+  it("filters stale/offline sessions while skipping busy, assistant, archived, and optionally pinned rows", () => {
+    const rows: Session[] = [
+      make("old-12d", { updated_at: "2026-11-20T12:00:00Z" }),
+      make("old-pinned", { updated_at: "2026-11-18T12:00:00Z" }),
+      make("mid-4d", { updated_at: "2026-11-28T12:00:00Z" }),
+      make("recent-2h", { updated_at: "2026-12-02T10:00:00Z", status: "offline", state: "offline" }),
+      make("busy-old", { updated_at: "2026-11-10T12:00:00Z", status: "working", state: "working" }),
+      make("assistant-old", { updated_at: "2026-11-10T12:00:00Z", assistant: true }),
+      make("already-archived", { updated_at: "2026-11-10T12:00:00Z", archived: true }),
+    ];
+    const pinnedKeys = new Set(["local/old-pinned"]);
+
+    expect(
+      selectStaleArchivableSessions(rows, { features, preset: "7d", pinnedKeys, skipPinned: true, nowMs: now }).map((s) => s.session_id),
+    ).toEqual(["old-12d"]);
+
+    expect(
+      selectStaleArchivableSessions(rows, { features, preset: "7d", pinnedKeys, skipPinned: false, nowMs: now }).map((s) => s.session_id),
+    ).toEqual(["old-pinned", "old-12d"]);
+
+    expect(
+      selectStaleArchivableSessions(rows, { features, preset: "3d", pinnedKeys, skipPinned: true, nowMs: now }).map((s) => s.session_id),
+    ).toEqual(["old-12d", "mid-4d"]);
+
+    expect(
+      selectStaleArchivableSessions(rows, { features, preset: "offline", pinnedKeys, skipPinned: true, nowMs: now }).map((s) => s.session_id),
+    ).toEqual(["old-12d", "mid-4d", "recent-2h"]);
+  });
+
+  it("archives in batch with optimistic drop, per-item rollback on failure, and one final refresh", async () => {
+    const a = make("a", {});
+    const b = make("b", {});
+    const dropped: string[] = [];
+    const restored: string[] = [];
+    const refresh = vi.fn().mockResolvedValue(undefined);
+    const archive = vi.fn(async (s: Session, _close: boolean): Promise<{ close?: CloseResult }> => {
+      if (s.session_id === "b") throw new Error("boom");
+      return {};
+    });
+
+    const res = await archiveAgentsBatch(
+      [a, b],
+      {
+        archive,
+        drop: (s) => dropped.push(s.session_id),
+        restore: (s) => restored.push(s.session_id),
+        refresh,
+      },
+      undefined,
+      2,
+    );
+
+    expect(res).toEqual({ archived: 1, failed: 1 });
+    expect(dropped.sort()).toEqual(["a", "b"]);
+    expect(restored).toEqual(["b"]);
+    expect(refresh).toHaveBeenCalledTimes(1);
   });
 });
