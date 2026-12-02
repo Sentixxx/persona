@@ -1,0 +1,9 @@
+{
+  "starting": "来了，我看一眼",
+  "loading": "先把今天的事过一遍",
+  "loading_waiting_other": "先把今天的事过一遍 · 有 {count} 件在等你",
+  "waiting": "在看你说的",
+  "thinking": "想一想怎么说",
+  "slow": "今天有点慢，我还在，不用重发",
+  "retry": "刚才没连上，再试一次"
+}

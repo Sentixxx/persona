@@ -130,19 +130,29 @@ export function SessionModelPanel({ session, displayModel, anchor, onClose }: { 
     // eslint-disable-next-line react-hooks/exhaustive-deps -- version tracks launcher model cache updates
     [nodePools, exec.catalog, providers, launchers, listEntry, version],
   );
-  const usePoolView = poolOptions.length > 0 && !advancedView;
+  // Hide pools that this running Agent session cannot switch to (e.g. cross-engine pools on a runtime-locked session).
+  const usablePoolOptions = useMemo(() => poolOptions.filter((o) => o.available), [poolOptions]);
+  const usePoolView = usablePoolOptions.length > 0 && !advancedView;
   const currentEngine = sessionEngine(session);
-  const handlePoolPickChoice = async (choice: PoolModelChoice, concreteModel: string, effort: string) =>
-    onPick({
+  const handlePoolPickChoice = async (choice: PoolModelChoice, concreteModel: string, effort: string) => {
+    const ok = await onPick({
       provider: choice.launcher,
       model: concreteModel || "default",
       ...(effort ? { effort } : {}),
     });
-  const handlePoolApplyEffort = async (choice: PoolModelChoice, concreteModel: string, effort: string) => {
-    if (choice.variants) {
-      return onPick({ provider: choice.launcher, model: concreteModel, ...(effort ? { effort } : {}) });
+    if (!ok) {
+      const prov = providers.find((p) => p.id === choice.launcher);
+      const reason = choice.unavailable || prov?.unavailable || prov?.locked || state.busy;
+      if (reason) toast(reason, "info");
     }
-    return onApplyCurrent({ effort });
+    return ok;
+  };
+  const handlePoolApplyEffort = async (choice: PoolModelChoice, concreteModel: string, effort: string) => {
+    const ok = choice.variants
+      ? await onPick({ provider: choice.launcher, model: concreteModel, ...(effort ? { effort } : {}) })
+      : await onApplyCurrent({ effort });
+    if (!ok && state.busy) toast(state.busy, "info");
+    return ok;
   };
 
   return (
@@ -151,7 +161,7 @@ export function SessionModelPanel({ session, displayModel, anchor, onClose }: { 
         <PoolModelPanel
           anchor={anchor}
           onClose={onClose}
-          options={poolOptions}
+          options={usablePoolOptions}
           current={{
             launcher: state.current?.provider ?? own,
             model: state.current?.model ?? session.model,
@@ -177,7 +187,7 @@ export function SessionModelPanel({ session, displayModel, anchor, onClose }: { 
           onForget={onForget}
           quotas={quotas}
           header={
-            advancedView && poolOptions.length > 0 ? (
+            advancedView && usablePoolOptions.length > 0 ? (
               <div className="flex items-center justify-between border-b border-line bg-inset/50 px-3.5 py-1.5 text-[11.5px]">
                 <button
                   type="button"

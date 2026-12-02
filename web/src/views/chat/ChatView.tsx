@@ -26,7 +26,7 @@ import { acknowledgeLaunch } from "../../lib/new-agent";
 import { useRuntimeSession } from "../../lib/runtime-session";
 import { SessionDetailNotice } from "../../ui/SessionDetailNotice";
 import { asBackgroundSupervisorCard, isBackgroundSupervisor, isBackgroundSupervisorInteraction } from "../../lib/background-supervisor";
-import { canInterruptAgentRow, getSession, getState, hubHas, listenSession, markSeenLocally, refresh, refreshTodos, saveMutes, taskSessionLookup, upsertSession, useStore, viewSession } from "../../lib/store";
+import { canInterruptAgentRow, getSession, getState, hubHas, listenSession, markSeenLocally, refresh, refreshAssistant, refreshTodos, saveMutes, taskSessionLookup, upsertSession, useStore, viewSession } from "../../lib/store";
 import { useStoreRows } from "../../lib/store-rows";
 import { useCodexThread, waitsForFirstMessage } from "../../lib/codex-waiting";
 import { foldRows } from "../../lib/folded-rows";
@@ -42,6 +42,7 @@ import { acceptOutgoing, forgetOutgoing, inSendOrder, keepFailed, keepOutgoing, 
 import { apiOp } from "../../lib/ops";
 import { beginMessageSend, observeMessageItems, settleMessageEcho, useMessageFeedback } from "../../lib/message-send";
 import { conversationKey, pickedLauncher, pickedModel, usePickedLauncher } from "../../lib/assistant-chat";
+import { clearStagedConversationSwitch, stagedConversationSwitch } from "../../lib/staged-switch";
 import { splitSkillDraft } from "../../lib/skill-mentions";
 import { openAsk, unlinkAgentFromTodo, waitsForOwner } from "../../lib/todos";
 import { sendDraft, type CommentImagePicker } from "../../lib/drafts";
@@ -52,6 +53,7 @@ import { REVIEW_FEATURE, SESSION_REVIEW_FEATURE } from "../../lib/types";
 import { orcaChatRenamesSpace } from "../../lib/host-abilities";
 import { anchoredScroll, followsAgain, isScrollbarPress, jumpLabel, leavesOnKey, leavesOnScrollbarDrag, leavesOnTouch, leavesOnWheel, followsAfterUnfold, UNFOLD_PAUSE, type ScrollAnchor } from "../../lib/disclosure";
 import { Button, copyText, cx, Dialog, IconButton, Loading, Menu, toast, useMenu, useNow, type MenuItem } from "../../ui/atoms";
+import { WaitPhaseSlot } from "./WaitPhaseSlot";
 import { BackgroundStallHint } from "../../ui/BackgroundStallHint";
 import { Icon } from "../../ui/icons";
 const ArchivedNotice = lazy(() => import("../../ui/ArchivedNotice"));
@@ -1532,10 +1534,20 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
         setPending((ps) => ps.filter((x) => x.id !== id));
       });
       try {
-        const reply = await inSendOrder(key, () => {
+        const reply = await inSendOrder(key, async () => {
           cancelBeforePost.current.delete(id);
           if (!flight.current()) return Promise.resolve(undefined);
           const latest = getSession(mid, sid);
+          if (assistant && latest) {
+            const staged = stagedConversationSwitch(mid, sid);
+            if (staged) {
+              const { prepareConversationSwitch, submitConversationSwitch } = await import("../../lib/conversation-switch");
+              const req = await prepareConversationSwitch(latest, staged.pick);
+              await submitConversationSwitch(latest, req);
+              clearStagedConversationSwitch(latest);
+              void refreshAssistant().catch(() => {});
+            }
+          }
           const queued = latest?.queued ?? [];
           const before = latest?.queued_relayed ? queued.slice(0, -latest.queued_relayed) : queued;
           setPending((ps) => ps.map((x) => x.id === id ? { ...x, before } : x));
@@ -2642,6 +2654,8 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const processing = !hasFeedback && !loadingChat && Boolean(assistant || session?.assistant) && state === "working" && !backgroundOnly &&
     !liveSeg && (tr.loading || (opening && !tr.streaming) || outgoing > 0);
   const feedbackProcessing = sendFeedback === "processing" || processing || (sendFeedback === undefined && acceptedPending);
+  // a Persona conversation (not an Agents session): its wait before the first words is told (WaitPhaseSlot)
+  const personaWait = Boolean(assistant || session?.assistant);
   const runStart = (liveSeg ? turnStart(liveSeg) : undefined) ?? stateSince;
   // what the turn is doing, for the bar's words (cindy's status): kept as it was while it says the same
   const lastStep = useRef<RunStep | undefined>(undefined);
@@ -3155,8 +3169,16 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
             {pendingReply && <Answer streaming={replyPreview} mid={mid} sid={sid} />}
             {!detached && !viewingHistory && !loadingChat && !pendingReply && (hasFeedback || processing) && (
               <div className="flex items-center gap-2.5" data-message-feedback={sendFeedback || (feedbackProcessing ? "processing" : "sending")}>
-                {sendFeedback === "unknown" ? <span role="status" className="text-ink-3">{t("lib-outbox.delivery_unknown")}</span> : <Loading label={waitingPending ? t("ultracode.send_waits") : feedbackProcessing ? t("chat-segmentview.processing") : starting ? t("chat-chatview.preparing") : online ? t("chat-segmentview.sending") : t("chat-chatview.waiting_for_hub")} />}
+                {sendFeedback === "unknown" ? <span role="status" className="text-ink-3">{t("lib-outbox.delivery_unknown")}</span> : (() => {
+                  const plainLoading = <Loading label={waitingPending ? t("ultracode.send_waits") : feedbackProcessing ? t("chat-segmentview.processing") : starting ? t("chat-chatview.preparing") : online ? t("chat-segmentview.sending") : t("chat-chatview.waiting_for_hub")} />;
+                  // a Persona conversation says what its wait is (WaitPhaseLine); an Agents session keeps the plain line
+                  return personaWait && feedbackProcessing && !waitingPending ? <WaitPhaseSlot mid={mid} sid={sid} fallback={plainLoading} /> : plainLoading;
+                })()}
               </div>
+            )}
+            {/* the message landed and no feedback line shows, but the first words have not come: the wait line alone */}
+            {!detached && !loadingChat && !(hasFeedback || processing) && personaWait && state === "working" && !backgroundOnly && !streaming && (
+              <WaitPhaseSlot mid={mid} sid={sid} />
             )}
             {reCtl?.tailRow}
             {detached ? hasLater && (

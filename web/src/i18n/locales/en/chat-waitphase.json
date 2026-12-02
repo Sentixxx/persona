@@ -1,0 +1,10 @@
+{
+  "starting": "On it, taking a look",
+  "loading": "Going over today first",
+  "loading_waiting_one": "Going over today first · {count} thing is waiting for you",
+  "loading_waiting_other": "Going over today first · {count} things are waiting for you",
+  "waiting": "Reading what you said",
+  "thinking": "Thinking how to put it",
+  "slow": "It's a bit slow today. I'm still here, no need to resend",
+  "retry": "Couldn't get through just now, trying again"
+}

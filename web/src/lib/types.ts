@@ -1368,7 +1368,18 @@ export interface SessionLive {
   retry_max?: number;
   /** When the node read it (RFC 3339). */
   at?: string;
+  /** A Persona conversation's wait before its first words (proto.SessionLive.Phase): only steps that happened, in
+   *  order; absent on an Agents session's status line. "replying" ends the wait. */
+  phase?: LivePhase;
+  /** It has waited past the node's threshold for its first words: say so, and that sending again is not needed. */
+  slow?: boolean;
+  /** The model reads the whole conversation again this turn (a process that just started, or a cold prompt cache). */
+  cold?: boolean;
+  /** Plain counts from the snapshot the message went with. */
+  facts?: { waiting_on_owner?: number };
 }
+
+export type LivePhase = "starting" | "loading" | "waiting" | "thinking" | "replying";
 
 /** The hub's `live` push: `live` null or absent means the turn is over (or it is no longer read). */
 export interface LiveEvent {

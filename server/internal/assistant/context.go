@@ -34,7 +34,7 @@ func (s *Service) Context(ctx context.Context, p ContextParams) ContextResult {
 		return s.compactRecoveryContext(ctx, p)
 	}
 	background := s.isBackgroundSession(ctx, p.SessionID)
-	snapshot := ""
+	snapshot, waiting := "", 0
 	cleanRound := s.cleanRoundSession(p.SessionID)
 	if !cleanRound { // a granted schedule's round reads nothing from outside (schedule_grant.go)
 		if track, suppressMain := s.contextTrack(ctx, p, background); track != "" || suppressMain {
@@ -45,7 +45,7 @@ func (s *Service) Context(ctx context.Context, p ContextParams) ContextResult {
 			}
 			return s.contextResult(ctx, p, text, "", false)
 		}
-		snapshot = s.contextSnapshot(ctx, s.snapshotScope(ctx, p.SessionID), background, func() string {
+		snapshot, waiting = s.contextSnapshotWaiting(ctx, s.snapshotScope(ctx, p.SessionID), background, func() string {
 			return s.tierLookup(ctx, p.MachineID, p.SessionID, background)
 		})
 		// The memory extension's standing entries this conversation may use, a section of its own (memory_extension_source.go).
@@ -80,7 +80,9 @@ func (s *Service) Context(ctx context.Context, p ContextParams) ContextResult {
 			text = strings.TrimRight(text, "\n") + "\n\n" + q
 		}
 	}
-	return s.contextResult(ctx, p, text, c.BackgroundStarted, cleanRound)
+	out := s.contextResult(ctx, p, text, c.BackgroundStarted, cleanRound)
+	out.WaitingOnOwner = waiting
+	return out
 }
 
 // contextResult is Context's answer with text as its <persona-context> text: with the view errors to report, the
@@ -122,6 +124,13 @@ type contextState struct {
 // which tool this one reads the profile's tiers with (tierLookup; asked only when the profile in use has tiers, and
 // nil or "" keeps what each tier is for in the snapshot).
 func (s *Service) contextSnapshot(ctx context.Context, scope string, background bool, lookup func() string) string {
+	text, _ := s.contextSnapshotWaiting(ctx, scope, background, lookup)
+	return text
+}
+
+// contextSnapshotWaiting is contextSnapshot with how many things in it wait on the owner (waitingOnOwner): the count
+// the apps may show while the turn's first words are still coming (proto.SessionLive.Facts, node/assistant_live_phase.go).
+func (s *Service) contextSnapshotWaiting(ctx context.Context, scope string, background bool, lookup func() string) (string, int) {
 	cs := &s.live
 	cs.mu.Lock()
 	snap, at, took := cs.snap, cs.at, cs.took
@@ -154,7 +163,7 @@ func (s *Service) contextSnapshot(ctx context.Context, scope string, background 
 		cs.mu.Unlock()
 	}
 	if snap == nil {
-		return ""
+		return "", 0
 	}
 	out := *snap
 	out.Now = time.Now().In(s.location(ctx))
@@ -167,7 +176,14 @@ func (s *Service) contextSnapshot(ctx context.Context, scope string, background 
 	if background {
 		out = backgroundSnapshot(out)
 	}
-	return fitSnapshot(out)
+	return fitSnapshot(out), waitingOnOwner(out)
+}
+
+// waitingOnOwner counts what in snap waits for the owner's own call: agents stopped on them (Needs, Awaiting, and the
+// unread ones that stopped on their decision, UnreadAsking), finished work waiting for their nod (Approvals) and the
+// assistant's unanswered questions (Asked). Nothing is counted twice: each list holds different things.
+func waitingOnOwner(snap prompts.Snapshot) int {
+	return len(snap.Needs) + len(snap.Awaiting) + len(snap.UnreadAsking()) + len(snap.Approvals) + len(snap.Asked)
 }
 
 // backgroundSnapshot is snap for the background supervisor (#7315): without what only the main conversation acts on,

@@ -4,6 +4,13 @@ import { t } from "../i18n";
 import { api } from "./api";
 import { uuid } from "./format";
 import type { ModelPick, Session } from "./types";
+export {
+  clearStagedConversationSwitch,
+  stageConversationSwitch,
+  stagedConversationSwitch,
+  useStagedConversationSwitch,
+  type StagedConversationSwitch,
+} from "./staged-switch";
 
 export const ASSISTANT_SEGMENTS_FEATURE = "assistant_segments";
 export interface ConversationSwitchRequest {

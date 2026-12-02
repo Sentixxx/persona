@@ -381,6 +381,10 @@ export function buildPoolOptions(
       if (seenKeys.has(dedupKey)) continue;
       seenKeys.add(dedupKey);
 
+      const unavailableReason =
+        prov?.unavailable ||
+        (providers.length > 0 && launcher && !prov ? "当前会话暂不支持切换到该能力池" : undefined);
+
       models.push({
         key: `${pool.id}:${i}:${dedupKey}`,
         model: resolved.model,
@@ -395,7 +399,7 @@ export function buildPoolOptions(
         variants: resolved.variants,
         concreteIds: resolved.concreteIds,
         primary: models.length === 0,
-        unavailable: prov?.unavailable,
+        unavailable: unavailableReason,
       });
     }
 

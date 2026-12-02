@@ -21,6 +21,7 @@ import { dropPick, launcherOffered, pickServiceTier, usePickedEffort, usePickedL
 import { isBackgroundSupervisor } from "../../lib/background-supervisor";
 import { launcherTitle } from "../../lib/provider-names";
 import { ASSISTANT_MODEL_PICK_FEATURE, ASSISTANT_START_SERVICE_TIER_FEATURE, assistantModelHost, assistantPickKey, assistantPillView, assistantSetup, canonicalLauncher, findAssistantLauncher, type AssistantChat } from "../../lib/assistant-models";
+import { useStagedConversationSwitch } from "../../lib/staged-switch";
 import {
   agentCatalogScope, assistantCatalogScope, assistantLaunchers, machineLauncherList, modelList, pendingView, pillView, readAgentLauncherNames, readAssistantLaunchers, readForPanel, readModels, readMainDefault, mainDefault, readSuperviseDefault, sessionModelHost, useRevisionReread, sessionSwitches, superviseDefault, useModelLists, currentModelRow, type PillSetup,
 } from "../../lib/session-models";
@@ -403,12 +404,21 @@ export const AssistantModelPill = memo(function AssistantModelPill({ session, ma
       void import("../../lib/pool-picker").then((m) => void m.readNodePools().catch(() => {}));
     }
   }, [mid]);
+  const staged = useStagedConversationSwitch(session);
   if (!mid) return null;
   const view = assistantPillView(chat, setup, info, modelList(mid, catalogLauncher, "assistant", modelHost));
+  const pending: PillSetup | null = staged
+    ? {
+        engine: staged.engine,
+        provider: staged.providerLabel,
+        model: staged.modelLabel || staged.pick.model || staged.providerLabel,
+        effort: staged.pick.effort,
+      }
+    : null;
   const workflow = view.engine === "codex" && view.effort === CODEX_ULTRA ? { label: t("ultracode.codex_ultra_title"), title: t("ultracode.codex_ultra_title") } : undefined;
   return (
     <>
-      <ModelPill current={view} loading={view.loading} failed={view.failed} open={Boolean(anchor)} onOpen={(el) => setAnchor((a) => (a ? null : el))} onPreload={preloadPanel} workflow={workflow} buttonRef={button} />
+      <ModelPill current={view} pending={pending} loading={view.loading} failed={view.failed} open={Boolean(anchor)} onOpen={(el) => setAnchor((a) => (a ? null : el))} onPreload={preloadPanel} workflow={workflow} buttonRef={button} />
       {shown && anchor && <AssistantModelPanel chat={chat} mid={mid} anchor={anchor} onClose={close} />}
     </>
   );

@@ -179,6 +179,11 @@ func (n *Node) pumpLive(w *watch) {
 			n.setLive(w, live)
 			return
 		}
+		if live, ok := n.livePhases.live(w.id, time.Now()); ok {
+			// a Persona conversation waiting for its first words (assistant_live_phase.go): the tick turns Slow on
+			n.setLive(w, live)
+			return
+		}
 		lw.mu.Lock()
 		shown := lw.last != nil
 		lw.mu.Unlock()
@@ -323,5 +328,9 @@ func sameLive(a, b *proto.SessionLive) bool {
 	}
 	x, y := *a, *b
 	x.At, y.At = "", ""
+	if (x.Facts == nil) != (y.Facts == nil) || x.Facts != nil && *x.Facts != *y.Facts {
+		return false
+	}
+	x.Facts, y.Facts = nil, nil
 	return x == y
 }

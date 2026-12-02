@@ -1313,6 +1313,19 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 		n.noteModes(id, mode, noteEffort) // the ordinary start keeps its original ordering
 	}
 	fresh := p == nil
+	// The apps' wait line (assistant_live_phase.go): a process spawned for this message starts it here, a running one
+	// once the message is written (below, unless a turn is under way). A failed send ends it.
+	phased := hasInput && agent == "claude" && id != ""
+	if phased && fresh {
+		n.livePhaseBegin(id, true)
+	}
+	if phased {
+		defer func() {
+			if sendErr != nil {
+				n.livePhaseEnd(id)
+			}
+		}()
+	}
 	if p == nil {
 		wantResume := resume && !forceFreshRewind && (agent == traexAgent || n.transcriptPath(id) != "")
 		if p, err = n.spawnAssistantWith(id, cwd, launcher, wantResume, false, round, execution); err != nil {
@@ -1436,8 +1449,11 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 	}
 	var live string
 	commit := func() {}
+	waitingOnOwner := 0
 	if hasInput {
-		live, commit = n.turnContext(id, <-snapc)
+		answer := <-snapc
+		waitingOnOwner = answer.WaitingOnOwner
+		live, commit = n.turnContext(id, answer)
 	}
 	if p.cx != nil {
 		p.mu.Lock()
@@ -1554,6 +1570,15 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 		}
 		if werr == nil {
 			sentAt := time.Now()
+			if phased && !wasBusy {
+				// before the write: the reader may see the answer begin before this goroutine runs again
+				if fresh {
+					n.livePhaseAdvance(id, proto.LivePhaseLoading)
+				} else {
+					n.livePhaseBegin(id, false)
+				}
+				n.livePhaseFacts(id, waitingOnOwner)
+			}
 			werr = p.writeInput(in) // a new id each attempt: a process that died may have written the last one down
 			if werr == nil {
 				if !wasBusy {
@@ -1743,7 +1768,9 @@ func (n *Node) readAssistant(p *assistantProc, r io.Reader) {
 			IsError         bool                        `json:"is_error"`
 			Result          string                      `json:"result"`
 			Errors          json.RawMessage             `json:"errors"`
-			Reason          string                      `json:"reason"` // tuiFallbackSubtype: why interactive did not start
+			Reason          string                      `json:"reason"`      // tuiFallbackSubtype: why interactive did not start
+			Attempt         int                         `json:"attempt"`     // api_retry: the request's attempt now
+			MaxRetries      int                         `json:"max_retries"` // api_retry: how many it may take
 			ModelUsage      map[string]claudeModelUsage `json:"modelUsage"`
 		}
 		if err := json.Unmarshal(line, &ev); err != nil {
@@ -1805,6 +1832,10 @@ func (n *Node) readAssistant(p *assistantProc, r io.Reader) {
 					n.ttft.arm(p.id, time.Now(), "")
 					n.notifySessionsSoon()
 				}
+				continue
+			}
+			if ev.Subtype == "api_retry" {
+				n.livePhaseRetry(p.id, ev.Attempt, ev.MaxRetries)
 				continue
 			}
 			if ev.Subtype == "compact_boundary" {
@@ -1892,6 +1923,9 @@ func (n *Node) readAssistant(p *assistantProc, r io.Reader) {
 				}
 				p.mu.Unlock()
 				n.clearAssistantExitError(p.id)
+				if ev.ParentToolUseID == nil {
+					n.livePhaseAnswerBegan(p.id, u.CacheRead, u.CacheCreate)
+				}
 				if first { // what a start costs: the history read from the prompt cache, or written again
 					n.logger.Printf("assistant %s: first request since start: %d tokens in context, %d read from the cache, %d written",
 						p.id[:8], u.Input+u.CacheRead+u.CacheCreate, u.CacheRead, u.CacheCreate)
@@ -1905,6 +1939,13 @@ func (n *Node) readAssistant(p *assistantProc, r io.Reader) {
 			case "content_block_delta":
 				if ev.Event.Delta.Text != "" || ev.Event.Delta.Thinking != "" || ev.Event.Delta.PartialJSON != "" {
 					n.ttft.firstToken(p.id, time.Now(), "")
+				}
+				switch {
+				case ev.Event.Delta.Thinking != "" || ev.Event.Delta.Type == "thinking_delta":
+					n.livePhaseAdvance(p.id, proto.LivePhaseThinking)
+				case ev.Event.Delta.Text != "" || ev.Event.Delta.PartialJSON != "":
+					// its first words, or a tool it calls first: the wait is over either way
+					n.livePhaseAdvance(p.id, proto.LivePhaseReplying)
 				}
 				if ev.Event.Delta.Type != "text_delta" {
 					continue
@@ -1933,6 +1974,7 @@ func (n *Node) readAssistant(p *assistantProc, r io.Reader) {
 			}
 		case "result":
 			n.ttft.clearPending(p.id)
+			n.livePhaseEnd(p.id)
 			var kinds []string
 			if ev.IsError {
 				kinds = n.claudeResultKinds(p.id)
@@ -1999,6 +2041,7 @@ func (n *Node) readAssistant(p *assistantProc, r io.Reader) {
 			}
 		}
 	}
+	p.ownerOr(started).livePhaseEnd(p.id) // the process is gone: nothing more comes this turn
 	stopUnreadAssistant(p.ownerOr(started).logger, p, short(p.id), sc.Err())
 }
 

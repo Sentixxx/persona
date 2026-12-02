@@ -96,6 +96,7 @@ vi.mock("./SessionDialogs", () => ({
 }));
 
 const { AssistantModelPanel } = await import("./AssistantModelPanel");
+const { clearStagedConversationSwitch, stagedConversationSwitch } = await import("../../lib/conversation-switch");
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const catalog: ExecutionCatalog = {
@@ -284,11 +285,18 @@ describe("AssistantModelPanel pool-first flow", () => {
     await act(async () => { root.render(<AssistantModelPanel {...props} />); });
     await flush();
 
-    // Pool-first panel is rendered by default (not legacy ModelPanel).
-    expect(document.body.querySelector('[data-testid="pool-model-panel"]')).toBeTruthy();
+    // Pool-first panel renders in two-column layout because claude-api has >1 model.
+    const panelEl = document.body.querySelector('[data-testid="pool-model-panel"]');
+    expect(panelEl).toBeTruthy();
+    expect(panelEl?.getAttribute("data-layout")).toBe("two-column");
     expect(document.body.querySelector('[data-testid="mock-legacy-model-panel"]')).toBeNull();
     expect(document.body.querySelector('[data-testid="pool-option-claude-api"]')).toBeTruthy();
     expect(document.body.querySelector('[data-testid="pool-option-neon"]')).toBeTruthy();
+
+    // Isolated thinking effort bar belongs strictly to the active conversation's model (claude-api).
+    const effortSection = document.body.querySelector('[data-testid="pool-effort-section"]');
+    expect(effortSection).toBeTruthy();
+    expect(effortSection?.querySelector('[data-testid="pool-effort-claude-api-high"]')).toBeTruthy();
 
     // Picking a same-engine model inside claude-api calls onKeepPick directly.
     const sonnetBtn = document.body.querySelector('[data-testid="pool-model-claude-api-auto/claude-sonnet-5-5"]') as HTMLButtonElement;
@@ -301,12 +309,16 @@ describe("AssistantModelPanel pool-first flow", () => {
     );
     expect(onClose).toHaveBeenCalledTimes(1);
 
-    // Expanding & picking cross-engine pool (neon / agy) opens confirmation dialog and triggers prepare + submit switch.
-    const expandNeonBtn = document.body.querySelector('[data-testid="pool-option-expand-neon"]') as HTMLButtonElement;
-    expect(expandNeonBtn).toBeTruthy();
-    await act(async () => { expandNeonBtn.click(); });
+    // Selecting cross-engine pool (neon) in the left column only previews it (no premature switch),
+    // and keeps the bottom thinking effort bar strictly bound to the active claude-api model.
+    const selectNeonBtn = document.body.querySelector('[data-testid="pool-option-neon"]') as HTMLButtonElement;
+    expect(selectNeonBtn).toBeTruthy();
+    await act(async () => { selectNeonBtn.click(); });
     await flush();
+    expect(onPrepareSwitch).not.toHaveBeenCalled();
+    expect(document.body.querySelector('[data-testid="pool-effort-claude-api-high"]')).toBeTruthy();
 
+    // Picking the model inside neon opens confirmation dialog and triggers prepare + submit switch.
     const neonBtn = document.body.querySelector('[data-testid="pool-model-neon-gemini-4-neon"]') as HTMLButtonElement;
     expect(neonBtn).toBeTruthy();
     await act(async () => { neonBtn.click(); });
@@ -384,11 +396,123 @@ describe("AssistantModelPanel pool-first flow", () => {
 
     const xhighBtn = document.body.querySelector('[data-testid="pool-effort-neon-xhigh"]') as HTMLButtonElement;
     expect(xhighBtn).toBeTruthy();
+    // Concrete Antigravity effort variants do not show a redundant "auto" button.
+    expect(document.body.querySelector('[data-testid="pool-effort-neon-auto"]')).toBeNull();
     await act(async () => { xhighBtn.click(); });
     await flush();
     expect(onKeepPick).toHaveBeenCalledWith(
       agySession,
       expect.objectContaining({ launcher: "agy", model: "gemini-4-neon-xhigh", effort: "xhigh" }),
     );
+  });
+
+  it("collapses to single-column layout when every pool has only one model", async () => {
+    const singleModelPools: ExecutionPoolView[] = [
+      {
+        id: "claude-api",
+        name: "Claude API",
+        kind: "node",
+        ready_machines: ["local"],
+        active_tasks: 0,
+        available_slots: 4,
+        candidates: [
+          { launcher: "magpie", spec: { runtime: "claude", channel: "magpie", model: "auto/claude-opus-5-5", effort: "high" } },
+        ],
+      },
+      {
+        id: "neon",
+        name: "neon",
+        kind: "node",
+        ready_machines: ["local"],
+        active_tasks: 0,
+        available_slots: 4,
+        candidates: [
+          { launcher: "agy", spec: { runtime: "agy", channel: "native:agy", model: "gemini-4-neon-medium", effort: "medium" } },
+        ],
+      },
+    ];
+    const session = makeSession();
+
+    await act(async () => {
+      root.render(
+        <AssistantModelPanel
+          chat={makeChat(session)}
+          mid="local"
+          anchor={anchor}
+          onClose={vi.fn()}
+          canSwitch={true}
+          typed={true}
+          startServiceTier={false}
+          supervisionRequired={false}
+          execution={catalog}
+          pools={singleModelPools}
+          launchersInfo={launchersInfo}
+          getModelList={getModelList}
+          setup={makeSetup(session)}
+          quotas={{}}
+          getLatestSession={() => session}
+          onKeepPick={vi.fn(async () => true)}
+        />,
+      );
+    });
+    await flush();
+
+    const panelEl = document.body.querySelector('[data-testid="pool-model-panel"]');
+    expect(panelEl).toBeTruthy();
+    expect(panelEl?.getAttribute("data-layout")).toBe("single-column");
+    expect(document.body.querySelector('[data-testid="pool-model-neon-gemini-4-neon"]')).toBeTruthy();
+    expect(document.body.querySelector('[data-testid="pool-effort-section"]')).toBeTruthy();
+  });
+
+  it("stages cross-engine pool selection without migrating until a prompt is sent", async () => {
+    const session = makeSession();
+    clearStagedConversationSwitch(session);
+    const onClose = vi.fn();
+
+    await act(async () => {
+      root.render(
+        <AssistantModelPanel
+          chat={makeChat(session)}
+          mid="local"
+          anchor={anchor}
+          onClose={onClose}
+          canSwitch={true}
+          typed={true}
+          startServiceTier={false}
+          supervisionRequired={false}
+          execution={catalog}
+          pools={pools}
+          launchersInfo={launchersInfo}
+          getModelList={getModelList}
+          setup={makeSetup(session)}
+          quotas={{}}
+          getLatestSession={() => session}
+          onKeepPick={vi.fn(async () => true)}
+        />,
+      );
+    });
+    await flush();
+
+    // Select neon in left column and click its model -> stages switch without calling prepare/submit.
+    const selectNeonBtn = document.body.querySelector('[data-testid="pool-option-neon"]') as HTMLButtonElement;
+    await act(async () => { selectNeonBtn.click(); });
+    await flush();
+    const neonBtn = document.body.querySelector('[data-testid="pool-model-neon-gemini-4-neon"]') as HTMLButtonElement;
+    await act(async () => { neonBtn.click(); });
+    await flush();
+
+    expect(mocks.prepareConversationSwitch).not.toHaveBeenCalled();
+    expect(mocks.submitConversationSwitch).not.toHaveBeenCalled();
+    expect(stagedConversationSwitch("local", "conv-main")).toMatchObject({
+      engine: "agy",
+      providerLabel: "neon",
+      pick: expect.objectContaining({
+        launcher: "agy",
+        model: "gemini-4-neon-medium",
+        effort: "medium",
+      }),
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    clearStagedConversationSwitch(session);
   });
 });

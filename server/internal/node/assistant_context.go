@@ -469,6 +469,9 @@ type contextAnswer struct {
 	Text                string          `json:"text"`
 	ViewErrors          string          `json:"view_errors"`
 	Receipts            json.RawMessage `json:"view_error_receipts"`
+	// WaitingOnOwner: how many things in the snapshot wait for the owner (assistantwire.ContextResult), for the
+	// apps' wait line only (assistant_live_phase.go).
+	WaitingOnOwner int `json:"waiting_on_owner,omitempty"`
 }
 
 // assistantContext asks the hub for the live snapshot (prompts.AssistantContext) and the view errors to report. The
