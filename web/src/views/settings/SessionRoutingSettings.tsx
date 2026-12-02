@@ -243,7 +243,7 @@ export function SessionRoutingSummaryRow({ manager }: { manager?: string }) {
 
   const load = useCallback(async () => {
     try {
-      const res = await api<RoutingPayload>(routingPath("/api/v1/assistant/routing", manager));
+      const res = await api<RoutingPayload>(routingPath("/assistant/routing", manager));
       setData(res);
     } catch {
       setData(null);
@@ -258,7 +258,7 @@ export function SessionRoutingSummaryRow({ manager }: { manager?: string }) {
     if (!data || !data.can_write || busy) return;
     setBusy(true);
     try {
-      const saved = await api<RoutingPayload>(routingPath("/api/v1/assistant/routing", manager), {
+      const saved = await api<RoutingPayload>(routingPath("/assistant/routing", manager), {
         method: "PUT",
         body: JSON.stringify({ ...data.config, enabled: next }),
       });
@@ -397,8 +397,8 @@ export function SessionRoutingSettings({ manager }: { manager?: string }) {
     if (!quiet) setError(null);
     try {
       const [p, sess] = await Promise.all([
-        api<RoutingPayload>(routingPath("/api/v1/assistant/routing", manager)),
-        api<RoutingSessionsPayload>(routingPath("/api/v1/assistant/routing/sessions", manager)).catch(() => null),
+        api<RoutingPayload>(routingPath("/assistant/routing", manager)),
+        api<RoutingSessionsPayload>(routingPath("/assistant/routing/sessions", manager)).catch(() => null),
       ]);
       applyPayload(p);
       if (sess) setSessions(sess.sessions ?? []);
@@ -432,13 +432,13 @@ export function SessionRoutingSettings({ manager }: { manager?: string }) {
       setSaving(true);
       setError(null);
       try {
-        const saved = await api<RoutingPayload>(routingPath("/api/v1/assistant/routing", manager), {
+        const saved = await api<RoutingPayload>(routingPath("/assistant/routing", manager), {
           method: "PUT",
           body: JSON.stringify(next),
         });
         applyPayload(saved);
         if (msg) toast(msg);
-        const sess = await api<RoutingSessionsPayload>(routingPath("/api/v1/assistant/routing/sessions", manager)).catch(() => null);
+        const sess = await api<RoutingSessionsPayload>(routingPath("/assistant/routing/sessions", manager)).catch(() => null);
         if (sess) setSessions(sess.sessions ?? []);
       } catch (e) {
         const text = errorText(e);
@@ -510,7 +510,7 @@ export function SessionRoutingSettings({ manager }: { manager?: string }) {
       if (isExistingConv) {
         body.conversation_id = newMasterMode;
       }
-      const res = await api<RoutingPayload>(routingPath("/api/v1/assistant/routing/masters", manager), {
+      const res = await api<RoutingPayload>(routingPath("/assistant/routing/masters", manager), {
         method: "POST",
         body: JSON.stringify(body),
       });
@@ -528,7 +528,7 @@ export function SessionRoutingSettings({ manager }: { manager?: string }) {
           ? t("settings-routing.toast_project_created", { name })
           : t("settings-routing.toast_project_created_no_start", { name }),
       );
-      const sess = await api<RoutingSessionsPayload>(routingPath("/api/v1/assistant/routing/sessions", manager)).catch(() => null);
+      const sess = await api<RoutingSessionsPayload>(routingPath("/assistant/routing/sessions", manager)).catch(() => null);
       if (sess) setSessions(sess.sessions ?? []);
     } catch (e) {
       const text = errorText(e);
@@ -544,7 +544,7 @@ export function SessionRoutingSettings({ manager }: { manager?: string }) {
     setSaving(true);
     setError(null);
     try {
-      const res = await api<RoutingPayload>(routingPath("/api/v1/assistant/routing/masters", manager), {
+      const res = await api<RoutingPayload>(routingPath("/assistant/routing/masters", manager), {
         method: "POST",
         body: JSON.stringify({
           project_id: proj.derived ? undefined : proj.id,
@@ -574,7 +574,7 @@ export function SessionRoutingSettings({ manager }: { manager?: string }) {
     setSaving(true);
     setError(null);
     try {
-      const res = await api<RoutingPayload>(routingPath("/api/v1/assistant/routing/masters", manager), {
+      const res = await api<RoutingPayload>(routingPath("/assistant/routing/masters", manager), {
         method: "POST",
         body: JSON.stringify({
           is_general: true,
@@ -599,7 +599,7 @@ export function SessionRoutingSettings({ manager }: { manager?: string }) {
     if (!canWrite || !masterID) return;
     setSaving(true);
     try {
-      await api(routingPath(`/api/v1/assistant/leaders/${enc(masterID)}`, manager), { method: "DELETE" });
+      await api(routingPath(`/assistant/leaders/${enc(masterID)}`, manager), { method: "DELETE" });
       await refresh();
       toast(t("settings-routing.toast_saved"));
     } catch (e) {
@@ -634,7 +634,7 @@ export function SessionRoutingSettings({ manager }: { manager?: string }) {
     setTriageBusy(true);
     setError(null);
     try {
-      const res = await api<TriageRunResult>(routingPath("/api/v1/assistant/routing/triage", manager), {
+      const res = await api<TriageRunResult>(routingPath("/assistant/routing/triage", manager), {
         method: "POST",
         body: JSON.stringify({
           dry_run: dryRun,
@@ -672,7 +672,7 @@ export function SessionRoutingSettings({ manager }: { manager?: string }) {
         await assignRoutine(row.session_id, target);
       } else {
         await api(
-          routingPath(`/api/v1/assistant/sessions/${enc(row.machine_id)}/${enc(row.session_id)}/direction`, manager),
+          routingPath(`/assistant/sessions/${enc(row.machine_id)}/${enc(row.session_id)}/direction`, manager),
           {
             method: "PUT",
             body: JSON.stringify({ direction_id: targetDirection }),

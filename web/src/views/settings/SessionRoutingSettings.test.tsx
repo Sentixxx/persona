@@ -194,7 +194,7 @@ describe("SessionRoutingSettings", () => {
     await act(async () => submitBtn!.click());
 
     expect(apiMock).toHaveBeenCalledWith(
-      expect.stringContaining("/api/v1/assistant/routing/masters"),
+      expect.stringContaining("/assistant/routing/masters"),
       expect.objectContaining({ method: "POST" }),
     );
     expect(host.textContent).toContain("Infra");
@@ -221,7 +221,7 @@ describe("SessionRoutingSettings", () => {
       select.dispatchEvent(new Event("change", { bubbles: true }));
     });
     expect(apiMock).toHaveBeenCalledWith(
-      "/api/v1/assistant/routing",
+      "/assistant/routing",
       expect.objectContaining({
         method: "PUT",
         body: expect.stringContaining('"cron-1":"proj_core"'),
