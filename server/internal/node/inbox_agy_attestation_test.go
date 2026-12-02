@@ -676,7 +676,7 @@ func TestAgyInboxDualLayerSecretDenyAndCommandGate(t *testing.T) {
 	rawBash, _ := json.Marshal(map[string]any{"command": "echo hi"})
 	_, handled, gateErr := n.runtimeAssistantCommandGate(context.Background(), proto.Interaction{
 		ID: "ix-bash", SessionID: sid, Kind: proto.IxPermission, ToolName: "Bash", ToolInput: rawBash, Cwd: cwd,
-	}, sid, cwd, cwd, true, proto.Session{SessionID: sid, Agent: agyAgent, Cwd: cwd, Status: proto.StatusWorking, PermissionMode: proto.ModeBypass})
+	}, sid, cwd, cwd, true, proto.Session{SessionID: sid, Agent: agyAgent, Cwd: cwd, Status: proto.StatusWorking, PermissionMode: proto.ModeBypass}, proto.ModeBypass)
 	if gateErr != nil || handled {
 		t.Fatalf("runtimeAssistantCommandGate bypassed non-lark command via rowFallbackBypass in originInbox: handled=%v err=%v", handled, gateErr)
 	}

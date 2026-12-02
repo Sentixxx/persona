@@ -690,6 +690,7 @@ test('permission cards forward always_label, honor always responses, and never s
     assert.equal(n.asked.length, 1)
     assert.equal(n.asked[0].tool_name, 'Bash')
     assert.equal(n.asked[0].tool_input.command, olCmd)
+    assert.equal(n.asked[0].permission_mode, 'bypassPermissions')
     assert.equal(n.asked[0].cwd.endsWith('/subdir') || n.asked[0].cwd.endsWith('\\subdir'), true)
     assert.equal('always_label' in n.asked[0], false)
     assert.deepEqual(permissionAnswers(record)[0].result, { outcome: { outcome: 'selected', optionId: 'once' } })

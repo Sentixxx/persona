@@ -18,6 +18,115 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
+func TestAgyAssistantCommandGateUsesModeAtPermissionRequest(t *testing.T) {
+	n, hub := runtimeNode(t)
+	assistantHub(hub)
+	cwd := prepareRuntimeAssistantEnvironment(t, n, false)
+	const sid = "agy-11111111-2222-4333-8444-555555555555"
+	hello := agyCompanionHello()
+	hello["caps"].(map[string]any)["assistant_environment"] = true
+	host := dialRuntime(t, n, hello)
+	host.mu.Lock()
+	host.answer = func(method string, raw json.RawMessage) (any, error) {
+		switch method {
+		case "session.start":
+			return map[string]any{"session": proto.Session{
+				SessionID: sid, Cwd: cwd, Status: proto.StatusIdle, PermissionMode: "acceptEdits",
+			}}, nil
+		case "session.modes":
+			var p runtimeCallParams
+			if err := json.Unmarshal(raw, &p); err != nil {
+				return nil, err
+			}
+			return map[string]string{"permission_mode": p.PermissionMode}, nil
+		}
+		return map[string]bool{"ok": true}, nil
+	}
+	host.mu.Unlock()
+	if _, err := nodeCall(t, n, "assistant.send", map[string]any{
+		"launcher": agyAgent, "cwd": cwd, "text": "first turn", "permission_mode": "acceptEdits",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	publishMode := func(mode string) {
+		t.Helper()
+		if err := host.peer.Notify("runtime.sessions", map[string]any{"sessions": []proto.Session{
+			{SessionID: sid, Cwd: cwd, Status: proto.StatusIdle, PermissionMode: mode},
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "runtime row mode "+mode, func() bool {
+			row, _, ok := n.runtimes.rowOf(sid)
+			return ok && row.PermissionMode == mode
+		})
+	}
+	setMode := func(mode string) {
+		t.Helper()
+		if _, err := nodeCall(t, n, "session.modes", map[string]string{"session_id": sid, "permission_mode": mode}); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := n.modesOf(sid); got != mode {
+			t.Fatalf("node mode = %q, want %q", got, mode)
+		}
+	}
+	ask := func(t *testing.T, mode, command string, wantCards int) {
+		t.Helper()
+		hub.mu.Lock()
+		hub.asked = nil
+		hub.mu.Unlock()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		ix := map[string]any{
+			"kind": proto.IxPermission, "session_id": sid, "tool_name": "Bash", "tool_use_id": t.Name(),
+			"tool_input": map[string]string{"command": command},
+		}
+		if mode != "" {
+			ix["permission_mode"] = mode
+		}
+		var res proto.Resolution
+		if err := host.peer.Call(ctx, "interaction.create", map[string]any{"interaction": ix}, &res); err != nil {
+			t.Fatal(err)
+		}
+		hub.mu.Lock()
+		defer hub.mu.Unlock()
+		if len(hub.asked) != wantCards {
+			t.Fatalf("got %d cards, want %d (resolution %+v)", len(hub.asked), wantCards, res)
+		}
+		if wantCards == 0 && (res.Allow == nil || !*res.Allow || res.Always) {
+			t.Fatalf("resolution = %+v, want allow once", res)
+		}
+	}
+	const screenshot = `chromium --headless --screenshot=/tmp/example.png file:///tmp/example.html`
+	publishMode("acceptEdits")
+	setMode(proto.ModeBypass)
+	t.Run("switch acknowledged before inventory refresh", func(t *testing.T) { ask(t, proto.ModeBypass, screenshot, 0) })
+	t.Run("older companion still needs matching inventory", func(t *testing.T) { ask(t, "", screenshot, 1) })
+	publishMode(proto.ModeBypass)
+	t.Run("node restart reloads the saved mode", func(t *testing.T) {
+		n.mu.Lock()
+		delete(n.modes, sid)
+		n.mu.Unlock()
+		ask(t, proto.ModeBypass, screenshot, 0)
+	})
+	t.Run("unresolved executable still requires confirmation", func(t *testing.T) {
+		ask(t, proto.ModeBypass, `CHROME=$(find /opt -name chromium | head -n 1); "$CHROME" --headless --screenshot=/tmp/example.png`, 1)
+	})
+	t.Run("outbound command still requires confirmation", func(t *testing.T) {
+		ask(t, proto.ModeBypass, `ex POST /conversations/example/messages '{"text":"hello"}'`, 1)
+	})
+	t.Run("request reports a stricter mode than stale inventory", func(t *testing.T) { ask(t, proto.ModePlan, screenshot, 1) })
+	setMode(proto.ModeDefault)
+	t.Run("stale request and inventory cannot override restrictive node mode", func(t *testing.T) {
+		ask(t, proto.ModeBypass, screenshot, 1)
+	})
+	setMode(proto.ModeBypass)
+	n.state.update(sid, func(st *sessionState) bool {
+		st.Guest = []string{"ask_user"}
+		return true
+	})
+	t.Run("guest never inherits bypass", func(t *testing.T) { ask(t, proto.ModeBypass, screenshot, 1) })
+}
+
 func TestRuntimeHelloAdvertisesAssistantCommandGate(t *testing.T) {
 	t.Run("local assistant_environment runtime gets assistant_command_gate", func(t *testing.T) {
 		n, _ := runtimeNode(t)
