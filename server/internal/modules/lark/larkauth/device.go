@@ -43,12 +43,10 @@ func (u *UserAuth) DeviceBegin(ctx context.Context, app larksyncwire.App, scopes
 	if err != nil {
 		return larksyncwire.DeviceChallenge{}, err
 	}
-	page := strings.TrimSpace(out.VerificationURIComplete)
-	if page == "" && out.VerificationURI != "" && out.UserCode != "" {
-		page = strings.TrimRight(strings.TrimSpace(out.VerificationURI), "/") + "?user_code=" + url.QueryEscape(out.UserCode)
-	}
+	userCode := strings.TrimSpace(out.UserCode)
+	page := verificationPage(out.VerificationURIComplete, out.VerificationURI, userCode)
 	if status/100 != 2 || out.Code != 0 || out.Error != "" || strings.TrimSpace(out.DeviceCode) == "" || page == "" {
-		e := statusError("device", status, h, out.Code)
+		e := u.statusError("device", status, h, out.Code)
 		e.Msg = cmp.Or(strings.Join(nonEmpty(out.Error, out.ErrorDescription, out.Msg), " "), "no device code or page in the answer")
 		if e.Kind == larksyncwire.ErrKindOther && out.Error == "invalid_scope" {
 			e.Kind = larksyncwire.ErrKindScope
@@ -58,10 +56,40 @@ func (u *UserAuth) DeviceBegin(ctx context.Context, app larksyncwire.App, scopes
 	return larksyncwire.DeviceChallenge{
 		DeviceCode: strings.TrimSpace(out.DeviceCode),
 		URL:        page,
-		UserCode:   out.UserCode,
+		UserCode:   userCode,
 		ExpiresIn:  out.ExpiresIn,
 		Interval:   out.Interval,
 	}, nil
+}
+
+func verificationPage(complete, base, userCode string) string {
+	if p := strings.TrimSpace(complete); p != "" {
+		if validHTTPURL(p) {
+			return p
+		}
+		return ""
+	}
+	base = strings.TrimSpace(base)
+	if base == "" || userCode == "" || !validHTTPURL(base) {
+		return ""
+	}
+	parsed, err := url.Parse(base)
+	if err != nil {
+		return ""
+	}
+	parsed.Path = strings.TrimRight(parsed.Path, "/")
+	q := parsed.Query()
+	q.Set("user_code", userCode)
+	parsed.RawQuery = q.Encode()
+	return parsed.String()
+}
+
+func validHTTPURL(raw string) bool {
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Host == "" {
+		return false
+	}
+	return strings.EqualFold(parsed.Scheme, "https") || strings.EqualFold(parsed.Scheme, "http")
 }
 
 // DevicePoll asks once whether the device authorization deviceCode was confirmed. Waiting, slowing down, a code that
@@ -88,7 +116,7 @@ func (u *UserAuth) DevicePoll(ctx context.Context, app larksyncwire.App, deviceC
 		return larksyncwire.DevicePoll{Status: larksyncwire.DeviceDenied}, nil
 	}
 	if ans.failed(status) {
-		e := tokenError("device poll", status, h, ans)
+		e := u.tokenError("device poll", status, h, ans)
 		if e.Kind == larksyncwire.ErrKindRateLimited || e.Kind == larksyncwire.ErrKindTransient {
 			return larksyncwire.DevicePoll{}, e // asked again on the next poll
 		}

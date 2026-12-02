@@ -78,7 +78,7 @@ func (u *UserAuth) Exchange(ctx context.Context, app larksyncwire.App, code, red
 		return larksyncwire.Token{}, err
 	}
 	if ans.failed(status) {
-		return larksyncwire.Token{}, tokenError("exchange", status, h, ans)
+		return larksyncwire.Token{}, u.tokenError("exchange", status, h, ans)
 	}
 	tok := u.tokenFrom(ans, "")
 	// Whose token it is decides which account it binds: without it the authorization is no use.
@@ -103,7 +103,7 @@ func (u *UserAuth) Refresh(ctx context.Context, app larksyncwire.App, refreshTok
 		return larksyncwire.Token{}, err
 	}
 	if ans.failed(status) {
-		return larksyncwire.Token{}, tokenError("refresh", status, h, ans)
+		return larksyncwire.Token{}, u.tokenError("refresh", status, h, ans)
 	}
 	tok := u.tokenFrom(ans, refreshToken)
 	_ = u.identify(ctx, app, &tok)
@@ -163,7 +163,7 @@ func (u *UserAuth) do(req *http.Request, op string, out any) (int, http.Header, 
 		return resp.StatusCode, resp.Header, &larksyncwire.Error{Kind: larksyncwire.ErrKindTransient, Op: op, Msg: err.Error()}
 	}
 	if err := json.Unmarshal(raw, out); err != nil {
-		e := statusError(op, resp.StatusCode, resp.Header, 0)
+		e := u.statusError(op, resp.StatusCode, resp.Header, 0)
 		e.Msg = fmt.Sprintf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw[:min(len(raw), 200)])))
 		return resp.StatusCode, resp.Header, e
 	}
@@ -171,8 +171,8 @@ func (u *UserAuth) do(req *http.Request, op string, out any) (int, http.Header, 
 }
 
 // tokenError is a failed token answer as an *larksyncwire.Error.
-func tokenError(op string, status int, h http.Header, a tokenAnswer) *larksyncwire.Error {
-	e := statusError(op, status, h, a.Code)
+func (u *UserAuth) tokenError(op string, status int, h http.Header, a tokenAnswer) *larksyncwire.Error {
+	e := u.statusError(op, status, h, a.Code)
 	e.Code = a.Code
 	e.Msg = strings.TrimSpace(strings.Join(nonEmpty(a.Error, a.ErrorDescription, a.Msg), " "))
 	if e.Kind == larksyncwire.ErrKindRateLimited || e.Kind == larksyncwire.ErrKindTransient {
@@ -191,12 +191,12 @@ func tokenError(op string, status int, h http.Header, a tokenAnswer) *larksyncwi
 
 // statusError classifies an answer by its status and the platform's code alone: a rate limit (with the wait it asked
 // for), a server failure, or another failure the caller may narrow down.
-func statusError(op string, status int, h http.Header, code int) *larksyncwire.Error {
+func (u *UserAuth) statusError(op string, status int, h http.Header, code int) *larksyncwire.Error {
 	e := &larksyncwire.Error{Kind: larksyncwire.ErrKindOther, Op: op, Code: code}
 	switch {
 	case status == http.StatusTooManyRequests || code == codeRateLimited:
 		e.Kind = larksyncwire.ErrKindRateLimited
-		e.RetryAfter = retryAfter(h)
+		e.RetryAfter = retryAfter(h, u.now())
 	case status >= 500:
 		e.Kind = larksyncwire.ErrKindTransient
 	}
@@ -204,12 +204,22 @@ func statusError(op string, status int, h http.Header, code int) *larksyncwire.E
 }
 
 // retryAfter is the wait a throttled answer asks for: the gateway's x-ogw-ratelimit-reset (seconds until its window
-// resets) or a standard Retry-After in seconds, whichever is longer; 0 when neither says.
-func retryAfter(h http.Header) time.Duration {
+// resets) or a standard Retry-After (seconds or HTTP-date), whichever is longer; 0 when neither says.
+func retryAfter(h http.Header, now time.Time) time.Duration {
 	var after time.Duration
 	for _, k := range []string{"Retry-After", "X-Ogw-Ratelimit-Reset"} {
-		if secs, err := strconv.Atoi(strings.TrimSpace(h.Get(k))); err == nil && secs > 0 {
+		v := strings.TrimSpace(h.Get(k))
+		if v == "" {
+			continue
+		}
+		if secs, err := strconv.Atoi(v); err == nil && secs > 0 {
 			after = max(after, time.Duration(secs)*time.Second)
+			continue
+		}
+		if k == "Retry-After" {
+			if t, err := http.ParseTime(v); err == nil && t.After(now) {
+				after = max(after, t.Sub(now))
+			}
 		}
 	}
 	return after
@@ -278,7 +288,7 @@ func (u *UserAuth) userInfo(ctx context.Context, app larksyncwire.App, tok *lark
 		return err
 	}
 	if status/100 != 2 || out.Code != 0 || out.Data.OpenID == "" {
-		e := statusError("user info", status, h, out.Code)
+		e := u.statusError("user info", status, h, out.Code)
 		e.Msg = strings.TrimSpace(out.Msg)
 		switch {
 		case e.Kind != larksyncwire.ErrKindOther:

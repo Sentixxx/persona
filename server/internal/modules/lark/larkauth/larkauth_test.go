@@ -574,3 +574,65 @@ func TestConfigureRedirect(t *testing.T) {
 		t.Fatalf("private: %+v", rep)
 	}
 }
+
+func TestDeviceBeginURLValidationAndRetryAfterHTTPDate(t *testing.T) {
+	t.Run("verification_uri with existing query preserves parameters and trims user_code", func(t *testing.T) {
+		f := newFakePlatform(t)
+		f.handle(devicePath, func(w http.ResponseWriter, r *http.Request) {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"device_code":      "dev-query",
+				"user_code":        "  WXYZ-1234  ",
+				"verification_uri": "https://accounts.example.com/device/?app_id=cli_test",
+				"expires_in":       600,
+				"interval":         5,
+			})
+		})
+		ch, err := f.auth().DeviceBegin(t.Context(), testApp, []string{"offline_access"})
+		if err != nil {
+			t.Fatalf("DeviceBegin error = %v", err)
+		}
+		u, err := url.Parse(ch.URL)
+		if err != nil {
+			t.Fatalf("url.Parse(%q): %v", ch.URL, err)
+		}
+		if got := u.Query().Get("app_id"); got != "cli_test" {
+			t.Fatalf("app_id query = %q, want cli_test (url=%q)", got, ch.URL)
+		}
+		if got := u.Query().Get("user_code"); got != "WXYZ-1234" {
+			t.Fatalf("user_code query = %q, want WXYZ-1234 (url=%q)", got, ch.URL)
+		}
+		if ch.UserCode != "WXYZ-1234" {
+			t.Fatalf("UserCode = %q, want WXYZ-1234", ch.UserCode)
+		}
+	})
+
+	t.Run("whitespace or non-HTTP verification URLs are rejected", func(t *testing.T) {
+		for _, payload := range []map[string]any{
+			{"device_code": "d1", "user_code": "ABCD", "verification_uri": "   "},
+			{"device_code": "d2", "user_code": "   ", "verification_uri": "https://accounts.example.com/device"},
+			{"device_code": "d3", "user_code": "ABCD", "verification_uri_complete": "javascript:alert(1)"},
+			{"device_code": "d4", "user_code": "ABCD", "verification_uri": "/relative/device"},
+		} {
+			f := newFakePlatform(t)
+			f.handle(devicePath, func(w http.ResponseWriter, r *http.Request) {
+				writeJSON(w, http.StatusOK, payload)
+			})
+			if ch, err := f.auth().DeviceBegin(t.Context(), testApp, []string{"offline_access"}); err == nil {
+				t.Fatalf("expected invalid payload %v to fail, got %+v", payload, ch)
+			}
+		}
+	})
+
+	t.Run("HTTP-date Retry-After header populates RetryAfter against UserAuth clock", func(t *testing.T) {
+		f := newFakePlatform(t)
+		f.handle(tokenPath, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Retry-After", testNow.Add(9*time.Second).UTC().Format(http.TimeFormat))
+			writeJSON(w, http.StatusTooManyRequests, map[string]any{"code": 99991400, "msg": "throttled"})
+		})
+		_, err := f.auth().Refresh(t.Context(), testApp, "r-1")
+		le := errKind(t, err)
+		if le.Kind != larksyncwire.ErrKindRateLimited || le.RetryAfter != 9*time.Second {
+			t.Fatalf("error = %+v, want rate_limited with RetryAfter 9s", le)
+		}
+	})
+}
