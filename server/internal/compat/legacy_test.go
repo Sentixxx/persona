@@ -196,3 +196,83 @@ func TestFindAndStripContextBlocksEdgeCases(t *testing.T) {
 		t.Fatalf("expected 0 blocks, got %+v", got)
 	}
 }
+
+func TestCompatHeaderCaseProjectionBoundsAndMCPHardening(t *testing.T) {
+	t.Run("case_insensitive_header_conflict_and_nil_safety", func(t *testing.T) {
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Fatalf("nil http.Header panicked: %v", r)
+				}
+			}()
+			if Header(nil, "x-persona-op-id") != "" || HeaderConflict(nil, "x-persona-op-id") {
+				t.Fatal("nil header reported value or conflict")
+			}
+			SetHeader(nil, "x-persona-op-id", "v")
+			DelHeader(nil, "x-persona-op-id")
+		}()
+
+		h := http.Header{
+			"X-Persona-Op-Id": {"canon-id"},
+			"X-Jarvis-Op-Id":  {"legacy-id"},
+		}
+		if !HeaderConflict(h, "x-persona-op-id") {
+			t.Fatal("HeaderConflict missed conflict when queried with lowercase x-persona-op-id")
+		}
+		if !HeaderConflict(h, "X-Jarvis-Op-Id") {
+			t.Fatal("HeaderConflict missed conflict when queried with X-Jarvis-Op-Id")
+		}
+		if got := Header(http.Header{"X-Jarvis-Op-Id": {"legacy-only"}}, "x-persona-op-id"); got != "legacy-only" {
+			t.Fatalf("Header lowercase lookup = %q, want legacy-only", got)
+		}
+		DelHeader(h, "x-persona-op-id")
+		if len(h) != 0 {
+			t.Fatalf("DelHeader lowercase left entries: %v", h)
+		}
+	})
+
+	t.Run("project_json_preserves_multi_value_streams_and_decodes_unicode_escapes", func(t *testing.T) {
+		ndjson := []byte("{\"target_kind\":\"persona\"}\n{\"id\":\"second-line\"}\n")
+		if got := ProjectJSON(ndjson, false); !bytes.Equal(got, ndjson) || Projects(ndjson) {
+			t.Fatalf("ProjectJSON truncated multi-value input: %q", got)
+		}
+
+		escaped := []byte(`{"target_kind":"\u0070ersona","tool_name":"\u0070ersona_settings"}`)
+		projected := ProjectJSON(escaped, false)
+		var decoded map[string]string
+		if err := json.Unmarshal(projected, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		if decoded["target_kind"] != MCPServer || decoded["tool_name"] != SettingsTool || !Projects(escaped) {
+			t.Fatalf("ProjectJSON missed unicode-escaped values: %v", decoded)
+		}
+	})
+
+	t.Run("mcp_registration_removes_stale_alias_mirrors_json_env_and_parses_codex_pairs", func(t *testing.T) {
+		var servers map[string]any
+		rawConfig := `{"persona":{"command":"personad","env":{"PERSONA_SESSION_ID":"s1","JARVIS_SESSION_ID":"old"}},"jarvis":{"command":"stale"}}`
+		if err := json.Unmarshal([]byte(rawConfig), &servers); err != nil {
+			t.Fatal(err)
+		}
+		MCPRegistrationServers(servers, false)
+		if _, exists := servers[MCPServer]; exists {
+			t.Fatalf("MCPRegistrationServers(legacy=false) kept stale %s entry: %v", MCPServer, servers)
+		}
+		envAny := servers["persona"].(map[string]any)["env"].(map[string]any)
+		if envAny["JARVIS_SESSION_ID"] != "s1" || envAny["PERSONA_SESSION_ID"] != "s1" {
+			t.Fatalf("JSON-decoded env map was not mirrored: %v", envAny)
+		}
+
+		// First -c has value "-c", so the third element is a positional arg, not a -c value.
+		args := []string{"-c", "-c", "mcp_servers.persona.command=personad"}
+		if got := CodexMCPAliases(args); !reflect.DeepEqual(got, args) {
+			t.Fatalf("CodexMCPAliases misparsed -c value '-c': %v", got)
+		}
+		validArgs := []string{"-c", "mcp_servers.persona.command=\"personad\""}
+		once := CodexMCPAliases(validArgs)
+		twice := CodexMCPAliases(once)
+		if !reflect.DeepEqual(once, twice) {
+			t.Fatalf("CodexMCPAliases duplicated alias on second pass: %v vs %v", once, twice)
+		}
+	})
+}

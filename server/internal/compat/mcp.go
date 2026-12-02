@@ -29,17 +29,42 @@ func AddMCPAliases(servers map[string]any) map[string]any {
 // peers retain the alias; negotiated assistant starts, including resumes, use only
 // Persona. Extension namespaces and their permission scopes never change.
 func MCPRegistrationServers(servers map[string]any, legacy bool) map[string]any {
+	if servers == nil {
+		return nil
+	}
 	builtin := servers["persona"]
 	if builtin == nil {
+		if !legacy {
+			delete(servers, MCPServer)
+		}
 		return servers
 	}
 	if config, ok := builtin.(map[string]any); ok {
-		if env, ok := config["env"].(map[string]string); ok {
+		switch env := config["env"].(type) {
+		case map[string]string:
 			config["env"] = EnvironmentMap(env)
+		case map[string]any:
+			strEnv := make(map[string]string, len(env))
+			for k, v := range env {
+				if s, ok := v.(string); ok {
+					strEnv[k] = s
+				}
+			}
+			mirrored := EnvironmentMap(strEnv)
+			outEnv := make(map[string]any, len(env)+len(mirrored))
+			for k, v := range env {
+				outEnv[k] = v
+			}
+			for k, v := range mirrored {
+				outEnv[k] = v
+			}
+			config["env"] = outEnv
 		}
 	}
 	if legacy {
 		servers[MCPServer] = builtin
+	} else {
+		delete(servers, MCPServer)
 	}
 	return servers
 }
@@ -100,9 +125,26 @@ func MCPToolIdentity(name string) string {
 
 func CodexMCPAliases(args []string) []string {
 	out := append([]string(nil), args...)
+	hasConfig := func(target string) bool {
+		for i := 0; i+1 < len(out); i++ {
+			if out[i] == "-c" {
+				if out[i+1] == target {
+					return true
+				}
+				i++
+			}
+		}
+		return false
+	}
 	for i := 0; i+1 < len(args); i++ {
-		if args[i] == "-c" && strings.HasPrefix(args[i+1], "mcp_servers.persona.") {
-			out = append(out, "-c", strings.Replace(args[i+1], "mcp_servers.persona.", "mcp_servers."+MCPServer+".", 1))
+		if args[i] == "-c" {
+			if strings.HasPrefix(args[i+1], "mcp_servers.persona.") {
+				alias := strings.Replace(args[i+1], "mcp_servers.persona.", "mcp_servers."+MCPServer+".", 1)
+				if !hasConfig(alias) {
+					out = append(out, "-c", alias)
+				}
+			}
+			i++
 		}
 	}
 	return out

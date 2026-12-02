@@ -127,15 +127,36 @@ func LegacyURL(value string) string {
 	return value
 }
 func LegacySource(name string) string { return proto.LegacyLauncherSource(name) }
-func HeaderName(name string) string   { return strings.Replace(name, "X-Persona-", "X-Jarvis-", 1) }
+func headerPair(name string) (canonical, legacy string) {
+	canon := http.CanonicalHeaderKey(name)
+	if rest, ok := strings.CutPrefix(canon, "X-Persona-"); ok {
+		return canon, "X-Jarvis-" + rest
+	}
+	if rest, ok := strings.CutPrefix(canon, "X-Jarvis-"); ok {
+		return "X-Persona-" + rest, canon
+	}
+	return canon, canon
+}
+
+func HeaderName(name string) string {
+	canon := http.CanonicalHeaderKey(name)
+	if rest, ok := strings.CutPrefix(canon, "X-Persona-"); ok {
+		return "X-Jarvis-" + rest
+	}
+	return strings.Replace(name, "X-Persona-", "X-Jarvis-", 1)
+}
 
 // Header reads the canonical value first. Callers must reject ambiguous aliases
 // for security-sensitive headers before authorization or side-effect admission.
 func Header(h http.Header, name string) string {
-	if v := h.Get(name); v != "" {
+	if h == nil {
+		return ""
+	}
+	canonical, legacy := headerPair(name)
+	if v := h.Get(canonical); v != "" {
 		return v
 	}
-	return h.Get(HeaderName(name))
+	return h.Get(legacy)
 }
 func AdminCookieNames(secure bool) []string {
 	if secure {
@@ -143,10 +164,31 @@ func AdminCookieNames(secure bool) []string {
 	}
 	return []string{"persona_admin", "jarvis_admin"}
 }
-func DelHeader(h http.Header, name string)        { h.Del(name); h.Del(HeaderName(name)) }
-func SetHeader(h http.Header, name, value string) { h.Set(name, value); h.Set(HeaderName(name), value) }
+func DelHeader(h http.Header, name string) {
+	if h == nil {
+		return
+	}
+	canonical, legacy := headerPair(name)
+	h.Del(canonical)
+	h.Del(legacy)
+}
+func SetHeader(h http.Header, name, value string) {
+	if h == nil {
+		return
+	}
+	canonical, legacy := headerPair(name)
+	h.Set(canonical, value)
+	h.Set(legacy, value)
+}
 func HeaderConflict(h http.Header, name string) bool {
-	a, b := h.Get(name), h.Get(HeaderName(name))
+	if h == nil {
+		return false
+	}
+	canonical, legacy := headerPair(name)
+	if canonical == legacy {
+		return false
+	}
+	a, b := h.Get(canonical), h.Get(legacy)
 	return a != "" && b != "" && a != b
 }
 func ContextPattern() string { return `(?:jarvis|persona)-context` }
