@@ -263,6 +263,8 @@ go server/internal/preview core
 go server/internal/procinfo core
 go server/internal/procs core
 go server/internal/promptcontent core
+go server/internal/project core
+go server/internal/project/projectadapt core
 go server/internal/prompts core
 go server/internal/proto core
 go server/internal/proxyproto core

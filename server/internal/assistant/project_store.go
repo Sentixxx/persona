@@ -1,0 +1,273 @@
+package assistant
+
+import (
+	"cmp"
+	"context"
+	"maps"
+	"slices"
+	"sync"
+
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
+)
+
+type projectStore interface {
+	ListProjects(context.Context) ([]assistantwire.ProjectRecord, error)
+	GetProject(context.Context, assistantwire.ProjectID) (assistantwire.ProjectRecord, error)
+	CreateProject(context.Context, assistantwire.ProjectRecord) (assistantwire.ProjectRecord, error)
+	UpdateProject(context.Context, assistantwire.ProjectRecord) (assistantwire.ProjectRecord, error)
+	GetProjectAssignment(context.Context, db.ProjectSubject) (assistantwire.ProjectAssignment, error)
+	ListProjectAssignments(context.Context, assistantwire.ProjectID, string, string, assistantwire.ProjectSubjectID, int) ([]assistantwire.ProjectAssignment, error)
+	AssignProject(context.Context, db.ProjectFiling, string,
+		func(*assistantwire.ProjectAssignment, assistantwire.ProjectAssignment) (assistantwire.ProjectAssignmentChange, error),
+	) (assistantwire.ProjectAssignmentChange, error)
+	ImportProjects(context.Context, string, db.ProjectImportPlan, func([]assistantwire.ProjectRecord) []db.ProjectFiling) error
+}
+
+func (s *Service) projectStore() projectStore {
+	if st, ok := s.store().(interface{ Projects() db.ProjectStore }); ok {
+		return st.Projects()
+	}
+	return &s.projects
+}
+
+// projectBook is the fallback when the assistant runs without Postgres.
+type projectBook struct {
+	mu          sync.Mutex
+	projects    map[assistantwire.ProjectID]assistantwire.ProjectRecord
+	assignments map[[2]string]assistantwire.ProjectAssignment
+	events      []projectEvent
+	imports     map[string]map[string]string
+}
+
+type projectEvent struct {
+	assignment assistantwire.ProjectAssignment
+	from       assistantwire.ProjectID
+	actor      string
+	superseded *assistantwire.ProjectAssignment
+}
+
+func (b *projectBook) ListProjects(_ context.Context) ([]assistantwire.ProjectRecord, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	out := make([]assistantwire.ProjectRecord, 0, len(b.projects))
+	for _, id := range slices.Sorted(maps.Keys(b.projects)) {
+		out = append(out, cloneProject(b.projects[id]))
+	}
+	return out, nil
+}
+
+func (b *projectBook) GetProject(_ context.Context, id assistantwire.ProjectID) (assistantwire.ProjectRecord, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	p, ok := b.projects[id]
+	if !ok {
+		return p, db.ErrProjectNotFound
+	}
+	return cloneProject(p), nil
+}
+
+func (b *projectBook) CreateProject(_ context.Context, p assistantwire.ProjectRecord) (assistantwire.ProjectRecord, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.createLocked(p)
+}
+
+func (b *projectBook) createLocked(p assistantwire.ProjectRecord) (assistantwire.ProjectRecord, error) {
+	if _, exists := b.projects[p.ID]; exists {
+		return assistantwire.ProjectRecord{}, db.ErrProjectConflict
+	}
+	if len(b.projects) >= assistantwire.ProjectLimit {
+		return assistantwire.ProjectRecord{}, db.ErrProjectLimit
+	}
+	if err := db.ValidateProjectLinks(p, b.projects); err != nil {
+		return assistantwire.ProjectRecord{}, err
+	}
+	if b.projects == nil {
+		b.projects = make(map[assistantwire.ProjectID]assistantwire.ProjectRecord)
+	}
+	p.Revision, p.UpdatedAt = 1, p.CreatedAt
+	b.projects[p.ID] = cloneProject(p)
+	return cloneProject(p), nil
+}
+
+func (b *projectBook) UpdateProject(_ context.Context, p assistantwire.ProjectRecord) (assistantwire.ProjectRecord, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	old, ok := b.projects[p.ID]
+	if !ok {
+		return assistantwire.ProjectRecord{}, db.ErrProjectNotFound
+	}
+	if p.Revision != old.Revision {
+		return assistantwire.ProjectRecord{}, db.ErrProjectConflict
+	}
+	if err := db.ValidateProjectLinks(p, b.projects); err != nil {
+		return assistantwire.ProjectRecord{}, err
+	}
+	p.Revision++
+	p.CreatedAt = old.CreatedAt
+	if p.UpdatedAt.Before(old.UpdatedAt) {
+		p.UpdatedAt = old.UpdatedAt
+	}
+	b.projects[p.ID] = cloneProject(p)
+	return cloneProject(p), nil
+}
+
+func cloneProject(p assistantwire.ProjectRecord) assistantwire.ProjectRecord {
+	p.Aliases = slices.Clone(p.Aliases)
+	p.Signals.Folders = slices.Clone(p.Signals.Folders)
+	p.Signals.Repos = slices.Clone(p.Signals.Repos)
+	p.Signals.ExternalRefs = slices.Clone(p.Signals.ExternalRefs)
+	p.Signals.Keywords = slices.Clone(p.Signals.Keywords)
+	return p
+}
+
+func (b *projectBook) GetProjectAssignment(_ context.Context, subject db.ProjectSubject) (assistantwire.ProjectAssignment, error) {
+	if _, id := subject.Canonical(); id == "" {
+		return assistantwire.ProjectAssignment{}, db.ErrProjectSubject
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	winner, losers := b.projectSubjectRows(subject)
+	if winner.SubjectID == "" {
+		return winner, db.ErrProjectNotFound
+	}
+	return b.reconcileProjectSubject(subject, winner, losers), nil
+}
+
+func (b *projectBook) ListProjectAssignments(_ context.Context, projectID assistantwire.ProjectID, kind, afterKind string, afterID assistantwire.ProjectSubjectID, limit int) ([]assistantwire.ProjectAssignment, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	rows := make([]assistantwire.ProjectAssignment, 0)
+	for key, a := range b.assignments {
+		if kind != "" && key[0] != kind || key[0] < afterKind || key[0] == afterKind && key[1] <= string(afterID) {
+			continue
+		}
+		if projectID == "" {
+			if a.State != "suggested" && a.State != "unassigned" {
+				continue
+			}
+		} else if a.ProjectID != projectID || a.State != "assigned" {
+			continue
+		}
+		rows = append(rows, a)
+	}
+	slices.SortFunc(rows, func(a, b assistantwire.ProjectAssignment) int {
+		return cmp.Or(cmp.Compare(a.SubjectKind, b.SubjectKind), cmp.Compare(a.SubjectID, b.SubjectID))
+	})
+	return rows[:min(len(rows), limit)], nil
+}
+
+func (b *projectBook) AssignProject(_ context.Context, filing db.ProjectFiling, actor string,
+	decide func(*assistantwire.ProjectAssignment, assistantwire.ProjectAssignment) (assistantwire.ProjectAssignmentChange, error),
+) (assistantwire.ProjectAssignmentChange, error) {
+	subject, proposed := filing.Subject(), filing.Assignment()
+	if _, id := subject.Canonical(); id == "" {
+		return assistantwire.ProjectAssignmentChange{}, db.ErrProjectSubject
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	winner, losers := b.projectSubjectRows(subject)
+	var old *assistantwire.ProjectAssignment
+	if winner.SubjectID != "" {
+		current := subject.Bind(winner)
+		if current.Locked && proposed.Source != "user" {
+			return assistantwire.ProjectAssignmentChange{Assignment: b.reconcileProjectSubject(subject, winner, losers)}, nil
+		}
+		old = &current
+	}
+	next, err := decide(old, proposed)
+	if err != nil {
+		return next, err
+	}
+	if next.Changed && next.Assignment.ProjectID != "" {
+		if _, exists := b.projects[next.Assignment.ProjectID]; !exists {
+			return assistantwire.ProjectAssignmentChange{}, db.ErrProjectNotFound
+		}
+	}
+	b.reconcileProjectSubject(subject, winner, losers)
+	if next.Changed {
+		next.Assignment = b.recordLocked(subject, next.Assignment, winner.ProjectID, actor)
+	}
+	return next, nil
+}
+
+func (b *projectBook) projectSubjectRows(subject db.ProjectSubject) (assistantwire.ProjectAssignment, []assistantwire.ProjectAssignment) {
+	kind, _ := subject.Canonical()
+	ids := subject.StorageIDs()
+	rows := make([]assistantwire.ProjectAssignment, 0, len(ids))
+	for _, id := range ids {
+		if a, ok := b.assignments[[2]string{kind, id}]; ok {
+			rows = append(rows, a)
+		}
+	}
+	return subject.Reconcile(rows)
+}
+
+func (b *projectBook) reconcileProjectSubject(subject db.ProjectSubject, winner assistantwire.ProjectAssignment, losers []assistantwire.ProjectAssignment) assistantwire.ProjectAssignment {
+	if winner.SubjectID == "" {
+		return winner
+	}
+	canonical := subject.Bind(winner)
+	for _, loser := range losers {
+		delete(b.assignments, [2]string{loser.SubjectKind, string(loser.SubjectID)})
+		b.events = append(b.events, projectEvent{
+			assignment: canonical, from: loser.ProjectID, actor: db.ProjectAliasReconciliationActor, superseded: &loser,
+		})
+	}
+	if winner.SubjectID != canonical.SubjectID {
+		delete(b.assignments, [2]string{winner.SubjectKind, string(winner.SubjectID)})
+		b.assignments[[2]string{canonical.SubjectKind, string(canonical.SubjectID)}] = canonical
+	}
+	return canonical
+}
+
+func (b *projectBook) recordLocked(subject db.ProjectSubject, a assistantwire.ProjectAssignment, from assistantwire.ProjectID, actor string) assistantwire.ProjectAssignment {
+	a = subject.Bind(a)
+	if b.assignments == nil {
+		b.assignments = make(map[[2]string]assistantwire.ProjectAssignment)
+	}
+	b.assignments[[2]string{a.SubjectKind, string(a.SubjectID)}] = a
+	b.events = append(b.events, projectEvent{assignment: a, from: from, actor: actor})
+	return a
+}
+
+func (b *projectBook) ImportProjects(_ context.Context, marker string, plan db.ProjectImportPlan, filings func([]assistantwire.ProjectRecord) []db.ProjectFiling) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if _, done := b.imports[marker]; done {
+		return nil
+	}
+	projects, failures := plan(slices.Collect(maps.Keys(b.projects)))
+	staged := projectBook{projects: maps.Clone(b.projects), assignments: maps.Clone(b.assignments)}
+	inserted := make([]assistantwire.ProjectRecord, 0, len(projects))
+	for _, p := range projects {
+		saved, err := staged.createLocked(p)
+		if err != nil {
+			return err
+		}
+		inserted = append(inserted, saved)
+	}
+	for _, filing := range filings(inserted) {
+		subject, a := filing.Subject(), filing.Assignment()
+		if err := db.ValidateProjectImportAssignment(a); err != nil {
+			return err
+		}
+		winner, losers := staged.projectSubjectRows(subject)
+		if winner.SubjectID != "" {
+			staged.reconcileProjectSubject(subject, winner, losers)
+			continue
+		}
+		if _, exists := staged.projects[a.ProjectID]; a.ProjectID != "" && !exists {
+			return db.ErrProjectNotFound
+		}
+		staged.recordLocked(subject, a, "", "import")
+	}
+	b.projects, b.assignments = staged.projects, staged.assignments
+	b.events = append(b.events, staged.events...)
+	if b.imports == nil {
+		b.imports = make(map[string]map[string]string)
+	}
+	b.imports[marker] = maps.Clone(failures)
+	return nil
+}
