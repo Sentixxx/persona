@@ -1571,6 +1571,19 @@ with the ordinary `{"answers":{"<original question text>":"<option label>"}}`; t
 the persisted report. Send uses a normal source-session message (resuming a stopped source at the owner's explicit
 request), while Dismiss sends nothing. Review cards have no notification quick answer and expire after seven days.
 
+### Gated command summaries
+
+A permission interaction raised by the node's command gate may include `gated_command`. Its `risk` is `read` when
+the node can classify the command as a read, `write` when it detects a write, or `unknown` when it cannot verify
+either. The optional `script` flag marks a whole-command approval. `line_count`, `interpreters`, `references`, and
+`local_files` describe clues in the submitted text. References can appear in code the node cannot follow, so they
+do not establish what will execute.
+
+The node derives these fields from the actual command and discards values supplied by Agent runtimes. The metadata
+is for display and carries no approval authority. Web renders the risk and clues in its interface language and
+discloses the unchanged `tool_input` on request. Older clients can ignore the optional field and still receive
+`summary` and the original review material.
+
 ### Editable Lark approval text
 
 Only the Claude Code Bash `PreToolUse` gate, a local `assistant_environment` runtime's command gate (`runtimeAssistantCommandGate`, such as Antigravity), and the node's MCP command-gate tool (`assistantGateTool`) declare `editable_text`, and only for one static, proxy-authenticated Lark message send/reply whose JSON object has a non-empty top-level `text`. Codex, remote or non-`assistant_environment` Bash runtimes, lark-cli, file-backed or dynamic bodies, multi-call commands and non-message routes keep the ordinary permission card. The field carries the current text alone: no route, method, query, recipient, mention or tool argument is editable.

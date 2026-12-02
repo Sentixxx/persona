@@ -526,6 +526,9 @@ func (s *Service) nodeInteraction(ctx context.Context, ix proto.Interaction) (pr
 	ix.OwnerApprovalPhrases = nil
 	ix.NoHandBack = false
 	ix.OutwardWrite = ix.OutwardWrite && ix.Kind == proto.IxPermission
+	if ix.Kind != proto.IxPermission {
+		ix.GatedCommand = nil
+	}
 	ix.DecisionClass = ""
 	ix.SenderOptions, ix.DefaultSender = nil, ""
 	if reservedCard(ix) {

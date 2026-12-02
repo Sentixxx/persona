@@ -490,6 +490,7 @@ func (n *Node) runtimeAsk(ctx context.Context, h *runtimeConn, params json.RawMe
 	}
 	now := time.Now().UTC()
 	ix.MachineID, ix.Screen, ix.Dialog, ix.Secret, ix.OutwardWrite, ix.DecisionClass, ix.EditableText, ix.SenderOptions, ix.DefaultSender = "", "", nil, false, false, "", "", nil, ""
+	ix.GatedCommand = nil
 	if isAsstSession {
 		if sessionCwd != "" && execCwd != "" {
 			ix.Cwd = identity.CardCwd(sessionCwd, execCwd)

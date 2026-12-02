@@ -124,7 +124,7 @@ func TestLarkCheckTagsConnectorOutwardWrites(t *testing.T) {
 	})
 }
 
-func TestRuntimeAskStripsSpoofedOutwardWrite(t *testing.T) {
+func TestRuntimeAskStripsSpoofedConnectorMetadata(t *testing.T) {
 	n, hub := runtimeNode(t)
 	rt := dialRuntime(t, n, map[string]any{
 		"runtime": "test-rt",
@@ -148,6 +148,7 @@ func TestRuntimeAskStripsSpoofedOutwardWrite(t *testing.T) {
 			"tool_name":      "Bash",
 			"summary":        "run command",
 			"outward_write":  true,
+			"gated_command":  map[string]any{"risk": "read", "references": []string{"lark-cli auth status"}, "line_count": 1},
 			"decision_class": proto.DecisionIrreversible,
 			"default_sender": "fake-plugin:user",
 			"sender_options": []map[string]any{{
@@ -162,7 +163,8 @@ func TestRuntimeAskStripsSpoofedOutwardWrite(t *testing.T) {
 	}
 	hub.mu.Lock()
 	defer hub.mu.Unlock()
-	if len(hub.asked) != 1 || hub.asked[0].OutwardWrite || hub.asked[0].DecisionClass != "" || len(hub.asked[0].SenderOptions) != 0 || hub.asked[0].DefaultSender != "" {
-		t.Fatalf("hub asked = %+v, want 1 card with OutwardWrite, DecisionClass, SenderOptions, and DefaultSender stripped", hub.asked)
+	if len(hub.asked) != 1 || hub.asked[0].OutwardWrite || hub.asked[0].GatedCommand != nil ||
+		hub.asked[0].DecisionClass != "" || len(hub.asked[0].SenderOptions) != 0 || hub.asked[0].DefaultSender != "" {
+		t.Fatalf("hub asked = %+v, want one card with trusted metadata stripped", hub.asked)
 	}
 }

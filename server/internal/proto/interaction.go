@@ -97,6 +97,26 @@ const (
 	AnswerUnconfirmed = "unconfirmed"
 )
 
+// GatedCommandRisk is the node's static assessment for display on a permission card.
+type GatedCommandRisk string
+
+const (
+	GatedCommandRead    GatedCommandRisk = "read"
+	GatedCommandWrite   GatedCommandRisk = "write"
+	GatedCommandUnknown GatedCommandRisk = "unknown"
+)
+
+// GatedCommandSummary describes the command text examined by a node's command gate. References are clues from
+// that text, including mentions in code the gate cannot follow. These fields grant no permission to execute.
+type GatedCommandSummary struct {
+	Risk         GatedCommandRisk `json:"risk"`
+	Script       bool             `json:"script,omitempty"`
+	References   []string         `json:"references,omitempty"`
+	Interpreters []string         `json:"interpreters,omitempty"`
+	LineCount    int              `json:"line_count"`
+	LocalFiles   bool             `json:"local_files,omitempty"`
+}
+
 type Interaction struct {
 	// CanQueueAnswer is advertised by a node that can defer a terminal question without typing.
 	CanQueueAnswer bool `json:"can_queue_answer,omitempty"`
@@ -140,6 +160,8 @@ type Interaction struct {
 	ReviewCount       *int            `json:"review_count,omitempty"`
 	ReviewerSessionID string          `json:"reviewer_session_id,omitempty"`
 	ToolInput         json.RawMessage `json:"tool_input,omitempty"`
+	// GatedCommand is set by the node gate from the submitted command. Runtime-supplied values are discarded.
+	GatedCommand *GatedCommandSummary `json:"gated_command,omitempty"`
 	// PlanThen is the permission mode recorded at a plan-mode start to use after approval; empty on legacy cards.
 	PlanThen string `json:"plan_then,omitempty"`
 	// EditableText is the outgoing body text an eligible Lark send/reply approval card (Claude Code Bash PreToolUse,

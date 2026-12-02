@@ -339,8 +339,8 @@ func larkCallOutwardWrite(gates []proto.CommandGate, c larkCall) bool {
 	return true
 }
 
-// wholeCommandOutwardWrite reports whether a complex-command gate card for title is an outward
-// write as the owner, matching the gate's write wording and excluding read-only or bot-only calls.
+// wholeCommandOutwardWrite conservatively routes a complex-command card to the owner when it could
+// write on their behalf. Its display risk is calculated separately.
 func wholeCommandOutwardWrite(gates []proto.CommandGate, v larkVerdict, write bool, title string) bool {
 	if title == "" || wholeCommandReads(gates, v, write) {
 		return false

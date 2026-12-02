@@ -272,6 +272,7 @@ func TestConnectorGateOutwardWritePushesToOwnerAndCountsAsCategory3(t *testing.T
 		ID: "ix_gate_main", MachineID: "server", SessionID: "conv1", SessionTitle: "Main",
 		Kind: proto.IxPermission, ToolName: "Feishu", Summary: "Send chat message",
 		OutwardWrite: true, CreatedAt: now, ExpiresAt: now.Add(time.Hour),
+		GatedCommand: &proto.GatedCommandSummary{Risk: proto.GatedCommandWrite, LineCount: 1},
 	}
 	mainDone := raiseNode(mainOutward)
 	waitFor(t, "main connector gate outward write pushed", func() bool { return e.pushesOf(mainOutward.ID) == 1 })
@@ -286,6 +287,7 @@ func TestConnectorGateOutwardWritePushesToOwnerAndCountsAsCategory3(t *testing.T
 
 	spoofedQuestion := askQuestion("ix_spoofed_q", "standalone-q")
 	spoofedQuestion.OutwardWrite = true
+	spoofedQuestion.GatedCommand = mainOutward.GatedCommand
 	qDone := raiseNode(spoofedQuestion)
 	waitFor(t, "non-permission card still routed to main", func() bool {
 		return hasRelayFrom(e.s, "conv1", cardAgentQuestion, "interaction_id="+spoofedQuestion.ID)
@@ -295,8 +297,11 @@ func TestConnectorGateOutwardWritePushesToOwnerAndCountsAsCategory3(t *testing.T
 	if n := e.pushesOf(spoofedQuestion.ID); n != 0 {
 		t.Fatalf("spoofed question pushed %d times", n)
 	}
-	if got := e.lastShown(spoofedQuestion.ID); got.OutwardWrite {
-		t.Fatalf("nodeInteraction did not strip OutwardWrite on non-permission card: %+v", got)
+	if got := e.lastShown(spoofedQuestion.ID); got.OutwardWrite || got.GatedCommand != nil {
+		t.Fatalf("nodeInteraction did not strip permission metadata on question card: %+v", got)
+	}
+	if got := e.lastShown(mainOutward.ID).GatedCommand; got == nil || got.Risk != proto.GatedCommandWrite || got.LineCount != 1 {
+		t.Fatalf("nodeInteraction did not preserve gated command facts on permission card: %+v", got)
 	}
 	if hasRelayFrom(e.s, "conv1", cardOutboundWrite, "interaction_id="+agentOutward.ID) {
 		t.Fatal("connector gate outward write was diverted from owner")

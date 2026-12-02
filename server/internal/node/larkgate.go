@@ -217,11 +217,8 @@ func (n *Node) larkCheckOutcome(ctx context.Context, session, cwd, command strin
 			ix.Kind = proto.IxPermission
 			title := wholeCommandTitle(cfg.Gates, v, analysisCommand, g, write)
 			if title != "" {
-				what := "写"
-				if wholeCommandReads(cfg.Gates, v, write) {
-					what = "读"
-				}
-				ix.ToolName, ix.Summary = title, "以你的身份在"+title+"上"+what+"（命令较复杂，整条显示）\n"+prettyBody(command)
+				ix.GatedCommand = summarizeGatedCommand(cfg.Gates, v, command)
+				ix.ToolName, ix.Summary = title, gatedCommandFallback(i18n.From(ctx), ix.GatedCommand, command)
 			} else {
 				// Nothing in the command names a gate or lark-cli: an expansion names a command (`$A POST /api/…`),
 				// which could be anything, the CLI included. Still asked, as the ordinary Bash card it is (#4890).
@@ -276,8 +273,14 @@ func (n *Node) larkCheckOutcome(ctx context.Context, session, cwd, command strin
 		return larkCheckOutcome{decision: "allow", reason: "读操作"}, nil
 	}
 	title := callTitle(cfg.Gates, ask[0])
-	ix.Kind, ix.ToolName, ix.Summary = proto.IxPermission, cmp.Or(title, "Bash"),
-		larkSummaryWithContext(cfg.Gates, ask, n.larkCardContexts(ctx, cfg, ask), i18n.From(ctx))
+	ix.Kind, ix.ToolName = proto.IxPermission, cmp.Or(title, "Bash")
+	ix.GatedCommand = summarizeGatedCommand(cfg.Gates, v, command)
+	lang := i18n.From(ctx)
+	if ix.GatedCommand.Risk == proto.GatedCommandUnknown {
+		ix.Summary = gatedCommandFallback(lang, ix.GatedCommand, command)
+	} else {
+		ix.Summary = larkSummaryWithContext(cfg.Gates, ask, n.larkCardContexts(ctx, cfg, ask), lang)
+	}
 	ix.WriteOperation = slices.ContainsFunc(ask, larkKnownWrite)
 	// The hub remembers these routes for assistant conversations and checks them again on every call.
 	ix.AlwaysKeys = nil
@@ -426,9 +429,8 @@ func callTitle(gates []proto.CommandGate, c larkCall) string {
 	return ""
 }
 
-// wholeCommandReads says whether every call the gate identified is an ordinary read. An opaque non-Lark part may
-// still need the whole-command card, but does not turn those identified reads into writes. Zero calls, an explicit
-// write, an outbound/delete action, an unknown CLI risk or an expanded command name keeps the existing wording.
+// wholeCommandReads checks the calls the gate identified for outward-write routing. The card's display risk
+// separately accounts for parts of the whole command the gate could not classify.
 func wholeCommandReads(gates []proto.CommandGate, v larkVerdict, write bool) bool {
 	if write || v.cliWrite || v.dynamic || len(v.calls) == 0 {
 		return false
