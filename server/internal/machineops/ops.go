@@ -97,6 +97,8 @@ func validatePortsParams(p proto.MachinePortsParams) (proto.MachinePortsParams, 
 	}
 }
 
+const maxProcessesLimit = 300
+
 func validateProcessesParams(p proto.MachineProcessesParams) (proto.MachineProcessesParams, error) {
 	sortBy := strings.ToLower(strings.TrimSpace(p.Sort))
 	switch sortBy {
@@ -107,6 +109,9 @@ func validateProcessesParams(p proto.MachineProcessesParams) (proto.MachineProce
 	}
 	if p.Limit < 0 {
 		return p, errors.New("limit must be non-negative")
+	}
+	if p.Limit > maxProcessesLimit {
+		p.Limit = maxProcessesLimit
 	}
 	p.Query = strings.TrimSpace(p.Query)
 	return p, nil
@@ -121,8 +126,6 @@ func validateServiceLogsParams(p proto.MachineServiceLogsParams) (proto.MachineS
 	if p.Lines < 0 {
 		return p, errors.New("lines must be a positive integer")
 	}
-	if p.Lines > 0 {
-		p.Lines = proto.ClampServiceLogLines(p.Lines)
-	}
+	p.Lines = proto.ClampServiceLogLines(p.Lines)
 	return p, nil
 }
