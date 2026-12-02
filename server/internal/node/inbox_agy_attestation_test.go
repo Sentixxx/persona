@@ -1246,5 +1246,94 @@ func TestAgyInboxAdversarialLifecycleAndMajorInvariants(t *testing.T) {
 	})
 }
 
+func TestAgyAssistantSendInvalidatesItemsFlights(t *testing.T) {
+	n, hub := runtimeNode(t)
+	n.dir = filepath.Join(n.home, ".persona")
+	assistantHub(hub)
+	fr, conn := dialBuiltinAgyForInbox(t, n, "builtin-inst-flight-inval", nil)
+	const sessionID = "agy-flight-1111"
+	cwd := filepath.Join(n.home, ".persona", "assistant")
+	if err := os.MkdirAll(cwd, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	firstItemsStarted := make(chan struct{})
+	releaseFirstItems := make(chan struct{})
+	var mu sync.Mutex
+	itemsCalls := 0
+	sent := false
+
+	fr.answer = func(method string, _ json.RawMessage) (any, error) {
+		switch method {
+		case "session.send":
+			mu.Lock()
+			sent = true
+			mu.Unlock()
+			return map[string]any{"ok": true}, nil
+		case "session.items":
+			mu.Lock()
+			itemsCalls++
+			call := itemsCalls
+			isSent := sent
+			mu.Unlock()
+			if call == 1 {
+				close(firstItemsStarted)
+				<-releaseFirstItems
+				return map[string]any{"items": []proto.Item{}, "history": "agy:empty", "to_seq": 0}, nil
+			}
+			if !isSent {
+				return map[string]any{"items": []proto.Item{}, "history": "agy:empty", "to_seq": 0}, nil
+			}
+			return map[string]any{
+				"items":   []proto.Item{{ID: "1@live", Seq: 1, Role: "user", Kind: proto.KindText, Text: "active turn prompt"}},
+				"history": "agy:live",
+				"to_seq":  1,
+			}, nil
+		default:
+			return map[string]any{"ok": true}, nil
+		}
+	}
+
+	n.state.put(sessionID, sessionState{Cwd: cwd, Launcher: agyAgent, RuntimeAssistant: true, AwaitingFirstMessage: true})
+	rawReq, _ := json.Marshal(map[string]any{"session_id": sessionID, "turns": 1})
+
+	// Launch a pre-send session.items read that blocks inside the companion before session.send starts Turn 1.
+	firstDone := make(chan error, 1)
+	go func() {
+		_, err, handled := n.runtimeHandle(context.Background(), conn, "session.items", rawReq)
+		if !handled {
+			firstDone <- errors.New("session.items not handled")
+			return
+		}
+		firstDone <- err
+	}()
+	<-firstItemsStarted
+
+	// assistantSendRuntime MUST invalidate runtimeItemsFlights so post-send reads do not coalesce with the stale empty flight.
+	if _, err := n.assistantSendRuntime(context.Background(), conn, sessionID, cwd, agyAgent, "active turn prompt", nil, "", false, false, false, "", true, nil, 0); err != nil {
+		close(releaseFirstItems)
+		t.Fatalf("assistantSendRuntime: %v", err)
+	}
+
+	res, err, handled := n.runtimeHandle(context.Background(), conn, "session.items", rawReq)
+	close(releaseFirstItems)
+	if firstErr := <-firstDone; firstErr != nil {
+		t.Fatalf("first session.items failed: %v", firstErr)
+	}
+	if !handled || err != nil {
+		t.Fatalf("post-send session.items failed: handled=%v err=%v", handled, err)
+	}
+	var page struct {
+		Items []proto.Item `json:"items"`
+	}
+	rawOut, _ := json.Marshal(res)
+	if err := json.Unmarshal(rawOut, &page); err != nil {
+		t.Fatalf("unmarshal post-send page: %v", err)
+	}
+	if len(page.Items) != 1 || page.Items[0].Text != "active turn prompt" {
+		t.Fatalf("post-send session.items coalesced with stale pre-send flight: %+v", page.Items)
+	}
+}
+
 // Keep identity import referenced even on non-Unix builds.
 var _ = identity.AssistantDir

@@ -389,13 +389,9 @@ func (s *Service) deliverPending(ctx context.Context) {
 	}
 }
 
-// inboxProcessingPrompt adds the write precondition to each new processing prompt.
+// inboxProcessingPrompt adds the write precondition and provenance to each new processing prompt.
 func inboxProcessingPrompt(turn, text string) string {
-	if turn == "" {
-		return text
-	}
-	return text + "\n\n[Persona Inbox processing turn: include processing_turn: \"" + turn +
-		"\" in inbox_suggest or inbox_draft calls for this prompt. If superseded, end this turn.]"
+	return prompts.InboxProcessingPrompt(turn, text)
 }
 
 // deliverNotes sends what waits for the event's conversation into it. A conversation found gone is dropped: a note

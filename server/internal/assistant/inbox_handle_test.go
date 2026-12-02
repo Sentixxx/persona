@@ -69,7 +69,7 @@ func inboxTestProcessingTurn(h *inboxHub, session string) string {
 }
 
 func inboxTestNotificationText(prompt string) string {
-	text, _, _ := strings.Cut(prompt, "\n\n[Persona Inbox processing turn:")
+	text, _, _ := strings.Cut(strings.ReplaceAll(prompt, prompts.MessageSourceText("", &proto.MessageSource{Kind: proto.SourceNotice, Title: "Inbox"}), ""), "\n\n[Persona Inbox processing turn:")
 	return text
 }
 

@@ -189,3 +189,20 @@ func UserAuthoredContext(text string) bool {
 	source, found := sourceMetadata(text)
 	return found && source == nil
 }
+
+// InboxProcessingPrompt retains the processing-turn precondition with explicit non-owner provenance.
+func InboxProcessingPrompt(turn, text string) string {
+	body := render("inbox/processing_prompt", struct{ Turn, Text string }{turn, text})
+	return MessageSourceText(body, &proto.MessageSource{Kind: proto.SourceNotice, Title: "Inbox"})
+}
+
+// InboxNoticeBody unwraps only an initial, verified Inbox provenance block.
+func InboxNoticeBody(text string) string {
+	raw := strings.TrimSpace(text)
+	if src := ItemSource(proto.Item{Role: "user", Kind: proto.KindText, Text: raw}); src != nil && src.Kind == proto.SourceNotice && src.Title == "Inbox" {
+		if blocks, _ := compat.FindLeadingContextBlocks(raw); len(blocks) > 0 && strings.Contains(blocks[0].Attrs(), `kind="message-source"`) {
+			return strings.TrimSpace(raw[blocks[0].End():])
+		}
+	}
+	return raw
+}

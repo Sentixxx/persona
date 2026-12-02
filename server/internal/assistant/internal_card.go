@@ -142,7 +142,7 @@ type turnInput struct {
 func (s *Service) permissionTurnInput(ctx context.Context, ix proto.Interaction) turnInput {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	items, read := s.lastTurnItems(ctx, s.canonical(ix.MachineID), ix.SessionID)
+	items, read := s.lastTurnItems(withLiveHistoryRead(ctx), s.canonical(ix.MachineID), ix.SessionID)
 	if !read || len(items) == 0 {
 		return turnInput{err: errors.New("unattended permission turn unavailable")}
 	}
@@ -153,7 +153,7 @@ func (s *Service) permissionTurnInput(ctx context.Context, ix proto.Interaction)
 		}
 		if source := prompts.ItemSource(it); source != nil {
 			switch source.Kind {
-			case proto.SourcePatrol, proto.SourceFollowup, proto.SourceConversation, proto.SourceSupervision, proto.SourceExtension:
+			case proto.SourcePatrol, proto.SourceFollowup, proto.SourceConversation, proto.SourceSupervision, proto.SourceExtension, proto.SourceNotice:
 				background = true
 				continue
 			}

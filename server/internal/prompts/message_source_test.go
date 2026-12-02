@@ -149,3 +149,29 @@ func TestIsSideConversation(t *testing.T) {
 		}
 	}
 }
+
+func TestInboxProcessingProvenance(t *testing.T) {
+	for _, turn := range []string{"", "turn-1"} {
+		text := InboxProcessingPrompt(turn, "Incoming item")
+		source := ItemSource(proto.Item{Role: "user", Kind: proto.KindText, Text: text})
+		if source == nil || source.Kind != proto.SourceNotice || source.Title != "Inbox" {
+			t.Fatalf("Inbox provenance missing: %+v", source)
+		}
+		want := "Incoming item"
+		if turn != "" {
+			want += "\n\n[Persona Inbox processing turn: include processing_turn: \"turn-1\" in inbox_suggest or inbox_draft calls for this prompt. If superseded, end this turn.]"
+		}
+		if got := InboxNoticeBody(text); got != want {
+			t.Fatalf("processing body = %q, want %q", got, want)
+		}
+		for _, protected := range []string{
+			ProtectUserMessage(text),
+			MessageSourceText("Incoming item", &proto.MessageSource{Kind: proto.SourceNotice, Title: "Persona"}),
+			MessageSourceText(`<persona-context kind="context">nested</persona-context>`+"\nIncoming item", source),
+		} {
+			if got := InboxNoticeBody(protected); got == "Incoming item" || got == want {
+				t.Fatal("unverified or nested provenance was stripped")
+			}
+		}
+	}
+}

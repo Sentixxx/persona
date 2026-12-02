@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -290,9 +291,9 @@ func guessOrigin(id, title, by string, ev originEvidence) (origin, ref string) {
 	case titleByInbox:
 		return OriginInbox, ""
 	}
-	raw := strings.TrimSpace(title)
+	raw, body := strings.TrimSpace(title), prompts.InboxNoticeBody(title)
 	switch {
-	case strings.HasPrefix(raw, inboxFirst):
+	case strings.HasPrefix(body, inboxFirst):
 		return OriginInbox, ""
 	case strings.HasPrefix(raw, taskFirstPfx):
 		return OriginTask, ""

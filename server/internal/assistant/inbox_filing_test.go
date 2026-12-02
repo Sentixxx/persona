@@ -276,7 +276,7 @@ func TestInboxBulkFilingPartialSuccessDeliversOnlyCommittedRows(t *testing.T) {
 		}
 	}}
 	h.setStore(func() Store { return probe })
-	closedText := renderNote(inboxNote{Name: prompts.NoteClosed, Text: "user"}, h.owner(context.Background()))
+	closedText := inboxProcessingPrompt("", renderNote(inboxNote{Name: prompts.NoteClosed, Text: "user"}, h.owner(context.Background())))
 	h.f.onSend = func(_ *fakeHub, p map[string]any) {
 		sid := p["session_id"].(string)
 		id := strings.TrimPrefix(sid, "conversation-")
@@ -347,7 +347,7 @@ func TestInboxFilingSuccessPersistsAndTellsOnce(t *testing.T) {
 			h, st := newBulkFailHub(t)
 			it := filingItem(h, "item")
 			filingConversation(h, it, "filing-session")
-			closedText := renderNote(inboxNote{Name: prompts.NoteClosed, Text: tc.why}, h.owner(context.Background()))
+			closedText := inboxProcessingPrompt("", renderNote(inboxNote{Name: prompts.NoteClosed, Text: tc.why}, h.owner(context.Background())))
 			h.f.onSend = func(_ *fakeHub, p map[string]any) {
 				st.imu.Lock()
 				defer st.imu.Unlock()
@@ -545,7 +545,7 @@ func TestInboxFilingCommitsDuringEarlierDelivery(t *testing.T) {
 				t.Fatal("the earlier delivery's queued save never finished")
 			}
 			h.deliverNotes(context.Background(), it)
-			closedText := renderNote(inboxNote{Name: prompts.NoteClosed, Text: "user"}, h.owner(context.Background()))
+			closedText := inboxProcessingPrompt("", renderNote(inboxNote{Name: prompts.NoteClosed, Text: "user"}, h.owner(context.Background())))
 			got := h.f.sentToAgents()
 			if len(got) != 2 || got[1] != "filing-session: "+closedText || it.Suggestion != nil || it.Agent.Draft != "" ||
 				it.Agent.Wake || it.Handling.State != HandlingDone || len(it.Agent.Pending) != 0 {

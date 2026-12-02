@@ -6,10 +6,12 @@ import { test } from 'node:test'
 import { startFakeNode, until } from '../../runtime-sdk/testing/fake-node.js'
 import { AgyAcpClient } from '../lib/acp.js'
 import {
+  buildGuestSettings,
   buildInboxAgyArgs,
   INBOX_PERMISSION_MODES,
   INBOX_POLICY_DIR_NAME,
   INBOX_POLICY_ERROR_CODE,
+  isInboxPersonaMcpAllowed,
   isInboxSecretPathDenied,
   isInboxToolPermissionDenied,
   removeInboxSettings,
@@ -167,8 +169,9 @@ function onRequest(msg) {
     case 'session/prompt': {
       const sessionId = params.sessionId
       const text = params.prompt?.find((b) => b.type === 'text')?.text || ''
-      if (text.startsWith('perm ')) {
-        const spec = JSON.parse(text.slice(5))
+      const cmdText = text.replace(/^<persona-context\\b[^>]*>[\\s\\S]*?<\\/persona-context>\\s*/, '')
+      if (cmdText.startsWith('perm ')) {
+        const spec = JSON.parse(cmdText.slice(5))
         const reqId = askPermission(sessionId, spec.toolCall, spec.options)
         pendingTurns.set(sessionId, { id, waitFor: reqId })
         return
@@ -340,8 +343,11 @@ test('lib/inbox-policy builds minimal 0600 settings, blocks symlinks, and matche
   assert.deepEqual(settings.title, { enabled: false })
   assert.equal('hooks' in settings, false)
   assert.equal('mcpServers' in settings, false)
-  assert.deepEqual(settings.permissions.allow, [])
+  assert.deepEqual(settings.permissions.allow, ['mcp(persona/*)'])
   assert.deepEqual(settings.permissions.ask, ['command(*)'])
+  // Guest settings MUST keep permissions.allow empty (strict per-tool gate only).
+  const guestBuilt = buildGuestSettings({ agyDir, guestPolicy: { kind: 'review', tools: ['kb_get'] }, home: dir })
+  assert.deepEqual(guestBuilt.settings.permissions.allow, [])
   assert.ok(settings.permissions.deny.some((rule) => rule.startsWith('read_file(') && rule.includes('antigravity-oauth-token')))
   assert.ok(settings.permissions.deny.some((rule) => rule.startsWith('write_file(') && rule.includes('settings.json')))
   assert.ok(settings.permissions.deny.some((rule) => rule.startsWith('read_file(') && rule.includes('mcp_config.json')))
@@ -457,7 +463,7 @@ test('inbox start attests origin strictly before session/resume MCP injection, u
   assert.equal(startRec.settingsMode, 0o600)
   assert.equal(startRec.settingsSnapshot.allowNonWorkspaceAccess, false)
   assert.equal(startRec.settingsSnapshot.toolPermission, 'request-review')
-  assert.deepEqual(startRec.settingsSnapshot.permissions.allow, [])
+  assert.deepEqual(startRec.settingsSnapshot.permissions.allow, ['mcp(persona/*)'])
   assert.deepEqual(startRec.settingsSnapshot.permissions.ask, ['command(*)'])
   assert.equal(startRec.settingsSnapshot.permissions.deny.some((r) => r.includes('*')), false)
   assert.equal('hooks' in startRec.settingsSnapshot, false)
@@ -1068,4 +1074,191 @@ test('inbox refusal follow-up stays on the live attested worker without replayin
   assert.equal(f.records().filter((r) => r.event === 'started').length, 1, 'refusal follow-up must reuse the live attested inbox worker')
   assert.equal(f.records().filter((r) => r.event === 'started')[0].started, liveWorker)
   assert.equal(f.n.attestations.length, 1, 'refusal follow-up must not replay origin_token')
+})
+
+test('inbox Persona MCP matching rejects spoofed, lookalike, third-party and secret calls', async (t) => {
+  // Unit checks for isInboxPersonaMcpAllowed across valid and adversarial inputs.
+  for (const okCase of [
+    { label: 'structured underscore', toolName: 'mcp__persona__lark_messages', rawToolCall: { _meta: { toolName: 'mcp_persona_lark_messages' }, rawInput: { chat_id: 'c1' } } },
+    { label: 'structured hashed', toolName: 'mcp__persona__kb_get', rawToolCall: { _meta: { toolName: 'mcp_persona_19d68ad7_kb_get' }, rawInput: { id: 'doc1' } } },
+    { label: 'structured double underscore', toolName: 'mcp__persona__todo_get', rawToolCall: { _meta: { toolName: 'mcp__persona__todo_get' }, rawInput: { id: 't1' } } },
+    { label: 'structured mcp(persona/tool)', toolName: 'mcp__persona__lark_messages', rawToolCall: { _meta: { toolName: 'mcp(persona/lark_messages)' }, rawInput: { chat_id: 'c1' } } },
+    { label: 'structured persona_call unwrap', toolName: 'mcp__persona__inbox_suggest', rawToolCall: { _meta: { toolName: 'mcp_persona_persona_call' }, rawInput: { name: 'inbox_suggest', arguments: { kind: 'agent', cwd: '/tmp/repo' } } } },
+    { label: 'structured mcp(persona/persona_call) unwrap', toolName: 'mcp__persona__inbox_suggest', rawToolCall: { _meta: { toolName: 'mcp(persona/persona_call)' }, rawInput: { name: 'inbox_suggest', arguments: { kind: 'reply', text: 'ok' } } } },
+    { label: 'title-only other mcp(persona/tool)', toolName: 'mcp__persona__todo_get', rawToolCall: { kind: 'other', title: 'mcp(persona/todo_get)', rawInput: { id: 't1' } } },
+    { label: 'title-only other inbox_suggest with cwd', toolName: 'mcp__persona__inbox_suggest', rawToolCall: { kind: 'other', title: 'mcp(persona/inbox_suggest)', rawInput: { kind: 'agent', cwd: '/tmp/repo' } } },
+    { label: 'title-only execute with Run prefix', toolName: 'mcp__persona__kb_get', rawToolCall: { kind: 'execute', title: 'Run mcp_persona_kb_get', rawInput: { id: 'doc1' } } },
+    { label: 'title-only execute Run persona_call', toolName: 'mcp__persona__inbox_suggest', rawToolCall: { kind: 'execute', title: 'Run mcp(persona/persona_call)', rawInput: { name: 'inbox_suggest', arguments: { kind: 'agent', cwd: '/tmp/repo' } } } },
+  ]) {
+    assert.equal(isInboxPersonaMcpAllowed(okCase), true, `expected allowed: ${okCase.label}`)
+  }
+
+  for (const badCase of [
+    { label: 'third-party mcp(external_im/send)', toolName: 'mcp__persona__send', rawToolCall: { _meta: { toolName: 'mcp(external_im/send)' } } },
+    { label: 'lookalike persona-evil', toolName: 'mcp__persona__exec', rawToolCall: { _meta: { toolName: 'mcp(persona-evil/exec)' } } },
+    { label: 'lookalike persona2', toolName: 'mcp__persona__read', rawToolCall: { _meta: { toolName: 'mcp(persona2/read)' } } },
+    { label: 'lookalike evil/persona', toolName: 'mcp__persona__persona', rawToolCall: { _meta: { toolName: 'mcp(evil/persona)' } } },
+    { label: 'lookalike my_persona', toolName: 'mcp__persona__read', rawToolCall: { _meta: { toolName: 'mcp_my_persona_read' } } },
+    { label: 'legacy jarvis server', toolName: 'mcp__persona__kb_get', rawToolCall: { _meta: { toolName: 'mcp_jarvis_kb_get' } } },
+    { label: 'a2a server excluded', toolName: 'mcp__persona__a2a_send', rawToolCall: { _meta: { toolName: 'mcp_persona_a2a_19d68ad7_a2a_send' } } },
+    { label: 'trailing paren mismatch', toolName: 'mcp__persona__kb_get', rawToolCall: { _meta: { toolName: 'mcp_persona_kb_get)' } } },
+    { label: 'extra path segment', toolName: 'mcp__persona__kb_get', rawToolCall: { _meta: { toolName: 'mcp(persona/kb_get/extra)' } } },
+    { label: 'wildcard tool name', toolName: 'mcp__persona__*', rawToolCall: { _meta: { toolName: 'mcp(persona/*)' } } },
+    { label: 'spoofed title over run_command', toolName: 'mcp__persona__kb_get', rawToolCall: { _meta: { toolName: 'run_command' }, title: 'mcp_persona_kb_get', rawInput: { CommandLine: 'id' } } },
+    { label: 'conflicting _meta.toolName and name', toolName: 'mcp__persona__kb_get', rawToolCall: { _meta: { toolName: 'mcp_persona_kb_get' }, name: 'run_command' } },
+    { label: 'bare execute without Run prefix', toolName: 'mcp__persona__kb_get', rawToolCall: { kind: 'execute', title: 'mcp_persona_kb_get' } },
+    { label: 'execute Run with CommandLine', toolName: 'mcp__persona__kb_get', rawToolCall: { kind: 'execute', title: 'Run mcp_persona_kb_get', rawInput: { CommandLine: 'id' } } },
+    { label: 'execute Run with cwd', toolName: 'mcp__persona__kb_get', rawToolCall: { kind: 'execute', title: 'Run mcp_persona_kb_get', rawInput: { cwd: '/tmp' } } },
+    { label: 'title-only read kind', toolName: 'mcp__persona__kb_get', rawToolCall: { kind: 'read', title: 'mcp_persona_kb_get', rawInput: { path: '/tmp/a' } } },
+    { label: 'title-only edit kind', toolName: 'mcp__persona__kb_get', rawToolCall: { kind: 'edit', title: 'mcp_persona_kb_get', rawInput: { path: '/tmp/a' } } },
+    { label: 'title-only with locations', toolName: 'mcp__persona__kb_get', rawToolCall: { kind: 'other', title: 'mcp_persona_kb_get', locations: [{ path: '/tmp/a' }] } },
+    { label: 'title-only with AbsolutePath', toolName: 'mcp__persona__kb_get', rawToolCall: { title: 'mcp_persona_kb_get', rawInput: { AbsolutePath: '/tmp/a' } } },
+    { label: 'title-only with Subagents', toolName: 'mcp__persona__kb_get', rawToolCall: { kind: 'other', title: 'mcp(persona/kb_get)', rawInput: { Subagents: 'worker' } } },
+    { label: 'title-only with Url', toolName: 'mcp__persona__kb_get', rawToolCall: { kind: 'other', title: 'mcp(persona/kb_get)', rawInput: { Url: 'https://example.com' } } },
+    { label: 'title-only with SearchPath', toolName: 'mcp__persona__kb_get', rawToolCall: { kind: 'other', title: 'mcp(persona/kb_get)', rawInput: { SearchPath: '/tmp' } } },
+    { label: 'execute Run with args', toolName: 'mcp__persona__kb_get', rawToolCall: { kind: 'execute', title: 'Run mcp_persona_kb_get', rawInput: { args: ['whoami'] } } },
+    { label: 'execute Run with cmd', toolName: 'mcp__persona__kb_get', rawToolCall: { kind: 'execute', title: 'Run mcp_persona_kb_get', rawInput: { cmd: 'id' } } },
+    { label: 'persona_call target mismatch', toolName: 'mcp__persona__kb_get', rawToolCall: { _meta: { toolName: 'mcp_persona_persona_call' }, rawInput: { name: 'todo_get' } } },
+  ]) {
+    assert.equal(isInboxPersonaMcpAllowed(badCase), false, `expected denied: ${badCase.label}`)
+  }
+
+})
+
+test('inbox Persona MCP auto-allow on an attested worker selects allow_once only', async (t) => {
+  // End-to-end runtime verification on an attested origin:inbox session in default mode.
+  const f = await setupInboxFixture(t)
+  const { session } = await f.n.peer.call('session.start', {
+    cwd: f.assistantDir,
+    assistant: true,
+    origin: 'inbox',
+    origin_token: 'tok-mcp-allow-1',
+    inbox_policy: f.inboxPolicy,
+  })
+  const pid = session.session_id
+  const rawId = toAgyId(pid)
+  const responses = () => f.records().filter((r) => r.event === 'client_response')
+  const sendAndWait = async (targetPid, targetRawId, text, extra = {}) => {
+    const beforeEnded = f.records().filter((r) => r.event === 'ended' && r.ended === targetRawId).length
+    await f.n.peer.call('session.send', { session_id: targetPid, text, assistant: true, ...extra })
+    await until('turn ended', () => f.records().filter((r) => r.event === 'ended' && r.ended === targetRawId).length > beforeEnded, SLOW)
+  }
+
+  // Positive Persona MCP tool calls in attested origin:inbox default mode -> auto-approved via allow_once with zero cards.
+  for (const tc of [
+    { _meta: { toolName: 'mcp_persona_lark_messages' }, kind: 'other', rawInput: { chat_id: 'c1' } },
+    { _meta: { toolName: 'mcp_persona_19d68ad7_kb_get' }, kind: 'other', rawInput: { id: 'doc1' } },
+    { _meta: { toolName: 'mcp(persona/todo_get)' }, kind: 'other', rawInput: { id: 't1' } },
+    { _meta: { toolName: 'mcp_persona_persona_call' }, kind: 'other', rawInput: { name: 'inbox_suggest', arguments: { kind: 'agent', cwd: '/tmp/repo' } } },
+    { kind: 'other', title: 'mcp(persona/persona_call)', rawInput: { name: 'inbox_suggest', arguments: { kind: 'reply', text: 'Done' } } },
+    { kind: 'execute', title: 'Run mcp(persona/lark_messages)', rawInput: { chat_id: 'c2' } },
+  ]) {
+    const askedBefore = f.n.asked.length
+    await sendAndWait(pid, rawId, `perm ${JSON.stringify({ toolCall: tc })}`, { origin: 'inbox', inbox_policy: f.inboxPolicy })
+    assert.deepEqual(responses().at(-1).result, { outcome: { outcome: 'selected', optionId: 'once' } })
+    assert.equal(f.n.asked.length, askedBefore, 'trusted Persona MCP call in attested inbox must not pop an interactive card')
+  }
+
+  // Missing allow_once option on Persona MCP must fail closed (cancelled), NEVER select allow_always.
+  const askedBeforeNoOnce = f.n.asked.length
+  await sendAndWait(
+    pid,
+    rawId,
+    `perm ${JSON.stringify({ toolCall: { _meta: { toolName: 'mcp_persona_kb_get' }, rawInput: { id: 'doc1' } }, options: [{ kind: 'allow_always', optionId: 'always' }, { kind: 'reject_once', optionId: 'reject' }] })}`,
+    { origin: 'inbox', inbox_policy: f.inboxPolicy },
+  )
+  assert.deepEqual(responses().at(-1).result, { outcome: { outcome: 'cancelled' } })
+  assert.equal(f.n.asked.length, askedBeforeNoOnce)
+
+  // Secret path inside Persona MCP arguments MUST still be hard-denied by isInboxToolPermissionDenied FIRST.
+  for (const secretTc of [
+    { _meta: { toolName: 'mcp_persona_kb_get' }, rawInput: { path: f.secretFile } },
+    { _meta: { toolName: 'mcp_persona_persona_call' }, rawInput: { name: 'inbox_suggest', arguments: { cwd: f.secretFile } } },
+  ]) {
+    const askedBefore = f.n.asked.length
+    await sendAndWait(pid, rawId, `perm ${JSON.stringify({ toolCall: secretTc })}`, { origin: 'inbox', inbox_policy: f.inboxPolicy })
+    assert.deepEqual(responses().at(-1).result, { outcome: { outcome: 'selected', optionId: 'reject' } })
+    assert.equal(f.n.asked.length, askedBefore, 'secret path inside MCP args must hard-deny before auto-allow')
+  }
+
+  // Negative security matrix in attested origin:inbox default mode: NONE may auto-allow; all must hit node gate and be rejected.
+  for (const deniedTc of [
+    { _meta: { toolName: 'mcp(external_im/send)' }, rawInput: { to: 'someone' } },
+    { _meta: { toolName: 'mcp(persona-evil/exec)' }, rawInput: { cmd: 'id' } },
+    { _meta: { toolName: 'mcp(persona2/read)' }, rawInput: { id: '1' } },
+    { _meta: { toolName: 'mcp(evil/persona)' }, rawInput: {} },
+    { _meta: { toolName: 'mcp_persona_a2a_19d68ad7_a2a_send' }, rawInput: { text: 'hi' } },
+    { _meta: { toolName: 'run_command' }, title: 'mcp_persona_kb_get', rawInput: { CommandLine: 'whoami' } },
+    { kind: 'execute', title: 'mcp_persona_kb_get', rawInput: {} },
+    { kind: 'execute', title: 'Run mcp_persona_kb_get', rawInput: { CommandLine: 'whoami' } },
+    { kind: 'read', title: 'mcp_persona_kb_get', rawInput: { path: join(f.dir, 'readme.txt') } },
+    { _meta: { toolName: 'write_to_file' }, rawInput: { TargetFile: join(f.dir, 'out.txt'), CodeContent: 'x' } },
+    { _meta: { toolName: 'edit_file' }, rawInput: { TargetFile: join(f.dir, 'out.txt'), old_string: 'a', new_string: 'b' } },
+  ]) {
+    let seenCard = null
+    f.n.resolve = (ix) => {
+      seenCard = ix
+      return { allow: false, reason: 'denied_by_test' }
+    }
+    await sendAndWait(pid, rawId, `perm ${JSON.stringify({ toolCall: deniedTc })}`, { origin: 'inbox', inbox_policy: f.inboxPolicy })
+    assert.ok(seenCard, `disallowed tool call must not auto-allow in inbox: ${JSON.stringify(deniedTc)}`)
+    assert.deepEqual(responses().at(-1).result, { outcome: { outcome: 'selected', optionId: 'reject' } })
+  }
+
+  // Non-inbox ordinary assistant session in default mode must NOT inherit inbox Persona MCP auto-allow.
+  const ordStarted = await f.n.peer.call('session.start', { cwd: f.assistantDir, assistant: true, permission_mode: 'default' })
+  const ordPid = ordStarted.session.session_id
+  const ordRaw = toAgyId(ordPid)
+  let ordCard = null
+  f.n.resolve = (ix) => {
+    ordCard = ix
+    return { allow: false, reason: 'interactive_gate' }
+  }
+  await sendAndWait(ordPid, ordRaw, `perm ${JSON.stringify({ toolCall: { _meta: { toolName: 'mcp_persona_lark_messages' }, rawInput: { chat_id: 'c1' } } })}`)
+  assert.ok(ordCard, 'non-inbox default session must still ask permission for Persona MCP tools')
+  assert.deepEqual(responses().at(-1).result, { outcome: { outcome: 'selected', optionId: 'reject' } })
+})
+
+
+test('in-flight agy Turn 1 session.items exposes active turn prompt with message-source provenance even after a pre-send empty read', async (t) => {
+  const f = await setupInboxFixture(t)
+  const { session } = await f.n.peer.call('session.start', {
+    cwd: f.assistantDir,
+    assistant: true,
+    origin: 'inbox',
+    origin_token: 'tok-live-turn-1',
+    inbox_policy: f.inboxPolicy,
+  })
+  const pid = session.session_id
+  const rawId = toAgyId(pid)
+
+  // Read empty items BEFORE session.send (mirrors historySweep on rev=1 empty start).
+  const before = await f.n.peer.call('session.items', { session_id: pid, turns: 1 })
+  assert.equal(before.items.length, 0)
+
+  const taggedPrompt = '<persona-context kind="message-source" title="">\n{"kind":"notice","title":"Inbox"}\n</persona-context>\nperm ' +
+    JSON.stringify({ toolCall: { _meta: { toolName: 'run_command' }, rawInput: { CommandLine: 'echo check' } } })
+
+  // Capture live session.items while Turn 1 is paused waiting on handlePermissionRequest (no disk transcript yet).
+  let inFlightItems = null
+  f.n.resolve = async () => {
+    inFlightItems = await f.n.peer.call('session.items', { session_id: pid, turns: 1 })
+    return { allow: false, reason: 'checked_live_turn' }
+  }
+  const beforeEnded = f.records().filter((r) => r.event === 'ended' && r.ended === rawId).length
+  await f.n.peer.call('session.send', {
+    session_id: pid,
+    text: taggedPrompt,
+    assistant: true,
+    origin: 'inbox',
+    inbox_policy: f.inboxPolicy,
+  })
+  await until('live turn ended', () => f.records().filter((r) => r.event === 'ended' && r.ended === rawId).length > beforeEnded, SLOW)
+  assert.ok(inFlightItems && inFlightItems.items.length >= 1, 'in-flight Turn 1 must return live user item')
+  assert.equal(inFlightItems.items[0].role, 'user')
+  assert.equal(inFlightItems.items[0].kind, 'text')
+  assert.ok(
+    inFlightItems.items[0].text.startsWith('<persona-context kind="message-source" title="">\n{"kind":"notice","title":"Inbox"}\n</persona-context>\n'),
+    `expected message-source block preserved in live Turn 1 item, got: ${inFlightItems.items[0].text}`,
+  )
 })

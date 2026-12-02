@@ -155,6 +155,22 @@ describe('antigravity transcript and tool mapping', () => {
     assert.equal(mapToolName('mcp_github_create_issue'), 'mcp_github_create_issue')
     assert.equal(mapToolName('mcp__github__create_issue'), 'mcp__github__create_issue')
     assert.equal(mapToolName('mcp_persona_other_notify_user'), 'mcp__persona__other_notify_user')
+    assert.equal(mapToolName('mcp(persona/lark_messages)'), 'mcp__persona__lark_messages')
+    assert.equal(mapToolName('Run mcp(persona/todo_get)'), 'mcp__persona__todo_get')
+    assert.deepEqual(
+      mapToolCall('mcp(persona/persona_call)', {
+        name: 'inbox_suggest',
+        arguments: { kind: 'reply', text: 'Looks good' },
+      }),
+      {
+        toolName: 'mcp__persona__inbox_suggest',
+        toolInput: { kind: 'reply', text: 'Looks good' },
+      },
+    )
+    assert.equal(mapToolName('mcp(persona-evil/exec)'), 'mcp(persona-evil/exec)')
+    assert.equal(mapToolName('mcp(persona2/read)'), 'mcp(persona2/read)')
+    assert.equal(mapToolName('mcp(external_im/send)'), 'mcp(external_im/send)')
+    assert.equal(mapToolName('mcp(evil/persona)'), 'mcp(evil/persona)')
 
     const { items } = stepsToItems([
       {
