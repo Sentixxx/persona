@@ -253,6 +253,9 @@ func (c *Client) subscribe(ctx context.Context, started func(), fn func(Event)) 
 			_ = conn.SetWriteDeadline(time.Time{})
 			_ = conn.SetReadDeadline(time.Now().Add(heartbeatGap))
 			live = true
+			if ctx.Err() == nil {
+				c.note("events.subscribe", nil)
+			}
 			if started != nil {
 				started()
 			}
