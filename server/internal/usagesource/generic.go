@@ -50,8 +50,8 @@ func fetchGeneric(ctx context.Context, c *client, now time.Time) (Result, error)
 	}
 	res := Result{Seen: Seen{Providers: map[string]int{}, Listed: distinctAccounts(out.Accounts)}}
 	seen := map[string]bool{} // ids already taken: a repeated page or a gateway bug lists an account twice
-	for i, a := range out.Accounts {
-		if i >= AccountsMost {
+	for _, a := range out.Accounts {
+		if len(res.Accounts) >= AccountsMost {
 			break
 		}
 		a.ID = strings.TrimSpace(a.ID)

@@ -132,3 +132,36 @@ func TestFromExtensionKeepsEachWindowsProtectionLine(t *testing.T) {
 }
 
 func strconvF(f float64) string { return strconv.FormatFloat(f, 'f', 6, 64) }
+
+func TestFromExtensionCapsKeptAccountsAndWindows(t *testing.T) {
+	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+	var windows []any
+	for range WindowsMost {
+		windows = append(windows, map[string]any{"label": "credits", "used_percent": 5})
+	}
+	for i := range WindowsMost + 5 {
+		windows = append(windows, map[string]any{"label": "5h", "used_percent": 25, "model": "m" + strconv.Itoa(i)})
+	}
+	var accounts []any
+	for range AccountsMost {
+		accounts = append(accounts, map[string]any{"provider": "claude", "name": "empty"})
+	}
+	for i := range AccountsMost + 3 {
+		wins := []any{map[string]any{"label": "5h", "used_percent": 10}}
+		if i == 0 {
+			wins = windows
+		}
+		accounts = append(accounts, map[string]any{"id": "seat-" + strconv.Itoa(i), "provider": "claude", "name": "Seat", "windows": wins})
+	}
+	raw, _ := json.Marshal(map[string]any{"accounts": accounts})
+	res, err := FromExtension(raw, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Accounts) != AccountsMost || res.Seen.Accounts != AccountsMost {
+		t.Fatalf("extension kept accounts = %d (seen %d), want %d", len(res.Accounts), res.Seen.Accounts, AccountsMost)
+	}
+	if len(res.Accounts[0].Windows) != WindowsMost {
+		t.Fatalf("extension kept windows = %d, want %d", len(res.Accounts[0].Windows), WindowsMost)
+	}
+}

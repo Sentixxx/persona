@@ -466,3 +466,25 @@ func TestMapRelayCapsWindowsAndClips(t *testing.T) {
 		t.Errorf("ref has %d runes", c)
 	}
 }
+
+func TestGenericSourceCapsKeptAccountsNotRawEntries(t *testing.T) {
+	var rawAccounts []string
+	for i := 0; i < AccountsMost; i++ {
+		rawAccounts = append(rawAccounts, fmt.Sprintf(`{"id":"empty-%d","provider":"codex","windows":[]}`, i))
+	}
+	for i := 0; i < AccountsMost+5; i++ {
+		rawAccounts = append(rawAccounts, fmt.Sprintf(`{"id":"valid-%d","provider":"codex","name":"seat-%d","windows":[{"label":"5h","used_percent":15}]}`, i, i))
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"accounts":[`+strings.Join(rawAccounts, ",")+`]}`)
+	}))
+	defer srv.Close()
+
+	res, err := Fetch(context.Background(), Config{Type: TypeGeneric, URL: srv.URL, Key: testKey}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Accounts) != AccountsMost || res.Seen.Accounts != AccountsMost {
+		t.Fatalf("generic kept accounts = %d (seen %d), want %d", len(res.Accounts), res.Seen.Accounts, AccountsMost)
+	}
+}

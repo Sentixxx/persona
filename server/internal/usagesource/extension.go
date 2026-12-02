@@ -68,8 +68,8 @@ func FromExtension(raw json.RawMessage, now time.Time) (Result, error) {
 		return Result{}, &Error{Code: CodeBadResponse, Detail: "not the expected JSON"}
 	}
 	res := Result{Seen: Seen{Providers: map[string]int{}, Listed: len(in.Accounts)}}
-	for i, a := range in.Accounts {
-		if i >= AccountsMost {
+	for _, a := range in.Accounts {
+		if len(res.Accounts) >= AccountsMost {
 			break
 		}
 		provider := strings.ToLower(strings.TrimSpace(a.Provider))
@@ -77,8 +77,11 @@ func FromExtension(raw json.RawMessage, now time.Time) (Result, error) {
 			continue
 		}
 		var wins []proto.UsageWindow
-		for j, w := range a.Windows {
-			if j >= WindowsMost || w.UsedPercent == nil {
+		for _, w := range a.Windows {
+			if len(wins) >= WindowsMost {
+				break
+			}
+			if w.UsedPercent == nil {
 				continue
 			}
 			minutes := w.WindowMinutes
