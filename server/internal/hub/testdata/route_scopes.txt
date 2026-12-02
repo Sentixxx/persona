@@ -32,6 +32,7 @@ extensions.call:{id} /api/v1/extensions/{id}/
 -                    /api/v1/machines/{mid}/cloud/
 -                    /api/v1/machines/{mid}/computer
 -                    /api/v1/machines/{mid}/computer/
+-                    /api/v1/machines/{mid}/desktop
 -                    /api/v1/machines/{mid}/iphone
 -                    /api/v1/machines/{mid}/iphone/
 -                    /api/v1/mail/
@@ -379,6 +380,7 @@ machines.read        GET /api/v1/machines/{id}/usage
 -                    GET /api/v1/machines/{mid}/computer
 -                    GET /api/v1/machines/{mid}/computer/apps
 -                    GET /api/v1/machines/{mid}/computer/clipboard
+-                    GET /api/v1/machines/{mid}/desktop
 -                    GET /api/v1/machines/{mid}/diagnosis
 -                    GET /api/v1/machines/{mid}/dirs
 -                    GET /api/v1/machines/{mid}/doctor

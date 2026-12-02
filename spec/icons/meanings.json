@@ -233,6 +233,10 @@
       "sf": "line.3.horizontal.decrease.circle.fill",
       "phosphor": "funnel-simple"
     },
+    "fixedOrder": {
+      "sf": "list.bullet",
+      "phosphor": "list"
+    },
     "folder": {
       "sf": "folder",
       "phosphor": "folder"

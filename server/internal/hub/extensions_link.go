@@ -213,11 +213,22 @@ func machineExtrasEqual(a, b map[string]extwire.MachineExtras) bool {
 	for k, x := range a {
 		y, ok := b[k]
 		if !ok || string(x.Computer) != string(y.Computer) || string(x.Browser) != string(y.Browser) || string(x.IPhone) != string(y.IPhone) ||
-			x.ScreenPort != y.ScreenPort {
+			!desktopEqual(x.Desktop, y.Desktop) || x.ScreenPort != y.ScreenPort {
 			return false
 		}
 	}
 	return true
+}
+
+func desktopEqual(a, b *proto.Desktop) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.VNC == b.VNC &&
+		a.Port == b.Port &&
+		a.Version == b.Version &&
+		slices.Equal(a.SecurityTypes, b.SecurityTypes) &&
+		a.Checked.Equal(b.Checked)
 }
 
 // features are the hub's features with those of the extensions serving part of the API.

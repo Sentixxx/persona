@@ -80,6 +80,9 @@ type Machine struct {
 	EngineDefault         string        `json:"engine_default"`
 	EngineSuggested       *EngineChoice `json:"engine_suggested,omitempty"`
 	EngineSetsUnsupported bool          `json:"engine_sets_unsupported,omitempty"`
+	// Desktop: its own desktop over VNC, for a Linux computer while the screen-share module is on (#18142, Desktop);
+	// nil otherwise and from an older manager.
+	Desktop *Desktop `json:"desktop,omitempty"`
 	// Computer: operating it through Cua Driver, while the plugin cua is on and it is a Mac (Computer).
 	Computer *Computer `json:"computer,omitempty"`
 	// Browser: its ego lite, while the plugin ego is on and it is a Mac (Browser).

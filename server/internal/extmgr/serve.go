@@ -143,6 +143,7 @@ func (h *Manager) registerRoutes(api *http.ServeMux) {
 			fn(w, r, m)
 		}
 	}
+	api.HandleFunc("GET /api/v1/machines/{mid}/desktop", withMachine(h.getDesktop)) // a Linux desktop's VNC (desktop.go)
 	api.HandleFunc("GET /api/v1/machines/{mid}/computer", withMachine(h.getComputer))
 	api.HandleFunc("PUT /api/v1/machines/{mid}/computer", withMachine(h.putComputer))
 	api.HandleFunc("POST /api/v1/machines/{mid}/computer/{action}", withMachine(h.postComputerJob))
@@ -720,7 +721,11 @@ func (h *Manager) report() extwire.Report {
 		if p := h.iphoneOf(m); p != nil {
 			x.IPhone, _ = json.Marshal(p)
 		}
-		if x.Computer != nil || x.Browser != nil || x.IPhone != nil {
+		if d := h.desktopOf(m); d != nil {
+			x.Desktop = d
+			x.ScreenPort = x.ScreenPort || opensScreen(d) // a Linux desktop's VNC (#18142, desktop.go)
+		}
+		if x.Computer != nil || x.Browser != nil || x.IPhone != nil || x.Desktop != nil {
 			r.Machines[m.cfg.ID] = x
 		}
 	}
