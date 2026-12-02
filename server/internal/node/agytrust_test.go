@@ -188,6 +188,93 @@ func TestAgyStartTrustDialogThatStaysIsBounded(t *testing.T) {
 	}
 }
 
+// agyWelcomeScreen is agy's first-run welcome. With no settings.json yet, agy also paints it for a moment while it
+// loads its keyring sign-in, then draws its input box by itself (#19638).
+const agyWelcomeScreen = " Welcome to Antigravity CLI\n\n Choose your color scheme\n > Dark\n   Light\n\n ↑/↓ Navigate · enter Confirm\n"
+
+// withAgyWelcomeGrace sets how long agy's welcome screen may stay up before a start fails on it.
+func withAgyWelcomeGrace(t *testing.T, grace time.Duration) {
+	t.Helper()
+	old := agyWelcomeGrace
+	agyWelcomeGrace = grace
+	t.Cleanup(func() { agyWelcomeGrace = old })
+}
+
+// A welcome screen that gives way to the input box is not first-run setup: the start goes on and types its first
+// message (#19638).
+func TestAgyStartWelcomeScreenThatClearsIsNotFirstRunSetup(t *testing.T) {
+	withAgyTrustWait(t, 5*time.Second)
+	x := newWorkFirstFixture(t, agyAgent, func(submissions int, home string) any {
+		status := proto.StatusIdle
+		if submissions >= 1 {
+			status = proto.StatusWorking
+		}
+		return agentWithStatus(agyAgent, status)(submissions, home)
+	})
+	x.f.setScreen("w1:p2", agyWelcomeScreen)
+	var reads atomic.Int32
+	x.f.after(func(c herdrCall) {
+		if c.Method == "pane.read" && reads.Add(1) == 2 { // agy's sign-in has loaded: the input box replaces the welcome
+			x.f.setScreen("w1:p2", agyIdleScreen)
+		}
+	})
+	x.start(t, agyAgent)
+	if got := x.f.trace("agent.prompt"); len(got) != 1 {
+		t.Errorf("prompted %d times, want 1", len(got))
+	}
+	if got := x.f.trace("pane.send_keys"); len(got) != 0 {
+		t.Errorf("keys sent to the welcome screen: %v", got)
+	}
+}
+
+// Each wait the start goes through lets a welcome screen clear before calling it first-run setup.
+func TestAgyWelcomeScreenThatClearsPassesEachStartWait(t *testing.T) {
+	withAgyTrustWait(t, 5*time.Second)
+	n, f, home := herdrNode(t)
+	const pane = "w1:p2"
+	f.reply("agent.get", agentWithStatus(agyAgent, proto.StatusIdle)(0, home))
+	f.screenSteps(pane, func(c herdrCall) bool { return c.Method == "pane.read" }, agyWelcomeScreen, agyIdleScreen)
+	if err := n.agyTrustFolder(t.Context(), pane); err != nil {
+		t.Fatalf("the trust wait failed on a welcome screen that cleared: %v", err)
+	}
+
+	f.setScreen(pane, agyWelcomeScreen)
+	var reads atomic.Int32
+	f.after(func(c herdrCall) {
+		if c.Method == "pane.read" && reads.Add(1) == 1 { // herdr sees the agy process after the welcome clears
+			f.setScreen(pane, agyIdleScreen)
+			f.reply("session.snapshot", snapshot(nil, nil, []any{agentOf(agyAgent, "", proto.StatusIdle, pane, "w1:t2", "w1", home, agyAgent)}, nil))
+		}
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if _, _, err := n.waitWorkAgent(ctx, pane, agyAgent, nil); err != nil {
+		t.Fatalf("process discovery failed on a welcome screen that cleared: %v", err)
+	}
+}
+
+// A welcome screen that stays is first-run setup: once the grace is over, each wait fails the start and says so.
+func TestAgyWelcomeScreenThatStaysIsFirstRunSetup(t *testing.T) {
+	withAgyTrustWait(t, 5*time.Second)
+	withAgyWelcomeGrace(t, 200*time.Millisecond)
+	n, f, _ := herdrNode(t)
+	const pane = "w1:p2"
+	f.setScreen(pane, agyWelcomeScreen)
+	began := time.Now()
+	err := n.agyTrustFolder(t.Context(), pane)
+	if err == nil || !strings.Contains(err.Error(), "first-run setup") {
+		t.Fatalf("the trust wait accepted a welcome screen that stayed: %v", err)
+	}
+	if took := time.Since(began); took < agyWelcomeGrace || took > 3*time.Second {
+		t.Errorf("failed after %s, want after the %s grace and well before the trust wait's bound", took, agyWelcomeGrace)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	if _, _, err := n.waitWorkAgent(ctx, pane, agyAgent, nil); err == nil || !strings.Contains(err.Error(), "first-run setup") {
+		t.Fatalf("process discovery accepted a welcome screen that stayed: %v", err)
+	}
+}
+
 // agyTrustKeys picks "Yes, I trust this folder" wherever the cursor is, and answers no other dialog.
 func TestAgyTrustKeys(t *testing.T) {
 	moved := strings.Replace(strings.Replace(agyTrustScreen, "> Yes", "  Yes", 1), "  No, exit", "> No, exit", 1)

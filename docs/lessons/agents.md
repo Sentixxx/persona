@@ -1623,6 +1623,17 @@ choice to agy otherwise; a value from the environment or, for shell launches, th
 is shared, too: each agy writes the account it holds in memory back at its refresh, so sessions signed in to different
 accounts keep overwriting each other.
 
+## One look at agy's screen, or at its token file, does not prove agy is signed out (#19638)
+
+With no `settings.json` yet, agy paints its first-run welcome ("Welcome to Antigravity CLI", "Choose your color
+scheme") and prints "You are not logged into Antigravity" while it is still loading its keyring sign-in, then goes on
+to its input box by itself: about half a second on a slow CPU. A start that failed on the first poll showing the
+welcome tore down an agy that was about to come up, and the failure marked the launcher's health failing. A start now
+fails on that screen only when it stays up for `agyWelcomeGrace`. The zero-cost sign-in precheck then reported
+`not_logged_in`, which no recheck cleared: off macOS it took a missing `antigravity-oauth-token` as signed out, but on
+Linux and Windows agy keeps an ordinary sign-in in the system keyring and writes no file. A missing file is unknown
+there and the real probe decides. Treat a state read once, or a file a CLI may not use, as unknown, not as the answer.
+
 ## Codex speed has separate native metadata (#3865)
 
 Reasoning effort and speed are independent. Read `serviceTiers` rather than deriving Fast support from a model name,

@@ -85,26 +85,35 @@ echo "OK"
 `)
 	n := &Node{home: home, dir: filepath.Join(home, ".persona"), state: newState(), logger: log.New(io.Discard, "", 0)}
 
-	// 1. Linux (no token file) -> NotLoggedIn: true, zero CLI invocation.
+	// 1. Linux and Windows (no token file) -> proceeds to probe: agy keeps a sign-in there in the system keyring, which
+	// the precheck cannot read, so a missing file proves nothing (#19638).
 	prevOS := agyRuntimeGOOS
-	agyRuntimeGOOS = "linux"
 	t.Cleanup(func() { agyRuntimeGOOS = prevOS })
-	res := n.launcherCheck(context.Background(), "agy")
-	if res.OK || !res.NotLoggedIn || res.Agent != agyAgent {
-		t.Fatalf("linux missing token: got %+v, want NotLoggedIn=true", res)
-	}
-	if _, err := os.Stat(marker); !os.IsNotExist(err) {
-		t.Fatalf("agy precheck still invoked agy CLI")
+	for _, goos := range []string{"linux", "windows"} {
+		agyRuntimeGOOS = goos
+		res := n.launcherCheck(context.Background(), "agy")
+		if !res.OK || res.NotLoggedIn || res.Agent != agyAgent {
+			t.Fatalf("%s missing token file: got %+v, want OK from the real probe", goos, res)
+		}
+		if _, err := os.Stat(marker); err != nil {
+			t.Fatalf("%s missing token file: the real probe did not run: %v", goos, err)
+		}
+		if err := os.Remove(marker); err != nil {
+			t.Fatal(err)
+		}
 	}
 
-	// 2. macOS with missing token file AND keychain:none -> NotLoggedIn: true.
+	// 2. macOS with missing token file AND keychain:none -> NotLoggedIn: true, zero CLI invocation.
 	prevKC := agyKeychainStampFn
 	t.Cleanup(func() { agyKeychainStampFn = prevKC })
 	agyRuntimeGOOS = "darwin"
 	agyKeychainStampFn = func() string { return "keychain:none" }
-	res = n.launcherCheck(context.Background(), "agy")
+	res := n.launcherCheck(context.Background(), "agy")
 	if res.OK || !res.NotLoggedIn {
 		t.Fatalf("darwin missing file + keychain:none: got %+v, want NotLoggedIn=true", res)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("agy precheck still invoked agy CLI")
 	}
 
 	// 3. macOS with missing token file BUT valid keychain item -> proceeds to probe.

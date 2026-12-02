@@ -274,7 +274,9 @@ func (n *Node) nativeLoginPrecheck(ctx context.Context, name string, o launcherC
 }
 
 // agyNativeNotLoggedIn reports whether Antigravity's native local credentials (antigravity-oauth-token file and, on
-// macOS, login-keychain item, matching integrations/antigravity/lib/sign-in.js) are confirmed absent.
+// macOS, login-keychain item, matching integrations/antigravity/lib/sign-in.js) are confirmed absent. On Linux and
+// Windows agy usually keeps its sign-in in the system keyring with no file, and this check does not read that
+// keyring, so a missing file there is unknown and the real probe decides (#19638).
 func (n *Node) agyNativeNotLoggedIn() bool {
 	if os.Getenv("GEMINI_API_KEY") != "" || os.Getenv("GOOGLE_API_KEY") != "" {
 		return false
@@ -296,7 +298,7 @@ func (n *Node) agyNativeNotLoggedIn() bool {
 	if agyRuntimeGOOS == "darwin" {
 		return agyKeychainStampFn() == "keychain:none"
 	}
-	return true
+	return false
 }
 
 // agyModelRunCheck probes an Antigravity launcher through the isolated model.run path (HOME=isoHome, strict zero-tool
