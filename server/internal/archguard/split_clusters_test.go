@@ -23,7 +23,7 @@ var movedClusters = []struct {
 	names          []string
 }{
 	{"node", "node/clipshare", []string{"clipshare"}, nil},
-	{"node", "node/nodekit", nil, nil},                                  // helpers shared by the clusters: no file prefix, names only
+	{"node", "node/nodekit", nil, nil}, // helpers shared by the clusters: no file prefix, names only
 	{"assistant", "assistant/chatsearch", []string{"search_text"}, nil},
 	{"assistant", "assistant/saved", []string{"saved_"}, nil},
 	{"assistant", "assistant/archiverecovery", []string{"kb_archive_recovery"}, nil},

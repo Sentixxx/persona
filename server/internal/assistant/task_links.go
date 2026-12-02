@@ -16,6 +16,10 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 )
 
+// personalTodoLinkKind is the task link kind upstream's opt-in Personal To-dos module writes for an Agent task delegated
+// from a personal item. The module is not built here; the kind stays known so links written elsewhere still read.
+const personalTodoLinkKind = "personal_todo"
+
 const maxTaskLinkBody = 64 << 10
 
 var errTaskLinkManaged = errors.New("a personal delegation owns this link")

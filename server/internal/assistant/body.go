@@ -21,6 +21,26 @@ func decodeBody(w http.ResponseWriter, r *http.Request, v any, limit int64) erro
 	return json.NewDecoder(http.MaxBytesReader(w, r.Body, limit)).Decode(v)
 }
 
+// decodeOptionalBody is decodeBody for a route whose body may be absent: an empty or all-space body leaves v as it is.
+// One JSON value only; trailing input is an error.
+func decodeOptionalBody(w http.ResponseWriter, r *http.Request, v any, limit int64) error {
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+	if err != nil {
+		return err
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if err := dec.Decode(v); err != nil {
+		return err
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		return errors.New("unexpected trailing JSON input")
+	}
+	return nil
+}
+
 // decodeLargeBody is decodeBody for the routes that take bodies of megabytes (a new conversation's attachments, a
 // recording's transcript), with the same results and errors. A relayed body (serveHTTP) is in memory already: it is
 // decoded where it is, as encoding/json's Decoder decodes it (jsontext reads the first value, json/v2 unmarshals it

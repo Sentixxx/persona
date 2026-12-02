@@ -196,7 +196,7 @@ func TestCoreTaskWriteReceiptsAndLegacyClientsOverPostgres(t *testing.T) {
 	mux := h.routes()
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
-	dialAssistantWithModulesOff(t, h, srv.URL, false, store, []string{"personal-todos", "task-workspace"})
+	dialAssistantWithStore(t, h, srv.URL, false, store) // personal-todos and task-workspace are not built here
 	waitFor(t, "Manager to advertise Core writes", func() bool {
 		return slices.Contains(h.taskContractsFeatures(), assistantwire.CapabilityTaskWriteRoutes)
 	})
