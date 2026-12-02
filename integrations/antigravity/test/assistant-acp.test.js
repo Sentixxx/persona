@@ -626,3 +626,17 @@ test('a native session that never settles cannot starve a new message', async (t
   assert.ok(Date.now() - since < 1500)
   assert.ok(logs.some(m => m.includes('"outcome":"timeout"')))
 })
+
+test('promptInactivityMs immediately recycles a wedged Assistant ACP process without waiting for the next send', async (t) => {
+  const { node, assistantDir, pids, start, call } = await fixture(t, { promptInactivityMs: 200, assistantAcpIdleMs: 60_000 })
+  const assistant = await start({ cwd: assistantDir })
+  await until('assistant worker reported', () => pids()[assistant])
+  const stuckPid = pids()[assistant]
+
+  await call('send', assistant, { text: 'hold' })
+  await until('assistant inactivity reported', () => node.last('runtime.sessions')?.sessions.some((row) => row.session_id === assistant && row.turn_error))
+  await until('wedged assistant ACP process exits immediately', () => {
+    try { process.kill(stuckPid, 0); return false } catch (error) { return error.code === 'ESRCH' }
+  })
+  await until('recycled assistant PID cleared', () => !pids()[assistant])
+})

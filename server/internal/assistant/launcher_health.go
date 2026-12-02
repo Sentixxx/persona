@@ -29,66 +29,38 @@ import (
 
 const launchersHealthKey = "launchers.health"
 
-// The launcher/channel health states.
+// The launcher/channel health states: assistantwire.LauncherHealthState's values, as strings (a record's State is one).
 const (
-	healthOK          = "ok"
-	healthNotLoggedIn = "not_logged_in" // neutral state: native sign-in channel has no local login; not a red alert
-	healthFailing     = "failing"       // failed, not repaired yet
-	healthRepairing   = "repairing"     // a repair agent is on it
-	healthBlocked     = "blocked"       // repairs did not help (or there is none): the user's to fix
+	healthOK          = string(assistantwire.LauncherHealthOK)
+	healthNotLoggedIn = string(assistantwire.LauncherHealthNotLoggedIn) // neutral state: native sign-in channel has no local login; not a red alert
+	healthFailing     = string(assistantwire.LauncherHealthFailing)     // failed, not repaired yet
+	healthRepairing   = string(assistantwire.LauncherHealthRepairing)   // a repair agent is on it
+	healthBlocked     = string(assistantwire.LauncherHealthBlocked)     // repairs did not help (or there is none): the user's to fix
 )
 
-// HealthState is the closed set of channel and endpoint health states.
-type HealthState string
-
-// Valid reports whether s is a known health state.
-func (s HealthState) Valid() bool {
-	switch string(s) {
-	case healthOK, healthNotLoggedIn, healthFailing, healthRepairing, healthBlocked:
-		return true
-	}
-	return false
-}
-
-// HealthErrorKind is the closed set of health error/status classes.
-type HealthErrorKind string
-
-// Valid reports whether k is empty or a known health error class.
-func (k HealthErrorKind) Valid() bool {
-	switch string(k) {
-	case "", errKindOnboarding, errKindModelRoute, errKindAuth, errKindCLIOutdated, errKindTimeout,
-		errKindOther, errKindUsageLimit, errKindUpstream, errKindNotInTerminal, errKindNotLoggedIn:
-		return true
-	}
-	return false
-}
-
-// HealthErrorText is a sanitized one-line health error summary.
-type HealthErrorText string
-
-// The classes of a launcher's error (classifyLauncherError).
+// The classes of a launcher's error (classifyLauncherError): assistantwire.LauncherErrorKind's values, as strings.
 const (
 	// errKindOnboarding: Claude Code's first-run setup is unfinished (hasCompletedOnboarding is missing or false).
 	// Only a person at the machine can finish it, so it never enters auto repair; periodic and on-demand probes
 	// clear the record once setup is done.
-	errKindOnboarding  = "onboarding"
-	errKindModelRoute  = "model_route"
-	errKindAuth        = "auth"
-	errKindNotLoggedIn = "not_logged_in"
-	errKindCLIOutdated = "cli_outdated"
-	errKindTimeout     = "timeout"
-	errKindOther       = "other"
+	errKindOnboarding  = string(assistantwire.LauncherErrorOnboarding)
+	errKindModelRoute  = string(assistantwire.LauncherErrorModelRoute)
+	errKindAuth        = string(assistantwire.LauncherErrorAuth)
+	errKindNotLoggedIn = string(assistantwire.LauncherErrorNotLoggedIn)
+	errKindCLIOutdated = string(assistantwire.LauncherErrorCLIOutdated)
+	errKindTimeout     = string(assistantwire.LauncherErrorTimeout)
+	errKindOther       = string(assistantwire.LauncherErrorOther)
 	// errKindUsageLimit: the subscription's usage limit is used up (LauncherHealth.ResetsAt, when known). Unusable until
 	// it resets, then checked again; never repaired: nothing on the machine is broken.
-	errKindUsageLimit = "usage_limit"
+	errKindUsageLimit = string(assistantwire.LauncherErrorUsageLimit)
 	// errKindUpstream: the gateway reported an exhausted upstream account pool (#13372). Never repaired: nothing on the
 	// machine is broken.
-	errKindUpstream = "upstream"
+	errKindUpstream = string(assistantwire.LauncherErrorUpstream)
 	// errKindNotInTerminal: a start's new terminal tab could not run the launcher, or its claude (node/shellmiss.go,
 	// #1642): the terminal reads other startup files than the login shell the launchers are listed and checked in, so
 	// a check passing says nothing of it, and no repair the manager has reaches it. Blocked at once; a start with it
 	// that works clears it (or it goes stale).
-	errKindNotInTerminal = "not_in_terminal"
+	errKindNotInTerminal = string(assistantwire.LauncherErrorNotInTerminal)
 )
 
 var (
@@ -131,36 +103,23 @@ const defaultHealthInterval = 30 * time.Minute
 // an approval card for each step (2026-11-05 user decision).
 const defaultRepairPermission = "bypassPermissions"
 
-// EndpointHealth is one protocol endpoint's latest health on a computer for a multi-protocol managed channel.
-type EndpointHealth struct {
-	Protocol  proto.WireProtocol `json:"protocol"`
-	Runtime   string             `json:"runtime,omitempty"`
-	Launcher  string             `json:"launcher,omitempty"`
-	State     HealthState        `json:"state"`
-	Kind      HealthErrorKind    `json:"kind,omitempty"`
-	Error     HealthErrorText    `json:"error,omitempty"`
-	Model     string             `json:"model,omitempty"`
-	Millis    int                `json:"millis,omitempty"`
-	CheckedAt time.Time          `json:"checked_at"`
-}
-
 // LauncherHealth is one channel (and compatible launcher view) on one machine as last checked.
 type LauncherHealth struct {
-	QuotaScope  string            `json:"quota_scope,omitempty"`
-	Machine     string            `json:"machine"`
-	Launcher    string            `json:"launcher"`
-	Channel     string            `json:"channel,omitempty"`
-	ChannelKind proto.ChannelKind `json:"channel_kind,omitempty"`
-	Endpoints   []EndpointHealth  `json:"endpoints,omitempty"`
-	Agent       string            `json:"agent,omitempty"` // claude, codex… (as the check ran it)
-	State       string            `json:"state"`
-	Kind        string            `json:"kind,omitempty"` // the error's class; "" when it works
-	Error       string            `json:"error,omitempty"`
-	Model       string            `json:"model,omitempty"` // which model answered
-	Millis      int               `json:"millis,omitempty"`
-	CheckedAt   time.Time         `json:"checked_at"`
-	Source      string            `json:"source"`          // check | start (an agent's start failed) | session (an agent's turn met a usage limit)
-	Fails       int               `json:"fails,omitempty"` // failures in a row
+	QuotaScope  string                         `json:"quota_scope,omitempty"`
+	Machine     string                         `json:"machine"`
+	Launcher    string                         `json:"launcher"`
+	Channel     string                         `json:"channel,omitempty"`
+	ChannelKind proto.ChannelKind              `json:"channel_kind,omitempty"`
+	Endpoints   []assistantwire.EndpointHealth `json:"endpoints,omitempty"`
+	Agent       string                         `json:"agent,omitempty"` // claude, codex… (as the check ran it)
+	State       string                         `json:"state"`
+	Kind        string                         `json:"kind,omitempty"` // the error's class; "" when it works
+	Error       string                         `json:"error,omitempty"`
+	Model       string                         `json:"model,omitempty"` // which model answered
+	Millis      int                            `json:"millis,omitempty"`
+	CheckedAt   time.Time                      `json:"checked_at"`
+	Source      string                         `json:"source"`          // check | start (an agent's start failed) | session (an agent's turn met a usage limit)
+	Fails       int                            `json:"fails,omitempty"` // failures in a row
 	// MissingFails: of those, the latest ones in a row that found no claude command ("command not found: claude"); any
 	// other outcome resets it. Readiness tells one such miss, which a Claude Code self-update can cause, from a removal.
 	MissingFails int `json:"missing_fails,omitempty"`
@@ -414,8 +373,8 @@ func healthRecordSortKey(r LauncherHealth) string {
 	return channelHealthKey(r.Machine, cmp.Or(r.Channel, r.Launcher)) + "\x00" + r.Launcher
 }
 
-func findEndpointIndex(eps []EndpointHealth, p proto.WireProtocol) int {
-	return slices.IndexFunc(eps, func(ep EndpointHealth) bool { return ep.Protocol == p })
+func findEndpointIndex(eps []assistantwire.EndpointHealth, p proto.WireProtocol) int {
+	return slices.IndexFunc(eps, func(ep assistantwire.EndpointHealth) bool { return ep.Protocol == p })
 }
 
 func projectEndpointHealth(r LauncherHealth, target healthTarget) (LauncherHealth, bool) {
@@ -648,7 +607,7 @@ func cleanHealth(r LauncherHealth) LauncherHealth {
 		eps := slices.Clone(r.Endpoints)
 		for i := range eps {
 			if eps[i].Error != "" {
-				eps[i].Error = HealthErrorText(textfmt.LauncherErrorSummary(string(eps[i].Error), 400))
+				eps[i].Error = assistantwire.LauncherErrorText(textfmt.LauncherErrorSummary(string(eps[i].Error), 400))
 			}
 		}
 		r.Endpoints = eps

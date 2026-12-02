@@ -484,7 +484,9 @@ func (s *Service) purposeProviders(ctx context.Context, machine, purposeID strin
 	stored := s.storedLaunchers(ctx)
 	current := slices.Clone(picker)
 	agyAssistant := picker == nil || slices.ContainsFunc(picker, func(l ConfiguredLauncher) bool { return cmp.Or(l.AgentType, l.Agent) == "agy" && l.Assistant })
-	agyBuiltin := picker != nil && slices.ContainsFunc(picker, func(l ConfiguredLauncher) bool { return cmp.Or(l.AgentType, l.Agent) == "agy" && l.Assistant && l.BuiltinCompanion })
+	agyBuiltin := picker != nil && slices.ContainsFunc(picker, func(l ConfiguredLauncher) bool {
+		return cmp.Or(l.AgentType, l.Agent) == "agy" && l.Assistant && l.BuiltinCompanion
+	})
 	agyInboxPolicy := picker != nil && slices.ContainsFunc(picker, func(l ConfiguredLauncher) bool {
 		return cmp.Or(l.AgentType, l.Agent) == "agy" && l.Assistant && l.BuiltinCompanion && l.InboxPolicy
 	})

@@ -127,8 +127,8 @@
   margin-bottom: 10px;
 }
 
-.usage-popover-unconnected {
-  margin-top: 10px;
+.usage-popover-footer {
+  margin-top: 8px;
 }
 
 .usage-timeline-grid {
@@ -144,7 +144,7 @@
 
 .usage-table {
   width: 100%;
-  min-width: 560px;
+  min-width: 480px;
   table-layout: fixed;
   border-collapse: separate;
   border-spacing: 0;
@@ -164,18 +164,49 @@
   background: var(--inset);
 }
 
-/* Low-interference per-window pin toggle: stays quiet until hover/focus on desktop pointers, always visible when pinned
- * or on touch devices, and overlays without eating meter width while nothing in the card/cell is pinned. */
+/* Low-interference pin and alias toggles: stay quiet until hover/focus on desktop pointers, always visible when pinned
+ * or on touch devices, and overlay without eating name or meter width while unpinned. */
 @media (hover: hover) and (pointer: fine) {
-  .usage-win-pin[data-pin-pinned="false"] {
+  .usage-win-pin[data-pin-pinned="false"],
+  .usage-row-action[data-pin-pinned="false"],
+  .usage-row-action[data-usage-alias] {
     opacity: 0;
   }
 
   .usage-win-row:hover .usage-win-pin[data-pin-pinned="false"],
   .usage-win-row:focus-within .usage-win-pin[data-pin-pinned="false"],
   .usage-table-cell:hover .usage-win-pin[data-pin-pinned="false"],
-  .usage-table-cell:focus-within .usage-win-pin[data-pin-pinned="false"] {
+  .usage-table-cell:focus-within .usage-win-pin[data-pin-pinned="false"],
+  [data-usage-table-row]:hover .usage-row-action[data-pin-pinned="false"],
+  [data-usage-table-row]:focus-within .usage-row-action[data-pin-pinned="false"],
+  [data-usage-table-row]:hover .usage-row-action[data-usage-alias],
+  [data-usage-table-row]:focus-within .usage-row-action[data-usage-alias],
+  .usage-popover-card:hover .usage-row-action[data-pin-pinned="false"],
+  .usage-popover-card:focus-within .usage-row-action[data-pin-pinned="false"],
+  .usage-popover-card:hover .usage-row-action[data-usage-alias],
+  .usage-popover-card:focus-within .usage-row-action[data-usage-alias] {
     opacity: 1;
+  }
+
+  .usage-acct-actions[data-has-pinned="false"] {
+    position: absolute;
+    right: 0;
+    top: 50%;
+    transform: translateY(-50%);
+    z-index: 2;
+    padding-left: 8px;
+    background: linear-gradient(to right, transparent, var(--surface) 28%);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 150ms ease;
+  }
+
+  [data-usage-table-row]:hover .usage-acct-actions[data-has-pinned="false"],
+  [data-usage-table-row]:focus-within .usage-acct-actions[data-has-pinned="false"],
+  .usage-popover-card:hover .usage-acct-actions[data-has-pinned="false"],
+  .usage-popover-card:focus-within .usage-acct-actions[data-has-pinned="false"] {
+    opacity: 1;
+    pointer-events: auto;
   }
 
   .usage-win-pin[data-pin-overlay="true"] {

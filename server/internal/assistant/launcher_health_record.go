@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -129,28 +130,28 @@ const terminalBlockedReason = "not available in this computer's terminal: its sh
 	"Persona lists and checks launchers in (another shell, a container, an rc file that returns early). Define the launcher where " +
 	"the terminal's shell reads it, or add it to Persona as a model provider; a start with it that works clears this"
 
-func upsertEndpointHealth(eps []EndpointHealth, ep EndpointHealth) []EndpointHealth {
+func upsertEndpointHealth(eps []assistantwire.EndpointHealth, ep assistantwire.EndpointHealth) []assistantwire.EndpointHealth {
 	out := slices.Clone(eps)
 	if i := findEndpointIndex(out, ep.Protocol); i >= 0 {
 		out[i] = ep
 	} else {
 		out = append(out, ep)
 	}
-	slices.SortFunc(out, func(a, b EndpointHealth) int { return cmp.Compare(a.Protocol, b.Protocol) })
+	slices.SortFunc(out, func(a, b assistantwire.EndpointHealth) int { return cmp.Compare(a.Protocol, b.Protocol) })
 	return out
 }
 
-func endpointSeverity(s HealthState) int {
-	switch string(s) {
-	case healthBlocked:
+func endpointSeverity(s assistantwire.LauncherHealthState) int {
+	switch s {
+	case assistantwire.LauncherHealthBlocked:
 		return 4
-	case healthRepairing:
+	case assistantwire.LauncherHealthRepairing:
 		return 3
-	case healthFailing:
+	case assistantwire.LauncherHealthFailing:
 		return 2
-	case healthNotLoggedIn:
+	case assistantwire.LauncherHealthNotLoggedIn:
 		return 1
-	case healthOK:
+	case assistantwire.LauncherHealthOK:
 		return 0
 	default:
 		return 0
@@ -296,7 +297,7 @@ func (s *Service) recordHealth(ctx context.Context, machine, launcher string, r 
 	}
 	rec.ResetsAt, rec.LimitModels, rec.LimitResets = nil, nil, nil
 	if target.multiProto && target.protocol != "" {
-		ep := EndpointHealth{
+		ep := assistantwire.EndpointHealth{
 			Protocol:  target.protocol,
 			Runtime:   cmp.Or(r.agent, target.runtime),
 			Launcher:  launcher,
@@ -305,15 +306,15 @@ func (s *Service) recordHealth(ctx context.Context, machine, launcher string, r 
 			CheckedAt: at,
 		}
 		if r.ok {
-			ep.State = HealthState(healthOK)
+			ep.State = assistantwire.LauncherHealthOK
 		} else {
-			ep.Kind = HealthErrorKind(kind)
-			ep.Error = HealthErrorText(clip(oneLine(cleanErr), 400))
+			ep.Kind = assistantwire.LauncherErrorKind(kind)
+			ep.Error = assistantwire.LauncherErrorText(clip(oneLine(cleanErr), 400))
 			if kind == errKindNotInTerminal {
-				ep.State = HealthState(healthBlocked)
+				ep.State = assistantwire.LauncherHealthBlocked
 				rec.BlockedReason = terminalBlockedReason
 			} else {
-				ep.State = HealthState(healthFailing)
+				ep.State = assistantwire.LauncherHealthFailing
 			}
 			rec.Fails++
 			if missingCode(cleanErr) == proto.CodeClaudeMissing {
@@ -402,7 +403,7 @@ func (s *Service) setHealthState(ctx context.Context, machine, launcher, state, 
 		rec.State = state
 		if target.multiProto && target.protocol != "" && len(rec.Endpoints) > 0 {
 			if idx := findEndpointIndex(rec.Endpoints, target.protocol); idx >= 0 {
-				rec.Endpoints[idx].State = HealthState(state)
+				rec.Endpoints[idx].State = assistantwire.LauncherHealthState(state)
 				aggregateEndpoints(rec, launcher)
 			}
 		}
@@ -531,7 +532,7 @@ func (s *Service) forgetLauncherFailures(ctx context.Context, launcher string) {
 	for key, r := range b.recs {
 		matched := r.Launcher == launcher || r.Channel == launcher || (shellChannel != "" && r.Channel == shellChannel)
 		if !matched && len(r.Endpoints) > 0 {
-			matched = slices.ContainsFunc(r.Endpoints, func(ep EndpointHealth) bool { return ep.Launcher == launcher })
+			matched = slices.ContainsFunc(r.Endpoints, func(ep assistantwire.EndpointHealth) bool { return ep.Launcher == launcher })
 		}
 		if !matched || r.State == healthOK || r.State == healthNotLoggedIn || r.Kind == errKindNotInTerminal {
 			continue

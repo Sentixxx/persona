@@ -1,5 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
-import { errorText } from "../../lib/api";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { agentId, agentName } from "../../lib/agent-kind";
+import { ApiError, errorText } from "../../lib/api";
+import { prepareConversationSwitch, submitConversationSwitch } from "../../lib/conversation-switch";
 import { isRevisionConflict, type ChannelConfig, type ExecutionCatalog } from "../../lib/execution";
 import {
   deleteExecutionPool,
@@ -22,30 +24,51 @@ import {
 import { ago } from "../../lib/format";
 import type { ModelConfigurationBody, ModelPurpose } from "../../lib/model-config";
 import { saveModelPurpose } from "../../lib/model-config-execution";
-import type { Machine } from "../../lib/types";
+import { typedModelProblem } from "../../lib/model-id-input";
+import { getSession, refreshAssistant, useStore } from "../../lib/store";
+import type { Machine, ModelPick, Session } from "../../lib/types";
 import { Button, cx, Pill, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { ProviderMark } from "../../ui/model-panel/ProviderMark";
 import {
-  availableModelsForRoute,
+  ALL_MACHINES_SCOPE,
+  availableCliTools,
   buildPurposePatch,
   classifyPool,
-  CLI_TOOLS,
+  classifyPoolModelFetchError,
   CONCURRENCY_CHOICES,
+  defaultPullMachineForTool,
   discoverGatewayModels,
+  discoverNativeModels,
+  displayModelForSelected,
   draftToPoolConfig,
-  EFFORT_CHOICES,
+  EFFORT_LABELS,
+  effortsForRoute,
   emptyPoolDraft,
+  foldChannelModels,
+  formatPoolModelFetchIssue,
+  gatewayRuntimesForChannel,
   inferEngine,
+  localModelsCacheKey,
   matchPoolForPurpose,
+  nativeMachinesForTool,
   PERMISSION_MODES,
   poolPrimaryEngine,
   poolSubtitle,
   poolToDraft,
+  resolveConcreteModelForEffort,
   resolvePoolBindingForPurpose,
+  resolveRouteModelCatalog,
+  rewriteModelsForEffort,
   routeModels,
+  switchRouteCliTool,
+  switchRouteProvider,
+  switchRouteSource,
+  type FoldedModelOption,
+  type LiveNativeModelsEntry,
   type PoolCategory,
   type PoolDraft,
+  type PoolModelFetchIssue,
   type RouteDraft,
   type RouteSource,
 } from "./helpers";
@@ -102,8 +125,26 @@ export function PoolsStudioView({
   const [resolveBusy, setResolveBusy] = useState(false);
   const [resolveResult, setResolveResult] = useState<ExecutionPoolResolveResult | null>(null);
   const [liveGatewayModels, setLiveGatewayModels] = useState<Record<string, string[]>>({});
+  const [liveLocalModels, setLiveLocalModels] = useState<Record<string, LiveNativeModelsEntry>>({});
   const [fetchingGateway, setFetchingGateway] = useState<string | null>(null);
+  const [fetchingLocal, setFetchingLocal] = useState<Record<string, boolean>>({});
+  const [fetchIssues, setFetchIssues] = useState<Record<string, PoolModelFetchIssue>>({});
   const [modelInput, setModelInput] = useState<Record<number, string>>({});
+  const [modelSearch, setModelSearch] = useState<Record<number, string>>({});
+  const [routeMachineScope, setRouteMachineScope] = useState<Record<number, string>>({});
+  const [expandedCLIGateways, setExpandedCLIGateways] = useState<Record<string, boolean>>({});
+  const [pendingMainSwitch, setPendingMainSwitch] = useState<{
+    session: Session;
+    pick: ModelPick;
+    poolLabel: string;
+    fromEngine: string;
+    toEngine: string;
+  } | null>(null);
+  const [switchingMain, setSwitchingMain] = useState(false);
+  const assistantInfo = useStore((s) => s.assistant);
+  const autoFetchedKeysRef = useRef<Set<string>>(new Set());
+
+  const cliTools = useMemo(() => availableCliTools(execCatalog), [execCatalog]);
 
   const onlineMachines = useMemo(() => {
     const map = new Map<string, { id: string; name: string; online: boolean }>();
@@ -141,6 +182,7 @@ export function PoolsStudioView({
     setDirty(true);
     setConfirmDelete(false);
     setResolveResult(null);
+    setRouteMachineScope({});
   }, [createPreset]);
 
   // Sync initial selection when pools load or initialPoolId changes.
@@ -152,6 +194,7 @@ export function PoolsStudioView({
       setDirty(false);
       setResolveResult(null);
       setConfirmDelete(false);
+      setRouteMachineScope({});
       return;
     }
     if (!draft && pools.length > 0) {
@@ -168,6 +211,7 @@ export function PoolsStudioView({
     setDirty(false);
     setConfirmDelete(false);
     setResolveResult(null);
+    setRouteMachineScope({});
   };
 
   const startNewPool = (preset?: Parameters<typeof emptyPoolDraft>[0]) => {
@@ -176,6 +220,7 @@ export function PoolsStudioView({
     setDirty(true);
     setConfirmDelete(false);
     setResolveResult(null);
+    setRouteMachineScope({});
   };
 
   const patchDraft = (patch: Partial<PoolDraft>) => {
@@ -218,33 +263,229 @@ export function PoolsStudioView({
     setDirty(true);
   };
 
-  const handleFetchRouteModels = async (channelName: string) => {
-    const ch = managedChannels.find((c) => c.name === channelName);
-    if (!ch) return;
-    const alias =
-      ch.aliases?.[0]?.launcher ||
-      execCatalog?.aliases?.find((a) => a.spec.channel === ch.name)?.launcher;
-    setFetchingGateway(channelName);
-    try {
-      const res = await discoverGatewayModels({
-        baseUrl: ch.base_url,
-        storedBaseUrl: ch.base_url,
-        storedAlias: alias,
-        endpoints: ch.endpoints,
-      });
-      if (res.error) {
-        toast(res.error, "error");
-      } else {
-        const ids = res.models.map((m) => m.id);
-        setLiveGatewayModels((prev) => ({ ...prev, [channelName]: ids }));
-        toast(`已从「${ch.display_name || ch.name}」拉取 ${ids.length} 个模型`, "ok");
+  const explicitMachines = useMemo(
+    () => (draft?.kind === "node" && draft.memberMode === "explicit" ? draft.machines : undefined),
+    [draft?.kind, draft?.memberMode, draft?.machines],
+  );
+  const explicitMachinesKey = useMemo(
+    () => (explicitMachines ? [...explicitMachines].sort().join(",") : ""),
+    [explicitMachines],
+  );
+
+  const effectiveMachineScopeForRoute = useCallback(
+    (idx: number, cliTool: string): string => {
+      const opts = nativeMachinesForTool(execCatalog, onlineMachines, cliTool, explicitMachines);
+      const chosen = routeMachineScope[idx];
+      if (chosen === ALL_MACHINES_SCOPE && opts.length > 1) return ALL_MACHINES_SCOPE;
+      if (chosen && opts.some((m) => m.id === chosen)) return chosen;
+      return defaultPullMachineForTool(execCatalog, onlineMachines, cliTool, explicitMachines);
+    },
+    [execCatalog, onlineMachines, explicitMachines, routeMachineScope],
+  );
+
+  const handleFetchLocalModels = useCallback(
+    async (
+      cliTool: string,
+      opts: { auto?: boolean; refresh?: boolean; machineScope?: string; machines?: readonly string[] } = {},
+    ) => {
+      const rt = cliTool.trim();
+      if (!rt) return;
+      const scope =
+        opts.machineScope ??
+        (opts.machines?.length === 1 ? opts.machines[0]! : ALL_MACHINES_SCOPE);
+      const cacheKey = localModelsCacheKey(rt, scope);
+      const issueKey = `local:${cacheKey}`;
+      const reqMachines =
+        scope && scope !== ALL_MACHINES_SCOPE
+          ? [scope]
+          : opts.machines?.length
+            ? [...opts.machines]
+            : undefined;
+      setFetchingLocal((prev) => ({ ...prev, [cacheKey]: true }));
+      try {
+        const res = await discoverNativeModels(rt, {
+          machines: reqMachines,
+          refresh: opts.refresh ?? true,
+        });
+        if (res.models.length > 0 || res.gatewayModels.length > 0) {
+          setLiveLocalModels((prev) => {
+            const next: Record<string, LiveNativeModelsEntry> = {
+              ...prev,
+              [cacheKey]: {
+                models: res.models,
+                gatewayModels: res.gatewayModels,
+                machines: res.machines,
+                machineGroups: res.machineGroups,
+              },
+            };
+            if (res.machineGroups?.length) {
+              for (const g of res.machineGroups) {
+                next[localModelsCacheKey(rt, g.machine_id)] = {
+                  models: g.models ?? [],
+                  gatewayModels: g.gateway_models ?? [],
+                  machines: [g.machine_id],
+                  machineGroups: [g],
+                };
+              }
+            } else if (res.byMachine) {
+              for (const [mid, list] of Object.entries(res.byMachine)) {
+                if (list.length > 0) {
+                  next[localModelsCacheKey(rt, mid)] = { models: list, machines: [mid] };
+                }
+              }
+            }
+            return next;
+          });
+          setFetchIssues((prev) => {
+            if (!prev[issueKey]) return prev;
+            const next = { ...prev };
+            delete next[issueKey];
+            return next;
+          });
+          if (!opts.auto) {
+            const foldedCount = foldChannelModels(res.models).length;
+            const gwCount = foldChannelModels(res.gatewayModels).length;
+            const fromText = res.machines.length
+              ? `（来自 ${res.machines.map((id) => onlineMachines.find((m) => m.id === id)?.name || id).join("、")}）`
+              : "";
+            const gwText = gwCount > 0 ? `，另检测到 ${gwCount} 个 CLI 网关模型已单独分组` : "";
+            toast(`已从本机登录态拉取 ${foldedCount} 个原生模型${gwText}${fromText}`, "ok");
+          }
+        } else {
+          const issue: PoolModelFetchIssue = {
+            kind: "native_auth_or_empty",
+            detail: res.reason || "",
+          };
+          setFetchIssues((prev) => ({ ...prev, [issueKey]: issue }));
+          if (!opts.auto) {
+            toast(formatPoolModelFetchIssue(issue), "error");
+          }
+        }
+      } catch (e) {
+        const issue = classifyPoolModelFetchError(e);
+        setFetchIssues((prev) => ({ ...prev, [issueKey]: issue }));
+        if (!opts.auto) {
+          toast(formatPoolModelFetchIssue(issue), "error");
+        }
+      } finally {
+        setFetchingLocal((prev) => ({ ...prev, [cacheKey]: false }));
       }
-    } catch (e) {
-      toast(errorText(e), "error");
-    } finally {
-      setFetchingGateway(null);
-    }
-  };
+    },
+    [onlineMachines],
+  );
+
+  const handleFetchRouteModels = useCallback(
+    async (channelName: string, opts: { auto?: boolean } = {}) => {
+      const ch = managedChannels.find((c) => c.name === channelName);
+      if (!ch) return;
+      const issueKey = `gateway:${channelName}`;
+      const alias =
+        ch.aliases?.[0]?.launcher ||
+        execCatalog?.aliases?.find((a) => a.spec.channel === ch.name)?.launcher;
+      setFetchingGateway(channelName);
+      try {
+        const res = await discoverGatewayModels({
+          baseUrl: ch.base_url,
+          storedBaseUrl: ch.base_url,
+          storedAlias: alias,
+          endpoints: ch.endpoints,
+        });
+        if (res.error) {
+          const errObj = res.code
+            ? new ApiError(res.code === "quota_exhausted" ? 429 : 400, res.error, { code: res.code, error: res.error })
+            : new Error(res.error);
+          const issue = classifyPoolModelFetchError(errObj);
+          setFetchIssues((prev) => ({ ...prev, [issueKey]: issue }));
+          if (!opts.auto) {
+            toast(formatPoolModelFetchIssue(issue), "error");
+          }
+        } else {
+          const ids = res.models.map((m) => m.id);
+          setLiveGatewayModels((prev) => ({ ...prev, [channelName]: ids }));
+          setFetchIssues((prev) => {
+            if (!prev[issueKey]) return prev;
+            const next = { ...prev };
+            delete next[issueKey];
+            return next;
+          });
+          if (!opts.auto) {
+            if (ids.length === 0) {
+              const issue: PoolModelFetchIssue = { kind: "gateway_error", detail: "网关返回了空的模型列表" };
+              setFetchIssues((prev) => ({ ...prev, [issueKey]: issue }));
+              toast(formatPoolModelFetchIssue(issue), "error");
+            } else {
+              toast(`已从「${ch.display_name || ch.name}」拉取 ${ids.length} 个模型`, "ok");
+            }
+          }
+        }
+      } catch (e) {
+        const issue = classifyPoolModelFetchError(e);
+        setFetchIssues((prev) => ({ ...prev, [issueKey]: issue }));
+        if (!opts.auto) {
+          toast(formatPoolModelFetchIssue(issue), "error");
+        }
+      } finally {
+        setFetchingGateway(null);
+      }
+    },
+    [managedChannels, execCatalog],
+  );
+
+  // Auto-fetch models per selected machine for local sign-in routes (and unpopulated gateways) when missing from cache.
+  const routeTargetsKey = useMemo(
+    () =>
+      (draft?.routes ?? [])
+        .map((r, idx) =>
+          r.source === "local"
+            ? `local:${r.cliTool}@${effectiveMachineScopeForRoute(idx, r.cliTool)}`
+            : r.source === "gateway"
+              ? `gateway:${r.provider}`
+              : "",
+        )
+        .filter(Boolean)
+        .join("|"),
+    [draft?.routes, effectiveMachineScopeForRoute],
+  );
+
+  useEffect(() => {
+    if (!draft) return;
+    draft.routes.forEach((route, idx) => {
+      if (route.source === "local" && route.cliTool) {
+        const scope = effectiveMachineScopeForRoute(idx, route.cliTool);
+        const cacheKey = localModelsCacheKey(route.cliTool, scope || ALL_MACHINES_SCOPE);
+        const fetchGuardKey = `local:${cacheKey}\u0000${explicitMachinesKey}`;
+        if (autoFetchedKeysRef.current.has(fetchGuardKey)) return;
+        const entry = liveLocalModels[cacheKey];
+        const hasLive = Boolean(
+          entry &&
+            (entry.models.length > 0 || (entry.gatewayModels?.length ?? 0) > 0) &&
+            (scope !== ALL_MACHINES_SCOPE || (entry.machineGroups?.length ?? 0) > 0),
+        );
+        if (hasLive) return;
+        autoFetchedKeysRef.current.add(fetchGuardKey);
+        void handleFetchLocalModels(route.cliTool, {
+          auto: true,
+          refresh: false,
+          machineScope: scope || ALL_MACHINES_SCOPE,
+          machines: scope && scope !== ALL_MACHINES_SCOPE ? [scope] : explicitMachines,
+        });
+      } else if (route.source === "gateway" && route.provider) {
+        const key = `gateway:${route.provider}`;
+        if (autoFetchedKeysRef.current.has(key)) return;
+        const catalogInfo = resolveRouteModelCatalog(
+          route,
+          managedChannels,
+          execCatalog,
+          liveLocalModels,
+          liveGatewayModels,
+        );
+        if (catalogInfo.live) return;
+        autoFetchedKeysRef.current.add(key);
+        void handleFetchRouteModels(route.provider, { auto: true });
+      }
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [routeTargetsKey, explicitMachinesKey, execCatalog, managedChannels]);
 
   const handleSave = async () => {
     if (!draft) return;
@@ -255,6 +496,15 @@ export function PoolsStudioView({
     if (draft.kind === "api" && draft.routes.some((r) => !r.provider.trim())) {
       toast("纯 API 池需要选择一个提供商 / 网关", "error");
       return;
+    }
+    for (const r of draft.routes) {
+      for (const m of routeModels(r)) {
+        const problem = typedModelProblem(m);
+        if (problem) {
+          toast(`模型 ID「${m}」不合法：${problem}`, "error");
+          return;
+        }
+      }
     }
     setBusy(true);
     try {
@@ -357,6 +607,8 @@ export function PoolsStudioView({
     }
     setSlotBusy(spec.key);
     try {
+      let appliedTarget: { providerId: string; model: string; effort: string; permissionMode: string } | null = null;
+      let appliedPool: ExecutionPoolView | undefined;
       for (const purpose of targets) {
         let target: { providerId: string; model: string; effort: string; permissionMode: string } | null = null;
         if (value.startsWith("pool:")) {
@@ -372,6 +624,7 @@ export function PoolsStudioView({
             toast(`能力池「${pool.name || pool.id}」尚未匹配到可用的后端提供商，请先检查提供商与网关配置`, "error");
             return;
           }
+          appliedPool = pool;
         } else if (value.startsWith("provider:")) {
           const providerId = value.slice("provider:".length);
           const eligible = eligibleProvidersForPurpose(purpose, providers, spec.requiredKind);
@@ -386,13 +639,63 @@ export function PoolsStudioView({
 
         const patch = buildPurposePatch(purpose, target);
         await saveModelPurpose(purpose, patch);
+        if (!appliedTarget && target.providerId) appliedTarget = target;
       }
       toast(`已更新「${spec.label}」默认算力池`, "ok");
+
+      // If the Main Chat slot switched to a different engine than the currently running main conversation,
+      // offer an immediate one-click connection switch instead of leaving the next chat send to fail with 400.
+      if (spec.key === "chat" && appliedTarget?.providerId) {
+        const assistant = assistantInfo;
+        const mainSession =
+          assistant?.machine_id && assistant?.main ? getSession(assistant.machine_id, assistant.main) : undefined;
+        const targetLauncher = appliedTarget.providerId.replace(/^launcher\./, "");
+        const targetEngine = agentId(
+          appliedPool
+            ? poolPrimaryEngine(appliedPool)
+            : providers.find((p) => p.id === appliedTarget!.providerId)?.agent || targetLauncher,
+        );
+        const currentEngine = mainSession?.agent ? agentId(mainSession.agent) : "";
+        if (mainSession && currentEngine && targetEngine && currentEngine !== targetEngine) {
+          setPendingMainSwitch({
+            session: mainSession,
+            pick: {
+              launcher: targetLauncher,
+              ...(appliedPool?.candidates?.[0]?.spec?.runtime ? { runtime: appliedPool.candidates[0].spec.runtime } : appliedPool?.spec?.runtime ? { runtime: appliedPool.spec.runtime } : {}),
+              ...(appliedPool?.candidates?.[0]?.spec?.channel ? { channel: appliedPool.candidates[0].spec.channel } : appliedPool?.spec?.channel ? { channel: appliedPool.spec.channel } : {}),
+              ...(appliedTarget.model ? { model: appliedTarget.model } : {}),
+              ...(appliedTarget.effort ? { effort: appliedTarget.effort } : {}),
+            },
+            poolLabel: appliedPool?.name || appliedPool?.id || targetLauncher,
+            fromEngine: agentName(currentEngine),
+            toEngine: agentName(targetEngine),
+          });
+        } else {
+          setPendingMainSwitch(null);
+        }
+      }
+
       await onReload();
     } catch (e) {
       toast(errorText(e), "error");
     } finally {
       setSlotBusy(null);
+    }
+  };
+
+  const handleConfirmMainSwitch = async () => {
+    if (!pendingMainSwitch || switchingMain) return;
+    setSwitchingMain(true);
+    try {
+      const req = await prepareConversationSwitch(pendingMainSwitch.session, pendingMainSwitch.pick);
+      await submitConversationSwitch(pendingMainSwitch.session, req);
+      toast(`已发起主对话切换至「${pendingMainSwitch.poolLabel}」`, "ok");
+      setPendingMainSwitch(null);
+      void refreshAssistant().catch(() => {});
+    } catch (e) {
+      toast(`切换当前主对话失败：${errorText(e)}`, "error");
+    } finally {
+      setSwitchingMain(false);
     }
   };
 
@@ -502,6 +805,37 @@ export function PoolsStudioView({
             <span className="text-[11px] text-ink-3">
               其余专项设置（如后台督办开关、会话分拣策略）可在「设置 › 助手资料」对应章节中按需调整。
             </span>
+          </div>
+        )}
+        {pendingMainSwitch && (
+          <div
+            role="status"
+            data-testid="pool-main-switch-banner"
+            className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-control border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-[12px] text-ink"
+          >
+            <span>
+              主对话默认池已切换为「{pendingMainSwitch.poolLabel}」（{pendingMainSwitch.toEngine}），但当前运行中的主对话仍在{" "}
+              {pendingMainSwitch.fromEngine}。需确认切换连接后才能直接用新引擎继续发送。
+            </span>
+            <div className="flex shrink-0 items-center gap-2">
+              <Button
+                size="sm"
+                tone="primary"
+                busy={switchingMain}
+                testId="pool-main-switch-confirm"
+                onClick={() => void handleConfirmMainSwitch()}
+              >
+                立即切换当前主对话
+              </Button>
+              <Button
+                size="sm"
+                tone="quiet"
+                disabled={switchingMain}
+                onClick={() => setPendingMainSwitch(null)}
+              >
+                稍后再说
+              </Button>
+            </div>
           </div>
         )}
       </div>
@@ -759,9 +1093,77 @@ export function PoolsStudioView({
                 </div>
                 <div className="space-y-3">
                   {draft.routes.map((route, idx) => {
-                    const baseModels = availableModelsForRoute(route, managedChannels, execCatalog);
-                    const liveModels = route.source === "gateway" && route.provider ? liveGatewayModels[route.provider] ?? [] : [];
-                    const quickModels = Array.from(new Set([...liveModels, ...baseModels]));
+                    const isLocal = route.source === "local";
+                    const isGateway = route.source === "gateway";
+                    const machineOptions = isLocal && route.cliTool
+                      ? nativeMachinesForTool(execCatalog, onlineMachines, route.cliTool, explicitMachines)
+                      : [];
+                    const activeMachineScope = isLocal && route.cliTool
+                      ? effectiveMachineScopeForRoute(idx, route.cliTool)
+                      : "";
+                    const localCacheKey = isLocal && route.cliTool
+                      ? localModelsCacheKey(route.cliTool, activeMachineScope || ALL_MACHINES_SCOPE)
+                      : "";
+                    const catalogInfo = resolveRouteModelCatalog(
+                      route,
+                      managedChannels,
+                      execCatalog,
+                      liveLocalModels,
+                      liveGatewayModels,
+                      activeMachineScope || ALL_MACHINES_SCOPE,
+                    );
+                    const quickOptions = catalogInfo.options;
+                    const allRouteOptions =
+                      catalogInfo.gatewayOptions.length > 0
+                        ? [...quickOptions, ...catalogInfo.gatewayOptions]
+                        : quickOptions;
+                    const searchQuery = (modelSearch[idx] ?? "").trim().toLowerCase();
+                    const filterOption = (opt: FoldedModelOption) => {
+                      if (!searchQuery) return true;
+                      if (opt.id.toLowerCase().includes(searchQuery)) return true;
+                      if (opt.label.toLowerCase().includes(searchQuery)) return true;
+                      return opt.concreteIds.some((cid) => cid.toLowerCase().includes(searchQuery));
+                    };
+                    const issueKey = isLocal && route.cliTool
+                      ? `local:${localCacheKey}`
+                      : isGateway && route.provider
+                        ? `gateway:${route.provider}`
+                        : "";
+                    const fetchIssue = issueKey ? fetchIssues[issueKey] : undefined;
+                    const isFetching =
+                      (isLocal && Boolean(localCacheKey && fetchingLocal[localCacheKey])) ||
+                      (isGateway && Boolean(route.provider && fetchingGateway === route.provider));
+                    const gatewayRuntimes = isGateway && route.provider
+                      ? gatewayRuntimesForChannel(route.provider, managedChannels, execCatalog)
+                      : [];
+                    const offeredCliTools =
+                      isGateway && gatewayRuntimes.length > 0
+                        ? cliTools.filter((tool) => gatewayRuntimes.includes(tool.id) || tool.id === route.cliTool)
+                        : cliTools;
+                    const visibleQuickOptions = quickOptions.filter(filterOption);
+                    const sourceMachineNames = catalogInfo.machines.map(
+                      (id) => onlineMachines.find((m) => m.id === id)?.name || id,
+                    );
+                    const activeMachineName =
+                      activeMachineScope && activeMachineScope !== ALL_MACHINES_SCOPE
+                        ? onlineMachines.find((m) => m.id === activeMachineScope)?.name || activeMachineScope
+                        : "";
+                    const modelSourceSummary = isFetching
+                      ? isLocal
+                        ? activeMachineName
+                          ? `正在从 ${activeMachineName} 获取本机模型…`
+                          : "正在自动获取本机登录态模型…"
+                        : "正在拉取网关模型…"
+                      : catalogInfo.live
+                        ? isLocal
+                          ? sourceMachineNames.length > 0
+                            ? `已从 ${sourceMachineNames.join("、")} 获取 ${quickOptions.length} 个本机模型`
+                            : `已加载 ${quickOptions.length} 个本机模型`
+                          : `已加载 ${quickOptions.length} 个网关模型`
+                        : "当前为参考预设，点击「拉取模型」获取实时列表";
+                    const selectedModels = routeModels(route);
+                    const effortChoices = effortsForRoute(selectedModels, allRouteOptions, route.cliTool);
+
                     return (
                       <div key={idx} className="space-y-3 rounded-card border border-hairline bg-surface/65 p-4">
                         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -780,11 +1182,16 @@ export function PoolsStudioView({
                                 type="button"
                                 onClick={() => {
                                   const nextSource = opt.id as RouteSource;
-                                  patchRoute(idx, {
-                                    source: nextSource,
-                                    provider: nextSource === "gateway" ? route.provider || managedChannels[0]?.name || "" : "",
-                                    cliTool: nextSource === "local" ? route.cliTool || "claude" : route.cliTool,
+                                  const nextRoute = switchRouteSource(route, nextSource, managedChannels, execCatalog, {
+                                    machines: explicitMachines,
+                                    machineScope: activeMachineScope || undefined,
+                                    liveLocalModels,
+                                    liveGatewayModels,
                                   });
+                                  if (nextRoute !== route) {
+                                    patchRoute(idx, nextRoute);
+                                    setModelSearch((prev) => ({ ...prev, [idx]: "" }));
+                                  }
                                 }}
                                 className={cx(
                                   "inline-flex items-center gap-1.5 rounded-control px-2.5 py-1 text-[12px] font-medium transition-colors",
@@ -819,7 +1226,16 @@ export function PoolsStudioView({
                             <select
                               className={cx(inputCls, "flex-1")}
                               value={route.provider}
-                              onChange={(e) => patchRoute(idx, { provider: e.target.value })}
+                              onChange={(e) => {
+                                const nextRoute = switchRouteProvider(route, e.target.value, managedChannels, execCatalog, {
+                                  liveLocalModels,
+                                  liveGatewayModels,
+                                });
+                                if (nextRoute !== route) {
+                                  patchRoute(idx, nextRoute);
+                                  setModelSearch((prev) => ({ ...prev, [idx]: "" }));
+                                }
+                              }}
                             >
                               <option value="">选择提供商 / API 网关…</option>
                               {managedChannels.map((ch) => (
@@ -840,7 +1256,13 @@ export function PoolsStudioView({
                             {route.source !== "local" && (
                               <button
                                 type="button"
-                                onClick={() => patchRoute(idx, { cliTool: "" })}
+                                onClick={() => {
+                                  const nextRoute = switchRouteCliTool(route, "", managedChannels, execCatalog, {
+                                    liveLocalModels,
+                                    liveGatewayModels,
+                                  });
+                                  if (nextRoute !== route) patchRoute(idx, nextRoute);
+                                }}
                                 className={cx(
                                   "inline-flex items-center gap-1.5 rounded-control border px-2.5 py-1.5 text-[12px] font-medium transition-colors",
                                   !route.cliTool
@@ -851,11 +1273,22 @@ export function PoolsStudioView({
                                 不指定（自动）
                               </button>
                             )}
-                            {CLI_TOOLS.map((tool) => (
+                            {offeredCliTools.map((tool) => (
                               <button
                                 key={tool.id}
                                 type="button"
-                                onClick={() => patchRoute(idx, { cliTool: tool.id })}
+                                onClick={() => {
+                                  const nextScope = effectiveMachineScopeForRoute(idx, tool.id);
+                                  const nextRoute = switchRouteCliTool(route, tool.id, managedChannels, execCatalog, {
+                                    machineScope: nextScope || undefined,
+                                    liveLocalModels,
+                                    liveGatewayModels,
+                                  });
+                                  if (nextRoute !== route) {
+                                    patchRoute(idx, nextRoute);
+                                    setModelSearch((prev) => ({ ...prev, [idx]: "" }));
+                                  }
+                                }}
                                 className={cx(
                                   "inline-flex items-center gap-1.5 rounded-control border px-2.5 py-1.5 text-[12px] font-medium transition-colors",
                                   route.cliTool === tool.id
@@ -872,23 +1305,36 @@ export function PoolsStudioView({
 
                         {/* Multi-model Primary + Fallback selector */}
                         {(() => {
-                          const selectedModels = routeModels(route);
                           const updateModels = (next: string[]) => {
                             const dedup = routeModels({ model: "", models: next });
-                            patchRoute(idx, { models: dedup, model: dedup[0] ?? "" });
+                            const nextEffortChoices = effortsForRoute(dedup, allRouteOptions, route.cliTool).map((e) => e.id);
+                            const nextEffort =
+                              route.effort && nextEffortChoices.includes(route.effort) ? route.effort : "";
+                            patchRoute(idx, { models: dedup, model: dedup[0] ?? "", effort: nextEffort });
                           };
+                          const rawInput = (modelInput[idx] ?? "").trim();
+                          const pendingParts = rawInput ? rawInput.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean) : [];
+                          const inputProblem = pendingParts.map((p) => typedModelProblem(p)).find(Boolean) ?? "";
                           const addCustomModel = () => {
-                            const raw = (modelInput[idx] ?? "").trim();
-                            if (!raw) return;
-                            const parts = raw.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
-                            updateModels([...selectedModels, ...parts]);
+                            if (!pendingParts.length) return;
+                            if (inputProblem) {
+                              toast(inputProblem, "error");
+                              return;
+                            }
+                            updateModels([...selectedModels, ...pendingParts]);
                             setModelInput((prev) => ({ ...prev, [idx]: "" }));
                           };
-                          const toggleModel = (m: string) => {
-                            if (selectedModels.includes(m)) {
-                              updateModels(selectedModels.filter((x) => x !== m));
+                          const optionSelectedIndex = (opt: FoldedModelOption): number =>
+                            selectedModels.findIndex((m) => m === opt.id || opt.concreteIds.includes(m));
+                          const toggleOption = (opt: FoldedModelOption) => {
+                            const existingIdx = optionSelectedIndex(opt);
+                            if (existingIdx >= 0) {
+                              updateModels(
+                                selectedModels.filter((x) => x !== opt.id && !opt.concreteIds.includes(x)),
+                              );
                             } else {
-                              updateModels([...selectedModels, m]);
+                              const concrete = resolveConcreteModelForEffort(opt, route.effort);
+                              updateModels([...selectedModels, concrete]);
                             }
                           };
                           const promotePrimary = (m: string) => {
@@ -896,12 +1342,12 @@ export function PoolsStudioView({
                           };
                           return (
                             <div className="space-y-2">
-                              <div className="flex items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
                                 <span className="text-[12px] font-medium text-ink-2">
                                   可选模型（主选 + 备选，共 {selectedModels.length} 个）
                                 </span>
-                                <span className="text-[11px] text-ink-3">
-                                  第 1 个为默认优先，Agent 派发时可按任务自主挑选备选
+                                <span className="text-[11px] text-ink-3" data-testid={`pool-route-model-source-${idx}`}>
+                                  {modelSourceSummary}
                                 </span>
                               </div>
 
@@ -909,10 +1355,15 @@ export function PoolsStudioView({
                               {selectedModels.length > 0 && (
                                 <div className="flex flex-wrap items-center gap-1.5 rounded-control bg-field/60 p-2">
                                   {selectedModels.map((m, mi) => {
-                                    const eng = inferEngine([m]);
+                                    const shown = displayModelForSelected(m, allRouteOptions);
+                                    const eng = inferEngine([shown.baseId, m]);
+                                    const effortTag = shown.variantEffort
+                                      ? EFFORT_LABELS[shown.variantEffort] ?? shown.variantEffort
+                                      : "";
                                     return (
                                       <span
                                         key={m}
+                                        title={shown.baseId !== m ? `${shown.baseId} (${m})` : m}
                                         className={cx(
                                           "inline-flex items-center gap-1.5 rounded-control border px-2 py-1 font-mono text-[11.5px]",
                                           mi === 0
@@ -924,7 +1375,12 @@ export function PoolsStudioView({
                                         <span className={cx("text-[10px] font-sans font-medium", mi === 0 ? "opacity-80" : "text-ink-3")}>
                                           {mi === 0 ? "主选" : `备选${mi}`}
                                         </span>
-                                        <span>{m}</span>
+                                        <span>{shown.baseId}</span>
+                                        {effortTag && (
+                                          <span className={cx("rounded px-1 text-[10px] font-sans", mi === 0 ? "bg-canvas/15 opacity-90" : "bg-field text-ink-3")}>
+                                            {effortTag}
+                                          </span>
+                                        )}
                                         {mi > 0 && (
                                           <button
                                             type="button"
@@ -937,7 +1393,7 @@ export function PoolsStudioView({
                                         )}
                                         <button
                                           type="button"
-                                          aria-label={`移除 ${m}`}
+                                          aria-label={`移除 ${shown.baseId}`}
                                           onClick={() => updateModels(selectedModels.filter((x) => x !== m))}
                                           className={cx("ml-0.5 leading-none hover:opacity-100", mi === 0 ? "opacity-75" : "text-ink-3 hover:text-ink")}
                                         >
@@ -949,10 +1405,10 @@ export function PoolsStudioView({
                                 </div>
                               )}
 
-                              {/* Add custom model input + Fetch gateway models */}
-                              <div className="flex items-center gap-2">
+                              {/* Add custom model input + Per-machine selector & Fetch local/gateway models */}
+                              <div className="flex flex-wrap items-center gap-2">
                                 <input
-                                  className={cx(inputCls, "flex-1 font-mono")}
+                                  className={cx(inputCls, "min-w-[180px] flex-1 font-mono")}
                                   placeholder="输入模型 ID 回车添加（支持逗号分隔；留空继承默认）"
                                   value={modelInput[idx] ?? ""}
                                   onChange={(e) => setModelInput((prev) => ({ ...prev, [idx]: e.target.value }))}
@@ -964,33 +1420,134 @@ export function PoolsStudioView({
                                   }}
                                   spellCheck={false}
                                 />
-                                <Button size="sm" tone="secondary" icon="plus" onClick={addCustomModel} disabled={!(modelInput[idx] ?? "").trim()}>
+                                <Button
+                                  size="sm"
+                                  tone="secondary"
+                                  icon="plus"
+                                  onClick={addCustomModel}
+                                  disabled={!rawInput || Boolean(inputProblem)}
+                                >
                                   添加
                                 </Button>
-                                {route.source === "gateway" && route.provider && (
+                                {isLocal && route.cliTool && machineOptions.length > 0 && (
+                                  <select
+                                    aria-label="选择拉取模型的机器"
+                                    data-testid={`pool-route-machine-select-${idx}`}
+                                    className={cx(selectCls, "h-9 max-w-[160px] text-[12px]")}
+                                    value={activeMachineScope || ALL_MACHINES_SCOPE}
+                                    onChange={(e) => {
+                                      const nextScope = e.target.value;
+                                      setRouteMachineScope((prev) => ({ ...prev, [idx]: nextScope }));
+                                      setModelSearch((prev) => ({ ...prev, [idx]: "" }));
+                                    }}
+                                  >
+                                    {machineOptions.map((m) => (
+                                      <option key={m.id} value={m.id}>
+                                        {m.name}
+                                      </option>
+                                    ))}
+                                    {machineOptions.length > 1 && (
+                                      <option value={ALL_MACHINES_SCOPE}>全部在线机器</option>
+                                    )}
+                                  </select>
+                                )}
+                                {isLocal && route.cliTool && (
                                   <Button
                                     size="sm"
                                     tone="secondary"
                                     icon="download"
-                                    busy={fetchingGateway === route.provider}
-                                    onClick={() => void handleFetchRouteModels(route.provider)}
+                                    testId={`pool-route-fetch-local-${idx}`}
+                                    busy={isFetching}
+                                    onClick={() =>
+                                      void handleFetchLocalModels(route.cliTool, {
+                                        auto: false,
+                                        refresh: true,
+                                        machineScope: activeMachineScope || ALL_MACHINES_SCOPE,
+                                        machines:
+                                          activeMachineScope && activeMachineScope !== ALL_MACHINES_SCOPE
+                                            ? [activeMachineScope]
+                                            : explicitMachines,
+                                      })
+                                    }
+                                  >
+                                    拉取模型
+                                  </Button>
+                                )}
+                                {isGateway && route.provider && (
+                                  <Button
+                                    size="sm"
+                                    tone="secondary"
+                                    icon="download"
+                                    testId={`pool-route-fetch-gateway-${idx}`}
+                                    busy={isFetching}
+                                    onClick={() => void handleFetchRouteModels(route.provider, { auto: false })}
                                   >
                                     拉取模型
                                   </Button>
                                 )}
                               </div>
 
-                              {/* Multi-select quick model chips */}
-                              <div className="flex max-h-32 flex-wrap gap-1.5 overflow-y-auto">
-                                {quickModels.map((m) => {
-                                  const selIdx = selectedModels.indexOf(m);
+                              {inputProblem && (
+                                <p role="alert" className="text-[11.5px] text-red">
+                                  {inputProblem}
+                                </p>
+                              )}
+
+                              {fetchIssue && (
+                                <div
+                                  role="alert"
+                                  data-testid={`pool-route-fetch-issue-${idx}`}
+                                  data-issue-kind={fetchIssue.kind}
+                                  className="flex flex-wrap items-center justify-between gap-2 rounded-control border border-hairline bg-field/70 px-2.5 py-1.5 text-[11.5px] text-ink-2"
+                                >
+                                  <span className="min-w-0 break-words">{formatPoolModelFetchIssue(fetchIssue)}</span>
+                                  <button
+                                    type="button"
+                                    disabled={isFetching}
+                                    onClick={() => {
+                                      if (isLocal && route.cliTool) {
+                                        void handleFetchLocalModels(route.cliTool, {
+                                          auto: false,
+                                          refresh: true,
+                                          machineScope: activeMachineScope || ALL_MACHINES_SCOPE,
+                                          machines:
+                                            activeMachineScope && activeMachineScope !== ALL_MACHINES_SCOPE
+                                              ? [activeMachineScope]
+                                              : explicitMachines,
+                                        });
+                                      } else if (isGateway && route.provider) {
+                                        void handleFetchRouteModels(route.provider, { auto: false });
+                                      }
+                                    }}
+                                    className="shrink-0 font-medium text-accent-ink hover:underline disabled:opacity-50"
+                                  >
+                                    重试
+                                  </button>
+                                </div>
+                              )}
+
+                              {(quickOptions.length + catalogInfo.gatewayOptions.length) > 6 && (
+                                <input
+                                  className={cx(inputCls, "h-8 text-[12px]")}
+                                  placeholder={`筛选模型（原生 ${quickOptions.length} 个${catalogInfo.gatewayOptions.length > 0 ? ` · CLI 网关 ${catalogInfo.gatewayOptions.length} 个` : ""}）…`}
+                                  value={modelSearch[idx] ?? ""}
+                                  onChange={(e) => setModelSearch((prev) => ({ ...prev, [idx]: e.target.value }))}
+                                  spellCheck={false}
+                                />
+                              )}
+
+                              {/* Multi-select quick model chips: grouped per machine in "all" scope, native vs CLI-gateway separated */}
+                              {(() => {
+                                const renderOptionButton = (opt: FoldedModelOption, keyPrefix = "") => {
+                                  const selIdx = optionSelectedIndex(opt);
                                   const picked = selIdx >= 0;
-                                  const eng = inferEngine([m]);
+                                  const eng = inferEngine([opt.id, ...opt.concreteIds]);
                                   return (
                                     <button
-                                      key={m}
+                                      key={`${keyPrefix}${opt.id}`}
                                       type="button"
-                                      onClick={() => toggleModel(m)}
+                                      title={opt.label && opt.label !== opt.id ? `${opt.label} (${opt.id})` : opt.id}
+                                      onClick={() => toggleOption(opt)}
                                       className={cx(
                                         "inline-flex items-center gap-1.5 rounded-control border px-2.5 py-1 font-mono text-[11.5px] transition-colors",
                                         picked
@@ -1001,7 +1558,7 @@ export function PoolsStudioView({
                                       )}
                                     >
                                       {eng && <ProviderMark engine={eng} size={12} />}
-                                      <span>{m}</span>
+                                      <span>{opt.id}</span>
                                       {picked && (
                                         <span className="font-sans text-[10px] font-medium opacity-80">
                                           {selIdx === 0 ? "主" : `#${selIdx + 1}`}
@@ -1009,8 +1566,114 @@ export function PoolsStudioView({
                                       )}
                                     </button>
                                   );
-                                })}
-                              </div>
+                                };
+
+                                const renderCLIGatewaySection = (
+                                  gwOpts: readonly FoldedModelOption[],
+                                  sectionKey: string,
+                                  testIdSuffix: string,
+                                ) => {
+                                  const visibleGw = gwOpts.filter(filterOption);
+                                  if (gwOpts.length === 0) return null;
+                                  const expanded = Boolean(expandedCLIGateways[sectionKey] || (searchQuery && visibleGw.length > 0));
+                                  return (
+                                    <div
+                                      data-testid={`pool-route-cli-gateway-section-${testIdSuffix}`}
+                                      className="rounded-control border border-dashed border-hairline bg-field/40 px-2.5 py-2"
+                                    >
+                                      <button
+                                        type="button"
+                                        data-testid={`pool-route-cli-gateway-toggle-${testIdSuffix}`}
+                                        onClick={() =>
+                                          setExpandedCLIGateways((prev) => ({ ...prev, [sectionKey]: !expanded }))
+                                        }
+                                        className="flex w-full items-center justify-between gap-2 text-left text-[11.5px] text-ink-3 hover:text-ink"
+                                      >
+                                        <span className="font-medium">
+                                          该机器 CLI 配置的网关模型（{gwOpts.length}）
+                                        </span>
+                                        <span className="text-[11px]">{expanded ? "收起" : "展开查看"}</span>
+                                      </button>
+                                      {expanded && (
+                                        <div className="mt-2 space-y-1.5">
+                                          <p className="text-[11px] text-ink-3">
+                                            由该机器本地 CLI 中继配置注入，不属于原生登录态目录；默认不作为原生候选，建议优先使用「API 网关」供给。
+                                          </p>
+                                          <div className="flex max-h-28 flex-wrap gap-1.5 overflow-y-auto">
+                                            {visibleGw.map((opt) => renderOptionButton(opt, `gw-${sectionKey}-`))}
+                                            {searchQuery && visibleGw.length === 0 && (
+                                              <span className="text-[11px] text-ink-3">无匹配的 CLI 网关模型</span>
+                                            )}
+                                          </div>
+                                        </div>
+                                      )}
+                                    </div>
+                                  );
+                                };
+
+                                if (isLocal && activeMachineScope === ALL_MACHINES_SCOPE && catalogInfo.machineGroups.length > 0) {
+                                  return (
+                                    <div className="space-y-2.5" data-testid={`pool-route-machine-groups-${idx}`}>
+                                      {catalogInfo.machineGroups.map((group) => {
+                                        const visibleNative = group.nativeOptions.filter(filterOption);
+                                        const machineLabel =
+                                          onlineMachines.find((m) => m.id === group.machineId)?.name || group.machineName;
+                                        return (
+                                          <div
+                                            key={group.machineId}
+                                            data-testid={`pool-route-machine-group-${group.machineId}`}
+                                            className="space-y-2 rounded-control border border-hairline bg-field/30 p-2.5"
+                                          >
+                                            <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
+                                              <span className="font-medium text-ink">{machineLabel}</span>
+                                              <span className="text-ink-3">
+                                                原生模型 {group.nativeOptions.length} 个
+                                                {group.gatewayOptions.length > 0
+                                                  ? ` · CLI 网关模型 ${group.gatewayOptions.length} 个`
+                                                  : ""}
+                                              </span>
+                                            </div>
+                                            <div className="flex max-h-32 flex-wrap gap-1.5 overflow-y-auto">
+                                              {visibleNative.map((opt) =>
+                                                renderOptionButton(opt, `${group.machineId}-`),
+                                              )}
+                                              {visibleNative.length === 0 && (
+                                                <span className="text-[11px] text-ink-3">
+                                                  {searchQuery ? "无匹配的原生模型" : "该机器未返回原生模型"}
+                                                </span>
+                                              )}
+                                            </div>
+                                            {renderCLIGatewaySection(
+                                              group.gatewayOptions,
+                                              `${idx}:${route.cliTool}:${group.machineId}`,
+                                              `${idx}-${group.machineId}`,
+                                            )}
+                                          </div>
+                                        );
+                                      })}
+                                    </div>
+                                  );
+                                }
+
+                                return (
+                                  <div className="space-y-2">
+                                    <div className="flex max-h-36 flex-wrap gap-1.5 overflow-y-auto">
+                                      {visibleQuickOptions.map((opt) => renderOptionButton(opt))}
+                                      {searchQuery && visibleQuickOptions.length === 0 && (
+                                        <span className="text-[11.5px] text-ink-3">
+                                          没有匹配的模型，可直接在上方输入框回车添加自定义模型 ID。
+                                        </span>
+                                      )}
+                                    </div>
+                                    {isLocal &&
+                                      renderCLIGatewaySection(
+                                        catalogInfo.gatewayOptions,
+                                        `${idx}:${route.cliTool}:${activeMachineScope || ALL_MACHINES_SCOPE}`,
+                                        `${idx}`,
+                                      )}
+                                  </div>
+                                );
+                              })()}
                             </div>
                           );
                         })()}
@@ -1018,12 +1681,19 @@ export function PoolsStudioView({
                         {/* Thinking Effort */}
                         <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                           <span className="text-[12px] text-ink-3">思考强度</span>
-                          <div className="inline-flex rounded-control bg-field p-0.5">
-                            {EFFORT_CHOICES.map((ef) => (
+                          <div className="inline-flex flex-wrap rounded-control bg-field p-0.5">
+                            {effortChoices.map((ef) => (
                               <button
                                 key={ef.id || "auto"}
                                 type="button"
-                                onClick={() => patchRoute(idx, { effort: ef.id })}
+                                onClick={() => {
+                                  const rewritten = rewriteModelsForEffort(selectedModels, ef.id, allRouteOptions);
+                                  patchRoute(idx, {
+                                    effort: ef.id,
+                                    models: rewritten,
+                                    model: rewritten[0] ?? "",
+                                  });
+                                }}
                                 className={cx(
                                   "rounded-control px-2.5 py-1 text-[11.5px] font-medium transition-colors",
                                   route.effort === ef.id

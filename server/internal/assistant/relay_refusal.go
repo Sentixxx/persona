@@ -168,6 +168,26 @@ func refusedForGood(err error) bool {
 	return err != nil && relayFailureOf(err) == relayFailedRefused
 }
 
+// relayPermanentRPCError reports whether err is a permanent downstream RPC failure (archived Codex thread,
+// missing rollout, or JSON-RPC -32600 Invalid Request) that should back off exponentially and stop after
+// relayPermanentMaxRetries instead of spinning forever at relayRetryGap.
+func relayPermanentRPCError(err error) (code string, permanent bool) {
+	if err == nil {
+		return "", false
+	}
+	msg := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(msg, "is archived"):
+		return "conversation_archived", true
+	case strings.Contains(msg, "no rollout found"):
+		return "rollout_missing", true
+	case strings.Contains(msg, "-32600"):
+		return "permanent_rpc_error", true
+	default:
+		return "", false
+	}
+}
+
 // approvalResultFrom starts the From of an approval result's relay message (approval_journal.go), which is otherwise a
 // card answer's (askAnswerTool).
 const approvalResultFrom = "approval-result-"

@@ -176,6 +176,7 @@ assistant.ask        GET /api/v1/assistant
 -                    GET /api/v1/assistant/calls/{id}
 assistant.ask        GET /api/v1/assistant/capabilities
 -                    GET /api/v1/assistant/captures
+-                    GET /api/v1/assistant/context-filter
 -                    GET /api/v1/assistant/conversation-switches/{batch}
 -                    GET /api/v1/assistant/conversations/{id}/always
 spaces               GET /api/v1/assistant/conversations/{id}/categories
@@ -229,10 +230,13 @@ assistant.ask        GET /api/v1/assistant/reporters
 -                    GET /api/v1/assistant/repositories/{id}
 -                    GET /api/v1/assistant/repositories/{id}/mirrors/{machine_id}
 -                    GET /api/v1/assistant/routines
+-                    GET /api/v1/assistant/routing
+-                    GET /api/v1/assistant/routing/sessions
 -                    GET /api/v1/assistant/runs
 -                    GET /api/v1/assistant/saved-prompts
 -                    GET /api/v1/assistant/search
 -                    GET /api/v1/assistant/segments
+-                    GET /api/v1/assistant/self-check
 -                    GET /api/v1/assistant/skills
 -                    GET /api/v1/assistant/standing-authorizations
 -                    GET /api/v1/assistant/starred
@@ -428,6 +432,7 @@ machines.read        GET /api/v1/machines/{mid}/stat
 -                    GET /api/v1/messaging/{source}/conversations/{id}/senders
 -                    GET /api/v1/metrics
 -                    GET /api/v1/model-config
+-                    GET /api/v1/model-config/health
 -                    GET /api/v1/model-config/providers/{id}/models
 -                    GET /api/v1/model-config/purposes/{id}
 -                    GET /api/v1/model-profiles
@@ -626,6 +631,7 @@ tasks.schedule       POST /api/v1/assistant/placement/{todo_id}/defer
 -                    POST /api/v1/assistant/repositories/{id}/restore
 -                    POST /api/v1/assistant/route/agent
 -                    POST /api/v1/assistant/routines/{id}/run
+-                    POST /api/v1/assistant/routing/triage
 -                    POST /api/v1/assistant/rule-suggestions/{id}/always
 -                    POST /api/v1/assistant/rule-suggestions/{id}/not-now
 -                    POST /api/v1/assistant/saved-prompts
@@ -934,6 +940,7 @@ todos.write          POST /api/v1/todos/{id}/workspace-naming/preview
 -                    PUT /api/v1/agents/triage
 -                    PUT /api/v1/assistant
 -                    PUT /api/v1/assistant/attention
+-                    PUT /api/v1/assistant/context-filter
 spaces               PUT /api/v1/assistant/conversations/{id}/categories
 -                    PUT /api/v1/assistant/conversations/{id}/model
 -                    PUT /api/v1/assistant/conversations/{id}/tags
@@ -954,6 +961,7 @@ tasks.schedule       PUT /api/v1/assistant/placement/machine-verdicts
 -                    PUT /api/v1/assistant/repositories/{id}
 -                    PUT /api/v1/assistant/repositories/{id}/mirrors/{machine_id}
 -                    PUT /api/v1/assistant/routines
+-                    PUT /api/v1/assistant/routing
 -                    PUT /api/v1/assistant/saved-prompts/order
 -                    PUT /api/v1/assistant/saved-prompts/{id}
 -                    PUT /api/v1/assistant/segments
@@ -1019,6 +1027,7 @@ kb.write             PUT /api/v1/kb/{kind}/{id}
 -                    PUT /api/v1/machines/{mid}/iphone
 -                    PUT /api/v1/machines/{mid}/omp-settings
 -                    PUT /api/v1/machines/{mid}/orca-chat-starts
+-                    PUT /api/v1/model-config/purpose-fallbacks
 -                    PUT /api/v1/model-config/purposes/{id}
 -                    PUT /api/v1/model-profiles/{id}
 -                    PUT /api/v1/mutes

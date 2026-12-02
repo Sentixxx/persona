@@ -296,6 +296,9 @@ func (s *Service) beginLogicalSwitch(ctx context.Context, machine, id string, p 
 	if err != nil {
 		return nil, err
 	}
+	if health, bad := s.launcherUnusable(ctx, p.MachineID, p.Launcher); bad {
+		return nil, s.logicalUnhealthyTargetRefusal(ctx, p.MachineID, p.Launcher, health)
+	}
 	p.ConfigDir, err = s.conversationSwitchConfigDir(ctx, target.Engine, p.ConfigDir)
 	if err != nil {
 		return nil, err
@@ -1457,4 +1460,50 @@ func logicalNodeOperation(c *db.LogicalConversation, operation string) string {
 	data, _ := json.Marshal([3]string{c.MachineID, c.SessionID, operation})
 	digest := sha256.Sum256(data)
 	return "segment-" + hex.EncodeToString(digest[:])
+}
+
+func (s *Service) healthyLauncherAlternatives(ctx context.Context, machine, exclude string) []string {
+	b := &s.health
+	b.mu.Lock()
+	s.healthLoadLocked(ctx)
+	var names []string
+	seen := map[string]bool{exclude: true}
+	for _, r := range b.recs {
+		if r == nil || r.Machine != machine || r.Launcher == "" || seen[r.Launcher] {
+			continue
+		}
+		if r.State == healthOK && !r.unusable() {
+			seen[r.Launcher] = true
+			names = append(names, r.Launcher)
+		}
+	}
+	b.mu.Unlock()
+	slices.Sort(names)
+	if len(names) > 3 {
+		names = names[:3]
+	}
+	return names
+}
+
+func (s *Service) logicalUnhealthyTargetRefusal(ctx context.Context, machine, launcher string, health LauncherHealth) error {
+	lang := i18n.From(ctx)
+	reason := ""
+	if detail := strings.TrimSpace(clip(oneLine(health.Error), 120)); detail != "" {
+		reason = " (" + detail + ")"
+	}
+	args := i18n.Args{
+		"launcher": launcher,
+		"state":    health.State,
+		"reason":   reason,
+	}
+	key := "assistant-conversation_segments.target_unhealthy"
+	if alts := s.healthyLauncherAlternatives(ctx, machine, launcher); len(alts) > 0 {
+		args["alternatives"] = strings.Join(alts, ", ")
+		key = "assistant-conversation_segments.target_unhealthy_alternatives"
+	}
+	return &rpc.Error{
+		Code:    CodeBadRequest,
+		Message: i18n.T(lang, key, args),
+		Data:    json.RawMessage(`{"delivered":"none","reason":"launcher_unhealthy"}`),
+	}
 }

@@ -204,9 +204,9 @@ test('promptInactivityMs reads PERSONA_AGY_PROMPT_INACTIVITY_MS and an explicit 
     assert.equal(new AgyAcpClient({ bin: 'agy' }).promptInactivityMs, 1234)
     assert.equal(new AgyAcpClient({ bin: 'agy', promptInactivityMs: 5 }).promptInactivityMs, 5)
     process.env.PERSONA_AGY_PROMPT_INACTIVITY_MS = 'nope'
-    assert.equal(new AgyAcpClient({ bin: 'agy' }).promptInactivityMs, 15 * 60_000)
+    assert.equal(new AgyAcpClient({ bin: 'agy' }).promptInactivityMs, 8 * 60_000)
     delete process.env.PERSONA_AGY_PROMPT_INACTIVITY_MS
-    assert.equal(new AgyAcpClient({ bin: 'agy' }).promptInactivityMs, 15 * 60_000)
+    assert.equal(new AgyAcpClient({ bin: 'agy' }).promptInactivityMs, 8 * 60_000)
   } finally {
     if (saved === undefined) delete process.env.PERSONA_AGY_PROMPT_INACTIVITY_MS
     else process.env.PERSONA_AGY_PROMPT_INACTIVITY_MS = saved

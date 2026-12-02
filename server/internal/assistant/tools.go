@@ -706,20 +706,25 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			inputID = "wait_" + randomHex(16)
 			params["client_msg_id"] = inputID
 		}
-		finish := func(sendCtx context.Context, receipt string) (string, error) {
-			s.clearSpawnedDone(am.ID, c.SessionID)
-			receipt, err := persistInbox(sendCtx, receipt)
-			if err != nil {
-				return receipt, err
-			}
-			return s.waitAgentReply(ctx, receipt, inputID, wait, fixedWaitTarget(am.ID, c.SessionID)), nil
-		}
 		var handed handedAttachments
 		if mentioned := s.mentionedAttachments(ctx, machine, self, a.Text, atts); len(atts)+len(mentioned) > 0 {
 			handed = s.handAttachments(ctx, machine, am.ID, atts, mentioned)
 			params["text"] = withAttachments(text, handed)
 		}
 		sending, _ := params["text"].(string)
+		sentAt := time.Now()
+		finish := func(sendCtx context.Context, receipt string) (string, error) {
+			s.clearSpawnedDone(am.ID, c.SessionID)
+			receipt, err := persistInbox(sendCtx, receipt)
+			if err != nil {
+				return receipt, err
+			}
+			out, observed := s.waitAgentReplyWithOutcome(ctx, receipt, inputID, wait, fixedWaitTarget(am.ID, c.SessionID))
+			if handoff == nil && self != "" && shouldTrackAgentSendWake(a.Text, len(atts), observed) {
+				s.trackAgentSendReplyWait(sendCtx, self, am.ID, c, sentAt)
+			}
+			return out, nil
+		}
 		// A resume goes through the user's Resume's node call, the text as its first message (agent_resume.go).
 		if resume != "" {
 			result, err := s.resumeAndSend(ctx, self, am, c, params, resume, a.Text, handed.said(), task)

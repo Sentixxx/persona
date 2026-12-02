@@ -455,15 +455,8 @@ func (s *Service) purposeModel(id string) *ai.Client {
 
 func (s *Service) purposeModelFor(id, operation string) *ai.Client {
 	return ai.NewResolved(func(ctx context.Context) (*ai.Client, error) {
-		b, err := s.resolveModel(ctx, id)
-		if err != nil {
-			return nil, err
-		}
-		c, err := s.apiConfig(ctx, b)
-		if err != nil {
-			return nil, err
-		}
-		return s.countedClient(id, operation, b.Provider, c), nil
+		client, _, err := s.resolvePurposeClient(ctx, id, operation)
+		return client, err
 	})
 }
 

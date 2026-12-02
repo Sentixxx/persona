@@ -223,7 +223,9 @@ func TestAgyInboxAttestationRejectionsAndFailClosed(t *testing.T) {
 			case "session.start":
 				return map[string]any{"session": proto.Session{SessionID: sid, Agent: agyAgent, Status: proto.StatusIdle}}, nil
 			case "session.close":
-				var p struct{ SessionID string `json:"session_id"` }
+				var p struct {
+					SessionID string `json:"session_id"`
+				}
 				_ = json.Unmarshal(raw, &p)
 				mu.Lock()
 				closed = append(closed, p.SessionID)
@@ -285,7 +287,9 @@ func TestAgyInboxAttestationRejectionsAndFailClosed(t *testing.T) {
 						}
 						return map[string]any{"session": proto.Session{SessionID: tc.returnedID, Agent: agyAgent, PermissionMode: tc.returnedMod, Status: proto.StatusIdle}}, nil
 					case "session.close":
-						var p struct{ SessionID string `json:"session_id"` }
+						var p struct {
+							SessionID string `json:"session_id"`
+						}
 						_ = json.Unmarshal(raw, &p)
 						mu.Lock()
 						closed = append(closed, p.SessionID)
@@ -384,11 +388,11 @@ func TestAgyInboxAttestationRejectionsAndFailClosed(t *testing.T) {
 
 func TestAgyInboxTrustGateRefusesUnverifiedRuntimes(t *testing.T) {
 	for _, tc := range []struct {
-		name           string
-		builtinInst    string
-		helloInst      string
-		capOverrides   map[string]any
-		expectSupport  bool
+		name          string
+		builtinInst   string
+		helloInst     string
+		capOverrides  map[string]any
+		expectSupport bool
 	}{
 		{"external agy (no builtin instance)", "", "ext-inst", nil, false},
 		{"mismatched instance", "real-inst", "wrong-inst", nil, false},

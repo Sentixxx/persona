@@ -34,3 +34,10 @@ it("keeps a panel's own Delete separate from deleting the Agent chat", () => {
   expect(keys(children)).toEqual(["pane:delete", "delete"]);
   expect(children[0].onSelect).toBe(removeTask.onSelect);
 });
+
+it("keeps archive and session-board at the top level alongside pin and rename", () => {
+  const items = groupAgentMenu(
+    ["session-board", "rename", "pin", "archive", "mute", "close"].map(action),
+  );
+  expect(keys(items)).toEqual(["session-board", "rename", "pin", "archive", "more", "close"]);
+});

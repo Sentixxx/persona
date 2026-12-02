@@ -435,8 +435,13 @@ func (s *Service) resolveExecutionPoolWorking(ctx context.Context, req proto.Exe
 
 // applyTaskPool resolves an optional PlanTask.Pool into machine and launch defaults.
 // Explicit task fields (model, effort, speed, permission, launcher) always win over pool defaults.
+// When PlanTask.Pool, Launcher, and Model are all omitted and Project Master session routing is
+// enabled, the task inherits the matched directory/master rule's default Node Execution Pool.
 func (s *Service) applyTaskPool(ctx context.Context, t *PlanTask) error {
 	poolID := strings.TrimSpace(t.Pool)
+	if poolID == "" && strings.TrimSpace(t.Launcher) == "" && strings.TrimSpace(t.Model) == "" {
+		poolID = s.routedPoolForWork(ctx, t.Machine, cmp.Or(strings.TrimSpace(t.Cwd), strings.TrimSpace(t.Project)), t.Supervisor)
+	}
 	if poolID == "" {
 		return nil
 	}
@@ -495,11 +500,15 @@ func (s *Service) applyTaskPool(ctx context.Context, t *PlanTask) error {
 	if t.Launcher == "" && res.Launcher != "" {
 		t.Launcher = res.Launcher
 	}
-	if t.Model == "" && res.Spec.Model != "" {
-		t.Model = res.Spec.Model
+	if t.Model == "" {
+		t.Model = cmp.Or(res.Verdict.WireModel, res.Spec.Model)
 	}
-	if t.Effort == "" && res.Spec.Effort != "" {
-		t.Effort = res.Spec.Effort
+	if t.Effort == "" {
+		if res.Verdict.WireModel != "" && res.Verdict.WireModel != res.Spec.Model {
+			t.Effort = res.Verdict.WireEffort
+		} else {
+			t.Effort = cmp.Or(res.Verdict.WireEffort, res.Spec.Effort)
+		}
 	}
 	if t.Speed == "" && res.Speed != "" {
 		t.Speed = res.Speed

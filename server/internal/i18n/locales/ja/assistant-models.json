@@ -170,5 +170,8 @@
   "status_inbox_agent_incompatible": "{launcher} は AI分身の実行に対応していません。ここで対応するランチャーを選んでください。",
   "status_lark_agent_incompatible": "{launcher} は Lark /agent に対応していません。ここで対応するランチャーを選んでください。",
   "err_inbox_agent_launcher": "AI分身の実行には Claude Code、Codex、TRAE CLI、Messages API 接続、または対応する内蔵ランチャーが必要です。",
-  "err_lark_agent_launcher": "Lark /agent にはバックグラウンド実行に対応するランチャー（Claude Code、Codex、またはアシスタント対応ランタイム）か Messages API 接続が必要です。"
+  "err_lark_agent_launcher": "Lark /agent にはバックグラウンド実行に対応するランチャー（Claude Code、Codex、またはアシスタント対応ランタイム）か Messages API 接続が必要です。",
+  "status_circuit_open": "エラー率が高いため（{failures}/{calls}）、{until} まで一時停止中です",
+  "status_circuit_open_fallback": "エラー率が高いため（{failures}/{calls}）、{until} まで予備 {fallback} に切り替えています",
+  "status_circuit_half_open": "直近 {failures}/{calls} 件失敗のため復旧プローブ中です"
 }

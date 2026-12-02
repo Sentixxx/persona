@@ -363,6 +363,7 @@ func (s *Service) settleDelay(ctx context.Context) time.Duration {
 }
 
 type tasksState struct {
+	agentSendWaits agentSendWaitTracker
 	mu             sync.Mutex
 	closedTurnLogs []closedTurnLog // least recently seen first, protected by mu
 	// recoverBefore excludes starts admitted by this service before its background loops begin.

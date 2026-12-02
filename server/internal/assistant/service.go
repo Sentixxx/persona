@@ -345,9 +345,11 @@ type Service struct {
 	execChannels execChannelBook
 	execPools    execPoolBook
 	// lastGood: see execChannels.
-	lastGood      lastGoodBook
-	sessionTree   sessionTreeBook        // session_tree.go: fallback store when running without Postgres
-	sessionTreeRT sessionTreeRuntimeBook // session_tree_runtime.go: brief queue, structured events, and runtime tracking
+	lastGood       lastGoodBook
+	sessionTree    sessionTreeBook        // session_tree.go: fallback store when running without Postgres
+	sessionTreeRT  sessionTreeRuntimeBook // session_tree_runtime.go: brief queue, structured events, and runtime tracking
+	contextFilter  contextDirFilterBook   // context_dir_filter.go: path-level Assistant context & wakeup filter
+	sessionRouting sessionRoutingBook     // session_routing.go: hierarchical Project Master routing & stateless triage
 	// noBackground: there is no background supervisor whatever the setting says, so the main conversation gets its
 	// own tasks' signals. Only the tests of what the main conversation's own supervision does set it; the hub never does.
 	noBackground bool
@@ -458,11 +460,12 @@ type Service struct {
 	ixResolved func(InteractionResolved)
 	// postCardHook runs after a Feishu post's first terminal/occurrence check and
 	// before it claims the ledger (tests: an older in-flight post racing a replacement).
-	postCardHook func(proto.Interaction)
-	models       modelsState   // models.go: the model configuration
-	health       healthBook    // launcher_health.go: each machine's launchers
-	trust        trustBook     // machine_trust.go: the computers waiting to be confirmed
-	ready        readinessBook // readiness.go: the main conversation's readiness
+	postCardHook  func(proto.Interaction)
+	models        modelsState       // models.go: the model configuration
+	purposeHealth purposeHealthBook // purpose_circuit.go: sliding-window error-rate circuit breaker for API purposes
+	health        healthBook        // launcher_health.go: each machine's launchers
+	trust         trustBook         // machine_trust.go: the computers waiting to be confirmed
+	ready         readinessBook     // readiness.go: the main conversation's readiness
 
 	// pieceWriteHook, when set, runs as a write of part_of/after (editTodo, insertTodo) has passed its caller's check
 	// and is about to take todoBook.writing (tests: two writes held there both passed against the same graph).
@@ -569,13 +572,16 @@ func New(o Options) *Service {
 	s.outboundMessageRoutes()
 	s.ruleSuggestionRoutes()
 	s.northStarRoutes()
+	s.selfCheckRoutes()
 	s.urgentCallRoutes() // urgent_call.go
 	s.attentionRoutes()  // attention.go
 	s.reporterRoutes()
 	s.directionRoutes()
 	s.directionOutsideRoutes()
-	s.dispatchPolicyRoutes() // dispatch_policy_routes.go
-	s.dispatchGuardRoutes()  // dispatch_guard.go
+	s.dispatchPolicyRoutes()   // dispatch_policy_routes.go
+	s.dispatchGuardRoutes()    // dispatch_guard.go
+	s.contextDirFilterRoutes() // context_dir_filter.go
+	s.sessionRoutingRoutes()   // session_routing.go
 	s.toolVisibilityRoutes()
 	s.startPresetRoutes()
 	s.startDefaultsRoutes()    // start_defaults_routes.go
@@ -633,6 +639,7 @@ func New(o Options) *Service {
 	s.historyRoutes()
 	reg.Register(newInboxModule(s)) // the Inbox's routes, bus methods, hooks and snapshot part (inbox_module.go)
 	s.modelConfigRoutes()
+	s.purposeHealthRoutes()
 	s.modelProfileRoutes()
 	s.launcherRoutes()
 	s.machineLauncherRoutes()

@@ -290,6 +290,7 @@ type mergedForest struct {
 	byKey            map[NodeKey]proto.SessionTreeNode
 	liveByKey        map[NodeKey]*proto.Session
 	persistedKeys    map[NodeKey]bool
+	archivedKeys     map[NodeKey]bool
 	parentOf         map[NodeKey]NodeKey
 	childrenByParent map[NodeKey][]NodeKey
 	rootKeys         []NodeKey
@@ -304,12 +305,17 @@ func assembleMergedForest(persisted []proto.SessionTreeNode, live []proto.Sessio
 		persistedKeys[k] = true
 	}
 	liveByKey := make(map[NodeKey]*proto.Session, len(live))
+	archivedKeys := make(map[NodeKey]bool)
 	for i := range live {
 		ls := live[i]
 		if ls.IsDeleted() || ls.Assistant || strings.TrimSpace(ls.MachineID) == "" || strings.TrimSpace(ls.SessionID) == "" {
 			continue
 		}
 		k := NodeKey{MachineID: strings.TrimSpace(ls.MachineID), SessionID: strings.TrimSpace(ls.SessionID)}
+		if ls.Archived {
+			archivedKeys[k] = true
+			continue
+		}
 		ls.MachineID, ls.SessionID = k.MachineID, k.SessionID
 		if prev, ok := liveByKey[k]; !ok || (prev.LastText == "" && ls.LastText != "") || (prev.Model == "" && ls.Model != "") {
 			cp := ls
@@ -392,6 +398,7 @@ func assembleMergedForest(persisted []proto.SessionTreeNode, live []proto.Sessio
 		byKey:            byKey,
 		liveByKey:        liveByKey,
 		persistedKeys:    persistedKeys,
+		archivedKeys:     archivedKeys,
 		parentOf:         validParentOf,
 		childrenByParent: childrenByParent,
 		rootKeys:         rootKeys,
@@ -554,7 +561,13 @@ func buildProjectedSubtree(mf mergedForest, target NodeKey) (proto.SessionTreeVi
 			curCtx.owner = n.EntityRef()
 		}
 
-		ownStatus, unread, needsYou, hasError := classifyOwnStatus(n, ls)
+		var ownStatus proto.SessionProjectionStatus
+		var unread, needsYou, hasError bool
+		if mf.archivedKeys[k] {
+			ownStatus = proto.SessionStatusOffline
+		} else {
+			ownStatus, unread, needsYou, hasError = classifyOwnStatus(n, ls)
+		}
 		sortRank := StatusRank(ownStatus)
 		effStatus := ownStatus
 		sortAt := bestSortTime(n, ls)

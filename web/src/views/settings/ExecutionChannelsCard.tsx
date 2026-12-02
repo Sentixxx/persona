@@ -10,7 +10,7 @@ import { t } from "../../i18n";
 import { ApiError, errorText } from "../../lib/api";
 import {
   channelLabel, deleteExecutionChannel, detachExecutionChannelExtension, executionChannels, executionHealth, isRevisionConflict, rollbackExecutionChannels,
-  refreshExecutionChannelModels, saveExecutionChannel, syncExecutionChannelExtension,
+  refreshExecutionChannelModels, runtimeLabel, saveExecutionChannel, syncExecutionChannelExtension,
   type ChannelCatalogView, type ChannelConfig, type ChannelEndpoint, type ChannelRevision, type ModelPolicyMode,
 } from "../../lib/execution";
 import { launcherFailing, launcherNotLoggedIn, type LauncherHealthRecord } from "../../lib/machine-alerts";
@@ -268,6 +268,13 @@ export function ExecutionChannelsCard() {
                 {c.has_headers && <Pill size="sm">{t("execution.headers_saved")}</Pill>}
               </div>
               <div className="truncate font-mono text-submeta text-ink-3">{c.base_url}</div>
+              {(c.aliases?.length ?? 0) > 0 && (
+                <div className="flex flex-wrap gap-1">
+                  {(c.aliases ?? []).map((a) => (
+                    <Pill key={a.launcher} size="sm">{`${a.spec.runtime ? runtimeLabel(a.spec.runtime) : t("execution.direct_api")} · ${a.launcher}`}</Pill>
+                  ))}
+                </div>
+              )}
               {chHealth.length > 0 && (
                 <div className="flex flex-wrap gap-1" data-testid={`channel-health-${c.name}`}>
                   {chHealth.map((r) => {

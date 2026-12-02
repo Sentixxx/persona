@@ -72,6 +72,8 @@ func supervisionBatchImmediate(g superviseSignal) bool {
 	switch g.Kind {
 	case sigIdle:
 		return g.Handoff
+	case sigAgentSendReplies:
+		return true // the sending conversation can advance as soon as its batch settles
 	case sigStalled:
 		return g.reportedBlock()
 	case sigNeedsYou, sigAsk, sigEscalated, sigDecide, sigDecisionReply, sigParkDecided, sigOwnerCannot, sigRecheck, sigUndecidable, sigDeliveryHold, sigFailed, sigStarted, sigCardlessWait,

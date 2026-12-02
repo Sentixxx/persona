@@ -222,8 +222,10 @@ type assistantProc struct {
 	// starts the turn of the message that started the process, already busy, and every later one starts a turn the
 	// node may not have asked for (readAssistant).
 	initSeen bool
-	// staleLooked: when its turn was last checked against Claude Code's own record (assistant_stale_turn.go).
+	// staleLooked: when its turn was last checked against runtime state (assistant_stale_turn.go).
 	staleLooked time.Time
+	// staleProbing: an asynchronous Codex stale-turn probe is currently in flight (assistant_stale_turn.go).
+	staleProbing bool
 }
 
 func (p *assistantProc) write(line []byte) error {
@@ -1529,6 +1531,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 		p.mu.Lock()
 		wasBusy := p.busy
 		p.busy = true
+		p.printed()
 		p.turnInterrupted = false
 		p.turnError = ""
 		p.turnErrorKind = ""

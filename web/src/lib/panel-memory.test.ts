@@ -340,4 +340,14 @@ describe("moving between Persona chats", () => {
     expect(canGoBack()).toBe(false);
     expect(getPanelHistory()).toEqual([]);
   });
+
+  it("keeps the global usage panel open across conversation and route switches (#19348)", () => {
+    const usage: Panel = { kind: "usage" };
+    show("A");
+    act(() => openPanel(usage));
+    show("B");
+    expect(getPanel()).toEqual(usage);
+    show();
+    expect(getPanel()).toEqual(usage);
+  });
 });

@@ -4,6 +4,7 @@
 import { useSyncExternalStore } from "react";
 import { formatDate, formatRelative, t as tr } from "../i18n";
 import { api, ApiError } from "./api";
+import { USAGE_ALERT_DEFAULT, usageAlertAt } from "./sidebar-usage";
 
 export interface UsageWindow {
   label: string;
@@ -60,8 +61,9 @@ export interface UsageAccount {
 export const SAMPLE_MAX_AGE_MS = 3 * 24 * 3600_000;
 /** From this used percentage a bar turns to the caution colour (kept for ultracode quota warnings). */
 export const WARN_PERCENT = 80;
-/** Remaining headroom thresholds (percentage points above protection reserve R): green >= 20, orange >= 5, red < 5. */
-export const REMAINING_OK_HEADROOM = 20;
+/** Remaining headroom thresholds (percentage points above protection reserve R): green from the alert level the user
+ *  chose (lib/sidebar-usage.ts, 20 by default), orange from 5, red below 5. */
+export const REMAINING_OK_HEADROOM = USAGE_ALERT_DEFAULT;
 export const REMAINING_WARN_HEADROOM = 5;
 const POLL_MS = 60_000;
 
@@ -81,14 +83,15 @@ export function protectReserve(protectPercent: number | undefined): number | nul
   return roundPct(100 - protectPercent);
 }
 
-/** Semantic tone from remaining percentage `r` and protection reserve `R` (0 when unprotected),
- *  classified by headroom `h = r - R`: green (--green) when h >= 20, orange (--orange) when 5 <= h < 20, red (--red) when h < 5. */
-export function remainingTone(remaining: number, reserve = 0): RemainingTone {
+/** Semantic tone from remaining percentage `r` and protection reserve `R` (0 when unprotected), classified by headroom
+ *  `h = r - R`: green (--green) when h >= the alert level `okAt` (the user's, 20 by default), orange (--orange) when
+ *  5 <= h < okAt, red (--red) when h < 5. A view drawing tones subscribes with useUsageAlertAt to follow a change. */
+export function remainingTone(remaining: number, reserve = 0, okAt = usageAlertAt()): RemainingTone {
   const r = Number.isFinite(remaining) ? remaining : 0;
   const R = Number.isFinite(reserve) && reserve > 0 ? reserve : 0;
   const h = roundPct(r - R);
   if (h < REMAINING_WARN_HEADROOM) return "red";
-  if (h < REMAINING_OK_HEADROOM) return "orange";
+  if (h < okAt) return "orange";
   return "green";
 }
 
@@ -494,7 +497,7 @@ export function sidebarUsageAccountNeedsAttention(a: UsageAccount): boolean {
 }
 
 /** Whether the sidebar card earns its room: an account or pinned window has left the green headroom band, or a prepaid
- *  balance is empty or unreadable. The bands are the existing remaining-quota semantics (`REMAINING_OK_HEADROOM`,
+ *  balance is empty or unreadable. The bands are the remaining-quota tones (remainingTone: the user's alert level and
  *  `REMAINING_WARN_HEADROOM`) relative to each window's protection reserve, not a second threshold. */
 export function sidebarUsageNeedsAttention(
   accounts: UsageAccount[],

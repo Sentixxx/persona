@@ -400,6 +400,7 @@ export const AssistantModelPill = memo(function AssistantModelPill({ session, ma
     void AssistantModelPanel.preload();
     if (mid) {
       void import("../../lib/execution").then((m) => void m.readExecutionCatalog(mid, "assistant").catch(() => {}));
+      void import("../../lib/pool-picker").then((m) => void m.readNodePools().catch(() => {}));
     }
   }, [mid]);
   if (!mid) return null;

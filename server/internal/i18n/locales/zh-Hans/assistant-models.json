@@ -170,5 +170,8 @@
   "status_inbox_agent_incompatible": "{launcher} 不能运行 AI 分身，请在这里单独选择兼容的启动器。",
   "status_lark_agent_incompatible": "{launcher} 不能运行飞书 /agent，请在这里单独选择兼容的启动器。",
   "err_inbox_agent_launcher": "AI 分身执行仅支持 Claude Code、Codex、TRAE CLI、Messages API 连接或兼容的内置启动器。",
-  "err_lark_agent_launcher": "飞书 /agent 需要支持后台运行的启动器（如 Claude Code、Codex 或支持助手对话的运行时）或 Messages API 连接。"
+  "err_lark_agent_launcher": "飞书 /agent 需要支持后台运行的启动器（如 Claude Code、Codex 或支持助手对话的运行时）或 Messages API 连接。",
+  "status_circuit_open": "近期失败率过高（{failures}/{calls}）：已暂时熔断至 {until}",
+  "status_circuit_open_fallback": "近期失败率过高（{failures}/{calls}）：已自动切至备用 {fallback}（至 {until}）",
+  "status_circuit_half_open": "近期失败 {failures}/{calls} 次，正在探测恢复"
 }

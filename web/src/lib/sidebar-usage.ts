@@ -1,37 +1,61 @@
-// "Launcher quota in the sidebar": whether the usage card at the bottom of the sidebar (views/UsageBars.tsx) shows.
-// On unless turned off (Settings › General › Appearance). It lives in this browser only, as the other Appearance
-// choices do; turning it back on stores nothing, so an untouched browser is exactly as before the setting existed.
+// "Launcher quota in the sidebar": when the usage card at the bottom of the sidebar (views/UsageBars.tsx) shows, and
+// the alert level, the remaining share below which a quota needs attention (Settings › General › Basics & navigation).
+// Both live in this browser only, as the other Appearance choices do; the defaults store nothing, so an untouched
+// browser is exactly as before the settings existed. Settings writes them (lib/sidebar-usage-settings.ts, off the
+// first screen) and announces the change with a storage event, as another tab's change arrives.
 import { useSyncExternalStore } from "react";
 
+/** off: never; attention (the default): while a quota is below the alert level or pinned; always: whenever there is a
+ *  reading. Stored as "0" (the old switch's off, still read as off), "always", or nothing; an older web reads any value
+ *  but "0" as shown. */
+export type SidebarUsageMode = "off" | "attention" | "always";
 export const SIDEBAR_USAGE_KEY = "persona.sidebar-usage";
 
-const listeners = new Set<() => void>();
+/** The alert level: remaining headroom in percentage points (above a protection reserve, when there is one) below which
+ *  a quota turns orange and the card shows. Red stays below 5. A whole number from 10 to 90. */
+export const SIDEBAR_USAGE_ALERT_KEY = "persona.sidebar-usage-alert";
+export const USAGE_ALERT_DEFAULT = 20;
+export const USAGE_ALERT_MIN = 10;
+export const USAGE_ALERT_MAX = 90;
+
 function subscribe(l: () => void) {
-  listeners.add(l);
-  window.addEventListener("storage", l);
-  return () => {
-    listeners.delete(l);
-    window.removeEventListener("storage", l);
-  };
+  addEventListener("storage", l);
+  return () => removeEventListener("storage", l);
 }
 
-/** Whether the sidebar shows the quota card (the default). */
-export function sidebarUsageShown(): boolean {
+function read(key: string): string | null {
   try {
-    return localStorage.getItem(SIDEBAR_USAGE_KEY) !== "0";
+    return localStorage.getItem(key);
   } catch {
-    return true;
+    return null;
   }
 }
 
-export function setSidebarUsageShown(on: boolean): void {
-  try {
-    if (on) localStorage.removeItem(SIDEBAR_USAGE_KEY);
-    else localStorage.setItem(SIDEBAR_USAGE_KEY, "0");
-  } catch {
-    // storage unavailable: nothing is kept, the default (shown) stays
-  }
-  listeners.forEach((l) => l());
+export function sidebarUsageMode(): SidebarUsageMode {
+  const v = read(SIDEBAR_USAGE_KEY);
+  return v === "0" ? "off" : v === "always" ? "always" : "attention";
 }
 
-export const useSidebarUsageShown = () => useSyncExternalStore(subscribe, sidebarUsageShown, () => true);
+export const useSidebarUsageMode = () => useSyncExternalStore(subscribe, sidebarUsageMode, (): SidebarUsageMode => "attention");
+
+/** A stored alert level, or the default for anything that is not a whole number in range. */
+export function parseUsageAlert(raw: string | null): number {
+  const n = raw === null ? NaN : Number(raw);
+  return Number.isInteger(n) && n >= USAGE_ALERT_MIN && n <= USAGE_ALERT_MAX ? n : USAGE_ALERT_DEFAULT;
+}
+
+let alertRaw: string | null | undefined;
+let alertAt = USAGE_ALERT_DEFAULT;
+
+/** The current alert level. Cheap enough to call for every bar: it parses only when the stored value changed. */
+export function usageAlertAt(): number {
+  const raw = read(SIDEBAR_USAGE_ALERT_KEY);
+  if (raw !== alertRaw) {
+    alertRaw = raw;
+    alertAt = parseUsageAlert(raw);
+  }
+  return alertAt;
+}
+
+/** Subscribes a view whose colours follow the alert level, so it draws again when the level changes. */
+export const useUsageAlertAt = () => useSyncExternalStore(subscribe, usageAlertAt, () => USAGE_ALERT_DEFAULT);

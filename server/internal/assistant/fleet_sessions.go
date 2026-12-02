@@ -97,6 +97,7 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 			// After its finished push is decided against the mark; held while its background work runs.
 			defer s.justMeEnded(machine, sess.SessionID, backgroundRunning(sess))
 			s.turnEndSeen(machine, sess, now)
+			s.noteAgentSendReplyObserved(machine, sess, now)
 		case (sess.Status == proto.StatusDone || sess.Status == proto.StatusIdle) &&
 			(sess.Status != prev || sess.Rev != was.Rev || sess.LastText != was.LastText || !sess.UpdatedAt.Equal(was.UpdatedAt)) &&
 			s.takeTaskAnswerRetry(machine, sess.SessionID):
@@ -128,6 +129,9 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 	s.pruneGoneQuiet(machine)        // the verdicts and Stops of task Agents no longer listed (silent_turns.go)
 	s.pruneGoneUpstream(machine, list)
 	s.observeIdleSessions(machine, list, connected)
+	if !connected.IsZero() {
+		s.reconcileAgentSendReplyWaits(machine, list, now)
+	}
 	s.fleetKeep(machine, list, connected, unsure, before, reconnected)
 	for _, ref := range a2aIdleRefs {
 		s.inOrder(func() { s.a2aRecipientIdle(context.Background(), ref) })
@@ -144,7 +148,7 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 		s.inOrder(func() { go s.registerInlineTurn(context.Background(), ref) })
 	}
 	for _, sess := range unsure {
-		go s.reconnectedTurnEnd(machine, sess)
+		go s.reconnectedTurnEnd(machine, sess, now)
 	}
 	s.roundsSeen(list)      // whose round each conversation is on (owner_preempt.go)
 	s.ownerRoundsSeen(list) // the owner-turn gates end with their rounds (relay_presence.go, #6394)
@@ -189,7 +193,7 @@ func (s *Service) turnEndSeen(machine string, sess proto.Session, now time.Time)
 // once its transcript shows that turn closed (turnEndOf): a node that started again may not know yet that a turn still
 // runs. Not closed or not read: no end. The next working → stopped edge is its end then, or the supervision sweep
 // takes up one that ended unheard (task_turns.go).
-func (s *Service) reconnectedTurnEnd(machine string, sess proto.Session) {
+func (s *Service) reconnectedTurnEnd(machine string, sess proto.Session, observedAt time.Time) {
 	items, read := s.lastTurnItems(context.Background(), machine, sess.SessionID)
 	if _, closed := turnEndOf(items); !read || !closed {
 		s.logf("agent %s/%s listed stopped as its node connected again, with no turn end in its transcript: not taken as one", machine, short(sess.SessionID))
@@ -199,6 +203,7 @@ func (s *Service) reconnectedTurnEnd(machine string, sess proto.Session) {
 		return // no longer listed, or working again: that is its turn now
 	}
 	s.turnEndSeen(machine, sess, time.Now())
+	s.noteAgentSendReplyObserved(machine, sess, observedAt)
 	s.justMeEnded(machine, sess.SessionID, backgroundRunning(sess))
 }
 

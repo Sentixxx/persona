@@ -110,8 +110,13 @@ test('recent terminal activity samples quota on demand and the quota-only worker
   assert.deepEqual(starts(), [pid])
 
   const now = Date.now.bind(Date)
-  t.mock.method(Date, 'now', () => now() + 6 * 60_000)
+  let advanceMs = 6 * 60_000
+  t.mock.method(Date, 'now', () => now() + advanceMs)
   writeFileSync(quotaFile, JSON.stringify({ buckets: [] }))
+  await refreshOnHubReconnect(node)
+  assert.equal(starts().length, 1, 'quota remains fresh at 6m without cold-booting sharedAcp')
+
+  advanceMs = 16 * 60_000
   await refreshOnHubReconnect(node)
   await until('stale quota is sampled again', () => node.last('usage.windows')?.windows?.length === 0)
   assert.equal(starts().length, 2)

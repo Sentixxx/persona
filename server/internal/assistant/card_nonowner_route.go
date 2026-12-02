@@ -34,6 +34,11 @@ func (s *Service) nonOwnerCardTarget(ctx context.Context, machine, sessionID str
 	if cfg.Main != "" && sessionID == cfg.Main && cfg.BackgroundSupervisor != "" && cfg.BackgroundSupervisor != cfg.Main {
 		return cfg.BackgroundSupervisor, false
 	}
+	if standalone && machine != "" && sessionID != "" {
+		if lead := s.routedMasterForSessionID(ctx, machine, sessionID); lead != "" && lead != sessionID {
+			return lead, true
+		}
+	}
 	return cfg.Main, standalone
 }
 

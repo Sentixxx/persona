@@ -170,5 +170,8 @@
   "status_inbox_agent_incompatible": "{launcher} can’t run AI twin runs. Choose a compatible launcher here.",
   "status_lark_agent_incompatible": "{launcher} can’t run Lark /agent. Choose a compatible launcher here.",
   "err_inbox_agent_launcher": "AI twin runs require Claude Code, Codex, TRAE CLI, a Messages API connection, or a compatible built-in launcher.",
-  "err_lark_agent_launcher": "Lark /agent requires a headless-compatible launcher (such as Claude Code, Codex, or an assistant-capable runtime) or a Messages API connection."
+  "err_lark_agent_launcher": "Lark /agent requires a headless-compatible launcher (such as Claude Code, Codex, or an assistant-capable runtime) or a Messages API connection.",
+  "status_circuit_open": "High failure rate ({failures}/{calls}): temporarily paused until {until}",
+  "status_circuit_open_fallback": "High failure rate ({failures}/{calls}): routing to {fallback} until {until}",
+  "status_circuit_half_open": "Probing recovery after {failures}/{calls} recent failures"
 }

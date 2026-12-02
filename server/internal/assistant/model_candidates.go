@@ -242,6 +242,19 @@ func (s *Service) pickedCandidate(ctx context.Context, b ModelBinding, lang i18n
 	return modelCandidate{model: cmp.Or(b.Model, name), id: b.Provider, problem: mc(lang.Or(i18n.En), "candidate_provider_gone", i18n.Args{"provider": name})}
 }
 
+func (s *Service) hasRunnableCandidateAfter(purpose string, rest []modelCandidate) bool {
+	for _, next := range rest {
+		if next.problem != "" || !next.config.Configured() || ai.Held(next.config) != nil {
+			continue
+		}
+		nextKey := purposeHealthKey{Purpose: purpose, Provider: next.id, Model: cmp.Or(next.config.Model, next.model)}
+		if !s.purposeHealth.isCoolingDown(nextKey) {
+			return true
+		}
+	}
+	return false
+}
+
 // runCandidates makes c on each of chain in turn until one answers with something (that matches the schema, with
 // one). Each has c's timeout, the whole call at most modelCallTimeoutMost.
 func (s *Service) runCandidates(ctx context.Context, purpose, who string, c checkedCall, chain []modelCandidate) (assistantwire.ModelCompleteResult, error) {
@@ -250,6 +263,7 @@ func (s *Service) runCandidates(ctx context.Context, purpose, who string, c chec
 	deadline, _ := callCtx.Deadline()
 	var usage assistantwire.ModelUsage
 	var attempts []assistantwire.ModelAttempt
+	var skippedPrimary purposeHealthKey
 	started := time.Now()
 	for i, cand := range chain {
 		attemptStarted := time.Now()
@@ -270,7 +284,33 @@ func (s *Service) runCandidates(ctx context.Context, purpose, who string, c chec
 			outcome = "not tried"
 			err = &rpc.Error{Code: assistantwire.CodeModelTimeout, Message: "model.complete: no time left for it"}
 		default:
-			out, outcome, err = s.attemptModel(callCtx, s.countedClient(purpose, "", cand.id, cand.config), c, min(c.timeout, left), &usage)
+			candModel := cmp.Or(cand.config.Model, cand.model)
+			candKey := purposeHealthKey{Purpose: purpose, Provider: cand.id, Model: candModel}
+			decision, probeToken := s.purposeHealth.acquire(candKey)
+			if decision == purposeRouteProbe {
+				if pause := ai.Held(cand.config); pause != nil {
+					s.purposeHealth.deferProbeUntil(candKey, probeToken, pause.Until)
+					decision, probeToken = purposeRouteFallback, 0
+				} else if s.viaMachineUnavailable(ctx, cand.config.ViaMachine) {
+					s.purposeHealth.deferProbeUntil(candKey, probeToken, time.Time{})
+					decision, probeToken = purposeRouteFallback, 0
+				}
+			}
+			if decision == purposeRouteFallback && s.hasRunnableCandidateAfter(purpose, chain[i+1:]) {
+				if skippedPrimary.Provider == "" {
+					skippedPrimary = candKey
+				}
+				outcome = "circuit_open"
+				err = &rpc.Error{Code: assistantwire.CodeModelUnavailable, Message: "model.complete: " + cand.model + ": circuit open"}
+				break
+			}
+			isProbe := decision == purposeRouteProbe
+			degraded := decision == purposeRouteFallback
+			if degraded {
+				s.purposeHealth.clearActiveFallback(candKey)
+			}
+			client := s.countedClientWithHealth(purpose, "", cand.id, cand.config, candKey, isProbe, probeToken, degraded)
+			out, outcome, err = s.attemptModel(callCtx, client, c, min(c.timeout, left), &usage)
 			if err == nil && c.schema == nil && strings.TrimSpace(out.Text) == "" {
 				outcome = "empty"
 				err = &rpc.Error{Code: assistantwire.CodeModelFailed, Message: "model.complete: the reply was empty"}
@@ -281,6 +321,13 @@ func (s *Service) runCandidates(ctx context.Context, purpose, who string, c chec
 			time.Since(attemptStarted).Round(time.Millisecond), usage.Requests-before.Requests,
 			usage.InputTokens-before.InputTokens, usage.OutputTokens-before.OutputTokens)
 		if err == nil {
+			if skippedPrimary.Provider != "" {
+				fbLabel := cand.id
+				if m := cmp.Or(cand.config.Model, cand.model); m != "" {
+					fbLabel += "/" + m
+				}
+				s.purposeHealth.noteFallbackRouted(skippedPrimary, fbLabel, s.logf)
+			}
 			out.Usage, out.Candidate, out.Attempts = usage, cand.model, attempts
 			s.logf("assistant: %s model call%s answered by candidate %s (%s) after %d failed, in %s, %d request(s), %d input + %d output tokens (cache read %d, written %d)",
 				who, labelPart(c.p.Label), cand.model, out.Model, len(attempts), time.Since(started).Round(time.Millisecond), usage.Requests,

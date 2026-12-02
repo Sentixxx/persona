@@ -70,6 +70,8 @@ import { WorkSessionForm } from "./WorkSessionForm";
 import { NewAgentModel, useModelList } from "./NewAgentModel";
 import { ExecutionCheck } from "./execution/ExecutionCheck";
 import { executionPools, type ExecutionPoolView } from "../lib/execution-pools";
+import { buildPoolOptions, concreteModelForPoolChoice, matchActivePoolChoice, POOL_EFFORT_LABELS } from "../lib/pool-picker";
+import { ProviderMark } from "../ui/model-panel/ProviderMark";
 import { ProjectDocumentContext, ProjectDocumentSource, projectDocumentText, type ProjectDocumentSnapshot } from "./NewAgentProjectDocument";
 
 // The terminal engines a document's start goes to as its first message, as any first message does: Orca's terminals too
@@ -196,9 +198,15 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
   const [host, setHost] = useState(""); // the engine host to open in (#2576); "": the machine's default
   const [nodePools, setNodePools] = useState<ExecutionPoolView[]>([]);
   const [selectedPool, setSelectedPool] = useState("");
+  const [selectedPoolModelKey, setSelectedPoolModelKey] = useState("");
+  const [selectedPoolEffort, setSelectedPoolEffort] = useState("");
+  const poolUserTouched = useRef(false);
   useEffect(() => {
     if (!open) {
       setSelectedPool("");
+      setSelectedPoolModelKey("");
+      setSelectedPoolEffort("");
+      poolUserTouched.current = false;
       return;
     }
     let live = true;
@@ -212,6 +220,31 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
       });
     return () => { live = false; };
   }, [open]);
+  const poolOptions = useMemo(
+    () => buildPoolOptions(nodePools, { launchers }),
+    [nodePools, launchers],
+  );
+  // Auto-select the node pool matching the machine's default Agent binding when opening New Agent.
+  useEffect(() => {
+    if (!open || poolUserTouched.current || selectedPool || poolOptions.length === 0) return;
+    if (preset?.launcher) return;
+    const matched = configured
+      ? matchActivePoolChoice(poolOptions, { launcher: configured.provider, model: configured.model, effort: configured.effort })
+      : null;
+    if (matched) {
+      setSelectedPool(matched.option.id);
+      setSelectedPoolModelKey(matched.choice.key);
+      setSelectedPoolEffort(matched.choice.effort || configured?.effort || "");
+    }
+  }, [open, selectedPool, poolOptions, configured, preset?.launcher]);
+  const activePoolOption = useMemo(
+    () => (selectedPool ? poolOptions.find((o) => o.id === selectedPool) ?? null : null),
+    [selectedPool, poolOptions],
+  );
+  const activePoolChoice = useMemo(() => {
+    if (!activePoolOption) return null;
+    return activePoolOption.models.find((m) => m.key === selectedPoolModelKey) ?? activePoolOption.models[0] ?? null;
+  }, [activePoolOption, selectedPoolModelKey]);
   const [dirs, setDirs] = useState<Dirs | null>(null);
   // the listed folder's subfolders kept: those starting with this ("": all), for a typed path naming no folder yet
   const [dirsPrefix, setDirsPrefix] = useState("");
@@ -1042,14 +1075,31 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
       // The launch owns its previews; removing or unmounting the editable draft cannot revoke them.
       const sent = snapshot.attachments.map((a) => ({ ...a, url: a.url ? URL.createObjectURL(a.file) : undefined }));
       rememberSetup({ ...setup, at: setupTime() });
+      const poolModel = activePoolChoice ? concreteModelForPoolChoice(activePoolChoice, selectedPoolEffort || activePoolChoice.effort) : undefined;
+      const poolEffort = selectedPoolEffort || activePoolChoice?.effort || undefined;
       const id = launchAgent({
         machineId: mid,
         cwd: dir,
         workspaceId: desktopStart ? undefined : workspaceId,
         desktopProjectId: projectForDirectory(dir),
         ...target,
-        ...(selectedPool ? { pool: selectedPool, stickyMachine: mid || undefined, launcher: "" } : {}),
+        ...(selectedPool
+          ? {
+              pool: selectedPool,
+              stickyMachine: mid || undefined,
+              launcher: "",
+              ...(poolModel ? { model: poolModel } : {}),
+              ...(poolEffort ? { effort: poolEffort } : {}),
+            }
+          : {}),
         ...launchDisplay,
+        ...(selectedPool && activePoolOption
+          ? {
+              displayLauncher: activePoolOption.name,
+              displayEngine: activePoolOption.engine,
+              displayModel: activePoolChoice?.baseModel || poolModel,
+            }
+          : {}),
         text: snapshot.text,
         attachments: sent,
       });
@@ -1499,7 +1549,15 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
                 aria-label={t("execution.pool_new_agent_label")}
                 data-testid="new-agent-execution-pool"
                 value={selectedPool}
-                onChange={(e) => setSelectedPool(e.target.value)}
+                onChange={(e) => {
+                  poolUserTouched.current = true;
+                  const nextId = e.target.value;
+                  setSelectedPool(nextId);
+                  const nextOpt = poolOptions.find((o) => o.id === nextId);
+                  const first = nextOpt?.models[0];
+                  setSelectedPoolModelKey(first?.key ?? "");
+                  setSelectedPoolEffort(first?.effort ?? "");
+                }}
                 className="h-9 w-full rounded-control bg-field px-3 text-meta text-ink shadow-inset-field outline-none focus:shadow-[inset_0_0_0_1px_var(--accent)]"
               >
                 <option value="">{t("execution.pool_new_agent_manual")}</option>
@@ -1509,6 +1567,61 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
                   </option>
                 ))}
               </select>
+              {activePoolOption && activePoolOption.models.length > 0 && (
+                <div className="mt-2 space-y-2 rounded-control border border-hairline bg-surface/60 p-2.5" data-testid="new-agent-pool-models">
+                  <div className="flex flex-wrap gap-1.5">
+                    {activePoolOption.models.map((choice) => {
+                      const picked = activePoolChoice?.key === choice.key;
+                      return (
+                        <button
+                          key={choice.key}
+                          type="button"
+                          onClick={() => {
+                            setSelectedPoolModelKey(choice.key);
+                            setSelectedPoolEffort(choice.effort);
+                          }}
+                          className={cx(
+                            "inline-flex items-center gap-1.5 rounded-control border px-2.5 py-1 font-mono text-[11.5px] transition-colors",
+                            picked
+                              ? "border-ink bg-ink text-canvas"
+                              : "border-hairline bg-field/60 text-ink-2 hover:text-ink",
+                          )}
+                        >
+                          <ProviderMark engine={choice.engine} size={12} />
+                          <span>{choice.baseModel}</span>
+                          <span className={cx("font-sans text-[10px]", picked ? "opacity-80" : "text-ink-3")}>
+                            {choice.primary ? "主选" : "备选"}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {activePoolChoice && activePoolChoice.efforts.length > 0 && (
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] text-ink-3">思考强度</span>
+                      <div className="inline-flex flex-wrap rounded-control bg-field p-0.5">
+                        {["", ...activePoolChoice.efforts].map((lvl) => {
+                          const effNow = selectedPoolEffort || activePoolChoice.effort || "";
+                          const activeLvl = lvl === "" ? !effNow : effNow === lvl;
+                          return (
+                            <button
+                              key={lvl || "auto"}
+                              type="button"
+                              onClick={() => setSelectedPoolEffort(lvl)}
+                              className={cx(
+                                "rounded-control px-2 py-0.5 text-[11px] font-medium transition-colors",
+                                activeLvl ? "bg-surface text-ink shadow-xs" : "text-ink-3 hover:text-ink",
+                              )}
+                            >
+                              {POOL_EFFORT_LABELS[lvl] ?? lvl}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
             </Field>
           )}
 
@@ -1545,40 +1658,58 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
                 {/* the hint gives way to the model pill (on a phone it is only the + button's tooltip) */}
                 <span title={t("newagent.attach_hint")} className="min-w-0 flex-1 truncate text-[11.5px] text-ink-3 max-sm:hidden">{t("newagent.attach_hint")}</span>
                 <span className="ml-auto flex min-w-0 shrink justify-end" data-testid="new-agent-model">
-                  <NewAgentModel
-                    mid={mid}
-                    host={opensIn}
-                    startHost={startHost}
-                    launchers={launchers}
-                    ready={settled}
-                    onRetry={launchersFailed ? retryLaunchers : undefined}
-                    choice={{ launcher, model, effort, ...(explicitRoute ? executionRoute : {}) }}
-                    runs={runs}
-                    configured={unified ? configured : null}
-                    tiers={tiers}
-                    unavailable={skipped}
-                    follow={unified ? { label: t("newagent.follow_row"), active: launcher === "", detail: followDetail, warning: defaultBlock?.reason } : undefined}
-                    fallback={modelDefault || t("chat-modelpill.default_model")}
-                    speed={speedOptions && speedKey ? { options: speedOptions, value: speed, onChange: (value) => setSpeedChoice({ key: speedKey, value }) } : undefined}
-                    ultracode={ultracodeShown ? <div data-testid="new-agent-ultracode"><UltracodeStartRow on={ultracode} onChange={setUltracode} blocked={ultracodeBlocked} /></div> : undefined}
-                    ultracodeOn={ultracodeShown && !ultracodeBlocked && ultracode}
-                    onChoice={pickModel}
-                    onPreset={(name) => {
-                      const x = tiers.find((v) => v.name === name);
-                      if (x) pickTier(x);
-                    }}
-                    onFollow={followDefault}
-                    onHelp={(name) => {
-                      // a provider left out here: its page in Settings, where "Computers" turns its own-service rule off
-                      if (!skipped.some((u) => u.name === name)) return setHelpFor(name);
-                      dismiss();
-                      navigate(providersPath(name));
-                    }}
-                    onConfigure={() => {
-                      dismiss();
-                      navigate("/providers");
-                    }}
-                  />
+                  {activePoolOption && activePoolChoice ? (
+                    <span
+                      data-testid="new-agent-pool-badge"
+                      className="inline-flex max-w-full items-center gap-1.5 rounded-pill bg-surface px-2.5 py-1 text-[11.5px] font-medium text-ink shadow-hairline"
+                      title={`能力池：${activePoolOption.name} · ${activePoolChoice.label}${selectedPoolEffort ? ` · ${POOL_EFFORT_LABELS[selectedPoolEffort] ?? selectedPoolEffort}` : ""}`}
+                    >
+                      <ProviderMark engine={activePoolOption.engine} size={13} />
+                      <span className="truncate">{activePoolOption.name}</span>
+                      <span className="text-ink-3">·</span>
+                      <span className="truncate text-ink-2">{activePoolChoice.label}</span>
+                      {selectedPoolEffort && (
+                        <span className="shrink-0 rounded-full bg-accent/12 px-1.5 py-0.5 text-[10px] text-accent">
+                          {POOL_EFFORT_LABELS[selectedPoolEffort] ?? selectedPoolEffort}
+                        </span>
+                      )}
+                    </span>
+                  ) : (
+                    <NewAgentModel
+                      mid={mid}
+                      host={opensIn}
+                      startHost={startHost}
+                      launchers={launchers}
+                      ready={settled}
+                      onRetry={launchersFailed ? retryLaunchers : undefined}
+                      choice={{ launcher, model, effort, ...(explicitRoute ? executionRoute : {}) }}
+                      runs={runs}
+                      configured={unified ? configured : null}
+                      tiers={tiers}
+                      unavailable={skipped}
+                      follow={unified ? { label: t("newagent.follow_row"), active: launcher === "", detail: followDetail, warning: defaultBlock?.reason } : undefined}
+                      fallback={modelDefault || t("chat-modelpill.default_model")}
+                      speed={speedOptions && speedKey ? { options: speedOptions, value: speed, onChange: (value) => setSpeedChoice({ key: speedKey, value }) } : undefined}
+                      ultracode={ultracodeShown ? <div data-testid="new-agent-ultracode"><UltracodeStartRow on={ultracode} onChange={setUltracode} blocked={ultracodeBlocked} /></div> : undefined}
+                      ultracodeOn={ultracodeShown && !ultracodeBlocked && ultracode}
+                      onChoice={pickModel}
+                      onPreset={(name) => {
+                        const x = tiers.find((v) => v.name === name);
+                        if (x) pickTier(x);
+                      }}
+                      onFollow={followDefault}
+                      onHelp={(name) => {
+                        // a provider left out here: its page in Settings, where "Computers" turns its own-service rule off
+                        if (!skipped.some((u) => u.name === name)) return setHelpFor(name);
+                        dismiss();
+                        navigate(providersPath(name));
+                      }}
+                      onConfigure={() => {
+                        dismiss();
+                        navigate("/providers");
+                      }}
+                    />
+                  )}
                 </span>
               </div>
             </div>

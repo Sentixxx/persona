@@ -165,23 +165,38 @@ export interface EntityLinksView {
   resources: ResourceEntity[];
 }
 
+const notifyPoolsChanged = () => {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("persona:execution-pools-changed"));
+  }
+};
+
 export const executionPools = () => api<ExecutionPoolCatalogView>("/execution/pools");
 
 export const saveExecutionPool = (pool: ExecutionPoolConfig, revision?: number) =>
   api<{ ok: boolean; pool: ExecutionPoolConfig; revision: number }>(`/execution/pools/${enc(pool.id)}`, {
     method: "PUT",
     json: { ...pool, ...(revision !== undefined ? { revision } : {}) },
+  }).then((res) => {
+    notifyPoolsChanged();
+    return res;
   });
 
 export const deleteExecutionPool = (id: string, revision: number) =>
   api<{ ok: boolean; revision: number }>(`/execution/pools/${enc(id)}?revision=${encodeURIComponent(String(revision))}`, {
     method: "DELETE",
+  }).then((res) => {
+    notifyPoolsChanged();
+    return res;
   });
 
 export const rollbackExecutionPools = (revision?: number) =>
   api<{ ok: boolean; revision: number }>("/execution/pools/rollback", {
     method: "POST",
     json: revision !== undefined ? { revision } : {},
+  }).then((res) => {
+    notifyPoolsChanged();
+    return res;
   });
 
 export const resolveExecutionPool = (req: ExecutionPoolResolveRequest) =>

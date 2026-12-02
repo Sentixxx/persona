@@ -207,6 +207,9 @@ func (c *codexConn) deliver(ctx context.Context, live, text string, images []pro
 	if turn != "" {
 		err := c.call(ctx, "turn/steer", map[string]any{"threadId": thread, "input": input, "expectedTurnId": turn}, nil)
 		if err == nil {
+			if c.p != nil {
+				c.p.printed()
+			}
 			return nil
 		}
 		n.logger.Printf("assistant codex %s: steer: %v; starting a turn instead", short(thread), err) // the turn just ended
@@ -244,6 +247,9 @@ func (c *codexConn) deliver(ctx context.Context, live, text string, images []pro
 	sentAt := time.Now()
 	if err := c.call(ctx, "turn/start", params, &res); err != nil {
 		return err
+	}
+	if c.p != nil {
+		c.p.printed()
 	}
 	n.ttft.arm(c.p.id, sentAt, res.Turn.ID)
 	c.mu.Lock()

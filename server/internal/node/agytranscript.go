@@ -62,20 +62,20 @@ type agyStep struct {
 	Thinking                 string            `json:"thinking"`
 	Error                    string            `json:"error"`
 	TurnError                *agyStepTurnError `json:"turn_error,omitempty"`
-	Model                    string          `json:"model"`
-	InputTokens              int64           `json:"input_tokens"`
-	OutputTokens             int64           `json:"output_tokens"`
-	CacheReadTokens          int64           `json:"cache_read_tokens"`
-	CacheReadInputTokens     int64           `json:"cache_read_input_tokens"`
-	CacheWriteTokens         int64           `json:"cache_write_tokens"`
-	CacheCreationInputTokens int64           `json:"cache_creation_input_tokens"`
-	CacheWrite1hTokens       int64           `json:"cache_write_1h_tokens"`
-	ContextWindow            int             `json:"context_window"`
-	ModelContextWindow       int             `json:"model_context_window"`
-	Usage                    *agyStepUsage   `json:"usage"`
-	TruncatedFields          []string        `json:"truncated_fields"`
-	Media                    json.RawMessage `json:"media"`
-	ToolCalls                []*agyToolCall  `json:"tool_calls"`
+	Model                    string            `json:"model"`
+	InputTokens              int64             `json:"input_tokens"`
+	OutputTokens             int64             `json:"output_tokens"`
+	CacheReadTokens          int64             `json:"cache_read_tokens"`
+	CacheReadInputTokens     int64             `json:"cache_read_input_tokens"`
+	CacheWriteTokens         int64             `json:"cache_write_tokens"`
+	CacheCreationInputTokens int64             `json:"cache_creation_input_tokens"`
+	CacheWrite1hTokens       int64             `json:"cache_write_1h_tokens"`
+	ContextWindow            int               `json:"context_window"`
+	ModelContextWindow       int               `json:"model_context_window"`
+	Usage                    *agyStepUsage     `json:"usage"`
+	TruncatedFields          []string          `json:"truncated_fields"`
+	Media                    json.RawMessage   `json:"media"`
+	ToolCalls                []*agyToolCall    `json:"tool_calls"`
 	seq                      int
 	key                      string
 	branch                   string

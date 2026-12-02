@@ -63,6 +63,8 @@ function stateLabel(state: SessionTreeState): string {
   switch (state) {
     case "active":
       return t("session-tree.state_active");
+    case "retrying":
+      return t("sidebar.live_retrying");
     case "waiting":
       return t("session-tree.state_waiting");
     case "in_review":
@@ -72,6 +74,7 @@ function stateLabel(state: SessionTreeState): string {
     case "completed":
       return t("session-tree.state_completed");
     case "failed":
+    case "error":
       return t("session-tree.state_failed");
     case "canceled":
       return t("session-tree.state_canceled");
@@ -81,6 +84,7 @@ function stateLabel(state: SessionTreeState): string {
 function toStatusMark(state: SessionTreeState): StatusMarkState {
   switch (state) {
     case "active":
+    case "retrying":
     case "waiting":
       return "working";
     case "in_review":
@@ -89,6 +93,7 @@ function toStatusMark(state: SessionTreeState): StatusMarkState {
     case "completed":
       return "done";
     case "failed":
+    case "error":
       return "error";
     case "canceled":
       return "offline";

@@ -240,7 +240,7 @@ func (s *Service) sendDigestLocked(ctx context.Context) {
 		}
 		if was != "" && id == "" {
 			for i := range list {
-				if list[i].To == was {
+				if list[i].To == was && list[i].Kind != sigAgentSendReplies {
 					list[i].To = "" // this digest's explicit legacy target is gone too: regather it for main
 				}
 			}
@@ -309,7 +309,7 @@ func (s *Service) sendDigestLocked(ctx context.Context) {
 			wait = append(wait, g)
 			continue
 		}
-		if to == here.BackgroundSupervisor && to != here.Main {
+		if to == here.BackgroundSupervisor && to != here.Main && g.Kind != sigAgentSendReplies {
 			to, g = s.applyBackgroundBreaker(ctx, here, to, g, now)
 			if to == "" {
 				continue
@@ -376,6 +376,9 @@ func (s *Service) sendDigestLocked(ctx context.Context) {
 // for handover (#5420). An unavailable assigned leader likewise keeps its queue instead of moving work to main.
 func (s *Service) routeTo(ctx context.Context, here Settings, g superviseSignal, there func(string) bool) string {
 	to := s.digestTarget(ctx, here, g)
+	if g.Kind == sigAgentSendReplies && g.To != "" {
+		return to // retain an unavailable sender's wake independently of its to-do's route
+	}
 	if t, ok := s.todoNow(g.Todo); ok && t.Supervision != nil && t.Supervision.assigned() &&
 		(to == t.Supervision.Supervisor || to == "") {
 		return to // an unavailable explicit recipient keeps its queue; it never silently falls back to main
@@ -493,8 +496,15 @@ func (s *Service) deliverDigest(ctx context.Context, here Settings, to string, l
 	if slices.ContainsFunc(kept, supervisionSignalNeedsRevalidation) && s.digestDirectBlocked(ctx, here.MachineID, to, kept, now) {
 		var queueableEntries []prompts.SuperviseEntry
 		var queueable, reval []superviseSignal
+		replyTodos := map[string]bool{}
+		for _, g := range kept {
+			if g.Kind == sigAgentSendReplies && g.Todo != "" {
+				replyTodos[g.Todo] = true
+			}
+		}
 		for i, g := range kept {
-			if supervisionSignalNeedsRevalidation(g) {
+			// Keep the matching turn end with the reply wake so they still coalesce when the sender is ready.
+			if supervisionSignalNeedsRevalidation(g) || replyTodos[g.Todo] && agentSendReplyCovered(g.Kind) {
 				reval = append(reval, g)
 			} else {
 				queueableEntries = append(queueableEntries, entries[i])
@@ -566,7 +576,7 @@ func (s *Service) deliverDigest(ctx context.Context, here Settings, to string, l
 			// authority. Older automatic background routes can have an empty To too and keep their grant (#5732).
 			legacy := make([]superviseSignal, 0, len(kept))
 			for _, g := range kept {
-				if !g.OriginOnly && !s.noMainOriginFallback(here, to, g) {
+				if g.Kind != sigAgentSendReplies && !g.OriginOnly && !s.noMainOriginFallback(here, to, g) {
 					legacy = append(legacy, g)
 				}
 			}
@@ -748,6 +758,7 @@ func (s *Service) digestDirectBlocked(ctx context.Context, machine, to string, k
 // revalidation rather than being persisted into a rendered queued relay.
 func supervisionSignalNeedsRevalidation(g superviseSignal) bool {
 	return g.Kind == sigParkContactDue || g.Kind == sigParkPRReviewDue || g.Kind == sigPRConflict || g.Kind == sigDraftPR || g.Kind == sigPREvent || g.Kind == sigDecisionReply || g.Kind == sigTopicFollowup ||
+		g.Kind == sigAgentSendReplies ||
 		g.Kind == sigNeedsUserExternalInfo && g.PREventID != "" ||
 		g.Kind == sigInbox && g.Inbox != nil && g.Inbox.ToAgent == "unhandled"
 }
@@ -797,6 +808,9 @@ func (s *Service) queueDigest(to string, msg relayMsg, kept []superviseSignal, a
 			continue // a newer one of its kind went out meanwhile
 		}
 		delete(b.sent, id)
+		if !s.agentSendReplyWakeCurrent(g) {
+			continue
+		}
 		if cur, ok := b.pending[id]; !ok {
 			b.pending[id] = g
 		} else if g.Kind == sigReport && cur.Key != g.Key {
@@ -1007,6 +1021,11 @@ func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web
 		return e, ok
 	}
 	switch g.Kind {
+	case sigAgentSendReplies:
+		if !triedQueued && !s.agentSendReplyWakeCurrent(g) {
+			return prompts.SuperviseEntry{}, false
+		}
+		return s.agentSendRepliesDigestEntry(ctx, g, web)
 	case sigTopicFollowup:
 		e, ok, _ := s.topicFollowupDigestEntry(ctx, g, web)
 		return e, ok
@@ -1503,10 +1522,50 @@ func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web
 	return e, true
 }
 
+func (s *Service) agentSendRepliesDigestEntry(ctx context.Context, g superviseSignal, web string) (prompts.SuperviseEntry, bool) {
+	e := prompts.SuperviseEntry{Title: "Agent follow-up replies", Kind: sigAgentSendReplies, Detail: g.Detail, AgentSendIncomplete: g.AgentSendIncomplete}
+	if g.Todo == "" {
+		return e, true
+	}
+	t, ok := s.todoNow(g.Todo)
+	if !ok || t.DoneAt != nil {
+		return prompts.SuperviseEntry{}, false
+	}
+	e.ID, e.Title, e.Link, e.Quiet = t.ID, t.Title, todoLink(web, t.ID), t.Quiet
+	s.setEntryOrigin(ctx, t, web, &e)
+	return e, true
+}
+
+func agentSendReplyCovered(kind string) bool {
+	switch kind {
+	case sigReview, sigIdle, sigUnjudged, sigInterrupted, sigHandoffResult:
+		return true
+	}
+	return false
+}
+
+// Coalesce only entries that survived revalidation and deduplication for this recipient. Both signals keep their
+// delivery receipts, so a later digest can't issue the reply wake that this turn end already covered.
+func coalesceAgentSendReplyEntries(list []prompts.SuperviseEntry) []prompts.SuperviseEntry {
+	if !slices.ContainsFunc(list, func(e prompts.SuperviseEntry) bool { return e.Kind == sigAgentSendReplies && e.ID != "" }) {
+		return list
+	}
+	covered := map[string]bool{}
+	for _, e := range list {
+		if e.ID != "" && agentSendReplyCovered(e.Kind) {
+			covered[e.ID] = true
+		}
+	}
+	return slices.DeleteFunc(slices.Clone(list), func(e prompts.SuperviseEntry) bool {
+		return e.Kind == sigAgentSendReplies && covered[e.ID]
+	})
+}
+
 // sortEntries puts what waits on a decision first.
 func sortEntries(list []prompts.SuperviseEntry) []prompts.SuperviseEntry {
 	rank := map[string]int{sigNeedsYou: 0, sigAsk: 0, sigEscalated: 0, sigDecide: 0, sigOwnerCannot: 0, sigUndecidable: 1, sigDeliveryHold: 1, sigRecheck: 1, sigCardlessWait: 1, sigNeedsUserExternalInfo: 1, sigEstimateDue: 2, sigParkedDue: 2, sigParkDecided: 2, sigIdle: 2, sigUnjudged: 2, sigAllStopped: 2, sigFailed: 3, sigStarted: 3, sigTodoReady: 3, sigPRMerged: 3, sigParentCloseout: 3, sigInterrupted: 4, sigOutageRecovery: 4, sigOrphaned: 4, sigRecovered: 4, sigTimedOut: 4, sigReview: 5, sigReviewNudge: 5, sigStalled: 6, sigNoProgress: 6, sigLoopNoop: 6, sigLeaderStuck: 6, sigOverdue: 6, sigInbox: 6, sigReport: 7}
 	rank[sigBlockersUnblocked], rank[sigWriteConflict] = 3, 3
+	rank[sigAgentSendReplies] = 2
 	at := func(e prompts.SuperviseEntry) int {
 		switch {
 		case e.Kind == sigCheck && e.Report == checkDecidedReport: // the owner's answer

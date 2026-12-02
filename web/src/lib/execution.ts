@@ -134,10 +134,17 @@ export interface CombinationVerdict {
   alternatives?: ExecutionSpec[];
 }
 
+export interface LauncherAlias {
+  launcher: string;
+  spec: ExecutionSpec;
+}
+
 export interface ExecutionCatalog {
   runtimes: RuntimeCapability[];
   channels: ChannelSupply[];
   machines: MachineReadiness[];
+  /** The launcher names the hub gives each runtime × channel pair (execution pools resolve picks through them). */
+  aliases?: LauncherAlias[];
   /** With ?machine=: every runtime × channel pair's verdict there, per listed model and effort. */
   verdicts?: CombinationVerdict[];
 }
@@ -161,6 +168,8 @@ export interface ChannelConfig {
   models?: ChannelModel[];
   model_policy?: ModelPolicy;
   quota?: ChannelQuota;
+  /** Read-only: the launcher names the hub gives the channel's runtimes and direct APIs. */
+  aliases?: LauncherAlias[];
   extension_source?: ChannelExtensionSource;
   replace_launchers?: string[];
   rev?: string;
@@ -265,8 +274,45 @@ export function clearExecutionCatalogCache(): void {
   catalogInFlight.clear();
 }
 
-export const refreshExecutionChannelModels = (name: string, revision?: number) =>
-  api<unknown>(`/execution/channels/${enc(name)}/refresh-models`, { method: "POST", json: revision !== undefined ? { revision } : {} });
+export interface NativeMachineModelGroup {
+  machine_id: string;
+  machine_name?: string;
+  launcher?: string;
+  source?: string;
+  models: ChannelModel[];
+  gateway_models?: ChannelModel[];
+}
+
+export interface RefreshExecutionChannelModelsResult {
+  ok?: boolean;
+  channel?: string;
+  models?: ChannelModel[];
+  gateway_models?: ChannelModel[];
+  machines?: string[];
+  by_machine?: Record<string, ChannelModel[]>;
+  machine_groups?: NativeMachineModelGroup[];
+  code?: string;
+  reason?: string;
+}
+
+export const refreshExecutionChannelModels = (
+  name: string,
+  optsOrRevision?: number | { revision?: number; machines?: string[]; refresh?: boolean; signal?: AbortSignal },
+) => {
+  clearExecutionCatalogCache();
+  const opts = typeof optsOrRevision === "number" ? { revision: optsOrRevision } : optsOrRevision;
+  const machines = opts?.machines?.map((m) => m.trim()).filter(Boolean);
+  return api<RefreshExecutionChannelModelsResult>(`/execution/channels/${enc(name)}/refresh-models`, {
+    method: "POST",
+    ...(opts?.signal ? { signal: opts.signal } : {}),
+    timeout: 75_000,
+    json: {
+      ...(opts?.revision !== undefined ? { revision: opts.revision } : {}),
+      ...(machines?.length ? { machines } : {}),
+      ...(opts?.refresh !== undefined ? { refresh: opts.refresh } : {}),
+    },
+  });
+};
 
 export const syncExecutionChannelExtension = (name: string, revision?: number) => {
   clearExecutionCatalogCache();
@@ -451,6 +497,16 @@ export function effortOptions(catalog: ExecutionCatalog | null | undefined, chan
   const m = modelOptions(catalog, channel).find((x) => x.canonical === model);
   if (m?.efforts?.length) return m.efforts;
   return catalog?.runtimes.find((r) => r.runtime === runtime)?.efforts ?? [];
+}
+
+/** A launcher name's four dimensions (catalog.aliases); undefined when it is no alias the hub knows. */
+export const aliasSpec = (catalog: ExecutionCatalog | null | undefined, launcher: string | undefined): ExecutionSpec | undefined =>
+  launcher ? catalog?.aliases?.find((a) => a.launcher === launcher)?.spec : undefined;
+
+/** The launcher alias that runs `spec`'s runtime on its channel (catalog.aliases); undefined when none does. */
+export function aliasFor(catalog: ExecutionCatalog | null | undefined, spec: ExecutionSpec): string | undefined {
+  if (!spec.runtime || !spec.channel) return undefined;
+  return catalog?.aliases?.find((a) => a.spec.runtime === spec.runtime && a.spec.channel === spec.channel)?.launcher;
 }
 
 /** A change in one dimension, the dependent ones cleared when they no longer fit (runtime → channel → model → effort). */

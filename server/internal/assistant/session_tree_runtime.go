@@ -346,24 +346,162 @@ func (s *Service) SessionTreeEvents(parentRef, nodeRef proto.EntityRef) []proto.
 	return out
 }
 
-// deliverSessionTreeEvent records a structured SessionTreeEvent for the parent node and, when the
-// parent is an assistant conversation, writes a structured feed item — never injecting a fake user message.
+// syncSessionTreeFoldLink bridges a SessionTreeNode's parent-child edge into s.fleet.subagents
+// so upstream fleet_fold folds child nodes under their parent (and unfolds detached roots)
+// without custom snapshot.md sections.
+func (s *Service) syncSessionTreeFoldLink(node proto.SessionTreeNode) {
+	if node.MachineID == "" || node.SessionID == "" {
+		return
+	}
+	s.fleet.subagentsMu.Lock()
+	defer s.fleet.subagentsMu.Unlock()
+	if node.ParentSessionID == "" {
+		if s.fleet.subagents != nil {
+			delete(s.fleet.subagents, [2]string{node.MachineID, node.SessionID})
+			if node.ResumeHandle != "" && node.ResumeHandle != node.SessionID {
+				delete(s.fleet.subagents, [2]string{node.MachineID, node.ResumeHandle})
+			}
+		}
+		return
+	}
+	link := subagentLink{
+		ParentMachine: node.ParentMachineID,
+		ParentSession: node.ParentSessionID,
+		Origin:        proto.SubagentOriginSpawned,
+	}
+	s.putSubagentLinkLocked(node.MachineID, node.SessionID, link)
+	if node.ResumeHandle != "" && node.ResumeHandle != node.SessionID {
+		s.putSubagentLinkLocked(node.MachineID, node.ResumeHandle, link)
+	}
+}
+
+// sessionTreeContextExcluded checks the path-level Assistant context filter for a non-Todo tree
+// node before escalating or waking the main conversation.
+func (s *Service) sessionTreeContextExcluded(ctx context.Context, child proto.SessionTreeNode) bool {
+	handle := cmp.Or(child.ResumeHandle, child.SessionID)
+	sess, ok := s.sessionTreeLiveSession(ctx, child.MachineID, handle)
+	if !ok {
+		sess = proto.Session{
+			MachineID: child.MachineID,
+			SessionID: handle,
+			Cwd:       cmp.Or(strings.TrimSpace(child.Workspace.BaseCWD), strings.TrimSpace(child.Workspace.Path)),
+		}
+	} else if strings.TrimSpace(sess.Cwd) == "" {
+		sess.Cwd = cmp.Or(strings.TrimSpace(child.Workspace.BaseCWD), strings.TrimSpace(child.Workspace.Path))
+	}
+	if strings.TrimSpace(sess.Cwd) == "" && child.RootSessionID != "" {
+		if root, err := s.sessionTreeStore().SessionTreeGet(ctx, child.RootMachineID, child.RootSessionID); err == nil && root != nil {
+			sess.Cwd = cmp.Or(strings.TrimSpace(root.Workspace.BaseCWD), strings.TrimSpace(root.Workspace.Path))
+		}
+	}
+	return s.excludedByContextDirFilter(ctx, child.MachineID, sess)
+}
+
+// deliverSessionTreeEvent records a structured SessionTreeEvent for the parent node, bridges
+// Todo-bound escalations into upstream supervise_signals, and applies the context dir filter
+// before escalating or waking the main conversation for non-Todo trees — never injecting a fake
+// user message.
 func (s *Service) deliverSessionTreeEvent(ctx context.Context, child proto.SessionTreeNode, ev proto.SessionTreeEvent) {
 	ev = s.recordSessionTreeEvent(ctx, ev)
 	if child.ParentSessionID == "" {
 		return
 	}
+	detail := strings.TrimSpace(cmp.Or(ev.Text, ev.Suggestion))
+	if ev.Suggestion != "" && ev.Text != "" && !strings.Contains(ev.Text, ev.Suggestion) {
+		detail = strings.TrimSpace(ev.Text + " — " + ev.Suggestion)
+	}
+	if ev.Diff != nil && ev.Diff.Summary != "" {
+		detail = strings.TrimSpace(detail + "\nDiff: " + ev.Diff.Summary)
+	}
+	// Only open, actively supervised Todo tasks are exempt from the path-level context filter;
+	// unsupervised Todos and non-Todo trees must pass the context filter before escalating or waking main.
+	activelySupervised := false
+	if child.TodoID != "" {
+		if t, ok := s.todoNow(child.TodoID); ok && t.DoneAt == nil && t.Supervision != nil && t.Supervision.Supervisor != "" {
+			activelySupervised = true
+		}
+	}
+	if !activelySupervised && s.sessionTreeContextExcluded(ctx, child) {
+		// Excluded trees remain observable in SessionTreeEvents and Sidebar/Sessions,
+		// but do not emit supervision escalations or wake the main Assistant conversation.
+		return
+	}
+	// Todo-bound trees bridge terminal failures and explicit reports into upstream supervise_signals.
+	if child.TodoID != "" {
+		reportKind := ""
+		switch ev.Kind {
+		case proto.SessionTreeEventErrorFinal:
+			reportKind = upReportBlocked
+		case proto.SessionTreeEventReport:
+			switch ev.ReportKind {
+			case upReportBlocked, upReportQuestion, upReportDone:
+				reportKind = ev.ReportKind
+			}
+		}
+		if reportKind != "" {
+			s.signal(superviseSignal{
+				Todo:     child.TodoID,
+				Kind:     sigReport,
+				Key:      "session_tree:" + ev.EventKey,
+				Machine:  child.MachineID,
+				Session:  cmp.Or(child.ResumeHandle, child.SessionID),
+				Report:   reportKind,
+				Detail:   clip(oneLine(detail), 300),
+				Evidence: ev.Evidence,
+			})
+		}
+	}
+	parentIsAssistant := false
 	if parentSess, ok := s.decoratedSession(child.ParentMachineID, child.ParentSessionID); ok && parentSess.Assistant {
+		parentIsAssistant = true
 		body := reportBody{
 			Kind:     cmp.Or(ev.ReportKind, string(ev.Kind)),
-			Text:     cmp.Or(ev.Text, ev.Suggestion),
+			Text:     detail,
 			Evidence: ev.Evidence,
-		}
-		if ev.Diff != nil && ev.Diff.Summary != "" {
-			body.Text = strings.TrimSpace(body.Text + "\nDiff: " + ev.Diff.Summary)
 		}
 		if _, err := s.appendFeed(ctx, child.ParentSessionID, feedReport, cmp.Or(child.TodoID, string(child.EntityRef())), body); err != nil {
 			s.logf("session_tree event feed %s -> %s: %v", child.EntityRef(), child.ParentEntityRef(), err)
+		}
+	}
+	// For non-Todo trees that pass the context filter, queue an active relay wakeup for the parent
+	// Assistant conversation, owning Project Master, or main conversation so final failures are never silently dropped.
+	if child.TodoID == "" && ev.Kind == proto.SessionTreeEventErrorFinal {
+		to := ""
+		if parentIsAssistant {
+			to = child.ParentSessionID
+		} else {
+			handle := cmp.Or(child.ResumeHandle, child.SessionID)
+			routeSess, ok := s.sessionTreeLiveSession(ctx, child.MachineID, handle)
+			if !ok {
+				routeSess = proto.Session{
+					MachineID: child.MachineID,
+					SessionID: handle,
+					Cwd:       cmp.Or(strings.TrimSpace(child.Workspace.BaseCWD), strings.TrimSpace(child.Workspace.Path)),
+				}
+			}
+			if lead := s.routedMasterForSession(ctx, child.MachineID, routeSess); lead != "" {
+				to = lead
+			} else if main := s.settings(ctx).Main; main != "" {
+				to = main
+			}
+		}
+		if to != "" {
+			title := cmp.Or(strings.TrimSpace(child.Title), child.SessionID)
+			text := fmt.Sprintf("Session tree worker failed (%s, machine=%s session_id=%s): %s",
+				title, child.MachineID, cmp.Or(child.ResumeHandle, child.SessionID), detail)
+			if n, qerr := s.queueRelayDurable(to, relayMsg{
+				From:      superviseTool,
+				FromTitle: title,
+				Tool:      superviseTool,
+				Text:      text,
+				At:        time.Now().UTC(),
+				Urgent:    true,
+			}); qerr == nil && n > 0 {
+				if home := s.conversationMachine(ctx, to, ""); home != "" {
+					s.drainAfter(home, to, 0)
+				}
+				s.publish(ctx)
+			}
 		}
 	}
 }
@@ -721,6 +859,7 @@ func (s *Service) SessionTreeResume(ctx context.Context, req proto.SessionTreeRe
 	if err != nil {
 		return proto.SessionTreeNode{}, err
 	}
+	s.syncSessionTreeFoldLink(updated)
 	s.deliverSessionTreeEvent(ctx, updated, proto.SessionTreeEvent{
 		Kind:      proto.SessionTreeEventResumed,
 		RootRef:   updated.RootEntityRef(),
@@ -1099,6 +1238,14 @@ func (s *Service) SessionTreeCompleteHandover(ctx context.Context, req proto.Ses
 	continued, err := st.SessionTreeContinueNode(ctx, node.MachineID, node.SessionID, newSessionID, artifact)
 	if err != nil {
 		return proto.SessionTreeNode{}, err
+	}
+	s.syncSessionTreeFoldLink(continued)
+	if treeNodes, lerr := st.SessionTreeListByRoot(ctx, continued.RootMachineID, continued.RootSessionID); lerr == nil {
+		for _, child := range treeNodes {
+			if child.ParentMachineID == continued.MachineID && child.ParentSessionID == continued.SessionID {
+				s.syncSessionTreeFoldLink(child)
+			}
+		}
 	}
 
 	// Queue the bounded handover snapshot as the continuation session's first context.

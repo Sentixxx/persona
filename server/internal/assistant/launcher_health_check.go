@@ -210,7 +210,7 @@ func (s *Service) checkMachine(ctx context.Context, d Device, cfg healthConfig, 
 		}
 		keep := slices.Contains(listed, r.Launcher)
 		if !keep && len(r.Endpoints) > 0 {
-			keep = slices.ContainsFunc(r.Endpoints, func(ep EndpointHealth) bool { return slices.Contains(listed, ep.Launcher) })
+			keep = slices.ContainsFunc(r.Endpoints, func(ep assistantwire.EndpointHealth) bool { return slices.Contains(listed, ep.Launcher) })
 		}
 		if !keep {
 			delete(b.recs, key)

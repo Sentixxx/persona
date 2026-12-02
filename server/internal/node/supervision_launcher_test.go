@@ -101,10 +101,10 @@ func TestRuntimeLauncherInboxPolicyGating(t *testing.T) {
 		t.Fatalf("verified built-in agy with full caps did not advertise InboxPolicy: %+v", got)
 	}
 	for _, tc := range []struct {
-		name              string
-		mutate            func(*runtimeConn)
-		target            runtimeLauncher
-		wantConnInboxCap  bool
+		name             string
+		mutate           func(*runtimeConn)
+		target           runtimeLauncher
+		wantConnInboxCap bool
 	}{
 		{"not builtin companion", func(h *runtimeConn) { h.builtinAgy = false }, l, false},
 		{"daemon connection", func(h *runtimeConn) { h.daemon = "remote-daemon" }, l, false},

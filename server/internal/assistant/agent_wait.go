@@ -50,8 +50,13 @@ type agentWaitResult struct {
 }
 
 func (s *Service) waitAgentReply(ctx context.Context, receipt, inputID string, wait time.Duration, target agentWaitTarget) string {
+	text, _ := s.waitAgentReplyWithOutcome(ctx, receipt, inputID, wait, target)
+	return text
+}
+
+func (s *Service) waitAgentReplyWithOutcome(ctx context.Context, receipt, inputID string, wait time.Duration, target agentWaitTarget) (string, *agentWaitResult) {
 	if wait <= 0 || inputID == "" {
-		return receipt
+		return receipt, nil
 	}
 	wctx, cancel := context.WithTimeout(ctx, min(wait, agentWaitMost))
 	defer cancel()
@@ -135,7 +140,7 @@ func (s *Service) waitAgentReply(ctx context.Context, receipt, inputID string, w
 		result.State = "timeout"
 	}
 	raw, _ := json.Marshal(result)
-	return receipt + "\n\nInline observation (normal supervision and task_review still apply):\n" + string(raw)
+	return receipt + "\n\nInline observation (normal supervision and task_review still apply):\n" + string(raw), &result
 }
 
 func agentWaitInput(items []proto.Item, inputID string) (proto.Item, bool) {

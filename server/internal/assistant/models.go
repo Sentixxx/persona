@@ -101,6 +101,8 @@ type ModelPurpose struct {
 	Candidates *ModelCandidates `json:"candidates,omitempty"`
 	// Usage is what the purpose's calls of the last 7 days added up to (model_usage.go); the list only, none without calls.
 	Usage *db.ModelUsage `json:"usage,omitempty"`
+	// Circuit is the live sliding-window error-rate health of an API purpose (purpose_circuit.go), omitted when untouched.
+	Circuit *assistantwire.PurposeModelHealth `json:"circuit,omitempty"`
 }
 
 // launch is the purpose's execution form, independent of its provider.

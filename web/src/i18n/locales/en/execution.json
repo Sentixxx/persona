@@ -169,5 +169,6 @@
   "health_repairing": "Repairing",
   "native_channels_title": "Native sign-in channels",
   "native_channels_footer": "Per-computer sign-in status for built-in engines. A computer that is not signed in can still run the engine through a managed channel.",
-  "not_logged_in_managed_hint": "Can still use this engine through a managed channel"
+  "not_logged_in_managed_hint": "Can still use this engine through a managed channel",
+  "direct_api": "Direct API"
 }

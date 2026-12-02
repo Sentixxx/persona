@@ -22,6 +22,7 @@ import (
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // The assistant manages its own conversations (docs/assistant/assistant.md "Managing its own conversations", the user's ask on 2026-11-01):
@@ -63,6 +64,10 @@ var relayRetryGap = 30 * time.Second
 // projected as an offline LogicalPlaceholder (for example right after a restart before an older node reports its
 // runtime sessions). Once exhausted, the message leaves the queue and its sender is notified.
 var relayPlaceholderGoneRetries = 3
+
+// relayPermanentMaxRetries bounds consecutive permanent RPC failures (archived thread, missing rollout, -32600)
+// before the queued relay is retired from delivery and reported instead of retrying every relayRetryGap forever.
+var relayPermanentMaxRetries = 3
 
 type convArchived struct {
 	MachineID string    `json:"machine_id"`
@@ -382,6 +387,9 @@ type relayBook struct {
 	// multi-message queues from ping-ponging past relayRetryGap once every eligible message has tried and failed (#17592),
 	// while still letting a never-failed message try once without waiting on an earlier failed head (#10194). In memory.
 	msgFailedAt map[string]map[string]time.Time
+	// msgBackoff: by conversation and relayMsgID, exponential retry backoff overriding relayRetryGap for repeated
+	// permanent RPC errors before relayPermanentMaxRetries retires the message. In memory.
+	msgBackoff map[string]map[string]time.Duration
 	// roleChange: by conversation, a role-change busy refusal waits for the old process's work to end. The value says a
 	// session list has shown that work since the refusal. While shown, no message goes; the first later idle list releases
 	// at once. If no list ever shows it, failedAt remains the bounded fallback (#13918). In memory, like failedAt.
@@ -389,6 +397,8 @@ type relayBook struct {
 	// placeholderGone: by relayMsgID, consecutive "is gone" failures observed while the receiver was projected as a
 	// LogicalPlaceholder (physical segment not yet listed by its node). In memory; cleared when the head leaves.
 	placeholderGone map[string]int
+	// permanentFails: by relayMsgID, consecutive permanent RPC failures (archived thread, missing rollout, -32600).
+	permanentFails map[string]int
 	// placeholderWait: by conversation, a retryable failure occurred while the receiver was a LogicalPlaceholder; when
 	// its real physical row appears in a later session list, failedAt is cleared so queued work delivers immediately.
 	placeholderWait map[string]bool
@@ -1339,10 +1349,12 @@ func (s *Service) takeRelayHeadLocked(id string, msg relayMsg, replayOK bool) (r
 	msgID := relayMsgID(id, msg)
 	delete(b.doubted, msgID) // durable and in-memory delivery evidence leave only with the actual head
 	delete(b.placeholderGone, msgID)
+	delete(b.permanentFails, msgID)
 	b.clearMsgFailedLocked(id, msgID)
 	if len(b.st.Queue[id]) == 0 {
 		delete(b.st.Queue, id)
 		delete(b.msgFailedAt, id)
+		delete(b.msgBackoff, id)
 	}
 	return replay
 }
@@ -1393,6 +1405,7 @@ func (s *Service) drainRelays(machine string, list []proto.Session) {
 			delete(b.placeholderWait, id)
 			delete(b.failedAt, id)
 			delete(b.msgFailedAt, id)
+			delete(b.msgBackoff, id)
 			delete(b.stuck, id)
 		}
 		background := backgroundRunning(c)
@@ -1410,6 +1423,7 @@ func (s *Service) drainRelays(machine string, list []proto.Session) {
 			delete(b.roleChange, id)
 			delete(b.failedAt, id) // work completion is the retry event; do not add another gap after it
 			delete(b.msgFailedAt, id)
+			delete(b.msgBackoff, id)
 			waiting = false
 		}
 		i, wait := b.pickLocked(id, leads[id], now)
@@ -1421,7 +1435,11 @@ func (s *Service) drainRelays(machine string, list []proto.Session) {
 		if waiting || (stuck && b.st.Queue[id][i] == last) {
 			// A role-change refusal belongs to the conversation: pickLocked passing over b.stuck must not let two
 			// messages alternate around the gap (#13918). Other failures keep their per-message fairness (#10194).
-			if gap := relayRetryGap - now.Sub(b.failedAt[id]); gap > 0 {
+			want := relayRetryGap
+			if d := b.msgBackoff[id][relayMsgID(id, b.st.Queue[id][i])]; d > want {
+				want = d
+			}
+			if gap := want - now.Sub(b.failedAt[id]); gap > 0 {
 				held[id] = gap
 				continue
 			}
@@ -1543,11 +1561,34 @@ func (s *Service) drainRelays(machine string, list []proto.Session) {
 				s.logf("relay to %s: supervision send unconfirmed after %d confirmation cycle(s); retiring stuck queue head and alerting owner", short(id), msg.ConfirmFails)
 				then = func(ctx context.Context) { s.reportSupervisionUnconfirmed(ctx, machine, id) }
 			}
+			var permBackoff time.Duration
 			if err != nil && !keep {
 				failure = relayFailureOf(err)
 				if failure == relayFailedRefused {
 					refused = true
 					stays, then = s.relayRefused(machine, id, msg, err)
+				} else if failure != relayFailedInDoubt && failure != relayFailedGone {
+					if permCode, perm := relayPermanentRPCError(err); perm {
+						msgID := relayMsgID(id, msg)
+						b.mu.Lock()
+						if b.permanentFails == nil {
+							b.permanentFails = map[string]int{}
+						}
+						b.permanentFails[msgID]++
+						fails := b.permanentFails[msgID]
+						b.mu.Unlock()
+						if fails >= relayPermanentMaxRetries {
+							s.logf("relay to %s: permanent RPC error (%s) persisted after %d attempts (%v); stopping delivery", short(id), permCode, fails, err)
+							failure = relayFailedRefused
+							refused = true
+							stays, then = s.relayRefused(machine, id, msg, &rpc.Error{Code: permCode, Message: err.Error()})
+						} else if relayRetryGap > 0 {
+							permBackoff = relayRetryGap << (fails - 1)
+							if retry < permBackoff {
+								retry = permBackoff
+							}
+						}
+					}
 				}
 			}
 			deferGone := false
@@ -1601,11 +1642,16 @@ func (s *Service) drainRelays(machine string, list []proto.Session) {
 			delete(b.placeholderWait, id)
 			if (err == nil && !stale && !keep) || landed {
 				delete(b.msgFailedAt, id)
+				delete(b.msgBackoff, id)
+				delete(b.permanentFails, relayMsgID(id, msg))
 			}
 			if err != nil && !keep && !leaves && failure != relayFailedInDoubt {
 				now := time.Now()
 				b.failedAt[id] = now
 				b.recordMsgFailedLocked(id, msg, now)
+				if permBackoff > 0 {
+					b.recordMsgBackoffLocked(id, msg, permBackoff)
+				}
 				if placeholder {
 					if b.placeholderWait == nil {
 						b.placeholderWait = map[string]bool{}

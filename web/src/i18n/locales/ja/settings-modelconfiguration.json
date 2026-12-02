@@ -144,5 +144,7 @@
   "orchestrator_err_recursive": "Planner と Executor に Orchestrator モデルは指定できません。",
   "orchestrator_err_model_id": "無効なモデル ID です。",
   "search_effort_words": "思考強度 推論の深さ",
-  "inherited_provider_incompatible": "Agents から引き継ぐ {provider} はこの用途で使えません。保存すると個別設定を解除して Agents に従います。実行するにはここで別のランチャーを選んでください。"
+  "inherited_provider_incompatible": "Agents から引き継ぐ {provider} はこの用途で使えません。保存すると個別設定を解除して Agents に従います。実行するにはここで別のランチャーを選んでください。",
+  "follow_inherited_default": "上位のデフォルトに従う",
+  "follow_launcher_default": "ランチャーのデフォルトに従う"
 }
