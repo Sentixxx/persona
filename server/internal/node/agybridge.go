@@ -19,6 +19,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/runtimepkg"
 )
@@ -665,13 +666,34 @@ func (c *agyChange) logWait(logger *log.Logger, bin agyBinary) {
 	}
 }
 
-// A missing hash identifies a legacy external companion; only compare when a built-in package is available.
-func (rh *RuntimeHost) outdatedExternalAgy(hello runtimeHello) bool {
-	pkg, err := runtimepkg.Load(agyPackage)
-	if err != nil || pkg == nil || pkg.Hash == "" || hello.CompanionHash == pkg.Hash {
+// isOutdatedExternalAgy reports whether hello is an external agy companion whose companion_hash differs from the
+// node's built-in package (a missing hash identifies a legacy external companion).
+func isOutdatedExternalAgy(hello runtimeHello, builtinHash string) bool {
+	return builtinHash != "" && hello.CompanionHash != builtinHash
+}
+
+// canSelfUpdateExternalAgy reports whether an external agy companion advertised the agy runtime package with a
+// differing non-empty hash so packageOffer will offer builtinHash and the companion can self-update to converge.
+func canSelfUpdateExternalAgy(hello runtimeHello, builtinHash string) bool {
+	if builtinHash == "" || hello.Package == nil {
 		return false
 	}
-	rh.logger.Printf("agy runtime: preempting outdated external companion (hash %s) with builtin %s", hello.CompanionHash, pkg.Hash)
+	if !runtimepkg.NameRe.MatchString(hello.Package.Name) {
+		return false
+	}
+	if compat.RuntimePackage(hello.Package.Name) != agyPackage {
+		return false
+	}
+	return hello.Package.Hash != "" && hello.Package.Hash != builtinHash
+}
+
+// A missing hash identifies a legacy external companion; only compare when a built-in package is available.
+func (rh *RuntimeHost) outdatedExternalAgy(hello runtimeHello) bool {
+	builtinHash := builtinAgyPackageHash()
+	if !isOutdatedExternalAgy(hello, builtinHash) {
+		return false
+	}
+	rh.logger.Printf("agy runtime: preempting outdated external companion (hash %s) with builtin %s", hello.CompanionHash, builtinHash)
 	return true
 }
 

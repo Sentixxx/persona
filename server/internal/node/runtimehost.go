@@ -573,7 +573,7 @@ func (rh *RuntimeHost) serveConn(ctx context.Context, c io.ReadWriteCloser, daem
 	}
 }
 
-func (rh *RuntimeHost) registerRuntime(ctx context.Context, h *runtimeConn, hello runtimeHello) error {
+func (rh *RuntimeHost) registerRuntime(ctx context.Context, h *runtimeConn, hello runtimeHello) (bool, error) {
 	var preempt func(*runtimeConn, runtimeHello) bool
 	isBuiltinAgy := false
 	if hello.Runtime == agyRuntimeID && !h.isDaemon() {
@@ -594,13 +594,30 @@ func (rh *RuntimeHost) registerRuntime(ctx context.Context, h *runtimeConn, hell
 				old.mu.Unlock()
 				return previous.Instance != instance && !old.isDaemon() && rh.outdatedExternalAgy(previous)
 			}
-		} else if (rh.autoCompanions || instance != "") && rh.outdatedExternalAgy(hello) {
-			return &rpc.Error{Code: "runtime_conflict", Message: "outdated external agy companion; builtin takes precedence"}
+		} else if rh.autoCompanions || instance != "" {
+			if builtinHash := builtinAgyPackageHash(); isOutdatedExternalAgy(hello, builtinHash) {
+				if canSelfUpdateExternalAgy(hello, builtinHash) {
+					h.mu.Lock()
+					alreadyReady := h.ready
+					if !alreadyReady {
+						h.updateOnly = true
+						h.updatePackage = hello.Package.Name
+						h.updateRuntime = hello.Runtime
+					}
+					h.mu.Unlock()
+					if !alreadyReady {
+						rh.logger.Printf("agy runtime: accepting outdated external companion #%d (hash %s) in update-only mode to self-update to %s", h.serial, hello.CompanionHash, builtinHash)
+						return true, nil
+					}
+				}
+				rh.logger.Printf("agy runtime: preempting outdated external companion (hash %s) with builtin %s", hello.CompanionHash, builtinHash)
+				return false, &rpc.Error{Code: "runtime_conflict", Message: "outdated external agy companion; builtin takes precedence"}
+			}
 		}
 
 		if instance != "" && hello.Instance != instance {
 			if !rh.agy.takeover.TryLock() {
-				return &rpc.Error{Code: "runtime_conflict", Message: "another agy runtime is taking over"}
+				return false, &rpc.Error{Code: "runtime_conflict", Message: "another agy runtime is taking over"}
 			}
 			defer rh.agy.takeover.Unlock()
 			if builtin, external := rh.agyPeers(instance); builtin != nil && !external {
@@ -614,7 +631,7 @@ func (rh *RuntimeHost) registerRuntime(ctx context.Context, h *runtimeConn, hell
 				builtin.waitAgyIdle(drain)
 				cancel()
 				if err := ctx.Err(); err != nil {
-					return err
+					return false, err
 				}
 			}
 			preempt = func(old *runtimeConn, _ runtimeHello) bool {
@@ -639,7 +656,7 @@ func (rh *RuntimeHost) registerRuntime(ctx context.Context, h *runtimeConn, hell
 		}
 		if instance != "" && !isBuiltinAgyDesktop {
 			if !rh.agyDesktop.takeover.TryLock() {
-				return &rpc.Error{Code: "runtime_conflict", Message: "another antigravity-desktop runtime is taking over"}
+				return false, &rpc.Error{Code: "runtime_conflict", Message: "another antigravity-desktop runtime is taking over"}
 			}
 			defer rh.agyDesktop.takeover.Unlock()
 			if builtin, external := rh.agyDesktopPeers(instance); builtin != nil && !external {
@@ -653,7 +670,7 @@ func (rh *RuntimeHost) registerRuntime(ctx context.Context, h *runtimeConn, hell
 				_ = builtin.peer.WaitPending(drain)
 				cancel()
 				if err := ctx.Err(); err != nil {
-					return err
+					return false, err
 				}
 				yieldedAgyDesktop = builtin
 			}
@@ -672,7 +689,7 @@ func (rh *RuntimeHost) registerRuntime(ctx context.Context, h *runtimeConn, hell
 		isBuiltinOpencode := hello.Runtime == opencodeRuntimeID && instance != "" && hello.Instance == instance
 		if instance != "" && !isBuiltinOpencode {
 			if !rh.opencode.takeover.TryLock() {
-				return &rpc.Error{Code: "runtime_conflict", Message: "another opencode runtime is taking over"}
+				return false, &rpc.Error{Code: "runtime_conflict", Message: "another opencode runtime is taking over"}
 			}
 			defer rh.opencode.takeover.Unlock()
 			if builtin, external := rh.opencodePeers(instance); builtin != nil && !external {
@@ -686,7 +703,7 @@ func (rh *RuntimeHost) registerRuntime(ctx context.Context, h *runtimeConn, hell
 				builtin.waitAgyIdle(drain)
 				cancel()
 				if err := ctx.Err(); err != nil {
-					return err
+					return false, err
 				}
 				yieldedOpencode = builtin
 			}
@@ -701,7 +718,7 @@ func (rh *RuntimeHost) registerRuntime(ctx context.Context, h *runtimeConn, hell
 	}
 	stale, replacedSessions, err := rh.reg.registerHello(h, hello, rh.reservedID, preempt)
 	if err != nil {
-		return err
+		return false, err
 	}
 	rh.onRuntimeHello(hello.Runtime, hello.Instance, replacedSessions)
 	if yieldedAgyDesktop != nil && !slices.Contains(stale, yieldedAgyDesktop) {
@@ -712,6 +729,9 @@ func (rh *RuntimeHost) registerRuntime(ctx context.Context, h *runtimeConn, hell
 	}
 	h.mu.Lock()
 	h.builtinAgy = isBuiltinAgy
+	h.updateOnly = false
+	h.updatePackage = ""
+	h.updateRuntime = ""
 	if h.daemon == "" {
 		h.hostPIDs = cleanHostPIDs(hello.HostPIDs)
 	}
@@ -738,11 +758,14 @@ func (rh *RuntimeHost) registerRuntime(ctx context.Context, h *runtimeConn, hell
 		rh.noteOpencodeHello(hello)
 		rh.wakeOpencodeBridge()
 	}
-	return nil
+	return false, nil
 }
 
 // request answers a runtime's call.
 func (rh *RuntimeHost) request(ctx context.Context, h *runtimeConn, method string, params json.RawMessage) (any, error) {
+	if method != "runtime.hello" && method != "runtime.package" && h.isUpdateOnly() {
+		return nil, &rpc.Error{Code: "runtime_conflict", Message: "outdated external agy companion; update-only connection"}
+	}
 	switch method {
 	case "runtime.hello":
 		var hello runtimeHello
@@ -762,17 +785,11 @@ func (rh *RuntimeHost) request(ctx context.Context, h *runtimeConn, method strin
 		h.mu.Lock()
 		h.hubHolders++
 		h.mu.Unlock()
-		if err := rh.registerRuntime(ctx, h, hello); err != nil {
+		updateOnly, err := rh.registerRuntime(ctx, h, hello)
+		if err != nil {
 			rh.releaseHubAfterHello(h)
 			rh.logger.Printf("runtime %s #%d refused: %v", hello.Runtime, h.serial, err)
 			return nil, err
-		}
-		rh.logger.Printf("runtime %s %s #%d connected", hello.Runtime, hello.Version, h.serial)
-		rh.claimCodex(h, hello.CodexClaims)
-		if rh.autoCompanions && (hello.Launcher != "" || len(hello.Launchers) > 0) {
-			if n := rh.current(); n != nil && n.peer != nil {
-				_ = n.peer.Notify("launchers.changed", map[string]any{})
-			}
 		}
 		// features: what this node does beyond the first protocol. prefer_running: when two runtimes list a session, the
 		// one running it answers for it (runtimes_registry.go recomputeOwners), so a runtime may list sessions it only
@@ -798,12 +815,28 @@ func (rh *RuntimeHost) request(ctx context.Context, h *runtimeConn, method strin
 				if hello.Caps.AssistantEnvironment && !hello.Caps.RemoteAgent {
 					features = append(features, "assistant_command_gate")
 				}
-				if h.inboxPolicy() {
+				if !updateOnly && h.inboxPolicy() {
 					features = append(features, "inbox_policy")
 				}
 			}
 		}
 		offer := rh.packageOffer(h, hello)
+		if updateOnly {
+			rh.releaseHubAfterHello(h)
+			res := map[string]any{"protocol": RuntimeProtocol, "node_version": rh.version, "hub": false,
+				"features": features}
+			if offer != nil {
+				res["update"] = offer
+			}
+			return res, nil
+		}
+		rh.logger.Printf("runtime %s %s #%d connected", hello.Runtime, hello.Version, h.serial)
+		rh.claimCodex(h, hello.CodexClaims)
+		if rh.autoCompanions && (hello.Launcher != "" || len(hello.Launchers) > 0) {
+			if n := rh.current(); n != nil && n.peer != nil {
+				_ = n.peer.Notify("launchers.changed", map[string]any{})
+			}
+		}
 		rh.mu.Lock()
 		helloSeq, helloEpoch, helloHub := rh.hubSeq, rh.hubEpoch, rh.node != nil
 		rh.mu.Unlock()
@@ -1229,7 +1262,8 @@ func (rh *RuntimeHost) servePackage(h *runtimeConn, params json.RawMessage) (any
 	if h.isDaemon() {
 		return nil, errUnsupportedForDaemons("runtime packages")
 	}
-	if h.id() == "" {
+	id, updatePkg, updateRuntime := h.packageAccess()
+	if id == "" && updatePkg == "" {
 		return nil, errors.New("runtime.package before runtime.hello")
 	}
 	var p struct {
@@ -1238,6 +1272,9 @@ func (rh *RuntimeHost) servePackage(h *runtimeConn, params json.RawMessage) (any
 	_ = json.Unmarshal(params, &p)
 	if !runtimepkg.NameRe.MatchString(p.Name) {
 		return nil, &rpc.Error{Message: fmt.Sprintf("bad package name %q", p.Name), Code: "bad_request"}
+	}
+	if id == "" && compat.RuntimePackage(p.Name) != compat.RuntimePackage(updatePkg) {
+		return nil, &rpc.Error{Message: fmt.Sprintf("package %q is not offered for this update-only connection", p.Name), Code: "bad_request"}
 	}
 	pkg, err := runtimepkg.Load(p.Name)
 	if err != nil {
@@ -1250,7 +1287,11 @@ func (rh *RuntimeHost) servePackage(h *runtimeConn, params json.RawMessage) (any
 	for i, f := range pkg.Files {
 		files[i] = map[string]string{"path": f.Path, "data": base64.StdEncoding.EncodeToString(f.Data)}
 	}
-	rh.logger.Printf("runtime %s #%d: sent package %s %s", h.id(), h.serial, pkg.Name, pkgHash(pkg.Hash))
+	logID := id
+	if logID == "" {
+		logID = updateRuntime
+	}
+	rh.logger.Printf("runtime %s #%d: sent package %s %s", logID, h.serial, pkg.Name, pkgHash(pkg.Hash))
 	return map[string]any{"name": pkg.Name, "hash": pkg.Hash, "version": rh.version, "files": files}, nil
 }
 
