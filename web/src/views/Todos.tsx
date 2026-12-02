@@ -158,11 +158,11 @@ function TodosWorkspace({
     navigate(next === "calendar" ? calendarRoute(calendarMode, preferredDay, selectedId, manager) : next === "board" ? boardRoute(selectedId, manager) : listRoute(selectedId, manager));
   };
 
-  // Sync selectedId from URL; on Board, browser Back also closes the wide detail beside it.
-  useEffect(() => {
+  // Follow link changes before paint while keeping in-page selection immediate.
+  useLayoutEffect(() => {
     if (selectedId) setActiveId(selectedId);
     else if (boardOn) setActiveId(undefined);
-  }, [selectedId, boardOn]);
+  }, [selectedId, selectedManager, boardOn]);
   // The list is bounded. Only the owning assistant's explicit 404 can say the to-do is gone.
   const linkGone = detailError instanceof ApiError && detailError.status === 404 && detailError.code === "todo_not_found";
   useEffect(() => {
@@ -182,12 +182,16 @@ function TodosWorkspace({
 
   // List and detail side by side (md and up, Tailwind's max-md: below it they take turns, as on a phone)
   const split = !useMedia(ONE_PANE);
-  // Active selected todo
   const activeTodo = useMemo(() => {
-    if (selectedId) return linkedTodo;
+    const id = split ? activeId : selectedId;
+    if (id) {
+      if (id === selectedId) return linkedTodo;
+      const found = todos.find((t) => t.id === id);
+      if (found) return found;
+    }
     // taking turns, nothing is open until a row is: no first row stands in, marked current with its detail loading unseen
-    if (!split) return undefined;
-    return todos.find((t) => t.id === activeId) ?? (requestMode || boardOn ? undefined : defaultTodo());
+    if (requestMode || boardOn || !split) return undefined;
+    return defaultTodo();
   }, [activeId, selectedId, linkedTodo, todos, requestMode, boardOn, split, defaultTodo]);
   const detailOpen = Boolean(selectedId || activeTodo);
 
