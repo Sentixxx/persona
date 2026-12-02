@@ -69,7 +69,43 @@ by `cfg.Groups` order, then unlisted groups by name, then ungrouped ones under "
 first. It returns the Markdown, its line and byte counts and SHA-256, the active count, and the ids expiring within a
 week or due for review. The same entries render the same bytes in any order.
 
+## In a leader's context
+
+A rulebook whose `audience.inject_snapshot` is on and whose `audience.roles` name a leader (`leader`, or
+`leader:<conversation id or direction project>`), with `audience.project`, when set, equal to the direction's project,
+goes into that leader's `<persona-context>` snapshot (`assistant/leader_rulebooks.go`, called from `withLeaderMemory`;
+template `prompts/assistant/snapshot_rulebooks.md`). Each rulebook is one top-level snapshot line whose heading never
+changes, its active rules indented under it, so the node's section diff (`node/assistant_context.go`) sends nothing for
+an unchanged rulebook and only the changed one otherwise, without restarting the leader or breaking its cached prefix.
+Past `snapshot_max_bytes` (default 12288) every rule with priority 90 or more stays, even past the size; the others
+join by priority while they fit, and a line under the rules says how many were left out and that `rulebook_read` has
+them all. Personal rules go in only where the owner's personal memory may.
+
+## A read-only copy on a computer
+
+With `materialize.enabled`, the hub has the node of `materialize.machine_id` write the rendered rulebook with
+`assistant.view_materialize` (`docs/protocol/protocol.md`, "hub ↔ node RPC"; `assistant/rulebook_materialize.go`,
+`node/view_materialize.go`). The request names only `materialize.target_slug`; which files it writes is that computer's
+own `view-targets.json` in its data folder, and a slug not listed there is refused:
+
+```json
+{"view_targets": {"team-rules": {"active_path": "/path/to/RULES.md", "history_path": "/path/to/HISTORY.md", "git_commit": true}}}
+```
+
+- **When**: 2 seconds after the last write or withdrawal (a burst is one push), after the setting changes, and every
+  15 minutes when the rendering's digest moved (a rule expired); no model is called. A computer that is offline gets
+  the push when its node connects again.
+- **Safely**: each file is opened through an `os.Root` on its folder; a target that is a symbolic link, or a link out
+  of the folder, is refused. A file someone edited since the node last wrote it is kept as
+  `<name>.manual-conflict-<time>.bak` (the newest three stay) before it is replaced; the write is atomic and skipped
+  when the file already holds the digest (`.persona-view-state.json` in the folder records it).
+- **History**: only the region between `<!-- managed-history-start -->` and `<!-- managed-history-end -->` is
+  replaced; every byte outside it stays. A file without the region gets one on top, its content kept below
+  `<!-- legacy-history-archive -->`.
+- **Git**: with `git_commit`, when the folder is in a work tree and the files changed, only those files are committed
+  (`chore(view): sync <slug> rev <rev> (<reason>)`, with `git commit --only`); nothing else is staged or committed.
+  `rev` is the number of ledger records of the rulebook, which only grows.
+
 ## Not yet
 
-Injecting a rulebook's snapshot into the audience's context (`audience.inject_snapshot`), enforcing `max_lines` /
-`max_bytes`, and materializing a read-only copy belong to the follow-up; this part stores, guards and reads.
+Enforcing `max_lines` / `max_bytes` on writes belongs to a follow-up.

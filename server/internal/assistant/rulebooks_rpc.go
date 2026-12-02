@@ -313,6 +313,7 @@ func rulebookRecordID(kind, extension, key string) string {
 
 // rulebookChanged tells subscribed extensions that entry id changed (record is the appended entry).
 func (s *Service) rulebookChanged(id, record, status, rulebook string, personal bool) {
+	s.rulebookViewChanged(rulebook) // its copy on a computer follows, debounced (rulebook_materialize.go)
 	publisher, ok := s.hub.(entriesEventPublisher)
 	if !ok {
 		return

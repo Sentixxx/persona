@@ -293,6 +293,7 @@ func (s *Service) setRulebooks(ctx context.Context, raw json.RawMessage) (*ownCh
 			return "", err
 		}
 		s.settingsChanged(ctx)
+		s.rulebookViewsChanged(ctx) // a target, a computer or the order may be new: the copies follow (rulebook_materialize.go)
 		return i18n.T(s.lang(ctx), "assistant-settings_tool.rulebooks_saved", i18n.Args{"value": slugs(s.lang(ctx), value)}), nil
 	}}, nil
 }
