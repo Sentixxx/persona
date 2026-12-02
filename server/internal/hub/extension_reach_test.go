@@ -5,18 +5,24 @@ package hub
 // another manager itself, are out of its reach.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // reachHub: A (the assistant) owns ma with session s3, its card ix_a and its conversation conv-a; B owns mb with
@@ -101,6 +107,55 @@ func reached(f *guardManager) []string {
 		out = append(out, l)
 	}
 	return out
+}
+
+func TestProjectAssignmentsRequireOwnerCredentials(t *testing.T) {
+	h := newTestHub(t)
+	mux := h.routes()
+	ext := fakeExtOf(h)
+	token := ext.issue("example-extension", "Example", []string{extwire.ScopeAgentsRead})
+	svc := assistant.New(assistant.Options{})
+	hubConn, managerConn := net.Pipe()
+	t.Cleanup(func() {
+		_ = hubConn.Close()
+		_ = managerConn.Close()
+	})
+	hubPeer, managerPeer := rpc.New("hub", hubConn), rpc.New("manager", managerConn)
+	managerPeer.OnRequest = func(ctx context.Context, method string, raw json.RawMessage) (any, error) {
+		if answer, handled, err := ext.Request(ctx, method, raw); handled {
+			return answer, err
+		}
+		if method != assistantwire.MethodHTTP {
+			return nil, fmt.Errorf("unexpected manager method %s", method)
+		}
+		var p assistantwire.HTTPRequest
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, err
+		}
+		r := httptest.NewRequestWithContext(ctx, p.Method, p.Path, bytes.NewReader(p.Body))
+		r.Header, r.URL.RawQuery = p.Header, p.Query
+		w := httptest.NewRecorder()
+		svc.ServeHTTP(w, r)
+		return assistantwire.HTTPResponse{Status: w.Code, Header: w.Header(), Body: w.Body.Bytes()}, nil
+	}
+	go func() { _ = hubPeer.Serve(t.Context(), hubConn) }()
+	go func() { _ = managerPeer.Serve(t.Context(), managerConn) }()
+	h.bus.current = map[string]*busConn{assistantwire.AssistantID: {peer: hubPeer}}
+	request := func(method, path, credential, body string, status int) {
+		t.Helper()
+		if got, out := call(t, mux, method, "/api/v1/projects"+path, credential, body); got != status {
+			t.Fatalf("%s %s returned %d, want %d: %v", method, path, got, status, out)
+		}
+	}
+	request(http.MethodPost, "", h.cfg.Token, `{"id":"work","name":"Work"}`, http.StatusCreated)
+	request(http.MethodPut, "/assignments", h.cfg.Token,
+		`{"subject_kind":"todo","subject_id":"sample","project_id":"work","reason":"Owner filing"}`, http.StatusOK)
+	request(http.MethodGet, "", token, "", http.StatusOK)
+	request(http.MethodGet, "/work", token, "", http.StatusOK)
+	for _, path := range []string{"/work/members", "/unsorted", "/assignments?subject_kind=todo&subject_id=sample"} {
+		request(http.MethodGet, path, token, "", http.StatusForbidden)
+		request(http.MethodGet, path, h.cfg.Token, "", http.StatusOK)
+	}
 }
 
 // B's extension cannot reach A by naming it, nor A's machine, session, card or conversation wherever it is named, and
@@ -513,9 +568,6 @@ func TestEveryExtensionRouteIsBounded(t *testing.T) {
 		"PUT /api/v1/assistant/conversations/{id}/categories":              "path",
 		assistantwire.RouteProjectList:                                     "manager",
 		assistantwire.RouteProjectGet:                                      "manager",
-		assistantwire.RouteProjectMembers:                                  "manager",
-		assistantwire.RouteProjectUnsorted:                                 "manager",
-		assistantwire.RouteProjectAssignmentGet:                            "manager",
 		"GET /api/v1/assistant/reporters":                                  "manager",
 		"GET /api/v1/assistant/leaders":                                    "manager",
 		"POST /api/v1/assistant/directions":                                "manager", // create validates an optional body Agent against this manager

@@ -21,7 +21,7 @@ type projectStore interface {
 	AssignProject(context.Context, assistantwire.ProjectAssignment, string,
 		func(*assistantwire.ProjectAssignment, assistantwire.ProjectAssignment) (assistantwire.ProjectAssignmentChange, error),
 	) (assistantwire.ProjectAssignmentChange, error)
-	ImportProjects(context.Context, string, []assistantwire.ProjectRecord, func([]assistantwire.ProjectRecord) []assistantwire.ProjectAssignment) error
+	ImportProjects(context.Context, string, db.ProjectImportPlan, func([]assistantwire.ProjectRecord) []assistantwire.ProjectAssignment) error
 }
 
 func (s *Service) projectStore() projectStore {
@@ -37,7 +37,7 @@ type projectBook struct {
 	projects    map[assistantwire.ProjectID]assistantwire.ProjectRecord
 	assignments map[[2]string]assistantwire.ProjectAssignment
 	events      []projectEvent
-	imports     map[string]bool
+	imports     map[string]map[string]string
 }
 
 type projectEvent struct {
@@ -79,6 +79,9 @@ func (b *projectBook) createLocked(p assistantwire.ProjectRecord) (assistantwire
 	if len(b.projects) >= assistantwire.ProjectLimit {
 		return assistantwire.ProjectRecord{}, db.ErrProjectLimit
 	}
+	if err := db.ValidateProjectLinks(p, b.projects); err != nil {
+		return assistantwire.ProjectRecord{}, err
+	}
 	if b.projects == nil {
 		b.projects = make(map[assistantwire.ProjectID]assistantwire.ProjectRecord)
 	}
@@ -96,6 +99,9 @@ func (b *projectBook) UpdateProject(_ context.Context, p assistantwire.ProjectRe
 	}
 	if p.Revision != old.Revision {
 		return assistantwire.ProjectRecord{}, db.ErrProjectConflict
+	}
+	if err := db.ValidateProjectLinks(p, b.projects); err != nil {
+		return assistantwire.ProjectRecord{}, err
 	}
 	p.Revision++
 	p.CreatedAt = old.CreatedAt
@@ -183,28 +189,40 @@ func (b *projectBook) recordLocked(key [2]string, a assistantwire.ProjectAssignm
 	b.events = append(b.events, projectEvent{assignment: a, from: from, actor: actor})
 }
 
-func (b *projectBook) ImportProjects(_ context.Context, marker string, projects []assistantwire.ProjectRecord, filings func([]assistantwire.ProjectRecord) []assistantwire.ProjectAssignment) error {
+func (b *projectBook) ImportProjects(_ context.Context, marker string, plan db.ProjectImportPlan, filings func([]assistantwire.ProjectRecord) []assistantwire.ProjectAssignment) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.imports[marker] {
+	if _, done := b.imports[marker]; done {
 		return nil
 	}
+	projects, failures := plan(slices.Collect(maps.Keys(b.projects)))
+	staged := projectBook{projects: maps.Clone(b.projects), assignments: maps.Clone(b.assignments)}
 	inserted := make([]assistantwire.ProjectRecord, 0, len(projects))
 	for _, p := range projects {
-		if saved, err := b.createLocked(p); err == nil {
-			inserted = append(inserted, saved)
+		saved, err := staged.createLocked(p)
+		if err != nil {
+			return err
 		}
+		inserted = append(inserted, saved)
 	}
 	for _, a := range filings(inserted) {
+		if err := db.ValidateProjectImportAssignment(a); err != nil {
+			return err
+		}
 		key := [2]string{a.SubjectKind, string(a.SubjectID)}
-		if _, exists := b.assignments[key]; exists {
+		if _, exists := staged.assignments[key]; exists {
 			continue
 		}
-		b.recordLocked(key, a, "", "import")
+		if _, exists := staged.projects[a.ProjectID]; a.ProjectID != "" && !exists {
+			return db.ErrProjectNotFound
+		}
+		staged.recordLocked(key, a, "", "import")
 	}
+	b.projects, b.assignments = staged.projects, staged.assignments
+	b.events = append(b.events, staged.events...)
 	if b.imports == nil {
-		b.imports = make(map[string]bool)
+		b.imports = make(map[string]map[string]string)
 	}
-	b.imports[marker] = true
+	b.imports[marker] = maps.Clone(failures)
 	return nil
 }

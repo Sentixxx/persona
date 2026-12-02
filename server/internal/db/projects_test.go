@@ -72,22 +72,32 @@ func TestProjectStoreImportsOnce(t *testing.T) {
 		State: "assigned", Source: "import", Locked: true, Confidence: 1, UpdatedAt: at}
 	bad := filing
 	bad.SubjectID = ""
-	if err := store.ImportProjects(ctx, marker, []assistantwire.ProjectRecord{p}, projectTestFilings(filing, bad)); err == nil {
+	plan := func([]assistantwire.ProjectID) ([]assistantwire.ProjectRecord, map[string]string) {
+		return []assistantwire.ProjectRecord{p}, map[string]string{"collision": "project.id_conflict"}
+	}
+	if err := store.ImportProjects(ctx, marker, plan, projectTestFilings(filing, bad)); err == nil {
 		t.Fatal("expected the invalid filing to roll back the import")
 	}
 	if _, err := store.GetProject(ctx, p.ID); !errors.Is(err, ErrProjectNotFound) {
 		t.Fatalf("project survived failed import: %v", err)
 	}
-	if err := store.ImportProjects(ctx, marker, []assistantwire.ProjectRecord{p}, projectTestFilings(filing)); err != nil {
+	var failures map[string]string
+	if found, err := d.Setting(ctx, marker+".failures", &failures); err != nil || found {
+		t.Fatalf("failure reasons survived rollback: found %t, error %v", found, err)
+	}
+	if err := store.ImportProjects(ctx, marker, plan, projectTestFilings(filing)); err != nil {
 		t.Fatal(err)
 	}
 	var done bool
 	if found, err := d.Setting(ctx, marker, &done); err != nil || !found || !done {
 		t.Fatalf("import marker: found %t, done %t, error %v", found, done, err)
 	}
+	if found, err := d.Setting(ctx, marker+".failures", &failures); err != nil || !found || failures["collision"] != "project.id_conflict" {
+		t.Fatalf("failure reasons: found %t, reasons %v, error %v", found, failures, err)
+	}
 	filing.SubjectID = "second"
 	p.ID = "other"
-	if err := store.ImportProjects(ctx, marker, []assistantwire.ProjectRecord{p}, projectTestFilings(filing)); err != nil {
+	if err := store.ImportProjects(ctx, marker, plan, projectTestFilings(filing)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.GetProject(ctx, p.ID); !errors.Is(err, ErrProjectNotFound) {
@@ -96,6 +106,43 @@ func TestProjectStoreImportsOnce(t *testing.T) {
 	var events int
 	if err := d.QueryRow(ctx, `SELECT count(*) FROM project_assignment_events`).Scan(&events); err != nil || events != 1 {
 		t.Fatalf("events: %d, %v", events, err)
+	}
+}
+
+func TestProjectStoreValidatesLinks(t *testing.T) {
+	store := open(t).Projects()
+	ctx := t.Context()
+	at := time.Now().UTC()
+	a := assistantwire.ProjectRecord{ProjectSpec: assistantwire.ProjectSpec{ID: "a", Name: "A", Status: "active", ParentID: "b"}, CreatedAt: at}
+	b := assistantwire.ProjectRecord{ProjectSpec: assistantwire.ProjectSpec{ID: "b", Name: "B", Status: "active"}, CreatedAt: at}
+	if _, err := store.CreateProject(ctx, a); !errors.Is(err, ErrProjectLinkTarget) {
+		t.Fatalf("missing target: %v", err)
+	}
+	var err error
+	a.ParentID = ""
+	if a, err = store.CreateProject(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	if b, err = store.CreateProject(ctx, b); err != nil {
+		t.Fatal(err)
+	}
+	a.ParentID, b.MergedInto, b.Status = "b", "a", "merged"
+	results := make(chan error, 2)
+	start := make(chan struct{})
+	for _, p := range []assistantwire.ProjectRecord{a, b} {
+		go func() {
+			<-start
+			_, err := store.UpdateProject(ctx, p)
+			results <- err
+		}()
+	}
+	close(start)
+	first, second := <-results, <-results
+	if first == nil {
+		first, second = second, first
+	}
+	if !errors.Is(first, ErrProjectLinkCycle) || second != nil {
+		t.Fatalf("opposing concurrent updates: %v, %v", first, second)
 	}
 }
 

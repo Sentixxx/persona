@@ -9,7 +9,8 @@ also link to a direction that leads the work, an execution pool, or a page in th
 
 Each item can belong to one Project. Membership is independent of [the session tree](session-tree.md), where a parent
 edge records which session started or coordinates another one. Filing a session leaves those relationships as they
-are. A Project can also name a parent Project for organization.
+are. A Project can also name a parent Project for organization. Parent and merge links must point to existing
+Projects. Following either kind of link must never lead back to the same Project.
 
 A filing decision has one of four states.
 
@@ -23,22 +24,27 @@ A filing decision has one of four states.
 An owner filing is locked, including a choice to keep an item outside Projects. Only the owner can change a locked
 choice. A repeated identical filing keeps the same timestamp. The manager stores a history entry when a filing
 actually changes. Unsorted includes recorded suggestions and unassigned decisions. Items with no filing record
-are outside that list.
+are outside that list. Only the owner can read members, Unsorted, or individual filings. A computer and its known
+aliases all refer to the same session filing.
 
 Project statuses are `active`, `paused`, `archived`, and `merged`. Archiving preserves the Project and its membership.
 The merged status records a target Project for future use. Membership stays where it was filed.
 
 ## Initial import
 
-On the manager's first start with this version, it copies valid Projects from session routing. Disabled routing
-projects start as paused. Each copied Project retains its ID, name, description, leading direction, execution pool,
-and machine-specific folder signals. A filing to a direction that matches exactly one copied Project becomes a
-locked session membership. An explicit choice to keep a session standalone becomes a locked hold-out. When a
-direction matches multiple Projects or has no eligible match, its filing stays in the original settings.
+On the manager's first start with this version, it copies Projects from session routing. Disabled routing projects
+start as paused. Each copied Project retains its name, description, leading direction, execution pool, and
+machine-specific folder signals. A routing ID that already meets the Project ID rules stays the same. Other legacy
+IDs get a valid, unique slug and keep the original ID as an alias.
 
-The import preserves existing Projects and filing decisions. It leaves the routing and direction settings available
-to older versions. Session tree nodes and knowledge-base project files keep their own roles. The manager saves the
-import marker with the data so a retry cannot duplicate memberships or history.
+The newest legacy entry for a session wins across known computer aliases, with the canonical computer ID breaking
+ties. A removal leaves no imported filing. A filing to a direction that matches exactly one copied Project becomes
+a locked membership. An explicit choice to keep the session standalone becomes a locked hold-out. A direction
+filing without exactly one eligible match stays in the original settings.
+
+The import preserves existing Projects and filing decisions. It commits the snapshot, completion marker, and the
+reason for each routing project it could not copy together. Legacy routing and direction edits made after that
+commit continue to apply to their original settings. Older versions can still use those settings.
 
 ## Availability
 

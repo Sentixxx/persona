@@ -2917,9 +2917,10 @@ Layer / preview and push-layer integration are follow-up work, not part of this 
 
 ### Project API
 
-The hub relays these routes to the selected assistant manager. Full credentials can read or write. An extension
-can read on its own manager with `agents.read`. [Projects](../assistant/projects.md) describes membership and the
-manager's startup import.
+The hub relays these routes to the selected assistant manager. Full credentials are required for writes and all
+assignment reads, including members and Unsorted. An extension with `agents.read` can list or get Project
+definitions on its own manager. [Projects](../assistant/projects.md) describes membership and the manager's
+startup import.
 
 A Project carries `id`, `name`, `status`, `revision`, `created_at`, and `updated_at`. Optional definition fields are
 `aliases`, `description`, `scope`, `merged_into`, `parent_id`, `master_direction_id`, `default_pool`, `kb_slug`, and
@@ -2928,11 +2929,14 @@ A Project carries `id`, `name`, `status`, `revision`, `created_at`, and `updated
 lower-case ASCII slug of up to 128 characters, with internal dashes or underscores allowed. The names `general`,
 `assignments`, and `unsorted` are reserved. A manager holds up to 128 Projects. Creation defaults to `active` and
 ignores client-supplied revision and timestamps. An update takes the ID from the route if the body omits it and
-replaces the definition, including status. The manager owns both timestamps. Status `merged` requires a merge target.
+replaces the definition, including status. The manager owns both timestamps. Status `merged` requires a merge
+target. Both `parent_id` and `merged_into` must name existing Projects when supplied. Missing targets and cycles
+across either link return 400.
 
 The filing routes accept `session`, `todo`, and `inbox_item`. A session ID is the compact JSON string containing the
-pair of machine and session IDs used by session routing, such as `["computer","session"]`. To-dos and Inbox items
-use their native IDs. The assignment PUT takes `{subject_kind, subject_id, project_id, reason?}`. It returns the
+pair of machine and session IDs used by session routing, such as `["computer","session"]`. The manager resolves
+known computer aliases on reads and writes and returns the canonical computer ID. To-dos and Inbox items use their
+native IDs. The assignment PUT takes `{subject_kind, subject_id, project_id, reason?}`. It returns the
 record with `state`, `source`, `locked`, `confidence`, and `updated_at`. Missing records or target Projects return 404.
 
 Both lists return `{assignments, next_cursor?}`, ordered by subject kind and ID. Use `limit` from 1–100 (default 50).

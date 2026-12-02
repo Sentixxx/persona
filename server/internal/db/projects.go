@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -12,9 +14,11 @@ import (
 )
 
 var (
-	ErrProjectNotFound = errors.New("project not found")
-	ErrProjectConflict = errors.New("project revision or ID conflict")
-	ErrProjectLimit    = errors.New("project limit reached")
+	ErrProjectNotFound   = errors.New("project not found")
+	ErrProjectConflict   = errors.New("project revision or ID conflict")
+	ErrProjectLimit      = errors.New("project limit reached")
+	ErrProjectLinkTarget = errors.New("project link target does not exist")
+	ErrProjectLinkCycle  = errors.New("project links form a cycle")
 )
 
 // ProjectStore persists a single manager's Projects and assignment history.
@@ -44,7 +48,13 @@ func scanProject(row interface{ Scan(...any) error }) (assistantwire.ProjectReco
 
 // ListProjects returns every project in ID order, including archived projects.
 func (s ProjectStore) ListProjects(ctx context.Context) ([]assistantwire.ProjectRecord, error) {
-	rows, err := s.pool.Query(ctx, `SELECT `+projectColumns+` FROM projects ORDER BY id COLLATE "C"`)
+	return listProjects(ctx, s.pool)
+}
+
+func listProjects(ctx context.Context, q interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+}) ([]assistantwire.ProjectRecord, error) {
+	rows, err := q.Query(ctx, `SELECT `+projectColumns+` FROM projects ORDER BY id COLLATE "C"`)
 	if err != nil {
 		return nil, err
 	}
@@ -81,12 +91,17 @@ func (s ProjectStore) CreateProject(ctx context.Context, p assistantwire.Project
 }
 
 func projectCountForWrite(ctx context.Context, tx pgx.Tx) (int, error) {
-	if _, err := tx.Exec(ctx, `LOCK TABLE projects IN SHARE ROW EXCLUSIVE MODE`); err != nil {
+	if err := lockProjectsForWrite(ctx, tx); err != nil {
 		return 0, err
 	}
 	var count int
 	err := tx.QueryRow(ctx, `SELECT count(*) FROM projects`).Scan(&count)
 	return count, err
+}
+
+func lockProjectsForWrite(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, `LOCK TABLE projects IN SHARE ROW EXCLUSIVE MODE`)
+	return err
 }
 
 func insertProject(ctx context.Context, tx pgx.Tx, p assistantwire.ProjectRecord) (assistantwire.ProjectRecord, error) {
@@ -99,25 +114,87 @@ func insertProject(ctx context.Context, tx pgx.Tx, p assistantwire.ProjectRecord
 	if errors.Is(err, ErrProjectNotFound) {
 		err = ErrProjectConflict
 	}
+	if err == nil {
+		err = checkProjectLinks(ctx, tx, saved)
+	}
 	return saved, err
 }
 
 // UpdateProject replaces the definition only if its revision still matches the supplied revision.
-func (s ProjectStore) UpdateProject(ctx context.Context, p assistantwire.ProjectRecord) (assistantwire.ProjectRecord, error) {
+func (s ProjectStore) UpdateProject(ctx context.Context, p assistantwire.ProjectRecord) (saved assistantwire.ProjectRecord, err error) {
 	definition, err := json.Marshal(p.ProjectSpec)
 	if err != nil {
 		return assistantwire.ProjectRecord{}, err
 	}
-	saved, err := scanProject(s.pool.QueryRow(ctx, `UPDATE projects SET definition = $2, revision = revision + 1,
-		updated_at = GREATEST(updated_at, $3) WHERE id = $1 AND revision = $4 RETURNING `+projectColumns,
-		p.ID, definition, p.UpdatedAt, p.Revision))
-	if errors.Is(err, ErrProjectNotFound) {
-		if _, readErr := s.GetProject(ctx, p.ID); readErr != nil {
-			return saved, readErr
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := lockProjectsForWrite(ctx, tx); err != nil {
+			return err
 		}
-		return saved, ErrProjectConflict
-	}
+		var err error
+		saved, err = scanProject(tx.QueryRow(ctx, `UPDATE projects SET definition = $2, revision = revision + 1,
+			updated_at = GREATEST(updated_at, $3) WHERE id = $1 AND revision = $4 RETURNING `+projectColumns,
+			p.ID, definition, p.UpdatedAt, p.Revision))
+		if errors.Is(err, ErrProjectNotFound) {
+			if _, readErr := scanProject(tx.QueryRow(ctx, `SELECT `+projectColumns+` FROM projects WHERE id = $1`, p.ID)); readErr != nil {
+				return readErr
+			}
+			return ErrProjectConflict
+		}
+		if err != nil {
+			return err
+		}
+		return checkProjectLinks(ctx, tx, saved)
+	})
 	return saved, err
+}
+
+func checkProjectLinks(ctx context.Context, tx pgx.Tx, p assistantwire.ProjectRecord) error {
+	if p.ParentID == "" && p.MergedInto == "" {
+		return nil
+	}
+	rows, err := listProjects(ctx, tx)
+	if err != nil {
+		return err
+	}
+	projects := make(map[assistantwire.ProjectID]assistantwire.ProjectRecord, len(rows))
+	for _, row := range rows {
+		projects[row.ID] = row
+	}
+	return ValidateProjectLinks(p, projects)
+}
+
+// ValidateProjectLinks checks the graph reachable from a proposed definition.
+// Callers must serialize writes to the project set while checking and saving the definition.
+func ValidateProjectLinks(p assistantwire.ProjectRecord, projects map[assistantwire.ProjectID]assistantwire.ProjectRecord) error {
+	if p.ParentID == "" && p.MergedInto == "" {
+		return nil
+	}
+	visited := make(map[assistantwire.ProjectID]bool)
+	var visit func(assistantwire.ProjectRecord) error
+	visit = func(row assistantwire.ProjectRecord) error {
+		visited[row.ID] = false
+		for _, id := range [...]assistantwire.ProjectID{row.ParentID, row.MergedInto} {
+			if id == "" {
+				continue
+			}
+			if complete, seen := visited[id]; seen {
+				if !complete {
+					return ErrProjectLinkCycle
+				}
+				continue
+			}
+			target, ok := projects[id]
+			if !ok {
+				return ErrProjectLinkTarget
+			}
+			if err := visit(target); err != nil {
+				return err
+			}
+		}
+		visited[row.ID] = true
+		return nil
+	}
+	return visit(p)
 }
 
 const projectAssignmentColumns = `subject_kind, subject_id, COALESCE(project_id, ''), state, source, locked, confidence, reason, updated_at`
@@ -217,37 +294,102 @@ func writeProjectAssignment(ctx context.Context, tx pgx.Tx, a assistantwire.Proj
 	return saved, err
 }
 
-// ImportProjects inserts new records and the version marker atomically. An existing ID or filing wins over import.
-// filings computes the assignments from the inserted projects without performing I/O.
-func (s ProjectStore) ImportProjects(ctx context.Context, marker string, projects []assistantwire.ProjectRecord, filings func([]assistantwire.ProjectRecord) []assistantwire.ProjectAssignment) error {
+// ValidateProjectImportAssignment applies the assignment table's row constraints to a callback's filing.
+// The target Project's existence is checked separately when a row is inserted.
+func ValidateProjectImportAssignment(a assistantwire.ProjectAssignment) error {
+	switch a.SubjectKind {
+	case "session", "todo", "inbox_item":
+	default:
+		return errors.New("invalid imported assignment subject kind")
+	}
+	if len(a.SubjectID) < 1 || len(a.SubjectID) > 1024 {
+		return errors.New("invalid imported assignment subject ID")
+	}
+	for _, value := range [...]string{string(a.SubjectID), string(a.ProjectID), a.Reason} {
+		if !utf8.ValidString(value) || strings.ContainsRune(value, 0) {
+			return errors.New("invalid imported assignment text")
+		}
+	}
+	switch a.Source {
+	case "user", "todo_link", "parent_inherit", "explicit_binding", "rule", "model", "import":
+	default:
+		return errors.New("invalid imported assignment source")
+	}
+	if !(a.Confidence >= 0 && a.Confidence <= 1) {
+		return errors.New("invalid imported assignment confidence")
+	}
+	if a.Locked && a.Source != "user" && a.Source != "import" || !a.Locked && a.Source == "user" {
+		return errors.New("invalid imported assignment lock")
+	}
+	switch a.State {
+	case "assigned", "suggested":
+		if a.ProjectID != "" {
+			return nil
+		}
+	case "held_out":
+		if a.Locked && a.ProjectID == "" {
+			return nil
+		}
+	case "unassigned":
+		if a.ProjectID == "" {
+			return nil
+		}
+	}
+	return errors.New("invalid imported assignment state")
+}
+
+// ProjectImportPlan returns new projects and failure reasons by legacy ID, using the current project IDs.
+type ProjectImportPlan func(existing []assistantwire.ProjectID) ([]assistantwire.ProjectRecord, map[string]string)
+
+// ImportProjects commits the planned projects, new filings, failure reasons and version marker atomically.
+// The callbacks are pure. Existing filings are preserved.
+func (s ProjectStore) ImportProjects(ctx context.Context, marker string, plan ProjectImportPlan, filings func([]assistantwire.ProjectRecord) []assistantwire.ProjectAssignment) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		count, err := projectCountForWrite(ctx, tx)
-		if err != nil {
+		if err := lockProjectsForWrite(ctx, tx); err != nil {
 			return err
 		}
 		var done bool
 		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM settings WHERE key = $1 AND value = 'true'::jsonb)`, marker).Scan(&done); err != nil || done {
 			return err
 		}
+		rows, err := tx.Query(ctx, `SELECT id FROM projects`)
+		if err != nil {
+			return err
+		}
+		existing, err := pgx.CollectRows(rows, pgx.RowTo[assistantwire.ProjectID])
+		if err != nil {
+			return err
+		}
+		projects, failures := plan(existing)
+		if len(existing)+len(projects) > assistantwire.ProjectLimit {
+			return ErrProjectLimit
+		}
 		inserted := make([]assistantwire.ProjectRecord, 0, len(projects))
 		for _, p := range projects {
-			if count >= assistantwire.ProjectLimit {
-				break
-			}
 			saved, err := insertProject(ctx, tx, p)
-			if errors.Is(err, ErrProjectConflict) {
-				continue
-			} else if err != nil {
+			if err != nil {
 				return err
 			}
 			inserted = append(inserted, saved)
-			count++
 		}
 		for _, a := range filings(inserted) {
+			if err := ValidateProjectImportAssignment(a); err != nil {
+				return err
+			}
 			if err := lockProjectSubject(ctx, tx, a); err != nil {
 				return err
 			}
 			if _, err := writeProjectAssignment(ctx, tx, a, "", "import", true); err != nil {
+				return err
+			}
+		}
+		if len(failures) > 0 {
+			raw, err := json.Marshal(failures)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO settings (key, value, updated_at) VALUES ($1, $2, now())
+				ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at`, marker+".failures", raw); err != nil {
 				return err
 			}
 		}

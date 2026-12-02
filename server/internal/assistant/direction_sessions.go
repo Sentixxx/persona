@@ -511,13 +511,20 @@ func (s *Service) directionEntries(records map[string]directionFiling) map[[2]st
 
 // directionNewer: entry a is the session's rather than b (directionEntries); canonical is the key a write keeps.
 func directionNewer(a, b directionEntry, canonical string) bool {
-	if c := a.At.Compare(b.At); c != 0 {
+	if c := a.changedAt().Compare(b.changedAt()); c != 0 {
 		return c > 0
 	}
 	if (a.key == canonical) != (b.key == canonical) {
 		return a.key == canonical
 	}
 	return a.key < b.key
+}
+
+func (e directionEntry) changedAt() time.Time {
+	if e.RemovedAt != nil && e.RemovedAt.After(e.At) {
+		return *e.RemovedAt
+	}
+	return e.At
 }
 
 // directionRecordsOf is a value copy of the live book (its lock held).

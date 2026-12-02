@@ -2,6 +2,7 @@ package assistant
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,12 +11,14 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/project/projectadapt"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 func TestProjectsHTTP(t *testing.T) {
@@ -72,6 +75,9 @@ func TestProjectsHTTP(t *testing.T) {
 		t.Fatalf("unexpected owner filing: %+v", saved)
 	}
 	first := saved
+	request(http.MethodGet, work+"/members", roleExtension, "", 403, nil)
+	request(http.MethodGet, base+"/unsorted", roleExtension, "", 403, nil)
+	request(http.MethodGet, assignment+"?subject_kind=todo&subject_id=a", roleExtension, "", 403, nil)
 	request(http.MethodGet, assignment+"?subject_kind=todo&subject_id=a", roleFull, "", 200, &saved)
 	put("a", "work")
 	if saved != first || len(s.projects.events) != 1 {
@@ -125,6 +131,29 @@ func TestProjectsHTTP(t *testing.T) {
 	}
 }
 
+func TestProjectsHTTPValidatesLinks(t *testing.T) {
+	s := New(Options{})
+	request := func(method, path, body string, status int, code string) {
+		t.Helper()
+		r := httptest.NewRequest(method, "/api/v1/projects"+path, strings.NewReader(body))
+		r.Header.Set(RoleHeader, roleFull)
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		if w.Code != status || !strings.Contains(w.Body.String(), code) {
+			t.Fatalf("%s %s returned %d: %s", method, path, w.Code, w.Body)
+		}
+	}
+	request(http.MethodPost, "", `{"id":"a","name":"A","parent_id":"missing"}`, 400, "project.link_target_missing")
+	request(http.MethodPost, "", `{"id":"a","name":"A","status":"merged","merged_into":"missing"}`, 400, "project.link_target_missing")
+	request(http.MethodPost, "", `{"id":"a","name":"A"}`, 201, "")
+	request(http.MethodPost, "", `{"id":"b","name":"B","parent_id":"a"}`, 201, "")
+	request(http.MethodPost, "", `{"id":"c","name":"C","status":"merged","merged_into":"b"}`, 201, "")
+	request(http.MethodPut, "/a", `{"name":"A","status":"active","revision":1,"parent_id":"b"}`, 400, "project.link_cycle")
+	request(http.MethodPut, "/a", `{"name":"A","status":"merged","revision":1,"merged_into":"c"}`, 400, "project.link_cycle")
+	request(http.MethodPut, "/c", `{"name":"C","status":"merged","revision":1,"merged_into":"missing"}`, 400, "project.link_target_missing")
+	request(http.MethodPut, "/a", `{"name":"A","status":"active","revision":1}`, 200, "")
+}
+
 func TestProjectBookCapacityAndCopies(t *testing.T) {
 	var b projectBook
 	ctx := t.Context()
@@ -166,6 +195,9 @@ func TestProjectsImport(t *testing.T) {
 		{ID: "collision", Name: "Legacy", MasterID: "collision-lead"},
 		{ID: "work-collision", Name: "Also routes to work", MasterID: "lead"},
 		{ID: "general", Name: "Invalid", MasterID: "invalid-lead"},
+		{ID: "TeamA", Name: "Team A"},
+		{ID: "TeamB", Name: "Team B"},
+		{ID: "teamb", Name: "Lowercase Team B"},
 	}}
 	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	subject := func(id string) string { return runtimeListID("computer", id) }
@@ -209,12 +241,22 @@ func TestProjectsImport(t *testing.T) {
 		}
 	}
 	all, err := st.ListProjects(ctx)
-	if err != nil || len(all) != 5 || all[0].Name != "Owner's project" || all[1].Status != "paused" {
+	if err != nil || len(all) != 8 || all[0].Name != "Owner's project" || all[2].Status != "paused" {
 		t.Fatalf("unexpected imported projects: %+v, %v", all, err)
 	}
-	work := all[3]
+	teamA, err := st.GetProject(ctx, "teama")
+	if err != nil || !slices.Equal(teamA.Aliases, []string{"TeamA"}) || teamA.Name != "Team A" {
+		t.Fatalf("mixed-case project mapping: %+v, %v", teamA, err)
+	}
+	teamB := slices.IndexFunc(all, func(p assistantwire.ProjectRecord) bool {
+		return slices.Contains(p.Aliases, "TeamB")
+	})
+	if teamB < 0 || !strings.HasPrefix(string(all[teamB].ID), "legacy-") || all[teamB].Name != "Team B" {
+		t.Fatalf("colliding mixed-case project missing: %+v", all)
+	}
+	work, err := st.GetProject(ctx, "work")
 	wantFolder := []assistantwire.ProjectFolder{{MachineID: "computer", Pattern: "~/work"}}
-	if work.ID != "work" || work.Name != "Work" || work.Description != "Planning" ||
+	if err != nil || work.Name != "Work" || work.Description != "Planning" ||
 		work.MasterDirectionID != "lead" || work.DefaultPool != "pool" || work.Revision != 1 ||
 		work.Status != "active" || !slices.Equal(work.Signals.Folders, wantFolder) {
 		t.Fatalf("legacy project mapping: %+v", work)
@@ -234,12 +276,248 @@ func TestProjectsImport(t *testing.T) {
 	if got, err := st.GetProjectAssignment(ctx, "session", assistantwire.ProjectSubjectID(subject("existing"))); err != nil || got != existing {
 		t.Fatalf("import replaced existing filing: %+v, %v", got, err)
 	}
-	if len(s.projects.events) != 3 || !s.projects.imports[projectImportMarker] {
-		t.Fatalf("unexpected events or import marker: %+v", s.projects.events)
+	failures := s.projects.imports[projectImportMarker]
+	if len(s.projects.events) != 3 || len(failures) != 3 || failures["general"] != "project.invalid_id" ||
+		failures["collision"] != "project.id_conflict" || failures["work-collision"] != "project.id_conflict" {
+		t.Fatalf("unexpected events or import failures: %+v, %v", s.projects.events, failures)
 	}
 	gotPuts, gotFilingRaw := settings.snapshotRaw(directionSessionsKey)
 	_, gotRouteRaw := settings.snapshotRaw(sessionRoutingKey)
 	if puts != gotPuts || !bytes.Equal(routeRaw, gotRouteRaw) || !bytes.Equal(filingRaw, gotFilingRaw) {
 		t.Fatal("import changed legacy settings")
+	}
+}
+
+func TestProjectsImportCanonicalSessions(t *testing.T) {
+	ctx := t.Context()
+	settings := &memStore{}
+	devs := &aliasDevs{fleetDevs: newFleetDevs(), alias: map[string]string{"old-computer": "computer"}}
+	s := New(Options{Store: func() Store { return settings }, Devices: devs})
+	if _, err := s.SetSessionRoutingConfig(ctx, SessionRoutingConfig{Projects: []RoutingProject{
+		{ID: "first", Name: "First", MasterID: "direction-one"},
+		{ID: "second", Name: "Second", MasterID: "direction-two"},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	older := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	newer := older.Add(time.Minute)
+	removed := newer.Add(time.Minute)
+	canonical := runtimeListID("computer", "filed")
+	alias := runtimeListID("old-computer", "filed")
+	if err := settings.PutSetting(ctx, directionSessionsKey, map[string]*directionFiling{
+		canonical:                                {Direction: "direction-one", At: older},
+		alias:                                    {Direction: "direction-two", At: newer},
+		runtimeListID("computer", "removed"):     {Direction: "direction-one", At: newer},
+		runtimeListID("old-computer", "removed"): {Direction: "direction-one", At: older, RemovedAt: &removed},
+		runtimeListID("computer", "tie"):         {Direction: "direction-one", At: newer},
+		runtimeListID("old-computer", "tie"):     {Direction: "direction-two", At: newer},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.importProjects(ctx); err != nil {
+		t.Fatal(err)
+	}
+	request := func(method, path, body string, wantStatus int) (a assistantwire.ProjectAssignment) {
+		t.Helper()
+		r := httptest.NewRequest(method, "/api/v1/projects/assignments"+path, strings.NewReader(body))
+		r.Header.Set(RoleHeader, roleFull)
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		if w.Code != wantStatus {
+			t.Fatalf("%s %s returned %d: %s", method, path, w.Code, w.Body)
+		}
+		if wantStatus == 200 {
+			if err := json.Unmarshal(w.Body.Bytes(), &a); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return a
+	}
+	lookup := func(id string, status int) assistantwire.ProjectAssignment {
+		return request(http.MethodGet, "?subject_kind=session&subject_id="+url.QueryEscape(id), "", status)
+	}
+	if got := lookup(canonical, 200); got.ProjectID != "second" || !got.Locked || !got.UpdatedAt.Equal(newer) {
+		t.Fatalf("import did not keep the newest alias filing: %+v", got)
+	}
+	if got := lookup(alias, 200); string(got.SubjectID) != canonical {
+		t.Fatalf("alias lookup returned the wrong subject: %+v", got)
+	}
+	if got := lookup(runtimeListID("computer", "tie"), 200); got.ProjectID != "first" {
+		t.Fatalf("canonical key did not break the tie: %+v", got)
+	}
+	lookup(runtimeListID("old-computer", "removed"), 404)
+	for _, id := range []string{canonical, alias} {
+		body := fmt.Sprintf(`{"subject_kind":"session","subject_id":%q,"project_id":"first"}`, id)
+		got := request(http.MethodPut, "", body, 200)
+		if got.ProjectID != "first" || got.Source != "user" || string(got.SubjectID) != canonical {
+			t.Fatalf("owner filing did not update the imported row: %+v", got)
+		}
+	}
+	if len(s.projects.assignments) != 2 || len(s.projects.events) != 3 || s.projects.events[2].from != "second" {
+		t.Fatalf("alias created duplicate assignments or events: %v, %v", s.projects.assignments, s.projects.events)
+	}
+}
+
+func TestProjectBookImportRollsBackInvalidFilings(t *testing.T) {
+	ctx := t.Context()
+	at := time.Now().UTC()
+	p := assistantwire.ProjectRecord{ProjectSpec: assistantwire.ProjectSpec{ID: "work", Name: "Work", Status: "active"}, CreatedAt: at}
+	plan := func([]assistantwire.ProjectID) ([]assistantwire.ProjectRecord, map[string]string) {
+		return []assistantwire.ProjectRecord{p}, map[string]string{"collision": "project.id_conflict"}
+	}
+	valid := assistantwire.ProjectAssignment{SubjectKind: "todo", SubjectID: "valid", State: "assigned", ProjectID: p.ID,
+		Source: "import", Locked: true, UpdatedAt: at}
+	for name, mutate := range map[string]func(*assistantwire.ProjectAssignment){
+		"empty subject":    func(a *assistantwire.ProjectAssignment) { a.SubjectID = "" },
+		"unknown kind":     func(a *assistantwire.ProjectAssignment) { a.SubjectKind = "invalid" },
+		"owner unlocked":   func(a *assistantwire.ProjectAssignment) { a.Source, a.Locked = "user", false },
+		"missing project":  func(a *assistantwire.ProjectAssignment) { a.ProjectID = "missing" },
+		"invalid reason":   func(a *assistantwire.ProjectAssignment) { a.Reason = "\x00" },
+		"unlocked holdout": func(a *assistantwire.ProjectAssignment) { a.State, a.ProjectID, a.Locked = "held_out", "", false },
+	} {
+		t.Run(name, func(t *testing.T) {
+			var b projectBook
+			bad := valid
+			bad.SubjectID = "bad"
+			mutate(&bad)
+			if err := b.ImportProjects(ctx, projectImportMarker, plan, func([]assistantwire.ProjectRecord) []assistantwire.ProjectAssignment {
+				return []assistantwire.ProjectAssignment{valid, bad}
+			}); err == nil {
+				t.Fatal("expected an invalid import to fail")
+			}
+			if len(b.projects)+len(b.assignments)+len(b.events)+len(b.imports) != 0 {
+				t.Fatal("failed import left partial data")
+			}
+			if err := b.ImportProjects(ctx, projectImportMarker, plan, func([]assistantwire.ProjectRecord) []assistantwire.ProjectAssignment {
+				return []assistantwire.ProjectAssignment{valid}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if len(b.events) != 1 || b.imports[projectImportMarker]["collision"] != "project.id_conflict" {
+				t.Fatal("retry did not commit the assignment, event and failure reason")
+			}
+		})
+	}
+}
+
+type projectImportSettings struct {
+	*memStore
+	filingsRead     chan struct{}
+	importCommitted func() bool
+}
+
+func (st *projectImportSettings) Setting(ctx context.Context, key string, out any) (bool, error) {
+	found, err := st.memStore.Setting(ctx, key, out)
+	if key == directionSessionsKey {
+		select {
+		case <-st.filingsRead:
+		default:
+			close(st.filingsRead)
+		}
+	}
+	return found, err
+}
+
+func (st *projectImportSettings) PutSetting(ctx context.Context, key string, value any) error {
+	if (key == directionSessionsKey || key == sessionRoutingKey) && st.importCommitted != nil && !st.importCommitted() {
+		return fmt.Errorf("legacy setting %s reached storage before the import committed", key)
+	}
+	return st.memStore.PutSetting(ctx, key, value)
+}
+
+func TestProjectsImportSerializesLegacyWrites(t *testing.T) {
+	ctx := t.Context()
+	settings := &projectImportSettings{memStore: &memStore{}, filingsRead: make(chan struct{})}
+	s := New(Options{Store: func() Store { return settings }})
+	routing := SessionRoutingConfig{Projects: []RoutingProject{
+		{ID: "first", Name: "First", MasterID: "direction-one"},
+		{ID: "second", Name: "Second", MasterID: "direction-two"},
+	}}
+	if _, err := s.SetSessionRoutingConfig(ctx, routing); err != nil {
+		t.Fatal(err)
+	}
+	ref := [2]string{"computer", "session"}
+	id := runtimeListID(ref[0], ref[1])
+	if err := settings.PutSetting(ctx, directionSessionsKey, map[string]*directionFiling{
+		id: {Direction: "direction-one", At: time.Now().UTC()},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var checkCommit sync.Mutex
+	settings.importCommitted = func() bool {
+		checkCommit.Lock()
+		defer checkCommit.Unlock()
+		if !s.projects.mu.TryLock() {
+			return false
+		}
+		defer s.projects.mu.Unlock()
+		_, done := s.projects.imports[projectImportMarker]
+		return done
+	}
+
+	// Pause the import after the snapshot and before the project store can commit it.
+	s.projects.mu.Lock()
+	imported := make(chan error, 1)
+	go func() { imported <- s.importProjects(ctx) }()
+	select {
+	case <-settings.filingsRead:
+	case err := <-imported:
+		s.projects.mu.Unlock()
+		t.Fatalf("import returned before reading legacy filings: %v", err)
+	}
+	if s.sessionRouting.writeMu.TryLock() {
+		s.sessionRouting.writeMu.Unlock()
+		t.Error("routing writes were not locked through the import commit")
+	}
+	if s.directionFilings.mu.TryLock() {
+		s.directionFilings.mu.Unlock()
+		t.Error("direction writes were not locked through the import commit")
+	}
+	started := make(chan struct{})
+	written := make(chan error, 2)
+	go func() {
+		started <- struct{}{}
+		target := "direction-two"
+		change, refusal, err := s.fileDirectionSession(ctx, directionAsk{
+			key: ref, target: &target, row: proto.Session{SessionID: ref[1]}, listed: true, spaceOK: true,
+		})
+		if err == nil && (refusal != nil || !change.Changed) {
+			err = fmt.Errorf("legacy filing was not changed: %+v, %+v", change, refusal)
+		}
+		written <- err
+	}()
+	go func() {
+		started <- struct{}{}
+		_, err := s.SetSessionRoutingConfig(ctx, SessionRoutingConfig{Projects: []RoutingProject{
+			{ID: "first", Name: "Edited", MasterID: "direction-one"},
+		}})
+		written <- err
+	}()
+	<-started
+	<-started
+	s.projects.mu.Unlock()
+	if err := <-imported; err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := <-written; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	a, err := s.projectStore().GetProjectAssignment(ctx, "session", assistantwire.ProjectSubjectID(id))
+	if err != nil || a.ProjectID != "first" || !a.Locked {
+		t.Fatalf("import did not take the pre-edit snapshot: %+v, %v", a, err)
+	}
+	p, err := s.projectStore().GetProject(ctx, "first")
+	if err != nil || p.Name != "First" {
+		t.Fatalf("import mixed settings from different points in time: %+v, %v", p, err)
+	}
+	var legacy map[string]*directionFiling
+	if found, err := settings.Setting(ctx, directionSessionsKey, &legacy); err != nil || !found || legacy[id] == nil || legacy[id].Direction != "direction-two" {
+		t.Fatalf("legacy move did not persist after the import: %v, %v", legacy, err)
+	}
+	if got := s.sessionRoutingConfig(ctx).Projects; len(got) != 1 || got[0].Name != "Edited" {
+		t.Fatalf("legacy routing update was lost: %+v", got)
 	}
 }

@@ -3,8 +3,10 @@ package assistant
 import (
 	"cmp"
 	"context"
-	"maps"
+	"crypto/sha256"
+	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -19,6 +21,12 @@ func (s *Service) importProjects(ctx context.Context) error {
 	if settings == nil {
 		return nil
 	}
+	// Both legacy writers must finish before the snapshot or start after its commit.
+	s.sessionRouting.writeMu.Lock()
+	defer s.sessionRouting.writeMu.Unlock()
+	s.directionFilings.mu.Lock()
+	defer s.directionFilings.mu.Unlock()
+
 	var done bool
 	if _, err := settings.Setting(ctx, projectImportMarker, &done); err != nil || done {
 		return err
@@ -32,22 +40,57 @@ func (s *Service) importProjects(ctx context.Context) error {
 		return err
 	}
 
+	// Machine resolution may read the store. Resolve aliases before opening the transaction.
+	// Keep removals in the comparison so that an older alias cannot revive the filing.
+	entries := s.directionEntries(directionRecordsOf(legacy))
 	now := time.Now().UTC()
-	projects := s.planProjectImport(routing.Projects, now)
-	return s.projectStore().ImportProjects(ctx, projectImportMarker, projects, func(inserted []assistantwire.ProjectRecord) []assistantwire.ProjectAssignment {
-		return projectImportFilings(inserted, legacy, now)
-	})
+	return s.projectStore().ImportProjects(ctx, projectImportMarker,
+		func(existing []assistantwire.ProjectID) ([]assistantwire.ProjectRecord, map[string]string) {
+			return planProjectImport(routing.Projects, existing, now)
+		},
+		func(inserted []assistantwire.ProjectRecord) []assistantwire.ProjectAssignment {
+			return projectImportFilings(inserted, entries, now)
+		})
 }
 
-func (s *Service) planProjectImport(routing []RoutingProject, now time.Time) []assistantwire.ProjectRecord {
+func planProjectImport(routing []RoutingProject, existing []assistantwire.ProjectID, now time.Time) ([]assistantwire.ProjectRecord, map[string]string) {
 	projects := make([]assistantwire.ProjectRecord, 0, len(routing))
+	failures := make(map[string]string)
+	reserved := make(map[string]bool, len(existing)+len(routing))
+	for _, id := range existing {
+		reserved[string(id)] = true
+	}
+	// Keep existing slugs and exact legacy slugs available ahead of normalized aliases.
 	for _, p := range routing {
+		if projectadapt.ValidateProjectID(p.ID) == nil {
+			reserved[p.ID] = true
+		}
+	}
+	seen := make(map[string]bool, len(routing))
+	for _, p := range routing {
+		if seen[p.ID] || slices.Contains(existing, assistantwire.ProjectID(p.ID)) {
+			failures[p.ID] = "project.id_conflict"
+			continue
+		}
+		seen[p.ID] = true
+		if p.ID == "" || p.ID == generalMasterTargetKey || strings.ContainsAny(p.ID, " \t\r\n") {
+			failures[p.ID] = "project.invalid_id"
+			continue
+		}
+		if len(existing)+len(projects) >= assistantwire.ProjectLimit {
+			failures[p.ID] = "project.limit"
+			continue
+		}
 		record := assistantwire.ProjectRecord{
 			ProjectSpec: assistantwire.ProjectSpec{
 				ID: assistantwire.ProjectID(p.ID), Name: p.Name, Description: p.Description,
 				MasterDirectionID: wireids.ConversationID(p.MasterID), DefaultPool: p.DefaultPoolID, Status: "active",
 			},
 			Revision: 1, CreatedAt: now, UpdatedAt: now,
+		}
+		if projectadapt.ValidateProjectID(p.ID) != nil {
+			record.ID = assistantwire.ProjectID(normalizeLegacyProjectID(p.ID, reserved))
+			record.Aliases = []string{p.ID}
 		}
 		if !p.Enabled {
 			record.Status = "paused"
@@ -58,15 +101,29 @@ func (s *Service) planProjectImport(routing []RoutingProject, now time.Time) []a
 		}
 		record, err := projectadapt.NormalizeProject(record)
 		if err != nil {
-			s.logf("assistant: skipping a legacy routing project during import: %v", err)
+			failures[p.ID] = err.Error()
 			continue
 		}
+		reserved[string(record.ID)] = true
 		projects = append(projects, record)
 	}
-	return projects
+	return projects, failures
 }
 
-func projectImportFilings(imported []assistantwire.ProjectRecord, legacy map[string]*directionFiling, now time.Time) []assistantwire.ProjectAssignment {
+func normalizeLegacyProjectID(original string, reserved map[string]bool) string {
+	id := strings.ToLower(original)
+	if !reserved[id] && projectadapt.ValidateProjectID(id) == nil {
+		return id
+	}
+	base := fmt.Sprintf("legacy-%x", sha256.Sum256([]byte(original)))
+	id = base
+	for i := 2; reserved[id]; i++ {
+		id = fmt.Sprintf("%s-%d", base, i)
+	}
+	return id
+}
+
+func projectImportFilings(imported []assistantwire.ProjectRecord, entries map[[2]string]directionEntry, now time.Time) []assistantwire.ProjectAssignment {
 	masters := make(map[wireids.ConversationID][]assistantwire.ProjectID)
 	for _, project := range imported {
 		if project.MasterDirectionID != "" {
@@ -74,10 +131,10 @@ func projectImportFilings(imported []assistantwire.ProjectRecord, legacy map[str
 		}
 	}
 
-	filings := make([]assistantwire.ProjectAssignment, 0, len(legacy))
-	for _, id := range slices.Sorted(maps.Keys(legacy)) {
-		filing := legacy[id]
-		if filing == nil || !filing.live() || !validProjectSubject("session", id) {
+	filings := make([]assistantwire.ProjectAssignment, 0, len(entries))
+	for ref, filing := range entries {
+		id := runtimeListID(ref[0], ref[1])
+		if !filing.live() || !validProjectSubject("session", id) {
 			continue
 		}
 		a := assistantwire.ProjectAssignment{
@@ -91,10 +148,10 @@ func projectImportFilings(imported []assistantwire.ProjectRecord, legacy map[str
 			}
 			a.ProjectID, a.State = targets[0], "assigned"
 		}
-		decision, err := projectadapt.Apply(nil, a)
-		if err == nil {
-			filings = append(filings, decision.Assignment)
-		}
+		filings = append(filings, a)
 	}
+	slices.SortFunc(filings, func(a, b assistantwire.ProjectAssignment) int {
+		return cmp.Compare(a.SubjectID, b.SubjectID)
+	})
 	return filings
 }
