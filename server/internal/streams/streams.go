@@ -112,6 +112,9 @@ const (
 // Open registers stream id: bytes the peer sends for it are kept until Start. It refuses an id the peer closed in
 // the last goneFor before this: the peer gave up on it already.
 func (m *Mux) Open(id string) error {
+	if id == "" {
+		return errors.New("streams: empty stream id")
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed {
@@ -183,7 +186,7 @@ func (m *Mux) start(id string, conn io.ReadWriteCloser, halfConn HalfCloseConn, 
 		return
 	}
 	s.mu.Lock()
-	if s.done || s.conn != nil {
+	if s.done || s.aborted || s.conn != nil {
 		s.mu.Unlock()
 		_ = conn.Close()
 		return
@@ -240,7 +243,7 @@ func (m *Mux) Event(event string, params json.RawMessage) bool {
 			return true
 		}
 		s.mu.Lock()
-		if s.done || s.peerDone || s.aborted || s.peerEOF && s.halfConn != nil {
+		if s.done || s.peerDone || s.aborted || s.peerEOF {
 			s.mu.Unlock()
 			return true
 		}
@@ -266,6 +269,10 @@ func (m *Mux) Event(event string, params json.RawMessage) bool {
 	case EventClose:
 		s.mu.Lock()
 		s.peerDone = true
+		if p.Abort {
+			s.aborted = true
+			s.queue, s.queued = nil, 0
+		}
 		abort := p.Abort || s.writeDone
 		s.cond.Broadcast()
 		s.mu.Unlock()
@@ -309,10 +316,10 @@ func (s *stream) read() {
 		n, err := s.conn.Read(buf)
 		if n > 0 {
 			s.mu.Lock()
-			for s.inflight+n > window && !s.done {
+			for s.inflight+n > window && !s.done && !s.aborted {
 				s.cond.Wait()
 			}
-			if s.done {
+			if s.done || s.aborted {
 				s.mu.Unlock()
 				return
 			}
@@ -352,10 +359,10 @@ func (s *stream) read() {
 func (s *stream) write() {
 	for {
 		s.mu.Lock()
-		for len(s.queue) == 0 && !s.peerDone && !s.done && !(s.peerEOF && s.halfConn != nil) {
+		for len(s.queue) == 0 && !s.peerDone && !s.done && !s.aborted && !(s.peerEOF && s.halfConn != nil) {
 			s.cond.Wait()
 		}
-		if s.done {
+		if s.done || s.aborted {
 			s.mu.Unlock()
 			return
 		}
