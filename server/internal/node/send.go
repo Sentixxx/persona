@@ -56,6 +56,12 @@ func (n *Node) paneFor(ctx context.Context, id string) (string, error) {
 			return a.PaneID, nil
 		}
 	}
+	// A claude Persona drives still has the session open (its process names an enabled engine's pane) even when the
+	// live list lost the row: a socket blip, or a process read that missed. Type there. Do not resume.
+	if pane, ok := n.drivenClaudePane(id); ok {
+		log.Printf("session %s: not on the live list; its claude is in %s", id, pane)
+		return pane, nil
+	}
 	// A botmux session parked for too long to be listed is still botmux's: a reply goes to botmux, which resumes it,
 	// not to a claude --resume of ours.
 	if h, ok := n.hosts.Get(host.Botmux).(*botmuxHost); ok {
@@ -139,10 +145,13 @@ func (n *Node) sendLocked(ctx context.Context, id, text string, images []proto.I
 		return r
 	}
 	if _, live := n.agent(id); !live {
-		// A claude outside Persona's panes has it open (the desktop app, another terminal): its peer inbox, or a
+		// A claude in a pane Persona drives is typed into that pane below, not handed to an outside inbox and not
+		// resumed. One outside Persona's panes (the desktop app, another terminal) uses its peer inbox, or a
 		// refusal saying why not; never a second claude on the same transcript (claudebg.go).
-		if handled, err := n.sendOutside(ctx, id, text, images); handled {
-			return err
+		if _, driven := n.drivenClaudePane(id); !driven {
+			if handled, err := n.sendOutside(ctx, id, text, images); handled {
+				return err
+			}
 		}
 	}
 	n.dropSuggestion(id)

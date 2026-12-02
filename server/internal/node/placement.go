@@ -56,8 +56,9 @@ type layout struct {
 // refreshHosts takes one snapshot of every host, or of only the hosts given: agents plus the space / slot names shown
 // as space / slot. The hosts are asked concurrently, each bounded by its own client's timeouts, so a slow host never
 // holds up the other host of a combined engine. It fails only when no host answered; a host that did not answer keeps
-// the agents it gave last. A host that is not running (host.ErrNotRunning: herdr-core without its socket) answered: it
-// has no agents.
+// the agents it gave last. A host that is not running (host.ErrNotRunning: herdr-core without its socket) answered.
+// It has no agents, except a claude pane a live process still names (drivenAgentsWhileDown): the socket can vanish
+// while that process and its terminal keep running, and clearing the row made a send resume the session.
 func (n *Node) refreshHosts(ctx context.Context, only ...host.Host) error {
 	return n.refreshHostInventoryWithFailures(ctx, false, nil, only...)
 }
@@ -82,6 +83,43 @@ func (n *Node) nextHostSnapSeqLocked(kind string) uint64 {
 	}
 	n.hostSnapSeq[kind]++
 	return n.hostSnapSeq[kind]
+}
+
+// drivenAgentsWhileDown is the previous claude rows of kind to keep when that host answers that it is not
+// running, while a live claude's environment still names the pane. The process is the proof the pane is still
+// one Persona drives; a host that is simply not running, with no such process, has no agents. The rows keep the
+// status the host last reported (a dialog's blocked), so a socket blip does not drop the session off the list.
+func (n *Node) drivenAgentsWhileDown(kind string) []host.Agent {
+	if paneEnvOfPID == nil || kind == "" {
+		return nil
+	}
+	n.mu.Lock()
+	prev := slices.Clone(n.hostAgents[kind])
+	n.mu.Unlock()
+	if len(prev) == 0 {
+		return nil
+	}
+	named := map[string]bool{}
+	for _, c := range n.liveClaudes() {
+		if c.Kind == "bg" || c.Spare || c.pid <= 0 {
+			continue
+		}
+		for _, ref := range n.enginePaneRefs(paneEnvOfPID(c.pid)) {
+			if host.ParsePane(ref).Kind == kind {
+				named[ref] = true
+			}
+		}
+	}
+	if len(named) == 0 {
+		return nil
+	}
+	kept := make([]host.Agent, 0, len(prev))
+	for _, a := range prev {
+		if a.Agent == "claude" && named[a.PaneID] {
+			kept = append(kept, a)
+		}
+	}
+	return kept
 }
 
 func withoutPane(agents []host.Agent, pane string) []host.Agent {
@@ -174,6 +212,18 @@ func (n *Node) refreshHostInventoryWithFailures(ctx context.Context, strict bool
 		}(i, h, seqs[i])
 	}
 	wg.Wait()
+	// A display refresh keeps a claude row whose process still names the pane. A strict inventory (update evidence)
+	// does not: it must not attest a pane it could not read.
+	keptDown := map[string][]host.Agent{}
+	if !strict {
+		for _, o := range outs {
+			if errors.Is(o.err, host.ErrNotRunning) {
+				if kept := n.drivenAgentsWhileDown(o.kind); len(kept) > 0 {
+					keptDown[o.kind] = kept
+				}
+			}
+		}
+	}
 	if strict {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -222,7 +272,11 @@ func (n *Node) refreshHostInventoryWithFailures(ctx context.Context, strict bool
 			continue // the host left the registry meanwhile: its answer is not written back (#20028)
 		}
 		if o.err != nil && errors.Is(o.err, host.ErrNotRunning) {
-			o.err, o.agents = nil, nil // an answer: nothing runs there
+			if kept := keptDown[o.kind]; len(kept) > 0 {
+				o.err, o.agents = nil, kept // the process is still in the pane; the socket is not
+			} else {
+				o.err, o.agents = nil, nil // an answer: nothing runs there
+			}
 		}
 		if o.err != nil {
 			if firstErr == nil {
@@ -714,6 +768,14 @@ func (n *Node) setAgentsAtGen(agents []host.Agent, epoch, gen uint64, heard map[
 		// redeploy two panes showed sessions they had run days earlier). A guess (title, then newest transcript in
 		// the directory) is the last resort — six agents in one repo got each other's tab names that way.
 		id := fromProcess(a.PaneID)
+		if id != "" {
+			// The process file is the pane's session. Remember it so the next empty read (a missed scan, a pid of 0,
+			// the socket down) does not fall through to a stale hook binding or the newest transcript — often the
+			// parent this pane forked from, whose files stay newer. A new file (/resume, a fork) replaces it.
+			n.noteProcessSession(a.PaneID, id)
+		} else if remembered := n.processSession(a.PaneID); remembered != "" {
+			id = remembered
+		}
 		if j, ok := parked[id]; ok { // the same, as the pane's own claude tells it
 			if bg := j.shownIn(a); bg != "" {
 				if !liveTaken(m, bg) {
@@ -926,6 +988,19 @@ func (n *Node) setAgentsAtGen(agents []host.Agent, epoch, gen uint64, heard map[
 				if id := a.SessionID(); id != "" {
 					n.ompFiles[id] = p
 				}
+			}
+		}
+	}
+	if n.processSessions != nil {
+		liveClaudePane := map[string]bool{}
+		for _, a := range m {
+			if a.Agent == "claude" && a.PaneID != "" {
+				liveClaudePane[a.PaneID] = true
+			}
+		}
+		for pane := range n.processSessions {
+			if !liveClaudePane[pane] {
+				delete(n.processSessions, pane) // its claude is gone: the next one is not this session
 			}
 		}
 	}
