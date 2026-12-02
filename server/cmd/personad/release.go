@@ -22,6 +22,13 @@ func runRelease(args []string) error {
 	if len(args) == 0 {
 		return usageError(releaseUsage())
 	}
+	if isHelpArg(args[0]) {
+		if len(args) > 1 {
+			return usageError(releaseUsage())
+		}
+		fmt.Println(releaseUsage())
+		return nil
+	}
 	switch args[0] {
 	case "manifest":
 		fs := flag.NewFlagSet("release manifest", flag.ContinueOnError)
@@ -39,8 +46,11 @@ func runRelease(args []string) error {
 		if err := noReleaseArgs("release manifest", fs.Args()); err != nil {
 			return err
 		}
-		if *dir == "" || *out == "" {
-			return usageError("release manifest needs --dir and --out\n" + releaseUsage())
+		if strings.TrimSpace(*dir) == "" || strings.TrimSpace(*num) == "" || strings.TrimSpace(*commit) == "" || strings.TrimSpace(*out) == "" {
+			return usageError("release manifest needs --dir, --build, --commit and --out\n" + releaseUsage())
+		}
+		if strings.HasPrefix(strings.TrimSpace(*commit), "-") {
+			return usageError("release manifest: invalid --commit\n" + releaseUsage())
 		}
 		n, err := update.ParseNumber(*num)
 		if err != nil {
@@ -127,6 +137,9 @@ func runRelease(args []string) error {
 		}
 		if strings.TrimSpace(*num) == "" || strings.TrimSpace(*commit) == "" {
 			return usageError("release check-next needs --build and --commit\n" + releaseUsage())
+		}
+		if strings.HasPrefix(strings.TrimSpace(*commit), "-") {
+			return usageError("release check-next: invalid --commit\n" + releaseUsage())
 		}
 		n, err := update.ParseNumber(*num)
 		if err != nil {

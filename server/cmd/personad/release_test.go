@@ -82,18 +82,29 @@ func TestReleaseRefusesStrayArguments(t *testing.T) {
 	}
 }
 
-// manifest without --dir or --out is a usage mistake naming the flag, before anything is read or written.
+// manifest without --dir, --build, --commit or --out is a usage mistake naming the flag, before anything is read or written.
 func TestReleaseManifestNeedsDirAndOut(t *testing.T) {
+	served := filepath.Join(t.TempDir(), "missing.json")
 	for _, tc := range []struct {
 		args []string
 		flag string
 	}{
 		{[]string{"manifest", "--out", "o", "--build", "209901010000", "--commit", "abc"}, "--dir"},
 		{[]string{"manifest", "--dir", "d", "--build", "209901010000", "--commit", "abc"}, "--out"},
+		{[]string{"manifest", "--dir", "d", "--out", "o", "--commit", "abc"}, "--build"},
+		{[]string{"manifest", "--dir", "d", "--out", "o", "--build", "209901010000"}, "--commit"},
+		{[]string{"manifest", "--dir", "d", "--out", "o", "--build", "209901010000", "--commit=--all"}, "--commit"},
+		{[]string{"check-next", served, "--build", "209901010000", "--commit=--all"}, "--commit"},
 	} {
 		var ue usageError
 		if err := runRelease(tc.args); !errors.As(err, &ue) || !strings.Contains(err.Error(), tc.flag) {
 			t.Fatalf("%v: want a usage error naming %s, got %v", tc.args, tc.flag, err)
+		}
+	}
+	for _, args := range [][]string{{"help", "extra"}, {"-h", "extra"}, {"--help", "extra"}} {
+		var ue usageError
+		if err := runRelease(args); !errors.As(err, &ue) {
+			t.Fatalf("release %v: want usageError, got %v", args, err)
 		}
 	}
 }

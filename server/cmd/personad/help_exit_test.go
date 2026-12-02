@@ -21,6 +21,7 @@ func TestHelpExitsZero(t *testing.T) {
 	}
 	home := t.TempDir()
 	hubHelp, peerHelp := named("usage:\n"+hubcli.Usage)+"\n", "usage: personad hub peer add <code>|- | list | remove <hub_id> | center [<hub_id>] [--confirm]\n"
+	releaseHelp := releaseUsage() + "\n"
 	for _, tc := range []struct {
 		args []string
 		want string
@@ -34,6 +35,10 @@ func TestHelpExitsZero(t *testing.T) {
 		{[]string{"hub", "peer", "-h"}, peerHelp},
 		{[]string{"hub", "peer", "--help"}, peerHelp},
 		{[]string{"hub", "peer", "help"}, peerHelp},
+		{[]string{"release", "-h"}, releaseHelp},
+		{[]string{"release", "--help"}, releaseHelp},
+		{[]string{"release", "-help"}, releaseHelp},
+		{[]string{"release", "help"}, releaseHelp},
 	} {
 		cmd := exec.Command(os.Args[0], "-test.run=^TestHelpExitsZero$")
 		cmd.Env = append(os.Environ(), "PERSONAD_TEST_TOP_HELP_ARGS="+strings.Join(tc.args, "\x1f"), "HOME="+home,
