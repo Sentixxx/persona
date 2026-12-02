@@ -141,18 +141,32 @@ def check_gzip_manifest(path, program, target, version, build, manifest_path):
     if manifest_path is None or not manifest_path.is_file():
         raise WindowsReleaseError("Windows node executable requires latest.json in the artifact receipt")
     metadata = json.loads(manifest_path.read_text(encoding="utf-8"))
-    if metadata.get("version") != version or metadata.get("build") != build:
+    if not isinstance(metadata, dict) or metadata.get("version") != version or metadata.get("build") != build:
         raise WindowsReleaseError("latest.json does not identify the Windows node release")
-    entry = metadata.get("files", {}).get(target) if program == "personad" else metadata.get("nodes", {}).get(program, {}).get(target)
-    if not isinstance(entry, dict) or entry.get("name") != path.name or entry.get("sha256") != fingerprint(path)["sha256"]:
+    if program == "personad":
+        files = metadata.get("files")
+        entry = files.get(target) if isinstance(files, dict) else None
+    else:
+        nodes = metadata.get("nodes")
+        program_nodes = nodes.get(program) if isinstance(nodes, dict) else None
+        entry = program_nodes.get(target) if isinstance(program_nodes, dict) else None
+    if not isinstance(entry, dict) or entry.get("name") != path.name:
         raise WindowsReleaseError("latest.json does not list this exact Windows node executable")
-    with tempfile.TemporaryFile() as unpacked:
-        with gzip.open(path, "rb") as source:
-            while chunk := source.read(1 << 20):
-                unpacked.write(chunk)
-        unpacked.seek(0)
-        inner = hashlib.file_digest(unpacked, "sha256").hexdigest()
-    if entry.get("binary_sha256") != inner:
+    archive = fingerprint(path)
+    if not 0 < archive["size"] <= MAX_BINARY_SIZE:
+        raise WindowsReleaseError("Invalid Windows gzip executable size")
+    if entry.get("sha256") != archive["sha256"]:
+        raise WindowsReleaseError("latest.json does not list this exact Windows node executable")
+    digest, size = hashlib.sha256(), 0
+    with gzip.open(path, "rb") as source:
+        for chunk in iter(lambda: source.read(1 << 20), b""):
+            size += len(chunk)
+            if size > MAX_BINARY_SIZE:
+                raise WindowsReleaseError("Windows executable exceeds the size limit")
+            digest.update(chunk)
+    if not 0 < size <= MAX_BINARY_SIZE:
+        raise WindowsReleaseError("Invalid Windows executable size")
+    if entry.get("binary_sha256") != digest.hexdigest():
         raise WindowsReleaseError("latest.json's Windows executable digest differs from its bytes")
 
 
@@ -392,9 +406,9 @@ def main(argv=None):
     parser.add_argument("--version", required=True)
     parser.add_argument("--build", type=int, required=True)
     args = parser.parse_args(argv)
-    output = args.archive.with_name(report_name(args.archive.name))
     temporary = None
     try:
+        output = args.archive.with_name(report_name(args.archive.name))
         # A failed recheck must not leave an earlier successful report beside this artifact.
         if output.exists() or output.is_symlink():
             output.unlink()

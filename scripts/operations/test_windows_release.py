@@ -442,6 +442,51 @@ class WindowsGzipReleaseTests(unittest.TestCase):
         self.assertEqual(report["binaries"]["persona-link.exe"]["sha256"], hashlib.sha256(self.binary).hexdigest())
         release.check_windows_artifacts(self.assets(), VERSION)
 
+    def test_manifest_hashing_works_without_file_digest_and_caps_decompressed_size(self):
+        self.program = "persona-node"
+        self.path = self.root / "persona-node-windows-amd64.exe.gz"
+        self.path.write_bytes(gzip.compress(self.binary, mtime=0))
+        self.outputs["node_check"] = {"version": VERSION, "os": "windows", "arch": "amd64", "program": "persona-node"}
+        latest = self.root / "latest.json"
+        file_entry = {"name": self.path.name, "sha256": hashlib.sha256(self.path.read_bytes()).hexdigest(),
+                      "binary_sha256": hashlib.sha256(self.binary).hexdigest()}
+        latest.write_text(json.dumps({"version": VERSION, "build": BUILD,
+                                      "nodes": {"persona-node": {"windows-amd64": file_entry}}}))
+        with patch.object(release.hashlib, "file_digest", side_effect=AttributeError("Python 3.9 has no file_digest"),
+                          create=True):
+            release.check_windows_artifacts(self.assets(), VERSION)
+        with patch.object(release, "MAX_BINARY_SIZE", len(self.binary) - 1):
+            with self.assertRaisesRegex(release.WindowsReleaseError, "size"):
+                release.check_gzip_manifest(self.path, "persona-node", "windows-amd64", VERSION, BUILD, latest)
+
+    def test_manifest_rejects_non_dict_root_and_null_nested_tables(self):
+        self.program = "persona-node"
+        self.path = self.root / "persona-node-windows-amd64.exe.gz"
+        self.path.write_bytes(gzip.compress(self.binary, mtime=0))
+        latest = self.root / "latest.json"
+        cases = (
+            ("persona-node", []),
+            ("persona-node", {"version": VERSION, "build": BUILD, "nodes": None}),
+            ("persona-node", {"version": VERSION, "build": BUILD, "nodes": {"persona-node": None}}),
+            ("personad", {"version": VERSION, "build": BUILD, "files": None}),
+        )
+        for program, payload in cases:
+            latest.write_text(json.dumps(payload))
+            with self.subTest(program=program, payload=payload), \
+                    self.assertRaises(release.WindowsReleaseError):
+                release.check_gzip_manifest(self.path, program, "windows-amd64", VERSION, BUILD, latest)
+
+    def test_main_redacts_unsupported_archive_suffix_without_traceback(self):
+        unsupported = self.root / "Persona-0.5.3-windows-amd64.tar.gz"
+        unsupported.write_bytes(b"wrong archive format")
+        result = subprocess.run([sys.executable, "-B", str(Path(release.__file__)),
+                                 "--archive", str(unsupported), "--version", VERSION, "--build", str(BUILD)],
+                                capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Windows artifact must be a ZIP or .exe.gz", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertNotIn(str(self.root), result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
