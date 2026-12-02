@@ -28,7 +28,7 @@
   "report_blocked": "この作業は今は進められません",
   "report_done": "Personaが作業の完了を報告しました",
   "entry_report": "Personaが進捗を共有しました",
-  "answered_by_persona": "Personaがあなたに代わってカードに回答しました",
+  "answered_by_persona": "Personaがあなたに代わって回答しました",
   "response_decide": "Personaに決めるよう依頼しました",
   "response_not_asked": "依頼内容と違うと伝えました",
   "response_explain": "Personaに先に説明するよう依頼しました",

@@ -200,6 +200,32 @@ describe("TodoTimeline", () => {
     expect(row.textContent?.split("Need a date?").length).toBe(2);
   });
 
+  it("keeps the previous timeline visible while a same-selection refresh is in flight", async () => {
+    apiMock.mockResolvedValueOnce({ rounds: [round("old", "background", [entry("1", "report", "Old activity")])] });
+    await draw();
+    expect(section()?.textContent).toContain("Old activity");
+
+    let releaseRefresh!: (value: unknown) => void;
+    const refresh = new Promise((resolve) => {
+      releaseRefresh = resolve;
+    });
+    apiMock.mockReturnValueOnce(refresh);
+
+    await act(async () => {
+      root.render(<TodoTimeline todoId="todo-1" manager={undefined} updatedAt="2026-12-01T10:00:00Z" />);
+    });
+    // The updatedAt refresh is pending: the old rounds must stay mounted instead of the section blinking to null.
+    expect(section()?.textContent).toContain("Old activity");
+    expect(section()?.textContent).not.toContain("New activity");
+
+    await act(async () => {
+      releaseRefresh({ rounds: [round("new", "background", [entry("2", "report", "New activity")])] });
+      await Promise.resolve();
+    });
+    await flush();
+    expect(section()?.textContent).toContain("New activity");
+  });
+
   it("refreshes when the to-do changes without collapsing the reader's expanded history", async () => {
     apiMock.mockResolvedValueOnce({ rounds: [round("many", "background", Array.from({ length: 7 }, (_, i) => entry(String(i + 1), "report", `Update ${i + 1}`)))] });
     await draw();

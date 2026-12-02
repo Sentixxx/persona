@@ -103,10 +103,13 @@ export function TodoTimelineSection({ todoId, manager, updatedAt }: { todoId: st
     if (previousSelection.current !== selectionKey) {
       previousSelection.current = selectionKey;
       setExpanded(false);
+      // Switching to another to-do/manager: drop the previous conversation's timeline immediately.
+      setState({ kind: "loading" });
     }
+    // A refresh of the SAME selection (an `updatedAt` push or a retry) keeps the last rounds/error on screen
+    // until the new fetch settles, so the section never blinks out while the owner is reading expanded history.
     const own = ++sequence.current;
     const controller = new AbortController();
-    setState({ kind: "loading" });
     void fetchTodoTimeline(todoId, controller.signal, { manager }).then(
       (timeline) => {
         if (own !== sequence.current || controller.signal.aborted) return;

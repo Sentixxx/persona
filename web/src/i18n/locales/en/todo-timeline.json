@@ -28,7 +28,7 @@
   "report_blocked": "The work is blocked for now",
   "report_done": "Persona reported the work as done",
   "entry_report": "Persona shared a progress update",
-  "answered_by_persona": "Persona answered the card",
+  "answered_by_persona": "Persona answered on your behalf",
   "response_decide": "You asked Persona to decide",
   "response_not_asked": "You said this wasn’t what you asked for",
   "response_explain": "You asked Persona to explain first",
