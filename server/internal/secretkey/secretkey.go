@@ -71,7 +71,7 @@ func (b *Box) Key() ([]byte, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.key != nil {
-		return b.key, nil
+		return slices.Clone(b.key), nil
 	}
 	fresh := make([]byte, 32)
 	if _, err := io.ReadFull(rand.Reader, fresh); err != nil {
@@ -79,23 +79,38 @@ func (b *Box) Key() ([]byte, error) {
 	}
 	if b.path == "" {
 		b.key = fresh
-		return fresh, nil
+		return slices.Clone(fresh), nil
 	}
 	key, err := os.ReadFile(b.path)
 	if errors.Is(err, os.ErrNotExist) {
-		if err := os.MkdirAll(filepath.Dir(b.path), 0o700); err != nil { // a manager's own directory, made at first use
+		dir := filepath.Dir(b.path)
+		if err := os.MkdirAll(dir, 0o700); err != nil { // a manager's own directory, made at first use
 			return nil, err
 		}
-		f, err := os.OpenFile(b.path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-		switch {
+		f, err := os.CreateTemp(dir, filepath.Base(b.path)+".tmp-*")
+		if err != nil {
+			return nil, err
+		}
+		tmp := f.Name()
+		defer os.Remove(tmp)
+		if err := f.Chmod(0o600); err != nil {
+			_ = f.Close()
+			return nil, err
+		}
+		if _, err := f.Write(fresh); err != nil {
+			_ = f.Close()
+			return nil, err
+		}
+		if err := f.Sync(); err != nil {
+			_ = f.Close()
+			return nil, err
+		}
+		if err := f.Close(); err != nil {
+			return nil, err
+		}
+		switch err := os.Link(tmp, b.path); {
 		case err == nil:
-			_, err = f.Write(fresh)
-			if cerr := f.Close(); err == nil {
-				err = cerr
-			}
-			if err != nil {
-				return nil, err
-			}
+			_ = SyncDir(dir)
 			key = fresh
 		case errors.Is(err, os.ErrExist):
 			if key, err = os.ReadFile(b.path); err != nil {
@@ -114,7 +129,7 @@ func (b *Box) Key() ([]byte, error) {
 	if b.fallback {
 		b.keepOld()
 	}
-	return key, nil
+	return slices.Clone(key), nil
 }
 
 // keepOld adds the keys in PrevPath to the ones kept (b.mu held).
@@ -243,7 +258,7 @@ func ReadKeys(path string) ([][]byte, error) {
 	}
 	var out [][]byte
 	for i := 0; i < len(b); i += Size {
-		out = append(out, b[i:i+Size])
+		out = append(out, b[i:i+Size:i+Size])
 	}
 	return out, nil
 }
