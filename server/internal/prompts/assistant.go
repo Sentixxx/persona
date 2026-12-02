@@ -184,6 +184,8 @@ type SnapshotAgent struct {
 	Closeout *SnapshotAgentCloseout
 	// RouteDirection: active Project Master (Direction Lead) id owning this session (unrendered routing metadata).
 	RouteDirection string
+	// ReportTo: additional Assistant/Master conversation ids receiving multi-target visibility/reports (unrendered).
+	ReportTo []string
 	// Category and Topic: optional Level-2 stateless triage classification tags (rendered only when non-empty).
 	Category, Topic string
 	// EscalateMain: true when Level-2 triage flagged this session for Main visibility despite Master ownership.

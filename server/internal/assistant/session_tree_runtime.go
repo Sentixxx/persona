@@ -464,11 +464,18 @@ func (s *Service) deliverSessionTreeEvent(ctx context.Context, child proto.Sessi
 		}
 	}
 	// For non-Todo trees that pass the context filter, queue an active relay wakeup for the parent
-	// Assistant conversation, owning Project Master, or main conversation so final failures are never silently dropped.
+	// Assistant conversation, owning Project Master (+ any extra report_to assistants), or main conversation
+	// so final failures are never silently dropped.
 	if child.TodoID == "" && ev.Kind == proto.SessionTreeEventErrorFinal {
-		to := ""
+		var targets []string
+		addTarget := func(id string) {
+			id = strings.TrimSpace(id)
+			if id != "" && !slices.Contains(targets, id) {
+				targets = append(targets, id)
+			}
+		}
 		if parentIsAssistant {
-			to = child.ParentSessionID
+			addTarget(child.ParentSessionID)
 		} else {
 			handle := cmp.Or(child.ResumeHandle, child.SessionID)
 			routeSess, ok := s.sessionTreeLiveSession(ctx, child.MachineID, handle)
@@ -479,27 +486,41 @@ func (s *Service) deliverSessionTreeEvent(ctx context.Context, child proto.Sessi
 					Cwd:       cmp.Or(strings.TrimSpace(child.Workspace.BaseCWD), strings.TrimSpace(child.Workspace.Path)),
 				}
 			}
-			if lead := s.routedMasterForSession(ctx, child.MachineID, routeSess); lead != "" {
-				to = lead
+			if s.sessionRoutingConfig(ctx).Enabled {
+				res := s.ResolveSessionRoute(ctx, child.MachineID, routeSess)
+				if res.DirectionID != "" {
+					addTarget(res.DirectionID)
+				} else if main := s.settings(ctx).Main; main != "" {
+					addTarget(main)
+				}
+				for _, extra := range res.ReportTo {
+					addTarget(extra)
+				}
 			} else if main := s.settings(ctx).Main; main != "" {
-				to = main
+				addTarget(main)
 			}
 		}
-		if to != "" {
+		if len(targets) > 0 {
 			title := cmp.Or(strings.TrimSpace(child.Title), child.SessionID)
 			text := fmt.Sprintf("Session tree worker failed (%s, machine=%s session_id=%s): %s",
 				title, child.MachineID, cmp.Or(child.ResumeHandle, child.SessionID), detail)
-			if n, qerr := s.queueRelayDurable(to, relayMsg{
-				From:      superviseTool,
-				FromTitle: title,
-				Tool:      superviseTool,
-				Text:      text,
-				At:        time.Now().UTC(),
-				Urgent:    true,
-			}); qerr == nil && n > 0 {
-				if home := s.conversationMachine(ctx, to, ""); home != "" {
-					s.drainAfter(home, to, 0)
+			queuedAny := false
+			for _, to := range targets {
+				if n, qerr := s.queueRelayDurable(to, relayMsg{
+					From:      superviseTool,
+					FromTitle: title,
+					Tool:      superviseTool,
+					Text:      text,
+					At:        time.Now().UTC(),
+					Urgent:    true,
+				}); qerr == nil && n > 0 {
+					queuedAny = true
+					if home := s.conversationMachine(ctx, to, ""); home != "" {
+						s.drainAfter(home, to, 0)
+					}
 				}
+			}
+			if queuedAny {
 				s.publish(ctx)
 			}
 		}
