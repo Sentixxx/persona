@@ -3,7 +3,7 @@
 // as items, sends messages and interrupts, starts new sessions on a configured agent, streams live text while a
 // session is watched, and asks the phone what the agent waits on a person for.
 
-import { readFile, writeFile, mkdir, rename, stat } from 'node:fs/promises'
+import { readFile, writeFile, mkdir, rename, stat, unlink } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { createRuntime, interactionId, light, page, RpcError } from '../../runtime-sdk/index.js'
 import { ApiError, createClient } from './client.js'
@@ -171,15 +171,23 @@ export function createManagedAgentsRuntime(o = {}) {
     } catch {}
   }
 
-  async function saveState() {
-    try {
-      await mkdir(dirname(statePath), { recursive: true, mode: 0o700 })
-      const tmp = `${statePath}.${process.pid}.tmp`
-      await writeFile(tmp, JSON.stringify({ started }), { mode: 0o600 })
-      await rename(tmp, statePath)
-    } catch (err) {
-      say(`state: ${err.message}`)
-    }
+  let stateSeq = 0
+  let stateChain = Promise.resolve()
+  function saveState() {
+    const snapshot = [...started]
+    const run = stateChain.then(async () => {
+      const tmp = `${statePath}.${process.pid}.${++stateSeq}.tmp`
+      try {
+        await mkdir(dirname(statePath), { recursive: true, mode: 0o700 })
+        await writeFile(tmp, JSON.stringify({ started: snapshot }), { mode: 0o600 })
+        await rename(tmp, statePath)
+      } catch (err) {
+        await unlink(tmp).catch(() => {})
+        say(`state: ${err.message}`)
+      }
+    })
+    stateChain = run.catch(() => {})
+    return run
   }
 
   // --- sessions ------------------------------------------------------------------------------------------------
@@ -206,10 +214,13 @@ export function createManagedAgentsRuntime(o = {}) {
   }
 
   function sessionByKey(key) {
+    if (typeof key !== 'string') throw new RpcError('no Managed Agents session', 'not_found')
     const s = sessions.get(key)
     if (s) return s
     const dot = key.indexOf('.')
-    if (dot > 0 && profiles.has(key.slice(0, dot))) return sessionFor(key.slice(0, dot), key.slice(dot + 1))
+    const pid = dot > 0 ? key.slice(0, dot) : ''
+    const maId = dot > 0 ? key.slice(dot + 1) : ''
+    if (pid && maId && !/[\s/?#]/.test(maId) && profiles.has(pid)) return sessionFor(pid, maId)
     throw new RpcError(`no Managed Agents session ${key}`, 'not_found')
   }
 
@@ -564,6 +575,7 @@ export function createManagedAgentsRuntime(o = {}) {
       try {
         await s.client.sendEvents(s.maId, [{ type: 'user.message', content }])
       } catch (err) {
+        if (err.status === 404 && !s.loaded) dropSession(s.key)
         throw new RpcError(err.message, err.status === 404 ? 'not_found' : 'send_failed', { delivered: err.status >= 400 && err.status < 500 ? 'none' : 'unknown' })
       }
       s.active = Date.now()
@@ -572,7 +584,15 @@ export function createManagedAgentsRuntime(o = {}) {
     },
     async interrupt(params) {
       const s = sessionByKey(params.session_id)
-      await s.client.sendEvents(s.maId, [{ type: 'user.interrupt' }])
+      try {
+        await s.client.sendEvents(s.maId, [{ type: 'user.interrupt' }])
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 404) {
+          if (!s.loaded) dropSession(s.key)
+          throw new RpcError(err.message, 'not_found')
+        }
+        throw err
+      }
       s.active = Date.now()
       const until = Date.now() + 10_000 * pollScale
       while (Date.now() < until && !stopped) {

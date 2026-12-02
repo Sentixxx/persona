@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -649,3 +649,71 @@ test('inline config without statePath falls back to default state path under PER
   }, 3000)
   assert.deepEqual(saved, { started: [{ profile: 'cloud', id: session.session_id.slice('cloud.'.length) }] })
 })
+
+test('malformed session ids and 404 send or interrupt calls return not_found without leaking stubs', async (t) => {
+  const { ma, node, rt } = await fixture(t, { ma: { list: false } })
+  const reqBefore = ma.requests.length
+  for (const bad of [undefined, 123, 'cloud.', 'cloud.a/b']) {
+    const err = await node.peer.call('session.items', { session_id: bad }).then(() => undefined, (e) => e)
+    assert.equal(err?.code, 'not_found', `expected not_found for ${String(bad)}, got ${err?.code}: ${err?.message}`)
+  }
+  assert.equal(ma.requests.length, reqBefore, 'malformed session ids must not hit the server')
+  assert.equal(rt.sessions.size, 0)
+
+  const sendErr = await node.peer.call('session.send', { session_id: 'cloud.sesn-missing', text: 'hello', client_msg_id: 'm-missing' }).then(() => undefined, (e) => e)
+  assert.equal(sendErr?.code, 'not_found')
+  assert.equal(rt.sessions.has('cloud.sesn-missing'), false)
+
+  const intErr = await node.peer.call('session.interrupt', { session_id: 'cloud.sesn-missing-2' }).then(() => undefined, (e) => e)
+  assert.equal(intErr?.code, 'not_found')
+  assert.equal(rt.sessions.has('cloud.sesn-missing-2'), false)
+})
+
+test('concurrent session.start calls persist all started sessions without .tmp rename races', async (t) => {
+  const ma = await startFakeMA({ list: false })
+  t.after(() => ma.close())
+  const node = await startFakeNode(t, { strict: true })
+  const config = parseConfig({
+    profiles: [{
+      id: 'cloud',
+      mode: 'self',
+      base_url: ma.url,
+      api_key: 'env:MA_KEY',
+      start: { agent: 'agent-a', environment_id: 'env-1' },
+      poll_seconds: 60,
+    }],
+  })
+  const dir = await mkdtemp(join(tmpdir(), 'ma-concurrent-state-'))
+  const stateFile = join(dir, 'state.json')
+  const logs = []
+  const rt = createManagedAgentsRuntime({
+    config,
+    statePath: stateFile,
+    env: { MA_KEY: ma.key },
+    log: (m) => logs.push(m),
+    pollScale: 0.05,
+    runtimeOptions: { socketPath: node.path, retryMs: 50, pushDelayMs: 10 },
+  })
+  await rt.start()
+  t.after(() => rt.stop())
+  await node.ready
+
+  const started = await Promise.all(
+    Array.from({ length: 6 }, (_, i) =>
+      node.peer.call('session.start', { launcher: 'ma-cloud', cwd: '/tmp', prompt: `job ${i}`, client_msg_id: `conc-${i}` }),
+    ),
+  )
+  const expectedIds = started.map((r) => r.session.session_id.slice('cloud.'.length)).sort()
+  const saved = await until('all 6 started sessions persisted', async () => {
+    try {
+      const parsed = JSON.parse(await readFile(stateFile, 'utf8'))
+      return parsed.started?.length === 6 ? parsed : undefined
+    } catch {
+      return undefined
+    }
+  }, 3000)
+  assert.deepEqual(saved.started.map((x) => x.id).sort(), expectedIds)
+  assert.deepEqual(logs.filter((l) => l.startsWith('state:')), [])
+  assert.deepEqual(await readdir(dir), ['state.json'])
+})
+
