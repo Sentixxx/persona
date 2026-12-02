@@ -21,7 +21,7 @@ import { authLogout, authStateText, canSignOut, needsSignIn, shownPages, signInA
 import { marketOf } from "../../lib/extension-market";
 import { dependencyText, dependentError, type Contribution, type Dependent } from "../../lib/extension-model";
 import {
-  channelOf, extensionTone, fieldLabel, permissionDetail, permissionTitle, pointText, runNote, sandboxState,
+  channelOf, extensionTone, fieldLabel, pointText, revokeImpliedEvents, runNote, sandboxState,
   saveFooter, secretState, setContribution, setExtensionAutoUpgrade, setExtensionEnabled, setupSecret, stateLine,
   type ExtensionField, type ExtensionSecret, type ExtensionUpgrade, type JsonObject,
 } from "../../lib/extensions";
@@ -41,8 +41,8 @@ import { ExtensionInfoAccess } from "./ExtensionInfoAccess";
 import { useIMessageSettings } from "./HubConnector";
 import { PackMemberRow, UninstallDialog, useInstalledNames } from "./ExtensionMarket";
 import {
-  FieldRow, hasLauncherField, SandboxGroup, SecretDialog, SecretProviderGroups,
-  useFormLaunchers, type FieldProps,
+  FieldRow, hasLauncherField, Permissions, SandboxGroup, SecretDialog, SecretProviderGroups,
+  StopImpliedEventsDialog, useFormLaunchers, type FieldProps,
 } from "./Extensions";
 import {
   enableFooter, Information as ExtensionInformationGroup, lifecycleReason,
@@ -869,6 +869,9 @@ function ExtensionCapabilityResource({
   const [removing, setRemoving] = useState(false);
   const [dependents, setDependents] = useState<Dependent[] | null>(null);
   const [packOff, setPackOff] = useState(false);
+  const [confirmStopImpliedEvents, setConfirmStopImpliedEvents] = useState(false);
+  const [stoppingImpliedEvents, setStoppingImpliedEvents] = useState(false);
+  const stoppingImpliedEventsRef = useRef(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [setupGuideOpen, setSetupGuideOpen] = useState(false);
   const [heroSignInOpen, setHeroSignInOpen] = useState(false);
@@ -1002,6 +1005,25 @@ function ExtensionCapabilityResource({
       toast(t(on ? "settings-extensions.contribution_on" : "settings-extensions.contribution_off"), "ok");
     } catch (error) {
       if (!isAbort(error)) toast(t("settings-extensions.change_failed", { error: errorText(error) }), "error");
+    }
+  };
+
+  const stopImpliedEvents = async () => {
+    if (offline || toggling || stoppingImpliedEvents || stoppingImpliedEventsRef.current || !editableLifecycle) return;
+    stoppingImpliedEventsRef.current = true;
+    setStoppingImpliedEvents(true);
+    try {
+      await mutate("management", (client) => revokeImpliedEvents(id, client));
+      setConfirmStopImpliedEvents(false);
+      toast(t("settings-extensions.permission_implied_events_stopped"), "ok");
+    } catch (error) {
+      if (!isAbort(error)) {
+        setConfirmStopImpliedEvents(false);
+        toast(t("settings-extensions.permission_implied_events_stop_failed", { error: errorText(error) }), "error");
+      }
+    } finally {
+      stoppingImpliedEventsRef.current = false;
+      setStoppingImpliedEvents(false);
     }
   };
 
@@ -1864,16 +1886,13 @@ function ExtensionCapabilityResource({
               </div>
             )}
             {!!p.permissions?.length && (
-              <div className="divide-y divide-line">
-                <div className="px-4 pt-2.5 pb-1 text-label font-medium text-ink-3">{t("settings-extensions.permissions_title")}</div>
-                {p.permissions.map((perm) => (
-                  <div key={perm.key} className="px-4 py-2.5">
-                    <div className="text-meta text-ink">{permissionTitle(perm)}</div>
-                    {permissionDetail(perm) && <div className="mt-0.5 text-submeta leading-snug text-ink-3">{permissionDetail(perm)}</div>}
-                  </div>
-                ))}
-                <SettingsHint>{t("settings-extensions.permissions_footer")}</SettingsHint>
-              </div>
+              <Permissions
+                permissions={p.permissions}
+                embedded
+                onStopImpliedEvents={editableLifecycle ? () => setConfirmStopImpliedEvents(true) : undefined}
+                stoppingImpliedEvents={stoppingImpliedEvents}
+                stopDisabled={toggling || stoppingImpliedEvents || offline}
+              />
             )}
           </div>
         </DisclosureRow>
@@ -2057,6 +2076,15 @@ function ExtensionCapabilityResource({
             {t("settings-extensions.dependents_body", { names: formatList(dependents.map((d) => d.name), NARROW_LIST) })}
           </p>
         </Dialog>
+      )}
+      {confirmStopImpliedEvents && p && (
+        <StopImpliedEventsDialog
+          name={p.name}
+          busy={stoppingImpliedEvents}
+          disabled={offline || toggling || !editableLifecycle}
+          onClose={() => !stoppingImpliedEvents && setConfirmStopImpliedEvents(false)}
+          onConfirm={() => void stopImpliedEvents()}
+        />
       )}
       {secret && (
         <SecretDialog

@@ -370,6 +370,8 @@ export const removeHandoffRule = (id: string, rule: string, client?: ScopedAssis
   extensionWrite(id, `handoff-rules/${enc(rule)}`, { method: "DELETE" }, client).then(changed);
 export const clearExtensionSecret = (id: string, name: string, client?: ScopedAssistantClient) =>
   extensionWrite(id, `secrets/${enc(name)}`, { method: "DELETE" }, client).then(changed);
+export const revokeImpliedEvents = (id: string, client?: ScopedAssistantClient) =>
+  extensionWrite(id, "implied-events", { method: "DELETE" }, client).then(changed);
 
 export function isExtensionConfigConflict(error: unknown): error is ApiError {
   return error instanceof ApiError && error.status === 409 && error.code === "settings_moved";

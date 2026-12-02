@@ -3,11 +3,12 @@ import { ApiError } from "./api";
 import { EXTENSIONS_CHANGED } from "./extension-prompts";
 import {
   checkError, clearedSecrets, clearExtensionSecret, compact, configError, fieldTitle, isDirty, listItems, listExtensions, listSummary, numberProblems, placeholder, prefillDraft, extensionDetail,
-  machineStatus, extensionState, extensionTone, readNumber, rebaseDraft, runNote, same, secretState, setupSecret, setAt, setExtensionConfig, setExtensionConfigPreservingEntries, setExtensionEnabled, setExtensionSecret, sourceText,
+  machineStatus, extensionState, extensionTone, readNumber, rebaseDraft, revokeImpliedEvents, runNote, same, secretState, setupSecret, setAt, setExtensionConfig, setExtensionConfigPreservingEntries, setExtensionEnabled, setExtensionSecret, sourceText,
   stateLine, valueAt, morePermissions, extensionUpgrades, setExtensionAutoUpgrade, setExtensionUpgrades, upgradeAction, upgradeDetail, upgradeNote,
   type HubExtension, type ExtensionField, type ExtensionUpgrade, type JsonObject, nodeProgramStatus, exitText, saveFooter, channelOf, sandboxState,
   entryID, entryItems, entryKey, fieldPath, isEntryList, extensionTypeText, permissionTitle, permissionDetail,
 } from "./extensions";
+import type { ScopedAssistantClient } from "./scoped-assistant-api";
 
 const extension = (status: string, extra: Partial<HubExtension> = {}): HubExtension => ({ id: `p-${status}`, name: status, kind: "connectors", status, ...extra });
 
@@ -265,6 +266,7 @@ describe("扩展的接口", () => {
     await setExtensionConfigPreservingEntries("a b", { x: 2 });
     await setExtensionSecret("a b", "api_key", "v");
     await clearExtensionSecret("a b", "api_key");
+    await revokeImpliedEvents("a b");
     expect(calls.map((c) => `${c.method} ${c.url} ${c.body ?? ""}`.trim())).toEqual([
       "GET /api/v1/extensions",
       "GET /api/v1/extensions/a%20b/-/?entry_lists=1",
@@ -273,6 +275,7 @@ describe("扩展的接口", () => {
       'PUT /api/v1/extensions/a%20b/-/config?entry_lists=1&preserve_entries=1 {"config":{"x":2}}',
       'PUT /api/v1/extensions/a%20b/-/secrets/api_key?entry_lists=1 {"value":"v"}',
       "DELETE /api/v1/extensions/a%20b/-/secrets/api_key?entry_lists=1",
+      "DELETE /api/v1/extensions/a%20b/-/implied-events?entry_lists=1",
     ]);
   });
   it("calls a hub from before #1844 on its old routes, and reads its old keys", async () => {
@@ -310,6 +313,35 @@ describe("扩展的接口", () => {
     await expect(setExtensionSecret("a", "api_key", "v")).rejects.toBeInstanceOf(ApiError);
     await expect(clearExtensionSecret("a", "api_key")).rejects.toBeInstanceOf(ApiError);
     expect([slots.refresh.mock.calls.length, fired]).toEqual([2, 2]);
+  });
+  it("revokes implied events through a manager-scoped client and notifies only on success", async () => {
+    const events = new EventTarget();
+    let fired = 0;
+    events.addEventListener(EXTENSIONS_CHANGED, () => fired++);
+    vi.stubGlobal("window", events);
+
+    const scopedCalls: { path: string; init: unknown }[] = [];
+    let fail = false;
+    const client = {
+      key: "work",
+      managerId: "work",
+      request: vi.fn(async (path: string, init?: unknown) => {
+        scopedCalls.push({ path, init });
+        if (fail) throw new ApiError(403, "read-only device", { code: "forbidden" });
+        return { id: "a b", name: "Example", kind: "process", status: "running", permissions: [] };
+      }),
+    } as unknown as ScopedAssistantClient;
+
+    const detail = await revokeImpliedEvents("a b", client);
+    expect(detail.id).toBe("a b");
+    expect(scopedCalls).toEqual([
+      { path: "/extensions/a%20b/-/implied-events?entry_lists=1", init: { method: "DELETE" } },
+    ]);
+    expect([slots.refresh.mock.calls.length, fired]).toEqual([1, 1]);
+
+    fail = true;
+    await expect(revokeImpliedEvents("a b", client)).rejects.toBeInstanceOf(ApiError);
+    expect([slots.refresh.mock.calls.length, fired]).toEqual([1, 1]);
   });
   it("reads the field the hub refused", () => {
     expect(configError(new ApiError(400, "base_url: 要是一个网址", { code: "invalid_config", field: "base_url", message: "要是一个网址" }))).toEqual({
