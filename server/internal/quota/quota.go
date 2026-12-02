@@ -7,6 +7,7 @@ package quota
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -113,7 +114,16 @@ func Root(base string) (*url.URL, error) {
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return nil, fmt.Errorf("网关地址 %q 不对", base)
 	}
-	u.Path = strings.TrimSuffix(strings.TrimRight(u.Path, "/"), "/v1")
+	escaped := strings.TrimRight(u.EscapedPath(), "/")
+	u.Path = strings.TrimRight(u.Path, "/")
+	if strings.HasSuffix(escaped, "/v1") {
+		escaped = strings.TrimSuffix(escaped, "/v1")
+		u.Path = strings.TrimSuffix(u.Path, "/v1")
+	}
+	u.RawPath = ""
+	if escaped != (&url.URL{Path: u.Path}).EscapedPath() {
+		u.RawPath = escaped
+	}
 	u.RawQuery, u.Fragment, u.User = "", "", nil
 	return u, nil
 }
@@ -131,7 +141,12 @@ func Target(base, raw string) (*url.URL, error) {
 			return nil, err
 		}
 		out := *root
+		escaped := strings.TrimRight(root.EscapedPath(), "/") + u.EscapedPath()
 		out.Path = strings.TrimRight(root.Path, "/") + u.Path
+		out.RawPath = ""
+		if escaped != (&url.URL{Path: out.Path}).EscapedPath() {
+			out.RawPath = escaped
+		}
 		out.RawQuery = u.RawQuery
 		return &out, nil
 	}
@@ -155,10 +170,14 @@ func Do(ctx context.Context, client *http.Client, base, key string, r Request) (
 	if !slices.Contains(methods, method) {
 		return Response{}, fmt.Errorf("不支持的方法 %s", r.Method)
 	}
-	if len(r.Body) > RequestBodyMost {
+	put := func(s string) string { return strings.ReplaceAll(s, KeyPlaceholder, key) }
+	expandedBody := ""
+	if len(r.Body) <= RequestBodyMost && r.Body != "" {
+		expandedBody = put(r.Body)
+	}
+	if len(r.Body) > RequestBodyMost || len(expandedBody) > RequestBodyMost {
 		return Response{}, errors.New("请求体太大")
 	}
-	put := func(s string) string { return strings.ReplaceAll(s, KeyPlaceholder, key) }
 	target, err := Target(base, r.URL)
 	if err != nil {
 		return Response{}, err
@@ -178,8 +197,8 @@ func Do(ctx context.Context, client *http.Client, base, key string, r Request) (
 	}
 	target.RawQuery = q.Encode()
 	var body io.Reader
-	if r.Body != "" {
-		body = strings.NewReader(put(r.Body))
+	if expandedBody != "" {
+		body = strings.NewReader(expandedBody)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, target.String(), body)
 	if err != nil {
@@ -216,7 +235,7 @@ func Do(ctx context.Context, client *http.Client, base, key string, r Request) (
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, ResponseBodyMost+1))
 	if err != nil {
-		return Response{}, err
+		return Response{}, errors.New(takeKey(err.Error(), key))
 	}
 	if len(data) > ResponseBodyMost {
 		return Response{}, errors.New("网关的回答太大")
@@ -231,14 +250,22 @@ func Do(ctx context.Context, client *http.Client, base, key string, r Request) (
 	return out, nil
 }
 
-// takeKey replaces key in s with KeyPlaceholder, both as written and as escaped in a URL: a key in the query of a
-// request that failed shows up escaped in the error (and so does any echo of the URL).
+// takeKey replaces key in s with KeyPlaceholder, as written, URL-escaped, or JSON-escaped: a key in the query of a
+// request that failed or echoed in JSON shows up escaped.
 func takeKey(s, key string) string {
 	if key == "" {
 		return s
 	}
-	for _, form := range []string{key, url.QueryEscape(key), url.PathEscape(key)} {
-		s = strings.ReplaceAll(s, form, KeyPlaceholder)
+	forms := []string{url.QueryEscape(key), url.PathEscape(key)}
+	if jb, err := json.Marshal(key); err == nil && len(jb) >= 2 {
+		je := string(jb[1 : len(jb)-1])
+		forms = append(forms, strings.ReplaceAll(je, "/", `\/`), je)
+	}
+	forms = append(forms, strings.ReplaceAll(key, "/", `\/`), key)
+	for _, form := range forms {
+		if form != "" {
+			s = strings.ReplaceAll(s, form, KeyPlaceholder)
+		}
 	}
 	return s
 }

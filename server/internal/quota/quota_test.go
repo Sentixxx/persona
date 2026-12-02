@@ -211,3 +211,92 @@ func TestDoMarksItsSourceAsBackground(t *testing.T) {
 		}
 	}
 }
+
+type failingBody struct {
+	err error
+}
+
+func (f failingBody) Read([]byte) (int, error) { return 0, f.err }
+func (f failingBody) Close() error             { return nil }
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestTargetPreservesEscapedSegmentsAndDoGuardsExpandedBodyAndJSONLeaks(t *testing.T) {
+	// 1. Escaped slashes in base or relative paths stay single path segments.
+	var gotRawPath, gotPath string
+	gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotRawPath, gotPath = r.URL.EscapedPath(), r.URL.Path
+		w.Header().Set("Content-Type", "application/json")
+		// Standard JSON encoding escapes '&' as \u0026; some gateways also escape '/' as \/.
+		_, _ = io.WriteString(w, `{"echo_amp":"sk-team\u0026key","echo_slash":"sk-team\/key"}`)
+	}))
+	defer gw.Close()
+
+	u, err := Target(gw.URL+"/tenants/team%2Falpha/v1", "/orgs/dept%2Fbeta/usage")
+	if err != nil {
+		t.Fatalf("Target: %v", err)
+	}
+	if u.EscapedPath() != "/tenants/team%2Falpha/orgs/dept%2Fbeta/usage" {
+		t.Fatalf("Target EscapedPath = %q, want %q", u.EscapedPath(), "/tenants/team%2Falpha/orgs/dept%2Fbeta/usage")
+	}
+
+	resp, err := Do(context.Background(), nil, gw.URL+"/tenants/team%2Falpha/v1", "sk-team&key", Request{
+		URL: "/orgs/dept%2Fbeta/usage",
+	})
+	if err != nil {
+		t.Fatalf("Do escaped path + JSON ampersand key: %v", err)
+	}
+	if gotRawPath != "/tenants/team%2Falpha/orgs/dept%2Fbeta/usage" || gotPath != "/tenants/team/alpha/orgs/dept/beta/usage" {
+		t.Fatalf("gateway got raw=%q path=%q", gotRawPath, gotPath)
+	}
+	if strings.Contains(resp.Body, `sk-team\u0026key`) || !strings.Contains(resp.Body, KeyPlaceholder) {
+		t.Fatalf("JSON-escaped '&' key leaked in body: %s", resp.Body)
+	}
+
+	respSlash, err := Do(context.Background(), nil, gw.URL+"/v1", "sk-team/key", Request{URL: "/usage"})
+	if err != nil {
+		t.Fatalf("Do JSON slash key: %v", err)
+	}
+	if strings.Contains(respSlash.Body, `sk-team\/key`) || !strings.Contains(respSlash.Body, KeyPlaceholder) {
+		t.Fatalf("JSON-escaped '/' key leaked in body: %s", respSlash.Body)
+	}
+
+	// 2. RequestBodyMost applies after ${launcher_key} expansion, not only on the template.
+	longKey := "sk-" + strings.Repeat("x", 80)
+	templateBody := strings.Repeat(KeyPlaceholder, (RequestBodyMost/len(longKey))+10)
+	if len(templateBody) >= RequestBodyMost {
+		t.Fatalf("test setup: template len %d must be under RequestBodyMost %d", len(templateBody), RequestBodyMost)
+	}
+	if _, err := Do(context.Background(), nil, gw.URL, longKey, Request{Method: http.MethodPost, URL: "/usage", Body: templateBody}); err == nil {
+		t.Fatal("expanded request body over RequestBodyMost was accepted")
+	}
+
+	// 3. Body read errors also scrub the key before returning.
+	secret := "sk-read-err-secret"
+	errClient := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{},
+				Body:       failingBody{err: io.ErrUnexpectedEOF},
+			}, nil
+		}),
+	}
+	errClientWithLeak := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{},
+				Body:       failingBody{err: &url.Error{Op: "Read", URL: r.URL.String(), Err: io.ErrUnexpectedEOF}},
+			}, nil
+		}),
+	}
+	if _, err := Do(context.Background(), errClient, gw.URL, secret, Request{URL: "/usage"}); err == nil {
+		t.Fatal("expected body read error")
+	}
+	if _, err := Do(context.Background(), errClientWithLeak, gw.URL, secret, Request{URL: "/usage?k=" + KeyPlaceholder}); err == nil || strings.Contains(err.Error(), secret) || !strings.Contains(err.Error(), KeyPlaceholder) {
+		t.Fatalf("body read error leaked secret or missed placeholder: %v", err)
+	}
+}
