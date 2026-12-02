@@ -520,6 +520,23 @@ func TestABroadcastChecksNestedRefs(t *testing.T) {
 	}
 }
 
+// The Notifications page's change event reaches the apps from a current assistant, whose report declares its
+// extensions' types and none of them is assistant_notifications (#20147): the type is the managers' own.
+func TestAssistantNotificationsReachTheApps(t *testing.T) {
+	h, a, _ := pathsHub(t, quiet, quiet)
+	h.keepExtReport(assistantwire.AssistantID, &extwire.Report{EventsDeclared: true})
+	app := wsApp(t, h)
+	msg, err := json.Marshal(assistantwire.NotificationsChangedEvent{Type: assistantwire.EventNotificationsChanged})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := broadcastsTo(t, app, a, string(msg)); !slices.ContainsFunc(got, func(m map[string]json.RawMessage) bool {
+		return string(m["type"]) == `"`+string(assistantwire.EventNotificationsChanged)+`"`
+	}) {
+		t.Fatalf("assistant_notifications did not reach the app: %v", got)
+	}
+}
+
 // The types a manager's own extensions declare (their api contributions' events) are its to send, and only its; a
 // declared type that is the hub's stays the hub's.
 func TestAnExtensionsDeclaredTypes(t *testing.T) {
