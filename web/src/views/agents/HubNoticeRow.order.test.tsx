@@ -45,6 +45,7 @@ beforeEach(async () => {
   document.body.append(host);
   root = createRoot(host);
   await act(async () => root.render(<HubNoticeLine />));
+  await act(() => vi.dynamicImportSettled());
 });
 afterEach(() => {
   act(() => root.unmount());
