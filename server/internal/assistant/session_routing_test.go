@@ -426,6 +426,8 @@ func TestNonOwnerCardTargetRoutesStandaloneToProjectMaster(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now().UTC()
 
+	f.hello.Assistant.MachineID = "box"
+	f.hello.Assistant.Machines = []string{"box"}
 	_, err := s.updateSettings(ctx, func(v *Settings) error {
 		v.Main = "main-conv"
 		v.MachineID = "box"
@@ -543,6 +545,8 @@ func TestSessionRoutingExecutionPoolIntegration(t *testing.T) {
 	s, f := newTaskService(t)
 	ctx := context.Background()
 
+	f.hello.Assistant.MachineID = "box"
+	f.hello.Assistant.Machines = []string{"box"}
 	_, err := s.updateSettings(ctx, func(v *Settings) error {
 		v.Main = "main-conv"
 		v.MachineID = "box"
@@ -636,5 +640,106 @@ func TestSessionRoutingExecutionPoolIntegration(t *testing.T) {
 	// 4. sessionRoutingTriageModel falls back cleanly to purposeModel when API pool's launcher has no key.
 	if m := s.sessionRoutingTriageModel(ctx); m == nil {
 		t.Fatal("expected non-nil fallback triage model")
+	}
+}
+
+func TestSessionRoutingMultiAssistantObservabilityAndMasterPromote(t *testing.T) {
+	s, f := newTaskService(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	f.hello.Assistant.MachineID = "box"
+	f.hello.Assistant.Machines = []string{"box"}
+	_, err := s.updateSettings(ctx, func(v *Settings) error {
+		v.Main = "main-conv"
+		v.MachineID = "box"
+		v.Leaders = []string{"lead-core"}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("updateSettings: %v", err)
+	}
+	f.devices = []Device{{ID: "box", Name: "Box", Online: true, Reachable: true, Home: "/home/dev"}}
+	f.setSessions("box",
+		proto.Session{SessionID: "main-conv", Title: "Main", Assistant: true, State: proto.StateIdle, UpdatedAt: now},
+		proto.Session{SessionID: "lead-core", Title: "Core Master", Assistant: true, State: proto.StateIdle, UpdatedAt: now},
+		proto.Session{SessionID: "asst-ops", Title: "Ops Assistant", Assistant: true, State: proto.StateIdle, UpdatedAt: now},
+		proto.Session{SessionID: "s-core", Title: "Core API Change", Cwd: "/home/dev/persona-core", State: proto.StateNeedsYou, UpdatedAt: now},
+	)
+
+	// 1. Multi-assistant report_to + MasterEscalations + MatchReason observability.
+	_, err = s.SetSessionRoutingConfig(ctx, SessionRoutingConfig{
+		Enabled:            true,
+		HideRoutedFromMain: true,
+		AutoTriage:         true,
+		TriagePrompt:       "Always escalate production deploys.",
+		MasterEscalations: map[string][]string{
+			"lead-core": {"main-conv", "asst-ops"},
+		},
+		Rules: []SessionRouteRule{
+			{
+				ID:          "r-core",
+				MachineID:   "*",
+				Pattern:     "~/persona-core",
+				DirectionID: "lead-core",
+				ReportTo:    []string{"asst-ops"},
+				Enabled:     true,
+				Priority:    10,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("SetSessionRoutingConfig: %v", err)
+	}
+
+	res := s.ResolveSessionRoute(ctx, "box", proto.Session{SessionID: "s-core", Cwd: "/home/dev/persona-core"})
+	if res.MatchedRuleID != "r-core" || !strings.Contains(res.MatchReason, "r-core") {
+		t.Fatalf("expected explicit MatchReason naming r-core, got %+v", res)
+	}
+	if len(res.ReportTo) != 1 || res.ReportTo[0] != "asst-ops" {
+		t.Fatalf("expected report_to=[asst-ops], got %+v", res.ReportTo)
+	}
+	if len(res.EscalationTargets) != 2 {
+		t.Fatalf("expected 2 escalation targets, got %+v", res.EscalationTargets)
+	}
+
+	// Secondary assistant "asst-ops" sees s-core because of report_to; Main hides it in RoutedMasters rollup.
+	needs, unread, awaiting, waiting, done, muted, working := s.snapshotAgents(ctx, f.devices, "")
+	base := prompts.Snapshot{Now: now, Zone: "UTC", Needs: needs, Unread: unread, Awaiting: awaiting, Waiting: waiting, Done: done, Muted: muted, Working: working}
+	opsSnap := s.scopeSnapshotAgents(ctx, base, "asst-ops", false)
+	if len(opsSnap.Needs) != 1 || opsSnap.Needs[0].Session != short("s-core") {
+		t.Fatalf("expected secondary assistant asst-ops to see CC'd s-core, got %+v", opsSnap.Needs)
+	}
+	mainSnap := s.scopeSnapshotAgents(ctx, base, "", false)
+	if len(mainSnap.Needs) != 0 || len(mainSnap.RoutedMasters) != 1 {
+		t.Fatalf("expected main to collapse s-core into RoutedMasters, got needs=%+v masters=%+v", mainSnap.Needs, mainSnap.RoutedMasters)
+	}
+
+	// 2. Model triage records explicit Reason, PoolUsed, ModelUsed, and applies custom TriagePrompt.
+	fm := &fakeRoutingModel{
+		reply: `{"direction_id":"lead-core","category":"ops","topic":"deploy","urgency":"high","action":"escalate_main","summary":"Prod deploy","reason":"Touches production hub config"}`,
+	}
+	cls, err := classifySessionRoutingDetailed(ctx, fm, "Chinese", "Escalate prod deploys", "codex", "seed-lite", "box",
+		proto.Session{SessionID: "s-core", Title: "Deploy", Cwd: "/home/dev/persona-core", UpdatedAt: now},
+		"lead-core", nil, now)
+	if err != nil {
+		t.Fatalf("classifySessionRoutingDetailed: %v", err)
+	}
+	if cls.Reason != "Touches production hub config" || cls.PoolUsed != "codex" || cls.ModelUsed != "seed-lite" {
+		t.Fatalf("expected explicit model judgment metadata, got %+v", cls)
+	}
+
+	// 3. GET /routing lists assistants + promotable candidate conversations; POST /routing/masters enforces full role.
+	code, body := routingCall(t, s, http.MethodGet, sessionRoutingRoute, "read", "")
+	if code != http.StatusOK {
+		t.Fatalf("GET %s = %d, want 200", sessionRoutingRoute, code)
+	}
+	candidates, _ := body["candidates"].([]any)
+	assistants, _ := body["assistants"].([]any)
+	if len(candidates) != 1 || len(assistants) != 2 {
+		t.Fatalf("expected 1 candidate (asst-ops) and 2 assistants (main-conv, asst-ops), got cand=%+v asst=%+v", candidates, assistants)
+	}
+	if code, _ := routingCall(t, s, http.MethodPost, sessionRoutingMastersPath, "read", `{"name":"Ops"}`); code != http.StatusForbidden {
+		t.Fatalf("POST %s read-only = %d, want 403", sessionRoutingMastersPath, code)
 	}
 }

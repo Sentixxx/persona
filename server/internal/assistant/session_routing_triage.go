@@ -79,13 +79,14 @@ type sessionRoutingTriageModelOutput struct {
 	Urgency     string `json:"urgency"`
 	Action      string `json:"action"`
 	Summary     string `json:"summary"`
+	Reason      string `json:"reason"`
 }
 
-func sessionRoutingTriageSystemPrompt(lang string) string {
+func sessionRoutingTriageSystemPrompt(lang, extraRules string) string {
 	if strings.TrimSpace(lang) == "" {
 		lang = "English"
 	}
-	return `You are a stateless session triage router for Persona. Classify a single coding-agent session into JSON with no extra text.
+	base := `You are a stateless session triage router for Persona. Classify a single coding-agent session into JSON with no extra text.
 
 Responsibilities:
 1. Level-1.5 fallback routing: ONLY when session.assigned_master is empty and masters is non-empty, choose the single best matching master id for direction_id, or "" if it belongs to the main assistant (cross-project, general, or unclear). Never invent an id not in masters. If session.assigned_master is already set, echo it as direction_id.
@@ -98,14 +99,35 @@ Responsibilities:
        * "notify_master" if the Project Master should review, supervise, or unblock it.
        * "silent" for routine progress, idle chatter, or noise.
    - summary: one concise sentence in ` + lang + ` (max 100 chars).
+   - reason: one concise sentence in ` + lang + ` (max 140 chars) explaining WHY you picked this direction_id, category, and action so the user can audit the judgment.
 
-Return strict JSON: {"direction_id":"","category":"","topic":"","urgency":"","action":"","summary":""}`
+Return strict JSON: {"direction_id":"","category":"","topic":"","urgency":"","action":"","summary":"","reason":""}`
+	if extra := strings.TrimSpace(extraRules); extra != "" {
+		base += "\n\nAdditional user routing criteria:\n" + clip(extra, maxTriagePromptRunes)
+	}
+	return base
 }
 
 func classifySessionRoutingWith(
 	ctx context.Context,
 	m jsonModel,
 	lang string,
+	machine string,
+	sess proto.Session,
+	preAssigned string,
+	masters []routedLeaderSummary,
+	now time.Time,
+) (SessionTriageClassification, error) {
+	return classifySessionRoutingDetailed(ctx, m, lang, "", "", "", machine, sess, preAssigned, masters, now)
+}
+
+func classifySessionRoutingDetailed(
+	ctx context.Context,
+	m jsonModel,
+	lang string,
+	extraPrompt string,
+	poolUsed string,
+	modelUsed string,
 	machine string,
 	sess proto.Session,
 	preAssigned string,
@@ -131,7 +153,7 @@ func classifySessionRoutingWith(
 	}
 	payload, _ := json.Marshal(in)
 	var raw sessionRoutingTriageModelOutput
-	if err := m.JSON(ctx, sessionRoutingTriageSystemPrompt(lang), string(payload), &raw); err != nil {
+	if err := m.JSON(ctx, sessionRoutingTriageSystemPrompt(lang, extraPrompt), string(payload), &raw); err != nil {
 		return SessionTriageClassification{}, err
 	}
 
@@ -175,6 +197,9 @@ func classifySessionRoutingWith(
 		Urgency:     urgency,
 		Action:      action,
 		Summary:     clip(oneLine(raw.Summary), 100),
+		Reason:      clip(oneLine(raw.Reason), 140),
+		PoolUsed:    poolUsed,
+		ModelUsed:   modelUsed,
 		Source:      RouteSourceTriage,
 		TurnAt:      sess.UpdatedAt.UTC(),
 		At:          now.UTC(),
@@ -258,14 +283,14 @@ func (s *Service) putSessionTriageClassification(ctx context.Context, rec Sessio
 // resolveTriagePoolClient resolves a saved API Execution Pool (kind="api") into a direct-API
 // *ai.Client using candidate failover and the purpose health circuit breaker. Returns (nil, false)
 // when no healthy direct-API candidate is available, letting callers fall back to agent.triage.
-func (s *Service) resolveTriagePoolClient(ctx context.Context, poolID string) (*ai.Client, bool) {
+func (s *Service) resolveTriagePoolClient(ctx context.Context, poolID string) (*ai.Client, string, bool) {
 	poolID = strings.TrimSpace(poolID)
 	if poolID == "" {
-		return nil, false
+		return nil, "", false
 	}
 	ep, ok := s.lookupEffectivePool(ctx, poolID)
 	if !ok || ep.config.Kind != proto.ExecutionPoolAPI {
-		return nil, false
+		return nil, "", false
 	}
 	for _, cand := range poolCandidates(ep.config) {
 		provider := strings.TrimSpace(cmp.Or(cand.Launcher, cand.Spec.Channel))
@@ -287,25 +312,38 @@ func (s *Service) resolveTriagePoolClient(ctx context.Context, poolID string) (*
 		if pause := ai.Held(c); pause != nil {
 			continue
 		}
-		key := purposeHealthKey{Purpose: "agent.triage", Provider: b.Provider, Model: cmp.Or(c.Model, b.Model)}
+		modelLabel := cmp.Or(c.Model, b.Model)
+		key := purposeHealthKey{Purpose: "agent.triage", Provider: b.Provider, Model: modelLabel}
 		decision, probeToken := s.purposeHealth.acquire(key)
 		if decision == purposeRouteFallback {
 			continue // circuit open on this candidate; try next pool candidate
 		}
-		return s.countedClientWithHealth("agent.triage", "session_routing_triage", b.Provider, c, key, decision == purposeRouteProbe, probeToken, false), true
+		return s.countedClientWithHealth("agent.triage", "session_routing_triage", b.Provider, c, key, decision == purposeRouteProbe, probeToken, false),
+			cmp.Or(modelLabel, b.Provider), true
 	}
-	return nil, false
+	return nil, "", false
+}
+
+// sessionRoutingTriageModelWithInfo returns the triage model along with pool/model provenance labels
+// for observability in routing traces.
+func (s *Service) sessionRoutingTriageModelWithInfo(ctx context.Context) (jsonModel, string, string) {
+	if poolID := s.sessionRoutingConfig(ctx).TriagePoolID; poolID != "" {
+		if client, modelLabel, ok := s.resolveTriagePoolClient(ctx, poolID); ok {
+			return client, poolID, modelLabel
+		}
+	}
+	modelLabel := "agent.triage"
+	if b, err := s.resolveModel(ctx, "agent.triage"); err == nil {
+		modelLabel = strings.Trim(cmp.Or(b.Model, b.Provider), "/")
+	}
+	return s.purposeModelFor("agent.triage", "session_routing_triage"), "agent.triage", modelLabel
 }
 
 // sessionRoutingTriageModel returns the API Execution Pool client configured via
 // SessionRoutingConfig.TriagePoolID, or falls back to the standard agent.triage purpose model.
 func (s *Service) sessionRoutingTriageModel(ctx context.Context) jsonModel {
-	if poolID := s.sessionRoutingConfig(ctx).TriagePoolID; poolID != "" {
-		if client, ok := s.resolveTriagePoolClient(ctx, poolID); ok {
-			return client
-		}
-	}
-	return s.purposeModelFor("agent.triage", "session_routing_triage")
+	m, _, _ := s.sessionRoutingTriageModelWithInfo(ctx)
+	return m
 }
 
 // scheduleSessionRoutingTriage asynchronously runs the stateless Level-1.5 / Level-2
@@ -358,7 +396,8 @@ func (s *Service) scheduleSessionRoutingTriage(machine string, sess proto.Sessio
 			preAssigned = "" // allow fresh Level-1.5 reclassification on new turn
 		}
 		lang := answerLanguage(string(i18n.Resolve(s.hello(tctx).Locale)))
-		rec, err := classifySessionRoutingWith(tctx, s.sessionRoutingTriageModel(tctx), lang, canon, sess, preAssigned, s.activeRoutedLeaders(tctx), time.Now())
+		model, poolUsed, modelUsed := s.sessionRoutingTriageModelWithInfo(tctx)
+		rec, err := classifySessionRoutingDetailed(tctx, model, lang, snap.cfg.TriagePrompt, poolUsed, modelUsed, canon, sess, preAssigned, s.activeRoutedLeaders(tctx), time.Now())
 		if err != nil {
 			s.logf("session routing triage %s/%s: %v", canon, short(sess.SessionID), err)
 			return
@@ -384,7 +423,7 @@ func (s *Service) runSessionRoutingTriagePass(ctx context.Context, dryRun bool, 
 	snap := s.newSessionRoutingSnapshot(ctx)
 	masters := s.activeRoutedLeaders(ctx)
 	lang := answerLanguage(string(i18n.Resolve(s.hello(ctx).Locale)))
-	model := s.sessionRoutingTriageModel(ctx)
+	model, poolUsed, modelUsed := s.sessionRoutingTriageModelWithInfo(ctx)
 	existing := s.sessionTriageMap(ctx)
 
 	filterMachine = strings.TrimSpace(filterMachine)
@@ -431,7 +470,7 @@ func (s *Service) runSessionRoutingTriagePass(ctx context.Context, dryRun bool, 
 			}
 			out.Evaluated++
 			tctx, cancel := context.WithTimeout(ctx, sessionRoutingTriageTimeout)
-			rec, err := classifySessionRoutingWith(tctx, model, lang, s.canonical(m.ID), c, preAssigned, masters, time.Now())
+			rec, err := classifySessionRoutingDetailed(tctx, model, lang, snap.cfg.TriagePrompt, poolUsed, modelUsed, s.canonical(m.ID), c, preAssigned, masters, time.Now())
 			cancel()
 			if err != nil {
 				out.Failed++
