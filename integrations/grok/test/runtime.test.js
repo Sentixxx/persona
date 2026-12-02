@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
@@ -508,10 +508,25 @@ async function terminalSession(f, { cwd = join(f.home, 'code', 'project'), raw =
 }
 const holdInTerminal = (f, raw = RAW, pid = process.pid) =>
   writeFile(join(f.home, '.grok', 'active_sessions.json'), JSON.stringify([{ session_id: raw, pid, cwd: '/', opened_at: new Date().toISOString() }]))
+const terminalExits = (f) => writeFile(join(f.home, '.grok', 'active_sessions.json'), '[]')
+// A conversation found while a terminal held it: listed, and remembered as the terminal's after it exits.
+async function terminalConversation(f, opts) {
+  const session = await terminalSession(f, opts)
+  await holdInTerminal(f, opts?.raw)
+  await f.runtime.driver.listSessions()
+  await terminalExits(f)
+  return session
+}
+const restartedRuntime = (t, f) => {
+  const runtime = createGrokRuntime({ home: f.home, env: {}, grokHome: f.acp.grokHome, acp: new FakeAcp() })
+  t.after(() => runtime.stop())
+  return runtime
+}
 
 test('conversations started in a terminal are listed outside the assistant directories, not as the assistant', async (t) => {
   const f = await fixture(t)
-  const { cwd } = await terminalSession(f)
+  const { cwd, dir } = await terminalSession(f)
+  await holdInTerminal(f)
   const rows = await f.runtime.driver.listSessions()
   assert.equal(rows.length, 1)
   assert.equal(rows[0].session_id, ID)
@@ -520,6 +535,81 @@ test('conversations started in a terminal are listed outside the assistant direc
   assert.equal(rows[0].title, 'Terminal work')
   assert.equal(f.runtime.sessions.get(ID).assistant, false)
   assert.equal((await f.node.peer.call('session.items', { session_id: ID })).items[0].text, 'Hello from the terminal')
+  // Grok's registry forgets the conversation once the terminal exits; the companion's metadata remembers whose it is.
+  const meta = join(dir, 'persona-runtime.json')
+  assert.deepEqual(JSON.parse(await readFile(meta, 'utf8')), { version: 1, session_id: RAW, assistant: false, terminal: true })
+  assert.equal((await stat(meta)).mode & 0o777, 0o600)
+  await terminalExits(f)
+  assert.deepEqual((await f.runtime.driver.listSessions()).map((r) => r.session_id), [ID])
+  const restarted = restartedRuntime(t, f)
+  const restored = await restarted.driver.listSessions()
+  assert.deepEqual(restored.map((r) => [r.session_id, r.title]), [[ID, 'Terminal work']])
+  assert.equal(restarted.sessions.get(ID).assistant, false)
+  assert.deepEqual(f.acp.calls, [])
+})
+
+// A native session another program opened through ACP, as Grok records it: no session kind, no companion metadata, and
+// never in the active-session registry.
+async function acpSession(f, { cwd, raw, title, events = [], updates = [] }) {
+  const dir = join(f.home, '.grok', 'sessions', encodeURIComponent(cwd), raw)
+  await mkdir(dir, { recursive: true })
+  await writeFile(join(dir, 'summary.json'), JSON.stringify({ info: { id: raw, cwd }, session_summary: title || '', ...(title ? { generated_title: title } : {}),
+    current_model_id: 'fast-model', num_messages: updates.length, updated_at: new Date().toISOString() }))
+  await writeFile(join(dir, 'events.jsonl'), events.map((e) => JSON.stringify(e) + '\n').join(''))
+  await writeFile(join(dir, 'updates.jsonl'), updates.map((update) => JSON.stringify({ method: 'session/update', params: { sessionId: raw, update } }) + '\n').join(''))
+  return dir
+}
+const said = (sessionUpdate, text) => ({ sessionUpdate, content: { type: 'text', text } })
+const paseoTools = { type: 'mcp_server_starting', server_name: 'paseo', transport: 'http', target: 'http://127.0.0.1:6767/mcp/agents?callerAgentId=agent-1' }
+const OTHERS = { orca: '22222222-0000-4000-8000-000000000001', paseo: '22222222-0000-4000-8000-000000000002',
+  naming: '22222222-0000-4000-8000-000000000003', unprompted: '22222222-0000-4000-8000-000000000004' }
+// What Orca and Paseo leave on a computer: an Orca chat (an automation's daily run, listed by the Orca engine), a Paseo
+// agent (listed by the Paseo bridge while Paseo has it), Paseo naming that agent's workspace branch in a one-turn helper
+// call nobody lists, and a session a client opened to read the models and never prompted.
+const otherPrograms = async (f, automation, workspace) => [
+  await acpSession(f, { cwd: automation, raw: OTHERS.orca, title: 'Daily update report', updates: [said('user_message_chunk', 'Run the daily update'), said('agent_message_chunk', 'Updated')] }),
+  await acpSession(f, { cwd: workspace, raw: OTHERS.paseo, title: 'Sync the menu', events: [paseoTools], updates: [said('user_message_chunk', 'Sync the menu'), said('agent_message_chunk', 'Synced')] }),
+  await acpSession(f, { cwd: workspace, raw: OTHERS.naming, events: [paseoTools], updates: [said('user_message_chunk', 'Generate a title and a git branch name for a coding agent from the user prompt.'),
+    said('agent_message_chunk', '{"title":"Sync the menu","branch":"sync-menu"}')] }),
+  await acpSession(f, { cwd: workspace, raw: OTHERS.unprompted }),
+]
+
+test('sessions other programs opened through ACP are left to them: Orca chats, Paseo agents, helper calls, unprompted ones', async (t) => {
+  const f = await fixture(t)
+  const dirs = await otherPrograms(f, join(f.home, '.config', 'updates'), join(f.home, 'projects', 'menu'))
+  // An entry a process that is gone left in the registry does not make one a terminal's.
+  await holdInTerminal(f, OTHERS.orca, 2 ** 22 + 12345)
+  assert.deepEqual(await f.runtime.driver.listSessions(), [])
+  assert.equal(f.runtime.sessions.size, 0)
+  // Nor do later turns, and nothing is written into the other programs' sessions.
+  await writeFile(join(dirs[0], 'updates.jsonl'), JSON.stringify({ method: 'session/update', params: { update: said('agent_message_chunk', 'Another reply') } }) + '\n', { flag: 'a' })
+  assert.deepEqual(await f.runtime.driver.listSessions(), [])
+  for (const dir of dirs) await assert.rejects(stat(join(dir, 'persona-runtime.json')), { code: 'ENOENT' })
+  assert.deepEqual(await restartedRuntime(t, f).driver.listSessions(), [])
+  await until('empty list published', () => f.node.last('runtime.sessions')?.sessions?.length === 0)
+  assert.deepEqual(f.acp.calls, [])
+})
+
+test('one row per conversation: the companion keeps its own and terminals\' conversations across restarts, beside other programs\' sessions', async (t) => {
+  const f = await fixture(t)
+  const worktree = join(f.home, 'code', 'worktree')
+  const terminal = { cwd: join(f.home, 'code', 'project'), raw: '33333333-0000-4000-8000-000000000001' }
+  await otherPrograms(f, join(f.home, '.config', 'updates'), worktree)
+  // An Agent the companion started through its launcher, in a folder other programs use too, and an assistant chat.
+  await f.node.peer.call('session.start', { cwd: worktree })
+  const own = join(f.home, '.grok', 'sessions', encodeURIComponent(worktree), RAW)
+  await writeFile(join(own, 'summary.json'), JSON.stringify({ info: { id: RAW, cwd: worktree }, generated_title: 'Fix the build', current_model_id: 'fast-model', updated_at: new Date().toISOString() }))
+  const assistantRaw = '44444444-0000-4000-8000-000000000001'
+  await acpSession(f, { cwd: f.cwd, raw: assistantRaw, title: 'Plan my week', updates: [said('user_message_chunk', 'Plan my week')] })
+  await terminalConversation(f, terminal)
+  const expected = [[ID, 'Fix the build'], [`grok-chat-${assistantRaw}`, 'Plan my week'], [`grok-chat-${terminal.raw}`, 'Terminal work']]
+  const rows = (list) => list.map((r) => [r.session_id, r.title]).sort()
+  assert.deepEqual(rows(await f.runtime.driver.listSessions()), expected.sort())
+  const restarted = restartedRuntime(t, f)
+  assert.deepEqual(rows(await restarted.driver.listSessions()), expected.sort())
+  assert.equal(restarted.sessions.get(ID).assistant, false)
+  assert.equal(restarted.sessions.get(`grok-chat-${assistantRaw}`).assistant, true)
+  assert.equal(restarted.sessions.get(`grok-chat-${terminal.raw}`).assistant, false)
 })
 
 test('headless and subagent runs are not discovered outside assistant directories', async (t) => {
@@ -531,6 +621,7 @@ test('headless and subagent runs are not discovered outside assistant directorie
       assert.deepEqual(await f.runtime.driver.listSessions(), [])
       assert.equal(f.runtime.sessions.size, 0)
       assert.ok((await stat(join(dir, 'summary.json'))).isFile())
+      await assert.rejects(stat(join(dir, 'persona-runtime.json')), { code: 'ENOENT' })
       await rm(dir, { recursive: true })
     }
     assert.deepEqual(f.acp.calls, [])
@@ -542,7 +633,7 @@ test('deleted native sessions leave the next list and notify the node without AC
     const f = await fixture(t)
     // Drain the startup publication so this test cannot pass merely because that push discovers the new native session.
     await until('initial sessions published', () => f.node.last('runtime.sessions')?.sessions?.length === 0)
-    const { dir } = await terminalSession(f)
+    const { dir } = await terminalConversation(f)
     assert.equal((await f.runtime.driver.listSessions())[0].status, 'done')
     await until('terminal row published', () => f.node.last('runtime.sessions')?.sessions?.some((s) => s.session_id === ID))
     const path = missing === 'summary' ? join(dir, 'summary.json') : missing === 'session' ? dir : missing === 'cwd group' ? dirname(dir) : dirname(dirname(dir))
@@ -556,8 +647,7 @@ test('deleted native sessions leave the next list and notify the node without AC
 
 test('queued and running conversations survive missing summaries until their turns settle', async (t) => {
   const f = await fixture(t)
-  const { dir } = await terminalSession(f)
-  await f.runtime.driver.listSessions()
+  const { dir } = await terminalConversation(f)
   const s = f.runtime.sessions.get(ID)
   let release
   s.tail = new Promise((resolve) => { release = resolve })
@@ -624,8 +714,7 @@ test('a newly started conversation is retained before its native summary is writ
 
 test('an unreadable summary is not treated as a deleted native session', async (t) => {
   const f = await fixture(t)
-  const { dir } = await terminalSession(f)
-  await f.runtime.driver.listSessions()
+  const { dir } = await terminalConversation(f)
   await writeFile(join(dir, 'summary.json'), '{')
   assert.equal((await f.runtime.driver.listSessions())[0].session_id, ID)
   assert.deepEqual(f.acp.calls, [])
@@ -633,10 +722,36 @@ test('an unreadable summary is not treated as a deleted native session', async (
 
 test('old terminal conversations are left out unless a terminal still holds them', async (t) => {
   const f = await fixture(t)
-  await terminalSession(f, { updated: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString() })
+  const monthAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString()
+  await terminalSession(f, { updated: monthAgo })
   assert.equal((await f.runtime.driver.listSessions()).length, 0)
   await holdInTerminal(f)
   assert.equal((await f.runtime.driver.listSessions()).length, 1)
+  // One remembered as a terminal's and untouched for a month is not even read by a restarted companion ...
+  await terminalExits(f)
+  const restarted = restartedRuntime(t, f)
+  assert.deepEqual(await restarted.driver.listSessions(), [])
+  assert.equal(restarted.sessions.has(ID), false)
+  // ... until a terminal holds it again.
+  await holdInTerminal(f)
+  assert.deepEqual((await restarted.driver.listSessions()).map((r) => r.session_id), [ID])
+})
+
+test('a terminal conversation whose metadata could not be written is remembered on a later scan', async (t) => {
+  if (process.getuid?.() === 0) return t.skip('root ignores folder permissions')
+  const f = await fixture(t)
+  const { dir } = await terminalSession(f)
+  await holdInTerminal(f)
+  await chmod(dir, 0o500)
+  t.after(() => chmod(dir, 0o700).catch(() => {}))
+  assert.deepEqual((await f.runtime.driver.listSessions()).map((r) => r.session_id), [ID])
+  await assert.rejects(stat(join(dir, 'persona-runtime.json')), { code: 'ENOENT' })
+  // Writable again after the terminal exited: the next scan records it, and a restarted companion still lists it.
+  await chmod(dir, 0o700)
+  await terminalExits(f)
+  assert.deepEqual((await f.runtime.driver.listSessions()).map((r) => r.session_id), [ID])
+  assert.equal(JSON.parse(await readFile(join(dir, 'persona-runtime.json'), 'utf8')).terminal, true)
+  assert.deepEqual((await restartedRuntime(t, f).driver.listSessions()).map((r) => r.session_id), [ID])
 })
 
 test('a conversation open in a terminal is read-only until that terminal exits, then continues through ACP', async (t) => {

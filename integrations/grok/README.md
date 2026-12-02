@@ -41,12 +41,23 @@ Grok's own session record, remains after restarts and later replies, and can be 
 Session discovery reads `generated_title` before the older `session_summary`, which can retain an earlier name.
 
 Conversations started with the Grok CLI in a terminal are listed too, under their working directory, so they appear in
-the Agents list and its repository grouping alongside the assistant's. One updated in the last seven days is listed;
-one a running Grok process holds (Grok's own `active_sessions.json`) is listed however old it is. While a terminal holds
+the Agents list and its repository grouping alongside the assistant's. A `grok` in a terminal enters the conversation it
+holds in Grok's own `active_sessions.json`, with its pid. The companion finds the conversation there and remembers it in
+its `persona-runtime.json`, so the conversation stays listed after the terminal exits. One updated in the last seven
+days is listed; one a running terminal holds is listed however old it is. While a terminal holds
 it, the conversation is read-only from Persona: its turns appear as the terminal writes them, and sending, renaming or
 changing its settings is refused (`terminal_open`), since a second writer would interleave with the terminal's turns.
 Once that terminal exits, the phone continues the conversation through ACP in the same directory. These conversations
 are not the assistant's: they get Persona's Agent tools, not the assistant's.
+
+Outside the assistant's directories, the companion lists only these terminal conversations and the ones it started or
+continued itself. Grok's session record does not say which client opened a session. Orca and Paseo open theirs through
+ACP, as the companion does, and a session opened through ACP is never entered in `active_sessions.json`. So an Orca
+chat or a Paseo agent is listed once, by that engine, and not again here. A helper call of theirs (Paseo naming a
+workspace's branch) and a session a client opened without ever prompting it are not listed at all. The companion
+checks the registry when it lists, every 10 seconds while it is connected to the node. A terminal conversation that
+started and ended outside those checks leaves no trace of its terminal, so it is not listed. Nor is one from before
+this rule (#20079), since an older companion never recorded its terminal.
 
 The model catalog comes from the installed CLI. The companion verifies acknowledged settings and refuses unsupported
 reasoning levels. It supplies assistant tools through a private loopback MCP endpoint backed by the runtime SDK.
@@ -56,7 +67,9 @@ Private context is sent before the prompt and removed from displayed native hist
 phone's existing permission cards; plan mode denies writes, and shell commands belonging to Persona's command gates
 must use their corresponding Persona tools even in bypass mode. Native Grok transcripts remain the durable source.
 An atomic, owner-only `persona-runtime.json` beside each native transcript keeps the companion's permission mode,
-assistant ownership and last terminal error with a prompt fingerprint. It contains no prompt text or credentials and
+assistant ownership, whether a terminal held the conversation (`terminal`), and the last turn's error with a prompt
+fingerprint. Its presence is what makes a conversation outside the assistant's directories the companion's to list. It
+contains no prompt text or credentials and
 is removed with the native session. This is provider-owned runtime metadata; Persona server state remains in Postgres.
 Conversations from an older companion without metadata use default approval until their persisted Persona mode is
 applied, and do not claim the new-chat default as their observed permission mode.

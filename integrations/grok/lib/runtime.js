@@ -17,6 +17,9 @@ const MODES = new Set(['default', 'acceptEdits', 'auto', 'plan', 'bypassPermissi
 const validRaw = (raw) => /^[a-f0-9-]{36}$/i.test(raw)
 // Conversations started in a terminal are listed for this long after their last update, like the SDK's recent window.
 const TERMINAL_RECENT_MS = 7 * 24 * 60 * 60 * 1000
+// The companion's own metadata beside a native transcript (saveMetadata): written for every conversation it starts,
+// continues or configures, and for one it found a terminal holding.
+const METADATA = 'persona-runtime.json'
 
 // Match the node's assistant/health directories, including manager-scoped conversations.
 export function isConversationDir(cwd, home, env) {
@@ -99,8 +102,9 @@ export function createGrokRuntime(options = {}) {
     return s
   }
 
-  // Grok CLI records the conversations its running processes hold in active_sessions.json. One open in a terminal
-  // is shown read-only: a second writer through ACP would interleave with the terminal's own turns.
+  // A grok running in a terminal records the conversation it holds in active_sessions.json, with its pid; a session
+  // opened through ACP (`grok agent stdio`: Orca's, Paseo's, the companion's own) is never entered there (Grok CLI
+  // 1.0.97). One open in a terminal is shown read-only: a second writer through ACP would interleave with its turns.
   let terminalHeld = new Set()
   async function readTerminalHeld() {
     const held = new Set()
@@ -138,16 +142,18 @@ export function createGrokRuntime(options = {}) {
   const inputKey = (s) => createHash('sha256').update(JSON.stringify(s.items.filter((i) => i.role === 'user' &&
     (i.kind === 'image' || (i.kind === 'text' && i.text))).map((i) => [i.kind, i.text, i.image?.data]))).digest('hex')
 
-  async function saveMetadata(s) {
+  // create: false for a conversation found on disk, whose folder Grok may have removed since; it is not made again.
+  async function saveMetadata(s, { create = true } = {}) {
     if (s.probe) return
     // Provider-owned metadata shares the native session's lifecycle. Nothing is written to Persona's server state directory.
     const data = JSON.stringify({ version: 1, session_id: s.raw, assistant: s.assistant, ...(s.closed ? { closed: true } : {}),
+      ...(s.terminal ? { terminal: true } : {}),
       ...(s.modeKnown ? { mode: s.mode } : {}), ...(s.failure ? { failure: { message: s.failure.slice(0, 8192), input: s.failureKey } } : {}) })
     s.metadataLoaded = true
     s.saving = (s.saving || Promise.resolve()).catch(() => {}).then(async () => {
       const dir = sessionDir(s)
-      await mkdir(dir, { recursive: true, mode: 0o700 })
-      const file = join(dir, 'persona-runtime.json')
+      if (create) await mkdir(dir, { recursive: true, mode: 0o700 })
+      const file = join(dir, METADATA)
       const temporary = `${file}.${randomUUID()}.tmp`
       try { await writeFile(temporary, data, { mode: 0o600 }); await rename(temporary, file) }
       finally { await unlink(temporary).catch(() => {}) }
@@ -155,16 +161,19 @@ export function createGrokRuntime(options = {}) {
     return s.saving
   }
 
+  // Reads s's metadata once. False when there is none: a conversation the companion neither started nor continued, or
+  // one created before metadata was supported.
   async function readMetadata(s) {
-    if (s.metadataLoaded) return
+    if (s.metadataLoaded) return true
     try {
-      const data = await readFile(join(sessionDir(s), 'persona-runtime.json'), 'utf8')
+      const data = await readFile(join(sessionDir(s), METADATA), 'utf8')
       if (data.length > 32 * 1024) throw new Error('Oversized Grok runtime metadata')
       const value = JSON.parse(data)
       if (value.version !== 1 || value.session_id !== s.raw) throw new Error('Invalid Grok runtime metadata')
       if (MODES.has(value.mode)) { s.mode = value.mode; s.modeKnown = true }
       s.assistant = value.assistant === true
       if (value.closed === true) s.closed = true
+      if (value.terminal === true) s.terminal = true
       if (typeof value.failure?.message === 'string' && value.failure.input === inputKey(s)) {
         s.failure = value.failure.message
         s.failureKey = value.failure.input
@@ -172,8 +181,18 @@ export function createGrokRuntime(options = {}) {
       }
       s.metadataLoaded = true
     } catch (error) {
-      if (error.code !== 'ENOENT') log(`Grok runtime metadata read: ${error.code || error.name}`)
       // A conversation created before metadata was supported has no verified permission setting. Keep default approval.
+      if (error.code === 'ENOENT') return false
+      log(`Grok runtime metadata read: ${error.code || error.name}`)
+    }
+    return true
+  }
+
+  // Whether the companion's metadata is beside a native transcript. A stat: another program's session costs no read.
+  async function hasMetadata(dir) {
+    try { await stat(join(dir, METADATA)); return true } catch (error) {
+      if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') log(`Grok runtime metadata stat: ${error.code || error.name}`)
+      return false
     }
   }
 
@@ -195,13 +214,21 @@ export function createGrokRuntime(options = {}) {
         try { entries = await readdir(base, { withFileTypes: true }) } catch (error) { if (error.code === 'ENOENT') continue; throw error }
         for (const entry of entries) {
           if (!entry.isDirectory() || !validRaw(entry.name) || probes.has(entry.name)) continue
+          const held = terminalHeld.has(entry.name)
+          // Outside the assistant's directories a conversation is listed only when the companion's metadata is beside
+          // it (one it started or continued, or found a terminal holding) or Grok's active-session registry holds it now
+          // (a grok in a terminal enters its session there; a session opened through ACP never is). Grok's record does
+          // not say which client opened a session, and Orca and Paseo open theirs through ACP as the companion does:
+          // such a session (an Orca chat, a Paseo agent or one of Paseo's helper calls, one nobody ever prompted) is
+          // that program's to list, or nobody's (#20079).
+          if (!conversations && !held && !sessions.has(PREFIX + entry.name) && !await hasMetadata(join(base, entry.name))) continue
           try {
             const summary = JSON.parse(await readFile(join(base, entry.name, 'summary.json'), 'utf8'))
             if (summary.info?.cwd !== cwd || summary.info?.id !== entry.name) continue
             // Background CLI runs and child agents are not interactive terminal conversations.
             if (!conversations && (summary.session_kind === 'headless' || summary.session_kind === 'subagent')) continue
             // Older terminal conversations are left unread until they are updated again.
-            if (!conversations && !sessions.has(PREFIX + entry.name) && !terminalHeld.has(entry.name) &&
+            if (!conversations && !sessions.has(PREFIX + entry.name) && !held &&
               !(Date.now() - Date.parse(summary.updated_at) < TERMINAL_RECENT_MS)) continue
             const s = sessions.get(PREFIX + entry.name) || createState(entry.name, cwd, true)
             s.file = join(base, entry.name, 'updates.jsonl')
@@ -212,7 +239,15 @@ export function createGrokRuntime(options = {}) {
               s.updated = summary.updated_at || s.updated
               // A terminal's turns reach a watching phone as the native transcript grows.
               if (await readTranscript(s) && rt.watching(s.id)) rt.append(s.id, { items: s.items.map(placeholder), fromSeq: 0, toSeq: s.items.length, history: s.history })
-              await readMetadata(s)
+              // A terminal's conversation is remembered beside its transcript, so it stays listed after the terminal exits.
+              // A write that failed is tried again on the next scan, whether or not the terminal still holds it.
+              if (!await readMetadata(s) && !conversations && (held || s.terminal)) {
+                s.terminal = true
+                await saveMetadata(s, { create: false }).catch((error) => {
+                  s.metadataLoaded = false
+                  log(`Grok runtime metadata write: ${error.code || error.name}`)
+                })
+              }
             }
           } catch (error) { if (error.code !== 'ENOENT' && !(error instanceof SyntaxError)) log(`Grok transcript read: ${error.code || error.name}`) }
         }
