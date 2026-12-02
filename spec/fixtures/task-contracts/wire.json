@@ -1,0 +1,67 @@
+{
+  "cases": [
+    {
+      "name": "flat page with a waiting task and a matching ID on another manager",
+      "schema": "task-core",
+      "expected": {
+        "definition": "TaskList",
+        "value": {
+          "tasks": [
+            {
+              "id": "task-1",
+              "manager": "assistant",
+              "title": "Review the draft",
+              "phase": "waiting",
+              "updated_at": "2026-01-12T08:00:00Z",
+              "wait": {"kind": "dependency", "reason": "Waiting for the draft"}
+            },
+            {
+              "id": "task-1",
+              "manager": "m-1a2b3c",
+              "title": "Confirm the date",
+              "phase": "needs_you",
+              "updated_at": "2026-01-12T07:00:00Z"
+            }
+          ],
+          "counts": {"open": 4, "closed": 1, "needs_you": 2},
+          "next_cursor": "page-2"
+        }
+      }
+    },
+    {
+      "name": "empty last page",
+      "schema": "task-core",
+      "expected": {
+        "definition": "TaskList",
+        "value": {"tasks": [], "counts": {"open": 0, "closed": 0, "needs_you": 0}}
+      }
+    },
+    {
+      "name": "scheduled wake and fallback deadline",
+      "schema": "task-wait",
+      "expected": {
+        "definition": "CoreTaskWait",
+        "value": {
+          "kind": "date",
+          "wake_at": "2026-01-12T09:00:00Z",
+          "until": "2026-01-12T10:00:00Z"
+        }
+      }
+    },
+    {
+      "name": "external run addressed within its source",
+      "schema": "task-external-run",
+      "expected": {
+        "definition": "TaskExternalRun",
+        "value": {
+          "source": "ci.example",
+          "run_id": "Build-27",
+          "status": "running",
+          "updated_at": "2026-01-12T09:00:00Z",
+          "summary": "Build in progress",
+          "url": "https://example.com/runs/Build-27"
+        }
+      }
+    }
+  ]
+}

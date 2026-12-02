@@ -444,7 +444,11 @@ func (l assistantLink) keepSnapshot(c *busConn, s assistantwire.Snapshot) (assis
 		a.profile = s.Profile
 	}
 	c.extensionOwnerProfile.Store(s.Profile)
+	taskContractsChanged := h.updateManagerTasksKernel(c, s.TasksKernel)
 	a.mu.Unlock()
+	if taskContractsChanged {
+		h.tellManagers()
+	}
 	// The hub keeps one profile as its own (assistant_profile.go): the assistant it starts.
 	if s.Profile != nil && !jsonSame(oldProfile, s.Profile) && from == assistantwire.AssistantID {
 		h.keepAssistantProfile(context.Background(), s.Profile)

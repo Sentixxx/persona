@@ -118,6 +118,9 @@ const (
 	// rows). The hub lists the todo_view feature only while every manager whose to-dos it merges names it; until then
 	// clients keep their own rules, and draw a row without `view` as before.
 	CapabilityTodoView = "todo_view"
+	// CapabilityTaskContracts names support for the Core Task wire contract. The manager reports its current
+	// experiment setting separately in Snapshot.TasksKernel.
+	CapabilityTaskContracts = "tasks_contracts_v1"
 	// CapabilityTodoRevision: the manager answers GET /api/v1/todos/revision with a cheap validator for the full list's
 	// to-do writes and stable view classes (#13804). The hub lists todo_revision only while every manager whose to-dos it
 	// merges names it; older and mixed fleets keep reading the complete list after a push.

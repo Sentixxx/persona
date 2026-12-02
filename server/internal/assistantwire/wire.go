@@ -410,6 +410,8 @@ type Snapshot struct {
 	// Partial: some of the state could not be read (the database did not answer). The hub no longer reads it: it
 	// used to ask again with manager.resync.
 	Partial bool `json:"partial,omitempty"`
+	// TasksKernel is the manager's current opt-in. An omitted value means it is off.
+	TasksKernel bool `json:"tasks_kernel,omitempty"`
 	// Sessions are the assistant's conversations it has something to say about.
 	Sessions []SessionView `json:"sessions"`
 	// Interactions are the questions it asks on the phone (ask_user: headless Claude has no AskUserQuestion), and its

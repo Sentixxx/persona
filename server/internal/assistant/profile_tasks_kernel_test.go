@@ -30,6 +30,12 @@ func TestTasksKernelSettingsLifecycle(t *testing.T) {
 		if string(wire.TasksKernel) != strconv.FormatBool(wantKernel) || state.TodosV2 != wantTodosV2 {
 			t.Fatalf("%s %s: got tasks_kernel=%q and todos_v2=%t, want %t and %t", method, body, wire.TasksKernel, state.TodosV2, wantKernel, wantTodosV2)
 		}
+		if method == http.MethodPut {
+			snapshot := hub.lastSnapshot()
+			if snapshot.Seq == 0 || snapshot.TasksKernel != wantKernel {
+				t.Fatalf("%s %s: snapshot %d has tasks_kernel=%t, want %t", method, body, snapshot.Seq, snapshot.TasksKernel, wantKernel)
+			}
+		}
 		return state.SettingsRevision
 	}
 
@@ -54,6 +60,14 @@ func TestTasksKernelSettingsLifecycle(t *testing.T) {
 	var stored map[string]json.RawMessage
 	if ok, err := store.Setting(t.Context(), settingsKey, &stored); err != nil || !ok || string(stored["tasks_kernel"]) != "false" {
 		t.Fatalf("explicit false was not persisted: tasks_kernel=%s, found=%t, err=%v", stored["tasks_kernel"], ok, err)
+	}
+}
+
+func TestTasksKernelManagerHelloNamesWireSupport(t *testing.T) {
+	b := NewBusHub(BusOptions{})
+	params := b.client.HelloParams().(map[string]any)
+	if caps := params["capabilities"].([]string); !slices.Contains(caps, assistantwire.CapabilityTaskContracts) {
+		t.Fatalf("manager.hello omitted %q from %v", assistantwire.CapabilityTaskContracts, caps)
 	}
 }
 

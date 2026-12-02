@@ -1246,6 +1246,7 @@ func (s *Service) snapshot(ctx context.Context) Snapshot {
 	origins, ok := s.conversationOrigins()
 	snap.Partial = snap.Partial || !ok
 	cfg := s.settings(ctx)
+	snap.TasksKernel = cfg.tasksKernelOn()
 	for id, o := range origins {
 		v := view(id, o.machine)
 		v.Origin, v.OriginRef, v.OpenedBy = o.origin, o.ref, o.ext

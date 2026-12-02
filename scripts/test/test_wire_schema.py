@@ -203,6 +203,13 @@ def todo_external_runs():
             yield "TodoExternalRun", f"{where}.expected.run", run
 
 
+def task_contracts(schema):
+    """Flat task lists, waiting reasons and external run observations for Core Task (#19908)."""
+    for where, c in domain_cases("task-contracts"):
+        if c["schema"] == schema:
+            yield c["expected"]["definition"], where, c["expected"]["value"]
+
+
 def integrations_projections():
     """Catalog and detail samples for the owning assistant's Integrations API."""
     for where, c in domain_cases("integrations-projection"):
@@ -241,6 +248,9 @@ SAMPLES = {"agent-view.schema.json": agent_views, "counts.schema.json": counts_v
            "integrations-projection.schema.json": integrations_projections,
            "machine-handoff.schema.json": machine_handoffs, "plan-start.schema.json": plan_starts, "prompt-cache.schema.json": prompt_caches,
            "recents.schema.json": recent_setups, "urgent-call.schema.json": urgent_call_values,
+           "task-core.schema.json": functools.partial(task_contracts, "task-core"),
+           "task-external-run.schema.json": functools.partial(task_contracts, "task-external-run"),
+           "task-wait.schema.json": functools.partial(task_contracts, "task-wait"),
            "todo-board.schema.json": todo_boards,
            "todo-external-run.schema.json": todo_external_runs,
            "todo-view.schema.json": todo_views, "todo-wait.schema.json": todo_waits}
@@ -444,6 +454,11 @@ class WireSchema(unittest.TestCase):
     def test_places_carry_the_list_counts(self):
         for where, c in domain_cases("todo-counts"):
             self.assertEqual(c["expected"]["places"]["counts"], c["expected"]["counts"], where)
+
+    def test_core_task_list_has_no_board(self):
+        defs = wire_schemas()["task-core.schema.json"]["$defs"]
+        for name in ("TaskList", "TaskSummary"):
+            self.assertNotIn("board", defs[name]["properties"], name)
 
     def test_no_hand_written_copy_returns(self):
         tracked = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, text=True,

@@ -240,9 +240,10 @@ func (h *Hub) features() []string {
 	out = append(out, h.assistantSearchFeatures()...)
 	out = append(out, h.conversationTopicsFeatures()...)
 	out = append(out, h.assistantPagesFeatures()...)
+	out = append(out, h.taskContractsFeatures()...)
 	for _, f := range h.defaultManagerModuleFeatures() {
-		if f == assistantwire.CapabilityExecutionPools || f == assistantwire.CapabilityEntityLinks || f == assistantwire.CapabilitySessionTree {
-			continue // these start methods require an explicit capability
+		if f == assistantwire.CapabilityExecutionPools || f == assistantwire.CapabilityEntityLinks || f == assistantwire.CapabilitySessionTree || f == assistantwire.CapabilityTaskContracts {
+			continue // these come from explicit, negotiated manager capabilities
 		}
 		if !slices.Contains(out, f) {
 			out = append(out, f)
@@ -294,6 +295,8 @@ func (h *Hub) features() []string {
 			continue // only the default manager's hello and its approved providers (reportedModules) publish module presence
 		}
 		switch f {
+		case assistantwire.CapabilityTaskContracts:
+			continue // reserved for negotiation with the live managers
 		case assistantwire.CapabilityExecutionPools, assistantwire.CapabilityEntityLinks, assistantwire.CapabilitySessionTree,
 			assistantwire.CapabilityHealthTell, assistantwire.CapabilityHealthItems, assistantwire.CapabilityHealthStrength, assistantwire.CapabilityHealthIntake, assistantwire.CapabilityAssistantSegments, featureAgentSessionArchives, featureAgentSessionArchiveClose, featureAgentSessionIdleArchive, featureAgentAutoname, featureMeetingAttendance, featureMeetingConversation,
 			featureMeetingPhotos, featureMeetingLiveView, featureMeetingHighlights, featureMeetingNotes, featureMeetingEcho, featureMeetingTranscription, featureMeetingSpeakers, featureRecordingDay,

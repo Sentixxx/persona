@@ -208,6 +208,8 @@ type busPresence struct {
 	// Features are the loaded built-in modules' flags to expose through the hub hello.
 	Features []string  `json:"features,omitempty"`
 	Since    time.Time `json:"since"`
+	// tasksKernel is the opt-in from the latest accepted snapshot on this connection.
+	tasksKernel bool
 }
 
 // close sends the close frame saying why; the read loop then ends the connection.
@@ -556,6 +558,7 @@ func (h *Hub) busAccept(ctx context.Context, c *busConn, p busPresence) error {
 	if old == c {
 		prevPresence = c.presence
 		p.Since = prevPresence.Since
+		p.tasksKernel = prevPresence.tasksKernel
 	}
 	h.bus.current[c.ident.ID] = c
 	c.presence = p

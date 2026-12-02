@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "task-wait.schema.json",
+  "title": "Core Task wait",
+  "description": "The reason a Core Task is waiting and its next scheduled wake when known (#19908).",
+  "x-out": {
+    "go": "server/internal/assistantwire/task_wait_gen.go",
+    "swift": "apple/Packages/PersonaWire/Sources/PersonaWire/TaskWaitWire.swift",
+    "kotlin": "android/core/contracts/src/main/kotlin/persona/core/contracts/generated/TaskWaitWire.kt",
+    "ts": "web/src/lib/task-wait-wire.ts",
+    "arkts": "harmony/entry/src/main/ets/models/TaskWaitWire.ets"
+  },
+  "x-guard": ["rust"],
+  "x-decode": "strict",
+  "$defs": {
+    "TaskWaitKind": {
+      "type": "string",
+      "x-enum": "closed",
+      "x-unknown": "count",
+      "enum": ["user", "external", "dependency", "date", "agent", "usage_limit", "parked"],
+      "description": "What advances a task. Dependency is an execution gate and parked is a pause without a narrower reason."
+    },
+    "TaskWaitReason": {
+      "type": "string",
+      "x-text": "TaskWaitReason",
+      "description": "Optional display context for the wait."
+    },
+    "CoreTaskWait": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind"],
+      "properties": {
+        "kind": {"$ref": "#/$defs/TaskWaitKind"},
+        "reason": {"$ref": "#/$defs/TaskWaitReason"},
+        "wake_at": {"type": "string", "format": "date-time", "description": "Absolute time of the next scheduled wake. Omitted for event-only waits."},
+        "until": {"type": "string", "format": "date-time", "description": "Absolute deadline or fallback check-in, when known."}
+      }
+    }
+  }
+}

@@ -104,6 +104,8 @@ type managerInfo struct {
 	CountsView bool `json:"counts_view,omitempty"`
 	// IntegrationsProjectionV1 is the connected assistant's read-only settings projection.
 	IntegrationsProjectionV1 bool `json:"integrations_projection_v1,omitempty"`
+	// TasksContractsV1 is this manager's active Core Task contract.
+	TasksContractsV1 bool `json:"tasks_contracts_v1,omitempty"`
 	// ExtensionInfoAccessScoped signals support for per-Assistant extension trust on the live connection.
 	ExtensionInfoAccessScoped bool `json:"extension_info_access_scoped,omitempty"`
 }
@@ -172,6 +174,7 @@ func (h *Hub) managerList(ctx context.Context) ([]managerInfo, error) {
 			m.InboxNeedsYou = needsYou[b.ID]
 			m.CountsView = slices.Contains(p.Capabilities, assistantwire.CapabilityCountsView)
 			m.IntegrationsProjectionV1 = slices.Contains(p.Capabilities, assistantwire.CapabilityIntegrationsProjection)
+			m.TasksContractsV1 = p.offersTaskContracts()
 			m.ExtensionInfoAccessScoped = slices.Contains(p.Capabilities, assistantwire.CapabilityExtensionInfoAccessScoped)
 		}
 		if m.Builtin {

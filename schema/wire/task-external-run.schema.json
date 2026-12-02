@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "task-external-run.schema.json",
+  "title": "Core Task external run",
+  "description": "A provider-neutral external run bound to a Core Task (#19908). Source and run ID identify the run within the owning manager.",
+  "x-out": {
+    "go": "server/internal/assistantwire/task_external_run_gen.go",
+    "swift": "apple/Packages/PersonaWire/Sources/PersonaWire/TaskExternalRunWire.swift",
+    "kotlin": "android/core/contracts/src/main/kotlin/persona/core/contracts/generated/TaskExternalRunWire.kt",
+    "ts": "web/src/lib/task-external-run-wire.ts",
+    "arkts": "harmony/entry/src/main/ets/models/TaskExternalRunWire.ets"
+  },
+  "x-guard": ["rust"],
+  "x-decode": "strict",
+  "$defs": {
+    "TaskExternalRunSource": {
+      "type": "string",
+      "x-id": "TaskExternalRunSource",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[a-z0-9][a-z0-9._-]*$",
+      "description": "The stable lowercase slug of the adapter that reports the run."
+    },
+    "TaskExternalRunID": {
+      "type": "string",
+      "x-id": "TaskExternalRunID",
+      "minLength": 1,
+      "maxLength": 512,
+      "description": "The opaque, case-sensitive ID assigned by the runner within its source."
+    },
+    "TaskExternalRunStatus": {
+      "type": "string",
+      "x-enum": "closed",
+      "x-unknown": "count",
+      "enum": ["running", "waiting", "done", "failed", "cancelled"],
+      "description": "Observed run state. Done, failed and cancelled are terminal."
+    },
+    "TaskExternalRunSummary": {
+      "type": "string",
+      "x-text": "TaskExternalRunSummary",
+      "maxLength": 1000,
+      "description": "Optional display context supplied by the runner."
+    },
+    "TaskExternalRunURL": {
+      "type": "string",
+      "x-text": "TaskExternalRunURL",
+      "maxLength": 2048,
+      "description": "Optional HTTP(S) link to inspect the run."
+    },
+    "TaskExternalRun": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source", "run_id", "status", "updated_at"],
+      "properties": {
+        "source": {"$ref": "#/$defs/TaskExternalRunSource"},
+        "run_id": {"$ref": "#/$defs/TaskExternalRunID"},
+        "status": {"$ref": "#/$defs/TaskExternalRunStatus"},
+        "updated_at": {"type": "string", "format": "date-time", "description": "Absolute time of the observed state reported by the runner."},
+        "summary": {"$ref": "#/$defs/TaskExternalRunSummary"},
+        "url": {"$ref": "#/$defs/TaskExternalRunURL"}
+      }
+    }
+  }
+}
