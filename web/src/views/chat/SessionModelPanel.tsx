@@ -132,17 +132,25 @@ export function SessionModelPanel({ session, displayModel, anchor, onClose }: { 
   );
   const usePoolView = poolOptions.length > 0 && !advancedView;
   const currentEngine = sessionEngine(session);
-  const handlePoolPickChoice = async (choice: PoolModelChoice, concreteModel: string, effort: string) =>
-    onPick({
+  const handlePoolPickChoice = async (choice: PoolModelChoice, concreteModel: string, effort: string) => {
+    const ok = await onPick({
       provider: choice.launcher,
       model: concreteModel || "default",
       ...(effort ? { effort } : {}),
     });
-  const handlePoolApplyEffort = async (choice: PoolModelChoice, concreteModel: string, effort: string) => {
-    if (choice.variants) {
-      return onPick({ provider: choice.launcher, model: concreteModel, ...(effort ? { effort } : {}) });
+    if (!ok) {
+      const prov = providers.find((p) => p.id === choice.launcher);
+      const reason = choice.unavailable || prov?.unavailable || prov?.locked || state.busy;
+      if (reason) toast(reason, "info");
     }
-    return onApplyCurrent({ effort });
+    return ok;
+  };
+  const handlePoolApplyEffort = async (choice: PoolModelChoice, concreteModel: string, effort: string) => {
+    const ok = choice.variants
+      ? await onPick({ provider: choice.launcher, model: concreteModel, ...(effort ? { effort } : {}) })
+      : await onApplyCurrent({ effort });
+    if (!ok && state.busy) toast(state.busy, "info");
+    return ok;
   };
 
   return (

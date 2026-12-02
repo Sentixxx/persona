@@ -82,7 +82,7 @@ export function PoolModelPanel({
   const activeMatch = useMemo(() => matchActivePoolChoice(options, current), [options, current]);
   const [selectedPoolId, setSelectedPoolId] = useState<string>(() => activeMatch?.option.id ?? options[0]?.id ?? "");
   const [busyKey, setBusyKey] = useState<string | null>(null);
-  const [pos, setPos] = useState<{ left: number; top: number; maxHeight: number } | null>(null);
+  const [pos, setPos] = useState<{ left: number; top?: number; bottom?: number; maxHeight: number } | null>(null);
 
   const multiPool = options.length > 1;
   const hasMultiModelPool = useMemo(() => options.some((o) => o.models.length > 1), [options]);
@@ -119,8 +119,11 @@ export function PoolModelPanel({
       const spaceBelow = vh - r.bottom - GAP - EDGE;
       const openBelow = spaceAbove < 220 && spaceBelow > spaceAbove;
       const maxHeight = Math.max(220, Math.min(480, openBelow ? spaceBelow : spaceAbove));
-      const top = openBelow ? r.bottom + GAP : Math.max(EDGE, r.top - GAP - maxHeight);
-      setPos({ left, top, maxHeight });
+      if (openBelow) {
+        setPos({ left, top: Math.max(EDGE, r.bottom + GAP), maxHeight });
+      } else {
+        setPos({ left, bottom: Math.max(EDGE, vh - r.top + GAP), maxHeight });
+      }
     };
     update();
     window.addEventListener("resize", update);
@@ -200,7 +203,14 @@ export function PoolModelPanel({
   const style: CSSProperties = sheet
     ? {}
     : pos
-      ? { position: "fixed", left: pos.left, top: pos.top, width: Math.min(panelWidth, window.innerWidth - EDGE * 2), maxHeight: pos.maxHeight }
+      ? {
+          position: "fixed",
+          left: pos.left,
+          ...(pos.top !== undefined ? { top: pos.top } : {}),
+          ...(pos.bottom !== undefined ? { bottom: pos.bottom } : {}),
+          width: Math.min(panelWidth, window.innerWidth - EDGE * 2),
+          maxHeight: pos.maxHeight,
+        }
       : { position: "fixed", visibility: "hidden" };
 
   const renderModelRows = (pool: ResolvedPoolOption) => {
@@ -342,7 +352,9 @@ export function PoolModelPanel({
                     {modelSub && <span className="ml-1.5 font-mono text-[10.5px] opacity-80">{modelSub}</span>}
                   </div>
                 </div>
-                {isActivePool && <Icon name="check" size={14} stroke={2.2} className="shrink-0 text-ink" />}
+                <span className="flex w-4 shrink-0 items-center justify-center">
+                  {isActivePool && <Icon name="check" size={14} stroke={2.2} className="text-ink" />}
+                </span>
               </button>
               {!opt.available && opt.unavailable && (
                 <div className="px-3 pb-1.5 text-[11px] text-ink-3">{opt.unavailable}</div>
