@@ -59,10 +59,45 @@ describe("access narrowing", () => {
 
 describe("validCidr", () => {
   it("accepts IPv4 and IPv6 prefixes", () => {
-    for (const ok of ["192.0.2.0/24", "203.0.113.0/24", "0.0.0.0/0", "2001:db8::/32", "fd00::/8", " 198.51.100.7/32 "]) expect(validCidr(ok), ok).toBe(true);
+    for (const ok of [
+      "192.0.2.0/24",
+      "203.0.113.0/24",
+      "0.0.0.0/0",
+      "2001:db8::/32",
+      "fd00::/8",
+      "::/0",
+      "::1/128",
+      "::ffff:192.0.2.1/128",
+      "2001:db8:0:0:1:0:0:1/128",
+      " 198.51.100.7/32 ",
+    ])
+      expect(validCidr(ok), ok).toBe(true);
   });
   it("rejects the rest", () => {
-    for (const bad of ["192.0.2.0", "192.0.2.0/33", "300.0.0.0/8", "1.2.3/24", "2001:db8::/129", "2001::db8::/64", "lan", ""]) expect(validCidr(bad), bad).toBe(false);
+    for (const bad of [
+      "192.0.2.0",
+      "192.0.2.0/33",
+      "192.0.02.0/24",
+      "192.0.2.0/08",
+      "0.0.0.0/00",
+      "300.0.0.0/8",
+      "1.2.3/24",
+      "2001:db8::/129",
+      "2001:db8::/032",
+      "2001::db8::/64",
+      ":::/64",
+      ":1/64",
+      "2001:db8:/32",
+      "2001:db8:12345::/32",
+      "2001:db8:1/64",
+      "1:2:3:4:5:6:7::8/64",
+      "1:2:3:4:5:6:7:8:9/64",
+      "::ffff:999.0.2.1/128",
+      "2001:db8:192.0.2.1::/64",
+      "lan",
+      "",
+    ])
+      expect(validCidr(bad), bad).toBe(false);
   });
   it("splits a list on lines and commas", () => {
     expect(lines(" a/1 \n\n b/2, c/3 ")).toEqual(["a/1", "b/2", "c/3"]);
@@ -247,9 +282,22 @@ describe("connector links", () => {
   });
   it("checks host:port and socks5 proxies like the hub", () => {
     for (const ok of ["192.0.2.30:18663", "workstation.example.com:443", "[2001:db8::30]:18663", "[fe80::1%en0]:1"]) expect(validHostPort(ok), ok).toBe(true);
-    for (const bad of ["192.0.2.30", "192.0.2.30:0", "192.0.2.30:70000", "2001:db8::30:18663", "a/b:1", ":1", "https://x:1"]) expect(validHostPort(bad), bad).toBe(false);
+    for (const bad of [
+      "192.0.2.30",
+      "192.0.2.30:0",
+      "192.0.2.30:70000",
+      "2001:db8::30:18663",
+      "[workstation]:443",
+      "[:::]:443",
+      "[fe80::1%]:443",
+      "[fe80::1%en0%en1]:443",
+      "a/b:1",
+      ":1",
+      "https://x:1",
+    ])
+      expect(validHostPort(bad), bad).toBe(false);
     for (const ok of ["socks5://192.0.2.5:1080", "socks5h://proxy.example.com:1080", "SOCKS5://u:p@[2001:db8::5]:1080"]) expect(validProxy(ok), ok).toBe(true);
-    for (const bad of ["http://192.0.2.5:3128", "socks5://192.0.2.5", "192.0.2.5:1080", "socks5://"]) expect(validProxy(bad), bad).toBe(false);
+    for (const bad of ["http://192.0.2.5:3128", "socks5://192.0.2.5", "192.0.2.5:1080", "socks5://", "socks5://[workstation]:1080"]) expect(validProxy(bad), bad).toBe(false);
   });
   it("builds the Linux one-liner, quoted for the shell", () => {
     expect(shellQuote("it's")).toBe("'it'\\''s'");
@@ -326,14 +374,23 @@ describe("extensions", () => {
   });
 
   it("checks a source before asking the hub", () => {
+    const sha = "a".repeat(64);
     expect(sourceProblem("")).toBe("");
     expect(sourceProblem("dir:/opt/extensions/notes")).toBe("");
     expect(sourceProblem("~/extensions/notes.tar.gz")).toBe("");
     expect(sourceProblem("file:relative.tar.gz")).not.toBe("");
     expect(sourceProblem("http://example.com/p.tar.gz")).toBe("仅支持 https 链接");
+    expect(sourceProblem("HTTP://example.com/p.tar.gz")).toBe("仅支持 https 链接");
     expect(sourceProblem("https://example.com/p.tar.gz")).toContain("sha256");
-    expect(sourceProblem(`https://example.com/p.tar.gz#sha256=${"a".repeat(64)}`)).toBe("");
+    expect(sourceProblem(`https://example.com/p.tar.gz#sha256=${sha}`)).toBe("");
+    expect(sourceProblem(`https://#sha256=${sha}`)).not.toBe("");
+    expect(sourceProblem(`https:///p.tar.gz#sha256=${sha}`)).not.toBe("");
+    expect(sourceProblem(`https://ex ample.com/p.tar.gz#sha256=${sha}`)).not.toBe("");
+    expect(sourceProblem(`https://example.com/p.tar.gz#other=1#sha256=${sha}`)).toContain("sha256");
     expect(sourceProblem("remote:rpc=/run/p.sock,http=/run/p-http.sock")).toBe("");
+    expect(sourceProblem("remote:http=/run/p-http.sock,rpc=/run/p.sock")).toBe("");
+    expect(sourceProblem("remote:rpc=/run/a.sock,rpc=/run/b.sock")).not.toBe("");
+    expect(sourceProblem("remote:rpc=   ")).not.toBe("");
     expect(sourceProblem("remote:")).not.toBe("");
     expect(sourceProblem("notes")).not.toBe("");
   });

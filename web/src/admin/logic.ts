@@ -35,14 +35,35 @@ export function canChoose(current: Access, next: Access): boolean {
   return narrowerChoices(current).includes(next);
 }
 
+function validIPv4(s: string): boolean {
+  const parts = s.split(".");
+  return parts.length === 4 && parts.every((p) => /^(?:0|[1-9]\d{0,2})$/.test(p) && Number(p) <= 255);
+}
+
+function validIPv6(s: string): boolean {
+  const halves = s.split("::");
+  if (halves.length > 2) return false;
+  const left = halves[0] ? halves[0].split(":") : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(":") : [];
+  if (left.some((g) => g === "") || right.some((g) => g === "")) return false;
+  let ipv4Groups = 0;
+  const tail = right.length > 0 ? right : halves.length === 1 ? left : null;
+  if (tail && tail.length > 0 && tail[tail.length - 1].includes(".")) {
+    if (!validIPv4(tail.pop()!)) return false;
+    ipv4Groups = 2;
+  }
+  if (![...left, ...right].every((g) => /^[0-9a-fA-F]{1,4}$/.test(g))) return false;
+  const groups = left.length + right.length + ipv4Groups;
+  return halves.length === 2 ? groups < 8 : groups === 8;
+}
+
 // A light syntax check; the hub validates for real (and that the new list is no wider than the old one).
 export function validCidr(s: string): boolean {
-  const m = /^([^/\s]+)\/(\d{1,3})$/.exec(s.trim());
+  const m = /^([^/\s]+)\/(0|[1-9]\d{0,2})$/.exec(s.trim());
   if (!m) return false;
   const bits = Number(m[2]);
-  if (m[1].includes(":")) return bits <= 128 && /^[0-9a-fA-F:.]+$/.test(m[1]) && m[1].split("::").length <= 2;
-  const parts = m[1].split(".");
-  return bits <= 32 && parts.length === 4 && parts.every((p) => /^\d{1,3}$/.test(p) && Number(p) <= 255);
+  if (m[1].includes(":")) return bits <= 128 && validIPv6(m[1]);
+  return bits <= 32 && validIPv4(m[1]);
 }
 
 export function lines(text: string): string[] {
@@ -284,9 +305,15 @@ export function parseConnectorLink(raw: string): ConnectorLink | null {
 
 // validHostPort: host:port, an IPv6 host in brackets — what the hub takes for a connector's address.
 export function validHostPort(s: string): boolean {
-  const m = /^(\[[0-9a-fA-F:.%a-zA-Z]+\]|[^\s:/[\]@]+):(\d{1,5})$/.exec(s.trim());
+  const m = /^(?:\[([^\]]+)\]|([^\s:/[\]@]+)):(\d{1,5})$/.exec(s.trim());
   if (!m) return false;
-  const port = Number(m[2]);
+  if (m[1] !== undefined) {
+    const pct = m[1].indexOf("%");
+    const addr = pct === -1 ? m[1] : m[1].slice(0, pct);
+    const zone = pct === -1 ? "0" : m[1].slice(pct + 1);
+    if (!validIPv6(addr) || !zone || /[\s/%[\]]/.test(zone)) return false;
+  }
+  const port = Number(m[3]);
   return port > 0 && port < 65536;
 }
 
@@ -399,9 +426,27 @@ export function canRollBack(p: AdminExtension): boolean {
 export function sourceProblem(raw: string): string {
   const s = raw.trim();
   if (!s) return "";
-  if (s.startsWith("http://")) return t("admin-logic.source_https_only");
-  if (s.startsWith("https://")) return /#sha256=[0-9a-fA-F]{64}$/.test(s) ? "" : t("admin-logic.source_needs_sha");
-  if (s.startsWith("remote:")) return /^remote:(?:(?:rpc|http)=[^,]+)(?:,(?:rpc|http)=[^,]+)?$/.test(s) ? "" : t("admin-logic.source_remote_form");
+  if (/^http:\/\//i.test(s)) return t("admin-logic.source_https_only");
+  if (s.startsWith("https://")) {
+    if (/\s/.test(s) || !/^https:\/\/[^/?#]/.test(s)) return t("admin-logic.source_unknown");
+    let u: URL;
+    try {
+      u = new URL(s);
+    } catch {
+      return t("admin-logic.source_unknown");
+    }
+    if (!u.hostname) return t("admin-logic.source_unknown");
+    return /^#sha256=[0-9a-fA-F]{64}$/.test(u.hash) ? "" : t("admin-logic.source_needs_sha");
+  }
+  if (s.startsWith("remote:")) {
+    const seen = new Set<string>();
+    for (const part of s.slice("remote:".length).split(",")) {
+      const m = /^(rpc|http)=(.+)$/.exec(part);
+      if (!m || !m[2].trim() || seen.has(m[1])) return t("admin-logic.source_remote_form");
+      seen.add(m[1]);
+    }
+    return seen.size > 0 ? "" : t("admin-logic.source_remote_form");
+  }
   if (/^(?:dir|file):/.test(s)) return /^(?:dir|file):(?:\/|~\/)/.test(s) ? "" : t("admin-logic.source_absolute");
   if (s.startsWith("/") || s.startsWith("~/")) return "";
   return t("admin-logic.source_unknown");
