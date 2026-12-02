@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessiontree"
 )
@@ -39,10 +38,6 @@ func (s *Service) toolTreeSpawn(ctx context.Context, machine, session string, ar
 	}
 	if err := s.workerRefusal(ctx, machine, session); err != nil {
 		return "", err
-	}
-	proof := devicewire.SourcePermissionFrom(ctx)
-	if !proof.Matches(session, "tree_spawn", args) {
-		return "", sessiontree.ErrPolicyEscalation
 	}
 	live, ok := s.sessionTreeLiveSession(ctx, machine, session)
 	if !ok || live.Status == proto.StatusOffline || stoppedAgent(live) {
@@ -76,9 +71,6 @@ func (s *Service) toolTreeSpawn(ctx context.Context, machine, session string, ar
 		return "", errors.New("prompt is required")
 	}
 
-	if a.AllowWrite && proof.Class != "bypass" {
-		return "", sessiontree.ErrPolicyEscalation
-	}
 	st := s.sessionTreeStore()
 	parent, err := s.findSessionTreeNode(ctx, machine, session)
 	if err != nil {
@@ -88,7 +80,9 @@ func (s *Service) toolTreeSpawn(ctx context.Context, machine, session string, ar
 		// An absent caller can register its own live session without replacing owner policy.
 		rootPath := cmp.Or(strings.TrimSpace(live.WorkspaceCwd), strings.TrimSpace(live.Cwd))
 		pol := sessiontree.DefaultRootPolicy()
-		pol.AllowWrite = proof.Class == "bypass"
+		// The trust boundary is the operating-system user (docs/assistant/session-tree.md "Trust model"): a guardrail, not a
+		// proof. A session in plan mode cannot write, so the tree it starts cannot either; any other mode can.
+		pol.AllowWrite = live.PermissionMode != "plan"
 		pol.AllowOutbound = false
 		rootNode, rerr := st.SessionTreeUpsertRoot(ctx, proto.SessionTreeRootRequest{
 			MachineID: machine,

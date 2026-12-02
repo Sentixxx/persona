@@ -1,7 +1,6 @@
 package assistant
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"github.com/nwverse/persona/server/internal/wireids"
@@ -53,26 +52,49 @@ func treeReviewSpawn(root proto.SessionTreeNode, sid string) proto.SessionTreeSp
 		MachineID: "box", SessionID: sid, Title: sid, Prompt: "Inspect the code", LaunchRequired: true}
 }
 
-func TestSessionTreeSpawnRejectsUnattestedAndDeniedWorkers(t *testing.T) {
+func TestSessionTreeSpawnNeedsNoAttestationButKeepsLaunchChecks(t *testing.T) {
 	s, f := newSessionTreeTestService(t)
 	ctx := t.Context()
 	f.sessions["box"] = []proto.Session{{MachineID: "box", SessionID: "worker", Cwd: "/repo", Status: proto.StatusIdle}}
 	args := json.RawMessage(`{"title":"Writer","prompt":"Update its own checkout","allow_write":true}`)
-	for _, caller := range []context.Context{ctx, treeSpawnProof(ctx, "worker", args, "prompting")} {
-		if _, err := s.toolTreeSpawn(caller, "box", "worker", args); !errors.Is(err, sessiontree.ErrPolicyEscalation) {
-			t.Fatalf("unattested or insufficiently authorized caller received %v", err)
-		}
-	}
+	// A task worker is refused by agent_start's own check, with or without any permission observation.
 	s.todos.mu.Lock()
 	s.todos.loaded = true
 	s.todos.todos = map[string]*Todo{"todo-worker": {ID: "todo-worker", Origin: "supervisor", Title: "Worker task"}}
 	s.todos.activeBySession = map[[2]string]string{{"box", "worker"}: "todo-worker"}
 	s.todos.mu.Unlock()
-	if _, err := s.toolTreeSpawn(treeSpawnProof(ctx, "worker", args, "bypass"), "box", "worker", args); err == nil || !strings.Contains(err.Error(), "agent_start") {
+	if _, err := s.toolTreeSpawn(ctx, "box", "worker", args); err == nil || !strings.Contains(err.Error(), "agent_start") {
 		t.Fatalf("task worker refusal = %v", err)
 	}
 	if n, err := s.sessionTreeStore().SessionTreeGet(ctx, "box", "worker"); n != nil || err != nil || len(f.started()) != 0 {
 		t.Fatalf("denied call registered a root or started a process: %+v, %v", n, err)
+	}
+}
+
+func TestSessionTreeImplicitRootFollowsPermissionMode(t *testing.T) {
+	for _, tc := range []struct {
+		mode  string
+		write bool
+	}{{"plan", false}, {"default", true}, {"bypassPermissions", true}, {"", true}} {
+		s, f := newSessionTreeTestService(t)
+		ctx := t.Context()
+		f.sessions["box"] = []proto.Session{{MachineID: "box", SessionID: "lead", Cwd: "/repo", Status: proto.StatusIdle, PermissionMode: tc.mode}}
+		args := json.RawMessage(`{"title":"Reader","prompt":"Read the code"}`)
+		_, _ = s.toolTreeSpawn(ctx, "box", "lead", args)
+		root, err := s.sessionTreeStore().SessionTreeGet(ctx, "box", "lead")
+		if err != nil || root == nil {
+			t.Fatalf("mode %q: no implicit root: %+v, %v", tc.mode, root, err)
+		}
+		if root.Policy.AllowWrite != tc.write || root.Policy.AllowOutbound {
+			t.Fatalf("mode %q: root policy %+v, want allow_write=%v and no outbound", tc.mode, root.Policy, tc.write)
+		}
+		// A writer under a plan-mode root is refused by the tree's monotonic policy, not by an attestation.
+		if !tc.write {
+			wargs := json.RawMessage(`{"title":"Writer","prompt":"Edit","allow_write":true}`)
+			if _, err := s.toolTreeSpawn(ctx, "box", "lead", wargs); !errors.Is(err, sessiontree.ErrPolicyEscalation) {
+				t.Fatalf("writer under a plan-mode root = %v, want policy escalation", err)
+			}
+		}
 	}
 }
 

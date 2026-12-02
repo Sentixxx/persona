@@ -15,11 +15,15 @@ Execution pool resolution (`sessiontree.ResolveEffectivePool`) picks the node's 
 
 The manager persists the launch operation and the startup brief before calling `session.start`. A repeated `tree_spawn` with the same caller and arguments returns the existing launch result. When the start reply is lost, the manager asks the node for the receipt associated with the operation ID. A pending receipt continues to hold capacity. Startup text stays in PostgreSQL until the node accepts it. A starting session or a session paused at a startup prompt receives the brief after it becomes ready.
 
+### Trust model
+
+The trust boundary is the operating-system user, as for hooks, MCP and the node socket ([script-cli.md](../integrations/script-cli.md)). Every Agent of that user can read the others' environment, files and sockets, so the manager cannot prove which session made a call. Session-tree policies (`allow_write`, `allow_outbound`, depth and budgets) are guardrails against an Agent's mistakes, not protection against an Agent acting in bad faith. The manager resolves the caller from the identity the existing MCP / CLI path reports; a caller it cannot place in a tree is treated as outside any tree.
+
 ### Agent-Callable MCP Tools
 
 Registered in `assistantwire.AgentToolNames` (`server/internal/assistantwire/agents.go`) and dispatched alongside `report_to_supervisor` in `server/internal/assistant/agent_control.go`:
 
-- `tree_spawn` requires the launch permissions applied to `agent_start` and a live permission observation tied to the call. Writing also requires the calling process’s `bypass` attestation. The manager inserts an implicit root only if absent, with authority limited by the caller’s attestation. Nodes that omit `tree_spawn` permission observations receive a refusal.
+- `tree_spawn` applies the launch checks of `agent_start` (tool visibility, guards, dispatch policy, task-worker refusal). It needs no permission observation or attestation from the node. Whether a child may write is decided by the tree: a child never gets a permission its parent lacks. The manager inserts an implicit root only if absent; it may write unless the calling session reports `plan` as its permission mode, and it never allows outbound writes.
 - `tree_report` records `progress`, `question`, `blocked`, and `done` with optional evidence. PostgreSQL commits the report alongside its state change. A parent can read the report and evidence through `GET /api/v1/sessions/tree/events`, including after manager restart. Assistant parents also receive the report on their conversation feed. Terminal children cannot change state through a late report.
 
 ## 2. Diff Summary on Completion
