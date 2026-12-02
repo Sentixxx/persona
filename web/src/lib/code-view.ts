@@ -69,6 +69,8 @@ export interface TreeNode {
   files: number;
 }
 
+const cleanSegments = (raw: string): string[] => raw.trim().split("/").filter(Boolean);
+
 /**
  * The tree of entries by their paths: directories first, then files, each by name; a directory with only one
  * directory under it folds into one node (src/upload). A directory named only by the paths under it is made up.
@@ -76,6 +78,7 @@ export interface TreeNode {
 export function buildTree(entries: readonly TreeEntry[]): TreeNode[] {
   const root: TreeNode = { name: "", path: "", dir: true, children: [], files: 0 };
   const dirs = new Map<string, TreeNode>([["", root]]);
+  const files = new Map<string, TreeNode>();
   const dirOf = (path: string): TreeNode => {
     const got = dirs.get(path);
     if (got) return got;
@@ -87,15 +90,23 @@ export function buildTree(entries: readonly TreeEntry[]): TreeNode[] {
     return node;
   };
   for (const e of entries) {
-    const path = e.path.replace(/^\/+|\/+$/g, "");
-    if (!path) continue;
+    const parts = cleanSegments(e.path);
+    if (!parts.length) continue;
+    const path = parts.join("/");
     if (e.kind === "dir") {
       dirOf(path).entry = e;
       continue;
     }
+    const existing = files.get(path);
+    if (existing) {
+      existing.entry = e;
+      continue;
+    }
     const cut = path.lastIndexOf("/");
     const parent = dirOf(cut < 0 ? "" : path.slice(0, cut));
-    parent.children.push({ name: path.slice(cut + 1), path, dir: false, entry: e, children: [], files: 1 });
+    const fileNode: TreeNode = { name: path.slice(cut + 1), path, dir: false, entry: e, children: [], files: 1 };
+    parent.children.push(fileNode);
+    files.set(path, fileNode);
   }
   const finish = (n: TreeNode): TreeNode => {
     n.children = n.children.map(finish).sort((a, b) => (a.dir === b.dir ? a.name.localeCompare(b.name) : a.dir ? -1 : 1));
@@ -115,9 +126,7 @@ export function buildTree(entries: readonly TreeEntry[]): TreeNode[] {
 
 /** The directories on the way to path (to open them when it is selected). */
 export function ancestors(path: string): string[] {
-  const clean = path.replace(/^\/+|\/+$/g, "");
-  if (!clean) return [];
-  const parts = clean.split("/").filter(Boolean);
+  const parts = cleanSegments(path);
   return parts.slice(0, -1).map((_, i) => parts.slice(0, i + 1).join("/"));
 }
 
@@ -215,8 +224,9 @@ export function placeThreads(threads: readonly Thread[], hunks: readonly Hunk[])
   const at = new Map<string, Thread[]>();
   const rest: Thread[] = [];
   for (const t of threads) {
-    const key = `${t.side === "old" ? "old" : "new"}:${t.line}`;
-    if (!t.outdated && lines.has(key)) at.set(key, [...(at.get(key) ?? []), t]);
+    const side = t.side.trim().toLowerCase();
+    const key = side === "old" || side === "new" ? `${side}:${t.line}` : "";
+    if (key && !t.outdated && lines.has(key)) at.set(key, [...(at.get(key) ?? []), t]);
     else rest.push(t);
   }
   return { at, rest };
@@ -245,9 +255,9 @@ const ALIASES: Record<string, string> = { golang: "go", "c++": "cpp", "c#": "csh
 
 /** The grammar for a file: its language as the extension says (a linguist name or an extension), else from its path. */
 export function languageOf(language?: string, path?: string): string {
-  const l = (language ?? "").trim().toLowerCase();
+  const l = (language ?? "").trim().replace(/^\.+/, "").toLowerCase();
   if (l) return ALIASES[l] ?? BY_EXT[l] ?? l;
-  const name = (path ?? "").split("/").pop()?.toLowerCase() ?? "";
+  const name = cleanSegments(path ?? "").pop()?.toLowerCase() ?? "";
   if (BY_NAME[name]) return BY_NAME[name];
   const ext = name.includes(".") ? name.split(".").pop()! : "";
   return BY_EXT[ext] ?? "";
