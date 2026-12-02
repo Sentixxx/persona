@@ -97,15 +97,37 @@ export function useAssistantSearch(query: string, on: boolean): { answer?: Assis
  *  it, more than a phone-width row shows, so each client cuts for its own width, as the iPhone does (#6284). */
 export const SNIPPET_LEAD = { phone: 8, wide: 20 } as const;
 
-/** `snippet` from `lead` characters (code points, never half an emoji) before its first match, "…" in front when cut,
+const graphemeSegmenter = typeof Intl !== "undefined" && "Segmenter" in Intl ? new Intl.Segmenter(undefined, { granularity: "grapheme" }) : null;
+
+function splitGraphemes(text: string): string[] {
+  return graphemeSegmenter ? Array.from(graphemeSegmenter.segment(text), (s) => s.segment) : Array.from(text);
+}
+
+function snapUtf16(text: string, index: number): number {
+  const clamped = Math.max(0, Math.min(index, text.length));
+  if (clamped > 0 && clamped < text.length) {
+    const prev = text.charCodeAt(clamped - 1);
+    const curr = text.charCodeAt(clamped);
+    if (prev >= 0xd800 && prev <= 0xdbff && curr >= 0xdc00 && curr <= 0xdfff) return clamped - 1;
+  }
+  return clamped;
+}
+
+/** `snippet` from `lead` characters (graphemes, never half an emoji) before its first match, "…" in front when cut,
  *  with the ranges (UTF-16) moved to match. A match near the start is left as it is. */
 export function leadSnippet(snippet: string, ranges: readonly [number, number][], lead: number): { snippet: string; ranges: [number, number][] } {
-  const first = Math.min(snippet.length, ...ranges.map((r) => r[0]));
-  const before = first > 0 ? Array.from(snippet.slice(0, first)) : [];
-  if (!ranges.length || before.length <= lead + 1) return { snippet, ranges: ranges.map(([a, b]) => [a, b]) };
-  const kept = before.slice(before.length - lead).join("");
+  const normalized: [number, number][] = ranges.map(([a0, b0]) => {
+    const a = snapUtf16(snippet, a0);
+    return [a, Math.max(a, snapUtf16(snippet, b0))];
+  });
+  if (!normalized.length) return { snippet, ranges: [] };
+  const keepLead = Math.max(0, Math.trunc(lead));
+  const first = Math.min(snippet.length, ...normalized.map((r) => r[0]));
+  const before = first > 0 ? splitGraphemes(snippet.slice(0, first)) : [];
+  if (before.length <= keepLead + 1) return { snippet, ranges: normalized };
+  const kept = before.slice(before.length - keepLead).join("");
   const shift = first - kept.length - 1; // "…" is one UTF-16 unit
-  return { snippet: "…" + kept + snippet.slice(first), ranges: ranges.map(([a, b]) => [a - shift, b - shift]) };
+  return { snippet: "…" + kept + snippet.slice(first), ranges: normalized.map(([a, b]) => [a - shift, b - shift]) };
 }
 
 /** The snippet cut at its matches: [text, matched] pieces (the ranges sorted, not overlapping, in range). `fit`: the
@@ -114,9 +136,13 @@ export function markParts(snippet: string, ranges: readonly [number, number][], 
   if (fit) ({ snippet, ranges } = leadSnippet(snippet, ranges, SNIPPET_LEAD[fit]));
   const out: [string, boolean][] = [];
   let at = 0;
-  for (const [a0, b0] of [...ranges].sort((x, y) => x[0] - y[0])) {
-    const a = Math.max(at, Math.min(a0, snippet.length));
-    const b = Math.max(a, Math.min(b0, snippet.length));
+  const clamped = ranges.map(([a0, b0]): [number, number] => {
+    const a = snapUtf16(snippet, a0);
+    return [a, Math.max(a, snapUtf16(snippet, b0))];
+  });
+  for (const [a0, b0] of clamped.sort((x, y) => x[0] - y[0])) {
+    const a = Math.max(at, a0);
+    const b = Math.max(a, b0);
     if (a > at) out.push([snippet.slice(at, a), false]);
     if (b > a) out.push([snippet.slice(a, b), true]);
     at = b;
@@ -128,14 +154,20 @@ export function markParts(snippet: string, ranges: readonly [number, number][], 
 /** The chats a search shows: the server's results in its order (each with its newest hit), then the local matches it
  *  did not return (a chat not read into its index yet, or one it could not search), as they came. */
 export function mergeSearch<T extends { session_id: string }>(local: readonly T[], answer: AssistantSearchAnswer | undefined, known: readonly T[], make: (r: AssistantSearchResult) => T): { chat: T; hit?: AssistantSearchHit }[] {
-  if (!answer) return local.map((chat) => ({ chat }));
-  const byId = new Map(known.map((c) => [c.session_id, c]));
   const out: { chat: T; hit?: AssistantSearchHit }[] = [];
   const seen = new Set<string>();
-  for (const r of answer.results) {
-    seen.add(r.session_id);
-    out.push({ chat: byId.get(r.session_id) ?? make(r), hit: r.hits[0] });
+  if (answer) {
+    const byId = new Map(known.map((c) => [c.session_id, c]));
+    for (const r of answer.results) {
+      if (seen.has(r.session_id)) continue;
+      seen.add(r.session_id);
+      out.push({ chat: byId.get(r.session_id) ?? make(r), hit: r.hits[0] });
+    }
   }
-  for (const chat of local) if (!seen.has(chat.session_id)) out.push({ chat });
+  for (const chat of local) {
+    if (seen.has(chat.session_id)) continue;
+    seen.add(chat.session_id);
+    out.push({ chat });
+  }
   return out;
 }
