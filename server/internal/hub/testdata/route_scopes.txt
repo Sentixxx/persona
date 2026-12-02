@@ -225,6 +225,8 @@ assistant.ask        GET /api/v1/assistant/reporters
 -                    GET /api/v1/assistant/repositories/{id}
 -                    GET /api/v1/assistant/repositories/{id}/mirrors/{machine_id}
 -                    GET /api/v1/assistant/routines
+-                    GET /api/v1/assistant/routing
+-                    GET /api/v1/assistant/routing/sessions
 -                    GET /api/v1/assistant/runs
 -                    GET /api/v1/assistant/saved-prompts
 -                    GET /api/v1/assistant/search
@@ -614,6 +616,7 @@ tasks.schedule       POST /api/v1/assistant/placement/{todo_id}/defer
 -                    POST /api/v1/assistant/repositories/{id}/restore
 -                    POST /api/v1/assistant/route/agent
 -                    POST /api/v1/assistant/routines/{id}/run
+-                    POST /api/v1/assistant/routing/triage
 -                    POST /api/v1/assistant/rule-suggestions/{id}/always
 -                    POST /api/v1/assistant/rule-suggestions/{id}/not-now
 -                    POST /api/v1/assistant/saved-prompts
@@ -939,6 +942,7 @@ assistant.dispatch_policy PUT /api/v1/assistant/dispatch-policy
 -                    PUT /api/v1/assistant/repositories/{id}
 -                    PUT /api/v1/assistant/repositories/{id}/mirrors/{machine_id}
 -                    PUT /api/v1/assistant/routines
+-                    PUT /api/v1/assistant/routing
 -                    PUT /api/v1/assistant/saved-prompts/order
 -                    PUT /api/v1/assistant/saved-prompts/{id}
 -                    PUT /api/v1/assistant/segments

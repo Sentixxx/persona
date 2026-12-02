@@ -464,13 +464,26 @@ func (s *Service) deliverSessionTreeEvent(ctx context.Context, child proto.Sessi
 		}
 	}
 	// For non-Todo trees that pass the context filter, queue an active relay wakeup for the parent
-	// Assistant conversation (or main conversation) so final failures are never silently dropped.
+	// Assistant conversation, owning Project Master, or main conversation so final failures are never silently dropped.
 	if child.TodoID == "" && ev.Kind == proto.SessionTreeEventErrorFinal {
 		to := ""
 		if parentIsAssistant {
 			to = child.ParentSessionID
-		} else if main := s.settings(ctx).Main; main != "" {
-			to = main
+		} else {
+			handle := cmp.Or(child.ResumeHandle, child.SessionID)
+			routeSess, ok := s.sessionTreeLiveSession(ctx, child.MachineID, handle)
+			if !ok {
+				routeSess = proto.Session{
+					MachineID: child.MachineID,
+					SessionID: handle,
+					Cwd:       cmp.Or(strings.TrimSpace(child.Workspace.BaseCWD), strings.TrimSpace(child.Workspace.Path)),
+				}
+			}
+			if lead := s.routedMasterForSession(ctx, child.MachineID, routeSess); lead != "" {
+				to = lead
+			} else if main := s.settings(ctx).Main; main != "" {
+				to = main
+			}
 		}
 		if to != "" {
 			title := cmp.Or(strings.TrimSpace(child.Title), child.SessionID)

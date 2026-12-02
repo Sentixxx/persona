@@ -43,6 +43,7 @@ import { PersonaAvatar, usePersona } from "../assistant/Persona";
 import { TaskTrust } from "./TaskTrust";
 import { CacheKeepaliveSettings, type CacheKeepaliveState } from "./CacheKeepaliveSettings";
 import { ContextDirFilterSettings } from "./ContextDirFilterSettings";
+import { SessionRoutingSettings } from "./SessionRoutingSettings";
 import { TriageSettings } from "./TriageSettings";
 import { PageBoundary } from "../PageBoundary";
 
@@ -790,6 +791,7 @@ function AssistantSettingsForManager({ manager, owner, bare }: { manager: string
         </Group>
 
         <ContextDirFilterSettings manager={manager} />
+        <SessionRoutingSettings manager={manager} />
       </SettingsChapter>
 
       {/* ── L2 · 安全：权限与对外授权 ──────────────────────────────────── */}

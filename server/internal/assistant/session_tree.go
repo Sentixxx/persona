@@ -572,16 +572,21 @@ func (s *Service) SessionTreeSpawnChild(ctx context.Context, req proto.SessionTr
 		return proto.SessionTreeNode{}, err
 	}
 
-	// Resolve effective execution pool (node -> parent -> ancestors) before worktree and launch so target machine matches.
+	// Resolve effective execution pool (node -> parent -> ancestors -> Project Master directory route)
+	// before worktree and launch so target machine matches.
 	effectivePool := sessiontree.ResolveEffectivePool(treeNodes, sessiontree.NodeKey{
 		MachineID: parent.MachineID,
 		SessionID: parent.SessionID,
 	}, planned.DefaultPool)
+	if effectivePool == "" {
+		effectivePool = s.routedPoolForWork(ctx, planned.MachineID, cmp.Or(planned.Workspace.BaseCWD, planned.Workspace.Path), "")
+	}
 	var poolRes *proto.ExecutionPoolResolveResult
 	if effectivePool != "" && (s.hub != nil || s.storeFn.Load() != nil) {
 		if _, found := s.lookupEffectivePool(ctx, effectivePool); found {
 			resolveReq := proto.ExecutionPoolResolveRequest{
 				Pool:          effectivePool,
+				Project:       cmp.Or(planned.Workspace.BaseCWD, planned.Workspace.Path),
 				StickyMachine: planned.MachineID,
 			}
 			if explicitMachine := strings.TrimSpace(req.MachineID); explicitMachine != "" && explicitMachine != req.ParentMachineID {

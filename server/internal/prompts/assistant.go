@@ -181,6 +181,12 @@ type SnapshotAgent struct {
 	AsksUser bool
 	// Closeout: what its closeout says of merging and deploying, nil when it wrote none or says neither.
 	Closeout *SnapshotAgentCloseout
+	// RouteDirection: active Project Master (Direction Lead) id owning this session (unrendered routing metadata).
+	RouteDirection string
+	// Category and Topic: optional Level-2 stateless triage classification tags (rendered only when non-empty).
+	Category, Topic string
+	// EscalateMain: true when Level-2 triage flagged this session for Main visibility despite Master ownership.
+	EscalateMain bool
 }
 
 // SnapshotAgentCloseout is the tail of an agent's line (assistant/snapshot_closeout): Merged and Deployed as the
@@ -372,9 +378,9 @@ type Snapshot struct {
 	ModelProfile   *SnapshotProfile        // nil: none in use; always refreshed outside the cached sources
 	ExecutionPools []SnapshotExecutionPool // progressive-disclosure index of node pools; details via CLI
 	Now            time.Time               // in the user's zone
-	Zone          string
-	Machines      []SnapshotMachine
-	Needs, Unread []SnapshotAgent
+	Zone           string
+	Machines       []SnapshotMachine
+	Needs, Unread  []SnapshotAgent
 	// Waiting: stopped on something the hub waits out for them (a retry, a deploy, another agent); Done: finished
 	// within a day. Their details stay out of the snapshot; Done renders only a count and agents_list state=done.
 	// Unread (finished, the result not looked at) renders its count and agents_list state=unread too, with rows only
@@ -388,7 +394,9 @@ type Snapshot struct {
 	Muted []SnapshotAgent
 	// Working: running agents; the snapshot renders only their count in the Agents heading, leaving details to
 	// agents_list (#11261).
-	Working         []SnapshotAgent
+	Working []SnapshotAgent
+	// RoutedMasters: compact per-Project-Master rollup of routine agents hidden from the Main conversation.
+	RoutedMasters   []SnapshotRoutedMaster
 	PhoneOnline     bool
 	NoPhone         bool               // leaves the iPhone line out: the background supervisor's (assistant/context.go backgroundSnapshot)
 	Apps            []SnapshotApp      // one per kind of device, the user's own before a simulator

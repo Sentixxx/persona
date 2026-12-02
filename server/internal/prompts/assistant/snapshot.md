@@ -13,6 +13,7 @@
 {{end}}{{with .Waiting}}  - 在等的（hub 到时会叫醒它们，不用管）：{{if $.Omit.Waiting}}{{len .}} 个，{{template "assistant/snapshot_omitted" "agents_list"}}{{else}}{{template "assistant/snapshot_agents" .}}{{end}}
 {{end}}{{with .Done}}  - 做完的（24 小时内）：{{len .}} 个，agents_list state=done 查
 {{end}}{{with .Muted}}  - 已屏蔽（用户关了它们的通知，上面的数不算它们；别主动提，问到再说）：{{len .}} 个，agents_list state=muted 查
+{{end}}{{with .RoutedMasters}}  - 已分流给项目主管（常规督办由各主管闭环，仅升级项在上方展开）：{{range $i, $m := .}}{{if $i}}；{{end}}「{{ctx $m.Name}}」（需要处理 {{$m.Needs}}，工作中 {{$m.Working}}，完成未看 {{$m.Unread}}，共 {{$m.Total}}）{{end}}
 {{end}}{{if .Scoped}}{{template "assistant/snapshot_own_tasks" .}}{{else}}{{if .OpenTodosTotal}}- 开放待办索引（{{if $.Omit.OpenTodos}}仅列 ID{{else}}列出 ID 和标题{{end}}）：{{range $i, $t := .OpenTodos}}{{if $i}}；{{end}}{{$t.ID}}{{if not $.Omit.OpenTodos}}「{{$t.Title}}」{{with $t.Link}}（{{.}}）{{end}}{{end}}{{if $t.Failed}}（没开起来）{{end}}{{end}}{{if gt .OpenTodosTotal (len .OpenTodos)}}；其余用 todo_list 查{{end}}
 {{end}}{{with .Tasks}}- 优先显示的开放任务详情（含个人待办；最近结束的对话任务也会列出；task_plan；问已有结果看这里，不够用 agent_read 读它的对话；要它新查、新做或改方向才用 agent_send）：{{if $.Omit.Tasks}}{{len .}} 个，{{template "assistant/snapshot_omitted" "todo_list"}}
 {{else}}

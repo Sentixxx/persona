@@ -156,6 +156,7 @@ func (s *Service) contextSnapshot(ctx context.Context, scope string, background 
 	}
 	out.ExecutionPools = s.executionPoolsContext(ctx)
 	out = scopeSnapshot(out, scope)
+	out = s.scopeSnapshotAgents(ctx, out, scope, background)
 	if background {
 		out = backgroundSnapshot(out)
 	}
@@ -271,6 +272,92 @@ func scopeSnapshot(snap prompts.Snapshot, scope string) prompts.Snapshot {
 		shown[t.ID] = snap.Scoped
 	}
 	snap.OpenTodos, _ = firstOf(snap.OpenTodos, snapshotOpenTodoLimit, func(t prompts.SnapshotOpenTodo) bool { return mine(t.Owner) && !shown[t.ID] })
+	return snap
+}
+
+// scopeSnapshotAgents applies Project Master (Direction Lead) agent isolation and Main rollup
+// when assistant.session_routing is enabled. When disabled, snap is returned unchanged.
+func (s *Service) scopeSnapshotAgents(ctx context.Context, snap prompts.Snapshot, scope string, background bool) prompts.Snapshot {
+	cfg := s.sessionRoutingConfig(ctx)
+	if !cfg.Enabled {
+		return snap
+	}
+	if scope != "" && s.isLeader(ctx, scope) {
+		keep := func(list []prompts.SnapshotAgent) []prompts.SnapshotAgent {
+			var out []prompts.SnapshotAgent
+			for _, a := range list {
+				if a.RouteDirection == scope {
+					out = append(out, a)
+				}
+			}
+			return out
+		}
+		snap.Needs = keep(snap.Needs)
+		snap.Unread = keep(snap.Unread)
+		snap.Awaiting = keep(snap.Awaiting)
+		snap.Waiting = keep(snap.Waiting)
+		snap.Done = keep(snap.Done)
+		snap.Muted = keep(snap.Muted)
+		snap.Working = keep(snap.Working)
+		return snap
+	}
+	if scope == "" && !background && cfg.HideRoutedFromMain {
+		rollup := map[string]*prompts.SnapshotRoutedMaster{}
+		ensure := func(id string) *prompts.SnapshotRoutedMaster {
+			m := rollup[id]
+			if m == nil {
+				m = &prompts.SnapshotRoutedMaster{ID: id}
+				rollup[id] = m
+			}
+			return m
+		}
+		split := func(list []prompts.SnapshotAgent, count func(*prompts.SnapshotRoutedMaster)) []prompts.SnapshotAgent {
+			var kept []prompts.SnapshotAgent
+			for _, a := range list {
+				if a.RouteDirection != "" && !a.EscalateMain {
+					m := ensure(a.RouteDirection)
+					m.Total++
+					if count != nil {
+						count(m)
+					}
+					continue
+				}
+				kept = append(kept, a)
+			}
+			return kept
+		}
+		snap.Needs = split(snap.Needs, func(m *prompts.SnapshotRoutedMaster) { m.Needs++ })
+		snap.Unread = split(snap.Unread, func(m *prompts.SnapshotRoutedMaster) { m.Unread++ })
+		snap.Awaiting = split(snap.Awaiting, func(m *prompts.SnapshotRoutedMaster) { m.Needs++ })
+		snap.Waiting = split(snap.Waiting, nil)
+		snap.Done = split(snap.Done, nil)
+		snap.Muted = split(snap.Muted, nil)
+		snap.Working = split(snap.Working, func(m *prompts.SnapshotRoutedMaster) { m.Working++ })
+		if len(rollup) > 0 {
+			leaders := s.settings(ctx).Leaders
+			names := s.leaderNames(ctx, leaders)
+			seen := map[string]bool{}
+			for _, id := range leaders {
+				if m := rollup[id]; m != nil {
+					m.Name = cmp.Or(names[id], short(id))
+					snap.RoutedMasters = append(snap.RoutedMasters, *m)
+					seen[id] = true
+				}
+			}
+			var rest []string
+			for id := range rollup {
+				if !seen[id] {
+					rest = append(rest, id)
+				}
+			}
+			slices.Sort(rest)
+			for _, id := range rest {
+				m := rollup[id]
+				m.Name = cmp.Or(names[id], short(id))
+				snap.RoutedMasters = append(snap.RoutedMasters, *m)
+			}
+		}
+	}
 	return snap
 }
 
@@ -442,6 +529,7 @@ func (s *Service) ProfileChanged(context.Context) {
 	s.prefs.at = time.Time{}
 	s.prefs.mu.Unlock()
 	s.invalidateContextDirFilter()
+	s.invalidateSessionRouting()
 	s.invalidateLauncherListCache("")
 	// A manager.json pin may have changed the supervision interval even though the saved settings did not.
 	s.rescheduleSupervision()
@@ -496,6 +584,10 @@ func (s *Service) snapshotAgents(ctx context.Context, devices []Device, web stri
 	now := time.Now()
 	lang := s.lang(ctx)
 	loc := s.location(ctx)
+	var routingSnap *sessionRoutingSnapshot
+	if s.sessionRoutingConfig(ctx).Enabled {
+		routingSnap = s.newSessionRoutingSnapshot(ctx)
+	}
 	for _, m := range devices {
 		list, off, _ := s.sessionsMuted(ctx, m.ID)
 		for _, c := range list {
@@ -508,6 +600,15 @@ func (s *Service) snapshotAgents(ctx context.Context, devices []Device, web stri
 			c.State = c.FoldedState()
 			a := prompts.SnapshotAgent{Label: agentLabel(c), Machine: m.ID, Session: short(c.SessionID),
 				Link: sessionLink(web, m.ID, c.SessionID, false), Ultracode: ultracodeState(c.Ultracode), Plan: snapshotPlan(c)}
+			if routingSnap != nil {
+				res := s.resolveSessionRouteWith(ctx, routingSnap, m.ID, m.Home, m.HomeReal, c)
+				a.RouteDirection = res.DirectionID
+				if res.Classification != nil {
+					a.Category = res.Classification.Category
+					a.Topic = res.Classification.Topic
+					a.EscalateMain = res.Classification.Action == TriageActionEscalateMain
+				}
+			}
 			w := c.Work
 			if w != nil && w.Phase != proto.WorkWorking {
 				a.Line, a.Closeout = w.Line, snapshotCloseout(w)
