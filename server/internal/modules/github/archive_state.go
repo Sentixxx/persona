@@ -108,8 +108,15 @@ func archiveRecheckQueue(cur *archiveCursor) {
 	if cur.Rechecked || len(cur.Threads) == 0 {
 		return
 	}
+	seen := make(map[string]bool, len(cur.Recheck))
+	for _, t := range cur.Recheck {
+		seen[t] = true
+	}
 	for t := range cur.Threads {
-		cur.Recheck = append(cur.Recheck, t)
+		if !seen[t] {
+			seen[t] = true
+			cur.Recheck = append(cur.Recheck, t)
+		}
 	}
 	sort.Strings(cur.Recheck)
 	cur.Rechecked = true
@@ -143,8 +150,8 @@ func (c *Connector) archiveRecheck(ctx context.Context, cur *archiveCursor, limi
 		}
 		thread := cur.Recheck[0]
 		repo, num, _ := strings.Cut(thread, "#")
-		number, _ := strconv.Atoi(num)
-		if validArchiveRepo(repo) && number > 0 {
+		number, numErr := strconv.Atoi(num)
+		if validArchiveRepo(repo) && numErr == nil && number > 0 && strconv.Itoa(number) == num {
 			n++
 			it, code, h, readErr := c.archiveIssue(ctx, repo, number)
 			switch {

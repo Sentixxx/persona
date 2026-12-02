@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/connectorwire"
 )
@@ -191,5 +192,69 @@ func TestAnUnreadableIDNeverFailsAPost(t *testing.T) {
 		if n != 1 {
 			t.Errorf("%s: %d posts", tc.name, n)
 		}
+	}
+}
+
+func TestActionsRecallAndArchiveRecheckEdgeGuards(t *testing.T) {
+	c, posted := fakeWrites(t)
+	ctx := context.Background()
+
+	// 1a. Describe on an unknown tool must fall back to raw args instead of rendering a review card.
+	rawArgs := json.RawMessage(`{"repo":"example-org/example-repo","number":12}`)
+	if act, card, err := c.Describe(ctx, "github_merge", rawArgs); err != nil || act.Visible != "" || card != "github_merge "+string(rawArgs) {
+		t.Fatalf("Describe unknown tool: act=%+v card=%q err=%v", act, card, err)
+	}
+
+	// 1b. Conflicting or malformed chat targets are rejected; wholeID trims JSON whitespace and rejects +/leading zeros.
+	for _, bad := range []string{
+		`{"chat":"example-org/example-repo#12","repo":"example-org/other","number":99,"body":"hi"}`,
+		`{"chat":"example-org/example-repo#012","body":"hi"}`,
+		`{"chat":"bad-chat-ref","repo":"example-org/example-repo","number":12,"body":"hi"}`,
+	} {
+		if _, err := c.Do(ctx, "github_comment", json.RawMessage(bad)); err == nil {
+			t.Fatalf("Do accepted invalid chat args: %s", bad)
+		}
+	}
+	if len(*posted) != 0 {
+		t.Fatalf("unexpected posts: %v", *posted)
+	}
+	if got := wholeID(json.RawMessage(" 1234567\n")); got != "1234567" {
+		t.Fatalf("wholeID(whitespace-padded) = %q, want 1234567", got)
+	}
+	for _, badID := range []string{"+123", "0123"} {
+		if got := wholeID(json.RawMessage(badID)); got != "" {
+			t.Fatalf("wholeID(%q) = %q, want empty", badID, got)
+		}
+	}
+
+	// 2. recallTarget rejects leading-zero numbers and trailing JSON; recallGone rejects 304 Not Modified on issue probe.
+	for _, badTarget := range []string{
+		`{"ref":"example-org/example-repo#012"}`,
+		`{"ref":"example-org/example-repo#12"}{}`,
+	} {
+		if _, _, err := recallTarget(json.RawMessage(badTarget)); err == nil {
+			t.Fatalf("recallTarget accepted %s", badTarget)
+		}
+	}
+	rc, rs := newCommentsServer(t, nil)
+	rs.answer = answering(http.StatusNotFound, "Not Found")
+	rs.issue = http.StatusNotModified
+	if err := rc.Recall(ctx, sentComment(commentID, commentTarget)); err == nil {
+		t.Fatal("Recall succeeded when issue lookup returned 304 Not Modified")
+	}
+
+	// 3. archiveRecheckQueue deduplicates pre-existing Recheck entries, and archiveRecheck skips non-canonical #012 keys.
+	cur := archiveCursor{
+		Recheck: []string{"example-org/example-repo#7", "example-org/example-repo#012"},
+		Threads: map[string]time.Time{"example-org/example-repo#7": time.Unix(1700000000, 0).UTC()},
+	}
+	archiveRecheckQueue(&cur)
+	if len(cur.Recheck) != 2 {
+		t.Fatalf("archiveRecheckQueue duplicated entries: %v", cur.Recheck)
+	}
+	curBad := archiveCursor{Recheck: []string{"example-org/example-repo#012"}}
+	chats, _, n, _, err := c.archiveRecheck(ctx, &curBad, 5)
+	if err != nil || n != 0 || len(chats) != 0 || len(curBad.Recheck) != 0 {
+		t.Fatalf("archiveRecheck on #012: chats=%v n=%d rem=%v err=%v", chats, n, curBad.Recheck, err)
 	}
 }

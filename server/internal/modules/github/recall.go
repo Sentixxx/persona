@@ -1,10 +1,12 @@
 package github
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"time"
@@ -91,13 +93,13 @@ func (c *Connector) recallGone(ctx context.Context, repo string, number int, id 
 	}
 	code, err := look(commentPath(repo, id))
 	switch {
-	case err == nil:
+	case err == nil && code == http.StatusOK:
 		return fmt.Errorf("GitHub would not delete the comment and it is still there: %w", notFound)
 	case code != http.StatusNotFound:
 		return unknown("it could not be looked up to tell", err)
 	}
 	code, err = look(fmt.Sprintf("/repos/%s/issues/%d", repo, number))
-	if err != nil && code != http.StatusGone {
+	if (err != nil || code != http.StatusOK) && code != http.StatusGone {
 		return unknown(fmt.Sprintf("%s#%d cannot be read to tell whether the comment was deleted", repo, number), err)
 	}
 	return nil
@@ -108,9 +110,10 @@ func recallTarget(raw json.RawMessage) (string, int, error) {
 	var t struct {
 		Ref string `json:"ref"`
 	}
-	if json.Unmarshal(raw, &t) == nil {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if dec.Decode(&t) == nil && dec.Decode(&struct{}{}) == io.EOF {
 		if m := threadRef.FindStringSubmatch(t.Ref); m != nil && validRepo(m[1]) {
-			if n, err := strconv.Atoi(m[2]); err == nil && n > 0 {
+			if n, err := strconv.Atoi(m[2]); err == nil && n > 0 && strconv.Itoa(n) == m[2] {
 				return m[1], n, nil
 			}
 		}
