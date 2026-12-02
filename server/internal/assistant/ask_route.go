@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
@@ -201,6 +202,130 @@ func screenDecisionClass(ix proto.Interaction) proto.DecisionClass {
 		return proto.DecisionInPerson
 	}
 	return ""
+}
+
+// ownerTurnQuestion is an Agent question the owner answers on the spot. They started this turn, and no open Persona
+// task supervises the session (#18627 keeps #17771 for a turn the owner is in). A task-supervised Agent's question
+// stays with its supervisor. Missing turn evidence is not the owner. ask_user keeps its own decision-rights path.
+// A command approval, a folder-trust prompt and a delete warning keep theirs.
+func (s *Service) ownerTurnQuestion(ctx context.Context, ix proto.Interaction) bool {
+	if !agentQuestionForOwner(ix) {
+		return false
+	}
+	if s.openTaskSupervises(ctx, ix.MachineID, ix.SessionID) {
+		return false
+	}
+	in := s.permissionTurnInput(ctx, ix)
+	return in.err == nil && in.owner
+}
+
+// claimOwnerTurnQuestion stamps the ledger source and reports whether announce should hand ix to the owner.
+func (s *Service) claimOwnerTurnQuestion(ix proto.Interaction) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if !s.ownerTurnQuestion(ctx, ix) {
+		return false
+	}
+	s.cardAsks.Store(ix.ID, cardOwnerTurnQuestion)
+	return true
+}
+
+// agentQuestionForOwner is a question the owner can answer in the conversation: a hook AskUserQuestion, or the same
+// dialog read off the terminal. Not a secret, a private turn, a command approval, or a structured owner grant.
+func agentQuestionForOwner(ix proto.Interaction) bool {
+	if secretOrForm(ix) || ix.Private || ix.OutwardWrite || ix.OwnerProposal || ix.ApprovalBatchID != "" {
+		return false
+	}
+	switch ix.Kind {
+	case proto.IxQuestion:
+		return ix.ToolName != "ask_user" && len(ix.Questions) > 0
+	case proto.IxScreen:
+		return ownerQuestionScreen(ix)
+	default:
+		return false
+	}
+}
+
+// ownerQuestionScreen is a parsed terminal question with nothing about a command. Folder trust, bypass permissions
+// and a delete warning stay on their own decision classes.
+func ownerQuestionScreen(ix proto.Interaction) bool {
+	d := ix.Dialog
+	if d == nil || strings.TrimSpace(d.Command) != "" || d.Risk == screen.RiskDelete {
+		return false
+	}
+	for _, o := range d.Options {
+		label := strings.ToLower(strings.TrimSpace(o.Label))
+		if label == "yes, i trust this folder" || label == "yes, allow external imports" {
+			return false
+		}
+		if label == "yes, i accept" && strings.Contains(d.Detail+" "+d.Question, "Bypass Permissions mode") {
+			return false
+		}
+	}
+	return supervisedScreen(ix)
+}
+
+// openTaskSupervises reports whether an open Persona task supervises machine/session. A failure to load the tasks
+// counts as supervised, so a question is not taken for the owner when its task cannot be read.
+func (s *Service) openTaskSupervises(ctx context.Context, machine, sessionID string) bool {
+	if machine == "" || sessionID == "" {
+		return false
+	}
+	if s.ensureTodosLoaded(ctx) != nil {
+		return true
+	}
+	t, found := s.todoOfSession(ctx, s.canonical(machine), sessionID)
+	if !found || t.Supervision == nil {
+		return false
+	}
+	switch t.Supervision.state(t) {
+	case reviewAccepted, reviewCancelled:
+		return false
+	default:
+		return true
+	}
+}
+
+// questionTexts are the question wordings on ix, lower-cased, for telling two cards of one ask apart.
+func questionTexts(ix proto.Interaction) []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(t string) {
+		t = strings.ToLower(strings.TrimSpace(t))
+		if t == "" || seen[t] {
+			return
+		}
+		seen[t] = true
+		out = append(out, t)
+	}
+	for _, q := range ix.Questions {
+		add(q.Question)
+		add(q.Header)
+	}
+	if ix.Dialog != nil {
+		add(ix.Dialog.Question)
+	}
+	return out
+}
+
+// questionTextsOverlap reports whether two cards ask the same thing. A short fragment does not count: a header of a
+// few letters would match an unrelated question.
+func questionTextsOverlap(a, b []string) bool {
+	for _, x := range a {
+		for _, y := range b {
+			if x == y {
+				return true
+			}
+			short, long := x, y
+			if len(long) < len(short) {
+				short, long = long, short
+			}
+			if utf8.RuneCountInString(short) >= 8 && strings.Contains(long, short) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // approvalWordsDecisionClass maps the owner-decision risk words shared by userScreen and userApproval

@@ -412,24 +412,26 @@ type Service struct {
 	taskSpaces               taskSpaceBook // task_space.go: herdr leader-task placement and ownership
 	questions                questions     // tools.go (ask_user)
 	// deadlineSweeping: a sweep of the decisions past their deadline is running (decision_deadline.go).
-	deadlineSweeping atomic.Bool
-	askTodos         askTodoBook       // ask_todo.go: the questions nobody answered, now to-dos
-	askLaters        askLaterBook      // ask_later.go: the questions asked without waiting, still out
-	approvals        approvalBook      // approval_clarify.go: clarified prepared approvals and their result delivery
-	detached         detachedGrantBook // approval_detached.go: one-time continuation grants for command gates
-	cards            cardLedger        // card_layers.go: the cards pushed to the owner, counted by day, source and which of the six kinds
-	cardAsks         sync.Map          // card_layers.go: the source of each card ask has up (interaction id → source)
-	live             contextState      // context.go
-	views            rulebookViews     // rulebook_materialize.go: the managed rulebooks' copies on computers
-	todos            todoBook          // todos.go
-	work             workBook          // agents_work.go: the Agents business
-	reply            replyBook         // agents_reply.go: the reminders of questions left unanswered
-	chans            channelsBook      // channels.go
-	tposts           threadPoster      // the lark module's thread_posts.go: what a todo tells its chat thread
-	lark             larkLayer         // lark.go: the lark module's layer, the outbound channel port (s.chat())
-	tevents          todoEvents        // todo_events.go: what the extensions are told of the todos
-	tpush            todosPush         // todos.go: the {"type":"todos"} waiting for the rest of its write
-	directions       directionBook     // directions.go: the leaders' records and what the extensions were told of them
+	deadlineSweeping   atomic.Bool
+	askTodos           askTodoBook                  // ask_todo.go: the questions nobody answered, now to-dos
+	askLaters          askLaterBook                 // ask_later.go: the questions asked without waiting, still out
+	approvals          approvalBook                 // approval_clarify.go: clarified prepared approvals and their result delivery
+	detached           detachedGrantBook            // approval_detached.go: one-time continuation grants for command gates
+	cards              cardLedger                   // card_layers.go: the cards pushed to the owner, counted by day, source and which of the six kinds
+	cardAsks           sync.Map                     // card_layers.go: the source of each card ask has up (interaction id → source)
+	ownerQuestionMu    sync.Mutex                   // fleet_ix.go: ownerQuestionRings
+	ownerQuestionRings map[string]ownerQuestionRing // machine+"\x00"+session → the owner question already pushed
+	live               contextState                 // context.go
+	views              rulebookViews                // rulebook_materialize.go: the managed rulebooks' copies on computers
+	todos              todoBook                     // todos.go
+	work               workBook                     // agents_work.go: the Agents business
+	reply              replyBook                    // agents_reply.go: the reminders of questions left unanswered
+	chans              channelsBook                 // channels.go
+	tposts             threadPoster                 // the lark module's thread_posts.go: what a todo tells its chat thread
+	lark               larkLayer                    // lark.go: the lark module's layer, the outbound channel port (s.chat())
+	tevents            todoEvents                   // todo_events.go: what the extensions are told of the todos
+	tpush              todosPush                    // todos.go: the {"type":"todos"} waiting for the rest of its write
+	directions         directionBook                // directions.go: the leaders' records and what the extensions were told of them
 
 	lreports                 leaderReportBook  // leader_reports.go: what the leaders' tasks were reported as
 	outbound                 outboundOnce      // outbound_once.go: one card per hand-off the owner is asked about, none again once allowed

@@ -143,9 +143,11 @@ func orcaOwnerItemCard(ix proto.Interaction) bool {
 	return strings.HasPrefix(ix.ID, "orcaitem_")
 }
 
-// announce puts a new card on the apps (through the hub), pushes it, and gives it to the channels. A supervised task's
-// parsed terminal question, and its other eligible cards when leaders are configured, go to the supervising conversation
-// first (ask_route.go); a question the assistant may answer for the user goes to it first (fleet_delegate.go).
+// announce puts a new card on the apps (through the hub), pushes it, and gives it to the channels. A question in a
+// turn the owner started, with no task supervising the agent, stays with the owner (ask_route.go ownerTurnQuestion).
+// A supervised task's parsed terminal question, and its other eligible cards when leaders are configured, go to the
+// supervising conversation first (ask_route.go); a question the assistant may answer for the user goes to it first
+// (fleet_delegate.go).
 func (s *Service) announce(ix proto.Interaction) {
 	// The owner answers this in Orca. Do not delegate it, route it to a supervisor, or fold a quiet task's
 	// copy into the main conversation: an answer from there cannot be written back.
@@ -166,6 +168,12 @@ func (s *Service) announce(ix proto.Interaction) {
 		s.tellApps(ix) // Retain the card for explicit inspection without routing it into Assistant context.
 		return
 	}
+	// The owner is in this turn and no task supervises the agent. Do not relay the question, and do not let a
+	// word list call it an outward send. The source stamped here is what the ledger records.
+	if s.claimOwnerTurnQuestion(ix) {
+		s.tell(ix)
+		return
+	}
 	if s.routeAsk(ix) {
 		return
 	}
@@ -177,6 +185,135 @@ func (s *Service) announce(ix proto.Interaction) {
 		return
 	}
 	s.tell(ix)
+}
+
+// ownerQuestionRingFor is how long a pushed owner-turn question still counts as that session's open ask after its
+// card has left the pending map. A hook card that replaces the terminal dialog arrives in this window and must not
+// ring again. A later, different question is not held back past it.
+const ownerQuestionRingFor = 2 * time.Minute
+
+// ownerQuestionRing is the owner question already pushed for one session.
+type ownerQuestionRing struct {
+	id      string
+	toolUse string
+	texts   []string
+	at      time.Time
+}
+
+func ownerQuestionSessionKey(ix proto.Interaction) string {
+	if ix.SessionID == "" {
+		return ""
+	}
+	return ix.MachineID + "\x00" + ix.SessionID
+}
+
+// ownerAskRelation is how a new owner-turn card relates to the one already pushed for that session.
+type ownerAskRelation int
+
+const (
+	ownerAskHold      ownerAskRelation = iota // the same ask: do not ring
+	ownerAskPush                              // a different ask: ring, and remember this card
+	ownerAskCheckLive                         // the same wording, past the window: ring only if the remembered card is gone
+)
+
+// takeOwnerQuestionPush reports whether ix should ring. The first card of an owner-turn question does. A second card
+// for the same ask — the same tool call, or the hook that replaces the terminal dialog — does not.
+// ownerQuestionMu is never held across fleet.mu: a live-card check drops the ring lock first.
+func (s *Service) takeOwnerQuestionPush(ix proto.Interaction) bool {
+	if s.inputCardSource(ix, false) != cardOwnerTurnQuestion {
+		return true
+	}
+	key := ownerQuestionSessionKey(ix)
+	if key == "" {
+		return true
+	}
+	for {
+		now := time.Now()
+		s.ownerQuestionMu.Lock()
+		if s.ownerQuestionRings == nil {
+			s.ownerQuestionRings = map[string]ownerQuestionRing{}
+		}
+		ring, ok := s.ownerQuestionRings[key]
+		if !ok {
+			s.ownerQuestionRings[key] = newOwnerQuestionRing(ix, now)
+			s.ownerQuestionMu.Unlock()
+			return true
+		}
+		switch ownerAskRelationOf(ring, ix, now) {
+		case ownerAskPush:
+			s.ownerQuestionRings[key] = newOwnerQuestionRing(ix, now)
+			s.ownerQuestionMu.Unlock()
+			return true
+		case ownerAskHold:
+			s.ownerQuestionRings[key] = ring.takenBy(ix)
+			s.ownerQuestionMu.Unlock()
+			return false
+		}
+		remembered := ring.id
+		s.ownerQuestionMu.Unlock()
+		s.fleet.mu.Lock()
+		_, live := s.fleet.interactions[remembered]
+		s.fleet.mu.Unlock()
+		s.ownerQuestionMu.Lock()
+		ring, ok = s.ownerQuestionRings[key]
+		if !ok || ring.id != remembered {
+			s.ownerQuestionMu.Unlock()
+			continue
+		}
+		if live {
+			s.ownerQuestionRings[key] = ring.takenBy(ix)
+			s.ownerQuestionMu.Unlock()
+			return false
+		}
+		s.ownerQuestionRings[key] = newOwnerQuestionRing(ix, now)
+		s.ownerQuestionMu.Unlock()
+		return true
+	}
+}
+
+func newOwnerQuestionRing(ix proto.Interaction, now time.Time) ownerQuestionRing {
+	return ownerQuestionRing{id: ix.ID, toolUse: ix.ToolUseID, texts: questionTexts(ix), at: now}
+}
+
+// takenBy keeps the remembered wording and moves the ring onto ix, the card now open for that ask.
+func (ring ownerQuestionRing) takenBy(ix proto.Interaction) ownerQuestionRing {
+	ring.id = ix.ID
+	if ix.ToolUseID != "" {
+		ring.toolUse = ix.ToolUseID
+	}
+	return ring
+}
+
+// ownerAskRelationOf reports whether ring is the same ask as ix. Two different tool calls are different asks. The
+// same wording within ownerQuestionRingFor is the same ask. Past that window the caller checks the pending map.
+func ownerAskRelationOf(ring ownerQuestionRing, ix proto.Interaction, now time.Time) ownerAskRelation {
+	if ring.toolUse != "" && ix.ToolUseID != "" && ring.toolUse != ix.ToolUseID {
+		return ownerAskPush
+	}
+	sameTool := ring.toolUse != "" && ring.toolUse == ix.ToolUseID
+	if !sameTool && !questionTextsOverlap(ring.texts, questionTexts(ix)) {
+		return ownerAskPush
+	}
+	if sameTool || now.Sub(ring.at) <= ownerQuestionRingFor {
+		return ownerAskHold
+	}
+	return ownerAskCheckLive
+}
+
+// clearOwnerQuestionRing forgets a session's open ask when the card that owns the ring was answered or expired.
+// A successor that already took the ring is left in place.
+func (s *Service) clearOwnerQuestionRing(ix proto.Interaction) {
+	key := ownerQuestionSessionKey(ix)
+	if key == "" {
+		return
+	}
+	s.ownerQuestionMu.Lock()
+	defer s.ownerQuestionMu.Unlock()
+	ring, ok := s.ownerQuestionRings[key]
+	if !ok || ring.id != ix.ID {
+		return
+	}
+	delete(s.ownerQuestionRings, key)
 }
 
 // tell is announce once nothing is in the way: the card on the apps, the push, the channels, or the main conversation
@@ -213,7 +350,7 @@ func (s *Service) tellUser(ix proto.Interaction, push bool) {
 		return
 	}
 	s.recordConfirmationNotification(ix)
-	if push && !s.muted(ix.MachineID, ix.SessionID) {
+	if push && !s.muted(ix.MachineID, ix.SessionID) && s.takeOwnerQuestionPush(ix) {
 		s.notifyInteraction(ix, s.machineName(ix.MachineID), s.linkCovers(ix))
 		s.armPendingReminder(ix)
 		go s.threadAgentAsks(ix) // and the topic of the todo this agent works on, if it has one
@@ -1838,6 +1975,16 @@ func (s *Service) finished(p *pending) {
 		how.Reason = proto.DismissedInChat
 	}
 	s.channelsEnded(ix, how)
+	// An owner answer or an expiry ends the ask. A replacement (the hook card after the terminal dialog) leaves the
+	// ring, so the successor does not ring again.
+	if p.claimed || p.expired || p.answeredBy != "" {
+		s.clearOwnerQuestionRing(ix)
+	}
+	if v, ok := s.cardAsks.Load(ix.ID); ok {
+		if src, _ := v.(string); src == cardOwnerTurnQuestion {
+			s.cardAsks.Delete(ix.ID)
+		}
+	}
 	// the app marks a question the assistant answered, and why (docs/assistant/assistant.md)
 	s.tellResolved(done)
 	s.publishSessions(ix.MachineID)

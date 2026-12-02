@@ -2427,7 +2427,12 @@ native OS elicitations and owner-only terminal dialogs) stamp `proto.DecisionCla
 incoming runtime and node cards so untrusted callers cannot spoof it); owner-subscribed alerts and reminders (`todo_remind`,
 `health_water`, `page_alert`, `minutes_ready`, `day_recap`, `brief_fallback`, `agent_done`, `weekly_review`) are kind 7; everything else —
 untagged pushes, untagged `persona_settings`, unclassified `ask_user`, internal Agent approvals, plans and questions, and
-`confirmOutbound` included — stays 0, and every push of kind 0 is a bug. An unconfirmed supervision delivery
+`confirmOutbound` included — stays 0, and every push of kind 0 is a bug. An Agent question raised in a turn the owner
+started, when no open task supervises that session, is `owner_turn_question` (kind 2): only the owner knows the answer,
+because they are the one in the turn, and the kind is that source constant. One question is one card, so a dialog that
+mixes a direction with a fact only the owner knows stays kind 2, and words that would otherwise mark an outward send do
+not. The same question is pushed once; a second card for that ask does not ring again. A question from an Agent an open
+task supervises stays `agent_question` and goes to its supervisor, with no owner push. An unconfirmed supervision delivery
 (`reportSupervisionUnconfirmed`) is not one of the six: the stuck head is retired and the notice is kept, without a
 push, for the conversation `nonOwnerCardTarget` names. A test holds every source constant to having a
 kind. Counts are

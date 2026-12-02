@@ -429,6 +429,10 @@ func (s *Service) toolInteractionAnswer(ctx context.Context, self string, args j
 			s.workEvent(ix.MachineID, ix.SessionID, "ask_supervisor_answered", map[string]any{"by": self, "card": ix.ID, "kind": ix.Kind})
 			return "Answered as the designated supervisor.", nil
 		}
+		// The owner is in this turn (#18627, #17771). The main conversation does not answer it for them.
+		if s.inputCardSource(ix, false) == cardOwnerTurnQuestion {
+			return "", errors.New("the owner is in this turn; only they answer this question")
+		}
 	}
 	am, c, err := s.findAgent(ctx, a.Machine, a.SessionID)
 	if err != nil {

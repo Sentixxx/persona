@@ -123,6 +123,7 @@ const (
 	cardOwnerMoney           = "owner_money"           // trusted server-produced owner decision card: money
 	cardOwnerIrreversible    = "owner_irreversible"    // trusted server-produced owner decision card: irreversible, never said
 	cardOwnerInPerson        = "owner_in_person"       // trusted server-produced owner decision card: only the owner in person
+	cardOwnerTurnQuestion    = "owner_turn_question"   // an Agent's question in a turn the owner started, with no task supervising the session
 )
 
 // cardCategories is each source's kind: 1-6 for owner decisions, 7 for owner-subscribed alerts/reminders,
@@ -140,6 +141,7 @@ var cardCategories = map[string]int{
 	cardAskEscalatedOwnerKnows: cardCatOwnerKnows,
 	cardSettingsOwnerKnows:     cardCatOwnerKnows,
 	cardOwnerKnows:             cardCatOwnerKnows,
+	cardOwnerTurnQuestion:      cardCatOwnerKnows, // the owner is in the turn: a supervisor who is not cannot answer it
 
 	// 3, outward as the owner: a connector's write (mail, a chat message, a comment) goes out under their name.
 	cardOutboundWrite:       cardCatOutward,
