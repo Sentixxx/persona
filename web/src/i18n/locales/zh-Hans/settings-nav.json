@@ -40,6 +40,8 @@
   "tab_knowledge": "知识库选择",
   "hint_knowledge": "Persona 读取和保存哪些聊天与文档",
   "tab_profile": "助手资料",
+  "tab_routing": "项目与路由",
+  "hint_routing": "项目主管、无项目统一主管、定时任务归属与分拣路由",
   "hint_avatar": "Persona 的名称和头像，在各设备间同步",
   "group_device": "这台设备",
   "group_hub": "Hub",

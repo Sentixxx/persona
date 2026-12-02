@@ -38,6 +38,7 @@ import { ChannelAliasNote, launcherWriteFailed } from "./settings/ChannelAliasNo
 import { SidebarPagesGroup } from "./settings/SidebarPages";
 import { StartPageGroup } from "./settings/StartPage";
 import { AssistantSettings } from "./settings/AssistantSettings";
+import { SessionRoutingSettings } from "./settings/SessionRoutingSettings";
 import { PersonaPicker } from "./assistant/PersonaPicker";
 import { ShortcutSettings } from "./settings/ShortcutSettings";
 import { NotificationSettings } from "./settings/NotificationSettings";
@@ -535,6 +536,7 @@ export function Settings({ onToggleSidebar }: { onToggleSidebar: () => void }) {
   const pageKey = ASSISTANT_TABS.has(tab) ? `${tab}@${namedManager ?? linkedManager ?? targetManager}` : tab;
   const widePage =
     (onExtensionPage && extensionPageWide) ||
+    tab === "routing" ||
     tab === "integrations" ||
     tab === "channels" ||
     tab === "connectors" ||
@@ -570,6 +572,7 @@ export function Settings({ onToggleSidebar }: { onToggleSidebar: () => void }) {
                 <Button tone="quiet" icon="chevronLeft" aria-label={backLabel} onClick={goBack} className="-ml-2 mb-3">{TAB_INFO.advanced.label}</Button>
               )}
               {tab === "persona" && <AssistantProfile manager={linkedManager} />}
+              {tab === "routing" && <SessionRoutingSettings manager={manager} />}
               {tab === "avatar" && (
                 <Group title={t("settings.avatar")} footer={t("settings.avatar_footer")} anchor="avatar">
                   <PersonaPicker onExtensions={() => pick("extensions")} />

@@ -89,7 +89,7 @@ func sessionRoutingTriageSystemPrompt(lang, extraRules string) string {
 	base := `You are a stateless session triage router for Persona. Classify a single coding-agent session into JSON with no extra text.
 
 Responsibilities:
-1. Level-1.5 fallback routing: ONLY when session.assigned_master is empty and masters is non-empty, choose the single best matching master id for direction_id, or "" if it belongs to the main assistant (cross-project, general, or unclear). Never invent an id not in masters. If session.assigned_master is already set, echo it as direction_id.
+1. Level-1.5 fallback routing: ONLY when session.assigned_master is empty and masters is non-empty, choose the single best matching master id for direction_id (using each master's project_name, folders, and notes/description). Prefer a matching specific project master first; if the session does not belong to any specific project, choose the master with is_general=true when present, or "" to fall back to the main assistant. Never invent an id not in masters. If session.assigned_master is already set, echo it as direction_id.
 2. Level-2 secondary classification:
    - category: one of "feature", "bugfix", "review_ci", "ops", "research", "question", "noise".
    - topic: concise sub-topic tag inside the project (max 32 chars, e.g. "sidebar-ui", "ci-flaky", "pr-review").

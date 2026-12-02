@@ -345,6 +345,7 @@ func (s *Service) scopeSnapshotAgents(ctx context.Context, snap prompts.Snapshot
 	settings := s.settings(ctx)
 	if scope != "" && !background {
 		isLead := s.isLeader(ctx, scope)
+		routingSnap := s.newSessionRoutingSnapshot(ctx)
 		keep := func(list []prompts.SnapshotAgent) []prompts.SnapshotAgent {
 			var out []prompts.SnapshotAgent
 			for _, a := range list {
@@ -356,13 +357,17 @@ func (s *Service) scopeSnapshotAgents(ctx context.Context, snap prompts.Snapshot
 					out = append(out, a)
 					continue
 				}
-				if a.EscalateMain && a.RouteDirection != "" && slices.Contains(cfg.MasterEscalations[a.RouteDirection], scope) {
+				if a.EscalateMain && a.RouteDirection != "" && slices.Contains(routingSnap.escalationsForMaster(a.RouteDirection), scope) {
 					out = append(out, a)
 				}
 			}
 			return out
 		}
-		if isLead || len(cfg.MasterEscalations) > 0 || slices.ContainsFunc(cfg.Rules, func(r SessionRouteRule) bool { return len(r.ReportTo) > 0 }) {
+		hasMultiTarget := len(cfg.MasterEscalations) > 0 ||
+			len(cfg.GeneralEscalations) > 0 ||
+			slices.ContainsFunc(cfg.Rules, func(r SessionRouteRule) bool { return len(r.ReportTo) > 0 }) ||
+			slices.ContainsFunc(cfg.Projects, func(p RoutingProject) bool { return len(p.ReportTo) > 0 || len(p.EscalationTargets) > 0 })
+		if isLead || hasMultiTarget {
 			snap.Needs = keep(snap.Needs)
 			snap.Unread = keep(snap.Unread)
 			snap.Awaiting = keep(snap.Awaiting)
