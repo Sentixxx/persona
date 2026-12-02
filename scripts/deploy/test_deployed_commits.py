@@ -127,6 +127,56 @@ class DeployedCommitsTest(unittest.TestCase):
         self.assertIn("--repo", run.stderr)
         self.assertFalse(os.path.exists(self.base / "g.txt"))
 
+    def test_since_supports_utc_z_defaults_naive_to_utc_and_rejects_bad_values(self):
+        self.git("checkout", "-q", "-b", "utc-boundary", "main")
+        early_utc = self.commit("feat: early UTC commit", "2026-11-08T02:00:00+00:00")
+        later_utc = self.commit("feat: later UTC commit", "2026-11-08T12:00:00+00:00")
+        self.assertTrue(later_utc)
+        out = self.base / "since.txt"
+        west_env = dict(self.env, TZ="UTC+8")  # POSIX TZ: 8 hours west of UTC (UTC-08:00)
+        for flag in ("2026-11-08T00:00:00Z", "2026-11-08T00:00:00", "2026-11-08"):
+            run = subprocess.run(
+                [sys.executable, "-I", str(SCRIPT), "--out", str(out), "--no-open-prs", "--since", flag],
+                cwd=self.repo, env=west_env, capture_output=True, text=True,
+            )
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertIn(f"{early_utc} feat: early UTC commit", out.read_text().splitlines())
+
+        bad = self.run_script("--out", str(self.base / "bad-since.txt"), "--no-open-prs", "--since", "not-a-date")
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertIn("--since", bad.stderr)
+        self.assertNotIn("Traceback", bad.stderr)
+
+    def test_remote_url_anchoring_and_dot_repo_rejection(self):
+        out = self.base / "remote.txt"
+        for valid_url in ("ssh://github.com:22/Owner/Repo.git", "github.com:Owner/Repo.git"):
+            self.git("remote", "set-url", "origin", valid_url)
+            run = self.run_script("--out", str(out), "--no-open-prs")
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertIn("# repo: owner/repo", out.read_text().splitlines())
+
+        for bad_url in (
+            "https://notgithub.com/Owner/Repo.git",
+            "https://mirror.example.com/github.com/Owner/Repo.git",
+            "git@notgithub.example.com:Owner/Repo.git",
+        ):
+            self.git("remote", "set-url", "origin", bad_url)
+            bad = self.run_script("--out", str(self.base / "bad-remote.txt"), "--no-open-prs")
+            self.assertNotEqual(bad.returncode, 0, bad_url)
+            self.assertIn("--repo", bad.stderr)
+
+        for bad_repo in ("./..", "../repo", "owner/.."):
+            bad = self.run_script("--out", str(self.base / "bad-repo.txt"), "--no-open-prs", "--repo", bad_repo)
+            self.assertNotEqual(bad.returncode, 0, bad_repo)
+
+    def test_pr_argument_rejects_bad_numbers_and_malformed_explicit_shas(self):
+        self.fake_gh({"headRefOid": self.head})
+        for bad_pr in ("0", "##31", "²", "31=", "31=not-a-sha", "#31=1234"):
+            bad = self.run_script("--out", str(self.base / "bad-pr.txt"), "--no-open-prs", "--pr", bad_pr)
+            self.assertNotEqual(bad.returncode, 0, bad_pr)
+            self.assertIn("--pr", bad.stderr)
+        self.assertFalse((self.bin / "calls").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

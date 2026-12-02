@@ -39,11 +39,40 @@ def git(*args, check=True):
     return run
 
 
+REMOTE_RE = re.compile(
+    r"^(?:(?:https?|git)://(?:[^/@\s]+@)?github\.com/"
+    r"|ssh://(?:[^/@\s]+@)?github\.com(?::[0-9]+)?/"
+    r"|(?:[^/:@\s]+@)?github\.com:)"
+    r"([^/\s:]+)/([^/\s]+?)(?:\.git)?/?$",
+    re.IGNORECASE,
+)
+
+
 def repo_of_remote():
     """owner/name of the origin remote on GitHub ("" when it is not one)."""
     url = git("remote", "get-url", "origin", check=False).stdout.strip()
-    m = re.search(r"github\.com[:/]([^/\s]+)/([^/\s]+?)(?:\.git)?/?$", url)
+    m = REMOTE_RE.fullmatch(url)
     return f"{m.group(1)}/{m.group(2)}".lower() if m else ""
+
+
+def _valid_repo(repo):
+    if not re.fullmatch(r"[a-z0-9_.-]+/[a-z0-9_.-]+", repo):
+        return False
+    owner, name = repo.split("/", 1)
+    return owner not in {".", ".."} and name not in {".", ".."}
+
+
+def parse_since(raw):
+    text = raw.strip()
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    try:
+        dt = datetime.datetime.fromisoformat(text)
+    except ValueError:
+        sys.exit(f"deployed-commits: --since {raw}: invalid ISO 8601 timestamp")
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=datetime.timezone.utc)
+    return dt.timestamp()
 
 
 def deployed_by(commit, head, base):
@@ -83,16 +112,21 @@ def pr_heads(repo, named, open_prs):
             if isinstance(pr, dict) and pr.get("number") and pr.get("headRefOid"):
                 heads[int(pr["number"])] = str(pr["headRefOid"]).lower()
     for spec in named:
-        number, _, sha = spec.partition("=")
-        if not number.lstrip("#").isdigit():
+        number, sep, sha = spec.partition("=")
+        digits = number[1:] if number.startswith("#") else number
+        if not re.fullmatch(r"[1-9][0-9]*", digits):
             sys.exit(f"deployed-commits: --pr {spec}: give <N> or <N>=<head sha>")
-        if not sha:
-            view = gh_json("pr", "view", number.lstrip("#"), "-R", repo, "--json", "headRefOid")
-            sha = (view or {}).get("headRefOid", "") if isinstance(view, dict) else ""
+        if sep:
+            sha = sha.strip().lower()
+            if not re.fullmatch(r"[0-9a-f]{40}", sha):
+                sys.exit(f"deployed-commits: --pr {spec}: give <N> or <N>=<head sha>")
+        else:
+            view = gh_json("pr", "view", digits, "-R", repo, "--json", "headRefOid")
+            sha = str((view or {}).get("headRefOid", "") if isinstance(view, dict) else "").strip().lower()
             if not sha:
-                print(f"deployed-commits: PR #{number.lstrip('#')}: its head could not be read, left out", file=sys.stderr)
+                print(f"deployed-commits: PR #{digits}: its head could not be read, left out", file=sys.stderr)
                 continue
-        heads[int(number.lstrip("#"))] = sha.strip().lower()
+        heads[int(digits)] = sha
     return heads
 
 
@@ -109,9 +143,9 @@ def main():
     a = ap.parse_args()
     commit = git("rev-parse", "--verify", f"{a.commit}^{{commit}}").stdout.strip()
     repo = (a.repo or repo_of_remote()).strip().lower().removesuffix(".git")
-    if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
+    if not _valid_repo(repo):
         sys.exit("deployed-commits: no GitHub repository: give --repo <owner>/<name>")
-    since = datetime.datetime.fromisoformat(a.since).timestamp() if a.since else None
+    since = parse_since(a.since) if a.since else None
     log = []
     for line in git("log", f"--max-count={max(1, a.max)}", "--format=%H %at %s", commit).stdout.splitlines():
         sha, at, subject = (line.split(" ", 2) + [""])[:3]
