@@ -299,6 +299,7 @@ func (u *updater) routes(api *http.ServeMux) {
 			u.settings.AutoNoticeSeen = *body.AutoNoticeSeen
 		}
 		err := u.saveLocked(r.Context())
+		publishSourceChange := false
 		if err != nil {
 			// Not saved: an update waiting for idle and the view sent to the apps keep acting on the stored choice.
 			u.settings = prev
@@ -307,6 +308,10 @@ func (u *updater) routes(api *http.ServeMux) {
 			u.releaseRead, u.refreshTried = time.Time{}, time.Time{}
 			u.setLocked("idle", "", "")
 			u.androidNote, u.behindNote = "", ""
+			if u.upgradeStatus != nil {
+				publishSourceChange = true
+				u.setUpgradeStatusLocked("", nil, u.upgradeStatus.Attempt)
+			}
 		}
 		u.mu.Unlock()
 		if err != nil {
@@ -315,6 +320,9 @@ func (u *updater) routes(api *http.ServeMux) {
 		}
 		if body.AutoUpdateNodes != nil {
 			u.h.queueDevicesConfig(*body.AutoUpdateNodes)
+		}
+		if publishSourceChange {
+			u.broadcastStatus()
 		}
 		writeJSON(w, u.viewIn(u.h.requestLang(r)))
 	})

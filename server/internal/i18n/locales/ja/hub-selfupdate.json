@@ -1,4 +1,9 @@
 {
+  "broadcast_busy": "進行中の作業",
+  "broadcast_error": "ハブの更新を完了できませんでした。詳細は更新設定を開いて確認してください。",
+  "broadcast_held": "ハブは更新前の手動確認を待っています。",
+  "broadcast_recovery": "ハブの復旧が必要です。ハブが動作するコンピュータで復旧手順を確認してください。",
+  "broadcast_unavailable": "ハブはこの配信元から更新をインストールできません。詳細は更新設定を開いて確認してください。",
   "err_cannot_cancel": "現在、この更新はキャンセルできません。",
   "err_cancel_history": "更新をキャンセルしましたが、履歴を保存できませんでした。",
   "err_development_detail": "更新は「{step}」で停止しました。{reason} 詳しくは update/development/{phase}.log を確認してください。",

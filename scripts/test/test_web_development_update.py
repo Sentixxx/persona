@@ -395,6 +395,7 @@ pathlib.Path({str(resumed)!r}).touch()
             "runtime-packages/bridge/assets", "cache/thumb", "logs/old", "run/pid", "hub.log.1",
             "node-attach.sock", "shell.lock", "resident.run", "backups/old.tar", "releases/dist",
             "update/development/old", "future-feature/large-file", "unknown.json", "docker/unrelated/state",
+            "controlled-upgrade/attempt.json", "managers/assistant/controlled-upgrade/recovery.json",
             "assistant-m-added-feature/unrelated", "tracks-m-abcdex/unrelated",
             "extensions/cache/packages/cached", "extensions/run/worker/state", "data/.search/index",
             "managers/assistant/cache/remote-images/image", "managers/assistant/manager.log",

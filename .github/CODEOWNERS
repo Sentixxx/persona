@@ -23,6 +23,7 @@
 /schema/core-paths.txt @chyroc @szupzj18
 /schema/module-classification.txt @chyroc @szupzj18
 /schema/module.schema.json @chyroc @szupzj18
+/schema/wire/hub-upgrade.schema.json @chyroc @szupzj18
 /scripts/ci/core-only-smoke.py @chyroc @szupzj18
 /scripts/ci/module-e2e.py @chyroc @szupzj18
 /scripts/ci/web_module_boundary_ratchet.py @chyroc @szupzj18
@@ -83,6 +84,7 @@
 /web/src/lib/agent-repos-core.ts @chyroc @szupzj18
 /web/src/lib/hub-notify.ts @chyroc @szupzj18
 /web/src/lib/hub-update.ts @chyroc @szupzj18
+/web/src/lib/hub-upgrade-wire.ts @chyroc @szupzj18
 /web/src/lib/hubs.ts @chyroc @szupzj18
 /web/src/lib/machine-diagnosis.ts @chyroc @szupzj18
 /web/src/lib/model-config.ts @chyroc @szupzj18

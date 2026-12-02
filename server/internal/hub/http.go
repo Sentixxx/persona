@@ -1849,6 +1849,16 @@ func (h *Hub) broadcastTo(typ string, b []byte, elicitation bool) {
 
 func (h *Hub) broadcastToApprovalMirror(typ string, b []byte, elicitation, approvalMirror bool) {
 	switch typ {
+	case string(proto.HubUpdateEventType):
+		var envelope updateBroadcastEnvelope
+		if json.Unmarshal(b, &envelope) != nil {
+			return
+		}
+		var err error
+		b, err = envelope.redacted(h.userLang())
+		if err != nil {
+			return
+		}
 	case "sessions", "interaction", "interaction_resolved": // what the Fleet activity is made of
 		h.live.changed()
 	}

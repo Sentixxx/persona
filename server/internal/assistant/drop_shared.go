@@ -69,6 +69,12 @@ func dropShared(ctx context.Context, home, shared string, yes bool, out io.Write
 	if b, err := theirs.Identity(ctx); err != nil || a == b {
 		return errors.New("the hub's database is the manager's own (or cannot be told apart): nothing dropped")
 	}
+	if err := requireSharedCleanupBaseline(ctx, mine, db.ManagerMigrationTrack()); err != nil {
+		return fmt.Errorf("the manager's database: %w", err)
+	}
+	if err := requireSharedCleanupBaseline(ctx, theirs, db.HubMigrationTrack(), db.ManagerMigrationTrack()); err != nil {
+		return fmt.Errorf("the hub's database: %w", err)
+	}
 	ownTables, err := mine.Tables(ctx)
 	if err != nil {
 		return err
@@ -100,9 +106,17 @@ func dropShared(ctx context.Context, home, shared string, yes bool, out io.Write
 		fmt.Fprintln(out, "Nothing dropped. With --yes they are dropped; a build from before switched back afterwards starts without the manager's data, and a hub from before hub_settings without its settings.")
 		return nil
 	}
-	if err := theirs.DropTables(ctx, drop); err != nil {
+	if err := theirs.DropLegacySharedTables(ctx, drop); err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "Dropped %d tables from the hub's database.\n", len(drop))
 	return nil
+}
+
+func requireSharedCleanupBaseline(ctx context.Context, database *db.DB, tracks ...db.MigrationTrack) error {
+	ledger, err := db.ReadMigrationLedger(ctx, database)
+	if err != nil {
+		return err
+	}
+	return ledger.RequireBaseline(tracks...)
 }

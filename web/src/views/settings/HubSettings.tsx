@@ -5,7 +5,7 @@ import { lazy, Suspense, useCallback, useEffect, useId, useRef, useState } from 
 import { ApiError, errorText } from "../../lib/api";
 import { ago } from "../../lib/format";
 import { formatDate, formatNumber, t } from "../../i18n";
-import { hubUpdate, setHubUpdateSettings, startHubUpdate, type HubUpdateBackup, type HubUpdateRecord, type HubUpdateStatus } from "../../lib/hub-update";
+import { hubUpdate, mergeRedactedHubUpdate, setHubUpdateSettings, startHubUpdate, type HubUpdateBackup, type HubUpdateRecord, type HubUpdateStatus } from "../../lib/hub-update";
 import {
   applyHubUpdateBackup, canCheckHubUpdate, cancelHubUpdate, channelTitle, checkHubUpdate, dockerSteps, hubUpdateBackups, hubUpdateHistory,
   latestWarning, recordTitle, recordTone, runningChannelOf, shouldAutoCheckAfterSourceSwitch, startLatestHubUpdate, updateFinished,
@@ -87,20 +87,23 @@ function HubUpdates() {
   const checkSeq = useRef(0);
   const opened = useRef(false);
 
-  const apply = useCallback((s: HubUpdateStatus) => {
+  const apply = useCallback((s: HubUpdateStatus, redacted = false) => {
     revision.current++;
     activeSource.current = s.source ?? "release";
     const finished = updateFinished(last.current, s.state);
     last.current = s.state;
     const now = Date.now();
-    setSnapshot(prev => ({ status: s, pipeline: observeHubUpdate(prev?.pipeline, s, now) }));
+    setSnapshot(prev => {
+      const status = redacted ? mergeRedactedHubUpdate(prev?.status, s) : s;
+      return { status, pipeline: observeHubUpdate(prev?.pipeline, status, now) };
+    });
     if (finished) hubUpdateHistory().then(setHistory, () => {});
   }, []);
 
   const load = useCallback(() => {
     const before = revision.current;
     setError("");
-    return hubUpdate()
+    return hubUpdate({ dedupe: false })
       .then((s) => {
         if (revision.current === before) apply(s);
         setError("");
@@ -134,13 +137,29 @@ function HubUpdates() {
   }, [status?.source, status?.state, status?.backup?.id, status?.development?.backup_directory, loadBackups]);
 
   useEffect(() => {
+    let refresh: AbortController | undefined;
     void load();
-    const off = onHubEvent("hub_update", (m) => m.update && apply(m.update as HubUpdateStatus));
+    const off = onHubEvent("hub_update", (m) => {
+      if (!m.update) return;
+      refresh?.abort();
+      const redacted = m.redacted === true;
+      apply(m.update as HubUpdateStatus, redacted);
+      if (!redacted) return;
+
+      const before = revision.current;
+      const request = new AbortController();
+      refresh = request;
+      // A GET started before this push can still be in flight.
+      void hubUpdate({ signal: request.signal, dedupe: false }).then((s) => {
+        if (!request.signal.aborted && revision.current === before) apply(s);
+      }, () => {});
+    });
     // a reconnect the hub could not resume (a restart into the new version, often): the hub_update pushes missed
     // meanwhile (confirming, updated, rolled back) are not replayed (#4954)
     const offHello = onHubEvent("hello", (m) => !isResumed(m) && void load());
     return () => {
       checkSeq.current++;
+      refresh?.abort();
       off();
       offHello();
     };
@@ -182,7 +201,7 @@ function HubUpdates() {
     async function poll() {
       const before = revision.current;
       try {
-        const next = await hubUpdate();
+        const next = await hubUpdate({ dedupe: false });
         if (!stopped && before === revision.current) apply(next);
       } catch {
         // Keep the last confirmed progress during a brief connection loss.

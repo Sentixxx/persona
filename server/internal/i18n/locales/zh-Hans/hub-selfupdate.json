@@ -1,4 +1,9 @@
 {
+  "broadcast_busy": "正在进行的工作",
+  "broadcast_error": "中枢未能完成更新。请打开更新设置查看详情。",
+  "broadcast_held": "中枢在更新前等待人工确认。",
+  "broadcast_recovery": "中枢需要恢复。请在中枢电脑上查看恢复指引。",
+  "broadcast_unavailable": "中枢无法从此来源安装更新。请打开更新设置查看详情。",
   "err_cannot_cancel": "当前无法取消更新。",
   "err_cancel_history": "更新已取消，但未能保存历史记录。",
   "err_development_detail": "更新在“{step}”时停止。{reason}详情见 update/development/{phase}.log。",

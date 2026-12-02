@@ -17,7 +17,8 @@ let scopeReads = 0;
 const snapshotEntryReads: Array<{ id: string; path?: string }> = [];
 let updateReads = 0;
 let readUpdate: (() => Promise<HubUpdateStatus>) | undefined;
-const events = new Map<string, (message: { update?: HubUpdateStatus }) => void>();
+type HubMessage = { update?: HubUpdateStatus; redacted?: boolean };
+const events = new Map<string, (message: HubMessage) => void>();
 const installedAt = "2026-11-13T00:23:47Z";
 const latestAt = "2026-11-14T10:24:58+08:00";
 const backupCommitAt = "2026-11-12T10:25:11Z";
@@ -124,7 +125,7 @@ vi.mock("../../lib/hub-update-settings", async (original) => ({
 }));
 vi.mock("../../lib/store", async (original) => ({
   ...await original<typeof import("../../lib/store")>(),
-  onHubEvent: (type: string, callback: (message: { update?: HubUpdateStatus }) => void) => {
+  onHubEvent: (type: string, callback: (message: HubMessage) => void) => {
     events.set(type, callback); return () => { events.delete(type); };
   },
   useStore: () => machines,
@@ -169,6 +170,13 @@ function pipelineNodes(list: "Update stages" | "Phase steps") {
 async function pushUpdate(next: Partial<HubUpdateStatus>) {
   status = { ...status, ...next };
   await act(async () => events.get("hub_update")!({ update: status }));
+}
+
+async function pushRedactedUpdate(full: HubUpdateStatus = status) {
+  const update = { ...full, update_url: undefined, update_url_from: undefined };
+  if (full.latest) update.latest = { ...full.latest, notes: undefined };
+  if (full.development) update.development = { ...full.development, backup_directory: undefined, backup_default_directory: undefined };
+  await act(async () => events.get("hub_update")!({ update, redacted: true }));
 }
 
 function historyGroup() {
@@ -364,6 +372,70 @@ it("ignores a delayed poll after a newer state push", async () => {
     respond(status);
   });
   expect(host.textContent).toContain("The snapshot failed.");
+});
+
+it("keeps the authorized backup folder and candidate notes while a redacted push refreshes them", async () => {
+  await mount("available", { latest: { version: "v2.0.0", build: 202611130001, newer: true, bad: false, notes: "Candidate notes" } });
+  let respond!: (value: HubUpdateStatus) => void;
+  readUpdate = () => new Promise(resolve => { respond = resolve; });
+
+  await pushRedactedUpdate();
+
+  const folder = host.querySelector<HTMLInputElement>('[data-settings-group="hub-dev-backup"] input')!;
+  expect(folder.value).toBe("/var/snapshots");
+  expect(folder.placeholder).toBe("/home/persona/.persona/update/development-backups");
+  expect(host.textContent).toContain("Candidate notes");
+  await act(async () => respond({ ...status, development: { ...status.development!, backup_directory: "/var/other-snapshots" } }));
+  expect(folder.value).toBe("/var/other-snapshots");
+});
+
+it("keeps the authorized update-source warning during a redacted push", async () => {
+  await mount("idle", {
+    source: "release", source_behind: true, update_url: "https://updates.example.com/dl", update_url_from: "hub.json",
+    latest: { version: "v1.0.0", build: 202611120001, newer: false, bad: false },
+  });
+  let respond!: (value: HubUpdateStatus) => void;
+  readUpdate = () => new Promise(resolve => { respond = resolve; });
+
+  await pushRedactedUpdate();
+
+  expect(host.textContent).toContain("Update source may have stopped");
+  expect(host.textContent).toContain("https://updates.example.com/dl");
+  expect(host.textContent).toContain("hub.json");
+  await act(async () => respond(status));
+});
+
+it.each(["release", "beta"] as const)("discards a delayed authorized refresh after a newer %s candidate push", async source => {
+  await mount("available", {
+    source: "release", latest: { version: "v2.0.0", build: 202611130001, newer: true, bad: false, notes: "Previous candidate notes" },
+  });
+  const responses: Array<(value: HubUpdateStatus) => void> = [];
+  readUpdate = () => new Promise(resolve => { responses.push(resolve); });
+  await pushRedactedUpdate();
+  const newer: HubUpdateStatus = {
+    ...status, source, state: "failed", error: "The new update failed.",
+    latest: { version: "v3.0.0-beta.1", build: 202611130002, newer: true, bad: false, notes: "New candidate notes" },
+  };
+
+  await pushRedactedUpdate(newer);
+
+  expect(host.textContent).toContain("v3.0.0-beta.1");
+  expect(host.textContent).not.toContain("Previous candidate notes");
+  expect(responses).toHaveLength(2);
+  await act(async () => responses[0](status));
+  expect(host.textContent).toContain("The new update failed.");
+  expect(host.textContent).not.toContain("Previous candidate notes");
+  await act(async () => responses[1](newer));
+  expect(host.textContent).toContain("New candidate notes");
+});
+
+it("continues to apply an older Hub's complete push without a refresh", async () => {
+  await mount("available", { latest: { version: "v2.0.0", build: 202611130001, newer: true, bad: false, notes: "Candidate notes" } });
+  expect(host.textContent).toContain("Candidate notes");
+  const reads = updateReads;
+  await pushUpdate({ latest: { ...status.latest!, notes: undefined } });
+  expect(host.textContent).not.toContain("Candidate notes");
+  expect(updateReads).toBe(reads);
 });
 
 it("selects Web development with independent computers and shows each assistant’s reported deployment", async () => {

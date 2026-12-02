@@ -57,7 +57,7 @@ class RuntimePathSpec(NamedTuple):
     scope: str = "runtime"
 
 
-BACKUP_POLICY_VERSION = 1
+BACKUP_POLICY_VERSION = 2
 PREVIOUS_WEB = "web.prev/"
 # The Hub generates Manager IDs with six hex digits after m-.
 MANAGER_ID_SUFFIX = "-m-" + "[0-9a-f]" * 6 + "/"
@@ -105,6 +105,7 @@ RUNTIME_PATH_SPECS = (
     RuntimePathSpec("managers/*/.lock", "excluded", False, False, "manager_config_lock", "The Manager configuration lock file on Windows."),
     RuntimePathSpec("managers/*/.manager-update.lock", "excluded", False, False, "manager_update_lock", "Process lock used by the Manager updater."),
     RuntimePathSpec("managers/*/.manager-updates/", "excluded", False, True, "manager_update_transactions", "Independent Manager update transactions and their retained preimages."),
+    RuntimePathSpec("managers/*/controlled-upgrade/", "excluded", False, True, "manager_controlled_upgrade", "The Manager's local controlled-upgrade journal and recovery checklist."),
     RuntimePathSpec("managers/*/update/development-manager/run.lock", "excluded", False, False, "manager_worker_lock", "Supervisor process lock for the Manager's development worker."),
     RuntimePathSpec("managers/*/update/development-manager/worker-*", "excluded", False, False, "manager_workers", "Per-process Manager worker coordination and staging."),
     RuntimePathSpec("managers/*/extensions/cache/", "excluded", False, False, "manager_extension_cache", "Download cache for a local Manager's extensions."),
@@ -123,6 +124,7 @@ RUNTIME_PATH_SPECS = (
     RuntimePathSpec("logs/", "excluded", False, False, "runtime_logs", "Local service diagnostics have their own lifecycle."),
     RuntimePathSpec("run/", "excluded", False, False, "runtime_processes", "Runtime sockets and live process coordination are recreated on restart."),
     RuntimePathSpec("update/", "excluded", False, True, "hub_update_files", "Hub updater staging, journals, and earlier development snapshots."),
+    RuntimePathSpec("controlled-upgrade/", "excluded", False, True, "controlled_upgrade", "The installation's local controlled-upgrade journal and recovery checklist."),
     RuntimePathSpec("backups/", "excluded", False, False, "prior_backups", "Previous backups and database exports have their own retention."),
     RuntimePathSpec("releases/", "excluded", False, True, "release_artifacts", "Retained release artifacts have their own distribution lifecycle."),
     RuntimePathSpec(PREVIOUS_WEB, "excluded", False, True, "previous_web", "Previous Web override. Only an active Web target or an explicitly configured source here is collected."),

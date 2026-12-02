@@ -1,0 +1,6 @@
+{
+  "preserve": "Keep the attempt record, backup, and saved programs. Copy the local evidence before making changes.",
+  "verify": "If recovery is blocked, keep all writers stopped. Check the backup manifest and the generation or commit receipt of each affected database.",
+  "restore": "Start a program verified to support the recorded generations, or restore every affected database, configuration and keys from the same verified backup before starting the previous programs.",
+  "locate": "If any material is missing, locate the corresponding backup and verify its inventory before continuing. Ask the operator to confirm the recovery plan."
+}

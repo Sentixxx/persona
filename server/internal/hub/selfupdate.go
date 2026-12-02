@@ -19,6 +19,7 @@ import (
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/operations/backup"
 	"github.com/nwverse/persona/server/internal/osproc"
+	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/update"
 )
 
@@ -148,6 +149,7 @@ type updater struct {
 
 	developmentProgress *update.DevelopmentProgress // protected by mu, like the phase
 	developmentStarted  time.Time
+	upgradeStatus       *proto.HubUpgradeStatus // immutable snapshot, protected by mu
 
 	// refreshing is held by the one request reading latest.json for an install script (freshRelease); refreshTried
 	// is when one last did. releaseRead is when release was read: a read that worked (lastCheck is when the hub last
@@ -744,6 +746,7 @@ type updateView struct {
 	Image           *imageView                `json:"image,omitempty"` // a Docker hub's image
 
 	DevelopmentProgress *update.DevelopmentProgress `json:"development_progress,omitempty"`
+	Upgrade             *proto.HubUpgradeStatus     `json:"upgrade,omitempty"`
 
 	// UpdateURL is where the hub looks for releases. UpdateFrom is "hub.json" for a configured source or "build"
 	// for an embedded or built-in source. UpdateProxy shows the proxy for checks and downloads without credentials.
@@ -868,6 +871,11 @@ func (u *updater) viewIn(l i18n.Lang) updateView {
 		if u.newestImage != "" {
 			v.Latest = &latestView{Version: u.newestImage, Newer: update.NewerVersion(u.newestImage, u.h.version)}
 		}
+	}
+	v.Upgrade = u.upgradeStatus
+	v.State = controlledUpdateState(v.State, v.Upgrade)
+	if v.Upgrade != nil && v.Upgrade.Attempt != nil && v.Upgrade.Attempt.Phase == proto.HubUpgradePhaseRecoveryBlocked {
+		v.Error = su(l, "broadcast_recovery")
 	}
 	return v
 }

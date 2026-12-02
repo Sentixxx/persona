@@ -460,15 +460,28 @@ func (d *DB) Tables(ctx context.Context) ([]string, error) {
 	return tables, nil
 }
 
-// DropTables drops tables from d, in one transaction (with what depends on them).
-func (d *DB) DropTables(ctx context.Context, tables []string) error {
+// DropLegacySharedTables drops old shared tables and their dependencies. Check the generation under
+// the migration lock so a concurrent controlled migration cannot make the reviewed names active.
+func (d *DB) DropLegacySharedTables(ctx context.Context, tables []string) error {
 	if len(tables) == 0 {
 		return nil
 	}
-	quoted := make([]string, len(tables))
-	for i, t := range tables {
-		quoted[i] = pgx.Identifier{t}.Sanitize()
-	}
-	_, err := d.pool.Exec(ctx, `DROP TABLE IF EXISTS `+strings.Join(quoted, ", ")+` CASCADE`)
-	return err
+	return d.pool.txFunc(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(ctx context.Context, tx pgx.Tx) error {
+		if err := lockMigrationTx(ctx, tx); err != nil {
+			return err
+		}
+		ledger, err := readMigrationLedger(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if err := ledger.RequireBaseline(HubMigrationTrack(), ManagerMigrationTrack()); err != nil {
+			return err
+		}
+		quoted := make([]string, len(tables))
+		for i, t := range tables {
+			quoted[i] = pgx.Identifier{ledger.schema, t}.Sanitize()
+		}
+		_, err = tx.Exec(ctx, `DROP TABLE IF EXISTS `+strings.Join(quoted, ", ")+` CASCADE`)
+		return err
+	})
 }

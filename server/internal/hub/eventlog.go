@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // The event log (docs/operations/hub-restart.md "Event resume"): every message broadcastTo sends every app carries event_seq, one
@@ -188,7 +189,29 @@ func (h *Hub) loadEventLog(ctx context.Context) {
 			h.logf("event log: take over: %v (a new stream: apps refresh)", err)
 		case ok && saved.Stream != "" && time.Since(saved.SavedAt) < eventLogStale:
 			l.stream, l.seq, l.events = saved.Stream, saved.Seq, saved.Events
-			for _, e := range l.events {
+			for i := range l.events {
+				e := &l.events[i]
+				// The typed event's name was an unescaped JSON string even in earlier builds. Other events
+				// can stay byte for byte, including those whose payload happens to name this event.
+				if !bytes.Contains(e.Body, []byte(`"hub_update"`)) {
+					l.bytes += len(e.Body)
+					continue
+				}
+				// Older hubs stored the authorized update view. Project it before admitting it to replay.
+				var envelope updateBroadcastEnvelope
+				err := json.Unmarshal(e.Body, &envelope)
+				if err == nil && envelope.Type == string(proto.HubUpdateEventType) {
+					var redacted []byte
+					redacted, err = envelope.redacted(h.userLang())
+					if err == nil {
+						e.Body = stampEvent(redacted, e.Seq)
+					}
+				}
+				if err != nil {
+					// Preserve the resume invariant: a stream cannot have a hole.
+					l = newEventLog()
+					break
+				}
 				l.bytes += len(e.Body)
 			}
 			l.trim(time.Now())

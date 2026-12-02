@@ -306,6 +306,36 @@ func TestDropSharedTables(t *testing.T) {
 	}
 }
 
+func TestDropSharedTablesRequiresBaseline(t *testing.T) {
+	freshDatabases(t)
+	ctx := t.Context()
+	shared, own := newMigratedDatabase(t, db.AllSets), newDatabase(t)
+	home := t.TempDir()
+	if target, _, err := builtinDatabase(ctx, home, shared, providing(own, nil), t.Logf); err != nil || target != own {
+		t.Fatalf("move: %q %v", target, err)
+	}
+	for _, tc := range []struct{ name, target, track string }{
+		{"active hub", shared, "hub"},
+		{"stale manager copy", shared, "manager"},
+		{"active manager", own, "manager"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			execIn(t, tc.target, `INSERT INTO schema_migrations (version, name, part)
+				VALUES (-2, 'upgrade:fixture', 'upgrade:`+tc.track+`')`)
+			t.Cleanup(func() { execIn(t, tc.target, `DELETE FROM schema_migrations WHERE version = -2`) })
+			var out strings.Builder
+			for _, yes := range []bool{false, true} {
+				if err := dropShared(ctx, home, shared, yes, &out); !errors.Is(err, db.ErrUnsupportedGeneration) {
+					t.Errorf("drop (yes=%t): %v, want unsupported generation", yes, err)
+				}
+			}
+			if n := countIn(t, shared, `SELECT count(*) FROM pg_tables WHERE tablename = 'todos'`); n != 1 {
+				t.Error("the shared tables were dropped")
+			}
+		})
+	}
+}
+
 // A fresh install: the hub's database never had the manager's tables, and gets none; the manager starts on its own.
 func TestAFreshInstallStartsOnItsOwnDatabase(t *testing.T) {
 	freshDatabases(t) // moves the manager's tables to a database of its own

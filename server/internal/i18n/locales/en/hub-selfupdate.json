@@ -1,4 +1,9 @@
 {
+  "broadcast_busy": "Work in progress",
+  "broadcast_error": "The hub couldn't complete the update. Open update settings for details.",
+  "broadcast_held": "The hub is waiting for a manual review before updating.",
+  "broadcast_recovery": "The hub needs recovery. Check the recovery instructions on the hub machine.",
+  "broadcast_unavailable": "The hub can't install updates from this source. Open update settings for details.",
   "err_cannot_cancel": "This update cannot be cancelled now.",
   "err_cancel_history": "Update cancelled. Its history could not be saved.",
   "err_development_detail": "The update stopped at “{step}”. {reason} See update/development/{phase}.log for details.",

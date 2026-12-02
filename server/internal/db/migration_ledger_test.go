@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -49,10 +50,13 @@ func TestReadMigrationLedgerWithReadOnlyRole(t *testing.T) {
 			{withMilestones(hub, "0419_managers.sql"), "compatible", 1, 419, true, true, nil},
 		}},
 		{"NULL at and after the split", createLedger + `; INSERT INTO schema_migrations VALUES
-			(419, '0419_managers.sql', NULL), (421, '0421_machine_usage.sql', NULL)`, true, "", []check{
-			{withMilestones(hub, "0419_managers.sql"), "compatible", 1, 419, true, true, nil},
-			{withMilestones(hub, "0421_hub_settings.sql"), "too_old", 1, 419, false, false, []string{"0421_hub_settings.sql"}},
+			(419, '0419_managers.sql', NULL), (421, '0421_machine_usage.sql', NULL),
+			(424, '0424_device_relay_error.sql', NULL)`, true, "", []check{
+			{withMilestones(hub, "0419_managers.sql"), "compatible", 1, 424, true, true, nil},
+			{withMilestones(hub, "0421_hub_settings.sql"), "too_old", 1, 424, false, false, []string{"0421_hub_settings.sql"}},
+			{withMilestones(hub, "0421_machine_usage.sql"), "too_old", 1, 424, false, false, []string{"0421_machine_usage.sql"}},
 			{withMilestones(manager, "0421_machine_usage.sql"), "compatible", 1, 421, true, true, nil},
+			{withMilestones(manager, "0424_device_relay_error.sql"), "too_old", 1, 421, false, false, []string{"0424_device_relay_error.sql"}},
 		}},
 		{"same version, different tracks and files", createLedger + `; INSERT INTO schema_migrations VALUES
 			(421, '0421_hub_settings.sql', 'hub'), (421, '0421_machine_usage.sql', 'manager')`, true, "", []check{
@@ -149,6 +153,51 @@ func TestReadMigrationLedgerWithReadOnlyRole(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestReadMigrationLedgerRequiresUsageOnTargetSchema(t *testing.T) {
+	ctx := t.Context()
+	role := newLedgerReader(t)
+	ownerURL := freshDatabase(t)
+	owner, err := pgx.Connect(ctx, ownerURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Close(context.Background())
+	const schema = `"Migration, ""Archive"""`
+	if _, err := owner.Exec(ctx, `CREATE SCHEMA `+schema+`;
+		CREATE TABLE `+schema+`.schema_migrations (version bigint, name text, part text);
+		INSERT INTO `+schema+`.schema_migrations VALUES (421, '0421_hub_settings.sql', 'hub');
+		CREATE TABLE public.schema_migrations (version bigint, name text, part text);
+		GRANT SELECT ON `+schema+`.schema_migrations, public.schema_migrations TO `+pgx.Identifier{role}.Sanitize()); err != nil {
+		t.Fatal(err)
+	}
+	readerURL, err := url.Parse(ownerURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readerURL.User = url.UserPassword(role, ledgerReaderPassword)
+	query := readerURL.Query()
+	query.Set("search_path", `"$user", missing_schema, `+schema+`, public`)
+	readerURL.RawQuery = query.Encode()
+	read := func() (MigrationLedger, error) {
+		d, err := Attach(ctx, readerURL.String(), HubSet)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer d.Close()
+		return ReadMigrationLedger(ctx, d)
+	}
+	if _, err := read(); err == nil || !strings.Contains(err.Error(), "USAGE on target schema") {
+		t.Fatalf("ledger read error = %v, want a schema USAGE error", err)
+	}
+	if _, err := owner.Exec(ctx, `GRANT USAGE ON SCHEMA `+schema+` TO `+pgx.Identifier{role}.Sanitize()); err != nil {
+		t.Fatal(err)
+	}
+	ledger, err := read()
+	if err != nil || !ledger.HasMigration(HubMigrationTrack(), "0421_hub_settings.sql") {
+		t.Fatalf("expected milestone in the configured schema, got %v", err)
 	}
 }
 

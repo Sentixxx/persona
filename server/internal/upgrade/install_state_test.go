@@ -1,0 +1,231 @@
+package upgrade
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+)
+
+func testSwitchIntent(t *testing.T, home string) SwitchIntent {
+	t.Helper()
+	intent, err := NewSwitchIntent(NewCandidateID(), filepath.Join(home, "backup"), []string{"hub", "local manager"},
+		[]string{filepath.Join(home, "persona-hub.prev")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return intent
+}
+
+func TestInstallStateBeforeAndAfterCommitBoundary(t *testing.T) {
+	home := t.TempDir()
+	store := InstallStateAt(home)
+	if got, err := store.ClaimRollback(AttemptID{}); got != OrdinaryRollback() || err != nil {
+		t.Fatalf("fresh install: %v, %v", got, err)
+	}
+	if _, err := os.Stat(store.dir); !os.IsNotExist(err) {
+		t.Fatalf("ordinary rollback touched the filesystem: %v", err)
+	}
+	intent := testSwitchIntent(t, home)
+	id, err := store.Begin(intent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.MarkMayCommit(id); err != nil {
+		t.Fatal(err)
+	}
+	// The phase is authoritative if the process stopped before replacing the checklist.
+	if err := os.Remove(store.DiagnosticPath()); err != nil {
+		t.Fatal(err)
+	}
+	store = InstallStateAt(home)
+	status, err := store.Inspect()
+	if err != nil || status.Phase() != MayCommit() || status.AttemptID() != id || status.CandidateID() != intent.CandidateID() {
+		t.Fatalf("restart lost the commit marker: %+v, %v", status, err)
+	}
+	if got, err := store.ClaimRollback(id); got != RollbackBlocked() || err != nil {
+		t.Fatalf("rollback with a possible commit: %v, %v", got, err)
+	}
+	assertRecoveryDiagnostic(t, store, "may_commit", "persona-hub.prev")
+	if err := store.MarkMayCommit(id); !errors.Is(err, ErrInstallTransition) {
+		t.Fatalf("same attempt reacquired commit permission: %v", err)
+	}
+	if err := store.RecordCommitUnknown(id); err != nil {
+		t.Fatal(err)
+	}
+	assertRecoveryDiagnostic(t, store, "commit_unknown", "backup", "local manager", "persona-hub.prev", "restore")
+	if err := store.RecordCommitted(id); err != nil {
+		t.Fatal(err)
+	}
+	assertRecoveryDiagnostic(t, store, "committed", "persona-hub.prev")
+	if got, err := InstallStateAt(home).ClaimRollback(id); got != RollbackBlocked() || err != nil {
+		t.Fatalf("rollback after confirmed commit: %v, %v", got, err)
+	}
+}
+
+func TestInstallStateInterruptedWriteAndStaleAttempt(t *testing.T) {
+	home := t.TempDir()
+	store := InstallStateAt(home)
+	intent := testSwitchIntent(t, home)
+	first, err := store.Begin(intent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A process cut off before rename leaves an unfinished temp file. The final record stays whole.
+	if err := os.WriteFile(store.path(attemptFile)+".tmp-crash", []byte(`{"phase":"may_commit`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store = InstallStateAt(home)
+	status, err := store.Inspect()
+	if err != nil || status.Phase() != Prepared() {
+		t.Fatalf("interrupted write changed the active attempt: %v, %v", status.Phase(), err)
+	}
+	if got, err := store.ClaimRollback(first); got != PreviousProgramRollback() || err != nil {
+		t.Fatalf("pre-commit rollback: %v, %v", got, err)
+	}
+	if got, err := InstallStateAt(home).ClaimRollback(first); got != PreviousProgramRollback() || err != nil {
+		t.Fatalf("restart lost the rollback claim: %v, %v", got, err)
+	}
+	if err := store.MarkMayCommit(first); !errors.Is(err, ErrInstallTransition) {
+		t.Fatalf("commit after rollback claim: %v", err)
+	}
+	if err := store.Resolve(first); err != nil {
+		t.Fatal(err)
+	}
+	second, err := store.Begin(intent)
+	if err != nil || first == second {
+		t.Fatalf("new attempt ID %q, %v", second, err)
+	}
+	for _, stale := range []AttemptID{{}, first} {
+		if got, err := store.ClaimRollback(stale); got != RollbackBlocked() || !errors.Is(err, ErrInstallTransition) {
+			t.Fatalf("stale rollback %q: %v, %v", stale, got, err)
+		}
+		if err := store.MarkMayCommit(stale); !errors.Is(err, ErrInstallTransition) {
+			t.Fatalf("stale commit %q: %v", stale, err)
+		}
+		if err := store.Resolve(stale); !errors.Is(err, ErrInstallTransition) {
+			t.Fatalf("stale resolution %q: %v", stale, err)
+		}
+	}
+	status, err = store.Inspect()
+	if err != nil || status.AttemptID() != second || status.Phase() != Prepared() {
+		t.Fatalf("the stale attempt modified the new one: %+v, %v", status, err)
+	}
+}
+
+func TestInstallStateInvalidAttemptRequiresRecovery(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		damage func(t *testing.T, path string)
+	}{
+		{"half-written", func(t *testing.T, path string) {
+			if err := os.WriteFile(path, []byte(`{"version":1`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"unknown version", func(t *testing.T, path string) {
+			damageInstallRecord(t, path, func(r *installRecord) { r.Version++ })
+		}},
+		{"unknown phase", func(t *testing.T, path string) {
+			damageInstallRecord(t, path, func(r *installRecord) { r.Phase = "new_phase" })
+		}},
+		{"record missing", func(t *testing.T, path string) {
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			store := InstallStateAt(home)
+			if _, err := store.Begin(testSwitchIntent(t, home)); err != nil {
+				t.Fatal(err)
+			}
+			tc.damage(t, store.path(attemptFile))
+			store = InstallStateAt(home)
+			status, err := store.Inspect()
+			if status.Phase() != RecoveryBlocked() || !errors.Is(err, ErrInstallState) {
+				t.Fatalf("read an invalid attempt as ordinary startup: %v, %v", status.Phase(), err)
+			}
+			if got, err := store.ClaimRollback(AttemptID{}); got != RollbackBlocked() || !errors.Is(err, ErrInstallState) {
+				t.Fatalf("rollback from invalid attempt: %v, %v", got, err)
+			}
+			assertRecoveryDiagnostic(t, store, "invalid_attempt", "backup", "local manager", "persona-hub.prev", "restore")
+			if _, err := store.Begin(testSwitchIntent(t, home)); !errors.Is(err, ErrInstallState) {
+				t.Fatalf("another attempt replaced invalid evidence: %v", err)
+			}
+		})
+	}
+}
+
+func damageInstallRecord(t *testing.T, path string, f func(*installRecord)) {
+	t.Helper()
+	var record installRecord
+	if err := readInstallJSON(path, &record); err != nil {
+		t.Fatal(err)
+	}
+	f(&record)
+	if err := writeInstallJSON(path, record); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestInstallStateRollbackAndCommitAreMutuallyExclusive(t *testing.T) {
+	for range 20 {
+		home := t.TempDir()
+		store := InstallStateAt(home)
+		id, err := store.Begin(testSwitchIntent(t, home))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		var commitErr, rollbackErr error
+		var verdict RollbackVerdict
+		start := make(chan struct{})
+		wg.Go(func() {
+			<-start
+			commitErr = InstallStateAt(home).MarkMayCommit(id)
+		})
+		wg.Go(func() {
+			<-start
+			verdict, rollbackErr = InstallStateAt(home).ClaimRollback(id)
+		})
+		close(start)
+		wg.Wait()
+		switch {
+		case rollbackErr != nil:
+			t.Fatal(rollbackErr)
+		case commitErr == nil && verdict == RollbackBlocked():
+		case errors.Is(commitErr, ErrInstallTransition) && verdict == PreviousProgramRollback():
+		default:
+			t.Fatalf("commit %v and rollback %v should have exactly one winner", commitErr, verdict)
+		}
+	}
+}
+
+func assertRecoveryDiagnostic(t *testing.T, store InstallState, parts ...string) {
+	t.Helper()
+	data, err := os.ReadFile(store.DiagnosticPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(store.DiagnosticPath())
+	if err != nil || info.Mode().Perm()&0o077 != 0 {
+		t.Fatalf("diagnostic is not private: %v, %v", info, err)
+	}
+	var diagnostic installDiagnostic
+	if err := json.Unmarshal(data, &diagnostic); err != nil ||
+		diagnostic.Backup != filepath.Join(store.home, "backup") ||
+		len(diagnostic.Databases) != 2 || len(diagnostic.PreviousPrograms) != 1 ||
+		diagnostic.PreviousPrograms[0] != filepath.Join(store.home, "persona-hub.prev") {
+		t.Fatalf("diagnostic lost the local recovery material: %+v, %v", diagnostic, err)
+	}
+	for _, part := range parts {
+		if !strings.Contains(string(data), part) {
+			t.Errorf("recovery diagnostic missing %q", part)
+		}
+	}
+}

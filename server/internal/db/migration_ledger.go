@@ -75,6 +75,7 @@ type MigrationLedger struct {
 	receipts     map[MigrationTrack][]MigrationReceipt
 	hasPart      bool
 	hasRelations bool
+	schema       string
 }
 
 // ReadMigrationLedger inspects an attached database using one repeatable-read, read-only transaction. The catalog
@@ -82,31 +83,9 @@ type MigrationLedger struct {
 func ReadMigrationLedger(ctx context.Context, d *DB) (MigrationLedger, error) {
 	var ledger MigrationLedger
 	err := ReadSnapshot(ctx, d, func(tx pgx.Tx) error {
-		var exists, hasPart, rowSecurity, hasRelations bool
-		if err := tx.QueryRow(ctx, `WITH ledger AS (SELECT pg_catalog.to_regclass('schema_migrations') AS oid)
-			SELECT oid IS NOT NULL,
-				EXISTS (SELECT FROM pg_catalog.pg_attribute WHERE attrelid = oid AND attname = 'part' AND attnum > 0 AND NOT attisdropped),
-				EXISTS (SELECT FROM pg_catalog.pg_class c WHERE c.oid = ledger.oid AND c.relrowsecurity),
-				EXISTS (SELECT FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-					WHERE left(n.nspname, 3) <> 'pg_' AND n.nspname <> 'information_schema'
-					AND c.relkind IN ('r', 'p', 'f', 'v', 'm', 'S') AND c.oid IS DISTINCT FROM ledger.oid)
-			FROM ledger`).Scan(&exists, &hasPart, &rowSecurity, &hasRelations); err != nil {
-			return fmt.Errorf("inspect migration ledger: %w", err)
-		}
-		if rowSecurity {
-			return errors.New("migration ledger uses row security")
-		}
-		ledger = MigrationLedger{records: schemaRecords{}, hasRelations: hasRelations}
-		if exists {
-			var err error
-			ledger, err = readSchemaRecords(ctx, tx, hasPart)
-			if err != nil {
-				return err
-			}
-			ledger.hasRelations = hasRelations
-			ledger.normalizeRenumbered()
-		}
-		return nil
+		var err error
+		ledger, err = readMigrationLedger(ctx, tx)
+		return err
 	})
 	if err != nil {
 		return MigrationLedger{}, err
@@ -114,14 +93,72 @@ func ReadMigrationLedger(ctx context.Context, d *DB) (MigrationLedger, error) {
 	return ledger, nil
 }
 
-func readSchemaRecords(ctx context.Context, q interface {
-	Query(context.Context, string, ...any) (pgx.Rows, error)
-}, hasPart bool) (MigrationLedger, error) {
-	query := `SELECT version, name, part FROM schema_migrations`
-	if !hasPart {
-		query = `SELECT version, name, NULL::text FROM schema_migrations`
+// Resolve the first existing schema named in search_path. PostgreSQL's current_schema() and to_regclass()
+// silently skip inaccessible schemas, which could make a read-only probe miss the installation's real ledger.
+// The search path is a list of identifiers, including quoted names containing commas and doubled quotes.
+func readMigrationLedger(ctx context.Context, tx pgx.Tx) (MigrationLedger, error) {
+	var schema string
+	var usable, exists, hasPart, rowSecurity, hasRelations bool
+	err := tx.QueryRow(ctx, `WITH path AS (
+			SELECT CASE WHEN left(entry[1], 1) = '"'
+				THEN replace(substr(entry[1], 2, length(entry[1]) - 2), '""', '"')
+				ELSE lower(entry[1]) END AS name, position
+			FROM pg_catalog.regexp_matches(pg_catalog.current_setting('search_path'),
+				'(?:^|,)[[:space:]]*("(?:[^"]|"")*"|[^,[:space:]]+)', 'g') WITH ORDINALITY AS p(entry, position)
+		), target AS (
+			SELECT n.oid, n.nspname FROM path JOIN pg_catalog.pg_namespace n ON CASE path.name
+				WHEN '$user' THEN n.nspname = current_user
+				WHEN 'pg_temp' THEN n.oid = pg_catalog.pg_my_temp_schema()
+				ELSE n.nspname = path.name::pg_catalog.name END
+			ORDER BY path.position LIMIT 1
+		)
+		SELECT target.nspname, pg_catalog.has_schema_privilege(target.oid, 'USAGE'), ledger.oid IS NOT NULL,
+			EXISTS (SELECT FROM pg_catalog.pg_attribute WHERE attrelid = ledger.oid AND attname = 'part' AND attnum > 0 AND NOT attisdropped),
+			coalesce(ledger.relrowsecurity, false),
+			EXISTS (SELECT FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+				WHERE left(n.nspname, 3) <> 'pg_' AND n.nspname <> 'information_schema'
+				AND c.relkind IN ('r', 'p', 'f', 'v', 'm', 'S') AND c.oid IS DISTINCT FROM ledger.oid)
+		FROM target LEFT JOIN pg_catalog.pg_class ledger
+			ON ledger.relnamespace = target.oid AND ledger.relname = 'schema_migrations'`).
+		Scan(&schema, &usable, &exists, &hasPart, &rowSecurity, &hasRelations)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return MigrationLedger{}, errors.New("migration ledger: no target schema in search_path")
 	}
-	rows, err := q.Query(ctx, query)
+	if err != nil {
+		return MigrationLedger{}, fmt.Errorf("inspect migration ledger: %w", err)
+	}
+	if !usable {
+		return MigrationLedger{}, fmt.Errorf("migration ledger: missing USAGE on target schema %q", schema)
+	}
+	if rowSecurity {
+		return MigrationLedger{}, errors.New("migration ledger uses row security")
+	}
+	ledger := MigrationLedger{records: schemaRecords{}}
+	if exists {
+		ledger, err = readSchemaRecordsFrom(ctx, tx, hasPart, pgx.Identifier{schema, "schema_migrations"}.Sanitize())
+		if err != nil {
+			return MigrationLedger{}, err
+		}
+		ledger.normalizeRenumbered()
+	}
+	ledger.hasRelations, ledger.schema = hasRelations, schema
+	return ledger, nil
+}
+
+type schemaQuerier interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+}
+
+func readSchemaRecords(ctx context.Context, q schemaQuerier, hasPart bool) (MigrationLedger, error) {
+	return readSchemaRecordsFrom(ctx, q, hasPart, "schema_migrations")
+}
+
+func readSchemaRecordsFrom(ctx context.Context, q schemaQuerier, hasPart bool, relation string) (MigrationLedger, error) {
+	owner := "part"
+	if !hasPart {
+		owner = "NULL::text"
+	}
+	rows, err := q.Query(ctx, "SELECT version, name, "+owner+" FROM "+relation)
 	if err != nil {
 		return MigrationLedger{}, fmt.Errorf("read schema_migrations: %w", err)
 	}
@@ -160,6 +197,17 @@ func (l MigrationLedger) Generation(track MigrationTrack) int64 {
 	return generation
 }
 
+// RequireBaseline limits an operation written for the original table layout to that generation.
+func (l MigrationLedger) RequireBaseline(tracks ...MigrationTrack) error {
+	for _, track := range tracks {
+		if generation := l.Generation(track); generation != BaselineGeneration {
+			return fmt.Errorf("%w: %s generation %d, requires baseline generation %d",
+				ErrUnsupportedGeneration, track, generation, BaselineGeneration)
+		}
+	}
+	return nil
+}
+
 // Receipt finds a unit's durable commit record in this snapshot.
 func (l MigrationLedger) Receipt(track MigrationTrack, unitID string) (MigrationReceipt, bool) {
 	for _, receipt := range l.receipts[track] {
@@ -177,12 +225,23 @@ func (l MigrationLedger) HasMigration(track MigrationTrack, name string) bool {
 		return false
 	}
 	for _, record := range l.records[version] {
-		if record.part.Valid && record.part.String == track.part && record.name == name ||
-			!record.part.Valid && (version <= lastUnified || record.name == name) {
+		if record.belongsTo(version, track) && (record.name == name || !record.part.Valid && version <= lastUnified) {
 			return true
 		}
 	}
 	return false
+}
+
+func (r schemaRecord) belongsTo(version int64, track MigrationTrack) bool {
+	if r.part.Valid {
+		return r.part.String == track.part
+	}
+	if version <= lastUnified {
+		return true
+	}
+	// A NULL part after the split belongs only to the track with this file.
+	_, err := fs.Stat(migrations, "migrations/"+track.part+"/"+r.name)
+	return err == nil
 }
 
 func (l *MigrationLedger) normalizeRenumbered() {
@@ -207,18 +266,7 @@ func (l MigrationLedger) latestMigration(track MigrationTrack) int64 {
 			continue
 		}
 		for _, r := range rows {
-			if r.part.Valid {
-				if r.part.String == track.part {
-					latest = version
-				}
-				continue
-			}
-			if version <= lastUnified {
-				latest = version
-				break
-			}
-			// A NULL part after the split belongs only to the track with this file.
-			if _, err := fs.Stat(migrations, "migrations/"+track.part+"/"+r.name); err == nil {
+			if r.belongsTo(version, track) {
 				latest = version
 				break
 			}

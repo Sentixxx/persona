@@ -1121,6 +1121,32 @@ Download → Verify → Prepare → Wait for idle → Replace → Restart → Co
 10. **History**: one record per update (automatic or manual): from/to versions, start and end times, result (updated / rolled back with reason / failed with reason), automatic or manual.
     Stored in Postgres (`hub_update_history` in settings, most recent 50 records kept).
 
+### Controlled switch journal
+
+This journal is for operators and installers recovering a Hub or Manager before the database can be opened. The Hub and
+its built-in Manager use one journal under the Hub runtime home. A standalone Manager uses its own installation home.
+The installer records the switch after preserving the backup and previous programs.
+
+| Record | Meaning for the installation entry point |
+| --- | --- |
+| No active attempt | Use the ordinary update flow. A resolved record serves as evidence of a previous attempt. |
+| `prepared` | The switch intent and recovery material are durable. Claim the rollback before restoring the previous programs. |
+| `rolling_back` | The same attempt can resume its rollback. Commit permission is fenced out. |
+| `may_commit`, `committed`, `commit_unknown` | Block automatic rollback. The candidate may have changed the data generation. |
+| Unreadable or unknown attempt | Block startup of the previous programs. Preserve the attempt and inspect the local checklist. |
+
+`controlled-upgrade/attempt.json` is the versioned authority. Each transition checks the attempt ID and takes the
+same directory lock. Publishing a record syncs a temporary file, renames it and syncs its directory before granting
+permission. A process must acquire `may_commit` once before issuing controlled SQL. Reopen the journal after a restart.
+To retire an attempt, first confirm a compatible candidate or the completed pre-commit rollback and retire the matching
+supervisor instructions. A stale caller presenting a retired attempt ID receives no permission.
+
+`controlled-upgrade/recovery.json` is the private checklist. It holds the backup location, the affected databases,
+the saved program paths and instructions for the operator or their Agent. It is written before the attempt starts so
+that an unreadable attempt can still be diagnosed. If startup is blocked, keep the writers stopped, preserve the two
+files, and verify all affected database generations or restore the complete matching backup before starting a program.
+The journal stays on the installation when an upgrade snapshot is restored.
+
 ## 9. Three ways to run
 
 | | Release (our hub, installed with install.sh) | Docker | dev |
@@ -1194,9 +1220,43 @@ Download → Verify → Prepare → Wait for idle → Replace → Restart → Co
 | PUT | `/api/v1/hub/update/settings` | `{auto}`; `{auto_notice_seen: true}`; `{auto_update_nodes: true\|false}` |
 | GET | `/api/v1/hub/update/history` | Update history, newest first |
 | GET | `/api/v1/skills` | Skills on the machine running the assistant: `[{name, description, source: user\|builtin}]` |
-| WS event | `hub_update` | Push to open Apps when state or progress changes |
+| WS event | `hub_update` | Shared status with the public fields below, pushed to open clients when state or progress changes |
 
 `state`: `idle` / `checking` / `resolving` / `available` / `downloading` / `waiting_idle` / `restarting` / `confirming` / `updated` / `rolled_back` / `failed`.
+
+### Shared controlled update status
+
+The optional `upgrade` object in the authorized status response and in `hub_update.update` carries the candidate
+findings and controlled install progress. The [wire schema](../../schema/wire/hub-upgrade.schema.json) owns the
+contract. Clients can show a category, severity, stable code, affected object kinds and a localized next step.
+Unknown code or action keys should be shown as a generic check or action.
+
+The Hub allocates a status `epoch` and increases `revision` within that epoch for each snapshot. The
+`candidate_id` identifies a particular artifact and source selection. On a source change, a new revision clears the
+old candidate and findings and retains any active attempt. `attempt.id` identifies the installation attempt across
+processes. A damaged local record can produce a recovery status with no readable ID. On reconnect, readers can
+establish the current epoch with the authorized HTTP response and discard earlier revisions in that epoch, or
+replayed snapshots from other epochs. An authoritative read with no `upgrade` clears cached details. Before the
+first controlled result, and on older hubs, `upgrade` is absent.
+
+| `upgrade.attempt.phase` | Legacy top-level `state` |
+| --- | --- |
+| `backing_up` | `downloading` |
+| `switching` | `restarting` |
+| `may_commit`, `confirming` | `confirming` |
+| `recovery_blocked` | `failed` |
+
+`can_update` continues to report whether the install channel supports self-update. `latest.held` remains a reason
+an update is held from automatic installation. An update check can report blockers independently of both fields.
+The phase mapping lets existing clients keep their progress and failure behavior.
+
+The shared event carries known states, version identifiers, counts and approved action keys. On Docker it also
+carries validated image references so pinned installations can follow the tag change instructions. It gives generic
+messages for errors and holds. Fetch the authorized HTTP response for private source and backup settings, release
+notes and error details. Replay uses the same projection for events persisted by earlier hubs.
+Live and replayed events with this projection carry `redacted: true`. Web Settings applies their shared state
+immediately, keeps matching authorized details and refreshes those details through the authorized response.
+An event without the marker carries the older Hub's full view.
 
 ### Running since and errors
 
