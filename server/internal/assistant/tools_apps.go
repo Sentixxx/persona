@@ -348,12 +348,13 @@ func prefix(p, s string) string {
 // unattended-routine binding keep the generic app path below, whose ladder authority
 // is answerApprovalCard's routedTo check.
 //
-// Supervisor conversations (main, leaders, background supervisor) never use this route-backed disjunct: a schedule
-// can be bound to one of them (a follow-up created from that conversation keeps it as Task.SessionID unless a fresh
-// conversation is requested), and their cards are governed by the #18719 rule in activeInternalCard's supervisor
-// branch — an owner-current turn makes the card the owner's, so the reviewer's Allow must fall through to the
-// assistant-conversation refusal below. The Allow proof exemption for supervisor sources is safe only because that
-// admission already rejects owner-started supervisor cards.
+// A supervising conversation's own permission uses a separate route-backed disjunct.
+// A schedule can be bound to one of them, so they stay out of the unattended-routine
+// disjunct above: admitting them there would skip the unattended proof and let the
+// reviewer Allow an owner's card (#18719). Their own durable route still names the
+// reviewer after activeInternalCard flips false (the latest turn re-reads as
+// owner-started). That call enters the routed checks. An Allow of an owner-started
+// supervisor card is refused as the owner's; a denial executes nothing.
 func (s *Service) toolInteractionAnswer(ctx context.Context, self string, args json.RawMessage) (string, error) {
 	var a struct {
 		Machine       string          `json:"machine"`
@@ -383,14 +384,21 @@ func (s *Service) toolInteractionAnswer(ctx context.Context, self string, args j
 		// has since joined must not enter here — those cards keep the activeInternalCard
 		// boundary and fall through to the assistant-conversation refusal. Cards of
 		// ordinary task agents stay on the generic path below.
-		// Supervisor sources are excluded: their schedule bindings can match the same
-		// conversation predicate, but #18719 keeps owner-started supervisor cards on the
-		// owner path (activeInternalCard's supervisor branch); admitting them here would
-		// skip the unattended proof and let the routed reviewer allow an owner's card.
+		// Supervisor sources stay out of the routine disjunct: their schedule bindings
+		// can match the same conversation predicate, and #18719 keeps an owner-started
+		// Allow with the owner. A permission the durable route still names is admitted
+		// on its own, so a denial is not reported as an assistant conversation the
+		// reviewer cannot answer.
 		routeBackedRoutine := routed && ix.Kind == proto.IxPermission && s.internalCard(ix) &&
 			!cfg.supervisorConversation(ix.SessionID) &&
 			s.unattendedAssistantConversation(ctx, ix.MachineID, ix.SessionID)
-		if s.activeInternalCard(ix) || routeBackedRoutine {
+		// The reviewer was handed this supervisor permission and the route still names
+		// them. activeInternalCard is false once the latest turn re-reads as
+		// owner-started, the same contradiction #19274 fixed for unattended routines.
+		// An Allow of that owner-started card is refused inside the permission branch.
+		routeBackedSupervisor := routed && ix.Kind == proto.IxPermission && s.internalCard(ix) &&
+			cfg.supervisorConversation(ix.SessionID)
+		if s.activeInternalCard(ix) || routeBackedRoutine || routeBackedSupervisor {
 			if !routed || self == ix.SessionID {
 				return "", errors.New("this internal interaction was not handed to you")
 			}
@@ -401,13 +409,18 @@ func (s *Service) toolInteractionAnswer(ctx context.Context, self string, args j
 				// Routing also admits an unavailable unattended turn so it can close
 				// unanswered. An affirmative decision needs current proof again: the
 				// source may have accepted owner input or become unreadable since routing.
-				// A designated reviewer's denial still executes nothing. Supervisor sources
-				// never reach this gate through routeBackedRoutine; activeInternalCard only
-				// admits their background-round cards, which have no owner-current turn.
+				// A designated reviewer's denial still executes nothing. A supervisor
+				// source is not re-proved here: an owner-started Allow is refused just below.
 				if a.Allow != nil && *a.Allow && s.inputCardSource(ix, false) == cardAgentPermission && !cfg.supervisorConversation(ix.SessionID) {
 					if unattended, err := s.unattendedAssistantPermission(ctx, ix); err != nil || !unattended {
 						return "", errors.New("cannot approve this interaction without its current unattended input")
 					}
+				}
+				// The turn was not owner-started when this card was handed over. If it
+				// re-reads as the owner's now, Allow stays theirs (#18719). Denial
+				// executes nothing and still closes the card the route named.
+				if a.Allow != nil && *a.Allow && cfg.supervisorConversation(ix.SessionID) && s.ownerStartedSupervisorPermission(ctx, ix) {
+					return "", errors.New("that interaction belongs to an assistant conversation; only the user answers it")
 				}
 				return s.answerApprovalCard(ctx, self, ix, a.Allow, a.Reason)
 			}
@@ -439,6 +452,11 @@ func (s *Service) toolInteractionAnswer(ctx context.Context, self string, args j
 		return "", err
 	}
 	if c.Assistant || c.SessionID == self {
+		// The card may already be gone because the user resolved it. Say so, with the
+		// result, instead of telling the reviewer that only the user can answer it.
+		if err := s.reviewerClosedCard(strings.TrimSpace(a.InteractionID)); err != nil {
+			return "", err
+		}
 		return "", errors.New("that interaction belongs to an assistant conversation; only the user answers it")
 	}
 	id := strings.TrimSpace(a.InteractionID)
@@ -711,6 +729,37 @@ func screenPick(ix proto.Interaction, answers json.RawMessage, allow *bool) (scr
 		}
 	}
 	return screen.Option{}, fmt.Errorf("%q is not one of %q's options: %s", want, d.Question, list)
+}
+
+// reviewerClosedCard tells a reviewer how a card ended when it is no longer pending.
+// A user resolution names the user and the result. Any other recorded ending uses
+// interactionEnded. nil when the history has no ending, so a still-pending card keeps
+// the assistant-conversation refusal.
+func (s *Service) reviewerClosedCard(id string) error {
+	status, res, ended := s.outcome(id)
+	if !ended {
+		return nil
+	}
+	if status == "resolved" && res.AnsweredBy == "" && !res.Dismiss && !res.Cancel {
+		return fmt.Errorf("interaction %s was already handled by the user: %s", id, userHandledResult(res))
+	}
+	return interactionEnded(id, status)
+}
+
+// userHandledResult is the owner's decision on a resolved permission or plan card.
+func userHandledResult(res proto.Resolution) string {
+	switch {
+	case res.Allow != nil && *res.Allow:
+		return "allowed"
+	case res.Allow != nil:
+		return "denied"
+	case res.Approve != nil && *res.Approve:
+		return "approved"
+	case res.Approve != nil:
+		return "rejected"
+	default:
+		return "answered"
+	}
 }
 
 // interactionEnded says how an interaction that is no longer pending ended (status, from the hub's history), or that

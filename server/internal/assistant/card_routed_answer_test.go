@@ -265,6 +265,165 @@ func TestUnroutedAssistantConversationAnswerStillRefused(t *testing.T) {
 	answerOf(t, done)
 }
 
+// conversationTurn is a hub-injected message from another conversation: the turn
+// that opened the reported supervisor permission, not an owner message.
+func conversationTurn() proto.Item {
+	return proto.Item{ID: "conversation-input", Role: "user", Kind: proto.KindText,
+		Text:   "Continue the maintenance check",
+		Source: &proto.MessageSource{Kind: proto.SourceConversation}}
+}
+
+// supervisorReviewCard raises a leader conversation's own Bash permission while turn
+// is current, and waits until the durable route names the main conversation.
+// lead-supervisor-01 is long enough for findAgent.
+func supervisorReviewCard(t *testing.T, id string, turn proto.Item) (*routeEnv, proto.Interaction, <-chan proto.Resolution) {
+	t.Helper()
+	e := newRouteEnv(t, nil, true)
+	const leadSID = "lead-supervisor-01"
+	lead := proto.Session{SessionID: leadSID, MachineID: "server", Cwd: assistantHome,
+		Assistant: true, Status: proto.StatusIdle}
+	convs := []proto.Session{
+		{SessionID: "conv1", MachineID: "server", Cwd: assistantHome, Assistant: true, Status: proto.StatusIdle},
+		{SessionID: "lead1", MachineID: "server", Cwd: assistantHome, Assistant: true, Status: proto.StatusIdle},
+		lead,
+	}
+	e.f.known[leadSID] = true
+	e.sessions("server", convs...)
+	e.f.setSessions("server", convs...)
+	setSettings(t, e.s, func(v *Settings) { v.Leaders = []string{leadSID} })
+	e.f.mu.Lock()
+	e.f.items = []proto.Item{turn}
+	e.f.mu.Unlock()
+
+	ix := selfPermission(id, leadSID)
+	done := e.raise(ix)
+	e.noticeWith("conv1", "interaction_id="+ix.ID)
+	if route := routedRoute(t, e, ix.ID); len(route.ladder) != 1 || route.ladder[0] != "conv1" {
+		t.Fatalf("route ladder = %v, want [conv1]", route.ladder)
+	}
+	if e.pushesOf(ix.ID) != 0 {
+		t.Fatal("the background supervisor permission was pushed to the owner")
+	}
+	return e, ix, done
+}
+
+// TestRoutedSupervisorPermissionAnswerableWhilePending is the reported review:
+// a supervising conversation's permission, opened by another conversation rather
+// than the owner, is on the main conversation's durable route and still pending.
+// Main's denial answers it. An Allow on a second card answers it too, because the
+// turn is still not the owner's.
+func TestRoutedSupervisorPermissionAnswerableWhilePending(t *testing.T) {
+	t.Run("deny", func(t *testing.T) {
+		e, ix, done := supervisorReviewCard(t, "ix_supervisor_pending_deny", conversationTurn())
+		res, err := runJSON(t, e.s, "conv1", "interaction_answer", map[string]any{
+			"machine": "server", "session_id": ix.SessionID, "interaction_id": ix.ID,
+			"allow": false, "reason": "Split the command so the gate can see it",
+		})
+		if err != nil {
+			t.Fatalf("the designated reviewer was refused while the card was pending: %v", err)
+		}
+		if !strings.Contains(res, "Denied") {
+			t.Fatalf("deny result = %q", res)
+		}
+		got := answerOf(t, done)
+		if got.Allow == nil || *got.Allow || got.AnsweredBy != proto.AnsweredByAssistant || got.UserAllowed() {
+			t.Fatalf("denial = %+v", got)
+		}
+	})
+	t.Run("allow", func(t *testing.T) {
+		e, ix, done := supervisorReviewCard(t, "ix_supervisor_pending_allow", conversationTurn())
+		res, err := runJSON(t, e.s, "conv1", "interaction_answer", map[string]any{
+			"machine": "server", "session_id": ix.SessionID, "interaction_id": ix.ID,
+			"allow": true, "reason": "The maintenance check is in scope",
+		})
+		if err != nil {
+			t.Fatalf("the designated reviewer was refused while the card was pending: %v", err)
+		}
+		if !strings.Contains(res, "Allowed") {
+			t.Fatalf("allow result = %q", res)
+		}
+		got := answerOf(t, done)
+		if got.Allow == nil || !*got.Allow || got.AnsweredBy != proto.AnsweredByAssistant || got.UserAllowed() {
+			t.Fatalf("allow = %+v", got)
+		}
+	})
+}
+
+// TestRoutedSupervisorPermissionDenialAfterOwnerTurn is the #19274 contradiction
+// for a supervisor source. The card was routed while the turn was a background
+// round. Before the reviewer answers, the latest turn re-reads as the owner's, so
+// activeInternalCard is false while the route still names main. Allow stays the
+// owner's (#18719). Denial executes nothing and closes the card.
+func TestRoutedSupervisorPermissionDenialAfterOwnerTurn(t *testing.T) {
+	e, ix, done := supervisorReviewCard(t, "ix_supervisor_owner_flip", supervisionInput())
+	e.f.mu.Lock()
+	e.f.items = []proto.Item{ownerInput()}
+	e.f.mu.Unlock()
+
+	_, err := runJSON(t, e.s, "conv1", "interaction_answer", map[string]any{
+		"machine": "server", "session_id": ix.SessionID, "interaction_id": ix.ID,
+		"allow": true, "reason": "Reviewed by main",
+	})
+	if err == nil || !strings.Contains(err.Error(), "that interaction belongs to an assistant conversation; only the user answers it") {
+		t.Fatalf("allow after the owner joined = %v, want the owner-only refusal", err)
+	}
+	if _, pending := e.s.pendingIx(ix.ID); !pending {
+		t.Fatal("the refused allow resolved the pending card")
+	}
+
+	res, err := runJSON(t, e.s, "conv1", "interaction_answer", map[string]any{
+		"machine": "server", "session_id": ix.SessionID, "interaction_id": ix.ID,
+		"allow": false, "reason": "Split the command so the gate can see it",
+	})
+	if err != nil {
+		t.Fatalf("the routed reviewer's denial was refused after the owner joined: %v", err)
+	}
+	if !strings.Contains(res, "Denied") {
+		t.Fatalf("deny result = %q", res)
+	}
+	got := answerOf(t, done)
+	if got.Allow == nil || *got.Allow || got.AnsweredBy != proto.AnsweredByAssistant || got.UserAllowed() {
+		t.Fatalf("denial = %+v", got)
+	}
+}
+
+// TestRoutedSupervisorPermissionReportsUserResolution: the owner resolves the
+// routed card before the reviewer answers. The tool says the user handled it and
+// the result, not that only the user can answer an assistant conversation.
+func TestRoutedSupervisorPermissionReportsUserResolution(t *testing.T) {
+	for _, allowed := range []bool{true, false} {
+		word := "denied"
+		if allowed {
+			word = "allowed"
+		}
+		t.Run(word, func(t *testing.T) {
+			e, ix, done := supervisorReviewCard(t, "ix_supervisor_user_"+word, conversationTurn())
+			decision := allowed
+			if err := e.s.resolve(ix.ID, proto.Resolution{Allow: &decision}); err != nil {
+				t.Fatal(err)
+			}
+			got := answerOf(t, done)
+			if got.Allow == nil || *got.Allow != allowed || got.AnsweredBy != "" || allowed && !got.UserAllowed() {
+				t.Fatalf("owner resolution = %+v, allow %v", got, got.Allow)
+			}
+			_, err := runJSON(t, e.s, "conv1", "interaction_answer", map[string]any{
+				"machine": "server", "session_id": ix.SessionID, "interaction_id": ix.ID,
+				"allow": false, "reason": "too late",
+			})
+			if err == nil {
+				t.Fatal("answering a card the user already resolved succeeded")
+			}
+			if strings.Contains(err.Error(), "only the user answers it") {
+				t.Fatalf("a user resolution was reported as an assistant-conversation refusal: %v", err)
+			}
+			want := "was already handled by the user: " + word
+			if !strings.Contains(err.Error(), want) {
+				t.Fatalf("error = %v, want %q", err, want)
+			}
+		})
+	}
+}
+
 // TestScheduleBoundSupervisorOwnerPermissionStillRefused pins the #18719 boundary
 // against the route-backed admission. A schedule created from a supervising
 // conversation keeps that conversation as Task.SessionID unless the run asks
