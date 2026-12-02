@@ -154,7 +154,15 @@ func (g *Gate) Admit(r *wire.ErrorReport, sender string) bool {
 	f.sent, f.folded = now, 0
 	if len(g.folds) > idsMost {
 		for k, v := range g.folds {
-			if now.Sub(v.sent) >= FoldWindow {
+			if v.folded == 0 && now.Sub(v.sent) >= FoldWindow {
+				delete(g.folds, k)
+			}
+		}
+		for k, v := range g.folds {
+			if len(g.folds) <= idsMost {
+				break
+			}
+			if k != r.Fingerprint && now.Sub(v.sent) >= FoldWindow {
 				delete(g.folds, k)
 			}
 		}
@@ -186,6 +194,7 @@ func (g *Gate) remember(id string, now time.Time) {
 	g.order = append(g.order, id)
 	for len(g.order) > idsMost || len(g.order) > 0 && now.Sub(g.ids[g.order[0]]) >= IDWindow {
 		delete(g.ids, g.order[0])
+		g.order[0] = ""
 		g.order = g.order[1:]
 	}
 }

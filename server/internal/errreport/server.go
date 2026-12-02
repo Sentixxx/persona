@@ -78,7 +78,7 @@ func GoFrames(stack []byte) []wire.ErrorFrame {
 		}
 		i++
 		fn := m[1]
-		if strings.HasPrefix(fn, "runtime/debug.") || strings.HasPrefix(fn, "runtime.gopanic") || fn == "panic" {
+		if isPanicDispatchFrame(fn) {
 			out = out[:0] // what ran before the panic is below it
 			continue
 		}
@@ -95,6 +95,15 @@ func GoFrames(stack []byte) []wire.ErrorFrame {
 		out = out[len(out)-FramesMost:]
 	}
 	return out
+}
+
+func isPanicDispatchFrame(fn string) bool {
+	return strings.HasPrefix(fn, "runtime/debug.") ||
+		strings.HasPrefix(fn, "runtime.gopanic") ||
+		strings.HasPrefix(fn, "runtime.goPanic") ||
+		strings.HasPrefix(fn, "runtime.panic") ||
+		fn == "runtime.sigpanic" ||
+		fn == "panic"
 }
 
 // splitGoFunc splits "github.com/x/y/pkg.(*T).M" into its package and "(*T).M".
@@ -148,15 +157,17 @@ type Tee struct {
 // Write passes p on, then reports its error lines.
 func (t *Tee) Write(p []byte) (int, error) {
 	n, err := t.W.Write(p)
-	reported := bytes.Contains(p, []byte(Reported))
-	if reported && t.Seen != nil {
-		t.Seen()
-	}
-	report := !reported && t.On != nil && t.Sink != nil && t.On()
-	if reported || !report && t.Seen == nil {
+	report := t.On != nil && t.Sink != nil && t.On()
+	if !report && t.Seen == nil {
 		t.mu.Lock()
 		t.part = t.part[:0]
 		t.mu.Unlock()
+		return n, err
+	}
+	if bytes.Contains(p, []byte(Reported)) {
+		if t.Seen != nil {
+			t.Seen()
+		}
 		return n, err
 	}
 	t.mu.Lock()
@@ -175,6 +186,12 @@ func (t *Tee) Write(p []byte) (int, error) {
 	}
 	t.mu.Unlock()
 	for _, l := range lines {
+		if strings.Contains(l, Reported) {
+			if t.Seen != nil {
+				t.Seen()
+			}
+			break
+		}
 		if !IsErrorLine(l) {
 			continue
 		}
