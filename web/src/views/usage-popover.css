@@ -131,6 +131,23 @@
   margin-top: 8px;
 }
 
+.usage-popover[data-fit-anchor="true"] .usage-popover-card {
+  margin-bottom: 8px;
+}
+
+.usage-popover[data-fit-anchor="true"] .usage-popover-card:last-child {
+  margin-bottom: 0;
+}
+
+.usage-popover[data-fit-anchor="true"] .usage-popover-header,
+.usage-popover[data-fit-anchor="true"] .usage-popover-pinned {
+  margin-bottom: 6px;
+}
+
+.usage-popover[data-fit-anchor="true"] .usage-popover-footer {
+  margin-top: 6px;
+}
+
 .usage-timeline-grid {
   display: grid;
   grid-template-columns: clamp(6.75rem, 34%, 11rem) minmax(0, 1fr);

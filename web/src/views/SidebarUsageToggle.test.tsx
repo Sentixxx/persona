@@ -202,18 +202,19 @@ describe("sidebar usage card setting", () => {
     expect(host.textContent).toContain(t("usage.not_connected"));
   });
 
-  it("keeps unconnected providers in the usage panel when quota accounts exist, without cluttering the sidebar strip", async () => {
+  it("keeps unconnected providers in the sidebar-flush usage popover when quota accounts exist, without cluttering the sidebar strip", async () => {
     accounts = [{ ...baseAccount, windows: [{ ...baseAccount.windows[0], used_percent: 86 }] }];
-    await act(async () => root.render(<><SidebarUsage /><SidePanel /></>));
+    await act(async () => root.render(<SidebarUsage />));
     await act(async () => { await vi.dynamicImportSettled(); });
     expect(host.querySelector("[data-usage-unconnected]")).toBeNull();
     const strip = host.querySelector<HTMLButtonElement>("[data-usage-bars] button")!;
     await act(async () => strip.click());
     await act(async () => { await vi.dynamicImportSettled(); });
-    const panel = document.body.querySelector("[data-usage-panel]")!;
-    expect(panel.textContent).toContain("Claude Code");
-    await act(async () => panel.querySelector<HTMLButtonElement>("[data-usage-unconnected-toggle]")!.click());
-    expect(panel.textContent).toContain(t("usage.connect_action"));
+    const popover = document.body.querySelector('[data-usage-popover="open"]')!;
+    expect(popover.getAttribute("data-fit-anchor")).toBe("true");
+    expect(popover.textContent).toContain("Claude Code");
+    await act(async () => popover.querySelector<HTMLButtonElement>("[data-usage-unconnected-toggle]")!.click());
+    expect(popover.textContent).toContain(t("usage.connect_action"));
   });
 
   it("is gone once the setting is off, and back when it is turned on", async () => {
