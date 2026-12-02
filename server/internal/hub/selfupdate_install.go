@@ -26,6 +26,9 @@ func (u *updater) begin(ctx context.Context, now bool) error {
 }
 
 func (u *updater) beginTarget(ctx context.Context, now bool, target string) error {
+	if err := u.admitUpdate(); err != nil {
+		return err
+	}
 	if !u.h.selfUpdates() && !(u.selectedDevelopment() && u.developmentAvailable()) {
 		return u.whyNot()
 	}
@@ -34,9 +37,14 @@ func (u *updater) beginTarget(ctx context.Context, now bool, target string) erro
 		u.mu.Unlock()
 		return errUpdateBusy
 	}
+	if !(target == "latest" && u.developmentLocked()) && u.candidateBlockedLocked(u.release) {
+		u.mu.Unlock()
+		return errUpgradePreflight
+	}
 	if u.updateActiveLocked() {
 		if now {
 			u.now = true
+			u.nowBy = upgradeRequestedBy(ctx)
 		}
 		u.mu.Unlock()
 		return nil
@@ -47,6 +55,7 @@ func (u *updater) beginTarget(ctx context.Context, now bool, target string) erro
 	}
 	if target == "latest" && u.developmentLocked() {
 		u.running, u.now = true, now
+		u.nowBy = upgradeRequester{}
 		u.opGen++
 		u.reserveDevelopmentLocked(ctx)
 		resolveCtx := u.attempt.ctx
@@ -85,6 +94,7 @@ func (u *updater) beginTarget(ctx context.Context, now bool, target string) erro
 	// Reserve the selected object before returning, so a settings write or second
 	// trigger cannot change the candidate between acceptance and goroutine start.
 	u.running = true
+	u.nowBy = upgradeRequester{}
 	u.opGen++
 	if r.Development != nil {
 		u.reserveDevelopmentLocked(ctx)
@@ -106,6 +116,7 @@ func (u *updater) installLatestDevelopment(ctx, resolveCtx context.Context) {
 	if u.attempt.cancelling {
 		u.recordCancelledLocked(ctx, updateRecord{FromVersion: u.h.version, Source: "web-dev", Started: started})
 	} else if err == nil {
+		u.carryPreflightLocked(r)
 		u.release, u.blocked, u.lastCheck = r, nil, time.Now()
 		if u.candidateNewer(r) {
 			u.mu.Unlock()
@@ -124,12 +135,16 @@ func (u *updater) installLatestDevelopment(ctx, resolveCtx context.Context) {
 
 // install is one update: download, verify, wait for idle, swap, restart. It returns only when it did not restart.
 func (u *updater) install(ctx context.Context, auto bool) {
+	if u.admitUpdate() != nil {
+		return
+	}
 	u.mu.Lock()
-	if u.updateActiveLocked() || u.adoptionUnresolved() || u.checking || u.release == nil {
+	if u.updateActiveLocked() || u.adoptionUnresolved() || u.checking || u.release == nil || u.candidateBlockedLocked(u.release) {
 		u.mu.Unlock()
 		return
 	}
 	u.running = true
+	u.nowBy = upgradeRequester{}
 	u.opGen++
 	r := u.release
 	if r.Development != nil {
@@ -320,6 +335,37 @@ func (u *updater) installCandidate(parent context.Context, auto bool, candidate 
 		fail(err)
 		return
 	}
+	if err := u.admitUpdate(); err != nil {
+		fail(err)
+		return
+	}
+	preflightProgram := bin
+	if len(m.HubPreflight) != 0 && programs["persona-hub"] != "" {
+		if self, err := u.self(); err == nil && isProgram(self, "persona-hub") {
+			preflightProgram = programs["persona-hub"]
+		}
+	}
+	preflight := func() error {
+		checks, problem := u.candidatePreflight(ctx, r, preflightProgram)
+		selection := candidate
+		if r.Development != nil {
+			selection = r
+		}
+		u.mu.Lock()
+		u.setPreflightLocked(selection, checks, problem)
+		u.mu.Unlock()
+		if preflightBlocked(checks) {
+			if problem != "" {
+				return i18n.Err("hub-selfupdate." + problem)
+			}
+			return errUpgradePreflight
+		}
+		return nil
+	}
+	if err := preflight(); err != nil {
+		fail(err)
+		return
+	}
 	if r.Development != nil {
 		u.mu.Lock()
 		enabled := u.autoLocked()
@@ -329,6 +375,16 @@ func (u *updater) installCandidate(parent context.Context, auto bool, candidate 
 			return
 		}
 		if backup, err = u.backupDevelopment(parent, r, target); err != nil {
+			fail(err)
+			return
+		}
+		if err := preflight(); err != nil {
+			fail(err)
+			return
+		}
+	}
+	if r.Development != nil || len(m.HubPreflight) != 0 || m.MinAppBuild > proto.MinAppBuild || m.MinClientProtocol > 0 {
+		if err := u.admitUpdate(); err != nil {
 			fail(err)
 			return
 		}
@@ -360,7 +416,7 @@ func (u *updater) installCandidate(parent context.Context, auto bool, candidate 
 		}
 	}
 	restore := func() {
-		if err := update.RestoreAll(p); err == nil {
+		if err := u.restorePrograms(p); err == nil {
 			swapped = false
 		} else {
 			u.h.logf("update: restore failed, recovery retained: %v", err)
@@ -468,6 +524,7 @@ func (u *updater) download(ctx context.Context, m *update.Manifest, f update.Fil
 	blocked := u.unreplaced(moved.Now.Manifest)
 	u.mu.Lock()
 	u.lastCheck = time.Now()
+	u.carryPreflightLocked(moved.Now)
 	u.release, u.releaseRead, u.blocked = moved.Now, u.lastCheck, blocked
 	u.mu.Unlock()
 	u.noteBehind(src, moved.Now.Manifest)

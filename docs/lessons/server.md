@@ -3440,3 +3440,11 @@ serialize before checking reachability. The wake receipt and its settlement comm
   would have moved from `can_wait, done, …` to `needs_you, can_wait, …`, changing manager answers and the ETags hashed
   from them. Semantic fixture comparisons (decode, then `reflect.DeepEqual`) do not notice; keep the old order with a
   `MarshalJSON` (`assistantwire/todo_counts_sections.go`) and pin the exact bytes in a test.
+
+## Claim rollback before touching any previous program (#19841)
+
+An Edge can outlive many Hub updates and a Watchdog runs code from the previous program. Both need the install
+journal's verdict before restoring any bytes, even if the new program failed before health or exited without a
+message. A damaged journal blocks the restore too. Keep the independent recovery checklist and its original
+material. The ordinary case is an absent journal. It takes a local existence check and follows the existing
+rollback path.

@@ -1204,11 +1204,51 @@ The journal stays on the installation when an upgrade snapshot is restored.
 
 ## 11. Compatibility
 
-- `protocol`: the App ↔ hub major version (`proto.Protocol`), incremented only for incompatible changes; fine-grained capabilities still use `features`.
-  The hub reports `protocol` and `min_app_build` in `/api/v1/health` and `hello`; the App records its minimum required `protocol`.
-- Old Apps ignore these fields and keep working; they just do not show update-related features.
-- Old hubs lack these APIs: the App shows the version, and **Check for Updates** says, "This hub is too old to support updates in the App."
-  Publicly installed old hubs need one manual install.sh run to get an update-capable version; our hub gets one final ssh deploy from the main session.
+- The Hub checks the migration ledger before any schema write. The standby slot reads the same ledger before
+  it can take over. An up-to-date Hub reuses the catalog and ledger reads it already needed for migration.
+- A prepared controlled attempt can roll back its programs after the Edge, Hub or Watchdog claims rollback.
+  From `may_commit` onward, or when the attempt cannot be read, automatic fallback stops. The private
+  recovery checklist is `controlled-upgrade/recovery.json` on the Hub machine. Use the checklist to identify
+  the retained backup and previous programs before taking a recovery action. An update check or backup apply
+  cannot clear this condition.
+- The Hub reports `protocol` and `min_app_build` in `/api/v1/health` and `hello`. The protocol major version
+  changes for incompatible changes. Fine-grained capabilities use `features`. Apps record the minimum Hub
+  protocol they support. Old apps ignore the added fields and keep working.
+- When an old Hub lacks the update APIs, the app shows its version and explains that the Hub must be updated
+  on the Hub machine.
+
+### Opt-in Hub preflight
+
+These checks serve Hub operators and release contributors who are planning an incompatible change. An ordinary
+release keeps the declaration empty and uses the normal update and rollback paths.
+
+Release contributors declare checks in `server/internal/upgrade/hub-preflight.json`. The release manifest
+carries the declaration, and Web development takes it from the pinned checkout. After verifying the candidate
+files, the updater runs the candidate Hub program with a bounded, read-only snapshot on stdin. The command
+receives no database URLs, paths, configuration values or device identities. The update status and
+`hub_update` carry only the shared categories, reasons, affected objects and action keys. The authorized
+status read includes guidance specific to the failed installation check.
+
+| Declaration | Checks |
+| --- | --- |
+| `extensions: true` | Compare installed extensions' `engines.persona` build ranges and runtime protocol requirements against the candidate. Enabled conflicts block. Disabled conflicts warn. |
+| `extension_capabilities` | Map installed extension IDs to the candidate Hub capabilities they need. Missing capabilities use the same enabled and disabled verdicts. |
+| `client` | An explicit `min_app_build`, `min_client_protocol`, or `check_client_hub_floor` checks both directions of compatibility for native apps. A release manifest can also explicitly raise a floor. The initiating or online incompatible app blocks. An offline device warns. Hello and update requests continue to work. Older apps that do not announce a protocol have unknown support, which cannot satisfy an explicit positive protocol floor. |
+| `retired` | Name an `api` path or `mcp` tool and a dot-separated `config_path`. The check matches the exact string or a member of a string list. An optional `extension` selects the settings of that enabled extension. A match blocks unless `warning` is true. |
+| `config` | Name a dot-separated Hub configuration `path`. A present key blocks by default. Set `min_version` to permit that numeric version and later ones, or `warning` to report without blocking. |
+
+The declaration version is `"format": 1`. The [reference consumer tests](../../server/internal/upgrade/hub_checks_test.go)
+show a declaration and representative input for each check. A Web development preview can only use declarations
+already known to the running Hub. A newly resolved candidate supplies its declaration with its pinned build
+and must pass preflight before the switch. Applying a retained program backup checks its saved declaration
+against the live installation.
+
+A transition can declare `hub_from_generation` or `manager_from_generation`. When the active database matches,
+the Hub refuses a legacy shared database, an Edge without recovery support, a local Node sharing the Hub's
+program, a missing PostgreSQL dump tool, or unverified backup space or restore permissions. The existing
+[built-in manager database move](../server/server.md#the-default-managers-own-database) is the way to split the
+legacy database. A matching transition also needs the installer that stops writers and takes a verified backup.
+These checks alone confer no permission to run the migration.
 
 ## 12. API (draft)
 

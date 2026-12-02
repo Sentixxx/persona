@@ -1,6 +1,7 @@
 package hubcli
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -12,7 +13,64 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/update"
+	"github.com/nwverse/persona/server/internal/upgrade"
 )
+
+func TestWatchdogControlledRollbackBoundary(t *testing.T) {
+	for _, phase := range []string{"ordinary", "prepared", "may_commit", "unknown"} {
+		t.Run(phase, func(t *testing.T) {
+			root := t.TempDir()
+			journal := upgrade.InstallStateAt(root)
+			p := update.Pending{Target: filepath.Join(root, "hub"), Prev: filepath.Join(root, "previous"), FromBuild: 1, ToBuild: 2}
+			for path, body := range map[string]string{p.Target: "candidate", p.Prev: "previous"} {
+				if err := os.WriteFile(path, []byte(body), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if phase != "ordinary" {
+				intent, err := upgrade.NewSwitchIntent(upgrade.NewCandidateID(), filepath.Join(root, "backup"), []string{"hub"}, []string{p.Prev})
+				if err != nil {
+					t.Fatal(err)
+				}
+				id, err := journal.Begin(intent)
+				if err != nil {
+					t.Fatal(err)
+				}
+				p.ControlledAttempt = id.String()
+				if phase == "may_commit" {
+					if err := journal.MarkMayCommit(id); err != nil {
+						t.Fatal(err)
+					}
+				} else if phase == "unknown" {
+					if err := os.WriteFile(filepath.Join(filepath.Dir(journal.DiagnosticPath()), "attempt.json"), []byte(`{"version":999}`), 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			path := update.PendingPath(filepath.Join(root, "update"))
+			if err := update.Save(path, p); err != nil {
+				t.Fatal(err)
+			}
+			restarted := false
+			err := watchHubUpdate(t.Context(), p, path, time.Now(), func() error { restarted = true; return nil })
+			content, readErr := os.ReadFile(p.Target)
+			if phase == "ordinary" || phase == "prepared" {
+				if err != nil || readErr != nil || !restarted || string(content) != "previous" {
+					t.Fatalf("restore: %v, restart=%t, program=%q, read=%v", err, restarted, content, readErr)
+				}
+				return
+			}
+			if !errors.Is(err, upgrade.ErrInstallState) || restarted || readErr != nil || string(content) != "candidate" {
+				t.Fatalf("blocked restore: %v, restart=%t, program=%q, read=%v", err, restarted, content, readErr)
+			}
+			for _, path := range []string{path, journal.DiagnosticPath()} {
+				if _, err := os.Stat(path); err != nil {
+					t.Fatalf("recovery material lost: %v", err)
+				}
+			}
+		})
+	}
+}
 
 // startRecordScript returns a script whose command line is published only after the complete write. A direct
 // redirection creates an empty file first, which the polling test can otherwise mistake for the final record.

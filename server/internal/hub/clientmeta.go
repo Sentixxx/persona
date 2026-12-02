@@ -18,6 +18,9 @@ type clientMeta struct {
 	Platform string          `json:"platform"`
 	Version  string          `json:"version"`
 	Build    json.RawMessage `json:"build"`
+	// Optional capabilities used only by a candidate with an explicit client policy.
+	ClientProtocol int `json:"client_protocol"`
+	MinHubProtocol int `json:"min_hub_protocol"`
 	// Locale: the interface language the client shows (zh-Hans / en / ja, docs/protocol/i18n.md); kept when a later hello omits it.
 	Locale string `json:"locale"`
 	OS     struct {

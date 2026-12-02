@@ -17,6 +17,16 @@ import (
 // developmentBackupRetainMax bounds the snapshot count a Web UI choice may set.
 const developmentBackupRetainMax = 50
 
+func (u *updater) writeUpdateConflict(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, errUpgradeRecovery) || errors.Is(err, errUpgradePreflight) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusConflict)
+		writeJSON(w, u.viewIn(u.h.requestLang(r)))
+		return
+	}
+	writeErr(w, http.StatusConflict, err)
+}
+
 func (u *updater) writeDevelopmentBackupTree(w http.ResponseWriter, r *http.Request, operation string, out any) {
 	if err := u.load(r.Context()); err != nil {
 		writeErr(w, http.StatusServiceUnavailable, i18n.Err("http-status.unavailable"))
@@ -59,7 +69,7 @@ func (u *updater) routes(api *http.ServeMux) {
 			return
 		}
 		if err := u.beginDevelopmentRestore(context.WithoutCancel(r.Context()), r.PathValue("id")); err != nil {
-			writeErr(w, http.StatusConflict, err)
+			u.writeUpdateConflict(w, r, err)
 			return
 		}
 		writeJSON(w, u.viewIn(u.h.requestLang(r)))
@@ -69,6 +79,7 @@ func (u *updater) routes(api *http.ServeMux) {
 			writeErr(w, http.StatusServiceUnavailable, i18n.Err("http-status.unavailable"))
 			return
 		}
+		_ = u.admitUpdate()
 		writeJSON(w, u.viewIn(u.h.requestLang(r)))
 	})
 	api.HandleFunc("POST /api/v1/hub/update/cancel", func(w http.ResponseWriter, r *http.Request) {
@@ -92,6 +103,10 @@ func (u *updater) routes(api *http.ServeMux) {
 			return
 		}
 		if _, err := u.checkMode(r.Context(), body.Preview); err != nil && !errors.Is(err, errNotRelease) {
+			if errors.Is(err, errUpgradeRecovery) {
+				u.writeUpdateConflict(w, r, err)
+				return
+			}
 			writeErr(w, http.StatusBadGateway, err)
 			return
 		}
@@ -120,7 +135,7 @@ func (u *updater) routes(api *http.ServeMux) {
 		}
 		// The update outlives this request: it runs on the hub's own context.
 		if err := u.beginTarget(context.WithoutCancel(r.Context()), body.Now, body.Target); err != nil {
-			writeErr(w, http.StatusConflict, err)
+			u.writeUpdateConflict(w, r, err)
 			return
 		}
 		writeJSON(w, u.viewIn(u.h.requestLang(r)))
@@ -305,6 +320,7 @@ func (u *updater) routes(api *http.ServeMux) {
 			u.settings = prev
 		} else if u.settings.Source != prev.Source {
 			u.release, u.blocked, u.lastCheck = nil, nil, time.Time{}
+			u.upgradeFor, u.upgradeProblem = nil, ""
 			u.releaseRead, u.refreshTried = time.Time{}, time.Time{}
 			u.setLocked("idle", "", "")
 			u.androidNote, u.behindNote = "", ""

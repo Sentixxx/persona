@@ -74,14 +74,14 @@ func ApplyControlledMigration(ctx context.Context, d *DB, m ControlledMigration)
 		if err := lockMigrationTx(ctx, tx); err != nil {
 			return err
 		}
-		var split bool
-		if err := tx.QueryRow(ctx, schemaMigrationsSplit).Scan(&split); err != nil {
-			return fmt.Errorf("inspect schema_migrations: %w", err)
+		layout, err := readMigrationLayout(ctx, tx)
+		if err != nil {
+			return err
 		}
-		if !split {
+		if !layout.split {
 			return ErrMigrationPrerequisite
 		}
-		l, err := readSchemaRecords(ctx, tx, true)
+		l, err := layout.read(ctx, tx)
 		if err != nil {
 			return err
 		}

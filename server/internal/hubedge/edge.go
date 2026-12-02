@@ -37,6 +37,9 @@ type Options struct {
 	// now; ok false when no such update is under way (confirmed, or rolled back meanwhile).
 	// A restoration error is fatal: never fall back to a path whose files may be mixed.
 	RestoreUpdate func(build int64, cause error) (binary string, ok bool, err error)
+	// Admission checks the install journal before starting a program or accepting a switch.
+	AdmitStart  func(binary string) error
+	AdmitSwitch func(Msg) error
 
 	// Budgets (zero: the defaults), for the tests.
 	HoldMax, StandbyWait, ReleaseWait, ActivateWait, ConfirmWait time.Duration

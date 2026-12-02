@@ -231,6 +231,12 @@ type openConfig struct {
 	sessionTimeouts    PoolSessionTimeouts
 	logf               func(string, ...any)
 	pids               *pidSet
+	compatibility      CompatibilityPolicy
+}
+
+// WithMigrationCompatibility checks the given track before any schema changes, under the migration lock.
+func WithMigrationCompatibility(policy CompatibilityPolicy) OpenOption {
+	return func(c *openConfig) { c.compatibility = policy }
 }
 
 type rolePoolSpec struct {

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -49,6 +50,7 @@ var setDirs = []struct {
 type DB struct {
 	pool          *guardedPool // the pools and their guards (guardedpool.go)
 	sets          Sets
+	compatibility CompatibilityPolicy
 	todoStateOnce sync.Once
 	todoState     TodoStateMachine
 	// olderHub: the hub's database is shared with the default manager's settings table, which a hub build from before
@@ -158,7 +160,7 @@ func attach(ctx context.Context, url string, sets Sets, opts []OpenOption) (*DB,
 	if err != nil {
 		return nil, err
 	}
-	return &DB{pool: pool, sets: sets, pids: pids}, nil
+	return &DB{pool: pool, sets: sets, pids: pids, compatibility: cfg.compatibility}, nil
 }
 
 // Check connects the way Open does and lets go again, migrating nothing: a new hub binary waiting to take over
@@ -400,18 +402,38 @@ func (d *DB) migrateFrom(ctx context.Context, fsys fs.FS) error {
 		return err
 	}
 	defer conn.Exec(context.Background(), `SELECT pg_advisory_unlock($1)`, schemaMigrationLock) //nolint:errcheck
-	if err := splitSchemaMigrations(ctx, conn); err != nil {
+	layout, err := readMigrationLayout(ctx, conn)
+	if err != nil {
 		return err
 	}
-	ledger, err := readSchemaRecords(ctx, conn, true)
+	ledger, err := layout.read(ctx, conn)
 	if err != nil {
 		return err
 	}
 	for _, part := range parts {
 		track := MigrationTrack{part}
 		gen := ledger.Generation(track)
-		if !CurrentCompatibility(track).Write.includes(gen) {
+		if d.compatibility.Track == track {
+			// Compatibility recognizes historical aliases before they are rewritten below.
+			candidate := ledger
+			if len(d.compatibility.RequiredMigrations) != 0 {
+				// Keep the original names for the actual renumbering step.
+				candidate.records = make(schemaRecords, len(ledger.records))
+				for version, records := range ledger.records {
+					candidate.records[version] = slices.Clone(records)
+				}
+				candidate.normalizeRenumbered()
+			}
+			if err := candidate.requireWritable(d.compatibility); err != nil {
+				return err
+			}
+		} else if !CurrentCompatibility(track).Write.includes(gen) {
 			return fmt.Errorf("%w: %s generation %d", ErrUnsupportedGeneration, track, gen)
+		}
+	}
+	if !layout.split {
+		if err := splitSchemaMigrations(ctx, conn); err != nil {
+			return err
 		}
 	}
 	for _, r := range renumbered {
@@ -433,18 +455,6 @@ func (d *DB) migrateFrom(ctx context.Context, fsys fs.FS) error {
 	return nil
 }
 
-// schemaMigrationsSplit says whether schema_migrations is already as splitSchemaMigrations' statements leave it: a
-// table in the schema CREATE TABLE makes it in, with a part column and a bigint version, without
-// schema_migrations_pkey, and with a relation named schema_migrations_version_part next to it. Each condition is what
-// one statement's IF [NOT] EXISTS, or the type it sets, looks at.
-const schemaMigrationsSplit = `SELECT coalesce((
-	SELECT c.relkind = 'r' AND n.nspname = current_schema()
-		AND EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attname = 'part' AND a.attnum > 0 AND NOT a.attisdropped)
-		AND EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attname = 'version' AND a.atttypid = 'bigint'::regtype)
-		AND NOT EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conrelid = c.oid AND k.conname = 'schema_migrations_pkey')
-		AND EXISTS (SELECT 1 FROM pg_class i WHERE i.relnamespace = c.relnamespace AND i.relname = 'schema_migrations_version_part')
-	FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.oid = to_regclass('schema_migrations')), false)`
-
 // splitSchemaMigrations makes schema_migrations, or gives one from before the split its part column: the rows it has
 // keep part NULL, and a version may have a row for each part. It also widens an int version to bigint, as a
 // timestamped migration's version needs (migrationVersion); the rows keep their numbers. A build from before reads the
@@ -453,13 +463,6 @@ const schemaMigrationsSplit = `SELECT coalesce((
 // replays only its catalog check and its read). A table that is so already is left alone: an ALTER TABLE
 // that changes nothing still takes an ACCESS EXCLUSIVE lock and a transaction id, on every start.
 func splitSchemaMigrations(ctx context.Context, conn *pgxpool.Conn) error {
-	var split bool
-	if err := conn.QueryRow(ctx, schemaMigrationsSplit).Scan(&split); err != nil {
-		return fmt.Errorf("schema_migrations: %w", err)
-	}
-	if split {
-		return nil
-	}
 	for _, q := range []string{
 		`CREATE TABLE IF NOT EXISTS schema_migrations (
 			version bigint NOT NULL, name text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now(), part text)`,

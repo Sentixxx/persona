@@ -21,6 +21,10 @@ func TestUpgradeImportsStayAtInstallationEntryPoints(t *testing.T) {
 		case "cmd/personad", "cmd/persona-hub", "cmd/persona-manager", "internal/hubcli", "internal/managercli":
 			continue
 		}
+		// These Hub files are the installation entry points for startup and program replacement.
+		if file.pkg == "internal/hub" && (strings.HasPrefix(file.name, "selfupdate_") || file.name == "selfupdate.go" || file.name == "hub_edge.go") {
+			continue
+		}
 		for _, imp := range file.imports {
 			if rel, ok := strings.CutPrefix(imp, modulePath); ok && under(rel, upgrade) {
 				t.Errorf("%s/%s imports %s: register upgrade checks and migrations at an installation entry point", file.pkg, file.name, rel)

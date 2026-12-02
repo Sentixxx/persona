@@ -53,20 +53,21 @@ const (
 
 // Msg is every message; T says which, the rest is what that one carries.
 type Msg struct {
-	T       string `json:"t"`
-	Proto   int    `json:"proto,omitempty"`
-	Version string `json:"version,omitempty"`
-	Build   int64  `json:"build,omitempty"`
-	PID     int    `json:"pid,omitempty"`
-	Slot    string `json:"slot,omitempty"`
-	Binary  string `json:"binary,omitempty"`
-	Prev    string `json:"prev,omitempty"` // the binary to go back to when Binary fails while taking over
-	Kind    string `json:"kind,omitempty"`
-	Expect  int64  `json:"expect,omitempty"` // the build Binary must say it is (0: any)
-	Phase   string `json:"phase,omitempty"`
-	Edge    string `json:"edge,omitempty"` // status: the edge's own version (Version and Build are the serving slot's)
-	OK      bool   `json:"ok,omitempty"`
-	Reason  string `json:"reason,omitempty"`
+	T            string `json:"t"`
+	Proto        int    `json:"proto,omitempty"`
+	Version      string `json:"version,omitempty"`
+	Build        int64  `json:"build,omitempty"`
+	PID          int    `json:"pid,omitempty"`
+	Slot         string `json:"slot,omitempty"`
+	Binary       string `json:"binary,omitempty"`
+	Prev         string `json:"prev,omitempty"` // the binary to go back to when Binary fails while taking over
+	Kind         string `json:"kind,omitempty"`
+	Expect       int64  `json:"expect,omitempty"` // the build Binary must say it is (0: any)
+	Phase        string `json:"phase,omitempty"`
+	Edge         string `json:"edge,omitempty"`          // status: the edge's own version (Version and Build are the serving slot's)
+	RecoveryGate bool   `json:"recovery_gate,omitempty"` // status: the resident Edge enforces the install journal
+	OK           bool   `json:"ok,omitempty"`
+	Reason       string `json:"reason,omitempty"`
 }
 
 // lineWriter writes messages whole, one per line, from any goroutine.

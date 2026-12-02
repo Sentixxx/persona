@@ -91,5 +91,15 @@
   "err_development_backup_recovery": "The current snapshot folder needs recovery before it can be changed: {error}",
   "err_quiesced": "The hub is pausing its writers for a backup. Try again in a moment.",
   "err_quiesce_timeout": "The built-in manager did not stop in time for the backup.",
-  "err_development_docker": "Web development updates aren't available for a Docker hub; update it with a new image."
+  "err_development_docker": "Web development updates aren't available for a Docker hub; update it with a new image.",
+  "upgrade_checks_blocked": "This version cannot be installed until its compatibility checks are resolved.",
+  "upgrade_check_unavailable": "The compatibility check could not finish. Check the update log on the hub machine, then try again.",
+  "upgrade_database": "This version is incompatible with the current database. Check the database version and the update instructions on the hub machine.",
+  "upgrade_split_database": "The hub and its built-in manager still share a database. Complete the built-in manager database move before updating.",
+  "upgrade_restart_edge": "The hub's front process cannot protect this database update. Restart the hub service with the current program, then check again.",
+  "upgrade_split_node": "A computer service uses the same program as the hub. Move it to its own persona-node program or stop and disable it before updating.",
+  "upgrade_install_pg_dump": "The hub cannot find pg_dump. Install the PostgreSQL client tools in the hub's environment before updating.",
+  "upgrade_restore_permission": "The hub cannot verify that it can restore a backup. Check that pg_restore is installed and the backup account can create a database on the primary.",
+  "upgrade_backup_space": "The backup folder has insufficient or unverified space. Free disk space or select a backup folder with room for the databases.",
+  "upgrade_controlled_runner": "This version requires a database migration with writers stopped and a verified backup. Use an installer that supports that procedure."
 }

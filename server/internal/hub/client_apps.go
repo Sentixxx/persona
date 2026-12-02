@@ -154,7 +154,8 @@ func (h *Hub) changeClientAppLocked(update clientAppUpdate) bool {
 	a.byCred[update.cred] = next
 	stale := next.SeenAt.Sub(a.saved[update.cred]) >= clientAppsResave
 	same := had && prev.Platform == next.Platform && prev.Version == next.Version && prev.Build == next.Build &&
-		prev.OS == next.OS && prev.Simulator == next.Simulator
+		prev.OS == next.OS && prev.Simulator == next.Simulator && prev.ClientProtocol == next.ClientProtocol &&
+		prev.MinHubProtocol == next.MinHubProtocol
 	if same && !stale {
 		return false
 	}
@@ -241,6 +242,7 @@ func clientAppOf(meta clientMeta) (assistantwire.ClientApp, bool) {
 		return assistantwire.ClientApp{}, false
 	}
 	app := assistantwire.ClientApp{Platform: platform, Version: version, Build: versionToken(build),
+		ClientProtocol: max(0, meta.ClientProtocol), MinHubProtocol: max(0, meta.MinHubProtocol),
 		SeenAt: time.Now().UTC().Truncate(time.Second)}
 	if name := versionToken(meta.OS.Name); name != "" {
 		app.OS = strings.TrimSpace(name + " " + versionToken(meta.OS.Version))

@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/update"
+	"github.com/nwverse/persona/server/internal/upgrade"
 )
 
 // runRelease is `personad release …`, what scripts/release/publish.sh runs to describe and check a release (docs/operations/hub-update.md "Public publishing").
@@ -66,8 +67,13 @@ func runRelease(args []string) error {
 			return err
 		}
 		// The release's nodes are this build's: they announce its node protocol (managers of other builds check it).
+		preflight, err := upgrade.PublishedHubPolicy()
+		if err != nil {
+			return err
+		}
 		m, err := update.BuildManifest(*dir, update.Manifest{Version: *ver, Build: n, Commit: *commit, Released: time.Now().UTC().Truncate(time.Second),
 			MinAppBuild: *minApp, Protocol: proto.Protocol, Notes: *notes, Ancestors: ancestors, NodeProtocol: nodeproto.Version,
+			HubPreflight:    preflight,
 			NodeProtocolMin: nodeproto.MinManagerVersion, NodeCapabilities: nodeproto.Announced,
 			// The manifest is this program's edition: publish.sh writes each edition's with that edition's personad.
 			Edition: update.ThisEdition.Marker()})

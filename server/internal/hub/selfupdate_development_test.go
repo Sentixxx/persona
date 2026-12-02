@@ -242,8 +242,9 @@ func TestDevelopmentProgressStatusAndCleanup(t *testing.T) {
 }
 
 func TestDevelopmentAppliesOlderProgramBackupThroughSharedInstaller(t *testing.T) {
-	for _, corrupt := range []bool{false, true} {
-		t.Run(fmt.Sprint(corrupt), func(t *testing.T) {
+	for _, test := range []string{"ordinary", "damaged", "blocked"} {
+		t.Run(test, func(t *testing.T) {
+			corrupt, blocked := test == "damaged", test == "blocked"
 			p := newPublisher(t, "unused", 202611021700)
 			h, machine, target, execs := updatingHub(t, p, "release")
 			u := h.upd
@@ -282,7 +283,11 @@ func TestDevelopmentAppliesOlderProgramBackupThroughSharedInstaller(t *testing.T
 					}
 					script := []byte(fmt.Sprintf("#!/bin/sh\necho %s\necho 'channel release, build %d'\n", version.Version, version.Build))
 					os.WriteFile(filepath.Join(artifacts, "personad-"+runtime.GOOS+"-"+runtime.GOARCH+".gz"), gz(script), 0600)
-					response = map[string]any{"artifacts": artifacts}
+					selection := map[string]any{"artifacts": artifacts}
+					if blocked {
+						selection["hub_preflight"] = json.RawMessage(`{"format":1,"client":{"min_app_build":1}}`)
+					}
+					response = selection
 				case "backup":
 					response = update.DevelopmentBackup{ID: "snapshot-current", Retained: 3}
 				default:
@@ -325,6 +330,15 @@ func TestDevelopmentAppliesOlderProgramBackupThroughSharedInstaller(t *testing.T
 				old, _ := os.ReadFile(target)
 				if !strings.Contains(string(old), "echo old") {
 					t.Fatal("current program changed")
+				}
+			} else if blocked {
+				setSessions(machine)
+				waitForUpdate(t, u, "backup preflight refusal", func() bool { return u.view().State == "failed" })
+				if view := u.view(); view.Upgrade == nil || !preflightBlocked(view.Upgrade.Checks) || len(execs()) != 0 {
+					t.Fatalf("backup passed an invalid preflight: %+v", view)
+				}
+				if old, err := os.ReadFile(target); err != nil || !strings.Contains(string(old), "echo old") {
+					t.Fatalf("blocked backup changed the running binary: %v", err)
 				}
 			} else {
 				waitFor(t, "idle wait", func() bool {
@@ -384,8 +398,8 @@ func TestDevelopmentAppliesOlderProgramBackupThroughSharedInstaller(t *testing.T
 			if slices.Contains(got, "build") || slices.Contains(got, "resolve") {
 				t.Fatal(got)
 			}
-			if !corrupt && !slices.Contains(got, "backup") {
-				t.Fatal("current state was not backed up")
+			if slices.Contains(got, "backup") != (!corrupt && !blocked) {
+				t.Fatalf("unexpected pre-switch backup disposition: %v", got)
 			}
 		})
 	}
@@ -831,7 +845,7 @@ func TestDevelopmentHeldHistorySkipsUnbuiltBadAndUnresolvedCandidates(t *testing
 }
 
 func TestDevelopmentUsesSharedInstallAndPreservesRecovery(t *testing.T) {
-	for _, failure := range []string{"", "automatic", "preflight", "build", "backup", "adopt", "preimage", "partial", "restore"} {
+	for _, failure := range []string{"", "automatic", "preflight", "build", "backup", "adopt", "preimage", "partial", "restore", "upgrade_policy"} {
 		t.Run(failure, func(t *testing.T) {
 			p := newPublisher(t, "unused", 202611021700)
 			h, machine, target, execs := updatingHub(t, p, "release")
@@ -907,6 +921,9 @@ func TestDevelopmentUsesSharedInstallAndPreservesRecovery(t *testing.T) {
 					if err != nil {
 						return err
 					}
+					if failure == "upgrade_policy" {
+						manifest.HubPreflight = json.RawMessage(`{"format":1,"client":{"min_app_build":1}}`)
+					}
 					if err := update.Save(filepath.Join(artifacts, "manifest.json"), manifest); err != nil {
 						return err
 					}
@@ -944,7 +961,17 @@ func TestDevelopmentUsesSharedInstallAndPreservesRecovery(t *testing.T) {
 					t.Fatal("explicit automatic update not scheduled")
 				}
 			}
-			u.install(context.Background(), automatic)
+			if failure == "upgrade_policy" {
+				if err := u.beginTarget(t.Context(), true, "latest"); err != nil {
+					t.Fatal(err)
+				}
+				waitForUpdate(t, u, "latest preflight refusal", func() bool { return u.view().State == "failed" })
+				if view := u.view(); view.Upgrade == nil || !preflightBlocked(view.Upgrade.Checks) || slices.Contains(phases, "backup") {
+					t.Fatalf("latest candidate passed an invalid preflight: %+v, %v", view, phases)
+				}
+			} else {
+				u.install(context.Background(), automatic)
+			}
 			if failure == "restore" {
 				var pending update.Pending
 				if ok, err := update.Load(update.PendingPath(u.dir), &pending); !ok || err != nil {

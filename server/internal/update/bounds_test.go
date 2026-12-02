@@ -12,11 +12,34 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 )
+
+func TestVersionProbeBoundsOutputAndOmitsServiceEnvironment(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("version fixture uses a Unix shell")
+	}
+	t.Setenv("PERSONA_VERSION_PROBE_SECRET", "fixture-only")
+	binary := filepath.Join(t.TempDir(), "candidate")
+	write := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(binary, []byte("#!/bin/sh\n"+body+"\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(`test -z "$PERSONA_VERSION_PROBE_SECRET" && printf 'fixture\n'`)
+	if got, err := versionOf(t.Context(), binary); got != "fixture" || err != nil {
+		t.Fatalf("version = %q, error = %v", got, err)
+	}
+	write(`printf '%09000d' 0`)
+	if got, err := versionOf(t.Context(), binary); got != "" || err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("oversized version returned %d bytes, error = %v", len(got), err)
+	}
+}
 
 func setAtomicInt64(t *testing.T, v *atomic.Int64, next int64) {
 	t.Helper()

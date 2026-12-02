@@ -19,6 +19,8 @@ type Options struct {
 	Version       string
 	Logf          func(format string, args ...any)
 	RestoreUpdate func(build int64, cause error) (binary string, ok bool, err error)
+	AdmitStart    func(binary string) error
+	AdmitSwitch   func(Msg) error
 
 	HoldMax, StandbyWait, ReleaseWait, ActivateWait, ConfirmWait time.Duration
 }

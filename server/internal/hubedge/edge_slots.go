@@ -180,6 +180,11 @@ func (e *edge) release(p *proc) {
 
 // startActive runs binary as a slot that serves at once and waits until it does.
 func (e *edge) startActive(binary string) (*proc, error) {
+	if e.o.AdmitStart != nil {
+		if err := e.o.AdmitStart(binary); err != nil {
+			return nil, fmt.Errorf("%w: %w", errUpdateRecovery, err)
+		}
+	}
 	p, err := e.spawn(binary, false)
 	if err != nil {
 		return nil, err

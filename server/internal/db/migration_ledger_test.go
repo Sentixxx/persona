@@ -14,6 +14,38 @@ import (
 	"github.com/nwverse/persona/server/internal/db/dbtest"
 )
 
+func TestStartupCompatibilityRefusesBeforeSchemaWrites(t *testing.T) {
+	for _, tc := range []struct {
+		name, setup, unchanged string
+	}{
+		{"untracked", `CREATE TABLE legacy_items (id int)`, `SELECT to_regclass('schema_migrations') IS NULL`},
+		{"future generation", `CREATE TABLE schema_migrations (version integer PRIMARY KEY, name text, part text);
+			INSERT INTO schema_migrations VALUES (-2, 'upgrade:split-example', 'upgrade:hub')`,
+			`SELECT pg_typeof(version) = 'integer'::regtype FROM schema_migrations`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			url := freshDatabase(t)
+			conn, err := pgx.Connect(ctx, url)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close(context.Background())
+			if _, err := conn.Exec(ctx, tc.setup); err != nil {
+				t.Fatal(err)
+			}
+			if d, err := Open(ctx, url, HubSet, WithMigrationCompatibility(CurrentCompatibility(HubMigrationTrack()))); err == nil {
+				d.Close()
+				t.Fatal("incompatible Hub opened the database")
+			}
+			var unchanged bool
+			if err := conn.QueryRow(ctx, tc.unchanged).Scan(&unchanged); err != nil || !unchanged {
+				t.Fatalf("startup changed a refused database: unchanged=%t err=%v", unchanged, err)
+			}
+		})
+	}
+}
+
 func TestReadMigrationLedgerWithReadOnlyRole(t *testing.T) {
 	createLedger := `CREATE TABLE schema_migrations (version bigint, name text, part text)`
 	hub, manager := HubMigrationTrack(), ManagerMigrationTrack()

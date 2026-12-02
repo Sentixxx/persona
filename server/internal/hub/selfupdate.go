@@ -21,6 +21,7 @@ import (
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/update"
+	installupgrade "github.com/nwverse/persona/server/internal/upgrade"
 )
 
 // The hub updating itself to the publisher's release (docs/operations/hub-update.md"Updates"): check the manifest every hour, download and verify, wait until the assistant and every agent are idle, swap the binary (keeping the old
@@ -145,11 +146,14 @@ type updater struct {
 	checking    bool
 	opGen       uint64 // bumped whenever an update or check starts, preventing busy-check ABA races
 	now         bool   // the user confirmed "Update now": stop waiting for idle
-	confirmed   bool   // no update to confirm, or this process confirmed it
+	nowBy       upgradeRequester
+	confirmed   bool // no update to confirm, or this process confirmed it
 
 	developmentProgress *update.DevelopmentProgress // protected by mu, like the phase
 	developmentStarted  time.Time
 	upgradeStatus       *proto.HubUpgradeStatus // immutable snapshot, protected by mu
+	upgradeFor          *update.Published       // the selection the checks belong to
+	upgradeProblem      string                  // localized key for a declared check that could not run
 
 	// refreshing is held by the one request reading latest.json for an install script (freshRelease); refreshTried
 	// is when one last did. releaseRead is when release was read: a read that worked (lastCheck is when the hub last
@@ -295,11 +299,29 @@ func startWatchdog(prev, pendingPath string) error {
 // claimed and then died with (update.Unclaim) counts as the marker. It says whether this process has an update of its
 // own to confirm. Recovery failures stop startup before config/database work.
 func (u *updater) boot() (bool, error) {
+	status, err := installState(u.dir).Inspect()
+	if err != nil {
+		return false, err
+	}
+	phase := status.Phase()
+	switch phase {
+	case installupgrade.NoAttempt(), installupgrade.Prepared(), installupgrade.RollingBack():
+	default:
+		return false, installupgrade.ErrInstallState
+	}
 	if err := update.Unclaim(update.PendingPath(u.dir)); err != nil {
 		u.h.logf("update: put back the watchdog's claim on the pending marker: %v", err)
 	}
 	var p update.Pending
 	ok, err := update.Load(update.PendingPath(u.dir), &p)
+	if phase != installupgrade.NoAttempt() || p.ControlledAttempt != "" {
+		if err != nil || !ok || !matchesAttempt(status, p) || p.ToBuild != u.h.build.Number {
+			return false, installupgrade.ErrInstallState
+		}
+		if phase == installupgrade.RollingBack() {
+			return true, u.rollback(p, su(u.h.userLang(), "reason_went_back"))
+		}
+	}
 	if err != nil {
 		return false, nil
 	}
@@ -315,7 +337,7 @@ func (u *updater) boot() (bool, error) {
 				}
 				return true, nil // exec normally does not return
 			}
-			if err := update.RestoreAll(p); err != nil {
+			if err := u.restorePrograms(p); err != nil {
 				u.h.logf("update: interrupted adoption recovery retained: %v", err)
 				return false, err
 			} else {
@@ -331,7 +353,7 @@ func (u *updater) boot() (bool, error) {
 	if p.ToBuild != u.h.build.Number {
 		if u.h.build.Number == p.FromBuild {
 			if p.Development != nil {
-				if err := update.RestoreAll(p); err != nil {
+				if err := u.restorePrograms(p); err != nil {
 					u.h.logf("update: restore failed, recovery retained: %v", err)
 					return false, err
 				}
@@ -512,11 +534,24 @@ func (u *updater) confirm(ctx context.Context, p update.Pending) {
 		case <-time.After(2 * time.Second):
 		}
 	}
+	resolve, err := u.confirmControlled(p)
+	if err != nil {
+		_ = u.admitUpdate()
+		u.h.logf("update: controlled confirmation requires local recovery: %v", err)
+		return
+	}
 	if err := os.Remove(update.PendingPath(u.dir)); err != nil {
 		// The watchdog claimed the marker at its deadline and is putting the old version back (update.Watch):
 		// recording this update as done would contradict the rollback the old version records.
 		u.h.logf("update: %s -> %s: cannot claim confirmation: %v", p.FromVersion, p.ToVersion, err)
 		return
+	}
+	if resolve != nil {
+		if err := resolve(); err != nil {
+			_ = u.admitUpdate()
+			u.h.logf("update: finish controlled confirmation: %v", err)
+			return
+		}
 	}
 	if u.edgeConfirmed != nil {
 		u.edgeConfirmed()
@@ -582,7 +617,7 @@ func (u *updater) offline(ids []string) []string {
 // deleting recovery material. It returns only when restoring or exec fails.
 func (u *updater) rollback(p update.Pending, reason string) error {
 	u.h.logf("update: going back to %s: %s", p.FromVersion, reason)
-	if err := update.RestoreAll(p); err != nil {
+	if err := u.restorePrograms(p); err != nil {
 		u.h.logf("update: restore %s: %v", p.Prev, err)
 		return err
 	}
@@ -874,8 +909,16 @@ func (u *updater) viewIn(l i18n.Lang) updateView {
 	}
 	v.Upgrade = u.upgradeStatus
 	v.State = controlledUpdateState(v.State, v.Upgrade)
+	if u.candidateBlockedLocked(u.release) {
+		v.CanUpdate = false
+		v.Error = su(l, "upgrade_checks_blocked")
+		if u.upgradeProblem != "" {
+			v.Error = su(l, u.upgradeProblem)
+		}
+	}
 	if v.Upgrade != nil && v.Upgrade.Attempt != nil && v.Upgrade.Attempt.Phase == proto.HubUpgradePhaseRecoveryBlocked {
 		v.Error = su(l, "broadcast_recovery")
+		v.CanUpdate = false
 	}
 	return v
 }

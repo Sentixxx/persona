@@ -10,6 +10,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/update"
 )
 
@@ -58,7 +59,7 @@ func (u *updater) wantsAuto() bool {
 		hold = u.h.build.Hold(r.Manifest)
 	}
 	return (u.loaded || u.h.store == nil) && u.autoLocked() && !u.updateActiveLocked() && !u.adoptionUnresolved() && u.candidateNewer(r) &&
-		!slices.Contains(u.settings.Bad, r.Manifest.Build) && (r.Development == nil || !slices.Contains(u.settings.DevelopmentBad, r.Development.Commit)) && hold == "" && u.blocked == nil
+		!slices.Contains(u.settings.Bad, r.Manifest.Build) && (r.Development == nil || !slices.Contains(u.settings.DevelopmentBad, r.Development.Commit)) && hold == "" && u.blocked == nil && !u.candidateBlockedLocked(r)
 }
 
 // noteHeld writes into the history, once per release, that a newer release was not installed by itself because its
@@ -105,6 +106,9 @@ func (u *updater) check(ctx context.Context) (*update.Published, error) {
 }
 
 func (u *updater) checkMode(ctx context.Context, preview bool) (*update.Published, error) {
+	if err := u.admitUpdate(); err != nil {
+		return nil, err
+	}
 	if err := u.load(ctx); err != nil {
 		return nil, err
 	}
@@ -165,13 +169,27 @@ func (u *updater) checkMode(ctx context.Context, preview bool) (*update.Publishe
 		}
 	}
 	var blocked error
+	var checks []proto.HubUpgradeCheck
+	var problem string
 	if err == nil {
 		blocked = u.unreplaced(r.Manifest)
+		u.mu.Lock()
+		active := u.updateActiveLocked()
+		u.mu.Unlock()
+		if !active && u.h.build.Newer(r.Manifest.Build) {
+			checks, problem = u.candidatePreflight(ctx, r, "")
+		}
+		if err := u.admitUpdate(); err != nil {
+			return nil, err
+		}
 	}
 	u.mu.Lock()
 	u.lastCheck = time.Now()
 	if err == nil {
 		u.release, u.releaseRead, u.blocked = r, u.lastCheck, blocked
+		if !u.updateActiveLocked() {
+			u.setPreflightLocked(r, checks, problem)
+		}
 	}
 	u.mu.Unlock()
 	if err != nil {
@@ -327,6 +345,7 @@ func (u *updater) freshRelease(ctx context.Context) {
 		return
 	}
 	u.lastCheck = time.Now()
+	u.carryPreflightLocked(r)
 	u.release, u.releaseRead, u.blocked = r, u.lastCheck, blocked
 	available := !u.updateActiveLocked() && u.state == "idle" && u.h.build.Newer(r.Manifest.Build)
 	if available {

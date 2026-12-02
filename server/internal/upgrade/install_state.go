@@ -253,6 +253,33 @@ func (s InstallState) ClaimRollback(expected AttemptID) (RollbackVerdict, error)
 	}
 }
 
+// RollbackPrograms claims the rollback before replacing any program. A failed restore keeps the claim and
+// the recovery material so the same attempt can resume it.
+func (s InstallState) RollbackPrograms(expected string, restore func() error) error {
+	var id AttemptID
+	if expected != "" {
+		var err error
+		id, err = ParseAttemptID(expected)
+		if err != nil {
+			return ErrInstallState
+		}
+	}
+	verdict, err := s.ClaimRollback(id)
+	if err != nil {
+		return errors.Join(ErrInstallState, err)
+	}
+	if verdict == RollbackBlocked() {
+		return ErrInstallState
+	}
+	if err := restore(); err != nil {
+		return err
+	}
+	if verdict == PreviousProgramRollback() {
+		return s.Resolve(id)
+	}
+	return nil
+}
+
 // MarkMayCommit grants commit permission exactly once, after the marker and its recovery checklist are durable.
 // Every error means the caller must refrain from starting the database transaction.
 func (s InstallState) MarkMayCommit(id AttemptID) error {

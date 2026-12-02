@@ -1,7 +1,6 @@
 package update
 
 import (
-	"bytes"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -313,11 +312,25 @@ func CheckBinary(ctx context.Context, bin string, m *Manifest) error {
 func versionOf(ctx context.Context, bin string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, bin, "version", "-v").Output()
-	if err != nil {
+	cmd := exec.CommandContext(ctx, bin, "version", "-v")
+	cmd.Env = []string{}
+	cmd.WaitDelay = 200 * time.Millisecond
+	var out versionOutput
+	cmd.Stdout = &out
+	if err := cmd.Run(); err != nil {
 		return "", err
 	}
-	return strings.TrimSpace(string(bytes.TrimSpace(out))), nil
+	return strings.TrimSpace(string(out.data)), nil
+}
+
+type versionOutput struct{ data []byte }
+
+func (o *versionOutput) Write(p []byte) (int, error) {
+	if len(p) > 8192-len(o.data) {
+		return 0, errors.New("program version output exceeds 8192 bytes")
+	}
+	o.data = append(o.data, p...)
+	return len(p), nil
 }
 
 // releaseLine is what `version -v` says for every binary of release m.

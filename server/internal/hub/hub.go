@@ -329,7 +329,7 @@ func runHub(ctx context.Context, b update.Build, cfg *Config, budget *shutdownBu
 	h.upd = newUpdater(h)
 	h.upd.confirmed = !updating // an update under way is confirmed by this process (its watchdog waits for that)
 	h.upd.logSource()
-	database, err := db.Open(ctx, cfg.DatabaseURL, db.HubSet)
+	database, err := db.Open(ctx, cfg.DatabaseURL, db.HubSet, db.WithMigrationCompatibility(db.CurrentCompatibility(db.HubMigrationTrack())))
 	if err != nil {
 		return err
 	}

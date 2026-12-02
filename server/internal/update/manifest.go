@@ -21,14 +21,17 @@ import (
 
 // Manifest is latest.json: the release the publisher put up (docs/operations/hub-update.md "Release manifest and signature").
 type Manifest struct {
-	Version     string    `json:"version"`
-	Build       int64     `json:"build"`
-	Commit      string    `json:"commit"`
-	Released    time.Time `json:"released"`
-	MinAppBuild int       `json:"min_app_build,omitempty"`
-	Protocol    int       `json:"protocol"`
-	Notes       string    `json:"notes,omitempty"`
-	Channel     string    `json:"channel,omitempty"` // absent: the existing stable feed; beta: prereleases only
+	Version           string    `json:"version"`
+	Build             int64     `json:"build"`
+	Commit            string    `json:"commit"`
+	Released          time.Time `json:"released"`
+	MinAppBuild       int       `json:"min_app_build,omitempty"`
+	MinClientProtocol int       `json:"min_client_protocol,omitempty"`
+	// HubPreflight carries the pinned candidate's opt-in declaration. Older releases omit it.
+	HubPreflight json.RawMessage `json:"hub_preflight,omitempty"`
+	Protocol     int             `json:"protocol"`
+	Notes        string          `json:"notes,omitempty"`
+	Channel      string          `json:"channel,omitempty"` // absent: the existing stable feed; beta: prereleases only
 	// Edition is the edition of every download listed (nodeproto.Edition.Marker): left out for the full build,
 	// "core" for Persona Core alone, which is served as core-latest.json and never read by a full install.
 	Edition string          `json:"edition,omitempty"`

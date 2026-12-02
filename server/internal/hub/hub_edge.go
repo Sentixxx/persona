@@ -17,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/procs"
 	"github.com/nwverse/persona/server/internal/update"
+	installupgrade "github.com/nwverse/persona/server/internal/upgrade"
 )
 
 // The hub's edge (internal/hubedge, docs/operations/hub-restart.md "Blue-green switching: the hub's edge"): `personad hub run` holds the ports and runs the
@@ -102,6 +103,8 @@ func Serve(ctx context.Context, b update.Build) error {
 		Listeners: lns, Binary: binary, Args: []string{"hub", "slot"},
 		RunDir: edgeRunDir(), Control: ControlPath(), Version: b.Version, Logf: logger.Printf,
 		RestoreUpdate: restoreUpdate,
+		AdmitStart:    func(binary string) error { return admitEdgeStart(update.Dir(), binary, 0) },
+		AdmitSwitch:   func(m hubedge.Msg) error { return admitEdgeSwitch(update.Dir(), m) },
 	})
 }
 
@@ -116,13 +119,18 @@ func restoreUpdate(build int64, cause error) (string, bool, error) {
 func restoreUpdateIn(dir string, build int64, cause error) (string, bool, error) {
 	var p update.Pending
 	ok, err := update.Load(update.PendingPath(dir), &p)
-	if err != nil {
-		return "", false, err
-	}
-	if !ok || (build != 0 && p.ToBuild != build) {
+	store := installState(dir)
+	if err != nil || !ok || (build != 0 && p.ToBuild != build) {
+		status, inspectErr := store.Inspect()
+		if inspectErr != nil || status.Phase() != installupgrade.NoAttempt() {
+			return "", false, errors.Join(installupgrade.ErrInstallState, inspectErr)
+		}
+		if err != nil {
+			return "", false, err
+		}
 		return "", false, nil
 	}
-	if err := update.RestoreAll(p); err != nil {
+	if err := store.RollbackPrograms(p.ControlledAttempt, func() error { return update.RestoreAll(p) }); err != nil {
 		log.Printf("hub edge: restore %s: %v", p.Prev, err)
 		return "", false, err
 	}
@@ -172,7 +180,7 @@ func RunSlot(ctx context.Context, b update.Build) error {
 	}
 	if slot.Standby {
 		cctx, cancel := context.WithTimeout(ctx, 45*time.Second)
-		err := db.Check(cctx, cfg.DatabaseURL)
+		err := db.RequireMigrationCompatibility(cctx, cfg.DatabaseURL, db.CurrentCompatibility(db.HubMigrationTrack()))
 		cancel()
 		if err != nil {
 			return fail(fmt.Errorf("database: %w", err))

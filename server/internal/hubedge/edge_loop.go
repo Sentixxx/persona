@@ -79,6 +79,9 @@ func (e *edge) supervise() error {
 			}
 			np, err := e.startActive(e.retryBinary)
 			if err != nil {
+				if errors.Is(err, errUpdateRecovery) {
+					return err
+				}
 				if e.ctx.Err() != nil {
 					return nil
 				}
@@ -159,6 +162,11 @@ func (e *edge) clearConfirm() {
 // binary that ran before (r's Prev, else the old slot's).
 func (e *edge) switchTo(r switchReq) error {
 	m, old := r.m, e.current()
+	if e.o.AdmitSwitch != nil {
+		if err := e.o.AdmitSwitch(m); err != nil {
+			return err
+		}
+	}
 	progress := r.progress
 	if progress == nil {
 		progress = func(string) {}
@@ -227,6 +235,9 @@ func (e *edge) switchTo(r switchReq) error {
 		progress("going back")
 		np, berr := e.startActive(back)
 		if berr != nil {
+			if errors.Is(berr, errUpdateRecovery) {
+				return berr
+			}
 			if e.ctx.Err() != nil {
 				return e.ctx.Err()
 			}

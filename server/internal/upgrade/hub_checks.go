@@ -1,0 +1,234 @@
+package upgrade
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+	"strings"
+
+	"github.com/nwverse/persona/server/internal/extension"
+	"github.com/nwverse/persona/server/internal/proto"
+)
+
+// HubSnapshot holds only facts selected by an upgrade declaration. Credentials, configuration values, device
+// identities and local paths stay with the installation that collected them.
+type HubSnapshot struct{ data hubSnapshotWire }
+
+type hubSnapshotWire struct {
+	Build      int64                `json:"build"`
+	Protocol   int                  `json:"protocol"`
+	Extensions []installedExtension `json:"extensions,omitempty"`
+	Clients    []installedClient    `json:"clients,omitempty"`
+	References []bool               `json:"references,omitempty"`
+	Config     []bool               `json:"config,omitempty"`
+}
+
+type installedExtension struct {
+	ID       string `json:"id"`
+	Enabled  bool   `json:"enabled"`
+	Range    string `json:"persona_range,omitempty"`
+	Protocol int    `json:"protocol,omitempty"`
+	Runtime  bool   `json:"runtime,omitempty"`
+}
+
+type installedClient struct {
+	Build          int  `json:"build,omitempty"`
+	Protocol       int  `json:"protocol,omitempty"`
+	MinHubProtocol int  `json:"min_hub_protocol,omitempty"`
+	Active         bool `json:"active,omitempty"`
+	Initiating     bool `json:"initiating,omitempty"`
+}
+
+func (p HubPolicy) NewSnapshot(build int64, protocol int) HubSnapshot {
+	return HubSnapshot{hubSnapshotWire{Build: build, Protocol: protocol,
+		References: make([]bool, len(p.rules.Retired)), Config: make([]bool, len(p.rules.Config))}}
+}
+
+func (s *HubSnapshot) AddClient(build, protocol, minHubProtocol int, active, initiating bool) {
+	s.data.Clients = append(s.data.Clients, installedClient{build, protocol, minHubProtocol, active, initiating})
+}
+
+// ReadExtension records the installed engine requirements and matches explicitly named references in one enabled
+// extension's settings. The full manifest and the settings never become part of the snapshot.
+func (p HubPolicy) ReadExtension(s *HubSnapshot, id string, enabled bool, manifest, config json.RawMessage) error {
+	if p.rules.Extensions || len(p.rules.RequiredCapability[id]) != 0 {
+		if !extension.ValidID(id) {
+			return nil
+		}
+		var m extension.Manifest
+		if len(manifest) != 0 {
+			if err := json.Unmarshal(manifest, &m); err != nil {
+				return err
+			}
+		}
+		if _, err := extension.ParseRange(m.Engines.Persona); m.Engines.Persona != "" && err != nil {
+			return err
+		}
+		s.data.Extensions = append(s.data.Extensions, installedExtension{
+			ID: id, Enabled: enabled, Range: m.Engines.Persona, Protocol: m.Engines.ExtensionProtocol, Runtime: m.Runtime != nil || m.Node != nil,
+		})
+	}
+	if enabled {
+		p.readReferences(s, id, config)
+	}
+	return nil
+}
+
+// ReadHubConfig records presence and version predicates for explicitly named keys. It never copies values out.
+func (p HubPolicy) ReadHubConfig(s *HubSnapshot, config json.RawMessage) {
+	p.readReferences(s, "", config)
+	for i, rule := range p.rules.Config {
+		current := configuredAt(config, rule.Path)
+		if len(current) != 0 {
+			var version int
+			s.data.Config[i] = rule.MinVersion == 0 || json.Unmarshal(current, &version) != nil || version < rule.MinVersion
+		}
+	}
+}
+
+func (p HubPolicy) readReferences(s *HubSnapshot, extensionID string, config json.RawMessage) {
+	for i, ref := range p.rules.Retired {
+		if ref.Extension != extensionID || s.data.References[i] {
+			continue
+		}
+		value := configuredAt(config, ref.Path)
+		var name string
+		var names []string
+		s.data.References[i] = json.Unmarshal(value, &name) == nil && name == ref.Name ||
+			json.Unmarshal(value, &names) == nil && slices.Contains(names, ref.Name)
+	}
+}
+
+func configuredAt(root json.RawMessage, path string) json.RawMessage {
+	for key := range strings.SplitSeq(path, ".") {
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(root, &fields) != nil {
+			return nil
+		}
+		root = fields[key]
+	}
+	return root
+}
+
+// Evaluate registers only the declared checks. The empty policy has no consumer work at all.
+func (p HubPolicy) Evaluate(ctx context.Context, s HubSnapshot) ([]proto.HubUpgradeCheck, error) {
+	var registry Registry
+	if p.rules.Extensions || len(p.rules.RequiredCapability) != 0 {
+		registry.RegisterCheck(CheckFunc(func(context.Context) ([]CheckResult, error) {
+			return p.checkExtensions(s.data), nil
+		}))
+	}
+	if p.ReadsClients() {
+		registry.RegisterCheck(CheckFunc(func(context.Context) ([]CheckResult, error) {
+			return p.checkClients(s.data), nil
+		}))
+	}
+	if len(p.rules.Retired) != 0 {
+		registry.RegisterCheck(CheckFunc(func(context.Context) ([]CheckResult, error) {
+			return p.checkRetired(s.data), nil
+		}))
+	}
+	if len(p.rules.Config) != 0 {
+		registry.RegisterCheck(CheckFunc(func(context.Context) ([]CheckResult, error) {
+			return p.checkConfig(s.data), nil
+		}))
+	}
+	results, err := registry.RunChecks(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var findings []proto.HubUpgradeCheck
+	for _, result := range results {
+		findings = append(findings, result.PublicFinding([]proto.HubUpgradeAffected{proto.HubUpgradeAffected(result.affected[0])},
+			proto.HubUpgradeNextStep(result.nextStep)))
+	}
+	return findings, nil
+}
+
+func finding(cat Category, warn bool, code proto.HubUpgradeCode, affected proto.HubUpgradeAffected, action proto.HubUpgradeNextStep) CheckResult {
+	severity := Blocking()
+	if warn {
+		severity = Warning()
+	}
+	return NewCheckResult(cat, severity, string(code), []string{string(affected)}, string(action))
+}
+
+func (p HubPolicy) checkExtensions(s hubSnapshotWire) []CheckResult {
+	var results []CheckResult
+	for _, ext := range s.Extensions {
+		incompatible := false
+		if p.rules.Extensions {
+			_, err := extension.CheckEngines(&extension.Manifest{Engines: extension.Engines{Persona: ext.Range}}, s.Build)
+			incompatible = err != nil || ext.Runtime && ext.Protocol != extension.Protocol
+		}
+		for _, feature := range p.rules.RequiredCapability[ext.ID] {
+			incompatible = incompatible || !slices.Contains(proto.Features, feature)
+		}
+		if incompatible {
+			results = append(results, finding(ExtensionCategory(), !ext.Enabled, proto.HubUpgradeCodeExtensionIncompatible,
+				proto.HubUpgradeAffectedExtensions, proto.HubUpgradeNextStepUpdateExtension))
+		}
+	}
+	return results
+}
+
+func (p HubPolicy) checkClients(s hubSnapshotWire) []CheckResult {
+	var initiating, active, offline bool
+	for _, client := range s.Clients {
+		if client.Build >= p.rules.Client.MinAppBuild && client.Protocol >= p.rules.Client.MinClientProtocol &&
+			client.MinHubProtocol <= s.Protocol {
+			continue
+		}
+		switch {
+		case client.Initiating:
+			initiating = true
+		case client.Active:
+			active = true
+		default:
+			offline = true
+		}
+	}
+	var results []CheckResult
+	for _, group := range []struct {
+		found, warn bool
+		kind        proto.HubUpgradeAffected
+	}{
+		{initiating, false, proto.HubUpgradeAffectedInitiatingClient},
+		{active, false, proto.HubUpgradeAffectedActiveClients},
+		{offline, true, proto.HubUpgradeAffectedOfflineClients},
+	} {
+		if group.found {
+			results = append(results, finding(ClientCategory(), group.warn, proto.HubUpgradeCodeClientIncompatible,
+				group.kind, proto.HubUpgradeNextStepUpdateClient))
+		}
+	}
+	return results
+}
+
+func (p HubPolicy) checkRetired(s hubSnapshotWire) []CheckResult {
+	var results []CheckResult
+	for i, used := range s.References {
+		if !used {
+			continue
+		}
+		rule := p.rules.Retired[i]
+		affected := proto.HubUpgradeAffectedHubAPI
+		if rule.Kind == "mcp" {
+			affected = proto.HubUpgradeAffectedMcpTools
+		}
+		results = append(results, finding(APIMCPCategory(), rule.Warn, proto.HubUpgradeCodeAPIMcpChange,
+			affected, proto.HubUpgradeNextStepReviewAPIMcp))
+	}
+	return results
+}
+
+func (p HubPolicy) checkConfig(s hubSnapshotWire) []CheckResult {
+	var results []CheckResult
+	for i, incompatible := range s.Config {
+		if incompatible {
+			results = append(results, finding(ConfigCategory(), p.rules.Config[i].Warn, proto.HubUpgradeCodeConfigurationIncompatible,
+				proto.HubUpgradeAffectedConfiguration, proto.HubUpgradeNextStepReviewConfiguration))
+		}
+	}
+	return results
+}

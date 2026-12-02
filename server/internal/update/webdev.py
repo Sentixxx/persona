@@ -486,6 +486,11 @@ def build(request, progress=None):
     tags = (server / "build-tags.txt").read_text().strip()
     manifest = {"commit": selected["commit"], "version": request["version"], "build": request["build"],
                 "files": {}, "programs": {}, "nodes": {"persona-node": {}}}
+    declaration = server / "internal" / "upgrade" / "hub-preflight.json"
+    if declaration.is_file():
+        policy = json.loads(declaration.read_text())
+        if policy != {}:
+            manifest["hub_preflight"] = policy
     progress.step("go_build")
     # Only targets from the Go toolchain may become paths, env values or labels.
     if request["platform"] not in PLATFORMS:
@@ -565,9 +570,11 @@ def read_manifest(path, *, directory=None):
     keys = {"owner", "id", "commit", "from_version", "from_commit", "from_build", "from_updated_at",
             "created_at", "platform", "roots", "databases", "programs", "nodes", "files"}
     policy_keys = {"backup_policy_version", "backup_scope"}
-    if (not isinstance(m, dict) or set(m) not in (keys, keys | policy_keys) or
+    if (not isinstance(m, dict) or set(m) - {"hub_preflight"} not in (keys, keys | policy_keys) or
             m["owner"] != OWNER or m["id"] != path.name):
         raise ValueError("invalid snapshot recovery schema")
+    if "hub_preflight" in m and not isinstance(m["hub_preflight"], dict):
+        raise ValueError("invalid snapshot Hub preflight declaration")
     if "backup_policy_version" in m:
         validate_backup_scope(m["backup_policy_version"], m["backup_scope"])
     for key in ("commit", "from_commit"):
@@ -870,7 +877,10 @@ def prepare_backup(request, progress=None):
                 raise ValueError("staged native program checksum mismatch")
             progress.update(item_done=i)
         progress.emit(force=True)
-        return {"artifacts": str(artifacts)}
+        result = {"artifacts": str(artifacts)}
+        if "hub_preflight" in m:
+            result["hub_preflight"] = m["hub_preflight"]
+        return result
 
 
 class HistoryScope(NamedTuple):
@@ -1682,6 +1692,8 @@ def snapshot(request, progress=None):
                     "created_at": datetime.datetime.now(datetime.timezone.utc).isoformat(), "platform": request.get("platform", ""),
                     "roots": [str(p) for p in scope.roots], "databases": len(databases), "programs": {}, "nodes": {}, "files": {},
                     "backup_policy_version": BACKUP_POLICY_VERSION, "backup_scope": declared_backup_scope()}
+        if request.get("from_hub_preflight"):
+            manifest["hub_preflight"] = request["from_hub_preflight"]
         with tempfile.TemporaryDirectory(prefix=".incomplete-", dir=store) as staging, contextlib.ExitStack() as handles:
             temporary = Path(staging) / ident
             temporary.mkdir(mode=0o700)
