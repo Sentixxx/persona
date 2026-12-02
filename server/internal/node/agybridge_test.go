@@ -185,7 +185,7 @@ func TestAgyBridgeWakesOnExternalDisconnect(t *testing.T) {
 	})
 }
 
-func startAgyHello(t *testing.T, ctx context.Context, host *RuntimeHost, instance string) (net.Conn, <-chan error) {
+func startAgyHello(t *testing.T, ctx context.Context, host *RuntimeHost, instance string, metadata ...map[string]any) (net.Conn, <-chan error) {
 	t.Helper()
 	server, client := net.Pipe()
 	t.Cleanup(func() { _ = client.Close() })
@@ -193,8 +193,17 @@ func startAgyHello(t *testing.T, ctx context.Context, host *RuntimeHost, instanc
 	peer := rpc.New("test", client)
 	go peer.Serve(ctx, client)
 	hello := make(chan error, 1)
+	params := map[string]any{"runtime": "agy", "instance": instance}
+	if pkg, _ := runtimepkg.Load(agyPackage); pkg != nil {
+		params["companion_hash"] = pkg.Hash
+	}
+	for _, fields := range metadata {
+		for key, value := range fields {
+			params[key] = value
+		}
+	}
 	go func() {
-		hello <- peer.Call(ctx, "runtime.hello", map[string]any{"runtime": "agy", "instance": instance}, nil)
+		hello <- peer.Call(ctx, "runtime.hello", params, nil)
 	}()
 	return client, hello
 }
@@ -225,6 +234,9 @@ func TestAgyBridgeSupervisesAndYieldsToExternalRuntime(t *testing.T) {
 	assistantHub(hub)
 	hello := assistantRuntimeHello()
 	hello["runtime"], hello["agent"], hello["launcher"] = "agy", "agy", "agy"
+	if pkg, _ := runtimepkg.Load(agyPackage); pkg != nil {
+		hello["companion_hash"] = pkg.Hash
+	}
 	ext := dialRuntime(t, n, hello)
 
 	// While an external agy runtime is connected, the built-in supervisor yields.
@@ -1215,5 +1227,81 @@ func TestManagedAgyRuntimeCallsCarryIsolatedChannelSpec(t *testing.T) {
 	managedModels, err := nodeCall(t, n, "launchers.models", map[string]any{"name": "gw-alpha", "host": proto.HostAgy})
 	if err != nil || !strings.Contains(string(managedModels), "gw-alpha-model") {
 		t.Fatalf("managed models = %s, %v", managedModels, err)
+	}
+}
+
+func TestAgyBridgePreemptsOutdatedExternalCompanion(t *testing.T) {
+	dir := t.TempDir()
+	writeAgy(t, filepath.Join(dir, agyPackage, "antigravity", "package.json"), `{"type":"module","version":"0.2.0"}`)
+	t.Setenv(runtimepkg.OverrideEnv, dir)
+	pkg, err := runtimepkg.Load(agyPackage)
+	if err != nil || pkg == nil {
+		t.Fatalf("load builtin: %v", err)
+	}
+	oldFind, oldCmd := findAgyExecutable, agyBridgeCommand
+	t.Cleanup(func() { findAgyExecutable, agyBridgeCommand = oldFind, oldCmd })
+	findAgyExecutable = func() string { return "agy" }
+	for _, phase := range []string{"startup", "builtin-hello", "external-hello"} {
+		for _, hash := range []string{"", "old", pkg.Hash} {
+			t.Run(phase+"/"+hash, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					ctx, cancel := context.WithCancel(t.Context())
+					defer cancel()
+					host := NewRuntimeHost("test", "runtime.sock")
+					var logs syncBuffer
+					host.logger = log.New(&logs, "", 0)
+					var launched bool
+					agyBridgeCommand = func(context.Context, *RuntimeHost, string, string) (*exec.Cmd, error) {
+						launched = true
+						return nil, errors.New("test companion")
+					}
+					if phase == "external-hello" {
+						host.agy.instance = "builtin"
+						_, hello := startAgyHello(t, ctx, host, "builtin")
+						if err := <-hello; err != nil {
+							t.Fatal(err)
+						}
+					}
+					// No instance or metadata from a legacy companion must not reserve the slot forever.
+					_, hello := startAgyHello(t, ctx, host, hash, map[string]any{"companion_hash": hash})
+					err := <-hello
+					current := hash == pkg.Hash
+					if phase == "external-hello" {
+						if (err == nil) != current {
+							t.Fatalf("external hello: %v, current=%v", err, current)
+						}
+					} else {
+						if err != nil {
+							t.Fatal(err)
+						}
+						host.reg.mu.Lock()
+						external := host.reg.byRuntime(agyRuntimeID)
+						host.reg.mu.Unlock()
+						if phase == "startup" {
+							host.setAgyBridge(true)
+							synctest.Wait()
+							host.setAgyBridge(false)
+							if launched == current {
+								t.Fatalf("builtin launch=%v, current=%v", launched, current)
+							}
+						} else {
+							host.agy.instance = "builtin"
+							_, hello = startAgyHello(t, ctx, host, "builtin")
+							if err := <-hello; (err != nil) != current {
+								t.Fatalf("builtin hello: %v, current=%v", err, current)
+							}
+						}
+						synctest.Wait()
+						if disconnected := external.peer.Err() != nil; disconnected == current {
+							t.Fatalf("external disconnected=%v, current=%v", disconnected, current)
+						}
+					}
+					warned := strings.Contains(logs.String(), "preempting outdated external companion (hash "+hash+") with builtin "+pkg.Hash)
+					if warned == current || strings.Contains(logs.String(), "yielding to external") {
+						t.Fatal(logs.String())
+					}
+				})
+			})
+		}
 	}
 }

@@ -42,6 +42,8 @@ func fakeAgyModels(t *testing.T, home string) (catalog, calls string) {
 	}
 	t.Setenv("HOME", home)
 	t.Setenv("ZDOTDIR", home)
+	writeFile(t, filepath.Join(home, ".zshenv"), "export PATH="+bin+":$PATH\n")
+	writeFile(t, filepath.Join(home, ".zshrc"), "export PATH="+bin+":$PATH\n")
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	catalog, calls = filepath.Join(home, "catalog.txt"), filepath.Join(home, "agy-calls.txt")
 	t.Setenv("AGY_FIXTURE_CATALOG", catalog)

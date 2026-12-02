@@ -156,6 +156,10 @@ import (
 // Antigravity opt-in guest isolation attestation (`session.attest_guest`, `caps.guest_isolation`), isolated `--settings`/`--gemini-dir` guest policy denying all built-in host tools, fail-closed Persona MCP allowlist permission gate, and direct `PERSONA_GUEST=1` MCP wiring (#20011) add 3,184 B (351,421 B -> 354,605 B).
 // Reusing active Antigravity transcript snapshots (#21361), versioning list reads (#21676), and bounding oversized rewrite broadcasts (#20864) bring the core package total to 356,659 B.
 // Antigravity JS reliability fixes — mid-turn ACP steering and unchanged-option interject preemption (#22233, #22534), targeted turn_duration user_item_id computation (#22877), preserving channel/env/policy on refusal follow-ups (#22897), and MCP preload-timeout detection/recovery (#22990) — bring the core package total to 358,917 B.
+// Antigravity P0 pending approvals, native plans, URL elicitation, media-guard path stability, and companion handshake (#17414) add 838 B (354,605 B -> 355,443 B).
+// Claiming Antigravity detached grants, applying the selected post-plan mode and validating elicitation URLs add 371 B (355,443 B -> 355,814 B).
+// Runtime `session.live` push support in runtime-sdk and pure-local Antigravity streaming TPS estimation, tool-phase pause, and transcript step-end calibration (`antigravity/lib/live-tps.js`) add 1,992 B (354,605 B -> 356,597 B).
+// The merged changes measure 358,285 B (3,680 B over the 354,605 B shared baseline).
 // Raise the budget only for code a runtime needs, never to embed the packages raw again.
 func TestDistBudget(t *testing.T) {
 	const budget = 392_331

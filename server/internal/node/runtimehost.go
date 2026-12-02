@@ -565,6 +565,17 @@ func (rh *RuntimeHost) registerRuntime(ctx context.Context, h *runtimeConn, hell
 				isBuiltinAgy = false
 			}
 		}
+		if isBuiltinAgy {
+			preempt = func(old *runtimeConn, _ runtimeHello) bool {
+				old.mu.Lock()
+				previous := old.hello
+				old.mu.Unlock()
+				return previous.Instance != instance && !old.isDaemon() && rh.outdatedExternalAgy(previous)
+			}
+		} else if (rh.autoCompanions || instance != "") && rh.outdatedExternalAgy(hello) {
+			return &rpc.Error{Code: "runtime_conflict", Message: "outdated external agy companion; builtin takes precedence"}
+		}
+
 		if instance != "" && hello.Instance != instance {
 			if !rh.agy.takeover.TryLock() {
 				return &rpc.Error{Code: "runtime_conflict", Message: "another agy runtime is taking over"}

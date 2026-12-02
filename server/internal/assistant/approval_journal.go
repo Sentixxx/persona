@@ -653,7 +653,7 @@ func (s *Service) deliverApprovalResult(a approvalJournalEntry) error {
 	}
 	working, placeholder := false, false
 	if c, ok := s.session(ctx, a.MachineID, a.SessionID); ok {
-		working = c.Status == proto.StatusWorking || c.Starting
+		working = c.Status == proto.StatusWorking || c.Starting || (a.Continuation && c.Status == proto.StatusBlocked)
 		placeholder = c.LogicalPlaceholder || (c.Assistant && c.Cwd == "" && c.Space == "" && s.isLogicalOfflineRow(c))
 	}
 	if !working {

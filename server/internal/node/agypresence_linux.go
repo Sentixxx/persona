@@ -14,8 +14,8 @@ import (
 var agyProcLocksPath = "/proc/locks"
 
 // agyPresenceLocks reads the process's open files from /proc.
-func agyPresenceLocks(pid int) string {
-	files, _ := agyOpenFiles(context.Background(), pid)
+func agyPresenceLocks(ctx context.Context, pid int) string {
+	files, _ := agyOpenFiles(ctx, pid)
 	return agyPresenceConversation(files)
 }
 

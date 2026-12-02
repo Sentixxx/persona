@@ -52,7 +52,10 @@ type runtimeHello struct {
 	// Instance identifies the process behind the connection (the SDK makes one per runtime it creates): a reconnect
 	// says the same, another process configured with the same runtime id does not and is refused (runtime_conflict).
 	// Empty from older runtimes.
-	Instance string `json:"instance,omitempty"`
+	Instance         string `json:"instance,omitempty"`
+	CompanionSource  string `json:"companion_source,omitempty"`
+	CompanionHash    string `json:"companion_hash,omitempty"`
+	CompanionVersion string `json:"companion_version,omitempty"`
 	// Launcher, when set, is offered in the new-session form; session.start with it goes to this runtime.
 	Launcher string `json:"launcher,omitempty"`
 	// LauncherModel is what the form shows next to the launcher (e.g. the runtime's default model).

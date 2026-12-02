@@ -1485,6 +1485,9 @@ func (s *Service) drainRelays(machine string, list []proto.Session) {
 			held[id] = wait
 			continue
 		}
+		if c.Status == proto.StatusBlocked && b.st.Queue[id][i].Continuation {
+			continue // The runtime may still be holding the original request.
+		}
 		last, stuck := b.stuck[id]
 		if waiting || (stuck && b.st.Queue[id][i] == last) {
 			// A role-change refusal belongs to the conversation: pickLocked passing over b.stuck must not let two

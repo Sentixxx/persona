@@ -375,7 +375,7 @@ var hcAgents = map[string]string{
 }
 
 // hcStatus maps OSC 7501 states to the node's; error has no counterpart (the program said something failed, not what
-// it does now).
+// it does now). Keep blocked here: liveStatus cross-checks AGY hooks, summary and screen before healing it.
 var hcStatus = map[host.OSC7501State]string{
 	host.OSC7501Idle: proto.StatusIdle, host.OSC7501Working: proto.StatusWorking,
 	host.OSC7501Blocked: proto.StatusBlocked, host.OSC7501Done: proto.StatusDone,

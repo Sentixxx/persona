@@ -26,14 +26,15 @@ import (
 // Probing the lock by taking flock (even LOCK_SH|LOCK_NB) races with a starting agy CLI: agy tries LOCK_EX|LOCK_NB once
 // and never retries, so a momentary shared lock leaves that agy session without its presence lock (#14561). The node
 // therefore never calls flock on the presence file: on Linux it reads /proc/locks for the file's device and inode, and
-// where no lock table can be read it falls back to the presence file plus recent transcript writes by another process.
+// on macOS it queries F_GETLK. On macOS the terminal PID probe uses lsof. When the lock probe cannot determine
+// the state, the node falls back to the presence file plus recent transcript writes by another process.
 
 // agyPresenceSource is where a herdr-core terminal's agy conversation comes from: the presence lock its agy holds open.
 const agyPresenceSource = "herdr-core:agy-presence"
 
 const (
 	// agyPresenceActiveWindow is how long a recent transcript write by another process treats a presence-file
-	// conversation as open when no lock table can be read (matches the Antigravity companion's cliActiveMs).
+	// conversation as open when the probe cannot determine the lock state (matches the companion's cliActiveMs).
 	agyPresenceActiveWindow = time.Minute
 	// agyExportSettleWindow is how long after the companion finishes work on a conversation its own transcript export
 	// may still update the transcript file (matches the Antigravity companion's exportSettleTimeoutMs).
@@ -44,14 +45,14 @@ const (
 type agyLockState uint8
 
 const (
-	agyLockMissing agyLockState = iota // presence file does not exist
-	agyLockHeld                        // lock table confirms a held FLOCK WRITE lock on the presence file
-	agyLockFree                        // lock table was read and shows no held FLOCK WRITE lock on it
-	agyLockUnknown                     // presence file exists, but no lock table can be read
+	agyLockMissing agyLockState = iota // presence file is missing or is a directory
+	agyLockHeld                        // kernel lock table or open-file probe indicates a holder
+	agyLockFree                        // probe completed and found no holder
+	agyLockUnknown                     // probe could not determine whether there is a holder
 )
 
 // agyPresenceOf is the conversation whose presence lock the process pid holds open, else "" (none, several, or a
-// system the node cannot look into). A variable so tests can stand in for /proc.
+// system the node cannot look into). A variable so tests can stand in for the platform probe.
 var agyPresenceOf = agyPresenceLocks
 
 // agyPresenceLockProbe inspects presence/<conversation>.lock without taking flock, then whether an agy has the
@@ -231,16 +232,19 @@ func agyPresenceSession(pid int) *host.AgentSession {
 	if pid <= 0 {
 		return nil
 	}
-	if id := agyPresenceOf(pid); id != "" {
+	ctx, cancel := context.WithTimeout(context.Background(), agyPresenceProbeTimeout)
+	defer cancel()
+	if id := agyPresenceOf(ctx, pid); id != "" {
 		return &host.AgentSession{Source: agyPresenceSource, Agent: agyAgent, Kind: "id", Value: id}
 	}
 	return nil
 }
 
-// agyPresenceScanSupported reports whether this platform (Linux /proc/<pid>/fd) or a test stub can inspect foreground
+// agyPresenceScanSupported reports whether this platform (Linux or macOS) or a test stub can inspect foreground
 // process file descriptors for agy presence locks without extra host RPCs on platforms where it always returns "".
 func agyPresenceScanSupported() bool {
-	return runtime.GOOS == "linux" || reflect.ValueOf(agyPresenceOf).Pointer() != reflect.ValueOf(agyPresenceLocks).Pointer()
+	return runtime.GOOS == "linux" || runtime.GOOS == "darwin" ||
+		reflect.ValueOf(agyPresenceOf).Pointer() != reflect.ValueOf(agyPresenceLocks).Pointer()
 }
 
 // agyPresenceForPane inspects the foreground processes of a classic herdr or Orca pane for an open
@@ -250,18 +254,21 @@ func agyPresenceForPane(ctx context.Context, h host.Host, pane string) *host.Age
 	if h == nil || pane == "" || !agyPresenceScanSupported() {
 		return nil
 	}
-	pctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	pctx, cancel := context.WithTimeout(ctx, agyPresenceProbeTimeout)
+	defer cancel()
 	pids, err := h.PaneProcesses(pctx, host.ParsePane(pane))
-	cancel()
 	if err != nil || len(pids) == 0 {
 		return nil
 	}
 	found := ""
 	for _, pid := range pids {
+		if pctx.Err() != nil {
+			return nil
+		}
 		if pid <= 0 {
 			continue
 		}
-		id := agyPresenceOf(pid)
+		id := agyPresenceOf(pctx, pid)
 		if id == "" || !uuidRe.MatchString(id) {
 			continue
 		}
@@ -270,7 +277,7 @@ func agyPresenceForPane(ctx context.Context, h host.Host, pane string) *host.Age
 		}
 		found = id
 	}
-	if found == "" {
+	if found == "" || pctx.Err() != nil {
 		return nil
 	}
 	return &host.AgentSession{Source: agyPresenceSource, Agent: agyAgent, Kind: "id", Value: found}
