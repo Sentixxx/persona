@@ -25,7 +25,7 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-const Usage = "  personad agent send|receipt …  send a message and recover its receipt (personad agent -h)"
+const Usage = "  personad agent send|receipt|event …  send a message, recover its receipt, read an event in full (personad agent -h)"
 
 const (
 	maxMessageBytes = devicewire.MaxTerminalAgentMessageBytes
@@ -51,6 +51,9 @@ type options struct {
 }
 
 func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+	if len(args) > 0 && args[0] == "event" {
+		return runEvent(ctx, args[1:], stdout)
+	}
 	lang := i18n.Terminal()
 	usage := i18n.T(lang, "agent-send.usage", i18n.Args{"command": clitext.Named("personad agent")})
 	opts, err := parseOptions(args, lang, usage)

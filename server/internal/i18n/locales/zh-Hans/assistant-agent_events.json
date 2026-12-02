@@ -1,0 +1,10 @@
+{
+  "not_kept": "此 hub 不保存事件。",
+  "not_found": "没有这个 id 的事件。",
+  "bad_limit": "请选择 {min} 到 {max} 之间的整数。",
+  "limit_unchanged": "{setting} 没有变化。",
+  "change_limit": "{setting}：{before} → {after}",
+  "limit_saved": "{setting} 从下一个事件起为 {value}。",
+  "lead_stalled_title": "负责带队的 Agent 卡住了",
+  "lead_stalled_body": "{agent} 约 {minutes} 分钟没有进展，提醒后仍无变化。请看一下，或停止它。"
+}

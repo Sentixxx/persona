@@ -228,5 +228,8 @@
   "title_orchestration_policy": "タスク編成スタイル",
   "change_orchestration_policy": "タスク編成スタイル：{before} -> {after}。guided は段階的な手順と厳格な形式チェックを維持します。model_led は安全・承認・所有権・デリバリーゲート・暴走防止ガードレールをすべて維持したまま、細かい手順を簡潔な原則にまとめ、完了後に未着手タスクを提示します。guided に戻すと既定へ復元できます。",
   "title_max_rework_rounds": "最大やり直し回数",
-  "change_max_rework_rounds": "最大やり直し回数：{before} -> {after}（全体の安全上限は {max} のままです）。以降のタスクレビューから適用されます。"
+  "change_max_rework_rounds": "最大やり直し回数：{before} -> {after}（全体の安全上限は {max} のままです）。以降のタスクレビューから適用されます。",
+  "title_agent_event_runes": "Agent に届くイベント本文の上限",
+  "title_agent_brief_runes": "Agent に届くタスク概要の上限",
+  "title_agent_event_batch_max": "Agent へ 1 回にまとめて送るイベントの上限"
 }

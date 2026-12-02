@@ -1778,6 +1778,7 @@ func (s *Service) Run(ctx context.Context) {
 	ctx = db.Background(ctx)
 	s.runModuleJobs(ctx)
 	go s.a2aLoop(ctx)
+	go s.agentEventsLoop(ctx) // machine events waiting for an Agent's next idle (agent_events.go)
 	go s.externalInboxLoop(ctx)
 	go s.resourceLoop(ctx)
 	go s.transcriptionReadyLoop(ctx)

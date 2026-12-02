@@ -706,12 +706,73 @@ Users enable them under **Settings › Session Triage**. The switches are stored
 - `agents.triage` in the manager's `manager.json` (`docs/operations/config.md` ("manager.json"); in hub.json before 2026-11-06) retains limits: `max_retries` (consecutive automatic continuations, default 4), `retry_base_seconds` (default 15), `account_exhaustion_max_retries` (default 0; the all-conversation account-pool policy in "Transient errors: automatic continuation"), `max_wakes` (default 6), `settle_seconds` (default 15), and `just_finished_hours` (default 3).
   Hand edits take effect on manager restart (a hub restart for the built-in manager) or the next hello (a reconnect or `manager.updated`), as described by "Edits" in the configuration manual. Its triage switches are initial values only when settings have never been saved in the App (omitted means off). The manager reads this section itself and lays it over the hub's handshake reply (`assistantwire.Hello.Agents`); the hub no longer reads or sends it.
 
+## Agent event delivery
+
+Everything the manager puts into a running Agent besides its owner's own words is a machine event: a worker's report
+for the lead that supervises it, a reminder, a stall nudge, an Inbox follow-up. Two rules keep them from flooding the
+Agent's context (`server/internal/assistant/agent_events.go`; the pure rules are in
+`server/internal/assistant/agentevent`).
+
+- **Spill**: an event longer than `assistant.agent_event_runes` (default 700 characters, 200–20000) reaches the Agent as
+  a preview that ends on one line, `… [truncated; full text: show_event ev_…]`. An initial task brief is cut at
+  `assistant.agent_brief_runes` (default 6000, 1000–50000). The cut prefers a line break, then a space, and never splits
+  a character. A protocol tail the system appends (the closeout form after a brief) is never cut: the body is shortened
+  and the tail goes whole. The full text is kept in the `agent_events` table and read back by the Agent with its
+  `show_event` tool (only events sent to it, or a brief spilled as its task started), or by the owner with
+  `personad agent event --hub <URL> --token-file <file> <event-id>` (`GET /api/v1/agents/events/{id}`, full-access
+  clients only). Without a store that keeps events, nothing is cut: an event is never shortened unless its full text
+  stays readable.
+- **Timing**: while the target Agent is mid-turn, machine events wait for its next idle and go out as one message,
+  `N new events …`, each under a compact header `[id · source · time]` with its (spilled) text, oldest first, at most
+  `assistant.agent_event_batch_max` (default 20, 1–50) per message; the rest come in the next batch. Each event carries
+  an idempotency key per target: the same event told twice is kept and sent once. An event waits at most 30 minutes
+  for an Agent that never goes idle; after that its batch is sent and the runtime queues it behind the turn. A target
+  that stopped for good drops its waiting events (their text stays readable); one its computer does not list waits.
+- **The owner is never queued**: the owner's own messages go through the hub's send path (`SendParams`), not through
+  this queue, so nothing here can delay them.
+- **Durability**: the queue is the `agent_events` table. A restarted manager reads the targets with waiting events
+  back (`recoverAgentEvents`) and delivers them at their next idle; only the note of which targets wait is in memory.
+  Events are pruned after 30 days, waiting ones included.
+
+Where each kind of event goes today:
+
+| Event | Path | Timing | Spill |
+| --- | --- | --- | --- |
+| Workers' reports and turn ends for a task leader | supervision digest (`task_leader.go` `deliverToLeaderAgent`) | held while the leader is mid-turn (at most 30 minutes) in the digest's own durable outbox; at most a batch of entries at a time, the rest re-queued | each entry's report words and detail |
+| Stall nudge to a lead | `deliverAgentEvent` with `Now` | at once (a stalled Agent reads as working) | yes |
+| Initial task brief (`agent_start`, `task_plan`, dispatch) | `withCloseoutBrief` | at start | at the brief limit, closeout form kept |
+| A2A messages | `a2a_delivery.go` | already waits for an idle recipient (`a2aRecipientIdle`) | not yet |
+| Inbox items routed to a task's Agent, CI results, wakes | their own paths (`inbox_forward.go`, `supervise_review.go`, `agents_work_ci.go`, `agents_work_tick.go`) | unchanged: their own receipts, deduplication and no-output retries depend on a synchronous send | not yet |
+
+The last row is follow-up work: those paths reconcile delivery by `client_msg_id` or by which turn handled the event,
+so moving them into a batch needs that reconciliation to learn batches first.
+
+## Stalled leads
+
+A task leader's Agent that stalls holds up all of its workers, so beyond the ordinary `stalled` signal to its
+supervisor it is escalated on its own (`server/internal/assistant/lead_stall.go`):
+
+1. The first stall puts one nudge into the leader's session through the ordinary send path (a watchdog event, kept
+   per stall stretch, so a restarted manager does not nudge the same stretch twice). No keystrokes are simulated.
+2. A stall still there at least 15 minutes after the nudge, with no structured progress since (a plan step, a report
+   with evidence, background work moving), tells the owner once with a push. Replying to the nudge alone is not
+   progress. Structured progress, or an hour without a stall, starts over.
+
+Where no structured signal exists (which is what a stall is), the leader's screen is sampled and fingerprinted: spinner
+and status lines (`esc to interrupt`), every digit and every line left with no letter are removed before hashing, so a
+ticking timer or token counter does not count as progress. A changed fingerprint only delays the next escalation step
+by one check; an unchanged one lets it go on. The screen never closes, stops or escalates anything by itself, and the
+stall-close rules above (`tasks_stalled.go`) do not read it.
+
 ## Storage
 
 A process can be redeployed and cleared at any time, so triage results, retry counts, wakeup times, and cards are persisted (`0331_session_work.sql`, read and written only by the manager):
 
 - `session_work`: one row per session, with the latest turn's work state (`work` JSON), turn-end time `turn_at`, next action `wake_at`, retry / wakeup counts, and card id.
   On startup the manager restores recent turns and, beyond the usual 48-hour window, CI watches with a pending wake, including prepared messages, and recently retired turns. The 30-day cleanup retains active CI watches until they finish or are cancelled, and retains recent retirement markers even when their original turn is older. A todo that ends while its agent's turn is settling records its retirement and, when available, that stopped turn's node timestamp, preventing it from registering a new wake without comparing the node's clock to the manager's. Before scheduling automatic follow-ups or sending a wake, the manager also checks the current todo links, so a failed retirement-state write cannot revive follow-ups for a still-linked completed todo unless there is an open todo too. If todo state cannot be read during triage, the turn stays untriaged and the usual backfill retries it after ten minutes while it remains unread and within the 24-hour catch-up window; a later read failure for an existing watch postpones its next attempt. A later turn-start event or a newer node turn verified against the retired turn can clear the retirement marker, but automatic follow-ups still require that no completed todo blocks them. Reopening the todo or linking the Agent to an open todo allows new follow-ups, including after a restart. A persisted CI proof from an older manager never overrides a currently completed todo. If the retired turn's identity and a new turn-start event are both unavailable, the manager conservatively waits for another start. Continue due actions and restore unanswered cards only if still the same stopped turn, with the same id; wait for the computer to connect before restoring cards.
+- `agent_events` (`20261201130000_agent_events.sql`): machine events for Agents, spilled and queued ("Agent event
+  delivery" above): target, source, idempotency key, body and protocol tail, whether it waits, and when it was
+  delivered; 30 days.
 - `session_work_events`: one row per triage, automatic continuation, wakeup, card creation, card answer, and wait completion (30 days), for evaluation below. A `resumed` row (the agent went on after a stop: `after`, `phase`, `on`, `by` `user` or `hub`) also carries `hand` (`decide`, `auto_continue` or `wake`) when that triage action alone, its switch being off, would have gone on with the stop and the session then went on by hand: with no message of the manager's before the turn and not by the agent itself; the weekly setup block counts by it (`docs/assistant/assistant.md` ("Recommended setup")). The availability metrics add `reply_wait`, `round`, `queue_wait` and `ask_outcome` rows for the assistant's conversations (`docs/assistant/assistant.md` ("Availability metrics")).
 
 ## What Persona knows

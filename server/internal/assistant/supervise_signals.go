@@ -1607,6 +1607,7 @@ func (s *Service) superviseWatch(ctx context.Context, now time.Time) {
 		group := s.allStoppedGroup(ctx, t, groups[t.ID], lists)
 		allStopped := false
 		stalled := map[string]bool{}
+		unhandledStalls := map[string]superviseSignal{} // for a lead's own escalation (lead_stall.go)
 		for _, g := range watchSignals(t, agents, now, group) {
 			if !g.reportedBlock() {
 				s.projectReviewStall(ctx, g, agents)
@@ -1616,6 +1617,8 @@ func (s *Service) superviseWatch(ctx context.Context, now time.Time) {
 			if g.Kind == sigStalled {
 				if handled, known := s.stalledHandled(ctx, g.Todo, sigStalled, g.Session, g.Key); known && handled {
 					continue
+				} else if known {
+					unhandledStalls[g.Session] = g
 				}
 			}
 			if g.Kind == sigNeedsYou && routed[[2]string{g.Machine, g.Session}] {
@@ -1623,6 +1626,7 @@ func (s *Service) superviseWatch(ctx context.Context, now time.Time) {
 			}
 			s.signal(g)
 		}
+		s.leadStallPass(ctx, t, agents, unhandledStalls, now)
 		if !allStopped && t.Supervision.state(t) == "" { // going on: neither parked nor with the owner nor waiting for review
 			for _, c := range currentTaskAgents(agents, supersededAgents(t, agents)) {
 				if g, ok := s.noProgressSignal(t, c, now); ok && !stalled[c.SessionID] {

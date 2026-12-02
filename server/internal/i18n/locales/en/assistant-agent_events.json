@@ -1,0 +1,10 @@
+{
+  "not_kept": "Events are not kept on this hub.",
+  "not_found": "There is no event with that id.",
+  "bad_limit": "Choose a whole number from {min} to {max}.",
+  "limit_unchanged": "{setting} is unchanged.",
+  "change_limit": "{setting}: {before} → {after}",
+  "limit_saved": "{setting} is {value} from the next event on.",
+  "lead_stalled_title": "An Agent leading work is stuck",
+  "lead_stalled_body": "{agent} has shown no progress for about {minutes} minutes, and a reminder did not help. Take a look, or stop it."
+}

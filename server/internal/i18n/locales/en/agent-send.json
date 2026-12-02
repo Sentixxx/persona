@@ -1,5 +1,5 @@
 {
-  "usage": "Usage:\n  {command} send --hub <URL> --token-file <file> --message-file <file or -> [--request-id <UUID>] [--hold] [--timeout 30s] [--json] <computer-id> <session-id>\n  {command} receipt --hub <URL> --token-file <file> [--wait] [--timeout 30s] [--json] <request-id>",
+  "usage": "Usage:\n  {command} send --hub <URL> --token-file <file> --message-file <file or -> [--request-id <UUID>] [--hold] [--timeout 30s] [--json] <computer-id> <session-id>\n  {command} receipt --hub <URL> --token-file <file> [--wait] [--timeout 30s] [--json] <request-id>\n  {command} event --hub <URL> --token-file <file> [--timeout 30s] [--json] <event-id>",
   "invalid_target": "Provide a valid computer and session ID.",
   "invalid_id": "Provide a UUID as the request ID.",
   "invalid_hub": "Set --hub to an HTTPS URL or local HTTP URL without credentials, a query, or a fragment.",
@@ -25,5 +25,7 @@
   "invalid_hold": "Specify whether to hold this message while the Agent's computer is away.",
   "target_required": "The hub could not verify an existing Agent at the selected computer and session.",
   "target_unsupported": "This hub does not support verified Agent sends from the terminal. Update it before sending.",
-  "invalid_text": "Provide nonempty text up to 64 KiB and the offline hold choice."
+  "invalid_text": "Provide nonempty text up to 64 KiB and the offline hold choice.",
+  "invalid_event_id": "The event id is the one in the truncation line, such as ev_3f2a….",
+  "event_not_found": "There is no event {id} on this hub."
 }

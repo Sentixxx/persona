@@ -499,19 +499,31 @@ func (s *Service) deliverToLeaderAgent(ctx context.Context, lead TodoAgent, list
 		s.ackSupervisePending(batch)
 		return false
 	}
+	// Machine events reach a busy lead at its next idle (agent_events.go, "Timing"): its workers' reports wait in the
+	// durable supervision outbox while it is mid-turn, at most agentevent.MaxHold, and go at most a batch at a time.
+	// Read from the session list the node last sent (no call): a held digest is looked at again on every retry.
+	if c, listed := s.nodeSession(lead.MachineID, lead.SessionID); listed && s.leaderDigestHeld(lead, c, now) {
+		s.restoreDigest(kept, now, prev)
+		s.ackSupervisePending(moot) // settled above (no longer holds): out of the outbox, as a delivery would
+		return false
+	}
 	entries, kept = s.screenModelSupervision(ctx, leaderRef(lead.MachineID, lead.SessionID), entries, kept, now, prev)
-	batch = append(moot, kept...)
 	if len(entries) == 0 {
 		s.ackSupervisePending(moot)
 		return false
 	}
-	holds := kept
 	session, listed := s.session(ctx, lead.MachineID, lead.SessionID)
 	if !listed {
 		s.logf("supervise: task leader %s is not listed; trying again", short(lead.SessionID))
 		s.restoreDigest(kept, now, prev)
 		return false
 	}
+	if most := s.agentEventLimits(ctx).batch; len(entries) > most {
+		s.restoreDigest(kept[most:], time.Time{}, prev) // the rest go in the next batch
+		entries, kept = entries[:most], kept[:most]
+	}
+	batch = append(moot, kept...)
+	holds := kept
 	delivery := leaderDelivery
 	if session.Status == proto.StatusOffline {
 		delivery = leaderResumeDelivery
@@ -535,8 +547,9 @@ func (s *Service) deliverToLeaderAgent(ctx context.Context, lead TodoAgent, list
 		defer s.supervise.dedupMu.Unlock()
 		s.leaderDelivered(ctx, lead, entries, batch, kept, holds)
 	}
-	// Sort a copy for rendering so the retry still pairs each fingerprint with its original signal.
-	text := prompts.RenderWorkerSupervise(sortEntries(slices.Clone(entries)))
+	// Sort a copy for rendering so the retry still pairs each fingerprint with its original signal. Long report text
+	// is spilled on the copy only: the fingerprints and the deduplication history keep the whole words.
+	text := prompts.RenderWorkerSupervise(sortEntries(s.spillSuperviseEntries(ctx, lead, slices.Clone(entries))))
 	if delivery == leaderResumeDelivery {
 		s.resumeLeaderForSupervision(lead, text, batch, kept, holds, func(ctx context.Context, err error) {
 			s.supervise.dedupMu.Lock()
@@ -568,6 +581,7 @@ func (s *Service) deliverToLeaderAgent(ctx context.Context, lead TodoAgent, list
 		return false
 	}
 	s.logf("supervise: %d signal(s) to task leader %s", len(entries), short(lead.SessionID))
+	s.leaderDigestSent(lead)
 	s.ackTopicFollowupDedup(ctx, kept)
 	s.ackSupervisePending(batch)
 	s.parkedDueTold(ctx, kept)

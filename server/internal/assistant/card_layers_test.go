@@ -100,7 +100,7 @@ func TestCardCategoriesOfTheSixKinds(t *testing.T) {
 		cardConfirmOutbound: cardCatNone, cardSettingsChange: cardCatNone, cardAgentPermission: cardCatNone,
 		cardAgentPlan: cardCatNone, cardAgentQuestion: cardCatNone, cardPlanWaiting: cardCatNone, cardAskUser: cardCatNone,
 		cardToolPermission: cardCatNone, cardManagerQuestion: cardCatNone, cardTaskFailed: cardCatNone,
-		cardUntagged: cardCatNone, "a source nobody named": cardCatNone,
+		cardLeadStalled: cardCatNone, cardUntagged: cardCatNone, "a source nobody named": cardCatNone,
 	} {
 		if got := cardCategoryOf(src); got != want {
 			t.Errorf("%s: kind %d, want %d", src, got, want)

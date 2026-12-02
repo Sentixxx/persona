@@ -378,6 +378,7 @@ type Service struct {
 	sessionReviews sessionReviewBook      // agents_session_review.go
 	reports        reportBook             // reports.go
 	upReports      reportRate             // agent_control.go: report_to_supervisor
+	agentDelivery  agentDeliveryBook      // agent_events.go: spilled and queued machine events for Agents; lead_stall.go
 	noteRate       reportRate             // todo_decisions.go: todo_decision_add
 	dispatch       dispatchBook           // dispatch.go: dispatch_start, dispatch_read
 	admission      admissionBook          // admission.go: execution-agent resource and direction gate
@@ -579,6 +580,7 @@ func New(o Options) *Service {
 	s.trackRoutes()
 	s.captureRoutes()      // captures.go: quick capture
 	s.notificationRoutes() // notifications_log.go: unified notification log
+	s.agentEventRoutes()   // agent_events.go: a spilled or queued event read back (personad agent event)
 	s.healthTellRoutes()
 	s.undeliveredRoutes()
 	s.standingAuthorizationRoutes()
