@@ -84,6 +84,7 @@ import { TodoSessionIssueSection } from "./TodoSessionIssueSection";
 const TaskBriefPanel = lazy(() => import("../../../views/assistant/TaskBrief").then((m) => ({ default: m.TaskBriefPanel })));
 const WorkspaceNaming = lazyPage(() => import("../../../ui/WorkspaceNaming").then((m) => m.WorkspaceNaming));
 const TaskBriefHistory = lazy(() => import("../../../views/assistant/TaskBrief").then((m) => ({ default: m.TaskBriefHistory })));
+const TodoTimeline = lazy(() => import("../../../views/todos/TodoTimelineLazy").then((m) => ({ default: m.TodoTimeline })));
 // the question a failed start's tab stopped on, answered on its page (#10365): only for such a failure
 const ShellQuestion = lazy(() => import("../../../views/ShellQuestionCard"));
 export function TodoDetail({
@@ -1036,6 +1037,11 @@ export function TodoDetail({
         </Suspense>
       )}
       <LatestReport todo={todo} />
+      {/* Local boundary so the timeline's on-demand chunk never suspends the route-level page fallback while the
+          detail is already open. */}
+      <Suspense fallback={null}>
+        <TodoTimeline todoId={todo.id} manager={todo.manager} updatedAt={todo.updated_at} />
+      </Suspense>
 
       {/* Code task stages from the hub. Its PR link is not drawn again here: the repository links below are the one
           place a task's issues and PRs are shown (legacy ones included). */}
