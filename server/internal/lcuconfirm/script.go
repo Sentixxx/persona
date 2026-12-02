@@ -69,23 +69,34 @@ func (e errString) Error() string { return string(e) }
 
 func stepTool(step map[string]json.RawMessage) (string, map[string]any) {
 	args := map[string]any{}
-	var tool string
-	if raw, ok := step["tool"]; ok {
-		_ = json.Unmarshal(raw, &tool)
+	var actions []string
+	for k := range step {
+		if k == "wait_for" || k == "expect" || k == "tool" || k == "args" {
+			continue
+		}
+		actions = append(actions, k)
+	}
+	if raw, hasTool := step["tool"]; hasTool {
+		var tool string
+		if len(actions) > 0 || json.Unmarshal(raw, &tool) != nil || strings.TrimSpace(tool) == "" {
+			return "", nil
+		}
 		if a, ok := step["args"]; ok {
 			_ = json.Unmarshal(a, &args)
 		}
-	}
-	if tool == "" {
-		for k, raw := range step {
-			if k == "wait_for" || k == "expect" || k == "tool" || k == "args" {
-				continue
-			}
-			tool = k
-			_ = json.Unmarshal(raw, &args)
-			break
+		if args == nil {
+			args = map[string]any{}
 		}
+		return tool, args
 	}
+	if len(actions) != 1 {
+		return "", nil
+	}
+	if _, hasArgs := step["args"]; hasArgs {
+		return "", nil
+	}
+	tool := actions[0]
+	_ = json.Unmarshal(step[tool], &args)
 	if args == nil {
 		args = map[string]any{}
 	}

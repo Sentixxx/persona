@@ -343,3 +343,109 @@ func TestStateAndStepsJS(t *testing.T) {
 		t.Fatalf("%v %s", err, bad)
 	}
 }
+
+func TestOriginURLChoiceAndStepsHardening(t *testing.T) {
+	t.Run("spoofed_or_malformed_origins_fail_closed", func(t *testing.T) {
+		for _, badOrigin := range []string{
+			"https://trusted.example.com@evil.example",
+			"https://user:pass@example.com",
+			"https://:443",
+			"https://example.com:0",
+			"https://example.com:70000",
+			"https://example.com:abc",
+			"https://example.com\u202e",
+		} {
+			body, _ := json.Marshal(map[string]any{
+				"mode":            "form",
+				"message":         "Open this site?",
+				"requestedSchema": map[string]any{"type": "object", "properties": map[string]any{}},
+				"_meta":           map[string]any{"tool_name": "access_browser_origin", "origin": badOrigin},
+			})
+			if Kind(body) != KindOther {
+				t.Fatalf("bad origin %q classified as %q, want %q", badOrigin, Kind(body), KindOther)
+			}
+			if got := Answer(body, allow(true)); action(t, got) != "cancel" {
+				t.Fatalf("bad origin %q accepted: %+v", badOrigin, got)
+			}
+		}
+		validPort := json.RawMessage(`{"mode":"form","message":"Open this site?","requestedSchema":{"type":"object","properties":{}},"_meta":{"tool_name":"access_browser_origin","origin":"https://example.com:8443"}}`)
+		if Kind(validPort) != KindOrigin || action(t, Answer(validPort, allow(false))) != "accept" {
+			t.Fatalf("valid origin with port rejected: kind=%s", Kind(validPort))
+		}
+	})
+
+	t.Run("invalid_url_elicitations_fail_closed", func(t *testing.T) {
+		for _, badURL := range []string{
+			"",
+			"   ",
+			"javascript:alert(1)",
+			"file:///etc/passwd",
+			"https://",
+			"https://example.com/path with spaces",
+			"https://example.com/\u202econfirm",
+		} {
+			body, _ := json.Marshal(map[string]any{
+				"mode":    "url",
+				"message": "Confirm in the browser",
+				"url":     badURL,
+			})
+			if Kind(body) != KindOther {
+				t.Fatalf("bad url %q classified as %q, want %q", badURL, Kind(body), KindOther)
+			}
+			if got := Answer(body, allow(true)); action(t, got) != "cancel" {
+				t.Fatalf("bad url %q accepted: %+v", badURL, got)
+			}
+		}
+	})
+
+	t.Run("cancel_flag_multi_answer_map_and_ambiguous_enums", func(t *testing.T) {
+		raw := nativeParams(t, []string{"session"}, "", "")
+		yes := true
+		if got := Answer(raw, proto.Resolution{Allow: &yes, Cancel: true}); action(t, got) != "cancel" {
+			t.Fatalf("Resolution.Cancel must cancel: %+v", got)
+		}
+
+		enum := json.RawMessage(`{"mode":"form","message":"Pick one","requestedSchema":{"type":"object","properties":{"choice":{"type":"string","enum":["alpha","beta"]}},"required":["choice"]}}`)
+		for range 16 {
+			got := Answer(enum, proto.Resolution{Answers: map[string]string{"q1": "alpha", "q2": "拒绝"}})
+			if action(t, got) != "cancel" {
+				t.Fatalf("multi-key Answers must fail closed instead of picking randomly: %+v", got)
+			}
+		}
+
+		for _, badEnum := range [][]string{
+			{"alpha", ""},
+			{" alpha", "beta"},
+			{"alpha", "alpha"},
+			{"alpha", "拒绝"},
+		} {
+			body, _ := json.Marshal(map[string]any{
+				"mode":    "form",
+				"message": "Pick one",
+				"requestedSchema": map[string]any{
+					"type":       "object",
+					"properties": map[string]any{"choice": map[string]any{"type": "string", "enum": badEnum}},
+					"required":   []string{"choice"},
+				},
+			})
+			if Kind(body) != KindOther {
+				t.Fatalf("bad enum %v classified as %q, want %q", badEnum, Kind(body), KindOther)
+			}
+			if got := Answer(body, proto.Resolution{Allow: &yes, Values: map[string]string{"choice": "anything"}}); action(t, got) != "cancel" {
+				t.Fatalf("bad enum %v accepted via fallback: %+v", badEnum, got)
+			}
+		}
+	})
+
+	t.Run("multi_action_steps_rejected", func(t *testing.T) {
+		for _, badSteps := range []string{
+			`[{"click":{"app":"Calculator"},"launch_app":{"name":"TextEdit"}}]`,
+			`[{"tool":"click","args":{"app":"Calculator"},"launch_app":{"name":"TextEdit"}}]`,
+			`[{"tool":"","click":{"app":"Calculator"}}]`,
+		} {
+			if _, err := StepsJS("Notes", json.RawMessage(badSteps)); err == nil {
+				t.Fatalf("ambiguous step %s was accepted", badSteps)
+			}
+		}
+	})
+}
