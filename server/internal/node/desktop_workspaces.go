@@ -191,10 +191,17 @@ func (n *Node) decorateClaudeDesktop(s *proto.Session, index claudeDesktopIndex,
 		return
 	}
 	about, indexed := index.about[s.SessionID]
-	if !indexed && s.SourceKind != proto.SourceClaudeDesktop && s.AgentSurface != transcript.SurfaceDesktop {
+	pendingImport := n.pendingClaudeDesktopImport(s.SessionID, index)
+	if !indexed && !pendingImport && s.SourceKind != proto.SourceClaudeDesktop && s.AgentSurface != transcript.SurfaceDesktop {
 		return
 	}
 	s.AgentName, s.AgentSurface, s.SourceKind = "Claude Desktop", transcript.SurfaceDesktop, proto.SourceClaudeDesktop
+	if s.Capabilities == nil {
+		// Resting desktop rows carry SourceKind: claude_desktop, and clients treat any sourced row with nil
+		// capabilities as read-only / non-sendable. Populate explicit capabilities without touching live rows
+		// whose Capabilities already came from outsideCapabilities.
+		s.Capabilities = n.offlineClaudeDesktopCapabilities(s.SessionID, index, pendingImport)
+	}
 	if index.scheduled[s.SessionID] {
 		s.SetAgentIntroduced(true)
 	}
@@ -220,4 +227,55 @@ func (n *Node) decorateClaudeDesktop(s *proto.Session, index claudeDesktopIndex,
 	if id, name := claudeDesktopDirectoryProject(root, n.home); id != "" {
 		s.SpaceKind, s.SpaceID, s.SpaceName = proto.SourceClaudeDesktop, id, name
 	}
+}
+
+// claudeDesktopCapabilities returns baseline capabilities for a resting or newly started Claude Desktop row.
+// Modes and pane queue controls stay explicitly false to match live Claude Desktop rows (#1843, #12789).
+func claudeDesktopCapabilities(canSend bool) *proto.SessionCapabilities {
+	return &proto.SessionCapabilities{
+		Read:         true,
+		Send:         canSend,
+		Modes:        proto.CanModes(false),
+		QueueEdit:    proto.Bool(false),
+		QueueSendNow: proto.Bool(false),
+	}
+}
+
+// pendingClaudeDesktopImport reports whether session id is a persisted claude-desktop launch awaiting import
+// that ensureDesktopImport will still accept (not deleted, archived, or already replaced).
+func (n *Node) pendingClaudeDesktopImport(id string, index claudeDesktopIndex) bool {
+	if !claudeDesktopOpens || n.sessionScope != nil || n.state == nil || index.about[id].local != "" {
+		return false
+	}
+	st, ok := n.state.get(id)
+	if !ok || st.Launcher != claudeDesktopLauncher {
+		return false
+	}
+	if !index.named[id] && (index.deleted[id] || index.deletedFromEntry[id]) {
+		return false
+	}
+	if visible, known := index.visible[id]; known && !visible {
+		return false
+	}
+	return len(index.earlier[id]) == 0
+}
+
+// offlineClaudeDesktopCapabilities advertises Send only when this node can wake and deliver to the resting
+// session through sendThroughDesktopApp or desktopWentOn.
+func (n *Node) offlineClaudeDesktopCapabilities(id string, index claudeDesktopIndex, pendingImport bool) *proto.SessionCapabilities {
+	caps := claudeDesktopCapabilities(false)
+	if !claudeDesktopOpens || n.sessionScope != nil {
+		return caps
+	}
+	if index.about[id].local != "" || pendingImport {
+		caps.Send = true
+		return caps
+	}
+	for _, next := range index.earlier[id] {
+		if !next.archived {
+			caps.Send = true
+			return caps
+		}
+	}
+	return caps
 }

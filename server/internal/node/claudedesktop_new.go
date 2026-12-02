@@ -207,7 +207,8 @@ func (n *Node) newDesktopSession(ctx context.Context, p runtimeStartParams, name
 	}
 	id, title := newUUID(), desktopTitle(cmp.Or(strings.TrimSpace(p.Prompt), nameHint), dir)
 	s := &proto.Session{SessionID: id, Cwd: dir, Title: title, Agent: "claude", Status: proto.StatusIdle,
-		Model: model, Effort: p.Effort, StartedByPersona: true, SourceKind: proto.SourceClaudeDesktop, UpdatedAt: time.Now().UTC()}
+		Model: model, Effort: p.Effort, StartedByPersona: true, SourceKind: proto.SourceClaudeDesktop,
+		Capabilities: claudeDesktopCapabilities(claudeDesktopOpens), UpdatedAt: time.Now().UTC()}
 	backend := backendLaunchFrom(ctx)
 	if backend != nil {
 		if err := backend.beforeDispatch(id); err != nil {
@@ -313,7 +314,8 @@ func (n *Node) resumeDesktopSession(ctx context.Context, p runtimeStartParams) (
 		return nil, refusal("desktop_session_unknown", "The requested session is not a known Claude desktop session.", nil)
 	}
 	s := &proto.Session{SessionID: p.Resume, Cwd: cmp.Or(about.cwd, state.Cwd), Title: about.title, Agent: "claude",
-		Status: proto.StatusIdle, Model: model, Effort: p.Effort, StartedByPersona: known, SourceKind: proto.SourceClaudeDesktop, UpdatedAt: time.Now().UTC()}
+		Status: proto.StatusIdle, Model: model, Effort: p.Effort, StartedByPersona: known, SourceKind: proto.SourceClaudeDesktop,
+		Capabilities: claudeDesktopCapabilities(claudeDesktopOpens), UpdatedAt: time.Now().UTC()}
 	if err := n.checkClaudeDesktopProject(p.DesktopProjectID, s.Cwd); err != nil {
 		return nil, err
 	}
