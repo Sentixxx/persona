@@ -62,9 +62,8 @@ func (s *Service) ownerResultCompactTail(ctx context.Context, t Todo) bool {
 			return false
 		}
 		// Everything after the result turn's closing item must be compaction
-		// meta only. turnEndOf returns the closing duration as the last
-		// turn_duration (or the stopped notice); locate that close in the full
-		// page and inspect the suffix.
+		// meta only. Locate the exact duration, stopped notice, or assistant
+		// reply close proven above in the full page and inspect the suffix.
 		closeIndex := -1
 		for i := len(page.Items) - 1; i >= 0; i-- {
 			it := page.Items[i]
@@ -79,6 +78,11 @@ func (s *Service) ownerResultCompactTail(ctx context.Context, t Todo) bool {
 				}
 			}
 			if it.Kind == proto.KindNotice && it.Text == userStoppedNotice && it.ID == turn.Key {
+				closeIndex = i
+				break
+			}
+			if it.Kind == proto.KindText && it.Role == "assistant" && !it.Narration &&
+				it.TS.Equal(end.At) && strings.TrimSpace(it.Text) != "" && "reply:"+it.ID == end.Key {
 				closeIndex = i
 				break
 			}

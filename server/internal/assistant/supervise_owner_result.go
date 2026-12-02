@@ -205,7 +205,7 @@ func (s *Service) ownerResultArchivedAgent(ctx context.Context, t Todo, link Tod
 		s.ownerResultArchivedInteractionPending(link.MachineID, link.SessionID) {
 		return ownerResultArchivedProof{}, false
 	}
-	row := proto.Session{MachineID: link.MachineID, SessionID: link.SessionID, Status: proto.StatusDone}
+	row := proto.Session{MachineID: link.MachineID, SessionID: link.SessionID, Agent: link.Agent, Status: proto.StatusDone}
 	if turn.State == turnDone && turn.Machine == link.MachineID && turn.Session == link.SessionID {
 		row.Rev, row.UpdatedAt = turn.Rev, turn.Seen
 	}
