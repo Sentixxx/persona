@@ -21,5 +21,6 @@
   "forget": "Forget “{id}”",
   "other": "Other model…",
   "enter_id": "Enter model ID…",
-  "typed_note": "Used for this start only; once it runs, it's listed under Typed before."
+  "typed_note": "Used for this start only; once it runs, it's listed under Typed before.",
+  "current_default": "Current default"
 }
