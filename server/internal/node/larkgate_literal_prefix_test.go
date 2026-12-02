@@ -414,3 +414,147 @@ func TestLarkLiteralQuotedAndConditionalVariables(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) { assertAssistantBypassClassification(t, tc.command, tc.cards, gate) })
 	}
 }
+
+func TestLarkLiteralConcatSubshellAndExternalFileCommands(t *testing.T) {
+	gate := exampleGate("")
+	for _, tc := range []struct {
+		name, command string
+		cards         int
+	}{
+		// Positive regressions: concatenated literal executable paths, read-only subshell binding inheritance,
+		// read-only cd inside subshells, and pure external file commands (rm/mkdir) preserving parent bindings.
+		{"concat double-quoted venv python", `WT=/opt/worktree; "$WT/.venv/bin/python" -m pytest`, 0},
+		{"concat double-quoted python with heredoc", "WT=/opt/worktree\n\"$WT/.venv/bin/python\" - <<'PY'\nprint('ok')\nPY", 0},
+		{"concat double-quoted python with read-only scalar arg", `WT=/opt/worktree; "$WT/.venv/bin/python" -m pytest "$TARGET"`, 0},
+		{"concat double-quoted wrapped by timeout", `WT=/opt/worktree; timeout 30 "$WT/.venv/bin/python" -m pytest`, 0},
+		{"concat double-quoted braced variable", `WT=/opt/worktree; "${WT}/bin/tool" --version`, 0},
+		{"concat unquoted braced variable", `WT=/opt/worktree; ${WT}/.venv/bin/python -m pytest`, 0},
+		{"concat prefix variable suffix", `SUB=venv; "/opt/worktree/$SUB/bin/python" -m pytest`, 0},
+		{"concat multiple proven variables", `WT=/opt/worktree; BIN=python; "$WT/.venv/bin/$BIN" -V`, 0},
+		{"subshell inherits outer variable across read-only cd", `WT=/opt/worktree; (cd "$WT" && "$WT/.venv/bin/python" -m pytest)`, 0},
+		{"subshell multi-statement invocation", `WT=/opt/worktree; (cd "$WT"; "$WT/.venv/bin/python" -V; "$WT/.venv/bin/python" -m pytest)`, 0},
+		{"subshell reassignment preserves parent binding", `WT=/opt/worktree; (WT=/opt/venv); "$WT/.venv/bin/python" -V`, 0},
+		{"subshell cd preserves parent relative binding", `READER=./reader.sh; (cd /tmp); "$READER" list`, 0},
+		{"nested subshell inherits binding", `WT=/opt/worktree; ( (cd "$WT" && "$WT/.venv/bin/python" -V) )`, 0},
+		{"consecutive subshells inherit outer variable", `WT=/opt/worktree; (cd "$WT" && "$WT/.venv/bin/python" -V); (cd "$WT" && "$WT/.venv/bin/python" -m pytest)`, 0},
+		{"subshell with stderr merge piped to tail", `WT=/opt/worktree; (cd "$WT" && "$WT/.venv/bin/python" -m pytest) 2>&1 | tail -20`, 0},
+		{"subshell with heredoc invocation", "WT=/opt/worktree\n(cd \"$WT\" && \"$WT/.venv/bin/python\" - <<'PY'\nprint('ok')\nPY\n)", 0},
+		{"rm and mkdir before subshell preserve bindings", `WT=/opt/worktree; rm -f "$WT/uv.lock"; mkdir -p "$WT/out"; (cd "$WT" && "$WT/.venv/bin/python" -m pytest)`, 0},
+		{"rm and mkdir chained with && before subshell", `WT=/opt/worktree && rm -f "$WT/uv.lock" && mkdir -p "$WT/out" && (cd "$WT" && "$WT/.venv/bin/python" -m pytest)`, 0},
+		{"rm with /dev/null redirect preserves bindings", `WT=/opt/worktree; rm -f "$WT/uv.lock" 2>/dev/null; "$WT/.venv/bin/python" -V`, 0},
+		{"bash -c wrapping rm mkdir and subshell", `bash -c 'WT=/opt/worktree; rm -f "$WT/uv.lock" && mkdir -p "$WT/out" && (cd "$WT" && "$WT/.venv/bin/python" -m pytest)'`, 0},
+		{"zsh -lc wrapping rm mkdir and subshell", `/bin/zsh -lc 'WT=/opt/worktree; rm -f "$WT/uv.lock"; mkdir -p "$WT/out"; (cd "$WT" && "$WT/.venv/bin/python" -m pytest)'`, 0},
+
+		// Adversarial security guardrails: every concatenated CLI/gate/shell/wrapper, traversal, option injection,
+		// metacharacter, zsh syntax, subshell leak/redirect/modifier, side-effect cd/rm/mkdir, provenance drift,
+		// and export/PATH form must remain blocked (1 card).
+		{"concat lark-cli dir write stays blocked", `D=/usr/local/bin; "$D/lark-cli" im +messages-send --chat-id oc_example --text hello`, 1},
+		{"concat lark-cli split name write stays blocked", `P=lark; "$P-cli" im +messages-send --chat-id oc_example --text hello`, 1},
+		{"concat lark-cli double slash write stays blocked", `D=/usr/local/bin/; "$D/lark-cli" im +messages-send --chat-id oc_example --text hello`, 1},
+		{"concat gate split command write stays blocked", `P=e; "${P}x" POST /messages/example/recall`, 1},
+		{"concat gate script write stays blocked", `D=/tmp/example/scripts; "$D/ex.sh" POST /messages/example/recall`, 1},
+		{"concat gate script double slash write stays blocked", `D=/tmp/example/scripts/; "$D/ex.sh" POST /messages/example/recall`, 1},
+		{"concat gate script dot segment write stays blocked", `D=/tmp/example/scripts/.; "$D/ex.sh" POST /messages/example/recall`, 1},
+		{"concat /bin/sh -c write stays blocked", `D=/bin; "$D/sh" -c 'lark-cli im +messages-send --chat-id oc_example --text hello'`, 1},
+		{"concat /bin/sh -c dynamic script stays blocked", `D=/bin; "$D/sh" -c "$PAYLOAD"`, 1},
+		{"concat /usr/bin/env lark-cli write stays blocked", `D=/usr/bin; "$D/env" lark-cli im +messages-send --chat-id oc_example --text hello`, 1},
+		{"concat /usr/bin/env dynamic command stays blocked", `D=/usr/bin; "$D/env" "$OTHER"`, 1},
+		{"concat parent traversal suffix stays blocked", `WT=/opt/worktree; "$WT/../bin/python" -V`, 1},
+		{"concat parent traversal variable stays blocked", `SUB=..; "/opt/worktree/$SUB/bin/python" -V`, 1},
+		{"concat parent traversal prefix stays blocked", `WT=/opt/worktree/..; "$WT/bin/python" -V`, 1},
+		{"concat leading dash option injection stays blocked", `P=-; env "${P}-" python3 /opt/example/reader.py; lark-cli docs +fetch --doc-id example`, 1},
+		{"concat leading dash unset injection stays blocked", `P=-; env "${P}u" HOME python3 /opt/example/reader.py; lark-cli docs +fetch --doc-id example`, 1},
+		{"concat whitespace in variable stays blocked", `WT="/opt/worktree a"; "$WT/.venv/bin/python" -V`, 1},
+		{"concat semicolon in variable stays blocked", `WT="/opt/worktree; echo"; "$WT/.venv/bin/python" -V`, 1},
+		{"concat glob in quoted suffix stays blocked", `WT=/opt/worktree; "$WT/.venv/bin/py*" -V`, 1},
+		{"concat glob in unquoted suffix stays blocked", `WT=/opt/worktree; ${WT}/.venv/bin/py* -V`, 1},
+		{"concat semicolon in suffix stays blocked", `WT=/opt/worktree; "$WT/.venv/bin/python;echo" -V`, 1},
+		{"concat ANSI-C quoted suffix stays blocked", `WT=/opt/worktree; "$WT"$'/.venv/bin/python' -V`, 1},
+		{"concat localized quoted suffix stays blocked", `WT=/opt/worktree; "$WT"$"/.venv/bin/python" -V`, 1},
+		{"concat arithmetic expansion stays blocked", `WT=/opt/worktree; "$WT/bin/python$((1+1))" -V`, 1},
+		{"concat array expansion stays blocked", `WT=/opt/worktree; "${WT[@]}/bin/python" -V`, 1},
+		{"concat unquoted multiword binding stays blocked", `WT="/opt/worktree other"; ${WT}/bin/python -V`, 1},
+		{"concat glob in binding stays blocked", `WT='/opt/worktree*'; "$WT/bin/python" -V`, 1},
+		{"concat default expansion stays blocked", `WT=/opt/worktree; "${WT:-/opt/worktree}/.venv/bin/python" -V`, 1},
+		{"concat command substitution stays blocked", `WT=/opt/worktree; "$(echo /opt/worktree)/.venv/bin/python" -V`, 1},
+		{"concat zsh modifier stays blocked", `WT=/opt/worktree; "$WT:h/bin/python" -V`, 1},
+		{"concat zsh subscript stays blocked", `WT=/opt/worktree; $WT[1]/bin/python -V`, 1},
+		{"concat zsh assignment subscript stays blocked", `WT=/opt/worktree; "$WT[V=7]/bin/python" -V`, 1},
+		{"concat zsh tilde flag stays blocked", `WT=/opt/worktree; $~WT/bin/python -V`, 1},
+		{"concat relative system bin after cd stays blocked", `cd /; SUB=bin; "./$SUB/cat" /etc/hosts`, 1},
+		{"zsh glob qualifier on rm clears binding", `/bin/zsh -lc 'WT=/opt/worktree; X="mp(e:WT=lark-c\li:)"; rm -f /[t]$~X; "$WT" im +messages-send --chat-id oc_example --text hello'`, 1},
+		{"subshell assignment does not leak to outer shell", `(WT=/opt/worktree; echo ok); "$WT/.venv/bin/python" -V`, 1},
+		{"subshell reassignment to lark-cli write stays blocked", `WT=/opt/worktree; (WT=/usr/local/bin/lark-cli; "$WT" im +messages-send --chat-id oc_example --text hello)`, 1},
+		{"subshell concat gate write stays blocked", `D=/tmp/example/scripts; (cd /tmp && "$D/ex.sh" POST /messages/example/recall)`, 1},
+		{"subshell relative executable after dynamic cd stays blocked", `WT=/opt/worktree; READER=./reader.sh; (cd "$WT" && "$READER" list)`, 1},
+		{"subshell concat relative path after dynamic cd stays blocked", `WT=/opt/worktree; SUB=venv; (cd "$WT" && "./$SUB/bin/python" -V)`, 1},
+		{"subshell with file redirect stays blocked", `WT=/opt/worktree; (cd "$WT" && "$WT/.venv/bin/python" -m pytest) > /tmp/out`, 1},
+		{"background subshell stays blocked", `WT=/opt/worktree; (cd "$WT" && "$WT/.venv/bin/python" -m pytest) &`, 1},
+		{"negated subshell stays blocked", `WT=/opt/worktree; ! (cd "$WT" && "$WT/.venv/bin/python" -m pytest)`, 1},
+		{"coprocess subshell stays blocked", `WT=/opt/worktree; coproc (cd "$WT" && "$WT/.venv/bin/python" -V)`, 1},
+		{"unsupported subshell statement stops propagation", `WT=/opt/worktree; (for item in example; do echo "$item"; done; "$WT/.venv/bin/python" -V)`, 1},
+		{"unsafe subshell command stops propagation", `WT=/opt/worktree; (eval "$PAYLOAD"; "$WT/.venv/bin/python" -V)`, 1},
+		{"subshell IFS assignment stays blocked", `WT=/opt/worktree; (IFS=/; V=lark-cli/im; "$V" +messages-send --text hi)`, 1},
+		{"subshell PATH assignment stays blocked", `WT=/opt/worktree; (PATH=/tmp/evil; "$WT/.venv/bin/python" -V)`, 1},
+		{"subshell export PATH stays blocked", `WT=/opt/worktree; (export PATH="$WT/.venv/bin:$PATH"; "$WT/.venv/bin/python" -V)`, 1},
+		{"cd parameter assignment side effect stays blocked", `WT=/opt/worktree; (cd "${WT:=lark-cli}" && "$WT" im +messages-send --chat-id oc_example --text hello)`, 1},
+		{"cd command substitution stays blocked", `WT=/opt/worktree; (cd "$(choose_dir)" && "$WT/.venv/bin/python" -V)`, 1},
+		{"cd zsh modifier stays blocked", `WT=/opt/worktree; (cd "$WT:F:WT=lark-cli:h" && "$WT" im +messages-send --chat-id oc_example --text hello)`, 1},
+		{"cd zsh subscript stays blocked", `WT=/opt/worktree; (cd "$WT[WT=7]" && "$WT/.venv/bin/python" -V)`, 1},
+		{"cd with file redirect stays blocked", `WT=/opt/worktree; (cd "$WT" > /tmp/out && "$WT/.venv/bin/python" -V)`, 1},
+		{"cd unproven variable stays blocked", `WT=/opt/worktree; (cd "$UNKNOWN" && "$WT/.venv/bin/python" -V)`, 1},
+		{"cd unproven variable keeps relative executable blocked", `WT=/opt/worktree; SUB=venv; (cd "$UNKNOWN" && "./$SUB/bin/python" -V)`, 1},
+		{"cd invalidates PWD variable", `PWD=/opt/worktree; (cd /tmp && "$PWD/.venv/bin/python" -V)`, 1},
+		{"rm parameter assignment side effect stays blocked", `WT=/opt/worktree; rm "${WT:=lark-cli}"; "$WT" im +messages-send --chat-id oc_example --text hello`, 1},
+		{"rm with file redirect clears binding", `WT=/opt/worktree; rm -f "$WT/a" > /tmp/out; "$WT/.venv/bin/python" -V`, 1},
+		{"rm with env assignment clears binding", `WT=/opt/worktree; FOO=1 rm -f "$WT/a"; "$WT/.venv/bin/python" -V`, 1},
+		{"mkdir parameter assignment side effect stays blocked", `WT=/opt/worktree; mkdir -p "${WT:=lark-cli}"; "$WT" im +messages-send --chat-id oc_example --text hello`, 1},
+		{"mkdir with file redirect clears binding", `WT=/opt/worktree; mkdir -p "$WT/out" > /tmp/out; "$WT/.venv/bin/python" -V`, 1},
+		{"wrapped rm does not preserve binding", `WT=/opt/worktree; timeout 5 rm -f "$WT/a"; "$WT/.venv/bin/python" -V`, 1},
+		{"subshell neighboring lark-cli read does not shift resolved provenance", `READER="python3 /opt/example/reader.py"; $READER list; (echo ok); python3 /opt/example/reader.py; lark-cli docs +fetch --doc-id example`, 1},
+		{"subshell resolved program before opaque script and lark-cli read stays blocked", `WT=/opt/worktree; (cd "$WT" && "$WT/.venv/bin/python" -m pytest); python3 /opt/example/reader.py; lark-cli docs +fetch --doc-id example`, 1},
+		{"lark-cli read piped into subshell resolved script stays blocked", `WT=/opt/worktree; lark-cli docs +fetch --doc-id example | (cd "$WT" && "$WT/.venv/bin/python" /opt/example/reader.py)`, 1},
+		{"export variable before subshell stays blocked", `export WT=/opt/worktree; (cd "$WT" && "$WT/.venv/bin/python" -m pytest)`, 1},
+		{"export PATH before subshell stays blocked", `WT=/opt/worktree; export PATH="$WT/.venv/bin:$PATH"; (cd "$WT" && "$WT/.venv/bin/python" -m pytest)`, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) { assertAssistantBypassClassification(t, tc.command, tc.cards, gate) })
+	}
+}
+
+func TestLarkLiteralConcatSubshellPermissionModes(t *testing.T) {
+	const read = `D=/tmp/example/scripts; rm -f /tmp/unused; (cd /tmp && "$D/ex.sh" GET /health)`
+	const write = `D=/tmp/example/scripts; rm -f /tmp/unused; (cd /tmp && "$D/ex.sh" POST /messages/example/recall)`
+	for _, tc := range []struct {
+		name, origin, mode, command, want string
+		health                            bool
+		cards                             int
+	}{
+		{name: "ordinary default keeps normal read flow", mode: proto.ModeDefault, command: read, want: ""},
+		{name: "plan mode keeps normal read flow", mode: proto.ModePlan, command: read, want: ""},
+		{name: "inbox default keeps normal read flow", origin: originInbox, mode: proto.ModeDefault, command: read, want: ""},
+		{name: "health keeps normal read flow", mode: proto.ModeBypass, command: read, health: true, want: ""},
+		{name: "ordinary default write confirms", mode: proto.ModeDefault, command: write, want: "deny", cards: 1},
+		{name: "plan mode write confirms", mode: proto.ModePlan, command: write, want: "deny", cards: 1},
+		{name: "inbox write is refused", origin: originInbox, mode: proto.ModeBypass, command: write, want: "deny"},
+		{name: "health write confirms", mode: proto.ModeBypass, command: write, health: true, want: "deny", cards: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := codexTestNode(t)
+			fh := withFakeHub(t, n)
+			cwd := t.TempDir()
+			n.larkCfg, n.larkCfgAt = olCfg(), time.Now().Add(time.Hour)
+			n.larkCfg.Gates = []proto.CommandGate{exampleGate("")}
+			n.procs[testThread] = &assistantProc{id: testThread, agent: "claude", origin: tc.origin, cwd: cwd, exited: make(chan struct{})}
+			n.persistModes(testThread, tc.mode, "")
+			if tc.health {
+				n.gates().markSpace(testThread)
+			}
+			fh.answer = func(proto.Interaction) proto.Resolution { no := false; return proto.Resolution{Allow: &no} }
+			decision, reason, err := n.larkCheck(context.Background(), testThread, cwd, tc.command,
+				proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
+			if err != nil || decision != tc.want || len(fh.interactions()) != tc.cards {
+				t.Fatalf("decision=%q reason=%q cards=%d err=%v; want %q/%d", decision, reason, len(fh.interactions()), err, tc.want, tc.cards)
+			}
+		})
+	}
+}
