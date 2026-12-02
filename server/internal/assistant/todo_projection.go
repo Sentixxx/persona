@@ -30,14 +30,15 @@ import (
 // todoProjection is a list's facts and their views, each ranked within its section; facts[i] and views[i] are the
 // list's i-th row.
 type todoProjection struct {
-	facts        []projection.Facts
-	views        []assistantwire.TodoSummary
-	waits        []*assistantwire.TodoWait
-	sections     []string
-	primaryWaits []*assistantwire.TodoPrimaryWait
-	repos        map[string][]repository.TaskRepository
-	tasksKernel  bool
-	err          error
+	facts         []projection.Facts
+	views         []assistantwire.TodoSummary
+	waits         []*assistantwire.TodoWait
+	sections      []string
+	primaryWaits  []*assistantwire.TodoPrimaryWait
+	taskGateWaits map[string]*assistantwire.CoreTaskWait
+	repos         map[string][]repository.TaskRepository
+	tasksKernel   bool
+	err           error
 }
 
 // todoProjectionOf works out the view of every to-do of list at now. list holds the rows as GET /api/v1/todos lists
@@ -106,6 +107,9 @@ func (s *Service) projectTodoReads(ctx context.Context, list []listedTodo, now t
 			p.primaryWaits[i] = todoPrimaryWait(wait, blocker, reposByTodo[list[i].ID])
 		}
 	})
+	if p.tasksKernel && !v2 {
+		p.taskGateWaits = s.readTaskGateWaits(ctx, p)
+	}
 	if v2 && ranked {
 		for i := range p.views {
 			if p.views[i].Phase == assistantwire.TodoPhaseDone {

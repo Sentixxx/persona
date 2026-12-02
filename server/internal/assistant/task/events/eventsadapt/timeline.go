@@ -17,8 +17,9 @@ import (
 func Append(timeline []assistantwire.TaskLifecycleEvent, kind events.Kind, at instant.Instant, causeKind events.CauseKind, causeID string) []assistantwire.TaskLifecycleEvent {
 	cause := opt.None[events.CauseRef]()
 	if causeID != "" {
-		id := outcome.Must("task event cause ID", events.ParseCauseID(causeID))
-		cause = opt.Some(outcome.Must("task event cause", events.NewCauseRef(causeKind, id)))
+		if id, invalid := outcome.Unpack(events.ParseCauseID(causeID)); invalid == nil {
+			cause = opt.Some(outcome.Must("task event cause", events.NewCauseRef(causeKind, id)))
+		}
 	}
 	event := outcome.Must("task lifecycle event", events.NewEvent(kind, at, cause))
 	var v eventWire

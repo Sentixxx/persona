@@ -153,6 +153,7 @@ func applyTodoProjection(list []listedTodo, p todoProjection) {
 		list[i].Wait = p.waits[i]
 		list[i].stateSection = p.sections[i]
 		list[i].PrimaryWait = p.primaryWaits[i]
+		list[i].taskGateWait = p.taskGateWaits[list[i].ID]
 	}
 }
 

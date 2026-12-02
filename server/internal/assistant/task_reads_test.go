@@ -166,6 +166,103 @@ func TestCoreTaskReadsUseTheStoredDetailAndLifecycle(t *testing.T) {
 	}
 }
 
+func TestCoreTaskReadsGateWaitsWithLegacyViewDisabled(t *testing.T) {
+	e := newTodoEnv(t, todoTestDB(t))
+	prerequisite := e.create("Prepare the samples")
+	subject := e.create("Review the samples")
+	gate, err := e.s.AddTodoBlocker(t.Context(), subject.ID, todoBlockerKindTodoDone, prerequisite.ID, "{}")
+	if err != nil || gate == nil {
+		t.Fatalf("add gate: %v, %v", gate, err)
+	}
+	setTodosV2Enabled(t, e.s, false)
+	legacyPath := "/api/v1/todos/" + subject.ID
+	before := e.must(http.MethodGet, legacyPath, "")
+	legacyList := e.must(http.MethodGet, "/api/v1/todos", "")
+	var legacy struct{ Todo listedTodo }
+	if err := json.Unmarshal(before.Body.Bytes(), &legacy); err != nil || legacy.Todo.View == nil ||
+		legacy.Todo.Wait != nil || legacy.Todo.View.Phase != assistantwire.TodoPhaseTodo {
+		t.Fatalf("expected the legacy idle view: %s (%v)", before.Body, err)
+	}
+
+	enableCoreTaskReads(t, e.s)
+	first := e.must(http.MethodGet, "/api/v1/tasks", "")
+	var list assistantwire.TaskList
+	if err := json.Unmarshal(first.Body.Bytes(), &list); err != nil {
+		t.Fatal(err)
+	}
+	id := assistantwire.TaskID(subject.ID)
+	i := slices.IndexFunc(list.Tasks, func(task assistantwire.TaskSummary) bool { return task.ID == id })
+	if i < 0 || list.Tasks[i].Phase != assistantwire.CoreTaskPhaseWaiting || list.Tasks[i].Wait == nil ||
+		list.Tasks[i].Wait.Kind != assistantwire.TaskWaitKindDependency {
+		t.Fatalf("Core list dropped the gate wait: %s", first.Body)
+	}
+	var detail taskDetails
+	if err := json.Unmarshal(e.must(http.MethodGet, "/api/v1/tasks/"+subject.ID, "").Body.Bytes(), &detail); err != nil ||
+		detail.Task.Phase != assistantwire.CoreTaskPhaseWaiting || detail.Task.Wait == nil ||
+		detail.Task.Wait.Kind != assistantwire.TaskWaitKindDependency || len(detail.Gates) != 1 ||
+		detail.Gates[0].ID != assistantwire.TodoBlockerID(gate.ID) {
+		t.Fatalf("Core detail dropped the gate wait: %+v (%v)", detail, err)
+	}
+	after := e.must(http.MethodGet, legacyPath, "")
+	if !bytes.Equal(before.Body.Bytes(), after.Body.Bytes()) {
+		t.Fatal("the legacy detail acquired a Core-only wait")
+	}
+	if after := e.must(http.MethodGet, "/api/v1/todos", ""); !bytes.Equal(legacyList.Body.Bytes(), after.Body.Bytes()) ||
+		legacyList.Header().Get("ETag") != after.Header().Get("ETag") {
+		t.Fatal("the Core-only gate changed the legacy list or its ETag")
+	}
+	tag := first.Header().Get(assistantwire.TaskRevisionHeader)
+	if got := e.must(http.MethodGet, "/api/v1/tasks/revision", "").Header().Get(assistantwire.TaskRevisionHeader); tag == "" || got != tag {
+		t.Fatalf("gate wait revision = %q, want %q", got, tag)
+	}
+}
+
+func TestCoreTaskReadsTimelineKeepsEventsWithoutUsableCauses(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		source string
+		run    assistantwire.TodoExternalRunID
+	}{
+		{name: "missing source", run: "run-1"},
+		{name: "blank run ID", source: "workflow", run: " \t"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := manyTodos(1)
+			t.Cleanup(s.todoViewsStop)
+			enableCoreTaskReads(t, s)
+			const id = "todo_bench000000"
+			s.tbriefs.mu.Lock()
+			link := s.tbriefs.links[id]
+			link.Continues = " \t "
+			s.tbriefs.links[id] = link
+			s.tbriefs.mu.Unlock()
+			s.todos.mu.Lock()
+			task := s.todos.todos[id]
+			task.ExternalRun = &assistantwire.TodoExternalRun{
+				Source: tc.source, RunID: tc.run, Status: assistantwire.TodoExternalRunStatusDone,
+				UpdatedAt: task.CreatedAt.Add(time.Minute),
+			}
+			s.todos.mu.Unlock()
+
+			w := serve(s, http.MethodGet, "/api/v1/tasks/"+id+"/timeline", "")
+			var timeline assistantwire.TaskTimeline
+			if err := json.Unmarshal(w.Body.Bytes(), &timeline); w.Code != http.StatusOK || err != nil {
+				t.Fatalf("timeline: %d %s (%v)", w.Code, w.Body, err)
+			}
+			var kinds []assistantwire.TaskEventKind
+			for _, event := range timeline.Events {
+				kinds = append(kinds, event.Kind)
+				if event.CauseRef != nil {
+					t.Errorf("%s emitted an invalid cause: %+v", event.Kind, event.CauseRef)
+				}
+			}
+			if !slices.Contains(kinds, assistantwire.TaskEventCreated) || !slices.Contains(kinds, assistantwire.TaskEventDelivered) {
+				t.Fatalf("timeline lost lifecycle facts: %v", kinds)
+			}
+		})
+	}
+}
+
 func TestCoreTaskReadsOpenOlderClosedTasksWithoutAListRead(t *testing.T) {
 	s := manyTodos(60)
 	t.Cleanup(s.todoViewsStop)
@@ -258,5 +355,30 @@ func TestCoreTaskReadsScopeBeforeCountsAndPreserveImages(t *testing.T) {
 	}
 	if w := read(detail.Task.Images[0].URL); w.Code != http.StatusForbidden {
 		t.Fatalf("extension image: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestCoreTaskReadsRetryIncompleteExtensionLists(t *testing.T) {
+	e := newTodoEnv(t, nil)
+	enableCoreTaskReads(t, e.s)
+	setSettings(t, e.s, func(v *Settings) { v.Main = "conv1" })
+	e.sessions("server", scopeListed()[:1]...)
+	if _, err := e.s.createTaskTodo(t.Context(), "Visible task", "", "conv1", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.s.createTaskTodo(t.Context(), "Awaiting visibility", "", "pending-origin", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	legacy := e.doAs(roleExtension, http.MethodGet, "/api/v1/todos", "")
+	var oldList todosList
+	if err := json.Unmarshal(legacy.Body.Bytes(), &oldList); legacy.Code != http.StatusOK || err != nil ||
+		!oldList.Partial || len(oldList.Todos) != 1 {
+		t.Fatalf("legacy extension partial list: %d %s (%v)", legacy.Code, legacy.Body, err)
+	}
+	w := e.doAs(roleExtension, http.MethodGet, "/api/v1/tasks?limit=1", "")
+	if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "30" ||
+		!strings.Contains(w.Body.String(), `"code":"todo_not_told_yet"`) || w.Header().Get("ETag") != "" ||
+		w.Header().Get(assistantwire.TaskRevisionHeader) != "" {
+		t.Fatalf("incomplete Core list: %d %s %v", w.Code, w.Body, w.Header())
 	}
 }

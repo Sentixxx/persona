@@ -14,6 +14,7 @@ import (
 	taskview "github.com/nwverse/persona/server/internal/assistant/task/projection"
 	"github.com/nwverse/persona/server/internal/assistant/task/routes"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
@@ -50,9 +51,14 @@ func (s *Service) readTaskList(w http.ResponseWriter, r *http.Request) {
 	applyTodoProjection(rows, p)
 	var revision string
 	if r.Header.Get(RoleHeader) == roleExtension {
-		rows, _, err = s.extensionRows(ctx, rows, p)
+		var partial bool
+		rows, partial, err = s.extensionRows(ctx, rows, p)
 		if err != nil {
 			apierr.Write(w, http.StatusServiceUnavailable, errTodosUnavailable)
+			return
+		}
+		if partial {
+			writeTodoUntold(w)
 			return
 		}
 	} else {
@@ -74,7 +80,43 @@ func (s *Service) readTaskList(w http.ResponseWriter, r *http.Request) {
 
 func (s *Service) taskSummary(row listedTodo) assistantwire.TaskSummary {
 	return taskview.Summary(s.taskManagerID(), assistantwire.TaskID(row.ID), assistantwire.TaskTitle(row.Title),
-		row.UpdatedAt, *row.View, row.stateSection, row.Wait, row.PrimaryWait != nil && row.PrimaryWait.BlockerID != "")
+		row.UpdatedAt, *row.View, row.stateSection, row.Wait, row.PrimaryWait != nil && row.PrimaryWait.BlockerID != "", row.taskGateWait)
+}
+
+// With the legacy view disabled, persisted gates supply a Core wait for rows
+// that the shared projection would otherwise place in the idle section.
+func (s *Service) readTaskGateWaits(ctx context.Context, p todoProjection) map[string]*assistantwire.CoreTaskWait {
+	st := s.todoBlockerDB()
+	if st == nil {
+		return nil
+	}
+	var ids []string
+	for i, fact := range p.facts {
+		if p.views[i].Section == assistantwire.TodoListSectionTodo {
+			ids = append(ids, fact.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	edges, err := st.ListTodoReadinessBlockers(ctx, ids)
+	waits := make(map[string]*assistantwire.CoreTaskWait)
+	if err != nil {
+		s.logf("task projection: read prerequisites: %v", err)
+		checking := &assistantwire.CoreTaskWait{Kind: assistantwire.TaskWaitKindExternal,
+			Reason: assistantwire.TaskWaitReason(s.checkingTodoPrerequisites(ctx).WaitingOn)}
+		for _, id := range ids {
+			waits[id] = checking
+		}
+		return waits
+	}
+	dependency := &assistantwire.CoreTaskWait{Kind: assistantwire.TaskWaitKindDependency}
+	for _, edge := range edges {
+		if edge.State == db.TodoBlockerStateActive {
+			waits[edge.TodoID] = dependency
+		}
+	}
+	return waits
 }
 
 // The revision shares the write counter and the existing live and clock-driven
@@ -83,7 +125,7 @@ func (s *Service) taskSummary(row listedTodo) assistantwire.TaskSummary {
 func (s *Service) taskFingerprint(p todoProjection, i int) [32]byte {
 	f, v := p.facts[i], p.views[i]
 	task := taskview.Summary(s.taskManagerID(), assistantwire.TaskID(f.ID), assistantwire.TaskTitle(f.Title),
-		f.UpdatedAt, v, p.sections[i], p.waits[i], p.primaryWaits[i] != nil && p.primaryWaits[i].BlockerID != "")
+		f.UpdatedAt, v, p.sections[i], p.waits[i], p.primaryWaits[i] != nil && p.primaryWaits[i].BlockerID != "", p.taskGateWaits[f.ID])
 	var counts assistantwire.TaskListCounts
 	taskview.Count(&counts, task.Phase, v, f.Quiet)
 	raw, _ := json.Marshal(struct {

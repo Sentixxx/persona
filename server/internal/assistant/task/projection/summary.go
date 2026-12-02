@@ -11,11 +11,17 @@ import (
 
 // Summary maps the shared execution and supervision projection to the Core wire vocabulary.
 func Summary(manager assistantwire.TaskManagerID, id assistantwire.TaskID, title assistantwire.TaskTitle, updated time.Time,
-	view assistantwire.TodoSummary, section string, wait *assistantwire.TodoWait, gate bool,
+	view assistantwire.TodoSummary, section string, wait *assistantwire.TodoWait, gate bool, coreGateWait *assistantwire.CoreTaskWait,
 ) assistantwire.TaskSummary {
+	phase := phaseOf(view, section)
+	if coreGateWait != nil {
+		phase = assistantwire.CoreTaskPhaseWaiting
+	} else {
+		coreGateWait = waitOf(wait, gate)
+	}
 	return assistantwire.TaskSummary{
 		ID: id, Manager: manager, Title: title, UpdatedAt: updated.UTC(),
-		Phase: phaseOf(view, section), Wait: waitOf(wait, gate),
+		Phase: phase, Wait: coreGateWait,
 	}
 }
 

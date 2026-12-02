@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
@@ -90,7 +91,11 @@ func (s *Service) readTaskTimeline(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if run := t.ExternalRun; run != nil && run.Status == assistantwire.TodoExternalRunStatusDone {
-		recordWithCause(events.KindDelivered(), run.UpdatedAt, events.CauseKindExternalRun(), run.Source+"/"+run.RunID.String())
+		if runID := run.RunID.String(); strings.TrimSpace(run.Source) != "" && strings.TrimSpace(runID) != "" {
+			recordWithCause(events.KindDelivered(), run.UpdatedAt, events.CauseKindExternalRun(), run.Source+"/"+runID)
+		} else {
+			record(events.KindDelivered(), run.UpdatedAt)
+		}
 	}
 	if t.ReopenedAt != nil {
 		record(events.KindReopened(), *t.ReopenedAt)

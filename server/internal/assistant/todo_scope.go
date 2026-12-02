@@ -415,10 +415,14 @@ func writeTaskSubjectRefusal(w http.ResponseWriter, v todoVerdict, decided bool,
 		apierr.Write(w, http.StatusServiceUnavailable, errTodosUnavailable)
 		return true
 	default:
-		w.Header().Set("Retry-After", strconv.Itoa(todoUntoldRetrySeconds))
-		apierr.WriteCode(w, http.StatusServiceUnavailable, "todo_not_told_yet", i18n.Err("assistant-todos.not_told_yet"))
+		writeTodoUntold(w)
 		return true
 	}
+}
+
+func writeTodoUntold(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", strconv.Itoa(todoUntoldRetrySeconds))
+	apierr.WriteCode(w, http.StatusServiceUnavailable, "todo_not_told_yet", i18n.Err("assistant-todos.not_told_yet"))
 }
 
 func sessionsReadMap(sessions []proto.Session) map[[2]string]proto.Session {

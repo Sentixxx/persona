@@ -276,6 +276,7 @@ Manager to use the API. The Hub advertises `tasks_contracts_v1` for each Manager
 with the experiment enabled and the routes available. Its common feature
 requires support from every Manager participating in the merged read.
 The Manager handshake advertises route support separately from wire decoding support.
+Core reads report saved execution gates even when `todos_v2` is disabled.
 
 | Read | Response |
 | --- | --- |
@@ -301,8 +302,9 @@ The list's `ETag` identifies one page. `X-Persona-Tasks-Revision`, when present,
 identifies the full snapshot and can be reused in `If-None-Match` on the revision
 route. The Hub includes the participant identities in the merged revision. An
 extension granted `todos.read` can list and read visible tasks and timeline
-events on its own Manager. Its list uses a scoped `ETag`. The revision and image
-routes require device credentials.
+events on its own Manager. Its list uses a scoped `ETag`. If a task's visibility
+is still being resolved, the list returns `503 todo_not_told_yet` with
+`Retry-After`. The revision and image routes require device credentials.
 
 ## API overview
 
