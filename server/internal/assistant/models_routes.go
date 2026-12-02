@@ -57,8 +57,12 @@ func (s *Service) modelPurpose(ctx context.Context, id string, providers []Model
 	p.ProviderIDs = []string{}
 	for _, v := range providers {
 		offered := s.modelProviderCompatible(p, v, stored)
-		if p.ID == purposeMeetingRoom { // Claude Code only, as the assistant's computer runs it (models_room.go)
-			here, ok := onRoomMachine(v, stored, roomHere)
+		if p.ID == purposeMeetingRoom { // Claude Code or opt-in verified GuestIsolation runtime, as the assistant's computer runs it (models_room.go)
+			here, ok, isolatedRuntime := onRoomMachine(v, stored, roomHere)
+			if isolatedRuntime {
+				here.guestMachines = []string{cmp.Or(p.MachineID, "_")}
+				here.Agent = ""
+			}
 			offered = ok && s.modelProviderCompatible(p, here, stored)
 		}
 		if offered {

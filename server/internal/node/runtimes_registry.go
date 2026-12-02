@@ -73,6 +73,9 @@ type runtimeRegistry struct {
 	// originStarts holds single-use pending origin attestation tokens registered by assistantSendRuntime before
 	// invoking session.start or session.send on a verified built-in companion.
 	originStarts map[string]*pendingOriginStart
+	// guestStarts holds single-use pending guest isolation attestation tokens registered before starting or sending
+	// a guest/meeting.room conversation on a verified guest-isolated runtime (#20011).
+	guestStarts map[string]*pendingGuestStart
 }
 
 type pendingOriginStart struct {
@@ -81,6 +84,19 @@ type pendingOriginStart struct {
 	origin            string
 	launcher          string
 	cwd               string
+	expectedSessionID string
+	consumed          bool
+	attestedSessionID string
+}
+
+type pendingGuestStart struct {
+	host              *runtimeConn
+	token             string
+	kind              string
+	tools             []string
+	launcher          string
+	cwd               string
+	roomSessionID     string
 	expectedSessionID string
 	consumed          bool
 	attestedSessionID string
@@ -894,6 +910,76 @@ func (b *runtimeRegistry) attestedSessionOf(rec *pendingOriginStart) (string, bo
 	return rec.attestedSessionID, rec.consumed && rec.attestedSessionID != ""
 }
 
+func (b *runtimeRegistry) beginGuestStart(h *runtimeConn, token, kind string, tools []string, launcher, cwd, roomSessionID, expectedSessionID string) *pendingGuestStart {
+	rec := &pendingGuestStart{
+		host:              h,
+		token:             token,
+		kind:              kind,
+		tools:             slices.Clone(tools),
+		launcher:          launcher,
+		cwd:               cwd,
+		roomSessionID:     roomSessionID,
+		expectedSessionID: expectedSessionID,
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.guestStarts == nil {
+		b.guestStarts = map[string]*pendingGuestStart{}
+	}
+	b.guestStarts[token] = rec
+	return rec
+}
+
+func (b *runtimeRegistry) endGuestStart(token string) {
+	if b == nil || token == "" {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	delete(b.guestStarts, token)
+}
+
+func (b *runtimeRegistry) consumeGuestStart(h *runtimeConn, token, kind string, tools []string, sessionID string) (*pendingGuestStart, error) {
+	if b == nil || h == nil || token == "" {
+		return nil, fmt.Errorf("invalid guest_token")
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	rec := b.guestStarts[token]
+	if rec == nil || rec.host != h || rec.consumed {
+		return nil, fmt.Errorf("invalid or expired guest_token")
+	}
+	if rec.kind != kind {
+		return nil, fmt.Errorf("guest kind mismatch")
+	}
+	if len(tools) > 0 && !slices.Equal(rec.tools, tools) {
+		return nil, fmt.Errorf("guest tools mismatch")
+	}
+	if rec.expectedSessionID != "" && rec.expectedSessionID != sessionID {
+		return nil, fmt.Errorf("session_id mismatch")
+	}
+	rec.consumed = true
+	return rec, nil
+}
+
+func (b *runtimeRegistry) recordGuestAttested(rec *pendingGuestStart, sessionID string) {
+	if b == nil || rec == nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	rec.attestedSessionID = sessionID
+}
+
+func (b *runtimeRegistry) attestedGuestSessionOf(rec *pendingGuestStart) (string, bool) {
+	if b == nil || rec == nil {
+		return "", false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return rec.attestedSessionID, rec.consumed && rec.attestedSessionID != ""
+}
+
 // bindAttestedAssistantWorker synchronously binds a session's verified worker PID (with OS process identity to
 // defeat PID reuse) on h and claims ownership of sessionID before the companion loads MCP servers, closing the
 // pre-tool startup window. When requireFresh is true, ownership/known-session conflicts are rejected atomically under b.mu.
@@ -1453,8 +1539,9 @@ func (h *runtimeConn) formLauncherLocked(l runtimeLauncher) proto.Launcher {
 	}
 	builtinCompanion := h.builtinAgy && h.daemon == "" && h.hello.Runtime == agyRuntimeID && agent == agyAgent
 	inboxPolicy := builtinCompanion && assistant && h.inboxPolicyLocked()
+	guestIsolation := builtinCompanion && assistant && h.guestIsolationLocked()
 	return proto.Launcher{Name: l.Name, Model: l.Model, Source: h.hello.Runtime, Agent: agent, QuotaScope: runtimeQuotaScope(h.hello.Runtime, l.Name), PromptOptional: l.PromptOptional,
-		Assistant: assistant, SupervisionPolicy: assistant && h.hello.Caps.SupervisionPolicy, InboxPolicy: inboxPolicy, AssistantFor: assistantFor, AutoAccept: l.AutoAccept, DisplayName: l.DisplayName, PermissionModes: modes,
+		Assistant: assistant, SupervisionPolicy: assistant && h.hello.Caps.SupervisionPolicy, InboxPolicy: inboxPolicy, GuestIsolation: guestIsolation, AssistantFor: assistantFor, AutoAccept: l.AutoAccept, DisplayName: l.DisplayName, PermissionModes: modes,
 		BuiltinCompanion: builtinCompanion}
 }
 

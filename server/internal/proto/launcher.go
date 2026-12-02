@@ -66,6 +66,10 @@ type Launcher struct {
 	// InboxPolicy: this verified built-in companion enforces Persona's Inbox origin attestation and isolation policy
 	// on origin:inbox. Set only by the node when all built-in companion and local environment requirements hold.
 	InboxPolicy bool `json:"inbox_policy,omitempty"`
+	// GuestIsolation: this verified runtime enforces Persona's Guest isolation attestation and policy contract
+	// (stripped built-in tools, isolated owner setup, strict MCP allowlist, and deterministic teardown) for guest
+	// conversations such as meeting.room (#20011). Set only by the node when attestation requirements hold.
+	GuestIsolation bool `json:"guest_isolation,omitempty"`
 }
 
 // SourceCodexApp is Launcher.Source for the Codex desktop app launcher ("codex-app").

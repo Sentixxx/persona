@@ -545,3 +545,37 @@ func TestMeetingRoomExplainsAMainChatOnARuntime(t *testing.T) {
 		}
 	}
 }
+
+// Opt-in GuestIsolation (#20011): a verified runtime launcher advertising Assistant + GuestIsolation is accepted for
+// meeting.room and clears status_meeting_room_not_claude, while runtimes without GuestIsolation stay refused.
+func TestMeetingRoomAcceptsOptInGuestIsolatedRuntime(t *testing.T) {
+	s, f, _ := modelService(t)
+	ctx := context.Background()
+	f.mu.Lock()
+	f.zshrc = map[string][]proto.Launcher{
+		"server": {
+			{Name: "agy", Source: "agy", Agent: "agy", Assistant: true, BuiltinCompanion: true, GuestIsolation: true},
+			{Name: "dsh-rt", Source: "dsh", Agent: "dsh", Assistant: true},
+		},
+	}
+	f.mu.Unlock()
+
+	p := purposeOf(t, s, purposeMeetingRoom)
+	if !slices.Contains(p.ProviderIDs, "launcher.agy") {
+		t.Fatalf("meeting.room ProviderIDs = %v, want launcher.agy with GuestIsolation=true", p.ProviderIDs)
+	}
+	if slices.Contains(p.ProviderIDs, "launcher.dsh-rt") {
+		t.Fatalf("meeting.room ProviderIDs = %v, must not include runtime without GuestIsolation", p.ProviderIDs)
+	}
+	if w := modelRequest(s, http.MethodPut, purposeMeetingRoom, `{"revision":0,"provider":"launcher.agy"}`); w.Code != http.StatusOK {
+		t.Fatalf("PUT meeting.room launcher.agy: %d %s", w.Code, w.Body.String())
+	}
+	notClaude := mc(s.requestCtxLang(ctx), "status_meeting_room_not_claude", i18n.Args{"launcher": "agy"})
+	if p = purposeOf(t, s, purposeMeetingRoom); p.Effective.Provider != "launcher.agy" || p.ProviderIncompatible || p.Status == notClaude {
+		t.Fatalf("meeting.room after save = %+v, want launcher.agy compatible without not-claude status", p)
+	}
+	claudeOnly := i18n.T(s.requestCtxLang(ctx), "assistant-models.err_meeting_room_claude_only")
+	if w := modelRequest(s, http.MethodPut, purposeMeetingRoom, `{"revision":1,"provider":"launcher.dsh-rt"}`); w.Code != http.StatusBadRequest || errorOf(t, w.Body.Bytes()) != claudeOnly {
+		t.Fatalf("PUT meeting.room unisolated runtime: %d %s, want 400 %q", w.Code, w.Body.String(), claudeOnly)
+	}
+}

@@ -161,6 +161,7 @@ type LauncherView struct {
 	assistantMachines        []string
 	assistantCheckedMachines []string
 	inboxMachines            []string
+	guestMachines            []string
 }
 
 // launcherView is a managed launcher for the app: never the key or the headers.

@@ -2312,6 +2312,9 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			if n.knowsConversation(p.NewSessionID) {
 				return map[string]any{"session_id": p.NewSessionID, "existed": true}, nil
 			}
+			if existing := n.findGuestRoomSession(p.NewSessionID); existing != "" {
+				return map[string]any{"session_id": existing, "existed": true, "guest_runtime": true}, nil
+			}
 			sctx = withNewID(sctx, p.NewSessionID)
 		}
 		if p.Guest != nil {

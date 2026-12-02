@@ -1,6 +1,7 @@
 package node
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -45,6 +46,16 @@ func checkGuestTools(tools []string) error {
 type guestParams struct {
 	Tools []string `json:"tools"`
 	Kind  string   `json:"kind,omitempty"`
+}
+
+// guestRuntimePolicy is the engine-agnostic isolation contract forwarded to an attested runtime advertising
+// caps.guest_isolation on session.start and session.send (#20011).
+type guestRuntimePolicy struct {
+	Kind              string   `json:"kind,omitempty"`
+	Tools             []string `json:"tools"`
+	Cwd               string   `json:"cwd"`
+	StripBuiltinTools bool     `json:"strip_builtin_tools"`
+	IsolateOwnerSetup bool     `json:"isolate_owner_setup"`
 }
 
 // guestMeeting is the kind of a meeting's room conversation (docs/assistant/meeting-minutes.md "The room
@@ -169,36 +180,51 @@ func (n *Node) assistantGuestDelete(params json.RawMessage) (any, error) {
 		Dir       string `json:"dir"`
 		SessionID string `json:"session_id"`
 	}
-	if err := json.Unmarshal(params, &a); err != nil || !meetingRoomDir(a.Dir) || !validID(a.SessionID) {
+	if err := json.Unmarshal(params, &a); err != nil || !meetingRoomDir(a.Dir) || (!validID(a.SessionID) && !runtimeSessionID(a.SessionID)) {
 		return nil, errors.New("bad room")
 	}
 	dir := n.assistantDirOf(a.Dir)
-	transcript := n.transcriptPath(a.SessionID)
+	isRuntime := runtimeSessionID(a.SessionID)
+	transcript := ""
+	if !isRuntime {
+		transcript = n.transcriptPath(a.SessionID)
+	}
 	st, known := n.state.get(a.SessionID)
 	switch {
 	case known && n.roomState(st) && filepath.Clean(st.Cwd) == filepath.Clean(dir):
 	case known:
 		return nil, errors.New("not this meeting's room")
-	case transcript != "" && filepath.Base(filepath.Dir(transcript)) != claudeProjectName(dir):
+	case !isRuntime && transcript != "" && filepath.Base(filepath.Dir(transcript)) != claudeProjectName(dir):
 		return nil, errors.New("not this meeting's room")
 	}
 	// Claude Code writes its last lines into the transcript as it exits (the last prompt, its costs): removed before
 	// then, the file came back with the owner's last question in it (#4665). One still running is asked again.
 	n.cancelAssistantRecovery(a.SessionID)
-	if p := n.takeAssistant(a.SessionID); p != nil && stopAndWait([]*assistantProc{p}) > 0 {
-		return nil, errors.New("the room's process is still running")
-	}
-	if transcript != "" {
-		if err := os.Remove(transcript); err != nil && !os.IsNotExist(err) {
-			return nil, err
+	if isRuntime {
+		if n.runtimes != nil {
+			if h, _, _ := n.runtimes.belongs(a.SessionID); h != nil {
+				n.closeUnattestedRuntimeSession(context.Background(), h, a.SessionID)
+			}
 		}
-		// What Claude Code keeps beside it (tool results, subagents), and its folder for the session in the profile.
-		if err := os.RemoveAll(strings.TrimSuffix(transcript, ".jsonl")); err != nil {
-			return nil, err
+		if n.state != nil && known {
+			n.state.delete(a.SessionID)
 		}
-		if projects := filepath.Dir(filepath.Dir(transcript)); filepath.Base(projects) == "projects" {
-			if err := os.RemoveAll(filepath.Join(filepath.Dir(projects), "session-env", a.SessionID)); err != nil {
+	} else {
+		if p := n.takeAssistant(a.SessionID); p != nil && stopAndWait([]*assistantProc{p}) > 0 {
+			return nil, errors.New("the room's process is still running")
+		}
+		if transcript != "" {
+			if err := os.Remove(transcript); err != nil && !os.IsNotExist(err) {
 				return nil, err
+			}
+			// What Claude Code keeps beside it (tool results, subagents), and its folder for the session in the profile.
+			if err := os.RemoveAll(strings.TrimSuffix(transcript, ".jsonl")); err != nil {
+				return nil, err
+			}
+			if projects := filepath.Dir(filepath.Dir(transcript)); filepath.Base(projects) == "projects" {
+				if err := os.RemoveAll(filepath.Join(filepath.Dir(projects), "session-env", a.SessionID)); err != nil {
+					return nil, err
+				}
 			}
 		}
 	}
@@ -407,6 +433,42 @@ func (n *Node) guestOf(id string) []string {
 	}
 	st, _ := n.state.get(id)
 	return st.Guest
+}
+
+// guestMCPSessionID returns the session ID that Hub/Manager knows for a guest conversation: for a runtime guest room
+// created under a deterministic manager new_session_id, that pre-registered room ID is returned so turn-1 MCP calls
+// match before DeviceAssistantSend returns; otherwise id itself.
+func (n *Node) guestMCPSessionID(id string) string {
+	if id == "" || n.state == nil {
+		return id
+	}
+	if st, ok := n.state.get(id); ok && len(st.Guest) > 0 {
+		if roomID := cmp.Or(st.GuestRoomID, n.state.provisionalGuestRoom(id)); roomID != "" {
+			return roomID
+		}
+	}
+	return id
+}
+
+// guestToolAllowed reports whether toolName is permitted for a guest session (defense-in-depth on node).
+func (n *Node) guestToolAllowed(id, toolName string) bool {
+	tools := n.guestOf(id)
+	if len(tools) == 0 {
+		return true
+	}
+	return slices.Contains(tools, compat.MCPToolIdentity(toolName))
+}
+
+// findGuestRoomSession returns an existing runtime guest room session ID created for deterministic roomID, or "".
+func (n *Node) findGuestRoomSession(roomID string) string {
+	if roomID == "" || n.state == nil {
+		return ""
+	}
+	id, _, ok := n.state.byGuestRoom(roomID)
+	if !ok {
+		return ""
+	}
+	return id
 }
 
 // guestMCPAndTools are a guest conversation's process flags: Persona's MCP server alone, told it is a guest's, and

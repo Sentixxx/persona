@@ -267,8 +267,13 @@ func (n *Node) serveSock(ctx context.Context, c net.Conn) {
 			}
 		}
 		// A guest's (its MCP server says so, or this node knows it is one): the hub gives it only its own tools.
-		guest := req.Guest || n.guestOf(session) != nil
-		params := mcpToolsParams(req.Input, session, assistant, guest)
+		guestTools := n.guestOf(session)
+		guest := req.Guest || guestTools != nil
+		mcpSID := session
+		if guestTools != nil {
+			mcpSID = n.guestMCPSessionID(session)
+		}
+		params := mcpToolsParams(req.Input, mcpSID, assistant, guest)
 		params.CallerCwd = n.mcpCallerCwd(c, session)
 		// A supervision round's process asks for its narrower set (assistant_round.go); a manager that does not know
 		// it gives the whole list.
@@ -284,6 +289,11 @@ func (n *Node) serveSock(ctx context.Context, c net.Conn) {
 			visibility := discoveryVisibility(res)
 			if res.Tools != nil && rt != nil && !guest && req.ToolSet == "" && res.Error == "" {
 				res.Tools = append(res.Tools, visibility.Filter(n.gateTools(), compat.MCPToolIdentity)...)
+			}
+			if res.Tools != nil && guestTools != nil {
+				res.Tools = slices.DeleteFunc(res.Tools, func(tool proto.Tool) bool {
+					return !slices.Contains(guestTools, compat.MCPToolIdentity(tool.Name))
+				})
 			}
 			res.ToolVisibility = nil // decision metadata stays between the manager and node
 			resp = assistantwire.MCPLocalToolsReply{
@@ -337,7 +347,12 @@ func (n *Node) serveSock(ctx context.Context, c net.Conn) {
 		if viewSession == "" && !assistant && req.Pane != "" {
 			viewSession = n.paneCaller(req.Pane)
 		}
-		guest := req.Guest || n.guestOf(sid) != nil
+		guestTools := n.guestOf(sid)
+		guest := req.Guest || guestTools != nil
+		if guestTools != nil && !slices.Contains(guestTools, req.Name) {
+			resp = toolVisibilityDenied()
+			break
+		}
 		if req.Name == toolMailSaveAttachment { // writes on this machine (mailattachment.go)
 			resp = n.saveMailAttachment(ctx, req.Args, sid, assistant, guest)
 			break
@@ -354,7 +369,11 @@ func (n *Node) serveSock(ctx context.Context, c net.Conn) {
 				break
 			}
 		}
-		params := map[string]any{"name": req.Name, "args": req.Args, "session_id": sid,
+		mcpSID := sid
+		if guestTools != nil {
+			mcpSID = n.guestMCPSessionID(sid)
+		}
+		params := map[string]any{"name": req.Name, "args": req.Args, "session_id": mcpSID,
 			"assistant": assistant, "guest": guest}
 		if sid == "" && viewSession != "" {
 			params["visibility_session_id"] = viewSession

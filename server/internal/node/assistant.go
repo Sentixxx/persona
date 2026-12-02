@@ -813,9 +813,23 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 			return "", err
 		}
 	}
-	if onRuntime, runs := n.assistantRuntimeRoute(id, rl, strictRuntime); guest != nil && (onRuntime != nil || runs) {
-		return "", errGuestAgent
-	} else if onRuntime != nil || runs {
+	if onRuntime, runs := n.assistantRuntimeRoute(id, rl, strictRuntime); onRuntime != nil || runs {
+		isGuest := guest != nil || (id != "" && n.guestOf(id) != nil)
+		if isGuest {
+			targetRuntime := onRuntime
+			if targetRuntime == nil && id != "" {
+				var label string
+				var known bool
+				targetRuntime, label, known = n.runtimes.belongs(id)
+				if targetRuntime == nil && known {
+					return "", errRuntimeAway(cmp.Or(label, rl))
+				}
+			}
+			if !n.runtimeSupportsGuest(targetRuntime) {
+				return "", errGuestAgent
+			}
+			mode = proto.ModeDefault
+		}
 		var fileRuntime *runtimeConn
 		if refs, err := promptcontent.Files(text); err != nil || len(refs) > 0 {
 			var ok bool
@@ -824,7 +838,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 				return "", fileRuntimeUnsupported(ctx)
 			}
 		}
-		if origin == originInbox {
+		if origin == originInbox && !isGuest {
 			targetRuntime := onRuntime
 			if targetRuntime == nil && id != "" {
 				var label string
@@ -853,7 +867,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 		if startTier != "" {
 			return "", serviceTierRefusal(ctx, "assistant_service_tier_unsupported")
 		}
-		if execution.ConfigDir != "" {
+		if execution.ConfigDir != "" && !isGuest {
 			return "", errors.New(assistantwire.ConfigDirClaudeOnly)
 		}
 		if !execution.Orchestrator.Empty() && (onRuntime == nil || onRuntime.agent() != agyAgent) {

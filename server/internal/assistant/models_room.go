@@ -9,15 +9,32 @@ import (
 
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// The In-meeting conversation's model (meeting.room, #7980, docs/assistant/model-config.md "Meeting minutes and the
-// in-meeting conversation (#7980)"). A room runs on Claude Code's CLI only: its removal of built-in tools and of the
-// owner's own setup is defined there (docs/assistant/meeting-minutes.md "The room conversation"). So the purpose takes
-// a launcher whose CLI is Claude Code, or a Messages API connection (Claude Code started with its address and key, as
-// for the main chat); never Codex, agy, omp or a runtime, nor a Responses or Chat Completions connection.
+// The In-meeting conversation's model (meeting.room, #7980, #20011, docs/assistant/model-config.md "Meeting minutes and
+// the in-meeting conversation (#7980)"). A room requires full guest isolation (stripped built-in tools, isolated owner
+// setup, strict MCP allowlist): built-in Claude Code CLI / Messages API satisfies this by default, and any verified
+// runtime launcher on the assistant's computer that explicitly advertises caps.guest_isolation (proto.Launcher.GuestIsolation)
+// opts into the same contract. Non-Claude launchers without verified GuestIsolation remain refused fail-closed.
 
 var errMeetingRoomClaudeOnly = i18n.Err("assistant-models.err_meeting_room_claude_only")
+
+// guestIsolatedLauncher reports whether launcher l explicitly advertises verified guest-room isolation support.
+func guestIsolatedLauncher(l proto.Launcher) bool {
+	return l.Assistant && l.GuestIsolation
+}
+
+// roomGuestProviderCompatible reports whether provider v is backed by a verified guest-isolated runtime on p's machine.
+func roomGuestProviderCompatible(p ModelPurpose, v ModelProvider) bool {
+	if !strings.HasPrefix(v.ID, "launcher.") || len(v.guestMachines) == 0 {
+		return false
+	}
+	if p.MachineID == "" {
+		return true
+	}
+	return slices.Contains(v.guestMachines, p.MachineID)
+}
 
 // runtimeSource: a launcher a runtime adds to a machine's list (DSH, Paseo, agy…), not one of the machine's own shell
 // or PATH launchers, a provider added in Persona or plain claude.
@@ -66,28 +83,51 @@ func ownLauncher(provider string, stored []storedLauncher) (string, bool) {
 // onRoomMachine is provider v as the assistant's computer, where rooms start, runs it. here is that computer's
 // launchers with hub.json's applied (sessionLaunchers, roomLaunchers). One of its own launchers runs the agent its entry
 // there says, hub.json's agent_type included: Model settings' list keeps the first computer's entry for a name several
-// have, which may run another agent. ok false for a runtime's launcher, whatever agent it embeds. A launcher here does
-// not name keeps the list's word, and one the list does not have either is not refused on a guess (providerNamed).
-func onRoomMachine(v ModelProvider, stored []storedLauncher, here []ConfiguredLauncher) (ModelProvider, bool) {
+// have, which may run another agent. Runtime launchers are refused unless they explicitly advertise verified
+// GuestIsolation (opt-in #20011). A launcher here does not name keeps the list's word, and one the list does not have
+// either is not refused on a guess (providerNamed).
+func onRoomMachine(v ModelProvider, stored []storedLauncher, here []ConfiguredLauncher) (ModelProvider, bool, bool) {
 	name, own := ownLauncher(v.ID, stored)
 	if !own {
-		return v, true
+		// Persona-managed non-Claude launcher (e.g. managed agy): check whether the machine's list gives it GuestIsolation.
+		if !claudeCodeProvider(v, stored) {
+			if i := slices.IndexFunc(here, func(l ConfiguredLauncher) bool { return l.Name == strings.TrimPrefix(v.ID, "launcher.") }); i >= 0 && guestIsolatedLauncher(here[i].Launcher) {
+				return v, true, true
+			}
+		}
+		return v, true, false
 	}
 	i := slices.IndexFunc(here, func(l ConfiguredLauncher) bool { return l.Name == name })
 	if i < 0 {
-		return v, true
+		return v, true, false
 	}
 	if runtimeSource(here[i].Source) {
-		return v, false
+		if guestIsolatedLauncher(here[i].Launcher) {
+			return v, true, true
+		}
+		return v, false, false
 	}
 	v.Agent = here[i].AgentType
-	return v, true
+	return v, true, guestIsolatedLauncher(here[i].Launcher)
 }
 
-// roomProvider is provider as the assistant's computer runs it (onRoomMachine), and whether that is Claude Code's CLI.
+// roomProvider is provider as the assistant's computer runs it (onRoomMachine), and whether it satisfies meeting.room's
+// isolation requirement (built-in Claude Code CLI / Messages API, or an opt-in verified GuestIsolation runtime).
 func roomProvider(provider string, providers []ModelProvider, stored []storedLauncher, here []ConfiguredLauncher) (ModelProvider, bool) {
-	v, ok := onRoomMachine(providerNamed(provider, providers), stored, here)
-	return v, ok && claudeCodeProvider(v, stored)
+	v, ok, isolatedRuntime := onRoomMachine(providerNamed(provider, providers), stored, here)
+	if !ok {
+		return v, false
+	}
+	return v, isolatedRuntime || claudeCodeProvider(v, stored)
+}
+
+// roomGuestIsolationAllowed reports whether machine's launcher name advertises verified GuestIsolation.
+func (s *Service) roomGuestIsolationAllowed(ctx context.Context, machine, name string) bool {
+	if machine == "" || name == "" {
+		return false
+	}
+	l, ok := s.targetMachineLauncher(ctx, machine, name)
+	return ok && guestIsolatedLauncher(l.Launcher)
 }
 
 // roomLaunchers is machine's launchers as onRoomMachine reads them, hub.json's applied (sessionLaunchers): asked of its
@@ -126,6 +166,8 @@ func (s *Service) roomClaudeCode(ctx context.Context, machine, provider string, 
 	stored := s.storedLaunchers(ctx)
 	var here []ConfiguredLauncher
 	if name, own := ownLauncher(provider, stored); own {
+		here = s.roomLaunchers(ctx, machine, name, true)
+	} else if name, ok := strings.CutPrefix(provider, "launcher."); ok && name != "" && name != "claude" {
 		here = s.roomLaunchers(ctx, machine, name, true)
 	}
 	_, ok := roomProvider(provider, providers, stored, here)

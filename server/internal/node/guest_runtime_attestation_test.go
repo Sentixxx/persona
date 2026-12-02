@@ -1,0 +1,517 @@
+package node
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/proto"
+)
+
+func TestRuntimeSupportsGuestFailClosed(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("no local peer process lookup")
+	}
+	t.Run("verified built-in companion with guest_isolation allowed", func(t *testing.T) {
+		n, hub := runtimeNode(t)
+		assistantHub(hub)
+		_, conn := dialBuiltinAgyForInbox(t, n, "builtin-guest-ok", map[string]any{"guest_isolation": true})
+		if !n.runtimeSupportsGuest(conn) {
+			t.Fatal("verified built-in companion advertising caps.guest_isolation should satisfy runtimeSupportsGuest")
+		}
+		launchers := n.runtimes.launchers()
+		i := slices.IndexFunc(launchers, func(l proto.Launcher) bool { return l.Name == agyAgent })
+		if i < 0 || !launchers[i].GuestIsolation {
+			t.Fatalf("runtime launchers = %+v, want GuestIsolation=true on %s", launchers, agyAgent)
+		}
+	})
+
+	t.Run("without caps.guest_isolation refused", func(t *testing.T) {
+		n, hub := runtimeNode(t)
+		assistantHub(hub)
+		_, conn := dialBuiltinAgyForInbox(t, n, "builtin-no-guest", map[string]any{"guest_isolation": false})
+		if n.runtimeSupportsGuest(conn) {
+			t.Fatal("companion without caps.guest_isolation must be refused")
+		}
+		launchers := n.runtimes.launchers()
+		i := slices.IndexFunc(launchers, func(l proto.Launcher) bool { return l.Name == agyAgent })
+		if i < 0 || launchers[i].GuestIsolation {
+			t.Fatalf("runtime launchers = %+v, want GuestIsolation=false", launchers)
+		}
+	})
+
+	t.Run("external runtime spoofing caps.guest_isolation refused", func(t *testing.T) {
+		n, hub := runtimeNode(t)
+		assistantHub(hub)
+		_ = dialRuntime(t, n, map[string]any{
+			"runtime":  "external-spoof",
+			"name":     "External Spoof",
+			"agent":    agyAgent,
+			"launcher": "ext-agy",
+			"caps": map[string]any{
+				"start":                 true,
+				"send":                  true,
+				"assistant":             true,
+				"assistant_environment": true,
+				"guest_isolation":       true,
+			},
+		})
+		var conn *runtimeConn
+		waitFor(t, "external runtime registered", func() bool {
+			conn = n.runtimeOf("ext-agy")
+			return conn != nil && conn.ready
+		})
+		if n.runtimeSupportsGuest(conn) {
+			t.Fatal("external non-attested runtime spoofing caps.guest_isolation must be refused")
+		}
+	})
+}
+
+func TestGuestRuntimeStartSendAttestMCPAndDelete(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("no local peer process lookup")
+	}
+	n, hub := runtimeNode(t)
+	n.dir = filepath.Join(n.home, ".persona")
+	if err := os.MkdirAll(n.dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	assistantHub(hub)
+
+	var hubMu sync.Mutex
+	var mcpToolsQueries []assistantwire.MCPToolsQuery
+	var mcpCalls []map[string]any
+	hub.mu.Lock()
+	prevAnswer := hub.answer
+	hub.answer = func(method string, params json.RawMessage) (any, error, bool) {
+		switch method {
+		case "mcp.tools":
+			var q assistantwire.MCPToolsQuery
+			_ = json.Unmarshal(params, &q)
+			hubMu.Lock()
+			mcpToolsQueries = append(mcpToolsQueries, q)
+			hubMu.Unlock()
+			return assistantwire.MCPToolsReply{
+				Tools: []proto.Tool{
+					{Name: "agent_read"},
+					{Name: "kb_search"},
+					{Name: "todo_create"}, // hub over-returned; node must still strip for guests
+				},
+			}, nil, true
+		case "mcp.call":
+			var p map[string]any
+			_ = json.Unmarshal(params, &p)
+			hubMu.Lock()
+			mcpCalls = append(mcpCalls, p)
+			hubMu.Unlock()
+			return proto.TextResult("allowed-ok", false), nil, true
+		default:
+			if prevAnswer != nil {
+				return prevAnswer(method, params)
+			}
+			return map[string]any{"ok": true}, nil, true
+		}
+	}
+	hub.mu.Unlock()
+
+	fr, _ := dialBuiltinAgyForInbox(t, n, "builtin-guest-flow", map[string]any{"guest_isolation": true})
+	workerPID := spawnTestWorkerChild(t)
+
+	const (
+		recID     = "11111111-2222-3333-4444-555555555555"
+		roomID    = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+		runtimeID = "agy-room-1111"
+	)
+	prepAny, err := n.assistantGuestPrepare(marshalTestJSON(t, map[string]any{
+		"dir":       guestMeetingDir + "/" + recID,
+		"claude_md": "# Meeting room instructions",
+		"kind":      guestMeeting,
+	}))
+	if err != nil {
+		t.Fatalf("assistantGuestPrepare: %v", err)
+	}
+	prepMap := prepAny.(map[string]any)
+	roomCwd := prepMap["cwd"].(string)
+
+	var mu sync.Mutex
+	var startParams map[string]any
+	var sendParams map[string]any
+	var closedIDs []string
+	var startCalls int
+
+	fr.answer = func(method string, raw json.RawMessage) (any, error) {
+		switch method {
+		case "session.start":
+			var p map[string]any
+			_ = json.Unmarshal(raw, &p)
+			mu.Lock()
+			startCalls++
+			startParams = p
+			mu.Unlock()
+			token, _ := p["guest_token"].(string)
+			gp, _ := p["guest_policy"].(map[string]any)
+			var tools []string
+			for _, x := range gp["tools"].([]any) {
+				tools = append(tools, x.(string))
+			}
+			var attRes map[string]any
+			if err := fr.peer.Call(context.Background(), "session.attest_guest", map[string]any{
+				"session_id":  runtimeID,
+				"kind":        gp["kind"],
+				"tools":       tools,
+				"guest_token": token,
+				"worker_pid":  workerPID,
+			}, &attRes); err != nil {
+				return nil, err
+			}
+			return map[string]any{
+				"session": proto.Session{
+					SessionID:      runtimeID,
+					Agent:          agyAgent,
+					Cwd:            roomCwd,
+					Status:         proto.StatusIdle,
+					PermissionMode: proto.ModeDefault,
+				},
+			}, nil
+		case "session.send":
+			var p map[string]any
+			_ = json.Unmarshal(raw, &p)
+			mu.Lock()
+			sendParams = p
+			mu.Unlock()
+			return map[string]any{"ok": true}, nil
+		case "session.close":
+			var p struct {
+				SessionID string `json:"session_id"`
+			}
+			_ = json.Unmarshal(raw, &p)
+			mu.Lock()
+			closedIDs = append(closedIDs, p.SessionID)
+			mu.Unlock()
+			return map[string]any{"ok": true}, nil
+		default:
+			return map[string]any{"ok": true}, nil
+		}
+	}
+
+	guestTools := []string{"agent_read", "kb_search"}
+	resRaw, err := nodeCall(t, n, "assistant.send", map[string]any{
+		"cwd":            roomCwd,
+		"text":           "Meeting started",
+		"new_session_id": roomID,
+		"is_main":        false,
+		"launcher":       agyAgent,
+		"config_dir":     "meeting",
+		"guest":          map[string]any{"tools": guestTools, "kind": guestMeeting},
+		"client_msg_id":  "meeting-" + recID,
+	})
+	if err != nil {
+		t.Fatalf("assistant.send on guest-isolated runtime failed: %v", err)
+	}
+	var resMap map[string]any
+	if err := json.Unmarshal(resRaw, &resMap); err != nil {
+		t.Fatalf("unmarshal assistant.send result: %v", err)
+	}
+	if resMap["session_id"] != runtimeID || resMap["guest_runtime"] != true {
+		t.Fatalf("assistant.send result = %#v, want session_id=%s guest_runtime=true", resMap, runtimeID)
+	}
+
+	mu.Lock()
+	sp, mp := startParams, sendParams
+	mu.Unlock()
+	if sp["permission_mode"] != proto.ModeDefault {
+		t.Fatalf("start permission_mode = %v, want default", sp["permission_mode"])
+	}
+	if _, hasMem := sp["memory_dir"]; hasMem {
+		t.Fatalf("guest start must not receive owner memory_dir: %#v", sp)
+	}
+	if _, hasSup := sp["supervision_instructions"]; hasSup {
+		t.Fatalf("guest start must not receive supervision_instructions: %#v", sp)
+	}
+	gp, _ := sp["guest_policy"].(map[string]any)
+	if gp["strip_builtin_tools"] != true || gp["isolate_owner_setup"] != true || gp["kind"] != guestMeeting {
+		t.Fatalf("guest_policy = %#v", gp)
+	}
+	if _, hasCtx := mp["context"]; hasCtx {
+		t.Fatalf("guest send must not inject owner live context/instructions: %#v", mp["context"])
+	}
+	if tok, _ := mp["guest_token"].(string); tok == "" {
+		t.Fatal("guest session.send must carry a fresh one-time guest_token")
+	}
+
+	// Idempotent retry with the same new_session_id returns the existing runtime guest room without starting another.
+	retryRaw, err := nodeCall(t, n, "assistant.send", map[string]any{
+		"cwd":            roomCwd,
+		"text":           "Meeting started",
+		"new_session_id": roomID,
+		"is_main":        false,
+		"launcher":       agyAgent,
+		"guest":          map[string]any{"tools": guestTools, "kind": guestMeeting},
+	})
+	if err != nil {
+		t.Fatalf("idempotent retry failed: %v", err)
+	}
+	var retryMap map[string]any
+	if err := json.Unmarshal(retryRaw, &retryMap); err != nil {
+		t.Fatalf("unmarshal retry result: %v", err)
+	}
+	if retryMap["session_id"] != runtimeID || retryMap["existed"] != true || retryMap["guest_runtime"] != true {
+		t.Fatalf("retry result = %#v, want existed=true session_id=%s", retryMap, runtimeID)
+	}
+	mu.Lock()
+	gotStarts := startCalls
+	mu.Unlock()
+	if gotStarts != 1 {
+		t.Fatalf("expected 1 session.start across idempotent retry, got %d", gotStarts)
+	}
+
+	// MCP tools discovery through runtime socket maps runtimeID -> roomID and strips tools outside guestTools.
+	var toolsResp struct {
+		Tools []proto.Tool `json:"tools"`
+	}
+	if err := fr.peer.Call(context.Background(), "mcp.tools", map[string]any{
+		"session_id": runtimeID,
+		"assistant":  true,
+	}, &toolsResp); err != nil {
+		t.Fatalf("mcp.tools failed: %v", err)
+	}
+	var gotNames []string
+	for _, tl := range toolsResp.Tools {
+		gotNames = append(gotNames, tl.Name)
+	}
+	if !slices.Equal(gotNames, guestTools) {
+		t.Fatalf("guest mcp.tools = %v, want %v", gotNames, guestTools)
+	}
+	hubMu.Lock()
+	if len(mcpToolsQueries) != 1 || string(mcpToolsQueries[0].SessionID) != roomID || !mcpToolsQueries[0].Guest {
+		t.Fatalf("hub mcp.tools query = %+v, want SessionID=%s Guest=true", mcpToolsQueries, roomID)
+	}
+	hubMu.Unlock()
+
+	// MCP call for an allowed tool forwards roomID + guest=true; disallowed tool is rejected locally on node.
+	var okCall proto.ToolResult
+	if err := fr.peer.Call(context.Background(), "mcp.call", map[string]any{
+		"session_id": runtimeID,
+		"assistant":  true,
+		"name":       "agent_read",
+		"args":       map[string]any{},
+	}, &okCall); err != nil || okCall.IsError {
+		t.Fatalf("allowed mcp.call failed: %+v, %v", okCall, err)
+	}
+	var deniedCall proto.ToolResult
+	if err := fr.peer.Call(context.Background(), "mcp.call", map[string]any{
+		"session_id": runtimeID,
+		"assistant":  true,
+		"name":       "todo_create",
+		"args":       map[string]any{},
+	}, &deniedCall); err != nil || !deniedCall.IsError {
+		t.Fatalf("disallowed guest tool todo_create must be denied on node, got: %+v, %v", deniedCall, err)
+	}
+	hubMu.Lock()
+	if len(mcpCalls) != 1 || mcpCalls[0]["name"] != "agent_read" || mcpCalls[0]["session_id"] != roomID || mcpCalls[0]["guest"] != true {
+		t.Fatalf("hub mcp.calls = %#v, want only agent_read with roomID=%s", mcpCalls, roomID)
+	}
+	hubMu.Unlock()
+
+	// assistant.guest_delete closes the runtime session, clears persisted GuestRoomID, removes state, and deletes the room directory.
+	persisted := map[string]sessionState{}
+	n.state.persist = func(id string, v sessionState) { persisted[id] = v }
+	delAny, err := n.assistantGuestDelete(marshalTestJSON(t, map[string]any{
+		"dir":        guestMeetingDir + "/" + recID,
+		"session_id": runtimeID,
+	}))
+	if err != nil || delAny.(map[string]any)["deleted"] != true {
+		t.Fatalf("assistantGuestDelete failed: %#v, %v", delAny, err)
+	}
+	mu.Lock()
+	gotClosed := slices.Clone(closedIDs)
+	mu.Unlock()
+	if !slices.Contains(gotClosed, runtimeID) {
+		t.Fatalf("expected runtime session.close for %s, got %v", runtimeID, gotClosed)
+	}
+	if _, err := os.Stat(roomCwd); !os.IsNotExist(err) {
+		t.Fatalf("room directory %s still exists after delete: %v", roomCwd, err)
+	}
+	if _, exists := n.state.get(runtimeID); exists {
+		t.Fatalf("session state for %s still exists after delete", runtimeID)
+	}
+	if p, ok := persisted[runtimeID]; !ok || p.GuestRoomID != "" {
+		t.Fatalf("expected assistantGuestDelete to persist cleared GuestRoomID, got ok=%v state=%+v", ok, p)
+	}
+	reloaded := newState()
+	reloaded.merge(persisted)
+	if id, _, ok := reloaded.byGuestRoom(roomID); ok {
+		t.Fatalf("deleted guest room %q resurrected as %q after restart/merge", roomID, id)
+	}
+}
+
+func TestGuestRuntimeUnattestedOrEscalatedModeRefused(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("no local peer process lookup")
+	}
+
+	t.Run("missing attestation closes session fail-closed", func(t *testing.T) {
+		n, hub := runtimeNode(t)
+		n.dir = filepath.Join(n.home, ".persona")
+		assistantHub(hub)
+		fr, _ := dialBuiltinAgyForInbox(t, n, "builtin-guest-unattested", map[string]any{"guest_isolation": true})
+		var closed []string
+		fr.answer = func(method string, raw json.RawMessage) (any, error) {
+			switch method {
+			case "session.start":
+				return map[string]any{"session": proto.Session{SessionID: "agy-unattested-1", Agent: agyAgent, Cwd: n.home, Status: proto.StatusIdle}}, nil
+			case "session.close":
+				var p struct {
+					SessionID string `json:"session_id"`
+				}
+				_ = json.Unmarshal(raw, &p)
+				closed = append(closed, p.SessionID)
+				return map[string]any{"ok": true}, nil
+			default:
+				return map[string]any{"ok": true}, nil
+			}
+		}
+		_, err := n.assistantSend(withGuestKind(context.Background(), []string{"agent_read"}, guestMeeting), "", n.home, agyAgent, "hi", nil, proto.ModeDefault, "", modelExecution{})
+		if err == nil || !strings.Contains(err.Error(), "failed isolation attestation") {
+			t.Fatalf("expected isolation attestation failure, got: %v", err)
+		}
+		if !slices.Contains(closed, "agy-unattested-1") {
+			t.Fatalf("unattested guest session must be closed fail-closed, closed=%v", closed)
+		}
+	})
+
+	t.Run("escalated permission mode closes session fail-closed", func(t *testing.T) {
+		n, hub := runtimeNode(t)
+		n.dir = filepath.Join(n.home, ".persona")
+		assistantHub(hub)
+		persisted := map[string]sessionState{}
+		n.state.persist = func(id string, v sessionState) { persisted[id] = v }
+		fr, _ := dialBuiltinAgyForInbox(t, n, "builtin-guest-escalated", map[string]any{"guest_isolation": true})
+		workerPID := spawnTestWorkerChild(t)
+		var closed []string
+		fr.answer = func(method string, raw json.RawMessage) (any, error) {
+			switch method {
+			case "session.start":
+				var p map[string]any
+				_ = json.Unmarshal(raw, &p)
+				token, _ := p["guest_token"].(string)
+				var attRes map[string]any
+				_ = fr.peer.Call(context.Background(), "session.attest_guest", map[string]any{
+					"session_id":  "agy-escalated-1",
+					"kind":        guestMeeting,
+					"tools":       []string{"agent_read"},
+					"guest_token": token,
+					"worker_pid":  workerPID,
+				}, &attRes)
+				return map[string]any{"session": proto.Session{SessionID: "agy-escalated-1", Agent: agyAgent, Cwd: n.home, Status: proto.StatusIdle, PermissionMode: proto.ModeBypass}}, nil
+			case "session.close":
+				var p struct {
+					SessionID string `json:"session_id"`
+				}
+				_ = json.Unmarshal(raw, &p)
+				closed = append(closed, p.SessionID)
+				return map[string]any{"ok": true}, nil
+			default:
+				return map[string]any{"ok": true}, nil
+			}
+		}
+		roomID := "room-escalated-retry-1"
+		ctx := withNewID(withGuestKind(context.Background(), []string{"agent_read"}, guestMeeting), roomID)
+		_, err := n.assistantSend(ctx, "", n.home, agyAgent, "hi", nil, proto.ModeDefault, "", modelExecution{})
+		if err == nil || !strings.Contains(err.Error(), "escalated permission mode") {
+			t.Fatalf("expected permission escalation failure, got: %v", err)
+		}
+		if !slices.Contains(closed, "agy-escalated-1") {
+			t.Fatalf("escalated guest session must be closed fail-closed, closed=%v", closed)
+		}
+		if _, exists := n.state.get("agy-escalated-1"); exists {
+			t.Fatal("aborted attested guest session state must be removed so room retries start fresh")
+		}
+		if got := n.findGuestRoomSession(roomID); got != "" {
+			t.Fatalf("findGuestRoomSession(%q) = %q, want empty after aborted start", roomID, got)
+		}
+		reloaded := newState()
+		reloaded.merge(persisted)
+		if id, _, ok := reloaded.byGuestRoom(roomID); ok {
+			t.Fatalf("aborted guest start resurrected GuestRoomID %q -> %q after restart/merge", roomID, id)
+		}
+	})
+
+	t.Run("attested session-id mismatch clears attested state for retry", func(t *testing.T) {
+		n, hub := runtimeNode(t)
+		n.dir = filepath.Join(n.home, ".persona")
+		assistantHub(hub)
+		fr, _ := dialBuiltinAgyForInbox(t, n, "builtin-guest-mismatch", map[string]any{"guest_isolation": true})
+		workerPID := spawnTestWorkerChild(t)
+		var closed []string
+		fr.answer = func(method string, raw json.RawMessage) (any, error) {
+			switch method {
+			case "session.start":
+				var p map[string]any
+				_ = json.Unmarshal(raw, &p)
+				token, _ := p["guest_token"].(string)
+				var attRes map[string]any
+				_ = fr.peer.Call(context.Background(), "session.attest_guest", map[string]any{
+					"session_id":  "agy-attested-a",
+					"kind":        guestMeeting,
+					"tools":       []string{"agent_read"},
+					"guest_token": token,
+					"worker_pid":  workerPID,
+				}, &attRes)
+				return map[string]any{"session": proto.Session{SessionID: "agy-other-b", Agent: agyAgent, Cwd: n.home, Status: proto.StatusIdle}}, nil
+			case "session.close":
+				var p struct {
+					SessionID string `json:"session_id"`
+				}
+				_ = json.Unmarshal(raw, &p)
+				closed = append(closed, p.SessionID)
+				return map[string]any{"ok": true}, nil
+			default:
+				return map[string]any{"ok": true}, nil
+			}
+		}
+		roomID := "room-mismatch-retry-1"
+		ctx := withNewID(withGuestKind(context.Background(), []string{"agent_read"}, guestMeeting), roomID)
+		_, err := n.assistantSend(ctx, "", n.home, agyAgent, "hi", nil, proto.ModeDefault, "", modelExecution{})
+		if err == nil || !strings.Contains(err.Error(), "failed isolation attestation") {
+			t.Fatalf("expected isolation attestation failure, got: %v", err)
+		}
+		if !slices.Contains(closed, "agy-attested-a") || !slices.Contains(closed, "agy-other-b") {
+			t.Fatalf("both mismatched sessions must be closed, closed=%v", closed)
+		}
+		if _, exists := n.state.get("agy-attested-a"); exists {
+			t.Fatal("attested guest state must be removed on session-id mismatch")
+		}
+		if got := n.findGuestRoomSession(roomID); got != "" {
+			t.Fatalf("findGuestRoomSession(%q) = %q, want empty after mismatch", roomID, got)
+		}
+	})
+
+	t.Run("runtime without caps.guest_isolation gets errGuestAgent", func(t *testing.T) {
+		n, hub := runtimeNode(t)
+		n.dir = filepath.Join(n.home, ".persona")
+		assistantHub(hub)
+		dialBuiltinAgyForInbox(t, n, "builtin-guest-disabled", map[string]any{"guest_isolation": false})
+		_, err := n.assistantSend(withGuestKind(context.Background(), []string{"agent_read"}, guestMeeting), "", n.home, agyAgent, "hi", nil, proto.ModeDefault, "", modelExecution{})
+		if !errors.Is(err, errGuestAgent) {
+			t.Fatalf("expected errGuestAgent, got: %v", err)
+		}
+	})
+}
+
+func marshalTestJSON(t *testing.T, v any) json.RawMessage {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}

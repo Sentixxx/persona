@@ -387,8 +387,16 @@ func (n *Node) cliCall(ctx context.Context, c net.Conn, req sockRequest) proto.T
 				return proto.ErrorResult(proto.ToolErrorUnavailable, "Persona hub error: not connected", 0)
 			}
 			var res proto.ToolResult
-			params := map[string]any{"name": req.Name, "args": req.Args, "session_id": session,
-				"assistant": assistant, "guest": n.guestOf(session) != nil}
+			guestTools := n.guestOf(session)
+			if guestTools != nil && !slices.Contains(guestTools, req.Name) {
+				return toolVisibilityDenied()
+			}
+			mcpSID := session
+			if guestTools != nil {
+				mcpSID = n.guestMCPSessionID(session)
+			}
+			params := map[string]any{"name": req.Name, "args": req.Args, "session_id": mcpSID,
+				"assistant": assistant, "guest": guestTools != nil}
 			n.putMCPCallerCwd(c, params, session)
 			n.putSourcePermission(c, params, session, req.Name, req.Args)
 			if origin := n.assistantOrigin(session); origin != "" {

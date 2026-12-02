@@ -217,8 +217,8 @@ func (s *Service) modelProviderCompatible(p ModelPurpose, v ModelProvider, store
 			}
 		}
 	}
-	if compatible && p.ID == purposeMeetingRoom { // Claude Code only (models_room.go)
-		compatible = claudeCodeProvider(v, stored)
+	if compatible && p.ID == purposeMeetingRoom { // Claude Code or opt-in verified GuestIsolation runtime (models_room.go)
+		compatible = claudeCodeProvider(v, stored) || roomGuestProviderCompatible(p, v)
 	}
 	if compatible && p.Kind == "launcher" && len(v.Machines) > 0 && p.MachineID != "" {
 		compatible = slices.Contains(v.Machines, p.MachineID)
@@ -254,8 +254,14 @@ func (s *Service) modelLauncherCompatible(p ModelPurpose, l ConfiguredLauncher, 
 		v.Agent = viewAgent(LauncherView{Name: l.Name, Agent: v.Agent})
 	}
 	runtime := runtimeSource(l.Source)
-	if p.ID == purposeMeetingRoom && runtime {
-		return false // a room runs on Claude Code's CLI only
+	if p.ID == purposeMeetingRoom {
+		if runtime || v.Agent == "agy" {
+			if !guestIsolatedLauncher(l.Launcher) {
+				return false
+			}
+			v.guestMachines = []string{cmp.Or(p.MachineID, "_")}
+			v.Agent = ""
+		}
 	}
 	if p.ID == purposeAgent && v.Kind == "launcher" {
 		if runtime || v.Agent == "agy" {
@@ -497,7 +503,7 @@ func (s *Service) purposeProviderTypeCompatible(p ModelPurpose, v ModelProvider,
 	}
 	switch p.ID {
 	case purposeMeetingRoom:
-		return claudeCodeProvider(v, stored)
+		return claudeCodeProvider(v, stored) || roomGuestProviderCompatible(p, v)
 	case purposeAgent:
 		if v.Agent == "agy" || runtimeSource(v.Source) {
 			if len(v.inboxMachines) == 0 {
@@ -765,7 +771,7 @@ func (s *Service) validateModel(ctx context.Context, p ModelPurpose, b ModelBind
 						return i18n.Err("assistant-models.err_agent_launcher")
 					}
 				case purposeMeetingRoom:
-					if result.Agent != "" && result.Agent != "claude" {
+					if result.Agent != "" && result.Agent != "claude" && !s.roomGuestIsolationAllowed(ctx, machine, name) {
 						return errMeetingRoomClaudeOnly // the machine runs another agent under this launcher's name
 					}
 				}
