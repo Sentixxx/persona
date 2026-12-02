@@ -14,7 +14,15 @@ const now = () => new Date().toISOString()
 const cancelled = { outcome: 'cancelled' }
 
 function timestamp(value) {
-  const ms = typeof value === 'string' && /^\d+(\.\d+)?$/.test(value) ? Number(value) * 1000 : Date.parse(value)
+  let ms
+  if (typeof value === 'number') {
+    ms = Math.abs(value) < 1e11 ? value * 1000 : value
+  } else if (typeof value === 'string' && /^\d+(\.\d+)?$/.test(value)) {
+    const num = Number(value)
+    ms = Math.abs(num) < 1e11 ? num * 1000 : num
+  } else {
+    ms = Date.parse(value)
+  }
   return Number.isFinite(ms) && Math.abs(ms) <= 8.64e15 ? new Date(ms).toISOString() : undefined
 }
 
@@ -39,9 +47,11 @@ export function createHermesRuntime({
   const sessions = new Map()
   const nativeSessions = new Map()
   const starts = new Map()
+  const startClients = new Map()
   const workers = new Set()
   let catalog
   let scanning
+  let rescanning
   let scanTimer
   let stopping
   let stopped = false
@@ -107,47 +117,63 @@ export function createHermesRuntime({
   }
 
   async function scan() {
-    if (scanning) return scanning
+    if (scanning) return (rescanning ||= scanning.then(() => { rescanning = undefined; return scan() }))
     scanning = (async () => {
       if (stopped) return
+      if (catalog && !catalog.writable) {
+        const stale = catalog
+        catalog = undefined
+        void stale.stop().catch(() => log('Could not stop a retired Hermes catalog worker'))
+      }
       if (!catalog) {
         const acp = worker()
         catalog = acp
-        try { await acp.initialize() } catch (error) { await acp.stop(); throw error }
+        try { await acp.initialize() } catch (error) {
+          if (catalog === acp) catalog = undefined
+          await acp.stop()
+          throw error
+        }
       }
       const acp = catalog
       if (!acp || stopped) return
       const cursors = new Set()
       let cursor
-      do {
-        const result = await acp.call('session/list', cursor ? { cursor } : {})
-        if (!Array.isArray(result?.sessions)) throw new Error('Hermes ACP returned an invalid session list')
-        if (stopped) return
-        for (const info of result.sessions) {
-          if (typeof info.sessionId !== 'string' || !nativeID.test(info.sessionId) ||
-              typeof info.cwd !== 'string' || !isAbsolute(info.cwd)) continue
-          let s = nativeSessions.get(info.sessionId)
-          if (!s) {
-            s = state(info.sessionId, info.cwd, info)
-            const id = saved.get(s.raw)
-            s.startedHere = Boolean(id && !sessions.has(id))
-            s.id = s.startedHere ? id : `${RUNTIME}-${s.raw}`
-            if (sessions.has(s.id)) continue
-            nativeSessions.set(s.raw, s)
-            sessions.set(s.id, s)
+      try {
+        do {
+          const result = await acp.call('session/list', cursor ? { cursor } : {})
+          if (!Array.isArray(result?.sessions)) throw new Error('Hermes ACP returned an invalid session list')
+          if (stopped) return
+          for (const info of result.sessions) {
+            if (typeof info.sessionId !== 'string' || !nativeID.test(info.sessionId) ||
+                typeof info.cwd !== 'string' || !isAbsolute(info.cwd)) continue
+            const cwd = resolve(info.cwd)
+            let s = nativeSessions.get(info.sessionId)
+            if (!s) {
+              s = state(info.sessionId, cwd, info)
+              const id = saved.get(s.raw)
+              s.startedHere = Boolean(id && !sessions.has(id))
+              s.id = s.startedHere ? id : `${RUNTIME}-${s.raw}`
+              if (sessions.has(s.id)) continue
+              nativeSessions.set(s.raw, s)
+              sessions.set(s.id, s)
+            }
+            s.persisted = true
+            if (!s.turn) {
+              s.title = info.title || s.title
+              const updated = timestamp(info.updatedAt)
+              if (updated && updated > s.updated) s.updated = updated
+              scheduleIdle(s)
+            }
           }
-          s.persisted = true
-          if (!s.turn) {
-            s.title = info.title || s.title
-            const updated = timestamp(info.updatedAt)
-            if (updated && updated > s.updated) s.updated = updated
-            scheduleIdle(s)
-          }
-        }
-        cursor = result.nextCursor
-        if (cursor && cursors.has(cursor)) throw new Error('Hermes ACP repeated a session list cursor')
-        cursors.add(cursor)
-      } while (cursor)
+          cursor = result.nextCursor
+          if (cursor && cursors.has(cursor)) throw new Error('Hermes ACP repeated a session list cursor')
+          cursors.add(cursor)
+        } while (cursor)
+      } catch (error) {
+        if (catalog === acp) catalog = undefined
+        void acp.stop().catch(() => log('Could not stop a failed Hermes catalog worker'))
+        throw error
+      }
       rt.sessionsChanged()
     })().finally(() => { scanning = undefined })
     return scanning
@@ -302,21 +328,31 @@ export function createHermesRuntime({
         !(await stat(params.cwd).catch(() => null))?.isDirectory()) {
       throw new RpcError('An existing workspace directory is required', 'invalid_params')
     }
+    const cwd = resolve(params.cwd)
     if (stopped) throw new Error('Hermes runtime has stopped')
     // Bind handlers when session/new gives us the worker's native session ID.
-    const s = state('', params.cwd)
-    const acp = worker(params.cwd, s)
+    const s = state('', cwd)
+    const acp = worker(cwd, s)
     s.acp = acp
     try {
       await acp.initialize()
-      const result = await acp.call('session/new', { cwd: params.cwd, mcpServers: [] })
+      const result = await acp.call('session/new', { cwd, mcpServers: [] })
       if (typeof result?.sessionId !== 'string' || !nativeID.test(result.sessionId) || nativeSessions.has(result.sessionId)) {
         throw new Error('Hermes ACP returned an invalid or duplicate session ID')
       }
       s.raw = result.sessionId
       const proposed = params.session_id
-      s.id = typeof proposed === 'string' && personaID.test(proposed) && !sessions.has(proposed)
-        ? proposed : `${RUNTIME}-${s.raw}`
+      if (proposed !== undefined) {
+        if (typeof proposed !== 'string' || !personaID.test(proposed)) {
+          throw new RpcError('Invalid Hermes session ID', 'invalid_params')
+        }
+        if (sessions.has(proposed)) {
+          throw new RpcError('The requested session ID is already in use', 'invalid_params')
+        }
+        s.id = proposed
+      } else {
+        s.id = `${RUNTIME}-${s.raw}`
+      }
       if (sessions.has(s.id)) throw new Error('Hermes ACP returned a conflicting session ID')
       // Reserve the binding before the async write, but publish the row only after it is durable.
       s.starting = true
@@ -328,6 +364,10 @@ export function createHermesRuntime({
       s.model = result.models?.currentModelId ?? ''
       s.startedHere = true
       s.starting = false
+      if (params.client_msg_id) {
+        startClients.set(params.client_msg_id, s.id)
+        if (startClients.size > 500) startClients.delete(startClients.keys().next().value)
+      }
       markDriven?.(s.id)
       if (text) await begin(s, text, params.client_msg_id)
       rt.sessionsChanged()
@@ -345,23 +385,30 @@ export function createHermesRuntime({
       throw new RpcError('Select a Hermes session or the Hermes launcher', 'unsupported')
     }
     const text = promptText(params, params.prompt, true)
+    if (params.session_id !== undefined && (typeof params.session_id !== 'string' || !personaID.test(params.session_id))) {
+      throw new RpcError('Invalid Hermes session ID', 'invalid_params')
+    }
+    const normalizedCwd = typeof params.cwd === 'string' && isAbsolute(params.cwd) ? resolve(params.cwd) : params.cwd
+    const existingId = params.session_id || (params.client_msg_id ? startClients.get(params.client_msg_id) : undefined)
+    const previous = existingId ? sessions.get(existingId) : undefined
+    if (previous && !previous.starting) {
+      if (!previous.startedHere || previous.cwd !== normalizedCwd) {
+        throw new RpcError('The requested session ID is already in use', 'invalid_params')
+      }
+      return { session: row(previous) }
+    }
     const key = params.session_id || params.client_msg_id
     if (!key) return createSession(params, text, markDriven)
-    let request = starts.get(key)
-    if (!request) {
-      const previous = sessions.get(params.session_id)
-      if (previous?.startedHere && !previous.starting) {
-        if (previous.cwd !== params.cwd) throw new RpcError('The requested session ID is already in use', 'invalid_params')
-        return { session: row(previous) }
-      }
-      request = createSession(params, text, markDriven).catch((error) => {
-        starts.delete(key)
-        throw error
-      })
-      starts.set(key, request)
-      if (starts.size > 500) starts.delete(starts.keys().next().value)
+    const active = starts.get(key)
+    if (active) {
+      if (active.cwd !== normalizedCwd) throw new RpcError('The requested session ID is already in use', 'invalid_params')
+      return active.promise
     }
-    return request
+    const promise = createSession(params, text, markDriven).finally(() => {
+      if (starts.get(key)?.promise === promise) starts.delete(key)
+    })
+    starts.set(key, { cwd: normalizedCwd, promise })
+    return promise
   }
 
   async function send(params) {
