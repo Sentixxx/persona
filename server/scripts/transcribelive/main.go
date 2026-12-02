@@ -96,7 +96,7 @@ func newID() string {
 // to16k resamples mono PCM16 to 16 kHz (linear: enough for speech the service reads back).
 func to16k(pcm []byte, rate int) []byte {
 	if rate == 16000 || rate <= 0 {
-		return pcm
+		return pcm[:len(pcm)&^1]
 	}
 	n := len(pcm) / 2
 	in := make([]float64, n)
@@ -127,6 +127,9 @@ func trim(pcm []byte) []byte {
 	}
 	for b > a && !loud(b-1) {
 		b--
+	}
+	if a >= b {
+		return nil
 	}
 	return pcm[2*max(0, a-1600) : 2*min(n, b+1600)]
 }
@@ -237,7 +240,7 @@ func synthesize(c *client, m *meeting, voices map[string]string, out string) []b
 			body["voice"] = v
 		}
 		var pcm []byte
-		for try := 0; try < 3 && pcm == nil; try++ {
+		for try := 0; try < 3 && len(pcm) == 0; try++ {
 			st, b, h := c.do("POST", "/api/v1/extensions/voice/speak", body)
 			if st != http.StatusOK || len(b) < 16000 {
 				log.Printf("speak line %d: %d %s", i, st, string(b[:min(len(b), 200)]))
@@ -247,7 +250,7 @@ func synthesize(c *client, m *meeting, voices map[string]string, out string) []b
 			fmt.Sscan(h.Get("X-Persona-Audio-Rate"), &rate)
 			pcm = trim(to16k(b, rate))
 		}
-		if pcm == nil {
+		if len(pcm) == 0 {
 			fail("could not have line %d read aloud", i)
 		}
 		l.Start = float64(buf.Len()) / 32000

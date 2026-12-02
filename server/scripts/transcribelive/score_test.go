@@ -1,14 +1,19 @@
 package main
 
 import (
+	"encoding/binary"
 	"encoding/json"
-	"github.com/nwverse/persona/server/internal/recordingwire"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/recordingwire"
 )
 
 func TestCER(t *testing.T) {
@@ -410,4 +415,48 @@ func TestWaitForMeta(t *testing.T) {
 	if !waitForMeta(kb, id, 5*time.Millisecond) {
 		t.Fatal("waitForMeta returned false when meta.json exists")
 	}
+}
+
+func TestTrimTo16kAndSynthesizeSilentRetry(t *testing.T) {
+	t.Run("silent_trim", func(t *testing.T) {
+		silent := make([]byte, 32000)
+		for i := 0; i < len(silent)/2; i++ {
+			binary.LittleEndian.PutUint16(silent[2*i:], uint16(int16(300)))
+		}
+		if got := trim(silent); len(got) != 0 {
+			t.Fatalf("trim(silent) kept %d bytes, want 0", len(got))
+		}
+	})
+
+	t.Run("odd_pcm_to16k", func(t *testing.T) {
+		for _, rate := range []int{16000, 0, -1} {
+			got := to16k(make([]byte, 32001), rate)
+			if len(got) != 32000 {
+				t.Fatalf("to16k(32001 bytes, rate=%d) len = %d, want 32000", rate, len(got))
+			}
+		}
+	})
+
+	t.Run("synthesize_retries_silent_tts", func(t *testing.T) {
+		var calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n := calls.Add(1)
+			w.Header().Set("X-Persona-Audio-Rate", "16000")
+			buf := make([]byte, 32000)
+			if n >= 2 {
+				for i := 4000; i < 8000; i++ {
+					binary.LittleEndian.PutUint16(buf[2*i:], uint16(int16(4000)))
+				}
+			}
+			_, _ = w.Write(buf)
+		}))
+		defer srv.Close()
+
+		c := &client{base: srv.URL, token: "tok", http: srv.Client()}
+		m := meeting{Title: "Test", Lines: []line{{Voice: "F", Lang: "zh", Text: "你好"}}}
+		synthesize(c, &m, nil, t.TempDir())
+		if got := calls.Load(); got != 2 {
+			t.Fatalf("speak calls = %d, want 2 (retry after silent first attempt)", got)
+		}
+	})
 }
