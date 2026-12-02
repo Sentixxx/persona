@@ -154,44 +154,35 @@ describe("the sidebar's usage strip", () => {
     expect(depletedHtml).toMatch(/aria-valuenow="0"[^>]*data-tone="red"/);
     expect(depletedHtml).toContain("conic-gradient(currentColor 0%");
   });
-  it("opens the sidebar-flush usage popover on click, keeps it open on inside clicks, and closes on outside click or toggle", async () => {
+  it("toggles the right-hand usage side panel on click, keeps it open on inside clicks, and closes on toggle", async () => {
     const host = document.createElement("div");
     document.body.appendChild(host);
     const root = createRoot(host);
     try {
-      await act(async () => root.render(<UsageBars accounts={[account("a", 10, 20, { problem: "unreachable" })]} now={NOW} />));
+      await act(async () => root.render(<UsageShell accounts={[account("a", 10, 20, { problem: "unreachable" })]} />));
       const trigger = host.querySelector<HTMLButtonElement>("[data-usage-bars] > button")!;
-      expect(document.querySelector('[data-usage-popover="open"]')).toBeNull();
+      expect(document.querySelector("[data-usage-panel]")).toBeNull();
       expect(trigger.getAttribute("aria-expanded")).toBe("false");
 
       await act(async () => trigger.click());
-      await vi.waitFor(() => expect(document.querySelector('[data-usage-popover="open"]')?.textContent).toContain("5h"));
-      const popover = document.querySelector<HTMLElement>('[data-usage-popover="open"]')!;
-      expect(popover.getAttribute("data-fit-anchor")).toBe("true");
-      expect(popover.getAttribute("data-cols")).toBe("1");
+      await vi.waitFor(() => expect(document.querySelector("[data-usage-panel]")?.textContent).toContain("5h"));
+      const usagePanel = document.querySelector<HTMLElement>("[data-usage-panel]")!;
+      expect(usagePanel.closest("[data-side-panel]")).not.toBeNull();
       expect(trigger.getAttribute("aria-expanded")).toBe("true");
-      expect(popover.textContent).toContain("暂时无法连接网关，当前显示的是上次获取的数据。");
+      expect(usagePanel.textContent).toContain("暂时无法连接网关，当前显示的是上次获取的数据。");
 
-      // Clicking inside the popover must not dismiss it
+      // Clicking inside the side panel must not dismiss it
       await act(async () => {
-        popover.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+        usagePanel.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
       });
-      expect(document.querySelector('[data-usage-popover="open"]')).not.toBeNull();
+      expect(document.querySelector("[data-usage-panel]")).not.toBeNull();
 
-      // Clicking outside the popover closes it
-      await act(async () => {
-        document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
-      });
-      expect(document.querySelector('[data-usage-popover="open"]')).toBeNull();
-      expect(trigger.getAttribute("aria-expanded")).toBe("false");
-
-      // Reopening and toggling the trigger closes it again
+      // Toggling the trigger closes the side panel
       await act(async () => trigger.click());
-      await vi.waitFor(() => expect(document.querySelector('[data-usage-popover="open"]')).not.toBeNull());
-      await act(async () => trigger.click());
-      expect(document.querySelector('[data-usage-popover="open"]')).toBeNull();
+      expect(document.querySelector("[data-usage-panel]")).toBeNull();
       expect(trigger.getAttribute("aria-expanded")).toBe("false");
     } finally {
+      await act(async () => closePanel());
       await act(async () => root.unmount());
       host.remove();
     }
@@ -989,7 +980,8 @@ describe("provider cards and single unified reset timeline (V2)", () => {
 
       const card = host.querySelector('[data-usage-provider="claude"]')!;
       expect(card.classList.contains("@container")).toBe(true);
-      expect(card.querySelector('[data-agent-mark="claude"]')).not.toBeNull();
+      const dot = card.querySelector<HTMLElement>('[data-provider-dot="claude"]')!;
+      expect(dot.style.background).toBe("var(--hue-orange)");
       expect(providerHue("claude")).toBe("var(--hue-orange)");
       expect(providerHue("codex")).toBe("var(--hue-green)");
       expect(providerHue("agy")).toBe("var(--hue-blue)");
@@ -1118,7 +1110,7 @@ describe("provider cards and single unified reset timeline (V2)", () => {
     const host = document.createElement("div");
     host.innerHTML = renderToStaticMarkup(<UsagePopover accounts={[a]} now={NOW} />);
     const row = host.querySelector('[data-window-row="5h"]')!;
-    expect(row.className).toContain("grid-cols-[1.5rem_minmax(1.5rem,1fr)_2.125rem_3rem_0.625rem]");
+    expect(row.className).toContain("grid-cols-[1.75rem_minmax(2.5rem,1fr)_2.25rem_3.75rem_0.75rem]");
     expect(row.className).toContain("@[300px]:grid-cols-[1.75rem_minmax(2.5rem,1fr)_2.25rem_6.75rem_0.75rem]");
     const full = row.querySelector("[data-reset-full]")!;
     const short = row.querySelector("[data-reset-short]")!;
@@ -1503,48 +1495,51 @@ describe("height-first adaptive multi-column layout, hysteresis, scroll fallback
   });
 });
 
-describe("usage popover keyboard focus, Back on narrow screens, and a fresh clock on reopen", () => {
-  it("closes the sidebar-flush popover on Escape from inside and returns focus to the sidebar trigger", async () => {
+describe("usage side panel keyboard focus, Back on narrow screens, and a fresh clock on reopen", () => {
+  it("closes the side panel on Escape from inside and returns focus to the sidebar trigger", async () => {
     const host = document.createElement("div");
     document.body.appendChild(host);
     const root = createRoot(host);
     try {
-      await act(async () => root.render(<UsageBars accounts={[account("a", 10, 20)]} now={NOW} />));
+      await act(async () => root.render(<UsageShell accounts={[account("a", 10, 20)]} />));
       const trigger = host.querySelector<HTMLButtonElement>("[data-usage-bars] > button")!;
       trigger.focus();
       await act(async () => trigger.click());
-      await vi.waitFor(() => expect(document.querySelector('[data-usage-popover="open"]')).not.toBeNull());
-      const popEl = document.querySelector<HTMLElement>('[data-usage-popover="open"]')!;
-      expect(document.activeElement).toBe(popEl);
+      await vi.waitFor(() => expect(document.querySelector("[data-usage-panel]")).not.toBeNull());
+      const panelEl = document.querySelector<HTMLElement>("[data-usage-panel]")!;
+      const closeBtn = panelEl.querySelector<HTMLButtonElement>("header button:last-of-type")!;
+      closeBtn.focus();
       await act(async () => {
-        popEl.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+        closeBtn.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
       });
-      expect(document.querySelector('[data-usage-popover="open"]')).toBeNull();
+      expect(document.querySelector("[data-usage-panel]")).toBeNull();
       expect(trigger.getAttribute("aria-expanded")).toBe("false");
       expect(document.activeElement).toBe(trigger);
     } finally {
+      await act(async () => closePanel());
       await act(async () => root.unmount());
       host.remove();
     }
   });
 
-  it("closes the sidebar-flush popover on Back before anything under it on a narrow screen", async () => {
+  it("closes the usage side panel on Back before anything under it on a narrow screen", async () => {
     stubNarrowMatchMedia(true);
     const host = document.createElement("div");
     document.body.appendChild(host);
     const root = createRoot(host);
     try {
-      await act(async () => root.render(<UsageBars accounts={[account("a", 10, 20)]} now={NOW} />));
+      await act(async () => root.render(<UsageShell accounts={[account("a", 10, 20)]} />));
       await act(async () => host.querySelector<HTMLButtonElement>("[data-usage-bars] > button")!.click());
-      await vi.waitFor(() => expect(document.querySelector('[data-usage-popover="open"]')).not.toBeNull());
+      await vi.waitFor(() => expect(document.querySelector("[data-usage-panel]")).not.toBeNull());
       expect((history.state as Record<string, unknown> | null)?.personaOverlay).toEqual(expect.any(String));
       await act(async () => {
         history.back();
       });
-      await vi.waitFor(() => expect(document.querySelector('[data-usage-popover="open"]')).toBeNull());
+      await vi.waitFor(() => expect(document.querySelector("[data-usage-panel]")).toBeNull());
       expect(host.querySelector("[data-usage-bars] > button")?.getAttribute("aria-expanded")).toBe("false");
     } finally {
       narrowMedia.matches = false;
+      await act(async () => closePanel());
       await act(async () => root.unmount());
       host.remove();
       vi.unstubAllGlobals();
@@ -1900,10 +1895,10 @@ describe("grouped windows, extension metadata, compact views, and collapsible ti
     expect(rows).toHaveLength(3);
     // Every row keeps fixed column 1 span ("5h", "7d", "7d") and identical ruler-aligned grid columns
     expect(rows.map((r) => r.querySelector("[data-window-span]")?.textContent)).toEqual(["5h", "7d", "7d"]);
-    const expectedGrid = "grid-cols-[1.5rem_minmax(1.5rem,1fr)_2.125rem_3rem_0.625rem]";
+    const expectedGrid = "grid-cols-[1.75rem_minmax(2.5rem,1fr)_2.25rem_3.75rem_0.75rem]";
     for (const row of rows) {
       expect(row.className).toContain(expectedGrid);
-      expect(row.querySelector("[data-usage-percent]")?.className).toContain("col-start-3");
+      expect(row.querySelector("[data-usage-percent]")?.className).toContain("w-9");
     }
     // The 100% row without reset time still reserves fixed reset & chevron placeholders so its bar aligns with siblings
     expect(rows[1].querySelector("[data-window-reset-placeholder]")).not.toBeNull();
@@ -2365,90 +2360,5 @@ describe("UsagePanel in the right-hand SidePanel (#19348)", () => {
       await act(async () => root.unmount());
       host.remove();
     }
-  });
-
-  it("embeds provider and model marks inside dense circular rings and disambiguates identical icons (#20073)", () => {
-    const codex = account("codex-1", 18, 18, { provider: "codex", name: "Codex Prolite" });
-    const agy: UsageAccount = {
-      id: "agy-1",
-      provider: "antigravity",
-      name: "alex@example.com",
-      sampled_at: iso(-12_000),
-      windows: [
-        { label: "5h", window_minutes: 300, used_percent: 0, model: "Claude & GPT", resets_at: iso(12 * 60_000) },
-        { label: "7d", window_minutes: 10080, used_percent: 53, model: "Gemini", resets_at: iso(50 * H) },
-      ],
-    };
-    const ds = balanceAccount("ds-1", "42.5");
-    const agyClaudePin = usageWindowPinId(agy.id, agy.windows[0]);
-    const agyGeminiPin = usageWindowPinId(agy.id, agy.windows[1]);
-    localStorage.setItem(PINNED_USAGE_ACCOUNTS_KEY, JSON.stringify([codex.id, agyClaudePin, agyGeminiPin, ds.id]));
-    try {
-      const html = renderToStaticMarkup(<UsageBars accounts={[codex, agy, ds]} now={NOW} />);
-      expect(html).toContain('data-agent-mark="codex"');
-      expect(html).toContain('data-agent-mark="claude"');
-      expect(html).toContain('data-agent-mark="gemini"');
-      expect(html).toContain('data-agent-mark="dsh"');
-      expect(html).not.toContain("data-usage-subtag");
-
-      // Three same-provider accounts collide on icon -> short disambiguating subtags appear
-      const seats = [
-        account("cx-p", 9, 9, { provider: "codex", name: "Codex Personal" }),
-        account("cx-t", 86, 86, { provider: "codex", name: "Codex Team" }),
-        account("cx-b", 97, 97, { provider: "codex", name: "Codex Backup" }),
-      ];
-      localStorage.setItem(PINNED_USAGE_ACCOUNTS_KEY, JSON.stringify(seats.map((s) => s.id)));
-      const collided = renderToStaticMarkup(<UsageBars accounts={seats} now={NOW} />);
-      expect(collided.match(/data-usage-subtag="true"/g)).toHaveLength(3);
-      expect(collided).toContain("Pers");
-      expect(collided).toContain("Team");
-      expect(collided).toContain("Back");
-    } finally {
-      resetPinnedUsageAccounts();
-    }
-  });
-
-  it("pins fitAnchor Cards popover flush to the sidebar trigger width and centers Table view on demand (#20073)", () => {
-    const flush284 = computeUsagePopoverLayout({
-      naturalHeight: 900,
-      cardHeights: [320, 320, 320],
-      spanHeight: 160,
-      viewportWidth: 1440,
-      viewportHeight: 900,
-      anchorRect: { left: 10, top: 852, right: 274, bottom: 884, width: 264 },
-      fitAnchor: true,
-      providerCount: 3,
-      viewMode: "cards",
-    });
-    expect(flush284.cols).toBe(1);
-    expect(flush284.width).toBe(264);
-    expect(flush284.left).toBe(10);
-    expect(flush284.left + flush284.width).toBe(274);
-
-    const flushNarrow240 = computeUsagePopoverLayout({
-      naturalHeight: 500,
-      viewportWidth: 1280,
-      viewportHeight: 800,
-      anchorRect: { left: 10, top: 752, width: 220 },
-      fitAnchor: true,
-      providerCount: 2,
-      viewMode: "cards",
-    });
-    expect(flushNarrow240.cols).toBe(1);
-    expect(flushNarrow240.width).toBe(220);
-    expect(flushNarrow240.left).toBe(10);
-
-    const expandedTable = computeUsagePopoverLayout({
-      naturalHeight: 500,
-      viewportWidth: 1440,
-      viewportHeight: 900,
-      anchorRect: { left: 10, top: 852, width: 264 },
-      fitAnchor: true,
-      viewMode: "table",
-      tableColCount: 2,
-    });
-    expect(expandedTable.cols).toBe(1);
-    expect(expandedTable.width).toBeGreaterThanOrEqual(660);
-    expect(expandedTable.left).toBe(Math.round((1440 - expandedTable.width) / 2));
   });
 });

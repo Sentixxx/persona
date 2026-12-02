@@ -909,7 +909,9 @@ export function firstScreenOverBudget(bytes: [string, number][], budget = FIRST_
 // And +124 B in the core-only build (#18508): zero idle-tier source changes (normal build sends 46,186 B <= 46,206 B),
 // while PERSONA_WEB_MODULES=none splits modules-standalone's shared imports across idle chunks, measuring 46,330 B;
 // 31 B of room on top of the measured 46,330 B.
-export const IDLE_TIER_BUDGET = 46_361;
+// And +28 B in the core-only build when the round-2 upstream sync (2026-12-02) merged onto core: core keeps its own
+// sidebar while upstream's locale catalogs and shared chunks moved, measuring 46,389 B at idle; 31 B of room on top.
+export const IDLE_TIER_BUDGET = 46_420;
 
 const gzip = promisify(gzipCompress);
 

@@ -250,7 +250,6 @@ export function heldGroupForSession(
         count: 0,
         needs: 0,
         rest: !place.group || undefined,
-        spaceId: place.group || undefined,
         members: [pair],
         filters: { space: [pair] },
         places: [{ machine: place.machine, path: place.group ? place.project : "", count: 0 }],

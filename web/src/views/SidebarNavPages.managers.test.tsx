@@ -95,7 +95,6 @@ const waitFor = async (check: () => void) => {
 beforeEach(async () => {
   vi.resetModules();
   localStorage.clear();
-  localStorage.setItem("fold:pages:more", "0"); // More open: a page that waits under it is drawn
   localStorage.setItem("persona.token", `synthetic-${Math.random()}`);
   history.replaceState(null, "", "/");
   document.documentElement.classList.remove("dark");
