@@ -441,6 +441,7 @@ func (s *Service) runSessionRoutingTriagePass(ctx context.Context, dryRun bool, 
 			continue
 		}
 		list, _, _ := s.sessionsMuted(ctx, m.ID)
+		s.loadSessionProjectRoutes(ctx, snap, m.ID, list)
 		for _, c := range list {
 			if len(out.Items) >= limit {
 				return out, nil

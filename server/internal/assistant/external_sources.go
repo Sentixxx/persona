@@ -21,8 +21,7 @@ import (
 type externalSourceStore interface {
 	ListExternalBindings(context.Context, assistantwire.ExternalTargetKind, assistantwire.ExternalTargetID, assistantwire.ExternalProvider, *assistantwire.ExternalRef) ([]assistantwire.ExternalBinding, error)
 	CreateExternalBinding(context.Context, assistantwire.ExternalBindingInput) (assistantwire.ExternalBinding, error)
-	UpdateExternalBinding(context.Context, assistantwire.ExternalBindingID, assistantwire.ExternalBindingInput) (assistantwire.ExternalBinding, error)
-	DeleteExternalBinding(context.Context, assistantwire.ExternalBindingID) error
+	ReplaceExternalBinding(context.Context, assistantwire.ExternalBindingID, *assistantwire.ExternalBindingInput) (assistantwire.ExternalBinding, error)
 	LookupExternalBindings(context.Context, []assistantwire.ExternalRef) (assistantwire.ExternalBindingLookup, error)
 	ExternalSourceSummary(context.Context, assistantwire.ExternalProvider, *assistantwire.ExternalChannelID, assistantwire.ExternalSummaryFilter) (assistantwire.ExternalSourceSummary, error)
 	ExternalSourceSummaryPage(context.Context, assistantwire.ExternalProvider, *assistantwire.ExternalChannelID, assistantwire.ExternalSummaryFilter, assistantwire.ExternalSummaryWindow) (assistantwire.ExternalSourceSummary, error)
@@ -129,12 +128,13 @@ func (x externalSourceRoutes) saveBinding(w http.ResponseWriter, r *http.Request
 	}
 	id := assistantwire.ExternalBindingID(r.PathValue("id"))
 	if id != "" {
-		saved, err := store.UpdateExternalBinding(ctx, id, in)
+		before, err := store.ReplaceExternalBinding(ctx, id, &in)
 		if err != nil {
 			x.storeError(w, err)
 			return
 		}
-		apierr.WriteJSON(w, saved)
+		x.service.queueProjectBindings(before.ExternalBindingInput, in)
+		apierr.WriteJSON(w, assistantwire.ExternalBinding{ID: id, ExternalBindingInput: in})
 		return
 	}
 	saved, err := store.CreateExternalBinding(ctx, in)
@@ -142,6 +142,7 @@ func (x externalSourceRoutes) saveBinding(w http.ResponseWriter, r *http.Request
 		x.storeError(w, err)
 		return
 	}
+	x.service.queueProjectBindings(saved.ExternalBindingInput)
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusCreated)
 	_ = jsonv2.MarshalWrite(w, saved)
@@ -168,10 +169,12 @@ func (s *Service) externalDirectionExists(ctx context.Context, id assistantwire.
 }
 
 func (x externalSourceRoutes) deleteBinding(w http.ResponseWriter, r *http.Request, store externalSourceStore) {
-	if err := store.DeleteExternalBinding(r.Context(), assistantwire.ExternalBindingID(r.PathValue("id"))); err != nil {
+	before, err := store.ReplaceExternalBinding(r.Context(), assistantwire.ExternalBindingID(r.PathValue("id")), nil)
+	if err != nil {
 		x.storeError(w, err)
 		return
 	}
+	x.service.queueProjectBindings(before.ExternalBindingInput)
 	w.WriteHeader(http.StatusNoContent)
 }
 

@@ -279,18 +279,32 @@ func (s *Service) prepareExternalSourceChange(ctx context.Context, store externa
 		change.summary = i18n.T(l, "assistant-external_sources.create_binding", i18n.Args{"binding": s.externalBindingLabel(ctx, binding)}) +
 			externalPolicyApprovalText(l, binding.Policy)
 		change.apply = func(ctx context.Context) (any, error) {
-			return store.CreateExternalBinding(ctx, binding)
+			saved, err := store.CreateExternalBinding(ctx, binding)
+			if err == nil {
+				s.queueProjectBindings(saved.ExternalBindingInput)
+			}
+			return saved, err
 		}
 	case "update_binding":
 		change.summary = i18n.T(l, "assistant-external_sources.update_binding", i18n.Args{
 			"before": s.externalBindingLabel(ctx, before.ExternalBindingInput), "after": s.externalBindingLabel(ctx, binding),
 		}) + externalPolicyApprovalText(l, binding.Policy)
 		change.apply = func(ctx context.Context) (any, error) {
-			return w.ExternalBinding{ID: in.ID, ExternalBindingInput: binding}, store.ChangeExternalBinding(ctx, *before, &binding)
+			err := store.ChangeExternalBinding(ctx, *before, &binding)
+			if err == nil {
+				s.queueProjectBindings(before.ExternalBindingInput, binding)
+			}
+			return w.ExternalBinding{ID: in.ID, ExternalBindingInput: binding}, err
 		}
 	case "delete_binding":
 		change.summary = i18n.T(l, "assistant-external_sources.delete_binding", i18n.Args{"binding": s.externalBindingLabel(ctx, before.ExternalBindingInput)})
-		change.apply = func(ctx context.Context) (any, error) { return nil, store.ChangeExternalBinding(ctx, *before, nil) }
+		change.apply = func(ctx context.Context) (any, error) {
+			err := store.ChangeExternalBinding(ctx, *before, nil)
+			if err == nil {
+				s.queueProjectBindings(before.ExternalBindingInput)
+			}
+			return nil, err
+		}
 	}
 	return change, nil
 }

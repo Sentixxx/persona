@@ -2938,12 +2938,12 @@ and returns the canonical computer ID. To-dos and Inbox items use their
 native IDs. The assignment PUT takes `{subject_kind, subject_id, project_id, reason?}`. It returns the
 record with `state`, `source`, `locked`, `confidence`, and `updated_at`. Sorter decisions include a `reason`
 and, when the best match is tied, an optional `candidates` array of distinct Project IDs on the `unassigned` record.
-Missing records or target Projects return 404.
+Missing records or target Projects return 404. A PUT to add a member to a paused, archived, or merged Project returns 409.
 
 Both lists return `{assignments, next_cursor?}`, ordered by subject kind and ID. Use `limit` from 1–100 (default 50).
 Pass the returned opaque `next_cursor` to the same list with its original filters. The final page omits the cursor.
 
-Session routing reports `project_assignment` when an assigned Project supplies its Master direction after the
+Session routing reports `project_assignment` when an assigned Project supplies an active Master direction after the
 owner direction-filing step.
 
 ## MCP tool visibility

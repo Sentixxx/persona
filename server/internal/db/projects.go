@@ -283,9 +283,28 @@ func (s ProjectStore) AssignProject(ctx context.Context, filing ProjectFiling, a
 		if err != nil || !saved.Changed {
 			return err
 		}
+		if saved.Assignment.ProjectID != "" {
+			var status string
+			var revision int64
+			// Keep the project definition stable through the membership and history writes.
+			err := tx.QueryRow(ctx, `SELECT definition->>'status', revision FROM projects WHERE id = $1 FOR SHARE`,
+				saved.Assignment.ProjectID).Scan(&status, &revision)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrProjectNotFound
+			}
+			if err != nil {
+				return err
+			}
+			if err := filing.ValidateTarget(status, revision); err != nil {
+				return err
+			}
+		}
 		saved.Assignment, err = writeProjectAssignment(ctx, tx, subject, saved.Assignment, current.ProjectID, actor, false)
 		return err
 	})
+	if err != nil {
+		saved = assistantwire.ProjectAssignmentChange{}
+	}
 	return saved, err
 }
 
@@ -453,14 +472,18 @@ func (s ProjectStore) ImportProjects(ctx context.Context, marker string, plan Pr
 		if err := lockProjectsForWrite(ctx, tx); err != nil {
 			return err
 		}
+		var cutoff time.Time
+		err := tx.QueryRow(ctx, `SELECT updated_at FROM settings WHERE key = $1 AND value = 'true'::jsonb`, marker).Scan(&cutoff)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
 		if len(removals) > 0 {
-			if err := saveProjectImportRemovals(ctx, tx, marker+".removals", removals[0]); err != nil {
+			if err := saveProjectImportRemovals(ctx, tx, marker+".removals", cutoff, removals[0]); err != nil {
 				return err
 			}
 		}
-		var done bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM settings WHERE key = $1 AND value = 'true'::jsonb)`, marker).Scan(&done); err != nil || done {
-			return err
+		if !cutoff.IsZero() {
+			return nil
 		}
 		rows, err := tx.Query(ctx, `SELECT id FROM projects`)
 		if err != nil {
@@ -523,7 +546,7 @@ func (s ProjectStore) ImportProjects(ctx context.Context, marker string, plan Pr
 }
 
 // saveProjectImportRemovals keeps the migration snapshot for aliases learned later.
-func saveProjectImportRemovals(ctx context.Context, tx pgx.Tx, marker string, removals []ProjectRemoval) error {
+func saveProjectImportRemovals(ctx context.Context, tx pgx.Tx, marker string, cutoff time.Time, removals []ProjectRemoval) error {
 	var done bool
 	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM settings WHERE key = $1 AND value = 'true'::jsonb)`, marker).Scan(&done); err != nil || done {
 		return err
@@ -531,6 +554,9 @@ func saveProjectImportRemovals(ctx context.Context, tx pgx.Tx, marker string, re
 	keys := make([]string, 0, len(removals))
 	times := make([]time.Time, 0, len(removals))
 	for _, removal := range removals {
+		if !cutoff.IsZero() && removal.At.After(cutoff) {
+			continue
+		}
 		keys = append(keys, removal.SessionKey)
 		times = append(times, removal.At)
 	}

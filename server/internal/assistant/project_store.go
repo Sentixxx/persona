@@ -41,6 +41,7 @@ type projectBook struct {
 	assignments map[[2]string]assistantwire.ProjectAssignment
 	events      []projectEvent
 	imports     map[string]map[string]string
+	importedAt  map[string]time.Time
 	removals    map[string]time.Time
 }
 
@@ -186,8 +187,12 @@ func (b *projectBook) AssignProject(_ context.Context, filing db.ProjectFiling, 
 		return next, err
 	}
 	if next.Changed && next.Assignment.ProjectID != "" {
-		if _, exists := b.projects[next.Assignment.ProjectID]; !exists {
+		p, exists := b.projects[next.Assignment.ProjectID]
+		if !exists {
 			return assistantwire.ProjectAssignmentChange{}, db.ErrProjectNotFound
+		}
+		if err := filing.ValidateTarget(p.Status, p.Revision); err != nil {
+			return assistantwire.ProjectAssignmentChange{}, err
 		}
 	}
 	b.reconcileProjectSubject(subject, winner, losers)
@@ -258,13 +263,16 @@ func (b *projectBook) ImportProjects(_ context.Context, marker string, plan db.P
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	storedRemovals := maps.Clone(b.removals)
+	cutoff := b.importedAt[marker]
 	_, removalsDone := b.imports[marker+".removals"]
 	if len(removals) > 0 && !removalsDone {
 		if storedRemovals == nil {
 			storedRemovals = make(map[string]time.Time)
 		}
 		for _, removal := range removals[0] {
-			storedRemovals[removal.SessionKey] = removal.At
+			if cutoff.IsZero() || !removal.At.After(cutoff) {
+				storedRemovals[removal.SessionKey] = removal.At
+			}
 		}
 	}
 	if _, done := b.imports[marker]; done {
@@ -303,8 +311,10 @@ func (b *projectBook) ImportProjects(_ context.Context, marker string, plan db.P
 	b.events = append(b.events, staged.events...)
 	if b.imports == nil {
 		b.imports = make(map[string]map[string]string)
+		b.importedAt = make(map[string]time.Time)
 	}
 	b.imports[marker] = maps.Clone(failures)
+	b.importedAt[marker] = time.Now().UTC()
 	if len(removals) > 0 {
 		b.imports[marker+".removals"] = nil
 	}

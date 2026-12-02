@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -680,17 +681,19 @@ func compiledRouteRules(cfg SessionRoutingConfig) []SessionRouteRule {
 // sessionRoutingSnapshot holds preloaded lookup tables so snapshotAgents and API
 // listings resolve hundreds of sessions without repeated store/lock overhead.
 type sessionRoutingSnapshot struct {
-	cfg           SessionRoutingConfig
-	settings      Settings
-	activeLeaders map[string]bool
-	leaderNames   map[string]string
-	projectsByID  map[string]RoutingProject
-	projectByLead map[string]RoutingProject
-	projectLeader map[string]string // unique KB project slug -> active leader id
-	filings       map[[2]string]directionEntry
-	origins       map[string]convOrigin
-	triage        map[string]SessionTriageClassification
-	sortedRules   []SessionRouteRule
+	cfg             SessionRoutingConfig
+	settings        Settings
+	activeLeaders   map[string]bool
+	leaderNames     map[string]string
+	projectsByID    map[string]RoutingProject
+	projectByLead   map[string]RoutingProject
+	projectLeader   map[string]string // unique KB project slug -> active leader id
+	filings         map[[2]string]directionEntry
+	origins         map[string]convOrigin
+	triage          map[string]SessionTriageClassification
+	sortedRules     []SessionRouteRule
+	routingProjects map[assistantwire.ProjectID]assistantwire.ProjectRecord
+	sessionProjects map[string]assistantwire.ProjectID
 }
 
 func sortSessionRouteRules(rules []SessionRouteRule) []SessionRouteRule {
@@ -940,7 +943,10 @@ func (s *Service) resolveSessionRouteWith(ctx context.Context, snap *sessionRout
 		}
 	}
 
-	if p, ok := s.sessionAssignedProject(ctx, machine, sess.SessionID); ok && p.MasterDirectionID != "" {
+	if snap.sessionProjects == nil {
+		s.loadSessionProjectRoutes(ctx, snap, machine, []proto.Session{sess})
+	}
+	if p, ok := snap.routingProjects[snap.sessionProjects[sess.SessionID]]; ok && snap.activeLeaders[string(p.MasterDirectionID)] {
 		return finish(string(p.ID), p.Name, string(p.MasterDirectionID), RouteSourceProjectAssignment, "", "",
 			cmp.Or(p.DefaultPool, rulePool), "assigned to a project with a master", ruleReportTo)
 	}
@@ -1538,6 +1544,7 @@ func (s *Service) listRoutedSessions(ctx context.Context) []routedSessionRow {
 	rows := make([]routedSessionRow, 0)
 	for _, m := range devices {
 		list, _, _ := s.sessionsMuted(ctx, m.ID)
+		s.loadSessionProjectRoutes(ctx, snap, m.ID, list)
 		for _, c := range list {
 			if c.Assistant || c.HiddenByDirectory() || c.FoldedUnder() != "" || c.IsSubagent || c.IsCodexSubagent() {
 				continue

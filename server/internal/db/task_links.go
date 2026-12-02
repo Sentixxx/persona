@@ -152,3 +152,8 @@ func (s TaskLinkStore) InboxProjectTasks(ctx context.Context, id string, urls []
 	}
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
+
+// ProjectTaskLinks reads the references on a batch of to-dos for Project sorting.
+func (s TaskLinkStore) ProjectTaskLinks(ctx context.Context, ids []string) ([]TaskLinkRow, error) {
+	return s.listTaskLinks(ctx, nil, `task_id = ANY($2)`, ids)
+}

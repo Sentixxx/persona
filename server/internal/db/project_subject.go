@@ -81,8 +81,9 @@ func (s ProjectSubject) Bind(a assistantwire.ProjectAssignment) assistantwire.Pr
 
 // ProjectFiling pairs a proposal with its resolved subject for assignment or import.
 type ProjectFiling struct {
-	subject    ProjectSubject
-	assignment assistantwire.ProjectAssignment
+	subject         ProjectSubject
+	assignment      assistantwire.ProjectAssignment
+	projectRevision int64
 }
 
 func (s ProjectSubject) Filing(a assistantwire.ProjectAssignment) ProjectFiling {
@@ -92,6 +93,20 @@ func (s ProjectSubject) Filing(a assistantwire.ProjectAssignment) ProjectFiling 
 func (f ProjectFiling) Subject() ProjectSubject { return f.subject }
 
 func (f ProjectFiling) Assignment() assistantwire.ProjectAssignment { return f.assignment }
+
+// AtProjectRevision ties an automatic filing to the project definition that matched its evidence.
+func (f ProjectFiling) AtProjectRevision(revision int64) ProjectFiling {
+	f.projectRevision = revision
+	return f
+}
+
+// ValidateTarget checks the current target while the store holds its write protection.
+func (f ProjectFiling) ValidateTarget(status string, revision int64) error {
+	if status != "active" || f.projectRevision != 0 && revision != f.projectRevision {
+		return ErrProjectConflict
+	}
+	return nil
+}
 
 const ProjectAliasReconciliationActor = "alias_reconciliation"
 

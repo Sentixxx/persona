@@ -33,8 +33,10 @@ The canonical key breaks a timestamp tie, followed by the first stored key in le
 superseded records in the assignment history. Project member and Unsorted pages reflect the reconciled keys
 after an individual lookup or write.
 
-Project statuses are `active`, `paused`, `archived`, and `merged`. The sorter only proposes active Projects.
-Existing locked memberships survive status changes. The merged status records a target for future use.
+Project statuses are `active`, `paused`, `archived`, and `merged`. New filings require an active target Project.
+An automatic filing also requires the Project revision used to match the item. The manager checks both conditions
+in the transaction that records membership and history. Existing locked memberships survive status changes.
+The merged status records a target for future use.
 
 ## Automatic sorting
 
@@ -56,13 +58,18 @@ sorter clears an existing unlocked filing to `unassigned` and leaves a subject w
 Each change stores its source and reason. Repeating the same decision preserves the timestamp and history.
 
 Sorting runs in the background when a session is published or finishes a turn, a to-do is created or its
-title, direction, links, or repositories change, and after Inbox admission and triage. Project edits recheck
-existing unlocked filings in pages. Updating a root or to-do membership can also recheck subjects that inherit it.
+title, direction, links, or repositories change, and after Inbox admission and triage. A change to a to-do's
+supervision, agent links, or completion rechecks its affected sessions. Every saved Inbox item can be sorted,
+including items beyond the change notification's 50-item cap. Changing an external Project binding rechecks
+items with the previous or current reference. Project edits recheck existing unlocked filings in pages. Updating
+a root or to-do membership can also recheck subjects that inherit it. The sorter uses the manager's background
+database pool.
 
 Agents' web session views group by the assigned Project ID and put sessions without an assigned Project under
 Unsorted. The computer's place label, such as a workspace or checkout name, is secondary. Session routing
-uses an assigned Project's Master direction after explicit owner direction filings and before spawn origins,
-folder rules, and other routing fallbacks.
+uses an assigned Project's Master direction while that direction is active. It checks explicit owner direction
+filings first. If the Project Master has ended, routing continues through spawn origins, folder rules, and the
+remaining fallbacks. Fleet routing reads memberships in batches.
 
 ## Initial import
 
@@ -73,14 +80,24 @@ IDs get a valid, unique slug and keep the original ID as an alias.
 
 The newest legacy entry for a session wins across known computer aliases, with the canonical computer ID breaking
 ties. The manager saves each removal's original session key and time. When it later learns that keys name the
-same computer, a newer removal suppresses an older imported filing. The upgrade captures removals still present
-in legacy settings when installing over an earlier import. A filing to a direction that matches exactly one copied Project becomes
-a locked membership. An explicit choice to keep the session standalone becomes a locked hold-out. A direction
-filing without exactly one eligible match stays in the original settings.
+same computer, a newer removal suppresses an older imported filing. When upgrading over an earlier import, the
+manager backfills retained removals dated at or before that import's completion marker. Later removals stay in
+legacy settings. A filing to a direction that matches exactly one copied Project becomes a locked membership.
+An explicit choice to keep the session standalone becomes a locked hold-out. A direction filing without exactly
+one eligible match stays in the original settings.
 
 The import preserves existing Projects and filing decisions. It commits the snapshot, completion marker, and the
 reason for each routing project it could not copy together. Legacy routing and direction edits made after that
 commit continue to apply to their original settings. Older versions can still use those settings.
+
+## Known limitations
+
+- If one session was linked to different open supervised to-dos under different computer IDs before alias
+  discovery, the sorter uses the first matching alias. That can hide a tie between Projects.
+- Moving a persisted session subtree while its computer is offline can leave descendants with memberships
+  inherited from their old root until another event queues them.
+- Removing the last configured entry for a computer that remains reachable through the mesh can leave old
+  filings under the former ID. Resolving those historical keys by the verified UID still requires a configured entry.
 
 ## Availability
 
