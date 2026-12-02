@@ -69,7 +69,11 @@ func main() {
 	if len(args) > 0 && args[0] == "hub" { // persona-hub hub <command>: personad's form
 		args = args[1:]
 	}
-	if len(args) > 0 && (clitext.IsHelpArg(args[0]) || args[0] == "help") {
+	if len(args) > 0 && isHelpArg(args[0]) {
+		if len(args) > 1 {
+			finish(clitext.UsageError(usage))
+			return
+		}
 		fmt.Println(usage)
 		return
 	}

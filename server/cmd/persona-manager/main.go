@@ -103,6 +103,10 @@ func main() {
 		os.Exit(2)
 	}
 	if isHelpArg(args[0]) {
+		if len(args) > 1 {
+			finish(clitext.UsageError(usageText()))
+			return
+		}
 		fmt.Println(usageText())
 		return
 	}
