@@ -23,7 +23,18 @@ import type { ModelPick, Session } from "../../lib/types";
 import { Button, Dialog, toast } from "../../ui/atoms";
 import { ModelPanel, type ModelPanelProps } from "../../ui/model-panel/ModelPanel";
 import { PoolModelPanel } from "../../ui/model-panel/PoolModelPanel";
-import { ASSISTANT_SEGMENTS_FEATURE, assistantSwitchNeeded, conversationSwitchState, prepareConversationSwitch, submitConversationSwitch, type ConversationSwitchRequest, type ConversationSwitchState } from "../../lib/conversation-switch";
+import {
+  ASSISTANT_SEGMENTS_FEATURE,
+  assistantSwitchNeeded,
+  clearStagedConversationSwitch,
+  conversationSwitchState,
+  prepareConversationSwitch,
+  stageConversationSwitch,
+  submitConversationSwitch,
+  useStagedConversationSwitch,
+  type ConversationSwitchRequest,
+  type ConversationSwitchState,
+} from "../../lib/conversation-switch";
 import type { ExecutionPoolView } from "../../lib/execution-pools";
 import { buildPoolOptions, matchActivePoolChoice, useNodePools, type PoolModelChoice } from "../../lib/pool-picker";
 import { setServiceTier } from "./SessionDialogs";
@@ -327,8 +338,9 @@ function AssistantModelPanelView({
     pickModel(key, pick.model);
     if (!chat.session) pickEffort(key, pick.effort);
   };
+  const stagedSwitch = useStagedConversationSwitch(chat.session);
   const setDraftServiceTier = onPickServiceTier ?? pickServiceTier;
-  const apply = async (pick: ModelPick, displayLabel?: string): Promise<boolean> => {
+  const apply = async (pick: ModelPick, displayLabel?: string, modelLabel?: string, deferCrossEngine = false): Promise<boolean> => {
     const s = latest();
     const provider = providers.find((p) => p.id === pick.launcher);
     if (provider?.unavailable) {
@@ -337,6 +349,17 @@ function AssistantModelPanelView({
     }
     const target = findAssistantLauncher(info, pick.launcher);
     if (s && chat.kept && canSwitch && provider && target && assistantSwitchNeeded(s, target, provider.engine)) {
+      // In pool-first selection, defer actual conversation migration until the user sends a prompt
+      // (unless controlled eager-switch hooks were explicitly passed in tests).
+      if (deferCrossEngine && !onPrepareSwitch && !onSubmitSwitch) {
+        stageConversationSwitch(s, {
+          pick,
+          engine: provider.engine,
+          providerLabel: displayLabel || provider.name || pick.launcher,
+          modelLabel: modelLabel || pick.model,
+        });
+        return true;
+      }
       setSwitchPick(pick);
       setSwitchLabel(displayLabel || provider.name || pick.launcher);
       switchRequest.current = null;
@@ -344,6 +367,7 @@ function AssistantModelPanelView({
       setSwitchUncertain(false);
       return false; // Confirmation, not a model pick, owns the explicit operation.
     }
+    if (s) clearStagedConversationSwitch(s);
     if (s && chat.kept) return onKeepPick ? Boolean(await onKeepPick(s, pick)) : keepPick(s, pick, notify);
     keepHere(pick);
     // an older hub keeps the effort on the session (what the effort chip did)
@@ -397,6 +421,7 @@ function AssistantModelPanelView({
   };
   const back = () => {
     const s = latest();
+    if (s) clearStagedConversationSwitch(s);
     if (onDropPick) {
       try {
         void Promise.resolve(onDropPick(s)).catch(() => {});
@@ -575,9 +600,14 @@ function AssistantModelPanelView({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- catalogVersion tracks launcher model cache updates
     [nodePools, exec.catalog, providers, info?.launchers, listOf, catalogVersion],
   );
+  const displayedLauncher = stagedSwitch?.pick.launcher ?? activeLauncher;
+  const displayedModel = stagedSwitch?.pick.model ?? activeModel;
+  const displayedEffort = stagedSwitch?.pick.effort ?? activeEffort;
+  const displayedEngine = stagedSwitch?.engine ?? engine;
+
   const activePoolMatch = useMemo(
-    () => matchActivePoolChoice(poolOptions, { launcher: activeLauncher, model: activeModel, effort: activeEffort }),
-    [poolOptions, activeLauncher, activeModel, activeEffort],
+    () => matchActivePoolChoice(poolOptions, { launcher: displayedLauncher, model: displayedModel, effort: displayedEffort }),
+    [poolOptions, displayedLauncher, displayedModel, displayedEffort],
   );
   const poolNamed = activePoolMatch
     ? [activePoolMatch.option.name, activePoolMatch.choice.label || activePoolMatch.choice.baseModel].filter(Boolean).join(" · ")
@@ -593,10 +623,22 @@ function AssistantModelPanelView({
       ...(effort ? { effort } : {}),
     };
     const poolOpt = poolOptions.find((o) => o.models.some((m) => m.key === choice.key));
-    return apply(pick, poolOpt ? `${poolOpt.name} (${choice.baseModel})` : undefined);
+    return apply(pick, poolOpt?.name || choice.launcher, choice.label || choice.baseModel, true);
   };
 
   const handlePoolApplyEffort = async (choice: PoolModelChoice, concreteModel: string, effort: string): Promise<boolean> => {
+    const s = latest();
+    if (s && stagedSwitch && stagedSwitch.pick.launcher === choice.launcher) {
+      stageConversationSwitch(s, {
+        ...stagedSwitch,
+        pick: {
+          ...stagedSwitch.pick,
+          ...(choice.variants && concreteModel ? { model: concreteModel } : {}),
+          ...(effort ? { effort } : { effort: undefined }),
+        },
+      });
+      return true;
+    }
     if (choice.variants) {
       return handlePoolPickChoice(choice, concreteModel, effort);
     }
@@ -649,7 +691,7 @@ function AssistantModelPanelView({
         held={Boolean(switchPick)}
         onClose={onClose}
         options={poolOptions}
-        current={{ launcher: activeLauncher, model: activeModel, effort: activeEffort, engine }}
+        current={{ launcher: displayedLauncher, model: displayedModel, effort: displayedEffort, engine: displayedEngine }}
         onPickChoice={handlePoolPickChoice}
         onApplyEffort={handlePoolApplyEffort}
         onOpenAdvanced={() => setAdvancedView(true)}

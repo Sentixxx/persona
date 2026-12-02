@@ -96,6 +96,7 @@ vi.mock("./SessionDialogs", () => ({
 }));
 
 const { AssistantModelPanel } = await import("./AssistantModelPanel");
+const { clearStagedConversationSwitch, stagedConversationSwitch } = await import("../../lib/conversation-switch");
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const catalog: ExecutionCatalog = {
@@ -461,5 +462,57 @@ describe("AssistantModelPanel pool-first flow", () => {
     expect(panelEl?.getAttribute("data-layout")).toBe("single-column");
     expect(document.body.querySelector('[data-testid="pool-model-neon-gemini-4-neon"]')).toBeTruthy();
     expect(document.body.querySelector('[data-testid="pool-effort-section"]')).toBeTruthy();
+  });
+
+  it("stages cross-engine pool selection without migrating until a prompt is sent", async () => {
+    const session = makeSession();
+    clearStagedConversationSwitch(session);
+    const onClose = vi.fn();
+
+    await act(async () => {
+      root.render(
+        <AssistantModelPanel
+          chat={makeChat(session)}
+          mid="local"
+          anchor={anchor}
+          onClose={onClose}
+          canSwitch={true}
+          typed={true}
+          startServiceTier={false}
+          supervisionRequired={false}
+          execution={catalog}
+          pools={pools}
+          launchersInfo={launchersInfo}
+          getModelList={getModelList}
+          setup={makeSetup(session)}
+          quotas={{}}
+          getLatestSession={() => session}
+          onKeepPick={vi.fn(async () => true)}
+        />,
+      );
+    });
+    await flush();
+
+    // Select neon in left column and click its model -> stages switch without calling prepare/submit.
+    const selectNeonBtn = document.body.querySelector('[data-testid="pool-option-neon"]') as HTMLButtonElement;
+    await act(async () => { selectNeonBtn.click(); });
+    await flush();
+    const neonBtn = document.body.querySelector('[data-testid="pool-model-neon-gemini-4-neon"]') as HTMLButtonElement;
+    await act(async () => { neonBtn.click(); });
+    await flush();
+
+    expect(mocks.prepareConversationSwitch).not.toHaveBeenCalled();
+    expect(mocks.submitConversationSwitch).not.toHaveBeenCalled();
+    expect(stagedConversationSwitch("local", "conv-main")).toMatchObject({
+      engine: "agy",
+      providerLabel: "neon",
+      pick: expect.objectContaining({
+        launcher: "agy",
+        model: "gemini-4-neon-medium",
+        effort: "medium",
+      }),
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    clearStagedConversationSwitch(session);
   });
 });

@@ -25,7 +25,7 @@ import { acknowledgeLaunch } from "../../lib/new-agent";
 import { useRuntimeSession } from "../../lib/runtime-session";
 import { SessionDetailNotice } from "../../ui/SessionDetailNotice";
 import { asBackgroundSupervisorCard, isBackgroundSupervisor, isBackgroundSupervisorInteraction } from "../../lib/background-supervisor";
-import { canInterruptAgentRow, getSession, getState, hubHas, listenSession, markSeenLocally, refresh, refreshTodos, saveMutes, taskSessionLookup, upsertSession, useStore, viewSession } from "../../lib/store";
+import { canInterruptAgentRow, getSession, getState, hubHas, listenSession, markSeenLocally, refresh, refreshAssistant, refreshTodos, saveMutes, taskSessionLookup, upsertSession, useStore, viewSession } from "../../lib/store";
 import { useStoreRows } from "../../lib/store-rows";
 import { useCodexThread, waitsForFirstMessage } from "../../lib/codex-waiting";
 import { foldRows } from "../../lib/folded-rows";
@@ -41,6 +41,7 @@ import { acceptOutgoing, forgetOutgoing, inSendOrder, keepFailed, keepOutgoing, 
 import { apiOp } from "../../lib/ops";
 import { beginMessageSend, observeMessageItems, settleMessageEcho, useMessageFeedback } from "../../lib/message-send";
 import { conversationKey, pickedLauncher, pickedModel, usePickedLauncher } from "../../lib/assistant-chat";
+import { clearStagedConversationSwitch, prepareConversationSwitch, stagedConversationSwitch, submitConversationSwitch } from "../../lib/conversation-switch";
 import { splitSkillDraft } from "../../lib/skill-mentions";
 import { openAsk, unlinkAgentFromTodo, waitsForOwner } from "../../lib/todos";
 import { t as tr } from "../../i18n";
@@ -1495,10 +1496,19 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
         setPending((ps) => ps.filter((x) => x.id !== id));
       });
       try {
-        const reply = await inSendOrder(key, () => {
+        const reply = await inSendOrder(key, async () => {
           cancelBeforePost.current.delete(id);
           if (!flight.current()) return Promise.resolve(undefined);
           const latest = getSession(mid, sid);
+          if (assistant && latest) {
+            const staged = stagedConversationSwitch(mid, sid);
+            if (staged) {
+              const req = await prepareConversationSwitch(latest, staged.pick);
+              await submitConversationSwitch(latest, req);
+              clearStagedConversationSwitch(latest);
+              void refreshAssistant().catch(() => {});
+            }
+          }
           const queued = latest?.queued ?? [];
           const before = latest?.queued_relayed ? queued.slice(0, -latest.queued_relayed) : queued;
           setPending((ps) => ps.map((x) => x.id === id ? { ...x, before } : x));
