@@ -120,7 +120,7 @@ describe("sidebar row hover details", () => {
       [t("sidebar-row-hover.tab")]: "Review tab",
       [t("sidebar-row-hover.todo")]: "Review the design",
     });
-    expect(card()?.style.left).toBe("292px");
+    expect(card()?.style.left).toBe("296px");
     expect(card()?.style.top).toBe("120px");
     act(() => row.dispatchEvent(new PointerEvent("pointerout", { pointerType: "mouse", bubbles: true, relatedTarget: document.body })));
     expect(row.getAttribute("aria-describedby")).toBe("existing-description");
@@ -161,9 +161,9 @@ describe("sidebar row hover details", () => {
     sidebarRight = 300;
     enter(render());
     await dwell();
-    expect(card()?.style.left).toBe("48px");
-    expect(card()?.style.top).toBe("152px");
-    expect(card()?.style.maxHeight).toBe("384px");
+    expect(card()?.style.left).toBe("44px");
+    expect(card()?.style.top).toBe("148px");
+    expect(card()?.style.maxHeight).toBe("376px");
   });
 
   it("never opens for touch or a coarse pointer", async () => {

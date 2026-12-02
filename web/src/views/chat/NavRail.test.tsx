@@ -97,7 +97,7 @@ describe("NavRail", () => {
     expect(marks.length).toBeGreaterThan(28);
     expect(marks.length).toBeLessThan(120);
     expect(marks.at(-1)?.getAttribute("aria-label")).toContain("678");
-    expect(marks[0].style.height).toBe("7px");
+    expect(marks[0].style.height).toBe(`${M.minTickPitch}px`);
     const rail = host.querySelector<HTMLElement>("[data-nav-rail]")!;
     act(() => rail.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true })));
     expect(host.querySelector('[data-tick="0"]')?.getAttribute("aria-label")).toContain("1");
@@ -440,12 +440,12 @@ describe("NavRail", () => {
       el.scrollTop += deltaY;
       el.dispatchEvent(new Event("scroll"));
     });
-    wheel(-14);
+    wheel(-2 * M.minTickPitch);
     expect(first()).toBe(tail - 2);
     wheel(-el.scrollTop);
     expect(first()).toBe(0);
     wheel(800);
-    expect(first()).toBe(110);
+    expect(first()).toBe(Math.floor(800 / M.minTickPitch) - M.overscan);
     expect(el.querySelectorAll("button").length).toBeLessThan(100);
     expect(sc.scrollBy).not.toHaveBeenCalled();
     expect(sc.scrollTop).toBe(0);
@@ -801,5 +801,71 @@ describe("NavRail", () => {
     expect(boxes[2].getBoundingClientRect).not.toHaveBeenCalled();
     act(() => { vi.advanceTimersByTime(NAV_RAIL_OBSERVER_MS); });
     expect(boxes[2].getBoundingClientRect).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders comment-only, multi-comment, comment+query, and lazy-preview cards cleanly with 12px spacing", async () => {
+    const ticks: NavRailTick[] = [
+      { id: "seg:plain", ordinal: 1, preview: "Plain question", answerExcerpt: "Plain answer." },
+      { id: "seg:c1", ordinal: 2, preview: "", comments: ["Use exponential backoff with jitter"], answerExcerpt: "Added backoff." },
+      {
+        id: "seg:c3", ordinal: 3, preview: "",
+        comments: ["Tighten the intro", "Widen tick pitch to 12px", "Verify dark contrast"],
+        answerExcerpt: "Updated all three spots.",
+      },
+      {
+        id: "seg:cq", ordinal: 4, preview: "Please update tests too",
+        comments: ["Keep preview bridge seamless", "Preserve plain turn look"],
+        answerExcerpt: "Tests updated and passing.",
+      },
+      { id: "seg:lazy", ordinal: 5, preview: "", loadPreview: true },
+    ];
+    const previewAt = (idx: number) => idx === 4
+      ? { loading: false, excerpt: { id: "u5#0", seq: 9, preview: "Apply fixes · Use 12px pitch", answer: "Applied lazily." } }
+      : undefined;
+    act(() => root.render(<NavRail ticks={ticks} scroller={scrollerWith(1000, 600)} onJump={() => {}} previewAt={previewAt} reset="example/comments" />));
+    await settle();
+
+    const buttons = [...host.querySelectorAll<HTMLButtonElement>("button[data-tick]")];
+    expect(buttons[0].style.height).toBe("12px");
+    const hover = (i: number) => act(() => buttons[i].dispatchEvent(new MouseEvent("mouseover", { bubbles: true, relatedTarget: document.body })));
+
+    // Plain turn keeps exact existing structure (no comment badge or block).
+    hover(0);
+    expect(host.querySelector<HTMLElement>("[data-nav-preview]")?.style.paddingLeft).toBe("12px");
+    expect(host.querySelector("[data-nav-preview-title]")?.textContent).toBe("Plain question");
+    expect(host.querySelector("[data-nav-preview-comment-badge]")).toBeNull();
+    expect(host.querySelector("[data-nav-preview-comments]")).toBeNull();
+
+    // Single comment-only turn surfaces concrete comment note prominently with localized comment badge.
+    hover(1);
+    expect(host.querySelector("[data-nav-preview-comment-badge]")?.textContent).toBe(t("chat-navrail.comment_count", { count: 1 }));
+    expect(host.querySelector("[data-nav-preview-title]")?.textContent).toBe("Use exponential backoff with jitter");
+    expect(host.querySelector("[data-nav-preview-excerpt]")?.textContent).toBe("Added backoff.");
+    expect(buttons[1].getAttribute("aria-label")).toContain("Use exponential backoff with jitter");
+
+    // Multi-comment-only turn renders numbered notes plus overflow count.
+    hover(2);
+    expect(host.querySelector("[data-nav-preview-comment-badge]")?.textContent).toBe(t("chat-navrail.comment_count", { count: 3 }));
+    expect([...host.querySelectorAll("[data-nav-preview-comment-item]")].map((el) => el.textContent)).toEqual([
+      "1Tighten the intro",
+      "2Widen tick pitch to 12px",
+    ]);
+    expect(host.querySelector("[data-nav-preview-comment-more]")?.textContent).toBe(t("chat-navrail.comment_more", { count: 1 }));
+    expect(host.querySelector("[data-nav-preview-excerpt]")?.textContent).toBe("Updated all three spots.");
+
+    // Comment + query turn shows query as primary title and concrete comments in secondary block above answer excerpt.
+    hover(3);
+    expect(host.querySelector("[data-nav-preview-title]")?.textContent).toBe("Please update tests too");
+    expect(host.querySelector("[data-nav-preview-comment-badge]")?.textContent).toBe(t("chat-navrail.comment_count", { count: 2 }));
+    expect([...host.querySelectorAll("[data-nav-preview-comment-item]")].map((el) => el.textContent)).toEqual([
+      "1Keep preview bridge seamless",
+      "2Preserve plain turn look",
+    ]);
+    expect(host.querySelector("[data-nav-preview-excerpt]")?.textContent).toBe("Tests updated and passing.");
+
+    // Unloaded lazy-preview turn renders server-provided comment+query preview cleanly.
+    hover(4);
+    expect(host.querySelector("[data-nav-preview-title]")?.textContent).toBe("Apply fixes · Use 12px pitch");
+    expect(host.querySelector("[data-nav-preview-excerpt]")?.textContent).toBe("Applied lazily.");
   });
 });

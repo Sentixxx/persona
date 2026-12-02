@@ -265,3 +265,60 @@ func TestUserInputsIncludesColdCompactedHistoryAndRewrite(t *testing.T) {
 		t.Fatal("cancelled scan returned a total")
 	}
 }
+
+func TestUserInputPositionsExtractsCommentBlockPreviews(t *testing.T) {
+	items := []proto.Item{
+		{
+			ID: "single-comment#0", Seq: 1, Role: "user", Kind: proto.KindText,
+			Text: "> Comment 1\n> Attached images for this comment (positions in this message): 1\n> Selected text:\n> > Retry three times on 503\n>\n> Use exponential backoff instead\n> with jitter",
+		},
+		{
+			ID: "multi-comment#0", Seq: 2, Role: "user", Kind: proto.KindText,
+			Text: "> Comment 1\n> Selected text:\n> > First paragraph\n>\n> Tighten the intro\n\n> Code comment 2\n> File: web/src/lib/nav-rail.ts:84-89\n> Diff: unstaged\n> ```ts\n> const preview = navRailPreview(text);\n> ```\n>\n> Keep both query and comment",
+		},
+		{
+			ID: "element-comment#0", Seq: 3, Role: "user", Kind: proto.KindText,
+			Text: "> Element comment 1\n> Page: http://localhost:5173/chat\n> Element: button.send\n> Component: SendButton (src/views/chat/Composer.tsx:120)\n> Text: Send\n> ```html\n> <button class=\"send\">Send</button>\n> ```\n>\n> Widen the hit target",
+		},
+		{
+			ID: "comment-no-note#0", Seq: 4, Role: "user", Kind: proto.KindText,
+			Text: "> Comment 1\n> Selected text:\n> > Fallback selected excerpt\n\n> Code comment 2\n> File: server/internal/transcript/user_input_excerpt.go:78-90\n> ```go\n> func inputIndexPreview(body string) string {\n> ```\n\n> Element comment 3\n> Page: http://localhost:5173/chat\n> Element: nav.rail\n> Component: NavRail (src/views/chat/NavRail.tsx:137)\n> ```html\n> <nav class=\"rail\"></nav>\n> ```",
+		},
+		{
+			ID: "comment-with-query#0", Seq: 5, Role: "user", Kind: proto.KindText,
+			Text: "> Earlier quoted passage\n\n> Comment 1\n> Selected text:\n> > Old spacing\n>\n> Use 12px pitch\n\nPlease apply this and run tests",
+		},
+		{
+			ID: "long-comment-with-query#0", Seq: 6, Role: "user", Kind: proto.KindText,
+			Text: "> Comment 1\n> Selected text:\n> > Target\n>\n> " + strings.Repeat("评", 80) + "\n\n" + strings.Repeat("问", 80),
+		},
+		{
+			ID: "plain#0", Seq: 7, Role: "user", Kind: proto.KindText,
+			Text: "Plain question without comments",
+		},
+		{
+			ID: "plain-quote-only#0", Seq: 8, Role: "user", Kind: proto.KindText,
+			Text: "> Just a regular reply quote",
+		},
+	}
+
+	got := UserInputPositions(items)
+	want := []proto.UserInputPosition{
+		{ID: "single-comment#0", Seq: 1, Preview: "Use exponential backoff instead with jitter"},
+		{ID: "multi-comment#0", Seq: 2, Preview: "Tighten the intro · Keep both query and comment"},
+		{ID: "element-comment#0", Seq: 3, Preview: "Widen the hit target"},
+		{ID: "comment-no-note#0", Seq: 4, Preview: "Fallback selected excerpt · server/internal/transcript/user_input_excerpt.go:78-90 · NavRail"},
+		{ID: "comment-with-query#0", Seq: 5, Preview: "Please apply this and run tests · Use 12px pitch"},
+		{ID: "long-comment-with-query#0", Seq: 6, Preview: strings.Repeat("问", 48) + "… · " + strings.Repeat("评", 47) + "…"},
+		{ID: "plain#0", Seq: 7, Preview: "Plain question without comments"},
+		{ID: "plain-quote-only#0", Seq: 8},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("positions:\n got: %+v\nwant: %+v", got, want)
+	}
+	for _, pos := range got {
+		if !utf8.ValidString(pos.Preview) || utf8.RuneCountInString(pos.Preview) > proto.InputPreviewRunes {
+			t.Fatalf("preview exceeds rune limit: %+v (%d runes)", pos, utf8.RuneCountInString(pos.Preview))
+		}
+	}
+}

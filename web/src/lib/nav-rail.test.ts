@@ -1,7 +1,18 @@
 import { describe, expect, it } from "vitest";
 import { chatLines } from "./turns";
 import type { Item } from "./types";
-import { NAV_RAIL_PREVIEW_MAX, activeNavRailOffset, navRailExcerpt, navRailMark, navRailPreview, navRailTicks, planNavRailTicks } from "./nav-rail";
+import {
+  NAV_RAIL_PREVIEW_MAX,
+  activeNavRailOffset,
+  indexedNavTicks,
+  navRailExcerpt,
+  navRailMark,
+  navRailPreview,
+  navRailTicks,
+  parseNavRailInput,
+  planNavRailTicks,
+  withInputPreview,
+} from "./nav-rail";
 import { NAV_RAIL_METRICS as M } from "../ui/nav-rail-metrics";
 
 const u = (seq: number, text: string, extra: Partial<Item> = {}): Item => ({ id: `u${seq}#0`, seq, role: "user", kind: "text", text, ...extra });
@@ -98,6 +109,106 @@ describe("navRailPreview", () => {
     // one unit earlier it fits whole
     expect(navRailPreview("a".repeat(NAV_RAIL_PREVIEW_MAX - 3) + "😀" + "b".repeat(20))).toBe("a".repeat(NAV_RAIL_PREVIEW_MAX - 3) + "😀…");
   });
+
+  it("extracts concrete comment notes and accompanying queries instead of bare Comment 1", () => {
+    const commentOnly = [
+      "> Comment 1",
+      "> Selected text:",
+      "> > Retry three times",
+      ">",
+      "> Use exponential backoff instead",
+    ].join("\n");
+    expect(parseNavRailInput(commentOnly)).toEqual({
+      preview: "",
+      comments: ["Use exponential backoff instead"],
+    });
+    expect(navRailPreview(commentOnly)).toBe("Use exponential backoff instead");
+
+    const multiCommentAndQuery = [
+      "> Earlier quoted passage",
+      "",
+      "> Comment 1",
+      "> Selected text:",
+      "> > First line",
+      ">",
+      "> Tighten the intro",
+      "",
+      "> Code comment 2",
+      "> File: web/src/ui/nav-rail-metrics.ts:8-9",
+      "> ```ts",
+      "> tickPitch: 8,",
+      "> ```",
+      ">",
+      "> Widen pitch to 12px",
+      "",
+      "Please update the unit tests too.",
+    ].join("\n");
+    expect(parseNavRailInput(multiCommentAndQuery)).toEqual({
+      preview: "Please update the unit tests too.",
+      comments: ["Tighten the intro", "Widen pitch to 12px"],
+    });
+
+    const fallbackWithoutNote = [
+      "> Comment 1",
+      "> Selected text:",
+      "> > Selected fallback excerpt",
+      "",
+      "> Code comment 2",
+      "> File: web/src/lib/nav-rail.ts:84-89",
+      "> ```ts",
+      "> const preview = navRailPreview(text);",
+      "> ```",
+      "",
+      "> Element comment 3",
+      "> Page: http://localhost:5173/chat",
+      "> Element: nav.rail",
+      "> Component: NavRail (src/views/chat/NavRail.tsx:137)",
+      "> ```html",
+      "> <nav class=\"rail\"></nav>",
+      "> ```",
+    ].join("\n");
+    expect(parseNavRailInput(fallbackWithoutNote)).toEqual({
+      preview: "",
+      comments: [
+        "Selected fallback excerpt",
+        "web/src/lib/nav-rail.ts:84-89",
+        "NavRail",
+      ],
+    });
+
+    // Loaded comment-only ticks keep comments without duplicating the server preview into title.
+    const commentItem = u(1, commentOnly);
+    const replyItem = a(2, "Switched to exponential backoff.");
+    const index = {
+      history: "h1",
+      total: 2,
+      inputs: [
+        { id: "u1#0", seq: 1, preview: "Use exponential backoff instead", answer: "Switched to exponential backoff." },
+        { id: "u3#0", seq: 3, preview: "Please apply · Use 12px pitch", answer: "Applied." },
+      ],
+    };
+    const ticks = indexedNavTicks(index, chatLines([commentItem, replyItem]), [commentItem, replyItem]);
+    expect(ticks[0]).toMatchObject({
+      preview: "",
+      comments: ["Use exponential backoff instead"],
+      answerExcerpt: "Switched to exponential backoff.",
+    });
+    expect(ticks[1]).toMatchObject({
+      preview: "Please apply · Use 12px pitch",
+      answerExcerpt: "Applied.",
+    });
+
+    // Lazy preview fallback never regresses to bare "Comment 1" even if raw comment markdown arrives.
+    const unloaded = withInputPreview(
+      { id: "seg:u9#0", preview: "", ordinal: 9, loadPreview: true },
+      { id: "u9#0", seq: 9, preview: commentOnly, answer: "Done." },
+    );
+    expect(unloaded).toMatchObject({
+      preview: "",
+      comments: ["Use exponential backoff instead"],
+      answerExcerpt: "Done.",
+    });
+  });
 });
 
 describe("navRailExcerpt", () => {
@@ -174,19 +285,19 @@ describe("navRailMark", () => {
 });
 
 describe("planNavRailTicks", () => {
-  it("uses one 8 px row per input while the ticks fit", () => {
-    expect(planNavRailTicks(10, 200)).toEqual({ start: 0, pitch: 8, count: 10, content: 80, viewport: 80 });
-    expect(planNavRailTicks(0, 0)).toEqual({ start: 0, pitch: 8, count: 0, content: 0, viewport: 0 });
+  it("uses one 12 px row per input while the ticks fit", () => {
+    expect(planNavRailTicks(10, 200)).toEqual({ start: 0, pitch: 12, count: 10, content: 120, viewport: 120 });
+    expect(planNavRailTicks(0, 0)).toEqual({ start: 0, pitch: 12, count: 0, content: 0, viewport: 0 });
   });
 
-  it("compresses to a 7 px pitch in a short pane", () => {
-    expect(planNavRailTicks(20, 140)).toEqual({ start: 0, pitch: 7, count: 20, content: 140, viewport: 140 });
+  it("compresses to a 10 px pitch in a short pane", () => {
+    expect(planNavRailTicks(20, 200)).toEqual({ start: 0, pitch: 10, count: 20, content: 200, viewport: 200 });
   });
 
   it("mounts only the viewport plus overscan while every input has a scroll position", () => {
     for (let focus = 0; focus < 1000; focus++) {
       const plan = planNavRailTicks(1000, 200, focus * M.minTickPitch);
-      expect(plan.content).toBe(7000);
+      expect(plan.content).toBe(1000 * M.minTickPitch);
       expect(plan.viewport).toBe(200);
       expect(plan.count).toBeLessThanOrEqual(Math.ceil(plan.viewport / plan.pitch) + M.overscan * 2 + 1);
       expect(plan.start).toBeLessThanOrEqual(focus);

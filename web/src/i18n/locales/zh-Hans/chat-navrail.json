@@ -7,6 +7,8 @@
   "keys": "使用方向键预览，按 Home 或 End 切换至首条或末条，按 Enter 或空格跳转，按 Escape 取消预览。",
   "selection": "第 {index} 条用户输入，共 {count} 条：{preview}。{answer}",
   "attachments_other": "{count} 个附件",
+  "comment_count_other": "{count} 条评论",
+  "comment_more": "另有 {count} 条",
   "state_pending": "未开始",
   "state_running": "进行中",
   "state_unread": "结果未读",
