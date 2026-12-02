@@ -1,5 +1,12 @@
 # Lessons: assistant (headless Claude / Codex)
 
+- A Claude Code `queued_command` absorbed mid-turn is delivery of that supervision send (#20091). The parser sets
+  `Item.Queued` on the user text item; a matching `relay_id` in its message-source block completes confirmation.
+  Do not require a non-queued user line, and do not read the attachment's `delivery_id` — that UUID is the runtime's,
+  not the `relay-` id. `assistant.send` returning `queued: true` is a different flag: no transcript item exists yet,
+  so the relay waits without spending confirmation retries (#19292). When confirmation is exhausted, keep the notice
+  with `keepRelayLater` for `nonOwnerCardTarget`. Do not push it; `relay_refusal` is none of the six card kinds.
+
 - A completed Agent can leave the live session inventory before its read-only result is accepted (#19860). Absence alone
   never proves settlement: require a known current-connection list, a fresh node probe that omits both the session id
   and every alias (any alias fork fails closed), no pending interaction, and a persisted closed turn or an exact

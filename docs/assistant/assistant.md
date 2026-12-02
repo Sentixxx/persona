@@ -2427,7 +2427,9 @@ native OS elicitations and owner-only terminal dialogs) stamp `proto.DecisionCla
 incoming runtime and node cards so untrusted callers cannot spoof it); owner-subscribed alerts and reminders (`todo_remind`,
 `health_water`, `page_alert`, `minutes_ready`, `day_recap`, `brief_fallback`, `agent_done`, `weekly_review`) are kind 7; everything else —
 untagged pushes, untagged `persona_settings`, unclassified `ask_user`, internal Agent approvals, plans and questions, and
-`confirmOutbound` included — stays 0, and every push of kind 0 is a bug. A test holds every source constant to having a
+`confirmOutbound` included — stays 0, and every push of kind 0 is a bug. An unconfirmed supervision delivery
+(`reportSupervisionUnconfirmed`) is not one of the six: the stuck head is retired and the notice is kept, without a
+push, for the conversation `nonOwnerCardTarget` names. A test holds every source constant to having a
 kind. Counts are
 kept per day of the owner's time zone in the setting `assistant.card_ledger` (eight days; in memory only without a
 database). Once a day, from the morning briefing's time (`acceptLoop`'s tick), the day before's count goes to the main
@@ -2625,7 +2627,18 @@ Assistant MCP tools (`assistant/conversations.go`, descriptions `prompts/mcp/ass
     retired frozen segments on durable history) and allow a brief bounded settle window on successful RPC returns for
     asynchronous transcript flushes. If the rendered supervision user item is still not visible or the transcript
     cannot be read, the relay (including tried PR, decision-reply, and unhandled-inbox digests) is persisted with its
-    exact rendered payload and attempt state under the same `once_id` for bounded reconciliation and retry. Untried special digests
+    exact rendered payload and attempt state under the same `once_id` for bounded reconciliation and retry. A Claude
+    Code conversation that is busy stores the send as an `attachment` of type `queued_command` (`commandMode`
+    `prompt`). The transcript parser turns that into a user text item with `Queued` set, including when the prompt is
+    three blocks: a bare snapshot, the mid-turn interjection, and the `message-source` block that carries the relay id.
+    A matching relay id on that item completes delivery. It does not spend a confirmation retry, retire the head, or
+    notify the owner. The attachment's `delivery_id` is the runtime's own id and is not the relay id. An `assistant.send`
+    result of `queued: true` is a different signal: nothing is in the transcript yet, so the relay waits without spending
+    retries until an item with its relay id appears (#19292). When those checks are exhausted, the head is retired and
+    the notice is kept for another conversation — the open task's supervisor, otherwise the main conversation, or the
+    background supervisor when the recipient is the main conversation — through `keepRelayLater`
+    (`server/internal/assistant/relay_refusal.go`, `nonOwnerCardTarget`). That notice is not pushed to the owner.
+    Untried special digests
     continue to restore for revalidation, and an unresolved supervision relay (tried, durable-doubt, or withdrawn)
     keeps decision-reply interjections pending until that relay is reconciled.
     An uncertain supervision digest stays queued if rechecking its tasks would change the text or destination.

@@ -10,12 +10,15 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/transcript"
 )
 
 // When an unconfirmed supervision relay exhausts relayLookLimit and recheckQueuedDigest refuses to rewrite it because
 // one of its tasks changed (tried && next.Text != msg.Text), bounded follow-up confirmation checks retire the stuck
-// head, alert the owner, and unblock later supervision signals instead of deadlocking forever across restarts.
+// head and unblock later supervision signals instead of deadlocking forever across restarts. The fixture's main
+// conversation is conv1 and no background supervisor is set, so the notice is kept there quietly and not pushed.
 func TestUnconfirmedSupervisionTriedMismatchRetiresAndUnblocksPending(t *testing.T) {
 	oldLimit := supervisionConfirmRetryLimit
 	supervisionConfirmRetryLimit = 2
@@ -123,17 +126,14 @@ func TestUnconfirmedSupervisionTriedMismatchRetiresAndUnblocksPending(t *testing
 	if restarted.relayHasUnresolvedSupervision("conv1") {
 		t.Fatal("unresolved supervision flag stayed true after retiring stuck head")
 	}
+	assertNoSupervisionUnconfirmedPush(t, restarted.lang(ctx), f2)
 	wantBody := i18n.T(restarted.lang(ctx), "assistant-conversations.supervision_delivery_unconfirmed")
-	waitFor(t, "unconfirmed supervision owner alert", func() bool {
-		f2.mu.Lock()
-		defer f2.mu.Unlock()
-		for _, p := range f2.pushes {
-			if p.SessionID == "conv1" && p.Body == wantBody {
-				return true
-			}
-		}
-		return false
-	})
+	if !hasRelayFrom(restarted, "conv1", "conv1", wantBody) {
+		t.Fatalf("unconfirmed notice was not kept for the main conversation: %+v", laterFor(restarted, "conv1"))
+	}
+	if c := cardsToday(t, restarted)[cardRelayRefusal]; c.N != 0 {
+		t.Fatalf("unconfirmed supervision counted a kind-0 card: %+v", c)
+	}
 	logMu.Lock()
 	joined := strings.Join(logs, "\n")
 	logMu.Unlock()
@@ -159,7 +159,8 @@ func TestUnconfirmedSupervisionTriedMismatchRetiresAndUnblocksPending(t *testing
 
 // A logical switch queue and a runtime busy queue use the same queued acceptance contract. Once that exact attempt is
 // accepted, later drains only recheck its transcript: waiting past the old retry limit neither retires it nor sends it
-// again, including across a manager restart. Final completion still requires the non-queued transcript item.
+// again, including across a manager restart. Final completion still requires a transcript item that carries this
+// relay's id. An RPC queued:true with no item does not complete; an absorbed queued_command is a separate case.
 func TestQueuedSupervisionAcceptanceWaitsForTranscript(t *testing.T) {
 	oldLimit, oldDelays := supervisionConfirmRetryLimit, supervisionConfirmDelays
 	supervisionConfirmRetryLimit, supervisionConfirmDelays = 2, nil
@@ -281,7 +282,8 @@ func sentRelayText(t *testing.T, f *fakeHub, to string) string {
 }
 
 // Repeated unconfirmed retries of an unchanged supervision relay stop after supervisionConfirmRetryLimit cycles,
-// retire the stuck head with an owner alert, and never loop indefinitely.
+// retire the stuck head, and never loop indefinitely. The notice goes to the fixture's main conversation (conv1)
+// and is not pushed.
 func TestUnconfirmedSupervisionRetryLoopBoundsAndAlerts(t *testing.T) {
 	oldLimit, oldDelays := supervisionConfirmRetryLimit, supervisionConfirmDelays
 	supervisionConfirmRetryLimit, supervisionConfirmDelays = 2, nil
@@ -332,16 +334,213 @@ func TestUnconfirmedSupervisionRetryLoopBoundsAndAlerts(t *testing.T) {
 	if len(got) != wantTries {
 		t.Fatalf("send attempts = %d (%q), want %d (1 direct + %d bounded retries)", len(got), got, wantTries, supervisionConfirmRetryLimit)
 	}
-	wantBody := i18n.T(s.lang(ctx), "assistant-conversations.supervision_delivery_unconfirmed")
-	waitFor(t, "unconfirmed supervision retry-limit alert", func() bool {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		for _, p := range f.pushes {
-			if p.SessionID == "conv2" && p.Body == wantBody {
-				return true
+	assertNoSupervisionUnconfirmedPush(t, s.lang(ctx), f)
+	if !hasRelayFrom(s, "conv1", "conv2", i18n.T(s.lang(ctx), "assistant-conversations.supervision_delivery_unconfirmed")) {
+		t.Fatalf("unconfirmed notice was not kept for the main conversation: %+v", laterFor(s, "conv1"))
+	}
+	if len(laterFor(s, "conv2")) != 0 {
+		t.Fatalf("notice stayed on the conversation that failed: %+v", laterFor(s, "conv2"))
+	}
+	if c := cardsToday(t, s)[cardRelayRefusal]; c.N != 0 {
+		t.Fatalf("unconfirmed supervision counted a kind-0 card: %+v", c)
+	}
+}
+
+func assertNoSupervisionUnconfirmedPush(t *testing.T, lang i18n.Lang, hubs ...*fakeHub) {
+	t.Helper()
+	want := i18n.T(lang, "assistant-conversations.supervision_delivery_unconfirmed")
+	for _, hub := range hubs {
+		for _, p := range hub.pushed() {
+			if p.Body == want || strings.Contains(p.Body, want) {
+				t.Fatalf("unconfirmed supervision was pushed to the owner: %+v", p)
 			}
 		}
-		return false
+	}
+}
+
+// absorbedQueuedCommandItem is the user item a busy Claude Code conversation writes when it absorbs a
+// supervision send mid-turn: three prompt blocks, no top-level user line, Item.Queued set.
+func absorbedQueuedCommandItem(t *testing.T, sent string, at time.Time) proto.Item {
+	t.Helper()
+	blocks := []map[string]string{
+		{"type": "text", "text": "<persona-context>snapshot</persona-context>"},
+		{"type": "text", "text": prompts.RenderInterject(prompts.Interject{})},
+		{"type": "text", "text": sent},
+	}
+	raw, err := json.Marshal(map[string]any{
+		"type":      "attachment",
+		"uuid":      "absorbed",
+		"timestamp": at.UTC().Format(time.RFC3339Nano),
+		"attachment": map[string]any{
+			"type":        "queued_command",
+			"commandMode": "prompt",
+			"prompt":      blocks,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var meta transcript.Meta
+	items := transcript.ParseLine(1, raw, &meta)
+	if len(items) != 1 || items[0].Role != "user" || items[0].Kind != proto.KindText || !items[0].Queued {
+		t.Fatalf("absorbed queued_command = %+v", items)
+	}
+	if prompts.RelayMessageID(items[0].Text) == "" {
+		t.Fatalf("absorbed queued_command lost its relay id: %q", items[0].Text)
+	}
+	return items[0]
+}
+
+// A supervision message Claude Code absorbs mid-turn as a queued_command counts as delivered. It does not spend
+// another confirmation cycle, does not retire the head as unconfirmed, and does not push the owner.
+func TestAbsorbedQueuedCommandSupervisionCountsAsDelivered(t *testing.T) {
+	oldDelays := supervisionConfirmDelays
+	supervisionConfirmDelays = nil
+	t.Cleanup(func() { supervisionConfirmDelays = oldDelays })
+
+	s, f := newQuietServiceOn(t, &memStore{})
+	t.Cleanup(func() { stopRelayTimer(s, "conv2") })
+	s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
+	ctx := context.Background()
+	conv2 := proto.Session{SessionID: "conv2", MachineID: "server", Assistant: true, Status: proto.StatusIdle}
+	f.setSessions("server",
+		proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
+		conv2,
+	)
+	_, g := directSupervisionTask(t, s, f, "conv2", "Absorbed mid-turn supervision")
+	tries := relayTries(f, "conv2")
+	f.mu.Lock()
+	f.omitSentItems = true // the RPC succeeds and writes no ordinary user line
+	f.mu.Unlock()
+
+	if !s.deliverDigest(ctx, s.settings(ctx), "conv2", []superviseSignal{g}, "", time.Now(), time.Time{}) {
+		t.Fatal("supervision send was not retained for confirmation")
+	}
+	stopRelayTimer(s, "conv2")
+	if q := s.queuedFor("conv2"); q != 1 {
+		t.Fatalf("unconfirmed send was not kept for a later look: queued=%d", q)
+	}
+	if got := triesOf(f, tries); len(got) != 1 {
+		t.Fatalf("sends before the absorbed item = %q, want 1", got)
+	}
+
+	// A different relay id on a queued item is not this attempt.
+	f.setItems(proto.Item{
+		Seq: 1, Role: "user", Kind: proto.KindText, Queued: true, TS: time.Now(),
+		Text: prompts.RelayMessageText("other attempt", &proto.MessageSource{Kind: proto.SourceSupervision}, "relay-other"),
+	})
+	advanceRelayLook(t, s, "conv2", 1)
+	drainRelayTest(t, s, conv2)
+	stopRelayTimer(s, "conv2")
+	if q := s.queuedFor("conv2"); q != 1 {
+		t.Fatalf("a different relay id settled this attempt: queued=%d", q)
+	}
+	if got := triesOf(f, tries); len(got) != 1 {
+		t.Fatalf("a different relay id resent the attempt: %q", got)
+	}
+
+	sent := sentRelayText(t, f, "conv2")
+	f.setItems(absorbedQueuedCommandItem(t, sent, time.Now()))
+	advanceRelayLook(t, s, "conv2", 2)
+	drainRelayTest(t, s, conv2)
+	stopRelayTimer(s, "conv2")
+	if q := s.queuedFor("conv2"); q != 0 {
+		t.Fatalf("absorbed queued_command left the relay queued: %d", q)
+	}
+	if got := triesOf(f, tries); len(got) != 1 {
+		t.Fatalf("absorbed queued_command resent the attempt: %q", got)
+	}
+	assertNoSupervisionUnconfirmedPush(t, s.lang(ctx), f)
+	if c := cardsToday(t, s)[cardRelayRefusal]; c.N != 0 {
+		t.Fatalf("absorbed delivery counted a kind-0 card: %+v", c)
+	}
+}
+
+// A supervision send that never appears in the transcript is retired without a kind-0 owner push. The notice is
+// kept for the main conversation, or for the background supervisor when the recipient is the main conversation.
+func TestUnconfirmedSupervisionHandsNoticeToAnotherConversation(t *testing.T) {
+	oldLimit, oldDelays := supervisionConfirmRetryLimit, supervisionConfirmDelays
+	supervisionConfirmRetryLimit, supervisionConfirmDelays = 1, nil
+	t.Cleanup(func() {
+		supervisionConfirmRetryLimit = oldLimit
+		supervisionConfirmDelays = oldDelays
+	})
+
+	wantBody := func(s *Service) string {
+		return i18n.T(s.lang(context.Background()), "assistant-conversations.supervision_delivery_unconfirmed")
+	}
+	exhaust := func(t *testing.T, s *Service, f *fakeHub, to string) {
+		t.Helper()
+		idle := proto.Session{SessionID: to, MachineID: "server", Assistant: true, Status: proto.StatusIdle}
+		f.setSessions("server", idle)
+		advanceRelayLook(t, s, to, 1)
+		drainRelayTest(t, s, idle)
+		stopRelayTimer(s, to)
+		advanceRelayLook(t, s, to, 2)
+		drainRelayTest(t, s, idle)
+		stopRelayTimer(s, to)
+	}
+
+	t.Run("side conversation to main", func(t *testing.T) {
+		s, f := newQuietServiceOn(t, &memStore{})
+		t.Cleanup(func() { stopRelayTimer(s, "conv2") })
+		s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
+		setSettings(t, s, func(v *Settings) { v.Main = "main-chat" })
+		conv2 := proto.Session{SessionID: "conv2", MachineID: "server", Assistant: true, Status: proto.StatusIdle}
+		f.setSessions("server", conv2)
+		_, g := directSupervisionTask(t, s, f, "conv2", "Unconfirmed side supervision")
+		f.mu.Lock()
+		f.omitSentItems = true
+		f.mu.Unlock()
+		if !s.deliverDigest(context.Background(), s.settings(context.Background()), "conv2", []superviseSignal{g}, "", time.Now(), time.Time{}) {
+			t.Fatal("unconfirmed supervision was not queued")
+		}
+		stopRelayTimer(s, "conv2")
+		exhaust(t, s, f, "conv2")
+		if q := s.queuedFor("conv2"); q != 0 {
+			t.Fatalf("unconfirmed head stayed queued: %d", q)
+		}
+		assertNoSupervisionUnconfirmedPush(t, s.lang(context.Background()), f)
+		if !hasRelayFrom(s, "main-chat", "conv2", wantBody(s)) {
+			t.Fatalf("notice was not kept for main: %+v", laterFor(s, "main-chat"))
+		}
+		if c := cardsToday(t, s)[cardRelayRefusal]; c.N != 0 {
+			t.Fatalf("handed notice counted a kind-0 card: %+v", c)
+		}
+	})
+
+	t.Run("main conversation to background supervisor", func(t *testing.T) {
+		s, f := newQuietServiceOn(t, &memStore{})
+		t.Cleanup(func() { stopRelayTimer(s, "conv2") })
+		s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
+		setSettings(t, s, func(v *Settings) {
+			v.Main = "conv2"
+			v.BackgroundSupervisor = "bg-supervisor"
+		})
+		conv2 := proto.Session{SessionID: "conv2", MachineID: "server", Assistant: true, Status: proto.StatusIdle}
+		f.setSessions("server", conv2)
+		_, g := directSupervisionTask(t, s, f, "conv2", "Unconfirmed main supervision")
+		f.mu.Lock()
+		f.omitSentItems = true
+		f.mu.Unlock()
+		if !s.deliverDigest(context.Background(), s.settings(context.Background()), "conv2", []superviseSignal{g}, "", time.Now(), time.Time{}) {
+			t.Fatal("unconfirmed supervision was not queued")
+		}
+		stopRelayTimer(s, "conv2")
+		exhaust(t, s, f, "conv2")
+		if q := s.queuedFor("conv2"); q != 0 {
+			t.Fatalf("unconfirmed head stayed queued: %d", q)
+		}
+		assertNoSupervisionUnconfirmedPush(t, s.lang(context.Background()), f)
+		if !hasRelayFrom(s, "bg-supervisor", "conv2", wantBody(s)) {
+			t.Fatalf("notice was not kept for the background supervisor: %+v", laterFor(s, "bg-supervisor"))
+		}
+		if len(laterFor(s, "conv2")) != 0 {
+			t.Fatalf("notice stayed on the conversation that failed: %+v", laterFor(s, "conv2"))
+		}
+		if c := cardsToday(t, s)[cardRelayRefusal]; c.N != 0 {
+			t.Fatalf("handed notice counted a kind-0 card: %+v", c)
+		}
 	})
 }
 

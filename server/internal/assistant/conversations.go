@@ -1582,7 +1582,7 @@ func (s *Service) drainRelays(machine string, list []proto.Session) {
 			refused, stays := false, false
 			var then func(context.Context)
 			if confirmExhausted {
-				s.logf("relay to %s: supervision send unconfirmed after %d confirmation cycle(s); retiring stuck queue head and alerting owner", short(id), msg.ConfirmFails)
+				s.logf("relay to %s: supervision send unconfirmed after %d confirmation cycle(s); retiring stuck queue head", short(id), msg.ConfirmFails)
 				then = func(ctx context.Context) {
 					s.markRelayTaskResultOutcome(ctx, msg, taskResultUnconfirmed)
 					s.reportSupervisionUnconfirmed(ctx, machine, id)

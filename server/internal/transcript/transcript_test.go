@@ -612,6 +612,43 @@ func TestFirstUserFromContentBlocks(t *testing.T) {
 	}
 }
 
+// A busy Claude Code turn absorbs a supervision send as a queued_command whose prompt is three blocks.
+// The relay id in the message-source block survives the snapshot and the interjection, and the item stays queued.
+func TestQueuedCommandSupervisionKeepsRelayID(t *testing.T) {
+	const relayID = "relay-ef32e35ccac983c49fc6771c"
+	sent := prompts.RelayMessageText("supervision digest", &proto.MessageSource{Kind: proto.SourceSupervision}, relayID)
+	blocks := []map[string]string{
+		{"type": "text", "text": "<persona-context>snapshot</persona-context>"},
+		{"type": "text", "text": prompts.RenderInterject(prompts.Interject{})},
+		{"type": "text", "text": sent},
+	}
+	raw, err := json.Marshal(map[string]any{
+		"type":      "attachment",
+		"uuid":      "absorbed",
+		"timestamp": "2026-12-01T11:58:55.211Z",
+		"attachment": map[string]any{
+			"type":        "queued_command",
+			"commandMode": "prompt",
+			"delivery_id": "8d5488aa-5a8d-49cb-be73-403925f81bab",
+			"prompt":      blocks,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var meta Meta
+	items := ParseLine(1, raw, &meta)
+	if len(items) != 1 || items[0].Role != "user" || items[0].Kind != proto.KindText || !items[0].Queued {
+		t.Fatalf("items = %+v", items)
+	}
+	if got := prompts.RelayMessageID(items[0].Text); got != relayID {
+		t.Fatalf("relay id = %q, want %q\ntext: %s", got, relayID, items[0].Text)
+	}
+	if items[0].ClientMsgID != "" {
+		t.Fatalf("runtime delivery_id became ClientMsgID %q", items[0].ClientMsgID)
+	}
+}
+
 func TestQueuedInputShowsAsUserText(t *testing.T) {
 	var m Meta
 	items := ParseLine(1, []byte(`{"type":"attachment","uuid":"a","attachment":{"type":"queued_command","prompt":"顺便修一下这个","commandMode":"prompt","origin":{"kind":"human"}}}`), &m)

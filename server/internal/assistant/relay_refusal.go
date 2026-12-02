@@ -313,15 +313,41 @@ func (s *Service) reportRelayRefused(ctx context.Context, machine, to, tool, cod
 		Title: i18n.T(lang, "assistant-conversations.relay_delivery_failed"), Body: i18n.T(lang, relayRefusedBody(tool, code), args)})
 }
 
-// reportSupervisionUnconfirmed pushes the owner when an unconfirmed supervision relay exhausts its confirmation
-// retries and is retired so newer supervision digests can deliver without manual intervention.
+// supervisionUnconfirmedTarget is who hears that a supervision send could not be confirmed. It reuses
+// nonOwnerCardTarget: the open task's supervisor when that is a different conversation, the background
+// supervisor when the recipient is the main conversation, otherwise the main conversation. Empty means
+// none is configured. The owner's phone is never a target; this notice is not one of the six card kinds.
+func (s *Service) supervisionUnconfirmedTarget(ctx context.Context, machine, to string) string {
+	target, _ := s.nonOwnerCardTarget(ctx, machine, to)
+	return target
+}
+
+// reportSupervisionUnconfirmed tells a conversation that can act when an unconfirmed supervision relay
+// exhausts its confirmation retries and is retired, so newer supervision digests can deliver. The notice
+// is kept quietly (keepRelayLater), the same hand-off a failed scheduled run uses. It is not pushed: an
+// unconfirmed delivery is not one of the six kinds, and a failed keep does not fall through to a push.
 func (s *Service) reportSupervisionUnconfirmed(ctx context.Context, machine, to string) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
 	lang := s.lang(ctx)
-	s.push(withCard(ctx, cardRelayRefusal), Notification{DeviceID: machine, SessionID: to,
-		Title: i18n.T(lang, "assistant-conversations.relay_delivery_failed"),
-		Body:  i18n.T(lang, "assistant-conversations.supervision_delivery_unconfirmed")})
+	title := i18n.T(lang, "assistant-conversations.relay_delivery_failed")
+	body := i18n.T(lang, "assistant-conversations.supervision_delivery_unconfirmed")
+	target := s.supervisionUnconfirmedTarget(ctx, machine, to)
+	if target == "" {
+		s.logf("relay to %s: supervision send unconfirmed; no conversation is configured to take the notice", short(to))
+		return
+	}
+	if _, ok := s.keepRelayLater(target, relayMsg{
+		From:      to,
+		FromTitle: title,
+		Tool:      cardRelayRefusal,
+		Text:      title + "\n" + body,
+		At:        time.Now().UTC(),
+	}); !ok {
+		s.logf("relay to %s: supervision send unconfirmed; the notice for %s could not be kept", short(to), short(target))
+		return
+	}
+	s.publish(ctx)
 }
 
 // relayRefusedBody is the key of the push's text when a message of kind tool is refused for good with code.
