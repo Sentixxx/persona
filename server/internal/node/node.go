@@ -267,25 +267,26 @@ type Node struct {
 	livePhases          livePhases // a Persona conversation's wait before its first words (assistant_live_phase.go)
 	toolViews           toolViewTracker
 	// profileSeedMu orders a new/empty assistant profile's hook seed across concurrent starts of one launcher.
-	profileSeedMu sync.Mutex
-	hooks         *hookTurns  // per-session turn counters from Persona's hooks (hookturn.go)
-	live          liveReplies // the replies Claude is showing, from its MessageDisplay hook (livereply.go)
-	bgWait        bgWatch     // whether background commands only wait (bgwait.go)
-	codices       *codexRegistry
-	oldCache      map[string]oldCodexLookup // opaque-id hits and misses, bounded by directory stamps and a one-minute TTL
-	takeovers     codexTakeovers
-	usageWin      usageWindowsState // subscription rate-limit windows (usagewindows.go, #2432)
-	machineID     string
-	sends         sentLog           // recent client_msg_ids (sendsafe.go)
-	channelStarts channelStartBook  // receipts for plugin-channel first turns
-	echoes        echoLog           // sends tied to their transcript lines (echo.go)
-	typing        typingLocks       // one send at a time per session (sendsafe_turns.go)
-	recovery      typingLocks       // guarded resumes and user closures; first-message delivery takes typing independently
-	sendOrder     sendQueue         // sends waiting for a start, in the order they came (sendsafe_turns.go)
-	cx            codexCards        // Codex questions and approvals listed to the hub (codexask.go)
-	kept          map[string]bool   // sessions always listed (node.configure keep_sessions)
-	forked        map[string]bool   // sessions "Branch to new chat" made (fork.go): listed however short they are
-	roundForks    map[string]string // forked background supervision round session id -> base supervisor id (assistant_round.go)
+	profileSeedMu   sync.Mutex
+	hooks           *hookTurns  // per-session turn counters from Persona's hooks (hookturn.go)
+	live            liveReplies // the replies Claude is showing, from its MessageDisplay hook (livereply.go)
+	bgWait          bgWatch     // whether background commands only wait (bgwait.go)
+	codices         *codexRegistry
+	oldCache        map[string]oldCodexLookup // opaque-id hits and misses, bounded by directory stamps and a one-minute TTL
+	takeovers       codexTakeovers
+	claudeTakeovers claudeTakeovers
+	usageWin        usageWindowsState // subscription rate-limit windows (usagewindows.go, #2432)
+	machineID       string
+	sends           sentLog           // recent client_msg_ids (sendsafe.go)
+	channelStarts   channelStartBook  // receipts for plugin-channel first turns
+	echoes          echoLog           // sends tied to their transcript lines (echo.go)
+	typing          typingLocks       // one send at a time per session (sendsafe_turns.go)
+	recovery        typingLocks       // guarded resumes and user closures; first-message delivery takes typing independently
+	sendOrder       sendQueue         // sends waiting for a start, in the order they came (sendsafe_turns.go)
+	cx              codexCards        // Codex questions and approvals listed to the hub (codexask.go)
+	kept            map[string]bool   // sessions always listed (node.configure keep_sessions)
+	forked          map[string]bool   // sessions "Branch to new chat" made (fork.go): listed however short they are
+	roundForks      map[string]string // forked background supervision round session id -> base supervisor id (assistant_round.go)
 	// ccPlugins: Persona's Claude Code plugin in the sessions outside Persona's terminals that loaded it (ccplugin.go).
 	ccPlugins ccPluginRegistry
 	// uncertainResumes: resumes whose outcome was uncertain, which the assistant's next resume waits out
@@ -1020,6 +1021,9 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 	}
 	if method == codexTakeoverPrepare || method == codexTakeoverCommit {
 		return n.codexTakeoverCall(ctx, method, params)
+	}
+	if method == proto.ClaudeTakeoverPrepare || method == proto.ClaudeTakeoverCommit {
+		return n.claudeTakeoverCall(ctx, method, params)
 	}
 	var p struct {
 		Path                    string             `json:"path"`
@@ -2178,7 +2182,11 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			}()
 		}
 		if p.ResumeSessionID != "" && p.Host == "" {
-			p.Host = n.startKind(n.withResumeHost(ctx, p.ResumeSessionID))
+			resumeCtx, err := n.forkTerminal(n.withResumeHost(ctx, p.ResumeSessionID), p.ResumeSessionID)
+			if err != nil {
+				return nil, err
+			}
+			p.Host = n.startKind(resumeCtx)
 		}
 		var work workStartOptions
 		if method == devicewire.MethodStartWorkSession {

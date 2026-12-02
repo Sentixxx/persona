@@ -481,8 +481,7 @@ func (n *Node) claudeProcessEnv(base []string, dir string) []string {
 	return identity.Environment(base, "CLAUDE_CONFIG_DIR="+dir)
 }
 
-// Terminal Agents keep launcherCommand unchanged; only this assistant start
-// overrides a shell's default after startup, using its saved selection.
+// launcherCommandIn overrides the shell's profile for an assistant start or a terminal resuming a pinned profile.
 func (n *Node) launcherCommandIn(name, dir string, q func(string) string) string {
 	if proto.IsExternalLauncher(name) {
 		return "false" // external starts bypass shell command construction entirely

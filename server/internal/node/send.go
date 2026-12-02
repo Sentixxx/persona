@@ -241,6 +241,10 @@ func (n *Node) sendLocked(ctx context.Context, id, text string, images []proto.I
 		if handled, err := n.sendThroughDesktopApp(ctx, id, text, images); handled {
 			return err
 		}
+		ctx, err = n.forkTerminal(ctx, id)
+		if err != nil {
+			return err
+		}
 		// A session continuing in a runtime is taken over there (runtimecontrol.go).
 		if _, ok := engineRuntimes[n.startKind(ctx)]; ok {
 			return n.continueInRuntime(ctx, id, text, images, opts.ClientMsgID)

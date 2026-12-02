@@ -10,11 +10,14 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/transcript"
 )
 
 // Forking a conversation ("Branch to New Chat", #2137): a new Claude Code session that knows the conversation up to one of its
@@ -37,7 +40,12 @@ func (n *Node) forkable(s proto.Session) bool {
 		return t != "" && (s.Agent == "" || s.Agent == "claude") &&
 			!n.runtimeAssistant(s.SessionID) && n.claudeTranscript(t, false) != ""
 	}
-	if _, codex := n.codexSource(s.SessionID); codex || s.SourceKind != "" || (s.Agent != "" && s.Agent != "claude") || !validID(s.SessionID) || n.runtimeAssistant(s.SessionID) {
+	switch s.SourceKind {
+	case "", proto.SourceClaudeTerminal, proto.SourceClaudeDesktop, proto.SourceClaudeBg:
+	default:
+		return false
+	}
+	if _, codex := n.codexSource(s.SessionID); codex || (s.Agent != "" && s.Agent != "claude") || !validID(s.SessionID) || n.runtimeAssistant(s.SessionID) {
 		return false
 	}
 	return n.claudeTranscript(s.SessionID, false) != ""
@@ -64,8 +72,8 @@ func (n *Node) claudeTranscript(id string, look bool) string {
 	return p
 }
 
-// fork copies session id's transcript up to the turn of item at (a transcript item id, "<uuid>#<n>"; empty: all of
-// it) into a new session and returns the new session's id.
+// fork copies session id's transcript up to the turn of item at (a transcript item id, "<uuid>#<n>"). An empty at
+// copies the latest persisted turn, excluding an open turn still being written by an external process.
 func (n *Node) fork(ctx context.Context, id, at string) (string, error) {
 	if h, _, _ := n.runtimes.belongs(id); h != nil {
 		s, ok := h.row(id)
@@ -80,19 +88,42 @@ func (n *Node) fork(ctx context.Context, id, at string) (string, error) {
 		return "", fmt.Errorf("invalid session id %q", id)
 	}
 	a, live := n.agent(id)
+	st, recorded := n.state.get(id)
 	src := n.claudeTranscript(id, true)
-	if src == "" || !n.forkable(proto.Session{SessionID: id, Agent: a.Agent}) {
+	if src == "" || !n.forkable(proto.Session{SessionID: id, Agent: a.Agent, IsSubagent: st.IsSubagent}) {
 		return "", refusal("fork_unsupported", "这个会话不能分支：只支持 Claude Code 的会话", nil)
+	}
+	file, err := os.Lstat(src)
+	if err != nil || !file.Mode().IsRegular() {
+		return "", refusal("fork_unsupported", i18n.Err("claude-takeover.fork_transcript").Error(), nil)
+	}
+	m := n.meta(src, file)
+	var outside claudeProc
+	if !live {
+		outside, _ = n.liveClaudeByIDIn(id, nil)
+		if outside.Spare || outside.ParkedJobID != "" {
+			outside = claudeProc{}
+		}
+	}
+	profile := claudeTranscriptProfile(src)
+	desktop := m.surface == transcript.SurfaceDesktop || desktopEntrypoint(outside.Entrypoint)
+	var desktopCwd string
+	if desktop && outside.Cwd == "" && n.sessionScope == nil {
+		desktopCwd = readClaudeDesktopIndex(n.home).about[id].cwd
+	}
+	cwd := claudeTranscriptCwd(src, st.Cwd, outside.Cwd, m.start, m.cwd, desktopCwd)
+	knownProject := outside.pid != 0 || desktop
+	if !n.sessionScopeAllows(cwd) || n.listBlocked(id, firstNonEmpty(cwd, st.Cwd, m.cwd)) ||
+		knownProject && (profile == "" || cwd == "") {
+		return "", refusal("fork_unsupported", i18n.Err("claude-takeover.fork_project").Error(), nil)
 	}
 	uuid, _, _ := strings.Cut(at, "#")
 	newID := newUUID()
 	dst := filepath.Join(filepath.Dir(src), newID+".jsonl")
-	var title, first string
-	if st, err := os.Stat(src); err == nil {
-		m := n.meta(src, st)
-		title, first = m.title, m.first
-	}
-	whole, err := copyTranscriptUntil(src, dst, id, newID, uuid, forkTitle(title, first))
+	// Outside sessions can still be writing without any of our hooks. Use only a completed turn when their
+	// registry does not show them at rest. A stable size bounds the copy even if a new append arrives during it.
+	outstandingTurn := outside.pid != 0 && outside.Status != "idle" && outside.Status != "shell"
+	whole, err := copyTranscriptUntil(src, dst, id, newID, uuid, forkTitle(m.title, m.first), file, outstandingTurn)
 	if err != nil {
 		return "", err
 	}
@@ -101,21 +132,33 @@ func (n *Node) fork(ctx context.Context, id, at string) (string, error) {
 		_ = os.Remove(dst)
 		return "", refusal("fork_turn_running", "这一轮还没做完，等它停下再分支", nil)
 	}
-	if st, ok := n.state.get(id); ok { // resumed with what the original ran on: launcher, directory, model
-		// A guest conversation's branch is one too (assistant_guest.go); an assistant branch keeps its origin/profile metadata.
-		next := sessionState{Launcher: st.Launcher, Cwd: st.Cwd, Model: st.Model, ModelFingerprint: st.ModelFingerprint, ModelEffort: st.ModelEffort, Guest: st.Guest}
-		if identity.IsAssistantDir(st.Cwd) || n.isAssistantSession(id) {
-			next.Origin, next.OriginKnown = st.Origin, st.OriginKnown
-			next.SupervisionInstructions = st.SupervisionInstructions
-			next.ConfigDir = st.ConfigDir
-			next.FollowsSetting = st.FollowsSetting
-		}
-		n.state.put(newID, next)
-	} else {
-		n.state.put(newID, sessionState{StartedAt: time.Now().UTC()})
+	// Reuse the original transcript's profile, even if the computer now starts plain Claude through another one.
+	next := sessionState{Launcher: st.Launcher, Cwd: st.Cwd, Model: st.Model, ModelFingerprint: st.ModelFingerprint, ModelEffort: st.ModelEffort, Guest: st.Guest, ConfigDir: st.ConfigDir}
+	if identity.IsAssistantDir(st.Cwd) || n.isAssistantSession(id) {
+		next.Origin, next.OriginKnown = st.Origin, st.OriginKnown
+		next.SupervisionInstructions = st.SupervisionInstructions
+		next.FollowsSetting = st.FollowsSetting
+	} else if (!live || next.ConfigDir != "") && cwd != "" && profile != "" {
+		launcher, _ := n.resumeLauncher(st, id, sendOpts{})
+		next.Launcher, _ = terminalLauncher(launcher, newID)
+		next.Cwd, next.ConfigDir = cwd, profile
+		next.Model = firstNonEmpty(st.Model, m.model)
+		next.AppMode, next.AppEffort = n.currentModes(id, m)
+		next.AppModeExplicit = next.AppMode != ""
+	} else if !recorded {
+		next.StartedAt = time.Now().UTC()
 	}
+	n.state.put(newID, next)
 	n.forkMade(newID, dst)
 	return newID, nil
+}
+
+// Terminal-profile forks continue with the managed terminal even when the machine's default engine is a runtime.
+func (n *Node) forkTerminal(ctx context.Context, id string) (context.Context, error) {
+	if st, ok := n.state.get(id); ok && st.ConfigDir != "" && n.freshFork(id) && !n.isAssistantSession(id) {
+		return n.takeoverHost(ctx)
+	}
+	return ctx, nil
 }
 
 // forkRuntime delegates to a runtime that can fork, or copies the Claude transcript it names (#6298). The copy is of that
@@ -152,7 +195,7 @@ func (n *Node) forkRuntime(ctx context.Context, s proto.Session, at string) (str
 	if st, err := os.Stat(src); err == nil {
 		first = n.meta(src, st).first
 	}
-	whole, err := copyTranscriptUntil(src, dst, t, newID, uuid, forkTitle(s.Title, first))
+	whole, err := copyTranscriptUntil(src, dst, t, newID, uuid, forkTitle(s.Title, first), nil, false)
 	if err != nil {
 		return "", err
 	}
@@ -263,12 +306,23 @@ func forkTitle(title, first string) string {
 // end of the turn the line with uuid is in: the line before the next prompt the user typed. An empty uuid copies every
 // line. A title adds a custom-title line, the name /rename would give it. whole: the copy ran to the end of src (the
 // turn may still be going on). Lines are copied as they are, only the id swapped, so nothing else in them changes.
-func copyTranscriptUntil(src, dst, oldID, newID, uuid, title string) (whole bool, err error) {
+func copyTranscriptUntil(src, dst, oldID, newID, uuid, title string, snapshot os.FileInfo, settledOnly bool) (whole bool, err error) {
 	in, err := os.Open(src)
 	if err != nil {
 		return false, err
 	}
 	defer in.Close()
+	info, err := in.Stat()
+	if err != nil {
+		return false, err
+	}
+	limit := info.Size()
+	if snapshot != nil {
+		if !os.SameFile(info, snapshot) || limit < snapshot.Size() {
+			return false, claudeTakeoverRefusal("changed")
+		}
+		limit = snapshot.Size()
+	}
 	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return false, err
@@ -281,10 +335,12 @@ func copyTranscriptUntil(src, dst, oldID, newID, uuid, title string) (whole bool
 		}
 	}()
 	w := bufio.NewWriterSize(out, 1<<16)
-	r := bufio.NewReaderSize(in, 1<<16)
+	r := bufio.NewReaderSize(io.LimitReader(in, limit), 1<<16)
 	found := uuid == ""
-	lines := 0
-	oldKey, newKey := []byte(`"sessionId":"`+oldID+`"`), []byte(`"sessionId":"`+newID+`"`)
+	var offset, settled, targetEnd int64
+	var hasPrompt bool
+	oldKey := regexp.MustCompile(`("sessionId"[ \t]*:[ \t]*)"` + regexp.QuoteMeta(oldID) + `"`)
+	newKey := []byte(`${1}"` + newID + `"`)
 	whole = true
 	for {
 		line, err := r.ReadBytes('\n')
@@ -298,24 +354,53 @@ func copyTranscriptUntil(src, dst, oldID, newID, uuid, title string) (whole bool
 		if json.Unmarshal(line, &e) != nil {
 			continue
 		}
-		if found && uuid != "" && typedPrompt(e) {
+		prompt := (settledOnly || uuid != "") && typedPrompt(e)
+		if found && uuid != "" && prompt {
 			whole = false
 			break // the next turn starts here
 		}
-		if !found && string(e["uuid"]) == `"`+uuid+`"` {
+		match := !found && string(e["uuid"]) == `"`+uuid+`"`
+		if match {
 			found = true
 		}
-		line = bytes.ReplaceAll(line, oldKey, newKey)
-		if _, err := w.Write(line); err != nil {
+		if settledOnly && prompt {
+			if hasPrompt {
+				settled = offset // Older Claude transcripts may have no explicit turn-close records.
+			}
+			hasPrompt = true
+		}
+		n, err := w.Write(oldKey.ReplaceAll(line, newKey))
+		if err != nil {
 			return false, err
 		}
-		lines++
+		offset += int64(n)
+		if match {
+			targetEnd = offset
+		}
+		if settledOnly && claudeForkTurnClosed(e) {
+			settled = offset
+		}
 	}
 	if !found {
 		return false, refusal("fork_item_missing", "找不到要分支的那条消息", nil)
 	}
-	if lines == 0 {
+	if offset == 0 {
 		return false, errors.New("the conversation is empty")
+	}
+	if settledOnly && whole && settled < offset {
+		if settled == 0 || targetEnd > settled {
+			return false, refusal("fork_turn_running", i18n.Err("claude-takeover.fork_turn_running").Error(), nil)
+		}
+		if err := w.Flush(); err != nil {
+			return false, err
+		}
+		if err := out.Truncate(settled); err != nil {
+			return false, err
+		}
+		if _, err := out.Seek(settled, io.SeekStart); err != nil {
+			return false, err
+		}
+		whole = false
 	}
 	if title != "" {
 		b, _ := json.Marshal(map[string]string{"type": "custom-title", "customTitle": title, "sessionId": newID})
@@ -331,6 +416,23 @@ func copyTranscriptUntil(src, dst, oldID, newID, uuid, title string) (whole bool
 	}
 	ok = true
 	return whole, nil
+}
+
+func claudeForkTurnClosed(e map[string]json.RawMessage) bool {
+	if string(e["isSidechain"]) == "true" {
+		return false
+	}
+	switch string(e["type"]) {
+	case `"system"`:
+		return string(e["subtype"]) == `"turn_duration"` || string(e["subtype"]) == `"compact_boundary"`
+	case `"assistant"`:
+		var message struct {
+			StopReason string `json:"stop_reason"`
+		}
+		return json.Unmarshal(e["message"], &message) == nil && (message.StopReason == "end_turn" || message.StopReason == "stop_sequence")
+	default:
+		return false
+	}
 }
 
 // assistantBusy: id is an assistant conversation answering right now.

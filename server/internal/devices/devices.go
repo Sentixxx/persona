@@ -728,6 +728,9 @@ func (d *Devices) callNode(ctx context.Context, p devicewire.NodeCall) (json.Raw
 	if strings.HasPrefix(p.Method, "session.codex.takeover.") {
 		return nil, &rpc.Error{Code: "user_confirmation_required", Message: i18n.Err("codex-takeover.user_only").Error()}
 	}
+	if strings.HasPrefix(p.Method, "session.claude.takeover.") {
+		return nil, &rpc.Error{Code: "user_confirmation_required", Message: i18n.Err("claude-takeover.user_only").Error()}
+	}
 	if strings.HasPrefix(p.Method, "net.") {
 		return nil, errReservedNetMethod
 	}
@@ -935,7 +938,7 @@ func (d *Devices) Notify(p devicewire.NodeEvent) {
 			return // correlation is optional, but an invalid id must never consume the machine's note budget
 		}
 	}
-	if strings.HasPrefix(p.Event, "session.codex.takeover.") {
+	if strings.HasPrefix(p.Event, "session.codex.takeover.") || strings.HasPrefix(p.Event, "session.claude.takeover.") {
 		return
 	}
 	if hubEventBlocked(p.Event, p.Params) {

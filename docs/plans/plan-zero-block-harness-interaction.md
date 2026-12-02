@@ -85,6 +85,7 @@ The **Zero-Block Architecture** guarantees that user interactions (viewing progr
                                       v
 +---------------------------------------------------------------------------------+
 | Wave 2: Unified Cross-Harness Capabilities (Planned)                            |
+| - Claude: Lossless Fork and confirmed managed-terminal Takeover (#21063)      |
 | - Unified Elicitation across Claude, Codex, and AGY                             |
 | - Consistent plan approval and modification feedback                            |
 | - Deep terminal input and queue resilience                                      |
@@ -100,6 +101,10 @@ The **Zero-Block Architecture** guarantees that user interactions (viewing progr
 ```
 
 ---
+
+**Wave 2 Claude (#21063).** Server and Web support Fork from the latest settled transcript turn of an external, Desktop,
+background, or stopped Claude session. Takeover moves the same session to a managed terminal after confirmation. If the
+original writer cannot be stopped safely, the Web action offers a Fork. Native clients keep their existing session controls.
 
 ## Exclusive File Boundaries & Per-Package Ownership
 

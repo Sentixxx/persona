@@ -651,6 +651,7 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 			s.WorkspaceCwd = n.sessionWorkspaceCwd(s.Cwd)
 			fillGitPlace(s)            // project, worktree and branch for the apps' tree (gitplace.go)
 			s.CanFork = n.forkable(*s) // "Branch to New Chat" (fork.go)
+			n.claudeTakeoverRow(s)
 		}
 		if j != i {
 			out[j] = *s

@@ -44,6 +44,7 @@ type agentLaunch struct {
 	TaskInstructions                 string
 	Agent                            string // "claude" (empty means claude), "codex", "traex", "pi"
 	Launcher, Settings, Hooks, Model string
+	ConfigDir                        string // a pinned Claude profile for a fork or takeover
 	managed                          bool   // a refresh must run through personad launch even if a later catalog omits it
 	Effort                           string // a work agent's explicit effort, empty for its default
 	// Mode is the permission mode the agent resumes in: an agy's (agyModeFlags), and a Claude's that Persona started in
@@ -70,8 +71,14 @@ type claudeLaunch = agentLaunch
 // quoting with q.
 func (n *Node) claudeCommandLine(spec claudeLaunch, args string, q func(string) string) string {
 	launcher := n.launcherCommandQ(spec.Launcher, q)
+	if spec.ConfigDir != "" {
+		launcher = n.launcherCommandIn(spec.Launcher, spec.ConfigDir, q)
+	}
 	if spec.managed {
 		launcher = q(n.bin) + " launch " + spec.Launcher
+		if spec.ConfigDir != "" {
+			launcher = commandInProfile(launcher, spec.ConfigDir, q)
+		}
 	}
 	cmd := launcher + " " + args
 	for _, dir := range spec.AdditionalDirs {
@@ -575,8 +582,12 @@ func (n *Node) backfillResume(agents []host.Agent) {
 		for _, w := range work {
 			var spec agentLaunch
 			if w.kind == "claude" || w.kind == "" {
-				settings, hooks := n.claudeStartSettings(ctx, w.st.Launcher, "claude", w.st.Cwd)
-				spec = agentLaunch{Agent: w.kind, Launcher: w.st.Launcher, Settings: settings, Hooks: hooks, Display: n.liveRepliesPlugin(hooks),
+				var profile []string
+				if w.st.ConfigDir != "" {
+					profile = []string{w.st.ConfigDir}
+				}
+				settings, hooks := n.claudeStartSettings(ctx, w.st.Launcher, "claude", w.st.Cwd, profile...)
+				spec = agentLaunch{Agent: w.kind, Launcher: w.st.Launcher, ConfigDir: w.st.ConfigDir, Settings: settings, Hooks: hooks, Display: n.liveRepliesPlugin(hooks),
 					TaskInstructionFile: w.st.TaskInstructionFile, Model: n.claudeModelArg(w.st.Launcher, w.st.Model), Effort: w.st.ModelEffort, Plugins: n.claudeLoadsPlugins(ctx), ID: w.id,
 					Mode: backfillMode(w.kind, w.st), PlanThen: backfillPlanThen(w.kind, w.st)}
 			} else {

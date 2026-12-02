@@ -192,6 +192,13 @@ func (n *Node) decorateClaudeDesktop(s *proto.Session, index claudeDesktopIndex,
 	}
 	about, indexed := index.about[s.SessionID]
 	pendingImport := n.pendingClaudeDesktopImport(s.SessionID, index)
+	if !indexed && !pendingImport && s.SourceKind == "" && s.AgentSurface == transcript.SurfaceDesktop && n.state != nil {
+		if st, ok := n.state.get(s.SessionID); ok && st.ConfigDir != "" && st.Launcher != claudeDesktopLauncher {
+			// A fork of a Desktop transcript retains the historical entrypoint in its copied lines.
+			s.AgentSurface = ""
+			return
+		}
+	}
 	if !indexed && !pendingImport && s.SourceKind != proto.SourceClaudeDesktop && s.AgentSurface != transcript.SurfaceDesktop {
 		return
 	}
