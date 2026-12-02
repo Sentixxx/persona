@@ -241,41 +241,12 @@ func callsIdent(body *ast.BlockStmt, name string) bool {
 	return found
 }
 
-// TestDBTxBoundaryGuardProduction enforces R1/R2 across all production files in internal/db
-// and internal/assistant/externalsourcestore, and verifies banned legacy symbols are absent
-// across the entire server/internal tree.
-func TestDBTxBoundaryGuardProduction(t *testing.T) {
-	dirs := []string{
-		filepath.Join("..", "db"),
-		filepath.Join("..", "assistant", "externalsourcestore"),
-	}
+// scanDBTxBoundary checks transaction and row callbacks in db, externalsourcestore,
+// and every package under assistant/task. It checks for banned wrappers throughout internal.
+func scanDBTxBoundary(internalRoot string) ([]dbTxBoundaryViolation, error) {
 	fset := token.NewFileSet()
 	files := map[string]*ast.File{}
-	for _, dir := range dirs {
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			t.Fatalf("read %s: %v", dir, err)
-		}
-		for _, e := range entries {
-			if e.IsDir() || !strings.HasSuffix(e.Name(), ".go") || strings.HasSuffix(e.Name(), "_test.go") {
-				continue
-			}
-			full := filepath.Join(dir, e.Name())
-			parsed, err := parser.ParseFile(fset, full, nil, 0)
-			if err != nil {
-				t.Fatalf("parse %s: %v", full, err)
-			}
-			files[filepath.ToSlash(full)] = parsed
-		}
-	}
-
-	violations := checkDBTxBoundaryAST(fset, files)
-	for _, v := range violations {
-		t.Errorf("[%s] %s:%d: %s", v.Rule, v.File, v.Line, v.Msg)
-	}
-
-	// Ensure banned re-entrant wrappers do not exist anywhere in server/internal production code.
-	internalRoot := filepath.Join("..")
+	var violations []dbTxBoundaryViolation
 	err := filepath.WalkDir(internalRoot, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -293,24 +264,53 @@ func TestDBTxBoundaryGuardProduction(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		text := string(raw)
+		rel, err := filepath.Rel(internalRoot, path)
+		if err != nil {
+			return err
+		}
+		name := filepath.ToSlash(rel)
+		source := string(raw)
 		for _, sym := range bannedReentrantSymbols {
-			if strings.Contains(text, sym) {
-				t.Errorf("[db-banned-symbol] %s still references removed symbol %s", filepath.ToSlash(path), sym)
+			if offset := strings.Index(source, sym); offset >= 0 {
+				violations = append(violations, dbTxBoundaryViolation{
+					Rule: "db-banned-symbol",
+					File: name,
+					Line: 1 + strings.Count(source[:offset], "\n"),
+					Msg:  "still references removed symbol " + sym,
+				})
 			}
+		}
+		dir := filepath.ToSlash(filepath.Dir(rel))
+		if dir == "db" || dir == "assistant/externalsourcestore" || under(dir, "assistant/task") {
+			parsed, err := parser.ParseFile(fset, path, raw, 0)
+			if err != nil {
+				return err
+			}
+			files[name] = parsed
 		}
 		return nil
 	})
 	if err != nil {
+		return nil, err
+	}
+	return append(violations, checkDBTxBoundaryAST(fset, files)...), nil
+}
+
+func TestDBTxBoundaryGuardProduction(t *testing.T) {
+	violations, err := scanDBTxBoundary("..")
+	if err != nil {
 		t.Fatalf("walk server/internal: %v", err)
+	}
+	for _, v := range violations {
+		t.Errorf("[%s] internal/%s:%d: %s", v.Rule, v.File, v.Line, v.Msg)
 	}
 }
 
-// TestDBTxBoundaryGuardCatchesPlantedViolations proves with planted negative cases that every
-// R1/R2 rule catches violations 100% deterministically while accepting compliant patterns.
+// TestDBTxBoundaryGuardCatchesPlantedViolations exercises the production scan
+// with both prohibited and allowed callback patterns.
 func TestDBTxBoundaryGuardCatchesPlantedViolations(t *testing.T) {
 	planted := map[string]string{
-		"bad_with_no_tx.go": `package db
+		"db/bad_with_no_tx.go": `package db
 import (
 	"context"
 	"github.com/jackc/pgx/v5"
@@ -319,7 +319,7 @@ func (d *DB) WithLeakyLock(ctx context.Context, fn func() error) error {
 	return d.Transaction(ctx, func(tx pgx.Tx) error { return fn() })
 }
 `,
-		"bad_guard_with_ctx.go": `package db
+		"assistant/task/events/store/bad_guard_with_ctx.go": `package store
 import (
 	"context"
 	"github.com/jackc/pgx/v5"
@@ -328,7 +328,7 @@ func (d *DB) SaveWithCtxGuard(ctx context.Context, guard func(context.Context) e
 	return d.Transaction(ctx, func(tx pgx.Tx) error { return guard(ctx) })
 }
 `,
-		"bad_rows_callback.go": `package db
+		"assistant/task/bad_rows_callback.go": `package task
 import "context"
 func (d *DB) StreamItems(ctx context.Context, each func([]byte) error) error {
 	rows, err := d.pool.Query(ctx, "SELECT data FROM t")
@@ -340,11 +340,11 @@ func (d *DB) StreamItems(ctx context.Context, each func([]byte) error) error {
 	return rows.Err()
 }
 `,
-		"bad_banned_name.go": `package db
+		"assistant/bad_banned_name.go": `package assistant
 import "context"
 func (d *DB) WithTodoRecoverySweep(ctx context.Context, fn func() error) error { return fn() }
 `,
-		"good_compliant.go": `package db
+		"assistant/task/events/good_compliant.go": `package events
 import (
 	"bytes"
 	"context"
@@ -369,17 +369,27 @@ func (d *DB) SafeOwnedItems(ctx context.Context, each func([]byte) error) error 
 `,
 	}
 
-	fset := token.NewFileSet()
-	parsed := map[string]*ast.File{}
+	// The AST scan excludes neighboring packages, test files, and testdata.
+	bad := planted["assistant/task/bad_rows_callback.go"]
+	planted["assistant/taskrunner/outside.go"] = bad
+	planted["assistant/task/events/ignored_test.go"] = bad
+	planted["assistant/task/testdata/ignored.go"] = bad
+
+	root := t.TempDir()
 	for name, src := range planted {
-		f, err := parser.ParseFile(fset, name, src, 0)
-		if err != nil {
-			t.Fatalf("parse planted %s: %v", name, err)
+		path := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
 		}
-		parsed[name] = f
+		if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 
-	got := checkDBTxBoundaryAST(fset, parsed)
+	got, err := scanDBTxBoundary(root)
+	if err != nil {
+		t.Fatal(err)
+	}
 	want := map[string]bool{
 		"db-tx-callback-no-tx@bad_with_no_tx.go":        false,
 		"db-pure-callback-no-ctx@bad_guard_with_ctx.go": false,
@@ -387,7 +397,7 @@ func (d *DB) SafeOwnedItems(ctx context.Context, each func([]byte) error) error 
 		"db-banned-symbol@bad_banned_name.go":           false,
 	}
 	for _, v := range got {
-		key := v.Rule + "@" + v.File
+		key := v.Rule + "@" + filepath.Base(v.File)
 		if _, expected := want[key]; !expected {
 			t.Errorf("unexpected finding (false positive): %s (line %d: %s)", key, v.Line, v.Msg)
 			continue

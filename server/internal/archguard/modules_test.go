@@ -237,6 +237,7 @@ func TestModuleGuardsSeeEveryBuild(t *testing.T) {
 	}
 	imp := func(p string) string { return strconv.Quote(modulePath + p) }
 	write("internal/assistant/core_only.go", "//go:build persona_core_only\n\npackage assistant\n\nimport _ "+imp("internal/modules/briefing")+"\n")
+	write("internal/assistant/task/events/import_windows.go", "package events\n\nimport _ "+imp("internal/modules/all")+"\n")
 	write("internal/assistant/x_test.go", "package assistant\n\nimport _ "+imp("internal/modules/all")+"\n")
 	write("internal/manager/modules.go", "package manager\n\nimport _ "+imp("internal/modules/all")+"\n")
 	write("internal/nodecmd/modules.go", "package nodecmd\n\nimport _ "+imp("internal/modules/all/node")+"\n")
@@ -253,7 +254,8 @@ func TestModuleGuardsSeeEveryBuild(t *testing.T) {
 	files := scanGoFiles(t, root)
 
 	violations, used := coreModuleImports(files, []string{"internal/manager", "internal/nodecmd"})
-	if want := []string{"internal/assistant internal/modules/briefing", "internal/extmgr (test) internal/modules/voice",
+	if want := []string{"internal/assistant internal/modules/briefing", "internal/assistant/task/events internal/modules/all",
+		"internal/extmgr (test) internal/modules/voice",
 		"internal/node internal/modules/all/node"}; !slices.Equal(violations, want) || !used["internal/manager"] || !used["internal/nodecmd"] {
 		t.Fatalf("core imports %v (roots %v), want %v", violations, used, want)
 	}
