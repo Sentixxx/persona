@@ -108,6 +108,15 @@ export function Home({ onToggleSidebar }: { onToggleSidebar: () => void }) {
       <header className="flex h-14 shrink-0 items-center gap-2 px-3 sm:px-4">
         <IconButton icon="sidebar" label={t("home.sidebar")} onClick={onToggleSidebar} className="lg:hidden" />
         <span className="flex-1" />
+        <a
+          data-overview-notifications-link
+          href={href({ name: "notifications" })}
+          onClick={(e) => onLinkClick(e, { name: "notifications" })}
+          className="inline-flex h-8 items-center gap-1.5 rounded-control bg-field px-2.5 text-label font-medium text-ink-2 transition-colors hover:bg-hover hover:text-ink"
+        >
+          <Icon name="bell" size={14} stroke={2.1} className="shrink-0" />
+          <span>{t("notifications.entry_link")}</span>
+        </a>
         <OverviewArrangeButton on={arranging} onClick={() => setArranging((on) => !on)} />
       </header>
       <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto">

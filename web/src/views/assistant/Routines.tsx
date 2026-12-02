@@ -389,7 +389,20 @@ function RoutinesPage({ scope, viewKey, onToggleSidebar }: { scope: number; view
               </section>
             )}
             <section>
-              <SectionTitle right={runs && runs.length > 0 ? <span className="text-[11px] text-ink-3 tabular-nums">{t("assistant-routines.run_count", { count: runs.length })}</span> : undefined}>{t("assistant-routines.section_runs")}</SectionTitle>
+              <SectionTitle right={
+                <span className="inline-flex items-center gap-2.5">
+                  {runs && runs.length > 0 && <span className="text-submeta text-ink-3 tabular-nums">{t("assistant-routines.run_count", { count: runs.length })}</span>}
+                  <a
+                    data-routines-notifications-link
+                    href={href({ name: "notifications" })}
+                    onClick={(e) => onLinkClick(e, { name: "notifications" })}
+                    className="inline-flex items-center gap-1 text-submeta font-medium text-ink-2 transition-colors hover:text-ink"
+                  >
+                    <span>{t("notifications.entry_link")}</span>
+                    <Icon name="arrowRight" size={11} stroke={2.2} />
+                  </a>
+                </span>
+              }>{t("assistant-routines.section_runs")}</SectionTitle>
               {runsError && (
                 <div className="flex items-center gap-3 rounded-card bg-surface px-4 py-3 shadow-card">
                   <p role="alert" className="min-w-0 flex-1 text-[12.5px] break-words text-red">{t("assistant-routines.runs_load_failed", { error: runsError })}</p>

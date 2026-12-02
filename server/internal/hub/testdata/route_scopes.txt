@@ -218,6 +218,7 @@ leaders.read         GET /api/v1/assistant/leaders
 machines.read        GET /api/v1/assistant/machine-resources
 -                    GET /api/v1/assistant/memory
 -                    GET /api/v1/assistant/north-star
+-                    GET /api/v1/assistant/notifications
 -                    GET /api/v1/assistant/organization/snapshot
 -                    GET /api/v1/assistant/outbound-messages
 tasks.schedule       GET /api/v1/assistant/placement/audit
@@ -622,6 +623,7 @@ leaders.write        POST /api/v1/assistant/directions/{id}/progress
 -                    POST /api/v1/assistant/machine-handoffs
 -                    POST /api/v1/assistant/main/clear
 -                    POST /api/v1/assistant/main/new
+-                    POST /api/v1/assistant/notifications/{id}/ack
 -                    POST /api/v1/assistant/origins/backfill
 -                    POST /api/v1/assistant/outbound-messages
 tasks.schedule       POST /api/v1/assistant/placement/{todo_id}/assign

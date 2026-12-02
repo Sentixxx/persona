@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -189,8 +190,22 @@ func (s *Service) recoverScheduledLimitRetry(ctx context.Context, w delayedWait)
 		if s.exitPolicy(ctx, text, run.SessionID, space).Redact {
 			name, _ = s.redactedNotice(ctx, s.lang(ctx), space)
 		}
+		retryTitle := i18n.T(s.lang(ctx), "assistant-schedule.run_failed", i18n.Args{"name": name})
 		s.push(withCard(ctx, cardScheduleLimitRetry), Notification{Subtitle: retry.MachineName, DeviceID: run.MachineID, SessionID: run.SessionID,
-			Title: i18n.T(s.lang(ctx), "assistant-schedule.run_failed", i18n.Args{"name": name}), Body: body})
+			Title: retryTitle, Body: body})
+		s.recordNotification(ctx, notificationEntry{
+			kind:      assistantwire.NotificationKindRoutinePush,
+			source:    cardScheduleLimitRetry,
+			title:     retryTitle,
+			body:      body,
+			machineID: run.MachineID,
+			sessionID: run.SessionID,
+			taskID:    run.RefID,
+			taskTitle: name,
+			runID:     run.ID,
+			runStatus: assistantwire.NotificationRunStatusFailed,
+			space:     space,
+		})
 	}
 	if err := s.finishUnknownScheduledRetry(context.Background(), w.ID, w.Claim); err != nil {
 		s.logf("finish recovered scheduled retry %s: %v", w.ID, err)

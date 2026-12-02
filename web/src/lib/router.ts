@@ -50,6 +50,7 @@ export type Route =
   // First-class Messages surface: aggregates enabled `contributes.messaging` sources, AI assistants, and coding Agents.
   | { name: "messages"; path: string[] }
   | { name: "starred" }
+  | { name: "notifications" }
   | { name: "routines" }
   | { name: "kb"; kind?: string; id?: string }
   | { name: "machines" }
@@ -138,6 +139,7 @@ export function parse(path: string, search = ""): Route {
   }
   if (p[0] === "messages") return { name: "messages", path: p.slice(1) };
   if (p[0] === "starred" && p.length === 1) return { name: "starred" };
+  if (p[0] === "notifications" && p.length === 1) return { name: "notifications" };
   if (p[0] === "routines") return { name: "routines" };
   // An entry of a kind only a feature module draws is unknown while that module is off. Existing recordings are the
   // exception: their data and Core read-only detail stay available.
@@ -251,6 +253,8 @@ export function routePath(r: Route): string {
       return r.path.length ? `/messages/${r.path.map(encodeURIComponent).join("/")}` : "/messages";
     case "starred":
       return "/starred";
+    case "notifications":
+      return "/notifications";
     case "routines":
       return "/routines";
     case "kb":

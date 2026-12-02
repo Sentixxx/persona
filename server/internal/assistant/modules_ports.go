@@ -556,6 +556,19 @@ func (p briefDeliveryPort) SendFallback(ctx context.Context, req modapi.BriefFal
 		Title:     req.Label,
 		Body:      plain,
 	})
+	s.recordNotification(ctx, notificationEntry{
+		id:        "ntf_brief_fallback_" + req.ID,
+		kind:      assistantwire.NotificationKindRoutinePush,
+		source:    cardBriefFallback,
+		title:     req.Label,
+		body:      plain,
+		machineID: req.Device.ID,
+		sessionID: req.Run.SessionID,
+		taskID:    req.Run.RefID,
+		taskTitle: req.Label,
+		runID:     req.Run.ID,
+		runStatus: assistantwire.NotificationRunStatusFailed,
+	})
 	s.briefListed(req.Facts)
 }
 

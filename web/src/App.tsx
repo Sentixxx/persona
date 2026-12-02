@@ -98,6 +98,7 @@ const Settings = lazyPage(() => import("./views/Settings").then((m) => m.Setting
 const History = lazyPage(() => import("./views/assistant/History").then((m) => m.History), { routes: ["history"] });
 const Profile = lazyPage(() => import("./views/assistant/Profile").then((m) => m.Profile), { routes: ["profile"] });
 const Routines = lazyPage(() => import("./views/assistant/Routines").then((m) => m.Routines), { routes: ["routines"] });
+const Notifications = lazyPage(() => import("./views/Notifications").then((m) => m.Notifications), { routes: ["notifications"] });
 // Overview, the morning glance (#overview): a chunk of its own, fetched at the start when it is the page opened
 const Home = lazyPage(() => import("./views/Home").then((m) => m.Home), { routes: ["home"] });
 const Inbox = lazyPage(() => import("./views/inbox/Inbox").then((m) => m.Inbox), { routes: ["inbox"] });
@@ -644,6 +645,9 @@ function Shell({ onSignIn }: { onSignIn: () => void }) {
       break;
     case "routines":
       main = <Routines onToggleSidebar={toggle} />;
+      break;
+    case "notifications":
+      main = <Notifications onToggleSidebar={toggle} />;
       break;
     case "todos":
       main = <TodosView selectedId={route.id} directionId={route.direction} manager={route.manager} view={route.view} mode={route.mode} date={route.date} onToggleSidebar={toggle} />;

@@ -2611,7 +2611,24 @@ func (s *Service) deliverScheduleFailure(ctx context.Context, t Task, run Schedu
 	default:
 		n.Title = title
 	}
-	_, err := s.pushResult(withCard(ctx, src), n)
+	res, err := s.pushResult(withCard(ctx, src), n)
+	if err == nil {
+		s.recordNotification(ctx, notificationEntry{
+			kind:       assistantwire.NotificationKindRoutinePush,
+			source:     src,
+			title:      n.Title,
+			body:       n.Body,
+			machineID:  n.DeviceID,
+			sessionID:  n.SessionID,
+			taskID:     t.ID,
+			taskTitle:  name,
+			runID:      run.ID,
+			runStatus:  assistantwire.NotificationRunStatus(run.Status),
+			space:      t.Space,
+			held:       res.Held,
+			heldReason: res.Reason,
+		})
+	}
 	return err == nil, err
 }
 
@@ -2703,8 +2720,22 @@ func (s *Service) tellWaitingSkip(ctx context.Context, t Task, m Device) {
 	if s.exitPolicy(ctx, name, t.RunSessionID, t.Space).Redact {
 		name, _ = s.redactedNotice(ctx, l, t.Space)
 	}
+	skipTitle := i18n.T(l, "assistant-schedule.waiting_skipped", i18n.Args{"name": name})
+	skipBody := i18n.T(l, "assistant-schedule.waiting_skipped_body")
 	s.push(withCard(ctx, cardScheduleSkipped), Notification{Subtitle: m.Name, DeviceID: m.ID, SessionID: t.RunSessionID,
-		Title: i18n.T(l, "assistant-schedule.waiting_skipped", i18n.Args{"name": name}), Body: i18n.T(l, "assistant-schedule.waiting_skipped_body")})
+		Title: skipTitle, Body: skipBody})
+	s.recordNotification(ctx, notificationEntry{
+		kind:      assistantwire.NotificationKindRoutinePush,
+		source:    cardScheduleSkipped,
+		title:     skipTitle,
+		body:      skipBody,
+		machineID: m.ID,
+		sessionID: t.RunSessionID,
+		taskID:    t.ID,
+		taskTitle: name,
+		runStatus: assistantwire.NotificationRunStatusSkipped,
+		space:     t.Space,
+	})
 }
 
 // waitKey names the wait session is in: the cards it waits on (their ids), else when it entered the state it is in.

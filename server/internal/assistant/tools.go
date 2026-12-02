@@ -353,6 +353,17 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			copies = s.channelsCopied(machine, self, a.Title, a.Body)
 		}
 		s.recordNotify(ctx, machine, self, notifyMissed(res)) // an interruption when a device took it (north_star.go)
+		s.recordNotification(ctx, notificationEntry{
+			kind:       assistantwire.NotificationKindNotifyUser,
+			source:     cardNotifyUser,
+			title:      a.Title,
+			body:       a.Body,
+			machineID:  machine,
+			sessionID:  self,
+			space:      space,
+			held:       res.Held,
+			heldReason: res.Reason,
+		})
 		return notifyAnswerText(s.lang(ctx), res, copies.wait(notifyCopyWait)), nil
 	case "urgent_call":
 		return s.toolUrgentCall(ctx, machine, self, args) // urgent_call_tool.go
