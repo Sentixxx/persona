@@ -111,10 +111,12 @@ inbox.write          DELETE /api/v1/inbox/policies/{id}
 -                    DELETE /api/v1/managers/{id}
 -                    DELETE /api/v1/model-profiles
 -                    DELETE /api/v1/model-profiles/{id}
+-                    DELETE /api/v1/projects/{id}/issues/{issue_id}
 push.grading         DELETE /api/v1/push/grading/layer
 -                    DELETE /api/v1/push/web/{device}
 -                    DELETE /api/v1/recordings/{id}
 -                    DELETE /api/v1/recordings/{id}/photos/{n}
+-                    DELETE /api/v1/roles/{id}
 -                    DELETE /api/v1/sessions/{mid}/{sid}
 -                    DELETE /api/v1/sessions/{mid}/{sid}/held/{msg}
 -                    DELETE /api/v1/subscriptions/{id}
@@ -456,6 +458,8 @@ machines.read        GET /api/v1/machines/{mid}/stat
 -                    GET /api/v1/personas/{id}/{file...}
 -                    GET /api/v1/phone/write-queue
 -                    GET /api/v1/pins
+-                    GET /api/v1/projects
+-                    GET /api/v1/projects/{id}/workspace
 notify               GET /api/v1/push/grading
 push.grading         GET /api/v1/push/grading/layer
 notify               GET /api/v1/push/intercepts
@@ -471,6 +475,7 @@ notify               GET /api/v1/push/stats/daily
 -                    GET /api/v1/recordings/{id}/photos/{n}
 -                    GET /api/v1/remote-image
 -                    GET /api/v1/resources
+-                    GET /api/v1/roles
 agents.read          GET /api/v1/saved-agent-searches
 agents.read          GET /api/v1/sessions
 agents.archive_idle  GET /api/v1/sessions/archive-idle/audit
@@ -563,6 +568,7 @@ inbox.write          PATCH /api/v1/inbox/policies/{id}
 -                    PATCH /api/v1/machines/{mid}/files/entry
 -                    PATCH /api/v1/managers/{id}
 -                    PATCH /api/v1/model-config/purposes/{id}
+-                    PATCH /api/v1/projects/{id}/issues/{issue_id}
 todos.write          PATCH /api/v1/tasks/{id}
 -                    PATCH /api/v1/tasks/{id}/decisions/{did}
 todos.write          PATCH /api/v1/todos/{id}
@@ -853,6 +859,11 @@ agents.control       POST /api/v1/interactions/{id}/resolve
 notify               POST /api/v1/notify
 -                    POST /api/v1/phone/runtime-cli
 -                    POST /api/v1/phone/write-queue/{id}/cancel
+-                    POST /api/v1/projects/{id}/issues
+-                    POST /api/v1/projects/{id}/issues/{issue_id}/assign
+-                    POST /api/v1/projects/{id}/issues/{issue_id}/comment
+-                    POST /api/v1/projects/{id}/sessions/{mid}/{sid}/move
+-                    POST /api/v1/projects/{id}/sessions/{mid}/{sid}/promote
 push.grading         POST /api/v1/push/grading/preview
 -                    POST /api/v1/push/web/{device}/test
 -                    POST /api/v1/recordings/{id}/ask
@@ -866,6 +877,7 @@ push.grading         POST /api/v1/push/grading/preview
 -                    POST /api/v1/recordings/{id}/segments
 -                    POST /api/v1/recordings/{id}/speakers
 -                    POST /api/v1/resources/{action}
+-                    POST /api/v1/roles
 -                    POST /api/v1/saved-agent-searches
 agents.control       POST /api/v1/sessions
 agents.control       POST /api/v1/sessions/tree/cancel

@@ -359,6 +359,8 @@ type Service struct {
 	sessionTreeRT  sessionTreeRuntimeBook // session_tree_runtime.go: brief queue, structured events, and runtime tracking
 	contextFilter  contextDirFilterBook   // context_dir_filter.go: path-level Assistant context & wakeup filter
 	sessionRouting sessionRoutingBook     // session_routing.go: hierarchical Project Master routing & stateless triage
+	projectIssues  projectIssuesBook      // projects_workspace.go: Project folder Issue-First ledger
+	agentRoles     agentRolesBook         // agent_roles_ext.go: pluggable Global & Project-scoped Agent Role extension
 	// noBackground: there is no background supervisor whatever the setting says, so the main conversation gets its
 	// own tasks' signals. Only the tests of what the main conversation's own supervision does set it; the hub never does.
 	noBackground bool
@@ -595,6 +597,8 @@ func New(o Options) *Service {
 	s.dispatchGuardRoutes()    // dispatch_guard.go
 	s.contextDirFilterRoutes() // context_dir_filter.go
 	s.sessionRoutingRoutes()   // session_routing.go
+	s.projectWorkspaceRoutes() // projects_workspace.go
+	s.agentRoleRoutes()        // agent_roles_ext.go
 	s.toolVisibilityRoutes()
 	s.startPresetRoutes()
 	s.startDefaultsRoutes()    // start_defaults_routes.go

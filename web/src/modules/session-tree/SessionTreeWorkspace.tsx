@@ -9,6 +9,7 @@ import type { StatusMarkState } from "../../lib/types";
 import { Button, cx, Dialog, IconButton, Loading, StatePill, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { ChatView } from "../../views/chat/ChatView";
+import { ProjectFoldersPanel } from "./ProjectFoldersPanel";
 import { SessionConfigTab } from "./SessionConfigTab";
 import {
   collectPersistedKeys,
@@ -562,6 +563,7 @@ export function SessionTreeWorkspace({
   const [nodeTab, setNodeTab] = useState<NodeTabId>("board");
   const [pendingTab, setPendingTab] = useState<NodeTabId | null>(null);
   const [boardLayout, setBoardLayout] = useState<"board" | "list">("board");
+  const [folderMode, setFolderMode] = useState<boolean>(() => path[0] === "projects");
 
   // Native Persona Dialogs
   const [rootOpen, setRootOpen] = useState(false);
@@ -978,6 +980,18 @@ export function SessionTreeWorkspace({
         assistantState.conversations.some((c) => c.session_id === currentNode.session_id)),
   );
 
+  if (folderMode && !currentNode) {
+    return (
+      <ProjectFoldersPanel
+        onToggleSidebar={onToggleSidebar}
+        onSwitchToSessionTree={() => {
+          setFolderMode(false);
+          if (path[0] === "projects") goTreeRoute([]);
+        }}
+      />
+    );
+  }
+
   return (
     <div className="flex h-full flex-col bg-page">
       {/* Unified Top Bar with Interactive Multi-Level Breadcrumb */}
@@ -1101,9 +1115,23 @@ export function SessionTreeWorkspace({
               </Button>
             </>
           ) : (
-            <Button tone="primary" size="sm" icon="plus" onClick={() => setRootOpen(true)}>
-              {t("session-tree.action_new_session")}
-            </Button>
+            <>
+              <div className="flex items-center rounded-control border border-line bg-field p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setFolderMode(true)}
+                  className="rounded-control px-2 py-0.5 text-xs text-ink-3 transition-colors hover:text-ink"
+                >
+                  Projects
+                </button>
+                <span className="rounded-control bg-surface px-2 py-0.5 text-xs font-medium text-ink">
+                  {t("session-tree.title_sessions")}
+                </span>
+              </div>
+              <Button tone="primary" size="sm" icon="plus" onClick={() => setRootOpen(true)}>
+                {t("session-tree.action_new_session")}
+              </Button>
+            </>
           )}
         </div>
       </header>
