@@ -75,6 +75,9 @@ func Main(ctx context.Context, args []string, out io.Writer) error {
 	}
 	if action == "observe" {
 		observation, err := Observe(ctx, prepared, wait)
+		if observation.State == "" {
+			return err
+		}
 		return errors.Join(err, json.NewEncoder(out).Encode(observation))
 	}
 	recipe, err := prepared.Recipe()
@@ -85,6 +88,14 @@ func Main(ctx context.Context, args []string, out io.Writer) error {
 }
 
 func readPrivateJSON(path string, target any) error {
+	const maxRecord = 1 << 20
+	lstat, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !lstat.Mode().IsRegular() || !osproc.OwnedByMe(lstat) || lstat.Mode().Perm()&0o077 != 0 || lstat.Size() > maxRecord {
+		return errors.New("maintenance input must be a private regular file owned by this user, at most 1 MiB")
+	}
 	file, err := os.Open(path)
 	if err != nil {
 		return err
@@ -94,8 +105,7 @@ func readPrivateJSON(path string, target any) error {
 	if err != nil {
 		return err
 	}
-	const maxRecord = 1 << 20
-	if !st.Mode().IsRegular() || !osproc.OwnedByMe(st) || st.Mode().Perm()&0o077 != 0 || st.Size() > maxRecord {
+	if !os.SameFile(lstat, st) || !st.Mode().IsRegular() || !osproc.OwnedByMe(st) || st.Mode().Perm()&0o077 != 0 || st.Size() > maxRecord {
 		return errors.New("maintenance input must be a private regular file owned by this user, at most 1 MiB")
 	}
 	decode := json.NewDecoder(io.LimitReader(file, maxRecord+1))

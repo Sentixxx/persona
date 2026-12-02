@@ -159,3 +159,49 @@ func TestChangedHistoryPrefixAndTruncationRefuseRecipe(t *testing.T) {
 		}
 	}
 }
+
+func TestObservePreflightErrorsDoNotEmitZeroObservationJSON(t *testing.T) {
+	r, _ := fixture(t, "codex")
+	r.PID = os.Getpid()
+	recordPath := filepath.Join(r.Cwd, "record.json")
+	recordData, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, recordPath, string(recordData))
+
+	var preparedBuf bytes.Buffer
+	if err := Main(context.Background(), []string{"prepare", "--record", recordPath}, &preparedBuf); err != nil {
+		t.Fatal(err)
+	}
+	preparedPath := filepath.Join(r.Cwd, "prepared.json")
+	write(t, preparedPath, preparedBuf.String())
+
+	var out bytes.Buffer
+	if err := Main(context.Background(), []string{"observe", "--prepared", preparedPath, "--wait", "31s"}, &out); err == nil {
+		t.Fatal("accepted out-of-range --wait")
+	}
+	if out.Len() != 0 {
+		t.Fatalf("invalid --wait wrote zero Observation JSON to stdout: %q", out.String())
+	}
+
+	var invalid Prepared
+	if err := json.Unmarshal(preparedBuf.Bytes(), &invalid); err != nil {
+		t.Fatal(err)
+	}
+	invalid.Schema = 99
+	invalidBytes, err := json.Marshal(invalid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	invalidPath := filepath.Join(r.Cwd, "invalid-prepared.json")
+	write(t, invalidPath, string(invalidBytes))
+
+	out.Reset()
+	if err := Main(context.Background(), []string{"observe", "--prepared", invalidPath}, &out); err == nil {
+		t.Fatal("accepted invalid prepared schema")
+	}
+	if out.Len() != 0 {
+		t.Fatalf("invalid prepared record wrote zero Observation JSON to stdout: %q", out.String())
+	}
+}
