@@ -6799,13 +6799,19 @@ When `kind` is `qr`, likewise no fields and the same polling: `url` is the conte
 
 A move requires a nonzero source UID and UIDVALIDITY and exactly one target: `to` (`archive`, `junk`, `trash` or `inbox`)
 or an existing `to_mailbox`. Use names from the mailbox list for both source and explicit destination (INBOX is case-insensitive). The server prefers a selectable SPECIAL-USE
-match over a name guess and sends plain `LIST` when extended options are unavailable. An identical source and target
-is invalid. The move checks UIDVALIDITY on the connection it writes to. A changed value returns HTTP 409 with
-`mail_uid_validity_changed`; refresh the source and select the message again. Providers without MOVE or UIDPLUS and
-Gmail's `archive` role return HTTP 422 with `unsupported`.
+match over a name guess and sends plain `LIST` when extended options are unavailable. For Gmail accounts (provider
+`gmail`, `imap.gmail.com`, or `imap.googlemail.com`), `to: "archive"` resolves strictly to a selectable RFC 6154 `\All`
+mailbox (All Mail, never falling back to a mailbox named `Archive`) and is supported only from `INBOX`: archiving from
+`\All` returns HTTP 400 with `invalid_params`, archiving from any other Gmail folder or label returns HTTP 422 with
+`unsupported` (specify `to_mailbox` or `to: "inbox"` instead), and archiving from `INBOX` when no selectable `\All`
+mailbox is advertised (for example, All Mail hidden from IMAP) returns HTTP 404 with `mailbox_not_found`. An identical
+source and target is invalid. The move checks UIDVALIDITY on the connection it writes to. A changed value returns HTTP
+409 with `mail_uid_validity_changed`; refresh the source and select the message again. Providers without MOVE or UIDPLUS
+return HTTP 422 with `unsupported`.
 
 A successful result includes the destination UID and UIDVALIDITY only when a `COPYUID` response identifies the moved
-message. Use those fields as the source identity and pass the old mailbox as `to_mailbox` to undo. Without them,
+message. Use those fields as the source identity and pass the old mailbox as `to_mailbox` (or `to: "inbox"` for an
+archived Gmail message) to undo. Without them,
 automatic undo is unavailable. A tagged `BAD` rejecting a native `UID MOVE` returns HTTP 502 with `mail_move_failed`.
 HTTP 409 with `mail_move_unknown` means the outcome could not be confirmed. This includes a lost reply or a native
 `UID MOVE` ending in tagged `NO`, which does not guarantee that the message was left unchanged (RFC 6851 §3.3).
