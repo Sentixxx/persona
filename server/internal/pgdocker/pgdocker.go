@@ -91,7 +91,7 @@ func (c *Container) Exists(ctx context.Context) bool {
 // Create makes the volume and the container with password (it starts it; Start waits for it).
 func (c *Container) Create(ctx context.Context, password string) error {
 	if out, err := c.Run(ctx, nil, "docker", "volume", "create", c.Volume); err != nil {
-		return &StepError{Step: "volume", Output: FirstLine(string(out))}
+		return &StepError{Step: "volume", Output: firstDetail(out, err)}
 	}
 	// postgres 18 keeps PGDATA under /var/lib/postgresql/<major>/docker, so mount the parent (db.sh). The password
 	// goes through the environment (-e NAME with no value), not the command line others can read.
@@ -100,7 +100,7 @@ func (c *Container) Create(ctx context.Context, password string) error {
 		"-e", "POSTGRES_USER=" + c.user(), "-e", "POSTGRES_PASSWORD", "-e", "POSTGRES_DB=" + c.database(), Image}
 	args = append(args, ServerArgs...)
 	if out, err := c.Run(ctx, []string{"POSTGRES_PASSWORD=" + password}, "docker", args...); err != nil {
-		return &StepError{Step: "run", Output: FirstLine(string(out))}
+		return &StepError{Step: "run", Output: firstDetail(out, err)}
 	}
 	return nil
 }
@@ -142,8 +142,12 @@ func (c *Container) env(ctx context.Context) (map[string]string, error) {
 	}
 	env := map[string]string{}
 	for _, line := range strings.Split(string(out), "\n") {
-		if k, v, ok := strings.Cut(strings.TrimSpace(line), "="); ok && strings.HasPrefix(k, "POSTGRES_") {
-			env[k] = v
+		line = strings.TrimSuffix(line, "\r")
+		if k, v, ok := strings.Cut(line, "="); ok {
+			k = strings.TrimSpace(k)
+			if strings.HasPrefix(k, "POSTGRES_") {
+				env[k] = v
+			}
 		}
 	}
 	return env, nil
@@ -206,7 +210,7 @@ func urlFor(user, database, password string, port int) string {
 // not work) listens on that URL's port inside, not 5432, as db.sh handles it.
 func (c *Container) Start(ctx context.Context, dbURL string) error {
 	if out, err := c.Run(ctx, nil, "docker", "start", c.Name); err != nil {
-		return errors.New(FirstLine(string(out)))
+		return errors.New(firstDetail(out, err))
 	}
 	inner := "5432"
 	if out, err := c.Run(ctx, nil, "docker", "inspect", "-f", "{{.HostConfig.NetworkMode}}", c.Name); err == nil &&
@@ -222,10 +226,21 @@ func (c *Container) Start(ctx context.Context, dbURL string) error {
 		if _, err := c.Run(ctx, nil, "docker", "exec", c.Name, "pg_isready", "-h", "127.0.0.1", "-p", inner, "-U", c.user(), "-d", c.database()); err == nil {
 			return nil
 		}
-		if !time.Now().Before(deadline) || ctx.Err() != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !time.Now().Before(deadline) {
 			return &NotReadyError{Seconds: int(c.Wait.Seconds())}
 		}
-		c.Sleep(time.Second)
+		if c.Sleep != nil {
+			c.Sleep(time.Second)
+		} else {
+			select {
+			case <-time.After(time.Second):
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
 	}
 }
 
@@ -237,7 +252,7 @@ func (e *NotReadyError) Error() string { return fmt.Sprintf("%d 秒内没有就�
 // Stop stops the container (its data stays in the volume).
 func (c *Container) Stop(ctx context.Context) error {
 	if out, err := c.Run(ctx, nil, "docker", "stop", c.Name); err != nil {
-		return errors.New(FirstLine(string(out)))
+		return errors.New(firstDetail(out, err))
 	}
 	return nil
 }
@@ -246,13 +261,23 @@ func (c *Container) Stop(ctx context.Context) error {
 func (c *Container) Remove(ctx context.Context) error {
 	if c.Exists(ctx) {
 		if out, err := c.Run(ctx, nil, "docker", "rm", "-f", c.Name); err != nil {
-			return errors.New(FirstLine(string(out)))
+			return errors.New(firstDetail(out, err))
 		}
 	}
 	if out, err := c.Run(ctx, nil, "docker", "volume", "rm", c.Volume); err != nil && !strings.Contains(string(out), "no such volume") {
-		return errors.New(FirstLine(string(out)))
+		return errors.New(firstDetail(out, err))
 	}
 	return nil
+}
+
+func firstDetail(out []byte, err error) string {
+	if line := FirstLine(string(out)); line != "" {
+		return line
+	}
+	if err != nil {
+		return FirstLine(err.Error())
+	}
+	return ""
 }
 
 // FirstLine is the first line of a command's output.
@@ -333,7 +358,7 @@ func ProvisionManagerDB(ctx context.Context, managerID string, o ManagerDBOption
 		// Its port was free when it was made and is taken now (it was stopped meanwhile): made again on another,
 		// over the same volume and with the same password; the caller keeps the new URL.
 		if out, rmErr := pg.Run(ctx, nil, "docker", "rm", "-f", pg.Name); rmErr != nil {
-			return "", false, fmt.Errorf("the port of the database container %s is taken, and it could not be removed to move it: %s", pg.Name, FirstLine(string(out)))
+			return "", false, fmt.Errorf("the port of the database container %s is taken, and it could not be removed to move it: %s", pg.Name, firstDetail(out, rmErr))
 		}
 		if pg.Port, err = o.FreePort(); err != nil {
 			return "", false, err
@@ -360,7 +385,10 @@ func ProvisionManagerDB(ctx context.Context, managerID string, o ManagerDBOption
 		if err == nil {
 			return databaseURL, created, nil
 		}
-		if !time.Now().Before(deadline) || ctx.Err() != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return "", created, fmt.Errorf("the database container %s is up but does not answer: %w", pg.Name, ctxErr)
+		}
+		if !time.Now().Before(deadline) {
 			return "", created, fmt.Errorf("the database container %s is up but does not answer: %w", pg.Name, err)
 		}
 		o.Sleep(time.Second)
