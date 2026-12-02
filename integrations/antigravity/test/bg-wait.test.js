@@ -52,39 +52,23 @@ function memoryAcp(inactivityMs = 120) {
   return { acp, writes, cancelCount, update, stop: () => acp.stop() }
 }
 
-test('T1 positive: settled reply + live fresh background task pauses the watchdog and settles once', async () => {
+test('T1 positive: a completed reply with fresh background work settles its foreground once', () => {
   const good = fixture()
   assert.equal(isWaitingOnlyOnBackground(good.rawId, good.turn, good.exported, good.options), true)
 
   // The foreground close runs each effect exactly once per delivered step index.
   const calls = []
   const effects = {
-    pause: () => calls.push('pause'),
     endStream: () => calls.push('endStream'),
     remember: (index) => calls.push(`remember:${index}`),
     flush: () => calls.push('flush'),
     notify: () => calls.push('notify'),
   }
   assert.equal(settleBackgroundWaitOnce(good.turn, 11, effects), true)
-  assert.deepEqual(calls, ['pause', 'endStream', 'remember:11', 'flush', 'notify'])
-  assert.equal(good.turn.waitingOnBackground, true)
+  assert.deepEqual(calls, ['endStream', 'remember:11', 'flush', 'notify'])
   assert.equal(good.turn.bgSettledIndex, 11)
   assert.equal(settleBackgroundWaitOnce(good.turn, 11, effects), false, 'the same step index settles only once')
-  assert.equal(calls.length, 5, 'idempotent re-entry must not repeat foreground effects')
-
-  // A genuinely paused ACP prompt clears the inactivity timer and sends no session/cancel past the window.
-  const mem = memoryAcp()
-  try {
-    const outcome = mem.acp._rawCall('session/prompt', { sessionId: RAW }, 0)
-    outcome.catch(() => {}) // stop() settles it
-    await delay(20)
-    assert.equal(mem.acp.setPromptPaused(RAW, true), true)
-    await delay(300) // > 120 ms inactivity window
-    assert.equal(mem.cancelCount(), 0, 'paused background wait must not fire the watchdog cancel')
-    assert.equal(mem.acp.pending.size, 1, 'the session/prompt stays pending for the background task')
-  } finally {
-    await mem.stop()
-  }
+  assert.equal(calls.length, 4, 'idempotent re-entry must not repeat foreground effects')
 })
 
 test('T2 wake re-arms: a session/update resumes the watchdog and a later real stall still ends the wait', async () => {

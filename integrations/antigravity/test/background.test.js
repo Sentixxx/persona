@@ -634,6 +634,19 @@ test('AGY manage_subagents reconciles agent tasks without affecting shell, monit
     agentStep(5, 5, sub2),
   ]
 
+  // A direct report is progress. Only the native idle notice ends the matched subagent.
+  {
+    const report = (step_index, sender, content) => ({ step_index, type: 'SYSTEM_MESSAGE', created_at: actAt,
+      content: '<SYSTEM_MESSAGE>\n[Message] timestamp=' + actAt + ' sender=' + sender +
+        ' priority=MESSAGE_PRIORITY_HIGH content=' + content + '\n</SYSTEM_MESSAGE>' })
+    const reported = extractBackground([...base, report(6, sub1, 'Review complete.')], conversation)
+    assert.equal(reported.running.filter((task) => task.kind === 'agent').length, 2)
+    const idled = extractBackground([...base, report(6, sub1, 'Review complete.'),
+      report(7, 'system', 'Subagent ' + sub1 + " has gone idle. This was the subagent's most recent response: Review complete.")], conversation)
+    assert.deepEqual(idled.running.filter((task) => task.kind === 'agent').map((task) => task.id), [conversation + '/task-5'])
+    assert.deepEqual(idled.ended.map((task) => [task.id, task.status]), [[conversation + '/task-4', 'completed']])
+  }
+
   // kill_all kills only prior agent tasks.
   {
     const { running, ended } = extractBackground([

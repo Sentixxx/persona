@@ -766,6 +766,12 @@ opens the new exchange with the resumed step, because a client may already hold 
 cards take their description from `toolSummary`, else `Role`, else `TypeName`, and their prompt from `Subagents`,
 else `Prompt`. Panes read by the node (`server/internal/node/agytranscript.go`) do not map these yet.
 
+The companion may have delivered the foreground reply while agy still holds the ACP prompt open for background work.
+The prompt watchdog checks the loaded worker's background tasks and native subagent summaries. A newly exported
+background report counts as activity even when agy emits no matching ACP notification. The report gives agy time
+to resume the prompt. The next model step still comes from agy. If the prompt stays inactive, the companion replaces
+the worker only when it can do so without stopping other work on that process.
+
 CLI companion sessions and herdr panes show images from exported tool results. Conversation pages carry only image
 references; Persona loads the bytes when an image is shown. It accepts PNG, JPEG, GIF and WebP up to 1,152 KiB from
 the result's inline data or local file. The Desktop companion still omits these images.

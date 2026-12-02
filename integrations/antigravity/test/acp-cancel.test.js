@@ -222,17 +222,76 @@ test('start with empty image entries opens an idle session without prompting', a
   assert.equal(received(record).some((message) => message.method === 'session/prompt'), false)
 })
 
-test('a wedged prompt surfaces an error and the next send can recycle ACP', async (t) => {
-  const { n, record, start, idle } = await agyRuntime(t, { runtime: { promptInactivityMs: 350 } })
+test('a wedged prompt surfaces an error and recycles an otherwise idle ACP', async (t) => {
+  const logs = []
+  const { n, record, start, idle } = await agyRuntime(t, { runtime: { promptInactivityMs: 350, log: (line) => logs.push(line) } })
   const pid = await start('ignore-cancel')
   const row = () => n.last('runtime.sessions')?.sessions.find((session) => session.session_id === pid)
   await until('timeout published', () => row()?.turn_error?.includes('prompt inactive'), SLOW)
   assert.notEqual(row().status, 'working')
+  await until('isolated stalled worker is replaced immediately', () => logs.some((line) => line.includes('replacing the process')), SLOW)
   await until('timed-out turn finishes recycling ACP', idle, SLOW)
   await n.peer.call('session.send', { session_id: pid, text: 'reply' })
   await until('next prompt completes', () => row()?.last_text === 'Finished.', SLOW)
   assert.equal(row().turn_error, undefined)
   assert.equal(received(record).filter((m) => m.started).length, 2)
+})
+
+test('a wedged prompt preserves background work in a different session of the same ACP', async (t) => {
+  const other = '22222222-3333-4444-8555-666666666666'
+  const task = other + '/task-1'
+  const logs = []
+  let transcript
+  const { n, record, start, idle } = await agyRuntime(t, {
+    beforeStart(agyDir) {
+      const logsDir = join(agyDir, 'brain', other, '.system_generated', 'logs')
+      mkdirSync(logsDir, { recursive: true })
+      transcript = join(logsDir, 'transcript.jsonl')
+    },
+    runtime: { promptInactivityMs: 550, log: (line) => logs.push(line) },
+  })
+  const row = (pid) => n.last('runtime.sessions')?.sessions.find((session) => session.session_id === pid)
+  const otherPid = toPersonaId(other)
+  await n.peer.call('session.send', { session_id: otherPid, text: 'reply' })
+  await until('the other session finishes its foreground reply', () => idle() && row(otherPid)?.last_text === 'Finished.', SLOW)
+  const at = new Date().toISOString()
+  const steps = [
+    { step_index: 0, type: 'PLANNER_RESPONSE', created_at: at, tool_calls: [{ name: 'run_command', args: { CommandLine: 'run checks' } }] },
+    { step_index: 1, type: 'GENERIC', status: 'RUNNING', created_at: at,
+      content: 'Tool is running as a background task with task id: ' + task },
+  ]
+  writeFileSync(transcript, steps.map((step) => JSON.stringify(step)).join('\n') + '\n')
+  await n.peer.call('session.watch', { session_id: otherPid })
+  await until('the shared worker has loaded the other session and its background task', () =>
+    idle() && row(otherPid)?.background?.some((entry) => entry.id === task), SLOW)
+  const pid = await start('ignore-cancel')
+  await until('timeout published', () => row(pid)?.turn_error?.includes('prompt inactive'), SLOW)
+  await until('timed-out turn finishes', idle, SLOW)
+
+  await n.peer.call('session.send', { session_id: otherPid, text: 'reply' })
+  await until('the other session can still finish a turn', () => idle() &&
+    received(record).filter((msg) => msg.method === 'session/prompt' && msg.params.sessionId === other).length === 2, SLOW)
+  assert.equal(received(record).filter((msg) => msg.started).length, 1, 'both recovery paths must preserve the shared worker')
+  assert.equal(logs.some((line) => line.includes('replacing the process')), false)
+  assert.equal(received(record).some((msg) => msg.method === 'session/cancel'), false)
+})
+
+test('a wedged prompt leaves the shared worker running while another session has a permission request', async (t) => {
+  const other = '22222222-3333-4444-8555-666666666667'
+  const { n, record, start, idle } = await agyRuntime(t, {
+    beforeStart: (agyDir) => mkdirSync(join(agyDir, 'brain', other), { recursive: true }),
+    runtime: { promptInactivityMs: 550 },
+  })
+  const otherPid = toPersonaId(other)
+  await n.peer.call('session.send', { session_id: otherPid, text: 'ask' })
+  await until('another session is waiting for permission', () => n.asked.length === 1, SLOW)
+  const pid = await start('ignore-cancel')
+  await until('only the stalled prompt reports an error', () => n.last('runtime.sessions')?.sessions.some((session) =>
+    session.session_id === pid && session.turn_error?.includes('prompt inactive')), SLOW)
+  assert.equal(received(record).filter((msg) => msg.started).length, 1)
+  assert.equal((await n.peer.call('session.interrupt', { session_id: otherPid })).settled, true)
+  await until('the other prompt settles on the original worker', idle, SLOW)
+  assert.equal(received(record).filter((msg) => msg.started).length, 1)
 })
 
 /** agy's own conversation summary for SESSION in agyDir: what nativeWorking reads. */

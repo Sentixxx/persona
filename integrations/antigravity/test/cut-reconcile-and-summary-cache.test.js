@@ -42,10 +42,14 @@ const callsFile = dir + '/calls.jsonl'
 const send = (msg) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...msg }) + '\\n')
 
 const server = createServer(async (req, res) => {
+  const method = req.method === 'POST' && req.url.split('/').at(-1)
+  if (method !== 'GetCascadeTrajectorySteps' && method !== 'GetCascadeTrajectory') {
+    res.writeHead(404).end(JSON.stringify({ message: 'Unknown method' }))
+    return
+  }
   const chunks = []
   for await (const chunk of req) chunks.push(chunk)
   const params = JSON.parse(Buffer.concat(chunks).toString())
-  const method = req.url.split('/').at(-1)
   appendFileSync(callsFile, JSON.stringify({ worker: process.pid, method, params }) + '\\n')
   const state = JSON.parse(readFileSync(dir + '/trajectory.json', 'utf8'))
   if (method === 'GetCascadeTrajectorySteps') {
@@ -53,15 +57,11 @@ const server = createServer(async (req, res) => {
     res.end(JSON.stringify({ steps: state.trajectory.steps.slice(offset, offset + 8) }))
     return
   }
-  if (method === 'GetCascadeTrajectory') {
-    if (state.failTrajectory) {
-      res.writeHead(500).end(JSON.stringify({ message: 'Transient trajectory error' }))
-      return
-    }
-    res.end(JSON.stringify(state))
+  if (state.failTrajectory) {
+    res.writeHead(500).end(JSON.stringify({ message: 'Transient trajectory error' }))
     return
   }
-  res.writeHead(404).end(JSON.stringify({ message: 'Unknown method' }))
+  res.end(JSON.stringify(state))
 })
 
 await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
@@ -167,8 +167,11 @@ async function makeFixture(t, {
   const refreshList = async (title) => {
     const before = node.all('runtime.sessions').length
     await node.peer.call('session.rename', { session_id: SESSION, title })
-    await until('inventory updated', () => node.all('runtime.sessions').length > before)
-    return node.last('runtime.sessions').sessions.find((s) => s.session_id === SESSION)
+    // A push already in flight when rename was sent can still arrive first.
+    return until('inventory updated for the rename', () => {
+      const row = node.last('runtime.sessions')?.sessions.find((s) => s.session_id === SESSION)
+      return node.all('runtime.sessions').length > before && row?.title === title && row
+    })
   }
   const setNative = (patch) => {
     const cur = JSON.parse(readFileSync(nativeFile, 'utf8'))

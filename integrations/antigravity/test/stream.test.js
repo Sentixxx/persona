@@ -265,6 +265,108 @@ function nativeState(directory, status, stepCount, notFullyIdle = 0) {
 
 const sessionStatus = (node) => node.last('runtime.sessions')?.sessions.find((session) => session.session_id === SESSION)?.status
 
+function subagentReceipt(index, child, at) {
+  const header = 'Created At: ' + at + '\nCompleted At: ' + at + '\n'
+  return { step_index: index, type: 'GENERIC', status: 'DONE', source: 'MODEL', created_at: at,
+    content: header + header + 'Created the following subagent:\n' + JSON.stringify({
+      conversationId: child, logAbsoluteUri: 'file:///example/log', workspaceUris: [],
+    }, null, 2) }
+}
+
+test('parallel subagent receipts and native summaries keep the quiet parent prompt alive', async (t) => {
+  const logs = []
+  const { node, directory, promptCount } = await fixture(t, {
+    exportPollMs: 20, promptInactivityMs: 550, log: (line) => logs.push(line),
+  })
+  const row = () => node.last('runtime.sessions')?.sessions.find((session) => session.session_id === SESSION)
+  const one = '22222222-2222-4222-8222-222222222221'
+  const two = '22222222-2222-4222-8222-222222222222'
+  const unrelated = '22222222-2222-4222-8222-222222222223'
+  const put = (writes) => {
+    const db = new DatabaseSync(join(directory, 'config/conversation_summaries.db'))
+    try {
+      db.exec('CREATE TABLE IF NOT EXISTS conversation_summaries (conversation_id TEXT PRIMARY KEY, status TEXT, not_fully_idle INTEGER, killed INTEGER, step_count INTEGER, title TEXT, workspace_uris TEXT, last_modified_time TEXT)')
+      const insert = db.prepare("INSERT OR REPLACE INTO conversation_summaries VALUES (?, ?, 0, 0, 1, '', '[]', ?)")
+      for (const [id, status] of writes) insert.run(id, 'CASCADE_RUN_STATUS_' + status, new Date().toISOString())
+    } finally { db.close() }
+  }
+
+  await node.peer.call('session.send', { session_id: SESSION, text: 'Run two reviews.' })
+  await promptCount(1)
+  put([[one, 'RUNNING'], [two, 'RUNNING'], [unrelated, 'RUNNING']])
+  const at = new Date().toISOString()
+  const steps = [
+    userStep(0, 'Run two reviews.'),
+    { ...replyStep(1, ''), created_at: at, tool_calls: [{ name: 'invoke_subagent' }, { name: 'invoke_subagent' }] },
+    subagentReceipt(2, one, at), subagentReceipt(3, two, at), replyStep(4, 'Waiting for both reviews.'),
+    { ...replyStep(5, ''), created_at: at, tool_calls: [{ name: 'read_file' }] },
+    subagentReceipt(6, unrelated, at),
+  ]
+  transcripts(directory, steps, steps)
+  const holds = () => logs.filter((line) => line.includes('keeping the wait')).length
+  await until('first inactivity check', () => holds() || row()?.turn_error)
+  assert.equal(row()?.turn_error, undefined, 'live children must keep the parent prompt open')
+  put([[one, 'IDLE']])
+  await until('second inactivity check', () => holds() > 1 || row()?.turn_error)
+  assert.equal(row()?.turn_error, undefined, 'the second child is still running')
+  put([[two, 'IDLE']])
+  await until('a stalled parent expires once both children are idle', () => row()?.turn_error?.includes('prompt inactive'))
+  assert.equal(holds(), 2, 'completed children must no longer extend the wait')
+})
+
+test('an exported subagent report renews the prompt inactivity window once', async (t) => {
+  const windowMs = 650
+  const { node, directory, chunk, promptCount, runtime } = await fixture(t, {
+    exportPollMs: 20, promptInactivityMs: windowMs,
+  })
+  const row = () => node.last('runtime.sessions')?.sessions.find((session) => session.session_id === SESSION)
+  const send = 'Wait for a report.'
+  await node.peer.call('session.send', { session_id: SESSION, text: send })
+  await promptCount(1)
+  await chunk('Waiting for the review.')
+  const steps = [userStep(0, send), replyStep(1, 'Waiting for the review.')]
+  transcripts(directory, steps, steps)
+  await new Promise((resolve) => setTimeout(resolve, windowMs / 2))
+  const at = new Date().toISOString()
+  const report = { step_index: 2, type: 'SYSTEM_MESSAGE', source: 'SYSTEM', status: 'DONE', created_at: at,
+    content: 'The following is a <SYSTEM_MESSAGE> from the system.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=' + at +
+      ' sender=22222222-2222-4222-8222-222222222221 priority=MESSAGE_PRIORITY_HIGH content=Review complete.' }
+  const withReport = [...steps, report]
+  transcripts(directory, withReport, withReport)
+  await new Promise((resolve) => setTimeout(resolve, windowMs * 0.7))
+  assert.equal(row()?.turn_error, undefined, 'the original deadline must not expire after a newly exported report')
+  assert.equal(runtime.idle(), false, 'the native prompt is still pending')
+  await until('an unchanged report stops extending the watchdog', () => row()?.turn_error?.includes('prompt inactive'))
+  assert.equal(row()?.status === 'working', false)
+})
+
+test('foreground settlement does not disable recovery when background work ends silently', async (t) => {
+  const { node, directory, chunk, promptCount, runtime } = await fixture(t, {
+    exportPollMs: 20, bgWaitGraceMs: 0, promptInactivityMs: 400,
+  })
+  const send = 'Start a background check.'
+  await node.peer.call('session.send', { session_id: SESSION, text: send })
+  await promptCount(1)
+  await chunk('The check has started.')
+  const at = new Date().toISOString()
+  const steps = [userStep(0, send),
+    { ...replyStep(1, ''), created_at: at, tool_calls: [{ name: 'run_command' }] },
+    { step_index: 2, type: 'GENERIC', status: 'RUNNING', created_at: at,
+      content: 'Tool is running as a background task with task id: ' + RAW + '/task-1' },
+    replyStep(3, 'The check has started.'),
+  ]
+  transcripts(directory, steps, steps)
+  const marker = join(directory, 'config/brain', RAW, '.persona-turn-completion')
+  await until('the foreground reply has settled', () => readFileSync(marker, 'utf8').trim())
+  assert.equal(runtime.idle(), false, 'foreground settlement must leave ACP prompt pending')
+
+  steps[2] = { ...steps[2], status: 'DONE', updated_at: new Date().toISOString() }
+  transcripts(directory, steps, steps)
+  const row = () => node.last('runtime.sessions')?.sessions.find((session) => session.session_id === SESSION)
+  await until('background completion appears on the session', () => row()?.background_ended?.length)
+  await until('a still-stuck prompt expires after its task finishes', () => row()?.turn_error?.includes('prompt inactive'), 1200)
+})
+
 test('autonomous wakes stream work and settle only once native work is idle and exported', async (t) => {
   const { node, directory, calls, update, chunk, runtime } = await fixture(t, { exportPollMs: 20 })
   const prior = [userStep(0, 'Run the workflow.'), replyStep(1, 'Workflow started.')]
