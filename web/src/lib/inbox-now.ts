@@ -43,6 +43,7 @@ function present(value?: string): string | undefined {
 export function nowText(item: InboxItem): string | undefined {
   const key = item.now;
   if (!key || !NOW_KEYS.has(key)) return undefined;
+  if (key === "confirm_reply" && item.suggestion?.target_stale) return t("inbox-inboxevent.draft_outdated");
   if (key === "needs_you") return stateName("needs_you");
   const follow = item.follow;
   const who = present(follow?.who);

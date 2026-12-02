@@ -70,10 +70,12 @@ export const HandoffCard = memo(function HandoffCard({ item: feed }: { item: Fee
     : undefined;
   const live = st?.state === "live" && !!item;
   const reply = card?.kind === "reply";
-  const retryable = Boolean(st?.state === "failed" && st.retryable && reply && item);
+  const targetStale = Boolean((live || st?.state === "failed") && reply && item?.suggestion?.target_stale &&
+    item.suggestion.version === card?.version && item.suggestion.conversation?.session_id === feed.conversation);
+  const retryable = Boolean(!targetStale && st?.state === "failed" && st.retryable && reply && item);
   const lockedAttempt = Boolean((st?.state === "sending" || st?.state === "uncertain") && reply && item);
   const showSenderPicker = Boolean(
-    card && id && reply && item && !deferred
+    card && id && reply && item && !deferred && !targetStale
     && isEligibleInboxSenderItem(item)
     && !(item.suggestion?.changes?.length)
     && (live || retryable || lockedAttempt),
@@ -160,7 +162,7 @@ export const HandoffCard = memo(function HandoffCard({ item: feed }: { item: Fee
         <Icon name={card.source === "mail" ? "mail" : "inbox"} size={13} className="shrink-0 text-accent" />
         <span className="min-w-0 truncate">{[card.title, sourceName(card)].filter(Boolean).join(" · ")}</span>
         <span className="flex-1" />
-        {item && (
+        {item && !targetStale && (
           <button type="button" onClick={() => navigate(itemRoute(item))} className="shrink-0 rounded-control px-1.5 py-0.5 hover:bg-hover hover:text-ink">
             {t("assistant-handoffcard.open_in_inbox")}
           </button>
@@ -182,6 +184,7 @@ export const HandoffCard = memo(function HandoffCard({ item: feed }: { item: Fee
             <textarea
               value={draft}
               onChange={(e) => setText(e.target.value)}
+              readOnly={targetStale}
               aria-labelledby={headingId}
               rows={Math.min(6, Math.max(2, draft.split("\n").length))}
               className="-mx-1.5 resize-none rounded-control bg-transparent px-1.5 text-sm outline-none focus-visible:ring-2 focus-visible:ring-accent"
@@ -198,17 +201,23 @@ export const HandoffCard = memo(function HandoffCard({ item: feed }: { item: Fee
       {attempt && Number.isFinite(Date.parse(attempt.at)) && <time dateTime={attempt.at} className="text-xs text-ink-3" data-testid="handoff-attempt-time">{chainTime(attempt.at)}</time>}
       {st.state === "uncertain" && <div className="text-sm text-ink-2" role="status">{t("assistant-handoffcard.uncertain_hint")}</div>}
       {st.state === "sending" && <div className="text-sm text-ink-2" role="status">{t("assistant-handoffcard.sending_hint")}</div>}
-      {st.state === "failed" && <div className="text-sm text-ink-2" role="status">
+      {st.state === "failed" && !targetStale && <div className="text-sm text-ink-2" role="status">
         {t(st.retryable ? "assistant-handoffcard.retry_hint" : "assistant-handoffcard.failed_hint")}
         {st.retryable && attempt?.retry_after ? " " + t("assistant-handoffcard.retry_after", { seconds: Math.ceil(attempt.retry_after) }) : ""}
       </div>}
       {showSenderPicker && <OutboundSenderPicker selection={sender} className="mt-0" />}
-      {(st.state === "failed" && st.retryable || hasNewer) && <div className="flex flex-col gap-2 sm:flex-row">
-        {st.state === "failed" && st.retryable && <Button tone="accent" className="min-h-11" busy={sending} disabled={sending || !sender.canSend} onClick={() => void retry()} testId="handoff-card-retry">{t("assistant-handoffcard.retry")}</Button>}
+      {(retryable || hasNewer) && <div className="flex flex-col gap-2 sm:flex-row">
+        {retryable && <Button tone="accent" className="min-h-11" busy={sending} disabled={sending || !sender.canSend} onClick={() => void retry()} testId="handoff-card-retry">{t("assistant-handoffcard.retry")}</Button>}
         {hasNewer && item && <Button className="min-h-11" onClick={() => revealCurrentSuggestion(item)} testId="handoff-card-current">{t("assistant-handoffcard.current_suggestion")}</Button>}
       </div>}
       {card.note && !resolved && <div className="text-xs text-ink-2 [overflow-wrap:anywhere]">{card.note}</div>}
-      {live && (
+      {targetStale && item && (
+        <>
+          <p role="status" className="text-sm text-ink-2">{t("inbox-inboxevent.reply_target_changed")}</p>
+          <Button className="min-h-11 self-start" onClick={() => navigate(itemRoute(item))} testId="handoff-card-review">{t("assistant-handoffcard.open_in_inbox")}</Button>
+        </>
+      )}
+      {live && !targetStale && (
         <div className="flex flex-col gap-2 sm:flex-row">
           <Button tone="accent" busy={sending} disabled={reply && (!draft.trim() || !sender.canSend)} onClick={() => void confirm()} className="min-h-11 flex-1" testId="handoff-card-confirm">
             {suggestionButtons({ version: card.version, kind: card.kind, text: card.text }).confirm}

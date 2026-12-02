@@ -40,8 +40,9 @@ type suggestionReq struct {
 }
 
 var (
-	errSuggestionStale = i18n.ErrEnglish("inbox-errors.suggestion_stale")
-	errAnswerOnly      = i18n.ErrEnglish("inbox-errors.answer_only")
+	errSuggestionStale    = i18n.ErrEnglish("inbox-errors.suggestion_stale")
+	errReplyTargetChanged = i18n.ErrEnglish("assistant-inbox.reply_target_changed")
+	errAnswerOnly         = i18n.ErrEnglish("inbox-errors.answer_only")
 )
 
 func (s *Service) inboxSuggestionRoutes() {
@@ -329,10 +330,9 @@ func (s *Service) actOnSuggestion(ctx context.Context, id string, in suggestionR
 		return InboxItem{}, errAnswerOnly
 	}
 	if g != nil && in.Action == suggestConfirm {
-		// A changed reply recipient has a dedicated stale/mail-target error after unresolved durable outcomes are checked.
+		// A changed reply target has a dedicated conflict after unresolved durable outcomes are checked.
 		// The expanded compiled content version also names that target; do not mask the more specific result as a policy veto.
-		targetChanged := g.Kind == SuggestReply && g.SourceOf != "" && g.SourceOf != suggestionReplyTarget(it)
-		if !targetChanged && legacyReplyPolicyConfig(inboxCfg.ReplyPolicy) {
+		if !replySuggestionTargetChanged(it, g) && legacyReplyPolicyConfig(inboxCfg.ReplyPolicy) {
 			if err := replyPolicyActionGate(it, g, inboxCfg.ReplyPolicy); err != nil {
 				out := it.listed()
 				b.mu.Unlock()

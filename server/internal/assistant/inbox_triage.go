@@ -1155,18 +1155,20 @@ func (s *Service) replyInboxDoFull(ctx context.Context, id, text, clientID strin
 			configChanged = configChanged || !replyPolicyItemApplies(beforePolicy, live) || !reflect.DeepEqual(beforePolicy, freshCfg.ReplyPolicy)
 		}
 		current := false
-		var policyErr error
+		var attemptErr, policyErr error
 		var out InboxItem
 		if live != nil {
 			out = live.listed()
 		}
 		switch {
 		case attempt != nil:
-			current = live == it && !configChanged && b.currentReplyAttempt(it, attempt) &&
-				replyPolicySendGate(it, attempt.Proposal, freshCfg.ReplyPolicy) == nil &&
-				!inboxVisibilityWithMembersExcludedLocked(b, it, freshCfg.Visibility)
-			if current {
-				policyErr = verifyReplyPolicySendAttemptLocked(it, attempt, freshPolicy)
+			if live == it && !configChanged {
+				attemptErr = b.replyAttemptConflict(it, attempt)
+				current = attemptErr == nil && replyPolicySendGate(it, attempt.Proposal, freshCfg.ReplyPolicy) == nil &&
+					!inboxVisibilityWithMembersExcludedLocked(b, it, freshCfg.Visibility)
+				if current {
+					policyErr = verifyReplyPolicySendAttemptLocked(it, attempt, freshPolicy)
+				}
 			}
 		case live != nil:
 			g := mirroredLegacyReply(live)
@@ -1188,6 +1190,9 @@ func (s *Service) replyInboxDoFull(ctx context.Context, id, text, clientID strin
 		b.mu.Unlock()
 		if configChanged {
 			return out, &rpc.Error{Code: assistantwire.CodeInboxSendFailed, Message: "reply policy configuration changed"}
+		}
+		if attemptErr != nil {
+			return out, attemptErr
 		}
 		if !current || policyErr != nil {
 			if errors.Is(policyErr, errSuggestionStale) {

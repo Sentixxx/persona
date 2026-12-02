@@ -42,8 +42,12 @@ export async function actOnSuggestion(path: string, version: number, action: Sug
       return { ok: false, stale: true, item: item?.id ? item : undefined, error: t("lib-inbox-events.stale") };
     }
     const body = e instanceof ApiError ? e.body : undefined;
-    const item = body?.item as InboxItem | undefined;
-    return { ok: false, stale: false, error: errorText(e), code: typeof body?.code === "string" ? body.code : undefined,
+    const code = typeof body?.code === "string" ? body.code : undefined;
+    let item = body?.item as InboxItem | undefined;
+    if (e instanceof ApiError && e.status === 409 && code === "reply_target_changed" && item?.suggestion?.version === version) {
+      item = { ...item, suggestion: { ...item.suggestion, target_stale: true } };
+    }
+    return { ok: false, stale: false, error: errorText(e), code,
       item: item?.id ? item : undefined,
       delivered: body?.delivered === "none" || body?.delivered === "unknown" ? body.delivered : undefined,
       retryable: typeof body?.retryable === "boolean" ? body.retryable : undefined,

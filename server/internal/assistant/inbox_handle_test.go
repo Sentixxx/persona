@@ -343,6 +343,90 @@ func TestInboxSuggestionWatch(t *testing.T) {
 	}
 }
 
+func TestInboxChatSuggestionTargetChanged(t *testing.T) {
+	h, lark, it := handledHub(t)
+	const draft = "I can send the estimate Thursday."
+	if _, err := suggestTool(t, h, `{"kind":"reply","text":"`+draft+`"}`); err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/v1/inbox/" + it.ID
+	_, before := inboxCall(t, h.routes(), "GET", path, "")
+	if g := before["suggestion"].(map[string]any); g["target_stale"] == true {
+		t.Fatalf("fresh draft marked outdated: %v", g)
+	}
+
+	h.inbox.mu.Lock()
+	it.Last = "101"
+	h.inbox.mu.Unlock()
+
+	checkDraft := func(item map[string]any) {
+		t.Helper()
+		g := item["suggestion"].(map[string]any)
+		if g["version"] != float64(1) || g["text"] != draft || g["target_stale"] != true {
+			t.Errorf("outdated draft lost its text, version, or target state: %v", g)
+		}
+		if _, ok := g["source_of"]; ok {
+			t.Error("the public suggestion exposed its private target binding")
+		}
+		if actions := g["actions"].([]any); len(actions) != 1 || actions[0] != "reject" {
+			t.Errorf("outdated draft offers a send action: %v", actions)
+		}
+	}
+	for _, clientID := range []string{"9c965e72-cb2c-46ee-a004-ff884c144a97", "6bc2cbce-6de7-4d25-9e5e-bfe85fb881af"} {
+		code, out := suggestionCall(t, h, it.ID, `{"version":1,"action":"confirm","client_id":"`+clientID+`"}`)
+		if code != 409 || out["code"] != "reply_target_changed" || out["delivered"] != "none" || out["retryable"] != false {
+			t.Errorf("confirm after a new chat message: HTTP %d %v", code, out)
+		}
+		checkDraft(out["item"].(map[string]any))
+	}
+	_, listed := inboxCall(t, h.routes(), "GET", path, "")
+	checkDraft(listed)
+	if len(lark.got) != 0 {
+		t.Fatalf("outdated confirmations called the connector: %+v", lark.got)
+	}
+
+	const second = "I can send the revised estimate Friday."
+	if _, err := suggestTool(t, h, `{"kind":"reply","text":"`+second+`"}`); err != nil {
+		t.Fatal(err)
+	}
+	code, out := suggestionCall(t, h, it.ID, `{"version":1,"action":"confirm"}`)
+	if code != 409 || out["code"] != "suggestion_stale" || len(lark.got) != 0 {
+		t.Fatalf("confirm after genuine replacement: HTTP %d %v, sends %+v", code, out, lark.got)
+	}
+	if g := out["item"].(map[string]any)["suggestion"].(map[string]any); g["version"] != float64(2) || g["text"] != second || g["target_stale"] == true {
+		t.Fatalf("replacement draft: %v", g)
+	}
+	code, out = suggestionCall(t, h, it.ID, `{"version":2,"action":"confirm"}`)
+	if code != 200 || len(lark.got) != 1 || lark.got[0].Text != second {
+		t.Fatalf("send the redraft: HTTP %d %v, sends %+v", code, out, lark.got)
+	}
+}
+
+func TestInboxChatSuggestionTargetChangesWhileConfirming(t *testing.T) {
+	h, lark, it := handledHub(t)
+	if _, err := suggestTool(t, h, `{"kind":"reply","text":"Thursday works for me."}`); err != nil {
+		t.Fatal(err)
+	}
+	// A new message joins after the attempt is reserved and before the reply reaches the connector.
+	h.inbox.replies.Store(it.ID, &inboxReply{beforeLock: func() {
+		h.inbox.mu.Lock()
+		it.Last = "101"
+		h.inbox.mu.Unlock()
+	}})
+	code, out := suggestionCall(t, h, it.ID, `{"version":1,"action":"confirm","text":"Thursday morning works for me."}`)
+	if code != 409 || out["code"] != "reply_target_changed" || out["delivered"] != "none" || out["retryable"] != false || len(lark.got) != 0 {
+		t.Fatalf("confirm during a chat update: HTTP %d %v, sends %+v", code, out, lark.got)
+	}
+	item := out["item"].(map[string]any)
+	if g := item["suggestion"].(map[string]any); g["target_stale"] != true || g["version"] != float64(1) {
+		t.Fatalf("same-version draft after the conflict: %v", g)
+	}
+	if a := item["suggestion_attempts"].([]any)[0].(map[string]any); a["status"] != "failed" || a["code"] != "reply_target_changed" ||
+		a["retryable"] != false || a["text"] != "Thursday morning works for me." {
+		t.Fatalf("interrupted send attempt: %v", a)
+	}
+}
+
 // Reading the latest of two unread mails can leave the older one as the item's only unread UID. The suggestion still
 // answers the mail it was written for: refuse its confirmation rather than silently replying to the older one (#5471).
 func TestInboxMailSuggestionTargetReadRace(t *testing.T) {
@@ -366,8 +450,11 @@ func TestInboxMailSuggestionTargetReadRace(t *testing.T) {
 		t.Fatalf("the read sync did not reduce the thread to the older unread mail: %v", got)
 	}
 	code, out := suggestionCall(t, h, it.ID, `{"version":1,"action":"confirm"}`)
-	if code != 409 || out["code"] != "mail_reply_target_changed" || len(mail.sent) != 0 {
+	if code != 409 || out["code"] != "mail_reply_target_changed" || out["delivered"] != "none" || out["retryable"] != false || len(mail.sent) != 0 {
 		t.Fatalf("a changed target: code %d, %v, sends %+v", code, out, mail.sent)
+	}
+	if g := out["item"].(map[string]any)["suggestion"].(map[string]any); g["target_stale"] == true {
+		t.Fatalf("mail conflict was marked as an outdated chat draft: %v", g)
 	}
 }
 

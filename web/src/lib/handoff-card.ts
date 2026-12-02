@@ -89,7 +89,7 @@ export type WrapUpWait = "send" | "confirm" | undefined;
 /** The suggestion of item it waiting for the owner, as a Wrap up chip shows it. */
 export function wrapUpWait(it: InboxItem): WrapUpWait {
   const s = it.suggestion;
-  if (!s) return undefined;
+  if (!s || s.target_stale) return undefined;
   if (it.suggestion_attempts?.some((a) => a.version === s.version)) return undefined;
   return s.kind === "reply" ? "send" : "confirm";
 }

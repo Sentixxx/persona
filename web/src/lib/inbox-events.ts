@@ -96,6 +96,8 @@ export interface InboxSuggestion extends InboxSuggestionOffers {
   due?: string;
   /** Needs judgment: confirming hands it back to the processing conversation instead of running it. */
   handback?: boolean;
+  /** The Hub has newer conversation content than this reply answers. */
+  target_stale?: boolean;
   machine_id?: string;
   /** The existing conversation proposed by a handoff suggestion. */
   session_id?: string;

@@ -1,4 +1,11 @@
 {
+  "draft_outdated": "Reply draft out of date",
+  "reply_target_changed": "New messages arrived in this conversation. Review them and update the draft before sending.",
+  "review_new_messages": "Review new messages",
+  "redraft": "Redraft",
+  "dismiss_draft": "Ignore draft",
+  "redraft_ask": "Read the latest messages in this Inbox conversation and draft a fresh reply based on them. Save it as a suggestion for me to review.",
+  "redraft_failed": "Couldn't request a new draft ({error})",
   "preparing": "AI is preparing a suggestion",
   "failed_short": "AI didn't finish",
   "recap": "Recap",

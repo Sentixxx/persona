@@ -7,16 +7,16 @@ import {
   actOnSuggestion, canExpand, chainRows, chainTap, chainTime, firstLine, handlingFailed, handlingWord, preparing, suggestionButtons, suggestionTitle,
   type ChainEntry, type ChainTap, type InboxSuggestion,
 } from "../../lib/inbox-events";
-import { getInbox, isDone, itemKey, itemPath, itemRequest, itemRoute, reloadInbox, replaceItem, sameItem, suggestionAct, uncertainReplyKey, useInbox, type InboxItem } from "../../lib/inbox";
+import { getInbox, handOffToMain, isDone, itemKey, itemPath, itemRequest, itemRoute, reloadInbox, replaceItem, sameItem, suggestionAct, uncertainReplyKey, useInbox, type InboxItem } from "../../lib/inbox";
 import { conversationRoute } from "../../lib/conversation-page";
 import { api, ApiError, errorText } from "../../lib/api";
 import { markdownBody, markdownInSummary, withoutMarks } from "../../lib/inbox-markdown";
-import { docChangeLine, inboxSessionRoute, openInboxConversation } from "../../lib/inbox-page";
+import { docChangeLine, handOffMessage, inboxSessionRoute, openInboxConversation } from "../../lib/inbox-page";
 import { mainConversationMachine } from "../../lib/feed-cache";
 import { otherManager, sameManager } from "../../lib/manager-choice";
 import { nowText } from "../../lib/inbox-now";
 import { connectorBrand } from "../../lib/connectors";
-import { activityOf } from "../../lib/format";
+import { activityOf, uuid } from "../../lib/format";
 import { stateName } from "../../lib/state-labels";
 import { openLink } from "../../lib/links";
 import { type Route } from "../../lib/router";
@@ -147,7 +147,7 @@ export function EventBody({ item, onSource, embedded = false }: { item: InboxIte
           </p>
         )}
         {!done && item.suggestion && item.summary && <EventSummary text={item.summary} marked />}
-        {!done && item.suggestion && <SuggestionCard key={`${itemKey(item)}@${item.suggestion.version}`} item={item} suggestion={item.suggestion} />}
+        {!done && item.suggestion && <SuggestionCard item={item} suggestion={item.suggestion} onSource={onSource} />}
         {!done && item.suggestion && item.recap && (
           <section className="flex flex-col gap-2">
             <div>
@@ -397,10 +397,12 @@ function HandlingLine({ item, now }: { item: InboxItem; now?: string }) {
  * ("Confirm" runs the edited one) and "Say something", which goes
  * back to the processing conversation for a new suggestion instead.
  */
-export function SuggestionCard({ item, suggestion: s }: { item: InboxItem; suggestion: InboxSuggestion }) {
+type SuggestionCardProps = { item: InboxItem; suggestion: InboxSuggestion; onSource?: (at: SourceAt) => void };
+
+export function SuggestionCard({ item, suggestion: s, onSource }: SuggestionCardProps) {
   const cardKey = `${itemKey(item)}@${s.version}`;
   if (s.kind === "todo") return <TodoSuggestion key={cardKey} item={item} suggestion={s} />;
-  return <TextSuggestion key={cardKey} item={item} suggestion={s} />;
+  return <TextSuggestion key={cardKey} item={item} suggestion={s} onSource={onSource} />;
 }
 
 /**
@@ -477,18 +479,19 @@ export function dueOf(day: string, time: string): string | undefined {
   return Number.isNaN(d.getTime()) ? day : d.toISOString();
 }
 
-function TextSuggestion({ item, suggestion: s }: { item: InboxItem; suggestion: InboxSuggestion }) {
+function TextSuggestion({ item, suggestion: s, onSource }: SuggestionCardProps) {
   const busy = useInbox((st) => st.sending.includes(itemKey(item)));
   const uncertain = useInbox((st) => st.uncertainReplies[uncertainReplyKey(item, s.version)]);
   const attempt = s.kind === "reply" ? uncertain ?? item.suggestion_attempts?.find((a) => a.version === s.version) : undefined;
   const readOnly = useItemReadOnly(item);
   const replyReadOnly = s.kind === "reply" && readOnly;
+  const targetStale = s.kind === "reply" && s.target_stale === true;
   const isReplySuggestion = s.kind === "reply" && !s.handback && !(s.changes?.length) && !replyReadOnly;
   const retryableAttempt = Boolean(
     attempt && !replyReadOnly && attempt.status === "failed" && attempt.retryable && !isDone(item) && item.suggestion?.version === s.version,
   );
   const lockedAttempt = Boolean(attempt && (attempt.status === "sending" || attempt.status === "unknown"));
-  const showSenderPicker = isReplySuggestion && isEligibleInboxSenderItem(item) && (!attempt || retryableAttempt || lockedAttempt);
+  const showSenderPicker = !targetStale && isReplySuggestion && isEligibleInboxSenderItem(item) && (!attempt || retryableAttempt || lockedAttempt);
   const senders = useInboxSenders({
     itemId: item.id,
     manager: item.manager,
@@ -514,7 +517,7 @@ function TextSuggestion({ item, suggestion: s }: { item: InboxItem; suggestion: 
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(s.text);
   const [say, setSay] = useState("");
-  const [acting, setActing] = useState<"" | "confirm" | "reject" | "instruct">("");
+  const [acting, setActing] = useState<"" | "confirm" | "reject" | "instruct" | "redraft">("");
   const ime = useComposition();
   const { onBlur: resetIme } = ime;
   const inFlightRef = useRef(false);
@@ -535,7 +538,7 @@ function TextSuggestion({ item, suggestion: s }: { item: InboxItem; suggestion: 
   const act = async (action: "confirm" | "reject" | "instruct", body?: string) => {
     if ((replyReadOnly && action !== "reject") || busy || inFlightRef.current) return;
     if (action === "instruct" && !body?.trim()) return;
-    if (action === "confirm" && isReplySuggestion && !sender.canSend) return;
+    if (action === "confirm" && (targetStale || isReplySuggestion && !sender.canSend)) return;
     inFlightRef.current = true;
     setActing(action);
     try {
@@ -563,8 +566,23 @@ function TextSuggestion({ item, suggestion: s }: { item: InboxItem; suggestion: 
       if (mountedRef.current) setActing("");
     }
   };
+  const redraft = async () => {
+    if (replyReadOnly || busy || inFlightRef.current) return;
+    inFlightRef.current = true;
+    setActing("redraft");
+    try {
+      const current = await api<InboxItem>(itemPath(item.id), { headers: itemRequest(item) });
+      await handOffToMain(item, handOffMessage(current, t("inbox-inboxevent.redraft_ask")), uuid(), true);
+      toast(t("lib-inbox-events.instructed"), "info");
+    } catch (error) {
+      toast(t("inbox-inboxevent.redraft_failed", { error: errorText(error) }), "error");
+    } finally {
+      inFlightRef.current = false;
+      if (mountedRef.current) setActing("");
+    }
+  };
   const edited = text.trim() && text !== s.text ? text : undefined;
-  if (attempt) {
+  if (attempt && (!targetStale || attempt.status !== "failed")) {
     const retryable = retryableAttempt;
     const label = attempt.status === "failed" ? "failed" : attempt.status === "sending" ? "sending" : attempt.status === "sent" ? "sent" : "uncertain";
     return (
@@ -584,26 +602,35 @@ function TextSuggestion({ item, suggestion: s }: { item: InboxItem; suggestion: 
       </section>
     );
   }
+  const draft = attempt?.text ?? s.text;
+  const latestMessage = targetStale
+    ? item.chain?.findLast((entry) => entry.kind === "received" && entry.link?.type === "source")?.link
+    : undefined;
+  const latestPosition = latestMessage && "position" in latestMessage && typeof latestMessage.position === "string"
+    ? latestMessage.position
+    : undefined;
   return (
     <section className="rounded-[14px] bg-surface p-3.5 shadow-card" data-suggestion={s.kind} data-handback={s.handback ? "" : undefined}>
       <p className="flex items-center gap-1.5 text-submeta font-medium text-accent-ink">
         <span className="min-w-0 wrap-anywhere"><Spark /><SuggestionLabel item={item} suggestion={s} /></span>
         {s.handback && <span className="text-ink-3">· {t("inbox-inboxevent.handback")}</span>}
       </p>
+      {targetStale && <p role="status" className="mt-2 text-meta text-ink-2">{t("inbox-inboxevent.reply_target_changed")}</p>}
       {editing ? (
         <div className="mt-2 flex flex-col gap-2">
           <textarea
             value={text}
             onChange={(e) => setText(e.target.value)}
             disabled={busy}
-            aria-label={t("inbox-inboxevent.edit_text")}
+            readOnly={targetStale}
+            aria-label={t(targetStale ? "lib-inbox-events.kind_reply" : "inbox-inboxevent.edit_text")}
             rows={Math.min(8, Math.max(3, text.split("\n").length + 1))}
             className="w-full resize-y rounded-control bg-field px-2.5 py-2 text-meta leading-relaxed text-ink outline-none focus:shadow-[inset_0_0_0_1px_var(--accent)]"
             data-suggestion-editor
           />
           <BoundMentions text={text} mentions={s.mentions} />
           {showSenderPicker && <OutboundSenderPicker selection={sender} className="mt-0" />}
-          {!replyReadOnly && (
+          {!replyReadOnly && !targetStale && (
             <label className="flex h-8 items-center gap-2 rounded-control bg-field px-2.5 focus-within:shadow-[inset_0_0_0_1px_var(--accent)]">
               <Icon name="chat" size={13} className="shrink-0 text-ink-3" />
               <input
@@ -625,7 +652,7 @@ function TextSuggestion({ item, suggestion: s }: { item: InboxItem; suggestion: 
               />
             </label>
           )}
-          <div className="flex flex-wrap justify-end gap-2">
+          {!targetStale && <div className="flex flex-wrap justify-end gap-2">
             <Button tone="quiet" disabled={busy} onClick={() => { if (inFlightRef.current) return; setEditing(false); setText(s.text); setSay(""); }}>{t("common.cancel")}</Button>
             {!replyReadOnly && (
               <>
@@ -637,12 +664,12 @@ function TextSuggestion({ item, suggestion: s }: { item: InboxItem; suggestion: 
                 </Button>
               </>
             )}
-          </div>
+          </div>}
         </div>
       ) : (
         <>
-          <ReplyRichText text={s.text} className="mt-1.5 text-meta leading-relaxed text-ink" dataSuggestionText />
-          <BoundMentions text={s.text} mentions={s.mentions} className="mt-1.5" />
+          <ReplyRichText text={draft} className="mt-1.5 text-meta leading-relaxed text-ink" dataSuggestionText />
+          <BoundMentions text={draft} mentions={attempt?.mentions ?? s.mentions} className="mt-1.5" />
           {(s.changes ?? []).map((c) => (
             <p key={`${c.ref}|${c.field}`} className="mt-1 flex items-center gap-1.5 truncate text-submeta text-ink-2">
               <Icon name="chevronRight" size={11} stroke={2.4} className="shrink-0 text-ink-3" />
@@ -651,7 +678,7 @@ function TextSuggestion({ item, suggestion: s }: { item: InboxItem; suggestion: 
           ))}
           {s.note && <p className="mt-1.5 text-label leading-relaxed text-ink-3">{s.note}</p>}
           {showSenderPicker && <OutboundSenderPicker selection={sender} />}
-          <div className="mt-3 flex flex-wrap justify-end gap-2">
+          {!targetStale && <div className="mt-3 flex flex-wrap justify-end gap-2">
             <Button tone="quiet" disabled={busy && acting !== "reject"} busy={acting === "reject"} onClick={() => void act("reject")}>{t("inbox-inboxevent.reject")}</Button>
             {!replyReadOnly && b.edit && <Button tone="secondary" icon="pencil" disabled={busy} onClick={() => { if (inFlightRef.current) return; setText(s.text); setEditing(true); }}>{t("inbox-inboxevent.edit")}</Button>}
             {!replyReadOnly && (
@@ -659,8 +686,21 @@ function TextSuggestion({ item, suggestion: s }: { item: InboxItem; suggestion: 
                 {b.confirm}
               </Button>
             )}
-          </div>
+          </div>}
         </>
+      )}
+      {targetStale && (
+        <div className="mt-3 flex flex-wrap justify-end gap-2">
+          <Button tone="quiet" className="min-h-11" disabled={busy || acting === "redraft"} busy={acting === "reject"} onClick={() => void act("reject")}>
+            {t("inbox-inboxevent.dismiss_draft")}
+          </Button>
+          {onSource && <Button tone="secondary" className="min-h-11" onClick={() => onSource({ position: latestPosition })}>
+            {t("inbox-inboxevent.review_new_messages")}
+          </Button>}
+          {!replyReadOnly && <Button tone="accent" className="min-h-11" disabled={busy} busy={acting === "redraft"} onClick={() => void redraft()}>
+            {t("inbox-inboxevent.redraft")}
+          </Button>}
+        </div>
       )}
     </section>
   );

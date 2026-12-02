@@ -1,4 +1,11 @@
 {
+  "draft_outdated": "回复草稿已过期",
+  "reply_target_changed": "会话有新消息，原回复建议已过期，请先查看或重新起草。",
+  "review_new_messages": "查看新消息",
+  "redraft": "重新起草",
+  "dismiss_draft": "忽略草稿",
+  "redraft_ask": "请查看这条收件箱会话的最新消息，据此重新起草回复，并保存为回复建议供我查看。",
+  "redraft_failed": "无法请求重新起草（{error}）",
   "preparing": "AI 正在准备建议",
   "failed_short": "AI 未能完成处理",
   "recap": "总结",

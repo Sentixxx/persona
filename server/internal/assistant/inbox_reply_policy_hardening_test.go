@@ -639,8 +639,8 @@ func TestInboxReplyPolicyMirroredSendChecksRecipientBinding(t *testing.T) {
 			} else {
 				_, err = h.replyInboxChecked(t.Context(), it.ID, text, "synthetic-target-direct", false, nil, nil)
 			}
-			if !errors.Is(err, errSuggestionStale) {
-				t.Fatalf("mirror authorized a changed recipient: %v", err)
+			if !errors.Is(err, errReplyTargetChanged) {
+				t.Fatalf("changed recipient should report a reply target conflict: %v", err)
 			}
 			if len(lark.got) != 0 {
 				t.Fatalf("changed recipient received the approved text: %+v", lark.got)

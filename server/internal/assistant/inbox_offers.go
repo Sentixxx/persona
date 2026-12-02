@@ -61,6 +61,9 @@ func listedReplyRoute(it *InboxItem) string {
 
 // suggestionOffers are what listed() writes as the suggestion's actions.
 func suggestionOffers(g *InboxSuggestion) assistantwire.InboxSuggestionOffers {
+	if g.TargetStale {
+		return assistantwire.InboxSuggestionOffers{Actions: []assistantwire.InboxSuggestionAction{assistantwire.InboxSuggestionActionReject}}
+	}
 	return inboxofferadapt.Suggestion(g.Kind, g.Handback)
 }
 

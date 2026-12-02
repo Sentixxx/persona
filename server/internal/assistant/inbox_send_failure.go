@@ -22,7 +22,10 @@ type inboxSendFailure struct {
 	key       string
 }
 
+const codeInboxReplyTargetChanged = "reply_target_changed"
+
 var inboxSendFailures = map[string]inboxSendFailure{
+	codeInboxReplyTargetChanged:              {http.StatusConflict, false, "assistant-inbox.reply_target_changed"},
 	assistantwire.CodeInboxCannotReply:       {http.StatusConflict, false, "inbox-errors.send_cannot_reply"},
 	assistantwire.CodeInboxSourceUnavailable: {http.StatusServiceUnavailable, false, "inbox-errors.send_source_unavailable"},
 	assistantwire.CodeInboxSourceSignedOut:   {http.StatusServiceUnavailable, false, "inbox-errors.send_signed_out"},
@@ -57,6 +60,8 @@ func (s *Service) writeInboxSendError(w http.ResponseWriter, r *http.Request, wh
 	switch {
 	case errors.Is(err, errCannotReply): // the item itself offers no way to answer it
 		code = assistantwire.CodeInboxCannotReply
+	case errors.Is(err, errReplyTargetChanged):
+		code = codeInboxReplyTargetChanged
 	case errors.As(err, &re):
 		code = re.Code
 	}

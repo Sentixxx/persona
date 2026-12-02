@@ -1,4 +1,11 @@
 {
+  "draft_outdated": "返信の下書きが古くなりました",
+  "reply_target_changed": "会話に新しいメッセージが届きました。送信する前に内容を確認し、下書きを作り直してください。",
+  "review_new_messages": "新着メッセージを確認",
+  "redraft": "下書きを作り直す",
+  "dismiss_draft": "下書きを破棄",
+  "redraft_ask": "この受信トレイの会話の最新メッセージを読み、それを踏まえて返信を作り直してください。確認できるように返信案として保存してください。",
+  "redraft_failed": "下書きの作り直しを依頼できませんでした（{error}）",
   "preparing": "AI が提案を準備中",
   "failed_short": "AI が処理しきれませんでした",
   "recap": "まとめ",

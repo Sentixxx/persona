@@ -92,6 +92,19 @@ describe("the hand-off card", () => {
     expect(host.querySelector('[data-testid="handoff-card-confirm"]')).toBeNull();
   });
 
+  it("keeps the text but sends the user to Inbox to recover an outdated draft", () => {
+    const item = open();
+    box.items = [{ ...item, suggestion: { ...item.suggestion, target_stale: true } }];
+    draw(<><HandoffCard item={feed} /><WrapUpChips conversation="m1" /></>);
+    expect(host.querySelector("textarea")?.value).toBe(item.suggestion.text);
+    expect(host.querySelector("textarea")?.readOnly).toBe(true);
+    expect(host.querySelector('[role="status"]')?.textContent).toContain("原回复建议已过期");
+    expect(host.querySelector('[data-testid="handoff-card-confirm"]')).toBeNull();
+    expect(host.querySelector('[data-testid="wrap-up-wait"]')).toBeNull();
+    expect(host.querySelector('[data-testid="handoff-card-review"]')).not.toBeNull();
+    expect(box.acted).toHaveLength(0);
+  });
+
   it("offers nothing to send once a newer suggestion replaced it", () => {
     box.items = [open({ suggestion: { version: 3, kind: "reply", text: "新的", conversation: { machine_id: "server", session_id: "m1" } } })];
     draw(<HandoffCard item={feed} />);

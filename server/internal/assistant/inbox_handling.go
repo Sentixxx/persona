@@ -65,6 +65,8 @@ type InboxSuggestion struct {
 	Mentions    []InboxMention `json:"mentions,omitempty"`
 	Changes     []DocChange    `json:"changes,omitempty"`
 	At          time.Time      `json:"at"`
+	// TargetStale is set on the listed copy when this non-mail reply answers an earlier source position or destination.
+	TargetStale bool `json:"target_stale,omitempty"`
 	// Cwd is where an agent suggestion's Agent starts (the tool's cwd; "" home): kept, not listed.
 	Cwd string `json:"cwd,omitempty"`
 	// MailTarget is the message a reply suggestion answered when it was created: kept, not listed. Reading that mail

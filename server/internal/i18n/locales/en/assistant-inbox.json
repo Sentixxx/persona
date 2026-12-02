@@ -1,4 +1,5 @@
 {
+  "reply_target_changed": "New messages arrived in this conversation. Review them and update the draft before sending.",
   "by_rules": "By rules",
   "muted": "Muted: {name}",
   "source_lark": "Lark",
