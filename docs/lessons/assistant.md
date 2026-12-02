@@ -1308,6 +1308,17 @@ which its failure logs promise never to show (#7337), and its two tests went red
 shared by every purpose has to keep the strictest of their rules: an HTTP failure is logged as its status and the
 gateway's error code (`ai.LogReason`), and a code that is not a short identifier is left out too.
 
+## A busy pause is seconds: a request someone waits for sits it out (#20110)
+
+Clicking Translate answered 502 with the gate's raw "busy, retry in 5 seconds" text, worded by every client as its
+generic "try again later". A busy answer holds the connection for five seconds the first time (`ai/limit.go`), and
+an account shared with the Inbox's background work reaches its concurrency limit several times a day, so a person ran
+into a pause they would hardly have noticed. Background work is right to take a `PausedError` as "not now" and move
+on; a request someone is waiting for is not: the translate routes sit out a busy pause of up to ten seconds inside the
+request's deadline and send once more (`translateWaitingOut`), and a pause that remains is 429 `model_busy` with
+`Retry-After`, which the web's button waits out once more on its own. A used-up quota is never waited for
+(`server/internal/assistant/translate_busy_test.go`).
+
 ## A status read for a handover is not a routing fact (#18782)
 
 `sideConversationStatus` says a side conversation is "gone" when the machine's session list is complete and does

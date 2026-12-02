@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/ai"
@@ -95,9 +96,12 @@ func TestTranslateLogsAnUnexpectedFailure(t *testing.T) {
 }
 
 // A connection held for a used-up quota (the relay's 429 account_quota_exhausted) answers 429 model_quota in the
-// reader's language, the first call and the ones put off after it.
+// reader's language, the first call and the ones put off after it. A quota is never waited for (only a short busy
+// pause is, #20110): one request reaches the relay.
 func TestTranslateSaysAHeldConnectionIsOutOfQuota(t *testing.T) {
+	var sent atomic.Int32
 	s, _, logs := translateOnAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		sent.Add(1)
 		w.WriteHeader(http.StatusTooManyRequests)
 		_, _ = w.Write([]byte(`{"error":{"type":"rate_limit_error","code":"account_quota_exhausted","message":"Account usage limit reached"}}`))
 	})
@@ -109,6 +113,9 @@ func TestTranslateSaysAHeldConnectionIsOutOfQuota(t *testing.T) {
 	}
 	if got := logs.String(); !strings.Contains(got, "translate: message: model_quota: ") {
 		t.Errorf("the translate route did not log why it failed:\n%s", got)
+	}
+	if sent.Load() != 1 {
+		t.Errorf("%d requests reached the relay, want 1", sent.Load())
 	}
 }
 

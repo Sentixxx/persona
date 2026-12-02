@@ -152,6 +152,19 @@ describe("readable hub errors", () => {
     expect(errorText(null)).toBe("null");
   });
 
+  // A busy translation model (429 model_busy, #20110) says when to ask again: the hub's words, and the seconds kept.
+  it.each([["7", 7], ["Wed, 02 Dec 2026 12:00:00 GMT", undefined], [null, undefined]] as const)(
+    "keeps Retry-After %s as seconds on the error", async (header, seconds) => {
+      const words = "The translation model is busy. Try again in a few seconds.";
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({ code: "model_busy", error: words }),
+        { status: 429, headers: header === null ? {} : { "Retry-After": header } })));
+      const error = await api("/translate/message", { token: "test-token", method: "POST", json: {} }).catch((e: unknown) => e);
+      expect((error as ApiError).retryAfter).toBe(seconds);
+      expect((error as ApiError).code).toBe("model_busy");
+      expect(errorText(error)).toBe(words);
+    },
+  );
+
   it("leaves the original error available to callers and session-specific explanations", () => {
     const message = "transcript for session deadbeef not found";
     const error = new ApiError(404, message, { code: "not_found" }, true, "request-1");

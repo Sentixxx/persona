@@ -7,7 +7,7 @@
 
 import { useEffect, useSyncExternalStore } from "react";
 import { t } from "../i18n";
-import { api, credentialOwner, enc, onCredentialChange } from "./api";
+import { api, ApiError, credentialOwner, enc, errorText, onCredentialChange } from "./api";
 import { itemHeaders, stampedHeaders } from "./manager-choice";
 
 // ── settings ─────────────────────────────────────────────
@@ -428,15 +428,39 @@ export function translateReply(text: string, target: string, manager: string): P
   return request;
 }
 
-/** Both intent-loaded code and a paged source can arrive after the reply or credential has gone. */
+/** The longest Retry-After of a busy translation model that a reply's translation waits out before asking once more. */
+const BUSY_RETRY_MOST = 60;
+
+/** How long the hub said to wait when its translation model is busy for a moment (429 model_busy with Retry-After,
+ * #20110), in seconds; none for any other failure, or a wait too long to keep the button busy. */
+function busyRetryAfter(error: unknown): number | undefined {
+  if (!(error instanceof ApiError) || error.code !== "model_busy" || error.retryAfter === undefined) return undefined;
+  return error.retryAfter <= BUSY_RETRY_MOST ? error.retryAfter : undefined;
+}
+
+/**
+ * Both intent-loaded code and a paged source can arrive after the reply or credential has gone. A busy translation
+ * model is waited out once: `busy` gets the hub's words, the reply is asked for again when Retry-After has passed, and
+ * a second failure is the caller's.
+ */
 export async function translateSelection(
   source: string | (() => Promise<string>),
   target: string,
   manager: string,
   active: () => boolean,
+  busy?: (notice: string) => void,
 ): Promise<string | undefined> {
   if (!active()) return;
   const text = typeof source === "string" ? source : await source();
   if (!active()) return;
-  return translateReply(text, target, manager);
+  try {
+    return await translateReply(text, target, manager);
+  } catch (error) {
+    const wait = busyRetryAfter(error);
+    if (wait === undefined || !busy || !active()) throw error;
+    busy(errorText(error));
+    await new Promise((done) => setTimeout(done, wait * 1000));
+    if (!active()) return;
+    return translateReply(text, target, manager);
+  }
 }

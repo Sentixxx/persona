@@ -13,7 +13,7 @@ vi.mock("../../ui/media-query", async (original) => ({
 }));
 
 import { initI18n, t } from "../../i18n";
-import { setToken } from "../../lib/api";
+import { ApiError, setToken } from "../../lib/api";
 import { LinkManager } from "../../lib/manager-choice";
 import { ChatActionsContext, type ChatActions } from "./chat-actions";
 import { MessageActions } from "./MessageActions";
@@ -118,6 +118,59 @@ describe("one-click reply translation", () => {
     expect(host.querySelector("[role=alert]")).toBeNull();
     expect(host.querySelector("[data-reply-translation]")).not.toBeNull();
     expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  // The hub's translation model is busy for a moment (429 model_busy, #20110): its words while the button waits for
+  // Retry-After, then one more request; an error only when that fails too, and none of it for a long wait.
+  const busyWords = "翻译模型正忙，几秒后再试。";
+  const busy = (seconds: number) =>
+    new ApiError(429, busyWords, { code: "model_busy", error: busyWords }, true, undefined, "/translate/message", seconds);
+
+  it("shows the hub's words while the model is busy and asks once more after Retry-After", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      request.mockRejectedValueOnce(busy(2));
+      await draw();
+      await settle(async () => translationButton().click());
+      expect(host.querySelector("[role=status]")?.textContent).toBe(busyWords);
+      expect(host.querySelector("[role=alert]")).toBeNull();
+      expect(translationButton().disabled).toBe(true);
+      await settle(async () => { vi.advanceTimersByTime(1999); });
+      expect(request).toHaveBeenCalledTimes(1);
+      await settle(async () => { vi.advanceTimersByTime(1); });
+      expect(request).toHaveBeenCalledTimes(2);
+      expect(host.querySelector("[data-reply-translation]")).not.toBeNull();
+      expect(host.querySelector("[role=status]")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows an error when the model is still busy after the one more request", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      request.mockRejectedValueOnce(busy(1)).mockRejectedValueOnce(busy(1));
+      await draw();
+      await settle(async () => translationButton().click());
+      await settle(async () => { vi.advanceTimersByTime(1000); });
+      expect(host.querySelector("[role=alert]")?.textContent).toBe(busyWords);
+      expect(host.querySelector("[role=status]")).toBeNull();
+      expect(host.querySelector("[data-original]")).not.toBeNull();
+      expect(translationButton().disabled).toBe(false);
+      await settle(async () => { vi.advanceTimersByTime(60_000); });
+      expect(request).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not wait out a long busy pause", async () => {
+    request.mockRejectedValueOnce(busy(120));
+    await draw();
+    await settle(async () => translationButton().click());
+    expect(host.querySelector("[role=alert]")?.textContent).toBe(busyWords);
+    expect(translationButton().disabled).toBe(false);
+    expect(request).toHaveBeenCalledTimes(1);
   });
 
   it("never offers a paid action on user messages or streaming/narration rows", async () => {

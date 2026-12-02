@@ -8,6 +8,8 @@ export interface ReplyTranslation {
   shown: boolean;
   pending: boolean;
   error?: string;
+  /** The hub's words while its translation model is busy and the reply is asked for once more (translateSelection). */
+  notice?: string;
   label: string;
   toggle: () => void;
 }
@@ -30,7 +32,7 @@ export function useReplyTranslation(text: string, source?: ReplyTranslationSourc
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
-  const [state, setState] = useState<{ key: string; text?: string; shown?: boolean; pending?: boolean; error?: string }>();
+  const [state, setState] = useState<{ key: string; text?: string; shown?: boolean; pending?: boolean; error?: string; notice?: string }>();
   const value = state?.key === key ? state : undefined;
   return {
     ...value,
@@ -46,7 +48,9 @@ export function useReplyTranslation(text: string, source?: ReplyTranslationSourc
       setState({ key, pending: true });
       const active = () => mounted.current && current.current === key && credentialOwner() === owner;
       void import("./translate")
-        .then(({ translateSelection }) => translateSelection(source?.load ?? text, target, manager, active))
+        .then(({ translateSelection }) => translateSelection(source?.load ?? text, target, manager, active, (notice) => {
+          if (active()) setState({ key, pending: true, notice });
+        }))
         .then((text) => {
           if (text !== undefined && active()) setState({ key, text, shown: true });
         })

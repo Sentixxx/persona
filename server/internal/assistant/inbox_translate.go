@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"sort"
 	"strconv"
@@ -216,12 +217,65 @@ func (s *Service) translateMailFresh(ctx context.Context, ref assistantwire.Inbo
 // launcher's CLI answered with its limit) or put off (the connection is held for a used-up quota).
 const codeModelQuota = "model_quota"
 
+// codeModelBusy: the translation model's connection is held for a busy answer (its account at its concurrency limit,
+// the upstream overloaded; ai.ReasonBusy): HTTP 429 with Retry-After, the seconds left of the pause.
+const codeModelBusy = "model_busy"
+
+// translateBusyWait is the longest busy pause a translation someone is waiting for sits out in its request
+// (translateWaitingOut).
+const translateBusyWait = 10 * time.Second
+
+// busyPause is the busy pause err is, nil for any other error (a used-up quota included).
+func busyPause(err error) *ai.PausedError {
+	var p *ai.PausedError
+	if errors.As(err, &p) && p.Reason == ai.ReasonBusy {
+		return p
+	}
+	return nil
+}
+
+// translateWaitingOut runs a translation someone is waiting for (the routes; the Inbox's background pass leaves a
+// paused one for its next pass). A busy answer holds the model's connection for a few seconds (ai/limit.go: five
+// the first time), and the reader used to get a gateway error for a pause they would hardly have noticed: a pause
+// of translateBusyWait or less is sat out until it ends, inside ctx's deadline, and the translation is sent once
+// more. A longer pause, a deadline that comes first, or a second busy answer is the caller's error (model_busy).
+func translateWaitingOut[T any](ctx context.Context, s *Service, route string, run func() (T, error)) (T, error) {
+	out, err := run()
+	p := busyPause(err)
+	if p == nil {
+		return out, err
+	}
+	wait := time.Until(p.Until)
+	if wait > translateBusyWait {
+		return out, err
+	}
+	if deadline, ok := ctx.Deadline(); ok && deadline.Before(p.Until) {
+		return out, err
+	}
+	s.logf("translate: %s: %s: %v; sent again when the pause ends", route, codeModelBusy, err)
+	if wait > 0 {
+		ends := time.NewTimer(wait)
+		defer ends.Stop()
+		select {
+		case <-ctx.Done():
+			return out, err
+		case <-ends.C:
+		}
+	}
+	if ctx.Err() != nil {
+		return out, err
+	}
+	return run()
+}
+
 // writeTranslateError answers a failed translation of route and logs why. Expected service failures keep their own
 // code and status. A model that declined the text (ai.ErrRefused) and a used-up quota are the reader's to act on, so
 // they get a code and a sentence of their own instead of the gateway error clients word as "try again later" (#18444):
-// the same text is declined again, and a quota comes back only when it resets. Anything else stays 502. The manager's
-// answer reaches the client as bytes, so the hub's request log never says why it failed: this line does. It holds the
-// error's words, never the text to translate.
+// the same text is declined again, and a quota comes back only when it resets. A connection still held for a busy
+// answer (translateWaitingOut sat out a short pause already) is 429 model_busy with Retry-After, the pause left: a
+// client may ask once more then (#20110). Anything else stays 502. The manager's answer reaches the client as bytes,
+// so the hub's request log never says why it failed: this line does. It holds the error's words, never the text to
+// translate.
 func (s *Service) writeTranslateError(w http.ResponseWriter, route string, err error) {
 	var failure interface {
 		error
@@ -230,6 +284,7 @@ func (s *Service) writeTranslateError(w http.ResponseWriter, route string, err e
 	}
 	var quota *modelQuotaError
 	paused, pausedQuota := modelPaused(err)
+	busy := busyPause(err)
 	switch {
 	case errors.As(err, &failure):
 		s.logf("translate: %s: %s: %v", route, failure.Code(), err)
@@ -243,6 +298,15 @@ func (s *Service) writeTranslateError(w http.ResponseWriter, route string, err e
 	case paused && pausedQuota:
 		s.logf("translate: %s: %s: %v", route, codeModelQuota, err)
 		apierr.WriteCode(w, http.StatusTooManyRequests, codeModelQuota, i18n.ErrEnglish("inbox-errors.translation_quota"))
+	case busy != nil: // still busy after translateWaitingOut: when to ask again, not a gateway error
+		s.logf("translate: %s: %s: %v", route, codeModelBusy, err)
+		left := time.Until(busy.Until)
+		w.Header().Set("Retry-After", strconv.Itoa(max(1, int(math.Ceil(left.Seconds())))))
+		words := i18n.ErrEnglish("inbox-errors.translation_busy")
+		if left > time.Minute {
+			words = i18n.ErrEnglish("inbox-errors.translation_busy_minutes", i18n.Args{"minutes": int(math.Ceil(left.Minutes()))})
+		}
+		apierr.WriteCode(w, http.StatusTooManyRequests, codeModelBusy, words)
 	default:
 		s.logf("translate: %s: %v", route, err)
 		apierr.Write(w, http.StatusBadGateway, err)
@@ -260,7 +324,9 @@ func (s *Service) translateRoutes() {
 			apierr.Write(w, http.StatusBadRequest, i18n.ErrEnglish("inbox-errors.translation_message_size", i18n.Args{"max": translateMessageText}))
 			return
 		}
-		out, err := s.translateTextsLimit(r.Context(), []string{in.Text}, in.Target, translateMessageText)
+		out, err := translateWaitingOut(r.Context(), s, "message", func() ([]string, error) {
+			return s.translateTextsLimit(r.Context(), []string{in.Text}, in.Target, translateMessageText)
+		})
 		if err != nil {
 			s.writeTranslateError(w, "message", err)
 			return
@@ -280,7 +346,9 @@ func (s *Service) translateRoutes() {
 			apierr.Write(w, http.StatusBadRequest, i18n.ErrEnglish("inbox-errors.translation_batch", i18n.Args{"max": translateBatch}))
 			return
 		}
-		out, err := s.translateTexts(r.Context(), in.Texts, in.Target)
+		out, err := translateWaitingOut(r.Context(), s, "texts", func() ([]string, error) {
+			return s.translateTexts(r.Context(), in.Texts, in.Target)
+		})
 		if err != nil {
 			s.writeTranslateError(w, "texts", err)
 			return
@@ -301,7 +369,8 @@ func (s *Service) translateRoutes() {
 		if in.Mailbox == "" {
 			in.Mailbox = "INBOX"
 		}
-		t, err := s.translateMail(r.Context(), assistantwire.InboxMailRef{AccountID: in.AccountID, UID: in.UID, Mailbox: in.Mailbox}, in.Target)
+		ref := assistantwire.InboxMailRef{AccountID: in.AccountID, UID: in.UID, Mailbox: in.Mailbox}
+		t, err := translateWaitingOut(r.Context(), s, "mail", func() (mailTranslation, error) { return s.translateMail(r.Context(), ref, in.Target) })
 		if err != nil {
 			s.writeTranslateError(w, "mail", err)
 			return

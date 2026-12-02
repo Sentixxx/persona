@@ -154,12 +154,15 @@ export class ApiError extends Error {
   isJson: boolean;
   /** The hub logs a failed request under this id (X-Request-Id): for a report, not for the message itself. */
   requestId?: string;
-  constructor(status: number, message: string, body: Record<string, unknown>, isJson = true, requestId?: string, readonly requestPath?: string) {
+  /** The seconds the answer's Retry-After asks to wait before asking again (a busy model, #20110); none without one. */
+  retryAfter?: number;
+  constructor(status: number, message: string, body: Record<string, unknown>, isJson = true, requestId?: string, readonly requestPath?: string, retryAfter?: number) {
     super(message);
     this.status = status;
     this.body = body;
     this.isJson = isJson;
     this.requestId = requestId;
+    this.retryAfter = retryAfter;
   }
   get code(): string | undefined {
     const code = typeof this.body.code === "string" ? this.body.code : undefined;
@@ -458,7 +461,7 @@ async function runSharedGet(key: string, entry: InFlightGet, path: string, init:
             onUnauthorized();
           }
           const msg = typeof data.error === "string" && data.error ? data.error : `HTTP ${res.status}`;
-          throw new ApiError(res.status, msg, data, isJson, res.headers?.get("X-Request-Id") ?? undefined, path);
+          throw new ApiError(res.status, msg, data, isJson, res.headers?.get("X-Request-Id") ?? undefined, path, retryAfterOf(res.headers));
         }
         return { data: compatibleEnvelope(data), rawText: text, isJson, headers: res.headers, status: res.status };
       } catch (e) {
@@ -525,10 +528,16 @@ async function request<T>(path: string, init: ApiOptions, binary = false): Promi
     if (res.status === 401 && owner !== undefined && owner === credentialOwner() && (init.token === undefined || init.token === getToken())
       && (isAuthContextCurrent?.() ?? true)) onUnauthorized();
     const msg = typeof data.error === "string" && data.error ? data.error : `HTTP ${res.status}`;
-    throw new ApiError(res.status, msg, data, isJson, res.headers?.get("X-Request-Id") ?? undefined, path);
+    throw new ApiError(res.status, msg, data, isJson, res.headers?.get("X-Request-Id") ?? undefined, path, retryAfterOf(res.headers));
   }
   onResponse?.(res.headers, res.status);
   return compatibleEnvelope(data) as T;
+}
+
+/** Retry-After in whole seconds, as the hub writes it; an absent or other form (an HTTP date) is none. */
+function retryAfterOf(headers: Headers | undefined): number | undefined {
+  const value = headers?.get("Retry-After")?.trim();
+  return value && /^\d+$/.test(value) ? Number(value) : undefined;
 }
 
 export const enc = encodeURIComponent;
