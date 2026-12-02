@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -48,20 +49,21 @@ const (
 	maxTriagePromptRunes   = 1000
 	maxReportToTargets     = 8
 
-	RouteSourceExempt          = "exempt"
-	RouteSourceTodo            = "todo"
-	RouteSourceTodoMain        = "todo_main"
-	RouteSourceOwnerFiling     = "owner_filing"
-	RouteSourceOwnerStandalone = "owner_standalone"
-	RouteSourceLeaderSpawned   = "leader_spawned"
-	RouteSourceProject         = "project"
-	RouteSourceRule            = "rule"
-	RouteSourceRuleMain        = "rule_main"
-	RouteSourceKBProject       = "kb_project"
-	RouteSourceTriage          = "triage"
-	RouteSourceGeneralMaster   = "general_master"
-	RouteSourceRoutineAssigned = "routine_assigned"
-	RouteSourceMain            = "main"
+	RouteSourceExempt            = "exempt"
+	RouteSourceTodo              = "todo"
+	RouteSourceTodoMain          = "todo_main"
+	RouteSourceOwnerFiling       = "owner_filing"
+	RouteSourceOwnerStandalone   = "owner_standalone"
+	RouteSourceProjectAssignment = "project_assignment"
+	RouteSourceLeaderSpawned     = "leader_spawned"
+	RouteSourceProject           = "project"
+	RouteSourceRule              = "rule"
+	RouteSourceRuleMain          = "rule_main"
+	RouteSourceKBProject         = "kb_project"
+	RouteSourceTriage            = "triage"
+	RouteSourceGeneralMaster     = "general_master"
+	RouteSourceRoutineAssigned   = "routine_assigned"
+	RouteSourceMain              = "main"
 )
 
 // RoutingProject is a first-class project binding folders, default Node Execution Pool,
@@ -679,17 +681,19 @@ func compiledRouteRules(cfg SessionRoutingConfig) []SessionRouteRule {
 // sessionRoutingSnapshot holds preloaded lookup tables so snapshotAgents and API
 // listings resolve hundreds of sessions without repeated store/lock overhead.
 type sessionRoutingSnapshot struct {
-	cfg           SessionRoutingConfig
-	settings      Settings
-	activeLeaders map[string]bool
-	leaderNames   map[string]string
-	projectsByID  map[string]RoutingProject
-	projectByLead map[string]RoutingProject
-	projectLeader map[string]string // unique KB project slug -> active leader id
-	filings       map[[2]string]directionEntry
-	origins       map[string]convOrigin
-	triage        map[string]SessionTriageClassification
-	sortedRules   []SessionRouteRule
+	cfg             SessionRoutingConfig
+	settings        Settings
+	activeLeaders   map[string]bool
+	leaderNames     map[string]string
+	projectsByID    map[string]RoutingProject
+	projectByLead   map[string]RoutingProject
+	projectLeader   map[string]string // unique KB project slug -> active leader id
+	filings         map[[2]string]directionEntry
+	origins         map[string]convOrigin
+	triage          map[string]SessionTriageClassification
+	sortedRules     []SessionRouteRule
+	routingProjects map[assistantwire.ProjectID]assistantwire.ProjectRecord
+	sessionProjects map[string]assistantwire.ProjectID
 }
 
 func sortSessionRouteRules(rules []SessionRouteRule) []SessionRouteRule {
@@ -937,6 +941,14 @@ func (s *Service) resolveSessionRouteWith(ctx context.Context, snap *sessionRout
 				return finish("", "", entry.Direction, RouteSourceOwnerFiling, "", "", rulePool, "assigned to master by owner override", ruleReportTo)
 			}
 		}
+	}
+
+	if snap.sessionProjects == nil {
+		s.loadSessionProjectRoutes(ctx, snap, machine, []proto.Session{sess})
+	}
+	if p, ok := snap.routingProjects[snap.sessionProjects[sess.SessionID]]; ok && snap.activeLeaders[string(p.MasterDirectionID)] {
+		return finish(string(p.ID), p.Name, string(p.MasterDirectionID), RouteSourceProjectAssignment, "", "",
+			cmp.Or(p.DefaultPool, rulePool), "assigned to a project with a master", ruleReportTo)
 	}
 
 	// 3. Session explicitly spawned by an active Direction Lead.
@@ -1532,6 +1544,7 @@ func (s *Service) listRoutedSessions(ctx context.Context) []routedSessionRow {
 	rows := make([]routedSessionRow, 0)
 	for _, m := range devices {
 		list, _, _ := s.sessionsMuted(ctx, m.ID)
+		s.loadSessionProjectRoutes(ctx, snap, m.ID, list)
 		for _, c := range list {
 			if c.Assistant || c.HiddenByDirectory() || c.FoldedUnder() != "" || c.IsSubagent || c.IsCodexSubagent() {
 				continue

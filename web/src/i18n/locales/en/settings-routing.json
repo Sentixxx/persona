@@ -129,6 +129,7 @@
   "source_general_master": "General Master",
   "source_routine_assigned": "Routine assigned",
   "source_triage": "Model triage",
+  "source_project_assignment": "Project membership",
   "source_owner_filing": "Manual",
   "source_owner_standalone": "Pinned Main",
   "source_todo": "Todo",

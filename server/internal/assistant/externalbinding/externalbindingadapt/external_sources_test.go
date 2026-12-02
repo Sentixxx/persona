@@ -209,3 +209,20 @@ func TestExternalPolicyDefaultsAndValidation(t *testing.T) {
 		t.Fatalf("filter = %+v, %v", got.PreFilter, err)
 	}
 }
+
+func TestProjectBindingIsAnExactNonDeliverySignal(t *testing.T) {
+	ref := assistantwire.ExternalRef{
+		Provider: "github", Container: assistantwire.ExternalRefNode{Kind: "repository", ID: "example/repo"},
+		Item: assistantwire.ExternalRefNode{Kind: "issue", ID: "1"},
+	}
+	in := assistantwire.ExternalBindingInput{ExternalRef: ref, TargetKind: assistantwire.ExternalTargetProject, TargetID: "release"}
+	got, err := externalbindingadapt.Binding(in)
+	if err != nil || got.TargetKind != assistantwire.ExternalTargetProject || got.TargetID != "release" {
+		t.Fatalf("project binding: %+v, %v", got, err)
+	}
+	mode := assistantwire.ExternalForwardMode("realtime")
+	in.Policy.Mode = &mode
+	if _, err := externalbindingadapt.Binding(in); err == nil {
+		t.Fatal("project binding accepted a delivery policy")
+	}
+}

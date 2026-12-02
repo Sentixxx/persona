@@ -273,7 +273,7 @@ function resolveSessionForNode(tv: SessionTreeView): Session {
     updated_at: p?.sort_at || n.updated_at || n.created_at,
     last_text: p?.preview,
     activity: p?.activity,
-    space_name: p?.project_label,
+    space_name: p?.place_label ?? p?.project_label,
     workspace_cwd: p?.full_path || n.workspace.path,
     turn_error: p?.has_error ? p?.preview : undefined,
     pending_interactions: p?.needs_you ? 1 : 0,
@@ -418,7 +418,7 @@ const LiveTreeNode = memo(function LiveTreeNode({
   const isUnread = shownStatus === "unread";
   const isIdle = shownStatus === "idle" || shownStatus === "offline";
   const rowPinned = isPinned(n, pins);
-  const rowMuted = isMuted({ machine_id: n.machine_id, session_id: n.session_id, space_name: p?.project_label }, mutes);
+  const rowMuted = isMuted({ machine_id: n.machine_id, session_id: n.session_id, space_name: p?.place_label ?? p?.project_label }, mutes);
 
   const avatarSession = useMemo(
     () => ({
@@ -437,16 +437,17 @@ const LiveTreeNode = memo(function LiveTreeNode({
     const parts: string[] = [];
     if (p?.retrying) parts.push(t("sidebar.live_retrying"));
     else if (p?.hibernated) parts.push(t("sidebar.live_hibernated"));
+    const place = p?.place_label ?? p?.project_label;
+    if (place && (showDetails || grouping === "project")) parts.push(place);
     if (showDetails) {
-      if (p?.project_label && grouping !== "project") parts.push(p.project_label);
       if (p?.branch) parts.push(p.branch);
       if (machines.length > 1 && grouping !== "machine") parts.push(machineName(n.machine_id));
       if (typeof p?.context_pct === "number" && p.context_pct >= 60) parts.push(`${p.context_pct}%`);
     }
     return parts.join(" · ");
-  }, [p?.retrying, p?.hibernated, showDetails, p?.project_label, p?.branch, p?.context_pct, grouping, machines.length, machineName, n.machine_id]);
+  }, [p?.retrying, p?.hibernated, showDetails, p?.place_label, p?.project_label, p?.branch, p?.context_pct, grouping, machines.length, machineName, n.machine_id]);
 
-  // Keep rows single-line at rest (matching upstream SessionRow); show a second line only for live signals or when details are enabled.
+  // Use the second line for live signals, the place in Project grouping, or selected details.
   const secondLine = useMemo((): { text: string; lead?: string; tone: "draft" | "error" | "attention" | "working" | "unread" | "meta" } | null => {
     if (draft) return { text: draft.text, lead: draft.lead, tone: "draft" };
     if (p?.has_error && p.preview) return { text: p.preview, tone: "error" };
@@ -971,18 +972,18 @@ export const SidebarLiveSessions = memo(function SidebarLiveSessions({
     const map = new Map<string, { key: string; label: string; trees: SessionTreeView[]; other: boolean }>();
     const other: SessionTreeView[] = [];
     for (const tv of unpinnedTrees) {
-      const label = tv.projection?.project_label?.trim() || "";
-      if (!label) {
+      const { project_id: id, project_name: name } = tv.projection ?? {};
+      if (!id) {
         other.push(tv);
         continue;
       }
-      const existing = map.get(label);
+      const existing = map.get(id);
       if (existing) existing.trees.push(tv);
-      else map.set(label, { key: label, label, trees: [tv], other: false });
+      else map.set(id, { key: id, label: name ?? "", trees: [tv], other: false });
     }
     const list = [...map.values()];
     if (other.length > 0) {
-      list.push({ key: "__other__", label: t("sidebar.live_other_project"), trees: other, other: true });
+      list.push({ key: "", label: t("lib-todo-tree.unsorted"), trees: other, other: true });
     }
     return list;
   }, [grouping, unpinnedTrees]);

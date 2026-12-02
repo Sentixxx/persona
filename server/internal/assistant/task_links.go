@@ -137,6 +137,8 @@ func (s *Service) saveTaskLink(ctx context.Context, st db.TaskLinkStore, id stri
 	}
 	if err == nil {
 		s.todosChanged(ctx)
+		s.queueProjectTodo(id)
+		s.queueProjectTaskLink(row)
 	}
 	return row, err
 }
@@ -162,6 +164,8 @@ func (s *Service) deleteTaskLink(ctx context.Context, st db.TaskLinkStore, taskI
 		return err
 	}
 	s.todosChanged(ctx)
+	s.queueProjectTodo(taskID)
+	s.queueProjectTaskLink(row)
 	return nil
 }
 

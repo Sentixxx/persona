@@ -30,7 +30,7 @@ func (s *Service) importProjects(ctx context.Context) error {
 	defer s.directionFilings.mu.Unlock()
 
 	var done bool
-	if _, err := settings.Setting(ctx, projectImportMarker, &done); err != nil || done {
+	if _, err := settings.Setting(ctx, projectImportMarker+".removals", &done); err != nil || done {
 		return err
 	}
 	var routing SessionRoutingConfig
@@ -42,7 +42,14 @@ func (s *Service) importProjects(ctx context.Context) error {
 		return err
 	}
 
-	entries := s.projectImportEntries(directionRecordsOf(legacy))
+	records := directionRecordsOf(legacy)
+	entries := s.projectImportEntries(records)
+	removals := make([]db.ProjectRemoval, 0)
+	for key, record := range records {
+		if _, err := db.ResolveProjectSubject("session", key, nil); err == nil && !record.live() {
+			removals = append(removals, db.ProjectRemoval{SessionKey: key, At: (directionEntry{directionFiling: record}).changedAt()})
+		}
+	}
 	now := time.Now().UTC()
 	return s.projectStore().ImportProjects(ctx, projectImportMarker,
 		func(existing []assistantwire.ProjectID) ([]assistantwire.ProjectRecord, map[string]string) {
@@ -50,7 +57,7 @@ func (s *Service) importProjects(ctx context.Context) error {
 		},
 		func(inserted []assistantwire.ProjectRecord) []db.ProjectFiling {
 			return projectImportFilings(inserted, entries, now)
-		})
+		}, removals)
 }
 
 func planProjectImport(routing []RoutingProject, existing []assistantwire.ProjectID, now time.Time) ([]assistantwire.ProjectRecord, map[string]string) {
@@ -95,6 +102,7 @@ func planProjectImport(routing []RoutingProject, existing []assistantwire.Projec
 		if !p.Enabled {
 			record.Status = "paused"
 		}
+		record.Signals.Priority = p.Priority
 		machine := cmp.Or(p.MachineID, sessionRouteMachineAll)
 		for _, pattern := range p.Folders {
 			record.Signals.Folders = append(record.Signals.Folders, assistantwire.ProjectFolder{MachineID: wireids.MachineID(machine), Pattern: pattern})

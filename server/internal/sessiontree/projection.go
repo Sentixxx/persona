@@ -73,7 +73,7 @@ func ExtractWorkerName(ls *proto.Session) string {
 	}
 }
 
-func deriveProjectLabel(n proto.SessionTreeNode, ls *proto.Session) string {
+func derivePlaceLabel(n proto.SessionTreeNode, ls *proto.Session) string {
 	if ls != nil {
 		if sp := strings.TrimSpace(ls.SpaceName); sp != "" {
 			return sp
@@ -287,6 +287,7 @@ func directLiveParentKey(ls proto.Session, exists func(NodeKey) bool) (NodeKey, 
 }
 
 type mergedForest struct {
+	memberships      map[NodeKey]proto.SessionTreeProject
 	byKey            map[NodeKey]proto.SessionTreeNode
 	liveByKey        map[NodeKey]*proto.Session
 	persistedKeys    map[NodeKey]bool
@@ -704,7 +705,9 @@ func buildProjectedSubtree(mf mergedForest, target NodeKey) (proto.SessionTreeVi
 			Preview:              preview,
 			Activity:             activity,
 			WorkerName:           ExtractWorkerName(ls),
-			ProjectLabel:         deriveProjectLabel(n, ls),
+			ProjectID:            mf.memberships[k].ID,
+			ProjectName:          mf.memberships[k].Name,
+			PlaceLabel:           derivePlaceLabel(n, ls),
 			FullPath:             fullPath,
 			Branch:               branch,
 			Agent:                agentLabel,
@@ -752,7 +755,7 @@ func matchesQuery(v proto.SessionTreeView, qLower string) bool {
 	var fields []string
 	fields = append(fields, v.Node.MachineID, v.Node.SessionID, v.Node.Title, v.Node.DefaultPool, v.Node.Repo)
 	if p := v.Projection; p != nil {
-		fields = append(fields, p.Title, p.WorkerName, p.Preview, p.Activity, p.ProjectLabel, p.FullPath, p.Branch, p.Agent, p.Model, p.RawModel)
+		fields = append(fields, p.Title, p.WorkerName, p.Preview, p.Activity, p.ProjectName, p.PlaceLabel, p.FullPath, p.Branch, p.Agent, p.Model, p.RawModel)
 	}
 	for _, f := range fields {
 		if f != "" && strings.Contains(strings.ToLower(f), qLower) {
@@ -769,8 +772,11 @@ func matchesQuery(v proto.SessionTreeView, qLower string) bool {
 
 // ProjectSubtree builds the server-projected SessionTreeView rooted at target from persisted + live sessions,
 // including the full root-to-target ancestor breadcrumb chain in view.Ancestors.
-func ProjectSubtree(persisted []proto.SessionTreeNode, live []proto.Session, target NodeKey) (proto.SessionTreeView, error) {
+func ProjectSubtree(persisted []proto.SessionTreeNode, live []proto.Session, target NodeKey, memberships ...map[NodeKey]proto.SessionTreeProject) (proto.SessionTreeView, error) {
 	mf := assembleMergedForest(persisted, live)
+	if len(memberships) > 0 {
+		mf.memberships = memberships[0]
+	}
 	v, ok := buildProjectedSubtree(mf, target)
 	if !ok {
 		return proto.SessionTreeView{}, ErrNodeNotFound
@@ -781,9 +787,12 @@ func ProjectSubtree(persisted []proto.SessionTreeNode, live []proto.Session, tar
 
 // ProjectTodoMatches returns all SessionTree nodes bound to todoID together with their root,
 // ancestor breadcrumb chain, and server-computed projection.
-func ProjectTodoMatches(persisted []proto.SessionTreeNode, live []proto.Session, todoID string) proto.SessionTreeTodoResponse {
+func ProjectTodoMatches(persisted []proto.SessionTreeNode, live []proto.Session, todoID string, memberships ...map[NodeKey]proto.SessionTreeProject) proto.SessionTreeTodoResponse {
 	tid := strings.TrimSpace(todoID)
 	mf := assembleMergedForest(persisted, live)
+	if len(memberships) > 0 {
+		mf.memberships = memberships[0]
+	}
 	nodes := make([]proto.SessionTreeNode, 0)
 	matches := make([]proto.SessionTreeTodoMatch, 0)
 	if tid == "" {
@@ -831,8 +840,11 @@ func ProjectTodoMatches(persisted []proto.SessionTreeNode, live []proto.Session,
 
 // ProjectForest merges persisted trees and live sessions, computes authoritative classification,
 // sorting, multi-level depth, rollups, auto-expand hints, and forest-wide counts.
-func ProjectForest(persisted []proto.SessionTreeNode, live []proto.Session, opts proto.SessionTreeQuery) proto.SessionTreeListResponse {
+func ProjectForest(persisted []proto.SessionTreeNode, live []proto.Session, opts proto.SessionTreeQuery, memberships ...map[NodeKey]proto.SessionTreeProject) proto.SessionTreeListResponse {
 	mf := assembleMergedForest(persisted, live)
+	if len(memberships) > 0 {
+		mf.memberships = memberships[0]
+	}
 
 	scope := strings.ToLower(strings.TrimSpace(opts.Scope))
 	if scope == "" {
@@ -922,4 +934,14 @@ func ProjectForest(persisted []proto.SessionTreeNode, live []proto.Session, opts
 		Trees:  filtered,
 		Counts: counts,
 	}
+}
+
+// LiveRootKeys returns the root of each published session using the projection's parent rules.
+func LiveRootKeys(live []proto.Session) map[NodeKey]NodeKey {
+	forest := assembleMergedForest(nil, live)
+	out := make(map[NodeKey]NodeKey, len(forest.byKey))
+	for k, node := range forest.byKey {
+		out[k] = NodeKey{MachineID: node.RootMachineID, SessionID: node.RootSessionID}
+	}
+	return out
 }

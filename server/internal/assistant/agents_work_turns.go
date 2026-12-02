@@ -254,6 +254,7 @@ func (s *Service) workSeen(machine, sid string, at time.Time) {
 // workTurnEnded: a session on machine stopped. Once it stays stopped a moment, its turn is triaged; agents waiting
 // for this one are woken.
 func (s *Service) workTurnEnded(ctx context.Context, machine, sid string) {
+	s.queueProjectSort(map[projectSortKey]proto.Session{{"session", runtimeListID(machine, sid)}: {}}, false, false)
 	if !s.workActive(ctx) || !s.loadWork(ctx) {
 		return
 	}

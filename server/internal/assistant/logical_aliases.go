@@ -13,22 +13,33 @@ func (s *Service) physicalSameMachine(a, b string) bool {
 	if a == "" || b == "" {
 		return false
 	}
-	if d := s.physicalDevices(); d != nil {
-		return d.Canonical(a) == d.Canonical(b)
-	}
-	return a == b
+	machineA, _ := s.resolvePhysicalMachine(a)
+	machineB, _ := s.resolvePhysicalMachine(b)
+	return machineA == machineB
 }
 
 func (s *Service) physicalAliases(machine string) []string {
+	_, aliases := s.resolvePhysicalMachine(machine)
+	return aliases
+}
+
+func (s *Service) resolvePhysicalMachine(machine string) (string, []string) {
 	out := []string{machine}
+	canonical := machine
 	if d := s.physicalDevices(); d != nil {
-		out = append(out, d.Canonical(machine))
+		if fleet, ok := d.(interface {
+			ResolvePhysicalMachine(string) (string, []string)
+		}); ok {
+			return fleet.ResolvePhysicalMachine(machine)
+		}
+		canonical = d.Canonical(machine)
+		out = append(out, canonical)
 		if aliases, ok := d.(interface{ PhysicalAliases(string) []string }); ok {
-			out = append(out, aliases.PhysicalAliases(machine)...)
+			out = append(out, aliases.PhysicalAliases(canonical)...)
 		}
 	}
 	slices.Sort(out)
-	return slices.Compact(out)
+	return canonical, slices.Compact(out)
 }
 
 // Read every physical alias authoritatively. Even an exact match must not hide

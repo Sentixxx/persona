@@ -2923,7 +2923,7 @@ The hub relays these routes to the selected assistant manager. All Project route
 A Project carries `id`, `name`, `status`, `revision`, `created_at`, and `updated_at`. Optional definition fields are
 `aliases`, `description`, `scope`, `merged_into`, `parent_id`, `master_direction_id`, `default_pool`, `kb_slug`, and
 `signals`. The latter can contain `folders` as `{machine_id, pattern}` and string lists `repos`, `external_refs`, and
-`keywords`. A folder signal uses `*` for every computer. The name is 1–80 runes after trimming. The ID is a unique
+`keywords` plus an optional integer `priority` (higher first, default zero). A folder signal uses `*` for every computer. The name is 1–80 runes after trimming. The ID is a unique
 lower-case ASCII slug of up to 128 characters, with internal dashes or underscores allowed. The names `general`,
 `assignments`, and `unsorted` are reserved. A manager holds up to 128 Projects. Creation defaults to `active` and
 ignores client-supplied revision and timestamps. An update takes the ID from the route if the body omits it and
@@ -2936,10 +2936,15 @@ pair of machine and session IDs used by session routing, such as `["computer","s
 known computer aliases for individual filing lookups and writes, reconciles any stored records under those aliases,
 and returns the canonical computer ID. To-dos and Inbox items use their
 native IDs. The assignment PUT takes `{subject_kind, subject_id, project_id, reason?}`. It returns the
-record with `state`, `source`, `locked`, `confidence`, and `updated_at`. Missing records or target Projects return 404.
+record with `state`, `source`, `locked`, `confidence`, and `updated_at`. Sorter decisions include a `reason`
+and, when the best match is tied, an optional `candidates` array of distinct Project IDs on the `unassigned` record.
+Missing records or target Projects return 404. A PUT to add a member to a paused, archived, or merged Project returns 409.
 
 Both lists return `{assignments, next_cursor?}`, ordered by subject kind and ID. Use `limit` from 1–100 (default 50).
 Pass the returned opaque `next_cursor` to the same list with its original filters. The final page omits the cursor.
+
+Session routing reports `project_assignment` when an assigned Project supplies an active Master direction after the
+owner direction-filing step.
 
 ## MCP tool visibility
 
@@ -2995,9 +3000,10 @@ The `external_ref` query parameter is this JSON object percent-encoded as one qu
 
 ### Bindings and policies API
 
-Every node can bind to any number of directions and to-dos. Each explicit binding has an opaque `id`,
-`external_ref`, `target_kind` of `direction` or `todo`, `target_id`, and a sparse `policy`. The target must
-exist on the selected manager. Use the IDs from its direction and to-do APIs.
+Every node can bind to any number of directions, to-dos, and Projects. Each explicit binding has an opaque `id`,
+`external_ref`, `target_kind` of `direction`, `todo`, or `project`, `target_id`, and a sparse `policy`.
+The target must exist on the selected manager. A Project binding is a sorter signal and accepts only an
+empty policy. The data-flow summary lists delivery targets (directions and to-dos).
 
 | Method | Route | Contract |
 | --- | --- | --- |
@@ -4349,7 +4355,7 @@ GET /api/v1/sessions/tree?todo_id=<tid>
   - `scope`: `trees` (default, backward compatible: persisted tree roots plus live multi-node trees), `live` (all non-history root trees for live sidebars and mobile lists), or `all` (all persisted and live roots including offline history).
   - `view`: optional view bucket filter (`active`, `attention`, `trees`, `all`).
   - `machine`: optional machine filter (matches the root or any configured directory on that machine).
-  - `q`: optional case-insensitive search matched across each root and all its descendants (`title`, `worker_name`, `preview`, `activity`, `project_label`, `full_path`, `branch`, `agent`, `model`, `session_id`, `machine_id`).
+  - `q`: optional case-insensitive search matched across each root and all its descendants (`title`, `worker_name`, `preview`, `activity`, `project_name`, `place_label`, `full_path`, `branch`, `agent`, `model`, `session_id`, `machine_id`).
   - `has_directories=1`: keep only roots carrying configured workspace directories.
   - `limit`: positive integer (default `50` for `trees`, `500` for `live`/`all`; clamped to `500`).
 - **List response (`SessionTreeListResponse`):** `{"trees": [SessionTreeView], "counts": SessionTreeListCounts}` where `trees` is always an array (never `null`), sorted server-side by `(projection.sort_rank ASC, projection.sort_at DESC, machine_id ASC, session_id ASC)` at every level, and `counts` summarizes the full forest before `scope`/`view`/`q` filtering (`total`, `active`, `running`, `attention`, `needs_you`, `unread`, `trees`, `history`).
@@ -4365,7 +4371,8 @@ GET /api/v1/sessions/tree?todo_id=<tid>
   - `auto_expand` (`bool`): true when any descendant is `needs_you`, `error`, `working`, or `unread`.
   - `live` (`bool`), `persisted` (`bool`), and `views` (`[]string`: membership subset of `"active"`, `"attention"`, `"trees"`, `"all"`).
   - Inherited workspace context: `effective_directories` (`[]SessionDirectory`), `effective_default_pool` (`string`), `directory_owner` (`EntityRef`, canonical `"session:<mid>/<sid>"`), and locale-neutral `work_location` (`{kind: "none"|"primary"|"secondary"|"custom", label?, path?, directory_path?}`).
-  - Pre-formatted display telemetry: `title`, `preview`, `activity`, `worker_name`, `project_label`, `full_path`, `branch`, `agent`, `model` (compact), `raw_model`, `context_pct` (optional `0..100`), `host`, `unread`, `needs_you`, `has_error`.
+  - Optional `project_id` and `project_name` identify the assigned Project on full-credential reads.
+  - Pre-formatted display telemetry: `title`, `preview`, `activity`, `worker_name`, `place_label`, `full_path`, `branch`, `agent`, `model` (compact), `raw_model`, `context_pct` (optional `0..100`), `host`, `unread`, `needs_you`, `has_error`.
 - **Additive `SessionTreeRollup` fields:** `working`, `unread`, `error`, `idle`, `offline`, and `attention` (each `omitempty`), alongside existing `total`, `active`, `waiting`, `in_review`, `completed`, `failed`, `canceled`, `isolated_worktrees`, `dirty_worktrees`, `max_depth`, and `total_tokens`.
 - **Live refresh & change event:** Every persisted tree mutation (`roots`, `spawn`, `state`, `config`, `reparent`, `cancel`, and Todo completion sync) broadcasts `{"type": "session_tree"}` (`assistantwire.SessionTreeChanged`). Clients treat `session_tree`, `sessions_list`, `sessions`, `sessions_delta`, and `hello` WebSocket events as invalidation triggers to re-fetch `GET /api/v1/sessions/tree` rather than re-deriving hierarchy or status locally.
 

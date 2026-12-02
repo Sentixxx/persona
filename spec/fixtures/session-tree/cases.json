@@ -133,7 +133,7 @@
                 "all"
               ],
               "title": "Lead refactor plan",
-              "project_label": "app",
+              "place_label": "app",
               "full_path": "/repo/app",
               "branch": "main",
               "agent": "claude",
@@ -193,7 +193,7 @@
                   "title": "Build gateway config",
                   "activity": "Running tests",
                   "worker_name": "build-gw-config",
-                  "project_label": "gw-config",
+                  "place_label": "gw-config",
                   "full_path": "/wt/gw-config",
                   "agent": "claude",
                   "host": "herdr-core"
@@ -247,7 +247,7 @@
                       "title": "Review gateway config",
                       "preview": "LGTM with 1 nit",
                       "worker_name": "review-gwconfig",
-                      "project_label": "gw-config",
+                      "place_label": "gw-config",
                       "full_path": "/wt/gw-config",
                       "agent": "codex",
                       "host": "herdr-core",
@@ -302,7 +302,7 @@
               ],
               "title": "Needs review reply",
               "preview": "Ready for confirmation",
-              "project_label": "notes",
+              "place_label": "notes",
               "full_path": "/repo/notes",
               "unread": true
             }
@@ -833,7 +833,7 @@
                 "all"
               ],
               "title": "Root Project",
-              "project_label": "main",
+              "place_label": "main",
               "full_path": "/repo/main",
               "effective_directories": [
                 {
@@ -910,7 +910,7 @@
                     "all"
                   ],
                   "title": "Docs Issue",
-                  "project_label": "guide",
+                  "place_label": "guide",
                   "full_path": "/repo/docs/guide",
                   "needs_you": true,
                   "effective_directories": [
@@ -982,7 +982,7 @@
                         "all"
                       ],
                       "title": "Worktree Worker",
-                      "project_label": "wt-1",
+                      "place_label": "wt-1",
                       "full_path": "/tmp/wt-1",
                       "effective_directories": [
                         {
@@ -1118,7 +1118,7 @@
                     "all"
                   ],
                   "title": "Custom Dir Worker",
-                  "project_label": "scratch",
+                  "place_label": "scratch",
                   "full_path": "/other/scratch",
                   "effective_directories": [
                     {

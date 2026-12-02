@@ -555,6 +555,7 @@ func (s *Service) forgetReportedPRLinks(ctx context.Context, id string, stage to
 			return fmt.Errorf("task %s: remove non-PR repository links: %w", id, err)
 		}
 		set.Revision++
+		s.queueProjectTodo(id)
 	}
 	return nil
 }

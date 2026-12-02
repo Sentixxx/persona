@@ -129,6 +129,7 @@
   "source_general_master": "通用主管",
   "source_routine_assigned": "定时指定",
   "source_triage": "模型分拣",
+  "source_project_assignment": "项目归属",
   "source_owner_filing": "手动归口",
   "source_owner_standalone": "钉给主助理",
   "source_todo": "Todo 督办",

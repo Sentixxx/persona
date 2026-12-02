@@ -1,6 +1,9 @@
 package project
 
 import (
+	"cmp"
+	"slices"
+
 	"github.com/nwverse/persona/server/internal/domainkit/defect"
 	"github.com/nwverse/persona/server/internal/domainkit/instant"
 	"github.com/nwverse/persona/server/internal/domainkit/opt"
@@ -34,8 +37,9 @@ func (s Subject) Accept(v SubjectVisitor) {
 
 // Filing holds a subject's state and possible Project. The zero Filing is missing its state.
 type Filing struct {
-	state   State
-	project opt.Option[ProjectID]
+	state      State
+	project    opt.Option[ProjectID]
+	candidates ProjectCandidates
 }
 
 // NewFiling requires a Project for assigned and suggested states, and its absence for the other states.
@@ -55,9 +59,34 @@ func NewFiling(state State, project opt.Option[ProjectID]) (out outcome.Of[Filin
 	return out.Ok(Filing{state: state, project: project})
 }
 
+// ProjectCandidates contains distinct Project IDs. The zero ProjectCandidates is empty.
+type ProjectCandidates struct{ projectCandidates []ProjectID }
+
+// ProjectCandidateVisitor is told the identity of each candidate.
+type ProjectCandidateVisitor interface{ VisitCandidate(ProjectID) }
+
+// Accept visits the candidates in ID order.
+func (c ProjectCandidates) Accept(v ProjectCandidateVisitor) {
+	for _, id := range c.projectCandidates {
+		v.VisitCandidate(id)
+	}
+}
+
+// NewCandidateFiling records an unresolved choice across multiple distinct Projects.
+func NewCandidateFiling(ids []ProjectID) (out outcome.Of[Filing, Fail]) {
+	ordered := slices.Clone(ids)
+	slices.SortFunc(ordered, func(a, b ProjectID) int { return cmp.Compare(a.project, b.project) })
+	ordered = slices.Compact(ordered)
+	if len(ordered) < 2 || ordered[0] == (ProjectID{}) {
+		return out.Err(invalidPart("project.invalid_id", "candidates"))
+	}
+	return out.Ok(Filing{state: StateUnassigned(), candidates: ProjectCandidates{projectCandidates: ordered}})
+}
+
 // FilingVisitor receives a state and its optional Project.
 type FilingVisitor interface {
 	VisitFiling(State, opt.Option[ProjectID])
+	VisitCandidates(ProjectCandidates)
 }
 
 // Accept tells v the filing.
@@ -66,6 +95,7 @@ func (f Filing) Accept(v FilingVisitor) {
 		defect.Raise("project.Filing.Accept", "the zero Filing")
 	}
 	v.VisitFiling(f.state, f.project)
+	v.VisitCandidates(f.candidates)
 }
 
 // Lock describes whether only the owner may change a filing. The zero Lock is open.
@@ -213,7 +243,8 @@ func decideRecorded(old, proposed Assignment) (out outcome.Of[Decision, Fail]) {
 		return out.Err(invalidPart("project.assignment_subject_mismatch", "subject"))
 	case old.provenance.lock == LockOwner() && proposed.provenance.source != SourceUser():
 		return out.Ok(Decision{assignment: old})
-	case old.filing == proposed.filing && old.provenance == proposed.provenance:
+	case old.filing.state == proposed.filing.state && old.filing.project == proposed.filing.project &&
+		slices.Equal(old.filing.candidates.projectCandidates, proposed.filing.candidates.projectCandidates) && old.provenance == proposed.provenance:
 		return out.Ok(Decision{assignment: old})
 	default:
 		return out.Ok(Decision{assignment: proposed, change: changeFlag{changed: true}})

@@ -279,23 +279,41 @@ func (s *Service) prepareExternalSourceChange(ctx context.Context, store externa
 		change.summary = i18n.T(l, "assistant-external_sources.create_binding", i18n.Args{"binding": s.externalBindingLabel(ctx, binding)}) +
 			externalPolicyApprovalText(l, binding.Policy)
 		change.apply = func(ctx context.Context) (any, error) {
-			return store.CreateExternalBinding(ctx, binding)
+			saved, err := store.CreateExternalBinding(ctx, binding)
+			if err == nil {
+				s.queueProjectBindings(saved.ExternalBindingInput)
+			}
+			return saved, err
 		}
 	case "update_binding":
 		change.summary = i18n.T(l, "assistant-external_sources.update_binding", i18n.Args{
 			"before": s.externalBindingLabel(ctx, before.ExternalBindingInput), "after": s.externalBindingLabel(ctx, binding),
 		}) + externalPolicyApprovalText(l, binding.Policy)
 		change.apply = func(ctx context.Context) (any, error) {
-			return w.ExternalBinding{ID: in.ID, ExternalBindingInput: binding}, store.ChangeExternalBinding(ctx, *before, &binding)
+			err := store.ChangeExternalBinding(ctx, *before, &binding)
+			if err == nil {
+				s.queueProjectBindings(before.ExternalBindingInput, binding)
+			}
+			return w.ExternalBinding{ID: in.ID, ExternalBindingInput: binding}, err
 		}
 	case "delete_binding":
 		change.summary = i18n.T(l, "assistant-external_sources.delete_binding", i18n.Args{"binding": s.externalBindingLabel(ctx, before.ExternalBindingInput)})
-		change.apply = func(ctx context.Context) (any, error) { return nil, store.ChangeExternalBinding(ctx, *before, nil) }
+		change.apply = func(ctx context.Context) (any, error) {
+			err := store.ChangeExternalBinding(ctx, *before, nil)
+			if err == nil {
+				s.queueProjectBindings(before.ExternalBindingInput)
+			}
+			return nil, err
+		}
 	}
 	return change, nil
 }
 
 func (s *Service) checkExternalTarget(ctx context.Context, kind w.ExternalTargetKind, id w.ExternalTargetID) error {
+	if kind == w.ExternalTargetProject {
+		_, err := s.projectStore().GetProject(ctx, w.ProjectID(id))
+		return err
+	}
 	if kind == w.ExternalTargetDirection {
 		exists, err := s.externalDirectionExists(ctx, id)
 		if err != nil {
@@ -337,6 +355,10 @@ func (s *Service) externalBindingLabel(ctx context.Context, binding w.ExternalBi
 	if binding.TargetKind == w.ExternalTargetTodo {
 		if t, ok := s.todoNow(label); ok && t.Title != "" {
 			label = t.Title
+		}
+	} else if binding.TargetKind == w.ExternalTargetProject {
+		if p, err := s.projectStore().GetProject(ctx, w.ProjectID(binding.TargetID)); err == nil {
+			label = p.Name
 		}
 	} else {
 		s.directions.mu.Lock()

@@ -3,9 +3,11 @@ package db
 import (
 	"bytes"
 	"context"
+	"errors"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
 // ---- inbox ----
@@ -134,6 +136,30 @@ func (d *DB) DoneInboxItemsByID(ctx context.Context, ids []string) ([][]byte, er
 		return nil, err
 	}
 	return pgx.CollectRows(rows, pgx.RowTo[[]byte])
+}
+
+// InboxItemsWithProjectRefs finds retained items whose source path includes a changed Project binding.
+func (d *DB) InboxItemsWithProjectRefs(ctx context.Context, refs []assistantwire.ExternalRef) ([]string, error) {
+	rows, err := d.pool.Query(ctx, `SELECT id FROM inbox_items
+		CROSS JOIN LATERAL (SELECT data::jsonb->'external_path' AS path) AS item
+		WHERE EXISTS (
+			SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(item.path) = 'array' THEN item.path END) AS path(ref)
+			JOIN jsonb_array_elements($1::jsonb) AS changed(ref) USING (ref)
+		)`, refs)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+// InboxProjectItem reads a retained item's evidence when the manager no longer holds it in memory.
+func (d *DB) InboxProjectItem(ctx context.Context, id string) ([]byte, error) {
+	var raw []byte
+	err := d.pool.QueryRow(ctx, `SELECT data FROM inbox_items WHERE id = $1`, id).Scan(&raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = nil
+	}
+	return raw, err
 }
 
 // InboxDoneQuery is one page of the done items (DoneInboxItems).

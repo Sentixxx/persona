@@ -140,3 +140,20 @@ func scanTaskLink(row pgx.Row) (TaskLinkRow, error) {
 		&link.Role.name, &link.DeliveryState, &link.Label, &link.URL, &link.MetaJSON, &link.CreatedAt, &link.UpdatedAt)
 	return link, err
 }
+
+// InboxProjectTasks finds tasks linked to an Inbox item by ID or an exact source URL.
+func (s TaskLinkStore) InboxProjectTasks(ctx context.Context, id string, urls []string) ([]string, error) {
+	rows, err := s.queries.Query(ctx, `SELECT DISTINCT task_id FROM task_links
+		WHERE (kind = 'inbox_item' AND external_ref = $1)
+		   OR external_ref = ANY($2) OR url = ANY($2)
+		ORDER BY task_id`, id, urls)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+// ProjectTaskLinks reads the references on a batch of to-dos for Project sorting.
+func (s TaskLinkStore) ProjectTaskLinks(ctx context.Context, ids []string) ([]TaskLinkRow, error) {
+	return s.listTaskLinks(ctx, nil, `task_id = ANY($2)`, ids)
+}

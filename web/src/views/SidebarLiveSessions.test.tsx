@@ -80,6 +80,8 @@ function makeProjectedRoot(
   opts?: {
     machineId?: string;
     project?: string;
+    projectId?: string;
+    place?: string;
     status?: SessionProjectionStatus;
     ownStatus?: SessionProjectionStatus;
     autoExpand?: boolean;
@@ -104,7 +106,9 @@ function makeProjectedRoot(
       live: true,
       auto_expand: opts?.autoExpand ?? Boolean(children && children.length > 0),
       title: opts?.title ?? id,
-      project_label: opts?.project,
+      project_id: opts?.projectId ?? opts?.project,
+      project_name: opts?.project,
+      place_label: opts?.place,
       activity: opts?.activity,
       preview: opts?.preview,
       worker_name: opts?.workerName,
@@ -457,6 +461,26 @@ describe("SidebarLiveSessions thin projection renderer", () => {
     // Row menu button is present without shifting or overlapping the child toggle.
     const rowMenuBtn = host!.querySelector<HTMLButtonElement>('[data-live-tree-node="mac/run-1"] button[data-live-row-menu]');
     expect(rowMenuBtn).toBeTruthy();
+  });
+
+  it("groups by project ID and keeps unassigned places in Unsorted", async () => {
+    apiMock.mockResolvedValue({
+      trees: [
+        makeProjectedRoot("run-1", "running", undefined, { title: "First", project: "Release", projectId: "north", place: "worktree-a" }),
+        makeProjectedRoot("run-2", "running", undefined, { title: "Second", project: "Release", projectId: "south", place: "worktree-a" }),
+        makeProjectedRoot("run-3", "running", undefined, { title: "Third", project: "Release", projectId: "north", place: "worktree-b" }),
+        makeProjectedRoot("run-4", "running", undefined, { title: "Fourth", place: "worktree-a" }),
+      ],
+    });
+    await renderSidebar();
+    const grouping = host!.querySelectorAll('[role="radiogroup"]')[0]!;
+    const project = grouping.querySelectorAll<HTMLButtonElement>('[role="radio"]')[1]!;
+    await act(async () => project.click());
+    const headings = [...host!.querySelectorAll("[data-sidebar-group-heading]")].map((el) => el.textContent ?? "");
+    expect(headings.filter((label) => label.includes("Release"))).toHaveLength(2);
+    expect(headings.filter((label) => /Unsorted|未归类|未分類/.test(label))).toHaveLength(1);
+    expect(headings.some((label) => label.includes("worktree"))).toBe(false);
+    expect(host!.querySelector('[data-live-tree-node="devbox/run-4"]')?.textContent).toContain("worktree-a");
   });
 
   it("renders a Pinned section in pin order without duplicating rows and offers Archived agents in the header list menu", async () => {

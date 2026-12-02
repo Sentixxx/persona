@@ -122,8 +122,7 @@ type SessionTreePolicy struct {
 
 // SessionTreeNode is one homogeneous first-class Session in an arbitrary-depth hierarchy.
 // Any Session can optionally carry a cross-machine directory group (1 primary + N secondary dirs per machine),
-// default execution pool, topology zone, repo, and instructions — making a "Project" simply a Session with
-// workspace group configuration rather than a separate wrapper entity.
+// default execution pool, topology zone, repo, and instructions.
 type SessionTreeNode struct {
 	MachineID            string                  `json:"machine_id"`
 	SessionID            string                  `json:"session_id"`
@@ -301,6 +300,15 @@ type SessionWorkLocation struct {
 	DirectoryPath string                  `json:"directory_path,omitempty"`
 }
 
+// SessionTreeProjectID identifies the assigned Project within the session's manager.
+type SessionTreeProjectID string
+
+// SessionTreeProject carries the Project identity and display name into the projection.
+type SessionTreeProject struct {
+	ID   SessionTreeProjectID
+	Name string
+}
+
 // SessionTreeProjection holds server-computed live status, sort order, display telemetry,
 // Kanban column, inherited directory context, work location, and UI hints for one node
 // in a SessionTreeView so Web, iOS, and Android render identically without deriving them locally.
@@ -319,7 +327,9 @@ type SessionTreeProjection struct {
 	Preview              string                  `json:"preview,omitempty"`
 	Activity             string                  `json:"activity,omitempty"`
 	WorkerName           string                  `json:"worker_name,omitempty"`
-	ProjectLabel         string                  `json:"project_label,omitempty"`
+	ProjectID            SessionTreeProjectID    `json:"project_id,omitempty"`
+	ProjectName          string                  `json:"project_name,omitempty"`
+	PlaceLabel           string                  `json:"place_label,omitempty"`
 	FullPath             string                  `json:"full_path,omitempty"`
 	Branch               string                  `json:"branch,omitempty"`
 	Agent                string                  `json:"agent,omitempty"`

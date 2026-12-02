@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -80,8 +81,9 @@ func (s ProjectSubject) Bind(a assistantwire.ProjectAssignment) assistantwire.Pr
 
 // ProjectFiling pairs a proposal with its resolved subject for assignment or import.
 type ProjectFiling struct {
-	subject    ProjectSubject
-	assignment assistantwire.ProjectAssignment
+	subject         ProjectSubject
+	assignment      assistantwire.ProjectAssignment
+	projectRevision int64
 }
 
 func (s ProjectSubject) Filing(a assistantwire.ProjectAssignment) ProjectFiling {
@@ -91,6 +93,20 @@ func (s ProjectSubject) Filing(a assistantwire.ProjectAssignment) ProjectFiling 
 func (f ProjectFiling) Subject() ProjectSubject { return f.subject }
 
 func (f ProjectFiling) Assignment() assistantwire.ProjectAssignment { return f.assignment }
+
+// AtProjectRevision ties an automatic filing to the project definition that matched its evidence.
+func (f ProjectFiling) AtProjectRevision(revision int64) ProjectFiling {
+	f.projectRevision = revision
+	return f
+}
+
+// ValidateTarget checks the current target while the store holds its write protection.
+func (f ProjectFiling) ValidateTarget(status string, revision int64) error {
+	if status != "active" || f.projectRevision != 0 && revision != f.projectRevision {
+		return ErrProjectConflict
+	}
+	return nil
+}
 
 const ProjectAliasReconciliationActor = "alias_reconciliation"
 
@@ -111,14 +127,13 @@ func (s ProjectSubject) Reconcile(rows []assistantwire.ProjectAssignment) (assis
 }
 
 func (s ProjectSubject) compareAssignments(a, b assistantwire.ProjectAssignment) int {
+	aRank, bRank := projectFilingRank(a), projectFilingRank(b)
+	aAt, bAt := a.UpdatedAt.Truncate(time.Microsecond), b.UpdatedAt.Truncate(time.Microsecond)
 	switch {
-	case a.Locked != b.Locked:
-		if a.Locked {
-			return 1
-		}
-		return -1
-	case !a.UpdatedAt.Equal(b.UpdatedAt):
-		return a.UpdatedAt.Compare(b.UpdatedAt)
+	case aRank != bRank:
+		return aRank - bRank
+	case !aAt.Equal(bAt):
+		return aAt.Compare(bAt)
 	case a.SubjectID == s.id && b.SubjectID != s.id:
 		return 1
 	case b.SubjectID == s.id && a.SubjectID != s.id:
@@ -126,4 +141,25 @@ func (s ProjectSubject) compareAssignments(a, b assistantwire.ProjectAssignment)
 	default:
 		return strings.Compare(string(b.SubjectID), string(a.SubjectID))
 	}
+}
+
+// ProjectRemoval keeps the raw session key of a legacy removal.
+type ProjectRemoval struct {
+	SessionKey string
+	At         time.Time
+}
+
+// SuppressedImport reports whether a newer legacy removal precedes this reconciliation.
+func SuppressedImport(a assistantwire.ProjectAssignment, removal time.Time) bool {
+	return a.Source == "import" && removal.Truncate(time.Microsecond).After(a.UpdatedAt.Truncate(time.Microsecond))
+}
+
+func projectFilingRank(a assistantwire.ProjectAssignment) int {
+	if !a.Locked {
+		return 0
+	}
+	if a.Source == "user" {
+		return 2
+	}
+	return 1
 }

@@ -129,6 +129,7 @@
   "source_general_master": "共通責任者",
   "source_routine_assigned": "定期指定",
   "source_triage": "モデル分類",
+  "source_project_assignment": "プロジェクト所属",
   "source_owner_filing": "手動",
   "source_owner_standalone": "メイン固定",
   "source_todo": "Todo",

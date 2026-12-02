@@ -443,3 +443,60 @@ func shortID(hubID string) string {
 }
 
 func itoa(n int) string { return strconv.Itoa(n) }
+
+// ResolvePhysicalMachine returns a canonical key and the verified aliases used
+// for durable subject identities. The path UID was persisted when learned, so
+// a removed configuration entry still resolves to the computer that absorbed it.
+func (d *Devices) ResolvePhysicalMachine(id string) (string, []string) {
+	configured := d.cfgMachines()
+	f := &d.fleet
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	for _, m := range configured {
+		if m.cfg.ID != id {
+			continue
+		}
+		if owner := f.absorbed[m]; owner != nil {
+			m = owner
+		}
+		return f.subjectAliases(m, configured)
+	}
+	for _, m := range f.derived {
+		if m.cfg.ID == id {
+			return f.subjectAliases(m, configured)
+		}
+	}
+	if uid := f.uids["cfg:"+id]; uid != "" {
+		for _, m := range configured {
+			if f.uids["cfg:"+m.cfg.ID] == uid {
+				if owner := f.absorbed[m]; owner != nil {
+					m = owner
+				}
+				return f.subjectAliases(m, configured)
+			}
+		}
+	}
+	return id, []string{id}
+}
+
+func (f *fleet) subjectAliases(owner *Machine, configured []*Machine) (string, []string) {
+	id := owner.cfg.ID
+	out := []string{id}
+	active := make(map[string]bool, len(configured))
+	for _, m := range configured {
+		active[m.cfg.ID] = true
+		if f.absorbed[m] == owner {
+			out = append(out, m.cfg.ID)
+		}
+	}
+	if uid := f.uids["cfg:"+id]; uid != "" && !owner.derived {
+		for key, seen := range f.uids {
+			if alias, ok := strings.CutPrefix(key, "cfg:"); ok && seen == uid && !active[alias] {
+				out = append(out, alias)
+			}
+		}
+	}
+	slices.Sort(out)
+	return id, slices.Compact(out)
+}

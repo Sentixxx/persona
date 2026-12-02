@@ -3,6 +3,7 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"slices"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -265,6 +267,13 @@ func (s *Service) saveInboxPrepared(ctx context.Context, changed []*InboxItem, p
 		b.mu.Unlock()
 	}
 	b.saving.Unlock()
+	pending := make(map[projectSortKey]proto.Session, len(rows))
+	for _, row := range rows {
+		if !failed[row.ID] {
+			pending[projectSortKey{"inbox_item", row.ID}] = proto.Session{}
+		}
+	}
+	s.queueProjectSort(pending, false, false)
 	if len(failed) > 0 {
 		// What was not stored is not announced: the apps would otherwise drop items the database still holds open.
 		told = slices.DeleteFunc(told, func(i assistantwire.InboxChangedItem) bool { return failed[i.ID] })
@@ -396,4 +405,84 @@ func (s *Service) tellInboxNeedsYou() {
 			b.needsYouMu.Unlock()
 		}
 	}()
+}
+
+// inboxProjectEvidence reads the admitted item's title and exact external identities.
+func (s *Service) inboxProjectEvidence(ctx context.Context, id string) (projectInboxInput, error) {
+	b := &s.inbox
+	b.mu.Lock()
+	it := b.items[id]
+	if it != nil {
+		evidence := inboxProjectInput(it)
+		b.mu.Unlock()
+		return evidence, nil
+	}
+	b.mu.Unlock()
+	if st, ok := s.store().(interface {
+		InboxProjectItem(context.Context, string) ([]byte, error)
+	}); ok {
+		raw, err := st.InboxProjectItem(ctx, id)
+		if err != nil || len(raw) == 0 {
+			return projectInboxInput{}, err
+		}
+		var stored InboxItem
+		if err := json.Unmarshal(raw, &stored); err != nil {
+			return projectInboxInput{}, err
+		}
+		return inboxProjectInput(&stored), nil
+	}
+	return projectInboxInput{}, nil
+}
+
+type projectInboxInput struct {
+	title string
+	refs  []assistantwire.ExternalRef
+	urls  []string
+	ready bool
+}
+
+func inboxProjectInput(it *InboxItem) projectInboxInput {
+	var urls []string
+	if it.Connector != nil && it.Connector.URL != "" {
+		urls = append(urls, it.Connector.URL)
+	}
+	return projectInboxInput{it.Title, slices.Clone(it.ExternalPath), urls, it.tiered() || it.Context == ""}
+}
+
+func (s *Service) inboxProjectIDsForRefs(ctx context.Context, refs map[assistantwire.ExternalRef]bool) (map[string]bool, error) {
+	b := &s.inbox
+	ids := make(map[string]bool)
+	b.mu.Lock()
+	for id, item := range b.items {
+		if slices.ContainsFunc(item.ExternalPath, func(ref assistantwire.ExternalRef) bool { return refs[ref] }) {
+			ids[id] = true
+		}
+	}
+	b.mu.Unlock()
+	if st, ok := s.store().(interface {
+		InboxItemsWithProjectRefs(context.Context, []assistantwire.ExternalRef) ([]string, error)
+	}); ok {
+		stored, err := st.InboxItemsWithProjectRefs(ctx, slices.Collect(maps.Keys(refs)))
+		if err != nil {
+			return ids, err
+		}
+		for _, id := range stored {
+			ids[id] = true
+		}
+	}
+	return ids, nil
+}
+
+func (s *Service) inboxProjectIDsForLink(url, ref string) []string {
+	b := &s.inbox
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var ids []string
+	for id, item := range b.items {
+		if item.Connector != nil && item.Connector.URL != "" &&
+			(item.Connector.URL == url || item.Connector.URL == ref) {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }

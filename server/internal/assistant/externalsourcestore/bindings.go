@@ -53,6 +53,25 @@ func deleteExternalBinding(ctx context.Context, w bindingWriter, id assistantwir
 	return bindingError(w.QueryRow(ctx, `DELETE FROM assistant_external_bindings WHERE id = $1 RETURNING id`, id).Scan(&id))
 }
 
+// ReplaceExternalBinding returns the exact binding replaced or removed by an owner write.
+func (s *Store) ReplaceExternalBinding(ctx context.Context, id assistantwire.ExternalBindingID, after *assistantwire.ExternalBindingInput) (before assistantwire.ExternalBinding, err error) {
+	err = s.database.Transaction(ctx, func(tx pgx.Tx) error {
+		var err error
+		before, err = scanBinding(tx.QueryRow(ctx, `
+			SELECT id, external_ref, target_kind, target_id, policy FROM assistant_external_bindings
+			WHERE id = $1 FOR UPDATE`, id))
+		if err != nil {
+			return bindingError(err)
+		}
+		if after == nil {
+			return deleteExternalBinding(ctx, tx, id)
+		}
+		_, err = updateExternalBinding(ctx, tx, id, *after)
+		return err
+	})
+	return before, err
+}
+
 // ChangeExternalBinding edits or removes exactly the binding shown for approval.
 func (s *Store) ChangeExternalBinding(ctx context.Context, before assistantwire.ExternalBinding, after *assistantwire.ExternalBindingInput) error {
 	return s.database.Transaction(ctx, func(tx pgx.Tx) error {

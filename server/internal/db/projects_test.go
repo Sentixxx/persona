@@ -3,6 +3,7 @@ package db
 import (
 	"encoding/json"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
@@ -82,6 +83,7 @@ func TestProjectStoreReconcilesSessionAliases(t *testing.T) {
 	for _, tc := range []outcome{
 		{name: "newer locked alias", aliasSource: "user", aliasAt: at.Add(time.Hour), want: "second"},
 		{name: "newer unlocked alias", aliasSource: "rule", aliasAt: at.Add(time.Hour), want: "first"},
+		{name: "newer imported lock", aliasSource: "import", aliasAt: at.Add(time.Hour), want: "first"},
 		{name: "timestamp tie", aliasSource: "user", aliasAt: at, want: "first"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -114,7 +116,7 @@ func TestProjectStoreReconcilesSessionAliases(t *testing.T) {
 				t.Fatal("expected the invalid actor to roll back the assignment")
 			}
 			aliasKey := projectTestFiling(alias).Subject()
-			if got, err := store.GetProjectAssignment(ctx, aliasKey); err != nil || got != alias {
+			if got, err := store.GetProjectAssignment(ctx, aliasKey); err != nil || !reflect.DeepEqual(got, alias) {
 				t.Fatalf("failed assignment changed the alias row: %+v, %v", got, err)
 			}
 			for range 2 {
@@ -137,7 +139,7 @@ func TestProjectStoreReconcilesSessionAliases(t *testing.T) {
 				t.Fatalf("superseded history: %s, count %d, error %v", raw, count, err)
 			}
 			historical.UpdatedAt = loser.UpdatedAt
-			if historical != loser {
+			if !reflect.DeepEqual(historical, loser) {
 				t.Fatalf("superseded row: %+v, want %+v", historical, loser)
 			}
 		})
@@ -243,7 +245,7 @@ func TestProjectStoreValidatesLinks(t *testing.T) {
 
 // The store tests supply a write decision. The manager tests exercise the domain policy itself.
 func acceptProjectTestDecision(_ *assistantwire.ProjectAssignment, proposed assistantwire.ProjectAssignment) (assistantwire.ProjectAssignmentChange, error) {
-	proposed.Locked = proposed.Source == "user"
+	proposed.Locked = proposed.Source == "user" || proposed.Source == "import"
 	return assistantwire.ProjectAssignmentChange{Assignment: proposed, Changed: true}, nil
 }
 
@@ -258,4 +260,164 @@ func projectTestFilings(assignments ...assistantwire.ProjectAssignment) func([]a
 		filings = append(filings, projectTestFiling(a))
 	}
 	return func([]assistantwire.ProjectRecord) []ProjectFiling { return filings }
+}
+
+func TestProjectStoreLateAliasRemoval(t *testing.T) {
+	d := open(t)
+	st := d.Projects()
+	ctx := t.Context()
+	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	old, current := sessionProjectID("old", "work"), sessionProjectID("computer", "work")
+	imported := assistantwire.ProjectAssignment{SubjectKind: "session", SubjectID: assistantwire.ProjectSubjectID(old),
+		Source: "import", State: "held_out", Locked: true, UpdatedAt: at}
+	plan := func([]assistantwire.ProjectID) ([]assistantwire.ProjectRecord, map[string]string) { return nil, nil }
+	if err := st.ImportProjects(ctx, "project.test.removal", plan, projectTestFilings(imported),
+		[]ProjectRemoval{{SessionKey: current, At: at.Add(time.Hour)}}); err != nil {
+		t.Fatal(err)
+	}
+	subject, err := ResolveProjectSubject("session", current, func(string) (string, []string) {
+		return "computer", []string{"old"}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.GetProjectAssignment(ctx, subject); !errors.Is(err, ErrProjectNotFound) {
+		t.Fatalf("late alias revived an import: %v", err)
+	}
+	if _, err := st.GetProjectAssignment(ctx, projectTestFiling(imported).Subject()); !errors.Is(err, ErrProjectNotFound) {
+		t.Fatalf("suppression was not committed: %v", err)
+	}
+}
+
+func TestProjectStoreRejectsConcurrentProjectChanges(t *testing.T) {
+	d := open(t)
+	store := d.Projects()
+	at := time.Now().UTC()
+	other, err := store.CreateProject(t.Context(), assistantwire.ProjectRecord{
+		ProjectSpec: assistantwire.ProjectSpec{ID: "other", Status: "active"}, CreatedAt: at,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, status := range []string{"paused", "archived", "merged", "active"} {
+		t.Run(status, func(t *testing.T) {
+			ctx := t.Context()
+			p, err := store.CreateProject(ctx, assistantwire.ProjectRecord{
+				ProjectSpec: assistantwire.ProjectSpec{ID: assistantwire.ProjectID("work-" + status), Status: "active"}, CreatedAt: at,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			proposed := assistantwire.ProjectAssignment{
+				SubjectKind: "todo", SubjectID: assistantwire.ProjectSubjectID(status), State: "assigned", ProjectID: p.ID,
+				Source: "rule", UpdatedAt: at,
+			}
+			filing := projectTestFiling(proposed).AtProjectRevision(p.Revision)
+			deciding, updated := make(chan struct{}), make(chan struct{})
+			result := make(chan error, 1)
+			go func() {
+				_, err := store.AssignProject(ctx, filing, "sorter", func(old *assistantwire.ProjectAssignment, a assistantwire.ProjectAssignment) (assistantwire.ProjectAssignmentChange, error) {
+					close(deciding)
+					<-updated
+					return acceptProjectTestDecision(old, a)
+				})
+				result <- err
+			}()
+			select {
+			case <-deciding:
+			case err := <-result:
+				t.Fatalf("assignment did not reach the transaction decision: %v", err)
+			case <-time.After(3 * time.Second):
+				close(updated)
+				t.Fatal("assignment did not reach the transaction decision")
+			}
+			p.Status, p.Name = status, "Updated"
+			if status == "merged" {
+				p.MergedInto = other.ID
+			}
+			_, err = store.UpdateProject(ctx, p)
+			close(updated)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := <-result; !errors.Is(err, ErrProjectConflict) {
+				t.Fatalf("stale filing result: %v", err)
+			}
+			if _, err := store.GetProjectAssignment(ctx, filing.Subject()); !errors.Is(err, ErrProjectNotFound) {
+				t.Fatalf("stale sort wrote a membership: %v", err)
+			}
+		})
+	}
+	var events int
+	if err := d.QueryRow(t.Context(), `SELECT count(*) FROM project_assignment_events`).Scan(&events); err != nil || events != 0 {
+		t.Fatalf("stale sorts wrote history: %d events, %v", events, err)
+	}
+}
+
+func TestProjectStoreBackfillsOnlyRemovalsAtImportCutoff(t *testing.T) {
+	d := open(t)
+	store := d.Projects()
+	ctx := t.Context()
+	cutoff := time.Now().UTC().Truncate(time.Microsecond)
+	earlyKey := sessionProjectID("computer", "early")
+	aliasKey := sessionProjectID("old", "early")
+	lateKey := sessionProjectID("computer", "late")
+	marker := "assistant.projects_import.v1"
+	plan := func([]assistantwire.ProjectID) ([]assistantwire.ProjectRecord, map[string]string) { return nil, nil }
+	early := assistantwire.ProjectAssignment{SubjectKind: "session", SubjectID: assistantwire.ProjectSubjectID(earlyKey),
+		State: "held_out", Source: "import", Locked: true, UpdatedAt: cutoff.Add(-time.Hour)}
+	late := early
+	late.SubjectID = assistantwire.ProjectSubjectID(lateKey)
+	if err := store.ImportProjects(ctx, marker, plan, projectTestFilings(early, late)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.pool.Exec(ctx, `UPDATE settings SET updated_at = $2 WHERE key = $1`, marker, cutoff); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ImportProjects(ctx, marker, plan, projectTestFilings(), []ProjectRemoval{
+		{SessionKey: aliasKey, At: cutoff},
+		{SessionKey: lateKey, At: cutoff.Add(time.Microsecond)},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	withAlias, err := ResolveProjectSubject("session", earlyKey, func(string) (string, []string) {
+		return "computer", []string{"old"}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.GetProjectAssignment(ctx, withAlias); !errors.Is(err, ErrProjectNotFound) {
+		t.Fatalf("the removal at the cutoff did not suppress the older alias: %v", err)
+	}
+	got, err := store.GetProjectAssignment(ctx, projectTestFiling(late).Subject())
+	if err != nil || !got.Locked || got.Source != "import" {
+		t.Fatalf("a removal after the cutoff changed a locked filing: %+v, %v", got, err)
+	}
+}
+
+func TestProjectStoreFindsRetainedInboxItemsByExactReference(t *testing.T) {
+	d := open(t)
+	ctx := t.Context()
+	at := time.Now().UTC()
+	repo := assistantwire.ExternalRef{Provider: "github", Container: assistantwire.ExternalRefNode{Kind: "repository", ID: "example/repo"}}
+	issue := repo
+	issue.Item = assistantwire.ExternalRefNode{Kind: "issue", ID: "7"}
+	for id, path := range map[string][]assistantwire.ExternalRef{
+		"both": {issue, repo}, "issue-only": {issue}, "no-ref": nil,
+	} {
+		raw, err := json.Marshal(map[string]any{"id": id, "external_path": path})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := d.PutInboxItem(ctx, id, raw, at, &at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ids, err := d.InboxItemsWithProjectRefs(ctx, []assistantwire.ExternalRef{repo})
+	if err != nil || !reflect.DeepEqual(ids, []string{"both"}) {
+		t.Fatalf("retained Inbox reference lookup: %v, %v", ids, err)
+	}
+	if raw, err := d.InboxProjectItem(ctx, "both"); err != nil || len(raw) == 0 {
+		t.Fatalf("retained Inbox item evidence: %s, %v", raw, err)
+	}
 }
