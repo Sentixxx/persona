@@ -45,7 +45,7 @@ type sessionTreeStore interface {
 	SessionTreeListByTodo(context.Context, string) ([]proto.SessionTreeNode, error)
 	SessionTreeUpdateState(context.Context, proto.SessionTreeStateRequest) (proto.SessionTreeNode, error)
 	SessionTreePatchRuntime(context.Context, proto.SessionTreeRuntimePatch, time.Time, ...proto.SessionTreeEvent) (proto.SessionTreeNode, error)
-	SessionTreeContinueNode(context.Context, string, string, time.Time, assistantwire.SessionTreeLaunchReservation) (proto.SessionTreeNode, error)
+	SessionTreeContinueNode(context.Context, string, string, time.Time, assistantwire.SessionTreeLaunchReservation, ...string) (proto.SessionTreeNode, error)
 	SessionTreeUpdateConfig(context.Context, proto.SessionTreeConfigRequest) (proto.SessionTreeNode, error)
 	SessionTreeReparent(context.Context, proto.SessionTreeReparentRequest) (proto.SessionTreeNode, error)
 	SessionTreeCancelSubtree(context.Context, proto.SessionTreeCancelRequest) (proto.SessionTreeCancelResult, error)
@@ -455,7 +455,7 @@ func (b *sessionTreeBook) SessionTreePatchRuntime(_ context.Context, patch proto
 	return next, nil
 }
 
-func (b *sessionTreeBook) SessionTreeContinueNode(_ context.Context, machine, oldSession string, expected time.Time, reservation assistantwire.SessionTreeLaunchReservation) (proto.SessionTreeNode, error) {
+func (b *sessionTreeBook) SessionTreeContinueNode(_ context.Context, machine, oldSession string, expected time.Time, reservation assistantwire.SessionTreeLaunchReservation, machineAliases ...string) (proto.SessionTreeNode, error) {
 	mid := strings.TrimSpace(machine)
 	oldSID := strings.TrimSpace(oldSession)
 	newSID := reservation.Target.String()
@@ -541,7 +541,7 @@ func (b *sessionTreeBook) SessionTreeContinueNode(_ context.Context, machine, ol
 		}
 	}
 	if b.userReferences != nil {
-		machines := []string{mid, sessiontree.RuntimeMachine(cur)}
+		machines := append([]string{mid, sessiontree.RuntimeMachine(cur)}, machineAliases...)
 		slices.Sort(machines)
 		machines = slices.DeleteFunc(slices.Compact(machines), func(m string) bool { return m == "" })
 		sessions := []string{oldSID, cur.ResumeHandle}

@@ -348,6 +348,9 @@ func (s *Service) sendProjectReport(ctx context.Context, child proto.SessionTree
 		if err == nil {
 			var manager proto.SessionTreeNode
 			manager, err = s.activateProject(ctx, p)
+			if err == nil && ev.Kind == proto.SessionTreeEventReport {
+				err = s.checkTreeReportParent(ctx, s.referenceKey(child.MachineID, child.SessionID), s.referenceKey(parentKey.MachineID, parentKey.SessionID))
+			}
 			if err == nil {
 				err = s.sendAgentEventText(ctx, sessiontree.RuntimeMachine(manager), manager.ResumeHandle, "tree-report:"+ev.EventKey, text)
 			}

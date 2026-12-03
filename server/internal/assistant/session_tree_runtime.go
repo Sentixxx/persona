@@ -1570,7 +1570,8 @@ func (s *Service) finishSessionTreeHandover(ctx context.Context, node proto.Sess
 		OperationID: sessionTreeOperationID("handover", node.MachineID, node.SessionID, target), Target: wireids.SessionID(target),
 		Brief: node.HandoverArtifact, MachineCap: s.sessionTreeRuntimeConfig(ctx).MaxLiveChildrenPerMachine,
 	}
-	continued, err := st.SessionTreeContinueNode(ctx, node.MachineID, node.SessionID, node.UpdatedAt, reservation)
+	aliases := slices.Concat(s.physicalAliases(node.MachineID), s.physicalAliases(sessiontree.RuntimeMachine(node)))
+	continued, err := st.SessionTreeContinueNode(ctx, node.MachineID, node.SessionID, node.UpdatedAt, reservation, aliases...)
 	if err != nil {
 		return proto.SessionTreeNode{}, err
 	}

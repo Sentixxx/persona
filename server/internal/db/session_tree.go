@@ -839,7 +839,7 @@ func (d *DB) SessionTreePatchRuntime(ctx context.Context, patch proto.SessionTre
 // SessionTreeContinueNode transitions an existing node to a new continuation session ID on the
 // same logical tree position, re-linking direct children (and root references if depth == 0)
 // and recording old -> new lineage via PredecessorRef and SuccessorRef.
-func (d *DB) SessionTreeContinueNode(ctx context.Context, machine, oldSession string, expected time.Time, reservation assistantwire.SessionTreeLaunchReservation) (proto.SessionTreeNode, error) {
+func (d *DB) SessionTreeContinueNode(ctx context.Context, machine, oldSession string, expected time.Time, reservation assistantwire.SessionTreeLaunchReservation, machineAliases ...string) (proto.SessionTreeNode, error) {
 	mid := strings.TrimSpace(machine)
 	oldSID := strings.TrimSpace(oldSession)
 	newSID := reservation.Target.String()
@@ -926,7 +926,7 @@ func (d *DB) SessionTreeContinueNode(ctx context.Context, machine, oldSession st
 			return err
 		}
 		// The continuation keeps the predecessor's durable user @ read grants.
-		grantMachines := []string{mid, sessiontree.RuntimeMachine(cur)}
+		grantMachines := append([]string{mid, sessiontree.RuntimeMachine(cur)}, machineAliases...)
 		slices.Sort(grantMachines)
 		grantMachines = slices.DeleteFunc(slices.Compact(grantMachines), func(m string) bool { return m == "" })
 		grantSessions := []string{oldSID, cur.ResumeHandle}

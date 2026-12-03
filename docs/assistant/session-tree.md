@@ -144,7 +144,8 @@ The manager checks the current parent links on each reference. A session can onl
 every ancestor already has, and only its direct parent or the user can change its list. Moving a session to a new
 parent (including filing across projects) clears its prior sibling shares in both directions. Handover continuation
 carries the predecessor's sibling allowlist (updating siblings' references to it) and durable user `@` read grants
-forward to the successor. Merging two entries for the same computer preserves the
+forward to the successor in the same transaction, including grants saved under a merged computer ID or the old
+runtime handle. Merging two entries for the same computer preserves the
 session's tree membership and applies the same permissions through either computer ID. New children launched on
 that computer use its current machine ID.
 
@@ -171,6 +172,9 @@ Reviewers outside a session tree keep ordinary question routing.
 
 A `tree_report` updates
 the child's state and summary only while its original recipient is still the direct parent. The same condition
-applies when delivering a queued report, including when the linked task has a separate supervisor. Queued launcher
+applies when delivering a queued report, including when the linked task has a separate supervisor and when the
+project manager has to start before receiving it. For older queued project reports, Persona recovers the original
+child and parent from the stored tree event. Reports without a recoverable source are retired. System failure alerts
+keep their existing route and delivery identity. Queued launcher
 switches and conversation messages check the requester's access again before running. Revoking access ends those
 queued requests. Older launcher switches with no record of who requested them are retired if they have yet to start.

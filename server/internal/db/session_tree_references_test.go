@@ -5,6 +5,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessiontree"
 )
@@ -77,11 +78,13 @@ func TestSessionReferencePersistence(t *testing.T) {
 		t.Fatalf("restored state: %d nodes, %v allowlist, %v grants, %v", len(nodes), allowlist, grants, err)
 	}
 	alias := sessiontree.NodeKey{MachineID: "merged-machine", SessionID: child.SessionID}
-	if err := d.SessionTreeRecordUserReferences(ctx, alias, "new-message", []sessiontree.NodeKey{target}); err != nil {
+	aliasTarget := sessiontree.NodeKey{MachineID: "other-machine", SessionID: "another-quote"}
+	if err := d.SessionTreeRecordUserReferences(ctx, alias, "new-message", []sessiontree.NodeKey{aliasTarget}); err != nil {
 		t.Fatal(err)
 	}
 	nodes, allowlist, grants, err = d.SessionTreeReferenceRules(ctx, alias, alias.MachineID, child.MachineID)
-	if err != nil || len(nodes) != 3 || !slices.Equal(allowlist, []sessiontree.NodeKey{sibling}) || !slices.Equal(grants, []sessiontree.NodeKey{target}) {
+	if err != nil || len(nodes) != 3 || !slices.Equal(allowlist, []sessiontree.NodeKey{sibling}) ||
+		len(grants) != 2 || !slices.Contains(grants, target) || !slices.Contains(grants, aliasTarget) {
 		t.Fatalf("merged machine state: %d nodes, %v allowlist, %v grants, %v", len(nodes), allowlist, grants, err)
 	}
 	var count int
@@ -92,6 +95,30 @@ func TestSessionReferencePersistence(t *testing.T) {
 	}
 	if count != 1 || author != "user" {
 		t.Fatalf("recorded %d grants by %q, want one grant attributed to the user", count, author)
+	}
+	current, err := d.SessionTreeGet(ctx, child.MachineID, child.SessionID)
+	if err != nil || current == nil {
+		t.Fatalf("lookup before handover: %+v, %v", current, err)
+	}
+	yes := true
+	hibernated, err := d.SessionTreePatchRuntime(ctx, proto.SessionTreeRuntimePatch{
+		Machine: child.MachineID, Session: child.SessionID, Hibernated: &yes, HandoverPending: &yes,
+	}, current.UpdatedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	continued, err := d.SessionTreeContinueNode(ctx, child.MachineID, child.SessionID, hibernated.UpdatedAt,
+		assistantwire.SessionTreeLaunchReservation{OperationID: "handover", Target: "successor", Brief: "Continue the work", MachineCap: 4}, alias.MachineID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var copied bool
+	if err := d.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM session_tree_user_references AS predecessor
+		JOIN session_tree_user_references AS successor USING (target_machine, target_session, message_id, granted_by, granted_at)
+		WHERE predecessor.granted_to_machine=$1 AND predecessor.granted_to_session=$2 AND predecessor.message_id='new-message'
+		AND successor.granted_to_machine=$3 AND successor.granted_to_session=$4)`,
+		alias.MachineID, alias.SessionID, continued.MachineID, continued.SessionID).Scan(&copied); err != nil || !copied {
+		t.Fatalf("continuation did not preserve the original alias grant record: %v, %v", copied, err)
 	}
 }
 

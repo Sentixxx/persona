@@ -44,6 +44,82 @@ func parseProjectChildReportIdemKey(idemKey string) (sessiontree.NodeKey, bool) 
 	return key, true
 }
 
+func (s *Service) projectChildReportEventAllowed(ctx context.Context, machine, session string, ev db.AgentEvent) (bool, error) {
+	if ev.Source != agentevent.SourceChildReport.String() || !sessiontree.IsProjectSessionID(session) {
+		return true, nil
+	}
+	parentRef := s.referenceKey(machine, session)
+	childKey, bound := parseProjectChildReportIdemKey(ev.IdemKey)
+	if !bound {
+		if !ev.Queued && (ev.IdemKey == "" || strings.HasPrefix(ev.IdemKey, "report:")) {
+			return true, nil // a previously spilled supervision entry
+		}
+		if ev.IdemKey == "" {
+			return false, nil
+		}
+		// System alerts and older child reports use the stored tree event key. Match the
+		// original recipient as well as the key, including when recovering a re-routed alert.
+		found := false
+		page := assistantwire.SessionTreeEventPage{Limit: assistantwire.MaxSessionTreeEventLimit}
+		for !found {
+			events, next, more, err := s.sessionTreeStore().SessionTreeReadEvents(ctx, proto.SessionEntityRef(machine, session), "", page)
+			if err != nil {
+				return false, err
+			}
+			for _, treeEv := range events {
+				if treeEv.EventKey != ev.IdemKey {
+					continue
+				}
+				switch treeEv.Kind {
+				case proto.SessionTreeEventErrorFinal:
+					return true, nil
+				case proto.SessionTreeEventReport:
+					childKey = projectNodeKey(string(treeEv.NodeRef))
+				}
+				found = true
+				break
+			}
+			if !more || next <= page.AfterID {
+				break
+			}
+			page.AfterID = next
+		}
+		if childKey.MachineID == "" || childKey.SessionID == "" {
+			return false, nil
+		}
+	}
+	err := s.checkTreeReportParent(ctx, s.referenceKey(childKey.MachineID, childKey.SessionID), parentRef)
+	if _, denied := errors.AsType[sessionReferenceDenial](err); denied {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func (s *Service) filterWaitingProjectReports(ctx context.Context, st agentEventStore, machine, session string, rows []db.AgentEvent, now time.Time) ([]db.AgentEvent, error) {
+	if !sessiontree.IsProjectSessionID(session) {
+		return rows, nil
+	}
+	var kept []db.AgentEvent
+	var retired []string
+	for _, r := range rows {
+		ok, err := s.projectChildReportEventAllowed(ctx, machine, session, r)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			retired = append(retired, r.ID)
+			continue
+		}
+		kept = append(kept, r)
+	}
+	if len(retired) > 0 {
+		if err := st.MarkAgentEventsDelivered(ctx, retired, now); err != nil {
+			return nil, err
+		}
+	}
+	return kept, nil
+}
+
 // Agent event delivery (docs/assistant/agent-work.md, "Agent event delivery"). What the manager puts into a running
 // Agent besides its owner's own words is a machine event: a worker's report for its lead, a reminder, a stall nudge,
 // an Inbox follow-up. Two rules keep those from flooding the Agent's context:
@@ -326,30 +402,37 @@ func (s *Service) flushAgentEventBatch(ctx context.Context, st agentEventStore, 
 		return false, nil
 	}
 	now := time.Now().UTC()
-	var kept []db.AgentEvent
-	var retired []string
-	parentRef := s.referenceKey(machine, session)
-	for _, r := range rows {
-		if r.Source == agentevent.SourceChildReport.String() {
-			if childKey, bound := parseProjectChildReportIdemKey(r.IdemKey); bound {
-				if refErr := s.checkTreeReportParent(ctx, s.referenceKey(childKey.MachineID, childKey.SessionID), parentRef); refErr != nil {
-					if _, denied := errors.AsType[sessionReferenceDenial](refErr); denied {
-						retired = append(retired, r.ID)
-						continue
-					}
-					return false, refErr
-				}
-			}
-		}
-		kept = append(kept, r)
+	totalRows := len(rows)
+	rows, err = s.filterWaitingProjectReports(ctx, st, machine, session, rows, now)
+	if err != nil {
+		return false, err
 	}
-	if len(retired) > 0 {
-		if err := st.MarkAgentEventsDelivered(ctx, retired, now); err != nil {
+	var runtimeMachine, runtime string
+	if len(rows) != 0 {
+		runtimeMachine, runtime, err = s.projectEventRuntime(ctx, machine, session)
+		if err != nil {
+			return false, err
+		}
+		switch agentevent.Decide(target(runtimeMachine, runtime, now.Sub(rows[0].CreatedAt))) {
+		case agentevent.Wait:
+			return false, nil
+		case agentevent.Drop:
+			n, err := st.DropAgentEvents(ctx, machine, session, now)
+			s.logf("agent events: %s on %s has ended; %d waiting event(s) dropped (their text stays readable)", short(session), machine, n)
+			b := &s.agentDelivery
+			b.mu.Lock()
+			delete(b.waiting, key)
+			b.mu.Unlock()
+			return false, err
+		}
+		// A child may have been refiled while activating the project manager.
+		rows, err = s.filterWaitingProjectReports(ctx, st, machine, session, rows, time.Now().UTC())
+		if err != nil {
 			return false, err
 		}
 	}
-	if len(kept) == 0 {
-		if len(rows) <= limits.batch {
+	if len(rows) == 0 {
+		if totalRows <= limits.batch {
 			b := &s.agentDelivery
 			b.mu.Lock()
 			delete(b.waiting, key)
@@ -357,23 +440,6 @@ func (s *Service) flushAgentEventBatch(ctx context.Context, st agentEventStore, 
 			return false, nil
 		}
 		return true, nil
-	}
-	rows = kept
-	runtimeMachine, runtime, err := s.projectEventRuntime(ctx, machine, session)
-	if err != nil {
-		return false, err
-	}
-	switch agentevent.Decide(target(runtimeMachine, runtime, now.Sub(rows[0].CreatedAt))) {
-	case agentevent.Wait:
-		return false, nil
-	case agentevent.Drop:
-		n, err := st.DropAgentEvents(ctx, machine, session, now)
-		s.logf("agent events: %s on %s has ended; %d waiting event(s) dropped (their text stays readable)", short(session), machine, n)
-		b := &s.agentDelivery
-		b.mu.Lock()
-		delete(b.waiting, key)
-		b.mu.Unlock()
-		return false, err
 	}
 	batch := agentevent.Batch(rows, func(r db.AgentEvent) time.Time { return r.CreatedAt },
 		func(r db.AgentEvent) string { return r.ID }, limits.batch)
@@ -390,7 +456,7 @@ func (s *Service) flushAgentEventBatch(ctx context.Context, st agentEventStore, 
 		return false, fmt.Errorf("batch delivered, not recorded: %w", err)
 	}
 	s.logf("agent events: %d event(s) to %s on %s", len(batch), short(session), machine)
-	return len(rows) > len(batch), nil
+	return totalRows > limits.batch, nil
 }
 
 // renderAgentEventBatch is the one message for batch: each event under its compact header, its text spilled.
@@ -496,15 +562,12 @@ func (s *Service) toolShowEvent(ctx context.Context, machine, session string, ar
 	if err != nil {
 		return "", err
 	}
-	if e.Source == agentevent.SourceChildReport.String() {
-		if childKey, bound := parseProjectChildReportIdemKey(e.IdemKey); bound {
-			if refErr := s.checkTreeReportParent(ctx, s.referenceKey(childKey.MachineID, childKey.SessionID), s.referenceKey(machine, session)); refErr != nil {
-				if _, denied := errors.AsType[sessionReferenceDenial](refErr); denied {
-					return "", fmt.Errorf("there is no event %q for this session", id)
-				}
-				return "", refErr
-			}
-		}
+	allowed, err := s.projectChildReportEventAllowed(ctx, machine, session, e)
+	if err != nil {
+		return "", err
+	}
+	if !allowed {
+		return "", fmt.Errorf("there is no event %q for this session", id)
 	}
 	return agentEventText(e), nil
 }

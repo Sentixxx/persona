@@ -76,6 +76,12 @@ func TestSessionReferenceTools(t *testing.T) {
 	if out, err := read(left, worker); err != nil || !strings.Contains(out, "Shared transcript text.") {
 		t.Fatalf("descendant read returned %q, %v", out, err)
 	}
+	if err := s.a2aCanSendMessage(ctx, a2aRef{machine, left}, a2aRef{machine, worker}, "Continue the work"); err != nil {
+		t.Fatalf("descendant message was refused: %v", err)
+	}
+	if err := s.a2aCanSendMessage(ctx, a2aRef{machine, left}, a2aRef{machine, parent}, "Read this"); err == nil {
+		t.Fatal("a child sent a message to its parent outside tree_report")
+	}
 	spawn := json.RawMessage(`{"title":"New child","prompt":"Work on this","parent_session_id":"parent-session"}`)
 	if result := s.agentTool(ctx, machine, quoted, "tree_spawn", spawn); !result.IsError || !strings.Contains(resultText(result), "tree_spawn") {
 		t.Fatalf("a caller outside the tree could target another parent: %s", resultText(result))
@@ -89,6 +95,9 @@ func TestSessionReferenceTools(t *testing.T) {
 	}
 	if got := list(left); !strings.Contains(got, right) || strings.Contains(got, cousin) {
 		t.Fatalf("allowlisted sibling or hidden cousin has the wrong visibility: %s", got)
+	}
+	if err := s.a2aCanSendMessage(ctx, a2aRef{machine, left}, a2aRef{machine, right}, "Coordinate work"); err != nil {
+		t.Fatalf("allowlisted sibling message was refused: %v", err)
 	}
 
 	quote := `<persona-context kind="context" title="Quoted" url="persona://session/box/quoted-session">Quote</persona-context>`
@@ -198,7 +207,8 @@ func TestSessionReferenceTreeSpawnUsesMergedMachine(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	result := s.agentTool(ctx, "box", "parent", "tree_spawn", json.RawMessage(`{"title":"Child","prompt":"Read the project","launcher":"claude"}`))
+	referenceTestChild(t, s, "former-box", "parent", "former-box", "worker")
+	result := s.agentTool(ctx, "box", "parent", "tree_spawn", json.RawMessage(`{"title":"Child","prompt":"Read the project","launcher":"claude","parent_session_id":"worker"}`))
 	if result.IsError {
 		t.Fatal(resultText(result))
 	}
@@ -209,8 +219,8 @@ func TestSessionReferenceTreeSpawnUsesMergedMachine(t *testing.T) {
 		t.Fatalf("unexpected tree_spawn response: %s (%v)", resultText(result), err)
 	}
 	child, err := s.sessionTreeStore().SessionTreeGet(ctx, "box", spawned.SessionID)
-	if err != nil || child == nil || child.ParentMachineID != "former-box" || child.ParentSessionID != "parent" {
-		t.Fatalf("child did not retain its link to the parent: %+v, %v", child, err)
+	if err != nil || child == nil || child.ParentMachineID != "former-box" || child.ParentSessionID != "worker" || child.Depth != 2 {
+		t.Fatalf("child did not retain its link to the descendant parent: %+v, %v", child, err)
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -1153,6 +1163,32 @@ func TestSessionReferenceProjectTreeAndMainRoot(t *testing.T) {
 	if afterSends != beforeSends {
 		t.Fatalf("grandchild tree_report skipped direct parent w2 and sent directly to project manager (%d -> %d)", beforeSends, afterSends)
 	}
+
+	// Moving a subtree to Unsorted preserves references inside it while dropping project access.
+	subject := testProjectSubject(t, "session", runtimeListID("server", "w2"))
+	if _, err := pstore.AssignProject(ctx, subject.Filing(assistantwire.ProjectAssignment{
+		State: "held_out", Source: "user", Locked: true, UpdatedAt: time.Now(),
+	}), "owner", projectadapt.Apply); err != nil {
+		t.Fatal(err)
+	}
+	view, err := s.SessionTreeGet(ctx, "server", "w2")
+	if err != nil || view.Node.ParentSessionID != "main-chat" || view.Projection.ProjectPath != "held_out" {
+		t.Fatalf("held-out root did not move below Main: %+v, %v", view, err)
+	}
+	for _, tc := range []struct {
+		from, to string
+		allowed  bool
+	}{
+		{"w2", "gc", true},
+		{"main-chat", "gc", true},
+		{"mgr-alpha", "gc", false},
+		{"w2", "mgr-alpha", false},
+		{"w2", "main-chat", false},
+	} {
+		if err := s.checkSessionReference(ctx, "server", tc.from, "server", tc.to, sessiontree.ReferenceMessage); (err == nil) != tc.allowed {
+			t.Errorf("message %s to %s, allowed=%v: %v", tc.from, tc.to, tc.allowed, err)
+		}
+	}
 }
 
 func TestSessionReferenceHandoverCarriesAllowlistAndGrants(t *testing.T) {
@@ -1352,5 +1388,155 @@ func TestSessionReferenceQueuedProjectReportRetiresAfterRefiling(t *testing.T) {
 	// show_event also refuses the retired report for Alpha's manager.
 	if _, err := s.toolShowEvent(ctx, "server", "mgr-alpha", json.RawMessage(`{"id":"`+evID+`"}`)); err == nil {
 		t.Fatal("former project manager could read retired report via show_event")
+	}
+
+	// Legacy pre-upgrade queued project child reports (plain event_key without tree-report| prefix)
+	// recover source binding from session_tree_events when present, retire unverifiable reports, and
+	// preserve identifiable system alerts (SessionTreeEventErrorFinal).
+	fileTo(alpha.ID)
+	legacyReportEv := makeSessionTreeEvent(proto.SessionTreeEvent{
+		Kind:       proto.SessionTreeEventReport,
+		ParentRef:  proto.EntityRef(alpha.NodeKey),
+		NodeRef:    proto.SessionEntityRef("server", "worker-c"),
+		ReportKind: "progress",
+		Text:       "Legacy pre-upgrade report",
+		CreatedAt:  time.Now().UTC(),
+	})
+	if err := s.sessionTreeStore().SessionTreeAddEvent(ctx, legacyReportEv); err != nil {
+		t.Fatal(err)
+	}
+	legacyQueued, _, err := st.PutAgentEvent(ctx, db.AgentEvent{
+		ID: newAgentEventID(), Machine: alphaKey.MachineID, Session: alphaKey.SessionID,
+		Source: agentevent.SourceChildReport.String(), IdemKey: legacyReportEv.EventKey,
+		Body: "Legacy pre-upgrade report", Queued: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.toolShowEvent(ctx, "server", "mgr-alpha", json.RawMessage(`{"id":"`+legacyQueued.ID+`"}`)); err != nil || got != "Legacy pre-upgrade report" {
+		t.Fatalf("current parent could not read the legacy report: %q, %v", got, err)
+	}
+	unverifiableQueued, _, err := st.PutAgentEvent(ctx, db.AgentEvent{
+		ID: newAgentEventID(), Machine: alphaKey.MachineID, Session: alphaKey.SessionID,
+		Source: agentevent.SourceChildReport.String(), IdemKey: "legacy-missing-event-key",
+		Body: "Unverifiable legacy report", Queued: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyAlertEv := makeSessionTreeEvent(proto.SessionTreeEvent{
+		Kind:      proto.SessionTreeEventErrorFinal,
+		ParentRef: proto.EntityRef(alpha.NodeKey),
+		NodeRef:   proto.SessionEntityRef("server", "worker-c"),
+		Text:      "Worker failed permanently",
+		CreatedAt: time.Now().UTC(),
+	})
+	if err := s.sessionTreeStore().SessionTreeAddEvent(ctx, legacyAlertEv); err != nil {
+		t.Fatal(err)
+	}
+	legacyAlert, _, err := st.PutAgentEvent(ctx, db.AgentEvent{
+		ID: newAgentEventID(), Machine: alphaKey.MachineID, Session: alphaKey.SessionID,
+		Source: agentevent.SourceChildReport.String(), IdemKey: legacyAlertEv.EventKey,
+		Body: "Worker failed permanently", Queued: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Refile worker-c to Beta before flushing Alpha: both legacy reports retire, while the system alert delivers.
+	fileTo(beta.ID)
+	if _, err := s.flushAgentEventBatch(ctx, st, alphaKey.MachineID, alphaKey.SessionID, idle); err != nil {
+		t.Fatalf("flushAgentEventBatch legacy: %v", err)
+	}
+	f.mu.Lock()
+	sends = len(f.sentOnce)
+	var sentText string
+	if sends > 0 {
+		sentText, _ = f.sentOnce[sends-1]["text"].(string)
+	}
+	f.mu.Unlock()
+	if sends != 1 || !strings.Contains(sentText, "Worker failed permanently") || strings.Contains(sentText, "Legacy pre-upgrade report") || strings.Contains(sentText, "Unverifiable legacy report") {
+		t.Fatalf("expected only system alert delivered, got sends=%d text=%q", sends, sentText)
+	}
+	if _, err := s.toolShowEvent(ctx, "server", "mgr-alpha", json.RawMessage(`{"id":"`+legacyQueued.ID+`"}`)); err == nil {
+		t.Fatal("former project manager could read legacy refiled report via show_event")
+	}
+	if _, err := s.toolShowEvent(ctx, "server", "mgr-alpha", json.RawMessage(`{"id":"`+unverifiableQueued.ID+`"}`)); err == nil {
+		t.Fatal("project manager could read unverifiable legacy report via show_event")
+	}
+	if got, err := s.toolShowEvent(ctx, "server", "mgr-alpha", json.RawMessage(`{"id":"`+legacyAlert.ID+`"}`)); err != nil || got != "Worker failed permanently" {
+		t.Fatalf("project manager could not read legacy system alert via show_event: %q, %v", got, err)
+	}
+
+	// Post-activation race: worker-c is still under Alpha before activation, then gets refiled to Beta
+	// during activation/readiness check before sending. Revalidation retires the report before send.
+	fileTo(alpha.ID)
+	rep2 := s.agentTool(ctx, "server", "worker-c", "tree_report", json.RawMessage(`{"kind":"progress","text":"Race window report"}`))
+	if rep2.IsError {
+		t.Fatalf("second tree_report failed: %s", resultText(rep2))
+	}
+	refileDuringActivation := func(_, _ string, age time.Duration) agentevent.Target {
+		fileTo(beta.ID)
+		return agentevent.Idle(age)
+	}
+	if _, err := s.flushAgentEventBatch(ctx, st, alphaKey.MachineID, alphaKey.SessionID, refileDuringActivation); err != nil {
+		t.Fatalf("flushAgentEventBatch activation race: %v", err)
+	}
+	f.mu.Lock()
+	sendsAfterRace := len(f.sentOnce)
+	f.mu.Unlock()
+	if sendsAfterRace != sends {
+		t.Fatalf("report refiling during activation still delivered (%d -> %d sends)", sends, sendsAfterRace)
+	}
+}
+
+func TestSessionReferenceHandoverCarriesAliasGrants(t *testing.T) {
+	ctx := t.Context()
+	devices := &logicalAbsorbedDevices{&aliasDevs{fleetDevs: newFleetDevs(), alias: map[string]string{"old-box": "new-box"}}}
+	devices.add("new-box", "Computer")
+	f := newFakeHub()
+	f.setSessions("new-box", proto.Session{MachineID: "new-box", SessionID: "pred", Status: proto.StatusIdle})
+	f.answerNode(DeviceSessionStart, func(machine string, _ json.RawMessage) (any, error) {
+		return map[string]any{"session": proto.Session{MachineID: machine, SessionID: "live-successor", Starting: true}}, nil
+	})
+	s := New(Options{Hub: f, Devices: devices, Logf: testLogf(t)})
+	store := s.sessionTreeStore()
+	if _, err := store.SessionTreeUpsertRoot(ctx, proto.SessionTreeRootRequest{MachineID: "new-box", SessionID: "root"}); err != nil {
+		t.Fatal(err)
+	}
+	pred, err := store.SessionTreeSpawnChild(ctx, proto.SessionTreeSpawnRequest{
+		MachineID: "new-box", SessionID: "pred", ParentMachineID: "new-box", ParentSessionID: "root",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.SessionTreeSpawnChild(ctx, proto.SessionTreeSpawnRequest{
+		MachineID: "new-box", SessionID: "hidden", ParentMachineID: "new-box", ParentSessionID: "root",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// The grant was recorded through the old computer ID.
+	if err := store.SessionTreeRecordUserReferences(ctx,
+		sessiontree.NodeKey{MachineID: "old-box", SessionID: "pred"},
+		"m-alias",
+		[]sessiontree.NodeKey{{MachineID: "old-box", SessionID: "hidden"}},
+	); err != nil {
+		t.Fatal(err)
+	}
+	yes := true
+	hibernated, err := store.SessionTreePatchRuntime(ctx, proto.SessionTreeRuntimePatch{
+		Machine: "new-box", Session: "pred", Hibernated: &yes, HandoverPending: &yes,
+	}, pred.UpdatedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	succ, err := s.finishSessionTreeHandover(ctx, hibernated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.checkSessionReference(ctx, "new-box", succ.SessionID, "new-box", "hidden", sessiontree.ReferenceRead); err != nil {
+		t.Fatalf("successor lost alias-keyed user @ read grant after handover: %v", err)
+	}
+	if err := s.checkSessionReference(ctx, "new-box", succ.SessionID, "new-box", "hidden", sessiontree.ReferenceMessage); err == nil {
+		t.Fatal("handover expanded the alias-keyed read grant to message access")
 	}
 }
