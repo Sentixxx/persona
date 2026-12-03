@@ -54,9 +54,7 @@ func (s ProjectStore) ChangeProjectRules(ctx context.Context,
 		if err != nil {
 			return err
 		}
-		saved, err = NextProjectRules(old, rules, func(id assistantwire.ProjectID) bool {
-			return slices.ContainsFunc(projects, func(p assistantwire.ProjectRecord) bool { return p.ID == id })
-		})
+		saved, err = NextProjectRules(old, rules, projects)
 		if err != nil || saved.Revision == old.Revision {
 			return err
 		}
@@ -92,16 +90,28 @@ func CloneProjectRuleset(set assistantwire.ProjectRuleset) assistantwire.Project
 
 // SameProjectRuleSpec compares the editable fields of two rules.
 func SameProjectRuleSpec(a, b assistantwire.ProjectRuleSpec) bool {
-	return a.Enabled == b.Enabled && a.ProjectID == b.ProjectID && a.Note == b.Note &&
+	return a.Enabled == b.Enabled && a.ProjectID == b.ProjectID && a.NodeKey == b.NodeKey && a.Note == b.Note &&
 		slices.Equal(a.SubjectKinds, b.SubjectKinds) &&
 		slices.Equal(a.Conditions.Folders, b.Conditions.Folders) && slices.Equal(a.Conditions.Repos, b.Conditions.Repos) &&
 		slices.Equal(a.Conditions.Keywords, b.Conditions.Keywords) && slices.Equal(a.Conditions.Channels, b.Conditions.Channels) &&
 		slices.Equal(a.Conditions.ChannelRefs, b.Conditions.ChannelRefs)
 }
 
+// ResolveProjectRuleTarget binds a compatibility ID and a node key to the same project.
+func ResolveProjectRuleTarget(projects []assistantwire.ProjectRecord, spec assistantwire.ProjectRuleSpec) (assistantwire.ProjectRuleSpec, error) {
+	for _, p := range projects {
+		if spec.NodeKey != "" && p.NodeKey == spec.NodeKey && (spec.ProjectID == "" || p.ID == spec.ProjectID) ||
+			spec.NodeKey == "" && p.ID == spec.ProjectID {
+			spec.NodeKey, spec.ProjectID = p.NodeKey, p.ID
+			return spec, nil
+		}
+	}
+	return spec, ErrProjectLinkTarget
+}
+
 // NextProjectRules gives both stores the same ordering, target checks and revision.
 func NextProjectRules(old assistantwire.ProjectRuleset, rules []assistantwire.ProjectRule,
-	exists func(assistantwire.ProjectID) bool,
+	projects []assistantwire.ProjectRecord,
 ) (assistantwire.ProjectRuleset, error) {
 	rules = slices.AppendSeq([]assistantwire.ProjectRule{}, slices.Values(rules))
 	slices.SortFunc(rules, func(a, b assistantwire.ProjectRule) int { return cmp.Compare(a.Priority, b.Priority) })
@@ -111,9 +121,11 @@ func NextProjectRules(old assistantwire.ProjectRuleset, rules []assistantwire.Pr
 			return assistantwire.ProjectRuleset{}, ErrProjectConflict
 		}
 		ids[rule.ID] = true
-		if !exists(rule.ProjectID) {
-			return assistantwire.ProjectRuleset{}, ErrProjectLinkTarget
+		target, err := ResolveProjectRuleTarget(projects, rule.ProjectRuleSpec)
+		if err != nil {
+			return assistantwire.ProjectRuleset{}, err
 		}
+		rules[i].ProjectRuleSpec = target
 		if i > 0 && rules[i-1].Priority == rule.Priority {
 			return assistantwire.ProjectRuleset{}, ErrProjectConflict
 		}
@@ -187,9 +199,9 @@ func (s ProjectStore) ProjectSubjectIDs(ctx context.Context, kind, after string,
 		return nil, ErrProjectSubject
 	}
 	rows, err := s.pool.Query(ctx, `SELECT ids.id FROM (`+source+`
-		UNION SELECT subject_id COLLATE "C" FROM project_assignments
+		UNION SELECT subject_id COLLATE "C" FROM session_tree_attachments
 			WHERE NOT locked AND subject_kind = $1 AND subject_id COLLATE "C" > $2
-		) ids WHERE NOT EXISTS (SELECT 1 FROM project_assignments p WHERE p.subject_kind = $1 AND p.subject_id = ids.id AND p.locked)
+		) ids WHERE NOT EXISTS (SELECT 1 FROM session_tree_attachments p WHERE p.subject_kind = $1 AND p.subject_id = ids.id AND p.locked)
 		ORDER BY ids.id LIMIT $3`, kind, after, limit)
 	if err != nil {
 		return nil, err
@@ -228,7 +240,7 @@ func AppendImportedProjectRules(set assistantwire.ProjectRuleset, projects []ass
 			set.Rules = append(set.Rules, assistantwire.ProjectRule{
 				ID: assistantwire.ProjectRuleID("legacy-" + hex.EncodeToString(id[:])), Priority: priority, CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt,
 				ProjectRuleSpec: assistantwire.ProjectRuleSpec{
-					Enabled: true, SubjectKinds: kinds, Conditions: conditions, ProjectID: p.ID, Note: "migrated from project signals",
+					Enabled: true, SubjectKinds: kinds, Conditions: conditions, ProjectID: p.ID, NodeKey: p.NodeKey, Note: "migrated from project signals",
 				},
 			})
 		}

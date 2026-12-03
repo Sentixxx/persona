@@ -305,9 +305,10 @@ type SessionTreeProjectID string
 
 // SessionTreeProject carries the Project identity and display name into the projection.
 type SessionTreeProject struct {
-	ID   SessionTreeProjectID
-	Name string
-	Path string
+	ID      SessionTreeProjectID
+	Name    string
+	Path    string
+	NodeKey string
 }
 
 // SessionTreeProjection holds server-computed live status, sort order, display telemetry,
@@ -330,6 +331,7 @@ type SessionTreeProjection struct {
 	WorkerName           string                  `json:"worker_name,omitempty"`
 	ProjectID            SessionTreeProjectID    `json:"project_id,omitempty"`
 	ProjectName          string                  `json:"project_name,omitempty"`
+	ProjectNodeKey       string                  `json:"project_node_key,omitempty"`
 	ProjectPath          string                  `json:"project_path,omitempty"`
 	PlaceLabel           string                  `json:"place_label,omitempty"`
 	FullPath             string                  `json:"full_path,omitempty"`

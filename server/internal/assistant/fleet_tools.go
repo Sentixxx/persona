@@ -247,6 +247,9 @@ func (s *Service) mcpCallWithOrigin(ctx context.Context, machine, session, name 
 	if res, refused := s.inboxModelRefusal(ctx, machine, session, origin, name); refused {
 		return res
 	}
+	if err := s.projectToolRefusal(ctx, machine, session, name); err != nil {
+		return proto.TextResult(i18n.Localize(err, s.lang(ctx)), true)
+	}
 	if res, refused := s.inboxVisibilityToolRefusal(ctx, machine, session, origin, name, args); refused {
 		return res
 	}

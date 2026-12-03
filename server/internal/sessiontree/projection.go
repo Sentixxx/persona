@@ -290,6 +290,7 @@ type mergedForest struct {
 	byKey            map[NodeKey]proto.SessionTreeNode
 	liveByKey        map[NodeKey]*proto.Session
 	persistedKeys    map[NodeKey]bool
+	projectHandles   map[NodeKey]NodeKey
 	archivedKeys     map[NodeKey]bool
 	parentOf         map[NodeKey]NodeKey
 	childrenByParent map[NodeKey][]NodeKey
@@ -299,10 +300,14 @@ type mergedForest struct {
 func assembleMergedForest(persisted []proto.SessionTreeNode, live []proto.Session) mergedForest {
 	byKey := make(map[NodeKey]proto.SessionTreeNode, len(persisted)+len(live))
 	persistedKeys := make(map[NodeKey]bool, len(persisted))
+	projectHandles := make(map[NodeKey]NodeKey)
 	for _, n := range persisted {
 		k := KeyOf(n)
 		byKey[k] = n
 		persistedKeys[k] = true
+		if IsProjectSessionID(n.SessionID) && n.ResumeHandle != "" && n.ResumeHandle != n.SessionID {
+			projectHandles[NodeKey{MachineID: k.MachineID, SessionID: n.ResumeHandle}] = k
+		}
 	}
 	liveByKey := make(map[NodeKey]*proto.Session, len(live))
 	archivedKeys := make(map[NodeKey]bool)
@@ -312,6 +317,9 @@ func assembleMergedForest(persisted []proto.SessionTreeNode, live []proto.Sessio
 			continue
 		}
 		k := NodeKey{MachineID: strings.TrimSpace(ls.MachineID), SessionID: strings.TrimSpace(ls.SessionID)}
+		if project, found := projectHandles[k]; found {
+			k = project
+		}
 		if ls.Archived {
 			archivedKeys[k] = true
 			continue
@@ -335,13 +343,21 @@ func assembleMergedForest(persisted []proto.SessionTreeNode, live []proto.Sessio
 	for k, n := range byKey {
 		if n.ParentMachineID != "" && n.ParentSessionID != "" {
 			pk := NodeKey{MachineID: n.ParentMachineID, SessionID: n.ParentSessionID}
+			if project, found := projectHandles[pk]; found {
+				pk = project
+			}
 			if exists(pk) && pk != k {
 				parentOf[k] = pk
 			}
 			continue
 		}
 		if ls, ok := liveByKey[k]; ok {
-			if pk, found := directLiveParentKey(*ls, exists); found {
+			if pk, found := directLiveParentKey(*ls, func(parent NodeKey) bool {
+				return exists(parent) || projectHandles[parent].SessionID != ""
+			}); found {
+				if project, found := projectHandles[pk]; found {
+					pk = project
+				}
 				parentOf[k] = pk
 			}
 		}
@@ -398,6 +414,7 @@ func assembleMergedForest(persisted []proto.SessionTreeNode, live []proto.Sessio
 		byKey:            byKey,
 		liveByKey:        liveByKey,
 		persistedKeys:    persistedKeys,
+		projectHandles:   projectHandles,
 		archivedKeys:     archivedKeys,
 		parentOf:         validParentOf,
 		childrenByParent: childrenByParent,
@@ -707,6 +724,7 @@ func buildProjectedSubtree(mf mergedForest, target NodeKey) (proto.SessionTreeVi
 			ProjectID:            mf.memberships[k].ID,
 			ProjectName:          mf.memberships[k].Name,
 			ProjectPath:          mf.memberships[k].Path,
+			ProjectNodeKey:       mf.memberships[k].NodeKey,
 			PlaceLabel:           derivePlaceLabel(n, ls),
 			FullPath:             fullPath,
 			Branch:               branch,
@@ -774,6 +792,9 @@ func matchesQuery(v proto.SessionTreeView, qLower string) bool {
 // including the full root-to-target ancestor breadcrumb chain in view.Ancestors.
 func ProjectSubtree(persisted []proto.SessionTreeNode, live []proto.Session, target NodeKey, memberships ...map[NodeKey]proto.SessionTreeProject) (proto.SessionTreeView, error) {
 	mf := assembleMergedForest(persisted, live)
+	if key, ok := mf.projectHandles[target]; ok {
+		target = key
+	}
 	if len(memberships) > 0 {
 		mf.memberships = memberships[0]
 	}

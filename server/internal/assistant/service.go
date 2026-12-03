@@ -548,6 +548,7 @@ func New(o Options) *Service {
 	bootEpoch := "boot_" + randomHex(8)
 	s.recoveryBootEpoch.Store(&bootEpoch)
 	s.setStore(o.Store)
+	s.projects.tree = &s.sessionTree
 	s.inbox.lang = func() i18n.Lang { return s.lang(context.Background()) }
 	s.remoteImages = remoteimage.New(remoteimage.Options{CacheDir: o.RemoteImageCache, Logf: o.Logf, DoH: s.remoteImageDoH})
 	if _, ok := s.store().(logicalConversationStore); ok && s.devs != nil {

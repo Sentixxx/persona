@@ -14,25 +14,32 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/project/projectadapt"
+	"github.com/nwverse/persona/server/internal/sessiontree"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 func (s *Service) projectRoutes() {
-	s.handle(assistantwire.RouteProjectList, projectOwner(s.listProjects))
-	s.handle(assistantwire.RouteProjectGet, projectOwner(s.getProject))
-	s.handle(assistantwire.RouteProjectMembers, projectOwner(s.listProjectAssignments))
-	s.handle(assistantwire.RouteProjectUnsorted, projectOwner(s.listProjectAssignments))
-	s.handle(assistantwire.RouteProjectAssignmentGet, projectOwner(s.getProjectAssignment))
-	s.handle(assistantwire.RouteProjectCreate, projectOwner(s.writeProject))
-	s.handle(assistantwire.RouteProjectUpdate, projectOwner(s.writeProject))
-	s.handle(assistantwire.RouteProjectArchive, projectOwner(s.archiveProject))
-	s.handle(assistantwire.RouteProjectAssign, projectOwner(s.assignProject))
+	s.handle(assistantwire.RouteProjectList, s.projectOwner(s.listProjects))
+	s.handle(assistantwire.RouteProjectGet, s.projectOwner(s.getProject))
+	s.handle(assistantwire.RouteProjectMembers, s.projectOwner(s.listProjectAssignments))
+	s.handle(assistantwire.RouteProjectUnsorted, s.projectOwner(s.listProjectAssignments))
+	s.handle(assistantwire.RouteProjectAssignmentGet, s.projectOwner(s.getProjectAssignment))
+	s.handle(assistantwire.RouteProjectCreate, s.projectOwner(s.writeProject))
+	s.handle(assistantwire.RouteProjectUpdate, s.projectOwner(s.writeProject))
+	s.handle(assistantwire.RouteProjectMessage, s.projectOwner(s.sendProjectMessage))
+	s.handle(assistantwire.RouteProjectArchive, s.projectOwner(s.archiveProject))
+	s.handle(assistantwire.RouteProjectAssign, s.projectOwner(s.assignProject))
 	s.projectRuleRoutes()
 }
 
-func projectOwner(next http.HandlerFunc) http.HandlerFunc {
+func (s *Service) projectOwner(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !fullRole(r) {
 			apierr.Write(w, http.StatusForbidden, i18n.Err("http-status.forbidden"))
+			return
+		}
+		if err := s.initializeProjectTree(r.Context()); err != nil {
+			s.writeProjectStoreError(w, err)
 			return
 		}
 		next(w, r)
@@ -62,6 +69,11 @@ func (s *Service) getProject(w http.ResponseWriter, r *http.Request) {
 		s.writeProjectStoreError(w, err)
 		return
 	}
+	if p.Status == "active" {
+		if node, err := s.activateProject(r.Context(), p); err == nil {
+			p.ManagerSessionID = wireids.SessionID(node.ResumeHandle)
+		}
+	}
 	apierr.WriteJSON(w, p)
 }
 
@@ -71,6 +83,7 @@ func (s *Service) writeProject(w http.ResponseWriter, r *http.Request) {
 		writeProjectBodyError(w, err)
 		return
 	}
+	p.ManagerSessionID = ""
 	create := r.Method == http.MethodPost
 	if create {
 		p.Status = cmp.Or(p.Status, "active")
@@ -102,9 +115,7 @@ func (s *Service) writeProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.queueProjectSort(nil, true, true)
-	if !create {
-		s.broadcastSessionTreeChanged(r.Context())
-	}
+	s.broadcastSessionTreeChanged(r.Context())
 	if create {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(http.StatusCreated)
@@ -241,6 +252,7 @@ func (s *Service) getProjectAssignment(w http.ResponseWriter, r *http.Request) {
 		} else {
 			a = subject.Bind(a)
 			a.State = "unassigned"
+			a.NodeKey = a.EffectiveProject.NodeKey
 		}
 	}
 	if err != nil {
@@ -289,6 +301,9 @@ func (s *Service) assignProject(w http.ResponseWriter, r *http.Request) {
 		s.writeProjectStoreError(w, err)
 		return
 	}
+	if saved.Changed && saved.Assignment.SubjectKind == "session" {
+		s.syncProjectFiling(r.Context(), saved.Assignment)
+	}
 	if saved.Changed && (saved.Assignment.SubjectKind == "session" || saved.Assignment.SubjectKind == "todo") {
 		s.broadcastSessionTreeChanged(r.Context())
 	}
@@ -319,6 +334,8 @@ func (s *Service) writeProjectStoreError(w http.ResponseWriter, err error) {
 		apierr.WriteCode(w, http.StatusConflict, "project.limit", i18n.Err("project.limit"))
 	case errors.Is(err, db.ErrProjectLinkTarget):
 		writeProjectInputError(w, "project.link_target_missing")
+	case errors.Is(err, sessiontree.ErrMaxDepthExceeded), errors.Is(err, db.ErrProjectSubject):
+		writeProjectInputError(w, "project.invalid_input")
 	case errors.Is(err, db.ErrProjectLinkCycle):
 		writeProjectInputError(w, "project.link_cycle")
 	default:

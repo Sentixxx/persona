@@ -24,6 +24,7 @@ import (
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/sessiontree"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
@@ -86,6 +87,9 @@ func (s *Service) tool(ctx context.Context, call ToolCall) proto.ToolResult {
 		return proto.TextResult(err.Error(), true)
 	}
 	call.Name = compat.MCPToolIdentity(call.Name)
+	if err := s.projectToolRefusal(ctx, call.MachineID, call.SessionID, call.Name); err != nil {
+		return proto.TextResult(i18n.Localize(err, s.lang(ctx)), true)
+	}
 	if err := s.toolVisibilityRefusal(ctx, call.MachineID, call.SessionID, call.Name); err != nil {
 		return proto.TextResult(i18n.Localize(err, s.lang(ctx)), true)
 	}
@@ -2000,6 +2004,10 @@ func (s *Service) findAgentInSpace(ctx context.Context, machine, id string, spac
 	if len(id) < 6 {
 		return Device{}, proto.Session{}, fmt.Errorf("session_id is required (at least its first 8 characters)")
 	}
+	scope, err := s.projectAgentScope(ctx)
+	if err != nil {
+		return Device{}, proto.Session{}, err
+	}
 	var found *Device
 	var session proto.Session
 	var aliasDev *Device
@@ -2013,6 +2021,9 @@ func (s *Service) findAgentInSpace(ctx context.Context, machine, id string, spac
 		}
 		list, _ := s.sessions(ctx, m.ID)
 		for _, c := range list {
+			if scope != nil && !scope[sessiontree.NodeKey{MachineID: s.canonical(m.ID), SessionID: c.SessionID}] {
+				continue
+			}
 			if c.HiddenByDirectory() || space != nil && (c.IsDeleted() || runSpace(c) != *space) {
 				continue
 			}
@@ -2040,6 +2051,10 @@ func (s *Service) findAgentInSpace(ctx context.Context, machine, id string, spac
 }
 
 func (s *Service) describeAgents(ctx context.Context, state, machine, query string, spaces ...string) string {
+	scope, err := s.projectAgentScope(ctx)
+	if err != nil {
+		return i18n.T(s.lang(ctx), "http-status.unavailable", nil)
+	}
 	space := ""
 	if len(spaces) > 0 {
 		space = spaces[0]
@@ -2060,6 +2075,9 @@ func (s *Service) describeAgents(ctx context.Context, state, machine, query stri
 	pending := map[[2]string][]pendingCard{}
 	folded := map[[2]string]bool{}
 	for _, ix := range res.Interactions {
+		if scope != nil && !scope[sessiontree.NodeKey{MachineID: s.canonical(ix.MachineID), SessionID: ix.SessionID}] {
+			continue
+		}
 		if orcaOwnerItemCard(ix) {
 			continue // the owner answers this in Orca; listing its id invites an answer that cannot be delivered
 		}
@@ -2120,6 +2138,9 @@ func (s *Service) describeAgents(ctx context.Context, state, machine, query stri
 		}
 		list, muted, _ := s.sessionsMuted(ctx, m.ID)
 		for _, c := range list {
+			if scope != nil && !scope[sessiontree.NodeKey{MachineID: s.canonical(m.ID), SessionID: c.SessionID}] {
+				continue
+			}
 			if c.HiddenByDirectory() || c.IsDeleted() || runSpace(c) != space {
 				continue
 			}
@@ -2128,7 +2149,7 @@ func (s *Service) describeAgents(ctx context.Context, state, machine, query stri
 					folded[source] = true
 				}
 			}
-			if c.Assistant || c.FoldedUnder() != "" || c.IsSubagent || c.IsCodexSubagent() || s.isBackgroundSession(ctx, c.SessionID) {
+			if c.Assistant || scope == nil && (c.FoldedUnder() != "" || c.IsSubagent || c.IsCodexSubagent()) || s.isBackgroundSession(ctx, c.SessionID) {
 				continue
 			}
 			c.State = c.FoldedState()

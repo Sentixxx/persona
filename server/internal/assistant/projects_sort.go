@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/project/projectadapt"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/repositorywire"
+	"github.com/nwverse/persona/server/internal/sessiontree"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
@@ -310,6 +311,9 @@ func (p *projectSortPass) sort(ctx context.Context, record projectAttributeRecor
 		return err
 	}
 	change, err := p.store.AssignProject(ctx, filing, "sorter", apply)
+	if change.Changed && kind == "session" {
+		p.service.syncProjectFiling(ctx, change.Assignment)
+	}
 	p.changed = p.changed || change.Changed && (kind == "session" || kind == "todo")
 	return err
 }
@@ -454,13 +458,17 @@ func (s *Service) projectAttributes(ctx context.Context, store projectStore, sub
 		if stored.Kind != "" {
 			a = stored
 		}
+		if node != nil && sessiontree.IsProjectSessionID(node.SessionID) {
+			return nil, nil
+		}
 		if node != nil {
 			a.Folder = cmp.Or(a.Folder, node.Workspace.Path, node.Workspace.BaseCWD, node.MachineDirs()[node.MachineID])
 			a.Title = cmp.Or(a.Title, node.Title)
 			a.Summary = cmp.Or(node.ArtifactSummary, node.Description)
 			a.Repos = append(a.Repos, node.Repo)
 		}
-		complete = stored.Kind != "" || node != nil
+		// A registration can exist solely to hold an offline session’s parent edge.
+		complete = stored.Kind != "" || node != nil && (a.Folder != "" || a.Title != "" || node.Repo != "" || a.Summary != "")
 		hasSummary := false
 		if a.Summary == "" {
 			if st, ok := s.store().(interface {

@@ -30,6 +30,7 @@ type ProjectRuleSpec struct {
 	Enabled      bool                  `json:"enabled"`
 	SubjectKinds []string              `json:"subject_kinds"`
 	Conditions   ProjectRuleConditions `json:"conditions"`
+	NodeKey      string                `json:"node_key,omitempty"`
 	ProjectID    ProjectID             `json:"project_id"`
 	Note         string                `json:"note,omitempty"`
 }
@@ -103,5 +104,6 @@ type ProjectRuleWarning struct {
 
 type ProjectEffective struct {
 	ProjectID ProjectID `json:"project_id"`
+	NodeKey   string    `json:"node_key,omitempty"`
 	Path      string    `json:"path"`
 }

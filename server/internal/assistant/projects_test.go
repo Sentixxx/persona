@@ -245,9 +245,11 @@ func TestProjectsImport(t *testing.T) {
 	}
 	existing := assistantwire.ProjectAssignment{SubjectKind: "session", SubjectID: assistantwire.ProjectSubjectID(subject("existing")),
 		State: "unassigned", Source: "rule", UpdatedAt: at}
-	if _, err := st.AssignProject(ctx, testProjectSubject(t, "session", subject("existing")).Filing(existing), "rule", projectadapt.Apply); err != nil {
+	saved, err := st.AssignProject(ctx, testProjectSubject(t, "session", subject("existing")).Filing(existing), "rule", projectadapt.Apply)
+	if err != nil {
 		t.Fatal(err)
 	}
+	existing = saved.Assignment
 
 	for range 2 {
 		if err := s.importProjects(ctx); err != nil {
@@ -794,9 +796,9 @@ func TestProjectSessionProjectionAndRouting(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if route := s.ResolveSessionRoute(ctx, session.MachineID, session); route.Source != RouteSourceGeneralMaster ||
-		route.DirectionID != "fallback-lead" {
-		t.Fatalf("an ended Project Master blocked the routing fallback: %+v", route)
+	if route := s.ResolveSessionRoute(ctx, session.MachineID, session); route.Source != RouteSourceProjectAssignment ||
+		route.DirectionID != "" || route.ProjectNodeKey == "" {
+		t.Fatalf("the project node stopped routing when the legacy direction ended: %+v", route)
 	}
 	live := []proto.Session{session}
 	memberships := s.sessionTreeProjects(ctx, nil, live)
@@ -831,9 +833,10 @@ func TestProjectHeldOutStopsEffectiveInheritance(t *testing.T) {
 		t.Fatal(err)
 	}
 	parentKey := sessiontree.NodeKey{MachineID: "parent-computer", SessionID: "parent"}
-	tree := s.sessionTreeStore().(*sessionTreeBook)
-	tree.nodes = map[sessiontree.NodeKey]proto.SessionTreeNode{
-		parentKey: {MachineID: parentKey.MachineID, SessionID: parentKey.SessionID},
+	if _, err := s.sessionTreeStore().SessionTreeUpsertRoot(ctx, proto.SessionTreeRootRequest{
+		MachineID: parentKey.MachineID, SessionID: parentKey.SessionID,
+	}); err != nil {
+		t.Fatal(err)
 	}
 	parent := testProjectSubject(t, "session", runtimeListID(parentKey.MachineID, parentKey.SessionID))
 	assigned := assistantwire.ProjectAssignment{ProjectID: "work", State: "assigned", Source: "user", Locked: true, UpdatedAt: time.Now()}

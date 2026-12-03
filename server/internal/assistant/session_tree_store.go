@@ -32,7 +32,21 @@ func (b *sessionTreeBook) SessionTreeGetByHandle(_ context.Context, machine, han
 	return nil, nil
 }
 
-func (b *sessionTreeBook) SessionTreeClaimResume(_ context.Context, node proto.SessionTreeNode, cap int) (proto.SessionTreeNode, error) {
+func (b *sessionTreeBook) SessionTreeObserveRegisteredSessions(_ context.Context, machine string, live []string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, session := range live {
+		key := sessiontree.NodeKey{MachineID: machine, SessionID: session}
+		n, ok := b.nodes[key]
+		if ok && n.Hibernated && !n.Hibernating && n.ResumeHandle == "" && !n.State.Terminal() && !sessiontree.IsProjectSessionID(n.SessionID) {
+			n.Hibernated, n.ResumeHandle, n.UpdatedAt = false, session, time.Now().UTC()
+			b.nodes[key] = n
+		}
+	}
+	return nil
+}
+
+func (b *sessionTreeBook) SessionTreeClaimResume(_ context.Context, node proto.SessionTreeNode, cap int, launch ...assistantwire.SessionTreeLaunchReservation) (proto.SessionTreeNode, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	key := sessiontree.KeyOf(node)
@@ -47,6 +61,25 @@ func (b *sessionTreeBook) SessionTreeClaimResume(_ context.Context, node proto.S
 		return proto.SessionTreeNode{}, err
 	}
 	cur.Hibernated, cur.Hibernating, cur.UpdatedAt = false, true, time.Now().UTC()
+	if len(launch) != 0 {
+		res := launch[0]
+		if cur.Kind != proto.SessionTreeKindProject || cur.ResumeHandle != "" {
+			return proto.SessionTreeNode{}, sessiontree.ErrInvalidState
+		}
+		if b.launches == nil {
+			b.launches = make(map[assistantwire.SessionTreeOperationID]assistantwire.SessionTreeLaunchOperation)
+			b.launchBriefs = make(map[assistantwire.SessionTreeOperationID]string)
+		}
+		if _, exists := b.launches[res.OperationID]; exists {
+			return proto.SessionTreeNode{}, sessiontree.ErrInvalidState
+		}
+		cur.Hibernating, cur.ResumeHandle = false, res.Target.String()
+		b.launches[res.OperationID] = assistantwire.SessionTreeLaunchOperation{
+			OperationID: res.OperationID, MachineID: wireids.MachineID(cur.MachineID), SessionID: wireids.SessionID(cur.SessionID),
+			Target: res.Target, Phase: assistantwire.SessionTreeLaunchReserved, CreatedAt: cur.UpdatedAt,
+		}
+		b.launchBriefs[res.OperationID] = res.Brief
+	}
 	b.nodes[key] = cur
 	return cur, nil
 }
@@ -94,7 +127,11 @@ func (b *sessionTreeBook) SessionTreeFinishLaunch(_ context.Context, op assistan
 	if handle == "" {
 		stored.Phase = assistantwire.SessionTreeLaunchFailed
 		if !n.State.Terminal() {
-			n.State = proto.SessionTreeStateFailed
+			if sessiontree.IsProjectSessionID(n.SessionID) {
+				n.Hibernated = true
+			} else {
+				n.State = proto.SessionTreeStateFailed
+			}
 		}
 	} else if !n.State.Terminal() {
 		b.putBriefLocked(n.MachineID, handle, n.SessionID, b.launchBriefs[op.OperationID])

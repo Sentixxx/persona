@@ -2927,7 +2927,8 @@ Layer / preview and push-layer integration are follow-up work, not part of this 
 The hub relays these routes to the selected assistant manager. All Project routes require full credentials.
 [Projects](../assistant/projects.md) describes membership and the manager's startup import.
 
-A Project carries `id`, `name`, `status`, `revision`, `created_at`, and `updated_at`. Optional definition fields are
+A Project carries `id`, `node_key`, `name`, `status`, `revision`, `created_at`, and `updated_at`.
+The node key uses the existing session entity reference format. Optional definition fields are
 `aliases`, `description`, `scope`, `merged_into`, `parent_id`, `master_direction_id`, `default_pool`, `kb_slug`, and
 `signals`. Legacy signals remain readable during the migration release and sorting uses the shared ruleset instead. The name is 1–80 runes after trimming. The ID is a unique
 lower-case ASCII slug of up to 128 characters, with internal dashes or underscores allowed. The names `general`,
@@ -2935,16 +2936,19 @@ lower-case ASCII slug of up to 128 characters, with internal dashes or underscor
 ignores client-supplied revision and timestamps. An update takes the ID from the route if the body omits it and
 replaces the definition, including status. The manager owns both timestamps. Status `merged` requires a merge
 target. Both `parent_id` and `merged_into` must name existing Projects when supplied. Missing targets and cycles
-across either link return 400.
+across either link return 400. The tree depth limit applies when nesting or moving a Project. Opening an active Project
+with `GET /api/v1/projects/{id}` starts or resumes its manager. The response includes `manager_session_id` when ready.
+To send a message directly, use `POST /api/v1/projects/{id}/messages` with `{text, client_msg_id}`. Use the same
+`client_msg_id` when retrying an ambiguous send. The response contains the project node key and the runtime session ID.
 
 The filing routes accept `session`, `todo`, and `inbox_item`. A session ID is the compact JSON string containing the
 pair of machine and session IDs used by session routing, such as `["computer","session"]`. The manager resolves
 known computer aliases for individual filing lookups and writes, reconciles any stored records under those aliases,
 and returns the canonical computer ID. To-dos and Inbox items use their
 native IDs. The assignment PUT takes `{subject_kind, subject_id, project_id, reason?}`. It returns the
-record with `state`, `source`, `locked`, `confidence`, and `updated_at`. A rule filing's `reason` identifies the
+record with `state`, `source`, `locked`, `confidence`, `updated_at`, and the attached `node_key`. A rule filing's `reason` identifies the
 rule and the matching condition groups. Individual filing reads and writes include `effective_project` when found,
-with `{project_id, path}`, where `path` is `own`, `ancestor`, `todo`, or `held_out`. A hold-out has an empty
+with `{project_id, node_key?, path}`, where `path` is `own`, `ancestor`, `todo`, or `held_out`. A hold-out has an empty
 `project_id` and stops inheritance for the subject. For an inherited Project with no own filing,
 GET returns the subject with state `unassigned`, an empty source, and the effective Project. GET returns 404 when
 both the filing and effective Project are absent. A PUT to an inactive Project returns 409.
@@ -2953,7 +2957,9 @@ Both lists return `{assignments, next_cursor?}`, ordered by subject kind and ID.
 Pass the returned opaque `next_cursor` to the same list with its original filters. The final page omits the cursor.
 
 A rule has `id`, integer `priority`, `enabled`, `subject_kinds`, `conditions`, `project_id`, optional `note`,
-and `created_at` and `updated_at`. The manager supplies the ID and timestamps. Create defaults to enabled.
+and `created_at` and `updated_at`. The response includes the target `node_key`. Clients can supply either field to
+identify the target. If both are supplied, they must refer to the same project node. The manager supplies the ID and
+timestamps. Create defaults to enabled.
 Update keeps the current enabled setting when omitted. The target must exist and may be inactive. Conditions
 support `folders` (an array of `{machine_id, pattern}`), and `repos`, `keywords`, and `channels` (arrays of strings).
 The source-channel condition also accepts `channel_refs`, an array of exact [external references](#external-source-bindings).
@@ -2970,8 +2976,8 @@ a saved filing whose subject attributes are unavailable.
 Conflict warnings have `rule_id`, `reason` (`inactive_target` or `shadowed`), a localized `message`, and
 `shadowed_by` when an earlier rule covers the match.
 
-Session routing reports `project_assignment` when an assigned Project supplies an active Master direction after the
-owner direction-filing step.
+Session routing reports `project_assignment` and the project node key when the nearest Project supplies a manager
+after the owner direction-filing step.
 
 ## MCP tool visibility
 

@@ -10,12 +10,30 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
-	"github.com/nwverse/persona/server/internal/project/projectadapt"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
 type hideSessionTreeProjects struct{}
+
+func sessionTreeVisibleInputs(ctx context.Context, nodes []proto.SessionTreeNode, live []proto.Session) ([]proto.SessionTreeNode, []proto.Session) {
+	if ctx.Value(hideSessionTreeProjects{}) == nil {
+		return nodes, live
+	}
+	nodes = slices.Clone(nodes)
+	managers := make(map[sessiontree.NodeKey]bool)
+	for i := range nodes {
+		n := &nodes[i]
+		if sessiontree.IsProjectSessionID(n.SessionID) {
+			managers[sessiontree.NodeKey{MachineID: n.MachineID, SessionID: n.ResumeHandle}] = true
+			n.Title, n.Description, n.DefaultPool, n.Instructions, n.ArtifactSummary = "", "", "", "", ""
+		}
+	}
+	live = slices.DeleteFunc(slices.Clone(live), func(s proto.Session) bool {
+		return managers[sessiontree.NodeKey{MachineID: s.MachineID, SessionID: s.SessionID}]
+	})
+	return nodes, live
+}
 
 func (s *Service) sessionTreeProjects(ctx context.Context, nodes []proto.SessionTreeNode, live []proto.Session) map[sessiontree.NodeKey]proto.SessionTreeProject {
 	if ctx.Value(hideSessionTreeProjects{}) != nil {
@@ -46,7 +64,7 @@ func (s *Service) sessionTreeProjects(ctx context.Context, nodes []proto.Session
 	out := make(map[sessiontree.NodeKey]proto.SessionTreeProject, len(memberships))
 	for key, effective := range memberships {
 		if name, ok := names[effective.ProjectID]; ok {
-			out[key] = proto.SessionTreeProject{ID: proto.SessionTreeProjectID(effective.ProjectID), Name: name, Path: effective.Path}
+			out[key] = proto.SessionTreeProject{ID: proto.SessionTreeProjectID(effective.ProjectID), Name: name, Path: effective.Path, NodeKey: effective.NodeKey}
 		} else if effective.Path == "held_out" {
 			out[key] = proto.SessionTreeProject{Path: effective.Path}
 		}
@@ -116,7 +134,7 @@ func (s *Service) sessionRoutingInventory(ctx context.Context, snap *sessionRout
 	for _, machine := range devices {
 		list, muted, _ := s.sessionsMuted(ctx, machine.ID)
 		inventory = append(inventory, routingDeviceSessions{Device: machine, sessions: list, muted: muted})
-		if snap != nil && len(snap.activeLeaders) != 0 {
+		if snap != nil {
 			for _, row := range list {
 				row.MachineID = machine.ID
 				live = append(live, row)
@@ -130,8 +148,8 @@ func (s *Service) sessionRoutingInventory(ctx context.Context, snap *sessionRout
 }
 
 func (s *Service) loadSessionProjectRoutes(ctx context.Context, snap *sessionRoutingSnapshot, sessions []proto.Session, complete bool) {
-	snap.sessionProjects = make(map[sessiontree.NodeKey]assistantwire.ProjectID)
-	if len(snap.activeLeaders) == 0 || len(sessions) == 0 {
+	snap.sessionProjects = make(map[sessiontree.NodeKey]assistantwire.ProjectEffective)
+	if len(sessions) == 0 {
 		return
 	}
 	store := s.projectStore()
@@ -143,7 +161,7 @@ func (s *Service) loadSessionProjectRoutes(ctx context.Context, snap *sessionRou
 		}
 		snap.routingProjects = make(map[assistantwire.ProjectID]assistantwire.ProjectRecord)
 		for _, project := range projects {
-			if snap.activeLeaders[string(project.MasterDirectionID)] {
+			if project.Status == "active" {
 				snap.routingProjects[project.ID] = project
 			}
 		}
@@ -170,7 +188,7 @@ func (s *Service) loadSessionProjectRoutes(ctx context.Context, snap *sessionRou
 	}
 	for key, effective := range memberships {
 		key.MachineID = s.canonical(key.MachineID)
-		snap.sessionProjects[key] = effective.ProjectID
+		snap.sessionProjects[key] = effective
 	}
 }
 
@@ -215,7 +233,7 @@ func (s *Service) projectLiveSessions(sessions []proto.Session, complete bool) [
 func (s *Service) projectSessionNode(ctx context.Context, machine, session string) (*proto.SessionTreeNode, error) {
 	canon, aliases := s.resolvePhysicalMachine(machine)
 	for _, mid := range append([]string{canon}, aliases...) {
-		node, err := s.sessionTreeStore().SessionTreeGet(ctx, mid, session)
+		node, err := s.findSessionTreeNode(ctx, mid, session)
 		if node != nil || err != nil {
 			return node, err
 		}
@@ -243,11 +261,22 @@ func (s *Service) effectiveSessionProjects(ctx context.Context, store projectSto
 	}
 	nodes = slices.Clone(nodes)
 	known := make(map[sessiontree.NodeKey]bool, len(nodes))
+	handles := make(map[sessiontree.NodeKey]sessiontree.NodeKey)
+	refs := make(map[sessiontree.NodeKey]string)
+	physicalParents := make(map[string]sessiontree.NodeKey)
 	todos := make(map[sessiontree.NodeKey]string)
 	normalizeNode := func(node proto.SessionTreeNode) proto.SessionTreeNode {
+		ref := string(node.EntityRef())
 		node.MachineID, node.ParentMachineID, node.RootMachineID = canon(node.MachineID), canon(node.ParentMachineID), canon(node.RootMachineID)
 		k := sessiontree.NodeKey{MachineID: node.MachineID, SessionID: node.SessionID}
 		known[k] = true
+		refs[k] = ref
+		physicalParents[ref] = sessiontree.NodeKey{MachineID: node.ParentMachineID, SessionID: node.ParentSessionID}
+		if node.ResumeHandle != "" && node.ResumeHandle != node.SessionID {
+			handle := sessiontree.NodeKey{MachineID: k.MachineID, SessionID: node.ResumeHandle}
+			handles[handle] = k
+			known[handle] = true
+		}
 		if node.TodoID != "" {
 			todos[k] = node.TodoID
 		}
@@ -300,6 +329,24 @@ func (s *Service) effectiveSessionProjects(ctx context.Context, store projectSto
 		}
 	}
 	parents := sessiontree.ProjectParentKeys(nodes, live)
+	for handle, key := range handles {
+		parents[handle] = key
+	}
+	records, err := store.ListProjects(ctx)
+	if err != nil {
+		return nil, err
+	}
+	ids := make(map[sessiontree.NodeKey]assistantwire.ProjectID, len(records))
+	projects := make(map[sessiontree.NodeKey]bool, len(records))
+	for _, p := range records {
+		key := projectNodeKey(p.NodeKey)
+		key.MachineID = canon(key.MachineID)
+		ids[key], projects[key] = p.ID, true
+		if refs[key] == "" {
+			refs[key] = p.NodeKey
+		}
+	}
+
 	all := make(map[sessiontree.NodeKey]bool)
 	for _, requested := range keys {
 		for k := (sessiontree.NodeKey{MachineID: canon(requested.MachineID), SessionID: requested.SessionID}); k.SessionID != "" && !all[k]; k = parents[k] {
@@ -310,31 +357,66 @@ func (s *Service) effectiveSessionProjects(ctx context.Context, store projectSto
 	if err != nil {
 		return nil, err
 	}
+	held := make(map[sessiontree.NodeKey]bool)
+	for key, filing := range filings {
+		// Verified aliases can have two physical nodes until reconciliation.
+		// Use the winning decision's real parent edge for their canonical view.
+		if parent, found := physicalParents[filing.NodeKey]; found {
+			parents[key] = parent
+		} else if filing.NodeKey != "" {
+			alias := projectNodeKey(filing.NodeKey)
+			n, err := s.sessionTreeStore().SessionTreeGet(ctx, alias.MachineID, alias.SessionID)
+			if err != nil {
+				return nil, err
+			}
+			if n != nil {
+				parents[key] = sessiontree.NodeKey{MachineID: canon(n.ParentMachineID), SessionID: n.ParentSessionID}
+			}
+		}
+		if filing.Locked && filing.State == "held_out" {
+			held[key] = true
+		}
+	}
 	if override != nil {
 		var ref [2]string
 		if err := json.Unmarshal([]byte(override.SubjectID), &ref); err != nil {
 			return nil, err
 		}
-		overrideKey := sessiontree.NodeKey{MachineID: canon(ref[0]), SessionID: ref[1]}
-		filings[overrideKey] = *override
+		key := sessiontree.NodeKey{MachineID: canon(ref[0]), SessionID: ref[1]}
+		if override.State == "assigned" {
+			target := projectNodeKey(override.NodeKey)
+			target.MachineID = canon(target.MachineID)
+			parents[key] = target
+			filings[key] = *override
+		} else if override.Source == "rule" && filings[key].State == "assigned" {
+			delete(parents, key)
+			delete(filings, key)
+		}
+	}
+	resolve := func(start sessiontree.NodeKey, path string) *assistantwire.ProjectEffective {
+		node, heldOut := sessiontree.NearestProject(start, parents, projects, held)
+		if heldOut {
+			return &assistantwire.ProjectEffective{Path: "held_out"}
+		}
+		if node.SessionID == "" {
+			return nil
+		}
+		return &assistantwire.ProjectEffective{ProjectID: ids[node], NodeKey: refs[node], Path: path}
 	}
 	results := make(map[sessiontree.NodeKey]assistantwire.ProjectEffective)
 	var unresolved []sessiontree.NodeKey
 	var unlinked []sessiontree.NodeKey
 	for _, requested := range keys {
 		key := sessiontree.NodeKey{MachineID: canon(requested.MachineID), SessionID: requested.SessionID}
-		var ancestors []assistantwire.ProjectAssignment
-		for parent := parents[key]; parent.SessionID != ""; parent = parents[parent] {
-			if a := filings[parent]; a.State == "assigned" || a.State == "held_out" {
-				ancestors = append(ancestors, a)
-				break
-			}
+		path := "ancestor"
+		if projects[key] || filings[key].State == "assigned" && projects[parents[key]] {
+			path = "own"
 		}
-		effective := projectadapt.EffectiveProject(filings[key], ancestors, assistantwire.ProjectAssignment{})
-		if effective != nil {
+		if effective := resolve(key, path); effective != nil {
 			results[requested] = *effective
 			continue
 		}
+		// An item linked to a to-do can use its attachment when its own tree has no project.
 		unresolved = append(unresolved, requested)
 		if todos[key] == "" {
 			unlinked = append(unlinked, key)
@@ -362,8 +444,11 @@ func (s *Service) effectiveSessionProjects(ctx context.Context, store projectSto
 	}
 	for _, requested := range unresolved {
 		key := sessiontree.NodeKey{MachineID: canon(requested.MachineID), SessionID: requested.SessionID}
-		if filing := todoFilings[todos[key]]; filing.State == "assigned" && !db.IsDerivedProjectSource(filing.Source) {
-			if effective := projectadapt.EffectiveProject(filings[key], nil, filing); effective != nil {
+		filing := todoFilings[todos[key]]
+		start := projectNodeKey(filing.NodeKey)
+		start.MachineID = canon(start.MachineID)
+		if filing.State == "assigned" && !db.IsDerivedProjectSource(filing.Source) {
+			if effective := resolve(start, "todo"); effective != nil {
 				results[requested] = *effective
 			}
 		}
@@ -378,37 +463,57 @@ func (s *Service) effectiveProject(ctx context.Context, store projectStore, subj
 	if db.IsDerivedProjectSource(own.Source) {
 		own = assistantwire.ProjectAssignment{}
 	}
-	if kind == "todo" || own.State == "assigned" || own.State == "held_out" {
-		return projectadapt.EffectiveProject(own, nil, assistantwire.ProjectAssignment{}), nil
-	}
-	if kind == "inbox_item" {
-		item, err := s.projectInboxItem(ctx, string(id))
-		if err != nil || item == nil {
-			return nil, err
+	if kind != "session" {
+		if own.Locked && own.State == "held_out" {
+			return &assistantwire.ProjectEffective{Path: "held_out"}, nil
 		}
-		var linked string
-		if item.Parent != nil && item.Parent.Kind == ParentTodo {
-			linked = item.Parent.ID
-		} else {
-			linked, err = s.projectInboxTodo(ctx, item)
+		path := "own"
+		if kind == "inbox_item" && own.State != "assigned" {
+			item, err := s.projectInboxItem(ctx, string(id))
+			if err != nil || item == nil {
+				return nil, err
+			}
+			var linked string
+			if item.Parent != nil && item.Parent.Kind == ParentTodo {
+				linked = item.Parent.ID
+			} else {
+				linked, err = s.projectInboxTodo(ctx, item)
+			}
+			if err != nil || linked == "" {
+				return nil, err
+			}
+			target, err := s.projectSubject("todo", linked)
+			if err != nil {
+				return nil, err
+			}
+			own, err = projectAssignmentOrEmpty(ctx, store, target)
+			if err != nil || own.State == "held_out" {
+				return nil, err
+			}
+			path = "todo"
 		}
-		if err != nil || linked == "" {
-			return nil, err
+		if own.State != "assigned" {
+			return nil, nil
 		}
-		target, err := s.projectSubject("todo", linked)
-		if err != nil {
-			return nil, err
+		key := projectNodeKey(own.NodeKey)
+		projects, err := s.effectiveSessionProjects(ctx, store, []sessiontree.NodeKey{key}, nil, nil, nil)
+		if project, found := projects[key]; found {
+			project.Path = path
+			return &project, err
 		}
-		filing, err := projectAssignmentOrEmpty(ctx, store, target)
-		return projectadapt.EffectiveProject(own, nil, filing), err
+		return nil, err
 	}
 	var ref [2]string
 	if err := json.Unmarshal([]byte(id), &ref); err != nil {
 		return nil, err
 	}
 	key := sessiontree.NodeKey{MachineID: ref[0], SessionID: ref[1]}
-	own = subject.Bind(own)
-	projects, err := s.effectiveSessionProjects(ctx, store, []sessiontree.NodeKey{key}, nil, s.projectLiveSessions(nil, false), &own)
+	var preview *assistantwire.ProjectAssignment
+	if own.Source == "rule" && own.UpdatedAt.IsZero() {
+		own = subject.Bind(own)
+		preview = &own
+	}
+	projects, err := s.effectiveSessionProjects(ctx, store, []sessiontree.NodeKey{key}, nil, s.projectLiveSessions(nil, false), preview)
 	if p, found := projects[key]; found {
 		return &p, err
 	}

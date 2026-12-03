@@ -156,12 +156,26 @@ func (s *Service) SessionTreePendingBrief(machine, session string) (string, bool
 }
 
 func (s *Service) sessionTreeSessionsChanged(ctx context.Context, d DeviceSessions) {
+	var live []string
+	for _, session := range d.Sessions {
+		if readyRegisteredSession(session) {
+			live = append(live, session.SessionID)
+		}
+	}
+	if err := s.sessionTreeStore().SessionTreeObserveRegisteredSessions(ctx, d.MachineID, live); err != nil {
+		s.logf("observe registered tree sessions: %v", err)
+	}
 	s.DrainSessionTreeBriefs(ctx, d.MachineID, d.Sessions)
 	// A connected node has published again. Confirm any interrupted close against that node.
 	if s.sessionTreeRT.lifecycle.TryLock() {
 		s.reconcileSessionTreeHibernationsOnMachine(ctx, d.MachineID)
 		s.sessionTreeRT.lifecycle.Unlock()
 	}
+}
+
+func readyRegisteredSession(s proto.Session) bool {
+	return s.SessionID != "" && !s.Assistant && !s.IsDeleted() && !s.Archived &&
+		s.Status != proto.StatusOffline && !stoppedAgent(s) && !sessiontree.IsProjectSessionID(s.SessionID)
 }
 
 // DrainSessionTreeBriefs delivers the stored startup text using a stable node message ID.
@@ -308,6 +322,9 @@ func (s *Service) publishSessionTreeReport(ctx context.Context, child proto.Sess
 	if !activelySupervised && s.sessionTreeContextExcluded(ctx, child) {
 		// Excluded trees remain observable in SessionTreeEvents and Sidebar/Sessions,
 		// but do not emit supervision escalations or wake the main Assistant conversation.
+		return
+	}
+	if s.deliverProjectReport(ctx, child, ev, detail) {
 		return
 	}
 	// Todo-bound trees bridge terminal failures and explicit reports into upstream supervise_signals.
@@ -756,6 +773,9 @@ func (s *Service) SessionTreeResume(ctx context.Context, req proto.SessionTreeRe
 		return proto.SessionTreeNode{}, sessiontree.ErrInvalidState
 	}
 	if !node.Hibernated {
+		if sessiontree.IsProjectSessionID(node.SessionID) {
+			return s.projectManagerLaunchState(ctx, *node)
+		}
 		return *node, nil
 	}
 	m, reachable := s.sessionTreeDevice(ctx, node.MachineID)
@@ -763,6 +783,9 @@ func (s *Service) SessionTreeResume(ctx context.Context, req proto.SessionTreeRe
 		return proto.SessionTreeNode{}, fmt.Errorf("machine %s is offline; cannot resume %s", node.MachineID, node.EntityRef())
 	}
 
+	if sessiontree.IsProjectSessionID(node.SessionID) && node.ResumeHandle == "" {
+		return s.launchDormantProject(ctx, m, *node)
+	}
 	resumeHandle := cmp.Or(strings.TrimSpace(node.ResumeHandle), node.SessionID)
 	cwd := cmp.Or(strings.TrimSpace(node.Workspace.Path), strings.TrimSpace(node.Workspace.BaseCWD))
 	if node.Depth > 0 && node.Policy.AllowWrite {
@@ -856,6 +879,12 @@ func (s *Service) sessionTreeTurnSettled(ctx context.Context, machine, sid strin
 	if err != nil || node == nil || node.State.Terminal() || node.Hibernated || node.Hibernating {
 		return
 	}
+	if node.Depth == 0 {
+		cfg, _ := s.settingsLastGood(ctx)
+		if node.SessionID == cfg.Main && s.physicalSameMachine(node.MachineID, cfg.mainRouteMachine()) {
+			return
+		}
+	}
 	sess, ok := s.sessionTreeLiveSession(ctx, machine, sid)
 	if !ok || sess.Status == proto.StatusWorking || sess.Starting {
 		return
@@ -880,6 +909,9 @@ func (s *Service) sessionTreeTurnSettled(ctx context.Context, machine, sid strin
 		lastKind := cmp.Or(turnKind, string(dec.Class))
 		var notifiedPtr *bool
 		var events []proto.SessionTreeEvent
+		if sessiontree.IsProjectSessionID(node.SessionID) && st.Terminal() {
+			st = proto.SessionTreeStateActive
+		}
 		if dec.EmitParentEvent {
 			t := true
 			notifiedPtr = &t
@@ -985,7 +1017,13 @@ func (s *Service) RunSessionTreeRetryPass(ctx context.Context, now time.Time) in
 
 func (s *Service) dispatchSessionTreeRetry(ctx context.Context, n proto.SessionTreeNode, limit int) bool {
 	s.sessionTreeRT.lifecycle.Lock()
-	defer s.sessionTreeRT.lifecycle.Unlock()
+	var publish func()
+	defer func() {
+		s.sessionTreeRT.lifecycle.Unlock()
+		if publish != nil {
+			publish()
+		}
+	}()
 	st := s.sessionTreeStore()
 	terminal := n.RetryAfter.IsZero() || n.RetryCount < 1 || n.RetryCount > limit
 	if !terminal {
@@ -1023,6 +1061,9 @@ func (s *Service) dispatchSessionTreeRetry(ctx context.Context, n proto.SessionT
 	var events []proto.SessionTreeEvent
 	if failure != "" {
 		next = proto.SessionTreeStateError
+		if sessiontree.IsProjectSessionID(n.SessionID) {
+			next = proto.SessionTreeStateActive
+		}
 		patch.LastError = &failure
 		yes := true
 		patch.FinalFailureNotified = &yes
@@ -1038,10 +1079,12 @@ func (s *Service) dispatchSessionTreeRetry(ctx context.Context, n proto.SessionT
 	if err != nil {
 		return false
 	}
-	for _, ev := range events {
-		s.publishSessionTreeReport(keep, updated, ev)
+	publish = func() {
+		for _, ev := range events {
+			s.publishSessionTreeReport(context.WithoutCancel(ctx), updated, ev)
+		}
+		s.broadcastSessionTreeChanged(context.WithoutCancel(ctx))
 	}
-	s.broadcastSessionTreeChanged(keep)
 	return failure == ""
 }
 
@@ -1073,7 +1116,7 @@ func (s *Service) RunSessionTreeHandoverPass(ctx context.Context) int {
 	requested := 0
 	for _, n := range all {
 		kids := openChildrenByParent[sessiontree.KeyOf(n)]
-		if len(kids) == 0 {
+		if len(kids) == 0 || sessiontree.IsProjectSessionID(n.SessionID) {
 			continue
 		}
 		handle := cmp.Or(n.ResumeHandle, n.SessionID)
@@ -1131,6 +1174,9 @@ func sessionTreeHandoverReply(n proto.SessionTreeNode, text string) (string, boo
 // launches a continuation session on the same tree node with that snapshot as its first context,
 // and links old -> new (PredecessorRef / SuccessorRef) while keeping children attached.
 func (s *Service) SessionTreeCompleteHandover(ctx context.Context, req proto.SessionTreeHandoverRequest) (proto.SessionTreeNode, error) {
+	if sessiontree.IsProjectSessionID(req.Session) {
+		return proto.SessionTreeNode{}, sessiontree.ErrInvalidState
+	}
 	s.sessionTreeRT.lifecycle.Lock()
 	defer s.sessionTreeRT.lifecycle.Unlock()
 	mid := strings.TrimSpace(req.Machine)

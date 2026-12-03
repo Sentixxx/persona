@@ -10,6 +10,7 @@ const (
 	RouteProjectList          = "GET /api/v1/projects"
 	RouteProjectCreate        = "POST /api/v1/projects"
 	RouteProjectGet           = "GET /api/v1/projects/{id}"
+	RouteProjectMessage       = "POST /api/v1/projects/{id}/messages"
 	RouteProjectUpdate        = "PUT /api/v1/projects/{id}"
 	RouteProjectArchive       = "POST /api/v1/projects/{id}/archive"
 	RouteProjectMembers       = "GET /api/v1/projects/{id}/members"
@@ -21,7 +22,7 @@ const (
 )
 
 func init() {
-	Routes = append(Routes, RouteProjectList, RouteProjectCreate, RouteProjectGet, RouteProjectUpdate,
+	Routes = append(Routes, RouteProjectList, RouteProjectCreate, RouteProjectGet, RouteProjectUpdate, RouteProjectMessage,
 		RouteProjectArchive, RouteProjectMembers, RouteProjectUnsorted, RouteProjectAssignmentGet, RouteProjectAssign)
 }
 
@@ -62,13 +63,16 @@ type ProjectFolder struct {
 
 type ProjectRecord struct {
 	ProjectSpec
-	Revision  int64     `json:"revision"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	NodeKey          string            `json:"node_key,omitempty"`
+	ManagerSessionID wireids.SessionID `json:"manager_session_id,omitempty"`
+	Revision         int64             `json:"revision"`
+	CreatedAt        time.Time         `json:"created_at"`
+	UpdatedAt        time.Time         `json:"updated_at"`
 }
 
 // ProjectAssignment is the single recorded filing decision for a subject.
 type ProjectAssignment struct {
+	NodeKey          string            `json:"node_key,omitempty"`
 	Candidates       []ProjectID       `json:"candidates,omitempty"`
 	SubjectKind      string            `json:"subject_kind"`
 	SubjectID        ProjectSubjectID  `json:"subject_id"`

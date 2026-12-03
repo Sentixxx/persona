@@ -140,6 +140,7 @@ type SessionTriageClassification struct {
 // default Node Execution Pool, explicit match reason, and Level-2 metadata for one session.
 type SessionRouteResolution struct {
 	ProjectID         string                       `json:"project_id,omitempty"`
+	ProjectNodeKey    string                       `json:"project_node_key,omitempty"`
 	ProjectName       string                       `json:"project_name,omitempty"`
 	DirectionID       string                       `json:"direction_id"`
 	DirectionName     string                       `json:"direction_name,omitempty"`
@@ -694,7 +695,7 @@ type sessionRoutingSnapshot struct {
 	triage          map[string]SessionTriageClassification
 	sortedRules     []SessionRouteRule
 	routingProjects map[assistantwire.ProjectID]assistantwire.ProjectRecord
-	sessionProjects map[sessiontree.NodeKey]assistantwire.ProjectID
+	sessionProjects map[sessiontree.NodeKey]assistantwire.ProjectEffective
 }
 
 func sortSessionRouteRules(rules []SessionRouteRule) []SessionRouteRule {
@@ -949,9 +950,16 @@ func (s *Service) resolveSessionRouteWith(ctx context.Context, snap *sessionRout
 		s.loadSessionProjectRoutes(ctx, snap, []proto.Session{sess}, false)
 	}
 	key := sessiontree.NodeKey{MachineID: canon, SessionID: sess.SessionID}
-	if p, ok := snap.routingProjects[snap.sessionProjects[key]]; ok && snap.activeLeaders[string(p.MasterDirectionID)] {
-		return finish(string(p.ID), p.Name, string(p.MasterDirectionID), RouteSourceProjectAssignment, "", "",
-			cmp.Or(p.DefaultPool, rulePool), "assigned to a project with a master", ruleReportTo)
+	effective := snap.sessionProjects[key]
+	if p, ok := snap.routingProjects[effective.ProjectID]; ok {
+		var direction string
+		if snap.activeLeaders[string(p.MasterDirectionID)] {
+			direction = string(p.MasterDirectionID)
+		}
+		res := finish(string(p.ID), p.Name, direction, RouteSourceProjectAssignment, "", "",
+			cmp.Or(p.DefaultPool, rulePool), "filed under a project manager", nil)
+		res.ProjectNodeKey = p.NodeKey
+		return res
 	}
 
 	// 3. Session explicitly spawned by an active Direction Lead.
@@ -966,7 +974,7 @@ func (s *Service) resolveSessionRouteWith(ctx context.Context, snap *sessionRout
 
 	// 4. Level-1 Deterministic Project / Directory Rules.
 	endedRuleNote := ""
-	if matchedRule != nil {
+	if matchedRule != nil && (matchedRule.ProjectID == "" || effective.Path != "held_out") {
 		if matchedRule.ProjectID != "" {
 			if matchedRule.DirectionID != "" && snap.activeLeaders[matchedRule.DirectionID] {
 				return finish(matchedRule.ProjectID, matchedRule.ProjectName, matchedRule.DirectionID, RouteSourceProject, matchedRule.ID, matchedRule.Pattern, matchedRule.PoolID,
@@ -1034,15 +1042,20 @@ func (s *Service) ResolveSessionRoute(ctx context.Context, machine string, sess 
 	return s.resolveSessionRouteWith(ctx, snap, machine, "", "", sess)
 }
 
-// routedMasterForSession returns the owning active Direction Lead conversation ID when
-// session routing is enabled, or "" when the session belongs to Main or routing is off.
+// routedMasterForSession resolves an active project manager on demand, or the
+// owning Direction Lead when legacy session routing is enabled.
 func (s *Service) routedMasterForSession(ctx context.Context, machine string, sess proto.Session) string {
 	cfg := s.sessionRoutingConfig(ctx)
-	if !cfg.Enabled {
+	res := s.ResolveSessionRoute(ctx, machine, sess)
+	if res.ProjectNodeKey != "" {
+		if p, err := s.projectStore().GetProject(ctx, assistantwire.ProjectID(res.ProjectID)); err == nil {
+			if n, err := s.activateProject(ctx, p); err == nil {
+				return n.ResumeHandle
+			}
+		}
 		return ""
 	}
-	res := s.ResolveSessionRoute(ctx, machine, sess)
-	if res.DirectionID == "" || res.DirectionID == sess.SessionID {
+	if !cfg.Enabled || res.DirectionID == "" || res.DirectionID == sess.SessionID {
 		return ""
 	}
 	return res.DirectionID
@@ -1052,10 +1065,6 @@ func (s *Service) routedMasterForSession(ctx context.Context, machine string, se
 // by inspecting the live session row (or falling back to filings/origins/triage cache).
 func (s *Service) routedMasterForSessionID(ctx context.Context, machine, sessionID string) string {
 	if machine == "" || sessionID == "" {
-		return ""
-	}
-	cfg := s.sessionRoutingConfig(ctx)
-	if !cfg.Enabled {
 		return ""
 	}
 	canon := s.canonical(machine)

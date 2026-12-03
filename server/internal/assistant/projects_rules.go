@@ -18,13 +18,13 @@ import (
 )
 
 func (s *Service) projectRuleRoutes() {
-	s.handle(assistantwire.RouteProjectRulesList, projectOwner(s.listProjectRules))
-	s.handle(assistantwire.RouteProjectRulesCreate, projectOwner(s.writeProjectRule))
-	s.handle(assistantwire.RouteProjectRulesUpdate, projectOwner(s.writeProjectRule))
-	s.handle(assistantwire.RouteProjectRulesDelete, projectOwner(s.deleteProjectRule))
-	s.handle(assistantwire.RouteProjectRulesOrder, projectOwner(s.orderProjectRules))
-	s.handle(assistantwire.RouteProjectRulesTest, projectOwner(s.testProjectRule))
-	s.handle(assistantwire.RouteProjectRulesConflicts, projectOwner(s.projectRuleConflicts))
+	s.handle(assistantwire.RouteProjectRulesList, s.projectOwner(s.listProjectRules))
+	s.handle(assistantwire.RouteProjectRulesCreate, s.projectOwner(s.writeProjectRule))
+	s.handle(assistantwire.RouteProjectRulesUpdate, s.projectOwner(s.writeProjectRule))
+	s.handle(assistantwire.RouteProjectRulesDelete, s.projectOwner(s.deleteProjectRule))
+	s.handle(assistantwire.RouteProjectRulesOrder, s.projectOwner(s.orderProjectRules))
+	s.handle(assistantwire.RouteProjectRulesTest, s.projectOwner(s.testProjectRule))
+	s.handle(assistantwire.RouteProjectRulesConflicts, s.projectOwner(s.projectRuleConflicts))
 }
 
 func (s *Service) listProjectRules(w http.ResponseWriter, r *http.Request) {
@@ -59,6 +59,16 @@ func (s *Service) writeProjectRule(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		input.Conditions.ChannelRefs[i] = path[0]
+	}
+	projects, err := s.projectStore().ListProjects(r.Context())
+	if err != nil {
+		s.writeProjectStoreError(w, err)
+		return
+	}
+	input.ProjectRuleSpec, err = db.ResolveProjectRuleTarget(projects, input.ProjectRuleSpec)
+	if err != nil {
+		s.writeProjectStoreError(w, err)
+		return
 	}
 	rule, err := projectadapt.NormalizeProjectRule(assistantwire.ProjectRule{
 		ID: id, ProjectRuleSpec: input.ProjectRuleSpec, CreatedAt: now, UpdatedAt: now,
@@ -273,7 +283,9 @@ func (s *Service) testProjectRule(w http.ResponseWriter, r *http.Request) {
 		}
 		result.EffectiveProject = effective
 	} else {
-		result.EffectiveProject = projectadapt.EffectiveProject(own, nil, assistantwire.ProjectAssignment{})
+		if own.State == "assigned" {
+			result.EffectiveProject = &assistantwire.ProjectEffective{ProjectID: own.ProjectID, NodeKey: own.NodeKey, Path: "own"}
+		}
 	}
 	for i := range result.Evaluated {
 		evaluation := &result.Evaluated[i]

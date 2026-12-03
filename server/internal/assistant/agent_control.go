@@ -21,6 +21,7 @@ import (
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
 // The main conversation in charge of any agent (#5112, docs/assistant/unified-entry.md"Supervision"): stopping and redirecting one
@@ -1115,6 +1116,22 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 			}
 		}
 		return res, err
+	}
+	if phase == "" && a.Wait == nil && a.PR == "" && a.Findings == nil && len(a.Criteria) == 0 {
+		node, err := s.projectSessionNode(ctx, machine, session)
+		if err != nil {
+			return "", err
+		}
+		if node != nil && node.Depth > 0 {
+			key := sessiontree.KeyOf(*node)
+			membership, err := s.effectiveSessionProjects(ctx, s.projectStore(), []sessiontree.NodeKey{key}, []proto.SessionTreeNode{*node}, nil, nil)
+			if err != nil {
+				return "", err
+			}
+			if p := membership[key]; p.ProjectID != "" && p.NodeKey != string(node.EntityRef()) {
+				return s.toolTreeReport(ctx, node.MachineID, session, args, now)
+			}
+		}
 	}
 	if err := s.ensureTodosLoaded(ctx); err != nil {
 		return "", err

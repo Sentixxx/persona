@@ -98,13 +98,25 @@ func ruleChannels(channels []string, refs []assistantwire.ExternalRef) []string 
 // CompileProjectRules prepares the ordered rules once for all subjects in a pass.
 func CompileProjectRules(rules []assistantwire.ProjectRule, projects []assistantwire.ProjectRecord) (project.Ruleset, error) {
 	statuses := make(map[assistantwire.ProjectID]string, len(projects))
+	byNode := make(map[string]assistantwire.ProjectRecord, len(projects))
 	for _, p := range projects {
 		statuses[p.ID] = p.Status
+		if p.NodeKey != "" {
+			byNode[p.NodeKey] = p
+		}
 	}
 	var in decoder
 	entries := make([]project.Rule, 0, len(rules))
 	for _, rule := range rules {
-		entries = append(entries, decodeRule(&in, rule, statuses[rule.ProjectID]))
+		status := statuses[rule.ProjectID]
+		if rule.NodeKey != "" {
+			p := byNode[rule.NodeKey]
+			status = p.Status
+			if p.ID != "" {
+				rule.ProjectID = p.ID
+			}
+		}
+		entries = append(entries, decodeRule(&in, rule, status))
 	}
 	set := read(&in, project.NewRuleset(entries))
 	return set, in.err
@@ -227,6 +239,7 @@ func ProposeRuleFiling(result assistantwire.ProjectRuleTestResult) assistantwire
 	proposed := assistantwire.ProjectAssignment{State: "unassigned", Source: "rule"}
 	if rule := result.MatchedRule; rule != nil {
 		proposed.State, proposed.ProjectID, proposed.Confidence = "assigned", rule.ProjectID, 1
+		proposed.NodeKey = rule.NodeKey
 		proposed.Reason = "rule " + string(rule.ID) + ": " + strings.Join(result.Evaluated[len(result.Evaluated)-1].Conditions, ", ")
 	}
 	return proposed

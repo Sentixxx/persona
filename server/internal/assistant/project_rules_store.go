@@ -2,6 +2,7 @@ package assistant
 
 import (
 	"context"
+	"maps"
 	"slices"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -22,10 +23,7 @@ func (b *projectBook) ChangeProjectRules(_ context.Context, change func(assistan
 	if err != nil {
 		return assistantwire.ProjectRuleset{}, err
 	}
-	saved, err := db.NextProjectRules(old, rules, func(id assistantwire.ProjectID) bool {
-		_, found := b.projects[id]
-		return found
-	})
+	saved, err := db.NextProjectRules(old, rules, slices.Collect(maps.Values(b.projects)))
 	if err != nil {
 		return assistantwire.ProjectRuleset{}, err
 	}

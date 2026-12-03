@@ -1,10 +1,12 @@
 package db
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -431,6 +433,15 @@ func (d *DB) SessionTreeUpdateState(ctx context.Context, req proto.SessionTreeSt
 		if err := lockSessionTreeRoot(ctx, tx, cur.RootMachineID, cur.RootSessionID); err != nil {
 			return err
 		}
+		if req.State.Terminal() {
+			var main bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM session_tree_project_root WHERE node_machine=$1 AND node_session=$2)`, mid, sid).Scan(&main); err != nil {
+				return err
+			}
+			if main || sessiontree.IsProjectSessionID(sid) {
+				return sessiontree.ErrInvalidState
+			}
+		}
 		dirty := cur.Workspace.Dirty
 		if req.Dirty != nil {
 			dirty = *req.Dirty
@@ -534,106 +545,108 @@ func (d *DB) SessionTreeUpdateConfig(ctx context.Context, req proto.SessionTreeC
 
 // SessionTreeReparent moves a node (and its entire subtree) under a new parent, or detaches it back to depth 0.
 func (d *DB) SessionTreeReparent(ctx context.Context, req proto.SessionTreeReparentRequest) (proto.SessionTreeNode, error) {
-	mid := strings.TrimSpace(req.MachineID)
-	sid := strings.TrimSpace(req.SessionID)
-	npm := strings.TrimSpace(req.NewParentMachineID)
-	nps := strings.TrimSpace(req.NewParentSessionID)
-	if mid == "" || sid == "" {
-		return proto.SessionTreeNode{}, fmt.Errorf("%w: machine_id and session_id are required", sessiontree.ErrInvalidRef)
-	}
-	if (npm == "") != (nps == "") {
-		return proto.SessionTreeNode{}, fmt.Errorf("%w: both new_parent_machine_id and new_parent_session_id are required to attach", sessiontree.ErrInvalidRef)
+	key, parent, err := sessiontree.ReparentKeys(req)
+	if err != nil {
+		return proto.SessionTreeNode{}, err
 	}
 	var out proto.SessionTreeNode
-	err := pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
-		cur, ok, err := scanSessionTreeNode(tx.QueryRow(ctx,
-			`SELECT `+sessionTreeCols+` FROM session_tree_nodes WHERE machine_id=$1 AND session_id=$2`, mid, sid))
-		if err != nil {
-			return err
-		}
-		if !ok {
-			return fmt.Errorf("%w: %s/%s", sessiontree.ErrNodeNotFound, mid, sid)
-		}
-		if err := lockSessionTreeRoot(ctx, tx, cur.RootMachineID, cur.RootSessionID); err != nil {
-			return err
-		}
-		srcNodes, err := listTreeNodesTx(ctx, tx, cur.RootMachineID, cur.RootSessionID)
-		if err != nil {
-			return err
-		}
-		subtreeKeys, err := sessiontree.CollectSubtreeKeys(srcNodes, sessiontree.NodeKey{MachineID: mid, SessionID: sid})
-		if err != nil {
-			return err
-		}
-		byKey := make(map[sessiontree.NodeKey]proto.SessionTreeNode, len(srcNodes))
-		for _, n := range srcNodes {
-			byKey[sessiontree.KeyOf(n)] = n
-		}
-		maxRelDepth := 0
-		for _, k := range subtreeKeys {
-			if rel := byKey[k].Depth - cur.Depth; rel > maxRelDepth {
-				maxRelDepth = rel
-			}
-		}
-
-		var newRootM, newRootS string
-		var newDepth int
-		if npm == "" {
-			// Detach into its own top-level root tree.
-			newRootM, newRootS, newDepth = mid, sid, 0
-		} else {
-			if npm == mid && nps == sid {
-				return fmt.Errorf("%w: cannot parent a session to itself", sessiontree.ErrCycleDetected)
-			}
-			for _, k := range subtreeKeys {
-				if k.MachineID == npm && k.SessionID == nps {
-					return fmt.Errorf("%w: target parent %s/%s is a descendant", sessiontree.ErrCycleDetected, npm, nps)
-				}
-			}
-			parent, pok, err := scanSessionTreeNode(tx.QueryRow(ctx,
-				`SELECT `+sessionTreeCols+` FROM session_tree_nodes WHERE machine_id=$1 AND session_id=$2`, npm, nps))
-			if err != nil {
-				return err
-			}
-			if !pok {
-				return fmt.Errorf("%w: %s/%s", sessiontree.ErrParentNotFound, npm, nps)
-			}
-			if parent.RootMachineID != cur.RootMachineID || parent.RootSessionID != cur.RootSessionID {
-				if err := lockSessionTreeRoot(ctx, tx, parent.RootMachineID, parent.RootSessionID); err != nil {
-					return err
-				}
-			}
-			newDepth = parent.Depth + 1
-			if newDepth+maxRelDepth > sessiontree.HardMaxDepth {
-				return fmt.Errorf("%w: reparent depth %d > %d", sessiontree.ErrMaxDepthExceeded, newDepth+maxRelDepth, sessiontree.HardMaxDepth)
-			}
-			newRootM, newRootS = parent.RootMachineID, parent.RootSessionID
-		}
-
-		delta := newDepth - cur.Depth
-		// Update target node first (parent + root + depth), then descendants (root + depth).
-		updated, _, err := scanSessionTreeNode(tx.QueryRow(ctx, `UPDATE session_tree_nodes
-			SET parent_machine=$3, parent_session=$4, root_machine=$5, root_session=$6, depth=$7, updated_at=now()
-			WHERE machine_id=$1 AND session_id=$2 RETURNING `+sessionTreeCols,
-			mid, sid, npm, nps, newRootM, newRootS, newDepth))
-		if err != nil {
-			return err
-		}
-		for _, k := range subtreeKeys {
-			if k.MachineID == mid && k.SessionID == sid {
-				continue
-			}
-			if _, err := tx.Exec(ctx, `UPDATE session_tree_nodes
-				SET root_machine=$3, root_session=$4, depth=$5, updated_at=now()
-				WHERE machine_id=$1 AND session_id=$2`,
-				k.MachineID, k.SessionID, newRootM, newRootS, byKey[k].Depth+delta); err != nil {
-				return err
-			}
-		}
-		out = updated
-		return nil
+	err = pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+		var err error
+		out, err = reparentSessionTreeTx(ctx, tx, key, parent, true)
+		return err
 	})
 	return out, err
+}
+
+func sessionTreeNodeTx(ctx context.Context, tx pgx.Tx, key sessiontree.NodeKey) (proto.SessionTreeNode, error) {
+	node, found, err := scanSessionTreeNode(tx.QueryRow(ctx,
+		`SELECT `+sessionTreeCols+` FROM session_tree_nodes WHERE machine_id=$1 AND session_id=$2`, key.MachineID, key.SessionID))
+	if err == nil && !found {
+		err = sessiontree.ErrNodeNotFound
+	}
+	return node, err
+}
+
+func treeRootKey(n proto.SessionTreeNode) sessiontree.NodeKey {
+	return sessiontree.NodeKey{MachineID: n.RootMachineID, SessionID: n.RootSessionID}
+}
+
+func reparentSessionTreeTx(ctx context.Context, tx pgx.Tx, key, parentKey sessiontree.NodeKey, protectFilings ...bool) (proto.SessionTreeNode, error) {
+	cur, err := sessionTreeNodeTx(ctx, tx, key)
+	if err != nil {
+		return proto.SessionTreeNode{}, err
+	}
+	root := treeRootKey(cur)
+	roots := []sessiontree.NodeKey{root}
+	var parentRoot sessiontree.NodeKey
+	if parentKey.SessionID != "" {
+		p, err := sessionTreeNodeTx(ctx, tx, parentKey)
+		if errors.Is(err, sessiontree.ErrNodeNotFound) {
+			return proto.SessionTreeNode{}, sessiontree.ErrParentNotFound
+		}
+		if err != nil {
+			return proto.SessionTreeNode{}, err
+		}
+		parentRoot = treeRootKey(p)
+		if parentRoot != root {
+			roots = append(roots, parentRoot)
+		}
+	}
+	slices.SortFunc(roots, func(a, b sessiontree.NodeKey) int {
+		return cmp.Or(cmp.Compare(a.MachineID, b.MachineID), cmp.Compare(a.SessionID, b.SessionID))
+	})
+	for _, r := range roots {
+		if err := lockSessionTreeRoot(ctx, tx, r.MachineID, r.SessionID); err != nil {
+			return proto.SessionTreeNode{}, err
+		}
+	}
+	cur, err = sessionTreeNodeTx(ctx, tx, key)
+	if err != nil || treeRootKey(cur) != root {
+		return proto.SessionTreeNode{}, cmp.Or(err, sessiontree.ErrInvalidState)
+	}
+	var parent *proto.SessionTreeNode
+	if parentKey.SessionID != "" {
+		p, err := sessionTreeNodeTx(ctx, tx, parentKey)
+		if err != nil || treeRootKey(p) != parentRoot {
+			return proto.SessionTreeNode{}, cmp.Or(err, sessiontree.ErrInvalidState)
+		}
+		parent = &p
+	}
+	if cur.ParentMachineID == parentKey.MachineID && cur.ParentSessionID == parentKey.SessionID {
+		return cur, nil
+	}
+	if len(protectFilings) != 0 && protectFilings[0] {
+		var protected bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (
+			SELECT 1 FROM session_tree_attachments WHERE subject_kind='session' AND node_machine=$1 AND node_session=$2 AND locked
+			UNION ALL SELECT 1 FROM session_tree_project_root WHERE node_machine=$1 AND node_session=$2
+			UNION ALL SELECT 1 FROM session_tree_projects WHERE node_machine=$1 AND node_session=$2)`,
+			key.MachineID, key.SessionID).Scan(&protected); err != nil {
+			return proto.SessionTreeNode{}, err
+		}
+		if protected {
+			return proto.SessionTreeNode{}, sessiontree.ErrInvalidState
+		}
+	}
+	nodes, err := listTreeNodesTx(ctx, tx, root.MachineID, root.SessionID)
+	if err != nil {
+		return proto.SessionTreeNode{}, err
+	}
+	updated, err := sessiontree.ReparentSubtree(nodes, key, parent, time.Now())
+	if err != nil {
+		return proto.SessionTreeNode{}, err
+	}
+	for _, n := range updated {
+		if _, err := tx.Exec(ctx, `UPDATE session_tree_nodes
+			SET parent_machine=$3, parent_session=$4, root_machine=$5, root_session=$6, depth=$7, updated_at=clock_timestamp(),
+				max_depth=$8, max_active_children=$9, max_tree_active=$10, allow_write=$11, allow_outbound=$12
+			WHERE machine_id=$1 AND session_id=$2`, n.MachineID, n.SessionID, n.ParentMachineID, n.ParentSessionID,
+			n.RootMachineID, n.RootSessionID, n.Depth, n.Policy.MaxDepth, n.Policy.MaxActiveChildren, n.Policy.MaxTreeActive,
+			n.Policy.AllowWrite, n.Policy.AllowOutbound); err != nil {
+			return proto.SessionTreeNode{}, err
+		}
+	}
+	return sessionTreeNodeTx(ctx, tx, key)
 }
 
 // SessionTreeCancelSubtree cancels target and all non-terminal descendants while preserving
@@ -656,6 +669,13 @@ func (d *DB) SessionTreeCancelSubtree(ctx context.Context, req proto.SessionTree
 		}
 		if err := lockSessionTreeRoot(ctx, tx, target.RootMachineID, target.RootSessionID); err != nil {
 			return err
+		}
+		var main bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM session_tree_project_root WHERE node_machine=$1 AND node_session=$2)`, mid, sid).Scan(&main); err != nil {
+			return err
+		}
+		if main || sessiontree.IsProjectSessionID(sid) {
+			return sessiontree.ErrInvalidState
 		}
 		treeNodes, err := listTreeNodesTx(ctx, tx, target.RootMachineID, target.RootSessionID)
 		if err != nil {

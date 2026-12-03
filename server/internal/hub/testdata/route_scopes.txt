@@ -866,6 +866,7 @@ notify               POST /api/v1/notify
 -                    POST /api/v1/project-rules/test
 -                    POST /api/v1/projects
 -                    POST /api/v1/projects/{id}/archive
+-                    POST /api/v1/projects/{id}/messages
 push.grading         POST /api/v1/push/grading/preview
 -                    POST /api/v1/push/web/{device}/test
 -                    POST /api/v1/recordings/{id}/ask

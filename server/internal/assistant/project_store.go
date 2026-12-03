@@ -10,9 +10,11 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
 type projectStore interface {
+	InitializeProjectTree(context.Context, string, string) error
 	ProjectRules(context.Context) (assistantwire.ProjectRuleset, error)
 	ChangeProjectRules(context.Context, func(assistantwire.ProjectRuleset) ([]assistantwire.ProjectRule, error)) (assistantwire.ProjectRuleset, error)
 	RecordProjectSessions(context.Context, map[string]assistantwire.ProjectRuleAttributes) error
@@ -43,6 +45,8 @@ func (s *Service) projectStore() projectStore {
 
 // projectBook is the fallback when the assistant runs without Postgres.
 type projectBook struct {
+	tree            *sessionTreeBook
+	root            sessiontree.NodeKey
 	rules           assistantwire.ProjectRuleset
 	sessionAttrs    map[string]assistantwire.ProjectRuleAttributes
 	checkoutRemotes map[[2]string]string
@@ -101,6 +105,11 @@ func (b *projectBook) createLocked(p assistantwire.ProjectRecord) (assistantwire
 	if b.projects == nil {
 		b.projects = make(map[assistantwire.ProjectID]assistantwire.ProjectRecord)
 	}
+	key, err := b.createProjectNodeLocked(p)
+	if err != nil {
+		return assistantwire.ProjectRecord{}, err
+	}
+	p.NodeKey = key
 	p.Revision, p.UpdatedAt = 1, p.CreatedAt
 	b.projects[p.ID] = cloneProject(p)
 	return cloneProject(p), nil
@@ -117,6 +126,10 @@ func (b *projectBook) UpdateProject(_ context.Context, p assistantwire.ProjectRe
 		return assistantwire.ProjectRecord{}, db.ErrProjectConflict
 	}
 	if err := db.ValidateProjectLinks(p, b.projects); err != nil {
+		return assistantwire.ProjectRecord{}, err
+	}
+	p.NodeKey = old.NodeKey
+	if err := b.updateProjectNodeLocked(p); err != nil {
 		return assistantwire.ProjectRecord{}, err
 	}
 	p.Revision++
@@ -208,6 +221,14 @@ func (b *projectBook) AssignProject(_ context.Context, filing db.ProjectFiling, 
 			return assistantwire.ProjectAssignmentChange{}, err
 		}
 	}
+	if next.Changed {
+		next.Assignment.NodeKey = winner.NodeKey
+		key, err := b.attachProjectSubjectLocked(subject, next.Assignment, winner.ProjectID)
+		if err != nil {
+			return assistantwire.ProjectAssignmentChange{}, err
+		}
+		next.Assignment.NodeKey = key
+	}
 	b.reconcileProjectSubject(subject, winner, losers)
 	if next.Changed {
 		next.Assignment = b.recordLocked(subject, next.Assignment, winner.ProjectID, actor)
@@ -247,6 +268,7 @@ func (b *projectBook) reconcileProjectSubject(subject db.ProjectSubject, winner 
 		canonical = subject.Bind(assistantwire.ProjectAssignment{State: "unassigned", Source: "import", Reason: "newer legacy removal"})
 	}
 	for _, loser := range losers {
+		b.unfileProjectAliasLocked(loser, winner.NodeKey)
 		delete(b.assignments, [2]string{loser.SubjectKind, string(loser.SubjectID)})
 		b.events = append(b.events, projectEvent{
 			assignment: canonical, from: loser.ProjectID, actor: db.ProjectAliasReconciliationActor, superseded: &loser,
@@ -296,7 +318,10 @@ func (b *projectBook) ImportProjects(_ context.Context, marker string, plan db.P
 		return nil
 	}
 	projects, failures := plan(slices.Collect(maps.Keys(b.projects)))
-	staged := projectBook{projects: maps.Clone(b.projects), assignments: maps.Clone(b.assignments), removals: storedRemovals}
+	tree := b.projectTreeLocked()
+	tree.mu.Lock()
+	defer tree.mu.Unlock()
+	staged := projectBook{root: b.root, tree: &sessionTreeBook{nodes: maps.Clone(tree.nodes)}, projects: maps.Clone(b.projects), assignments: maps.Clone(b.assignments), removals: storedRemovals}
 	inserted := make([]assistantwire.ProjectRecord, 0, len(projects))
 	for _, p := range projects {
 		saved, err := staged.createLocked(p)
@@ -318,8 +343,14 @@ func (b *projectBook) ImportProjects(_ context.Context, marker string, plan db.P
 		if _, exists := staged.projects[a.ProjectID]; a.ProjectID != "" && !exists {
 			return db.ErrProjectNotFound
 		}
+		key, err := staged.attachProjectSubjectLocked(subject, a, "")
+		if err != nil {
+			return err
+		}
+		a.NodeKey = key
 		staged.recordLocked(subject, a, "", "import")
 	}
+	tree.nodes = staged.tree.nodes
 	b.projects, b.assignments, b.removals = staged.projects, staged.assignments, staged.removals
 	b.rules = db.AppendImportedProjectRules(db.CloneProjectRuleset(b.rules), inserted)
 	b.events = append(b.events, staged.events...)

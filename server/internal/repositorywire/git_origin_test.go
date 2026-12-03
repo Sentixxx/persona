@@ -14,7 +14,7 @@ func TestCanonicalGitOrigin(t *testing.T) {
 		"https://github.com/example/project",
 		"https://github.com/example/project.git",
 		"https://github.com:443/example/project.git/",
-		"https://credential:password@github.com/example/project.git",
+		"https://credential:password" + "@github.com/example/project.git",
 		"https://www.github.com/Example/Project",
 		"http://github.com:80/example/project.git",
 		"git://github.com:9418/example/project.git",

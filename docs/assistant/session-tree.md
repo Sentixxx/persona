@@ -66,10 +66,19 @@ The runtime distinguishes logically active nodes (`state` non-terminal) from liv
 
 ## Project membership and workspace labels
 
-For full-access clients, the session-tree response includes `project_id` and `project_name` for sessions with
-an assigned [Project](projects.md). `place_label` is the workspace, repository folder, or directory label.
-Both names can be searched. The web Agents sidebar and session tree group by Project ID, show Unsorted for
-unassigned sessions, and keep the place as row metadata.
+The main Assistant conversation is the root of the [project tree](projects.md). Projects and sub-projects
+are nodes with kind `project`. Their manager processes start on demand through the same launch reservation and
+receipt path as other tree sessions. A dormant project reserves no runtime capacity. Opening it or routing work to it
+starts or resumes its manager. The idle pass reclaims that process while leaving the node and its children in place.
+
+Filing a session changes its parent edge. The entire subtree keeps the tighter policy ceilings, and its root and depth
+are updated together. Unsorted lives directly below Main. A locked hold-out at that position stops Project inheritance.
+To-dos and Inbox items use attachments to nodes. The nearest project node above the session or attachment determines
+effective membership.
+
+For full-access clients, the session-tree response includes `project_id`, `project_name`, and `project_node_key` for
+sessions with an effective Project. `place_label` is the workspace, repository folder, or directory label.
+Both the Project and place names can be searched.
 
 ## Configuration and HTTP Endpoints
 

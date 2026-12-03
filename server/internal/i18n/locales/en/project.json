@@ -1,4 +1,7 @@
 {
+  "use_project_route": "Update this node through its project settings.",
+  "outside_session_scope": "That session is outside your project subtree.",
+  "use_tree_spawn": "Use tree_spawn to start work inside this project.",
   "invalid_input": "Check the project details and try again.",
   "conflict": "This project already exists or was changed. Reload the projects and try again.",
   "limit": "This manager already has the maximum of 128 projects.",
