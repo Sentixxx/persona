@@ -20,11 +20,13 @@ import (
 )
 
 // Limits keep huge tool outputs and images from flooding the phone. Parsing keeps up to maxTextLen of any text, what
-// "View full text" shows; pages and pushes carry a light copy (light): a tool's output cut to pageOutputLen, other text to
+// "View full text" shows; pages and pushes carry a light copy (light): a tool's output cut to pageOutputLen,
+// assistant replies to pageReplyLen (staying within conversationlog.MaxItemBytes when marshaled), other text to
 // pageTextLen, images without their data.
 const (
 	maxTextLen    = 1 << 20
 	pageTextLen   = 24 * 1024
+	pageReplyLen  = 48 * 1024
 	pageOutputLen = 4 * 1024
 	maxInputLen   = 24 * 1024 // tool inputs (a Write's content…) are not fetched whole: clipped for good
 	maxImageLen   = 1536 * 1024

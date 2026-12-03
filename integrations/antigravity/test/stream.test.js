@@ -898,9 +898,9 @@ test('normal AGY pages recover the complete native reply through the same source
 
 test('live AGY items apply Persona page limits to the complete native reply', async (t) => {
   const { node, directory } = await fixture(t)
-  const complete = '## Report\n' + 'A detailed report row.\n'.repeat(2000) + 'Literal example: <truncated 7 bytes>.'
+  const complete = '## Report\n' + 'A detailed report row.\n'.repeat(2500) + 'Literal example: <truncated 7 bytes>.'
   transcripts(directory,
-    [userStep(0, 'Read the report.'), { ...replyStep(1, '## Report\n<truncated 40000 bytes>\nEnd.'), truncated_fields: ['content'] }],
+    [userStep(0, 'Read the report.'), { ...replyStep(1, '## Report\n<truncated 56000 bytes>\nEnd.'), truncated_fields: ['content'] }],
     [userStep(0, 'Read the report.'), replyStep(1, complete)])
   await until('the reply is pushed', () => node.last('session.items')?.to_seq === 2)
   const reply = node.last('session.items').items.find((item) => item.role === 'assistant' && item.kind === 'text')

@@ -441,7 +441,7 @@ export const StepView = memo(function StepView({ step, p, live, fade }: { step: 
       if (workflowCard(step, p)) return <WorkflowCallCard step={step} mid={p.mid} sid={p.sid} scope={p.scope} />;
       return <ActionRow step={step} running={live && !step.result} mid={p.mid} sid={p.sid} />;
     case "thinking":
-      return <Suspense fallback={null}><ThinkingRow item={step.item} scope={p.scope} /></Suspense>;
+      return <Suspense fallback={null}><ThinkingRow item={step.item} scope={p.scope} mid={p.mid} sid={p.sid} /></Suspense>;
     case "text":
       return fade ? <FreshAnswer item={step.item} mid={p.mid} sid={p.sid} /> : <Answer item={step.item} mid={p.mid} sid={p.sid} />;
     case "notice":

@@ -56,7 +56,17 @@ export function moreActions(itemId: string | undefined, fork: ((itemId: string) 
 }
 
 /** Selection is opened from a message action, never drawn on the first screen. */
-export function SelectMessageText({ open, onClose, text }: { open: boolean; onClose: () => void; text: string }) {
+export function SelectMessageText({ open, onClose, text, load }: { open: boolean; onClose: () => void; text: string; load?: () => Promise<string> }) {
+  const [loaded, setLoaded] = useState<{ src: string; text: string } | null>(null);
+  useEffect(() => {
+    if (!open || !load) return;
+    let active = true;
+    void load().then((resolved) => {
+      if (active) setLoaded({ src: text, text: resolved });
+    }, () => {});
+    return () => { active = false; };
+  }, [open, load, text]);
+  const shown = loaded?.src === text ? loaded.text : text;
   return (
     <Dialog
       open={open}
@@ -65,11 +75,11 @@ export function SelectMessageText({ open, onClose, text }: { open: boolean; onCl
       footer={
         <>
           <Button tone="quiet" onClick={onClose}>{t("chat-messageactions.done")}</Button>
-          <Button tone="primary" onClick={() => { void copyText(text); onClose(); }}>{t("chat-messageactions.copy_all")}</Button>
+          <Button tone="primary" onClick={() => { void copyText(shown); onClose(); }}>{t("chat-messageactions.copy_all")}</Button>
         </>
       }
     >
-      <div className="max-h-[50vh] overflow-y-auto text-sm leading-relaxed whitespace-pre-wrap text-ink select-text [overflow-wrap:anywhere]">{text}</div>
+      <div className="max-h-[50vh] overflow-y-auto text-sm leading-relaxed whitespace-pre-wrap text-ink select-text [overflow-wrap:anywhere]">{shown}</div>
     </Dialog>
   );
 }
@@ -258,7 +268,7 @@ async function copyQuietly(text: string): Promise<boolean> {
  *  Select have their own controls); no ⋯ without any others. `pinned`: show the bar at rest on the latest finished reply.
  *  `usage`: what the exchange used (lib/turn-usage.ts
  *  usageKey), `usageMs` its work time, `persona` a Persona conversation's plain cost. */
-export function ReplyBar({ text, ts, itemId, more: actions, pinned, usage, usageMs, ttftMs, persona, translation, star, loadStar }: { star?: StarOrigin; loadStar?: () => Promise<string>; text: string; ts?: string; itemId?: string; more: Action[]; pinned?: boolean; usage?: string; usageMs?: number; ttftMs?: number; persona?: boolean; translation?: ReplyTranslation }) {
+export function ReplyBar({ text, copy, ts, itemId, more: actions, pinned, usage, usageMs, ttftMs, persona, translation, star, loadStar }: { star?: StarOrigin; loadStar?: () => Promise<string>; text: string; copy?: () => string | Promise<string>; ts?: string; itemId?: string; more: Action[]; pinned?: boolean; usage?: string; usageMs?: number; ttftMs?: number; persona?: boolean; translation?: ReplyTranslation }) {
   const chat = useChatActions();
   const branch = moreActions(itemId, chat?.fork, chat?.assistant)[0];
   const starActions = useStarAction(star, text, ts, false, loadStar);
@@ -328,7 +338,8 @@ export function ReplyBar({ text, ts, itemId, more: actions, pinned, usage, usage
         aria-label={copyLabel}
         title={copyLabel}
         onClick={async () => {
-          if (await copyQuietly(text)) setCopied(true);
+          const value = copy?.() ?? text;
+          if (await copyQuietly(typeof value === "string" ? value : await value)) setCopied(true);
         }}
         className={cx(BUTTON, !copied && "hover:text-ink")}
       >

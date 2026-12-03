@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { clipInput, clipTo, light, MAX_INPUT, page, PAGE_OUTPUT, PAGE_TEXT, summaryOf } from '../index.js'
+import { clipInput, clipTo, light, MAX_INPUT, page, PAGE_OUTPUT, PAGE_REPLY, PAGE_TEXT, summaryOf } from '../index.js'
 
 const jsonBytes = (v) => Buffer.byteLength(JSON.stringify(v), 'utf8')
 
@@ -202,12 +202,14 @@ test('light is idempotent and page preserves full_size on already-lightened item
     { id: '1#0', seq: 1, role: 'user', kind: 'tool_result', text: 'a'.repeat(PAGE_OUTPUT + 5_000) },
     { id: '2#0', seq: 2, role: 'user', kind: 'tool_result', text: 'line\n'.repeat(1_200) },
     { id: '3#0', seq: 3, role: 'user', kind: 'tool_result', text: '界'.repeat(2_000) },
-    { id: '4#0', seq: 4, role: 'assistant', kind: 'text', text: 'b'.repeat(PAGE_TEXT + 10_000) },
-    { id: '5#0', seq: 5, role: 'assistant', kind: 'text', text: '中'.repeat(10_000) },
+    { id: '4#0', seq: 4, role: 'assistant', kind: 'text', text: 'b'.repeat(PAGE_REPLY + 10_000) },
+    { id: '5#0', seq: 5, role: 'assistant', kind: 'text', text: '中'.repeat(18_000) },
     { id: '6#0', seq: 6, role: 'user', kind: 'tool_result', text: 'c'.repeat(PAGE_OUTPUT + 1) },
-    { id: '7#0', seq: 7, role: 'assistant', kind: 'text', text: 'd'.repeat(PAGE_TEXT + 1) },
+    { id: '7#0', seq: 7, role: 'assistant', kind: 'text', text: 'd'.repeat(PAGE_REPLY + 1) },
     { id: '8#0', seq: 8, role: 'user', kind: 'tool_result', text: '🙂'.repeat(1_500) },
-    { id: '9#0', seq: 9, role: 'assistant', kind: 'text', text: '🙂'.repeat(7_000) },
+    { id: '9#0', seq: 9, role: 'assistant', kind: 'text', text: '🙂'.repeat(13_000) },
+    { id: '14#0', seq: 14, role: 'user', kind: 'text', text: 'u'.repeat(PAGE_TEXT + 1) },
+    { id: '15#0', seq: 15, role: 'assistant', kind: 'thinking', text: 't'.repeat(PAGE_TEXT + 1) },
   ]
   for (const raw of cases) {
     const expectedSize = Buffer.byteLength(raw.text, 'utf8')
@@ -222,6 +224,10 @@ test('light is idempotent and page preserves full_size on already-lightened item
     assert.equal(paged.items[0].full_size, expectedSize)
     assert.equal(paged.items[0].text, once.text)
   }
+
+  // Ordinary assistant replies above PAGE_TEXT (24 KB) but within PAGE_REPLY (48 KB) stay whole without truncation.
+  const mediumReply = { id: 'fit#0', seq: 20, role: 'assistant', kind: 'text', text: 'r'.repeat(PAGE_TEXT + 10_000) }
+  assert.strictEqual(light(mediumReply), mediumReply)
 
   // (1) Unclipped oversized text carrying a valid matching suffix (limit + 1 bytes + suffix) must still be clipped.
   const validSuffix = '\n…（已截断，点开看全文，共 99999 字节）'
@@ -241,7 +247,7 @@ test('light is idempotent and page preserves full_size on already-lightened item
 
   // (3) Cross-kind suffix mismatch (kind: 'text' carrying tool_result suffix) must still be clipped.
   const crossKindSuffix = '\n…（已截断，点开看全文，共 50000 字节）'
-  const crossKind = { id: '12#0', seq: 12, role: 'assistant', kind: 'text', text: 'y'.repeat(PAGE_TEXT) + crossKindSuffix, full_size: 50_000 }
+  const crossKind = { id: '12#0', seq: 12, role: 'assistant', kind: 'text', text: 'y'.repeat(PAGE_REPLY) + crossKindSuffix, full_size: 50_000 }
   const clippedCrossKind = light(crossKind)
   assert.notEqual(clippedCrossKind, crossKind)
   assert.equal(clippedCrossKind.full_size, Buffer.byteLength(crossKind.text, 'utf8'))

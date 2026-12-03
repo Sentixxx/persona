@@ -1435,3 +1435,59 @@ func TestSnapshotStripPreservesQuotedLiteralContextTags(t *testing.T) {
 		})
 	}
 }
+
+func TestAssistantReplyPageLimitAndExternalNoticeDetection(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "reply.jsonl")
+	mediumReply := strings.Repeat("代码块说明。\n", 2100) // ~39.9 KB: above 24 KB, within 48 KB pageReplyLen
+	hugeReply := strings.Repeat("x", pageReplyLen+2048)
+	lines := []string{
+		`{"type":"user","uuid":"u1","message":{"role":"user","content":"explain"}}`,
+		`{"type":"assistant","uuid":"a1","message":{"role":"assistant","content":[{"type":"text","text":` + strconv.Quote(mediumReply) + `}]}}`,
+		`{"type":"assistant","uuid":"a2","message":{"role":"assistant","content":[{"type":"text","text":` + strconv.Quote(hugeReply) + `}]}}`,
+	}
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f := NewFile(path)
+	if _, err := f.Refresh(); err != nil {
+		t.Fatal(err)
+	}
+	items, _, _ := f.Page(0, 10)
+	if items[1].FullSize != 0 || items[1].Text != mediumReply {
+		t.Fatalf("medium reply was truncated: full_size=%d len=%d", items[1].FullSize, len(items[1].Text))
+	}
+	if items[2].FullSize != len(hugeReply) || !strings.Contains(items[2].Text, clipNotePrefix) {
+		t.Fatalf("huge reply not marked cut at pageReplyLen: full_size=%d", items[2].FullSize)
+	}
+	full, err := f.Full(items[2].ID)
+	if err != nil || full.Text != hugeReply || full.FullSize != 0 {
+		t.Fatalf("Full() failed to recover huge reply: err=%v full_size=%d", err, full.FullSize)
+	}
+
+	if !IsAntigravityExternalOutputNotice("The tool's output was truncated due to being too long. You can find the full output in a file at file:///tmp/steps/299/output.txt.\n\npreview") {
+		t.Fatal("expected external output notice to match")
+	}
+	if IsAntigravityExternalOutputNotice("normal command output mentioning output.txt") {
+		t.Fatal("false positive on normal tool output")
+	}
+}
+
+func TestExternalToolRowNeedsSourceRecovery(t *testing.T) {
+	notice := "The tool's output was truncated due to being too long. You can find the full output in a file at file:///tmp/brain/.system_generated/steps/5/output.txt.\n\nPreview..."
+	for _, tc := range []struct {
+		name string
+		item proto.Item
+		want bool
+	}{
+		{"legacy complete tool notice", proto.Item{Kind: proto.KindToolResult, Text: notice}, true},
+		{"hydrated output", proto.Item{Kind: proto.KindToolResult, Text: "complete output"}, false},
+		{"owner quotation", proto.Item{Kind: proto.KindText, Text: notice}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := IsIncompleteExternalToolRow(tc.item); got != tc.want {
+				t.Fatalf("incomplete=%t, want %t", got, tc.want)
+			}
+		})
+	}
+}

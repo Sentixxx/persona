@@ -21,9 +21,13 @@ vi.mock("../../lib/panel", async (original) => ({
   openPanel: (p: unknown) => panels.opened.push(p),
 }));
 import { loadPages } from "../../lib/lazy-page";
+import { t } from "../../i18n";
 import { ActionRow } from "./ActionRow";
 import { forgetExpanded } from "./expanded";
+import { ChatActionsContext } from "./chat-actions";
+import { NoticeRow } from "./Steps";
 import { Answer, UserBubble } from "./SegmentView";
+import { ThinkingRow } from "./ThinkingRow";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 globalThis.ResizeObserver ??= class {
@@ -247,5 +251,113 @@ describe("photos sent with a message (G026)", () => {
     act(() => { img()!.dispatchEvent(new Event("error")); });
     expect(img()).toBeNull();
     expect(host.querySelector("[data-attached-photos] button svg")).not.toBeNull();
+  });
+});
+
+describe("cut full_size recovery in user bubbles, thinking, notices, and copy", () => {
+  it("offers Show full text on cut user bubbles, expands on click, and copies complete text", async () => {
+    const rawText = "长提问开头\n…（已截断，共 90000 字节）";
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    try {
+      const msg = {
+        id: "u-cut#0",
+        text: rawText,
+        images: [],
+        contexts: [],
+        rawInput: [{ id: "u-cut#0", seq: 1, role: "user" as const, kind: "text" as const, text: rawText, full_size: 90_000 }],
+      };
+      act(() => root.render(
+        <ChatActionsContext.Provider value={{ draftKey: "m/s", canCompose: false, speaker: "Persona", title: "Chat", images: () => [] }}>
+          <UserBubble msg={msg} mid="m" sid="s" />
+        </ChatActionsContext.Provider>,
+      ));
+      expect(host.textContent).toContain("长提问开头");
+      expect(host.textContent).not.toContain("共 90000 字节");
+      const more = host.querySelector<HTMLButtonElement>("[data-full-text]")!;
+      expect(more).not.toBeNull();
+
+      await act(async () => host.querySelector<HTMLButtonElement>(`button[aria-label="${t("chat-messageactions.copy_message")}"]`)!.click());
+      await flush();
+      expect(full.calls).toEqual(["u-cut#0"]);
+      expect(writeText).toHaveBeenCalledWith("全部的输出\n第二行");
+      expect(host.textContent).toContain("全部的输出\n第二行");
+      expect(host.querySelector("[data-full-text]")).toBeNull();
+    } finally {
+      Reflect.deleteProperty(navigator, "clipboard");
+    }
+  });
+
+  it("loads complete text for Quote, Use as context, and Select text on cut user bubbles", async () => {
+    const { onDraftEvent, setQuotes } = await import("../../lib/drafts");
+    const { getContexts, removeContext } = await import("../../lib/links");
+    const drafts: unknown[] = [];
+    const stopDraft = onDraftEvent("m/s", (ev) => drafts.push(ev));
+    setQuotes("m/s", []);
+    for (const c of getContexts("m/s")) removeContext("m/s", c.id);
+    const rawText = "长提问开头\n…（已截断，共 90000 字节）";
+    const msg = {
+      id: "u-ctx#0",
+      text: rawText,
+      images: [],
+      contexts: [],
+      rawInput: [{ id: "u-ctx#0", seq: 1, role: "user" as const, kind: "text" as const, text: rawText, full_size: 90_000 }],
+    };
+    const menuItem = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((b) => b.textContent?.trim() === label)!;
+    try {
+      act(() => root.render(
+        <ChatActionsContext.Provider value={{ draftKey: "m/s", canCompose: true, speaker: "Persona", title: "Chat", images: () => [] }}>
+          <UserBubble msg={msg} mid="m" sid="s" />
+        </ChatActionsContext.Provider>,
+      ));
+      await act(async () => host.querySelector<HTMLButtonElement>(`button[aria-label="${t("chat-messageactions.quote")}"]`)!.click());
+      await flush();
+      expect(drafts).toEqual([expect.objectContaining({ type: "quote", text: "全部的输出\n第二行" })]);
+
+      await act(async () => host.querySelector<HTMLButtonElement>(`button[aria-label="${t("chat-messageactions.more")}"]`)!.click());
+      await act(async () => { await vi.dynamicImportSettled(); });
+      await act(async () => menuItem(t("chat-messageactions.use_as_context")).click());
+      await flush();
+      expect(getContexts("m/s").at(-1)?.text).toBe("全部的输出\n第二行");
+
+      const { SelectMessageText } = await import("./ReplyBar");
+      await act(async () => root.render(
+        <SelectMessageText open onClose={() => {}} text="前缀" load={async () => {
+          const it = await (await import("../../lib/api")).fullItem("m", "s", "sel#0");
+          return it.text ?? "";
+        }} />,
+      ));
+      await flush();
+      const selection = document.querySelector<HTMLElement>('[role="dialog"] .select-text');
+      expect(selection?.textContent).toBe("全部的输出\n第二行");
+      expect(full.calls).toEqual(["u-ctx#0", "sel#0"]);
+    } finally {
+      stopDraft();
+      setQuotes("m/s", []);
+      for (const c of getContexts("m/s")) removeContext("m/s", c.id);
+    }
+  });
+
+  it("offers Show full text in expanded ThinkingRow and NoticeRow", async () => {
+    const thought: Item = { id: "th-cut#0", seq: 2, role: "assistant", kind: "thinking", text: "思考开头\n…（已截断，共 90000 字节）", full_size: 90_000 };
+    act(() => root.render(<ThinkingRow item={thought} scope="test:" mid="m" sid="s" />));
+    expect(host.textContent).toContain("思考开头");
+    expect(host.textContent).not.toContain("共 90000 字节");
+    act(() => host.querySelector<HTMLDivElement>('[data-thinking="words"] [role="button"]')!.click());
+    await flush();
+    act(() => host.querySelector<HTMLButtonElement>("[data-full-text]")!.click());
+    await flush();
+    expect(full.calls).toContain("th-cut#0");
+    expect(host.textContent).toContain("全部的输出");
+
+    full.calls = [];
+    const notice: Item = { id: "nt-cut#0", seq: 3, role: "system", kind: "notice", text: "普通通知前缀\n…（已截断，共 90000 字节）", full_size: 90_000 };
+    act(() => root.render(<NoticeRow item={notice} mid="m" sid="s" />));
+    expect(host.textContent).toContain("普通通知前缀");
+    expect(host.textContent).not.toContain("共 90000 字节");
+    act(() => host.querySelector<HTMLButtonElement>("[data-full-text]")!.click());
+    await flush();
+    expect(full.calls).toEqual(["nt-cut#0"]);
+    expect(host.textContent).toContain("全部的输出");
   });
 });

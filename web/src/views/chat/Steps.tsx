@@ -12,6 +12,8 @@ import { Collapse, copyText, cx } from "../../ui/atoms";
 import { Icon, type IconName } from "../../ui/icons";
 import { Markdown } from "../../ui/Markdown";
 import { FoldedReport } from "./FoldedReport";
+import { useFullText } from "./FullText";
+import { withoutCutMark } from "../../lib/tool-detail";
 import { useChatContext } from "./chat-context";
 import { ChatImageViewer } from "./LazyImageViewer";
 import { t } from "../../i18n";
@@ -160,26 +162,29 @@ export function CompactDivider({ item }: { item: Item }) {
 export function NoticeRow({ item, mid, sid }: { item: Item; mid: string; sid: string }) {
   const { tasks, jumpToCall } = useChatContext();
   const readOnly = useReadOnlyFile();
+  const full = useFullText(item.compact ? undefined : item, mid, sid);
   if (item.compact) return <CompactDivider item={item} />;
   const task = item.task;
   if (task) {
     const call = tasks.calls.get(item.id);
     const pill = taskPill(task, call ? tasks.startedAt.get(call) : undefined, item.ts);
     const out = task.output_file;
+    const detailText = full.taskDetail ?? (full.more ? withoutCutMark(task.detail ?? "") : task.detail ?? "");
     const detail = (
       <div className="flex flex-col gap-1.5 py-1">
         {task.kind === "shell" ? (
-          <Mono text={`$ ${task.detail || task.title || ""}`} />
+          <Mono text={`$ ${detailText || task.title || ""}`} />
         ) : task.kind === "agent" ? (
-          task.detail && (
-            <FoldedReport id={`notice:${item.id}`} text={task.detail} className="text-[12px] leading-relaxed">
-              <Markdown text={task.detail} small mid={mid} cwd={getSession(mid, sid)?.cwd} />
+          detailText && (
+            <FoldedReport id={`notice:${item.id}`} text={detailText} className="text-[12px] leading-relaxed">
+              <Markdown text={detailText} small mid={mid} cwd={getSession(mid, sid)?.cwd} />
             </FoldedReport>
           )
         ) : (
-          task.detail && <Mono text={task.detail} />
+          detailText && <Mono text={detailText} />
         )}
-        {task.kind === "monitor" && (task.status === "event" || !task.detail) && task.title && <p className="text-[12px] text-ink-3">{task.title}</p>}
+        {full.more}
+        {task.kind === "monitor" && (task.status === "event" || !detailText) && task.title && <p className="text-[12px] text-ink-3">{task.title}</p>}
         {out && (
           <button
             type="button"
@@ -210,7 +215,7 @@ export function NoticeRow({ item, mid, sid }: { item: Item; mid: string; sid: st
         chip={taskSubject(task, call ? tasks.descriptions.get(call) : undefined) || firstLine(item.text)}
         mono={task.kind === "shell"}
         status={pill ? <span className={cx("rounded-[4px] px-1 text-[10.5px] font-medium whitespace-nowrap", TONE[pill.tone])}>{pill.text}</span> : null}
-        detail={task.detail || task.title || out || (call && jumpToCall) ? detail : undefined}
+        detail={detailText || task.title || out || (call && jumpToCall) ? detail : undefined}
         items={item.id}
       />
     );
@@ -227,7 +232,10 @@ export function NoticeRow({ item, mid, sid }: { item: Item; mid: string; sid: st
   return (
     <div className="flex min-h-7 items-start gap-2 px-[3px] py-1 text-[12.5px] text-ink-2" data-items={item.id}>
       <Icon name="bell" size={13} className="mt-[3px] shrink-0 text-ink-3" />
-      <span className="min-w-0 leading-relaxed whitespace-pre-wrap">{item.text}</span>
+      <div className="flex min-w-0 flex-col">
+        <span className="min-w-0 leading-relaxed whitespace-pre-wrap">{full.text}</span>
+        {full.more}
+      </div>
     </div>
   );
 }

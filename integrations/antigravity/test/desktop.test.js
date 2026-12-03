@@ -1245,3 +1245,48 @@ test('desktop.mjs supports --instance, --parent-stdin shutdown, ANTIGRAVITY_APP_
   const remaining = existsSync(activeDir) ? readdirSync(activeDir) : []
   assert.equal(remaining.some(name => name.startsWith(`${child.pid}-`)), false)
 })
+
+test('desktop history changes when transcript_full.jsonl replaces compact fallback and clears 48KB assistant reply truncation', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'desktop-agy-full-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const key = '44444444-5555-4666-8777-888888888888'
+  const session_id = 'desktop-agy-' + key
+  const folder = join(dir, 'brain', key, '.system_generated', 'logs')
+  mkdirSync(folder, { recursive: true })
+  const compactFile = join(folder, 'transcript.jsonl')
+  const fullFile = join(folder, 'transcript_full.jsonl')
+  const mediumReply = '中文段落与代码块。\n'.repeat(1600).trim() // >24 KiB, <=48 KiB
+  writeFileSync(compactFile, [
+    { step_index: 0, type: 'USER_INPUT', created_at: '2026-12-03T10:00:00Z', content: 'hi' },
+    { step_index: 1, type: 'PLANNER_RESPONSE', created_at: '2026-12-03T10:00:01Z', status: 'DONE', content: 'compact\n<truncated 30000 bytes>' },
+  ].map((s) => JSON.stringify(s)).join('\n') + '\n')
+
+  const node = await startFakeNode(t)
+  const runtime = createDesktopRuntime({
+    dir,
+    socketPath: node.path,
+    pollMs: 50,
+    discover: async () => ({}),
+    call: async (_, method) => method === 'GetAllCascadeTrajectories' ? { trajectorySummaries: { [key]: { lastModifiedTime: '2026-12-03T10:00:02Z', stepCount: 2 } } } : {},
+  })
+  t.after(() => runtime.stop())
+  await runtime.start()
+  await node.ready
+
+  const first = await node.peer.call('session.items', { session_id })
+  assert.match(first.history, /:compact$/)
+  assert.match(first.items[1].text, /<truncated 30000 bytes>/)
+
+  await node.peer.call('session.watch', { session_id })
+  writeFileSync(fullFile, [
+    { step_index: 0, type: 'USER_INPUT', created_at: '2026-12-03T10:00:00Z', content: 'hi' },
+    { step_index: 1, type: 'PLANNER_RESPONSE', created_at: '2026-12-03T10:00:01Z', status: 'DONE', content: mediumReply },
+  ].map((s) => JSON.stringify(s)).join('\n') + '\n')
+
+  await waitUntil('full history pushed', () => node.last('session.items')?.from_seq === 0 && !node.last('session.items')?.history?.endsWith(':compact'))
+  const second = await node.peer.call('session.items', { session_id })
+  assert.doesNotMatch(second.history, /:compact$/)
+  assert.notEqual(second.history, first.history)
+  assert.equal(second.items[1].text, mediumReply)
+  assert.equal(second.items[1].full_size, undefined)
+})

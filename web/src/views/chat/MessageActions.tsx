@@ -54,6 +54,11 @@ export interface Action extends Pick<MenuItem, "hint" | "disabled" | "danger" | 
   onSelect: () => void | Promise<unknown>;
 }
 
+function runWithText(text: string, load: (() => Promise<string>) | undefined, fn: (value: string) => unknown) {
+  if (!load) { void fn(text); return; }
+  void load().catch(() => text).then(fn);
+}
+
 function messageActions(
   chat: ChatActions | null,
   text: string,
@@ -63,13 +68,22 @@ function messageActions(
   forward?: ForwardPick,
   editText?: string,
   editMeta?: { messageId?: string; userMessage?: UserMessage; images?: Item[]; imageOnly?: boolean },
+  shown?: () => string | Promise<string>,
+  loadFull?: () => Promise<string>,
 ): { actions: Action[]; inPlaceEdit: boolean } {
   if (editMeta?.imageOnly || !text.trim()) return { actions: [], inPlaceEdit: false };
-  const out: Action[] = [{ key: "copy", label: t("chat-messageactions.copy"), icon: "copy", onSelect: () => void copyText(text) }];
+  const out: Action[] = [{
+    key: "copy", label: t("chat-messageactions.copy"), icon: "copy",
+    onSelect: () => {
+      const value = shown?.() ?? text;
+      if (typeof value === "string") void copyText(value);
+      else void value.then((resolved) => copyText(resolved));
+    },
+  }];
   if (chat?.canCompose) {
-    out.push({ key: "quote", label: t("chat-messageactions.quote"), icon: "quote", onSelect: () => void sendDraft(chat.draftKey, { type: "quote", text, from: isUser ? t("chat-messageactions.me") : chat.speaker, ts, task }) });
+    out.push({ key: "quote", label: t("chat-messageactions.quote"), icon: "quote", onSelect: () => runWithText(text, loadFull, (value) => sendDraft(chat.draftKey, { type: "quote", text: value, from: isUser ? t("chat-messageactions.me") : chat.speaker, ts, task })) });
   }
-  out.push(...messageContextActions(text, chat, forward));
+  out.push(...messageContextActions(text, chat, forward, loadFull));
   let inPlaceEdit = false;
   if (chat?.canCompose && isUser && !chat.viewingHistory) {
     const um = editMeta?.userMessage;
@@ -92,7 +106,7 @@ function messageActions(
 
 /** The message goes on to another chat (Forward, a message in the transcript: `forward` names it), or to its own
  *  conversation's next message (Android MessageMenu). */
-export function messageContextActions(text: string, chat: ChatActions | null, forward?: ForwardPick): Action[] {
+export function messageContextActions(text: string, chat: ChatActions | null, forward?: ForwardPick, loadFull?: () => Promise<string>): Action[] {
   if (!chat || !text.trim()) return [];
   const title = t("chat-messageactions.context_title", { title: chat.title });
   const out: Action[] = [];
@@ -100,7 +114,7 @@ export function messageContextActions(text: string, chat: ChatActions | null, fo
   if (send && forward) out.push({ key: "forward", label: t("chat-forward.forward"), icon: "forward", onSelect: () => send(forward) });
   if (chat.canCompose) out.push({
     key: "context", label: t("chat-messageactions.use_as_context"), icon: "clip",
-    onSelect: () => addContext(chat.draftKey, newContext("context", title, "", text)),
+    onSelect: () => runWithText(text, loadFull, (value) => addContext(chat.draftKey, newContext("context", title, "", value))),
   });
   return out;
 }
@@ -130,6 +144,7 @@ export function MessageActions({
   usageMs,
   ttftMs,
   translationSource,
+  loadFull,
   starSource,
   disabled,
   children,
@@ -163,6 +178,8 @@ export function MessageActions({
   ttftMs?: number;
   /** A hub-paged reply must load all its words before translation, without changing its in-flight identity. */
   translationSource?: ReplyTranslationSource;
+  /** Loads complete text for hub-paged items before copy, quote, context, or selection. */
+  loadFull?: () => Promise<string>;
   /** The persisted source item, separate from the Forward / Rewind identifiers. */
   starSource?: StarOrigin;
   /** Suppresses interaction, hover bars, stars, and picking while keeping the wrapper tree invariant. */
@@ -173,6 +190,8 @@ export function MessageActions({
   const [selecting, setSelecting] = useState(false);
   const translation = useReplyTranslation(text, translationSource);
   const canTranslate = bar && !isUser && Boolean(text.trim());
+  const completeText = loadFull ?? translationSource?.load;
+  const shownText = (): string | Promise<string> => completeText ? completeText().catch(() => text) : text;
   const touch = useMedia(NO_HOVER);
   const latest = useIsLatestMessage(ts);
   const latestReplyId = useContext(LatestReplyId);
@@ -185,7 +204,7 @@ export function MessageActions({
   const copyTimer = useRef<number | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const interactive = !disabled;
-  const { actions, inPlaceEdit } = messageActions(chat, text, Boolean(isUser), ts, task, pick, editText, { messageId, userMessage, images, imageOnly });
+  const { actions, inPlaceEdit } = messageActions(chat, text, Boolean(isUser), ts, task, pick, editText, { messageId, userMessage, images, imageOnly }, shownText, completeText);
   // the chat picks messages to forward (#3838): the checkbox over this one, when it is one to forward
   const picker = interactive && chat?.forward ? chat.pick : undefined;
   const picking = Boolean(picker);
@@ -222,7 +241,9 @@ export function MessageActions({
   }, []);
 
   const triggerCopy = () => {
-    void copyText(text);
+    const value = shownText();
+    if (typeof value === "string") void copyText(value);
+    else void value.then((resolved) => copyText(resolved));
     setCopied(true);
     if (copyTimer.current) clearTimeout(copyTimer.current);
     copyTimer.current = window.setTimeout(() => setCopied(false), 1500);
@@ -319,7 +340,7 @@ export function MessageActions({
       {interactive && canTranslate && translation.notice && <p role="status" className="mt-1 text-xs text-ink-3">{translation.notice}</p>}
       {!interactive || picking ? null : bar ? (
         <Suspense fallback={<div data-reply-bar="loading" className="mt-1.5 hidden h-6 [@media(hover:hover)]:block" />}>
-          <ReplyBar text={text} ts={ts} pinned={pinned} itemId={itemId} more={actions} star={starAvailable ? starSource : undefined} loadStar={translationSource?.load} usage={usage} usageMs={usageMs} ttftMs={ttftMs} persona={chat?.assistant} translation={canTranslate ? translation : undefined} />
+          <ReplyBar text={text} copy={shownText} ts={ts} pinned={pinned} itemId={itemId} more={actions} star={starAvailable ? starSource : undefined} loadStar={translationSource?.load} usage={usage} usageMs={usageMs} ttftMs={ttftMs} persona={chat?.assistant} translation={canTranslate ? translation : undefined} />
         </Suspense>
       ) : (side || corner) && (
       <div
@@ -388,7 +409,7 @@ export function MessageActions({
       )}
       {interactive && touch && bar && !picking && (
         <div data-reply-touch-bar className="mt-1 flex h-6 items-center gap-5">
-          <button type="button" aria-label={t("chat-messageactions.copy_reply")} title={t("chat-messageactions.copy")} onClick={() => void copyText(text)} className="touch-hit flex size-6 items-center justify-center rounded-[6px] text-ink-3">
+          <button type="button" aria-label={t("chat-messageactions.copy_reply")} title={t("chat-messageactions.copy")} onClick={() => { const v = shownText(); if (typeof v === "string") void copyText(v); else void v.then((r) => copyText(r)); }} className="touch-hit flex size-6 items-center justify-center rounded-[6px] text-ink-3">
             <Icon name="copy" size={14} />
           </button>
           {canTranslate && <ReplyTranslationButton translation={translation} touch />}
@@ -417,7 +438,7 @@ export function MessageActions({
         beforeCompact={userMessage?.beforeCompact} retiredSegment={userMessage?.retiredSegment} imageOnly={imageOnly} inPlaceEdit={inPlaceEdit}
         onSelectText={() => setSelecting(true)}
       />}
-      {interactive && <SelectMessageText open={selecting} onClose={() => setSelecting(false)} text={text} />}
+      {interactive && <SelectMessageText open={selecting} onClose={() => setSelecting(false)} text={text} load={completeText} />}
     </div>
   );
 }

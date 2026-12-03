@@ -163,7 +163,8 @@ const CUT_MARK = "\n…（已截断"; // i18n-ignore: matches the hub's text
 /** A cut text without the hub's note (the "Show all" button says it instead). */
 export function withoutCutMark(text: string): string {
   const at = text.lastIndexOf(CUT_MARK);
-  return at >= 0 ? text.slice(0, at) : text;
+  if (at < 0) return text;
+  return text.slice(0, at > 0 && text[at - 1] === "\r" ? at - 1 : at);
 }
 
 

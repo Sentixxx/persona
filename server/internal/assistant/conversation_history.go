@@ -295,7 +295,7 @@ func (s *Service) historyCall(ctx context.Context, machine, method string, raw j
 			return nil, false, nil
 		}
 		row, err := st.ConversationItem(ctx, machine, p.SessionID, h.History, p.ItemID)
-		if err != nil || row == nil || !row.Complete {
+		if err != nil || row == nil || !row.Complete || transcript.IsIncompleteExternalToolRow(row.Item) {
 			return nil, false, nil
 		}
 		var result any = row.Item
@@ -527,6 +527,10 @@ func (s *Service) historyMachineOffline(ctx context.Context, machine string) boo
 
 func historyItem(row conversationlog.Item, h *db.ConversationHistory) proto.Item {
 	it := row.Item
+	if row.Complete && transcript.IsIncompleteExternalToolRow(it) {
+		it.FullSize = max(it.FullSize, len(it.Text))
+		row.Complete = false
+	}
 	if !row.Complete {
 		it.Stored = &proto.StoredItem{Complete: false, SourceBytes: row.SourceBytes,
 			MachineID: h.MachineID, SessionID: h.SessionID, History: h.History, ItemID: it.ID}
@@ -628,7 +632,7 @@ func (s *Service) historyPage(ctx context.Context, st conversationHistoryStore, 
 	items := make([]proto.Item, 0, len(windowRows))
 	payloadIncomplete := false
 	for _, row := range windowRows {
-		payloadIncomplete = payloadIncomplete || !row.Complete
+		payloadIncomplete = payloadIncomplete || !row.Complete || transcript.IsIncompleteExternalToolRow(row.Item)
 		if !p.LazyImages && row.Item.Image != nil && !row.Complete {
 			return nil, false
 		}
@@ -857,10 +861,10 @@ func (s *Service) historyRemember(ctx context.Context, st conversationHistorySto
 		}
 		// Full source text below the storage limit is worth recovering; oversized
 		// output remains a reference and cannot turn a page into an unbounded fetch.
-		if it.FullSize > 0 && it.FullSize <= conversationlog.MaxItemBytes && upgrades < 16 && upgradeCtx.Err() == nil {
+		if (it.FullSize > 0 && it.FullSize <= conversationlog.MaxItemBytes || it.FullSize == 0 && transcript.IsIncompleteExternalToolRow(*it)) && upgrades < 16 && upgradeCtx.Err() == nil {
 			upgrades++
 			var full proto.Item
-			if err := s.historySource(upgradeCtx, machine, "session.item", map[string]any{"session_id": sid, "item_id": it.ID}, &full); err == nil && full.ID == it.ID && full.Seq == it.Seq {
+			if err := s.historySource(upgradeCtx, machine, "session.item", map[string]any{"session_id": sid, "item_id": it.ID}, &full); err == nil && full.ID == it.ID && full.Seq == it.Seq && !transcript.IsIncompleteExternalToolRow(full) {
 				*it = full
 			}
 		}

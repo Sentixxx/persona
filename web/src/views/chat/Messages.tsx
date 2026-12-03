@@ -5,9 +5,11 @@ import { useState } from "react";
 import { clock } from "../../lib/format";
 import { splitQuotes } from "../../lib/drafts";
 import { taskOfInjected } from "../../lib/injected";
+import { fullItem } from "../../lib/api";
 import { getSession, useStore } from "../../lib/store";
-import type { Injected } from "../../lib/types";
-import type { UserMessage } from "../../lib/turns";
+import { withoutCutMark } from "../../lib/tool-detail";
+import type { Injected, Item } from "../../lib/types";
+import { parseUserText, type UserMessage } from "../../lib/turns";
 import { cx } from "../../ui/atoms";
 import { Icon, type IconName } from "../../ui/icons";
 import { AttachedPhotos } from "./AttachedPhotos";
@@ -19,10 +21,18 @@ import { PathText } from "../../ui/PathLinks";
 import { Thumb } from "./Steps";
 import { FoldedReport, isHandbackText } from "./FoldedReport";
 import { t } from "../../i18n";
+import { useFullText } from "./FullText";
 import { GroupSeparator, useMessageGroup } from "./message-group-context";
 
 export function MergedBubble({ msg, mid, sid }: { msg: UserMessage; mid: string; sid: string }) {
   const parts = msg.parts ?? [msg.text];
+  const rawTexts = msg.rawInput?.filter((item) => item.kind === "text") ?? [];
+  const canMapParts = rawTexts.length === parts.length;
+  const fallbackCut = canMapParts ? undefined : rawTexts.find((item) => item.full_size);
+  const fallbackFull = useFullText(fallbackCut, mid, sid);
+  const loadFull = rawTexts.some((item) => item.full_size) && mid && sid ? async () => (
+    await Promise.all(rawTexts.map(async (it) => parseUserText(it.full_size ? (await fullItem(mid, sid, it.id)).text ?? "" : it.text ?? "").text))
+  ).filter(Boolean).join("\n\n") : undefined;
   return (
     <div className="flex flex-col items-end gap-1.5 pl-[12%]" data-items={msg.id} data-source-fingerprint={msg.rawInput?.[0]?.source_fingerprint}>
       {msg.images.length > 0 && (
@@ -34,24 +44,27 @@ export function MergedBubble({ msg, mid, sid }: { msg: UserMessage; mid: string;
       )}
       {msg.photos && <AttachedPhotos paths={msg.photos} mid={mid} sid={sid} />}
       {msg.files && <LazyFileCards files={msg.files} mid={mid} />}
-      <MessageActions text={parts.join("\n\n")} isUser ts={msg.ts} side starSource={{ mid, sid, item: msg.id, fingerprint: msg.rawInput?.[0]?.source_fingerprint, userInputs: msg.rawInput, merged: true }} className="max-w-full">
+      <MessageActions text={parts.join("\n\n")} loadFull={loadFull} isUser ts={msg.ts} side starSource={{ mid, sid, item: msg.id, fingerprint: msg.rawInput?.[0]?.source_fingerprint, userInputs: msg.rawInput, merged: true }} className="max-w-full">
         <div className="flex max-w-full flex-col gap-2 rounded-[14px] bg-user-bubble px-3.5 py-2 text-[length:var(--chat-secondary)] leading-[1.55] text-ink" title={clock(msg.ts)} aria-label={t("chat-messages.message_count", { count: parts.length })}>
           {parts.map((part, i) => (
             <div key={i} className="flex flex-col gap-2">
               {i > 0 && <span aria-hidden className="mx-auto h-[2px] w-6 rounded-full bg-ink/20" />}
-              <MergedPart text={part} mid={mid} sid={sid} />
+              <MergedPart text={part} item={canMapParts ? rawTexts[i] : undefined} mid={mid} sid={sid} />
             </div>
           ))}
         </div>
       </MessageActions>
+      {fallbackFull.more}
     </div>
   );
 }
 
 /** One of the merged messages; one sent with "Quote" starts with its quote card (Quote.tsx). */
-function MergedPart({ text, mid, sid }: { text: string; mid: string; sid: string }) {
-  const split = splitQuotes(text);
-  const words = split ? split.rest : text;
+function MergedPart({ text, item, mid, sid }: { text: string; item?: Item; mid: string; sid: string }) {
+  const full = useFullText(item, mid, sid);
+  const resolved = full.loaded && full.text ? parseUserText(full.text).text : full.more ? withoutCutMark(text) : text;
+  const split = splitQuotes(resolved);
+  const words = split ? split.rest : resolved;
   return (
     <>
       {split && <QuoteStack blocks={split.quotes} mid={mid} sid={sid} />}
@@ -60,6 +73,7 @@ function MergedPart({ text, mid, sid }: { text: string; mid: string; sid: string
           <PathText text={words} mid={mid} cwd={getSession(mid, sid)?.cwd} />
         </span>
       )}
+      {full.more}
     </>
   );
 }
@@ -68,9 +82,10 @@ function MergedPart({ text, mid, sid }: { text: string; mid: string; sid: string
 // A single line break stays one, as in the message it was (iOS: markdownSoftBreakMode(.lineBreak)).
 // A subagent's report that a node from before #6381 handed on as a peer's message (Claude Code's hand-back frame at its
 // start) starts folded like the other reports; another session's own message is shown as it was.
-export function PeerMessage({ msg }: { msg: UserMessage }) {
-  const words = <Markdown text={keepLineBreaks(msg.text)} small />;
-  // the same agent's previous message is just above: its header stands for this one too (lib/message-groups.ts)
+export function PeerMessage({ msg, mid, sid }: { msg: UserMessage; mid?: string; sid?: string }) {
+  const full = useFullText(msg.rawInput?.find((item) => item.kind === "text" && item.full_size), mid, sid);
+  const shown = full.loaded && full.text ? parseUserText(full.text).text : full.more ? withoutCutMark(msg.text) : msg.text;
+  const words = <Markdown text={keepLineBreaks(shown)} small />;
   const group = useMessageGroup(msg.id);
   return (
     <>
@@ -81,13 +96,14 @@ export function PeerMessage({ msg }: { msg: UserMessage }) {
         <Icon name="loop" size={12} />
         {t("chat-messages.from", { name: msg.from ?? "" })}
       </span>}
-      {isHandbackText(msg.text) ? (
-        <FoldedReport id={`peer:${msg.id}`} text={msg.text} className="text-[13px] leading-relaxed">
+      {isHandbackText(shown) ? (
+        <FoldedReport id={`peer:${msg.id}`} text={shown} className="text-[13px] leading-relaxed">
           {words}
         </FoldedReport>
       ) : (
         words
       )}
+      {full.more}
     </div>
     </>
   );

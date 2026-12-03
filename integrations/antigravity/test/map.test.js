@@ -10,6 +10,8 @@ import {
   cleanAssistantText,
   cleanGenericOutput,
   cleanUserText,
+  hasExternalOutput,
+  lookupCachedItem,
   mapPermissionToolCall,
   mapToolCall,
   mapToolInput,
@@ -1064,3 +1066,35 @@ describe('antigravity transcript and tool mapping', () => {
     }
   })
 })
+
+it('recovers external output.txt without truncated_fields on full lookup and reports full_size on pages', () => {
+    const brainDir = mkdtempSync(join(tmpdir(), 'agy-ext-output-'))
+    try {
+      const output = join(brainDir, '.system_generated', 'steps', '2', 'output.txt')
+      mkdirSync(dirname(output), { recursive: true })
+      const body = 'COMPLETE_OUTPUT_' + 'z'.repeat(12000)
+      const fullContent = `Created At: 2026-12-03T11:39:21+08:00\nCompleted At: 2026-12-03T11:39:24+08:00\nCommand exited with code 0.\n\nCommand output:\n${body}`
+      writeFileSync(output, fullContent)
+      const previewNotice =
+        'Created At: 2026-12-03T11:39:21+08:00\nCompleted At: 2026-12-03T11:39:24+08:00\n' +
+        `The tool's output was truncated due to being too long. You can find the full output in a file at file://${output}.\n\nHere is a short preview.`
+      const steps = [
+        { step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', created_at: '2026-12-03T11:39:00Z', content: 'run search' },
+        { step_index: 1, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-12-03T11:39:01Z', tool_calls: [{ name: 'run_command', args: { CommandLine: 'rg x' } }] },
+        { step_index: 2, type: 'GENERIC', status: 'DONE', created_at: '2026-12-03T11:39:21Z', content: previewNotice },
+      ]
+      assert.equal(hasExternalOutput(steps[2]), true)
+      const paged = stepsToItems(steps, { brainDir, full: false, cacheKey: `k:${brainDir}`, cacheSlot: `s:${brainDir}` })
+      const toolResult = paged.items.find((it) => it.kind === 'tool_result')
+      assert.equal(toolResult.full_size, Buffer.byteLength(fullContent))
+      assert.equal(lookupCachedItem(`k:${brainDir}`, steps, toolResult.id, steps.length, true), null)
+
+      const hydrated = stepsToItems(steps, { brainDir, full: true, targetItemId: toolResult.id })
+      assert.equal(hydrated.items.length, 1)
+      assert.equal(hydrated.items[0].full_size, undefined)
+      assert.ok(hydrated.items[0].text.includes(body))
+      assert.ok(!hydrated.items[0].text.includes("You can find the full output"))
+    } finally {
+      rmSync(brainDir, { recursive: true, force: true })
+    }
+  })

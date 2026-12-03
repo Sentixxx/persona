@@ -12,14 +12,16 @@ import { cx } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { CHEVRON_SLOT, ROW_CHROME, ROW_HOVER, STATUS_SLOT } from "./ActionRow";
 import { useExpanded } from "./expanded";
+import { useFullText } from "./FullText";
 import { useReveal } from "./search-reveal";
 import { StepTelemetry } from "./StepTelemetry";
 import { ThinkingText } from "./ThinkingText";
 
 const NONE: string[] = [];
 
-export function ThinkingRow({ item, scope = "" }: { item: Item; scope?: string }) {
-  const raw = item.text?.trim() ?? "";
+export function ThinkingRow({ item, scope = "", mid, sid }: { item: Item; scope?: string; mid?: string; sid?: string }) {
+  const full = useFullText(item, mid, sid);
+  const raw = full.text.trim();
   const words = raw.replace(/\s+/g, " ");
   const lineBreak = /[\r\n]/.test(raw);
   const [open, setOpen] = useExpanded(`${scope}thinking:${item.id}`);
@@ -36,7 +38,7 @@ export function ThinkingRow({ item, scope = "" }: { item: Item; scope?: string }
     watch.observe(el);
     return () => watch.disconnect();
   }, [words, open]);
-  const opens = open || lineBreak || overflows;
+  const opens = open || lineBreak || overflows || Boolean(full.more);
   // tokenized once: what it draws and its hover text
   const tokens = useMemo(() => tokenizeThinkingText(open ? raw : words), [open, raw, words]);
   const title = useMemo(() => (open ? undefined : thinkingPlainText(tokens)), [open, tokens]);
@@ -80,6 +82,7 @@ export function ThinkingRow({ item, scope = "" }: { item: Item; scope?: string }
           {opens && <Icon name="chevronRight" size={13} stroke={2.2} className="transition-transform duration-150 motion-reduce:transition-none" style={{ transform: open ? "rotate(90deg)" : "none" }} />}
         </span>
       </div>
+      {open && full.more && <div className="pl-7">{full.more}</div>}
       {open && hasTelemetry && <StepTelemetry items={stepItems} className="mt-1 mb-1 pl-7" />}
     </div>
   );

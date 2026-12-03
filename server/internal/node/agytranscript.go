@@ -1058,14 +1058,11 @@ func mapAgySteps(steps []agyStep, fallback time.Time, receipts map[string]bool) 
 			}
 			it := add("0", "user", proto.KindToolResult, text)
 			it.ToolUseID, it.IsError = callID, step.Error != "" || step.Status == "ERROR"
-			for _, field := range step.TruncatedFields {
-				if field == "content" && step.Error == "" {
-					if history.outputs == nil {
-						history.outputs = make(map[string]int)
-					}
-					history.outputs[it.ID] = step.seq - 1
-					break
+			if step.Error == "" && (slices.Contains(step.TruncatedFields, "content") || transcript.IsAntigravityExternalOutputNotice(text)) {
+				if history.outputs == nil {
+					history.outputs = make(map[string]int)
 				}
+				history.outputs[it.ID] = step.seq - 1
 			}
 			addMedia("assistant", callID, "", nil)
 		case "ERROR_MESSAGE":

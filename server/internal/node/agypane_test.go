@@ -385,7 +385,7 @@ func TestAgyPanePagesAndFullItems(t *testing.T) {
 {"step_index":5,"type":"PLANNER_RESPONSE","content":%q}
 {"step_index":6,"type":"UNKNOWN"}
 `
-	long := strings.Repeat("result ", 5000)
+	long := strings.Repeat("result ", 8000)
 	agyTestFile(t, n.agyDataRoot(), agyTestID, fmt.Sprintf(fixture, long))
 	output := filepath.Join(n.agyDataRoot(), "brain", agyTestID, ".system_generated", "steps", "3", "output.txt")
 	if err := os.MkdirAll(filepath.Dir(output), 0o700); err != nil {
@@ -1682,5 +1682,44 @@ func TestAgyPaneColdInitialWatchWithSincePushesBoundedLastTurn(t *testing.T) {
 	n.pollAgyPane(w)
 	if len(hub.spans()) != 1 {
 		t.Fatalf("unchanged poll after cold watch emitted extra spans: %+v", hub.spans())
+	}
+}
+
+func TestAgyPaneRecoversExternalOutputWithoutTruncatedFields(t *testing.T) {
+	n, f, home := herdrNode(t)
+	t.Setenv("ANTIGRAVITY_CLI_CONFIG_DIR", "")
+	seedAgents(t, n, f, agyTestAgent(agyTestPane, home, agyTestID))
+
+	output := filepath.Join(n.agyDataRoot(), "brain", agyTestID, ".system_generated", "steps", "2", "output.txt")
+	if err := os.MkdirAll(filepath.Dir(output), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fullBody := "FULL_EXTERNAL_BODY_" + strings.Repeat("Z", 12000)
+	agyTestWrite(t, output, "Created At: 2026-12-03T11:39:21+08:00\nCompleted At: 2026-12-03T11:39:24+08:00\nCommand exited with code 0.\n\nCommand output:\n"+fullBody)
+
+	preview := fmt.Sprintf(
+		"Created At: 2026-12-03T11:39:21+08:00\nCompleted At: 2026-12-03T11:39:24+08:00\nThe tool's output was truncated due to being too long. You can find the full output in a file at file://%s.\n\nHere is a short preview.",
+		filepath.ToSlash(output),
+	)
+	transcriptData := "" +
+		`{"step_index":0,"type":"USER_INPUT","source":"USER_EXPLICIT","created_at":"2026-12-03T11:39:00Z","content":"run tool"}` + "\n" +
+		`{"step_index":1,"type":"PLANNER_RESPONSE","created_at":"2026-12-03T11:39:01Z","tool_calls":[{"name":"run_command","args":{"CommandLine":"rg x"}}]}` + "\n" +
+		fmt.Sprintf(`{"step_index":2,"type":"GENERIC","created_at":"2026-12-03T11:39:21Z","content":%q}`, preview) + "\n"
+	agyTestFile(t, n.agyDataRoot(), agyTestID, transcriptData)
+
+	items, _ := agyTestItems(t, n, agyTestRow, map[string]any{"limit": 10})
+	var res proto.Item
+	for _, it := range items {
+		if it.Kind == proto.KindToolResult {
+			res = it
+			break
+		}
+	}
+	if res.ID == "" || res.FullSize == 0 {
+		t.Fatalf("expected tool_result with full_size > 0, got %+v", res)
+	}
+	full := agyTestCall(t, n, "session.item", agyTestRow, map[string]any{"item_id": res.ID}).(proto.Item)
+	if !strings.Contains(full.Text, fullBody) || strings.Contains(full.Text, "You can find the full output") {
+		t.Fatalf("session.item did not hydrate external output.txt: len=%d", len(full.Text))
 	}
 }

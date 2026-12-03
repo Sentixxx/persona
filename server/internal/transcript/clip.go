@@ -7,6 +7,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -56,14 +57,30 @@ func clipParts(s string, n int) (cut int, note string) {
 	return cut, ClipNote(len(s))
 }
 
+var agyExternalOutputNoticeRe = lazyre.New(`^The tool's output was truncated[^.\r\n]*\. You can find the full output (?:in a file )?at [^\r\n]*[\\/]steps[\\/]\d+[\\/]output\.txt(?:\.|[\r\n\s]|$)`)
+
+// IsAntigravityExternalOutputNotice reports whether cleaned tool output starts with Antigravity's
+// external output.txt notice rather than complete tool output.
+func IsAntigravityExternalOutputNotice(text string) bool {
+	return strings.HasPrefix(text, "The tool's output was truncated") && agyExternalOutputNoticeRe.MatchString(text)
+}
+
+func pageTextLimit(it proto.Item) (limit int, note string) {
+	switch {
+	case it.Kind == proto.KindToolResult:
+		return pageOutputLen, "\n…（已截断，点开看全文，共 %d 字节）"
+	case it.Role == "assistant" && it.Kind == proto.KindText:
+		return pageReplyLen, "\n…（已截断，共 %d 字节）"
+	default:
+		return pageTextLen, "\n…（已截断，共 %d 字节）"
+	}
+}
+
 // light is the copy of an item that pages and pushes carry; cut says something was left out (fetch it with Full).
 // Long text ends in a line that says it was cut, so apps that do not know FullSize still show it truncated, not whole.
 // Only a tool's output has a "View full text" button in the app, so only its note says to tap for the whole.
 func light(it proto.Item, keepImage bool) (_ proto.Item, cut bool) {
-	limit, note := pageTextLen, "\n…（已截断，共 %d 字节）"
-	if it.Kind == proto.KindToolResult {
-		limit, note = pageOutputLen, "\n…（已截断，点开看全文，共 %d 字节）"
-	}
+	limit, note := pageTextLimit(it)
 	if len(it.Text) > limit && it.Role == "user" && it.Kind == proto.KindText {
 		recordRawTextHash(&it, it.Text)
 		if t, ok := lightContexts(it.Text, limit); ok { // what the user wrote stays whole, the blocks' bodies are cut
@@ -266,4 +283,9 @@ func mapStrings(v any, f func(string) string) any {
 		return out
 	}
 	return v
+}
+
+// IsIncompleteExternalToolRow identifies a legacy truncation notice that still needs its source output.
+func IsIncompleteExternalToolRow(it proto.Item) bool {
+	return it.Kind == proto.KindToolResult && IsAntigravityExternalOutputNotice(it.Text)
 }
