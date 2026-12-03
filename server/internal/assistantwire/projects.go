@@ -3,6 +3,7 @@ package assistantwire
 import (
 	"time"
 
+	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
@@ -47,6 +48,7 @@ type ProjectSpec struct {
 	EscalationTargets []string               `json:"escalation_targets,omitempty"`
 	ReportTo          []string               `json:"report_to,omitempty"`
 	DefaultPool       string                 `json:"default_pool,omitempty"`
+	ManagerSettings   *LeaderSettings        `json:"manager_settings,omitempty"`
 	KBSlug            string                 `json:"kb_slug,omitempty"`
 	Signals           ProjectSignals         `json:"signals"`
 }
@@ -80,6 +82,16 @@ type ProjectManager struct {
 	MachineID   wireids.MachineID      `json:"machine_id"`
 	SessionID   wireids.SessionID      `json:"session_id"`
 	State       ProjectManagerState    `json:"state"`
+}
+
+// LeaderSettings contains overrides for a routing leader's conversation.
+type LeaderSettings struct {
+	MachineID wireids.MachineID     `json:"machine_id,omitempty"`
+	Cwd       string                `json:"cwd,omitempty"`
+	Launcher  string                `json:"launcher,omitempty"`
+	Model     string                `json:"model,omitempty"`
+	Effort    string                `json:"effort,omitempty"`
+	PoolID    proto.ExecutionPoolID `json:"pool_id,omitempty"`
 }
 
 type ProjectRecord struct {
@@ -117,6 +129,8 @@ type ProjectAssignmentChange struct {
 }
 
 type ProjectAssignmentPage struct {
-	Assignments []ProjectAssignment `json:"assignments"`
-	NextCursor  string              `json:"next_cursor,omitempty"`
+	Assignments     []ProjectAssignment `json:"assignments"`
+	NextCursor      string              `json:"next_cursor,omitempty"`
+	Manager         *ProjectManager     `json:"manager,omitempty"`
+	ManagerSettings *LeaderSettings     `json:"manager_settings,omitempty"`
 }

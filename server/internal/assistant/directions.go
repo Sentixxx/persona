@@ -50,13 +50,15 @@ type directionOutside struct {
 
 // direction is one leader's record. Told is what the extensions were last told of it (nil: nothing yet).
 type direction struct {
-	MachineID string            `json:"machine_id,omitempty"`
-	Outside   *directionOutside `json:"-"`
-	Project   string            `json:"project,omitempty"`
-	By        string            `json:"by"`
-	At        time.Time         `json:"at"`
-	EndedAt   *time.Time        `json:"ended_at,omitempty"`
-	Told      *leaderTold       `json:"told,omitempty"`
+	MachineID string                        `json:"machine_id,omitempty"`
+	SessionID string                        `json:"session_id,omitempty"`
+	Settings  *assistantwire.LeaderSettings `json:"leader_settings,omitempty"`
+	Outside   *directionOutside             `json:"-"`
+	Project   string                        `json:"project,omitempty"`
+	By        string                        `json:"by"`
+	At        time.Time                     `json:"at"`
+	EndedAt   *time.Time                    `json:"ended_at,omitempty"`
+	Told      *leaderTold                   `json:"told,omitempty"`
 	// Name: the name the owner or the secretary gave the direction (#3679, "" none: directionName falls back); NameBy
 	// who gave it (directionByUser or directionByAssistant).
 	Name   string `json:"name,omitempty"`
@@ -133,13 +135,14 @@ func nameOf(d *direction, title string, pn map[string]string, ok bool) string {
 }
 
 type directionBook struct {
-	mu         sync.Mutex
-	loaded     bool
-	m          map[string]*direction // by leader conversation id
-	todoLabels map[string]string     // last labels observed by directionsSync, including fallbacks
-	armed      bool                  // a compare is scheduled
-	after      func(d time.Duration, f func())
-	now        func() time.Time // tests: the clock notes are saved and the owner's messages are aged by (nil: time.Now)
+	mu             sync.Mutex
+	runtimeLeaders sync.Map // native session ID to direction ID
+	loaded         bool
+	m              map[string]*direction // by leader conversation id
+	todoLabels     map[string]string     // last labels observed by directionsSync, including fallbacks
+	armed          bool                  // a compare is scheduled
+	after          func(d time.Duration, f func())
+	now            func() time.Time // tests: the clock notes are saved and the owner's messages are aged by (nil: time.Now)
 	// inflight: by conversation, the moves of its notes block in effect and the owner's messages whose outcomes are
 	// not yet known (direction_notes.go notesSendOutcome); ownerSeen: the owner's latest message ids it gave parameters
 	// for (notesOwnerCarry); namedOn: one more than the newest connection to the hub on which a notice named its
@@ -193,6 +196,11 @@ func (s *Service) directionsLocked(ctx context.Context) bool {
 		}
 	}
 	b.m, b.loaded = m, true
+	for id, d := range m {
+		if d.SessionID != "" && d.SessionID != id {
+			b.runtimeLeaders.Store(d.SessionID, id)
+		}
+	}
 	return true
 }
 
@@ -424,6 +432,8 @@ func directionLeaderView(id string, d *direction, title string, pnames map[strin
 		By: d.By, At: d.At, EndedAt: d.EndedAt}
 	if d.Outside != nil {
 		v.External, v.MachineID, v.SessionID = true, d.Outside.MachineID, d.Outside.SessionID
+	} else if d.SessionID != "" {
+		v.MachineID, v.SessionID = d.MachineID, d.SessionID
 	}
 	return v
 }

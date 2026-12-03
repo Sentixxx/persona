@@ -11,20 +11,37 @@ sessions, or workers, and each sub-project can have its own manager. The same [s
 every level. Each move and each new level must fit the parent’s depth limit. The default limit is three levels below
 the root, with a hard limit of sixteen.
 
-Creating a project also creates its manager identity, named after the project. If the owner had already selected a
-Project Master, the project uses that direction. A manager belongs to one project. Archiving or merging the project
-ends its manager direction and keeps its history. Its open supervision assignments go to the active parent project’s
-manager, the General Master, or Main, in that order. New internal cards use the handoff destination even if the
-manager has yet to finish saving the reassignment. The manager starts only when the owner opens it, sends a
-message, or a worker reports to it. Private app-only permission cards leave the manager dormant. Ordinary details
-and background refreshes can read the manager’s status. After an idle period, the session tree can hibernate the
-process. The next open, message, or report resumes it under the current
-capacity limits. The project keeps its address and children throughout.
+## Project managers
 
-A project without a computer placement shows that it needs a computer. The manager can start after placement is
-available. A placed manager shows Offline when its computer disconnects. Opening it requires the computer to be
-reachable. Owners can open the manager from the project page and edit the project’s default execution pool and
-escalation targets there.
+A project manager is an Assistant leader named after its project. It uses the same leader settings and conversation
+startup as an existing routing leader and the General Master for Unsorted. The project binding and routing rules
+determine which work the leader receives.
+
+Creating a project registers one dormant leader. It appears in the leaders list immediately. Opening it, messaging it,
+or delivering a worker report starts its Assistant conversation. The running conversation appears in session lists and
+uses the project node's runtime address. Details, background refreshes, and private app-only permission cards can
+leave the leader dormant. Idle headless processes can hibernate. For a conversation hosted by a runtime, Persona
+waits for the runtime to report it offline before marking it hibernated. The next open, message, or report resumes
+the conversation within the session tree's capacity limits. The project keeps its direction, children, and history.
+A dormant leader can be included when editing the Assistant's leaders list.
+
+The Manager section on the project page opens the leader's conversation and edits its computer, working directory,
+launcher, model, effort, and execution pool. Unsorted offers the same editor when a General Master is configured.
+The working directory defaults to the first enabled rule's concrete folder for that computer, then the computer's
+home. Launcher, model, and effort inherit the Assistant's supervision model settings. A selected execution pool
+supplies the launcher, model, and effort on the selected computer. The project's default execution pool applies to
+worker sessions. Placement changes take effect at the leader's next start. If a different computer, working directory,
+or agent requires a new session, the previous conversation remains available in history.
+
+The project API accepts an optional `manager_settings` object on create and update. Its fields are `machine_id`,
+`cwd`, `launcher`, `model`, `effort`, and `pool_id`. An omitted object preserves saved overrides on update.
+An empty object restores the defaults. The Unsorted page uses `PUT /api/v1/projects/unsorted` to save the same object.
+The configured computer must be reachable to open a leader.
+
+On startup, Persona replaces a placeholder binding with a dormant leader and records an old runtime handle in the
+project's history before clearing it. Registered legacy leaders keep their existing bindings. Archiving or merging a
+project ends its direction and preserves its history. Open supervision assignments go to the active parent project's
+leader, the General Master, or Main, in that order. New internal cards use that destination while the handoff saves.
 
 ## Filing and Unsorted
 
@@ -83,11 +100,11 @@ or rules through `PUT /api/v1/assistant/routing` send both `project_tree_revisio
 latest routing config. A missing or stale revision returns HTTP 409. A project removed by an accepted replacement
 is archived.
 
-The General Master is the manager for Unsorted. For sessions outside the tree, retained routes and migrated
-folder rules keep their shared match order. A standalone session can address its configured lead for internal
-cards through a migrated folder rule even when that lead is absent from the live list. If enabled, the knowledge
-base fallback can route a session without a tree or folder route to the sole active lead for its knowledge base
-project. The General Master, then Main, handles sessions without a more specific route.
+Inbox handoffs, internal cards, reports, to-do supervision signals, and reply reminders share the same recipient
+resolver. The nearest active project's leader receives the delivery. Held-out work goes to the General Master for
+Unsorted, or Main if none is configured. Retained standalone routes and migrated folder rules can supply a leader
+for sessions without a project assignment. Existing explicit replays, owner-decision escalations, and task receipts
+keep their recorded recipients. Owner-only cards stay on the owner's approval surfaces.
 
 ## Compatibility and upgrade
 

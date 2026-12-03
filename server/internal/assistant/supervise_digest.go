@@ -387,26 +387,14 @@ func (s *Service) sendDigestLocked(ctx context.Context) {
 // (dispatcherOf, #10126). "" when none of them can be told, or when an Inbox/archived/deleted side assignment waits
 // for handover (#5420). An unavailable assigned leader likewise keeps its queue instead of moving work to main.
 func (s *Service) routeTo(ctx context.Context, here Settings, g superviseSignal, there func(string) bool) string {
-	to := s.digestTarget(ctx, here, g)
-	if (g.Kind == sigAgentSendReplies || g.TaskResultID != "") && g.To != "" {
-		return to // retain an unavailable sender's wake independently of its to-do's route
+	subject := superviseDeliverySubject(g)
+	subject.Settings, subject.Reachable = &here, there
+	target, err := s.resolveTargetSession(ctx, subject, true)
+	if err != nil {
+		s.logf("supervision target %s: %v", g.Todo, err)
+		return ""
 	}
-	if t, ok := s.todoNow(g.Todo); ok && t.Supervision != nil && t.Supervision.assigned() &&
-		(to == t.Supervision.Supervisor || to == "") {
-		return to // an unavailable explicit recipient keeps its queue; it never silently falls back to main
-	}
-	if to == "" {
-		if t, ok := s.todoNow(g.Todo); ok && t.Supervision != nil && s.sideDigestWaits(ctx, here, t.Supervision.Supervisor) {
-			return "" // the same guard covers an unmarked legacy side assignment before its handover
-		}
-	}
-	if to != here.Main && !there(to) {
-		to = here.Main
-	}
-	if to == "" {
-		to = s.dispatcherOf(g.Todo, there)
-	}
-	return to
+	return target.SessionID
 }
 
 // toldWithoutMain: signal g can be told now while no main conversation is set: its task leader's agent takes it
@@ -464,6 +452,11 @@ func (s *Service) dispatcherOf(id string, there func(string) bool) string {
 // message before. True when it went in or was queued.
 func (s *Service) deliverDigest(ctx context.Context, here Settings, to string, list []superviseSignal, web string, now, prev time.Time) bool {
 	b := &s.supervise
+	if lead := s.leaderDirectionID(ctx, here, to); lead != "" {
+		if ref := s.targetConversation(ctx, here, to); ref.MachineID != "" {
+			here.MachineID = ref.MachineID
+		}
+	}
 	list = s.gateFailedStartBatches(ctx, to, list, now, prev)
 	if len(list) == 0 {
 		return false

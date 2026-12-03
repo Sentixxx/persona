@@ -3,6 +3,7 @@ package db
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -388,5 +389,60 @@ func TestProjectTreeReviewRepairReconcilesSavedLocks(t *testing.T) {
 	var events int
 	if err := d.pool.QueryRow(ctx, `SELECT count(*) FROM project_assignment_events WHERE actor='project_tree_migration'`).Scan(&events); err != nil || events != 1 {
 		t.Fatalf("expected one saved winning decision after retry, got %d: %v", events, err)
+	}
+}
+
+func TestProjectLeaderRegistrationPersistsBindingAndHistory(t *testing.T) {
+	d := open(t)
+	ctx := t.Context()
+	store := d.Projects()
+	if err := d.PutSetting(ctx, "assistant", map[string]string{"machine_id": "box", "main": "main"}); err != nil {
+		t.Fatal(err)
+	}
+	created, err := store.RegisterProjectManager(ctx, assistantwire.ProjectRecord{ProjectSpec: assistantwire.ProjectSpec{
+		ID: "new", Name: "New", Status: "active",
+	}, CreatedAt: time.Now().UTC()}, "first-lead", false, map[string]any{"assistant": map[string]any{
+		"machine_id": "box", "main": "main", "leaders": []string{"first-lead"},
+	}})
+	if err != nil || created.MasterDirectionID != "first-lead" || created.Revision != 1 {
+		t.Fatalf("registered project: %+v, %v", created, err)
+	}
+	var cfg struct{ Leaders []string }
+	if found, err := d.Setting(ctx, "assistant", &cfg); err != nil || !found || !slices.Equal(cfg.Leaders, []string{"first-lead"}) {
+		t.Fatalf("registered leaders: %+v, %v", cfg.Leaders, err)
+	}
+	createdKey := projectNodeKey(created.NodeKey)
+	if n, err := d.SessionTreeGet(ctx, createdKey.MachineID, createdKey.SessionID); err != nil || n == nil || !n.Hibernated || n.ResumeHandle != "" {
+		t.Fatalf("new project runtime: %+v, %v", n, err)
+	}
+	p, err := store.CreateProject(ctx, assistantwire.ProjectRecord{ProjectSpec: assistantwire.ProjectSpec{
+		ID: "current", Name: "Current", Status: "active",
+		ManagerSettings: &assistantwire.LeaderSettings{Cwd: "~/source"},
+	}, CreatedAt: time.Now().UTC()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := projectNodeKey(p.NodeKey)
+	oldHandle := "obsolete-session"
+	if _, err := d.SessionTreePatchRuntime(ctx, proto.SessionTreeRuntimePatch{
+		Machine: key.MachineID, Session: key.SessionID, ResumeHandle: &oldHandle,
+	}, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	values := map[string]any{"assistant": map[string][]string{"leaders": {"new-lead"}}}
+	saved, err := store.RegisterProjectManager(ctx, p, "new-lead", false, values)
+	if err != nil || saved.MasterDirectionID != "new-lead" || saved.ManagerSettings == nil || saved.ManagerSettings.Cwd != "~/source" {
+		t.Fatalf("binding and settings: %+v, %v", saved, err)
+	}
+	if _, err := store.RegisterProjectManager(ctx, p, "second-lead", false, nil); !errors.Is(err, ErrProjectConflict) {
+		t.Fatalf("stale repair: %v", err)
+	}
+	n, err := d.SessionTreeGet(ctx, key.MachineID, key.SessionID)
+	if err != nil || n == nil || n.ResumeHandle != "" || !n.Hibernated {
+		t.Fatalf("expected dormant runtime: %+v, %v", n, err)
+	}
+	events, err := d.SessionTreeReadEvents(ctx, "", n.EntityRef())
+	if err != nil || len(events) != 1 || len(events[0].Evidence) != 1 || events[0].Evidence[0] != "session:box/obsolete-session" {
+		t.Fatalf("expected one preserved runtime address: %+v, %v", events, err)
 	}
 }

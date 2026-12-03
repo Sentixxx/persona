@@ -702,11 +702,15 @@ func (s *Service) spawnSessionTreeChild(ctx context.Context, req proto.SessionTr
 
 // liveFleetSessions snapshots all non-assistant live sessions across connected machines.
 func (s *Service) liveFleetSessions() []proto.Session {
+	return s.treeFleetSessions(false)
+}
+
+func (s *Service) treeFleetSessions(includeAssistant bool) []proto.Session {
 	var out []proto.Session
 	seen := map[sessiontree.NodeKey]bool{}
 	add := func(machine string, list []proto.Session) {
 		for _, item := range list {
-			if item.IsDeleted() || item.Assistant || item.SessionID == "" {
+			if item.IsDeleted() || item.Assistant && !includeAssistant || item.SessionID == "" {
 				continue
 			}
 			if item.MachineID == "" {

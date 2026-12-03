@@ -105,6 +105,18 @@ func newIDFrom(ctx context.Context) string {
 	return id
 }
 
+// assistantNativeStart finds the native session returned for a reserved start ID.
+func (n *Node) assistantNativeStart(startID string) string {
+	n.state.mu.Lock()
+	defer n.state.mu.Unlock()
+	for id, state := range n.state.Sessions {
+		if state.AssistantStartID == startID {
+			return id
+		}
+	}
+	return ""
+}
+
 // knowsConversation: the node has conversation id already (a process, or its transcript): a start under it is that
 // conversation, not a second one. A state alone is not: a guest's is written before its first process starts, and
 // one that failed to start left nothing to resume; its start asked again starts it.

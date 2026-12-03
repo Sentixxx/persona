@@ -648,26 +648,27 @@ type SessionTreeHandoverSnapshot struct {
 
 // SessionTreeRuntimePatch applies atomic lifecycle updates (hibernation, retries, handover) to a tree node.
 type SessionTreeRuntimePatch struct {
-	Machine              string            `json:"machine_id"`
-	Session              string            `json:"session_id"`
-	State                *SessionTreeState `json:"state,omitempty"`
-	Dirty                *bool             `json:"dirty,omitempty"`
-	ArtifactSummary      *string           `json:"artifact_summary,omitempty"`
-	Hibernated           *bool             `json:"hibernated,omitempty"`
-	Hibernating          *bool             `json:"hibernating,omitempty"`
-	HibernatedAt         *time.Time        `json:"hibernated_at,omitempty"`
-	ResumeHandle         *string           `json:"resume_handle,omitempty"`
-	RetryCount           *int              `json:"retry_count,omitempty"`
-	RetryAfter           *time.Time        `json:"retry_after,omitempty"`
-	RetryAnchor          *string           `json:"retry_anchor,omitempty"`
-	LastError            *string           `json:"last_error,omitempty"`
-	LastErrorKind        *string           `json:"last_error_kind,omitempty"`
-	FinalFailureNotified *bool             `json:"final_failure_notified,omitempty"`
-	HandoverArtifact     *string           `json:"handover_artifact,omitempty"`
-	HandoverPending      *bool             `json:"handover_pending,omitempty"`
-	HandoverCount        *int              `json:"handover_count,omitempty"`
-	PredecessorRef       *EntityRef        `json:"predecessor_ref,omitempty"`
-	SuccessorRef         *EntityRef        `json:"successor_ref,omitempty"`
+	Machine              string             `json:"machine_id"`
+	Session              string             `json:"session_id"`
+	State                *SessionTreeState  `json:"state,omitempty"`
+	Dirty                *bool              `json:"dirty,omitempty"`
+	ArtifactSummary      *string            `json:"artifact_summary,omitempty"`
+	Hibernated           *bool              `json:"hibernated,omitempty"`
+	Hibernating          *bool              `json:"hibernating,omitempty"`
+	HibernatedAt         *time.Time         `json:"hibernated_at,omitempty"`
+	ResumeHandle         *string            `json:"resume_handle,omitempty"`
+	RuntimeMachine       *wireids.MachineID `json:"-"`
+	RetryCount           *int               `json:"retry_count,omitempty"`
+	RetryAfter           *time.Time         `json:"retry_after,omitempty"`
+	RetryAnchor          *string            `json:"retry_anchor,omitempty"`
+	LastError            *string            `json:"last_error,omitempty"`
+	LastErrorKind        *string            `json:"last_error_kind,omitempty"`
+	FinalFailureNotified *bool              `json:"final_failure_notified,omitempty"`
+	HandoverArtifact     *string            `json:"handover_artifact,omitempty"`
+	HandoverPending      *bool              `json:"handover_pending,omitempty"`
+	HandoverCount        *int               `json:"handover_count,omitempty"`
+	PredecessorRef       *EntityRef         `json:"predecessor_ref,omitempty"`
+	SuccessorRef         *EntityRef         `json:"successor_ref,omitempty"`
 }
 
 // SessionTreeResumeRequest resumes a hibernated node using its preserved worktree and runtime resume handle.

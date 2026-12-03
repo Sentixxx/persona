@@ -61,15 +61,15 @@ func (b *sessionTreeBook) SessionTreeClaimResume(_ context.Context, node proto.S
 	if err := sessiontree.CheckResume(cur, node.UpdatedAt); err != nil {
 		return proto.SessionTreeNode{}, err
 	}
-	if cur.Depth > 0 && b.machineLiveCountLocked(sessiontree.RuntimeMachine(cur)) >= cap {
+	if cur.Depth > 0 && b.machineLiveCountLocked(sessiontree.RuntimeMachine(node)) >= cap {
 		return proto.SessionTreeNode{}, sessiontree.ErrMachineLiveCapExceeded
 	}
 	if err := sessiontree.CheckResumeBudget(b.listByRootLocked(cur.RootMachineID, cur.RootSessionID), cur); err != nil {
 		return proto.SessionTreeNode{}, err
 	}
 	cur.Hibernated, cur.Hibernating, cur.UpdatedAt = false, true, time.Now().UTC()
-	if cur.Kind == proto.SessionTreeKindProject {
-		cur.RuntimeMachine = wireids.MachineID(sessiontree.RuntimeMachine(cur))
+	if cur.Kind == proto.SessionTreeKindProject && cur.ResumeHandle == "" {
+		cur.RuntimeMachine = wireids.MachineID(sessiontree.RuntimeMachine(node))
 	}
 	if len(launch) != 0 {
 		res := launch[0]

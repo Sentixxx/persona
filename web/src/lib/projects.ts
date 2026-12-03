@@ -44,9 +44,24 @@ export interface ProjectSpec {
   parent_id?: string;
   master_direction_id?: string;
   default_pool?: string;
+  manager_settings?: LeaderSettings;
   escalation_targets?: string[];
   kb_slug?: string;
   signals: ProjectSignals;
+}
+
+export interface LeaderSettings {
+  machine_id?: string;
+  cwd?: string;
+  launcher?: string;
+  model?: string;
+  effort?: string;
+  pool_id?: string;
+}
+
+export interface UnsortedLeader {
+  manager?: ProjectManager;
+  manager_settings?: LeaderSettings;
 }
 
 export type ProjectManagerState = "running" | "hibernated" | "not_started" | "needs_device" | "offline";
@@ -186,7 +201,7 @@ export interface ProjectAssignment {
   updated_at: string;
 }
 
-export interface ProjectAssignmentPage {
+export interface ProjectAssignmentPage extends UnsortedLeader {
   assignments: ProjectAssignment[];
   next_cursor?: string;
 }
@@ -583,7 +598,14 @@ export async function listUnsortedAssignments(
     `/projects/unsorted${assignmentQuery(params)}`,
     withProjectManager(opts),
   );
-  return { assignments: res.assignments ?? [], next_cursor: res.next_cursor };
+  return { ...res, assignments: res.assignments ?? [] };
+}
+
+export async function updateUnsortedLeaderSettings(settings: LeaderSettings): Promise<UnsortedLeader> {
+  return api<UnsortedLeader>(
+    "/projects/unsorted",
+    withProjectManager({ method: "PUT", json: { manager_settings: settings } }),
+  );
 }
 
 export async function getProjectAssignment(

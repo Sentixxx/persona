@@ -1,7 +1,6 @@
 package assistant
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"net/http"
@@ -19,16 +18,19 @@ import (
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
-func (s *Service) legacyProjectManagerLive(ctx context.Context, node proto.SessionTreeNode, p assistantwire.ProjectRecord) bool {
-	handle := p.MasterDirectionID.String()
-	if handle == "" || handle == node.SessionID || handle != node.ResumeHandle || !node.HibernatedAt.IsZero() {
+func (s *Service) boundProjectManagerLive(ctx context.Context, node proto.SessionTreeNode) bool {
+	handle := node.ResumeHandle
+	if handle == "" || !node.HibernatedAt.IsZero() {
 		return false
 	}
 	live, found := s.sessionTreeLiveSession(ctx, sessiontree.RuntimeMachine(node), handle)
-	return found && !live.IsDeleted() && !live.Archived && live.Status != proto.StatusOffline && !stoppedAgent(live)
+	return found && live.Assistant && !live.IsDeleted() && !live.Archived && live.Status != proto.StatusOffline && !stoppedAgent(live)
 }
 
 func (s *Service) projectManagerRecord(ctx context.Context, p assistantwire.ProjectRecord) assistantwire.ProjectRecord {
+	if p.ManagerSettings == nil {
+		p.ManagerSettings = &assistantwire.LeaderSettings{}
+	}
 	key := projectNodeKey(p.NodeKey)
 	manager := &assistantwire.ProjectManager{DirectionID: p.MasterDirectionID, Name: p.Name, State: assistantwire.ProjectManagerNeedsDevice}
 	p.Manager = manager
@@ -36,8 +38,14 @@ func (s *Service) projectManagerRecord(ctx context.Context, p assistantwire.Proj
 	if err != nil || node == nil {
 		return p
 	}
-	machine := sessiontree.RuntimeMachine(*node)
+	machine := s.projectManagerMachine(ctx, p, *node)
+	if machine == "assistant" {
+		machine = ""
+	}
 	if machine == "" {
+		if retiredProject(p) {
+			manager.State = assistantwire.ProjectManagerHibernated
+		}
 		return p
 	}
 	manager.MachineID = wireids.MachineID(machine)
@@ -47,27 +55,22 @@ func (s *Service) projectManagerRecord(ctx context.Context, p assistantwire.Proj
 		manager.State = assistantwire.ProjectManagerHibernated
 	case !s.projectManagerReachable(ctx, machine):
 		manager.State = assistantwire.ProjectManagerOffline
-	case node.ResumeHandle == "":
+	case node.ResumeHandle == "" || node.Hibernating:
 		manager.State = assistantwire.ProjectManagerNotStarted
-	case node.Hibernated && !s.legacyProjectManagerLive(ctx, *node, p):
+	case node.Hibernated && !s.boundProjectManagerLive(ctx, *node):
 		manager.State = assistantwire.ProjectManagerHibernated
 	default:
 		manager.State = assistantwire.ProjectManagerRunning
-		if ops, err := s.sessionTreeStore().SessionTreeLaunches(ctx, ""); err == nil {
-			for _, op := range ops {
-				if op.MachineID.String() == node.MachineID && op.SessionID.String() == node.SessionID {
-					manager.State = assistantwire.ProjectManagerNotStarted
-					manager.SessionID = ""
-					return p
-				}
-			}
-		}
 		p.ManagerSessionID = manager.SessionID
 	}
 	return p
 }
 
 func (s *Service) openProjectManager(w http.ResponseWriter, r *http.Request) {
+	if r.PathValue("id") == "unsorted" {
+		s.openUnsortedLeader(w, r)
+		return
+	}
 	ctx := r.Context()
 	p, err := s.projectStore().GetProject(ctx, assistantwire.ProjectID(r.PathValue("id")))
 	if err != nil {
@@ -93,6 +96,9 @@ func (s *Service) openProjectManager(w http.ResponseWriter, r *http.Request) {
 			s.writeProjectStoreError(w, err)
 		}
 		return
+	}
+	if current, err := s.activeProjectForNode(ctx, n); err == nil {
+		p.Manager.DirectionID = current.MasterDirectionID
 	}
 	p.Manager.State = assistantwire.ProjectManagerRunning
 	p.Manager.MachineID = wireids.MachineID(sessiontree.RuntimeMachine(n))
@@ -214,88 +220,17 @@ func (s *Service) activateProject(ctx context.Context, p assistantwire.ProjectRe
 	return s.SessionTreeResume(ctx, proto.SessionTreeResumeRequest{Machine: key.MachineID, Session: key.SessionID})
 }
 
-func (s *Service) requireActiveProjectNode(ctx context.Context, node proto.SessionTreeNode) error {
+func (s *Service) activeProjectForNode(ctx context.Context, node proto.SessionTreeNode) (assistantwire.ProjectRecord, error) {
 	projects, err := s.projectStore().ListProjects(ctx)
 	if err != nil {
-		return err
+		return assistantwire.ProjectRecord{}, err
 	}
 	for _, p := range projects {
 		if p.NodeKey == string(node.EntityRef()) && p.Status == "active" {
-			return nil
+			return p, nil
 		}
 	}
-	return sessiontree.ErrInvalidState
-}
-
-func (s *Service) projectManagerLaunchState(ctx context.Context, node proto.SessionTreeNode) (proto.SessionTreeNode, error) {
-	ops, err := s.sessionTreeStore().SessionTreeLaunches(ctx, "")
-	if err != nil {
-		return proto.SessionTreeNode{}, err
-	}
-	for _, op := range ops {
-		if op.MachineID.String() == node.MachineID && op.SessionID.String() == node.SessionID {
-			n, _, err := s.sessionTreeLaunchResult(ctx, op.OperationID)
-			return n, err
-		}
-	}
-	return node, nil
-}
-
-func (s *Service) projectManagerPool(ctx context.Context, machine Device, node proto.SessionTreeNode) (*proto.ExecutionPoolResolveResult, error) {
-	st := s.sessionTreeStore()
-	nodes, err := st.SessionTreeListByRoot(ctx, node.RootMachineID, node.RootSessionID)
-	if err != nil {
-		return nil, err
-	}
-	effectivePool := sessiontree.ResolveEffectivePool(nodes, sessiontree.KeyOf(node), node.DefaultPool)
-	var pool *proto.ExecutionPoolResolveResult
-	if effectivePool != "" {
-		if _, found := s.lookupEffectivePool(ctx, effectivePool); found {
-			res, err := s.resolveExecutionPool(ctx, proto.ExecutionPoolResolveRequest{
-				Pool: effectivePool, StickyMachine: machine.ID, AllowedMachines: []string{machine.ID},
-			}, s.lang(ctx))
-			if err != nil {
-				return nil, err
-			}
-			if res.Kind == proto.ExecutionPoolNode {
-				if res.Saturated || res.Verdict.Level == proto.CombinationBlocked || res.Machine != machine.ID {
-					return nil, sessiontree.ErrConcurrencyExceeded
-				}
-				pool = &res
-			}
-		}
-	}
-	return pool, nil
-}
-
-func (s *Service) launchDormantProject(ctx context.Context, machine Device, node proto.SessionTreeNode) (proto.SessionTreeNode, error) {
-	pool, err := s.projectManagerPool(ctx, machine, node)
-	if err != nil {
-		return proto.SessionTreeNode{}, err
-	}
-	st := s.sessionTreeStore()
-	target := newStartSessionID()
-	res := assistantwire.SessionTreeLaunchReservation{
-		OperationID: sessionTreeOperationID(node.MachineID, node.SessionID, target),
-		Target:      wireids.SessionID(target), Brief: node.Description,
-	}
-	claimed, err := st.SessionTreeClaimResume(ctx, node, s.sessionTreeRuntimeConfig(ctx).MaxLiveChildrenPerMachine, res)
-	if err != nil {
-		return proto.SessionTreeNode{}, err
-	}
-	planned := claimed
-	planned.Workspace.Path = cmp.Or(planned.Workspace.Path, machine.Home)
-	op := assistantwire.SessionTreeLaunchOperation{
-		OperationID: res.OperationID, MachineID: wireids.MachineID(node.MachineID), SessionID: wireids.SessionID(node.SessionID),
-		Target: res.Target, Phase: assistantwire.SessionTreeLaunchReserved,
-	}
-	started, err := s.dispatchReservedSessionTreeLaunch(ctx, machine, claimed, planned, proto.SessionTreeSpawnRequest{}, pool, op)
-	if err != nil {
-		return proto.SessionTreeNode{}, err
-	}
-	s.syncSessionTreeFoldLink(started)
-	s.broadcastSessionTreeChanged(ctx)
-	return started, nil
+	return assistantwire.ProjectRecord{}, sessiontree.ErrInvalidState
 }
 
 // deliverProjectReport sends a recorded report to the closest project manager.
@@ -303,15 +238,27 @@ func (s *Service) deliverProjectReport(ctx context.Context, child proto.SessionT
 	if ev.Kind != proto.SessionTreeEventReport && ev.Kind != proto.SessionTreeEventErrorFinal {
 		return false
 	}
-	project, err := s.projectReportDestination(ctx, child)
+	target, err := s.resolveTargetSession(ctx, deliverySubject{Kind: deliveryReport,
+		Source: SessionRef{MachineID: child.MachineID, SessionID: child.SessionID}, Tree: &child}, false)
 	if err != nil {
 		s.logf("project report route: %v", err)
 		return true
 	}
-	if project.ProjectID == "" {
+	if target.Project.ProjectID == "" {
+		if (target.Routed || ev.Kind == proto.SessionTreeEventReport) && target.SessionID != "" && child.TodoID == "" {
+			target, err = s.resolveTargetSession(ctx, deliverySubject{Kind: deliveryReport,
+				Source: SessionRef{MachineID: child.MachineID, SessionID: child.SessionID}, Tree: &child}, true)
+			if err == nil {
+				err = s.sendAgentEventText(ctx, target.MachineID, target.SessionID, "tree-report:"+ev.EventKey, text)
+			}
+			if err != nil {
+				s.logf("tree report delivery %s: %v", child.EntityRef(), err)
+			}
+			return true
+		}
 		return false
 	}
-	s.sendProjectReport(ctx, child, project, ev, text)
+	s.sendProjectReport(ctx, child, target.Project, ev, text)
 	return true
 }
 

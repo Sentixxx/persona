@@ -300,7 +300,7 @@ func (n *Node) codexAssistantsAtRestIn(seen map[string]bool, pass *codexListPass
 	n.state.mu.Lock()
 	cwds := map[string]string{}
 	for id, st := range n.state.Sessions {
-		if !seen[id] && validID(id) && identity.IsAssistantDir(st.Cwd) {
+		if !seen[id] && validID(id) && (identity.IsAssistantDir(st.Cwd) || st.AssistantStartID != "") {
 			cwds[id] = st.Cwd
 		}
 	}

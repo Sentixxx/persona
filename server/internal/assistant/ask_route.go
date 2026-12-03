@@ -1,6 +1,7 @@
 package assistant
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -441,7 +442,7 @@ func (s *Service) askLadder(ctx context.Context, ix proto.Interaction) (ladder [
 			ok = len(ladder) > 0
 		}
 	}()
-	if cfg.supervisorConversation(sid) {
+	if cfg.supervisorConversation(sid) || s.isLeader(ctx, sid) {
 		if !routable(ix) || !s.internalCard(ix) || s.ownerStartedSupervisorPermission(ctx, ix) {
 			return nil, "", "", false
 		}
@@ -470,32 +471,32 @@ func (s *Service) askLadder(ctx context.Context, ix proto.Interaction) (ladder [
 	if t.Supervision.state(t) == reviewNeedsUser && !t.Supervision.assigned() {
 		return nil, "", "", false
 	}
-	lead := s.effectiveSupervisor(ctx, cfg, t)
-	if s.agentSupervised(t) {
-		if ix.Kind != proto.IxScreen {
-			return nil, "", "", false
-		}
-		lead, _ = s.supervisorAboveTask(ctx, t)
+	if s.agentSupervised(t) && ix.Kind != proto.IxScreen {
+		return nil, "", "", false
 	}
+	if ix.Kind == proto.IxScreen && (s.ixPolicy(ctx, ix).ConfirmOutbound || s.todoPolicy(ctx, t).ConfirmOutbound) {
+		return nil, "", "", false
+	}
+	target, err := s.resolveTargetSession(ctx, deliverySubject{Kind: deliveryCard, Source: SessionRef{MachineID: machine, SessionID: sid},
+		TodoID: t.ID, Review: true, Ladder: true, Screen: ix.Kind == proto.IxScreen}, true)
+	if err != nil || target.SessionID == "" {
+		return nil, "", "", false
+	}
+	lead := target.SessionID
+	home = cmp.Or(target.MachineID, home)
 	if ix.Kind == proto.IxScreen {
-		if s.ixPolicy(ctx, ix).ConfirmOutbound || s.todoPolicy(ctx, t).ConfirmOutbound {
-			return nil, "", "", false
-		}
-		if lead == "" || lead == cfg.Main {
-			lead = s.ownSupervisor(cfg)
-		}
 		// Side conversations supervise their own work too. Resolve the same
 		// destination as a supervision message when a runtime cannot receive it.
 		to := s.digestTarget(ctx, cfg, superviseSignal{Todo: t.ID, Kind: sigAsk, To: lead})
 		return []string{to}, t.ID, home, to != ""
 	}
-	if lead != cfg.Main && slices.Contains(cfg.Leaders, lead) {
+	if lead != cfg.Main && (target.Routed || s.isLeader(ctx, lead)) {
 		if t.Supervision.assigned() {
 			return []string{lead}, t.ID, home, true // only owner-decision escalations go to main
 		}
 		return []string{lead, cfg.Main}, t.ID, home, true
 	}
-	return []string{s.ownSupervisor(cfg)}, t.ID, home, true
+	return []string{lead}, t.ID, home, true
 }
 
 // routeAsk sends new card ix to its supervisor instead of the user (announce); false when it is not one to route.

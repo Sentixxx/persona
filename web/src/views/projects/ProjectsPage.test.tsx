@@ -852,3 +852,44 @@ describe("Project detail page and Move-to assignment API", () => {
     ).toBe("/machines");
   });
 });
+
+describe("Leader settings", () => {
+  it.each(["persona-web", "unsorted"])("uses the same settings editor for %s", async (id) => {
+    const manager = { direction_id: "direction", session_id: "manager-session", machine_id: "computer", name: "Lead", state: "running" };
+    const settings = { cwd: "~/source", launcher: "claude", model: "example-model", effort: "high", pool_id: "pool" };
+    const path = `/api/v1/projects/${id}`;
+    const fetchMock = vi.fn((input: string, init?: RequestInit) => {
+      const url = new URL(input, "http://hub.example.com");
+      if (url.pathname === path) {
+        const manager_settings = init?.method === "PUT"
+          ? JSON.parse(String(init.body)).manager_settings
+          : settings;
+        const leader = { manager, manager_settings };
+        return jsonResponse(id === "unsorted" ? { assignments: [], ...leader } : { ...SAMPLE_PROJECTS[0], ...leader });
+      }
+      if (url.pathname === "/api/v1/projects") return jsonResponse({ projects: SAMPLE_PROJECTS });
+      return jsonResponse({ assignments: [] });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    act(() => root.render(<ProjectsPage id={id} onToggleSidebar={() => {}} />));
+    await flush();
+    const section = host.querySelector("[data-project-manager]");
+    expect(section?.textContent).toContain("~/source");
+    expect(section?.textContent).toContain("example-model");
+    expect(section?.querySelector("a")?.getAttribute("href")).toBe("/s/computer/manager-session");
+    const edit = [...section!.querySelectorAll("button")].find((button) => button.textContent === t("projects.manager_edit"));
+    act(() => edit?.click());
+    await flush();
+    const dialog = document.querySelector('[role="dialog"]');
+    expect(dialog?.querySelector<HTMLInputElement>("input")?.value).toBe("~/source");
+    const save = [...dialog!.querySelectorAll("button")].find((button) => button.textContent === t("projects.save_action"));
+    act(() => save?.click());
+    await flush();
+    expect(fetchMock.mock.calls).toContainEqual([
+      path,
+      expect.objectContaining({ method: "PUT", body: expect.any(String) }),
+    ]);
+    const [, init] = fetchMock.mock.calls.find(([url, init]) => url === path && init?.method === "PUT")!;
+    expect(JSON.parse(String(init?.body)).manager_settings).toEqual(settings);
+  });
+});

@@ -1,0 +1,139 @@
+package assistant
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"net/http"
+
+	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
+)
+
+func (s *Service) unsortedLeader(ctx context.Context) (*assistantwire.ProjectManager, *assistantwire.LeaderSettings, error) {
+	id, err := s.projectStore().UnsortedProjectManager(ctx)
+	if err != nil || id == "" {
+		return nil, nil, err
+	}
+	d, _, loaded := s.directionSnapshot(ctx, id)
+	if !loaded {
+		return nil, nil, errDirectionUnavailable
+	}
+	cfg := s.settings(ctx)
+	machine := cmp.Or(d.MachineID, cfg.MachineID, cfg.mainRouteMachine())
+	session := cmp.Or(d.SessionID, id)
+	live, exists := s.sessionTreeLiveSession(ctx, machine, session)
+	state := assistantwire.ProjectManagerHibernated
+	switch {
+	case machine == "":
+		state = assistantwire.ProjectManagerNeedsDevice
+	case !s.projectManagerReachable(ctx, machine):
+		state = assistantwire.ProjectManagerOffline
+	case exists && live.Assistant && !live.IsDeleted() && !live.Archived && live.Status != proto.StatusOffline && !stoppedAgent(live):
+		state = assistantwire.ProjectManagerRunning
+	}
+	settings := d.Settings
+	if settings == nil {
+		settings = &assistantwire.LeaderSettings{}
+	}
+	return &assistantwire.ProjectManager{
+		DirectionID: wireids.ConversationID(id), Name: d.Name, MachineID: wireids.MachineID(machine),
+		SessionID: wireids.SessionID(session), State: state,
+	}, settings, nil
+}
+
+func (s *Service) updateUnsortedLeader(w http.ResponseWriter, r *http.Request, settings *assistantwire.LeaderSettings) {
+	settings, err := normalizeLeaderSettings(settings)
+	if err != nil || settings == nil {
+		apierr.Write(w, http.StatusBadRequest, cmp.Or(err, i18n.Err("project.invalid_input")))
+		return
+	}
+	ctx := r.Context()
+	s.sessionTreeRT.lifecycle.Lock()
+	defer s.sessionTreeRT.lifecycle.Unlock()
+	manager, _, err := s.unsortedLeader(ctx)
+	if err == nil && manager == nil {
+		err = db.ErrProjectNotFound
+	}
+	if err == nil {
+		err = s.saveLeaderSettings(ctx, manager.DirectionID.String(), settings)
+	}
+	if err != nil {
+		s.writeProjectStoreError(w, err)
+		return
+	}
+	apierr.WriteJSON(w, map[string]any{"manager": manager, "manager_settings": settings})
+}
+
+func (s *Service) saveLeaderSettings(ctx context.Context, id string, settings *assistantwire.LeaderSettings) error {
+	b := &s.directions
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !s.directionsLocked(ctx) {
+		return errDirectionUnavailable
+	}
+	old := b.m[id]
+	if old == nil || old.Outside != nil {
+		return db.ErrProjectNotFound
+	}
+	next := *old
+	next.Settings = settings
+	b.m[id] = &next
+	if err := s.saveDirectionsCheckedLocked(ctx); err != nil {
+		b.m[id] = old
+		return err
+	}
+	return nil
+}
+
+func (s *Service) openUnsortedLeader(w http.ResponseWriter, r *http.Request) {
+	manager, err := s.wakeUnsortedLeader(r.Context())
+	if errors.Is(err, apierr.ErrOffline) {
+		writeProjectManagerState(w, http.StatusServiceUnavailable, assistantwire.ProjectManagerOffline, i18n.Err("assistant-todos.machine_offline"))
+		return
+	}
+	if err != nil {
+		s.writeProjectStoreError(w, err)
+		return
+	}
+	apierr.WriteJSON(w, manager)
+}
+
+func (s *Service) wakeUnsortedLeader(ctx context.Context) (*assistantwire.ProjectManager, error) {
+	s.sessionTreeRT.lifecycle.Lock()
+	defer s.sessionTreeRT.lifecycle.Unlock()
+	manager, settings, err := s.unsortedLeader(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if manager == nil {
+		return nil, db.ErrProjectNotFound
+	}
+	if manager.State == assistantwire.ProjectManagerRunning {
+		return manager, nil
+	}
+	overrides := *settings
+	machineID := s.canonical(cmp.Or(overrides.MachineID.String(), manager.MachineID.String()))
+	machine, ok := s.sessionTreeDevice(ctx, machineID)
+	if !ok || !machine.Reachable {
+		return nil, apierr.ErrOffline
+	}
+	id, handle := manager.DirectionID.String(), manager.SessionID.String()
+	if machine.ID != manager.MachineID.String() {
+		handle = ""
+	}
+	cwd := proto.ExpandHome(cmp.Or(overrides.Cwd, machine.Home), machine.Home)
+	sess, err := s.startLeaderConversation(ctx, overrides, machine.ID, cwd, leaderPlacementStartID(id, machine.ID, 0), handle, "")
+	if err == nil {
+		err = s.recordLeaderSession(ctx, id, sess)
+	}
+	if err != nil {
+		return nil, err
+	}
+	manager.MachineID, manager.SessionID, manager.State = wireids.MachineID(sess.MachineID), wireids.SessionID(sess.SessionID), assistantwire.ProjectManagerRunning
+	return manager, nil
+}

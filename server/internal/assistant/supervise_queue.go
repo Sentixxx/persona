@@ -226,7 +226,13 @@ func (s *Service) recheckDigestTo(ctx context.Context, cfg Settings, g supervise
 
 // recheckDigestTarget resolves the delivery conversation for the supervisor preserved by recheckDigestTo.
 func (s *Service) recheckDigestTarget(ctx context.Context, cfg Settings, g superviseSignal) string {
-	return s.digestConversation(ctx, cfg, g, s.recheckDigestTo(ctx, cfg, g))
+	subject := superviseDeliverySubject(g)
+	subject.Queued, subject.Settings = true, &cfg
+	target, err := s.resolveTargetSession(ctx, subject, false)
+	if err != nil {
+		return ""
+	}
+	return target.SessionID
 }
 
 // queuedDigestTarget is the conversation signal g of msg, queued for conversation to, belongs in now. An Outbox-owned

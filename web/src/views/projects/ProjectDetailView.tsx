@@ -20,7 +20,12 @@ import {
   openProjectManager,
   projectManagerRoute,
   rulesForProject,
+  updateProject,
+  updateUnsortedLeaderSettings,
+  type LeaderSettings,
   type ProjectAssignment,
+  type ProjectManager,
+  type UnsortedLeader,
   type ProjectRecord,
   type ProjectRule,
   type ProjectRuleWarning,
@@ -36,7 +41,7 @@ import { conversationTitle } from "../assistant/conversations";
 import { Empty, Tag } from "../assistant/parts";
 import { Pill } from "../settings/SettingsParts";
 import { MemberRow, type ResolvedSubject } from "./MemberRow";
-import { ProjectFormDialog } from "./ProjectFormDialog";
+import { LeaderSettingsDialog, ProjectFormDialog } from "./ProjectFormDialog";
 import { statusLabel, statusTone } from "./ProjectsListView";
 import {
   formatRuleWarning,
@@ -101,7 +106,7 @@ function managerStateLabel(state: string): string {
   }
 }
 
-export interface UnsortedSnapshot {
+export interface UnsortedSnapshot extends UnsortedLeader {
   projects: ProjectRecord[];
   assignments: ProjectAssignment[];
   resolvedMap?: Record<string, ResolvedSubject>;
@@ -196,7 +201,6 @@ export function ProjectDetailView({
   const [movingKey, setMovingKey] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
   const [addingRule, setAddingRule] = useState(false);
-  const [openingManager, setOpeningManager] = useState(false);
   const [confirmArchive, setConfirmArchive] = useState(false);
   const [archiving, setArchiving] = useState(false);
   const seq = useRef(0);
@@ -315,22 +319,6 @@ export function ProjectDetailView({
     }
   };
 
-  const handleOpenManager = async () => {
-    if (!project || openingManager) return;
-    setOpeningManager(true);
-    try {
-      const res = await openProjectManager(project.id);
-      const opened = extractOpenedManager(res, project.manager);
-      setProject((prev) => (prev ? { ...prev, manager: opened } : prev));
-      const dest = projectManagerRoute(opened, ownerManager);
-      if (dest) navigate(dest);
-    } catch (err) {
-      toast(errorText(err), "error");
-    } finally {
-      setOpeningManager(false);
-    }
-  };
-
   const targetingRules = useMemo(
     () => (project ? rulesForProject(allRules, project) : []),
     [allRules, project],
@@ -357,7 +345,6 @@ export function ProjectDetailView({
     ? { name: "persona" as const, sid: project.master_direction_id, ...(ownerManager ? { manager: ownerManager } : {}) }
     : null;
   const boundManager = project?.manager;
-  const machinesRoute = { name: "machines" as const };
   const currentTab = tabs[activeTab];
   const backRoute = { name: "projects" as const };
 
@@ -441,58 +428,7 @@ export function ProjectDetailView({
                   </div>
                 )}
 
-                {boundManager ? (
-                  <div
-                    data-project-manager
-                    data-manager-state={boundManager.state}
-                    className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-3"
-                  >
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="inline-flex items-center gap-1.5 text-[12px] text-ink-3">
-                          <Icon name="spark" size={12} className="text-accent-ink" />
-                          <span>{t("projects.manager_label")}</span>
-                        </span>
-                        <span data-project-manager-name className="truncate text-[13.5px] font-medium text-ink">
-                          {boundManager.name || t("projects.manager_default_name", { name: project.name })}
-                        </span>
-                        <Pill tone={managerStateTone(boundManager.state)}>
-                          {managerStateLabel(boundManager.state)}
-                        </Pill>
-                      </div>
-                      {boundManager.state === "needs_device" && (
-                        <p className="text-[12px] leading-relaxed text-orange">
-                          {t("projects.manager_needs_device_hint")}
-                        </p>
-                      )}
-                    </div>
-
-                    {boundManager.state === "needs_device" ? (
-                      <a
-                        href={href(machinesRoute)}
-                        onClick={(e) => onLinkClick(e, machinesRoute)}
-                        data-project-manager-machines-link
-                        className="touch-hit inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-control bg-orange-tint px-3 text-[12.5px] font-medium text-orange transition-colors hover:bg-hover"
-                      >
-                        <Icon name="machine" size={13} />
-                        <span>{t("projects.manager_choose_device")}</span>
-                        <Icon name="arrowUpRight" size={12} />
-                      </a>
-                    ) : (
-                      <Button
-                        size="sm"
-                        tone="secondary"
-                        icon="arrowUpRight"
-                        busy={openingManager}
-                        testId="project-manager-open"
-                        className="shrink-0 whitespace-nowrap"
-                        onClick={() => void handleOpenManager()}
-                      >
-                        {t("projects.manager_open")}
-                      </Button>
-                    )}
-                  </div>
-                ) : masterRoute ? (
+                {!boundManager && masterRoute && (
                   <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-line pt-3">
                     <span className="text-[12px] text-ink-3">{t("projects.master_label")}</span>
                     <a
@@ -506,8 +442,26 @@ export function ProjectDetailView({
                       <Icon name="arrowUpRight" size={12} />
                     </a>
                   </div>
-                ) : null}
+                )}
               </section>
+
+              {boundManager && (
+                <LeaderSection
+                  id={project.id}
+                  manager={boundManager}
+                  name={project.name}
+                  settings={project.manager_settings}
+                  machines={machines}
+                  canOpen={project.status === "active"}
+                  canEdit={project.status !== "archived" && project.status !== "merged"}
+                  onOpened={(opened) => setProject((current) => current ? { ...current, manager: opened } : current)}
+                  onSave={async (settings) => {
+                    const updated = await updateProject(project.id, { ...project, manager_settings: settings });
+                    setProject(updated);
+                    setProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+                  }}
+                />
+              )}
 
               <section aria-label={t("projects.rules_section")} data-project-rules-section>
                 <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 px-1">
@@ -759,6 +713,106 @@ export function ProjectDetailView({
   );
 }
 
+function LeaderSection({
+  id,
+  manager,
+  name,
+  settings,
+  machines,
+  canOpen = true,
+  canEdit = true,
+  onOpened,
+  onSave,
+}: {
+  id: string;
+  manager: ProjectManager;
+  name: string;
+  settings?: LeaderSettings;
+  machines: Machine[];
+  canOpen?: boolean;
+  canEdit?: boolean;
+  onOpened: (manager: ProjectManager) => void;
+  onSave: (settings: LeaderSettings) => Promise<void>;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [opening, setOpening] = useState(false);
+  const shownManager = useShownManager();
+  const ownerManager = otherManager(shownManager);
+  const leaderMachines = machines.filter((machine) => sameManager(machine.manager, shownManager));
+  const route = manager.session_id ? projectManagerRoute(manager, ownerManager) : null;
+  const machinesRoute = { name: "machines" as const };
+  const leaderName = manager.name || name;
+  const open = async () => {
+    if (opening) return;
+    setOpening(true);
+    try {
+      const opened = extractOpenedManager(await openProjectManager(id), manager);
+      onOpened(opened);
+      const destination = projectManagerRoute(opened, ownerManager);
+      if (destination) navigate(destination);
+    } catch (err) {
+      toast(errorText(err), "error");
+    } finally {
+      setOpening(false);
+    }
+  };
+
+  const fields = settings && [
+    [t("projects.manager_machine"), settings.machine_id
+      ? resolveMachineLabel(settings.machine_id, leaderMachines)
+      : manager.machine_id
+        ? resolveMachineLabel(manager.machine_id, leaderMachines)
+        : t("projects.manager_default_machine")],
+    [t("projects.manager_cwd"), settings.cwd || t(id === "unsorted" ? "projects.manager_default_home" : "projects.manager_default_cwd")],
+    [t("projects.manager_launcher"), settings.launcher || t("projects.manager_default_model")],
+    [t("projects.manager_model"), settings.model || t("projects.manager_default_model")],
+    [t("projects.manager_effort"), settings.effort || t("projects.manager_default_model")],
+    [t("projects.manager_pool"), settings.pool_id || t("projects.manager_default_pool")],
+  ];
+  return (
+    <section aria-label={t("projects.manager_section")} data-project-manager data-manager-state={manager.state}
+      className="space-y-3 rounded-card bg-surface p-4 shadow-card sm:p-5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0 space-y-1">
+          <h2 className="text-[12px] font-medium text-ink-3">{t("projects.manager_section")}</h2>
+          <div className="flex flex-wrap items-center gap-2">
+            <span data-project-manager-name className="break-words font-medium text-ink">
+              {route ? <a href={href(route)} onClick={(event) => onLinkClick(event, route)} className="text-accent-ink hover:underline">{leaderName}</a> : leaderName}
+            </span>
+            <Pill tone={managerStateTone(manager.state)}>{managerStateLabel(manager.state)}</Pill>
+          </div>
+          {manager.state === "needs_device" && <p className="text-[12px] text-orange">{t("projects.manager_needs_device_hint")}</p>}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {settings && canEdit && <Button tone="quiet" size="sm" onClick={() => setEditing(true)}>{t("projects.manager_edit")}</Button>}
+          {canOpen && (manager.state === "needs_device" ? (
+            <a href={href(machinesRoute)} onClick={(event) => onLinkClick(event, machinesRoute)} data-project-manager-machines-link
+              className="touch-hit inline-flex items-center gap-1.5 text-accent-ink">
+              <Icon name="machine" size={13} />
+              {t("projects.manager_choose_device")}
+            </a>
+          ) : (
+            <Button size="sm" tone="secondary" icon="arrowUpRight" busy={opening} testId="project-manager-open" onClick={() => void open()}>
+              {t("projects.manager_open")}
+            </Button>
+          ))}
+        </div>
+      </div>
+      {fields && (
+        <dl className="grid grid-cols-2 gap-x-4 gap-y-2 border-t border-line pt-3 text-[12.5px]">
+          {fields.map(([label, value]) => (
+            <div key={label} className="min-w-0">
+              <dt className="text-ink-3">{label}</dt>
+              <dd className="break-words text-ink">{value}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      {editing && settings && <LeaderSettingsDialog settings={settings} machines={leaderMachines} onClose={() => setEditing(false)} onSave={onSave} />}
+    </section>
+  );
+}
+
 function initialUnsortedTabs(initialData?: UnsortedSnapshot): Record<MemberTab, TabPageState> {
   if (!initialData) {
     return { session: EMPTY_TAB, todo: EMPTY_TAB, inbox_item: EMPTY_TAB };
@@ -782,6 +836,8 @@ export function UnsortedView({
   initialData?: UnsortedSnapshot;
 }) {
   const [projects, setProjects] = useState<ProjectRecord[]>(() => initialData?.projects ?? []);
+  const [leader, setLeader] = useState<UnsortedLeader>(() => initialData ?? {});
+  const machines = useStore((state) => state.machines);
   const [tabs, setTabs] = useState<Record<MemberTab, TabPageState>>(() => initialUnsortedTabs(initialData));
   const [loaded, setLoaded] = useState(() => Boolean(initialData));
   const [activeTab, setActiveTab] = useState<UnsortedTab>("all");
@@ -807,6 +863,7 @@ export function UnsortedView({
       ]);
       if (mine !== seq.current) return;
       setProjects(all);
+      setLeader({ manager: sessionsPage.manager, manager_settings: sessionsPage.manager_settings });
       setTabs({
         session: { items: sessionsPage.assignments, nextCursor: sessionsPage.next_cursor, loaded: true, loadingMore: false },
         todo: { items: todosPage.assignments, nextCursor: todosPage.next_cursor, loaded: true, loadingMore: false },
@@ -932,6 +989,17 @@ export function UnsortedView({
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
         <div className="mx-auto max-w-[820px] space-y-5 px-4 py-6 sm:px-6">
           <p className="text-[13px] leading-relaxed text-ink-2">{t("projects.unsorted_page_hint")}</p>
+          {leader.manager && (
+            <LeaderSection
+              id="unsorted"
+              manager={leader.manager}
+              name={t("projects.unsorted_title")}
+              settings={leader.manager_settings}
+              machines={machines}
+              onOpened={(manager) => setLeader((previous) => ({ ...previous, manager }))}
+              onSave={async (settings) => setLeader(await updateUnsortedLeaderSettings(settings))}
+            />
+          )}
 
           {error && !loaded ? (
             <ListError text={t("projects.unsorted_load_failed", { error })} onRetry={() => void load()} />

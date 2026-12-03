@@ -21,11 +21,7 @@ import (
 
 // isLeader: conversation id is one the user made a leader (Settings.Leaders), and not the main conversation.
 func (s *Service) isLeader(ctx context.Context, id string) bool {
-	if id == "" {
-		return false
-	}
-	cfg := s.settings(ctx)
-	return id != cfg.Main && slices.Contains(cfg.Leaders, id)
+	return id != "" && s.leaderDirectionID(ctx, s.settings(ctx), id) != ""
 }
 
 // validateSupervisorLead checks a chosen direction against its stored identity. A real leader can be offline.
@@ -55,8 +51,8 @@ func (s *Service) defaultPlanSupervisor(ctx context.Context, conversation, paren
 	if parent != "" || conversation == "" {
 		return "", false
 	}
-	if s.isLeader(ctx, conversation) {
-		return conversation, true
+	if lead := s.leaderDirectionID(ctx, s.settings(ctx), conversation); lead != "" {
+		return lead, true
 	}
 	if _, reports := s.reporterOf(ctx, conversation); reports {
 		return "", false
@@ -386,7 +382,17 @@ func (s *Service) digestConversation(ctx context.Context, cfg Settings, g superv
 
 // digestTarget resolves the delivery conversation for a new signal.
 func (s *Service) digestTarget(ctx context.Context, cfg Settings, g superviseSignal) string {
-	return s.digestConversation(ctx, cfg, g, s.digestTo(ctx, cfg, g))
+	subject := superviseDeliverySubject(g)
+	subject.Settings = &cfg
+	target, err := s.resolveTargetSession(ctx, subject, false)
+	if err != nil {
+		s.logf("supervision target %s: %v", g.Todo, err)
+	}
+	return target.SessionID
+}
+
+func superviseDeliverySubject(g superviseSignal) deliverySubject {
+	return deliverySubject{Kind: deliverySupervision, Source: SessionRef{MachineID: g.Machine, SessionID: g.Session}, TodoID: g.Todo, Signal: &g}
 }
 
 // escalatedIn: one of the entries is a leader's needs_user.
@@ -503,11 +509,10 @@ func (s *Service) leadersChange(ctx context.Context, cfg Settings, in []string) 
 		}}, nil
 }
 
-// leaderList is in as assistant.leaders would keep it with settings cfg: trimmed, without blanks or repeats, each a
-// Persona conversation on the assistant's machine other than the main one and the background supervisor, at most
-// leadersMost.
+// leaderList keeps registered leaders and validates newly added conversations on the Assistant's computer.
 func (s *Service) leaderList(ctx context.Context, cfg Settings, in []string) ([]string, error) {
 	list := []string{}
+	added := false
 	for _, id := range in {
 		id = strings.TrimSpace(id)
 		if id == "" || slices.Contains(list, id) {
@@ -519,16 +524,22 @@ func (s *Service) leaderList(ctx context.Context, cfg Settings, in []string) ([]
 		if id == cfg.BackgroundSupervisor {
 			return nil, errors.New("the background supervisor is built in and follows up the tasks no leader supervises: a leader is another side conversation")
 		}
+		if slices.Contains(cfg.Leaders, id) {
+			list = append(list, id)
+			continue
+		}
 		if d := s.directionOf(id); d != nil && d.Outside != nil {
-			list = append(list, id) // a created conversationless direction survives whole-list edits
+			list = append(list, id)
+			added = true
 			continue
 		}
 		if c, ok := s.session(ctx, cfg.MachineID, id); !ok || !c.Assistant {
 			return nil, fmt.Errorf("%s is not a Persona conversation on the assistant's machine (conversations_list has their ids)", id)
 		}
 		list = append(list, id)
+		added = true
 	}
-	if len(list) > leadersMost {
+	if added && len(list) > leadersMost {
 		return nil, fmt.Errorf("at most %d leader conversations", leadersMost)
 	}
 	return list, nil

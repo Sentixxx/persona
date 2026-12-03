@@ -1,6 +1,7 @@
 package assistant
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -772,6 +773,9 @@ func (s *Service) owner(ctx context.Context) string {
 
 // hello is the hub's answer to manager.hello (Hub.Hello); an error leaves it empty.
 func (s *Service) hello(ctx context.Context) Hello {
+	if s.hub == nil {
+		return Hello{}
+	}
 	h, err := s.hub.Hello(ctx)
 	if err != nil {
 		s.logf("assistant: hello: %v", err)
@@ -1206,6 +1210,9 @@ func (s *Service) conversationEvent(ctx context.Context, conversation string, ev
 }
 
 func (s *Service) broadcastEvent(ctx context.Context, ev any) {
+	if s.hub == nil {
+		return
+	}
 	raw, err := json.Marshal(ev)
 	if err != nil {
 		return
@@ -1217,6 +1224,9 @@ func (s *Service) broadcastEvent(ctx context.Context, ev any) {
 
 // publish reports the whole snapshot (manager.snapshot) after a change; the hub shows it.
 func (s *Service) publish(ctx context.Context) {
+	if s.hub == nil {
+		return
+	}
 	s.pubMu.Lock()
 	snap := s.snapshot(ctx)
 	s.seq++
@@ -1284,18 +1294,26 @@ func (s *Service) snapshot(ctx context.Context) Snapshot {
 	snap.Partial = snap.Partial || !ok
 	leadersAt := cfg.MachineID // a leader conversation is on the assistant's machine
 	for id, d := range directions {
-		view(id, leadersAt).Direction = d
+		machine, session := leadersAt, id
+		if record := s.directionOf(id); record != nil {
+			machine, session = cmp.Or(record.MachineID, machine), cmp.Or(record.SessionID, session)
+		}
+		view(session, machine).Direction = d
 	}
 	if len(cfg.Leaders) > 0 {
 		// The same canonical name as the direction tree is the active conversation's
 		// identity on every client. Keep its stored ordinary title for when it ends.
 		names := s.directionSessionNames(ctx, cfg, titles)
 		for id, name := range names {
-			if d := s.directionOf(id); d != nil && d.Outside != nil {
-				continue // this is a direction, not a conversation to decorate
+			machine, session := leadersAt, id
+			if d := s.directionOf(id); d != nil {
+				if d.Outside != nil {
+					continue // this is a direction, not a conversation to decorate
+				}
+				machine, session = cmp.Or(d.MachineID, machine), cmp.Or(d.SessionID, session)
 			}
 			if name != "" {
-				view(id, leadersAt).Title = name
+				view(session, machine).Title = name
 			}
 		}
 	}

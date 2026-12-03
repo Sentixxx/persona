@@ -766,14 +766,14 @@ func (d *DB) SessionTreePatchRuntime(ctx context.Context, patch proto.SessionTre
 			    retry_count=$10, retry_after=$11, retry_anchor=$12,
 			    last_error=$13, last_error_kind=$14, final_failure_notified=$15,
 			    handover_artifact=$16, handover_pending=$17, handover_count=$18,
-			    predecessor_ref=$19, successor_ref=$20, updated_at=now()
+			    predecessor_ref=$19, successor_ref=$20, runtime_machine=$21, updated_at=now()
 			WHERE machine_id=$1 AND session_id=$2 RETURNING `+sessionTreeCols,
 			mid, sid, string(next.State), next.Workspace.Dirty, next.ArtifactSummary,
 			next.Hibernated, next.Hibernating, nullableTime(next.HibernatedAt), next.ResumeHandle,
 			next.RetryCount, nullableTime(next.RetryAfter), next.RetryAnchor,
 			next.LastError, next.LastErrorKind, next.FinalFailureNotified,
 			next.HandoverArtifact, next.HandoverPending, next.HandoverCount,
-			string(next.PredecessorRef), string(next.SuccessorRef)))
+			string(next.PredecessorRef), string(next.SuccessorRef), next.RuntimeMachine))
 		if err != nil {
 			return err
 		}

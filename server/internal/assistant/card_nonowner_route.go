@@ -5,41 +5,33 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"slices"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// nonOwnerCardTarget resolves who handles a non-six-class card instead of pushing it to the owner:
-// the task's supervisor when the session belongs to an open supervised to-do, otherwise the main
-// conversation (or the background supervisor when the main conversation itself raised the card).
-// An empty target means no conversation is configured. Standalone means the source session has no open to-do.
+// nonOwnerCardTarget is the card delivery adapter for callers that only need a session ID.
 func (s *Service) nonOwnerCardTarget(ctx context.Context, machine, sessionID string) (target string, standalone bool) {
-	cfg := s.settings(ctx)
-	if machine != "" && sessionID != "" && s.ensureTodosLoaded(ctx) == nil {
-		t, found := s.todoOfSession(ctx, s.canonical(machine), sessionID)
-		standalone = !found
-		if found && t.Supervision != nil {
-			switch t.Supervision.state(t) {
-			case reviewAccepted, reviewCancelled:
-			default:
-				if sup := s.cardSupervisor(ctx, cfg, t); sup != "" && sup != sessionID {
-					return sup, false
-				}
-			}
-		}
+	subject, standalone := s.cardDeliverySubject(ctx, deliveryCard, machine, sessionID)
+	to, err := s.resolveTargetSession(ctx, subject, true)
+	if err != nil {
+		s.logf("card target %s: %v", sessionID, err)
+		return "", standalone
 	}
-	if cfg.Main != "" && sessionID == cfg.Main && cfg.BackgroundSupervisor != "" && cfg.BackgroundSupervisor != cfg.Main {
-		return cfg.BackgroundSupervisor, false
+	return to.SessionID, standalone
+}
+
+func (s *Service) cardDeliverySubject(ctx context.Context, kind deliveryKind, machine, sessionID string) (deliverySubject, bool) {
+	subject := deliverySubject{Kind: kind, Source: SessionRef{MachineID: machine, SessionID: sessionID}, Review: true}
+	if machine == "" || sessionID == "" || s.ensureTodosLoaded(ctx) != nil {
+		return subject, false
 	}
-	if standalone && machine != "" && sessionID != "" {
-		if lead := s.routedMasterForSessionID(ctx, machine, sessionID); lead != "" && lead != sessionID {
-			return lead, true
-		}
+	t, found := s.todoOfSession(ctx, s.canonical(machine), sessionID)
+	if found {
+		subject.TodoID = t.ID
 	}
-	return cfg.Main, standalone
+	return subject, !found
 }
 
 // A private App-only card only needs to know whether a to-do owns the
@@ -71,32 +63,10 @@ func (s *Service) cardSupervisor(ctx context.Context, cfg Settings, t Todo) stri
 // owner: the supervisor of the task's originating session (if any), the originating leader/main
 // conversation itself, or the main conversation. Returns ("", false) when none is configured.
 func (s *Service) scheduleFailureTarget(ctx context.Context, t Task) (string, bool) {
-	cfg := s.settings(ctx)
-	if t.SessionID != "" {
-		machine := cmp.Or(t.MachineID, cfg.MachineID)
-		if machine != "" {
-			canon := machine
-			if s.devs != nil {
-				canon = s.devs.Canonical(machine)
-			}
-			if td, ok := s.todoOfSession(ctx, canon, t.SessionID); ok && td.Supervision != nil {
-				switch td.Supervision.state(td) {
-				case reviewAccepted, reviewCancelled:
-				default:
-					if sup := s.cardSupervisor(ctx, cfg, td); sup != "" {
-						return sup, true
-					}
-				}
-			}
-		}
-		if t.SessionID == cfg.Main || slices.Contains(cfg.Leaders, t.SessionID) {
-			return t.SessionID, true
-		}
-	}
-	if cfg.Main != "" {
-		return cfg.Main, true
-	}
-	return "", false
+	subject, _ := s.cardDeliverySubject(ctx, deliveryCard, cmp.Or(t.MachineID, s.settings(ctx).MachineID), t.SessionID)
+	subject.Review, subject.Scheduled = false, true
+	to, err := s.resolveTargetSession(ctx, subject, true)
+	return to.SessionID, err == nil && to.SessionID != ""
 }
 
 // handNonOwnerCard gives an internal decision an accountable reviewer and active,
@@ -108,7 +78,7 @@ func (s *Service) handNonOwnerCard(ix proto.Interaction) bool {
 	if ix.Private && !secretOrForm(ix) && ix.Kind == proto.IxPermission && s.inputCardSource(ix, false) == cardAgentPermission {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
-		if s.standaloneCardSession(ctx, ix.MachineID, ix.SessionID) && !s.settings(ctx).supervisorConversation(ix.SessionID) {
+		if s.standaloneCardSession(ctx, ix.MachineID, ix.SessionID) && !s.settings(ctx).supervisorConversation(ix.SessionID) && !s.isLeader(ctx, ix.SessionID) {
 			s.fleet.mu.Lock()
 			p := s.fleet.interactions[ix.ID]
 			if p == nil || p.claimed || !p.ix.CreatedAt.Equal(ix.CreatedAt) {
@@ -136,26 +106,27 @@ func (s *Service) handNonOwnerCard(ix proto.Interaction) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	cfg := s.settings(ctx)
+	supervisorConversation := cfg.supervisorConversation(ix.SessionID) || s.isLeader(ctx, ix.SessionID)
 	unattended, turnErr := s.unattendedAssistantPermission(ctx, ix)
-	if turnErr != nil && !cfg.supervisorConversation(ix.SessionID) {
+	if turnErr != nil && !supervisorConversation {
 		s.workEvent(ix.MachineID, ix.SessionID, "ask_internal_unavailable", map[string]any{"id": ix.ID, "source": src, "reason": "turn_unavailable"})
 		_ = s.resolveRemembered(ix.ID, proto.Resolution{Dismiss: true, Reason: "internal_turn_unavailable"}, false)
 		return true
 	}
 	// Keep the explicit bot write-approval route; supervising read-only approvals
 	// use the same accountable internal route as every other internal source.
-	if src == cardAgentPermission && !cfg.supervisorConversation(ix.SessionID) && !unattended && ix.Kind == proto.IxPermission && s.nonMainAssistantPermission(ctx, ix) && s.larkModule().AskWanted(ctx, ix) {
+	if src == cardAgentPermission && !supervisorConversation && !unattended && ix.Kind == proto.IxPermission && s.nonMainAssistantPermission(ctx, ix) && s.larkModule().AskWanted(ctx, ix) {
 		return false
 	}
 	// Keep interactive side-chat approvals immediately answerable by the owner (#17771).
 	// Unattended Assistant runs instead use the same reviewer authority as activeInternalCard.
-	if src == cardAgentPermission && ix.Kind == proto.IxPermission && !cfg.supervisorConversation(ix.SessionID) && !unattended {
+	if src == cardAgentPermission && ix.Kind == proto.IxPermission && !supervisorConversation && !unattended {
 		if c, err := s.assistantConversation(ctx, ix.SessionID); err == nil && c.Assistant {
 			return false
 		}
 	}
 	// The owner started the supervising conversation's turn: its approval is theirs at once (#18719).
-	if cfg.supervisorConversation(ix.SessionID) && s.ownerStartedSupervisorPermission(ctx, ix) {
+	if supervisorConversation && s.ownerStartedSupervisorPermission(ctx, ix) {
 		return false
 	}
 	to, home := s.internalReviewer(ctx, ix)
@@ -174,7 +145,7 @@ func (s *Service) handNonOwnerCard(ix proto.Interaction) bool {
 	}
 	standalone := s.standaloneCardSession(ctx, ix.MachineID, ix.SessionID)
 	todo := ""
-	if !cfg.supervisorConversation(ix.SessionID) {
+	if !supervisorConversation {
 		if t, found := s.taskOf(ctx, s.canonical(ix.MachineID), ix.SessionID); found && t.Supervision != nil {
 			if state := t.Supervision.state(t); state != reviewAccepted && state != reviewCancelled {
 				todo = t.ID
@@ -196,9 +167,9 @@ func (s *Service) handNonOwnerCard(ix proto.Interaction) bool {
 	// A supervising conversation's own permission has no to-do its reviewer could escalate it to: like a standalone
 	// Agent's, it becomes answerable in the app once its reviewer has let the hold pass, never parked until it
 	// expires (#18719).
-	ownPermission := cfg.supervisorConversation(ix.SessionID) && src == cardAgentPermission && ix.Kind == proto.IxPermission
+	ownPermission := supervisorConversation && src == cardAgentPermission && ix.Kind == proto.IxPermission
 	if ownPermission || src == cardConfirmOutbound ||
-		standalone && src == cardAgentPermission && !cfg.supervisorConversation(ix.SessionID) && !unattended {
+		standalone && src == cardAgentPermission && !supervisorConversation && !unattended {
 		remaining := ix.ExpiresAt.Sub(now)
 		if remaining <= 2*superviseTick {
 			p.ix.Delegating = false

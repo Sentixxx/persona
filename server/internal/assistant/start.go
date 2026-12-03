@@ -422,6 +422,12 @@ func (s *Service) startOn(ctx context.Context, machine string, p StartParams, ma
 	}
 	params := map[string]any{"cwd": cwd, "launcher": p.Launcher, "text": p.Text, "images": p.Images, "permission_mode": p.PermissionMode,
 		"effort": p.Effort, "is_main": main}
+	if id, ok := ctx.Value(leaderResumeSession{}).(string); ok {
+		params["session_id"] = id
+	}
+	if ctx.Value(supervisionStartup{}) == supervisionrole.RoleLeader() {
+		params["follows_setting"] = true
+	}
 	params["model_source"] = s.startModelSource(ctx, p, main)
 	if p.TaskExecution {
 		params["task_execution"] = true
@@ -1733,6 +1739,15 @@ func (s *Service) sendModel(ctx context.Context, machine, sid string, p map[stri
 	l, _ := p["launcher"].(string)
 	if proto.IsExternalLauncher(l) {
 		return i18n.Err("external-adapter.scope_required") // only the kept pick, never a message's launcher
+	}
+	if lead := s.leaderDirectionID(ctx, cfg, sid); lead != "" && l == "" && !picked {
+		settings, err := s.leaderSettings(ctx, lead)
+		if err != nil {
+			return err
+		}
+		if settings != nil {
+			return s.applyLeaderSettings(ctx, machine, *settings, p)
+		}
 	}
 	asked := l != "" // picked in the chat's menu for this message
 	if asked {

@@ -1,6 +1,7 @@
 package assistant
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -456,7 +457,7 @@ func (s *Service) updateSettingsSaveChecked(ctx context.Context, fn func(*Settin
 		if err != nil {
 			return Settings{}, err
 		}
-		if p.ID != "" && !retiredProject(p) {
+		if p.ID != "" && !retiredProject(p) && id != projectNodeKey(p.NodeKey).SessionID {
 			return Settings{}, i18n.Err("project.manager_bound")
 		}
 	}
@@ -1044,10 +1045,12 @@ func (s *Service) leadSessions(ctx context.Context, v Settings) []SessionRef {
 			continue // never keep a synthetic direction id as though it were a conversation
 		}
 		machine := v.MachineID
-		if d := b.m[id]; loaded && d != nil && d.MachineID != "" {
-			machine = d.MachineID
+		session := id
+		if d := b.m[id]; loaded && d != nil {
+			machine = cmp.Or(d.MachineID, machine)
+			session = cmp.Or(d.SessionID, session)
 		}
-		out = append(out, SessionRef{MachineID: machine, SessionID: id})
+		out = append(out, SessionRef{MachineID: machine, SessionID: session})
 	}
 	return out
 }

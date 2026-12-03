@@ -11,6 +11,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -97,5 +98,29 @@ func TestAssistantClassificationAcrossSessionLists(t *testing.T) {
 		}
 		_ = c.CloseNow()
 		cancel()
+	}
+}
+
+func TestAssistantLeaderInWorkspaceUsesManagerProjection(t *testing.T) {
+	h := &Hub{}
+	m := &Machine{hub: h, cfg: MachineConfig{ID: "box"}}
+	session := proto.Session{SessionID: "lead", Cwd: "/work/project", Assistant: true}
+	if m.isAssistant(session) {
+		t.Fatal("the node's claim alone granted Assistant classification")
+	}
+	a := h.assistantOf(h.machineOwner("box"))
+	a.sessions = map[string]assistantwire.SessionView{
+		"lead": {MachineID: "other", SessionID: "lead", Direction: &proto.Direction{}},
+	}
+	if m.isAssistant(session) {
+		t.Fatal("another computer's direction granted Assistant classification")
+	}
+	a.sessions["lead"] = assistantwire.SessionView{MachineID: "box", SessionID: "lead", Direction: &proto.Direction{}}
+	if !m.isAssistant(session) {
+		t.Fatal("the manager's workspace leader disappeared from Assistant sessions")
+	}
+	session.PaneID = "pane"
+	if m.isAssistant(session) {
+		t.Fatal("the terminal copy was classified as Assistant")
 	}
 }
