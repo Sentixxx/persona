@@ -2047,6 +2047,11 @@ otherwise a row arriving between those reads can leave an incomplete list cached
 
 ## Isolating a real agy, and when its language server starts (#16311)
 
+Native hook plugins belong under the runtime's config directory; resolve a global hooks-file symlink only when cleaning
+up legacy groups. Resolving it before deriving the plugin path installs plugins into a dotfiles checkout (#22019).
+Tool observations use native matcher groups and preserve turn lifecycle evidence. Prefer a stable hook binary only
+when it is the same file as the current binary; uninstall the owned plugin even when legacy JSON is malformed (#22019).
+
 `ANTIGRAVITY_CLI_CONFIG_DIR` does not isolate agy 1.5.18: an agy started with it set to an empty directory still
 wrote `log/cli-*.log` into `~/.gemini/antigravity-cli` and answered `session/list` with the real conversations. To
 run a real agy without touching its data, give it a disposable `HOME` (and `XDG_*`), which also signs it out. Signed out, every
