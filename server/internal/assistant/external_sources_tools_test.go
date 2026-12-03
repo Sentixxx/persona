@@ -3,13 +3,107 @@ package assistant
 import (
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/mcptoolgolden"
 	"github.com/nwverse/persona/server/internal/proto"
 )
+
+func TestExternalBindingRejectsLegacyProjectWritesTool(t *testing.T) {
+	ctx := t.Context()
+	ref := assistantwire.ExternalRef{
+		Provider:  "lark",
+		Container: assistantwire.ExternalRefNode{Kind: "chat", ID: "oc_legacy"},
+	}
+	legacy := assistantwire.ExternalBinding{
+		ID: "bind_legacy_project",
+		ExternalBindingInput: assistantwire.ExternalBindingInput{
+			ExternalRef: ref,
+			TargetKind:  assistantwire.ExternalTargetProject,
+			TargetID:    "work",
+		},
+	}
+	dirBinding := assistantwire.ExternalBinding{
+		ID: "bind_direction",
+		ExternalBindingInput: assistantwire.ExternalBindingInput{
+			ExternalRef: assistantwire.ExternalRef{Provider: "lark"},
+			TargetKind:  assistantwire.ExternalTargetDirection,
+			TargetID:    "dir_source",
+		},
+	}
+	store := &memExternalBindingStore{
+		bindings: map[assistantwire.ExternalBindingID]assistantwire.ExternalBinding{
+			legacy.ID:     legacy,
+			dirBinding.ID: dirBinding,
+		},
+	}
+	f := newFakeHub().withMachine()
+	s := New(Options{Hub: f, Store: func() Store { return store }})
+	setSettings(t, s, func(cfg *Settings) {
+		cfg.Main = "main"
+		cfg.Leaders = []string{"dir_source"}
+	})
+	if _, err := s.projectStore().CreateProject(ctx, assistantwire.ProjectRecord{ProjectSpec: assistantwire.ProjectSpec{ID: "work", Status: "active"}}); err != nil {
+		t.Fatal(err)
+	}
+	migratedRules, err := s.projectStore().ChangeProjectRules(ctx, func(assistantwire.ProjectRuleset) ([]assistantwire.ProjectRule, error) {
+		return []assistantwire.ProjectRule{{
+			ID: "legacy-binding-1", Priority: 1,
+			ProjectRuleSpec: assistantwire.ProjectRuleSpec{
+				Enabled: true, ProjectID: "work", SubjectKinds: []string{"session", "todo", "inbox_item"},
+				Conditions: assistantwire.ProjectRuleConditions{ChannelRefs: []assistantwire.ExternalRef{ref}},
+				Note:       "migrated from external bindings",
+			},
+		}}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const scope = `"external_ref":{"provider":"lark","container":{"kind":"chat","id":"oc_legacy"}}`
+	cases := []struct {
+		name, args string
+	}{
+		{"create project binding", `{"action":"create_binding",` + scope + `,"target_kind":"project","target_id":"work"}`},
+		{"retarget legacy project binding", `{"action":"update_binding","binding_id":"bind_legacy_project",` + scope + `,"target_kind":"direction","target_id":"dir_source"}`},
+		{"retarget direction binding to project", `{"action":"update_binding","binding_id":"bind_direction",` + scope + `,"target_kind":"project","target_id":"work"}`},
+		{"delete legacy project binding", `{"action":"delete_binding","binding_id":"bind_legacy_project"}`},
+	}
+	for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
+		f.hello.Locale = string(lang)
+		wantMsg := i18n.T(lang, "assistant-external_sources.project_binding_use_rule")
+		for _, tc := range cases {
+			t.Run(string(lang)+"/"+tc.name, func(t *testing.T) {
+				got := s.mcpCall(ctx, "server", "main", externalSourcesWriteTool, json.RawMessage(tc.args), true)
+				if !got.IsError || toolText(got) != wantMsg {
+					t.Fatalf("%s (%s): err=%t text=%q; want err=true text=%q", tc.name, lang, got.IsError, toolText(got), wantMsg)
+				}
+				if len(s.pendingQuestions()) != 0 {
+					t.Fatalf("rejected legacy project binding write opened an approval card")
+				}
+			})
+		}
+	}
+	if store.writes != 0 {
+		t.Fatalf("rejected tool calls wrote to store %d times", store.writes)
+	}
+	if got := store.bindings[legacy.ID]; got != legacy {
+		t.Fatalf("legacy project binding changed: %+v", got)
+	}
+	afterRules, err := s.projectStore().ProjectRules(ctx)
+	if err != nil || !reflect.DeepEqual(afterRules, migratedRules) {
+		t.Fatalf("migrated project rules changed: %+v, %v", afterRules, err)
+	}
+	// Legacy project bindings remain readable through external_sources_read.
+	list := s.mcpCall(ctx, "server", "main", externalSourcesReadTool, json.RawMessage(`{"action":"list","target_kind":"project","target_id":"work"}`), true)
+	if list.IsError || !strings.Contains(toolText(list), string(legacy.ID)) {
+		t.Fatalf("reading legacy project bindings via tool failed: %s", toolText(list))
+	}
+}
 
 func TestGoldenExternalSourceTools(t *testing.T) {
 	f := newFakeHub().withMachine()

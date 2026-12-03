@@ -242,22 +242,44 @@ type projectSortPass struct {
 
 // projectAttributeRecord is the evidence loaded from the subject's own saved record.
 // Its zero value has no subject or evidence and cannot enter a filing decision.
+// When complete is false (such as a session with only a saved conversation summary and
+// no saved session attributes or tree node), the summary is keyword evidence only and
+// cannot replace an existing filing.
 type projectAttributeRecord struct {
-	subject db.ProjectSubject
-	attrs   assistantwire.ProjectRuleAttributes
+	subject  db.ProjectSubject
+	attrs    assistantwire.ProjectRuleAttributes
+	complete bool
+}
+
+func (r projectAttributeRecord) hasEvidence() bool {
+	return r.complete || r.attrs.Summary != ""
+}
+
+func (r projectAttributeRecord) canEvaluate(existing assistantwire.ProjectAssignment) bool {
+	return r.hasEvidence() && (r.complete || existing.SubjectID == "")
+}
+
+func (r projectAttributeRecord) evaluableAttributes() assistantwire.ProjectRuleAttributes {
+	if r.complete {
+		return r.attrs
+	}
+	return assistantwire.ProjectRuleAttributes{Kind: r.attrs.Kind, Summary: r.attrs.Summary}
 }
 
 func (p *projectSortPass) sort(ctx context.Context, record projectAttributeRecord) error {
 	subject := record.subject
 	kind, id := subject.Canonical()
-	if id == "" || record.attrs.Kind != kind {
+	if id == "" || record.attrs.Kind != kind || !record.hasEvidence() {
 		return db.ErrProjectSubject
 	}
 	old, err := projectAssignmentOrEmpty(ctx, p.store, subject)
 	if err != nil || old.Locked {
 		return err
 	}
-	result, err := p.evaluate(ctx, record.attrs, false)
+	if !record.canEvaluate(old) {
+		return nil
+	}
+	result, err := p.evaluate(ctx, record.evaluableAttributes(), false)
 	if err != nil {
 		return err
 	}
@@ -274,11 +296,20 @@ func (p *projectSortPass) sort(ctx context.Context, record projectAttributeRecor
 	if old.SubjectID != "" {
 		current = &old
 	}
-	preview, err := projectadapt.ApplySort(current, filing.Assignment())
+	apply := projectadapt.ApplySort
+	if !record.complete {
+		apply = func(existing *assistantwire.ProjectAssignment, next assistantwire.ProjectAssignment) (assistantwire.ProjectAssignmentChange, error) {
+			if existing != nil {
+				return assistantwire.ProjectAssignmentChange{}, nil
+			}
+			return projectadapt.ApplySort(nil, next)
+		}
+	}
+	preview, err := apply(current, filing.Assignment())
 	if err != nil || !preview.Changed {
 		return err
 	}
-	change, err := p.store.AssignProject(ctx, filing, "sorter", projectadapt.ApplySort)
+	change, err := p.store.AssignProject(ctx, filing, "sorter", apply)
 	p.changed = p.changed || change.Changed && (kind == "session" || kind == "todo")
 	return err
 }
@@ -369,8 +400,8 @@ func (s *Service) projectCheckoutRemote(ctx context.Context, store projectStore,
 		err := s.call(lookup, machine, "git.status", map[string]any{"cwd": checkout, "identity_only": true}, &identity)
 		cancel()
 		if err == nil {
-			if ref, parseErr := repositorywire.ParseReference(identity.Origin); parseErr == nil {
-				return ref.CanonicalURL, store.RecordProjectCheckoutRemote(ctx, machine, checkout, ref.CanonicalURL)
+			if canonical := repositorywire.CanonicalGitOrigin(identity.Origin); canonical != "" {
+				return canonical, store.RecordProjectCheckoutRemote(ctx, machine, checkout, canonical)
 			}
 			if identity.OriginAbsent && identity.Origin == "" {
 				return "", store.RecordProjectCheckoutRemote(ctx, machine, checkout, "")
@@ -393,12 +424,17 @@ func (s *Service) projectCheckoutRemote(ctx context.Context, store projectStore,
 	if err != nil || len(previous.Repos) < 2 || previous.Repos[0] != checkout {
 		return "", err
 	}
-	return previous.Repos[1], store.RecordProjectCheckoutRemote(ctx, machine, checkout, previous.Repos[1])
+	cached := previous.Repos[1]
+	if canonical := repositorywire.CanonicalGitOrigin(cached); canonical != "" {
+		cached = canonical
+	}
+	return cached, store.RecordProjectCheckoutRemote(ctx, machine, checkout, cached)
 }
 
 func (s *Service) projectAttributes(ctx context.Context, store projectStore, subject db.ProjectSubject) (*projectAttributeRecord, error) {
 	kind, id := subject.Canonical()
 	a := assistantwire.ProjectRuleAttributes{Kind: kind}
+	complete := true
 	switch kind {
 	case "session":
 		ids := append([]string{string(id)}, subject.StorageIDs()...)
@@ -424,6 +460,7 @@ func (s *Service) projectAttributes(ctx context.Context, store projectStore, sub
 			a.Summary = cmp.Or(node.ArtifactSummary, node.Description)
 			a.Repos = append(a.Repos, node.Repo)
 		}
+		complete = stored.Kind != "" || node != nil
 		hasSummary := false
 		if a.Summary == "" {
 			if st, ok := s.store().(interface {
@@ -439,15 +476,17 @@ func (s *Service) projectAttributes(ctx context.Context, store projectStore, sub
 				}
 			}
 		}
-		if stored.Kind == "" && node == nil && !hasSummary {
+		if !complete && !hasSummary {
 			return nil, nil
 		}
-		inboxID, err := s.projectSessionInboxID(ctx, ref[0], ref[1])
-		if err != nil {
-			return nil, err
-		}
-		if err := s.addProjectInboxChannels(ctx, inboxID, &a); err != nil {
-			return nil, err
+		if complete {
+			inboxID, err := s.projectSessionInboxID(ctx, ref[0], ref[1])
+			if err != nil {
+				return nil, err
+			}
+			if err := s.addProjectInboxChannels(ctx, inboxID, &a); err != nil {
+				return nil, err
+			}
 		}
 	case "todo":
 		if isAskTodo(string(id)) {
@@ -483,7 +522,7 @@ func (s *Service) projectAttributes(ctx context.Context, store projectStore, sub
 	default:
 		return nil, db.ErrProjectSubject
 	}
-	return &projectAttributeRecord{subject: subject, attrs: a}, nil
+	return &projectAttributeRecord{subject: subject, attrs: a, complete: complete}, nil
 }
 
 func (s *Service) projectSessionInboxID(ctx context.Context, machine, session string) (string, error) {

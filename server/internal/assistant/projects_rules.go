@@ -236,9 +236,9 @@ func (s *Service) testProjectRule(w http.ResponseWriter, r *http.Request) {
 			s.writeProjectStoreError(w, err)
 			return
 		}
-		hasAttributes = record != nil
+		hasAttributes = record != nil && record.canEvaluate(own)
 		if hasAttributes {
-			attrs = record.attrs
+			attrs = record.evaluableAttributes()
 		} else if own.SubjectID == "" {
 			s.writeProjectStoreError(w, db.ErrProjectNotFound)
 			return

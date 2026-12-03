@@ -45,8 +45,8 @@ func cleanValues(values []string, normalize func(string) string) []string {
 }
 
 func repositoryValue(raw string) string {
-	if ref, err := repositorywire.ParseReference(raw); err == nil {
-		return ref.CanonicalURL
+	if canonical := repositorywire.CanonicalGitOrigin(raw); canonical != "" {
+		return canonical
 	}
 	raw = strings.TrimSpace(raw)
 	if strings.Trim(raw, "/") == "" {

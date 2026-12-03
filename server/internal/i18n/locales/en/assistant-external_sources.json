@@ -13,5 +13,6 @@
   "owner": "Allow the recipient to act on updates.",
   "inherit_new_work": "Inherit the rule for new work. Inherited and more specific rules can allow automatic to-do creation.",
   "auto_todo": "Allow Persona to create to-dos without asking each time.",
-  "ask_owner": "Ask before creating a to-do at this scope. More specific rules can still allow automatic to-do creation."
+  "ask_owner": "Ask before creating a to-do at this scope. More specific rules can still allow automatic to-do creation.",
+  "project_binding_use_rule": "Project links are now managed as Project rules. Edit or remove the matching Project rule instead."
 }

@@ -198,6 +198,38 @@ func TestEffectiveProject(t *testing.T) {
 	}
 }
 
+func TestProjectRuleRepoNormalization(t *testing.T) {
+	forms := []string{
+		"github.com/example/project",
+		"github.com/example/project.git",
+		"https://github.com/example/project",
+		"https://github.com/example/project.git",
+		"git@" + "github.com:example/project.git",
+		"ssh://git@" + "github.com/example/project.git",
+	}
+	projects := []assistantwire.ProjectRecord{activeProject("work"), activeProject("shadowed")}
+	for _, ruleRepo := range forms {
+		rules := []assistantwire.ProjectRule{
+			projectRule("remote", 1, "work", assistantwire.ProjectRuleConditions{Repos: []string{ruleRepo}}, "session"),
+		}
+		for _, subjectRepo := range forms {
+			got, err := projectadapt.EvaluateProjectRules(rules, projects, assistantwire.ProjectRuleAttributes{
+				Kind: "session", Repos: []string{subjectRepo},
+			}, "", "", false)
+			if err != nil || got.MatchedRule == nil || got.MatchedRule.ID != "remote" {
+				t.Fatalf("rule %q vs subject %q = %+v, %v", ruleRepo, subjectRepo, got, err)
+			}
+		}
+	}
+	warnings, err := projectadapt.ProjectRuleWarnings([]assistantwire.ProjectRule{
+		projectRule("earlier", 1, "work", assistantwire.ProjectRuleConditions{Repos: []string{"git@" + "github.com:example/project.git"}}, "session"),
+		projectRule("later", 2, "shadowed", assistantwire.ProjectRuleConditions{Repos: []string{"github.com/example/project"}}, "session"),
+	}, projects)
+	if err != nil || len(warnings) != 1 || warnings[0].Reason != "shadowed" || warnings[0].ShadowedBy != "earlier" {
+		t.Fatalf("equivalent remotes were not detected as shadowed: %+v, %v", warnings, err)
+	}
+}
+
 func TestProjectSortDecisionsAreIdempotent(t *testing.T) {
 	at := time.Now()
 	proposal := assistantwire.ProjectAssignment{SubjectKind: "todo", SubjectID: "todo-1", State: "assigned",

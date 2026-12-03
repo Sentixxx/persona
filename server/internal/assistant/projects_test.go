@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os/exec"
 	"reflect"
 	"slices"
 	"strings"
@@ -18,8 +20,10 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/node"
 	"github.com/nwverse/persona/server/internal/project/projectadapt"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
@@ -919,6 +923,256 @@ func TestProjectSortRequiresSavedSubjectAttributes(t *testing.T) {
 	if a, err := st.GetProjectAssignment(ctx, subject); err != nil || a.State != "unassigned" {
 		t.Fatalf("first publication did not reevaluate the filing: %+v, %v", a, err)
 	}
+}
+
+type projectSummaryMemStore struct {
+	memStore
+	histories map[[2]string]*db.ConversationHistory
+}
+
+func (st *projectSummaryMemStore) ConversationHistory(_ context.Context, machine, session string) (*db.ConversationHistory, error) {
+	return st.histories[[2]string{machine, session}], nil
+}
+
+func TestProjectSortSummaryOnlyKeepsExistingFilingAtStartup(t *testing.T) {
+	ctx := t.Context()
+	history := &projectSummaryMemStore{histories: map[[2]string]*db.ConversationHistory{
+		{"computer", "offline"}:      {SummaryKnown: true, Summary: "deploy notes"},
+		{"computer", "summary-only"}: {SummaryKnown: true, Summary: "deploy notes"},
+	}}
+	s := New(Options{Store: func() Store { return history }})
+	st := s.projectStore()
+	for _, id := range []assistantwire.ProjectID{"work", "ops"} {
+		if _, err := st.CreateProject(ctx, assistantwire.ProjectRecord{ProjectSpec: assistantwire.ProjectSpec{ID: id, Status: "active"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err := st.ChangeProjectRules(ctx, func(assistantwire.ProjectRuleset) ([]assistantwire.ProjectRule, error) {
+		return []assistantwire.ProjectRule{
+			{ID: "folder-work", Priority: 1, ProjectRuleSpec: assistantwire.ProjectRuleSpec{
+				Enabled: true, ProjectID: "work", SubjectKinds: []string{"session"},
+				Conditions: assistantwire.ProjectRuleConditions{Folders: []assistantwire.ProjectFolder{{MachineID: "*", Pattern: "/work"}}},
+			}},
+			{ID: "keyword-ops", Priority: 2, ProjectRuleSpec: assistantwire.ProjectRuleSpec{
+				Enabled: true, ProjectID: "ops", SubjectKinds: []string{"session"},
+				Conditions: assistantwire.ProjectRuleConditions{Keywords: []string{"deploy"}},
+			}},
+		}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	offlineID := runtimeListID("computer", "offline")
+	offlineSubject := testProjectSubject(t, "session", offlineID)
+	legacy := assistantwire.ProjectAssignment{
+		State: "assigned", ProjectID: "work", Source: "rule", Reason: "matched a project signal",
+		Confidence: 1, UpdatedAt: time.Now().UTC().Add(-time.Hour),
+	}
+	if _, err := st.AssignProject(ctx, offlineSubject.Filing(legacy), "sorter", projectadapt.ApplySort); err != nil {
+		t.Fatal(err)
+	}
+
+	// Guard: empty or partial records cannot overwrite an existing filing.
+	pass, err := s.projectRulePass(ctx, st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pass.sort(ctx, projectAttributeRecord{subject: offlineSubject, attrs: assistantwire.ProjectRuleAttributes{Kind: "session"}}); !errors.Is(err, db.ErrProjectSubject) {
+		t.Fatalf("attribute record without evidence entered the sorter: %v", err)
+	}
+	if err := pass.sort(ctx, projectAttributeRecord{
+		subject: offlineSubject,
+		attrs:   assistantwire.ProjectRuleAttributes{Kind: "session", Summary: "deploy notes"},
+	}); err != nil {
+		t.Fatalf("partial sort returned error: %v", err)
+	}
+	if a, err := st.GetProjectAssignment(ctx, offlineSubject); err != nil || a.State != "assigned" || a.ProjectID != "work" ||
+		a.Reason != legacy.Reason || !a.UpdatedAt.Equal(legacy.UpdatedAt) {
+		t.Fatalf("partial attribute record replaced an existing filing: %+v, %v", a, err)
+	}
+
+	// Startup rescan must keep the legacy folder filing even though ConversationHistory has a summary.
+	if err := s.sortProjectBatch(ctx, nil, false, true); err != nil {
+		t.Fatal(err)
+	}
+	if a, err := st.GetProjectAssignment(ctx, offlineSubject); err != nil || a.State != "assigned" || a.ProjectID != "work" ||
+		a.Reason != legacy.Reason || !a.UpdatedAt.Equal(legacy.UpdatedAt) {
+		t.Fatalf("startup scan replaced an offline filing that has only a summary: %+v, %v", a, err)
+	}
+
+	// Rule preview agrees with the sorter and keeps the existing filing while folder evidence is missing.
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/project-rules/test",
+		strings.NewReader(fmt.Sprintf(`{"subject_kind":"session","subject_id":%q}`, offlineID)))
+	req.Header.Set(RoleHeader, roleFull)
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, req)
+	var preview assistantwire.ProjectRuleTestResult
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &preview) != nil ||
+		preview.EffectiveProject == nil || preview.EffectiveProject.ProjectID != "work" || preview.EffectiveProject.Path != "own" {
+		t.Fatalf("preview did not preserve existing filing without folder evidence: %d %s", rec.Code, rec.Body)
+	}
+
+	// An unfiled session with only a saved summary uses the summary as keyword evidence.
+	summaryOnlyID := runtimeListID("computer", "summary-only")
+	if err := s.sortProjectBatch(ctx, map[projectSortKey]proto.Session{{"session", summaryOnlyID}: {}}, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if a, err := st.GetProjectAssignment(ctx, testProjectSubject(t, "session", summaryOnlyID)); err != nil || a.State != "assigned" || a.ProjectID != "ops" {
+		t.Fatalf("unfiled summary-only session did not match keyword rule: %+v, %v", a, err)
+	}
+
+	// Once folder evidence arrives, the offline session is reevaluated normally.
+	if err := s.sortProjectBatch(ctx, map[projectSortKey]proto.Session{
+		{"session", offlineID}: {MachineID: "computer", SessionID: "offline", Cwd: "/other"},
+	}, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if a, err := st.GetProjectAssignment(ctx, offlineSubject); err != nil || a.State != "assigned" || a.ProjectID != "ops" {
+		t.Fatalf("session with arrived folder evidence was not reevaluated: %+v, %v", a, err)
+	}
+}
+
+func TestProjectSortMatchesRealNodeGitIdentity(t *testing.T) {
+	ctx := t.Context()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	repoDir := t.TempDir()
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", repoDir}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	runGit("init")
+	runGit("remote", "add", "origin", "https://github.com/example/project.git")
+
+	realNode, err := node.New("test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h2nR, h2nW := io.Pipe()
+	n2hR, n2hW := io.Pipe()
+	peer := rpc.New("test-hub", h2nW)
+	serveCtx, cancel := context.WithCancel(ctx)
+	t.Cleanup(func() {
+		cancel()
+		_ = h2nW.Close()
+		_ = n2hW.Close()
+		_ = h2nR.Close()
+		_ = n2hR.Close()
+	})
+	go func() { _ = peer.Serve(serveCtx, n2hR) }()
+	go func() { _ = realNode.Serve(serveCtx, h2nR, n2hW) }()
+
+	hub := newFakeHub().withMachine()
+	var seenOrigin string
+	hub.answerNode("git.status", func(_ string, raw json.RawMessage) (any, error) {
+		var out proto.RepositoryIdentity
+		if err := peer.Call(ctx, "git.status", raw, &out); err != nil {
+			return nil, err
+		}
+		seenOrigin = out.Origin
+		return out, nil
+	})
+
+	s := New(Options{Hub: hub})
+	st := s.projectStore()
+	if _, err := st.CreateProject(ctx, assistantwire.ProjectRecord{ProjectSpec: assistantwire.ProjectSpec{ID: "work", Status: "active"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	ruleForms := []string{
+		"https://github.com/example/project",
+		"https://github.com/example/project.git",
+		"git@" + "github.com:example/project.git",
+		"ssh://git@" + "github.com/example/project.git",
+		"github.com/example/project",
+		"github.com/example/project.git",
+	}
+	for i, ruleRepo := range ruleForms {
+		t.Run(ruleRepo, func(t *testing.T) {
+			if i == len(ruleForms)/2 {
+				runGit("remote", "set-url", "origin", "git@"+"github.com:example/project.git")
+			}
+			_, err := st.ChangeProjectRules(ctx, func(assistantwire.ProjectRuleset) ([]assistantwire.ProjectRule, error) {
+				return []assistantwire.ProjectRule{{
+					ID: "remote-only", Priority: 1,
+					ProjectRuleSpec: assistantwire.ProjectRuleSpec{
+						Enabled: true, ProjectID: "work", SubjectKinds: []string{"session"},
+						Conditions: assistantwire.ProjectRuleConditions{Repos: []string{ruleRepo}},
+					},
+				}}, nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			session := proto.Session{
+				MachineID: "server",
+				SessionID: fmt.Sprintf("worker-%d", i),
+				RepoRoot:  repoDir,
+			}
+			id := runtimeListID(session.MachineID, session.SessionID)
+			if err := s.sortProjectBatch(ctx, map[projectSortKey]proto.Session{{"session", id}: session}, false, false); err != nil {
+				t.Fatal(err)
+			}
+			if seenOrigin != "github.com/example/project" {
+				t.Fatalf("real node origin = %q, want %q", seenOrigin, "github.com/example/project")
+			}
+			cached, err := st.ProjectCheckoutRemote(ctx, session.MachineID, repoDir)
+			if err != nil || cached == nil || *cached != "github.com/example/project" {
+				t.Fatalf("checkout remote cache = %v, %v; want %q", cached, err, "github.com/example/project")
+			}
+			a, err := st.GetProjectAssignment(ctx, testProjectSubject(t, "session", id))
+			if err != nil || a.State != "assigned" || a.ProjectID != "work" {
+				t.Fatalf("rule %q missed real node response %q: %+v, %v", ruleRepo, seenOrigin, a, err)
+			}
+		})
+	}
+
+	// Single-label SSH host aliases (e.g. ~/.ssh/config Host buildbox) must also round-trip from node to sorter.
+	t.Run("ssh host alias", func(t *testing.T) {
+		aliasDir := t.TempDir()
+		runAliasGit := func(args ...string) {
+			t.Helper()
+			cmd := exec.Command("git", append([]string{"-C", aliasDir}, args...)...)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("git %v: %v\n%s", args, err, out)
+			}
+		}
+		runAliasGit("init")
+		runAliasGit("remote", "add", "origin", "git@"+"buildbox:team/app.git")
+		_, err := st.ChangeProjectRules(ctx, func(assistantwire.ProjectRuleset) ([]assistantwire.ProjectRule, error) {
+			return []assistantwire.ProjectRule{{
+				ID: "remote-alias", Priority: 1,
+				ProjectRuleSpec: assistantwire.ProjectRuleSpec{
+					Enabled: true, ProjectID: "work", SubjectKinds: []string{"session"},
+					Conditions: assistantwire.ProjectRuleConditions{Repos: []string{"git@" + "buildbox:team/app.git"}},
+				},
+			}}, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		session := proto.Session{MachineID: "server", SessionID: "worker-alias", RepoRoot: aliasDir}
+		id := runtimeListID(session.MachineID, session.SessionID)
+		if err := s.sortProjectBatch(ctx, map[projectSortKey]proto.Session{{"session", id}: session}, false, false); err != nil {
+			t.Fatal(err)
+		}
+		if seenOrigin != "buildbox/team/app" {
+			t.Fatalf("real node origin = %q, want %q", seenOrigin, "buildbox/team/app")
+		}
+		cached, err := st.ProjectCheckoutRemote(ctx, session.MachineID, aliasDir)
+		if err != nil || cached == nil || *cached != "buildbox/team/app" {
+			t.Fatalf("checkout remote cache = %v, %v; want %q", cached, err, "buildbox/team/app")
+		}
+		a, err := st.GetProjectAssignment(ctx, testProjectSubject(t, "session", id))
+		if err != nil || a.State != "assigned" || a.ProjectID != "work" {
+			t.Fatalf("ssh alias rule missed real node response %q: %+v, %v", seenOrigin, a, err)
+		}
+	})
 }
 
 func TestProjectSortRetainsCheckoutRemoteUntilConfirmedAbsent(t *testing.T) {
