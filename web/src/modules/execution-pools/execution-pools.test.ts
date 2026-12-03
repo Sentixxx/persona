@@ -36,10 +36,10 @@ import {
 import { executionPoolsModule } from "./module";
 
 describe("execution-pools module", () => {
-  it("exposes pools, providers, and topology routes and sidebar entries", () => {
+  it("exposes pools, providers, and topology routes without adding primary sidebar entries", () => {
     expect(executionPoolsModule.id).toBe("execution-pools");
     expect(executionPoolsModule.routes?.map((r) => r.base)).toEqual(["pools", "providers", "topology"]);
-    expect(executionPoolsModule.navItems?.map((n) => n.path)).toEqual(["/pools", "/topology", "/providers"]);
+    expect(executionPoolsModule.navItems ?? []).toEqual([]);
   });
 
   it("classifies local, gateway, hybrid, and pure API pools accurately", () => {

@@ -52,6 +52,7 @@ export type Route =
   | { name: "starred" }
   | { name: "notifications" }
   | { name: "routines" }
+  | { name: "projects"; id?: string }
   | { name: "kb"; kind?: string; id?: string }
   | { name: "machines" }
   | ({ name: "machine"; mid: string } & MachineLocation)
@@ -141,6 +142,8 @@ export function parse(path: string, search = ""): Route {
   if (p[0] === "starred" && p.length === 1) return { name: "starred" };
   if (p[0] === "notifications" && p.length === 1) return { name: "notifications" };
   if (p[0] === "routines") return { name: "routines" };
+  if (p[0] === "projects") return p[1] ? { name: "projects", id: p[1] } : { name: "projects" };
+  if (p[0] === "project" && p[1]) return { name: "projects", id: p[1] };
   // An entry of a kind only a feature module draws is unknown while that module is off. Existing recordings are the
   // exception: their data and Core read-only detail stay available.
   if (p[0] === "kb") return p[1] && p[1] !== "recordings" && p[2] && moduleKBKindAt(p[1]) === "absent" ? notFound(path, search) : { name: "kb", kind: p[1], id: p[2] };
@@ -257,6 +260,8 @@ export function routePath(r: Route): string {
       return "/notifications";
     case "routines":
       return "/routines";
+    case "projects":
+      return r.id ? `/project/${encodeURIComponent(r.id)}` : "/projects";
     case "kb":
       return ["/kb", r.kind, r.kind && r.id].filter(Boolean).map((x, i) => (i ? encodeURIComponent(x as string) : x)).join("/");
     case "machines":

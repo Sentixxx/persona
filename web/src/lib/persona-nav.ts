@@ -56,10 +56,10 @@ export function firstAndCurrent<T>(list: readonly T[], n: number, isCurrent: (x:
   return current ? [...first, current] : first;
 }
 
-/** Built-in page entries under Persona, in sidebar order (Assistant, Overview, Inbox, Messages, Todos, Routines, Machines, Settings).
+/** Built-in page entries under Persona, in sidebar order (Overview, Inbox, Messages, To-dos, Projects, Machines, Terminal, Settings).
  *  Enabled feature modules' pages (core/module-host.ts navItems) insert right after the page each names (`after`),
  *  and extensions' nav_page entries go right before Settings. */
-export const NAV_PAGES = ["home", "inbox", "messages", "todos", "routines", "machines", "terminal", "settings"] as const;
+export const NAV_PAGES = ["home", "inbox", "messages", "todos", "projects", "machines", "terminal", "settings"] as const;
 
 /**
  * Where the page goes when another assistant becomes the current one (the sidebar's switcher): a page about one thing
@@ -80,6 +80,8 @@ export function routeAfterSwitch(route: Route): Route | null {
       return { name: "machines" };
     case "inbox":
       return route.id ? { name: "inbox" } : null;
+    case "projects":
+      return route.id ? { name: "projects" } : null;
     case "kb":
       return route.id ? { name: "kb", ...(route.kind && { kind: route.kind }) } : null;
     case "todos": {
@@ -106,6 +108,6 @@ export function routeAfterSwitch(route: Route): Route | null {
  * Settings' editors, which pick their own target; the rest are no assistant's (the health space, Messages, the terminals).
  */
 export function reopensOnSwitch(route: Route): boolean {
-  return route.name === "history" || route.name === "profile" || route.name === "routines" || route.name === "notifications" || route.name === "kb"
+  return route.name === "history" || route.name === "profile" || route.name === "routines" || route.name === "projects" || route.name === "notifications" || route.name === "kb"
     || (route.name === "extension" && !moduleExtensionAt(route.extension));
 }

@@ -60,7 +60,7 @@ import { forgetProviderNames, providerIdNote, providerTitle } from "../lib/provi
 import { scopeSummary } from "../lib/provider-scope";
 import { linkable } from "../lib/provider-link";
 import { rcFilesOf } from "../lib/launcher-list";
-import { ADVANCED_HUB_TABS, ASSISTANT_TABS, categoryState, FROM_LIST, INTEGRATIONS_SETTINGS_REGISTRATION, integrationChildState, integrationParent, isAdvancedHubTab, isCoreTab, isModuleTab, itemIsPage, itemState, navGroups, openedFromSub, redirectLegacySettings, settingsAt, settingsHref, SENT_SUB, stepsToList, tabInfo, TAB_INFO, type SettingsSection, type Tab } from "./settings/nav";
+import { ADVANCED_HUB_TABS, ASSISTANT_TABS, categoryState, FROM_LIST, INTEGRATIONS_SETTINGS_REGISTRATION, integrationChildState, integrationParent, isAdvancedHubTab, isCoreTab, isModuleTab, itemIsPage, itemState, navGroups, openedFromSub, redirectLegacySettings, settingsAt, settingsHref, SENT_SUB, stepsToList, tabInfo, TAB_INFO, visibleAdvancedPageLinks, type AdvancedPageLink, type SettingsSection, type Tab } from "./settings/nav";
 import { decodeIntegrationsRoute, integrationHref, integrationManager, integrationScope, isIntegrationDetailRoute, isIntegrationTab, isLegacyIntegrationTab, readIntegrationsAddress, type IntegrationsRoute, type IntegrationView } from "./settings/integrations-route";
 import { useOtherIntegrationsMode } from "./settings/integrations-mode";
 import { clearLastSettingsPage, lastSettingsHref, readLastSettingsPage, writeLastSettingsPage } from "./settings/last-page";
@@ -499,6 +499,10 @@ export function Settings({ onToggleSidebar }: { onToggleSidebar: () => void }) {
   }, [scrollAnchor, tab]);
   const goGroup = (g: SearchGroup) => {
     setQuery("");
+    if (g.path) {
+      navigate(g.path);
+      return;
+    }
     if (g.tab === "models") {
       navigate(g.anchor === "settings-providers" ? "/providers" : "/pools");
       return;
@@ -760,6 +764,7 @@ function SettingsNav({ tab, query, onQuery, search, shown, integrationsV2, onPic
   const tabs = search.tabs.filter(shown);
   const selected = isAdvancedHubTab(tab) && (!query || !tabs.includes(tab)) ? "advanced" : tab;
   const groups = search.groups.filter((g) => shown(g.tab));
+  const advancedLinks = visibleAdvancedPageLinks();
   const none = !!query && !tabs.length && !groups.length;
   return (
     <aside className="flex w-[236px] shrink-0 flex-col border-r border-line bg-inset">
@@ -799,20 +804,32 @@ function SettingsNav({ tab, query, onQuery, search, shown, integrationsV2, onPic
             {none && <p className="px-3 py-3 text-[12.5px] leading-relaxed text-ink-3">{t("settings.search_no_results")}</p>}
           </>
         ) : (
-          navGroups(integrationsV2).map((g) => {
-            const its = g.tabs.filter(shown);
-            if (!its.length) return null;
-            return (
-              <div key={g.key} data-settings-nav-group={g.key}>
-                <div className="flex min-h-7 items-center gap-1 pt-2 pr-1 pl-3 text-[11px] font-medium text-ink-3">
-                  <span className="min-w-0 flex-1"><GroupTitle group={g.key} compact /></span>
-                  <GroupAction group={g.key} />
+          <>
+            {navGroups(integrationsV2).map((g) => {
+              const its = g.tabs.filter(shown);
+              if (!its.length) return null;
+              return (
+                <div key={g.key} data-settings-nav-group={g.key}>
+                  <div className="flex min-h-7 items-center gap-1 pt-2 pr-1 pl-3 text-[11px] font-medium text-ink-3">
+                    <span className="min-w-0 flex-1"><GroupTitle group={g.key} compact /></span>
+                    <GroupAction group={g.key} />
+                  </div>
+                  {its.map((k) => <NavRow key={k} k={k} selected={selected === k} notice={k === "labs" && labsUnseen} contentId={contentId} onPick={onPick} />)}
+                  {hasFooter(g.key) && <p className="px-3 pt-1 pb-1.5 text-[11px] leading-snug text-ink-3"><GroupFooter group={g.key} /></p>}
                 </div>
-                {its.map((k) => <NavRow key={k} k={k} selected={selected === k} notice={k === "labs" && labsUnseen} contentId={contentId} onPick={onPick} />)}
-                {hasFooter(g.key) && <p className="px-3 pt-1 pb-1.5 text-[11px] leading-snug text-ink-3"><GroupFooter group={g.key} /></p>}
+              );
+            })}
+            {advancedLinks.length > 0 && (
+              <div data-settings-nav-group="advanced">
+                <div className="flex min-h-7 items-center gap-1 pt-2 pr-1 pl-3 text-[11px] font-medium text-ink-3">
+                  <span className="min-w-0 flex-1">{t("settings-nav.group_advanced")}</span>
+                </div>
+                {advancedLinks.map((link) => (
+                  <AdvancedNavLinkRow key={link.key} link={link} />
+                ))}
               </div>
-            );
-          })
+            )}
+          </>
         )}
       </nav>
     </aside>
@@ -856,9 +873,30 @@ function GroupResult({ g, onGroup }: { g: SearchGroup; onGroup: (g: SearchGroup)
   );
 }
 
+function AdvancedNavLinkRow({ link }: { link: AdvancedPageLink }) {
+  const label = link.label();
+  return (
+    <a
+      href={BASE + link.path}
+      onClick={(e) => {
+        if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+        e.preventDefault();
+        navigate(link.path);
+      }}
+      data-settings-advanced-link={link.key}
+      className="relative flex h-8 w-full items-center gap-2 rounded-[7px] px-2.5 text-left text-[13px] text-ink-2 transition-colors hover:bg-hover hover:text-ink"
+    >
+      <Icon name={link.icon} size={15} className="shrink-0" />
+      <span className="min-w-0 flex-1 truncate" title={label}>{label}</span>
+      <Icon name="arrowUpRight" size={12} className="shrink-0 text-ink-3" />
+    </a>
+  );
+}
+
 /** The phone's first page of Settings: the categories in grouped cards, each opening its page (as on iOS). */
 function SettingsList({ shown, integrationsV2, onPick }: { shown: (k: Tab) => boolean; integrationsV2: boolean; onPick: (k: Tab) => void }) {
   const labsUnseen = useHasUnseenLabs();
+  const advancedLinks = visibleAdvancedPageLinks();
   return (
     <nav aria-label={t("settings.categories")}>
       {navGroups(integrationsV2).map((g) => {
@@ -874,6 +912,19 @@ function SettingsList({ shown, integrationsV2, onPick }: { shown: (k: Tab) => bo
           </Group>
         );
       })}
+      {advancedLinks.length > 0 && (
+        <Group anchor="nav-advanced" title={t("settings-nav.group_advanced")}>
+          {advancedLinks.map((link) => (
+            <Row
+              key={link.key}
+              icon={link.icon}
+              label={link.label()}
+              hint={link.hint()}
+              onClick={() => navigate(link.path)}
+            />
+          ))}
+        </Group>
+      )}
     </nav>
   );
 }
@@ -990,9 +1041,10 @@ function General() {
   );
 }
 
-/** Settings › Advanced: approvals and hub management. */
+/** Settings › Advanced: approvals, advanced tools, and hub management. */
 function Advanced({ onPick }: { onPick: (k: Tab) => void }) {
   const confirm = useApprovalConfirmation();
+  const advancedLinks = visibleAdvancedPageLinks();
   return (
     <>
       <Group title={t("approval-impact.approvals")} anchor="outward-confirmation">
@@ -1000,6 +1052,20 @@ function Advanced({ onPick }: { onPick: (k: Tab) => void }) {
           <Switch label={t("approval-impact.setting")} on={confirm} onChange={setConfirmationEnabled} />
         </Row>
       </Group>
+      {advancedLinks.length > 0 && (
+        <Group title={t("settings-nav.adv_pages_group")} anchor="advanced-pages">
+          {advancedLinks.map((link) => (
+            <Row
+              key={link.key}
+              icon={link.icon}
+              label={link.label()}
+              hint={link.hint()}
+              wrapHint
+              onClick={() => navigate(link.path)}
+            />
+          ))}
+        </Group>
+      )}
       {ADVANCED_HUB_TABS.length > 0 && (
         <Group title={t("settings-nav.group_hub")}>
           {ADVANCED_HUB_TABS.map(k => (

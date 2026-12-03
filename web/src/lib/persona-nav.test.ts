@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { firstAndCurrent, NAV_PAGES, extensionNavKey, sidebarActiveKey, sidebarRoute } from "./persona-nav";
+import { firstAndCurrent, NAV_PAGES, extensionNavKey, reopensOnSwitch, routeAfterSwitch, sidebarActiveKey, sidebarRoute } from "./persona-nav";
 import { href, parse, routePath, stripExtensionState } from "./router";
 
 describe("Persona is the front door (#1239)", () => {
@@ -84,9 +84,21 @@ describe("Persona is the front door (#1239)", () => {
     expect(firstAndCurrent([1, 2, 3], 2, isFour)).toEqual([1, 2]);
   });
 
-  it("orders the pages under Persona like the app", () => {
-    // the feature modules' pages (the health module's after Inbox) are placed by the sidebar (SidebarParts.tsx)
-    expect(NAV_PAGES).toEqual(["home", "inbox", "messages", "starred", "workspace-board", "todos", "routines", "kb", "machines", "terminal", "settings"]);
+  it("orders the primary pages cleanly with Projects and without moved advanced pages", () => {
+    expect(NAV_PAGES).toEqual(["home", "inbox", "messages", "todos", "projects", "machines", "terminal", "settings"]);
+  });
+
+  it("routes /projects and /project/:id and lights the Projects sidebar entry", () => {
+    expect(parse("/projects")).toEqual({ name: "projects" });
+    expect(parse("/project/mobile-app")).toEqual({ name: "projects", id: "mobile-app" });
+    expect(parse("/projects/unsorted")).toEqual({ name: "projects", id: "unsorted" });
+    expect(href({ name: "projects" })).toBe("/projects");
+    expect(href({ name: "projects", id: "mobile-app" })).toBe("/project/mobile-app");
+    expect(sidebarActiveKey({ name: "projects" }, "main")).toBe("projects");
+    expect(sidebarActiveKey({ name: "projects", id: "mobile-app" }, "main")).toBe("projects");
+    expect(routeAfterSwitch({ name: "projects" })).toBeNull();
+    expect(routeAfterSwitch({ name: "projects", id: "mobile-app" })).toEqual({ name: "projects" });
+    expect(reopensOnSwitch({ name: "projects" })).toBe(true);
   });
 });
 

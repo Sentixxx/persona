@@ -8,7 +8,7 @@ import { enabledSettingsTabs } from "../../core/module-settings";
 import { MODULE_FEATURES_ID } from "../../core/module-features";
 import { INTEGRATIONS_SETTINGS_REGISTRATION } from "./integrations-registration";
 import { isLegacyIntegrationTab } from "./integrations-route";
-import { tabInfo, TABS, type Tab } from "./nav";
+import { tabInfo, TABS, visibleAdvancedPageLinks, type Tab } from "./nav";
 
 // ── search ──────────────────────────────────────────────
 
@@ -24,6 +24,8 @@ export interface SearchGroup {
   hint?: string;
   /** Optional item sub-route to open when selecting this search result. */
   sub?: string;
+  /** Optional standalone app path to open directly (e.g. Settings › Advanced links). */
+  path?: string;
 }
 
 const path = (...parts: string[]) => parts.join(" › ");
@@ -222,6 +224,16 @@ const SHARED_INDEX: SearchGroup[] = [
   { tab: "devices", group: t("settings-connectdevice.add"), anchor: "devices" },
 ];
 
+function advancedPageSearchEntries(): SearchGroup[] {
+  return visibleAdvancedPageLinks().map((link): SearchGroup => ({
+    tab: "advanced",
+    group: link.label(),
+    hint: link.hint(),
+    anchor: `advanced-${link.key}`,
+    path: link.path,
+  }));
+}
+
 /** General › Optional features follows the registry, including modules switched off on this browser. */
 function moduleSwitchEntries(): SearchGroup[] {
   const modules = registeredModules();
@@ -283,6 +295,6 @@ export function searchSettings(
   const showMailbox = mailReading().kind === "full";
   return {
     tabs: searchableTabs.filter(tabMatches),
-    groups: [...indexed, ...featureEntries].filter((g) => (g.anchor !== "mail" || showMailbox) && has(g.group, g.hint)),
+    groups: [...indexed, ...advancedPageSearchEntries(), ...featureEntries].filter((g) => (g.anchor !== "mail" || showMailbox) && has(g.group, g.hint)),
   };
 }
