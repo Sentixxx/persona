@@ -24,7 +24,9 @@ import { DatabaseSync } from 'node:sqlite'
 import { describe, it } from 'node:test'
 import { startFakeNode, until } from '../../runtime-sdk/testing/fake-node.js'
 import {
+  protectBrainDir,
   readTranscript,
+  readTranscriptAsync,
   rememberObservedWake,
   stepsToItems,
 } from '../lib/map.js'
@@ -179,6 +181,202 @@ function makeLargeExport(file, mib) {
   }
   return index
 }
+
+function writeSizedExport(file, mib, content) {
+  const row = line(makeStep(0, content)).trimEnd()
+  writeFileSync(file, row.padEnd(mib * 1024 * 1024 - 1) + '\n')
+  return statSync(file).size
+}
+
+async function checkEvictionDuringPrefixHash(context) {
+  const { root, file } = makeBrainDir(context)
+  const middle = makeBrainDir(context)
+  const incoming = makeBrainDir(context)
+  const bytes = writeSizedExport(file, 24, 'prefix')
+  writeSizedExport(middle.file, 40, 'middle')
+  writeSizedExport(incoming.file, 24, 'incoming')
+  const clock = installFakeNow(context, Date.now() + 5_000)
+  const meter = installReadMeter(context, root)
+  const first = readTranscript(root, true)
+  const middleSnapshot = readTranscript(middle.root, true)
+  const open = fsPromises.open
+  const entered = Promise.withResolvers()
+  const resume = Promise.withResolvers()
+  fsPromises.open = async (path, ...args) => {
+    const handle = await open(path, ...args)
+    if (path === file) {
+      entered.resolve()
+      await resume.promise
+    }
+    return handle
+  }
+  syncBuiltinESMExports()
+  context.after(() => { resume.resolve() })
+
+  utimesSync(file, new Date(1_000), new Date(1_000))
+  clock.advance(5_000)
+  const verifying = readTranscriptAsync(root, true)
+  await entered.promise
+  const incomingSnapshot = readTranscript(incoming.root, true)
+  resume.resolve()
+  assert.equal((await verifying).steps, first.steps)
+  assert.equal(readTranscript(middle.root, true), middleSnapshot)
+  assert.equal(readTranscript(incoming.root, true), incomingSnapshot)
+
+  meter.reset()
+  const reread = await readTranscriptAsync(root, true)
+  const unchargedBytes = bytes - meter.stats.bytesRead
+  context.diagnostic(`uncharged resident bytes: ${unchargedBytes}; reread bytes: ${meter.stats.bytesRead}`)
+  assert.equal(unchargedBytes, 0, 'the evicted entry cannot hit while the other two fill the budget')
+  assert.deepEqual(reread.steps, first.steps)
+}
+
+it('four watched large exports survive rotation and rejoin the ordinary budget on release', async (context) => {
+  const { root } = makeBrainDir(context)
+  const exports = [16, 24, 19, 21].map(size => {
+    const brain = join(root, String(size))
+    const logs = join(brain, '.system_generated', 'logs')
+    mkdirSync(logs, { recursive: true })
+    return { brain, bytes: writeSizedExport(join(logs, 'transcript_full.jsonl'), size, `export ${size}`) }
+  })
+  installFakeNow(context, Date.now() + 5_000)
+  const meter = installReadMeter(context, root)
+  let watched = true
+  function unwatch() {
+    if (!watched) return
+    watched = false
+    for (const { brain } of exports) protectBrainDir(brain, false)
+  }
+  context.after(unwatch)
+  for (const { brain } of exports) protectBrainDir(brain, true)
+  for (const { brain } of exports) await readTranscriptAsync(brain, true)
+  meter.reset()
+  for (const { brain } of exports) await readTranscriptAsync(brain, true)
+  const watchedBytes = meter.stats.bytesRead
+  unwatch()
+  meter.reset()
+  for (const { brain } of exports) await readTranscriptAsync(brain, true)
+  context.diagnostic(`watched rotation: ${watchedBytes} B; unwatched rotation: ${meter.stats.bytesRead} B`)
+  assert.equal(watchedBytes, 0)
+  assert.equal(meter.stats.bytesRead, exports.reduce((sum, entry) => sum + entry.bytes, 0))
+})
+
+it('an async prefix check does not restore an evicted snapshot outside the byte budget', { timeout: 10_000 }, checkEvictionDuringPrefixHash)
+
+it('concurrent full and compact requests share one read of the same fallback export', async (context) => {
+  const { root, logs } = makeBrainDir(context)
+  const bytes = writeSizedExport(join(logs, 'transcript.jsonl'), 16, 'fallback')
+  installFakeNow(context, Date.now() + 5_000)
+  const meter = installReadMeter(context, root)
+  const [compact, direct, duplicate] = await Promise.all([
+    readTranscriptAsync(root, true), readTranscriptAsync(root), readTranscriptAsync(root),
+  ])
+  context.diagnostic(`fallback full reads: ${meter.stats.readFiles}; bytes: ${meter.stats.bytesRead}`)
+  assert.equal(meter.stats.readFiles, 1)
+  assert.equal(meter.stats.bytesRead, bytes)
+  assert.equal(compact.compact, true)
+  assert.equal(direct.compact, false)
+  assert.equal(duplicate.steps, direct.steps)
+  assert.equal(compact.steps, direct.steps)
+})
+
+it('async reads keep overlapping rewrite, truncation, and replacement versions distinct', { timeout: 10_000 }, async (context) => {
+  const { root, file, logs } = makeBrainDir(context)
+  const original = line(makeStep(0, 'first')) + line(makeStep(1, 'reply'))
+  const rewritten = line(makeStep(0, 'later')) + line(makeStep(1, 'reply'))
+  assert.equal(Buffer.byteLength(original), Buffer.byteLength(rewritten))
+  writeFileSync(file, original)
+  const clock = installFakeNow(context, Date.now() + 5_000)
+  const readFile = fsPromises.readFile
+  const captured = Promise.withResolvers()
+  const resume = Promise.withResolvers()
+  let first = true
+  fsPromises.readFile = async (path, ...args) => {
+    const buffer = await readFile(path, ...args)
+    if (path === file && first) {
+      first = false
+      captured.resolve()
+      await resume.promise
+    }
+    return buffer
+  }
+  syncBuiltinESMExports()
+  context.after(() => {
+    resume.resolve()
+    fsPromises.readFile = readFile
+    syncBuiltinESMExports()
+  })
+
+  const oldRead = readTranscriptAsync(root, true)
+  await captured.promise
+  writeFileSync(file, rewritten)
+  utimesSync(file, new Date(1_000), new Date(1_000))
+  const newRead = readTranscriptAsync(root, true)
+  const synchronous = readTranscript(root, true)
+  resume.resolve()
+  assert.equal((await oldRead).steps[0].content, 'first')
+  assert.equal((await newRead).steps, synchronous.steps)
+  assert.equal(synchronous.steps[0].content, 'later')
+
+  const changed = await readTranscriptAsync(root, true)
+  truncateSync(file, Buffer.byteLength(line(makeStep(0, 'later'))))
+  clock.advance(5_000)
+  const truncated = await readTranscriptAsync(root, true)
+  assert.deepEqual(truncated.steps.map(step => step.content), ['later'])
+  assert.notEqual(truncated.revision, changed.revision)
+
+  const replacement = join(logs, 'replacement.jsonl')
+  writeFileSync(replacement, line(makeStep(0, 'newer')))
+  renameSync(replacement, file)
+  const replaced = await readTranscriptAsync(root, true)
+  assert.deepEqual(replaced.steps.map(step => step.content), ['newer'])
+  assert.notEqual(replaced.revision, truncated.revision)
+})
+
+it('concurrent misses limit the number of whole exports being read', { timeout: 10_000 }, async (context) => {
+  const exports = Array.from({ length: 4 }, (_, index) => {
+    const brain = makeBrainDir(context)
+    writeSizedExport(brain.file, 16, `export ${index}`)
+    return brain
+  })
+  const targets = new Set(exports.map(({ file }) => file))
+  const lstat = fsPromises.lstat
+  const readFile = fsPromises.readFile
+  const sampled = Promise.withResolvers()
+  const resume = Promise.withResolvers()
+  let stats = 0
+  let reading = 0
+  let peak = 0
+  fsPromises.lstat = async (path, ...args) => {
+    try { return await lstat(path, ...args) } finally {
+      if (exports.some(({ root }) => path === join(root, '.persona-observed-wakes')) && ++stats === exports.length) sampled.resolve()
+    }
+  }
+  fsPromises.readFile = async (path, ...args) => {
+    if (!targets.has(path)) return readFile(path, ...args)
+    peak = Math.max(peak, ++reading)
+    try {
+      await resume.promise
+      return await readFile(path, ...args)
+    } finally {
+      reading--
+    }
+  }
+  syncBuiltinESMExports()
+  context.after(() => {
+    resume.resolve()
+    fsPromises.lstat = lstat
+    fsPromises.readFile = readFile
+    syncBuiltinESMExports()
+  })
+  const results = Promise.all(exports.map(({ root }) => readTranscriptAsync(root, true)))
+  await sampled.promise
+  await new Promise(setImmediate)
+  resume.resolve()
+  assert.deepEqual((await results).map(result => result.steps[0].content), exports.map((_, index) => `export ${index}`))
+  context.diagnostic(`peak concurrent whole-export reads: ${peak}`)
+  assert.ok(peak > 0 && peak <= 2, `unexpected peak: ${peak}`)
+})
 
 for (const sizes of [[32], [90], [14, 15, 16, 17, 18, 19, 20, 21]]) {
   it(`active ticks and ACP chunks reuse ${sizes.join('/')} MiB transcript exports`, async (t) => {
@@ -950,6 +1148,10 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
       // Two 550k-line "{}\n" files: ~1.65MB raw each (3.3MB total << 64MiB), but ~136MiB weight each (>256MiB combined).
       const d1 = makeChild('d1')
       const d2 = makeChild('d2')
+      for (const { root } of [d1, d2]) {
+        protectBrainDir(root, true)
+        t.after(() => protectBrainDir(root, false))
+      }
       const tinyBlock = '{}\n'.repeat(10_000)
       writeBulkLines(d1.file, 55, () => tinyBlock)
       writeBulkLines(d2.file, 55, () => tinyBlock)
@@ -980,6 +1182,8 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
 
       // A single degenerate file >256MiB weight (1.06M "{}\n" lines = 3.18MB raw << 64MiB) must be refused admission.
       const huge = makeChild('huge')
+      protectBrainDir(huge.root, true)
+      t.after(() => protectBrainDir(huge.root, false))
       writeBulkLines(huge.file, 106, () => tinyBlock)
       const metaHuge = touchMsOf(huge.file)
       assert.ok(metaHuge.size < 4 * 1024 * 1024)

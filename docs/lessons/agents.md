@@ -2156,3 +2156,14 @@ and permanently deadlocks `sessionList` / `listPush`, `workspaces.list`, `usage.
 Always check `codexHomeStatus` / `codexHomeReadable` (or a bounded `probe` when read-only lookups must not mutate
 the thread registry) and read cached App thread rows (`cachedCodexAppThreads`) inside list passes instead of
 re-opening discovered homes on the caller goroutine.
+
+## Active Antigravity turns can exhaust the transcript cache (#21350)
+
+An async prefix check is not a cache lease. If eviction wins while the check waits, return the validated snapshot to its
+caller without putting it back outside the admission path. Watched and live exports can exceed the ordinary raw-byte quota
+but still share the global parsed-history limit. Reapply the ordinary quota when neither protection remains (#21696).
+
+Measure transcript bytes read as well as disk I/O. Repeated reads from the page cache still spend CPU on parsing and
+hashing. Share one export snapshot within a poll, and reuse wake detection while its steps are unchanged. Give active
+exports priority within the parsed-history weight limit so the session inventory cannot evict them on each refresh.
+Keep the periodic prefix verification and recheck the export when the watchdog expires.
