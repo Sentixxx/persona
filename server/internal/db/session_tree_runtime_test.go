@@ -247,7 +247,7 @@ func TestSessionTreeOppositeCrossRootReparentsUseSameLockOrder(t *testing.T) {
 }
 
 func TestSessionTreeLegacyCommittedHandoverCommitsReceiptAndBrief(t *testing.T) {
-	const replayMigration = 20261203130000
+	const replayMigration = 20261203140000
 	const artifact = "Legacy handover snapshot"
 	for _, phase := range []string{assistantwire.SessionTreeLaunchReserved, assistantwire.SessionTreeLaunchDispatched} {
 		t.Run(phase, func(t *testing.T) {
