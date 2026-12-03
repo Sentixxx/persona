@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -60,7 +60,7 @@ async function fixture(t, options = {}) {
       return []
     }
   }
-  if (options.noStart) return { n, home, catalog, calls, settings, modelsCalls }
+  if (options.noStart) return { n, home, catalog, calls, settings, modelsCalls, runtime }
   const { session } = await n.peer.call('session.start', { cwd: home })
   const sessionId = session.session_id
   const row = () => n.last('runtime.sessions')?.sessions.find((entry) => entry.session_id === sessionId)
@@ -515,8 +515,12 @@ test('auto-mode refusal notice shifts projected seq without misaligning item usa
       model: 'claude-opus-5-5-high', content: 'Done.',
       input_tokens: 500, cache_read_tokens: 51000, output_tokens: 70,
     },
+    { step_index: 4, source: 'MODEL', type: 'GENERIC', status: 'RUNNING', created_at: at, content: 'Later running' },
   ]
+  await f.n.peer.call('session.watch', { session_id: f.sessionId })
   writeFileSync(join(logs, 'transcript_full.jsonl'), rawSteps.map((s) => JSON.stringify(s)).join('\n') + '\n')
+  f.runtime.pollAppend(rawId)
+  await until('initial native transcript pushed', () => f.n.last('session.items')?.to_seq === 6)
 
   const page = await f.items()
   assert.equal(page.items[0].kind, 'notice')
@@ -546,6 +550,16 @@ test('auto-mode refusal notice shifts projected seq without misaligning item usa
   const secondary = await f.n.peer.call('session.item', { session_id: f.sessionId, item_id: step1Items[1].id })
   assert.equal(secondary.usage, undefined)
   assert.equal(secondary.model, 'claude-opus-5-5-high')
+
+  const batchCount = f.n.all('session.items').length
+  appendFileSync(join(logs, 'transcript_full.jsonl'), JSON.stringify({ ...rawSteps[4], status: 'DONE', content: 'Updated output' }) + '\n')
+  const batch = await until('mode-notice-shifted result update', () => f.n.all('session.items').slice(batchCount)
+    .find((candidate) => candidate.items?.some((item) => item.text === 'Updated output')))
+  const updated = batch.items.find((item) => item.text === 'Updated output')
+  assert.equal(updated.kind, 'tool_result')
+  assert.equal(updated.seq, 6, 'raw GENERIC seq 5 becomes projected seq 6 after the mode notice')
+  assert.equal(batch.history, page.history)
+  assert.equal(batch.update, true)
 })
 
 // #11106: an expired sign-in makes agy models hang rather than fail. The timeout says what to do about it.

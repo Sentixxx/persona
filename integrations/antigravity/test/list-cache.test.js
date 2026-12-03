@@ -410,6 +410,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   assert.equal(transcriptReads, 0, 'a selected list larger than 256 entries must not thrash its snapshot LRU')
 
   await node.peer.call('session.watch', { session_id: `agy-${ids[0]}` })
+  const beforeRewrite = await node.peer.call('session.items', { session_id: `agy-${ids[0]}` })
   // The watcher can read before the next list restores every retained revision baseline.
   const watchedItems = node.all('session.items').length
   writeFileSync(join(brain, ids[0], '.system_generated', 'logs', 'transcript_full.jsonl'), line({
@@ -419,10 +420,12 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     created_at: '2026-11-25T00:00:00.000Z',
     content: 'Session-0',
   }))
-  await until('same-step rewrite delivered after revision pressure', () =>
+  await until('same-step rewrite resets after revision pressure', () =>
     node.all('session.items').slice(watchedItems).some((event) =>
-      event.items?.some((item) => item.text === 'Session-0')
+      event.history !== beforeRewrite.history && event.items?.length === 0 && event.from_seq === event.to_seq
     ), 5_000)
+  const rewritten = await node.peer.call('session.items', { session_id: `agy-${ids[0]}` })
+  assert.equal(rewritten.items.find((item) => item.kind === 'text')?.text, 'Session-0')
 })
 
 // P1-1 (#16001): a lagging summary_behind row must be list-cacheable once its state is provably

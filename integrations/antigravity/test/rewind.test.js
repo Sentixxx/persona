@@ -226,7 +226,7 @@ const later = '2026-01-01T00:01:00Z'
 const visible = (page) => page.items.filter((item) => item.kind !== 'turn_duration')
 const texts = (page) => visible(page).map((item) => item.text)
 
-test('a sent turn appends to the history, its export changes it once and a rewind still replaces it (#12014)', async (t) => {
+test('a sent turn and equivalent export keep history, while a rewind still replaces it (#12014)', async (t) => {
   const { node, transcript, db, nativeFile, rewind } = await fixture(t, { promptPlan: [{ reply: 'Third answer' }] })
   const idle = await node.peer.call('session.items', { session_id: SESSION })
   await node.peer.call('session.watch', { session_id: SESSION, since_seq: idle.to_seq })
@@ -237,8 +237,12 @@ test('a sent turn appends to the history, its export changes it once and a rewin
     assert.ok(batch.from_seq >= idle.to_seq)
   }
 
-  const turn = [{ step_index: 4, type: 'USER_INPUT', content: 'Third' }, { step_index: 5, type: 'PLANNER_RESPONSE', content: 'Third answer' }]
-    .map((step) => ({ ...step, status: 'DONE', created_at: later }))
+  const exportBatchCount = node.all('session.items').length
+  const live = await node.peer.call('session.items', { session_id: SESSION })
+  const liveUser = live.items.find((item) => item.role === 'user' && item.text === 'Third')
+  const liveReply = live.items.find((item) => item.role === 'assistant' && item.text === 'Third answer')
+  const turn = [{ step_index: 4, type: 'USER_INPUT', content: 'Third', created_at: liveUser.ts }, { step_index: 5, type: 'PLANNER_RESPONSE', content: 'Third answer', created_at: liveReply.ts }]
+    .map((step) => ({ ...step, status: 'DONE' }))
   appendFileSync(transcript, turn.map((step) => JSON.stringify(step)).join('\n') + '\n')
   const snapshot = JSON.parse(readFileSync(nativeFile, 'utf8'))
   snapshot.trajectory.steps.push(
@@ -246,17 +250,23 @@ test('a sent turn appends to the history, its export changes it once and a rewin
     { type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', metadata: { source: 'MODEL' } })
   writeFileSync(nativeFile, JSON.stringify(snapshot))
   db.exec('UPDATE conversation_summaries SET step_count = 6')
-  await until('the export replaces the projected turn', () => node.last('session.items')?.history !== idle.history)
+  await until('equivalent export reaches the watcher', () => node.all('session.items').slice(exportBatchCount)
+    .some((batch) => batch.history === idle.history && batch.update === true && batch.items.some((item) => item.text === 'Third answer')))
   const exported = await node.peer.call('session.items', { session_id: SESSION })
   assert.deepEqual(texts(exported), [...records.map((step) => step.content), 'Third', 'Third answer'])
-  assert.equal(node.last('session.items').history, exported.history)
-  assert.equal(node.last('session.items').from_seq, 0)
+  assert.equal(exported.history, idle.history, 'an equivalent export does not invalidate the live projection')
+  for (const batch of node.all('session.items').slice(exportBatchCount)) {
+    assert.equal(batch.history, idle.history)
+    assert.notEqual(batch.from_seq, 0)
+  }
 
   await rewind({ prompt: 'Third' })
   const rewound = await node.peer.call('session.items', { session_id: SESSION })
   assert.deepEqual(texts(rewound), records.map((step) => step.content))
   assert.notEqual(rewound.history, exported.history)
   await until('the rewind is pushed', () => node.last('session.items')?.history === rewound.history)
+  assert.deepEqual(node.last('session.items').items, [])
+  assert.equal(node.last('session.items').from_seq, node.last('session.items').to_seq)
 })
 
 test('a restart changes the history only when projected steps were outstanding (#12014)', async (t) => {
@@ -561,8 +571,8 @@ test('a conversation that continues after a rewind shows its new steps behind th
   assert.deepEqual(texts(continued), ['Repeat', 'First answer', 'New question', 'New answer'])
   assert.notEqual(continued.history, rewound.history, 'the page moves past the remembered cut')
   assert.ok(continued.to_seq > rewound.to_seq)
-  await until('the continued page is pushed', () => node.all('session.items')
-    .some((batch) => batch.history === continued.history && batch.items.some((item) => item.text === 'New answer')))
+  await until('the continued page resets the watched window', () => node.all('session.items')
+    .some((batch) => batch.history === continued.history && batch.items.length === 0 && batch.from_seq === batch.to_seq))
 
   proceed(fx, 'Later question', 'Later answer')
   const appended = await node.peer.call('session.items', { session_id: SESSION })
@@ -762,8 +772,8 @@ test('settled Persona ACP turn recovers from summary_behind after delayed shifte
   assert.equal(td.turn_duration.source, 'agy_turn_end')
   assert.equal(td.turn_duration.duration_ms, 0)
   assert.equal(td.turn_duration.user_item_id, page.items.find((it) => it.seq === 5 && it.role === 'user').id)
-  await until('watched stream pushes turn_duration', () =>
-    node.all('session.items').some((batch) => batch.items?.some((it) => it.id === td.id)),
+  await until('watched stream resets so the client reloads turn_duration', () =>
+    node.all('session.items').some((batch) => batch.history === page.history && batch.items?.length === 0 && batch.from_seq === batch.to_seq),
   )
 
   // The in-memory match must have refreshed .persona-turn-completion with real (history, step_index=9) so restarts recover too.
