@@ -585,6 +585,8 @@ func classifyLarkAt(cmd string, gates []proto.CommandGate, cwd string, risk lark
 			// A program whose code the command does not show may run lark-cli; inline code that runs nothing
 			// else is read by its own words above.
 			seg.opaque = (indirectLarkCommand(name) || sortExecutesProgram(words)) && !selfContainedCode(words) && !inert
+			// Code the shell fills in at run time ("$CODE", "${CODE}") is not the code inertPythonCode read.
+			seg.inline = inert && !strings.ContainsAny(strings.Join(words[1:], " "), "$`")
 			sequential = sequential && name != "trap" // its code runs later
 		}
 	}

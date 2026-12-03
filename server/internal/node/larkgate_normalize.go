@@ -1236,13 +1236,129 @@ func applyNormUnit(unit []*syntax.Stmt, state larkNormState, cmd string, gates [
 			state.unsafe = true
 			continue
 		}
-		if len(call.Assigns) != 0 || !larkBindingRedirects(stmt.Redirs) {
+		if len(call.Assigns) != 0 || !larkBindingRedirects(stmt.Redirs) && !larkKeepBindingsAcrossOutput(stmt.Redirs, &state) {
 			clear(state.vars)
 			clear(state.varsDir)
 			clear(state.textVars)
 		}
 	}
 	return state, wasCD
+}
+
+// larkKeepBindingsAcrossOutput reports whether a state-preserving command's redirections only send stdout/stderr to
+// literal absolute files (#21575). Opening such a file changes no shell variable, and larkTextRuns still sees the write
+// in the segment's own text. Any binding whose value names the written path, a path inside it or a directory holding
+// it, or a relative path whose base the command cannot know, is dropped, because the file it runs or reads may have
+// just been replaced. Everything else (dynamic, quoted, relative or special targets, {NAME}> descriptor variables,
+// input and here-documents) returns false so the caller keeps clearing every binding.
+func larkKeepBindingsAcrossOutput(redirs []*syntax.Redirect, state *larkNormState) bool {
+	var targets []string
+	for _, redirect := range redirs {
+		if larkBindingRedirects([]*syntax.Redirect{redirect}) {
+			continue
+		}
+		target, ok := larkLiteralOutputTarget(redirect)
+		if !ok {
+			return false
+		}
+		targets = append(targets, target)
+	}
+	for _, target := range targets {
+		for name, value := range state.vars {
+			if larkValueTouchesPath(value, target) {
+				delete(state.vars, name)
+				delete(state.varsDir, name)
+			}
+		}
+		for name, value := range state.textVars {
+			if larkValueTouchesPath(value, target) {
+				delete(state.textVars, name)
+			}
+		}
+	}
+	return true
+}
+
+// larkLiteralOutputTarget is the cleaned target of `>`, `>>`, `&>` or `&>>` on stdout/stderr when it is one literal
+// absolute path (bare, '…' or "…" without $) with no expansion, glob, tilde or parent reference. Device, process and kernel
+// trees are refused: bash opens network sockets for /dev/tcp, and /proc/<pid>/mem can rewrite the shell itself.
+func larkLiteralOutputTarget(redirect *syntax.Redirect) (string, bool) {
+	if redirect == nil || redirect.Word == nil || len(redirect.Word.Parts) != 1 {
+		return "", false
+	}
+	switch redirect.Op {
+	case syntax.RdrOut, syntax.AppOut:
+		if redirect.N != nil && redirect.N.Value != "1" && redirect.N.Value != "2" {
+			return "", false
+		}
+	case syntax.RdrAll, syntax.AppAll:
+		if redirect.N != nil {
+			return "", false
+		}
+	default:
+		return "", false
+	}
+	var path string
+	switch part := redirect.Word.Parts[0].(type) {
+	case *syntax.Lit:
+		path = part.Value
+	case *syntax.SglQuoted:
+		if part.Dollar {
+			return "", false
+		}
+		path = part.Value
+	case *syntax.DblQuoted:
+		if part.Dollar || len(part.Parts) != 1 {
+			return "", false
+		}
+		lit, ok := part.Parts[0].(*syntax.Lit)
+		if !ok {
+			return "", false
+		}
+		path = lit.Value
+	default:
+		return "", false
+	}
+	if !strings.HasPrefix(path, "/") || !larkNoParentReference(path) {
+		return "", false
+	}
+	for i := 0; i < len(path); i++ {
+		c := path[i]
+		if c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || strings.IndexByte("/._-", c) >= 0 {
+			continue
+		}
+		return "", false
+	}
+	target := filepath.Clean(path)
+	for _, root := range []string{"/dev", "/proc", "/sys"} {
+		if target == root || strings.HasPrefix(target, root+"/") {
+			return "", false
+		}
+	}
+	return target, true
+}
+
+// larkValueTouchesPath: writing target may replace what value names. Absolute fields overlap when either path holds
+// the other; a relative path (resolved against a directory not modeled here) always overlaps; a bare command name
+// overlaps a target with the same base name, which PATH may resolve to.
+func larkValueTouchesPath(value, target string) bool {
+	if strings.Contains(value, target) {
+		return true
+	}
+	for _, field := range strings.Fields(value) {
+		switch {
+		case filepath.IsAbs(field):
+			field = filepath.Clean(field)
+			if field == target || strings.HasPrefix(field, target+"/") || strings.HasPrefix(target, strings.TrimSuffix(field, "/")+"/") {
+				return true
+			}
+		case strings.Contains(field, "/"):
+			return true
+		case filepath.Base(target) == field:
+			return true
+		}
+	}
+	return false
 }
 
 // larkFlatStmts lists the simple commands of a `;`, `&&` and `||` list, in order; false for anything else (pipes,

@@ -22,6 +22,7 @@ type larkFlow struct {
 	call     bool     // lark-cli's own call (or ssh's, read remotely): its words reach no other program
 	filter   bool     // an output filter: it prints what it is given or told, and runs none of it
 	program  bool     // anything else: a program that may run a file
+	inline   bool     // inline Python that starts, evaluates and loads nothing, pickle included (inertPythonCode), with no shell expansion in its words
 	opaque   bool     // a program whose code the command does not show (a script, a shell reading its input)
 	writes   bool     // it writes a file
 	notes    []string // the notes it writes (larkNoteFile): run only by a program that names them (#8148)
@@ -56,7 +57,10 @@ func larkTextRuns(cmd string, flow []larkFlow, sequential bool) bool {
 			return true
 		}
 		tainted = f.filter && (own || piped && tainted)
-		program = program || f.program && (!sequential || mentioned && writes)
+		// Inert inline Python cannot run a written file; it may read one as data, as it may read lark-cli's output
+		// from a pipe (#21575). selfContainedCode is not enough here: ruby require, lua dofile or pickle.load would
+		// load the file and run it.
+		program = program || f.program && !f.inline && (!sequential || mentioned && writes)
 		notesRun = notesRun || mentioned && runsNote(f)
 		mentioned = mentioned || own
 		writes = writes || f.writes
