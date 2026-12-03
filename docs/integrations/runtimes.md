@@ -659,6 +659,23 @@ in agy's global `hooks.json` (group `persona`, `PreInvocation` and `Stop`, #1372
 engine, and reads its transcript itself; see `docs/integrations/engines.md`. The ACP companion is for sessions without a
 terminal.
 
+The companion lists the recent conversations in agy's data directory whoever ran them, also those an agy CLI in a
+terminal ran and has since left: its pane closed, agy quit, or another conversation started in it (#21257). A row for a
+conversation Persona neither started nor continued carries `agy_native: true`. Starting a conversation makes it
+Persona's (`.persona-session.json`), and so does sending it a message: the companion then writes `.persona-driven` in the
+conversation's directory (mode 0600), and when that write fails it keeps the conversation as Persona's in memory and
+writes the file again with the next message. The node lists an `agy_native` row that is not running (`done`, `idle` or
+`unknown`) as `offline` when agy's presence lock `presence/<id>.lock` exists and no process holds it, or when there is no
+lock file, the conversation is in the node's agy data directory and its folder no longer exists
+(`server/internal/node/agyexited.go`). The node only reads the lock, through `/proc/locks` on Linux and `F_GETLK` on
+macOS, and never takes it (#14561); on other systems it cannot tell whether a lock is held, so only the missing-folder
+case applies. A held lock, or one the node cannot read, leaves the row as the companion lists it. An offline row keeps
+its history and search, a message to it goes to the companion as before, and its stop cause stays unknown, as for a
+Claude Code pane that was closed; By Project shows it with the sessions that are not running, not as a project of its
+own. A companion from before `agy_native` does not send it, and the node lists its rows unchanged. Only the local `agy`
+companion's rows are read this way: a remote-agent instance (`agy-remote`, "Antigravity remote agents" below) lists from
+its own agy directory, and the node lists its rows as it sends them.
+
 The web Agent session overview requests `session.info` while open for a terminal pane or a local Antigravity runtime session.
 For a runtime row without a transcript, the node adds the saved `stop_cause` to this answer, alongside the
 transcript-backed path. A runtime-owned session Persona did not start keeps that cause on its current runtime

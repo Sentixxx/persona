@@ -162,6 +162,7 @@ import (
 // The merged changes measure 358,285 B (3,680 B over the 354,605 B shared baseline).
 // Raise the budget only for code a runtime needs, never to embed the packages raw again.
 func TestDistBudget(t *testing.T) {
+	// Upstream measured 175 B for agy_native and .persona-driven (#21257).
 	const budget = 392_331
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)

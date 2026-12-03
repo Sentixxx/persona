@@ -1,5 +1,18 @@
 # Lessons: Claude Code, Codex, and herdr
 
+## A conversation a terminal ran and left is not done, it is offline (#21257)
+
+The Antigravity companion lists every recent conversation in agy's data directory, also those an agy CLI in a terminal
+ran. When that CLI exited, nothing said the conversation had stopped: it stayed `done` or `idle`, and By Project made a
+project of each one's folder, where a closed Claude Code pane is `offline`. A row's status has to say whether the
+conversation still runs somewhere, not only how its last turn ended.
+
+The lock file agy leaves after it exits says only that a CLI once had the conversation open; whether a process still
+holds it says whether one has it now. Read that, never take it (#14561). The companion cannot see who ran a
+conversation it did not start, so it says which rows Persona neither started nor continued (`agy_native`) and the
+node, which reads the lock, decides. A conversation Persona sends a message to is Persona's from then on, recorded
+on disk so a restart does not forget it.
+
 ## `caps.remote_agent` belongs to a connection, and it only latches
 
 The node marks every session a `remote_agent` connection lists as remote and never clears the mark (it is OR-persisted

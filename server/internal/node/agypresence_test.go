@@ -138,6 +138,10 @@ func TestProcLocksHasDevIno(t *testing.T) {
 			if got := procLocksHasDevIno([]byte(tc.table), tc.major, tc.minor, tc.ino); got != tc.want {
 				t.Fatalf("procLocksHasDevIno(%q, %d, %d, %d) = %v, want %v", tc.table, tc.major, tc.minor, tc.ino, got, tc.want)
 			}
+			// The sweep's one read of the table agrees (#21257).
+			if got := procLocksHeld([]byte(tc.table))[lockedFile{tc.major, tc.minor, tc.ino}]; got != tc.want {
+				t.Fatalf("procLocksHeld(%q) has %d:%d:%d = %v, want %v", tc.table, tc.major, tc.minor, tc.ino, got, tc.want)
+			}
 		})
 	}
 }

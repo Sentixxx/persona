@@ -1035,7 +1035,7 @@ func (rh *RuntimeHost) event(h *runtimeConn, event string, params json.RawMessag
 			return
 		}
 		var moved []string
-		var agyPaneBackground map[string][]proto.BackgroundTask
+		var agy agyRowExtras
 		var waits map[runtimeInputKey]runtimeInputReport
 		if !h.isDaemon() { // a daemon's offline sessions are not resumed in this machine's terminal engine
 			if h.reportsInput() {
@@ -1043,7 +1043,7 @@ func (rh *RuntimeHost) event(h *runtimeConn, event string, params json.RawMessag
 			}
 			x := runtimeRowExtras(params, len(p.Sessions))
 			if h.id() == agyRuntimeID {
-				agyPaneBackground = agyPaneBackgroundFromRows(params)
+				agy = agyRowExtrasFrom(params)
 			}
 			h.setResume(x.resume)
 			// …nor read from this machine's transcripts: a daemon names none (runtimetranscript.go).
@@ -1061,7 +1061,7 @@ func (rh *RuntimeHost) event(h *runtimeConn, event string, params json.RawMessag
 		if cap(list) > 2*len(list)+8 { // the list shrank: keep no array of the old size
 			list = append(make([]proto.Session, 0, len(list)), list...)
 		}
-		rewatch, driven := rh.reg.setSessionList(h, list, agyPaneBackground, waits)
+		rewatch, driven := rh.reg.setSessionList(h, list, agy, waits)
 		for _, id := range driven { // started for the hub by another runtime: its cards go to the phone first here too
 			if h.peer != nil {
 				_ = h.peer.Notify("runtime.driven", map[string]any{"session_id": id})

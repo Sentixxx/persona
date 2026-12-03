@@ -67,3 +67,12 @@ func agyPresenceLockState(path string) agyLockState {
 	}
 	return agyLockHeld
 }
+
+// agyPresenceLockStates is agyPresenceLockState for each of paths: F_GETLK asks one file at a time.
+func agyPresenceLockStates(paths []string) []agyLockState {
+	states := make([]agyLockState, len(paths))
+	for i, path := range paths {
+		states[i] = agyPresenceLockState(path)
+	}
+	return states
+}
