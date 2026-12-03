@@ -16,6 +16,7 @@ import { t } from "../i18n";
 import { setToken } from "../lib/api";
 import { resetDirectionNames } from "../lib/direction-names";
 import { chooseManager, resetManagerChoice, setRosterDefault } from "../lib/manager-choice";
+import { resetProjectList } from "../lib/project-managers";
 import { setRecentCount } from "../lib/sidebar-recent";
 import { connect, refresh, reset } from "../lib/store";
 import type { Session } from "../lib/types";
@@ -52,6 +53,7 @@ let named: { leaders: LeaderFixture[] } | undefined;
 let treeMissing = false;
 let assistantReads = 0;
 let posts: string[] = [];
+let projects: unknown[] | undefined;
 
 let host: HTMLDivElement;
 let root: Root;
@@ -72,6 +74,7 @@ beforeEach(() => {
   assistantReads = 0;
   assistantManager = undefined;
   posts = [];
+  projects = undefined;
   named = { leaders: [
     // lead-b has a task in the working state whose Agents all stopped: nothing runs under it (#6626)
     { id: "lead-a", title: "1110 | explore | Growth", name: "Product", counts: { working: 2, needs_you: 1 }, running: true },
@@ -85,6 +88,9 @@ beforeEach(() => {
       return Promise.resolve(new Response(String(init.body), { headers: { "Content-Type": "application/json" } }));
     }
     if (path === "/api/v1/assistant") assistantReads++;
+    if (path === "/api/v1/projects") {
+      return Promise.resolve(projects === undefined ? new Response("{}", { status: 404 }) : new Response(JSON.stringify({ projects }), { headers: { "Content-Type": "application/json" } }));
+    }
     if (path === "/api/v1/assistant/directions/tree" && (named === undefined || treeMissing)) return Promise.resolve(new Response("{}", { status: 404 }));
     if (path === "/api/v1/assistant/leaders" && named === undefined) return Promise.resolve(new Response("{}", { status: 404 }));
     if (path === "/api/v1/assistant/directions/tree") {
@@ -107,6 +113,7 @@ afterEach(() => {
   reset();
   resetDirectionNames();
   resetManagerChoice();
+  resetProjectList();
   vi.unstubAllGlobals();
 });
 
@@ -288,6 +295,33 @@ describe("the leader conversations in the sidebar", () => {
     expect(rowIds()).toEqual(["newest", "lead-a", "lead-b", "mine"]);
     expect(headings()).toEqual([t("sidebar.recent_chats")]);
     expect(host.querySelector('a[href="/history"]')).not.toBeNull();
+  });
+
+  it("leave out a leader bound to a project, which lives under its project folder, and keep the general ones", async () => {
+    conversations = [...base, conversation("lead-core", "persona-core", "2026-11-09T00:00:00Z"), conversation("lead-gone", "Old project", "2026-11-09T00:00:00Z")];
+    leaders = ["lead-a", "lead-core", "lead-b", "lead-gone"];
+    named!.leaders.push(
+      { id: "lead-core", title: "persona-core", name: "persona-core", counts: { working: 0, needs_you: 5 }, running: false },
+      { id: "lead-gone", title: "Old project", name: "Old project", counts: { working: 0, needs_you: 0 }, running: false },
+    );
+    projects = [
+      { id: "persona-core", name: "persona-core", status: "active", master_direction_id: "lead-core", manager: { direction_id: "lead-core", state: "hibernated" }, signals: {}, revision: 1, created_at: "", updated_at: "" },
+      // an archived project has no folder: its leader stays where leaders are
+      { id: "old", name: "Old project", status: "archived", master_direction_id: "lead-gone", signals: {}, revision: 1, created_at: "", updated_at: "" },
+    ];
+    await renderSidebar();
+    expect(rowIds()).toEqual(["lead-a", "lead-b", "lead-gone", "newest", "mine"]);
+    expect(host.querySelector('[data-direction="lead-core"]')).toBeNull();
+    // the section's counts are those of the leaders it shows: lead-core's 5 waiting on you are not among them
+    expect(host.querySelector("[data-direction-counts]")?.textContent).not.toContain("6");
+    expect(host.querySelector("[data-direction-counts]")?.textContent).toContain("1");
+    // a hub without Projects keeps every leader
+    projects = undefined;
+    resetProjectList();
+    act(() => root.unmount());
+    root = createRoot(host);
+    await renderSidebar();
+    expect(rowIds()).toEqual(["lead-a", "lead-core", "lead-b", "lead-gone", "newest", "mine"]);
   });
 
   it("leave 最近 out when every other chat is 常驻", async () => {

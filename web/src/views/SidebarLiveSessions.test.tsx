@@ -51,6 +51,7 @@ vi.mock("../lib/store", () => ({
   },
 }));
 
+import { resetProjectList } from "../lib/project-managers";
 import type { SessionProjectionStatus, SessionTreeView, SessionViewBucket } from "../lib/session-tree-wire";
 import {
   SidebarLiveSessions,
@@ -136,6 +137,7 @@ describe("SidebarLiveSessions thin projection renderer", () => {
     apiMock.mockReset();
     navigateMock.mockReset();
     eventListeners.clear();
+    resetProjectList();
     mockStoreState.machines = [{ id: "devbox", name: "devbox", online: true }];
     mockStoreState.launches = {};
     mockStoreState.features = [];
@@ -481,6 +483,66 @@ describe("SidebarLiveSessions thin projection renderer", () => {
     expect(headings.filter((label) => /Unsorted|未归类|未分類/.test(label))).toHaveLength(1);
     expect(headings.some((label) => label.includes("worktree"))).toBe(false);
     expect(host!.querySelector('[data-live-tree-node="devbox/run-4"]')?.textContent).toContain("worktree-a");
+  });
+
+  it("makes a project's own node its folder heading: the manager is not repeated as a row and its name opens it", async () => {
+    const child = makeProjectedRoot("child-1", "running", undefined, { title: "Child work", project: "persona-core", projectId: "persona-core" });
+    const manager = makeProjectedRoot("pn_core", "idle", [child], { title: "persona-core", project: "persona-core", projectId: "persona-core", status: "working", ownStatus: "needs_you" });
+    manager.node.kind = "project";
+    manager.projection!.hibernated = true;
+    const filed = makeProjectedRoot("run-9", "idle", undefined, { title: "Filed elsewhere", project: "persona-core", projectId: "persona-core" });
+    const idle = makeProjectedRoot("pn_idle", "idle", undefined, { title: "quiet", project: "quiet", projectId: "quiet" });
+    idle.node.kind = "project";
+    const projects = [
+      { id: "persona-core", name: "persona-core", status: "active", master_direction_id: "c-core", manager: { direction_id: "c-core", machine_id: "devbox", session_id: "c-core", state: "hibernated" } },
+      { id: "quiet", name: "quiet", status: "active", master_direction_id: "c-quiet", manager: { direction_id: "c-quiet", state: "not_started" } },
+    ];
+    apiMock.mockImplementation((path: string, opts?: { method?: string }) => {
+      if (path.startsWith("/sessions/tree")) return Promise.resolve({ trees: [manager, filed, idle] });
+      if (path === "/projects") return Promise.resolve({ projects });
+      if (path === "/projects/quiet/manager/open" && opts?.method === "POST") {
+        return Promise.resolve({ direction_id: "c-quiet", machine_id: "devbox", session_id: "c-quiet", state: "running" });
+      }
+      return Promise.reject(new Error(`unexpected ${path}`));
+    });
+    localStorage.setItem("persona.liveSidebarGrouping", "project");
+    await renderSidebar("j:c-core");
+    await act(async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); });
+
+    const folder = host!.querySelector<HTMLElement>('[data-project-folder="persona-core"]')!;
+    expect(folder).toBeTruthy();
+    // the heading carries the manager's own state, and its open conversation marks it current
+    expect(folder.dataset.managerState).toBe("needs_you");
+    expect(folder.querySelector("[data-project-folder-hint]")?.textContent).toMatch(/Hibernated|已休眠|休止中/);
+    expect(folder.querySelector("[data-project-folder-open]")?.getAttribute("aria-current")).toBe("page");
+    // the manager is the heading, never a row; its children and the project's other sessions are the rows, and the
+    // count says exactly those
+    expect(host!.querySelector('[data-live-tree-node="devbox/pn_core"]')).toBeNull();
+    const group = folder.closest("[data-sidebar-group]")!;
+    const rows = [...group.querySelectorAll<HTMLElement>("[data-live-tree-node]")].map((el) => el.dataset.liveTreeNode);
+    expect(rows).toEqual(["devbox/child-1", "devbox/run-9"]);
+    expect(folder.textContent).toContain("2");
+
+    // the chevron folds the folder without opening anything
+    const toggle = folder.querySelector<HTMLButtonElement>("[data-project-folder-toggle]")!;
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    await act(async () => toggle.click());
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(navigateMock).not.toHaveBeenCalled();
+
+    // the name opens the started manager on the Persona page
+    await act(async () => folder.querySelector<HTMLButtonElement>("[data-project-folder-open]")!.click());
+    await act(async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); });
+    expect(navigateMock).toHaveBeenLastCalledWith(expect.objectContaining({ name: "persona", sid: "c-core" }));
+    expect(apiMock.mock.calls.some(([path]) => String(path).endsWith("/manager/open"))).toBe(false);
+
+    // a manager that has not started is opened through the hub first, then shown
+    const quiet = host!.querySelector<HTMLElement>('[data-project-folder="quiet"]')!;
+    await act(async () => quiet.querySelector<HTMLButtonElement>("[data-project-folder-open]")!.click());
+    await act(async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); });
+    expect(apiMock).toHaveBeenCalledWith("/projects/quiet/manager/open", expect.objectContaining({ method: "POST" }));
+    expect(navigateMock).toHaveBeenLastCalledWith(expect.objectContaining({ name: "persona", sid: "c-quiet" }));
+    expect(host!.querySelector('[data-live-tree-node="devbox/pn_idle"]')).toBeNull();
   });
 
   it("renders a Pinned section in pin order without duplicating rows and offers Archived agents in the header list menu", async () => {

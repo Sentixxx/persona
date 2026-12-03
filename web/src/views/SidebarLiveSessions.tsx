@@ -15,8 +15,10 @@ import { useLeftDraft } from "../lib/drafts";
 import type { FoldedCounts } from "../lib/folded-counts";
 import { baseName } from "../lib/format";
 import { machineWithHub } from "../lib/mesh";
+import { useShownManager } from "../lib/manager-choice";
 import { launchDisplayEngine, type AgentLaunch } from "../lib/new-agent";
 import { isPinned, NO_PINS, type AgentPins } from "../lib/pins";
+import { openProjectManagerRoute, projectManagerOf, projectManagerProjectId, useProjectList } from "../lib/project-managers";
 import { href, navigate } from "../lib/router";
 import { draftLine } from "../lib/row-line";
 import { isMuted } from "../lib/session-actions";
@@ -34,7 +36,7 @@ import { getState, onHubEvent, rememberSessionRow, useStore } from "../lib/store
 import { timeOrNaN } from "../lib/times";
 import type { AgentState, Machine, Session, StatusMarkState } from "../lib/types";
 import { FoldScope, useFolded } from "../lib/use-folded";
-import { Collapse, cx, Menu, sidebarFoldMotion, useMenu, useNow, type MenuItem } from "../ui/atoms";
+import { Collapse, cx, Menu, sidebarFoldMotion, toast, useMenu, useNow, type MenuItem } from "../ui/atoms";
 import { CodingAgentAvatar } from "../ui/CodingAgentAvatar";
 import { contextMenuProps } from "../ui/context-menu";
 import { FoldAllButton } from "../ui/FoldAllButton";
@@ -755,6 +757,90 @@ const LiveGroupSection = memo(function LiveGroupSection({
   );
 });
 
+/** A project in By project: the folder heading IS the project's manager conversation (the project node of the tree).
+ *  Its name opens that conversation, the chevron beside it folds the folder, and the heading carries the manager's own
+ *  state; the rows under it are only the project's other sessions, never the manager again. */
+const ProjectFolderSection = memo(function ProjectFolderSection({
+  projectId,
+  label,
+  manager,
+  managerKey,
+  first,
+  trees,
+  activeKey,
+  renderTree,
+  onOpen,
+}: {
+  projectId: string;
+  label: string;
+  /** The project's own tree node, when the live tree lists it. */
+  manager?: SessionTreeView;
+  /** The manager conversation's sidebar key (`j:<id>`), when the project list names it. */
+  managerKey?: string;
+  first?: boolean;
+  trees: readonly SessionTreeView[];
+  activeKey: string;
+  renderTree: (tv: SessionTreeView) => ReactNode;
+  onOpen: (projectId: string) => void;
+}) {
+  const managerOpen = Boolean(managerKey) && activeKey === managerKey;
+  const holds = listContainsKey(trees, activeKey);
+  const [folded, toggle] = useFolded(`live-project:${projectId}`, false, { follow: true, holds });
+  const tally = useMemo(() => foldedCountsFor(trees), [trees]);
+  const p = manager?.projection;
+  const own = p?.own_status ?? p?.status;
+  const state = manager ? statusToMark(own) : null;
+  const hint = p?.retrying ? t("sidebar.live_retrying") : p?.hibernated ? t("sidebar.live_hibernated") : "";
+  const name = label || projectId;
+  const foldLabel = folded ? t("sidebar.live_project_expand", { name }) : t("sidebar.live_project_collapse", { name });
+  return (
+    <SidebarGroup
+      className={first ? "mt-1" : "mt-3"}
+      heading={
+        <div data-project-folder={projectId} data-manager-state={own} className="group/sec relative flex select-none items-center gap-1 px-2 pb-1">
+          <button
+            type="button"
+            data-project-folder-toggle
+            aria-expanded={!folded}
+            aria-label={foldLabel}
+            title={foldLabel}
+            onClick={toggle}
+            className="touch-hit relative z-10 -ml-1 flex size-4 shrink-0 items-center justify-center rounded-chip text-ink-3 hover:bg-hover hover:text-ink-2 [@media(pointer:coarse)]:w-7"
+          >
+            <Icon name="chevron" size={10} stroke={2.4} className="transition-transform" style={{ ...sidebarFoldMotion(!folded), transform: folded ? "rotate(-90deg)" : "none" }} />
+          </button>
+          <button
+            type="button"
+            data-project-folder-open
+            aria-label={t("sidebar.live_project_open_manager", { name })}
+            aria-current={managerOpen ? "page" : undefined}
+            onClick={() => onOpen(projectId)}
+            className={cx(
+              "touch-hit relative z-10 flex min-w-0 flex-1 items-center gap-1.5 whitespace-nowrap rounded-[5px] text-left text-[11px] font-semibold hover:text-ink",
+              managerOpen ? "text-ink" : state === "unread" ? "text-ink-2" : "text-ink-3",
+            )}
+          >
+            <Icon name="folder" size={11} stroke={2} className="shrink-0" />
+            <span className="min-w-0 truncate">{name}</span>
+            {state && state !== "idle" && <StatusMark state={state} size="sm" />}
+            {hint && <span data-project-folder-hint className="shrink-0 font-normal text-ink-3">{hint}</span>}
+          </button>
+          <span className="flex shrink-0 items-center gap-1.5">
+            {folded && <StateTally counts={tally} />}
+            <GroupCount n={trees.length} label={t("sidebar.agent_count", { count: trees.length })} />
+          </span>
+        </div>
+      }
+    >
+      <Collapse open={!folded} sidebarFold unclipped>
+        <div className="flex flex-col gap-px" inert={folded || undefined}>
+          {trees.map(renderTree)}
+        </div>
+      </Collapse>
+    </SidebarGroup>
+  );
+});
+
 interface Props {
   reg: RegFn;
   hover: (k: string | null) => void;
@@ -967,26 +1053,68 @@ export const SidebarLiveSessions = memo(function SidebarLiveSessions({
     return { attention, running, idle };
   }, [unpinnedTrees]);
 
+  // By project: a project's own node is its manager, so it becomes the folder's heading and its children the folder's
+  // rows, beside the project's other filed roots (lib/project-managers.ts decides which node that is).
   const projectGroups = useMemo(() => {
     if (grouping !== "project") return [];
-    const map = new Map<string, { key: string; label: string; trees: SessionTreeView[]; other: boolean }>();
+    type Group = { key: string; label: string; manager?: SessionTreeView; trees: SessionTreeView[]; other: boolean };
+    const map = new Map<string, Group>();
     const other: SessionTreeView[] = [];
+    const groupOf = (id: string, name: string | undefined) => {
+      let g = map.get(id);
+      if (!g) map.set(id, (g = { key: id, label: name ?? "", trees: [], other: false }));
+      else if (!g.label && name) g.label = name;
+      return g;
+    };
     for (const tv of unpinnedTrees) {
       const { project_id: id, project_name: name } = tv.projection ?? {};
       if (!id) {
         other.push(tv);
         continue;
       }
-      const existing = map.get(id);
-      if (existing) existing.trees.push(tv);
-      else map.set(id, { key: id, label: name ?? "", trees: [tv], other: false });
+      const g = groupOf(id, name);
+      if (projectManagerProjectId(tv) === id && !g.manager) {
+        g.manager = tv;
+        const kids = tv.children ?? [];
+        g.trees.push(...(filter === "all" ? kids : kids.filter((ch) => matchesQuickFilter(ch, filter))));
+      } else {
+        g.trees.push(tv);
+      }
     }
-    const list = [...map.values()];
+    const list: Group[] = [...map.values()];
     if (other.length > 0) {
       list.push({ key: "", label: t("lib-todo-tree.unsorted"), trees: other, other: true });
     }
     return list;
-  }, [grouping, unpinnedTrees]);
+  }, [grouping, unpinnedTrees, filter]);
+
+  const projects = useProjectList(grouping === "project");
+  const shownManager = useShownManager();
+  const managerKeyOf = useCallback(
+    (projectId: string) => {
+      const m = projectManagerOf(projects, projectId);
+      const id = m?.direction_id || m?.session_id;
+      return id ? `j:${id}` : undefined;
+    },
+    [projects],
+  );
+  const opening = useRef(new Set<string>());
+  const openProjectManager = useCallback(
+    (projectId: string) => {
+      if (opening.current.has(projectId)) return;
+      opening.current.add(projectId);
+      hover(null);
+      void openProjectManagerRoute(projectId, projectManagerOf(projects, projectId), shownManager)
+        .then((route) => {
+          if (!route) return;
+          navigate(route);
+          onNavigate?.();
+        })
+        .catch((err) => toast(errorText(err), "error"))
+        .finally(() => opening.current.delete(projectId));
+    },
+    [projects, shownManager, hover, onNavigate],
+  );
 
   const machineGroups = useMemo(() => {
     if (grouping !== "machine") return [];
@@ -1387,23 +1515,38 @@ export const SidebarLiveSessions = memo(function SidebarLiveSessions({
                   )}
                 </>
               ) : grouping === "project" ? (
-                projectGroups.map((g, i) => (
-                  <LiveGroupSection
-                    key={g.key}
-                    first={i === 0 && pinnedTrees.length === 0 && launches.length === 0}
-                    foldKey={`live-project:${g.key}`}
-                    defaultFolded={false}
-                    trees={g.trees}
-                    activeKey={activeKey}
-                    renderTree={renderTree}
-                    title={
-                      <span className="flex min-w-0 items-center gap-1.5">
-                        <Icon name={g.other ? "layers" : "folder"} size={11} stroke={2} className="shrink-0 text-ink-3" />
-                        <span className="truncate">{g.label}</span>
-                      </span>
-                    }
-                  />
-                ))
+                projectGroups.map((g, i) =>
+                  g.other ? (
+                    <LiveGroupSection
+                      key={g.key}
+                      first={i === 0 && pinnedTrees.length === 0 && launches.length === 0}
+                      foldKey={`live-project:${g.key}`}
+                      defaultFolded={false}
+                      trees={g.trees}
+                      activeKey={activeKey}
+                      renderTree={renderTree}
+                      title={
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          <Icon name="layers" size={11} stroke={2} className="shrink-0 text-ink-3" />
+                          <span className="truncate">{g.label}</span>
+                        </span>
+                      }
+                    />
+                  ) : (
+                    <ProjectFolderSection
+                      key={g.key}
+                      projectId={g.key}
+                      label={g.label}
+                      manager={g.manager}
+                      managerKey={managerKeyOf(g.key)}
+                      first={i === 0 && pinnedTrees.length === 0 && launches.length === 0}
+                      trees={g.trees}
+                      activeKey={activeKey}
+                      renderTree={renderTree}
+                      onOpen={openProjectManager}
+                    />
+                  ),
+                )
               ) : (
                 machineGroups.map((mg, i) => (
                   <LiveGroupSection
