@@ -24,6 +24,7 @@
   "manager_state_running": "稼働中",
   "manager_state_hibernated": "休止中",
   "manager_state_not_started": "未起動",
+  "manager_state_offline": "オフライン",
   "manager_state_needs_device": "デバイス未設定",
   "master_ready": "稼働中",
   "master_starting": "バックグラウンド起動中…",

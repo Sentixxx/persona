@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { initI18n, t } from "../../i18n";
-import { SessionRoutingSettings } from "./SessionRoutingSettings";
+import { SessionRoutingSettings, SessionRoutingSummaryRow } from "./SessionRoutingSettings";
 import { TAB_INFO } from "./nav";
 import { searchSettings } from "./search";
 
@@ -239,6 +239,42 @@ describe("SessionRoutingSettings (slimmed Routing & triage studio)", () => {
     await act(async () => sessionsTab.click());
     expect(host.textContent).toContain("Core PR");
     expect(host.textContent).toContain('matched project "Persona Core" rule #1');
+  });
+
+  it.each([
+    { section: "Routing & triage", label: "settings-routing.auto_triage", key: "auto_triage" },
+    { section: "Assistant profile", label: "settings-routing.enabled", key: "enabled" },
+  ])("saves the $section toggle without sending the loaded projects or folder rules", async ({ label, key }) => {
+    apiMock.mockImplementation(async (path: string, init?: RequestInit) => {
+      if (path.includes("/routing/sessions")) return BASE_SESSIONS;
+      const config = {
+        ...BASE_ROUTING.config,
+        projects: BASE_ROUTING.projects,
+        rules: [{ id: "old-rule" }],
+        project_tree_revision: "old-tree",
+        ruleset_revision: 7,
+      };
+      return { ...BASE_ROUTING, config: init?.method === "PUT" ? { ...config, [key]: false } : config };
+    });
+    await act(async () => root.render(key === "enabled"
+      ? <SessionRoutingSummaryRow />
+      : <SessionRoutingSettings section="routing-triage" />));
+    const toggle = host.querySelector<HTMLButtonElement>(`[role="switch"][aria-label="${t(label)}"]`)!;
+    await act(async () => toggle.click());
+    const write = apiMock.mock.calls.find(([, init]) => init?.method === "PUT");
+    expect(JSON.parse(String(write?.[1].body))).toEqual({
+      enabled: true,
+      hide_routed_from_main: true,
+      auto_triage: true,
+      kb_project_fallback: false,
+      triage_pool_id: "pool",
+      triage_prompt: "Escalate prod deploys",
+      general_master_id: "lead-general",
+      general_escalations: ["main-conv"],
+      task_assignments: {},
+      master_escalations: {},
+      [key]: false,
+    });
   });
 
   it("uses Routing & triage naming in Settings nav and search, and selects matching sub-tab from search anchor", async () => {

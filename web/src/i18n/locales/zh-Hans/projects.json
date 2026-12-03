@@ -114,6 +114,7 @@
   "manager_state_running": "运行中",
   "manager_state_hibernated": "已休眠",
   "manager_state_not_started": "未启动",
+  "manager_state_offline": "离线",
   "manager_state_needs_device": "需要选择设备",
   "manager_needs_device_hint": "请先为该项目主管选择运行设备。",
   "manager_choose_device": "前往设备设置",

@@ -49,7 +49,7 @@ export interface ProjectSpec {
   signals: ProjectSignals;
 }
 
-export type ProjectManagerState = "running" | "hibernated" | "not_started" | "needs_device";
+export type ProjectManagerState = "running" | "hibernated" | "not_started" | "needs_device" | "offline";
 
 export interface ProjectManager {
   direction_id?: string;

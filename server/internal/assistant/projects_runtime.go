@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -42,10 +43,12 @@ func (s *Service) projectManagerRecord(ctx context.Context, p assistantwire.Proj
 	manager.MachineID = wireids.MachineID(machine)
 	manager.SessionID = wireids.SessionID(node.ResumeHandle)
 	switch {
+	case retiredProject(p):
+		manager.State = assistantwire.ProjectManagerHibernated
+	case !s.projectManagerReachable(ctx, machine):
+		manager.State = assistantwire.ProjectManagerOffline
 	case node.ResumeHandle == "":
 		manager.State = assistantwire.ProjectManagerNotStarted
-	case p.Status == "archived" || p.Status == "merged":
-		manager.State = assistantwire.ProjectManagerHibernated
 	case node.Hibernated && !s.legacyProjectManagerLive(ctx, *node, p):
 		manager.State = assistantwire.ProjectManagerHibernated
 	default:
@@ -77,14 +80,14 @@ func (s *Service) openProjectManager(w http.ResponseWriter, r *http.Request) {
 	}
 	p = s.projectManagerRecord(ctx, p)
 	if p.Manager.State == assistantwire.ProjectManagerNeedsDevice {
-		body := apierr.CodeBody(w, http.StatusConflict, "needs_device", i18n.Err("project.manager_needs_device"))
-		body["state"] = p.Manager.State
-		apierr.WriteBody(w, http.StatusConflict, body)
+		writeProjectManagerState(w, http.StatusConflict, p.Manager.State, i18n.Err("project.manager_needs_device"))
 		return
 	}
 	n, err := s.activateProject(ctx, p)
 	if err != nil {
-		if errors.Is(err, sessiontree.ErrInvalidState) {
+		if errors.Is(err, apierr.ErrOffline) {
+			writeProjectManagerState(w, http.StatusServiceUnavailable, assistantwire.ProjectManagerOffline, i18n.Err("assistant-todos.machine_offline"))
+		} else if errors.Is(err, sessiontree.ErrInvalidState) {
 			apierr.Write(w, http.StatusConflict, i18n.Err("project.conflict"))
 		} else {
 			s.writeProjectStoreError(w, err)
@@ -95,6 +98,78 @@ func (s *Service) openProjectManager(w http.ResponseWriter, r *http.Request) {
 	p.Manager.MachineID = wireids.MachineID(sessiontree.RuntimeMachine(n))
 	p.Manager.SessionID = wireids.SessionID(n.ResumeHandle)
 	apierr.WriteJSON(w, p.Manager)
+}
+
+func writeProjectManagerState(w http.ResponseWriter, status int, state assistantwire.ProjectManagerState, err error) {
+	body := apierr.CodeBody(w, status, string(state), err)
+	body["state"] = state
+	apierr.WriteBody(w, status, body)
+}
+
+func (s *Service) projectManagerReachable(ctx context.Context, machine string) bool {
+	d, ok := s.sessionTreeDevice(ctx, machine)
+	return ok && d.Reachable
+}
+
+func retiredProject(p assistantwire.ProjectRecord) bool {
+	return p.Status == "archived" || p.Status == "merged"
+}
+
+func (s *Service) projectManagerHandback(ctx context.Context, p assistantwire.ProjectRecord, cfg Settings) string {
+	if p.ParentID != "" {
+		if parent, err := s.projectStore().GetProject(ctx, p.ParentID); err == nil && parent.Status == "active" {
+			return parent.MasterDirectionID.String()
+		}
+	}
+	if general, err := s.projectStore().UnsortedProjectManager(ctx); err == nil && slices.Contains(cfg.Leaders, general) {
+		return general
+	}
+	return cfg.Main
+}
+
+// A retired direction keeps its address and history. Only its open
+// supervision assignments and live routing role are handed back.
+func (s *Service) retireProjectManager(ctx context.Context, p assistantwire.ProjectRecord) {
+	if s.hub == nil && s.store() == nil {
+		return
+	}
+	cfg := s.settings(ctx)
+	target := s.projectManagerHandback(ctx, p, cfg)
+	ids := []string{p.MasterDirectionID.String()}
+	key := projectNodeKey(p.NodeKey)
+	node, err := s.sessionTreeStore().SessionTreeGet(ctx, key.MachineID, key.SessionID)
+	if err == nil && node != nil && node.ResumeHandle != ids[0] {
+		ids = append(ids, node.ResumeHandle)
+	}
+	changed := false
+	for _, id := range ids {
+		if id == "" || id == cfg.Main {
+			continue
+		}
+		if ended, err := s.unpinDirection(ctx, id); err != nil {
+			s.logf("project %s manager retirement: %v", p.ID, err)
+		} else {
+			changed = changed || ended
+		}
+		s.handBackSupervision(ctx, id, target)
+	}
+	if changed {
+		s.settingsChanged(ctx)
+		s.directionsSoon()
+	}
+}
+
+func (s *Service) reconcileRetiredProjectManagers(ctx context.Context) {
+	projects, err := s.projectStore().ListProjects(ctx)
+	if err != nil {
+		s.logf("assistant: reconcile retired project managers: %v", err)
+		return
+	}
+	for _, p := range projects {
+		if retiredProject(p) {
+			s.retireProjectManager(ctx, p)
+		}
+	}
 }
 
 func (s *Service) projectManagerBinding(ctx context.Context, id string) (assistantwire.ProjectRecord, error) {

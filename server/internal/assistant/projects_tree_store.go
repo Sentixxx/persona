@@ -359,7 +359,7 @@ func (b *projectBook) UnsortedProjectManager(_ context.Context) (string, error) 
 	return b.unsortedManager, nil
 }
 
-func (b *projectBook) SaveProjectRouting(ctx context.Context, _, unsorted string, _ any, _ bool,
+func (b *projectBook) SaveProjectRouting(ctx context.Context, _, unsorted string, _ any, _, replaceRules bool,
 	plan func([]assistantwire.ProjectRecord, assistantwire.ProjectRuleset) ([]assistantwire.ProjectRecord, []assistantwire.ProjectRule, error),
 ) error {
 	b.mu.Lock()
@@ -386,6 +386,9 @@ func (b *projectBook) SaveProjectRouting(ctx context.Context, _, unsorted string
 	next, err := db.NextProjectRules(old, rules, slices.Collect(maps.Values(staged.projects)))
 	if err != nil {
 		return err
+	}
+	if replaceRules && next.Revision == old.Revision {
+		next.Revision++
 	}
 	if unsorted != "" {
 		for _, p := range staged.projects {

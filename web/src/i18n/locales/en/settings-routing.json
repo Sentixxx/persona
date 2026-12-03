@@ -24,6 +24,7 @@
   "manager_state_running": "Running",
   "manager_state_hibernated": "Hibernated",
   "manager_state_not_started": "Not started",
+  "manager_state_offline": "Offline",
   "manager_state_needs_device": "Needs device",
   "master_ready": "Ready",
   "master_starting": "Starting…",

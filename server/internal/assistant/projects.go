@@ -2,6 +2,7 @@ package assistant
 
 import (
 	"cmp"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -140,6 +141,9 @@ func (s *Service) writeProject(w http.ResponseWriter, r *http.Request) {
 		s.writeProjectStoreError(w, err)
 		return
 	}
+	if retiredProject(p) {
+		s.retireProjectManager(context.WithoutCancel(r.Context()), p)
+	}
 	s.queueProjectSort(nil, true, true)
 	s.broadcastSessionTreeChanged(r.Context())
 	if create {
@@ -182,6 +186,8 @@ func (s *Service) archiveProject(w http.ResponseWriter, r *http.Request) {
 		}
 		s.queueProjectSort(nil, false, true)
 	}
+	s.retireProjectManager(context.WithoutCancel(r.Context()), p)
+	s.broadcastSessionTreeChanged(r.Context())
 	apierr.WriteJSON(w, s.projectManagerRecord(r.Context(), p))
 }
 

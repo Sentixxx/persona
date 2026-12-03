@@ -11,6 +11,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
 // askUserDecisionClass maps validated ask_user owner arguments to their trusted DecisionClass.
@@ -261,6 +262,15 @@ func (s *Service) internalReviewer(ctx context.Context, ix proto.Interaction) (s
 		return "", home
 	}
 	to, _ := s.nonOwnerCardTarget(ctx, ix.MachineID, ix.SessionID)
+	if sessiontree.IsProjectSessionID(to) {
+		p, err := s.projectManagerBinding(ctx, to)
+		if err == nil && p.ID != "" {
+			if n, err := s.activateProject(ctx, p); err == nil && n.ResumeHandle != ix.SessionID {
+				return n.ResumeHandle, s.canonical(sessiontree.RuntimeMachine(n))
+			}
+		}
+		to = cfg.Main
+	}
 	if to != "" && to != ix.SessionID {
 		return to, machineOf(to)
 	}

@@ -13,13 +13,17 @@ the root, with a hard limit of sixteen.
 
 Creating a project also creates its manager identity, named after the project. If the owner had already selected a
 Project Master, the project uses that direction. A manager belongs to one project. Archiving or merging the project
-ends its manager direction and keeps its history. The manager starts only when the owner opens it, sends a message,
-or a worker reports to it. Ordinary details and background refreshes can read the manager’s status. After an idle
-period, the session tree can hibernate the process. The next open, message, or report resumes it under the current
+ends its manager direction and keeps its history. Its open supervision assignments go to the active parent project’s
+manager, the General Master, or Main, in that order. New internal cards use the handoff destination even if the
+manager has yet to finish saving the reassignment. The manager starts only when the owner opens it, sends a
+message, or a worker reports to it. Private app-only permission cards leave the manager dormant. Ordinary details
+and background refreshes can read the manager’s status. After an idle period, the session tree can hibernate the
+process. The next open, message, or report resumes it under the current
 capacity limits. The project keeps its address and children throughout.
 
 A project without a computer placement shows that it needs a computer. The manager can start after placement is
-available. Owners can open the manager from the project page and edit the project’s default execution pool and
+available. A placed manager shows Offline when its computer disconnects. Opening it requires the computer to be
+reachable. Owners can open the manager from the project page and edit the project’s default execution pool and
 escalation targets there.
 
 ## Filing and Unsorted
@@ -74,10 +78,16 @@ inspect warnings for inactive targets and rules covered by an earlier rule.
 ## Session Routing settings
 
 Session Routing settings list projects and their manager states from the project tree. Each row links to its project
-page. Legacy clients that save project details or folders through the routing API update the same tree and ruleset.
-A project removed through that API is archived. The General Master is the manager for Unsorted. Sessions outside
-a project fall back to that manager, or to Main when there is no General Master. A standalone session addresses its configured lead for internal
-cards when it matches a migrated folder rule, even if the lead's session is absent from the live list.
+page. The web settings page saves the routing preferences without submitting projects or rules. Clients replacing projects
+or rules through `PUT /api/v1/assistant/routing` send both `project_tree_revision` and `ruleset_revision` from the
+latest routing config. A missing or stale revision returns HTTP 409. A project removed by an accepted replacement
+is archived.
+
+The General Master is the manager for Unsorted. For sessions outside the tree, retained routes and migrated
+folder rules keep their shared match order. A standalone session can address its configured lead for internal
+cards through a migrated folder rule even when that lead is absent from the live list. If enabled, the knowledge
+base fallback can route a session without a tree or folder route to the sole active lead for its knowledge base
+project. The General Master, then Main, handles sessions without a more specific route.
 
 ## Compatibility and upgrade
 
@@ -91,12 +101,18 @@ Session tree projections also include effective membership for sessions without 
 On upgrade, the manager registers Main, imports project definitions parent-first, and copies session, to-do, and Inbox
 filings. When a project’s saved parent exceeds the depth limit, the project remains under Main and its original
 parent is shown as `pending_parent_id`. If a session subtree cannot fit or its old ID cannot be used as a tree node,
-its saved filing and lock stay visible with `pending_move`. The sorter respects those locks. A startup repair applies
-the same rules to previously imported projects and keeps the historical assignment records.
+its saved filing and lock stay visible with `pending_move`. The sorter respects those locks. Startup compares a saved decision with the current attachment. An owner lock
+wins over an import lock, either lock wins over an automatic filing, and a later decision wins between locks with
+the same precedence. The winning decision stays visible with `pending_move` when the edge still cannot move.
+The repair saves its completion marker with the filing changes.
 
-The studio also imports explicit legacy routing projects and the projects previously derived from folder rules and
-their leads. It preserves the lead, folder order and computer, default pool, escalation targets, and report recipients.
-The legacy settings remain readable for compatibility.
+The studio reads the legacy routing settings before activating the new routing configuration. It imports explicit
+legacy routing projects and projects previously derived from folder rules and their leads. It preserves project IDs
+and rule targets when projects shared a lead. One project keeps the lead and the others use their own managers.
+When a lead-bound project previously opened a separate runtime, the repair uses the lead for new delivery and
+records the previous runtime’s address in the tree’s history. The previous conversation keeps its transcript.
+Folder order and computer, default pool, escalation targets, and report recipients carry forward. The legacy
+settings remain readable for compatibility.
 
 Project-specific metadata lives in a one-to-one table keyed by the tree node. This keeps project fields and compatibility
 revisions out of ordinary session rows while committing topology and metadata together. Session-tree data supplies the

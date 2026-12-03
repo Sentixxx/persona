@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/project/projectadapt"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/screen"
 )
@@ -829,4 +830,41 @@ func TestHubTurnQuestionStillRoutesToMain(t *testing.T) {
 		t.Fatal(err)
 	}
 	answerOf(t, done)
+}
+
+func TestPrivateStandaloneCardDoesNotStartProjectManager(t *testing.T) {
+	ctx := t.Context()
+	f := newFakeHub().withMachine()
+	st := &memStore{}
+	s := New(Options{Hub: f, Store: func() Store { return st }})
+	setSettings(t, s, func(v *Settings) { v.Main, v.MachineID = "conv1", "server" })
+	var p assistantwire.ProjectRecord
+	projectTreeRequest(t, s, "POST", "/api/v1/projects", `{"id":"dormant","name":"Dormant"}`, 201, &p)
+	subject := testProjectSubject(t, "session", runtimeListID("mac", "standalone-agent"))
+	if _, err := s.projectStore().AssignProject(ctx, subject.Filing(assistantwire.ProjectAssignment{
+		ProjectID: p.ID, State: "assigned", Source: "user", UpdatedAt: time.Now().UTC(),
+	}), "owner", projectadapt.Apply); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.ResolveSessionRoute(ctx, "mac", proto.Session{SessionID: "standalone-agent"}); got.ProjectNodeKey != p.NodeKey {
+		t.Fatalf("fixture session has no tree route: %+v", got)
+	}
+	ix := askPermission("ix_private_project", "standalone-agent")
+	ix.Private = true
+	ix.ToolInput = json.RawMessage(`{"command":"git status"}`)
+	pnd := &pending{ix: ix}
+	s.fleet.mu.Lock()
+	s.fleet.interactions = map[string]*pending{ix.ID: pnd}
+	s.fleet.mu.Unlock()
+	if !s.handNonOwnerCard(ix) {
+		t.Fatal("private card fell through to another surface")
+	}
+	if len(f.started()) != 0 {
+		t.Fatal("private permission started the project manager")
+	}
+	s.fleet.mu.Lock()
+	defer s.fleet.mu.Unlock()
+	if !pnd.ix.Private || pnd.ix.Delegating || pnd.route != nil {
+		t.Fatalf("unexpected private card: %+v", pnd.ix)
+	}
 }
