@@ -495,6 +495,8 @@ func (rh *RuntimeHost) superviseAgyCompanion(ctx context.Context, c *agyCompanio
 		}
 		return true
 	}
+	proxySig := agyProxySignature(ctx)
+	var proxyChange agyProxyChange
 	for {
 		if _, external := rh.agyPeers(instance); external {
 			rh.logger.Printf("agy runtime: yielding to external agy runtime")
@@ -508,7 +510,8 @@ func (rh *RuntimeHost) superviseAgyCompanion(ctx context.Context, c *agyCompanio
 		case <-wake:
 		case <-probe.C:
 			now := statAgy(findAgyExecutable())
-			if change.see(bin, now) {
+			switch {
+			case change.see(bin, now):
 				builtin, _ := rh.agyPeers(instance)
 				if builtin != nil && builtin.agyBusy() {
 					if now.path != "" && builtin.supportsBinaryUpdate() {
@@ -520,7 +523,7 @@ func (rh *RuntimeHost) superviseAgyCompanion(ctx context.Context, c *agyCompanio
 							rh.logger.Printf("agy runtime: %s; switched companion live to new binary while active sessions finish", change.describe(bin))
 							bin = now
 							change = agyChange{}
-							continue
+							break
 						}
 						rh.logger.Printf("agy runtime: live binary cutover failed (%v); falling back to drain", err)
 					}
@@ -535,7 +538,7 @@ func (rh *RuntimeHost) superviseAgyCompanion(ctx context.Context, c *agyCompanio
 					}
 					rh.setAgyDraining(instance, true)
 					change.logWait(rh.logger, bin)
-					continue
+					break
 				}
 				if builtin != nil {
 					// Suspend new admissions and re-verify agyBusy so no turn racing in is killed.
@@ -553,16 +556,25 @@ func (rh *RuntimeHost) superviseAgyCompanion(ctx context.Context, c *agyCompanio
 						}
 						rh.setAgyDraining(instance, true)
 						change.logWait(rh.logger, bin)
-						continue
+						break
 					}
 				}
 				rh.setAgyDraining(instance, false)
 				rh.logger.Printf("agy runtime: %s; restarting", change.describe(bin))
 				stopChild()
 				return true, nil
-			} else if change.seen == nil {
-				// The pending replacement disappeared; the running binary is current again.
+			case change.seen == nil:
+				// The pending binary replacement disappeared; admit work again.
 				rh.setAgyDraining(instance, false)
+			}
+			if proxyChange.see(proxySig, agyProxySignature(ctx)) {
+				builtin, _ := rh.agyPeers(instance)
+				if !idleRestart(builtin) {
+					continue
+				}
+				rh.logger.Printf("agy runtime: system proxy changed; restarting")
+				stopChild()
+				return true, nil
 			}
 			if hash := builtinAgyPackageHash(); c.pkgHash != "" && hash != "" && c.pkgHash != hash {
 				// Taken over from an image that carried another companion package: it runs on until it is idle, and
@@ -595,6 +607,31 @@ func builtinAgyPackageHash() string {
 		return ""
 	}
 	return pkg.Hash
+}
+
+// agyProxySignature reads only the OS proxy environment, never channel credentials or login-shell settings.
+var agyProxySignature = func(ctx context.Context) string {
+	env := withSystemProxyEnv(ctx, nil)
+	sort.Strings(env)
+	return strings.Join(env, "\n")
+}
+
+// agyProxyChange confirms a changed signature on two consecutive probes, including removal of a proxy.
+type agyProxyChange struct {
+	seen    string
+	pending bool
+}
+
+func (c *agyProxyChange) see(initial, now string) bool {
+	if now == initial {
+		*c = agyProxyChange{}
+		return false
+	}
+	if !c.pending || c.seen != now {
+		c.seen, c.pending = now, true
+		return false
+	}
+	return true
 }
 
 // agyBinary is an agy executable as a companion started on it: its path and the file there then (nil: none could be

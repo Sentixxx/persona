@@ -140,3 +140,65 @@ func codexHooksCheckFromNode(sock, home string) func(context.Context, i18n.Lang)
 		return (&Node{home: home}).codexHooksCheckIn(ctx, lang)
 	}
 }
+
+const codexHooksCheckName = "codex-hooks"
+
+// fixCodexHooks repairs Persona's async-only observation hooks in discovered Codex homes (stripping any legacy
+// Persona PermissionRequest hook). It never auto-approves Codex trust.
+func (n *Node) fixCodexHooks(_ context.Context) (bool, error) {
+	if n.sessionScope != nil || n.dir == "" || n.bin == "" {
+		return false, nil
+	}
+	homes := n.codexInventory().Homes
+	if r := n.codices; r != nil {
+		r.mu.Lock()
+		for _, c := range r.remotes {
+			if !slices.Contains(homes, c.spec.Home) {
+				homes = append(homes, c.spec.Home)
+			}
+		}
+		r.mu.Unlock()
+	}
+	if len(homes) == 0 {
+		h := n.codexHome()
+		if st, err := os.Stat(h); err != nil || !st.IsDir() {
+			return false, nil
+		}
+		homes = []string{h}
+	}
+	return fixCodexHooksInHomes(homes, n.dir, n.bin)
+}
+
+func codexHooksFixFor(home, dir, bin string) func(context.Context) (bool, error) {
+	return func(ctx context.Context) (bool, error) {
+		return (&Node{home: home, dir: dir, bin: bin}).fixCodexHooks(ctx)
+	}
+}
+
+func fixCodexHooksInHomes(homes []string, dir, bin string) (bool, error) {
+	if dir == "" || bin == "" || !codexHookBinary(bin) {
+		return false, nil
+	}
+	command := codexHookCommandLine(dir, bin)
+	fixedAny := false
+	for _, home := range homes {
+		res, ok := codexHookHomes.probe(home, time.Now().Add(codexHomeScanWait), func() []string {
+			path := filepath.Join(home, "hooks.json")
+			if real, err := filepath.EvalSymlinks(path); err == nil {
+				path = real
+			}
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				return nil
+			}
+			changed, err := installCodexHooks(path, command)
+			if err == nil && changed {
+				return []string{"changed"}
+			}
+			return nil
+		})
+		if ok && len(res) > 0 {
+			fixedAny = true
+		}
+	}
+	return fixedAny, nil
+}

@@ -75,29 +75,31 @@ The **Zero-Block Architecture** guarantees that user interactions (viewing progr
                                       |
                                       v
 +---------------------------------------------------------------------------------+
-| Wave 1: Core Harness Reliability & Zero-Block (Current)                         |
+| Wave 1: Core Harness Reliability & Zero-Block (Completed)                       |
 | - Claude: Plugin scope broadening, peer inbox decoupling, plugin stability,     |
 |           herdr-core/tmux status self-healing (Completed in #17407)             |
-| - Codex:  App-server thread join, non-blocking approvals, herdr-core fixes     |
+| - Codex:  App-server thread join, non-blocking approvals, herdr-core fixes      |
 | - AGY:    OSC 7501 self-healing, Darwin presence detection, ACP plan mapping    |
 +---------------------------------------------------------------------------------+
                                       |
                                       v
 +---------------------------------------------------------------------------------+
-| Wave 2: Unified Cross-Harness Capabilities (Planned)                            |
-| - Claude: Lossless Fork and confirmed managed-terminal Takeover (#21063)      |
-| - Codex: Approvals, shared starts, desktop queues and async hooks (Completed)  |
-| - Unified Elicitation across Claude, Codex, and AGY                             |
-| - Consistent plan approval and modification feedback                            |
-| - Deep terminal input and queue resilience                                      |
+| Wave 2: Unified Cross-Harness Capabilities (Completed)                          |
+| - Claude: Lossless Fork and confirmed managed-terminal Takeover (#21063)        |
+| - Codex:  Approvals, shared starts, desktop queues and async hooks (#20983,     |
+|           #21035, #22086)                                                       |
+| - AGY:    Desktop/IDE 2.0 auto-discovery, persona-agy plugin (#20814, #22019)   |
 +---------------------------------------------------------------------------------+
                                       |
                                       v
 +---------------------------------------------------------------------------------+
-| Wave 3: Governance, Ratchets & Client Parity (Planned)                          |
-| - Automated zero-block regression ratchets in CI                                |
-| - Continuous multi-harness audit suites                                         |
-| - Multi-platform client parity (iOS, Android, Web, Mac)                        |
+| Wave 3: Cross-Platform Auto-Install & Doctor Self-Healing (Completed)           |
+| - Claude: Cross-platform auto-install, multi-dir coverage, immediate Wake(),    |
+|           rate-limited unknown-PID refresh, and doctor --fix (#22091)           |
+| - AGY:    Legacy macOS LaunchAgent cleanup in doctor --fix, periodic system     |
+|           proxy hot-reload in agybridge, ALL_PROXY=socks5h:// in provider.js    |
+| - Codex:  Async-only hooks.json repair in doctor --fix (strips legacy Persona   |
+|           PermissionRequest hooks, never auto-approves trust)                   |
 +---------------------------------------------------------------------------------+
 ```
 
@@ -120,6 +122,11 @@ image attachments and empty-session first-message config (#22017). AGY CLI hooks
 plugin `persona-agy` (`~/.gemini/config/plugins/persona-agy/`) with `SessionStart` / `PostToolUse` hooks, legacy `hooks.json`
 cleanup, in-memory loopback LS / PID association, guarded external-terminal ConnectRPC direct control, and live `default` / `plan`
 mode switching (#22019).
+
+**Wave 3 Cross-Platform Auto-Install & Doctor Self-Healing (#22091).**
+- **Claude Code**: Extends `claudePluginAuto` to macOS, Windows, and Linux; expands `claudePluginDirs` and `globalhooks.go` to cover all non-temporary `CLAUDE_CONFIG_DIR` paths while excluding temp/data directories; invokes immediate `Keeper.Wake()` on startup/upgrade; triggers rate-limited `refreshClaudeDirs()` on unknown PIDs in `ccPluginRequest`; and adds localized `claude-plugin` Doctor check + `--fix`.
+- **Antigravity (AGY)**: Adds macOS `agy-legacy-launchagent` Doctor check + `--fix` to bootout and disable orphaned standalone LaunchAgents; adds two-probe debounced system proxy change detection with idle-only companion restart in `agybridge.go`; and adds `ALL_PROXY` (`socks5://` / `socks5h://`) tunneling support in `integrations/antigravity/lib/provider.js`.
+- **Codex**: Adds `doctor --fix` repair for `hooks.json` that restores Persona's async-only observation hooks and strips any legacy Persona `PermissionRequest` hooks while preserving non-blocking trust boundaries.
 
 ## Exclusive File Boundaries & Per-Package Ownership
 

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -23,10 +24,11 @@ import (
 
 // `personad node doctor` looks at what a node on this machine needs for the sessions Persona starts to reach the
 // phone: the sockets hooks and MCP dial, the files claude loads (compared with what this binary would write now, the
-// same bytes the node writes at startup) and the programs those files run. It only reads. --fix writes Persona's
+// same bytes the node writes at startup) and the programs those files run. --fix writes Persona's
 // own generated files again (writeGeneratedConfig, the startup path) and, on a Mac and outside the node, the resident
-// node's LaunchAgent's ProcessType (launchagent.go); nothing else: the user's own Claude Code settings are only ever
-// looked at. The path-access check (preflight.go) reads what a claude start reads, in a child it kills when a read
+// node's LaunchAgent's ProcessType (launchagent.go), disables legacy standalone Antigravity agents, and installs,
+// updates or enables Persona's Claude plugin.
+// The path-access check (preflight.go) reads what a claude start reads, in a child it kills when a read
 // hangs. Background: a redeploy once deleted node.sock and every hook and MCP call fell back to the terminal without a
 // word (docs/lessons/server.md).
 
@@ -53,8 +55,9 @@ type DoctorReport struct {
 	OK     bool          `json:"ok"` // no check failed
 	Dir    string        `json:"dir"`
 	Checks []DoctorCheck `json:"checks"`
-	// Fixed names what --fix put right: the generated files it wrote again; on a Mac launchd-process-type when it
-	// wrote ProcessType into the LaunchAgent and launchd-reload when it loaded the agent again.
+	// Fixed names what --fix put right: generated files and claude-plugin; on a Mac launchd-process-type when it
+	// wrote ProcessType into the LaunchAgent, launchd-reload when it loaded the agent again, and
+	// agy-legacy-launchagent when it disabled obsolete standalone Antigravity agents.
 	Fixed []string `json:"fixed"`
 }
 
@@ -78,6 +81,8 @@ type DoctorOptions struct {
 	// when a Mac keeps its previously installed label); "" elsewhere, and the launchd-process-type check is
 	// left out.
 	LaunchAgent string
+	// LegacyAgyLaunchAgentsDir contains obsolete standalone Antigravity agents; empty omits the check.
+	LegacyAgyLaunchAgentsDir string
 	// LaunchdTarget is that agent as launchctl names it (gui/<uid>/com.persona.node, or the older label).
 	LaunchdTarget string
 	// Launchctl runs launchctl and returns its output; nil: launchd is not asked (the check reads the plist only).
@@ -106,8 +111,12 @@ type DoctorOptions struct {
 	// `personad node doctor` leaves it false, which keeps the dual persona+jarvis registration as the safe
 	// rolling-upgrade default when no negotiated snapshot is available.
 	MCPContracts bool
-	// Fix writes the generated files again when they are stale or missing, and (outside the node) writes
-	// ProcessType=Interactive into the LaunchAgent and loads it again.
+	// CodexHooksFix repairs Persona's async-only observation hooks in discovered Codex homes; nil skips fixing.
+	CodexHooksFix func(context.Context) (bool, error)
+	// ClaudePlugin returns the check, whether to include it, and whether --fix repaired it; nil omits it.
+	ClaudePlugin func(context.Context, i18n.Lang, bool) (DoctorCheck, bool, bool)
+	// Fix repairs the Claude plugin and stale or missing generated files, and (outside the node) disables legacy
+	// Antigravity agents and writes ProcessType=Interactive into the LaunchAgent and loads it again.
 	Fix bool
 }
 
@@ -131,6 +140,8 @@ func DefaultDoctorOptions() (DoctorOptions, error) {
 		Orca:          doctorOrca,
 		SessionRoutes: sessionRoutesCheckFromNode(nodeclient.SocketPath()),
 		CodexHooks:    codexHooksCheckFromNode(nodeclient.SocketPath(), home),
+		CodexHooksFix: codexHooksFixFor(home, dir, bin),
+		ClaudePlugin:  doctorClaudePlugin,
 	}
 	if an := (&Node{home: home, dir: dir, bin: bin}); an.agyInstalled() {
 		opts.AgyHooksFile = an.agyHooksFile()
@@ -145,11 +156,12 @@ func DefaultDoctorOptions() (DoctorOptions, error) {
 	return opts, nil
 }
 
-// withLaunchd points the launchd-process-type check at the resident node's agent, on a Mac only.
+// withLaunchd configures the resident node and legacy Antigravity LaunchAgent checks on a Mac only.
 func (o *DoctorOptions) withLaunchd(home string) {
 	if runtime.GOOS != "darwin" {
 		return
 	}
+	o.LegacyAgyLaunchAgentsDir = filepath.Join(home, "Library", "LaunchAgents")
 	// launchctl is asked only when both labels have a plist; bounded, as everything else here.
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -168,8 +180,8 @@ func (o *DoctorOptions) withLaunchAgent(ctx context.Context, home, domain, self 
 	o.LaunchAgent = NodeLaunchAgentPath(home, label)
 }
 
-// RunDoctor runs the checks. With opts.Fix it first puts right what it may (the generated files; outside the node, the
-// LaunchAgent's ProcessType), then checks again.
+// RunDoctor runs the checks. With opts.Fix it first puts right what it may (the generated files and Claude plugin; outside the node, the
+// LaunchAgent's ProcessType and legacy Antigravity agents), then checks again.
 func RunDoctor(ctx context.Context, opts DoctorOptions) DoctorReport {
 	if opts.Lang == "" {
 		opts.Lang = i18n.Default
@@ -188,13 +200,21 @@ func RunDoctor(ctx context.Context, opts DoctorOptions) DoctorReport {
 	if !opts.Fix {
 		return rep
 	}
-	var fixed []string
+	fixed := slices.Clone(rep.Fixed)
 	var failed []DoctorCheck
 	var stale []string
 	if fixAgyHooks(opts) {
 		fixed = append(fixed, agyHooksCheck)
 	}
 	for _, c := range rep.Checks {
+		if c.Name == legacyAgyLaunchAgentCheck && !opts.InsideNode && fixLegacyAgyLaunchAgents(ctx, opts, c.Items) {
+			fixed = append(fixed, legacyAgyLaunchAgentCheck)
+		}
+		if c.Name == codexHooksCheckName && c.Status != DoctorOK && opts.CodexHooksFix != nil {
+			if repaired, err := opts.CodexHooksFix(ctx); err == nil && repaired {
+				fixed = append(fixed, codexHooksCheckName)
+			}
+		}
 		if c.State == "stale" || c.State == "missing" {
 			stale = append(stale, c.Name)
 		}
@@ -259,6 +279,14 @@ func doctorChecks(ctx context.Context, opts DoctorOptions) DoctorReport {
 	}
 	add(checkCommandPathsIn(opts.Dir, opts.Lang))
 	add(checkClaudeVersionIn(ctx, opts.claudeProbe(), opts.Lang))
+	if opts.ClaudePlugin != nil {
+		if c, ok, fixed := opts.ClaudePlugin(ctx, opts.Lang, opts.Fix); ok {
+			add(c)
+			if fixed {
+				rep.Fixed = append(rep.Fixed, "claude-plugin")
+			}
+		}
+	}
 	add(checkHerdrIn(ctx, opts.HerdrSock, opts.Lang))
 	if opts.Orca != nil {
 		if c, ok := checkOrcaIn(ctx, opts.Orca, opts.Lang); ok {
@@ -268,6 +296,9 @@ func doctorChecks(ctx context.Context, opts DoctorOptions) DoctorReport {
 	add(checkGlobalPermissionHooksIn(opts.ClaudeConfigDir, opts.Dir, opts.Lang))
 	if opts.AgyHooksFile != "" {
 		add(checkAgyHooks(opts))
+	}
+	if c, ok := checkLegacyAgyLaunchAgents(opts); ok {
+		add(c)
 	}
 	add(checkAgentSandboxIn(opts.Dir, opts.Lang))
 	if opts.CodexHooks != nil {
@@ -368,6 +399,10 @@ func PrintDoctorIn(out io.Writer, rep DoctorReport, lang i18n.Lang) {
 			fmt.Fprintln(out, i18n.T(lang, "node-doctor.fixed_launchd"))
 		case launchdReloaded:
 			fmt.Fprintln(out, i18n.T(lang, "node-doctor.fixed_reloaded"))
+		case "claude-plugin":
+			fmt.Fprintln(out, i18n.T(lang, "node-doctor.fixed_claude_plugin"))
+		case legacyAgyLaunchAgentCheck:
+			fmt.Fprintln(out, i18n.T(lang, "node-doctor.fixed_agy_legacy_launchagent"))
 		default:
 			regenerated = append(regenerated, f)
 		}
