@@ -701,6 +701,7 @@ type codexListPass struct {
 	real             map[string]string        // directory → realPath
 	stats            map[string]codexStat     // rollout path → os.Stat
 	desktop          map[string]bool          // Codex home → codexDesktopBusAvailable
+	desktopQueue     map[string]string        // Codex home → queue CLI, including a missing route
 	desktopRun       map[string]bool          // Codex home → desktop App process or bus running
 	own              string                   // assistantProject, once ownSet
 	ownSet           bool
@@ -757,7 +758,7 @@ type codexStat struct {
 func newCodexListPass() *codexListPass {
 	return &codexListPass{real: map[string]string{}, stats: map[string]codexStat{}, desktop: map[string]bool{},
 		desktopRun: map[string]bool{}, paginated: map[string]map[string]codexAppThread{}, apps: map[string]*codexAppState{},
-		looks: map[string]*missLook{}}
+		looks: map[string]*missLook{}, desktopQueue: map[string]string{}}
 }
 
 func (p *codexListPass) realPath(dir string) string {
@@ -796,11 +797,23 @@ func (p *codexListPass) desktopBusAvailable(home string) bool {
 	return up
 }
 
+func (p *codexListPass) desktopQueueCLI(home string) string {
+	if p == nil {
+		return codexDesktopQueueCLI(home)
+	}
+	if cli, ok := p.desktopQueue[home]; ok {
+		return cli
+	}
+	cli := codexDesktopQueueCLI(home)
+	p.desktopQueue[home] = cli
+	return cli
+}
+
 func (p *codexListPass) desktopAvailable(home string) bool {
 	if p.desktopBusAvailable(home) {
 		return true
 	}
-	return codexDesktopQueueCLI(home) != ""
+	return p.desktopQueueCLI(home) != ""
 }
 
 // desktopRunning reports whether the Codex App bus is live or discoverCodex saw a desktop App process for home.
@@ -1142,7 +1155,7 @@ func (n *Node) codexSessionsIn(seen map[string]bool, pass *codexListPass) []prot
 			// Retain App identity and grouping when an update removes its bus, including database-only chats.
 			s.AgentName, s.AgentSurface = "Codex App", transcript.SurfaceDesktop
 			busUp := pass.desktopBusAvailable(src.home)
-			s.Capabilities.Send = busUp || codexDesktopQueueCLI(src.home) != ""
+			s.Capabilities.Send = busUp || pass.desktopQueueAvailable(src)
 			elsewhere, desktopViewOnly = s.Capabilities.Send, !s.Capabilities.Send
 			s.ReadOnlyReason = i18n.T(i18n.Default, codexDesktopUnavailableKey)
 			n.placeCodexDesktopIn(&s, src, src.thread, false, pass)
