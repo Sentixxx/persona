@@ -32,7 +32,7 @@ func ResolveProjectSubject(kind, id string, resolveMachine func(string) (string,
 	}
 	var ref [2]string
 	if json.Unmarshal([]byte(id), &ref) != nil || strings.TrimSpace(ref[0]) == "" ||
-		strings.TrimSpace(ref[1]) == "" || id != sessionProjectID(ref[0], ref[1]) {
+		strings.TrimSpace(ref[1]) == "" || id != ProjectSessionKey(ref[0], ref[1]) {
 		return ProjectSubject{}, ErrProjectSubject
 	}
 	machine := ref[0]
@@ -40,14 +40,14 @@ func ResolveProjectSubject(kind, id string, resolveMachine func(string) (string,
 	if resolveMachine != nil {
 		machine, aliases = resolveMachine(ref[0])
 	}
-	canonical := sessionProjectID(machine, ref[1])
+	canonical := ProjectSessionKey(machine, ref[1])
 	if strings.TrimSpace(machine) == "" || !utf8.ValidString(machine) || !validProjectSubjectID(canonical) {
 		return ProjectSubject{}, ErrProjectSubject
 	}
 	ids := []string{id, canonical}
 	for _, alias := range aliases {
 		if strings.TrimSpace(alias) != "" && utf8.ValidString(alias) {
-			if key := sessionProjectID(alias, ref[1]); validProjectSubjectID(key) {
+			if key := ProjectSessionKey(alias, ref[1]); validProjectSubjectID(key) {
 				ids = append(ids, key)
 			}
 		}
@@ -56,7 +56,8 @@ func ResolveProjectSubject(kind, id string, resolveMachine func(string) (string,
 	return ProjectSubject{kind: kind, id: assistantwire.ProjectSubjectID(canonical), ids: slices.Compact(ids)}, nil
 }
 
-func sessionProjectID(machine, session string) string {
+// ProjectSessionKey encodes the persisted session identity used by both stores.
+func ProjectSessionKey(machine, session string) string {
 	raw, _ := json.Marshal([2]string{machine, session})
 	return string(raw)
 }
@@ -84,6 +85,7 @@ type ProjectFiling struct {
 	subject         ProjectSubject
 	assignment      assistantwire.ProjectAssignment
 	projectRevision int64
+	rulesetRevision int64
 }
 
 func (s ProjectSubject) Filing(a assistantwire.ProjectAssignment) ProjectFiling {
@@ -98,6 +100,19 @@ func (f ProjectFiling) Assignment() assistantwire.ProjectAssignment { return f.a
 func (f ProjectFiling) AtProjectRevision(revision int64) ProjectFiling {
 	f.projectRevision = revision
 	return f
+}
+
+// AtRulesetRevision prevents a superseded sort pass from writing after a ruleset edit.
+func (f ProjectFiling) AtRulesetRevision(revision int64) ProjectFiling {
+	f.rulesetRevision = revision
+	return f
+}
+
+func (f ProjectFiling) ValidateRulesetRevision(revision int64) error {
+	if f.rulesetRevision != 0 && f.rulesetRevision != revision {
+		return ErrProjectConflict
+	}
+	return nil
 }
 
 // ValidateTarget checks the current target while the store holds its write protection.

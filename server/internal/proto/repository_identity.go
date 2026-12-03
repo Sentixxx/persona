@@ -11,4 +11,5 @@ type RepositoryIdentity struct {
 	CommonDir    string `json:"common_dir,omitempty"`
 	HeadOID      string `json:"head_oid,omitempty"`
 	Origin       string `json:"origin,omitempty"`
+	OriginAbsent bool   `json:"origin_absent,omitempty"` // Git confirmed there is no configured origin.
 }

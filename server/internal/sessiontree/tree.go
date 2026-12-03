@@ -120,7 +120,7 @@ func KeyOf(n proto.SessionTreeNode) NodeKey {
 func ValidateRoot(req proto.SessionTreeRootRequest, now time.Time) (proto.SessionTreeNode, error) {
 	mid := strings.TrimSpace(req.MachineID)
 	sid := strings.TrimSpace(req.SessionID)
-	if mid == "" || sid == "" {
+	if mid == "" || sid == "" || IsProjectSessionID(sid) {
 		return proto.SessionTreeNode{}, fmt.Errorf("%w: machine_id and session_id are required", ErrInvalidRef)
 	}
 	kind := req.Kind
@@ -177,6 +177,22 @@ func ValidateRoot(req proto.SessionTreeRootRequest, now time.Time) (proto.Sessio
 // ValidateSpawn enforces depth, concurrency, monotonic policy attenuation, and workspace isolation
 // gates before creating a child Session node under parent within the given root tree nodes.
 func ValidateSpawn(treeNodes []proto.SessionTreeNode, req proto.SessionTreeSpawnRequest, now time.Time) (proto.SessionTreeNode, error) {
+	return validateSpawn(treeNodes, req, now, false)
+}
+
+// PlanDormantProject places a project using the same policy and depth rules as
+// spawn. Capacity is reserved when its manager actually starts.
+func PlanDormantProject(parent proto.SessionTreeNode, req proto.SessionTreeSpawnRequest, now time.Time) (proto.SessionTreeNode, error) {
+	req.Kind = proto.SessionTreeKindProject
+	node, err := validateSpawn([]proto.SessionTreeNode{parent}, req, now, true)
+	if err == nil {
+		node.Hibernated = true
+	}
+	return node, err
+}
+
+func validateSpawn(treeNodes []proto.SessionTreeNode, req proto.SessionTreeSpawnRequest, now time.Time, dormant bool) (proto.SessionTreeNode, error) {
+
 	pm := strings.TrimSpace(req.ParentMachineID)
 	ps := strings.TrimSpace(req.ParentSessionID)
 	if pm == "" || ps == "" {
@@ -187,7 +203,7 @@ func ValidateSpawn(treeNodes []proto.SessionTreeNode, req proto.SessionTreeSpawn
 		cm = pm
 	}
 	cs := strings.TrimSpace(req.SessionID)
-	if cs == "" {
+	if cs == "" || IsProjectSessionID(cs) && !dormant {
 		return proto.SessionTreeNode{}, fmt.Errorf("%w: child session_id is required", ErrInvalidRef)
 	}
 	kind := req.Kind
@@ -238,8 +254,10 @@ func ValidateSpawn(treeNodes []proto.SessionTreeNode, req proto.SessionTreeSpawn
 		return proto.SessionTreeNode{}, fmt.Errorf("%w: depth %d > max_depth %d", ErrMaxDepthExceeded, childDepth, maxDepth)
 	}
 
-	if err := checkActiveBudget(treeNodes, parent, rootNode); err != nil {
-		return proto.SessionTreeNode{}, err
+	if !dormant {
+		if err := checkActiveBudget(treeNodes, parent, rootNode); err != nil {
+			return proto.SessionTreeNode{}, err
+		}
 	}
 
 	// 4. Workspace isolation gate:

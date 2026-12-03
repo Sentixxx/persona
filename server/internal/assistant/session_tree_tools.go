@@ -222,6 +222,9 @@ func (s *Service) toolTreeReport(ctx context.Context, machine, session string, a
 
 	switch a.Kind {
 	case upReportDone:
+		if sessiontree.IsProjectSessionID(node.SessionID) {
+			break
+		}
 		if node.Workspace.Mode == proto.WorkspaceModeIsolatedWorktree && strings.TrimSpace(node.Workspace.Path) != "" {
 			if diff, derr := s.computeSessionTreeDiff(ctx, *node); derr == nil {
 				diffSummary = &diff

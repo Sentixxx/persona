@@ -46,6 +46,14 @@ func TestGitIdentityAcrossWorktreesAndClones(t *testing.T) {
 	if status := runPullGit(t, f.local, "status", "--porcelain"); status != "" {
 		t.Fatal(status)
 	}
+	runPullGit(t, clone, "remote", "remove", "origin")
+	if noOrigin := read(clone); !noOrigin.OriginAbsent || noOrigin.Origin != "" {
+		t.Fatalf("checkout without origin: %+v", noOrigin)
+	}
+	runPullGit(t, clone, "remote", "add", "origin", "ext::unrecognized")
+	if unsupported := read(clone); unsupported.OriginAbsent || unsupported.Origin != "" {
+		t.Fatalf("unsupported origin reported as absent: %+v", unsupported)
+	}
 }
 
 func TestGitIdentityCanonicalOrigin(t *testing.T) {

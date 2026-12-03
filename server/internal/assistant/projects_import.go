@@ -21,7 +21,7 @@ const projectImportMarker = "assistant.projects_import.v1"
 func (s *Service) importProjects(ctx context.Context) error {
 	settings := s.store()
 	if settings == nil {
-		return nil
+		return s.initializeProjectTree(ctx)
 	}
 	// Both legacy writers must finish before the snapshot or start after its commit.
 	s.sessionRouting.writeMu.Lock()
@@ -30,8 +30,11 @@ func (s *Service) importProjects(ctx context.Context) error {
 	defer s.directionFilings.mu.Unlock()
 
 	var done bool
-	if _, err := settings.Setting(ctx, projectImportMarker+".removals", &done); err != nil || done {
+	if _, err := settings.Setting(ctx, projectImportMarker+".removals", &done); err != nil {
 		return err
+	}
+	if done {
+		return s.initializeProjectTree(ctx)
 	}
 	var routing SessionRoutingConfig
 	if _, err := settings.Setting(ctx, sessionRoutingKey, &routing); err != nil {
@@ -39,6 +42,10 @@ func (s *Service) importProjects(ctx context.Context) error {
 	}
 	var legacy map[string]*directionFiling
 	if _, err := settings.Setting(ctx, directionSessionsKey, &legacy); err != nil {
+		return err
+	}
+
+	if err := s.initializeProjectTree(ctx); err != nil {
 		return err
 	}
 

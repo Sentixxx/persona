@@ -111,6 +111,7 @@ inbox.write          DELETE /api/v1/inbox/policies/{id}
 -                    DELETE /api/v1/managers/{id}
 -                    DELETE /api/v1/model-profiles
 -                    DELETE /api/v1/model-profiles/{id}
+-                    DELETE /api/v1/project-rules/{id}
 push.grading         DELETE /api/v1/push/grading/layer
 -                    DELETE /api/v1/push/web/{device}
 -                    DELETE /api/v1/recordings/{id}
@@ -457,6 +458,8 @@ machines.read        GET /api/v1/machines/{mid}/stat
 -                    GET /api/v1/personas/{id}/{file...}
 -                    GET /api/v1/phone/write-queue
 -                    GET /api/v1/pins
+-                    GET /api/v1/project-rules
+-                    GET /api/v1/project-rules/conflicts
 -                    GET /api/v1/projects
 -                    GET /api/v1/projects/assignments
 -                    GET /api/v1/projects/unsorted
@@ -859,8 +862,11 @@ agents.control       POST /api/v1/interactions/{id}/resolve
 notify               POST /api/v1/notify
 -                    POST /api/v1/phone/runtime-cli
 -                    POST /api/v1/phone/write-queue/{id}/cancel
+-                    POST /api/v1/project-rules
+-                    POST /api/v1/project-rules/test
 -                    POST /api/v1/projects
 -                    POST /api/v1/projects/{id}/archive
+-                    POST /api/v1/projects/{id}/messages
 push.grading         POST /api/v1/push/grading/preview
 -                    POST /api/v1/push/web/{device}/test
 -                    POST /api/v1/recordings/{id}/ask
@@ -1087,6 +1093,8 @@ kb.write             PUT /api/v1/kb/{kind}/{id}
 -                    PUT /api/v1/navigation
 -                    PUT /api/v1/phone/primary
 -                    PUT /api/v1/pins
+-                    PUT /api/v1/project-rules/order
+-                    PUT /api/v1/project-rules/{id}
 -                    PUT /api/v1/projects/assignments
 -                    PUT /api/v1/projects/{id}
 -                    PUT /api/v1/push/grading

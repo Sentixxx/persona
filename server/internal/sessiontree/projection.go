@@ -257,33 +257,32 @@ func bestSortTime(n proto.SessionTreeNode, ls *proto.Session) time.Time {
 }
 
 func directLiveParentKey(ls proto.Session, exists func(NodeKey) bool) (NodeKey, bool) {
+	for _, key := range LiveParentCandidates(ls) {
+		if exists(key) {
+			return key, true
+		}
+	}
+	return NodeKey{}, false
+}
+
+// LiveParentCandidates returns the possible immediate parents in projection order.
+func LiveParentCandidates(ls proto.Session) []NodeKey {
 	self := NodeKey{MachineID: ls.MachineID, SessionID: ls.SessionID}
-	try := func(mid, sid string) (NodeKey, bool) {
+	var keys []NodeKey
+	add := func(mid, sid string) {
 		mid, sid = strings.TrimSpace(mid), strings.TrimSpace(sid)
-		if mid == "" || sid == "" {
-			return NodeKey{}, false
-		}
 		k := NodeKey{MachineID: mid, SessionID: sid}
-		if k == self || !exists(k) {
-			return NodeKey{}, false
+		if mid != "" && sid != "" && k != self {
+			keys = append(keys, k)
 		}
-		return k, true
 	}
 	// Prefer direct herdr/side parent (ParentAgentID) before root-flattened FoldedUnder so
 	// multi-level herdr dispatch trees (Lead -> Worker -> Reviewer) preserve true depth.
-	if k, ok := try(ls.MachineID, ls.ParentAgentID()); ok {
-		return k, true
-	}
-	if k, ok := try(cmp.Or(ls.ParentMachineID(), ls.MachineID), ls.ParentSessionID); ok {
-		return k, true
-	}
-	if k, ok := try(ls.MachineID, ls.ParentThreadID); ok {
-		return k, true
-	}
-	if k, ok := try(cmp.Or(ls.FoldedUnderMachineID(), ls.MachineID), ls.FoldedUnder()); ok {
-		return k, true
-	}
-	return NodeKey{}, false
+	add(ls.MachineID, ls.ParentAgentID())
+	add(cmp.Or(ls.ParentMachineID(), ls.MachineID), ls.ParentSessionID)
+	add(ls.MachineID, ls.ParentThreadID)
+	add(cmp.Or(ls.FoldedUnderMachineID(), ls.MachineID), ls.FoldedUnder())
+	return keys
 }
 
 type mergedForest struct {
@@ -291,6 +290,7 @@ type mergedForest struct {
 	byKey            map[NodeKey]proto.SessionTreeNode
 	liveByKey        map[NodeKey]*proto.Session
 	persistedKeys    map[NodeKey]bool
+	projectHandles   map[NodeKey]NodeKey
 	archivedKeys     map[NodeKey]bool
 	parentOf         map[NodeKey]NodeKey
 	childrenByParent map[NodeKey][]NodeKey
@@ -300,10 +300,14 @@ type mergedForest struct {
 func assembleMergedForest(persisted []proto.SessionTreeNode, live []proto.Session) mergedForest {
 	byKey := make(map[NodeKey]proto.SessionTreeNode, len(persisted)+len(live))
 	persistedKeys := make(map[NodeKey]bool, len(persisted))
+	projectHandles := make(map[NodeKey]NodeKey)
 	for _, n := range persisted {
 		k := KeyOf(n)
 		byKey[k] = n
 		persistedKeys[k] = true
+		if IsProjectSessionID(n.SessionID) && n.ResumeHandle != "" && n.ResumeHandle != n.SessionID {
+			projectHandles[NodeKey{MachineID: k.MachineID, SessionID: n.ResumeHandle}] = k
+		}
 	}
 	liveByKey := make(map[NodeKey]*proto.Session, len(live))
 	archivedKeys := make(map[NodeKey]bool)
@@ -313,6 +317,9 @@ func assembleMergedForest(persisted []proto.SessionTreeNode, live []proto.Sessio
 			continue
 		}
 		k := NodeKey{MachineID: strings.TrimSpace(ls.MachineID), SessionID: strings.TrimSpace(ls.SessionID)}
+		if project, found := projectHandles[k]; found {
+			k = project
+		}
 		if ls.Archived {
 			archivedKeys[k] = true
 			continue
@@ -336,13 +343,21 @@ func assembleMergedForest(persisted []proto.SessionTreeNode, live []proto.Sessio
 	for k, n := range byKey {
 		if n.ParentMachineID != "" && n.ParentSessionID != "" {
 			pk := NodeKey{MachineID: n.ParentMachineID, SessionID: n.ParentSessionID}
+			if project, found := projectHandles[pk]; found {
+				pk = project
+			}
 			if exists(pk) && pk != k {
 				parentOf[k] = pk
 			}
 			continue
 		}
 		if ls, ok := liveByKey[k]; ok {
-			if pk, found := directLiveParentKey(*ls, exists); found {
+			if pk, found := directLiveParentKey(*ls, func(parent NodeKey) bool {
+				return exists(parent) || projectHandles[parent].SessionID != ""
+			}); found {
+				if project, found := projectHandles[pk]; found {
+					pk = project
+				}
 				parentOf[k] = pk
 			}
 		}
@@ -399,6 +414,7 @@ func assembleMergedForest(persisted []proto.SessionTreeNode, live []proto.Sessio
 		byKey:            byKey,
 		liveByKey:        liveByKey,
 		persistedKeys:    persistedKeys,
+		projectHandles:   projectHandles,
 		archivedKeys:     archivedKeys,
 		parentOf:         validParentOf,
 		childrenByParent: childrenByParent,
@@ -707,6 +723,8 @@ func buildProjectedSubtree(mf mergedForest, target NodeKey) (proto.SessionTreeVi
 			WorkerName:           ExtractWorkerName(ls),
 			ProjectID:            mf.memberships[k].ID,
 			ProjectName:          mf.memberships[k].Name,
+			ProjectPath:          mf.memberships[k].Path,
+			ProjectNodeKey:       mf.memberships[k].NodeKey,
 			PlaceLabel:           derivePlaceLabel(n, ls),
 			FullPath:             fullPath,
 			Branch:               branch,
@@ -774,6 +792,9 @@ func matchesQuery(v proto.SessionTreeView, qLower string) bool {
 // including the full root-to-target ancestor breadcrumb chain in view.Ancestors.
 func ProjectSubtree(persisted []proto.SessionTreeNode, live []proto.Session, target NodeKey, memberships ...map[NodeKey]proto.SessionTreeProject) (proto.SessionTreeView, error) {
 	mf := assembleMergedForest(persisted, live)
+	if key, ok := mf.projectHandles[target]; ok {
+		target = key
+	}
 	if len(memberships) > 0 {
 		mf.memberships = memberships[0]
 	}
@@ -936,12 +957,7 @@ func ProjectForest(persisted []proto.SessionTreeNode, live []proto.Session, opts
 	}
 }
 
-// LiveRootKeys returns the root of each published session using the projection's parent rules.
-func LiveRootKeys(live []proto.Session) map[NodeKey]NodeKey {
-	forest := assembleMergedForest(nil, live)
-	out := make(map[NodeKey]NodeKey, len(forest.byKey))
-	for k, node := range forest.byKey {
-		out[k] = NodeKey{MachineID: node.RootMachineID, SessionID: node.RootSessionID}
-	}
-	return out
+// ProjectParentKeys uses the same immediate parent edges as the session tree projection.
+func ProjectParentKeys(persisted []proto.SessionTreeNode, live []proto.Session) map[NodeKey]NodeKey {
+	return assembleMergedForest(persisted, live).parentOf
 }

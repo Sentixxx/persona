@@ -675,12 +675,9 @@ func (s *Service) snapshotAgents(ctx context.Context, devices []Device, web stri
 	if s.sessionRoutingConfig(ctx).Enabled {
 		routingSnap = s.newSessionRoutingSnapshot(ctx)
 	}
-	for _, m := range devices {
-		list, off, _ := s.sessionsMuted(ctx, m.ID)
-		if routingSnap != nil {
-			s.loadSessionProjectRoutes(ctx, routingSnap, m.ID, list)
-		}
-		for _, c := range list {
+	for _, m := range s.sessionRoutingInventory(ctx, routingSnap, devices) {
+		off := m.muted
+		for _, c := range m.sessions {
 			if c.Assistant || c.HiddenByDirectory() || c.FoldedUnder() != "" || c.IsSubagent || c.IsCodexSubagent() {
 				continue
 			}

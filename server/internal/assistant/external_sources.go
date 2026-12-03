@@ -99,7 +99,7 @@ func (x externalSourceRoutes) list(w http.ResponseWriter, r *http.Request, store
 	}
 	bindings, err := store.ListExternalBindings(r.Context(), kind, target, provider, ref)
 	if err != nil {
-		x.storeError(w, err)
+		x.storeError(w, r, err)
 		return
 	}
 	apierr.WriteJSON(w, assistantwire.ExternalBindingList{Bindings: bindings})
@@ -115,34 +115,49 @@ func (x externalSourceRoutes) saveBinding(w http.ResponseWriter, r *http.Request
 		writeExternalSourceError(w, http.StatusBadRequest, "invalid_external_binding")
 		return
 	}
+	if in.TargetKind == assistantwire.ExternalTargetProject {
+		writeLegacyProjectBindingError(w, r)
+		return
+	}
 	ctx := r.Context()
+	id := assistantwire.ExternalBindingID(r.PathValue("id"))
+	if id != "" {
+		_, existing, err := store.ExternalSourcePolicies(ctx, []assistantwire.ExternalRef{}, id)
+		if err != nil {
+			x.storeError(w, r, err)
+			return
+		}
+		if existing != nil && existing.TargetKind == assistantwire.ExternalTargetProject {
+			writeLegacyProjectBindingError(w, r)
+			return
+		}
+	}
 	if in.TargetKind != assistantwire.ExternalTargetTodo {
 		if err := x.service.checkExternalTarget(ctx, in.TargetKind, in.TargetID); err != nil {
-			if errors.Is(err, errNoDirection) || errors.Is(err, db.ErrProjectNotFound) {
+			if errors.Is(err, externalsourcestore.ErrLegacyProjectBinding) {
+				writeLegacyProjectBindingError(w, r)
+			} else if errors.Is(err, errNoDirection) || errors.Is(err, db.ErrProjectNotFound) {
 				writeExternalSourceError(w, http.StatusNotFound, "external_target_not_found")
 			} else {
-				x.storeError(w, err)
+				x.storeError(w, r, err)
 			}
 			return
 		}
 	}
-	id := assistantwire.ExternalBindingID(r.PathValue("id"))
 	if id != "" {
-		before, err := store.ReplaceExternalBinding(ctx, id, &in)
+		_, err := store.ReplaceExternalBinding(ctx, id, &in)
 		if err != nil {
-			x.storeError(w, err)
+			x.storeError(w, r, err)
 			return
 		}
-		x.service.queueProjectBindings(before.ExternalBindingInput, in)
 		apierr.WriteJSON(w, assistantwire.ExternalBinding{ID: id, ExternalBindingInput: in})
 		return
 	}
 	saved, err := store.CreateExternalBinding(ctx, in)
 	if err != nil {
-		x.storeError(w, err)
+		x.storeError(w, r, err)
 		return
 	}
-	x.service.queueProjectBindings(saved.ExternalBindingInput)
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusCreated)
 	_ = jsonv2.MarshalWrite(w, saved)
@@ -169,12 +184,21 @@ func (s *Service) externalDirectionExists(ctx context.Context, id assistantwire.
 }
 
 func (x externalSourceRoutes) deleteBinding(w http.ResponseWriter, r *http.Request, store externalSourceStore) {
-	before, err := store.ReplaceExternalBinding(r.Context(), assistantwire.ExternalBindingID(r.PathValue("id")), nil)
+	id := assistantwire.ExternalBindingID(r.PathValue("id"))
+	_, existing, err := store.ExternalSourcePolicies(r.Context(), []assistantwire.ExternalRef{}, id)
 	if err != nil {
-		x.storeError(w, err)
+		x.storeError(w, r, err)
 		return
 	}
-	x.service.queueProjectBindings(before.ExternalBindingInput)
+	if existing != nil && existing.TargetKind == assistantwire.ExternalTargetProject {
+		writeLegacyProjectBindingError(w, r)
+		return
+	}
+	_, err = store.ReplaceExternalBinding(r.Context(), id, nil)
+	if err != nil {
+		x.storeError(w, r, err)
+		return
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -185,7 +209,7 @@ func (x externalSourceRoutes) lookup(w http.ResponseWriter, r *http.Request, sto
 	}
 	result, err := store.LookupExternalBindings(r.Context(), path)
 	if err != nil {
-		x.storeError(w, err)
+		x.storeError(w, r, err)
 		return
 	}
 	apierr.WriteJSON(w, result)
@@ -246,7 +270,7 @@ func (x externalSourceRoutes) summary(w http.ResponseWriter, r *http.Request, st
 		summary, err = store.ExternalSourceSummaryPage(r.Context(), provider, channel, filter, *window)
 	}
 	if err != nil {
-		x.storeError(w, err)
+		x.storeError(w, r, err)
 		return
 	}
 	apierr.WriteJSON(w, summary)
@@ -308,7 +332,7 @@ func (x externalSourceRoutes) readPolicy(w http.ResponseWriter, r *http.Request,
 	}
 	policies, _, err := store.ExternalSourcePolicies(r.Context(), path[:1], "")
 	if err != nil {
-		x.storeError(w, err)
+		x.storeError(w, r, err)
 		return
 	}
 	saved := assistantwire.ExternalScopedPolicy{ExternalRef: path[0]}
@@ -346,7 +370,7 @@ func (x externalSourceRoutes) batchReadPolicies(w http.ResponseWriter, r *http.R
 	}
 	saved, _, err := store.ExternalSourcePolicies(r.Context(), refs, "")
 	if err != nil {
-		x.storeError(w, err)
+		x.storeError(w, r, err)
 		return
 	}
 	for _, row := range saved {
@@ -375,7 +399,7 @@ func (x externalSourceRoutes) writePolicy(w http.ResponseWriter, r *http.Request
 	}
 	row := assistantwire.ExternalScopedPolicy{ExternalRef: path[0], Policy: policy}
 	if err := store.PutExternalSourcePolicy(r.Context(), row); err != nil {
-		x.storeError(w, err)
+		x.storeError(w, r, err)
 		return
 	}
 	apierr.WriteJSON(w, row)
@@ -389,7 +413,7 @@ func (x externalSourceRoutes) resolve(w http.ResponseWriter, r *http.Request, st
 	id := assistantwire.ExternalBindingID(r.URL.Query().Get("binding_id"))
 	resolved, _, err := resolveExternalSourcePolicy(r.Context(), store, path, id)
 	if err != nil {
-		x.storeError(w, err)
+		x.storeError(w, r, err)
 		return
 	}
 	apierr.WriteJSON(w, resolved)
@@ -435,8 +459,10 @@ func readExternalBody[T any](w http.ResponseWriter, r *http.Request) (T, error) 
 	return zero, err
 }
 
-func (x externalSourceRoutes) storeError(w http.ResponseWriter, err error) {
+func (x externalSourceRoutes) storeError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
+	case errors.Is(err, externalsourcestore.ErrLegacyProjectBinding):
+		writeLegacyProjectBindingError(w, r)
 	case errors.Is(err, externalsourcestore.ErrBindingNotFound):
 		writeExternalSourceError(w, http.StatusNotFound, "external_binding_not_found")
 	case errors.Is(err, db.ErrTodoNotFound):
@@ -447,6 +473,16 @@ func (x externalSourceRoutes) storeError(w http.ResponseWriter, err error) {
 		x.service.logf("external sources: %v", err)
 		writeExternalSourceError(w, http.StatusServiceUnavailable, "external_sources_unavailable")
 	}
+}
+
+func writeLegacyProjectBindingError(w http.ResponseWriter, r *http.Request) {
+	lang := i18n.OfWriter(w).Or(i18n.FromRequest(r)).Or(i18n.From(r.Context()))
+	apierr.WriteBody(w, http.StatusConflict, apierr.LocalizedBody(
+		http.StatusConflict,
+		"legacy_project_binding",
+		i18n.Err("assistant-external_sources.project_binding_use_rule"),
+		lang,
+	))
 }
 
 func writeExternalSourceError(w http.ResponseWriter, status int, code string) {

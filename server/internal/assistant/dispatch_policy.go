@@ -237,6 +237,9 @@ func (s *Service) dispatchScheduleGuard(ctx context.Context, machine, self strin
 // dispatchSendGuard refuses conversation_send to the main or a leader conversation when the policy limits the
 // caller's class, keeping the owner-words exception for a relay to the main conversation.
 func (s *Service) dispatchSendGuard(ctx context.Context, self, targetMachine, targetSession, text string) error {
+	if err := s.projectSendRefusal(ctx, targetMachine, targetSession); err != nil {
+		return err
+	}
 	targetClass := s.dispatchConversationClass(ctx, targetMachine, targetSession)
 	return s.dispatchRelayGuard(ctx, toolCallerMachine(ctx), self, targetClass, text)
 }

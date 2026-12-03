@@ -40,7 +40,19 @@ func (d *DB) SessionTreeGetByHandle(ctx context.Context, machine, handle string)
 	return &n, nil
 }
 
-func (d *DB) SessionTreeClaimResume(ctx context.Context, node proto.SessionTreeNode, cap int) (proto.SessionTreeNode, error) {
+// SessionTreeObserveRegisteredSessions marks pre-existing processes that published
+// after their offline filing established a parent edge.
+func (d *DB) SessionTreeObserveRegisteredSessions(ctx context.Context, machine string, live []string) error {
+	if len(live) == 0 {
+		return nil
+	}
+	_, err := d.pool.Exec(ctx, `UPDATE session_tree_nodes SET hibernated=false, resume_handle=session_id, updated_at=clock_timestamp()
+		WHERE machine_id=$1 AND session_id=ANY($2) AND hibernated AND NOT hibernating AND resume_handle=''
+		  AND state NOT IN ('completed','failed','canceled','error')`, machine, live)
+	return err
+}
+
+func (d *DB) SessionTreeClaimResume(ctx context.Context, node proto.SessionTreeNode, cap int, launch ...assistantwire.SessionTreeLaunchReservation) (proto.SessionTreeNode, error) {
 	var result proto.SessionTreeNode
 	err := pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
 		if err := lockSessionTreeMachine(ctx, tx, node.MachineID); err != nil {
@@ -69,9 +81,22 @@ func (d *DB) SessionTreeClaimResume(ctx context.Context, node proto.SessionTreeN
 		if err := sessiontree.CheckResumeBudget(nodes, cur); err != nil {
 			return err
 		}
+		hibernating, handle := true, cur.ResumeHandle
+		if len(launch) != 0 {
+			res := launch[0]
+			if cur.Kind != proto.SessionTreeKindProject || cur.ResumeHandle != "" {
+				return sessiontree.ErrInvalidState
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO session_tree_launches
+				(operation_id, machine_id, session_id, target_session, phase, brief) VALUES ($1,$2,$3,$4,'reserved',$5)`,
+				res.OperationID, cur.MachineID, cur.SessionID, res.Target, res.Brief); err != nil {
+				return err
+			}
+			hibernating, handle = false, res.Target.String()
+		}
 		result, _, err = scanSessionTreeNode(tx.QueryRow(ctx, `UPDATE session_tree_nodes
-			SET hibernated=false, hibernating=true, updated_at=clock_timestamp()
-			WHERE machine_id=$1 AND session_id=$2 RETURNING `+sessionTreeCols, cur.MachineID, cur.SessionID))
+			SET hibernated=false, hibernating=$3, resume_handle=$4, updated_at=clock_timestamp()
+			WHERE machine_id=$1 AND session_id=$2 RETURNING `+sessionTreeCols, cur.MachineID, cur.SessionID, hibernating, handle))
 		return err
 	})
 	return result, err
@@ -133,12 +158,16 @@ func (d *DB) SessionTreeFinishLaunch(ctx context.Context, op assistantwire.Sessi
 		if phase != op.Phase || (handle != "" && phase != assistantwire.SessionTreeLaunchDispatched) {
 			return sessiontree.ErrInvalidState
 		}
-		state := n.State
+		state, hibernated := n.State, n.Hibernated
 		phase = assistantwire.SessionTreeLaunchStarted
 		if handle == "" {
 			phase = assistantwire.SessionTreeLaunchFailed
 			if !state.Terminal() {
-				state = proto.SessionTreeStateFailed
+				if sessiontree.IsProjectSessionID(n.SessionID) {
+					hibernated = true
+				} else {
+					state = proto.SessionTreeStateFailed
+				}
 			}
 		} else if !state.Terminal() {
 			if err := insertSessionTreeBrief(ctx, tx, n.MachineID, handle, n.SessionID, brief); err != nil {
@@ -149,8 +178,8 @@ func (d *DB) SessionTreeFinishLaunch(ctx context.Context, op assistantwire.Sessi
 			return err
 		}
 		result, _, err = scanSessionTreeNode(tx.QueryRow(ctx, `UPDATE session_tree_nodes
-			SET state=$3, resume_handle=$4, last_error=$5, updated_at=clock_timestamp()
-			WHERE machine_id=$1 AND session_id=$2 RETURNING `+sessionTreeCols, n.MachineID, n.SessionID, state, handle, failure))
+			SET state=$3, resume_handle=$4, last_error=$5, hibernated=$6, updated_at=clock_timestamp()
+			WHERE machine_id=$1 AND session_id=$2 RETURNING `+sessionTreeCols, n.MachineID, n.SessionID, state, handle, failure, hibernated))
 		return err
 	})
 	return result, err

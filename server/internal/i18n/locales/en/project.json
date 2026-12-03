@@ -1,5 +1,14 @@
 {
+  "use_project_route": "Update this node through its project settings.",
+  "outside_session_scope": "That session is outside your project subtree.",
+  "use_tree_spawn": "Use tree_spawn to start work inside this project.",
   "invalid_input": "Check the project details and try again.",
   "conflict": "This project already exists or was changed. Reload the projects and try again.",
-  "limit": "This manager already has the maximum of 128 projects."
+  "limit": "This manager already has the maximum of 128 projects.",
+  "rule_matched": "This rule matched.",
+  "rule_disabled": "This rule is turned off.",
+  "rule_inactive_target": "The target Project is inactive.",
+  "rule_subject_kind": "This rule does not apply to this type of item.",
+  "rule_shadowed": "An earlier rule matches every item this rule could match.",
+  "rule_conditions_not_met": "Some required conditions did not match."
 }

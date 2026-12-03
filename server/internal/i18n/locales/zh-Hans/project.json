@@ -1,5 +1,14 @@
 {
+  "use_project_route": "请在项目设置中更新此节点。",
+  "outside_session_scope": "该会话不在你的项目子树中。",
+  "use_tree_spawn": "请使用 tree_spawn 在此项目中启动工作。",
   "invalid_input": "请检查项目详情后重试。",
   "conflict": "该项目已存在或已被修改。请重新加载项目后重试。",
-  "limit": "此管理器的项目数量已达到 128 个的上限。"
+  "limit": "此管理器的项目数量已达到 128 个的上限。",
+  "rule_matched": "此规则已匹配。",
+  "rule_disabled": "此规则已关闭。",
+  "rule_inactive_target": "目标项目未处于启用状态。",
+  "rule_subject_kind": "此规则不适用于此类条目。",
+  "rule_shadowed": "前面的规则已覆盖此规则能匹配的所有条目。",
+  "rule_conditions_not_met": "部分必需条件未匹配。"
 }

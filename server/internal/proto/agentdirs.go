@@ -66,11 +66,16 @@ func DirPatternMatchedBy(dir, home string, patterns []string) string {
 func DirPatternMatchedOn(dir, home, real string, patterns []string) string {
 	d := HomeNamed(dir, home, real)
 	for _, p := range patterns {
-		if DirPatternMatchedBy(d, home, []string{HomeNamed(p, home, real)}) != "" {
+		if DirPatternMatchedBy(d, home, []string{NormalizeDirPattern(p, home, real)}) != "" {
 			return p
 		}
 	}
 	return ""
+}
+
+// NormalizeDirPattern gives matching and coverage checks the same spelling for a pattern.
+func NormalizeDirPattern(pattern, home, real string) string {
+	return filepath.Clean(ExpandHome(HomeNamed(pattern, home, real), home))
 }
 
 // HiddenAgentDir is one Agent folder rule of a computer: its sessions are blocked (Action AgentDirBlock: not collected,

@@ -87,8 +87,8 @@ func TestProjectStoreReconcilesSessionAliases(t *testing.T) {
 		{name: "timestamp tie", aliasSource: "user", aliasAt: at, want: "first"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			canonicalID := sessionProjectID("mac", tc.name)
-			aliasID := sessionProjectID("old-mac", tc.name)
+			canonicalID := ProjectSessionKey("mac", tc.name)
+			aliasID := ProjectSessionKey("old-mac", tc.name)
 			assign := func(id string, project assistantwire.ProjectID, source string, updated time.Time) assistantwire.ProjectAssignment {
 				t.Helper()
 				a := assistantwire.ProjectAssignment{SubjectKind: "session", SubjectID: assistantwire.ProjectSubjectID(id), ProjectID: project,
@@ -267,7 +267,7 @@ func TestProjectStoreLateAliasRemoval(t *testing.T) {
 	st := d.Projects()
 	ctx := t.Context()
 	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
-	old, current := sessionProjectID("old", "work"), sessionProjectID("computer", "work")
+	old, current := ProjectSessionKey("old", "work"), ProjectSessionKey("computer", "work")
 	imported := assistantwire.ProjectAssignment{SubjectKind: "session", SubjectID: assistantwire.ProjectSubjectID(old),
 		Source: "import", State: "held_out", Locked: true, UpdatedAt: at}
 	plan := func([]assistantwire.ProjectID) ([]assistantwire.ProjectRecord, map[string]string) { return nil, nil }
@@ -359,9 +359,9 @@ func TestProjectStoreBackfillsOnlyRemovalsAtImportCutoff(t *testing.T) {
 	store := d.Projects()
 	ctx := t.Context()
 	cutoff := time.Now().UTC().Truncate(time.Microsecond)
-	earlyKey := sessionProjectID("computer", "early")
-	aliasKey := sessionProjectID("old", "early")
-	lateKey := sessionProjectID("computer", "late")
+	earlyKey := ProjectSessionKey("computer", "early")
+	aliasKey := ProjectSessionKey("old", "early")
+	lateKey := ProjectSessionKey("computer", "late")
 	marker := "assistant.projects_import.v1"
 	plan := func([]assistantwire.ProjectID) ([]assistantwire.ProjectRecord, map[string]string) { return nil, nil }
 	early := assistantwire.ProjectAssignment{SubjectKind: "session", SubjectID: assistantwire.ProjectSubjectID(earlyKey),
@@ -395,29 +395,15 @@ func TestProjectStoreBackfillsOnlyRemovalsAtImportCutoff(t *testing.T) {
 	}
 }
 
-func TestProjectStoreFindsRetainedInboxItemsByExactReference(t *testing.T) {
+func TestProjectStoreReadsRetainedInboxItem(t *testing.T) {
 	d := open(t)
 	ctx := t.Context()
 	at := time.Now().UTC()
-	repo := assistantwire.ExternalRef{Provider: "github", Container: assistantwire.ExternalRefNode{Kind: "repository", ID: "example/repo"}}
-	issue := repo
-	issue.Item = assistantwire.ExternalRefNode{Kind: "issue", ID: "7"}
-	for id, path := range map[string][]assistantwire.ExternalRef{
-		"both": {issue, repo}, "issue-only": {issue}, "no-ref": nil,
-	} {
-		raw, err := json.Marshal(map[string]any{"id": id, "external_path": path})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := d.PutInboxItem(ctx, id, raw, at, &at); err != nil {
-			t.Fatal(err)
-		}
+	raw := []byte(`{"id":"notice","title":"Release","source":"github"}`)
+	if err := d.PutInboxItem(ctx, "notice", raw, at, &at); err != nil {
+		t.Fatal(err)
 	}
-	ids, err := d.InboxItemsWithProjectRefs(ctx, []assistantwire.ExternalRef{repo})
-	if err != nil || !reflect.DeepEqual(ids, []string{"both"}) {
-		t.Fatalf("retained Inbox reference lookup: %v, %v", ids, err)
-	}
-	if raw, err := d.InboxProjectItem(ctx, "both"); err != nil || len(raw) == 0 {
-		t.Fatalf("retained Inbox item evidence: %s, %v", raw, err)
+	if got, err := d.InboxProjectItem(ctx, "notice"); err != nil || string(got) != string(raw) {
+		t.Fatalf("retained Inbox row: %s, %v", got, err)
 	}
 }

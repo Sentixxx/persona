@@ -302,8 +302,12 @@ func (s *Service) flushAgentEventBatch(ctx context.Context, st agentEventStore, 
 		b.mu.Unlock()
 		return false, nil
 	}
+	runtime, err := s.projectEventRuntime(ctx, machine, session)
+	if err != nil {
+		return false, err
+	}
 	now := time.Now().UTC()
-	switch agentevent.Decide(target(machine, session, now.Sub(rows[0].CreatedAt))) {
+	switch agentevent.Decide(target(machine, runtime, now.Sub(rows[0].CreatedAt))) {
 	case agentevent.Wait:
 		return false, nil
 	case agentevent.Drop:
@@ -322,7 +326,7 @@ func (s *Service) flushAgentEventBatch(ctx context.Context, st agentEventStore, 
 	for _, r := range batch {
 		ids = append(ids, r.ID)
 	}
-	if err := s.sendAgentEventText(ctx, machine, session, agentEventOnceID(ids), text); err != nil {
+	if err := s.sendAgentEventText(ctx, machine, runtime, agentEventOnceID(ids), text); err != nil {
 		return false, err
 	}
 	if err := st.MarkAgentEventsDelivered(ctx, ids, time.Now().UTC()); err != nil {

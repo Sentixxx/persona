@@ -11,9 +11,10 @@ import (
 )
 
 var (
-	ErrBindingExists   = errors.New("this target is already bound to this external source")
-	ErrBindingNotFound = errors.New("external source binding not found")
-	ErrChangeStale     = errors.New("external source settings changed before the update")
+	ErrBindingExists        = errors.New("this target is already bound to this external source")
+	ErrBindingNotFound      = errors.New("external source binding not found")
+	ErrChangeStale          = errors.New("external source settings changed before the update")
+	ErrLegacyProjectBinding = errors.New("project external bindings are managed as project rules")
 )
 
 // Store uses the manager's pool. References and write inputs have already been normalized by the domain adapter.
@@ -22,6 +23,9 @@ type Store struct{ database *db.DB }
 func New(database *db.DB) *Store { return &Store{database: database} }
 
 func (s *Store) CreateExternalBinding(ctx context.Context, in assistantwire.ExternalBindingInput) (assistantwire.ExternalBinding, error) {
+	if in.TargetKind == assistantwire.ExternalTargetProject {
+		return assistantwire.ExternalBinding{}, ErrLegacyProjectBinding
+	}
 	out := assistantwire.ExternalBinding{ExternalBindingInput: in}
 	err := s.database.QueryRow(ctx, `
 		INSERT INTO assistant_external_bindings (external_ref, target_kind, target_id, policy)
@@ -30,7 +34,10 @@ func (s *Store) CreateExternalBinding(ctx context.Context, in assistantwire.Exte
 }
 
 func (s *Store) UpdateExternalBinding(ctx context.Context, id assistantwire.ExternalBindingID, in assistantwire.ExternalBindingInput) (assistantwire.ExternalBinding, error) {
-	return updateExternalBinding(ctx, s.database, id, in)
+	if _, err := s.ReplaceExternalBinding(ctx, id, &in); err != nil {
+		return assistantwire.ExternalBinding{}, err
+	}
+	return assistantwire.ExternalBinding{ID: id, ExternalBindingInput: in}, nil
 }
 
 type bindingWriter interface {
@@ -46,7 +53,8 @@ func updateExternalBinding(ctx context.Context, w bindingWriter, id assistantwir
 }
 
 func (s *Store) DeleteExternalBinding(ctx context.Context, id assistantwire.ExternalBindingID) error {
-	return deleteExternalBinding(ctx, s.database, id)
+	_, err := s.ReplaceExternalBinding(ctx, id, nil)
+	return err
 }
 
 func deleteExternalBinding(ctx context.Context, w bindingWriter, id assistantwire.ExternalBindingID) error {
@@ -55,6 +63,9 @@ func deleteExternalBinding(ctx context.Context, w bindingWriter, id assistantwir
 
 // ReplaceExternalBinding returns the exact binding replaced or removed by an owner write.
 func (s *Store) ReplaceExternalBinding(ctx context.Context, id assistantwire.ExternalBindingID, after *assistantwire.ExternalBindingInput) (before assistantwire.ExternalBinding, err error) {
+	if after != nil && after.TargetKind == assistantwire.ExternalTargetProject {
+		return assistantwire.ExternalBinding{}, ErrLegacyProjectBinding
+	}
 	err = s.database.Transaction(ctx, func(tx pgx.Tx) error {
 		var err error
 		before, err = scanBinding(tx.QueryRow(ctx, `
@@ -62,6 +73,9 @@ func (s *Store) ReplaceExternalBinding(ctx context.Context, id assistantwire.Ext
 			WHERE id = $1 FOR UPDATE`, id))
 		if err != nil {
 			return bindingError(err)
+		}
+		if before.TargetKind == assistantwire.ExternalTargetProject {
+			return ErrLegacyProjectBinding
 		}
 		if after == nil {
 			return deleteExternalBinding(ctx, tx, id)
@@ -74,6 +88,9 @@ func (s *Store) ReplaceExternalBinding(ctx context.Context, id assistantwire.Ext
 
 // ChangeExternalBinding edits or removes exactly the binding shown for approval.
 func (s *Store) ChangeExternalBinding(ctx context.Context, before assistantwire.ExternalBinding, after *assistantwire.ExternalBindingInput) error {
+	if before.TargetKind == assistantwire.ExternalTargetProject || (after != nil && after.TargetKind == assistantwire.ExternalTargetProject) {
+		return ErrLegacyProjectBinding
+	}
 	return s.database.Transaction(ctx, func(tx pgx.Tx) error {
 		var id assistantwire.ExternalBindingID
 		err := tx.QueryRow(ctx, `
