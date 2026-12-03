@@ -150,6 +150,9 @@ Exclusions are case-insensitive. Directory paths are relative to the configured 
 - People can read and edit directly too (an edited `summary.md` is treated as existing context on the next compression).
 - Postgres holds only the index needed for sorting and filtering (`kb_entities`: type, name, importance, relevance, tags, path, updated time); it can be rebuilt from files if lost.
 - The full-text search index is files as well (`.search/` in the data directory, "Search index" below): worked out from the files, built again from them when it is lost, and gone when they go.
+- The manager keeps the decoded `meta.json` of chats and projects in memory (`kb/meta_cache.go`, #21982). An entry is
+  used while its file has the same size, modification time and inode, so a file rewritten by the manager, another process
+  or a hand edit is read again. Listing every chat or project then costs a `stat` per file instead of a read and decode.
 
 ## Directory layout
 

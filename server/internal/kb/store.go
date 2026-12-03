@@ -235,6 +235,7 @@ type Item struct {
 type Store struct {
 	readOnly bool
 	Dir      string
+	meta     metaCache // decoded chats' and projects' meta.json (meta_cache.go)
 	mu       sync.Mutex
 	metaMu   sync.Mutex // acquire before mu when both are needed (projectInput reads Log under metaMu)
 	applyMu  sync.Mutex
@@ -391,7 +392,7 @@ func writeIfMissing(p string, content func() string) error {
 
 func (s *Store) Chat(id string) (*Chat, bool) {
 	var c Chat
-	ok, err := readJSON(s.path(KindChat, id, "meta.json"), &c)
+	ok, err := s.readMeta(s.path(KindChat, id, "meta.json"), &c)
 	if !ok || err != nil {
 		return nil, false
 	}
@@ -417,7 +418,7 @@ func (s *Store) PutPerson(p *Person) error {
 
 func (s *Store) Project(slug string) (*Project, bool) {
 	var p Project
-	ok, err := readJSON(s.path(KindProject, slug, "meta.json"), &p)
+	ok, err := s.readMeta(s.path(KindProject, slug, "meta.json"), &p)
 	if !ok || err != nil {
 		return nil, false
 	}
