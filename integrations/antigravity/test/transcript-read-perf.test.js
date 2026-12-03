@@ -5,13 +5,17 @@ import fs, {
   mkdirSync,
   mkdtempSync,
   openSync,
+  readFileSync,
   renameSync,
+  statSync,
+  truncateSync,
   rmSync,
   utimesSync,
   writeFileSync,
   writeSync,
 } from 'node:fs'
 import fsPromises from 'node:fs/promises'
+import { Session } from 'node:inspector/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -989,4 +993,204 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
       assert.equal(meter.stats.bytesRead, metaHuge.size)
     }
   })
+})
+
+function coldExport(file, bytes) {
+  const fd = openSync(file, 'w')
+  let index = 0
+  try {
+    while (bytes > 0) {
+      const final = bytes < 20_000
+      const step = makeStep(index++, '', final ? { type: 'PLANNER_RESPONSE', source: 'MODEL' } : {})
+      const length = final ? bytes : 10_000
+      step.content = (step.type === 'USER_INPUT' ? 'question ' : 'answer ').padEnd(length - Buffer.byteLength(line(step)), 'x')
+      bytes -= writeSync(fd, line(step))
+    }
+  } finally {
+    closeSync(fd)
+  }
+  return index
+}
+
+async function coldRuntime(t, sizes, kind) {
+  const home = mkdtempSync(join(tmpdir(), 'agy-cold-'))
+  const agyDir = join(home, 'agy')
+  const brain = join(agyDir, 'brain')
+  const fakeAcp = join(home, 'agy.mjs')
+  writeFileSync(fakeAcp, "if (process.argv.includes('models')) console.log('test-model\\tTest Model')\n")
+  const exports = sizes.map((bytes, i) => {
+    const rawId = '11111111-2222-4333-8444-' + String(i).padStart(12, '0')
+    const logs = join(brain, rawId, '.system_generated', 'logs')
+    mkdirSync(logs, { recursive: true })
+    const compact = kind(i) === 'compact'
+    const file = join(logs, compact ? 'transcript.jsonl' : 'transcript_full.jsonl')
+    return { rawId, session_id: 'agy-' + rawId, file, steps: coldExport(file, bytes) }
+  })
+  const db = new DatabaseSync(join(agyDir, 'conversation_summaries.db'))
+  db.exec('CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, status TEXT, not_fully_idle INTEGER, killed INTEGER, step_count INTEGER, title TEXT, workspace_uris TEXT, last_modified_time TEXT)')
+  const set = db.prepare("INSERT OR REPLACE INTO conversation_summaries VALUES (?, 'CASCADE_RUN_STATUS_IDLE', 0, 0, ?, 'Cold fixture', '[]', ?)")
+  const modifies = (i, count, time = '2026-01-01T00:00:00Z') => set.run(exports[i].rawId, count, time)
+  for (const [i, entry] of exports.entries()) modifies(i, kind(i) === 'behind' ? 1 : entry.steps)
+  const meter = installReadMeter(t, brain, (path) => /transcript(?:_full)?\.jsonl$/.test(path))
+  const clock = installFakeNow(t, Date.now() + 2_000)
+  const node = await startFakeNode(t, { hub: false })
+  const runtime = createAgyRuntime({
+    home, agyDir, agyBin: process.execPath, agyArgs: [fakeAcp], socketPath: node.path,
+    maxSessions: exports.length, log: () => {},
+  })
+  t.after(async () => {
+    await runtime.stop()
+    db.close()
+    rmSync(home, { recursive: true, force: true })
+  })
+  runtime.start()
+  await node.ready
+  const rows = () => node.last('runtime.sessions')?.sessions
+  await until('all cold exports listed', () => rows()?.length === exports.length, 60_000)
+  const refresh = async (title) => {
+    const session_id = exports[0].session_id
+    await node.peer.call('session.rename', { session_id, title })
+    return until('cold list refreshed', () => rows()?.find((row) => row.session_id === session_id)?.title === title && rows(), 60_000)
+  }
+  return { node, exports, modifies, meter, refresh, clock }
+}
+
+it('cold list refreshes reuse all 658 exports across lagging, compact and changing native state', { timeout: 120_000 }, async (t) => {
+  const count = 658
+  const bytes = 232_300_000
+  const sizes = Array.from({ length: count }, (_, i) => Math.floor(bytes / count) + Number(i < bytes % count))
+  const kind = (i) => i === 0 ? 'compact' : 'behind'
+  const { exports, modifies, meter, refresh } = await coldRuntime(t, sizes, kind)
+  const measured = []
+  for (let round = 0; round < 3; round++) {
+    // Change SQLite state alone. A current summary can close a transcript that was still unknown.
+    modifies(1, round === 1 ? exports[1].steps : 1, '2026-01-01T00:00:0' + round + 'Z')
+    meter.reset()
+    const rows = await refresh('Cold refresh ' + round)
+    measured.push(meter.stats.bytesRead)
+    const row = (i) => rows.find((r) => r.session_id === exports[i].session_id)
+    assert.equal(row(0).rev, exports[0].steps)
+    assert.equal(row(1).status, round === 1 ? 'done' : 'unknown')
+    assert.equal(row(2).status, 'unknown')
+  }
+  t.diagnostic('list transcript bytes per refresh: ' + measured.join(', '))
+  assert.deepEqual(measured, [0, 0, 0], 'stable exports must produce zero transcript reads')
+})
+
+async function sampleMappingCPU(run) {
+  const inspector = new Session()
+  inspector.connect()
+  try {
+    await inspector.post('Profiler.enable')
+    await inspector.post('Profiler.start')
+    const start = process.cpuUsage()
+    await run()
+    const cpu = process.cpuUsage(start)
+    const { profile } = await inspector.post('Profiler.stop')
+    const mapping = new Set()
+    const nodes = new Map(profile.nodes.map((node) => [node.id, node]))
+    function include(node) {
+      mapping.add(node.id)
+      for (const child of node.children ?? []) include(nodes.get(child))
+    }
+    for (const node of nodes.values()) {
+      if (node.callFrame.functionName === 'stepsToItemsAsync' && node.callFrame.url.endsWith('/lib/map.js')) include(node)
+    }
+    const mappingMs = profile.samples.reduce((sum, sample, i) =>
+      mapping.has(sample) ? sum + profile.timeDeltas[i] / 1_000 : sum, 0)
+    return { mappingMs, rpcMs: (cpu.user + cpu.system) / 1_000 }
+  } finally {
+    inspector.disconnect()
+  }
+}
+
+it('cold history rotation reuses newest pages and full items without repeated reads or mapping', { timeout: 120_000 }, async (t) => {
+  const sizes = [11, 12, 13, 14, 15, 15.5, 16, 17, 17.5, 18, 24, 24.5].map((mib) => mib * 1024 * 1024)
+  const { node, exports, modifies, meter, clock } = await coldRuntime(t, sizes, () => 'full')
+  const latest = ({ session_id }) => node.peer.call('session.items', { session_id, limit: 1 })
+  const detail = ({ session_id }, item_id) => node.peer.call('session.item', { session_id, item_id })
+  const warm = []
+  const cold = await sampleMappingCPU(async () => {
+    for (const entry of exports) {
+      const page = await latest(entry)
+      assert.ok(page.has_more)
+      assert.equal(page.to_seq, entry.steps)
+      const item = await detail(entry, page.items.find((it) => it.kind === 'text').id)
+      assert.ok(item.text.startsWith('answer '))
+      warm.push({ page, item })
+    }
+  })
+  meter.reset()
+  const repeated = await sampleMappingCPU(async () => {
+    for (const [i, entry] of exports.entries()) assert.deepEqual(await latest(entry), warm[i].page)
+    for (const [i, entry] of exports.entries()) assert.deepEqual(await detail(entry, warm[i].item.id), warm[i].item)
+  })
+  const readBytes = meter.stats.bytesRead
+  t.diagnostic('rotation transcript bytes: ' + readBytes + ', mapping samples in ms (first / repeated): ' +
+    cold.mappingMs.toFixed(1) + ' / ' + repeated.mappingMs.toFixed(1) + ', RPC CPU ms (first / repeated): ' +
+    cold.rpcMs.toFixed(1) + ' / ' + repeated.rpcMs.toFixed(1))
+  assert.ok(readBytes <= sizes.reduce((sum, size) => sum + size, 0) * 0.2, 'warm rotation must avoid at least 90% of two full passes')
+  assert.ok(cold.mappingMs > 0 && repeated.mappingMs <= cold.mappingMs * 0.1, 'warm rotation must use at most 10% of cold mapping CPU')
+
+  const entry = exports[0]
+  const { file } = entry
+  const original = statSync(file)
+  const exportText = readFileSync(file, 'utf8')
+  const lastLineStart = exportText.lastIndexOf('\n', exportText.length - 2) + 1
+  const rewritten = exportText.slice(0, lastLineStart) + exportText.slice(lastLineStart).replace('answer ', 'Answer ')
+  writeFileSync(file, rewritten)
+  utimesSync(file, original.atime, original.mtime)
+  clock.advance(2_000)
+  const changed = await latest(entry)
+  assert.notEqual(changed.history, warm[0].page.history)
+  assert.equal(changed.items[0].id, warm[0].item.id)
+  assert.match((await detail(entry, warm[0].item.id)).text, /^Answer /)
+
+  truncateSync(file, lastLineStart)
+  modifies(0, entry.steps - 1)
+  clock.advance(2_000)
+  const shortened = await latest(entry)
+  assert.notEqual(shortened.history, changed.history)
+  assert.equal(shortened.to_seq, entry.steps - 1)
+  await assert.rejects(detail(entry, warm[0].item.id), /not found/)
+})
+
+it('cold detail preserves external tool output and selects full and compact exports by generation', { timeout: 30_000 }, async (t) => {
+  const { node, exports, modifies, clock } = await coldRuntime(t, [11 * 1024 * 1024], () => 'full')
+  const entry = exports[0]
+  const latest = () => node.peer.call('session.items', { session_id: entry.session_id, limit: 1 })
+  const detail = (item_id) => node.peer.call('session.item', { session_id: entry.session_id, item_id })
+  const original = await latest()
+  await detail(original.items[0].id)
+
+  const logs = join(entry.file, '..')
+  const compact = join(logs, 'transcript.jsonl')
+  const hiddenFull = join(logs, 'full-export.saved')
+  const toolIndex = entry.steps - 1
+  const outputDir = join(logs, '..', 'steps', String(toolIndex))
+  const output = join(outputDir, 'output.txt')
+  mkdirSync(outputDir, { recursive: true })
+  writeFileSync(output, 'first full result')
+  writeFileSync(compact, readFileSync(entry.file))
+  appendFileSync(compact, line(makeStep(toolIndex, 'compact placeholder', {
+    type: 'GENERIC', truncated_fields: ['content'],
+  })))
+  renameSync(entry.file, hiddenFull)
+  clock.advance(2_000)
+
+  const selected = await latest()
+  assert.match(selected.history, /:compact/)
+  const toolId = selected.items.find((item) => item.kind === 'tool_result').id
+  assert.equal((await detail(toolId)).text, 'first full result')
+  writeFileSync(output, 'updated full result')
+  assert.equal((await detail(toolId)).text, 'updated full result')
+
+  renameSync(hiddenFull, entry.file)
+  modifies(0, entry.steps)
+  clock.advance(2_000)
+  const restored = await latest()
+  assert.doesNotMatch(restored.history, /:compact/)
+  assert.equal(restored.items[0].id, original.items[0].id)
+  assert.equal(restored.items[0].text, original.items[0].text)
+  await assert.rejects(detail(toolId), /not found/)
 })

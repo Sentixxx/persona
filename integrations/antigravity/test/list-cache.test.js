@@ -546,7 +546,7 @@ async function setupBehindListCache(t) {
   return { counts, markerFile, writeMarker, setStepCount, evictTranscriptCache, refresh }
 }
 
-test('a completion-marker-restored done summary_behind row lists once and invalidates when the marker changes', { timeout: 30_000 }, async (t) => {
+test('a completion marker changes summary_behind status without rereading the transcript', { timeout: 30_000 }, async (t) => {
   const api = await setupBehindListCache(t)
 
   api.writeMarker()
@@ -554,7 +554,7 @@ test('a completion-marker-restored done summary_behind row lists once and invali
   api.counts.fullReadFile = 0
   const first = await api.refresh('completion-marker-first')
   assert.equal(first.status, 'done', 'the valid .persona-turn-completion marker restores done via #15782')
-  assert.ok(api.counts.fullReadFile >= 1, 'the key change to a present marker is a listed-cache miss that reads once')
+  assert.equal(api.counts.fullReadFile, 0, 'creating a marker must reuse the file summary')
 
   api.evictTranscriptCache()
   api.counts.fullReadFile = 0
@@ -562,16 +562,15 @@ test('a completion-marker-restored done summary_behind row lists once and invali
   assert.equal(second.status, 'done')
   assert.equal(api.counts.fullReadFile, 0, 'consecutive unchanged lists hit listedTranscriptCache and never re-read the transcript')
 
-  // Change the marker's size: its (size, mtimeMs, ino) key changes immediately, forcing recompute.
-  api.writeMarker(':edge-bytes-changed')
+  writeFileSync(api.markerFile, 'different completion')
   api.evictTranscriptCache()
   api.counts.fullReadFile = 0
   const changed = await api.refresh('completion-marker-mutated')
-  assert.equal(changed.status, 'done')
-  assert.ok(api.counts.fullReadFile >= 1, 'modifying .persona-turn-completion must invalidate the listed cache key')
+  assert.equal(changed.status, 'unknown')
+  assert.equal(api.counts.fullReadFile, 0, 'changing a marker must reuse the file summary')
 })
 
-test('a negatively checked static summary_behind row lists with zero reads and invalidates on step_count or marker changes', { timeout: 30_000 }, async (t) => {
+test('a negatively checked static summary_behind row recomputes status on step_count or marker changes without file reads', { timeout: 30_000 }, async (t) => {
   const api = await setupBehindListCache(t)
 
   // One list after the authoritative noCutChecks entry is settled admits the static unknown row.
@@ -582,13 +581,13 @@ test('a negatively checked static summary_behind row lists with zero reads and i
   assert.equal(cached.status, 'unknown')
   assert.equal(api.counts.fullReadFile, 0, 'a settled noCutChecks summary_behind row must hit listedTranscriptCache with no transcript read')
 
-  // conversation_summaries.step_count is part of nativeKey, so changing it invalidates at once.
+  // A changed step count updates status without invalidating file evidence.
   api.setStepCount(7)
   api.evictTranscriptCache()
   api.counts.fullReadFile = 0
   const nativeChanged = await api.refresh('summary-behind-step-count')
-  assert.ok(api.counts.fullReadFile >= 1, 'a step_count change must invalidate the listed cache')
-  assert.ok(nativeChanged, 'a recomputed row is returned')
+  assert.equal(api.counts.fullReadFile, 0)
+  assert.equal(nativeChanged.status, 'done')
 
   // Restore a lagging count, re-prime the static row, then add the completion marker: keyed invalidation.
   api.setStepCount(2)
@@ -597,7 +596,7 @@ test('a negatively checked static summary_behind row lists with zero reads and i
   api.evictTranscriptCache()
   api.counts.fullReadFile = 0
   const markerAdded = await api.refresh('summary-behind-marker-added')
-  assert.ok(api.counts.fullReadFile >= 1, 'creating .persona-turn-completion must invalidate the static summary_behind cache')
+  assert.equal(api.counts.fullReadFile, 0)
   assert.equal(markerAdded.status, 'done')
 })
 
@@ -608,7 +607,7 @@ test('listedTranscriptCache serves background tasks without retaining full expor
   api.counts.fullReadFile = 0
   const first = await api.refresh('bg-summary-first')
   assert.equal(first.status, 'done')
-  assert.ok(api.counts.fullReadFile >= 1, 'initial list reads full transcript once')
+  assert.equal(api.counts.fullReadFile, 0, 'the marker change reuses the initial list file summary')
 
   api.evictTranscriptCache()
   api.counts.fullReadFile = 0

@@ -588,3 +588,60 @@ test('authoritative GetCascadeTrajectory idle verification resolves summary_behi
   assert.notEqual(idlePage.items.at(-1).kind, 'turn_duration')
   await until('inventory updates to idle for verified non-reply tail', () => row()?.status === 'idle')
 })
+
+test('refreshing a listed native cut still checks a later summary change', async (t) => {
+  const { node, upsertSummary, trajectoryCalls, refreshList, setNative } = await makeFixture(t, {
+    nativeSteps: baseRecords.slice(0, 2).map(toNative),
+  })
+  const first = await node.peer.call('session.items', { session_id: SESSION })
+  assert.match(first.history, /:cut:2$/)
+  assert.equal((await refreshList('First cut')).rev, 2)
+  assert.equal(trajectoryCalls(), 1)
+
+  setNative({ trajectory: { cascadeId: RAW, steps: baseRecords.slice(0, 1).map(toNative) } })
+  upsertSummary({ step_count: 1, last_modified_time: '2026-01-01T00:02:00Z' })
+  await refreshList('Second cut')
+  await until('list refresh rechecks the installed cut', () => trajectoryCalls() === 2)
+  const updated = await until('inventory reflects the reconciled cut', () => {
+    const row = node.last('runtime.sessions')?.sessions.find((entry) => entry.session_id === SESSION)
+    return row?.rev === 1 && row
+  })
+  assert.equal(updated.last_text, '')
+  const checked = await node.peer.call('session.items', { session_id: SESSION })
+  assert.match(checked.history, /:cut:1$/)
+  assert.deepEqual(textItems(checked).map((item) => item.text), ['First question'])
+})
+
+test('cold history cannot retain a page mapped before the native cut check finishes', { timeout: 20_000 }, async (t) => {
+  const now = Date.now
+  Date.now = () => now() + 2_000
+  t.after(() => { Date.now = now })
+  const steps = [baseRecords[0], ...Array.from({ length: 512 }, (_, i) => ({
+    ...baseRecords[1], step_index: i + 1, content: 'Answer ' + 'x'.repeat(20 * 1024),
+  }))]
+  const { node } = await makeFixture(t, {
+    steps, nativeSteps: steps.map(toNative), runtimeOptions: { cutWaitMs: 0 },
+  })
+  const immediate = globalThis.setImmediate
+  let paused = false
+  globalThis.setImmediate = (callback, ...args) => {
+    if (!paused && new Error().stack.includes('stepsToItemsAsync')) {
+      paused = true
+      return immediate(async () => {
+        await until('native cut check verifies the exported reply', () =>
+          node.last('runtime.sessions')?.sessions.some((row) => row.session_id === SESSION && row.status === 'done'),
+        10_000)
+        callback(...args)
+      })
+    }
+    return immediate(callback, ...args)
+  }
+  t.after(() => { globalThis.setImmediate = immediate })
+  const latest = () => node.peer.call('session.items', { session_id: SESSION, limit: 1 })
+  const before = await latest()
+  assert.ok(paused, 'the first page had to yield while its native cut check was outstanding')
+  assert.ok(before.items.every((item) => item.kind !== 'turn_duration'))
+  const after = await latest()
+  assert.equal(after.history, before.history)
+  assert.equal(after.items.at(-1).kind, 'turn_duration')
+})
