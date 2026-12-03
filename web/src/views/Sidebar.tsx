@@ -38,6 +38,7 @@ import { recentConversations } from "../lib/conversation-origins";
 import { isBackgroundSupervisor } from "../lib/background-supervisor";
 import { setRecentMore, useRecentCount, useRecentMore } from "../lib/sidebar-recent";
 import { countsLabel, directionExternal, directionHint, directionLabel, useDirectionNames, useLeaderCounts, userCheckLabel, visibleSectionCounts } from "../lib/direction-names";
+import { projectBoundLeaderIds, useProjectList } from "../lib/project-managers";
 import { resolveSidebarDirections, sidebarConversations, SidebarDirectionsSection, type SidebarDirectionEntry } from "./SidebarDirections";
 import { conversationPage } from "../lib/conversation-page";
 import { href, navigate, onLinkClick, showsSession, type Route } from "../lib/router";
@@ -360,16 +361,20 @@ export function Sidebar({ route, onSearch, onNewAgent, onNavigate, workspaceActi
   // Every direction id belongs in the key: with only conversationless directions there is still a `/leaders` fallback ask.
   const directionNames = useDirectionNames(leaders.map((id) => `${id}\u0000${conversationOf(id)?.title ?? ""}`).join("\u0001"));
   const baseCounts = useLeaderCounts();
+  // A project's manager is its folder in the Active sessions' By project, so 常驻 leaves project-bound leaders out
+  // (lib/project-managers.ts); Recent still treats them as leaders, so they never fall into it either.
+  const projects = useProjectList(leaders.length > 0);
+  const projectLeaders = useMemo(() => projectBoundLeaderIds(projects), [projects]);
   const directions = useMemo(
     () => resolveSidebarDirections({
-      leaders,
+      leaders: projectLeaders.size > 0 ? leaders.filter((id) => !projectLeaders.has(id)) : leaders,
       main: assistant?.main,
       backgroundSupervisor: assistant?.background_supervisor,
       conversations: allConversations,
       externalOf: directionExternal,
     }),
     // directionNames and baseCounts re-run when direction tree / leaders metadata refreshes directionExternal.
-    [leaders, assistant?.main, assistant?.background_supervisor, allConversations, directionNames, baseCounts],
+    [leaders, projectLeaders, assistant?.main, assistant?.background_supervisor, allConversations, directionNames, baseCounts],
   );
   const recentCount = useRecentCount();
   const recentMore = useRecentMore();
