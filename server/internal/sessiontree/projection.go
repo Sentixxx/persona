@@ -707,6 +707,7 @@ func buildProjectedSubtree(mf mergedForest, target NodeKey) (proto.SessionTreeVi
 			WorkerName:           ExtractWorkerName(ls),
 			ProjectID:            mf.memberships[k].ID,
 			ProjectName:          mf.memberships[k].Name,
+			ProjectPath:          mf.memberships[k].Path,
 			PlaceLabel:           derivePlaceLabel(n, ls),
 			FullPath:             fullPath,
 			Branch:               branch,
@@ -936,12 +937,7 @@ func ProjectForest(persisted []proto.SessionTreeNode, live []proto.Session, opts
 	}
 }
 
-// LiveRootKeys returns the root of each published session using the projection's parent rules.
-func LiveRootKeys(live []proto.Session) map[NodeKey]NodeKey {
-	forest := assembleMergedForest(nil, live)
-	out := make(map[NodeKey]NodeKey, len(forest.byKey))
-	for k, node := range forest.byKey {
-		out[k] = NodeKey{MachineID: node.RootMachineID, SessionID: node.RootSessionID}
-	}
-	return out
+// ProjectParentKeys uses the same immediate parent edges as the session tree projection.
+func ProjectParentKeys(persisted []proto.SessionTreeNode, live []proto.Session) map[NodeKey]NodeKey {
+	return assembleMergedForest(persisted, live).parentOf
 }

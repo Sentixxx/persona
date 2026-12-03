@@ -13,13 +13,17 @@ import (
 )
 
 type projectStore interface {
+	ProjectRules(context.Context) (assistantwire.ProjectRuleset, error)
+	ChangeProjectRules(context.Context, func(assistantwire.ProjectRuleset) ([]assistantwire.ProjectRule, error)) (assistantwire.ProjectRuleset, error)
+	RecordProjectSessions(context.Context, map[string]assistantwire.ProjectRuleAttributes) error
+	ProjectSessionAttributes(context.Context, []string) (assistantwire.ProjectRuleAttributes, error)
+	ProjectSubjectIDs(context.Context, string, string, int) ([]string, error)
 	ListProjects(context.Context) ([]assistantwire.ProjectRecord, error)
 	GetProject(context.Context, assistantwire.ProjectID) (assistantwire.ProjectRecord, error)
 	CreateProject(context.Context, assistantwire.ProjectRecord) (assistantwire.ProjectRecord, error)
 	UpdateProject(context.Context, assistantwire.ProjectRecord) (assistantwire.ProjectRecord, error)
 	GetProjectAssignment(context.Context, db.ProjectSubject) (assistantwire.ProjectAssignment, error)
 	SessionProjectAssignments(context.Context, []string) (map[string]assistantwire.ProjectAssignment, map[string]time.Time, error)
-	ListUnlockedProjectAssignments(context.Context, string, assistantwire.ProjectSubjectID, int) ([]assistantwire.ProjectAssignment, error)
 	ListProjectAssignments(context.Context, assistantwire.ProjectID, string, string, assistantwire.ProjectSubjectID, int) ([]assistantwire.ProjectAssignment, error)
 	AssignProject(context.Context, db.ProjectFiling, string,
 		func(*assistantwire.ProjectAssignment, assistantwire.ProjectAssignment) (assistantwire.ProjectAssignmentChange, error),
@@ -36,13 +40,15 @@ func (s *Service) projectStore() projectStore {
 
 // projectBook is the fallback when the assistant runs without Postgres.
 type projectBook struct {
-	mu          sync.Mutex
-	projects    map[assistantwire.ProjectID]assistantwire.ProjectRecord
-	assignments map[[2]string]assistantwire.ProjectAssignment
-	events      []projectEvent
-	imports     map[string]map[string]string
-	importedAt  map[string]time.Time
-	removals    map[string]time.Time
+	rules        assistantwire.ProjectRuleset
+	sessionAttrs map[string]assistantwire.ProjectRuleAttributes
+	mu           sync.Mutex
+	projects     map[assistantwire.ProjectID]assistantwire.ProjectRecord
+	assignments  map[[2]string]assistantwire.ProjectAssignment
+	events       []projectEvent
+	imports      map[string]map[string]string
+	importedAt   map[string]time.Time
+	removals     map[string]time.Time
 }
 
 type projectEvent struct {
@@ -146,7 +152,7 @@ func (b *projectBook) ListProjectAssignments(_ context.Context, projectID assist
 	defer b.mu.Unlock()
 	rows := make([]assistantwire.ProjectAssignment, 0)
 	for key, a := range b.assignments {
-		if kind != "" && key[0] != kind || key[0] < afterKind || key[0] == afterKind && key[1] <= string(afterID) {
+		if db.IsDerivedProjectSource(a.Source) || kind != "" && key[0] != kind || key[0] < afterKind || key[0] == afterKind && key[1] <= string(afterID) {
 			continue
 		}
 		if projectID == "" {
@@ -168,7 +174,7 @@ func (b *projectBook) AssignProject(_ context.Context, filing db.ProjectFiling, 
 	decide func(*assistantwire.ProjectAssignment, assistantwire.ProjectAssignment) (assistantwire.ProjectAssignmentChange, error),
 ) (assistantwire.ProjectAssignmentChange, error) {
 	subject, proposed := filing.Subject(), filing.Assignment()
-	if _, id := subject.Canonical(); id == "" {
+	if _, id := subject.Canonical(); id == "" || db.IsDerivedProjectSource(proposed.Source) {
 		return assistantwire.ProjectAssignmentChange{}, db.ErrProjectSubject
 	}
 	b.mu.Lock()
@@ -181,6 +187,9 @@ func (b *projectBook) AssignProject(_ context.Context, filing db.ProjectFiling, 
 			return assistantwire.ProjectAssignmentChange{Assignment: b.reconcileProjectSubject(subject, winner, losers)}, nil
 		}
 		old = &current
+	}
+	if err := filing.ValidateRulesetRevision(max(1, b.rules.Revision)); err != nil {
+		return assistantwire.ProjectAssignmentChange{}, err
 	}
 	next, err := decide(old, proposed)
 	if err != nil {
@@ -308,6 +317,7 @@ func (b *projectBook) ImportProjects(_ context.Context, marker string, plan db.P
 		staged.recordLocked(subject, a, "", "import")
 	}
 	b.projects, b.assignments, b.removals = staged.projects, staged.assignments, staged.removals
+	b.rules = db.AppendImportedProjectRules(cloneProjectRuleset(b.rules), inserted)
 	b.events = append(b.events, staged.events...)
 	if b.imports == nil {
 		b.imports = make(map[string]map[string]string)
@@ -319,21 +329,6 @@ func (b *projectBook) ImportProjects(_ context.Context, marker string, plan db.P
 		b.imports[marker+".removals"] = nil
 	}
 	return nil
-}
-
-func (b *projectBook) ListUnlockedProjectAssignments(_ context.Context, kind string, id assistantwire.ProjectSubjectID, limit int) ([]assistantwire.ProjectAssignment, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	var rows []assistantwire.ProjectAssignment
-	for _, a := range b.assignments {
-		if !a.Locked && (a.SubjectKind > kind || a.SubjectKind == kind && a.SubjectID > id) {
-			rows = append(rows, a)
-		}
-	}
-	slices.SortFunc(rows, func(a, b assistantwire.ProjectAssignment) int {
-		return cmp.Or(cmp.Compare(a.SubjectKind, b.SubjectKind), cmp.Compare(a.SubjectID, b.SubjectID))
-	})
-	return rows[:min(len(rows), limit)], nil
 }
 
 func (b *projectBook) SessionProjectAssignments(_ context.Context, ids []string) (map[string]assistantwire.ProjectAssignment, map[string]time.Time, error) {

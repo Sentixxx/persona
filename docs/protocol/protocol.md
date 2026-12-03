@@ -2276,8 +2276,15 @@ clients' fallbacks are in [counts.md](counts.md); the hub's part is its "The hub
 | POST | `/api/v1/projects/{id}/archive` | Archives the Project and returns its current record. An optional `{revision}` checks the displayed version. |
 | GET | `/api/v1/projects/{id}/members` | Pages recorded `assigned` members by optional `kind`. |
 | GET | `/api/v1/projects/unsorted` | Pages recorded `suggested` and `unassigned` items by optional `kind`. |
-| GET | `/api/v1/projects/assignments` | Reads one filing using `subject_kind` and `subject_id`. |
+| GET | `/api/v1/projects/assignments` | Reads one filing and its effective Project using `subject_kind` and `subject_id`. |
 | PUT | `/api/v1/projects/assignments` | Sets one locked owner filing. An explicit empty `project_id` records `held_out`. |
+| GET | `/api/v1/projects/rules` | Returns the ruleset as `{revision, rules}` in ascending priority order. |
+| POST | `/api/v1/projects/rules` | Creates a rule and returns the full ruleset with status 201. An omitted priority appends the rule. |
+| PUT | `/api/v1/projects/rules/{id}` | Replaces a rule and returns the full ruleset. An omitted priority keeps its current value. |
+| DELETE | `/api/v1/projects/rules/{id}` | Deletes a rule and returns the full ruleset. |
+| PUT | `/api/v1/projects/rules/order` | Atomically reorders all rules using `{revision, ids}`. Returns the full ruleset. A stale revision returns 409. |
+| POST | `/api/v1/projects/rules/test` | Previews a decision for `{subject_kind, subject_id}` or `{attributes}`. |
+| GET | `/api/v1/projects/rules/conflicts` | Returns `{warnings}` for inactive targets and shadowed rules. |
 | GET | `/api/v1/workspace-board` | `{revision,columns,cards,can_write}`, the full workflow board; readable by `answer`, see "Workspace board" |
 | POST | `/api/v1/workspace-board` | `{revision,action,...}` → the full updated board; `full` only, a stale revision gets 409 `conflict` |
 | GET | `/api/v1/workspace-board/settings` | `{enabled,can_write}`: the board switch (#2475), one per hub; when never set, inferred from whether the board has been changed, see "Workspace board" |
@@ -2922,10 +2929,9 @@ The hub relays these routes to the selected assistant manager. All Project route
 
 A Project carries `id`, `name`, `status`, `revision`, `created_at`, and `updated_at`. Optional definition fields are
 `aliases`, `description`, `scope`, `merged_into`, `parent_id`, `master_direction_id`, `default_pool`, `kb_slug`, and
-`signals`. The latter can contain `folders` as `{machine_id, pattern}` and string lists `repos`, `external_refs`, and
-`keywords` plus an optional integer `priority` (higher first, default zero). A folder signal uses `*` for every computer. The name is 1–80 runes after trimming. The ID is a unique
+`signals`. Legacy signals remain readable during the migration release and sorting uses the shared ruleset instead. The name is 1–80 runes after trimming. The ID is a unique
 lower-case ASCII slug of up to 128 characters, with internal dashes or underscores allowed. The names `general`,
-`assignments`, and `unsorted` are reserved. A manager holds up to 128 Projects. Creation defaults to `active` and
+`assignments`, and `unsorted` are reserved. New Projects also cannot use `rules`. A manager holds up to 128 Projects. Creation defaults to `active` and
 ignores client-supplied revision and timestamps. An update takes the ID from the route if the body omits it and
 replaces the definition, including status. The manager owns both timestamps. Status `merged` requires a merge
 target. Both `parent_id` and `merged_into` must name existing Projects when supplied. Missing targets and cycles
@@ -2936,12 +2942,30 @@ pair of machine and session IDs used by session routing, such as `["computer","s
 known computer aliases for individual filing lookups and writes, reconciles any stored records under those aliases,
 and returns the canonical computer ID. To-dos and Inbox items use their
 native IDs. The assignment PUT takes `{subject_kind, subject_id, project_id, reason?}`. It returns the
-record with `state`, `source`, `locked`, `confidence`, and `updated_at`. Sorter decisions include a `reason`
-and, when the best match is tied, an optional `candidates` array of distinct Project IDs on the `unassigned` record.
-Missing records or target Projects return 404. A PUT to add a member to a paused, archived, or merged Project returns 409.
+record with `state`, `source`, `locked`, `confidence`, and `updated_at`. A rule filing's `reason` identifies the
+rule and the matching condition groups. Individual filing reads and writes include `effective_project` when found,
+with `{project_id, path}`, where `path` is `own`, `ancestor`, or `todo`. For an inherited Project with no own filing,
+GET returns the subject with state `unassigned`, an empty source, and the effective Project. GET returns 404 when
+both the filing and effective Project are absent. A PUT to an inactive Project returns 409.
 
 Both lists return `{assignments, next_cursor?}`, ordered by subject kind and ID. Use `limit` from 1–100 (default 50).
 Pass the returned opaque `next_cursor` to the same list with its original filters. The final page omits the cursor.
+
+A rule has `id`, integer `priority`, `enabled`, `subject_kinds`, `conditions`, `project_id`, optional `note`,
+and `created_at` and `updated_at`. The manager supplies the ID and timestamps. Create defaults to enabled.
+Update keeps the current enabled setting when omitted. The target must exist and may be inactive. Conditions
+support `folders` (an array of `{machine_id, pattern}`), `repos`, `keywords`, and `channels` (arrays of strings).
+At least one condition list must be nonempty. Duplicate priorities return 409. Reordering requires each current
+rule ID exactly once and gives them priorities 1 through the length of the list.
+
+The preview accepts sample `attributes` with `kind` and optional `machine_id`, `folder`, `repos`, `title`,
+`summary`, and `channels`. Use `github:owner/repo` or `github:owner/repo#number`, `feishu:chat_id`,
+`mail:sender`, and `subscription:id` for typed source channel values. A saved Inbox source also matches its
+source ID. The result has `matched_rule` (null if absent), `evaluated` (ordered evaluations with
+`rule_id`, `matched`, `reason`, localized `message` and optional `conditions`), `locked`, and
+`effective_project` (null if absent). The walk ends at the first match and a locked subject skips the walk.
+Conflict warnings have `rule_id`, `reason` (`inactive_target` or `shadowed`), a localized `message`, and
+`shadowed_by` when an earlier rule covers the match.
 
 Session routing reports `project_assignment` when an assigned Project supplies an active Master direction after the
 owner direction-filing step.
@@ -4371,7 +4395,7 @@ GET /api/v1/sessions/tree?todo_id=<tid>
   - `auto_expand` (`bool`): true when any descendant is `needs_you`, `error`, `working`, or `unread`.
   - `live` (`bool`), `persisted` (`bool`), and `views` (`[]string`: membership subset of `"active"`, `"attention"`, `"trees"`, `"all"`).
   - Inherited workspace context: `effective_directories` (`[]SessionDirectory`), `effective_default_pool` (`string`), `directory_owner` (`EntityRef`, canonical `"session:<mid>/<sid>"`), and locale-neutral `work_location` (`{kind: "none"|"primary"|"secondary"|"custom", label?, path?, directory_path?}`).
-  - Optional `project_id` and `project_name` identify the assigned Project on full-credential reads.
+  - Optional `project_id`, `project_name`, and `project_path` identify the effective Project and its source (`own`, `ancestor`, or `todo`) on full-credential reads.
   - Pre-formatted display telemetry: `title`, `preview`, `activity`, `worker_name`, `place_label`, `full_path`, `branch`, `agent`, `model` (compact), `raw_model`, `context_pct` (optional `0..100`), `host`, `unread`, `needs_you`, `has_error`.
 - **Additive `SessionTreeRollup` fields:** `working`, `unread`, `error`, `idle`, `offline`, and `attention` (each `omitempty`), alongside existing `total`, `active`, `waiting`, `in_review`, `completed`, `failed`, `canceled`, `isolated_worktrees`, `dirty_worktrees`, `max_depth`, and `total_tokens`.
 - **Live refresh & change event:** Every persisted tree mutation (`roots`, `spawn`, `state`, `config`, `reparent`, `cancel`, and Todo completion sync) broadcasts `{"type": "session_tree"}` (`assistantwire.SessionTreeChanged`). Clients treat `session_tree`, `sessions_list`, `sessions`, `sessions_delta`, and `hello` WebSocket events as invalidation triggers to re-fetch `GET /api/v1/sessions/tree` rather than re-deriving hierarchy or status locally.

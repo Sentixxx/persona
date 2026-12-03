@@ -2,7 +2,7 @@
 
 A Project brings together the sessions, to-dos, and Inbox items for one effort. Think of it as a folder you can use
 across computers and apps. A Project can have a name, aliases, a description, and a scope describing what belongs in
-it. Folder patterns, repositories, external reference bindings, and keywords can guide automatic sorting. A Project can
+it. Shared rules can file items automatically using folder patterns, repositories, keywords, and source channels. A Project can
 also link to a direction that leads the work, an execution pool, or a page in the knowledge base.
 
 ## Membership
@@ -34,48 +34,55 @@ superseded records in the assignment history. Project member and Unsorted pages 
 after an individual lookup or write.
 
 Project statuses are `active`, `paused`, `archived`, and `merged`. New filings require an active target Project.
-An automatic filing also requires the Project revision used to match the item. The manager checks both conditions
+An automatic filing also requires the current ruleset and target Project revisions. The manager checks these conditions
 in the transaction that records membership and history. Existing locked memberships survive status changes.
 The merged status records a target for future use.
 
 ## Automatic sorting
 
-The assistant manager evaluates these levels in order and uses the first level with eligible Projects.
+The owner manages one ordered list of rules across all Projects. Each rule names a target Project and the kinds of item
+it applies to. Lower priority numbers run first. Priorities are unique, and every rule needs at least one condition.
+Each populated condition must match. Within a condition, any listed value can match.
 
-| Level | Evidence | Assignment source |
-| --- | --- | --- |
-| L0 | A locked owner or imported filing is left as recorded, including a hold-out. | Existing source |
-| L0 | A child session inherits its session tree's root membership. | `parent_inherit` |
-| L0 | A session follows its open supervised to-do. An Inbox item follows assigned to-dos that name it directly or link to its ID or exact source URL. | `todo_link` |
-| L0 | A session opened by a Project Master or a to-do filed under that Master direction follows the Project. | `parent_inherit` |
-| L1 | An exact external reference on the subject matches an explicit binding to a Project. | `explicit_binding` |
-| L1 | A session's repository root or a to-do's repository matches a repository signal. A session's folder matches a pattern on its computer, with both names of its home recognized. A to-do or Inbox title contains a whole-word keyword, ignoring case. | `rule` |
+| Condition | What the rule checks |
+| --- | --- |
+| Folder | A session's working folder on the named computer, or on any computer with `*`. Patterns use session routing's matching, including both names of a linked home directory. |
+| Repository | A session's repository root or saved Git remote, or a to-do's repository. SSH and HTTPS forms of the same remote match. |
+| Keywords | Whole words or phrases in the item's title or summary, ignoring case. |
+| Source channel | An Inbox source or the item's own stored external reference, such as a GitHub repository or pull request, Feishu chat, mail sender, or subscription. |
 
-Rules rank by the Project's signal priority (higher first, default zero), then by whether the match names a
-computer, then by pattern length. The best distinct Project IDs are recorded in lexical order. A single match
-assigns the item. A tie leaves the item Unsorted with `candidates` for a later decision. With no match, the
-sorter clears an existing unlocked filing to `unassigned` and leaves a subject with no filing record alone.
-Each change stores its source and reason. Repeating the same decision preserves the timestamp and history.
+A locked owner or imported decision stays as recorded, including a hold-out. For unlocked items, the manager reads the
+item's own saved attributes and uses the first enabled rule that matches and targets an active Project. An assignment
+records source `rule`, the rule ID, and the conditions that matched. With no match, an existing unlocked filing becomes
+`unassigned`. An item with no filing stays without one. Repeating a decision preserves its timestamp and history.
 
-Sorting runs in the background when a session is published or finishes a turn, a to-do is created or its
-title, direction, links, or repositories change, and after Inbox admission and triage. A change to a to-do's
-supervision, agent links, or completion rechecks its affected sessions. Every saved Inbox item can be sorted,
-including items beyond the change notification's 50-item cap. Changing an external Project binding rechecks
-items with the previous or current reference. Project edits recheck existing unlocked filings in pages. Updating
-a root or to-do membership can also recheck subjects that inherit it. The sorter uses the manager's background
-database pool.
+Sorting runs in the background when sessions publish, to-dos change, and Inbox items are saved or triaged. Rule edits
+and Project status changes trigger a scan of unlocked subjects in batches. The owner can preview a rule decision using
+an existing item or sample attributes. The preview shows each rule checked through the first match. The conflicts view
+warns about inactive targets and rules whose matches are covered by an earlier enabled rule.
 
-Agents' web session views group by the assigned Project ID and put sessions without an assigned Project under
-Unsorted. The computer's place label, such as a workspace or checkout name, is secondary. Session routing
-uses an assigned Project's Master direction while that direction is active. It checks explicit owner direction
-filings first. If the Project Master has ended, routing continues through spawn origins, folder rules, and the
-remaining fallbacks. Fleet routing reads memberships in batches.
+### Effective Projects
+
+A session uses its own assigned Project first. Otherwise, it uses the nearest ancestor with an assigned Project, then
+the filing of its linked to-do. An Inbox item can also use its linked to-do's Project. If several to-dos link to an
+Inbox item and it has no explicit to-do parent, the manager uses the first linked ID in lexical order. Effective
+Projects are resolved on read, so an ancestor or to-do can change the result immediately. The read reports whether the
+Project came from the item itself, an ancestor, or a to-do. The member and Unsorted lists continue to page stored filings.
+
+Agents' web session views group by effective Project ID and put sessions without one under Unsorted. Session routing
+uses the effective Project's Master direction while that direction is active. It checks explicit owner direction
+filings first and continues to the remaining routing steps if the Project Master has ended.
+
+On upgrade, existing Projects' folder, repository, keyword, and external-reference lists become separate rules. The
+migration appends them after any existing rules, in descending legacy Project priority and then Project ID order,
+with the note `migrated from project signals`. The old signals remain readable for one release. The migration deletes
+stored `parent_inherit` and `todo_link` filings and records a history event for each.
 
 ## Initial import
 
 On the manager's first start with this version, it copies Projects from session routing. Disabled routing projects
 start as paused. Each copied Project retains its name, description, leading direction, execution pool, and
-machine-specific folder signals. A routing ID that already meets the Project ID rules stays the same. Other legacy
+machine-specific folder rules. A routing ID that already meets the Project ID rules stays the same. Other legacy
 IDs get a valid, unique slug and keep the original ID as an alias.
 
 The newest legacy entry for a session wins across known computer aliases, with the canonical computer ID breaking
@@ -92,15 +99,11 @@ commit continue to apply to their original settings. Older versions can still us
 
 ## Known limitations
 
-- If one session was linked to different open supervised to-dos under different computer IDs before alias
-  discovery, the sorter uses the first matching alias. That can hide a tie between Projects.
-- Moving a persisted session subtree while its computer is offline can leave descendants with memberships
-  inherited from their old root until another event queues them.
 - Removing the last configured entry for a computer that remains reachable through the mesh can leave old
   filings under the former ID. Resolving those historical keys by the verified UID still requires a configured entry.
 
 ## Availability
 
 Use [the manager HTTP API](../protocol/protocol.md#project-api) to define Projects, file items manually, and
-read filing decisions and candidates. The web Agents views show session membership. Automatic sorting makes
+read filing decisions, and manage sorting rules. The web Agents views show session membership. Automatic sorting makes
 no model calls.

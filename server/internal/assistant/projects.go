@@ -14,7 +14,6 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/project/projectadapt"
-	"github.com/nwverse/persona/server/internal/proto"
 )
 
 func (s *Service) projectRoutes() {
@@ -27,6 +26,7 @@ func (s *Service) projectRoutes() {
 	s.handle(assistantwire.RouteProjectUpdate, projectOwner(s.writeProject))
 	s.handle(assistantwire.RouteProjectArchive, projectOwner(s.archiveProject))
 	s.handle(assistantwire.RouteProjectAssign, projectOwner(s.assignProject))
+	s.projectRuleRoutes()
 }
 
 func projectOwner(next http.HandlerFunc) http.HandlerFunc {
@@ -85,6 +85,10 @@ func (s *Service) writeProject(w http.ResponseWriter, r *http.Request) {
 	}
 	p.CreatedAt = time.Now().UTC()
 	p.UpdatedAt = p.CreatedAt
+	if create && p.ID == "rules" {
+		writeProjectInputError(w, "project.invalid_id")
+		return
+	}
 	p, err := projectadapt.NormalizeProject(p)
 	if err != nil {
 		writeProjectInputError(w, err.Error())
@@ -226,7 +230,23 @@ func (s *Service) getProjectAssignment(w http.ResponseWriter, r *http.Request) {
 		writeProjectInputError(w, "project.invalid_subject")
 		return
 	}
-	a, err := s.projectStore().GetProjectAssignment(r.Context(), subject)
+	ctx := r.Context()
+	store := s.projectStore()
+	a, err := projectAssignmentOrEmpty(ctx, store, subject)
+	if db.IsDerivedProjectSource(a.Source) {
+		a = assistantwire.ProjectAssignment{}
+	}
+	if err == nil {
+		a.EffectiveProject, err = s.effectiveProject(ctx, store, subject, a)
+	}
+	if err == nil && a.SubjectID == "" {
+		if a.EffectiveProject == nil {
+			err = db.ErrProjectNotFound
+		} else {
+			a = subject.Bind(a)
+			a.State = "unassigned"
+		}
+	}
 	if err != nil {
 		s.writeProjectStoreError(w, err)
 		return
@@ -273,15 +293,10 @@ func (s *Service) assignProject(w http.ResponseWriter, r *http.Request) {
 		s.writeProjectStoreError(w, err)
 		return
 	}
-	if saved.Changed {
-		switch saved.Assignment.SubjectKind {
-		case "session":
-			s.broadcastSessionTreeChanged(r.Context())
-			s.queueProjectSort(map[projectSortKey]proto.Session{{"session_dependents", string(saved.Assignment.SubjectID)}: {}}, false, false)
-		case "todo":
-			s.queueProjectSort(map[projectSortKey]proto.Session{{"todo_dependents", string(saved.Assignment.SubjectID)}: {}}, false, false)
-		}
+	if saved.Changed && (saved.Assignment.SubjectKind == "session" || saved.Assignment.SubjectKind == "todo") {
+		s.broadcastSessionTreeChanged(r.Context())
 	}
+	saved.Assignment.EffectiveProject, _ = s.effectiveProject(r.Context(), s.projectStore(), subject, saved.Assignment)
 	apierr.WriteJSON(w, saved.Assignment)
 }
 

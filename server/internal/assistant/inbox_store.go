@@ -407,82 +407,46 @@ func (s *Service) tellInboxNeedsYou() {
 	}()
 }
 
-// inboxProjectEvidence reads the admitted item's title and exact external identities.
-func (s *Service) inboxProjectEvidence(ctx context.Context, id string) (projectInboxInput, error) {
-	b := &s.inbox
-	b.mu.Lock()
-	it := b.items[id]
-	if it != nil {
-		evidence := inboxProjectInput(it)
-		b.mu.Unlock()
-		return evidence, nil
-	}
-	b.mu.Unlock()
+// projectInboxItem reads the persisted item, including retained items outside the active Inbox.
+func (s *Service) projectInboxItem(ctx context.Context, id string) (*InboxItem, error) {
 	if st, ok := s.store().(interface {
 		InboxProjectItem(context.Context, string) ([]byte, error)
 	}); ok {
 		raw, err := st.InboxProjectItem(ctx, id)
 		if err != nil || len(raw) == 0 {
-			return projectInboxInput{}, err
+			return nil, err
 		}
-		var stored InboxItem
-		if err := json.Unmarshal(raw, &stored); err != nil {
-			return projectInboxInput{}, err
-		}
-		return inboxProjectInput(&stored), nil
+		var item InboxItem
+		return &item, json.Unmarshal(raw, &item)
 	}
-	return projectInboxInput{}, nil
+	s.inbox.mu.Lock()
+	defer s.inbox.mu.Unlock()
+	item := s.inbox.items[id]
+	if item == nil {
+		return nil, nil
+	}
+	copy := InboxItem{ID: item.ID, Source: item.Source, Title: item.Title, Summary: item.Summary,
+		ExternalPath: slices.Clone(item.ExternalPath)}
+	if item.Parent != nil {
+		parent := *item.Parent
+		copy.Parent = &parent
+	}
+	if ref := conversationOf(item); ref != nil {
+		copy.ExternalPath = append(copy.ExternalPath, assistantwire.ExternalRef{
+			Provider: "feishu", Container: assistantwire.ExternalRefNode{Kind: "chat", ID: assistantwire.ExternalRefID(ref.ID)},
+		})
+	}
+	if item.Mail != nil {
+		copy.Mail = &InboxMail{From: item.Mail.From}
+	}
+	if item.Connector != nil {
+		copy.Connector = &InboxConnector{Thread: item.Connector.Thread, URL: item.Connector.URL}
+	}
+	return &copy, nil
 }
 
-type projectInboxInput struct {
-	title string
-	refs  []assistantwire.ExternalRef
-	urls  []string
-	ready bool
-}
-
-func inboxProjectInput(it *InboxItem) projectInboxInput {
-	var urls []string
-	if it.Connector != nil && it.Connector.URL != "" {
-		urls = append(urls, it.Connector.URL)
-	}
-	return projectInboxInput{it.Title, slices.Clone(it.ExternalPath), urls, it.tiered() || it.Context == ""}
-}
-
-func (s *Service) inboxProjectIDsForRefs(ctx context.Context, refs map[assistantwire.ExternalRef]bool) (map[string]bool, error) {
-	b := &s.inbox
-	ids := make(map[string]bool)
-	b.mu.Lock()
-	for id, item := range b.items {
-		if slices.ContainsFunc(item.ExternalPath, func(ref assistantwire.ExternalRef) bool { return refs[ref] }) {
-			ids[id] = true
-		}
-	}
-	b.mu.Unlock()
-	if st, ok := s.store().(interface {
-		InboxItemsWithProjectRefs(context.Context, []assistantwire.ExternalRef) ([]string, error)
-	}); ok {
-		stored, err := st.InboxItemsWithProjectRefs(ctx, slices.Collect(maps.Keys(refs)))
-		if err != nil {
-			return ids, err
-		}
-		for _, id := range stored {
-			ids[id] = true
-		}
-	}
-	return ids, nil
-}
-
-func (s *Service) inboxProjectIDsForLink(url, ref string) []string {
-	b := &s.inbox
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	var ids []string
-	for id, item := range b.items {
-		if item.Connector != nil && item.Connector.URL != "" &&
-			(item.Connector.URL == url || item.Connector.URL == ref) {
-			ids = append(ids, id)
-		}
-	}
-	return ids
+func (s *Service) projectInboxIDs() []string {
+	s.inbox.mu.Lock()
+	defer s.inbox.mu.Unlock()
+	return slices.Sorted(maps.Keys(s.inbox.items))
 }

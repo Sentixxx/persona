@@ -243,6 +243,7 @@ func (s ProjectStore) GetProjectAssignment(ctx context.Context, subject ProjectS
 func (s ProjectStore) ListProjectAssignments(ctx context.Context, projectID assistantwire.ProjectID, kind, afterKind string, afterID assistantwire.ProjectSubjectID, limit int) ([]assistantwire.ProjectAssignment, error) {
 	rows, err := s.pool.Query(ctx, `SELECT `+projectAssignmentColumns+` FROM project_assignments
 		WHERE (($1 = '' AND state IN ('suggested', 'unassigned')) OR (project_id = $1 AND state = 'assigned'))
+          AND source NOT IN ('parent_inherit', 'todo_link')
 		  AND ($2 = '' OR subject_kind = $2)
 		  AND (subject_kind COLLATE "C", subject_id COLLATE "C") > ($3, $4)
 		ORDER BY subject_kind COLLATE "C", subject_id COLLATE "C" LIMIT $5`, projectID, kind, afterKind, afterID, limit)
@@ -263,7 +264,23 @@ func (s ProjectStore) AssignProject(ctx context.Context, filing ProjectFiling, a
 	if subject.id == "" {
 		return saved, ErrProjectSubject
 	}
+	if IsDerivedProjectSource(proposed.Source) {
+		return saved, ErrProjectSubject
+	}
+
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if filing.rulesetRevision != 0 {
+			var revision int64
+			err := tx.QueryRow(ctx, `SELECT revision FROM project_ruleset WHERE singleton FOR SHARE`).Scan(&revision)
+			if errors.Is(err, pgx.ErrNoRows) {
+				revision = 1
+			} else if err != nil {
+				return err
+			}
+			if err := filing.ValidateRulesetRevision(revision); err != nil {
+				return err
+			}
+		}
 		if err := lockProjectSubjects(ctx, tx, subject.lockKeys()); err != nil {
 			return err
 		}
@@ -435,7 +452,7 @@ func ValidateProjectImportAssignment(a assistantwire.ProjectAssignment) error {
 		}
 	}
 	switch a.Source {
-	case "user", "todo_link", "parent_inherit", "explicit_binding", "rule", "model", "import":
+	case "user", "explicit_binding", "rule", "model", "import":
 	default:
 		return errors.New("invalid imported assignment source")
 	}
@@ -469,11 +486,15 @@ type ProjectImportPlan func(existing []assistantwire.ProjectID) ([]assistantwire
 // The callbacks are pure. Existing filings are preserved.
 func (s ProjectStore) ImportProjects(ctx context.Context, marker string, plan ProjectImportPlan, filings func([]assistantwire.ProjectRecord) []ProjectFiling, removals ...[]ProjectRemoval) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		rules, err := lockProjectRules(ctx, tx)
+		if err != nil {
+			return err
+		}
 		if err := lockProjectsForWrite(ctx, tx); err != nil {
 			return err
 		}
 		var cutoff time.Time
-		err := tx.QueryRow(ctx, `SELECT updated_at FROM settings WHERE key = $1 AND value = 'true'::jsonb`, marker).Scan(&cutoff)
+		err = tx.QueryRow(ctx, `SELECT updated_at FROM settings WHERE key = $1 AND value = 'true'::jsonb`, marker).Scan(&cutoff)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
@@ -529,6 +550,11 @@ func (s ProjectStore) ImportProjects(ctx context.Context, marker string, plan Pr
 				return err
 			}
 		}
+		if imported := AppendImportedProjectRules(rules, inserted); imported.Revision != rules.Revision {
+			if err := writeProjectRules(ctx, tx, imported); err != nil {
+				return err
+			}
+		}
 		if len(failures) > 0 {
 			raw, err := json.Marshal(failures)
 			if err != nil {
@@ -567,19 +593,6 @@ func saveProjectImportRemovals(ctx context.Context, tx pgx.Tx, marker string, cu
 	_, err := tx.Exec(ctx, `INSERT INTO settings (key, value, updated_at) VALUES ($1, 'true'::jsonb, now())
 		ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at`, marker)
 	return err
-}
-
-// ListUnlockedProjectAssignments returns one keyset page for the sorter.
-func (s ProjectStore) ListUnlockedProjectAssignments(ctx context.Context, afterKind string, afterID assistantwire.ProjectSubjectID, limit int) ([]assistantwire.ProjectAssignment, error) {
-	rows, err := s.pool.Query(ctx, `SELECT `+projectAssignmentColumns+` FROM project_assignments
-		WHERE NOT locked AND (subject_kind COLLATE "C", subject_id COLLATE "C") > ($1, $2)
-		ORDER BY subject_kind COLLATE "C", subject_id COLLATE "C" LIMIT $3`, afterKind, afterID, limit)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (assistantwire.ProjectAssignment, error) {
-		return scanProjectAssignment(row)
-	})
 }
 
 // SessionProjectAssignments reads a bounded set of session and alias keys for projection.

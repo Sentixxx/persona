@@ -84,6 +84,7 @@ type ProjectFiling struct {
 	subject         ProjectSubject
 	assignment      assistantwire.ProjectAssignment
 	projectRevision int64
+	rulesetRevision int64
 }
 
 func (s ProjectSubject) Filing(a assistantwire.ProjectAssignment) ProjectFiling {
@@ -98,6 +99,19 @@ func (f ProjectFiling) Assignment() assistantwire.ProjectAssignment { return f.a
 func (f ProjectFiling) AtProjectRevision(revision int64) ProjectFiling {
 	f.projectRevision = revision
 	return f
+}
+
+// AtRulesetRevision prevents a superseded sort pass from writing after a ruleset edit.
+func (f ProjectFiling) AtRulesetRevision(revision int64) ProjectFiling {
+	f.rulesetRevision = revision
+	return f
+}
+
+func (f ProjectFiling) ValidateRulesetRevision(revision int64) error {
+	if f.rulesetRevision != 0 && f.rulesetRevision != revision {
+		return ErrProjectConflict
+	}
+	return nil
 }
 
 // ValidateTarget checks the current target while the store holds its write protection.

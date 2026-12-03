@@ -395,29 +395,15 @@ func TestProjectStoreBackfillsOnlyRemovalsAtImportCutoff(t *testing.T) {
 	}
 }
 
-func TestProjectStoreFindsRetainedInboxItemsByExactReference(t *testing.T) {
+func TestProjectStoreReadsRetainedInboxItem(t *testing.T) {
 	d := open(t)
 	ctx := t.Context()
 	at := time.Now().UTC()
-	repo := assistantwire.ExternalRef{Provider: "github", Container: assistantwire.ExternalRefNode{Kind: "repository", ID: "example/repo"}}
-	issue := repo
-	issue.Item = assistantwire.ExternalRefNode{Kind: "issue", ID: "7"}
-	for id, path := range map[string][]assistantwire.ExternalRef{
-		"both": {issue, repo}, "issue-only": {issue}, "no-ref": nil,
-	} {
-		raw, err := json.Marshal(map[string]any{"id": id, "external_path": path})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := d.PutInboxItem(ctx, id, raw, at, &at); err != nil {
-			t.Fatal(err)
-		}
+	raw := []byte(`{"id":"notice","title":"Release","source":"github"}`)
+	if err := d.PutInboxItem(ctx, "notice", raw, at, &at); err != nil {
+		t.Fatal(err)
 	}
-	ids, err := d.InboxItemsWithProjectRefs(ctx, []assistantwire.ExternalRef{repo})
-	if err != nil || !reflect.DeepEqual(ids, []string{"both"}) {
-		t.Fatalf("retained Inbox reference lookup: %v, %v", ids, err)
-	}
-	if raw, err := d.InboxProjectItem(ctx, "both"); err != nil || len(raw) == 0 {
-		t.Fatalf("retained Inbox item evidence: %s, %v", raw, err)
+	if got, err := d.InboxProjectItem(ctx, "notice"); err != nil || string(got) != string(raw) {
+		t.Fatalf("retained Inbox row: %s, %v", got, err)
 	}
 }
