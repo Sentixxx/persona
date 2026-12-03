@@ -2102,7 +2102,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			echoImages = len(p.Images)
 			startCtx := withStartHost(ctx, p.Host)
 			runtime, _ := n.startRuntimeIn(startCtx, p.Launcher)
-			if p.ResumeSessionID == "" && runtime != nil && runtime.id() == agyAgent && !n.usesAgyPane(startCtx, p.Launcher, p.AgentType) {
+			if p.ResumeSessionID == "" && runtime != nil && (runtime.id() == agyAgent || runtime.id() == agyDesktopRuntimeID) && !n.usesAgyPane(startCtx, p.Launcher, p.AgentType) {
 				runtimeImages = p.Images
 			} else {
 				paths, err := n.saveImages(p.Images)

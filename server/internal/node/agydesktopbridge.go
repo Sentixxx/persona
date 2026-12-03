@@ -137,15 +137,18 @@ func (rh *RuntimeHost) setAgyDesktopBridge(on bool) {
 	go rh.agyDesktopBridgeLoop(ctx, b.done, b.wakeCh)
 }
 
-func agyDesktopDataDir() string {
+func agyDesktopDataDirs() []string {
 	if dir := strings.TrimSpace(os.Getenv("ANTIGRAVITY_APP_DATA_DIR")); dir != "" {
-		return dir
+		return []string{dir}
 	}
 	home := userHome()
 	if home == "" {
-		return ""
+		return nil
 	}
-	return filepath.Join(home, ".gemini", "antigravity")
+	return []string{
+		filepath.Join(home, ".gemini", "antigravity"),
+		filepath.Join(home, ".gemini", "antigravity-ide"),
+	}
 }
 
 // agyDesktopHubAlive verifies that the PID recorded in hub_<port>.json is a live process owned by the current user
@@ -167,7 +170,12 @@ var findAgyDesktopHub = func() (agyDesktopHub, bool) {
 	if agyDesktopBridgePlatform != "darwin" {
 		return agyDesktopHub{}, false
 	}
-	return readLiveAgyDesktopHub(agyDesktopDataDir())
+	for _, dir := range agyDesktopDataDirs() {
+		if hub, ok := readLiveAgyDesktopHub(dir); ok {
+			return hub, true
+		}
+	}
+	return agyDesktopHub{}, false
 }
 
 func readAgyDesktopHubFile(path string, linfo os.FileInfo) ([]byte, bool) {
@@ -191,7 +199,7 @@ func readAgyDesktopHubFile(path string, linfo os.FileInfo) ([]byte, bool) {
 }
 
 // readLiveAgyDesktopHub reads <dir>/daemon/hub_<port>.json using the same ownership, permission, size, and filename
-// invariants as the desktop companion, returning the first descriptor whose process is live and listening on loopback.
+// invariants as the desktop companion, selecting the newest live descriptor, then the highest HTTP port for equal mtimes.
 func readLiveAgyDesktopHub(dir string) (agyDesktopHub, bool) {
 	if dir == "" {
 		return agyDesktopHub{}, false
@@ -201,6 +209,8 @@ func readLiveAgyDesktopHub(dir string) (agyDesktopHub, bool) {
 	if err != nil {
 		return agyDesktopHub{}, false
 	}
+	var selected agyDesktopHub
+	var modified time.Time
 	for _, entry := range entries {
 		name := entry.Name()
 		if !strings.HasPrefix(name, "hub_") || !strings.HasSuffix(name, ".json") {
@@ -235,9 +245,13 @@ func readLiveAgyDesktopHub(dir string) (agyDesktopHub, bool) {
 		if !agyDesktopHubAlive(hub.PID, hub.HTTPPort) {
 			continue
 		}
-		return agyDesktopHub{Dir: dir, PID: hub.PID, HTTPPort: hub.HTTPPort}, true
+		mtime := linfo.ModTime()
+		if selected.HTTPPort == 0 || mtime.After(modified) || (mtime.Equal(modified) && hub.HTTPPort > selected.HTTPPort) {
+			selected = agyDesktopHub{Dir: dir, PID: hub.PID, HTTPPort: hub.HTTPPort}
+			modified = mtime
+		}
 	}
-	return agyDesktopHub{}, false
+	return selected, selected.HTTPPort != 0
 }
 
 var agyDesktopBridgeCommand = func(ctx context.Context, rh *RuntimeHost, hub agyDesktopHub, instance string) (*exec.Cmd, error) {

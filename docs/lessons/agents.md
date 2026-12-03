@@ -1547,6 +1547,12 @@ keeps the conversation working. An idle summary must cover the latest meaningful
 done. Missing or unavailable summaries leave unfinished history unknown. Test the gap after narration and before the next tool
 step, plus stale idle summaries, actual completion and unavailable stores, through the normal runtime inventory protocol.
 
+## Antigravity Desktop discovery must carry its data directory
+
+Use the selected hub's directory for transcripts, settings and summaries unless a directory was explicit; close the old summary store.
+Forward the runtime wire's `mime` on starts and sends. Retry interaction delivery through hub discovery, releasing failed
+deliveries so waiting steps can be asked again; successful replies stay claimed until Desktop advances.
+
 ## Runtime close is independent of terminal access (#3507)
 
 A runtime can implement `session.close` while exposing no terminal controls. Carry its declared close capability to the

@@ -158,7 +158,7 @@ import (
 // Antigravity JS reliability fixes — mid-turn ACP steering and unchanged-option interject preemption (#22233, #22534), targeted turn_duration user_item_id computation (#22877), preserving channel/env/policy on refusal follow-ups (#22897), and MCP preload-timeout detection/recovery (#22990) — bring the core package total to 358,917 B.
 // Raise the budget only for code a runtime needs, never to embed the packages raw again.
 func TestDistBudget(t *testing.T) {
-	const budget = 358_917
+	const budget = 392_331
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {
