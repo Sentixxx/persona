@@ -37,6 +37,17 @@ func RuntimeSocketPath() string {
 // runtimeCallTimeout bounds one node → runtime call; a history page of a long session is the slow one.
 var runtimeCallTimeout = 30 * time.Second
 
+// agyRuntimeColdCallTimeout bounds node → Antigravity companion calls (session.send, /compact, session.modes)
+// that may cold-start an agy acp worker through agy_cold_start_gate, initialize, origin attestation, and loadSession.
+var agyRuntimeColdCallTimeout = 2 * time.Minute
+
+func runtimeSendCallTimeout(h *runtimeConn) time.Duration {
+	if h != nil && h.agent() == agyAgent {
+		return agyRuntimeColdCallTimeout
+	}
+	return runtimeCallTimeout
+}
+
 // runtimeIDRe: runtime ids and the session ids a runtime may use. Wider than validID (DSH names them session-<uuid>), never a path.
 var runtimeIDRe = lazyre.New(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
 

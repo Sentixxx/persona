@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"math"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/wireids"
@@ -130,6 +131,17 @@ const LauncherRefreshSendWait = 4 * time.Minute
 // and launcher configuration are actually in the pane.
 func (s *Session) CanRefreshTerminalLauncher() bool {
 	return s.PaneID != "" && !s.Assistant && s.SourceKind == "" && (s.Agent == "claude" || s.Agent == "")
+}
+
+// AssistantSendWait includes a cold Antigravity worker's bounded startup window.
+func (s Session) AssistantSendWait(id string) time.Duration {
+	if s.CanRefreshTerminalLauncher() {
+		return LauncherRefreshSendWait
+	}
+	if s.Agent == "agy" || strings.HasPrefix(id, "agy-") {
+		return 2 * time.Minute
+	}
+	return 30 * time.Second
 }
 
 // Unified agent states (docs/protocol/agent-states.md).

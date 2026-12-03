@@ -663,10 +663,8 @@ func autoContinueSource() *proto.MessageSource {
 }
 
 func (s *Service) workSendWait(machine, sid string) time.Duration {
-	if row, ok := s.nodeSession(machine, sid); ok && row.CanRefreshTerminalLauncher() {
-		return proto.LauncherRefreshSendWait
-	}
-	return 30 * time.Second
+	row, _ := s.nodeSession(machine, sid)
+	return row.AssistantSendWait(sid)
 }
 
 // sendWorkText resolves a model only for a quota continuation; ordinary manager messages retain their send path.

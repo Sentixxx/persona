@@ -405,7 +405,7 @@ func (n *Node) updateModes(ctx context.Context, id, mode, effort string, pending
 		return err
 	}
 	if n.isAssistantSession(id) {
-		isInbox := n.assistantOrigin(id) == originInbox
+		isInbox := n.assistantOrigin(id) == originInbox && n.guestOf(id) == nil
 		if mode == proto.ModePlan && n.conversationAgent(id) == traexAgent {
 			return refusal(proto.CodeModesUnsupported, "TRAE CLI Inbox does not support plan mode", map[string]any{"delivered": "none"})
 		}
@@ -486,13 +486,14 @@ func (n *Node) updateModes(ctx context.Context, id, mode, effort string, pending
 					)
 				}
 				st, _ := n.state.get(id)
+				cwd := n.runtimeAssistantCwd(id, "", st)
 				params := map[string]any{"session_id": id, "permission_mode": mode, "effort": effort, "assistant": true}
-				if env := n.assistantEnvForRuntime(h, n.runtimeAssistantCwd(id, "", st), id); env != nil {
+				if env := n.assistantEnvForRuntime(h, cwd, id); env != nil {
 					params["env"] = env
 				}
 				if isInbox {
 					modeToken := randHex(16)
-					n.runtimes.beginOriginStart(h, modeToken, originInbox, st.Launcher, n.runtimeAssistantCwd(id, "", st), id)
+					n.runtimes.beginOriginStart(h, modeToken, originInbox, st.Launcher, cwd, id)
 					defer n.runtimes.endOriginStart(modeToken)
 					params["origin"] = originInbox
 					params["origin_token"] = modeToken
@@ -501,12 +502,12 @@ func (n *Node) updateModes(ctx context.Context, id, mode, effort string, pending
 				var res struct {
 					PermissionMode string `json:"permission_mode"`
 				}
-				cctx, cancel := context.WithTimeout(ctx, runtimeCallTimeout)
+				cctx, cancel := context.WithTimeout(ctx, runtimeSendCallTimeout(h))
 				err := h.peer.Call(cctx, "session.modes", params, &res)
 				cancel()
 				if err != nil && !isInbox && mode == "auto" && h.agent() == agyAgent && isAgyAutoModeUnavailableErr(err) {
 					params["permission_mode"] = proto.ModeBypass
-					rctx, rcancel := context.WithTimeout(ctx, runtimeCallTimeout)
+					rctx, rcancel := context.WithTimeout(ctx, runtimeSendCallTimeout(h))
 					err = h.peer.Call(rctx, "session.modes", params, &res)
 					if err == nil && res.PermissionMode == "" {
 						res.PermissionMode = proto.ModeBypass

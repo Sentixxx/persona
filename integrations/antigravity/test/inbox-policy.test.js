@@ -1262,3 +1262,153 @@ test('in-flight agy Turn 1 session.items exposes active turn prompt with message
     `expected message-source block preserved in live Turn 1 item, got: ${inFlightItems.items[0].text}`,
   )
 })
+
+test('inbox /compact reuses live attested worker, rejects unattested respawn without origin_token, and attests respawned worker with fresh origin_token', async (t) => {
+  const f = await setupInboxFixture(t)
+  const { session } = await f.n.peer.call('session.start', {
+    cwd: f.assistantDir,
+    assistant: true,
+    origin: 'inbox',
+    origin_token: 'tok-compact-start',
+    inbox_policy: f.inboxPolicy,
+  })
+  const pid = session.session_id
+  const rawId = toAgyId(pid)
+  const firstWorker = f.records().find((r) => r.event === 'started').started
+  assert.equal(f.n.attestations.length, 1)
+
+  // 1. Live attested inbox worker runs /compact directly without spawning a new worker or demanding re-attestation.
+  const endedBeforeLive = f.records().filter((r) => r.event === 'ended' && r.ended === rawId).length
+  await f.n.peer.call('session.send', {
+    session_id: pid,
+    text: '/compact',
+    assistant: true,
+    origin: 'inbox',
+    origin_token: 'tok-compact-live-unused',
+    inbox_policy: f.inboxPolicy,
+  })
+  await until('live inbox /compact ended', () => f.records().filter((r) => r.event === 'ended' && r.ended === rawId).length > endedBeforeLive, SLOW)
+  assert.equal(f.n.attestations.length, 1, 'live attested inbox worker should not re-attest on /compact')
+  assert.equal(f.records().filter((r) => r.event === 'started').length, 1, 'live attested inbox worker should not respawn on /compact')
+
+  // 2. Kill the idle inbox worker (simulating assistant idle reaper before agy-idle-compaction).
+  process.kill(firstWorker, 'SIGKILL')
+  await until('idle inbox worker exited', () => {
+    try { process.kill(firstWorker, 0); return false } catch (err) { return err.code === 'ESRCH' }
+  }, SLOW)
+
+  // 3. Unattested /compact WITHOUT origin_token MUST still fail closed before spawning any worker.
+  const startedBeforeUnattested = f.records().filter((r) => r.event === 'started').length
+  const resumesBeforeUnattested = f.records().filter((r) => r.method === 'session/resume').length
+  await assert.rejects(
+    f.n.peer.call('session.send', {
+      session_id: pid,
+      text: '/compact',
+      assistant: true,
+      origin: 'inbox',
+      inbox_policy: f.inboxPolicy,
+    }),
+    (err) => err.code === INBOX_POLICY_ERROR_CODE,
+  )
+  assert.equal(f.records().filter((r) => r.event === 'started').length, startedBeforeUnattested, 'unattested /compact must not spawn worker')
+  assert.equal(f.records().filter((r) => r.method === 'session/resume').length, resumesBeforeUnattested)
+
+  // 4. Node-authorized /compact WITH fresh origin_token spawns isolated worker and attests strictly before session/resume.
+  let resumesAtCompactAttest = -1
+  f.n.attestOrigin = () => {
+    resumesAtCompactAttest = f.records().filter((r) => r.method === 'session/resume').length
+    return { ok: true }
+  }
+  const endedBeforeRespawn = f.records().filter((r) => r.event === 'ended' && r.ended === rawId).length
+  await f.n.peer.call('session.send', {
+    session_id: pid,
+    text: '/compact',
+    assistant: true,
+    origin: 'inbox',
+    origin_token: 'tok-compact-respawn',
+    inbox_policy: f.inboxPolicy,
+  })
+  await until('respawned inbox /compact ended', () => f.records().filter((r) => r.event === 'ended' && r.ended === rawId).length > endedBeforeRespawn, SLOW)
+  assert.equal(resumesAtCompactAttest, resumesBeforeUnattested, 'attestation must precede session/resume on /compact respawn')
+  assert.equal(f.n.attestations.at(-1).origin_token, 'tok-compact-respawn')
+  assert.notEqual(f.n.attestations.at(-1).worker_pid, firstWorker)
+})
+
+test('queued inbox turn re-attests with its own origin_token after active worker exits, and failed start attest leaks no worker before fresh retry', async (t) => {
+  const f = await setupInboxFixture(t)
+
+  // 1. Failed attestation (e.g. invalid or expired origin_token) kills worker and removes policy dir; retry with fresh token succeeds.
+  f.n.attestOrigin = () => {
+    const err = new Error('invalid or expired origin_token')
+    err.code = 'invalid_origin_token'
+    throw err
+  }
+  await assert.rejects(
+    f.n.peer.call('session.start', {
+      cwd: f.assistantDir,
+      assistant: true,
+      origin: 'inbox',
+      origin_token: 'tok-expired-start',
+      inbox_policy: f.inboxPolicy,
+    }),
+    /invalid or expired origin_token/,
+  )
+  const failedStart = f.records().filter((r) => r.event === 'started').at(-1)
+  assert.ok(failedStart, 'failed start spawned worker before attestation failed')
+  assert.equal(existsSync(failedStart.settingsPath), false, 'failed start must clean up policy dir')
+  await until('failed start worker killed', () => {
+    try { process.kill(failedStart.started, 0); return false } catch (err) { return err.code === 'ESRCH' }
+  }, SLOW)
+
+  f.n.attestOrigin = () => ({ ok: true })
+  const { session } = await f.n.peer.call('session.start', {
+    cwd: f.assistantDir,
+    assistant: true,
+    origin: 'inbox',
+    origin_token: 'tok-fresh-start',
+    inbox_policy: f.inboxPolicy,
+  })
+  const pid = session.session_id
+  const rawId = toAgyId(pid)
+  const liveWorker = f.records().filter((r) => r.event === 'started').at(-1).started
+  assert.equal(f.n.attestations.at(-1).origin_token, 'tok-fresh-start')
+
+  // 2. Start Turn 1 and pause it on a permission ask, queue Turn 2 with tok-queued-2, then crash Turn 1's worker.
+  const turn1Paused = Promise.withResolvers()
+  const releaseTurn1 = Promise.withResolvers()
+  f.n.resolve = async () => {
+    turn1Paused.resolve()
+    await releaseTurn1.promise
+    return { allow: false, reason: 'done' }
+  }
+  const turn1Prompt = 'perm ' + JSON.stringify({ toolCall: { _meta: { toolName: 'run_command' }, rawInput: { CommandLine: 'echo hold' } } })
+  await f.n.peer.call('session.send', {
+    session_id: pid,
+    text: turn1Prompt,
+    assistant: true,
+    origin: 'inbox',
+    origin_token: 'tok-turn-1',
+    inbox_policy: f.inboxPolicy,
+  })
+  await turn1Paused.promise
+
+  const queuedRes = await f.n.peer.call('session.send', {
+    session_id: pid,
+    text: 'queued follow-up after crash',
+    assistant: true,
+    origin: 'inbox',
+    origin_token: 'tok-queued-2',
+    inbox_policy: f.inboxPolicy,
+  })
+  assert.equal(queuedRes.queued, true)
+
+  const endedBeforeCrash = f.records().filter((r) => r.event === 'ended' && r.ended === rawId).length
+  process.kill(liveWorker, 'SIGKILL')
+  releaseTurn1.resolve()
+  await until('queued turn respawned, attested with tok-queued-2, and ended', () => (
+    f.n.attestations.some((a) => a.origin_token === 'tok-queued-2') &&
+    f.records().filter((r) => r.event === 'ended' && r.ended === rawId).length > endedBeforeCrash
+  ), SLOW)
+  const qAttest = f.n.attestations.find((a) => a.origin_token === 'tok-queued-2')
+  assert.ok(qAttest && qAttest.worker_pid !== liveWorker, 'queued turn must attest the replacement worker PID')
+})
