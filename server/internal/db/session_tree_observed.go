@@ -1,0 +1,153 @@
+package db
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sessiontree"
+)
+
+// RegisterObservedSession writes topology only. If a parent was discovered late,
+// only a session still at its automatic Main placement can follow it.
+func (s ProjectStore) RegisterObservedSession(ctx context.Context, row proto.Session, parentKey sessiontree.NodeKey) (bool, error) {
+	key := sessiontree.NodeKey{MachineID: row.MachineID, SessionID: row.SessionID}
+	if !ValidFilingNodeKey(key) {
+		return false, ErrProjectSubject
+	}
+	var changed bool
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := lockProjectsForWrite(ctx, tx); err != nil {
+			return err
+		}
+		root, err := projectParentTx(ctx, tx, "")
+		if err != nil || key == root {
+			return err
+		}
+		node, err := sessionTreeNodeTx(ctx, tx, key)
+		if err == nil {
+			if !node.Observed || parentKey == root || node.ParentMachineID != root.MachineID || node.ParentSessionID != root.SessionID {
+				return nil
+			}
+			var filing bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM session_tree_attachments
+				WHERE subject_kind='session' AND ((node_machine, node_session)=($1,$2) OR subject_id=$3)
+				  AND (locked OR state='assigned'))`, key.MachineID, key.SessionID, ProjectSessionKey(key.MachineID, key.SessionID)).Scan(&filing); err != nil || filing {
+				return err
+			}
+			_, err = reparentSessionTreeTx(ctx, tx, key, parentKey)
+			changed = err == nil
+			return err
+		}
+		if !errors.Is(err, sessiontree.ErrNodeNotFound) {
+			return err
+		}
+		parent, err := lockSessionTreeNode(ctx, tx, parentKey.MachineID, parentKey.SessionID)
+		if err != nil {
+			return err
+		}
+		node, err = sessiontree.PlanObservedSession(parent, row, time.Now())
+		if err != nil {
+			return err
+		}
+		changed, err = insertObservedSession(ctx, tx, node)
+		return err
+	})
+	return changed, err
+}
+
+func insertObservedSession(ctx context.Context, tx pgx.Tx, n proto.SessionTreeNode) (bool, error) {
+	result, err := tx.Exec(ctx, `INSERT INTO session_tree_nodes
+		(machine_id, session_id, parent_machine, parent_session, root_machine, root_session, depth,
+		title, repo, workspace_base_cwd, max_depth, max_active_children, max_tree_active, observed, created_at, updated_at, observed_activity_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,true,$14,$15,$16) ON CONFLICT DO NOTHING`,
+		n.MachineID, n.SessionID, n.ParentMachineID, n.ParentSessionID, n.RootMachineID, n.RootSessionID,
+		n.Depth, n.Title, n.Repo, n.Workspace.BaseCWD, n.Policy.MaxDepth, n.Policy.MaxActiveChildren,
+		n.Policy.MaxTreeActive, n.CreatedAt, n.UpdatedAt, nullableTime(n.ObservedActivityAt))
+	return result.RowsAffected() != 0, err
+}
+
+// KnownProjectSessions pages saved runtime rows, transcript identities, and
+// historical to-do workers. Node metadata includes persisted launch provenance.
+func (s ProjectStore) KnownProjectSessions(ctx context.Context, after [2]string, limit int) ([]proto.Session, error) {
+	rows, err := s.pool.Query(ctx, `WITH identities AS (
+		SELECT machine_id, session_id FROM node_sessions WHERE (machine_id, session_id) > ($1,$2)
+		UNION SELECT machine_id, session_id FROM conversation_histories WHERE (machine_id, session_id) > ($1,$2)
+		UNION SELECT machine_id, session_id FROM todo_agents WHERE (machine_id, session_id) > ($1,$2)
+		ORDER BY machine_id, session_id LIMIT $3
+	)
+	SELECT i.machine_id, i.session_id, COALESCE(NULLIF(n.cwd,''), a.cwd, ''), COALESCE(a.title,''),
+		COALESCE(m.value->>'parent_machine_id',''), COALESCE(m.value->>'parent_session_id',''),
+		COALESCE(m.value->>'subagent_origin',''), COALESCE(n.started_at,a.linked_at,h.updated_at),
+		GREATEST(n.updated_at,h.updated_at,a.linked_at)
+	FROM identities i
+	LEFT JOIN node_sessions n USING (machine_id, session_id)
+	LEFT JOIN conversation_histories h USING (machine_id, session_id)
+	LEFT JOIN settings m ON m.key='node_model.' || i.machine_id || '.' || i.session_id
+	LEFT JOIN LATERAL (
+		SELECT cwd, title, linked_at FROM todo_agents
+		WHERE machine_id=i.machine_id AND session_id=i.session_id ORDER BY linked_at DESC, todo_id LIMIT 1
+	) a ON true
+	ORDER BY i.machine_id, i.session_id`, after[0], after[1], limit)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (s proto.Session, err error) {
+		var machine, origin string
+		var started, activity *time.Time
+		err = row.Scan(&s.MachineID, &s.SessionID, &s.Cwd, &s.Title, &machine, &s.ParentSessionID, &origin, &started, &activity)
+		s.SetSubagentProvenance(machine, "", origin)
+		if started != nil {
+			s.SetStartedAt(*started)
+		}
+		if activity != nil {
+			s.UpdatedAt = *activity
+		}
+		return s, err
+	})
+}
+
+// ProjectWorkerSupervisors returns the latest recorded supervisor for each
+// supplied worker, including released workers in historical to-dos.
+func (s ProjectStore) ProjectWorkerSupervisors(ctx context.Context, keys []sessiontree.NodeKey) (map[sessiontree.NodeKey]string, error) {
+	machines, sessions := make([]string, 0, len(keys)), make([]string, 0, len(keys))
+	for _, key := range keys {
+		machines, sessions = append(machines, key.MachineID), append(sessions, key.SessionID)
+	}
+	rows, err := s.pool.Query(ctx, `SELECT DISTINCT ON (a.machine_id,a.session_id) a.machine_id,a.session_id,t.supervisor
+		FROM unnest($1::text[], $2::text[]) AS k(machine_id, session_id)
+		JOIN todo_agents a USING (machine_id, session_id)
+		JOIN todo_supervision t USING (todo_id)
+		WHERE t.supervisor <> ''
+		ORDER BY a.machine_id,a.session_id,(a.released_at IS NULL) DESC,a.linked_at DESC,a.todo_id`, machines, sessions)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[sessiontree.NodeKey]string)
+	for rows.Next() {
+		var key sessiontree.NodeKey
+		var supervisor string
+		if err := rows.Scan(&key.MachineID, &key.SessionID, &supervisor); err != nil {
+			return nil, err
+		}
+		out[key] = supervisor
+	}
+	return out, rows.Err()
+}
+
+// ProjectInventoryNodes pages all topology, including offline and detached roots.
+func (s ProjectStore) ProjectInventoryNodes(ctx context.Context, after [2]string, limit int) ([]proto.SessionTreeNode, error) {
+	rows, err := s.pool.Query(ctx, `SELECT `+sessionTreeCols+` FROM session_tree_nodes
+		WHERE (machine_id, session_id) > ($1,$2) ORDER BY machine_id, session_id LIMIT $3`, after[0], after[1], limit)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (proto.SessionTreeNode, error) {
+		node, _, err := scanSessionTreeNode(row)
+		return node, err
+	})
+}

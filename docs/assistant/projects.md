@@ -45,9 +45,12 @@ leader, the General Master, or Main, in that order. New internal cards use that 
 
 ## Filing and Unsorted
 
-Filing a session moves its subtree below the Project. A session that has never had a tree node is registered first.
+Filing a session moves its subtree below the Project. The manager registers live and historical sessions in the tree.
 The move narrows its depth, concurrency, write, and outbound permissions to those of its new parent. Filing the session
-out moves it directly under Main, where Unsorted sessions hang. To-dos and Inbox items have attachments to tree nodes.
+out moves it directly under Main. Unsorted shows top-level sessions, to-dos, and Inbox items with their related items
+nested below them. Expand a row to see its subtree. Live and recent sessions appear first. Standalone sessions that
+are offline and have had no activity for at least seven days appear in the collapsed Older group. To-dos and Inbox
+items can have attachments to tree nodes.
 A session’s filing record keeps its lock and history while the parent edge carries its membership. The live session
 ID and the durable tree ID address the same filing. Moving a subtree across projects updates its recorded membership
 and parent edge together.
@@ -58,9 +61,9 @@ still be filed explicitly. A held-out session can still route messages through i
 
 ### Effective Projects
 
-A session’s effective Project is the nearest project node up its parent chain. A to-do or Inbox item starts the same
-lookup from its attachment. A session or Inbox item with no applicable Project can use the attachment of its linked
-to-do. A held-out session or item stops that lookup.
+A registered session’s effective Project comes from its parent chain. A session directly below a Project has its
+own membership there. A deeper session inherits the nearest Project. To-dos and Inbox items start from their
+attachments. An Inbox item can also inherit through its linked to-do. A hold-out stops inheritance.
 
 Only the owner can read project definitions and filings through the Project API. Agents within a project can use the
 manager’s agent tools for their own subtree. Reports flow up to the project manager and are kept as tree events.
@@ -89,8 +92,15 @@ Items without enough saved attributes keep their current filing until the attrib
 attributes and makes no model calls.
 
 The manager sorts when sessions publish, to-dos change, or Inbox items are saved or triaged. Rule edits and project
-status changes rescan unlocked items in batches. The owner can preview the rules for an item or sample attributes and
-inspect warnings for inactive targets and rules covered by an earlier rule.
+status changes rescan unlocked roots in batches. From Unsorted, choose **Re-sort everything** to preview how many
+roots were checked and what the rules would move. Applying the moves rechecks the rules and lock state before saving
+each filing and its event. A moved session carries its subtree.
+
+The owner-only `POST /api/v1/projects/sort-all` takes `{"dry_run":true}` for a preview or `{"dry_run":false}` to
+apply the current rules. The response has `scanned`, `moved`, and `moves`. Each move identifies the subject,
+its previous and destination Projects, and the rule or reason. An empty Project ID represents Unsorted. On the hub, `personad projects sort-all --dry-run` prints the preview as
+JSON. Omit `--dry-run` to apply the rules.
+Previewing individual rules and inspecting rule conflicts remain available on the Rules page.
 
 ## Session Routing settings
 
@@ -110,8 +120,8 @@ keep their recorded recipients. Owner-only cards stay on the owner's approval su
 
 The [Project API](../protocol/protocol.md#project-api) keeps its existing Project IDs, routes, and response fields.
 Projects, filings, effective memberships, and rule targets include a `node_key` when one applies. Existing clients
-can still send `project_id` when filing or editing a rule. Member and Unsorted pages show recorded direct decisions.
-Session tree projections also include effective membership for sessions without a direct decision.
+can still send `project_id` when filing or editing a rule. Member pages show recorded direct decisions. Unsorted pages return roots with their `children` and mark collapsed
+history with `older`. Session tree projections include inherited membership.
 
 ### Initial import
 
@@ -121,7 +131,9 @@ parent is shown as `pending_parent_id`. If a session subtree cannot fit or its o
 its saved filing and lock stay visible with `pending_move`. The sorter respects those locks. Startup compares a saved decision with the current attachment. An owner lock
 wins over an import lock, either lock wins over an automatic filing, and a later decision wins between locks with
 the same precedence. The winning decision stays visible with `pending_move` when the edge still cannot move.
-The repair saves its completion marker with the filing changes.
+The repair saves its completion marker with the filing changes. After that repair, a separate startup backfill
+adds missing nodes from saved history and the fleet. It reruns sorting for the registered roots and saves its
+completion marker after the sort succeeds.
 
 The studio reads the legacy routing settings before activating the new routing configuration. It imports explicit
 legacy routing projects and projects previously derived from folder rules and their leads. It preserves project IDs

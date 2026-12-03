@@ -48,7 +48,7 @@ export function filingSourceLabel(source: string): string {
 }
 
 export function resolveSubjectDisplay(
-  assignment: Pick<ProjectAssignment, "subject_kind" | "subject_id">,
+  assignment: Pick<ProjectAssignment, "subject_kind" | "subject_id" | "title">,
   ctx: {
     sessionsByMachine: Record<string, Session[]>;
     sessionSummaries: readonly Session[];
@@ -62,7 +62,7 @@ export function resolveSubjectDisplay(
   switch (assignment.subject_kind) {
     case "session": {
       const ref = parseSessionSubjectId(assignment.subject_id);
-      if (!ref) return { title: t("projects.fallback_session") };
+      if (!ref) return { title: assignment.title || t("projects.fallback_session") };
       const row =
         (ctx.sessionsByMachine[ref.mid] ?? []).find((s) => s.session_id === ref.sid) ??
         ctx.sessionSummaries.find((s) => s.machine_id === ref.mid && s.session_id === ref.sid) ??
@@ -77,7 +77,7 @@ export function resolveSubjectDisplay(
         };
       }
       return {
-        title: t("projects.fallback_session"),
+        title: assignment.title || t("projects.fallback_session"),
         subtitle: host || undefined,
       };
     }

@@ -16,6 +16,7 @@ const (
 	RouteProjectUpdate        = "PUT /api/v1/projects/{id}"
 	RouteProjectArchive       = "POST /api/v1/projects/{id}/archive"
 	RouteProjectMembers       = "GET /api/v1/projects/{id}/members"
+	RouteProjectSortAll       = "POST /api/v1/projects/sort-all"
 	RouteProjectUnsorted      = "GET /api/v1/projects/unsorted"
 	RouteProjectAssignmentGet = "GET /api/v1/projects/assignments"
 	RouteProjectAssign        = "PUT /api/v1/projects/assignments"
@@ -25,7 +26,7 @@ const (
 
 func init() {
 	Routes = append(Routes, RouteProjectList, RouteProjectCreate, RouteProjectGet, RouteProjectUpdate, RouteProjectMessage, RouteProjectManagerOpen,
-		RouteProjectArchive, RouteProjectMembers, RouteProjectUnsorted, RouteProjectAssignmentGet, RouteProjectAssign)
+		RouteProjectArchive, RouteProjectMembers, RouteProjectUnsorted, RouteProjectAssignmentGet, RouteProjectAssign, RouteProjectSortAll)
 }
 
 // ProjectID identifies a Project within its manager.
@@ -107,19 +108,22 @@ type ProjectRecord struct {
 
 // ProjectAssignment is the single recorded filing decision for a subject.
 type ProjectAssignment struct {
-	NodeKey          string            `json:"node_key,omitempty"`
-	Candidates       []ProjectID       `json:"candidates,omitempty"`
-	SubjectKind      string            `json:"subject_kind"`
-	SubjectID        ProjectSubjectID  `json:"subject_id"`
-	ProjectID        ProjectID         `json:"project_id"`
-	State            string            `json:"state"`
-	Source           string            `json:"source"`
-	Locked           bool              `json:"locked"`
-	PendingMove      bool              `json:"pending_move,omitempty"`
-	Confidence       float64           `json:"confidence"`
-	Reason           string            `json:"reason,omitempty"`
-	UpdatedAt        time.Time         `json:"updated_at"`
-	EffectiveProject *ProjectEffective `json:"effective_project,omitempty"`
+	NodeKey          string              `json:"node_key,omitempty"`
+	Candidates       []ProjectID         `json:"candidates,omitempty"`
+	SubjectKind      string              `json:"subject_kind"`
+	SubjectID        ProjectSubjectID    `json:"subject_id"`
+	ProjectID        ProjectID           `json:"project_id"`
+	State            string              `json:"state"`
+	Source           string              `json:"source"`
+	Locked           bool                `json:"locked"`
+	PendingMove      bool                `json:"pending_move,omitempty"`
+	Confidence       float64             `json:"confidence"`
+	Reason           string              `json:"reason,omitempty"`
+	UpdatedAt        time.Time           `json:"updated_at"`
+	EffectiveProject *ProjectEffective   `json:"effective_project,omitempty"`
+	Title            string              `json:"title,omitempty"`
+	Older            bool                `json:"older,omitempty"`
+	Children         []ProjectAssignment `json:"children,omitempty"`
 }
 
 // ProjectAssignmentChange carries the decision and whether storage needs an event.
@@ -133,4 +137,20 @@ type ProjectAssignmentPage struct {
 	NextCursor      string              `json:"next_cursor,omitempty"`
 	Manager         *ProjectManager     `json:"manager,omitempty"`
 	ManagerSettings *LeaderSettings     `json:"manager_settings,omitempty"`
+}
+
+type ProjectSortMove struct {
+	SubjectKind string           `json:"subject_kind"`
+	SubjectID   ProjectSubjectID `json:"subject_id"`
+	Title       string           `json:"title,omitempty"`
+	From        ProjectID        `json:"from"`
+	To          ProjectID        `json:"to"`
+	RuleID      ProjectRuleID    `json:"rule_id,omitempty"`
+	Reason      string           `json:"reason"`
+}
+
+type ProjectSortResult struct {
+	Scanned int               `json:"scanned"`
+	Moved   int               `json:"moved"`
+	Moves   []ProjectSortMove `json:"moves"`
 }

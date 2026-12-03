@@ -18,6 +18,7 @@ import (
 
 type projectStore interface {
 	InitializeProjectTree(context.Context, string, string) error
+	RegisterObservedSession(context.Context, proto.Session, sessiontree.NodeKey) (bool, error)
 	ProjectTreeRoot(context.Context) (sessiontree.NodeKey, error)
 	UnsortedProjectManager(context.Context) (string, error)
 	SaveProjectRouting(context.Context, string, string, any, bool, bool,

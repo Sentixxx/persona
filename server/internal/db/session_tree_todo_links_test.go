@@ -127,6 +127,11 @@ func TestMigrateSessionTreeTodoBindings(t *testing.T) {
 		WHERE table_name = 'session_tree_nodes' AND column_name = 'todo_id')`).Scan(&hasColumn); err != nil || hasColumn {
 		t.Fatalf("todo_id column still present = %v, %v", hasColumn, err)
 	}
+	// The live reader expects the current schema. Check the migration's own
+	// results above before upgrading the rest of the manager tables.
+	if err := d.migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
 	if got, err := d.SessionTreeGet(ctx, "box", "with"); err != nil || got == nil || got.TodoID != "bound" {
 		t.Fatalf("migrated node = %+v, %v", got, err)
 	}

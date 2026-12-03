@@ -31,6 +31,8 @@ const ControlPlaneUsage = PoolUsage + `
                            inspect and set default pool bindings (chat, agent, triage, supervise)
   personad tree list|show|root|spawn|state|config|reparent|cancel …
                            manage unified Project / Session Tree nodes and sub-issues
+  personad projects sort-all [--dry-run]
+                           preview or apply Project sorting rules
   personad todo list|show|add|done|reopen …
                            manage todos and supervision items`
 

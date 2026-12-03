@@ -113,7 +113,7 @@ func (s *Service) ensureLegacySubagentsLoaded(ctx context.Context) {
 			treeOK = false
 		} else {
 			for _, n := range nodes {
-				if n.ParentSessionID == "" || n.MachineID == "" || n.SessionID == "" {
+				if n.Observed || n.ParentSessionID == "" || n.MachineID == "" || n.SessionID == "" {
 					continue
 				}
 				link := subagentLink{

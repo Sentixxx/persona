@@ -168,6 +168,8 @@ func main() {
 		err = hubcli.Binding(ctx, os.Args[2:], os.Stdout)
 	case "tree":
 		err = hubcli.Tree(ctx, os.Args[2:], os.Stdout)
+	case "projects":
+		err = hubcli.Projects(ctx, os.Args[2:], os.Stdout)
 	case "todo":
 		err = hubcli.Todo(ctx, os.Args[2:], os.Stdout)
 	case "agent":

@@ -24,7 +24,7 @@ const sessionTreeCols = `machine_id, session_id, parent_machine, parent_session,
 	artifact_summary, hibernated, hibernating, hibernated_at, resume_handle, runtime_machine,
 	retry_count, retry_after, retry_anchor, last_error, last_error_kind, final_failure_notified,
 	handover_artifact, handover_pending, handover_count, predecessor_ref, successor_ref,
-	created_at, updated_at`
+	created_at, updated_at, observed, observed_activity_at`
 
 // sessionTreeTodoLinkKind is the task_links kind of a SessionTree node bound to a To-do: the To-do is the task, the node
 // (machine_id/session_id) its external_ref, delivering the work. task_links is the one store of the binding; a node's
@@ -69,7 +69,7 @@ func scanSessionTreeNode(row pgx.Row) (proto.SessionTreeNode, bool, error) {
 	var n proto.SessionTreeNode
 	var kind, state, wsMode string
 	var dirsJSON []byte
-	var hibernatedAt, retryAfter *time.Time
+	var hibernatedAt, retryAfter, observedActivityAt *time.Time
 	var predRef, succRef string
 	err := row.Scan(
 		&n.MachineID, &n.SessionID, &n.ParentMachineID, &n.ParentSessionID, &n.RootMachineID, &n.RootSessionID,
@@ -80,7 +80,7 @@ func scanSessionTreeNode(row pgx.Row) (proto.SessionTreeNode, bool, error) {
 		&n.ArtifactSummary, &n.Hibernated, &n.Hibernating, &hibernatedAt, &n.ResumeHandle, &n.RuntimeMachine,
 		&n.RetryCount, &retryAfter, &n.RetryAnchor, &n.LastError, &n.LastErrorKind, &n.FinalFailureNotified,
 		&n.HandoverArtifact, &n.HandoverPending, &n.HandoverCount, &predRef, &succRef,
-		&n.CreatedAt, &n.UpdatedAt,
+		&n.CreatedAt, &n.UpdatedAt, &n.Observed, &observedActivityAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return proto.SessionTreeNode{}, false, nil
@@ -92,6 +92,9 @@ func scanSessionTreeNode(row pgx.Row) (proto.SessionTreeNode, bool, error) {
 		if err := json.Unmarshal(dirsJSON, &n.Directories); err != nil {
 			return proto.SessionTreeNode{}, false, fmt.Errorf("decode session directories: %w", err)
 		}
+	}
+	if observedActivityAt != nil {
+		n.ObservedActivityAt = observedActivityAt.UTC()
 	}
 	if hibernatedAt != nil {
 		n.HibernatedAt = hibernatedAt.UTC()
@@ -691,7 +694,7 @@ func (d *DB) SessionTreeCancelSubtree(ctx context.Context, req proto.SessionTree
 			if n.Workspace.Mode == proto.WorkspaceModeIsolatedWorktree && n.Workspace.Path != "" {
 				res.PreservedWorktrees = append(res.PreservedWorktrees, n.Workspace)
 			}
-			if n.State.Terminal() {
+			if n.Observed || n.State.Terminal() {
 				continue
 			}
 			if _, err := tx.Exec(ctx, `UPDATE session_tree_nodes

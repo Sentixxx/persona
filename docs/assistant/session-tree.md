@@ -66,6 +66,20 @@ The runtime distinguishes logically active nodes (`state` non-terminal) from liv
 - Requests a snapshot covering **State**, **Decisions**, **Open Children**, and **Next Steps**. Automatic completion requires the reply to identify the current snapshot request. The prompt uses a stable message ID across retries.
 - `SessionTreeCompleteHandover` saves the snapshot and reserves the predecessor for handover. The snapshot and any recovery notes fit within `handover_budget_bytes` (default `10240`). After the node confirms the predecessor has stopped, one transaction claims the continuation, links lineage, moves existing children, and stores the startup text. A repeated handover returns the same continuation. The continuation starts through the same receipt-tracked launch path.
 
+## Registering existing sessions
+
+The manager records sessions as they publish and backfills saved runtime, conversation, to-do worker, and archive
+history at startup. Registration records topology. It sends no runtime commands, changes no owner filing locks,
+and reserves no launch or hibernation capacity. It does not file existing sessions into Projects; the owner runs
+`sort-all` (preview first with `dry_run`) to apply the ruleset to them. Observed sessions stay outside automatic tree runtime management.
+
+A saved tree parent wins, including an explicit tree spawn or filing. For a missing node or a session still in its
+automatic Unsorted placement, the manager looks for the direct herdr parent, the published subagent parent or thread
+parent, the fleet's recorded A2A, dispatch, or task-spawn link, a recorded asking parent, the runtime's folded or root parent, and the recorded
+to-do supervisor, in that order. It uses the first resolvable relation. A session without one is a standalone root
+in Unsorted, attached only to the hidden Main node. The manager leaves that placement available for a later explicit
+relation. Observed paths can reach the hard tree depth limit even when execution policy allows fewer levels.
+
 ## Project membership and workspace labels
 
 The main Assistant conversation is the hidden root of the [project tree](projects.md). Session views list its

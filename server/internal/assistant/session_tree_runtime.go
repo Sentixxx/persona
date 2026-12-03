@@ -262,7 +262,7 @@ func (s *Service) SessionTreeEvents(parentRef, nodeRef proto.EntityRef) []proto.
 // so upstream fleet_fold folds child nodes under their parent (and unfolds detached roots)
 // without custom snapshot.md sections.
 func (s *Service) syncSessionTreeFoldLink(node proto.SessionTreeNode) {
-	if node.MachineID == "" || node.SessionID == "" {
+	if node.Observed || node.MachineID == "" || node.SessionID == "" {
 		return
 	}
 	s.fleet.subagentsMu.Lock()
@@ -774,6 +774,9 @@ func (s *Service) resumeSessionTreeNode(ctx context.Context, key sessiontree.Nod
 	if err != nil || node == nil {
 		return proto.SessionTreeNode{}, cmp.Or(err, sessiontree.ErrNodeNotFound)
 	}
+	if node.Observed {
+		return proto.SessionTreeNode{}, sessiontree.ErrInvalidState
+	}
 	if node.Kind == proto.SessionTreeKindProject {
 		return s.resumeProjectManager(ctx, *node)
 	}
@@ -879,7 +882,7 @@ func (s *Service) sessionTreeLiveSession(ctx context.Context, machine, sid strin
 
 func (s *Service) sessionTreeTurnSettled(ctx context.Context, machine, sid string) {
 	node, err := s.findSessionTreeNode(ctx, machine, sid)
-	if err != nil || node == nil || node.State.Terminal() || node.Hibernated || node.Hibernating {
+	if err != nil || node == nil || node.Observed || node.State.Terminal() || node.Hibernated || node.Hibernating {
 		return
 	}
 	if node.Depth == 0 {
@@ -1119,7 +1122,7 @@ func (s *Service) RunSessionTreeHandoverPass(ctx context.Context) int {
 	requested := 0
 	for _, n := range all {
 		kids := openChildrenByParent[sessiontree.KeyOf(n)]
-		if len(kids) == 0 || sessiontree.IsProjectSessionID(n.SessionID) {
+		if len(kids) == 0 || n.Observed || sessiontree.IsProjectSessionID(n.SessionID) {
 			continue
 		}
 		handle := cmp.Or(n.ResumeHandle, n.SessionID)

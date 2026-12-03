@@ -41,6 +41,7 @@ import { conversationTitle } from "../assistant/conversations";
 import { Empty, Tag } from "../assistant/parts";
 import { Pill } from "../settings/SettingsParts";
 import { MemberRow, type ResolvedSubject } from "./MemberRow";
+import { UnsortedRows, SortAllProjectsButton } from "./UnsortedRows";
 import { LeaderSettingsDialog, ProjectFormDialog } from "./ProjectFormDialog";
 import { statusLabel, statusTone } from "./ProjectsListView";
 import {
@@ -926,6 +927,7 @@ export function UnsortedView({
           items: prev[assignment.subject_kind].items.filter((x) => assignmentKey(x) !== key),
         },
       }));
+      void load();
       const target = projects.find((p) => p.id === targetProjectId);
       toast(
         targetProjectId
@@ -988,7 +990,10 @@ export function UnsortedView({
 
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
         <div className="mx-auto max-w-[820px] space-y-5 px-4 py-6 sm:px-6">
-          <p className="text-[13px] leading-relaxed text-ink-2">{t("projects.unsorted_page_hint")}</p>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="text-[13px] leading-relaxed text-ink-2">{t("projects.unsorted_page_hint")}</p>
+            <SortAllProjectsButton projects={projects} onSorted={() => void load()} />
+          </div>
           {leader.manager && (
             <LeaderSection
               id="unsorted"
@@ -1050,23 +1055,13 @@ export function UnsortedView({
                   </Empty>
                 ) : (
                   <>
-                    {visible.length > 0 && (
-                      <div className="divide-y divide-line">
-                        {visible.map((a) => {
-                          const key = assignmentKey(a);
-                          return (
-                            <MemberRow
-                              key={key}
-                              assignment={a}
-                              projects={projects}
-                              busy={movingKey === key}
-                              onMove={(row, targetId) => void handleMove(row, targetId)}
-                              resolvedOverride={initialData?.resolvedMap?.[key]}
-                            />
-                          );
-                        })}
-                      </div>
-                    )}
+                    <UnsortedRows
+                      items={visible}
+                      projects={projects}
+                      movingKey={movingKey}
+                      onMove={(row, targetId) => void handleMove(row, targetId)}
+                      resolvedMap={initialData?.resolvedMap}
+                    />
                     {activeHasMore && (
                       <div className={cx("px-4 py-3 text-center", visible.length > 0 && "border-t border-line")}>
                         <Button size="sm" tone="quiet" busy={activeLoadingMore} onClick={() => void loadMoreActive()}>

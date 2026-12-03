@@ -448,6 +448,58 @@ describe("Project detail page and Move-to assignment API", () => {
     expect(host.querySelector('[data-member-row="todo:todo-unsorted-2"]')).not.toBeNull();
   });
 
+  it("expands related sessions, groups older roots, and confirms a sorting preview", async () => {
+    const session = (id: string, title: string): ProjectAssignment => ({
+      subject_kind: "session",
+      subject_id: JSON.stringify(["computer", id]),
+      project_id: "",
+      state: "unassigned",
+      source: "",
+      locked: false,
+      confidence: 0,
+      updated_at: "2026-12-01T12:00:00Z",
+      title,
+    });
+    const current = { ...session("parent", "Current work"), children: [session("child", "Related work")] };
+    const older = { ...session("older", "Finished work"), older: true };
+    const moves = [{ subject_kind: "session", subject_id: current.subject_id, title: current.title, from: "", to: "persona-web" }];
+    const requests: boolean[] = [];
+    vi.stubGlobal("fetch", vi.fn((input: string, init?: RequestInit) => {
+      const url = new URL(input, "http://hub.example.com");
+      if (url.pathname === "/api/v1/projects") return jsonResponse({ projects: SAMPLE_PROJECTS });
+      if (url.pathname === "/api/v1/projects/unsorted") {
+        const sessions = url.searchParams.get("kind") === "session";
+        return jsonResponse({ assignments: sessions ? (requests.includes(false) ? [older] : [current, older]) : [] });
+      }
+      if (url.pathname === "/api/v1/projects/sort-all") {
+        requests.push(JSON.parse(String(init?.body)).dry_run);
+        return jsonResponse({ scanned: 2, moved: 1, moves });
+      }
+      return jsonResponse({});
+    }));
+    act(() => root.render(<ProjectsPage id="unsorted" onToggleSidebar={() => {}} />));
+    await flush();
+
+    expect(host.textContent).not.toContain("Related work");
+    const expand = host.querySelector<HTMLButtonElement>('button[aria-expanded="false"][aria-label]')!;
+    act(() => expand.click());
+    expect(expand.getAttribute("aria-expanded")).toBe("true");
+    expect(host.textContent).toContain("Related work");
+    expect(host.querySelector("details")?.open).toBe(false);
+    expect(host.querySelector("summary")?.textContent).toContain(t("projects.unsorted_older"));
+
+    const sort = [...host.querySelectorAll("button")].find((button) => button.textContent === t("projects.sort_all"))!;
+    act(() => sort.click());
+    await flush();
+    expect(requests).toEqual([true]);
+    expect(document.body.textContent).toContain(t("projects.sort_all_counts", { scanned: 2, moved: 1 }));
+    const applyMoves = [...document.body.querySelectorAll("button")].find((button) => button.textContent === t("projects.sort_all_confirm"))!;
+    act(() => applyMoves.click());
+    await flush();
+    expect(requests).toEqual([true, false]);
+    expect(host.textContent).not.toContain("Current work");
+  });
+
   it("keeps Load more visible after filing the last loaded row while next_cursor remains", async () => {
     const fetchMock = vi.fn((input: string, init?: RequestInit) => {
       const url = new URL(input, "http://hub.example.com");

@@ -376,7 +376,7 @@ func (b *sessionTreeBook) SessionTreeCancelSubtree(_ context.Context, req proto.
 		if n.Workspace.Mode == proto.WorkspaceModeIsolatedWorktree && n.Workspace.Path != "" {
 			res.PreservedWorktrees = append(res.PreservedWorktrees, n.Workspace)
 		}
-		if n.State.Terminal() {
+		if n.Observed || n.State.Terminal() {
 			continue
 		}
 		n.State = proto.SessionTreeStateCanceled

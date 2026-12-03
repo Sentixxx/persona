@@ -45,7 +45,7 @@ func (b *sessionTreeBook) SessionTreeObserveRegisteredSessions(_ context.Context
 	for _, session := range live {
 		key := sessiontree.NodeKey{MachineID: machine, SessionID: session}
 		n, ok := b.nodes[key]
-		if ok && n.Hibernated && !n.Hibernating && n.ResumeHandle == "" && !n.State.Terminal() && !sessiontree.IsProjectSessionID(n.SessionID) {
+		if ok && !n.Observed && n.Hibernated && !n.Hibernating && n.ResumeHandle == "" && !n.State.Terminal() && !sessiontree.IsProjectSessionID(n.SessionID) {
 			n.Hibernated, n.ResumeHandle, n.UpdatedAt = false, session, time.Now().UTC()
 			b.nodes[key] = n
 		}

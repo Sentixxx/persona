@@ -80,6 +80,14 @@ func (b *projectBook) ProjectSessionAttributes(_ context.Context, ids []string) 
 }
 
 func (b *projectBook) ProjectSubjectIDs(_ context.Context, kind, after string, limit int) ([]string, error) {
+	return b.projectSubjectIDs(kind, after, limit, false)
+}
+
+func (b *projectBook) ProjectUnsortedSubjectIDs(_ context.Context, kind, after string, limit int) ([]string, error) {
+	return b.projectSubjectIDs(kind, after, limit, true)
+}
+
+func (b *projectBook) projectSubjectIDs(kind, after string, limit int, includeLocked bool) ([]string, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	var ids []string
@@ -91,7 +99,7 @@ func (b *projectBook) ProjectSubjectIDs(_ context.Context, kind, after string, l
 		}
 	}
 	for k, a := range b.assignments {
-		if k[0] == kind && k[1] > after && !a.Locked {
+		if k[0] == kind && k[1] > after && (includeLocked || !a.Locked) {
 			ids = append(ids, k[1])
 		}
 	}
