@@ -1,5 +1,14 @@
 # Lessons: Claude Code, Codex, and herdr
 
+## `caps.remote_agent` belongs to a connection, and it only latches
+
+The node marks every session a `remote_agent` connection lists as remote and never clears the mark (it is OR-persisted
+in the node's session table). Declaring it on a runtime id that also serves local conversations, such as the shared
+`agy` companion, would move those conversations to the remote posture for good: no local environment, no command
+gate, no Inbox. Run a remote agent as its own instance with its own runtime id, launcher, session prefix and agy
+config directory (the latch is keyed by session id, and a shared directory lists the same conversations in both), and
+let it fail closed before hello when the CLI cannot reach the remote backend (`docs/integrations/runtimes.md`, "Antigravity remote agents").
+
 ## A socket blip must not drop a Claude pane the process still names (#20471)
 
 Orca's control socket can vanish while the claude process and its terminal keep running. A tolerant refresh that
