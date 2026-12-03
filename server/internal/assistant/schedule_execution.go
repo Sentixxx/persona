@@ -418,7 +418,7 @@ func taskEditConfig(t Task) Task {
 	t.RunMachineID, t.RunSessionID, t.RunLauncher, t.RunExecution = "", "", "", nil
 	t.LastRun, t.StatusRun = time.Time{}, time.Time{}
 	t.LastSessionID, t.LastStatus, t.LastError = "", "", ""
-	t.TodoProgress, t.StateNote = nil, nil
+	t.TodoProgress, t.StateNote, t.SignalMarks = nil, nil, nil
 	t.clearSkip() // a skip can be armed or consumed while a configuration edit is being validated
 	if t.Repeat == repeatInterval {
 		t.At = time.Time{} // due runs advance At; ArmedAt records a deliberate retime
@@ -459,6 +459,7 @@ func mergeTaskEditRuntime(task *Task, before, current Task) error {
 	task.LastRun, task.StatusRun = current.LastRun, current.StatusRun
 	task.LastSessionID, task.LastStatus, task.LastError = current.LastSessionID, current.LastStatus, current.LastError
 	task.TodoProgress = current.TodoProgress
+	task.SignalMarks = task.keepSignalMarks(current.SignalMarks)
 	if before.Repeat == repeatInterval && task.Repeat == repeatInterval && task.EveryMinutes == before.EveryMinutes &&
 		task.ArmedAt.Equal(before.ArmedAt) && task.Enabled == before.Enabled && !current.At.Equal(before.At) {
 		task.At = current.At
@@ -593,6 +594,10 @@ func (s *Service) taskRunSnapshot(ctx context.Context, t Task) (Task, taskRunMod
 
 // Only explicit pre-delivery refusals permit starting a replacement conversation.
 func taskConversationUnavailable(err error, id string) bool {
+	var refusal *rpc.Error
+	if errors.As(err, &refusal) && refusal.Code == codeConversationDeleted {
+		return true // the manager checks the tombstone before dispatch
+	}
 	text := err.Error()
 	return text == "conversation "+id+" is gone" ||
 		text == "task execution context differs from this conversation; start a new conversation" ||

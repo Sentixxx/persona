@@ -1099,6 +1099,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		ServiceTier      string                        `json:"service_tier"`
 		Ultracode        *bool                         `json:"ultracode"`
 		TaskAttachments  string                        `json:"task_attachments"`
+		TreeSessionID    *string                       `json:"tree_session_id"`
 		TaskInstructions string                        `json:"task_instructions"`
 		Goal             string                        `json:"goal"` // session.start: a /goal typed after the first message is in (startgoal.go)
 		DismissLost      bool                          `json:"dismiss_lost"`
@@ -1933,6 +1934,9 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 	case "session.start.options":
 		return n.workSessionOptions(ctx, p.Name, p.ConfiguredAgent, p.Host, p.Configured, true)
 	case "session.start", devicewire.MethodStartWorkSession:
+		if p.TreeSessionID != nil {
+			ctx = context.WithValue(ctx, treeSessionKey{}, *p.TreeSessionID)
+		}
 		var modelAliases *proto.ModelAliases
 		if err := p.ModelAliases.Validate(); err != nil {
 			return nil, err

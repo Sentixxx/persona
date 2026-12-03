@@ -65,9 +65,15 @@ const (
 	DeviceSessionSendOnce = "session.send_once"
 	// DeviceChannelStart is a node-scoped once-only guard for a plugin channel's
 	// first turn. An empty request opens a replay window before the manager pins it.
-	DeviceChannelStart     = "assistant.channel_start"
-	CodeChannelStartEpoch  = "channel_start_epoch_changed"
-	CodeChannelSendInDoubt = "channel_send_in_doubt"
+	DeviceChannelStart             = "assistant.channel_start"
+	CodeChannelStartEpoch          = "channel_start_epoch_changed"
+	CodeChannelSendInDoubt         = "channel_send_in_doubt"
+	CodeChannelSendRefused         = "channel_send_refused"
+	CodeChannelSendReceiptConflict = "channel_send_receipt_conflict"
+
+	// Forge session deliveries use these receipt prefixes in the hub's send-once ledger.
+	ForgeLegacyReceiptPrefix = "forge-"
+	ForgeScopedReceiptPrefix = "forge-v2-"
 
 	// ClarificationProofParam carries an opaque, one-time hub- or extension-manager-issued proof on
 	// session.send_once. ClarificationInteractionParam binds it to the prepared card. Both are stripped

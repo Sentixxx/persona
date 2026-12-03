@@ -1,10 +1,12 @@
 package node
 
 import (
+	"context"
 	"path/filepath"
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/compat"
+	"github.com/nwverse/persona/server/internal/nodeclient"
 )
 
 // An Agent the node starts runs in a pane, with its engine's environment and not the node's: herdr's server keeps the
@@ -93,7 +95,7 @@ func (n *Node) agentCommandWithOpGuard(cmd string, q func(string) string, opGuar
 
 // agentUnsetNames are the variables agentCommand unsets in the sh family: the assistant's, then a start tab's startup ones.
 func agentUnsetNames() []string {
-	return append(assistantOnlyEnvNames(), startupOnlyEnv...)
+	return append(append(assistantOnlyEnvNames(), startupOnlyEnv...), nodeclient.TreeSessionEnv)
 }
 
 // agentStartCommand is agentCommand for a command that may go into a start file. On Windows the outer pane is
@@ -101,4 +103,20 @@ func agentUnsetNames() []string {
 // macOS and Linux. herdr's separate resume_argv path keeps using agentCommand with the pane's own shell.
 func (n *Node) agentStartCommand(cmd string, q func(string) string, shells ...string) string {
 	return n.agentCommandWithOpGuard(cmd, q, !powerShellPane(shells...), startCommandShells(shells)...)
+}
+
+type treeSessionKey struct{}
+
+// treeAgentStartCommand passes the tree session as a hint on terminal launches.
+// Claude can use its new session ID when the manager did not name one in advance.
+func (n *Node) treeAgentStartCommand(ctx context.Context, cmd, newSession string, q func(string) string, shells ...string) string {
+	if treeSession, inTree := ctx.Value(treeSessionKey{}).(string); inTree && takesAssign(startCommandShells(shells)...) {
+		if treeSession == "" {
+			treeSession = newSession
+		}
+		if treeSession != "" {
+			cmd = nodeclient.TreeSessionEnv + "=" + q(treeSession) + " " + cmd
+		}
+	}
+	return n.agentStartCommand(cmd, q, shells...)
 }

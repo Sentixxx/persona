@@ -1,0 +1,12 @@
+{
+  "this_write": "this outbound write",
+  "denied_policy": "The hub's outbound gate blocked {action}: session {session} on {machine} is in a session tree whose policy does not allow outbound writes, and a child session can never regain a permission its parent withholds. Do the work without writing outside, or ask the owner to allow outbound for that session.",
+  "denied_unverified": "The hub's outbound gate blocked {action}: it could not read this session's session-tree policy, so it cannot tell whether outbound writes are allowed. Try again later or ask the owner.",
+  "denied_secret": "The hub's outbound gate blocked {action}: the content contains what looks like a {kind}. Secrets never leave the hub. Remove it and send again.",
+  "kind_private_key": "private key",
+  "kind_github_token": "GitHub token",
+  "kind_api_key": "API key",
+  "kind_aws_access_key": "AWS access key",
+  "kind_bearer_token": "bearer token in an Authorization header",
+  "kind_known_secret": "secret the hub holds"
+}

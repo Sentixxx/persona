@@ -93,6 +93,8 @@ func (h *Manager) callConnector(ctx context.Context, by asker, name string, args
 			ctx = connector.WithCallContext(ctx, connector.CallContext{ConversationID: by.session})
 		}
 	}
+	// The outbound gate reads the calling session's tree policy (outbound_gate.go).
+	ctx = withCaller(ctx, by)
 	if inSpace(h.askerCwd(by)) { // a space conversation's writes: on the phone each time (hubglue.go inSpace)
 		ctx = connector.ConfirmEach(ctx)
 	}
@@ -681,6 +683,7 @@ func (h *Manager) registerConnectors() {
 			h.logf("larksync connector: %v", err)
 		}
 	}
+	h.registerForgeConnectors()
 	// Messages (imessage) is registered once the extensions are there: its Mac is the extension's, else manager.json's
 	// (applyIMessage, startConnectors).
 }

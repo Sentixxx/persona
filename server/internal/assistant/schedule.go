@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/routinesignal"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
@@ -24,6 +25,7 @@ import (
 	"github.com/nwverse/persona/server/internal/modapi"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // What the assistant does on its own (docs/assistant/assistant.md "Scheduled tasks") is one list of tasks, each with a schedule:
@@ -97,8 +99,12 @@ type Task struct {
 	// Report: a daily report (a dot's, docs/assistant/north-star.md "Daily briefing"): its runs open with the north
 	// star's lines. Set with schedule_routine's report or in the body of PUT /api/v1/assistant/tasks/{id}; a change
 	// that leaves it out keeps it.
-	Report bool          `json:"report,omitempty"`
-	RunIf  *routineCheck `json:"run_if,omitempty"`
+	Report        bool                                 `json:"report,omitempty"`
+	RunIf         *routineCheck                        `json:"run_if,omitempty"`
+	Signals       []string                             `json:"signals,omitempty"`
+	SignalMarks   map[string]routinesignal.Observation `json:"signal_marks,omitempty"` // hub-owned observations
+	mergedPrompts []prompts.RoutinePrompt
+	signalLang    i18n.Lang
 	// factsText is the run's facts as the model is given them (briefing.go); set on the copy a run is made from, never stored.
 	factsText string
 	// Contributions belong to this run snapshot and never enter the stored routine.
@@ -1296,6 +1302,7 @@ func (s *Service) toolScheduleRoutine(ctx context.Context, machine, self string,
 		Inbox        *string         `json:"inbox"`  // left out: a new routine puts nothing in the Inbox, an existing one keeps its setting
 		Until        json.RawMessage `json:"until"`
 		RunIf        json.RawMessage `json:"run_if"`
+		Signals      json.RawMessage `json:"signals"`
 		// The task's own model configuration (schedule_model.go): nil leaves it as it is, "" clears that part.
 		Launcher *string         `json:"launcher"`
 		Model    *string         `json:"model"`
@@ -1315,6 +1322,15 @@ func (s *Service) toolScheduleRoutine(ctx context.Context, machine, self string,
 	runIf, err := parseRoutineCheck(a.RunIf)
 	if err != nil {
 		return "", err
+	}
+	var signals []string
+	if a.Signals != nil {
+		if err := json.Unmarshal(a.Signals, &signals); err != nil {
+			return "", err
+		}
+		if err := checkRoutineSignals(signals); err != nil {
+			return "", err
+		}
 	}
 	a.Cron = strings.TrimSpace(a.Cron)
 	if a.Cron != "" && (a.Time != "" || a.Weekdays != nil) {
@@ -1382,7 +1398,7 @@ func (s *Service) toolScheduleRoutine(ctx context.Context, machine, self string,
 	}
 	needsOwn := hasTaskModel(a.Launcher, a.Model, a.Effort)
 	changesRun := needsOwn || a.Time != "" || a.Weekdays != nil || a.Cron != "" || a.Until != nil ||
-		a.FreshEachRun != nil || a.Push != nil || a.Inbox != nil || a.Report != nil || a.RunIf != nil || a.TodoID != nil || a.PageID != nil || hasDelivery
+		a.FreshEachRun != nil || a.Push != nil || a.Inbox != nil || a.Report != nil || a.RunIf != nil || a.Signals != nil || a.TodoID != nil || a.PageID != nil || hasDelivery
 	title := strings.TrimSpace(a.Title)
 	requiresOwner := func(t Task) bool {
 		enables := a.Enabled != nil && *a.Enabled && !t.Enabled
@@ -1506,6 +1522,9 @@ func (s *Service) toolScheduleRoutine(ctx context.Context, machine, self string,
 	}
 	if len(a.RunIf) != 0 {
 		t.RunIf = runIf
+	}
+	if a.Signals != nil {
+		t.setSignals(signals)
 	}
 	if a.FreshEachRun != nil {
 		t.FreshEachRun = *a.FreshEachRun
@@ -1695,6 +1714,9 @@ func checkTask(t *Task, now time.Time) error {
 		t.Cron, t.Time, t.Weekdays, t.At, t.EveryMinutes = r.expr, "", nil, time.Time{}, 0
 	default:
 		return fmt.Errorf("unknown repeat %q (once / daily / interval / cron)", t.Repeat)
+	}
+	if err := checkRoutineSignals(t.Signals); err != nil {
+		return err
 	}
 	if err := checkPush(t.Push); err != nil {
 		return err
@@ -2089,11 +2111,15 @@ func (s *Service) runDue(ctx context.Context, now time.Time) {
 		s.snapshotOld()
 	}
 	s.broadcastSchedule()
+	groups, merged := groupDueRoutines(due)
 	for _, d := range due {
+		if merged[d.t.ID] {
+			continue
+		}
 		sc.inflight.Add(1)
 		go func() {
 			defer sc.inflight.Done()
-			_, _ = s.runTask(d.t, d.due, now, false, false)
+			_, _ = s.runTask(d.t, d.due, now, false, false, groups[d.t.ID]...)
 		}()
 	}
 }
@@ -2239,7 +2265,20 @@ func taskMessageSource(t Task) *proto.MessageSource {
 	return &proto.MessageSource{Kind: kind, ConversationID: t.SessionID, Title: t.label(), Push: t.Push, ScheduleRunID: t.promptRunID}
 }
 
-func (s *Service) runTask(t Task, due, now time.Time, manual, retried bool) (proto.Session, error) {
+func (s *Service) runTask(t Task, due, now time.Time, manual, retried bool, members ...dueTask) (proto.Session, error) {
+	var target string
+	var group []dueTask
+	if len(members) > 0 {
+		target = t.routineCoalesceTarget()
+		defer func() {
+			for _, member := range group {
+				s.sched.end(member.t.ID)
+			}
+			for _, member := range members {
+				_, _ = s.runTask(member.t, member.due, now, false, false)
+			}
+		}()
+	}
 	policy := taskExecutionPolicyOf(s.hello(context.Background()))
 	ctx := devicewire.WithTaskExecutionWait(devicewire.WithTaskExecutionEvidence(context.Background()))
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute+policy.wait)
@@ -2330,8 +2369,49 @@ func (s *Service) runTask(t Task, due, now time.Time, manual, retried bool) (pro
 		s.logf("task %s: %s is a quiet task's conversation; running in its own", t.ID, short(t.SessionID))
 		t.SessionID = ""
 	}
+	var markSignalsDelivered func()
+	signals := !manual && !retried && t.Repeat != repeatOnce && len(t.Signals) > 0
+	signalSkipped := func() {
+		run.Status, run.Error, run.ConditionSkipped = runSkipped, i18n.T(s.lang(ctx), "assistant-schedule.signal_skipped"), true
+		s.recordRun(run)
+	}
+	grantBasis := t.runGrantBasis
+	if signals {
+		if len(members) > 0 && target == t.routineCoalesceTarget() {
+			group, members = s.currentRoutineGroup(ctx, members, target, now, model.override)
+		}
+		proceed, delivered := s.checkRoutineSignals(ctx, &t, group)
+		if !proceed {
+			signalSkipped()
+			s.recordRoutineGroup(group, now, runSkipped, run.Error, false)
+			return proto.Session{}, nil
+		}
+		markSignalsDelivered = delivered
+		if len(group) > 0 {
+			t.runGrantBasis = "" // a shared prompt cannot establish a grant for the primary
+		}
+	}
+	splitGroup := func() bool {
+		if len(group) == 0 {
+			return true
+		}
+		for _, member := range group {
+			s.sched.end(member.t.ID)
+		}
+		members, group = append(members, group...), nil
+		t.mergedPrompts, t.runGrantBasis = nil, grantBasis
+		var proceed bool
+		proceed, markSignalsDelivered = s.checkRoutineSignals(ctx, &t, nil)
+		if !proceed {
+			signalSkipped()
+		}
+		return proceed
+	}
 	if !manual && t.Repeat != repeatOnce { // a one-off is never held back: skipped it would be lost (schedule_ready.go)
 		if err := s.gateRun(ctx, t); err != nil { // not set up yet: skipped, nothing pushed (schedule_ready.go)
+			if !splitGroup() {
+				return proto.Session{}, nil
+			}
 			s.logf("task %s: the main conversation is not ready; skipped", t.ID)
 			return proto.Session{}, s.skipRun(run, err)
 		}
@@ -2344,6 +2424,13 @@ func (s *Service) runTask(t Task, due, now time.Time, manual, retried bool) (pro
 	startRun := func(m *Device) {
 		draftHandedOff = true
 		taskRunCompatibilityEvidence(ctx, &run)
+		if markSignalsDelivered != nil {
+			markSignalsDelivered()
+		}
+		if len(group) > 0 {
+			message := i18n.T(s.lang(ctx), "assistant-schedule.signal_merged", i18n.Args{"title": t.label()})
+			s.recordRoutineGroup(group, now, runSkipped, message, false)
+		}
 		s.startScheduledRun(run, t, m)
 	}
 	if t.Repeat != repeatOnce {
@@ -2378,6 +2465,9 @@ func (s *Service) runTask(t Task, due, now time.Time, manual, retried bool) (pro
 	}
 	isolateScheduledConversation(&t, s.mayBeMainNow(ctx))
 	s.retargetFormerMainTask(ctx, &t, &run)
+	if len(group) > 0 && t.routineCoalesceTarget() != target && !splitGroup() {
+		return proto.Session{}, nil
+	}
 	// A schedule the owner let start some kinds by itself runs each round in a new conversation of its own whose
 	// context leaves out the live snapshot (schedule_grant.go cleanRound): only such a round may use the grant. Not a
 	// retry: it goes on in the round's conversation, which has its earlier work, and its plans ask.
@@ -2385,6 +2475,7 @@ func (s *Service) runTask(t Task, due, now time.Time, manual, retried bool) (pro
 	if t.SessionID != "" {
 		sourceCwd, sourceOK := s.taskSourceCwd(ctx, t)
 		if m, ok := s.device(ctx, t.MachineID); ok && m.Online && sourceOK {
+			// The resume-only send validates the shared destination on the node before accepting its prompt.
 			// A follow-up the assistant scheduled for itself is a turn of that conversation: it keeps the
 			// conversation's launcher like a message from the phone does. On the task's category launcher (Agents
 			// then) it moved the main conversation onto another one (plain claude, not logged in there) for good (#1518).
@@ -2403,7 +2494,7 @@ func (s *Service) runTask(t Task, due, now time.Time, manual, retried bool) (pro
 				}
 				// Offline/no-device and capability-gate errors are pre-dispatch; gone is a resume-only preflight refusal.
 				// A lost RPC answer or closed link says nothing about whether the turn already started.
-				unsent = taskSourceDefinitelyUnsent(err, t.SessionID)
+				unsent = taskSourceDefinitelyUnsent(err, t.SessionID) || len(group) > 0 && nodeDelivered(err) == "none"
 			}
 			if err == nil {
 				run.MachineID, run.SessionID = t.MachineID, t.SessionID
@@ -2415,15 +2506,25 @@ func (s *Service) runTask(t Task, due, now time.Time, manual, retried bool) (pro
 				return proto.Session{MachineID: t.MachineID, SessionID: t.SessionID}, nil
 			}
 			if !unsent {
+				if errors.Is(err, rpc.ErrNotSent) && !splitGroup() {
+					return proto.Session{}, nil
+				}
+				s.recordRoutineGroup(group, now, runFailed, err.Error(), true)
 				return s.failSourceTaskRun(ctx, t, run, err)
 			}
 			s.logf("task %s into %s refused before delivery: %v; using its own conversation", t.ID, t.SessionID, err)
 		}
 		run.ConversationReason = "source_unavailable"
+		if !splitGroup() {
+			return proto.Session{}, nil
+		}
 	}
 	ex, err := s.taskExecution(ctx, t, true, model.effective)
 	run.Execution = &ex
 	if err != nil {
+		if !splitGroup() {
+			return proto.Session{}, nil
+		}
 		return s.failTaskRun(ctx, t, run, err, false)
 	}
 	s.logf("task %s resolved execution: retried=%t launcher=%q model=%q effort=%q task_model=%t task_effort=%t", t.ID, retried,
@@ -2436,6 +2537,9 @@ func (s *Service) runTask(t Task, due, now time.Time, manual, retried bool) (pro
 	if t.Cwd == "" {
 		ex.Cwd, err = s.prepareSpace(ctx, here, t.Space)
 		if err != nil {
+			if !splitGroup() {
+				return proto.Session{}, nil
+			}
 			return s.failTaskRun(ctx, t, run, err, false)
 		}
 		ex.Cwd = s.resolvedTaskCwd(ctx, here, ex.Cwd)
@@ -2457,6 +2561,9 @@ func (s *Service) runTask(t Task, due, now time.Time, manual, retried bool) (pro
 			run.ConversationReason = "execution_changed"
 			s.logf("task %s: the assistant moved off %s, its conversation %s stays there; starting a new one", t.ID, t.RunMachineID, short(t.RunSessionID))
 		case t.Repeat != repeatOnce && s.sessionBusy(ctx, m.ID, t.RunSessionID):
+			if !splitGroup() {
+				return proto.Session{}, nil
+			}
 			s.logf("task %s: its conversation %s is still on the last run; skipped", t.ID, short(t.RunSessionID))
 			run.MachineID, run.SessionID = t.RunMachineID, t.RunSessionID
 			err := s.skipRun(run, errTaskBusy)
@@ -2489,12 +2596,22 @@ func (s *Service) runTask(t Task, due, now time.Time, manual, retried bool) (pro
 				startRun(&m)
 				return proto.Session{MachineID: t.RunMachineID, SessionID: t.RunSessionID}, nil
 			}
-			if !taskConversationUnavailable(err, t.RunSessionID) {
-				return s.failTaskRun(ctx, t, run, err, !preparationFailed && sendUnknown(err))
+			separateFallback := len(group) > 0 && !preparationFailed && (taskSourceDefinitelyUnsent(err, t.RunSessionID) ||
+				nodeDelivered(err) == "none")
+			if !separateFallback && !taskConversationUnavailable(err, t.RunSessionID) {
+				if (preparationFailed || errors.Is(err, rpc.ErrNotSent)) && !splitGroup() {
+					return proto.Session{}, nil
+				}
+				unknown := !preparationFailed && sendUnknown(err)
+				s.recordRoutineGroup(group, now, runFailed, err.Error(), unknown)
+				return s.failTaskRun(ctx, t, run, err, unknown)
 			}
 			run.ConversationReason = "conversation_gone"
 			s.logf("task %s into its conversation %s: %v; starting a new one", t.ID, short(t.RunSessionID), err)
 		}
+	}
+	if !splitGroup() {
+		return proto.Session{}, nil
 	}
 	sp := taskStartParams(t, taskPrompt(t, due, now, loc, manual, kb, false), ex)
 	if clean {
@@ -3387,7 +3504,11 @@ func taskPrompt(t Task, due, now time.Time, loc *time.Location, manual, kb, cont
 	if prefix != "" {
 		return prefix + "\n\n" + prompts.RenderTaskRun(r)
 	}
-	return prompts.RenderTaskRun(r)
+	prompt := prompts.RenderTaskRun(r)
+	if len(t.mergedPrompts) != 0 {
+		return prompts.RenderMergedRoutines(prompts.MergedRoutines{Lang: string(t.signalLang), Primary: prompt, Members: t.mergedPrompts})
+	}
+	return prompt
 }
 
 // lateness for the log: "0.4s".
@@ -3464,6 +3585,7 @@ func (s *Service) tasksView(ctx context.Context, keep func(Task) bool) []Task {
 			t.CanSkipNext = supportsSkip && t.SkipNextAt.After(now)
 		}
 		t.SkipNextZone = "" // only the scheduler needs the zone in which the owner marked the skip
+		t.SignalMarks = nil
 		if t.Repeat == repeatCron {
 			if r, err := parseCron(t.Cron); err == nil {
 				t.CronText = r.text(lang)
@@ -3517,7 +3639,7 @@ func decodeTaskEdit(raw map[string]json.RawMessage, old Task) (Task, error) {
 	fields := map[string]any{
 		"title": old.Title, "prompt": old.Prompt, "repeat": old.Repeat, "enabled": old.Enabled,
 		"at": old.At, "time": old.Time, "weekdays": old.Weekdays, "every_minutes": old.EveryMinutes,
-		"cron": old.Cron, "permission_mode": old.PermissionMode, "session_id": old.SessionID,
+		"cron": old.Cron, "permission_mode": old.PermissionMode, "session_id": old.SessionID, "signals": old.Signals,
 	}
 	for name := range raw {
 		delete(fields, strings.ToLower(name))
@@ -3632,6 +3754,7 @@ func (s *Service) scheduleRoutes() {
 		delete(raw, "run_if")
 		delete(raw, "until") // not a time.Time: "30m" and a local clock time would not unmarshal
 		ignoreTaskStateNote(raw)
+		ignoreSignalMarks(raw)
 		if err := readStructuredTaskPrompt(raw); err != nil {
 			apierr.Write(w, http.StatusBadRequest, err)
 			return
@@ -3651,6 +3774,7 @@ func (s *Service) scheduleRoutes() {
 			t.PromptSelections = true
 		}
 		t.SessionID, t.Push, t.Inbox, t.RunIf, t.Delivery = "", push, inbox, runIf, delivery
+		t.setSignals(in.Signals)
 		if err := editTaskState(&t, in, raw, now); err != nil {
 			writeTaskStateError(w, err)
 			return
@@ -3716,6 +3840,7 @@ func (s *Service) scheduleRoutes() {
 		}
 		delete(raw, "delivery")
 		ignoreTaskStateNote(raw)
+		ignoreSignalMarks(raw)
 		mayBeMain := s.mayBeMainNow(r.Context())
 		sc, err := s.lockedSchedule(r.Context())
 		if err != nil {
@@ -3749,6 +3874,7 @@ func (s *Service) scheduleRoutes() {
 		_, hasCron := raw["cron"]
 		keepLegacyCronRule(old, &in, hasCron)
 		t := editTask(old, in, now)
+		t.setSignals(in.Signals)
 		if _, rich := raw["structured_prompt"]; rich {
 			t.PromptSelections = true
 		}

@@ -111,6 +111,59 @@ single action owner, and uses the existing conversation relay or task activity f
 source version bypasses the automatic legacy task routes. The worker owns its Postgres journal and schedules
 digest work independently of the hub's source collections.
 
+### Outbound gate
+
+Connector actions and the Assistant sends listed below pass `server/internal/outboundgate` (`Gate.CheckAgentWrite`)
+before a connector rule or confirmation card can allow delivery.
+
+- **Session-tree policy.** A session that is a node of a session tree (`server/internal/sessiontree`) may write
+  outward only when its own policy and the policy of every ancestor up to the root have `allow_outbound` set. The gate
+  walks up the parent chain on each call (read only, through the store's `SessionTreeGet`), so the attenuation is
+  monotonic: a child never regains outbound that an ancestor withholds, even if a reparent or config edit leaves its
+  stored policy set. A new root withholds outbound unless its owner allows it (`sessiontree.DefaultRootPolicy`). If the
+  chain cannot be read (a store error, a missing parent, a cycle), the gate refuses the write. Calls with no
+  session or a session outside any tree continue to the connector's own rules.
+- **Trust model.** The operating-system user is the trust boundary for local MCP and CLI calls. Processes under
+  that user can read each other's environments, files and sockets. Session-tree policy, write restrictions,
+  sibling visibility, reports to the parent and user @ grants are guardrails against Agent mistakes. A malicious
+  Agent under the same user can bypass these guardrails.
+- **Caller session.** The gate uses the session ID resolved by the existing MCP or CLI path, including the node's
+  pane-to-session binding. A tree session ID forwarded from the launch environment takes precedence for the tree
+  lookup. If the caller's ID has no exact tree row, the gate looks for the runtime ID saved as a resume handle on
+  that machine. Ancestor links use exact tree IDs. Connector rules apply in the same way on older nodes and on Windows.
+- **Secrets.** The gate scans the model's payload (the arguments as written and decoded JSON strings, with decoded
+  Authorization keys checked alongside scalar values and each string in a header array) for private
+  key blocks, GitHub tokens (`ghp_`, `gho_`, `ghs_`, `ghu_`, `ghr_`, `github_pat_`), `sk-` API keys, AWS access key ids
+  (`AKIA`, `ASIA`), an `Authorization: Bearer` header with a long credential, and the active secrets shared by the
+  Assistant and connector gates, including the hub token. It matches every nonempty active value literally, anywhere
+  in the payload or its decoded JSON strings. Pattern-based detection uses its own format and boundary checks. The
+  refusal identifies the kind of secret and omits its value. A write the user sends themselves
+  (`connector.Registry.Run`, a thread page's reply box) is not scanned.
+
+The refusal is a `declined` tool error that the conversation reads in its own language (`outbound-gate.*` in the hub
+locales). It says which session blocked the write and what to do next.
+
+Where the gate runs, and where the caller comes from:
+
+| Path | Gate | Caller |
+| --- | --- | --- |
+| Connector actions: every connector's writes, including mail, the GitHub module's comments and reviews, and extension connectors | `connector.Registry.call` (gated branch), including a recheck after a confirmation | the MCP or CLI session, pane binding, or tree session from the launch environment |
+| The assistant's `message_send` | `toolMessageSend` and `connectorReply`, including a recheck after a confirmation | the tool call's session |
+| Automatic Inbox replies under a standing authorization | `autoSendSuggestion` and `connectorReply`, with a scan of the final draft before delivery | the item's bound processing session and the tool session when supplied |
+
+These outbound paths have no gate yet. Each needs the item listed before it can have one:
+
+- **An Agent's own shell commands** (`gh pr comment`, `curl`, …) go out from the computer directly. Only the node's
+  PreToolUse hook sees them, and for Agents that hook applies only the computer-use verdicts. Gating them needs the
+  node to fetch the session's effective policy from the hub and check commands that write outward.
+- **The assistant's Feishu CLI gate** (`node/larkgate.go`, `node/gateproxy.go`) knows the session on the node, but
+  the policy lives on the hub. It needs the same policy fetch.
+- **Owner-sent Inbox replies** (`inbox.reply`, `inbox.reply_mail`) and **to-do source reports** (`larkhost.Outbound`)
+  carry no session in their parameters. Their callers are owner- or schedule-driven.
+- **Phone tools** (`phone_*`) send only `{name, args}` to the phone. The phone asks the user before anything leaves it.
+- **Channel sends** go to the owner's own channel, and **A2A** reaches only Persona sessions and paired devices.
+  Neither is an external write.
+
 ## Contract packages
 
 The parts (the hub, the managers, the node on each computer, extensions) talk only through contracts, and the Go packages that define them hold only types, constants and trivial pure helpers:

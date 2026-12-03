@@ -1,0 +1,8 @@
+{
+  "$schema": "../../../../schema/module.schema.json",
+  "id": "forgecli",
+  "api": 1,
+  "origin": "builtin",
+  "title": "Forge CLI",
+  "feature": "module.forgecli"
+}

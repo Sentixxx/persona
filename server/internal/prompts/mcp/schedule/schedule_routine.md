@@ -1,6 +1,6 @@
-Create a recurring routine, or pass `id` from list_followups to edit supplied fields. `enabled: false` pauses it. Use `time` (with optional `weekdays`) or 5-field `cron` in the user's zone (at least 5m apart; aliases, 0/7=Sun, Vixie day OR; no seconds/@every/TZ=; check reply's next runs). `until` needs RFC 3339 or relative duration.
+Create recurring work or edit supplied fields by `id` (from list_followups). Get owner consent. `enabled: false` pauses. Use `time`/`weekdays` or 5-field `cron` in the user's zone (≥5m apart; aliases, 0/7=Sun, Vixie day OR; no seconds/@every/TZ=). Check the returned next runs.
 
-Runs inherit Main chat's launcher/model/effort (omit to keep; empty launcher resets). Permission mode is the user's. `fresh_each_run: true` starts a new chat per run with its state note. For a supervised to-do, pass `todo_id` (omit keeps; "" clears; Persona checks real progress from run 2 and asks on stalls). For a dashboard page you write, pass `page_id` (one routine/page, immutable, >=60m apart, never pushes or posts to Inbox, no report/todo_id; held on draft until Keep, data-only grant on kept page). Get owner consent before creating or changing recurring work.{{template "shared/mcp_language" .}}
+Runs inherit Main chat's launcher/model/effort. The user sets permissions. `fresh_each_run` starts a new chat with its state note. For `todo_id`, Persona checks progress from run 2 and asks on stalls. For a writable `page_id`, wait for Keep on a draft; a kept page grants data access only.{{template "shared/mcp_language" .}}
 
 ```json
 {
@@ -8,11 +8,11 @@ Runs inherit Main chat's launcher/model/effort (omit to keep; empty launcher res
   "properties": {
     "todo_id": {
       "type": "string",
-      "description": "supervised to-do this routine advances"
+      "description": "supervised to-do to advance; omit keeps, empty clears"
     },
     "page_id": {
       "type": "string",
-      "description": "pg_ dashboard page to refresh (immutable, <=1/hour, no push/inbox/report/todo_id)"
+      "description": "pg_ dashboard page (one routine, immutable, <=1/hour, no push/inbox/report/todo_id)"
     },
     "fresh_each_run": { "type": "boolean" },
     "id": {
@@ -21,7 +21,7 @@ Runs inherit Main chat's launcher/model/effort (omit to keep; empty launcher res
     },
     "title": {
       "type": "string",
-      "description": "short name shown in the app, e.g. 早报"
+      "description": "short display name"
     },
     "prompt": {
       "type": "string",
@@ -71,6 +71,11 @@ Runs inherit Main chat's launcher/model/effort (omit to keep; empty launcher res
       },
       "required": ["command"],
       "additionalProperties": false
+    },
+    "signals": {
+      "type": ["array", "null"],
+      "items": {"type": "string", "enum": ["todo_transitions", "needs_you", "failed", "inbox", "dirty_worktrees"]},
+      "description": "Run when a watched fact changes. Omit to keep, null to clear."
     },
     "until": {
       "type": ["string", "null"],

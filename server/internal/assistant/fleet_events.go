@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/outboundgate"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
@@ -444,6 +445,7 @@ func (s *Service) nodeRequest(ctx context.Context, machine, method string, param
 			// A pane-derived caller can scope policy while preserving the connector's existing dispatch context.
 			VisibilitySessionID    wireids.SessionID `json:"visibility_session_id"`
 			VisibilityUnattributed bool              `json:"visibility_unattributed"`
+			TreeSessionID          wireids.SessionID `json:"tree_session_id"`
 		}
 		if err := json.Unmarshal(params, &p); err != nil {
 			return nil, true, err
@@ -467,6 +469,18 @@ func (s *Service) nodeRequest(ctx context.Context, machine, method string, param
 		if err := s.toolVisibilityRefusal(ctx, visibilityMachine, visibilitySession, p.Name); err != nil {
 			return proto.TextResult(i18n.Localize(err, s.lang(ctx)), true), true, nil
 		}
+		callerMachine, callerSession := machine, p.SessionID
+		if callerSession == "" {
+			callerMachine, callerSession = visibilityMachine, visibilitySession
+		}
+		if treeSession := strings.TrimSpace(p.TreeSessionID.String()); treeSession != "" {
+			treeMachine := machine
+			if caller, ok := ctx.Value(logicalAuthenticatedKey{}).(logicalAuthenticated); ok && caller.current() {
+				treeMachine = caller.PhysicalMachine
+			}
+			callerMachine, callerSession = treeMachine, treeSession
+		}
+		ctx = outboundgate.WithCaller(ctx, outboundgate.NewCaller(s.canonical(callerMachine), callerSession))
 		var callID string
 		_ = json.Unmarshal(p.CallID, &callID)
 		ctx = s.mcpWaitContext(ctx, machine, callID, p.WaitUpdates)

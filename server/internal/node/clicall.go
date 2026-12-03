@@ -397,6 +397,9 @@ func (n *Node) cliCall(ctx context.Context, c net.Conn, req sockRequest) proto.T
 			}
 			params := map[string]any{"name": req.Name, "args": req.Args, "session_id": mcpSID,
 				"assistant": assistant, "guest": guestTools != nil}
+			if req.TreeSessionID != "" {
+				params["tree_session_id"] = req.TreeSessionID
+			}
 			n.putMCPCallerCwd(c, params, session)
 			n.putSourcePermission(c, params, session, req.Name, req.Args)
 			if origin := n.assistantOrigin(session); origin != "" {
@@ -446,6 +449,9 @@ func (n *Node) cliCall(ctx context.Context, c net.Conn, req sockRequest) proto.T
 	}
 	var res proto.ToolResult
 	params := map[string]any{"name": req.Name, "args": req.Args, "session_id": session, "assistant": true}
+	if req.TreeSessionID != "" {
+		params["tree_session_id"] = req.TreeSessionID
+	}
 	n.putMCPCallerCwd(c, params, session)
 	n.putSourcePermission(c, params, session, req.Name, req.Args)
 	if origin := n.assistantOrigin(session); origin != "" {

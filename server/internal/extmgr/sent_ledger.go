@@ -63,6 +63,7 @@ func (h *Manager) newConnectors(rules []connector.Rule) *connector.Registry {
 		}
 	}
 	r.SetSent(h.recordSent)
+	r.SetOutbound(h.outboundGate())
 	return r
 }
 

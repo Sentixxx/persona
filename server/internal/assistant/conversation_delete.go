@@ -168,6 +168,8 @@ func (s *Service) deletedConversation(ctx context.Context, machine, id string) (
 	return deletedConversation{}, false, nil
 }
 
+const codeConversationDeleted = "conversation_deleted"
+
 func (s *Service) conversationAvailable(ctx context.Context, machine, id string) error {
 	if id == "" {
 		return nil
@@ -177,7 +179,7 @@ func (s *Service) conversationAvailable(ctx context.Context, machine, id string)
 		return err
 	}
 	if deleted {
-		return &rpc.Error{Code: "conversation_deleted", Message: i18n.T(s.lang(ctx), "assistant-conversation_delete.deleted")}
+		return &rpc.Error{Code: codeConversationDeleted, Message: i18n.T(s.lang(ctx), "assistant-conversation_delete.deleted")}
 	}
 	return nil
 }
@@ -487,7 +489,7 @@ func (s *Service) conversationIDAvailableLocked(ctx context.Context, id string) 
 			return err
 		}
 		if deleted {
-			return &rpc.Error{Code: "conversation_deleted", Message: i18n.T(s.lang(ctx), "assistant-conversation_delete.deleted")}
+			return &rpc.Error{Code: codeConversationDeleted, Message: i18n.T(s.lang(ctx), "assistant-conversation_delete.deleted")}
 		}
 		return nil
 	}
@@ -496,7 +498,7 @@ func (s *Service) conversationIDAvailableLocked(ctx context.Context, id string) 
 	}
 	for _, row := range s.deletedConversations.rows {
 		if row.ID == id {
-			return &rpc.Error{Code: "conversation_deleted", Message: i18n.T(s.lang(ctx), "assistant-conversation_delete.deleted")}
+			return &rpc.Error{Code: codeConversationDeleted, Message: i18n.T(s.lang(ctx), "assistant-conversation_delete.deleted")}
 		}
 	}
 	return nil

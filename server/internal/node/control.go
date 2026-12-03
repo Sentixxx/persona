@@ -440,7 +440,7 @@ func (n *Node) startOnce(ctx context.Context, cwd, launcher, prompt, resume, wor
 		line = n.withSecretTicket(line, launcher, execution.SecretTicket, shellQuote)
 	}
 	cmd := withHerdrAgent(typedHerdrAgent(launch, "claude", shells...), line)
-	cmd = n.agentStartCommand(cmd, shellQuote, shells...)
+	cmd = n.treeAgentStartCommand(ctx, cmd, id, shellQuote, shells...)
 	if cdFirst(ctx) { // a launcher switch in a shell that is not in the conversation's folder (launcher_switch.go)
 		cmd = cdThen(cwd, cmd, shells...)
 	}

@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/outboundgate"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -385,6 +386,9 @@ func (s *Service) autoSendSuggestion(ctx context.Context, id string, version int
 	if s.outboundPrivacyNeedsOwner(ctx, text) {
 		return false, nil // leave the existing draft and its owner approval in the Inbox
 	}
+	if err := s.checkInboxOutbound(ctx, machine, session, text); err != nil {
+		return false, err
+	}
 	s.standingMu.Lock()
 	defer s.standingMu.Unlock()
 	ctx = context.WithValue(ctx, outboundApprovalKey{}, outboundApproval{ID: grant.ID, Kind: "standing_authorization",
@@ -447,7 +451,7 @@ func isOutboundPreTransportError(err error) bool {
 		return true
 	}
 	var rpcErr *rpc.Error
-	return errors.As(err, &rpcErr) && rpcErr.Code == assistantwire.CodeInboxSendUnrecorded
+	return errors.As(err, &rpcErr) && (rpcErr.Code == assistantwire.CodeInboxSendUnrecorded || rpcErr.Code == assistantwire.CodeInboxSendDenied)
 }
 
 func (s *Service) prepareOutboundOptions(ctx context.Context, channel, target string, prepared parsedOutboundMessage, defaultIdentity string) []assistantwire.InboxOutboundOption {
@@ -606,6 +610,9 @@ func (s *Service) toolMessageSend(ctx context.Context, machine, session string, 
 	}
 	if s.selfPolicy(ctx, session).ConfirmOutbound || s.justMeNow(machine, session) {
 		return "", errors.New("this conversation cannot send outward messages")
+	}
+	if err := s.checkOutbound(ctx, machine, session, "message_send", prepared.wireText); err != nil {
+		return "", err
 	}
 	sendID := "outbound:" + namedClientID(machine+"\n"+session+"\n"+in.Key)
 	// Read the default under the same lock as identity changes and the grant.
@@ -799,6 +806,7 @@ func (s *Service) toolMessageSend(ctx context.Context, machine, session string, 
 			}
 		},
 		Apply: func(applyCtx context.Context, res proto.Resolution) (string, error) {
+			applyCtx = outboundgate.WithCaller(applyCtx, outboundgate.CallerOf(ctx))
 			if s.selfPolicy(applyCtx, session).ConfirmOutbound || s.justMeNow(machine, session) {
 				err := errors.New("this conversation cannot send outward messages")
 				recordFailure(err)

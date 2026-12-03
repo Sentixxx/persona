@@ -375,7 +375,7 @@ func (n *Node) startCodex(ctx context.Context, launch host.Launcher, cwd, launch
 		return nil, n.startTabFailed(ctx, launch, created, ws, "", err)
 	}
 	shells := n.startPaneShells(ctx, launch, created)
-	cmd := n.agentStartCommand(shellQuote(n.bin)+" codex-start "+shellQuote(file), shellQuote, shells...) // agentenv.go
+	cmd := n.treeAgentStartCommand(ctx, shellQuote(n.bin)+" codex-start "+shellQuote(file), "", shellQuote, shells...) // agentenv.go
 	done, err := n.runAgentCommand(ctx, launch, created, ws, "", cmd, shells...)                          // typedstart.go
 	if err != nil {
 		if adoptedPane(ctx) != nil && filePrompt != "" && n.codexMessageMayHaveGone(ctx, pane, file) {

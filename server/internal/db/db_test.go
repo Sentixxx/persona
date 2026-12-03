@@ -2319,6 +2319,36 @@ func TestSentMessages(t *testing.T) {
 	}
 }
 
+func TestClaimSendToMatchesRecordedDestination(t *testing.T) {
+	d := open(t)
+	ctx := t.Context()
+	if st, err := d.ClaimSendTo(ctx, "forge-example", "box", "s1", nil); err != nil || st != "" {
+		t.Fatalf("new receipt: %q %v", st, err)
+	}
+	canonical := func(id string) string {
+		if id == "box" {
+			return "canonical-box"
+		}
+		return id
+	}
+	for _, state := range []string{SendStateSending, SendStateUnknown, SendStateDelivered} {
+		if err := d.SettleSend(ctx, "forge-example", state); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := d.ClaimSendTo(ctx, "forge-example", "box", "s1", nil); err != nil || got != state {
+			t.Fatalf("same destination in state %q: %q %v", state, got, err)
+		}
+		if got, err := d.ClaimSendTo(ctx, "forge-example", "canonical-box", "s1", canonical); err != nil || got != state {
+			t.Fatalf("absorbed destination in state %q: %q %v", state, got, err)
+		}
+		for _, target := range [][2]string{{"another-box", "s1"}, {"canonical-box", "s2"}} {
+			if _, err := d.ClaimSendTo(ctx, "forge-example", target[0], target[1], canonical); !errors.Is(err, ErrSendDestinationMismatch) {
+				t.Fatalf("different destination %v in state %q: %v", target, state, err)
+			}
+		}
+	}
+}
+
 // Where a sent message landed (node/echo.go): kept with the send, a found line not replaced by a late "expected"
 // record, handed back per machine for a day.
 func TestSentEcho(t *testing.T) {

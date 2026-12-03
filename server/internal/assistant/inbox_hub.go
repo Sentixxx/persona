@@ -11,6 +11,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // What the inbox asks of the hub: its settings, the sources' (a mail's text, a reply, a connector's group tools…),
@@ -189,7 +190,19 @@ func (s *Service) connectorReply(ctx context.Context, source string, r connector
 	if automatic {
 		approval.Thread = r.Thread
 		params["sender_identity"] = approval.Identity
-		if approval.Kind == "standing_authorization" && approval.Scenario == "inbox_reply" {
+		switch approval.Scenario {
+		case "assistant_message":
+			text := r.Text
+			if approval.EditedFrom != "" {
+				text = "" // the owner supplied the edited text on the card
+			}
+			if err := s.checkOutbound(ctx, approval.Machine, approval.Session, "message_send", text); err != nil {
+				return false, &rpc.Error{Code: assistantwire.CodeInboxSendDenied, Message: err.Error()}
+			}
+		case "inbox_reply":
+			if err := s.checkInboxOutbound(ctx, approval.Machine, approval.Session, r.Text); err != nil {
+				return false, &rpc.Error{Code: assistantwire.CodeInboxSendDenied, Message: err.Error()}
+			}
 			// Rewording a failed/uncertain draft must not turn it into a new
 			// automatic attempt against the same incoming message.
 			sendID = "auto-reply:" + namedClientID(source+"\n"+r.Thread+"\n"+r.Last+"\n"+approval.Identity)

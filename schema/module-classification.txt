@@ -37,6 +37,7 @@ module phone-extra
 module computer-use
 module engines-extra
 module github
+module forgecli
 module imessage
 module appearance-styles
 module glasses
@@ -107,6 +108,7 @@ go server/internal/assistant/kernel core
 go server/internal/assistant/kernel/seam core
 go server/internal/assistant/repository core
 go server/internal/assistant/repositorystore core
+go server/internal/assistant/routinesignal core
 go server/internal/assistant/saved core
 go server/internal/assistant/spaceorder core
 go server/internal/assistant/spaceorder/spaceorderadapt core
@@ -183,6 +185,7 @@ go server/internal/extension/serve core
 go server/internal/extension/sourcevalidate core
 go server/internal/extension/uistream core
 go server/internal/extmgr core
+go server/internal/extmgr/forgecliport core
 go server/internal/extmgr/githubport core
 go server/internal/extmgr/imessageport core
 go server/internal/extmgr/mailport core
@@ -255,6 +258,7 @@ go server/internal/operations/backup core
 go server/internal/operations/recovery core
 go server/internal/osproc core
 go server/internal/osproc/osproctest core
+go server/internal/outboundgate core
 go server/internal/outboxcli core
 go server/internal/passwordpake core
 go server/internal/pgdocker core

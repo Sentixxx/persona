@@ -83,6 +83,8 @@ type Options struct {
 	HubURL      string
 	HubClient   *http.Client
 	HubProofKey string
+	// OutboundSecrets supplies live credentials from the manager's transport configuration.
+	OutboundSecrets func() []string
 	// Assistant asks the assistant in this process what the hub used to ask it over the bus (same methods and
 	// params: channels.receive, feishu.message, inbox.collected, kb.*…); nil: none here (tests).
 	Assistant func(ctx context.Context, method string, params json.RawMessage) (json.RawMessage, error)

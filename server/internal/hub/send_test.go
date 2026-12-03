@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -21,19 +22,41 @@ import (
 // sentStore keeps sent_messages like the table does.
 type sentStore struct {
 	*memStore
-	mu   sync.Mutex
-	rows map[string]string
+	mu           sync.Mutex
+	rows         map[string]string
+	destinations map[string][2]string
 }
 
-func newSentStore() *sentStore { return &sentStore{memStore: newMemStore(), rows: map[string]string{}} }
+func newSentStore() *sentStore {
+	return &sentStore{memStore: newMemStore(), rows: map[string]string{}, destinations: map[string][2]string{}}
+}
 
-func (s *sentStore) ClaimSend(_ context.Context, id, _, _ string) (string, error) {
+func (s *sentStore) ClaimSend(_ context.Context, id, machine, session string) (string, error) {
+	return s.claimSend(id, machine, session, false, nil)
+}
+
+func (s *sentStore) ClaimSendTo(_ context.Context, id, machine, session string, canonicalMachine func(string) string) (string, error) {
+	return s.claimSend(id, machine, session, true, canonicalMachine)
+}
+
+func (s *sentStore) claimSend(id, machine, session string, checkDestination bool, canonicalMachine func(string) string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	dst := [2]string{machine, session}
 	if st, ok := s.rows[id]; ok {
+		if checkDestination {
+			recorded := s.destinations[id]
+			if canonicalMachine != nil {
+				machine, recorded[0] = canonicalMachine(machine), canonicalMachine(recorded[0])
+			}
+			if machine != recorded[0] || session != recorded[1] {
+				return "", db.ErrSendDestinationMismatch
+			}
+		}
 		return st, nil
 	}
 	s.rows[id] = sendSending
+	s.destinations[id] = dst
 	return "", nil
 }
 
@@ -42,6 +65,7 @@ func (s *sentStore) SettleSend(_ context.Context, id, state string) error {
 	defer s.mu.Unlock()
 	if state == "" {
 		delete(s.rows, id)
+		delete(s.destinations, id)
 	} else {
 		s.rows[id] = state
 	}
@@ -83,6 +107,119 @@ func pipeNodeRPC(t *testing.T, h *Hub, id string, reply func(context.Context, st
 }
 
 const sendPath = "/api/v1/sessions/box/s1/messages"
+
+func TestChannelSendOnceReportsInDoubtWithoutResending(t *testing.T) {
+	h := newTestHub(t)
+	h.store = newSentStore()
+	var attempts atomic.Int32
+	pipeNode(t, h, "box", func(context.Context) error {
+		if attempts.Add(1) == 1 {
+			return &rpc.Error{Code: "session_send_failed", Message: "send failed", Data: json.RawMessage(`{"delivered":"unknown"}`)}
+		}
+		return nil
+	})
+	send := func(id string) error {
+		return h.sendOnce(t.Context(), h.byID["box"], "session.send", map[string]any{
+			"session_id": "s1", "client_msg_id": id, "text": "Forge event",
+		}, "manager")
+	}
+	for range 2 {
+		err := send("forge-first")
+		var refusal *rpc.Error
+		if !errors.As(err, &refusal) || refusal.Code != assistantwire.CodeChannelSendInDoubt {
+			t.Fatalf("wanted an in-doubt receipt, got %v", err)
+		}
+	}
+	if err := send("forge-next"); err != nil {
+		t.Fatal(err)
+	}
+	if got := attempts.Load(); got != 2 {
+		t.Fatalf("the next event stalled or the uncertain send replayed: %d attempts", got)
+	}
+}
+
+func TestChannelSendOnceChecksLegacyForgeDestination(t *testing.T) {
+	h := newTestHub(t)
+	h.store = newSentStore()
+	var attempts atomic.Int32
+	for _, machine := range []string{"box", "another-box"} {
+		pipeNode(t, h, machine, func(context.Context) error {
+			attempts.Add(1)
+			return nil
+		})
+	}
+	const id = "forge-legacy"
+	send := func(manager, machine, session, receipt string) error {
+		return h.sendOnce(t.Context(), h.byID[machine], "session.send", map[string]any{
+			"client_msg_id": receipt, "session_id": session, "text": "Forge event",
+		}, manager)
+	}
+	for range 2 {
+		if err := send("manager-a", "box", "s1", id); err != nil {
+			t.Fatalf("matching destination: %v", err)
+		}
+	}
+	for _, target := range [][2]string{{"another-box", "s1"}, {"box", "s2"}} {
+		err := send("manager-b", target[0], target[1], id)
+		if rpcCodeOf(err) != assistantwire.CodeChannelSendReceiptConflict {
+			t.Fatalf("different destination %v: %v", target, err)
+		}
+	}
+	if err := send("manager-b", "another-box", "s1", "forge-v2-replacement"); err != nil {
+		t.Fatalf("scoped replacement: %v", err)
+	}
+	if got := attempts.Load(); got != 2 {
+		t.Fatalf("expected one delivery per destination, got %d", got)
+	}
+}
+
+func TestChannelSendOnceRecognizesAbsorbedForgeDestination(t *testing.T) {
+	h := newTestHub(t)
+	h.store = newSentStore()
+	var attempts atomic.Int32
+	for _, id := range []string{"old-box", "box"} {
+		pipeNode(t, h, id, func(context.Context) error {
+			attempts.Add(1)
+			return nil
+		})
+	}
+	send := func() error {
+		return h.sendOnce(t.Context(), h.localMachine("old-box"), "session.send", map[string]any{
+			"client_msg_id": "forge-legacy", "session_id": "s1", "text": "Forge event",
+		}, "manager")
+	}
+	if err := send(); err != nil {
+		t.Fatal(err)
+	}
+	h.fleet.mu.Lock()
+	delete(h.byID, "old-box")
+	h.fleet.mu.Unlock()
+	h.devices.mu.Lock()
+	h.devices.absorbed = map[string]string{"old-box": "box"}
+	h.devices.mu.Unlock()
+	if err := send(); err != nil {
+		t.Fatalf("retry after machine absorption: %v", err)
+	}
+	if got := attempts.Load(); got != 1 {
+		t.Fatalf("delivery ran %d times, want 1", got)
+	}
+}
+
+func TestChannelSendOnceReportsDefiniteForgeRefusal(t *testing.T) {
+	h := newTestHub(t)
+	h.store = newSentStore()
+	m := newMachine(h, MachineConfig{ID: "box", Name: "Box"})
+	send := func() error {
+		return h.sendOnce(t.Context(), m, "session.send", map[string]any{
+			"client_msg_id": "forge-v2-event", "session_id": "s1", "text": "Forge event",
+		}, "manager")
+	}
+	for range 2 {
+		if err := send(); rpcCodeOf(err) != assistantwire.CodeChannelSendRefused {
+			t.Fatalf("offline send was not a definite refusal: %v", err)
+		}
+	}
+}
 
 // An exact approval reply ends at the manager: it has no node or model delivery receipt.
 func TestOwnerApprovalReplyDoesNotReachNode(t *testing.T) {
