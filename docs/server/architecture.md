@@ -148,7 +148,7 @@ Where the gate runs, and where the caller comes from:
 | Path | Gate | Caller |
 | --- | --- | --- |
 | Connector actions: every connector's writes, including mail, the GitHub module's comments and reviews, and extension connectors | `connector.Registry.call` (gated branch), including a recheck after a confirmation | the MCP or CLI session, pane binding, or tree session from the launch environment |
-| The assistant's `message_send` | `toolMessageSend` and `connectorReply`, including a recheck after a confirmation | the tool call's session |
+| The assistant's `message_send` | `toolMessageSend`, `connectorReply`, `sendPreparedOutbound`, and `auditedOutboundMessage`, including a recheck immediately before transport | the tool call's session |
 | Automatic Inbox replies under a standing authorization | `autoSendSuggestion` and `connectorReply`, with a scan of the final draft before delivery | the item's bound processing session and the tool session when supplied |
 
 These outbound paths have no gate yet. Each needs the item listed before it can have one:

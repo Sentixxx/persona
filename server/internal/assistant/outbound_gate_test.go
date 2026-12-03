@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/outboundgate"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -50,6 +51,27 @@ func TestOutboundNodeCallUsesResolvedSession(t *testing.T) {
 	}, child.UpdatedAt); err != nil {
 		t.Fatal(err)
 	}
+	projStore := ft.s.projectStore()
+	if err := projStore.InitializeProjectTree(t.Context(), "mac", "main"); err != nil {
+		t.Fatal(err)
+	}
+	projRec, err := projStore.CreateProject(t.Context(), assistantwire.ProjectRecord{
+		ProjectSpec: assistantwire.ProjectSpec{ID: "p1", Name: "p1", Status: "active"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	projKey := projectNodeKey(projRec.NodeKey)
+	projNode, err := tree.SessionTreeGet(t.Context(), projKey.MachineID, projKey.SessionID)
+	if err != nil || projNode == nil {
+		t.Fatalf("project node %+v: %v", projKey, err)
+	}
+	projRuntimeID := "proj-runtime-id"
+	if _, err := tree.SessionTreePatchRuntime(t.Context(), proto.SessionTreeRuntimePatch{
+		Machine: projKey.MachineID, Session: projKey.SessionID, ResumeHandle: &projRuntimeID,
+	}, projNode.UpdatedAt); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		name, session, pane, tree string
 		refused                   bool
@@ -61,6 +83,8 @@ func TestOutboundNodeCallUsesResolvedSession(t *testing.T) {
 		{name: "pane in a tree without a routing session", pane: "restricted", refused: true},
 		{name: "spawn hint names the tree session", session: "runtime-session", tree: "restricted", refused: true},
 		{name: "older node forwards the child runtime session", session: runtimeID, refused: true, blocker: "child-tree-id"},
+		{name: "bound project manager forwards tree hint from runtime machine", session: projRuntimeID, tree: projKey.SessionID, refused: true, blocker: projKey.SessionID},
+		{name: "older node forwards bound project manager runtime session", session: projRuntimeID, refused: true, blocker: projKey.SessionID},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			raw, err := json.Marshal(map[string]any{

@@ -376,7 +376,7 @@ func (n *Node) startCodex(ctx context.Context, launch host.Launcher, cwd, launch
 	}
 	shells := n.startPaneShells(ctx, launch, created)
 	cmd := n.treeAgentStartCommand(ctx, shellQuote(n.bin)+" codex-start "+shellQuote(file), "", shellQuote, shells...) // agentenv.go
-	done, err := n.runAgentCommand(ctx, launch, created, ws, "", cmd, shells...)                          // typedstart.go
+	done, err := n.runAgentCommand(ctx, launch, created, ws, "", cmd, shells...)                                       // typedstart.go
 	if err != nil {
 		if adoptedPane(ctx) != nil && filePrompt != "" && n.codexMessageMayHaveGone(ctx, pane, file) {
 			return nil, unconfirmedStart(err) // a switch's message may be in it (engine_switch.go)

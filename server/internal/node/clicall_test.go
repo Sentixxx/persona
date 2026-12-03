@@ -1174,3 +1174,76 @@ func TestOutboundMCPConnectorWorksWithoutPeerPID(t *testing.T) {
 		})
 	}
 }
+
+func TestOutboundMCPCodexThreadSwitchUsesCurrentThread(t *testing.T) {
+	const (
+		oldThread   = "0194abcd-0000-7000-8000-000000000001"
+		newThread   = "0194abcd-0000-7000-8000-000000000002"
+		freshThread = "0194abcd-0000-7000-8000-000000000003"
+	)
+	n, _ := testNode(t)
+	n.panes = map[string]string{"w1:p1": "codex:" + oldThread}
+	n.codices = &codexRegistry{
+		threads: map[string]codexSource{
+			"codex:" + oldThread: {thread: oldThread},
+			"codex:" + newThread: {thread: newThread},
+		},
+	}
+	nodeConn, managerConn := net.Pipe()
+	t.Cleanup(func() {
+		_ = nodeConn.Close()
+		_ = managerConn.Close()
+	})
+	n.peer = rpc.New("node", nodeConn)
+	manager := rpc.New("manager", managerConn)
+	forwarded := make(chan map[string]any, 1)
+	manager.OnRequest = func(_ context.Context, method string, params json.RawMessage) (any, error) {
+		if method != "mcp.call" {
+			return nil, errors.New("unexpected method: " + method)
+		}
+		var args map[string]any
+		if err := json.Unmarshal(params, &args); err != nil {
+			return nil, err
+		}
+		forwarded <- args
+		return proto.TextResult("sent", false), nil
+	}
+	go func() { _ = n.peer.Serve(t.Context(), nodeConn) }()
+	go func() { _ = manager.Serve(t.Context(), managerConn) }()
+
+	for _, tc := range []struct {
+		name           string
+		codexThreadID  string
+		wantVisibility string
+	}{
+		{name: "registered switched thread wins over stale pane", codexThreadID: newThread, wantVisibility: "codex:" + newThread},
+		{name: "unregistered switched thread does not inherit stale pane", codexThreadID: freshThread, wantVisibility: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server, client := net.Pipe()
+			defer client.Close()
+			_ = client.SetDeadline(time.Now().Add(5 * time.Second))
+			go n.serveSock(t.Context(), server)
+			req := map[string]any{
+				"kind": "mcp.call", "name": "mail_send", "args": map[string]string{"body": "Hello"},
+				"pane": "w1:p1", "codex_thread_id": tc.codexThreadID,
+			}
+			if err := json.NewEncoder(client).Encode(req); err != nil {
+				t.Fatal(err)
+			}
+			var result proto.ToolResult
+			if err := json.NewDecoder(client).Decode(&result); err != nil || result.IsError {
+				t.Fatalf("connector result = %+v, %v", result, err)
+			}
+			select {
+			case args := <-forwarded:
+				got, _ := args["visibility_session_id"].(string)
+				if got != tc.wantVisibility {
+					t.Fatalf("visibility_session_id = %q, want %q (args=%v)", got, tc.wantVisibility, args)
+				}
+			default:
+				t.Fatal("connector call never reached the manager")
+			}
+		})
+	}
+}

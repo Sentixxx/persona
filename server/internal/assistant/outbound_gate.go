@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/outboundgate"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
@@ -54,4 +56,21 @@ func (s *Service) checkInboxOutbound(ctx context.Context, machine, session, text
 		}
 	}
 	return s.checkOutboundFor(ctx, bound, "inbox_reply", text)
+}
+
+func (s *Service) checkApprovedOutbound(ctx context.Context, approval outboundApproval, text string) error {
+	switch approval.Scenario {
+	case "assistant_message":
+		if approval.EditedFrom != "" {
+			text = "" // the owner supplied the edited text on the card
+		}
+		if err := s.checkOutbound(ctx, approval.Machine, approval.Session, "message_send", text); err != nil {
+			return &rpc.Error{Code: assistantwire.CodeInboxSendDenied, Message: err.Error()}
+		}
+	case "inbox_reply":
+		if err := s.checkInboxOutbound(ctx, approval.Machine, approval.Session, text); err != nil {
+			return &rpc.Error{Code: assistantwire.CodeInboxSendDenied, Message: err.Error()}
+		}
+	}
+	return nil
 }

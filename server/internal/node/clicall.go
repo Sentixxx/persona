@@ -878,6 +878,17 @@ func (n *Node) taskCodexCaller(thread string) string {
 	return found
 }
 
+// isStaleCodexPaneSession reports whether paneSession is a registered Codex session for a different thread than thread.
+func (n *Node) isStaleCodexPaneSession(paneSession, thread string) bool {
+	if paneSession == "" || thread == "" || n.codices == nil {
+		return false
+	}
+	n.codices.mu.Lock()
+	defer n.codices.mu.Unlock()
+	src, ok := n.codices.threads[paneSession]
+	return ok && src.thread != "" && src.thread != thread
+}
+
 // signedInConnectors are this directory's signed-in connectors as of its last assistant.prepare: whose built-in
 // skills the assistant gets (assistantskills.Requires). An unprepared directory gets none.
 func (n *Node) signedInConnectors(cwd string) []string {

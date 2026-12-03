@@ -25,12 +25,13 @@ import (
 
 type outboundMemoryStore struct {
 	*inboxMemStore
-	auditMu      sync.Mutex
-	audit        []db.SentAsUser
-	failAudit    bool
-	failOutcome  bool
-	claims       map[string]string
-	identityRead chan struct{}
+	auditMu       sync.Mutex
+	audit         []db.SentAsUser
+	failAudit     bool
+	failOutcome   bool
+	onRecordAudit func()
+	claims        map[string]string
+	identityRead  chan struct{}
 }
 
 func (st *outboundMemoryStore) Setting(ctx context.Context, key string, out any) (bool, error) {
@@ -97,6 +98,12 @@ func (st *outboundMemoryStore) RecordSentAsUser(_ context.Context, row db.SentAs
 	}
 	row.ID = int64(len(st.audit) + 1)
 	st.audit = append(st.audit, row)
+	hook := st.onRecordAudit
+	if hook != nil {
+		st.auditMu.Unlock()
+		hook()
+		st.auditMu.Lock()
+	}
 	return row.ID, nil
 }
 
@@ -332,6 +339,20 @@ func TestOutboundInboxAutomaticReplyChecksProcessingSessionAndText(t *testing.T)
 		t.Run(tc.name, func(t *testing.T) {
 			h, st, c, it := outboundTestHub(t)
 			putMessageGrant(t, st, "inbox_reply")
+			todoID := "td_auto_refusal_" + tc.name
+			h.todos.mu.Lock()
+			if h.todos.todos == nil {
+				h.todos.todos = map[string]*Todo{}
+			}
+			h.todos.todos[todoID] = &Todo{ID: todoID, Title: "Review draft", Origin: "main"}
+			h.todos.loaded = true
+			h.todos.mu.Unlock()
+			h.inbox.mu.Lock()
+			if it.Agent == nil {
+				it.Agent = &InboxAgent{}
+			}
+			it.Agent.TodoID = todoID
+			h.inbox.mu.Unlock()
 			if tc.restrict {
 				if _, err := h.sessionTreeStore().SessionTreeUpsertRoot(t.Context(), proto.SessionTreeRootRequest{
 					MachineID: "server", SessionID: "s1",
@@ -351,6 +372,20 @@ func TestOutboundInboxAutomaticReplyChecksProcessingSessionAndText(t *testing.T)
 			h.inbox.mu.Unlock()
 			if draft == nil || len(c.got) != 0 || len(st.audit) != 0 {
 				t.Fatalf("suggestion lost or sent: draft=%v sends=%d audit=%d", draft != nil, len(c.got), len(st.audit))
+			}
+			feed, err := st.Feed(t.Context(), "main", time.Time{}, 10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			foundCard := false
+			for _, row := range feed {
+				if row.Kind == feedMessage && row.Ref == it.ID {
+					foundCard = true
+					break
+				}
+			}
+			if !foundCard {
+				t.Fatalf("refused auto-send did not publish manual review card for %s: feed=%+v", it.ID, feed)
 			}
 		})
 	}
@@ -859,6 +894,81 @@ func TestOutboundPendingCardRechecksTreePolicy(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("message send did not return")
 	}
+}
+
+func TestOutboundPendingPreparedCardAndAuditWindowRecheckTreePolicy(t *testing.T) {
+	t.Run("prepared outbound card rechecks tree policy after approval", func(t *testing.T) {
+		h, st, _, _ := outboundTestHub(t)
+		sent := 0
+		h.in.conns = []connector.Connector{&stubSenderConnector{
+			id: "larkcli", name: "Lark via lark-cli",
+			prepareFn: func(context.Context, connector.OutboundPrepare) (connector.OutboundPrepareResult, error) {
+				return connector.OutboundPrepareResult{
+					Supported: true,
+					Options: []connector.OutboundOption{{
+						OptionKey:    "bot",
+						Label:        "Bot (lark-cli)",
+						Identity:     connector.OutboundIdentityBot,
+						ChatScope:    connector.OutboundChatScopeGroup,
+						ResolvedName: "Example Group",
+					}},
+				}, nil
+			},
+			sendFn: func(context.Context, connector.OutboundSend) (connector.OutboundSendResult, error) {
+				sent++
+				return connector.OutboundSendResult{Outcome: connector.OutboundOutcomeSent, MessageRef: "om_should_not_send"}, nil
+			},
+		}}
+		done := make(chan error, 1)
+		go func() {
+			_, err := h.toolMessageSend(t.Context(), "server", "s1", json.RawMessage(`{"channel":"larkcli","target":"oc_example_group","text":"Prepared update.","idempotency_key":"prepared-policy-check"}`))
+			done <- err
+		}()
+		card, ok := awaitCard(h.Service)
+		if !ok || card.ToolName != "message_send" {
+			t.Fatalf("confirmation card: %+v", card)
+		}
+		if _, err := h.sessionTreeStore().SessionTreeUpsertRoot(t.Context(), proto.SessionTreeRootRequest{
+			MachineID: "server", SessionID: "s1",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		yes := true
+		if _, err := h.Action(t.Context(), Action{Op: "answer", InteractionID: card.ID, Answer: standingJSON(t, proto.Resolution{Allow: &yes})}); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case err := <-done:
+			if err == nil || sent != 0 || len(st.audit) != 0 {
+				t.Fatalf("prepared card ignored revoked tree policy: err=%v sent=%d audit=%d", err, sent, len(st.audit))
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("prepared message send did not return")
+		}
+	})
+
+	t.Run("policy revoked during audit write still stops transport and releases claim", func(t *testing.T) {
+		h, st, c, _ := outboundTestHub(t)
+		putMessageGrant(t, st, "assistant_message")
+		st.onRecordAudit = func() {
+			_, _ = h.sessionTreeStore().SessionTreeUpsertRoot(context.Background(), proto.SessionTreeRootRequest{
+				MachineID: "server", SessionID: "s1",
+			})
+		}
+		_, err := h.toolMessageSend(t.Context(), "server", "s1", json.RawMessage(`{"channel":"larkcli","target":"oc_example_group","text":"Race window update.","idempotency_key":"audit-window-check"}`))
+		if err == nil || len(c.got) != 0 {
+			t.Fatalf("revocation during audit write still reached transport: err=%v sends=%d", err, len(c.got))
+		}
+		if len(st.audit) != 1 || !strings.Contains(string(st.audit[0].LetThrough), `"outcome":"refused"`) {
+			t.Fatalf("audit row not marked refused: %+v", st.audit)
+		}
+		st.auditMu.Lock()
+		claimsLeft := len(st.claims)
+		st.auditMu.Unlock()
+		if claimsLeft != 0 {
+			t.Fatalf("pre-transport refusal left send claim behind: %+v", st.claims)
+		}
+	})
 }
 
 func TestOutboundPendingCardRejectsChangedIdentity(t *testing.T) {

@@ -284,6 +284,21 @@ func (s *Service) auditedOutboundMessage(ctx context.Context, source, target, te
 		relCancel()
 		return false, fmt.Errorf("%w: %w", errOutboundAuditUnrecorded, err)
 	}
+	if a.Kind != "user_direct" {
+		if gateErr := s.checkApprovedOutbound(ctx, a, text); gateErr != nil {
+			relCtx, relCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			if ss, ok := st.(outboundAuditSettlementStore); ok {
+				_ = ss.SetSentAsUserSettlement(relCtx, id, "refused", "", "", nil)
+			} else if rs, ok := st.(outboundAuditResultStore); ok {
+				_ = rs.SetSentAsUserResult(relCtx, id, "refused", "")
+			} else {
+				_ = st.SetSentAsUserOutcome(relCtx, id, "refused")
+			}
+			_ = st.SettleSend(relCtx, attempt, "") // no transport call happened
+			relCancel()
+			return false, gateErr
+		}
+	}
 	settled, err := send()
 	outcome := "sent"
 	ref := ""
@@ -383,11 +398,11 @@ func (s *Service) autoSendSuggestion(ctx context.Context, id string, version int
 	if err != nil || grant == nil {
 		return false, err
 	}
-	if s.outboundPrivacyNeedsOwner(ctx, text) {
-		return false, nil // leave the existing draft and its owner approval in the Inbox
-	}
 	if err := s.checkInboxOutbound(ctx, machine, session, text); err != nil {
 		return false, err
+	}
+	if s.outboundPrivacyNeedsOwner(ctx, text) {
+		return false, nil // leave the existing draft and its owner approval in the Inbox
 	}
 	s.standingMu.Lock()
 	defer s.standingMu.Unlock()
@@ -534,6 +549,11 @@ func preparedOutboundChatTitle(options []assistantwire.InboxOutboundOption, defa
 }
 
 func (s *Service) sendPreparedOutbound(ctx context.Context, chosen *assistantwire.InboxOutboundOption, channel, dispatchTarget, sendText, auditText, sendID string, mentions []connectorwire.OutboundMention, sendApproval outboundApproval) (bool, error) {
+	if sendApproval.Kind != "user_direct" {
+		if err := s.checkApprovedOutbound(ctx, sendApproval, sendText); err != nil {
+			return false, err
+		}
+	}
 	return s.auditedOutboundMessage(ctx, chosen.Connector, dispatchTarget, auditText, sendID, sendApproval, func() (outboundSendSettlement, error) {
 		var out assistantwire.InboxOutboundSendResult
 		if callErr := s.appCall(ctx, AppInbox, assistantwire.InboxOutboundSend, assistantwire.InboxOutboundSendParams{
