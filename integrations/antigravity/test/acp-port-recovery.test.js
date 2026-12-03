@@ -206,3 +206,16 @@ test('closeSession still propagates authentication recovery failures', async () 
     await assert.rejects(client.closeSession('session', { noSpawn }), (error) => error === failure)
   }
 })
+
+
+test('late session/new response after timeout still rolls back the orphan session', async (t) => {
+  const { client, child, sent } = connectedClient(t)
+  const rolledBack = []
+  const creating = client.newSession({ cwd: '/tmp' }, { timeoutMs: 5, onLateSession: id => rolledBack.push(id) })
+  await assert.rejects(creating, /timed out/)
+  assert.equal(sent.length, 1)
+  client._onMessage({ id: sent[0].id, result: { sessionId: 'late-native-session' } }, child)
+  assert.deepEqual(rolledBack, ['late-native-session'])
+  assert.equal(client.loadedSessions.has('late-native-session'), false)
+  assert.equal(client.late.size, 0)
+})
