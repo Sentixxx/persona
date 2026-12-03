@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -182,7 +183,11 @@ type sessionState struct {
 	RoundForkOf string `json:"round_fork_of,omitempty"`
 	// StartOpID is the X-Persona-Op-Id that started this session, kept so reconnect reconciliation after a mid-flight
 	// disconnect or node restart can prove the start already ran (#10674).
-	StartOpID string `json:"start_op_id,omitempty"`
+	StartOpID         string              `json:"start_op_id,omitempty"`
+	TreeChildID       string              `json:"tree_child_id,omitempty"`
+	TreePreviousID    string              `json:"tree_previous_id,omitempty"`
+	TreeHandoverFence string              `json:"tree_handover_fence,omitempty"`
+	TreeWriter        treeWriterWorkspace `json:"tree_writer,omitzero"`
 	// StartTitle is the clipped first prompt of a Persona-started work agent pane (agytitle.go), shown before the
 	// agent reports its conversation or generates its own title instead of the shell's agent-start-*.sh command.
 	StartTitle string `json:"start_title,omitempty"`
@@ -566,7 +571,8 @@ func (s *stateFile) byStartOp(opID string) (string, sessionState, bool) {
 		if v.StartOpID != opID {
 			continue
 		}
-		if foundID == "" || id < foundID {
+		if foundID == "" || isCodexWaitID(foundID) && !isCodexWaitID(id) ||
+			isCodexWaitID(foundID) == isCodexWaitID(id) && id < foundID {
 			foundID, found = id, v
 		}
 	}
@@ -591,6 +597,45 @@ func (s *stateFile) byGuestRoom(roomID string) (string, sessionState, bool) {
 		}
 	}
 	return foundID, found, foundID != ""
+}
+
+// treeChildHandle resolves the ID set at launch to the recorded runtime session.
+// A Codex thread supersedes its waiting row when both records carry the child ID.
+func (s *stateFile) treeChildHandle(child string) string {
+	if s == nil || child == "" {
+		return ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.Sessions[child].TreeChildID == child && !isCodexWaitID(child) {
+		return child
+	}
+	var handle string
+	for id, state := range s.Sessions {
+		if state.TreeChildID != child {
+			continue
+		}
+		if handle == "" || isCodexWaitID(handle) && !isCodexWaitID(id) ||
+			isCodexWaitID(handle) == isCodexWaitID(id) && id < handle {
+			handle = id
+		}
+	}
+	return handle
+}
+
+func (s *stateFile) treeWaitingAlias(actual, opID string) string {
+	if !strings.HasPrefix(opID, "tree-") || isCodexWaitID(actual) {
+		return ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var found string
+	for id, state := range s.Sessions {
+		if isCodexWaitID(id) && state.StartOpID == opID && (found == "" || id < found) {
+			found = id
+		}
+	}
+	return found
 }
 
 // panes returns the remembered pane of every session (herdr pane ids are not reused while the server lives).
@@ -689,6 +734,18 @@ func (s *stateFile) put(id string, v sessionState) bool {
 		}
 		if v.StartOpID == "" && old.StartOpID != "" {
 			v.StartOpID = old.StartOpID
+		}
+		if v.TreeWriter.Path == "" && old.TreeWriter.Path != "" {
+			v.TreeWriter = old.TreeWriter
+		}
+		if old.TreeChildID != "" {
+			v.TreeChildID = old.TreeChildID
+		}
+		if old.TreePreviousID != "" {
+			v.TreePreviousID = old.TreePreviousID
+		}
+		if old.TreeHandoverFence != "" {
+			v.TreeHandoverFence = old.TreeHandoverFence
 		}
 		if old.RemoteAgent {
 			v.RemoteAgent = true // latch-only security posture: never cleared by later writes

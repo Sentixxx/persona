@@ -178,7 +178,7 @@ func (n *Node) startCodexDesktopTurn(ctx context.Context, src codexSource, input
 	c, err := dialCodexDesktop(ctx, src.home)
 	if err != nil {
 		// The App may have restarted between the routing decision and delivery of a held message.
-		if missingCodexDesktopBus(err) {
+		if missingCodexDesktopBus(err) && !treeIdleOnly(ctx) {
 			if cli := codexDesktopQueueCLI(src.home); cli != "" {
 				return n.enqueueCodexDesktop(ctx, cli, src, input)
 			}

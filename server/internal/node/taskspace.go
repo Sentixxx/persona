@@ -125,6 +125,12 @@ func (n *Node) putAgentState(ctx context.Context, launch host.Launcher, id strin
 			state.PersonaTab = false
 		}
 	}
+	if writer := treeWriterFrom(ctx); writer.Path != "" {
+		state.TreeWriter = writer
+	}
+	if treeID := treeChildID(ctx); treeID != "" {
+		state.TreeChildID = treeID
+	}
 	if h, ok := launch.(*orcaHost); ok {
 		state.OrcaTerminal = h.claimTerminalOwner(state.Pane, id)
 	}

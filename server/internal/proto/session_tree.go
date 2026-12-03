@@ -456,6 +456,7 @@ type SessionTreeRootRequest struct {
 
 // SessionTreeSpawnRequest spawns a child Session under an existing parent node.
 type SessionTreeSpawnRequest struct {
+	IdempotencyKey  string                  `json:"idempotency_key,omitempty"`
 	ParentMachineID string                  `json:"parent_machine_id"`
 	ParentSessionID string                  `json:"parent_session_id"`
 	MachineID       string                  `json:"machine_id,omitempty"`

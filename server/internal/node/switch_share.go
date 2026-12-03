@@ -38,6 +38,7 @@ type switchShare struct {
 	restarts   map[string]*modeRestart
 	efforts    map[string]effortChange   // queued terminal effort changes (effort_change.go)
 	confirmed  map[string]terminalEffort // last confirmed effort of a managed Claude pane
+	treeStarts startOpLog                // keeps live tree operations visible after a manager reconnect
 	modesInput typingLocks               // serializes terminal mode and effort changes across hub connections
 	held       map[string]sessionState
 	to         *Node

@@ -11,8 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/devicewire"
-	"github.com/nwverse/persona/server/internal/nodeproto"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessiontree"
 )
@@ -21,6 +20,24 @@ func newSessionTreeTestService(t *testing.T) (*Service, *fakeHub) {
 	t.Helper()
 	f := newFakeHub()
 	f.sessions["box"] = nil
+	f.treeLifecycle = true
+	f.answerNode(assistantwire.DeviceSessionTreeWriterStart, func(_ string, raw json.RawMessage) (any, error) {
+		var p struct {
+			Session string `json:"session_id"`
+			Resume  string `json:"resume_session_id"`
+		}
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, err
+		}
+		sid := p.Session
+		if p.Resume != "" {
+			sid = p.Resume
+		}
+		return map[string]any{"session": proto.Session{SessionID: sid}}, nil
+	})
+	f.answerNode(assistantwire.DeviceSessionTreeStop, func(string, json.RawMessage) (any, error) {
+		return map[string]bool{"stopped": false}, nil
+	})
 	f.answerNode("worktree.status", func(_ string, raw json.RawMessage) (any, error) {
 		var req struct{ CWD string }
 		if err := json.Unmarshal(raw, &req); err != nil {
@@ -34,28 +51,33 @@ func newSessionTreeTestService(t *testing.T) (*Service, *fakeHub) {
 	return s, f
 }
 
-func treeSpawnProof(ctx context.Context, sid string, args json.RawMessage, class string) context.Context {
-	return devicewire.WithSourcePermission(ctx, testSourcePermission(sid, "tree_spawn", args, class))
-}
-
 func TestSessionTreeSpawnLaunchesAgentQueuesBriefAndMCPTools(t *testing.T) {
 	s, f := newSessionTreeTestService(t)
 	ctx := context.Background()
 
 	// Seed parent session as live on "box" and mark spawned session "s1" as starting (stuck on startup prompt).
-	f.onStart = func(fh *fakeHub, p map[string]any) {
-		nextID := "s1"
-		if fh.agents > 0 {
-			nextID = "s2"
+	writerStarts := 0
+	f.answerNode(assistantwire.DeviceSessionTreeWriterStart, func(_ string, raw json.RawMessage) (any, error) {
+		writerStarts++
+		f.agents++
+		var p map[string]any
+		if err := json.Unmarshal(raw, &p); err != nil || p["tree_writer"] != true {
+			t.Fatalf("writer start params = %s, %v", raw, err)
 		}
-		fh.sessions["box"] = append(fh.sessions["box"], proto.Session{
+		f.sessions["box"] = append(f.sessions["box"], proto.Session{
 			MachineID:           "box",
-			SessionID:           nextID,
+			SessionID:           "s1",
 			Cwd:                 p["cwd"].(string),
 			Status:              proto.StatusIdle,
 			State:               proto.StateNeedsYou,
 			Starting:            true,
 			PendingInteractions: 1,
+		})
+		return map[string]any{"session": proto.Session{SessionID: "s1"}}, nil
+	})
+	f.onStart = func(fh *fakeHub, p map[string]any) {
+		fh.sessions["box"] = append(fh.sessions["box"], proto.Session{
+			MachineID: "box", SessionID: "s2", Cwd: p["cwd"].(string), Status: proto.StatusIdle,
 		})
 	}
 	f.sessions["box"] = []proto.Session{
@@ -94,7 +116,7 @@ func TestSessionTreeSpawnLaunchesAgentQueuesBriefAndMCPTools(t *testing.T) {
 		"allow_write": true,
 		"branch":      "feat/runtime-child",
 	})
-	res := s.agentTool(treeSpawnProof(ctx, "parent-lead", spawnArgs, "bypass"), "box", "parent-lead", "tree_spawn", spawnArgs)
+	res := s.agentTool(ctx, "box", "parent-lead", "tree_spawn", spawnArgs)
 	if res.IsError {
 		t.Fatalf("tree_spawn failed: %+v", res)
 	}
@@ -114,8 +136,8 @@ func TestSessionTreeSpawnLaunchesAgentQueuesBriefAndMCPTools(t *testing.T) {
 	if spawnOut.WorkspaceMode != string(proto.WorkspaceModeIsolatedWorktree) || spawnOut.WorkspacePath == "" || spawnOut.AutoCommit {
 		t.Fatalf("expected isolated worktree with auto_commit=false, got %+v", spawnOut)
 	}
-	if len(f.started()) != 1 {
-		t.Fatalf("expected 1 DeviceSessionStart call, got %d", len(f.started()))
+	if writerStarts != 1 || len(f.started()) != 0 {
+		t.Fatalf("got %d bounded writer starts and %d ordinary starts", writerStarts, len(f.started()))
 	}
 
 	// Because s1 started with Starting=true & PendingInteractions=1, brief must remain queued (not dropped or sent prematurely).
@@ -145,7 +167,7 @@ func TestSessionTreeSpawnLaunchesAgentQueuesBriefAndMCPTools(t *testing.T) {
 		"prompt":      "Inspect the code.",
 		"allow_write": false,
 	})
-	roRes := s.agentTool(treeSpawnProof(ctx, "parent-lead", roArgs, "prompting"), "box", "parent-lead", "tree_spawn", roArgs)
+	roRes := s.agentTool(ctx, "box", "parent-lead", "tree_spawn", roArgs)
 	if roRes.IsError {
 		t.Fatalf("read-only tree_spawn failed: %+v", roRes)
 	}
@@ -158,7 +180,7 @@ func TestSessionTreeSpawnLaunchesAgentQueuesBriefAndMCPTools(t *testing.T) {
 		"prompt":      "Try to escalate write.",
 		"allow_write": true,
 	})
-	escRes := s.agentTool(treeSpawnProof(ctx, "s2", escArgs, "bypass"), "box", "s2", "tree_spawn", escArgs)
+	escRes := s.agentTool(ctx, "box", "s2", "tree_spawn", escArgs)
 	if !escRes.IsError || !strings.Contains(escRes.Content[0].Text, "policy") && !strings.Contains(escRes.Content[0].Text, "read-only") {
 		t.Fatalf("expected policy escalation rejection for read-only child, got %+v", escRes)
 	}
@@ -313,7 +335,7 @@ func TestSessionTreeHibernateResampleTwoPhaseReconcileAndResume(t *testing.T) {
 	// Track two-phase invariant: when StopIfIdle runs, Hibernated=true MUST already be persisted in the store!
 	var stopped []string
 	var persistedBeforeClose bool
-	f.answerNode(nodeproto.StopIfIdle, func(_ string, raw json.RawMessage) (any, error) {
+	f.answerNode(assistantwire.DeviceSessionTreeStop, func(_ string, raw json.RawMessage) (any, error) {
 		var p map[string]any
 		_ = json.Unmarshal(raw, &p)
 		sid, _ := p["session_id"].(string)
@@ -346,7 +368,7 @@ func TestSessionTreeHibernateResampleTwoPhaseReconcileAndResume(t *testing.T) {
 	}
 
 	// Mark rt-c-noout offline after Phase 2 close, then simulate crash mid-hibernation on c-idle
-	// (Hibernated=true, Hibernating=true) and verify startup reconciliation closes c-idle.
+	// (Hibernated=true, Hibernating=true) and verify startup reconciliation confirms its process is gone.
 	s.fleet.shownMu.Lock()
 	for i := range s.fleet.shown["box"] {
 		if s.fleet.shown["box"][i].SessionID == "rt-c-noout" {
@@ -362,6 +384,9 @@ func TestSessionTreeHibernateResampleTwoPhaseReconcileAndResume(t *testing.T) {
 		Hibernated:  &hibTrue,
 		Hibernating: &hibTrue,
 	}, beforeCrash.UpdatedAt)
+	f.answerNode(assistantwire.DeviceSessionTreeProcess, func(string, json.RawMessage) (any, error) {
+		return map[string]bool{"live": false}, nil
+	})
 	reconciled := s.reconcileSessionTreeHibernations(ctx)
 	if reconciled != 1 {
 		t.Fatalf("expected 1 half-done hibernation reconciled, got %d", reconciled)
@@ -371,7 +396,14 @@ func TestSessionTreeHibernateResampleTwoPhaseReconcileAndResume(t *testing.T) {
 		t.Fatalf("expected c-idle Hibernated=true, Hibernating=false after reconcile, got %+v", nIdle)
 	}
 
-	// Resume c-noout: relaunches via DeviceSessionStart with resume_session_id="rt-c-noout" and preserved worktree path.
+	// Resume the writer in its original worktree through the bounded start path.
+	var resumeParams map[string]any
+	f.answerNode(assistantwire.DeviceSessionTreeWriterStart, func(_ string, raw json.RawMessage) (any, error) {
+		if err := json.Unmarshal(raw, &resumeParams); err != nil {
+			return nil, err
+		}
+		return map[string]any{"session": proto.Session{SessionID: "rt-c-noout"}}, nil
+	})
 	resumed, err := s.SessionTreeResume(ctx, proto.SessionTreeResumeRequest{Machine: "box", Session: "c-noout"})
 	if err != nil {
 		t.Fatalf("SessionTreeResume: %v", err)
@@ -379,9 +411,8 @@ func TestSessionTreeHibernateResampleTwoPhaseReconcileAndResume(t *testing.T) {
 	if resumed.Hibernated || resumed.State != proto.SessionTreeStateActive || resumed.Workspace.Path != "/wt/c-noout" {
 		t.Fatalf("unexpected resumed node: %+v", resumed)
 	}
-	starts := f.started()
-	if len(starts) == 0 || starts[len(starts)-1]["resume_session_id"] != "rt-c-noout" || starts[len(starts)-1]["cwd"] != "/wt/c-noout" {
-		t.Fatalf("expected resume launch with resume_session_id=rt-c-noout and preserved worktree cwd, got %+v", starts)
+	if resumeParams["resume_session_id"] != "rt-c-noout" || resumeParams["cwd"] != "/wt/c-noout" || resumeParams["tree_writer"] != true {
+		t.Fatalf("expected a bounded resume in the saved worktree, got %+v", resumeParams)
 	}
 }
 

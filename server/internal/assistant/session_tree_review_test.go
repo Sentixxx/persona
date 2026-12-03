@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/sessiontree"
@@ -256,7 +255,7 @@ func TestSessionTreeRefusedRetryIsNotDispatchedAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	sends := 0
-	f.answerNode(DeviceSessionSend, func(string, json.RawMessage) (any, error) {
+	f.answerNode(assistantwire.DeviceSessionTreeIdleSend, func(string, json.RawMessage) (any, error) {
 		sends++
 		return nil, &rpc.Error{Code: "agent_stopped", Message: "Agent stopped"}
 	})
@@ -272,7 +271,7 @@ func TestSessionTreeHandoverStopsPredecessorAndReturnsSameSuccessor(t *testing.T
 	s, f := newSessionTreeTestService(t)
 	root := newTreeReviewRoot(t, s, 2)
 	var stopped bool
-	f.answerNode(nodeproto.StopIfIdle, func(string, json.RawMessage) (any, error) {
+	f.answerNode(assistantwire.DeviceSessionTreeStop, func(string, json.RawMessage) (any, error) {
 		stopped = true
 		return map[string]bool{"stopped": true}, nil
 	})
@@ -319,9 +318,9 @@ func TestSessionTreeHibernateWaitsForNodeAndFencesResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	stops := 0
-	f.answerNode(nodeproto.StopIfIdle, func(string, json.RawMessage) (any, error) {
+	f.answerNode(assistantwire.DeviceSessionTreeProcess, func(string, json.RawMessage) (any, error) {
 		stops++
-		return map[string]bool{"stopped": false}, nil
+		return map[string]bool{"live": false}, nil
 	})
 	f.down = map[string]bool{"box": true}
 	if reconciled := s.reconcileSessionTreeHibernations(ctx); reconciled != 0 || stops != 0 {
@@ -335,5 +334,66 @@ func TestSessionTreeHibernateWaitsForNodeAndFencesResume(t *testing.T) {
 	settled, err := st.SessionTreeGet(ctx, "box", n.SessionID)
 	if err != nil || settled == nil || !settled.Hibernated || settled.Hibernating || stops != 1 {
 		t.Fatalf("reconnect failed to confirm close: %+v, %v, stops %d", settled, err, stops)
+	}
+}
+
+func TestSessionTreePersistedStartAndResumeApplyLauncherScope(t *testing.T) {
+	s, f := scopeService(t)
+	addProvider(t, s, `{"name":"scoped","base_url":"https://gw.example.com","model":"m1","api_key":"sk-test-scope-000000","share":"selected","scope_machines":["server"]}`)
+	f.sessions["mac"] = []proto.Session{{MachineID: "mac", SessionID: "legacy", Launcher: "scoped", Status: proto.StatusOffline}}
+	for _, method := range []string{DeviceSessionStart, assistantwire.DeviceSessionTreeWriterStart} {
+		f.answerNode(method, func(string, json.RawMessage) (any, error) {
+			t.Fatalf("an out-of-scope request reached %s", method)
+			return nil, nil
+		})
+		for _, params := range []json.RawMessage{
+			json.RawMessage(`{"session_id":"new","launcher":"scoped"}`),
+			json.RawMessage(`{"resume_session_id":"legacy"}`),
+		} {
+			if err := s.call(t.Context(), "mac", method, params, nil); codeOf(err) != proto.CodeLauncherOutOfScope {
+				t.Fatalf("%s with %s returned %v", method, params, err)
+			}
+		}
+	}
+}
+
+func TestSessionTreeRegularResumeVerifiesLegacyWriterWorktree(t *testing.T) {
+	s, f := newSessionTreeTestService(t)
+	f.sessions["box"] = []proto.Session{{MachineID: "box", SessionID: "legacy-writer", Launcher: "claude", Status: proto.StatusOffline}}
+	ctx := t.Context()
+	root, err := s.SessionTreeUpsertRoot(ctx, proto.SessionTreeRootRequest{
+		MachineID: "box", SessionID: "root", Workspace: proto.SessionWorkspaceBinding{Path: "/code/app"},
+		Policy: &proto.SessionTreePolicy{MaxActiveChildren: 2, MaxTreeActive: 3, AllowWrite: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := treeReviewSpawn(root, "legacy-writer")
+	req.Policy = &proto.SessionTreePolicy{AllowWrite: true}
+	req.Workspace = proto.SessionWorkspaceBinding{Mode: proto.WorkspaceModeIsolatedWorktree, Path: "/wt/legacy", BaseCWD: "/code/app"}
+	child, err := s.sessionTreeStore().SessionTreeSpawnChild(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	params, err := s.AgentStartParams(ctx, AgentStartParams{MachineID: "box", Params: map[string]any{
+		"resume_session_id": child.SessionID, "cwd": "/code/app", "permission_mode": "bypassPermissions",
+	}})
+	if err != nil || params["cwd"] != child.Workspace.Path || params["tree_writer_path"] != child.Workspace.Path || params["permission_mode"] != "default" {
+		t.Fatalf("ordinary Resume sent legacy writer parameters %v, %v", params, err)
+	}
+}
+
+func TestSessionTreeWebKeyIsIndependentOfSessionIdentity(t *testing.T) {
+	s, f := newSessionTreeTestService(t)
+	root := newTreeReviewRoot(t, s, 3)
+	req := treeReviewSpawn(root, "")
+	req.IdempotencyKey = "browser-key"
+	first, err := s.SessionTreeSpawnChild(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	retry, err := s.SessionTreeSpawnChild(t.Context(), req)
+	if err != nil || first.SessionID == req.IdempotencyKey || first.SessionID != retry.SessionID || first.ResumeHandle == "" || len(f.started()) != 1 {
+		t.Fatalf("first=%+v retry=%+v starts=%d err=%v", first, retry, len(f.started()), err)
 	}
 }

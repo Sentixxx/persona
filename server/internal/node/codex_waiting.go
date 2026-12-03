@@ -180,6 +180,7 @@ func (n *Node) openCodexWait(ctx context.Context, pane, cwd, launcher, mode stri
 	if mode == "plan" { // as a start with a message keeps it (codex_start.go), for the thread to take
 		st.AppMode = mode
 	}
+	st.StartOpID, st.TreeWriter, st.TreeChildID = treeStartOperation(ctx), treeWriterFrom(ctx), treeChildID(ctx)
 	n.state.put(w.id, st)
 	n.mu.Lock()
 	previous := n.codexWaiting[pane]
@@ -707,8 +708,12 @@ func (n *Node) attachCodexWait(ctx context.Context, w *codexWait, thread, how st
 	// would find the pane still bound to the row's id and make the row again (codexWaitOf).
 	if !w.manual {
 		st, _ := n.state.get(w.id)
-		n.state.put(thread, sessionState{Pane: w.pane, Launcher: st.Launcher, Cwd: st.Cwd, Model: st.Model, ModelEffort: st.ModelEffort, CodexStartTier: st.CodexStartTier,
-			StartedAt: st.StartedAt, AppMode: st.AppMode, AppModeExplicit: st.AppModeExplicit, CreationID: st.CreationID, Incarnation: st.Incarnation})
+		var previous string
+		if strings.HasPrefix(st.StartOpID, "tree-") || st.TreeChildID != "" {
+			previous = w.id
+		}
+		n.state.put(thread, sessionState{TreeChildID: st.TreeChildID, TreePreviousID: previous, Pane: w.pane, Launcher: st.Launcher, Cwd: st.Cwd, Model: st.Model, ModelEffort: st.ModelEffort, CodexStartTier: st.CodexStartTier,
+			StartedAt: st.StartedAt, AppMode: st.AppMode, AppModeExplicit: st.AppModeExplicit, CreationID: st.CreationID, Incarnation: st.Incarnation, StartOpID: st.StartOpID, TreeWriter: st.TreeWriter})
 	}
 	n.mu.Lock()
 	occupied := n.agents[thread].PaneID

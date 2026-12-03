@@ -78,9 +78,17 @@ func TestSessionTreeRuntimeReceiptsPersistAndReserveBudget(t *testing.T) {
 	if err != nil || len(briefs) != 1 || briefs[0].Text != "startup brief" {
 		t.Fatalf("reopened queued briefs = %v, %v", briefs, err)
 	}
-	events, err := reopened.SessionTreeReadEvents(ctx, root.EntityRef(), launched.EntityRef())
-	if err != nil || len(events) != 1 || len(events[0].Evidence) != 1 || events[0].Evidence[0] != "verified" {
-		t.Fatalf("reopened reports = %v, %v", events, err)
+	events, _, hasMore, err := reopened.SessionTreeReadEvents(ctx, root.EntityRef(), launched.EntityRef())
+	if err != nil || hasMore || len(events) != 1 || len(events[0].Evidence) != 1 || events[0].Evidence[0] != "verified" {
+		t.Fatalf("reopened reports = %v, hasMore=%v, %v", events, hasMore, err)
+	}
+	page1, cursor1, more1, err := reopened.SessionTreeReadEvents(ctx, "", "")
+	if err != nil || !more1 || len(page1) != assistantwire.DefaultSessionTreeEventLimit || cursor1 <= 0 {
+		t.Fatalf("default page = len %d cursor=%d more=%v err=%v", len(page1), cursor1, more1, err)
+	}
+	page2, cursor2, more2, err := reopened.SessionTreeReadEvents(ctx, "", "", assistantwire.SessionTreeEventPage{AfterID: cursor1, Limit: 100})
+	if err != nil || more2 || len(page2) != 58 || cursor2 <= cursor1 {
+		t.Fatalf("second page = len %d cursor=%d more=%v err=%v", len(page2), cursor2, more2, err)
 	}
 }
 
@@ -103,5 +111,195 @@ func TestSessionTreeRuntimePatchRejectsCanceledVersion(t *testing.T) {
 	current, err := d.SessionTreeGet(ctx, n.MachineID, n.SessionID)
 	if err != nil || current == nil || current.State != proto.SessionTreeStateCanceled || current.Hibernated {
 		t.Fatalf("get canceled node = %+v, %v", current, err)
+	}
+}
+
+func TestSessionTreeResumeRequestSurvivesStoreReopen(t *testing.T) {
+	d := open(t)
+	ctx := t.Context()
+	root, err := d.SessionTreeUpsertRoot(ctx, proto.SessionTreeRootRequest{MachineID: "box", SessionID: "root"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := d.SessionTreeSpawnChild(ctx, proto.SessionTreeSpawnRequest{
+		ParentMachineID: "box", ParentSessionID: root.SessionID, MachineID: "box", SessionID: "child",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sleeping, handle := true, "worker"
+	n, err = d.SessionTreePatchRuntime(ctx, proto.SessionTreeRuntimePatch{
+		Machine: "box", Session: "child", Hibernated: &sleeping, ResumeHandle: &handle,
+	}, n.UpdatedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := assistantwire.SessionTreeLaunchReservation{
+		OperationID: "tree-resume", Target: "worker", Resume: true,
+		StartParams: []byte(`{"resume_session_id":"worker","op_id":"tree-resume"}`),
+	}
+	if _, err := d.SessionTreeClaimResume(ctx, n, 1, res); err != nil {
+		t.Fatal(err)
+	}
+	d.Close()
+	reopened := connectTestDB(t)
+	ops, err := reopened.SessionTreeLaunches(ctx, res.OperationID)
+	if err != nil || len(ops) != 1 || !ops[0].Resume || ops[0].Phase != assistantwire.SessionTreeLaunchDispatched || len(ops[0].StartParams) == 0 {
+		t.Fatalf("resume did not survive store reopen: %+v, %v", ops, err)
+	}
+	got, err := reopened.SessionTreeFinishLaunch(ctx, ops[0], "", "Launcher unavailable")
+	if err != nil || !got.Hibernated || got.Hibernating || got.ResumeHandle != handle || got.State.Terminal() {
+		t.Fatalf("resume refusal left %+v, %v", got, err)
+	}
+}
+
+func TestSessionTreeHandoverRejectsReparentAndValidatesLegacyPosition(t *testing.T) {
+	d := open(t)
+	ctx := t.Context()
+	root, err := d.SessionTreeUpsertRoot(ctx, proto.SessionTreeRootRequest{MachineID: "box", SessionID: "root"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := d.SessionTreeUpsertRoot(ctx, proto.SessionTreeRootRequest{MachineID: "box", SessionID: "other"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := d.SessionTreeSpawnChild(ctx, proto.SessionTreeSpawnRequest{
+		ParentMachineID: "box", ParentSessionID: root.SessionID, SessionID: "child",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	yes, artifact := true, "Handover notes"
+	root, err = d.SessionTreePatchRuntime(ctx, proto.SessionTreeRuntimePatch{
+		Machine: "box", Session: root.SessionID, Hibernated: &yes, HandoverPending: &yes, HandoverArtifact: &artifact,
+	}, root.UpdatedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := assistantwire.SessionTreeLaunchReservation{OperationID: "handover", Target: "continuation", MachineCap: 3}
+	next, err := d.SessionTreeContinueNode(ctx, "box", root.SessionID, root.UpdatedAt, res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []proto.SessionTreeNode{root, next} {
+		if _, err := d.SessionTreeReparent(ctx, proto.SessionTreeReparentRequest{
+			MachineID: n.MachineID, SessionID: n.SessionID, NewParentMachineID: other.MachineID, NewParentSessionID: other.SessionID,
+		}); !errors.Is(err, sessiontree.ErrInvalidState) {
+			t.Fatalf("reparent of pending endpoint %q: %v", n.SessionID, err)
+		}
+	}
+	op := assistantwire.SessionTreeLaunchOperation{
+		OperationID: res.OperationID, MachineID: "box", SessionID: wireids.SessionID(next.SessionID), Target: res.Target,
+	}
+	if err := d.SessionTreeDispatchLaunch(ctx, op, next.UpdatedAt, next.Workspace); err != nil {
+		t.Fatal(err)
+	}
+	// A manager from before the reparent fence could have already moved this provisional successor.
+	if _, err := d.pool.Exec(ctx, `UPDATE session_tree_nodes SET root_session=$1, parent_machine='box', parent_session=$1, depth=1
+		WHERE machine_id='box' AND session_id=$2`, other.SessionID, next.SessionID); err != nil {
+		t.Fatal(err)
+	}
+	op.Phase = assistantwire.SessionTreeLaunchDispatched
+	final, err := d.SessionTreeFinishLaunch(ctx, op, "thread", "")
+	if err != nil || final.State != proto.SessionTreeStateCanceled || final.RootSessionID != other.SessionID {
+		t.Fatalf("relocated successor = %+v, %v", final, err)
+	}
+	got, err := d.SessionTreeGet(ctx, "box", child.SessionID)
+	if err != nil || got == nil || got.ParentSessionID != root.SessionID || got.RootSessionID != root.SessionID {
+		t.Fatalf("handover corrupted predecessor child: %+v, %v", got, err)
+	}
+}
+
+func TestSessionTreeOppositeCrossRootReparentsUseSameLockOrder(t *testing.T) {
+	d := open(t)
+	ctx := t.Context()
+	for _, name := range []string{"left", "right"} {
+		root, err := d.SessionTreeUpsertRoot(ctx, proto.SessionTreeRootRequest{
+			MachineID: "box", SessionID: name,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.SessionTreeSpawnChild(ctx, proto.SessionTreeSpawnRequest{
+			ParentMachineID: "box", ParentSessionID: root.SessionID, SessionID: name + "-child",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	begin := make(chan struct{})
+	results := make(chan error, 2)
+	for _, move := range [][2]string{{"left", "right"}, {"right", "left"}} {
+		go func() {
+			<-begin
+			_, err := d.SessionTreeReparent(ctx, proto.SessionTreeReparentRequest{
+				MachineID: "box", SessionID: move[0] + "-child", NewParentMachineID: "box", NewParentSessionID: move[1],
+			})
+			results <- err
+		}()
+	}
+	close(begin)
+	for range 2 {
+		if err := <-results; err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+func TestSessionTreeLegacyCommittedHandoverCommitsReceiptAndBrief(t *testing.T) {
+	d := open(t)
+	ctx := t.Context()
+	root, err := d.SessionTreeUpsertRoot(ctx, proto.SessionTreeRootRequest{MachineID: "box", SessionID: "root"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := d.SessionTreeSpawnChild(ctx, proto.SessionTreeSpawnRequest{
+		ParentMachineID: "box", ParentSessionID: root.SessionID, MachineID: "box", SessionID: "child",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	yes, artifact := true, "Legacy handover snapshot"
+	root, err = d.SessionTreePatchRuntime(ctx, proto.SessionTreeRuntimePatch{
+		Machine: "box", Session: root.SessionID, Hibernated: &yes, HandoverPending: &yes, HandoverArtifact: &artifact,
+	}, root.UpdatedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := assistantwire.SessionTreeLaunchReservation{
+		OperationID: "legacy-handover", Target: "cont", Brief: artifact, MachineCap: 3,
+	}
+	next, err := d.SessionTreeContinueNode(ctx, "box", root.SessionID, root.UpdatedAt, res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	op := assistantwire.SessionTreeLaunchOperation{
+		OperationID: res.OperationID, MachineID: "box", SessionID: wireids.SessionID(next.SessionID), Target: res.Target,
+	}
+	if err := d.SessionTreeDispatchLaunch(ctx, op, next.UpdatedAt, next.Workspace); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate pre-upgrade origin/core topology: predecessor already completed, HandoverPending cleared, children moved.
+	if _, err := d.pool.Exec(ctx, `UPDATE session_tree_nodes
+		SET state='completed', hibernated=true, hibernating=false, handover_pending=false
+		WHERE machine_id='box' AND session_id=$1`, root.SessionID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.pool.Exec(ctx, `UPDATE session_tree_nodes
+		SET root_session=$1 WHERE machine_id='box' AND session_id=$1`, next.SessionID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.pool.Exec(ctx, `UPDATE session_tree_nodes
+		SET parent_session=$1, root_session=$1 WHERE machine_id='box' AND session_id=$2`, next.SessionID, child.SessionID); err != nil {
+		t.Fatal(err)
+	}
+	op.Phase = assistantwire.SessionTreeLaunchDispatched
+	finished, err := d.SessionTreeFinishLaunch(ctx, op, "cont-thread", "")
+	if err != nil || finished.State != proto.SessionTreeStateActive || finished.ResumeHandle != "cont-thread" || finished.PredecessorRef != root.EntityRef() {
+		t.Fatalf("legacy handover receipt failed: %+v, %v", finished, err)
+	}
+	briefs, err := d.SessionTreeBriefs(ctx, "box")
+	if err != nil || len(briefs) != 1 || briefs[0].Target != "cont-thread" || briefs[0].Text != artifact {
+		t.Fatalf("legacy handover brief not enqueued: %+v, %v", briefs, err)
 	}
 }

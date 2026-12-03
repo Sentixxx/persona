@@ -194,6 +194,19 @@ func (n *Node) herdrCodexLauncher(name string) string {
 }
 
 func herdrCodexRestore(args []string) (codexStartFile, error) {
+	if len(args) > 0 && args[0] == "--tree-worktree" {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if len(args) != 4 || args[2] != "resume" || !validID(args[3]) ||
+			!filepath.IsAbs(args[1]) || worktreeTop(args[1]) != args[1] {
+			return codexStartFile{}, treeWriterRefusal(ctx)
+		}
+		argv, err := treeWriterCodexArgs(ctx, []string{"codex"})
+		if err != nil {
+			return codexStartFile{}, err
+		}
+		return codexStartFile{Argv: append(argv, args[2:]...), Agent: herdrAgentName("codex"), Dir: args[1], TreeWriter: true}, nil
+	}
 	if len(args) >= 2 && args[0] == "--launcher" {
 		name := args[1]
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -239,7 +252,13 @@ func (n *Node) agentResumeArgv(spec agentLaunch, id string) (argv []string, ok b
 	}
 	var cmd string
 	if kind == "codex" {
-		cmd = dquote(n.bin) + " codex-start --herdr-resume " + n.herdrCodexLauncher(spec.Launcher) + codexTaskFlags(spec.TaskInstructions) + " resume " + id
+		launcher := n.herdrCodexLauncher(spec.Launcher) + codexTaskFlags(spec.TaskInstructions)
+		if state, ok := n.state.get(id); ok {
+			if writer := treeWriterOf(state); writer.Path != "" && (writer.Sandboxed || state.TreeChildID == "") {
+				launcher = "--tree-worktree " + dquote(writer.Path)
+			}
+		}
+		cmd = dquote(n.bin) + " codex-start --herdr-resume " + launcher + " resume " + id
 	} else if _, program, ok := workAgent(kind); ok {
 		launcher := spec.Launcher
 		resumeID := id

@@ -41,9 +41,10 @@ type fakeHub struct {
 	inboxHook          func(ctx context.Context) // runs first in InboxChanged, no lock held (#4924)
 	readHooks          receiptHooks              // around session.items reads and on receipt broadcasts, no lock held
 	itemReads          int                       // session.items reads since the hooks were set
-	onDevicesList      func()                    // runs once, then clears, before the next devices.list; no lock held
-	watcherGets        map[int]string            // index in calls of a session.get a run watcher made -> its goroutine
-	onTell             func()                    // runs after each snapshot or event the service gave the hub was recorded; no lock held
+	treeLifecycle      bool
+	onDevicesList      func()         // runs once, then clears, before the next devices.list; no lock held
+	watcherGets        map[int]string // index in calls of a session.get a run watcher made -> its goroutine
+	onTell             func()         // runs after each snapshot or event the service gave the hub was recorded; no lock held
 	// beforeSend runs once, then clears, when session.send is called, before it is answered (what happens on the
 	// agent's computer while the send is out); afterList, by machine, once after that machine's next sessions.list made
 	// with a listHooked context was answered. No lock held. sendHangs: session.send is never answered while the link
@@ -359,7 +360,7 @@ func (f *fakeHub) DeviceCall(ctx context.Context, p DeviceCall) (json.RawMessage
 			hook() // what happens while a card is being made: its "where" reads the machines
 		}
 	}
-	if p.Method == DeviceSessionSend {
+	if p.Method == DeviceSessionSend || p.Method == assistantwire.DeviceSessionTreeIdleSend {
 		f.mu.Lock()
 		hook, hangs := f.beforeSend, f.sendHangs
 		f.beforeSend = nil
@@ -482,7 +483,7 @@ func (f *fakeHub) deviceCall(ctx context.Context, p DeviceCall) (json.RawMessage
 				if f.downLists[id] > 0 {
 					f.downLists[id]--
 				}
-				devices = append(devices, Device{ID: id, Name: id, Online: up, Reachable: up})
+				devices = append(devices, Device{ID: id, Name: id, Online: up, Reachable: up, SessionTreeLifecycle: f.treeLifecycle})
 			}
 		}
 		return json.Marshal(map[string]any{"devices": devices, "complete": f.devicesFull, "others": f.devicesOther})
@@ -795,7 +796,7 @@ func (f *fakeHub) deviceCall(ctx context.Context, p DeviceCall) (json.RawMessage
 		return json.Marshal(map[string]any{"session": sess, "instead": instead})
 	case "session.interrupt": // a node whose agent's turn ended (settled); tests answer otherwise through f.nodes
 		return json.RawMessage(`{"ok":true,"settled":true}`), nil
-	case DeviceSessionSend:
+	case DeviceSessionSend, assistantwire.DeviceSessionTreeIdleSend:
 		if f.failSend != nil {
 			return nil, f.failSend
 		}

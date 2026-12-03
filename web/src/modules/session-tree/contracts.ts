@@ -2,6 +2,7 @@
 // for the Session Tree feature module (mounted via core/module-host.ts without editing Core).
 import { t } from "../../i18n";
 import { api } from "../../lib/api";
+import { uuid } from "../../lib/format";
 import type {
   KanbanColumnId,
   SessionDirectory,
@@ -63,8 +64,8 @@ export interface SessionTreeRootRequest {
 export interface SessionTreeSpawnRequest {
   parent_machine_id: string;
   parent_session_id: string;
+  idempotency_key?: string;
   machine_id?: string;
-  session_id?: string;
   kind?: SessionTreeNodeKind;
   title?: string;
   description?: string;
@@ -83,6 +84,43 @@ export interface SessionTreeSpawnRequest {
   policy?: Partial<SessionTreePolicy>;
   create_worktree?: boolean;
 }
+
+// A failed response can follow a successful start. Reuse the request identity
+// when the same form values are submitted again.
+export function sessionTreeSpawnIntent(
+  previous: SessionTreeSpawnRequest | undefined,
+  next: Omit<SessionTreeSpawnRequest, "idempotency_key">,
+): SessionTreeSpawnRequest {
+  if (previous?.idempotency_key && JSON.stringify({ ...previous, idempotency_key: undefined }) === JSON.stringify(next)) return previous;
+  return { ...next, idempotency_key: uuid() };
+}
+
+export function sessionTreeRuntimeID(node: SessionTreeNode): string {
+  return node.resume_handle || node.session_id;
+}
+
+function spawnStorageKey(node: Pick<SessionTreeNode, "machine_id" | "session_id">): string {
+  return `persona:session-tree:spawn:${JSON.stringify([node.machine_id, node.session_id])}`;
+}
+
+export function loadSessionTreeSpawn(node: SessionTreeNode): SessionTreeSpawnRequest | undefined {
+  try {
+    const draft = JSON.parse(sessionStorage.getItem(spawnStorageKey(node)) ?? "null") as SessionTreeSpawnRequest | null;
+    if (draft?.idempotency_key && draft.workspace) return draft;
+  } catch {
+    // Storage can be unavailable in private browsing.
+  }
+}
+
+export function saveSessionTreeSpawn(node: SessionTreeNode, draft?: SessionTreeSpawnRequest): void {
+  try {
+    if (draft) sessionStorage.setItem(spawnStorageKey(node), JSON.stringify(draft));
+    else sessionStorage.removeItem(spawnStorageKey(node));
+  } catch {
+    // The mounted form still retains its request key.
+  }
+}
+
 
 export interface SessionTreeConfigRequest {
   machine_id: string;
@@ -426,7 +464,7 @@ export function createHubSessionTreeAdapter(): AssistantSessionAdapter {
       return api<SessionTreeCancelResult>("/sessions/tree/cancel", { method: "POST", json: req });
     },
     async sendPrompt(node, text) {
-      await api(`/sessions/${encodeURIComponent(node.machine_id)}/${encodeURIComponent(node.session_id)}/send`, {
+      await api(`/sessions/${encodeURIComponent(node.machine_id)}/${encodeURIComponent(sessionTreeRuntimeID(node))}/send`, {
         method: "POST",
         json: { text },
       });

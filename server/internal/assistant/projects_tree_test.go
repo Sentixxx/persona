@@ -14,7 +14,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/agentevent"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
-	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/project/projectadapt"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessiontree"
@@ -110,6 +109,7 @@ func TestProjectTreeFilesSessionsAndAttenuatesPolicy(t *testing.T) {
 func TestProjectTreeManagerStartsOnDemandAndHibernates(t *testing.T) {
 	ctx := t.Context()
 	f := newFakeHub().withMachine()
+	f.treeLifecycle = true
 	st := &memStore{}
 	if err := st.PutSetting(ctx, settingsKey, Settings{Main: "main-chat", MainMachineID: "server"}); err != nil {
 		t.Fatal(err)
@@ -155,7 +155,7 @@ func TestProjectTreeManagerStartsOnDemandAndHibernates(t *testing.T) {
 	s.fleet.shownMu.Lock()
 	s.fleet.shown = map[string][]proto.Session{key.MachineID: {idle}}
 	s.fleet.shownMu.Unlock()
-	f.answerNode(nodeproto.StopIfIdle, func(string, json.RawMessage) (any, error) {
+	f.answerNode(assistantwire.DeviceSessionTreeStop, func(string, json.RawMessage) (any, error) {
 		return map[string]bool{"stopped": true}, nil
 	})
 	if decisions := s.RunSessionTreeHibernatePass(ctx, time.Now()); len(decisions) != 1 {

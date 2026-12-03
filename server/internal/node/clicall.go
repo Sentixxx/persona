@@ -848,14 +848,15 @@ func (n *Node) runtimeAgySession(h *runtimeConn, raw string) string {
 	return n.runtimes.uniqueSessionWithSuffix(h, "-"+raw)
 }
 
-// cliAgentCaller is the Agent session a command line's call of an Agent's own tool comes from: the one its Codex
-// thread names when it names one, else the one in its pane (paneCaller); "" when none is known. The request's own
-// session and assistant fields are never read: the node, not the caller, says whose call it is.
+// cliAgentCaller resolves the Codex thread or pane as usual. A recorded tree child can also identify a pane-less call.
 func (n *Node) cliAgentCaller(req sockRequest) string {
 	if req.CodexThreadID != "" {
 		return n.taskCodexCaller(req.CodexThreadID)
 	}
-	return n.paneCaller(req.Pane)
+	if id := n.paneCaller(req.Pane); id != "" {
+		return id
+	}
+	return n.state.treeChildHandle(req.TreeSessionID)
 }
 
 // Codex's shared daemon can inherit a different pane's environment. A tool's per-turn thread id takes precedence;

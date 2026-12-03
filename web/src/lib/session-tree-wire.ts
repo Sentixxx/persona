@@ -69,6 +69,7 @@ export interface SessionTreeNode {
   profile_artifact?: string;
   workspace: SessionWorkspaceBinding;
   policy: SessionTreePolicy;
+  resume_handle?: string;
   hibernated?: boolean;
   hibernated_at?: string;
   handover_pending?: boolean;

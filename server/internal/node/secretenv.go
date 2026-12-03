@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/nodeproto"
@@ -667,7 +668,7 @@ func (n *Node) withSecretTicket(line, launcher, ticket string, q func(string) st
 // process outlives a connection, so the values it hides stay hidden when its manager reconnects. A node that serves
 // one connection (--stdio) would forget them while its Agents still run.
 func (n *Node) capabilities() []string {
-	capabilities := slices.Clone(nodeproto.Announced)
+	capabilities := append(slices.Clone(nodeproto.Announced), assistantwire.SessionTreeLifecycleCapability)
 	if n.keeper == nil {
 		capabilities = slices.DeleteFunc(capabilities, func(c string) bool { return c == nodeproto.SecretEnv })
 	}

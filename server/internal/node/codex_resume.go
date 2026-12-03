@@ -251,6 +251,10 @@ func (n *Node) resumeCodexThread(ctx context.Context, id, launcher, text string,
 	} else {
 		codexResumes.Delete(id)
 	}
+	if writer := treeWriterFrom(ctx); writer.Path != "" && err == nil {
+		st.TreeWriter = writer
+		n.state.put(id, st)
+	}
 	if (!complete || st.AppMode != previousMode) && (err == nil || maybeDelivered(err)) {
 		st.ExternalResume = !n.state.ownsLaunch(id)
 		// Kept even when the start was not confirmed: the Codex may be up in its tab by now, and it is Persona's.

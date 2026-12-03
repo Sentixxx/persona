@@ -401,14 +401,57 @@ func TestCLICallTaskSpawnUsesLivePaneSession(t *testing.T) {
 		t.Fatalf("empty pane: %+v", empty)
 	}
 
-	got := taskCall(map[string]any{"kind": "cli.call", "name": "task_spawn", "args": map[string]any{"prompt": "work", "title": "task"},
-		"pane": "w1:p1", "session_id": "forged-session", "assistant": true})
-	if got["name"] != "task_spawn" || got["session_id"] != "sess-live" || got["assistant"] != false || got["guest"] != false {
-		t.Fatalf("hub request %v: want live pane session, assistant false, guest false", got)
+	for _, claimed := range []string{"", "forged-session"} {
+		got := taskCall(map[string]any{"kind": "cli.call", "name": "task_spawn", "args": map[string]any{"prompt": "work", "title": "task"},
+			"pane": "w1:p1", "session_id": claimed, "assistant": true})
+		if got["name"] != "task_spawn" || got["session_id"] != "sess-live" || got["assistant"] != false || got["guest"] != false {
+			t.Fatalf("hub request for session ID %q: %v, want live pane session, assistant false, guest false", claimed, got)
+		}
 	}
 	denied := n.cliCall(context.Background(), nil, sockRequest{Name: "example_list", Pane: "w1:p1"})
 	if !denied.IsError || !strings.Contains(denied.Content[0].Text, "只能在助手的对话里用") {
 		t.Fatalf("ordinary connector tool from Agent: %+v", denied)
+	}
+}
+
+func TestCLICallTreeSessionIDFallback(t *testing.T) {
+	n := &Node{
+		state:  newState(),
+		panes:  map[string]string{"w1:p1": "sess-stale", "w2:p2": "sess-bound"},
+		agents: map[string]host.Agent{"sess-live": {PaneID: "w1:p1"}},
+	}
+	const child = "tree-child"
+	waiting := codexWaitID()
+	n.state.put(waiting, sessionState{TreeChildID: child})
+	if got := n.cliAgentCaller(sockRequest{TreeSessionID: child}); got != waiting {
+		t.Fatalf("injected child ID resolved to %q before attachment, want %q", got, waiting)
+	}
+	n.state.put("runtime-thread", sessionState{TreeChildID: child, TreePreviousID: waiting})
+	n.state.put("ordinary-agent", sessionState{Launcher: "claude"})
+	for _, tc := range []struct {
+		tree string
+		pane string
+		want string
+	}{
+		{tree: child, want: "runtime-thread"},
+		{tree: child, pane: "w1:p1", want: "sess-live"},
+		{pane: "w1:p1", want: "sess-live"},
+		{tree: "unknown", pane: "w1:p1", want: "sess-live"},
+		{tree: "unknown", pane: "w2:p2", want: "sess-bound"},
+		{tree: "unknown"},
+		{tree: "ordinary-agent"},
+	} {
+		if got := n.cliAgentCaller(sockRequest{TreeSessionID: tc.tree, Pane: tc.pane}); got != tc.want {
+			t.Errorf("caller for tree %q and pane %q = %q, want %q", tc.tree, tc.pane, got, tc.want)
+		}
+	}
+	// A forged SessionID without a recorded tree hint must never resolve.
+	if got := n.cliAgentCaller(sockRequest{SessionID: child}); got != "" {
+		t.Fatalf("forged SessionID resolved to %q, want empty", got)
+	}
+	refused := n.cliCall(t.Context(), nil, sockRequest{Name: "task_spawn", Pane: "w9:p9", TreeSessionID: "unknown", Assistant: true})
+	if !refused.IsError || !strings.Contains(refused.Content[0].Text, "no Agent session is known") {
+		t.Fatalf("unknown tree ID and pane: %+v", refused)
 	}
 }
 

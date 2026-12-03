@@ -448,6 +448,7 @@ func (n *Node) stopWithGuard(ctx context.Context, id string, retire bool, cause 
 			return false, err
 		}
 	}
+
 	if cause == proto.StopUser {
 		if err := n.saveStopCause(ctx, id, proto.StopUser); err != nil {
 			return false, err
@@ -483,7 +484,11 @@ func (n *Node) stopWithGuard(ctx context.Context, id string, retire bool, cause 
 	}
 	var before func() error
 	if guarded {
-		before = func() error { return n.checkAutomaticStop(ctx, id) }
+		before = func() error {
+
+			// Check the input ledger last, immediately before the terminal action.
+			return n.checkAutomaticStop(ctx, id)
+		}
 	}
 	stopped, err = n.quitAgentChecked(ctx, id, a.PaneID, before)
 	if herdr.IsPaneNotFound(err) {
@@ -861,13 +866,28 @@ func (n *Node) resumeOtherWith(ctx context.Context, id string, st sessionState, 
 	}
 	codex := n.codexPath(id) != ""
 	var argv []string
+	writer := treeWriterFrom(ctx)
+	if writer.Path == "" && treeWriterOf(st).Path != "" {
+		writer = treeWriterOf(st)
+		ctx = context.WithValue(ctx, treeWriterKey{}, writer)
+	}
+	if writer.Path != "" {
+		if err := n.verifyTreeWriterStart(ctx, writer, st.Cwd); err != nil {
+			return err
+		}
+		if !codex {
+			n.treeWriterArgs(ctx, st.Cwd, st.Launcher, nil)
+		}
+	}
 	if codex {
 		var ok bool
 		argv, ok = n.codexLauncher(ctx, st.Launcher)
 		if !ok {
 			return fmt.Errorf("启动器「%s」不再运行 Codex，没法接着这个会话", st.Launcher)
 		}
-		if st.AppMode == "" && stockOrcaCodexArgv(st.Launcher, argv) {
+		if writer.Path != "" {
+			argv = n.treeWriterArgs(ctx, st.Cwd, st.Launcher, argv)
+		} else if st.AppMode == "" && stockOrcaCodexArgv(st.Launcher, argv) {
 			// Orca's own Codex launch profile, as a new start of the stock launcher there runs it: the resumed Codex
 			// gets the arguments it started with (codex_orca_launch_defaults.go). Herdr leaves the words as they are.
 			if argv, err = codexOrcaLaunchDefaults(ctx, launch, argv); err != nil {
@@ -935,7 +955,7 @@ func (n *Node) resumeCodex(ctx context.Context, launch host.Launcher, id string,
 	// In an Orca terminal the resumed Codex keeps that terminal's hooks, as a new start there does (codex_start.go).
 	owner, _ := launch.(interface{ Kind() string })
 	isolateHooks := owner != nil && owner.Kind() == host.Orca
-	b, _ := json.Marshal(codexStartFile{Source: sourceSession(st.ModelSource, id), SourceHosts: sourceHostsFor(st.ModelSource), Argv: argv, Prompt: prompt, Agent: herdrAgentFor(launch, "codex"), IsolateHooks: isolateHooks, Dir: st.Cwd})
+	b, _ := json.Marshal(codexStartFile{Source: sourceSession(st.ModelSource, id), SourceHosts: sourceHostsFor(st.ModelSource), Argv: argv, Prompt: prompt, Agent: herdrAgentFor(launch, "codex"), IsolateHooks: isolateHooks, Dir: st.Cwd, TreeWriter: treeWriterSandboxed(argv)})
 	if err := os.WriteFile(file, b, 0o600); err != nil {
 		return err
 	}

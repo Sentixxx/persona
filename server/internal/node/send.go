@@ -95,6 +95,9 @@ func (n *Node) sendLocked(ctx context.Context, id, text string, images []proto.I
 	if err := n.a2aSendReady(ctx, id); err != nil {
 		return err
 	}
+	if treeIdleOnly(ctx) && !n.a2aIdleSession(ctx, id, false, false) {
+		return treePromptBusy(ctx)
+	}
 	if opts.WaitForEffort {
 		if change := n.switches().effortChange(id); change.target != "" {
 			if n.effortPaneStillLive(ctx, id, change.pane) {
@@ -149,6 +152,9 @@ func (n *Node) sendLocked(ctx context.Context, id, text string, images []proto.I
 	pane, err := n.paneFor(ctx, id)
 	if err != nil {
 		ctx = n.withResumeHost(ctx, id)
+	}
+	if err != nil && treeIdleOnly(ctx) {
+		return treePromptBusy(ctx)
 	}
 	if err != nil && (n.codexPath(id) != "" || n.traexPath(id) != "") {
 		return n.stoppedRefusal(id) // a stopped Codex or TRAE CLI takes no messages (stopped.go, #4754)
@@ -304,6 +310,12 @@ func (n *Node) sendLocked(ctx context.Context, id, text string, images []proto.I
 	if kind == "claude" {
 		text = claudeMessageText(keepImagePaths(text))
 		watch = n.watchPrompt(id, text) // where the transcript ends before the typing: what comes after may be this (sendsafe_submit.go)
+	}
+	if treeIdleOnly(ctx) {
+		visible, err := n.readPaneANSI(ctx, pane, "visible", 120)
+		if err != nil || !treeStopScreenIdle(kind, visible) || !n.typing.competingInputIdle(id, stopInputIdle) {
+			return treePromptBusy(ctx)
+		}
 	}
 	typedAt := time.Now()
 	err = n.prompt(ctx, pane, text)

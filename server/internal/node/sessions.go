@@ -758,6 +758,13 @@ func (n *Node) decorateState(s *proto.Session, managesModel bool) (sessionState,
 	st, ok := n.state.personaStart(s.SessionID)
 	if ok {
 		s.StartedByPersona = true
+		previous := st.TreePreviousID
+		if previous == "" && s.Agent == "codex" {
+			previous = n.state.treeWaitingAlias(s.SessionID, st.StartOpID)
+		}
+		if previous != "" && previous != s.SessionID {
+			s.SetAliases(append(s.Aliases(), previous))
+		}
 		s.Launcher = st.Launcher
 		s.SetCreationID(st.CreationID)
 		s.OffLauncher = n.offLauncher(s.SessionID) // its claude not started by Persona's command (offlauncher.go)

@@ -56,7 +56,7 @@ func (q *sendQueue) enter(ctx context.Context, id string) (func(), error) {
 // inputTurn waits for the session's start, if it is starting (what is written meanwhile goes in once Claude is ready),
 // then takes its input lock, both in the order the callers came (sendQueue). It returns the unlock.
 func (n *Node) inputTurn(ctx context.Context, id string) (unlock func(), err error) {
-	finished := n.typing.input(id)
+	finished := n.typing.recordInput(id, treeIdleOnly(ctx))
 	defer func() {
 		if err != nil {
 			finished()
@@ -92,26 +92,40 @@ type typingLocks struct {
 }
 
 type sessionInput struct {
-	last    time.Time
-	pending int
+	last        time.Time
+	pending     int
+	userLast    time.Time
+	userPending int
 }
 
 // Record arrival before waiting for the typing lock. An automatic stop must not
 // overtake input queued behind another send, even before runtime status changes.
 func (t *typingLocks) input(id string) func() {
+	return t.recordInput(id, false)
+}
+
+func (t *typingLocks) recordInput(id string, automatic bool) func() {
 	t.mu.Lock()
 	if t.inputs == nil {
 		t.inputs = map[string]sessionInput{}
 	}
 	v := t.inputs[id]
-	v.last, v.pending = time.Now(), v.pending+1
+	now := time.Now()
+	v.last, v.pending = now, v.pending+1
+	if !automatic {
+		v.userLast, v.userPending = now, v.userPending+1
+	}
 	t.inputs[id] = v
 	t.mu.Unlock()
 	return func() {
 		t.mu.Lock()
 		defer t.mu.Unlock()
 		v := t.inputs[id]
-		v.last, v.pending = time.Now(), v.pending-1
+		now := time.Now()
+		v.last, v.pending = now, v.pending-1
+		if !automatic {
+			v.userLast, v.userPending = now, v.userPending-1
+		}
 		t.inputs[id] = v
 	}
 }
@@ -121,6 +135,15 @@ func (t *typingLocks) inputIdle(id string, idle time.Duration) bool {
 	defer t.mu.Unlock()
 	v := t.inputs[id]
 	return v.pending == 0 && (v.last.IsZero() || time.Since(v.last) >= idle)
+}
+
+// competingInputIdle reports whether no user input or second queued send is
+// active or arrived within idle while the caller holds its own automatic inputTurn.
+func (t *typingLocks) competingInputIdle(id string, idle time.Duration) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	v := t.inputs[id]
+	return v.userPending == 0 && v.pending <= 1 && (v.userLast.IsZero() || time.Since(v.userLast) >= idle)
 }
 
 type typedText struct {
