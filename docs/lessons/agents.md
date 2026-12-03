@@ -9,6 +9,16 @@ gate, no Inbox. Run a remote agent as its own instance with its own runtime id, 
 config directory (the latch is keyed by session id, and a shared directory lists the same conversations in both), and
 let it fail closed before hello when the CLI cannot reach the remote backend (`docs/integrations/runtimes.md`, "Antigravity remote agents").
 
+## Mark a launcher's mode on its row, not in its name
+
+`agy-remote-cli` is no program, and the first version decided "is this the remote launcher" from the name in several
+places. A managed launcher, a Claude function or a script of that name then gained `--remote-agent`, and the usage
+poller ran `'agy-remote-cli' acp …` in a login shell. Discovery now records the fact once (`proto.Launcher.RemoteAgent`,
+set from the wrapper's or alias's own words, or on the built-in row). The built-in row is recognized by its full
+signature (`isAgyRemoteCLIRow`), never by its name alone. Every path that runs agy outside a pane (model requests, the
+usage probe) reads the mark. Only the pane start and herdr resume turn the built-in row into `agy --remote-agent`
+(`agyPaneLauncherQ`); model lists and sign-in checks run plain `agy`.
+
 ## A socket blip must not drop a Claude pane the process still names (#20471)
 
 Orca's control socket can vanish while the claude process and its terminal keep running. A tolerant refresh that

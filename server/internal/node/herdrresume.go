@@ -281,7 +281,7 @@ func (n *Node) agentResumeArgv(spec agentLaunch, id string) (argv []string, ok b
 		resumeID := id
 		model := spec.Model
 		if kind == agyAgent {
-			launcher = n.launcherCommandQ(launcher, dquote)
+			launcher = n.agyPaneLauncherQ(launcher, dquote)
 			resumeID = spec.AgyConversation
 			model = agyEffortModel(model, spec.Effort)
 			if proto.IsOrchestratorModelID(model) {

@@ -85,6 +85,9 @@ func (n *Node) launcherCheckRun(ctx context.Context, name string, o launcherChec
 	if pre, done := n.nativeLoginPrecheck(ctx, name, o); done {
 		return pre
 	}
+	if agent == agyAgent && n.launcherRemoteAgent(name) && !n.isAgyRemoteCLI(name, false) {
+		return n.agyRemoteWrapperCheck(ctx, name)
+	}
 	dir, err := os.MkdirTemp("", launcherCheckDir)
 	if err != nil {
 		return proto.LauncherCheck{Error: err.Error()}
@@ -389,9 +392,32 @@ func checkArgs(agent, prompt string) (before, noSave, after string) {
 	return ` -p ` + shellQuote(prompt), "", ""
 }
 
+// agyRemoteWrapperCheck checks a wrapper or alias that runs agy on remote agents by asking it for its models: agy
+// 1.5.22 refuses `--remote-agent` with -p ("does not support --print yet"), and its model list needs the same
+// sign-in. The built-in agy-remote-cli row is checked as plain agy (launcherCommandQ), like its model list.
+func (n *Node) agyRemoteWrapperCheck(ctx context.Context, name string) proto.LauncherCheck {
+	start := time.Now()
+	res, err := n.launcherModels(ctx, name, agyAgent, true)
+	check := proto.LauncherCheck{Agent: agyAgent, Millis: int(time.Since(start).Milliseconds())}
+	switch {
+	case err != nil:
+		check.Error = checkOutput(err.Error())
+	case len(res.Models) == 0:
+		check.Error = "no models listed"
+	default:
+		check.OK = true
+	}
+	return check
+}
+
 func (n *Node) launcherAgent(ctx context.Context, name string) string {
 	if m, managed := n.managedLauncher(name); managed {
 		return m.AgentType()
+	}
+	if n.launcherRemoteAgent(name) {
+		// agy on remote agents, by its own row: the built-in agy-remote-cli is no command a probe could find, and it
+		// must reach modelRunAgy's pane-only refusal rather than be run as Claude.
+		return agyAgent
 	}
 	if name != "claude" {
 		if res, ok := n.runtimeLauncherModels(name); ok && res.Agent != "" {

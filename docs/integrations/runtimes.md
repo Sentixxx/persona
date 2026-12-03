@@ -1049,6 +1049,9 @@ computer. The companion supports it as a **separate instance**, never inside the
   before it says hello. Up to at least agy 1.5.22 the flag exists only on the interactive top-level command
   (`agy acp` rejects it, and `agy --remote-agent -p` answers "does not support --print yet"), so on those versions the
   instance always refuses to start and nothing changes for anyone.
+  Meanwhile the interactive command runs in a herdr pane through the node's built-in `agy-remote-cli` launcher
+  (`docs/integrations/launchers.md`, "Work agents: pi, the Cursor CLI, the Antigravity CLI"): a terminal session, not
+  this instance, with its own name so the two never meet.
 - Not covered yet: listing and reading remote conversations without a local brain directory, remote-aware file links
   and media, a project picker, and the node starting the instance itself. `agy --remote-control` (Google's own web
   console) stays out of scope, and a daemon (`--listen`) can never be a remote agent (daemons never get `remote_agent`).

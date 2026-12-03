@@ -240,7 +240,7 @@ func TestRedactAliasDefinition(t *testing.T) {
 func withoutInstalledWorkAgents(list []proto.Launcher) []proto.Launcher {
 	out := make([]proto.Launcher, 0, len(list))
 	for _, l := range list {
-		if l.Name == "pi" || l.Name == "cursor" || l.Name == "agy" {
+		if l.Name == "pi" || l.Name == "cursor" || l.Name == "agy" || l.Name == agyRemoteCLILauncher {
 			continue
 		}
 		out = append(out, l)
@@ -256,7 +256,7 @@ func TestWorkAgentsOnPathAreLaunchers(t *testing.T) {
 	for _, l := range list {
 		got = append(got, l.Name+"="+l.Agent)
 	}
-	want := []string{"pi=pi", "agy=agy"}
+	want := []string{"pi=pi", "agy=agy", agyRemoteCLILauncher + "=agy"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("launchers %v, want %v", got, want)
 	}
@@ -289,6 +289,8 @@ func TestMergeLaunchersLeavesLauncherDefaultModelsEmpty(t *testing.T) {
 		"cursor":   "Cursor",
 		"agy":      "Antigravity CLI",
 		"cx-plain": "",
+		// The same agy on remote agents (agy_remote_cli_test.go).
+		agyRemoteCLILauncher: "Antigravity CLI (remote)",
 	}
 	for name, want := range wantDisplay {
 		if got := models[name].DisplayName; got != want {

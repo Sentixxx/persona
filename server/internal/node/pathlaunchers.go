@@ -148,6 +148,7 @@ func scanPath(pathVar string, taken map[string]bool) *pathScan {
 			l := proto.Launcher{Name: name, Model: w.model(), Source: "path"}
 			if w.agent == agyAgent {
 				l.Agent = agyAgent
+				l.RemoteAgent = slices.Contains(w.args, agyRemoteAgentFlag)
 			} else {
 				l.BaseURL = w.shown("ANTHROPIC_BASE_URL")
 				l.ConfigDir = literalConfigDir(w.env["CLAUDE_CONFIG_DIR"], userHome())
@@ -235,16 +236,28 @@ func forwardsArgs(args []string) bool {
 
 func isScriptArgs(a string) bool { return a == "$@" || a == "${@}" || a == "$*" || a == "${*}" }
 
-// fixedAgyArgs accepts interactive options and optionally the script's forwarded arguments.
+// fixedAgyArgs accepts interactive options and optionally the script's forwarded arguments. --remote-agent runs the
+// conversations on remote agents; --project then names the remote project, a literal agyRemoteProjectRe accepts, and
+// only beside --remote-agent (agy's local --project is not something a launcher picks).
 func fixedAgyArgs(args []string, script bool) bool {
+	remote, project := false, false
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if arg == "--dangerously-skip-permissions" || script && isScriptArgs(arg) {
 			continue
 		}
+		if arg == agyRemoteAgentFlag {
+			remote = true
+			continue
+		}
 		flag, value, inline := strings.Cut(arg, "=")
 		switch flag {
 		case "--mode", "--model", "--effort", "--settings":
+		case "--project":
+			if project {
+				return false
+			}
+			project = true
 		default:
 			return false
 		}
@@ -258,8 +271,11 @@ func fixedAgyArgs(args []string, script bool) bool {
 		if value == "" || strings.HasPrefix(value, "-") || isScriptArgs(value) {
 			return false
 		}
+		if flag == "--project" && !agyRemoteProjectRe.MatchString(value) {
+			return false
+		}
 	}
-	return true
+	return remote || !project
 }
 
 // finalAgyCall verifies that the candidate is a standalone final command and forwards each argument intact.

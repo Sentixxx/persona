@@ -150,7 +150,7 @@ func (s *Service) launcherAlternatives(ctx context.Context, m Device, t PlanTask
 		add("claude", "claude", "", false)
 	}
 	for _, l := range configured {
-		if startableLauncher(l.Launcher) {
+		if startableLauncher(l.Launcher) && !l.RemoteAgent { // agy on remote agents runs only when someone picks it
 			add(l.Name, l.AgentType, l.Source, compat.Source(l.Source) == "persona")
 		}
 	}
