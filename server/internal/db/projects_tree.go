@@ -124,7 +124,7 @@ func (s ProjectStore) InitializeProjectTree(ctx context.Context, machine, main s
 		if err := reconcileLegacyProjectManagers(ctx, tx); err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `INSERT INTO settings (key, value) VALUES ($1, 'true'::jsonb), ($2, 'true'::jsonb')
+		_, err = tx.Exec(ctx, `INSERT INTO settings (key, value) VALUES ($1, 'true'::jsonb), ($2, 'true'::jsonb)
    ON CONFLICT (key) DO NOTHING`, projectTreeRepairMarker, projectTreeReconciliationMarker)
 		return err
 	})
