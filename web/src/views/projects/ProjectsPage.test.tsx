@@ -865,7 +865,7 @@ describe("Project detail page and Move-to assignment API", () => {
           ([u, init]) => String(u) === "/api/v1/projects/persona-web/manager/open" && init?.method === "POST",
         ),
       ).toBe(true);
-      expect(location.pathname).toBe("/s/mac-1/sess-opened");
+      expect(location.pathname).toBe("/persona/sess-opened");
 
       act(() => root.unmount());
       root = createRoot(host);
@@ -928,7 +928,7 @@ describe("Leader settings", () => {
     const section = host.querySelector("[data-project-manager]");
     expect(section?.textContent).toContain("~/source");
     expect(section?.textContent).toContain("example-model");
-    expect(section?.querySelector("a")?.getAttribute("href")).toBe("/s/computer/manager-session");
+    expect(section?.querySelector("a")?.getAttribute("href")).toBe("/persona/manager-session?machine=computer");
     const edit = [...section!.querySelectorAll("button")].find((button) => button.textContent === t("projects.manager_edit"));
     act(() => edit?.click());
     await flush();

@@ -160,6 +160,9 @@ func (s *Service) writeProject(w http.ResponseWriter, r *http.Request) {
 	}
 	s.queueProjectSort(nil, true, true)
 	s.broadcastSessionTreeChanged(r.Context())
+	if create && p.Status == "active" {
+		s.startNewProjectManager(p)
+	}
 	if create {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(http.StatusCreated)

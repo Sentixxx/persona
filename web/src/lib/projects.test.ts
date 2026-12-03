@@ -295,7 +295,7 @@ describe("project rules and bound manager helpers", () => {
     ).toBe(
       [
         t("projects.rule_summary_folder_any", { pattern: "~/work/*" }),
-        t("projects.rule_summary_keywords", { keywords: "deploy, release" }),
+        t("projects.rule_summary_keywords", { keywords: ["deploy", "release"].join(t("projects.rule_summary_or")) }),
         t("projects.rule_summary_channel", {
           channels: ["github:org/repo", "mail:ops@example.com"].join(t("projects.rule_summary_or")),
         }),
@@ -323,7 +323,7 @@ describe("project rules and bound manager helpers", () => {
 
   it("maps manager open responses to routes and maps server rule validation / conflict errors", () => {
     const flat = extractOpenedManager({ machine_id: "mac-1", session_id: "sess-1", state: "running" });
-    expect(projectManagerRoute(flat)).toEqual({ name: "session", mid: "mac-1", sid: "sess-1" });
+    expect(projectManagerRoute(flat)).toEqual({ name: "persona", mid: "mac-1", sid: "sess-1" });
 
     const nested = extractOpenedManager({
       manager: { direction_id: "dir-9", name: "Web Manager", state: "running" },

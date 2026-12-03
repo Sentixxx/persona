@@ -4,6 +4,7 @@
 import { t } from "../i18n";
 import { api, ApiError, enc, errorText } from "./api";
 import { currentHeaders, MANAGER_HEADER, otherManager } from "./manager-choice";
+import { conversationPage } from "./conversation-page";
 import type { Route } from "./router";
 
 export type ProjectApiOptions = Parameters<typeof api>[1];
@@ -377,7 +378,8 @@ export function projectManagerRoute(
 ): Route | null {
   const owner = otherManager(ownerManager);
   if (manager.machine_id && manager.session_id) {
-    return { name: "session", mid: manager.machine_id, sid: manager.session_id };
+    // A project manager is an Assistant leader conversation: it opens on the Persona page, not an agent's /s/ page.
+    return conversationPage(manager.session_id, manager.machine_id, ownerManager, undefined, true);
   }
   const sid = manager.direction_id || manager.session_id;
   if (sid) {
@@ -467,7 +469,7 @@ export function formatRuleSummary(
 
   const keywords = (conditions.keywords ?? []).filter((k) => k.trim() !== "");
   if (keywords.length > 0) {
-    parts.push(t("projects.rule_summary_keywords", { keywords: keywords.join(", ") }));
+    parts.push(t("projects.rule_summary_keywords", { keywords: keywords.join(orSep) }));
   }
 
   const channels = formatChannelList(conditions);

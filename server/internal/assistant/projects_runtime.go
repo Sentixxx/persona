@@ -220,6 +220,26 @@ func (s *Service) activateProject(ctx context.Context, p assistantwire.ProjectRe
 	return s.SessionTreeResume(ctx, proto.SessionTreeResumeRequest{Machine: key.MachineID, Session: key.SessionID})
 }
 
+// startNewProjectManager starts a new project's leader right away so the
+// project has a conversation to open. A failure (for example an offline
+// machine) leaves the leader dormant; the next open, message or report starts it.
+// It runs only while the service runs (not before Run, as in tests) and stops with it.
+func (s *Service) startNewProjectManager(p assistantwire.ProjectRecord) {
+	running := s.running.Load()
+	if running == nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(*running, 2*time.Minute)
+		defer cancel()
+		if _, err := s.activateProject(ctx, p); err != nil {
+			s.logf("assistant: start manager for project %s: %v", p.ID, err)
+			return
+		}
+		s.broadcastSessionTreeChanged(ctx)
+	}()
+}
+
 func (s *Service) activeProjectForNode(ctx context.Context, node proto.SessionTreeNode) (assistantwire.ProjectRecord, error) {
 	projects, err := s.projectStore().ListProjects(ctx)
 	if err != nil {
