@@ -625,7 +625,7 @@ func checkActiveBudget(treeNodes []proto.SessionTreeNode, parent proto.SessionTr
 	treeActive := 0
 	for i := range treeNodes {
 		n := treeNodes[i]
-		if n.State.Terminal() || n.Hibernated && !n.Hibernating {
+		if n.Observed || n.State.Terminal() || n.Hibernated && !n.Hibernating {
 			continue
 		}
 		treeActive++
@@ -662,7 +662,7 @@ func CheckResume(node proto.SessionTreeNode, expected time.Time) error {
 	if err := CheckRuntimeVersion(node, expected); err != nil {
 		return err
 	}
-	if node.State.Terminal() || !node.Hibernated || node.Hibernating || node.HandoverPending {
+	if node.Observed || node.State.Terminal() || !node.Hibernated || node.Hibernating || node.HandoverPending {
 		return ErrInvalidState
 	}
 	return nil

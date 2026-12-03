@@ -1,0 +1,172 @@
+package assistant
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"slices"
+	"time"
+
+	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sessiontree"
+)
+
+func (s *Service) projectSortAll(w http.ResponseWriter, r *http.Request) {
+	if !fullRole(r) {
+		apierr.Write(w, http.StatusForbidden, i18n.Err("http-status.forbidden"))
+		return
+	}
+	var input struct {
+		DryRun *bool `json:"dry_run"`
+	}
+	if err := decodeOptionalBody(w, r, &input, 4<<10); err != nil {
+		writeProjectBodyError(w, err)
+		return
+	}
+	if input.DryRun == nil {
+		writeProjectInputError(w, "project.invalid_input")
+		return
+	}
+	out, err := s.sortAllProjects(r.Context(), *input.DryRun)
+	if err != nil {
+		s.writeProjectStoreError(w, err)
+		return
+	}
+	apierr.WriteJSON(w, out)
+}
+
+func (s *Service) sortAllProjects(ctx context.Context, dryRun bool) (assistantwire.ProjectSortResult, error) {
+	s.projectSorting.pass.Lock()
+	defer s.projectSorting.pass.Unlock()
+	out := assistantwire.ProjectSortResult{Moves: []assistantwire.ProjectSortMove{}}
+	store := s.projectStore()
+	pass, err := s.projectRulePass(ctx, store)
+	if err != nil {
+		return out, err
+	}
+	pass.movesOnly = true
+	nodes, err := s.projectInventoryNodes(ctx, store)
+	if err != nil {
+		return out, err
+	}
+	pass.nodes = make(map[sessiontree.NodeKey]proto.SessionTreeNode, len(nodes))
+	pass.trees = make(map[sessiontree.NodeKey][]proto.SessionTreeNode)
+	for _, node := range nodes {
+		key := sessiontree.KeyOf(node)
+		pass.nodes[key] = node
+		root := sessiontree.NodeKey{MachineID: node.RootMachineID, SessionID: node.RootSessionID}
+		pass.trees[root] = append(pass.trees[root], node)
+	}
+	defer func() {
+		if pass.changed {
+			s.broadcastSessionTreeChanged(ctx)
+		}
+	}()
+	seen := make(map[projectSortKey]bool)
+	err = s.walkProjectSubjects(ctx, store, func(key projectSortKey) error {
+		subject, err := s.projectSubject(key.kind, key.id)
+		if err != nil {
+			return err
+		}
+		if key.kind == "session" {
+			var ref [2]string
+			_, id := subject.Canonical()
+			if err := json.Unmarshal([]byte(id), &ref); err != nil {
+				return err
+			}
+			node, err := s.projectSessionNode(ctx, ref[0], ref[1])
+			if err != nil {
+				return err
+			}
+			if node != nil {
+				key.id = db.ProjectSessionKey(node.MachineID, node.SessionID)
+			}
+		}
+		if seen[key] {
+			return nil
+		}
+		seen[key] = true
+		root, err := pass.isRoot(ctx, subject)
+		if err != nil || !root {
+			return err
+		}
+		out.Scanned++
+		record, err := s.projectAttributes(ctx, store, subject)
+		if err != nil || record == nil {
+			return err
+		}
+		move, err := pass.sortSubject(ctx, *record, dryRun)
+		if err == nil && move != nil {
+			out.Moves = append(out.Moves, *move)
+			out.Moved++
+		}
+		return err
+	})
+	return out, err
+}
+
+func (p *projectSortPass) isRoot(ctx context.Context, subject db.ProjectSubject) (bool, error) {
+	kind, id := subject.Canonical()
+	switch kind {
+	case "session":
+		var ref [2]string
+		if err := json.Unmarshal([]byte(id), &ref); err != nil {
+			return false, err
+		}
+		node, err := p.service.projectSessionNode(ctx, ref[0], ref[1])
+		if node == nil || err != nil {
+			return node == nil, err
+		}
+		key := sessiontree.KeyOf(*node)
+		if key == p.root || sessiontree.IsProjectSessionID(key.SessionID) {
+			return false, nil
+		}
+		parent := sessiontree.NodeKey{MachineID: node.ParentMachineID, SessionID: node.ParentSessionID}
+		return parent.SessionID == "" || parent == p.root || slices.ContainsFunc(p.projects, func(project assistantwire.ProjectRecord) bool {
+			return projectNodeKey(project.NodeKey) == parent
+		}), nil
+	case "inbox_item":
+		item, err := p.service.projectInboxItem(ctx, string(id))
+		return item != nil && item.Parent == nil, err
+	default:
+		return true, nil
+	}
+}
+
+// canMoveSession uses the same planner as the committing store. In particular,
+// preview and apply both skip a subtree that cannot fit under its destination.
+func (p *projectSortPass) canMoveSession(ctx context.Context, subject db.ProjectSubject, destination assistantwire.ProjectID) (bool, error) {
+	var ref [2]string
+	_, id := subject.Canonical()
+	if err := json.Unmarshal([]byte(id), &ref); err != nil {
+		return false, err
+	}
+	node, err := p.service.projectSessionNode(ctx, ref[0], ref[1])
+	if node == nil || err != nil {
+		return err == nil, err
+	}
+	parent := p.root
+	if destination != "" {
+		for _, project := range p.projects {
+			if project.ID == destination {
+				parent = projectNodeKey(project.NodeKey)
+				break
+			}
+		}
+	}
+	next, found := p.nodes[parent]
+	if !found {
+		return false, db.ErrProjectConflict
+	}
+	root := sessiontree.NodeKey{MachineID: node.RootMachineID, SessionID: node.RootSessionID}
+	_, err = sessiontree.ReparentSubtree(p.trees[root], sessiontree.KeyOf(*node), &next, time.Now())
+	if errors.Is(err, sessiontree.ErrMaxDepthExceeded) || errors.Is(err, sessiontree.ErrCycleDetected) {
+		return false, nil
+	}
+	return err == nil, err
+}

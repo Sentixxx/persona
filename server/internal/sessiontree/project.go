@@ -29,17 +29,25 @@ func NearestProject(start NodeKey, parents map[NodeKey]NodeKey, projects, heldOu
 
 // ResolveNode prefers a durable identity across known machine aliases before trying live handles.
 func ResolveNode(keys []NodeKey, lookup func(NodeKey, bool) (*proto.SessionTreeNode, error)) (*proto.SessionTreeNode, error) {
+	var observed *proto.SessionTreeNode
 	for _, byHandle := range [...]bool{false, true} {
 		for _, key := range keys {
 			if key.MachineID == "" || key.SessionID == "" {
 				continue
 			}
-			if node, err := lookup(key, byHandle); node != nil || err != nil {
-				return node, err
+			node, err := lookup(key, byHandle)
+			if err != nil {
+				return nil, err
+			}
+			if node != nil && !node.Observed {
+				return node, nil
+			}
+			if observed == nil {
+				observed = node
 			}
 		}
 	}
-	return nil, nil
+	return observed, nil
 }
 
 // RuntimeMachine locates a node's process. A dormant project registered before

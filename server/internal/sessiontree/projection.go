@@ -211,7 +211,7 @@ func classifyOwnStatus(n proto.SessionTreeNode, ls *proto.Session) (status proto
 	if ls != nil {
 		isOffline = raw == "offline" || raw == "done" || raw == "completed"
 	} else {
-		isOffline = n.State == proto.SessionTreeStateCompleted || n.State == proto.SessionTreeStateCanceled
+		isOffline = n.Observed || n.State == proto.SessionTreeStateCompleted || n.State == proto.SessionTreeStateCanceled
 	}
 	unread = ls != nil && !isOffline && raw == "unread"
 	hasError = !isOffline && (n.State == proto.SessionTreeStateFailed || n.State == proto.SessionTreeStateError ||

@@ -199,6 +199,25 @@ export interface ProjectAssignment {
   confidence: number;
   reason?: string;
   updated_at: string;
+  title?: string;
+  older?: boolean;
+  children?: ProjectAssignment[];
+}
+
+export interface ProjectSortMove {
+  subject_kind: ProjectSubjectKind;
+  subject_id: string;
+  title?: string;
+  from: string;
+  to: string;
+  rule_id?: string;
+  reason: "matched_rule" | "no_match";
+}
+
+export interface ProjectSortResult {
+  scanned: number;
+  moved: number;
+  moves: ProjectSortMove[];
 }
 
 export interface ProjectAssignmentPage extends UnsortedLeader {
@@ -605,6 +624,13 @@ export async function updateUnsortedLeaderSettings(settings: LeaderSettings): Pr
   return api<UnsortedLeader>(
     "/projects/unsorted",
     withProjectManager({ method: "PUT", json: { manager_settings: settings } }),
+  );
+}
+
+export async function sortAllProjects(dryRun: boolean, opts?: ProjectApiOptions): Promise<ProjectSortResult> {
+  return api<ProjectSortResult>(
+    "/projects/sort-all",
+    withProjectManager({ ...opts, method: "POST", json: { dry_run: dryRun } }),
   );
 }
 

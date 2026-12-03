@@ -244,5 +244,14 @@
   "rules_section": "Rules",
   "rules_manage_link": "Edit in Rules",
   "rules_add_for_project": "Add rule for this project",
-  "rules_project_empty": "No automatic rules target this project yet."
+  "rules_project_empty": "No automatic rules target this project yet.",
+  "unsorted_older": "Older",
+  "expand_subtree": "Expand related items",
+  "collapse_subtree": "Collapse related items",
+  "sort_all": "Re-sort everything",
+  "sort_all_preview": "Preview re-sort",
+  "sort_all_confirm": "Apply moves",
+  "sort_all_counts": "Checked {scanned} items. Planned moves: {moved}.",
+  "sort_all_move": "{from} → {to}",
+  "sort_all_done": "Re-sort complete. Items moved: {count}."
 }

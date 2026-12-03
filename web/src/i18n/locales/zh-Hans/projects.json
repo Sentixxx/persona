@@ -240,5 +240,14 @@
   "rules_section": "自动归类规则",
   "rules_manage_link": "在规则页编辑",
   "rules_add_for_project": "为此项目添加规则",
-  "rules_project_empty": "目前还没有指向此项目的自动归类规则。"
+  "rules_project_empty": "目前还没有指向此项目的自动归类规则。",
+  "unsorted_older": "较早",
+  "expand_subtree": "展开相关条目",
+  "collapse_subtree": "折叠相关条目",
+  "sort_all": "重新分拣全部",
+  "sort_all_preview": "预览重新分拣",
+  "sort_all_confirm": "应用调整",
+  "sort_all_counts": "已检查 {scanned} 个条目，计划移动 {moved} 个。",
+  "sort_all_move": "{from} → {to}",
+  "sort_all_done": "重新分拣完成，已移动 {count} 个条目。"
 }

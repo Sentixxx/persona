@@ -28,6 +28,7 @@ type projectSortKey struct{ kind, id string }
 
 type projectSortBook struct {
 	mu       sync.Mutex
+	pass     sync.Mutex
 	running  bool
 	todos    bool
 	rescan   bool
@@ -39,7 +40,7 @@ func (s *Service) queueProjectSessions(d DeviceSessions) {
 	items := make(map[projectSortKey]proto.Session, len(d.Sessions))
 	machine, _ := s.resolvePhysicalMachine(d.MachineID)
 	for _, session := range d.Sessions {
-		if session.SessionID != "" && !session.Assistant && !session.IsDeleted() {
+		if session.SessionID != "" && !session.IsDeleted() {
 			session.MachineID = machine
 			items[projectSortKey{"session", runtimeListID(machine, session.SessionID)}] = session
 		}
@@ -99,7 +100,12 @@ func (s *Service) runProjectSorter() {
 }
 
 func (s *Service) sortProjectBatch(ctx context.Context, pending map[projectSortKey]proto.Session, todos, rescan bool) error {
+	s.projectSorting.pass.Lock()
+	defer s.projectSorting.pass.Unlock()
 	store := s.projectStore()
+	if err := s.registerSessionTreeRows(ctx, slices.Collect(maps.Values(pending))); err != nil {
+		return err
+	}
 	for keys := range slices.Chunk(slices.Collect(maps.Keys(pending)), projectSortBatch) {
 		if err := s.recordProjectSessions(ctx, store, pending, keys); err != nil {
 			return err
@@ -123,6 +129,10 @@ func (s *Service) sortProjectBatch(ctx context.Context, pending map[projectSortK
 	sort := func(key projectSortKey) error {
 		subject, err := s.projectSubject(key.kind, key.id)
 		if err == nil {
+			root, rootErr := p.isRoot(ctx, subject)
+			if rootErr != nil || !root {
+				return rootErr
+			}
 			var record *projectAttributeRecord
 			record, err = s.projectAttributes(ctx, store, subject)
 			if err == nil && record != nil {
@@ -145,9 +155,21 @@ func (s *Service) sortProjectBatch(ctx context.Context, pending map[projectSortK
 		}
 		return nil
 	}
+	return s.walkProjectSubjects(ctx, store, sort)
+}
+
+func (s *Service) walkProjectSubjects(ctx context.Context, store projectStore, visit func(projectSortKey) error) error {
+	seen := make(map[projectSortKey]bool)
+	once := func(key projectSortKey) error {
+		if seen[key] {
+			return nil
+		}
+		seen[key] = true
+		return visit(key)
+	}
 	for _, kind := range []string{"session", "todo", "inbox_item"} {
-		for _, id := range s.memoryProjectSubjects(store, kind) {
-			if err := sort(projectSortKey{kind, id}); err != nil {
+		for _, id := range slices.Sorted(slices.Values(s.memoryProjectSubjects(store, kind))) {
+			if err := once(projectSortKey{kind, id}); err != nil {
 				return err
 			}
 		}
@@ -157,7 +179,7 @@ func (s *Service) sortProjectBatch(ctx context.Context, pending map[projectSortK
 				return err
 			}
 			for _, id := range ids {
-				if err := sort(projectSortKey{kind, id}); err != nil {
+				if err := once(projectSortKey{kind, id}); err != nil {
 					return err
 				}
 			}
@@ -176,7 +198,7 @@ func (s *Service) sortProjectBatch(ctx context.Context, pending map[projectSortK
 				return err
 			}
 			for _, key := range keys {
-				if err := sort(projectSortKey{"session", db.ProjectSessionKey(key[0], key[1])}); err != nil {
+				if err := once(projectSortKey{"session", db.ProjectSessionKey(key[0], key[1])}); err != nil {
 					return err
 				}
 			}
@@ -237,8 +259,12 @@ type projectSortPass struct {
 	projects   []assistantwire.ProjectRecord
 	homes      map[string][2]string
 	hasFolders bool
+	root       sessiontree.NodeKey
 	compiled   project.Ruleset
 	changed    bool
+	movesOnly  bool
+	nodes      map[sessiontree.NodeKey]proto.SessionTreeNode
+	trees      map[sessiontree.NodeKey][]proto.SessionTreeNode
 }
 
 // projectAttributeRecord is the evidence loaded from the subject's own saved record.
@@ -268,21 +294,23 @@ func (r projectAttributeRecord) evaluableAttributes() assistantwire.ProjectRuleA
 }
 
 func (p *projectSortPass) sort(ctx context.Context, record projectAttributeRecord) error {
+	_, err := p.sortSubject(ctx, record, false)
+	return err
+}
+
+func (p *projectSortPass) sortSubject(ctx context.Context, record projectAttributeRecord, dryRun bool) (*assistantwire.ProjectSortMove, error) {
 	subject := record.subject
 	kind, id := subject.Canonical()
 	if id == "" || record.attrs.Kind != kind || !record.hasEvidence() {
-		return db.ErrProjectSubject
+		return nil, db.ErrProjectSubject
 	}
 	old, err := projectAssignmentOrEmpty(ctx, p.store, subject)
-	if err != nil || old.Locked {
-		return err
-	}
-	if !record.canEvaluate(old) {
-		return nil
+	if err != nil || old.Locked || old.State == "held_out" || !record.canEvaluate(old) {
+		return nil, err
 	}
 	result, err := p.evaluate(ctx, record.evaluableAttributes(), false)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	proposed := projectadapt.ProposeRuleFiling(result)
 	proposed.UpdatedAt = time.Now().UTC()
@@ -312,14 +340,42 @@ func (p *projectSortPass) sort(ctx context.Context, record projectAttributeRecor
 	}
 	preview, err := apply(current, proposal)
 	if err != nil || !preview.Changed {
-		return err
+		return nil, err
 	}
-	change, err := p.store.AssignProject(ctx, filing, "sorter", apply)
-	if change.Changed && kind == "session" {
-		p.service.syncProjectFiling(ctx, change.Assignment)
+	var from assistantwire.ProjectID
+	if old.State == "assigned" {
+		from = old.ProjectID
 	}
-	p.changed = p.changed || change.Changed && (kind == "session" || kind == "todo")
-	return err
+	if p.movesOnly {
+		if from == proposed.ProjectID {
+			return nil, nil
+		}
+		if kind == "session" {
+			fits, err := p.canMoveSession(ctx, subject, proposed.ProjectID)
+			if err != nil || !fits {
+				return nil, err
+			}
+		}
+	}
+	if !dryRun {
+		change, err := p.store.AssignProject(ctx, filing, "sorter", apply)
+		if err != nil || !change.Changed {
+			return nil, err
+		}
+		if kind == "session" {
+			p.service.syncProjectFiling(ctx, change.Assignment)
+		}
+		p.changed = p.changed || kind == "session" || kind == "todo"
+	}
+	if from == proposed.ProjectID {
+		return nil, nil
+	}
+	move := &assistantwire.ProjectSortMove{SubjectKind: kind, SubjectID: id, Title: record.attrs.Title,
+		From: from, To: proposed.ProjectID, Reason: "no_match"}
+	if result.MatchedRule != nil {
+		move.RuleID, move.Reason = result.MatchedRule.ID, "matched_rule"
+	}
+	return move, nil
 }
 
 func (p *projectSortPass) evaluate(ctx context.Context, attrs assistantwire.ProjectRuleAttributes, locked bool) (assistantwire.ProjectRuleTestResult, error) {
@@ -358,8 +414,12 @@ func (s *Service) projectRulePass(ctx context.Context, store projectStore) (proj
 	hasFolders := slices.ContainsFunc(set.Rules, func(r assistantwire.ProjectRule) bool {
 		return r.Enabled && len(r.Conditions.Folders) != 0
 	})
+	if err != nil {
+		return projectSortPass{}, err
+	}
+	root, err := store.ProjectTreeRoot(ctx)
 	return projectSortPass{service: s, store: store, set: set, projects: projects, homes: make(map[string][2]string),
-		hasFolders: hasFolders, compiled: compiled}, err
+		hasFolders: hasFolders, root: root, compiled: compiled}, err
 }
 
 func projectAssignmentOrEmpty(ctx context.Context, store projectStore, subject db.ProjectSubject) (assistantwire.ProjectAssignment, error) {

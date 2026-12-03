@@ -48,7 +48,7 @@ func ReparentSubtree(nodes []proto.SessionTreeNode, key NodeKey, parent *proto.S
 			ceiling = &p
 		}
 		n.Depth += delta
-		if n.Depth > HardMaxDepth || ceiling != nil && n.Depth > ceiling.Policy.MaxDepth {
+		if n.Depth > HardMaxDepth || ceiling != nil && !n.Observed && n.Depth > ceiling.Policy.MaxDepth {
 			return nil, fmt.Errorf("%w: reparent depth %d", ErrMaxDepthExceeded, n.Depth)
 		}
 		if ceiling != nil {

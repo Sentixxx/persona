@@ -187,6 +187,15 @@ func (s ProjectStore) ProjectSessionAttributes(ctx context.Context, ids []string
 
 // ProjectSubjectIDs reads one keyset page of persisted subjects and any existing unlocked filing.
 func (s ProjectStore) ProjectSubjectIDs(ctx context.Context, kind, after string, limit int) ([]string, error) {
+	return s.projectSubjectIDs(ctx, kind, after, limit, false)
+}
+
+// ProjectUnsortedSubjectIDs includes filed items so their descendants can be excluded from Unsorted.
+func (s ProjectStore) ProjectUnsortedSubjectIDs(ctx context.Context, kind, after string, limit int) ([]string, error) {
+	return s.projectSubjectIDs(ctx, kind, after, limit, true)
+}
+
+func (s ProjectStore) projectSubjectIDs(ctx context.Context, kind, after string, limit int, includeLocked bool) ([]string, error) {
 	var source string
 	switch kind {
 	case "session":
@@ -200,9 +209,9 @@ func (s ProjectStore) ProjectSubjectIDs(ctx context.Context, kind, after string,
 	}
 	rows, err := s.pool.Query(ctx, `SELECT ids.id FROM (`+source+`
 		UNION SELECT subject_id COLLATE "C" FROM session_tree_attachments
-			WHERE NOT locked AND subject_kind = $1 AND subject_id COLLATE "C" > $2
-		) ids WHERE NOT EXISTS (SELECT 1 FROM session_tree_attachments p WHERE p.subject_kind = $1 AND p.subject_id = ids.id AND p.locked)
-		ORDER BY ids.id LIMIT $3`, kind, after, limit)
+			WHERE ($4 OR NOT locked) AND subject_kind = $1 AND subject_id COLLATE "C" > $2
+		) ids WHERE ($4 OR NOT EXISTS (SELECT 1 FROM session_tree_attachments p WHERE p.subject_kind = $1 AND p.subject_id = ids.id AND p.locked))
+		ORDER BY ids.id LIMIT $3`, kind, after, limit, includeLocked)
 	if err != nil {
 		return nil, err
 	}

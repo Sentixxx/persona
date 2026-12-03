@@ -48,7 +48,7 @@ func (d *DB) SessionTreeObserveRegisteredSessions(ctx context.Context, machine s
 		return nil
 	}
 	_, err := d.pool.Exec(ctx, `UPDATE session_tree_nodes SET hibernated=false, resume_handle=session_id, updated_at=clock_timestamp()
-		WHERE machine_id=$1 AND session_id=ANY($2) AND hibernated AND NOT hibernating AND resume_handle=''
+		WHERE machine_id=$1 AND session_id=ANY($2) AND hibernated AND NOT observed AND NOT hibernating AND resume_handle=''
 		  AND state NOT IN ('completed','failed','canceled','error')`, machine, live)
 	return err
 }

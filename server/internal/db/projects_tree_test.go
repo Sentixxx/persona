@@ -279,7 +279,7 @@ func TestProjectTreeDeployedUpgradeRepairsDuplicateFilingsAndBindsManagers(t *te
 	}
 	store := d.Projects()
 	for range 2 {
-		if err := d.migrateFrom(ctx, buildOf(t, func(v int64) bool { return v <= version }, nil)); err != nil {
+		if err := d.migrate(ctx); err != nil {
 			t.Fatal(err)
 		}
 		if err := store.InitializeProjectTree(ctx, "box", "main"); err != nil {

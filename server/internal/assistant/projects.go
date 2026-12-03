@@ -31,6 +31,7 @@ func (s *Service) projectRoutes() {
 	s.handle(assistantwire.RouteProjectManagerOpen, s.projectOwner(s.openProjectManager))
 	s.handle(assistantwire.RouteProjectArchive, s.projectOwner(s.archiveProject))
 	s.handle(assistantwire.RouteProjectAssign, s.projectOwner(s.assignProject))
+	s.handle(assistantwire.RouteProjectSortAll, s.projectSortAll)
 	s.projectRuleRoutes()
 }
 
@@ -240,7 +241,13 @@ func (s *Service) listProjectAssignments(w http.ResponseWriter, r *http.Request)
 			return
 		}
 	}
-	rows, err := st.ListProjectAssignments(ctx, assistantwire.ProjectID(id), kind, cursor[0], assistantwire.ProjectSubjectID(cursor[1]), limit+1)
+	var rows []assistantwire.ProjectAssignment
+	var err error
+	if id == "" {
+		rows, err = s.unsortedProjects(ctx, kind, cursor, limit+1)
+	} else {
+		rows, err = st.ListProjectAssignments(ctx, assistantwire.ProjectID(id), kind, cursor[0], assistantwire.ProjectSubjectID(cursor[1]), limit+1)
+	}
 	if err != nil {
 		s.writeProjectStoreError(w, err)
 		return

@@ -277,6 +277,9 @@ func (s *Service) effectiveSessionProjects(ctx context.Context, store projectSto
 		if node.ResumeHandle != "" && node.ResumeHandle != node.SessionID {
 			handle := sessiontree.NodeKey{MachineID: k.MachineID, SessionID: node.ResumeHandle}
 			handles[handle] = k
+			physicalHandle := sessiontree.NodeKey{MachineID: canon(sessiontree.RuntimeMachine(node)), SessionID: node.ResumeHandle}
+			handles[physicalHandle] = k
+			known[physicalHandle] = true
 			known[handle] = true
 		}
 		if node.TodoID != "" {
@@ -411,14 +414,18 @@ func (s *Service) effectiveSessionProjects(ctx context.Context, store projectSto
 	for _, requested := range keys {
 		key := sessiontree.NodeKey{MachineID: canon(requested.MachineID), SessionID: requested.SessionID}
 		path := "ancestor"
-		if projects[key] || filings[key].State == "assigned" && projects[parents[key]] {
+		if projects[key] || projects[parents[key]] {
 			path = "own"
 		}
 		if effective := resolve(key, path); effective != nil {
 			results[requested] = *effective
 			continue
 		}
-		// An item linked to a to-do can use its attachment when its own tree has no project.
+		// A legacy reference can still resolve before its session is observed.
+		// A registered session's parent edge is authoritative.
+		if refs[key] != "" || refs[handles[key]] != "" {
+			continue
+		}
 		unresolved = append(unresolved, requested)
 		if todos[key] == "" {
 			unlinked = append(unlinked, key)

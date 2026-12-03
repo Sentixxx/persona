@@ -240,5 +240,14 @@
   "rules_section": "ルール",
   "rules_manage_link": "ルールタブで編集",
   "rules_add_for_project": "このプロジェクトにルールを追加",
-  "rules_project_empty": "このプロジェクトを対象とするルールはまだありません。"
+  "rules_project_empty": "このプロジェクトを対象とするルールはまだありません。",
+  "unsorted_older": "過去の項目",
+  "expand_subtree": "関連項目を展開",
+  "collapse_subtree": "関連項目を折りたたむ",
+  "sort_all": "すべて振り分け直す",
+  "sort_all_preview": "振り分けのプレビュー",
+  "sort_all_confirm": "移動を適用",
+  "sort_all_counts": "{scanned} 件を確認しました。移動予定は {moved} 件です。",
+  "sort_all_move": "{from} → {to}",
+  "sort_all_done": "振り分けが完了しました。{count} 件を移動しました。"
 }
