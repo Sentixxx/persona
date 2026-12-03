@@ -229,7 +229,12 @@ func (s *Service) remindReply(machine string, sess proto.Session) error {
 	s.logf("reply reminder %s/%s: %s", machine, short(sess.SessionID), body)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if to, _ := s.nonOwnerCardTarget(ctx, machine, sess.SessionID); to != "" {
+	subject, _ := s.cardDeliverySubject(ctx, deliveryReplyReminder, machine, sess.SessionID)
+	target, err := s.resolveTargetSession(ctx, subject, true)
+	if err != nil {
+		return err
+	}
+	if to := target.SessionID; to != "" {
 		text := fmt.Sprintf("Agent waiting for a reply (machine=%s session_id=%s): %s\n%s", machine, sess.SessionID, head, body)
 		if _, kept := s.keepRelayLater(to, relayMsg{
 			From:      cardAgentReply,
@@ -238,6 +243,7 @@ func (s *Service) remindReply(machine string, sess proto.Session) error {
 			Text:      text,
 			At:        time.Now().UTC(),
 		}); kept {
+			s.drainAfter(target.MachineID, to, 0)
 			s.publish(ctx)
 		}
 		return nil

@@ -11,7 +11,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
 // askUserDecisionClass maps validated ask_user owner arguments to their trusted DecisionClass.
@@ -234,47 +233,13 @@ func (s *Service) unattendedAssistantConversation(ctx context.Context, machine, 
 // it. Main's own cards use a separate, auditable background conversation. Failure
 // to create it is closed unanswered, never interpreted as approval or owner work.
 func (s *Service) internalReviewer(ctx context.Context, ix proto.Interaction) (string, string) {
-	cfg := s.settings(ctx)
-	home := s.canonical(cfg.MachineID)
-	machineOf := func(id string) string {
-		if id == cfg.Main {
-			return s.canonical(cfg.mainRouteMachine())
-		}
-		if id == cfg.BackgroundSupervisor {
-			return s.canonical(cmp.Or(cfg.BackgroundSupervisorMachineID, cfg.MachineID))
-		}
-		return s.canonical(s.conversationMachine(ctx, id, ""))
+	subject, _ := s.cardDeliverySubject(ctx, deliveryCard, ix.MachineID, ix.SessionID)
+	subject.Internal = true
+	to, err := s.resolveTargetSession(ctx, subject, true)
+	if err == nil && to.SessionID != "" && to.SessionID != ix.SessionID {
+		return to.SessionID, s.canonical(to.MachineID)
 	}
-	if cfg.supervisorConversation(ix.SessionID) && ix.SessionID != cfg.Main {
-		return cfg.Main, machineOf(cfg.Main) // a source task cannot send a supervisor's own approval downwards
-	}
-	if ix.SessionID == cfg.Main && cfg.Main != "" {
-		s.background.mu.Lock()
-		defer s.background.mu.Unlock()
-		cfg = s.settings(ctx)
-		if cfg.BackgroundSupervisor != "" && cfg.BackgroundSupervisor != ix.SessionID {
-			return cfg.BackgroundSupervisor, machineOf(cfg.BackgroundSupervisor)
-		}
-		if id, err := s.startBackground(ctx); err == nil && id != ix.SessionID {
-			cfg = s.settings(ctx)
-			return id, machineOf(id)
-		}
-		return "", home
-	}
-	to, _ := s.nonOwnerCardTarget(ctx, ix.MachineID, ix.SessionID)
-	if sessiontree.IsProjectSessionID(to) {
-		p, err := s.projectManagerBinding(ctx, to)
-		if err == nil && p.ID != "" {
-			if n, err := s.activateProject(ctx, p); err == nil && n.ResumeHandle != ix.SessionID {
-				return n.ResumeHandle, s.canonical(sessiontree.RuntimeMachine(n))
-			}
-		}
-		to = cfg.Main
-	}
-	if to != "" && to != ix.SessionID {
-		return to, machineOf(to)
-	}
-	return "", home
+	return "", s.canonical(s.settings(ctx).MachineID)
 }
 
 func validInternalAnswer(ix proto.Interaction, r proto.Resolution) bool {

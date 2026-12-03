@@ -1122,10 +1122,12 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 	}
 	var project assistantwire.ProjectEffective
 	if node != nil && node.Depth > 0 {
-		project, err = s.projectReportDestination(ctx, *node)
+		target, err := s.resolveTargetSession(ctx, deliverySubject{Kind: deliveryReport,
+			Source: SessionRef{MachineID: machine, SessionID: session}, Tree: node}, false)
 		if err != nil {
 			return "", err
 		}
+		project = target.Project
 	}
 	if err := s.ensureTodosLoaded(ctx); err != nil {
 		return "", err

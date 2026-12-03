@@ -41,7 +41,7 @@ func (s *Service) projectAgentScope(ctx context.Context) (map[sessiontree.NodeKe
 	for _, n := range nodes {
 		machine := s.canonical(n.MachineID)
 		if n.ResumeHandle != "" && allowed[sessiontree.NodeKey{MachineID: machine, SessionID: n.SessionID}] {
-			allowed[sessiontree.NodeKey{MachineID: machine, SessionID: n.ResumeHandle}] = true
+			allowed[sessiontree.NodeKey{MachineID: s.canonical(sessiontree.RuntimeMachine(n)), SessionID: n.ResumeHandle}] = true
 		}
 	}
 	return allowed, nil
@@ -70,6 +70,9 @@ func (s *Service) projectToolRefusal(ctx context.Context, machine, session, tool
 	node, err := s.projectSessionNode(ctx, machine, session)
 	if err != nil || node == nil || node.Depth == 0 {
 		return err
+	}
+	if node.Kind == proto.SessionTreeKindProject && node.ResumeHandle == session && s.isLeader(ctx, session) && tool != "message_send" {
+		return nil
 	}
 	key := sessiontree.KeyOf(*node)
 	projects, err := s.effectiveSessionProjects(ctx, s.projectStore(), []sessiontree.NodeKey{key}, []proto.SessionTreeNode{*node}, nil, nil)

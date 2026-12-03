@@ -147,6 +147,9 @@ func (b *projectBook) UpdateProject(_ context.Context, p assistantwire.ProjectRe
 		return assistantwire.ProjectRecord{}, db.ErrProjectManagerBound
 	}
 	p.MasterDirectionID = old.MasterDirectionID
+	if p.ManagerSettings == nil {
+		p.ManagerSettings = old.ManagerSettings
+	}
 	p.NodeKey = old.NodeKey
 	if err := b.updateProjectNodeLocked(p); err != nil {
 		return assistantwire.ProjectRecord{}, err
@@ -161,6 +164,10 @@ func (b *projectBook) UpdateProject(_ context.Context, p assistantwire.ProjectRe
 }
 
 func cloneProject(p assistantwire.ProjectRecord) assistantwire.ProjectRecord {
+	if p.ManagerSettings != nil {
+		settings := *p.ManagerSettings
+		p.ManagerSettings = &settings
+	}
 	p.Aliases = slices.Clone(p.Aliases)
 	p.EscalationTargets = slices.Clone(p.EscalationTargets)
 	p.ReportTo = slices.Clone(p.ReportTo)

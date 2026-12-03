@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -162,6 +161,9 @@ func (s *Service) finishSessionTreeLaunch(ctx context.Context, op assistantwire.
 }
 
 func (s *Service) reconcileSessionTreeLaunch(ctx context.Context, op assistantwire.SessionTreeLaunchOperation) {
+	if sessiontree.IsProjectSessionID(op.SessionID.String()) {
+		return // Old child-launch operations are retired with the project binding.
+	}
 	st := s.sessionTreeStore()
 	if op.Phase == assistantwire.SessionTreeLaunchReserved {
 		n, err := st.SessionTreeGet(ctx, op.MachineID.String(), op.SessionID.String())
@@ -180,13 +182,6 @@ func (s *Service) reconcileSessionTreeLaunch(ctx context.Context, op assistantwi
 		return
 	}
 	machine := op.MachineID.String()
-	if sessiontree.IsProjectSessionID(op.SessionID.String()) {
-		n, err := st.SessionTreeGet(ctx, machine, op.SessionID.String())
-		if err != nil || n == nil {
-			return
-		}
-		machine = sessiontree.RuntimeMachine(*n)
-	}
 	statusCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	var status proto.StartStatus
 	err := s.call(statusCtx, machine, proto.MethodStartStatus, proto.StartStatusParams{OpID: proto.StartOpID(op.OperationID)}, &status)
@@ -214,35 +209,12 @@ func (s *Service) retryUnknownSessionTreeLaunch(ctx context.Context, op assistan
 	if err != nil || n == nil || n.State.Terminal() {
 		return
 	}
-	project := sessiontree.IsProjectSessionID(n.SessionID)
-	if project {
-		if err := s.requireActiveProjectNode(ctx, *n); err != nil {
-			if errors.Is(err, sessiontree.ErrInvalidState) {
-				_, _ = s.finishSessionTreeLaunch(ctx, op, "", err)
-			}
-			return
-		}
+	if n.Kind == proto.SessionTreeKindProject || len(op.StartParams) == 0 {
+		return
 	}
 	m, ok := s.sessionTreeDevice(ctx, sessiontree.RuntimeMachine(*n))
 	if !ok || !m.Reachable {
 		return
-	}
-	if len(op.StartParams) == 0 {
-		// Older project launches used a fixed request shape. A worker's
-		// original launcher and model cannot be reconstructed from its node.
-		if !project {
-			return
-		}
-		pool, err := s.projectManagerPool(ctx, m, *n)
-		if err != nil {
-			_, _ = s.finishSessionTreeLaunch(ctx, op, "", err)
-			return
-		}
-		op.StartParams, err = s.sessionTreeStartParams(ctx, m, *n, proto.SessionTreeSpawnRequest{}, pool, op)
-		if err != nil {
-			_, _ = s.finishSessionTreeLaunch(ctx, op, "", err)
-			return
-		}
 	}
 	if n.Depth > 0 && n.Policy.AllowWrite {
 		if _, err := s.verifiedSessionTreeWorktree(ctx, *n); err != nil {

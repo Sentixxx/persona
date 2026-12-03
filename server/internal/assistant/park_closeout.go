@@ -502,8 +502,14 @@ func (s *Service) parkCloseout(ctx context.Context, t Todo, c proto.Session, now
 // automaticParkSummaryTo fixes the logical target routeTo would choose. Delivery still checks reachability; an
 // optimistic dispatcher lookup here only covers the no-main fallback and keeps generation and revalidation consistent.
 func (s *Service) automaticParkSummaryTo(ctx context.Context, cfg Settings, t Todo) string {
-	if to := s.digestTo(ctx, cfg, superviseSignal{Todo: t.ID}); to != "" {
-		return to
+	subject := superviseDeliverySubject(superviseSignal{Todo: t.ID})
+	subject.Settings = &cfg
+	target, err := s.resolveTargetSession(ctx, subject, false)
+	if err != nil {
+		return ""
+	}
+	if target.SessionID != "" {
+		return target.SessionID
 	}
 	return s.dispatcherOf(t.ID, func(string) bool { return true })
 }

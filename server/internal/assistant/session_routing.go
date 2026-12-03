@@ -1103,51 +1103,6 @@ func (s *Service) ResolveSessionRoute(ctx context.Context, machine string, sess 
 	return s.resolveSessionRouteWith(ctx, snap, machine, "", "", sess)
 }
 
-// routedMasterForSession resolves an active project manager on demand, or the
-// owning Direction Lead when legacy session routing is enabled.
-func (s *Service) routedMasterForSession(ctx context.Context, machine string, sess proto.Session) string {
-	cfg := s.sessionRoutingConfig(ctx)
-	res := s.ResolveSessionRoute(ctx, machine, sess)
-	if res.ProjectNodeKey != "" {
-		if p, err := s.projectStore().GetProject(ctx, assistantwire.ProjectID(res.ProjectID)); err == nil && p.Status == "active" {
-			if res.Source != RouteSourceProjectAssignment && res.MatchedRuleID != "" &&
-				res.DirectionID == p.MasterDirectionID.String() && res.DirectionID != projectNodeKey(p.NodeKey).SessionID {
-				// A standalone folder route still addresses the existing direction,
-				// even when the node does not currently publish its conversation.
-				if cfg.Enabled && res.DirectionID != sess.SessionID {
-					return res.DirectionID
-				}
-				return ""
-			}
-			if n, err := s.activateProject(ctx, p); err == nil {
-				return n.ResumeHandle
-			}
-		}
-		return ""
-	}
-	if !cfg.Enabled || res.DirectionID == "" || res.DirectionID == sess.SessionID {
-		return ""
-	}
-	return res.DirectionID
-}
-
-// routedMasterForSessionID resolves the owning active Direction Lead for (machine, sessionID)
-// by inspecting the live session row (or falling back to filings/origins/triage cache).
-func (s *Service) routedMasterForSessionID(ctx context.Context, machine, sessionID string) string {
-	if machine == "" || sessionID == "" {
-		return ""
-	}
-	canon := s.canonical(machine)
-	sess, ok := s.decoratedSession(canon, sessionID)
-	if !ok {
-		sess, ok = s.session(ctx, canon, sessionID)
-	}
-	if !ok {
-		sess = proto.Session{MachineID: canon, SessionID: sessionID}
-	}
-	return s.routedMasterForSession(ctx, canon, sess)
-}
-
 // routedPoolForWork resolves the default Node Execution Pool bound to a project/directory rule
 // (or to the supervisor's project/rule / execution.topology ProjectRoute.DefaultPool) when session
 // routing is enabled.
@@ -1989,27 +1944,8 @@ func (s *Service) startGeneralMasterAsync(name, description, notes, poolID strin
 		initPrompt += "\n\n" + extra
 	}
 
-	startParams := StartParams{
-		Text:      initPrompt,
-		MachineID: cfg.MachineID,
-		Origin:    OriginUser,
-	}
-	if poolID != "" {
-		if ep, ok := s.lookupEffectivePool(ctx, poolID); ok && ep.config.Kind == proto.ExecutionPoolNode {
-			if res, rerr := s.resolveExecutionPool(ctx, proto.ExecutionPoolResolveRequest{
-				Pool:            poolID,
-				StickyMachine:   cfg.MachineID,
-				AllowedMachines: []string{cfg.MachineID},
-			}, s.lang(ctx)); rerr == nil && res.Verdict.Level != proto.CombinationBlocked {
-				startParams.Launcher = res.Launcher
-				startParams.Model = cmp.Or(res.Verdict.WireModel, res.Spec.Model)
-				startParams.Effort = cmp.Or(res.Verdict.WireEffort, res.Spec.Effort)
-				startParams.ServiceTier = res.Speed
-			}
-		}
-	}
-
-	sess, serr := s.Start(ctx, startParams)
+	settings := assistantwire.LeaderSettings{PoolID: proto.ExecutionPoolID(poolID)}
+	sess, serr := s.startLeaderConversation(ctx, settings, cfg.MachineID, "", "", "", initPrompt)
 	if serr != nil {
 		fail(fmt.Errorf("start general master conversation: %w", serr))
 		return
@@ -2031,6 +1967,16 @@ func (s *Service) startGeneralMasterAsync(name, description, notes, poolID strin
 	if _, err := s.makeDirection(ctx, convID, "", "", name); err != nil {
 		fail(err)
 		return
+	}
+	if err := s.recordLeaderSession(ctx, convID, sess); err != nil {
+		fail(err)
+		return
+	}
+	if poolID != "" {
+		if err := s.saveLeaderSettings(ctx, convID, &settings); err != nil {
+			fail(err)
+			return
+		}
 	}
 	if noteText := strings.TrimSpace(cmp.Or(notes, description)); noteText != "" {
 		if _, _, nerr := s.setCurrentDirectionNotes(ctx, convID, noteText, nil); nerr != nil {
@@ -2245,8 +2191,12 @@ func (s *Service) createOrPromoteRoutingMaster(ctx context.Context, req createRo
 	}
 	// The project already owns its manager. Opening, messaging, or a report
 	// starts a process if needed.
+	if err := s.reconcileProjectManagers(ctx); err != nil {
+		return view, saved, masterStatus, err
+	}
 	if convID == "" {
 		masterStatus = "not_started"
+		saved, _ = s.projectRoutingView(ctx, s.sessionRoutingConfig(ctx))
 	}
 	return view, saved, masterStatus, nil
 }

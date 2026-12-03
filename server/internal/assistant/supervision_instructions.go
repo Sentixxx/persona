@@ -1,6 +1,7 @@
 package assistant
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 
@@ -46,19 +47,23 @@ func (s *Service) supervisionInstructions(ctx context.Context, machine, id strin
 		return "", nil
 	}
 	main := id == cfg.Main
+	leaderID := s.leaderDirectionID(ctx, cfg, id)
 	if main {
 		if machine != cfg.mainRouteMachine() {
 			return "", nil
 		}
 	} else if machine != cfg.MachineID {
-		return "", nil
+		d, _, _ := s.directionSnapshot(ctx, leaderID)
+		if leaderID == "" || d.MachineID != machine {
+			return "", nil
+		}
 	}
 	c, known := s.session(ctx, machine, id)
 	if known && runtimeSessionLacksSupervisionPolicy(c) {
 		return "", nil
 	}
 	background := (id == cfg.BackgroundSupervisor && cfg.BackgroundSupervisorMachineID == machine) || s.isBackgroundCallerOn(ctx, machine, id)
-	leader := s.isLeader(ctx, id)
+	leader := leaderID != ""
 	if !main && !background && !leader {
 		// Side chats genuinely supervise their own open tasks (#4669). Sharing the
 		// directory, a scheduled purpose, or the ability to plan is not a role.
@@ -120,7 +125,7 @@ func (s *Service) supervisionInstructions(ctx context.Context, machine, id strin
 	policy := supervisionPolicyFor(policyRole, cfg.modelLedOn())
 	// A leader's own direction notes and leader/side role changes follow its role policy (direction_notes.go): both wait
 	// for an idle send and roll back together if that send is refused. Former leaders keep remaining tasks as side supervisors.
-	return s.leaderPolicy(ctx, id, policy, idle, role)
+	return s.leaderPolicy(ctx, cmp.Or(leaderID, id), policy, idle, role)
 }
 
 func (s *Service) putSupervisionInstructions(ctx context.Context, machine, id string, p map[string]any) error {

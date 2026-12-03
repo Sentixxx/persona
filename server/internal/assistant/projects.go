@@ -86,6 +86,10 @@ func (s *Service) writeProject(w http.ResponseWriter, r *http.Request) {
 		writeProjectBodyError(w, err)
 		return
 	}
+	if r.Method == http.MethodPut && r.PathValue("id") == "unsorted" {
+		s.updateUnsortedLeader(w, r, in.ManagerSettings)
+		return
+	}
 	p := in.ProjectRecord
 	if in.MasterDirectionID != nil {
 		p.MasterDirectionID = *in.MasterDirectionID
@@ -113,6 +117,11 @@ func (s *Service) writeProject(w http.ResponseWriter, r *http.Request) {
 		writeProjectInputError(w, err.Error())
 		return
 	}
+	p.ManagerSettings, err = normalizeLeaderSettings(in.ManagerSettings)
+	if err != nil {
+		apierr.Write(w, http.StatusBadRequest, err)
+		return
+	}
 
 	store := s.projectStore()
 	boundManager := p.MasterDirectionID
@@ -133,9 +142,11 @@ func (s *Service) writeProject(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if create {
-		p, err = store.CreateProject(r.Context(), p)
+		p, err = s.createProjectWithManager(r.Context(), p)
 	} else {
+		s.sessionTreeRT.lifecycle.Lock()
 		p, err = store.UpdateProject(r.Context(), p)
+		s.sessionTreeRT.lifecycle.Unlock()
 	}
 	if err != nil {
 		s.writeProjectStoreError(w, err)
@@ -143,6 +154,8 @@ func (s *Service) writeProject(w http.ResponseWriter, r *http.Request) {
 	}
 	if retiredProject(p) {
 		s.retireProjectManager(context.WithoutCancel(r.Context()), p)
+	} else if !create {
+		s.nameProjectManager(r.Context(), p)
 	}
 	s.queueProjectSort(nil, true, true)
 	s.broadcastSessionTreeChanged(r.Context())
@@ -179,7 +192,9 @@ func (s *Service) archiveProject(w http.ResponseWriter, r *http.Request) {
 	if p.Status != "archived" {
 		p.Status, p.MergedInto = "archived", ""
 		p.UpdatedAt = time.Now().UTC()
+		s.sessionTreeRT.lifecycle.Lock()
 		p, err = st.UpdateProject(r.Context(), p)
+		s.sessionTreeRT.lifecycle.Unlock()
 		if err != nil {
 			s.writeProjectStoreError(w, err)
 			return
@@ -238,6 +253,13 @@ func (s *Service) listProjectAssignments(w http.ResponseWriter, r *http.Request)
 		out.Assignments = rows[:limit]
 		last := rows[limit-1]
 		out.NextCursor = base64.RawURLEncoding.EncodeToString([]byte(runtimeListID(last.SubjectKind, string(last.SubjectID))))
+	}
+	if id == "" {
+		out.Manager, out.ManagerSettings, err = s.unsortedLeader(ctx)
+		if err != nil {
+			s.writeProjectStoreError(w, err)
+			return
+		}
 	}
 	apierr.WriteJSON(w, out)
 }

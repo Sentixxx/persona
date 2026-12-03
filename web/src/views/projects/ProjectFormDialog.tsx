@@ -11,10 +11,12 @@ import {
   RESERVED_PROJECT_IDS,
   slugifyProjectName,
   updateProject,
+  type LeaderSettings,
   type ProjectRecord,
   type ProjectRoutingOptions,
   type ProjectStatus,
 } from "../../lib/projects";
+import type { Machine } from "../../lib/types";
 import { Button, cx, Dialog, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { Field, inputClass, Segmented, textareaClass } from "../assistant/parts";
@@ -407,6 +409,102 @@ export function ProjectFormDialog({
             {error}
           </p>
         )}
+      </form>
+    </Dialog>
+  );
+}
+
+const leaderFields = [
+  ["cwd", "projects.manager_cwd"],
+  ["launcher", "projects.manager_launcher"],
+  ["model", "projects.manager_model"],
+  ["effort", "projects.manager_effort"],
+] as const;
+
+export function LeaderSettingsDialog({
+  settings,
+  machines,
+  onClose,
+  onSave,
+}: {
+  settings: LeaderSettings;
+  machines: Machine[];
+  onClose: () => void;
+  onSave: (settings: LeaderSettings) => Promise<void>;
+}) {
+  const [draft, setDraft] = useState(settings);
+  const [pools, setPools] = useState<ProjectRoutingOptions["nodePools"]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    void listProjectRoutingOptions().then((options) => {
+      if (active) setPools(options.nodePools);
+    });
+    return () => { active = false; };
+  }, []);
+
+  const save = async () => {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      await onSave(draft);
+      onClose();
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Dialog
+      open
+      onClose={() => !busy && onClose()}
+      title={t("projects.manager_edit")}
+      width={500}
+      footer={<>
+        <Button tone="quiet" onClick={onClose} disabled={busy}>{t("common.cancel")}</Button>
+        <Button tone="primary" busy={busy} onClick={() => void save()}>{t("projects.save_action")}</Button>
+      </>}
+    >
+      <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); void save(); }}>
+        <Field label={t("projects.manager_machine")}>
+          <select
+            className={inputClass}
+            value={draft.machine_id ?? ""}
+            onChange={(event) => setDraft({ ...draft, machine_id: event.target.value })}
+          >
+            <option value="">{t("projects.manager_default_machine")}</option>
+            {draft.machine_id && !machines.some((machine) => machine.id === draft.machine_id) && (
+              <option value={draft.machine_id}>{draft.machine_id}</option>
+            )}
+            {machines.map((machine) => <option key={machine.id} value={machine.id}>{machine.name || machine.id}</option>)}
+          </select>
+        </Field>
+        {leaderFields.map(([key, label]) => (
+          <Field key={key} label={t(label)} note={key === "cwd" ? t("projects.manager_cwd_hint") : undefined}>
+            <input
+              className={inputClass}
+              value={draft[key] ?? ""}
+              onChange={(event) => setDraft({ ...draft, [key]: event.target.value })}
+              placeholder={key === "cwd" ? undefined : t("projects.manager_default_model")}
+              spellCheck={false}
+            />
+          </Field>
+        ))}
+        <Field label={t("projects.manager_pool")} note={t("projects.manager_pool_hint")}>
+          <select value={draft.pool_id ?? ""} className={inputClass} onChange={(event) => setDraft({ ...draft, pool_id: event.target.value })}>
+            <option value="">{t("projects.manager_default_pool")}</option>
+            {draft.pool_id && !pools.some((pool) => pool.id === draft.pool_id) && (
+              <option value={draft.pool_id}>{draft.pool_id}</option>
+            )}
+            {pools.map((pool) => <option key={pool.id} value={pool.id}>{pool.name || pool.id}</option>)}
+          </select>
+        </Field>
+        {error && <p role="alert" className="rounded-control bg-red-tint px-3 py-2 text-red">{error}</p>}
       </form>
     </Dialog>
   );

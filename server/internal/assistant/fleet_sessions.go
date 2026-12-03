@@ -630,7 +630,9 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 		list[i].MachineID = machine
 		list[i].PendingInteractions = counts[list[i].SessionID]
 		if !list[i].LogicalPlaceholder {
-			list[i].Assistant = isAssistantSession(&list[i], dir, m.manager)
+			v := shown[list[i].SessionID]
+			list[i].Assistant = isAssistantSession(&list[i], dir, m.manager) ||
+				list[i].PaneID == "" && v.Direction != nil && v.MachineID == machine
 		}
 		if !list[i].Assistant && bgMatch.matches(&list[i]) {
 			list[i].Assistant = true

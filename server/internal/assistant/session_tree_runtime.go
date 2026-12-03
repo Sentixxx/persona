@@ -12,7 +12,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -370,9 +369,7 @@ func (s *Service) publishSessionTreeReport(ctx context.Context, child proto.Sess
 			})
 		}
 	}
-	parentIsAssistant := false
 	if parentSess, ok := s.decoratedSession(child.ParentMachineID, child.ParentSessionID); ok && parentSess.Assistant {
-		parentIsAssistant = true
 		body := reportBody{
 			Kind:     cmp.Or(ev.ReportKind, string(ev.Kind)),
 			Text:     detail,
@@ -393,30 +390,14 @@ func (s *Service) publishSessionTreeReport(ctx context.Context, child proto.Sess
 				targets = append(targets, id)
 			}
 		}
-		if parentIsAssistant {
-			addTarget(child.ParentSessionID)
+		target, err := s.resolveTargetSession(ctx, deliverySubject{Kind: deliveryReport,
+			Source: SessionRef{MachineID: child.MachineID, SessionID: cmp.Or(child.ResumeHandle, child.SessionID)}, Tree: &child}, true)
+		if err != nil {
+			s.logf("session tree failure route %s: %v", child.EntityRef(), err)
 		} else {
-			handle := cmp.Or(child.ResumeHandle, child.SessionID)
-			routeSess, ok := s.sessionTreeLiveSession(ctx, child.MachineID, handle)
-			if !ok {
-				routeSess = proto.Session{
-					MachineID: child.MachineID,
-					SessionID: handle,
-					Cwd:       cmp.Or(strings.TrimSpace(child.Workspace.BaseCWD), strings.TrimSpace(child.Workspace.Path)),
-				}
-			}
-			if s.sessionRoutingConfig(ctx).Enabled {
-				res := s.ResolveSessionRoute(ctx, child.MachineID, routeSess)
-				if res.DirectionID != "" {
-					addTarget(res.DirectionID)
-				} else if main := s.settings(ctx).Main; main != "" {
-					addTarget(main)
-				}
-				for _, extra := range res.ReportTo {
-					addTarget(extra)
-				}
-			} else if main := s.settings(ctx).Main; main != "" {
-				addTarget(main)
+			addTarget(target.SessionID)
+			for _, extra := range target.ReportTo {
+				addTarget(extra)
 			}
 		}
 		if len(targets) > 0 {
@@ -564,13 +545,17 @@ func sessionTreeBusy(sess proto.Session, allowStarting bool) bool {
 }
 
 func (s *Service) closeSessionTreeProcess(ctx context.Context, machine, handle string) error {
+	return s.closeSessionTreeProcessKind(ctx, machine, handle, false)
+}
+
+func (s *Service) closeSessionTreeProcessKind(ctx context.Context, machine, handle string, assistant bool) error {
 	cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	var result struct {
 		Stopped *bool `json:"stopped"`
 	}
 	err := s.call(cctx, machine, nodeproto.StopIfIdle, map[string]any{
-		"session_id": handle, "retire": true, "stop_cause": proto.StopIdle,
+		"session_id": handle, "retire": true, "stop_cause": proto.StopIdle, "assistant": assistant,
 	}, &result)
 	if err != nil {
 		return err
@@ -598,7 +583,7 @@ func (s *Service) RunSessionTreeHibernatePass(ctx context.Context, now time.Time
 	}
 	cfg := s.sessionTreeRuntimeConfig(ctx)
 	liveByKey := make(map[sessiontree.NodeKey]proto.Session)
-	for _, ls := range s.liveFleetSessions() {
+	for _, ls := range s.treeFleetSessions(true) {
 		liveByKey[sessiontree.NodeKey{MachineID: ls.MachineID, SessionID: ls.SessionID}] = ls
 	}
 
@@ -650,7 +635,7 @@ func (s *Service) RunSessionTreeHibernatePass(ctx context.Context, now time.Time
 		byMachine[machine] = append(byMachine[machine], proto.SessionTreeHibernateCandidate{
 			Node:           n,
 			Live:           true,
-			Busy:           sessionTreeBusy(ls, !hasOutput) || ls.SourceKind == proto.SourceRuntime && ls.PaneID == "",
+			Busy:           sessionTreeBusy(ls, !hasOutput) || ls.SourceKind == proto.SourceRuntime && ls.PaneID == "" && !ls.Assistant,
 			HasOutput:      hasOutput,
 			StartedAt:      started,
 			LastActivityAt: lastAct,
@@ -701,7 +686,7 @@ func (s *Service) RunSessionTreeHibernatePass(ctx context.Context, now time.Time
 func (s *Service) finishSessionTreeHibernate(ctx context.Context, n proto.SessionTreeNode) (proto.SessionTreeNode, error) {
 	st := s.sessionTreeStore()
 	handle := cmp.Or(n.ResumeHandle, n.SessionID)
-	if err := s.closeSessionTreeProcess(ctx, sessiontree.RuntimeMachine(n), handle); err != nil {
+	if err := s.closeSessionTreeProcessKind(ctx, sessiontree.RuntimeMachine(n), handle, n.Kind == proto.SessionTreeKindProject); err != nil {
 		// A busy/unsupported node refused before closing. Keep unknown outcomes fenced until a receipt arrives.
 		if refusedWith(err, "not_retirable") || isNoTerminalStopError(err) {
 			no := false
@@ -789,36 +774,13 @@ func (s *Service) resumeSessionTreeNode(ctx context.Context, key sessiontree.Nod
 	if err != nil || node == nil {
 		return proto.SessionTreeNode{}, cmp.Or(err, sessiontree.ErrNodeNotFound)
 	}
-	project := sessiontree.IsProjectSessionID(sid)
-	if project {
-		if err := s.requireActiveProjectNode(ctx, *node); err != nil {
-			return proto.SessionTreeNode{}, err
-		}
-		if !s.projectManagerReachable(ctx, sessiontree.RuntimeMachine(*node)) {
-			return proto.SessionTreeNode{}, apierr.ErrOffline
-		}
-	}
-	if project && node.Hibernated && node.HibernatedAt.IsZero() {
-		projects, err := s.projectStore().ListProjects(ctx)
-		if err != nil {
-			return proto.SessionTreeNode{}, err
-		}
-		for _, p := range projects {
-			if p.NodeKey == string(node.EntityRef()) && s.legacyProjectManagerLive(ctx, *node, p) {
-				no := false
-				return st.SessionTreePatchRuntime(ctx, proto.SessionTreeRuntimePatch{
-					Machine: mid, Session: sid, Hibernated: &no,
-				}, node.UpdatedAt)
-			}
-		}
+	if node.Kind == proto.SessionTreeKindProject {
+		return s.resumeProjectManager(ctx, *node)
 	}
 	if node.Hibernating || node.HandoverPending || node.State.Terminal() {
 		return proto.SessionTreeNode{}, sessiontree.ErrInvalidState
 	}
 	if !node.Hibernated {
-		if project {
-			return s.projectManagerLaunchState(ctx, *node)
-		}
 		return *node, nil
 	}
 	m, reachable := s.sessionTreeDevice(ctx, sessiontree.RuntimeMachine(*node))
@@ -826,9 +788,6 @@ func (s *Service) resumeSessionTreeNode(ctx context.Context, key sessiontree.Nod
 		return proto.SessionTreeNode{}, fmt.Errorf("machine %s is offline; cannot resume %s", node.MachineID, node.EntityRef())
 	}
 
-	if sessiontree.IsProjectSessionID(node.SessionID) && node.ResumeHandle == "" {
-		return s.launchDormantProject(ctx, m, *node)
-	}
 	resumeHandle := cmp.Or(strings.TrimSpace(node.ResumeHandle), node.SessionID)
 	cwd := cmp.Or(strings.TrimSpace(node.Workspace.Path), strings.TrimSpace(node.Workspace.BaseCWD))
 	if node.Depth > 0 && node.Policy.AllowWrite {

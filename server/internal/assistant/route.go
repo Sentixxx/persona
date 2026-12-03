@@ -220,7 +220,7 @@ func (s *Service) makeDirection(ctx context.Context, id, project, newProject, ti
 	}
 	d := b.m[id]
 	if d == nil {
-		d = &direction{MachineID: cfg.MachineID, At: now}
+		d = newRoutingDirection(title, cfg.MachineID, now)
 		b.m[id] = d
 	} else if d.EndedAt != nil { // a direction again: since now, keeping its name, project and last progress
 		d.At = now
@@ -251,6 +251,14 @@ func (s *Service) makeDirection(ctx context.Context, id, project, newProject, ti
 	_, _ = s.takeRouteOffer(ctx, id)
 	s.directionsSoon()
 	return &view, nil
+}
+
+func newRoutingDirection(title, machine string, at time.Time) *direction {
+	d := &direction{MachineID: machine, At: at, By: directionByUser}
+	if name := clip(oneLine(title), directionNameMost); name != "" {
+		d.Name, d.NameBy = name, directionByUser
+	}
+	return d
 }
 
 // endDirection takes leader id out of assistant.leaders as the owner chose (Unpin): its record is ended

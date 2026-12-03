@@ -85,25 +85,29 @@ func (s ProjectStore) CreateProject(ctx context.Context, p assistantwire.Project
 		return saved, err
 	}
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		count, err := projectCountForWrite(ctx, tx)
-		if err != nil {
-			return err
-		}
-		if count >= assistantwire.ProjectLimit {
-			var exists bool
-			err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM session_tree_projects WHERE id = $1)`, p.ID).Scan(&exists)
-			if err != nil {
-				return err
-			}
-			if exists {
-				return ErrProjectConflict
-			}
-			return ErrProjectLimit
-		}
-		saved, err = insertProject(ctx, tx, p)
+		saved, err = createProjectTx(ctx, tx, p)
 		return err
 	})
 	return saved, err
+}
+
+func createProjectTx(ctx context.Context, tx pgx.Tx, p assistantwire.ProjectRecord) (assistantwire.ProjectRecord, error) {
+	count, err := projectCountForWrite(ctx, tx)
+	if err != nil {
+		return assistantwire.ProjectRecord{}, err
+	}
+	if count >= assistantwire.ProjectLimit {
+		var exists bool
+		err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM session_tree_projects WHERE id = $1)`, p.ID).Scan(&exists)
+		if err != nil {
+			return assistantwire.ProjectRecord{}, err
+		}
+		if exists {
+			return assistantwire.ProjectRecord{}, ErrProjectConflict
+		}
+		return assistantwire.ProjectRecord{}, ErrProjectLimit
+	}
+	return insertProject(ctx, tx, p)
 }
 
 func projectCountForWrite(ctx context.Context, tx pgx.Tx) (int, error) {
@@ -165,7 +169,10 @@ func updateProjectTx(ctx context.Context, tx pgx.Tx, p assistantwire.ProjectReco
 	if p.MasterDirectionID != "" && p.MasterDirectionID != bound {
 		return saved, ErrProjectManagerBound
 	}
-	saved, err = scanProject(tx.QueryRow(ctx, `UPDATE session_tree_projects SET definition = $2, revision = revision + 1,
+	saved, err = scanProject(tx.QueryRow(ctx, `UPDATE session_tree_projects SET definition =
+		CASE WHEN NOT ($2::jsonb ? 'manager_settings') AND definition ? 'manager_settings'
+		THEN $2::jsonb || jsonb_build_object('manager_settings', definition->'manager_settings') ELSE $2::jsonb END,
+		revision = revision + 1,
  pending_parent_id = CASE WHEN COALESCE(definition->>'parent_id', '') = COALESCE($2::jsonb->>'parent_id', '') THEN pending_parent_id ELSE '' END,
 			updated_at = GREATEST(updated_at, $3) WHERE id = $1 AND revision = $4 RETURNING `+projectColumns,
 		p.ID, definition, p.UpdatedAt, p.Revision))

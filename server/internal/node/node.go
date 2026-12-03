@@ -1442,6 +1442,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 	if method == "session.stop" || method == nodeproto.StopIfIdle {
 		var a struct {
 			Retire        bool            `json:"retire"`
+			Assistant     bool            `json:"assistant"`
 			CloseTerminal bool            `json:"close_terminal"`
 			StopCause     proto.StopCause `json:"stop_cause"`
 		}
@@ -1451,6 +1452,9 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		}
 		if method == nodeproto.StopIfIdle && a.CloseTerminal && a.StopCause != proto.StopTaskCompleted && a.StopCause != proto.StopIdle {
 			return nil, refusal(notRetirable, "automatic terminal close requires a completed task or idle stop", nil)
+		}
+		if method == nodeproto.StopIfIdle && a.Assistant && a.StopCause == proto.StopIdle && !a.CloseTerminal {
+			return n.hibernateAssistant(ctx, p.SessionID)
 		}
 		cause := proto.StopUser
 		if a.Retire && a.StopCause.AllowsSupervisorResume() {
@@ -2313,6 +2317,10 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			if p.SessionID != "" || !validID(p.NewSessionID) {
 				return nil, errors.New("bad new_session_id")
 			}
+			defer n.typing.lock("start:" + p.NewSessionID)()
+			if existing := n.assistantNativeStart(p.NewSessionID); existing != "" {
+				return map[string]any{"session_id": existing, "existed": true}, nil
+			}
 			if n.knowsConversation(p.NewSessionID) {
 				return map[string]any{"session_id": p.NewSessionID, "existed": true}, nil
 			}
@@ -2354,7 +2362,14 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		n.setSessionCategories(p.SessionID, p.Categories, p.CategoriesUnknown)
 		sctx, queued := withSendQueued(sctx)
 		send := func() (string, error) {
-			return n.assistantSend(sctx, p.SessionID, p.Cwd, p.Launcher, p.Text, p.Images, p.PermissionMode, p.Effort, (modelExecution{Source: p.ModelSource, Strict: p.TaskExecution, PlanThen: p.PlanThen, Model: p.Model, Effort: p.Effort, Orchestrator: p.Orchestrator, ServiceTier: p.ServiceTier, UseEffort: p.ModelFingerprint != "", Fingerprint: p.ModelFingerprint, ProcFingerprint: p.ProcFingerprint, Runtime: n.externalRuntime(p.SessionID, p.Launcher, p.Runtime), External: p.External, IsMain: p.IsMain, MainCompactWindow: p.MainCompact, FollowsSetting: p.FollowsSetting, CacheKeepalive: p.CacheKeepalive, ConfigDir: p.ConfigDir, Origin: p.Origin, OriginKnown: p.OriginKnown, InboxPermissionMode: p.InboxPermissionMode, DefaultPermissionMode: p.DefaultPermissionMode, PermissionModeExplicit: p.PermissionModeExplicit, OriginDecisionRequired: true, Public: p.Public, Interject: p.Interject, Interactive: p.Interactive}).withExec(p.Exec).withSupervision(p.SupervisionInstructions))
+			id, err := n.assistantSend(sctx, p.SessionID, p.Cwd, p.Launcher, p.Text, p.Images, p.PermissionMode, p.Effort, (modelExecution{Source: p.ModelSource, Strict: p.TaskExecution, PlanThen: p.PlanThen, Model: p.Model, Effort: p.Effort, Orchestrator: p.Orchestrator, ServiceTier: p.ServiceTier, UseEffort: p.ModelFingerprint != "", Fingerprint: p.ModelFingerprint, ProcFingerprint: p.ProcFingerprint, Runtime: n.externalRuntime(p.SessionID, p.Launcher, p.Runtime), External: p.External, IsMain: p.IsMain, MainCompactWindow: p.MainCompact, FollowsSetting: p.FollowsSetting, CacheKeepalive: p.CacheKeepalive, ConfigDir: p.ConfigDir, Origin: p.Origin, OriginKnown: p.OriginKnown, InboxPermissionMode: p.InboxPermissionMode, DefaultPermissionMode: p.DefaultPermissionMode, PermissionModeExplicit: p.PermissionModeExplicit, OriginDecisionRequired: true, Public: p.Public, Interject: p.Interject, Interactive: p.Interactive}).withExec(p.Exec).withSupervision(p.SupervisionInstructions))
+			if err == nil && id != "" && p.NewSessionID != "" {
+				n.state.update(id, func(st *sessionState) bool {
+					st.AssistantStartID = p.NewSessionID
+					return true
+				})
+			}
+			return id, err
 		}
 		if p.NewSessionID == "" && p.SessionID == "" && opts.ClientMsgID != "" {
 			// A new conversation's first message with its client_msg_id (one a person's own app opened, the manager's

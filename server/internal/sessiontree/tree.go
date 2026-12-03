@@ -705,6 +705,9 @@ func ApplyRuntimePatch(n proto.SessionTreeNode, patch proto.SessionTreeRuntimePa
 	if patch.ResumeHandle != nil {
 		n.ResumeHandle = strings.TrimSpace(*patch.ResumeHandle)
 	}
+	if patch.RuntimeMachine != nil {
+		n.RuntimeMachine = *patch.RuntimeMachine
+	}
 	if patch.RetryCount != nil {
 		n.RetryCount = max(0, *patch.RetryCount)
 	}

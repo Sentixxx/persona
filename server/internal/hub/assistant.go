@@ -32,6 +32,15 @@ func (m *Machine) assistantCwdOf(id string) string {
 // (docs/assistant/managers.md "Directories on a computer").
 func (m *Machine) isAssistant(s proto.Session) bool {
 	owner := m.hub.machineOwner(m.cfg.ID)
+	if s.PaneID == "" {
+		a := m.hub.assistantOf(owner)
+		a.mu.RLock()
+		view := a.sessions[s.SessionID]
+		a.mu.RUnlock()
+		if view.Direction != nil && view.MachineID == m.cfg.ID {
+			return true
+		}
+	}
 	return isAssistantOf(s, m.assistantCwdOf(owner), owner)
 }
 

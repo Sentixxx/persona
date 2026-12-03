@@ -423,3 +423,45 @@ func (n *Node) sweepAssistants() {
 		stale.stop()
 	}
 }
+
+// hibernateAssistant releases an idle headless process without retiring its conversation.
+func (n *Node) hibernateAssistant(ctx context.Context, id string) (map[string]bool, error) {
+	busy := func() (map[string]bool, error) {
+		return nil, refusal(notRetirable, "the conversation is busy", nil)
+	}
+	if !n.isAssistantSession(id) {
+		return nil, refusal(notRetirable, "the session is not an Assistant conversation", nil)
+	}
+	unlock, ok := n.typing.tryLock(id)
+	if !ok {
+		return busy()
+	}
+	defer unlock()
+	life, ok := n.assistantLife.tryLock(id)
+	if !ok {
+		return busy()
+	}
+	defer life()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	n.mu.Lock()
+	p := n.procs[id]
+	n.mu.Unlock()
+	if p == nil {
+		if h, _, known := n.runtimes.belongs(id); known && (h == nil || n.runtimeStatus(h, id) != proto.StatusOffline) {
+			return nil, refusal(notRetirable, "the runtime has not confirmed that the conversation is stopped", nil)
+		}
+		return map[string]bool{"stopped": false}, nil
+	}
+	p.refreshIdleCodexTasks(ctx)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if !n.stopIdleAssistant(id, p) {
+		return busy()
+	}
+	n.cancelAssistantRecovery(id)
+	n.notifySessions()
+	return map[string]bool{"stopped": true}, nil
+}

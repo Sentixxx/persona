@@ -244,6 +244,78 @@ func insertProjectNodeTx(ctx context.Context, tx pgx.Tx, parentKey sessiontree.N
 	return saved, err
 }
 
+// RegisterProjectManager commits a leader and its project binding together. A
+// missing NodeKey indicates creation; otherwise the caller supplies the old binding.
+func (s ProjectStore) RegisterProjectManager(ctx context.Context, p assistantwire.ProjectRecord, leader wireids.ConversationID,
+	keepRuntime bool, values map[string]any,
+) (saved assistantwire.ProjectRecord, err error) {
+	create := p.NodeKey == ""
+	if create {
+		if err := s.InitializeProjectTree(ctx, "", ""); err != nil {
+			return saved, err
+		}
+	}
+	keys, raws, err := encodeSettings(values)
+	if err != nil {
+		return saved, err
+	}
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if create {
+			p.MasterDirectionID = leader
+			saved, err = createProjectTx(ctx, tx, p)
+		} else {
+			if err := lockProjectsForWrite(ctx, tx); err != nil {
+				return err
+			}
+			saved, err = scanProject(tx.QueryRow(ctx, `UPDATE session_tree_projects SET manager_direction_id=$2,
+				definition=jsonb_set(definition,'{master_direction_id}',to_jsonb($2::text)), revision=revision+1
+				WHERE id=$1 AND revision=$3 AND manager_direction_id=$4
+				AND definition->>'status' NOT IN ('archived','merged') RETURNING `+projectColumns,
+				p.ID, leader, p.Revision, p.MasterDirectionID))
+			if errors.Is(err, ErrProjectNotFound) {
+				return ErrProjectConflict
+			}
+		}
+		if err != nil {
+			return err
+		}
+		if !keepRuntime {
+			key := projectNodeKey(saved.NodeKey)
+			n, err := lockSessionTreeNode(ctx, tx, key.MachineID, key.SessionID)
+			if err != nil {
+				return err
+			}
+			if !create && n.ResumeHandle != "" {
+				if err := insertSessionTreeEvent(ctx, tx, ProjectManagerReboundEvent(n)); err != nil {
+					return err
+				}
+			}
+			if _, err := tx.Exec(ctx, `UPDATE session_tree_launches SET phase='failed'
+				WHERE (machine_id,session_id)=($1,$2) AND phase IN ('reserved','dispatched')`, key.MachineID, key.SessionID); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `UPDATE session_tree_nodes SET resume_handle='', runtime_machine='', state='active',
+				hibernated=true, hibernating=false, hibernated_at=NULL, handover_pending=false, retry_count=0,
+				retry_after=NULL, retry_anchor='', last_error='', last_error_kind='', final_failure_notified=false,
+				updated_at=clock_timestamp() WHERE (machine_id,session_id)=($1,$2)`, key.MachineID, key.SessionID); err != nil {
+				return err
+			}
+		}
+		return putSettings(ctx, tx, "settings", keys, raws)
+	})
+	return saved, err
+}
+
+// ProjectManagerReboundEvent preserves the replaced runtime's history address.
+func ProjectManagerReboundEvent(n proto.SessionTreeNode) proto.SessionTreeEvent {
+	previous := string(proto.SessionEntityRef(sessiontree.RuntimeMachine(n), n.ResumeHandle))
+	return proto.SessionTreeEvent{
+		EventKey: "project-manager-rebound:" + string(n.EntityRef()) + ":" + previous, Kind: proto.SessionTreeEventManagerRebound,
+		NodeRef: n.EntityRef(), RootRef: n.RootEntityRef(), ParentRef: n.ParentEntityRef(),
+		Evidence: []string{previous}, CreatedAt: time.Now().UTC(),
+	}
+}
+
 func projectFilingNodeTx(ctx context.Context, tx pgx.Tx, subject ProjectSubject, a assistantwire.ProjectAssignment, before assistantwire.ProjectID) (sessiontree.NodeKey, error) {
 	var target assistantwire.ProjectID
 	if a.State == "assigned" {

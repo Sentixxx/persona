@@ -1822,6 +1822,9 @@ func (s *Service) Run(ctx context.Context) {
 	if err := s.repairProjectRouting(importCtx); err != nil {
 		s.logf("assistant: import project routing: %v", err)
 	}
+	if err := s.reconcileProjectManagers(importCtx); err != nil {
+		s.logf("assistant: bind project managers: %v", err)
+	}
 	s.reconcileRetiredProjectManagers(importCtx)
 	cancelImport()
 	s.queueProjectSort(nil, false, true)

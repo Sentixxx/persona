@@ -117,8 +117,20 @@ func TestProjectTreeManagerStartsOnDemandAndHibernates(t *testing.T) {
 	s := New(Options{Hub: f, Store: func() Store { return st }, Logf: testLogf(t)})
 	var p assistantwire.ProjectRecord
 	projectTreeRequest(t, s, http.MethodPost, "/api/v1/projects", `{"id":"work","name":"Work"}`, 201, &p)
-	if len(f.started()) != 0 || p.NodeKey == "" || p.ManagerSessionID != "" {
+	if f.sent() != 0 || len(f.started()) != 0 || p.NodeKey == "" || p.ManagerSessionID != "" ||
+		p.MasterDirectionID.String() == projectNodeKey(p.NodeKey).SessionID ||
+		p.Manager.State != assistantwire.ProjectManagerNotStarted {
 		t.Fatalf("creation launched a manager or lost the node key: %+v, %v", p, f.started())
+	}
+	var routing struct {
+		Leaders []routedLeaderSummary `json:"leaders"`
+	}
+	projectTreeRequest(t, s, http.MethodGet, "/api/v1/assistant/routing", "", 200, &routing)
+	if len(routing.Leaders) != 1 || routing.Leaders[0].ID != p.MasterDirectionID.String() || routing.Leaders[0].Name != "Work" {
+		t.Fatalf("expected one dormant leader: %+v", routing.Leaders)
+	}
+	if ids, err := s.leaderList(ctx, s.settings(ctx), []string{p.MasterDirectionID.String()}); err != nil || !slices.Equal(ids, []string{p.MasterDirectionID.String()}) {
+		t.Fatalf("dormant leader could not be kept in the leader settings: %v, %v", ids, err)
 	}
 	for i := range sessiontree.DefaultMaxTreeActive {
 		subject := testProjectSubject(t, "session", runtimeListID("server", fmt.Sprintf("offline-%d", i)))
@@ -131,13 +143,13 @@ func TestProjectTreeManagerStartsOnDemandAndHibernates(t *testing.T) {
 	key := projectNodeKey(p.NodeKey)
 	projectTreeRequest(t, s, http.MethodPost, "/api/v1/projects/work/messages", `{"text":"Check the work","client_msg_id":"message-001"}`, 200, nil)
 	n, err := s.sessionTreeStore().SessionTreeGet(ctx, key.MachineID, key.SessionID)
-	if err != nil || n == nil || n.Hibernated || n.ResumeHandle == "" || len(f.started()) != 1 {
+	if err != nil || n == nil || n.Hibernated || n.ResumeHandle == "" || f.sent() != 1 {
 		t.Fatalf("manager did not start on message: %+v, %v, %v", n, err, f.started())
 	}
 	if sends := f.sentOnce; len(sends) == 0 || sends[len(sends)-1]["session_id"] != n.ResumeHandle {
 		t.Fatalf("message was not sent to the runtime: %v", sends)
 	}
-	idle := proto.Session{MachineID: key.MachineID, SessionID: n.ResumeHandle, Status: proto.StatusIdle, State: proto.StateIdle,
+	idle := proto.Session{Assistant: true, MachineID: key.MachineID, SessionID: n.ResumeHandle, Status: proto.StatusIdle, State: proto.StateIdle,
 		LastText: "Ready", UpdatedAt: time.Now().Add(-3 * time.Hour)}
 	f.setSessions(key.MachineID, idle)
 	s.fleet.shownMu.Lock()
@@ -154,12 +166,12 @@ func TestProjectTreeManagerStartsOnDemandAndHibernates(t *testing.T) {
 		t.Fatalf("hibernation lost the stable node: %+v, %v", n, err)
 	}
 	projectTreeRequest(t, s, http.MethodGet, "/api/v1/projects/work", "", 200, &p)
-	if p.NodeKey != string(n.EntityRef()) || p.Manager.State != assistantwire.ProjectManagerHibernated || len(f.started()) != 1 {
+	if p.NodeKey != string(n.EntityRef()) || p.Manager.State != assistantwire.ProjectManagerHibernated || f.sent() != 1 {
 		t.Fatalf("a detail read woke the manager: %+v, %v", p, f.started())
 	}
 	var opened assistantwire.ProjectManager
 	projectTreeRequest(t, s, http.MethodPost, "/api/v1/projects/work/manager/open", "", 200, &opened)
-	if opened.SessionID == "" || opened.DirectionID != p.MasterDirectionID || len(f.started()) != 2 {
+	if opened.SessionID == "" || opened.DirectionID != p.MasterDirectionID || f.sent() != 2 {
 		t.Fatalf("opening did not resume the existing manager: %+v, %v", opened, f.started())
 	}
 }
@@ -218,7 +230,7 @@ func TestProjectTreeReportWakesManagerAndSiblingsStayHidden(t *testing.T) {
 		t.Fatal(err)
 	}
 	n, err := s.sessionTreeStore().SessionTreeGet(ctx, key.MachineID, key.SessionID)
-	if err != nil || n == nil || n.Hibernated || n.ResumeHandle == "" || len(f.started()) != 1 {
+	if err != nil || n == nil || n.Hibernated || n.ResumeHandle == "" || f.sent() != 1 || len(f.started()) != 0 {
 		t.Fatalf("report failed to wake project manager: %+v, %v", n, err)
 	}
 	events := s.SessionTreeEvents(proto.EntityRef(p.NodeKey), proto.SessionEntityRef("server", "worker"))
@@ -345,7 +357,7 @@ func TestProjectGenericReparentUpdatesCompatibilityMembers(t *testing.T) {
 	}
 }
 
-func TestProjectDispatchedStartRetriesUnknownReceipt(t *testing.T) {
+func TestProjectDispatchedStartRetiresGenericOperation(t *testing.T) {
 	ctx := t.Context()
 	f := newFakeHub().withMachine()
 	s := New(Options{Hub: f, Logf: testLogf(t)})
@@ -361,7 +373,7 @@ func TestProjectDispatchedStartRetriesUnknownReceipt(t *testing.T) {
 	tree := s.sessionTreeStore()
 	node, _ := tree.SessionTreeGet(ctx, key.MachineID, key.SessionID)
 	op := assistantwire.SessionTreeLaunchOperation{
-		OperationID: "project-test-op", MachineID: wireids.MachineID(key.MachineID), SessionID: wireids.SessionID(key.SessionID), Target: "project-test-runtime",
+		OperationID: "project-test-op", MachineID: wireids.MachineID(key.MachineID), SessionID: wireids.SessionID(key.SessionID), Target: "old-runtime",
 	}
 	claimed, err := tree.SessionTreeClaimResume(ctx, *node, 10, assistantwire.SessionTreeLaunchReservation{OperationID: op.OperationID, Target: op.Target})
 	if err != nil {
@@ -370,22 +382,17 @@ func TestProjectDispatchedStartRetriesUnknownReceipt(t *testing.T) {
 	if err := tree.SessionTreeDispatchLaunch(ctx, op, claimed.UpdatedAt, claimed.Workspace); err != nil {
 		t.Fatal(err)
 	}
-	f.answerNode(proto.MethodStartStatus, func(string, json.RawMessage) (any, error) {
-		return proto.StartStatus{State: proto.StartStatusUnknown}, nil
-	})
-	f.answerNode(DeviceSessionStart, func(_ string, raw json.RawMessage) (any, error) {
-		var p struct {
-			Op     string `json:"op_id"`
-			Target string `json:"session_id"`
-		}
-		if err := json.Unmarshal(raw, &p); err != nil || p.Op != string(op.OperationID) || p.Target != op.Target.String() {
-			t.Fatalf("retry changed the operation or target: %+v, %v", p, err)
-		}
-		return map[string]any{"session": proto.Session{SessionID: p.Target}}, nil
-	})
 	started, err := s.activateProject(ctx, p)
-	if err != nil || started.ResumeHandle != op.Target.String() {
-		t.Fatalf("project remained reserved: %+v, %v", started, err)
+	if err != nil || started.ResumeHandle == "" || started.ResumeHandle == op.Target.String() || len(f.started()) != 0 || f.sent() != 1 {
+		t.Fatalf("obsolete project start was reused: %+v, %v", started, err)
+	}
+	ops, err := tree.SessionTreeLaunches(ctx, "")
+	if err != nil || len(ops) != 0 {
+		t.Fatalf("obsolete launch is still pending: %v, %v", ops, err)
+	}
+	events := s.SessionTreeEvents("", started.EntityRef())
+	if len(events) != 1 || !slices.Contains(events[0].Evidence, "session:server/old-runtime") {
+		t.Fatalf("obsolete handle history was lost: %+v", events)
 	}
 }
 
@@ -718,4 +725,101 @@ func TestProjectBoundManagerOpenChecksReachabilityAfterStart(t *testing.T) {
 	if p.Manager == nil || p.Manager.State != assistantwire.ProjectManagerOffline {
 		t.Fatalf("disconnected manager: %+v", p.Manager)
 	}
+}
+
+func TestProjectLeaderStartUsesSupervisorSettingsAndFolder(t *testing.T) {
+	f := newFakeHub().withMachine()
+	f.setSessions("workstation")
+	f.devices = []Device{
+		{ID: "server", Home: "/users/owner", Online: true, Reachable: true},
+		{ID: "workstation", Home: "/users/worker", Online: true, Reachable: true},
+	}
+	st := &memStore{}
+	s := New(Options{Hub: f, Store: func() Store { return st }, Logf: testLogf(t)})
+	setModel(t, s, purposeSupervise, ModelBinding{Provider: "launcher.claude", Model: "claude-sonnet-5-5", Effort: "medium"})
+
+	var p assistantwire.ProjectRecord
+	projectTreeRequest(t, s, http.MethodPost, "/api/v1/projects", `{"id":"work","name":"Work"}`, 201, &p)
+	projectTreeRequest(t, s, http.MethodPost, "/api/v1/project-rules",
+		`{"project_id":"work","subject_kinds":["session"],"conditions":{"folders":[{"machine_id":"server","pattern":"~/source"}]}}`, 201, nil)
+	var manager assistantwire.ProjectManager
+	projectTreeRequest(t, s, http.MethodPost, "/api/v1/projects/work/manager/open", "", 200, &manager)
+	if start := f.lastSend(t); start["cwd"] != "/users/owner/source" || start["launcher"] != "claude" ||
+		start["model"] != "claude-sonnet-5-5" || start["effort"] != "medium" || start["follows_setting"] != true {
+		t.Fatalf("inherited leader execution: %v", start)
+	}
+	if manager.DirectionID != p.MasterDirectionID || manager.SessionID == "" || !s.isLeader(t.Context(), manager.SessionID.String()) {
+		t.Fatalf("live conversation is not the bound leader: %+v", manager)
+	}
+	if !slices.ContainsFunc(s.snapshot(t.Context()).Sessions, func(v SessionView) bool {
+		return v.SessionID == manager.SessionID.String() && v.Direction != nil && v.Title == "Work"
+	}) {
+		t.Fatal("manager conversation missing from the session projection")
+	}
+
+	projectTreeRequest(t, s, http.MethodPost, "/api/v1/projects", `{"id":"custom","name":"Custom"}`, 201, &p)
+	projectTreeRequest(t, s, http.MethodPut, "/api/v1/projects/custom",
+		`{"id":"custom","name":"Custom","status":"active","revision":1,"manager_settings":{"machine_id":"workstation","cwd":"~/custom","launcher":"claude","model":"claude-opus-5-5","effort":"high"}}`, 200, &p)
+	if p.ManagerSettings == nil || p.ManagerSettings.Cwd != "~/custom" {
+		t.Fatalf("manager settings were not persisted: %+v", p)
+	}
+	projectTreeRequest(t, s, http.MethodPost, "/api/v1/projects/custom/manager/open", "", 200, &manager)
+	if start := f.lastSend(t); start["cwd"] != "/users/worker/custom" || start["launcher"] != "claude" ||
+		start["model"] != "claude-opus-5-5" || start["effort"] != "high" || manager.MachineID != "workstation" {
+		t.Fatalf("custom leader execution: %v, %+v", start, manager)
+	}
+}
+
+func TestProjectLeaderRepairPreservesLegacyAndArchives(t *testing.T) {
+	ctx := t.Context()
+	f := newFakeHub().withMachine()
+	st := &memStore{}
+	legacy := &direction{MachineID: "server", Name: "Existing lead"}
+	if err := st.PutSettings(ctx, map[string]any{
+		settingsKey:   Settings{Main: "main", MainMachineID: "server", Leaders: []string{"legacy"}},
+		directionsKey: map[string]*direction{"legacy": legacy},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s := New(Options{Hub: f, Store: func() Store { return st }})
+	store := s.projectStore()
+	create := func(id, status, lead string) assistantwire.ProjectRecord {
+		t.Helper()
+		p, err := store.CreateProject(ctx, assistantwire.ProjectRecord{ProjectSpec: assistantwire.ProjectSpec{
+			ID: assistantwire.ProjectID(id), Name: id, Status: status, MasterDirectionID: wireids.ConversationID(lead),
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	active := create("active", "active", "")
+	existing := create("existing", "active", "legacy")
+	archived := create("archived", "archived", "")
+	if _, err := s.updateSettings(ctx, func(cfg *Settings) error {
+		cfg.Leaders = append(slices.Clone(cfg.Leaders), active.MasterDirectionID.String())
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := s.reconcileProjectManagers(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	after, _ := store.GetProject(ctx, active.ID)
+	old, _ := store.GetProject(ctx, existing.ID)
+	retired, _ := store.GetProject(ctx, archived.ID)
+	if after.Revision != active.Revision+1 || after.MasterDirectionID == active.MasterDirectionID ||
+		!slices.Equal(s.settings(ctx).Leaders, []string{"legacy", after.MasterDirectionID.String()}) {
+		t.Fatalf("repair did not result in one replacement: %+v", after)
+	}
+	if d := s.directionOf("legacy"); old.MasterDirectionID != existing.MasterDirectionID ||
+		old.Revision != existing.Revision || d == nil || d.Name != legacy.Name {
+		t.Fatalf("legacy binding was changed: %+v, %+v", old, d)
+	}
+	if retired.MasterDirectionID != archived.MasterDirectionID || retired.Revision != archived.Revision || f.sent() != 0 || len(f.started()) != 0 {
+		t.Fatalf("repair launched a runtime or changed the archive: %+v", retired)
+	}
+	projectTreeRequest(t, s, http.MethodPost, "/api/v1/projects/archived/manager/open", "", 409, nil)
 }

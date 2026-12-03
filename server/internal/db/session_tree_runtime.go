@@ -112,7 +112,7 @@ func (d *DB) SessionTreeClaimResume(ctx context.Context, node proto.SessionTreeN
 		}
 		result, _, err = scanSessionTreeNode(tx.QueryRow(ctx, `UPDATE session_tree_nodes
 			SET hibernated=false, hibernating=$3, resume_handle=$4,
- runtime_machine=CASE WHEN kind='project' THEN $5 ELSE runtime_machine END, updated_at=clock_timestamp()
+ runtime_machine=CASE WHEN kind='project' AND resume_handle='' THEN $5 ELSE runtime_machine END, updated_at=clock_timestamp()
 			WHERE machine_id=$1 AND session_id=$2 RETURNING `+sessionTreeCols, cur.MachineID, cur.SessionID, hibernating, handle, machine))
 		return err
 	})

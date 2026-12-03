@@ -390,6 +390,10 @@ func (s *Service) tellInboxNeedsYou() {
 		return
 	}
 	b.needsYouMu.Lock()
+	if s.hub == nil {
+		b.needsYouMu.Unlock()
+		return
+	}
 	if b.needsYou.telling {
 		b.needsYou.again = true
 		b.needsYouMu.Unlock()
@@ -410,7 +414,9 @@ func (s *Service) tellInboxNeedsYou() {
 				}
 			}
 			b.mu.Unlock()
-			_ = hub.Tell(assistantwire.EventInboxNeedsYou, assistantwire.InboxNeedsYou{Count: n}) // an error: not connected, told at the handshake
+			if hub != nil {
+				_ = hub.Tell(assistantwire.EventInboxNeedsYou, assistantwire.InboxNeedsYou{Count: n}) // an error: not connected, told at the handshake
+			}
 			b.needsYouMu.Lock()
 			if !b.needsYou.again {
 				b.needsYou.telling = false

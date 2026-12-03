@@ -365,6 +365,11 @@ func (s *Service) conversationMachine(ctx context.Context, sid, machine string) 
 	if cfg.Main != "" && cfg.Main == sid {
 		return cfg.mainRouteMachine()
 	}
+	if lead := s.leaderDirectionID(ctx, cfg, sid); lead != "" {
+		if d, ok, _ := s.directionSnapshot(ctx, lead); ok && d.MachineID != "" {
+			return d.MachineID
+		}
+	}
 	for _, m := range s.fleetMachines() {
 		if sess, ok := s.devs.Session(m.ID, sid); ok && m.isAssistant(sess) {
 			return m.ID

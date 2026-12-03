@@ -87,7 +87,7 @@ func (s *Service) inboxHandoffRoutes() {
 	})
 }
 
-// handOff sends the client's text, after a block naming the item, to the main conversation (or starts it with it)
+// handOff sends the client's text, after a block naming the item, to the item's receiving conversation (starting it if needed)
 // and records the hand-off. The same request again (its client id, or the item and text) sends nothing more: one
 // already recorded is answered as it was. A repeat whose record was lost is dropped by session.send_once when the
 // main conversation was there already; one that started it starts another.
@@ -176,7 +176,7 @@ func (s *Service) handOff(ctx context.Context, id string, in handoffReq) (InboxI
 	title := clip(oneLine(it.Title), 80)
 	source := suggestionReplyTarget(it) // captured before I/O: a newer incoming message was not part of this request
 	b.mu.Unlock()
-	to, err := s.sendHandoff(ctx, prompts.RenderInboxHandoff(prompts.InboxHandoff{Language: answerLanguage(s.hello(ctx).Locale), ID: id, Title: title, Text: text}), op)
+	to, err := s.sendHandoff(ctx, id, prompts.RenderInboxHandoff(prompts.InboxHandoff{Language: answerLanguage(s.hello(ctx).Locale), ID: id, Title: title, Text: text}), op)
 	if err != nil {
 		return InboxItem{}, SessionRef{}, err
 	}
@@ -258,18 +258,20 @@ func (s *Service) recordHandoff(ctx context.Context, id string, in handoffReq) (
 	return out, to, nil
 }
 
-// sendHandoff sends text to the main conversation once per op (session.send_once, the client's message id), or
-// starts the main conversation with it when there is none.
-func (s *Service) sendHandoff(ctx context.Context, text, op string) (SessionRef, error) {
-	cfg := s.settings(ctx)
-	if cfg.Main == "" || cfg.mainRouteMachine() == "" {
+// sendHandoff delivers to the item's receiving conversation once per client message ID.
+func (s *Service) sendHandoff(ctx context.Context, inboxID, text, op string) (SessionRef, error) {
+	target, err := s.resolveTargetSession(ctx, deliverySubject{Kind: deliveryInbox, InboxID: inboxID}, true)
+	if err != nil {
+		return SessionRef{}, err
+	}
+	if target.SessionID == "" || target.MachineID == "" {
 		sess, err := s.Start(ctx, StartParams{Text: s.withWorkspaces(ctx, text), Main: true}) // as SendParams does for the next messages
 		if err != nil {
 			return SessionRef{}, err
 		}
 		return SessionRef{MachineID: sess.MachineID, SessionID: sess.SessionID}, nil
 	}
-	to := SessionRef{MachineID: cfg.mainRouteMachine(), SessionID: cfg.Main}
+	to := target.SessionRef
 	if err := s.sendHandoffTo(ctx, to, text, op); err != nil {
 		return SessionRef{}, err
 	}

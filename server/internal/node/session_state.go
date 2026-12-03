@@ -36,7 +36,8 @@ type stateFile struct {
 }
 
 type sessionState struct {
-	ModelSource modelhttp.Source `json:"model_source,omitzero"`
+	AssistantStartID string           `json:"assistant_start_id,omitempty"` // Manager-reserved identity of a native conversation start.
+	ModelSource      modelhttp.Source `json:"model_source,omitzero"`
 
 	SegmentRetired bool `json:"segment_retired,omitempty"`
 	// RetiredAtEpoch and MinSegmentEpoch are the segment's optional monotonic fence (#18578): the logical epoch its
@@ -645,6 +646,7 @@ func (s *stateFile) put(id string, v sessionState) bool {
 	defer s.persistMu.Unlock()
 	s.mu.Lock()
 	if old, ok := s.Sessions[id]; ok {
+		v.AssistantStartID = cmp.Or(v.AssistantStartID, old.AssistantStartID)
 		v.keepLaunchMetadata(old)
 		v.ExternalResume = old.ExternalResume
 		if old.LaunchTranscript != "" {
