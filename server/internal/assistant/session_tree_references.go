@@ -172,6 +172,14 @@ func (s *Service) sessionReferenceRules(ctx context.Context, machine, session st
 		}
 		seen[key] = true
 	}
+	// Observed nodes record topology only (session_tree_registration.go). The
+	// folder reference guardrails apply to sessions the tree governs, so an
+	// observed caller keeps the behavior of a session outside the tree.
+	for _, node := range nodes {
+		if node.Observed && sessiontree.KeyOf(node) == from {
+			return sessionReferenceRules{original: original, from: original}, nil
+		}
+	}
 	for _, refs := range [][]sessiontree.NodeKey{allowlist, grants} {
 		for i, ref := range refs {
 			refs[i] = s.referenceKey(ref.MachineID, ref.SessionID)

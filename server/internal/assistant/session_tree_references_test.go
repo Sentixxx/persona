@@ -1138,10 +1138,17 @@ func TestSessionReferenceProjectTreeAndMainRoot(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("project message status %d: %s", rec.Code, rec.Body.String())
 	}
-	if err := s.checkSessionReference(ctx, "server", "mgr-alpha", "server", "w3", sessiontree.ReferenceRead); err != nil {
+	// Delivering the message starts Alpha's real leader, which may replace the bound handle.
+	alphaKey := projectNodeKey(alpha.NodeKey)
+	alphaNode, err := s.sessionTreeStore().SessionTreeGet(ctx, alphaKey.MachineID, alphaKey.SessionID)
+	if err != nil || alphaNode == nil || alphaNode.ResumeHandle == "" {
+		t.Fatalf("alpha manager node after message: %+v, %v", alphaNode, err)
+	}
+	mgrAlpha := alphaNode.ResumeHandle
+	if err := s.checkSessionReference(ctx, "server", mgrAlpha, "server", "w3", sessiontree.ReferenceRead); err != nil {
 		t.Fatalf("project @ mention did not grant read access to manager: %v", err)
 	}
-	if err := s.checkSessionReference(ctx, "server", "mgr-alpha", "server", "w3", sessiontree.ReferenceMessage); err == nil {
+	if err := s.checkSessionReference(ctx, "server", mgrAlpha, "server", "w3", sessiontree.ReferenceMessage); err == nil {
 		t.Fatal("project @ mention unexpectedly granted message access")
 	}
 	// Grandchild below w2 (Alpha -> w2 -> gc) reports to its direct parent w2, not skipping to Alpha.
@@ -1181,8 +1188,8 @@ func TestSessionReferenceProjectTreeAndMainRoot(t *testing.T) {
 	}{
 		{"w2", "gc", true},
 		{"main-chat", "gc", true},
-		{"mgr-alpha", "gc", false},
-		{"w2", "mgr-alpha", false},
+		{mgrAlpha, "gc", false},
+		{"w2", mgrAlpha, false},
 		{"w2", "main-chat", false},
 	} {
 		if err := s.checkSessionReference(ctx, "server", tc.from, "server", tc.to, sessiontree.ReferenceMessage); (err == nil) != tc.allowed {
@@ -1363,6 +1370,15 @@ func TestSessionReferenceQueuedProjectReportRetiresAfterRefiling(t *testing.T) {
 		t.Fatalf("tree_report failed: %s", resultText(rep))
 	}
 	alphaKey := projectNodeKey(alpha.NodeKey)
+	// Delivery starts Alpha's real leader, which replaces the bound handle; address its current one.
+	alphaManager := func() string {
+		t.Helper()
+		n, err := s.sessionTreeStore().SessionTreeGet(ctx, alphaKey.MachineID, alphaKey.SessionID)
+		if err != nil || n == nil || n.ResumeHandle == "" {
+			t.Fatalf("alpha manager node: %+v, %v", n, err)
+		}
+		return n.ResumeHandle
+	}
 	waiting, err := st.WaitingAgentEvents(ctx, alphaKey.MachineID, alphaKey.SessionID, 10)
 	if err != nil || len(waiting) != 1 {
 		t.Fatalf("expected 1 queued project report, got %d (%v)", len(waiting), err)
@@ -1386,7 +1402,7 @@ func TestSessionReferenceQueuedProjectReportRetiresAfterRefiling(t *testing.T) {
 		t.Fatalf("retired project report remained queued: %d (%v)", len(remaining), err)
 	}
 	// show_event also refuses the retired report for Alpha's manager.
-	if _, err := s.toolShowEvent(ctx, "server", "mgr-alpha", json.RawMessage(`{"id":"`+evID+`"}`)); err == nil {
+	if _, err := s.toolShowEvent(ctx, "server", alphaManager(), json.RawMessage(`{"id":"`+evID+`"}`)); err == nil {
 		t.Fatal("former project manager could read retired report via show_event")
 	}
 
@@ -1413,7 +1429,7 @@ func TestSessionReferenceQueuedProjectReportRetiresAfterRefiling(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, err := s.toolShowEvent(ctx, "server", "mgr-alpha", json.RawMessage(`{"id":"`+legacyQueued.ID+`"}`)); err != nil || got != "Legacy pre-upgrade report" {
+	if got, err := s.toolShowEvent(ctx, "server", alphaManager(), json.RawMessage(`{"id":"`+legacyQueued.ID+`"}`)); err != nil || got != "Legacy pre-upgrade report" {
 		t.Fatalf("current parent could not read the legacy report: %q, %v", got, err)
 	}
 	unverifiableQueued, _, err := st.PutAgentEvent(ctx, db.AgentEvent{
@@ -1457,13 +1473,14 @@ func TestSessionReferenceQueuedProjectReportRetiresAfterRefiling(t *testing.T) {
 	if sends != 1 || !strings.Contains(sentText, "Worker failed permanently") || strings.Contains(sentText, "Legacy pre-upgrade report") || strings.Contains(sentText, "Unverifiable legacy report") {
 		t.Fatalf("expected only system alert delivered, got sends=%d text=%q", sends, sentText)
 	}
-	if _, err := s.toolShowEvent(ctx, "server", "mgr-alpha", json.RawMessage(`{"id":"`+legacyQueued.ID+`"}`)); err == nil {
+	mgrAlpha := alphaManager()
+	if _, err := s.toolShowEvent(ctx, "server", mgrAlpha, json.RawMessage(`{"id":"`+legacyQueued.ID+`"}`)); err == nil {
 		t.Fatal("former project manager could read legacy refiled report via show_event")
 	}
-	if _, err := s.toolShowEvent(ctx, "server", "mgr-alpha", json.RawMessage(`{"id":"`+unverifiableQueued.ID+`"}`)); err == nil {
+	if _, err := s.toolShowEvent(ctx, "server", mgrAlpha, json.RawMessage(`{"id":"`+unverifiableQueued.ID+`"}`)); err == nil {
 		t.Fatal("project manager could read unverifiable legacy report via show_event")
 	}
-	if got, err := s.toolShowEvent(ctx, "server", "mgr-alpha", json.RawMessage(`{"id":"`+legacyAlert.ID+`"}`)); err != nil || got != "Worker failed permanently" {
+	if got, err := s.toolShowEvent(ctx, "server", mgrAlpha, json.RawMessage(`{"id":"`+legacyAlert.ID+`"}`)); err != nil || got != "Worker failed permanently" {
 		t.Fatalf("project manager could not read legacy system alert via show_event: %q, %v", got, err)
 	}
 
@@ -1494,7 +1511,11 @@ func TestSessionReferenceHandoverCarriesAliasGrants(t *testing.T) {
 	devices := &logicalAbsorbedDevices{&aliasDevs{fleetDevs: newFleetDevs(), alias: map[string]string{"old-box": "new-box"}}}
 	devices.add("new-box", "Computer")
 	f := newFakeHub()
+	f.treeLifecycle = true
 	f.setSessions("new-box", proto.Session{MachineID: "new-box", SessionID: "pred", Status: proto.StatusIdle})
+	f.answerNode(assistantwire.DeviceSessionTreeStop, func(string, json.RawMessage) (any, error) {
+		return map[string]bool{"stopped": true}, nil
+	})
 	f.answerNode(DeviceSessionStart, func(machine string, _ json.RawMessage) (any, error) {
 		return map[string]any{"session": proto.Session{MachineID: machine, SessionID: "live-successor", Starting: true}}, nil
 	})
@@ -1523,8 +1544,9 @@ func TestSessionReferenceHandoverCarriesAliasGrants(t *testing.T) {
 		t.Fatal(err)
 	}
 	yes := true
+	handle := "pred"
 	hibernated, err := store.SessionTreePatchRuntime(ctx, proto.SessionTreeRuntimePatch{
-		Machine: "new-box", Session: "pred", Hibernated: &yes, HandoverPending: &yes,
+		Machine: "new-box", Session: "pred", Hibernated: &yes, HandoverPending: &yes, ResumeHandle: &handle,
 	}, pred.UpdatedAt)
 	if err != nil {
 		t.Fatal(err)

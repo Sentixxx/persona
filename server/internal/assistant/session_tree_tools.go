@@ -293,6 +293,10 @@ func (s *Service) toolTreeReport(ctx context.Context, machine, session string, a
 	// applies to the current row as long as it is still the same active child.
 	if a.Kind == upReportDone {
 		current, err := s.sessionTreeStore().SessionTreeGet(ctx, node.MachineID, node.SessionID)
+		if err == nil && current != nil && current.ParentEntityRef() != node.ParentEntityRef() {
+			s.sessionTreeRT.lifecycle.Unlock()
+			return "", s.referenceError(ctx, sessiontree.ReferenceReportParent)
+		}
 		if err != nil || current == nil || current.State.Terminal() || current.Hibernating ||
 			current.ParentEntityRef() != node.ParentEntityRef() || current.Workspace.Path != node.Workspace.Path ||
 			current.ResumeHandle != node.ResumeHandle {
