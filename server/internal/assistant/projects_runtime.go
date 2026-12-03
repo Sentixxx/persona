@@ -278,6 +278,9 @@ func (s *Service) deliverProjectReport(ctx context.Context, child proto.SessionT
 		}
 		return false
 	}
+	if ev.Kind == proto.SessionTreeEventReport && proto.EntityRef(target.Project.NodeKey) != child.ParentEntityRef() {
+		return false
+	}
 	s.sendProjectReport(ctx, child, target.Project, ev, text)
 	return true
 }
@@ -331,9 +334,13 @@ func (s *Service) sendProjectReport(ctx context.Context, child proto.SessionTree
 	}
 	_, durable := s.agentEventStore()
 	if durable {
+		idemKey := ev.EventKey
+		if ev.Kind == proto.SessionTreeEventReport {
+			idemKey = projectChildReportIdemKey(ev.EventKey, child.MachineID, child.SessionID)
+		}
 		_, err = s.deliverAgentEvent(ctx, agentEvent{
 			Machine: parentKey.MachineID, Session: parentKey.SessionID, Source: agentevent.SourceChildReport,
-			Key: ev.EventKey, Body: text,
+			Key: idemKey, Body: text,
 		})
 	} else {
 		p, loadErr := s.projectStore().GetProject(ctx, project.ProjectID)
@@ -372,9 +379,15 @@ func (s *Service) sendProjectMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	node, err := s.activateProject(ctx, p)
 	if err == nil {
-		err = s.call(ctx, sessiontree.RuntimeMachine(node), DeviceSessionSendOnce, map[string]any{
-			"session_id": node.ResumeHandle, "text": prompts.ProtectUserMessage(in.Text), "client_msg_id": in.ClientMessageID,
-		}, nil)
+		if err = s.recordUserSessionMentions(ctx, assistantwire.SessionMentionSubmission{
+			SessionRef: assistantwire.SessionRef{MachineID: node.MachineID, SessionID: node.SessionID},
+			MessageID:  wireids.ClientMsgID(in.ClientMessageID),
+			Text:       in.Text,
+		}); err == nil {
+			err = s.call(ctx, sessiontree.RuntimeMachine(node), DeviceSessionSendOnce, map[string]any{
+				"session_id": node.ResumeHandle, "text": prompts.ProtectUserMessage(in.Text), "client_msg_id": in.ClientMessageID,
+			}, nil)
+		}
 	}
 	if err != nil {
 		if errors.Is(err, sessiontree.ErrInvalidState) {
@@ -410,6 +423,7 @@ func (s *Service) syncProjectFiling(ctx context.Context, a assistantwire.Project
 	n, err := s.sessionTreeStore().SessionTreeGet(ctx, key.MachineID, key.SessionID)
 	if err == nil && n != nil {
 		s.syncSessionTreeFoldLink(*n)
+		s.recheckRoutedQuestions(ctx, time.Now())
 		if n.Hibernated && n.ResumeHandle == "" {
 			if live, found := s.nodeSession(key.MachineID, key.SessionID); found && readyRegisteredSession(live) {
 				if err := s.sessionTreeStore().SessionTreeObserveRegisteredSessions(ctx, key.MachineID, []string{key.SessionID}); err != nil {

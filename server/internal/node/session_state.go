@@ -188,6 +188,9 @@ type sessionState struct {
 	TreePreviousID    string              `json:"tree_previous_id,omitempty"`
 	TreeHandoverFence string              `json:"tree_handover_fence,omitempty"`
 	TreeWriter        treeWriterWorkspace `json:"tree_writer,omitzero"`
+	// TreeSessionID records the session-tree launch identity so herdr restarts keep injecting
+	// PERSONA_TREE_SESSION_ID in resume_argv under the OS-user trust model.
+	TreeSessionID string `json:"tree_session_id,omitempty"`
 	// StartTitle is the clipped first prompt of a Persona-started work agent pane (agytitle.go), shown before the
 	// agent reports its conversation or generates its own title instead of the shell's agent-start-*.sh command.
 	StartTitle string `json:"start_title,omitempty"`

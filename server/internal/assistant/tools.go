@@ -2161,7 +2161,7 @@ func (s *Service) describeAgents(ctx context.Context, state, machine, query stri
 					folded[source] = true
 				}
 			}
-			if c.Assistant || !rules.inTree && (c.FoldedUnder() != "" || c.IsSubagent || c.IsCodexSubagent()) ||
+			if c.Assistant || (!rules.inTree || rules.isMainRoot) && (c.FoldedUnder() != "" || c.IsSubagent || c.IsCodexSubagent()) ||
 				s.isBackgroundSession(ctx, c.SessionID) {
 				continue
 			}

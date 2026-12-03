@@ -1,6 +1,7 @@
 package assistant
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,10 +15,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/agentevent"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/project/projectadapt"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessiontree"
@@ -1015,5 +1018,339 @@ func TestSessionReferenceAllowlistAPIRole(t *testing.T) {
 	s.ServeHTTP(response, request)
 	if response.Code != http.StatusForbidden {
 		t.Fatalf("extension status %d, want %d", response.Code, http.StatusForbidden)
+	}
+}
+
+func TestSessionReferenceProjectTreeAndMainRoot(t *testing.T) {
+	f := newFakeHub().withMachine()
+	f.setSessions("server",
+		proto.Session{MachineID: "server", SessionID: "main-chat", Assistant: true, Status: proto.StatusIdle},
+		proto.Session{MachineID: "server", SessionID: "mgr-alpha", Status: proto.StatusIdle, Cwd: "/work/alpha"},
+		proto.Session{MachineID: "server", SessionID: "mgr-beta", Status: proto.StatusIdle, Cwd: "/work/beta"},
+		proto.Session{MachineID: "server", SessionID: "w1", Status: proto.StatusIdle, Cwd: "/work/alpha"},
+		proto.Session{MachineID: "server", SessionID: "w2", Status: proto.StatusIdle, Cwd: "/work/alpha"},
+		proto.Session{MachineID: "server", SessionID: "w3", Status: proto.StatusIdle, Cwd: "/work/beta"},
+		proto.Session{MachineID: "server", SessionID: "unfiled", Status: proto.StatusIdle, Cwd: "/work/other"},
+	)
+	s := New(Options{Hub: f, Logf: testLogf(t)})
+	ctx := t.Context()
+	pstore := s.projectStore()
+	if err := pstore.InitializeProjectTree(ctx, "server", "main-chat"); err != nil {
+		t.Fatal(err)
+	}
+	alpha, err := pstore.CreateProject(ctx, assistantwire.ProjectRecord{
+		ProjectSpec: assistantwire.ProjectSpec{ID: "alpha", Name: "Alpha", Status: "active"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	beta, err := pstore.CreateProject(ctx, assistantwire.ProjectRecord{
+		ProjectSpec: assistantwire.ProjectSpec{ID: "beta", Name: "Beta", Status: "active"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Bind live manager handles on "server" for both projects.
+	for _, pair := range [][2]string{{alpha.NodeKey, "mgr-alpha"}, {beta.NodeKey, "mgr-beta"}} {
+		key := projectNodeKey(pair[0])
+		node, err := s.sessionTreeStore().SessionTreeGet(ctx, key.MachineID, key.SessionID)
+		if err != nil || node == nil {
+			t.Fatalf("project node %s missing: %v", pair[0], err)
+		}
+		handle := pair[1]
+		no := false
+		if _, err := s.sessionTreeStore().SessionTreePatchRuntime(ctx, proto.SessionTreeRuntimePatch{
+			Machine: key.MachineID, Session: key.SessionID, Hibernated: &no, ResumeHandle: &handle,
+		}, node.UpdatedAt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fileSession := func(id string, pid assistantwire.ProjectID) {
+		t.Helper()
+		subject := testProjectSubject(t, "session", runtimeListID("server", id))
+		if _, err := pstore.AssignProject(ctx, subject.Filing(assistantwire.ProjectAssignment{
+			ProjectID: pid, State: "assigned", Source: "user", UpdatedAt: time.Now(),
+		}), "owner", projectadapt.Apply); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fileSession("w1", alpha.ID)
+	fileSession("w2", alpha.ID)
+	fileSession("w3", beta.ID)
+
+	// Project manager (via live handle) can read/message its descendants, cannot see sibling project or Main.
+	if err := s.checkSessionReference(ctx, "server", "mgr-alpha", "server", "w1", sessiontree.ReferenceMessage); err != nil {
+		t.Fatalf("project manager could not message descendant worker: %v", err)
+	}
+	if err := s.checkSessionReference(ctx, "server", "mgr-alpha", "server", "w3", sessiontree.ReferenceRead); err == nil {
+		t.Fatal("project manager could read another project's worker")
+	}
+	if err := s.checkSessionReference(ctx, "server", "mgr-alpha", "server", "main-chat", sessiontree.ReferenceRead); err == nil {
+		t.Fatal("project manager could read Main root")
+	}
+	// Worker cannot message sibling or parent project until allow-listed by the project manager.
+	w1Ctx := withToolCaller(ctx, "server", "w1")
+	if err := s.projectSendRefusal(w1Ctx, "server", "w2"); err == nil {
+		t.Fatal("worker could message hidden sibling in project")
+	}
+	if err := s.projectSendRefusal(w1Ctx, "server", "mgr-alpha"); err == nil {
+		t.Fatal("worker could message parent project manager handle")
+	}
+	// Project manager allow-lists w2 for w1 using its live manager handle.
+	res := s.agentTool(ctx, "server", "mgr-alpha", "tree_allow_siblings", json.RawMessage(`{"machine_id":"server","session_id":"w1","siblings":[{"machine_id":"server","session_id":"w2"}]}`))
+	if res.IsError {
+		t.Fatalf("project manager tree_allow_siblings failed: %s", resultText(res))
+	}
+	if err := s.projectSendRefusal(w1Ctx, "server", "w2"); err != nil {
+		t.Fatalf("allow-listed sibling was still blocked by projectSendRefusal: %v", err)
+	}
+	// Filing w1 into Beta clears its prior Alpha sibling allowlist.
+	fileSession("w1", beta.ID)
+	if err := s.projectSendRefusal(w1Ctx, "server", "w2"); err == nil {
+		t.Fatal("filing across projects kept prior sibling allowlist")
+	}
+	// Main root can reference projects, workers, and unfiled sessions, and is not blocked by requireUngovernedSession.
+	for _, target := range []string{"mgr-alpha", "w1", "w3", "unfiled"} {
+		if err := s.checkSessionReference(ctx, "server", "main-chat", "server", target, sessiontree.ReferenceMessage); err != nil {
+			t.Fatalf("main root could not message %s: %v", target, err)
+		}
+	}
+	if err := s.requireUngovernedSession(ctx, "server", "main-chat", sessiontree.ReferenceSpawnDescendant); err != nil {
+		t.Fatalf("main root was blocked as a governed non-root session: %v", err)
+	}
+	// User @ mention sent via POST /api/v1/projects/{id}/messages grants read-only access to mgr-alpha.
+	quote := `<persona-context kind="context" url="persona://session/server/w3">summary</persona-context>` + "\nCheck w3"
+	body, _ := json.Marshal(map[string]string{"text": quote, "client_msg_id": "proj-msg-1"})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/alpha/messages", bytes.NewReader(body))
+	req.Header.Set(RoleHeader, roleFull)
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("project message status %d: %s", rec.Code, rec.Body.String())
+	}
+	if err := s.checkSessionReference(ctx, "server", "mgr-alpha", "server", "w3", sessiontree.ReferenceRead); err != nil {
+		t.Fatalf("project @ mention did not grant read access to manager: %v", err)
+	}
+	if err := s.checkSessionReference(ctx, "server", "mgr-alpha", "server", "w3", sessiontree.ReferenceMessage); err == nil {
+		t.Fatal("project @ mention unexpectedly granted message access")
+	}
+	// Grandchild below w2 (Alpha -> w2 -> gc) reports to its direct parent w2, not skipping to Alpha.
+	if _, err := s.sessionTreeStore().SessionTreeSpawnChild(ctx, proto.SessionTreeSpawnRequest{
+		ParentMachineID: "server", ParentSessionID: "w2", MachineID: "server", SessionID: "gc",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	beforeSends := len(f.sentOnce)
+	f.mu.Unlock()
+	rep := s.agentTool(ctx, "server", "gc", "tree_report", json.RawMessage(`{"kind":"progress","text":"Grandchild update"}`))
+	if rep.IsError {
+		t.Fatalf("grandchild tree_report failed: %s", resultText(rep))
+	}
+	f.mu.Lock()
+	afterSends := len(f.sentOnce)
+	f.mu.Unlock()
+	if afterSends != beforeSends {
+		t.Fatalf("grandchild tree_report skipped direct parent w2 and sent directly to project manager (%d -> %d)", beforeSends, afterSends)
+	}
+}
+
+func TestSessionReferenceHandoverCarriesAllowlistAndGrants(t *testing.T) {
+	s := New(Options{Hub: newFakeHub().withMachine(), Logf: testLogf(t)})
+	ctx := t.Context()
+	store := s.sessionTreeStore()
+	if _, err := store.SessionTreeUpsertRoot(ctx, proto.SessionTreeRootRequest{MachineID: "server", SessionID: "root"}); err != nil {
+		t.Fatal(err)
+	}
+	pred, err := store.SessionTreeSpawnChild(ctx, proto.SessionTreeSpawnRequest{ParentMachineID: "server", ParentSessionID: "root", SessionID: "pred"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sib, err := store.SessionTreeSpawnChild(ctx, proto.SessionTreeSpawnRequest{ParentMachineID: "server", ParentSessionID: "root", SessionID: "sib"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootKey := sessiontree.NodeKey{MachineID: "server", SessionID: "root"}
+	predKey := sessiontree.KeyOf(pred)
+	sibKey := sessiontree.KeyOf(sib)
+	outsideKey := sessiontree.NodeKey{MachineID: "server", SessionID: "outside"}
+	if dec, err := store.SessionTreeSetReferenceAllowlist(ctx, rootKey, predKey, []sessiontree.NodeKey{sibKey}); err != nil || dec != sessiontree.ReferenceAllowed {
+		t.Fatalf("allow pred->sib: %v, %v", dec, err)
+	}
+	if dec, err := store.SessionTreeSetReferenceAllowlist(ctx, rootKey, sibKey, []sessiontree.NodeKey{predKey}); err != nil || dec != sessiontree.ReferenceAllowed {
+		t.Fatalf("allow sib->pred: %v, %v", dec, err)
+	}
+	handleOutsideKey := sessiontree.NodeKey{MachineID: "server", SessionID: "outside-via-handle"}
+	resumeHandle := "pred-live-handle"
+	pred, err = store.SessionTreePatchRuntime(ctx, proto.SessionTreeRuntimePatch{
+		Machine: "server", Session: "pred", ResumeHandle: &resumeHandle,
+	}, pred.UpdatedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SessionTreeRecordUserReferences(ctx, predKey, "msg-1", []sessiontree.NodeKey{outsideKey}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SessionTreeRecordUserReferences(ctx, sessiontree.NodeKey{MachineID: "server", SessionID: resumeHandle}, "msg-2", []sessiontree.NodeKey{handleOutsideKey}); err != nil {
+		t.Fatal(err)
+	}
+	yes := true
+	hibernated, err := store.SessionTreePatchRuntime(ctx, proto.SessionTreeRuntimePatch{
+		Machine: "server", Session: "pred", HandoverPending: &yes, Hibernated: &yes,
+	}, pred.UpdatedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	succ, err := store.SessionTreeContinueNode(ctx, "server", "pred", hibernated.UpdatedAt, assistantwire.SessionTreeLaunchReservation{
+		OperationID: "op-cont", Target: "succ", MachineCap: 6,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.checkSessionReference(ctx, "server", succ.SessionID, "server", "sib", sessiontree.ReferenceMessage); err != nil {
+		t.Fatalf("successor lost sibling allowlist: %v", err)
+	}
+	if err := s.checkSessionReference(ctx, "server", "sib", "server", succ.SessionID, sessiontree.ReferenceMessage); err != nil {
+		t.Fatalf("sibling lost allowlist entry for successor: %v", err)
+	}
+	if err := s.checkSessionReference(ctx, "server", succ.SessionID, "server", "outside", sessiontree.ReferenceRead); err != nil {
+		t.Fatalf("successor lost durable user @ read grant: %v", err)
+	}
+	if err := s.checkSessionReference(ctx, "server", succ.SessionID, "server", "outside-via-handle", sessiontree.ReferenceRead); err != nil {
+		t.Fatalf("successor lost handle-keyed user @ read grant: %v", err)
+	}
+}
+
+func TestSessionReferenceOutsideTreeReportsStillMerge(t *testing.T) {
+	first := superviseSignal{Todo: "todo-1", Kind: sigReport, Key: "r1", Machine: "box", Session: "agent-a", Report: upReportQuestion, Detail: "First question"}
+	second := superviseSignal{Todo: "todo-1", Kind: sigReport, Key: "r2", Machine: "box", Session: "agent-b", Report: upReportQuestion, Detail: "Second question"}
+	merged := joinReports(first, second)
+	if !strings.Contains(merged.Detail, "First question") || !strings.Contains(merged.Detail, "Second question") {
+		t.Fatalf("outside-tree reports from two agents did not merge: %q", merged.Detail)
+	}
+	treeFirst := first
+	treeFirst.ReferenceRecipient = sessiontree.NodeKey{MachineID: "box", SessionID: "parent"}
+	treeSecond := second
+	treeSecond.ReferenceRecipient = sessiontree.NodeKey{MachineID: "box", SessionID: "parent"}
+	treeMerged := joinReports(treeFirst, treeSecond)
+	if strings.Contains(treeMerged.Detail, "First question") {
+		t.Fatalf("tree reports from different children should not merge across sources: %q", treeMerged.Detail)
+	}
+}
+
+func TestSessionReferenceQuotedReadHonorsA2AConfigAndAssistantPrivacy(t *testing.T) {
+	f := newFakeHub().withMachine()
+	f.setSessions("server",
+		proto.Session{MachineID: "server", SessionID: "root-s1", Status: proto.StatusIdle},
+		proto.Session{MachineID: "server", SessionID: "child-s1", Status: proto.StatusIdle},
+		proto.Session{MachineID: "server", SessionID: "private-asst", Assistant: true, Status: proto.StatusIdle},
+	)
+	f.setSessions("box-b",
+		proto.Session{MachineID: "box-b", SessionID: "remote-agent", Status: proto.StatusIdle},
+	)
+	f.answerNode(DeviceSessionItems, func(string, json.RawMessage) (any, error) {
+		return map[string]any{"items": []proto.Item{{Kind: "user", Text: "secret"}}}, nil
+	})
+	s := New(Options{Hub: f, Logf: testLogf(t)})
+	ctx := t.Context()
+	store := s.sessionTreeStore()
+	if _, err := store.SessionTreeUpsertRoot(ctx, proto.SessionTreeRootRequest{MachineID: "server", SessionID: "root-s1"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.SessionTreeSpawnChild(ctx, proto.SessionTreeSpawnRequest{ParentMachineID: "server", ParentSessionID: "root-s1", SessionID: "child-s1"}); err != nil {
+		t.Fatal(err)
+	}
+	childKey := sessiontree.NodeKey{MachineID: "server", SessionID: "child-s1"}
+	if err := store.SessionTreeRecordUserReferences(ctx, childKey, "m1", []sessiontree.NodeKey{
+		{MachineID: "box-b", SessionID: "remote-agent"},
+		{MachineID: "server", SessionID: "private-asst"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Restrict A2A to "server" only; the @ grant for box-b must NOT bypass agents.a2a.machines.
+	cfg := assistantwire.A2AConfig{Machines: []string{"server"}}
+	if _, err := s.a2aRead(ctx, cfg, a2aRef{"server", "child-s1"}, a2aRef{"box-b", "remote-agent"}, 5); !errors.Is(err, errA2AUnavailable) {
+		t.Fatalf("quoted read bypassed agents.a2a.machines: got %v, want errA2AUnavailable", err)
+	}
+	// An @ grant for an assistant conversation must NOT bypass assistant-conversation privacy on a2a_read.
+	if _, err := s.a2aRead(ctx, cfg, a2aRef{"server", "child-s1"}, a2aRef{"server", "private-asst"}, 5); !errors.Is(err, errA2AReadAssistant) {
+		t.Fatalf("quoted read bypassed assistant privacy on a2a_read: got %v, want errA2AReadAssistant", err)
+	}
+}
+
+func TestSessionReferenceQueuedProjectReportRetiresAfterRefiling(t *testing.T) {
+	ctx := t.Context()
+	st := &eventStore{memStore: &memStore{}}
+	f := newFakeHub().withMachine()
+	f.setSessions("server",
+		proto.Session{MachineID: "server", SessionID: "mgr-alpha", Status: proto.StatusWorking},
+		proto.Session{MachineID: "server", SessionID: "mgr-beta", Status: proto.StatusIdle},
+		proto.Session{MachineID: "server", SessionID: "worker-c", Status: proto.StatusIdle},
+	)
+	s := New(Options{Hub: f, Store: func() Store { return st }, Logf: testLogf(t)})
+	pstore := s.projectStore()
+	if err := pstore.InitializeProjectTree(ctx, "server", "main-chat"); err != nil {
+		t.Fatal(err)
+	}
+	alpha, err := pstore.CreateProject(ctx, assistantwire.ProjectRecord{ProjectSpec: assistantwire.ProjectSpec{ID: "alpha", Name: "Alpha", Status: "active"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	beta, err := pstore.CreateProject(ctx, assistantwire.ProjectRecord{ProjectSpec: assistantwire.ProjectSpec{ID: "beta", Name: "Beta", Status: "active"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, pair := range [][2]string{{alpha.NodeKey, "mgr-alpha"}, {beta.NodeKey, "mgr-beta"}} {
+		key := projectNodeKey(pair[0])
+		node, _ := s.sessionTreeStore().SessionTreeGet(ctx, key.MachineID, key.SessionID)
+		handle := pair[1]
+		no := false
+		if _, err := s.sessionTreeStore().SessionTreePatchRuntime(ctx, proto.SessionTreeRuntimePatch{
+			Machine: key.MachineID, Session: key.SessionID, Hibernated: &no, ResumeHandle: &handle,
+		}, node.UpdatedAt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fileTo := func(pid assistantwire.ProjectID) {
+		t.Helper()
+		subject := testProjectSubject(t, "session", runtimeListID("server", "worker-c"))
+		if _, err := pstore.AssignProject(ctx, subject.Filing(assistantwire.ProjectAssignment{
+			ProjectID: pid, State: "assigned", Source: "user", UpdatedAt: time.Now(),
+		}), "owner", projectadapt.Apply); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fileTo(alpha.ID)
+	// Worker reports while Alpha's manager is busy, queuing a durable agent_events row.
+	rep := s.agentTool(ctx, "server", "worker-c", "tree_report", json.RawMessage(`{"kind":"progress","text":"Sensitive Alpha report"}`))
+	if rep.IsError {
+		t.Fatalf("tree_report failed: %s", resultText(rep))
+	}
+	alphaKey := projectNodeKey(alpha.NodeKey)
+	waiting, err := st.WaitingAgentEvents(ctx, alphaKey.MachineID, alphaKey.SessionID, 10)
+	if err != nil || len(waiting) != 1 {
+		t.Fatalf("expected 1 queued project report, got %d (%v)", len(waiting), err)
+	}
+	evID := waiting[0].ID
+
+	// User refiles worker-c under Beta before Alpha goes idle.
+	fileTo(beta.ID)
+	idle := func(_, _ string, age time.Duration) agentevent.Target { return agentevent.Idle(age) }
+	if _, err := s.flushAgentEventBatch(ctx, st, alphaKey.MachineID, alphaKey.SessionID, idle); err != nil {
+		t.Fatalf("flushAgentEventBatch: %v", err)
+	}
+	f.mu.Lock()
+	sends := len(f.sentOnce)
+	f.mu.Unlock()
+	if sends != 0 {
+		t.Fatalf("retired project report was still delivered to former parent Alpha (%d sends)", sends)
+	}
+	remaining, err := st.WaitingAgentEvents(ctx, alphaKey.MachineID, alphaKey.SessionID, 10)
+	if err != nil || len(remaining) != 0 {
+		t.Fatalf("retired project report remained queued: %d (%v)", len(remaining), err)
+	}
+	// show_event also refuses the retired report for Alpha's manager.
+	if _, err := s.toolShowEvent(ctx, "server", "mgr-alpha", json.RawMessage(`{"id":"`+evID+`"}`)); err == nil {
+		t.Fatal("former project manager could read retired report via show_event")
 	}
 }

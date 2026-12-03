@@ -45,7 +45,10 @@ func (s *Service) a2aRead(ctx context.Context, cfg assistantwire.A2AConfig, from
 	}
 	var sess proto.Session
 	if rules.inTree && !rules.visible(target) {
-		sess, err = s.userQuotedSession(ctx, to.Machine, to.Session)
+		if !s.a2aEndpointAllowed(ctx, cfg, to, true) {
+			return "", errA2AUnavailable
+		}
+		sess, err = s.userQuotedSession(ctx, cfg, to.Machine, to.Session, true)
 	} else {
 		if !s.a2aEndpointAllowed(ctx, cfg, to, rules.inTree) {
 			return "", errA2AUnavailable

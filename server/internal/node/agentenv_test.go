@@ -39,6 +39,19 @@ func TestTreeAgentStartCommandPassesSessionHint(t *testing.T) {
 			}
 		})
 	}
+	// Herdr resume commands also keep PERSONA_TREE_SESSION_ID when recorded in session state.
+	rn, _ := testNode(t)
+	rn.dir = t.TempDir()
+	resumeID := "11111111-2222-3333-4444-555555555555"
+	rn.state.put(resumeID, sessionState{TreeSessionID: resumeID})
+	argv, ok := rn.claudeResumeArgv(claudeLaunch{Launcher: "claude"}, resumeID)
+	if !ok || len(argv) != 2 || !strings.Contains(argv[1], nodeclient.TreeSessionEnv+"="+dquote(resumeID)) {
+		t.Fatalf("claudeResumeArgv dropped tree identity: ok=%v argv=%v", ok, argv)
+	}
+	codexArgv, ok := rn.agentResumeArgv(agentLaunch{Agent: "codex", Launcher: "codex"}, resumeID)
+	if !ok || len(codexArgv) != 2 || !strings.Contains(codexArgv[1], nodeclient.TreeSessionEnv+"="+dquote(resumeID)) {
+		t.Fatalf("agentResumeArgv dropped tree identity: ok=%v argv=%v", ok, codexArgv)
+	}
 }
 
 // inAgentEnv is agentCommand's line for cmd in an sh-family pane of a node whose directory is dir, written out: what

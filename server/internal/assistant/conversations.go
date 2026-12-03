@@ -2028,7 +2028,7 @@ func (s *Service) toolConversationRead(ctx context.Context, self string, args js
 	key := s.referenceKey(machine, id)
 	var c proto.Session
 	if rules.inTree && !rules.visible(key) && rules.check(key, sessiontree.ReferenceRead) == sessiontree.ReferenceAllowed {
-		c, err = s.userQuotedSession(ctx, machine, id)
+		c, err = s.userQuotedSession(ctx, s.a2aConfig(ctx), machine, id, false)
 	} else {
 		c, err = s.ownSpaceConversationOnMachine(ctx, machine, self, id, sessiontree.ReferenceRead)
 	}

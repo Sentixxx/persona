@@ -342,7 +342,7 @@ func (s *Service) a2aStart(ctx context.Context, st a2aStore, cfg assistantwire.A
 	if err != nil {
 		return nil, err
 	}
-	if launch != nil && rules.inTree {
+	if launch != nil && rules.inTree && !rules.isMainRoot {
 		return nil, s.referenceError(ctx, sessiontree.ReferenceSpawnDescendant)
 	}
 	if launch == nil {

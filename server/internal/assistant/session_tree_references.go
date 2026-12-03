@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessiontree"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 func (b *sessionTreeBook) SessionTreeReferenceRules(_ context.Context, caller sessiontree.NodeKey, aliases ...string) ([]proto.SessionTreeNode, []sessiontree.NodeKey, []sessiontree.NodeKey, error) {
@@ -36,7 +37,8 @@ func (b *sessionTreeBook) SessionTreeReferenceRules(_ context.Context, caller se
 	}
 	if node.SessionID == "" {
 		for _, n := range b.nodes {
-			if slices.Contains(aliases, n.MachineID) && n.ResumeHandle == caller.SessionID &&
+			if n.ResumeHandle == caller.SessionID &&
+				(slices.Contains(aliases, n.MachineID) || slices.Contains(aliases, sessiontree.RuntimeMachine(n))) &&
 				(node.SessionID == "" || n.SuccessorRef == "" && node.SuccessorRef != "" || n.SuccessorRef == node.SuccessorRef && n.UpdatedAt.After(node.UpdatedAt)) {
 				node = n
 			}
@@ -46,6 +48,9 @@ func (b *sessionTreeBook) SessionTreeReferenceRules(_ context.Context, caller se
 		return nil, nil, nil, nil
 	}
 	key = sessiontree.KeyOf(node)
+	grantMachines := append(slices.Clone(aliases), node.MachineID, sessiontree.RuntimeMachine(node))
+	slices.Sort(grantMachines)
+	grantMachines = slices.Compact(grantMachines)
 	var grants []sessiontree.NodeKey
 	grantSessions := []string{node.SessionID, caller.SessionID, node.ResumeHandle}
 	slices.Sort(grantSessions)
@@ -53,7 +58,10 @@ func (b *sessionTreeBook) SessionTreeReferenceRules(_ context.Context, caller se
 		if grantSession == "" {
 			continue
 		}
-		for _, machine := range aliases {
+		for _, machine := range grantMachines {
+			if machine == "" {
+				continue
+			}
 			grants = append(grants, b.userReferences[sessiontree.NodeKey{MachineID: machine, SessionID: grantSession}]...)
 		}
 	}
@@ -104,6 +112,7 @@ type sessionReferenceRules struct {
 	from, original    sessiontree.NodeKey
 	allowlist, grants []sessiontree.NodeKey
 	inTree            bool
+	isMainRoot        bool
 }
 
 const codeSessionReferenceDenied = "session_reference_denied"
@@ -154,6 +163,9 @@ func (s *Service) sessionReferenceRules(ctx context.Context, machine, session st
 		node.MachineID = s.referenceMachine(node.MachineID)
 		node.ParentMachineID = s.referenceMachine(node.ParentMachineID)
 		node.RootMachineID = s.referenceMachine(node.RootMachineID)
+		if node.RuntimeMachine != "" {
+			node.RuntimeMachine = wireids.MachineID(s.referenceMachine(node.RuntimeMachine.String()))
+		}
 		key := sessiontree.KeyOf(*node)
 		if seen[key] {
 			return sessionReferenceRules{}, sessiontree.ErrInvalidRef
@@ -165,7 +177,18 @@ func (s *Service) sessionReferenceRules(ctx context.Context, machine, session st
 			refs[i] = s.referenceKey(ref.MachineID, ref.SessionID)
 		}
 	}
-	return sessionReferenceRules{sessiontree.NewReferenceTree(nodes), from, original, allowlist, grants, len(nodes) != 0}, nil
+	tree := sessiontree.NewReferenceTree(nodes)
+	isMainRoot := false
+	if len(nodes) != 0 {
+		if root, err := s.projectStore().ProjectTreeRoot(ctx); err == nil && root.SessionID != "" {
+			root = s.referenceKey(root.MachineID, root.SessionID)
+			if seen[root] {
+				tree = tree.WithMainRoot(root)
+				isMainRoot = tree.Canonical(from) == root
+			}
+		}
+	}
+	return sessionReferenceRules{tree, from, original, allowlist, grants, len(nodes) != 0, isMainRoot}, nil
 }
 
 func (rules sessionReferenceRules) check(to sessiontree.NodeKey, action sessiontree.ReferenceAction) sessiontree.ReferenceDecision {
@@ -253,10 +276,10 @@ func (s *Service) setReferenceAllowlist(ctx context.Context, actor sessiontree.N
 		keys = append(keys, s.referenceKey(ref.MachineID, ref.SessionID))
 	}
 	for i, key := range keys {
-		if key.MachineID == "" || len(s.physicalAliases(key.MachineID)) < 2 {
+		if key.MachineID == "" || key.SessionID == "" {
 			continue
 		}
-		node, err := s.findSessionTreeNode(ctx, key.MachineID, key.SessionID)
+		node, err := s.projectSessionNode(ctx, key.MachineID, key.SessionID)
 		if err != nil {
 			return err
 		}
@@ -319,7 +342,7 @@ func (s *Service) requireUngovernedSession(ctx context.Context, machine, session
 	if err != nil {
 		return err
 	}
-	if rules.inTree {
+	if rules.inTree && !rules.isMainRoot {
 		return s.referenceError(ctx, decision)
 	}
 	return nil
@@ -336,18 +359,21 @@ func (s *Service) checkConversationRelayReference(ctx context.Context, machine, 
 	return s.checkSessionReference(ctx, fromMachine, message.From, machine, to, sessiontree.ReferenceMessage)
 }
 
-func (s *Service) userQuotedSession(ctx context.Context, machine, session string) (proto.Session, error) {
+func (s *Service) userQuotedSession(ctx context.Context, cfg assistantwire.A2AConfig, machine, session string, rejectAssistant bool) (proto.Session, error) {
 	if err := s.conversationAvailable(ctx, machine, session); err != nil {
 		return proto.Session{}, err
 	}
 	_, guest, err := s.guestOf(ctx, machine, session)
-	if err != nil || guest || !s.a2aMachineAllowed(ctx, assistantwire.A2AConfig{}, machine) {
+	if err != nil || guest || !s.a2aMachineAllowed(ctx, cfg, machine) {
 		return proto.Session{}, s.referenceError(ctx, sessiontree.ReferenceHidden)
 	}
 	row, found := s.session(ctx, machine, session)
 	if !found {
 		// History can still serve the transcript after the runtime row has gone away.
 		row = proto.Session{MachineID: machine, SessionID: session}
+	}
+	if rejectAssistant && row.Assistant {
+		return proto.Session{}, errA2AReadAssistant
 	}
 	return row, nil
 }

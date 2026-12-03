@@ -903,15 +903,16 @@ func (d *DB) SessionTreeContinueNode(ctx context.Context, machine, oldSession st
 		if err := syncSessionTreeTodoLink(ctx, tx, mid, newSID, cur.TodoID, cur.Title); err != nil {
 			return err
 		}
-		// Insert continuation node first so children can point to it.
+		// Insert continuation node first so children can point to it, carrying forward sibling allowlist.
 		inserted, _, err := scanSessionTreeNode(tx.QueryRow(ctx, `INSERT INTO session_tree_nodes (
 				machine_id, session_id, parent_machine, parent_session, root_machine, root_session,
 				depth, kind, title, description, repo, directories, default_pool, zone, instructions, state, profile_artifact,
 				workspace_mode, workspace_path, workspace_base_cwd, workspace_branch, workspace_engine, workspace_dirty, auto_commit,
 				max_depth, max_active_children, max_tree_active, allow_write, allow_outbound, policy_artifact,
 				artifact_summary, resume_handle, handover_artifact, handover_pending, handover_count, predecessor_ref, successor_ref,
-				created_at, updated_at
-			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,'active',$16,$17,$18,$19,$20,$21,$22,false,$23,$24,$25,$26,$27,$28,$29,$30,$31,false,$32,$33,'',now(),now())
+				reference_allowlist, created_at, updated_at
+			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,'active',$16,$17,$18,$19,$20,$21,$22,false,$23,$24,$25,$26,$27,$28,$29,$30,$31,false,$32,$33,'',
+				COALESCE((SELECT reference_allowlist FROM session_tree_nodes WHERE machine_id=$1 AND session_id=$34), '[]'::jsonb), now(), now())
 			RETURNING `+sessionTreeCols,
 			mid, newSID, cur.ParentMachineID, cur.ParentSessionID, cur.RootMachineID, cur.RootSessionID,
 			cur.Depth, string(cur.Kind), cur.Title, cur.Description, cur.Repo, dirsJSON, cur.DefaultPool, cur.Zone, cur.Instructions,
@@ -920,8 +921,23 @@ func (d *DB) SessionTreeContinueNode(ctx context.Context, machine, oldSession st
 			cur.Workspace.EngineKind, cur.Workspace.Dirty,
 			cur.Policy.MaxDepth, cur.Policy.MaxActiveChildren, cur.Policy.MaxTreeActive,
 			cur.Policy.AllowWrite, cur.Policy.AllowOutbound, cur.Policy.PolicyArtifact,
-			cur.ArtifactSummary, newSID, artifact, cur.HandoverCount+1, string(oldRef)))
+			cur.ArtifactSummary, newSID, artifact, cur.HandoverCount+1, string(oldRef), oldSID))
 		if err != nil {
+			return err
+		}
+		// The continuation keeps the predecessor's durable user @ read grants.
+		grantMachines := []string{mid, sessiontree.RuntimeMachine(cur)}
+		slices.Sort(grantMachines)
+		grantMachines = slices.DeleteFunc(slices.Compact(grantMachines), func(m string) bool { return m == "" })
+		grantSessions := []string{oldSID, cur.ResumeHandle}
+		slices.Sort(grantSessions)
+		grantSessions = slices.DeleteFunc(slices.Compact(grantSessions), func(sid string) bool { return sid == "" })
+		if _, err := tx.Exec(ctx, `INSERT INTO session_tree_user_references
+			(granted_to_machine, granted_to_session, target_machine, target_session, message_id, granted_by, granted_at)
+			SELECT $1, $2, target_machine, target_session, message_id, granted_by, granted_at
+			FROM session_tree_user_references
+			WHERE granted_to_machine=ANY($3) AND granted_to_session=ANY($4)
+			ON CONFLICT DO NOTHING`, mid, newSID, grantMachines, grantSessions); err != nil {
 			return err
 		}
 		// Record the reservation without moving children or completing the predecessor.
@@ -956,8 +972,9 @@ func (d *DB) SessionTreeReferenceRules(ctx context.Context, caller sessiontree.N
 			}
 		}
 		node, ok, err := scanSessionTreeNode(tx.QueryRow(ctx, `SELECT `+sessionTreeCols+` FROM session_tree_nodes
-			WHERE machine_id=ANY($1) AND (session_id=$2 OR resume_handle=$2)
-			ORDER BY (session_id=$2) DESC, (successor_ref='') DESC, updated_at DESC, machine_id, session_id LIMIT 1`,
+			WHERE (machine_id=ANY($1) AND session_id=$2)
+			   OR (resume_handle=$2 AND (machine_id=ANY($1) OR runtime_machine=ANY($1) OR (runtime_machine='' AND session_id LIKE 'pn_%' AND root_machine=ANY($1))))
+			ORDER BY (machine_id=ANY($1) AND session_id=$2) DESC, (successor_ref='') DESC, updated_at DESC, machine_id, session_id LIMIT 1`,
 			aliases, caller.SessionID))
 		if err != nil || !ok {
 			return err
@@ -970,9 +987,12 @@ func (d *DB) SessionTreeReferenceRules(ctx context.Context, caller sessiontree.N
 			node.MachineID, node.SessionID).Scan(&allowlist); err != nil {
 			return err
 		}
+		grantMachines := append(slices.Clone(aliases), node.MachineID, sessiontree.RuntimeMachine(node))
+		slices.Sort(grantMachines)
+		grantMachines = slices.DeleteFunc(slices.Compact(grantMachines), func(m string) bool { return m == "" })
 		rows, err := tx.Query(ctx, `SELECT DISTINCT target_machine, target_session FROM session_tree_user_references
 			WHERE granted_to_machine=ANY($1) AND granted_to_session IN ($2, $3, $4)`,
-			aliases, node.SessionID, caller.SessionID, node.ResumeHandle)
+			grantMachines, node.SessionID, caller.SessionID, node.ResumeHandle)
 		if err != nil {
 			return err
 		}

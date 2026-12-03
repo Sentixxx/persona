@@ -22,6 +22,28 @@ import (
 	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
+const projectChildReportIdemPrefix = "tree-report|"
+
+func projectChildReportIdemKey(eventKey, childMachine, childSession string) string {
+	return projectChildReportIdemPrefix + string(proto.SessionEntityRef(childMachine, childSession)) + "|" + eventKey
+}
+
+func parseProjectChildReportIdemKey(idemKey string) (sessiontree.NodeKey, bool) {
+	rest, ok := strings.CutPrefix(idemKey, projectChildReportIdemPrefix)
+	if !ok {
+		return sessiontree.NodeKey{}, false
+	}
+	ref, _, ok := strings.Cut(rest, "|")
+	if !ok {
+		return sessiontree.NodeKey{}, false
+	}
+	key := projectNodeKey(ref)
+	if key.MachineID == "" || key.SessionID == "" {
+		return sessiontree.NodeKey{}, false
+	}
+	return key, true
+}
+
 // Agent event delivery (docs/assistant/agent-work.md, "Agent event delivery"). What the manager puts into a running
 // Agent besides its owner's own words is a machine event: a worker's report for its lead, a reminder, a stall nudge,
 // an Inbox follow-up. Two rules keep those from flooding the Agent's context:
@@ -303,11 +325,44 @@ func (s *Service) flushAgentEventBatch(ctx context.Context, st agentEventStore, 
 		b.mu.Unlock()
 		return false, nil
 	}
+	now := time.Now().UTC()
+	var kept []db.AgentEvent
+	var retired []string
+	parentRef := s.referenceKey(machine, session)
+	for _, r := range rows {
+		if r.Source == agentevent.SourceChildReport.String() {
+			if childKey, bound := parseProjectChildReportIdemKey(r.IdemKey); bound {
+				if refErr := s.checkTreeReportParent(ctx, s.referenceKey(childKey.MachineID, childKey.SessionID), parentRef); refErr != nil {
+					if _, denied := errors.AsType[sessionReferenceDenial](refErr); denied {
+						retired = append(retired, r.ID)
+						continue
+					}
+					return false, refErr
+				}
+			}
+		}
+		kept = append(kept, r)
+	}
+	if len(retired) > 0 {
+		if err := st.MarkAgentEventsDelivered(ctx, retired, now); err != nil {
+			return false, err
+		}
+	}
+	if len(kept) == 0 {
+		if len(rows) <= limits.batch {
+			b := &s.agentDelivery
+			b.mu.Lock()
+			delete(b.waiting, key)
+			b.mu.Unlock()
+			return false, nil
+		}
+		return true, nil
+	}
+	rows = kept
 	runtimeMachine, runtime, err := s.projectEventRuntime(ctx, machine, session)
 	if err != nil {
 		return false, err
 	}
-	now := time.Now().UTC()
 	switch agentevent.Decide(target(runtimeMachine, runtime, now.Sub(rows[0].CreatedAt))) {
 	case agentevent.Wait:
 		return false, nil
@@ -440,6 +495,16 @@ func (s *Service) toolShowEvent(ctx context.Context, machine, session string, ar
 	}
 	if err != nil {
 		return "", err
+	}
+	if e.Source == agentevent.SourceChildReport.String() {
+		if childKey, bound := parseProjectChildReportIdemKey(e.IdemKey); bound {
+			if refErr := s.checkTreeReportParent(ctx, s.referenceKey(childKey.MachineID, childKey.SessionID), s.referenceKey(machine, session)); refErr != nil {
+				if _, denied := errors.AsType[sessionReferenceDenial](refErr); denied {
+					return "", fmt.Errorf("there is no event %q for this session", id)
+				}
+				return "", refErr
+			}
+		}
 	}
 	return agentEventText(e), nil
 }

@@ -376,9 +376,17 @@ func (n *Node) cliCall(ctx context.Context, c net.Conn, req sockRequest) proto.T
 				if session == "" {
 					return proto.ErrorResult(proto.ToolErrorUnavailable, verifiedSessionRequiredMsg(req.Name), 0)
 				}
-			} else if session == "" && c != nil {
-				if pid, err := peerPID(c); err == nil {
-					session, _ = n.runtimeAgentCaller(lineage(pid, parentPID), req, "")
+			} else {
+				if session == "" && c != nil {
+					if pid, err := peerPID(c); err == nil {
+						session, _ = n.runtimeAgentCaller(lineage(pid, parentPID), req, "")
+					}
+				}
+				if session == "" && req.TreeSessionID != "" && !req.Assistant && validTreeSessionID(req.TreeSessionID) &&
+					!n.isAssistantSession(req.TreeSessionID) &&
+					(req.Name == "tree_spawn" || req.Name == "tree_report" || req.Name == "tree_allow_siblings" ||
+						req.Pane == "" && req.CodexThreadID == "") {
+					session = req.TreeSessionID
 				}
 			}
 		}

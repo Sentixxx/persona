@@ -522,6 +522,41 @@ func (b *sessionTreeBook) SessionTreeContinueNode(_ context.Context, machine, ol
 	cur.UpdatedAt = now
 	b.nodes[oldKey] = cur
 	b.nodes[newKey] = next
+	if b.referenceAllowlist != nil {
+		if list, ok := b.referenceAllowlist[oldKey]; ok {
+			b.referenceAllowlist[newKey] = slices.Clone(list)
+		}
+		if cur.ParentSessionID != "" {
+			for sibling, targets := range b.referenceAllowlist {
+				row := b.nodes[sibling]
+				if row.ParentMachineID == cur.ParentMachineID && row.ParentSessionID == cur.ParentSessionID {
+					for i, target := range targets {
+						if target == oldKey {
+							targets[i] = newKey
+						}
+					}
+					b.referenceAllowlist[sibling] = targets
+				}
+			}
+		}
+	}
+	if b.userReferences != nil {
+		machines := []string{mid, sessiontree.RuntimeMachine(cur)}
+		slices.Sort(machines)
+		machines = slices.DeleteFunc(slices.Compact(machines), func(m string) bool { return m == "" })
+		sessions := []string{oldSID, cur.ResumeHandle}
+		slices.Sort(sessions)
+		sessions = slices.DeleteFunc(slices.Compact(sessions), func(sid string) bool { return sid == "" })
+		for _, m := range machines {
+			for _, sid := range sessions {
+				for _, target := range b.userReferences[sessiontree.NodeKey{MachineID: m, SessionID: sid}] {
+					if !slices.Contains(b.userReferences[newKey], target) {
+						b.userReferences[newKey] = append(b.userReferences[newKey], target)
+					}
+				}
+			}
+		}
+	}
 	if b.launches == nil {
 		b.launches = make(map[assistantwire.SessionTreeOperationID]assistantwire.SessionTreeLaunchOperation)
 		b.launchBriefs = make(map[assistantwire.SessionTreeOperationID]string)

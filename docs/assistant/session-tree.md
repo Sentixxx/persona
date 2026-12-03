@@ -125,7 +125,16 @@ descendants, subject to the usual workspace and capacity rules. Use `tree_report
 results to the direct parent. Other references to ancestors are restricted.
 
 These rules are guardrails against accidental cross-session access. Agents running as the same operating-system
-user share the same trust boundary.
+user share the same trust boundary. Spawned and resumed tree children receive `PERSONA_TREE_SESSION_ID` in their
+launch environment; MCP and CLI (`personad tool`) forward that tree session ID as a fallback when no pane or Codex
+thread resolves. Calls with no resolved session ID keep their existing out-of-tree behavior.
+
+In the [project tree](projects.md), a project node is a parent whose live manager session resolves to the durable
+project node. A project manager can read, message, spawn beneath, and allow-list its descendants (workers, filed
+sessions, and sub-projects), while sibling projects and sessions outside its subtree stay hidden unless shared or
+quoted with `@`. Direct children of a project report up to its project manager; grandchildren report to their direct
+parent. The main Assistant conversation is the project tree's root: it can reference every project, descendant, and
+unfiled session, while sessions below Main still treat Main as a restricted ancestor and report via `tree_report`.
 
 Sibling sessions are hidden from agent listings until the parent shares them. A parent can replace a direct child's
 sibling allowlist with `tree_allow_siblings`. The user can make the same change through
@@ -133,11 +142,13 @@ sibling allowlist with `tree_allow_siblings`. The user can make the same change 
 as pairs of `machine_id` and `session_id`. An empty array clears the list. An allowed sibling can be read or messaged.
 The manager checks the current parent links on each reference. A session can only receive sibling permissions that
 every ancestor already has, and only its direct parent or the user can change its list. Moving a session to a new
-parent clears its prior sibling shares in both directions. Merging two entries for the same computer preserves the
+parent (including filing across projects) clears its prior sibling shares in both directions. Handover continuation
+carries the predecessor's sibling allowlist (updating siblings' references to it) and durable user `@` read grants
+forward to the successor. Merging two entries for the same computer preserves the
 session's tree membership and applies the same permissions through either computer ID. New children launched on
 that computer use its current machine ID.
 
-When the user picks a conversation with `@` in the message composer, Persona records the reference in Postgres
+When the user picks a conversation with `@` in the message composer (including project messages), Persona records the reference in Postgres
 for first prompts in both Agents and Assistant and for later messages. Each grant applies to that receiving session and
 allows transcript reads of an otherwise hidden sibling, cousin, or unrelated session. Ancestor transcripts remain
 restricted even when quoted. For a quote on
