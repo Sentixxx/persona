@@ -2,7 +2,6 @@ package assistant
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"maps"
 	"net/http"
@@ -15,6 +14,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
@@ -683,8 +683,7 @@ func runtimeListID(machine, session string) string {
 	if runtimeListIDSafe(machine) && runtimeListIDSafe(session) {
 		return `["` + machine + `","` + session + `"]`
 	}
-	raw, _ := json.Marshal([2]string{machine, session})
-	return string(raw)
+	return db.ProjectSessionKey(machine, session)
 }
 
 // decorated applies manager-owned archive visibility to its final agent states.

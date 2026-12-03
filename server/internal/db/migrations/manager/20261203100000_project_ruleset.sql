@@ -16,7 +16,7 @@ WITH signals AS (
     FROM signals p CROSS JOIN (VALUES
         (1, 'folders', 'folders', '["session"]'::jsonb),
         (2, 'repos', 'repos', '["session","todo"]'::jsonb),
-        (3, 'keywords', 'keywords', '["session","todo","inbox_item"]'::jsonb),
+        (3, 'keywords', 'keywords', '["todo","inbox_item"]'::jsonb),
         (4, 'external_refs', 'channels', '["session","todo","inbox_item"]'::jsonb)
     ) AS n(position, field, kind, kinds)
     CROSS JOIN LATERAL (
@@ -26,18 +26,33 @@ WITH signals AS (
         WHERE jsonb_typeof(value) = 'object' OR (value #>> '{}') ~ '[^[:space:]]'
     ) AS cleaned
     WHERE cleaned.terms IS NOT NULL
+), candidates AS (
+    SELECT 'legacy-' || md5(id || ':' || kind) AS rule_id, id AS project_id, kinds,
+           jsonb_build_object(kind, terms) AS conditions, 1 AS source_order,
+           priority, id AS source_id, position, 'migrated from project signals' AS note
+    FROM imported
+    UNION ALL
+    SELECT 'legacy-binding-' || md5(b.id), b.target_id, '["session","todo","inbox_item"]'::jsonb,
+           jsonb_build_object('channel_refs', jsonb_build_array(b.external_ref)), 0,
+           COALESCE((p.definition->'signals'->>'priority')::bigint, 0), b.id, 0, 'migrated from external bindings'
+    FROM assistant_external_bindings b
+    JOIN projects p ON p.id = b.target_id
+    WHERE b.target_kind = 'project'
 ), base AS (
     SELECT COALESCE(max((r->>'priority')::bigint), 0) AS priority
     FROM project_ruleset CROSS JOIN LATERAL jsonb_array_elements(rules) AS r
 ), ordered AS (
-    SELECT imported.*, base.priority + row_number() OVER
-        (ORDER BY imported.priority DESC, id COLLATE "C", position) AS rule_priority
-    FROM imported CROSS JOIN base
+    SELECT candidates.*, base.priority + row_number() OVER
+        (ORDER BY source_order, candidates.priority DESC, source_id COLLATE "C", position) AS rule_priority
+    FROM candidates CROSS JOIN base
+    WHERE NOT EXISTS (
+        SELECT 1 FROM project_ruleset r
+        WHERE r.rules @> jsonb_build_array(jsonb_build_object('id', candidates.rule_id))
+    )
 ), added AS (
     SELECT jsonb_agg(jsonb_build_object(
-        'id', 'legacy-' || md5(id || ':' || kind), 'priority', rule_priority, 'enabled', true,
-        'subject_kinds', kinds, 'conditions', jsonb_build_object(kind, terms), 'project_id', id,
-        'note', 'migrated from project signals', 'created_at', now(), 'updated_at', now()
+        'id', rule_id, 'priority', rule_priority, 'enabled', true, 'subject_kinds', kinds,
+        'conditions', conditions, 'project_id', project_id, 'note', note, 'created_at', now(), 'updated_at', now()
     ) ORDER BY rule_priority) AS rules FROM ordered
 )
 UPDATE project_ruleset SET rules = project_ruleset.rules || added.rules, revision = revision + 1
@@ -62,4 +77,11 @@ FROM removed;
 CREATE TABLE project_session_attributes (
     id text COLLATE "C" PRIMARY KEY,
     attributes jsonb NOT NULL
+);
+
+CREATE TABLE project_checkout_remotes (
+    machine_id text NOT NULL,
+    checkout text NOT NULL,
+    remote text NOT NULL,
+    PRIMARY KEY (machine_id, checkout)
 );

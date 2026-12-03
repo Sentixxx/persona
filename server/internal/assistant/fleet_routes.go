@@ -226,7 +226,7 @@ func (s *Service) writeEnded(ctx context.Context, w http.ResponseWriter, id stri
 // and the muted ones themselves, not encoded to JSON and decoded again, which was most of what a read cost (#3197).
 // The rows share their slices and pointers with the devices' list, as every decorated row does: read, never written
 // in place (proto.Session). false when the fleet is not this process's (the hub answers then).
-func (s *Service) localSessions(machine string) (list []proto.Session, muted map[string]bool, ok bool, err error) {
+func (s *Service) localSessions(ctx context.Context, machine string) (list []proto.Session, muted map[string]bool, ok bool, err error) {
 	if !s.fleetOn() || machine == DeviceAll {
 		return nil, nil, false, nil
 	}
@@ -234,7 +234,10 @@ func (s *Service) localSessions(machine string) (list []proto.Session, muted map
 	if !found {
 		return nil, map[string]bool{}, true, ErrNoDevice
 	}
-	list = s.decorated(m.ID)
+	list, _, err = s.archivedInventory(ctx, m.ID)
+	if err != nil {
+		s.logf("load agent archives: %v", err)
+	}
 	muted = map[string]bool{}
 	for i := range list {
 		if s.mutedAs(m.ID, list[i].SessionID, list[i].SpaceName) { // mutedSessions, as a set

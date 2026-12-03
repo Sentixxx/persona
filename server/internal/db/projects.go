@@ -597,22 +597,11 @@ func saveProjectImportRemovals(ctx context.Context, tx pgx.Tx, marker string, cu
 
 // SessionProjectAssignments reads a bounded set of session and alias keys for projection.
 func (s ProjectStore) SessionProjectAssignments(ctx context.Context, ids []string) (map[string]assistantwire.ProjectAssignment, map[string]time.Time, error) {
-	rows, err := s.pool.Query(ctx, `SELECT `+projectAssignmentColumns+` FROM project_assignments
-		WHERE subject_kind = 'session' AND subject_id = ANY($1)`, ids)
+	byID, err := s.projectAssignmentsByID(ctx, "session", ids)
 	if err != nil {
 		return nil, nil, err
 	}
-	assignments, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (assistantwire.ProjectAssignment, error) {
-		return scanProjectAssignment(row)
-	})
-	if err != nil {
-		return nil, nil, err
-	}
-	byID := make(map[string]assistantwire.ProjectAssignment, len(assignments))
-	for _, a := range assignments {
-		byID[string(a.SubjectID)] = a
-	}
-	rows, err = s.pool.Query(ctx, `SELECT session_key, removed_at FROM project_import_removals WHERE session_key = ANY($1)`, ids)
+	rows, err := s.pool.Query(ctx, `SELECT session_key, removed_at FROM project_import_removals WHERE session_key = ANY($1)`, ids)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -627,4 +616,27 @@ func (s ProjectStore) SessionProjectAssignments(ctx context.Context, ids []strin
 		removals[key] = at
 	}
 	return byID, removals, rows.Err()
+}
+
+// TodoProjectAssignments reads the direct filings for a batch of linked to-dos.
+func (s ProjectStore) TodoProjectAssignments(ctx context.Context, ids []string) (map[string]assistantwire.ProjectAssignment, error) {
+	return s.projectAssignmentsByID(ctx, "todo", ids)
+}
+
+func (s ProjectStore) projectAssignmentsByID(ctx context.Context, kind string, ids []string) (map[string]assistantwire.ProjectAssignment, error) {
+	rows, err := s.pool.Query(ctx, `SELECT `+projectAssignmentColumns+` FROM project_assignments
+		WHERE subject_kind = $1 AND subject_id = ANY($2)`, kind, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[string]assistantwire.ProjectAssignment)
+	for rows.Next() {
+		a, err := scanProjectAssignment(rows)
+		if err != nil {
+			return nil, err
+		}
+		out[string(a.SubjectID)] = a
+	}
+	return out, rows.Err()
 }

@@ -8,10 +8,13 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/externalbinding/externalbindingadapt"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/project/projectadapt"
+	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 func (s *Service) projectRuleRoutes() {
@@ -48,6 +51,14 @@ func (s *Service) writeProjectRule(w http.ResponseWriter, r *http.Request) {
 	input.ProjectRuleSpec.Enabled = create
 	if input.Enabled != nil {
 		input.ProjectRuleSpec.Enabled = *input.Enabled
+	}
+	for i, ref := range input.Conditions.ChannelRefs {
+		path, err := externalbindingadapt.Path(ref)
+		if err != nil {
+			writeProjectInputError(w, "project.invalid_rule")
+			return
+		}
+		input.Conditions.ChannelRefs[i] = path[0]
 	}
 	rule, err := projectadapt.NormalizeProjectRule(assistantwire.ProjectRule{
 		ID: id, ProjectRuleSpec: input.ProjectRuleSpec, CreatedAt: now, UpdatedAt: now,
@@ -89,6 +100,12 @@ func (s *Service) writeProjectRule(w http.ResponseWriter, r *http.Request) {
 		}
 		if input.Priority != nil {
 			rule.Priority = *input.Priority
+		}
+		if !create {
+			old := set.Rules[index]
+			if rule.Priority == old.Priority && db.SameProjectRuleSpec(rule.ProjectRuleSpec, old.ProjectRuleSpec) {
+				return set.Rules, nil
+			}
 		}
 		set.Rules[index] = rule
 		if err := projectadapt.ValidateProjectRules(set.Rules); err != nil {
@@ -160,7 +177,11 @@ func (s *Service) orderProjectRules(w http.ResponseWriter, r *http.Request) {
 func (s *Service) editProjectRules(w http.ResponseWriter, r *http.Request,
 	edit func(assistantwire.ProjectRuleset) ([]assistantwire.ProjectRule, error), create bool,
 ) {
-	saved, err := s.projectStore().ChangeProjectRules(r.Context(), edit)
+	var previousRevision int64
+	saved, err := s.projectStore().ChangeProjectRules(r.Context(), func(set assistantwire.ProjectRuleset) ([]assistantwire.ProjectRule, error) {
+		previousRevision = set.Revision
+		return edit(set)
+	})
 	var specErr projectRuleSpecError
 	if errors.Is(err, errProjectRuleOrder) || errors.As(err, &specErr) {
 		writeProjectInputError(w, err.Error())
@@ -170,7 +191,9 @@ func (s *Service) editProjectRules(w http.ResponseWriter, r *http.Request,
 		s.writeProjectStoreError(w, err)
 		return
 	}
-	s.queueProjectSort(nil, false, true)
+	if saved.Revision != previousRevision {
+		s.queueProjectSort(nil, false, true)
+	}
 	if create {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(http.StatusCreated)
@@ -189,6 +212,7 @@ func (s *Service) testProjectRule(w http.ResponseWriter, r *http.Request) {
 	var subject db.ProjectSubject
 	var attrs assistantwire.ProjectRuleAttributes
 	var own assistantwire.ProjectAssignment
+	hasAttributes := true
 	if input.Attributes != nil {
 		if input.SubjectID != "" || input.SubjectKind != "" || projectadapt.ValidateSubjectKind(input.Attributes.Kind) != nil {
 			writeProjectInputError(w, "project.invalid_subject")
@@ -202,8 +226,7 @@ func (s *Service) testProjectRule(w http.ResponseWriter, r *http.Request) {
 			writeProjectInputError(w, "project.invalid_subject")
 			return
 		}
-		var exists bool
-		attrs, exists, err = s.projectAttributes(ctx, store, subject)
+		record, err := s.projectAttributes(ctx, store, subject)
 		if err != nil {
 			s.writeProjectStoreError(w, err)
 			return
@@ -213,35 +236,42 @@ func (s *Service) testProjectRule(w http.ResponseWriter, r *http.Request) {
 			s.writeProjectStoreError(w, err)
 			return
 		}
-		if !exists && own.SubjectID == "" {
+		hasAttributes = record != nil
+		if hasAttributes {
+			attrs = record.attrs
+		} else if own.SubjectID == "" {
 			s.writeProjectStoreError(w, db.ErrProjectNotFound)
 			return
 		}
 	}
-	pass, err := s.projectRulePass(ctx, store)
-	if err != nil {
-		s.writeProjectStoreError(w, err)
-		return
-	}
-	result, err := pass.evaluate(ctx, attrs, own.Locked)
-	if err != nil {
-		if input.Attributes != nil {
-			writeProjectInputError(w, err.Error())
-		} else {
-			s.writeProjectStoreError(w, err)
-		}
-		return
-	}
-	result.Locked = own.Locked
-	if !own.Locked {
-		own = projectadapt.ProposeRuleFiling(result)
-	}
-	if input.Attributes == nil {
-		result.EffectiveProject, err = s.effectiveProject(ctx, store, subject, own)
+	result := assistantwire.ProjectRuleTestResult{Evaluated: []assistantwire.ProjectRuleEvaluation{}}
+	if hasAttributes {
+		pass, err := s.projectRulePass(ctx, store)
 		if err != nil {
 			s.writeProjectStoreError(w, err)
 			return
 		}
+		result, err = pass.evaluate(ctx, attrs, own.Locked)
+		if err != nil {
+			if input.Attributes != nil {
+				writeProjectInputError(w, err.Error())
+			} else {
+				s.writeProjectStoreError(w, err)
+			}
+			return
+		}
+	}
+	result.Locked = own.Locked
+	if hasAttributes && !own.Locked {
+		own = projectadapt.ProposeRuleFiling(result)
+	}
+	if input.Attributes == nil {
+		effective, err := s.effectiveProject(ctx, store, subject, own)
+		if err != nil {
+			s.writeProjectStoreError(w, err)
+			return
+		}
+		result.EffectiveProject = effective
 	} else {
 		result.EffectiveProject = projectadapt.EffectiveProject(own, nil, assistantwire.ProjectAssignment{})
 	}
@@ -258,7 +288,16 @@ func (s *Service) projectRuleConflicts(w http.ResponseWriter, r *http.Request) {
 		s.writeProjectStoreError(w, err)
 		return
 	}
-	warnings, err := projectadapt.ProjectRuleWarnings(pass.set.Rules, pass.projects)
+	for _, rule := range pass.set.Rules {
+		for _, folder := range rule.Conditions.Folders {
+			machine := string(folder.MachineID)
+			if _, found := pass.homes[machine]; machine != "*" && !found {
+				home, real := s.resolveMachineHomes(r.Context(), machine, "", "")
+				pass.homes[machine] = [2]string{home, real}
+			}
+		}
+	}
+	warnings, err := projectadapt.ProjectRuleWarnings(normalizeProjectWarningFolders(pass.set.Rules, pass.homes), pass.projects)
 	if err != nil {
 		s.writeProjectStoreError(w, err)
 		return
@@ -267,6 +306,29 @@ func (s *Service) projectRuleConflicts(w http.ResponseWriter, r *http.Request) {
 		warnings[i].Message = i18n.T(i18n.FromRequest(r).Or(i18n.From(r.Context())), ruleMessageKey(warnings[i].Reason), nil)
 	}
 	apierr.WriteJSON(w, map[string]any{"warnings": warnings})
+}
+
+func normalizeProjectWarningFolders(rules []assistantwire.ProjectRule, homes map[string][2]string) []assistantwire.ProjectRule {
+	rules = slices.Clone(rules)
+	for i := range rules {
+		var normalized []assistantwire.ProjectFolder
+		for _, folder := range rules[i].Conditions.Folders {
+			add := func(folder assistantwire.ProjectFolder, home [2]string) {
+				folder.Pattern = proto.NormalizeDirPattern(folder.Pattern, home[0], home[1])
+				normalized = append(normalized, folder)
+			}
+			add(folder, homes[string(folder.MachineID)])
+			if folder.MachineID == "*" {
+				for machine, home := range homes {
+					concrete := folder
+					concrete.MachineID = wireids.MachineID(machine)
+					add(concrete, home)
+				}
+			}
+		}
+		rules[i].Conditions.Folders = normalized
+	}
+	return rules
 }
 
 func ruleMessageKey(reason string) string {

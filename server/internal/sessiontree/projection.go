@@ -257,33 +257,32 @@ func bestSortTime(n proto.SessionTreeNode, ls *proto.Session) time.Time {
 }
 
 func directLiveParentKey(ls proto.Session, exists func(NodeKey) bool) (NodeKey, bool) {
+	for _, key := range LiveParentCandidates(ls) {
+		if exists(key) {
+			return key, true
+		}
+	}
+	return NodeKey{}, false
+}
+
+// LiveParentCandidates returns the possible immediate parents in projection order.
+func LiveParentCandidates(ls proto.Session) []NodeKey {
 	self := NodeKey{MachineID: ls.MachineID, SessionID: ls.SessionID}
-	try := func(mid, sid string) (NodeKey, bool) {
+	var keys []NodeKey
+	add := func(mid, sid string) {
 		mid, sid = strings.TrimSpace(mid), strings.TrimSpace(sid)
-		if mid == "" || sid == "" {
-			return NodeKey{}, false
-		}
 		k := NodeKey{MachineID: mid, SessionID: sid}
-		if k == self || !exists(k) {
-			return NodeKey{}, false
+		if mid != "" && sid != "" && k != self {
+			keys = append(keys, k)
 		}
-		return k, true
 	}
 	// Prefer direct herdr/side parent (ParentAgentID) before root-flattened FoldedUnder so
 	// multi-level herdr dispatch trees (Lead -> Worker -> Reviewer) preserve true depth.
-	if k, ok := try(ls.MachineID, ls.ParentAgentID()); ok {
-		return k, true
-	}
-	if k, ok := try(cmp.Or(ls.ParentMachineID(), ls.MachineID), ls.ParentSessionID); ok {
-		return k, true
-	}
-	if k, ok := try(ls.MachineID, ls.ParentThreadID); ok {
-		return k, true
-	}
-	if k, ok := try(cmp.Or(ls.FoldedUnderMachineID(), ls.MachineID), ls.FoldedUnder()); ok {
-		return k, true
-	}
-	return NodeKey{}, false
+	add(ls.MachineID, ls.ParentAgentID())
+	add(cmp.Or(ls.ParentMachineID(), ls.MachineID), ls.ParentSessionID)
+	add(ls.MachineID, ls.ParentThreadID)
+	add(cmp.Or(ls.FoldedUnderMachineID(), ls.MachineID), ls.FoldedUnder())
+	return keys
 }
 
 type mergedForest struct {

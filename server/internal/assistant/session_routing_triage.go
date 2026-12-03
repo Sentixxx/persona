@@ -436,13 +436,12 @@ func (s *Service) runSessionRoutingTriagePass(ctx context.Context, dryRun bool, 
 		DryRun: dryRun,
 		Items:  []SessionTriageClassification{},
 	}
-	for _, m := range s.devices(ctx) {
-		if filterMachine != "" && s.canonical(m.ID) != filterMachine {
-			continue
-		}
-		list, _, _ := s.sessionsMuted(ctx, m.ID)
-		s.loadSessionProjectRoutes(ctx, snap, m.ID, list)
-		for _, c := range list {
+	devices := s.devices(ctx)
+	if filterMachine != "" {
+		devices = slices.DeleteFunc(slices.Clone(devices), func(m Device) bool { return s.canonical(m.ID) != filterMachine })
+	}
+	for _, m := range s.sessionRoutingInventory(ctx, snap, devices) {
+		for _, c := range m.sessions {
 			if len(out.Items) >= limit {
 				return out, nil
 			}

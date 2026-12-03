@@ -779,7 +779,7 @@ func TestProjectSessionProjectionAndRouting(t *testing.T) {
 		t.Fatalf("project route: %+v", route)
 	}
 	snap := s.newSessionRoutingSnapshot(ctx)
-	s.loadSessionProjectRoutes(ctx, snap, session.MachineID, []proto.Session{session})
+	s.loadSessionProjectRoutes(ctx, snap, []proto.Session{session}, true)
 	snap.filings = map[[2]string]directionEntry{{"computer", "session"}: {directionFiling: directionFiling{At: at}}}
 	if route := s.resolveSessionRouteWith(ctx, snap, "computer", "", "", session); route.Source != RouteSourceOwnerStandalone {
 		t.Fatalf("owner filing lost precedence: %+v", route)
@@ -804,6 +804,220 @@ func TestProjectSessionProjectionAndRouting(t *testing.T) {
 	restricted := context.WithValue(ctx, hideSessionTreeProjects{}, true)
 	if got := s.sessionTreeProjects(restricted, nil, live); len(got) != 0 {
 		t.Fatalf("restricted projection disclosed projects: %v", got)
+	}
+}
+
+func TestProjectHeldOutStopsEffectiveInheritance(t *testing.T) {
+	ctx := t.Context()
+	settings := &memStore{}
+	s := New(Options{Hub: newFakeHub(), Store: func() Store { return settings }})
+	if _, err := s.updateSettings(ctx, func(v *Settings) error {
+		v.Leaders = []string{"project-lead", "fallback"}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := settings.PutSetting(ctx, sessionRoutingKey, SessionRoutingConfig{GeneralMasterID: "fallback"}); err != nil {
+		t.Fatal(err)
+	}
+	st := s.projectStore()
+	if _, err := st.CreateProject(ctx, assistantwire.ProjectRecord{ProjectSpec: assistantwire.ProjectSpec{
+		ID: "work", Status: "active", MasterDirectionID: "project-lead",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	parentKey := sessiontree.NodeKey{MachineID: "parent-computer", SessionID: "parent"}
+	tree := s.sessionTreeStore().(*sessionTreeBook)
+	tree.nodes = map[sessiontree.NodeKey]proto.SessionTreeNode{
+		parentKey: {MachineID: parentKey.MachineID, SessionID: parentKey.SessionID},
+	}
+	parent := testProjectSubject(t, "session", runtimeListID(parentKey.MachineID, parentKey.SessionID))
+	assigned := assistantwire.ProjectAssignment{ProjectID: "work", State: "assigned", Source: "user", Locked: true, UpdatedAt: time.Now()}
+	if _, err := st.AssignProject(ctx, parent.Filing(assigned), "owner", projectadapt.Apply); err != nil {
+		t.Fatal(err)
+	}
+	child := proto.Session{MachineID: "computer", SessionID: "child", ParentSessionID: parentKey.SessionID}
+	child.SetParentMachineID(parentKey.MachineID)
+	grandchild := proto.Session{MachineID: "computer", SessionID: "grandchild", ParentSessionID: child.SessionID}
+	live := []proto.Session{child, grandchild}
+	s.fleet.shown = map[string][]proto.Session{"computer": live}
+	childKey := sessiontree.NodeKey{MachineID: child.MachineID, SessionID: child.SessionID}
+	childID := runtimeListID(child.MachineID, child.SessionID)
+	childSubject := testProjectSubject(t, "session", childID)
+	grandchildKey := sessiontree.NodeKey{MachineID: grandchild.MachineID, SessionID: grandchild.SessionID}
+	if before := s.sessionTreeProjects(ctx, nil, live); before[childKey].ID != "work" || before[grandchildKey].ID != "work" {
+		t.Fatalf("live children missed the persisted-only parent: %+v", before)
+	}
+	if route := s.ResolveSessionRoute(ctx, child.MachineID, child); route.DirectionID != "project-lead" {
+		t.Fatalf("inherited route = %+v", route)
+	}
+	if route := s.ResolveSessionRoute(ctx, grandchild.MachineID, grandchild); route.DirectionID != "project-lead" {
+		t.Fatalf("single route missed a live ancestor on the same computer: %+v", route)
+	}
+	held := assistantwire.ProjectAssignment{State: "held_out", Source: "user", Locked: true, UpdatedAt: time.Now()}
+	if _, err := st.AssignProject(ctx, childSubject.Filing(held), "owner", projectadapt.Apply); err != nil {
+		t.Fatal(err)
+	}
+	batch := s.sessionTreeProjects(ctx, nil, live)
+	if batch[childKey].ID != "" || batch[childKey].Path != "held_out" || batch[grandchildKey].ID != "" {
+		t.Fatalf("batch effective projects after hold-out = %+v", batch)
+	}
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/projects/assignments?subject_kind=session&subject_id="+url.QueryEscape(childID), nil)
+	request.Header.Set(RoleHeader, roleFull)
+	response := httptest.NewRecorder()
+	s.ServeHTTP(response, request)
+	var single assistantwire.ProjectAssignment
+	err := json.Unmarshal(response.Body.Bytes(), &single)
+	if response.Code != http.StatusOK || err != nil || single.State != "held_out" || single.EffectiveProject == nil ||
+		string(single.EffectiveProject.ProjectID) != string(batch[childKey].ID) || single.EffectiveProject.Path != batch[childKey].Path {
+		t.Fatalf("single effective project = %d %s (%v)", response.Code, response.Body, err)
+	}
+	if route := s.ResolveSessionRoute(ctx, child.MachineID, child); route.DirectionID != "fallback" {
+		t.Fatalf("a held-out child still routes to the Project Master: %+v", route)
+	}
+	if route := s.ResolveSessionRoute(ctx, grandchild.MachineID, grandchild); route.DirectionID != "fallback" {
+		t.Fatalf("a descendant routed through a held-out ancestor: %+v", route)
+	}
+}
+
+func TestProjectSortRequiresSavedSubjectAttributes(t *testing.T) {
+	ctx := t.Context()
+	s := New(Options{})
+	st := s.projectStore()
+	if _, err := st.CreateProject(ctx, assistantwire.ProjectRecord{ProjectSpec: assistantwire.ProjectSpec{ID: "work", Status: "active"}}); err != nil {
+		t.Fatal(err)
+	}
+	installTestProjectRule(t, s, "work", "session", assistantwire.ProjectRuleConditions{
+		Folders: []assistantwire.ProjectFolder{{MachineID: "*", Pattern: "/work"}},
+	})
+	session := proto.Session{MachineID: "computer", SessionID: "offline"}
+	id := runtimeListID(session.MachineID, session.SessionID)
+	subject := testProjectSubject(t, "session", id)
+	legacy := assistantwire.ProjectAssignment{State: "assigned", ProjectID: "work", Source: "rule", Reason: "matched a project signal",
+		Confidence: 1, UpdatedAt: time.Now().UTC().Add(-time.Hour)}
+	if _, err := st.AssignProject(ctx, subject.Filing(legacy), "sorter", projectadapt.ApplySort); err != nil {
+		t.Fatal(err)
+	}
+	pass, err := s.projectRulePass(ctx, st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pass.sort(ctx, projectAttributeRecord{subject: subject}); !errors.Is(err, db.ErrProjectSubject) {
+		t.Fatalf("a subject key alone entered the sorter: %v", err)
+	}
+	if err := s.sortProjectBatch(ctx, nil, false, true); err != nil {
+		t.Fatal(err)
+	}
+	if a, err := st.GetProjectAssignment(ctx, subject); err != nil || a.State != "assigned" ||
+		a.Reason != legacy.Reason || !a.UpdatedAt.Equal(legacy.UpdatedAt) {
+		t.Fatalf("startup scan rewrote an offline filing: %+v, %v", a, err)
+	}
+	session.Cwd = "/other"
+	if err := s.sortProjectBatch(ctx, map[projectSortKey]proto.Session{{"session", id}: session}, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if a, err := st.GetProjectAssignment(ctx, subject); err != nil || a.State != "unassigned" {
+		t.Fatalf("first publication did not reevaluate the filing: %+v, %v", a, err)
+	}
+}
+
+func TestProjectSortRetainsCheckoutRemoteUntilConfirmedAbsent(t *testing.T) {
+	ctx := t.Context()
+	hub := newFakeHub().withMachine()
+	s := New(Options{Hub: hub})
+	st := s.projectStore()
+	if _, err := st.CreateProject(ctx, assistantwire.ProjectRecord{ProjectSpec: assistantwire.ProjectSpec{ID: "work", Status: "active"}}); err != nil {
+		t.Fatal(err)
+	}
+	const remote = "https://github.com/example/project"
+	installTestProjectRule(t, s, "work", "session", assistantwire.ProjectRuleConditions{Repos: []string{remote}})
+	session := proto.Session{MachineID: "server", SessionID: "worker", RepoRoot: "/work/a"}
+	id := runtimeListID(session.MachineID, session.SessionID)
+	subject := testProjectSubject(t, "session", id)
+	check := func(origin proto.RepositoryIdentity, lookupErr error, want string) {
+		t.Helper()
+		hub.answerNode("git.status", func(string, json.RawMessage) (any, error) { return origin, lookupErr })
+		if err := s.sortProjectBatch(ctx, map[projectSortKey]proto.Session{{"session", id}: session}, false, false); err != nil {
+			t.Fatal(err)
+		}
+		got, err := st.GetProjectAssignment(ctx, subject)
+		if err != nil || got.State != want {
+			t.Fatalf("lookup %+v, %v: filing = %+v, %v; want %s", origin, lookupErr, got, err, want)
+		}
+	}
+	check(proto.RepositoryIdentity{Origin: remote}, nil, "assigned")
+	check(proto.RepositoryIdentity{}, context.DeadlineExceeded, "assigned")
+	check(proto.RepositoryIdentity{IsRepo: true}, nil, "assigned") // Older nodes cannot confirm absence.
+	session.RepoRoot = "/work/b"
+	check(proto.RepositoryIdentity{}, errors.New("git unavailable"), "unassigned")
+	session.RepoRoot = "/work/a"
+	check(proto.RepositoryIdentity{}, errors.New("git unavailable"), "assigned")
+	check(proto.RepositoryIdentity{IsRepo: true, OriginAbsent: true}, nil, "unassigned")
+	check(proto.RepositoryIdentity{}, context.DeadlineExceeded, "unassigned")
+}
+
+func TestProjectSortKeepsMigratedExternalBindingEffective(t *testing.T) {
+	ctx := t.Context()
+	s := New(Options{})
+	st := s.projectStore()
+	for _, id := range []assistantwire.ProjectID{"bound", "keyword"} {
+		if _, err := st.CreateProject(ctx, assistantwire.ProjectRecord{ProjectSpec: assistantwire.ProjectSpec{ID: id, Status: "active"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ref := assistantwire.ExternalRef{Provider: "github", Channel: "https://git.example.com",
+		Container: assistantwire.ExternalRefNode{Kind: "repository", ID: "team/project"},
+		Item:      assistantwire.ExternalRefNode{Kind: "pull_request", ID: "17"}}
+	_, err := st.ChangeProjectRules(ctx, func(assistantwire.ProjectRuleset) ([]assistantwire.ProjectRule, error) {
+		return []assistantwire.ProjectRule{
+			{ID: "legacy-binding-a", Priority: 1, ProjectRuleSpec: assistantwire.ProjectRuleSpec{Enabled: true, ProjectID: "bound",
+				SubjectKinds: []string{"session", "todo", "inbox_item"}, Conditions: assistantwire.ProjectRuleConditions{ChannelRefs: []assistantwire.ExternalRef{ref}}}},
+			{ID: "legacy-keyword", Priority: 2, ProjectRuleSpec: assistantwire.ProjectRuleSpec{Enabled: true, ProjectID: "keyword",
+				SubjectKinds: []string{"todo", "inbox_item"}, Conditions: assistantwire.ProjectRuleConditions{Keywords: []string{"release"}}}},
+		}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := ref
+	other.Item.Kind = "issue"
+	otherHost := ref
+	otherHost.Channel = ""
+	s.inbox.items = map[string]*InboxItem{
+		"bound":  {ID: "bound", Title: "Release", ExternalPath: []assistantwire.ExternalRef{ref}},
+		"issue":  {ID: "issue", Title: "Release", ExternalPath: []assistantwire.ExternalRef{other}},
+		"public": {ID: "public", Title: "Release", ExternalPath: []assistantwire.ExternalRef{otherHost}},
+	}
+	if _, err := s.loadTodoInventory(ctx); err != nil {
+		t.Fatal(err)
+	}
+	s.todos.todos["todo"] = &Todo{ID: "todo", Title: "Release", InboxItem: "bound"}
+	s.origins.loaded = true
+	s.origins.m = map[string]*convOrigin{"session": {MachineID: "computer", Origin: OriginInbox, Ref: "bound"}}
+	sessionID := runtimeListID("computer", "session")
+	unrelatedID := runtimeListID("computer", "unrelated")
+	for _, tc := range []struct{ kind, id string }{{"inbox_item", "bound"}, {"todo", "todo"}, {"session", sessionID}} {
+		subject := testProjectSubject(t, tc.kind, tc.id)
+		a := assistantwire.ProjectAssignment{ProjectID: "bound", State: "assigned", Source: "explicit_binding", UpdatedAt: time.Now(), Confidence: 1}
+		if _, err := st.AssignProject(ctx, subject.Filing(a), "sorter", projectadapt.ApplySort); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pending := map[projectSortKey]proto.Session{
+		{"session", sessionID}:   {MachineID: "computer", SessionID: "session"},
+		{"session", unrelatedID}: {MachineID: "computer", SessionID: "unrelated", Title: "Release"},
+	}
+	if err := s.sortProjectBatch(ctx, pending, false, true); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ kind, id, project string }{
+		{"inbox_item", "bound", "bound"}, {"inbox_item", "issue", "keyword"}, {"inbox_item", "public", "keyword"},
+		{"todo", "todo", "bound"}, {"session", sessionID, "bound"}, {"session", unrelatedID, ""},
+	} {
+		a, err := projectAssignmentOrEmpty(ctx, st, testProjectSubject(t, tc.kind, tc.id))
+		if err != nil || string(a.ProjectID) != tc.project {
+			t.Fatalf("filing of %s %s = %+v, %v; want %q", tc.kind, tc.id, a, err, tc.project)
+		}
 	}
 }
 
@@ -954,7 +1168,11 @@ func TestProjectSorterChecksProjectAgainBeforeFiling(t *testing.T) {
 				t.Fatal(err)
 			}
 			key := projectSortKey{"inbox_item", inboxID}
-			if err := pass.sort(ctx, key); !errors.Is(err, db.ErrProjectConflict) {
+			record, err := s.projectAttributes(ctx, st, testProjectSubject(t, key.kind, key.id))
+			if err != nil || record == nil {
+				t.Fatalf("missing inbox attributes: %v", err)
+			}
+			if err := pass.sort(ctx, *record); !errors.Is(err, db.ErrProjectConflict) {
 				t.Fatalf("stale sort result: %v", err)
 			}
 			if _, err := st.GetProjectAssignment(ctx, testProjectSubject(t, key.kind, key.id)); !errors.Is(err, db.ErrProjectNotFound) || len(s.projects.events) != 0 {
@@ -1026,12 +1244,52 @@ func waitProjectSorter(t *testing.T, s *Service) {
 
 type countingProjectMemberships struct {
 	projectStore
-	batches []int
+	batches     []int
+	todoBatches []int
 }
 
 func (st *countingProjectMemberships) SessionProjectAssignments(ctx context.Context, ids []string) (map[string]assistantwire.ProjectAssignment, map[string]time.Time, error) {
 	st.batches = append(st.batches, len(ids))
 	return st.projectStore.SessionProjectAssignments(ctx, ids)
+}
+
+func (st *countingProjectMemberships) TodoProjectAssignments(ctx context.Context, ids []string) (map[string]assistantwire.ProjectAssignment, error) {
+	st.todoBatches = append(st.todoBatches, len(ids))
+	return st.projectStore.TodoProjectAssignments(ctx, ids)
+}
+
+func TestProjectFleetRoutingBatchesLinkedTodoFilings(t *testing.T) {
+	s := New(Options{})
+	ctx := t.Context()
+	st := &countingProjectMemberships{projectStore: s.projectStore()}
+	if _, err := st.CreateProject(ctx, assistantwire.ProjectRecord{ProjectSpec: assistantwire.ProjectSpec{ID: "work", Status: "active"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.loadTodoInventory(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"first", "second"} {
+		s.todos.todos[id] = &Todo{ID: id}
+		subject := testProjectSubject(t, "todo", id)
+		a := assistantwire.ProjectAssignment{State: "assigned", ProjectID: "work", Source: "user", Locked: true, UpdatedAt: time.Now()}
+		if _, err := st.AssignProject(ctx, subject.Filing(a), "owner", projectadapt.Apply); err != nil {
+			t.Fatal(err)
+		}
+	}
+	keys := []sessiontree.NodeKey{{MachineID: "first-computer", SessionID: "agent"}, {MachineID: "second-computer", SessionID: "agent"},
+		{MachineID: "second-computer", SessionID: "another-agent"}}
+	for i, id := range []string{"first", "second", "first"} {
+		s.todos.activeBySession[[2]string{keys[i].MachineID, keys[i].SessionID}] = id
+	}
+	got, err := s.effectiveSessionProjects(ctx, st, keys, nil, nil, nil)
+	if err != nil || len(got) != len(keys) || !slices.Equal(st.todoBatches, []int{2}) {
+		t.Fatalf("fleet to-do filings: %+v, %v, batches %v", got, err, st.todoBatches)
+	}
+	for _, key := range keys {
+		if a := got[key]; a.ProjectID != "work" || a.Path != "todo" {
+			t.Fatalf("effective project for %+v: %+v", key, a)
+		}
+	}
 }
 
 func TestProjectFleetRoutingReadsMembershipsInBatches(t *testing.T) {
@@ -1095,6 +1353,43 @@ func TestProjectSorterQueuesInboxRowsBeyondNotificationCap(t *testing.T) {
 	}
 }
 
+func TestProjectRuleWarningsNormalizeLinkedHomes(t *testing.T) {
+	projects := []assistantwire.ProjectRecord{
+		{ProjectSpec: assistantwire.ProjectSpec{ID: "work", Status: "active"}},
+		{ProjectSpec: assistantwire.ProjectSpec{ID: "target", Status: "active"}},
+	}
+	projectRule := func(id assistantwire.ProjectRuleID, priority int64, target assistantwire.ProjectID,
+		conditions assistantwire.ProjectRuleConditions, kind string,
+	) assistantwire.ProjectRule {
+		return assistantwire.ProjectRule{ID: id, Priority: priority, ProjectRuleSpec: assistantwire.ProjectRuleSpec{
+			Enabled: true, ProjectID: target, SubjectKinds: []string{kind}, Conditions: conditions,
+		}}
+	}
+	earlier := projectRule("earlier", 1, "work", assistantwire.ProjectRuleConditions{
+		Folders: []assistantwire.ProjectFolder{{MachineID: "*", Pattern: "/mnt/home"}},
+	}, "session")
+	later := projectRule("later", 2, "target", assistantwire.ProjectRuleConditions{
+		Folders: []assistantwire.ProjectFolder{{MachineID: "host", Pattern: "/mnt/home/user/code"}},
+	}, "session")
+	homes := map[string][2]string{"host": {"/home/user", "/mnt/home/user"}}
+	rules := []assistantwire.ProjectRule{earlier, later}
+	warnings, err := projectadapt.ProjectRuleWarnings(normalizeProjectWarningFolders(rules, homes), projects)
+	if err != nil || len(warnings) != 0 {
+		t.Fatalf("linked-home rule was reported shadowed: %+v, %v", warnings, err)
+	}
+	got, err := projectadapt.EvaluateProjectRules(rules, projects, assistantwire.ProjectRuleAttributes{
+		Kind: "session", Machine: "host", Folder: "/mnt/home/user/code/subdir",
+	}, homes["host"][0], homes["host"][1], false)
+	if err != nil || got.MatchedRule == nil || got.MatchedRule.ID != later.ID {
+		t.Fatalf("linked-home match = %+v, %v", got, err)
+	}
+	rules[0].Conditions.Folders[0].Pattern = "~/code"
+	warnings, err = projectadapt.ProjectRuleWarnings(normalizeProjectWarningFolders(rules, homes), projects)
+	if err != nil || len(warnings) != 1 || warnings[0].ShadowedBy != earlier.ID {
+		t.Fatalf("equivalent home names weren't recognized: %+v, %v", warnings, err)
+	}
+}
+
 func TestProjectRulesHTTP(t *testing.T) {
 	s := New(Options{})
 	ctx := t.Context()
@@ -1109,7 +1404,7 @@ func TestProjectRulesHTTP(t *testing.T) {
 		}
 	}
 	s.inbox.items = map[string]*InboxItem{"notice": {ID: "notice", Title: "Release notes"}}
-	const base = "/api/v1/projects/rules"
+	const base = "/api/v1/project-rules"
 	request := func(method, suffix, role, body string, status int, target any) {
 		t.Helper()
 		r := httptest.NewRequest(method, base+suffix, strings.NewReader(body))
@@ -1127,6 +1422,21 @@ func TestProjectRulesHTTP(t *testing.T) {
 		}
 	}
 	var set assistantwire.ProjectRuleset
+	create := httptest.NewRequest(http.MethodPost, "/api/v1/projects", strings.NewReader(`{"id":"rules","name":"Rules"}`))
+	create.Header.Set(RoleHeader, roleFull)
+	created := httptest.NewRecorder()
+	s.ServeHTTP(created, create)
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create project named rules: %d %s", created.Code, created.Body)
+	}
+	r := httptest.NewRequest(http.MethodGet, "/api/v1/projects/rules", nil)
+	r.Header.Set(RoleHeader, roleFull)
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, r)
+	var detail assistantwire.ProjectRecord
+	if err := json.Unmarshal(w.Body.Bytes(), &detail); w.Code != http.StatusOK || err != nil || detail.ID != "rules" {
+		t.Fatalf("project named rules: %d %s (%v)", w.Code, w.Body, err)
+	}
 	request("GET", "", roleExtension, "", 403, nil)
 	request("POST", "/test", roleAnswer, "{}", 403, nil)
 	request("GET", "", roleFull, "", 200, &set)
@@ -1179,6 +1489,19 @@ func TestProjectRulesHTTP(t *testing.T) {
 	subject := testProjectSubject(t, "inbox_item", "notice")
 	if a, err := st.GetProjectAssignment(ctx, subject); err != nil || a.ProjectID != "next" {
 		t.Fatalf("rerouted filing = %+v, %v", a, err)
+	}
+	unchanged := set.Revision
+	// Keep the worker idle but marked as running so any erroneous scan remains queued.
+	s.projectSorting.mu.Lock()
+	s.projectSorting.running = true
+	s.projectSorting.mu.Unlock()
+	request("PUT", "/"+string(next.ID), roleFull, `{"project_id":"next","subject_kinds":["inbox_item"],"conditions":{"keywords":["release"]}}`, 200, &set)
+	s.projectSorting.mu.Lock()
+	queued := s.projectSorting.rescan
+	s.projectSorting.running = false
+	s.projectSorting.mu.Unlock()
+	if queued || set.Revision != unchanged {
+		t.Fatalf("identical rule update queued a scan or changed revision: scan=%v revision=%d", queued, set.Revision)
 	}
 	request("PUT", "/"+string(next.ID), roleFull, `{"enabled":false,"project_id":"next","subject_kinds":["inbox_item"],"conditions":{"keywords":["release"]}}`, 200, &set)
 	request("POST", "/test", roleFull, `{"subject_kind":"inbox_item","subject_id":"notice"}`, 200, &preview)

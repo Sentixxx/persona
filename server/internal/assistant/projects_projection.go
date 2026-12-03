@@ -23,7 +23,7 @@ func (s *Service) sessionTreeProjects(ctx context.Context, nodes []proto.Session
 	}
 	store := s.projectStore()
 	projects, err := store.ListProjects(ctx)
-	if err != nil || len(projects) == 0 {
+	if err != nil {
 		return nil
 	}
 
@@ -47,6 +47,8 @@ func (s *Service) sessionTreeProjects(ctx context.Context, nodes []proto.Session
 	for key, effective := range memberships {
 		if name, ok := names[effective.ProjectID]; ok {
 			out[key] = proto.SessionTreeProject{ID: proto.SessionTreeProjectID(effective.ProjectID), Name: name, Path: effective.Path}
+		} else if effective.Path == "held_out" {
+			out[key] = proto.SessionTreeProject{Path: effective.Path}
 		}
 	}
 	return out
@@ -95,15 +97,40 @@ func (s *Service) sessionProjectFilings(ctx context.Context, store projectStore,
 			}
 		}
 		a, _ := subject.Reconcile(rows)
-		if a.State == "assigned" && !db.IsDerivedProjectSource(a.Source) {
+		if (a.State == "assigned" || a.State == "held_out") && !db.IsDerivedProjectSource(a.Source) {
 			out[key] = a
 		}
 	}
 	return out, nil
 }
 
-func (s *Service) loadSessionProjectRoutes(ctx context.Context, snap *sessionRoutingSnapshot, machine string, sessions []proto.Session) {
-	snap.sessionProjects = make(map[string]assistantwire.ProjectID)
+type routingDeviceSessions struct {
+	Device
+	sessions []proto.Session
+	muted    map[string]bool
+}
+
+func (s *Service) sessionRoutingInventory(ctx context.Context, snap *sessionRoutingSnapshot, devices []Device) []routingDeviceSessions {
+	inventory := make([]routingDeviceSessions, 0, len(devices))
+	var live []proto.Session
+	for _, machine := range devices {
+		list, muted, _ := s.sessionsMuted(ctx, machine.ID)
+		inventory = append(inventory, routingDeviceSessions{Device: machine, sessions: list, muted: muted})
+		if snap != nil && len(snap.activeLeaders) != 0 {
+			for _, row := range list {
+				row.MachineID = machine.ID
+				live = append(live, row)
+			}
+		}
+	}
+	if snap != nil {
+		s.loadSessionProjectRoutes(ctx, snap, live, true)
+	}
+	return inventory
+}
+
+func (s *Service) loadSessionProjectRoutes(ctx context.Context, snap *sessionRoutingSnapshot, sessions []proto.Session, complete bool) {
+	snap.sessionProjects = make(map[sessiontree.NodeKey]assistantwire.ProjectID)
 	if len(snap.activeLeaders) == 0 || len(sessions) == 0 {
 		return
 	}
@@ -127,7 +154,7 @@ func (s *Service) loadSessionProjectRoutes(ctx context.Context, snap *sessionRou
 	keys := make([]sessiontree.NodeKey, 0, len(sessions))
 	for _, session := range sessions {
 		if !session.Assistant && !session.IsDeleted() && session.SessionID != "" {
-			keys = append(keys, sessiontree.NodeKey{MachineID: machine, SessionID: session.SessionID})
+			keys = append(keys, sessiontree.NodeKey{MachineID: session.MachineID, SessionID: session.SessionID})
 		}
 	}
 	nodes, err := s.sessionTreeStore().SessionTreeListAll(ctx, 2000)
@@ -135,19 +162,54 @@ func (s *Service) loadSessionProjectRoutes(ctx context.Context, snap *sessionRou
 		s.logf("session routing project tree: %v", err)
 		return
 	}
-	live := s.liveFleetSessions()
-	for _, row := range sessions {
-		row.MachineID = machine
-		live = append(live, row)
-	}
+	live := s.projectLiveSessions(sessions, complete)
 	memberships, err := s.effectiveSessionProjects(ctx, store, keys, nodes, live, nil)
 	if err != nil {
 		s.logf("session routing project memberships: %v", err)
 		return
 	}
 	for key, effective := range memberships {
-		snap.sessionProjects[key.SessionID] = effective.ProjectID
+		key.MachineID = s.canonical(key.MachineID)
+		snap.sessionProjects[key] = effective.ProjectID
 	}
+}
+
+// projectLiveSessions fills gaps in a request's inventory from published or local rows.
+func (s *Service) projectLiveSessions(sessions []proto.Session, complete bool) []proto.Session {
+	machines := make(map[string]bool)
+	keys := make(map[sessiontree.NodeKey]bool, len(sessions))
+	for _, row := range sessions {
+		machine := s.canonical(row.MachineID)
+		machines[machine] = complete
+		keys[sessiontree.NodeKey{MachineID: machine, SessionID: row.SessionID}] = true
+	}
+	live := slices.Clone(sessions)
+	add := func(machine string, rows []proto.Session) {
+		machine = s.canonical(machine)
+		if machines[machine] {
+			return
+		}
+		machines[machine] = true
+		for _, row := range rows {
+			key := sessiontree.NodeKey{MachineID: machine, SessionID: row.SessionID}
+			if !keys[key] {
+				row.MachineID = machine
+				live = append(live, row)
+			}
+		}
+	}
+	s.fleet.shownMu.Lock()
+	shown := maps.Clone(s.fleet.shown)
+	s.fleet.shownMu.Unlock()
+	for machine, rows := range shown {
+		add(machine, rows)
+	}
+	for _, machine := range s.fleetMachines() {
+		if !machines[s.canonical(machine.ID)] {
+			add(machine.ID, s.nodeSessions(machine.ID))
+		}
+	}
+	return live
 }
 
 func (s *Service) projectSessionNode(ctx context.Context, machine, session string) (*proto.SessionTreeNode, error) {
@@ -204,6 +266,20 @@ func (s *Service) effectiveSessionProjects(ctx context.Context, store projectSto
 			need = append(need, sessiontree.NodeKey{MachineID: n.ParentMachineID, SessionID: n.ParentSessionID})
 		}
 	}
+	live = slices.Clone(live)
+	for i := range live {
+		row := &live[i]
+		row.MachineID = canon(row.MachineID)
+		if row.Hierarchy != nil {
+			hierarchy := *row.Hierarchy
+			hierarchy.ParentMachineID = canon(hierarchy.ParentMachineID)
+			hierarchy.FoldedUnderMachineID = canon(hierarchy.FoldedUnderMachineID)
+			row.Hierarchy = &hierarchy
+		}
+		if !row.Assistant && !row.IsDeleted() && !row.Archived {
+			need = append(need, sessiontree.LiveParentCandidates(*row)...)
+		}
+	}
 	for len(need) != 0 {
 		k := need[len(need)-1]
 		need = need[:len(need)-1]
@@ -223,10 +299,6 @@ func (s *Service) effectiveSessionProjects(ctx context.Context, store projectSto
 			}
 		}
 	}
-	live = slices.Clone(live)
-	for i := range live {
-		live[i].MachineID = canon(live[i].MachineID)
-	}
 	parents := sessiontree.ProjectParentKeys(nodes, live)
 	all := make(map[sessiontree.NodeKey]bool)
 	for _, requested := range keys {
@@ -238,53 +310,62 @@ func (s *Service) effectiveSessionProjects(ctx context.Context, store projectSto
 	if err != nil {
 		return nil, err
 	}
-	var overrideKey sessiontree.NodeKey
 	if override != nil {
 		var ref [2]string
 		if err := json.Unmarshal([]byte(override.SubjectID), &ref); err != nil {
 			return nil, err
 		}
-		overrideKey = sessiontree.NodeKey{MachineID: canon(ref[0]), SessionID: ref[1]}
+		overrideKey := sessiontree.NodeKey{MachineID: canon(ref[0]), SessionID: ref[1]}
 		filings[overrideKey] = *override
 	}
 	results := make(map[sessiontree.NodeKey]assistantwire.ProjectEffective)
-	todoFilings := make(map[string]assistantwire.ProjectAssignment)
+	var unresolved []sessiontree.NodeKey
+	var unlinked []sessiontree.NodeKey
 	for _, requested := range keys {
 		key := sessiontree.NodeKey{MachineID: canon(requested.MachineID), SessionID: requested.SessionID}
 		var ancestors []assistantwire.ProjectAssignment
 		for parent := parents[key]; parent.SessionID != ""; parent = parents[parent] {
-			if a := filings[parent]; a.State == "assigned" {
+			if a := filings[parent]; a.State == "assigned" || a.State == "held_out" {
 				ancestors = append(ancestors, a)
 				break
 			}
 		}
 		effective := projectadapt.EffectiveProject(filings[key], ancestors, assistantwire.ProjectAssignment{})
-		if effective == nil {
-			todo := todos[key]
-			if todo == "" {
-				todo, err = s.projectSessionTodo(ctx, key)
-				if err != nil {
-					return nil, err
-				}
-			}
-			if todo != "" {
-				filing, cached := todoFilings[todo]
-				if !cached {
-					subject, err := s.projectSubject("todo", todo)
-					if err != nil {
-						return nil, err
-					}
-					filing, err = projectAssignmentOrEmpty(ctx, store, subject)
-					if err != nil {
-						return nil, err
-					}
-					todoFilings[todo] = filing
-				}
-				effective = projectadapt.EffectiveProject(filings[key], ancestors, filing)
-			}
-		}
 		if effective != nil {
 			results[requested] = *effective
+			continue
+		}
+		unresolved = append(unresolved, requested)
+		if todos[key] == "" {
+			unlinked = append(unlinked, key)
+		}
+	}
+	links, err := s.projectSessionTodos(ctx, unlinked)
+	if err != nil {
+		return nil, err
+	}
+	maps.Copy(todos, links)
+	todoIDs := make(map[string]bool)
+	for _, requested := range unresolved {
+		key := sessiontree.NodeKey{MachineID: canon(requested.MachineID), SessionID: requested.SessionID}
+		if todo := todos[key]; todo != "" {
+			todoIDs[todo] = true
+		}
+	}
+	todoFilings := make(map[string]assistantwire.ProjectAssignment)
+	for ids := range slices.Chunk(slices.Collect(maps.Keys(todoIDs)), 512) {
+		filings, err := store.TodoProjectAssignments(ctx, ids)
+		if err != nil {
+			return nil, err
+		}
+		maps.Copy(todoFilings, filings)
+	}
+	for _, requested := range unresolved {
+		key := sessiontree.NodeKey{MachineID: canon(requested.MachineID), SessionID: requested.SessionID}
+		if filing := todoFilings[todos[key]]; filing.State == "assigned" && !db.IsDerivedProjectSource(filing.Source) {
+			if effective := projectadapt.EffectiveProject(filings[key], nil, filing); effective != nil {
+				results[requested] = *effective
+			}
 		}
 	}
 	return results, nil
@@ -297,7 +378,7 @@ func (s *Service) effectiveProject(ctx context.Context, store projectStore, subj
 	if db.IsDerivedProjectSource(own.Source) {
 		own = assistantwire.ProjectAssignment{}
 	}
-	if kind == "todo" || own.State == "assigned" {
+	if kind == "todo" || own.State == "assigned" || own.State == "held_out" {
 		return projectadapt.EffectiveProject(own, nil, assistantwire.ProjectAssignment{}), nil
 	}
 	if kind == "inbox_item" {
@@ -327,34 +408,62 @@ func (s *Service) effectiveProject(ctx context.Context, store projectStore, subj
 	}
 	key := sessiontree.NodeKey{MachineID: ref[0], SessionID: ref[1]}
 	own = subject.Bind(own)
-	projects, err := s.effectiveSessionProjects(ctx, store, []sessiontree.NodeKey{key}, nil, s.liveFleetSessions(), &own)
+	projects, err := s.effectiveSessionProjects(ctx, store, []sessiontree.NodeKey{key}, nil, s.projectLiveSessions(nil, false), &own)
 	if p, found := projects[key]; found {
 		return &p, err
 	}
 	return nil, err
 }
 
-// projectSessionTodo reads the current link without running to-do recovery on a routing or projection read.
-func (s *Service) projectSessionTodo(ctx context.Context, key sessiontree.NodeKey) (string, error) {
-	_, aliases := s.resolvePhysicalMachine(key.MachineID)
-	machines := append([]string{key.MachineID}, aliases...)
+// projectSessionTodos reads current links without running to-do recovery on a Project read.
+func (s *Service) projectSessionTodos(ctx context.Context, keys []sessiontree.NodeKey) (map[sessiontree.NodeKey]string, error) {
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	candidates := make(map[[2]string][]string, len(keys))
+	machines := make(map[string][]string)
+	for _, key := range keys {
+		if _, found := machines[key.MachineID]; !found {
+			_, aliases := s.resolvePhysicalMachine(key.MachineID)
+			machines[key.MachineID] = append([]string{key.MachineID}, aliases...)
+		}
+		candidates[[2]string{key.MachineID, key.SessionID}] = machines[key.MachineID]
+	}
+	out := make(map[sessiontree.NodeKey]string)
 	if store, ok := s.store().(interface {
-		ProjectSessionTodo(context.Context, []string, string) (string, error)
+		ProjectSessionTodos(context.Context, map[[2]string][]string) (map[[2]string]string, error)
 	}); ok {
-		return store.ProjectSessionTodo(ctx, machines, key.SessionID)
+		for batch := range slices.Chunk(keys, 512) {
+			query := make(map[[2]string][]string, len(batch))
+			for _, key := range batch {
+				id := [2]string{key.MachineID, key.SessionID}
+				query[id] = candidates[id]
+			}
+			rows, err := store.ProjectSessionTodos(ctx, query)
+			if err != nil {
+				return nil, err
+			}
+			for key, todo := range rows {
+				out[sessiontree.NodeKey{MachineID: key[0], SessionID: key[1]}] = todo
+			}
+		}
+		return out, nil
 	}
 	if _, err := s.loadTodoInventory(ctx); err != nil {
-		return "", err
+		return nil, err
 	}
 	s.todos.mu.RLock()
 	defer s.todos.mu.RUnlock()
-	for _, machine := range machines {
-		id := s.todos.activeBySession[[2]string{machine, key.SessionID}]
-		if todo := s.todos.todos[id]; todo != nil && todo.DoneAt == nil {
-			return id, nil
+	for key, aliases := range candidates {
+		for _, machine := range aliases {
+			id := s.todos.activeBySession[[2]string{machine, key[1]}]
+			if todo := s.todos.todos[id]; todo != nil && todo.DoneAt == nil {
+				out[sessiontree.NodeKey{MachineID: key[0], SessionID: key[1]}] = id
+				break
+			}
 		}
 	}
-	return "", nil
+	return out, nil
 }
 
 func (s *Service) projectInboxTodo(ctx context.Context, item *InboxItem) (string, error) {

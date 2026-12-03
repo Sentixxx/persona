@@ -184,12 +184,14 @@ func TestEffectiveProject(t *testing.T) {
 	}{
 		{"own", "own", assigned("own"), []assistantwire.ProjectAssignment{nearest}, todo, "own"},
 		{"nearest", "ancestor", unassigned, []assistantwire.ProjectAssignment{suggested, nearest, root}, todo, "nearest"},
-		{"todo", "todo", held, []assistantwire.ProjectAssignment{unassigned}, todo, "todo"},
+		{"todo", "todo", unassigned, []assistantwire.ProjectAssignment{unassigned}, todo, "todo"},
+		{"held out", "held_out", held, []assistantwire.ProjectAssignment{nearest}, todo, ""},
+		{"held out ancestor", "", unassigned, []assistantwire.ProjectAssignment{held, root}, unassigned, ""},
 		{"none", "", unassigned, []assistantwire.ProjectAssignment{suggested}, unassigned, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := projectadapt.EffectiveProject(tc.own, tc.ancestors, tc.todo)
-			if tc.expected == "" && got != nil || tc.expected != "" && (got == nil || got.Path != tc.path || got.ProjectID != tc.expected) {
+			if tc.path == "" && got != nil || tc.path != "" && (got == nil || got.Path != tc.path || got.ProjectID != tc.expected) {
 				t.Fatalf("effective = %+v", got)
 			}
 		})

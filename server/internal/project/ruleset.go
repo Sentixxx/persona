@@ -298,6 +298,11 @@ func folderCovers(earlier, later Folder) bool {
 	if a == b {
 		return true
 	}
+	// Absolute patterns on an unspecified machine may normalize to different homes.
+	if earlier.machine.machine == "*" &&
+		(!strings.HasPrefix(a, "~/") || !strings.HasPrefix(b, "~/")) {
+		return false
+	}
 	// A literal parent, or its immediate-child glob, covers every pattern anchored below it.
 	if base, ok := strings.CutSuffix(a, "/*"); ok {
 		a = base
@@ -327,7 +332,7 @@ func NewAncestorFilings(filings []Filing) AncestorFilings {
 	return AncestorFilings{ancestorFilings: slices.Clone(filings)}
 }
 
-// EffectiveProject is the chosen filing and the path to it. The zero EffectiveProject is no assigned Project.
+// EffectiveProject is the chosen filing and the path to it. The zero EffectiveProject is no decision.
 type EffectiveProject struct {
 	id   ProjectID
 	path EffectivePath
@@ -338,19 +343,25 @@ type EffectiveProjectVisitor interface {
 	VisitEffective(ProjectID, EffectivePath)
 }
 
-// Accept tells v about the chosen filing, when there is one.
+// Accept tells v about the chosen filing or the subject's hold-out.
 func (p EffectiveProject) Accept(v EffectiveProjectVisitor) {
-	if p.id != (ProjectID{}) {
+	if p.path != (EffectivePath{}) {
 		v.VisitEffective(p.id, p.path)
 	}
 }
 
-// NewEffectiveProject selects the subject's assigned filing, its nearest assigned ancestor, or its linked to-do.
+// NewEffectiveProject honors the subject's hold-out before looking at its ancestors or linked to-do.
 func NewEffectiveProject(own Filing, ancestors AncestorFilings, todo Filing) EffectiveProject {
+	if own.state == StateHeldOut() {
+		return EffectiveProject{path: EffectivePath{effectivePath: "held_out"}}
+	}
 	if p := effectiveFiling(own, "own"); p.id != (ProjectID{}) {
 		return p
 	}
 	for _, ancestor := range ancestors.ancestorFilings {
+		if ancestor.state == StateHeldOut() {
+			break
+		}
 		if p := effectiveFiling(ancestor, "ancestor"); p.id != (ProjectID{}) {
 			return p
 		}

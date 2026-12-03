@@ -3,9 +3,11 @@ package node
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"strings"
@@ -47,8 +49,14 @@ func (n *Node) gitIdentity(ctx context.Context, cwd string) (proto.RepositoryIde
 	if head, err := git(ctx, result.Root, "rev-parse", "--verify", "HEAD^{commit}"); err == nil {
 		result.HeadOID = strings.TrimSpace(head)
 	}
-	if origin, err := git(ctx, result.Root, "config", "--get", "remote.origin.url"); err == nil {
-		result.Origin = canonicalGitOrigin(strings.TrimSpace(origin), result.Root)
+	lookup, cancel := context.WithTimeout(ctx, gitTimeout)
+	defer cancel()
+	origin, err := gitCmd(lookup, result.Root, "config", "--get", "remote.origin.url").Output()
+	var exit *exec.ExitError
+	if err == nil {
+		result.Origin = canonicalGitOrigin(strings.TrimSpace(string(origin)), result.Root)
+	} else if lookup.Err() == nil && errors.As(err, &exit) && exit.ExitCode() == 1 && len(exit.Stderr) == 0 {
+		result.OriginAbsent = true
 	}
 	return result, nil
 }

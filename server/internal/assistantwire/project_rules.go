@@ -3,13 +3,13 @@ package assistantwire
 import "time"
 
 const (
-	RouteProjectRulesList      = "GET /api/v1/projects/rules"
-	RouteProjectRulesCreate    = "POST /api/v1/projects/rules"
-	RouteProjectRulesUpdate    = "PUT /api/v1/projects/rules/{id}"
-	RouteProjectRulesDelete    = "DELETE /api/v1/projects/rules/{id}"
-	RouteProjectRulesOrder     = "PUT /api/v1/projects/rules/order"
-	RouteProjectRulesTest      = "POST /api/v1/projects/rules/test"
-	RouteProjectRulesConflicts = "GET /api/v1/projects/rules/conflicts"
+	RouteProjectRulesList      = "GET /api/v1/project-rules"
+	RouteProjectRulesCreate    = "POST /api/v1/project-rules"
+	RouteProjectRulesUpdate    = "PUT /api/v1/project-rules/{id}"
+	RouteProjectRulesDelete    = "DELETE /api/v1/project-rules/{id}"
+	RouteProjectRulesOrder     = "PUT /api/v1/project-rules/order"
+	RouteProjectRulesTest      = "POST /api/v1/project-rules/test"
+	RouteProjectRulesConflicts = "GET /api/v1/project-rules/conflicts"
 )
 
 func init() {
@@ -19,10 +19,11 @@ func init() {
 
 // ProjectRuleConditions combines populated lists with AND and values within each list with OR.
 type ProjectRuleConditions struct {
-	Folders  []ProjectFolder `json:"folders,omitempty"`
-	Repos    []string        `json:"repos,omitempty"`
-	Keywords []string        `json:"keywords,omitempty"`
-	Channels []string        `json:"channels,omitempty"`
+	Folders     []ProjectFolder `json:"folders,omitempty"`
+	Repos       []string        `json:"repos,omitempty"`
+	Keywords    []string        `json:"keywords,omitempty"`
+	Channels    []string        `json:"channels,omitempty"`
+	ChannelRefs []ExternalRef   `json:"channel_refs,omitempty"`
 }
 
 type ProjectRuleSpec struct {
@@ -61,13 +62,14 @@ type ProjectRuleOrder struct {
 }
 
 type ProjectRuleAttributes struct {
-	Kind     string   `json:"kind"`
-	Machine  string   `json:"machine_id,omitempty"`
-	Folder   string   `json:"folder,omitempty"`
-	Repos    []string `json:"repos,omitempty"`
-	Title    string   `json:"title,omitempty"`
-	Summary  string   `json:"summary,omitempty"`
-	Channels []string `json:"channels,omitempty"`
+	Kind        string        `json:"kind"`
+	Machine     string        `json:"machine_id,omitempty"`
+	Folder      string        `json:"folder,omitempty"`
+	Repos       []string      `json:"repos,omitempty"`
+	Title       string        `json:"title,omitempty"`
+	Summary     string        `json:"summary,omitempty"`
+	Channels    []string      `json:"channels,omitempty"`
+	ChannelRefs []ExternalRef `json:"channel_refs,omitempty"`
 }
 
 type ProjectRuleTestInput struct {

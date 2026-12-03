@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
 // Hierarchical session routing, first-class Projects, Project Masters (Direction Leads),
@@ -693,7 +694,7 @@ type sessionRoutingSnapshot struct {
 	triage          map[string]SessionTriageClassification
 	sortedRules     []SessionRouteRule
 	routingProjects map[assistantwire.ProjectID]assistantwire.ProjectRecord
-	sessionProjects map[string]assistantwire.ProjectID
+	sessionProjects map[sessiontree.NodeKey]assistantwire.ProjectID
 }
 
 func sortSessionRouteRules(rules []SessionRouteRule) []SessionRouteRule {
@@ -944,9 +945,11 @@ func (s *Service) resolveSessionRouteWith(ctx context.Context, snap *sessionRout
 	}
 
 	if snap.sessionProjects == nil {
-		s.loadSessionProjectRoutes(ctx, snap, machine, []proto.Session{sess})
+		sess.MachineID = machine
+		s.loadSessionProjectRoutes(ctx, snap, []proto.Session{sess}, false)
 	}
-	if p, ok := snap.routingProjects[snap.sessionProjects[sess.SessionID]]; ok && snap.activeLeaders[string(p.MasterDirectionID)] {
+	key := sessiontree.NodeKey{MachineID: canon, SessionID: sess.SessionID}
+	if p, ok := snap.routingProjects[snap.sessionProjects[key]]; ok && snap.activeLeaders[string(p.MasterDirectionID)] {
 		return finish(string(p.ID), p.Name, string(p.MasterDirectionID), RouteSourceProjectAssignment, "", "",
 			cmp.Or(p.DefaultPool, rulePool), "assigned to a project with a master", ruleReportTo)
 	}
@@ -1540,12 +1543,9 @@ type routedSessionRow struct {
 
 func (s *Service) listRoutedSessions(ctx context.Context) []routedSessionRow {
 	snap := s.newSessionRoutingSnapshot(ctx)
-	devices := s.devices(ctx)
 	rows := make([]routedSessionRow, 0)
-	for _, m := range devices {
-		list, _, _ := s.sessionsMuted(ctx, m.ID)
-		s.loadSessionProjectRoutes(ctx, snap, m.ID, list)
-		for _, c := range list {
+	for _, m := range s.sessionRoutingInventory(ctx, snap, s.devices(ctx)) {
+		for _, c := range m.sessions {
 			if c.Assistant || c.HiddenByDirectory() || c.FoldedUnder() != "" || c.IsSubagent || c.IsCodexSubagent() {
 				continue
 			}

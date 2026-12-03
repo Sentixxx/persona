@@ -2278,13 +2278,13 @@ clients' fallbacks are in [counts.md](counts.md); the hub's part is its "The hub
 | GET | `/api/v1/projects/unsorted` | Pages recorded `suggested` and `unassigned` items by optional `kind`. |
 | GET | `/api/v1/projects/assignments` | Reads one filing and its effective Project using `subject_kind` and `subject_id`. |
 | PUT | `/api/v1/projects/assignments` | Sets one locked owner filing. An explicit empty `project_id` records `held_out`. |
-| GET | `/api/v1/projects/rules` | Returns the ruleset as `{revision, rules}` in ascending priority order. |
-| POST | `/api/v1/projects/rules` | Creates a rule and returns the full ruleset with status 201. An omitted priority appends the rule. |
-| PUT | `/api/v1/projects/rules/{id}` | Replaces a rule and returns the full ruleset. An omitted priority keeps its current value. |
-| DELETE | `/api/v1/projects/rules/{id}` | Deletes a rule and returns the full ruleset. |
-| PUT | `/api/v1/projects/rules/order` | Atomically reorders all rules using `{revision, ids}`. Returns the full ruleset. A stale revision returns 409. |
-| POST | `/api/v1/projects/rules/test` | Previews a decision for `{subject_kind, subject_id}` or `{attributes}`. |
-| GET | `/api/v1/projects/rules/conflicts` | Returns `{warnings}` for inactive targets and shadowed rules. |
+| GET | `/api/v1/project-rules` | Returns the ruleset as `{revision, rules}` in ascending priority order. |
+| POST | `/api/v1/project-rules` | Creates a rule and returns the full ruleset with status 201. An omitted priority appends the rule. |
+| PUT | `/api/v1/project-rules/{id}` | Replaces a rule and returns the full ruleset. An omitted priority keeps its current value. An identical update returns the current revision. |
+| DELETE | `/api/v1/project-rules/{id}` | Deletes a rule and returns the full ruleset. |
+| PUT | `/api/v1/project-rules/order` | Atomically reorders all rules using `{revision, ids}`. Returns the full ruleset. A stale revision returns 409. |
+| POST | `/api/v1/project-rules/test` | Previews a decision for `{subject_kind, subject_id}` or `{attributes}`. |
+| GET | `/api/v1/project-rules/conflicts` | Returns `{warnings}` for inactive targets and shadowed rules. |
 | GET | `/api/v1/workspace-board` | `{revision,columns,cards,can_write}`, the full workflow board; readable by `answer`, see "Workspace board" |
 | POST | `/api/v1/workspace-board` | `{revision,action,...}` → the full updated board; `full` only, a stale revision gets 409 `conflict` |
 | GET | `/api/v1/workspace-board/settings` | `{enabled,can_write}`: the board switch (#2475), one per hub; when never set, inferred from whether the board has been changed, see "Workspace board" |
@@ -2931,7 +2931,7 @@ A Project carries `id`, `name`, `status`, `revision`, `created_at`, and `updated
 `aliases`, `description`, `scope`, `merged_into`, `parent_id`, `master_direction_id`, `default_pool`, `kb_slug`, and
 `signals`. Legacy signals remain readable during the migration release and sorting uses the shared ruleset instead. The name is 1–80 runes after trimming. The ID is a unique
 lower-case ASCII slug of up to 128 characters, with internal dashes or underscores allowed. The names `general`,
-`assignments`, and `unsorted` are reserved. New Projects also cannot use `rules`. A manager holds up to 128 Projects. Creation defaults to `active` and
+`assignments`, and `unsorted` are reserved. A manager holds up to 128 Projects. Creation defaults to `active` and
 ignores client-supplied revision and timestamps. An update takes the ID from the route if the body omits it and
 replaces the definition, including status. The manager owns both timestamps. Status `merged` requires a merge
 target. Both `parent_id` and `merged_into` must name existing Projects when supplied. Missing targets and cycles
@@ -2944,7 +2944,8 @@ and returns the canonical computer ID. To-dos and Inbox items use their
 native IDs. The assignment PUT takes `{subject_kind, subject_id, project_id, reason?}`. It returns the
 record with `state`, `source`, `locked`, `confidence`, and `updated_at`. A rule filing's `reason` identifies the
 rule and the matching condition groups. Individual filing reads and writes include `effective_project` when found,
-with `{project_id, path}`, where `path` is `own`, `ancestor`, or `todo`. For an inherited Project with no own filing,
+with `{project_id, path}`, where `path` is `own`, `ancestor`, `todo`, or `held_out`. A hold-out has an empty
+`project_id` and stops inheritance for the subject. For an inherited Project with no own filing,
 GET returns the subject with state `unassigned`, an empty source, and the effective Project. GET returns 404 when
 both the filing and effective Project are absent. A PUT to an inactive Project returns 409.
 
@@ -2954,16 +2955,18 @@ Pass the returned opaque `next_cursor` to the same list with its original filter
 A rule has `id`, integer `priority`, `enabled`, `subject_kinds`, `conditions`, `project_id`, optional `note`,
 and `created_at` and `updated_at`. The manager supplies the ID and timestamps. Create defaults to enabled.
 Update keeps the current enabled setting when omitted. The target must exist and may be inactive. Conditions
-support `folders` (an array of `{machine_id, pattern}`), `repos`, `keywords`, and `channels` (arrays of strings).
+support `folders` (an array of `{machine_id, pattern}`), and `repos`, `keywords`, and `channels` (arrays of strings).
+The source-channel condition also accepts `channel_refs`, an array of exact [external references](#external-source-bindings).
 At least one condition list must be nonempty. Duplicate priorities return 409. Reordering requires each current
 rule ID exactly once and gives them priorities 1 through the length of the list.
 
 The preview accepts sample `attributes` with `kind` and optional `machine_id`, `folder`, `repos`, `title`,
-`summary`, and `channels`. Use `github:owner/repo` or `github:owner/repo#number`, `feishu:chat_id`,
+`summary`, `channels`, and `channel_refs`. Use `github:owner/repo` or `github:owner/repo#number`, `feishu:chat_id`,
 `mail:sender`, and `subscription:id` for typed source channel values. A saved Inbox source also matches its
 source ID. The result has `matched_rule` (null if absent), `evaluated` (ordered evaluations with
 `rule_id`, `matched`, `reason`, localized `message` and optional `conditions`), `locked`, and
-`effective_project` (null if absent). The walk ends at the first match and a locked subject skips the walk.
+`effective_project` (null if absent). The walk ends at the first match. It is skipped for a locked subject or
+a saved filing whose subject attributes are unavailable.
 Conflict warnings have `rule_id`, `reason` (`inactive_target` or `shadowed`), a localized `message`, and
 `shadowed_by` when an earlier rule covers the match.
 
@@ -4395,7 +4398,7 @@ GET /api/v1/sessions/tree?todo_id=<tid>
   - `auto_expand` (`bool`): true when any descendant is `needs_you`, `error`, `working`, or `unread`.
   - `live` (`bool`), `persisted` (`bool`), and `views` (`[]string`: membership subset of `"active"`, `"attention"`, `"trees"`, `"all"`).
   - Inherited workspace context: `effective_directories` (`[]SessionDirectory`), `effective_default_pool` (`string`), `directory_owner` (`EntityRef`, canonical `"session:<mid>/<sid>"`), and locale-neutral `work_location` (`{kind: "none"|"primary"|"secondary"|"custom", label?, path?, directory_path?}`).
-  - Optional `project_id`, `project_name`, and `project_path` identify the effective Project and its source (`own`, `ancestor`, or `todo`) on full-credential reads.
+  - Optional `project_id`, `project_name`, and `project_path` identify the effective Project and its source (`own`, `ancestor`, or `todo`) on full-credential reads. A held-out session carries only `project_path: "held_out"`.
   - Pre-formatted display telemetry: `title`, `preview`, `activity`, `worker_name`, `place_label`, `full_path`, `branch`, `agent`, `model` (compact), `raw_model`, `context_pct` (optional `0..100`), `host`, `unread`, `needs_you`, `has_error`.
 - **Additive `SessionTreeRollup` fields:** `working`, `unread`, `error`, `idle`, `offline`, and `attention` (each `omitempty`), alongside existing `total`, `active`, `waiting`, `in_review`, `completed`, `failed`, `canceled`, `isolated_worktrees`, `dirty_worktrees`, `max_depth`, and `total_tokens`.
 - **Live refresh & change event:** Every persisted tree mutation (`roots`, `spawn`, `state`, `config`, `reparent`, `cancel`, and Todo completion sync) broadcasts `{"type": "session_tree"}` (`assistantwire.SessionTreeChanged`). Clients treat `session_tree`, `sessions_list`, `sessions`, `sessions_delta`, and `hello` WebSocket events as invalidation triggers to re-fetch `GET /api/v1/sessions/tree` rather than re-deriving hierarchy or status locally.
@@ -5743,7 +5746,7 @@ hub → node requests:
 | `connector.search` | `{id, query, limit?, days?, keep?}` → `{hits:[{chat, message}]}`: messages from the last `days` (default 365) days whose text contains `query`, newest first (the assistant's `imessage_search`); `keep` and masking as above. Matching only; `query` is never spliced into SQL |
 | `codex.answer` | `{session_id, id, resolution}`: answers a Codex card the node listed (`docs/integrations/codex.md` ("Questions and approvals")), or a command-input card ("Commands waiting for input"); a refusal is an error with `code`, and nothing is typed (but `command_input_unconfirmed`: the line may be in). The devices manager uses the internal `codex.owner_answer` RPC when the hub relays verified full-device provenance and the node advertises `owner_controls_v1` (#9645). |
 
-`git.status` also accepts `{cwd, identity_only: true}` for manager authorization matching. It reads local metadata only and returns `{version: 1, path_resolved?, is_repo, cwd, root?, common_dir?, origin?, head_oid?}`. `path_resolved: true` certifies physical path resolution before cleaning parent segments; managers require it for paths named by standing-authorization cards. Older nodes omit it and those cards remain manual. `cwd` and Git paths are resolved on the node; `origin` is a credential-free canonical repository identifier. Linked worktrees share `common_dir`, the only cross-directory repository authorization evidence. Clones can share `origin`, but a copied URL proves no identity; independent clones require separate standing grants. Other status requests keep their existing response.
+`git.status` also accepts `{cwd, identity_only: true}` for manager authorization matching. It reads local metadata only and returns `{version: 1, path_resolved?, is_repo, cwd, root?, common_dir?, origin?, origin_absent?, head_oid?}`. `path_resolved: true` certifies physical path resolution before cleaning parent segments; managers require it for paths named by standing-authorization cards. Older nodes omit it and those cards remain manual. `cwd` and Git paths are resolved on the node; `origin` is a credential-free canonical repository identifier. The node sets `origin_absent: true` only when Git confirms that the checkout has no configured origin. Projects retain the last known remote when the lookup fails or an older node omits both fields. Linked worktrees share `common_dir`, the only cross-directory repository authorization evidence. Clones can share `origin`, but a copied URL proves no identity; independent clones require separate standing grants. Other status requests keep their existing response.
 
 Stash selections (#1480) carry the full lowercase object ID (`oid`, SHA-1 or SHA-256) from the list.
 `apply`, `pop` and `drop` require both `index` and `oid`; missing identities and moved, removed or mismatched

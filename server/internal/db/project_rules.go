@@ -46,7 +46,7 @@ func (s ProjectStore) ChangeProjectRules(ctx context.Context,
 		if err != nil {
 			return err
 		}
-		rules, err := change(old)
+		rules, err := change(CloneProjectRuleset(old))
 		if err != nil {
 			return err
 		}
@@ -54,10 +54,10 @@ func (s ProjectStore) ChangeProjectRules(ctx context.Context,
 		if err != nil {
 			return err
 		}
-		saved, err = NextProjectRules(old.Revision, rules, func(id assistantwire.ProjectID) bool {
+		saved, err = NextProjectRules(old, rules, func(id assistantwire.ProjectID) bool {
 			return slices.ContainsFunc(projects, func(p assistantwire.ProjectRecord) bool { return p.ID == id })
 		})
-		if err != nil {
+		if err != nil || saved.Revision == old.Revision {
 			return err
 		}
 		return writeProjectRules(ctx, tx, saved)
@@ -74,8 +74,33 @@ func writeProjectRules(ctx context.Context, tx pgx.Tx, saved assistantwire.Proje
 	return err
 }
 
+// CloneProjectRuleset gives a mutation its own copy of the stored rules.
+func CloneProjectRuleset(set assistantwire.ProjectRuleset) assistantwire.ProjectRuleset {
+	set.Revision = max(1, set.Revision)
+	set.Rules = slices.AppendSeq([]assistantwire.ProjectRule{}, slices.Values(set.Rules))
+	for i := range set.Rules {
+		r := &set.Rules[i]
+		r.SubjectKinds = slices.Clone(r.SubjectKinds)
+		r.Conditions.Folders = slices.Clone(r.Conditions.Folders)
+		r.Conditions.Repos = slices.Clone(r.Conditions.Repos)
+		r.Conditions.Keywords = slices.Clone(r.Conditions.Keywords)
+		r.Conditions.Channels = slices.Clone(r.Conditions.Channels)
+		r.Conditions.ChannelRefs = slices.Clone(r.Conditions.ChannelRefs)
+	}
+	return set
+}
+
+// SameProjectRuleSpec compares the editable fields of two rules.
+func SameProjectRuleSpec(a, b assistantwire.ProjectRuleSpec) bool {
+	return a.Enabled == b.Enabled && a.ProjectID == b.ProjectID && a.Note == b.Note &&
+		slices.Equal(a.SubjectKinds, b.SubjectKinds) &&
+		slices.Equal(a.Conditions.Folders, b.Conditions.Folders) && slices.Equal(a.Conditions.Repos, b.Conditions.Repos) &&
+		slices.Equal(a.Conditions.Keywords, b.Conditions.Keywords) && slices.Equal(a.Conditions.Channels, b.Conditions.Channels) &&
+		slices.Equal(a.Conditions.ChannelRefs, b.Conditions.ChannelRefs)
+}
+
 // NextProjectRules gives both stores the same ordering, target checks and revision.
-func NextProjectRules(revision int64, rules []assistantwire.ProjectRule,
+func NextProjectRules(old assistantwire.ProjectRuleset, rules []assistantwire.ProjectRule,
 	exists func(assistantwire.ProjectID) bool,
 ) (assistantwire.ProjectRuleset, error) {
 	rules = slices.AppendSeq([]assistantwire.ProjectRule{}, slices.Values(rules))
@@ -93,7 +118,31 @@ func NextProjectRules(revision int64, rules []assistantwire.ProjectRule,
 			return assistantwire.ProjectRuleset{}, ErrProjectConflict
 		}
 	}
-	return assistantwire.ProjectRuleset{Revision: revision + 1, Rules: rules}, nil
+	if slices.EqualFunc(old.Rules, rules, func(a, b assistantwire.ProjectRule) bool {
+		return a.ID == b.ID && a.Priority == b.Priority && a.CreatedAt.Equal(b.CreatedAt) &&
+			a.UpdatedAt.Equal(b.UpdatedAt) && SameProjectRuleSpec(a.ProjectRuleSpec, b.ProjectRuleSpec)
+	}) {
+		return old, nil
+	}
+	return assistantwire.ProjectRuleset{Revision: old.Revision + 1, Rules: rules}, nil
+}
+
+// ProjectCheckoutRemote reads the last confirmed origin for a checkout.
+func (s ProjectStore) ProjectCheckoutRemote(ctx context.Context, machine, checkout string) (*string, error) {
+	var remote string
+	err := s.pool.QueryRow(ctx, `SELECT remote FROM project_checkout_remotes WHERE machine_id = $1 AND checkout = $2`, machine, checkout).Scan(&remote)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	return &remote, err
+}
+
+// RecordProjectCheckoutRemote saves the confirmed origin, including a confirmed missing origin.
+func (s ProjectStore) RecordProjectCheckoutRemote(ctx context.Context, machine, checkout, remote string) error {
+	_, err := s.pool.Exec(ctx, `INSERT INTO project_checkout_remotes (machine_id, checkout, remote) VALUES ($1, $2, $3)
+		ON CONFLICT (machine_id, checkout) DO UPDATE SET remote = EXCLUDED.remote
+		WHERE project_checkout_remotes.remote IS DISTINCT FROM EXCLUDED.remote`, machine, checkout, remote)
+	return err
 }
 
 func (s ProjectStore) RecordProjectSessions(ctx context.Context, attrs map[string]assistantwire.ProjectRuleAttributes) error {
@@ -129,9 +178,7 @@ func (s ProjectStore) ProjectSubjectIDs(ctx context.Context, kind, after string,
 	var source string
 	switch kind {
 	case "session":
-		source = `SELECT id FROM project_session_attributes WHERE id > $2
-			UNION SELECT ('[' || to_json(machine_id)::text || ',' || to_json(session_id)::text || ']') COLLATE "C"
-			FROM session_tree_nodes WHERE ('[' || to_json(machine_id)::text || ',' || to_json(session_id)::text || ']') COLLATE "C" > $2`
+		source = `SELECT id FROM project_session_attributes WHERE id > $2`
 	case "todo":
 		source = `SELECT id COLLATE "C" FROM todos WHERE id COLLATE "C" > $2`
 	case "inbox_item":
@@ -148,6 +195,19 @@ func (s ProjectStore) ProjectSubjectIDs(ctx context.Context, kind, after string,
 		return nil, err
 	}
 	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+// ProjectTreeSubjects pages the raw tree identities so the manager encodes them with ProjectSessionKey.
+func (s ProjectStore) ProjectTreeSubjects(ctx context.Context, after [2]string, limit int) ([][2]string, error) {
+	rows, err := s.pool.Query(ctx, `SELECT machine_id, session_id FROM session_tree_nodes
+		WHERE (machine_id, session_id) > ($1, $2) ORDER BY machine_id, session_id LIMIT $3`, after[0], after[1], limit)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (key [2]string, err error) {
+		err = row.Scan(&key[0], &key[1])
+		return
+	})
 }
 
 // AppendImportedProjectRules mirrors the SQL migration for a manager importing routing projects for the first time.
@@ -201,16 +261,32 @@ func (d *DB) ProjectInboxTodo(ctx context.Context, id, url string) (todo string,
 	return
 }
 
-// ProjectSessionTodo reads one unreleased session link, preferring the canonical computer.
-func (d *DB) ProjectSessionTodo(ctx context.Context, machines []string, session string) (todo string, err error) {
-	err = d.pool.QueryRow(ctx, `SELECT a.todo_id
-    FROM unnest($1::text[]) WITH ORDINALITY AS m(machine, position)
+// ProjectSessionTodos reads unreleased links for a batch of sessions, in the supplied machine order.
+func (d *DB) ProjectSessionTodos(ctx context.Context, keys map[[2]string][]string) (map[[2]string]string, error) {
+	var canonical, machines, sessions []string
+	for key, candidates := range keys {
+		for _, machine := range candidates {
+			canonical, machines, sessions = append(canonical, key[0]), append(machines, machine), append(sessions, key[1])
+		}
+	}
+	rows, err := d.pool.Query(ctx, `SELECT DISTINCT ON (m.canonical, m.session_id) m.canonical, m.session_id, a.todo_id
+    FROM unnest($1::text[], $2::text[], $3::text[]) WITH ORDINALITY AS m(canonical, machine, session_id, position)
     JOIN todo_agents a ON a.machine_id = m.machine
     JOIN todos t ON t.id = a.todo_id
-    WHERE a.session_id = $2 AND a.released_at IS NULL AND a.dismissed_at IS NULL AND t.done_at IS NULL
-    ORDER BY m.position LIMIT 1`, machines, session).Scan(&todo)
-	if errors.Is(err, pgx.ErrNoRows) {
-		err = nil
+    WHERE a.session_id = m.session_id AND a.released_at IS NULL AND a.dismissed_at IS NULL AND t.done_at IS NULL
+    ORDER BY m.canonical, m.session_id, m.position, a.todo_id`, canonical, machines, sessions)
+	if err != nil {
+		return nil, err
 	}
-	return
+	defer rows.Close()
+	out := make(map[[2]string]string)
+	for rows.Next() {
+		var key [2]string
+		var todo string
+		if err := rows.Scan(&key[0], &key[1], &todo); err != nil {
+			return nil, err
+		}
+		out[key] = todo
+	}
+	return out, rows.Err()
 }

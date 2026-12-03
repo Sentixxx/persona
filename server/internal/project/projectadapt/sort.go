@@ -1,6 +1,7 @@
 package projectadapt
 
 import (
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -70,7 +71,7 @@ func decodeRule(in *decoder, rule assistantwire.ProjectRule, status string) proj
 	conditions := rule.Conditions
 	terms := read(in, project.NewRuleConditions(in.folders(conditions.Folders),
 		in.tags(cleanValues(conditions.Repos, repositoryValue)), in.tags(conditions.Keywords),
-		in.tags(cleanValues(conditions.Channels, channelValue))))
+		in.tags(ruleChannels(conditions.Channels, conditions.ChannelRefs))))
 	key := project.NewRuleKey(read(in, project.ParseTag(string(rule.ID))), project.ParseRulePriority(rule.Priority))
 	kinds := make([]project.SubjectKind, 0, len(rule.SubjectKinds))
 	for _, kind := range rule.SubjectKinds {
@@ -84,7 +85,18 @@ func decodeRule(in *decoder, rule assistantwire.ProjectRule, status string) proj
 	return r.WithAvailability(project.ParseRuleEnabled(rule.Enabled), lifecycle)
 }
 
-func compileRules(rules []assistantwire.ProjectRule, projects []assistantwire.ProjectRecord) (project.Ruleset, error) {
+func ruleChannels(channels []string, refs []assistantwire.ExternalRef) []string {
+	values := cleanValues(channels, channelValue)
+	for _, ref := range refs {
+		// The distinct prefix keeps scoped references out of shorthand matching.
+		raw, _ := json.Marshal(ref)
+		values = append(values, "ref:"+string(raw))
+	}
+	return values
+}
+
+// CompileProjectRules prepares the ordered rules once for all subjects in a pass.
+func CompileProjectRules(rules []assistantwire.ProjectRule, projects []assistantwire.ProjectRecord) (project.Ruleset, error) {
 	statuses := make(map[assistantwire.ProjectID]string, len(projects))
 	for _, p := range projects {
 		statuses[p.ID] = p.Status
@@ -99,7 +111,7 @@ func compileRules(rules []assistantwire.ProjectRule, projects []assistantwire.Pr
 }
 
 func ValidateProjectRules(rules []assistantwire.ProjectRule) error {
-	_, err := compileRules(rules, nil)
+	_, err := CompileProjectRules(rules, nil)
 	return err
 }
 
@@ -107,10 +119,17 @@ func ValidateProjectRules(rules []assistantwire.ProjectRule) error {
 func EvaluateProjectRules(rules []assistantwire.ProjectRule, projects []assistantwire.ProjectRecord,
 	attrs assistantwire.ProjectRuleAttributes, home, real string, locked bool,
 ) (assistantwire.ProjectRuleTestResult, error) {
-	set, err := compileRules(rules, projects)
+	set, err := CompileProjectRules(rules, projects)
 	if err != nil {
 		return assistantwire.ProjectRuleTestResult{}, err
 	}
+	return EvaluateCompiledProjectRules(set, rules, attrs, home, real, locked)
+}
+
+// EvaluateCompiledProjectRules evaluates a subject against the rule pass's compiled ruleset.
+func EvaluateCompiledProjectRules(set project.Ruleset, rules []assistantwire.ProjectRule, attrs assistantwire.ProjectRuleAttributes,
+	home, real string, locked bool,
+) (assistantwire.ProjectRuleTestResult, error) {
 	var matching []assistantwire.ProjectFolder
 	if attrs.Folder != "" {
 		for _, rule := range rules {
@@ -128,7 +147,8 @@ func EvaluateProjectRules(rules []assistantwire.ProjectRule, projects []assistan
 	var in decoder
 	kind := read(&in, project.ParseSubjectKind(attrs.Kind))
 	a := project.NewRuleAttributes(kind, in.folders(matching), in.tags(nonempty(attrs.Repos, repositoryValue)),
-		in.tags(nonempty(attrs.Channels, channelValue))).WithText(read(&in, project.ParseDescription(attrs.Title)), read(&in, project.ParseDescription(attrs.Summary)))
+		in.tags(ruleChannels(nonempty(attrs.Channels, channelValue), attrs.ChannelRefs))).
+		WithText(read(&in, project.ParseDescription(attrs.Title)), read(&in, project.ParseDescription(attrs.Summary)))
 	if in.err != nil {
 		return assistantwire.ProjectRuleTestResult{}, in.err
 	}
@@ -182,7 +202,7 @@ func (w *conditionWriter) VisitCondition(name project.ConditionName) {
 }
 
 func ProjectRuleWarnings(rules []assistantwire.ProjectRule, projects []assistantwire.ProjectRecord) ([]assistantwire.ProjectRuleWarning, error) {
-	set, err := compileRules(rules, projects)
+	set, err := CompileProjectRules(rules, projects)
 	if err != nil {
 		return nil, err
 	}
@@ -223,11 +243,12 @@ func ApplySort(current *assistantwire.ProjectAssignment, proposed assistantwire.
 func EffectiveProject(own assistantwire.ProjectAssignment, ancestors []assistantwire.ProjectAssignment, todo assistantwire.ProjectAssignment) *assistantwire.ProjectEffective {
 	filing := func(a assistantwire.ProjectAssignment) project.Filing {
 		var in decoder
-		if a.State != "assigned" {
+		if a.State != "assigned" && a.State != "held_out" {
 			var empty project.Filing
 			return empty
 		}
-		return read(&in, project.NewFiling(project.StateAssigned(), in.optionalID(a.ProjectID)))
+		state := read(&in, project.ParseState(a.State))
+		return read(&in, project.NewFiling(state, in.optionalID(a.ProjectID)))
 	}
 	var w effectiveWriter
 	parents := make([]project.Filing, 0, len(ancestors))

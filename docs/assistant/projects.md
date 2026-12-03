@@ -47,36 +47,43 @@ Each populated condition must match. Within a condition, any listed value can ma
 | Condition | What the rule checks |
 | --- | --- |
 | Folder | A session's working folder on the named computer, or on any computer with `*`. Patterns use session routing's matching, including both names of a linked home directory. |
-| Repository | A session's repository root or saved Git remote, or a to-do's repository. SSH and HTTPS forms of the same remote match. |
+| Repository | A session's repository root or saved Git remote, or a to-do's repository. SSH and HTTPS forms of the same remote match. A failed lookup keeps the remote last seen for that checkout. A confirmed missing origin clears it. |
 | Keywords | Whole words or phrases in the item's title or summary, ignoring case. |
 | Source channel | An Inbox source or the item's own stored external reference, such as a GitHub repository or pull request, Feishu chat, mail sender, or subscription. |
 
 A locked owner or imported decision stays as recorded, including a hold-out. For unlocked items, the manager reads the
 item's own saved attributes and uses the first enabled rule that matches and targets an active Project. An assignment
 records source `rule`, the rule ID, and the conditions that matched. With no match, an existing unlocked filing becomes
-`unassigned`. An item with no filing stays without one. Repeating a decision preserves its timestamp and history.
+`unassigned`. An item with no filing stays without one. If the item has no saved attributes, the manager keeps its current
+filing until it can evaluate those attributes. Repeating a decision preserves its timestamp and history.
 
 Sorting runs in the background when sessions publish, to-dos change, and Inbox items are saved or triaged. Rule edits
-and Project status changes trigger a scan of unlocked subjects in batches. The owner can preview a rule decision using
+and Project status changes trigger a scan of unlocked subjects in batches. An identical rule update keeps the current
+ruleset revision and leaves the scan queue as it was. The owner can preview a rule decision using
 an existing item or sample attributes. The preview shows each rule checked through the first match. The conflicts view
 warns about inactive targets and rules whose matches are covered by an earlier enabled rule.
 
 ### Effective Projects
 
 A session uses its own assigned Project first. Otherwise, it uses the nearest ancestor with an assigned Project, then
-the filing of its linked to-do. An Inbox item can also use its linked to-do's Project. If several to-dos link to an
+the filing of its linked to-do. An owner hold-out keeps the item outside Projects and stops descendants from inheriting
+through it. An Inbox item can also use its linked to-do's Project when it has no filing or hold-out of its own. If several to-dos link to an
 Inbox item and it has no explicit to-do parent, the manager uses the first linked ID in lexical order. Effective
 Projects are resolved on read, so an ancestor or to-do can change the result immediately. The read reports whether the
-Project came from the item itself, an ancestor, or a to-do. The member and Unsorted lists continue to page stored filings.
+Project came from the item itself, an ancestor, or a to-do, or records that the item was held out. The member and
+Unsorted lists continue to page stored filings.
 
 Agents' web session views group by effective Project ID and put sessions without one under Unsorted. Session routing
 uses the effective Project's Master direction while that direction is active. It checks explicit owner direction
 filings first and continues to the remaining routing steps if the Project Master has ended.
 
-On upgrade, existing Projects' folder, repository, keyword, and external-reference lists become separate rules. The
-migration appends them after any existing rules, in descending legacy Project priority and then Project ID order,
-with the note `migrated from project signals`. The old signals remain readable for one release. The migration deletes
-stored `parent_inherit` and `todo_link` filings and records a history event for each.
+On upgrade, the manager migrates existing external Project bindings and Project signals in one transaction.
+Bindings become source-channel rules that retain their provider, account or GitHub instance, container, and item
+scope. The original binding records remain available to read. The migration places the binding rules before
+the migrated folder, repository, keyword, and external-reference rules. Folder rules apply to sessions, repository
+rules to sessions and to-dos, and keyword rules to to-dos and Inbox items. External references retain their saved
+scope. The old signals remain readable for one release. The migration deletes stored `parent_inherit` and `todo_link`
+filings and records a history event for each.
 
 ## Initial import
 

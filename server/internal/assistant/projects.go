@@ -85,10 +85,6 @@ func (s *Service) writeProject(w http.ResponseWriter, r *http.Request) {
 	}
 	p.CreatedAt = time.Now().UTC()
 	p.UpdatedAt = p.CreatedAt
-	if create && p.ID == "rules" {
-		writeProjectInputError(w, "project.invalid_id")
-		return
-	}
 	p, err := projectadapt.NormalizeProject(p)
 	if err != nil {
 		writeProjectInputError(w, err.Error())

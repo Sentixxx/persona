@@ -8,43 +8,48 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 )
 
-func cloneProjectRuleset(set assistantwire.ProjectRuleset) assistantwire.ProjectRuleset {
-	set.Revision = max(1, set.Revision)
-	set.Rules = slices.AppendSeq([]assistantwire.ProjectRule{}, slices.Values(set.Rules))
-	for i := range set.Rules {
-		r := &set.Rules[i]
-		r.SubjectKinds = slices.Clone(r.SubjectKinds)
-		r.Conditions.Folders = slices.Clone(r.Conditions.Folders)
-		r.Conditions.Repos = slices.Clone(r.Conditions.Repos)
-		r.Conditions.Keywords = slices.Clone(r.Conditions.Keywords)
-		r.Conditions.Channels = slices.Clone(r.Conditions.Channels)
-	}
-	return set
-}
-
 func (b *projectBook) ProjectRules(context.Context) (assistantwire.ProjectRuleset, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return cloneProjectRuleset(b.rules), nil
+	return db.CloneProjectRuleset(b.rules), nil
 }
 
 func (b *projectBook) ChangeProjectRules(_ context.Context, change func(assistantwire.ProjectRuleset) ([]assistantwire.ProjectRule, error)) (assistantwire.ProjectRuleset, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	old := cloneProjectRuleset(b.rules)
-	rules, err := change(old)
+	old := db.CloneProjectRuleset(b.rules)
+	rules, err := change(db.CloneProjectRuleset(old))
 	if err != nil {
 		return assistantwire.ProjectRuleset{}, err
 	}
-	saved, err := db.NextProjectRules(old.Revision, rules, func(id assistantwire.ProjectID) bool {
+	saved, err := db.NextProjectRules(old, rules, func(id assistantwire.ProjectID) bool {
 		_, found := b.projects[id]
 		return found
 	})
 	if err != nil {
 		return assistantwire.ProjectRuleset{}, err
 	}
-	b.rules = cloneProjectRuleset(saved)
+	b.rules = db.CloneProjectRuleset(saved)
 	return saved, nil
+}
+
+func (b *projectBook) ProjectCheckoutRemote(_ context.Context, machine, checkout string) (*string, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if remote, found := b.checkoutRemotes[[2]string{machine, checkout}]; found {
+		return &remote, nil
+	}
+	return nil, nil
+}
+
+func (b *projectBook) RecordProjectCheckoutRemote(_ context.Context, machine, checkout, remote string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.checkoutRemotes == nil {
+		b.checkoutRemotes = make(map[[2]string]string)
+	}
+	b.checkoutRemotes[[2]string{machine, checkout}] = remote
+	return nil
 }
 
 func (b *projectBook) RecordProjectSessions(_ context.Context, attrs map[string]assistantwire.ProjectRuleAttributes) error {
@@ -56,6 +61,7 @@ func (b *projectBook) RecordProjectSessions(_ context.Context, attrs map[string]
 	for id, attr := range attrs {
 		attr.Repos = slices.Clone(attr.Repos)
 		attr.Channels = slices.Clone(attr.Channels)
+		attr.ChannelRefs = slices.Clone(attr.ChannelRefs)
 		b.sessionAttrs[id] = attr
 	}
 	return nil
@@ -68,6 +74,7 @@ func (b *projectBook) ProjectSessionAttributes(_ context.Context, ids []string) 
 		if attrs, found := b.sessionAttrs[id]; found {
 			attrs.Repos = slices.Clone(attrs.Repos)
 			attrs.Channels = slices.Clone(attrs.Channels)
+			attrs.ChannelRefs = slices.Clone(attrs.ChannelRefs)
 			return attrs, nil
 		}
 	}
