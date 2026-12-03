@@ -1,4 +1,6 @@
 {
+  "manager_needs_device": "请先为此项目负责人分配一台电脑，再打开会话。",
+  "manager_bound": "此负责人已绑定到项目，只能在对应项目中管理。",
   "use_project_route": "请在项目设置中更新此节点。",
   "outside_session_scope": "该会话不在你的项目子树中。",
   "use_tree_spawn": "请使用 tree_spawn 在此项目中启动工作。",

@@ -155,6 +155,9 @@ var errNoOffer = errors.New("no direction is offered for this conversation: make
 // knowledge-base project), or a new project named newProject, or none; title, when given, names it unless the owner
 // named it already. The record says by "user"; leader.changed follows (directionsSync).
 func (s *Service) makeDirection(ctx context.Context, id, project, newProject, title string) (*leaderView, error) {
+	if err := s.refuseBoundProjectManager(ctx, id); err != nil {
+		return nil, err
+	}
 	cfg := s.settings(ctx)
 	if id == cfg.Main {
 		return nil, errors.New("the main conversation supervises already: a direction is a side conversation")
@@ -255,6 +258,9 @@ func (s *Service) makeDirection(ctx context.Context, id, project, newProject, ti
 // (handBackDirectionTasks), nothing is closed or deleted. Pinning it again does not take them back. One that is no
 // leader is a no-op.
 func (s *Service) endDirection(ctx context.Context, id string) (bool, error) {
+	if err := s.refuseBoundProjectManager(ctx, id); err != nil {
+		return false, err
+	}
 	cfg := s.settings(ctx)
 	if !slices.Contains(cfg.Leaders, id) {
 		return false, nil

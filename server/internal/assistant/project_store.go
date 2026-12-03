@@ -3,6 +3,7 @@ package assistant
 import (
 	"cmp"
 	"context"
+	"errors"
 	"maps"
 	"slices"
 	"sync"
@@ -10,11 +11,18 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessiontree"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 type projectStore interface {
 	InitializeProjectTree(context.Context, string, string) error
+	ProjectTreeRoot(context.Context) (sessiontree.NodeKey, error)
+	UnsortedProjectManager(context.Context) (string, error)
+	SaveProjectRouting(context.Context, string, string, any, bool,
+		func([]assistantwire.ProjectRecord, assistantwire.ProjectRuleset) ([]assistantwire.ProjectRecord, []assistantwire.ProjectRule, error),
+	) error
 	ProjectRules(context.Context) (assistantwire.ProjectRuleset, error)
 	ChangeProjectRules(context.Context, func(assistantwire.ProjectRuleset) ([]assistantwire.ProjectRule, error)) (assistantwire.ProjectRuleset, error)
 	RecordProjectSessions(context.Context, map[string]assistantwire.ProjectRuleAttributes) error
@@ -47,6 +55,7 @@ func (s *Service) projectStore() projectStore {
 type projectBook struct {
 	tree            *sessionTreeBook
 	root            sessiontree.NodeKey
+	unsortedManager string
 	rules           assistantwire.ProjectRuleset
 	sessionAttrs    map[string]assistantwire.ProjectRuleAttributes
 	checkoutRemotes map[[2]string]string
@@ -105,11 +114,17 @@ func (b *projectBook) createLocked(p assistantwire.ProjectRecord) (assistantwire
 	if b.projects == nil {
 		b.projects = make(map[assistantwire.ProjectID]assistantwire.ProjectRecord)
 	}
+	for _, existing := range b.projects {
+		if p.MasterDirectionID != "" && p.MasterDirectionID == existing.MasterDirectionID {
+			return assistantwire.ProjectRecord{}, db.ErrProjectManagerBound
+		}
+	}
 	key, err := b.createProjectNodeLocked(p)
 	if err != nil {
 		return assistantwire.ProjectRecord{}, err
 	}
 	p.NodeKey = key
+	p.MasterDirectionID = cmp.Or(p.MasterDirectionID, wireids.ConversationID(projectNodeKey(key).SessionID))
 	p.Revision, p.UpdatedAt = 1, p.CreatedAt
 	b.projects[p.ID] = cloneProject(p)
 	return cloneProject(p), nil
@@ -128,6 +143,10 @@ func (b *projectBook) UpdateProject(_ context.Context, p assistantwire.ProjectRe
 	if err := db.ValidateProjectLinks(p, b.projects); err != nil {
 		return assistantwire.ProjectRecord{}, err
 	}
+	if p.MasterDirectionID != "" && p.MasterDirectionID != old.MasterDirectionID {
+		return assistantwire.ProjectRecord{}, db.ErrProjectManagerBound
+	}
+	p.MasterDirectionID = old.MasterDirectionID
 	p.NodeKey = old.NodeKey
 	if err := b.updateProjectNodeLocked(p); err != nil {
 		return assistantwire.ProjectRecord{}, err
@@ -143,6 +162,8 @@ func (b *projectBook) UpdateProject(_ context.Context, p assistantwire.ProjectRe
 
 func cloneProject(p assistantwire.ProjectRecord) assistantwire.ProjectRecord {
 	p.Aliases = slices.Clone(p.Aliases)
+	p.EscalationTargets = slices.Clone(p.EscalationTargets)
+	p.ReportTo = slices.Clone(p.ReportTo)
 	p.Signals.Folders = slices.Clone(p.Signals.Folders)
 	p.Signals.Repos = slices.Clone(p.Signals.Repos)
 	p.Signals.ExternalRefs = slices.Clone(p.Signals.ExternalRefs)
@@ -156,6 +177,10 @@ func (b *projectBook) GetProjectAssignment(_ context.Context, subject db.Project
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	subject, err := b.resolveFilingSubjectLocked(subject)
+	if err != nil {
+		return assistantwire.ProjectAssignment{}, err
+	}
 	winner, losers := b.projectSubjectRows(subject)
 	current := b.reconcileProjectSubject(subject, winner, losers)
 	if current.SubjectID == "" {
@@ -196,6 +221,11 @@ func (b *projectBook) AssignProject(_ context.Context, filing db.ProjectFiling, 
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	subject, err := b.resolveFilingSubjectLocked(subject)
+	if err != nil {
+		return assistantwire.ProjectAssignmentChange{}, err
+	}
+	proposed = subject.Bind(proposed)
 	winner, losers := b.projectSubjectRows(subject)
 	var old *assistantwire.ProjectAssignment
 	if winner.SubjectID != "" {
@@ -212,6 +242,10 @@ func (b *projectBook) AssignProject(_ context.Context, filing db.ProjectFiling, 
 	if err != nil {
 		return next, err
 	}
+	if winner.PendingMove && proposed.Source == "user" {
+		next.Changed = true
+		next.Assignment.PendingMove = false
+	}
 	if next.Changed && next.Assignment.ProjectID != "" {
 		p, exists := b.projects[next.Assignment.ProjectID]
 		if !exists {
@@ -222,7 +256,6 @@ func (b *projectBook) AssignProject(_ context.Context, filing db.ProjectFiling, 
 		}
 	}
 	if next.Changed {
-		next.Assignment.NodeKey = winner.NodeKey
 		key, err := b.attachProjectSubjectLocked(subject, next.Assignment, winner.ProjectID)
 		if err != nil {
 			return assistantwire.ProjectAssignmentChange{}, err
@@ -251,6 +284,19 @@ func (b *projectBook) projectSubjectRows(subject db.ProjectSubject) (assistantwi
 	var suppressed []assistantwire.ProjectAssignment
 	for _, id := range ids {
 		if a, ok := b.assignments[[2]string{kind, id}]; ok {
+			if db.SuppressedImport(a, removal) {
+				suppressed = append(suppressed, a)
+			} else {
+				rows = append(rows, a)
+			}
+		}
+	}
+	if key := subject.SessionNode(); kind == "session" && key.SessionID != "" {
+		ref := string(proto.SessionEntityRef(key.MachineID, key.SessionID))
+		for index, a := range b.assignments {
+			if index[0] != kind || a.NodeKey != ref || slices.Contains(ids, index[1]) {
+				continue
+			}
 			if db.SuppressedImport(a, removal) {
 				suppressed = append(suppressed, a)
 			} else {
@@ -323,16 +369,31 @@ func (b *projectBook) ImportProjects(_ context.Context, marker string, plan db.P
 	defer tree.mu.Unlock()
 	staged := projectBook{root: b.root, tree: &sessionTreeBook{nodes: maps.Clone(tree.nodes)}, projects: maps.Clone(b.projects), assignments: maps.Clone(b.assignments), removals: storedRemovals}
 	inserted := make([]assistantwire.ProjectRecord, 0, len(projects))
+	bound := make(map[wireids.ConversationID]bool, len(staged.projects))
+	for _, p := range staged.projects {
+		bound[p.MasterDirectionID] = true
+	}
 	for _, p := range projects {
+		legacyMaster := p.MasterDirectionID
+		if bound[legacyMaster] {
+			p.MasterDirectionID = ""
+		}
 		saved, err := staged.createLocked(p)
 		if err != nil {
 			return err
 		}
+		bound[saved.MasterDirectionID] = true
+		// Filing import must still see ambiguous legacy directions.
+		saved.MasterDirectionID = legacyMaster
 		inserted = append(inserted, saved)
 	}
 	for _, filing := range filings(inserted) {
 		subject, a := filing.Subject(), filing.Assignment()
 		if err := db.ValidateProjectImportAssignment(a); err != nil {
+			return err
+		}
+		subject, err := staged.resolveFilingSubjectLocked(subject)
+		if err != nil {
 			return err
 		}
 		winner, losers := staged.projectSubjectRows(subject)
@@ -345,7 +406,15 @@ func (b *projectBook) ImportProjects(_ context.Context, marker string, plan db.P
 		}
 		key, err := staged.attachProjectSubjectLocked(subject, a, "")
 		if err != nil {
-			return err
+			kind, _ := subject.Canonical()
+			if kind != "session" || !errors.Is(err, sessiontree.ErrMaxDepthExceeded) && !errors.Is(err, db.ErrProjectSubject) {
+				return err
+			}
+			a.PendingMove = true
+			nodeKey := subject.SessionNode()
+			if n, ok := staged.tree.nodes[nodeKey]; ok && !sessiontree.IsProjectSessionID(n.SessionID) && nodeKey != staged.root {
+				key = string(n.EntityRef())
+			}
 		}
 		a.NodeKey = key
 		staged.recordLocked(subject, a, "", "import")
@@ -369,14 +438,33 @@ func (b *projectBook) ImportProjects(_ context.Context, marker string, plan db.P
 func (b *projectBook) SessionProjectAssignments(_ context.Context, ids []string) (map[string]assistantwire.ProjectAssignment, map[string]time.Time, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	tree := b.tree
+	if tree != nil {
+		tree.mu.Lock()
+		defer tree.mu.Unlock()
+	}
 	assignments := make(map[string]assistantwire.ProjectAssignment)
 	removals := make(map[string]time.Time)
 	for _, id := range ids {
+		subject, err := db.ResolveProjectSubject("session", id, nil)
+		if err != nil {
+			continue
+		}
+		if tree != nil {
+			subject, err = resolveMemoryFilingSubject(tree, subject)
+			if err != nil {
+				return nil, nil, err
+			}
+		}
 		if a, ok := b.assignments[[2]string{"session", id}]; ok {
 			assignments[id] = a
+		} else if winner, _ := b.projectSubjectRows(subject); winner.SubjectID != "" {
+			assignments[id] = winner
 		}
-		if at, ok := b.removals[id]; ok {
-			removals[id] = at
+		for _, key := range subject.StorageIDs() {
+			if at := b.removals[key]; at.After(removals[id]) {
+				removals[id] = at
+			}
 		}
 	}
 	return assignments, removals, nil

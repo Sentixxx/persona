@@ -1,6 +1,10 @@
 package sessiontree
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/nwverse/persona/server/internal/proto"
+)
 
 // IsProjectSessionID identifies the namespace reserved for durable project nodes.
 func IsProjectSessionID(id string) bool {
@@ -21,4 +25,34 @@ func NearestProject(start NodeKey, parents map[NodeKey]NodeKey, projects, heldOu
 		seen[key] = true
 	}
 	return NodeKey{}, false
+}
+
+// ResolveNode prefers a durable identity across known machine aliases before trying live handles.
+func ResolveNode(keys []NodeKey, lookup func(NodeKey, bool) (*proto.SessionTreeNode, error)) (*proto.SessionTreeNode, error) {
+	for _, byHandle := range [...]bool{false, true} {
+		for _, key := range keys {
+			if key.MachineID == "" || key.SessionID == "" {
+				continue
+			}
+			if node, err := lookup(key, byHandle); node != nil || err != nil {
+				return node, err
+			}
+		}
+	}
+	return nil, nil
+}
+
+// RuntimeMachine locates a node's process. A dormant project registered before
+// Main was placed can use Main's computer while keeping its durable address.
+func RuntimeMachine(node proto.SessionTreeNode) string {
+	if node.RuntimeMachine != "" {
+		return node.RuntimeMachine.String()
+	}
+	if IsProjectSessionID(node.SessionID) && node.MachineID == "assistant" {
+		if node.RootMachineID == "assistant" {
+			return ""
+		}
+		return node.RootMachineID
+	}
+	return node.MachineID
 }

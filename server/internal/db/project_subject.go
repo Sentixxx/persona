@@ -9,6 +9,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
 var ErrProjectSubject = errors.New("invalid project subject")
@@ -16,9 +18,11 @@ var ErrProjectSubject = errors.New("invalid project subject")
 // ProjectSubject holds a validated canonical key and the keys that can precede it.
 // Use ResolveProjectSubject to construct it before entering a store transaction.
 type ProjectSubject struct {
-	kind string
-	id   assistantwire.ProjectSubjectID
-	ids  []string
+	kind     string
+	id       assistantwire.ProjectSubjectID
+	ids      []string
+	node     sessiontree.NodeKey
+	resolved bool
 }
 
 // ResolveProjectSubject resolves a session's machine and its known aliases.
@@ -54,6 +58,68 @@ func ResolveProjectSubject(kind, id string, resolveMachine func(string) (string,
 	}
 	slices.Sort(ids)
 	return ProjectSubject{kind: kind, id: assistantwire.ProjectSubjectID(canonical), ids: slices.Compact(ids)}, nil
+}
+
+// ResolveSession finds the durable node before callers lock or read a filing.
+// The original and verified alias keys remain available for older decisions and removals.
+func (s ProjectSubject) ResolveSession(lookup func(sessiontree.NodeKey, bool) (*proto.SessionTreeNode, error)) (ProjectSubject, error) {
+	if s.kind != "session" {
+		return s, nil
+	}
+	var canonical [2]string
+	if err := json.Unmarshal([]byte(s.id), &canonical); err != nil {
+		return s, err
+	}
+	keys := []sessiontree.NodeKey{{MachineID: strings.TrimSpace(canonical[0]), SessionID: strings.TrimSpace(canonical[1])}}
+	for _, id := range s.ids {
+		var ref [2]string
+		if err := json.Unmarshal([]byte(id), &ref); err != nil {
+			return s, err
+		}
+		key := sessiontree.NodeKey{MachineID: strings.TrimSpace(ref[0]), SessionID: strings.TrimSpace(ref[1])}
+		if !slices.Contains(keys, key) {
+			keys = append(keys, key)
+		}
+	}
+	node, err := sessiontree.ResolveNode(keys, lookup)
+	if err != nil {
+		return s, err
+	}
+	s.ids = slices.Clone(s.ids)
+	s.resolved = true
+	s.node = keys[0]
+	if node != nil {
+		s.node = sessiontree.KeyOf(*node)
+	}
+	for _, key := range keys {
+		for _, sid := range [...]string{key.SessionID, s.node.SessionID} {
+			if id := ProjectSessionKey(key.MachineID, sid); validProjectSubjectID(id) {
+				s.ids = append(s.ids, id)
+			}
+		}
+		if node != nil && node.ResumeHandle != "" {
+			if id := ProjectSessionKey(key.MachineID, node.ResumeHandle); validProjectSubjectID(id) {
+				s.ids = append(s.ids, id)
+			}
+		}
+	}
+	if id := ProjectSessionKey(keys[0].MachineID, s.node.SessionID); validProjectSubjectID(id) {
+		s.id = assistantwire.ProjectSubjectID(id)
+	}
+	slices.Sort(s.ids)
+	s.ids = slices.Compact(s.ids)
+	return s, nil
+}
+
+// SessionNode is the resolved durable key, or the key to register for an unseen session.
+func (s ProjectSubject) SessionNode() sessiontree.NodeKey { return s.node }
+
+// ValidFilingNodeKey mirrors the storage limits for legacy sessions before a node insert.
+func ValidFilingNodeKey(key sessiontree.NodeKey) bool {
+	return utf8.RuneCountInString(key.MachineID) >= 1 && utf8.RuneCountInString(key.MachineID) <= 128 &&
+		utf8.RuneCountInString(key.SessionID) >= 1 && utf8.RuneCountInString(key.SessionID) <= 256 &&
+		!strings.ContainsRune(key.MachineID, 0) && !strings.ContainsRune(key.SessionID, 0) &&
+		!sessiontree.IsProjectSessionID(key.SessionID)
 }
 
 // ProjectSessionKey encodes the persisted session identity used by both stores.
@@ -177,4 +243,20 @@ func projectFilingRank(a assistantwire.ProjectAssignment) int {
 		return 2
 	}
 	return 1
+}
+
+// FilingAfterReparent records a move across project boundaries. A generic move
+// creates an unlocked decision and leaves owner and imported locks intact.
+func FilingAfterReparent(current assistantwire.ProjectAssignment, before, target assistantwire.ProjectID, now time.Time) (assistantwire.ProjectAssignment, bool, error) {
+	if before == target {
+		return current, false, nil
+	}
+	if current.Locked {
+		return current, false, sessiontree.ErrInvalidState
+	}
+	state := "unassigned"
+	if target != "" {
+		state = "assigned"
+	}
+	return assistantwire.ProjectAssignment{State: state, Source: "explicit_binding", ProjectID: target, UpdatedAt: now}, true, nil
 }

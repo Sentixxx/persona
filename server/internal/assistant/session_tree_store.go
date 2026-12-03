@@ -2,6 +2,7 @@ package assistant
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"time"
 
@@ -14,7 +15,7 @@ import (
 func (b *sessionTreeBook) machineLiveCountLocked(machine string) int {
 	count := 0
 	for _, n := range b.nodes {
-		if n.MachineID == machine && n.Depth > 0 && n.ResumeHandle != "" && (!n.Hibernated || n.Hibernating) {
+		if sessiontree.RuntimeMachine(n) == machine && n.Depth > 0 && n.ResumeHandle != "" && (!n.Hibernated || n.Hibernating) {
 			count++
 		}
 	}
@@ -24,12 +25,18 @@ func (b *sessionTreeBook) machineLiveCountLocked(machine string) int {
 func (b *sessionTreeBook) SessionTreeGetByHandle(_ context.Context, machine, handle string) (*proto.SessionTreeNode, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	return b.nodeByHandleLocked(machine, handle), nil
+}
+
+func (b *sessionTreeBook) nodeByHandleLocked(machine, handle string) *proto.SessionTreeNode {
+	var latest *proto.SessionTreeNode
 	for _, n := range b.nodes {
-		if n.MachineID == machine && n.ResumeHandle == handle && handle != "" {
-			return &n, nil
+		if (n.MachineID == machine || sessiontree.RuntimeMachine(n) == machine) && n.ResumeHandle == handle && handle != "" &&
+			(latest == nil || n.UpdatedAt.After(latest.UpdatedAt) || n.UpdatedAt.Equal(latest.UpdatedAt) && n.SessionID < latest.SessionID) {
+			latest = &n
 		}
 	}
-	return nil, nil
+	return latest
 }
 
 func (b *sessionTreeBook) SessionTreeObserveRegisteredSessions(_ context.Context, machine string, live []string) error {
@@ -54,13 +61,16 @@ func (b *sessionTreeBook) SessionTreeClaimResume(_ context.Context, node proto.S
 	if err := sessiontree.CheckResume(cur, node.UpdatedAt); err != nil {
 		return proto.SessionTreeNode{}, err
 	}
-	if cur.Depth > 0 && b.machineLiveCountLocked(cur.MachineID) >= cap {
+	if cur.Depth > 0 && b.machineLiveCountLocked(sessiontree.RuntimeMachine(cur)) >= cap {
 		return proto.SessionTreeNode{}, sessiontree.ErrMachineLiveCapExceeded
 	}
 	if err := sessiontree.CheckResumeBudget(b.listByRootLocked(cur.RootMachineID, cur.RootSessionID), cur); err != nil {
 		return proto.SessionTreeNode{}, err
 	}
 	cur.Hibernated, cur.Hibernating, cur.UpdatedAt = false, true, time.Now().UTC()
+	if cur.Kind == proto.SessionTreeKindProject {
+		cur.RuntimeMachine = wireids.MachineID(sessiontree.RuntimeMachine(cur))
+	}
 	if len(launch) != 0 {
 		res := launch[0]
 		if cur.Kind != proto.SessionTreeKindProject || cur.ResumeHandle != "" {
@@ -96,13 +106,16 @@ func (b *sessionTreeBook) SessionTreeLaunches(_ context.Context, operationID ass
 	return out, nil
 }
 
-func (b *sessionTreeBook) SessionTreeDispatchLaunch(_ context.Context, op assistantwire.SessionTreeLaunchOperation, expected time.Time, ws proto.SessionWorkspaceBinding) error {
+func (b *sessionTreeBook) SessionTreeDispatchLaunch(_ context.Context, op assistantwire.SessionTreeLaunchOperation, expected time.Time, ws proto.SessionWorkspaceBinding, params ...json.RawMessage) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	stored := b.launches[op.OperationID]
 	n := b.nodes[sessiontree.NodeKey{MachineID: op.MachineID.String(), SessionID: op.SessionID.String()}]
 	if stored.Phase != assistantwire.SessionTreeLaunchReserved || n.State.Terminal() || sessiontree.CheckRuntimeVersion(n, expected) != nil {
 		return sessiontree.ErrInvalidState
+	}
+	if len(params) != 0 {
+		stored.StartParams = params[0]
 	}
 	stored.Phase = assistantwire.SessionTreeLaunchDispatched
 	b.launches[op.OperationID] = stored
@@ -134,9 +147,10 @@ func (b *sessionTreeBook) SessionTreeFinishLaunch(_ context.Context, op assistan
 			}
 		}
 	} else if !n.State.Terminal() {
-		b.putBriefLocked(n.MachineID, handle, n.SessionID, b.launchBriefs[op.OperationID])
+		b.putBriefLocked(sessiontree.RuntimeMachine(n), handle, n.SessionID, b.launchBriefs[op.OperationID])
 	}
 	delete(b.launchBriefs, op.OperationID)
+	stored.StartParams = nil
 	b.launches[op.OperationID] = stored
 	n.ResumeHandle, n.LastError, n.UpdatedAt = handle, failure, time.Now().UTC()
 	b.nodes[sessiontree.NodeKey{MachineID: op.MachineID.String(), SessionID: op.SessionID.String()}] = n

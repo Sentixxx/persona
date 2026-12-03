@@ -16,14 +16,16 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessiontree"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 var (
-	ErrProjectNotFound   = errors.New("project not found")
-	ErrProjectConflict   = errors.New("project revision or ID conflict")
-	ErrProjectLimit      = errors.New("project limit reached")
-	ErrProjectLinkTarget = errors.New("project link target does not exist")
-	ErrProjectLinkCycle  = errors.New("project links form a cycle")
+	ErrProjectManagerBound = errors.New("project manager is bound")
+	ErrProjectNotFound     = errors.New("project not found")
+	ErrProjectConflict     = errors.New("project revision or ID conflict")
+	ErrProjectLimit        = errors.New("project limit reached")
+	ErrProjectLinkTarget   = errors.New("project link target does not exist")
+	ErrProjectLinkCycle    = errors.New("project links form a cycle")
 )
 
 // ProjectStore persists a single manager's Projects and assignment history.
@@ -32,14 +34,15 @@ type ProjectStore struct{ pool *guardedPool }
 // Projects uses the manager's existing pool.
 func (d *DB) Projects() ProjectStore { return ProjectStore{pool: d.pool} }
 
-const projectColumns = `id, definition, revision, created_at, updated_at, node_machine, node_session`
+const projectColumns = `id, definition, revision, created_at, updated_at, node_machine, node_session, pending_parent_id, manager_direction_id`
 
 func scanProject(row interface{ Scan(...any) error }) (assistantwire.ProjectRecord, error) {
 	var p assistantwire.ProjectRecord
 	var raw []byte
 	var id assistantwire.ProjectID
 	var machine, session string
-	if err := row.Scan(&id, &raw, &p.Revision, &p.CreatedAt, &p.UpdatedAt, &machine, &session); err != nil {
+	var manager wireids.ConversationID
+	if err := row.Scan(&id, &raw, &p.Revision, &p.CreatedAt, &p.UpdatedAt, &machine, &session, &p.PendingParentID, &manager); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			err = ErrProjectNotFound
 		}
@@ -49,6 +52,9 @@ func scanProject(row interface{ Scan(...any) error }) (assistantwire.ProjectReco
 		return p, err
 	}
 	p.ID = id
+	if manager != "" {
+		p.MasterDirectionID = manager
+	}
 	p.NodeKey = string(proto.SessionEntityRef(machine, session))
 	return p, nil
 }
@@ -134,42 +140,57 @@ func insertProject(ctx context.Context, tx pgx.Tx, p assistantwire.ProjectRecord
 
 // UpdateProject replaces the definition only if its revision still matches the supplied revision.
 func (s ProjectStore) UpdateProject(ctx context.Context, p assistantwire.ProjectRecord) (saved assistantwire.ProjectRecord, err error) {
-	definition, err := json.Marshal(p.ProjectSpec)
-	if err != nil {
-		return assistantwire.ProjectRecord{}, err
-	}
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		if err := lockProjectsForWrite(ctx, tx); err != nil {
 			return err
 		}
-		var err error
-		saved, err = scanProject(tx.QueryRow(ctx, `UPDATE session_tree_projects SET definition = $2, revision = revision + 1,
-			updated_at = GREATEST(updated_at, $3) WHERE id = $1 AND revision = $4 RETURNING `+projectColumns,
-			p.ID, definition, p.UpdatedAt, p.Revision))
-		if errors.Is(err, ErrProjectNotFound) {
-			if _, readErr := scanProject(tx.QueryRow(ctx, `SELECT `+projectColumns+` FROM session_tree_projects WHERE id = $1`, p.ID)); readErr != nil {
-				return readErr
-			}
-			return ErrProjectConflict
-		}
-		if err != nil {
-			return err
-		}
-		if err := checkProjectLinks(ctx, tx, saved); err != nil {
-			return err
-		}
-		parent, err := projectParentTx(ctx, tx, saved.ParentID)
-		if err != nil {
-			return err
-		}
-		key := projectNodeKey(saved.NodeKey)
-		if _, err := reparentSessionTreeTx(ctx, tx, key, parent); err != nil {
-			return err
-		}
-		_, err = tx.Exec(ctx, `UPDATE session_tree_nodes SET title=$3, description=$4, default_pool=$5, instructions=$6
-			WHERE machine_id=$1 AND session_id=$2`, key.MachineID, key.SessionID, p.Name, p.Description, p.DefaultPool, p.Scope)
+		saved, err = updateProjectTx(ctx, tx, p)
 		return err
 	})
+	return saved, err
+}
+
+func updateProjectTx(ctx context.Context, tx pgx.Tx, p assistantwire.ProjectRecord) (saved assistantwire.ProjectRecord, err error) {
+	definition, err := json.Marshal(p.ProjectSpec)
+	if err != nil {
+		return saved, err
+	}
+	var bound wireids.ConversationID
+	if err := tx.QueryRow(ctx, `SELECT manager_direction_id FROM session_tree_projects WHERE id=$1`, p.ID).Scan(&bound); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return saved, ErrProjectNotFound
+		}
+		return saved, err
+	}
+	if p.MasterDirectionID != "" && p.MasterDirectionID != bound {
+		return saved, ErrProjectManagerBound
+	}
+	saved, err = scanProject(tx.QueryRow(ctx, `UPDATE session_tree_projects SET definition = $2, revision = revision + 1,
+ pending_parent_id = CASE WHEN COALESCE(definition->>'parent_id', '') = COALESCE($2::jsonb->>'parent_id', '') THEN pending_parent_id ELSE '' END,
+			updated_at = GREATEST(updated_at, $3) WHERE id = $1 AND revision = $4 RETURNING `+projectColumns,
+		p.ID, definition, p.UpdatedAt, p.Revision))
+	if errors.Is(err, ErrProjectNotFound) {
+		if _, readErr := scanProject(tx.QueryRow(ctx, `SELECT `+projectColumns+` FROM session_tree_projects WHERE id = $1`, p.ID)); readErr != nil {
+			return saved, readErr
+		}
+		return saved, ErrProjectConflict
+	}
+	if err != nil {
+		return saved, err
+	}
+	if err := checkProjectLinks(ctx, tx, saved); err != nil {
+		return saved, err
+	}
+	parent, err := projectParentTx(ctx, tx, saved.ParentID)
+	if err != nil {
+		return saved, err
+	}
+	key := projectNodeKey(saved.NodeKey)
+	if _, err := reparentSessionTreeTx(ctx, tx, key, parent); err != nil {
+		return saved, err
+	}
+	_, err = tx.Exec(ctx, `UPDATE session_tree_nodes SET title=$3, description=$4, default_pool=$5, instructions=$6
+			WHERE machine_id=$1 AND session_id=$2`, key.MachineID, key.SessionID, p.Name, p.Description, p.DefaultPool, p.Scope)
 	return saved, err
 }
 
@@ -222,14 +243,16 @@ func ValidateProjectLinks(p assistantwire.ProjectRecord, projects map[assistantw
 	return visit(p)
 }
 
-const projectAssignmentColumns = `subject_kind, subject_id, COALESCE(project_id, ''), state, source, locked, confidence, reason, updated_at, candidates, node_machine, node_session`
+const projectAssignmentColumns = `subject_kind, subject_id, COALESCE(project_id, ''), state, source, locked, confidence, reason, updated_at, candidates, COALESCE(node_machine, ''), COALESCE(node_session, ''), pending_move`
 const selectProjectAssignment = `SELECT ` + projectAssignmentColumns + ` FROM session_tree_attachments WHERE subject_kind = $1 AND subject_id = $2`
 
 func scanProjectAssignment(row interface{ Scan(...any) error }) (assistantwire.ProjectAssignment, error) {
 	var a assistantwire.ProjectAssignment
 	var key sessiontree.NodeKey
-	err := row.Scan(&a.SubjectKind, &a.SubjectID, &a.ProjectID, &a.State, &a.Source, &a.Locked, &a.Confidence, &a.Reason, &a.UpdatedAt, &a.Candidates, &key.MachineID, &key.SessionID)
-	a.NodeKey = string(proto.SessionEntityRef(key.MachineID, key.SessionID))
+	err := row.Scan(&a.SubjectKind, &a.SubjectID, &a.ProjectID, &a.State, &a.Source, &a.Locked, &a.Confidence, &a.Reason, &a.UpdatedAt, &a.Candidates, &key.MachineID, &key.SessionID, &a.PendingMove)
+	if key.SessionID != "" {
+		a.NodeKey = string(proto.SessionEntityRef(key.MachineID, key.SessionID))
+	}
 	return a, err
 }
 
@@ -238,17 +261,22 @@ func (s ProjectStore) GetProjectAssignment(ctx context.Context, subject ProjectS
 	if subject.id == "" {
 		return a, ErrProjectSubject
 	}
-	if len(subject.ids) == 1 {
+	if subject.kind != "session" {
 		a, err = scanProjectAssignment(s.pool.QueryRow(ctx, selectProjectAssignment, subject.kind, subject.id))
 		if errors.Is(err, pgx.ErrNoRows) {
-			return a, ErrProjectNotFound
+			err = ErrProjectNotFound
 		}
-		if err != nil || a.Source != "import" || subject.kind != "session" {
-			return a, err
-		}
+		return a, err
 	}
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		if err := lockProjectSubjects(ctx, tx, subject.lockKeys()); err != nil {
+		if err := lockProjectsForWrite(ctx, tx); err != nil {
+			return err
+		}
+		subject, err = resolveProjectSubjectTx(ctx, tx, subject)
+		if err != nil {
+			return err
+		}
+		if err := lockProjectSubjects(ctx, tx, subject); err != nil {
 			return err
 		}
 		a, err = reconcileProjectSubject(ctx, tx, subject)
@@ -308,7 +336,15 @@ func (s ProjectStore) AssignProject(ctx context.Context, filing ProjectFiling, a
 				return err
 			}
 		}
-		if err := lockProjectSubjects(ctx, tx, subject.lockKeys()); err != nil {
+		if err := lockProjectsForWrite(ctx, tx); err != nil {
+			return err
+		}
+		subject, err := resolveProjectSubjectTx(ctx, tx, subject)
+		if err != nil {
+			return err
+		}
+		proposed := subject.Bind(proposed)
+		if err := lockProjectSubjects(ctx, tx, subject); err != nil {
 			return err
 		}
 		current, err := reconcileProjectSubject(ctx, tx, subject)
@@ -324,7 +360,7 @@ func (s ProjectStore) AssignProject(ctx context.Context, filing ProjectFiling, a
 			return err
 		}
 		saved, err = decide(old, proposed)
-		if err != nil || !saved.Changed {
+		if err != nil || !saved.Changed && !(current.PendingMove && proposed.Source == "user") {
 			return err
 		}
 		if saved.Assignment.ProjectID != "" {
@@ -343,9 +379,8 @@ func (s ProjectStore) AssignProject(ctx context.Context, filing ProjectFiling, a
 				return err
 			}
 		}
-		if subject.kind == "session" {
-			saved.Assignment.NodeKey = current.NodeKey
-		}
+		saved.Changed = true
+		saved.Assignment.PendingMove = false
 		saved.Assignment, err = writeProjectAssignment(ctx, tx, subject, saved.Assignment, current.ProjectID, actor, false)
 		return err
 	})
@@ -364,8 +399,11 @@ func (s ProjectSubject) lockKeys() []string {
 }
 
 // Locks cover absent keys as well as stored rows. Every caller takes them in key order.
-func lockProjectSubjects(ctx context.Context, tx pgx.Tx, keys []string) error {
-	for _, key := range keys {
+func lockProjectSubjects(ctx context.Context, tx pgx.Tx, subject ProjectSubject) error {
+	if subject.kind == "session" && !subject.resolved {
+		return ErrProjectSubject
+	}
+	for _, key := range subject.lockKeys() {
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, key); err != nil {
 			return err
 		}
@@ -377,8 +415,12 @@ func reconcileProjectSubject(ctx context.Context, tx pgx.Tx, subject ProjectSubj
 	if subject.kind != "session" {
 		return scanProjectAssignment(tx.QueryRow(ctx, selectProjectAssignment, subject.kind, subject.id))
 	}
+	if !subject.resolved {
+		return assistantwire.ProjectAssignment{}, ErrProjectSubject
+	}
 	rows, err := tx.Query(ctx, `SELECT `+projectAssignmentColumns+` FROM session_tree_attachments
-		WHERE subject_kind = $1 AND subject_id = ANY($2) ORDER BY subject_id COLLATE "C"`, subject.kind, subject.ids)
+		WHERE subject_kind = $1 AND (subject_id = ANY($2) OR (node_machine, node_session) = ($3, $4))
+		ORDER BY subject_id COLLATE "C"`, subject.kind, subject.ids, subject.node.MachineID, subject.node.SessionID)
 	if err != nil {
 		return assistantwire.ProjectAssignment{}, err
 	}
@@ -441,21 +483,28 @@ func reconcileProjectSubject(ctx context.Context, tx pgx.Tx, subject ProjectSubj
 }
 
 func writeProjectAssignment(ctx context.Context, tx pgx.Tx, subject ProjectSubject, a assistantwire.ProjectAssignment, previous assistantwire.ProjectID, actor string, createOnly bool) (assistantwire.ProjectAssignment, error) {
-	a = subject.Bind(a)
 	key, err := projectFilingNodeTx(ctx, tx, subject, a, previous)
 	if err != nil {
 		return assistantwire.ProjectAssignment{}, err
 	}
+	return persistProjectAssignment(ctx, tx, subject, a, key, previous, actor, createOnly)
+}
+
+func persistProjectAssignment(ctx context.Context, tx pgx.Tx, subject ProjectSubject, a assistantwire.ProjectAssignment, key sessiontree.NodeKey, previous assistantwire.ProjectID, actor string, createOnly bool) (assistantwire.ProjectAssignment, error) {
+	if subject.kind == "session" && !subject.resolved {
+		return assistantwire.ProjectAssignment{}, ErrProjectSubject
+	}
+	a = subject.Bind(a)
 	saved, err := scanProjectAssignment(tx.QueryRow(ctx, `INSERT INTO session_tree_attachments
-		(subject_kind, subject_id, project_id, state, source, locked, confidence, reason, updated_at, candidates, node_machine, node_session)
-		VALUES ($1, $2, NULLIF($3, ''), $4, $5, $6, $7, $8, $9, COALESCE($11::text[], '{}'), $12, $13)
+		(subject_kind, subject_id, project_id, state, source, locked, confidence, reason, updated_at, candidates, node_machine, node_session, pending_move)
+		VALUES ($1, $2, NULLIF($3, ''), $4, $5, $6, $7, $8, $9, COALESCE($11::text[], '{}'), NULLIF($12, ''), NULLIF($13, ''), $14)
 		ON CONFLICT (subject_kind, subject_id) DO UPDATE SET
 			project_id = EXCLUDED.project_id, state = EXCLUDED.state, source = EXCLUDED.source,
 			locked = EXCLUDED.locked, confidence = EXCLUDED.confidence, reason = EXCLUDED.reason, updated_at = EXCLUDED.updated_at,
-			candidates = EXCLUDED.candidates, node_machine = EXCLUDED.node_machine, node_session = EXCLUDED.node_session
+			candidates = EXCLUDED.candidates, node_machine = EXCLUDED.node_machine, node_session = EXCLUDED.node_session, pending_move = EXCLUDED.pending_move
 		WHERE NOT $10 AND (NOT session_tree_attachments.locked OR EXCLUDED.source = 'user')
 		RETURNING `+projectAssignmentColumns,
-		a.SubjectKind, a.SubjectID, a.ProjectID, a.State, a.Source, a.Locked, a.Confidence, a.Reason, a.UpdatedAt, createOnly, a.Candidates, key.MachineID, key.SessionID))
+		a.SubjectKind, a.SubjectID, a.ProjectID, a.State, a.Source, a.Locked, a.Confidence, a.Reason, a.UpdatedAt, createOnly, a.Candidates, key.MachineID, key.SessionID, a.PendingMove))
 	if createOnly && errors.Is(err, pgx.ErrNoRows) {
 		return saved, nil
 	}
@@ -549,47 +598,43 @@ func (s ProjectStore) ImportProjects(ctx context.Context, marker string, plan Pr
 		if !cutoff.IsZero() {
 			return nil
 		}
-		rows, err := tx.Query(ctx, `SELECT id FROM session_tree_projects`)
+		current, err := listProjects(ctx, tx)
 		if err != nil {
 			return err
 		}
-		existing, err := pgx.CollectRows(rows, pgx.RowTo[assistantwire.ProjectID])
-		if err != nil {
-			return err
+		existing := make([]assistantwire.ProjectID, 0, len(current))
+		bound := make(map[wireids.ConversationID]bool, len(current))
+		for _, p := range current {
+			existing = append(existing, p.ID)
+			bound[p.MasterDirectionID] = true
 		}
 		projects, failures := plan(existing)
 		if len(existing)+len(projects) > assistantwire.ProjectLimit {
 			return ErrProjectLimit
 		}
+		if err := lockProjectTreeRoots(ctx, tx); err != nil {
+			return err
+		}
 		inserted := make([]assistantwire.ProjectRecord, 0, len(projects))
 		for _, p := range projects {
+			legacyMaster := p.MasterDirectionID
+			if bound[legacyMaster] {
+				p.MasterDirectionID = ""
+			}
 			saved, err := insertProject(ctx, tx, p)
 			if err != nil {
 				return err
 			}
+			bound[saved.MasterDirectionID] = true
+			// Filing import must still see ambiguous legacy directions.
+			saved.MasterDirectionID = legacyMaster
 			inserted = append(inserted, saved)
 		}
-		pending := filings(inserted)
-		lockKeys := make(map[string]struct{})
-		for _, filing := range pending {
+		for _, filing := range filings(inserted) {
 			if err := ValidateProjectImportAssignment(filing.assignment); err != nil {
 				return err
 			}
-			for _, key := range filing.subject.lockKeys() {
-				lockKeys[key] = struct{}{}
-			}
-		}
-		if err := lockProjectSubjects(ctx, tx, slices.Sorted(maps.Keys(lockKeys))); err != nil {
-			return err
-		}
-		for _, filing := range pending {
-			if _, err := reconcileProjectSubject(ctx, tx, filing.subject); !errors.Is(err, pgx.ErrNoRows) {
-				if err != nil {
-					return err
-				}
-				continue
-			}
-			if _, err := writeProjectAssignment(ctx, tx, filing.subject, filing.assignment, "", "import", true); err != nil {
+			if err := importProjectFilingTx(ctx, tx, filing.subject, filing.assignment, "import"); err != nil {
 				return err
 			}
 		}
@@ -640,11 +685,82 @@ func saveProjectImportRemovals(ctx context.Context, tx pgx.Tx, marker string, cu
 
 // SessionProjectAssignments reads a bounded set of session and alias keys for projection.
 func (s ProjectStore) SessionProjectAssignments(ctx context.Context, ids []string) (map[string]assistantwire.ProjectAssignment, map[string]time.Time, error) {
-	byID, err := s.projectAssignmentsByID(ctx, "session", ids)
+	var machines, sessions []string
+	subjects := make(map[string]ProjectSubject)
+	for _, id := range ids {
+		subject, err := ResolveProjectSubject("session", id, nil)
+		if err != nil {
+			continue
+		}
+		var ref [2]string
+		_ = json.Unmarshal([]byte(id), &ref)
+		machines = append(machines, strings.TrimSpace(ref[0]))
+		sessions = append(sessions, strings.TrimSpace(ref[1]))
+		subjects[id] = subject
+	}
+	rows, err := s.pool.Query(ctx, `WITH keys(machine,session) AS (SELECT * FROM unnest($1::text[], $2::text[]))
+		SELECT `+sessionTreeCols+` FROM session_tree_nodes
+		WHERE (machine_id,session_id) IN (SELECT * FROM keys)
+		   OR (machine_id,resume_handle) IN (SELECT * FROM keys)
+		ORDER BY updated_at DESC, session_id`, machines, sessions)
 	if err != nil {
 		return nil, nil, err
 	}
-	rows, err := s.pool.Query(ctx, `SELECT session_key, removed_at FROM project_import_removals WHERE session_key = ANY($1)`, ids)
+	nodes, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (proto.SessionTreeNode, error) {
+		node, _, err := scanSessionTreeNode(row)
+		return node, err
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	exact, handles := make(map[sessiontree.NodeKey]*proto.SessionTreeNode), make(map[sessiontree.NodeKey]*proto.SessionTreeNode)
+	for i := range nodes {
+		n := &nodes[i]
+		exact[sessiontree.KeyOf(*n)] = n
+		handle := sessiontree.NodeKey{MachineID: n.MachineID, SessionID: n.ResumeHandle}
+		if n.ResumeHandle != "" && handles[handle] == nil {
+			handles[handle] = n
+		}
+	}
+	all := make(map[string]bool)
+	for id, subject := range subjects {
+		resolved, err := subject.ResolveSession(func(key sessiontree.NodeKey, byHandle bool) (*proto.SessionTreeNode, error) {
+			if byHandle {
+				return handles[key], nil
+			}
+			return exact[key], nil
+		})
+		if err != nil {
+			return nil, nil, err
+		}
+		subjects[id] = resolved
+		for _, key := range resolved.ids {
+			all[key] = true
+		}
+	}
+	keys := slices.Collect(maps.Keys(all))
+	records, err := s.projectAssignmentsByID(ctx, "session", keys)
+	if err != nil {
+		return nil, nil, err
+	}
+	byNode := make(map[string]assistantwire.ProjectAssignment, len(records))
+	for _, a := range records {
+		if a.NodeKey != "" {
+			byNode[a.NodeKey] = a
+		}
+	}
+	byID := make(map[string]assistantwire.ProjectAssignment)
+	for id, subject := range subjects {
+		if a, ok := records[id]; ok {
+			byID[id] = a
+		} else if key := subject.node; key.SessionID != "" {
+			ref := string(proto.SessionEntityRef(key.MachineID, key.SessionID))
+			if a, ok := byNode[ref]; ok {
+				byID[id] = a
+			}
+		}
+	}
+	rows, err = s.pool.Query(ctx, `SELECT session_key, removed_at FROM project_import_removals WHERE session_key = ANY($1)`, keys)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -657,6 +773,13 @@ func (s ProjectStore) SessionProjectAssignments(ctx context.Context, ids []strin
 			return nil, nil, err
 		}
 		removals[key] = at
+	}
+	for id, subject := range subjects {
+		for _, alias := range subject.ids {
+			if removals[alias].After(removals[id]) {
+				removals[id] = removals[alias]
+			}
+		}
 	}
 	return byID, removals, rows.Err()
 }

@@ -10,11 +10,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/agentevent"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/project/projectadapt"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessiontree"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 func projectTreeRequest(t *testing.T, s *Service, method, path, body string, status int, into any) {
@@ -150,8 +153,13 @@ func TestProjectTreeManagerStartsOnDemandAndHibernates(t *testing.T) {
 		t.Fatalf("hibernation lost the stable node: %+v, %v", n, err)
 	}
 	projectTreeRequest(t, s, http.MethodGet, "/api/v1/projects/work", "", 200, &p)
-	if p.NodeKey != string(n.EntityRef()) || p.ManagerSessionID == "" || len(f.started()) != 2 {
-		t.Fatalf("opening did not resume the existing node: %+v, %v", p, f.started())
+	if p.NodeKey != string(n.EntityRef()) || p.Manager.State != assistantwire.ProjectManagerHibernated || len(f.started()) != 1 {
+		t.Fatalf("a detail read woke the manager: %+v, %v", p, f.started())
+	}
+	var opened assistantwire.ProjectManager
+	projectTreeRequest(t, s, http.MethodPost, "/api/v1/projects/work/manager/open", "", 200, &opened)
+	if opened.SessionID == "" || opened.DirectionID != p.MasterDirectionID || len(f.started()) != 2 {
+		t.Fatalf("opening did not resume the existing manager: %+v, %v", opened, f.started())
 	}
 }
 
@@ -215,5 +223,385 @@ func TestProjectTreeReportWakesManagerAndSiblingsStayHidden(t *testing.T) {
 	events := s.SessionTreeEvents(proto.EntityRef(p.NodeKey), proto.SessionEntityRef("server", "worker"))
 	if len(events) != 1 || events[0].Kind != proto.SessionTreeEventReport || len(f.sentOnce) != 1 || f.sentOnce[0]["session_id"] != n.ResumeHandle {
 		t.Fatalf("report did not use its parent and runtime: events %+v, sends %v", events, f.sentOnce)
+	}
+}
+
+func TestProjectTreeResumeAndConfigResolveBeforeAccess(t *testing.T) {
+	s, f := newSessionTreeTestService(t)
+	ctx := t.Context()
+	store := s.projectStore()
+	if err := store.InitializeProjectTree(ctx, "box", "main"); err != nil {
+		t.Fatal(err)
+	}
+	p, err := store.CreateProject(ctx, assistantwire.ProjectRecord{ProjectSpec: assistantwire.ProjectSpec{
+		ID: "private", Name: "Private", Status: "paused",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := projectNodeKey(p.NodeKey)
+	node, _ := s.sessionTreeStore().SessionTreeGet(ctx, key.MachineID, key.SessionID)
+	handle := "live-manager"
+	if _, err := s.sessionTreeStore().SessionTreePatchRuntime(ctx, proto.SessionTreeRuntimePatch{
+		Machine: key.MachineID, Session: key.SessionID, ResumeHandle: &handle,
+	}, node.UpdatedAt); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{key.SessionID, handle} {
+		body := fmt.Sprintf(`{"machine_id":" box ","session_id":" %s "}`, id)
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/sessions/tree/resume", strings.NewReader(body))
+		r.Header.Set(RoleHeader, roleExtension)
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		if w.Code != http.StatusForbidden {
+			t.Fatalf("extension resume via %s = %d, %s", id, w.Code, w.Body)
+		}
+		projectTreeRequest(t, s, http.MethodPut, "/api/v1/sessions/tree/config",
+			fmt.Sprintf(`{"machine_id":" box ","session_id":" %s ","title":"changed"}`, id), http.StatusConflict, nil)
+		if _, err := s.SessionTreeResume(ctx, proto.SessionTreeResumeRequest{Machine: " box ", Session: " " + id + " "}); !errors.Is(err, sessiontree.ErrInvalidState) {
+			t.Fatalf("paused project resumed via %s: %v", id, err)
+		}
+	}
+	if len(f.started()) != 0 {
+		t.Fatalf("forbidden resumes started %v", f.started())
+	}
+}
+
+func TestProjectFilingResolvesLiveAndDurableIDsBeforeSorting(t *testing.T) {
+	s := New(Options{})
+	ctx := t.Context()
+	store := s.projectStore()
+	create := func(id string) assistantwire.ProjectRecord {
+		t.Helper()
+		p, err := store.CreateProject(ctx, assistantwire.ProjectRecord{ProjectSpec: assistantwire.ProjectSpec{ID: assistantwire.ProjectID(id), Name: id, Status: "active"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	a, b := create("alpha"), create("beta")
+	tree := s.sessionTreeStore()
+	root, err := tree.SessionTreeUpsertRoot(ctx, proto.SessionTreeRootRequest{MachineID: "box", SessionID: "worker"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle := "live-worker"
+	if _, err := tree.SessionTreePatchRuntime(ctx, proto.SessionTreeRuntimePatch{Machine: "box", Session: "worker", ResumeHandle: &handle}, root.UpdatedAt); err != nil {
+		t.Fatal(err)
+	}
+	durable := testProjectSubject(t, "session", runtimeListID("box", "worker"))
+	live := testProjectSubject(t, "session", runtimeListID("box", handle))
+	for _, tc := range []struct {
+		subject db.ProjectSubject
+		project assistantwire.ProjectID
+		source  string
+	}{{durable, a.ID, "user"}, {live, b.ID, "rule"}} {
+		out, err := store.AssignProject(ctx, tc.subject.Filing(assistantwire.ProjectAssignment{
+			ProjectID: tc.project, State: "assigned", Source: tc.source, UpdatedAt: time.Now().UTC(),
+		}), tc.source, projectadapt.Apply)
+		if err != nil || out.Assignment.ProjectID != a.ID || !out.Assignment.Locked {
+			t.Fatalf("filing via %s: %+v, %v", tc.source, out, err)
+		}
+	}
+	for _, id := range []string{"worker", handle} {
+		got, err := store.GetProjectAssignment(ctx, testProjectSubject(t, "session", runtimeListID("box", id)))
+		if err != nil || !got.Locked || got.ProjectID != a.ID {
+			t.Fatalf("filing via %s = %+v, %v", id, got, err)
+		}
+	}
+	if len(s.projects.assignments) != 1 {
+		t.Fatalf("multiple attachments: %+v", s.projects.assignments)
+	}
+}
+
+func TestProjectGenericReparentUpdatesCompatibilityMembers(t *testing.T) {
+	s := New(Options{})
+	ctx := t.Context()
+	var a, b assistantwire.ProjectRecord
+	projectTreeRequest(t, s, http.MethodPost, "/api/v1/projects", `{"id":"alpha","name":"Alpha"}`, 201, &a)
+	projectTreeRequest(t, s, http.MethodPost, "/api/v1/projects", `{"id":"beta","name":"Beta"}`, 201, &b)
+	store := s.projectStore()
+	subject := testProjectSubject(t, "session", runtimeListID("box", "worker"))
+	if _, err := store.AssignProject(ctx, subject.Filing(assistantwire.ProjectAssignment{
+		ProjectID: a.ID, State: "assigned", Source: "rule", UpdatedAt: time.Now().UTC(),
+	}), "sorter", projectadapt.Apply); err != nil {
+		t.Fatal(err)
+	}
+	dest := projectNodeKey(b.NodeKey)
+	n, err := s.SessionTreeReparent(ctx, proto.SessionTreeReparentRequest{
+		MachineID: "box", SessionID: "worker", NewParentMachineID: dest.MachineID, NewParentSessionID: dest.SessionID,
+	})
+	if err != nil || n.ParentEntityRef() != proto.EntityRef(b.NodeKey) {
+		t.Fatalf("reparent: %+v, %v", n, err)
+	}
+	old, err := store.ListProjectAssignments(ctx, a.ID, "session", "", "", 10)
+	if err != nil || len(old) != 0 {
+		t.Fatalf("old members: %+v, %v", old, err)
+	}
+	current, err := store.ListProjectAssignments(ctx, b.ID, "session", "", "", 10)
+	if err != nil || len(current) != 1 || current[0].NodeKey != string(n.EntityRef()) {
+		t.Fatalf("new members: %+v, %v", current, err)
+	}
+}
+
+func TestProjectDispatchedStartRetriesUnknownReceipt(t *testing.T) {
+	ctx := t.Context()
+	f := newFakeHub().withMachine()
+	s := New(Options{Hub: f, Logf: testLogf(t)})
+	store := s.projectStore()
+	if err := store.InitializeProjectTree(ctx, "server", "main"); err != nil {
+		t.Fatal(err)
+	}
+	p, err := store.CreateProject(ctx, assistantwire.ProjectRecord{ProjectSpec: assistantwire.ProjectSpec{ID: "work", Name: "Work", Status: "active"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := projectNodeKey(p.NodeKey)
+	tree := s.sessionTreeStore()
+	node, _ := tree.SessionTreeGet(ctx, key.MachineID, key.SessionID)
+	op := assistantwire.SessionTreeLaunchOperation{
+		OperationID: "project-test-op", MachineID: wireids.MachineID(key.MachineID), SessionID: wireids.SessionID(key.SessionID), Target: "project-test-runtime",
+	}
+	claimed, err := tree.SessionTreeClaimResume(ctx, *node, 10, assistantwire.SessionTreeLaunchReservation{OperationID: op.OperationID, Target: op.Target})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tree.SessionTreeDispatchLaunch(ctx, op, claimed.UpdatedAt, claimed.Workspace); err != nil {
+		t.Fatal(err)
+	}
+	f.answerNode(proto.MethodStartStatus, func(string, json.RawMessage) (any, error) {
+		return proto.StartStatus{State: proto.StartStatusUnknown}, nil
+	})
+	f.answerNode(DeviceSessionStart, func(_ string, raw json.RawMessage) (any, error) {
+		var p struct {
+			Op     string `json:"op_id"`
+			Target string `json:"session_id"`
+		}
+		if err := json.Unmarshal(raw, &p); err != nil || p.Op != string(op.OperationID) || p.Target != op.Target.String() {
+			t.Fatalf("retry changed the operation or target: %+v, %v", p, err)
+		}
+		return map[string]any{"session": proto.Session{SessionID: p.Target}}, nil
+	})
+	started, err := s.activateProject(ctx, p)
+	if err != nil || started.ResumeHandle != op.Target.String() {
+		t.Fatalf("project remained reserved: %+v, %v", started, err)
+	}
+}
+
+func TestProjectBoundManagerLifecycle(t *testing.T) {
+	s := New(Options{})
+	var p assistantwire.ProjectRecord
+	projectTreeRequest(t, s, http.MethodPost, "/api/v1/projects", `{"id":"work","name":"Work","master_direction_id":"existing-lead"}`, 201, &p)
+	if p.Manager == nil || p.Manager.DirectionID != "existing-lead" || p.Manager.Name != "Work" ||
+		p.Manager.State != assistantwire.ProjectManagerNeedsDevice || p.MasterDirectionID != p.Manager.DirectionID {
+		t.Fatalf("bound manager: %+v", p)
+	}
+	if _, err := s.endDirection(t.Context(), "existing-lead"); err == nil {
+		t.Fatal("an independent unpin removed the bound manager")
+	}
+	if err := s.deleteConversation(t.Context(), "assistant", "existing-lead"); err == nil {
+		t.Fatal("an independent delete removed the bound manager")
+	}
+	projectTreeRequest(t, s, http.MethodPut, "/api/v1/projects/work",
+		`{"name":"Work","status":"active","revision":1,"master_direction_id":"other-lead"}`, 409, nil)
+	projectTreeRequest(t, s, http.MethodPost, "/api/v1/projects", `{"id":"other","name":"Other","master_direction_id":"existing-lead"}`, 409, nil)
+	projectTreeRequest(t, s, http.MethodPost, "/api/v1/projects/work/manager/open", "", 409, nil)
+	projectTreeRequest(t, s, http.MethodPost, "/api/v1/projects/work/archive", `{"revision":1}`, 200, &p)
+	if p.Status != "archived" || p.Manager.DirectionID != "existing-lead" {
+		t.Fatalf("archive lost the bound manager: %+v", p)
+	}
+}
+
+func TestProjectSupervisorReportPersistsTaskBeforeProjectDelivery(t *testing.T) {
+	ctx := t.Context()
+	f := newFakeHub().withMachine()
+	st := &memStore{}
+	if err := st.PutSetting(ctx, settingsKey, Settings{Main: "main-chat", MainMachineID: "server"}); err != nil {
+		t.Fatal(err)
+	}
+	s := New(Options{Hub: f, Store: func() Store { return st }, Logf: testLogf(t)})
+	var p assistantwire.ProjectRecord
+	projectTreeRequest(t, s, http.MethodPost, "/api/v1/projects", `{"id":"work","name":"Work"}`, 201, &p)
+	todo, err := s.createTodo(ctx, "Verify delivery", "", "main-chat", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.superviseTodo(ctx, todo.ID, "main-chat", []string{"Verify"}, 0)
+	if err := s.linkTodoAgent(ctx, todo.ID, "server", "worker", "Worker", "", "claude"); err != nil {
+		t.Fatal(err)
+	}
+	subject := testProjectSubject(t, "session", runtimeListID("server", "worker"))
+	if _, err := s.projectStore().AssignProject(ctx, subject.Filing(assistantwire.ProjectAssignment{
+		ProjectID: p.ID, State: "assigned", Source: "user", UpdatedAt: time.Now().UTC(),
+	}), "owner", projectadapt.Apply); err != nil {
+		t.Fatal(err)
+	}
+	report := json.RawMessage(`{"kind":"progress","phase":"reviewing","text":"Review is ready"}`)
+	if out, err := s.reportToSupervisor(ctx, "server", "worker", report, time.Now().UTC()); err != nil {
+		t.Fatalf("report: %s, %v", out, err)
+	}
+	updated, _ := s.todoNow(todo.ID)
+	if updated.Phase != assistantwire.TaskPhaseReviewing {
+		t.Fatalf("task phase was not persisted: %+v", updated)
+	}
+	key := projectNodeKey(p.NodeKey)
+	manager, _ := s.sessionTreeStore().SessionTreeGet(ctx, key.MachineID, key.SessionID)
+	if manager == nil || manager.ResumeHandle == "" || len(f.sentOnce) != 1 || f.sentOnce[0]["session_id"] != manager.ResumeHandle {
+		t.Fatalf("report went elsewhere: %+v, sends %v", manager, f.sentOnce)
+	}
+}
+
+func TestProjectTreeShowEventAcceptsManagerLiveHandle(t *testing.T) {
+	ctx := t.Context()
+	st := &eventStore{memStore: &memStore{}}
+	f := newFakeHub()
+	f.setLocale("en")
+	s := New(Options{Hub: f, Store: func() Store { return st }})
+	store := s.projectStore()
+	if err := store.InitializeProjectTree(ctx, "box", "main"); err != nil {
+		t.Fatal(err)
+	}
+	p, err := store.CreateProject(ctx, assistantwire.ProjectRecord{ProjectSpec: assistantwire.ProjectSpec{ID: "work", Name: "Work", Status: "active"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := projectNodeKey(p.NodeKey)
+	node, _ := s.sessionTreeStore().SessionTreeGet(ctx, key.MachineID, key.SessionID)
+	handle := "manager-runtime"
+	if _, err := s.sessionTreeStore().SessionTreePatchRuntime(ctx, proto.SessionTreeRuntimePatch{Machine: "box", Session: key.SessionID, ResumeHandle: &handle}, node.UpdatedAt); err != nil {
+		t.Fatal(err)
+	}
+	body := strings.Repeat("A detailed update. ", 80)
+	text := s.spillAgentText(ctx, "box", key.SessionID, agentevent.SourceChildReport, "", body, "", 300)
+	m := pointerID.FindStringSubmatch(text)
+	if m == nil {
+		t.Fatalf("no event pointer in %q", text)
+	}
+	args, _ := json.Marshal(map[string]string{"id": m[1]})
+	if got, err := s.toolShowEvent(ctx, "box", handle, args); err != nil || got != body {
+		t.Fatalf("manager could not read its report: %v", err)
+	}
+	if _, err := s.toolShowEvent(ctx, "box", "another-runtime", args); err == nil {
+		t.Fatal("another runtime read a project manager's event")
+	}
+}
+
+func TestProjectTreeRegistersExistingChildAsMain(t *testing.T) {
+	s := New(Options{})
+	tree := s.sessionTreeStore()
+	ctx := t.Context()
+	if _, err := tree.SessionTreeUpsertRoot(ctx, proto.SessionTreeRootRequest{MachineID: "box", SessionID: "old-root"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tree.SessionTreeSpawnChild(ctx, proto.SessionTreeSpawnRequest{
+		MachineID: "box", SessionID: "main", ParentMachineID: "box", ParentSessionID: "old-root",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.projectStore().InitializeProjectTree(ctx, "box", "main"); err != nil {
+		t.Fatal(err)
+	}
+	n, err := tree.SessionTreeGet(ctx, "box", "main")
+	if err != nil || n == nil || n.Depth != 0 || n.ParentSessionID != "" {
+		t.Fatalf("existing Main stayed a child: %+v, %v", n, err)
+	}
+}
+
+func TestProjectBoundManagerUsesLiveLegacyConversation(t *testing.T) {
+	ctx := t.Context()
+	f := newFakeHub().withMachine()
+	f.setSessions("server", proto.Session{
+		MachineID: "server", SessionID: "existing-lead", Assistant: true, Status: proto.StatusIdle, State: proto.StateIdle,
+	})
+	st := &memStore{}
+	if err := st.PutSetting(ctx, settingsKey, Settings{Main: "main-chat", MainMachineID: "server", Leaders: []string{"existing-lead"}}); err != nil {
+		t.Fatal(err)
+	}
+	s := New(Options{Hub: f, Store: func() Store { return st }, Logf: testLogf(t)})
+	var p assistantwire.ProjectRecord
+	projectTreeRequest(t, s, http.MethodPost, "/api/v1/projects",
+		`{"id":"work","name":"Work","master_direction_id":"existing-lead"}`, 201, &p)
+	if p.Manager == nil || p.Manager.State != assistantwire.ProjectManagerRunning || p.Manager.SessionID != "existing-lead" {
+		t.Fatalf("the existing live lead should be visible: %+v", p)
+	}
+	var manager assistantwire.ProjectManager
+	projectTreeRequest(t, s, http.MethodPost, "/api/v1/projects/work/manager/open", "", 200, &manager)
+	if manager.SessionID != "existing-lead" || len(f.started()) != 0 {
+		t.Fatalf("opening the bound lead created a second process: %+v, %v", manager, f.started())
+	}
+}
+
+func TestProjectsHTTPWritesRoutingFields(t *testing.T) {
+	s := New(Options{})
+	var project assistantwire.ProjectRecord
+	projectTreeRequest(t, s, http.MethodPost, "/api/v1/projects",
+		`{"id":"work","name":"Work","default_pool":"standard","escalation_targets":["main-chat"]}`, 201, &project)
+	if project.DefaultPool != "standard" || len(project.EscalationTargets) != 1 || project.EscalationTargets[0] != "main-chat" {
+		t.Fatalf("create did not save routing fields: %+v", project)
+	}
+	projectTreeRequest(t, s, http.MethodPut, "/api/v1/projects/work",
+		`{"name":"Work","status":"active","revision":1,"default_pool":"specialized","escalation_targets":["review-chat"]}`, 200, nil)
+	project = assistantwire.ProjectRecord{}
+	projectTreeRequest(t, s, http.MethodGet, "/api/v1/projects/work", "", 200, &project)
+	if project.DefaultPool != "specialized" || len(project.EscalationTargets) != 1 || project.EscalationTargets[0] != "review-chat" {
+		t.Fatalf("edit did not persist routing fields: %+v", project)
+	}
+	project = assistantwire.ProjectRecord{}
+	projectTreeRequest(t, s, http.MethodPut, "/api/v1/projects/work",
+		`{"name":"Work","status":"active","revision":2,"default_pool":"specialized"}`, 200, &project)
+	if len(project.EscalationTargets) != 1 || project.EscalationTargets[0] != "review-chat" {
+		t.Fatalf("an older client lost the saved escalation targets: %+v", project)
+	}
+	project = assistantwire.ProjectRecord{}
+	projectTreeRequest(t, s, http.MethodPut, "/api/v1/projects/work",
+		`{"name":"Work","status":"active","revision":3,"escalation_targets":[]}`, 200, &project)
+	if project.DefaultPool != "" || len(project.EscalationTargets) != 0 {
+		t.Fatalf("routing fields could not be cleared: %+v", project)
+	}
+}
+
+func TestProjectTreeMainIsHiddenFromSessionViews(t *testing.T) {
+	s := New(Options{})
+	ctx := t.Context()
+	store := s.projectStore()
+	if err := store.InitializeProjectTree(ctx, "box", "main-chat"); err != nil {
+		t.Fatal(err)
+	}
+	project, err := store.CreateProject(ctx, assistantwire.ProjectRecord{ProjectSpec: assistantwire.ProjectSpec{
+		ID: "work", Name: "Work", Status: "active",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SessionTreeUpsertRoot(ctx, proto.SessionTreeRootRequest{
+		MachineID: "box", SessionID: "unfiled", Title: "Unfiled",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	forest, err := s.SessionTreeProject(ctx, proto.SessionTreeQuery{Scope: sessiontree.ScopeAll, Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(forest.Trees) != 2 || forest.Counts.Total != 2 {
+		t.Fatalf("unexpected root count: %+v", forest)
+	}
+	seen := make(map[proto.EntityRef]bool)
+	for _, tree := range forest.Trees {
+		seen[tree.Node.EntityRef()] = true
+		if tree.Node.EntityRef() == proto.EntityRef(project.NodeKey) &&
+			(tree.Node.Depth != 1 || tree.Node.ParentSessionID != "main-chat") {
+			t.Fatalf("project's stored parent and depth changed: %+v", tree.Node)
+		}
+	}
+	if !seen[proto.EntityRef(project.NodeKey)] || !seen[proto.SessionEntityRef("box", "unfiled")] {
+		t.Fatalf("Main's child and the ordinary root must both be visible: %+v", forest)
+	}
+	key := projectNodeKey(project.NodeKey)
+	view, err := s.SessionTreeGet(ctx, key.MachineID, key.SessionID)
+	if err != nil || len(view.Ancestors) != 1 || sessiontree.KeyOf(view.Ancestors[0]) != key {
+		t.Fatalf("project breadcrumb: %+v, %v", view.Ancestors, err)
+	}
+	if _, err := s.SessionTreeGet(ctx, "box", "main-chat"); !errors.Is(err, sessiontree.ErrNodeNotFound) {
+		t.Fatalf("Main was accessible as a session tree row: %v", err)
 	}
 }

@@ -13,7 +13,8 @@ For people coordinating several Agents, the session tree organizes parent and ch
 
 Execution pool resolution (`sessiontree.ResolveEffectivePool`) picks the node's requested `default_pool` (or legacy `pool` alias) and falls back up the parent-to-root ancestor chain. When the pool is configured in `server/internal/assistant/execution_pools_resolve.go`, spawn resolves the target machine, launcher, model, effort, and speed, rejecting saturated or blocked pools before launch.
 
-The manager persists the launch operation and the startup brief before calling `session.start`. A repeated `tree_spawn` with the same caller and arguments returns the existing launch result. When the start reply is lost, the manager asks the node for the receipt associated with the operation ID. A pending receipt continues to hold capacity. Startup text stays in PostgreSQL until the node accepts it. A starting session or a session paused at a startup prompt receives the brief after it becomes ready.
+The manager persists the launch operation and the startup brief before calling `session.start`. A repeated `tree_spawn` with the same caller and arguments returns the existing launch result. When the start reply is lost, the manager asks the node for the receipt associated with the operation ID. A pending receipt continues to hold capacity. If the node has no receipt, the manager retries the saved request using
+the same operation ID and target session. Startup text stays in PostgreSQL until the node accepts it. A starting session or a session paused at a startup prompt receives the brief after it becomes ready.
 
 ### Trust model
 
@@ -44,7 +45,8 @@ The runtime distinguishes logically active nodes (`state` non-terminal) from liv
   3. `machine_live_cap_lru`: when live children on the machine exceed `max_live_children_per_machine` (default `6`), the least recently used idle children inactive for `> lru_hibernate_idle_minutes` (default `15` min).
 - **Activity checks** use the node’s screen `status`, transcript `to_seq`, and session activity. The manager sends the terminal stop through `StopIfIdle`, which refreshes activity and guards the stop on the node. Runtimes without a guarded stop keep running.
 - **Stop confirmation** is recorded in two steps. The manager saves the in-progress transition, waits for the node’s confirmation and then releases the machine slot. An offline node or a missing session publication leaves the transition pending. Reconciliation runs at startup, on session publications, and periodically.
-- **Resume** checks for an unfinished stop or handover and reserves capacity under the current parent, tree and machine budgets. It uses the saved `resume_handle`, workspace and transcript. A resume with an uncertain reply stays reserved until a live session confirms it.
+- **Resume** resolves the durable node from the machine and session before checking access. A project manager must
+  belong to an active project. Resume also checks for an unfinished stop or handover and reserves capacity under the current parent, tree and machine budgets. It uses the saved `resume_handle`, workspace and transcript. A resume with an uncertain reply stays reserved until a live session confirms it.
 
 ## 4. Structured Turn Errors Back to the Tree
 
@@ -66,13 +68,16 @@ The runtime distinguishes logically active nodes (`state` non-terminal) from liv
 
 ## Project membership and workspace labels
 
-The main Assistant conversation is the root of the [project tree](projects.md). Projects and sub-projects
+The main Assistant conversation is the hidden root of the [project tree](projects.md). Session views list its
+children alongside ordinary session roots and omit Main from breadcrumbs. Parent references and depth describe
+the full tree. Projects and sub-projects
 are nodes with kind `project`. Their manager processes start on demand through the same launch reservation and
 receipt path as other tree sessions. A dormant project reserves no runtime capacity. Opening it or routing work to it
 starts or resumes its manager. The idle pass reclaims that process while leaving the node and its children in place.
 
 Filing a session changes its parent edge. The entire subtree keeps the tighter policy ceilings, and its root and depth
-are updated together. Unsorted lives directly below Main. A locked hold-out at that position stops Project inheritance.
+are updated together. Reparenting across a project boundary commits the direct filing and tree move together.
+Unsorted lives directly below Main. A locked hold-out at that position stops Project inheritance.
 To-dos and Inbox items use attachments to nodes. The nearest project node above the session or attachment determines
 effective membership.
 

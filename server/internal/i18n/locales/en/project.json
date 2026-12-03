@@ -1,4 +1,6 @@
 {
+  "manager_needs_device": "Assign a computer before opening this project manager.",
+  "manager_bound": "This manager belongs to a project and can only be managed from that project.",
   "use_project_route": "Update this node through its project settings.",
   "outside_session_scope": "That session is outside your project subtree.",
   "use_tree_spawn": "Use tree_spawn to start work inside this project.",

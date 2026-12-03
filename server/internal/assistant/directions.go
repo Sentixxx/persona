@@ -448,6 +448,30 @@ func (s *Service) directionRoutes() {
 			list = append(list, directionLeaderView(id, d, titles[id].title, pnames, pok))
 		}
 		b.mu.Unlock()
+		if projects, err := s.projectStore().ListProjects(r.Context()); err == nil {
+			for _, p := range projects {
+				p = s.projectManagerRecord(r.Context(), p)
+				id := p.MasterDirectionID.String()
+				index := slices.IndexFunc(list, func(l leaderView) bool { return l.ID == id })
+				view := leaderView{}
+				if index >= 0 {
+					view = list[index]
+				}
+				view.ID, view.Name, view.Title, view.Project = id, p.Name, p.Name, string(p.ID)
+				view.MachineID, view.SessionID = p.Manager.MachineID.String(), p.Manager.SessionID.String()
+				view.Ended = p.Status == "archived" || p.Status == "merged"
+				view.At = p.CreatedAt
+				view.EndedAt = nil
+				if view.Ended {
+					view.EndedAt = &p.UpdatedAt
+				}
+				if index >= 0 {
+					list[index] = view
+				} else {
+					list = append(list, view)
+				}
+			}
+		}
 		slices.SortFunc(list, func(a, b leaderView) int {
 			if a.Ended != b.Ended {
 				return cond(a.Ended, 1, -1)

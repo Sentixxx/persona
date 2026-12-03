@@ -306,7 +306,11 @@ func (p *projectSortPass) sort(ctx context.Context, record projectAttributeRecor
 			return projectadapt.ApplySort(nil, next)
 		}
 	}
-	preview, err := apply(current, filing.Assignment())
+	proposal := filing.Assignment()
+	if current != nil {
+		proposal.SubjectID = current.SubjectID
+	}
+	preview, err := apply(current, proposal)
 	if err != nil || !preview.Changed {
 		return err
 	}

@@ -422,8 +422,9 @@ func TestProjectMasterSnapshotIsolationAndMainRollup(t *testing.T) {
 }
 
 func TestNonOwnerCardTargetRoutesStandaloneToProjectMaster(t *testing.T) {
-	s, f := newTaskService(t)
-	ctx := context.Background()
+	f := newFakeHub()
+	s := New(Options{Hub: f, Logf: testLogf(t)})
+	ctx := t.Context()
 	now := time.Now().UTC()
 
 	f.hello.Assistant.MachineID = "box"
@@ -465,6 +466,9 @@ func TestNonOwnerCardTargetRoutesStandaloneToProjectMaster(t *testing.T) {
 	toOther, standaloneOther := s.nonOwnerCardTarget(ctx, "box", "s-other")
 	if toOther != "main-conv" || !standaloneOther {
 		t.Fatalf("unmatched standalone should still go to main-conv, got (%q, %v)", toOther, standaloneOther)
+	}
+	if len(f.started()) != 0 {
+		t.Fatalf("looking up a standalone recipient started a process: %v", f.started())
 	}
 }
 
@@ -850,8 +854,8 @@ func TestSessionRoutingProjectsGeneralMasterRoutinesAndNonBlockingCreate(t *test
 	if elapsed := time.Since(start); elapsed > 2*time.Second {
 		t.Fatalf("expected instant non-blocking project creation, took %v", elapsed)
 	}
-	if created["master_status"] != "unassigned" {
-		t.Fatalf("expected master_status=unassigned when start_now=false, got %+v", created["master_status"])
+	if created["master_status"] != "not_started" {
+		t.Fatalf("expected a bound manager without a running process, got %+v", created["master_status"])
 	}
 	projects, _ := created["projects"].([]any)
 	if len(projects) < 2 {

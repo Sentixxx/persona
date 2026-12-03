@@ -19,6 +19,7 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
 // Agent event delivery (docs/assistant/agent-work.md, "Agent event delivery"). What the manager puts into a running
@@ -302,12 +303,12 @@ func (s *Service) flushAgentEventBatch(ctx context.Context, st agentEventStore, 
 		b.mu.Unlock()
 		return false, nil
 	}
-	runtime, err := s.projectEventRuntime(ctx, machine, session)
+	runtimeMachine, runtime, err := s.projectEventRuntime(ctx, machine, session)
 	if err != nil {
 		return false, err
 	}
 	now := time.Now().UTC()
-	switch agentevent.Decide(target(machine, runtime, now.Sub(rows[0].CreatedAt))) {
+	switch agentevent.Decide(target(runtimeMachine, runtime, now.Sub(rows[0].CreatedAt))) {
 	case agentevent.Wait:
 		return false, nil
 	case agentevent.Drop:
@@ -326,7 +327,7 @@ func (s *Service) flushAgentEventBatch(ctx context.Context, st agentEventStore, 
 	for _, r := range batch {
 		ids = append(ids, r.ID)
 	}
-	if err := s.sendAgentEventText(ctx, machine, runtime, agentEventOnceID(ids), text); err != nil {
+	if err := s.sendAgentEventText(ctx, runtimeMachine, runtime, agentEventOnceID(ids), text); err != nil {
 		return false, err
 	}
 	if err := st.MarkAgentEventsDelivered(ctx, ids, time.Now().UTC()); err != nil {
@@ -425,6 +426,15 @@ func (s *Service) toolShowEvent(ctx context.Context, machine, session string, ar
 		return "", errors.New("events are not kept on this hub")
 	}
 	e, err := st.AgentEventByID(ctx, id)
+	if err == nil && sessiontree.IsProjectSessionID(e.Session) && !agentEventReadableBy(e, machine, session) {
+		node, resolveErr := s.projectSessionNode(ctx, machine, session)
+		if resolveErr != nil {
+			return "", resolveErr
+		}
+		if node != nil {
+			machine, session = node.MachineID, node.SessionID
+		}
+	}
 	if errors.Is(err, db.ErrAgentEventNotFound) || err == nil && !agentEventReadableBy(e, machine, session) {
 		return "", fmt.Errorf("there is no event %q for this session", id)
 	}

@@ -1,7 +1,17 @@
 package db
 
 import (
+	"errors"
+	"fmt"
+	"strings"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/sessiontree"
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -63,5 +73,237 @@ func TestProjectTreeMigratesExistingRowsOnce(t *testing.T) {
 		(SELECT count(*) FROM project_assignment_events WHERE actor='project_tree_migration' AND node_key<>'')`).Scan(&legacy, &events)
 	if err != nil || legacy != 4 || events != 4 {
 		t.Fatalf("expected four retained rows and four migration events, got %d and %d: %v", legacy, events, err)
+	}
+}
+
+func TestProjectTreeLegacyParentRepairAndPendingFilings(t *testing.T) {
+	for _, repair := range []bool{false, true} {
+		t.Run(fmt.Sprint(repair), func(t *testing.T) {
+			d := open(t)
+			ctx := t.Context()
+			store := d.Projects()
+			root := sessiontree.NodeKey{MachineID: "box", SessionID: "main"}
+			if _, err := d.pool.Exec(ctx, `INSERT INTO projects (id, definition, revision, created_at, updated_at) VALUES
+				('z-top','{"name":"Top","status":"active","master_direction_id":"lead-old"}',1,now(),now()),
+				('a-child','{"name":"Child","status":"active","parent_id":"z-top"}',1,now(),now()),
+				('b-grandchild','{"name":"Grandchild","status":"active","parent_id":"a-child"}',1,now(),now()),
+				('c-over','{"name":"Over","status":"active","parent_id":"b-grandchild"}',1,now(),now())`); err != nil {
+				t.Fatal(err)
+			}
+			if repair {
+				if err := pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+					if _, err := registerProjectTreeSession(ctx, tx, root, false); err != nil {
+						return err
+					}
+					if _, err := tx.Exec(ctx, `INSERT INTO session_tree_project_root (node_machine,node_session) VALUES ('box','main')`); err != nil {
+						return err
+					}
+					for _, id := range []assistantwire.ProjectID{"z-top", "a-child", "b-grandchild", "c-over"} {
+						p := assistantwire.ProjectRecord{ProjectSpec: assistantwire.ProjectSpec{ID: id, Name: string(id), Status: "active"},
+							Revision: 1, CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()}
+						if id == "z-top" {
+							p.MasterDirectionID = "lead-old"
+						}
+						if _, err := insertProjectNodeTx(ctx, tx, root, p); err != nil {
+							return err
+						}
+					}
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := d.SessionTreeUpsertRoot(ctx, proto.SessionTreeRootRequest{MachineID: "box", SessionID: "worker"}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := d.SessionTreeSpawnChild(ctx, proto.SessionTreeSpawnRequest{
+				MachineID: "box", SessionID: "child", ParentMachineID: "box", ParentSessionID: "worker",
+			}); err != nil {
+				t.Fatal(err)
+			}
+			longID := ProjectSessionKey("box", strings.Repeat("x", 257))
+			if _, err := d.pool.Exec(ctx, `INSERT INTO project_assignments
+				(subject_kind,subject_id,project_id,state,source,locked,confidence,updated_at) VALUES
+				('session',$1,'b-grandchild','assigned','user',true,1,now()),
+				('session',$2,'z-top','assigned','user',true,1,now()),
+				('session',$3,'z-top','assigned','user',true,1,now())`,
+				ProjectSessionKey("box", "worker"), longID, ProjectSessionKey("box", "valid")); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				if err := store.InitializeProjectTree(ctx, "box", "main"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for id, parent := range map[assistantwire.ProjectID]assistantwire.ProjectID{"a-child": "z-top", "b-grandchild": "a-child", "c-over": ""} {
+				p, err := store.GetProject(ctx, id)
+				if err != nil || p.ParentID != parent || p.MasterDirectionID == "" || id == "c-over" && p.PendingParentID != "b-grandchild" {
+					t.Fatalf("project hierarchy at %s: %+v, %v", id, p, err)
+				}
+			}
+			top, err := store.GetProject(ctx, "z-top")
+			if err != nil || top.MasterDirectionID != "lead-old" {
+				t.Fatalf("legacy master wasn't reused: %+v, %v", top, err)
+			}
+			for id, pending := range map[string]bool{ProjectSessionKey("box", "worker"): true, longID: true, ProjectSessionKey("box", "valid"): false} {
+				subject, err := ResolveProjectSubject("session", id, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got, err := store.GetProjectAssignment(ctx, subject)
+				if err != nil || !got.Locked || got.PendingMove != pending || id == longID && got.NodeKey != "" {
+					t.Fatalf("filing %s: %+v, %v", id, got, err)
+				}
+				if pending {
+					proposed := subject.Filing(assistantwire.ProjectAssignment{State: "assigned", Source: "rule", ProjectID: "z-top", UpdatedAt: time.Now()})
+					out, err := store.AssignProject(ctx, proposed, "sorter", acceptProjectTestDecision)
+					if err != nil || out.Changed || !out.Assignment.Locked {
+						t.Fatalf("sorter overrode pending lock: %+v, %v", out, err)
+					}
+				}
+			}
+			worker, err := d.SessionTreeGet(ctx, "box", "worker")
+			if err != nil || worker == nil || worker.Depth != 0 {
+				t.Fatalf("over-depth subtree was moved: %+v, %v", worker, err)
+			}
+		})
+	}
+}
+
+func TestProjectFilingStoreRejectsUnresolvedWrites(t *testing.T) {
+	ctx := t.Context()
+	subject, err := ResolveProjectSubject("session", ProjectSessionKey("box", "worker"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lockProjectSubjects(ctx, nil, subject); !errors.Is(err, ErrProjectSubject) {
+		t.Fatalf("unresolved filing acquired locks: %v", err)
+	}
+	if _, err := reconcileProjectSubject(ctx, nil, subject); !errors.Is(err, ErrProjectSubject) {
+		t.Fatalf("unresolved filing looked up attachments: %v", err)
+	}
+	if _, err := persistProjectAssignment(ctx, nil, subject, assistantwire.ProjectAssignment{}, sessiontree.NodeKey{}, "", "", false); !errors.Is(err, ErrProjectSubject) {
+		t.Fatalf("unresolved filing wrote an attachment: %v", err)
+	}
+}
+
+func TestProjectTreeSessionAttachmentConstraint(t *testing.T) {
+	d := open(t)
+	ctx := t.Context()
+	store := d.Projects()
+	p, err := store.CreateProject(ctx, assistantwire.ProjectRecord{ProjectSpec: assistantwire.ProjectSpec{ID: "work", Name: "Work", Status: "active"},
+		CreatedAt: time.Now().UTC()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := assistantwire.ProjectAssignment{SubjectKind: "session", SubjectID: assistantwire.ProjectSubjectID(ProjectSessionKey("box", "worker")),
+		ProjectID: p.ID, State: "assigned", Source: "rule", UpdatedAt: time.Now().UTC()}
+	if _, err := store.AssignProject(ctx, projectTestFiling(a), "sorter", acceptProjectTestDecision); err != nil {
+		t.Fatal(err)
+	}
+	_, err = d.pool.Exec(ctx, `INSERT INTO session_tree_attachments
+		(subject_kind,subject_id,node_machine,node_session,project_id,state,source,locked,confidence,updated_at)
+		SELECT subject_kind,$1,node_machine,node_session,project_id,state,source,locked,confidence,updated_at
+		FROM session_tree_attachments WHERE subject_kind='session' AND subject_id=$2`, ProjectSessionKey("box", "live"), a.SubjectID)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.ConstraintName != "session_tree_one_filing_per_session" {
+		t.Fatalf("duplicate attachment was not rejected by the unique index: %v", err)
+	}
+	next, err := store.CreateProject(ctx, assistantwire.ProjectRecord{ProjectSpec: assistantwire.ProjectSpec{ID: "next", Name: "Next", Status: "active"},
+		CreatedAt: time.Now().UTC()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := projectNodeKey(next.NodeKey)
+	moved, err := d.SessionTreeReparent(ctx, proto.SessionTreeReparentRequest{
+		MachineID: "box", SessionID: "live", NewParentMachineID: parent.MachineID, NewParentSessionID: parent.SessionID,
+	})
+	if !errors.Is(err, sessiontree.ErrNodeNotFound) {
+		t.Fatalf("unregistered live ID resolved unexpectedly: %+v, %v", moved, err)
+	}
+	worker, err := d.SessionTreeGet(ctx, "box", "worker")
+	if err != nil || worker == nil {
+		t.Fatalf("worker: %+v, %v", worker, err)
+	}
+	handle := "live"
+	if _, err := d.SessionTreePatchRuntime(ctx, proto.SessionTreeRuntimePatch{Machine: worker.MachineID, Session: worker.SessionID, ResumeHandle: &handle}, worker.UpdatedAt); err != nil {
+		t.Fatal(err)
+	}
+	moved, err = d.SessionTreeReparent(ctx, proto.SessionTreeReparentRequest{
+		MachineID: "box", SessionID: handle, NewParentMachineID: parent.MachineID, NewParentSessionID: parent.SessionID,
+	})
+	if err != nil || moved.ParentEntityRef() != proto.EntityRef(next.NodeKey) {
+		t.Fatalf("generic reparent: %+v, %v", moved, err)
+	}
+	before, err := store.ListProjectAssignments(ctx, p.ID, "session", "", "", 5)
+	if err != nil || len(before) != 0 {
+		t.Fatalf("old project membership: %+v, %v", before, err)
+	}
+	after, err := store.ListProjectAssignments(ctx, next.ID, "session", "", "", 5)
+	if err != nil || len(after) != 1 || after[0].NodeKey != string(moved.EntityRef()) {
+		t.Fatalf("new project membership: %+v, %v", after, err)
+	}
+
+}
+
+func TestProjectTreeDeployedUpgradeRepairsDuplicateFilingsAndBindsManagers(t *testing.T) {
+	const version = 20261203120000
+	ctx := t.Context()
+	d, err := Attach(ctx, freshDatabase(t), ManagerSet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	if err := d.migrateFrom(ctx, buildOf(t, func(v int64) bool { return v < version }, nil)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.pool.Exec(ctx, `INSERT INTO session_tree_nodes
+		(machine_id,session_id,parent_machine,parent_session,root_machine,root_session,depth,kind,
+		 max_depth,max_active_children,max_tree_active,resume_handle,hibernated) VALUES
+		('box','main','','','box','main',0,'session',3,4,12,'',false),
+		('box','pn_alpha','box','main','box','main',1,'project',3,4,12,'',true),
+		('box','pn_beta','box','main','box','main',1,'project',3,4,12,'',true),
+		('box','worker','box','pn_beta','box','main',2,'session',3,4,12,'live-worker',false);
+		INSERT INTO session_tree_project_root (node_machine,node_session) VALUES ('box','main');
+		INSERT INTO session_tree_projects (id,node_machine,node_session,definition,revision,created_at,updated_at) VALUES
+		('alpha','box','pn_alpha','{"id":"alpha","name":"Alpha","status":"active","master_direction_id":"existing-lead"}',1,now(),now()),
+		('beta','box','pn_beta','{"id":"beta","name":"Beta","status":"active"}',1,now(),now());
+		INSERT INTO session_tree_attachments
+		(subject_kind,subject_id,node_machine,node_session,project_id,state,source,locked,confidence,updated_at) VALUES
+		('session','["box","worker"]','box','worker','alpha','assigned','user',true,1,now()-interval '1 day'),
+		('session','["box","live-worker"]','box','worker','beta','assigned','rule',false,1,now());`); err != nil {
+		t.Fatal(err)
+	}
+	store := d.Projects()
+	for range 2 {
+		if err := d.migrateFrom(ctx, buildOf(t, func(v int64) bool { return v <= version }, nil)); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.InitializeProjectTree(ctx, "box", "main"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var attachments, historical int
+	if err := d.pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM session_tree_attachments),
+		(SELECT count(*) FROM project_assignment_events WHERE actor='project_tree_repair')`).Scan(&attachments, &historical); err != nil ||
+		attachments != 1 || historical != 1 {
+		t.Fatalf("repair should keep one decision and one audit entry, got %d and %d: %v", attachments, historical, err)
+	}
+	n, err := d.SessionTreeGet(ctx, "box", "worker")
+	if err != nil || n == nil || n.ParentSessionID != "pn_alpha" {
+		t.Fatalf("the edge still reflects the losing alias row: %+v, %v", n, err)
+	}
+	for _, id := range []string{"worker", "live-worker"} {
+		subject, _ := ResolveProjectSubject("session", ProjectSessionKey("box", id), nil)
+		got, err := store.GetProjectAssignment(ctx, subject)
+		if err != nil || got.ProjectID != "alpha" || !got.Locked || got.PendingMove {
+			t.Fatalf("lookup %s lost the owner's decision: %+v, %v", id, got, err)
+		}
+	}
+	for id, manager := range map[assistantwire.ProjectID]string{"alpha": "existing-lead", "beta": "pn_beta"} {
+		p, err := store.GetProject(ctx, id)
+		if err != nil || p.MasterDirectionID.String() != manager {
+			t.Fatalf("manager backfill for %s: %+v, %v", id, p, err)
+		}
 	}
 }
