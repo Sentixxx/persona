@@ -180,6 +180,13 @@ func (n *Node) startOnce(ctx context.Context, cwd, launcher, prompt, resume, wor
 	if !explicitSpeed {
 		argv, codex = n.codexLauncher(ctx, launcher)
 	}
+	if treeWriterFrom(ctx).Path != "" {
+		if codex && kind == "codex" && backendLaunchFrom(ctx) == nil {
+			argv = n.treeWriterArgs(ctx, cwd, launcher, argv)
+		} else {
+			n.treeWriterArgs(ctx, cwd, launcher, nil)
+		}
+	}
 	if execution.ModelAliases != nil && (resume != "" || kind != "claude" || codex) {
 		return nil, refusal("model_aliases_unsupported", "model_aliases require a new Claude Code terminal session", nil)
 	}

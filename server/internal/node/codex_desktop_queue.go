@@ -102,6 +102,13 @@ func (n *Node) sendOrHoldCodexDesktop(ctx context.Context, src codexSource, m co
 			m.clientID = newUUID()
 		}
 	}
+	if treeIdleOnly(ctx) {
+		working, mark := n.codexDesktopTurnState(src)
+		if len(t.held) != 0 || working || t.recentlyStarted(mark) {
+			return treePromptBusy(ctx)
+		}
+		return t.start(context.WithValue(ctx, sendTraceKey{}, m.clientID), n, []codexDesktopMessage{m}, mark)
+	}
 	if len(t.held) == 0 {
 		if cli := codexDesktopQueueCLI(src.home); cli != "" {
 			// An App with a live follower bus keeps its existing behavior. With no listener, persist

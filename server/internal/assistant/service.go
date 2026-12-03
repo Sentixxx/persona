@@ -958,16 +958,44 @@ func (s *Service) call(ctx context.Context, device, method string, params, out a
 			p["claude_interactive"] = true
 		}
 	}
-	if p, ok := params.(map[string]any); ok && startScopeMethods[method] {
-		// A Persona-managed provider out of this computer's scope does not run there (models_launchers_scope.go).
-		if name, _ := p["launcher"].(string); name != "" {
+	if startScopeMethods[method] {
+		// A Persona-managed provider out of this computer's scope does not run there.
+		p, _ := params.(map[string]any)
+		var launcher, id, resume string
+		if raw, ok := params.(json.RawMessage); ok {
+			var start struct {
+				Launcher  string `json:"launcher"`
+				SessionID string `json:"session_id"`
+				ResumeID  string `json:"resume_session_id"`
+			}
+			if err := json.Unmarshal(raw, &start); err != nil {
+				return beforeNodeWrite(method, err)
+			}
+			launcher, id, resume = start.Launcher, start.SessionID, start.ResumeID
+		} else {
+			launcher, _ = p["launcher"].(string)
+			id, _ = p["session_id"].(string)
+			resume, _ = p["resume_session_id"].(string)
+		}
+		if launcher == "" && resume != "" {
+			if method == assistantwire.DeviceSessionTreeWriterStart {
+				var err error
+				launcher, err = s.sessionTreeResumeLauncher(ctx, device, resume)
+				if err != nil {
+					return beforeNodeWrite(method, err)
+				}
+			} else if session, ok := s.sessionTreeLiveSession(ctx, device, resume); ok {
+				launcher = session.Launcher
+			}
+		}
+		if launcher != "" {
 			scopeMachine := device
-			if id, _ := p["session_id"].(string); id != "" {
+			if id = cmp.Or(id, resume); id != "" {
 				scopeMachine = s.logicalExecutionMachine(ctx, device, id)
 			}
-			if err := s.launcherScopeErr(ctx, scopeMachine, name); err != nil {
-				if method == DeviceAssistantSend {
-					s.recordManagerSend(device, p, nil, err) // a failed start or resume all the same (north_star.go)
+			if err := s.launcherScopeErr(ctx, scopeMachine, launcher); err != nil {
+				if method == DeviceAssistantSend && p != nil {
+					s.recordManagerSend(device, p, nil, err)
 				}
 				return beforeNodeWrite(method, err)
 			}

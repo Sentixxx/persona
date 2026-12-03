@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { type ModulePageProps } from "../../core/module-host";
 import { t } from "../../i18n";
 import { exactTime, relativeTime } from "../../lib/relative-time";
@@ -32,6 +32,10 @@ import {
   preflightSpawnGate,
   resolveRoutePath,
   routePathForNode,
+  sessionTreeSpawnIntent,
+  sessionTreeRuntimeID,
+  loadSessionTreeSpawn,
+  saveSessionTreeSpawn,
   type AssistantSessionAdapter,
   type ExecutionPoolSummary,
   type KanbanColumnId,
@@ -41,6 +45,7 @@ import {
   type SessionTreeNode,
   type SessionTreeNodeKind,
   type SessionTreeReparentRequest,
+  type SessionTreeSpawnRequest,
   type SessionTreeState,
   type SessionTreeView,
   type WorkspaceMode,
@@ -570,6 +575,9 @@ export function SessionTreeWorkspace({
   const [rootPath, setRootPath] = useState("");
 
   const [spawnOpen, setSpawnOpen] = useState(false);
+  const spawnIntent = useRef<SessionTreeSpawnRequest | undefined>(undefined);
+  const spawning = useRef(false);
+  const [spawnSubmitting, setSpawnSubmitting] = useState(false);
   const [spawnTitle, setSpawnTitle] = useState("");
   const [spawnKind, setSpawnKind] = useState<SessionTreeNodeKind>("session");
   const [spawnPool, setSpawnPool] = useState("");
@@ -717,18 +725,22 @@ export function SessionTreeWorkspace({
     const hasKids = currentChildren.length > 0;
     setNodeTab(pendingTab ?? (hasKids ? "board" : "chat"));
     setPendingTab(null);
-    setSpawnMaxDepth(currentNode.policy.max_depth);
-    setSpawnMaxChildren(Math.min(currentNode.policy.max_active_children, 2));
-    const canWrite = currentNode.policy.allow_write;
+    const draft = loadSessionTreeSpawn(currentNode);
+    spawnIntent.current = draft;
+    const canWrite = draft?.policy?.allow_write ?? currentNode.policy.allow_write;
+    setSpawnTitle(draft?.title ?? "");
+    setSpawnBranch(draft?.workspace.branch ?? "");
     setSpawnAllowWrite(canWrite);
-    setSpawnMode(canWrite ? "isolated_worktree" : "shared_ro");
-    setSpawnAllowOutbound(false);
-    setSpawnAutoCommit(false);
-    setSpawnKind("session");
-    setSpawnPool(dirContext.defaultPool);
-    setSpawnPath("");
-    setSpawnTodoMode("none");
-    setSpawnTodoId("");
+    setSpawnMode(draft?.workspace.mode ?? (canWrite ? "isolated_worktree" : "shared_ro"));
+    setSpawnAllowOutbound(draft?.policy?.allow_outbound ?? false);
+    setSpawnAutoCommit(draft?.workspace.auto_commit ?? false);
+    setSpawnKind(draft?.kind ?? "session");
+    setSpawnPool(draft ? draft.default_pool ?? "" : dirContext.defaultPool);
+    setSpawnPath(draft?.workspace.path ?? "");
+    setSpawnTodoMode(draft?.create_todo ? "auto" : draft?.todo_id ? "existing" : "none");
+    setSpawnTodoId(draft?.todo_id ?? "");
+    setSpawnMaxDepth(draft?.policy?.max_depth ?? currentNode.policy.max_depth);
+    setSpawnMaxChildren(draft?.policy?.max_active_children ?? Math.min(currentNode.policy.max_active_children, 2));
   }, [currentNode?.machine_id, currentNode?.session_id]);
 
   const byColumn = useMemo(() => {
@@ -844,37 +856,44 @@ export function SessionTreeWorkspace({
   };
 
   const handleSpawn = async () => {
-    if (!currentNode) return;
+    if (!currentNode || spawning.current) return;
+    const trimmedPath = spawnPath.trim();
+    const intent = sessionTreeSpawnIntent(spawnIntent.current, {
+      parent_machine_id: currentNode.machine_id,
+      parent_session_id: currentNode.session_id,
+      kind: spawnKind,
+      title:
+        spawnTitle.trim() ||
+        (spawnAllowWrite
+          ? t("session-tree.default_spawn_write_title", { depth: currentNode.depth + 1 })
+          : t("session-tree.default_spawn_ro_title", { depth: currentNode.depth + 1 })),
+      default_pool: spawnPool || undefined,
+      create_todo: spawnTodoMode === "auto" || undefined,
+      todo_id: spawnTodoMode === "existing" ? spawnTodoId || undefined : undefined,
+      create_worktree: spawnAllowWrite,
+      workspace: {
+        mode: spawnMode,
+        path: trimmedPath || undefined,
+        base_cwd: trimmedPath || undefined,
+        branch: spawnBranch.trim() || undefined,
+        auto_commit: spawnAutoCommit,
+      },
+      policy: {
+        max_depth: spawnMaxDepth,
+        max_active_children: spawnMaxChildren,
+        allow_write: spawnAllowWrite,
+        allow_outbound: spawnAllowOutbound,
+      },
+    });
+    spawnIntent.current = intent;
+    saveSessionTreeSpawn(currentNode, intent);
+    spawning.current = true;
+    setSpawnSubmitting(true);
     try {
       await ensurePersisted(currentNode);
-      const trimmedPath = spawnPath.trim();
-      const created = await adapter.spawnChild({
-        parent_machine_id: currentNode.machine_id,
-        parent_session_id: currentNode.session_id,
-        kind: spawnKind,
-        title:
-          spawnTitle.trim() ||
-          (spawnAllowWrite
-            ? t("session-tree.default_spawn_write_title", { depth: currentNode.depth + 1 })
-            : t("session-tree.default_spawn_ro_title", { depth: currentNode.depth + 1 })),
-        default_pool: spawnPool || undefined,
-        create_todo: spawnTodoMode === "auto" || undefined,
-        todo_id: spawnTodoMode === "existing" ? spawnTodoId || undefined : undefined,
-        create_worktree: spawnAllowWrite,
-        workspace: {
-          mode: spawnMode,
-          path: trimmedPath || undefined,
-          base_cwd: trimmedPath || undefined,
-          branch: spawnBranch.trim() || undefined,
-          auto_commit: spawnAutoCommit,
-        },
-        policy: {
-          max_depth: spawnMaxDepth,
-          max_active_children: spawnMaxChildren,
-          allow_write: spawnAllowWrite,
-          allow_outbound: spawnAllowOutbound,
-        },
-      });
+      const created = await adapter.spawnChild(intent);
+      spawnIntent.current = undefined;
+      saveSessionTreeSpawn(currentNode);
       setSpawnOpen(false);
       setSpawnTitle("");
       setSpawnBranch("");
@@ -891,6 +910,9 @@ export function SessionTreeWorkspace({
       setNodeTab("board");
     } catch (err) {
       toast(err instanceof Error ? err.message : String(err));
+    } finally {
+      spawning.current = false;
+      setSpawnSubmitting(false);
     }
   };
 
@@ -1412,9 +1434,9 @@ export function SessionTreeWorkspace({
         /* ── Embedded Persona Native ChatView ── */
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
           <ChatView
-            key={nodeKey(currentNode)}
+            key={JSON.stringify([currentNode.machine_id, sessionTreeRuntimeID(currentNode)])}
             mid={currentNode.machine_id}
-            sid={currentNode.session_id}
+            sid={sessionTreeRuntimeID(currentNode)}
             assistant={isAssistantConversation}
             embedded
           />
@@ -1670,13 +1692,14 @@ export function SessionTreeWorkspace({
             <Button tone="secondary" onClick={() => setSpawnOpen(false)}>
               {t("session-tree.action_cancel")}
             </Button>
-            <Button tone="primary" onClick={() => void handleSpawn()}>
+            <Button tone="primary" disabled={spawnSubmitting} onClick={() => void handleSpawn()}>
               {t("session-tree.action_spawn")}
             </Button>
           </div>
         }
       >
         <div className="space-y-3 text-sm">
+          {spawnAllowWrite && <p className="text-sm text-ink-2">{t("session-tree.writer_boundary_advisory")}</p>}
           <input value={spawnTitle} onChange={(e) => setSpawnTitle(e.target.value)} placeholder={t("session-tree.placeholder_spawn_title")} className={field} />
           <div className="grid grid-cols-2 gap-2">
             <select

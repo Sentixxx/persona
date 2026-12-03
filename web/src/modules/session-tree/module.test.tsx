@@ -17,6 +17,11 @@ import {
   nodeMachines,
   preflightSpawnGate,
   resolveRoutePath,
+  sessionTreeSpawnIntent,
+  loadSessionTreeSpawn,
+  saveSessionTreeSpawn,
+  sessionTreeRuntimeID,
+  type SessionTreeSpawnRequest,
   type SessionDirectory,
   type SessionTreeView,
 } from "./contracts";
@@ -182,6 +187,29 @@ describe("session-tree module", () => {
       },
     };
     expect(kanbanColumnOf(projectedView)).toBe("in_review");
+  });
+
+  it("reuses the same spawn request identity after a lost response", async () => {
+    apiMock.mockReset();
+    apiMock.mockRejectedValueOnce(new Error("Response lost")).mockResolvedValueOnce({ node: SAMPLE_TREE.node });
+    const adapter = createHubSessionTreeAdapter();
+    const form: SessionTreeSpawnRequest = {
+      parent_machine_id: "machine",
+      parent_session_id: "parent",
+      title: "Inspect",
+      workspace: { mode: "shared_ro" },
+    };
+    const first = sessionTreeSpawnIntent(undefined, form);
+    await expect(adapter.spawnChild(first)).rejects.toThrow("Response lost");
+    saveSessionTreeSpawn(SAMPLE_TREE.node, first);
+    const retry = sessionTreeSpawnIntent(loadSessionTreeSpawn(SAMPLE_TREE.node), { ...form });
+    saveSessionTreeSpawn(SAMPLE_TREE.node);
+    await adapter.spawnChild(retry);
+    expect(retry.idempotency_key).toBeTruthy();
+    expect(retry).not.toHaveProperty("session_id");
+    expect(apiMock.mock.calls[0]?.[1].json).toEqual(apiMock.mock.calls[1]?.[1].json);
+    expect(sessionTreeSpawnIntent(retry, { ...form, title: "Review" }).idempotency_key).not.toBe(first.idempotency_key);
+    expect(sessionTreeSpawnIntent(undefined, form).idempotency_key).not.toBe(first.idempotency_key);
   });
 
   it("sends canonical default_pool on spawnChild and targeted query params on getTree", async () => {
@@ -412,4 +440,16 @@ describe("session-tree module", () => {
     const projectSections = groupProjectedTrees(projected, "project", "active", false, (id) => id);
     expect(projectSections.map((s) => s.label)).toEqual(["wksp", "aiden-kit", "历史与离线"]);
   });
+
+  it("uses the runtime handle for chat and sends", async () => {
+    apiMock.mockReset().mockResolvedValueOnce({});
+    const node = { ...SAMPLE_TREE.node, resume_handle: "codex-thread" };
+    expect(sessionTreeRuntimeID(node)).toBe("codex-thread");
+    await createHubSessionTreeAdapter().sendPrompt(node, "Continue");
+    expect(apiMock).toHaveBeenCalledWith(
+      `/sessions/${encodeURIComponent(node.machine_id)}/codex-thread/send`,
+      { method: "POST", json: { text: "Continue" } },
+    );
+  });
+
 });

@@ -130,12 +130,9 @@ func lockSessionTreeNode(ctx context.Context, tx pgx.Tx, machine, session string
 	if err := lockSessionTreeRoot(ctx, tx, rootMachine, rootSession); err != nil {
 		return proto.SessionTreeNode{}, err
 	}
-	node, found, err := scanSessionTreeNode(tx.QueryRow(ctx, `SELECT `+sessionTreeCols+` FROM session_tree_nodes WHERE machine_id=$1 AND session_id=$2`, machine, session))
+	node, err := sessionTreeNodeTx(ctx, tx, sessiontree.NodeKey{MachineID: machine, SessionID: session})
 	if err != nil {
 		return proto.SessionTreeNode{}, err
-	}
-	if !found {
-		return proto.SessionTreeNode{}, sessiontree.ErrNodeNotFound
 	}
 	if node.RootMachineID != rootMachine || node.RootSessionID != rootSession {
 		return proto.SessionTreeNode{}, sessiontree.ErrInvalidState
@@ -581,7 +578,7 @@ func lockSessionTreeRoots(ctx context.Context, tx pgx.Tx, roots []sessiontree.No
 	slices.SortFunc(roots, func(a, b sessiontree.NodeKey) int {
 		return cmp.Or(cmp.Compare(a.MachineID, b.MachineID), cmp.Compare(a.SessionID, b.SessionID))
 	})
-	for _, r := range roots {
+	for _, r := range slices.Compact(roots) {
 		if err := lockSessionTreeRoot(ctx, tx, r.MachineID, r.SessionID); err != nil {
 			return err
 		}
@@ -609,6 +606,8 @@ func reparentSessionTreeTx(ctx context.Context, tx pgx.Tx, key, parentKey sessio
 		if parentRoot != root {
 			roots = append(roots, parentRoot)
 		}
+	} else {
+		roots = append(roots, key)
 	}
 	if err := lockSessionTreeRoots(ctx, tx, roots); err != nil {
 		return proto.SessionTreeNode{}, err
@@ -622,6 +621,9 @@ func reparentSessionTreeTx(ctx context.Context, tx pgx.Tx, key, parentKey sessio
 		p, err := sessionTreeNodeTx(ctx, tx, parentKey)
 		if err != nil || treeRootKey(p) != parentRoot {
 			return proto.SessionTreeNode{}, cmp.Or(err, sessiontree.ErrInvalidState)
+		}
+		if err := checkSessionTreeHandoverEndpoint(ctx, tx, p); err != nil {
+			return proto.SessionTreeNode{}, err
 		}
 		parent = &p
 	}
@@ -637,6 +639,11 @@ func reparentSessionTreeTx(ctx context.Context, tx pgx.Tx, key, parentKey sessio
 		return proto.SessionTreeNode{}, err
 	}
 	for _, n := range updated {
+		if err := checkSessionTreeHandoverEndpoint(ctx, tx, n); err != nil {
+			return proto.SessionTreeNode{}, err
+		}
+	}
+	for _, n := range updated {
 		if _, err := tx.Exec(ctx, `UPDATE session_tree_nodes
 			SET parent_machine=$3, parent_session=$4, root_machine=$5, root_session=$6, depth=$7, updated_at=clock_timestamp(),
 				max_depth=$8, max_active_children=$9, max_tree_active=$10, allow_write=$11, allow_outbound=$12
@@ -647,6 +654,23 @@ func reparentSessionTreeTx(ctx context.Context, tx pgx.Tx, key, parentKey sessio
 		}
 	}
 	return sessionTreeNodeTx(ctx, tx, key)
+}
+
+func checkSessionTreeHandoverEndpoint(ctx context.Context, tx pgx.Tx, node proto.SessionTreeNode) error {
+	if node.HandoverPending {
+		return sessiontree.ErrInvalidState
+	}
+	if node.PredecessorRef == "" {
+		return nil
+	}
+	var pending bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM session_tree_launches
+		WHERE machine_id=$1 AND session_id=$2 AND phase IN ('reserved','dispatched'))`,
+		node.MachineID, node.SessionID).Scan(&pending)
+	if err == nil && pending {
+		return sessiontree.ErrInvalidState
+	}
+	return err
 }
 
 // SessionTreeCancelSubtree cancels target and all non-terminal descendants while preserving
@@ -780,6 +804,9 @@ func (d *DB) SessionTreePatchRuntime(ctx context.Context, patch proto.SessionTre
 		if err != nil {
 			return err
 		}
+		if err := moveSessionTreeBrief(ctx, tx, cur, next.ResumeHandle); err != nil {
+			return err
+		}
 		for _, event := range events {
 			if err := insertSessionTreeEvent(ctx, tx, event); err != nil {
 				return err
@@ -816,6 +843,14 @@ func (d *DB) SessionTreeContinueNode(ctx context.Context, machine, oldSession st
 		if err := sessiontree.CheckContinuation(cur, expected); err != nil {
 			return err
 		}
+		var pending bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM session_tree_launches
+			WHERE machine_id=$1 AND session_id=$2 AND phase IN ('reserved','dispatched'))`, mid, oldSID).Scan(&pending); err != nil {
+			return err
+		}
+		if pending {
+			return sessiontree.ErrInvalidState
+		}
 		if cur.Depth > 0 {
 			count, err := countSessionTreeLiveChildren(ctx, tx, mid)
 			if err != nil {
@@ -844,10 +879,6 @@ func (d *DB) SessionTreeContinueNode(ctx context.Context, machine, oldSession st
 		if err != nil {
 			return err
 		}
-		newRootM, newRootS := cur.RootMachineID, cur.RootSessionID
-		if cur.Depth == 0 {
-			newRootM, newRootS = mid, newSID
-		}
 		oldRef := proto.SessionEntityRef(mid, oldSID)
 		newRef := proto.SessionEntityRef(mid, newSID)
 		artifact := cur.HandoverArtifact
@@ -864,7 +895,7 @@ func (d *DB) SessionTreeContinueNode(ctx context.Context, machine, oldSession st
 				created_at, updated_at
 			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,'active',$16,$17,$18,$19,$20,$21,$22,false,$23,$24,$25,$26,$27,$28,$29,$30,$31,false,$32,$33,'',now(),now())
 			RETURNING `+sessionTreeCols,
-			mid, newSID, cur.ParentMachineID, cur.ParentSessionID, newRootM, newRootS,
+			mid, newSID, cur.ParentMachineID, cur.ParentSessionID, cur.RootMachineID, cur.RootSessionID,
 			cur.Depth, string(cur.Kind), cur.Title, cur.Description, cur.Repo, dirsJSON, cur.DefaultPool, cur.Zone, cur.Instructions,
 			cur.ProfileArtifact,
 			string(cur.Workspace.Mode), cur.Workspace.Path, cur.Workspace.BaseCWD, cur.Workspace.Branch,
@@ -875,28 +906,10 @@ func (d *DB) SessionTreeContinueNode(ctx context.Context, machine, oldSession st
 		if err != nil {
 			return err
 		}
-		// Mark predecessor completed and link old -> new.
-		if _, err := tx.Exec(ctx, `UPDATE session_tree_nodes
-			SET state='completed', hibernated=true, hibernating=false, handover_artifact=$3, handover_pending=false, successor_ref=$4, updated_at=now()
-			WHERE machine_id=$1 AND session_id=$2`,
-			mid, oldSID, artifact, string(newRef)); err != nil {
+		// Record the reservation without moving children or completing the predecessor.
+		if _, err := tx.Exec(ctx, `UPDATE session_tree_nodes SET successor_ref=$3, updated_at=clock_timestamp()
+			WHERE machine_id=$1 AND session_id=$2`, mid, oldSID, string(newRef)); err != nil {
 			return err
-		}
-		// Re-point direct children to the continuation session.
-		if _, err := tx.Exec(ctx, `UPDATE session_tree_nodes
-			SET parent_session=$3, updated_at=now()
-			WHERE parent_machine=$1 AND parent_session=$2`,
-			mid, oldSID, newSID); err != nil {
-			return err
-		}
-		// If this node was depth 0, re-point the entire tree's root_session to newSID (except the completed predecessor).
-		if cur.Depth == 0 {
-			if _, err := tx.Exec(ctx, `UPDATE session_tree_nodes
-				SET root_session=$3, updated_at=now()
-				WHERE root_machine=$1 AND root_session=$2 AND NOT (machine_id=$1 AND session_id=$2)`,
-				mid, oldSID, newSID); err != nil {
-				return err
-			}
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO session_tree_launches
 			(operation_id, machine_id, session_id, target_session, phase, brief) VALUES ($1,$2,$3,$3,'reserved',$4)`,

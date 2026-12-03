@@ -317,7 +317,7 @@ func TestProjectTreeDeployedUpgradeRepairsDuplicateFilingsAndBindsManagers(t *te
 	if err != nil || previous == nil {
 		t.Fatalf("old runtime lost: %+v, %v", previous, err)
 	}
-	events, err := d.SessionTreeReadEvents(ctx, "", alpha.EntityRef())
+	events, _, _, err := d.SessionTreeReadEvents(ctx, "", alpha.EntityRef())
 	if err != nil || len(events) != 1 || events[0].Kind != proto.SessionTreeEventManagerRebound ||
 		len(events[0].Evidence) != 1 || events[0].Evidence[0] != string(previous.EntityRef()) {
 		t.Fatalf("expected one event retaining the old runtime address: %+v, %v", events, err)
@@ -441,7 +441,7 @@ func TestProjectLeaderRegistrationPersistsBindingAndHistory(t *testing.T) {
 	if err != nil || n == nil || n.ResumeHandle != "" || !n.Hibernated {
 		t.Fatalf("expected dormant runtime: %+v, %v", n, err)
 	}
-	events, err := d.SessionTreeReadEvents(ctx, "", n.EntityRef())
+	events, _, _, err := d.SessionTreeReadEvents(ctx, "", n.EntityRef())
 	if err != nil || len(events) != 1 || len(events[0].Evidence) != 1 || events[0].Evidence[0] != "session:box/obsolete-session" {
 		t.Fatalf("expected one preserved runtime address: %+v, %v", events, err)
 	}

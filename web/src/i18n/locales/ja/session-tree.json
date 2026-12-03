@@ -37,6 +37,7 @@
   "badge_unread": "未読",
   "badge_needs_you": "確認待ち",
   "badge_dirty": "未コミット",
+  "writer_boundary_advisory": "書き込みは専用のワークツリーから始まります。ランチャーに対応するサンドボックスがない場合、ワークツリーの境界は目安です。",
   "badge_readonly": "読み取り専用",
   "toggle_children_tooltip": "子セッションを展開または折りたたみ（行クリックでボードを開く）",
   "children_count_one": "子{count}件",

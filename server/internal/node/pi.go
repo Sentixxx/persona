@@ -139,7 +139,7 @@ func (n *Node) resumeInTerminal(ctx context.Context, cwd string, argv []string, 
 		return nil, err
 	}
 	n.bindPane(pane, id) // the pane is this session's before herdr or the extension says so
-	cmd := n.agentStartCommand(shellQuote(n.bin)+" tab-start "+shellQuote(file), shellQuote, shells...)
+	cmd := n.treeAgentStartCommand(ctx, shellQuote(n.bin)+" tab-start "+shellQuote(file), "", shellQuote, shells...)
 	if powerShellPane(shells...) {
 		done, err := n.runAgentCommand(ctx, launch, created, ws, "", cmd, shells...)
 		if err != nil {

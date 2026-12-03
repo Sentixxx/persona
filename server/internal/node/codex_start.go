@@ -277,6 +277,10 @@ func (n *Node) startCodex(ctx context.Context, launch host.Launcher, cwd, launch
 			}
 		}
 	}
+	if writer := treeWriterFrom(ctx); writer.Path != "" {
+		writer.Sandboxed = treeWriterSandboxed(argv)
+		ctx = context.WithValue(ctx, treeWriterKey{}, writer)
+	}
 	waiting := strings.TrimSpace(prompt) == ""
 	if waiting {
 		prompt = ""
@@ -296,7 +300,7 @@ func (n *Node) startCodex(ctx context.Context, launch host.Launcher, cwd, launch
 	dedicatedInstructions := execution.TaskInstructions != "" && slices.Contains(argv, codexTaskConfig(execution.TaskInstructions))
 	if execution.CodexEffortFallback == proto.CodexFallbackAnnounced {
 		runs.Effort = execution.Effort
-	} else if runs.Effort != "" {
+	} else if runs.Effort != "" && !treeWriterSandboxed(argv) {
 		var err error
 		prepared, err = n.prepareCodexEffort(ctx, launch, argv, cwd, execution)
 		if err != nil {
@@ -350,7 +354,7 @@ func (n *Node) startCodex(ctx context.Context, launch host.Launcher, cwd, launch
 	file := filepath.Join(dir, "start.json")
 	owner, _ := launch.(interface{ Kind() string })
 	isolateHooks := owner != nil && owner.Kind() == host.Orca
-	b, _ := json.Marshal(codexStartFile{Source: execution.Source, SourceHosts: sourceHostsFor(execution.Source), Argv: argv, Prompt: filePrompt, Agent: herdrAgentFor(launch, "codex"), IsolateHooks: isolateHooks, Dir: cwd})
+	b, _ := json.Marshal(codexStartFile{Source: execution.Source, SourceHosts: sourceHostsFor(execution.Source), Argv: argv, Prompt: filePrompt, Agent: herdrAgentFor(launch, "codex"), IsolateHooks: isolateHooks, Dir: cwd, TreeWriter: treeWriterSandboxed(argv)})
 	if err := os.WriteFile(file, b, 0o600); err != nil {
 		return nil, err
 	}
@@ -467,6 +471,7 @@ func (n *Node) startCodex(ctx context.Context, launch host.Launcher, cwd, launch
 	if legs, ok := engineHistoryOf(ctx); ok { // a switch from Claude Code starts it (engine_switch.go)
 		st.EngineHistory = legs
 	}
+	st.TreeWriter = treeWriterFrom(ctx)
 	n.putAgentState(ctx, launch, id, st)
 	_ = n.refreshHosts(ctx)
 	n.joinCodexPanes(ctx)
@@ -734,7 +739,8 @@ type codexStartFile struct {
 	// which is elsewhere (a switch from Claude Code, engine_switch.go) runs Codex there, which records it as the
 	// thread's directory, and a resume finds its thread's files from there. No cd is typed: nothing but codex-start
 	// and its file goes to the shell.
-	Dir string `json:"dir,omitempty"`
+	Dir        string `json:"dir,omitempty"`
+	TreeWriter bool   `json:"tree_writer,omitempty"`
 }
 
 const codexStartMarker = "PERSONA_CODEX_START=1"
@@ -779,6 +785,9 @@ func runStartFile(f codexStartFile, codex bool) error {
 	words := f.Argv
 	env := os.Environ()
 	var explicit []string
+	if session := os.Getenv(nodeclient.TreeSessionEnv); session != "" {
+		explicit = append(explicit, nodeclient.TreeSessionEnv+"="+session)
+	}
 	if f.Dir != "" {
 		if err := os.Chdir(f.Dir); err != nil {
 			return fmt.Errorf("%s %v", codexStartError, err)
@@ -862,6 +871,12 @@ func runStartFile(f codexStartFile, codex bool) error {
 		home, _ := os.UserHomeDir()
 		cwd, _ := os.Getwd()
 		if err := guardCodexWritableSymlinks(context.Background(), argv, env, cwd, home); err != nil {
+			return fmt.Errorf("%s %w", codexStartError, err)
+		}
+	}
+	if f.TreeWriter {
+		home, _ := os.UserHomeDir()
+		if err := verifyTreeCodexConfig(context.Background(), env, f.Dir, home); err != nil {
 			return fmt.Errorf("%s %w", codexStartError, err)
 		}
 	}

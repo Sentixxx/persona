@@ -32,7 +32,7 @@ type sessionTreeStore interface {
 	SessionTreeBriefs(context.Context, string) ([]assistantwire.SessionTreeBrief, error)
 	SessionTreeDeleteBrief(context.Context, string, string) error
 	SessionTreeAddEvent(context.Context, proto.SessionTreeEvent) error
-	SessionTreeReadEvents(context.Context, proto.EntityRef, proto.EntityRef) ([]proto.SessionTreeEvent, error)
+	SessionTreeReadEvents(context.Context, proto.EntityRef, proto.EntityRef, ...assistantwire.SessionTreeEventPage) ([]proto.SessionTreeEvent, int64, bool, error)
 	SessionTreeGet(context.Context, string, string) (*proto.SessionTreeNode, error)
 	SessionTreeGetByHandle(context.Context, string, string) (*proto.SessionTreeNode, error)
 	SessionTreeObserveRegisteredSessions(context.Context, string, []string) error
@@ -333,6 +333,9 @@ func (b *sessionTreeBook) reparentLocked(key, parentKey sessiontree.NodeKey) (pr
 		if !ok {
 			return proto.SessionTreeNode{}, sessiontree.ErrParentNotFound
 		}
+		if b.pendingHandoverEndpointLocked(p) {
+			return proto.SessionTreeNode{}, sessiontree.ErrInvalidState
+		}
 		parent = &p
 	}
 	if cur.ParentMachineID == parentKey.MachineID && cur.ParentSessionID == parentKey.SessionID {
@@ -341,6 +344,11 @@ func (b *sessionTreeBook) reparentLocked(key, parentKey sessiontree.NodeKey) (pr
 	updated, err := sessiontree.ReparentSubtree(b.listByRootLocked(cur.RootMachineID, cur.RootSessionID), key, parent, time.Now())
 	if err != nil {
 		return proto.SessionTreeNode{}, err
+	}
+	for _, n := range updated {
+		if b.pendingHandoverEndpointLocked(n) {
+			return proto.SessionTreeNode{}, sessiontree.ErrInvalidState
+		}
 	}
 	for _, n := range updated {
 		b.nodes[sessiontree.KeyOf(n)] = n
@@ -432,6 +440,7 @@ func (b *sessionTreeBook) SessionTreePatchRuntime(_ context.Context, patch proto
 	if err != nil {
 		return proto.SessionTreeNode{}, err
 	}
+	b.moveBriefLocked(cur, next.ResumeHandle)
 	b.nodes[k] = next
 	b.events = append(b.events, events...)
 	return next, nil
@@ -458,6 +467,12 @@ func (b *sessionTreeBook) SessionTreeContinueNode(_ context.Context, machine, ol
 	if err := sessiontree.CheckContinuation(cur, expected); err != nil {
 		return proto.SessionTreeNode{}, err
 	}
+	for _, op := range b.launches {
+		if op.MachineID.String() == mid && op.SessionID.String() == oldSID &&
+			(op.Phase == assistantwire.SessionTreeLaunchReserved || op.Phase == assistantwire.SessionTreeLaunchDispatched) {
+			return proto.SessionTreeNode{}, sessiontree.ErrInvalidState
+		}
+	}
 	if cur.Depth > 0 && b.machineLiveCountLocked(mid) >= reservation.MachineCap {
 		return proto.SessionTreeNode{}, sessiontree.ErrMachineLiveCapExceeded
 	}
@@ -470,17 +485,11 @@ func (b *sessionTreeBook) SessionTreeContinueNode(_ context.Context, machine, ol
 	}
 	now := time.Now().UTC()
 	artifact := cur.HandoverArtifact
-	newRootM, newRootS := cur.RootMachineID, cur.RootSessionID
-	if cur.Depth == 0 {
-		newRootM, newRootS = mid, newSID
-	}
 	oldRef := proto.SessionEntityRef(mid, oldSID)
 	newRef := proto.SessionEntityRef(mid, newSID)
 
 	next := cur
 	next.SessionID = newSID
-	next.RootMachineID = newRootM
-	next.RootSessionID = newRootS
 	next.State = proto.SessionTreeStateActive
 	next.Hibernated = false
 	next.Hibernating = false
@@ -500,11 +509,6 @@ func (b *sessionTreeBook) SessionTreeContinueNode(_ context.Context, machine, ol
 	next.CreatedAt = now
 	next.UpdatedAt = now
 
-	cur.State = proto.SessionTreeStateCompleted
-	cur.Hibernated = true
-	cur.Hibernating = false
-	cur.HandoverArtifact = artifact
-	cur.HandoverPending = false
 	cur.SuccessorRef = newRef
 	cur.UpdatedAt = now
 	b.nodes[oldKey] = cur
@@ -518,24 +522,6 @@ func (b *sessionTreeBook) SessionTreeContinueNode(_ context.Context, machine, ol
 	}
 	b.launchBriefs[reservation.OperationID] = reservation.Brief
 
-	for k, n := range b.nodes {
-		if k == oldKey || k == newKey {
-			continue
-		}
-		changed := false
-		if n.ParentMachineID == mid && n.ParentSessionID == oldSID {
-			n.ParentSessionID = newSID
-			changed = true
-		}
-		if cur.Depth == 0 && n.RootMachineID == mid && n.RootSessionID == oldSID {
-			n.RootSessionID = newSID
-			changed = true
-		}
-		if changed {
-			n.UpdatedAt = now
-			b.nodes[k] = n
-		}
-	}
 	return next, nil
 }
 
@@ -591,6 +577,14 @@ func (s *Service) spawnSessionTreeChild(ctx context.Context, req proto.SessionTr
 	req.MachineID = cmp.Or(strings.TrimSpace(req.MachineID), req.ParentMachineID)
 	req.DefaultPool = cmp.Or(strings.TrimSpace(req.DefaultPool), strings.TrimSpace(req.Pool))
 
+	if key := strings.TrimSpace(req.IdempotencyKey); operationID == "" && key != "" {
+		operationID = sessionTreeOperationID("web-spawn", req.ParentMachineID, req.ParentSessionID, key)
+		// Unlaunched structural children also need a stable identity across retries.
+		if req.SessionID == target {
+			req.SessionID = sessionTreeSpawnID(operationID)
+			target = req.SessionID
+		}
+	}
 	if operationID == "" {
 		operationID = sessionTreeOperationID(req.ParentMachineID, req.ParentSessionID, req.MachineID, req.SessionID)
 	}
@@ -664,6 +658,15 @@ func (s *Service) spawnSessionTreeChild(ctx context.Context, req proto.SessionTr
 		// The incoming path names a repository to branch from, never a prepared checkout.
 		req.Workspace.BaseCWD = cmp.Or(planned.Workspace.BaseCWD, planned.Workspace.Path)
 		req.Workspace.Path = ""
+	}
+	if !launch {
+		existing, err := st.SessionTreeGet(ctx, planned.MachineID, req.SessionID)
+		if err != nil {
+			return proto.SessionTreeNode{}, err
+		}
+		if existing != nil && existing.ParentMachineID == req.ParentMachineID && existing.ParentSessionID == req.ParentSessionID {
+			return *existing, nil
+		}
 	}
 	if req.CreateTodo && strings.TrimSpace(req.TodoID) == "" {
 		tid, err := s.createTodoForSessionTreeNode(ctx, req.Title, req.Description, req.SessionID)
@@ -1020,6 +1023,8 @@ func (s *Service) syncTodoFromSessionTreeState(ctx context.Context, node proto.S
 
 // syncSessionTreeFromTodoDone propagates Todo completion/reopen transitions to any bound SessionTree nodes.
 func (s *Service) syncSessionTreeFromTodoDone(ctx context.Context, todoID string, done bool) {
+	s.sessionTreeRT.lifecycle.Lock()
+	defer s.sessionTreeRT.lifecycle.Unlock()
 	st := s.sessionTreeStore()
 	nodes, err := st.SessionTreeListByTodo(ctx, todoID)
 	if err != nil || len(nodes) == 0 {
@@ -1054,6 +1059,8 @@ func (s *Service) syncSessionTreeFromTodoDone(ctx context.Context, todoID string
 
 // SessionTreeReparent moves a Session subtree under a new parent, or detaches it back to a depth-0 root.
 func (s *Service) SessionTreeReparent(ctx context.Context, req proto.SessionTreeReparentRequest) (proto.SessionTreeNode, error) {
+	s.sessionTreeRT.lifecycle.Lock()
+	defer s.sessionTreeRT.lifecycle.Unlock()
 	node, err := s.reparentSessionTree(ctx, req)
 	if err != nil {
 		return proto.SessionTreeNode{}, err
@@ -1313,7 +1320,24 @@ func (s *Service) sessionTreeRoutes() {
 		q := r.URL.Query()
 		parentRef := proto.EntityRef(strings.TrimSpace(q.Get("parent_ref")))
 		nodeRef := proto.EntityRef(strings.TrimSpace(q.Get("node_ref")))
-		events, err := s.sessionTreeStore().SessionTreeReadEvents(r.Context(), parentRef, nodeRef)
+		var page assistantwire.SessionTreeEventPage
+		if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
+			v, err := strconv.Atoi(raw)
+			if err != nil || v <= 0 {
+				apierr.Write(w, http.StatusBadRequest, errors.New("limit must be a positive integer"))
+				return
+			}
+			page.Limit = v
+		}
+		if raw := strings.TrimSpace(q.Get("after_id")); raw != "" {
+			v, err := strconv.ParseInt(raw, 10, 64)
+			if err != nil || v < 0 {
+				apierr.Write(w, http.StatusBadRequest, errors.New("after_id must be a non-negative integer"))
+				return
+			}
+			page.AfterID = v
+		}
+		events, nextAfterID, hasMore, err := s.sessionTreeStore().SessionTreeReadEvents(r.Context(), parentRef, nodeRef, page)
 		if err != nil {
 			apierr.Write(w, http.StatusInternalServerError, err)
 			return
@@ -1321,7 +1345,11 @@ func (s *Service) sessionTreeRoutes() {
 		if events == nil {
 			events = []proto.SessionTreeEvent{}
 		}
-		apierr.WriteJSON(w, map[string]any{"events": events})
+		resp := map[string]any{"events": events, "has_more": hasMore}
+		if nextAfterID > 0 {
+			resp["next_after_id"] = nextAfterID
+		}
+		apierr.WriteJSON(w, resp)
 	})
 
 	s.handle("GET /api/v1/sessions/tree/settings", func(w http.ResponseWriter, r *http.Request) {

@@ -24,26 +24,35 @@ func (s *Service) toolTreeSpawn(ctx context.Context, machine, session string, ar
 		return "", errors.New("tree_spawn requires an active agent session caller")
 	}
 	machine = s.canonical(machine)
-	if err := s.toolVisibilityRefusal(ctx, machine, session, "agent_start"); err != nil {
+	st := s.sessionTreeStore()
+	parent, err := s.findSessionTreeNode(ctx, machine, session)
+	if err != nil {
 		return "", err
 	}
-	if err := s.guardRefusal(ctx, machine, session, "agent_start"); err != nil {
+	handle := session
+	if parent != nil {
+		handle = cmp.Or(parent.ResumeHandle, parent.SessionID)
+	}
+	if err := s.toolVisibilityRefusal(ctx, machine, handle, "agent_start"); err != nil {
 		return "", err
 	}
-	if err := s.dispatchToolGuard(ctx, machine, session, "agent_start"); err != nil {
+	if err := s.guardRefusal(ctx, machine, handle, "agent_start"); err != nil {
+		return "", err
+	}
+	if err := s.dispatchToolGuard(ctx, machine, handle, "agent_start"); err != nil {
 		return "", err
 	}
 	if err := s.ensureTodosLoaded(ctx); err != nil {
 		return "", err
 	}
-	if err := s.workerRefusal(ctx, machine, session); err != nil {
+	if err := s.workerRefusal(ctx, machine, handle); err != nil {
 		return "", err
 	}
-	live, ok := s.sessionTreeLiveSession(ctx, machine, session)
-	if !ok || live.Status == proto.StatusOffline || stoppedAgent(live) {
-		return "", sessiontree.ErrParentNotFound
+	if handle != session {
+		if err := s.workerRefusal(ctx, machine, session); err != nil {
+			return "", err
+		}
 	}
-
 	var a struct {
 		Title             string                    `json:"title"`
 		Prompt            string                    `json:"prompt"`
@@ -71,10 +80,9 @@ func (s *Service) toolTreeSpawn(ctx context.Context, machine, session string, ar
 		return "", errors.New("prompt is required")
 	}
 
-	st := s.sessionTreeStore()
-	parent, err := s.findSessionTreeNode(ctx, machine, session)
-	if err != nil {
-		return "", err
+	live, ok := s.sessionTreeLiveSession(ctx, machine, handle)
+	if !ok || live.Status == proto.StatusOffline || stoppedAgent(live) {
+		return "", sessiontree.ErrParentNotFound
 	}
 	if parent == nil {
 		// An absent caller can register its own live session without replacing owner policy.
@@ -172,6 +180,7 @@ func (s *Service) toolTreeReport(ctx context.Context, machine, session string, a
 	if machine == "" || session == "" {
 		return "", errors.New("tree_report requires an active agent session caller")
 	}
+	machine = s.canonical(machine)
 	var a struct {
 		Kind     string   `json:"kind"`
 		Text     string   `json:"text"`
@@ -250,9 +259,23 @@ func (s *Service) toolTreeReport(ctx context.Context, machine, session string, a
 		Kind: proto.SessionTreeEventReport, RootRef: node.RootEntityRef(), ParentRef: node.ParentEntityRef(), NodeRef: node.EntityRef(),
 		ReportKind: a.Kind, Text: text, Evidence: evidence, Diff: diffSummary, CreatedAt: now.UTC(),
 	})
+	s.sessionTreeRT.lifecycle.Lock()
+	// A retry may have settled while the report collected evidence. Completion
+	// applies to the current row as long as it is still the same active child.
+	if a.Kind == upReportDone {
+		current, err := s.sessionTreeStore().SessionTreeGet(ctx, node.MachineID, node.SessionID)
+		if err != nil || current == nil || current.State.Terminal() || current.Hibernating ||
+			current.ParentEntityRef() != node.ParentEntityRef() || current.Workspace.Path != node.Workspace.Path ||
+			current.ResumeHandle != node.ResumeHandle {
+			s.sessionTreeRT.lifecycle.Unlock()
+			return "", cmp.Or(err, sessiontree.ErrInvalidState)
+		}
+		node = current
+	}
 	updated, err := s.sessionTreeStore().SessionTreePatchRuntime(ctx, proto.SessionTreeRuntimePatch{
 		Machine: node.MachineID, Session: node.SessionID, State: &nextState, Dirty: dirtyPtr, ArtifactSummary: &artifactSummary,
 	}, node.UpdatedAt, ev)
+	s.sessionTreeRT.lifecycle.Unlock()
 	if err != nil {
 		return "", err
 	}

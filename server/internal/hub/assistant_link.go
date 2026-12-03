@@ -276,9 +276,10 @@ func (l assistantLink) deviceCallFrom(ctx context.Context, from string, p assist
 				list = append(list, assistantwire.Device{ID: m.cfg.ID, Name: m.name(), Kind: m.kind(), SSHHost: m.cfg.SSHHost, Home: info.Home,
 					HomeReal: info.HomeReal, DataDir: info.DataDir, Online: online, Reachable: m.reachable(), Version: info.Version,
 					ModelConfiguration: info.ModelConfiguration, ClaudeVersion: info.ClaudeVersion, Engine: startEngine(info),
-					TaskInstructions:  info.Protocol > 0 && slices.Contains(info.Capabilities, nodeproto.TaskInstructions),
-					ScratchWorkspace:  info.Protocol > 0 && slices.Contains(info.Capabilities, nodeproto.ScratchWorkspace),
-					ExternalInventory: info.Protocol > 0 && slices.Contains(info.Capabilities, nodeproto.ExternalLauncherInventory)})
+					TaskInstructions:     info.Protocol > 0 && slices.Contains(info.Capabilities, nodeproto.TaskInstructions),
+					SessionTreeLifecycle: slices.Contains(info.Capabilities, assistantwire.SessionTreeLifecycleCapability),
+					ScratchWorkspace:     info.Protocol > 0 && slices.Contains(info.Capabilities, nodeproto.ScratchWorkspace),
+					ExternalInventory:    info.Protocol > 0 && slices.Contains(info.Capabilities, nodeproto.ExternalLauncherInventory)})
 			}
 			d := &h.devices
 			d.mu.Lock()

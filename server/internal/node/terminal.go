@@ -236,7 +236,12 @@ func joinFrameData(a, b string) string {
 }
 
 type termStream struct {
+	inputMu sync.Mutex
+	inputs  []func()
+	writing bool
+
 	cancel context.CancelFunc
+	pane   string
 
 	// The phone driving the terminal at its own size (nil: observing). Anything the hub sends about it renews the
 	// lease; one that runs out lets the terminal go, in case the hub lost track of it.
@@ -441,7 +446,7 @@ func (n *Node) terminalControl(ctx context.Context, id string, ctlr host.Control
 		home = paneHome(ctx, ctlr, pane)
 	}
 	sctx, cancel := context.WithCancel(rpc.ConnContext(ctx)) // ends with the connection, as terminalWatch's (#5331)
-	s := &termStream{cancel: cancel, lease: time.Now(), leaseFor: termLease, home: home}
+	s := &termStream{cancel: cancel, pane: pane.String(), lease: time.Now(), leaseFor: termLease, home: home}
 	epoch := strconv.FormatInt(time.Now().UnixNano(), 36)
 	frames, replay := 0, 0
 	gate := &frameGate{minGap: termMinGap, send: func(f host.Frame) {
@@ -563,6 +568,58 @@ func (n *Node) controlLoop(ctx context.Context, id string, s *termStream, gate *
 	}
 }
 
+// Record arrival on the RPC reader. The ordered writer may wait for a typing lock held by a call
+// whose reply is still in that reader, or for the host itself.
+func (n *Node) terminalInput(id string, write func(host.Control)) {
+	s := n.termStreamOf(id)
+	if s == nil {
+		return
+	}
+	key := n.treeSessionID(id)
+	agent := n.sessionOfPane(s.pane)
+	if agent != "" {
+		key = agent
+	}
+	done := n.typing.input(key)
+	s.queueInput(func() {
+		defer done()
+		unlock := n.typing.lock(key)
+		var control host.Control
+		if n.termStreamOf(id) == s && agent == n.sessionOfPane(s.pane) {
+			control = s.control()
+		}
+		unlock()
+		if control != nil {
+			write(control)
+		}
+	})
+}
+
+func (s *termStream) queueInput(write func()) {
+	s.inputMu.Lock()
+	defer s.inputMu.Unlock()
+	s.inputs = append(s.inputs, write)
+	if s.writing {
+		return
+	}
+	s.writing = true
+	go func() {
+		for {
+			s.inputMu.Lock()
+			if len(s.inputs) == 0 {
+				s.inputs, s.writing = nil, false
+				s.inputMu.Unlock()
+				return
+			}
+			write := s.inputs[0]
+			s.inputs[0] = nil
+			s.inputs = s.inputs[1:]
+			s.inputMu.Unlock()
+			write()
+		}
+	}()
+}
+
 // onTerminalEvent handles what the hub forwards from the phone driving a terminal; events come in order, so keys do.
 func (n *Node) onTerminalEvent(event string, params json.RawMessage) {
 	var p struct {
@@ -585,10 +642,8 @@ func (n *Node) onTerminalEvent(event string, params json.RawMessage) {
 	}
 	switch event {
 	case "terminal.input":
-		if s := n.termStreamOf(p.SessionID); s != nil {
-			if c := s.control(); c != nil && p.Text != "" {
-				_ = c.Input(p.Text)
-			}
+		if p.Text != "" {
+			n.terminalInput(p.SessionID, func(c host.Control) { _ = c.Input(p.Text) })
 		}
 	case "terminal.resize":
 		if s := n.termStreamOf(p.SessionID); s != nil {
@@ -607,16 +662,16 @@ func (n *Node) onTerminalEvent(event string, params json.RawMessage) {
 			}
 		}
 	case "terminal.click":
-		if s := n.termStreamOf(p.SessionID); s != nil {
-			if c := s.control(); c != nil && p.Column != nil && p.Row != nil && *p.Column >= 0 && *p.Row >= 0 {
-				_ = c.Click(*p.Column, *p.Row)
-			}
+		if p.Column != nil && p.Row != nil && *p.Column >= 0 && *p.Row >= 0 {
+			n.terminalInput(p.SessionID, func(c host.Control) { _ = c.Click(*p.Column, *p.Row) })
 		}
 	case "terminal.mouse":
-		if s := n.termStreamOf(p.SessionID); s != nil && p.Column != nil && p.Row != nil {
-			if m, ok := s.control().(host.Mouser); ok { // control() is nil with no terminal driven: the assertion fails
-				_ = m.Mouse(host.MouseEvent{Action: p.Action, Button: p.Button, Column: *p.Column, Row: *p.Row, Modifiers: p.Modifiers})
-			}
+		if p.Column != nil && p.Row != nil {
+			n.terminalInput(p.SessionID, func(c host.Control) {
+				if m, ok := c.(host.Mouser); ok {
+					_ = m.Mouse(host.MouseEvent{Action: p.Action, Button: p.Button, Column: *p.Column, Row: *p.Row, Modifiers: p.Modifiers})
+				}
+			})
 		}
 	case "terminal.keepalive":
 		for _, id := range p.SessionIDs {

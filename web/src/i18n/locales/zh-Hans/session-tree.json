@@ -37,6 +37,7 @@
   "badge_unread": "未读",
   "badge_needs_you": "等你处理",
   "badge_dirty": "未提交",
+  "writer_boundary_advisory": "写入从独立的工作树开始。启动器没有兼容的沙箱时，工作树边界仅作为工作约定。",
   "badge_readonly": "只读",
   "toggle_children_tooltip": "展开/收起子会话树（点击整行进入子会话看板）",
   "children_count_one": "{count} 子会话",

@@ -37,6 +37,7 @@
   "badge_unread": "Unread",
   "badge_needs_you": "Needs you",
   "badge_dirty": "Uncommitted",
+  "writer_boundary_advisory": "Writes start in a separate worktree. When the launcher has no compatible sandbox, the worktree boundary is advisory.",
   "badge_readonly": "Read-only",
   "toggle_children_tooltip": "Expand or collapse child sessions (click row to open board)",
   "children_count_one": "{count} child",

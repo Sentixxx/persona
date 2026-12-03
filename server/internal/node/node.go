@@ -923,6 +923,12 @@ func (n *Node) handle(ctx context.Context, method string, params json.RawMessage
 }
 
 func (n *Node) handleMethod(ctx context.Context, method string, params json.RawMessage) (result any, resultErr error) {
+	if method == assistantwire.DeviceSessionTreeIdleSend {
+		return n.treeIdleSend(ctx, params)
+	}
+	if method == assistantwire.DeviceSessionTreeWriterStart {
+		return n.treeWriterStart(ctx, params)
+	}
 	if strings.HasPrefix(method, "agentbot.") {
 		return n.handleAgentBot(ctx, method, params)
 	}
@@ -1157,6 +1163,10 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		ParentSessionID string `json:"parent_session_id"`
 		ParentMachineID string `json:"parent_machine_id"`
 		SubagentOrigin  string `json:"subagent_origin"`
+
+		TreeWriterPath      string `json:"tree_writer_path"`
+		WorktreeEngine      string `json:"worktree_engine"`
+		TreeHandoverRelease string `json:"tree_handover_release"`
 	}
 	// Ordinary conversations ignore legacy runtime selections and always use the CLI. External selections keep the
 	// raw value only to refuse unsupported requests before normalization or process start.
@@ -1248,10 +1258,12 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			p.Text, params = noted, withParam(params, "text", noted)
 		}
 	}
+	var attachedCodexThread string
 	if isCodexWaitID(p.SessionID) && (strings.HasPrefix(method, "session.") || strings.HasPrefix(method, "terminal.")) {
 		// A Codex opened with no first message (codex_waiting.go): the thread it became since the client looked, or
 		// what its row answers while it waits.
-		if t := n.codexAttachedThread(p.SessionID); t != "" {
+		if t := n.treeSessionID(p.SessionID); t != p.SessionID {
+			attachedCodexThread = t
 			p.SessionID, params = t, withSessionID(params, t)
 		} else if w := n.codexWaitByID(p.SessionID); w != nil {
 			if method == "session.send" {
@@ -1271,7 +1283,11 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			p.SessionID = id
 			rewrite["session_id"] = id
 		}
-		if id := n.resolveAlias(p.ResumeSessionID); p.ResumeSessionID != "" && id != p.ResumeSessionID {
+		resume := p.ResumeSessionID
+		if isCodexWaitID(resume) {
+			resume = n.treeSessionID(resume)
+		}
+		if id := n.resolveAlias(resume); p.ResumeSessionID != "" && id != p.ResumeSessionID {
 			p.ResumeSessionID = id
 			rewrite["resume_session_id"] = id
 		}
@@ -1285,6 +1301,31 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 					params = raw
 				}
 			}
+		}
+	}
+	if method == "session.start" && p.ResumeSessionID != "" {
+		if err := n.state.loaded(ctx); err != nil {
+			return nil, err
+		}
+		if p.TreeWriterPath != "" && treeWriterFrom(ctx).Path == "" {
+			ctx = context.WithValue(ctx, treeWriterKey{}, treeWriterWorkspace{Path: p.TreeWriterPath, Engine: p.WorktreeEngine})
+		}
+		if st, ok := n.state.get(p.ResumeSessionID); ok && treeWriterOf(st).Path != "" {
+			writer := treeWriterOf(st)
+			if bounded := treeWriterFrom(ctx); bounded.Path != "" && realPath(bounded.Path) != realPath(writer.Path) {
+				return nil, treeWriterRefusal(ctx)
+			}
+			ctx = context.WithValue(ctx, treeWriterKey{}, writer)
+			if p.Launcher != "" && p.Launcher != st.Launcher {
+				return nil, treeWriterRefusal(ctx)
+			}
+			p.Launcher = st.Launcher
+			p.Cwd = st.Cwd
+		}
+	}
+	if method == "session.modes" {
+		if st, ok := n.state.get(p.SessionID); ok && treeWriterOf(st).Path != "" && (p.PermissionMode != "" || p.Launcher != "") {
+			return nil, treeWriterRefusal(ctx)
 		}
 	}
 	if sessionSend || method == "session.start" && p.ResumeSessionID != "" {
@@ -1438,6 +1479,12 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			return nil, err
 		}
 		return map[string]any{"closed": done, "guard_verified": true}, nil
+	}
+	switch method {
+	case assistantwire.DeviceSessionTreeProcess:
+		return n.treeProcess(ctx, params)
+	case assistantwire.DeviceSessionTreeStop:
+		return n.treeStop(ctx, params)
 	}
 	if method == "session.stop" || method == nodeproto.StopIfIdle {
 		var a struct {
@@ -1965,13 +2012,17 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			}
 			modelAliases = &p.ModelAliases
 		}
-		if p.ResumeSessionID == "" && p.OpID != "" {
-			existing, finishOp, err := n.beginStartOp(ctx, p.OpID)
+		treeOp := strings.HasPrefix(p.OpID, "tree-")
+		if p.OpID != "" && (p.ResumeSessionID == "" || treeOp) {
+			existing, finishOp, err := n.beginStartOp(ctx, p.OpID, treeOp, p.ResumeSessionID != "")
 			if err != nil {
 				return nil, err
 			}
 			if existing != nil {
 				return n.creationResult(existing, nil, "", p.CreationID, p.Incarnation)
+			}
+			if treeOp && p.ResumeSessionID == "" {
+				ctx = context.WithValue(ctx, treeStartOperationKey{}, p.OpID)
 			}
 			defer func() {
 				var sess *proto.Session
@@ -1980,7 +2031,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 						sess, _ = out["session"].(*proto.Session)
 					}
 				}
-				finishOp(sess)
+				finishOp(sess, resultErr)
 			}()
 		}
 		if subagentStart {
@@ -1997,6 +2048,29 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 					}
 				}
 			}()
+		}
+		if treeOp && treeChildID(ctx) == "" {
+			if id := cmp.Or(p.ResumeSessionID, p.SessionID); validID(id) {
+				ctx = context.WithValue(ctx, treeSessionKey{}, id)
+			}
+		}
+		if writer := treeWriterFrom(ctx); writer.Path != "" {
+			hostKind := n.startKind(n.withResumeHost(withStartHost(ctx, p.Host), p.ResumeSessionID))
+			launcher := p.Launcher
+			if launcher == "" && p.ResumeSessionID != "" {
+				launcher = n.fillResume(p.ResumeSessionID, resumed{}).launcher
+			}
+			if err := n.verifyTreeWriterStart(ctx, writer, proto.ExpandHome(p.Cwd, n.home)); err != nil {
+				return nil, err
+			}
+			if p.Async || p.InPane != "" || p.SecretTicket != "" || p.ReopenWorktreeWorkspace || p.TaskID != "" {
+				return nil, treeWriterRefusal(ctx)
+			}
+			p.Host, p.Launcher, p.PermissionMode = hostKind, launcher, "default"
+			if runtime, _ := n.startRuntimeIn(withStartHost(ctx, hostKind), launcher); runtime != nil ||
+				proto.RuntimeEngine(hostKind) || isDesktopLauncher(launcher) || isCodexAppLauncher(launcher) {
+				n.treeWriterArgs(ctx, p.Cwd, launcher, nil)
+			}
 		}
 		if err := n.guardAgentDirectory(ctx, p.Cwd); err != nil {
 			return nil, err
@@ -2060,6 +2134,17 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		if p.ResumeSessionID != "" {
 			unlock := n.recovery.lock(p.ResumeSessionID)
 			defer unlock()
+			if err := n.checkTreeResumeFence(ctx, p.ResumeSessionID, p.TreeHandoverRelease); err != nil {
+				return nil, err
+			}
+			if writer := treeWriterFrom(ctx); writer.Path != "" {
+				if err := n.saveLegacyTreeWriter(ctx, p.ResumeSessionID, p.Cwd, p.Launcher, writer); err != nil {
+					return nil, err
+				}
+				if treeChildID(ctx) == "" {
+					ctx = context.WithValue(ctx, treeSessionKey{}, p.ResumeSessionID)
+				}
+			}
 			ctx = withOmpResumeSend(ctx, p.Images, p.ClientMsgID) // what a resumed omp is sent with the prompt (ompresume.go)
 			if p.AgentType == ompAgent || launcherAgentType(p.Launcher) == ompAgent {
 				echoImages = len(p.Images)
@@ -2243,7 +2328,9 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			ctx, taskSpace = withTaskSpace(ctx, r.taskID, r.workspaceID, r.workspaceLabel)
 			// The user's Resume (the only way a stopped agent runs again, #4754): in the shell it left when that is
 			// still there (stopped.go).
-			ctx = n.inKeptTerminal(ctx, p.ResumeSessionID, r.cwd)
+			if treeWriterFrom(ctx).Path == "" {
+				ctx = n.inKeptTerminal(ctx, p.ResumeSessionID, r.cwd)
+			}
 		}
 		// A hub that named the session id gets exactly that session (the async branch above already does): the hub
 		// uses it to reconcile a start whose answer never comes back by exact id. Only Claude starts run under a
@@ -2555,6 +2642,9 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			return ok(withOwnerRoute(err, owner)) // ccplugin.go: an unconfirmed relay still says why it was relayed
 		}
 		res := map[string]any{"ok": true}
+		if attachedCodexThread != "" {
+			res["session"] = proto.Session{SessionID: attachedCodexThread}
+		}
 		if *waits {
 			res["waits_on_computer"] = true
 		}
@@ -2637,6 +2727,10 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		if err := n.typingRefusal(p.SessionID, p.Text, p.Keys, p.PreKeys); err != nil {
 			return nil, err
 		}
+		done := n.typing.input(p.SessionID)
+		defer done()
+		unlock := n.typing.lock(p.SessionID)
+		defer unlock()
 		if len(p.PreKeys) > 0 {
 			if err := n.keys(ctx, p.SessionID, p.PreKeys, ""); err != nil {
 				return nil, err
