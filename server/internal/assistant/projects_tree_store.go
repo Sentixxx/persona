@@ -323,6 +323,26 @@ func (b *projectBook) recordReparentLocked(subject db.ProjectSubject, before ass
 	b.recordLocked(subject, next, before, "tree_reparent")
 }
 
+func (b *projectBook) projectSessionHeldOutLocked(key sessiontree.NodeKey) bool {
+	tree := b.projectTreeLocked()
+	tree.mu.Lock()
+	defer tree.mu.Unlock()
+	for key.SessionID != "" {
+		node, exists := tree.nodes[key]
+		if !exists {
+			break
+		}
+		ref := string(node.EntityRef())
+		for _, a := range b.assignments {
+			if a.SubjectKind == "session" && a.NodeKey == ref && a.Locked && a.State == "held_out" {
+				return true
+			}
+		}
+		key = sessiontree.NodeKey{MachineID: node.ParentMachineID, SessionID: node.ParentSessionID}
+	}
+	return false
+}
+
 func (b *projectBook) filingProjectLocked(tree *sessionTreeBook, key sessiontree.NodeKey) assistantwire.ProjectID {
 	for key.SessionID != "" {
 		node := tree.nodes[key]

@@ -152,6 +152,8 @@ type ProjectFiling struct {
 	assignment      assistantwire.ProjectAssignment
 	projectRevision int64
 	rulesetRevision int64
+	catalogRevision string
+	respectHoldOut  bool
 }
 
 func (s ProjectSubject) Filing(a assistantwire.ProjectAssignment) ProjectFiling {
@@ -172,6 +174,40 @@ func (f ProjectFiling) AtProjectRevision(revision int64) ProjectFiling {
 func (f ProjectFiling) AtRulesetRevision(revision int64) ProjectFiling {
 	f.rulesetRevision = revision
 	return f
+}
+
+// AtProjectCatalogRevision fences the active choices and rule targets used during a model call.
+func (f ProjectFiling) AtProjectCatalogRevision(revision string) ProjectFiling {
+	f.catalogRevision = revision
+	return f
+}
+
+func (f ProjectFiling) ValidateProjectCatalogRevision(current func() (string, error)) error {
+	if f.catalogRevision == "" {
+		return nil
+	}
+	revision, err := current()
+	if err == nil && revision != f.catalogRevision {
+		return ErrProjectConflict
+	}
+	return err
+}
+
+// RespectProjectHoldOut protects a session's inherited hold-out at the commit boundary.
+func (f ProjectFiling) RespectProjectHoldOut() ProjectFiling {
+	f.respectHoldOut = true
+	return f
+}
+
+func (f ProjectFiling) ValidateProjectHoldOut(held func() (bool, error)) error {
+	if !f.respectHoldOut {
+		return nil
+	}
+	blocked, err := held()
+	if err == nil && blocked {
+		return ErrProjectConflict
+	}
+	return err
 }
 
 func (f ProjectFiling) ValidateRulesetRevision(revision int64) error {

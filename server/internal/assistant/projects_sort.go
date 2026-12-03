@@ -115,6 +115,7 @@ func (s *Service) sortProjectBatch(ctx context.Context, pending map[projectSortK
 	if err != nil || len(p.projects) == 0 {
 		return err
 	}
+	p.configureModel(ctx)
 	if pending == nil {
 		pending = make(map[projectSortKey]proto.Session)
 	}
@@ -153,9 +154,12 @@ func (s *Service) sortProjectBatch(ctx context.Context, pending map[projectSortK
 				return err
 			}
 		}
-		return nil
+		return p.flushModelInbox(ctx)
 	}
-	return s.walkProjectSubjects(ctx, store, sort)
+	if err := s.walkProjectSubjects(ctx, store, sort); err != nil {
+		return err
+	}
+	return p.flushModelInbox(ctx)
 }
 
 func (s *Service) walkProjectSubjects(ctx context.Context, store projectStore, visit func(projectSortKey) error) error {
@@ -265,6 +269,7 @@ type projectSortPass struct {
 	movesOnly  bool
 	nodes      map[sessiontree.NodeKey]proto.SessionTreeNode
 	trees      map[sessiontree.NodeKey][]proto.SessionTreeNode
+	model      *projectModelPass
 }
 
 // projectAttributeRecord is the evidence loaded from the subject's own saved record.
@@ -276,6 +281,8 @@ type projectAttributeRecord struct {
 	subject  db.ProjectSubject
 	attrs    assistantwire.ProjectRuleAttributes
 	complete bool
+	sender   string
+	preview  string
 }
 
 func (r projectAttributeRecord) hasEvidence() bool {
@@ -312,7 +319,35 @@ func (p *projectSortPass) sortSubject(ctx context.Context, record projectAttribu
 	if err != nil {
 		return nil, err
 	}
-	proposed := projectadapt.ProposeRuleFiling(result)
+	if result.MatchedRule != nil {
+		return p.apply(ctx, record, old, projectadapt.ProposeRuleFiling(result), false, dryRun, result.MatchedRule)
+	}
+	staleModel := old.Source == "model" && old.ProjectID != "" && p.activeModelProject(old.ProjectID) == nil
+	previousRule := old.SubjectID != "" && old.Source != "model" &&
+		(old.ProjectID != "" || old.State != "unassigned" || old.Source != "rule" || old.Reason != "" || len(old.Candidates) != 0)
+	var move *assistantwire.ProjectSortMove
+	if staleModel || previousRule {
+		move, err = p.apply(ctx, record, old, projectadapt.ProposeRuleFiling(result), false, dryRun, nil)
+		if err != nil || dryRun {
+			return move, err
+		}
+		old, err = projectAssignmentOrEmpty(ctx, p.store, subject)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if !dryRun && p.model != nil && modelMayReplace(old) {
+		return move, p.queueModel(ctx, record, old)
+	}
+	return move, nil
+}
+
+// apply files the subject under proposed and reports the move it makes (or, in a dry run, would make).
+// rule is the rule that matched, nil for a no-match filing; a model filing (model) never reports a move.
+func (p *projectSortPass) apply(ctx context.Context, record projectAttributeRecord, old, proposed assistantwire.ProjectAssignment,
+	model, dryRun bool, rule *assistantwire.ProjectRule) (*assistantwire.ProjectSortMove, error) {
+	subject := record.subject
+	kind, id := subject.Canonical()
 	proposed.UpdatedAt = time.Now().UTC()
 	filing := subject.Filing(proposed).AtRulesetRevision(p.set.Revision)
 	for _, project := range p.projects {
@@ -326,7 +361,16 @@ func (p *projectSortPass) sortSubject(ctx context.Context, record projectAttribu
 		current = &old
 	}
 	apply := projectadapt.ApplySort
-	if !record.complete {
+	if model {
+		filing = filing.AtProjectCatalogRevision(p.model.catalog).RespectProjectHoldOut()
+		apply = func(existing *assistantwire.ProjectAssignment, next assistantwire.ProjectAssignment) (assistantwire.ProjectAssignmentChange, error) {
+			if existing != nil && (!modelMayReplace(*existing) || !sameProjectDecision(*existing, old)) ||
+				existing == nil && old.SubjectID != "" {
+				return assistantwire.ProjectAssignmentChange{}, nil
+			}
+			return projectadapt.Apply(existing, next)
+		}
+	} else if !record.complete {
 		apply = func(existing *assistantwire.ProjectAssignment, next assistantwire.ProjectAssignment) (assistantwire.ProjectAssignmentChange, error) {
 			if existing != nil {
 				return assistantwire.ProjectAssignmentChange{}, nil
@@ -365,15 +409,15 @@ func (p *projectSortPass) sortSubject(ctx context.Context, record projectAttribu
 		if kind == "session" {
 			p.service.syncProjectFiling(ctx, change.Assignment)
 		}
-		p.changed = p.changed || kind == "session" || kind == "todo"
+		p.changed = p.changed || kind == "session" || kind == "todo" || model
 	}
-	if from == proposed.ProjectID {
+	if model || from == proposed.ProjectID {
 		return nil, nil
 	}
 	move := &assistantwire.ProjectSortMove{SubjectKind: kind, SubjectID: id, Title: record.attrs.Title,
 		From: from, To: proposed.ProjectID, Reason: "no_match"}
-	if result.MatchedRule != nil {
-		move.RuleID, move.Reason = result.MatchedRule.ID, "matched_rule"
+	if rule != nil {
+		move.RuleID, move.Reason = rule.ID, "matched_rule"
 	}
 	return move, nil
 }
@@ -439,7 +483,7 @@ func (s *Service) recordProjectSessions(ctx context.Context, store projectStore,
 			continue
 		}
 		a := assistantwire.ProjectRuleAttributes{Kind: k.kind, Machine: live.MachineID, Folder: cmp.Or(live.Cwd, live.WorkspaceCwd),
-			Title: live.Title}
+			Title: live.Title, Branch: live.Branch}
 		if live.RepoRoot != "" {
 			a.Repos = append(a.Repos, live.RepoRoot)
 			key := [2]string{live.MachineID, live.RepoRoot}
@@ -503,6 +547,7 @@ func (s *Service) projectAttributes(ctx context.Context, store projectStore, sub
 	kind, id := subject.Canonical()
 	a := assistantwire.ProjectRuleAttributes{Kind: kind}
 	complete := true
+	var sender, preview string
 	switch kind {
 	case "session":
 		ids := append([]string{string(id)}, subject.StorageIDs()...)
@@ -591,10 +636,11 @@ func (s *Service) projectAttributes(ctx context.Context, store projectStore, sub
 			return nil, err
 		}
 		a = inboxRuleAttributes(item)
+		sender, preview = item.Sender, item.Preview
 	default:
 		return nil, db.ErrProjectSubject
 	}
-	return &projectAttributeRecord{subject: subject, attrs: a, complete: complete}, nil
+	return &projectAttributeRecord{subject: subject, attrs: a, complete: complete, sender: sender, preview: preview}, nil
 }
 
 func (s *Service) projectSessionInboxID(ctx context.Context, machine, session string) (string, error) {

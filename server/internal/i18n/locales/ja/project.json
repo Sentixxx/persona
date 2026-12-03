@@ -12,5 +12,6 @@
   "rule_inactive_target": "対象のプロジェクトはアクティブではありません。",
   "rule_subject_kind": "このルールはこの種類の項目には適用されません。",
   "rule_shadowed": "このルールに一致する項目には、先に別のルールが適用されます。",
-  "rule_conditions_not_met": "一部の必須条件に一致しませんでした。"
+  "rule_conditions_not_met": "一部の必須条件に一致しませんでした。",
+  "invalid_model_settings": "0 から 1 までのしきい値を 2 つ入力し、提案のしきい値を低くしてください。1 時間あたりの上限は 0 から 1,000 までです。"
 }

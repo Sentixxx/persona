@@ -72,12 +72,21 @@ export interface SessionRouteRule {
   priority?: number;
 }
 
+interface ProjectModelSortSettings {
+  suggest_threshold: number;
+  assign_threshold: number;
+  hourly_call_budget: number;
+}
+
+const PROJECT_MODEL_FIELDS = ["suggest_threshold", "assign_threshold", "hourly_call_budget"] as const;
+
 export interface SessionRoutingConfig {
   enabled: boolean;
   hide_routed_from_main: boolean;
   auto_triage: boolean;
   kb_project_fallback: boolean;
   triage_pool_id?: string;
+  project_model_sort?: ProjectModelSortSettings;
   triage_prompt?: string;
   general_master_id?: string;
   general_escalations?: string[];
@@ -444,6 +453,7 @@ export function SessionRoutingSettings({
   const [error, setError] = useState<string | null>(null);
 
   // Triage prompt & run state
+  const [projectModelDraft, setProjectModelDraft] = useState<Partial<Record<keyof ProjectModelSortSettings, string>>>({});
   const [triagePromptDraft, setTriagePromptDraft] = useState(() => initialData?.payload.config.triage_prompt ?? "");
   const [triageBusy, setTriageBusy] = useState(false);
   const [triageSummary, setTriageSummary] = useState<string | null>(null);
@@ -465,6 +475,7 @@ export function SessionRoutingSettings({
       general_escalations: cfg.general_escalations ?? [],
     });
     setTriagePromptDraft(cfg.triage_prompt ?? "");
+    setProjectModelDraft({});
     setProjects(p.projects ?? []);
     setGeneralMaster(p.general_master ?? EMPTY_GENERAL);
     setLeaders(p.leaders ?? []);
@@ -1196,6 +1207,51 @@ export function SessionRoutingSettings({
                 ))}
               </select>
             </Row>
+            {config.project_model_sort && (
+              <form
+                className="space-y-2.5 px-4 py-3"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  const saved = config.project_model_sort!;
+                  const next = {
+                    suggest_threshold: Number(projectModelDraft.suggest_threshold || saved.suggest_threshold),
+                    assign_threshold: Number(projectModelDraft.assign_threshold || saved.assign_threshold),
+                    hourly_call_budget: Number(projectModelDraft.hourly_call_budget || saved.hourly_call_budget),
+                  };
+                  void saveConfig({ ...config, project_model_sort: next }, t("settings-routing.toast_saved"));
+                }}
+              >
+                <div className="text-sm font-medium text-ink">{t("settings-routing.project_model_sort")}</div>
+                <p className="text-sm text-ink-3">{t("settings-routing.project_model_sort_hint")}</p>
+                <div className="flex flex-wrap gap-3">
+                  {PROJECT_MODEL_FIELDS.map((field) => (
+                    <label key={field} className="space-y-1">
+                      <span className="block text-sm text-ink-2">{t(`settings-routing.project_${field}`)}</span>
+                      <input
+                        className={settingsInputClass}
+                        type="number"
+                        required
+                        min={0}
+                        max={field === "hourly_call_budget" ? 1000 : 1}
+                        step={field === "hourly_call_budget" ? 1 : "any"}
+                        value={projectModelDraft[field] ?? config.project_model_sort![field]}
+                        onChange={(event) => setProjectModelDraft({ ...projectModelDraft, [field]: event.target.value })}
+                        disabled={!canWrite || saving}
+                      />
+                    </label>
+                  ))}
+                </div>
+                <Button
+                  type="submit"
+                  size="sm"
+                  tone="secondary"
+                  disabled={!canWrite || saving || PROJECT_MODEL_FIELDS.every((field) => !projectModelDraft[field] ||
+                    Number(projectModelDraft[field]) === config.project_model_sort![field])}
+                >
+                  {t("settings-routing.project_sort_save")}
+                </Button>
+              </form>
+            )}
             <div className="space-y-2.5 px-4 py-3">
               <div className="text-[12.5px] font-medium text-ink">{t("settings-routing.triage_prompt_label")}</div>
               <textarea

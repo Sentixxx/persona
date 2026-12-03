@@ -17,6 +17,7 @@ import {
   listProjectRules,
   listProjects,
   listUnsortedAssignments,
+  resolveProjectSuggestion,
   openProjectManager,
   projectManagerRoute,
   rulesForProject,
@@ -941,6 +942,48 @@ export function UnsortedView({
     }
   };
 
+  // A resolved suggestion stays in Unsorted only while it is still unassigned; the row keeps
+  // its tree fields (title, related items, age group), which the action's response omits.
+  const replaceSuggestion = (
+    rows: readonly ProjectAssignment[],
+    key: string,
+    saved: ProjectAssignment,
+  ): ProjectAssignment[] =>
+    rows.flatMap((row) => {
+      if (assignmentKey(row) === key) {
+        return saved.state === "unassigned"
+          ? [{ ...row, ...saved, suggestion_actions: saved.suggestion_actions, children: row.children }]
+          : [];
+      }
+      return row.children?.length ? [{ ...row, children: replaceSuggestion(row.children, key, saved) }] : [row];
+    });
+
+  const handleSuggestion = async (assignment: ProjectAssignment, action: "confirm" | "dismiss") => {
+    const key = assignmentKey(assignment);
+    setMovingKey(key);
+    try {
+      const saved = await resolveProjectSuggestion(assignment, action);
+      setTabs((prev) => ({
+        ...prev,
+        [assignment.subject_kind]: {
+          ...prev[assignment.subject_kind],
+          items: replaceSuggestion(prev[assignment.subject_kind].items, key, saved),
+        },
+      }));
+      if (action === "dismiss") {
+        toast(t("projects.suggestion_dismissed"), "ok");
+      } else {
+        const name = projects.find((p) => p.id === saved.project_id)?.name ?? saved.project_id;
+        toast(t("projects.moved_to_toast", { name }), "ok");
+      }
+    } catch (err) {
+      toast(errorText(err), "error");
+      void load();
+    } finally {
+      setMovingKey(null);
+    }
+  };
+
   const allItems = useMemo(
     () =>
       [...tabs.session.items, ...tabs.todo.items, ...tabs.inbox_item.items].sort((a, b) =>
@@ -1059,6 +1102,7 @@ export function UnsortedView({
                       projects={projects}
                       movingKey={movingKey}
                       onMove={(row, targetId) => void handleMove(row, targetId)}
+                      onSuggestion={(row, action) => void handleSuggestion(row, action)}
                       resolvedMap={initialData?.resolvedMap}
                     />
                     {activeHasMore && (

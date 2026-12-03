@@ -8,25 +8,28 @@ import (
 )
 
 const (
-	RouteProjectList          = "GET /api/v1/projects"
-	RouteProjectCreate        = "POST /api/v1/projects"
-	RouteProjectGet           = "GET /api/v1/projects/{id}"
-	RouteProjectManagerOpen   = "POST /api/v1/projects/{id}/manager/open"
-	RouteProjectMessage       = "POST /api/v1/projects/{id}/messages"
-	RouteProjectUpdate        = "PUT /api/v1/projects/{id}"
-	RouteProjectArchive       = "POST /api/v1/projects/{id}/archive"
-	RouteProjectMembers       = "GET /api/v1/projects/{id}/members"
-	RouteProjectSortAll       = "POST /api/v1/projects/sort-all"
-	RouteProjectUnsorted      = "GET /api/v1/projects/unsorted"
-	RouteProjectAssignmentGet = "GET /api/v1/projects/assignments"
-	RouteProjectAssign        = "PUT /api/v1/projects/assignments"
+	RouteProjectList              = "GET /api/v1/projects"
+	RouteProjectCreate            = "POST /api/v1/projects"
+	RouteProjectGet               = "GET /api/v1/projects/{id}"
+	RouteProjectManagerOpen       = "POST /api/v1/projects/{id}/manager/open"
+	RouteProjectMessage           = "POST /api/v1/projects/{id}/messages"
+	RouteProjectUpdate            = "PUT /api/v1/projects/{id}"
+	RouteProjectArchive           = "POST /api/v1/projects/{id}/archive"
+	RouteProjectMembers           = "GET /api/v1/projects/{id}/members"
+	RouteProjectSortAll           = "POST /api/v1/projects/sort-all"
+	RouteProjectUnsorted          = "GET /api/v1/projects/unsorted"
+	RouteProjectAssignmentGet     = "GET /api/v1/projects/assignments"
+	RouteProjectSuggestionConfirm = "POST /api/v1/projects/suggestions/{subject_kind}/{subject_id}/confirm"
+	RouteProjectSuggestionDismiss = "POST /api/v1/projects/suggestions/{subject_kind}/{subject_id}/dismiss"
+	RouteProjectAssign            = "PUT /api/v1/projects/assignments"
 
 	ProjectLimit = 128
 )
 
 func init() {
 	Routes = append(Routes, RouteProjectList, RouteProjectCreate, RouteProjectGet, RouteProjectUpdate, RouteProjectMessage, RouteProjectManagerOpen,
-		RouteProjectArchive, RouteProjectMembers, RouteProjectUnsorted, RouteProjectAssignmentGet, RouteProjectAssign, RouteProjectSortAll)
+		RouteProjectArchive, RouteProjectMembers, RouteProjectUnsorted, RouteProjectAssignmentGet, RouteProjectAssign, RouteProjectSortAll,
+		RouteProjectSuggestionConfirm, RouteProjectSuggestionDismiss)
 }
 
 // ProjectID identifies a Project within its manager.
@@ -113,22 +116,23 @@ type ProjectRecord struct {
 
 // ProjectAssignment is the single recorded filing decision for a subject.
 type ProjectAssignment struct {
-	NodeKey          string              `json:"node_key,omitempty"`
-	Candidates       []ProjectID         `json:"candidates,omitempty"`
-	SubjectKind      string              `json:"subject_kind"`
-	SubjectID        ProjectSubjectID    `json:"subject_id"`
-	ProjectID        ProjectID           `json:"project_id"`
-	State            string              `json:"state"`
-	Source           string              `json:"source"`
-	Locked           bool                `json:"locked"`
-	PendingMove      bool                `json:"pending_move,omitempty"`
-	Confidence       float64             `json:"confidence"`
-	Reason           string              `json:"reason,omitempty"`
-	UpdatedAt        time.Time           `json:"updated_at"`
-	EffectiveProject *ProjectEffective   `json:"effective_project,omitempty"`
-	Title            string              `json:"title,omitempty"`
-	Older            bool                `json:"older,omitempty"`
-	Children         []ProjectAssignment `json:"children,omitempty"`
+	NodeKey           string              `json:"node_key,omitempty"`
+	Candidates        []ProjectID         `json:"candidates,omitempty"`
+	SubjectKind       string              `json:"subject_kind"`
+	SubjectID         ProjectSubjectID    `json:"subject_id"`
+	ProjectID         ProjectID           `json:"project_id"`
+	State             string              `json:"state"`
+	Source            string              `json:"source"`
+	Locked            bool                `json:"locked"`
+	SuggestionActions bool                `json:"suggestion_actions,omitempty"`
+	PendingMove       bool                `json:"pending_move,omitempty"`
+	Confidence        float64             `json:"confidence"`
+	Reason            string              `json:"reason,omitempty"`
+	UpdatedAt         time.Time           `json:"updated_at"`
+	EffectiveProject  *ProjectEffective   `json:"effective_project,omitempty"`
+	Title             string              `json:"title,omitempty"`
+	Older             bool                `json:"older,omitempty"`
+	Children          []ProjectAssignment `json:"children,omitempty"`
 }
 
 // ProjectAssignmentChange carries the decision and whether storage needs an event.

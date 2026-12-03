@@ -448,7 +448,7 @@ func (s *Service) projectInboxItem(ctx context.Context, id string) (*InboxItem, 
 	if item == nil {
 		return nil, nil
 	}
-	copy := InboxItem{ID: item.ID, Source: item.Source, Title: item.Title, Summary: item.Summary,
+	copy := InboxItem{ID: item.ID, Source: item.Source, Title: item.Title, Summary: item.Summary, Sender: item.Sender, Preview: item.Preview,
 		ExternalPath: slices.Clone(item.ExternalPath)}
 	if item.Parent != nil {
 		parent := *item.Parent

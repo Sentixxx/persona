@@ -378,6 +378,21 @@ func resolveProjectSubjectTx(ctx context.Context, tx pgx.Tx, subject ProjectSubj
 	})
 }
 
+func projectSessionHeldOutTx(ctx context.Context, tx pgx.Tx, key sessiontree.NodeKey) (bool, error) {
+	var held bool
+	err := tx.QueryRow(ctx, `WITH RECURSIVE ancestors AS (
+		SELECT machine_id, session_id, parent_machine, parent_session FROM session_tree_nodes
+		WHERE (machine_id, session_id) = ($1, $2)
+		UNION ALL
+		SELECT n.machine_id, n.session_id, n.parent_machine, n.parent_session FROM session_tree_nodes n
+		JOIN ancestors a ON (n.machine_id, n.session_id) = (a.parent_machine, a.parent_session)
+	)
+	SELECT EXISTS (SELECT 1 FROM ancestors a JOIN session_tree_attachments f
+		ON (f.node_machine, f.node_session) = (a.machine_id, a.session_id)
+		WHERE f.subject_kind = 'session' AND f.state = 'held_out' AND f.locked)`, key.MachineID, key.SessionID).Scan(&held)
+	return held, err
+}
+
 // nearestTreeProjectTx uses only persisted edges and hold-outs, including on
 // intermediate sessions. A direct attachment records a decision, not an edge.
 func nearestTreeProjectTx(ctx context.Context, tx pgx.Tx, key sessiontree.NodeKey) (assistantwire.ProjectID, string, error) {

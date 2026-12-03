@@ -154,6 +154,12 @@ func TestProjectsRequireOwnerCredentials(t *testing.T) {
 		request(http.MethodGet, path, token, "", http.StatusForbidden)
 		request(http.MethodGet, path, h.cfg.Token, "", http.StatusOK)
 	}
+	for _, action := range []string{"confirm", "dismiss"} {
+		path := "/suggestions/todo/sample/" + action
+		request(http.MethodPost, path, token, "{}", http.StatusForbidden)
+		request(http.MethodPost, path, h.cfg.Token, "{}", http.StatusConflict)
+	}
+
 }
 
 // B's extension cannot reach A by naming it, nor A's machine, session, card or conversation wherever it is named, and

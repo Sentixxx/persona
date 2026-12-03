@@ -106,5 +106,11 @@
   "toast_saved": "Routing settings saved",
   "toast_routine_assigned": "Routine ownership updated",
   "toast_reassigned": "Session route updated",
-  "readonly_hint": "Read-only access: you can inspect routing status and session tracking without editing."
+  "readonly_hint": "Read-only access: you can inspect routing status and session tracking without editing.",
+  "project_model_sort": "Project sorting",
+  "project_model_sort_hint": "When no rule matches, Persona can use the triage model to find a project. Set the hourly budget to 0 to turn this off.",
+  "project_suggest_threshold": "Suggestion threshold",
+  "project_assign_threshold": "Automatic filing threshold",
+  "project_hourly_call_budget": "Model calls per hour",
+  "project_sort_save": "Save sorting settings"
 }

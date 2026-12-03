@@ -67,6 +67,7 @@ type ProjectRuleOrder struct {
 type ProjectRuleAttributes struct {
 	Kind        string        `json:"kind"`
 	Machine     string        `json:"machine_id,omitempty"`
+	Branch      string        `json:"branch,omitempty"`
 	Folder      string        `json:"folder,omitempty"`
 	Repos       []string      `json:"repos,omitempty"`
 	Title       string        `json:"title,omitempty"`

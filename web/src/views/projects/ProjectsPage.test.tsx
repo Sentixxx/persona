@@ -500,6 +500,49 @@ describe("Project detail page and Move-to assignment API", () => {
     expect(host.textContent).not.toContain("Current work");
   });
 
+  it.each(["confirm", "dismiss"] as const)("can %s a model suggestion in Unsorted", async (action) => {
+    const suggested = { ...SAMPLE_UNSORTED[0], suggestion_actions: true };
+    const fetchMock = vi.fn((input: string, init?: RequestInit) => {
+      const url = new URL(input, "http://hub.example.com");
+      if (url.pathname === "/api/v1/projects") return jsonResponse({ projects: SAMPLE_PROJECTS });
+      if (url.pathname === "/api/v1/projects/unsorted") {
+        return jsonResponse({ assignments: url.searchParams.get("kind") === "todo" ? [suggested] : [] });
+      }
+      if (url.pathname === `/api/v1/projects/suggestions/todo/todo-unsorted/${action}` && init?.method === "POST") {
+        return jsonResponse({
+          ...suggested,
+          suggestion_actions: undefined,
+          state: action === "confirm" ? "assigned" : "unassigned",
+          project_id: action === "confirm" ? suggested.project_id : "",
+          locked: action === "confirm",
+        });
+      }
+      return jsonResponse({});
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    act(() => root.render(<ProjectsPage id="unsorted" onToggleSidebar={() => {}} />));
+    await flush();
+    if (action === "dismiss") {
+      const menu = host.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')!;
+      act(() => menu.click());
+      await flush();
+    }
+    const label = t(action === "confirm" ? "projects.accept_suggestion" : "projects.dismiss_suggestion");
+    const button = [...document.querySelectorAll<HTMLElement>('button, [role="menuitem"]')]
+      .find((element) => element.textContent?.trim() === label);
+    expect(button).toBeDefined();
+    act(() => button!.click());
+    await flush();
+    const sent = fetchMock.mock.calls.find(([url]) => String(url).endsWith(`/todo-unsorted/${action}`));
+    expect(JSON.parse(String(sent?.[1]?.body))).toEqual({
+      project_id: suggested.project_id,
+      updated_at: suggested.updated_at,
+    });
+    const row = host.querySelector('[data-member-row="todo:todo-unsorted"]');
+    if (action === "confirm") expect(row).toBeNull();
+    else expect(row?.textContent).toContain(t("projects.state_unassigned"));
+  });
+
   it("keeps Load more visible after filing the last loaded row while next_cursor remains", async () => {
     const fetchMock = vi.fn((input: string, init?: RequestInit) => {
       const url = new URL(input, "http://hub.example.com");

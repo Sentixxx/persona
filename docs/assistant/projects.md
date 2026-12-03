@@ -99,9 +99,8 @@ with any listed value enough to satisfy one condition.
 | Source channel | An Inbox source or the item’s stored external reference, such as a repository, pull request, chat, mail sender, or subscription. |
 
 An owner or imported lock wins. Otherwise the first enabled rule that matches and targets an active project files the
-item. The manager records the rule and matched conditions. If no rule matches, an existing automatic filing clears.
-Items without enough saved attributes keep their current filing until the attributes are available. Sorting uses saved
-attributes and makes no model calls.
+item. The manager records the rule and matched conditions. When a rule no longer matches, its automatic filing clears.
+Items without enough saved attributes keep their current filing until the attributes are available.
 
 The manager sorts when sessions publish, to-dos change, or Inbox items are saved or triaged. Rule edits and project
 status changes rescan unlocked roots in batches. From Unsorted, choose **Re-sort everything** to preview how many
@@ -113,6 +112,36 @@ apply the current rules. The response has `scanned`, `moved`, and `moves`. Each 
 its previous and destination Projects, and the rule or reason. An empty Project ID represents Unsorted. On the hub, `personad projects sort-all --dry-run` prints the preview as
 JSON. Omit `--dry-run` to apply the rules.
 Previewing individual rules and inspecting rule conflicts remain available on the Rules page.
+
+### Model sorting
+
+When no rule matches, Persona can ask the model used for triage to find a project for an item. The model sees each
+active project's name, aliases, description, and scope, plus up to eight recent examples from the owner's filing
+history. Sessions contribute their title, the first 300 characters of the first user prompt when available, working
+folder, repository, branch, and latest summary. To-dos contribute their title and notes. Inbox items contribute their
+source, sender, title, summary, and preview. A locked choice or hold-out takes precedence. An item that already belongs
+to a project through its parent or linked to-do keeps that membership.
+
+By default, a score of 0.78 or higher files the item automatically. A score from 0.45 up to 0.78 shows a suggestion
+in Unsorted with its reason. A suggestion keeps an unfiled session in its current place. If a suggestion replaces an
+automatic filing, Persona clears the old attachment. Lower scores, unavailable models, and invalid responses leave the
+item unassigned. Paused, archived, and merged projects are excluded.
+
+In Unsorted, **Confirm** files the item and locks the choice. **Dismiss suggestion** in the row's Move to menu leaves
+the item in Unsorted. The dismissed suggestion stays gone while the sorter inputs are unchanged. Choose **No project**
+to keep the item outside Projects with an owner lock.
+
+Sorting runs in the background alongside the rule triggers. Each request includes up to 20 Inbox items and shares
+one project list. The sorter skips unchanged evidence and makes at most two calls for each item per revision of the
+rules and project catalog. The default budget is 60 requests in a rolling hour per manager. Session Routing settings
+can change both thresholds and the hourly budget. Set the budget to 0 to turn off model sorting. The sorter uses the
+configured triage pool or the standard Agent triage model.
+
+The owner's Unsorted response exposes a model suggestion as an assignment with `state: "suggested"`, `source: "model"`,
+and `suggestion_actions: true`. The owner can send a POST to
+`/api/v1/projects/suggestions/{subject_kind}/{subject_id}/confirm` or
+`/api/v1/projects/suggestions/{subject_kind}/{subject_id}/dismiss`. Both return the resulting assignment. Send the
+displayed `project_id` and `updated_at` to detect a suggestion that changed before the action reached the manager.
 
 ## Session Routing settings
 

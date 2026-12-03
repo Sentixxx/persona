@@ -866,6 +866,8 @@ notify               POST /api/v1/notify
 -                    POST /api/v1/project-rules/test
 -                    POST /api/v1/projects
 -                    POST /api/v1/projects/sort-all
+-                    POST /api/v1/projects/suggestions/{subject_kind}/{subject_id}/confirm
+-                    POST /api/v1/projects/suggestions/{subject_kind}/{subject_id}/dismiss
 -                    POST /api/v1/projects/{id}/archive
 -                    POST /api/v1/projects/{id}/manager/open
 -                    POST /api/v1/projects/{id}/messages

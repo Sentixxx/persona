@@ -32,6 +32,8 @@ func (s *Service) projectRoutes() {
 	s.handle(assistantwire.RouteProjectArchive, s.projectOwner(s.archiveProject))
 	s.handle(assistantwire.RouteProjectAssign, s.projectOwner(s.assignProject))
 	s.handle(assistantwire.RouteProjectSortAll, s.projectSortAll)
+	s.handle(assistantwire.RouteProjectSuggestionConfirm, s.projectOwner(s.projectSuggestionAction(true)))
+	s.handle(assistantwire.RouteProjectSuggestionDismiss, s.projectOwner(s.projectSuggestionAction(false)))
 	s.projectRuleRoutes()
 }
 
@@ -274,7 +276,18 @@ func (s *Service) listProjectAssignments(w http.ResponseWriter, r *http.Request)
 			return
 		}
 	}
+	markProjectSuggestionActions(out.Assignments)
 	apierr.WriteJSON(w, out)
+}
+
+// markProjectSuggestionActions flags model suggestions the owner can confirm
+// or dismiss, including those nested under observed tree nodes.
+func markProjectSuggestionActions(rows []assistantwire.ProjectAssignment) {
+	for i := range rows {
+		a := &rows[i]
+		a.SuggestionActions = a.State == "suggested" && a.Source == "model" && !a.Locked
+		markProjectSuggestionActions(a.Children)
+	}
 }
 
 func parseProjectCursor(raw string) ([2]string, bool) {
