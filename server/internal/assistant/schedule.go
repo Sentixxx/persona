@@ -1800,6 +1800,7 @@ func (s *Service) Run(ctx context.Context) {
 	if err := s.repairProjectRouting(importCtx); err != nil {
 		s.logf("assistant: import project routing: %v", err)
 	}
+	s.reconcileRetiredProjectManagers(importCtx)
 	cancelImport()
 	s.queueProjectSort(nil, false, true)
 	go s.sessionTreeRuntimeLoop(ctx)       // session tree hibernation, retries, brief delivery, and parent handover

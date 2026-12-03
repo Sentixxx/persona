@@ -3,6 +3,7 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -473,7 +474,9 @@ func TestNonOwnerCardTargetRoutesStandaloneToProjectMaster(t *testing.T) {
 }
 
 func TestSessionRoutingHTTPRoutesAndConcurrency(t *testing.T) {
-	s, f := newTaskService(t)
+	f := newFakeHub()
+	st := &memStore{}
+	s := New(Options{Hub: f, Store: func() Store { return st }, Logf: testLogf(t)})
 	ctx := context.Background()
 	now := time.Now().UTC()
 
@@ -489,7 +492,8 @@ func TestSessionRoutingHTTPRoutesAndConcurrency(t *testing.T) {
 	)
 
 	// GET allowed for read-only; PUT and POST forbidden for read-only.
-	if code, _ := routingCall(t, s, http.MethodGet, sessionRoutingRoute, "read", ""); code != http.StatusOK {
+	code, initial := routingCall(t, s, http.MethodGet, sessionRoutingRoute, "read", "")
+	if code != http.StatusOK {
 		t.Fatalf("GET %s read-only = %d, want 200", sessionRoutingRoute, code)
 	}
 	if code, _ := routingCall(t, s, http.MethodPut, sessionRoutingRoute, "read", `{"enabled":true,"rules":[]}`); code != http.StatusForbidden {
@@ -500,8 +504,11 @@ func TestSessionRoutingHTTPRoutesAndConcurrency(t *testing.T) {
 	}
 
 	// PUT full access persists config; GET /routing/sessions reflects rule match.
+	cfg := initial["config"].(map[string]any)
 	code, out := routingCall(t, s, http.MethodPut, sessionRoutingRoute, "full",
-		`{"enabled":true,"hide_routed_from_main":true,"rules":[{"machine_id":"*","pattern":"~/persona-core","direction_id":"lead-core","enabled":true}]}`)
+		fmt.Sprintf(`{"enabled":true,"hide_routed_from_main":true,"project_tree_revision":%q,"ruleset_revision":%.0f,
+  "rules":[{"machine_id":"*","pattern":"~/persona-core","direction_id":"lead-core","enabled":true}]}`,
+			cfg["project_tree_revision"], cfg["ruleset_revision"]))
 	if code != http.StatusOK {
 		t.Fatalf("PUT %s full = %d (%v), want 200", sessionRoutingRoute, code, out)
 	}

@@ -71,6 +71,7 @@ const (
 	ProjectManagerHibernated  ProjectManagerState = "hibernated"
 	ProjectManagerNotStarted  ProjectManagerState = "not_started"
 	ProjectManagerNeedsDevice ProjectManagerState = "needs_device"
+	ProjectManagerOffline     ProjectManagerState = "offline"
 )
 
 type ProjectManager struct {

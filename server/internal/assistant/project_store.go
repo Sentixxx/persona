@@ -20,7 +20,7 @@ type projectStore interface {
 	InitializeProjectTree(context.Context, string, string) error
 	ProjectTreeRoot(context.Context) (sessiontree.NodeKey, error)
 	UnsortedProjectManager(context.Context) (string, error)
-	SaveProjectRouting(context.Context, string, string, any, bool,
+	SaveProjectRouting(context.Context, string, string, any, bool, bool,
 		func([]assistantwire.ProjectRecord, assistantwire.ProjectRuleset) ([]assistantwire.ProjectRecord, []assistantwire.ProjectRule, error),
 	) error
 	ProjectRules(context.Context) (assistantwire.ProjectRuleset, error)

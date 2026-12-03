@@ -118,6 +118,7 @@
   "manager_state_running": "Running",
   "manager_state_hibernated": "Hibernated",
   "manager_state_not_started": "Not started",
+  "manager_state_offline": "Offline",
   "manager_state_needs_device": "Needs device",
   "manager_needs_device_hint": "Choose a device to run this project's manager.",
   "manager_choose_device": "Choose a device",

@@ -240,6 +240,21 @@ const EMPTY_GENERAL: RoutedGeneralMasterView = {
   routine_count: 0,
 };
 
+function routingPreferencesBody(config: SessionRoutingConfig): string {
+  return JSON.stringify({
+    enabled: config.enabled,
+    hide_routed_from_main: config.hide_routed_from_main,
+    auto_triage: config.auto_triage,
+    kb_project_fallback: config.kb_project_fallback,
+    triage_pool_id: config.triage_pool_id,
+    triage_prompt: config.triage_prompt,
+    general_master_id: config.general_master_id,
+    general_escalations: config.general_escalations,
+    task_assignments: config.task_assignments,
+    master_escalations: config.master_escalations,
+  });
+}
+
 function routingPath(base: string, manager?: string): string {
   return manager ? `${base}?manager=${enc(manager)}` : base;
 }
@@ -289,6 +304,8 @@ function projectManagerBadge(proj: RoutedProjectView): {
         return { label: t("settings-routing.manager_state_hibernated") };
       case "not_started":
         return { label: t("settings-routing.manager_state_not_started") };
+      case "offline":
+        return { label: t("settings-routing.manager_state_offline"), tone: "orange" };
       case "needs_device":
         return { label: t("settings-routing.manager_state_needs_device"), tone: "orange" };
       default:
@@ -331,7 +348,7 @@ export function SessionRoutingSummaryRow({ manager }: { manager?: string }) {
     try {
       const saved = await api<RoutingPayload>(routingPath("/assistant/routing", manager), {
         method: "PUT",
-        body: JSON.stringify({ ...data.config, enabled: next }),
+        body: routingPreferencesBody({ ...data.config, enabled: next }),
       });
       setData(saved);
     } catch (e) {
@@ -503,7 +520,7 @@ export function SessionRoutingSettings({
       try {
         const saved = await api<RoutingPayload>(routingPath("/assistant/routing", manager), {
           method: "PUT",
-          body: JSON.stringify(next),
+          body: routingPreferencesBody(next),
         });
         applyPayload(saved);
         if (msg) toast(msg);

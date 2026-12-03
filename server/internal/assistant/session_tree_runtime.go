@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -787,12 +788,16 @@ func (s *Service) resumeSessionTreeNode(ctx context.Context, key sessiontree.Nod
 	if err != nil || node == nil {
 		return proto.SessionTreeNode{}, cmp.Or(err, sessiontree.ErrNodeNotFound)
 	}
-	if sessiontree.IsProjectSessionID(sid) {
+	project := sessiontree.IsProjectSessionID(sid)
+	if project {
 		if err := s.requireActiveProjectNode(ctx, *node); err != nil {
 			return proto.SessionTreeNode{}, err
 		}
+		if !s.projectManagerReachable(ctx, sessiontree.RuntimeMachine(*node)) {
+			return proto.SessionTreeNode{}, apierr.ErrOffline
+		}
 	}
-	if sessiontree.IsProjectSessionID(sid) && node.Hibernated && node.HibernatedAt.IsZero() {
+	if project && node.Hibernated && node.HibernatedAt.IsZero() {
 		projects, err := s.projectStore().ListProjects(ctx)
 		if err != nil {
 			return proto.SessionTreeNode{}, err
@@ -810,7 +815,7 @@ func (s *Service) resumeSessionTreeNode(ctx context.Context, key sessiontree.Nod
 		return proto.SessionTreeNode{}, sessiontree.ErrInvalidState
 	}
 	if !node.Hibernated {
-		if sessiontree.IsProjectSessionID(node.SessionID) {
+		if project {
 			return s.projectManagerLaunchState(ctx, *node)
 		}
 		return *node, nil

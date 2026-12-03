@@ -549,12 +549,13 @@ type SessionTreeDiffSummary struct {
 type SessionTreeEventKind string
 
 const (
-	SessionTreeEventReport     SessionTreeEventKind = "report"
-	SessionTreeEventErrorFinal SessionTreeEventKind = "error_final"
-	SessionTreeEventHibernated SessionTreeEventKind = "hibernated"
-	SessionTreeEventResumed    SessionTreeEventKind = "resumed"
-	SessionTreeEventHandover   SessionTreeEventKind = "handover"
-	SessionTreeEventSpawned    SessionTreeEventKind = "spawned"
+	SessionTreeEventReport         SessionTreeEventKind = "report"
+	SessionTreeEventErrorFinal     SessionTreeEventKind = "error_final"
+	SessionTreeEventHibernated     SessionTreeEventKind = "hibernated"
+	SessionTreeEventResumed        SessionTreeEventKind = "resumed"
+	SessionTreeEventHandover       SessionTreeEventKind = "handover"
+	SessionTreeEventSpawned        SessionTreeEventKind = "spawned"
+	SessionTreeEventManagerRebound SessionTreeEventKind = "manager_rebound"
 )
 
 // SessionTreeEvent is a structured event delivered to a parent node (never injected as a fake user message).

@@ -13,6 +13,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessiontree"
@@ -109,20 +110,23 @@ type SessionRouteRule struct {
 // SessionRoutingConfig is persisted under assistant.session_routing.
 // Enabled defaults to false so fresh installs and existing tests keep identical behavior.
 type SessionRoutingConfig struct {
-	treeProjects       bool
-	archivedManagers   []string
-	Enabled            bool                `json:"enabled"`
-	HideRoutedFromMain bool                `json:"hide_routed_from_main"`
-	AutoTriage         bool                `json:"auto_triage"`
-	KBProjectFallback  bool                `json:"kb_project_fallback"`
-	TriagePoolID       string              `json:"triage_pool_id,omitempty"`
-	TriagePrompt       string              `json:"triage_prompt,omitempty"`
-	GeneralMasterID    string              `json:"general_master_id,omitempty"`
-	GeneralEscalations []string            `json:"general_escalations,omitempty"`
-	Projects           []RoutingProject    `json:"projects,omitempty"`
-	TaskAssignments    map[string]string   `json:"task_assignments,omitempty"`
-	MasterEscalations  map[string][]string `json:"master_escalations,omitempty"`
-	Rules              []SessionRouteRule  `json:"rules"`
+	treeProjects        bool
+	archivedManagers    []string
+	ProjectTreeRevision string              `json:"project_tree_revision,omitempty"`
+	RulesetRevision     *int64              `json:"ruleset_revision,omitempty"`
+	LegacyRuleOrder     [][2]string         `json:"legacy_rule_order,omitempty"`
+	Enabled             bool                `json:"enabled"`
+	HideRoutedFromMain  bool                `json:"hide_routed_from_main"`
+	AutoTriage          bool                `json:"auto_triage"`
+	KBProjectFallback   bool                `json:"kb_project_fallback"`
+	TriagePoolID        string              `json:"triage_pool_id,omitempty"`
+	TriagePrompt        string              `json:"triage_prompt,omitempty"`
+	GeneralMasterID     string              `json:"general_master_id,omitempty"`
+	GeneralEscalations  []string            `json:"general_escalations,omitempty"`
+	Projects            []RoutingProject    `json:"projects,omitempty"`
+	TaskAssignments     map[string]string   `json:"task_assignments,omitempty"`
+	MasterEscalations   map[string][]string `json:"master_escalations,omitempty"`
+	Rules               []SessionRouteRule  `json:"rules"`
 }
 
 // SessionTriageClassification stores the stateless Level-1.5 / Level-2 triage verdict
@@ -349,29 +353,46 @@ func (s *Service) invalidateSessionRouting() {
 // sessionRoutingConfig reads the persisted routing policy, caching it in memory.
 // Missing settings or read errors fail closed to Enabled=false (no routing change).
 func (s *Service) sessionRoutingConfig(ctx context.Context) SessionRoutingConfig {
+	cfg, err := s.readSessionRoutingConfig(ctx, false)
+	if err != nil {
+		s.logf("assistant: session routing read: %v", err)
+	}
+	return cfg
+}
+
+func (s *Service) readSessionRoutingConfig(ctx context.Context, refreshLegacy bool) (SessionRoutingConfig, error) {
 	s.sessionRouting.mu.RLock()
-	if s.sessionRouting.loaded {
+	if s.sessionRouting.loaded && (!refreshLegacy || s.sessionRouting.stored.treeProjects || s.store() == nil) {
 		out := cloneSessionRoutingConfig(s.sessionRouting.stored)
 		s.sessionRouting.mu.RUnlock()
-		return out
+		return out, nil
 	}
 	readGen := s.sessionRouting.gen
 	s.sessionRouting.mu.RUnlock()
 
 	st := s.store()
 	if st == nil {
-		return SessionRoutingConfig{Rules: []SessionRouteRule{}, Projects: []RoutingProject{}}
+		return SessionRoutingConfig{}, nil
 	}
 	var raw SessionRoutingConfig
 	found, err := st.Setting(ctx, treeRoutingSettingsKey, &raw)
 	if err == nil && found {
 		raw.treeProjects = true
+		if raw.LegacyRuleOrder == nil {
+			// V2 saved before the order was recorded can recover it without
+			// replaying legacy project or rule replacements.
+			var legacy SessionRoutingConfig
+			if _, e := st.Setting(ctx, sessionRoutingKey, &legacy); e == nil {
+				raw.LegacyRuleOrder = routingRuleOrder(legacy)
+			} else {
+				s.logf("assistant: legacy routing order read: %v", e)
+			}
+		}
 	} else if err == nil {
 		found, err = st.Setting(ctx, sessionRoutingKey, &raw)
 	}
 	if err != nil {
-		s.logf("assistant: session routing read: %v", err)
-		return SessionRoutingConfig{Rules: []SessionRouteRule{}, Projects: []RoutingProject{}}
+		return SessionRoutingConfig{}, err
 	}
 	if !found || raw.Rules == nil {
 		raw.Rules = []SessionRouteRule{}
@@ -387,7 +408,7 @@ func (s *Service) sessionRoutingConfig(ctx context.Context) SessionRoutingConfig
 		raw = cloneSessionRoutingConfig(s.sessionRouting.stored)
 	}
 	s.sessionRouting.mu.Unlock()
-	return cloneSessionRoutingConfig(raw)
+	return cloneSessionRoutingConfig(raw), nil
 }
 
 func cleanTargetIDList(in []string, exclude string) ([]string, error) {
@@ -624,24 +645,33 @@ func cleanSessionRoutingConfig(in SessionRoutingConfig) (SessionRoutingConfig, e
 	if in.Projects == nil {
 		projects = nil
 	}
+	if in.Rules == nil {
+		rules = nil
+	}
 	return SessionRoutingConfig{
-		Enabled:            in.Enabled,
-		HideRoutedFromMain: in.HideRoutedFromMain,
-		AutoTriage:         in.AutoTriage,
-		KBProjectFallback:  in.KBProjectFallback,
-		TriagePoolID:       triagePool,
-		TriagePrompt:       triagePrompt,
-		GeneralMasterID:    generalMasterID,
-		GeneralEscalations: generalEsc,
-		Projects:           projects,
-		TaskAssignments:    taskAssign,
-		MasterEscalations:  escalations,
-		Rules:              rules,
+		Enabled:             in.Enabled,
+		HideRoutedFromMain:  in.HideRoutedFromMain,
+		AutoTriage:          in.AutoTriage,
+		KBProjectFallback:   in.KBProjectFallback,
+		TriagePoolID:        triagePool,
+		TriagePrompt:        triagePrompt,
+		GeneralMasterID:     generalMasterID,
+		GeneralEscalations:  generalEsc,
+		Projects:            projects,
+		TaskAssignments:     taskAssign,
+		MasterEscalations:   escalations,
+		Rules:               rules,
+		ProjectTreeRevision: in.ProjectTreeRevision,
+		RulesetRevision:     in.RulesetRevision,
 	}, nil
 }
 
 // SetSessionRoutingConfig validates, persists, and activates the session routing policy.
 func (s *Service) SetSessionRoutingConfig(ctx context.Context, in SessionRoutingConfig) (SessionRoutingConfig, error) {
+	return s.setSessionRoutingConfig(ctx, in, false)
+}
+
+func (s *Service) setSessionRoutingConfig(ctx context.Context, in SessionRoutingConfig, requireRevisions bool) (SessionRoutingConfig, error) {
 	cleaned, err := cleanSessionRoutingConfig(in)
 	if err != nil {
 		return SessionRoutingConfig{}, err
@@ -651,7 +681,7 @@ func (s *Service) SetSessionRoutingConfig(ctx context.Context, in SessionRouting
 	if err := s.repairProjectRoutingLocked(ctx); err != nil {
 		return SessionRoutingConfig{}, err
 	}
-	if err := s.saveTreeRoutingLocked(ctx, cleaned, false); err != nil {
+	if err := s.saveTreeRoutingLocked(ctx, cleaned, false, requireRevisions); err != nil {
 		return SessionRoutingConfig{}, err
 	}
 	saved, _ := s.projectRoutingView(ctx, s.sessionRoutingConfig(ctx))
@@ -788,7 +818,7 @@ func (s *Service) newSessionRoutingSnapshot(ctx context.Context) *sessionRouting
 	if origins, err := s.directionOriginRecords(ctx); err == nil {
 		snap.origins = origins
 	}
-	if !cfg.treeProjects && cfg.KBProjectFallback && len(active) > 0 {
+	if cfg.KBProjectFallback && len(active) > 0 {
 		s.directions.mu.Lock()
 		if s.directionsLocked(ctx) {
 			counts := map[string]int{}
@@ -1079,7 +1109,7 @@ func (s *Service) routedMasterForSession(ctx context.Context, machine string, se
 	cfg := s.sessionRoutingConfig(ctx)
 	res := s.ResolveSessionRoute(ctx, machine, sess)
 	if res.ProjectNodeKey != "" {
-		if p, err := s.projectStore().GetProject(ctx, assistantwire.ProjectID(res.ProjectID)); err == nil {
+		if p, err := s.projectStore().GetProject(ctx, assistantwire.ProjectID(res.ProjectID)); err == nil && p.Status == "active" {
 			if res.Source != RouteSourceProjectAssignment && res.MatchedRuleID != "" &&
 				res.DirectionID == p.MasterDirectionID.String() && res.DirectionID != projectNodeKey(p.NodeKey).SessionID {
 				// A standalone folder route still addresses the existing direction,
@@ -1896,6 +1926,7 @@ func (s *Service) routingResponsePayload(ctx context.Context, cfg SessionRouting
 		genView.Error = st.Error
 	}
 
+	cfg.LegacyRuleOrder = nil
 	return map[string]any{
 		"config":         cfg,
 		"projects":       projects,
@@ -2008,6 +2039,7 @@ func (s *Service) startGeneralMasterAsync(name, description, notes, poolID strin
 	}
 
 	routingCfg, _ := s.projectRoutingView(ctx, s.sessionRoutingConfig(ctx))
+	routingCfg.Projects, routingCfg.Rules = nil, nil
 	routingCfg.GeneralMasterID = convID
 	if len(escTargets) > 0 {
 		routingCfg.GeneralEscalations, _ = cleanTargetIDList(escTargets, convID)
@@ -2108,6 +2140,7 @@ func (s *Service) createOrPromoteRoutingMaster(ctx context.Context, req createRo
 
 	// 2. General / Unassigned Master branch.
 	if req.IsGeneral {
+		routingCfg.Projects, routingCfg.Rules = nil, nil
 		if convID != "" {
 			routingCfg.GeneralMasterID = convID
 			if len(escTargets) > 0 {
@@ -2205,7 +2238,8 @@ func (s *Service) createOrPromoteRoutingMaster(ctx context.Context, req createRo
 		routingCfg.MasterEscalations[convID], _ = cleanTargetIDList(escTargets, convID)
 	}
 
-	saved, serr := s.SetSessionRoutingConfig(ctx, routingCfg)
+	routingCfg.Rules = nil
+	saved, serr := s.setSessionRoutingConfig(ctx, routingCfg, true)
 	if serr != nil {
 		return view, routingCfg, masterStatus, serr
 	}
@@ -2238,8 +2272,12 @@ func (s *Service) sessionRoutingRoutes() {
 			writeBodyErr(w, err, err)
 			return
 		}
-		saved, err := s.SetSessionRoutingConfig(r.Context(), in)
+		saved, err := s.setSessionRoutingConfig(r.Context(), in, true)
 		if err != nil {
+			if errors.Is(err, db.ErrProjectConflict) {
+				apierr.Write(w, http.StatusConflict, i18n.Err("project.conflict"))
+				return
+			}
 			if _, vErr := cleanSessionRoutingConfig(in); vErr != nil {
 				apierr.Write(w, http.StatusBadRequest, err)
 				return

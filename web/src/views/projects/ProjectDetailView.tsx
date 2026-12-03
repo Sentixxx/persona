@@ -76,6 +76,7 @@ function managerStateTone(state: string): "green" | "orange" | undefined {
   switch (state) {
     case "running":
       return "green";
+    case "offline":
     case "needs_device":
       return "orange";
     default:
@@ -91,6 +92,8 @@ function managerStateLabel(state: string): string {
       return t("projects.manager_state_hibernated");
     case "not_started":
       return t("projects.manager_state_not_started");
+    case "offline":
+      return t("projects.manager_state_offline");
     case "needs_device":
       return t("projects.manager_state_needs_device");
     default:

@@ -25,7 +25,7 @@ func (s *Service) nonOwnerCardTarget(ctx context.Context, machine, sessionID str
 			switch t.Supervision.state(t) {
 			case reviewAccepted, reviewCancelled:
 			default:
-				if sup := s.effectiveSupervisor(ctx, cfg, t); sup != "" && sup != sessionID {
+				if sup := s.cardSupervisor(ctx, cfg, t); sup != "" && sup != sessionID {
 					return sup, false
 				}
 			}
@@ -40,6 +40,31 @@ func (s *Service) nonOwnerCardTarget(ctx context.Context, machine, sessionID str
 		}
 	}
 	return cfg.Main, standalone
+}
+
+// A private App-only card only needs to know whether a to-do owns the
+// session. Resolving the recipient can activate a dormant project.
+func (s *Service) standaloneCardSession(ctx context.Context, machine, session string) bool {
+	if machine == "" || session == "" || s.ensureTodosLoaded(ctx) != nil {
+		return false
+	}
+	_, found := s.todoOfSession(ctx, s.canonical(machine), session)
+	return !found
+}
+
+func (s *Service) cardSupervisor(ctx context.Context, cfg Settings, t Todo) string {
+	id := s.effectiveSupervisor(ctx, cfg, t)
+	if id == "" || id == cfg.Main {
+		return id
+	}
+	p, err := s.projectManagerBinding(ctx, id)
+	if err != nil {
+		return cfg.Main
+	}
+	if retiredProject(p) {
+		return s.projectManagerHandback(ctx, p, cfg)
+	}
+	return id
 }
 
 // scheduleFailureTarget resolves who handles a failed scheduled run instead of pushing it to the
@@ -58,7 +83,7 @@ func (s *Service) scheduleFailureTarget(ctx context.Context, t Task) (string, bo
 				switch td.Supervision.state(td) {
 				case reviewAccepted, reviewCancelled:
 				default:
-					if sup := s.effectiveSupervisor(ctx, cfg, td); sup != "" {
+					if sup := s.cardSupervisor(ctx, cfg, td); sup != "" {
 						return sup, true
 					}
 				}
@@ -83,7 +108,7 @@ func (s *Service) handNonOwnerCard(ix proto.Interaction) bool {
 	if ix.Private && !secretOrForm(ix) && ix.Kind == proto.IxPermission && s.inputCardSource(ix, false) == cardAgentPermission {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
-		if _, standalone := s.nonOwnerCardTarget(ctx, ix.MachineID, ix.SessionID); standalone && !s.settings(ctx).supervisorConversation(ix.SessionID) {
+		if s.standaloneCardSession(ctx, ix.MachineID, ix.SessionID) && !s.settings(ctx).supervisorConversation(ix.SessionID) {
 			s.fleet.mu.Lock()
 			p := s.fleet.interactions[ix.ID]
 			if p == nil || p.claimed || !p.ix.CreatedAt.Equal(ix.CreatedAt) {
@@ -147,7 +172,7 @@ func (s *Service) handNonOwnerCard(ix proto.Interaction) bool {
 		_ = s.resolveRemembered(ix.ID, proto.Resolution{Dismiss: true, Reason: "internal_reviewer_unavailable"}, false)
 		return true
 	}
-	_, standalone := s.nonOwnerCardTarget(ctx, ix.MachineID, ix.SessionID)
+	standalone := s.standaloneCardSession(ctx, ix.MachineID, ix.SessionID)
 	todo := ""
 	if !cfg.supervisorConversation(ix.SessionID) {
 		if t, found := s.taskOf(ctx, s.canonical(ix.MachineID), ix.SessionID); found && t.Supervision != nil {

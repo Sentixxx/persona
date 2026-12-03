@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -529,6 +530,27 @@ func TestProjectBoundManagerUsesLiveLegacyConversation(t *testing.T) {
 	if manager.SessionID != "existing-lead" || len(f.started()) != 0 {
 		t.Fatalf("opening the bound lead created a second process: %+v, %v", manager, f.started())
 	}
+	f.answerNode(DeviceSessionSendOnce, func(mid string, raw json.RawMessage) (any, error) {
+		var sent struct {
+			SessionID string `json:"session_id"`
+		}
+		if err := json.Unmarshal(raw, &sent); err != nil {
+			return nil, err
+		}
+		if mid != "server" || sent.SessionID != "existing-lead" {
+			t.Fatalf("message was sent to %s/%s", mid, sent.SessionID)
+		}
+		return map[string]any{}, nil
+	})
+	var sent struct {
+		ManagerSessionID string `json:"manager_session_id"`
+	}
+	projectTreeRequest(t, s, http.MethodPost, "/api/v1/projects/work/messages",
+		`{"text":"Check the project status","client_msg_id":"test-message"}`, 200, &sent)
+	if sent.ManagerSessionID != "existing-lead" {
+		t.Fatalf("message receipt named %q", sent.ManagerSessionID)
+	}
+
 }
 
 func TestProjectsHTTPWritesRoutingFields(t *testing.T) {
@@ -603,5 +625,97 @@ func TestProjectTreeMainIsHiddenFromSessionViews(t *testing.T) {
 	}
 	if _, err := s.SessionTreeGet(ctx, "box", "main-chat"); !errors.Is(err, sessiontree.ErrNodeNotFound) {
 		t.Fatalf("Main was accessible as a session tree row: %v", err)
+	}
+}
+
+func TestProjectArchiveHandsBackOpenSupervision(t *testing.T) {
+	for _, name := range []string{"parent", "general", "main"} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			f := newFakeHub().withMachine()
+			f.setSessions("server", proto.Session{SessionID: "lead1", Assistant: true, Status: proto.StatusIdle})
+			st := &memStore{}
+			s := New(Options{Hub: f, Store: func() Store { return st }})
+			setSettings(t, s, func(v *Settings) { v.Main, v.MachineID, v.Leaders = "conv1", "server", []string{"lead1"} })
+			task, err := s.createTodo(ctx, "Review work", "", "lead1", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.superviseTodo(ctx, task.ID, "lead1", nil, 30); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.linkTodoAgent(ctx, task.ID, "mac", "worker", "Worker", "/work", "claude"); err != nil {
+				t.Fatal(err)
+			}
+			parent := ""
+			target := "conv1"
+			switch name {
+			case "parent":
+				var p assistantwire.ProjectRecord
+				projectTreeRequest(t, s, http.MethodPost, "/api/v1/projects", `{"id":"parent","name":"Parent"}`, 201, &p)
+				parent, target = string(p.ID), p.MasterDirectionID.String()
+			case "general":
+				target = "general"
+				setSettings(t, s, func(v *Settings) { v.Leaders = append(v.Leaders, "general") })
+				if _, err := s.SetSessionRoutingConfig(ctx, SessionRoutingConfig{Enabled: true, GeneralMasterID: target}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			projectTreeRequest(t, s, http.MethodPost, "/api/v1/projects",
+				fmt.Sprintf(`{"id":"archived","name":"Archived","parent_id":%q,"master_direction_id":"lead1"}`, parent), 201, nil)
+			before, _ := s.nonOwnerCardTarget(ctx, "mac", "worker")
+			if before != "lead1" {
+				t.Fatalf("fixture supervisor: %s", before)
+			}
+			projectTreeRequest(t, s, http.MethodPost, "/api/v1/projects/archived/archive", "", 200, nil)
+			got := todoNow(s, task.ID)
+			if got.Supervision == nil || got.Supervision.Supervisor != target || got.Supervision.SupervisorSource != "explicit" {
+				t.Fatalf("supervision was not handed back to %s: %+v", target, got.Supervision)
+			}
+			if slices.Contains(s.settings(ctx).Leaders, "lead1") {
+				t.Fatal("archived lead still owns a live direction")
+			}
+			if to, _ := s.nonOwnerCardTarget(ctx, "mac", "worker"); to != target {
+				t.Fatalf("new card target=%q, want %q", to, target)
+			}
+			// A previous archive can have committed before its supervision transfer completed.
+			if err := s.superviseTodo(ctx, task.ID, "lead1", nil, 30); err != nil {
+				t.Fatal(err)
+			}
+			if to, _ := s.nonOwnerCardTarget(ctx, "mac", "worker"); to != target {
+				t.Fatalf("stale supervision routed a card to %q, want %q", to, target)
+			}
+			s.reconcileRetiredProjectManagers(ctx)
+			if got := todoNow(s, task.ID); got.Supervision.Supervisor != target {
+				t.Fatalf("startup handback missed %q", got.Supervision.Supervisor)
+			}
+		})
+	}
+}
+
+func TestProjectBoundManagerOpenChecksReachabilityAfterStart(t *testing.T) {
+	f := newFakeHub().withMachine()
+	f.setSessions("server", proto.Session{SessionID: "lead", Assistant: true, Status: proto.StatusIdle, State: proto.StateIdle})
+	st := &memStore{}
+	if err := st.PutSetting(t.Context(), settingsKey, Settings{Main: "main", MainMachineID: "server"}); err != nil {
+		t.Fatal(err)
+	}
+	s := New(Options{Hub: f, Store: func() Store { return st }})
+	projectTreeRequest(t, s, http.MethodPost, "/api/v1/projects", `{"id":"work","name":"Work","master_direction_id":"lead"}`, 201, nil)
+	projectTreeRequest(t, s, http.MethodPost, "/api/v1/projects/work/manager/open", "", 200, nil)
+	f.mu.Lock()
+	f.down = map[string]bool{"server": true}
+	f.mu.Unlock()
+	var failure struct {
+		State assistantwire.ProjectManagerState `json:"state"`
+	}
+	projectTreeRequest(t, s, http.MethodPost, "/api/v1/projects/work/manager/open", "", 503, &failure)
+	if failure.State != assistantwire.ProjectManagerOffline || len(f.started()) != 0 {
+		t.Fatalf("disconnected open: %+v, starts=%v", failure, f.started())
+	}
+	var p assistantwire.ProjectRecord
+	projectTreeRequest(t, s, http.MethodGet, "/api/v1/projects/work", "", 200, &p)
+	if p.Manager == nil || p.Manager.State != assistantwire.ProjectManagerOffline {
+		t.Fatalf("disconnected manager: %+v", p.Manager)
 	}
 }

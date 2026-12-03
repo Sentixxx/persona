@@ -28,24 +28,44 @@ func (s *Service) repairProjectRouting(ctx context.Context) error {
 }
 
 func (s *Service) repairProjectRoutingLocked(ctx context.Context) error {
-	cfg := s.sessionRoutingConfig(ctx)
+	cfg, err := s.readSessionRoutingConfig(ctx, true)
+	if err != nil {
+		return err
+	}
 	if cfg.treeProjects {
 		return nil
 	}
-	return s.saveTreeRoutingLocked(ctx, cfg, true)
+	return s.saveTreeRoutingLocked(ctx, cfg, true, false)
 }
 
-func (s *Service) saveTreeRoutingLocked(ctx context.Context, cfg SessionRoutingConfig, repair bool) error {
+func (s *Service) saveTreeRoutingLocked(ctx context.Context, cfg SessionRoutingConfig, repair, requireRevisions bool) error {
 	if err := s.initializeProjectTree(ctx); err != nil {
 		return err
 	}
 	store := s.projectStore()
 	legacy := cloneSessionRoutingConfig(cfg)
-	legacy.Projects = cfg.Projects
+	legacy.Projects, legacy.Rules = cfg.Projects, cfg.Rules
+	replaceRules := !repair && cfg.Rules != nil
+	if !repair {
+		before, err := s.readSessionRoutingConfig(ctx, false)
+		if err != nil {
+			return err
+		}
+		cfg.LegacyRuleOrder = before.LegacyRuleOrder
+		if replaceRules {
+			cfg.LegacyRuleOrder = routingRuleOrder(legacy)
+		}
+		if cfg.Rules == nil {
+			cfg.Rules = before.Rules
+		}
+	} else {
+		cfg.LegacyRuleOrder = routingRuleOrder(legacy)
+	}
+	cfg.ProjectTreeRevision, cfg.RulesetRevision = "", nil
 	settings, _ := s.settingsLastGood(ctx)
 	leads := s.leaderNames(ctx, settings.Leaders)
 	cfg.Rules = slices.DeleteFunc(slices.Clone(cfg.Rules), func(r SessionRouteRule) bool {
-		return r.ProjectID != "" || leads[r.DirectionID] != "" && r.DirectionID != cfg.GeneralMasterID
+		return (repair || replaceRules) && (r.ProjectID != "" || leads[r.DirectionID] != "" && r.DirectionID != cfg.GeneralMasterID)
 	})
 	cfg.Projects = nil
 	cfg.GeneralMasterID = ""
@@ -57,23 +77,37 @@ func (s *Service) saveTreeRoutingLocked(ctx context.Context, cfg SessionRoutingC
 			delete(cfg.MasterEscalations, rule.DirectionID)
 		}
 	}
-	err := store.SaveProjectRouting(ctx, treeRoutingSettingsKey, legacy.GeneralMasterID, cfg, repair,
+	var retired []assistantwire.ProjectRecord
+	err := store.SaveProjectRouting(ctx, treeRoutingSettingsKey, legacy.GeneralMasterID, cfg, repair, replaceRules,
 		func(current []assistantwire.ProjectRecord, set assistantwire.ProjectRuleset) ([]assistantwire.ProjectRecord, []assistantwire.ProjectRule, error) {
-			return planTreeRouting(legacy, current, set, leads, repair, time.Now().UTC())
+			if !repair && requireRevisions && (legacy.Projects != nil || replaceRules) {
+				if legacy.ProjectTreeRevision != projectRoutingRevision(current) ||
+					legacy.RulesetRevision == nil || *legacy.RulesetRevision != set.Revision {
+					return nil, nil, db.ErrProjectConflict
+				}
+			}
+			updates, rules, err := planTreeRouting(legacy, current, set, leads, repair, time.Now().UTC())
+			for _, p := range updates {
+				if p.Status == "archived" {
+					retired = append(retired, p)
+				}
+			}
+			return updates, rules, err
 		})
 	if err != nil {
 		return err
 	}
-	if _, durable := store.(db.ProjectStore); durable && repair {
+	for _, p := range retired {
+		s.retireProjectManager(context.WithoutCancel(ctx), p)
+	}
+	if _, durable := store.(db.ProjectStore); durable {
 		s.invalidateSessionRouting()
 		s.queueProjectSort(nil, false, true)
 		return nil
 	}
-	if _, durable := store.(db.ProjectStore); !durable {
-		if st := s.store(); st != nil {
-			if err := st.PutSetting(ctx, treeRoutingSettingsKey, cfg); err != nil {
-				return err
-			}
+	if st := s.store(); st != nil {
+		if err := st.PutSetting(ctx, treeRoutingSettingsKey, cfg); err != nil {
+			return err
 		}
 	}
 	// The fallback project store is ephemeral, alongside the settings it serves.
@@ -93,20 +127,37 @@ func planTreeRouting(cfg SessionRoutingConfig, current []assistantwire.ProjectRe
 ) ([]assistantwire.ProjectRecord, []assistantwire.ProjectRule, error) {
 	byID := make(map[string]assistantwire.ProjectRecord, len(current))
 	byLead := make(map[string]string, len(current))
+	byLegacyID := make(map[string]assistantwire.ProjectRecord)
 	reserved := make(map[string]bool, len(current))
 	for _, p := range current {
 		id := string(p.ID)
-		byID[id], byLead[p.MasterDirectionID.String()], reserved[id] = p, id, true
+		byID[id], reserved[id] = p, true
+		if p.MasterDirectionID != "" {
+			byLead[p.MasterDirectionID.String()] = id
+		}
+		for _, alias := range p.Aliases {
+			if projectadapt.ValidateProjectID(alias) != nil {
+				byLegacyID[alias] = p
+			}
+		}
 	}
 
-	if !repair && cfg.Projects == nil && len(cfg.Rules) == 0 {
+	if !repair && cfg.Projects == nil && cfg.Rules == nil {
 		return nil, old.Rules, nil
 	}
 	entries := slices.Clone(cfg.Projects)
 	definedLeads := make(map[string]bool)
 	definedIDs := make(map[string]bool)
+	if !repair && cfg.Projects == nil {
+		for id, p := range byID {
+			definedIDs[id], definedLeads[p.MasterDirectionID.String()] = true, true
+		}
+	}
 	for _, p := range entries {
 		definedIDs[p.ID] = true
+		if normalized := byLegacyID[p.ID]; normalized.ID != "" {
+			definedIDs[string(normalized.ID)] = true
+		}
 		if p.MasterID != "" {
 			definedLeads[p.MasterID] = true
 		}
@@ -148,22 +199,27 @@ func planTreeRouting(cfg SessionRoutingConfig, current []assistantwire.ProjectRe
 	}
 
 	targets, leadTargets := make(map[string]assistantwire.ProjectID), make(map[string]assistantwire.ProjectID)
+	if !repair && cfg.Projects == nil {
+		for _, p := range current {
+			targets[string(p.ID)], leadTargets[p.MasterDirectionID.String()] = p.ID, p.ID
+		}
+	}
 	var updates []assistantwire.ProjectRecord
 	for _, entry := range entries {
 		id := cmp.Or(entry.ProjectID, entry.ID)
 		p := byID[id]
-		if repair && entry.MasterID != "" {
-			if bound := byLead[entry.MasterID]; bound != "" {
-				p = byID[bound]
-				if !strings.EqualFold(p.Name, entry.Name) {
-					return nil, nil, db.ErrProjectManagerBound
-				}
-			} else if p.ID != "" {
-				p = assistantwire.ProjectRecord{}
-			}
+		if repair && p.ID == "" {
+			p = byLegacyID[id]
 		}
 		if repair && p.ID != "" && !strings.EqualFold(p.Name, entry.Name) {
 			p = assistantwire.ProjectRecord{}
+		}
+		if repair && p.ID == "" && entry.MasterID != "" {
+			// A derived/renamed entry may reuse the binding, but never steal
+			// the lead from another entry with its own legacy ID.
+			if bound := byLead[entry.MasterID]; bound != "" && !definedIDs[bound] && strings.EqualFold(byID[bound].Name, entry.Name) {
+				p = byID[bound]
+			}
 		}
 		before := p
 		if p.ID == "" {
@@ -172,8 +228,13 @@ func planTreeRouting(cfg SessionRoutingConfig, current []assistantwire.ProjectRe
 			}
 			p.ID, p.CreatedAt = assistantwire.ProjectID(id), now
 			reserved[id] = true
-			p.MasterDirectionID = wireids.ConversationID(entry.MasterID)
-		} else if entry.MasterID != "" && p.MasterDirectionID.String() != entry.MasterID {
+			if !repair || byLead[entry.MasterID] == "" {
+				p.MasterDirectionID = wireids.ConversationID(entry.MasterID)
+				if p.MasterDirectionID != "" {
+					byLead[entry.MasterID] = id
+				}
+			}
+		} else if !repair && entry.MasterID != "" && p.MasterDirectionID.String() != entry.MasterID {
 			return nil, nil, db.ErrProjectManagerBound
 		}
 		p.Name, p.Description, p.DefaultPool = entry.Name, entry.Description, entry.DefaultPoolID
@@ -190,7 +251,7 @@ func planTreeRouting(cfg SessionRoutingConfig, current []assistantwire.ProjectRe
 		}
 		p.UpdatedAt = now
 		targets[entry.ID] = p.ID
-		if entry.MasterID != "" {
+		if entry.MasterID != "" && p.MasterDirectionID.String() == entry.MasterID {
 			leadTargets[entry.MasterID] = p.ID
 		}
 		validating := p
@@ -256,7 +317,7 @@ func planTreeRouting(cfg SessionRoutingConfig, current []assistantwire.ProjectRe
 	var kept []assistantwire.ProjectRule
 	for _, r := range old.Rules {
 		if strings.HasPrefix(string(r.ID), routingProjectRulePrefix) {
-			if cfg.Projects == nil && !slices.ContainsFunc(entries, func(entry RoutingProject) bool { return targets[entry.ID] == r.ProjectID }) {
+			if cfg.Projects == nil && (cfg.Rules == nil || r.RoutingSource != RouteSourceRule) {
 				kept = append(kept, r)
 			}
 			continue
@@ -297,7 +358,10 @@ func planTreeRouting(cfg SessionRoutingConfig, current []assistantwire.ProjectRe
 		}
 	}
 	for _, r := range input {
-		target := cmp.Or(targets[r.ProjectID], leadTargets[r.DirectionID])
+		target := targets[r.ProjectID]
+		if r.ProjectID == "" {
+			target = leadTargets[r.DirectionID]
+		}
 		if target == "" {
 			continue
 		}
@@ -362,6 +426,7 @@ func (s *Service) projectRoutingView(ctx context.Context, cfg SessionRoutingConf
 		return cfg, sortSessionRouteRules(cfg.Rules)
 	}
 	cfg.GeneralMasterID = unsorted
+	cfg.ProjectTreeRevision, cfg.RulesetRevision = projectRoutingRevision(projects), &set.Revision
 	cfg.Projects = []RoutingProject{}
 	byID := make(map[assistantwire.ProjectID]int)
 	cfg.archivedManagers = nil
@@ -402,5 +467,51 @@ func (s *Service) projectRoutingView(ctx context.Context, cfg SessionRoutingConf
 			p.MachineID = p.FolderRules[0].MachineID
 		}
 	}
-	return cfg, append(sortSessionRouteRules(cfg.Rules), matched...)
+	return cfg, mergeRoutingRules(sortSessionRouteRules(cfg.Rules), matched, cfg.LegacyRuleOrder)
+}
+
+// projectRoutingRevision identifies the project definitions in the routing view.
+func projectRoutingRevision(projects []assistantwire.ProjectRecord) string {
+	rows := slices.Clone(projects)
+	slices.SortFunc(rows, func(a, b assistantwire.ProjectRecord) int { return cmp.Compare(a.ID, b.ID) })
+	hash := sha256.New()
+	for _, p := range rows {
+		fmt.Fprintln(hash, p.ID, p.Revision, p.NodeKey)
+	}
+	return fmt.Sprintf("%x", hash.Sum(nil))
+}
+
+func routingRuleOrder(cfg SessionRoutingConfig) [][2]string {
+	keys := make([][2]string, 0)
+	for _, r := range compiledRouteRules(cfg) {
+		keys = append(keys, [2]string{r.MachineID, r.Pattern})
+	}
+	return keys
+}
+
+// Keep the tree rules in ruleset order and insert each retained route at
+// its former place among the migrated folder rules.
+func mergeRoutingRules(retained, tree []SessionRouteRule, order [][2]string) []SessionRouteRule {
+	positions := make(map[[2]string]int, len(order))
+	for i, key := range order {
+		if _, found := positions[key]; !found {
+			positions[key] = i + 1
+		}
+	}
+	out := make([]SessionRouteRule, 0, len(retained)+len(tree))
+	for _, r := range retained {
+		position := positions[[2]string{r.MachineID, r.Pattern}]
+		// Include any tree rules that must stay ahead of a migrated
+		// rule, even if those rules were added after the import.
+		before := 0
+		for i, t := range tree {
+			if next := positions[[2]string{t.MachineID, t.Pattern}]; next != 0 && next < position {
+				before = i + 1
+			}
+		}
+		out = append(out, tree[:before]...)
+		tree = tree[before:]
+		out = append(out, r)
+	}
+	return append(out, tree...)
 }

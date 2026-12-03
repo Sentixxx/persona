@@ -449,10 +449,15 @@ func (s *Service) updateSettingsSaveChecked(ctx context.Context, fn func(*Settin
 		return Settings{}, err
 	}
 	for _, id := range beforeLeaders {
-		if !slices.Contains(v.Leaders, id) {
-			if err := s.refuseBoundProjectManager(ctx, id); err != nil {
-				return Settings{}, err
-			}
+		if slices.Contains(v.Leaders, id) {
+			continue
+		}
+		p, err := s.projectManagerBinding(ctx, id)
+		if err != nil {
+			return Settings{}, err
+		}
+		if p.ID != "" && !retiredProject(p) {
+			return Settings{}, i18n.Err("project.manager_bound")
 		}
 	}
 	if proto.IsExternalLauncher(v.Launcher) {

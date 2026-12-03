@@ -25,7 +25,10 @@ func projectNodeKey(ref string) sessiontree.NodeKey {
 	return sessiontree.NodeKey{MachineID: machine, SessionID: session}
 }
 
-const projectTreeRepairMarker = "project_tree.filing_repair"
+const (
+	projectTreeRepairMarker         = "project_tree.filing_repair"
+	projectTreeReconciliationMarker = "project_tree.filing_and_manager_repair"
+)
 
 func (s ProjectStore) ProjectTreeRoot(ctx context.Context) (sessiontree.NodeKey, error) {
 	var root sessiontree.NodeKey
@@ -40,7 +43,7 @@ func (s ProjectStore) InitializeProjectTree(ctx context.Context, machine, main s
 	var current sessiontree.NodeKey
 	var repaired bool
 	err := s.pool.QueryRow(ctx, `SELECT node_machine, node_session,
-		EXISTS (SELECT 1 FROM settings WHERE key=$1) FROM session_tree_project_root WHERE singleton`, projectTreeRepairMarker).
+		EXISTS (SELECT 1 FROM settings WHERE key=$1) FROM session_tree_project_root WHERE singleton`, projectTreeReconciliationMarker).
 		Scan(&current.MachineID, &current.SessionID, &repaired)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
@@ -67,7 +70,7 @@ func (s ProjectStore) InitializeProjectTree(ctx context.Context, machine, main s
 		if err != nil && !initial {
 			return err
 		}
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM settings WHERE key=$1)`, projectTreeRepairMarker).Scan(&repaired); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM settings WHERE key=$1)`, projectTreeReconciliationMarker).Scan(&repaired); err != nil {
 			return err
 		}
 		if repaired && (!useRequested || root == requested) {
@@ -107,10 +110,22 @@ func (s ProjectStore) InitializeProjectTree(ctx context.Context, machine, main s
 		if repaired {
 			return nil
 		}
-		if err := migrateProjectRows(ctx, tx, root, rules, !initial); err != nil {
+		var previouslyRepaired bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM settings WHERE key=$1)`, projectTreeRepairMarker).Scan(&previouslyRepaired); err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `INSERT INTO settings (key, value) VALUES ($1, 'true'::jsonb)`, projectTreeRepairMarker)
+		if previouslyRepaired {
+			if err := migrateLegacyProjectFilings(ctx, tx, true, true); err != nil {
+				return err
+			}
+		} else if err := migrateProjectRows(ctx, tx, root, rules, !initial); err != nil {
+			return err
+		}
+		if err := reconcileLegacyProjectManagers(ctx, tx); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO settings (key, value) VALUES ($1, 'true'::jsonb), ($2, 'true'::jsonb')
+   ON CONFLICT (key) DO NOTHING`, projectTreeRepairMarker, projectTreeReconciliationMarker)
 		return err
 	})
 }
@@ -504,9 +519,19 @@ func migrateProjectRows(ctx context.Context, tx pgx.Tx, root sessiontree.NodeKey
 	if err := repairDuplicateFilingMoves(ctx, tx); err != nil {
 		return err
 	}
-	rows, err = tx.Query(ctx, `SELECT subject_kind, subject_id, COALESCE(project_id, ''), state, source, locked,
+	if err := migrateLegacyProjectFilings(ctx, tx, repair, false); err != nil {
+		return err
+	}
+	for i := range rules.Rules {
+		rules.Rules[i].NodeKey = existing[rules.Rules[i].ProjectID].NodeKey
+	}
+	return writeProjectRules(ctx, tx, rules)
+}
+
+func migrateLegacyProjectFilings(ctx context.Context, tx pgx.Tx, repair, lockedOnly bool) error {
+	rows, err := tx.Query(ctx, `SELECT subject_kind, subject_id, COALESCE(project_id, ''), state, source, locked,
 		confidence, reason, updated_at, candidates, '', '', false FROM project_assignments
-		WHERE source NOT IN ('parent_inherit', 'todo_link') ORDER BY subject_kind, subject_id`)
+		WHERE source NOT IN ('parent_inherit', 'todo_link') AND (NOT $1 OR locked) ORDER BY subject_kind, subject_id`, lockedOnly)
 	if err != nil {
 		return err
 	}
@@ -517,7 +542,7 @@ func migrateProjectRows(ctx context.Context, tx pgx.Tx, root sessiontree.NodeKey
 		return err
 	}
 	for _, a := range assignments {
-		if repair {
+		if repair && !a.Locked {
 			var imported bool
 			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM project_assignment_events
 				WHERE subject_kind=$1 AND subject_id=$2 AND actor='project_tree_migration' AND node_key<>'')`,
@@ -536,14 +561,48 @@ func migrateProjectRows(ctx context.Context, tx pgx.Tx, root sessiontree.NodeKey
 		if err != nil {
 			return err
 		}
-		if err := importProjectFilingTx(ctx, tx, subject, a, "project_tree_migration"); err != nil {
+		if err := importProjectFilingTx(ctx, tx, subject, a, "project_tree_migration", true); err != nil {
 			return err
 		}
 	}
-	for i := range rules.Rules {
-		rules.Rules[i].NodeKey = existing[rules.Rules[i].ProjectID].NodeKey
-	}
-	return writeProjectRules(ctx, tx, rules)
+	return nil
+}
+
+func reconcileLegacyProjectManagers(ctx context.Context, tx pgx.Tx) error {
+	// Preserve the old conversation address in the tree's history before
+	// changing the live destination. The old conversation and its history
+	// stay at their original address.
+	_, err := tx.Exec(ctx, `WITH replacements AS (
+   SELECT n.machine_id, n.session_id, n.parent_machine, n.parent_session, n.root_machine, n.root_session,
+    n.resume_handle AS previous_handle,
+    COALESCE(NULLIF(n.runtime_machine,''), CASE WHEN n.machine_id='assistant' THEN n.root_machine ELSE n.machine_id END) AS previous_machine,
+    p.manager_direction_id AS lead, COALESCE(NULLIF(d.value -> p.manager_direction_id ->> 'machine_id',''),'') AS lead_machine
+   FROM session_tree_projects p
+   JOIN session_tree_nodes n ON (n.machine_id,n.session_id)=(p.node_machine,p.node_session)
+   LEFT JOIN settings d ON d.key='assistant.directions'
+   WHERE p.manager_direction_id=p.definition->>'master_direction_id'
+     AND p.manager_direction_id<>p.node_session AND n.resume_handle<>p.manager_direction_id
+     AND n.resume_handle<>''
+ ), history AS (
+   INSERT INTO session_tree_events (parent_ref, node_ref, event)
+   SELECT 'session:'||parent_machine||'/'||parent_session, 'session:'||machine_id||'/'||session_id,
+    jsonb_build_object('event_key', 'legacy-manager:'||machine_id||'/'||session_id,
+     'kind', 'manager_rebound', 'node_ref', 'session:'||machine_id||'/'||session_id,
+     'root_ref', 'session:'||root_machine||'/'||root_session,
+     'parent_ref', 'session:'||parent_machine||'/'||parent_session,
+     'evidence', jsonb_build_array('session:'||previous_machine||'/'||previous_handle),
+     'created_at', now())
+   FROM replacements
+ ), launches AS (
+   UPDATE session_tree_launches l SET phase='failed' FROM replacements r
+   WHERE (l.machine_id,l.session_id)=(r.machine_id,r.session_id) AND l.phase IN ('reserved','dispatched')
+ )
+ UPDATE session_tree_nodes n SET resume_handle=r.lead, runtime_machine=r.lead_machine,
+   state='active', hibernated=true, hibernating=false, hibernated_at=NULL, handover_pending=false,
+   retry_count=0, retry_after=NULL, retry_anchor='', last_error='', last_error_kind='',
+   final_failure_notified=false, updated_at=clock_timestamp()
+ FROM replacements r WHERE (n.machine_id,n.session_id)=(r.machine_id,r.session_id)`)
+	return err
 }
 
 func restoreLegacyProject(ctx context.Context, tx pgx.Tx, root sessiontree.NodeKey, p assistantwire.ProjectRecord,
@@ -613,7 +672,7 @@ func legacyParentCycle(id assistantwire.ProjectID, parent assistantwire.ProjectR
 	return false
 }
 
-func importProjectFilingTx(ctx context.Context, tx pgx.Tx, subject ProjectSubject, a assistantwire.ProjectAssignment, actor string) error {
+func importProjectFilingTx(ctx context.Context, tx pgx.Tx, subject ProjectSubject, a assistantwire.ProjectAssignment, actor string, reconcileLocks bool) error {
 	subject, err := resolveProjectSubjectTx(ctx, tx, subject)
 	if err != nil {
 		return err
@@ -621,8 +680,13 @@ func importProjectFilingTx(ctx context.Context, tx pgx.Tx, subject ProjectSubjec
 	if err := lockProjectSubjects(ctx, tx, subject); err != nil {
 		return err
 	}
-	if _, err := reconcileProjectSubject(ctx, tx, subject); !errors.Is(err, pgx.ErrNoRows) {
+	current, err := reconcileProjectSubject(ctx, tx, subject)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
+	}
+	replace := err == nil
+	if replace && (!reconcileLocks || !a.Locked || subject.compareAssignments(subject.Bind(a), current) <= 0) {
+		return nil
 	}
 	if subject.kind == "session" && a.Source == "import" {
 		var removal time.Time
@@ -635,36 +699,54 @@ func importProjectFilingTx(ctx context.Context, tx pgx.Tx, subject ProjectSubjec
 			return err
 		}
 	}
+	// Move the edge in a savepoint. If the move fails, the same decision
+	// can be recorded against the current edge in the outer transaction.
+	var key sessiontree.NodeKey
 	err = pgx.BeginFunc(ctx, tx, func(work pgx.Tx) error {
-		_, err := writeProjectAssignment(ctx, work, subject, a, "", actor, true)
-		return err
+		var moveErr error
+		key, moveErr = projectFilingNodeTx(ctx, work, subject, a, current.ProjectID)
+		return moveErr
 	})
-	if subject.kind != "session" || !errors.Is(err, sessiontree.ErrMaxDepthExceeded) && !errors.Is(err, ErrProjectSubject) {
-		return err
+	if err != nil {
+		if subject.kind != "session" || !errors.Is(err, sessiontree.ErrMaxDepthExceeded) && !errors.Is(err, ErrProjectSubject) {
+			return err
+		}
+		key, err = pendingProjectFilingNode(ctx, tx, subject)
+		if err != nil {
+			return err
+		}
+		a.PendingMove = true
 	}
-	return keepPendingProjectFiling(ctx, tx, subject, a, actor)
+	if replace {
+		// The subject lock covers the canonical key. Remove the losing row
+		// only after the winning edge or pending decision is ready to save.
+		if _, err := tx.Exec(ctx, `DELETE FROM session_tree_attachments WHERE subject_kind=$1 AND subject_id=$2`,
+			current.SubjectKind, current.SubjectID); err != nil {
+			return err
+		}
+	}
+	_, err = persistProjectAssignment(ctx, tx, subject, a, key, current.ProjectID, actor, true)
+	return err
 }
 
-func keepPendingProjectFiling(ctx context.Context, tx pgx.Tx, subject ProjectSubject, a assistantwire.ProjectAssignment, actor string) error {
+func pendingProjectFilingNode(ctx context.Context, tx pgx.Tx, subject ProjectSubject) (sessiontree.NodeKey, error) {
 	var key sessiontree.NodeKey
 	if ValidFilingNodeKey(subject.node) {
 		node, err := sessionTreeNodeTx(ctx, tx, subject.node)
 		if err != nil && !errors.Is(err, sessiontree.ErrNodeNotFound) {
-			return err
+			return key, err
 		}
 		if err == nil && node.Kind != proto.SessionTreeKindProject {
 			root, err := projectParentTx(ctx, tx, "")
 			if err != nil {
-				return err
+				return key, err
 			}
 			if subject.node != root {
 				key = subject.node
 			}
 		}
 	}
-	a.PendingMove = true
-	_, err := persistProjectAssignment(ctx, tx, subject, a, key, "", actor, true)
-	return err
+	return key, nil
 }
 
 func repairDuplicateFilingMoves(ctx context.Context, tx pgx.Tx) error {
@@ -717,7 +799,7 @@ func (s ProjectStore) UnsortedProjectManager(ctx context.Context) (string, error
 
 // SaveProjectRouting commits the studio's definitions, rules and Unsorted
 // manager alongside its remaining global preferences.
-func (s ProjectStore) SaveProjectRouting(ctx context.Context, key, unsorted string, config any, onlyIfMissing bool,
+func (s ProjectStore) SaveProjectRouting(ctx context.Context, key, unsorted string, config any, onlyIfMissing, replaceRules bool,
 	plan func([]assistantwire.ProjectRecord, assistantwire.ProjectRuleset) ([]assistantwire.ProjectRecord, []assistantwire.ProjectRule, error),
 ) error {
 	raw, err := json.Marshal(config)
@@ -767,6 +849,9 @@ func (s ProjectStore) SaveProjectRouting(ctx context.Context, key, unsorted stri
 		if err != nil {
 			return err
 		}
+		if replaceRules && next.Revision == old.Revision {
+			next.Revision++
+		}
 		if next.Revision != old.Revision {
 			if err := writeProjectRules(ctx, tx, next); err != nil {
 				return err
@@ -785,7 +870,9 @@ func (s ProjectStore) SaveProjectRouting(ctx context.Context, key, unsorted stri
 			return err
 		}
 		_, err = tx.Exec(ctx, `INSERT INTO settings (key, value) VALUES ($1,$2) ON CONFLICT (key)
-			DO UPDATE SET value=EXCLUDED.value, updated_at=now()`, key, raw)
+			DO UPDATE SET value=CASE WHEN $3 THEN
+    settings.value || (EXCLUDED.value - 'rules' - 'legacy_rule_order')
+    ELSE EXCLUDED.value END, updated_at=now()`, key, raw, !replaceRules && !onlyIfMissing)
 		return err
 	})
 }

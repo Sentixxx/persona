@@ -114,6 +114,7 @@
   "manager_state_running": "稼働中",
   "manager_state_hibernated": "休止中",
   "manager_state_not_started": "未起動",
+  "manager_state_offline": "オフライン",
   "manager_state_needs_device": "デバイス未設定",
   "manager_needs_device_hint": "このプロジェクト責任者を実行するデバイスを選択してください。",
   "manager_choose_device": "デバイスを選ぶ",

@@ -634,7 +634,7 @@ func (s ProjectStore) ImportProjects(ctx context.Context, marker string, plan Pr
 			if err := ValidateProjectImportAssignment(filing.assignment); err != nil {
 				return err
 			}
-			if err := importProjectFilingTx(ctx, tx, filing.subject, filing.assignment, "import"); err != nil {
+			if err := importProjectFilingTx(ctx, tx, filing.subject, filing.assignment, "import", false); err != nil {
 				return err
 			}
 		}

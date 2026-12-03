@@ -261,6 +261,16 @@ func (s *Service) endDirection(ctx context.Context, id string) (bool, error) {
 	if err := s.refuseBoundProjectManager(ctx, id); err != nil {
 		return false, err
 	}
+	ended, err := s.unpinDirection(ctx, id)
+	if ended {
+		s.handBackDirectionTasks(context.WithoutCancel(ctx), id)
+		s.settingsChanged(ctx)
+		s.directionsSoon()
+	}
+	return ended, err
+}
+
+func (s *Service) unpinDirection(ctx context.Context, id string) (bool, error) {
 	cfg := s.settings(ctx)
 	if !slices.Contains(cfg.Leaders, id) {
 		return false, nil
@@ -285,9 +295,6 @@ func (s *Service) endDirection(ctx context.Context, id string) (bool, error) {
 		}
 	}
 	b.mu.Unlock()
-	s.handBackDirectionTasks(context.WithoutCancel(ctx), id) // the owner's tap is done: a closed request stops nothing
-	s.settingsChanged(ctx)
-	s.directionsSoon()
 	return true, nil
 }
 
@@ -321,6 +328,13 @@ func (s *Service) handBackDirectionTasks(ctx context.Context, id string) int {
 		s.logf("direction %s ended: its open tasks keep it as supervisor: %v", short(id), err)
 		return 0
 	}
+	return s.handBackSupervision(ctx, id, main)
+}
+
+func (s *Service) handBackSupervision(ctx context.Context, id, target string) int {
+	if id == "" || target == "" || id == target {
+		return 0
+	}
 	if err := s.ensureTodosLoaded(ctx); err != nil {
 		s.logf("direction %s ended: its open tasks keep it as supervisor, the to-dos could not be read: %v", short(id), err)
 		return 0
@@ -338,7 +352,7 @@ func (s *Service) handBackDirectionTasks(ctx context.Context, id string) int {
 				return // closed meanwhile
 			}
 			// Only while id still supervises it: one moved meanwhile stays where it went.
-			if _, blockedBy, err := s.transferTaskLocked(ctx, cur, main, id); err != nil {
+			if _, blockedBy, err := s.transferTaskLocked(ctx, cur, target, id); err != nil {
 				s.logf("direction %s ended: task %s keeps it as supervisor: %v (Move to moves it)", short(id), t.ID, err)
 			} else if blockedBy == "" {
 				moved++
@@ -346,7 +360,7 @@ func (s *Service) handBackDirectionTasks(ctx context.Context, id string) int {
 		}()
 	}
 	if moved > 0 {
-		s.logf("direction %s ended: %d open tasks are supervised by the main conversation now", short(id), moved)
+		s.logf("direction %s ended: %d open tasks are now supervised by %s", short(id), moved, short(target))
 	}
 	return moved
 }
