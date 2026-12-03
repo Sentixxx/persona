@@ -2,25 +2,31 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { initI18n } from "../../i18n";
+import { initI18n, t } from "../../i18n";
 import { SessionRoutingSettings } from "./SessionRoutingSettings";
+import { TAB_INFO } from "./nav";
+import { searchSettings } from "./search";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const apiMock = vi.fn();
+const navigateMock = vi.fn();
 
-vi.mock("../../lib/api", () => ({
-  api: (...args: unknown[]) => apiMock(...args),
-  enc: (s: string) => encodeURIComponent(s),
-  errorText: (e: unknown) => (e instanceof Error ? e.message : String(e)),
-}));
+vi.mock("../../lib/api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../lib/api")>();
+  return {
+    ...actual,
+    api: (...args: unknown[]) => apiMock(...args),
+  };
+});
 
-vi.mock("../../lib/store", () => ({
-  useStore: (selector: (s: { machines: { id: string; name: string }[] }) => unknown) =>
-    selector({ machines: [{ id: "box", name: "Box" }] }),
-}));
-
-vi.mock("../../lib/router", () => ({
-  navigate: vi.fn(),
-}));
+vi.mock("../../lib/router", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../lib/router")>();
+  return {
+    ...actual,
+    navigate: (...args: unknown[]) => navigateMock(...args),
+  };
+});
 
 const BASE_ROUTING = {
   config: {
@@ -32,19 +38,7 @@ const BASE_ROUTING = {
     triage_prompt: "Escalate prod deploys",
     general_master_id: "lead-general",
     general_escalations: ["main-conv"],
-    projects: [
-      {
-        id: "proj_core",
-        name: "Persona Core",
-        description: "Core server and web UI",
-        machine_id: "*",
-        folders: ["~/persona-core"],
-        master_id: "lead-core",
-        default_pool_id: "neon",
-        escalation_targets: ["main-conv", "asst-ops"],
-        enabled: true,
-      },
-    ],
+    projects: [],
     task_assignments: {},
     master_escalations: {},
     rules: [],
@@ -52,19 +46,38 @@ const BASE_ROUTING = {
   projects: [
     {
       id: "proj_core",
+      project_id: "persona-core",
+      node_key: "node-core",
       name: "Persona Core",
       description: "Core server and web UI",
-      machine_id: "*",
-      folders: ["~/persona-core"],
       master_id: "lead-core",
-      master_name: "Persona Core",
+      master_name: "Core Lead",
       master_machine_id: "box",
-      master_status: "ready",
-      default_pool_id: "neon",
-      escalation_targets: ["main-conv", "asst-ops"],
+      master_status: "ready" as const,
+      manager: {
+        direction_id: "lead-core",
+        name: "Core Lead",
+        machine_id: "box",
+        session_id: "sess-core",
+        state: "running",
+      },
       effective_escalations: ["main-conv", "asst-ops"],
-      session_count: 1,
+      session_count: 3,
       routine_count: 1,
+      enabled: true,
+    },
+    {
+      id: "mobile-app",
+      project_id: "mobile-app",
+      node_key: "node-mobile",
+      name: "Mobile App",
+      master_status: "unassigned" as const,
+      manager: {
+        name: "Mobile Lead",
+        state: "needs_device",
+      },
+      session_count: 0,
+      routine_count: 0,
       enabled: true,
     },
   ],
@@ -72,13 +85,13 @@ const BASE_ROUTING = {
     id: "lead-general",
     name: "通用主管",
     machine_id: "box",
-    status: "ready",
+    status: "ready" as const,
     escalation_targets: ["main-conv"],
     session_count: 1,
     routine_count: 1,
   },
   leaders: [
-    { id: "lead-core", name: "Persona Core", project_id: "proj_core", project_name: "Persona Core", machine_id: "box" },
+    { id: "lead-core", name: "Core Lead", project_id: "persona-core", project_name: "Persona Core", machine_id: "box" },
     { id: "lead-general", name: "通用主管", is_general: true, machine_id: "box" },
   ],
   assistants: [
@@ -89,7 +102,7 @@ const BASE_ROUTING = {
   routines: [
     {
       id: "cron-1",
-      kind: "run",
+      kind: "run" as const,
       title: "1202 | 定时 | 夜间巡检",
       machine_id: "box",
       session_id: "cron-1",
@@ -116,18 +129,18 @@ const BASE_SESSIONS = {
       title: "Core PR",
       cwd: "/home/dev/persona-core",
       state: "working",
-      project_id: "proj_core",
+      project_id: "persona-core",
       project_name: "Persona Core",
       direction_id: "lead-core",
-      direction_name: "Persona Core",
+      direction_name: "Core Lead",
       source: "project",
-      match_reason: 'matched project "Persona Core" folder ~/persona-core',
+      match_reason: 'matched project "Persona Core" rule #1',
       hidden_from_main: true,
     },
   ],
 };
 
-describe("SessionRoutingSettings", () => {
+describe("SessionRoutingSettings (slimmed Routing & triage studio)", () => {
   let host: HTMLDivElement;
   let root: Root;
 
@@ -137,25 +150,8 @@ describe("SessionRoutingSettings", () => {
     document.body.appendChild(host);
     root = createRoot(host);
     apiMock.mockReset();
+    navigateMock.mockReset();
     apiMock.mockImplementation(async (path: string, init?: RequestInit) => {
-      if (path.includes("/routing/masters") && init?.method === "POST") {
-        return {
-          ...BASE_ROUTING,
-          master_status: "starting",
-          projects: [
-            ...BASE_ROUTING.projects,
-            {
-              id: "proj_infra",
-              name: "Infra",
-              folders: ["~/infra"],
-              master_status: "starting",
-              session_count: 0,
-              routine_count: 0,
-              enabled: true,
-            },
-          ],
-        };
-      }
       if (path.includes("/routing/sessions")) return BASE_SESSIONS;
       if (path.includes("/routing") && init?.method === "PUT") {
         const body = JSON.parse(String(init.body));
@@ -170,62 +166,89 @@ describe("SessionRoutingSettings", () => {
     host.remove();
   });
 
-  it("creates a Project instantly with async background Master startup", async () => {
+  it("shows compact project rows linking to project pages with bound manager state and a Manage projects link, with no project CRUD UI", async () => {
     await act(async () => root.render(<SessionRoutingSettings manager="assistant" />));
-    const newBtn = [...host.querySelectorAll("button")].find((b) => b.textContent?.includes("新建项目"));
-    expect(newBtn).toBeTruthy();
-    await act(async () => newBtn!.click());
 
-    const form = host.querySelector('[data-testid="create-project-form"]');
-    expect(form).not.toBeNull();
-    const nameInput = form!.querySelector('input[type="text"]') as HTMLInputElement;
-    const foldersArea = form!.querySelector("textarea") as HTMLTextAreaElement;
-    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
-    const areaSetter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
-    await act(async () => {
-      setter.call(nameInput, "Infra");
-      nameInput.dispatchEvent(new Event("input", { bubbles: true }));
-      areaSetter.call(foldersArea, "~/infra");
-      foldersArea.dispatchEvent(new Event("input", { bubbles: true }));
-    });
+    // Renamed studio title.
+    expect(host.querySelector("h1")?.textContent).toBe(t("settings-routing.title"));
 
-    const submitBtn = [...form!.querySelectorAll("button")].find((b) => b.textContent?.includes("立即创建项目"));
-    expect(submitBtn).toBeTruthy();
-    await act(async () => submitBtn!.click());
+    // No project create / edit / delete controls in the studio.
+    expect(host.querySelector('[data-testid="create-project-form"]')).toBeNull();
+    expect(
+      [...host.querySelectorAll("button")].some((b) => b.textContent?.includes("新建项目")),
+    ).toBe(false);
 
-    expect(apiMock).toHaveBeenCalledWith(
-      expect.stringContaining("/assistant/routing/masters"),
-      expect.objectContaining({ method: "POST" }),
-    );
-    expect(host.textContent).toContain("Infra");
-    expect(host.textContent).toContain("主管后台启动中");
-  });
+    // One 'Manage projects' link pointing to /projects.
+    const manageLinks = host.querySelectorAll<HTMLAnchorElement>('[data-testid="manage-projects-link"]');
+    expect(manageLinks).toHaveLength(1);
+    expect(manageLinks[0].getAttribute("href")).toBe("/projects");
 
-  it("separates scheduled routines from Assistants and lets users assign them to Projects or General Master", async () => {
-    await act(async () => root.render(<SessionRoutingSettings />));
-    // Topology tab shows General Master card & genuine Assistants (no 定时 in Assistants).
+    // Each project renders as a compact row linking to its tree project page with bound manager state.
+    const coreRow = host.querySelector<HTMLAnchorElement>('[data-testid="routing-project-row-persona-core"]');
+    expect(coreRow).not.toBeNull();
+    expect(coreRow?.getAttribute("href")).toBe("/project/persona-core");
+    expect(coreRow?.textContent).toContain("Persona Core");
+    expect(coreRow?.textContent).toContain(t("settings-routing.manager_state_running"));
+
+    const mobileRow = host.querySelector<HTMLAnchorElement>('[data-testid="routing-project-row-mobile-app"]');
+    expect(mobileRow?.getAttribute("href")).toBe("/project/mobile-app");
+    expect(mobileRow?.textContent).toContain(t("settings-routing.manager_state_needs_device"));
+
+    // General / Unsorted manager card and Assistants summary remain.
     expect(host.querySelector('[data-testid="general-master-card"]')).not.toBeNull();
     expect(host.textContent).toContain("Ops Assistant");
     expect(host.textContent).not.toContain("1202 | 定时 | 夜间巡检");
+  });
 
-    // Switch to Routine ownership tab and reassign routine to Persona Core.
-    const routinesTab = [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((b) => b.textContent?.includes("定时任务归属"));
-    expect(routinesTab).toBeTruthy();
-    await act(async () => routinesTab!.click());
+  it("keeps Routine ownership, Model triage (linking to Projects Rules), and Live session tracking", async () => {
+    await act(async () => root.render(<SessionRoutingSettings />));
+
+    // Routine ownership tab: assign routine to Persona Core (uses project_id).
+    const routinesTab = [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((b) =>
+      b.textContent?.includes(t("settings-routing.tab_routines")),
+    )!;
+    await act(async () => routinesTab.click());
     expect(host.textContent).toContain("1202 | 定时 | 夜间巡检");
 
-    const select = host.querySelector('select[aria-label="1202 | 定时 | 夜间巡检"]') as HTMLSelectElement;
-    expect(select).toBeTruthy();
+    const select = host.querySelector<HTMLSelectElement>('select[aria-label="1202 | 定时 | 夜间巡检"]')!;
     await act(async () => {
-      select.value = "proj_core";
+      select.value = "persona-core";
       select.dispatchEvent(new Event("change", { bubbles: true }));
     });
     expect(apiMock).toHaveBeenCalledWith(
       "/assistant/routing",
       expect.objectContaining({
         method: "PUT",
-        body: expect.stringContaining('"cron-1":"proj_core"'),
+        body: expect.stringContaining('"cron-1":"persona-core"'),
       }),
     );
+
+    // Model triage tab: shows triage switches and links to /projects/rules instead of standalone folder rule CRUD.
+    const triageTab = [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((b) =>
+      b.textContent?.includes(t("settings-routing.tab_triage")),
+    )!;
+    await act(async () => triageTab.click());
+    expect(host.textContent).toContain(t("settings-routing.triage_title"));
+    const rulesLink = host.querySelector<HTMLAnchorElement>('[data-testid="routing-rules-link"]');
+    expect(rulesLink?.getAttribute("href")).toBe("/projects/rules");
+
+    // Live session tracking tab: lists live sessions with match reasons and no folder-pinning button.
+    const sessionsTab = [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((b) =>
+      b.textContent?.includes(t("settings-routing.tab_sessions")),
+    )!;
+    await act(async () => sessionsTab.click());
+    expect(host.textContent).toContain("Core PR");
+    expect(host.textContent).toContain('matched project "Persona Core" rule #1');
+  });
+
+  it("uses Routing & triage naming in Settings nav and search, and selects matching sub-tab from search anchor", async () => {
+    expect(TAB_INFO.routing.label).toBe(t("settings-nav.tab_routing"));
+    expect(searchSettings("路由与分拣").tabs).toContain("routing");
+    expect(searchSettings("模型分拣").groups).toContainEqual(
+      expect.objectContaining({ tab: "routing", anchor: "routing-triage" }),
+    );
+
+    await act(async () => root.render(<SessionRoutingSettings section="routing-triage" />));
+    expect(host.textContent).toContain(t("settings-routing.triage_title"));
   });
 });

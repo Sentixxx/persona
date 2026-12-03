@@ -150,6 +150,16 @@ const SHARED_INDEX: SearchGroup[] = [
   { tab: "persona", group: t("settings-triagesettings.closeout"), anchor: "triage-closeout" },
   { tab: "persona", group: t("settings-triagesettings.closeout_ask"), anchor: "triage-closeout-ask" },
   { tab: "persona", group: t("settings-triagesettings.reply_reminder"), anchor: "triage-reply-reminder" },
+  // Routing & triage
+  { tab: "routing", group: t("settings-routing.general_title"), hint: t("settings-routing.general_subtitle"), anchor: "routing-general" },
+  { tab: "routing", group: t("settings-routing.routines_title"), hint: t("settings-routing.routines_hint"), anchor: "routing-routines" },
+  {
+    tab: "routing",
+    group: t("settings-routing.triage_title"),
+    hint: words(t("settings-routing.auto_triage"), t("settings-routing.hide_from_main"), t("settings-routing.triage_pool")),
+    anchor: "routing-triage",
+  },
+  { tab: "routing", group: t("settings-routing.sessions_title"), hint: t("settings-routing.sessions_hint"), anchor: "routing-sessions" },
   // the hub's
   { tab: "avatar", group: t("settings.avatar"), anchor: "avatar" },
   { tab: "hub", group: t("workspace-board.setting_group"), anchor: "agent-group" },

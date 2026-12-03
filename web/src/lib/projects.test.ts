@@ -1,26 +1,44 @@
 // @vitest-environment jsdom
 // Pure helpers and manager API client tests for Projects (docs/assistant/projects.md).
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { t } from "../i18n";
+import { ApiError } from "./api";
 import { chooseManager, MANAGER_HEADER } from "./manager-choice";
 import {
   archiveProject,
   assignProject,
   countProjectMembers,
   createProject,
+  createProjectRule,
+  deleteProjectRule,
+  extractOpenedManager,
+  formatRuleSummary,
   getProject,
   getProjectAssignment,
+  isStaleRevisionError,
   isValidProjectId,
   listProjectMembers,
+  listProjectRuleConflicts,
+  listProjectRules,
   listProjects,
   listUnsortedAssignments,
+  moveRuleInList,
+  openProjectManager,
   parseSessionSubjectId,
   partitionProjects,
+  projectManagerRoute,
+  reorderProjectRules,
+  rulesForProject,
+  ruleValidationMessage,
   slugifyProjectName,
   subjectRoute,
   tallyAssignments,
+  testProjectRules,
   updateProject,
+  updateProjectRule,
   type ProjectAssignment,
   type ProjectRecord,
+  type ProjectRule,
 } from "./projects";
 
 const jsonResponse = (body: unknown, status = 200) =>
@@ -247,5 +265,150 @@ describe("projects manager API helpers", () => {
       todoHasMore: false,
       inboxHasMore: true,
     });
+  });
+});
+
+describe("project rules and bound manager helpers", () => {
+  it("formats readable rule summaries, reorders lists, and filters rules for a project with global positions", () => {
+    expect(
+      formatRuleSummary(
+        {
+          folders: [{ machine_id: "mbp", pattern: "~/code/persona" }],
+          repos: ["github.com/nwverse/persona"],
+        },
+        (id) => (id === "mbp" ? "MacBook Pro" : id),
+      ),
+    ).toBe(
+      [
+        t("projects.rule_summary_folder_machine", { machine: "MacBook Pro", pattern: "~/code/persona" }),
+        t("projects.rule_summary_repo", { repos: "github.com/nwverse/persona" }),
+      ].join(t("projects.rule_summary_sep")),
+    );
+
+    expect(
+      formatRuleSummary({
+        folders: [{ machine_id: "*", pattern: "~/work/*" }],
+        keywords: ["deploy", "release"],
+        channels: ["github:org/repo"],
+        channel_refs: [{ kind: "mail", id: "ops@example.com" }],
+      }),
+    ).toBe(
+      [
+        t("projects.rule_summary_folder_any", { pattern: "~/work/*" }),
+        t("projects.rule_summary_keywords", { keywords: "deploy, release" }),
+        t("projects.rule_summary_channel", {
+          channels: ["github:org/repo", "mail:ops@example.com"].join(t("projects.rule_summary_or")),
+        }),
+      ].join(t("projects.rule_summary_sep")),
+    );
+
+    const mkRule = (id: string, project_id: string, priority: number): ProjectRule => ({
+      id,
+      project_id,
+      priority,
+      enabled: true,
+      subject_kinds: ["session"],
+      conditions: { keywords: [id] },
+      created_at: "2026-12-01T00:00:00Z",
+      updated_at: "2026-12-01T00:00:00Z",
+    });
+    const list = [mkRule("r1", "p1", 1), mkRule("r2", "p2", 2), mkRule("r3", "p1", 3)];
+    expect(moveRuleInList(list, 2, 0).map((r) => r.id)).toEqual(["r3", "r1", "r2"]);
+    expect(moveRuleInList(list, -1, 0).map((r) => r.id)).toEqual(["r1", "r2", "r3"]);
+    expect(rulesForProject(list, { id: "p1" }).map((x) => [x.rule.id, x.position])).toEqual([
+      ["r1", 1],
+      ["r3", 3],
+    ]);
+  });
+
+  it("maps manager open responses to routes and maps server rule validation / conflict errors", () => {
+    const flat = extractOpenedManager({ machine_id: "mac-1", session_id: "sess-1", state: "running" });
+    expect(projectManagerRoute(flat)).toEqual({ name: "session", mid: "mac-1", sid: "sess-1" });
+
+    const nested = extractOpenedManager({
+      manager: { direction_id: "dir-9", name: "Web Manager", state: "running" },
+    });
+    expect(projectManagerRoute(nested, "work-assistant")).toEqual({
+      name: "persona",
+      sid: "dir-9",
+      manager: "work-assistant",
+    });
+
+    const stale = new ApiError(409, "conflict", { code: "project.conflict" });
+    expect(isStaleRevisionError(stale)).toBe(true);
+    expect(isStaleRevisionError(new ApiError(400, "bad", { code: "project.invalid_rule" }))).toBe(false);
+
+    expect(
+      ruleValidationMessage(new ApiError(400, "Check details", { code: "project.invalid_folder_pattern" })),
+    ).toBe(t("projects.rule_err_invalid_folder"));
+    expect(
+      ruleValidationMessage(new ApiError(400, "Check details", { code: "project.rule_conditions_required" })),
+    ).toBe(t("projects.rule_err_conditions_required"));
+    expect(
+      ruleValidationMessage(new ApiError(400, "Custom message", { user_message: "Server specific reason" })),
+    ).toBe("Server specific reason");
+  });
+
+  it("calls all project-rules and manager/open API endpoints with manager header scoping", async () => {
+    chooseManager("work-assistant");
+    const fetchMock = vi.fn((input: string, init?: RequestInit) => {
+      void init;
+      const url = new URL(input, "http://hub.example.com");
+      if (url.pathname === "/api/v1/project-rules/conflicts") return jsonResponse({ warnings: [] });
+      if (url.pathname === "/api/v1/project-rules/test") {
+        return jsonResponse({ locked: false, matched_rule: null, evaluated: [], effective_project: null });
+      }
+      if (url.pathname === "/api/v1/projects/alpha/manager/open") {
+        return jsonResponse({ machine_id: "m1", session_id: "s1", state: "running" });
+      }
+      return jsonResponse({ revision: 2, rules: [] });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await listProjectRules();
+    await createProjectRule({ project_id: "alpha", subject_kinds: ["session"], conditions: { repos: ["github.com/a/b"] } });
+    await updateProjectRule("rule-1", {
+      enabled: false,
+      project_id: "alpha",
+      subject_kinds: ["session"],
+      conditions: { repos: ["github.com/a/b"] },
+    });
+    await deleteProjectRule("rule-1");
+    await reorderProjectRules({ revision: 2, ids: ["rule-2", "rule-1"] });
+    await testProjectRules({ attributes: { kind: "session", folder: "~/code/alpha" } });
+    await listProjectRuleConflicts();
+    await openProjectManager("alpha");
+
+    const calls = fetchMock.mock.calls.map(([u, i]) => [
+      u,
+      i?.method ?? "GET",
+      new Headers(i?.headers).get(MANAGER_HEADER),
+      i?.body ? JSON.parse(String(i.body)) : undefined,
+    ]);
+    expect(calls).toEqual([
+      ["/api/v1/project-rules", "GET", "work-assistant", undefined],
+      [
+        "/api/v1/project-rules",
+        "POST",
+        "work-assistant",
+        { project_id: "alpha", subject_kinds: ["session"], conditions: { repos: ["github.com/a/b"] } },
+      ],
+      [
+        "/api/v1/project-rules/rule-1",
+        "PUT",
+        "work-assistant",
+        { enabled: false, project_id: "alpha", subject_kinds: ["session"], conditions: { repos: ["github.com/a/b"] } },
+      ],
+      ["/api/v1/project-rules/rule-1", "DELETE", "work-assistant", undefined],
+      ["/api/v1/project-rules/order", "PUT", "work-assistant", { revision: 2, ids: ["rule-2", "rule-1"] }],
+      [
+        "/api/v1/project-rules/test",
+        "POST",
+        "work-assistant",
+        { attributes: { kind: "session", folder: "~/code/alpha" } },
+      ],
+      ["/api/v1/project-rules/conflicts", "GET", "work-assistant", undefined],
+      ["/api/v1/projects/alpha/manager/open", "POST", "work-assistant", undefined],
+    ]);
   });
 });

@@ -1,6 +1,6 @@
 // Project detail page (/project/:id) and Unsorted system page (/project/unsorted).
-// Shows project metadata (name, status, scope, Project Master link), tabbed members
-// (Sessions / To-dos / Inbox), and per-row "Move to…" filing via PUT /api/v1/projects/assignments.
+// Shows project metadata (name, status, scope, bound manager header), targeting rules,
+// tabbed members (Sessions / To-dos / Inbox), and per-row "Move to…" filing via PUT /api/v1/projects/assignments.
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { t } from "../../i18n";
 import { errorText } from "../../lib/api";
@@ -9,25 +9,43 @@ import { otherManager, sameManager, useShownManager } from "../../lib/manager-ch
 import {
   archiveProject,
   assignProject,
+  extractOpenedManager,
+  formatRuleSummary,
   getProject,
   listProjectMembers,
+  listProjectRuleConflicts,
+  listProjectRules,
   listProjects,
   listUnsortedAssignments,
+  openProjectManager,
+  projectManagerRoute,
+  rulesForProject,
   type ProjectAssignment,
   type ProjectRecord,
+  type ProjectRule,
+  type ProjectRuleWarning,
   type ProjectSubjectKind,
 } from "../../lib/projects";
 import { href, navigate, onLinkClick } from "../../lib/router";
 import { useStore } from "../../lib/store";
+import type { Machine } from "../../lib/types";
 import { Button, cx, Dialog, IconButton, Loading, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { ListError } from "../../ui/ListError";
 import { conversationTitle } from "../assistant/conversations";
-import { Empty } from "../assistant/parts";
+import { Empty, Tag } from "../assistant/parts";
 import { Pill } from "../settings/SettingsParts";
 import { MemberRow, type ResolvedSubject } from "./MemberRow";
 import { ProjectFormDialog } from "./ProjectFormDialog";
 import { statusLabel, statusTone } from "./ProjectsListView";
+import {
+  formatRuleWarning,
+  onRulesLinkClick,
+  resolveMachineLabel,
+  rulesHref,
+  subjectKindLabel,
+} from "./ProjectsTabs";
+import { RuleFormDialog } from "./RuleFormDialog";
 
 type MemberTab = ProjectSubjectKind;
 type UnsortedTab = "all" | ProjectSubjectKind;
@@ -49,6 +67,35 @@ export interface ProjectDetailSnapshot {
   projects: ProjectRecord[];
   membersByKind: Record<MemberTab, ProjectAssignment[]>;
   resolvedMap?: Record<string, ResolvedSubject>;
+  rules?: ProjectRule[];
+  warnings?: ProjectRuleWarning[];
+  machines?: Machine[];
+}
+
+function managerStateTone(state: string): "green" | "orange" | undefined {
+  switch (state) {
+    case "running":
+      return "green";
+    case "needs_device":
+      return "orange";
+    default:
+      return undefined;
+  }
+}
+
+function managerStateLabel(state: string): string {
+  switch (state) {
+    case "running":
+      return t("projects.manager_state_running");
+    case "hibernated":
+      return t("projects.manager_state_hibernated");
+    case "not_started":
+      return t("projects.manager_state_not_started");
+    case "needs_device":
+      return t("projects.manager_state_needs_device");
+    default:
+      return state;
+  }
 }
 
 export interface UnsortedSnapshot {
@@ -130,6 +177,8 @@ export function ProjectDetailView({
 }) {
   const [project, setProject] = useState<ProjectRecord | null>(() => initialData?.project ?? null);
   const [projects, setProjects] = useState<ProjectRecord[]>(() => initialData?.projects ?? []);
+  const [allRules, setAllRules] = useState<ProjectRule[]>(() => initialData?.rules ?? []);
+  const [ruleWarnings, setRuleWarnings] = useState<ProjectRuleWarning[]>(() => initialData?.warnings ?? []);
   const [activeTab, setActiveTab] = useState<MemberTab>("session");
   const [tabs, setTabs] = useState<Record<MemberTab, TabPageState>>(() =>
     initialData
@@ -143,12 +192,16 @@ export function ProjectDetailView({
   const [error, setError] = useState("");
   const [movingKey, setMovingKey] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
+  const [addingRule, setAddingRule] = useState(false);
+  const [openingManager, setOpeningManager] = useState(false);
   const [confirmArchive, setConfirmArchive] = useState(false);
   const [archiving, setArchiving] = useState(false);
   const seq = useRef(0);
 
   const inboxLoaded = useInbox((s) => s.loaded);
   const conversations = useStore((s) => s.assistant?.conversations ?? []);
+  const storeMachines = useStore((s) => s.machines);
+  const machines = initialData?.machines ?? storeMachines;
   const manager = useShownManager();
   const ownerManager = otherManager(manager);
 
@@ -163,16 +216,20 @@ export function ProjectDetailView({
     const mine = ++seq.current;
     setError("");
     try {
-      const [detail, all, sessionsPage, todosPage, inboxPage] = await Promise.all([
+      const [detail, all, sessionsPage, todosPage, inboxPage, ruleset, conflicts] = await Promise.all([
         getProject(projectId),
         listProjects().catch(() => [] as ProjectRecord[]),
         listProjectMembers(projectId, { kind: "session", limit: 50 }),
         listProjectMembers(projectId, { kind: "todo", limit: 50 }),
         listProjectMembers(projectId, { kind: "inbox_item", limit: 50 }),
+        listProjectRules().catch(() => ({ revision: 0, rules: [] as ProjectRule[] })),
+        listProjectRuleConflicts().catch(() => [] as ProjectRuleWarning[]),
       ]);
       if (mine !== seq.current) return;
       setProject(detail);
       setProjects(all);
+      setAllRules(ruleset.rules);
+      setRuleWarnings(conflicts);
       setTabs({
         session: { items: sessionsPage.assignments, nextCursor: sessionsPage.next_cursor, loaded: true, loadingMore: false },
         todo: { items: todosPage.assignments, nextCursor: todosPage.next_cursor, loaded: true, loadingMore: false },
@@ -255,6 +312,37 @@ export function ProjectDetailView({
     }
   };
 
+  const handleOpenManager = async () => {
+    if (!project || openingManager) return;
+    setOpeningManager(true);
+    try {
+      const res = await openProjectManager(project.id);
+      const opened = extractOpenedManager(res, project.manager);
+      setProject((prev) => (prev ? { ...prev, manager: opened } : prev));
+      const dest = projectManagerRoute(opened, ownerManager);
+      if (dest) navigate(dest);
+    } catch (err) {
+      toast(errorText(err), "error");
+    } finally {
+      setOpeningManager(false);
+    }
+  };
+
+  const targetingRules = useMemo(
+    () => (project ? rulesForProject(allRules, project) : []),
+    [allRules, project],
+  );
+  const warningsByRule = useMemo(() => {
+    const map = new Map<string, ProjectRuleWarning[]>();
+    for (const w of ruleWarnings) {
+      const list = map.get(w.rule_id);
+      if (list) list.push(w);
+      else map.set(w.rule_id, [w]);
+    }
+    return map;
+  }, [ruleWarnings]);
+  const machineName = useCallback((id: string) => resolveMachineLabel(id, machines), [machines]);
+
   const masterConversation = useMemo(
     () =>
       project?.master_direction_id
@@ -265,6 +353,8 @@ export function ProjectDetailView({
   const masterRoute = project?.master_direction_id
     ? { name: "persona" as const, sid: project.master_direction_id, ...(ownerManager ? { manager: ownerManager } : {}) }
     : null;
+  const boundManager = project?.manager;
+  const machinesRoute = { name: "machines" as const };
   const currentTab = tabs[activeTab];
   const backRoute = { name: "projects" as const };
 
@@ -333,7 +423,73 @@ export function ProjectDetailView({
                   </div>
                 )}
 
-                {masterRoute && (
+                {(project.default_pool || (project.escalation_targets?.length ?? 0) > 0) && (
+                  <div className="mt-3 flex flex-wrap items-center gap-1.5" data-project-routing-meta>
+                    {project.default_pool && (
+                      <Pill>{t("projects.detail_pool_label", { pool: project.default_pool })}</Pill>
+                    )}
+                    {(project.escalation_targets?.length ?? 0) > 0 && (
+                      <Pill>
+                        {t("projects.detail_escalation_label", {
+                          targets: project.escalation_targets!.join(", "),
+                        })}
+                      </Pill>
+                    )}
+                  </div>
+                )}
+
+                {boundManager ? (
+                  <div
+                    data-project-manager
+                    data-manager-state={boundManager.state}
+                    className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-3"
+                  >
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="inline-flex items-center gap-1.5 text-[12px] text-ink-3">
+                          <Icon name="spark" size={12} className="text-accent-ink" />
+                          <span>{t("projects.manager_label")}</span>
+                        </span>
+                        <span data-project-manager-name className="truncate text-[13.5px] font-medium text-ink">
+                          {boundManager.name || t("projects.manager_default_name", { name: project.name })}
+                        </span>
+                        <Pill tone={managerStateTone(boundManager.state)}>
+                          {managerStateLabel(boundManager.state)}
+                        </Pill>
+                      </div>
+                      {boundManager.state === "needs_device" && (
+                        <p className="text-[12px] leading-relaxed text-orange">
+                          {t("projects.manager_needs_device_hint")}
+                        </p>
+                      )}
+                    </div>
+
+                    {boundManager.state === "needs_device" ? (
+                      <a
+                        href={href(machinesRoute)}
+                        onClick={(e) => onLinkClick(e, machinesRoute)}
+                        data-project-manager-machines-link
+                        className="touch-hit inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-control bg-orange-tint px-3 text-[12.5px] font-medium text-orange transition-colors hover:bg-hover"
+                      >
+                        <Icon name="machine" size={13} />
+                        <span>{t("projects.manager_choose_device")}</span>
+                        <Icon name="arrowUpRight" size={12} />
+                      </a>
+                    ) : (
+                      <Button
+                        size="sm"
+                        tone="secondary"
+                        icon="arrowUpRight"
+                        busy={openingManager}
+                        testId="project-manager-open"
+                        className="shrink-0 whitespace-nowrap"
+                        onClick={() => void handleOpenManager()}
+                      >
+                        {t("projects.manager_open")}
+                      </Button>
+                    )}
+                  </div>
+                ) : masterRoute ? (
                   <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-line pt-3">
                     <span className="text-[12px] text-ink-3">{t("projects.master_label")}</span>
                     <a
@@ -347,7 +503,99 @@ export function ProjectDetailView({
                       <Icon name="arrowUpRight" size={12} />
                     </a>
                   </div>
-                )}
+                ) : null}
+              </section>
+
+              <section aria-label={t("projects.rules_section")} data-project-rules-section>
+                <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 px-1">
+                  <h2 className="text-[12px] font-medium text-ink-3">{t("projects.rules_section")}</h2>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <a
+                      href={rulesHref()}
+                      onClick={(e) => onRulesLinkClick(e)}
+                      data-project-rules-manage-link
+                      className="touch-hit inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-control px-2 text-[12px] font-medium text-accent-ink transition-colors hover:bg-hover"
+                    >
+                      <span>{t("projects.rules_manage_link")}</span>
+                      <Icon name="arrowUpRight" size={12} />
+                    </a>
+                    <Button
+                      size="sm"
+                      tone="secondary"
+                      icon="plus"
+                      testId="project-add-rule"
+                      className="whitespace-nowrap"
+                      onClick={() => setAddingRule(true)}
+                    >
+                      {t("projects.rules_add_for_project")}
+                    </Button>
+                  </div>
+                </div>
+
+                <div className="overflow-hidden rounded-card bg-surface shadow-card">
+                  {targetingRules.length === 0 ? (
+                    <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-[12.5px] text-ink-3">
+                      <span>{t("projects.rules_project_empty")}</span>
+                    </div>
+                  ) : (
+                    <ul className="divide-y divide-line">
+                      {targetingRules.map(({ rule, position }) => {
+                        const rowWarnings = warningsByRule.get(rule.id) ?? [];
+                        return (
+                          <li
+                            key={rule.id}
+                            data-project-rule-row={rule.id}
+                            className="flex flex-wrap items-start gap-2.5 px-4 py-3 sm:items-center"
+                          >
+                            <span className="inline-flex h-5 min-w-6 shrink-0 items-center justify-center rounded-full bg-field px-1.5 font-mono text-[11px] font-semibold tabular-nums text-ink-2">
+                              #{position}
+                            </span>
+                            <div className={cx("min-w-0 flex-1 space-y-1", !rule.enabled && "opacity-60")}>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <Pill tone={rule.enabled ? "green" : undefined}>
+                                  {t(rule.enabled ? "projects.rules_enabled_badge" : "projects.rules_disabled_badge")}
+                                </Pill>
+                                {rule.subject_kinds.map((kind) => (
+                                  <Tag key={kind} tone="neutral">
+                                    {subjectKindLabel(kind)}
+                                  </Tag>
+                                ))}
+                              </div>
+                              <p className="break-words text-[13px] leading-snug text-ink">
+                                {formatRuleSummary(rule.conditions, machineName)}
+                              </p>
+                              {rule.note && (
+                                <p className="break-words text-[12px] text-ink-3">{rule.note}</p>
+                              )}
+                              {rowWarnings.length > 0 && (
+                                <div className="flex flex-wrap gap-1.5">
+                                  {rowWarnings.map((w, wi) => (
+                                    <span
+                                      key={`${w.reason}-${wi}`}
+                                      className="inline-flex items-center gap-1 rounded-control bg-orange-tint px-2 py-0.5 text-[11.5px] font-medium text-orange"
+                                    >
+                                      <Icon name="warning" size={12} className="shrink-0" />
+                                      <span>{formatRuleWarning(w, allRules)}</span>
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                            <a
+                              href={rulesHref()}
+                              onClick={(e) => onRulesLinkClick(e, { editRuleId: rule.id })}
+                              data-project-rule-edit-link={rule.id}
+                              className="touch-hit ml-auto inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-control px-2 text-[12px] font-medium text-ink-2 transition-colors hover:bg-hover hover:text-ink"
+                            >
+                              <Icon name="pencil" size={12} />
+                              <span>{t("projects.edit_button")}</span>
+                            </a>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                </div>
               </section>
 
               <section aria-label={t("projects.members_section")} className="space-y-3">
@@ -465,6 +713,24 @@ export function ProjectDetailView({
           setProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
         }}
       />
+
+      {project && (
+        <RuleFormDialog
+          open={addingRule}
+          onClose={() => setAddingRule(false)}
+          projects={projects.length > 0 ? projects : [project]}
+          defaultProjectId={project.id}
+          machinesOverride={initialData?.machines}
+          onSaved={(saved) => {
+            setAllRules(saved.rules);
+            if (!initialData) {
+              void listProjectRuleConflicts()
+                .then(setRuleWarnings)
+                .catch(() => {});
+            }
+          }}
+        />
+      )}
 
       <Dialog
         open={confirmArchive}

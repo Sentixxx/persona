@@ -576,7 +576,7 @@ export function Settings({ onToggleSidebar }: { onToggleSidebar: () => void }) {
                 <Button tone="quiet" icon="chevronLeft" aria-label={backLabel} onClick={goBack} className="-ml-2 mb-3">{TAB_INFO.advanced.label}</Button>
               )}
               {tab === "persona" && <AssistantProfile manager={linkedManager} />}
-              {tab === "routing" && <SessionRoutingSettings manager={manager} />}
+              {tab === "routing" && <SessionRoutingSettings manager={manager} section={scrollAnchor} />}
               {tab === "avatar" && (
                 <Group title={t("settings.avatar")} footer={t("settings.avatar_footer")} anchor="avatar">
                   <PersonaPicker onExtensions={() => pick("extensions")} />

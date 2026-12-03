@@ -2,24 +2,30 @@
 // Uses Dialog and Form tokens from ui/atoms and views/assistant/parts.
 import { useEffect, useState } from "react";
 import { t } from "../../i18n";
+import { tRich } from "../../i18n/rich";
 import { errorText } from "../../lib/api";
 import {
   createProject,
   isValidProjectId,
+  listProjectRoutingOptions,
   RESERVED_PROJECT_IDS,
   slugifyProjectName,
   updateProject,
   type ProjectRecord,
+  type ProjectRoutingOptions,
   type ProjectStatus,
 } from "../../lib/projects";
-import { Button, Dialog, toast } from "../../ui/atoms";
+import { Button, cx, Dialog, toast } from "../../ui/atoms";
+import { Icon } from "../../ui/icons";
 import { Field, inputClass, Segmented, textareaClass } from "../assistant/parts";
+import { onRulesLinkClick, rulesHref } from "./ProjectsTabs";
 
 export function ProjectFormDialog({
   open,
   onClose,
   existing,
   existingIds,
+  routingOptions,
   onSaved,
 }: {
   open: boolean;
@@ -27,6 +33,7 @@ export function ProjectFormDialog({
   /** When set, edits an existing project; otherwise creates a new one. */
   existing?: ProjectRecord | null;
   existingIds?: ReadonlySet<string>;
+  routingOptions?: ProjectRoutingOptions;
   onSaved: (project: ProjectRecord) => void;
 }) {
   const editing = Boolean(existing);
@@ -37,8 +44,25 @@ export function ProjectFormDialog({
   const [description, setDescription] = useState("");
   const [scope, setScope] = useState("");
   const [status, setStatus] = useState<ProjectStatus>("active");
+  const [defaultPool, setDefaultPool] = useState("");
+  const [escalationTargets, setEscalationTargets] = useState<string[]>([]);
+  const [escalationInput, setEscalationInput] = useState("");
+  const [loadedOptions, setLoadedOptions] = useState<ProjectRoutingOptions | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+
+  const options = routingOptions ?? loadedOptions ?? { nodePools: [], assistants: [] };
+
+  useEffect(() => {
+    if (!open || routingOptions) return;
+    let active = true;
+    void listProjectRoutingOptions().then((opts) => {
+      if (active) setLoadedOptions(opts);
+    });
+    return () => {
+      active = false;
+    };
+  }, [open, routingOptions]);
 
   useEffect(() => {
     if (!open) return;
@@ -54,6 +78,9 @@ export function ProjectFormDialog({
           ? existing.status
           : "active";
       setStatus(nextStatus);
+      setDefaultPool(existing.default_pool ?? "");
+      setEscalationTargets([...(existing.escalation_targets ?? [])]);
+      setEscalationInput("");
     } else {
       setName("");
       setSlug("");
@@ -62,6 +89,9 @@ export function ProjectFormDialog({
       setDescription("");
       setScope("");
       setStatus("active");
+      setDefaultPool("");
+      setEscalationTargets([]);
+      setEscalationInput("");
     }
     setBusy(false);
     setError("");
@@ -72,10 +102,36 @@ export function ProjectFormDialog({
   const slugInvalid = !editing && effectiveSlug !== "" && !isValidProjectId(effectiveSlug);
   const canSubmit = !busy && name.trim().length > 0 && name.trim().length <= 80 && (editing || isValidProjectId(effectiveSlug));
 
+  const commitEscalation = (raw: string) => {
+    const parts = raw
+      .split(/[,，\n]/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (parts.length === 0) return;
+    setEscalationTargets((prev) => {
+      const next = [...prev];
+      for (const p of parts) if (!next.includes(p)) next.push(p);
+      return next;
+    });
+    setEscalationInput("");
+  };
+
+  const toggleEscalation = (id: string) => {
+    setEscalationTargets((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
   const save = async () => {
     if (!canSubmit) return;
     setBusy(true);
     setError("");
+    const pendingEsc = escalationInput
+      .split(/[,，\n]/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const mergedEsc = [...escalationTargets];
+    for (const p of pendingEsc) if (!mergedEsc.includes(p)) mergedEsc.push(p);
+    const trimmedPool = defaultPool.trim();
+
     try {
       const saved = existing
         ? await updateProject(existing.id, {
@@ -85,6 +141,10 @@ export function ProjectFormDialog({
             scope: scope.trim(),
             status,
             merged_into: status === "merged" ? existing.merged_into : "",
+            ...(trimmedPool || existing.default_pool !== undefined ? { default_pool: trimmedPool } : {}),
+            ...(mergedEsc.length > 0 || existing.escalation_targets !== undefined
+              ? { escalation_targets: mergedEsc }
+              : {}),
           })
         : await createProject({
             id: effectiveSlug,
@@ -92,6 +152,8 @@ export function ProjectFormDialog({
             description: description.trim(),
             scope: scope.trim(),
             status: "active",
+            ...(trimmedPool ? { default_pool: trimmedPool } : {}),
+            ...(mergedEsc.length > 0 ? { escalation_targets: mergedEsc } : {}),
             signals: {},
           });
       toast(t(editing ? "projects.saved_toast" : "projects.created_toast", { name: saved.name }), "ok");
@@ -190,7 +252,25 @@ export function ProjectFormDialog({
           />
         </Field>
 
-        <Field label={t("projects.field_scope")} note={t("projects.field_scope_hint")}>
+        <Field
+          label={t("projects.field_scope")}
+          note={tRich("projects.field_scope_hint", {
+            rules: (
+              <a
+                href={rulesHref()}
+                data-scope-rules-link
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onClose();
+                  onRulesLinkClick(e);
+                }}
+                className="font-medium text-accent-ink underline-offset-2 hover:underline"
+              >
+                {t("projects.tab_rules")}
+              </a>
+            ),
+          })}
+        >
           <textarea
             rows={3}
             value={scope}
@@ -214,6 +294,113 @@ export function ProjectFormDialog({
             />
           </Field>
         )}
+
+        <Field label={t("projects.field_default_pool")}>
+          {options.nodePools.length > 0 ? (
+            <select
+              value={defaultPool}
+              onChange={(e) => setDefaultPool(e.target.value)}
+              data-project-field="default_pool"
+              className={inputClass}
+            >
+              <option value="">{t("projects.field_default_pool_inherit")}</option>
+              {defaultPool && !options.nodePools.some((p) => p.id === defaultPool) && (
+                <option value={defaultPool}>{defaultPool}</option>
+              )}
+              {options.nodePools.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name} ({p.id})
+                </option>
+              ))}
+            </select>
+          ) : (
+            <input
+              value={defaultPool}
+              onChange={(e) => setDefaultPool(e.target.value)}
+              placeholder={t("projects.field_default_pool_placeholder")}
+              data-project-field="default_pool"
+              spellCheck={false}
+              className={`${inputClass} font-mono text-[12.5px]`}
+            />
+          )}
+        </Field>
+
+        <div className="space-y-1.5">
+          <span className="block text-[12px] font-medium text-ink-2">{t("projects.field_escalation_targets")}</span>
+          <p className="text-[11.5px] leading-relaxed text-ink-3">{t("projects.field_escalation_hint")}</p>
+          {options.assistants.length > 0 ? (
+            <div className="flex flex-wrap gap-1.5" role="group" aria-label={t("projects.field_escalation_targets")}>
+              {options.assistants.map((a) => {
+                const selected = escalationTargets.includes(a.id);
+                return (
+                  <button
+                    key={a.id}
+                    type="button"
+                    aria-pressed={selected}
+                    data-project-escalation={a.id}
+                    onClick={() => toggleEscalation(a.id)}
+                    className={cx(
+                      "touch-hit inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-full px-3 text-[12px] font-medium transition-colors",
+                      selected
+                        ? "bg-accent-tint text-accent-ink shadow-hairline"
+                        : "bg-field text-ink-2 hover:bg-hover hover:text-ink",
+                    )}
+                  >
+                    {selected && <Icon name="check" size={12} />}
+                    <span>{a.name}</span>
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <>
+              {escalationTargets.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {escalationTargets.map((target) => (
+                    <span
+                      key={target}
+                      className="inline-flex h-7 items-center gap-1 rounded-full bg-field pl-2.5 pr-1 font-mono text-[12px] text-ink shadow-hairline"
+                    >
+                      <span>{target}</span>
+                      <button
+                        type="button"
+                        aria-label={t("projects.field_escalation_remove", { target })}
+                        onClick={() => setEscalationTargets((prev) => prev.filter((x) => x !== target))}
+                        className="touch-hit flex size-5 items-center justify-center rounded-full text-ink-3 hover:bg-hover hover:text-ink"
+                      >
+                        <Icon name="x" size={11} />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+              <div className="flex items-center gap-2">
+                <input
+                  value={escalationInput}
+                  onChange={(e) => setEscalationInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === ",") {
+                      e.preventDefault();
+                      commitEscalation(escalationInput);
+                    }
+                  }}
+                  placeholder={t("projects.field_escalation_placeholder")}
+                  data-project-field="escalation_targets"
+                  spellCheck={false}
+                  className={`${inputClass} font-mono text-[12.5px]`}
+                />
+                <Button
+                  size="sm"
+                  tone="secondary"
+                  disabled={!escalationInput.trim()}
+                  onClick={() => commitEscalation(escalationInput)}
+                >
+                  {t("projects.rule_cond_keyword_add")}
+                </Button>
+              </div>
+            </>
+          )}
+        </div>
 
         {error && (
           <p role="alert" className="rounded-control bg-red-tint px-3 py-2 text-[12.5px] text-red">
