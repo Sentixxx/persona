@@ -103,15 +103,87 @@ test('separate pools refresh independently', async t => {
   assert.equal(b.count('authenticate'), 1)
 })
 
-test('a successful authenticate followed by another auth error stops after one retry and cools down', async t => {
+test('a successful authenticate followed by another auth error stops after one retry and pauses auto recovery', async t => {
   const f = fixture(t, { handle: ({ msg, reply, reject }) => msg.method === 'authenticate' ? reply() : reject() })
   await assert.rejects(f.client.call('session/new', {}), error => error.authRecovery === 'retry_exhausted' && !error.data)
-  await assert.rejects(f.client.call('session/new', {}), error => error.authRecovery === 'cooldown')
+  // #21466: after an unsuccessful outage the pool pauses interactive oauth-personal instead of a 60s cooldown
+  // that would open another browser sign-in tab every minute.
+  await assert.rejects(f.client.call('session/new', {}), error => error.authRecovery === 'paused')
   assert.equal(f.count('authenticate'), 1)
   assert.equal(f.count('session/new'), 3)
 })
 
-test('authentication failure is sanitized, shared with waiters and blocked until cooldown expires', async t => {
+test('a failed automatic authentication pauses oauth-personal until explicit resume evidence', async t => {
+  let now = 100
+  const recovery = new NativeOAuthRecovery({ now: () => now, cooldownMs: 60_000 })
+  const f = fixture(t, { recovery, handle({ msg, reply, reject }) {
+    if (msg.method === 'authenticate') reject({ code: 'private-code', message: 'sensitive-provider-payload', data: authError.data })
+    else reject()
+  } })
+  await assert.rejects(f.client.call('session/new', {}), error => error.authRecovery === 'failed')
+  assert.equal(f.count('authenticate'), 1)
+  // Advancing the old cooldown must NOT re-arm the interactive recovery: the pause is outage-scoped.
+  now += 60_001
+  await assert.rejects(f.client.call('session/new', {}), error => error.authRecovery === 'paused')
+  assert.equal(f.count('authenticate'), 1, 'paused pool must never send a second interactive authenticate')
+  assert.ok(f.logs.some(row => JSON.parse(row).outcome === 'paused'))
+  // Resume evidence (a completed prompt or a new CLI sign-in stamp) re-arms exactly one more attempt.
+  assert.equal(recovery.resume('prompt-completed'), true)
+  assert.equal(recovery.resume('prompt-completed'), false, 'resume is idempotent while already armed')
+  let authed = false
+  f.client._send = (() => {
+    const original = f.client._send.bind(f.client)
+    return msg => {
+      if (msg.method === 'authenticate') { authed = true; return original(msg) }
+      if (!authed) {
+        f.calls.push(msg)
+        queueMicrotask(() => f.client._onMessage({ id: msg.id, error: authError }, f.client.proc))
+        return
+      }
+      return original(msg)
+    }
+  })()
+  await assert.rejects(f.client.call('session/new', {}), error => error.authRecovery === 'failed')
+  assert.equal(f.count('authenticate'), 2)
+})
+
+test('a completed session/prompt on a paused pool resumes automatic recovery without another sign-in tab storm', async t => {
+  const recovery = new NativeOAuthRecovery()
+  let authenticateCalls = 0
+  let networkBack = false
+  const f = fixture(t, { recovery, handle({ msg, reply, reject }) {
+    if (msg.method === 'authenticate') {
+      authenticateCalls++
+      if (!networkBack) reject(new Error('network error'))
+      else reply()
+    } else if (msg.method === 'session/prompt') {
+      // agy's own quiet token refresh succeeds once the network is back; the prompt reaches the model.
+      networkBack = true
+      reply({ sessionId: 'mock-session', stopReason: 'end_turn' })
+    } else if (!networkBack) reject()
+    else reply({ sessionId: 'mock-session' })
+  } })
+  // First outage: one interactive authenticate attempt fails and the pool pauses.
+  await assert.rejects(f.client.call('session/new', {}), error => error.authRecovery === 'failed')
+  assert.equal(authenticateCalls, 1)
+  await assert.rejects(f.client.call('session/new', {}), error => error.authRecovery === 'paused')
+  assert.equal(authenticateCalls, 1)
+  // A background prompt completes (agy refreshed its own token): the client reports the evidence and resumes.
+  const promptResult = await f.client.prompt('mock-session', [{ type: 'text', text: 'hi' }])
+  assert.ok(promptResult)
+  assert.equal(recovery.paused, false)
+  // The next session call succeeds directly because agy's own quiet refresh already recovered the token;
+  // resume only re-arms the interactive path for a *future* expiry, it does not force another authenticate now.
+  await f.client.call('session/new', {})
+  assert.equal(authenticateCalls, 1, 'a completed prompt must not trigger another interactive sign-in')
+  // A later outage after resume is allowed exactly one new interactive attempt (the once-per-outage bound resets).
+  networkBack = false
+  await assert.rejects(f.client.call('session/new', {}), error => error.authRecovery === 'failed')
+  assert.equal(authenticateCalls, 2)
+  assert.equal(recovery.paused, true)
+})
+
+test('authentication failure is sanitized, shared with waiters and paused until resume evidence', async t => {
   let now = 100, failed = true
   const recovery = new NativeOAuthRecovery({ now: () => now, cooldownMs: 60_000 })
   const f = fixture(t, { recovery, handle({ msg, reply, reject }) {
@@ -127,12 +199,17 @@ test('authentication failure is sanitized, shared with waiters and blocked until
     assert.ok(!result.reason.message.includes('sensitive-provider-payload'))
   }
   const before = f.calls.length
-  await assert.rejects(f.client.call('session/new', {}), error => error.authRecovery === 'cooldown')
-  assert.equal(f.calls.length, before + 1, 'cooldown must reject without another authentication or delayed retry')
+  await assert.rejects(f.client.call('session/new', {}), error => error.authRecovery === 'paused')
+  assert.equal(f.calls.length, before + 1, 'pause must reject without another authentication or delayed retry')
   assert.equal(f.count('authenticate'), 1)
   now += 60_001
+  // The old time-based cooldown no longer re-arms an outage-scoped pause.
+  await assert.rejects(f.client.call('session/new', {}), error => error.authRecovery === 'paused')
+  assert.equal(f.count('authenticate'), 1)
+  // A new CLI sign-in stamp is the resume evidence; the next call may authenticate once more.
+  recovery.resume('sign-in-stamp')
   failed = false
-  // Force an immediate auth rejection on the next call to exercise recovery after the cooldown.
+  // Force an immediate auth rejection on the next call to exercise recovery after resume.
   const original = f.client._send.bind(f.client)
   let next = true
   f.client._send = msg => {
@@ -147,7 +224,7 @@ test('authentication failure is sanitized, shared with waiters and blocked until
   assert.ok(!f.logs.join().includes('sensitive-provider-payload'))
 })
 
-test('authentication timeout terminates the potentially interactive process and cooldown survives restart', async t => {
+test('authentication timeout terminates the potentially interactive process and the pause survives restart-shaped reuse', async t => {
   const f = fixture(t, { recovery: new NativeOAuthRecovery({ timeoutMs: 30 }), handle({ msg, reject }) {
     if (msg.method !== 'authenticate') reject()
   } })
@@ -156,7 +233,7 @@ test('authentication timeout terminates the potentially interactive process and 
   assert.equal(f.client.proc, null)
   assert.equal(f.client.pending.size, 0)
   assert.deepEqual(f.client.authMethods, [])
-  await assert.rejects(f.client.call('session/new', {}), error => error.authRecovery === 'cooldown')
+  await assert.rejects(f.client.call('session/new', {}), error => error.authRecovery === 'paused')
   assert.equal(f.count('authenticate'), 1)
   assert.equal(f.count('session/new'), 2)
 })

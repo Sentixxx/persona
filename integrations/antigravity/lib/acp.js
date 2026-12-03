@@ -154,7 +154,7 @@ async _start(startupSignal){if(startupSignal?.aborted)throw abortError(startupSi
     for (let retry = 0; retry < 2; retry++) {
       if (signal?.aborted || opts?.cancelled?.() ) throw abortError(signal);
       const sentAt = Date.now();
-      try { return await this._rawCall(method, params, timeoutMs, opts?.keepPendingOnAbort ? undefined : signal, opts?.late, onSent); }
+      try { const result = await this._rawCall(method, params, timeoutMs, opts?.keepPendingOnAbort ? undefined : signal, opts?.late, onSent); if(method === "session/prompt") this.authRecovery?.resume?.("prompt-completed"); return result; }
       catch (error) {
         if (signal?.aborted || opts?.cancelled?.() ) throw abortError(signal);
         if (!isAuthenticationRequired(error) || !this._canRefreshAuth() || !method.startsWith("session/")) {

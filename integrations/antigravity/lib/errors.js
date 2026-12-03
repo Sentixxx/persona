@@ -10,6 +10,7 @@ function nativeAuthError(reason) {
     failed: "Native Antigravity authentication refresh failed. Sign in with the CLI before retrying.",
     timeout: "Native Antigravity authentication refresh timed out. Sign in with the CLI before retrying.",
     cooldown: "Native Antigravity authentication refresh is cooling down after a failed attempt. Try again later.",
+    paused: "Native Antigravity automatic sign-in recovery is paused after a failed interactive attempt. Sign in with the CLI, or let the network recover; a completed conversation or a new CLI sign-in resumes it.",
     retry_exhausted: "Native Antigravity still requires authentication after refresh. Sign in with the CLI before retrying.",
     prompt_started: "Antigravity requires authentication after prompt activity. The prompt was not replayed.",
     connection_changed: "Antigravity connection changed during authentication refresh. The request was not replayed.",
