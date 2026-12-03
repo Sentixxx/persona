@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { agentId, agentName } from "../../lib/agent-kind";
-import { ApiError, errorText } from "../../lib/api";
+import { t } from "../../i18n";
+import { api, ApiError, errorText } from "../../lib/api";
 import { prepareConversationSwitch, submitConversationSwitch } from "../../lib/conversation-switch";
 import { isRevisionConflict, type ChannelConfig, type ExecutionCatalog } from "../../lib/execution";
 import {
@@ -8,12 +9,13 @@ import {
   eligibleProvidersForPurpose,
   formatReadablePurposeBinding,
   isPoolCompatibleWithPurpose,
-  matchPoolViewForPurpose,
   PRIMARY_POOL_SLOTS,
   requiredPoolKindForPurpose,
   resolveExecutionPool,
   rollbackExecutionPools,
   saveExecutionPool,
+  saveSlotPool,
+  slotPoolId,
   SUPERVISE_POOL_SLOT,
   type ExecutionPoolCatalogView,
   type ExecutionPoolResolveResult,
@@ -50,14 +52,12 @@ import {
   gatewayRuntimesForChannel,
   inferEngine,
   localModelsCacheKey,
-  matchPoolForPurpose,
   nativeMachinesForTool,
   PERMISSION_MODES,
   poolPrimaryEngine,
   poolSubtitle,
   poolToDraft,
   resolveConcreteModelForEffort,
-  resolvePoolBindingForPurpose,
   resolveRouteModelCatalog,
   rewriteModelsForEffort,
   routeModels,
@@ -588,83 +588,78 @@ export function PoolsStudioView({
     }
   };
 
-  const findTargetPurposes = (spec: ExecutionPoolSlotSpec): ModelPurpose[] => {
-    const matched = spec.purposeIds
+  const findTargetPurposes = (spec: ExecutionPoolSlotSpec): ModelPurpose[] =>
+    spec.purposeIds
       .map((id) => purposes.find((p) => p.id === id))
       .filter((p): p is ModelPurpose => Boolean(p));
-    if (!matched.length) return [];
-    return spec.syncAll ? matched : [matched[0]!];
-  };
 
   const findPrimaryPurpose = (spec: ExecutionPoolSlotSpec): ModelPurpose | undefined => findTargetPurposes(spec)[0];
 
+  // A slot stores a pool reference the server resolves at every start; a provider picked directly clears it and sets
+  // the purposes' own model settings, which are what runs with no pool.
   const handleSlotChange = async (spec: ExecutionPoolSlotSpec, value: string) => {
+    const label = t(spec.labelKey);
     const targets = findTargetPurposes(spec);
     const primary = targets[0];
     if (!primary) {
-      toast("当前后端未暴露该用途的模型配置", "error");
+      toast(t("execution.pool_slot_unavailable"), "error");
       return;
     }
     setSlotBusy(spec.key);
     try {
-      let appliedTarget: { providerId: string; model: string; effort: string; permissionMode: string } | null = null;
       let appliedPool: ExecutionPoolView | undefined;
-      for (const purpose of targets) {
-        let target: { providerId: string; model: string; effort: string; permissionMode: string } | null = null;
-        if (value.startsWith("pool:")) {
-          const poolId = value.slice("pool:".length);
-          const pool = pools.find((p) => p.id === poolId);
-          if (!pool) return;
-          if (!isPoolCompatibleWithPurpose(pool, purpose, spec.requiredKind)) {
-            toast(`「${spec.label}」仅支持${spec.requiredKind === "api" ? "纯 API 池" : "节点池"}`, "error");
-            return;
-          }
-          target = resolvePoolBindingForPurpose(pool, purpose, providers, execCatalog);
-          if (!target) {
-            toast(`能力池「${pool.name || pool.id}」尚未匹配到可用的后端提供商，请先检查提供商与网关配置`, "error");
-            return;
-          }
-          appliedPool = pool;
-        } else if (value.startsWith("provider:")) {
-          const providerId = value.slice("provider:".length);
-          const eligible = eligibleProvidersForPurpose(purpose, providers, spec.requiredKind);
-          if (!eligible.some((p) => p.id === providerId)) {
-            toast(`所选提供商与「${spec.label}」不兼容`, "error");
-            return;
-          }
-          target = { providerId, model: "", effort: "", permissionMode: "" };
-        } else {
-          target = { providerId: "", model: "", effort: "", permissionMode: "" };
+      let appliedProvider = "";
+      if (value.startsWith("pool:")) {
+        const poolId = value.slice("pool:".length);
+        const pool = pools.find((p) => p.id === poolId);
+        if (!pool) return;
+        if (!isPoolCompatibleWithPurpose(pool, primary, spec.requiredKind)) {
+          toast(t(spec.requiredKind === "api" ? "execution.pool_slot_api_only" : "execution.pool_slot_node_only", { slot: label }), "error");
+          return;
         }
-
-        const patch = buildPurposePatch(purpose, target);
-        await saveModelPurpose(purpose, patch);
-        if (!appliedTarget && target.providerId) appliedTarget = target;
+        await saveSlotPool(spec, poolId, purposes);
+        appliedPool = pool;
+      } else {
+        if (slotPoolId(spec, purposes)) await saveSlotPool(spec, "", purposes);
+        if (value.startsWith("provider:")) {
+          const providerId = value.slice("provider:".length);
+          if (!eligibleProvidersForPurpose(primary, providers, spec.requiredKind).some((p) => p.id === providerId)) {
+            toast(t("execution.pool_slot_provider_incompatible", { slot: label }), "error");
+            return;
+          }
+          // The pool write moved the record's revision: patch from the purposes as they are now.
+          const fresh = new Map(((await api<ModelConfigurationBody>("/model-config")).purposes ?? []).map((p) => [p.id, p]));
+          for (const purpose of targets) {
+            await saveModelPurpose(fresh.get(purpose.id) ?? purpose, buildPurposePatch(fresh.get(purpose.id) ?? purpose, { providerId, model: "", effort: "", permissionMode: "" }));
+          }
+          appliedProvider = providerId;
+        }
       }
-      toast(`已更新「${spec.label}」默认算力池`, "ok");
+      toast(t("execution.pool_slot_saved", { slot: label }), "ok");
 
       // If the Main Chat slot switched to a different engine than the currently running main conversation,
       // offer an immediate one-click connection switch instead of leaving the next chat send to fail with 400.
-      if (spec.key === "chat" && appliedTarget?.providerId) {
+      const poolLauncher = appliedPool ? appliedPool.candidates?.[0]?.launcher || appliedPool.launcher || "" : "";
+      const firstSpec = appliedPool ? appliedPool.candidates?.[0]?.spec ?? appliedPool.spec : undefined;
+      const targetLauncher = (appliedProvider || (poolLauncher ? `launcher.${poolLauncher}` : "")).replace(/^launcher\./, "");
+      if (spec.key === "chat" && targetLauncher) {
         const assistant = assistantInfo;
         const mainSession =
           assistant?.machine_id && assistant?.main ? getSession(assistant.machine_id, assistant.main) : undefined;
-        const targetLauncher = appliedTarget.providerId.replace(/^launcher\./, "");
         const targetEngine = agentId(
-          appliedPool
-            ? poolPrimaryEngine(appliedPool)
-            : providers.find((p) => p.id === appliedTarget!.providerId)?.agent || targetLauncher,
+          appliedPool ? poolPrimaryEngine(appliedPool) : providers.find((p) => p.id === appliedProvider)?.agent || targetLauncher,
         );
         const currentEngine = mainSession?.agent ? agentId(mainSession.agent) : "";
         if (mainSession && currentEngine && targetEngine && currentEngine !== targetEngine) {
           setPendingMainSwitch({
             session: mainSession,
+            // The running conversation switches now to what the pool's first option runs; new starts resolve the pool.
             pick: {
               launcher: targetLauncher,
-              ...(appliedPool?.candidates?.[0]?.spec?.runtime ? { runtime: appliedPool.candidates[0].spec.runtime } : appliedPool?.spec?.runtime ? { runtime: appliedPool.spec.runtime } : {}),
-              ...(appliedPool?.candidates?.[0]?.spec?.channel ? { channel: appliedPool.candidates[0].spec.channel } : appliedPool?.spec?.channel ? { channel: appliedPool.spec.channel } : {}),
-              ...(appliedTarget.model ? { model: appliedTarget.model } : {}),
-              ...(appliedTarget.effort ? { effort: appliedTarget.effort } : {}),
+              ...(firstSpec?.runtime ? { runtime: firstSpec.runtime } : {}),
+              ...(firstSpec?.channel ? { channel: firstSpec.channel } : {}),
+              ...(firstSpec?.model ? { model: firstSpec.model } : {}),
+              ...(firstSpec?.effort ? { effort: firstSpec.effort } : {}),
             },
             poolLabel: appliedPool?.name || appliedPool?.id || targetLauncher,
             fromEngine: agentName(currentEngine),
@@ -714,18 +709,23 @@ export function PoolsStudioView({
   ];
 
   const renderSlotControl = (slot: ExecutionPoolSlotSpec) => {
+    const label = t(slot.labelKey);
     const purpose = findPrimaryPurpose(slot);
     const needKind = purpose ? requiredPoolKindForPurpose(purpose) : slot.requiredKind;
-    const matchedPool = matchPoolViewForPurpose(purpose, pools, providers, execCatalog);
-    const currentVal = matchPoolForPurpose(purpose, pools, providers, execCatalog);
-    const currentSummary = formatReadablePurposeBinding(purpose, matchedPool, providers);
-    const allowedPools = pools.filter((p) => isPoolCompatibleWithPurpose(p, purpose, slot.requiredKind));
+    const poolId = slotPoolId(slot, purposes);
+    const currentPool = pools.find((p) => p.id === poolId) ?? null;
+    const ownProvider = purpose?.override?.provider || "";
     const allowedProviders = eligibleProvidersForPurpose(purpose, providers, slot.requiredKind);
-    const emptyText = slot.inheritLabel ?? (allowedPools.length === 0 && needKind === "api" ? "暂无纯 API 池" : "跟随默认");
+    const currentVal = poolId
+      ? `pool:${poolId}`
+      : ownProvider && allowedProviders.some((p) => p.id === ownProvider) ? `provider:${ownProvider}` : "";
+    const currentSummary = poolId ? currentPool?.name || poolId : formatReadablePurposeBinding(purpose, null, providers);
+    const allowedPools = pools.filter((p) => isPoolCompatibleWithPurpose(p, purpose, slot.requiredKind));
+    const emptyText = t(slot.inheritKey ?? "execution.pool_slot_no_pool");
 
     return (
       <div key={slot.key} className="flex items-center gap-1.5 text-[12px]">
-        <span className="shrink-0 text-ink-3">{slot.label}</span>
+        <span className="shrink-0 text-ink-3">{label}</span>
         {needKind === "api" && (
           <span className="shrink-0 rounded bg-accent-tint px-1.5 py-0.5 text-[10px] font-medium text-accent-ink">
             纯 API
@@ -741,14 +741,15 @@ export function PoolsStudioView({
           </button>
         ) : (
           <select
-            aria-label={slot.label}
+            aria-label={label}
             className={cx(selectCls, "h-7 max-w-[176px] text-[12px]")}
             value={currentVal}
             disabled={slotBusy === slot.key || !purpose}
             onChange={(e) => void handleSlotChange(slot, e.target.value)}
-            title={`${slot.hint} · 当前生效：${currentSummary}`}
+            title={t("execution.pool_slot_hint_current", { hint: t(slot.hintKey), current: currentSummary })}
           >
             <option value="">{emptyText}</option>
+            {poolId && !currentPool && <option value={`pool:${poolId}`}>{poolId}</option>}
             {allowedPools.length > 0 && (
               <optgroup label={needKind === "api" ? "纯 API 池" : "节点算力池"}>
                 {allowedPools.map((p) => (

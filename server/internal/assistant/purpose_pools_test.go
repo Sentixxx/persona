@@ -1,0 +1,214 @@
+package assistant
+
+import (
+	"context"
+	"fmt"
+	"testing"
+
+	"github.com/nwverse/persona/server/internal/assistantwire"
+)
+
+func savePoolForTest(t *testing.T, s *Service, id, body string) {
+	t.Helper()
+	if code, raw := launcherCall(t, s, "PUT", "/api/v1/execution/pools/"+id, body); code != 200 {
+		t.Fatalf("save pool %s: %d %s", id, code, raw)
+	}
+}
+
+// A leader on a pool runs the launcher, model and effort of the pool's option on its computer.
+func TestLeaderPoolUsesThePoolsLaunch(t *testing.T) {
+	s, _ := poolRoutingFleet(t)
+	ctx := context.Background()
+	savePoolForTest(t, s, "lead", `{"member_mode":"explicit","machines":["m1"],"launcher":"gw-codex","spec":{"model":"m1","effort":"high"}}`)
+
+	p, pin, err := s.leaderStartParams(ctx, assistantwire.LeaderSettings{PoolID: "lead"}, "m1", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Launcher != "gw-codex" || p.Model != "m1" || p.Effort != "high" || !p.RequireLauncher {
+		t.Fatalf("leader launch = %q %q %q (require %v), want the pool's gw-codex m1 high", p.Launcher, p.Model, p.Effort, p.RequireLauncher)
+	}
+	if pin == nil || pin.Pool != "lead" || pin.Launcher != "gw-codex" || pin.Machine != "m1" {
+		t.Fatalf("pin = %+v", pin)
+	}
+	// The pool's own computers only: a leader of the pool on another computer is refused, not started elsewhere.
+	if _, _, err := s.leaderStartParams(ctx, assistantwire.LeaderSettings{PoolID: "lead"}, "m2", "", nil); err == nil {
+		t.Fatal("a leader's own pool ran on a computer outside it")
+	}
+	// The pool picks the computer for a leader with none.
+	if got := s.leaderPoolMachine(ctx, assistantwire.LeaderSettings{PoolID: "lead"}); got != "m1" {
+		t.Fatalf("pool machine = %q, want m1", got)
+	}
+}
+
+// The option a leader conversation was started on stays for every message, however the pool resolves later; a new
+// pool for the leader resolves again.
+func TestLeaderPoolOptionIsPinnedAcrossMessages(t *testing.T) {
+	s, _ := poolRoutingFleet(t)
+	ctx := context.Background()
+	savePoolForTest(t, s, "lead", `{"launcher":"gw-codex","spec":{"model":"m1"}}`)
+	savePoolForTest(t, s, "other", `{"launcher":"gw-claude","spec":{"model":"m1"}}`)
+	const lead, sid = "lead-direction", "lead-session"
+	s.directions.mu.Lock()
+	s.directionsLocked(ctx)
+	s.directions.m[lead] = &direction{MachineID: "m1", SessionID: sid}
+	s.directions.mu.Unlock()
+
+	settings := assistantwire.LeaderSettings{PoolID: "lead"}
+	first := map[string]any{}
+	if err := s.applyLeaderSettings(ctx, lead, "m1", sid, settings, first); err != nil {
+		t.Fatal(err)
+	}
+	if first["launcher"] != "gw-codex" {
+		t.Fatalf("first message launcher = %v", first["launcher"])
+	}
+	if pin := s.leaderPin(ctx, lead, sid); pin == nil || pin.Launcher != "gw-codex" {
+		t.Fatalf("no pin kept: %+v", pin)
+	}
+
+	// The pool now offers another agent kind first: the conversation keeps its own.
+	savePoolForTest(t, s, "lead", `{"candidates":[{"launcher":"gw-claude","spec":{"model":"m1"}},{"launcher":"gw-codex","spec":{"model":"m1"}}]}`)
+	second := map[string]any{}
+	if err := s.applyLeaderSettings(ctx, lead, "m1", sid, settings, second); err != nil {
+		t.Fatal(err)
+	}
+	if second["launcher"] != "gw-codex" {
+		t.Fatalf("a re-resolve flipped the pinned conversation to %v", second["launcher"])
+	}
+
+	// Another conversation of the leader is not held by this pin.
+	if pin := s.leaderPin(ctx, lead, "another-session"); pin != nil {
+		t.Fatalf("pin leaked to another conversation: %+v", pin)
+	}
+	// The owner moved the leader to another pool: resolved anew.
+	third := map[string]any{}
+	if err := s.applyLeaderSettings(ctx, lead, "m1", sid, assistantwire.LeaderSettings{PoolID: "other"}, third); err != nil {
+		t.Fatal(err)
+	}
+	if third["launcher"] != "gw-claude" {
+		t.Fatalf("a changed leader pool kept the old pin: %v", third["launcher"])
+	}
+}
+
+// What a leader saved before pools still counts: the launcher while no pool applies, the model and effort as the
+// pool's override. A save keeps it unless the pool changes, and never writes it.
+func TestLeaderLegacyModelFieldsStillHonored(t *testing.T) {
+	s, _ := poolRoutingFleet(t)
+	ctx := context.Background()
+
+	legacy := assistantwire.LeaderSettings{Launcher: "claude", Model: "claude-opus-5-5", Effort: "low"}
+	p, pin, err := s.leaderStartParams(ctx, legacy, "m1", "", nil)
+	if err != nil || pin != nil || p.Launcher != "claude" || p.Model != "claude-opus-5-5" || p.Effort != "low" || !p.RequireLauncher {
+		t.Fatalf("legacy leader without a pool: %+v pin %+v err %v", p, pin, err)
+	}
+
+	savePoolForTest(t, s, "lead", `{"launcher":"gw-codex","spec":{"model":"m1","effort":"high"}}`)
+	withPool := assistantwire.LeaderSettings{PoolID: "lead", Effort: "low"}
+	p, _, err = s.leaderStartParams(ctx, withPool, "m1", "", nil)
+	if err != nil || p.Launcher != "gw-codex" || p.Effort != "low" {
+		t.Fatalf("legacy effort is no override of the pool: %+v err %v", p, err)
+	}
+
+	// Saves: kept while the pool is as it was, dropped when it changes, never taken from the request.
+	next := &assistantwire.LeaderSettings{Cwd: "~/work", Launcher: "codex"}
+	carryLegacyLeaderSettings(next, &legacy)
+	if next.Launcher != "claude" || next.Model != "claude-opus-5-5" || next.Effort != "low" || next.Cwd != "~/work" {
+		t.Fatalf("an unchanged pool lost the legacy settings: %+v", next)
+	}
+	next = &assistantwire.LeaderSettings{PoolID: "lead"}
+	carryLegacyLeaderSettings(next, &legacy)
+	if next.Launcher != "" || next.Model != "" || next.Effort != "" {
+		t.Fatalf("a new pool kept the legacy settings: %+v", next)
+	}
+	next = &assistantwire.LeaderSettings{Launcher: "claude", Model: "x"}
+	carryLegacyLeaderSettings(next, nil)
+	if next.Launcher != "" || next.Model != "" {
+		t.Fatalf("a save wrote launch fields: %+v", next)
+	}
+}
+
+// A purpose stores a pool reference; a start resolves it on the start's computer, and the supervisor follows the main
+// chat's pool. With no pool the record runs, and an API pool is refused.
+func TestPurposePoolResolvesAtStart(t *testing.T) {
+	s, _ := poolRoutingFleet(t)
+	ctx := context.Background()
+	savePoolForTest(t, s, "chat", `{"launcher":"gw-codex","spec":{"model":"m1","effort":"high"}}`)
+	savePoolForTest(t, s, "fast", `{"kind":"api","launcher":"gw-api","spec":{"model":"m1"}}`)
+	setModel(t, s, purposeMain, ModelBinding{Provider: "launcher.claude", Model: "claude-opus-5-5"})
+
+	before := map[string]any{}
+	if err := s.applyModel(withPoolMachine(ctx, "m1"), purposeMain, before); err != nil {
+		t.Fatal(err)
+	}
+	if before["launcher"] != "claude" {
+		t.Fatalf("without a pool the record runs: %v", before["launcher"])
+	}
+
+	rev := purposeOf(t, s, purposeMain).Revision
+	if r := modelRequest(s, "PATCH", purposeMain, fmt.Sprintf(`{"revision":%d,"pool":"fast"}`, rev)); r.Code != 400 {
+		t.Fatalf("an API pool for the main chat = %d %s", r.Code, r.Body)
+	}
+	if r := modelRequest(s, "PATCH", purposeMain, fmt.Sprintf(`{"revision":%d,"pool":"chat"}`, rev)); r.Code != 200 {
+		t.Fatalf("set pool = %d %s", r.Code, r.Body)
+	}
+	got := purposeOf(t, s, purposeMain)
+	if got.Pool != "chat" || got.Override.Provider != "launcher.claude" {
+		t.Fatalf("pool %q, record %+v: the reference must be stored, the record kept as the fallback", got.Pool, got.Override)
+	}
+
+	params := map[string]any{}
+	if err := s.applyModel(withPoolMachine(ctx, "m1"), purposeMain, params); err != nil {
+		t.Fatal(err)
+	}
+	if params["launcher"] != "gw-codex" || params["model"] != "m1" || params["effort"] != "high" {
+		t.Fatalf("main chat start on its pool = %v %v %v", params["launcher"], params["model"], params["effort"])
+	}
+	if pool := s.purposeLaunchPool(ctx, purposeSupervise); pool != "chat" {
+		t.Fatalf("the supervisor follows the main chat's pool: %q", pool)
+	}
+	if pool, own := s.leaderPool(ctx, assistantwire.LeaderSettings{}); pool != "chat" || own {
+		t.Fatalf("a leader with no pool follows the assistant's: %q %v", pool, own)
+	}
+
+	// A model edit keeps the pool; clearing the pool leaves the record.
+	setModel(t, s, purposeMain, ModelBinding{Provider: "launcher.claude", Model: "claude-opus-5-5", Effort: "low"})
+	if got := purposeOf(t, s, purposeMain); got.Pool != "chat" {
+		t.Fatalf("a model edit dropped the pool: %+v", got)
+	}
+	rev = purposeOf(t, s, purposeMain).Revision
+	if r := modelRequest(s, "PATCH", purposeMain, fmt.Sprintf(`{"revision":%d,"pool":null}`, rev)); r.Code != 200 {
+		t.Fatalf("clear pool = %d %s", r.Code, r.Body)
+	}
+	if got := purposeOf(t, s, purposeMain); got.Pool != "" || got.Override.Provider != "launcher.claude" {
+		t.Fatalf("cleared pool: %+v", got)
+	}
+	// A purpose that takes no pool refuses one.
+	if r := modelRequest(s, "PATCH", "kb", fmt.Sprintf(`{"revision":%d,"pool":"chat"}`, purposeOf(t, s, "kb").Revision)); r.Code != 400 {
+		t.Fatalf("pool on kb = %d %s", r.Code, r.Body)
+	}
+}
+
+// Sorting and light calls have one pool control, session routing's triage pool, which their purposes show.
+func TestTriagePoolIsTheSingleControl(t *testing.T) {
+	s, _ := poolRoutingFleet(t)
+	ctx := context.Background()
+	savePoolForTest(t, s, "fast", `{"kind":"api","launcher":"gw-api","spec":{"model":"m1"}}`)
+	if _, err := s.SetSessionRoutingConfig(ctx, SessionRoutingConfig{TriagePoolID: "fast"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"inbox.triage", "agent.triage", "agent.delegate"} {
+		if got := purposeOf(t, s, id); got.Pool != "fast" {
+			t.Errorf("%s shows pool %q, want the triage pool", id, got.Pool)
+		}
+	}
+	if triagePoolPurpose("kb") || triagePoolPurpose(purposeMain) {
+		t.Fatal("the triage pool reaches purposes outside sorting")
+	}
+	// A pool none of whose candidates can be called leaves the purpose's own model.
+	if _, _, ok := s.triagePoolClient(ctx, "inbox.triage", ""); ok {
+		t.Fatal("an unusable API pool was taken")
+	}
+	if c := s.purposeModel("inbox.triage"); c == nil {
+		t.Fatal("no fallback client")
+	}
+}

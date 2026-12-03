@@ -25,42 +25,116 @@ func leaderPlacementStartID(id, machine string, revision int64) string {
 	return fmt.Sprintf("%x-%x-%x-%x-%x", sum[:4], sum[4:6], sum[6:8], sum[8:10], sum[10:16])
 }
 
-func (s *Service) leaderStartParams(ctx context.Context, settings assistantwire.LeaderSettings, machine, cwd string) (StartParams, error) {
+// leaderLaunchPin is the pool option a leader conversation was given: the same launcher, model and effort for as long
+// as the conversation lasts, whatever a later resolve of the pool would pick, so a message can never move it to another
+// agent kind. A change of the leader's pool (Pool differs) resolves again; so does a new conversation.
+type leaderLaunchPin struct {
+	Session   string `json:"session,omitempty"`
+	Pool      string `json:"pool"`
+	Machine   string `json:"machine,omitempty"`
+	Candidate int    `json:"candidate"`
+	Launcher  string `json:"launcher"`
+	Model     string `json:"model,omitempty"`
+	Effort    string `json:"effort,omitempty"`
+	Speed     string `json:"speed,omitempty"`
+}
+
+// leaderPool is the node pool a leader runs on: its own, else the supervisor's purpose pool, which follows the main
+// chat's (purposeLaunchPool). own says it is the leader's own. A leader still holding a launcher of its own from before
+// pools (legacy settings, no pool) keeps running it and follows no purpose pool.
+func (s *Service) leaderPool(ctx context.Context, settings assistantwire.LeaderSettings) (pool string, own bool) {
+	if settings.PoolID != "" {
+		return settings.PoolID.String(), true
+	}
+	if settings.Launcher != "" {
+		return "", false
+	}
+	return s.purposeLaunchPool(ctx, purposeSupervise), false
+}
+
+// leaderPoolMachine is the computer the leader's pool picks for a leader with no computer of its own and no
+// conversation yet, "" when no pool runs it (the caller keeps its default).
+func (s *Service) leaderPoolMachine(ctx context.Context, settings assistantwire.LeaderSettings) string {
+	poolID, _ := s.leaderPool(ctx, settings)
+	if poolID == "" {
+		return ""
+	}
+	res, err := s.resolveExecutionPool(ctx, proto.ExecutionPoolResolveRequest{
+		Pool: poolID, SpecOverride: proto.ExecutionSpec{Model: settings.Model, Effort: settings.Effort},
+	}, s.lang(ctx))
+	if err != nil || res.Kind != proto.ExecutionPoolNode || res.Verdict.Level == proto.CombinationBlocked {
+		return ""
+	}
+	return res.Machine
+}
+
+// leaderStartParams is what a leader conversation on machine runs. Legacy launcher, model and effort a leader saved
+// before pools are honored: the launcher alone with no pool, the model and effort as the pool resolve's override, as
+// a plan task's are (applyTaskPool). pin, when it is the current conversation's on the same pool and computer, is
+// reused as it is; otherwise the pool is resolved and the option it picked is returned for the caller to pin.
+func (s *Service) leaderStartParams(ctx context.Context, settings assistantwire.LeaderSettings, machine, cwd string, pin *leaderLaunchPin) (StartParams, *leaderLaunchPin, error) {
 	p := StartParams{
 		MachineID: machine, Cwd: cwd, Launcher: settings.Launcher, Model: settings.Model, Effort: settings.Effort,
 		Purpose: purposeSupervise, Origin: OriginUser, RequireLauncher: settings.Launcher != "",
 	}
-	if settings.PoolID == "" {
-		return p, nil
+	poolID, own := s.leaderPool(ctx, settings)
+	if poolID == "" {
+		return p, nil, nil
 	}
-	res, err := s.resolveExecutionPool(ctx, proto.ExecutionPoolResolveRequest{
-		Pool: settings.PoolID.String(), StickyMachine: machine, AllowedMachines: []string{machine},
-	}, s.lang(ctx))
-	if err != nil {
-		return p, err
+	if pin == nil || pin.Pool != poolID || pin.Launcher == "" || !s.physicalSameMachine(pin.Machine, machine) {
+		res, err := s.resolveExecutionPool(ctx, proto.ExecutionPoolResolveRequest{
+			Pool: poolID, StickyMachine: machine, AllowedMachines: []string{machine},
+			SpecOverride: proto.ExecutionSpec{Model: settings.Model, Effort: settings.Effort},
+		}, s.lang(ctx))
+		ready := err == nil && res.Kind == proto.ExecutionPoolNode && res.Verdict.Level != proto.CombinationBlocked &&
+			res.Machine == machine && res.Launcher != ""
+		if own && (!ready || res.Saturated) {
+			if err != nil {
+				return p, nil, err
+			}
+			return p, nil, sessiontree.ErrConcurrencyExceeded
+		}
+		if !ready {
+			// An inherited pool that runs nothing here leaves the supervisor's model configuration, as the purpose does.
+			s.logf("leader on %s: pool %s runs nothing there (%v); using the supervisor's model configuration", machine, poolID, err)
+			return p, nil, nil
+		}
+		pin = &leaderLaunchPin{
+			Pool: poolID, Machine: res.Machine, Candidate: res.Candidate, Launcher: res.Launcher,
+			Model: cmp.Or(res.Verdict.WireModel, res.Spec.Model), Effort: poolEffort(res), Speed: res.Speed,
+		}
 	}
-	if res.Kind != proto.ExecutionPoolNode || res.Saturated || res.Verdict.Level == proto.CombinationBlocked || res.Machine != machine {
-		return p, sessiontree.ErrConcurrencyExceeded
+	p.Launcher, p.Model, p.Effort, p.ServiceTier, p.RequireLauncher = pin.Launcher, pin.Model, pin.Effort, pin.Speed, true
+	return p, pin, nil
+}
+
+// leaderPin is direction lead's pin when it is conversation session's.
+func (s *Service) leaderPin(ctx context.Context, lead, session string) *leaderLaunchPin {
+	if lead == "" || session == "" {
+		return nil
 	}
-	p.Launcher = res.Launcher
-	p.Model = cmp.Or(res.Verdict.WireModel, res.Spec.Model)
-	p.Effort = cmp.Or(res.Verdict.WireEffort, res.Spec.Effort)
-	p.ServiceTier, p.RequireLauncher = res.Speed, true
-	return p, nil
+	d, ok, _ := s.directionSnapshot(ctx, lead)
+	if !ok || d.LaunchPin == nil || d.LaunchPin.Session != session {
+		return nil
+	}
+	pin := *d.LaunchPin
+	return &pin
 }
 
 // startLeaderConversation is the Assistant conversation start shared by every
 // routing leader. An existing session uses the same model and placement logic.
-func (s *Service) startLeaderConversation(ctx context.Context, settings assistantwire.LeaderSettings, machine, cwd, startID, resumeID, text string) (proto.Session, error) {
+// lead is the leader's direction ("" for one not made yet); the returned pin is
+// for recordLeaderSession.
+func (s *Service) startLeaderConversation(ctx context.Context, lead string, settings assistantwire.LeaderSettings, machine, cwd, startID, resumeID, text string) (proto.Session, *leaderLaunchPin, error) {
 	if machine == "" {
-		return proto.Session{}, s.missingAssistantMachine(ctx)
+		return proto.Session{}, nil, s.missingAssistantMachine(ctx)
 	}
 	if !s.projectManagerReachable(ctx, machine) {
-		return proto.Session{}, apierr.ErrOffline
+		return proto.Session{}, nil, apierr.ErrOffline
 	}
-	p, err := s.leaderStartParams(ctx, settings, machine, cwd)
+	p, pin, err := s.leaderStartParams(ctx, settings, machine, cwd, s.leaderPin(ctx, lead, resumeID))
 	if err != nil {
-		return proto.Session{}, err
+		return proto.Session{}, nil, err
 	}
 	p.Text, p.NewSessionID, p.Untitled = text, startID, startID != "" || resumeID != ""
 	ctx = context.WithValue(ctx, supervisionStartup{}, supervisionrole.RoleLeader())
@@ -75,7 +149,15 @@ func (s *Service) startLeaderConversation(ctx context.Context, settings assistan
 	if err == nil && sess.SessionID == "" {
 		err = sessiontree.ErrInvalidState
 	}
-	return sess, err
+	if err != nil {
+		return sess, nil, err
+	}
+	if pin != nil {
+		next := *pin
+		next.Session, next.Machine = sess.SessionID, cmp.Or(sess.MachineID, pin.Machine)
+		pin = &next
+	}
+	return sess, pin, nil
 }
 
 func (s *Service) leaderNeedsNewSession(ctx context.Context, p StartParams, id string) bool {
@@ -96,7 +178,7 @@ func (s *Service) leaderNeedsNewSession(ctx context.Context, p StartParams, id s
 	return current != "" && desired != "" && current != desired
 }
 
-func (s *Service) recordLeaderSession(ctx context.Context, id string, sess proto.Session) error {
+func (s *Service) recordLeaderSession(ctx context.Context, id string, sess proto.Session, pin *leaderLaunchPin) error {
 	b := &s.directions
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -104,11 +186,11 @@ func (s *Service) recordLeaderSession(ctx context.Context, id string, sess proto
 		return errDirectionUnavailable
 	}
 	d := b.m[id]
-	if d == nil || d.MachineID == sess.MachineID && d.SessionID == sess.SessionID {
+	if d == nil || d.MachineID == sess.MachineID && d.SessionID == sess.SessionID && samePin(d.LaunchPin, pin) {
 		return nil
 	}
 	next := *d
-	next.MachineID, next.SessionID = sess.MachineID, sess.SessionID
+	next.MachineID, next.SessionID, next.LaunchPin = sess.MachineID, sess.SessionID, pin
 	b.m[id] = &next
 	if err := s.saveDirectionsCheckedLocked(ctx); err != nil {
 		b.m[id] = d
@@ -159,10 +241,44 @@ func (s *Service) leaderSettings(ctx context.Context, id string) (*assistantwire
 	return d.Settings, nil
 }
 
-func (s *Service) applyLeaderSettings(ctx context.Context, machine string, settings assistantwire.LeaderSettings, p map[string]any) error {
-	launch, err := s.leaderStartParams(ctx, settings, machine, "")
+func samePin(a, b *leaderLaunchPin) bool {
+	return a == b || a != nil && b != nil && *a == *b
+}
+
+// saveLeaderPin pins conversation pin.Session of direction lead to pin, a conversation started before pins were kept
+// (or before the leader's pool changed) at its first message.
+func (s *Service) saveLeaderPin(ctx context.Context, lead string, pin *leaderLaunchPin) {
+	b := &s.directions
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !s.directionsLocked(ctx) {
+		return
+	}
+	d := b.m[lead]
+	if d == nil || samePin(d.LaunchPin, pin) {
+		return
+	}
+	next := *d
+	next.LaunchPin = pin
+	b.m[lead] = &next
+	if err := s.saveDirectionsCheckedLocked(ctx); err != nil {
+		b.m[lead] = d
+		s.logf("leader %s: pin not saved: %v", lead, err)
+	}
+}
+
+// applyLeaderSettings fills a message's params to leader lead's conversation sid on machine: the conversation's pinned
+// pool option, or the leader's settings resolved now (and pinned for the messages after).
+func (s *Service) applyLeaderSettings(ctx context.Context, lead, machine, sid string, settings assistantwire.LeaderSettings, p map[string]any) error {
+	pin := s.leaderPin(ctx, lead, sid)
+	launch, next, err := s.leaderStartParams(ctx, settings, machine, "", pin)
 	if err != nil {
 		return err
+	}
+	if next != nil && !samePin(pin, next) {
+		pinned := *next
+		pinned.Session = sid
+		s.saveLeaderPin(ctx, lead, &pinned)
 	}
 	if launch.Launcher != "" {
 		p["launcher"] = launch.Launcher
@@ -176,5 +292,5 @@ func (s *Service) applyLeaderSettings(ctx context.Context, machine string, setti
 	if launch.ServiceTier != "" {
 		p["service_tier"] = launch.ServiceTier
 	}
-	return preservePermissionMode(p, func() error { return s.applyModel(ctx, purposeSupervise, p) })
+	return preservePermissionMode(p, func() error { return s.applyModel(withPoolMachine(ctx, machine), purposeSupervise, p) })
 }

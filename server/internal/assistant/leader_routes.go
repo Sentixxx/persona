@@ -55,11 +55,12 @@ func (s *Service) updateUnsortedLeader(w http.ResponseWriter, r *http.Request, s
 	ctx := r.Context()
 	s.sessionTreeRT.lifecycle.Lock()
 	defer s.sessionTreeRT.lifecycle.Unlock()
-	manager, _, err := s.unsortedLeader(ctx)
+	manager, previous, err := s.unsortedLeader(ctx)
 	if err == nil && manager == nil {
 		err = db.ErrProjectNotFound
 	}
 	if err == nil {
+		carryLegacyLeaderSettings(settings, previous)
 		err = s.saveLeaderSettings(ctx, manager.DirectionID.String(), settings)
 	}
 	if err != nil {
@@ -118,6 +119,15 @@ func (s *Service) wakeUnsortedLeader(ctx context.Context) (*assistantwire.Projec
 	}
 	overrides := *settings
 	machineID := s.canonical(cmp.Or(overrides.MachineID.String(), manager.MachineID.String()))
+	if overrides.MachineID == "" {
+		// With no computer of its own and no conversation yet, the leader's pool picks where it starts; a
+		// conversation stays where it runs (a pool never splits it across computers).
+		if d, ok, _ := s.directionSnapshot(ctx, manager.DirectionID.String()); ok && d.MachineID == "" {
+			if picked := s.leaderPoolMachine(ctx, overrides); picked != "" {
+				machineID = s.canonical(picked)
+			}
+		}
+	}
 	machine, ok := s.sessionTreeDevice(ctx, machineID)
 	if !ok || !machine.Reachable {
 		return nil, apierr.ErrOffline
@@ -127,9 +137,9 @@ func (s *Service) wakeUnsortedLeader(ctx context.Context) (*assistantwire.Projec
 		handle = ""
 	}
 	cwd := proto.ExpandHome(cmp.Or(overrides.Cwd, machine.Home), machine.Home)
-	sess, err := s.startLeaderConversation(ctx, overrides, machine.ID, cwd, leaderPlacementStartID(id, machine.ID, 0), handle, "")
+	sess, pin, err := s.startLeaderConversation(ctx, id, overrides, machine.ID, cwd, leaderPlacementStartID(id, machine.ID, 0), handle, "")
 	if err == nil {
-		err = s.recordLeaderSession(ctx, id, sess)
+		err = s.recordLeaderSession(ctx, id, sess, pin)
 	}
 	if err != nil {
 		return nil, err

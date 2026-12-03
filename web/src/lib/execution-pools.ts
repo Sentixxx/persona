@@ -2,7 +2,8 @@
 // reads and saves the pools the owner saved with optimistic revision checking, manages pure topology zones,
 // resolves pool targets (including per-machine directory translation), and reads/writes peer entity links.
 import { api, enc } from "./api";
-import type { CombinationLevel, CombinationVerdict, ExecutionCatalog, ExecutionSpec } from "./execution";
+import { MANAGER_HEADER } from "./manager-choice";
+import type { CombinationLevel, CombinationVerdict, ExecutionSpec } from "./execution";
 import type { ModelProvider, ModelPurpose } from "./model-config";
 
 export type ExecutionPoolKind = "node" | "api";
@@ -257,37 +258,77 @@ export const deleteEntityLink = (id: string) =>
 
 export interface ExecutionPoolSlotSpec {
   key: "chat" | "agent" | "triage" | "supervise";
-  label: string;
-  hint: string;
+  /** i18n keys of the slot's name, what it is for and (when it follows another slot) its unset option. */
+  labelKey: string;
+  hintKey: string;
+  inheritKey?: string;
+  /** The model-config purposes the slot covers; the first is the one whose record stores the slot's pool. */
   purposeIds: readonly string[];
   requiredKind: ExecutionPoolKind;
-  /** When true, saving this slot updates every existing compatible purpose in `purposeIds`. */
-  syncAll?: boolean;
-  /** Default inheritance label when unset (e.g. supervise inherits Main Chat). */
-  inheritLabel?: string;
+  /** Where the pool reference lives: a purpose's model-config record, or session routing's triage pool. */
+  store: "purpose" | "triage";
 }
 
-/** Core 3 default capability bindings shown in compact top bars and L1 assistant settings. */
+/** Core default capability bindings shown in compact top bars and L1 assistant settings. The slots store a pool
+ *  reference the server resolves at every start (docs/assistant/execution-pools.md "Assistant purposes"). */
 export const PRIMARY_POOL_SLOTS: readonly ExecutionPoolSlotSpec[] = [
-  { key: "chat", label: "主对话", hint: "与助理日常对话及主会话执行", purposeIds: ["assistant.main", "assistant"], requiredKind: "node", syncAll: true },
-  { key: "agent", label: "默认 Agent", hint: "派发编码或研发 Agent 时的默认执行池", purposeIds: ["agent.new"], requiredKind: "node" },
-  { key: "triage", label: "分拣与轻任务", hint: "收件箱分类、会话分拣与轻决策（无状态）", purposeIds: ["inbox.triage", "agent.delegate"], requiredKind: "api", syncAll: true },
+  { key: "chat", labelKey: "execution.pool_slot_chat", hintKey: "execution.pool_slot_chat_hint", purposeIds: ["assistant.main", "assistant"], requiredKind: "node", store: "purpose" },
+  { key: "agent", labelKey: "execution.pool_slot_agent", hintKey: "execution.pool_slot_agent_hint", purposeIds: ["agent.new"], requiredKind: "node", store: "purpose" },
+  { key: "triage", labelKey: "execution.pool_slot_triage", hintKey: "execution.pool_slot_triage_hint", purposeIds: ["inbox.triage", "agent.delegate"], requiredKind: "api", store: "triage" },
 ];
 
 /** Secondary slot placed alongside Supervision settings (and under "More" in Pools studio). */
 export const SUPERVISE_POOL_SLOT: ExecutionPoolSlotSpec = {
   key: "supervise",
-  label: "后台督办",
-  hint: "独立后台督办巡检所用算力池，未指定时默认跟随主对话",
+  labelKey: "execution.pool_slot_supervise",
+  hintKey: "execution.pool_slot_supervise_hint",
+  inheritKey: "execution.pool_slot_supervise_inherit",
   purposeIds: ["assistant.supervise"],
   requiredKind: "node",
-  inheritLabel: "跟随主对话",
+  store: "purpose",
 };
 
 export const EXECUTION_POOL_SLOTS: readonly ExecutionPoolSlotSpec[] = [
   ...PRIMARY_POOL_SLOTS,
   SUPERVISE_POOL_SLOT,
 ];
+
+/** The pool a slot names ("" none): the slot purpose's stored reference, or session routing's triage pool. */
+export function slotPoolId(slot: ExecutionPoolSlotSpec, purposes: readonly ModelPurpose[], triagePoolId?: string): string {
+  if (slot.store === "triage") return triagePoolId ?? purposes.find((p) => p.id === slot.purposeIds[0])?.pool ?? "";
+  return purposes.find((p) => p.id === slot.purposeIds[0])?.pool ?? "";
+}
+
+/** The session routing preferences body the routing PUT takes, with triage_pool_id set to poolId. */
+async function saveTriagePool(poolId: string, manager?: string): Promise<void> {
+  const path = manager ? `/assistant/routing?manager=${enc(manager)}` : "/assistant/routing";
+  const { config } = await api<{ config: Record<string, unknown> }>(path);
+  const keep = ["enabled", "hide_routed_from_main", "auto_triage", "kb_project_fallback", "triage_prompt",
+    "general_master_id", "general_escalations", "task_assignments", "master_escalations"] as const;
+  const body: Record<string, unknown> = { triage_pool_id: poolId };
+  for (const k of keep) if (config[k] !== undefined) body[k] = config[k];
+  await api(path, { method: "PUT", body: JSON.stringify(body) });
+}
+
+/** Saves a slot's pool reference ("" clears it): the purpose keeps its own model settings as the fallback. */
+export async function saveSlotPool(
+  slot: ExecutionPoolSlotSpec,
+  poolId: string,
+  purposes: readonly ModelPurpose[],
+  manager?: string,
+): Promise<void> {
+  if (slot.store === "triage") {
+    await saveTriagePool(poolId, manager);
+    return;
+  }
+  const purpose = purposes.find((p) => p.id === slot.purposeIds[0]);
+  if (!purpose) throw new Error(slot.purposeIds[0]);
+  await api(`/model-config/purposes/${enc(purpose.id)}`, {
+    method: "PATCH",
+    json: { revision: purpose.revision, pool: poolId || null },
+    headers: manager ? { [MANAGER_HEADER]: manager } : undefined,
+  });
+}
 
 export interface SlotBindingTarget {
   providerId: string;
@@ -332,129 +373,6 @@ export function eligibleProvidersForPurpose(
     list = list.filter((p) => p.kind === "api");
   }
   return list;
-}
-
-function isNativeChannelId(ch?: string): boolean {
-  return Boolean(ch && (ch.startsWith("native:") || ch.startsWith("native.")));
-}
-
-function nativeRuntimeName(ch?: string): string {
-  if (!ch) return "";
-  if (ch.startsWith("native:")) return ch.slice("native:".length);
-  if (ch.startsWith("native.")) return ch.slice("native.".length);
-  return "";
-}
-
-/** Resolves an ExecutionPool into a concrete model-config binding target for a given purpose.
- *  Returns null if the pool's kind is incompatible with the purpose (e.g. node pool on an api purpose). */
-export function resolvePoolBindingForPurpose(
-  pool: ExecutionPoolConfig,
-  purpose: ModelPurpose,
-  providers: readonly ModelProvider[],
-  execCatalog: ExecutionCatalog | null,
-): SlotBindingTarget | null {
-  if (!isPoolCompatibleWithPurpose(pool, purpose)) return null;
-  const first = poolCandidatesOf(pool)[0];
-  if (!first) return null;
-
-  const eligible = eligibleProvidersForPurpose(purpose, providers);
-  const ch = first.spec?.channel || "";
-  const rt = first.spec?.runtime || nativeRuntimeName(ch) || first.launcher || "";
-  const model = first.spec?.model || "";
-  const effort = first.spec?.effort || "";
-  const permissionMode = first.permission_mode || "";
-
-  // Pure API pool -> strictly match an eligible direct-API provider (never a CLI launcher).
-  if (pool.kind === "api" || purpose.kind === "api") {
-    const apiProviders = eligible.filter((p) => p.kind === "api");
-    if (ch) {
-      const exactPrefix = `launcher.${ch}-api-`;
-      const byExact =
-        apiProviders.find((p) => p.id === `${exactPrefix}messages`) ??
-        apiProviders.find((p) => p.id === `${exactPrefix}responses`) ??
-        apiProviders.find((p) => p.id === `${exactPrefix}chat`) ??
-        apiProviders.find((p) => p.id.startsWith(exactPrefix));
-      if (byExact) return { providerId: byExact.id, model, effort, permissionMode };
-      const byChannel =
-        apiProviders.find((p) => p.id === ch || p.id.endsWith(`.${ch}`) || p.name === ch) ??
-        apiProviders.find((p) => p.id.includes(ch) || p.name.includes(ch));
-      if (byChannel) return { providerId: byChannel.id, model, effort, permissionMode };
-    }
-    if (first.launcher) {
-      const byLauncher = apiProviders.find((p) => p.id === `launcher.${first.launcher}` || p.id === first.launcher || p.name === first.launcher);
-      if (byLauncher) return { providerId: byLauncher.id, model, effort, permissionMode };
-    }
-    return null;
-  }
-
-  // Node pool -> native local CLI channel, managed channel alias, or explicit launcher.
-  if (isNativeChannelId(ch) || (!ch && rt)) {
-    const launcherId = `launcher.${rt || "claude"}`;
-    const matched = eligible.find((p) => p.id === launcherId) ?? eligible.find((p) => p.agent === rt);
-    if (matched) return { providerId: matched.id, model, effort, permissionMode };
-  }
-
-  if (ch) {
-    const alias = execCatalog?.aliases?.find(
-      (a) => a.spec.channel === ch && (!rt || !a.spec.runtime || a.spec.runtime === rt),
-    );
-    if (alias) {
-      const byAlias = eligible.find(
-        (p) => p.id === `launcher.${alias.launcher}` || p.id === alias.launcher || p.name === alias.launcher,
-      );
-      if (byAlias) return { providerId: byAlias.id, model, effort, permissionMode };
-    }
-    const byName =
-      eligible.find((p) => p.id === ch || p.id.endsWith(`.${ch}`) || p.name === ch) ??
-      eligible.find((p) => p.id.includes(ch));
-    if (byName) return { providerId: byName.id, model, effort, permissionMode };
-  }
-
-  if (first.launcher) {
-    const byLauncher = eligible.find((p) => p.id === `launcher.${first.launcher}` || p.id === first.launcher);
-    if (byLauncher) return { providerId: byLauncher.id, model, effort, permissionMode };
-  }
-
-  return null;
-}
-
-/** Finds the compatible ExecutionPoolView currently matching a ModelPurpose's effective binding. */
-export function matchPoolViewForPurpose(
-  purpose: ModelPurpose | undefined,
-  pools: readonly ExecutionPoolView[],
-  providers: readonly ModelProvider[],
-  execCatalog: ExecutionCatalog | null,
-): ExecutionPoolView | null {
-  if (!purpose) return null;
-  const effProvider = purpose.override?.provider || purpose.effective?.provider || "";
-  const effModel = purpose.override?.model || purpose.effective?.model || "";
-  if (!effProvider && !effModel) return null;
-
-  for (const pool of pools) {
-    if (!isPoolCompatibleWithPurpose(pool, purpose)) continue;
-    const target = resolvePoolBindingForPurpose(pool, purpose, providers, execCatalog);
-    if (!target) continue;
-    if (target.providerId === effProvider && (!target.model || !effModel || target.model === effModel)) {
-      return pool;
-    }
-  }
-  return null;
-}
-
-/** Returns `pool:<id>`, `provider:<id>` (only if eligible), or `""` for a ModelPurpose. */
-export function matchPoolForPurpose(
-  purpose: ModelPurpose | undefined,
-  pools: readonly ExecutionPoolView[],
-  providers: readonly ModelProvider[],
-  execCatalog: ExecutionCatalog | null,
-): string {
-  if (!purpose) return "";
-  const pool = matchPoolViewForPurpose(purpose, pools, providers, execCatalog);
-  if (pool) return `pool:${pool.id}`;
-  const effProvider = purpose.override?.provider || purpose.effective?.provider || "";
-  if (!effProvider || effProvider.startsWith("legacy.")) return "";
-  const eligible = eligibleProvidersForPurpose(purpose, providers);
-  return eligible.some((p) => p.id === effProvider) ? `provider:${effProvider}` : "";
 }
 
 /** Formats a human-readable summary of a purpose's active binding without exposing raw `launcher.` / `legacy.` IDs. */

@@ -51,13 +51,17 @@ export interface ProjectSpec {
   signals: ProjectSignals;
 }
 
+/** Where and on what a leader runs: its execution pool (none: the assistant's supervisor pool, then its main chat
+ *  pool, then the supervisor's model settings), an optional computer pin and the working directory. */
 export interface LeaderSettings {
+  pool_id?: string;
   machine_id?: string;
   cwd?: string;
+  /** Read only: what a leader saved before pools. Still honored; the server keeps it while the pool stays as it was
+   *  and never takes it from a save. */
   launcher?: string;
   model?: string;
   effort?: string;
-  pool_id?: string;
 }
 
 export interface UnsortedLeader {

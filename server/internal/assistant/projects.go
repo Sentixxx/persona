@@ -134,6 +134,9 @@ func (s *Service) writeProject(w http.ResponseWriter, r *http.Request) {
 		}
 		boundManager = previous.MasterDirectionID
 		p.EscalationTargets, p.ReportTo = previous.EscalationTargets, previous.ReportTo
+		carryLegacyLeaderSettings(p.ManagerSettings, previous.ManagerSettings)
+	} else {
+		carryLegacyLeaderSettings(p.ManagerSettings, nil)
 	}
 	if in.EscalationTargets != nil {
 		p.EscalationTargets, err = cleanTargetIDList(in.EscalationTargets, boundManager.String())

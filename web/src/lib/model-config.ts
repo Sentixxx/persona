@@ -82,6 +82,9 @@ export interface ModelPurpose {
   effective: ModelBinding;
   effective_resolved?: ResolvedBinding;
   revision: number;
+  /** The execution pool the purpose runs on (assistant.main, agent.new, assistant.supervise: its own record's; sorting
+   *  purposes: session routing's triage pool); none from an older hub or when unset. */
+  pool?: string;
   inherited_from?: string;
   status?: string;
   /** True when the effective provider's type or capabilities cannot run this purpose (distinct from offline/missing). */

@@ -32,6 +32,11 @@ func (s *Service) modelPurpose(ctx context.Context, id string, providers []Model
 	readOnly := recordID != id
 	if readOnly {
 		p.Override = ModelBinding{}
+	} else if poolPurpose(id) {
+		p.Pool = r.Pool.String()
+	}
+	if triagePoolPurpose(id) {
+		p.Pool = s.sessionRoutingConfig(ctx).TriagePoolID // the sorting pool, set in session routing (purpose_pools.go)
 	}
 	p.Effective, err = s.resolveModel(ctx, id)
 	if err != nil {
@@ -408,6 +413,25 @@ func (s *Service) modelConfigRoutes() {
 			apierr.Write(w, 400, i18n.Err("assistant-models.err_permission_mode_launcher_only"))
 			return
 		}
+		var pool *proto.ExecutionPoolID
+		if in.Pool != nil {
+			if pool, err = s.patchPurposePool(ctx, id, in.Pool); err != nil {
+				apierr.Write(w, 400, err)
+				return
+			}
+			if in.poolOnly() { // the binding stays as it is: the fallback for when the pool runs nothing
+				if err = s.writeModelRecordPool(ctx, id, p.Revision, p.Override, nil, false, pool); err != nil {
+					status := 500
+					if errors.Is(err, errModelConflict) {
+						status = 409
+					}
+					apierr.Write(w, status, err)
+					return
+				}
+				detail(w, r)
+				return
+			}
+		}
 		b, err := patchModel(p.Override, in)
 		if err != nil {
 			apierr.Write(w, 400, err)
@@ -456,7 +480,7 @@ func (s *Service) modelConfigRoutes() {
 				return
 			}
 		}
-		if err = s.writeModelRecord(ctx, id, p.Revision, b, candidates, in.Candidates != nil); err != nil {
+		if err = s.writeModelRecordPool(ctx, id, p.Revision, b, candidates, in.Candidates != nil, pool); err != nil {
 			status := 500
 			if errors.Is(err, errModelConflict) {
 				status = 409

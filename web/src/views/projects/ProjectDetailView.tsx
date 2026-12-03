@@ -758,17 +758,16 @@ function LeaderSection({
     }
   };
 
+  const legacy = settings ? [settings.launcher, settings.model, settings.effort].filter(Boolean).join(" · ") : "";
   const fields = settings && [
+    [t("projects.manager_pool"), settings.pool_id || t("projects.manager_default_pool")],
     [t("projects.manager_machine"), settings.machine_id
       ? resolveMachineLabel(settings.machine_id, leaderMachines)
       : manager.machine_id
         ? resolveMachineLabel(manager.machine_id, leaderMachines)
         : t("projects.manager_default_machine")],
     [t("projects.manager_cwd"), settings.cwd || t(id === "unsorted" ? "projects.manager_default_home" : "projects.manager_default_cwd")],
-    [t("projects.manager_launcher"), settings.launcher || t("projects.manager_default_model")],
-    [t("projects.manager_model"), settings.model || t("projects.manager_default_model")],
-    [t("projects.manager_effort"), settings.effort || t("projects.manager_default_model")],
-    [t("projects.manager_pool"), settings.pool_id || t("projects.manager_default_pool")],
+    ...(legacy ? [[t("projects.manager_legacy"), legacy]] : []),
   ];
   return (
     <section aria-label={t("projects.manager_section")} data-project-manager data-manager-state={manager.state}

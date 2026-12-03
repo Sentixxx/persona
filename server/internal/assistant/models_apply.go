@@ -1,6 +1,7 @@
 package assistant
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -31,6 +32,14 @@ func (s *Service) applyModelBinding(ctx context.Context, id string, params map[s
 	}
 	params["launch"] = p.launch() // a caller cannot override the purpose's execution form
 	launcher, _ := params["launcher"].(string)
+	if launcher == "" {
+		// The purpose's pool, when it names one, decides what runs; the record stays the fallback (purpose_pools.go).
+		if pooled, ok := s.purposePoolBinding(ctx, p); ok {
+			pooled.ConfigDir = b.ConfigDir
+			pooled.PermissionMode = cmp.Or(pooled.PermissionMode, b.PermissionMode)
+			b = pooled
+		}
+	}
 	if launcher != "" && launcherProvider(launcher) != b.Provider {
 		b = ModelBinding{Provider: launcherProvider(launcher)}
 	}

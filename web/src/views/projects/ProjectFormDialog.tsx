@@ -297,7 +297,7 @@ export function ProjectFormDialog({
           </Field>
         )}
 
-        <Field label={t("projects.field_default_pool")}>
+        <Field label={t("projects.field_default_pool")} note={t("projects.field_default_pool_hint")}>
           {options.nodePools.length > 0 ? (
             <select
               value={defaultPool}
@@ -414,13 +414,6 @@ export function ProjectFormDialog({
   );
 }
 
-const leaderFields = [
-  ["cwd", "projects.manager_cwd"],
-  ["launcher", "projects.manager_launcher"],
-  ["model", "projects.manager_model"],
-  ["effort", "projects.manager_effort"],
-] as const;
-
 export function LeaderSettingsDialog({
   settings,
   machines,
@@ -432,10 +425,12 @@ export function LeaderSettingsDialog({
   onClose: () => void;
   onSave: (settings: LeaderSettings) => Promise<void>;
 }) {
-  const [draft, setDraft] = useState(settings);
+  // Only the pool, the computer pin and the directory are edited; launch fields saved before pools are shown, never sent.
+  const [draft, setDraft] = useState<LeaderSettings>({ pool_id: settings.pool_id, machine_id: settings.machine_id, cwd: settings.cwd });
   const [pools, setPools] = useState<ProjectRoutingOptions["nodePools"]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const legacy = [settings.launcher, settings.model, settings.effort].filter(Boolean).join(" · ");
 
   useEffect(() => {
     let active = true;
@@ -450,7 +445,11 @@ export function LeaderSettingsDialog({
     setBusy(true);
     setError("");
     try {
-      await onSave(draft);
+      await onSave({
+        ...(draft.pool_id ? { pool_id: draft.pool_id } : {}),
+        ...(draft.machine_id ? { machine_id: draft.machine_id } : {}),
+        ...(draft.cwd?.trim() ? { cwd: draft.cwd.trim() } : {}),
+      });
       onClose();
     } catch (err) {
       setError(errorText(err));
@@ -471,9 +470,29 @@ export function LeaderSettingsDialog({
       </>}
     >
       <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); void save(); }}>
-        <Field label={t("projects.manager_machine")}>
+        <Field label={t("projects.manager_pool")} note={t("projects.manager_pool_hint")}>
+          <select
+            value={draft.pool_id ?? ""}
+            className={inputClass}
+            data-leader-field="pool_id"
+            onChange={(event) => setDraft({ ...draft, pool_id: event.target.value })}
+          >
+            <option value="">{t("projects.manager_default_pool")}</option>
+            {draft.pool_id && !pools.some((pool) => pool.id === draft.pool_id) && (
+              <option value={draft.pool_id}>{draft.pool_id}</option>
+            )}
+            {pools.map((pool) => <option key={pool.id} value={pool.id}>{pool.name || pool.id}</option>)}
+          </select>
+        </Field>
+        {legacy && (
+          <p className="rounded-control bg-field px-3 py-2 text-[12px] text-ink-3" data-leader-legacy>
+            {t("projects.manager_legacy_note", { launch: legacy })}
+          </p>
+        )}
+        <Field label={t("projects.manager_machine")} note={t("projects.manager_machine_hint")}>
           <select
             className={inputClass}
+            data-leader-field="machine_id"
             value={draft.machine_id ?? ""}
             onChange={(event) => setDraft({ ...draft, machine_id: event.target.value })}
           >
@@ -484,25 +503,14 @@ export function LeaderSettingsDialog({
             {machines.map((machine) => <option key={machine.id} value={machine.id}>{machine.name || machine.id}</option>)}
           </select>
         </Field>
-        {leaderFields.map(([key, label]) => (
-          <Field key={key} label={t(label)} note={key === "cwd" ? t("projects.manager_cwd_hint") : undefined}>
-            <input
-              className={inputClass}
-              value={draft[key] ?? ""}
-              onChange={(event) => setDraft({ ...draft, [key]: event.target.value })}
-              placeholder={key === "cwd" ? undefined : t("projects.manager_default_model")}
-              spellCheck={false}
-            />
-          </Field>
-        ))}
-        <Field label={t("projects.manager_pool")} note={t("projects.manager_pool_hint")}>
-          <select value={draft.pool_id ?? ""} className={inputClass} onChange={(event) => setDraft({ ...draft, pool_id: event.target.value })}>
-            <option value="">{t("projects.manager_default_pool")}</option>
-            {draft.pool_id && !pools.some((pool) => pool.id === draft.pool_id) && (
-              <option value={draft.pool_id}>{draft.pool_id}</option>
-            )}
-            {pools.map((pool) => <option key={pool.id} value={pool.id}>{pool.name || pool.id}</option>)}
-          </select>
+        <Field label={t("projects.manager_cwd")} note={t("projects.manager_cwd_hint")}>
+          <input
+            className={inputClass}
+            data-leader-field="cwd"
+            value={draft.cwd ?? ""}
+            onChange={(event) => setDraft({ ...draft, cwd: event.target.value })}
+            spellCheck={false}
+          />
         </Field>
         {error && <p role="alert" className="rounded-control bg-red-tint px-3 py-2 text-red">{error}</p>}
       </form>

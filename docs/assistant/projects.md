@@ -25,17 +25,29 @@ waits for the runtime to report it offline before marking it hibernated. The nex
 the conversation within the session tree's capacity limits. The project keeps its direction, children, and history.
 A dormant leader can be included when editing the Assistant's leaders list.
 
-The Manager section on the project page opens the leader's conversation and edits its computer, working directory,
-launcher, model, effort, and execution pool. Unsorted offers the same editor when a General Master is configured.
-The working directory defaults to the first enabled rule's concrete folder for that computer, then the computer's
-home. Launcher, model, and effort inherit the Assistant's supervision model settings. A selected execution pool
-supplies the launcher, model, and effort on the selected computer. The project's default execution pool applies to
-worker sessions. Placement changes take effect at the leader's next start. If a different computer, working directory,
-or agent requires a new session, the previous conversation remains available in history.
+The Manager section on the project page opens the leader's conversation and edits its execution pool, computer, and
+working directory. Unsorted offers the same editor when a General Master is configured.
 
-The project API accepts an optional `manager_settings` object on create and update. Its fields are `machine_id`,
-`cwd`, `launcher`, `model`, `effort`, and `pool_id`. An omitted object preserves saved overrides on update.
-An empty object restores the defaults. The Unsorted page uses `PUT /api/v1/projects/unsorted` to save the same object.
+- **Pool.** The leader runs the launcher, model, and effort its node pool picks. With none it follows the Assistant's
+  background supervision pool, then the main chat pool, then the supervision model settings. The option a
+  conversation starts on is pinned on the leader (`launch_pin`) for that conversation's life, so a later resolve of the
+  pool never moves it to another agent kind; a change of the leader's pool resolves again. A pool the leader names
+  that cannot run on its computer, or is full, refuses the start; an inherited one falls back to the model settings.
+- **Computer.** Optional. A leader conversation stays on the computer it runs on: a pool never splits it across
+  computers. With no computer set and no conversation yet, the pool picks where it starts; with no pool, the
+  Assistant's computer.
+- **Working directory.** Defaults to the first enabled rule's concrete folder for that computer, then the computer's
+  home.
+
+The project's default execution pool applies to the project's tasks and worker sessions, not to its manager.
+Placement changes take effect at the leader's next start. If a different computer, working directory, or agent
+requires a new session, the previous conversation remains available in history.
+
+The project API accepts an optional `manager_settings` object on create and update with `pool_id`, `machine_id`, and
+`cwd`. An omitted object preserves saved overrides on update. An empty object restores the defaults. The Unsorted page
+uses `PUT /api/v1/projects/unsorted` to save the same object. `launcher`, `model`, and `effort`, saved before pools,
+are read only: still honored (the model and effort as the pool's override, the launcher while no pool applies), kept
+by a save that leaves `pool_id` as it was, and dropped by one that changes it. A save never sets them.
 The configured computer must be reachable to open a leader.
 
 On startup, Persona replaces a placeholder binding with a dormant leader and records an old runtime handle in the
