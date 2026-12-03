@@ -157,13 +157,14 @@ func TestOneTool(t *testing.T) {
 	}
 }
 
-func TestOneToolCarriesPaneWithoutSession(t *testing.T) {
+func TestOneToolCarriesPaneAndTreeHintWithoutRoutingSession(t *testing.T) {
 	old := dial
 	t.Cleanup(func() { dial = old })
 	// Herdr's and herdr-core's panes come before Orca's (nodeclient.HookPane): a run inside either must not see its own.
 	t.Setenv(nodeclient.HerdrPaneEnv, "")
 	t.Setenv(nodeclient.HerdrCorePaneEnv, "")
 	t.Setenv(nodeclient.OrcaPaneEnv, "tab:leaf")
+	t.Setenv(nodeclient.TreeSessionEnv, "tree-session")
 	t.Setenv("CODEX_THREAD_ID", "10000000-0000-0000-0000-000000000001")
 	var request map[string]any
 	dial = func(_ context.Context, req any) ([]byte, error) {
@@ -176,8 +177,8 @@ func TestOneToolCarriesPaneWithoutSession(t *testing.T) {
 		t.Fatalf("exit %d, stderr %q", code, errOut.String())
 	}
 	if request["pane"] != "orca:tab:leaf" || request["session_id"] != nil || request["assistant"] != nil || request["name"] != "task_spawn" ||
-		request["codex_thread_id"] != os.Getenv("CODEX_THREAD_ID") {
-		t.Fatalf("node request %v, want pane metadata and no caller-supplied session or assistant", request)
+		request["codex_thread_id"] != os.Getenv("CODEX_THREAD_ID") || request["tree_session_id"] != "tree-session" {
+		t.Fatalf("node request %v, want pane metadata and tree hint with no routing session or assistant", request)
 	}
 }
 

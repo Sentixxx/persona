@@ -17,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/extmgr"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -24,12 +25,13 @@ import (
 
 type outboundMemoryStore struct {
 	*inboxMemStore
-	auditMu      sync.Mutex
-	audit        []db.SentAsUser
-	failAudit    bool
-	failOutcome  bool
-	claims       map[string]string
-	identityRead chan struct{}
+	auditMu       sync.Mutex
+	audit         []db.SentAsUser
+	failAudit     bool
+	failOutcome   bool
+	onRecordAudit func()
+	claims        map[string]string
+	identityRead  chan struct{}
 }
 
 func (st *outboundMemoryStore) Setting(ctx context.Context, key string, out any) (bool, error) {
@@ -96,6 +98,12 @@ func (st *outboundMemoryStore) RecordSentAsUser(_ context.Context, row db.SentAs
 	}
 	row.ID = int64(len(st.audit) + 1)
 	st.audit = append(st.audit, row)
+	hook := st.onRecordAudit
+	if hook != nil {
+		st.auditMu.Unlock()
+		hook()
+		st.auditMu.Lock()
+	}
 	return row.ID, nil
 }
 
@@ -198,7 +206,9 @@ func putMessageGrant(t *testing.T, st Store, scenario string) {
 }
 
 func TestOutboundMessageAndAgentTransferRemainAssistantTools(t *testing.T) {
-	s := newTestService(t, newFakeHub())
+	f := newFakeHub()
+	f.ownModels = true
+	s := newTestService(t, f)
 	tools := s.Tools(context.Background())
 	for _, name := range []string{"message_send", "agent_transfer"} {
 		count := 0
@@ -239,7 +249,9 @@ func TestOutboundPromptsFitExistingBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 	sizes["mcp_tools.assistant#message_send"] = len(tool)
-	s := newTestService(t, claudeMDHub(Device{ID: "server", Name: "服务器", Kind: "local"}))
+	f := claudeMDHub(Device{ID: "server", Name: "服务器", Kind: "local"})
+	f.ownModels = true
+	s := newTestService(t, f)
 	s.kb.dir = "<hub>/data"
 	total := len(s.claudeMD(context.Background(), "server", true))
 	for key, size := range sizes {
@@ -313,6 +325,91 @@ func TestOutboundInboxAutomaticSendAndRevocation(t *testing.T) {
 	}
 	if grants, err := h.standingForDirectory(ctx, "", "/code/example"); err != nil || len(grants) != 0 {
 		t.Fatalf("message scope leaked into repository grants: %+v %v", grants, err)
+	}
+}
+
+func TestOutboundInboxAutomaticReplyChecksProcessingSessionAndText(t *testing.T) {
+	for _, tc := range []struct {
+		name, text string
+		restrict   bool
+	}{
+		{"secret", "Example key AKIA" + strings.Repeat("Q", 16), false},
+		{"policy", "A safe draft from a restricted processing session.", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, st, c, it := outboundTestHub(t)
+			putMessageGrant(t, st, "inbox_reply")
+			todoID := "td_auto_refusal_" + tc.name
+			h.todos.mu.Lock()
+			if h.todos.todos == nil {
+				h.todos.todos = map[string]*Todo{}
+			}
+			h.todos.todos[todoID] = &Todo{ID: todoID, Title: "Review draft", Origin: "main"}
+			h.todos.loaded = true
+			h.todos.mu.Unlock()
+			h.inbox.mu.Lock()
+			if it.Agent == nil {
+				it.Agent = &InboxAgent{}
+			}
+			it.Agent.TodoID = todoID
+			h.inbox.mu.Unlock()
+			if tc.restrict {
+				if _, err := h.sessionTreeStore().SessionTreeUpsertRoot(t.Context(), proto.SessionTreeRootRequest{
+					MachineID: "server", SessionID: "s1",
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			body, err := json.Marshal(map[string]string{"kind": "reply", "text": tc.text})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := suggestTool(t, h, string(body)); err == nil || strings.Contains(err.Error(), tc.text) {
+				t.Fatalf("expected a redacted outbound refusal, got %v", err)
+			}
+			h.inbox.mu.Lock()
+			draft := currentSuggestion(it)
+			h.inbox.mu.Unlock()
+			if draft == nil || len(c.got) != 0 || len(st.audit) != 0 {
+				t.Fatalf("suggestion lost or sent: draft=%v sends=%d audit=%d", draft != nil, len(c.got), len(st.audit))
+			}
+			feed, err := st.Feed(t.Context(), "main", time.Time{}, 10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			foundCard := false
+			for _, row := range feed {
+				if row.Kind == feedMessage && row.Ref == it.ID {
+					foundCard = true
+					break
+				}
+			}
+			if !foundCard {
+				t.Fatalf("refused auto-send did not publish manual review card for %s: feed=%+v", it.ID, feed)
+			}
+		})
+	}
+}
+
+func TestOutboundMessageSendUsesActiveSecretInventory(t *testing.T) {
+	h, st, c, _ := outboundTestHub(t)
+	putMessageGrant(t, st, "assistant_message")
+	configured := strings.Repeat("ab23", 2)
+	active := strings.Repeat("4cd5", 10)
+	h.ext = extmgr.New(extmgr.Options{Dir: t.TempDir(), Config: &extmgr.Config{Token: configured},
+		OutboundSecrets: func() []string { return []string{active} }})
+	for i, token := range []string{configured, active} {
+		input, err := json.Marshal(map[string]string{"channel": "larkcli", "target": "oc_example_group",
+			"text": "前" + token + "后", "idempotency_key": fmt.Sprint(i)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.toolMessageSend(t.Context(), "server", "s1", input); err == nil || strings.Contains(err.Error(), token) {
+			t.Fatalf("credential %d was not refused safely: %v", i, err)
+		}
+	}
+	if len(c.got) != 0 || len(st.audit) != 0 {
+		t.Fatalf("credential was sent: sends=%d audit=%d", len(c.got), len(st.audit))
 	}
 }
 
@@ -677,6 +774,21 @@ func TestOutboundTransportRechecksTheActualScope(t *testing.T) {
 	}
 }
 
+func TestOutboundInboxTransportScansFinalDraft(t *testing.T) {
+	h, st, c, _ := outboundTestHub(t)
+	putMessageGrant(t, st, "inbox_reply")
+	ctx := context.WithValue(t.Context(), outboundApprovalKey{}, outboundApproval{
+		ID: "sa_messages", Kind: "standing_authorization", Scenario: "inbox_reply", Identity: "bot", Machine: "server", Session: "s1",
+	})
+	secret := "ASIA" + strings.Repeat("Q", 16)
+	_, err := h.connectorReply(ctx, "larkcli", connectorMessage("oc_example_group", secret), "example")
+	var refusal *rpc.Error
+	if !errors.As(err, &refusal) || refusal.Code != assistantwire.CodeInboxSendDenied || strings.Contains(err.Error(), secret) ||
+		len(c.got) != 0 || len(st.audit) != 0 {
+		t.Fatalf("final draft escaped the outbound check: err=%v sends=%d audit=%d", err, len(c.got), len(st.audit))
+	}
+}
+
 func TestOutboundStandingSettingKeepsScopeAndProposalGuard(t *testing.T) {
 	h, st, _, _ := outboundTestHub(t)
 	ctx := context.Background()
@@ -752,6 +864,111 @@ func TestOutboundManualMessageNeedsItsOwnPermission(t *testing.T) {
 		!strings.Contains(string(st.audit[0].Target), `"identity":"user"`) {
 		t.Fatalf("manual approval card did not persist message_ref and identity: %+v", st.audit)
 	}
+}
+
+func TestOutboundPendingCardRechecksTreePolicy(t *testing.T) {
+	h, st, c, _ := outboundTestHub(t)
+	done := make(chan error, 1)
+	go func() {
+		_, err := h.toolMessageSend(t.Context(), "server", "s1", json.RawMessage(`{"channel":"larkcli","target":"oc_example_group","text":"Example update.","idempotency_key":"policy-check"}`))
+		done <- err
+	}()
+	card, ok := awaitCard(h.Service)
+	if !ok || card.ToolName != "message_send" {
+		t.Fatalf("confirmation card: %+v", card)
+	}
+	if _, err := h.sessionTreeStore().SessionTreeUpsertRoot(t.Context(), proto.SessionTreeRootRequest{
+		MachineID: "server", SessionID: "s1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	yes := true
+	if _, err := h.Action(t.Context(), Action{Op: "answer", InteractionID: card.ID, Answer: standingJSON(t, proto.Resolution{Allow: &yes})}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err == nil || len(c.got) != 0 || len(st.audit) != 0 {
+			t.Fatalf("policy changed during approval: err=%v sends=%d audit=%d", err, len(c.got), len(st.audit))
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("message send did not return")
+	}
+}
+
+func TestOutboundPendingPreparedCardAndAuditWindowRecheckTreePolicy(t *testing.T) {
+	t.Run("prepared outbound card rechecks tree policy after approval", func(t *testing.T) {
+		h, st, _, _ := outboundTestHub(t)
+		sent := 0
+		h.in.conns = []connector.Connector{&stubSenderConnector{
+			id: "larkcli", name: "Lark via lark-cli",
+			prepareFn: func(context.Context, connector.OutboundPrepare) (connector.OutboundPrepareResult, error) {
+				return connector.OutboundPrepareResult{
+					Supported: true,
+					Options: []connector.OutboundOption{{
+						OptionKey:    "bot",
+						Label:        "Bot (lark-cli)",
+						Identity:     connector.OutboundIdentityBot,
+						ChatScope:    connector.OutboundChatScopeGroup,
+						ResolvedName: "Example Group",
+					}},
+				}, nil
+			},
+			sendFn: func(context.Context, connector.OutboundSend) (connector.OutboundSendResult, error) {
+				sent++
+				return connector.OutboundSendResult{Outcome: connector.OutboundOutcomeSent, MessageRef: "om_should_not_send"}, nil
+			},
+		}}
+		done := make(chan error, 1)
+		go func() {
+			_, err := h.toolMessageSend(t.Context(), "server", "s1", json.RawMessage(`{"channel":"larkcli","target":"oc_example_group","text":"Prepared update.","idempotency_key":"prepared-policy-check"}`))
+			done <- err
+		}()
+		card, ok := awaitCard(h.Service)
+		if !ok || card.ToolName != "message_send" {
+			t.Fatalf("confirmation card: %+v", card)
+		}
+		if _, err := h.sessionTreeStore().SessionTreeUpsertRoot(t.Context(), proto.SessionTreeRootRequest{
+			MachineID: "server", SessionID: "s1",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		yes := true
+		if _, err := h.Action(t.Context(), Action{Op: "answer", InteractionID: card.ID, Answer: standingJSON(t, proto.Resolution{Allow: &yes})}); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case err := <-done:
+			if err == nil || sent != 0 || len(st.audit) != 0 {
+				t.Fatalf("prepared card ignored revoked tree policy: err=%v sent=%d audit=%d", err, sent, len(st.audit))
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("prepared message send did not return")
+		}
+	})
+
+	t.Run("policy revoked during audit write still stops transport and releases claim", func(t *testing.T) {
+		h, st, c, _ := outboundTestHub(t)
+		putMessageGrant(t, st, "assistant_message")
+		st.onRecordAudit = func() {
+			_, _ = h.sessionTreeStore().SessionTreeUpsertRoot(context.Background(), proto.SessionTreeRootRequest{
+				MachineID: "server", SessionID: "s1",
+			})
+		}
+		_, err := h.toolMessageSend(t.Context(), "server", "s1", json.RawMessage(`{"channel":"larkcli","target":"oc_example_group","text":"Race window update.","idempotency_key":"audit-window-check"}`))
+		if err == nil || len(c.got) != 0 {
+			t.Fatalf("revocation during audit write still reached transport: err=%v sends=%d", err, len(c.got))
+		}
+		if len(st.audit) != 1 || !strings.Contains(string(st.audit[0].LetThrough), `"outcome":"refused"`) {
+			t.Fatalf("audit row not marked refused: %+v", st.audit)
+		}
+		st.auditMu.Lock()
+		claimsLeft := len(st.claims)
+		st.auditMu.Unlock()
+		if claimsLeft != 0 {
+			t.Fatalf("pre-transport refusal left send claim behind: %+v", st.claims)
+		}
+	})
 }
 
 func TestOutboundPendingCardRejectsChangedIdentity(t *testing.T) {

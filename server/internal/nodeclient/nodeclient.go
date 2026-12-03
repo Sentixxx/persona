@@ -48,6 +48,9 @@ var ResumeRetry = time.Second
 // ErrNoNode: nothing listens on the node socket (no hub connected to this machine).
 var ErrNoNode = errors.New("no persona node")
 
+// TreeSessionEnv names the session-tree ID given to a spawned Agent.
+const TreeSessionEnv = "PERSONA_TREE_SESSION_ID"
+
 // Request is one line a client sends on the node socket; the node answers with one line.
 type Request struct {
 	Kind string `json:"kind"`
@@ -59,6 +62,8 @@ type Request struct {
 	Name      string          `json:"name,omitempty"`
 	Args      json.RawMessage `json:"args,omitempty"`
 	SessionID string          `json:"session_id,omitempty"`
+	// TreeSessionID is the session-tree hint from TreeSessionEnv.
+	TreeSessionID string `json:"tree_session_id,omitempty"`
 	// CodexThreadID is the tool process's CODEX_THREAD_ID; the node resolves it in its own Codex registry.
 	CodexThreadID string `json:"codex_thread_id,omitempty"`
 	// MCPConversationID is an optional per-call conversation/cascade ID from MCP tools/call _meta;

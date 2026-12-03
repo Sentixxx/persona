@@ -77,10 +77,11 @@ func (s *Service) resolveSessionTreeNode(ctx context.Context, session string, ma
 func (s *Service) sessionTreeStartParams(ctx context.Context, m Device, planned proto.SessionTreeNode, req proto.SessionTreeSpawnRequest, poolRes *proto.ExecutionPoolResolveResult, op assistantwire.SessionTreeLaunchOperation) (json.RawMessage, error) {
 	cwd := cmp.Or(strings.TrimSpace(planned.Workspace.Path), strings.TrimSpace(planned.Workspace.BaseCWD))
 	params := map[string]any{
-		"cwd":        cwd,
-		"op_id":      string(op.OperationID),
-		"session_id": op.Target,
-		"tab_name":   cmp.Or(strings.TrimSpace(planned.Title), localTabName(req.Prompt)),
+		"cwd":             cwd,
+		"op_id":           string(op.OperationID),
+		"session_id":      op.Target,
+		"tree_session_id": planned.SessionID,
+		"tab_name":        cmp.Or(strings.TrimSpace(planned.Title), localTabName(req.Prompt)),
 	}
 	if poolRes != nil {
 		if poolRes.Launcher != "" {
@@ -839,6 +840,7 @@ func (s *Service) resumeSessionTreeNode(ctx context.Context, key sessiontree.Nod
 	params := map[string]any{
 		"cwd":               cwd,
 		"resume_session_id": resumeHandle,
+		"tree_session_id":   node.SessionID,
 		"tab_name":          cmp.Or(node.Title, node.SessionID),
 	}
 	if err := s.applyModel(ctx, "agent.new", params); err != nil {

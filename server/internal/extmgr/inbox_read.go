@@ -233,6 +233,10 @@ func withAbilities(src *assistantwire.InboxSource, c connector.Connector) {
 	_, src.Group = connector.As[connector.Grouper](c)
 	_, src.Meta = connector.As[connector.EventWriter](c)
 	src.MetaDescription = strings.TrimSpace(c.Manifest().MetaDescription)
+	if local, ok := c.(assistantwire.LocalConnector); ok {
+		src.Kinds = local.InboxKindDescriptions()
+		return
+	}
 	_, src.Settles = connector.As[connector.InboxSettler](c)
 	for _, kind := range c.Manifest().Kinds {
 		if d, ok := extensionKinds.Load(c.ID() + "/" + kind); ok {

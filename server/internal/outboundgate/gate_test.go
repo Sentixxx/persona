@@ -1,0 +1,233 @@
+package outboundgate
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sessiontree"
+)
+
+// tree is an in-memory session tree for the gate's Lookup.
+type tree map[Caller]proto.SessionTreeNode
+
+func (t tree) lookup(_ context.Context, m, s string) (*proto.SessionTreeNode, error) {
+	n, ok := t[NewCaller(m, s)]
+	if !ok {
+		return nil, nil
+	}
+	return &n, nil
+}
+
+func (t tree) add(n proto.SessionTreeNode) { t[NewCaller(n.MachineID, n.SessionID)] = n }
+
+func node(m, s, pm, ps string, outbound bool) proto.SessionTreeNode {
+	return proto.SessionTreeNode{MachineID: m, SessionID: s, ParentMachineID: pm, ParentSessionID: ps,
+		Policy: proto.SessionTreePolicy{AllowOutbound: outbound, AllowWrite: true, MaxDepth: 3}}
+}
+
+func policyOf(g Gate, c Caller) error { return g.CheckPolicy(context.Background(), c, "send") }
+
+func TestNewCaller(t *testing.T) {
+	if c := NewCaller(" m ", " s "); !c.Known() || c.Machine() != "m" || c.Session() != "s" {
+		t.Fatalf("trimmed: %+v", c)
+	}
+	for _, c := range []Caller{NewCaller("", "s"), NewCaller("m", " "), {}} {
+		if c.Known() || c != (Caller{}) {
+			t.Fatalf("half a caller must be the zero Caller: %+v", c)
+		}
+	}
+}
+
+func TestNotInTreeKeepsBehaviour(t *testing.T) {
+	g := NewGate(tree{}.lookup, nil)
+	if err := policyOf(g, NewCaller("m1", "s1")); err != nil {
+		t.Fatalf("a session in no tree must pass: %v", err)
+	}
+	if err := policyOf(Gate{}, NewCaller("m1", "s1")); err != nil {
+		t.Fatalf("no tree store: %v", err)
+	}
+	if err := policyOf(g, Caller{}); err != nil {
+		t.Fatalf("no caller: %v", err)
+	}
+}
+
+func TestRootPolicy(t *testing.T) {
+	tr := tree{}
+	tr.add(node("m", "root", "", "", false))
+	tr.add(node("m", "open", "", "", true))
+	g := NewGate(tr.lookup, nil)
+	err := policyOf(g, NewCaller("m", "root"))
+	d, ok := AsDenial(err)
+	if !ok || !d.ByPolicy() || d.Blocker() != NewCaller("m", "root") || !errors.Is(err, ErrDenied) {
+		t.Fatalf("root without outbound: %v", err)
+	}
+	if err := policyOf(g, NewCaller("m", "open")); err != nil {
+		t.Fatalf("root with outbound: %v", err)
+	}
+}
+
+// Monotonic attenuation: whatever a child's stored policy says, an ancestor that withholds outbound wins.
+func TestChildNeverRegainsOutbound(t *testing.T) {
+	tr := tree{}
+	tr.add(node("m", "root", "", "", true))
+	tr.add(node("m", "mid", "m", "root", false))
+	// The leaf's stored policy says outbound (as a reparent or config edit could leave it): still denied.
+	tr.add(node("m2", "leaf", "m", "mid", true))
+	g := NewGate(tr.lookup, nil)
+	leaf := NewCaller("m2", "leaf")
+	d, ok := AsDenial(policyOf(g, leaf))
+	if !ok || !d.ByPolicy() || d.Blocker() != NewCaller("m", "mid") {
+		t.Fatalf("leaf under a withholding parent: %+v", d)
+	}
+	// Remove the withholding level: the chain allows it.
+	tr.add(node("m", "mid", "m", "root", true))
+	if err := policyOf(g, leaf); err != nil {
+		t.Fatalf("all allow: %v", err)
+	}
+	// The root withholding blocks every descendant; the nearest blocker is named.
+	tr.add(node("m", "root", "", "", false))
+	d, _ = AsDenial(policyOf(g, leaf))
+	if d == nil || d.Blocker() != NewCaller("m", "root") {
+		t.Fatalf("root blocks: %+v", d)
+	}
+	tr.add(node("m", "mid", "m", "root", false))
+	d, _ = AsDenial(policyOf(g, leaf))
+	if d == nil || d.Blocker() != NewCaller("m", "mid") {
+		t.Fatalf("nearest blocker: %+v", d)
+	}
+}
+
+// The tree's own spawn rule and the gate agree: a spawn cannot grant what the parent lacks, and the gate refuses
+// the child's outbound however it was stored.
+func TestGateAgreesWithSpawnAttenuation(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	root, err := sessiontree.ValidateRoot(proto.SessionTreeRootRequest{MachineID: "m", SessionID: "root"}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if root.Policy.AllowOutbound {
+		t.Fatal("default root policy must withhold outbound")
+	}
+	_, err = sessiontree.ValidateSpawn([]proto.SessionTreeNode{root}, proto.SessionTreeSpawnRequest{
+		ParentMachineID: "m", ParentSessionID: "root", SessionID: "kid",
+		Policy: &proto.SessionTreePolicy{AllowOutbound: true},
+	}, now)
+	if !errors.Is(err, sessiontree.ErrPolicyEscalation) {
+		t.Fatalf("spawn must refuse escalation: %v", err)
+	}
+	kid, err := sessiontree.ValidateSpawn([]proto.SessionTreeNode{root}, proto.SessionTreeSpawnRequest{
+		ParentMachineID: "m", ParentSessionID: "root", SessionID: "kid",
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kid.Policy.AllowOutbound = true // forged in storage
+	tr := tree{}
+	tr.add(root)
+	tr.add(kid)
+	if err := policyOf(NewGate(tr.lookup, nil), NewCaller("m", "kid")); !errors.Is(err, ErrDenied) {
+		t.Fatalf("forged child policy must not pass: %v", err)
+	}
+}
+
+func TestFailsClosed(t *testing.T) {
+	unverified := func(name string, g Gate, c Caller) {
+		t.Helper()
+		if d, _ := AsDenial(policyOf(g, c)); d == nil || !d.Unverified() {
+			t.Fatalf("%s must fail closed: %+v", name, d)
+		}
+	}
+	boom := func(context.Context, string, string) (*proto.SessionTreeNode, error) {
+		return nil, errors.New("db down")
+	}
+	unverified("store error", NewGate(boom, nil), NewCaller("m", "s"))
+	orphan := tree{}
+	orphan.add(node("m", "kid", "m", "gone", true))
+	unverified("missing parent", NewGate(orphan.lookup, nil), NewCaller("m", "kid"))
+	cycle := tree{}
+	cycle.add(node("m", "a", "m", "b", true))
+	cycle.add(node("m", "b", "m", "a", true))
+	unverified("cycle", NewGate(cycle.lookup, nil), NewCaller("m", "a"))
+	half := tree{}
+	half.add(node("m", "kid", "m", "", true))
+	unverified("half a parent ref", NewGate(half.lookup, nil), NewCaller("m", "kid"))
+}
+
+func TestPolicyCheckedBeforeSecrets(t *testing.T) {
+	tr := tree{}
+	tr.add(node("m", "root", "", "", false))
+	d, _ := AsDenial(NewGate(tr.lookup, nil).CheckAgentWrite(context.Background(), NewCaller("m", "root"), "post", "AKIAABCDEFGHIJKLMNOP"))
+	if d == nil || !d.ByPolicy() {
+		t.Fatalf("policy first: %+v", d)
+	}
+}
+
+func TestSecretsOnlyForAgentPayloads(t *testing.T) {
+	key := "AKIAABCDEFGHIJKLMNOP"
+	if err := (Gate{}).CheckPolicy(context.Background(), Caller{}, "post"); err != nil {
+		t.Fatalf("policy only: %v", err)
+	}
+	d, _ := AsDenial((Gate{}).CheckAgentWrite(context.Background(), Caller{}, "post", key))
+	if kind, ok := d.Secret(); d == nil || !ok || kind != SecretAWSKey {
+		t.Fatalf("agent payload: %+v", d)
+	}
+}
+
+func TestDenialTextNamesKindNeverValue(t *testing.T) {
+	secret := "ghp_" + strings.Repeat("A1b2", 9)
+	d, _ := AsDenial((Gate{}).CheckAgentWrite(context.Background(), Caller{}, "comment", `{"body":"`+secret+`"}`))
+	if d == nil {
+		t.Fatal("not denied")
+	}
+	langs := []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja}
+	for _, l := range langs {
+		txt := d.Text(l)
+		if strings.Contains(txt, secret) || strings.Contains(txt, "ghp_") || strings.Contains(txt, "outbound-gate.") {
+			t.Fatalf("%s: %q", l, txt)
+		}
+		if !strings.Contains(txt, "GitHub") {
+			t.Fatalf("%s: kind not named: %q", l, txt)
+		}
+	}
+	if !strings.Contains(d.Error(), "GitHub token") {
+		t.Fatalf("Error: %q", d.Error())
+	}
+	for _, r := range []int{reasonPolicy, reasonUnverified} {
+		dd := &Denial{reason: r, blocker: NewCaller("m", "s")}
+		for _, l := range langs {
+			if txt := dd.Text(l); strings.Contains(txt, "outbound-gate.") || strings.Contains(txt, "{") {
+				t.Fatalf("%d %s: %q", r, l, txt)
+			}
+		}
+	}
+	for _, k := range []SecretKind{SecretPrivateKey, SecretGitHubToken, SecretAPIKey, SecretAWSKey, SecretBearer, SecretKnown} {
+		dd := &Denial{reason: reasonSecret, secret: k}
+		for _, l := range langs {
+			if txt := dd.Text(l); strings.Contains(txt, "outbound-gate.") {
+				t.Fatalf("%s %s: %q", k, l, txt)
+			}
+		}
+	}
+}
+
+func TestKnownSecretsFromHub(t *testing.T) {
+	hubToken := "pz-" + strings.Repeat("q7", 10)
+	g := NewGate(nil, func() []string { return []string{hubToken, "short", ""} })
+	d, _ := AsDenial(g.CheckAgentWrite(context.Background(), Caller{}, "post", "here: "+hubToken))
+	if kind, ok := d.Secret(); d == nil || !ok || kind != SecretKnown {
+		t.Fatalf("known: %+v", d)
+	}
+	if d, ok := AsDenial(g.CheckAgentWrite(context.Background(), Caller{}, "post", "shortlisted")); !ok {
+		t.Fatal("embedded short credential was allowed")
+	} else if kind, ok := d.Secret(); !ok || kind != SecretKnown {
+		t.Fatalf("embedded short credential: %+v", d)
+	}
+	if err := g.CheckAgentWrite(context.Background(), Caller{}, "post", "ordinary text"); err != nil {
+		t.Fatalf("ordinary text was refused: %v", err)
+	}
+}

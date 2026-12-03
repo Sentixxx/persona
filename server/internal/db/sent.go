@@ -18,19 +18,41 @@ const (
 	SendStateLater     = "later"
 )
 
+// ErrSendDestinationMismatch means the receipt belongs to a different destination.
+var ErrSendDestinationMismatch = errors.New("send receipt belongs to a different destination")
+
 // ClaimSend records a message about to be sent. A client_msg_id seen before returns that send's state instead
 // (sending, delivered, unknown, or later). The empty string means this one is new and now recorded as sending.
 func (d *DB) ClaimSend(ctx context.Context, id, machine, session string) (string, error) {
+	return d.claimSend(ctx, id, machine, session, false, nil)
+}
+
+// ClaimSendTo claims a receipt or returns the prior state for the same machine and session.
+// canonicalMachine resolves machine aliases in memory, or can be nil for exact matching.
+func (d *DB) ClaimSendTo(ctx context.Context, id, machine, session string, canonicalMachine func(string) string) (string, error) {
+	return d.claimSend(ctx, id, machine, session, true, canonicalMachine)
+}
+
+func (d *DB) claimSend(ctx context.Context, id, machine, session string, matchDestination bool, canonicalMachine func(string) string) (string, error) {
 	// A restored outbox can retry much later. Expiring an unacknowledged operation makes an old retry execute again.
 	tag, err := d.pool.Exec(ctx, `INSERT INTO sent_messages (client_msg_id, machine_id, session_id, state)
 		VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`, id, machine, session, SendStateSending)
 	if err != nil || tag.RowsAffected() == 1 {
 		return "", err
 	}
-	var state string
-	err = d.pool.QueryRow(ctx, `SELECT state FROM sent_messages WHERE client_msg_id = $1`, id).Scan(&state)
+	var state, recordedMachine, recordedSession string
+	err = d.pool.QueryRow(ctx, `SELECT state, coalesce(machine_id, ''), coalesce(session_id, '') FROM sent_messages WHERE client_msg_id = $1`, id).
+		Scan(&state, &recordedMachine, &recordedSession)
 	if errors.Is(err, pgx.ErrNoRows) { // forgotten in between (SettleSend "": nothing was sent)
-		return d.ClaimSend(ctx, id, machine, session)
+		return d.claimSend(ctx, id, machine, session, matchDestination, canonicalMachine)
+	}
+	if err == nil && matchDestination {
+		if canonicalMachine != nil && machine != recordedMachine {
+			machine, recordedMachine = canonicalMachine(machine), canonicalMachine(recordedMachine)
+		}
+		if machine != recordedMachine || session != recordedSession {
+			return "", ErrSendDestinationMismatch
+		}
 	}
 	return state, err
 }

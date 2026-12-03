@@ -360,6 +360,7 @@ func TestToolsCallRejectsInvalidParams(t *testing.T) {
 
 // Absent or null arguments reach the node as an empty object; an object is passed on as sent.
 func TestToolsCallSendsArgumentsAsAnObject(t *testing.T) {
+	t.Setenv(nodeclient.TreeSessionEnv, "tree-session")
 	for params, want := range map[string]string{
 		`{"name":"notify_user"}`:                            `{}`,
 		`{"name":"notify_user","arguments":null}`:           `{}`,
@@ -368,7 +369,11 @@ func TestToolsCallSendsArgumentsAsAnObject(t *testing.T) {
 		old := dialNode
 		var got string
 		dialNode = func(_ context.Context, req any) ([]byte, error) {
-			b, _ := json.Marshal(req.(map[string]any)["args"])
+			call := req.(map[string]any)
+			if call["tree_session_id"] != "tree-session" {
+				t.Fatalf("node request = %v, want the launch session hint", call)
+			}
+			b, _ := json.Marshal(call["args"])
 			got = string(b)
 			return []byte(`{"content":[{"type":"text","text":"sent"}]}`), nil
 		}

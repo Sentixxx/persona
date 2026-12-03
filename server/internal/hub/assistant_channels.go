@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -62,6 +64,8 @@ func (h *Hub) channelsDeviceCall(ctx context.Context, m *Machine, p assistantwir
 func (h *Hub) sendOnce(ctx context.Context, m *Machine, method string, p map[string]any, manager string) error {
 	id, _ := p["client_msg_id"].(string)
 	sid, _ := p["session_id"].(string)
+	forge := method == "session.send" && strings.HasPrefix(id, assistantwire.ForgeLegacyReceiptPrefix)
+	legacyForge := forge && !strings.HasPrefix(id, assistantwire.ForgeScopedReceiptPrefix)
 	token, _ := p[assistantwire.ClarificationProofParam].(string)
 	interactionID, _ := p[assistantwire.ClarificationInteractionParam].(string)
 	delete(p, assistantwire.ClarificationProofParam)
@@ -71,15 +75,16 @@ func (h *Hub) sendOnce(ctx context.Context, m *Machine, method string, p map[str
 			return i18n.Err("hub-selfupdate.err_quiesced")
 		}
 		defer h.quiesce.end()
-		state, err := h.store.ClaimSend(ctx, id, m.cfg.ID, sid)
+		state, err := h.claimChannelSend(ctx, id, m.cfg.ID, sid, legacyForge)
 		switch {
+		case errors.Is(err, db.ErrSendDestinationMismatch):
+			return &rpc.Error{Code: assistantwire.CodeChannelSendReceiptConflict, Message: err.Error()}
 		case err != nil:
 			return err
 		case state == sendDelivered:
 			return nil
-		case state == sendSending || state == sendUnknown:
-			return &rpc.Error{Code: assistantwire.CodeChannelSendInDoubt, Message: i18n.T(i18n.From(ctx), "hub-assistant_channels.send_in_doubt"),
-				Data: json.RawMessage(`{"delivered":"unknown"}`)}
+		case state == sendSending || state == sendUnknown || forge && state == sendLater:
+			return channelSendInDoubt(ctx)
 		}
 	}
 	if token != "" {
@@ -108,9 +113,48 @@ func (h *Hub) sendOnce(ctx context.Context, m *Machine, method string, p map[str
 	}
 	err := m.call(ctx, method, p, nil)
 	if h.store != nil {
-		if serr := h.store.SettleSend(context.WithoutCancel(ctx), id, sendOutcome(err)); serr != nil {
+		outcome := sendOutcome(err)
+		if forge && errors.Is(err, rpc.ErrNotSent) {
+			outcome = ""
+		}
+		if serr := h.store.SettleSend(context.WithoutCancel(ctx), id, outcome); serr != nil {
 			h.logf("channels: settle send: %v", serr)
+			if forge && outcome == "" {
+				return serr // the ledger still has a claim for this attempt
+			}
+		}
+		if outcome == sendUnknown {
+			return channelSendInDoubt(ctx)
+		}
+		if forge && outcome == "" {
+			return &rpc.Error{Code: assistantwire.CodeChannelSendRefused, Message: err.Error(),
+				Data: json.RawMessage(`{"delivered":"none"}`)}
 		}
 	}
 	return err
+}
+
+// Legacy Forge receipts predate destination scoping. Check the recorded destination in the
+// same claim operation so a concurrent legacy send cannot masquerade as this delivery.
+func (h *Hub) claimChannelSend(ctx context.Context, id, machine, session string, checkDestination bool) (string, error) {
+	if !checkDestination {
+		return h.store.ClaimSend(ctx, id, machine, session)
+	}
+	store, ok := h.store.(interface {
+		ClaimSendTo(context.Context, string, string, string, func(string) string) (string, error)
+	})
+	if !ok {
+		return "", errors.New("send receipt destination check unavailable")
+	}
+	return store.ClaimSendTo(ctx, id, machine, session, func(id string) string {
+		if m := h.localMachine(id); m != nil {
+			return m.cfg.ID
+		}
+		return id
+	})
+}
+
+func channelSendInDoubt(ctx context.Context) error {
+	return &rpc.Error{Code: assistantwire.CodeChannelSendInDoubt, Message: i18n.T(i18n.From(ctx), "hub-assistant_channels.send_in_doubt"),
+		Data: json.RawMessage(`{"delivered":"unknown"}`)}
 }

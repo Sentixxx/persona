@@ -14,6 +14,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/outboundgate"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -45,6 +46,8 @@ type Registry struct {
 	workers   sync.WaitGroup
 	// sent is told of every gated write that went out (SetSent).
 	sent func(ctx context.Context, s Sent)
+	// outbound is the outbound gate gated writes pass first (SetOutbound).
+	outbound outboundgate.Gate
 }
 
 type starter struct {
@@ -470,11 +473,19 @@ func (r *Registry) call(ctx context.Context, name string, args json.RawMessage, 
 	var through LetThrough
 	var approval *AutoConfirmApproval
 	if gated {
+		if res := r.outboundCheck(ctx, c, name, args); res != nil {
+			return *res
+		}
 		res, how, appr := gate(ctx, r.gateRules(), r.autoConfirmPolicies(), c, a, name, args, ask)
 		if res != nil {
 			return *res
 		}
 		through, approval = how, appr
+		if through.Kind == ThroughCard {
+			if res := r.outboundCheck(ctx, c, name, args); res != nil {
+				return *res
+			}
+		}
 	}
 	var done DoResult
 	var err error

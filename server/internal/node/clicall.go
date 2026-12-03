@@ -397,6 +397,9 @@ func (n *Node) cliCall(ctx context.Context, c net.Conn, req sockRequest) proto.T
 			}
 			params := map[string]any{"name": req.Name, "args": req.Args, "session_id": mcpSID,
 				"assistant": assistant, "guest": guestTools != nil}
+			if req.TreeSessionID != "" {
+				params["tree_session_id"] = req.TreeSessionID
+			}
 			n.putMCPCallerCwd(c, params, session)
 			n.putSourcePermission(c, params, session, req.Name, req.Args)
 			if origin := n.assistantOrigin(session); origin != "" {
@@ -446,6 +449,9 @@ func (n *Node) cliCall(ctx context.Context, c net.Conn, req sockRequest) proto.T
 	}
 	var res proto.ToolResult
 	params := map[string]any{"name": req.Name, "args": req.Args, "session_id": session, "assistant": true}
+	if req.TreeSessionID != "" {
+		params["tree_session_id"] = req.TreeSessionID
+	}
 	n.putMCPCallerCwd(c, params, session)
 	n.putSourcePermission(c, params, session, req.Name, req.Args)
 	if origin := n.assistantOrigin(session); origin != "" {
@@ -870,6 +876,17 @@ func (n *Node) taskCodexCaller(thread string) string {
 		}
 	}
 	return found
+}
+
+// isStaleCodexPaneSession reports whether paneSession is a registered Codex session for a different thread than thread.
+func (n *Node) isStaleCodexPaneSession(paneSession, thread string) bool {
+	if paneSession == "" || thread == "" || n.codices == nil {
+		return false
+	}
+	n.codices.mu.Lock()
+	defer n.codices.mu.Unlock()
+	src, ok := n.codices.threads[paneSession]
+	return ok && src.thread != "" && src.thread != thread
 }
 
 // signedInConnectors are this directory's signed-in connectors as of its last assistant.prepare: whose built-in

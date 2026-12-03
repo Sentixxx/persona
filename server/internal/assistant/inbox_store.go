@@ -70,6 +70,23 @@ func (s *Service) inboxReady(ctx context.Context) error {
 	return nil
 }
 
+// inboxSignal snapshots open item identities and message positions without stamping arrivals.
+func (s *Service) inboxSignal(ctx context.Context) ([][]string, error) {
+	if err := s.inboxReady(ctx); err != nil {
+		return nil, err
+	}
+	s.inbox.mu.Lock()
+	defer s.inbox.mu.Unlock()
+	var items [][]string
+	for _, it := range s.inbox.items {
+		// A scheduled report can itself create an Inbox row. Watch incoming items.
+		if it.open() && it.Source != inboxPostSource {
+			items = append(items, []string{it.ID, it.Last, signalStamp(it.StartedAt)})
+		}
+	}
+	return items, nil
+}
+
 // inboxItemIsGroup reports whether the referenced item is from a group chat, including older Lark items.
 func (s *Service) inboxItemIsGroup(ctx context.Context, id string) (bool, error) {
 	if id == "" {

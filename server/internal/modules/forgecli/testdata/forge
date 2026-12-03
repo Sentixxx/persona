@@ -1,0 +1,62 @@
+#!/bin/sh
+set -eu
+
+case "$1" in
+    events)
+        if [ -f "$2/expired" ]; then
+            printf '%s\n' 'login expired' >&2
+            exit 1
+        fi
+        cat "$2/events.json"
+        ;;
+    auth-stdout)
+        printf '%s\n' 'HTTP 401: login required'
+        ;;
+    child)
+        if [ "${3:-}" = redirected ]; then
+            sleep 60 </dev/null >/dev/null 2>&1 &
+        else
+            sleep 60 &
+        fi
+        printf '%s\n' "$!" > "$2"
+        if [ "${3:-}" != orphan ] && [ "${3:-}" != redirected ]; then
+            wait
+        fi
+        ;;
+    hold)
+        printf '%s\n' 'entered' > "$2/$3.entered"
+        while [ ! -f "$2/release" ]; do
+            sleep 0.01
+        done
+        ;;
+    large)
+        head -c 1048577 /dev/zero
+        ;;
+    log)
+        [ "$#" -eq 3 ] && [ "$2" = -- ] || exit 2
+        printf '%s\n' "$3"
+        ;;
+    comment)
+        posted=$2
+        shift 2
+        case "${1:-}" in
+            --)
+                [ "$#" -eq 3 ] || exit 2
+                printf '%s\n%s\n' "$2" "$3" >> "$posted"
+                ;;
+            --thread)
+                [ "$#" -eq 3 ] || exit 2
+                case "$3" in
+                    --body=*) printf '%s\n%s\n' "$2" "${3#--body=}" >> "$posted" ;;
+                    *) exit 2 ;;
+                esac
+                ;;
+            *)
+                exit 2
+                ;;
+        esac
+        ;;
+    *)
+        exit 2
+        ;;
+esac

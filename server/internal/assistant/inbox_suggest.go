@@ -595,8 +595,9 @@ suggestionKept:
 	if s.saveWrites(ctx, []*inboxWrite{w}, "its suggestion"); w.undone {
 		return id, nil, from, titleIgnored, errInboxNotPersisted
 	}
-	if sent, err := s.autoSendSuggestion(ctx, id, version); sent || err != nil {
-		return id, nil, from, titleIgnored, err
+	sent, autoErr := s.autoSendSuggestion(ctx, id, version)
+	if sent {
+		return id, nil, from, titleIgnored, autoErr
 	}
 	if card != nil {
 		s.messageCard(ctx, id, *card)
@@ -607,7 +608,7 @@ suggestionKept:
 	if stop {
 		s.tellSoon(ctx, it)
 	}
-	return id, nil, from, titleIgnored, nil
+	return id, nil, from, titleIgnored, autoErr
 }
 
 // suggestWritesTitle is whether the processing conversation may name a chat event. Grouped events keep their

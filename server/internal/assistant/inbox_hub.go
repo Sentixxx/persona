@@ -189,7 +189,10 @@ func (s *Service) connectorReply(ctx context.Context, source string, r connector
 	if automatic {
 		approval.Thread = r.Thread
 		params["sender_identity"] = approval.Identity
-		if approval.Kind == "standing_authorization" && approval.Scenario == "inbox_reply" {
+		if err := s.checkApprovedOutbound(ctx, approval, r.Text); err != nil {
+			return false, err
+		}
+		if approval.Scenario == "inbox_reply" {
 			// Rewording a failed/uncertain draft must not turn it into a new
 			// automatic attempt against the same incoming message.
 			sendID = "auto-reply:" + namedClientID(source+"\n"+r.Thread+"\n"+r.Last+"\n"+approval.Identity)

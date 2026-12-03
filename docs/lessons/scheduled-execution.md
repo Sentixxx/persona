@@ -4,6 +4,10 @@ Task-specific scheduling, runtime-directory and editor pitfalls, plus verificati
 Keep Task dispatch helpers in Task-owned modules and leave shared scheduler and Node entry points as orchestration.
 
 ## Assistant scheduling and delivery
+- Save a routine's signal baseline only on confirmed prompt delivery. A change observed during an outage must still
+  be visible at the next occurrence. Keep merged instructions on the attempt to the shared conversation. A definite
+  refusal frees each member to follow its own fallback, while a lost response leaves delivery uncertain.
+
 - Localized project prompt goldens must carry the template's existing source-state facts, including the empty project.
   Regenerate only the affected locale and case, inspect the diff, and retain the original no-language goldens,
   prompt body and comparison assertions.

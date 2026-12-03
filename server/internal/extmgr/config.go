@@ -16,6 +16,8 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
+const forgeCLIConfigKey = "forge_cli_config"
+
 // Config is the manager's configuration for the extensions, connectors, bots and the inbox: Listen, Token and
 // PublicURL are hub.json's (the hub's own file, read as it is), the rest the manager's own manager.json's
 // (managerconf.Moved, docs/operations/config.md "manager.json").
@@ -33,6 +35,7 @@ type Config struct {
 	// guarded conditional auto-confirm for exact actions (all off by default; internal/connector/auto_confirm.go).
 	ConnectorAutoConfirm []connector.AutoConfirmPolicy `json:"connector_auto_confirm,omitempty"`
 	GitHub               *githubwire.Config            `json:"github,omitempty"`
+	ForgeCLIConfig       string                        `json:"forge_cli_config,omitempty"`
 	IMessage             *imessagewire.Config          `json:"imessage,omitempty"`
 	// Google and Microsoft: mail's sign-ins (docs/extensions/mail.md).
 	Google           GoogleConfig      `json:"google"`
@@ -107,6 +110,7 @@ func loadConfig(dir, file string) (*Config, error) {
 			if err != nil {
 				return cfg, fmt.Errorf("parse %s: %w", filepath.Join(dir, "hub.json"), err)
 			}
+			o.Del(forgeCLIConfigKey)
 			b = managerconf.Without(o, managerconf.Moved)
 		}
 		if err := json.Unmarshal(b, cfg); err != nil {
@@ -117,7 +121,7 @@ func loadConfig(dir, file string) (*Config, error) {
 	}
 	if file != "" {
 		// A manager.json that does not read leaves its sections out, and says so: hub.json's part still holds.
-		if mine, err := managerconf.Sections(file); err != nil {
+		if mine, err := managerconf.Sections(file, forgeCLIConfigKey); err != nil {
 			cfg.fileErr = err
 			cfg.warnings = append(cfg.warnings, fmt.Sprintf("%v: its sections are not read until it is fixed", err))
 		} else if err := json.Unmarshal(mine, cfg); err != nil {

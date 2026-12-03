@@ -344,8 +344,14 @@ func (n *Node) serveSock(ctx context.Context, c net.Conn) {
 			}
 		}
 		viewSession := sid
+		if viewSession == "" && !assistant && req.CodexThreadID != "" {
+			viewSession = n.taskCodexCaller(req.CodexThreadID)
+		}
 		if viewSession == "" && !assistant && req.Pane != "" {
-			viewSession = n.paneCaller(req.Pane)
+			paneSess := n.paneCaller(req.Pane)
+			if req.CodexThreadID == "" || !n.isStaleCodexPaneSession(paneSess, req.CodexThreadID) {
+				viewSession = paneSess
+			}
 		}
 		guestTools := n.guestOf(sid)
 		guest := req.Guest || guestTools != nil
@@ -375,6 +381,9 @@ func (n *Node) serveSock(ctx context.Context, c net.Conn) {
 		}
 		params := map[string]any{"name": req.Name, "args": req.Args, "session_id": mcpSID,
 			"assistant": assistant, "guest": guest}
+		if req.TreeSessionID != "" {
+			params["tree_session_id"] = req.TreeSessionID
+		}
 		if sid == "" && viewSession != "" {
 			params["visibility_session_id"] = viewSession
 		}

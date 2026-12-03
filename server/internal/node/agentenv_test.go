@@ -16,6 +16,31 @@ import (
 	"github.com/nwverse/persona/server/internal/nodeclient"
 )
 
+func TestTreeAgentStartCommandPassesSessionHint(t *testing.T) {
+	n := &Node{dir: t.TempDir()}
+	for _, tc := range []struct {
+		name, tree, generated, want string
+		shell                       string
+	}{
+		{"chosen ID", "chosen", "actual", "chosen", "bash"},
+		{"fresh Claude ID", "", "actual", "actual", "bash"},
+		{"Windows start file", "chosen", "actual", "chosen", windowsPowerShellPane},
+		{"launcher assigns the ID later", "", "", "", "bash"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.WithValue(t.Context(), treeSessionKey{}, tc.tree)
+			got := n.treeAgentStartCommand(ctx, "agent", tc.generated, shellQuote, tc.shell)
+			want := "agent"
+			if tc.want != "" {
+				want = nodeclient.TreeSessionEnv + "=" + shellQuote(tc.want) + " " + want
+			}
+			if !strings.HasSuffix(got, want) || tc.want == "" && strings.Contains(got, nodeclient.TreeSessionEnv+"=") {
+				t.Fatalf("end of start command = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 // inAgentEnv is agentCommand's line for cmd in an sh-family pane of a node whose directory is dir, written out: what
 // tests that look at a whole typed command expect.
 func inAgentEnv(dir, cmd string, q func(string) string) string {

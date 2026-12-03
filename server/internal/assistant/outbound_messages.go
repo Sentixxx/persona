@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/outboundgate"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -283,6 +284,21 @@ func (s *Service) auditedOutboundMessage(ctx context.Context, source, target, te
 		relCancel()
 		return false, fmt.Errorf("%w: %w", errOutboundAuditUnrecorded, err)
 	}
+	if a.Kind != "user_direct" {
+		if gateErr := s.checkApprovedOutbound(ctx, a, text); gateErr != nil {
+			relCtx, relCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			if ss, ok := st.(outboundAuditSettlementStore); ok {
+				_ = ss.SetSentAsUserSettlement(relCtx, id, "refused", "", "", nil)
+			} else if rs, ok := st.(outboundAuditResultStore); ok {
+				_ = rs.SetSentAsUserResult(relCtx, id, "refused", "")
+			} else {
+				_ = st.SetSentAsUserOutcome(relCtx, id, "refused")
+			}
+			_ = st.SettleSend(relCtx, attempt, "") // no transport call happened
+			relCancel()
+			return false, gateErr
+		}
+	}
 	settled, err := send()
 	outcome := "sent"
 	ref := ""
@@ -382,6 +398,9 @@ func (s *Service) autoSendSuggestion(ctx context.Context, id string, version int
 	if err != nil || grant == nil {
 		return false, err
 	}
+	if err := s.checkInboxOutbound(ctx, machine, session, text); err != nil {
+		return false, err
+	}
 	if s.outboundPrivacyNeedsOwner(ctx, text) {
 		return false, nil // leave the existing draft and its owner approval in the Inbox
 	}
@@ -447,7 +466,7 @@ func isOutboundPreTransportError(err error) bool {
 		return true
 	}
 	var rpcErr *rpc.Error
-	return errors.As(err, &rpcErr) && rpcErr.Code == assistantwire.CodeInboxSendUnrecorded
+	return errors.As(err, &rpcErr) && (rpcErr.Code == assistantwire.CodeInboxSendUnrecorded || rpcErr.Code == assistantwire.CodeInboxSendDenied)
 }
 
 func (s *Service) prepareOutboundOptions(ctx context.Context, channel, target string, prepared parsedOutboundMessage, defaultIdentity string) []assistantwire.InboxOutboundOption {
@@ -530,6 +549,11 @@ func preparedOutboundChatTitle(options []assistantwire.InboxOutboundOption, defa
 }
 
 func (s *Service) sendPreparedOutbound(ctx context.Context, chosen *assistantwire.InboxOutboundOption, channel, dispatchTarget, sendText, auditText, sendID string, mentions []connectorwire.OutboundMention, sendApproval outboundApproval) (bool, error) {
+	if sendApproval.Kind != "user_direct" {
+		if err := s.checkApprovedOutbound(ctx, sendApproval, sendText); err != nil {
+			return false, err
+		}
+	}
 	return s.auditedOutboundMessage(ctx, chosen.Connector, dispatchTarget, auditText, sendID, sendApproval, func() (outboundSendSettlement, error) {
 		var out assistantwire.InboxOutboundSendResult
 		if callErr := s.appCall(ctx, AppInbox, assistantwire.InboxOutboundSend, assistantwire.InboxOutboundSendParams{
@@ -606,6 +630,9 @@ func (s *Service) toolMessageSend(ctx context.Context, machine, session string, 
 	}
 	if s.selfPolicy(ctx, session).ConfirmOutbound || s.justMeNow(machine, session) {
 		return "", errors.New("this conversation cannot send outward messages")
+	}
+	if err := s.checkOutbound(ctx, machine, session, "message_send", prepared.wireText); err != nil {
+		return "", err
 	}
 	sendID := "outbound:" + namedClientID(machine+"\n"+session+"\n"+in.Key)
 	// Read the default under the same lock as identity changes and the grant.
@@ -799,6 +826,7 @@ func (s *Service) toolMessageSend(ctx context.Context, machine, session string, 
 			}
 		},
 		Apply: func(applyCtx context.Context, res proto.Resolution) (string, error) {
+			applyCtx = outboundgate.WithCaller(applyCtx, outboundgate.CallerOf(ctx))
 			if s.selfPolicy(applyCtx, session).ConfirmOutbound || s.justMeNow(machine, session) {
 				err := errors.New("this conversation cannot send outward messages")
 				recordFailure(err)
