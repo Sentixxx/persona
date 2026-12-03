@@ -1,8 +1,12 @@
+// Settings › Routing & triage (slimmed studio: no duplicate project CRUD).
+// Tree projects are linked as compact read-only rows to their Project pages;
+// this view owns General / Unsorted manager, routine ownership, model triage, and live session tracking.
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { t } from "../../i18n";
+import { tRich } from "../../i18n/rich";
 import { api, enc, errorText } from "../../lib/api";
-import { navigate } from "../../lib/router";
-import { useStore } from "../../lib/store";
+import { BASE } from "../../lib/base";
+import { href, navigate, onLinkClick } from "../../lib/router";
 import { Button, cx, Spinner, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { Group, Pill, Row, SettingsHint, settingsInputClass, Switch } from "./SettingsParts";
@@ -10,6 +14,8 @@ import { settingsHref } from "./nav";
 
 export interface RoutingProject {
   id: string;
+  project_id?: string;
+  node_key?: string;
   name: string;
   description?: string;
   machine_id?: string;
@@ -22,7 +28,16 @@ export interface RoutingProject {
   enabled: boolean;
 }
 
+export interface RoutedProjectManager {
+  direction_id?: string;
+  name?: string;
+  machine_id?: string;
+  session_id?: string;
+  state: "running" | "hibernated" | "not_started" | "needs_device" | string;
+}
+
 export interface RoutedProjectView extends RoutingProject {
+  manager?: RoutedProjectManager;
   master_name?: string;
   master_machine_id?: string;
   master_status: "ready" | "starting" | "unassigned" | "error";
@@ -166,7 +181,7 @@ export interface RoutedSessionRow {
   classification?: SessionTriageClassification;
 }
 
-interface RoutingPayload {
+export interface RoutingPayload {
   config: SessionRoutingConfig;
   projects: RoutedProjectView[];
   general_master: RoutedGeneralMasterView;
@@ -195,7 +210,13 @@ interface TriageRunResult {
   errors: number;
 }
 
-type StudioTab = "topology" | "routines" | "rules" | "sessions";
+export interface SessionRoutingSnapshot {
+  payload: RoutingPayload;
+  sessions?: RoutedSessionRow[];
+  tab?: StudioTab;
+}
+
+type StudioTab = "overview" | "routines" | "triage" | "sessions";
 type SessionFilter = "all" | "project" | "general" | "routine" | "triage" | "main";
 
 const EMPTY_CONFIG: SessionRoutingConfig = {
@@ -229,11 +250,61 @@ function sourceLabel(source: string): string {
   return val === key ? source : val;
 }
 
-function parseFolderList(raw: string): string[] {
-  return raw
-    .split(/[\n,]+/)
-    .map((s) => s.trim())
-    .filter(Boolean);
+function projectRouteId(proj: Pick<RoutedProjectView, "id" | "project_id">): string {
+  return proj.project_id || proj.id;
+}
+
+/** Whether a routing project row represents a real tree project that can open `/project/<id>`. */
+function projectLinkSlug(proj: Pick<RoutedProjectView, "id" | "project_id" | "node_key" | "derived">): string | null {
+  if (proj.project_id) return proj.project_id;
+  if (proj.derived && !proj.node_key) return null;
+  if (!proj.id || proj.id.startsWith("lead_")) return null;
+  return proj.id;
+}
+
+function tabForSection(section?: string | null): StudioTab | null {
+  switch (section) {
+    case "routing-general":
+      return "overview";
+    case "routing-routines":
+      return "routines";
+    case "routing-triage":
+      return "triage";
+    case "routing-sessions":
+      return "sessions";
+    default:
+      return null;
+  }
+}
+
+function projectManagerBadge(proj: RoutedProjectView): {
+  label: string;
+  tone?: "green" | "accent" | "orange" | "red";
+} {
+  if (proj.manager?.state) {
+    switch (proj.manager.state) {
+      case "running":
+        return { label: t("settings-routing.manager_state_running"), tone: "green" };
+      case "hibernated":
+        return { label: t("settings-routing.manager_state_hibernated") };
+      case "not_started":
+        return { label: t("settings-routing.manager_state_not_started") };
+      case "needs_device":
+        return { label: t("settings-routing.manager_state_needs_device"), tone: "orange" };
+      default:
+        return { label: proj.manager.state };
+    }
+  }
+  switch (proj.master_status) {
+    case "ready":
+      return { label: t("settings-routing.master_ready"), tone: "green" };
+    case "starting":
+      return { label: t("settings-routing.master_starting"), tone: "accent" };
+    case "error":
+      return { label: t("settings-routing.master_error"), tone: "red" };
+    default:
+      return { label: t("settings-routing.master_unassigned"), tone: "orange" };
+  }
 }
 
 /** Compact summary card rendered inside the narrow 760px Assistant Profile settings page. */
@@ -270,18 +341,14 @@ export function SessionRoutingSummaryRow({ manager }: { manager?: string }) {
     }
   };
 
-  const href = settingsHref("routing", null, false, manager);
+  const to = settingsHref("routing", null, false, manager);
   const projCount = data?.projects?.length ?? 0;
   const routineCount = data?.routines?.length ?? 0;
   const enabled = data?.config.enabled ?? false;
 
   return (
     <Group title={t("settings-routing.summary_title")} anchor="session-routing">
-      <Row
-        label={t("settings-routing.enabled")}
-        hint={t("settings-routing.summary_hint")}
-        wrapHint
-      >
+      <Row label={t("settings-routing.enabled")} hint={t("settings-routing.summary_hint")} wrapHint>
         <Switch
           on={enabled}
           disabled={!data || !data.can_write || busy}
@@ -290,10 +357,10 @@ export function SessionRoutingSummaryRow({ manager }: { manager?: string }) {
         />
       </Row>
       <a
-        href={href}
+        href={to}
         onClick={(e) => {
           e.preventDefault();
-          navigate(href);
+          navigate(to);
         }}
         className="flex items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-hover"
       >
@@ -304,7 +371,11 @@ export function SessionRoutingSummaryRow({ manager }: { manager?: string }) {
             <span>·</span>
             <span>{t("settings-routing.stat_routines", { count: routineCount })}</span>
             <span>·</span>
-            <span>{data?.general_master.status === "ready" ? t("settings-routing.stat_general_ready") : t("settings-routing.stat_general_unset")}</span>
+            <span>
+              {data?.general_master.status === "ready"
+                ? t("settings-routing.stat_general_ready")
+                : t("settings-routing.stat_general_unset")}
+            </span>
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-2">
@@ -318,52 +389,47 @@ export function SessionRoutingSummaryRow({ manager }: { manager?: string }) {
   );
 }
 
-/** Full wide-page (max-w-[1120px]) Magpie-style Projects & Routing Studio. */
-export function SessionRoutingSettings({ manager }: { manager?: string }) {
-  const machines = useStore((s) => s.machines);
-  const [config, setConfig] = useState<SessionRoutingConfig>(EMPTY_CONFIG);
-  const [projects, setProjects] = useState<RoutedProjectView[]>([]);
-  const [generalMaster, setGeneralMaster] = useState<RoutedGeneralMasterView>(EMPTY_GENERAL);
-  const [leaders, setLeaders] = useState<RoutedLeaderSummary[]>([]);
-  const [assistants, setAssistants] = useState<RoutedAssistantNode[]>([]);
-  const [candidates, setCandidates] = useState<RoutedCandidateConversation[]>([]);
-  const [routines, setRoutines] = useState<RoutedRoutineRow[]>([]);
-  const [apiPools, setApiPools] = useState<RoutedPoolSummary[]>([]);
-  const [nodePools, setNodePools] = useState<RoutedPoolSummary[]>([]);
-  const [sessions, setSessions] = useState<RoutedSessionRow[]>([]);
-  const [canWrite, setCanWrite] = useState(false);
+/** Wide-page Routing & triage settings view (no duplicate project creation or editing). */
+export function SessionRoutingSettings({
+  manager,
+  section,
+  initialData,
+}: {
+  manager?: string;
+  /** Optional Settings search anchor used to activate the matching sub-tab. */
+  section?: string | null;
+  /** Optional static snapshot for tests or visual showcases; skips network fetches when provided. */
+  initialData?: SessionRoutingSnapshot;
+}) {
+  const [config, setConfig] = useState<SessionRoutingConfig>(() => initialData?.payload.config ?? EMPTY_CONFIG);
+  const [projects, setProjects] = useState<RoutedProjectView[]>(() => initialData?.payload.projects ?? []);
+  const [generalMaster, setGeneralMaster] = useState<RoutedGeneralMasterView>(
+    () => initialData?.payload.general_master ?? EMPTY_GENERAL,
+  );
+  const [leaders, setLeaders] = useState<RoutedLeaderSummary[]>(() => initialData?.payload.leaders ?? []);
+  const [assistants, setAssistants] = useState<RoutedAssistantNode[]>(() => initialData?.payload.assistants ?? []);
+  const [candidates, setCandidates] = useState<RoutedCandidateConversation[]>(
+    () => initialData?.payload.candidates ?? [],
+  );
+  const [routines, setRoutines] = useState<RoutedRoutineRow[]>(() => initialData?.payload.routines ?? []);
+  const [apiPools, setApiPools] = useState<RoutedPoolSummary[]>(() => initialData?.payload.api_pools ?? []);
+  const [sessions, setSessions] = useState<RoutedSessionRow[]>(() => initialData?.sessions ?? []);
+  const [canWrite, setCanWrite] = useState(() => Boolean(initialData?.payload.can_write));
 
-  const [tab, setTab] = useState<StudioTab>("topology");
-  const [loading, setLoading] = useState(true);
+  const [tab, setTab] = useState<StudioTab>(() => initialData?.tab ?? tabForSection(section) ?? "overview");
+  const [loading, setLoading] = useState(() => !initialData);
+
+  useEffect(() => {
+    const next = tabForSection(section);
+    if (next) setTab(next);
+  }, [section]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Create Project inline form
-  const [createOpen, setCreateOpen] = useState(false);
-  const [newName, setNewName] = useState("");
-  const [newDesc, setNewDesc] = useState("");
-  const [newFolders, setNewFolders] = useState("");
-  const [newMachine, setNewMachine] = useState("*");
-  const [newPool, setNewPool] = useState("");
-  const [newMasterMode, setNewMasterMode] = useState<"auto" | "none" | string>("auto");
-  const [newEsc, setNewEsc] = useState<string[]>([]);
-  const [newCC, setNewCC] = useState<string[]>([]);
-  const [creating, setCreating] = useState(false);
-
-  // Inline add-folder per project card
-  const [folderDrafts, setFolderDrafts] = useState<Record<string, string>>({});
-
   // Triage prompt & run state
-  const [triagePromptDraft, setTriagePromptDraft] = useState("");
+  const [triagePromptDraft, setTriagePromptDraft] = useState(() => initialData?.payload.config.triage_prompt ?? "");
   const [triageBusy, setTriageBusy] = useState(false);
   const [triageSummary, setTriageSummary] = useState<string | null>(null);
-
-  // Standalone override rule form
-  const [ruleMachine, setRuleMachine] = useState("*");
-  const [rulePattern, setRulePattern] = useState("");
-  const [ruleTarget, setRuleTarget] = useState("");
-  const [rulePool, setRulePool] = useState("");
-  const [rulePriority, setRulePriority] = useState("10");
 
   // Live session trace filter
   const [sessionFilter, setSessionFilter] = useState<SessionFilter>("all");
@@ -389,42 +455,45 @@ export function SessionRoutingSettings({ manager }: { manager?: string }) {
     setCandidates(p.candidates ?? []);
     setRoutines(p.routines ?? []);
     setApiPools(p.api_pools ?? []);
-    setNodePools(p.node_pools ?? []);
     setCanWrite(Boolean(p.can_write));
   }, []);
 
-  const refresh = useCallback(async (quiet = false) => {
-    if (!quiet) setError(null);
-    try {
-      const [p, sess] = await Promise.all([
-        api<RoutingPayload>(routingPath("/assistant/routing", manager)),
-        api<RoutingSessionsPayload>(routingPath("/assistant/routing/sessions", manager)).catch(() => null),
-      ]);
-      applyPayload(p);
-      if (sess) setSessions(sess.sessions ?? []);
-    } catch (e) {
-      if (!quiet) setError(errorText(e));
-    } finally {
-      setLoading(false);
-    }
-  }, [applyPayload, manager]);
+  const refresh = useCallback(
+    async (quiet = false) => {
+      if (initialData) return;
+      if (!quiet) setError(null);
+      try {
+        const [p, sess] = await Promise.all([
+          api<RoutingPayload>(routingPath("/assistant/routing", manager)),
+          api<RoutingSessionsPayload>(routingPath("/assistant/routing/sessions", manager)).catch(() => null),
+        ]);
+        applyPayload(p);
+        if (sess) setSessions(sess.sessions ?? []);
+      } catch (e) {
+        if (!quiet) setError(errorText(e));
+      } finally {
+        setLoading(false);
+      }
+    },
+    [applyPayload, initialData, manager],
+  );
 
   useEffect(() => {
     void refresh();
   }, [refresh]);
 
-  // Auto-poll while any Project Master or General Master is starting asynchronously in background.
+  // Auto-poll while the General manager or any project manager is starting asynchronously.
   const anyStarting = useMemo(
     () => generalMaster.status === "starting" || projects.some((p) => p.master_status === "starting"),
     [generalMaster.status, projects],
   );
   useEffect(() => {
-    if (!anyStarting) return;
+    if (!anyStarting || initialData) return;
     const timer = window.setInterval(() => {
       void refresh(true);
     }, 2500);
     return () => window.clearInterval(timer);
-  }, [anyStarting, refresh]);
+  }, [anyStarting, initialData, refresh]);
 
   const saveConfig = useCallback(
     async (next: SessionRoutingConfig, msg?: string) => {
@@ -438,7 +507,9 @@ export function SessionRoutingSettings({ manager }: { manager?: string }) {
         });
         applyPayload(saved);
         if (msg) toast(msg);
-        const sess = await api<RoutingSessionsPayload>(routingPath("/assistant/routing/sessions", manager)).catch(() => null);
+        const sess = await api<RoutingSessionsPayload>(routingPath("/assistant/routing/sessions", manager)).catch(
+          () => null,
+        );
         if (sess) setSessions(sess.sessions ?? []);
       } catch (e) {
         const text = errorText(e);
@@ -450,124 +521,6 @@ export function SessionRoutingSettings({ manager }: { manager?: string }) {
     },
     [applyPayload, canWrite, manager],
   );
-
-  // Materialize a derived legacy leader into config.projects before mutating it cleanly.
-  const materializeProject = useCallback(
-    (proj: RoutedProjectView): RoutingProject[] => {
-      const existing = config.projects ?? [];
-      if (!proj.derived && existing.some((p) => p.id === proj.id)) return existing;
-      const clean: RoutingProject = {
-        id: proj.id,
-        name: proj.name,
-        description: proj.description,
-        machine_id: proj.machine_id || "*",
-        folders: proj.folders ?? [],
-        master_id: proj.master_id,
-        default_pool_id: proj.default_pool_id,
-        escalation_targets: proj.escalation_targets,
-        report_to: proj.report_to,
-        priority: proj.priority,
-        enabled: proj.enabled,
-      };
-      return [...existing, clean];
-    },
-    [config.projects],
-  );
-
-  const updateProject = async (proj: RoutedProjectView, mutate: (p: RoutingProject) => RoutingProject) => {
-    const base = materializeProject(proj);
-    const nextProjects = base.map((p) => (p.id === proj.id ? mutate(p) : p));
-    await saveConfig({ ...config, projects: nextProjects });
-  };
-
-  const deleteProject = async (proj: RoutedProjectView) => {
-    if (!canWrite) return;
-    const nextProjects = (config.projects ?? []).filter((p) => p.id !== proj.id);
-    const nextRules = proj.derived && proj.master_id
-      ? (config.rules ?? []).filter((r) => r.direction_id !== proj.master_id)
-      : config.rules;
-    await saveConfig({ ...config, projects: nextProjects, rules: nextRules }, t("settings-routing.toast_saved"));
-  };
-
-  const createProject = async () => {
-    const name = newName.trim();
-    if (!name || !canWrite || creating) return;
-    setCreating(true);
-    setError(null);
-    try {
-      const folders = parseFolderList(newFolders);
-      const isExistingConv = newMasterMode !== "auto" && newMasterMode !== "none";
-      const body: Record<string, unknown> = {
-        name,
-        description: newDesc.trim() || undefined,
-        folders,
-        machine_id: newMachine || "*",
-        pool_id: newPool || undefined,
-        escalation_targets: newEsc.length > 0 ? newEsc : undefined,
-        report_to: newCC.length > 0 ? newCC : undefined,
-        start_now: newMasterMode === "auto",
-      };
-      if (isExistingConv) {
-        body.conversation_id = newMasterMode;
-      }
-      const res = await api<RoutingPayload>(routingPath("/assistant/routing/masters", manager), {
-        method: "POST",
-        body: JSON.stringify(body),
-      });
-      applyPayload(res);
-      setCreateOpen(false);
-      setNewName("");
-      setNewDesc("");
-      setNewFolders("");
-      setNewPool("");
-      setNewMasterMode("auto");
-      setNewEsc([]);
-      setNewCC([]);
-      toast(
-        res.master_status === "starting"
-          ? t("settings-routing.toast_project_created", { name })
-          : t("settings-routing.toast_project_created_no_start", { name }),
-      );
-      const sess = await api<RoutingSessionsPayload>(routingPath("/assistant/routing/sessions", manager)).catch(() => null);
-      if (sess) setSessions(sess.sessions ?? []);
-    } catch (e) {
-      const text = errorText(e);
-      setError(text);
-      toast(text, "error");
-    } finally {
-      setCreating(false);
-    }
-  };
-
-  const startOrBindProjectMaster = async (proj: RoutedProjectView, conversationId?: string) => {
-    if (!canWrite) return;
-    setSaving(true);
-    setError(null);
-    try {
-      const res = await api<RoutingPayload>(routingPath("/assistant/routing/masters", manager), {
-        method: "POST",
-        body: JSON.stringify({
-          project_id: proj.derived ? undefined : proj.id,
-          name: proj.name,
-          description: proj.description,
-          folders: proj.folders ?? [],
-          pool_id: proj.default_pool_id || undefined,
-          escalation_targets: proj.escalation_targets,
-          report_to: proj.report_to,
-          conversation_id: conversationId || undefined,
-          start_now: !conversationId,
-        }),
-      });
-      applyPayload(res);
-      toast(conversationId ? t("settings-routing.toast_saved") : t("settings-routing.toast_master_starting"));
-    } catch (e) {
-      const text = errorText(e);
-      setError(text);
-      toast(text, "error");
-    } finally {
-      setSaving(false);
-    }
-  };
 
   const startOrBindGeneralMaster = async (conversationId?: string) => {
     if (!canWrite) return;
@@ -590,20 +543,6 @@ export function SessionRoutingSettings({ manager }: { manager?: string }) {
       const text = errorText(e);
       setError(text);
       toast(text, "error");
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const retireMaster = async (masterID: string) => {
-    if (!canWrite || !masterID) return;
-    setSaving(true);
-    try {
-      await api(routingPath(`/assistant/leaders/${enc(masterID)}`, manager), { method: "DELETE" });
-      await refresh();
-      toast(t("settings-routing.toast_saved"));
-    } catch (e) {
-      toast(errorText(e), "error");
     } finally {
       setSaving(false);
     }
@@ -666,9 +605,11 @@ export function SessionRoutingSettings({ manager }: { manager?: string }) {
     setRowBusy(key);
     try {
       if (row.is_routine) {
-        const target = targetDirection === "__general__"
-          ? "general"
-          : projects.find((p) => p.master_id === targetDirection)?.id ?? targetDirection;
+        const target =
+          targetDirection === "__general__"
+            ? "general"
+            : projects.find((p) => p.master_id === targetDirection || p.manager?.direction_id === targetDirection)
+                ?.id ?? targetDirection;
         await assignRoutine(row.session_id, target);
       } else {
         await api(
@@ -688,77 +629,24 @@ export function SessionRoutingSettings({ manager }: { manager?: string }) {
     }
   };
 
-  const pinSessionFolder = async (row: RoutedSessionRow) => {
-    if (!canWrite || !row.cwd) return;
-    const matchedProj = row.project_id
-      ? projects.find((p) => p.id === row.project_id)
-      : row.direction_id
-        ? projects.find((p) => p.master_id === row.direction_id)
-        : undefined;
-    if (matchedProj) {
-      await updateProject(matchedProj, (p) => ({
-        ...p,
-        folders: (p.folders ?? []).includes(row.cwd!) ? p.folders : [...(p.folders ?? []), row.cwd!],
-      }));
-      toast(t("settings-routing.toast_saved"));
-      return;
-    }
-    const nextRules: SessionRouteRule[] = [
-      ...(config.rules ?? []),
-      {
-        machine_id: row.machine_id || "*",
-        pattern: row.cwd,
-        direction_id: row.direction_id || "",
-        pool_id: row.default_pool || "",
-        enabled: true,
-        priority: 10,
-      },
-    ];
-    await saveConfig({ ...config, rules: nextRules }, t("settings-routing.toast_saved"));
-  };
-
-  const addOverrideRule = async () => {
-    const pattern = rulePattern.trim();
-    if (!pattern || !canWrite) return;
-    const priority = Number.parseInt(rulePriority, 10);
-    const nextRules: SessionRouteRule[] = [
-      ...(config.rules ?? []),
-      {
-        machine_id: ruleMachine || "*",
-        pattern,
-        direction_id: ruleTarget,
-        pool_id: rulePool || "",
-        enabled: true,
-        priority: Number.isFinite(priority) ? priority : 0,
-      },
-    ];
-    await saveConfig({ ...config, rules: nextRules }, t("settings-routing.toast_saved"));
-    setRulePattern("");
-  };
-
   // Live session counts per project / general master / assistant
   const sessionCounts = useMemo(() => {
     const byProject: Record<string, number> = {};
     const byDirection: Record<string, number> = {};
-    const directMain = { count: 0 };
+    let directMain = 0;
     const ccByAssistant: Record<string, number> = {};
     let generalCount = 0;
     for (const s of sessions) {
       if (s.project_id) byProject[s.project_id] = (byProject[s.project_id] ?? 0) + 1;
       if (s.direction_id) byDirection[s.direction_id] = (byDirection[s.direction_id] ?? 0) + 1;
       if (s.is_general_master) generalCount++;
-      if (!s.direction_id) directMain.count++;
+      if (!s.direction_id) directMain++;
       for (const rt of s.report_to ?? []) {
         ccByAssistant[rt] = (ccByAssistant[rt] ?? 0) + 1;
       }
     }
-    return { byProject, byDirection, directMain: directMain.count, ccByAssistant, generalCount };
+    return { byProject, byDirection, directMain, ccByAssistant, generalCount };
   }, [sessions]);
-
-  const assistantName = useCallback(
-    (id: string) => assistants.find((a) => a.id === id)?.name ?? id.slice(0, 8),
-    [assistants],
-  );
 
   const filteredSessions = useMemo(() => {
     const q = sessionQuery.trim().toLowerCase();
@@ -780,7 +668,12 @@ export function SessionRoutingSettings({ manager }: { manager?: string }) {
     });
   }, [sessions, sessionFilter, sessionQuery]);
 
-  const readyMastersCount = projects.filter((p) => p.master_status === "ready").length + (generalMaster.status === "ready" ? 1 : 0);
+  const readyMastersCount =
+    projects.filter((p) => p.manager?.state === "running" || (!p.manager && p.master_status === "ready")).length +
+    (generalMaster.status === "ready" ? 1 : 0);
+
+  const projectsRoute = { name: "projects" as const };
+  const rulesPathHref = `${BASE}/projects/rules`;
 
   if (loading) {
     return (
@@ -792,9 +685,9 @@ export function SessionRoutingSettings({ manager }: { manager?: string }) {
 
   return (
     <div className="space-y-5" data-testid="session-routing-studio">
-      {/* ── Top Studio Header ───────────────────────────────────────────── */}
+      {/* ── Top Header ──────────────────────────────────────────────────── */}
       <section className="rounded-card bg-surface p-4 shadow-card sm:p-5">
-        <div className="flex flex-wrap items-start justify-between gap-4">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
               <h1 className="text-[16px] font-semibold text-ink">{t("settings-routing.title")}</h1>
@@ -802,7 +695,7 @@ export function SessionRoutingSettings({ manager }: { manager?: string }) {
                 {config.enabled ? t("settings-routing.status_on") : t("settings-routing.status_off")}
               </Pill>
               {anyStarting && (
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-accent/10 px-2.5 py-0.5 text-[11px] font-medium text-accent">
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-accent-tint px-2.5 py-0.5 text-[11px] font-medium text-accent-ink">
                   <Spinner size={11} />
                   {t("settings-routing.master_starting")}
                 </span>
@@ -821,14 +714,14 @@ export function SessionRoutingSettings({ manager }: { manager?: string }) {
           </div>
         </div>
 
-        {/* Metrics & Sub-tab navigation */}
+        {/* Sub-tab navigation */}
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-3.5">
           <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label={t("settings-routing.title")}>
             {(
               [
-                { id: "topology", label: t("settings-routing.tab_topology"), count: projects.length },
+                { id: "overview", label: t("settings-routing.tab_overview"), count: projects.length },
                 { id: "routines", label: t("settings-routing.tab_routines"), count: routines.length },
-                { id: "rules", label: t("settings-routing.tab_rules"), count: (config.rules ?? []).length },
+                { id: "triage", label: t("settings-routing.tab_triage"), count: null },
                 { id: "sessions", label: t("settings-routing.tab_sessions"), count: sessions.length },
               ] as const
             ).map((item) => {
@@ -841,19 +734,21 @@ export function SessionRoutingSettings({ manager }: { manager?: string }) {
                   aria-selected={active}
                   onClick={() => setTab(item.id)}
                   className={cx(
-                    "inline-flex items-center gap-1.5 rounded-control px-3 py-1.5 text-[12.5px] font-medium transition-colors",
+                    "touch-hit inline-flex items-center gap-1.5 whitespace-nowrap rounded-control px-3 py-1.5 text-[12.5px] font-medium transition-colors",
                     active ? "bg-accent text-white shadow-sm" : "bg-field text-ink-2 hover:bg-hover hover:text-ink",
                   )}
                 >
                   <span>{item.label}</span>
-                  <span
-                    className={cx(
-                      "rounded-full px-1.5 py-0.2 text-[10.5px] tabular-nums",
-                      active ? "bg-white/20 text-white" : "bg-surface text-ink-3",
-                    )}
-                  >
-                    {item.count}
-                  </span>
+                  {item.count !== null && (
+                    <span
+                      className={cx(
+                        "rounded-full px-1.5 text-[10.5px] tabular-nums",
+                        active ? "bg-white/20 text-white" : "bg-surface text-ink-3",
+                      )}
+                    >
+                      {item.count}
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -874,495 +769,102 @@ export function SessionRoutingSettings({ manager }: { manager?: string }) {
           </div>
         )}
         {error && (
-          <div role="alert" className="mt-3 rounded-control bg-red/10 px-3 py-2 text-[12px] text-red">
+          <div role="alert" className="mt-3 rounded-control bg-red-tint px-3 py-2 text-[12px] text-red">
             {error}
           </div>
         )}
       </section>
 
-      {/* ── TAB 1: Projects & Topology ──────────────────────────────────── */}
-      {tab === "topology" && (
+      {/* ── TAB 1: Overview (Compact Project Links + General Manager + Assistants) ── */}
+      {tab === "overview" && (
         <div className="space-y-5">
-          {/* Magpie-style 3-stage visual pipeline (horizontal on lg+, stacked vertically on narrow screens) */}
-          <section className="rounded-card bg-surface p-4 shadow-card">
-            <div className="mb-3 text-[12px] font-medium text-ink-3">{t("settings-routing.flow_title")}</div>
-            <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
-              <div className="rounded-control border border-line bg-field/60 p-3">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[12.5px] font-semibold text-ink">{t("settings-routing.flow_stage_in")}</span>
-                  <Pill tone="accent">{t("settings-routing.stat_sessions", { count: sessions.length })}</Pill>
-                </div>
-                <p className="mt-1 text-[11.5px] leading-relaxed text-ink-3">{t("settings-routing.flow_stage_in_desc")}</p>
-                <div className="mt-2 flex flex-wrap gap-1.5 text-[11px] text-ink-2">
-                  <span className="rounded bg-surface px-2 py-0.5">{t("settings-routing.stat_routines", { count: routines.length })}</span>
-                  <span className="rounded bg-surface px-2 py-0.5">
-                    {config.triage_pool_id ? `API: ${config.triage_pool_id}` : t("settings-routing.triage_pool_default")}
-                  </span>
-                </div>
-              </div>
-
-              <div className="rounded-control border border-accent/35 bg-accent/5 p-3">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[12.5px] font-semibold text-ink">{t("settings-routing.flow_stage_mid")}</span>
-                  <Pill tone={readyMastersCount > 0 ? "green" : undefined}>
-                    {t("settings-routing.stat_projects", { count: projects.length })}
-                  </Pill>
-                </div>
-                <p className="mt-1 text-[11.5px] leading-relaxed text-ink-3">{t("settings-routing.flow_stage_mid_desc")}</p>
-                <div className="mt-2 flex flex-wrap gap-1.5 text-[11px] text-ink-2">
-                  <span className="rounded bg-surface px-2 py-0.5">{t("settings-routing.stat_masters", { count: readyMastersCount })}</span>
-                  <span className="rounded bg-surface px-2 py-0.5">
-                    {generalMaster.status === "ready" ? t("settings-routing.stat_general_ready") : t("settings-routing.stat_general_unset")}
-                  </span>
-                </div>
-              </div>
-
-              <div className="rounded-control border border-line bg-field/60 p-3">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[12.5px] font-semibold text-ink">{t("settings-routing.flow_stage_out")}</span>
-                  <Pill>{t("settings-routing.stat_assistants", { count: assistants.length })}</Pill>
-                </div>
-                <p className="mt-1 text-[11.5px] leading-relaxed text-ink-3">{t("settings-routing.flow_stage_out_desc")}</p>
-                <div className="mt-2 flex flex-wrap gap-1.5 text-[11px] text-ink-2">
-                  {assistants.slice(0, 4).map((a) => (
-                    <span key={a.id} className="max-w-[140px] truncate rounded bg-surface px-2 py-0.5">
-                      {a.is_main ? `${a.name} (${t("settings-routing.main_badge")})` : a.name}
-                    </span>
-                  ))}
-                </div>
-              </div>
-            </div>
-          </section>
-
-          {/* Projects Section */}
-          <section className="space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-3 px-1">
+          {/* Compact Projects List (read-only links to Project pages) */}
+          <section className="space-y-2.5" data-testid="routing-projects-list">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-1">
               <div className="min-w-0">
                 <h2 className="text-[14px] font-semibold text-ink">{t("settings-routing.projects_section_title")}</h2>
                 <p className="mt-0.5 text-[12px] text-ink-3">{t("settings-routing.projects_section_hint")}</p>
               </div>
-              {canWrite && (
-                <Button size="sm" tone="accent" onClick={() => setCreateOpen((v) => !v)}>
-                  {createOpen ? t("settings-routing.cancel") : `+ ${t("settings-routing.new_project")}`}
-                </Button>
-              )}
+              <a
+                href={href(projectsRoute)}
+                onClick={(e) => onLinkClick(e, projectsRoute)}
+                data-testid="manage-projects-link"
+                className="touch-hit inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-control bg-surface px-3 text-[12.5px] font-medium text-accent-ink shadow-btn transition-colors hover:bg-hover"
+              >
+                <span>{t("settings-routing.manage_projects")}</span>
+                <Icon name="arrowUpRight" size={13} />
+              </a>
             </div>
 
-            {/* Inline Create Project Card (instant save + async background master launch) */}
-            {createOpen && canWrite && (
-              <div className="rounded-card border border-accent/40 bg-surface p-4 shadow-card sm:p-5" data-testid="create-project-form">
-                <div className="mb-3 text-[13.5px] font-semibold text-ink">{t("settings-routing.new_project_title")}</div>
-                <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
-                  <div>
-                    <label className="mb-1 block text-[11.5px] font-medium text-ink-2">{t("settings-routing.project_name")}</label>
-                    <input
-                      type="text"
-                      value={newName}
-                      onChange={(e) => setNewName(e.target.value)}
-                      placeholder={t("settings-routing.project_name_placeholder")}
-                      className={settingsInputClass}
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-[11.5px] font-medium text-ink-2">{t("settings-routing.project_pool")}</label>
-                    <select
-                      value={newPool}
-                      onChange={(e) => setNewPool(e.target.value)}
-                      className={settingsInputClass}
-                    >
-                      <option value="">{t("settings-routing.pool_inherit")}</option>
-                      {nodePools.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.name} ({p.id})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="md:col-span-2">
-                    <label className="mb-1 block text-[11.5px] font-medium text-ink-2">{t("settings-routing.project_desc")}</label>
-                    <input
-                      type="text"
-                      value={newDesc}
-                      onChange={(e) => setNewDesc(e.target.value)}
-                      placeholder={t("settings-routing.project_desc_placeholder")}
-                      className={settingsInputClass}
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-[11.5px] font-medium text-ink-2">{t("settings-routing.project_folders")}</label>
-                    <textarea
-                      rows={3}
-                      value={newFolders}
-                      onChange={(e) => setNewFolders(e.target.value)}
-                      placeholder={t("settings-routing.project_folders_placeholder")}
-                      className="w-full rounded-control bg-field px-2.5 py-2 font-mono text-[12px] text-ink shadow-inset-field outline-none placeholder:text-ink-3 focus:shadow-[inset_0_0_0_1px_var(--accent)]"
-                    />
-                  </div>
-                  <div className="space-y-3">
-                    <div>
-                      <label className="mb-1 block text-[11.5px] font-medium text-ink-2">{t("settings-routing.project_machine")}</label>
-                      <select
-                        value={newMachine}
-                        onChange={(e) => setNewMachine(e.target.value)}
-                        className={settingsInputClass}
-                      >
-                        <option value="*">{t("settings-routing.all_machines")}</option>
-                        {machines.map((m) => (
-                          <option key={m.id} value={m.id}>
-                            {m.name || m.id}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div>
-                      <label className="mb-1 block text-[11.5px] font-medium text-ink-2">{t("settings-routing.project_bind_existing")}</label>
-                      <select
-                        value={newMasterMode}
-                        onChange={(e) => setNewMasterMode(e.target.value)}
-                        className={settingsInputClass}
-                      >
-                        <option value="auto">{t("settings-routing.project_master_auto")}</option>
-                        <option value="none">{t("settings-routing.project_master_none")}</option>
-                        {candidates.map((c) => (
-                          <option key={c.id} value={c.id}>
-                            {c.title}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  </div>
-                  {assistants.length > 0 && (
-                    <div className="md:col-span-2 grid grid-cols-1 gap-3 md:grid-cols-2">
-                      <div>
-                        <div className="mb-1.5 text-[11.5px] font-medium text-ink-2">{t("settings-routing.project_escalations")}</div>
-                        <div className="flex flex-wrap gap-1.5">
-                          {assistants.map((a) => {
-                            const on = newEsc.includes(a.id);
-                            return (
-                              <button
-                                key={a.id}
-                                type="button"
-                                onClick={() => setNewEsc((prev) => toggleID(prev, a.id))}
-                                className={cx(
-                                  "rounded-full border px-2.5 py-1 text-[11.5px] transition-colors",
-                                  on ? "border-accent bg-accent/15 text-accent font-medium" : "border-line bg-field text-ink-2 hover:bg-hover",
-                                )}
-                              >
-                                {a.name}
-                                {a.is_main ? ` · ${t("settings-routing.main_badge")}` : ""}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                      <div>
-                        <div className="mb-1.5 text-[11.5px] font-medium text-ink-2">{t("settings-routing.project_report_to")}</div>
-                        <div className="flex flex-wrap gap-1.5">
-                          {assistants.map((a) => {
-                            const on = newCC.includes(a.id);
-                            return (
-                              <button
-                                key={a.id}
-                                type="button"
-                                onClick={() => setNewCC((prev) => toggleID(prev, a.id))}
-                                className={cx(
-                                  "rounded-full border px-2.5 py-1 text-[11.5px] transition-colors",
-                                  on ? "border-accent bg-accent/15 text-accent font-medium" : "border-line bg-field text-ink-2 hover:bg-hover",
-                                )}
-                              >
-                                {a.name}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    </div>
-                  )}
-                </div>
-                <div className="mt-4 flex flex-wrap items-center justify-end gap-2 border-t border-line pt-3">
-                  <Button size="sm" tone="quiet" onClick={() => setCreateOpen(false)} disabled={creating}>
-                    {t("settings-routing.cancel")}
-                  </Button>
-                  <Button size="sm" tone="accent" busy={creating} disabled={!newName.trim() || creating} onClick={() => void createProject()}>
-                    {creating ? t("settings-routing.creating") : t("settings-routing.create_project_btn")}
-                  </Button>
-                </div>
-              </div>
-            )}
-
-            {/* Project Cards Grid (spacious 1-col / 2-col responsive) */}
-            {projects.length === 0 ? (
-              <div className="rounded-card border border-dashed border-line bg-surface p-6 text-center text-[12.5px] text-ink-3 shadow-card">
-                {t("settings-routing.projects_empty")}
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                {projects.map((proj) => {
-                  const sCount = Math.max(
-                    proj.session_count,
-                    sessionCounts.byProject[proj.id] ?? 0,
-                    proj.master_id ? (sessionCounts.byDirection[proj.master_id] ?? 0) : 0,
-                  );
-                  const folderDraft = folderDrafts[proj.id] ?? "";
-                  return (
-                    <article
-                      key={proj.id}
-                      data-testid={`project-card-${proj.id}`}
-                      className="flex flex-col justify-between rounded-card border border-line bg-surface p-4 shadow-card"
-                    >
-                      <div className="space-y-3">
-                        {/* Card header */}
-                        <div className="flex items-start justify-between gap-2">
+            <div className="overflow-hidden rounded-card bg-surface shadow-card">
+              {projects.length === 0 ? (
+                <div className="px-4 py-4 text-[12.5px] text-ink-3">{t("settings-routing.projects_empty")}</div>
+              ) : (
+                <div className="divide-y divide-line">
+                  {projects.map((proj) => {
+                    const slug = projectRouteId(proj);
+                    const linkSlug = projectLinkSlug(proj);
+                    const to = linkSlug ? { name: "projects" as const, id: linkSlug } : null;
+                    const badge = projectManagerBadge(proj);
+                    const managerName = proj.manager?.name || proj.master_name;
+                    const sCount = Math.max(
+                      proj.session_count,
+                      sessionCounts.byProject[slug] ?? 0,
+                      proj.master_id ? (sessionCounts.byDirection[proj.master_id] ?? 0) : 0,
+                    );
+                    const content = (
+                      <>
+                        <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                          <Icon name="folder" size={15} className="shrink-0 text-accent-ink" />
                           <div className="min-w-0 flex-1">
                             <div className="flex flex-wrap items-center gap-2">
-                              <h3 className="truncate text-[14px] font-semibold text-ink">{proj.name}</h3>
-                              <Pill
-                                tone={
-                                  proj.master_status === "ready"
-                                    ? "green"
-                                    : proj.master_status === "starting"
-                                      ? "accent"
-                                      : proj.master_status === "error"
-                                        ? "red"
-                                        : "orange"
-                                }
-                              >
-                                {proj.master_status === "ready"
-                                  ? t("settings-routing.master_ready")
-                                  : proj.master_status === "starting"
-                                    ? t("settings-routing.master_starting")
-                                    : proj.master_status === "error"
-                                      ? t("settings-routing.master_error")
-                                      : t("settings-routing.master_unassigned")}
-                              </Pill>
+                              <span className="truncate text-[13.5px] font-medium text-ink">{proj.name}</span>
+                              <Pill tone={badge.tone}>{badge.label}</Pill>
                             </div>
-                            {proj.description && (
-                              <p className="mt-1 line-clamp-2 text-[12px] leading-relaxed text-ink-3">{proj.description}</p>
+                            {managerName && managerName !== proj.name && (
+                              <div className="mt-0.5 truncate text-[12px] text-ink-3">{managerName}</div>
                             )}
                           </div>
-                          {canWrite && (
-                            <div className="flex shrink-0 items-center gap-2">
-                              <Switch
-                                on={proj.enabled}
-                                disabled={saving}
-                                onChange={(v) => void updateProject(proj, (p) => ({ ...p, enabled: v }))}
-                                label={proj.name}
-                              />
-                              <button
-                                type="button"
-                                title={t("settings-routing.delete_project")}
-                                onClick={() => void deleteProject(proj)}
-                                className="rounded-control p-1 text-ink-3 hover:bg-hover hover:text-red"
-                              >
-                                <Icon name="x" size={14} />
-                              </button>
-                            </div>
-                          )}
                         </div>
-
-                        {/* Master conversation status & actions */}
-                        <div className="rounded-control bg-field/80 p-2.5">
-                          {proj.master_status === "ready" && proj.master_id ? (
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <div className="min-w-0 flex-1">
-                                <div className="truncate text-[12.5px] font-medium text-ink">
-                                  {proj.master_name || proj.name}
-                                </div>
-                                <div className="truncate font-mono text-[11px] text-ink-3">{proj.master_id.slice(0, 14)}</div>
-                              </div>
-                              <div className="flex shrink-0 items-center gap-1.5">
-                                <Button size="sm" tone="quiet" onClick={() => openChat(proj.master_id, proj.master_machine_id)}>
-                                  {t("settings-routing.open_chat")}
-                                </Button>
-                                {canWrite && (
-                                  <Button size="sm" tone="quiet" disabled={saving} onClick={() => void retireMaster(proj.master_id!)}>
-                                    {t("settings-routing.retire_master")}
-                                  </Button>
-                                )}
-                              </div>
-                            </div>
-                          ) : proj.master_status === "starting" ? (
-                            <div className="flex items-start gap-2 text-[12px] text-accent">
-                              <span className="mt-0.5 shrink-0"><Spinner size={14} /></span>
-                              <div>
-                                <div className="font-medium">{t("settings-routing.master_starting")}</div>
-                                <div className="mt-0.5 text-[11.5px] text-ink-3">{t("settings-routing.master_starting_hint")}</div>
-                              </div>
-                            </div>
-                          ) : (
-                            <div className="space-y-2">
-                              {proj.master_status === "error" && proj.master_error && (
-                                <div className="text-[11.5px] text-red">{proj.master_error}</div>
-                              )}
-                              {canWrite && (
-                                <div className="flex flex-wrap items-center gap-2">
-                                  <Button size="sm" tone="accent" disabled={saving} onClick={() => void startOrBindProjectMaster(proj)}>
-                                    {proj.master_status === "error"
-                                      ? t("settings-routing.retry_start")
-                                      : t("settings-routing.start_master_now")}
-                                  </Button>
-                                  {candidates.length > 0 && (
-                                    <select
-                                      value=""
-                                      disabled={saving}
-                                      onChange={(e) => {
-                                        if (e.target.value) void startOrBindProjectMaster(proj, e.target.value);
-                                      }}
-                                      className={cx(settingsInputClass, "w-auto max-w-[220px] flex-1")}
-                                    >
-                                      <option value="">{t("settings-routing.bind_candidate")}</option>
-                                      {candidates.map((c) => (
-                                        <option key={c.id} value={c.id}>
-                                          {c.title}
-                                        </option>
-                                      ))}
-                                    </select>
-                                  )}
-                                </div>
-                              )}
-                            </div>
-                          )}
-                        </div>
-
-                        {/* Folders list + inline add */}
-                        <div>
-                          <div className="mb-1.5 text-[11.5px] font-medium text-ink-2">{t("settings-routing.folders_label")}</div>
-                          <div className="flex flex-wrap gap-1.5">
-                            {(proj.folders ?? []).length === 0 ? (
-                              <span className="text-[11.5px] text-ink-3">{t("settings-routing.folders_empty")}</span>
-                            ) : (
-                              (proj.folders ?? []).map((folder) => (
-                                <span
-                                  key={folder}
-                                  className="inline-flex max-w-full items-center gap-1 rounded-control bg-field px-2 py-0.5 font-mono text-[11.5px] text-ink"
-                                >
-                                  <span className="truncate">{folder}</span>
-                                  {canWrite && (
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        void updateProject(proj, (p) => ({
-                                          ...p,
-                                          folders: (p.folders ?? []).filter((f) => f !== folder),
-                                        }))
-                                      }
-                                      className="text-ink-3 hover:text-red"
-                                      aria-label={`remove ${folder}`}
-                                    >
-                                      ×
-                                    </button>
-                                  )}
-                                </span>
-                              ))
-                            )}
-                          </div>
-                          {canWrite && (
-                            <div className="mt-2 flex gap-1.5">
-                              <input
-                                type="text"
-                                value={folderDraft}
-                                onChange={(e) => setFolderDrafts((prev) => ({ ...prev, [proj.id]: e.target.value }))}
-                                onKeyDown={(e) => {
-                                  if (e.key === "Enter" && folderDraft.trim()) {
-                                    e.preventDefault();
-                                    const nextF = folderDraft.trim();
-                                    setFolderDrafts((prev) => ({ ...prev, [proj.id]: "" }));
-                                    void updateProject(proj, (p) => ({
-                                      ...p,
-                                      folders: (p.folders ?? []).includes(nextF) ? p.folders : [...(p.folders ?? []), nextF],
-                                    }));
-                                  }
-                                }}
-                                placeholder={t("settings-routing.add_folder_placeholder")}
-                                className={cx(settingsInputClass, "h-7 flex-1 font-mono text-[11.5px]")}
-                              />
-                              <Button
-                                size="sm"
-                                tone="quiet"
-                                disabled={!folderDraft.trim() || saving}
-                                onClick={() => {
-                                  const nextF = folderDraft.trim();
-                                  if (!nextF) return;
-                                  setFolderDrafts((prev) => ({ ...prev, [proj.id]: "" }));
-                                  void updateProject(proj, (p) => ({
-                                    ...p,
-                                    folders: (p.folders ?? []).includes(nextF) ? p.folders : [...(p.folders ?? []), nextF],
-                                  }));
-                                }}
-                              >
-                                {t("settings-routing.add_folder_btn")}
-                              </Button>
-                            </div>
-                          )}
-                        </div>
-
-                        {/* Node Pool & Escalation Assistants */}
-                        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                          <div>
-                            <div className="mb-1 text-[11px] font-medium text-ink-3">{t("settings-routing.project_pool")}</div>
-                            <select
-                              value={proj.default_pool_id ?? ""}
-                              disabled={!canWrite || saving}
-                              onChange={(e) => void updateProject(proj, (p) => ({ ...p, default_pool_id: e.target.value }))}
-                              className={cx(settingsInputClass, "h-7 text-[12px]")}
-                            >
-                              <option value="">{t("settings-routing.pool_inherit")}</option>
-                              {nodePools.map((p) => (
-                                <option key={p.id} value={p.id}>
-                                  {p.name}
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-                          <div>
-                            <div className="mb-1 text-[11px] font-medium text-ink-3">{t("settings-routing.escalates_to")}</div>
-                            <div className="flex flex-wrap gap-1">
-                              {assistants.map((a) => {
-                                const activeList = proj.effective_escalations ?? proj.escalation_targets ?? [];
-                                const on = activeList.includes(a.id);
-                                return (
-                                  <button
-                                    key={a.id}
-                                    type="button"
-                                    disabled={!canWrite || saving}
-                                    onClick={() =>
-                                      void updateProject(proj, (p) => ({
-                                        ...p,
-                                        escalation_targets: toggleID(p.escalation_targets?.length ? p.escalation_targets : activeList, a.id),
-                                      }))
-                                    }
-                                    className={cx(
-                                      "max-w-[140px] truncate rounded-full border px-2 py-0.5 text-[11px] transition-colors",
-                                      on ? "border-accent bg-accent/15 text-accent font-medium" : "border-line bg-field text-ink-3 hover:bg-hover",
-                                    )}
-                                  >
-                                    {a.name}
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-
-                      {/* Card footer stats */}
-                      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-2.5 text-[11.5px] text-ink-3">
-                        <span>{t("settings-routing.project_counts", { sessions: sCount, routines: proj.routine_count })}</span>
-                        {(proj.report_to ?? []).length > 0 && (
-                          <span className="truncate">
-                            {t("settings-routing.cc_to")}: {(proj.report_to ?? []).map(assistantName).join(", ")}
+                        <div className="flex shrink-0 items-center gap-2 text-[12px] tabular-nums text-ink-3">
+                          <span>
+                            {t("settings-routing.project_counts", { sessions: sCount, routines: proj.routine_count })}
                           </span>
-                        )}
+                          {to && <Icon name="chevronRight" size={14} className="text-ink-3" />}
+                        </div>
+                      </>
+                    );
+                    return to ? (
+                      <a
+                        key={slug}
+                        href={href(to)}
+                        onClick={(e) => onLinkClick(e, to)}
+                        data-testid={`routing-project-row-${slug}`}
+                        className="touch-hit flex min-h-12 flex-wrap items-center justify-between gap-3 px-4 py-2.5 transition-colors hover:bg-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
+                      >
+                        {content}
+                      </a>
+                    ) : (
+                      <div
+                        key={slug}
+                        data-testid={`routing-project-row-${slug}`}
+                        className="flex min-h-12 flex-wrap items-center justify-between gap-3 px-4 py-2.5"
+                      >
+                        {content}
                       </div>
-                    </article>
-                  );
-                })}
-              </div>
-            )}
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           </section>
 
-          {/* Dedicated General / Unassigned Master Card */}
-          <section className="rounded-card border border-dashed border-accent/45 bg-surface p-4 shadow-card sm:p-5" data-testid="general-master-card">
+          {/* General / Unsorted Manager Card */}
+          <section
+            data-settings-group="routing-general"
+            data-testid="general-master-card"
+            className="rounded-card bg-surface p-4 shadow-card sm:p-5"
+          >
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2">
@@ -1389,7 +891,7 @@ export function SessionRoutingSettings({ manager }: { manager?: string }) {
                 </div>
                 <p className="mt-1 text-[12px] leading-relaxed text-ink-3">{t("settings-routing.general_subtitle")}</p>
               </div>
-              <div className="text-[12px] text-ink-3">
+              <div className="text-[12px] tabular-nums text-ink-3">
                 {t("settings-routing.project_counts", {
                   sessions: sessionCounts.generalCount,
                   routines: generalMaster.routine_count,
@@ -1398,11 +900,13 @@ export function SessionRoutingSettings({ manager }: { manager?: string }) {
             </div>
 
             <div className="mt-3.5 grid grid-cols-1 gap-3 lg:grid-cols-2">
-              <div className="rounded-control bg-field/70 p-3">
+              <div className="rounded-control bg-inset p-3 shadow-hairline">
                 {generalMaster.status === "ready" && generalMaster.id ? (
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="min-w-0">
-                      <div className="truncate text-[13px] font-medium text-ink">{generalMaster.name || generalMaster.id}</div>
+                      <div className="truncate text-[13px] font-medium text-ink">
+                        {generalMaster.name || generalMaster.id}
+                      </div>
                       <div className="font-mono text-[11px] text-ink-3">{generalMaster.id.slice(0, 16)}</div>
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5">
@@ -1414,7 +918,9 @@ export function SessionRoutingSettings({ manager }: { manager?: string }) {
                           size="sm"
                           tone="quiet"
                           disabled={saving}
-                          onClick={() => void saveConfig({ ...config, general_master_id: "" }, t("settings-routing.toast_saved"))}
+                          onClick={() =>
+                            void saveConfig({ ...config, general_master_id: "" }, t("settings-routing.toast_saved"))
+                          }
                         >
                           {t("settings-routing.general_clear")}
                         </Button>
@@ -1422,7 +928,7 @@ export function SessionRoutingSettings({ manager }: { manager?: string }) {
                     </div>
                   </div>
                 ) : generalMaster.status === "starting" ? (
-                  <div className="flex items-center gap-2 text-[12px] text-accent">
+                  <div className="flex items-center gap-2 text-[12px] text-accent-ink">
                     <Spinner size={14} />
                     <span>{t("settings-routing.master_starting_hint")}</span>
                   </div>
@@ -1432,7 +938,12 @@ export function SessionRoutingSettings({ manager }: { manager?: string }) {
                     {generalMaster.error && <div className="text-[11.5px] text-red">{generalMaster.error}</div>}
                     {canWrite && (
                       <div className="flex flex-wrap items-center gap-2">
-                        <Button size="sm" tone="accent" disabled={saving} onClick={() => void startOrBindGeneralMaster()}>
+                        <Button
+                          size="sm"
+                          tone="accent"
+                          disabled={saving}
+                          onClick={() => void startOrBindGeneralMaster()}
+                        >
                           {t("settings-routing.general_start_btn")}
                         </Button>
                         {(leaders.length > 0 || candidates.length > 0) && (
@@ -1463,7 +974,7 @@ export function SessionRoutingSettings({ manager }: { manager?: string }) {
                 )}
               </div>
 
-              <div className="rounded-control bg-field/70 p-3">
+              <div className="rounded-control bg-inset p-3 shadow-hairline">
                 <div className="mb-1.5 text-[11.5px] font-medium text-ink-2">{t("settings-routing.escalates_to")}</div>
                 <div className="flex flex-wrap gap-1.5">
                   {assistants.map((a) => {
@@ -1487,12 +998,16 @@ export function SessionRoutingSettings({ manager }: { manager?: string }) {
                           )
                         }
                         className={cx(
-                          "rounded-full border px-2.5 py-1 text-[11.5px] transition-colors",
-                          on ? "border-accent bg-accent/15 text-accent font-medium" : "border-line bg-surface text-ink-2 hover:bg-hover",
+                          "touch-hit rounded-full px-2.5 py-1 text-[11.5px] transition-colors",
+                          on
+                            ? "bg-accent-tint font-medium text-accent-ink shadow-hairline"
+                            : "bg-surface text-ink-2 shadow-hairline hover:bg-hover",
                         )}
                       >
                         {a.name}
-                        {a.is_main ? ` · ${t("settings-routing.main_badge")}` : ""}
+                        {a.is_main && a.name !== t("settings-routing.main_badge")
+                          ? ` · ${t("settings-routing.main_badge")}`
+                          : ""}
                       </button>
                     );
                   })}
@@ -1501,7 +1016,7 @@ export function SessionRoutingSettings({ manager }: { manager?: string }) {
             </div>
           </section>
 
-          {/* Assistants & Escalation Layer (Strictly human Assistants only, ZERO routines!) */}
+          {/* Assistants & Escalation Layer (read-only summary) */}
           <section className="rounded-card bg-surface p-4 shadow-card">
             <div className="mb-3">
               <h2 className="text-[13.5px] font-semibold text-ink">{t("settings-routing.assistants_title")}</h2>
@@ -1513,14 +1028,18 @@ export function SessionRoutingSettings({ manager }: { manager?: string }) {
                   projects.filter((p) => (p.effective_escalations ?? []).includes(a.id)).length +
                   (generalMaster.status === "ready" && (generalMaster.escalation_targets ?? []).includes(a.id) ? 1 : 0);
                 return (
-                  <div key={a.id} className="rounded-control border border-line bg-field/60 p-3">
+                  <div key={a.id} className="rounded-control bg-inset p-3 shadow-hairline">
                     <div className="flex items-center justify-between gap-2">
                       <div className="min-w-0 flex-1 truncate text-[13px] font-medium text-ink">{a.name}</div>
                       {a.is_main && <Pill tone="accent">{t("settings-routing.main_badge")}</Pill>}
                     </div>
                     <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px] text-ink-3">
-                      {a.is_main && <span>{t("settings-routing.assistant_direct", { count: sessionCounts.directMain })}</span>}
-                      <span>·</span>
+                      {a.is_main && (
+                        <>
+                          <span>{t("settings-routing.assistant_direct", { count: sessionCounts.directMain })}</span>
+                          <span>·</span>
+                        </>
+                      )}
                       <span>{t("settings-routing.assistant_cc", { count: sessionCounts.ccByAssistant[a.id] ?? 0 })}</span>
                       <span>·</span>
                       <span>{t("settings-routing.assistant_esc", { count: escFromCount })}</span>
@@ -1540,7 +1059,11 @@ export function SessionRoutingSettings({ manager }: { manager?: string }) {
 
       {/* ── TAB 2: Routine Ownership ────────────────────────────────────── */}
       {tab === "routines" && (
-        <section className="rounded-card bg-surface shadow-card" data-testid="routines-ownership-panel">
+        <section
+          data-settings-group="routing-routines"
+          data-testid="routines-ownership-panel"
+          className="rounded-card bg-surface shadow-card"
+        >
           <div className="border-b border-line px-4 py-3.5 sm:px-5">
             <h2 className="text-[14px] font-semibold text-ink">{t("settings-routing.routines_title")}</h2>
             <p className="mt-0.5 text-[12px] text-ink-3">{t("settings-routing.routines_hint")}</p>
@@ -1550,11 +1073,16 @@ export function SessionRoutingSettings({ manager }: { manager?: string }) {
           ) : (
             <div className="divide-y divide-line">
               {routines.map((rt) => (
-                <div key={`${rt.kind}:${rt.id}`} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-5">
+                <div
+                  key={`${rt.kind}:${rt.id}`}
+                  className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-5"
+                >
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <Pill tone={rt.kind === "task" ? "accent" : undefined}>
-                        {rt.kind === "task" ? t("settings-routing.routine_kind_task") : t("settings-routing.routine_kind_run")}
+                        {rt.kind === "task"
+                          ? t("settings-routing.routine_kind_task")
+                          : t("settings-routing.routine_kind_run")}
                       </Pill>
                       <span className="truncate text-[13px] font-medium text-ink">{rt.title}</span>
                       {rt.schedule && <span className="text-[11.5px] text-ink-3">{rt.schedule}</span>}
@@ -1576,11 +1104,14 @@ export function SessionRoutingSettings({ manager }: { manager?: string }) {
                     >
                       <option value="">{t("settings-routing.routine_assign_auto")}</option>
                       <option value="general">{t("settings-routing.routine_assign_general")}</option>
-                      {projects.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {t("settings-routing.routine_assign_project", { name: p.name })}
-                        </option>
-                      ))}
+                      {projects.map((p) => {
+                        const slug = projectRouteId(p);
+                        return (
+                          <option key={slug} value={slug}>
+                            {t("settings-routing.routine_assign_project", { name: p.name })}
+                          </option>
+                        );
+                      })}
                     </select>
                     {rt.session_id && (
                       <Button size="sm" tone="quiet" onClick={() => openChat(rt.session_id, rt.machine_id)}>
@@ -1595,11 +1126,19 @@ export function SessionRoutingSettings({ manager }: { manager?: string }) {
         </section>
       )}
 
-      {/* ── TAB 3: Rules & Model Triage ─────────────────────────────────── */}
-      {tab === "rules" && (
+      {/* ── TAB 3: Model Triage ─────────────────────────────────────────── */}
+      {tab === "triage" && (
         <div className="space-y-5">
-          <Group title={t("settings-routing.triage_title")} footer={t("settings-routing.triage_hint")} anchor="routing-triage">
-            <Row label={t("settings-routing.hide_from_main")} hint={t("settings-routing.hide_from_main_hint")} wrapHint>
+          <Group
+            title={t("settings-routing.triage_title")}
+            footer={t("settings-routing.triage_hint")}
+            anchor="routing-triage"
+          >
+            <Row
+              label={t("settings-routing.hide_from_main")}
+              hint={t("settings-routing.hide_from_main_hint")}
+              wrapHint
+            >
               <Switch
                 on={config.hide_routed_from_main}
                 disabled={!canWrite || saving}
@@ -1627,7 +1166,9 @@ export function SessionRoutingSettings({ manager }: { manager?: string }) {
               <select
                 value={config.triage_pool_id ?? ""}
                 disabled={!canWrite || saving}
-                onChange={(e) => void saveConfig({ ...config, triage_pool_id: e.target.value }, t("settings-routing.toast_saved"))}
+                onChange={(e) =>
+                  void saveConfig({ ...config, triage_pool_id: e.target.value }, t("settings-routing.toast_saved"))
+                }
                 className={cx(settingsInputClass, "w-auto max-w-[260px]")}
               >
                 <option value="">{t("settings-routing.triage_pool_default")}</option>
@@ -1650,10 +1191,22 @@ export function SessionRoutingSettings({ manager }: { manager?: string }) {
               />
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
-                  <Button size="sm" tone="quiet" busy={triageBusy} disabled={!canWrite || triageBusy} onClick={() => void runTriage(true)}>
+                  <Button
+                    size="sm"
+                    tone="quiet"
+                    busy={triageBusy}
+                    disabled={!canWrite || triageBusy}
+                    onClick={() => void runTriage(true)}
+                  >
                     {t("settings-routing.run_dry")}
                   </Button>
-                  <Button size="sm" tone="accent" busy={triageBusy} disabled={!canWrite || triageBusy} onClick={() => void runTriage(false)}>
+                  <Button
+                    size="sm"
+                    tone="accent"
+                    busy={triageBusy}
+                    disabled={!canWrite || triageBusy}
+                    onClick={() => void runTriage(false)}
+                  >
                     {t("settings-routing.run_live")}
                   </Button>
                 </div>
@@ -1661,7 +1214,9 @@ export function SessionRoutingSettings({ manager }: { manager?: string }) {
                   size="sm"
                   tone="quiet"
                   disabled={!canWrite || saving || triagePromptDraft === (config.triage_prompt ?? "")}
-                  onClick={() => void saveConfig({ ...config, triage_prompt: triagePromptDraft }, t("settings-routing.toast_saved"))}
+                  onClick={() =>
+                    void saveConfig({ ...config, triage_prompt: triagePromptDraft }, t("settings-routing.toast_saved"))
+                  }
                 >
                   {t("settings-routing.save_triage_prompt")}
                 </Button>
@@ -1670,106 +1225,37 @@ export function SessionRoutingSettings({ manager }: { manager?: string }) {
             </div>
           </Group>
 
-          <Group title={t("settings-routing.rules_title")} footer={t("settings-routing.rules_hint")} anchor="routing-rules">
-            {canWrite && (
-              <div className="grid grid-cols-1 gap-2 px-4 py-3 sm:grid-cols-2 lg:grid-cols-6">
-                <select value={ruleMachine} onChange={(e) => setRuleMachine(e.target.value)} className={settingsInputClass}>
-                  <option value="*">{t("settings-routing.all_machines")}</option>
-                  {machines.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.name || m.id}
-                    </option>
-                  ))}
-                </select>
-                <input
-                  type="text"
-                  value={rulePattern}
-                  onChange={(e) => setRulePattern(e.target.value)}
-                  placeholder={t("settings-routing.rule_pattern_placeholder")}
-                  className={cx(settingsInputClass, "font-mono lg:col-span-2")}
-                />
-                <select value={ruleTarget} onChange={(e) => setRuleTarget(e.target.value)} className={settingsInputClass}>
-                  <option value="">{t("settings-routing.rule_target_main")}</option>
-                  {leaders.map((l) => (
-                    <option key={l.id} value={l.id}>
-                      {l.name}
-                    </option>
-                  ))}
-                </select>
-                <select value={rulePool} onChange={(e) => setRulePool(e.target.value)} className={settingsInputClass}>
-                  <option value="">{t("settings-routing.pool_inherit")}</option>
-                  {nodePools.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
-                <div className="flex gap-1.5">
-                  <input
-                    type="number"
-                    value={rulePriority}
-                    onChange={(e) => setRulePriority(e.target.value)}
-                    aria-label={t("settings-routing.rule_priority")}
-                    className={cx(settingsInputClass, "w-16 text-right tabular-nums")}
-                  />
-                  <Button size="sm" tone="accent" disabled={!rulePattern.trim() || saving} onClick={() => void addOverrideRule()}>
-                    {t("settings-routing.rule_add")}
-                  </Button>
-                </div>
-              </div>
-            )}
-            {(config.rules ?? []).length === 0 ? (
-              <SettingsHint>{t("settings-routing.rules_empty")}</SettingsHint>
-            ) : (
-              (config.rules ?? []).map((rule, idx) => (
-                <div key={rule.id ?? `${rule.machine_id}:${rule.pattern}:${idx}`} className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5">
-                  <div className="min-w-0 flex-1 space-y-0.5">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <code className="rounded bg-field px-1.5 py-0.5 font-mono text-[12px] text-ink">{rule.pattern}</code>
-                      <Pill>{rule.machine_id}</Pill>
-                      <Pill tone={rule.direction_id ? "accent" : undefined}>
-                        {rule.direction_id
-                          ? leaders.find((l) => l.id === rule.direction_id)?.name ?? rule.direction_id.slice(0, 8)
-                          : t("settings-routing.rule_target_main")}
-                      </Pill>
-                      {rule.pool_id && <Pill tone="green">{rule.pool_id}</Pill>}
-                      <span className="text-[11px] text-ink-3">P{rule.priority ?? 0}</span>
-                    </div>
-                  </div>
-                  {canWrite && (
-                    <div className="flex shrink-0 items-center gap-2">
-                      <Switch
-                        on={rule.enabled}
-                        disabled={saving}
-                        onChange={(v) => {
-                          const next = (config.rules ?? []).map((r, i) => (i === idx ? { ...r, enabled: v } : r));
-                          void saveConfig({ ...config, rules: next });
-                        }}
-                        label={rule.pattern}
-                      />
-                      <Button
-                        size="sm"
-                        tone="quiet"
-                        disabled={saving}
-                        onClick={() => {
-                          const next = (config.rules ?? []).filter((_, i) => i !== idx);
-                          void saveConfig({ ...config, rules: next });
-                        }}
-                      >
-                        {t("settings-routing.rule_remove")}
-                      </Button>
-                    </div>
-                  )}
-                </div>
-              ))
-            )}
-          </Group>
+          <div className="flex items-center gap-2 rounded-card bg-inset px-4 py-3 text-[12.5px] text-ink-2 shadow-hairline">
+            <Icon name="info" size={14} className="shrink-0 text-ink-3" />
+            <span>
+              {tRich("settings-routing.triage_rules_pointer", {
+                rules: (
+                  <a
+                    href={rulesPathHref}
+                    data-testid="routing-rules-link"
+                    onClick={(e) => {
+                      if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+                      e.preventDefault();
+                      navigate("/projects/rules");
+                    }}
+                    className="font-medium text-accent-ink underline-offset-2 hover:underline"
+                  >
+                    {t("settings-routing.triage_rules_link")}
+                  </a>
+                ),
+              })}
+            </span>
+          </div>
         </div>
       )}
 
-      {/* ── TAB 4: Live Session Trace ───────────────────────────────────── */}
+      {/* ── TAB 4: Live Session Tracking ────────────────────────────────── */}
       {tab === "sessions" && (
-        <section className="rounded-card bg-surface shadow-card" data-testid="live-session-trace">
+        <section
+          data-settings-group="routing-sessions"
+          data-testid="live-session-trace"
+          className="rounded-card bg-surface shadow-card"
+        >
           <div className="space-y-3 border-b border-line px-4 py-3.5 sm:px-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
@@ -1800,8 +1286,10 @@ export function SessionRoutingSettings({ manager }: { manager?: string }) {
                   type="button"
                   onClick={() => setSessionFilter(id)}
                   className={cx(
-                    "rounded-full border px-2.5 py-0.5 text-[11.5px] transition-colors",
-                    sessionFilter === id ? "border-accent bg-accent/15 text-accent font-medium" : "border-line bg-field text-ink-2 hover:bg-hover",
+                    "touch-hit rounded-full px-2.5 py-0.5 text-[11.5px] transition-colors",
+                    sessionFilter === id
+                      ? "bg-accent-tint font-medium text-accent-ink shadow-hairline"
+                      : "bg-field text-ink-2 hover:bg-hover",
                   )}
                 >
                   {label}
@@ -1817,7 +1305,10 @@ export function SessionRoutingSettings({ manager }: { manager?: string }) {
               {filteredSessions.slice(0, 120).map((row) => {
                 const rowKey = `${row.machine_id}:${row.session_id}`;
                 return (
-                  <div key={rowKey} className="flex flex-col gap-2.5 px-4 py-3 sm:px-5 lg:flex-row lg:items-center lg:justify-between">
+                  <div
+                    key={rowKey}
+                    className="flex flex-col gap-2.5 px-4 py-3 sm:px-5 lg:flex-row lg:items-center lg:justify-between"
+                  >
                     <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex flex-wrap items-center gap-1.5">
                         {row.is_routine && <Pill tone="accent">{t("settings-routing.routine_kind_run")}</Pill>}
@@ -1842,7 +1333,9 @@ export function SessionRoutingSettings({ manager }: { manager?: string }) {
                             {row.classification.reason}
                             {(row.classification.pool_used || row.classification.model_used) && (
                               <span className="ml-1 font-mono text-[10.5px] text-ink-3">
-                                [{[row.classification.pool_used, row.classification.model_used].filter(Boolean).join(" / ")}]
+                                {[row.classification.pool_used, row.classification.model_used]
+                                  .filter(Boolean)
+                                  .join(" / ")}
                               </span>
                             )}
                           </span>
@@ -1869,11 +1362,6 @@ export function SessionRoutingSettings({ manager }: { manager?: string }) {
                             </option>
                           ))}
                         </select>
-                        {row.cwd && !row.is_routine && (
-                          <Button size="sm" tone="quiet" disabled={saving} onClick={() => void pinSessionFolder(row)}>
-                            {t("settings-routing.pin_to_project")}
-                          </Button>
-                        )}
                         {!row.is_routine && (
                           <Button
                             size="sm"
@@ -1881,7 +1369,7 @@ export function SessionRoutingSettings({ manager }: { manager?: string }) {
                             disabled={triageBusy}
                             onClick={() => void runTriage(false, row.machine_id, row.session_id)}
                           >
-                            {t("settings-routing.retriage_one")}
+                            {t("settings-routing.retriage_session")}
                           </Button>
                         )}
                       </div>

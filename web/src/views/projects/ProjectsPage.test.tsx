@@ -622,4 +622,233 @@ describe("Project detail page and Move-to assignment API", () => {
       host.querySelector<HTMLAnchorElement>('[data-member-row="inbox_item:inb-shared"] a')?.getAttribute("href"),
     ).toBe("/inbox/inb-shared?manager=work-assistant");
   });
+
+  it("shows targeting Rules section on project page, prefills Add rule dialog, and shows scope hint link in Edit dialog", async () => {
+    const projectRules = [
+      {
+        id: "rule-web",
+        priority: 1,
+        enabled: true,
+        project_id: "persona-web",
+        subject_kinds: ["session"],
+        conditions: { folders: [{ machine_id: "macbook", pattern: "~/code/persona" }] },
+        created_at: "2026-12-01T10:00:00Z",
+        updated_at: "2026-12-01T10:00:00Z",
+      },
+      {
+        id: "rule-infra",
+        priority: 2,
+        enabled: true,
+        project_id: "infra-core",
+        subject_kinds: ["session"],
+        conditions: { repos: ["github.com/org/infra"] },
+        created_at: "2026-12-01T10:05:00Z",
+        updated_at: "2026-12-01T10:05:00Z",
+      },
+    ];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: string) => {
+        const url = new URL(input, "http://hub.example.com");
+        if (url.pathname === "/api/v1/projects/persona-web") return jsonResponse(SAMPLE_PROJECTS[0]);
+        if (url.pathname === "/api/v1/projects") return jsonResponse({ projects: SAMPLE_PROJECTS });
+        if (url.pathname === "/api/v1/projects/persona-web/members") return jsonResponse({ assignments: [] });
+        if (url.pathname === "/api/v1/project-rules") return jsonResponse({ revision: 2, rules: projectRules });
+        if (url.pathname === "/api/v1/project-rules/conflicts") return jsonResponse({ warnings: [] });
+        return jsonResponse({});
+      }),
+    );
+
+    act(() => root.render(<ProjectsPage id="persona-web" onToggleSidebar={() => {}} />));
+    await flush();
+
+    // Only rules targeting persona-web appear in the Rules section.
+    const rulesSection = host.querySelector("[data-project-rules-section]");
+    expect(rulesSection?.querySelector('[data-project-rule-row="rule-web"]')).not.toBeNull();
+    expect(rulesSection?.querySelector('[data-project-rule-row="rule-infra"]')).toBeNull();
+    expect(
+      rulesSection?.querySelector<HTMLAnchorElement>("[data-project-rules-manage-link]")?.getAttribute("href"),
+    ).toBe("/projects/rules");
+
+    // Clicking "Add rule for this project" opens RuleFormDialog with target prefilled to persona-web.
+    act(() => host.querySelector<HTMLButtonElement>('[data-testid="project-add-rule"]')!.click());
+    await flush();
+    expect(document.querySelector<HTMLSelectElement>('[data-rule-field="project_id"]')?.value).toBe("persona-web");
+
+    // Close RuleFormDialog, open Edit project dialog, and verify scope hint links to /projects/rules.
+    const cancelBtn = [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) =>
+      b.textContent?.includes(t("common.cancel")),
+    )!;
+    act(() => cancelBtn.click());
+    await flush();
+
+    const editBtn = [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) =>
+      b.textContent?.includes(t("projects.edit_button")),
+    )!;
+    act(() => editBtn.click());
+    await flush();
+
+    const scopeLink = document.querySelector<HTMLAnchorElement>("[data-scope-rules-link]");
+    expect(scopeLink?.getAttribute("href")).toBe("/projects/rules");
+  });
+
+  it("displays and edits default_pool and escalation_targets on the project page", async () => {
+    const withRoutingFields: ProjectRecord = {
+      ...SAMPLE_PROJECTS[0],
+      default_pool: "neon",
+      escalation_targets: ["main-conv"],
+    };
+    const fetchMock = vi.fn((input: string, init?: RequestInit) => {
+      const url = new URL(input, "http://hub.example.com");
+      if (url.pathname === "/api/v1/projects/persona-web" && init?.method === "PUT") {
+        const body = JSON.parse(String(init.body)) as ProjectRecord;
+        return jsonResponse({ ...body, revision: body.revision + 1 });
+      }
+      if (url.pathname === "/api/v1/projects/persona-web") return jsonResponse(withRoutingFields);
+      if (url.pathname === "/api/v1/projects") return jsonResponse({ projects: [withRoutingFields] });
+      if (url.pathname === "/api/v1/projects/persona-web/members") return jsonResponse({ assignments: [] });
+      if (url.pathname === "/api/v1/project-rules") return jsonResponse({ revision: 1, rules: [] });
+      if (url.pathname === "/api/v1/project-rules/conflicts") return jsonResponse({ warnings: [] });
+      if (url.pathname === "/api/v1/assistant/routing") {
+        return jsonResponse({
+          node_pools: [
+            { id: "neon", name: "Neon" },
+            { id: "gpu", name: "GPU Pool" },
+          ],
+          assistants: [
+            { id: "main-conv", name: "Main", is_main: true },
+            { id: "asst-ops", name: "Ops Assistant" },
+          ],
+        });
+      }
+      return jsonResponse({});
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    act(() => root.render(<ProjectsPage id="persona-web" onToggleSidebar={() => {}} />));
+    await flush();
+
+    // Header shows pool and escalation metadata.
+    const meta = host.querySelector("[data-project-routing-meta]");
+    expect(meta?.textContent).toContain("neon");
+    expect(meta?.textContent).toContain("main-conv");
+
+    // Edit dialog loads node pools + assistants and saves updated pool & escalation targets.
+    const editBtn = [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) =>
+      b.textContent?.includes(t("projects.edit_button")),
+    )!;
+    act(() => editBtn.click());
+    await flush();
+
+    const poolSelect = document.querySelector<HTMLSelectElement>('[data-project-field="default_pool"]')!;
+    const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set;
+    act(() => {
+      setter?.call(poolSelect, "gpu");
+      poolSelect.dispatchEvent(new Event("change", { bubbles: true }));
+      document.querySelector<HTMLButtonElement>('[data-project-escalation="asst-ops"]')!.click();
+    });
+    await flush();
+
+    const saveBtn = [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) =>
+      b.textContent?.includes(t("projects.save_action")),
+    )!;
+    act(() => saveBtn.click());
+    await flush();
+
+    const putCall = fetchMock.mock.calls.find(
+      ([u, init]) => String(u) === "/api/v1/projects/persona-web" && init?.method === "PUT",
+    );
+    expect(putCall).toBeDefined();
+    const sent = JSON.parse(String(putCall![1]!.body)) as ProjectRecord;
+    expect(sent.default_pool).toBe("gpu");
+    expect(sent.escalation_targets).toEqual(["main-conv", "asst-ops"]);
+  });
+
+  it("renders bound manager header states, calls POST /manager/open, and shows Machines link for needs_device", async () => {
+    const states: Array<{ state: "running" | "hibernated" | "not_started"; label: string }> = [
+      { state: "running", label: t("projects.manager_state_running") },
+      { state: "hibernated", label: t("projects.manager_state_hibernated") },
+      { state: "not_started", label: t("projects.manager_state_not_started") },
+    ];
+
+    for (const entry of states) {
+      const projWithManager: ProjectRecord = {
+        ...SAMPLE_PROJECTS[0],
+        manager: {
+          direction_id: "dir-web",
+          name: "Web Lead",
+          machine_id: "mac-1",
+          session_id: "sess-lead",
+          state: entry.state,
+        },
+      };
+      const fetchMock = vi.fn((input: string, init?: RequestInit) => {
+        const url = new URL(input, "http://hub.example.com");
+        if (url.pathname === "/api/v1/projects/persona-web") return jsonResponse(projWithManager);
+        if (url.pathname === "/api/v1/projects") return jsonResponse({ projects: [projWithManager] });
+        if (url.pathname === "/api/v1/projects/persona-web/members") return jsonResponse({ assignments: [] });
+        if (url.pathname === "/api/v1/project-rules") return jsonResponse({ revision: 1, rules: [] });
+        if (url.pathname === "/api/v1/project-rules/conflicts") return jsonResponse({ warnings: [] });
+        if (url.pathname === "/api/v1/projects/persona-web/manager/open" && init?.method === "POST") {
+          return jsonResponse({ machine_id: "mac-1", session_id: "sess-opened", state: "running" });
+        }
+        return jsonResponse({});
+      });
+      vi.stubGlobal("fetch", fetchMock);
+      history.replaceState(null, "", "/project/persona-web");
+
+      act(() => root.render(<ProjectsPage id="persona-web" onToggleSidebar={() => {}} />));
+      await flush();
+
+      const header = host.querySelector("[data-project-manager]");
+      expect(header?.getAttribute("data-manager-state")).toBe(entry.state);
+      expect(header?.textContent).toContain("Web Lead");
+      expect(header?.textContent).toContain(entry.label);
+
+      act(() => host.querySelector<HTMLButtonElement>('[data-testid="project-manager-open"]')!.click());
+      await flush();
+
+      expect(
+        fetchMock.mock.calls.some(
+          ([u, init]) => String(u) === "/api/v1/projects/persona-web/manager/open" && init?.method === "POST",
+        ),
+      ).toBe(true);
+      expect(location.pathname).toBe("/s/mac-1/sess-opened");
+
+      act(() => root.unmount());
+      root = createRoot(host);
+    }
+
+    // needs_device state: shows choose-a-device message and link to /machines instead of Open button.
+    const needsDeviceProject: ProjectRecord = {
+      ...SAMPLE_PROJECTS[0],
+      manager: {
+        name: "Web Lead",
+        state: "needs_device",
+      },
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: string) => {
+        const url = new URL(input, "http://hub.example.com");
+        if (url.pathname === "/api/v1/projects/persona-web") return jsonResponse(needsDeviceProject);
+        if (url.pathname === "/api/v1/projects") return jsonResponse({ projects: [needsDeviceProject] });
+        if (url.pathname === "/api/v1/projects/persona-web/members") return jsonResponse({ assignments: [] });
+        if (url.pathname === "/api/v1/project-rules") return jsonResponse({ revision: 1, rules: [] });
+        if (url.pathname === "/api/v1/project-rules/conflicts") return jsonResponse({ warnings: [] });
+        return jsonResponse({});
+      }),
+    );
+
+    act(() => root.render(<ProjectsPage id="persona-web" onToggleSidebar={() => {}} />));
+    await flush();
+
+    const header = host.querySelector("[data-project-manager]");
+    expect(header?.getAttribute("data-manager-state")).toBe("needs_device");
+    expect(header?.textContent).toContain(t("projects.manager_needs_device_hint"));
+    expect(host.querySelector('[data-testid="project-manager-open"]')).toBeNull();
+    expect(
+      host.querySelector<HTMLAnchorElement>("[data-project-manager-machines-link]")?.getAttribute("href"),
+    ).toBe("/machines");
+  });
 });

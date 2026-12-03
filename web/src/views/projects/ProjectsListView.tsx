@@ -20,6 +20,7 @@ import { ListError } from "../../ui/ListError";
 import { Empty, IconTile, SectionTitle } from "../assistant/parts";
 import { Pill } from "../settings/SettingsParts";
 import { ProjectFormDialog } from "./ProjectFormDialog";
+import { ProjectsTopTabs } from "./ProjectsTabs";
 
 export interface ProjectsListSnapshot {
   projects: ProjectRecord[];
@@ -132,6 +133,8 @@ export function ProjectsListView({
           {t("projects.new_button")}
         </Button>
       </header>
+
+      <ProjectsTopTabs active="projects" />
 
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
         <div className="mx-auto max-w-[820px] px-4 py-6 sm:px-6">

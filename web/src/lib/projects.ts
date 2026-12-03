@@ -1,7 +1,8 @@
 // Projects API client and pure helpers (docs/assistant/projects.md).
-// Wire shapes match server/internal/assistantwire/projects.go and server/internal/assistant/projects.go.
+// Wire shapes match server/internal/assistantwire/projects.go, project_rules.go, and server/internal/assistant/projects*.go.
 // Loaded only from the lazy Projects chunk so nothing here enters the first screen.
-import { api, enc } from "./api";
+import { t } from "../i18n";
+import { api, ApiError, enc, errorText } from "./api";
 import { currentHeaders, MANAGER_HEADER, otherManager } from "./manager-choice";
 import type { Route } from "./router";
 
@@ -43,14 +44,133 @@ export interface ProjectSpec {
   parent_id?: string;
   master_direction_id?: string;
   default_pool?: string;
+  escalation_targets?: string[];
   kb_slug?: string;
   signals: ProjectSignals;
 }
 
+export type ProjectManagerState = "running" | "hibernated" | "not_started" | "needs_device";
+
+export interface ProjectManager {
+  direction_id?: string;
+  name?: string;
+  machine_id?: string;
+  session_id?: string;
+  state: ProjectManagerState | string;
+}
+
+export interface ProjectManagerOpenResponse {
+  direction_id?: string;
+  name?: string;
+  machine_id?: string;
+  session_id?: string;
+  state?: ProjectManagerState | string;
+  manager?: ProjectManager;
+}
+
 export interface ProjectRecord extends ProjectSpec {
+  node_key?: string;
+  manager_session_id?: string;
+  manager?: ProjectManager;
   revision: number;
   created_at: string;
   updated_at: string;
+}
+
+export interface ExternalRef {
+  kind: string;
+  account?: string;
+  id: string;
+  scope?: string;
+}
+
+export interface ProjectRuleConditions {
+  folders?: ProjectFolder[];
+  repos?: string[];
+  keywords?: string[];
+  channels?: string[];
+  channel_refs?: ExternalRef[];
+}
+
+export interface ProjectRuleSpec {
+  enabled: boolean;
+  subject_kinds: ProjectSubjectKind[];
+  conditions: ProjectRuleConditions;
+  node_key?: string;
+  project_id: string;
+  note?: string;
+}
+
+export interface ProjectRuleInput {
+  enabled?: boolean;
+  subject_kinds: ProjectSubjectKind[];
+  conditions: ProjectRuleConditions;
+  node_key?: string;
+  project_id: string;
+  note?: string;
+  priority?: number;
+}
+
+export interface ProjectRule extends ProjectRuleSpec {
+  id: string;
+  priority: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ProjectRuleset {
+  revision: number;
+  rules: ProjectRule[];
+}
+
+export interface ProjectRuleOrder {
+  revision: number;
+  ids: string[];
+}
+
+export interface ProjectRuleAttributes {
+  kind: ProjectSubjectKind;
+  machine_id?: string;
+  folder?: string;
+  repos?: string[];
+  title?: string;
+  summary?: string;
+  channels?: string[];
+  channel_refs?: ExternalRef[];
+}
+
+export interface ProjectRuleTestInput {
+  subject_kind?: ProjectSubjectKind;
+  subject_id?: string;
+  attributes?: ProjectRuleAttributes;
+}
+
+export interface ProjectRuleEvaluation {
+  rule_id: string;
+  matched: boolean;
+  reason: string;
+  message: string;
+  conditions?: string[];
+}
+
+export interface ProjectEffective {
+  project_id: string;
+  node_key?: string;
+  path: string;
+}
+
+export interface ProjectRuleTestResult {
+  locked: boolean;
+  matched_rule: ProjectRule | null;
+  evaluated: ProjectRuleEvaluation[];
+  effective_project: ProjectEffective | null;
+}
+
+export interface ProjectRuleWarning {
+  rule_id: string;
+  reason: string;
+  message: string;
+  shadowed_by?: string;
 }
 
 export interface ProjectAssignment {
@@ -88,7 +208,14 @@ export interface CreateProjectInput {
   description?: string;
   scope?: string;
   status?: ProjectStatus;
+  default_pool?: string;
+  escalation_targets?: string[];
   signals?: ProjectSignals;
+}
+
+export interface ProjectRoutingOptions {
+  nodePools: { id: string; name: string }[];
+  assistants: { id: string; name: string; is_main?: boolean }[];
 }
 
 export interface AssignProjectInput {
@@ -197,6 +324,141 @@ export function partitionProjects(projects: readonly ProjectRecord[]): {
   return { active, archived };
 }
 
+/** Extracts manager metadata from POST /projects/{id}/manager/open (supports flat or nested `manager`). */
+export function extractOpenedManager(res: ProjectManagerOpenResponse, fallback?: ProjectManager): ProjectManager {
+  const src = res.manager ?? res;
+  return {
+    direction_id: src.direction_id ?? fallback?.direction_id,
+    name: src.name ?? fallback?.name,
+    machine_id: src.machine_id ?? fallback?.machine_id,
+    session_id: src.session_id ?? fallback?.session_id,
+    state: src.state ?? fallback?.state ?? "running",
+  };
+}
+
+/** Resolves the in-app route for a project's bound manager session or direction. */
+export function projectManagerRoute(
+  manager: Pick<ProjectManager, "machine_id" | "session_id" | "direction_id">,
+  ownerManager?: string,
+): Route | null {
+  const owner = otherManager(ownerManager);
+  if (manager.machine_id && manager.session_id) {
+    return { name: "session", mid: manager.machine_id, sid: manager.session_id };
+  }
+  const sid = manager.direction_id || manager.session_id;
+  if (sid) {
+    return { name: "persona", sid, ...(owner ? { manager: owner } : {}) };
+  }
+  return null;
+}
+
+/** Whether an API failure indicates a stale ruleset/project revision conflict (HTTP 409). */
+export function isStaleRevisionError(err: unknown): boolean {
+  return err instanceof ApiError && err.status === 409;
+}
+
+const RULE_ERROR_CODE_KEYS: Record<string, string> = {
+  "project.rule_conditions_required": "projects.rule_err_conditions_required",
+  "project.rule_kinds_required": "projects.rule_err_kinds_required",
+  "project.invalid_folder_pattern": "projects.rule_err_invalid_folder",
+  "project.link_target_missing": "projects.rule_err_target_missing",
+  "project.rule_priority_conflict": "projects.rule_err_priority_conflict",
+  "project.invalid_rule": "projects.rule_err_invalid",
+  "project.invalid_rule_order": "projects.rule_err_invalid_order",
+  "project.invalid_subject": "projects.rule_err_invalid_subject",
+};
+
+/** Maps server rule validation errors to a specific inline message while preserving explicit server wording. */
+export function ruleValidationMessage(err: unknown): string {
+  if (err instanceof ApiError) {
+    const userMessage = typeof err.body.user_message === "string" ? err.body.user_message.trim() : "";
+    if (userMessage) return userMessage;
+    const mapped = err.code ? RULE_ERROR_CODE_KEYS[err.code] : undefined;
+    if (mapped) return t(mapped);
+  }
+  return errorText(err);
+}
+
+/** Moves a rule from `fromIndex` to `toIndex`, returning a new ordered list. */
+export function moveRuleInList(rules: readonly ProjectRule[], fromIndex: number, toIndex: number): ProjectRule[] {
+  if (
+    fromIndex < 0 ||
+    toIndex < 0 ||
+    fromIndex >= rules.length ||
+    toIndex >= rules.length ||
+    fromIndex === toIndex
+  ) {
+    return [...rules];
+  }
+  const next = [...rules];
+  const [item] = next.splice(fromIndex, 1);
+  next.splice(toIndex, 0, item);
+  return next;
+}
+
+export function formatExternalRef(ref: ExternalRef): string {
+  return `${ref.kind}:${ref.id}`;
+}
+
+export function formatChannelList(conditions: ProjectRuleConditions): string[] {
+  return [
+    ...(conditions.channels ?? []),
+    ...(conditions.channel_refs ?? []).map(formatExternalRef),
+  ].filter((v) => v.trim() !== "");
+}
+
+/** Builds a readable one-line summary of a rule's conditions (e.g. "on macbook under ~/code/persona, repo github.com/x/y"). */
+export function formatRuleSummary(
+  conditions: ProjectRuleConditions,
+  machineName?: (machineId: string) => string,
+): string {
+  const parts: string[] = [];
+  const orSep = t("projects.rule_summary_or");
+
+  const folders = (conditions.folders ?? []).filter((f) => f.pattern.trim() !== "");
+  if (folders.length > 0) {
+    const formatted = folders.map((f) => {
+      const mid = f.machine_id?.trim() || "*";
+      if (mid === "*") return t("projects.rule_summary_folder_any", { pattern: f.pattern });
+      const label = machineName ? machineName(mid) : mid;
+      return t("projects.rule_summary_folder_machine", { machine: label || mid, pattern: f.pattern });
+    });
+    parts.push(formatted.join(orSep));
+  }
+
+  const repos = (conditions.repos ?? []).filter((r) => r.trim() !== "");
+  if (repos.length > 0) {
+    parts.push(t("projects.rule_summary_repo", { repos: repos.join(orSep) }));
+  }
+
+  const keywords = (conditions.keywords ?? []).filter((k) => k.trim() !== "");
+  if (keywords.length > 0) {
+    parts.push(t("projects.rule_summary_keywords", { keywords: keywords.join(", ") }));
+  }
+
+  const channels = formatChannelList(conditions);
+  if (channels.length > 0) {
+    parts.push(t("projects.rule_summary_channel", { channels: channels.join(orSep) }));
+  }
+
+  return parts.length > 0 ? parts.join(t("projects.rule_summary_sep")) : t("projects.rule_summary_empty");
+}
+
+/** Returns rules targeting a project along with their 1-based global priority position. */
+export function rulesForProject(
+  rules: readonly ProjectRule[],
+  project: Pick<ProjectRecord, "id" | "node_key">,
+): { rule: ProjectRule; position: number }[] {
+  const out: { rule: ProjectRule; position: number }[] = [];
+  for (let i = 0; i < rules.length; i++) {
+    const rule = rules[i];
+    if (rule.project_id === project.id || (project.node_key && rule.node_key && rule.node_key === project.node_key)) {
+      out.push({ rule, position: i + 1 });
+    }
+  }
+  return out;
+}
+
 // ── Manager API calls ────────────────────────────────────────────────
 
 /** Scopes a Projects request to the currently selected assistant (docs/assistant/managers.md),
@@ -233,6 +495,8 @@ export async function createProject(input: CreateProjectInput, opts?: ProjectApi
         description: input.description?.trim() ?? "",
         scope: input.scope?.trim() ?? "",
         status: input.status ?? "active",
+        ...(input.default_pool !== undefined ? { default_pool: input.default_pool.trim() } : {}),
+        ...(input.escalation_targets !== undefined ? { escalation_targets: input.escalation_targets } : {}),
         signals: input.signals ?? {},
       },
     }),
@@ -345,4 +609,121 @@ export async function assignProject(input: AssignProjectInput, opts?: ProjectApi
       },
     }),
   );
+}
+
+/** Starts or resumes a project's bound manager on demand (POST /api/v1/projects/{id}/manager/open). */
+export async function openProjectManager(id: string, opts?: ProjectApiOptions): Promise<ProjectManagerOpenResponse> {
+  return api<ProjectManagerOpenResponse>(
+    `/projects/${enc(id)}/manager/open`,
+    withProjectManager({
+      ...opts,
+      method: "POST",
+    }),
+  );
+}
+
+// ── Project Rules API calls ──────────────────────────────────────────
+
+function normalizeRuleset(res: Partial<ProjectRuleset> | null | undefined): ProjectRuleset {
+  return {
+    revision: typeof res?.revision === "number" ? res.revision : 0,
+    rules: Array.isArray(res?.rules) ? res.rules : [],
+  };
+}
+
+export async function listProjectRules(opts?: ProjectApiOptions): Promise<ProjectRuleset> {
+  const res = await api<ProjectRuleset>("/project-rules", withProjectManager(opts));
+  return normalizeRuleset(res);
+}
+
+export async function createProjectRule(input: ProjectRuleInput, opts?: ProjectApiOptions): Promise<ProjectRuleset> {
+  const res = await api<ProjectRuleset>(
+    "/project-rules",
+    withProjectManager({
+      ...opts,
+      method: "POST",
+      json: input,
+    }),
+  );
+  return normalizeRuleset(res);
+}
+
+export async function updateProjectRule(
+  id: string,
+  input: ProjectRuleInput,
+  opts?: ProjectApiOptions,
+): Promise<ProjectRuleset> {
+  const res = await api<ProjectRuleset>(
+    `/project-rules/${enc(id)}`,
+    withProjectManager({
+      ...opts,
+      method: "PUT",
+      json: input,
+    }),
+  );
+  return normalizeRuleset(res);
+}
+
+export async function deleteProjectRule(id: string, opts?: ProjectApiOptions): Promise<ProjectRuleset> {
+  const res = await api<ProjectRuleset>(
+    `/project-rules/${enc(id)}`,
+    withProjectManager({
+      ...opts,
+      method: "DELETE",
+    }),
+  );
+  return normalizeRuleset(res);
+}
+
+export async function reorderProjectRules(order: ProjectRuleOrder, opts?: ProjectApiOptions): Promise<ProjectRuleset> {
+  const res = await api<ProjectRuleset>(
+    "/project-rules/order",
+    withProjectManager({
+      ...opts,
+      method: "PUT",
+      json: order,
+    }),
+  );
+  return normalizeRuleset(res);
+}
+
+export async function testProjectRules(
+  input: ProjectRuleTestInput,
+  opts?: ProjectApiOptions,
+): Promise<ProjectRuleTestResult> {
+  const res = await api<ProjectRuleTestResult>(
+    "/project-rules/test",
+    withProjectManager({
+      ...opts,
+      method: "POST",
+      json: input,
+    }),
+  );
+  return {
+    locked: Boolean(res.locked),
+    matched_rule: res.matched_rule ?? null,
+    evaluated: Array.isArray(res.evaluated) ? res.evaluated : [],
+    effective_project: res.effective_project ?? null,
+  };
+}
+
+export async function listProjectRuleConflicts(opts?: ProjectApiOptions): Promise<ProjectRuleWarning[]> {
+  const res = await api<{ warnings?: ProjectRuleWarning[] }>("/project-rules/conflicts", withProjectManager(opts));
+  return Array.isArray(res?.warnings) ? res.warnings : [];
+}
+
+/** Best-effort lookup of node execution pools and assistants for Project pool/escalation fields. */
+export async function listProjectRoutingOptions(opts?: ProjectApiOptions): Promise<ProjectRoutingOptions> {
+  try {
+    const res = await api<{
+      node_pools?: { id: string; name: string }[];
+      assistants?: { id: string; name: string; is_main?: boolean }[];
+    }>("/assistant/routing", withProjectManager(opts));
+    return {
+      nodePools: Array.isArray(res?.node_pools) ? res.node_pools : [],
+      assistants: Array.isArray(res?.assistants) ? res.assistants : [],
+    };
+  } catch {
+    return { nodePools: [], assistants: [] };
+  }
 }
