@@ -55,6 +55,7 @@ type codexRegistry struct {
 	desktopAsks       map[string]codexSource
 	remotes           map[string]*codexRemote
 	retries           map[string]codexRetry // server id -> attempts that did not connect (codex_backoff.go)
+	daemonRestarts    map[string]time.Time  // canonical home -> last idle restart attempt, under mu
 	report            func(proto.CodexConfig)
 	// handed: the hub handed this connection the inventory it keeps for the computer (node.configure's codex, every
 	// connection: devices.connected). Until then the registry is a new Node's, without the threads the user joined, the
@@ -62,6 +63,7 @@ type codexRegistry struct {
 	// (rememberCodex), and held says one did.
 	handed, held bool
 	kick         chan struct{}
+	reconnect    chan struct{} // idle daemon recovery wakes the connection loop, independent of publication
 	scan         func() []codexProcess
 	// checked lists the processes as scan does, and says whether it could (scanCodexProcessesChecked); nil: scan's
 	// list, taken as complete.
@@ -84,6 +86,7 @@ func newCodexRegistry() *codexRegistry {
 		scan:        scanCodexProcesses,
 		checked:     scanCodexProcessesChecked,
 		kick:        make(chan struct{}, 1),
+		reconnect:   make(chan struct{}, 1),
 	}
 }
 
@@ -181,7 +184,11 @@ func (n *Node) configureCodex(c proto.CodexConfig) {
 		r.config.LegacyHome = canonicalCodexHome(firstNonEmpty(c.LegacyHome, n.codexHome()), n.home)
 		r.appThreadsGen = nil
 	}
-	for _, home := range append(c.Homes, n.codexHome()) {
+	homes := append(slices.Clone(c.Homes), n.codexHome(), c.LegacyHome)
+	if n.sessionScope == nil {
+		homes = append(homes, os.Getenv("CODEX_HOME"))
+	}
+	for _, home := range homes {
 		p := canonicalCodexHome(home, n.home)
 		if p != "" && !slices.Contains(r.config.Homes, p) {
 			r.config.Homes = append(r.config.Homes, p)
@@ -521,6 +528,14 @@ func (n *Node) discoverCodex() {
 	cfg := n.codexInventory()
 	// Existing official control sockets are discoverable without starting a daemon.
 	for _, home := range cfg.Homes {
+		if codexDaemonSocketGone(home) != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			err := n.healCodexDaemonSocket(ctx, home)
+			cancel()
+			if err != nil {
+				continue
+			}
+		}
 		socket := filepath.Join(home, "app-server-control", "app-server-control.sock")
 		// 0.163's socket is an alias to one in a shared private directory (codexSocketPath).
 		if p, err := codexSocketPath(socket); err != nil {
@@ -554,13 +569,19 @@ func (n *Node) runCodex(ctx context.Context) {
 	tick := time.NewTicker(5 * time.Second)
 	defer tick.Stop()
 	scanAt := time.Time{}
+	var hookHomes []string
 	for {
 		// Also scan right after the Claude scan took a newer process snapshot, so both share one walk of /proc.
 		if time.Since(scanAt) >= 30*time.Second || procSnapshotAfter(scanAt) {
 			n.discoverCodex()
 			scanAt = time.Now()
+			n.pruneCodexHooks(scanAt)
 		}
 		cfg := n.codexInventory()
+		if !slices.Equal(hookHomes, cfg.Homes) {
+			n.ensureCodexHooks(cfg.Homes)
+			hookHomes = cfg.Homes
+		}
 		deadline := time.Now().Add(n.codexHomeListBudget())
 		for _, home := range cfg.Homes {
 			n.indexCodexHome(home, deadline)
@@ -576,6 +597,8 @@ func (n *Node) runCodex(ctx context.Context) {
 			}
 			return
 		case <-tick.C:
+		case <-n.codices.reconnect:
+			scanAt = time.Time{}
 		}
 	}
 }
@@ -993,12 +1016,14 @@ func (n *Node) codexSessionsIn(seen map[string]bool, pass *codexListPass) []prot
 			suppressed[id] = true
 			continue
 		}
+		observation := n.codexHook(id)
 		src, visible := n.listedCodexSource(id, src, pass)
 		if pass.homeUnavailable(src.home) {
 			emitUnavailable(id, src)
 			continue
 		}
-		if !visible || n.isAssistantSessionIn(id, pass) || n.ownedAssistantSource(src.thread) {
+		observed := src.path == "" && observation.fresh() && observation.status != ""
+		if !visible && !observed || n.isAssistantSessionIn(id, pass) || n.ownedAssistantSource(src.thread) {
 			continue
 		}
 		// A runtime's session is this thread: the conversation is listed once, as that session. While the session
@@ -1088,6 +1113,7 @@ func (n *Node) codexSessionsIn(seen map[string]bool, pass *codexListPass) []prot
 			// hosts where lsof misses it, keep StatusWorking instead of misreporting it as stopped (#12389).
 			s.Status = proto.StatusWorking
 		}
+		observation.apply(&s, m)
 		if c, t, err := n.codexOwner(id); err == nil {
 			elsewhere = true
 			s.SourceKind, s.SourceInstanceID, s.Status, s.Attached = "codex_app_server", c.spec.ID, t.status, t.joined

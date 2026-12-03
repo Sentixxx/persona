@@ -28,6 +28,7 @@ func (n *Node) doctorOptions() DoctorOptions {
 		ClaudeConfigDir: claudeDirOf(n.home), ClaudeVersion: claudeVersion, ClaudeProbe: claudeProbe,
 		Orca:          doctorOrca,
 		SessionRoutes: n.sessionRoutesCheckIn,
+		CodexHooks:    n.codexHooksCheckIn,
 	}
 	if def, err := DefaultDoctorOptions(); err == nil {
 		opts.HerdrSock = def.HerdrSock

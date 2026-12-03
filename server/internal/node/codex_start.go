@@ -337,7 +337,8 @@ func (n *Node) startCodex(ctx context.Context, launch host.Launcher, cwd, launch
 	} else {
 		argv = codexExecutionArgs(argv, runs)
 		if n.codexOnSharedDaemon(argv) {
-			if err := codexDaemonSocketGone(n.codexHome()); err != nil {
+			home, _ := n.codexConfigHomeForArgv(argv)
+			if err := n.healCodexDaemonSocket(ctx, firstNonEmpty(home, n.codexHome())); err != nil {
 				return nil, err // a new tab would only show Codex failing to connect after the startup wait
 			}
 		}

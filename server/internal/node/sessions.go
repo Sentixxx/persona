@@ -345,6 +345,11 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 			s.AsksRead = true
 		}
 		if a.Agent == "codex" {
+			if o := n.codexHook(id); o.pane == a.PaneID && pane.Kind != host.Botmux {
+				if _, _, err := n.codexOwner(id); err == errCodexNoOwner {
+					o.apply(&s, rollout)
+				}
+			}
 			n.codexPaneControls(&s, rollout)
 		} else if a.Agent == "claude" {
 			n.claudeTerminalSpeedRow(&s, rollout)

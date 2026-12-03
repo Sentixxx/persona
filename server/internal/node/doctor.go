@@ -98,6 +98,8 @@ type DoctorOptions struct {
 	// SessionRoutes reports sessions reachable through more than one Persona-side route on this computer
 	// (session_routes.go, #12604); nil or returning ok=false leaves the session-routes check out.
 	SessionRoutes func(context.Context, i18n.Lang) (DoctorCheck, bool)
+	// CodexHooks checks async observation hooks in discovered homes and connected app-servers; nil omits it.
+	CodexHooks func(context.Context, i18n.Lang) (DoctorCheck, bool)
 	// Fix writes the generated files again when they are stale or missing, and (outside the node) writes
 	// ProcessType=Interactive into the LaunchAgent and loads it again.
 	Fix bool
@@ -122,6 +124,7 @@ func DefaultDoctorOptions() (DoctorOptions, error) {
 		ClaudeConfigDir: claudeDirOf(home), ClaudeVersion: claudeVersion, ClaudeProbe: claudeProbe,
 		Orca:          doctorOrca,
 		SessionRoutes: sessionRoutesCheckFromNode(nodeclient.SocketPath()),
+		CodexHooks:    codexHooksCheckFromNode(nodeclient.SocketPath(), home),
 	}
 	if an := (&Node{home: home, dir: dir, bin: bin}); an.agyInstalled() {
 		opts.AgyHooksFile = an.agyHooksFile()
@@ -261,6 +264,11 @@ func doctorChecks(ctx context.Context, opts DoctorOptions) DoctorReport {
 		add(checkAgyHooks(opts))
 	}
 	add(checkAgentSandboxIn(opts.Dir, opts.Lang))
+	if opts.CodexHooks != nil {
+		if c, ok := opts.CodexHooks(ctx, opts.Lang); ok {
+			add(c)
+		}
+	}
 	if opts.LaunchAgent != "" {
 		add(checkLaunchAgent(inspectLaunchAgent(ctx, opts), opts))
 	}
