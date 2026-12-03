@@ -317,7 +317,7 @@ func TestProjectTreeDeployedUpgradeRepairsDuplicateFilingsAndBindsManagers(t *te
 	if err != nil || previous == nil {
 		t.Fatalf("old runtime lost: %+v, %v", previous, err)
 	}
-	events, err := d.SessionTreeReadEvents(ctx, "", alpha.EntityRef())
+	events, _, _, err := d.SessionTreeReadEvents(ctx, "", alpha.EntityRef())
 	if err != nil || len(events) != 1 || events[0].Kind != proto.SessionTreeEventManagerRebound ||
 		len(events[0].Evidence) != 1 || events[0].Evidence[0] != string(previous.EntityRef()) {
 		t.Fatalf("expected one event retaining the old runtime address: %+v, %v", events, err)
