@@ -444,8 +444,16 @@ func (s *Service) updateSettingsSaveChecked(ctx context.Context, fn func(*Settin
 			return Settings{}, err
 		}
 	}
+	beforeLeaders := slices.Clone(v.Leaders)
 	if err := fn(&v); err != nil {
 		return Settings{}, err
+	}
+	for _, id := range beforeLeaders {
+		if !slices.Contains(v.Leaders, id) {
+			if err := s.refuseBoundProjectManager(ctx, id); err != nil {
+				return Settings{}, err
+			}
+		}
 	}
 	if proto.IsExternalLauncher(v.Launcher) {
 		return Settings{}, i18n.Err("external-adapter.purpose_unsupported")

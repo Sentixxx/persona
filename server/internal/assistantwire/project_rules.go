@@ -27,12 +27,14 @@ type ProjectRuleConditions struct {
 }
 
 type ProjectRuleSpec struct {
-	Enabled      bool                  `json:"enabled"`
-	SubjectKinds []string              `json:"subject_kinds"`
-	Conditions   ProjectRuleConditions `json:"conditions"`
-	NodeKey      string                `json:"node_key,omitempty"`
-	ProjectID    ProjectID             `json:"project_id"`
-	Note         string                `json:"note,omitempty"`
+	RoutingSource string                `json:"routing_source,omitempty"`
+	RoutingRuleID ProjectRuleID         `json:"routing_rule_id,omitempty"`
+	Enabled       bool                  `json:"enabled"`
+	SubjectKinds  []string              `json:"subject_kinds"`
+	Conditions    ProjectRuleConditions `json:"conditions"`
+	NodeKey       string                `json:"node_key,omitempty"`
+	ProjectID     ProjectID             `json:"project_id"`
+	Note          string                `json:"note,omitempty"`
 }
 
 type ProjectRuleInput struct {

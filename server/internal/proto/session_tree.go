@@ -4,6 +4,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // SessionTreeNodeKind is an optional aggregation label for a homogeneous Session node.
@@ -149,6 +151,7 @@ type SessionTreeNode struct {
 	Hibernating          bool                    `json:"hibernating,omitempty"`
 	HibernatedAt         time.Time               `json:"hibernated_at,omitzero"`
 	ResumeHandle         string                  `json:"resume_handle,omitempty"`
+	RuntimeMachine       wireids.MachineID       `json:"-"`
 	RetryCount           int                     `json:"retry_count,omitempty"`
 	RetryAfter           time.Time               `json:"retry_after,omitzero"`
 	RetryAnchor          string                  `json:"retry_anchor,omitempty"`

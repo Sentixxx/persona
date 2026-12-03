@@ -862,9 +862,20 @@ func ProjectTodoMatches(persisted []proto.SessionTreeNode, live []proto.Session,
 // ProjectForest merges persisted trees and live sessions, computes authoritative classification,
 // sorting, multi-level depth, rollups, auto-expand hints, and forest-wide counts.
 func ProjectForest(persisted []proto.SessionTreeNode, live []proto.Session, opts proto.SessionTreeQuery, memberships ...map[NodeKey]proto.SessionTreeProject) proto.SessionTreeListResponse {
+	return ProjectForestWithHiddenRoot(persisted, live, opts, NodeKey{}, memberships...)
+}
+
+// ProjectForestWithHiddenRoot lists the hidden root's children alongside the
+// other roots while preserving the parent edges and depth of its subtree.
+func ProjectForestWithHiddenRoot(persisted []proto.SessionTreeNode, live []proto.Session, opts proto.SessionTreeQuery, hiddenRoot NodeKey, memberships ...map[NodeKey]proto.SessionTreeProject) proto.SessionTreeListResponse {
 	mf := assembleMergedForest(persisted, live)
 	if len(memberships) > 0 {
 		mf.memberships = memberships[0]
+	}
+	rootKeys := mf.rootKeys
+	if hiddenRoot.SessionID != "" {
+		rootKeys = slices.DeleteFunc(rootKeys, func(key NodeKey) bool { return key == hiddenRoot })
+		rootKeys = append(rootKeys, mf.childrenByParent[hiddenRoot]...)
 	}
 
 	scope := strings.ToLower(strings.TrimSpace(opts.Scope))
@@ -875,8 +886,8 @@ func ProjectForest(persisted []proto.SessionTreeNode, live []proto.Session, opts
 	machineFilter := strings.TrimSpace(opts.Machine)
 	qLower := strings.ToLower(strings.TrimSpace(opts.Query))
 
-	allRoots := make([]proto.SessionTreeView, 0, len(mf.rootKeys))
-	for _, rk := range mf.rootKeys {
+	allRoots := make([]proto.SessionTreeView, 0, len(rootKeys))
+	for _, rk := range rootKeys {
 		v, ok := buildProjectedSubtree(mf, rk)
 		if !ok {
 			continue

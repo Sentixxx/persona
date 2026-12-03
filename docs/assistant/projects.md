@@ -11,21 +11,29 @@ sessions, or workers, and each sub-project can have its own manager. The same [s
 every level. Each move and each new level must fit the parent’s depth limit. The default limit is three levels below
 the root, with a hard limit of sixteen.
 
-A project node exists as soon as it is created. Its manager starts on demand when the owner opens the Project, sends
-it a message, or a worker reports to it. After an idle period the session tree can hibernate the manager. The next
-message or report resumes it under the current capacity limits. Starting, stopping, or resuming the manager preserves
-the Project’s address and its children.
+Creating a project also creates its manager identity, named after the project. If the owner had already selected a
+Project Master, the project uses that direction. A manager belongs to one project. Archiving or merging the project
+ends its manager direction and keeps its history. The manager starts only when the owner opens it, sends a message,
+or a worker reports to it. Ordinary details and background refreshes can read the manager’s status. After an idle
+period, the session tree can hibernate the process. The next open, message, or report resumes it under the current
+capacity limits. The project keeps its address and children throughout.
+
+A project without a computer placement shows that it needs a computer. The manager can start after placement is
+available. Owners can open the manager from the project page and edit the project’s default execution pool and
+escalation targets there.
 
 ## Filing and Unsorted
 
 Filing a session moves its subtree below the Project. A session that has never had a tree node is registered first.
 The move narrows its depth, concurrency, write, and outbound permissions to those of its new parent. Filing the session
 out moves it directly under Main, where Unsorted sessions hang. To-dos and Inbox items have attachments to tree nodes.
-A session’s filing record keeps its lock and history while the parent edge carries its membership.
+A session’s filing record keeps its lock and history while the parent edge carries its membership. The live session
+ID and the durable tree ID address the same filing. Moving a subtree across projects updates its recorded membership
+and parent edge together.
 
 An owner filing stays locked, including a choice to keep an item outside Projects. Repeating an identical filing preserves
 its timestamp. A held-out session and descendants below it cannot inherit a Project through that session. A descendant can
-still be filed explicitly.
+still be filed explicitly. A held-out session can still route messages through its folder rule or the Unsorted fallback.
 
 ### Effective Projects
 
@@ -34,7 +42,8 @@ lookup from its attachment. A session or Inbox item with no applicable Project c
 to-do. A held-out session or item stops that lookup.
 
 Only the owner can read project definitions and filings through the Project API. Agents within a project can use the
-manager’s agent tools for their own subtree. Reports flow up to the project manager and are kept as tree events. The
+manager’s agent tools for their own subtree. Reports flow up to the project manager and are kept as tree events.
+For supervised work, Persona records the reported to-do updates before delivering the report. The
 guardrails share the [session tree’s trust model](session-tree.md#trust-model).
 
 Projects can be `active`, `paused`, `archived`, or `merged`. New filings and manager starts require an active Project.
@@ -62,6 +71,14 @@ The manager sorts when sessions publish, to-dos change, or Inbox items are saved
 status changes rescan unlocked items in batches. The owner can preview the rules for an item or sample attributes and
 inspect warnings for inactive targets and rules covered by an earlier rule.
 
+## Session Routing settings
+
+Session Routing settings list projects and their manager states from the project tree. Each row links to its project
+page. Legacy clients that save project details or folders through the routing API update the same tree and ruleset.
+A project removed through that API is archived. The General Master is the manager for Unsorted. Sessions outside
+a project fall back to that manager, or to Main when there is no General Master. A standalone session addresses its configured lead for internal
+cards when it matches a migrated folder rule, even if the lead's session is absent from the live list.
+
 ## Compatibility and upgrade
 
 The [Project API](../protocol/protocol.md#project-api) keeps its existing Project IDs, routes, and response fields.
@@ -71,11 +88,15 @@ Session tree projections also include effective membership for sessions without 
 
 ### Initial import
 
-On upgrade, the manager registers Main, copies the legacy project definitions to nodes under it, moves filed sessions,
-and imports to-do and Inbox attachments. The previous tables and assignment history remain readable. The import records
-the moves in the assignment history and commits the import marker in the same transaction. A legacy session whose
-subtree cannot fit within the current depth limit stays where it is. Its old filing and the reason it could not be moved
-remain in the history.
+On upgrade, the manager registers Main, imports project definitions parent-first, and copies session, to-do, and Inbox
+filings. When a project’s saved parent exceeds the depth limit, the project remains under Main and its original
+parent is shown as `pending_parent_id`. If a session subtree cannot fit or its old ID cannot be used as a tree node,
+its saved filing and lock stay visible with `pending_move`. The sorter respects those locks. A startup repair applies
+the same rules to previously imported projects and keeps the historical assignment records.
+
+The studio also imports explicit legacy routing projects and the projects previously derived from folder rules and
+their leads. It preserves the lead, folder order and computer, default pool, escalation targets, and report recipients.
+The legacy settings remain readable for compatibility.
 
 Project-specific metadata lives in a one-to-one table keyed by the tree node. This keeps project fields and compatibility
 revisions out of ordinary session rows while committing topology and metadata together. Session-tree data supplies the

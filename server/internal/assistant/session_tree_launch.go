@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -114,11 +115,19 @@ func (s *Service) dispatchReservedSessionTreeLaunch(ctx context.Context, m Devic
 		}
 		planned.Workspace.Path = path
 	}
-	if err := st.SessionTreeDispatchLaunch(ctx, op, reserved.UpdatedAt, planned.Workspace); err != nil {
+	params, err := s.sessionTreeStartParams(ctx, m, planned, req, pool, op)
+	if err != nil {
 		return s.finishSessionTreeLaunch(ctx, op, "", err)
 	}
-	op.Phase = assistantwire.SessionTreeLaunchDispatched
-	launched, err := s.launchSessionTreeAgent(ctx, m, planned, req, pool, op)
+	if err := st.SessionTreeDispatchLaunch(ctx, op, reserved.UpdatedAt, planned.Workspace, params); err != nil {
+		return s.finishSessionTreeLaunch(ctx, op, "", err)
+	}
+	op.Phase, op.StartParams = assistantwire.SessionTreeLaunchDispatched, params
+	return s.sendDispatchedSessionTreeLaunch(ctx, m, planned, op)
+}
+
+func (s *Service) sendDispatchedSessionTreeLaunch(ctx context.Context, m Device, planned proto.SessionTreeNode, op assistantwire.SessionTreeLaunchOperation) (proto.SessionTreeNode, error) {
+	launched, err := s.launchSessionTreeAgent(ctx, m, planned, op)
 	if startResultUnknown(err) || sendUnknown(err) {
 		return proto.SessionTreeNode{}, err
 	}
@@ -146,8 +155,8 @@ func (s *Service) finishSessionTreeLaunch(ctx context.Context, op assistantwire.
 	if n.State.Terminal() {
 		return n, sessiontree.ErrInvalidState
 	}
-	if sess, ok := s.sessionTreeLiveSession(keep, n.MachineID, handle); ok {
-		s.DrainSessionTreeBriefs(keep, n.MachineID, []proto.Session{sess})
+	if sess, ok := s.sessionTreeLiveSession(keep, sessiontree.RuntimeMachine(n), handle); ok {
+		s.DrainSessionTreeBriefs(keep, sessiontree.RuntimeMachine(n), []proto.Session{sess})
 	}
 	return n, nil
 }
@@ -160,7 +169,7 @@ func (s *Service) reconcileSessionTreeLaunch(ctx context.Context, op assistantwi
 			return
 		}
 		if n.PredecessorRef != "" && !n.State.Terminal() {
-			if m, ok := s.sessionTreeDevice(ctx, n.MachineID); ok && m.Reachable {
+			if m, ok := s.sessionTreeDevice(ctx, sessiontree.RuntimeMachine(*n)); ok && m.Reachable {
 				_, _ = s.dispatchSessionTreeContinuation(ctx, m, *n, op)
 			}
 			return
@@ -170,20 +179,79 @@ func (s *Service) reconcileSessionTreeLaunch(ctx context.Context, op assistantwi
 		}
 		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
+	machine := op.MachineID.String()
+	if sessiontree.IsProjectSessionID(op.SessionID.String()) {
+		n, err := st.SessionTreeGet(ctx, machine, op.SessionID.String())
+		if err != nil || n == nil {
+			return
+		}
+		machine = sessiontree.RuntimeMachine(*n)
+	}
+	statusCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	var status proto.StartStatus
-	if err := s.call(ctx, op.MachineID.String(), proto.MethodStartStatus, proto.StartStatusParams{OpID: proto.StartOpID(op.OperationID)}, &status); err != nil {
+	err := s.call(statusCtx, machine, proto.MethodStartStatus, proto.StartStatusParams{OpID: proto.StartOpID(op.OperationID)}, &status)
+	cancel()
+	if err != nil {
+		return
+	}
+	if status.State == proto.StartStatusUnknown {
+		s.retryUnknownSessionTreeLaunch(ctx, op)
 		return
 	}
 	if status.State == proto.StartStatusStarted && status.SessionID != "" {
 		if n, err := st.SessionTreeFinishLaunch(ctx, op, string(status.SessionID), ""); err == nil && !n.State.Terminal() {
 			s.syncSessionTreeFoldLink(n)
-			if sess, ok := s.sessionTreeLiveSession(ctx, n.MachineID, n.ResumeHandle); ok {
-				s.DrainSessionTreeBriefs(ctx, n.MachineID, []proto.Session{sess})
+			if sess, ok := s.sessionTreeLiveSession(ctx, sessiontree.RuntimeMachine(n), n.ResumeHandle); ok {
+				s.DrainSessionTreeBriefs(ctx, sessiontree.RuntimeMachine(n), []proto.Session{sess})
 			}
 			s.broadcastSessionTreeChanged(ctx)
 		}
+	}
+}
+
+func (s *Service) retryUnknownSessionTreeLaunch(ctx context.Context, op assistantwire.SessionTreeLaunchOperation) {
+	n, err := s.sessionTreeStore().SessionTreeGet(ctx, op.MachineID.String(), op.SessionID.String())
+	if err != nil || n == nil || n.State.Terminal() {
+		return
+	}
+	project := sessiontree.IsProjectSessionID(n.SessionID)
+	if project {
+		if err := s.requireActiveProjectNode(ctx, *n); err != nil {
+			if errors.Is(err, sessiontree.ErrInvalidState) {
+				_, _ = s.finishSessionTreeLaunch(ctx, op, "", err)
+			}
+			return
+		}
+	}
+	m, ok := s.sessionTreeDevice(ctx, sessiontree.RuntimeMachine(*n))
+	if !ok || !m.Reachable {
+		return
+	}
+	if len(op.StartParams) == 0 {
+		// Older project launches used a fixed request shape. A worker's
+		// original launcher and model cannot be reconstructed from its node.
+		if !project {
+			return
+		}
+		pool, err := s.projectManagerPool(ctx, m, *n)
+		if err != nil {
+			_, _ = s.finishSessionTreeLaunch(ctx, op, "", err)
+			return
+		}
+		op.StartParams, err = s.sessionTreeStartParams(ctx, m, *n, proto.SessionTreeSpawnRequest{}, pool, op)
+		if err != nil {
+			_, _ = s.finishSessionTreeLaunch(ctx, op, "", err)
+			return
+		}
+	}
+	if n.Depth > 0 && n.Policy.AllowWrite {
+		if _, err := s.verifiedSessionTreeWorktree(ctx, *n); err != nil {
+			return
+		}
+	}
+	if started, err := s.sendDispatchedSessionTreeLaunch(ctx, m, *n, op); err == nil {
+		s.syncSessionTreeFoldLink(started)
+		s.broadcastSessionTreeChanged(ctx)
 	}
 }
 

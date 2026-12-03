@@ -27,6 +27,7 @@ func (s *Service) projectRoutes() {
 	s.handle(assistantwire.RouteProjectCreate, s.projectOwner(s.writeProject))
 	s.handle(assistantwire.RouteProjectUpdate, s.projectOwner(s.writeProject))
 	s.handle(assistantwire.RouteProjectMessage, s.projectOwner(s.sendProjectMessage))
+	s.handle(assistantwire.RouteProjectManagerOpen, s.projectOwner(s.openProjectManager))
 	s.handle(assistantwire.RouteProjectArchive, s.projectOwner(s.archiveProject))
 	s.handle(assistantwire.RouteProjectAssign, s.projectOwner(s.assignProject))
 	s.projectRuleRoutes()
@@ -55,6 +56,9 @@ func (s *Service) listProjects(w http.ResponseWriter, r *http.Request) {
 	if projects == nil {
 		projects = []assistantwire.ProjectRecord{}
 	}
+	for i := range projects {
+		projects[i] = s.projectManagerRecord(r.Context(), projects[i])
+	}
 	apierr.WriteJSON(w, map[string]any{"projects": projects})
 }
 
@@ -69,21 +73,22 @@ func (s *Service) getProject(w http.ResponseWriter, r *http.Request) {
 		s.writeProjectStoreError(w, err)
 		return
 	}
-	if p.Status == "active" {
-		if node, err := s.activateProject(r.Context(), p); err == nil {
-			p.ManagerSessionID = wireids.SessionID(node.ResumeHandle)
-		}
-	}
-	apierr.WriteJSON(w, p)
+	apierr.WriteJSON(w, s.projectManagerRecord(r.Context(), p))
 }
 
 func (s *Service) writeProject(w http.ResponseWriter, r *http.Request) {
-	var p assistantwire.ProjectRecord
-	if err := decodeOptionalBody(w, r, &p, 256<<10); err != nil {
+	var in struct {
+		assistantwire.ProjectRecord
+		MasterDirectionID *wireids.ConversationID `json:"master_direction_id"`
+	}
+	if err := decodeOptionalBody(w, r, &in, 256<<10); err != nil {
 		writeProjectBodyError(w, err)
 		return
 	}
-	p.ManagerSessionID = ""
+	p := in.ProjectRecord
+	if in.MasterDirectionID != nil {
+		p.MasterDirectionID = *in.MasterDirectionID
+	}
 	create := r.Method == http.MethodPost
 	if create {
 		p.Status = cmp.Or(p.Status, "active")
@@ -95,6 +100,10 @@ func (s *Service) writeProject(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		p.ID = assistantwire.ProjectID(id)
+		if in.MasterDirectionID != nil && *in.MasterDirectionID == "" {
+			s.writeProjectStoreError(w, db.ErrProjectManagerBound)
+			return
+		}
 	}
 	p.CreatedAt = time.Now().UTC()
 	p.UpdatedAt = p.CreatedAt
@@ -105,6 +114,23 @@ func (s *Service) writeProject(w http.ResponseWriter, r *http.Request) {
 	}
 
 	store := s.projectStore()
+	boundManager := p.MasterDirectionID
+	if !create {
+		previous, loadErr := store.GetProject(r.Context(), p.ID)
+		if loadErr != nil {
+			s.writeProjectStoreError(w, loadErr)
+			return
+		}
+		boundManager = previous.MasterDirectionID
+		p.EscalationTargets, p.ReportTo = previous.EscalationTargets, previous.ReportTo
+	}
+	if in.EscalationTargets != nil {
+		p.EscalationTargets, err = cleanTargetIDList(in.EscalationTargets, boundManager.String())
+		if err != nil {
+			writeProjectInputError(w, "project.invalid_escalation_targets")
+			return
+		}
+	}
 	if create {
 		p, err = store.CreateProject(r.Context(), p)
 	} else {
@@ -120,7 +146,7 @@ func (s *Service) writeProject(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(http.StatusCreated)
 	}
-	apierr.WriteJSON(w, p)
+	apierr.WriteJSON(w, s.projectManagerRecord(r.Context(), p))
 }
 
 func (s *Service) archiveProject(w http.ResponseWriter, r *http.Request) {
@@ -156,7 +182,7 @@ func (s *Service) archiveProject(w http.ResponseWriter, r *http.Request) {
 		}
 		s.queueProjectSort(nil, false, true)
 	}
-	apierr.WriteJSON(w, p)
+	apierr.WriteJSON(w, s.projectManagerRecord(r.Context(), p))
 }
 
 func (s *Service) listProjectAssignments(w http.ResponseWriter, r *http.Request) {
@@ -328,6 +354,8 @@ func (s *Service) writeProjectStoreError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, db.ErrProjectNotFound):
 		apierr.Write(w, http.StatusNotFound, i18n.Err("http-status.not_found"))
+	case errors.Is(err, db.ErrProjectManagerBound):
+		apierr.Write(w, http.StatusConflict, i18n.Err("project.manager_bound"))
 	case errors.Is(err, db.ErrProjectConflict):
 		apierr.Write(w, http.StatusConflict, i18n.Err("project.conflict"))
 	case errors.Is(err, db.ErrProjectLimit):

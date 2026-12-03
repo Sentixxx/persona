@@ -309,7 +309,7 @@ func TestProjectsImportCanonicalSessions(t *testing.T) {
 	settings := &memStore{}
 	devs := &aliasDevs{fleetDevs: newFleetDevs(), alias: map[string]string{"old-computer": "computer"}}
 	s := New(Options{Store: func() Store { return settings }, Devices: devs})
-	if _, err := s.SetSessionRoutingConfig(ctx, SessionRoutingConfig{Projects: []RoutingProject{
+	if err := settings.PutSetting(ctx, sessionRoutingKey, SessionRoutingConfig{Projects: []RoutingProject{
 		{ID: "first", Name: "First", MasterID: "direction-one", Enabled: true},
 		{ID: "second", Name: "Second", MasterID: "direction-two"},
 	}}); err != nil {
@@ -593,7 +593,7 @@ func TestProjectsImportSerializesLegacyWrites(t *testing.T) {
 		{ID: "first", Name: "First", MasterID: "direction-one"},
 		{ID: "second", Name: "Second", MasterID: "direction-two"},
 	}}
-	if _, err := s.SetSessionRoutingConfig(ctx, routing); err != nil {
+	if err := settings.PutSetting(ctx, sessionRoutingKey, routing); err != nil {
 		t.Fatal(err)
 	}
 	ref := [2]string{"computer", "session"}
@@ -607,9 +607,7 @@ func TestProjectsImportSerializesLegacyWrites(t *testing.T) {
 	settings.importCommitted = func() bool {
 		checkCommit.Lock()
 		defer checkCommit.Unlock()
-		if !s.projects.mu.TryLock() {
-			return false
-		}
+		s.projects.mu.Lock()
 		defer s.projects.mu.Unlock()
 		_, done := s.projects.imports[projectImportMarker]
 		return done
@@ -670,15 +668,17 @@ func TestProjectsImportSerializesLegacyWrites(t *testing.T) {
 		t.Fatalf("import did not take the pre-edit snapshot: %+v, %v", a, err)
 	}
 	p, err := s.projectStore().GetProject(ctx, "first")
-	if err != nil || p.Name != "First" {
-		t.Fatalf("import mixed settings from different points in time: %+v, %v", p, err)
+	if err != nil || p.Name != "Edited" {
+		t.Fatalf("routing edit did not run after the import: %+v, %v", p, err)
 	}
 	var legacy map[string]*directionFiling
 	if found, err := settings.Setting(ctx, directionSessionsKey, &legacy); err != nil || !found || legacy[id] == nil || legacy[id].Direction != "direction-two" {
 		t.Fatalf("legacy move did not persist after the import: %v, %v", legacy, err)
 	}
-	if got := s.sessionRoutingConfig(ctx).Projects; len(got) != 1 || got[0].Name != "Edited" {
-		t.Fatalf("legacy routing update was lost: %+v", got)
+	var oldRouting SessionRoutingConfig
+	if found, err := settings.Setting(ctx, sessionRoutingKey, &oldRouting); err != nil || !found ||
+		len(oldRouting.Projects) != 2 || oldRouting.Projects[0].Name != "First" {
+		t.Fatalf("legacy routing settings were overwritten: %+v, %v", oldRouting, err)
 	}
 }
 
@@ -793,12 +793,12 @@ func TestProjectSessionProjectionAndRouting(t *testing.T) {
 	if _, err := s.updateSettings(ctx, func(v *Settings) error {
 		v.Leaders = []string{"fallback-lead"}
 		return nil
-	}); err != nil {
-		t.Fatal(err)
+	}); err == nil {
+		t.Fatal("the bound project manager was removed independently")
 	}
 	if route := s.ResolveSessionRoute(ctx, session.MachineID, session); route.Source != RouteSourceProjectAssignment ||
-		route.DirectionID != "" || route.ProjectNodeKey == "" {
-		t.Fatalf("the project node stopped routing when the legacy direction ended: %+v", route)
+		route.DirectionID != "release-lead" || route.ProjectNodeKey == "" {
+		t.Fatalf("the refused change altered project routing: %+v", route)
 	}
 	live := []proto.Session{session}
 	memberships := s.sessionTreeProjects(ctx, nil, live)

@@ -1,6 +1,7 @@
 package assistantwire
 
 import (
+	"encoding/json"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/wireids"
@@ -25,6 +26,7 @@ type SessionTreeLaunchOperation struct {
 	Target      wireids.SessionID
 	Phase       string
 	CreatedAt   time.Time
+	StartParams json.RawMessage
 }
 
 const (

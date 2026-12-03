@@ -21,7 +21,7 @@ const sessionTreeCols = `machine_id, session_id, parent_machine, parent_session,
 	depth, kind, title, description, repo, directories, default_pool, zone, instructions, ` + sessionTreeTodoCol + `, state, profile_artifact,
 	workspace_mode, workspace_path, workspace_base_cwd, workspace_branch, workspace_engine, workspace_dirty, auto_commit,
 	max_depth, max_active_children, max_tree_active, allow_write, allow_outbound, policy_artifact,
-	artifact_summary, hibernated, hibernating, hibernated_at, resume_handle,
+	artifact_summary, hibernated, hibernating, hibernated_at, resume_handle, runtime_machine,
 	retry_count, retry_after, retry_anchor, last_error, last_error_kind, final_failure_notified,
 	handover_artifact, handover_pending, handover_count, predecessor_ref, successor_ref,
 	created_at, updated_at`
@@ -77,7 +77,7 @@ func scanSessionTreeNode(row pgx.Row) (proto.SessionTreeNode, bool, error) {
 		&state, &n.ProfileArtifact,
 		&wsMode, &n.Workspace.Path, &n.Workspace.BaseCWD, &n.Workspace.Branch, &n.Workspace.EngineKind, &n.Workspace.Dirty, &n.Workspace.AutoCommit,
 		&n.Policy.MaxDepth, &n.Policy.MaxActiveChildren, &n.Policy.MaxTreeActive, &n.Policy.AllowWrite, &n.Policy.AllowOutbound, &n.Policy.PolicyArtifact,
-		&n.ArtifactSummary, &n.Hibernated, &n.Hibernating, &hibernatedAt, &n.ResumeHandle,
+		&n.ArtifactSummary, &n.Hibernated, &n.Hibernating, &hibernatedAt, &n.ResumeHandle, &n.RuntimeMachine,
 		&n.RetryCount, &retryAfter, &n.RetryAnchor, &n.LastError, &n.LastErrorKind, &n.FinalFailureNotified,
 		&n.HandoverArtifact, &n.HandoverPending, &n.HandoverCount, &predRef, &succRef,
 		&n.CreatedAt, &n.UpdatedAt,
@@ -365,7 +365,10 @@ func (d *DB) SessionTreeListRoots(ctx context.Context, limit int) ([]proto.Sessi
 		limit = 50
 	}
 	rows, err := d.pool.Query(ctx, `SELECT `+sessionTreeCols+` FROM session_tree_nodes
-		WHERE depth = 0 ORDER BY updated_at DESC LIMIT $1`, limit)
+		WHERE depth = 0 AND NOT EXISTS (
+			SELECT 1 FROM session_tree_project_root r
+			WHERE (r.node_machine, r.node_session) = (session_tree_nodes.machine_id, session_tree_nodes.session_id)
+		) ORDER BY updated_at DESC LIMIT $1`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -552,7 +555,7 @@ func (d *DB) SessionTreeReparent(ctx context.Context, req proto.SessionTreeRepar
 	var out proto.SessionTreeNode
 	err = pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
 		var err error
-		out, err = reparentSessionTreeTx(ctx, tx, key, parent, true)
+		out, err = reparentProjectFilingTx(ctx, tx, key, parent)
 		return err
 	})
 	return out, err
@@ -571,7 +574,19 @@ func treeRootKey(n proto.SessionTreeNode) sessiontree.NodeKey {
 	return sessiontree.NodeKey{MachineID: n.RootMachineID, SessionID: n.RootSessionID}
 }
 
-func reparentSessionTreeTx(ctx context.Context, tx pgx.Tx, key, parentKey sessiontree.NodeKey, protectFilings ...bool) (proto.SessionTreeNode, error) {
+func lockSessionTreeRoots(ctx context.Context, tx pgx.Tx, roots []sessiontree.NodeKey) error {
+	slices.SortFunc(roots, func(a, b sessiontree.NodeKey) int {
+		return cmp.Or(cmp.Compare(a.MachineID, b.MachineID), cmp.Compare(a.SessionID, b.SessionID))
+	})
+	for _, r := range roots {
+		if err := lockSessionTreeRoot(ctx, tx, r.MachineID, r.SessionID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func reparentSessionTreeTx(ctx context.Context, tx pgx.Tx, key, parentKey sessiontree.NodeKey) (proto.SessionTreeNode, error) {
 	cur, err := sessionTreeNodeTx(ctx, tx, key)
 	if err != nil {
 		return proto.SessionTreeNode{}, err
@@ -592,13 +607,8 @@ func reparentSessionTreeTx(ctx context.Context, tx pgx.Tx, key, parentKey sessio
 			roots = append(roots, parentRoot)
 		}
 	}
-	slices.SortFunc(roots, func(a, b sessiontree.NodeKey) int {
-		return cmp.Or(cmp.Compare(a.MachineID, b.MachineID), cmp.Compare(a.SessionID, b.SessionID))
-	})
-	for _, r := range roots {
-		if err := lockSessionTreeRoot(ctx, tx, r.MachineID, r.SessionID); err != nil {
-			return proto.SessionTreeNode{}, err
-		}
+	if err := lockSessionTreeRoots(ctx, tx, roots); err != nil {
+		return proto.SessionTreeNode{}, err
 	}
 	cur, err = sessionTreeNodeTx(ctx, tx, key)
 	if err != nil || treeRootKey(cur) != root {
@@ -614,19 +624,6 @@ func reparentSessionTreeTx(ctx context.Context, tx pgx.Tx, key, parentKey sessio
 	}
 	if cur.ParentMachineID == parentKey.MachineID && cur.ParentSessionID == parentKey.SessionID {
 		return cur, nil
-	}
-	if len(protectFilings) != 0 && protectFilings[0] {
-		var protected bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (
-			SELECT 1 FROM session_tree_attachments WHERE subject_kind='session' AND node_machine=$1 AND node_session=$2 AND locked
-			UNION ALL SELECT 1 FROM session_tree_project_root WHERE node_machine=$1 AND node_session=$2
-			UNION ALL SELECT 1 FROM session_tree_projects WHERE node_machine=$1 AND node_session=$2)`,
-			key.MachineID, key.SessionID).Scan(&protected); err != nil {
-			return proto.SessionTreeNode{}, err
-		}
-		if protected {
-			return proto.SessionTreeNode{}, sessiontree.ErrInvalidState
-		}
 	}
 	nodes, err := listTreeNodesTx(ctx, tx, root.MachineID, root.SessionID)
 	if err != nil {

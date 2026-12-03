@@ -294,6 +294,9 @@ func (s *Service) deleteConversation(ctx context.Context, machine, id string) er
 	if s.devs != nil {
 		machine = s.devs.Canonical(machine)
 	}
+	if err := s.refuseBoundProjectManager(ctx, id); err != nil {
+		return &rpc.Error{Code: "conversation_protected", Message: err.Error()}
+	}
 	if row, ok, err := s.deletedConversation(ctx, machine, id); err != nil {
 		return err
 	} else if ok {

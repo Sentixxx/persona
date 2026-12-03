@@ -16,6 +16,13 @@ import (
 
 type hideSessionTreeProjects struct{}
 
+func sessionTreeVisibleAncestors(ancestors []proto.SessionTreeNode, root sessiontree.NodeKey) []proto.SessionTreeNode {
+	if len(ancestors) > 0 && sessiontree.KeyOf(ancestors[0]) == root {
+		return ancestors[1:]
+	}
+	return ancestors
+}
+
 func sessionTreeVisibleInputs(ctx context.Context, nodes []proto.SessionTreeNode, live []proto.Session) ([]proto.SessionTreeNode, []proto.Session) {
 	if ctx.Value(hideSessionTreeProjects{}) == nil {
 		return nodes, live
@@ -25,8 +32,9 @@ func sessionTreeVisibleInputs(ctx context.Context, nodes []proto.SessionTreeNode
 	for i := range nodes {
 		n := &nodes[i]
 		if sessiontree.IsProjectSessionID(n.SessionID) {
-			managers[sessiontree.NodeKey{MachineID: n.MachineID, SessionID: n.ResumeHandle}] = true
+			managers[sessiontree.NodeKey{MachineID: sessiontree.RuntimeMachine(*n), SessionID: n.ResumeHandle}] = true
 			n.Title, n.Description, n.DefaultPool, n.Instructions, n.ArtifactSummary = "", "", "", "", ""
+			n.ResumeHandle = ""
 		}
 	}
 	live = slices.DeleteFunc(slices.Clone(live), func(s proto.Session) bool {
@@ -231,14 +239,8 @@ func (s *Service) projectLiveSessions(sessions []proto.Session, complete bool) [
 }
 
 func (s *Service) projectSessionNode(ctx context.Context, machine, session string) (*proto.SessionTreeNode, error) {
-	canon, aliases := s.resolvePhysicalMachine(machine)
-	for _, mid := range append([]string{canon}, aliases...) {
-		node, err := s.findSessionTreeNode(ctx, mid, session)
-		if node != nil || err != nil {
-			return node, err
-		}
-	}
-	return nil, nil
+	canon, aliases := s.resolvePhysicalMachine(strings.TrimSpace(machine))
+	return s.resolveSessionTreeNode(ctx, session, append([]string{canon}, aliases...)...)
 }
 
 func (s *Service) effectiveSessionProjects(ctx context.Context, store projectStore, keys []sessiontree.NodeKey,

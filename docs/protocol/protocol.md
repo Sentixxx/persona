@@ -2929,25 +2929,35 @@ The hub relays these routes to the selected assistant manager. All Project route
 
 A Project carries `id`, `node_key`, `name`, `status`, `revision`, `created_at`, and `updated_at`.
 The node key uses the existing session entity reference format. Optional definition fields are
-`aliases`, `description`, `scope`, `merged_into`, `parent_id`, `master_direction_id`, `default_pool`, `kb_slug`, and
+`aliases`, `description`, `scope`, `merged_into`, `parent_id`, `master_direction_id`, `default_pool`, `escalation_targets`, `kb_slug`, and
 `signals`. Legacy signals remain readable during the migration release and sorting uses the shared ruleset instead. The name is 1–80 runes after trimming. The ID is a unique
 lower-case ASCII slug of up to 128 characters, with internal dashes or underscores allowed. The names `general`,
 `assignments`, and `unsorted` are reserved. A manager holds up to 128 Projects. Creation defaults to `active` and
 ignores client-supplied revision and timestamps. An update takes the ID from the route if the body omits it and
 replaces the definition, including status. The manager owns both timestamps. Status `merged` requires a merge
 target. Both `parent_id` and `merged_into` must name existing Projects when supplied. Missing targets and cycles
-across either link return 400. The tree depth limit applies when nesting or moving a Project. Opening an active Project
-with `GET /api/v1/projects/{id}` starts or resumes its manager. The response includes `manager_session_id` when ready.
+across either link return 400. The tree depth limit applies when nesting or moving a Project. A saved legacy link that
+could not fit is exposed as `pending_parent_id`. If an update omits `escalation_targets`, the existing targets are
+retained. Send an empty list to clear them.
+
+The list and detail include `manager` with `direction_id`, `name`, `machine_id`, `session_id`, and `state`.
+The states are `running`, `hibernated`, `not_started`, and `needs_device`. The compatibility fields
+`master_direction_id` and `manager_session_id` hold the direction identity and the active runtime session.
+Getting project details is read-only. `POST /api/v1/projects/{id}/manager/open` starts or resumes the active
+Project’s manager and returns its manager object. A Project without placement returns 409 with code `needs_device`.
+Tree projects in `GET /api/v1/assistant/routing` also include that `manager` object, `project_id`, and `node_key`.
+A bound direction cannot be independently removed or reassigned. Archiving or merging its Project ends the direction.
 To send a message directly, use `POST /api/v1/projects/{id}/messages` with `{text, client_msg_id}`. Use the same
 `client_msg_id` when retrying an ambiguous send. The response contains the project node key and the runtime session ID.
 
 The filing routes accept `session`, `todo`, and `inbox_item`. A session ID is the compact JSON string containing the
 pair of machine and session IDs used by session routing, such as `["computer","session"]`. The manager resolves
-known computer aliases for individual filing lookups and writes, reconciles any stored records under those aliases,
-and returns the canonical computer ID. To-dos and Inbox items use their
+known computer aliases and either the current runtime ID or the durable session tree ID for filing lookups and writes.
+The manager returns the canonical filing identity. To-dos and Inbox items use their
 native IDs. The assignment PUT takes `{subject_kind, subject_id, project_id, reason?}`. It returns the
 record with `state`, `source`, `locked`, `confidence`, `updated_at`, and the attached `node_key`. A rule filing's `reason` identifies the
-rule and the matching condition groups. Individual filing reads and writes include `effective_project` when found,
+rule and the matching condition groups. A legacy decision waiting for a tree move has `pending_move: true`. A pending
+session with no compatible tree node has no `node_key`. Individual filing reads and writes include `effective_project` when found,
 with `{project_id, node_key?, path}`, where `path` is `own`, `ancestor`, `todo`, or `held_out`. A hold-out has an empty
 `project_id` and stops inheritance for the subject. For an inherited Project with no own filing,
 GET returns the subject with state `unassigned`, an empty source, and the effective Project. GET returns 404 when
@@ -2977,7 +2987,9 @@ Conflict warnings have `rule_id`, `reason` (`inactive_target` or `shadowed`), a 
 `shadowed_by` when an earlier rule covers the match.
 
 Session routing reports `project_assignment` and the project node key when the nearest Project supplies a manager
-after the owner direction-filing step.
+after the owner direction-filing step. `GET /api/v1/assistant/routing` projects the same tree and ruleset into the
+existing routing studio response, including `project_id` and `node_key` for each project. Saving routing projects,
+their folders, or the Unsorted manager updates that tree. The legacy settings remain readable.
 
 ## MCP tool visibility
 

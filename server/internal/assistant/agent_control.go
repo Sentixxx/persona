@@ -21,7 +21,6 @@ import (
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
-	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
 // The main conversation in charge of any agent (#5112, docs/assistant/unified-entry.md"Supervision"): stopping and redirecting one
@@ -1117,20 +1116,15 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 		}
 		return res, err
 	}
-	if phase == "" && a.Wait == nil && a.PR == "" && a.Findings == nil && len(a.Criteria) == 0 {
-		node, err := s.projectSessionNode(ctx, machine, session)
+	node, err := s.projectSessionNode(ctx, machine, session)
+	if err != nil {
+		return "", err
+	}
+	var project assistantwire.ProjectEffective
+	if node != nil && node.Depth > 0 {
+		project, err = s.projectReportDestination(ctx, *node)
 		if err != nil {
 			return "", err
-		}
-		if node != nil && node.Depth > 0 {
-			key := sessiontree.KeyOf(*node)
-			membership, err := s.effectiveSessionProjects(ctx, s.projectStore(), []sessiontree.NodeKey{key}, []proto.SessionTreeNode{*node}, nil, nil)
-			if err != nil {
-				return "", err
-			}
-			if p := membership[key]; p.ProjectID != "" && p.NodeKey != string(node.EntityRef()) {
-				return s.toolTreeReport(ctx, node.MachineID, session, args, now)
-			}
 		}
 	}
 	if err := s.ensureTodosLoaded(ctx); err != nil {
@@ -1141,10 +1135,13 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 		// Any open todo's agent has a receiver while agent tasks are on (#3617, agent_tasks.go).
 		t, ok = s.superviseOpenTodoOf(ctx, machine, session)
 	}
+	if !ok && project.ProjectID != "" && phase == "" && a.Wait == nil && a.PR == "" && a.Findings == nil && len(a.Criteria) == 0 {
+		return s.toolTreeReport(ctx, node.MachineID, node.SessionID, args, now)
+	}
 	if !ok {
 		return "Nobody receives this: your work is not a task Persona supervises. Ask the user what you need the usual way.", errNoSupervisor
 	}
-	if s.agentSupervised(t) {
+	if project.ProjectID == "" && s.agentSupervised(t) {
 		// A leader whose task closed leaves the worker to the conversation above it: rehome it now, so this report is
 		// told to that conversation instead of being lost until the next watch (task_leader.go). With nobody above, the
 		// worker is cancelled and says so.
@@ -1201,7 +1198,13 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 		if a.PR != "" {
 			repair, _ := json.Marshal(map[string]any{"id": t.ID, "role": "delivery", "urls": []string{a.PR}})
 			detail := i18n.T(s.lang(ctx), "assistant-tasks.delivery_pr_unlinked") + "\n" + clip(a.PR, 2048) + "\n" + err.Error() + "\ntodo_repository_links_add " + string(repair)
-			_, signalErr := s.reportNow(ctx, t, machine, session, upReportBlocked, detail, []string{clip(a.PR, 2048)}, 0, 0, now, true)
+			evidence := []string{clip(a.PR, 2048)}
+			var signalErr error
+			if project.ProjectID != "" {
+				_, signalErr = s.recordProjectSupervisorReport(ctx, *node, project, upReportBlocked, detail, evidence, now)
+			} else {
+				_, signalErr = s.reportNow(ctx, t, machine, session, upReportBlocked, detail, evidence, 0, 0, now, true)
+			}
 			if signalErr != nil {
 				return "", errors.Join(err, signalErr)
 			}
@@ -1236,6 +1239,33 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 	step := max(0, min(a.Step, 1000))
 	if steps > 0 {
 		step = min(step, steps)
+	}
+	if project.ProjectID != "" {
+		s.progressReported(machine, session, len(evidence), step, now)
+		progress := TaskProgress{Kind: a.Kind, Step: step, Steps: steps, Text: clip(oneLine(text), 200), At: now.UTC(), machine: machine, session: session}
+		if progress.Text != text {
+			progress.Detail = text
+		}
+		s.noteProgress(ctx, t.ID, progress)
+		current, _ := s.todoNow(t.ID)
+		if !current.hasTaskRuntime() {
+			s.advanceTaskReply(ctx, t, machine, session, strings.Join(append([]string{text}, evidence...), "\n"))
+		}
+		ev, err := s.recordProjectSupervisorReport(ctx, *node, project, a.Kind, text, evidence, now)
+		if err != nil {
+			return "", err
+		}
+		if a.Kind == upReportDone {
+			if current.Phase != assistantwire.TaskPhaseWaiting || current.WaitState == nil {
+				s.recordBriefCompletion(ctx, t, briefCompletionReport, now)
+				s.goRecordWorkerReport(ctx, t, machine, session, text, evidence, now)
+			}
+			s.noteSpawnedDone(machine, session, now)
+		} else {
+			s.clearSpawnedDone(machine, session)
+		}
+		raw, _ := json.Marshal(map[string]any{"delivered": true, "event_kind": ev.Kind, "parent_ref": ev.ParentRef, "node_ref": ev.NodeRef})
+		return string(raw) + receipt, nil
 	}
 	// A task leader's worker has no owner briefing to wait for: its report goes to the leader at once, urgent or not.
 	// Immersive attention mode takes a question that set no urgent and is not about the matter in focus as one that

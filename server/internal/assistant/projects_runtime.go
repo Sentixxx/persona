@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/agentevent"
@@ -17,12 +18,138 @@ import (
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
+func (s *Service) legacyProjectManagerLive(ctx context.Context, node proto.SessionTreeNode, p assistantwire.ProjectRecord) bool {
+	handle := p.MasterDirectionID.String()
+	if handle == "" || handle == node.SessionID || handle != node.ResumeHandle || !node.HibernatedAt.IsZero() {
+		return false
+	}
+	live, found := s.sessionTreeLiveSession(ctx, sessiontree.RuntimeMachine(node), handle)
+	return found && !live.IsDeleted() && !live.Archived && live.Status != proto.StatusOffline && !stoppedAgent(live)
+}
+
+func (s *Service) projectManagerRecord(ctx context.Context, p assistantwire.ProjectRecord) assistantwire.ProjectRecord {
+	key := projectNodeKey(p.NodeKey)
+	manager := &assistantwire.ProjectManager{DirectionID: p.MasterDirectionID, Name: p.Name, State: assistantwire.ProjectManagerNeedsDevice}
+	p.Manager = manager
+	node, err := s.sessionTreeStore().SessionTreeGet(ctx, key.MachineID, key.SessionID)
+	if err != nil || node == nil {
+		return p
+	}
+	machine := sessiontree.RuntimeMachine(*node)
+	if machine == "" {
+		return p
+	}
+	manager.MachineID = wireids.MachineID(machine)
+	manager.SessionID = wireids.SessionID(node.ResumeHandle)
+	switch {
+	case node.ResumeHandle == "":
+		manager.State = assistantwire.ProjectManagerNotStarted
+	case p.Status == "archived" || p.Status == "merged":
+		manager.State = assistantwire.ProjectManagerHibernated
+	case node.Hibernated && !s.legacyProjectManagerLive(ctx, *node, p):
+		manager.State = assistantwire.ProjectManagerHibernated
+	default:
+		manager.State = assistantwire.ProjectManagerRunning
+		if ops, err := s.sessionTreeStore().SessionTreeLaunches(ctx, ""); err == nil {
+			for _, op := range ops {
+				if op.MachineID.String() == node.MachineID && op.SessionID.String() == node.SessionID {
+					manager.State = assistantwire.ProjectManagerNotStarted
+					manager.SessionID = ""
+					return p
+				}
+			}
+		}
+		p.ManagerSessionID = manager.SessionID
+	}
+	return p
+}
+
+func (s *Service) openProjectManager(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	p, err := s.projectStore().GetProject(ctx, assistantwire.ProjectID(r.PathValue("id")))
+	if err != nil {
+		s.writeProjectStoreError(w, err)
+		return
+	}
+	if p.Status != "active" {
+		apierr.Write(w, http.StatusConflict, i18n.Err("project.conflict"))
+		return
+	}
+	p = s.projectManagerRecord(ctx, p)
+	if p.Manager.State == assistantwire.ProjectManagerNeedsDevice {
+		body := apierr.CodeBody(w, http.StatusConflict, "needs_device", i18n.Err("project.manager_needs_device"))
+		body["state"] = p.Manager.State
+		apierr.WriteBody(w, http.StatusConflict, body)
+		return
+	}
+	n, err := s.activateProject(ctx, p)
+	if err != nil {
+		if errors.Is(err, sessiontree.ErrInvalidState) {
+			apierr.Write(w, http.StatusConflict, i18n.Err("project.conflict"))
+		} else {
+			s.writeProjectStoreError(w, err)
+		}
+		return
+	}
+	p.Manager.State = assistantwire.ProjectManagerRunning
+	p.Manager.MachineID = wireids.MachineID(sessiontree.RuntimeMachine(n))
+	p.Manager.SessionID = wireids.SessionID(n.ResumeHandle)
+	apierr.WriteJSON(w, p.Manager)
+}
+
+func (s *Service) projectManagerBinding(ctx context.Context, id string) (assistantwire.ProjectRecord, error) {
+	projects, err := s.projectStore().ListProjects(ctx)
+	if err != nil {
+		return assistantwire.ProjectRecord{}, err
+	}
+	for _, p := range projects {
+		if p.MasterDirectionID.String() == id {
+			return p, nil
+		}
+	}
+	for _, p := range projects {
+		key := projectNodeKey(p.NodeKey)
+		node, err := s.sessionTreeStore().SessionTreeGet(ctx, key.MachineID, key.SessionID)
+		if err != nil {
+			return assistantwire.ProjectRecord{}, err
+		}
+		if node != nil && node.ResumeHandle == id {
+			return p, nil
+		}
+	}
+	return assistantwire.ProjectRecord{}, nil
+}
+
+func (s *Service) refuseBoundProjectManager(ctx context.Context, id string) error {
+	p, err := s.projectManagerBinding(ctx, id)
+	if err != nil {
+		return err
+	}
+	if p.ID != "" {
+		return i18n.Err("project.manager_bound")
+	}
+	return nil
+}
+
 func (s *Service) activateProject(ctx context.Context, p assistantwire.ProjectRecord) (proto.SessionTreeNode, error) {
 	if p.Status != "active" {
 		return proto.SessionTreeNode{}, sessiontree.ErrInvalidState
 	}
 	key := projectNodeKey(p.NodeKey)
 	return s.SessionTreeResume(ctx, proto.SessionTreeResumeRequest{Machine: key.MachineID, Session: key.SessionID})
+}
+
+func (s *Service) requireActiveProjectNode(ctx context.Context, node proto.SessionTreeNode) error {
+	projects, err := s.projectStore().ListProjects(ctx)
+	if err != nil {
+		return err
+	}
+	for _, p := range projects {
+		if p.NodeKey == string(node.EntityRef()) && p.Status == "active" {
+			return nil
+		}
+	}
+	return sessiontree.ErrInvalidState
 }
 
 func (s *Service) projectManagerLaunchState(ctx context.Context, node proto.SessionTreeNode) (proto.SessionTreeNode, error) {
@@ -39,11 +166,11 @@ func (s *Service) projectManagerLaunchState(ctx context.Context, node proto.Sess
 	return node, nil
 }
 
-func (s *Service) launchDormantProject(ctx context.Context, machine Device, node proto.SessionTreeNode) (proto.SessionTreeNode, error) {
+func (s *Service) projectManagerPool(ctx context.Context, machine Device, node proto.SessionTreeNode) (*proto.ExecutionPoolResolveResult, error) {
 	st := s.sessionTreeStore()
 	nodes, err := st.SessionTreeListByRoot(ctx, node.RootMachineID, node.RootSessionID)
 	if err != nil {
-		return proto.SessionTreeNode{}, err
+		return nil, err
 	}
 	effectivePool := sessiontree.ResolveEffectivePool(nodes, sessiontree.KeyOf(node), node.DefaultPool)
 	var pool *proto.ExecutionPoolResolveResult
@@ -53,16 +180,25 @@ func (s *Service) launchDormantProject(ctx context.Context, machine Device, node
 				Pool: effectivePool, StickyMachine: machine.ID, AllowedMachines: []string{machine.ID},
 			}, s.lang(ctx))
 			if err != nil {
-				return proto.SessionTreeNode{}, err
+				return nil, err
 			}
 			if res.Kind == proto.ExecutionPoolNode {
 				if res.Saturated || res.Verdict.Level == proto.CombinationBlocked || res.Machine != machine.ID {
-					return proto.SessionTreeNode{}, sessiontree.ErrConcurrencyExceeded
+					return nil, sessiontree.ErrConcurrencyExceeded
 				}
 				pool = &res
 			}
 		}
 	}
+	return pool, nil
+}
+
+func (s *Service) launchDormantProject(ctx context.Context, machine Device, node proto.SessionTreeNode) (proto.SessionTreeNode, error) {
+	pool, err := s.projectManagerPool(ctx, machine, node)
+	if err != nil {
+		return proto.SessionTreeNode{}, err
+	}
+	st := s.sessionTreeStore()
 	target := newStartSessionID()
 	res := assistantwire.SessionTreeLaunchReservation{
 		OperationID: sessionTreeOperationID(node.MachineID, node.SessionID, target),
@@ -92,35 +228,61 @@ func (s *Service) deliverProjectReport(ctx context.Context, child proto.SessionT
 	if ev.Kind != proto.SessionTreeEventReport && ev.Kind != proto.SessionTreeEventErrorFinal {
 		return false
 	}
-	key := sessiontree.KeyOf(child)
-	projects, err := s.effectiveSessionProjects(ctx, s.projectStore(), []sessiontree.NodeKey{key}, []proto.SessionTreeNode{child}, nil, nil)
+	project, err := s.projectReportDestination(ctx, child)
 	if err != nil {
 		s.logf("project report route: %v", err)
 		return true
+	}
+	if project.ProjectID == "" {
+		return false
+	}
+	s.sendProjectReport(ctx, child, project, ev, text)
+	return true
+}
+
+func (s *Service) projectReportDestination(ctx context.Context, child proto.SessionTreeNode) (assistantwire.ProjectEffective, error) {
+	key := sessiontree.KeyOf(child)
+	projects, err := s.effectiveSessionProjects(ctx, s.projectStore(), []sessiontree.NodeKey{key}, []proto.SessionTreeNode{child}, nil, nil)
+	if err != nil {
+		return assistantwire.ProjectEffective{}, err
 	}
 	project := projects[key]
 	if project.NodeKey == string(child.EntityRef()) {
 		parent, err := s.sessionTreeStore().SessionTreeGet(ctx, child.ParentMachineID, child.ParentSessionID)
 		if err != nil {
-			s.logf("parent project report route: %v", err)
-			return true
+			return assistantwire.ProjectEffective{}, err
 		}
 		if parent == nil || parent.Kind != proto.SessionTreeKindProject {
-			return false
+			return assistantwire.ProjectEffective{}, nil
 		}
 		parentKey := sessiontree.KeyOf(*parent)
 		resolved, err := s.effectiveSessionProjects(ctx, s.projectStore(), []sessiontree.NodeKey{parentKey}, []proto.SessionTreeNode{*parent}, nil, nil)
 		if err != nil {
-			s.logf("parent project report route: %v", err)
-			return true
+			return assistantwire.ProjectEffective{}, err
 		}
 		project = resolved[parentKey]
 	}
-	if project.ProjectID == "" {
-		return false
+	return project, nil
+}
+
+func (s *Service) recordProjectSupervisorReport(ctx context.Context, node proto.SessionTreeNode, project assistantwire.ProjectEffective,
+	kind, text string, evidence []string, now time.Time,
+) (proto.SessionTreeEvent, error) {
+	ev := makeSessionTreeEvent(proto.SessionTreeEvent{
+		Kind: proto.SessionTreeEventReport, RootRef: node.RootEntityRef(), ParentRef: proto.EntityRef(project.NodeKey),
+		NodeRef: node.EntityRef(), ReportKind: kind, Text: text, Evidence: evidence, CreatedAt: now.UTC(),
+	})
+	if err := s.sessionTreeStore().SessionTreeAddEvent(ctx, ev); err != nil {
+		return ev, err
 	}
+	s.sendProjectReport(ctx, node, project, ev, text)
+	return ev, nil
+}
+
+func (s *Service) sendProjectReport(ctx context.Context, child proto.SessionTreeNode, project assistantwire.ProjectEffective, ev proto.SessionTreeEvent, text string) {
+	var err error
 	parentKey := projectNodeKey(project.NodeKey)
-	if child.ParentEntityRef() != proto.EntityRef(project.NodeKey) {
+	if ev.ParentRef != proto.EntityRef(project.NodeKey) {
 		ev.ParentRef = proto.EntityRef(project.NodeKey)
 		ev.EventKey += ":project"
 		s.recordSessionTreeEvent(ctx, ev)
@@ -138,14 +300,13 @@ func (s *Service) deliverProjectReport(ctx context.Context, child proto.SessionT
 			var manager proto.SessionTreeNode
 			manager, err = s.activateProject(ctx, p)
 			if err == nil {
-				err = s.sendAgentEventText(ctx, manager.MachineID, manager.ResumeHandle, "tree-report:"+ev.EventKey, text)
+				err = s.sendAgentEventText(ctx, sessiontree.RuntimeMachine(manager), manager.ResumeHandle, "tree-report:"+ev.EventKey, text)
 			}
 		}
 	}
 	if err != nil {
 		s.logf("project report delivery %s: %v", project.NodeKey, err)
 	}
-	return true
 }
 
 func (s *Service) sendProjectMessage(w http.ResponseWriter, r *http.Request) {
@@ -169,7 +330,7 @@ func (s *Service) sendProjectMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	node, err := s.activateProject(ctx, p)
 	if err == nil {
-		err = s.call(ctx, node.MachineID, DeviceSessionSendOnce, map[string]any{
+		err = s.call(ctx, sessiontree.RuntimeMachine(node), DeviceSessionSendOnce, map[string]any{
 			"session_id": node.ResumeHandle, "text": prompts.ProtectUserMessage(in.Text), "client_msg_id": in.ClientMessageID,
 		}, nil)
 	}
@@ -184,22 +345,22 @@ func (s *Service) sendProjectMessage(w http.ResponseWriter, r *http.Request) {
 	apierr.WriteJSON(w, map[string]string{"node_key": p.NodeKey, "manager_session_id": node.ResumeHandle})
 }
 
-func (s *Service) projectEventRuntime(ctx context.Context, machine, session string) (string, error) {
+func (s *Service) projectEventRuntime(ctx context.Context, machine, session string) (string, string, error) {
 	if !sessiontree.IsProjectSessionID(session) {
-		return session, nil
+		return machine, session, nil
 	}
 	projects, err := s.projectStore().ListProjects(ctx)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	ref := string(proto.SessionEntityRef(machine, session))
 	for _, p := range projects {
 		if p.NodeKey == ref {
 			n, err := s.activateProject(ctx, p)
-			return n.ResumeHandle, err
+			return sessiontree.RuntimeMachine(n), n.ResumeHandle, err
 		}
 	}
-	return "", sessiontree.ErrNodeNotFound
+	return "", "", sessiontree.ErrNodeNotFound
 }
 
 func (s *Service) syncProjectFiling(ctx context.Context, a assistantwire.ProjectAssignment) {

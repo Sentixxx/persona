@@ -13,6 +13,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessiontree"
 )
@@ -70,17 +71,20 @@ const (
 // RoutingProject is a first-class project binding folders, default Node Execution Pool,
 // a Project Master conversation (Direction Lead), escalation Assistants, and CC Assistants.
 type RoutingProject struct {
-	ID                string   `json:"id"`
-	Name              string   `json:"name"`
-	Description       string   `json:"description,omitempty"`
-	MachineID         string   `json:"machine_id,omitempty"`
-	Folders           []string `json:"folders,omitempty"`
-	MasterID          string   `json:"master_id,omitempty"`
-	DefaultPoolID     string   `json:"default_pool_id,omitempty"`
-	EscalationTargets []string `json:"escalation_targets,omitempty"`
-	ReportTo          []string `json:"report_to,omitempty"`
-	Priority          int      `json:"priority,omitempty"`
-	Enabled           bool     `json:"enabled"`
+	ID                string             `json:"id"`
+	ProjectID         string             `json:"project_id,omitempty"`
+	NodeKey           string             `json:"node_key,omitempty"`
+	FolderRules       []SessionRouteRule `json:"folder_rules,omitempty"`
+	Name              string             `json:"name"`
+	Description       string             `json:"description,omitempty"`
+	MachineID         string             `json:"machine_id,omitempty"`
+	Folders           []string           `json:"folders,omitempty"`
+	MasterID          string             `json:"master_id,omitempty"`
+	DefaultPoolID     string             `json:"default_pool_id,omitempty"`
+	EscalationTargets []string           `json:"escalation_targets,omitempty"`
+	ReportTo          []string           `json:"report_to,omitempty"`
+	Priority          int                `json:"priority,omitempty"`
+	Enabled           bool               `json:"enabled"`
 }
 
 // SessionRouteRule maps a machine + directory/glob pattern to a Project Master
@@ -88,21 +92,25 @@ type RoutingProject struct {
 // optional additional Assistant/Master report_to targets (multi-assistant fan-out),
 // and an optional default Node Execution Pool for tasks/workers in that project.
 type SessionRouteRule struct {
-	ID          string   `json:"id,omitempty"`
-	MachineID   string   `json:"machine_id"`
-	Pattern     string   `json:"pattern"`
-	DirectionID string   `json:"direction_id"`
-	ProjectID   string   `json:"project_id,omitempty"`
-	ProjectName string   `json:"project_name,omitempty"`
-	ReportTo    []string `json:"report_to,omitempty"`
-	PoolID      string   `json:"pool_id,omitempty"`
-	Enabled     bool     `json:"enabled"`
-	Priority    int      `json:"priority,omitempty"`
+	ID            string   `json:"id,omitempty"`
+	Source        string   `json:"source,omitempty"`
+	StorageRuleID string   `json:"storage_rule_id,omitempty"`
+	MachineID     string   `json:"machine_id"`
+	Pattern       string   `json:"pattern"`
+	DirectionID   string   `json:"direction_id"`
+	ProjectID     string   `json:"project_id,omitempty"`
+	ProjectName   string   `json:"project_name,omitempty"`
+	ReportTo      []string `json:"report_to,omitempty"`
+	PoolID        string   `json:"pool_id,omitempty"`
+	Enabled       bool     `json:"enabled"`
+	Priority      int      `json:"priority,omitempty"`
 }
 
 // SessionRoutingConfig is persisted under assistant.session_routing.
 // Enabled defaults to false so fresh installs and existing tests keep identical behavior.
 type SessionRoutingConfig struct {
+	treeProjects       bool
+	archivedManagers   []string
 	Enabled            bool                `json:"enabled"`
 	HideRoutedFromMain bool                `json:"hide_routed_from_main"`
 	AutoTriage         bool                `json:"auto_triage"`
@@ -180,15 +188,17 @@ type routedLeaderSummary struct {
 
 // routedProjectView enriches RoutingProject with live Master status, counts, and effective escalations.
 type routedProjectView struct {
+	MasterSessionID string `json:"master_session_id,omitempty"`
 	RoutingProject
-	MasterName           string   `json:"master_name,omitempty"`
-	MasterMachineID      string   `json:"master_machine_id,omitempty"`
-	MasterStatus         string   `json:"master_status"` // ready | starting | unassigned | error
-	MasterError          string   `json:"master_error,omitempty"`
-	EffectiveEscalations []string `json:"effective_escalations,omitempty"`
-	SessionCount         int      `json:"session_count"`
-	RoutineCount         int      `json:"routine_count"`
-	Derived              bool     `json:"derived,omitempty"`
+	Manager              *assistantwire.ProjectManager `json:"manager,omitempty"`
+	MasterName           string                        `json:"master_name,omitempty"`
+	MasterMachineID      string                        `json:"master_machine_id,omitempty"`
+	MasterStatus         string                        `json:"master_status"` // ready | starting | unassigned | error
+	MasterError          string                        `json:"master_error,omitempty"`
+	EffectiveEscalations []string                      `json:"effective_escalations,omitempty"`
+	SessionCount         int                           `json:"session_count"`
+	RoutineCount         int                           `json:"routine_count"`
+	Derived              bool                          `json:"derived,omitempty"`
 }
 
 // routedGeneralMasterView describes the dedicated General / Unassigned Master slot.
@@ -279,6 +289,7 @@ func cloneSessionRoutingConfig(cfg SessionRoutingConfig) SessionRoutingConfig {
 		out.Projects = make([]RoutingProject, len(cfg.Projects))
 		for i, p := range cfg.Projects {
 			cp := p
+			cp.FolderRules = slices.Clone(p.FolderRules)
 			if len(p.Folders) > 0 {
 				cp.Folders = slices.Clone(p.Folders)
 			}
@@ -352,7 +363,12 @@ func (s *Service) sessionRoutingConfig(ctx context.Context) SessionRoutingConfig
 		return SessionRoutingConfig{Rules: []SessionRouteRule{}, Projects: []RoutingProject{}}
 	}
 	var raw SessionRoutingConfig
-	found, err := st.Setting(ctx, sessionRoutingKey, &raw)
+	found, err := st.Setting(ctx, treeRoutingSettingsKey, &raw)
+	if err == nil && found {
+		raw.treeProjects = true
+	} else if err == nil {
+		found, err = st.Setting(ctx, sessionRoutingKey, &raw)
+	}
 	if err != nil {
 		s.logf("assistant: session routing read: %v", err)
 		return SessionRoutingConfig{Rules: []SessionRouteRule{}, Projects: []RoutingProject{}}
@@ -522,6 +538,9 @@ func cleanSessionRoutingConfig(in SessionRoutingConfig) (SessionRoutingConfig, e
 		}
 		projects = append(projects, RoutingProject{
 			ID:                id,
+			ProjectID:         strings.TrimSpace(p.ProjectID),
+			NodeKey:           strings.TrimSpace(p.NodeKey),
+			FolderRules:       slices.Clone(p.FolderRules),
 			Name:              name,
 			Description:       clip(strings.TrimSpace(p.Description), 300),
 			MachineID:         machine,
@@ -602,6 +621,9 @@ func cleanSessionRoutingConfig(in SessionRoutingConfig) (SessionRoutingConfig, e
 			Priority:    r.Priority,
 		})
 	}
+	if in.Projects == nil {
+		projects = nil
+	}
 	return SessionRoutingConfig{
 		Enabled:            in.Enabled,
 		HideRoutedFromMain: in.HideRoutedFromMain,
@@ -626,18 +648,14 @@ func (s *Service) SetSessionRoutingConfig(ctx context.Context, in SessionRouting
 	}
 	s.sessionRouting.writeMu.Lock()
 	defer s.sessionRouting.writeMu.Unlock()
-	if st := s.store(); st != nil {
-		if err := st.PutSetting(ctx, sessionRoutingKey, cleaned); err != nil {
-			return SessionRoutingConfig{}, err
-		}
+	if err := s.repairProjectRoutingLocked(ctx); err != nil {
+		return SessionRoutingConfig{}, err
 	}
-	s.sessionRouting.mu.Lock()
-	s.sessionRouting.stored = cloneSessionRoutingConfig(cleaned)
-	s.sessionRouting.loaded = true
-	s.sessionRouting.gen++
-	s.sessionRouting.mu.Unlock()
-	s.snapshotStale()
-	return cloneSessionRoutingConfig(cleaned), nil
+	if err := s.saveTreeRoutingLocked(ctx, cleaned, false); err != nil {
+		return SessionRoutingConfig{}, err
+	}
+	saved, _ := s.projectRoutingView(ctx, s.sessionRoutingConfig(ctx))
+	return saved, nil
 }
 
 // compiledRouteRules merges explicit standalone Rules with folder rules declared on
@@ -735,17 +753,20 @@ func sortSessionRouteRules(rules []SessionRouteRule) []SessionRouteRule {
 }
 
 func (s *Service) newSessionRoutingSnapshot(ctx context.Context) *sessionRoutingSnapshot {
-	cfg := s.sessionRoutingConfig(ctx)
+	cfg, rules := s.projectRoutingView(ctx, s.sessionRoutingConfig(ctx))
 	settings := s.settings(ctx)
 	active := make(map[string]bool, len(settings.Leaders))
 	for _, id := range settings.Leaders {
-		if id != "" && id != settings.Main {
+		if id != "" && id != settings.Main && !slices.Contains(cfg.archivedManagers, id) {
 			active[id] = true
 		}
 	}
 	projByID := make(map[string]RoutingProject, len(cfg.Projects))
 	projByLead := make(map[string]RoutingProject, len(cfg.Projects))
 	for _, p := range cfg.Projects {
+		if cfg.treeProjects && p.MasterID != "" {
+			active[p.MasterID] = p.Enabled
+		}
 		projByID[p.ID] = p
 		if p.MasterID != "" {
 			projByLead[p.MasterID] = p
@@ -759,7 +780,7 @@ func (s *Service) newSessionRoutingSnapshot(ctx context.Context) *sessionRouting
 		projectsByID:  projByID,
 		projectByLead: projByLead,
 		projectLeader: map[string]string{},
-		sortedRules:   compiledRouteRules(cfg),
+		sortedRules:   rules,
 	}
 	if records, err := s.directionSessionRecords(ctx); err == nil {
 		snap.filings = s.directionEntries(records)
@@ -767,7 +788,7 @@ func (s *Service) newSessionRoutingSnapshot(ctx context.Context) *sessionRouting
 	if origins, err := s.directionOriginRecords(ctx); err == nil {
 		snap.origins = origins
 	}
-	if cfg.KBProjectFallback && len(active) > 0 {
+	if !cfg.treeProjects && cfg.KBProjectFallback && len(active) > 0 {
 		s.directions.mu.Lock()
 		if s.directionsLocked(ctx) {
 			counts := map[string]int{}
@@ -957,7 +978,10 @@ func (s *Service) resolveSessionRouteWith(ctx context.Context, snap *sessionRout
 			direction = string(p.MasterDirectionID)
 		}
 		res := finish(string(p.ID), p.Name, direction, RouteSourceProjectAssignment, "", "",
-			cmp.Or(p.DefaultPool, rulePool), "filed under a project manager", nil)
+			cmp.Or(p.DefaultPool, rulePool), "filed under a project manager", p.ReportTo)
+		if len(p.EscalationTargets) != 0 {
+			res.EscalationTargets = slices.Clone(p.EscalationTargets)
+		}
 		res.ProjectNodeKey = p.NodeKey
 		return res
 	}
@@ -974,12 +998,19 @@ func (s *Service) resolveSessionRouteWith(ctx context.Context, snap *sessionRout
 
 	// 4. Level-1 Deterministic Project / Directory Rules.
 	endedRuleNote := ""
-	if matchedRule != nil && (matchedRule.ProjectID == "" || effective.Path != "held_out") {
+	if matchedRule != nil {
 		if matchedRule.ProjectID != "" {
 			if matchedRule.DirectionID != "" && snap.activeLeaders[matchedRule.DirectionID] {
-				return finish(matchedRule.ProjectID, matchedRule.ProjectName, matchedRule.DirectionID, RouteSourceProject, matchedRule.ID, matchedRule.Pattern, matchedRule.PoolID,
-					fmt.Sprintf("matched project %q folder %s", matchedRule.ProjectName, matchedRule.Pattern),
-					matchedRule.ReportTo)
+				reason := fmt.Sprintf("matched project %q folder %s", matchedRule.ProjectName, matchedRule.Pattern)
+				if matchedRule.Source == RouteSourceRule {
+					reason = fmt.Sprintf("matched rule %s (%s on %s, priority %d)", matchedRule.ID, matchedRule.Pattern, matchedRule.MachineID, matchedRule.Priority)
+				}
+				res := finish(matchedRule.ProjectID, matchedRule.ProjectName, matchedRule.DirectionID, cmp.Or(matchedRule.Source, RouteSourceProject), matchedRule.ID, matchedRule.Pattern, matchedRule.PoolID,
+					reason, matchedRule.ReportTo)
+				if p := snap.projectsByID[matchedRule.ProjectID]; p.NodeKey != "" && effective.Path != "held_out" {
+					res.ProjectNodeKey = p.NodeKey
+				}
+				return res
 			}
 			endedRuleNote = fmt.Sprintf("matched project %q (%s), waiting for project master", matchedRule.ProjectName, matchedRule.Pattern)
 		} else if matchedRule.DirectionID == "" {
@@ -1049,6 +1080,15 @@ func (s *Service) routedMasterForSession(ctx context.Context, machine string, se
 	res := s.ResolveSessionRoute(ctx, machine, sess)
 	if res.ProjectNodeKey != "" {
 		if p, err := s.projectStore().GetProject(ctx, assistantwire.ProjectID(res.ProjectID)); err == nil {
+			if res.Source != RouteSourceProjectAssignment && res.MatchedRuleID != "" &&
+				res.DirectionID == p.MasterDirectionID.String() && res.DirectionID != projectNodeKey(p.NodeKey).SessionID {
+				// A standalone folder route still addresses the existing direction,
+				// even when the node does not currently publish its conversation.
+				if cfg.Enabled && res.DirectionID != sess.SessionID {
+					return res.DirectionID
+				}
+				return ""
+			}
 			if n, err := s.activateProject(ctx, p); err == nil {
 				return n.ResumeHandle
 			}
@@ -1082,13 +1122,12 @@ func (s *Service) routedMasterForSessionID(ctx context.Context, machine, session
 // (or to the supervisor's project/rule / execution.topology ProjectRoute.DefaultPool) when session
 // routing is enabled.
 func (s *Service) routedPoolForWork(ctx context.Context, machine, cwd, supervisor string) string {
-	cfg := s.sessionRoutingConfig(ctx)
+	cfg, rules := s.projectRoutingView(ctx, s.sessionRoutingConfig(ctx))
 	if !cfg.Enabled {
 		return ""
 	}
 	canon := s.canonical(strings.TrimSpace(machine))
 	cwd = strings.TrimSpace(cwd)
-	rules := compiledRouteRules(cfg)
 	pickValidNodePool := func(id string) string {
 		id = strings.TrimSpace(id)
 		if id == "" {
@@ -1165,7 +1204,7 @@ func (s *Service) routingPoolSummaries(ctx context.Context) (apiPools, nodePools
 
 func (s *Service) activeRoutedLeaders(ctx context.Context) []routedLeaderSummary {
 	cfg := s.settings(ctx)
-	routingCfg := s.sessionRoutingConfig(ctx)
+	routingCfg, _ := s.projectRoutingView(ctx, s.sessionRoutingConfig(ctx))
 	titles, _ := s.conversationTitles()
 	pnames, pok := s.projectNames(ctx)
 	projByLead := make(map[string]RoutingProject, len(routingCfg.Projects))
@@ -1178,7 +1217,7 @@ func (s *Service) activeRoutedLeaders(ctx context.Context) []routedLeaderSummary
 	loaded := s.directionsLocked(ctx)
 	out := make([]routedLeaderSummary, 0, len(cfg.Leaders))
 	for _, id := range cfg.Leaders {
-		if id == "" || id == cfg.Main {
+		if id == "" || id == cfg.Main || slices.Contains(routingCfg.archivedManagers, id) {
 			continue
 		}
 		var d *direction
@@ -1644,6 +1683,7 @@ func (s *Service) setMasterStartState(key string, st *routingMasterStartState) {
 
 func (s *Service) routingResponsePayload(ctx context.Context, cfg SessionRoutingConfig, canWrite bool) map[string]any {
 	snap := s.newSessionRoutingSnapshot(ctx)
+	cfg = snap.cfg
 	apiPools, nodePools := s.routingPoolSummaries(ctx)
 	leaders := s.activeRoutedLeaders(ctx)
 	leaderByID := make(map[string]routedLeaderSummary, len(leaders))
@@ -1723,6 +1763,14 @@ func (s *Service) routingResponsePayload(ctx context.Context, cfg SessionRouting
 		}
 	}
 
+	treeProjectRecords := make(map[string]assistantwire.ProjectRecord)
+	if cfg.treeProjects {
+		if records, err := s.projectStore().ListProjects(ctx); err == nil {
+			for _, record := range records {
+				treeProjectRecords[string(record.ID)] = record
+			}
+		}
+	}
 	// Build enriched project views (configured RoutingProjects + any legacy active leader not yet wrapped in a project).
 	projects := make([]routedProjectView, 0, len(cfg.Projects)+len(leaders))
 	coveredLeaders := map[string]bool{}
@@ -1737,7 +1785,19 @@ func (s *Service) routingResponsePayload(ctx context.Context, cfg SessionRouting
 		masterErr := ""
 		masterName := ""
 		masterMachine := ""
-		if p.MasterID != "" && snap.activeLeaders[p.MasterID] {
+		var managerSession string
+		var manager *assistantwire.ProjectManager
+		if cfg.treeProjects {
+			if record, ok := treeProjectRecords[p.ID]; ok {
+				manager = s.projectManagerRecord(ctx, record).Manager
+				masterName, masterMachine = manager.Name, manager.MachineID.String()
+				managerSession = manager.SessionID.String()
+				status = string(manager.State)
+				if manager.State == assistantwire.ProjectManagerRunning {
+					status = "ready"
+				}
+			}
+		} else if p.MasterID != "" && snap.activeLeaders[p.MasterID] {
 			status = "ready"
 			if l, ok := leaderByID[p.MasterID]; ok {
 				masterName = l.Name
@@ -1757,7 +1817,9 @@ func (s *Service) routingResponsePayload(ctx context.Context, cfg SessionRouting
 		}
 		projects = append(projects, routedProjectView{
 			RoutingProject:       p,
+			Manager:              manager,
 			MasterName:           masterName,
+			MasterSessionID:      managerSession,
 			MasterMachineID:      masterMachine,
 			MasterStatus:         status,
 			MasterError:          masterErr,
@@ -1765,48 +1827,50 @@ func (s *Service) routingResponsePayload(ctx context.Context, cfg SessionRouting
 			RoutineCount:         routineCountByProj[p.ID] + routineCountByDir[p.MasterID],
 		})
 	}
-	for _, l := range leaders {
-		if coveredLeaders[l.ID] {
-			continue
-		}
-		var folders []string
-		poolID := ""
-		var reportTo []string
-		for _, r := range cfg.Rules {
-			if r.DirectionID == l.ID {
-				if !slices.Contains(folders, r.Pattern) {
-					folders = append(folders, r.Pattern)
-				}
-				if poolID == "" && r.PoolID != "" {
-					poolID = r.PoolID
-				}
-				for _, rt := range r.ReportTo {
-					if !slices.Contains(reportTo, rt) {
-						reportTo = append(reportTo, rt)
+	if !cfg.treeProjects {
+		for _, l := range leaders {
+			if coveredLeaders[l.ID] {
+				continue
+			}
+			var folders []string
+			poolID := ""
+			var reportTo []string
+			for _, r := range cfg.Rules {
+				if r.DirectionID == l.ID {
+					if !slices.Contains(folders, r.Pattern) {
+						folders = append(folders, r.Pattern)
+					}
+					if poolID == "" && r.PoolID != "" {
+						poolID = r.PoolID
+					}
+					for _, rt := range r.ReportTo {
+						if !slices.Contains(reportTo, rt) {
+							reportTo = append(reportTo, rt)
+						}
 					}
 				}
 			}
+			projects = append(projects, routedProjectView{
+				RoutingProject: RoutingProject{
+					ID:                "lead_" + l.ID,
+					Name:              l.Name,
+					Description:       l.Notes,
+					MachineID:         sessionRouteMachineAll,
+					Folders:           folders,
+					MasterID:          l.ID,
+					DefaultPoolID:     poolID,
+					EscalationTargets: l.EscalationTargets,
+					ReportTo:          reportTo,
+					Enabled:           true,
+				},
+				MasterName:           l.Name,
+				MasterMachineID:      l.MachineID,
+				MasterStatus:         "ready",
+				EffectiveEscalations: l.EscalationTargets,
+				RoutineCount:         routineCountByDir[l.ID],
+				Derived:              true,
+			})
 		}
-		projects = append(projects, routedProjectView{
-			RoutingProject: RoutingProject{
-				ID:                "lead_" + l.ID,
-				Name:              l.Name,
-				Description:       l.Notes,
-				MachineID:         sessionRouteMachineAll,
-				Folders:           folders,
-				MasterID:          l.ID,
-				DefaultPoolID:     poolID,
-				EscalationTargets: l.EscalationTargets,
-				ReportTo:          reportTo,
-				Enabled:           true,
-			},
-			MasterName:           l.Name,
-			MasterMachineID:      l.MachineID,
-			MasterStatus:         "ready",
-			EffectiveEscalations: l.EscalationTargets,
-			RoutineCount:         routineCountByDir[l.ID],
-			Derived:              true,
-		})
 	}
 
 	// Build General / Unassigned Master view.
@@ -1843,6 +1907,7 @@ func (s *Service) routingResponsePayload(ctx context.Context, cfg SessionRouting
 		"api_pools":      apiPools,
 		"node_pools":     nodePools,
 		"can_write":      canWrite,
+		"project_tree":   cfg.treeProjects,
 	}
 }
 
@@ -1862,7 +1927,8 @@ type createRoutingMasterRequest struct {
 	ReportTo          []string `json:"report_to,omitempty"`
 }
 
-func (s *Service) startRoutingMasterAsync(key, name, description, notes, poolID string, isGeneral bool, escTargets []string) {
+func (s *Service) startGeneralMasterAsync(name, description, notes, poolID string, escTargets []string) {
+	key := generalMasterTargetKey
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 
@@ -1883,18 +1949,10 @@ func (s *Service) startRoutingMasterAsync(key, name, description, notes, poolID 
 
 	var initPrompt string
 	isZH := strings.HasPrefix(strings.ToLower(string(s.lang(ctx))), "zh")
-	if isGeneral {
-		if isZH {
-			initPrompt = fmt.Sprintf("你是「%s」（无项目/通用统一主管），负责承接不属于具体项目的散落会话与通用定时巡检任务，自行督办、答疑与收敛噪音；仅在需要主人拍板、跨项目冲突或高风险动作时升级给上级助理。", name)
-		} else {
-			initPrompt = fmt.Sprintf("You are %q, the General Master for unprojectized sessions and standalone scheduled routines. Triage, supervise, and answer routine questions; escalate to upper assistants only for owner decisions, cross-project conflicts, or high-risk actions.", name)
-		}
+	if isZH {
+		initPrompt = fmt.Sprintf("你是「%s」（无项目/通用统一主管），负责承接不属于具体项目的散落会话与通用定时巡检任务，自行督办、答疑与收敛噪音；仅在需要主人拍板、跨项目冲突或高风险动作时升级给上级助理。", name)
 	} else {
-		if isZH {
-			initPrompt = fmt.Sprintf("你是「%s」项目主管，负责督办该项目下路由过来的会话与定时任务、解答技术疑问并把关验收；仅在需要主人拍板、越权/上线审批或跨项目冲突时升级上级助理。", name)
-		} else {
-			initPrompt = fmt.Sprintf("You are the Project Master for %q. Supervise sessions and scheduled tasks routed to this project, answer routine questions, and escalate to upper assistants only when owner approval, cross-project coordination, or irreversible risk requires it.", name)
-		}
+		initPrompt = fmt.Sprintf("You are %q, the General Master for unprojectized sessions and standalone scheduled routines. Triage, supervise, and answer routine questions; escalate to upper assistants only for owner decisions, cross-project conflicts, or high-risk actions.", name)
 	}
 	if extra := strings.TrimSpace(cmp.Or(description, notes)); extra != "" {
 		initPrompt += "\n\n" + extra
@@ -1922,7 +1980,7 @@ func (s *Service) startRoutingMasterAsync(key, name, description, notes, poolID 
 
 	sess, serr := s.Start(ctx, startParams)
 	if serr != nil {
-		fail(fmt.Errorf("start project master conversation: %w", serr))
+		fail(fmt.Errorf("start general master conversation: %w", serr))
 		return
 	}
 	convID := sess.SessionID
@@ -1949,25 +2007,10 @@ func (s *Service) startRoutingMasterAsync(key, name, description, notes, poolID 
 		}
 	}
 
-	routingCfg := s.sessionRoutingConfig(ctx)
-	if isGeneral {
-		routingCfg.GeneralMasterID = convID
-		if len(escTargets) > 0 {
-			routingCfg.GeneralEscalations, _ = cleanTargetIDList(escTargets, convID)
-		}
-	} else {
-		for i := range routingCfg.Projects {
-			if routingCfg.Projects[i].ID == key {
-				routingCfg.Projects[i].MasterID = convID
-				break
-			}
-		}
-		if len(escTargets) > 0 {
-			if routingCfg.MasterEscalations == nil {
-				routingCfg.MasterEscalations = map[string][]string{}
-			}
-			routingCfg.MasterEscalations[convID], _ = cleanTargetIDList(escTargets, convID)
-		}
+	routingCfg, _ := s.projectRoutingView(ctx, s.sessionRoutingConfig(ctx))
+	routingCfg.GeneralMasterID = convID
+	if len(escTargets) > 0 {
+		routingCfg.GeneralEscalations, _ = cleanTargetIDList(escTargets, convID)
 	}
 	if _, err := s.SetSessionRoutingConfig(ctx, routingCfg); err != nil {
 		fail(err)
@@ -1981,8 +2024,8 @@ func (s *Service) startRoutingMasterAsync(key, name, description, notes, poolID 
 }
 
 // createOrPromoteRoutingMaster creates or updates a Project (or the General Master)
-// immediately without blocking HTTP on agent cold-start. When a new conversation needs
-// to be launched, it spawns asynchronously and reports master_status="starting".
+// without blocking on startup. Projects receive a bound identity immediately; an
+// explicit request to start the Unsorted manager can launch asynchronously.
 func (s *Service) createOrPromoteRoutingMaster(ctx context.Context, req createRoutingMasterRequest) (*leaderView, SessionRoutingConfig, string, error) {
 	name := clip(oneLine(strings.TrimSpace(req.Name)), directionNameMost)
 	description := clip(strings.TrimSpace(cmp.Or(req.Description, req.Notes)), 300)
@@ -2037,11 +2080,18 @@ func (s *Service) createOrPromoteRoutingMaster(ctx context.Context, req createRo
 		startNow = *req.StartNow
 	}
 
-	routingCfg := s.sessionRoutingConfig(ctx)
+	routingCfg, _ := s.projectRoutingView(ctx, s.sessionRoutingConfig(ctx))
 	var view *leaderView
 	masterStatus := "unassigned"
 
 	// 1. If promoting/binding an existing conversation, promote synchronously (fast DB write, no process spawn).
+	if convID != "" && projID != "" && !req.IsGeneral {
+		for _, p := range routingCfg.Projects {
+			if p.ID == projID && p.MasterID != convID {
+				return nil, routingCfg, "", i18n.Err("project.manager_bound")
+			}
+		}
+	}
 	if convID != "" {
 		v, merr := s.makeDirection(ctx, convID, "", "", name)
 		if merr != nil {
@@ -2077,7 +2127,7 @@ func (s *Service) createOrPromoteRoutingMaster(ctx context.Context, req createRo
 					Status:    "starting",
 					StartedAt: time.Now().UTC(),
 				})
-				go s.startRoutingMasterAsync(generalMasterTargetKey, name, description, req.Notes, poolID, true, escTargets)
+				go s.startGeneralMasterAsync(name, description, req.Notes, poolID, escTargets)
 			}
 		}
 		saved, serr := s.SetSessionRoutingConfig(ctx, routingCfg)
@@ -2092,14 +2142,6 @@ func (s *Service) createOrPromoteRoutingMaster(ctx context.Context, req createRo
 	if projID != "" {
 		for i := range routingCfg.Projects {
 			if routingCfg.Projects[i].ID == projID {
-				idx = i
-				break
-			}
-		}
-	}
-	if idx < 0 && name != "" {
-		for i := range routingCfg.Projects {
-			if strings.EqualFold(routingCfg.Projects[i].Name, name) {
 				idx = i
 				break
 			}
@@ -2167,19 +2209,10 @@ func (s *Service) createOrPromoteRoutingMaster(ctx context.Context, req createRo
 	if serr != nil {
 		return view, routingCfg, masterStatus, serr
 	}
-	finalProj := saved.Projects[idx]
-	if convID != "" {
-		s.setMasterStartState(finalProj.ID, nil)
-	} else if startNow {
-		if s.settings(ctx).MachineID == "" {
-			return view, saved, "error", errors.New("assistant machine is not configured")
-		}
-		masterStatus = "starting"
-		s.setMasterStartState(finalProj.ID, &routingMasterStartState{
-			Status:    "starting",
-			StartedAt: time.Now().UTC(),
-		})
-		go s.startRoutingMasterAsync(finalProj.ID, finalProj.Name, finalProj.Description, req.Notes, finalProj.DefaultPoolID, false, finalProj.EscalationTargets)
+	// The project already owns its manager. Opening, messaging, or a report
+	// starts a process if needed.
+	if convID == "" {
+		masterStatus = "not_started"
 	}
 	return view, saved, masterStatus, nil
 }
@@ -2187,6 +2220,10 @@ func (s *Service) createOrPromoteRoutingMaster(ctx context.Context, req createRo
 func (s *Service) sessionRoutingRoutes() {
 	s.handle("GET "+sessionRoutingRoute, func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
+		if err := s.repairProjectRouting(ctx); err != nil {
+			apierr.Write(w, http.StatusServiceUnavailable, err)
+			return
+		}
 		cfg := s.sessionRoutingConfig(ctx)
 		apierr.WriteJSON(w, s.routingResponsePayload(ctx, cfg, fullRole(r)))
 	})
@@ -2221,6 +2258,10 @@ func (s *Service) sessionRoutingRoutes() {
 		var in createRoutingMasterRequest
 		if err := decodeBody(w, r, &in, 32<<10); err != nil {
 			writeBodyErr(w, err, err)
+			return
+		}
+		if err := s.repairProjectRouting(r.Context()); err != nil {
+			apierr.Write(w, http.StatusServiceUnavailable, err)
 			return
 		}
 		view, savedCfg, status, err := s.createOrPromoteRoutingMaster(r.Context(), in)

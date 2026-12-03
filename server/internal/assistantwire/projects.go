@@ -10,6 +10,7 @@ const (
 	RouteProjectList          = "GET /api/v1/projects"
 	RouteProjectCreate        = "POST /api/v1/projects"
 	RouteProjectGet           = "GET /api/v1/projects/{id}"
+	RouteProjectManagerOpen   = "POST /api/v1/projects/{id}/manager/open"
 	RouteProjectMessage       = "POST /api/v1/projects/{id}/messages"
 	RouteProjectUpdate        = "PUT /api/v1/projects/{id}"
 	RouteProjectArchive       = "POST /api/v1/projects/{id}/archive"
@@ -22,7 +23,7 @@ const (
 )
 
 func init() {
-	Routes = append(Routes, RouteProjectList, RouteProjectCreate, RouteProjectGet, RouteProjectUpdate, RouteProjectMessage,
+	Routes = append(Routes, RouteProjectList, RouteProjectCreate, RouteProjectGet, RouteProjectUpdate, RouteProjectMessage, RouteProjectManagerOpen,
 		RouteProjectArchive, RouteProjectMembers, RouteProjectUnsorted, RouteProjectAssignmentGet, RouteProjectAssign)
 }
 
@@ -43,6 +44,8 @@ type ProjectSpec struct {
 	MergedInto        ProjectID              `json:"merged_into,omitempty"`
 	ParentID          ProjectID              `json:"parent_id,omitempty"`
 	MasterDirectionID wireids.ConversationID `json:"master_direction_id,omitempty"`
+	EscalationTargets []string               `json:"escalation_targets,omitempty"`
+	ReportTo          []string               `json:"report_to,omitempty"`
 	DefaultPool       string                 `json:"default_pool,omitempty"`
 	KBSlug            string                 `json:"kb_slug,omitempty"`
 	Signals           ProjectSignals         `json:"signals"`
@@ -61,9 +64,28 @@ type ProjectFolder struct {
 	Pattern   string            `json:"pattern"`
 }
 
+type ProjectManagerState string
+
+const (
+	ProjectManagerRunning     ProjectManagerState = "running"
+	ProjectManagerHibernated  ProjectManagerState = "hibernated"
+	ProjectManagerNotStarted  ProjectManagerState = "not_started"
+	ProjectManagerNeedsDevice ProjectManagerState = "needs_device"
+)
+
+type ProjectManager struct {
+	DirectionID wireids.ConversationID `json:"direction_id"`
+	Name        string                 `json:"name"`
+	MachineID   wireids.MachineID      `json:"machine_id"`
+	SessionID   wireids.SessionID      `json:"session_id"`
+	State       ProjectManagerState    `json:"state"`
+}
+
 type ProjectRecord struct {
 	ProjectSpec
+	Manager          *ProjectManager   `json:"manager,omitempty"`
 	NodeKey          string            `json:"node_key,omitempty"`
+	PendingParentID  ProjectID         `json:"pending_parent_id,omitempty"`
 	ManagerSessionID wireids.SessionID `json:"manager_session_id,omitempty"`
 	Revision         int64             `json:"revision"`
 	CreatedAt        time.Time         `json:"created_at"`
@@ -80,6 +102,7 @@ type ProjectAssignment struct {
 	State            string            `json:"state"`
 	Source           string            `json:"source"`
 	Locked           bool              `json:"locked"`
+	PendingMove      bool              `json:"pending_move,omitempty"`
 	Confidence       float64           `json:"confidence"`
 	Reason           string            `json:"reason,omitempty"`
 	UpdatedAt        time.Time         `json:"updated_at"`

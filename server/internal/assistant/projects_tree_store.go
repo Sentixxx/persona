@@ -3,7 +3,6 @@ package assistant
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"maps"
 	"slices"
 	"strings"
@@ -24,25 +23,32 @@ func (s *Service) initializeProjectTree(ctx context.Context) error {
 	return s.projectStore().InitializeProjectTree(ctx, s.canonical(machine), cfg.Main)
 }
 
+func (b *projectBook) ProjectTreeRoot(context.Context) (sessiontree.NodeKey, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.root, nil
+}
+
 func (b *projectBook) InitializeProjectTree(_ context.Context, machine, main string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.root.SessionID == "" {
+	initial := b.root.SessionID == ""
+	if initial {
 		b.root = sessiontree.NodeKey{MachineID: cmp.Or(machine, "assistant"), SessionID: cmp.Or(main, "main")}
 	}
 	tree := b.projectTreeLocked()
 	if machine != "" && main == "" && b.root.MachineID == "assistant" && b.root.SessionID == "main" {
 		main = "main"
 	}
-	if machine == "" || main == "" {
-		return nil
-	}
-	key := sessiontree.NodeKey{MachineID: machine, SessionID: main}
-	if key == b.root {
-		return nil
+	key := b.root
+	if machine != "" && main != "" {
+		key = sessiontree.NodeKey{MachineID: machine, SessionID: main}
 	}
 	tree.mu.Lock()
 	defer tree.mu.Unlock()
+	if !initial && key == b.root && tree.nodes[key].Depth == 0 {
+		return nil
+	}
 	oldNodes := tree.nodes
 	tree.nodes = maps.Clone(oldNodes)
 	if n := tree.registerFilingNodeLocked(key, false); n.Depth != 0 {
@@ -50,6 +56,9 @@ func (b *projectBook) InitializeProjectTree(_ context.Context, machine, main str
 			tree.nodes = oldNodes
 			return err
 		}
+	}
+	if key == b.root {
+		return nil
 	}
 	for _, n := range oldNodes {
 		if n.ParentMachineID == b.root.MachineID && n.ParentSessionID == b.root.SessionID && sessiontree.KeyOf(n) != key {
@@ -126,6 +135,9 @@ func (b *projectBook) createProjectNodeLocked(p assistantwire.ProjectRecord) (st
 	if err != nil {
 		return "", err
 	}
+	if p.MasterDirectionID != "" {
+		n.ResumeHandle = p.MasterDirectionID.String()
+	}
 	key := sessiontree.KeyOf(n)
 	if _, exists := tree.nodes[key]; exists {
 		return "", sessiontree.ErrDuplicateNode
@@ -148,6 +160,29 @@ func (b *projectBook) updateProjectNodeLocked(p assistantwire.ProjectRecord) err
 	return nil
 }
 
+func (b *projectBook) resolveFilingSubjectLocked(subject db.ProjectSubject) (db.ProjectSubject, error) {
+	kind, _ := subject.Canonical()
+	if kind != "session" {
+		return subject, nil
+	}
+	tree := b.projectTreeLocked()
+	tree.mu.Lock()
+	defer tree.mu.Unlock()
+	return resolveMemoryFilingSubject(tree, subject)
+}
+
+func resolveMemoryFilingSubject(tree *sessionTreeBook, subject db.ProjectSubject) (db.ProjectSubject, error) {
+	return subject.ResolveSession(func(key sessiontree.NodeKey, byHandle bool) (*proto.SessionTreeNode, error) {
+		if byHandle {
+			return tree.nodeByHandleLocked(key.MachineID, key.SessionID), nil
+		}
+		if n, ok := tree.nodes[key]; ok {
+			return &n, nil
+		}
+		return nil, nil
+	})
+}
+
 func (b *projectBook) attachProjectSubjectLocked(subject db.ProjectSubject, a assistantwire.ProjectAssignment, before assistantwire.ProjectID) (string, error) {
 	tree := b.projectTreeLocked()
 	tree.mu.Lock()
@@ -157,46 +192,15 @@ func (b *projectBook) attachProjectSubjectLocked(subject db.ProjectSubject, a as
 		target = a.ProjectID
 	}
 	parent := b.projectParentLocked(target)
-	kind, id := subject.Canonical()
+	kind, _ := subject.Canonical()
 	if kind != "session" {
 		return string(proto.SessionEntityRef(parent.MachineID, parent.SessionID)), nil
 	}
-	var ref [2]string
-	if err := json.Unmarshal([]byte(id), &ref); err != nil {
-		return "", err
-	}
-	key := sessiontree.NodeKey{MachineID: ref[0], SessionID: ref[1]}
-	hint := projectNodeKey(a.NodeKey)
-	if hint.SessionID == key.SessionID && slices.Contains(subject.StorageIDs(), db.ProjectSessionKey(hint.MachineID, hint.SessionID)) {
-		key = hint
-	}
-	if _, exists := tree.nodes[key]; !exists {
-		for _, alias := range subject.StorageIDs() {
-			var other [2]string
-			if alias == string(id) || json.Unmarshal([]byte(alias), &other) != nil {
-				continue
-			}
-			aliasKey := sessiontree.NodeKey{MachineID: other[0], SessionID: other[1]}
-			if _, exists := tree.nodes[aliasKey]; exists {
-				key = aliasKey
-				break
-			}
-		}
-	}
-	n, exists := tree.nodes[key]
-	if !exists {
-		var latest time.Time
-		aliases := subject.StorageIDs()
-		for k, candidate := range tree.nodes {
-			if candidate.ResumeHandle == ref[1] && slices.Contains(aliases, db.ProjectSessionKey(k.MachineID, ref[1])) &&
-				(!exists || candidate.UpdatedAt.After(latest)) {
-				n, key, exists, latest = candidate, k, true, candidate.UpdatedAt
-			}
-		}
-	}
-	if sessiontree.IsProjectSessionID(key.SessionID) {
+	key := subject.SessionNode()
+	if !db.ValidFilingNodeKey(key) {
 		return "", db.ErrProjectSubject
 	}
+	n, exists := tree.nodes[key]
 	if !exists {
 		n = tree.registerFilingNodeLocked(key, true)
 	}
@@ -215,11 +219,181 @@ func (b *projectBook) attachProjectSubjectLocked(subject db.ProjectSubject, a as
 }
 
 func (b *projectBook) unfileProjectAliasLocked(a assistantwire.ProjectAssignment, keep string) {
-	if a.State != "assigned" || a.NodeKey == "" || a.NodeKey == keep {
+	if a.State != "assigned" || a.PendingMove || a.NodeKey == "" || a.NodeKey == keep {
 		return
 	}
 	tree := b.projectTreeLocked()
 	tree.mu.Lock()
 	defer tree.mu.Unlock()
 	_, _ = tree.reparentLocked(projectNodeKey(a.NodeKey), b.root)
+}
+
+func (b *projectBook) reparentFiling(tree *sessionTreeBook, key, parent sessiontree.NodeKey) (proto.SessionTreeNode, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	tree.mu.Lock()
+	defer tree.mu.Unlock()
+	if key == b.root || sessiontree.IsProjectSessionID(key.SessionID) {
+		return proto.SessionTreeNode{}, sessiontree.ErrInvalidState
+	}
+	subject, err := db.ResolveProjectSubject("session", db.ProjectSessionKey(key.MachineID, key.SessionID), nil)
+	if err != nil {
+		return proto.SessionTreeNode{}, err
+	}
+	subject, err = resolveMemoryFilingSubject(tree, subject)
+	if err != nil {
+		return proto.SessionTreeNode{}, err
+	}
+	key = subject.SessionNode()
+	current, _ := b.projectSubjectRows(subject)
+	if current.Locked {
+		return proto.SessionTreeNode{}, sessiontree.ErrInvalidState
+	}
+	before, target := b.filingProjectLocked(tree, key), b.filingProjectLocked(tree, parent)
+	next, changed, err := db.FilingAfterReparent(current, before, target, time.Now().UTC())
+	if err != nil {
+		return proto.SessionTreeNode{}, err
+	}
+	if changed && target != "" && b.projects[target].Status != "active" {
+		return proto.SessionTreeNode{}, db.ErrProjectConflict
+	}
+	if !changed {
+		return tree.reparentLocked(key, parent)
+	}
+
+	oldNodes := tree.nodes
+	tree.nodes = maps.Clone(oldNodes)
+	n, err := tree.reparentLocked(key, parent)
+	if err != nil {
+		tree.nodes = oldNodes
+		return n, err
+	}
+	type descendantChange struct {
+		subject db.ProjectSubject
+		before  assistantwire.ProjectID
+		next    assistantwire.ProjectAssignment
+	}
+	var descendants []descendantChange
+	for _, a := range b.assignments {
+		if a.SubjectKind != "session" || a.State != "assigned" || a.PendingMove {
+			continue
+		}
+		member := projectNodeKey(a.NodeKey)
+		if member == key || !tree.belowLocked(member, key) {
+			continue
+		}
+		dest := b.filingProjectLocked(tree, member)
+		proposed, changed, err := db.FilingAfterReparent(a, a.ProjectID, dest, next.UpdatedAt)
+		if err == nil && changed && dest != "" && b.projects[dest].Status != "active" {
+			err = db.ErrProjectConflict
+		}
+		if err != nil {
+			tree.nodes = oldNodes
+			return n, err
+		}
+		if changed {
+			subject, err := db.ResolveProjectSubject("session", string(a.SubjectID), nil)
+			if err == nil {
+				subject, err = resolveMemoryFilingSubject(tree, subject)
+			}
+			if err != nil {
+				tree.nodes = oldNodes
+				return n, err
+			}
+			proposed.NodeKey = a.NodeKey
+			descendants = append(descendants, descendantChange{subject: subject, before: a.ProjectID, next: proposed})
+		}
+	}
+	next.NodeKey = string(n.EntityRef())
+	b.recordReparentLocked(subject, current.ProjectID, next)
+	for _, change := range descendants {
+		b.recordReparentLocked(change.subject, change.before, change.next)
+	}
+	return n, nil
+}
+
+func (b *projectBook) recordReparentLocked(subject db.ProjectSubject, before assistantwire.ProjectID, next assistantwire.ProjectAssignment) {
+	winner, losers := b.projectSubjectRows(subject)
+	// The move already updated the tree, so remove aliases without moving it again.
+	delete(b.assignments, [2]string{winner.SubjectKind, string(winner.SubjectID)})
+	for _, loser := range losers {
+		delete(b.assignments, [2]string{loser.SubjectKind, string(loser.SubjectID)})
+		b.events = append(b.events, projectEvent{assignment: subject.Bind(next), from: loser.ProjectID, actor: db.ProjectAliasReconciliationActor, superseded: &loser})
+	}
+	b.recordLocked(subject, next, before, "tree_reparent")
+}
+
+func (b *projectBook) filingProjectLocked(tree *sessionTreeBook, key sessiontree.NodeKey) assistantwire.ProjectID {
+	for key.SessionID != "" {
+		node := tree.nodes[key]
+		ref := string(node.EntityRef())
+		for _, a := range b.assignments {
+			if a.SubjectKind == "session" && a.NodeKey == ref && a.Locked && a.State == "held_out" {
+				return ""
+			}
+		}
+		for id, p := range b.projects {
+			if p.NodeKey == ref {
+				return id
+			}
+		}
+		key = sessiontree.NodeKey{MachineID: node.ParentMachineID, SessionID: node.ParentSessionID}
+	}
+	return ""
+}
+
+func (b *sessionTreeBook) belowLocked(key, parent sessiontree.NodeKey) bool {
+	for key.SessionID != "" {
+		n := b.nodes[key]
+		key = sessiontree.NodeKey{MachineID: n.ParentMachineID, SessionID: n.ParentSessionID}
+		if key == parent {
+			return true
+		}
+	}
+	return false
+}
+
+func (b *projectBook) UnsortedProjectManager(_ context.Context) (string, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.unsortedManager, nil
+}
+
+func (b *projectBook) SaveProjectRouting(ctx context.Context, _, unsorted string, _ any, _ bool,
+	plan func([]assistantwire.ProjectRecord, assistantwire.ProjectRuleset) ([]assistantwire.ProjectRecord, []assistantwire.ProjectRule, error),
+) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	tree := b.projectTreeLocked()
+	tree.mu.Lock()
+	defer tree.mu.Unlock()
+	old := db.CloneProjectRuleset(b.rules)
+	updates, rules, err := plan(slices.Collect(maps.Values(b.projects)), old)
+	if err != nil {
+		return err
+	}
+	staged := projectBook{root: b.root, tree: &sessionTreeBook{nodes: maps.Clone(tree.nodes)}, projects: maps.Clone(b.projects)}
+	for _, p := range updates {
+		if p.Revision == 0 {
+			_, err = staged.CreateProject(ctx, p)
+		} else {
+			_, err = staged.UpdateProject(ctx, p)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	next, err := db.NextProjectRules(old, rules, slices.Collect(maps.Values(staged.projects)))
+	if err != nil {
+		return err
+	}
+	if unsorted != "" {
+		for _, p := range staged.projects {
+			if p.MasterDirectionID.String() == unsorted {
+				return db.ErrProjectManagerBound
+			}
+		}
+	}
+	b.projects, tree.nodes, b.rules, b.unsortedManager = staged.projects, staged.tree.nodes, next, unsorted
+	return nil
 }

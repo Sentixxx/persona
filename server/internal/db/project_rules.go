@@ -90,7 +90,7 @@ func CloneProjectRuleset(set assistantwire.ProjectRuleset) assistantwire.Project
 
 // SameProjectRuleSpec compares the editable fields of two rules.
 func SameProjectRuleSpec(a, b assistantwire.ProjectRuleSpec) bool {
-	return a.Enabled == b.Enabled && a.ProjectID == b.ProjectID && a.NodeKey == b.NodeKey && a.Note == b.Note &&
+	return a.Enabled == b.Enabled && a.ProjectID == b.ProjectID && a.NodeKey == b.NodeKey && a.Note == b.Note && a.RoutingRuleID == b.RoutingRuleID && a.RoutingSource == b.RoutingSource &&
 		slices.Equal(a.SubjectKinds, b.SubjectKinds) &&
 		slices.Equal(a.Conditions.Folders, b.Conditions.Folders) && slices.Equal(a.Conditions.Repos, b.Conditions.Repos) &&
 		slices.Equal(a.Conditions.Keywords, b.Conditions.Keywords) && slices.Equal(a.Conditions.Channels, b.Conditions.Channels) &&
