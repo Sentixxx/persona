@@ -17,34 +17,6 @@ export const executionPoolsModule: ModuleDescriptor = {
     { base: "providers", title: () => (zh() ? "提供商与网关" : "Providers & Gateways") },
     { base: "topology", title: () => (zh() ? "设备拓扑" : "Device Topology") },
   ],
-  navItems: [
-    {
-      key: "pools",
-      path: "/pools",
-      icon: "layers",
-      label: () => (zh() ? "能力池" : "Pools"),
-      short: () => (zh() ? "能力池" : "Pools"),
-      color: "purple",
-      after: "top",
-    },
-    {
-      key: "topology",
-      path: "/topology",
-      icon: "hub",
-      label: () => (zh() ? "设备拓扑" : "Topology"),
-      short: () => (zh() ? "拓扑" : "Topology"),
-      color: "teal",
-      after: "machines",
-    },
-    {
-      key: "providers",
-      path: "/providers",
-      icon: "plug",
-      label: () => (zh() ? "提供商与网关" : "Providers"),
-      short: () => (zh() ? "提供商" : "Providers"),
-      color: "orange",
-      after: "machines",
-    },
-  ],
+  // Advanced pages stay reachable under Settings › Advanced and via direct routes (/pools, /providers, /topology).
   load: () => import("./execution-pools-code").then((m) => m.code),
 };

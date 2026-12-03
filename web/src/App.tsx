@@ -98,6 +98,7 @@ const Settings = lazyPage(() => import("./views/Settings").then((m) => m.Setting
 const History = lazyPage(() => import("./views/assistant/History").then((m) => m.History), { routes: ["history"] });
 const Profile = lazyPage(() => import("./views/assistant/Profile").then((m) => m.Profile), { routes: ["profile"] });
 const Routines = lazyPage(() => import("./views/assistant/Routines").then((m) => m.Routines), { routes: ["routines"] });
+const ProjectsPage = lazyPage(() => import("./views/projects/ProjectsPage").then((m) => m.ProjectsPage), { routes: ["projects"] });
 const Notifications = lazyPage(() => import("./views/Notifications").then((m) => m.Notifications), { routes: ["notifications"] });
 // Overview, the morning glance (#overview): a chunk of its own, fetched at the start when it is the page opened
 const Inbox = lazyPage(() => import("./views/inbox/Inbox").then((m) => m.Inbox), { routes: ["inbox"] });
@@ -597,7 +598,7 @@ function Shell({ onSignIn }: { onSignIn: () => void }) {
   const extensionTitle = useExtensionPlace(route.name === "extension" ? route.extension : "", route.name === "extension" ? route.ui : "", extensionPicked ?? undefined)?.title;
   const title =
     inWorkView(route) || route.name === "terminal" ? t("work-entry.title") : pane ? agentTitle || "Agent" : route.name === "persona" ? "Persona" : route.name === "persona-new" ? t("app.title_new_chat") : route.name === "history" ? t("app.title_history") : route.name === "module" ? moduleTitle(route) ?? t("app.title_home") : route.name === "profile" ? t("app.title_profile") : route.name === "inbox" ? t("app.title_inbox") : route.name === "messages" ? t("app.title_messages")
-      : route.name === "request" ? t("app.title_request") : route.name === "routines" ? t("app.title_routines") : route.name === "todos" ? t("app.title_todos") : route.name === "machines" || route.name === "machine" ? t("app.title_machines") : route.name === "space" ? route.space : route.name === "settings" || route.name === "lark-oauth" ? t("app.title_settings")
+      : route.name === "request" ? t("app.title_request") : route.name === "routines" ? t("app.title_routines") : route.name === "projects" ? t("app.title_projects") : route.name === "todos" ? t("app.title_todos") : route.name === "machines" || route.name === "machine" ? t("app.title_machines") : route.name === "space" ? route.space : route.name === "settings" || route.name === "lark-oauth" ? t("app.title_settings")
       : route.name === "agents" ? t("app.title_agents") : route.name === "agent-list" ? "Agents" : route.name === "agent-archives" ? t("app.title_agent_archives") : route.name === "extension" ? extensionTitle || t("app.title_extension") : route.name === "subscriptions" ? t("app.title_subscriptions") : route.name === "not-found" ? t("app.title_not_found") : t("app.title_home");
 
   // never reached the hub: say so with a way to try again, instead of pages loading forever (kept through a retry); the
@@ -644,6 +645,9 @@ function Shell({ onSignIn }: { onSignIn: () => void }) {
       break;
     case "routines":
       main = <Routines onToggleSidebar={toggle} />;
+      break;
+    case "projects":
+      main = <ProjectsPage id={route.id} onToggleSidebar={toggle} />;
       break;
     case "notifications":
       main = <Notifications onToggleSidebar={toggle} />;

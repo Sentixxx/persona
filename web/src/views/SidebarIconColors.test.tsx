@@ -45,7 +45,7 @@ const BUILT_IN: Record<string, keyof typeof PAGE_COLORS> = {
   总览: "home",
   收件箱: "inbox",
   待办: "todos",
-  定时任务: "routines",
+  项目: "projects",
   机器: "machines",
   设置: "settings",
 };
@@ -156,7 +156,7 @@ describe("Colored", () => {
       BUILTIN_PAGE_COLORS.inbox,
       BUILTIN_PAGE_COLORS.messages,
       BUILTIN_PAGE_COLORS.todos,
-      BUILTIN_PAGE_COLORS.routines,
+      BUILTIN_PAGE_COLORS.projects,
       BUILTIN_PAGE_COLORS.machines,
       BUILTIN_PAGE_COLORS.settings,
     ]).toEqual(["amber", "orange", "green", "blue", "purple", "teal", "gray"]);

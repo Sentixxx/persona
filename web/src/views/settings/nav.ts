@@ -2,7 +2,7 @@
 // categories are in the left sidebar and /settings is "General"; phone width, /settings is the list (as on iOS), a category is
 // /settings?tab=… pushed over it, and Back goes back to the list. An item's page (an extension, a channel, a connector) is
 // pushed over its category's page the same way at any width, so Back steps out of it one level (#2800).
-import { registeredModules } from "../../core/module-host";
+import { moduleOn, registeredModules } from "../../core/module-host";
 import { enabledSettingsTabs } from "../../core/module-settings";
 import { t } from "../../i18n";
 import { settingsTab } from "../../lib/channels";
@@ -68,7 +68,7 @@ export const TAB_INFO: Record<CoreTab, { label: string; icon: IconName; hint: st
   appearance: { label: t("settings-nav.tab_appearance"), icon: "sun", hint: t("settings-nav.hint_appearance") },
   messaging: { label: t("settings-nav.tab_messaging"), icon: "send", hint: t("settings-nav.hint_messaging") },
   persona: { label: t("settings-nav.tab_profile"), icon: "spark", hint: t("settings-nav.hint_persona") },
-  routing: { label: t("settings-nav.tab_routing"), icon: "layers", hint: t("settings-nav.hint_routing") },
+  routing: { label: t("settings-nav.tab_routing"), icon: "fork", hint: t("settings-nav.hint_routing") },
   avatar: { label: t("settings.avatar"), icon: "smile", hint: t("settings-nav.hint_avatar") },
   // the user's own "/" prompts, this assistant's (#7329, SavedPrompts.tsx)
   prompts: { label: t("settings-nav.tab_prompts"), icon: "book", hint: t("settings-nav.hint_prompts") },
@@ -109,6 +109,63 @@ export const NAV_GROUPS: { key: NavGroup; tabs: CoreTab[] }[] = [
 /** Hub-wide pages reached from Advanced (moved directly into Hub group in minimal core). */
 export const ADVANCED_HUB_TABS: readonly CoreTab[] = [];
 export const isAdvancedHubTab = (tab: Tab) => ADVANCED_HUB_TABS.some(k => k === tab);
+
+/** Standalone advanced pages moved out of the primary sidebar into Settings › Advanced.
+ *  Deep links keep working directly; optional module pages hide cleanly while their module is off. */
+export interface AdvancedPageLink {
+  key: string;
+  path: string;
+  icon: IconName;
+  label: () => string;
+  hint: () => string;
+  module?: string;
+}
+
+export const ADVANCED_PAGE_LINKS: readonly AdvancedPageLink[] = [
+  {
+    key: "pools",
+    path: "/pools",
+    icon: "layers",
+    label: () => t("settings-nav.adv_pools"),
+    hint: () => t("settings-nav.adv_pools_hint"),
+    module: "execution-pools",
+  },
+  {
+    key: "providers",
+    path: "/providers",
+    icon: "plug",
+    label: () => t("settings-nav.adv_providers"),
+    hint: () => t("settings-nav.adv_providers_hint"),
+    module: "execution-pools",
+  },
+  {
+    key: "topology",
+    path: "/topology",
+    icon: "hub",
+    label: () => t("settings-nav.adv_topology"),
+    hint: () => t("settings-nav.adv_topology_hint"),
+    module: "execution-pools",
+  },
+  {
+    key: "session-tree",
+    path: "/session-tree",
+    icon: "workflow",
+    label: () => t("settings-nav.adv_sessions"),
+    hint: () => t("settings-nav.adv_sessions_hint"),
+    module: "session-tree",
+  },
+  {
+    key: "routines",
+    path: "/routines",
+    icon: "clock",
+    label: () => t("settings-nav.adv_routines"),
+    hint: () => t("settings-nav.adv_routines_hint"),
+  },
+];
+
+export function visibleAdvancedPageLinks(): AdvancedPageLink[] {
+  return ADVANCED_PAGE_LINKS.filter((link) => !link.module || moduleOn(link.module));
+}
 
 export const isCoreTab = (k: string): k is CoreTab => (TABS as string[]).includes(k);
 

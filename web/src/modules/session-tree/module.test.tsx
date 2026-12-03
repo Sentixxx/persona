@@ -84,10 +84,10 @@ const SAMPLE_TREE: SessionTreeView = {
 };
 
 describe("session-tree module", () => {
-  it("registers as a zero-core-edit Persona module with route, nav item, and chat.bar slot", () => {
+  it("registers as a zero-core-edit Persona module with route and chat.bar slot, outside primary sidebar nav", () => {
     expect(sessionTree.id).toBe("session-tree");
     expect(sessionTree.routes?.[0]?.base).toBe("session-tree");
-    expect(sessionTree.navItems?.[0]?.path).toBe("/session-tree");
+    expect(sessionTree.navItems ?? []).toEqual([]);
     expect(sessionTree.chatSlots).toEqual(["chat.bar"]);
   });
 
