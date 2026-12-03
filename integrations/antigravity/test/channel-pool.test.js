@@ -876,6 +876,14 @@ test('shared pool full fails fast with agy_pool_full instead of hanging until ca
   await node.peer.call('session.start', { cwd: activeCwd, prompt: `hold:${gate}` })
   await until('active slot busy', () => events().some((event) => event.kind === 'holding'))
 
+  // The driver's own deadline can expire before the pool admission timeout.
+  // The node needs proof the request never reached ACP session/new.
+  await assert.rejects(node.peer.call('session.start', { cwd: rejectedCwd, timeout_ms: 50 }), (err) => {
+    assert.equal(err.code, 'timeout')
+    assert.equal(err.data?.delivered, 'none')
+    return true
+  })
+
   const startedAt = Date.now()
   await assert.rejects(node.peer.call('session.start', { cwd: rejectedCwd }), (err) => {
     assert.equal(err.code, 'agy_pool_full')

@@ -1763,10 +1763,6 @@ func TestAgyBridgeDrainLimitRestartsLegacyCompanionAndFailsStartsFast(t *testing
 
 // Timing out a runtime session.start sends rpc.cancel over the runtime socket so the companion aborts any queued start (#21106).
 func TestRuntimeStartPropagatesRPCCancelOnTimeout(t *testing.T) {
-	oldTimeout := runtimeCallTimeout
-	t.Cleanup(func() { runtimeCallTimeout = oldTimeout })
-	runtimeCallTimeout = 80 * time.Millisecond
-
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	n, _ := runtimeNode(t)
@@ -1796,7 +1792,9 @@ func TestRuntimeStartPropagatesRPCCancelOnTimeout(t *testing.T) {
 	var h *runtimeConn
 	waitFor(t, "toy runtime registered", func() bool { h = n.runtimes.launcherRuntime("toy"); return h != nil })
 
-	_, _, err := n.runtimeStartOn(ctx, h, runtimeStartParams{Cwd: t.TempDir(), Launcher: "toy"})
+	startCtx, endStart := context.WithTimeout(ctx, 80*time.Millisecond)
+	defer endStart()
+	_, _, err := n.runtimeStartOn(startCtx, h, runtimeStartParams{Cwd: t.TempDir(), Launcher: "toy"})
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("runtimeStartOn err = %v, want DeadlineExceeded", err)
 	}

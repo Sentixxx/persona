@@ -45,7 +45,8 @@ func TestRuntimeStartPropagatesCancelAndTimeoutMS(t *testing.T) {
 	}
 
 	// 1. Explicit caller cancellation on runtimeStartOn sends rpc.cancel to the runtime and bounds timeout_ms.
-	ctx1, cancel1 := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx1, cancel1 := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel1()
 	errCh1 := make(chan error, 1)
 	go func() {
 		_, _, err := n.runtimeStartOn(ctx1, h, runtimeStartParams{Cwd: t.TempDir(), Launcher: "agy", Prompt: "hello"})
@@ -57,8 +58,8 @@ func TestRuntimeStartPropagatesCancelAndTimeoutMS(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for first session.start")
 	}
-	if a1.timeoutMS <= 0 || a1.timeoutMS > 2000 {
-		t.Fatalf("first session.start timeout_ms = %d, want (0, 2000]", a1.timeoutMS)
+	if a1.timeoutMS < 230_000 || a1.timeoutMS > 240_000 {
+		t.Fatalf("first session.start timeout_ms = %d, want [230000, 240000]", a1.timeoutMS)
 	}
 	cancel1()
 	select {
@@ -93,7 +94,8 @@ func TestRuntimeStartPropagatesCancelAndTimeoutMS(t *testing.T) {
 	}
 
 	// 3. Assistant start path (runtimeStartWith) sends timeout_ms without mutating caller map and propagates rpc.cancel.
-	ctx3, cancel3 := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx3, cancel3 := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel3()
 	startParams := map[string]any{"cwd": t.TempDir(), "assistant": true}
 	errCh3 := make(chan error, 1)
 	go func() {
@@ -106,8 +108,8 @@ func TestRuntimeStartPropagatesCancelAndTimeoutMS(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for assistant session.start")
 	}
-	if a3.timeoutMS <= 0 || a3.timeoutMS > 2000 {
-		t.Fatalf("assistant session.start timeout_ms = %d, want (0, 2000]", a3.timeoutMS)
+	if a3.timeoutMS < 230_000 || a3.timeoutMS > 240_000 {
+		t.Fatalf("assistant session.start timeout_ms = %d, want [230000, 240000]", a3.timeoutMS)
 	}
 	if _, mutated := startParams["timeout_ms"]; mutated {
 		t.Fatal("runtimeStartWith mutated caller's params map")

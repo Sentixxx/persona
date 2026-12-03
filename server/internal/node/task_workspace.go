@@ -534,7 +534,7 @@ func (n *Node) taskWorkspace(ctx context.Context, method string, raw, start json
 	case devicewire.MethodStartBackendSession:
 		return e.startSession(ctx, req, start)
 	case "inspect":
-		if j.Launch != nil && j.Launch.SessionID == "" && j.Launch.ExpectedSessionID != "" {
+		if j.Launch != nil && j.Launch.SessionID == "" && (j.Launch.ExpectedSessionID != "" || j.Launch.TaskDispatch && e.owned(j.Plan.RootPath)) {
 			e.observedLaunch(ctx)
 		}
 		if j.State == "ready" && !e.owned(j.Plan.RootPath) {

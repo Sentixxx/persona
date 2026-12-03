@@ -4,10 +4,13 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // runtimeOf is the runtime that runs launcher name in a terminal host's start: the one offering it, unless the login
@@ -62,6 +65,8 @@ func (n *Node) runtimeStart(ctx context.Context, p runtimeStartParams) (*proto.S
 	return s, instead, err, true
 }
 
+const runtimeStartBudget = nodeproto.SessionStartSeconds * time.Second
+
 // runtimeStartTimeoutMS returns the remaining context deadline in milliseconds (>= 1)
 // so a runtime can bound pre-spawn waits and abort in-flight session creation before
 // the caller gives up.
@@ -99,7 +104,7 @@ func (n *Node) runtimeStartOn(ctx context.Context, h *runtimeConn, p runtimeStar
 	if p.AgentType != "" && !sameKind(h) {
 		p.AgentType = "" // only a runtime that runs a launcher it lacks by its kind is told the kind
 	}
-	ctx, cancel := context.WithTimeout(ctx, runtimeCallTimeout)
+	ctx, cancel := context.WithTimeout(ctx, runtimeStartBudget)
 	defer cancel()
 	params := map[string]any{"cwd": p.Cwd, "prompt": p.Prompt}
 	for k, v := range map[string]string{"launcher": p.Launcher, "model": p.Model, "permission_mode": p.PermissionMode,
@@ -182,7 +187,16 @@ func (n *Node) runtimeStartOn(ctx context.Context, h *runtimeConn, p runtimeStar
 	if ms := runtimeStartTimeoutMS(ctx); ms > 0 {
 		params["timeout_ms"] = ms
 	}
-	if err := h.peer.Call(ctx, "session.start", params, &res); err != nil {
+	// A workspace retry relies on the durable launch receipt. Keep its lock
+	// briefly after cancellation so a crossed success or refusal can settle it.
+	var grace time.Duration
+	if backendLaunchFrom(ctx) != nil {
+		grace = 2 * time.Second
+	}
+	if err := h.peer.CallWithCancelGrace(ctx, "session.start", params, &res, grace); err != nil {
+		if grace > 0 && (errors.Is(err, rpc.ErrNotSent) || errors.Is(err, rpc.ErrNotWritten)) {
+			return nil, nil, refusal("backend_workspace_start_refused", err.Error(), nil)
+		}
 		if p.SessionID != "" && p.Prompt != "" && !maybeDelivered(err) {
 			n.ttft.disarm(p.SessionID, sentAt)
 		}
