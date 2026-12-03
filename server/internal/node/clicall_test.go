@@ -1290,3 +1290,77 @@ func TestOutboundMCPCodexThreadSwitchUsesCurrentThread(t *testing.T) {
 		})
 	}
 }
+
+func TestCLICallTreeSessionIDFallbackReachesHub(t *testing.T) {
+	n, hub := runtimeNode(t)
+	n.mu.Lock()
+	n.procs["asst-main"] = &assistantProc{}
+	n.mu.Unlock()
+	calls := assistantHub(hub)
+
+	// An honest tree child with neither a recognized pane nor a Codex thread can call tree_report
+	// via the PERSONA_TREE_SESSION_ID fallback forwarded by `personad tool`.
+	res := n.cliCall(t.Context(), nil, sockRequest{
+		Name:          "tree_report",
+		TreeSessionID: "tree-child-1",
+		Args:          json.RawMessage(`{"kind":"progress","text":"ok"}`),
+	})
+	if res.IsError {
+		t.Fatalf("tree_report via tree_session_id fallback failed: %+v", res)
+	}
+	calls.mu.Lock()
+	if len(calls.calls) != 1 {
+		calls.mu.Unlock()
+		t.Fatalf("hub received %d calls, want 1", len(calls.calls))
+	}
+	var got map[string]any
+	if err := json.Unmarshal(calls.calls[0], &got); err != nil {
+		calls.mu.Unlock()
+		t.Fatal(err)
+	}
+	calls.mu.Unlock()
+	if got["name"] != "tree_report" || got["session_id"] != "tree-child-1" || got["tree_session_id"] != "tree-child-1" || got["assistant"] != false {
+		t.Fatalf("unexpected hub params: %+v", got)
+	}
+
+	// MCP tree_report with only tree_session_id also falls back to that caller.
+	server, client := net.Pipe()
+	defer client.Close()
+	_ = client.SetDeadline(time.Now().Add(5 * time.Second))
+	go n.serveSock(t.Context(), server)
+	if err := json.NewEncoder(client).Encode(map[string]any{
+		"kind":            "mcp.call",
+		"name":            "tree_report",
+		"tree_session_id": "tree-child-2",
+		"args":            map[string]any{"kind": "progress", "text": "from mcp"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var mcpRes proto.ToolResult
+	if err := json.NewDecoder(client).Decode(&mcpRes); err != nil || mcpRes.IsError {
+		t.Fatalf("mcp tree_report fallback failed: %+v, %v", mcpRes, err)
+	}
+	calls.mu.Lock()
+	if len(calls.calls) != 2 {
+		calls.mu.Unlock()
+		t.Fatalf("hub received %d calls after mcp fallback, want 2", len(calls.calls))
+	}
+	got = nil
+	if err := json.Unmarshal(calls.calls[1], &got); err != nil {
+		calls.mu.Unlock()
+		t.Fatal(err)
+	}
+	calls.mu.Unlock()
+	if got["name"] != "tree_report" || got["session_id"] != "tree-child-2" || got["tree_session_id"] != "tree-child-2" || got["assistant"] != false {
+		t.Fatalf("unexpected mcp hub params: %+v", got)
+	}
+
+	// An assistant session ID is never accepted through the agent CLI tree_session_id fallback.
+	if res := n.cliCall(t.Context(), nil, sockRequest{Name: "tree_report", TreeSessionID: "asst-main"}); !res.IsError {
+		t.Fatalf("assistant tree_session_id was accepted via CLI fallback: %+v", res)
+	}
+	// When no pane, Codex thread, or tree_session_id resolves, existing refusal behavior stays in place.
+	if res := n.cliCall(t.Context(), nil, sockRequest{Name: "tree_report"}); !res.IsError {
+		t.Fatalf("unidentified tree_report unexpectedly succeeded: %+v", res)
+	}
+}

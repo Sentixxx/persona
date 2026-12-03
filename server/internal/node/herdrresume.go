@@ -122,13 +122,23 @@ func dquote(s string) string {
 // Bypass Permissions confirmation only until the profile has accepted it once, which the start did (acceptBypass) on
 // the same launcher and profile the resume uses; a profile reset since leaves the confirmation on screen at its
 // "No, exit" default, which nothing presses: the resume never enters bypass without the owner.
+func (n *Node) treeResumeCtx(id string) context.Context {
+	if n.state == nil {
+		return context.Background()
+	}
+	if st, ok := n.state.get(id); ok && validTreeSessionID(st.TreeSessionID) {
+		return context.WithValue(context.Background(), treeSessionKey{}, st.TreeSessionID)
+	}
+	return context.Background()
+}
+
 func (n *Node) claudeResumeArgv(spec claudeLaunch, id string) (argv []string, ok bool) {
 	if validModes(spec.Mode, spec.Effort) != nil || validModes(spec.PlanThen, "") != nil {
 		return nil, false
 	}
 	args := "--resume " + id + modeFlags(spec.Mode, spec.Effort) + planThenFlags(spec.Mode, spec.PlanThen)
 	cmd := withHerdrAgent(resumeHerdrAgent("claude"), n.claudeCommandLine(spec, args, dquote))
-	cmd = n.agentCommand(cmd, dquote, herdrPaneShell())
+	cmd = n.treeAgentCommand(n.treeResumeCtx(id), cmd, dquote, herdrPaneShell())
 	if !resumeSayable(cmd) || !validID(id) {
 		return nil, false
 	}
@@ -244,7 +254,7 @@ func (n *Node) agentResumeArgv(spec agentLaunch, id string) (argv []string, ok b
 			return nil, false
 		}
 		cmd := n.launcherCommandQ(spec.Launcher, dquote) + " --resume " + dquote(file)
-		cmd = n.agentCommand(cmd, dquote, herdrPaneShell())
+		cmd = n.treeAgentCommand(n.treeResumeCtx(id), cmd, dquote, herdrPaneShell())
 		if !resumeSayable(cmd) {
 			return nil, false
 		}
@@ -275,7 +285,7 @@ func (n *Node) agentResumeArgv(spec agentLaunch, id string) (argv []string, ok b
 	} else {
 		cmd = withHerdrAgent(resumeHerdrAgent(kind), n.launcherCommandQ(spec.Launcher, dquote)+codexTaskFlags(spec.TaskInstructions)+" resume "+id)
 	}
-	cmd = n.agentCommand(cmd, dquote, herdrPaneShell())
+	cmd = n.treeAgentCommand(n.treeResumeCtx(id), cmd, dquote, herdrPaneShell())
 	if !resumeSayable(cmd) || (!validID(id) && !runtimeIDRe.MatchString(id)) {
 		return nil, false
 	}

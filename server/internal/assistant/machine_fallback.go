@@ -362,6 +362,7 @@ func (s *Service) machineFallbackStart(ctx context.Context, st logicalSwitchStor
 		CreatedAt: now.UTC(),
 		Items:     []conversationSwitchItem{item},
 		FirstTurn: false,
+		Requester: switchRequesterSystem,
 		MachineFallback: &conversationSwitchMachineFallback{
 			SourceMachine: current.Machine,
 			TargetMachine: targetMachine,

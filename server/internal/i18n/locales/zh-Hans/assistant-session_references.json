@@ -1,0 +1,10 @@
+{
+  "hidden": "当前会话只能访问自己的下级会话或明确获准访问的同级会话。",
+  "ancestor": "请使用 tree_report 联系父会话。对其他上级会话的引用受限。",
+  "report_parent": "报告只能发送给直属父会话。",
+  "spawn_descendant": "请使用 tree_spawn 在当前会话或其下级会话下创建新会话。",
+  "read_only": "用户分享的此会话仅供读取。",
+  "allowlist_parent": "只有直属父会话或用户可以更改子会话的同级访问权限。",
+  "allowlist_sibling": "获准访问的会话必须是各级父会话均可访问的同级会话。",
+  "switch_requester_unknown": "由于没有记录原始请求者，这次排队的切换已取消。"
+}

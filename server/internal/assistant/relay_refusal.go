@@ -377,8 +377,10 @@ func (s *Service) tellRelayRefused(ctx context.Context, machine, to string, msg 
 		return
 	}
 	name := short(to)
-	if c, ok := s.session(ctx, machine, to); ok {
-		name = conversationName(c, s.settings(ctx).Main)
+	if code != codeSessionReferenceDenied {
+		if c, ok := s.session(ctx, machine, to); ok {
+			name = conversationName(c, s.settings(ctx).Main)
+		}
 	}
 	text := prompts.RenderRelayRefused(prompts.RelayRefused{Language: answerLanguage(s.hello(ctx).Locale), Tool: msg.Tool,
 		ID: to, Title: name, Code: code, Excerpt: clip(oneLine(msg.Text), 120)})

@@ -173,7 +173,7 @@ func (s *Service) larkAgentStartSwitch(ctx context.Context, machine, sid string,
 		return fmt.Errorf("cannot move the existing Lark /agent conversation to %s: %s", target.Launcher, item.Reason)
 	}
 	item.OperationID, item.Outcome = larkAgentSwitchPrefix+randomHex(16), conversationSwitchQueued
-	state.Batches = append(state.Batches, conversationSwitchBatch{ID: randomHex(16), Items: []conversationSwitchItem{item}, FirstTurn: true})
+	state.Batches = append(state.Batches, conversationSwitchBatch{ID: randomHex(16), Items: []conversationSwitchItem{item}, FirstTurn: true, Requester: switchRequesterSystem})
 	if err := s.saveConversationSwitches(ctx, state); err != nil {
 		return err
 	}

@@ -109,12 +109,21 @@ func (s *Service) toolTodoList(ctx context.Context, args json.RawMessage) (strin
 		project = slug
 	}
 
+	rules, err := s.toolSessionReferenceRules(ctx)
+	if err != nil {
+		return "", err
+	}
 	var list []Todo
 	s.todos.mu.RLock()
 	for _, t := range s.todos.todos {
 		list = append(list, formatTodo(copyTodoLocked(t)))
 	}
 	s.todos.mu.RUnlock()
+	if rules.inTree {
+		for i := range list {
+			list[i].Agents = s.visibleTodoAgents(rules, list[i].Agents)
+		}
+	}
 	list = slices.DeleteFunc(list, func(t Todo) bool {
 		done := t.DoneAt != nil
 		if status == "open" && done && t.StartError == "" || status == "done" && !done {
@@ -163,6 +172,11 @@ func (s *Service) toolTodoGet(ctx context.Context, machine, self string, args js
 	if err != nil {
 		return "", err
 	}
+	rules, err := s.toolSessionReferenceRules(ctx)
+	if err != nil {
+		return "", err
+	}
+	t.Agents = s.visibleTodoAgents(rules, t.Agents)
 	now, loc := time.Now(), s.location(ctx)
 	var b strings.Builder
 	b.WriteString(todoLine(t, now, loc) + "\n")
@@ -205,14 +219,20 @@ func (s *Service) toolTodoGet(ctx context.Context, machine, self string, args js
 	if t.RemindAt != nil && t.RemindedAt != nil {
 		fmt.Fprintf(&b, "reminder pushed %s\n", t.RemindedAt.In(loc).Format(toolTimeLayout))
 	}
-	if t.isConcern() {
-		fmt.Fprintf(&b, "a concern the user raised in conversation %s: it closes only with concern_report\n", t.Origin)
-	} else if t.Origin != "" {
-		fmt.Fprintf(&b, "a task from conversation %s", t.Origin)
-		if t.PlanID != "" {
-			fmt.Fprintf(&b, " (plan %s)", t.PlanID)
+	originMachine, originSession, linked := parseLeaderRef(t.Origin)
+	if !linked {
+		originMachine, originSession = s.settings(ctx).MachineID, t.Origin
+	}
+	if rules.visible(s.referenceKey(originMachine, originSession)) {
+		if t.isConcern() {
+			fmt.Fprintf(&b, "a concern the user raised in conversation %s: it closes only with concern_report\n", t.Origin)
+		} else if t.Origin != "" {
+			fmt.Fprintf(&b, "a task from conversation %s", t.Origin)
+			if t.PlanID != "" {
+				fmt.Fprintf(&b, " (plan %s)", t.PlanID)
+			}
+			b.WriteString("\n")
 		}
-		b.WriteString("\n")
 	}
 	if t.Stage != "" || t.PRURL != "" {
 		if _, canonical := s.store().(todoRepositoryStore); canonical {
@@ -974,4 +994,13 @@ func optionalText(raw json.RawMessage, name string) (string, bool, error) {
 		return "", false, fmt.Errorf("%s must be a string (or null to clear it)", name)
 	}
 	return v, true, nil
+}
+
+func (s *Service) visibleTodoAgents(rules sessionReferenceRules, agents []TodoAgent) []TodoAgent {
+	if !rules.inTree {
+		return agents
+	}
+	return slices.DeleteFunc(slices.Clone(agents), func(agent TodoAgent) bool {
+		return !rules.visible(s.referenceKey(agent.MachineID, agent.SessionID))
+	})
 }

@@ -1,0 +1,10 @@
+{
+  "hidden": "This session can only reach its descendants or explicitly allowed sibling sessions.",
+  "ancestor": "Use tree_report to contact your parent session. Other ancestor references are restricted.",
+  "report_parent": "Reports can only go to your direct parent session.",
+  "spawn_descendant": "Use tree_spawn to create sessions under this session or one of its descendants.",
+  "read_only": "The user shared this session for reading only.",
+  "allowlist_parent": "Only the direct parent or the user can change a child’s sibling permissions.",
+  "allowlist_sibling": "Each allowed session must be a sibling the child’s ancestors can reach.",
+  "switch_requester_unknown": "This queued switch was cancelled because the original requester was not recorded."
+}

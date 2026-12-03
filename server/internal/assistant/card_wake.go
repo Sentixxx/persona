@@ -392,13 +392,29 @@ func (s *Service) escalateCardWake(ctx context.Context, machine string, wake car
 	r := p.route
 	ix := p.ix
 	if msg.CardRouted && !r.parked && r.step+1 < len(r.ladder) {
-		r.step++
-		r.since, r.held, r.delivered = now, now, false
-		todo, next, step := r.todo, r.at(), r.step
-		s.fleet.mu.Unlock()
-		s.signalAsk(todo, next, ix, step)
-		s.workEvent(ix.MachineID, ix.SessionID, "ask_internal_escalated", map[string]any{"id": ix.ID, "from": wake.To, "to": next})
-		return true
+		var eligible []bool
+		if questionNeedsMessage(ix) {
+			checked := *r
+			s.fleet.mu.Unlock()
+			eligible = s.questionRungAccess(ctx, ix, checked.machine, checked.ladder)
+			s.fleet.mu.Lock()
+			p = s.fleet.interactions[msg.Card]
+			now = time.Now()
+			if !msg.pendingCardWakeAt(p, wake.To, now) || !p.ix.CreatedAt.Equal(ix.CreatedAt) {
+				s.fleet.mu.Unlock()
+				return true
+			}
+			r = p.route
+		}
+		if step := r.nextStep(r.step+1, eligible); step < len(r.ladder) {
+			r.step = step
+			r.since, r.held, r.delivered = now, now, false
+			todo, next := r.todo, r.at()
+			s.fleet.mu.Unlock()
+			s.signalAsk(todo, next, ix, step)
+			s.workEvent(ix.MachineID, ix.SessionID, "ask_internal_escalated", map[string]any{"id": ix.ID, "from": wake.To, "to": next})
+			return true
+		}
 	}
 	p.route, p.ix.Delegating, p.told = nil, false, true
 	if r.todo != "" {

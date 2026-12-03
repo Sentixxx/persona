@@ -727,6 +727,12 @@ func (b *BusHub) request(ctx context.Context, method string, params json.RawMess
 		return handleBusRequest(ctx, assistantwire.ProjectReviewOwnerInputMethod, decode, func(ctx context.Context, p assistantwire.ProjectReviewOwnerInput) (buswire.None, error) {
 			return buswire.None{}, s.projectReviewOwnerInput(ctx, p)
 		})
+	case assistantwire.MethodSessionMentionSubmission:
+		var p assistantwire.SessionMentionSubmission
+		if err := decode(&p); err != nil {
+			return nil, err
+		}
+		return struct{}{}, s.recordUserSessionMentions(ctx, p)
 	case assistantwire.MethodSendParams:
 		var p SendParams
 		if err := decode(&p); err != nil {

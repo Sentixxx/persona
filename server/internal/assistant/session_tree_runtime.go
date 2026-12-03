@@ -56,7 +56,7 @@ func buildSessionTreeBrief(prompt, instructions string) string {
 // findSessionTreeNode looks up a persisted node by (machine, session), falling back to matching
 // ResumeHandle when a node was launched with an explicit logical session ID.
 func (s *Service) findSessionTreeNode(ctx context.Context, machine, session string) (*proto.SessionTreeNode, error) {
-	return s.resolveSessionTreeNode(ctx, session, machine)
+	return s.resolveSessionTreeNode(ctx, session, s.physicalAliases(machine)...)
 }
 
 func (s *Service) resolveSessionTreeNode(ctx context.Context, session string, machines ...string) (*proto.SessionTreeNode, error) {
@@ -352,6 +352,11 @@ func (s *Service) publishSessionTreeReport(ctx context.Context, child proto.Sess
 	if child.ParentSessionID == "" {
 		return
 	}
+	parent := s.referenceKey(child.ParentMachineID, child.ParentSessionID)
+	if ev.Kind == proto.SessionTreeEventReport &&
+		s.checkTreeReportParent(ctx, s.referenceKey(child.MachineID, child.SessionID), parent) != nil {
+		return
+	}
 	detail := strings.TrimSpace(cmp.Or(ev.Text, ev.Suggestion))
 	if ev.Suggestion != "" && ev.Text != "" && !strings.Contains(ev.Text, ev.Suggestion) {
 		detail = strings.TrimSpace(ev.Text + " — " + ev.Suggestion)
@@ -388,16 +393,35 @@ func (s *Service) publishSessionTreeReport(ctx context.Context, child proto.Sess
 			}
 		}
 		if reportKind != "" {
-			s.signal(superviseSignal{
+			g := superviseSignal{
 				Todo:     child.TodoID,
 				Kind:     sigReport,
-				Key:      "session_tree:" + ev.EventKey,
+				Key:      "session_tree_failure:" + ev.EventKey,
 				Machine:  child.MachineID,
 				Session:  cmp.Or(child.ResumeHandle, child.SessionID),
 				Report:   reportKind,
 				Detail:   clip(oneLine(detail), 300),
 				Evidence: ev.Evidence,
-			})
+			}
+			if ev.Kind == proto.SessionTreeEventReport {
+				g.Key = "session_tree_report:" + ev.EventKey
+				g.Session = child.SessionID
+				g.ReferenceRecipient = sessiontree.NodeKey{MachineID: child.ParentMachineID, SessionID: child.ParentSessionID}
+				g.To = parent.SessionID
+				// Route the wake to the direct parent. A coding Agent already supervising
+				// the task can receive it through the task leader's normal delivery path.
+				if p, ok := s.decoratedSession(parent.MachineID, parent.SessionID); ok && p.Assistant {
+					s.signal(g)
+				} else if t, ok := s.todoNow(child.TodoID); ok {
+					lead, _, reachable := s.leaderSupervisor(t)
+					if reachable && s.referenceKey(lead.MachineID, lead.SessionID) == parent {
+						g.To = leaderRef(parent.MachineID, parent.SessionID)
+						s.signal(g)
+					}
+				}
+			} else {
+				s.signal(g)
+			}
 		}
 	}
 	if parentSess, ok := s.decoratedSession(child.ParentMachineID, child.ParentSessionID); ok && parentSess.Assistant {
@@ -1546,7 +1570,8 @@ func (s *Service) finishSessionTreeHandover(ctx context.Context, node proto.Sess
 		OperationID: sessionTreeOperationID("handover", node.MachineID, node.SessionID, target), Target: wireids.SessionID(target),
 		Brief: node.HandoverArtifact, MachineCap: s.sessionTreeRuntimeConfig(ctx).MaxLiveChildrenPerMachine,
 	}
-	continued, err := st.SessionTreeContinueNode(ctx, node.MachineID, node.SessionID, node.UpdatedAt, reservation)
+	aliases := slices.Concat(s.physicalAliases(node.MachineID), s.physicalAliases(sessiontree.RuntimeMachine(node)))
+	continued, err := st.SessionTreeContinueNode(ctx, node.MachineID, node.SessionID, node.UpdatedAt, reservation, aliases...)
 	if err != nil {
 		return proto.SessionTreeNode{}, err
 	}

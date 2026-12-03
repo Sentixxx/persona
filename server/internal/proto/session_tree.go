@@ -653,6 +653,7 @@ type SessionTreeHandoverSnapshot struct {
 type SessionTreeRuntimePatch struct {
 	Machine              string             `json:"machine_id"`
 	Session              string             `json:"session_id"`
+	ExpectedParent       EntityRef          `json:"expected_parent,omitempty"`
 	State                *SessionTreeState  `json:"state,omitempty"`
 	Dirty                *bool              `json:"dirty,omitempty"`
 	ArtifactSummary      *string            `json:"artifact_summary,omitempty"`
@@ -686,3 +687,8 @@ type SessionTreeHandoverRequest struct {
 	Session  string                      `json:"session_id"`
 	Snapshot SessionTreeHandoverSnapshot `json:"snapshot"`
 }
+
+// SessionReferenceAction and SessionReferenceDecision are the closed sets used
+// by the Core Session reference policy.
+type SessionReferenceAction uint8
+type SessionReferenceDecision uint8

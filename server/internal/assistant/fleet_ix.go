@@ -1464,8 +1464,9 @@ func (s *Service) resolve(id string, r proto.Resolution) error {
 // call can be replaced even when its timestamp changes; legacy zero-time
 // non-detachable requests retain their old ID-only behavior.
 type interactionExpectation struct {
-	createdAt  *time.Time
-	occurrence *proto.Interaction
+	createdAt   *time.Time
+	occurrence  *proto.Interaction
+	routeHeldAt *time.Time // a revocation applies to the reviewer whose access was checked
 }
 
 func (e *interactionExpectation) matches(ix proto.Interaction) bool {
@@ -1590,6 +1591,11 @@ func (s *Service) resolveActiveAnswer(ctx context.Context, id string, r proto.Re
 		return s.resolvePreparedAnswerAt(ctx, p, r, remember, authorization, expected)
 	}
 	if p != nil && !expected.matches(p.ix) {
+		s.fleet.mu.Unlock()
+		return fmt.Errorf("interaction %s is %w", id, errNotPending)
+	}
+	if p != nil && expected != nil && expected.routeHeldAt != nil &&
+		(p.claimed || p.told || p.route == nil || !p.route.held.Equal(*expected.routeHeldAt) || !time.Now().Before(p.ix.ExpiresAt)) {
 		s.fleet.mu.Unlock()
 		return fmt.Errorf("interaction %s is %w", id, errNotPending)
 	}

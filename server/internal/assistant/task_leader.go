@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
 // Task leaders (#3656, docs/assistant/unified-entry.md "Task leaders"). A task the main conversation or a leader
@@ -419,6 +420,9 @@ func (s *Service) escalateLeaderSignal(ctx context.Context, g superviseSignal) s
 // escalateLeaderSignalAs is escalateLeaderSignal; uncertain says the leader's computer took the message but its session
 // was not seen taking it (held for approval there, dropped, typed part way), rather than that the leader was not reached.
 func (s *Service) escalateLeaderSignalAs(ctx context.Context, g superviseSignal, uncertain bool) superviseSignal {
+	if g.hasReferenceRecipient() || g.legacyTreeReport() {
+		return superviseSignal{}
+	}
 	t, ok := s.todoNow(g.Todo)
 	if !ok {
 		return superviseSignal{}
@@ -436,7 +440,7 @@ func (s *Service) escalateLeaderSignalAs(ctx context.Context, g superviseSignal,
 			short(sid), g.Kind, clip(oneLine(g.Detail), 300)), "leader-unconfirmed@"
 	}
 	return superviseSignal{Todo: g.Todo, Kind: sigDecide, To: up, Key: key + g.Todo + "@" + g.Kind + "@" + g.Key,
-		Detail: why, At: g.At, Unreachable: true}
+		Machine: g.Machine, Session: g.Session, Detail: why, At: g.At, Unreachable: true}
 }
 
 // leaderRoute says where signal g of a task goes when its supervisor is a leader agent: handled false for any other
@@ -444,6 +448,11 @@ func (s *Service) escalateLeaderSignalAs(ctx context.Context, g superviseSignal,
 // dropped: it never falls to the main conversation). A signal that names its conversation itself (g.To: a card's rung,
 // a decision sent up) is not one of these.
 func (s *Service) leaderRoute(g superviseSignal) (lead TodoAgent, handled, reachable bool) {
+	if g.Kind == sigReport && g.hasReferenceRecipient() {
+		if machine, session, ok := parseLeaderRef(g.To); ok {
+			return TodoAgent{MachineID: machine, SessionID: session}, true, true
+		}
+	}
 	if g.To != "" {
 		return TodoAgent{}, false, false
 	}
@@ -466,8 +475,18 @@ func (s *Service) deliverToLeaderAgent(ctx context.Context, lead TodoAgent, list
 	// batch's acknowledgements as well as its text: a second digest may carry new signals, but must not ack the first
 	// batch before that first batch reaches the leader (#5732, #9701). dedupMu is held throughout this selection.
 	batch := make([]superviseSignal, 0, len(list))
+	recipient := s.referenceKey(lead.MachineID, lead.SessionID)
 	for _, g := range list {
-		e, ok, deferRetry := s.digestEntryChecked(ctx, g, web)
+		if err := s.checkSupervisionSignalReference(ctx, recipient, g); err != nil {
+			if _, denied := errors.AsType[sessionReferenceDenial](err); denied {
+				moot = append(moot, g)
+				batch = append(batch, g)
+			} else {
+				retry = append(retry, g)
+			}
+			continue
+		}
+		e, ok, deferRetry := s.digestEntryChecked(ctx, g, web, recipient)
 		if deferRetry {
 			retry = append(retry, g)
 			continue
@@ -688,6 +707,12 @@ func (s *Service) sendToLeaderNow(ctx context.Context, lead TodoAgent, text stri
 }
 
 func (s *Service) sendLeaderSupervision(ctx context.Context, lead TodoAgent, text string, list []superviseSignal) error {
+	if err := s.checkRenderedSupervisionReferences(ctx, s.referenceKey(lead.MachineID, lead.SessionID), list); err != nil {
+		if _, denied := errors.AsType[sessionReferenceDenial](err); denied {
+			return errSupervisionSuppressed
+		}
+		return err
+	}
 	id, attempts, err := s.beginTodoLeaderDelivery(ctx, lead, list)
 	if err != nil {
 		return err
@@ -813,6 +838,13 @@ func (s *Service) leaderReview(ctx context.Context, lead TodoAgent, args json.Ra
 	if cur, supervised, reachable := s.leaderSupervisor(t); !supervised || !reachable || cur.MachineID != lead.MachineID || cur.SessionID != lead.SessionID {
 		return "", fmt.Errorf("task %s is not one of your workers: you review the workers you handed out with task_plan, nothing else", t.ID)
 	}
+	references, err := s.toolSessionReferenceRules(ctx)
+	if err != nil {
+		return "", err
+	}
+	if err := s.checkReviewWorkers(ctx, references, t); err != nil {
+		return "", err
+	}
 	if a.Verdict == reviewFindings {
 		return s.reviewInvestigationFindings(ctx, t, a.Findings, a.Checks, lead.SessionID, func(cur Todo) bool {
 			supervisor, supervised, reachable := s.leaderSupervisor(cur)
@@ -842,6 +874,7 @@ func (s *Service) leaderReview(ctx context.Context, lead TodoAgent, args json.Ra
 	if a.Verdict == reviewNeedsUser && up == "" {
 		return "", errors.New("your own task has nobody to hand a decision to: decide it yourself, or review the worker with the other verdicts")
 	}
+	upRecipient := s.supervisionRecipientKey(ctx, cmp.Or(up, s.settings(ctx).Main))
 	checks := make([]ReviewCheck, 0, len(a.Checks))
 	for _, c := range a.Checks {
 		c.Criterion, c.Evidence = clip(oneLine(c.Criterion), 200), clip(strings.TrimSpace(c.Evidence), 600)
@@ -852,6 +885,7 @@ func (s *Service) leaderReview(ctx context.Context, lead TodoAgent, args json.Ra
 	verdict, note := a.Verdict, clip(a.Note, 2000)
 	over, overSafetyCap, overCount := false, false, 0
 	var criteriaErr, findingErr error
+	var referenceDecision sessiontree.ReferenceDecision
 	var closing *taskReviewClose
 	if verdict == reviewAccepted || verdict == reviewCancelled {
 		reason := cmp.Or(clip(oneLine(note), 80), "验收通过") // i18n-ignore: done_reason, as a conversation's review writes it
@@ -865,9 +899,11 @@ func (s *Service) leaderReview(ctx context.Context, lead TodoAgent, args json.Ra
 	if verdict == reviewCancelled {
 		cancelCheckedAgents, cancelWorkersGone = s.checkStaleInvestigationCancelWorkers(ctx, t)
 	}
-	var guard func(Todo) bool
-	if verdict == reviewAccepted || verdict == reviewCancelled {
-		guard = func(cur Todo) bool {
+	guard := func(cur Todo) bool {
+		if referenceDecision = s.reviewWorkerReference(references, cur); referenceDecision != sessiontree.ReferenceAllowed {
+			return false
+		}
+		if verdict == reviewAccepted || verdict == reviewCancelled {
 			if !(verdict == reviewCancelled && staleInvestigationCancelAllowed(cur, cancelCheckedAgents, cancelWorkersGone)) {
 				findingErr = s.investigationTransitionError(ctx, cur, cur.Supervision, nil)
 			}
@@ -878,8 +914,8 @@ func (s *Service) leaderReview(ctx context.Context, lead TodoAgent, args json.Ra
 				}
 				findingErr = s.receivedFindingsCloseError(cur, acceptedChecks)
 			}
-			return findingErr == nil
 		}
+		return findingErr == nil
 	}
 	modelLed := s.modelLedOrchestration(ctx)
 	reworkCap := s.maxReworkRounds(ctx)
@@ -897,6 +933,12 @@ func (s *Service) leaderReview(ctx context.Context, lead TodoAgent, args json.Ra
 		if verdict == reviewRework {
 			if blocked, safetyCap, count := v.reworkBlockedWithLimit(a.ReworkKind, modelLed, reworkCap); blocked {
 				verdict, over, overSafetyCap, overCount = reviewNeedsUser, true, safetyCap, count
+			}
+		}
+		if verdict == reviewNeedsUser {
+			referenceDecision = references.check(upRecipient, sessiontree.ReferenceMessage)
+			if referenceDecision != sessiontree.ReferenceAllowed {
+				return false
 			}
 		}
 		r := TaskReview{At: time.Now().UTC(), Verdict: verdict, Checks: checks, Note: note}
@@ -925,6 +967,9 @@ func (s *Service) leaderReview(ctx context.Context, lead TodoAgent, args json.Ra
 	}
 	if criteriaErr != nil {
 		return "", criteriaErr
+	}
+	if err := s.referenceError(ctx, referenceDecision); err != nil {
+		return "", err
 	}
 	if verdict == reviewNeedsUser && up == "" {
 		up = s.settings(ctx).Main // reworked too often with nobody above the leader: the main conversation
@@ -969,6 +1014,7 @@ func (s *Service) leaderReview(ctx context.Context, lead TodoAgent, args json.Ra
 			why = fmt.Sprintf("sent back %d times already, still short: %s", n, clip(oneLine(note), 160))
 		}
 		s.signal(superviseSignal{Todo: t.ID, Kind: sigDecide, To: up, Key: fmt.Sprintf("decide@%d@%s", v.Round, time.Now().UTC().Format(time.RFC3339Nano)),
+			Machine: references.original.MachineID, Session: references.original.SessionID, ReferenceRecipient: upRecipient,
 			Detail: why, Ask: clip(oneLine(a.Recommend), 200)})
 		if over {
 			if overSafetyCap {

@@ -317,6 +317,11 @@ func (n *Node) serveSock(ctx context.Context, c net.Conn) {
 		if session == "" && !assistant && req.CodexThreadID != "" && slices.Contains(callerTools, req.Name) {
 			sid = n.taskCodexCaller(req.CodexThreadID)
 		}
+		if sid == "" && !assistant && req.TreeSessionID != "" && validTreeSessionID(req.TreeSessionID) &&
+			!n.isAssistantSession(req.TreeSessionID) &&
+			(req.Name == "tree_spawn" || req.Name == "tree_report" || req.Name == "tree_allow_siblings") {
+			sid = req.TreeSessionID
+		}
 		a2aScoped := assistantwire.IsA2ATool(req.Name) || req.Name == "secret_store" || isOnePasswordReadTool(req.Name)
 		// A runtime's assistant conversation names its own session: a process of another conversation's worker does
 		// not get to act as this one (todo_create filed under the wrong chat). Check req.SessionID as well because

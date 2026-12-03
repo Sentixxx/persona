@@ -19,6 +19,7 @@ import (
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/screen"
+	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
 // Asks go to the supervisor first (docs/assistant/unified-entry.md "Asks go to the supervisor first"). A card a
@@ -93,6 +94,15 @@ func (r *askRoute) at() string {
 		return ""
 	}
 	return r.ladder[r.step]
+}
+
+func (r *askRoute) nextStep(start int, eligible []bool) int {
+	for i := start; i < len(r.ladder); i++ {
+		if eligible == nil || eligible[i] {
+			return i
+		}
+	}
+	return len(r.ladder)
 }
 
 // escalationBook keeps which cards the user got through an escalation, so their answers become the task's decisions.
@@ -439,6 +449,15 @@ func (s *Service) askLadder(ctx context.Context, ix proto.Interaction) (ladder [
 	defer func() {
 		if ok {
 			ladder = slices.DeleteFunc(ladder, func(rung string) bool { return rung == "" || rung == sid })
+			if eligible := s.questionRungAccess(ctx, ix, home, ladder); eligible != nil {
+				var allowed []string
+				for i, rung := range ladder {
+					if eligible[i] {
+						allowed = append(allowed, rung)
+					}
+				}
+				ladder = allowed
+			}
 			ok = len(ladder) > 0
 		}
 	}()
@@ -557,15 +576,27 @@ func (s *Service) quietRemind(todo, to string, ix proto.Interaction, nth int) {
 
 // heldAsks are the cards of task todo waiting with conversation to, oldest first, as a supervision entry lists them.
 func (s *Service) heldAsks(todo, to string) []prompts.SuperviseAsk {
+	ctx := context.Background()
+	return s.heldAsksFor(ctx, todo, to, s.supervisionRecipientKey(ctx, to))
+}
+
+func (s *Service) heldAsksFor(ctx context.Context, todo, to string, recipient sessiontree.NodeKey) []prompts.SuperviseAsk {
+	rules, err := s.sessionReferenceRules(ctx, recipient.MachineID, recipient.SessionID)
+	if err != nil {
+		return nil
+	}
+	mainFallback := rules.inTree && to != recipient.SessionID && s.isMain(ctx, recipient.SessionID)
 	type held struct {
 		ix       proto.Interaction
 		step     int
 		reminded bool
 	}
+	now := time.Now()
 	var list []held
 	s.fleet.mu.Lock()
 	for _, p := range s.fleet.interactions {
-		if r := p.route; r != nil && !p.claimed && r.todo == todo && r.at() == to {
+		if r := p.route; r != nil && !p.claimed && r.todo == todo && r.at() == to &&
+			(!rules.inTree || !p.told && now.Before(p.ix.ExpiresAt)) {
 			list = append(list, held{p.ix, r.step, r.reminded})
 		}
 	}
@@ -573,6 +604,10 @@ func (s *Service) heldAsks(todo, to string) []prompts.SuperviseAsk {
 	sort.Slice(list, func(i, j int) bool { return list[i].ix.CreatedAt.Before(list[j].ix.CreatedAt) })
 	out := make([]prompts.SuperviseAsk, 0, len(list))
 	for _, h := range list {
+		if rules.inTree && questionNeedsMessage(h.ix) && recipient.SessionID != to && !mainFallback ||
+			s.cardReviewerReference(rules, h.ix) != sessiontree.ReferenceAllowed {
+			continue
+		}
 		out = append(out, prompts.SuperviseAsk{ID: h.ix.ID, Kind: h.ix.Kind, Machine: s.machineName(h.ix.MachineID),
 			Session: short(h.ix.SessionID), Text: noticeAsk(h.ix), Raised: h.step > 0, Reminded: h.reminded})
 	}
@@ -628,10 +663,32 @@ func (s *Service) askTick(now time.Time) {
 	var ups, reminds []up
 	var standalone []proto.Interaction
 	toUser := map[string][]string{}
+	type questionRungs struct {
+		ix       proto.Interaction
+		route    askRoute
+		eligible []bool
+	}
+	questions := map[string]questionRungs{}
+	s.fleet.mu.Lock()
+	for id, p := range s.fleet.interactions {
+		if r := p.route; r != nil && len(r.ladder) > 1 && !r.parked &&
+			p.ix.Kind == proto.IxQuestion && !p.claimed && !p.told && now.Sub(r.since) >= askHoldFor {
+			questions[id] = questionRungs{ix: p.ix, route: *r}
+		}
+	}
+	s.fleet.mu.Unlock()
+	if len(questions) > 0 {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		for id, q := range questions {
+			q.eligible = s.questionRungAccess(ctx, q.ix, q.route.machine, q.route.ladder)
+			questions[id] = q
+		}
+	}
 	s.fleet.mu.Lock()
 	for id, p := range s.fleet.interactions {
 		r := p.route
-		if r == nil || p.claimed || p.ix.Kind == proto.IxScreen {
+		if r == nil || p.claimed || p.told || p.ix.Kind == proto.IxScreen {
 			continue // A terminal question stays with its supervisor until an explicit escalation.
 		}
 		if !r.standaloneUntil.IsZero() {
@@ -665,19 +722,35 @@ func (s *Service) askTick(now time.Time) {
 			}
 			continue
 		}
-		r.step++
+		var eligible []bool
+		if p.ix.Kind == proto.IxQuestion && len(r.ladder) > 1 {
+			q, checked := questions[id]
+			if !checked || !p.ix.CreatedAt.Equal(q.ix.CreatedAt) || !r.held.Equal(q.route.held) {
+				continue
+			}
+			eligible = q.eligible
+		}
+		next := r.nextStep(r.step+1, eligible)
+		park := next == len(r.ladder)
+		if park {
+			next = r.nextStep(0, eligible)
+			if next == len(r.ladder) {
+				continue // the revocation sweep settles questions with a disallowed reviewer
+			}
+		}
+		r.step = next
 		r.since, r.held = now, now
-		if to := r.at(); to != "" {
+		if !park {
 			reason := fmt.Sprintf("not handled in %v", askHoldFor)
 			if release {
 				reason = "its supervisor needs the user"
 			}
-			ups = append(ups, up{r.todo, to, p.ix, r.step, reason})
+			ups = append(ups, up{r.todo, r.at(), p.ix, r.step, reason})
 			continue
 		}
 		// Past its last rung: back to the task's supervisor, not the user, and kept there.
-		r.step, r.reminded, r.parked, r.reminders = 0, true, true, 1
-		reminds = append(reminds, up{r.todo, r.ladder[0], p.ix, 1, ""})
+		r.reminded, r.parked, r.reminders = true, true, 1
+		reminds = append(reminds, up{r.todo, r.at(), p.ix, 1, ""})
 	}
 	s.fleet.mu.Unlock()
 	for _, u := range ups {

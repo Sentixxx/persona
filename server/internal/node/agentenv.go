@@ -98,6 +98,19 @@ func agentUnsetNames() []string {
 	return append(append(assistantOnlyEnvNames(), startupOnlyEnv...), nodeclient.TreeSessionEnv)
 }
 
+func validTreeSessionID(id string) bool {
+	if id == "" || len(id) > 128 {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		if !('0' <= c && c <= '9' || 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || c == '-' || c == '_' || c == '.' || c == ':') {
+			return false
+		}
+	}
+	return true
+}
+
 // agentStartCommand is agentCommand for a command that may go into a start file. On Windows the outer pane is
 // PowerShell, but Git Bash reads that file, so the command carries the same PERSONA_HOME and unset prefix as on
 // macOS and Linux. herdr's separate resume_argv path keeps using agentCommand with the pane's own shell.
@@ -106,6 +119,14 @@ func (n *Node) agentStartCommand(cmd string, q func(string) string, shells ...st
 }
 
 type treeSessionKey struct{}
+
+// treeAgentCommand passes the tree session hint on direct pane commands such as herdr resume_argv.
+func (n *Node) treeAgentCommand(ctx context.Context, cmd string, q func(string) string, shells ...string) string {
+	if treeSession, inTree := ctx.Value(treeSessionKey{}).(string); inTree && treeSession != "" && n.dir != "" && takesAssign(shells...) {
+		cmd = nodeclient.TreeSessionEnv + "=" + q(treeSession) + " " + cmd
+	}
+	return n.agentCommand(cmd, q, shells...)
+}
 
 // treeAgentStartCommand passes the tree session as a hint on terminal launches.
 // Claude can use its new session ID when the manager did not name one in advance.

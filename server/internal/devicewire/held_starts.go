@@ -69,6 +69,10 @@ type HeldStartCall struct {
 	Caller     *Caller            `json:"caller,omitempty"`
 	Submission *Submission        `json:"submission,omitempty"`
 	Lang       string             `json:"lang,omitempty"`
+	// Indirect preserves a via marker. AdmitSessionMentions records a positive admission at hold time.
+	// An older record with neither field can replay the start without creating mention grants.
+	Indirect             bool `json:"indirect,omitempty"`
+	AdmitSessionMentions bool `json:"admit_session_mentions,omitempty"`
 }
 
 // HoldStartRequest is MethodHoldStart's params.

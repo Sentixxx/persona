@@ -117,6 +117,9 @@ func (s *Service) tool(ctx context.Context, call ToolCall) proto.ToolResult {
 	case externalSourcesReadTool, externalSourcesWriteTool:
 		return s.toolExternalSources(ctx, call, args)
 	case "task_plan", "agent_start", "conversation_new":
+		if err := s.requireUngovernedSession(ctx, call.MachineID, call.SessionID, sessiontree.ReferenceSpawnDescendant); err != nil {
+			return proto.TextResult(err.Error(), true)
+		}
 		// The optional dispatch policy is checked first: it can refuse a model's call where the task-agent refusal
 		// below still lets a scheduled conversation through. The hub's own starts (an inbox hand-off) come through
 		// runTool and never reach Tool, so they are not limited here.
@@ -1999,20 +2002,26 @@ func (s *Service) findAgent(ctx context.Context, machine, id string) (Device, pr
 
 // findAgentInSpace resolves a full id, prefix, or exact session alias among eligible sessions. An empty
 // machine searches all of them. A nil space preserves the lookup for other callers.
-func (s *Service) findAgentInSpace(ctx context.Context, machine, id string, space *string) (Device, proto.Session, error) {
+func (s *Service) findAgentInSpace(ctx context.Context, machine, id string, space *string, actions ...sessiontree.ReferenceAction) (Device, proto.Session, error) {
 	id = strings.TrimSpace(id)
 	if len(id) < 6 {
 		return Device{}, proto.Session{}, fmt.Errorf("session_id is required (at least its first 8 characters)")
 	}
-	scope, err := s.projectAgentScope(ctx)
+	rules, err := s.toolSessionReferenceRules(ctx)
 	if err != nil {
 		return Device{}, proto.Session{}, err
 	}
-	var found *Device
-	var session proto.Session
-	var aliasDev *Device
-	var aliasSess proto.Session
-	aliasMatches := 0
+	action := sessiontree.ReferenceMessage
+	if len(actions) != 0 {
+		action = actions[0]
+	}
+	type match struct {
+		device   Device
+		session  proto.Session
+		count    int
+		decision sessiontree.ReferenceDecision
+	}
+	var exact, alias, prefix match
 	for _, m := range s.devices(ctx) {
 		if machine != "" {
 			if want, ok := s.machineByName(ctx, machine); !ok || want.ID != m.ID {
@@ -2021,37 +2030,43 @@ func (s *Service) findAgentInSpace(ctx context.Context, machine, id string, spac
 		}
 		list, _ := s.sessions(ctx, m.ID)
 		for _, c := range list {
-			if scope != nil && !scope[sessiontree.NodeKey{MachineID: s.canonical(m.ID), SessionID: c.SessionID}] {
-				continue
-			}
 			if c.HiddenByDirectory() || space != nil && (c.IsDeleted() || runSpace(c) != *space) {
 				continue
 			}
-			if c.SessionID == id || strings.HasPrefix(c.SessionID, id) {
-				if found != nil {
-					return Device{}, proto.Session{}, fmt.Errorf("session_id %s is ambiguous; use the full id and machine", id)
-				}
-				found, session = &m, c
-			} else if slices.Contains(c.Aliases(), id) {
-				aliasMatches++
-				aliasDev, aliasSess = &m, c
+			decision := rules.check(s.referenceKey(m.ID, c.SessionID), action)
+			var found *match
+			switch {
+			case c.SessionID == id:
+				found = &exact
+			case slices.Contains(c.Aliases(), id):
+				found = &alias
+			case decision == sessiontree.ReferenceAllowed && strings.HasPrefix(c.SessionID, id):
+				found = &prefix
+			default:
+				continue
+			}
+			found.device, found.session, found.count = m, c, found.count+1
+			if decision != sessiontree.ReferenceAllowed {
+				found.decision = decision
 			}
 		}
 	}
-	if found != nil {
-		return *found, session, nil
-	}
-	if aliasMatches == 1 {
-		return *aliasDev, aliasSess, nil
-	}
-	if aliasMatches > 1 {
-		return Device{}, proto.Session{}, fmt.Errorf("session_id %s is ambiguous; use the full id and machine", id)
+	for _, found := range []match{exact, alias, prefix} {
+		if err := s.referenceError(ctx, found.decision); err != nil {
+			return Device{}, proto.Session{}, err
+		}
+		if found.count == 1 {
+			return found.device, found.session, nil
+		}
+		if found.count > 1 {
+			return Device{}, proto.Session{}, fmt.Errorf("session_id %s is ambiguous; use the full id and machine", id)
+		}
 	}
 	return Device{}, proto.Session{}, fmt.Errorf("no agent %s (use agents_list)", id)
 }
 
 func (s *Service) describeAgents(ctx context.Context, state, machine, query string, spaces ...string) string {
-	scope, err := s.projectAgentScope(ctx)
+	rules, err := s.toolSessionReferenceRules(ctx)
 	if err != nil {
 		return i18n.T(s.lang(ctx), "http-status.unavailable", nil)
 	}
@@ -2075,7 +2090,7 @@ func (s *Service) describeAgents(ctx context.Context, state, machine, query stri
 	pending := map[[2]string][]pendingCard{}
 	folded := map[[2]string]bool{}
 	for _, ix := range res.Interactions {
-		if scope != nil && !scope[sessiontree.NodeKey{MachineID: s.canonical(ix.MachineID), SessionID: ix.SessionID}] {
+		if !rules.visible(s.referenceKey(ix.MachineID, ix.SessionID)) {
 			continue
 		}
 		if orcaOwnerItemCard(ix) {
@@ -2138,10 +2153,7 @@ func (s *Service) describeAgents(ctx context.Context, state, machine, query stri
 		}
 		list, muted, _ := s.sessionsMuted(ctx, m.ID)
 		for _, c := range list {
-			if scope != nil && !scope[sessiontree.NodeKey{MachineID: s.canonical(m.ID), SessionID: c.SessionID}] {
-				continue
-			}
-			if c.HiddenByDirectory() || c.IsDeleted() || runSpace(c) != space {
+			if !rules.visible(s.referenceKey(m.ID, c.SessionID)) || c.HiddenByDirectory() || c.IsDeleted() || runSpace(c) != space {
 				continue
 			}
 			if source := [2]string{m.ID, c.SessionID}; c.FoldedUnder() != "" {
@@ -2149,7 +2161,8 @@ func (s *Service) describeAgents(ctx context.Context, state, machine, query stri
 					folded[source] = true
 				}
 			}
-			if c.Assistant || scope == nil && (c.FoldedUnder() != "" || c.IsSubagent || c.IsCodexSubagent()) || s.isBackgroundSession(ctx, c.SessionID) {
+			if c.Assistant || (!rules.inTree || rules.isMainRoot) && (c.FoldedUnder() != "" || c.IsSubagent || c.IsCodexSubagent()) ||
+				s.isBackgroundSession(ctx, c.SessionID) {
 				continue
 			}
 			c.State = c.FoldedState()
@@ -2327,7 +2340,7 @@ func (s *Service) describeAgents(ctx context.Context, state, machine, query stri
 }
 
 func (s *Service) toolAgentRead(ctx context.Context, machine, id string, turns int, space string) (string, error) {
-	m, c, err := s.findAgentInSpace(ctx, machine, id, &space)
+	m, c, err := s.findAgentInSpace(ctx, machine, id, &space, sessiontree.ReferenceRead)
 	if err != nil {
 		return "", err
 	}

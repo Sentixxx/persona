@@ -308,6 +308,20 @@ func finishSessionTreeContinuation(ctx context.Context, tx pgx.Tx, old proto.Ses
 		WHERE parent_machine=$1 AND parent_session=$2`, old.MachineID, old.SessionID, next.SessionID); err != nil {
 		return err
 	}
+	// Sibling allowlist entries naming the predecessor now name the continuation.
+	if old.ParentSessionID != "" {
+		if _, err := tx.Exec(ctx, `UPDATE session_tree_nodes AS node
+			SET reference_allowlist=COALESCE((
+				SELECT jsonb_agg(CASE WHEN entry = jsonb_build_object('MachineID', $1::text, 'SessionID', $2::text)
+					THEN jsonb_build_object('MachineID', $1::text, 'SessionID', $3::text) ELSE entry END)
+				FROM jsonb_array_elements(node.reference_allowlist) AS allowed(entry)
+			), '[]'::jsonb)
+			WHERE parent_machine=$4 AND parent_session=$5
+			  AND reference_allowlist @> jsonb_build_array(jsonb_build_object('MachineID', $1::text, 'SessionID', $2::text))`,
+			old.MachineID, old.SessionID, next.SessionID, old.ParentMachineID, old.ParentSessionID); err != nil {
+			return err
+		}
+	}
 	if old.Depth == 0 {
 		_, err := tx.Exec(ctx, `UPDATE session_tree_nodes SET root_session=$3, updated_at=clock_timestamp()
 			WHERE root_machine=$1 AND root_session=$2 AND NOT (machine_id=$1 AND session_id=$2)`, old.MachineID, old.SessionID, next.SessionID)

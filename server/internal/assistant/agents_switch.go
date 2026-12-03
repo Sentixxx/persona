@@ -12,10 +12,12 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
 // agents_switch (#6008): the assistant moves many Claude Code agents to another launcher in one call, when the
@@ -80,6 +82,7 @@ type switchItem struct {
 }
 
 func (s *Service) toolAgentsSwitch(ctx context.Context, machine, self string, args json.RawMessage) (string, error) {
+	ctx = withToolCaller(ctx, machine, self)
 	var a agentsSwitchArgs
 	if err := json.Unmarshal(args, &a); err != nil {
 		return "", fmt.Errorf("arguments: %w", err)
@@ -156,6 +159,10 @@ func (s *Service) switchItems(ctx context.Context, a agentsSwitchArgs, t switchT
 		}
 		return out, nil
 	}
+	rules, err := s.toolSessionReferenceRules(ctx)
+	if err != nil {
+		return nil, err
+	}
 	from := strings.TrimSpace(a.FromLauncher)
 	for _, m := range s.devices(ctx) {
 		if a.Machine != "" {
@@ -165,6 +172,9 @@ func (s *Service) switchItems(ctx context.Context, a agentsSwitchArgs, t switchT
 		}
 		list, _ := s.sessions(ctx, m.ID)
 		for _, c := range list {
+			if !rules.visible(s.referenceKey(m.ID, c.SessionID)) {
+				continue
+			}
 			// The filter takes the running Claude Code agents in terminals; the rest is not what "all of them" means.
 			// A stopped one only when Persona started it: its record says how it resumes.
 			if c.Assistant || c.SourceKind != "" || c.Archived || (c.Agent != "" && c.Agent != "claude") ||
@@ -330,17 +340,32 @@ func switchReport(head string, t switchTarget, items []switchItem, preview bool)
 
 // ---- the queue ----
 
+const (
+	switchRequesterAgent  = "agent"
+	switchRequesterOwner  = "owner"
+	switchRequesterSystem = "system"
+)
+
 // queuedSwitch is a switch waiting for the end of its agent's turn.
 type queuedSwitch struct {
-	Machine  string    `json:"machine"`
-	Session  string    `json:"session"`
-	Launcher string    `json:"launcher"`
-	Model    string    `json:"model,omitempty"`
-	Effort   string    `json:"effort,omitempty"`
-	From     string    `json:"from"` // the launcher it ran on when queued: one moved meanwhile is left alone
-	At       time.Time `json:"at"`
-	By       string    `json:"by,omitempty"` // the conversation that asked
-	seq      uint64    // monotonic local generation to distinguish replacement entries even within the same tick
+	Machine   string    `json:"machine"`
+	Session   string    `json:"session"`
+	Launcher  string    `json:"launcher"`
+	Model     string    `json:"model,omitempty"`
+	Effort    string    `json:"effort,omitempty"`
+	From      string    `json:"from"` // the launcher it ran on when queued: one moved meanwhile is left alone
+	At        time.Time `json:"at"`
+	By        string    `json:"by,omitempty"` // the conversation that asked
+	ByMachine string    `json:"by_machine,omitempty"`
+	Requester string    `json:"requester,omitempty"`
+	seq       uint64    // monotonic local generation to distinguish replacement entries even within the same tick
+}
+
+func (w queuedSwitch) requesterKind() string {
+	if w.Requester == "" && w.By != "" && w.ByMachine != "" {
+		return switchRequesterAgent
+	}
+	return w.Requester
 }
 
 // switchQueue is the manager's queued switches by machine/session, read from the store once.
@@ -417,8 +442,14 @@ func (s *Service) queueSwitch(ctx context.Context, it *switchItem, t switchTarge
 		q.items = map[string]queuedSwitch{}
 	}
 	q.seq++
+	caller, agent := ctx.Value(toolCallerKey{}).(toolCaller)
+	requester := switchRequesterSystem
+	if agent {
+		requester = switchRequesterAgent
+	}
 	q.items[k] = queuedSwitch{Machine: it.m.ID, Session: it.c.SessionID, Launcher: t.Launcher,
-		Model: t.Model, Effort: t.Effort, From: cmp.Or(it.c.Launcher, "claude"), At: time.Now().UTC(), By: self, seq: q.seq}
+		Model: t.Model, Effort: t.Effort, From: cmp.Or(it.c.Launcher, "claude"), At: time.Now().UTC(),
+		By: cmp.Or(caller.conversation, self), ByMachine: caller.machine, Requester: requester, seq: q.seq}
 	delete(q.retry, k)
 	q.mu.Unlock()
 	s.saveSwitchQueue(ctx)
@@ -471,6 +502,8 @@ func (s *Service) runSwitchQueue(ctx context.Context, machine string) {
 		c, ok := s.decoratedSession(machine, w.Session) // outside the lock: it may read the archives
 		drop := ""
 		switch {
+		case w.requesterKind() == "":
+			drop = "the original requester was not recorded"
 		case now.Sub(w.At) > switchQueueMaxAge:
 			drop = "queued over a day ago"
 		case !ok || switchStopped(c) && !c.StartedByPersona:
@@ -535,9 +568,22 @@ func (s *Service) runQueuedSwitch(ctx context.Context, w queuedSwitch, c proto.S
 	text := ""
 	var source *proto.MessageSource
 	var err error
-	if switchStopped(c) {
+	switch w.requesterKind() {
+	case switchRequesterAgent:
+		err = s.checkSessionReference(ctx, w.ByMachine, w.By, w.Machine, w.Session, sessiontree.ReferenceMessage)
+	case switchRequesterOwner, switchRequesterSystem:
+	default:
+		err = sessionReferenceDenial{message: i18n.T(s.lang(ctx), "assistant-session_references.switch_requester_unknown")}
+	}
+	_, denied := errors.AsType[sessionReferenceDenial](err)
+	retryCheck := err != nil && !denied
+	// A queue drain can run during another tool's request. Its authorization belongs to the saved caller.
+	ctx = withToolCaller(ctx, "", "")
+	switch {
+	case err != nil:
+	case switchStopped(c):
 		err = s.retargetStopped(ctx, m, c, t)
-	} else {
+	default:
 		if limitStopped(c) {
 			text = prompts.RenderAgentLimitContinue(answerLanguage(s.hello(ctx).Locale))
 			source = autoContinueSource()
@@ -548,7 +594,7 @@ func (s *Service) runQueuedSwitch(ctx context.Context, w queuedSwitch, c proto.S
 	delete(q.running, k)
 	cur, still := q.items[k]
 	same := still && cur == w
-	keep := switchBusy(err)
+	keep := retryCheck || switchBusy(err)
 	removed := false
 	if same && keep {
 		if q.retry == nil {
@@ -564,6 +610,9 @@ func (s *Service) runQueuedSwitch(ctx context.Context, w queuedSwitch, c proto.S
 	}
 	q.mu.Unlock()
 	switch {
+	case retryCheck && same:
+		s.logf("agents_switch %s on %s: queued permission check will retry: %v", short(w.Session), w.Machine, err)
+		return
 	case keep && same:
 		s.logf("agents_switch %s on %s: queued switch to %s waits: busy again", short(w.Session), w.Machine, w.Launcher)
 		return

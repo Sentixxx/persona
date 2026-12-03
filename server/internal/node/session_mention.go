@@ -14,21 +14,14 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"html"
 	"strings"
-	"unicode"
 
-	"github.com/nwverse/persona/server/internal/compat"
-	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // sessionMentionURL starts a quoted session's address.
 const sessionMentionURL = "persona://session/"
-
-// contextBlockAttr is one name="value" on a context tag, after a space (so data-kind="…" is not kind="…").
-var contextBlockAttr = lazyre.New(`(?:^|\s)([a-z_]+)="([^"]*)"`)
 
 // sessionNotes renders the notes of one message: the owner's language (the manager's prompt_language) and the node's
 // program as a JSON string ("" when it has no absolute path).
@@ -65,28 +58,24 @@ func (n *Node) withSessionMentions(ctx context.Context, id, text string) string 
 // apply is text with the body of each leading session quote ending in its note. A quote that has its note already
 // (sent again: an edited or compacted resend) keeps it alone, in whichever language it was written.
 func (s sessionNotes) apply(text string) string {
-	blocks, _ := compat.FindLeadingContextBlocks(text)
-	if len(blocks) == 0 {
-		return text
-	}
 	var b strings.Builder
-	prev, changed := 0, false
-	for _, blk := range blocks {
-		block := text[prev:blk.End()]
-		if machine, session, ok := mentionedSession(blk.Attrs()); ok {
-			body := text[blk.OpenEnd():blk.CloseAt()]
-			if !s.noted(body, machine, session) {
-				block = text[prev:blk.OpenEnd()] + strings.TrimRight(body, "\r\n") + "\n\n" + s.note(s.language, machine, session) + "\n" + text[blk.CloseAt():blk.End()]
-				changed = true
-			}
+	offset := 0
+	for _, mention := range prompts.SessionMentions(text) {
+		body := text[mention.BodyStart:mention.BodyEnd]
+		if s.noted(body, mention.MachineID, mention.SessionID) {
+			continue
 		}
-		b.WriteString(block)
-		prev = blk.End()
+		b.WriteString(text[offset:mention.BodyStart])
+		b.WriteString(strings.TrimRight(body, "\r\n"))
+		b.WriteString("\n\n")
+		b.WriteString(s.note(s.language, mention.MachineID, mention.SessionID))
+		b.WriteByte('\n')
+		offset = mention.BodyEnd
 	}
-	if !changed {
+	if offset == 0 {
 		return text
 	}
-	b.WriteString(text[prev:])
+	b.WriteString(text[offset:])
 	return b.String()
 }
 
@@ -98,34 +87,4 @@ func (s sessionNotes) noted(body, machine, session string) bool {
 		}
 	}
 	return false
-}
-
-// mentionedSession is the session a context tag's attributes quote: kind "context", as the @ menu writes it, and a
-// url that is exactly persona://session/<machine>/<session>. A forward (kind "forward", a url with ?at=) and any other
-// block are not mentions, nor a tag that gives an attribute twice.
-func mentionedSession(tag string) (machine, session string, ok bool) {
-	attrs := map[string]string{}
-	for _, a := range contextBlockAttr.FindAllStringSubmatch(tag, -1) {
-		if _, twice := attrs[a[1]]; twice {
-			return "", "", false
-		}
-		attrs[a[1]] = html.UnescapeString(a[2])
-	}
-	address, found := strings.CutPrefix(attrs["url"], sessionMentionURL)
-	if attrs["kind"] != "context" || !found {
-		return "", "", false
-	}
-	machine, session, found = strings.Cut(address, "/")
-	if !found || !plainMentionID(machine) || !plainMentionID(session) {
-		return "", "", false
-	}
-	return machine, session, true
-}
-
-// plainMentionID: an id the note can quote as it is, inside quotes and JSON: at most 200 bytes, without space,
-// control characters, quotes, backslashes, angle brackets, &, or a url's / ? #.
-func plainMentionID(id string) bool {
-	return id != "" && len(id) <= 200 && !strings.ContainsFunc(id, func(r rune) bool {
-		return unicode.IsSpace(r) || unicode.IsControl(r) || strings.ContainsRune("\"'`\\<>&/?#", r)
-	})
 }

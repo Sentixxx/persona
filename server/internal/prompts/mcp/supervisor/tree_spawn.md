@@ -1,10 +1,12 @@
-Spawn a child session beneath your current session in the Persona session tree. All session-tree gates are enforced in code: maximum depth, active concurrency budgets (excluding hibernated nodes), per-machine live child cap, monotonic capability attenuation (a child can never exceed its parent's write or outbound permissions), and isolated git worktree enforcement for write-enabled children with auto-commit strictly forbidden. The child agent is launched immediately using the chosen or inherited execution pool and your brief is queued for delivery once startup settles.{{template "shared/mcp_language" .}}
+Spawn a child session beneath your current session or one of its descendants in the Persona session tree. All session-tree gates are enforced in code: maximum depth, active concurrency budgets (excluding hibernated nodes), per-machine live child cap, monotonic capability attenuation (a child can never exceed its parent's write or outbound permissions), and isolated git worktree enforcement for write-enabled children with auto-commit strictly forbidden. The child agent is launched immediately using the chosen or inherited execution pool and your brief is queued for delivery once startup settles.{{template "shared/mcp_language" .}}
 
 ```json
 {
   "type": "object",
   "required": ["title", "prompt"],
   "properties": {
+    "parent_machine_id": {"type": "string"},
+    "parent_session_id": {"type": "string"},
     "title": {
       "type": "string",
       "description": "Short task title for the child session"

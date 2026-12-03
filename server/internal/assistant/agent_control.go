@@ -21,6 +21,7 @@ import (
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
 // The main conversation in charge of any agent (#5112, docs/assistant/unified-entry.md"Supervision"): stopping and redirecting one
@@ -985,6 +986,10 @@ func (r *reportRate) allow(mid, sid string, now time.Time) bool {
 // joinReports is two reports of the same kind waiting together (cur first, then g): what both said and showed, so
 // a second question does not push the first one out.
 func joinReports(cur, g superviseSignal) superviseSignal {
+	if cur.legacyTreeReport() || g.legacyTreeReport() ||
+		(cur.hasReferenceRecipient() || g.hasReferenceRecipient()) && (cur.Machine != g.Machine || cur.Session != g.Session) {
+		return g
+	}
 	g.At = cur.At
 	// A call's permission observation cannot vouch for a report made by another call.
 	g.SourcePermission = proto.SourcePermission{}
@@ -1014,6 +1019,12 @@ func (s *Service) agentTool(ctx context.Context, machine, session, name string, 
 		if errors.Is(err, errNoSupervisor) {
 			return proto.TextResult(res, false) // not an error: there is nobody to tell, and the agent goes on
 		}
+		if err != nil {
+			return proto.TextResult(err.Error(), true)
+		}
+		return proto.TextResult(res, false)
+	case "tree_allow_siblings":
+		res, err := s.toolTreeAllowSiblings(ctx, machine, session, args)
 		if err != nil {
 			return proto.TextResult(err.Error(), true)
 		}
@@ -1103,6 +1114,9 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 		return "", errors.New("investigation findings are for the task’s done or blocked report")
 	}
 	if a.Handoff != nil {
+		if err := s.requireUngovernedSession(ctx, machine, session, sessiontree.ReferenceAncestor); err != nil {
+			return "", err
+		}
 		if phase != "" || a.PR != "" {
 			return "", errors.New("task runtime fields belong to the task report, outside a handoff receipt")
 		}
@@ -1128,6 +1142,11 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 			return "", err
 		}
 		project = target.Project
+	}
+	if project.ProjectID == "" || node == nil || proto.EntityRef(project.NodeKey) != node.ParentEntityRef() {
+		if err := s.requireUngovernedSession(ctx, machine, session, sessiontree.ReferenceAncestor); err != nil {
+			return "", err
+		}
 	}
 	if err := s.ensureTodosLoaded(ctx); err != nil {
 		return "", err

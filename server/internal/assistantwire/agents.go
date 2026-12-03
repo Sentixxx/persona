@@ -243,7 +243,7 @@ var AgentOwnTools = []string{"report_to_supervisor", "todo_decisions", "todo_dec
 // an event Persona shortened before it reached the agent (show_event). Each acts
 // for the agent calling it, so the node names the session of the caller's pane for every one of them (node
 // callerTools). One list for both sides: a tool added here cannot reach the hub without its caller (#9089).
-var AgentToolNames = []string{"report_to_supervisor", "tree_spawn", "tree_report", "todo_decisions", "todo_decision_add", "todo_bind_thread",
+var AgentToolNames = []string{"report_to_supervisor", "tree_spawn", "tree_report", "tree_allow_siblings", "todo_decisions", "todo_decision_add", "todo_bind_thread",
 	"todo_repositories_get", "todo_repositories_set", "todo_repository_links_set", "todo_repository_links_add", "show_event"}
 
 const (

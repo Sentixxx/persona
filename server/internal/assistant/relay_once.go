@@ -385,6 +385,11 @@ func (s *Service) tryQueuedRelayText(ctx context.Context, machine, to string, he
 		return msg, relayLookGap, nil
 	}
 	res, round, err := s.sendRelay(ctx, machine, to, msg)
+	if errors.Is(err, errDigestQuestionsChanged) {
+		// This attempt never reached the node. Restore its previous delivery
+		// state so the queue's next pass can rebuild an unsent digest.
+		return previous, relayRetryGap, nil
+	}
 	if err != nil && !relayInDoubt(err) {
 		// A refusal does not add any doubt. Retain the earlier try's mark, if there was one.
 		return previous, 0, err

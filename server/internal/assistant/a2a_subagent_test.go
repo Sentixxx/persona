@@ -213,6 +213,50 @@ func processMemA2A(t *testing.T, s *Service, st *memA2AStore, cfg assistantwire.
 	return task
 }
 
+func TestA2ASendReturnsTaskOrRefusalWithoutPostgres(t *testing.T) {
+	s, _, st, caller, target := memA2AFixture(t)
+	ctx := t.Context()
+	tree := s.sessionTreeStore()
+	root := s.referenceKey(caller.Ref.Machine, "tree-root")
+	if _, err := tree.SessionTreeUpsertRoot(ctx, proto.SessionTreeRootRequest{MachineID: root.MachineID, SessionID: root.SessionID}); err != nil {
+		t.Fatal(err)
+	}
+	for _, ref := range []a2aRef{caller.Ref, target} {
+		if _, err := tree.SessionTreeSpawnChild(ctx, proto.SessionTreeSpawnRequest{
+			ParentMachineID: root.MachineID, ParentSessionID: root.SessionID,
+			MachineID: ref.Machine, SessionID: ref.Session,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send := func(contextID string) proto.ToolResult {
+		t.Helper()
+		args, err := json.Marshal(a2aToolArgs{a2aRef: target, ID: "new-request", Context: contextID, Text: "Review this."})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s.mcpCall(ctx, caller.Ref.Machine, caller.Ref.Session, "a2a_send", args, false)
+	}
+	if result := send(""); !result.IsError {
+		t.Fatalf("hidden sibling send succeeded: %s", resultText(result))
+	}
+	allow := json.RawMessage(`{"session_id":"caller-0001","siblings":[{"machine_id":"box","session_id":"runtime.peer-0001"}]}`)
+	if result := s.agentTool(ctx, root.MachineID, root.SessionID, "tree_allow_siblings", allow); result.IsError {
+		t.Fatalf("parent could not allow the sibling: %s", resultText(result))
+	}
+	if result := send("missing-context"); !result.IsError || resultText(result) != errA2ANotFound.Error() {
+		t.Fatalf("unknown task context returned %q, want %q", resultText(result), errA2ANotFound)
+	}
+	result := send("")
+	var view a2aTaskView
+	if result.IsError || json.Unmarshal([]byte(resultText(result)), &view) != nil || view.ID == "" || view.Target != target {
+		t.Fatalf("allowed send returned no task for the sibling: %s", resultText(result))
+	}
+	if row, err := st.A2AGet(ctx, view.ID); err != nil || row == nil {
+		t.Fatalf("returned task was missing: %v", err)
+	}
+}
+
 // Verifies default-enabled cross-machine & same-machine cross-harness A2A subagent launches,
 // config opt-outs, permission_mode capping, durable subagent provenance across restarts,
 // peer preservation, and a2aDiscoverable vs a2aTaskEndpointAllowed decoupling without Postgres.

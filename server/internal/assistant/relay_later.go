@@ -135,7 +135,7 @@ func (s *Service) relayLaterSendFor(ctx context.Context, to, once string) (strin
 	key := relayLaterKey(to, once)
 	carry, reserved := b.st.LaterSends[key]
 	if once == "" || !reserved {
-		carry = buildRelayLaterSend(b.st.Later[to], loc, language)
+		carry = buildRelayLaterSend(s.allowedLaterRelays(ctx, to, b.st.Later[to]), loc, language)
 		if once != "" {
 			if b.st.LaterSends == nil {
 				b.st.LaterSends = map[string]relayLaterSend{}
@@ -149,6 +149,11 @@ func (s *Service) relayLaterSendFor(ctx context.Context, to, once string) (strin
 		}
 	}
 	b.mu.Unlock()
+	if reserved {
+		if allowed := s.allowedLaterRelays(ctx, to, carry.Items); len(allowed) != len(carry.Items) {
+			carry = buildRelayLaterSend(allowed, loc, language)
+		}
+	}
 	return carry.Text, func(taken bool) {
 		if !taken {
 			return
@@ -191,7 +196,7 @@ func (s *Service) ownerRelayLaterFor(ctx context.Context, to, clientMsgID string
 			b.mu.Unlock()
 			return "", func(bool) {}, nil
 		}
-		carry = buildRelayLaterSend(b.st.Later[to], loc, language)
+		carry = buildRelayLaterSend(s.allowedLaterRelays(ctx, to, b.st.Later[to]), loc, language)
 		if b.st.LaterSends == nil {
 			b.st.LaterSends = map[string]relayLaterSend{}
 		}
@@ -206,6 +211,11 @@ func (s *Service) ownerRelayLaterFor(ctx context.Context, to, clientMsgID string
 		s.markOwnerLaterInFlightLocked(to, clientMsgID, time.Now())
 	}
 	b.mu.Unlock()
+	if reserved {
+		if allowed := s.allowedLaterRelays(ctx, to, carry.Items); len(allowed) != len(carry.Items) {
+			carry = buildRelayLaterSend(allowed, loc, language)
+		}
+	}
 	return carry.Text, func(taken bool) {
 		b.mu.Lock()
 		s.clearOwnerLaterInFlightLocked(to, clientMsgID)
@@ -559,4 +569,14 @@ func (s *Service) pruneRelayLaterLocked(now time.Time) {
 			s.relays.st.Later[id] = q
 		}
 	}
+}
+
+func (s *Service) allowedLaterRelays(ctx context.Context, to string, items []relayMsg) []relayMsg {
+	if len(items) == 0 {
+		return items
+	}
+	machine := s.settings(ctx).MachineID
+	return slices.DeleteFunc(slices.Clone(items), func(msg relayMsg) bool {
+		return s.checkConversationRelayReference(ctx, machine, to, msg) != nil
+	})
 }

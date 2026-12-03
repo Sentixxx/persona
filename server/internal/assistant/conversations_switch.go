@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
 // conversations_switch coordinates batches; logical_switch.go remains the only
@@ -80,11 +81,13 @@ type conversationSwitchItem struct {
 }
 
 type conversationSwitchBatch struct {
-	ID        string                   `json:"id"`
-	Space     string                   `json:"space,omitempty"`
-	RestoreOf string                   `json:"restore_of,omitempty"`
-	CreatedAt time.Time                `json:"created_at"`
-	Items     []conversationSwitchItem `json:"items"`
+	ID          string                   `json:"id"`
+	Space       string                   `json:"space,omitempty"`
+	RestoreOf   string                   `json:"restore_of,omitempty"`
+	CreatedAt   time.Time                `json:"created_at"`
+	Items       []conversationSwitchItem `json:"items"`
+	RequestedBy sessiontree.NodeKey      `json:"requested_by,omitzero"`
+	Requester   string                   `json:"requester,omitempty"`
 	// FirstTurn: an item's switch is done only when the target took its first input, which carries the switch's
 	// summary of what went before; an activated item with none pending waits for one instead of being accepted idle.
 	// The usage-limit fallback's batches (limit_fallback.go) are made so; a batch someone asks for is not.
@@ -93,6 +96,20 @@ type conversationSwitchBatch struct {
 	Fallback *conversationSwitchFallback `json:"fallback,omitempty"`
 	// MachineFallback marks a batch automatic cross-machine failover opened (machine_fallback.go).
 	MachineFallback *conversationSwitchMachineFallback `json:"machine_fallback,omitempty"`
+}
+
+func (batch conversationSwitchBatch) requesterKind() string {
+	if batch.Requester != "" {
+		return batch.Requester
+	}
+	if batch.RequestedBy.MachineID != "" && batch.RequestedBy.SessionID != "" {
+		return switchRequesterAgent
+	}
+	// These fields were reserved for manager-created switches before requesters were recorded.
+	if batch.Fallback != nil || batch.MachineFallback != nil || batch.FirstTurn {
+		return switchRequesterSystem
+	}
+	return ""
 }
 
 type conversationSwitchState struct {
@@ -581,7 +598,18 @@ func conversationSwitchBusyError(err error) bool {
 }
 
 func (s *Service) runConversationSwitchItem(ctx context.Context, st logicalSwitchStore, state *conversationSwitchState, batch *conversationSwitchBatch, item *conversationSwitchItem) bool {
+	caller := sessiontree.NodeKey{}
+	if batch.requesterKind() == switchRequesterAgent {
+		caller = batch.RequestedBy
+	}
+	ctx = withToolCaller(ctx, caller.MachineID, caller.SessionID)
 	if item.Cancel {
+		if item.Outcome != conversationSwitchQueued && item.Outcome != conversationSwitchReady {
+			return false
+		}
+		if ready, changed := s.queuedConversationSwitchAuthorized(ctx, batch, item); !ready {
+			return changed
+		}
 		return s.runConversationSwitchCancel(ctx, st, batch.ID, item)
 	}
 	if item.Outcome == conversationSwitchSwitching {
@@ -613,6 +641,9 @@ func (s *Service) runConversationSwitchItem(ctx context.Context, st logicalSwitc
 			s.logf("conversations_switch %s: replay reconcile: %v", item.OperationID, reconcileErr)
 		}
 		return true
+	}
+	if ready, changed := s.queuedConversationSwitchAuthorized(ctx, batch, item); !ready {
+		return changed
 	}
 	// Reconcile an operation already begun even if the reset passed before its batch was saved.
 	if fb := batch.Fallback; fb != nil && !time.Now().Before(batch.limitFallbackDeadline()) {
@@ -705,6 +736,28 @@ func (s *Service) runConversationSwitchItem(ctx context.Context, st logicalSwitc
 	s.logicalChanged()
 	s.historyWake()
 	return true
+}
+
+func (s *Service) queuedConversationSwitchAuthorized(ctx context.Context, batch *conversationSwitchBatch, item *conversationSwitchItem) (ready, changed bool) {
+	switch batch.requesterKind() {
+	case switchRequesterOwner, switchRequesterSystem:
+		return true, false
+	case switchRequesterAgent:
+	default:
+		item.Outcome = conversationSwitchRefused
+		item.Reason = i18n.T(s.lang(ctx), "assistant-session_references.switch_requester_unknown")
+		return false, true
+	}
+	err := s.checkToolSessionReference(ctx, item.Machine, item.ConversationID, sessiontree.ReferenceMessage)
+	if err == nil {
+		return true, false
+	}
+	if _, denied := errors.AsType[sessionReferenceDenial](err); denied {
+		item.Outcome, item.Reason = conversationSwitchRefused, err.Error()
+		return false, true
+	}
+	s.logf("conversations_switch %s: queued permission check will retry: %v", item.OperationID, err)
+	return false, false
 }
 
 // runConversationSwitchInPlace switches item without a new segment (classifySwitch: live or resume): its target goes
@@ -860,7 +913,13 @@ func (s *Service) executeConversationSwitches(ctx context.Context, a conversatio
 	if actionableConversationSwitchItems(items) == 0 {
 		return conversationSwitchReport{RestoreOf: a.RestoreBatchID, Items: items}, "", nil
 	}
-	batch := conversationSwitchBatch{ID: randomHex(16), Space: space, RestoreOf: a.RestoreBatchID, CreatedAt: time.Now().UTC(), Items: items}
+	caller, agent := ctx.Value(toolCallerKey{}).(toolCaller)
+	batch := conversationSwitchBatch{ID: randomHex(16), Space: space, RestoreOf: a.RestoreBatchID, CreatedAt: time.Now().UTC(), Items: items,
+		Requester: switchRequesterOwner}
+	if agent {
+		batch.Requester = switchRequesterAgent
+		batch.RequestedBy = s.referenceKey(caller.machine, caller.conversation)
+	}
 	for i := range batch.Items {
 		item := &batch.Items[i]
 		switch {
@@ -1020,6 +1079,7 @@ func (s *Service) conversationSwitchRoutes() {
 }
 
 func (s *Service) toolConversationsSwitch(ctx context.Context, machine, self string, raw json.RawMessage) (string, error) {
+	ctx = withToolCaller(ctx, machine, self)
 	var a conversationsSwitchArgs
 	if err := json.Unmarshal(raw, &a); err != nil {
 		return "", fmt.Errorf("arguments: %w", err)
@@ -1033,13 +1093,25 @@ func (s *Service) toolConversationsSwitch(ctx context.Context, machine, self str
 		return "", err
 	}
 	a.space = &space
-	if status {
-		report, err := s.conversationSwitchStatus(ctx, a.BatchID, &space)
+	rules, err := s.toolSessionReferenceRules(ctx)
+	if err != nil {
+		return "", err
+	}
+	if status || rules.inTree && a.RestoreBatchID != "" {
+		batchID := cmp.Or(a.BatchID, a.RestoreBatchID)
+		report, err := s.conversationSwitchStatus(ctx, batchID, &space)
 		if err != nil {
 			return "", err
 		}
-		encoded, _ := json.MarshalIndent(report, "", "  ")
-		return string(encoded), nil
+		for _, item := range report.Items {
+			if err := s.referenceError(ctx, rules.check(s.referenceKey(item.Machine, item.ConversationID), sessiontree.ReferenceMessage)); err != nil {
+				return "", err
+			}
+		}
+		if status {
+			encoded, _ := json.MarshalIndent(report, "", "  ")
+			return string(encoded), nil
+		}
 	}
 	defaultMachine := cmp.Or(a.Machine, s.settings(ctx).MachineID)
 	a.Machine = defaultMachine

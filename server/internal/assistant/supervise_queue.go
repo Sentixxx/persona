@@ -3,6 +3,7 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"slices"
 	"time"
@@ -307,6 +308,14 @@ func (s *Service) recheckQueuedDigestAtDetailed(ctx context.Context, to string, 
 	}
 	signals = mergeSignals(nil, signals)
 	for _, g := range signals {
+		target := s.queuedDigestTarget(ctx, here, to, msg, g)
+		recipient := s.referenceKey(digestRecipientMachine(here.MachineID, target, []superviseSignal{g}), target)
+		if err := s.checkSupervisionSignalReference(ctx, recipient, g); err != nil {
+			if _, denied := errors.AsType[sessionReferenceDenial](err); denied {
+				continue
+			}
+			return msg, false, true, false
+		}
 		if s.externalRunFollowUpPaused(ctx, g) {
 			continue // the outbox still owns the follow-up
 		}
@@ -360,7 +369,7 @@ func (s *Service) recheckQueuedDigestAtDetailed(ctx context.Context, to string, 
 			if g.Kind == sigCardlessWait && s.cardlessDigestShouldRetry(g) {
 				return msg, false, true, false
 			}
-			e, ok = s.digestEntryRecheck(ctx, g, web, tried)
+			e, ok = s.digestEntryRecheck(ctx, g, web, tried, recipient)
 		}
 		if ok {
 			if g.Kind == sigAsk {
@@ -373,12 +382,19 @@ func (s *Service) recheckQueuedDigestAtDetailed(ctx context.Context, to string, 
 			if change != nil {
 				if changed, replace := change(g); replace {
 					g = changed
-					if e, ok = s.digestEntryRecheck(ctx, g, web, tried); !ok {
+					target = s.queuedDigestTarget(ctx, here, to, msg, g)
+					recipient = s.referenceKey(digestRecipientMachine(here.MachineID, target, []superviseSignal{g}), target)
+					if err := s.checkSupervisionSignalReference(ctx, recipient, g); err != nil {
+						if _, denied := errors.AsType[sessionReferenceDenial](err); denied {
+							continue
+						}
+						return msg, false, true, false
+					}
+					if e, ok = s.digestEntryRecheck(ctx, g, web, tried, recipient); !ok {
 						continue
 					}
 				}
 			}
-			target := s.queuedDigestTarget(ctx, here, to, msg, g)
 			if target == "" {
 				return msg, false, true, false
 			}

@@ -152,6 +152,10 @@ func (h *Hub) relayHTTP(w http.ResponseWriter, r *http.Request, id string, send,
 		return
 	}
 	defer memtrim.AfterLarge(len(body)) // a large upload's buffers go back to the system after it
+	var mentionRequest *http.Request
+	if r.Method == http.MethodPost && r.URL.Path == "/api/v1/assistant/conversations" {
+		mentionRequest = h.captureAssistantStartMentions(r, body)
+	}
 	req := assistantwire.HTTPRequest{Method: r.Method, Path: r.URL.EscapedPath(), Query: r.URL.RawQuery, Header: map[string][]string{}, Body: body}
 	for k, v := range r.Header {
 		if !hopHeaders[k] && k != "Authorization" && k != "Cookie" { // the hub's credentials stay with the hub
@@ -244,6 +248,14 @@ func (h *Hub) relayHTTP(w http.ResponseWriter, r *http.Request, id string, send,
 	}
 	if h.writeAssistantSearchReply(w, r, id, res) {
 		return
+	}
+	if mentionRequest != nil && res.Status >= http.StatusOK && res.Status < http.StatusMultipleChoices {
+		var started struct {
+			Session assistantwire.SessionRef `json:"session"`
+		}
+		if json.Unmarshal(res.Body, &started) == nil {
+			h.recordFirstPromptMentions(mentionRequest.Context(), started.Session.MachineID, started.Session.SessionID, "first-assistant:"+started.Session.SessionID)
+		}
 	}
 	if path, ok := strings.CutPrefix(r.URL.Path, "/api/v1/assistant/conversations/"); ok {
 		if mid, sid := r.PathValue("mid"), r.PathValue("sid"); mid != "" && sid != "" {

@@ -1,9 +1,11 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -148,6 +150,243 @@ func postStart(h *Hub, who principal, features, opID, body string) *httptest.Res
 	w := httptest.NewRecorder()
 	h.withClientOp("start", h.startSession)(w, r)
 	return w
+}
+
+func TestSessionReferenceVerifiedStartPromptAdmitsMentions(t *testing.T) {
+	const text = `<persona-context kind="context" title="Quoted" url="persona://session/box/quoted-session">Quote</persona-context>`
+	for _, tc := range []struct {
+		name               string
+		verified, indirect bool
+		want               bool
+	}{
+		{name: "verified", verified: true, want: true},
+		{name: "indirect", verified: true, indirect: true},
+		{name: "unverified"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newTestHub(t)
+			startReceiptNode(t, h, func(context.Context, json.RawMessage) (any, error) {
+				return map[string]any{"session": proto.Session{SessionID: "started-session", Starting: true}}, nil
+			})
+			left, right := net.Pipe()
+			t.Cleanup(func() { left.Close(); right.Close() })
+			hub, manager := rpc.New("hub", left), rpc.New("manager", right)
+			admitted := make(chan assistantwire.SessionMentionSubmission, 1)
+			manager.OnRequest = func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+				switch method {
+				case assistantwire.MethodAgentStartParams:
+					var p assistantwire.AgentStartParams
+					if err := json.Unmarshal(raw, &p); err != nil {
+						return nil, err
+					}
+					return map[string]any{"params": p.Params}, nil
+				case assistantwire.MethodSessionMentionSubmission:
+					var p assistantwire.SessionMentionSubmission
+					if err := json.Unmarshal(raw, &p); err != nil {
+						return nil, err
+					}
+					admitted <- p
+				}
+				return nil, nil
+			}
+			h.bus.current = map[string]*busConn{assistantwire.AssistantID: {peer: hub, presence: busPresence{ID: assistantwire.AssistantID}}}
+			go hub.Serve(t.Context(), left)
+			go manager.Serve(t.Context(), right)
+			ctx := context.WithValue(t.Context(), principalKey{}, principal{Role: roleFull})
+			if tc.verified {
+				ctx = context.WithValue(ctx, trustedSubmissionKey{}, devicewire.Submission{ID: "verified-input", OriginalText: text})
+			}
+			r := httptest.NewRequest(http.MethodPost, "/api/v1/sessions", nil).WithContext(ctx)
+			w := httptest.NewRecorder()
+			h.startSessionWith(w, r, sessionStartRequest{
+				MachineID: "machine", Cwd: "/project", Launcher: "claude", Async: true,
+				Prompt: text, ClientMsgID: "first-message",
+			}, false, tc.indirect)
+			if w.Code != http.StatusOK {
+				t.Fatalf("start: %d %s", w.Code, w.Body)
+			}
+			select {
+			case got := <-admitted:
+				if !tc.want || got.SessionID != "started-session" || got.MachineID != "machine" ||
+					got.MessageID != "first-message" || got.Text != text {
+					t.Fatalf("unexpected first-prompt mention admission: %+v", got)
+				}
+			default:
+				if tc.want {
+					t.Fatal("verified first prompt never reached grant admission")
+				}
+			}
+		})
+	}
+}
+
+func sessionReferenceStartManager(t *testing.T, h *Hub, answer func(string, json.RawMessage) (any, error)) *busConn {
+	t.Helper()
+	left, right := net.Pipe()
+	t.Cleanup(func() { left.Close(); right.Close() })
+	hub, manager := rpc.New("hub", left), rpc.New("manager", right)
+	manager.OnRequest = func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+		return answer(method, raw)
+	}
+	id := assistantwire.AssistantID
+	conn := &busConn{peer: hub, ident: db.BusIdentity{ID: id, Role: bus.RoleManager}, presence: busPresence{ID: id}}
+	h.bus.current = map[string]*busConn{id: conn}
+	go hub.Serve(t.Context(), left)
+	go manager.Serve(t.Context(), right)
+	return conn
+}
+
+func TestSessionReferenceHeldFirstPromptPreservesAdmission(t *testing.T) {
+	const text = `<persona-context kind="context" title="Quoted" url="persona://session/box/quoted-session">Quote</persona-context>`
+	for _, tc := range []struct {
+		name                         string
+		indirect, legacy, reconciled bool
+	}{
+		{name: "direct"},
+		{name: "indirect", indirect: true},
+		{name: "legacy", legacy: true},
+		{name: "reconciled-direct", reconciled: true},
+		{name: "reconciled-indirect", indirect: true, reconciled: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newTestHub(t)
+			const token, device, opID = "paired-device-token", "phone", "44444444-4444-4444-8444-444444444444"
+			h.store = &tokenStore{rows: map[string]db.DeviceToken{hashToken(token): {ID: device, Role: roleFull}}}
+			m := newMachine(h, MachineConfig{ID: "box", Launchers: []assistantwire.ConfiguredLauncher{{Name: "claude", AgentType: "claude"}}})
+			m.managed = true
+			m.peer = &busNode{h: h, id: "box", done: make(chan struct{})}
+			registerMachine(h, m)
+			h.devices.upOpen = map[string]bool{devicesOwner: true}
+			held, admitted := make(chan devicewire.HoldStartRequest, 1), make(chan assistantwire.SessionMentionSubmission, 1)
+			conn := sessionReferenceStartManager(t, h, func(method string, raw json.RawMessage) (any, error) {
+				switch method {
+				case devicewire.MethodHoldStart:
+					var req devicewire.HoldStartRequest
+					if err := json.Unmarshal(raw, &req); err != nil {
+						return nil, err
+					}
+					held <- req
+					return devicewire.HoldStartReply{Delivered: "later"}, nil
+				case assistantwire.MethodAgentStartParams:
+					var p assistantwire.AgentStartParams
+					if err := json.Unmarshal(raw, &p); err != nil {
+						return nil, err
+					}
+					return map[string]any{"params": p.Params}, nil
+				case devicewire.MethodCall:
+					return map[string]any{"session": proto.Session{SessionID: "started-session", Starting: true}}, nil
+				case assistantwire.MethodSessionMentionSubmission:
+					var submission assistantwire.SessionMentionSubmission
+					if err := json.Unmarshal(raw, &submission); err != nil {
+						return nil, err
+					}
+					admitted <- submission
+				}
+				return nil, nil
+			})
+			body := map[string]any{"machine_id": "box", "cwd": "/project", "launcher": "claude", "async": true, "prompt": text, "client_msg_id": "first-message"}
+			if tc.indirect {
+				body["via"] = "share"
+			}
+			raw, _ := json.Marshal(body)
+			ctx := context.WithValue(t.Context(), principalKey{}, principal{ID: device, Role: roleFull})
+			r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/sessions", bytes.NewReader(raw))
+			r.Header.Set("Authorization", "Bearer "+token)
+			r.Header.Set("X-Persona-Op-Id", opID)
+			r.Header.Set(featuresHeader, proto.FeatureAgentStartHold)
+			w := httptest.NewRecorder()
+			h.startSession(w, r)
+			if w.Code != http.StatusAccepted {
+				t.Fatalf("hold: %d %s", w.Code, w.Body)
+			}
+			call := (<-held).Call
+			if call.Caller == nil || (call.Submission != nil) != !tc.indirect || call.Indirect != tc.indirect || call.AdmitSessionMentions != !tc.indirect {
+				t.Fatalf("incorrect held admission: %+v", call)
+			}
+			if tc.legacy {
+				call.AdmitSessionMentions = false // legacy rows deserialize without a positive decision
+			}
+			m.mu.Lock()
+			m.connected = true
+			m.mu.Unlock()
+			replay := devicewire.ReplayHeldStartRequest{Call: call}
+			if tc.reconciled {
+				replay.ReconciledSessionID = "started-session"
+			}
+			reply, err := h.busReplayHeldStart(ctx, conn, replay)
+			if err != nil || reply.Outcome != devicewire.ReplayOutcomeStarted {
+				t.Fatalf("replay: %+v, %v", reply, err)
+			}
+			want := !tc.indirect && !tc.legacy
+			select {
+			case got := <-admitted:
+				if !want || got.SessionID != "started-session" || got.MachineID != "box" || got.MessageID != "first-message" || got.Text != text {
+					t.Fatalf("unexpected mention admission: %+v", got)
+				}
+			default:
+				if want {
+					t.Fatal("replay did not record the admitted mention")
+				}
+			}
+		})
+	}
+}
+
+func TestSessionReferenceAssistantConversationFirstPromptAdmitsMentions(t *testing.T) {
+	const text = `<persona-context kind="context" title="Quoted" url="persona://session/box/quoted-session">Quote</persona-context>`
+	for _, tc := range []struct {
+		name               string
+		verified, indirect bool
+	}{{name: "direct", verified: true}, {name: "indirect", verified: true, indirect: true}, {name: "unverified"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newTestHub(t)
+			const token, device = "paired-device-token", "phone"
+			h.store = &tokenStore{rows: map[string]db.DeviceToken{}}
+			if tc.verified {
+				if err := h.store.CreateDeviceToken(t.Context(), db.DeviceToken{ID: device, Role: roleFull}, hashToken(token)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			admitted := make(chan assistantwire.SessionMentionSubmission, 1)
+			sessionReferenceStartManager(t, h, func(method string, raw json.RawMessage) (any, error) {
+				switch method {
+				case assistantwire.MethodHTTP:
+					return startedSession("started-session"), nil
+				case assistantwire.MethodSessionMentionSubmission:
+					var submission assistantwire.SessionMentionSubmission
+					if err := json.Unmarshal(raw, &submission); err != nil {
+						return nil, err
+					}
+					admitted <- submission
+				}
+				return nil, nil
+			})
+			body := map[string]string{"prompt": text}
+			if tc.indirect {
+				body["via"] = "share"
+			}
+			raw, _ := json.Marshal(body)
+			ctx := context.WithValue(t.Context(), principalKey{}, principal{ID: device, Role: roleFull})
+			r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/assistant/conversations", bytes.NewReader(raw))
+			r.Header.Set("Authorization", "Bearer "+token)
+			w := httptest.NewRecorder()
+			h.startConversationOnce()(w, r)
+			if w.Code != http.StatusOK {
+				t.Fatalf("start: %d %s", w.Code, w.Body)
+			}
+			want := tc.verified && !tc.indirect
+			select {
+			case got := <-admitted:
+				if !want || got.SessionID != "started-session" || got.MachineID != "m1" || got.MessageID != "first-assistant:started-session" || got.Text != text {
+					t.Fatalf("unexpected mention admission: %+v", got)
+				}
+			default:
+				if want {
+					t.Fatal("verified first prompt never reached grant admission")
+				}
+			}
+		})
+	}
 }
 
 func TestStartSessionHoldsWhenComputerOfflineAndReplaysReceipt(t *testing.T) {

@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
 // ---- the assistant's task_review tool ----
@@ -246,6 +247,13 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 			return "", errors.New("owner_cancel_decision_id requires cancelled and a note explaining the owner's choice")
 		}
 	}
+	references, err := s.toolSessionReferenceRules(ctx)
+	if err != nil {
+		return "", err
+	}
+	if err := s.checkReviewWorkers(ctx, references, t); err != nil {
+		return "", err
+	}
 	if a.Verdict == reviewFindings {
 		return s.reviewInvestigationFindings(ctx, t, a.Findings, a.Checks, self, func(cur Todo) bool {
 			return s.canReviewLedger(ctx, self, cur, cur.Supervision)
@@ -411,6 +419,15 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 	var priorReply *decisionAgentReply
 	reworkOverPre, _, _ := t.Supervision.reworkBlockedWithLimit(a.ReworkKind, modelLed, reworkCap)
 	mayRaiseDecision := verdict == reviewNeedsUser || verdict == reviewRework && decided && reworkOverPre
+	var escalationReference sessiontree.ReferenceDecision
+	if references.inTree && !isMain && t.Supervision != nil &&
+		(background || s.isLeader(ctx, t.Supervision.Supervisor) || s.sideSupervisor(ctx, s.settings(ctx), t.Supervision.Supervisor)) {
+		mainRecipient := s.supervisionRecipientKey(ctx, s.settings(ctx).Main)
+		escalationReference = references.check(mainRecipient, sessiontree.ReferenceMessage)
+		if mayRaiseDecision && escalationReference != sessiontree.ReferenceAllowed {
+			return "", s.referenceError(ctx, escalationReference)
+		}
+	}
 	_, findingDrop := findingDropID(decision.Reason)
 	if mayRaiseDecision && !findingDrop && scheduledCheckOf(ctx) == "" {
 		priorReply = s.priorDecisionReply(ctx, t, cmp.Or(
@@ -485,9 +502,13 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 	if ledger {
 		var followUpInvalid bool
 		var ownerResultChanged bool
+		var referenceDecision sessiontree.ReferenceDecision
 		var guard func(Todo) bool
-		if a.FollowUpTodoID != "" || verdict == reviewParked || verdict == reviewAccepted || verdict == reviewCancelled {
+		if references.inTree || a.FollowUpTodoID != "" || verdict == reviewParked || verdict == reviewAccepted || verdict == reviewCancelled {
 			guard = func(cur Todo) bool {
+				if referenceDecision = s.reviewWorkerReference(references, cur); referenceDecision != sessiontree.ReferenceAllowed {
+					return false
+				}
 				if a.FollowUpTodoID != "" {
 					// Read the linked to-do inside the manager's write boundary.
 					followUp, ok := s.todoNow(a.FollowUpTodoID)
@@ -572,6 +593,10 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 						refused, refusedSafetyCap, refusedCount = true, safetyCap, count // another rework took the last round meanwhile: nothing is written
 						return false
 					}
+					if escalationReference != sessiontree.ReferenceAllowed {
+						referenceDecision = escalationReference
+						return false
+					}
 					verdict, over, overSafetyCap, overCount = reviewNeedsUser, true, safetyCap, count
 				}
 			}
@@ -636,6 +661,9 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 			}
 			return true
 		}, closing, db.TodoSupervisionGuard{Run: run})
+		if err := s.referenceError(ctx, referenceDecision); err != nil {
+			return "", err
+		}
 		if followUpInvalid {
 			return "", deferredScopeError(a.FollowUpTodoID)
 		}
@@ -862,7 +890,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 		// A leader's or the background supervisor's: the main conversation hears of it too (supervise_leader.go); of one
 		// that is held, when it is pushed.
 		if !held && escalates {
-			s.escalateToMain(t, v.Round, cmp.Or(conclusion.Headline, conclusion.Reason, note), decision.Recommend)
+			s.escalateToMain(ctx, t, v.Round, cmp.Or(conclusion.Headline, conclusion.Reason, note), decision.Recommend)
 		}
 		// A recommendation is also pushed to their phone, whose OK takes it (todo_ask.go), with the bot on or off. The hub
 		// taking the push does not say a device got it, nor that the app shows its OK: without a card the supervisor still
@@ -1382,6 +1410,11 @@ func (s *Service) sendTaskInput(ctx context.Context, t Todo, text string, wait b
 	c := pickTaskAgent(agents)
 	if len(live) > 0 {
 		c = pickTaskAgent(live)
+	}
+	if rework {
+		if err := s.checkToolSessionReference(ctx, c.MachineID, c.SessionID, sessiontree.ReferenceMessage); err != nil {
+			return "", err
+		}
 	}
 	if _, ok := s.device(ctx, c.MachineID); !ok {
 		return "", errors.New("its machine is offline")

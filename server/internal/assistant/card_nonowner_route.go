@@ -9,6 +9,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
 // nonOwnerCardTarget is the card delivery adapter for callers that only need a session ID.
@@ -143,6 +144,11 @@ func (s *Service) handNonOwnerCard(ix proto.Interaction) bool {
 		_ = s.resolveRemembered(ix.ID, proto.Resolution{Dismiss: true, Reason: "internal_reviewer_unavailable"}, false)
 		return true
 	}
+	if err := s.checkCardReviewerReference(ctx, s.referenceKey(home, to), ix); err != nil {
+		s.workEvent(ix.MachineID, ix.SessionID, "ask_internal_unavailable", map[string]any{"id": ix.ID, "source": src, "reason": "card_source_unavailable"})
+		_ = s.resolveRememberedOccurrence(ix, proto.Resolution{Dismiss: true, Reason: "internal_reviewer_unavailable"})
+		return true
+	}
 	standalone := s.standaloneCardSession(ctx, ix.MachineID, ix.SessionID)
 	todo := ""
 	if !supervisorConversation {
@@ -261,7 +267,50 @@ func routedCardRelay(ix proto.Interaction, src string, now time.Time, data promp
 	return msg
 }
 
-var errStandalonePermissionStale = errors.New("the main conversation no longer holds this permission")
+var errStandalonePermissionStale = errors.New("the conversation no longer holds this card")
+
+func (s *Service) settleRevokedQuestion(ctx context.Context, ix proto.Interaction, heldAt time.Time) {
+	res := proto.Resolution{Dismiss: true, Reason: "internal_reviewer_unavailable"}
+	expected := &interactionExpectation{occurrence: &ix, routeHeldAt: &heldAt}
+	if err := s.resolveAnswerAt(ctx, ix.ID, res, false, nil, nil, expected); err != nil && !errors.Is(err, errNotPending) {
+		s.logf("settle revoked internal question %s: %v", ix.ID, err)
+	}
+}
+
+// Recheck pending questions even if their wake was delivered or the reviewer is offline.
+func (s *Service) recheckRoutedQuestions(ctx context.Context, now time.Time) {
+	type question struct {
+		ix     proto.Interaction
+		heldAt time.Time
+	}
+	byReviewer := map[sessiontree.NodeKey][]question{}
+	s.fleet.mu.Lock()
+	for _, p := range s.fleet.interactions {
+		r := p.route
+		if r.at() == "" || !questionNeedsMessage(p.ix) || p.claimed || p.told || !now.Before(p.ix.ExpiresAt) {
+			continue
+		}
+		reviewer := sessiontree.NodeKey{MachineID: r.machine, SessionID: r.at()}
+		byReviewer[reviewer] = append(byReviewer[reviewer], question{p.ix, r.held})
+	}
+	s.fleet.mu.Unlock()
+	if len(byReviewer) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	for reviewer, questions := range byReviewer {
+		rules, err := s.sessionReferenceRules(ctx, reviewer.MachineID, reviewer.SessionID)
+		if err != nil {
+			continue // a failed lookup does not establish revocation
+		}
+		for _, q := range questions {
+			if s.cardReviewerReference(rules, q.ix) != sessiontree.ReferenceAllowed {
+				s.settleRevokedQuestion(ctx, q.ix, q.heldAt)
+			}
+		}
+	}
+}
 
 func (msg relayMsg) standalonePermission() bool {
 	return msg.Card != "" && (msg.Tool == cardAgentPermission || msg.Tool == cardAgentQuestion || msg.Tool == cardExtensionApproval || msg.Tool == cardToolPermission || msg.Tool == cardAskUser || msg.Tool == cardConfirmOutbound)
@@ -269,13 +318,18 @@ func (msg relayMsg) standalonePermission() bool {
 
 // pendingStandalonePermission binds a relay to the same card and route that queued it.
 func (s *Service) pendingStandalonePermission(to string, msg relayMsg, now time.Time) (proto.Interaction, bool) {
+	ix, _, ok := s.pendingCardRelay(to, msg, now)
+	return ix, ok
+}
+
+func (s *Service) pendingCardRelay(to string, msg relayMsg, now time.Time) (proto.Interaction, askRoute, bool) {
 	s.fleet.mu.Lock()
 	defer s.fleet.mu.Unlock()
 	p := s.fleet.interactions[msg.Card]
 	if !msg.pendingCardWakeAt(p, to, now) {
-		return proto.Interaction{}, false
+		return proto.Interaction{}, askRoute{}, false
 	}
-	return p.ix, true
+	return p.ix, *p.route, true
 }
 
 // pendingCardWakeAt checks the original occurrence and the current reviewer

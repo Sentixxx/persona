@@ -1,6 +1,7 @@
 package assistant
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -23,6 +24,7 @@ import (
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
 // The assistant manages its own conversations (docs/assistant/assistant.md "Managing its own conversations", the user's ask on 2026-11-01):
@@ -234,13 +236,14 @@ type relayMsg struct {
 	TodoDeliveryID string `json:"todo_delivery_id,omitempty"`
 	// Signals is the structured JSON content of a queued supervision message. It stays comparable with the relay and lets
 	// /stop remove one task and regather the others after restart; older messages without it use their embedded task ids.
-	Signals   string    `json:"signals,omitempty"`
-	From      string    `json:"from"`
-	FromTitle string    `json:"from_title"`
-	Tool      string    `json:"tool"`
-	Text      string    `json:"text"`
-	Hop       int       `json:"hop"`
-	At        time.Time `json:"at"`
+	Signals     string    `json:"signals,omitempty"`
+	From        string    `json:"from"`
+	FromMachine string    `json:"from_machine,omitempty"`
+	FromTitle   string    `json:"from_title"`
+	Tool        string    `json:"tool"`
+	Text        string    `json:"text"`
+	Hop         int       `json:"hop"`
+	At          time.Time `json:"at"`
 	// Withdrawn marks a supervision message whose remaining text must not be sent or retried. A send already in flight
 	// still finishes, but its failed queue head and every later restart drain drop it instead (#5732).
 	Withdrawn bool `json:"withdrawn,omitempty"`
@@ -1111,6 +1114,12 @@ func (s *Service) deliverRelay(ctx context.Context, machine, to string, msg rela
 // sendRelay performs the assistant.send RPC for a relayed message without marking supervision delivery complete.
 // Supervision callers confirm the user item in the destination transcript before completing delivery (#12567).
 func (s *Service) sendRelay(ctx context.Context, machine, to string, msg relayMsg) (superviseRoundReply, bool, error) {
+	if err := s.checkConversationRelayReference(ctx, machine, to, msg); err != nil {
+		if _, denied := errors.AsType[sessionReferenceDenial](err); denied {
+			err = &rpc.Error{Code: codeSessionReferenceDenied, Message: err.Error()}
+		}
+		return superviseRoundReply{}, false, err
+	}
 	if !supervisionRelayAllowed(s.supervisionMode(ctx), msg) {
 		return superviseRoundReply{}, false, errSupervisionSuppressed // the last look before the send: a timer or a drain that was already running
 	}
@@ -1156,12 +1165,34 @@ func (s *Service) sendRelay(ctx context.Context, machine, to string, msg relayMs
 		s.relayMainModel(ctx, machine, to, params)
 	}
 	if msg.standalonePermission() {
-		cfg := s.settings(ctx)
-		ix, pending := s.pendingStandalonePermission(to, msg, time.Now())
-		if !pending || s.canonical(cfg.MachineID) != s.canonical(machine) || s.directoryHiddenSession(ix.MachineID, ix.SessionID) {
+		ix, route, pending := s.pendingCardRelay(to, msg, time.Now())
+		if !pending || s.referenceMachine(route.machine) != s.referenceMachine(machine) || s.directoryHiddenSession(ix.MachineID, ix.SessionID) {
 			return superviseRoundReply{}, false, errStandalonePermissionStale
 		}
 		ctx = context.WithValue(ctx, routedWakeKey{}, routedWake{To: to, Card: msg.Card, At: msg.At, Routed: msg.CardRouted})
+		if err := s.checkCardReviewerReference(ctx, s.referenceKey(machine, to), ix); err != nil {
+			if _, denied := errors.AsType[sessionReferenceDenial](err); denied {
+				if questionNeedsMessage(ix) {
+					s.settleRevokedQuestion(ctx, ix, route.held)
+				}
+				return superviseRoundReply{}, false, errStandalonePermissionStale
+			}
+			return superviseRoundReply{}, false, err
+		}
+	}
+	if msg.Tool == superviseTool {
+		signals, _ := decodeDigestSignals(msg.Signals)
+		if err := s.checkRenderedSupervisionReferences(ctx, s.referenceKey(machine, to), signals); err != nil {
+			if _, denied := errors.AsType[sessionReferenceDenial](err); denied {
+				refusal := &rpc.Error{Code: codeSessionReferenceDenied, Message: err.Error()}
+				if errors.Is(err, errDigestQuestionsChanged) {
+					err = errors.Join(errDigestQuestionsChanged, refusal)
+				} else {
+					err = refusal
+				}
+			}
+			return superviseRoundReply{}, false, err
+		}
 	}
 	s.availInput(machine, to, relayKind(msg), time.Now())
 	var res superviseRoundReply
@@ -1788,7 +1819,7 @@ func (s *Service) spaceConversation(ctx context.Context, id string, in *string) 
 	return s.spaceConversationOnMachine(ctx, s.settings(ctx).MachineID, id, in)
 }
 
-func (s *Service) spaceConversationOnMachine(ctx context.Context, machine, id string, in *string) (proto.Session, error) {
+func (s *Service) spaceConversationOnMachine(ctx context.Context, machine, id string, in *string, actions ...sessiontree.ReferenceAction) (proto.Session, error) {
 	list, err := s.sessions(ctx, machine)
 	if errors.Is(err, ErrNoDevice) {
 		return proto.Session{}, errors.New("the assistant's machine is not configured")
@@ -1800,17 +1831,49 @@ func (s *Service) spaceConversationOnMachine(ctx context.Context, machine, id st
 	if id == "" {
 		return proto.Session{}, errors.New("id is required")
 	}
+	rules, err := s.toolSessionReferenceRules(ctx)
+	if err != nil {
+		return proto.Session{}, err
+	}
+	action := sessiontree.ReferenceMessage
+	if len(actions) != 0 {
+		action = actions[0]
+	}
+	var alias proto.Session
+	aliasMatches := 0
+	deniedAlias := sessiontree.ReferenceAllowed
 	var found []proto.Session
 	for _, c := range list {
 		if !c.Assistant || in != nil && spaceOf(c) != *in {
 			continue
 		}
+		decision := rules.check(s.referenceKey(machine, c.SessionID), action)
 		if c.SessionID == id {
+			if err := s.referenceError(ctx, decision); err != nil {
+				return proto.Session{}, err
+			}
 			return c, nil
 		}
-		if len(id) >= 8 && strings.HasPrefix(c.SessionID, id) {
+		if slices.Contains(c.Aliases(), id) {
+			if decision == sessiontree.ReferenceAllowed {
+				alias, aliasMatches = c, aliasMatches+1
+			} else {
+				deniedAlias = decision
+			}
+			continue
+		}
+		if decision == sessiontree.ReferenceAllowed && len(id) >= 8 && strings.HasPrefix(c.SessionID, id) {
 			found = append(found, c)
 		}
+	}
+	if err := s.referenceError(ctx, deniedAlias); err != nil {
+		return proto.Session{}, err
+	}
+	if aliasMatches == 1 {
+		return alias, nil
+	}
+	if aliasMatches > 1 {
+		return proto.Session{}, fmt.Errorf("%q matches %d conversation aliases: use the full id", id, aliasMatches)
 	}
 	switch len(found) {
 	case 1:
@@ -1862,6 +1925,10 @@ func (s *Service) toolConversationsList(ctx context.Context, self string, args j
 	if err != nil {
 		return "", err
 	}
+	rules, err := s.toolSessionReferenceRules(ctx)
+	if err != nil {
+		return "", err
+	}
 	list, main := s.conversations(ctx, a.IncludeArchived, space)
 	sort.SliceStable(list, func(i, j int) bool { return list[i].UpdatedAt.After(list[j].UpdatedAt) })
 	q := strings.ToLower(strings.TrimSpace(a.Query))
@@ -1870,6 +1937,9 @@ func (s *Service) toolConversationsList(ctx context.Context, self string, args j
 	var b strings.Builder
 	n := 0
 	for _, c := range list {
+		if !rules.visible(s.referenceKey(cmp.Or(c.MachineID, s.settings(ctx).MachineID), c.SessionID)) {
+			continue
+		}
 		name := conversationName(c, main)
 		if q != "" && !strings.Contains(strings.ToLower(name+"\n"+c.LastText), q) {
 			continue
@@ -1945,7 +2015,23 @@ func (s *Service) toolConversationRead(ctx context.Context, self string, args js
 		Turns int    `json:"turns"`
 	}
 	_ = json.Unmarshal(args, &a)
-	c, err := s.ownSpaceConversation(ctx, self, a.ID)
+	rules, err := s.toolSessionReferenceRules(ctx)
+	if err != nil {
+		return "", err
+	}
+	machine, id := s.settings(ctx).MachineID, strings.TrimSpace(a.ID)
+	if rules.inTree {
+		if qualifiedMachine, qualifiedID, ok := parseLeaderRef(id); ok {
+			machine, id = qualifiedMachine, qualifiedID
+		}
+	}
+	key := s.referenceKey(machine, id)
+	var c proto.Session
+	if rules.inTree && !rules.visible(key) && rules.check(key, sessiontree.ReferenceRead) == sessiontree.ReferenceAllowed {
+		c, err = s.userQuotedSession(ctx, s.a2aConfig(ctx), machine, id, false)
+	} else {
+		c, err = s.ownSpaceConversationOnMachine(ctx, machine, self, id, sessiontree.ReferenceRead)
+	}
 	if err != nil {
 		return "", err
 	}
@@ -2029,6 +2115,9 @@ func (s *Service) toolConversationArchive(ctx context.Context, self string, args
 	if err != nil {
 		if !on { // an archived conversation may be long out of the node's list: the id alone will do
 			if id := strings.TrimSpace(a.ID); s.isArchived(id) {
+				if err := s.checkToolSessionReference(ctx, s.settings(ctx).MachineID, id, sessiontree.ReferenceMessage); err != nil {
+					return "", err
+				}
 				_, err := s.setArchived(ctx, s.settings(ctx).MachineID, id, false, titleByAssistant)
 				if err != nil {
 					return "", err
@@ -2216,7 +2305,7 @@ func (s *Service) toolConversationSend(ctx context.Context, self string, args js
 	}
 	if later {
 		// Explicit wake: false: kept for the receiver, never woken on its own (relay_later.go, #11614).
-		n, ok := s.keepRelayLater(c.SessionID, relayMsg{From: self, FromTitle: from, Tool: "conversation_send", Text: a.Text, At: time.Now().UTC()})
+		n, ok := s.keepRelayLater(c.SessionID, relayMsg{From: self, FromMachine: toolCallerMachine(ctx), FromTitle: from, Tool: "conversation_send", Text: a.Text, At: time.Now().UTC()})
 		if !ok {
 			return "", errors.New("not kept: the relay state could not be read or saved; try again shortly")
 		}
@@ -2233,7 +2322,7 @@ func (s *Service) toolConversationSend(ctx context.Context, self string, args js
 		admitted, prev, hadPrev := s.admitFanout(ctx, self, c.SessionID, fanoutAt)
 		if !admitted {
 			// Held by the per-sender wake cap: keep in Later with a durable deferred wake (conversation_fanout.go, #14352).
-			n, ok := s.keepRelayLater(c.SessionID, relayMsg{From: self, FromTitle: from, Tool: "conversation_send", Text: a.Text, At: fanoutAt.UTC(), DeferredWake: true})
+			n, ok := s.keepRelayLater(c.SessionID, relayMsg{From: self, FromMachine: toolCallerMachine(ctx), FromTitle: from, Tool: "conversation_send", Text: a.Text, At: fanoutAt.UTC(), DeferredWake: true})
 			if !ok {
 				return "", errors.New("not kept: the relay state could not be read or saved; try again shortly")
 			}
@@ -2264,7 +2353,7 @@ func (s *Service) toolConversationSend(ctx context.Context, self string, args js
 		return "", err
 	}
 	hop, answer := adm.hop, adm.answer
-	msg := relayMsg{From: self, FromTitle: from, Tool: "conversation_send", Text: a.Text, Hop: hop, Answer: answer, At: time.Now().UTC(), Quote: quote}
+	msg := relayMsg{From: self, FromMachine: toolCallerMachine(ctx), FromTitle: from, Tool: "conversation_send", Text: a.Text, Hop: hop, Answer: answer, At: time.Now().UTC(), Quote: quote}
 	if !adm.due.IsZero() {
 		msg.Due = adm.due.UTC()
 	}
@@ -2389,11 +2478,11 @@ func (s *Service) knownSpace(ctx context.Context, self string) (string, error) {
 
 // ownSpaceConversation finds conversation id among those of self's space: the conversations of different spaces (the
 // assistant's own included) don't read, rename, archive or message each other.
-func (s *Service) ownSpaceConversation(ctx context.Context, self, id string) (proto.Session, error) {
-	return s.ownSpaceConversationOnMachine(ctx, s.settings(ctx).MachineID, self, id)
+func (s *Service) ownSpaceConversation(ctx context.Context, self, id string, actions ...sessiontree.ReferenceAction) (proto.Session, error) {
+	return s.ownSpaceConversationOnMachine(ctx, s.settings(ctx).MachineID, self, id, actions...)
 }
 
-func (s *Service) ownSpaceConversationOnMachine(ctx context.Context, machine, self, id string) (proto.Session, error) {
+func (s *Service) ownSpaceConversationOnMachine(ctx context.Context, machine, self, id string, actions ...sessiontree.ReferenceAction) (proto.Session, error) {
 	space, err := s.knownSpace(ctx, self)
 	if err != nil {
 		return proto.Session{}, err
@@ -2401,7 +2490,14 @@ func (s *Service) ownSpaceConversationOnMachine(ctx context.Context, machine, se
 	if row, ok, err := s.deletedConversation(ctx, machine, id); err != nil {
 		return proto.Session{}, err
 	} else if ok && row.Space == space {
+		action := sessiontree.ReferenceMessage
+		if len(actions) != 0 {
+			action = actions[0]
+		}
+		if err := s.checkToolSessionReference(ctx, row.Machine, id, action); err != nil {
+			return proto.Session{}, err
+		}
 		return proto.Session{}, s.conversationAvailable(ctx, row.Machine, id)
 	}
-	return s.spaceConversationOnMachine(ctx, machine, id, &space)
+	return s.spaceConversationOnMachine(ctx, machine, id, &space, actions...)
 }
