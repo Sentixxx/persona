@@ -312,7 +312,7 @@ func (s *Service) limitFallbackStart(ctx context.Context, machine, sid string, n
 			fb.RestoreAt = limitFallbackReturnAt(fb.RestoreAt, now, fb.ReturnRepeats)
 		}
 	}
-	batch := conversationSwitchBatch{ID: randomHex(16), CreatedAt: now.UTC(), Items: []conversationSwitchItem{item}, FirstTurn: true, Fallback: &fb}
+	batch := conversationSwitchBatch{ID: randomHex(16), CreatedAt: now.UTC(), Items: []conversationSwitchItem{item}, FirstTurn: true, Requester: switchRequesterSystem, Fallback: &fb}
 	batch.Fallback.ContinueID = limitFallbackContinuePrefix + batch.ID
 	state.Batches = append(state.Batches, batch)
 	// The before-image and operation ID are durable before the switch starts (executeConversationSwitches).
@@ -476,7 +476,7 @@ func (s *Service) limitFallbackRestore(ctx context.Context, state *conversationS
 		s.logf("limit fallback %s/%s: not restored: %s", item.Machine, short(item.ConversationID), reason)
 		return true
 	}
-	restore := conversationSwitchBatch{ID: randomHex(16), RestoreOf: b.ID, CreatedAt: now.UTC(), Items: items, FirstTurn: true}
+	restore := conversationSwitchBatch{ID: randomHex(16), RestoreOf: b.ID, CreatedAt: now.UTC(), Items: items, FirstTurn: true, Requester: switchRequesterSystem}
 	for j := range restore.Items {
 		if restore.Items[j].Outcome != conversationSwitchRefused {
 			restore.Items[j].OperationID, restore.Items[j].Outcome = randomHex(16), conversationSwitchQueued

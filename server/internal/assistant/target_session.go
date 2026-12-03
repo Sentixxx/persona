@@ -63,7 +63,7 @@ func (s *Service) resolveTargetSession(ctx context.Context, subject deliverySubj
 	if subject.Kind == deliverySupervision && subject.Signal != nil {
 		g := *subject.Signal
 		// These signals have an existing reply recipient or explicitly escalate to the owner.
-		if g.Kind == sigEscalated || g.Kind == sigAsk ||
+		if g.hasReferenceRecipient() || g.Kind == sigEscalated || g.Kind == sigAsk ||
 			(g.Kind == sigAgentSendReplies || g.TaskResultID != "") && g.To != "" {
 			return s.supervisionTarget(ctx, cfg, subject), nil
 		}
@@ -217,7 +217,8 @@ func (s *Service) supervisionTarget(ctx context.Context, cfg Settings, subject d
 		id = s.digestTo(ctx, cfg, g)
 	}
 	target := s.targetConversation(ctx, cfg, s.digestConversation(ctx, cfg, g, id))
-	explicitReceipt := g.To != "" && (g.Kind == sigAgentSendReplies || g.TaskResultID != "")
+	// A reference recipient keeps its queue independently of the to-do's route.
+	explicitReceipt := g.hasReferenceRecipient() || g.To != "" && (g.Kind == sigAgentSendReplies || g.TaskResultID != "")
 	if subject.Reachable == nil || explicitReceipt {
 		return target
 	}

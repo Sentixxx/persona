@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
 // New agent goes under a leader (docs/design/proposals/owner-at-a-glance.md "New chat opens a direction; New agent goes
@@ -186,6 +187,14 @@ func (s *Service) transferTarget(ctx context.Context, cfg Settings, lead string)
 // while that conversation supervises it; blockedBy then names the one that does. routingMu is held by the caller.
 func (s *Service) transferTaskLocked(ctx context.Context, t Todo, lead, requireSupervisor string) (
 	moved Todo, blockedBy string, err error) {
+	if requireSupervisor != "" && t.Supervision != nil {
+		if cur := cmp.Or(t.Supervision.Supervisor, t.Origin); cur != requireSupervisor {
+			return t, cur, nil
+		}
+	}
+	if _, err := s.transferableAskIDs(ctx, t.ID, lead, true); err != nil {
+		return Todo{}, "", err
+	}
 	direction := lead
 	if !s.isLeader(ctx, lead) {
 		direction = ""
@@ -264,6 +273,13 @@ func (s *Service) toolAgentTransfer(ctx context.Context, self string, args json.
 	}
 	am, c, err := s.findAgent(ctx, a.Machine, a.SessionID)
 	if err != nil {
+		return "", err
+	}
+	machine, session, ok := parseLeaderRef(lead)
+	if !ok {
+		machine, session = s.settings(ctx).MachineID, lead
+	}
+	if err := s.checkToolSessionReference(ctx, machine, session, sessiontree.ReferenceMessage); err != nil {
 		return "", err
 	}
 	requireSupervisor := ""

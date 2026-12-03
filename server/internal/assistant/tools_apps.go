@@ -20,6 +20,7 @@ import (
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/screen"
+	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
 // The tools on the knowledge base, which is the assistant's own (kb_*, kb.go), and on what the hub keeps: its
@@ -399,6 +400,9 @@ func (s *Service) toolInteractionAnswer(ctx context.Context, self string, args j
 		routeBackedSupervisor := routed && ix.Kind == proto.IxPermission && s.internalCard(ix) &&
 			cfg.supervisorConversation(ix.SessionID)
 		if s.activeInternalCard(ix) || routeBackedRoutine || routeBackedSupervisor {
+			if err := s.checkToolSessionReference(ctx, ix.MachineID, ix.SessionID, sessiontree.ReferenceMessage); err != nil {
+				return "", err
+			}
 			if !routed || self == ix.SessionID {
 				return "", errors.New("this internal interaction was not handed to you")
 			}

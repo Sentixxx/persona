@@ -12,6 +12,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
 const (
@@ -34,10 +35,23 @@ func (s *Service) a2aRead(ctx context.Context, cfg assistantwire.A2AConfig, from
 	if !a2aValidID(to.Machine) || !a2aValidID(to.Session) || to == from {
 		return "", errA2AInvalid
 	}
-	if !s.a2aAllowed(ctx, cfg, to) {
-		return "", errA2AUnavailable
+	rules, err := s.sessionReferenceRules(ctx, from.Machine, from.Session)
+	if err != nil {
+		return "", err
 	}
-	sess, err := s.a2aReadable(ctx, to)
+	target := s.referenceKey(to.Machine, to.Session)
+	if err := s.referenceError(ctx, rules.check(target, sessiontree.ReferenceRead)); err != nil {
+		return "", err
+	}
+	var sess proto.Session
+	if rules.inTree && !rules.visible(target) {
+		sess, err = s.userQuotedSession(ctx, to.Machine, to.Session)
+	} else {
+		if !s.a2aEndpointAllowed(ctx, cfg, to, rules.inTree) {
+			return "", errA2AUnavailable
+		}
+		sess, err = s.a2aReadable(ctx, to, rules.inTree)
+	}
 	if err != nil {
 		return "", err
 	}
@@ -71,10 +85,11 @@ func (s *Service) a2aRead(ctx context.Context, cfg assistantwire.A2AConfig, from
 // Agent's, not one of the assistant's conversations, whose chats are the owner's and read with conversation_read.
 // Visible assistant conversations (which a2a_sessions lists for a2a_send) return errA2AReadAssistant; hidden, archived,
 // space, subagent or unknown sessions return errA2ANoSession without revealing whether they exist.
-func (s *Service) a2aReadable(ctx context.Context, ref a2aRef) (proto.Session, error) {
+func (s *Service) a2aReadable(ctx context.Context, ref a2aRef, allowSubagent ...bool) (proto.Session, error) {
+	allow := len(allowSubagent) > 0 && allowSubagent[0]
 	for _, sess := range s.a2aSessionsOn(ctx, ref.Machine) {
 		if sess.SessionID == ref.Session {
-			if !a2aVisible(sess) {
+			if !(a2aVisible(sess) || allow && a2aEndpointVisible(sess)) {
 				return proto.Session{}, errA2ANoSession
 			}
 			if sess.Assistant {

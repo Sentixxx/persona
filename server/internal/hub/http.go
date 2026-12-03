@@ -1362,7 +1362,7 @@ func (h *Hub) startSessionWith(w http.ResponseWriter, r *http.Request, p session
 	canHold := replay == nil && !handoff && p.ResumeSessionID == "" && opID != "" &&
 		clientOpUUID.MatchString(opID) && personSent(r.Context()) && h.requestWants(r, proto.FeatureAgentStartHold)
 	if canHold && !m.isConnected() {
-		if h.tryHoldStart(r.Context(), w, r, m, orig, opID, true) {
+		if h.tryHoldStart(r.Context(), w, r, m, orig, opID, true, indirect) {
 			return
 		}
 	}
@@ -1541,7 +1541,7 @@ func (h *Hub) startSessionWith(w http.ResponseWriter, r *http.Request, p session
 	}
 	if err != nil {
 		if canHold && errors.Is(err, errOffline) {
-			if h.tryHoldStart(ctx, w, r, m, orig, opID, false) {
+			if h.tryHoldStart(ctx, w, r, m, orig, opID, false, indirect) {
 				return
 			}
 		}
@@ -1573,6 +1573,9 @@ func (h *Hub) startSessionWith(w http.ResponseWriter, r *http.Request, p session
 		// Recorded as soon as the node has the session, before the listing wait: a restart in between would lose it
 		// (project_review.go).
 		recordFirstInput()
+	}
+	if firstInput && !handoff && !indirect && (replay == nil || replay.admitMentions) {
+		h.recordFirstPromptMentions(parent, m.cfg.ID, res.Session.SessionID, p.ClientMsgID)
 	}
 	if model, _ := params["model"].(string); p.Model != "" && p.ResumeSessionID == "" && model == strings.TrimSpace(p.Model) &&
 		(res.Instead == nil || res.Instead.Model == "") { // a model the launcher that ran does not offer did not run

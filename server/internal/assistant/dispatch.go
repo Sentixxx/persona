@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
 // Cross-machine dispatch (docs/plans/plan-agent-dispatch.md): an agent on one computer hands a subtask to a new agent
@@ -380,13 +381,24 @@ func (s *Service) dispatchRead(ctx context.Context, machine, session string, arg
 	if err != nil {
 		return "", err
 	}
-	var mine []dispatchTask
-	for _, t := range tasks {
-		if t.FromMachine == machine && t.FromSession == session {
-			mine = append(mine, t)
-		}
+	rules, err := s.sessionReferenceRules(ctx, machine, session)
+	if err != nil {
+		return "", err
 	}
 	id := strings.TrimSpace(a.SessionID)
+	var mine []dispatchTask
+	for _, t := range tasks {
+		if t.FromMachine != machine || t.FromSession != session {
+			continue
+		}
+		if !rules.visible(s.referenceKey(t.Machine, t.Session)) {
+			if t.Session == id {
+				return "", s.referenceError(ctx, rules.check(s.referenceKey(t.Machine, t.Session), sessiontree.ReferenceMessage))
+			}
+			continue
+		}
+		mine = append(mine, t)
+	}
 	if id == "" {
 		return s.dispatchOverview(ctx, machine, mine), nil
 	}

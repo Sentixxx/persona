@@ -36,6 +36,7 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/remoteimage"
 	"github.com/nwverse/persona/server/internal/secretkey"
+	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
 // Options are what a Service runs with.
@@ -791,6 +792,28 @@ func (s *Service) lang(ctx context.Context) i18n.Lang {
 
 // call is a DeviceCall whose answer is read into out (nil: not read).
 func (s *Service) call(ctx context.Context, device, method string, params, out any) error {
+	if caller, ok := ctx.Value(toolCallerKey{}).(toolCaller); ok &&
+		(strings.HasPrefix(method, "session.") || method == DeviceAssistantSend || method == DeviceAssistantHandoff || method == DeviceSessionSendOnce) {
+		ids := conversationParamIDs(params)
+		if ids[0] != "" || ids[1] != "" {
+			rules, err := s.sessionReferenceRules(ctx, caller.machine, caller.conversation)
+			if err != nil {
+				return beforeNodeWrite(method, err)
+			}
+			action := sessiontree.ReferenceMessage
+			switch method {
+			case DeviceSessionItems, DeviceAssistantHandoff, proto.MethodSessionItemsWindow, "session.item":
+				action = sessiontree.ReferenceRead
+			}
+			for _, id := range ids[:2] {
+				if id != "" {
+					if err := s.referenceError(ctx, rules.check(s.referenceKey(device, id), action)); err != nil {
+						return beforeNodeWrite(method, err)
+					}
+				}
+			}
+		}
+	}
 	sessionSend := method == DeviceSessionSend || method == DeviceSessionSendOnce || a2aDeliveryMethod(method)
 	// A write is checked and counted under conversationWrites; the lock is not held across the node call (#18578,
 	// conversation_inflight.go).

@@ -339,6 +339,10 @@ func (h *Hub) sendMessageOnce(w http.ResponseWriter, r *http.Request, m *Machine
 			mergeTodoImages(p, images)
 		}
 	}
+	if err := h.admitSessionMentions(r.Context(), m.cfg.ID, sid, clientMsgID, indirect); err != nil {
+		callErr(w, r, err)
+		return
+	}
 	spokeSession, spokeKnown := s, known
 	if !terminal {
 		spokeSession, spokeKnown = m.session(sid)

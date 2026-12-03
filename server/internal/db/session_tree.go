@@ -638,18 +638,23 @@ func reparentSessionTreeTx(ctx context.Context, tx pgx.Tx, key, parentKey sessio
 	if err != nil {
 		return proto.SessionTreeNode{}, err
 	}
+	if err := clearReparentedSessionReferences(ctx, tx, key.MachineID, key.SessionID, cur.ParentMachineID, cur.ParentSessionID); err != nil {
+		return proto.SessionTreeNode{}, err
+	}
 	for _, n := range updated {
 		if err := checkSessionTreeHandoverEndpoint(ctx, tx, n); err != nil {
 			return proto.SessionTreeNode{}, err
 		}
 	}
 	for _, n := range updated {
+		clearAllowlist := n.MachineID == key.MachineID && n.SessionID == key.SessionID
 		if _, err := tx.Exec(ctx, `UPDATE session_tree_nodes
 			SET parent_machine=$3, parent_session=$4, root_machine=$5, root_session=$6, depth=$7, updated_at=clock_timestamp(),
-				max_depth=$8, max_active_children=$9, max_tree_active=$10, allow_write=$11, allow_outbound=$12
+				max_depth=$8, max_active_children=$9, max_tree_active=$10, allow_write=$11, allow_outbound=$12,
+				reference_allowlist=CASE WHEN $13 THEN '[]'::jsonb ELSE reference_allowlist END
 			WHERE machine_id=$1 AND session_id=$2`, n.MachineID, n.SessionID, n.ParentMachineID, n.ParentSessionID,
 			n.RootMachineID, n.RootSessionID, n.Depth, n.Policy.MaxDepth, n.Policy.MaxActiveChildren, n.Policy.MaxTreeActive,
-			n.Policy.AllowWrite, n.Policy.AllowOutbound); err != nil {
+			n.Policy.AllowWrite, n.Policy.AllowOutbound, clearAllowlist); err != nil {
 			return proto.SessionTreeNode{}, err
 		}
 	}
@@ -779,6 +784,19 @@ func (d *DB) SessionTreePatchRuntime(ctx context.Context, patch proto.SessionTre
 		cur, err := lockSessionTreeNode(ctx, tx, mid, sid)
 		if err != nil {
 			return err
+		}
+		// Reparenting can commit while the root lock is being acquired. Hold the current row
+		// through the patch so its parent and runtime fields come from the same mutation.
+		cur, ok, err := scanSessionTreeNode(tx.QueryRow(ctx,
+			`SELECT `+sessionTreeCols+` FROM session_tree_nodes WHERE machine_id=$1 AND session_id=$2 FOR UPDATE`, mid, sid))
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return fmt.Errorf("%w: %s/%s", sessiontree.ErrNodeNotFound, mid, sid)
+		}
+		if patch.ExpectedParent != "" && cur.ParentEntityRef() != patch.ExpectedParent {
+			return sessiontree.ErrParentChanged
 		}
 		if err := sessiontree.CheckRuntimeVersion(cur, expected); err != nil {
 			return err
@@ -920,4 +938,99 @@ func (d *DB) SessionTreeContinueNode(ctx context.Context, machine, oldSession st
 		return nil
 	})
 	return out, err
+}
+
+// SessionTreeReferenceRules reads the caller's topology and permissions in a single snapshot.
+func (d *DB) SessionTreeReferenceRules(ctx context.Context, caller sessiontree.NodeKey, aliases ...string) (nodes []proto.SessionTreeNode, allowlist, grants []sessiontree.NodeKey, err error) {
+	if len(aliases) == 0 {
+		aliases = []string{caller.MachineID}
+	}
+	err = pgx.BeginTxFunc(ctx, d.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		if len(aliases) > 1 {
+			var exact int
+			if err := tx.QueryRow(ctx, `SELECT count(*) FROM session_tree_nodes WHERE machine_id=ANY($1) AND session_id=$2`, aliases, caller.SessionID).Scan(&exact); err != nil {
+				return err
+			}
+			if exact > 1 {
+				return sessiontree.ErrInvalidRef
+			}
+		}
+		node, ok, err := scanSessionTreeNode(tx.QueryRow(ctx, `SELECT `+sessionTreeCols+` FROM session_tree_nodes
+			WHERE machine_id=ANY($1) AND (session_id=$2 OR resume_handle=$2)
+			ORDER BY (session_id=$2) DESC, (successor_ref='') DESC, updated_at DESC, machine_id, session_id LIMIT 1`,
+			aliases, caller.SessionID))
+		if err != nil || !ok {
+			return err
+		}
+		nodes, err = listTreeNodesTx(ctx, tx, node.RootMachineID, node.RootSessionID)
+		if err != nil {
+			return err
+		}
+		if err := tx.QueryRow(ctx, `SELECT reference_allowlist FROM session_tree_nodes WHERE machine_id=$1 AND session_id=$2`,
+			node.MachineID, node.SessionID).Scan(&allowlist); err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, `SELECT DISTINCT target_machine, target_session FROM session_tree_user_references
+			WHERE granted_to_machine=ANY($1) AND granted_to_session IN ($2, $3, $4)`,
+			aliases, node.SessionID, caller.SessionID, node.ResumeHandle)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var key sessiontree.NodeKey
+			if err := rows.Scan(&key.MachineID, &key.SessionID); err != nil {
+				return err
+			}
+			grants = append(grants, key)
+		}
+		return rows.Err()
+	})
+	return nodes, allowlist, grants, err
+}
+
+// SessionTreeSetReferenceAllowlist replaces one node's sibling permissions under the tree's mutation lock.
+func (d *DB) SessionTreeSetReferenceAllowlist(ctx context.Context, actor, child sessiontree.NodeKey, targets []sessiontree.NodeKey) (sessiontree.ReferenceDecision, error) {
+	decision := sessiontree.ReferenceAllowlistParent
+	err := pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+		node, ok, err := scanSessionTreeNode(tx.QueryRow(ctx, `SELECT `+sessionTreeCols+` FROM session_tree_nodes
+			WHERE machine_id=$1 AND session_id=$2`, child.MachineID, child.SessionID))
+		if err != nil || !ok {
+			return err
+		}
+		if err := lockSessionTreeRoot(ctx, tx, node.RootMachineID, node.RootSessionID); err != nil {
+			return err
+		}
+		nodes, err := listTreeNodesTx(ctx, tx, node.RootMachineID, node.RootSessionID)
+		if err != nil {
+			return err
+		}
+		decision = sessiontree.ValidateReferenceAllowlist(sessiontree.NewReferenceTree(nodes), actor, child, targets)
+		if decision != sessiontree.ReferenceAllowed {
+			return nil
+		}
+		if targets == nil {
+			targets = []sessiontree.NodeKey{}
+		}
+		_, err = tx.Exec(ctx, `UPDATE session_tree_nodes SET reference_allowlist=$3 WHERE machine_id=$1 AND session_id=$2`,
+			child.MachineID, child.SessionID, targets)
+		return err
+	})
+	return decision, err
+}
+
+// SessionTreeRecordUserReferences stores the verified mention batch atomically and deduplicates app retries.
+func (d *DB) SessionTreeRecordUserReferences(ctx context.Context, to sessiontree.NodeKey, messageID string, targets []sessiontree.NodeKey) error {
+	machines := make([]string, 0, len(targets))
+	sessions := make([]string, 0, len(targets))
+	for _, target := range targets {
+		machines = append(machines, target.MachineID)
+		sessions = append(sessions, target.SessionID)
+	}
+	_, err := d.pool.Exec(ctx, `INSERT INTO session_tree_user_references
+		(granted_to_machine, granted_to_session, target_machine, target_session, message_id)
+		SELECT $1, $2, target.machine, target.session, $3
+		FROM unnest($4::text[], $5::text[]) AS target(machine, session)
+		ON CONFLICT DO NOTHING`, to.MachineID, to.SessionID, messageID, machines, sessions)
+	return err
 }

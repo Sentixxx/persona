@@ -260,6 +260,9 @@ func (s *Service) rehomeQueuedSupervision(ctx context.Context, old string, ids m
 // keep their special target; unmarked legacy tasks retain their compatibility policy. Task
 // leaders' Agent-supervised workers are handled by leaderRoute before this function.
 func (s *Service) digestTo(ctx context.Context, cfg Settings, g superviseSignal) string {
+	if g.hasReferenceRecipient() {
+		return g.To
+	}
 	if (g.Kind == sigAgentSendReplies || g.TaskResultID != "") && g.To != "" {
 		return g.To
 	}
@@ -331,6 +334,9 @@ func (s *Service) runtimeSupervisorFallback(ctx context.Context, cfg Settings) s
 // digestConversation resolves the notification recipient for immediate delivery and queue drains.
 // Outside directions have no conversation. Main receives their signals without taking ownership of the task.
 func (s *Service) digestConversation(ctx context.Context, cfg Settings, g superviseSignal, to string) string {
+	if g.hasReferenceRecipient() {
+		return to
+	}
 	if (g.Kind == sigAgentSendReplies || g.TaskResultID != "") && g.To != "" {
 		if s.sideDigestWaits(ctx, cfg, g.To) {
 			return ""
@@ -407,9 +413,18 @@ func askedIn(list []prompts.SuperviseEntry) bool {
 
 // escalateToMain tells the main conversation that leader task t needs the user (task_review needs_user from its leader):
 // why, and the option the leader recommends. The user's decision card goes out as for any needs_user.
-func (s *Service) escalateToMain(t Todo, round int, why, recommend string) {
-	s.signal(superviseSignal{Todo: t.ID, Kind: sigEscalated, Key: fmt.Sprintf("needs_user@%d@%s", round, time.Now().UTC().Format(time.RFC3339Nano)),
-		Detail: clip(oneLine(why), 200), Ask: clip(oneLine(recommend), 200)})
+func (s *Service) escalateToMain(ctx context.Context, t Todo, round int, why, recommend string) {
+	g := superviseSignal{Todo: t.ID, Kind: sigEscalated, Key: fmt.Sprintf("needs_user@%d@%s", round, time.Now().UTC().Format(time.RFC3339Nano)),
+		Detail: clip(oneLine(why), 200), Ask: clip(oneLine(recommend), 200)}
+	if caller, _ := ctx.Value(toolCallerKey{}).(toolCaller); caller.machine != "" && caller.conversation != "" {
+		g.To = s.settings(ctx).Main
+		g.ReferenceRecipient = s.supervisionRecipientKey(ctx, g.To)
+		g.Machine, g.Session = caller.machine, caller.conversation
+		if s.checkSupervisionSignalReference(ctx, g.ReferenceRecipient, g) != nil {
+			return
+		}
+	}
+	s.signal(g)
 }
 
 // workerRefusal refuses task_plan and agent_start from an agent handed out as a task's agent: it does the work itself,

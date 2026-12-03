@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
 // The nodes' MCP tools (mcp.tools / mcp.call): an assistant conversation's or an agent's Persona tools. The manager
@@ -314,6 +315,11 @@ func (s *Service) mcpCallWithOrigin(ctx context.Context, machine, session, name 
 	if !assistant && isAgentTool(name) {
 		return s.agentTool(ctx, machine, session, name, args)
 	}
+	if !assistant && (name == "task_spawn" || name == "task_plan" || name == "dispatch_start") {
+		if err := s.requireUngovernedSession(ctx, machine, session, sessiontree.ReferenceSpawnDescendant); err != nil {
+			return proto.TextResult(err.Error(), true)
+		}
+	}
 	if !assistant && name == "task_spawn" {
 		text, err := s.taskSpawn(ctx, machine, session, args)
 		if err != nil {
@@ -325,7 +331,7 @@ func (s *Service) mcpCallWithOrigin(ctx context.Context, machine, session, name 
 		return s.leaderTaskPlan(ctx, machine, session, args)
 	}
 	if !assistant && name == "task_review" {
-		return s.leaderTaskReview(ctx, machine, session, args)
+		return s.leaderTaskReview(withToolCaller(ctx, machine, session), machine, session, args)
 	}
 	if !assistant && isDispatchTool(name) {
 		return s.dispatchTool(ctx, machine, session, name, args)

@@ -9,7 +9,43 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/prompts"
+	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sessiontree"
 )
+
+type transferableAsk struct {
+	ix   proto.Interaction
+	held time.Time
+}
+
+func (s *Service) transferableAskIDs(ctx context.Context, todo, target string, requireAll bool) (map[string]transferableAsk, error) {
+	s.fleet.mu.Lock()
+	sources := make(map[string]transferableAsk)
+	for id, p := range s.fleet.interactions {
+		if route := p.route; !p.claimed && !p.told && route != nil && route.todo == todo && route.at() != "" && route.at() != target {
+			sources[id] = transferableAsk{ix: p.ix, held: route.held}
+		}
+	}
+	s.fleet.mu.Unlock()
+	if len(sources) == 0 {
+		return nil, nil
+	}
+	recipient := s.supervisionRecipientKey(ctx, target)
+	rules, err := s.sessionReferenceRules(ctx, recipient.MachineID, recipient.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	allowed := make(map[string]transferableAsk, len(sources))
+	for id, source := range sources {
+		decision := s.cardReviewerReference(rules, source.ix)
+		if decision == sessiontree.ReferenceAllowed {
+			allowed[id] = source
+		} else if requireAll {
+			return nil, s.referenceError(ctx, decision)
+		}
+	}
+	return allowed, nil
+}
 
 // transferPendingAsks moves supervisor-held cards and untried queued signals to the current assignment.
 // Owner-held cards keep their state; in-doubt relays retain their identity and cannot be replayed to the old recipient.
@@ -20,12 +56,28 @@ func (s *Service) transferPendingAsks(ctx context.Context, t Todo) error {
 	defer b.dedupMu.Unlock()
 	cfg := s.settings(ctx)
 	target := t.Supervision.Supervisor
+	allowed, err := s.transferableAskIDs(ctx, t.ID, target, false)
+	if err != nil {
+		return err
+	}
+	recipient := s.supervisionRecipientKey(ctx, target)
+	askTransfers := func(g superviseSignal) bool {
+		id, _, _ := strings.Cut(g.Key, "@")
+		_, ok := allowed[id]
+		return ok
+	}
 	normalize := func(g superviseSignal) (superviseSignal, bool) {
-		if g.Todo != t.ID {
+		if g.Todo != t.ID || g.hasReferenceRecipient() || g.legacyTreeReport() {
 			return g, false
 		}
 		if g.Kind == sigAsk {
+			if !askTransfers(g) {
+				return g, false
+			}
 			next := s.currentSupervisorSignal(g)
+			if next.To != g.To {
+				next.Cards = nil // the new recipient renders only the cards it can currently read
+			}
 			return next, next.To != g.To
 		}
 		if s.digestTo(ctx, cfg, g) == target {
@@ -60,8 +112,11 @@ func (s *Service) transferPendingAsks(ctx context.Context, t Todo) error {
 				if !msg.TriedAt.IsZero() {
 					continue
 				}
+				if g.hasReferenceRecipient() || g.legacyTreeReport() {
+					continue
+				}
 
-				if to != target && (g.Kind == sigAsk || s.digestTo(ctx, cfg, g) == target) {
+				if to != target && (g.Kind == sigAsk && askTransfers(g) || g.Kind != sigAsk && s.digestTo(ctx, cfg, g) == target) {
 					release = append(release, g)
 				}
 			}
@@ -77,11 +132,16 @@ func (s *Service) transferPendingAsks(ctx context.Context, t Todo) error {
 	s.fleet.mu.Lock()
 	for id, p := range s.fleet.interactions {
 		route := p.route
-		if p.claimed || p.told || route == nil || route.todo != t.ID || route.at() == "" || route.at() == target {
+		ask, eligible := allowed[id]
+		if !eligible || p.claimed || p.told || route == nil || route.todo != t.ID || route.at() == "" || route.at() == target ||
+			!p.ix.CreatedAt.Equal(ask.ix.CreatedAt) || !route.held.Equal(ask.held) {
 			continue
 		}
 		previous[id] = *route
 		route.ladder, route.step = []string{target}, 0
+		if questionNeedsMessage(p.ix) {
+			route.machine = recipient.MachineID
+		}
 		route.since, route.held = now, now
 		route.delivered, route.reminded, route.parked = false, false, false
 		fresh = append(fresh, superviseSignal{Todo: t.ID, Kind: sigAsk, To: target, Machine: p.ix.MachineID,
@@ -125,7 +185,11 @@ func (s *Service) transferPendingAsks(ctx context.Context, t Todo) error {
 				if changed && n.Kind == sigReview {
 					retargetedReview = true
 				}
-				if g.Todo == t.ID && n.To == target && to != target {
+				if g.Todo == t.ID && !g.hasReferenceRecipient() && n.To == target && to != target &&
+					(g.Kind != sigAsk || askTransfers(g)) {
+					if n.Kind == sigAsk {
+						n.Cards = nil
+					}
 					moved = mergeSignals(moved, []superviseSignal{n})
 				} else {
 					kept = append(kept, n)
@@ -173,7 +237,7 @@ func (s *Service) transferPendingAsks(ctx context.Context, t Todo) error {
 		if err := st.PutSetting(ctx, relayKey, state); err != nil {
 			s.fleet.mu.Lock()
 			for id, route := range previous {
-				if p := s.fleet.interactions[id]; p != nil && p.route != nil {
+				if p := s.fleet.interactions[id]; p != nil && p.route != nil && p.route.held.Equal(now) {
 					*p.route = route
 				}
 			}
@@ -205,8 +269,8 @@ func (s *Service) transferPendingAsks(ctx context.Context, t Todo) error {
 // currentSupervisorSignal uses the same persisted ordinary recipient at admission, dispatch and queue recheck.
 // Ask rungs and owner escalations retain their distinct state. It also repairs a supervisor-write/queue-checkpoint crash.
 func (s *Service) currentSupervisorSignal(g superviseSignal) superviseSignal {
-	if g.Kind == sigAgentSendReplies || g.TaskResultID != "" {
-		return g // a send already bound to a conversation keeps its destination
+	if g.Kind == sigAgentSendReplies || g.TaskResultID != "" || g.hasReferenceRecipient() || g.legacyTreeReport() {
+		return g // a send already bound to a conversation or tree parent keeps its destination
 	}
 	if g.Kind != sigAsk {
 		if t, ok := s.todoNow(g.Todo); ok && t.Supervision.assigned() && g.Kind != sigEscalated && g.Kind != sigStuckEscalated {

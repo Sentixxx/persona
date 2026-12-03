@@ -1,5 +1,7 @@
 package assistantwire
 
+import "github.com/nwverse/persona/server/internal/wireids"
+
 // Hierarchical Session Tree routes:
 // Every node is a homogeneous Session entity; parent/root links, optional directory groups,
 // workspace bindings, reparenting, and monotonically attenuated capability budgets are enforced by the Core kernel.
@@ -9,6 +11,7 @@ var sessionTreeRoutes = []string{
 	"POST /api/v1/sessions/tree/spawn",
 	"POST /api/v1/sessions/tree/state",
 	"PUT /api/v1/sessions/tree/config",
+	"PUT /api/v1/sessions/tree/references",
 	"POST /api/v1/sessions/tree/reparent",
 	"POST /api/v1/sessions/tree/cancel",
 	"POST /api/v1/sessions/tree/resume",
@@ -19,3 +22,13 @@ var sessionTreeRoutes = []string{
 }
 
 func init() { Routes = append(Routes, sessionTreeRoutes...) }
+
+// MethodSessionMentionSubmission is an admission notice from the authenticated hub.
+// It carries the verified owner's original composer input before context expansion.
+const MethodSessionMentionSubmission = "session.tree.mention_submission"
+
+type SessionMentionSubmission struct {
+	SessionRef
+	MessageID wireids.ClientMsgID `json:"message_id"`
+	Text      string              `json:"text"`
+}

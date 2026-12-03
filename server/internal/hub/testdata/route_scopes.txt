@@ -1110,6 +1110,7 @@ push.grading         PUT /api/v1/push/grading/layer
 -                    PUT /api/v1/recordings/{id}/title
 -                    PUT /api/v1/resources
 agents.control       PUT /api/v1/sessions/tree/config
+-                    PUT /api/v1/sessions/tree/references
 agents.control       PUT /api/v1/sessions/tree/settings
 -                    PUT /api/v1/settings/account-language
 -                    PUT /api/v1/settings/web-fonts

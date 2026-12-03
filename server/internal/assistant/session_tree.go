@@ -23,6 +23,9 @@ import (
 )
 
 type sessionTreeStore interface {
+	SessionTreeReferenceRules(context.Context, sessiontree.NodeKey, ...string) ([]proto.SessionTreeNode, []sessiontree.NodeKey, []sessiontree.NodeKey, error)
+	SessionTreeSetReferenceAllowlist(context.Context, sessiontree.NodeKey, sessiontree.NodeKey, []sessiontree.NodeKey) (sessiontree.ReferenceDecision, error)
+	SessionTreeRecordUserReferences(context.Context, sessiontree.NodeKey, string, []sessiontree.NodeKey) error
 	SessionTreeUpsertRoot(context.Context, proto.SessionTreeRootRequest, ...bool) (proto.SessionTreeNode, error)
 	SessionTreeSpawnChild(context.Context, proto.SessionTreeSpawnRequest, ...assistantwire.SessionTreeLaunchReservation) (proto.SessionTreeNode, error)
 	SessionTreeClaimResume(context.Context, proto.SessionTreeNode, int, ...assistantwire.SessionTreeLaunchReservation) (proto.SessionTreeNode, error)
@@ -51,13 +54,15 @@ type sessionTreeStore interface {
 // sessionTreeBook holds the in-memory fallback store used when the service runs without Postgres
 // (unit tests and lightweight headless instances).
 type sessionTreeBook struct {
-	mu           sync.Mutex
-	nodes        map[sessiontree.NodeKey]proto.SessionTreeNode
-	projectRoot  sessiontree.NodeKey
-	launches     map[assistantwire.SessionTreeOperationID]assistantwire.SessionTreeLaunchOperation
-	launchBriefs map[assistantwire.SessionTreeOperationID]string
-	briefs       map[sessiontree.NodeKey]assistantwire.SessionTreeBrief
-	events       []proto.SessionTreeEvent
+	mu                 sync.Mutex
+	nodes              map[sessiontree.NodeKey]proto.SessionTreeNode
+	projectRoot        sessiontree.NodeKey
+	launches           map[assistantwire.SessionTreeOperationID]assistantwire.SessionTreeLaunchOperation
+	launchBriefs       map[assistantwire.SessionTreeOperationID]string
+	briefs             map[sessiontree.NodeKey]assistantwire.SessionTreeBrief
+	events             []proto.SessionTreeEvent
+	referenceAllowlist map[sessiontree.NodeKey][]sessiontree.NodeKey
+	userReferences     map[sessiontree.NodeKey][]sessiontree.NodeKey
 }
 
 func (b *sessionTreeBook) ensureLocked() {
@@ -345,6 +350,7 @@ func (b *sessionTreeBook) reparentLocked(key, parentKey sessiontree.NodeKey) (pr
 	if err != nil {
 		return proto.SessionTreeNode{}, err
 	}
+	b.clearReparentedReferencesLocked(key, cur)
 	for _, n := range updated {
 		if b.pendingHandoverEndpointLocked(n) {
 			return proto.SessionTreeNode{}, sessiontree.ErrInvalidState
@@ -432,6 +438,9 @@ func (b *sessionTreeBook) SessionTreePatchRuntime(_ context.Context, patch proto
 	cur, ok := b.nodes[k]
 	if !ok {
 		return proto.SessionTreeNode{}, fmt.Errorf("%w: %s/%s", sessiontree.ErrNodeNotFound, mid, sid)
+	}
+	if patch.ExpectedParent != "" && cur.ParentEntityRef() != patch.ExpectedParent {
+		return proto.SessionTreeNode{}, sessiontree.ErrParentChanged
 	}
 	if err := sessiontree.CheckRuntimeVersion(cur, expected); err != nil {
 		return proto.SessionTreeNode{}, err
@@ -574,7 +583,8 @@ func (s *Service) spawnSessionTreeChild(ctx context.Context, req proto.SessionTr
 	req.SessionID = cmp.Or(strings.TrimSpace(req.SessionID), target)
 	req.ParentMachineID = strings.TrimSpace(req.ParentMachineID)
 	req.ParentSessionID = strings.TrimSpace(req.ParentSessionID)
-	req.MachineID = cmp.Or(strings.TrimSpace(req.MachineID), req.ParentMachineID)
+	parentMachine := s.referenceMachine(req.ParentMachineID)
+	req.MachineID = cmp.Or(s.referenceMachine(req.MachineID), parentMachine)
 	req.DefaultPool = cmp.Or(strings.TrimSpace(req.DefaultPool), strings.TrimSpace(req.Pool))
 
 	if key := strings.TrimSpace(req.IdempotencyKey); operationID == "" && key != "" {
@@ -626,8 +636,8 @@ func (s *Service) spawnSessionTreeChild(ctx context.Context, req proto.SessionTr
 				Project:       cmp.Or(planned.Workspace.BaseCWD, planned.Workspace.Path),
 				StickyMachine: planned.MachineID,
 			}
-			if explicitMachine := strings.TrimSpace(req.MachineID); explicitMachine != "" && explicitMachine != req.ParentMachineID {
-				resolveReq.AllowedMachines = []string{explicitMachine}
+			if req.MachineID != parentMachine {
+				resolveReq.AllowedMachines = []string{req.MachineID}
 			}
 			res, err := s.resolveExecutionPool(ctx, resolveReq, s.lang(ctx))
 			if err != nil {
@@ -1066,6 +1076,7 @@ func (s *Service) SessionTreeReparent(ctx context.Context, req proto.SessionTree
 		return proto.SessionTreeNode{}, err
 	}
 	s.syncSessionTreeFoldLink(node)
+	s.recheckRoutedQuestions(ctx, time.Now())
 	s.broadcastSessionTreeChanged(ctx)
 	return node, nil
 }
@@ -1131,6 +1142,7 @@ func sessionTreeHTTPStatus(err error) int {
 }
 
 func (s *Service) sessionTreeRoutes() {
+	s.sessionReferenceRoutes()
 	s.handle("GET /api/v1/sessions/tree", func(w http.ResponseWriter, r *http.Request) {
 		if !fullRole(r) {
 			r = r.WithContext(context.WithValue(r.Context(), hideSessionTreeProjects{}, true))

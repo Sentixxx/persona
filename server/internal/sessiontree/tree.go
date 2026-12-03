@@ -32,6 +32,7 @@ var (
 	ErrInvalidKind            = errors.New("invalid session tree kind")
 	ErrInvalidState           = errors.New("invalid session tree state")
 	ErrParentNotFound         = errors.New("parent session not found")
+	ErrParentChanged          = errors.New("direct parent changed")
 	ErrParentTerminal         = errors.New("cannot spawn child under a terminal session")
 	ErrDuplicateNode          = errors.New("session already exists in tree")
 	ErrMaxDepthExceeded       = errors.New("max session tree depth exceeded")
@@ -681,6 +682,9 @@ func CheckContinuation(node proto.SessionTreeNode, expected time.Time) error {
 
 // ApplyRuntimePatch applies validated runtime lifecycle mutations to a persisted tree node.
 func ApplyRuntimePatch(n proto.SessionTreeNode, patch proto.SessionTreeRuntimePatch, now time.Time) (proto.SessionTreeNode, error) {
+	if patch.ExpectedParent != "" && patch.ExpectedParent != n.ParentEntityRef() {
+		return proto.SessionTreeNode{}, ErrParentChanged
+	}
 	if patch.State != nil {
 		if !patch.State.Valid() || n.State.Terminal() && n.State != *patch.State {
 			return proto.SessionTreeNode{}, fmt.Errorf("%w: %q", ErrInvalidState, *patch.State)

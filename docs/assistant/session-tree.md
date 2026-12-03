@@ -23,8 +23,9 @@ The trust boundary is the operating-system user, as for hooks, MCP and the node 
 
 Registered in `assistantwire.AgentToolNames` (`server/internal/assistantwire/agents.go`) and dispatched alongside `report_to_supervisor` in `server/internal/assistant/agent_control.go`:
 
-- `tree_spawn` applies the launch checks of `agent_start` (tool visibility, guards, dispatch policy, task-worker refusal). It needs no permission observation or attestation from the node. Whether a child may write is decided by the tree: a child never gets a permission its parent lacks. The manager inserts an implicit root only if absent; it may write unless the calling session reports `plan` as its permission mode, and it never allows outbound writes.
-- `tree_report` records `progress`, `question`, `blocked`, and `done` with optional evidence. PostgreSQL commits the report alongside its state change. A parent can read the report and evidence through `GET /api/v1/sessions/tree/events` (paginated with `limit` and `after_id`, default 200, max 1000), including after manager restart. Assistant parents also receive the report on their conversation feed. Terminal children cannot change state through a late report.
+- `tree_spawn` (`server/internal/prompts/mcp/supervisor/tree_spawn.md`) applies the launch checks of `agent_start` (tool visibility, guards, dispatch policy, task-worker refusal) and spawns a governed child beneath itself or one of its descendants. It needs no permission observation or attestation from the node. Whether a child may write is decided by the tree: a child never gets a permission its parent lacks. The manager inserts an implicit root only if absent; it may write unless the calling session reports `plan` as its permission mode, and it never allows outbound writes.
+- `tree_report` (`server/internal/prompts/mcp/supervisor/tree_report.md`) records `progress`, `question`, `blocked`, and `done` with optional evidence. PostgreSQL commits the report alongside its state change. A parent can read the report and evidence through `GET /api/v1/sessions/tree/events` (paginated with `limit` and `after_id`, default 200, max 1000), including after manager restart. Assistant parents also receive the report on their conversation feed. Terminal children cannot change state through a late report.
+- `tree_allow_siblings` (`server/internal/prompts/mcp/supervisor/tree_allow_siblings.md`) lets a parent replace one direct child's sibling allowlist.
 
 ## 2. Diff Summary on Completion
 
@@ -115,3 +116,50 @@ All thresholds are configurable via `Settings.SessionTreeRuntime` (`server/inter
 | `handover_budget_bytes` | `10240` | Hard UTF-8 byte ceiling (10 KB) for handover startup snapshot |
 
 The hub forwards resume, handover, events and settings to the owning manager. When an extension calls these routes, event and settings reads require `agents.read`. Resume, handover and settings writes require `agents.control`. The manager stores launch receipts, startup briefs and parent events in PostgreSQL. Services running without PostgreSQL use the in-memory session tree store.
+
+## Reference model
+
+For people coordinating Agents and the Agents doing that work, a session tree behaves like a folder. Each session
+can read and message its descendants. Use `tree_spawn` to start a child beneath the current session or one of its
+descendants, subject to the usual workspace and capacity rules. Use `tree_report` to send progress, questions, and
+results to the direct parent. Other references to ancestors are restricted.
+
+These rules are guardrails against accidental cross-session access. Agents running as the same operating-system
+user share the same trust boundary.
+
+Sibling sessions are hidden from agent listings until the parent shares them. A parent can replace a direct child's
+sibling allowlist with `tree_allow_siblings`. The user can make the same change through
+`PUT /api/v1/sessions/tree/references`. Supply the child as `machine_id` and `session_id`, and the `siblings` array
+as pairs of `machine_id` and `session_id`. An empty array clears the list. An allowed sibling can be read or messaged.
+The manager checks the current parent links on each reference. A session can only receive sibling permissions that
+every ancestor already has, and only its direct parent or the user can change its list. Moving a session to a new
+parent clears its prior sibling shares in both directions. Merging two entries for the same computer preserves the
+session's tree membership and applies the same permissions through either computer ID. New children launched on
+that computer use its current machine ID.
+
+When the user picks a conversation with `@` in the message composer, Persona records the reference in Postgres
+for first prompts in both Agents and Assistant and for later messages. Each grant applies to that receiving session and
+allows transcript reads of an otherwise hidden sibling, cousin, or unrelated session. Ancestor transcripts remain
+restricted even when quoted. For a quote on
+another computer, use the machine and session IDs from the quote with `a2a_read`, or use `machine_id/session_id` as
+the ID in `conversation_read`. Persona verifies the author on the message's route, so a quote inside an agent's
+tool call or a relayed message carries no grant. A start queued while a computer is offline keeps the admission
+decision from the original request. Indirect inputs such as share-sheet starts and older queued starts without
+an admission decision replay without creating grants. If an exact ID or alias is denied, the lookup ends there.
+
+A task review checks the reviewer's access to the worker and to any session that would receive an escalation.
+Every supervised question requires permission to message the source session. This applies to standalone
+`ask_user` questions, native question cards, and terminal questions a supervisor can answer. A transcript grant
+from `@` only grants read access. A task transfer requires message access to the sources of the questions that
+would move with it. The manager checks access when routing or restoring a question, advancing it to another
+supervisor, and delivering a relay or digest. If a reviewer loses message access while a question is pending,
+the manager closes it unanswered, including after delivery or while the reviewer is offline. If access changes
+after an unsent digest was rendered, the next attempt rebuilds it from the questions the recipient can still answer.
+
+Reviewers outside a session tree keep ordinary question routing.
+
+A `tree_report` updates
+the child's state and summary only while its original recipient is still the direct parent. The same condition
+applies when delivering a queued report, including when the linked task has a separate supervisor. Queued launcher
+switches and conversation messages check the requester's access again before running. Revoking access ends those
+queued requests. Older launcher switches with no record of who requested them are retired if they have yet to start.

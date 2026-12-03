@@ -29,9 +29,10 @@ type heldStartReplayKey struct{}
 // heldStartReplay tracks a replayed held start through startSessionWith so busReplayHeldStart can distinguish
 // pre-node refusals from node-level offline, refusal, or mid-flight uncertain outcomes.
 type heldStartReplay struct {
-	opID       string
-	nodeCalled bool
-	nodeErr    error
+	opID          string
+	admitMentions bool
+	nodeCalled    bool
+	nodeErr       error
 }
 
 func heldStartReplayOf(ctx context.Context) *heldStartReplay {
@@ -60,7 +61,7 @@ func (m *Machine) isConnected() bool {
 // handled is true when tryHoldStart already wrote the HTTP response (202 Accepted or a coded refusal like
 // held_start_full); false means the caller should continue the normal online/error path (e.g. machine just came online
 // or the manager/store could not hold it).
-func (h *Hub) tryHoldStart(ctx context.Context, w http.ResponseWriter, r *http.Request, m *Machine, orig sessionStartRequest, opID string, onlyIfOffline bool) bool {
+func (h *Hub) tryHoldStart(ctx context.Context, w http.ResponseWriter, r *http.Request, m *Machine, orig sessionStartRequest, opID string, onlyIfOffline, indirect bool) bool {
 	owner := h.machineOwner(m.cfg.ID)
 	if err := h.waitDevicesFor(ctx, owner); err != nil {
 		return false
@@ -76,7 +77,8 @@ func (h *Hub) tryHoldStart(ctx context.Context, w http.ResponseWriter, r *http.R
 		caller = &cp
 	}
 	var submission *devicewire.Submission
-	if sub, ok := r.Context().Value(trustedSubmissionKey{}).(devicewire.Submission); ok {
+	// Older hubs replay any saved submission as direct input. Keep the marker and omit indirect submissions.
+	if sub, ok := r.Context().Value(trustedSubmissionKey{}).(devicewire.Submission); ok && !indirect {
 		cp := sub
 		submission = &cp
 	}
@@ -101,9 +103,11 @@ func (h *Hub) tryHoldStart(ctx context.Context, w http.ResponseWriter, r *http.R
 				Name: pr.Name,
 				Role: pr.Role,
 			},
-			Caller:     caller,
-			Submission: submission,
-			Lang:       string(h.requestLang(r)),
+			Caller:               caller,
+			Submission:           submission,
+			Lang:                 string(h.requestLang(r)),
+			Indirect:             indirect,
+			AdmitSessionMentions: submission != nil,
 		},
 	}
 	hctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
@@ -156,24 +160,17 @@ func (h *Hub) busReplayHeldStart(ctx context.Context, c *busConn, req devicewire
 	}
 	p.MachineID = req.Call.MachineID // trust boundary: always the owning manager's machine
 
-	if req.ReconciledSessionID != "" {
-		h.finalizeReconciledHeldStart(ctx, req.Call.MachineID, req.ReconciledSessionID, p)
-		return devicewire.ReplayHeldStartReply{
-			Outcome:   devicewire.ReplayOutcomeStarted,
-			SessionID: req.ReconciledSessionID,
-		}, nil
-	}
-
 	credID := req.Call.Principal.ID
 	if req.Call.Caller != nil && req.Call.Caller.CredentialID != "" {
 		credID = req.Call.Caller.CredentialID
 	}
-	if credID != "" && h.isDeviceRevoked(credID) {
+	revoked := credID != "" && h.isDeviceRevoked(credID)
+	if revoked && req.ReconciledSessionID == "" {
 		return devicewire.ReplayHeldStartReply{Outcome: devicewire.ReplayOutcomeSignedOut}, nil
 	}
 
 	lang := i18n.Lang(req.Call.Lang).Or(i18n.Default)
-	tracker := &heldStartReplay{opID: req.Call.OpID}
+	tracker := &heldStartReplay{opID: req.Call.OpID, admitMentions: req.Call.AdmitSessionMentions}
 	rctx := context.WithValue(ctx, principalKey{}, principal{
 		ID:   req.Call.Principal.ID,
 		Name: req.Call.Principal.Name,
@@ -187,6 +184,16 @@ func (h *Hub) busReplayHeldStart(ctx context.Context, c *busConn, req devicewire
 	}
 	rctx = i18n.With(rctx, lang)
 	rctx = context.WithValue(rctx, heldStartReplayKey{}, tracker)
+	if req.ReconciledSessionID != "" {
+		if !revoked && tracker.admitMentions && !req.Call.Indirect {
+			h.recordFirstPromptMentions(rctx, p.MachineID, req.ReconciledSessionID, p.ClientMsgID)
+		}
+		h.finalizeReconciledHeldStart(ctx, req.Call.MachineID, req.ReconciledSessionID, p)
+		return devicewire.ReplayHeldStartReply{
+			Outcome:   devicewire.ReplayOutcomeStarted,
+			SessionID: req.ReconciledSessionID,
+		}, nil
+	}
 
 	synReq, err := http.NewRequestWithContext(rctx, http.MethodPost, "/api/v1/sessions", nil)
 	if err != nil {
@@ -194,7 +201,7 @@ func (h *Hub) busReplayHeldStart(ctx context.Context, c *busConn, req devicewire
 	}
 	synReq.Header.Set("X-Persona-Op-Id", req.Call.OpID)
 	rec := &bufferedResponse{header: http.Header{}, lang: lang}
-	h.startSessionWith(rec, synReq, p, false, false) // a held start played again is the owner's own; no "via" mark is kept with it
+	h.startSessionWith(rec, synReq, p, false, req.Call.Indirect)
 
 	body := rec.body.Bytes()
 	status := rec.status

@@ -1493,7 +1493,7 @@ func TestTodoContextHandoffReviewRegressions(t *testing.T) {
 			ft.s.switchQ.items = map[string]queuedSwitch{}
 		}
 		k := switchKey("mac", "s1wait0002")
-		ft.s.switchQ.items[k] = queuedSwitch{Machine: "mac", Session: "s1wait0002", From: "sub", Launcher: "work", At: time.Now().UTC()}
+		ft.s.switchQ.items[k] = queuedSwitch{Machine: "mac", Session: "s1wait0002", From: "sub", Launcher: "work", At: time.Now().UTC(), Requester: switchRequesterAgent}
 		ft.s.switchQ.mu.Unlock()
 
 		ft.s.runSwitchQueue(context.Background(), "mac")

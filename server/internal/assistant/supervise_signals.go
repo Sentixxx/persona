@@ -12,6 +12,7 @@ import (
 	todoruntime "github.com/nwverse/persona/server/internal/assistant/todo/runtime"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
 // ---- signals ----
@@ -135,10 +136,11 @@ type superviseSignal struct {
 	Machine, Session string
 	// Launcher is the actual launcher a failed start used. Recipient is the final conversation or task-leader
 	// destination, and NotBefore holds a repeated failure until its persistent deduplication window expires.
-	Launcher  string
-	Recipient string
-	NotBefore time.Time
-	Remedying bool
+	Launcher           string
+	Recipient          string
+	ReferenceRecipient sessiontree.NodeKey `json:"reference_recipient,omitzero"`
+	NotBefore          time.Time
+	Remedying          bool
 	// Generation identifies a failed-start event independently of its queue position. failedClaim is the local
 	// manager's delivery claim; Claims in the durable batch document carries it between managers.
 	Generation  time.Time `json:"generation,omitzero"`
@@ -297,6 +299,10 @@ func (g superviseSignal) id() string {
 		return id
 	}
 	if g.Kind == sigReport || g.Kind == sigCheck {
+		if g.hasReferenceRecipient() {
+			return g.Todo + "|" + g.Kind + ":" + g.Report + "@" + leaderRef(g.Machine, g.Session) +
+				"@" + leaderRef(g.ReferenceRecipient.MachineID, g.ReferenceRecipient.SessionID)
+		}
 		return g.Todo + "|" + g.Kind + ":" + g.Report
 	}
 	if g.Kind == sigAsk || g.Kind == sigAgentSendReplies { // each recipient is an entry of its own
@@ -1507,6 +1513,7 @@ func (s *Service) superviseWatch(ctx context.Context, now time.Time) {
 	s.autoReviewTick(ctx, now)
 	s.sessionReviewTick(ctx, now)
 	s.recheckOutageHolds(ctx, now)
+	s.recheckRoutedQuestions(ctx, now)
 	s.askTick(now)                 // cards held past their time go up a rung (ask_route.go)
 	s.handOverUnreviewed(ctx, now) // a review a side conversation left waiting goes to the main one's follow-up (side_handover.go)
 	routed := s.routedSessions()

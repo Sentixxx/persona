@@ -17,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
 const a2aConfirmFor = 10 * time.Minute
@@ -192,6 +193,9 @@ func (s *Service) a2aProcess(ctx context.Context, st a2aStore, cfg assistantwire
 		}
 	}
 	if !offline && t.Launch != nil && t.Launch.Pending && !a2aTerminal(t.State) {
+		if err := s.requireUngovernedSession(ctx, t.SourceMachine, t.SourceSession, sessiontree.ReferenceSpawnDescendant); err != nil {
+			return err
+		}
 		return s.a2aLaunch(ctx, st, t)
 	}
 	for i, e := range t.Events {
@@ -350,13 +354,24 @@ func (s *Service) a2aDeliver(ctx context.Context, st a2aStore, t *a2aTask, i int
 		}
 		return false, nil
 	}
+	rules, err := s.sessionReferenceRules(ctx, from.Machine, from.Session)
+	if err != nil {
+		return false, err
+	}
+	if rules.check(s.referenceKey(to.Machine, to.Session), sessiontree.ReferenceMessage) != sessiontree.ReferenceAllowed {
+		e.Delivery = a2aDiscarded
+		if !a2aTerminal(t.State) {
+			t.append(a2aEvent{ID: randomHex(16), Kind: "status", State: a2aCanceled})
+		}
+		return true, s.a2aSave(ctx, st, t)
+	}
 	sess, ok, err := s.sessionNow(ctx, to.Machine, to.Session)
 	if err != nil || !ok {
 		return s.a2aExpireDelivery(ctx, st, t, i)
 	}
-	allowSubagent := t.Launch != nil && t.target() == to
+	allowSubagent := rules.inTree || t.Launch != nil && t.target() == to
 	resume := e.Kind != "message" && a2aResumeAllowed(sess, allowSubagent)
-	if !resume && (!a2aTaskSendable(sess, t, to) || !a2aIdle(sess)) {
+	if !resume && (!(a2aTaskSendable(sess, t, to) || rules.inTree && a2aEndpointSendable(sess)) || !a2aIdle(sess)) {
 		return s.a2aExpireDelivery(ctx, st, t, i)
 	}
 	if device, remote := strings.CutPrefix(t.Owner, "device:"); remote && e.Kind == "message" {

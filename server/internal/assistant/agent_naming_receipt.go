@@ -12,6 +12,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
 // agent_autoname_receipt is a read-only view of the calling assistant's existing autoname confirmation cards and
@@ -71,6 +72,9 @@ func (s *Service) toolAgentAutonameReceipt(ctx context.Context, machine, self st
 	}
 	if strings.TrimSpace(a.Machine) != a.Machine || strings.TrimSpace(a.SessionID) != a.SessionID || a.Machine == "" || a.SessionID == "" {
 		return "", errors.New("agent_autoname_receipt requires the full machine and session ids")
+	}
+	if err := s.checkSessionReference(ctx, machine, self, a.Machine, a.SessionID, sessiontree.ReferenceMessage); err != nil {
+		return "", err
 	}
 	m, found := s.fleetMachine(a.Machine)
 	if !found || m.ID != a.Machine {

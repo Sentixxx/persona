@@ -11,6 +11,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
 func a2aSessionCaller(ref a2aRef) a2aCaller {
@@ -102,7 +103,11 @@ func (s *Service) a2aToolCall(ctx context.Context, st a2aStore, cfg assistantwir
 	if err := json.Unmarshal(args, &a); err != nil {
 		return nil, errA2AInvalid
 	}
-	a.a2aRef = s.a2aResolve(ctx, cfg, a.a2aRef) // an id the session's conversation went by: its row now (a2a_resolve.go)
+	resolveScope := cfg
+	if name == "a2a_read" {
+		resolveScope.Machines = nil
+	}
+	a.a2aRef = s.a2aResolve(ctx, resolveScope, a.a2aRef) // an id the session's conversation went by: its row now (a2a_resolve.go)
 	var t *a2aTask
 	var err error
 	switch name {
@@ -122,6 +127,9 @@ func (s *Service) a2aToolCall(ctx context.Context, st a2aStore, cfg assistantwir
 		if a.Task == "" {
 			var launch *a2aLaunch
 			if a.CWD != "" {
+				if err := s.requireUngovernedSession(ctx, c.Ref.Machine, c.Ref.Session, sessiontree.ReferenceSpawnDescendant); err != nil {
+					return nil, err
+				}
 				if err := s.guardRefusal(ctx, c.Ref.Machine, c.Ref.Session, "agent_start"); err != nil {
 					return nil, err
 				}
@@ -135,8 +143,12 @@ func (s *Service) a2aToolCall(ctx context.Context, st a2aStore, cfg assistantwir
 			} else if err := s.a2aCanSendMessage(ctx, c.Ref, a.a2aRef, a.Text); err != nil {
 				return nil, err
 			}
+			rules, referenceErr := s.sessionReferenceRules(ctx, c.Ref.Machine, c.Ref.Session)
+			if referenceErr != nil {
+				return nil, referenceErr
+			}
 			if old, err := decodeA2A(st.A2ARequest(ctx, c.Owner, a.ID)); err == nil && old == nil && a2aValidID(a.ID) && a2aValidText(a.Text) &&
-				a.a2aRef != c.Ref && (launch != nil || s.a2aAllowed(ctx, cfg, a.a2aRef)) {
+				a.a2aRef != c.Ref && (launch != nil || s.a2aEndpointAllowed(ctx, cfg, a.a2aRef, rules.inTree)) {
 				// A new hand-off, not a retry of one already made (a2aStart answers those). Its tier is resolved, or
 				// refused, before anything is asked or recorded (agent_presets.go), and a launch that could not start
 				// read-only where it would go is refused there too (start_host.go).
@@ -178,6 +190,9 @@ func (s *Service) a2aToolCall(ctx context.Context, st a2aStore, cfg assistantwir
 		})
 	case "a2a_report":
 		t, err = s.a2aMutate(ctx, st, cfg, c, a.Task, func(t *a2aTask) (bool, error) {
+			if err := s.checkSessionReference(ctx, c.Ref.Machine, c.Ref.Session, t.SourceMachine, t.SourceSession, sessiontree.ReferenceMessage); err != nil {
+				return false, err
+			}
 			return a2aReport(t, c.Ref, a.ID, a.State, a.Text)
 		})
 	case "a2a_cancel":
@@ -234,6 +249,9 @@ func (s *Service) a2aConfirm(ctx context.Context, from, to a2aRef, where, text s
 }
 
 func (s *Service) a2aCanSendMessage(ctx context.Context, from, to a2aRef, text string) error {
+	if err := s.checkSessionReference(ctx, from.Machine, from.Session, to.Machine, to.Session, sessiontree.ReferenceMessage); err != nil {
+		return err
+	}
 	if err := s.guardRefusal(ctx, from.Machine, from.Session, "conversation_send"); err != nil {
 		return err
 	}
@@ -317,6 +335,10 @@ func (s *Service) a2aDiscover(ctx context.Context, cfg assistantwire.A2AConfig, 
 		Assistant bool   `json:"assistant,omitempty"`
 	}
 	out := []peer{}
+	rules, err := s.sessionReferenceRules(ctx, self.Machine, self.Session)
+	if err != nil {
+		return out
+	}
 	machines := cfg.Machines
 	if machines == nil {
 		for _, d := range s.devices(ctx) {
@@ -329,7 +351,7 @@ func (s *Service) a2aDiscover(ctx context.Context, cfg assistantwire.A2AConfig, 
 		}
 		for _, sess := range s.a2aSessionsOn(ctx, mid) {
 			ref := a2aRef{mid, sess.SessionID}
-			if ref != self && a2aSendable(sess) && s.a2aAllowed(ctx, cfg, ref) {
+			if ref != self && rules.visible(s.referenceKey(mid, sess.SessionID)) && (a2aSendable(sess) || rules.inTree && a2aEndpointSendable(sess)) && s.a2aEndpointAllowed(ctx, cfg, ref, rules.inTree) {
 				out = append(out, peer{a2aRef: ref, Title: sess.Title, Agent: sess.Agent, Status: sess.Status, Assistant: sess.Assistant})
 			}
 		}
