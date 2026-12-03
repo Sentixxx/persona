@@ -37,6 +37,9 @@ type modelRecord struct {
 	Binding  ModelBinding `json:"binding"`
 	// Candidates: an extension's purpose only, what the user decided about its candidate models (model_candidates.go).
 	Candidates *candidateSetting `json:"candidates,omitempty"`
+	// Pool: the node execution pool this purpose runs on (purpose_pools.go), only for the purposes poolPurpose
+	// names. Binding stays the fallback for when the pool is unset or cannot run anything.
+	Pool proto.ExecutionPoolID `json:"pool,omitempty"`
 }
 
 // ModelProvider is one provider as Settings › Model configuration offers it: never its key.
@@ -80,23 +83,25 @@ type ModelPurpose struct {
 	Name       string     `json:"name"`
 	// Description is what the use is for, in a sentence in the request's language (#5086): wording only, it names no
 	// model and changes no binding. Built-in uses have one; a scheduled task's own, an extension's and a plugin's do not.
-	Description          string           `json:"description,omitempty"`
-	Group                string           `json:"group"`
-	Kind                 string           `json:"kind"`
-	Launch               string           `json:"launch,omitempty"` // derived from the purpose, never stored or edited
-	Parent               string           `json:"parent,omitempty"`
-	MachineID            string           `json:"machine_id,omitempty"`
-	Override             ModelBinding     `json:"override"`
-	Effective            ModelBinding     `json:"effective"`
-	EffectiveResolved    *ResolvedBinding `json:"effective_resolved,omitempty"`
-	Revision             int64            `json:"revision"`
-	InheritedFrom        string           `json:"inherited_from,omitempty"`
-	Status               string           `json:"status,omitempty"`
-	ProviderIncompatible bool             `json:"provider_incompatible,omitempty"`
-	Limit                *ai.Pause        `json:"limit,omitempty"` // the connection is held: quota used up or busy (ai/limit.go)
-	Fields               []string         `json:"fields"`
-	ProviderIDs          []string         `json:"provider_ids"`
-	ConfigDirs           []string         `json:"config_dirs,omitempty"` // assistant only: the profiles its new conversations can start in
+	Description       string           `json:"description,omitempty"`
+	Group             string           `json:"group"`
+	Kind              string           `json:"kind"`
+	Launch            string           `json:"launch,omitempty"` // derived from the purpose, never stored or edited
+	Parent            string           `json:"parent,omitempty"`
+	MachineID         string           `json:"machine_id,omitempty"`
+	Override          ModelBinding     `json:"override"`
+	Effective         ModelBinding     `json:"effective"`
+	EffectiveResolved *ResolvedBinding `json:"effective_resolved,omitempty"`
+	Revision          int64            `json:"revision"`
+	// Pool is the execution pool this purpose's own record names (purpose_pools.go), "" none.
+	Pool                 string    `json:"pool,omitempty"`
+	InheritedFrom        string    `json:"inherited_from,omitempty"`
+	Status               string    `json:"status,omitempty"`
+	ProviderIncompatible bool      `json:"provider_incompatible,omitempty"`
+	Limit                *ai.Pause `json:"limit,omitempty"` // the connection is held: quota used up or busy (ai/limit.go)
+	Fields               []string  `json:"fields"`
+	ProviderIDs          []string  `json:"provider_ids"`
+	ConfigDirs           []string  `json:"config_dirs,omitempty"` // assistant only: the profiles its new conversations can start in
 	// Candidates (an extension's purpose only, #10398): its candidate models as the extension sends them, and as the
 	// user keeps, switches off or replaces them (model_candidates.go).
 	Candidates *ModelCandidates `json:"candidates,omitempty"`
@@ -341,6 +346,12 @@ func (s *Service) saveModelRecord(ctx context.Context, id string, revision int64
 // writeModelRecord is saveModelRecord that also sets an extension purpose's candidate setting when setCandidates
 // (nil: the extension's own list); otherwise the stored setting is kept.
 func (s *Service) writeModelRecord(ctx context.Context, id string, revision int64, b ModelBinding, candidates *candidateSetting, setCandidates bool) error {
+	return s.writeModelRecordPool(ctx, id, revision, b, candidates, setCandidates, nil)
+}
+
+// writeModelRecordPool is writeModelRecord that also sets the purpose's pool when pool is not nil; otherwise the
+// stored pool is kept.
+func (s *Service) writeModelRecordPool(ctx context.Context, id string, revision int64, b ModelBinding, candidates *candidateSetting, setCandidates bool, pool *proto.ExecutionPoolID) error {
 	if err := checkExternalPurpose(b); err != nil {
 		return err
 	}
@@ -349,7 +360,12 @@ func (s *Service) writeModelRecord(ctx context.Context, id string, revision int6
 		return i18n.Err("assistant-models.err_no_database")
 	}
 	r := modelRecord{Revision: revision + 1, Binding: b, Candidates: candidates}
-	if !setCandidates && isExtensionPurpose(id) { // a binding change keeps what the user decided about candidates
+	if pool != nil {
+		r.Pool = *pool
+	}
+	keepCandidates := !setCandidates && isExtensionPurpose(id) // a binding change keeps what the user decided about candidates
+	keepPool := pool == nil && poolPurpose(id)                 // and the pool the purpose runs on
+	if keepCandidates || keepPool {
 		var old modelRecord
 		if _, err := st.Setting(ctx, modelRecordKey(id), &old); err != nil {
 			return err
@@ -357,7 +373,12 @@ func (s *Service) writeModelRecord(ctx context.Context, id string, revision int6
 		if old.Revision != revision {
 			return errModelConflict
 		}
-		r.Candidates = old.Candidates
+		if keepCandidates {
+			r.Candidates = old.Candidates
+		}
+		if keepPool {
+			r.Pool = old.Pool
+		}
 	}
 	if cas, ok := st.(interface {
 		CompareSetting(context.Context, string, int64, any) (bool, error)

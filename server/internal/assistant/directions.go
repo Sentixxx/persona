@@ -77,6 +77,8 @@ type direction struct {
 	// A direction ended or made again keeps both until an idle send, so a working process never gets a new fingerprint.
 	NotesInEffect *string `json:"notes_in_effect,omitempty"`
 	RoleInEffect  string  `json:"role_in_effect,omitempty"`
+	// LaunchPin: the pool option the leader's current conversation runs (leader_start.go), nil when it runs on no pool.
+	LaunchPin *leaderLaunchPin `json:"launch_pin,omitempty"`
 }
 
 type leaderTold struct {

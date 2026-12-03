@@ -85,14 +85,19 @@ type ProjectManager struct {
 	State       ProjectManagerState    `json:"state"`
 }
 
-// LeaderSettings contains overrides for a routing leader's conversation.
+// LeaderSettings is where and on what a routing leader's conversation runs: the execution pool (none: the
+// assistant's supervisor pool, then the main chat's, then the supervisor's model configuration), an optional computer
+// pin and the working directory.
 type LeaderSettings struct {
+	PoolID    proto.ExecutionPoolID `json:"pool_id,omitempty"`
 	MachineID wireids.MachineID     `json:"machine_id,omitempty"`
 	Cwd       string                `json:"cwd,omitempty"`
-	Launcher  string                `json:"launcher,omitempty"`
-	Model     string                `json:"model,omitempty"`
-	Effort    string                `json:"effort,omitempty"`
-	PoolID    proto.ExecutionPoolID `json:"pool_id,omitempty"`
+	// Launcher, Model and Effort are read only: what a leader saved before pools. They are still honored (the model and
+	// effort as the pool resolve's override, the launcher while no pool applies) and are kept on a save that leaves the
+	// pool as it was; a save that changes the pool drops them. A save never sets them.
+	Launcher string `json:"launcher,omitempty"`
+	Model    string `json:"model,omitempty"`
+	Effort   string `json:"effort,omitempty"`
 }
 
 type ProjectRecord struct {

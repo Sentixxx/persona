@@ -11,6 +11,7 @@ import (
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // ---- switching ----
@@ -131,7 +132,7 @@ func (s *Service) modelProfileSwitchLocked(ctx context.Context, id string, by Pr
 			}
 		}
 		image.Purposes[cat] = beforeBinding
-		writes[modelRecordKey(cat)] = modelRecord{Revision: purpose.Revision + 1, Binding: b}
+		writes[modelRecordKey(cat)] = modelRecord{Revision: purpose.Revision + 1, Binding: b, Pool: proto.ExecutionPoolID(purpose.Pool)}
 		sw.Changed = append(sw.Changed, cat)
 	}
 	changedLaunchers := false
@@ -287,7 +288,7 @@ func (s *Service) modelProfileRollbackLocked(ctx context.Context, targetID strin
 			continue
 		}
 		undo.Purposes[cat] = liveNormalized
-		writes[modelRecordKey(cat)] = modelRecord{Revision: r.Revision + 1, Binding: b}
+		writes[modelRecordKey(cat)] = modelRecord{Revision: r.Revision + 1, Binding: b, Pool: r.Pool}
 		sw.Changed = append(sw.Changed, cat)
 	}
 	changedLaunchers := false

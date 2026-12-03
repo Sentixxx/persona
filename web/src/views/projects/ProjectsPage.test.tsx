@@ -934,6 +934,9 @@ describe("Leader settings", () => {
     await flush();
     const dialog = document.querySelector('[role="dialog"]');
     expect(dialog?.querySelector<HTMLInputElement>("input")?.value).toBe("~/source");
+    // Pool, computer and directory only: launch fields saved before pools are shown, not edited.
+    expect(dialog?.querySelectorAll("input")).toHaveLength(1);
+    expect(dialog?.querySelector("[data-leader-legacy]")?.textContent).toContain("example-model");
     const save = [...dialog!.querySelectorAll("button")].find((button) => button.textContent === t("projects.save_action"));
     act(() => save?.click());
     await flush();
@@ -942,6 +945,6 @@ describe("Leader settings", () => {
       expect.objectContaining({ method: "PUT", body: expect.any(String) }),
     ]);
     const [, init] = fetchMock.mock.calls.find(([url, init]) => url === path && init?.method === "PUT")!;
-    expect(JSON.parse(String(init?.body)).manager_settings).toEqual(settings);
+    expect(JSON.parse(String(init?.body)).manager_settings).toEqual({ cwd: "~/source", pool_id: "pool" });
   });
 });

@@ -20,8 +20,9 @@ and ledger), `execution_pools_resolve.go` (cross-machine resolver, sticky affini
 ## Saved pools only
 
 Pools are only the ones the owner saves in `execution.pools` (#18707). None is derived from `model_profiles` tiers,
-`model_config.*` purposes or default slots, and pools never write model settings, so model configuration stays the
-simple default and pools are an opt-in layer on top of it.
+`model_config.*` purposes or default slots. Choosing a pool for an assistant purpose stores a reference to it (see
+"Assistant purposes"); it never copies one of the pool's options into model settings, so model configuration stays the
+simple default and the fallback, and pools are an opt-in layer on top of it.
 
 - A pool an older hub saved from a generated one keeps its `legacy_ref` as provenance; a client cannot set it.
 - A generated pool nobody saved, and the `execution.pools.slots` record, are no longer read. The `model_config.*`
@@ -29,6 +30,31 @@ simple default and pools are an opt-in layer on top of it.
 - A start or plan that names a pool ID or alias no saved pool has fails with "no such pool".
 - **Undoable ledger**: every save, delete, or rollback records a rollback point (up to 10) in `execution.pools.ledger`
   and never stops running sessions.
+
+## Assistant purposes
+
+Everything the assistant runs can come from a pool. The reference is resolved at every start, so the pool's other
+options, its computers, concurrency and quota checks stay in effect.
+
+| Slot | Stored as | Pool kind |
+| --- | --- | --- |
+| Main chat | `pool` on the `assistant.main` model record | node |
+| Default Agent | `pool` on the `agent.new` model record | node |
+| Background supervision | `pool` on the `assistant.supervise` model record | node |
+| Sorting and light calls | session routing's `triage_pool_id` | api |
+
+- `PATCH /api/v1/model-config/purposes/{id}` takes `"pool": "<id>"` (or `null`) for the three node purposes only and
+  refuses an API pool. A model edit keeps the pool; the purpose's `GET` shows it as `pool`.
+- A start resolves the purpose's pool on the computer it is going to (the pool chooses what runs there, never where):
+  the option's launcher, model, effort and permission mode, as plan tasks take theirs (`applyTaskPool`). A launcher
+  picked for one start or message still wins. With no pool, or a pool that runs nothing there, the purpose's model
+  settings run, as before pools; a fresh install has none.
+- Background supervision with no pool and no model of its own follows the main chat's pool.
+- Sorting and light calls (`inbox.triage` and its uses, `agent.delegate`) have one control, session routing's triage
+  pool: the Assistant settings slot and Session Routing edit the same `triage_pool_id`. Its candidates are tried in
+  order with the purpose health circuit; with none callable the purpose's own model runs.
+- Leaders (project managers and the General Master) take a node pool in their settings, falling back to the
+  supervision pool, then the main chat's, then the supervision model settings ([Projects](projects.md)).
 
 ## Resolution and sticky affinity
 

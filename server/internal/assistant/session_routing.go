@@ -1945,7 +1945,7 @@ func (s *Service) startGeneralMasterAsync(name, description, notes, poolID strin
 	}
 
 	settings := assistantwire.LeaderSettings{PoolID: proto.ExecutionPoolID(poolID)}
-	sess, serr := s.startLeaderConversation(ctx, settings, cfg.MachineID, "", "", "", initPrompt)
+	sess, pin, serr := s.startLeaderConversation(ctx, "", settings, cfg.MachineID, "", "", "", initPrompt)
 	if serr != nil {
 		fail(fmt.Errorf("start general master conversation: %w", serr))
 		return
@@ -1968,7 +1968,7 @@ func (s *Service) startGeneralMasterAsync(name, description, notes, poolID strin
 		fail(err)
 		return
 	}
-	if err := s.recordLeaderSession(ctx, convID, sess); err != nil {
+	if err := s.recordLeaderSession(ctx, convID, sess, pin); err != nil {
 		fail(err)
 		return
 	}

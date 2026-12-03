@@ -44,6 +44,18 @@ func normalizeLeaderSettings(in *assistantwire.LeaderSettings) (*assistantwire.L
 	return &out, nil
 }
 
+// carryLegacyLeaderSettings keeps what a leader saved before pools (launcher, model, effort) across a save of next over
+// prev that leaves the pool as it was, and drops it otherwise: a save never sets them (LeaderSettings).
+func carryLegacyLeaderSettings(next, prev *assistantwire.LeaderSettings) {
+	if next == nil {
+		return
+	}
+	next.Launcher, next.Model, next.Effort = "", "", ""
+	if prev != nil && prev.PoolID == next.PoolID {
+		next.Launcher, next.Model, next.Effort = prev.Launcher, prev.Model, prev.Effort
+	}
+}
+
 func (s *Service) projectManagerMachine(ctx context.Context, p assistantwire.ProjectRecord, node proto.SessionTreeNode) string {
 	if node.ResumeHandle != "" {
 		return s.canonical(sessiontree.RuntimeMachine(node))
@@ -327,8 +339,18 @@ func (s *Service) resumeProjectManager(ctx context.Context, node proto.SessionTr
 	// previous conversation remains available on its original computer.
 	old := node
 	handle := node.ResumeHandle
-	if p.ManagerSettings != nil && p.ManagerSettings.MachineID != "" {
-		machineID = s.canonical(p.ManagerSettings.MachineID.String())
+	settings := assistantwire.LeaderSettings{}
+	if p.ManagerSettings != nil {
+		settings = *p.ManagerSettings
+	}
+	if settings.MachineID != "" {
+		machineID = s.canonical(settings.MachineID.String())
+	} else if handle == "" {
+		// No computer of its own and no conversation yet: the leader's pool picks where it starts. A conversation
+		// stays on its computer (projectManagerMachine): a pool never splits it across computers.
+		if picked := s.leaderPoolMachine(ctx, settings); picked != "" {
+			machineID = s.canonical(picked)
+		}
 	}
 	if handle != "" && !s.physicalSameMachine(machineID, sessiontree.RuntimeMachine(node)) {
 		handle = ""
@@ -342,10 +364,6 @@ func (s *Service) resumeProjectManager(ctx context.Context, node proto.SessionTr
 		return proto.SessionTreeNode{}, err
 	}
 	cwd := projectManagerDirectory(p, machine.ID, machine.Home, rules.Rules, s.physicalSameMachine)
-	settings := assistantwire.LeaderSettings{}
-	if p.ManagerSettings != nil {
-		settings = *p.ManagerSettings
-	}
 	if node.Hibernated {
 		node.RuntimeMachine = wireids.MachineID(machine.ID)
 		node, err = st.SessionTreeClaimResume(ctx, node, s.sessionTreeRuntimeConfig(ctx).MaxLiveChildrenPerMachine)
@@ -361,7 +379,7 @@ func (s *Service) resumeProjectManager(ctx context.Context, node proto.SessionTr
 	if old.ResumeHandle != "" {
 		startID = leaderPlacementStartID(id, machine.ID, p.Revision)
 	}
-	sess, startErr := s.startLeaderConversation(startCtx, settings, machine.ID, cwd, startID, handle, p.Description)
+	sess, pin, startErr := s.startLeaderConversation(startCtx, id, settings, machine.ID, cwd, startID, handle, p.Description)
 	saveCtx, cancelSave := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancelSave()
 	no := false
@@ -376,7 +394,7 @@ func (s *Service) resumeProjectManager(ctx context.Context, node proto.SessionTr
 		}
 		return proto.SessionTreeNode{}, startErr
 	}
-	if err := s.recordLeaderSession(saveCtx, id, sess); err != nil {
+	if err := s.recordLeaderSession(saveCtx, id, sess, pin); err != nil {
 		return proto.SessionTreeNode{}, err
 	}
 	zero := time.Time{}

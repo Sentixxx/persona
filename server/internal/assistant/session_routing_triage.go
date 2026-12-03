@@ -284,44 +284,8 @@ func (s *Service) putSessionTriageClassification(ctx context.Context, rec Sessio
 // *ai.Client using candidate failover and the purpose health circuit breaker. Returns (nil, false)
 // when no healthy direct-API candidate is available, letting callers fall back to agent.triage.
 func (s *Service) resolveTriagePoolClient(ctx context.Context, poolID string) (*ai.Client, string, bool) {
-	poolID = strings.TrimSpace(poolID)
-	if poolID == "" {
-		return nil, "", false
-	}
-	ep, ok := s.lookupEffectivePool(ctx, poolID)
-	if !ok || ep.config.Kind != proto.ExecutionPoolAPI {
-		return nil, "", false
-	}
-	for _, cand := range poolCandidates(ep.config) {
-		provider := strings.TrimSpace(cmp.Or(cand.Launcher, cand.Spec.Channel))
-		if provider == "" {
-			continue
-		}
-		if !strings.HasPrefix(provider, "launcher.") && !strings.HasPrefix(provider, "legacy.") {
-			provider = launcherProvider(provider)
-		}
-		b := ModelBinding{
-			Provider: provider,
-			Model:    strings.TrimSpace(cand.Spec.Model),
-			Effort:   cmp.Or(strings.TrimSpace(cand.Spec.Effort), "off"),
-		}
-		c, err := s.apiConfig(ctx, b)
-		if err != nil || !c.Configured() || c.RunLauncher != "" {
-			continue
-		}
-		if pause := ai.Held(c); pause != nil {
-			continue
-		}
-		modelLabel := cmp.Or(c.Model, b.Model)
-		key := purposeHealthKey{Purpose: "agent.triage", Provider: b.Provider, Model: modelLabel}
-		decision, probeToken := s.purposeHealth.acquire(key)
-		if decision == purposeRouteFallback {
-			continue // circuit open on this candidate; try next pool candidate
-		}
-		return s.countedClientWithHealth("agent.triage", "session_routing_triage", b.Provider, c, key, decision == purposeRouteProbe, probeToken, false),
-			cmp.Or(modelLabel, b.Provider), true
-	}
-	return nil, "", false
+	client, _, label, ok := s.apiPoolClient(ctx, poolID, "agent.triage", "session_routing_triage")
+	return client, label, ok
 }
 
 // sessionRoutingTriageModelWithInfo returns the triage model along with pool/model provenance labels

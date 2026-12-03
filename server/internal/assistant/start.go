@@ -490,7 +490,7 @@ func (s *Service) startOn(ctx context.Context, machine string, p StartParams, ma
 		if err := s.finishModel(ctx, purpose, params, *p.TaskModel); err != nil {
 			return proto.Session{}, err
 		}
-	} else if err := s.applyModelBinding(ctx, purpose, params, p.Runtime != "" || p.Channel != ""); err != nil {
+	} else if err := s.applyModelBinding(withPoolMachine(ctx, machine), purpose, params, p.Runtime != "" || p.Channel != ""); err != nil {
 		return proto.Session{}, err
 	}
 	if params["launch"] != "headless" {
@@ -1745,8 +1745,14 @@ func (s *Service) sendModel(ctx context.Context, machine, sid string, p map[stri
 		if err != nil {
 			return err
 		}
+		if settings == nil {
+			// A leader with no settings of its own runs on the assistant's supervisor or main pool when one is set.
+			if pool, _ := s.leaderPool(ctx, assistantwire.LeaderSettings{}); pool != "" {
+				settings = &assistantwire.LeaderSettings{}
+			}
+		}
 		if settings != nil {
-			return s.applyLeaderSettings(ctx, machine, *settings, p)
+			return s.applyLeaderSettings(ctx, lead, machine, sid, *settings, p)
 		}
 	}
 	asked := l != "" // picked in the chat's menu for this message
@@ -1845,7 +1851,7 @@ func (s *Service) sendModel(ctx context.Context, machine, sid string, p map[stri
 			return err
 		}
 	} else {
-		if err := preservePermissionMode(p, func() error { return s.applyModel(ctx, purpose, p) }); err != nil {
+		if err := preservePermissionMode(p, func() error { return s.applyModel(withPoolMachine(ctx, machine), purpose, p) }); err != nil {
 			return err
 		}
 	}

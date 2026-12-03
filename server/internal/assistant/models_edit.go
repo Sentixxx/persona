@@ -30,6 +30,15 @@ type modelPatch struct {
 	Orchestrator json.RawMessage `json:"orchestrator"`
 	// Candidates: an extension's purpose only (#10398): {mode, custom}, or null for the extension's own lists.
 	Candidates json.RawMessage `json:"candidates"`
+	// Pool: the node execution pool the purpose runs on (purpose_pools.go), null or "" for none. Only the purposes
+	// poolPurpose names take one.
+	Pool json.RawMessage `json:"pool"`
+}
+
+// poolOnly: the patch sets the pool and nothing else.
+func (in modelPatch) poolOnly() bool {
+	return in.Provider == nil && in.Model == nil && in.Effort == nil && in.PermissionMode == nil && in.ConfigDir == nil &&
+		in.Orchestrator == nil && in.Candidates == nil
 }
 
 func patchModel(b ModelBinding, in modelPatch) (ModelBinding, error) {

@@ -1,0 +1,188 @@
+package assistant
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"strings"
+
+	"github.com/nwverse/persona/server/internal/ai"
+	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/proto"
+)
+
+// Purpose pools (docs/assistant/execution-pools.md "Assistant purposes"): the assistant's own conversations run on an
+// execution pool the owner names, as plan tasks do (applyTaskPool). The reference is stored, never a copy of one of
+// the pool's options: every start resolves it, so the pool's other options, computers and checks stay in effect.
+//
+//   - assistant.main, agent.new and assistant.supervise keep a node pool on their model record (modelRecord.Pool);
+//     assistant.supervise without one of its own and without a model of its own follows assistant.main's.
+//   - Sorting and light calls (inbox.triage and its uses, agent.delegate) run on the one API pool session routing
+//     names (SessionRoutingConfig.TriagePoolID).
+//
+// With no pool, or a pool that runs nothing where the start is going, the purpose's model record is what it runs on,
+// as before pools: a fresh install has none.
+
+// poolPurpose: a purpose whose own model record may name a node execution pool.
+func poolPurpose(id string) bool {
+	return id == purposeMain || id == "agent.new" || id == purposeSupervise
+}
+
+// triagePoolPurpose: an API purpose that runs on SessionRoutingConfig.TriagePoolID while one is set.
+func triagePoolPurpose(id string) bool {
+	return id == "agent.delegate" || modelCategoryID(id) == "inbox.triage"
+}
+
+// patchPurposePool reads a model-config patch's pool for purpose id: nil JSON or "" clears it; otherwise it must name
+// a saved node pool, stored by its id.
+func (s *Service) patchPurposePool(ctx context.Context, id string, raw json.RawMessage) (*proto.ExecutionPoolID, error) {
+	if !poolPurpose(id) {
+		return nil, i18n.Err("assistant-models.err_field_invalid")
+	}
+	var v string
+	if string(raw) != "null" {
+		if err := json.Unmarshal(raw, &v); err != nil {
+			return nil, i18n.Err("assistant-models.err_field_type")
+		}
+	}
+	v = strings.TrimSpace(v)
+	none := proto.ExecutionPoolID("")
+	if v == "" {
+		return &none, nil
+	}
+	ep, ok := s.lookupEffectivePool(ctx, v)
+	if !ok {
+		return nil, poolErr(errPoolNotFound)
+	}
+	if ep.config.Kind == proto.ExecutionPoolAPI {
+		return nil, i18n.Err("assistant-execution.err_pool_not_node", i18n.Args{"pool": v})
+	}
+	id2 := ep.config.ID
+	return &id2, nil
+}
+
+// purposeLaunchPool is the node pool a start of purpose id resolves, "" none.
+func (s *Service) purposeLaunchPool(ctx context.Context, id string) string {
+	if !poolPurpose(id) {
+		return ""
+	}
+	r, err := s.modelRecord(ctx, id)
+	if err != nil {
+		return ""
+	}
+	if r.Pool != "" || id != purposeSupervise {
+		return r.Pool.String()
+	}
+	if r.Binding != (ModelBinding{}) {
+		return "" // the supervisor's own model, set apart from the main chat's
+	}
+	return s.purposeLaunchPool(ctx, purposeMain)
+}
+
+// poolTargetMachine carries the computer a start is going to into applyModelBinding, so a purpose's pool is resolved
+// on that computer only (the pool chooses what runs there, never where).
+type poolTargetMachine struct{}
+
+func withPoolMachine(ctx context.Context, machine string) context.Context {
+	if machine == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, poolTargetMachine{}, machine)
+}
+
+// poolEffort is the effort a resolved node pool option runs: a model the verdict rewrote for the wire takes the
+// wire's effort only.
+func poolEffort(res proto.ExecutionPoolResolveResult) string {
+	if res.Verdict.WireModel != "" && res.Verdict.WireModel != res.Spec.Model {
+		return res.Verdict.WireEffort
+	}
+	return cmp.Or(res.Verdict.WireEffort, res.Spec.Effort)
+}
+
+// purposePoolBinding resolves purpose p's pool into what a start runs on. machine is where the start goes: the context's
+// (withPoolMachine), else the purpose's own computer (the assistant's, for the main chat and the supervisor); for a new
+// Agent with neither, the pool's best option on any of its computers names the launcher, as agent.new's record does.
+// A pool that runs nothing there is logged and the record stays: the main chat is never refused for a pool.
+func (s *Service) purposePoolBinding(ctx context.Context, p ModelPurpose) (ModelBinding, bool) {
+	poolID := s.purposeLaunchPool(ctx, p.ID)
+	if poolID == "" {
+		return ModelBinding{}, false
+	}
+	machine, _ := ctx.Value(poolTargetMachine{}).(string)
+	machine = cmp.Or(machine, p.MachineID)
+	req := proto.ExecutionPoolResolveRequest{Pool: poolID}
+	if machine != "" {
+		req.StickyMachine, req.AllowedMachines = machine, []string{machine}
+	}
+	res, err := s.resolveExecutionPool(ctx, req, i18n.Lang("en"))
+	if err == nil && res.Kind == proto.ExecutionPoolNode && res.Verdict.Level != proto.CombinationBlocked && res.Machine != "" && res.Launcher != "" {
+		return ModelBinding{
+			Provider:       launcherProvider(res.Launcher),
+			Model:          cmp.Or(res.Verdict.WireModel, res.Spec.Model),
+			Effort:         poolEffort(res),
+			PermissionMode: res.PermissionMode,
+		}, true
+	}
+	if err == nil {
+		err = i18n.Err("assistant-execution.err_pool_no_ready_machine", i18n.Args{"pool": poolID})
+	}
+	s.logf("purpose %s: pool %s runs nothing on %q (%v); using its model configuration", p.ID, poolID, machine, err)
+	return ModelBinding{}, false
+}
+
+// apiPoolClient resolves a saved API pool into a direct-API client for purpose, trying its candidates in order with the
+// purpose health circuit breaker. False when the pool is not an API pool or none of its candidates can be called now,
+// letting the caller fall back to the purpose's own model.
+func (s *Service) apiPoolClient(ctx context.Context, poolID, purpose, operation string) (*ai.Client, ai.Config, string, bool) {
+	poolID = strings.TrimSpace(poolID)
+	if poolID == "" {
+		return nil, ai.Config{}, "", false
+	}
+	ep, ok := s.lookupEffectivePool(ctx, poolID)
+	if !ok || ep.config.Kind != proto.ExecutionPoolAPI {
+		return nil, ai.Config{}, "", false
+	}
+	for _, cand := range poolCandidates(ep.config) {
+		provider := strings.TrimSpace(cmp.Or(cand.Launcher, cand.Spec.Channel))
+		if provider == "" {
+			continue
+		}
+		if !strings.HasPrefix(provider, "launcher.") && !strings.HasPrefix(provider, "legacy.") {
+			provider = launcherProvider(provider)
+		}
+		b := ModelBinding{
+			Provider: provider,
+			Model:    strings.TrimSpace(cand.Spec.Model),
+			Effort:   cmp.Or(strings.TrimSpace(cand.Spec.Effort), "off"),
+		}
+		c, err := s.apiConfig(ctx, b)
+		if err != nil || !c.Configured() || c.RunLauncher != "" {
+			continue
+		}
+		if pause := ai.Held(c); pause != nil {
+			continue
+		}
+		modelLabel := cmp.Or(c.Model, b.Model)
+		key := purposeHealthKey{Purpose: purpose, Provider: b.Provider, Model: modelLabel}
+		decision, probeToken := s.purposeHealth.acquire(key)
+		if decision == purposeRouteFallback {
+			continue // circuit open on this candidate; try next pool candidate
+		}
+		return s.countedClientWithHealth(purpose, operation, b.Provider, c, key, decision == purposeRouteProbe, probeToken, false),
+			c, cmp.Or(modelLabel, b.Provider), true
+	}
+	return nil, ai.Config{}, "", false
+}
+
+// triagePoolClient is the client of the sorting pool for an API purpose that runs on it (triagePoolPurpose).
+func (s *Service) triagePoolClient(ctx context.Context, id, operation string) (*ai.Client, ai.Config, bool) {
+	if !triagePoolPurpose(id) {
+		return nil, ai.Config{}, false
+	}
+	poolID := s.sessionRoutingConfig(ctx).TriagePoolID
+	if poolID == "" {
+		return nil, ai.Config{}, false
+	}
+	client, c, _, ok := s.apiPoolClient(ctx, poolID, id, operation)
+	return client, c, ok
+}

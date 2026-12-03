@@ -676,6 +676,9 @@ func (s *Service) viaMachineUnavailable(ctx context.Context, viaMachine string) 
 // resolvePurposeClient resolves purpose id's API client, applying sliding-window error-rate circuit breaking and
 // configured healthy direct-API fallback routing.
 func (s *Service) resolvePurposeClient(ctx context.Context, id, operation string) (*ai.Client, ai.Config, error) {
+	if client, c, ok := s.triagePoolClient(ctx, id, operation); ok {
+		return client, c, nil // sorting and light calls run on the sorting pool while one is set (purpose_pools.go)
+	}
 	b, err := s.resolveModel(ctx, id)
 	if err != nil {
 		return nil, ai.Config{}, err

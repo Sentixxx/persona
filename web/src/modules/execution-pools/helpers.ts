@@ -13,9 +13,7 @@ import type { ProviderModel } from "../../lib/providers";
 import {
   eligibleProvidersForPurpose,
   isPoolCompatibleWithPurpose,
-  matchPoolForPurpose,
   requiredPoolKindForPurpose,
-  resolvePoolBindingForPurpose,
   type ExecutionPoolCandidate,
   type ExecutionPoolConfig,
   type ExecutionPoolKind,
@@ -29,9 +27,7 @@ import { modelPatch } from "../../lib/model-config-execution";
 export {
   eligibleProvidersForPurpose,
   isPoolCompatibleWithPurpose,
-  matchPoolForPurpose,
   requiredPoolKindForPurpose,
-  resolvePoolBindingForPurpose,
   type SlotBindingTarget,
 };
 

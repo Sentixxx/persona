@@ -759,9 +759,18 @@ func TestProjectLeaderStartUsesSupervisorSettingsAndFolder(t *testing.T) {
 
 	projectTreeRequest(t, s, http.MethodPost, "/api/v1/projects", `{"id":"custom","name":"Custom"}`, 201, &p)
 	projectTreeRequest(t, s, http.MethodPut, "/api/v1/projects/custom",
-		`{"id":"custom","name":"Custom","status":"active","revision":1,"manager_settings":{"machine_id":"workstation","cwd":"~/custom","launcher":"claude","model":"claude-opus-5-5","effort":"high"}}`, 200, &p)
-	if p.ManagerSettings == nil || p.ManagerSettings.Cwd != "~/custom" {
-		t.Fatalf("manager settings were not persisted: %+v", p)
+		`{"id":"custom","name":"Custom","status":"active","revision":1,"manager_settings":{"machine_id":"workstation","cwd":"~/custom","launcher":"codex","model":"gpt-x"}}`, 200, &p)
+	if p.ManagerSettings == nil || p.ManagerSettings.Cwd != "~/custom" || p.ManagerSettings.Launcher != "" || p.ManagerSettings.Model != "" {
+		t.Fatalf("manager settings were not persisted, or a save wrote launch fields: %+v", p.ManagerSettings)
+	}
+	// Settings saved before pools: still honored.
+	stored, err := s.projectStore().GetProject(t.Context(), "custom")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored.ManagerSettings.Launcher, stored.ManagerSettings.Model, stored.ManagerSettings.Effort = "claude", "claude-opus-5-5", "high"
+	if _, err := s.projectStore().UpdateProject(t.Context(), stored); err != nil {
+		t.Fatal(err)
 	}
 	projectTreeRequest(t, s, http.MethodPost, "/api/v1/projects/custom/manager/open", "", 200, &manager)
 	if start := f.lastSend(t); start["cwd"] != "/users/worker/custom" || start["launcher"] != "claude" ||

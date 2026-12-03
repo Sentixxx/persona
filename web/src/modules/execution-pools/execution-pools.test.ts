@@ -18,17 +18,14 @@ import {
   formatContextWindow,
   isPoolCompatibleWithPurpose,
   localModelsCacheKey,
-  matchPoolForPurpose,
   poolSubtitle,
   poolToDraft,
   probeApiForEndpoints,
   resolveConcreteModelForEffort,
-  resolvePoolBindingForPurpose,
   resolveRouteModelCatalog,
   rewriteModelsForEffort,
   routeModels,
   routeSourceOf,
-  routeToCandidate,
   switchRouteCliTool,
   switchRouteProvider,
   switchRouteSource,
@@ -122,40 +119,6 @@ describe("execution-pools module", () => {
     expect(routeModels(back.routes[0]!)).toEqual(["claude-opus-5", "claude-sonnet-5", "claude-haiku-5"]);
   });
 
-  it("resolves and matches default slot bindings against model-config providers", () => {
-    const providers: ModelProvider[] = [
-      { id: "launcher.claude", name: "Claude Code", kind: "launcher", agent: "claude" },
-      { id: "launcher.agy", name: "Antigravity CLI", kind: "launcher", agent: "agy" },
-    ];
-    const pool: ExecutionPoolView = {
-      id: "claude-local",
-      name: "Claude 本机登录",
-      kind: "node",
-      candidates: [
-        routeToCandidate(
-          { source: "local", cliTool: "claude", provider: "", model: "claude-sonnet-4-6", effort: "high", launcher: "", speed: "", permissionMode: "" },
-          "node",
-        ),
-      ],
-      ready_machines: ["local"],
-      active_tasks: 0,
-      available_slots: 4,
-    };
-    const purpose: ModelPurpose = {
-      id: "assistant.main",
-      name: "主对话",
-      group: "headless",
-      kind: "launcher",
-      override: { provider: "launcher.claude", model: "claude-sonnet-4-6", effort: "high" },
-      effective: { provider: "launcher.claude", model: "claude-sonnet-4-6", effort: "high" },
-      revision: 1,
-    };
-    const binding = resolvePoolBindingForPurpose(pool, purpose, providers, null);
-    expect(binding?.providerId).toBe("launcher.claude");
-    expect(binding?.model).toBe("claude-sonnet-4-6");
-    expect(matchPoolForPurpose(purpose, [pool], providers, null)).toBe("pool:claude-local");
-  });
-
   it("enforces strict node vs pure-API pool isolation per purpose kind", () => {
     const providers: ModelProvider[] = [
       { id: "launcher.gw-api-messages", name: "gw-api-messages", kind: "api", api: "messages" },
@@ -202,15 +165,11 @@ describe("execution-pools module", () => {
     // api purpose strictly requires pure API pools and direct-API providers
     expect(isPoolCompatibleWithPurpose(apiPool, apiPurpose)).toBe(true);
     expect(isPoolCompatibleWithPurpose(nodePool, apiPurpose)).toBe(false);
-    expect(resolvePoolBindingForPurpose(nodePool, apiPurpose, providers, null)).toBeNull();
-    expect(resolvePoolBindingForPurpose(apiPool, apiPurpose, providers, null)?.providerId).toBe("launcher.gw-api-messages");
     expect(eligibleProvidersForPurpose(apiPurpose, providers).map((p) => p.id)).toEqual(["launcher.gw-api-messages"]);
-    expect(matchPoolForPurpose(apiPurpose, [nodePool, apiPool], providers, null)).toBe("pool:fast-api");
 
     // launcher purpose strictly requires node pools and rejects pure API pools
     expect(isPoolCompatibleWithPurpose(nodePool, launcherPurpose)).toBe(true);
     expect(isPoolCompatibleWithPurpose(apiPool, launcherPurpose)).toBe(false);
-    expect(resolvePoolBindingForPurpose(apiPool, launcherPurpose, providers, null)).toBeNull();
   });
 
   it("merges gateway models ahead of fallback chips", () => {
