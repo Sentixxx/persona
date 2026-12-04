@@ -380,12 +380,17 @@ export function ExecutionPoolsCard({ onMissing, onConnections }: { onMissing?: (
       if (draft?.kind === "node" && row.mode === "local") {
         const rt = row.runtime.trim() || "claude";
         const explicitMachines = draft.memberMode === "explicit" ? draft.machines : undefined;
+        const eligible = nativeMachinesForTool(catalog, machines, rt, explicitMachines);
         const scope =
           routeMachineScope[idx] ||
           defaultPullMachineForTool(catalog, machines, rt, explicitMachines) ||
           ALL_MACHINES_SCOPE;
+        const targets =
+          scope !== ALL_MACHINES_SCOPE
+            ? eligible.filter((m) => m.id === scope)
+            : eligible;
         const res = await discoverNativeModels(rt, {
-          machines: scope !== ALL_MACHINES_SCOPE ? [scope] : explicitMachines,
+          machines: targets,
           refresh: true,
         });
         setLiveLocalModels((prev) => ({

@@ -2,7 +2,7 @@
 // and effort-variant folding helpers scoped to the execution-pools module.
 import { ApiError, errorText } from "../../lib/api";
 import { executionChannels, type ChannelModel, type ExecutionCatalog } from "../../lib/execution";
-import { effortVariantBase } from "../../lib/launcher-models";
+import { effortVariantBase, launcherModels, type AgentModel } from "../../lib/launcher-models";
 import { defaultVariant, groupVariants, variantName } from "../../lib/model-variant-groups";
 import { refreshExecutionChannelModels, type NativeMachineModelGroup } from "./api";
 
@@ -406,20 +406,123 @@ export interface NativeModelsDiscoverResult {
   reason?: string;
 }
 
-/** Fetches models for a native local sign-in channel ("native:<runtime>") across selected or online machines. */
+function agentModelsToChannelModels(rows: readonly AgentModel[]): ChannelModel[] {
+  const seen = new Set<string>();
+  const out: ChannelModel[] = [];
+  for (const row of rows) {
+    if (row.custom) continue;
+    const id = row.id?.trim();
+    if (!id || id.toLowerCase() === "default") continue;
+    const key = id.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      canonical: id,
+      name: row.name?.trim() || undefined,
+      efforts: row.efforts?.length ? [...row.efforts] : undefined,
+      default_effort: row.default_effort?.trim() || undefined,
+    });
+  }
+  return out;
+}
+
+function mergeChannelModelLists(base: readonly ChannelModel[], incoming: readonly ChannelModel[]): ChannelModel[] {
+  const out = base.map((m) => ({ ...m }));
+  const idxByKey = new Map<string, number>();
+  out.forEach((m, i) => idxByKey.set(m.canonical.toLowerCase(), i));
+  for (const m of incoming) {
+    const key = m.canonical.trim().toLowerCase();
+    if (!key) continue;
+    const idx = idxByKey.get(key);
+    if (idx !== undefined) {
+      if (!out[idx]!.name && m.name) out[idx]!.name = m.name;
+      if (!out[idx]!.efforts?.length && m.efforts?.length) out[idx]!.efforts = [...m.efforts];
+      if (!out[idx]!.default_effort && m.default_effort) out[idx]!.default_effort = m.default_effort;
+      continue;
+    }
+    idxByKey.set(key, out.length);
+    out.push({ ...m });
+  }
+  return out;
+}
+
+/**
+ * Fetches models for a native local sign-in runtime across the requested online machines using the core's
+ * existing per-machine launcherModels endpoint, isolating CLI gateway aliases client-side inside this module.
+ */
 export async function discoverNativeModels(
   runtime: string,
-  opts: { machines?: string[]; refresh?: boolean; signal?: AbortSignal } = {},
+  opts: {
+    machines?: ReadonlyArray<{ id: string; name?: string }>;
+    refresh?: boolean;
+    signal?: AbortSignal;
+  } = {},
 ): Promise<NativeModelsDiscoverResult> {
-  const res = await refreshExecutionChannelModels(`native:${runtime}`, opts);
+  const targets = (opts.machines ?? []).filter((m) => m.id.trim() !== "");
+  if (targets.length === 0) {
+    throw new ApiError(503, "no online computer available", { code: "node_offline" });
+  }
+
+  let mergedNative: ChannelModel[] = [];
+  let mergedGateway: ChannelModel[] = [];
+  const queried: string[] = [];
+  const byMachine: Record<string, ChannelModel[]> = {};
+  const machineGroups: NativeMachineModelGroup[] = [];
+  let firstErr: unknown = null;
+  let succeeded = 0;
+
+  for (const target of targets) {
+    try {
+      const res = await launcherModels(target.id, runtime, {
+        refresh: opts.refresh ?? true,
+        signal: opts.signal,
+        dedupe: false,
+      });
+      if (!res) {
+        if (firstErr === null) {
+          firstErr = new ApiError(401, "local sign-in returned no model list", { code: "models_empty" });
+        }
+        continue;
+      }
+      succeeded++;
+      if (!queried.includes(target.id)) queried.push(target.id);
+      const converted = agentModelsToChannelModels(res.models ?? []);
+      const split = splitNativeModelsList(converted);
+      byMachine[target.id] = split.native;
+      const source =
+        split.gateway.length > 0
+          ? split.native.length > 0
+            ? "native+cli_gateway"
+            : "cli_gateway"
+          : "native";
+      machineGroups.push({
+        machine_id: target.id,
+        machine_name: target.name?.trim() || target.id,
+        launcher: runtime,
+        source,
+        models: split.native,
+        gateway_models: split.gateway.length > 0 ? split.gateway : undefined,
+      });
+      mergedNative = mergeChannelModelLists(mergedNative, split.native);
+      mergedGateway = mergeChannelModelLists(mergedGateway, split.gateway);
+    } catch (err) {
+      if (firstErr === null) firstErr = err;
+    }
+  }
+
+  if (succeeded === 0 && firstErr !== null) {
+    throw firstErr;
+  }
+
+  const empty = mergedNative.length === 0 && mergedGateway.length === 0;
   return {
-    models: Array.isArray(res?.models) ? res.models : [],
-    gatewayModels: Array.isArray(res?.gateway_models) ? res.gateway_models : [],
-    machines: Array.isArray(res?.machines) ? res.machines : [],
-    byMachine: res?.by_machine,
-    machineGroups: Array.isArray(res?.machine_groups) ? res.machine_groups : undefined,
-    code: res?.code,
-    reason: res?.reason,
+    models: mergedNative,
+    gatewayModels: mergedGateway,
+    machines: queried,
+    byMachine,
+    machineGroups,
+    code: empty ? "models_empty" : undefined,
+    reason: empty ? "local sign-in returned no models" : undefined,
   };
 }
 
