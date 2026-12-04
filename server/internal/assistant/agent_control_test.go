@@ -102,22 +102,25 @@ func TestAgentInterruptOwnedFollowUpRechecksBoundary(t *testing.T) {
 					return map[string]bool{"settled": true}, nil
 				})
 			} else {
-				f.mu.Lock()
-				f.beforeSessionGet = func() {
-					f.mu.Lock()
-					defer f.mu.Unlock()
-					// Let the initial source read authorize the follow-up, then change its boundary before revalidation.
-					f.beforeSessionGet = func() {
-						if tc.transfer {
-							if err := s.superviseTodo(ctx, todo.ID, "another-supervisor", nil, 0); err != nil {
-								t.Error(err)
-							}
-						} else {
-							f.setSessions(agent.MachineID, moved)
-						}
-					}
+				target := Device{ID: agent.MachineID}
+				if !s.ownedAgentFollowUp(ctx, "server", "conv1", target, agent) {
+					t.Fatal("initial assignment did not authorize the follow-up")
 				}
-				f.mu.Unlock()
+				if tc.transfer {
+					if err := s.superviseTodo(ctx, todo.ID, "another-supervisor", nil, 0); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					f.setSessions(agent.MachineID, moved)
+				}
+				// Recheck after an initially authorized read, independent of whether
+				// logical resolution serves the next snapshot through get or list.
+				_, err = s.ownedInterruptTarget(ctx, "server", "conv1", target, agent)
+				if err == nil || !strings.Contains(err.Error(), "the Agent's supervision or privacy space changed; nothing was sent") ||
+					len(f.interrupted()) != 0 || len(sentToAgent(f)) != 0 {
+					t.Fatalf("changed boundary should withhold the follow-up: err=%v interrupts=%v sends=%q", err, f.interrupted(), sentToAgent(f))
+				}
+				return
 			}
 			_, err = s.runTool(ctx, "server", "conv1", "agent_interrupt", standingJSON(t, map[string]string{
 				"machine": agent.MachineID, "session_id": agent.SessionID, "then": "Review the $500 budget.",

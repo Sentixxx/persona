@@ -637,7 +637,7 @@ func (s *Service) routedTo(id, self string, main bool) (string, bool) {
 	s.fleet.mu.Lock()
 	defer s.fleet.mu.Unlock()
 	p := s.fleet.interactions[id]
-	if p == nil || p.route == nil || p.claimed || self == p.ix.SessionID || p.route.step >= len(p.route.ladder) || !main && !slices.Contains(p.route.ladder[p.route.step:], self) {
+	if p == nil || p.route == nil || p.claimed || s.sameSupervisor(self, p.ix.SessionID) || p.route.step >= len(p.route.ladder) || !main && !slices.ContainsFunc(p.route.ladder[p.route.step:], func(rung string) bool { return s.sameSupervisor(rung, self) }) {
 		return "", false
 	}
 	return p.route.todo, true
@@ -967,9 +967,9 @@ func (s *Service) toolAskEscalate(ctx context.Context, self string, args json.Ra
 	}
 	terminalOnly := false
 	main := s.isMain(ctx, self)
-	if !main && t.Supervision.Supervisor != self && !s.backgroundSupervises(ctx, self, t) {
+	if !main && !s.sameSupervisor(t.Supervision.Supervisor, self) && !s.backgroundSupervises(ctx, self, t) {
 		above, _ := s.supervisorAboveTask(ctx, t)
-		if above == "" || above != self {
+		if above == "" || !s.sameSupervisor(above, self) {
 			return "", fmt.Errorf("task %s is not yours to supervise: its supervisor or the main conversation escalates its cards", t.ID)
 		}
 		terminalOnly = true // The conversation above a worker's leader can escalate only its routed terminal question.
@@ -1014,7 +1014,7 @@ func (s *Service) escalateStandaloneAsk(ctx context.Context, self, id string, d 
 	s.fleet.mu.Lock()
 	p := s.fleet.interactions[id]
 	if self == "" || p == nil || p.claimed || p.told || p.answerDelivery != "" || p.route == nil || !time.Now().Before(p.ix.ExpiresAt) ||
-		p.ix.SessionID == self || p.route.at() != self {
+		s.sameSupervisor(p.ix.SessionID, self) || !s.sameSupervisor(p.route.at(), self) {
 		s.fleet.mu.Unlock()
 		return "", fmt.Errorf("interaction %s is not a pending card held by you", id)
 	}

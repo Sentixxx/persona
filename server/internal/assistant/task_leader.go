@@ -1119,7 +1119,7 @@ func (s *Service) rehomeWorker(ctx context.Context, t Todo) (cur Todo, cancelled
 	s.todosChanged(ctx)
 	var pending bool
 	v, _, err := s.updateSupervision(ctx, t.ID, func(v *Supervision) bool {
-		v.Supervisor = up
+		v.Supervisor = s.supervisorID(up)
 		if v.State == reviewRework {
 			v.State = reviewPending // what the leader asked for is with the worker: the new supervisor reviews what comes back
 		}

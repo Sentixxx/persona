@@ -174,7 +174,8 @@ func (s *Service) transferTarget(ctx context.Context, cfg Settings, lead string)
 	if err := s.validateSupervisorLead(ctx, lead); err != nil {
 		return err
 	}
-	if s.runtimeWithoutSupervisionPolicy(ctx, cfg.MachineID, lead) {
+	recipient := s.supervisionRecipientKey(ctx, lead)
+	if s.runtimeWithoutSupervisionPolicy(ctx, recipient.MachineID, recipient.SessionID) {
 		return errors.New("the target lead's runtime cannot receive supervision policy")
 	}
 	return nil
@@ -187,8 +188,9 @@ func (s *Service) transferTarget(ctx context.Context, cfg Settings, lead string)
 // while that conversation supervises it; blockedBy then names the one that does. routingMu is held by the caller.
 func (s *Service) transferTaskLocked(ctx context.Context, t Todo, lead, requireSupervisor string) (
 	moved Todo, blockedBy string, err error) {
+	lead = s.supervisorID(lead)
 	if requireSupervisor != "" && t.Supervision != nil {
-		if cur := cmp.Or(t.Supervision.Supervisor, t.Origin); cur != requireSupervisor {
+		if cur := cmp.Or(t.Supervision.Supervisor, t.Origin); !s.sameSupervisor(cur, requireSupervisor) {
 			return t, cur, nil
 		}
 	}
@@ -205,7 +207,7 @@ func (s *Service) transferTaskLocked(ctx context.Context, t Todo, lead, requireS
 	}, func(v *Supervision) bool {
 		if requireSupervisor != "" {
 			cur := cmp.Or(v.Supervisor, t.Origin)
-			if cur != requireSupervisor {
+			if !s.sameSupervisor(cur, requireSupervisor) {
 				blockedBy = cur
 				return false
 			}

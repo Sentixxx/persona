@@ -122,7 +122,7 @@ func (s *Service) compactRecoverySource(ctx context.Context, p ContextParams) co
 		if isAskTodo(t.ID) {
 			continue
 		}
-		if isWorker && t.ID == worker.ID || !isWorker && recoveryTodoInScope(*t, p.SessionID, main) {
+		if isWorker && t.ID == worker.ID || !isWorker && recoveryTodoInScope(s.supervisorTask(*t), s.supervisorID(p.SessionID), main) {
 			todos = append(todos, copyTodoLocked(t))
 		}
 	}

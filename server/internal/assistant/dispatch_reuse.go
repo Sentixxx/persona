@@ -43,7 +43,7 @@ func (s *Service) checkDispatchReuse(ctx context.Context, self string, task Plan
 	s.todos.mu.RLock()
 	var eligible []Todo
 	for _, todo := range s.todos.todos {
-		if todo.Origin == self || todo.Supervision != nil && todo.Supervision.Supervisor == self {
+		if todo.Origin == self || todo.Supervision != nil && s.sameSupervisor(todo.Supervision.Supervisor, self) {
 			eligible = append(eligible, copyTodoLocked(todo))
 		}
 	}

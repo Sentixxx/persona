@@ -157,7 +157,7 @@ func (s *Service) startRemedyAllowed(ctx context.Context, self string, todo Todo
 	if s.isMain(ctx, self) {
 		return true
 	}
-	if self == "" || supervisorOf(todo) != self || s.isBackground(ctx, self) {
+	if self == "" || !s.sameSupervisor(supervisorOf(todo), self) || s.isBackground(ctx, self) {
 		return false
 	}
 	_, _, agent := parseLeaderRef(self)

@@ -1816,11 +1816,11 @@ func (s *Service) assistantConversation(ctx context.Context, id string) (proto.S
 // spaceConversation is assistantConversation among the conversations of one space only (in == nil: any): a
 // conversation's tools reach only the conversations of its own space (docs/assistant/health.md "How directories and memory are isolated").
 func (s *Service) spaceConversation(ctx context.Context, id string, in *string) (proto.Session, error) {
-	return s.spaceConversationOnMachine(ctx, s.settings(ctx).MachineID, id, in)
+	return s.spaceConversationOnMachine(ctx, "", id, in)
 }
 
 func (s *Service) spaceConversationOnMachine(ctx context.Context, machine, id string, in *string, actions ...sessiontree.ReferenceAction) (proto.Session, error) {
-	list, err := s.sessions(ctx, machine)
+	list, err := s.conversationSessions(ctx, machine)
 	if errors.Is(err, ErrNoDevice) {
 		return proto.Session{}, errors.New("the assistant's machine is not configured")
 	}
@@ -1847,8 +1847,8 @@ func (s *Service) spaceConversationOnMachine(ctx context.Context, machine, id st
 		if !c.Assistant || in != nil && spaceOf(c) != *in {
 			continue
 		}
-		decision := rules.check(s.referenceKey(machine, c.SessionID), action)
-		if c.SessionID == id {
+		decision := rules.check(s.referenceKey(cmp.Or(c.MachineID, machine), c.SessionID), action)
+		if c.SessionID == id || s.sameSupervisor(c.SessionID, id) {
 			if err := s.referenceError(ctx, decision); err != nil {
 				return proto.Session{}, err
 			}
@@ -1884,11 +1884,48 @@ func (s *Service) spaceConversationOnMachine(ctx context.Context, machine, id st
 	return proto.Session{}, fmt.Errorf("%q is the start of %d conversations: give more of the id", id, len(found))
 }
 
-// conversations are the assistant's conversations of space ("" its own) on its machine (archived ones too when
-// asked) and the main one.
+// conversationSessions preserves each target's machine for reference checks and delivery.
+// A missing computer must not hide conversations on the remaining computers.
+func (s *Service) conversationSessions(ctx context.Context, machine string) ([]proto.Session, error) {
+	if machine != "" {
+		list, err := s.sessions(ctx, machine)
+		for i := range list {
+			// The inventory source attests the machine, not the row's payload.
+			list[i].MachineID = machine
+		}
+		return list, err
+	}
+	cfg := s.settings(ctx)
+	machines := []string{cfg.MachineID, cfg.mainRouteMachine()}
+	for _, d := range s.devices(ctx) {
+		machines = append(machines, d.ID)
+	}
+	seen := map[string]bool{}
+	var all []proto.Session
+	var lastErr error
+	for _, m := range machines {
+		m = s.referenceMachine(m)
+		if m == "" || seen[m] {
+			continue
+		}
+		seen[m] = true
+		list, err := s.conversationSessions(ctx, m)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		all = append(all, list...)
+	}
+	if len(all) == 0 {
+		return nil, lastErr
+	}
+	return all, nil
+}
+
+// conversations lists the assistant conversations in a space across the user's computers.
 func (s *Service) conversations(ctx context.Context, withArchived bool, space string) (list []proto.Session, main string) {
 	here := s.settings(ctx)
-	all, _ := s.sessions(ctx, here.MachineID) // none on no machine
+	all, _ := s.conversationSessions(ctx, "")
 	for _, c := range all {
 		if c.Assistant && !c.IsDeleted() && spaceOf(c) == space && (withArchived || !c.Archived) {
 			list = append(list, c)
@@ -2019,16 +2056,14 @@ func (s *Service) toolConversationRead(ctx context.Context, self string, args js
 	if err != nil {
 		return "", err
 	}
-	machine, id := s.settings(ctx).MachineID, strings.TrimSpace(a.ID)
-	if rules.inTree {
-		if qualifiedMachine, qualifiedID, ok := parseLeaderRef(id); ok {
-			machine, id = qualifiedMachine, qualifiedID
-		}
+	machine, id := "", strings.TrimSpace(a.ID)
+	if qualifiedMachine, qualifiedID, ok := parseLeaderRef(id); ok {
+		machine, id = qualifiedMachine, qualifiedID
 	}
-	key := s.referenceKey(machine, id)
+	key := s.referenceKey(s.conversationMachine(ctx, id, machine), id)
 	var c proto.Session
 	if rules.inTree && !rules.visible(key) && rules.check(key, sessiontree.ReferenceRead) == sessiontree.ReferenceAllowed {
-		c, err = s.userQuotedSession(ctx, s.a2aConfig(ctx), machine, id, false)
+		c, err = s.userQuotedSession(ctx, s.a2aConfig(ctx), key.MachineID, id, false)
 	} else {
 		c, err = s.ownSpaceConversationOnMachine(ctx, machine, self, id, sessiontree.ReferenceRead)
 	}
@@ -2459,10 +2494,13 @@ func (s *Service) selfSpace(ctx context.Context, self string) (string, bool) {
 	if self == "" {
 		return "", true
 	}
-	machine := s.settings(ctx).MachineID
-	c, ok := s.callerSpaceSession(ctx, machine, self)
+	key := s.supervisionRecipientKey(ctx, self)
+	if caller, _ := ctx.Value(toolCallerKey{}).(toolCaller); caller.machine != "" && caller.conversation == self {
+		key = s.referenceKey(caller.machine, self)
+	}
+	c, ok := s.callerSpaceSession(ctx, key.MachineID, key.SessionID)
 	if !ok {
-		cwd := s.callerCwd(ctx, machine, self)
+		cwd := s.callerCwd(ctx, key.MachineID, key.SessionID)
 		return runSpace(proto.Session{Cwd: cwd}), cwd != ""
 	}
 	return spaceOf(c), true
@@ -2479,7 +2517,11 @@ func (s *Service) knownSpace(ctx context.Context, self string) (string, error) {
 // ownSpaceConversation finds conversation id among those of self's space: the conversations of different spaces (the
 // assistant's own included) don't read, rename, archive or message each other.
 func (s *Service) ownSpaceConversation(ctx context.Context, self, id string, actions ...sessiontree.ReferenceAction) (proto.Session, error) {
-	return s.ownSpaceConversationOnMachine(ctx, s.settings(ctx).MachineID, self, id, actions...)
+	machine := ""
+	if m, sid, ok := parseLeaderRef(strings.TrimSpace(id)); ok {
+		machine, id = m, sid
+	}
+	return s.ownSpaceConversationOnMachine(ctx, machine, self, id, actions...)
 }
 
 func (s *Service) ownSpaceConversationOnMachine(ctx context.Context, machine, self, id string, actions ...sessiontree.ReferenceAction) (proto.Session, error) {
@@ -2487,7 +2529,7 @@ func (s *Service) ownSpaceConversationOnMachine(ctx context.Context, machine, se
 	if err != nil {
 		return proto.Session{}, err
 	}
-	if row, ok, err := s.deletedConversation(ctx, machine, id); err != nil {
+	if row, ok, err := s.deletedConversation(ctx, s.conversationMachine(ctx, id, machine), id); err != nil {
 		return proto.Session{}, err
 	} else if ok && row.Space == space {
 		action := sessiontree.ReferenceMessage

@@ -29,7 +29,7 @@ func (s *Service) validateSupervisorLead(ctx context.Context, id string) error {
 	if !s.isLeader(ctx, id) {
 		return fmt.Errorf("%s is not a leader conversation (GET /api/v1/assistant/leaders lists them)", id)
 	}
-	d, _, loaded := s.directionSnapshot(ctx, id)
+	d, _, loaded := s.directionSnapshot(ctx, s.supervisorID(id))
 	if !loaded {
 		return errDirectionUnavailable
 	}
@@ -87,11 +87,16 @@ func (s *Service) planTaskSupervisor(ctx context.Context, conversation string, t
 	if supervisor == "" {
 		return "", nil
 	}
-	machine := cfg.MachineID
+	supervisor = s.supervisorID(supervisor)
+	machine, runtimeID := cfg.MachineID, supervisor
 	if supervisor == cfg.Main {
 		machine = cfg.mainRouteMachine()
 	}
-	if !s.runtimeWithoutSupervisionPolicy(ctx, machine, supervisor) {
+	if s.isLeader(ctx, supervisor) {
+		recipient := s.supervisionRecipientKey(ctx, supervisor)
+		machine, runtimeID = recipient.MachineID, recipient.SessionID
+	}
+	if !s.runtimeWithoutSupervisionPolicy(ctx, machine, runtimeID) {
 		return supervisor, nil
 	}
 	if s.isLeader(ctx, supervisor) {
@@ -114,7 +119,7 @@ func (s *Service) effectiveSupervisor(ctx context.Context, cfg Settings, t Todo)
 	if t.Supervision == nil || t.Supervision.Supervisor == "" {
 		return cfg.Main
 	}
-	return t.Supervision.Supervisor
+	return s.supervisorID(t.Supervision.Supervisor)
 }
 
 // plannedLead is the direction lead that handed out t with task_plan before the supervisor source was recorded: the
@@ -124,12 +129,12 @@ func (s *Service) plannedLead(ctx context.Context, t Todo) string {
 	if p, err := s.loadPlan(ctx, t.PlanID); err == nil {
 		for _, task := range p.Tasks {
 			if task.TodoID == t.ID && s.isLeader(ctx, task.Supervisor) {
-				return task.Supervisor
+				return s.supervisorID(task.Supervisor)
 			}
 		}
 	}
 	if s.isLeader(ctx, t.Origin) {
-		return t.Origin
+		return s.supervisorID(t.Origin)
 	}
 	return ""
 }
@@ -420,7 +425,8 @@ func (s *Service) escalateToMain(ctx context.Context, t Todo, round int, why, re
 		g.To = s.settings(ctx).Main
 		g.ReferenceRecipient = s.supervisionRecipientKey(ctx, g.To)
 		g.Machine, g.Session = caller.machine, caller.conversation
-		if s.checkSupervisionSignalReference(ctx, g.ReferenceRecipient, g) != nil {
+		if err := s.checkSupervisionSignalReference(ctx, g.ReferenceRecipient, g); err != nil {
+			s.logf("escalateToMain: task %s round %d from %s/%s to %s/%s rejected: %v", t.ID, round, g.Machine, g.Session, g.ReferenceRecipient.MachineID, g.ReferenceRecipient.SessionID, err)
 			return
 		}
 	}

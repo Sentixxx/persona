@@ -302,7 +302,7 @@ func (s *Service) sendReopens(ctx context.Context, self string, t Todo) bool {
 	if self == "" {
 		return false
 	}
-	if self == t.Origin || t.Supervision != nil && self == t.Supervision.Supervisor {
+	if self == t.Origin || t.Supervision != nil && s.sameSupervisor(self, t.Supervision.Supervisor) {
 		return true
 	}
 	if !s.backgroundSupervises(ctx, self, t) {

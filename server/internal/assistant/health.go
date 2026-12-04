@@ -245,11 +245,7 @@ func (s *Service) internalAgentSendSafe(ctx context.Context, machine, self strin
 	if !s.supervises(ctx, self) || target.ID == "" || agent.SessionID == "" {
 		return proto.Session{}, false
 	}
-	cfg := s.settings(ctx)
-	expectedHome := cfg.MachineID
-	if s.isMain(ctx, self) {
-		expectedHome = cfg.mainRouteMachine()
-	}
+	expectedHome := s.conversationMachine(ctx, self, "")
 	expectedHome = s.canonical(expectedHome)
 	if expectedHome == "" {
 		return proto.Session{}, false
@@ -351,7 +347,7 @@ func (s *Service) ownedAgentFollowUp(ctx context.Context, machine, self string, 
 		return false
 	}
 	if task.Supervision != nil && task.Supervision.Supervisor != "" {
-		return task.Supervision.Supervisor == self
+		return s.sameSupervisor(task.Supervision.Supervisor, self)
 	}
 	return task.Origin == self
 }

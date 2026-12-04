@@ -66,7 +66,7 @@ func (s *Service) agentTaskSupervisor(ctx context.Context, conversation string) 
 		return "", false
 	}
 	if s.supervises(ctx, conversation) || s.liveSideSupervisor(ctx, conversation) {
-		return conversation, true
+		return s.supervisorID(conversation), true
 	}
 	main := s.settings(ctx).Main
 	return main, main != ""
