@@ -152,3 +152,158 @@ func TestMultiSelectMoves(t *testing.T) {
 		t.Fatal("no cursor, no move")
 	}
 }
+
+// agyMultiTUI simulates Antigravity CLI's multi-select ask_question (no Submit row): digits toggle check boxes from
+// plain option rows, picking the Write-in option (by its digit or enter when focused) opens "Your answer:", esc closes
+// it, and enter on a plain option row or inside "Your answer:" submits.
+type agyMultiTUI struct {
+	d    *screen.Dialog
+	keys []string
+}
+
+func (t *agyMultiTUI) field() *screen.Option {
+	for i := range t.d.Options {
+		if t.d.Options[i].Kind == screen.KindTypeSomething {
+			return &t.d.Options[i]
+		}
+	}
+	return nil
+}
+
+func (t *agyMultiTUI) apply(tst *testing.T, m multiMove) bool {
+	tst.Helper()
+	f := t.field()
+	if m.text != "" {
+		if !t.d.WriteInOpen {
+			tst.Fatalf("typed %q before Write-in box was open", m.text)
+		}
+		f.Text = m.text
+		t.keys = append(t.keys, "text")
+		if m.submit {
+			t.keys = append(t.keys, "enter")
+			return true
+		}
+		return false
+	}
+	if m.submit {
+		if !t.d.WriteInOpen && f != nil && t.d.Cursor == f.Key {
+			tst.Fatalf("enter on closed Write-in row would open Write-in instead of submitting")
+		}
+		t.keys = append(t.keys, "enter")
+		return true
+	}
+	for _, k := range m.keys {
+		t.keys = append(t.keys, k)
+		switch k {
+		case "esc":
+			t.d.WriteInOpen = false
+		case "enter":
+			if f != nil && t.d.Cursor == f.Key {
+				t.d.WriteInOpen = true
+			} else {
+				tst.Fatalf("unexpected enter on %s", t.d.Cursor)
+			}
+		case "up":
+			idx := slices.IndexFunc(t.d.Options, func(o screen.Option) bool { return o.Key == t.d.Cursor })
+			if idx > 0 {
+				t.d.Cursor = t.d.Options[idx-1].Key
+			}
+		case "down":
+			idx := slices.IndexFunc(t.d.Options, func(o screen.Option) bool { return o.Key == t.d.Cursor })
+			if idx >= 0 && idx+1 < len(t.d.Options) {
+				t.d.Cursor = t.d.Options[idx+1].Key
+			}
+		case "ctrl+e":
+		case "ctrl+u":
+			if !t.d.WriteInOpen {
+				tst.Fatalf("ctrl+u outside Write-in box")
+			}
+			f.Text = ""
+		default:
+			if t.d.WriteInOpen {
+				tst.Fatalf("digit %s typed into open Write-in box", k)
+			}
+			o := t.d.Option(k)
+			if o == nil {
+				tst.Fatalf("unknown key %s", k)
+			}
+			if o.Kind == screen.KindTypeSomething {
+				t.d.Cursor = o.Key
+				t.d.WriteInOpen = true
+			} else {
+				o.Checked = !o.Checked
+			}
+		}
+	}
+	return false
+}
+
+func TestAgyMultiSelectMoves(t *testing.T) {
+	base := func(cursor string, checked []string, open bool, typed string) *screen.Dialog {
+		d := &screen.Dialog{
+			Question:    "Question 1/1: Pick colors",
+			Multi:       true,
+			Cursor:      cursor,
+			WriteInOpen: open,
+			Options: []screen.Option{
+				{Key: "1", Label: "Red", Keys: []string{"1"}},
+				{Key: "2", Label: "Blue", Keys: []string{"2"}},
+				{Key: "3", Label: "Write-in...", Kind: screen.KindTypeSomething, Keys: []string{"3"}, Text: typed},
+			},
+		}
+		for _, k := range checked {
+			d.Option(k).Checked = true
+		}
+		return d
+	}
+	for _, c := range []struct {
+		name  string
+		start *screen.Dialog
+		want  []string
+		text  string
+		keys  string
+	}{
+		{"boxes only", base("1", nil, false, ""), []string{"1", "2"}, "", "1 2 enter"},
+		{"box plus write-in", base("1", nil, false, ""), []string{"1"}, "Purple", "1 3 text enter"},
+		{"write-in only", base("1", nil, false, ""), nil, "Cyan", "3 text enter"},
+		{"cursor on write-in, want boxes only", base("3", nil, false, ""), []string{"1"}, "", "up 1 enter"},
+		{"cursor on write-in, boxes already match, want no write-in", base("3", []string{"1"}, false, ""), []string{"1"}, "", "up enter"},
+		{"cursor on write-in, want write-in", base("3", []string{"1"}, false, ""), []string{"1"}, "Cyan", "enter text enter"},
+		{"write-in already open empty", base("3", []string{"1"}, true, ""), []string{"1"}, "Purple", "text enter"},
+		{"write-in already open with draft, replace text", base("3", []string{"1"}, true, "Old"), []string{"1"}, "New", "ctrl+e ctrl+u text enter"},
+		{"write-in already open with same text", base("3", []string{"1"}, true, "Purple"), []string{"1"}, "Purple", "enter"},
+		{"write-in already open, boxes differ", base("3", nil, true, "Old"), []string{"2"}, "New", "esc up 2 3 ctrl+e ctrl+u text enter"},
+		{"write-in already open, want boxes only", base("3", []string{"1"}, true, "Old"), []string{"1"}, "", "esc up enter"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			want := map[string]bool{}
+			for _, k := range c.want {
+				want[k] = true
+			}
+			term := &agyMultiTUI{d: c.start}
+			for i := 0; ; i++ {
+				if i > 20 {
+					t.Fatalf("no end: %v", term.keys)
+				}
+				m, err := nextMultiMove(term.d, want, c.text)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if term.apply(t, m) {
+					break
+				}
+			}
+			if got := strings.Join(term.keys, " "); got != c.keys {
+				t.Fatalf("pressed %q, want %q", got, c.keys)
+			}
+			for _, o := range term.d.Options {
+				if o.Kind == "" && o.Checked != want[o.Key] {
+					t.Fatalf("option %s checked %v", o.Key, o.Checked)
+				}
+			}
+			if c.text != "" && term.field().Text != c.text {
+				t.Fatalf("write-in text %q, want %q", term.field().Text, c.text)
+			}
+		})
+	}
+}

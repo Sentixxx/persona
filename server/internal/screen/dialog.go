@@ -55,6 +55,9 @@ const previewNote = "Notes: press n to add notes"
 // submitRE is the row under a multi-select question's options that sends them, maybe under the cursor.
 var submitRE = lazyre.New(`^\s*(❯)?\s*(Submit|Next)$`)
 
+// writeInFooterRE is Antigravity CLI's ask_question footer when its "Write-in..." input box ("Your answer:") is open.
+var writeInFooterRE = lazyre.New(`(?i)\benter\s+submit\b.*\besc\s+back\b`)
+
 // ParseDialog reads the dialog at the bottom of a plain screen, or nil when there is none.
 func ParseDialog(plain string) *Dialog {
 	lines := strings.Split(Plain(plain), "\n") // a colored read is the same dialog (#5538)
@@ -241,6 +244,9 @@ func numbered(lines []string) *Dialog {
 				}
 			}
 			t := strings.TrimSpace(l)
+			if strings.EqualFold(t, "your answer:") || writeInFooterRE.MatchString(l) {
+				break
+			}
 			if t == "" || isRule(t) || lead < r.indent-1 {
 				if len(detail) > 0 {
 					break
@@ -251,7 +257,7 @@ func numbered(lines []string) *Dialog {
 		}
 		o.Detail = joinWrapped(detail)
 		switch lower := strings.ToLower(o.Label); {
-		case strings.HasPrefix(lower, "type something"):
+		case strings.HasPrefix(lower, "type something"), strings.HasPrefix(lower, "write-in"):
 			o.Kind = KindTypeSomething
 		case strings.HasPrefix(lower, "chat about this"):
 			o.Kind = KindChat
@@ -259,8 +265,59 @@ func numbered(lines []string) *Dialog {
 		d.Options = append(d.Options, o)
 	}
 	typedOption(d)
+	agyWriteIn(d, lines, block[len(block)-1].i)
 	describe(d, lines, block[0].i)
 	return d
+}
+
+// agyWriteIn detects Antigravity CLI's open "Write-in..." input area ("Your answer:" above an "enter Submit · esc Back"
+// footer). While open, the text box already has focus: typing into the Write-in option needs no digit pre-key (only
+// clearing any existing draft), and picking any other option must press esc first to leave the input box.
+func agyWriteIn(d *Dialog, lines []string, lastOption int) {
+	fieldIdx := -1
+	for i := range d.Options {
+		if d.Options[i].Kind == KindTypeSomething && strings.HasPrefix(strings.ToLower(d.Options[i].Label), "write-in") {
+			fieldIdx = i
+			break
+		}
+	}
+	if fieldIdx < 0 {
+		return
+	}
+	promptIdx, footerIdx := -1, -1
+	for i := lastOption + 1; i < len(lines); i++ {
+		t := strings.TrimSpace(lines[i])
+		if promptIdx < 0 && strings.EqualFold(t, "your answer:") {
+			promptIdx = i
+			continue
+		}
+		if promptIdx >= 0 && writeInFooterRE.MatchString(lines[i]) {
+			footerIdx = i
+			break
+		}
+	}
+	if promptIdx < 0 || footerIdx < 0 {
+		return
+	}
+	d.WriteInOpen = true
+	var typed []string
+	for _, l := range lines[promptIdx+1 : footerIdx] {
+		if t := strings.TrimSpace(l); t != "" {
+			typed = append(typed, t)
+		}
+	}
+	d.Options[fieldIdx].Text = joinWrapped(typed)
+	for i := range d.Options {
+		if i == fieldIdx {
+			if d.Options[i].Text != "" {
+				d.Options[i].Keys = []string{"ctrl+e", "ctrl+u"}
+			} else {
+				d.Options[i].Keys = nil
+			}
+		} else {
+			d.Options[i].Keys = []string{"esc", d.Options[i].Key}
+		}
+	}
 }
 
 // typedOption: text typed into AskUserQuestion's free-text field shows in place of its "Type something" label (and

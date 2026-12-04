@@ -652,3 +652,126 @@ func TestAngleRowsWithoutNavigateFooterAreNotOptions(t *testing.T) {
 		}
 	}
 }
+
+const agySingleAskScreen = `Question
+────────────────────────────────────────────────────────────────────────────────────────────────────
+
+Question 1/1: Pick a fruit
+
+> 1. Apple
+  2. Banana
+  3. Write-in...
+
+  ↑/↓ Navigate · enter Select · esc Skip
+esc to cancel                                                     accept-edits · Example model · low`
+
+const agySingleAskWriteInOpenScreen = `Question
+────────────────────────────────────────────────────────────────────────────────────────────────────
+
+Question 1/1: Pick a fruit
+
+  1. Apple
+  2. Banana
+> 3. Write-in...
+
+  Your answer:
+
+
+
+
+  enter Submit · esc Back
+esc to cancel                                                     accept-edits · Example model · low`
+
+const agySingleAskWriteInTypedScreen = `Question
+────────────────────────────────────────────────────────────────────────────────────────────────────
+
+Question 1/1: Pick a fruit
+
+  1. Apple
+  2. Banana
+> 3. Write-in...
+
+  Your answer:
+  Mango
+
+
+
+  enter Submit · esc Back
+esc to cancel                                                     accept-edits · Example model · low`
+
+const agyMultiAskScreen = `Question
+────────────────────────────────────────────────────────────────────────────────────────────────────
+
+Question 1/1: Pick colors
+
+> 1. [ ] Red
+  2. [ ] Blue
+  3. Write-in...
+
+  ↑/↓ Navigate · space Toggle · enter Submit · esc Skip
+esc to cancel                                                     accept-edits · Example model · low`
+
+const agyMultiAskWriteInTypedScreen = `Question
+────────────────────────────────────────────────────────────────────────────────────────────────────
+
+Question 1/1: Pick colors
+
+  1. [x] Red
+  2. [ ] Blue
+> 3. Write-in...
+
+  Your answer:
+  Purple
+
+
+
+  enter Submit · esc Back
+esc to cancel                                                     accept-edits · Example model · low`
+
+func TestParseAgyAskQuestionWriteIn(t *testing.T) {
+	closed := ParseDialog(agySingleAskScreen)
+	if closed == nil || closed.Multi || closed.WriteInOpen || len(closed.Options) != 3 {
+		t.Fatalf("closed single-select: %+v", closed)
+	}
+	if closed.Question != "Question 1/1: Pick a fruit" || closed.Cursor != "1" {
+		t.Fatalf("closed header/cursor: %+v", closed)
+	}
+	if o := closed.Options[2]; o.Kind != KindTypeSomething || o.Label != "Write-in..." || !slices.Equal(o.Keys, []string{"3"}) || o.Detail != "" {
+		t.Fatalf("closed write-in option: %+v", o)
+	}
+
+	open := ParseDialog(agySingleAskWriteInOpenScreen)
+	if open == nil || !open.WriteInOpen || open.Rev != closed.Rev {
+		t.Fatalf("open write-in: %+v (want rev %s)", open, closed.Rev)
+	}
+	if o := open.Options[2]; o.Kind != KindTypeSomething || o.Text != "" || o.Keys != nil || o.Detail != "" {
+		t.Fatalf("open write-in option: %+v", o)
+	}
+	if !slices.Equal(open.Options[0].Keys, []string{"esc", "1"}) || !slices.Equal(open.Options[1].Keys, []string{"esc", "2"}) {
+		t.Fatalf("open non-write-in keys: %+v", open.Options)
+	}
+
+	typed := ParseDialog(agySingleAskWriteInTypedScreen)
+	if typed == nil || !typed.WriteInOpen || typed.Rev != closed.Rev {
+		t.Fatalf("typed write-in: %+v (want rev %s)", typed, closed.Rev)
+	}
+	if o := typed.Options[2]; o.Kind != KindTypeSomething || o.Text != "Mango" || !slices.Equal(o.Keys, []string{"ctrl+e", "ctrl+u"}) || o.Detail != "" {
+		t.Fatalf("typed write-in option: %+v", o)
+	}
+
+	multi := ParseDialog(agyMultiAskScreen)
+	if multi == nil || !multi.Multi || multi.Submit != "" || multi.WriteInOpen || len(multi.Options) != 3 {
+		t.Fatalf("multi-select: %+v", multi)
+	}
+	if o := multi.Options[2]; o.Kind != KindTypeSomething || o.Label != "Write-in..." {
+		t.Fatalf("multi write-in option: %+v", o)
+	}
+
+	multiTyped := ParseDialog(agyMultiAskWriteInTypedScreen)
+	if multiTyped == nil || !multiTyped.Multi || !multiTyped.WriteInOpen || multiTyped.Rev != multi.Rev {
+		t.Fatalf("multi typed write-in: %+v (want rev %s)", multiTyped, multi.Rev)
+	}
+	if !multiTyped.Options[0].Checked || multiTyped.Options[1].Checked || multiTyped.Options[2].Text != "Purple" {
+		t.Fatalf("multi typed options: %+v", multiTyped.Options)
+	}
+}

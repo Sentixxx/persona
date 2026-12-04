@@ -33,6 +33,9 @@ type multiMove struct {
 // nextMultiMove works out the next move from the dialog as it is now: want are the option keys to have checked, text
 // what the free-text field should hold (empty: unchecked). An error when the dialog is not one it can answer.
 func nextMultiMove(d *screen.Dialog, want map[string]bool, text string) (multiMove, error) {
+	if d.Submit == "" {
+		return nextDirectMultiMove(d, want, text)
+	}
 	var field *screen.Option
 	rows := []string{} // the cursor's rows top down: the options, the field, the Submit row
 	for i := range d.Options {
@@ -84,6 +87,60 @@ func nextMultiMove(d *screen.Dialog, want map[string]bool, text string) (multiMo
 	}
 	if d.Cursor != screen.CursorSubmit {
 		return multiMove{keys: []string{toward(at, len(rows)-1)}}, nil
+	}
+	return multiMove{submit: true}, nil
+}
+
+// nextDirectMultiMove answers a multi-select question without a separate Submit / Next row (Antigravity CLI's
+// ask_question): digits toggle check boxes from any plain option row, enter on a plain option row submits them, and
+// picking "Write-in..." (by its digit or enter when focused) opens the "Your answer:" box where typing text and
+// pressing enter submits both the checked boxes and the write-in answer.
+func nextDirectMultiMove(d *screen.Dialog, want map[string]bool, text string) (multiMove, error) {
+	if d.Cursor == "" {
+		return multiMove{}, fmt.Errorf("没在终端上找到光标")
+	}
+	var field *screen.Option
+	for i := range d.Options {
+		if d.Options[i].Kind == screen.KindTypeSomething {
+			field = &d.Options[i]
+			break
+		}
+	}
+	onField := field != nil && d.Cursor == field.Key
+	for _, o := range d.Options {
+		if o.Kind == "" && o.Checked != want[o.Key] {
+			if d.WriteInOpen {
+				return multiMove{keys: []string{"esc"}}, nil
+			}
+			if onField {
+				return multiMove{keys: []string{"up"}}, nil
+			}
+			return multiMove{keys: []string{o.Key}}, nil
+		}
+	}
+	if text != "" {
+		if field == nil {
+			return multiMove{}, fmt.Errorf("这道题没有可以自己填写的一项")
+		}
+		if !d.WriteInOpen {
+			if onField {
+				return multiMove{keys: []string{"enter"}}, nil
+			}
+			return multiMove{keys: []string{field.Key}}, nil
+		}
+		if field.Text == text {
+			return multiMove{submit: true}, nil
+		}
+		if field.Text != "" {
+			return multiMove{keys: []string{"ctrl+e", "ctrl+u"}}, nil
+		}
+		return multiMove{text: text, submit: true}, nil
+	}
+	if d.WriteInOpen {
+		return multiMove{keys: []string{"esc"}}, nil
+	}
+	if onField {
+		return multiMove{keys: []string{"up"}}, nil
 	}
 	return multiMove{submit: true}, nil
 }
@@ -150,6 +207,15 @@ func (n *Node) dialogMulti(ctx context.Context, id, rev string, want []string, t
 			return err
 		}
 		switch {
+		case m.text != "" && m.submit:
+			if err := n.sendText(ctx, pane, m.text); err != nil {
+				return err
+			}
+			time.Sleep(150 * time.Millisecond)
+			if err := n.sendKeys(ctx, pane, "enter"); err != nil {
+				return err
+			}
+			return n.submitReview(ctx, pane)
 		case m.submit:
 			if err := n.sendKeys(ctx, pane, "enter"); err != nil {
 				return err

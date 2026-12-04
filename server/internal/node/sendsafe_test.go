@@ -671,3 +671,37 @@ func TestCheckPaneReadsTheBoxDespiteCutAnswers(t *testing.T) {
 		t.Fatalf("the splice did not match the first time: reads %v", g.readLines)
 	}
 }
+
+func TestDialogKeysAgyWriteIn(t *testing.T) {
+	closed := "Question\n" + strings.Repeat("─", 40) + "\n\nQuestion 1/1: Pick a fruit\n\n> 1. Apple\n  2. Banana\n  3. Write-in...\n\n  ↑/↓ Navigate · enter Select · esc Skip\nesc to cancel"
+	openEmpty := "Question\n" + strings.Repeat("─", 40) + "\n\nQuestion 1/1: Pick a fruit\n\n  1. Apple\n  2. Banana\n> 3. Write-in...\n\n  Your answer:\n\n\n  enter Submit · esc Back\nesc to cancel"
+	openTyped := "Question\n" + strings.Repeat("─", 40) + "\n\nQuestion 1/1: Pick a fruit\n\n  1. Apple\n  2. Banana\n> 3. Write-in...\n\n  Your answer:\n  Old\n\n  enter Submit · esc Back\nesc to cancel"
+
+	f := &fakePane{screens: []string{closed}}
+	n := &Node{hosts: herdrHosts(f.serve(t)), agents: map[string]host.Agent{"s1": {PaneID: "w1:p1"}}}
+	ctx := context.Background()
+	rev := screenDialogRev(t, closed)
+
+	// Closed Write-in: pre_keys selects option 3 to open "Your answer:", then text + enter submits.
+	keys, pre, err := n.dialogKeys(ctx, "s1", rev, "3")
+	if err != nil || strings.Join(keys, ",") != "enter" || strings.Join(pre, ",") != "3" {
+		t.Fatalf("closed write-in: keys=%v pre=%v err=%v", keys, pre, err)
+	}
+	// Already open and empty on the terminal: same revision, no pre_keys needed so "3" is not typed into the box.
+	f.screens[0] = openEmpty
+	keys, pre, err = n.dialogKeys(ctx, "s1", rev, "3")
+	if err != nil || strings.Join(keys, ",") != "enter" || len(pre) != 0 {
+		t.Fatalf("open empty write-in: keys=%v pre=%v err=%v", keys, pre, err)
+	}
+	// Already open with stale draft: clears the draft before typing.
+	f.screens[0] = openTyped
+	keys, pre, err = n.dialogKeys(ctx, "s1", rev, "3")
+	if err != nil || strings.Join(keys, ",") != "enter" || strings.Join(pre, ",") != "ctrl+e,ctrl+u" {
+		t.Fatalf("open typed write-in: keys=%v pre=%v err=%v", keys, pre, err)
+	}
+	// Picking a normal option while Write-in is open exits Write-in first with esc.
+	keys, pre, err = n.dialogKeys(ctx, "s1", rev, "1")
+	if err != nil || strings.Join(keys, ",") != "esc,1" || len(pre) != 0 {
+		t.Fatalf("pick normal option while write-in open: keys=%v pre=%v err=%v", keys, pre, err)
+	}
+}

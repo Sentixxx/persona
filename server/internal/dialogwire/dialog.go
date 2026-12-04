@@ -50,6 +50,8 @@ type Dialog struct {
 	LegacyRev string `json:"-"`
 	// Cursor is where the dialog's ❯ is: an option's key, CursorSubmit on the Submit / Next row, "" when unseen.
 	Cursor string `json:"-"`
+	// WriteInOpen: the free-text option's separate input area ("Your answer:", Antigravity CLI's Write-in...) is open.
+	WriteInOpen bool `json:"-"`
 }
 
 // Step is a question of a multi-question dialog: its header, and whether it has an answer.
