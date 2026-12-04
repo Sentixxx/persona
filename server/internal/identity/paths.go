@@ -47,6 +47,11 @@ func defaultDataDir(home string) string {
 	return current
 }
 
+// DefaultDataDir returns the data directory selected when PERSONA_HOME is unset.
+func DefaultDataDir(home string) string {
+	return defaultDataDir(home)
+}
+
 func DataDir(home string) string {
 	if root := explicitRoot(home); root != "" {
 		return root

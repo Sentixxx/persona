@@ -228,6 +228,21 @@ func TestAgyHooksDefaultDirOmitsHomeFlag(t *testing.T) {
 	if cmd != "/bin/personad hook --agy Stop" {
 		t.Errorf("cmd = %q", cmd)
 	}
+	defaultDir := filepath.Join("/h", ".persona")
+	t.Setenv("PERSONA_HOME", filepath.Join("/h", ".persona-core"))
+	if got := agyHookCommand("/bin/personad", defaultDir, "/h", "PreInvocation"); got != "/bin/personad hook --agy PreInvocation" {
+		t.Errorf("default dir with PERSONA_HOME set: cmd = %q", got)
+	}
+}
+
+func TestAgyHooksCustomPersonaHomeIncludesHomeFlag(t *testing.T) {
+	customDir := filepath.Join("/h", ".persona-core")
+	t.Setenv("PERSONA_HOME", customDir)
+	got := agyHookCommand("/bin/personad", customDir, "/h", "PreInvocation")
+	want := "/bin/personad hook " + nodeclient.HomeFlag + " " + customDir + " --agy PreInvocation"
+	if got != want {
+		t.Errorf("custom PERSONA_HOME cmd = %q, want %q", got, want)
+	}
 }
 
 func TestEnsureAgyHooksOnlyWhenAgyIsHere(t *testing.T) {

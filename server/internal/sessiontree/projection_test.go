@@ -353,3 +353,82 @@ func TestProjectForestExcludesArchivedSessionsFromLiveScope(t *testing.T) {
 		t.Fatalf("unexpected ScopeAll tree ids: %+v", ids)
 	}
 }
+
+func TestProjectForestObservedSessionPrefersLiveTitleOverStalePersistedTitle(t *testing.T) {
+	now := time.Date(2026, 12, 4, 14, 30, 0, 0, time.UTC)
+	root := proto.SessionTreeNode{
+		MachineID: "local", SessionID: "pn_proj1",
+		RootMachineID: "local", RootSessionID: "pn_proj1",
+		Kind: proto.SessionTreeKindProject, State: proto.SessionTreeStateActive,
+		Title: "Core Project", Policy: sessiontree.DefaultRootPolicy(), UpdatedAt: now,
+	}
+
+	// PlanObservedSession must not persist a raw shell prompt title.
+	planned, err := sessiontree.PlanObservedSession(root, proto.Session{
+		MachineID: "local", SessionID: "agy-herdr-core-t1",
+		Title: "alice@devbox: /work/app", Cwd: "/work/app", UpdatedAt: now,
+	}, now)
+	if err != nil {
+		t.Fatalf("PlanObservedSession: %v", err)
+	}
+	if planned.Title != "" {
+		t.Fatalf("PlanObservedSession kept shell prompt title %q, want empty", planned.Title)
+	}
+
+	persisted := []proto.SessionTreeNode{
+		root,
+		{
+			MachineID: "local", SessionID: "agy-herdr-core-t2",
+			ParentMachineID: "local", ParentSessionID: "pn_proj1",
+			RootMachineID: "local", RootSessionID: "pn_proj1",
+			Depth: 1, Observed: true, Kind: proto.SessionTreeKindSession, State: proto.SessionTreeStateActive,
+			Title: "alice@devbox: /work/app", UpdatedAt: now,
+		},
+		{
+			MachineID: "local", SessionID: "agy-herdr-core-t3",
+			ParentMachineID: "local", ParentSessionID: "pn_proj1",
+			RootMachineID: "local", RootSessionID: "pn_proj1",
+			Depth: 1, Observed: true, Kind: proto.SessionTreeKindSession, State: proto.SessionTreeStateActive,
+			Title: "worktree-a", UpdatedAt: now,
+		},
+		{
+			MachineID: "local", SessionID: "agy-herdr-core-t4",
+			ParentMachineID: "local", ParentSessionID: "pn_proj1",
+			RootMachineID: "local", RootSessionID: "pn_proj1",
+			Depth: 1, Observed: true, Kind: proto.SessionTreeKindSession, State: proto.SessionTreeStateActive,
+			Title: "alice@devbox: /work/app", UpdatedAt: now,
+		},
+	}
+	live := []proto.Session{
+		{MachineID: "local", SessionID: "pn_proj1", Status: "idle", State: "idle", Title: "Runtime title", UpdatedAt: now},
+		{MachineID: "local", SessionID: "agy-herdr-core-t2", Status: "working", State: "working", Agent: "agy", Title: "Fix agy title projection", UpdatedAt: now},
+		{MachineID: "local", SessionID: "agy-herdr-core-t3", Status: "working", State: "working", Agent: "agy", Title: "Port assistant base", UpdatedAt: now},
+		{
+			MachineID: "local", SessionID: "agy-herdr-core-t4", Status: "working", State: "working", Agent: "agy",
+			Title: "alice@devbox: /work/app", SpaceKind: "herdr-core", TabID: "tab-4", SlotName: "5", UpdatedAt: now,
+		},
+	}
+
+	resp := sessiontree.ProjectForest(persisted, live, proto.SessionTreeQuery{Scope: sessiontree.ScopeLive})
+	if len(resp.Trees) != 1 {
+		t.Fatalf("expected 1 root tree, got %d", len(resp.Trees))
+	}
+	projTree := resp.Trees[0]
+	if projTree.Projection.Title != "Core Project" {
+		t.Fatalf("project node title = %q, want %q", projTree.Projection.Title, "Core Project")
+	}
+	got := map[string]string{}
+	for _, ch := range projTree.Children {
+		got[ch.Node.SessionID] = ch.Projection.Title
+	}
+	want := map[string]string{
+		"agy-herdr-core-t2": "Fix agy title projection",
+		"agy-herdr-core-t3": "Port assistant base",
+		"agy-herdr-core-t4": "5",
+	}
+	for id, wantTitle := range want {
+		if got[id] != wantTitle {
+			t.Errorf("%s title = %q, want %q", id, got[id], wantTitle)
+		}
+	}
+}

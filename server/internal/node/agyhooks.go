@@ -61,7 +61,7 @@ func (n *Node) agyInstalled() bool {
 // it is not the default (agy runs the hook with the terminal's environment, which has no PERSONA_HOME).
 func agyHookCommand(bin, dir, home, event string) string {
 	cmd := shellQuote(bin) + " hook "
-	if dir != "" && dir != identity.DataDir(home) {
+	if dir != "" && filepath.Clean(dir) != filepath.Clean(identity.DefaultDataDir(home)) {
 		cmd += nodeclient.HomeFlag + " " + shellQuote(dir) + " "
 	}
 	return cmd + nodeclient.AgyFlag + " " + event

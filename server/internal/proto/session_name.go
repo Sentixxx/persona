@@ -41,10 +41,15 @@ var shellPromptTitle = sync.OnceValue(func() *regexp.Regexp {
 	return regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]*@[A-Za-z0-9_][A-Za-z0-9_.-]*:(?:[ \t]+[^\r\n]+|[~/][^\r\n]*)$`)
 })
 
+// IsShellPromptTitle reports whether title is a default terminal shell prompt (e.g. "user@host: /path").
+func IsShellPromptTitle(title string) bool {
+	return shellPromptTitle().MatchString(strings.TrimSpace(title))
+}
+
 // DisplayTabName returns the primary tab name when preferred or the CLI title is empty or a shell prompt.
 func (s Session) DisplayTabName(preferTab bool) string {
 	title := strings.TrimSpace(s.Title)
-	if preferTab || title == "" || shellPromptTitle().MatchString(title) {
+	if preferTab || title == "" || IsShellPromptTitle(title) {
 		return s.HerdrTabName()
 	}
 	return ""

@@ -2,6 +2,7 @@ package sessiontree
 
 import (
 	"cmp"
+	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
@@ -15,8 +16,12 @@ func PlanObservedSession(parent proto.SessionTreeNode, row proto.Session, now ti
 	if err != nil {
 		return proto.SessionTreeNode{}, err
 	}
+	title := strings.TrimSpace(row.Title)
+	if proto.IsShellPromptTitle(title) {
+		title = ""
+	}
 	node, err := ValidateRoot(proto.SessionTreeRootRequest{
-		MachineID: row.MachineID, SessionID: row.SessionID, Title: row.Title, Repo: row.RepoRoot, Policy: &policy,
+		MachineID: row.MachineID, SessionID: row.SessionID, Title: title, Repo: row.RepoRoot, Policy: &policy,
 	}, now)
 	if err != nil {
 		return proto.SessionTreeNode{}, err

@@ -168,6 +168,44 @@ func liveSessionToTreeState(ls proto.Session) proto.SessionTreeState {
 	return proto.SessionTreeStateWaiting
 }
 
+func liveSessionTitle(ls *proto.Session) string {
+	if ls == nil {
+		return ""
+	}
+	if tab := ls.DisplayTabName(false); tab != "" {
+		return tab
+	}
+	title := strings.TrimSpace(ls.Title)
+	if proto.IsShellPromptTitle(title) {
+		return ""
+	}
+	return title
+}
+
+func projectNodeTitle(n proto.SessionTreeNode, ls *proto.Session) string {
+	nodeTitle := strings.TrimSpace(n.Title)
+	if n.Kind == proto.SessionTreeKindProject {
+		return cmp.Or(nodeTitle, liveSessionTitle(ls))
+	}
+	liveTitle := liveSessionTitle(ls)
+	if n.Observed {
+		if liveTitle != "" {
+			return liveTitle
+		}
+		if proto.IsShellPromptTitle(nodeTitle) {
+			return ""
+		}
+		return nodeTitle
+	}
+	if ls != nil && ls.TitleManual && liveTitle != "" {
+		return liveTitle
+	}
+	if nodeTitle != "" && !proto.IsShellPromptTitle(nodeTitle) {
+		return nodeTitle
+	}
+	return liveTitle
+}
+
 func liveSessionToTreeNode(ls proto.Session) proto.SessionTreeNode {
 	path := cmp.Or(strings.TrimSpace(ls.WorkspaceCwd), strings.TrimSpace(ls.Cwd))
 	wsMode := proto.WorkspaceModeSharedRO
@@ -178,7 +216,7 @@ func liveSessionToTreeNode(ls proto.Session) proto.SessionTreeNode {
 	if ts.IsZero() {
 		ts = ls.StateSince
 	}
-	title := strings.TrimSpace(ls.Title)
+	title := liveSessionTitle(&ls)
 	if title == "" {
 		title = cmp.Or(strings.TrimSpace(ls.AgentName), path, ls.SessionID)
 	}
@@ -638,10 +676,7 @@ func buildProjectedSubtree(mf mergedForest, target NodeKey) (proto.SessionTreeVi
 		effBucket := BucketForStatus(effStatus)
 		isLive := effBucket != proto.SessionBucketHistory
 
-		rawTitle := strings.TrimSpace(n.Title)
-		if rawTitle == "" && ls != nil {
-			rawTitle = strings.TrimSpace(ls.Title)
-		}
+		rawTitle := projectNodeTitle(n, ls)
 		title := CleanSingleLine(cmp.Or(rawTitle, n.SessionID), 110)
 
 		activity := ""
