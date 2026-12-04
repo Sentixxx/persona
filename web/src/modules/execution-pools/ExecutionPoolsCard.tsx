@@ -50,7 +50,14 @@ const inputCls =
 
 type AccessMode = "local" | "gateway" | "api";
 
+let routeKeySeq = 0;
+function nextRouteKey(): string {
+  routeKeySeq += 1;
+  return `r-${routeKeySeq}`;
+}
+
 interface RouteRow {
+  key: string;
   original?: ExecutionPoolCandidate;
   mode: AccessMode;
   runtime: string;
@@ -81,6 +88,7 @@ function routeFromCandidate(c: ExecutionPoolCandidate, kind: ExecutionPoolKind):
   const mode: AccessMode = kind === "api" ? "api" : isNative ? "local" : "gateway";
   const runtime = c.spec?.runtime || (isNative ? ch.slice("native:".length) : "");
   return {
+    key: nextRouteKey(),
     original: c,
     mode,
     runtime,
@@ -147,7 +155,9 @@ function candidateFromRoute(r: RouteRow, kind: ExecutionPoolKind): ExecutionPool
  *  other field takes `latest`, so a save does not put back what another device changed meanwhile. `clash` says a
  *  field both changed, differently (the routes are one field): the person's version is kept there, and they are told. */
 export function rebaseDraft(mine: PoolDraft, base: PoolDraft, latest: PoolDraft): { draft: PoolDraft; clash: boolean } {
-  const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+  const same = (a: unknown, b: unknown) =>
+    JSON.stringify(a, (k, v) => (k === "key" ? undefined : v)) ===
+    JSON.stringify(b, (k, v) => (k === "key" ? undefined : v));
   const next = { ...latest };
   let clash = false;
   for (const key of Object.keys(mine) as (keyof PoolDraft)[]) {
@@ -190,6 +200,7 @@ function emptyDraft(catalog: ExecutionCatalog | null): PoolDraft {
     machines: [],
     routes: [
       {
+        key: nextRouteKey(),
         mode: firstGateway ? "gateway" : "local",
         runtime: firstGateway ? "" : "claude",
         channel: firstGateway || "native:claude",
@@ -239,10 +250,16 @@ export function ExecutionPoolsCard({ onMissing, onConnections }: { onMissing?: (
   const [round, setRound] = useState(0);
   const [liveLocalModels, setLiveLocalModels] = useState<Record<string, LiveNativeModelsEntry>>({});
   const [liveGatewayModels, setLiveGatewayModels] = useState<Record<string, ChannelModel[]>>({});
-  const [fetchingRoute, setFetchingRoute] = useState<Record<number, boolean>>({});
-  const [fetchIssues, setFetchIssues] = useState<Record<number, PoolModelFetchIssue>>({});
-  const [routeMachineScope, setRouteMachineScope] = useState<Record<number, string>>({});
-  const [expandedCLIGateways, setExpandedCLIGateways] = useState<Record<number, boolean>>({});
+  const [fetchingRoute, setFetchingRoute] = useState<Record<string, boolean>>({});
+  const [fetchIssues, setFetchIssues] = useState<Record<string, PoolModelFetchIssue>>({});
+  const [routeMachineScope, setRouteMachineScope] = useState<Record<string, string>>({});
+  const [expandedCLIGateways, setExpandedCLIGateways] = useState<Record<string, boolean>>({});
+  const resetTransientRouteState = () => {
+    setFetchingRoute({});
+    setFetchIssues({});
+    setRouteMachineScope({});
+    setExpandedCLIGateways({});
+  };
   // The catalog revision the draft being edited started from: a save is checked against it, not against whatever
   // revision a later reload brought, so another device's change is never overwritten
   // silently. A conflict keeps the draft and moves it onto the revision the reload brings.
@@ -254,6 +271,7 @@ export function ExecutionPoolsCard({ onMissing, onConnections }: { onMissing?: (
     const d = draftFromPool(p);
     shown.current = d;
     setDraft(d);
+    resetTransientRouteState();
   };
 
   const reload = () => setRound((n) => n + 1);
@@ -369,11 +387,11 @@ export function ExecutionPoolsCard({ onMissing, onConnections }: { onMissing?: (
     }
   };
 
-  const handleFetchRouteModels = async (idx: number, row: RouteRow) => {
-    setFetchingRoute((prev) => ({ ...prev, [idx]: true }));
+  const handleFetchRouteModels = async (routeKey: string, row: RouteRow) => {
+    setFetchingRoute((prev) => ({ ...prev, [routeKey]: true }));
     setFetchIssues((prev) => {
       const next = { ...prev };
-      delete next[idx];
+      delete next[routeKey];
       return next;
     });
     try {
@@ -382,7 +400,7 @@ export function ExecutionPoolsCard({ onMissing, onConnections }: { onMissing?: (
         const explicitMachines = draft.memberMode === "explicit" ? draft.machines : undefined;
         const eligible = nativeMachinesForTool(catalog, machines, rt, explicitMachines);
         const scope =
-          routeMachineScope[idx] ||
+          routeMachineScope[routeKey] ||
           defaultPullMachineForTool(catalog, machines, rt, explicitMachines) ||
           ALL_MACHINES_SCOPE;
         const targets =
@@ -405,7 +423,7 @@ export function ExecutionPoolsCard({ onMissing, onConnections }: { onMissing?: (
         if (res.code === "models_empty" && res.models.length === 0 && res.gatewayModels.length === 0) {
           setFetchIssues((prev) => ({
             ...prev,
-            [idx]: { kind: "native_auth_or_empty", detail: res.reason || res.code || "" },
+            [routeKey]: { kind: "native_auth_or_empty", detail: res.reason || res.code || "" },
           }));
         }
       } else if (row.channel.trim()) {
@@ -414,9 +432,9 @@ export function ExecutionPoolsCard({ onMissing, onConnections }: { onMissing?: (
         setLiveGatewayModels((prev) => ({ ...prev, [ch]: models }));
       }
     } catch (e) {
-      setFetchIssues((prev) => ({ ...prev, [idx]: classifyPoolModelFetchError(e) }));
+      setFetchIssues((prev) => ({ ...prev, [routeKey]: classifyPoolModelFetchError(e) }));
     } finally {
-      setFetchingRoute((prev) => ({ ...prev, [idx]: false }));
+      setFetchingRoute((prev) => ({ ...prev, [routeKey]: false }));
     }
   };
 
@@ -558,6 +576,7 @@ export function ExecutionPoolsCard({ onMissing, onConnections }: { onMissing?: (
                   onClick={() => {
                     setSelectedID(null);
                     setDraft(emptyDraft(catalog));
+                    resetTransientRouteState();
                     setDirty(true);
                     setResolveResult(null);
                   }}
@@ -650,13 +669,14 @@ export function ExecutionPoolsCard({ onMissing, onConnections }: { onMissing?: (
                   {/* Ordered Candidates (supports hybrid local login + gateway + runtime-optional) */}
                   <div className="flex flex-col gap-2">
                     {draft.routes.map((row, idx) => {
+                      const routeKey = row.key;
                       const explicitMachines = draft.memberMode === "explicit" ? draft.machines : undefined;
                       const nativeMachines =
                         draft.kind === "node" && row.mode === "local"
                           ? nativeMachinesForTool(catalog, machines, row.runtime || "claude", explicitMachines)
                           : [];
                       const activeScope =
-                        routeMachineScope[idx] ||
+                        routeMachineScope[routeKey] ||
                         (nativeMachines.length > 0
                           ? defaultPullMachineForTool(catalog, machines, row.runtime || "claude", explicitMachines)
                           : ALL_MACHINES_SCOPE);
@@ -672,13 +692,13 @@ export function ExecutionPoolsCard({ onMissing, onConnections }: { onMissing?: (
                         ...routeCatalog.gatewayOptions,
                       ]);
                       const effortOptions = effortsForRoute(row.model, routeCatalog.options, row.runtime);
-                      const isFetching = Boolean(fetchingRoute[idx]);
-                      const issue = fetchIssues[idx];
+                      const isFetching = Boolean(fetchingRoute[routeKey]);
+                      const issue = fetchIssues[routeKey];
                       const canFetch =
                         (draft.kind === "node" && row.mode === "local") || Boolean(row.channel.trim());
 
                       return (
-                        <div key={idx} className="flex flex-col gap-2 rounded-control bg-inset p-2.5 shadow-hairline">
+                        <div key={routeKey} className="flex flex-col gap-2 rounded-control bg-inset p-2.5 shadow-hairline">
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <div className="flex items-center gap-1.5">
                               <span className="font-mono text-submeta text-ink-3">#{idx + 1}</span>
@@ -724,7 +744,27 @@ export function ExecutionPoolsCard({ onMissing, onConnections }: { onMissing?: (
                                 size="sm"
                                 tone="quiet"
                                 onClick={() => {
-                                  setDraft({ ...draft, routes: draft.routes.filter((_, i) => i !== idx) });
+                                  setDraft({ ...draft, routes: draft.routes.filter((r) => r.key !== routeKey) });
+                                  setFetchingRoute((prev) => {
+                                    const next = { ...prev };
+                                    delete next[routeKey];
+                                    return next;
+                                  });
+                                  setFetchIssues((prev) => {
+                                    const next = { ...prev };
+                                    delete next[routeKey];
+                                    return next;
+                                  });
+                                  setRouteMachineScope((prev) => {
+                                    const next = { ...prev };
+                                    delete next[routeKey];
+                                    return next;
+                                  });
+                                  setExpandedCLIGateways((prev) => {
+                                    const next = { ...prev };
+                                    delete next[routeKey];
+                                    return next;
+                                  });
                                   setDirty(true);
                                 }}
                               >
@@ -823,7 +863,7 @@ export function ExecutionPoolsCard({ onMissing, onConnections }: { onMissing?: (
                                 className={`${inputCls} !h-8 !w-auto max-w-[200px]`}
                                 value={activeScope}
                                 onChange={(e) =>
-                                  setRouteMachineScope((prev) => ({ ...prev, [idx]: e.target.value }))
+                                  setRouteMachineScope((prev) => ({ ...prev, [routeKey]: e.target.value }))
                                 }
                               >
                                 {nativeMachines.map((m) => (
@@ -844,7 +884,7 @@ export function ExecutionPoolsCard({ onMissing, onConnections }: { onMissing?: (
                                 size="sm"
                                 tone="quiet"
                                 disabled={isFetching}
-                                onClick={() => void handleFetchRouteModels(idx, row)}
+                                onClick={() => void handleFetchRouteModels(routeKey, row)}
                               >
                                 {isFetching
                                   ? t("execution-pools.pool_fetching_models")
@@ -888,15 +928,15 @@ export function ExecutionPoolsCard({ onMissing, onConnections }: { onMissing?: (
                                 type="button"
                                 className="self-start text-submeta text-ink-3 hover:text-ink"
                                 onClick={() =>
-                                  setExpandedCLIGateways((prev) => ({ ...prev, [idx]: !prev[idx] }))
+                                  setExpandedCLIGateways((prev) => ({ ...prev, [routeKey]: !prev[routeKey] }))
                                 }
                               >
-                                {expandedCLIGateways[idx] ? "▾ " : "▸ "}
+                                {expandedCLIGateways[routeKey] ? "▾ " : "▸ "}
                                 {t("execution-pools.pool_cli_gateway_aliases", {
                                   count: routeCatalog.gatewayOptions.length,
                                 })}
                               </button>
-                              {expandedCLIGateways[idx] && (
+                              {expandedCLIGateways[routeKey] && (
                                 <div className="flex flex-wrap gap-1">
                                   {routeCatalog.gatewayOptions.map((opt) =>
                                     renderModelChip(idx, row, opt, selectedOpt?.id),
@@ -920,6 +960,7 @@ export function ExecutionPoolsCard({ onMissing, onConnections }: { onMissing?: (
                               routes: [
                                 ...draft.routes,
                                 {
+                                  key: nextRouteKey(),
                                   mode: gatewayChannels.length ? "gateway" : "local",
                                   runtime: gatewayChannels.length ? "" : "codex",
                                   channel: gatewayChannels[0]?.name || "native:codex",

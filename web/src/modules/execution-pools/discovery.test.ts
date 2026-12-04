@@ -128,21 +128,28 @@ describe("execution-pools discovery helpers", () => {
     expect(allScope.models).toEqual(["cached-model"]);
   });
 
-  it("picks local machine by default for native pull when online", () => {
+  it("picks the hub-local machine by kind by default for native pull when online", () => {
     const execCatalog = {
       runtimes: [],
       channels: [],
       machines: [
         { machine: "m2", name: "Remote Box", online: true, channels: ["native:claude"] },
-        { machine: "local", name: "This Mac", online: true, channels: ["native:claude"] },
+        { machine: "hub-mac", name: "This Mac", online: true, channels: ["native:claude"] },
         { machine: "m3", name: "Offline Box", online: false, channels: ["native:claude"] },
       ],
       aliases: [],
     } as unknown as ExecutionCatalog;
 
-    const opts = nativeMachinesForTool(execCatalog, [], "claude");
-    expect(opts.map((m) => m.id)).toEqual(["m2", "local"]);
-    expect(defaultPullMachineForTool(execCatalog, [], "claude")).toBe("local");
+    const storeMachines = [
+      { id: "m2", name: "Remote Box", online: true, kind: "remote" },
+      { id: "hub-mac", name: "This Mac", online: true, kind: "local" },
+      { id: "m3", name: "Offline Box", online: false, kind: "remote" },
+    ];
+
+    const opts = nativeMachinesForTool(execCatalog, storeMachines, "claude");
+    expect(opts.map((m) => m.id)).toEqual(["m2", "hub-mac"]);
+    expect(opts.find((m) => m.id === "hub-mac")?.kind).toBe("local");
+    expect(defaultPullMachineForTool(execCatalog, storeMachines, "claude")).toBe("hub-mac");
   });
 
   it("classifies quota, offline, auth, and gateway fetch errors", () => {

@@ -22,12 +22,13 @@ export interface NativeMachineOption {
   id: string;
   name: string;
   online: boolean;
+  kind?: string;
 }
 
 /** Returns online machines eligible for pulling a native runtime's local sign-in model catalog. */
 export function nativeMachinesForTool(
   execCatalog: ExecutionCatalog | null,
-  machines: ReadonlyArray<{ id: string; name?: string; online?: boolean }>,
+  machines: ReadonlyArray<{ id: string; name?: string; online?: boolean; kind?: string }>,
   runtime: string,
   explicitMachines?: readonly string[],
 ): NativeMachineOption[] {
@@ -36,16 +37,18 @@ export function nativeMachinesForTool(
   const catalogById = new Map((execCatalog?.machines ?? []).map((m) => [m.machine, m]));
   const nameById = new Map<string, string>();
   const onlineById = new Map<string, boolean>();
+  const kindById = new Map<string, string>();
   const order: string[] = [];
 
-  const register = (id: string, name?: string, online?: boolean) => {
+  const register = (id: string, name?: string, online?: boolean, kind?: string) => {
     if (!id || (allow && !allow.has(id))) return;
     if (!order.includes(id)) order.push(id);
     if (name && !nameById.has(id)) nameById.set(id, name);
     if (online !== undefined) onlineById.set(id, online);
+    if (kind && !kindById.has(id)) kindById.set(id, kind);
   };
 
-  for (const m of machines) register(m.id, m.name || m.id, Boolean(m.online));
+  for (const m of machines) register(m.id, m.name || m.id, Boolean(m.online), m.kind);
   for (const m of execCatalog?.machines ?? []) {
     register(m.machine, m.name || m.machine, onlineById.get(m.machine) ?? m.online);
   }
@@ -55,19 +58,24 @@ export function nativeMachinesForTool(
     ? onlineAll.filter((id) => catalogById.get(id)?.channels?.includes(nativeCh))
     : onlineAll;
   const picked = withNative.length > 0 ? withNative : onlineAll;
-  return picked.map((id) => ({ id, name: nameById.get(id) || id, online: Boolean(onlineById.get(id)) }));
+  return picked.map((id) => ({
+    id,
+    name: nameById.get(id) || id,
+    online: Boolean(onlineById.get(id)),
+    kind: kindById.get(id),
+  }));
 }
 
-/** Default single machine to pull local sign-in models from ("local" preferred when eligible, else first online). */
+/** Default single machine to pull local sign-in models from (hub-local kind preferred when eligible, else first online). */
 export function defaultPullMachineForTool(
   execCatalog: ExecutionCatalog | null,
-  machines: ReadonlyArray<{ id: string; name?: string; online?: boolean }>,
+  machines: ReadonlyArray<{ id: string; name?: string; online?: boolean; kind?: string }>,
   runtime: string,
   explicitMachines?: readonly string[],
 ): string {
   const opts = nativeMachinesForTool(execCatalog, machines, runtime, explicitMachines);
   if (opts.length === 0) return "";
-  const local = opts.find((m) => m.id === "local");
+  const local = opts.find((m) => m.kind === "local" || m.id === "local");
   return local ? local.id : opts[0]!.id;
 }
 
