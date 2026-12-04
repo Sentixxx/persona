@@ -44,7 +44,10 @@ working directory. Unsorted offers the same editor when a General Master is conf
   computers. With no computer set and no conversation yet, the pool picks where it starts; with no pool, the
   Assistant's computer.
 - **Working directory.** Defaults to the first enabled rule's concrete folder for that computer, then the computer's
-  home.
+  home. The manager has the Assistant's tools there as well: the computer records that it started the conversation as
+  an Assistant conversation (its start identity, or for an agent runtime such as Antigravity, the Assistant start),
+  and keeps that record across restarts. The folder grants nothing, so another session in the same folder stays an
+  ordinary agent session, and a session in a user's terminal is never the Assistant.
 
 The project's default execution pool applies to the project's tasks and worker sessions, not to its manager.
 Placement changes take effect at the leader's next start. If a different computer, working directory, or agent

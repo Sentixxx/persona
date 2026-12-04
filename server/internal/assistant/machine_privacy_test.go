@@ -293,3 +293,38 @@ func TestLeaderConversationUsesAssistantToolsOutsideTheAssistantDir(t *testing.T
 		t.Fatal("the leader's session id on another computer was authorized")
 	}
 }
+
+// The node says a leader conversation outside the assistant dir is the assistant's (its start record, not its cwd):
+// the hub lists it the assistant's tools, the ones it needs for the cards routed to it among them. An ordinary session
+// in the same folder whose server claims the same is listed an agent's tools only.
+func TestLeaderConversationListsAssistantToolsOutsideTheAssistantDir(t *testing.T) {
+	f := &privacyHub{fakeHub: newFakeHub().withMachine()}
+	f.hello.Assistant.Machines = []string{"server"}
+	d := newFleetDevs()
+	d.add("server", "server")
+	s := New(Options{ID: "m-0a1b2c3d", Hub: f, Devices: d, Logf: t.Logf})
+	s.SetExtensions(&privacyExt{})
+	ctx := context.Background()
+	d.setSessions("server", []proto.Session{
+		{SessionID: "agy-lead", Cwd: "/home/u"},
+		{SessionID: "agy-plain", Cwd: "/home/u"},
+	})
+	setSettings(t, s, func(v *Settings) { v.MachineID, v.Leaders = "server", []string{"lead-direction"} })
+	s.directions.mu.Lock()
+	s.directionsLocked(ctx)
+	s.directions.m["lead-direction"] = &direction{MachineID: "server", SessionID: "agy-lead", By: directionByUser}
+	s.directions.mu.Unlock()
+	assistantOnly := []string{"interaction_answer", "agent_read", "todo_list"}
+	tools := s.sessionMCPTools(ctx, "server", "agy-lead", true, false)
+	for _, name := range assistantOnly {
+		if !toolListed(tools, name) {
+			t.Errorf("leader conversation outside the assistant dir: %s not listed", name)
+		}
+	}
+	tools = s.sessionMCPTools(ctx, "server", "agy-plain", true, false)
+	for _, name := range assistantOnly {
+		if toolListed(tools, name) {
+			t.Errorf("ordinary session in the leader's folder: %s listed", name)
+		}
+	}
+}
