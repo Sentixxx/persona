@@ -44,9 +44,9 @@ import { planProgress, workLineStyle } from "../../lib/work-groups";
 import { echoed, taggedSeen } from "../../lib/echo";
 import { AGENT_MESSAGE_HOLD_FEATURE, assertDelivered, isKept, keptBubble, showKept, shownUndelivered, type KeptReply } from "../../lib/undelivered";
 import { lazyPage } from "../../lib/lazy-page";
-import { acceptOutgoing, forgetOutgoing, inSendOrder, keepFailed, keepOutgoing, noteWritten, outboxKey, placeFailed, registerOutboxRecheck, relayNotice, restoreOutbox, retryOutbox, SENT_GRACE_MS, settleOutbox, type DeliveryReply } from "../../lib/outbox";
+import { acceptOutgoing, discardOutbox, forgetOutgoing, inSendOrder, keepFailed, keepOutgoing, noteWritten, outboxKey, placeFailed, registerOutboxRecheck, relayNotice, restoreOutbox, retryOutbox, SENT_GRACE_MS, settleOutbox, type DeliveryReply } from "../../lib/outbox";
 import { apiOp } from "../../lib/ops";
-import { beginMessageSend, observeMessageItems, settleMessageEcho, useMessageFeedback } from "../../lib/message-send";
+import { beginMessageSend, markMessageQueued, observeMessageItems, resumeMessageHandoff, settleMessageEcho, useMessageFeedback } from "../../lib/message-send";
 import { conversationKey, pickedLauncher, pickedModel, usePickedLauncher } from "../../lib/assistant-chat";
 import { clearStagedConversationSwitch, stagedConversationSwitch } from "../../lib/staged-switch";
 import { splitSkillDraft } from "../../lib/skill-mentions";
@@ -136,6 +136,7 @@ import { isUltracodeQueued, ultracodeQueueDone } from "../../lib/ultracode";
 import { ChatActionsContext, liveValue, type ChatActions } from "./chat-actions";
 import { preloadQueuePanel, QueueStrip } from "./QueueStrip";
 import type { QueueCandidate, QueueSnapshot } from "./queue-entries";
+import { acceptQueuedIds, ownQueuedSlice, partitionPendingForRender, promoteDequeuedToHandoff, removeWithdrawnQueuedIds, setQueuedRemoving } from "./queue-handoff";
 import type { LoadOutcome } from "./ChatSearch";
 import { forgetReveals, undoReveals } from "./search-reveal";
 import { openForward, peekJump, takeJump, type ForwardChat, type ForwardPick } from "../../lib/forward";
@@ -295,6 +296,12 @@ interface Pending extends QueueCandidate {
   queueing?: boolean;
   /** A native queue receipt remains pending even while the runtime is idle or blocked. */
   queued?: boolean;
+  /** Confirmed in Session.queued; kept until dequeued, withdrawn, or echoed. */
+  queueAccepted?: boolean;
+  /** Explicit user Delete/Pull-back in flight for this queued row. */
+  removing?: boolean;
+  /** Dequeued from Session.queued before transcript echo arrived. */
+  handoff?: boolean;
 }
 
 function queuesWhileWorking(row?: Session): boolean {
@@ -570,6 +577,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const [sendFailure, setSendFailure] = useState<{ chat: string; failure: CodedFailure; entry: string } | null>(null);
   // the main conversation's setup gate, for deliver (defined before the gate is)
   const blockedRef = useRef<ReadinessGate["blocked"]>(undefined);
+  const backgroundEndedRef = useRef(false);
   const [pending, setPending] = useState<Pending[]>(() => {
     const launch = Object.values(getState().launches).find((l) => l.phase === "ready" && l.machineId === mid && l.session?.session_id === sid);
     const out = launch?.outgoing;
@@ -578,6 +586,8 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     const at = launch.handoffAt ?? Date.now();
     return [{ id, raw: out.text, images: out.images, before: [], at, acceptedAt: at, msg: { id: `pending:${id}`, ...parseUserText(out.text), images: out.images.map((image, i) => ({ id: `pending:${id}#${i}`, seq: 0, role: "user", kind: "image", image })) } }];
   });
+  const pendingRef = useRef(pending);
+  pendingRef.current = pending;
   const [draftRefusal, setDraftRefusal] = useState<{ id: string; draft: string; clearable?: string } | null>(null);
   // what other pages sent here ("Ask Persona", "Hand to AI"…): shown like this page's own sending bubbles (lib/outbox.ts)
   const outbox = useStore((s) => s.outbox[outboxKey(mid, sid)] ?? []);
@@ -595,27 +605,47 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     return true;
   }, []);
   const queuedAccepted = useCallback((ids: string[]) => {
+    const key = outboxKey(mid, sid);
+    const now = Date.now();
     for (const id of ids) {
-      forgetOutgoing(outboxKey(mid, sid), id);
+      acceptOutgoing(key, id, now);
+      markMessageQueued(mid, sid, id);
+    }
+    setPending((ps) => acceptQueuedIds(ps, ids));
+  }, [mid, sid]);
+  const queuedRemoving = useCallback((id: string, active: boolean) => {
+    setPending((ps) => setQueuedRemoving(ps, id, active));
+  }, []);
+  const queuedRemoved = useCallback((ids: string[]) => {
+    const key = outboxKey(mid, sid);
+    for (const id of ids) {
+      discardOutbox(mid, sid, id);
+      forgetOutgoing(key, id);
       settleMessageEcho(mid, sid, id, true);
     }
-    setPending((ps) => ps.filter((p) => !ids.includes(p.id)));
+    setPending((ps) => removeWithdrawnQueuedIds(ps, ids));
   }, [mid, sid]);
-  const optimisticQueue = useMemo(() => pending.filter((p) =>
-    p.queueing && !p.waits && (p.posting || state === "working" || p.queued)), [pending, state]);
-  const inQueue = useMemo(() => optimisticQueue.length ? new Set(optimisticQueue.map((p) => p.id)) : undefined, [optimisticQueue]);
-  const shownPending = inQueue ? pending.filter((p) => !inQueue.has(p.id)) : pending;
-  const sendFeedback = useMessageFeedback(mid, sid, undefined, inQueue);
+  const ownQueued = useMemo(() => ownQueuedSlice(session), [session]);
+  const { optimisticQueue, shownPending, inQueueIds: inQueue } = useMemo(
+    () => partitionPendingForRender(pending, ownQueued, state),
+    [pending, ownQueued, state],
+  );
+  const feedbackExclude = inQueue.size ? inQueue : undefined;
+  const sendFeedback = useMessageFeedback(mid, sid, undefined, feedbackExclude);
   const queueMemory = useRef<QueueSnapshot>(undefined);
   const hasQueue = Boolean(session?.queued?.length || optimisticQueue.length);
   useLayoutEffect(() => {
     if (!hasQueue) queueMemory.current = undefined;
   }, [hasQueue]);
   const visibleOutbox = useMemo(() => dedupeQueuedOutbox(outbox, session?.queued), [outbox, session?.queued]);
-  const queueCandidates = useMemo(() => [
-    ...pending,
-    ...outbox.filter((e) => e.state !== "failed").map((e) => ({ id: e.id, raw: e.text, images: e.images, before: [] as string[] })),
-  ], [pending, outbox]);
+  const queueCandidates = useMemo(() => {
+    const localIds = new Set(pending.map((entry) => entry.id));
+    return [
+      ...pending.filter((p) => !p.handoff && !p.removing),
+      ...outbox.filter((e) => e.state !== "failed" && !localIds.has(e.id))
+        .map((e) => ({ id: e.id, raw: e.text, images: e.images, before: [] as string[] })),
+    ];
+  }, [pending, outbox]);
   // the owner's messages the assistant keeps after they could not go in, from the row: on every device (#10194)
   // (not one this page still draws as sending: the row can come before the send's answer)
   const keptUndelivered = shownUndelivered(session, live.items, pending.map((p) => p.id));
@@ -960,7 +990,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     const drop = new Set([...shown].map((p) => p.id));
     const now = Date.now();
     for (const p of pending) {
-      if (drop.has(p.id) || (!p.queued && !p.waits && !p.posting && state !== "working" && now - (p.acceptedAt ?? p.at) >= SENT_GRACE_MS)) {
+      if (drop.has(p.id) || (!p.queued && !p.queueAccepted && !p.waits && !p.posting && state !== "working" && now - (p.acceptedAt ?? p.at) >= SENT_GRACE_MS)) {
         forgetOutgoing(outboxKey(mid, sid), p.id);
         if (drop.has(p.id)) settleMessageEcho(mid, sid, p.id);
       }
@@ -969,7 +999,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
       // a sent one waits for its copy while the agent works and SENT_GRACE_MS after, as the outbox and the apps do: the
       // transcript can write it late (a long context compacted first, #1119); one held back for an ultracode change
       // waits as long as the turn does
-      return ps.filter((p) => !drop.has(p.id) && (p.queued || p.waits || p.posting || state === "working" || now - (p.acceptedAt ?? p.at) < SENT_GRACE_MS));
+      return ps.filter((p) => !drop.has(p.id) && (p.queued || p.queueAccepted || p.waits || p.posting || state === "working" || now - (p.acceptedAt ?? p.at) < SENT_GRACE_MS));
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [segs, live.firstRead, refusedNoRow]);
@@ -977,7 +1007,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   // A quiet transcript must not leave accepted bubbles forever. Reloads use the same stored deadline; local
   // composer bubbles retain their existing grace while the agent works. Never expire a POST still in flight.
   useEffect(() => {
-    const expiring = state === "working" ? [] : pending.filter((p) => !p.queued && !p.posting && !p.waits);
+    const expiring = state === "working" ? [] : pending.filter((p) => !p.queued && !p.queueAccepted && !p.posting && !p.waits);
     const deadlines = [...expiring, ...outbox.filter((e) => e.state === "sent")].map((e) => (e.acceptedAt ?? e.at) + SENT_GRACE_MS);
     if (!deadlines.length) return;
     const timer = setTimeout(() => {
@@ -1128,6 +1158,19 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     }
   }, [captureReadingAnchor]);
   const lastTop = useRef(0);
+  useLayoutEffect(() => {
+    const now = Date.now();
+    const { promotedIds } = promoteDequeuedToHandoff(pending, ownQueued, now);
+    if (!promotedIds.length) return;
+    setPending((ps) => promoteDequeuedToHandoff(ps, ownQueued, now).nextPending);
+    const key = outboxKey(mid, sid);
+    for (const id of promotedIds) {
+      const entry = pending.find((p) => p.id === id);
+      acceptOutgoing(key, id, now);
+      resumeMessageHandoff(mid, sid, id, entry?.raw);
+    }
+    if (atEnd.current) follow(true);
+  }, [pending, ownQueued, mid, sid, follow]);
   const dragging = useRef(false);
   const firstLiveSeq = earlier.liveItems[0]?.seq ?? Infinity;
   const hasStretches = Boolean(earlier.host);
@@ -1562,7 +1605,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
         recent.set(id, { text: out.text, images: out.images.map((img) => ({ mime: img.mime, data: img.data })) });
       }
       const flight = beginMessageSend(mid, sid, id, out.text);
-      const queueing = queuesWhileWorking(row) && !out.sendNow && !out.edit && !meta?.afterRewind &&
+      const queueing = !backgroundEndedRef.current && queuesWhileWorking(row) && !out.sendNow && !out.edit && !meta?.afterRewind &&
         (out.images.length > 0 || !/^\/(compact|exit|quit)$/.test(out.text.trim()));
       const p: Pending = { id, raw: out.text, images: out.images, at: Date.now(), posting: true, queueing,
         msg: { id: `pending:${id}`, ...parseUserText(out.text), images: out.images.map((image, i) => ({ id: `pending:${id}#${i}`, seq: 0, role: "user", kind: "image", image })) } };
@@ -1637,10 +1680,20 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
           showKept(mid, sid, reply?.undelivered);
           return true;
         }
-        flight.finish("delivered");
+        flight.finish(reply?.queued ? "queued" : "delivered");
         const acceptedAt = Date.now();
         acceptOutgoing(key, id, acceptedAt);
-        setPending((ps) => ps.map((x) => (x.id === id ? { ...x, posting: false, acceptedAt, queueing: reply?.queued ?? x.queueing, queued: reply?.queued } : x)));
+        setPending((ps) => ps.map((x) => {
+          if (x.id !== id) return x;
+          if (x.handoff) return { ...x, posting: false, acceptedAt };
+          return {
+            ...x,
+            posting: false,
+            acceptedAt,
+            queueing: x.queueAccepted ? true : (reply?.queued ?? x.queueing),
+            queued: reply?.queued,
+          };
+        }));
         // a terminal Agent waiting on a question at the computer reads it only after that is answered (#5890)
         if (reply?.waits_on_computer) toast(t("lib-outbox.waits_on_computer"), "info");
         // your own message went through a Claude's inbox although Persona's plugin is there: it may not count as approval
@@ -1654,6 +1707,11 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
         }
         return true;
       } catch (e) {
+        if (flight.current() && !flight.echoed() && flight.accepted()) {
+          flight.finish("queued");
+          setPending((ps) => ps.map((x) => (x.id === id ? { ...x, posting: false } : x)));
+          return true;
+        }
         if (!flight.current() || flight.echoed()) return true;
         flight.finish("failed");
         // An ultracode change waits for the turn (docs/protocol/protocol.md "Claude Code ultracode"): the node holds messages back
@@ -1850,16 +1908,20 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     stopInFlight.current = true;
     setStopping(true);
     const waited = awaitingNow.current;
+    const cancelledQueuedIds = pendingRef.current.filter((p) => p.queueAccepted).map((p) => p.id);
+    for (const qid of cancelledQueuedIds) queuedRemoving(qid, true);
     try {
       await interruptAgent(mid, sid);
+      if (cancelledQueuedIds.length) queuedRemoved(cancelledQueuedIds);
       toast(t("chat-chatview.interrupted"));
       if (waited) setStoppedInput({ chat: `${mid}/${sid}`, id: waited });
       stopTimer.current = window.setTimeout(stopDone, STOP_SETTLE_MS);
     } catch (e) {
+      for (const qid of cancelledQueuedIds) queuedRemoving(qid, false);
       toast(t("chat-chatview.interrupt_failed", { error: errorText(e) }), "error");
       stopDone();
     }
-  }, [mid, sid, stopDone]);
+  }, [mid, sid, queuedRemoving, queuedRemoved, stopDone]);
   // The chat slots modules fill (core/ChatSlots.tsx, core/module-host.ts ChatSlotComponents): what the page hands them.
   const canSendHere = !offlineLine && sessionCan(session, "send");
   const slotPage = useMemo<ChatPageProps>(
@@ -1888,6 +1950,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const backgroundEnded =
     backgroundOnly ||
     Boolean(!streaming && outgoing === 0 && !awaiting && session && (session.background_working || session.background_waiting || viewOf(session).reason?.kind === "background"));
+  backgroundEndedRef.current = backgroundEnded;
   const foregroundWorking = (state === "working" && !backgroundEnded) || awaiting;
   const canStopForeground = !backgroundEnded && sessionCan(session, "interrupt");
 
@@ -2715,11 +2778,13 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   }, [lines]);
   const waitingPending = shownPending.some((p) => p.waits);
   const postingPending = shownPending.some((p) => p.posting);
-  const acceptedPending = !postingPending && shownPending.length > 0 && state !== "working" && !liveSeg;
+  const prePromoteHandoff = shownPending.some((p) => p.queueAccepted && !p.handoff);
+  const handoffPending = prePromoteHandoff || shownPending.some((p) => p.handoff);
+  const acceptedPending = !postingPending && shownPending.length > 0 && (state !== "working" || handoffPending) && !liveSeg;
   const feedbackOwnedByLive = Boolean(liveSeg);
   const sendFeedbackShown = sendFeedback === "unknown" ? sendFeedback : feedbackOwnedByLive ? "" : sendFeedback;
   const hasFeedback = Boolean(
-    (!feedbackOwnedByLive && waitingPending) ||
+    (!feedbackOwnedByLive && (waitingPending || prePromoteHandoff)) ||
     (sendFeedback !== undefined ? Boolean(sendFeedbackShown) : (!feedbackOwnedByLive && (postingPending || acceptedPending || outbox.some((e) => e.state === "sending") || (starting && outgoing > 0)))),
   );
   const isAssistantMode = Boolean(assistant || session?.assistant);
@@ -2727,7 +2792,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const loadingChat = tr.loading && !tr.items.length && !opening && !hasFeedback;
   const processing = !hasFeedback && !loadingChat && isAssistantMode && state === "working" && !backgroundOnly &&
     !liveSeg && (tr.loading || (opening && !tr.streaming) || outgoing > 0);
-  const feedbackProcessing = sendFeedbackShown === "processing" || processing || (sendFeedback === undefined && acceptedPending);
+  const feedbackProcessing = sendFeedbackShown === "processing" || processing || ((sendFeedback === undefined || prePromoteHandoff) && acceptedPending);
   // a Persona conversation (not an Agents session): its wait before the first words is told (WaitPhaseSlot)
   const personaWait = Boolean(assistant || session?.assistant);
   const runStart = (liveSeg ? turnStart(liveSeg) : undefined) ?? stateSince;
@@ -2751,8 +2816,8 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   // at the top of the composer's card, as cindy's pending queue (#5327); a phone on its side keeps it to one line beside
   // the run's status. The same element while nothing in it changes: the composer is memoized.
   const queue = useMemo(
-    () => (session && hasQueue ? <QueueStrip session={session} draftKey={draftKey} canEdit={canCompose} compact={short} persona={assistant ? persona.name : undefined} pending={queueCandidates} optimistic={optimisticQueue} memory={queueMemory} onAccepted={queuedAccepted} cancelQueued={cancelQueued} /> : null),
-    [session, hasQueue, draftKey, canCompose, short, assistant, persona.name, queueCandidates, optimisticQueue, queuedAccepted, cancelQueued],
+    () => (session && hasQueue ? <QueueStrip session={session} draftKey={draftKey} canEdit={canCompose} compact={short} persona={assistant ? persona.name : undefined} pending={queueCandidates} optimistic={optimisticQueue} memory={queueMemory} onAccepted={queuedAccepted} onQueueRemoving={queuedRemoving} onQueueRemoved={queuedRemoved} cancelQueued={cancelQueued} /> : null),
+    [session, hasQueue, draftKey, canCompose, short, assistant, persona.name, queueCandidates, optimisticQueue, queuedAccepted, queuedRemoving, queuedRemoved, cancelQueued],
   );
   // with the plan's pill showing, "Jump to bottom" goes beside it (over the chat, they hid each other); the pill keeps
   // one wrapper either way, so a flyout pinned open on it stays when the reader scrolls

@@ -66,7 +66,8 @@ function matchesRows(raw: string[], rows: QueueEntry[]): boolean {
  *  can accept a local send, and it accepts at most one. Keep the local key and photos until that row leaves. */
 function reconcile(previous: QueueSnapshot, source: string[] | undefined, own: number, pending: QueueCandidate[]): QueueSnapshot {
   const rawRows = (source ?? []).slice(0, own);
-  const candidates = pending.filter((p) => p.before);
+  const retainedIds = new Set(previous.rows.map((row) => row.id));
+  const candidates = pending.filter((p) => p.before && !retainedIds.has(p.id));
   const edit = previous.edit;
   // When our edit is reflected in the push, prefer the exact retained occurrences over the wire's identical strings.
   const unchanged = edit && matchesRows(rawRows, edit.before);
