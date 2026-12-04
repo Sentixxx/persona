@@ -3478,7 +3478,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
           working={foregroundWorking}
           needsYou={state === "needs_you"}
           onSend={send}
-          onSendNow={session && (session.capabilities?.queue_send_now ?? (assistant || ((session.agent === "claude" || session.agent === "agy") && session.source_kind !== "runtime"))) ? sendQueueNow : undefined}
+          onSendNow={session && (session.capabilities?.queue_send_now ?? (assistant || (((session.agent === "claude" || session.agent === "agy" || session.agent === "codex")) && session.source_kind !== "runtime"))) ? sendQueueNow : undefined}
           disabled={composerDisabled}
           onEditLastMessage={onEditLastMessage}
           loadingDraft={editingLast}

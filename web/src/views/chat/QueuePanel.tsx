@@ -148,8 +148,10 @@ function QueuePanelBody({
   const runtimeSource = session.source_kind === "runtime";
   const runtime = persona === undefined && runtimeSource;
   const editable = canEdit && (session.capabilities?.queue_edit ?? (!runtime && session.agent !== "agy"));
-  // a Claude or agy takes queued messages at its next step, and can be given them now (#6088, #14871); so does a Persona chat's (#4342)
-  const takesNow = canEdit && (session.capabilities?.queue_send_now ?? (!runtime && (session.agent === "claude" || session.agent === "agy" || (persona !== undefined && own > 0))));
+  // a Claude or agy takes queued messages at its next step, and can be given them now (#6088, #14871); so can a
+  // pane-driven Codex with a live app-server route (#21867); so does a Persona chat's (#4342). An explicit
+  // queue_send_now:false (external Codex owner, Codex Desktop) overrides this fallback.
+  const takesNow = canEdit && (session.capabilities?.queue_send_now ?? (!runtime && (session.agent === "claude" || session.agent === "agy" || session.agent === "codex" || (persona !== undefined && own > 0))));
   const listId = useId();
   const explainId = useId();
   const region = useRef<HTMLDivElement>(null);
@@ -488,7 +490,13 @@ function QueuePanelBody({
       cwd={session.cwd}
       editable={editable}
       movable={editable && own > 1 && row.i >= 0}
-      takesNow={takesNow && row.i >= 0}
+      // A default /t Codex keeps the row optimistic until the session push
+      // projects session.queued; the POST has already answered {queued:true}
+      // and the app-server holds the entry (#21867 real-UI round 4). Let that
+      // Codex optimistic row offer Send now too; the node resolves the first
+      // queue entry itself when the click carries no projected text. Other
+      // agents keep the confirmed-row-only behaviour.
+      takesNow={takesNow && (row.i >= 0 || session.agent === "codex")}
       sendNowTip={sendNowTip}
       explain={explain}
       explainId={explainId}
