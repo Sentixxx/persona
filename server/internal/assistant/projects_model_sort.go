@@ -169,9 +169,13 @@ func sameProjectDecision(a, b assistantwire.ProjectAssignment) bool {
 }
 
 func (p *projectSortPass) modelEligible(ctx context.Context, record projectAttributeRecord, old assistantwire.ProjectAssignment) (bool, error) {
-	kind, _ := record.subject.Canonical()
+	kind, id := record.subject.Canonical()
 	if kind == "todo" {
 		return true, nil
+	}
+	if kind == "session" && p.service.assistantOwnSession(ctx, string(id)) {
+		// The assistant's own conversations (main, leaders, its scheduled runs) are not work to file.
+		return false, nil
 	}
 	effective, err := p.service.effectiveProject(ctx, p.store, record.subject, old)
 	return err == nil && (effective == nil || effective.Path == "own" && old.Source == "model"), err
@@ -440,4 +444,20 @@ func projectModelObject(raw []byte, keys ...string) (map[string]json.RawMessage,
 		return nil, errProjectModelJSON
 	}
 	return fields, nil
+}
+
+// assistantOwnSession: the session subject id ([machine, session]) is one of the assistant's own conversations, which
+// the model sorter never files: the main conversation, the background supervisor, a leader, or any session the hub
+// lists as an assistant conversation.
+func (s *Service) assistantOwnSession(ctx context.Context, id string) bool {
+	var ref [2]string
+	if err := json.Unmarshal([]byte(id), &ref); err != nil || ref[1] == "" {
+		return false
+	}
+	cfg := s.settings(ctx)
+	if ref[1] == cfg.Main || ref[1] == cfg.BackgroundSupervisor || slices.Contains(cfg.Leaders, ref[1]) {
+		return true
+	}
+	row, ok := s.decoratedSession(s.canonical(ref[0]), ref[1])
+	return ok && row.Assistant
 }

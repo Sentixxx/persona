@@ -400,3 +400,20 @@ func TestProjectModelSorterPromptGolden(t *testing.T) {
 		})
 	}
 }
+
+func TestProjectModelSorterSkipsAssistantOwnConversations(t *testing.T) {
+	ctx := t.Context()
+	store := &memStore{}
+	s := New(Options{Store: func() Store { return store }})
+	setSettings(t, s, func(v *Settings) {
+		v.Main, v.BackgroundSupervisor, v.Leaders = "main-conv", "bg-conv", []string{"lead-conv"}
+	})
+	for _, sid := range []string{"main-conv", "bg-conv", "lead-conv"} {
+		if !s.assistantOwnSession(ctx, `["box","`+sid+`"]`) {
+			t.Errorf("%s should be skipped by the model sorter", sid)
+		}
+	}
+	if s.assistantOwnSession(ctx, `["box","worker-1"]`) {
+		t.Error("an ordinary session must stay eligible")
+	}
+}
