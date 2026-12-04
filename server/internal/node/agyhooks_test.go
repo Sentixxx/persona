@@ -269,16 +269,33 @@ func TestAgyHooksStableBinary(t *testing.T) {
 	home := t.TempDir()
 	stable := filepath.Join(home, ".persona", "bin", "persona-node")
 	writeFile(t, stable, "")
+	siblingDaemon := filepath.Join(home, ".persona", "bin", "personad")
+	writeFile(t, siblingDaemon, "#!/bin/sh\necho personad\n")
+	if err := os.Chmod(siblingDaemon, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	alias, other := filepath.Join(home, "current"), filepath.Join(home, "other")
 	writeFile(t, other, "")
 	if err := os.Symlink(stable, alias); err != nil {
 		t.Fatal(err)
 	}
+	stStable, err := os.Stat(stable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stDaemon, err := os.Stat(siblingDaemon)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if os.SameFile(stStable, stDaemon) {
+		t.Fatal("fixture requires distinct inodes for personad and persona-node")
+	}
 	for _, tc := range []struct {
 		mode      os.FileMode
 		bin, want string
 	}{
-		{0o600, alias, alias}, {0o600, "", ""}, {0o700, alias, stable}, {0o700, stable, stable},
+		{0o600, alias, alias}, {0o600, siblingDaemon, siblingDaemon}, {0o600, "", ""},
+		{0o700, alias, stable}, {0o700, stable, stable}, {0o700, siblingDaemon, stable},
 		{0o700, other, other}, {0o700, "/moved/persona-node", "/moved/persona-node"}, {0o700, "", stable},
 	} {
 		if err := os.Chmod(stable, tc.mode); err != nil {
@@ -288,6 +305,10 @@ func TestAgyHooksStableBinary(t *testing.T) {
 		if err != nil || stableAgyHookBin(tc.bin, home) != tc.want || !strings.Contains(string(want), tc.want+" hook") {
 			t.Fatalf("binary selection for %o %q: %s %v", tc.mode, tc.bin, want, err)
 		}
+	}
+	t.Setenv("PERSONA_SPLIT_PROGRAMS", "0")
+	if got := stableAgyHookBin(siblingDaemon, home); got != siblingDaemon {
+		t.Fatalf("split-disabled stableAgyHookBin(%q) = %q, want %q", siblingDaemon, got, siblingDaemon)
 	}
 }
 

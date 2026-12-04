@@ -5,11 +5,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
-	"github.com/nwverse/persona/server/internal/acceptloop"
-	"github.com/nwverse/persona/server/internal/identity"
-	"github.com/nwverse/persona/server/internal/rpc"
 	"io"
+	"log"
 	"net"
 	"os"
 	"path/filepath"
@@ -17,6 +14,10 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/acceptloop"
+	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // A resident node (`personad node --attach`, run by launchd in the user's login session on a Mac) and a relay
@@ -110,7 +111,8 @@ func Attach(ctx context.Context, newNode func() (*Node, error), extra <-chan net
 func AttachWithTransport(ctx context.Context, newNode func() (*Node, error), extra <-chan net.Conn, runtimes *RuntimeHost, transport *ResidentTransport) error {
 	ln := transport.Listener
 	go func() { <-ctx.Done(); ln.Close() }()
-	logf := func(f string, a ...any) { fmt.Fprintf(os.Stderr, "node: "+f+"\n", a...) }
+	logger := log.New(os.Stderr, "node: ", log.LstdFlags|log.Lmsgprefix)
+	logf := logger.Printf
 	if runtimes != nil {
 		if err := runtimes.Listen(ctx); err != nil {
 			logf("runtime socket: %v", err)
@@ -278,7 +280,7 @@ func AttachWithTransport(ctx context.Context, newNode func() (*Node, error), ext
 			}
 			n, err := newNode()
 			if err != nil {
-				fmt.Fprintf(os.Stderr, "node: %v\n", err)
+				logf("%v", err)
 				return
 			}
 			if runtimes != nil {

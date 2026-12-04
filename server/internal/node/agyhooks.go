@@ -1,6 +1,7 @@
 package node
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/nodeclient"
+	"github.com/nwverse/persona/server/internal/nodeproto"
 )
 
 // Persona's report-only hooks serve Agents using Antigravity in any terminal engine (#22019).
@@ -59,10 +61,35 @@ func agyHookCommand(bin, dir, home, event string) string {
 }
 
 func stableAgyHookBin(bin, home string) string {
-	stable := filepath.Join(home, ".persona", "bin", "persona-node")
-	if st, err := os.Stat(stable); err == nil && st.Mode().IsRegular() && st.Mode().Perm()&0o111 != 0 {
-		current, err := os.Stat(bin)
-		if bin == "" || err == nil && os.SameFile(st, current) {
+	return stableAgyHookBinIn(bin, "", home)
+}
+
+func stableAgyHookBinIn(bin, dir, home string) string {
+	baseDir := dir
+	if baseDir == "" {
+		baseDir = filepath.Join(home, ".persona")
+	}
+	stable := filepath.Join(baseDir, "bin", execName(nodeproto.ProgramPersonaNode))
+	st, err := os.Stat(stable)
+	if err != nil || !isExecutableFileInfo(st) {
+		return bin
+	}
+	if bin == "" {
+		return stable
+	}
+	current, err := os.Stat(bin)
+	if err != nil {
+		return bin
+	}
+	if os.SameFile(st, current) {
+		return stable
+	}
+	// On split-binary installs, personad and persona-node are distinct regular executables in the same bin directory.
+	// Resolve sibling personad to persona-node so doctor and agy-hooks match what the running persona-node writes.
+	if !splitProgramsDisabled() && isDaemonProgram(bin) {
+		dirA, errA := os.Stat(filepath.Dir(bin))
+		dirB, errB := os.Stat(filepath.Dir(stable))
+		if errA == nil && errB == nil && os.SameFile(dirA, dirB) {
 			return stable
 		}
 	}
@@ -71,7 +98,7 @@ func stableAgyHookBin(bin, home string) string {
 
 // agyHooksWanted uses native matcher groups for tool hooks and flat entries for lifecycle hooks.
 func agyHooksWanted(bin, dir, home string) (json.RawMessage, error) {
-	bin = stableAgyHookBin(bin, home)
+	bin = stableAgyHookBinIn(bin, dir, home)
 	type entry struct {
 		Command string `json:"command"`
 		Timeout int    `json:"timeout"`
@@ -216,6 +243,7 @@ func AgyHooksCommand(args []string, out interface{ Write([]byte) (int, error) })
 	if err != nil {
 		return err
 	}
+	bin = nodeProgramForDir(context.Background(), nodeclient.SocketPath(), home, dir, bin)
 	n := &Node{home: home, dir: dir, bin: bin}
 	path := n.agyHooksFile()
 	say := func(format string, a ...any) { fmt.Fprintf(out, format+"\n", a...) }
@@ -398,9 +426,9 @@ func checkAgyHooks(opts DoctorOptions) DoctorCheck {
 }
 
 // fixAgyHooks is --fix for the check above: writes the entries again when they are missing or stale, unless the person
-// removed them. True when the file changed.
+// removed them or the check is running inside the node RPC (read-only). True when the file changed.
 func fixAgyHooks(opts DoctorOptions) bool {
-	if opts.AgyHooksFile == "" {
+	if opts.AgyHooksFile == "" || opts.InsideNode {
 		return false
 	}
 	if _, off := os.Stat(filepath.Join(opts.Dir, agyHooksOffFile)); off == nil {

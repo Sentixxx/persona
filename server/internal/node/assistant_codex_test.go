@@ -35,6 +35,7 @@ type fakeAppServer struct {
 	ended   chan struct{}
 	results map[string]any    // method → result
 	errors  map[string]string // method → error message, instead of a result
+	onCall  func(method string, params json.RawMessage) (any, *codexError, bool)
 }
 
 func (f *fakeAppServer) serve(r io.Reader) {
@@ -59,9 +60,23 @@ func (f *fakeAppServer) serve(r io.Reader) {
 			continue
 		}
 		f.got = append(f.got, m)
+		onCall := f.onCall
 		res, ok := f.results[m.Method]
 		fail, failing := f.errors[m.Method]
 		f.mu.Unlock()
+		if len(m.ID) > 0 && onCall != nil {
+			if customRes, customErr, handled := onCall(m.Method, m.Params); handled {
+				if customErr != nil {
+					f.push(map[string]any{"id": m.ID, "error": map[string]any{"code": customErr.Code, "message": customErr.Message}})
+				} else {
+					if customRes == nil {
+						customRes = map[string]any{}
+					}
+					f.push(map[string]any{"id": m.ID, "result": customRes})
+				}
+				continue
+			}
+		}
 		if len(m.ID) > 0 && failing {
 			f.push(map[string]any{"id": m.ID, "error": map[string]any{"code": -32000, "message": fail}})
 			continue
@@ -1043,6 +1058,124 @@ func TestAssistantCodexStartRejectsInvalidConfigModel(t *testing.T) {
 		}
 		if len(f.sent("thread/start")) != 1 {
 			t.Fatalf("expected thread/start call, got %d", len(f.sent("thread/start")))
+		}
+	})
+}
+
+func TestAssistantCodexResumeUnarchivesArchivedThreadOnce(t *testing.T) {
+	t.Run("unarchives once and retries resume successfully", func(t *testing.T) {
+		n := codexTestNode(t)
+		cwd := t.TempDir()
+		_, c, f := newFakeCodex(t, n, cwd)
+		resumes := 0
+		f.mu.Lock()
+		f.onCall = func(method string, params json.RawMessage) (any, *codexError, bool) {
+			switch method {
+			case "thread/resume":
+				resumes++
+				if resumes == 1 {
+					return nil, &codexError{Code: -32600, Message: "session " + testThread + " is archived"}, true
+				}
+				return map[string]any{"thread": map[string]any{"id": testThread}}, nil, true
+			case "thread/unarchive":
+				var p struct {
+					ThreadID string `json:"threadId"`
+				}
+				_ = json.Unmarshal(params, &p)
+				if p.ThreadID != testThread {
+					return nil, &codexError{Code: -32602, Message: "wrong threadId"}, true
+				}
+				return map[string]any{}, nil, true
+			}
+			return nil, nil, false
+		}
+		f.mu.Unlock()
+
+		if err := c.start(t.Context(), testThread, cwd, true); err != nil {
+			t.Fatalf("resume after unarchive failed: %v", err)
+		}
+		if got := len(f.sent("thread/unarchive")); got != 1 {
+			t.Fatalf("thread/unarchive calls = %d, want 1", got)
+		}
+		if got := len(f.sent("thread/resume")); got != 2 {
+			t.Fatalf("thread/resume calls = %d, want 2", got)
+		}
+	})
+
+	t.Run("returns clear error when thread/unarchive fails or is unsupported", func(t *testing.T) {
+		n := codexTestNode(t)
+		cwd := t.TempDir()
+		_, c, f := newFakeCodex(t, n, cwd)
+		f.mu.Lock()
+		f.onCall = func(method string, _ json.RawMessage) (any, *codexError, bool) {
+			switch method {
+			case "thread/resume":
+				return nil, &codexError{Code: -32600, Message: "session " + testThread + " is archived"}, true
+			case "thread/unarchive":
+				return nil, &codexError{Code: -32601, Message: "method not found"}, true
+			}
+			return nil, nil, false
+		}
+		f.mu.Unlock()
+
+		err := c.start(t.Context(), testThread, cwd, true)
+		if err == nil || !strings.Contains(err.Error(), "could not be unarchived") || !strings.Contains(err.Error(), "method not found") {
+			t.Fatalf("err = %v, want clear unarchive failure", err)
+		}
+		if got := len(f.sent("thread/unarchive")); got != 1 {
+			t.Fatalf("thread/unarchive calls = %d, want 1", got)
+		}
+		if got := len(f.sent("thread/resume")); got != 1 {
+			t.Fatalf("thread/resume calls = %d, want 1 (no retry after failed unarchive)", got)
+		}
+	})
+
+	t.Run("retries resume at most once even if archived error persists", func(t *testing.T) {
+		n := codexTestNode(t)
+		cwd := t.TempDir()
+		_, c, f := newFakeCodex(t, n, cwd)
+		f.mu.Lock()
+		f.onCall = func(method string, _ json.RawMessage) (any, *codexError, bool) {
+			switch method {
+			case "thread/resume":
+				return nil, &codexError{Code: -32600, Message: "session " + testThread + " is archived"}, true
+			case "thread/unarchive":
+				return map[string]any{}, nil, true
+			}
+			return nil, nil, false
+		}
+		f.mu.Unlock()
+
+		err := c.start(t.Context(), testThread, cwd, true)
+		if err == nil || !strings.Contains(err.Error(), "is archived") {
+			t.Fatalf("err = %v, want archived error after single retry", err)
+		}
+		if got := len(f.sent("thread/unarchive")); got != 1 {
+			t.Fatalf("thread/unarchive calls = %d, want 1", got)
+		}
+		if got := len(f.sent("thread/resume")); got != 2 {
+			t.Fatalf("thread/resume calls = %d, want 2", got)
+		}
+	})
+
+	t.Run("does not unarchive on unrelated -32600 errors", func(t *testing.T) {
+		n := codexTestNode(t)
+		cwd := t.TempDir()
+		_, c, f := newFakeCodex(t, n, cwd)
+		f.mu.Lock()
+		f.onCall = func(method string, _ json.RawMessage) (any, *codexError, bool) {
+			if method == "thread/resume" {
+				return nil, &codexError{Code: -32600, Message: "invalid request"}, true
+			}
+			return nil, nil, false
+		}
+		f.mu.Unlock()
+
+		if err := c.start(t.Context(), testThread, cwd, true); err == nil {
+			t.Fatal("expected error")
+		}
+		if got := len(f.sent("thread/unarchive")); got != 0 {
+			t.Fatalf("thread/unarchive called %d times on non-archived error", got)
 		}
 	})
 }

@@ -42,6 +42,7 @@
   "folder_documents": "Documents",
   "folder_downloads": "Downloads",
   "full_disk_access_launchd": "{program} (the program run by the node's launchd service)",
+  "full_disk_access_launchd_wrapper": "{program} (note: the LaunchAgent runs the #! wrapper script {wrapper}, which macOS cannot grant Full Disk Access to — point launchd directly at {program}, or grant access to its interpreter {interpreter})",
   "full_disk_access_ssh": "sshd-keygen-wrapper (node started over ssh)",
   "full_disk_access_terminal": "the terminal or app running the node",
   "generated_current": "Matches what this binary would write",

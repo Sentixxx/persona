@@ -284,6 +284,9 @@ func (m *Machine) startDeployOf(auto bool) (*deployRun, error) {
 			return nil, errFallbackOnRedeploy
 		}
 	}
+	if fallbackWouldDowngrade(m.d.hubVersion(), info, pkg) {
+		return nil, fallbackDowngradeErr(info, pkg)
+	}
 	// A temporary local node takes the manager's build when spawned. For a
 	// resident, never put a stand-in release into a shared local executable.
 	if m.cfg.Kind == "local" && (pkg.Fallback || pkg.Version != m.d.hubVersion()) {
@@ -447,7 +450,9 @@ func (m *Machine) deploy(ctx context.Context, bin, target string) error {
 	// The guard keeps persona-node off a file that is not the device's own (a personad installed since the node said
 	// what it runs); the device's file takes either program.
 	guard := isPersonaNodeBuild(bin) && !update.IsDeviceFile(remote)
-	cmd := exec.CommandContext(ctx, "ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "--", host, deployScript(remote, guard))
+	cmd := exec.CommandContext(ctx, "ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15",
+		"-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "ClearAllForwardings=yes",
+		"--", host, deployScript(remote, guard))
 	pr, closePipe := gzipPipe(f)
 	defer closePipe()
 	cmd.Stdin = pr

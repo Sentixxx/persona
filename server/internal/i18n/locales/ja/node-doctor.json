@@ -42,6 +42,7 @@
   "folder_documents": "書類",
   "folder_downloads": "ダウンロード",
   "full_disk_access_launchd": "{program}（ノードを起動するlaunchdサービスが実行するプログラム）",
+  "full_disk_access_launchd_wrapper": "{program}（注意：LaunchAgentは#!ラッパースクリプト {wrapper} を実行しており、macOSはスクリプト自体にフルディスクアクセスを付与できません。launchdを直接 {program} に向けるか、インタプリタ {interpreter} に権限を付与してください）",
   "full_disk_access_ssh": "sshd-keygen-wrapper（ssh経由で起動したノード）",
   "full_disk_access_terminal": "ノードを実行しているターミナルまたはApp",
   "generated_current": "現在のバイナリが書き込む内容と一致しています",

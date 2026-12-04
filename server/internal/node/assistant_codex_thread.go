@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"time"
@@ -108,7 +109,17 @@ func (c *codexConn) start(ctx context.Context, id, cwd string, resume bool, star
 		params["excludeTurns"] = true
 	}
 	if err := c.call(ctx, method, params, &res); err != nil {
-		return err
+		if resume && isCodexArchivedError(err) {
+			n.logger.Printf("assistant codex %s: thread is archived, unarchiving once and retrying resume", short(id))
+			if unarchiveErr := c.call(ctx, "thread/unarchive", map[string]any{"threadId": id}, nil); unarchiveErr != nil {
+				return fmt.Errorf("codex thread %s is archived and could not be unarchived: %w", short(id), unarchiveErr)
+			}
+			if retryErr := c.call(ctx, method, params, &res); retryErr != nil {
+				return retryErr
+			}
+		} else {
+			return err
+		}
 	}
 	if res.Thread.ID == "" {
 		return errors.New("no thread id")
@@ -165,6 +176,23 @@ func (c *codexConn) start(ctx context.Context, id, cwd string, resume bool, star
 		c.nameGates(sessionID)
 	}
 	return nil
+}
+
+// isCodexArchivedError reports whether err is a Codex app-server JSON-RPC error indicating that the target thread
+// is archived and must be unarchived before thread/resume can succeed.
+func isCodexArchivedError(err error) bool {
+	var ce *codexError
+	if !errors.As(err, &ce) {
+		return false
+	}
+	msg := strings.ToLower(ce.Message)
+	if !strings.Contains(msg, "archived") || strings.Contains(msg, "not archived") {
+		return false
+	}
+	return ce.Code == -32600 ||
+		strings.Contains(msg, "is archived") ||
+		strings.Contains(msg, "thread archived") ||
+		strings.Contains(msg, "session archived")
 }
 
 // codexPermissionMode returns only a mode selected for this conversation, including a manager default.

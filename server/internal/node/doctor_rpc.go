@@ -6,6 +6,7 @@ import (
 	"errors"
 	"runtime"
 
+	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 )
@@ -24,7 +25,7 @@ func (n *Node) doctorOptions() DoctorOptions {
 	}
 	opts := DoctorOptions{
 		Dir: n.dir, Bin: n.bin,
-		NodeSock: nodeclient.SocketPath(), RuntimeSock: RuntimeSocketPath(),
+		NodeSock: nodeclient.SocketPath(), RuntimeSock: RuntimeSocketPath(), HerdrSock: herdr.SocketPath(),
 		ClaudeConfigDir: claudeDirOf(n.home), ClaudeVersion: claudeVersion, ClaudeProbe: claudeProbe,
 		Orca:          doctorOrca,
 		SessionRoutes: n.sessionRoutesCheckIn,
@@ -34,10 +35,10 @@ func (n *Node) doctorOptions() DoctorOptions {
 		MCPContracts: n.hubSupportsPersonaContracts(),
 		ClaudePlugin: doctorClaudePluginReadOnly,
 	}
-	if def, err := DefaultDoctorOptions(); err == nil {
-		opts.HerdrSock = def.HerdrSock
+	if n.agyInstalled() {
+		opts.AgyHooksFile = n.agyHooksFile()
 	}
-	// Inspect the node's LaunchAgent and legacy Antigravity agents, leaving both unchanged inside the node.
+	// Inspect the node's LaunchAgent, Antigravity hooks, and legacy Antigravity agents, leaving them unchanged inside the node.
 	opts.withLaunchd(n.home)
 	opts.InsideNode = true
 	if runtime.GOOS != "windows" {

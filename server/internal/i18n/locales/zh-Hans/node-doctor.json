@@ -42,6 +42,7 @@
   "folder_documents": "文稿",
   "folder_downloads": "下载",
   "full_disk_access_launchd": "{program}（启动 node 的 launchd 服务运行的程序）",
+  "full_disk_access_launchd_wrapper": "{program}（注意：LaunchAgent 当前运行的是 #! 包装脚本 {wrapper}，macOS 无法给脚本本身授完全磁盘访问权限——请将 launchd 直接指向 {program}，或给其解释器 {interpreter} 授权）",
   "full_disk_access_ssh": "sshd-keygen-wrapper（node 经 ssh 启动）",
   "full_disk_access_terminal": "运行 node 的终端或 App",
   "generated_current": "和当前二进制会写的一致",

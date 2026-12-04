@@ -221,6 +221,9 @@ func (n *Node) serveSock(ctx context.Context, c net.Conn) {
 		machine := n.machineID
 		n.mu.Unlock()
 		pong := map[string]any{"ok": true, "program": n.Program, "version": n.Version, "pid": pidPayload()}
+		if n.bin != "" {
+			pong["bin"] = n.bin
+		}
 		if machine != "" {
 			pong["machine_id"] = machine
 		}
