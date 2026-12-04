@@ -38,7 +38,7 @@ import { recentConversations } from "../lib/conversation-origins";
 import { isBackgroundSupervisor } from "../lib/background-supervisor";
 import { setRecentMore, useRecentCount, useRecentMore } from "../lib/sidebar-recent";
 import { countsLabel, directionExternal, directionHint, directionLabel, useDirectionNames, useLeaderCounts, userCheckLabel, visibleSectionCounts } from "../lib/direction-names";
-import { projectBoundLeaderIds, useProjectList } from "../lib/project-managers";
+import { openProjectManagerRoute, projectManagerOf, useProjectList } from "../lib/project-managers";
 import { resolveSidebarDirections, sidebarConversations, SidebarDirectionsSection, type SidebarDirectionEntry } from "./SidebarDirections";
 import { conversationPage } from "../lib/conversation-page";
 import { href, navigate, onLinkClick, showsSession, type Route } from "../lib/router";
@@ -54,7 +54,8 @@ import { useShownManager } from "../lib/manager-choice";
 import { agentGroupLabel, agentTreeState, buildTodoTree, shareTree, worstTreeState, type TodoTree } from "../lib/todo-tree";
 import { openTodoFromTag, sortTodos, TODO_STATUS_INFO, TODO_TONE_CLASS, type TodoStatus } from "../lib/todos";
 import type { Machine, Session } from "../lib/types";
-import { Collapse, cx, EASE, Kbd, Menu, sidebarFoldMotion, useMenu, useNow, type MenuItem } from "../ui/atoms";
+import { Collapse, cx, EASE, Kbd, Menu, sidebarFoldMotion, toast, useMenu, useNow, type MenuItem } from "../ui/atoms";
+import { errorText } from "../lib/api";
 import { StateTally, StatusMark } from "../ui/StatusMark";
 import { Icon } from "../ui/icons";
 import { HubNoticeLine as HubNoticeLineContent } from "./agents/HubNoticeRow";
@@ -361,24 +362,29 @@ export function Sidebar({ route, onSearch, onNewAgent, onNavigate, workspaceActi
   // Every direction id belongs in the key: with only conversationless directions there is still a `/leaders` fallback ask.
   const directionNames = useDirectionNames(leaders.map((id) => `${id}\u0000${conversationOf(id)?.title ?? ""}`).join("\u0001"));
   const baseCounts = useLeaderCounts();
-  // A project's manager is its folder in the Active sessions' By project, so 常驻 leaves project-bound leaders out
-  // (lib/project-managers.ts); Recent still treats them as leaders, so they never fall into it either.
-  const projects = useProjectList(leaders.length > 0);
-  const projectLeaders = useMemo(() => projectBoundLeaderIds(projects), [projects]);
+  // 常驻 lists every assistant conversation the user talks to besides Main chat: the leaders and each active project's
+  // manager, labelled with its project (lib/project-managers.ts decides which). Active sessions lists only work sessions.
+  const projects = useProjectList(!!assistant);
   const directions = useMemo(
     () => resolveSidebarDirections({
-      leaders: projectLeaders.size > 0 ? leaders.filter((id) => !projectLeaders.has(id)) : leaders,
+      leaders,
       main: assistant?.main,
       backgroundSupervisor: assistant?.background_supervisor,
       conversations: allConversations,
       externalOf: directionExternal,
+      projects,
     }),
     // directionNames and baseCounts re-run when direction tree / leaders metadata refreshes directionExternal.
-    [leaders, projectLeaders, assistant?.main, assistant?.background_supervisor, allConversations, directionNames, baseCounts],
+    [leaders, projects, assistant?.main, assistant?.background_supervisor, allConversations, directionNames, baseCounts],
+  );
+  // what 常驻 lists never falls into Recent
+  const pinnedChats = useMemo(
+    () => [...leaders, ...directions.map((d) => d.conversation?.session_id ?? d.id)],
+    [leaders, directions],
   );
   const recentCount = useRecentCount();
   const recentMore = useRecentMore();
-  const ownChats = recentConversations(allConversations, assistant?.main, leaders, assistant?.background_supervisor, assistant?.recent_task_chats === true, assistant?.conversation_order);
+  const ownChats = recentConversations(allConversations, assistant?.main, pinnedChats, assistant?.background_supervisor, assistant?.recent_task_chats === true, assistant?.conversation_order);
   const [arranging, setArranging] = useState(false);
   const recent = ownChats.slice(0, recentCount * (1 + recentMore));
   const recentLeft = ownChats.length - recent.length;
@@ -411,14 +417,40 @@ export function Sidebar({ route, onSearch, onNewAgent, onNavigate, workspaceActi
   const leaderTotal = visibleSectionCounts(counts, directions.map((d) => d.id), recentFolded ? [] : recent.map((c) => c.session_id));
   const { nav, track, reg, hover, highlight } = useGlide(activeKey);
   const go = useGo(onNavigate);
+  // A project manager's row opens its conversation, asking the hub to start it first when it has none (its route, the
+  // project's page, stays the link's target for a new tab).
+  const latestProjects = useRef(projects);
+  latestProjects.current = projects;
+  const startingManager = useRef(new Set<string>());
+  const goManager = useCallback<GoFn>(
+    (to, open) => go(to, () => {
+      if (to.name !== "projects" || !to.id) return open?.() ?? false;
+      const projectId = to.id;
+      if (startingManager.current.has(projectId)) return true;
+      startingManager.current.add(projectId);
+      void openProjectManagerRoute(projectId, projectManagerOf(latestProjects.current, projectId), manager)
+        .then((route) => { if (route) navigate(route); })
+        .catch((err) => toast(errorText(err), "error"))
+        .finally(() => startingManager.current.delete(projectId));
+      return true;
+    }),
+    [go, manager],
+  );
 
   // A conversation-backed lead's row is unchanged. An external one reuses that row, but opens only its actual outside
   // Agent (never a fabricated `/persona/<direction-id>`), has no conversation menu, and is a plain row without a pair.
-  const directionName = (d: SidebarDirectionEntry) => directionLabel(directionNames, d.id, d.conversation ? conversationTitle(d.conversation) : t("lib-format.untitled_session"));
+  const directionName = (d: SidebarDirectionEntry) => d.project ? d.project.name : directionLabel(directionNames, d.id, d.conversation ? conversationTitle(d.conversation) : t("lib-format.untitled_session"));
   const directionRow = (d: SidebarDirectionEntry) => {
     if (d.conversation) {
       const c = d.conversation;
       return <SessionRow key={c.session_id} s={c} k={`j:${c.session_id}`} reg={reg} hover={hover} active={activeKey === `j:${c.session_id}`} to={conversationPage(c.session_id, c.machine_id, c.manager)} go={go} label={directionName(d)} hint={directionHint(counts.get(c.session_id), t) || undefined} hintFull showState={false} workingMark={counts.get(c.session_id)?.running ?? false} keepTrailing onMenu={onConvMenu} menuLabel={t("conversation-menu.actions")} />;
+    }
+    if (d.project && !d.external) {
+      // a project's manager without a conversation yet: opening it starts it (POST /projects/{id}/manager/open)
+      const key = `j:${d.id}`;
+      const label = directionName(d);
+      const s: Session = { machine_id: assistant?.machine_id ?? "", session_id: d.id, title: label, cwd: "", status: "idle", state: "idle", assistant: true };
+      return <SessionRow key={d.id} s={s} k={key} reg={reg} hover={hover} active={activeKey === key} to={{ name: "projects", id: d.project.id }} go={goManager} label={label} hint={directionHint(counts.get(d.id), t) || undefined} hintFull showState={false} workingMark={counts.get(d.id)?.running ?? false} keepTrailing />;
     }
     const { machine_id: mid, session_id: sid } = d.external ?? {};
     const key = mid && sid ? `s:${mid}/${sid}` : `j:${d.id}`;

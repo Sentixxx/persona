@@ -545,36 +545,66 @@ describe("SidebarLiveSessions thin projection renderer", () => {
     expect(host!.querySelector('[data-live-tree-node="devbox/pn_idle"]')).toBeNull();
   });
 
-  it("opens a project node's manager and a resumed node's own conversation outside the Projects grouping", async () => {
-    const manager = makeProjectedRoot("pn_core", "running", undefined, { title: "persona-core", project: "persona-core", projectId: "persona-core" });
+  it("lists only work sessions: a project node and a leader's conversation are no rows, their live children are, and every count follows", async () => {
+    const kidA = makeProjectedRoot("kid-a", "running", undefined, { title: "Kid A", project: "persona-core", projectId: "persona-core", status: "working" });
+    kidA.projection!.sort_at = "2026-12-04T10:00:00Z";
+    const grandchild = makeProjectedRoot("grand-1", "running", undefined, { title: "Grandchild" });
+    const kidB = makeProjectedRoot("kid-b", "attention", [grandchild], { title: "Kid B", project: "persona-core", projectId: "persona-core", status: "needs_you" });
+    const gone = makeProjectedRoot("kid-old", "idle", undefined, { title: "Finished long ago", project: "persona-core", projectId: "persona-core" });
+    gone.projection!.live = false;
+    gone.projection!.bucket = "history" as never;
+    // the project node is its manager: working itself, and rolled up from its children
+    const manager = makeProjectedRoot("pn_core", "running", [kidA, kidB, gone], { title: "persona-core", project: "persona-core", projectId: "persona-core", status: "working", ownStatus: "working" });
     manager.node.kind = "project";
-    const resumed = makeProjectedRoot("node-1", "running", undefined, { title: "Continued" });
+    // a leader that spawned an Agent is a tree root too: its conversation belongs under Persona chats
+    const leaderKid = makeProjectedRoot("leader-kid", "running", undefined, { title: "Leader's agent", status: "working" });
+    const leader = makeProjectedRoot("lead-1", "running", [leaderKid], { title: "Unsorted leader", status: "working" });
+    const resumed = makeProjectedRoot("node-1", "running", undefined, { title: "Continued", status: "working" });
+    resumed.projection!.sort_at = "2026-12-04T09:00:00Z";
     resumed.node.resume_handle = "conv-2";
-    const projects = [
-      { id: "persona-core", name: "persona-core", status: "active", master_direction_id: "c-core", manager: { direction_id: "c-core", state: "not_started" } },
-    ];
-    apiMock.mockImplementation((path: string, opts?: { method?: string }) => {
-      if (path.startsWith("/sessions/tree")) return Promise.resolve({ trees: [manager, resumed] });
-      if (path === "/projects") return Promise.resolve({ projects });
-      if (path === "/projects/persona-core/manager/open" && opts?.method === "POST") {
-        return Promise.resolve({ direction_id: "c-core", machine_id: "devbox", session_id: "c-core", state: "running" });
+    (mockStoreState as Record<string, unknown>).assistant = { machine_id: "devbox", main: "main", leaders: ["lead-1"], conversations: [] };
+    apiMock.mockImplementation((path: string) => {
+      if (path.startsWith("/sessions/tree")) {
+        return Promise.resolve({
+          trees: [manager, leader, resumed],
+          // the hub's forest-wide counts include the assistant's own conversations
+          counts: { total: 3, active: 3, running: 3, attention: 0, needs_you: 0, unread: 0, trees: 2, history: 0 },
+        });
       }
       return Promise.reject(new Error(`unexpected ${path}`));
     });
     localStorage.setItem("persona.liveSidebarGrouping", "status");
-    await renderSidebar();
-    await act(async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); });
+    try {
+      await renderSidebar();
+      await act(async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); });
 
-    const resumedLink = host!.querySelector<HTMLAnchorElement>('[data-live-tree-node="devbox/node-1"] a')!;
-    expect(resumedLink.getAttribute("href")).toContain("conv-2");
+      const rootRows = () => [...host!.querySelectorAll<HTMLElement>("[data-live-tree-node]")]
+        .filter((el) => !el.parentElement?.closest("[data-live-tree-node]"))
+        .map((el) => el.dataset.liveTreeNode);
+      expect(host!.querySelector('[data-live-tree-node="devbox/pn_core"]')).toBeNull();
+      expect(host!.querySelector('[data-live-tree-node="devbox/lead-1"]')).toBeNull();
+      expect(host!.querySelector('[data-live-tree-node="devbox/kid-old"]')).toBeNull();
+      // the lifted children are top-level rows in their own buckets, in the hub's order, each with its own subtree
+      expect(rootRows()).toEqual(["devbox/kid-b", "devbox/kid-a", "devbox/node-1", "devbox/leader-kid"]);
+      expect(host!.querySelector('[data-live-tree-node="devbox/kid-b"] [data-live-tree-node="devbox/grand-1"]')).not.toBeNull();
+      // a resumed node opens its own conversation
+      expect(host!.querySelector<HTMLAnchorElement>('[data-live-tree-node="devbox/node-1"] a')!.getAttribute("href")).toContain("conv-2");
 
-    const projectRow = host!.querySelector<HTMLAnchorElement>('[data-live-tree-node="devbox/pn_core"] a')!;
-    expect(projectRow.getAttribute("href")).not.toContain("/s/");
-    await act(async () => projectRow.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 })));
-    await act(async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); });
-    expect(apiMock).toHaveBeenCalledWith("/projects/persona-core/manager/open", expect.objectContaining({ method: "POST" }));
-    expect(navigateMock).toHaveBeenLastCalledWith(expect.objectContaining({ name: "persona", sid: "c-core" }));
-    expect(apiMock.mock.calls.some(([path]) => String(path).includes("pn_core"))).toBe(false);
+      // counts are of the rows shown: running 3 (kid-a, node-1, leader-kid), not the project node or the leader
+      const chips = [...host!.querySelectorAll<HTMLButtonElement>('[role="radiogroup"] [role="radio"]')].map((b) => b.getAttribute("aria-label") ?? b.textContent);
+      expect(chips.find((l) => /Working|运行中/.test(l ?? ""))).toMatch(/ 3$/);
+      expect(chips.find((l) => /Trees|会话树/.test(l ?? ""))).toMatch(/ 1$/);
+      const runningGroup = [...host!.querySelectorAll<HTMLElement>("[data-sidebar-group]")].filter((g) => !g.querySelector("[data-sidebar-group]")).find((g) => /运行中|Running/.test(g.querySelector("[data-sidebar-group-heading]")?.textContent ?? ""))!;
+      expect(runningGroup.querySelector("[data-sidebar-group-heading]")?.textContent).toContain("3");
+      expect(runningGroup.querySelectorAll("[data-live-tree-node]").length).toBe(3);
+
+      // By machine lists the same rows
+      const grouping = host!.querySelectorAll('[role="radiogroup"]')[0]!;
+      await act(async () => grouping.querySelectorAll<HTMLButtonElement>('[role="radio"]')[2]!.click());
+      expect(rootRows()).toEqual(["devbox/kid-b", "devbox/kid-a", "devbox/node-1", "devbox/leader-kid"]);
+    } finally {
+      delete (mockStoreState as Record<string, unknown>).assistant;
+    }
   });
 
   it("renders a Pinned section in pin order without duplicating rows and offers Archived agents in the header list menu", async () => {

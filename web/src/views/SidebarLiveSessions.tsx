@@ -18,7 +18,7 @@ import { machineWithHub } from "../lib/mesh";
 import { useShownManager } from "../lib/manager-choice";
 import { launchDisplayEngine, type AgentLaunch } from "../lib/new-agent";
 import { isPinned, NO_PINS, type AgentPins } from "../lib/pins";
-import { openProjectManagerRoute, projectManagerOf, projectManagerProjectId, useProjectList } from "../lib/project-managers";
+import { assistantConversationIds, openProjectManagerRoute, projectManagerOf, useProjectList, workSessionForest } from "../lib/project-managers";
 import { href, navigate } from "../lib/router";
 import { draftLine } from "../lib/row-line";
 import { isMuted } from "../lib/session-actions";
@@ -369,8 +369,6 @@ interface LiveTreeRowProps {
   activeKey: string;
   go: GoFn;
   onRowMenu: (tv: SessionTreeView, anchor: HTMLElement, at?: MenuAt) => void;
-  /** Opens a project's manager conversation (starting it when needed); a project node's row has no chat of its own. */
-  onOpenProject?: (projectId: string) => void;
 }
 
 /** One node in the live session tree: aligned left avatar/status column, compact single-line default
@@ -392,7 +390,6 @@ const LiveTreeNode = memo(function LiveTreeNode({
   activeKey,
   go,
   onRowMenu,
-  onOpenProject,
 }: LiveTreeRowProps) {
   const n = tv.node;
   const p = tv.projection;
@@ -415,15 +412,11 @@ const LiveTreeNode = memo(function LiveTreeNode({
   const regRow = useMemo(() => reg(rowK), [reg, rowK]);
   const draft = draftLine(useLeftDraft(k));
   const rel = compactAgo(p?.sort_at || n.updated_at, now);
-  // A node's conversation is its resume handle when it has one (a continuation or a leader's own conversation); a
-  // project node has no chat of its own: its row opens the project's manager, as the project folder header does.
-  const projectId = projectManagerProjectId(tv);
+  // A node's conversation is its resume handle when it has one (a continuation). Assistant conversations (a project
+  // node, a leader) are never rows here: lib/project-managers.ts workSessionForest lifts their children instead.
   const to = useMemo(
-    () =>
-      projectId
-        ? ({ name: "projects" as const, id: projectId })
-        : ({ name: "session" as const, mid: n.machine_id, sid: n.resume_handle || n.session_id }),
-    [projectId, n.machine_id, n.resume_handle, n.session_id],
+    () => ({ name: "session" as const, mid: n.machine_id, sid: n.resume_handle || n.session_id }),
+    [n.machine_id, n.resume_handle, n.session_id],
   );
   const title = p?.title || n.title || n.session_id;
 
@@ -491,17 +484,12 @@ const LiveTreeNode = memo(function LiveTreeNode({
 
   const handleLinkClick = useCallback(
     (event: React.MouseEvent) => {
-      if (projectId && onOpenProject && !event.metaKey && !event.ctrlKey && !event.shiftKey && event.button === 0) {
-        event.preventDefault();
-        onOpenProject(projectId);
-        return;
-      }
       if (typeof rememberSessionRow === "function") {
         rememberSessionRow(resolveSessionForNode(tv));
       }
       go(to)(event);
     },
-    [tv, go, to, projectId, onOpenProject],
+    [tv, go, to],
   );
 
   const descendantCount = descendants?.total ?? Math.max(0, (tv.rollup.total ?? 1) - 1);
@@ -707,7 +695,6 @@ const LiveTreeNode = memo(function LiveTreeNode({
                 activeKey={activeKey}
                 go={go}
                 onRowMenu={onRowMenu}
-                onOpenProject={onOpenProject}
               />
             ))}
           </div>
@@ -967,9 +954,16 @@ export const SidebarLiveSessions = memo(function SidebarLiveSessions({
   }, [loadLiveTrees]);
 
   const now = useNow(60_000, trees.length > 0);
+  // Active sessions are work sessions only: the assistant's own conversations (a project node, which is its manager, a
+  // leader, Main chat, the background supervisor) are listed under Persona chats, so they are never rows here and their
+  // children take their place at the top level (lib/project-managers.ts). Every count below is of these rows.
+  const assistant = useStore((s) => s.assistant);
+  const projects = useProjectList(grouping === "project");
+  const assistantIds = useMemo(() => assistantConversationIds(assistant, projects), [assistant, projects]);
+  const forest = useMemo(() => workSessionForest(trees, assistantIds), [trees, assistantIds]);
   const visibleTrees = useMemo(
-    () => (archivedKeys.size === 0 ? trees : trees.filter((tv) => !archivedKeys.has(keyOf(tv.node)))),
-    [trees, archivedKeys],
+    () => (archivedKeys.size === 0 ? forest.roots : forest.roots.filter((tv) => !archivedKeys.has(keyOf(tv.node)))),
+    [forest, archivedKeys],
   );
   const orderedTrees = useHeldOrder(visibleTrees, (tv) => keyOf(tv.node), engaged);
 
@@ -1072,8 +1066,9 @@ export const SidebarLiveSessions = memo(function SidebarLiveSessions({
     return { attention, running, idle };
   }, [unpinnedTrees]);
 
-  // By project: a project's own node is its manager, so it becomes the folder's heading and its children the folder's
-  // rows, beside the project's other filed roots (lib/project-managers.ts decides which node that is).
+  // By project: a project's own node is its manager, so it is the folder's heading (never a row); the folder's rows are
+  // its children, lifted to the top level, and the project's other filed roots. With every row shown, a project whose
+  // node has no live child keeps its folder, so its manager can still be opened from here.
   const projectGroups = useMemo(() => {
     if (grouping !== "project") return [];
     type Group = { key: string; label: string; manager?: SessionTreeView; trees: SessionTreeView[]; other: boolean };
@@ -1081,23 +1076,22 @@ export const SidebarLiveSessions = memo(function SidebarLiveSessions({
     const other: SessionTreeView[] = [];
     const groupOf = (id: string, name: string | undefined) => {
       let g = map.get(id);
-      if (!g) map.set(id, (g = { key: id, label: name ?? "", trees: [], other: false }));
+      if (!g) map.set(id, (g = { key: id, label: name ?? "", manager: forest.projectNodes.get(id), trees: [], other: false }));
       else if (!g.label && name) g.label = name;
       return g;
     };
     for (const tv of unpinnedTrees) {
-      const { project_id: id, project_name: name } = tv.projection ?? {};
+      const id = forest.liftedFrom.get(tv) ?? tv.projection?.project_id;
       if (!id) {
         other.push(tv);
         continue;
       }
-      const g = groupOf(id, name);
-      if (projectManagerProjectId(tv) === id && !g.manager) {
-        g.manager = tv;
-        const kids = tv.children ?? [];
-        g.trees.push(...(filter === "all" ? kids : kids.filter((ch) => matchesQuickFilter(ch, filter))));
-      } else {
-        g.trees.push(tv);
+      const manager = forest.projectNodes.get(id)?.projection;
+      groupOf(id, manager?.project_name ?? tv.projection?.project_name).trees.push(tv);
+    }
+    if (filter === "all") {
+      for (const [id, node] of forest.projectNodes) {
+        if (!archivedKeys.has(keyOf(node.node))) groupOf(id, node.projection?.project_name);
       }
     }
     const list: Group[] = [...map.values()];
@@ -1105,14 +1099,8 @@ export const SidebarLiveSessions = memo(function SidebarLiveSessions({
       list.push({ key: "", label: t("lib-todo-tree.unsorted"), trees: other, other: true });
     }
     return list;
-  }, [grouping, unpinnedTrees, filter]);
+  }, [grouping, unpinnedTrees, filter, forest, archivedKeys]);
 
-  // Project nodes can show in any grouping; read the project list only when one is on screen.
-  const hasProjectNode = useMemo(() => {
-    const walk = (tv: SessionTreeView): boolean => tv.node.kind === "project" || (tv.children ?? []).some(walk);
-    return filteredTrees.some(walk);
-  }, [filteredTrees]);
-  const projects = useProjectList(grouping === "project" || hasProjectNode);
   const shownManager = useShownManager();
   const managerKeyOf = useCallback(
     (projectId: string) => {
@@ -1157,17 +1145,8 @@ export const SidebarLiveSessions = memo(function SidebarLiveSessions({
     }));
   }, [grouping, unpinnedTrees, machines, machineName]);
 
-  const blockTally = useMemo(() => {
-    const fromTrees = foldedCountsFor(orderedTrees);
-    if (fromTrees.needs_you || fromTrees.working || fromTrees.unread) return fromTrees;
-    if (!counts) return fromTrees;
-    return {
-      needs_you: counts.needs_you ?? 0,
-      working: counts.running ?? 0,
-      bg_waiting: 0,
-      unread: counts.unread ?? 0,
-    };
-  }, [orderedTrees, counts]);
+  // Of the rows shown: the hub's forest-wide counts also count the assistant's own conversations (project nodes).
+  const blockTally = useMemo(() => foldedCountsFor(orderedTrees), [orderedTrees]);
 
   const totalCount = counts?.total ?? trees.length;
 
@@ -1256,10 +1235,9 @@ export const SidebarLiveSessions = memo(function SidebarLiveSessions({
         activeKey={activeKey}
         go={go}
         onRowMenu={onRowMenu}
-        onOpenProject={openProjectManager}
       />
     ),
-    [grouping, machines, machineName, pins, mutes, showDetails, engaged, now, reg, hover, activeKey, go, onRowMenu, openProjectManager],
+    [grouping, machines, machineName, pins, mutes, showDetails, engaged, now, reg, hover, activeKey, go, onRowMenu],
   );
 
   const groupings: ReadonlyArray<{ key: LiveSidebarGrouping; label: string }> = [
