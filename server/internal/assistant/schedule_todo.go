@@ -92,7 +92,7 @@ func (s *Service) validateScheduleTodo(ctx context.Context, self string, id *str
 	if !ok || !scheduledTodoOpen(t) {
 		return errors.New("todo_id must name an open, supervised to-do")
 	}
-	if t.Origin != self && t.Supervision.Supervisor != self && !s.isMain(ctx, self) &&
+	if t.Origin != self && !s.sameSupervisor(t.Supervision.Supervisor, self) && !s.isMain(ctx, self) &&
 		!s.backgroundSupervises(ctx, self, t) && !s.mayReviewForLeader(ctx, self, t) {
 		return errors.New("this conversation does not supervise todo_id")
 	}

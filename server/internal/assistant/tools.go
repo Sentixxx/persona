@@ -587,7 +587,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		if source.InboxItem != "" {
 			var onTask bool
 			inboxTodo, onTask = s.openTodoOfAgent(am.ID, c.SessionID)
-			mayLink := a.Task != nil || onTask && othersTask(c, inboxTodo, self) == nil
+			mayLink := a.Task != nil || onTask && othersTask(c, s.supervisorTask(inboxTodo), s.supervisorID(self)) == nil
 			if handoff != nil {
 				inboxTodo, mayLink = s.todoNow(handoff.origin)
 			}

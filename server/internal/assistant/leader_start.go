@@ -227,13 +227,35 @@ func (s *Service) leaderDirectionID(_ context.Context, cfg Settings, id string) 
 	if id == "" || id == cfg.Main {
 		return ""
 	}
-	if slices.Contains(cfg.Leaders, id) {
-		return id
-	}
-	if alias, ok := s.directions.runtimeLeaders.Load(id); ok && slices.Contains(cfg.Leaders, alias.(string)) {
-		return alias.(string)
+	if normalized := s.supervisorID(id); slices.Contains(cfg.Leaders, normalized) {
+		return normalized
 	}
 	return ""
+}
+
+// supervisorID uses the stable direction key for a leader's native runtime session.
+// The runtime index is populated from recorded leader sessions, never caller input.
+func (s *Service) supervisorID(id string) string {
+	if alias, ok := s.directions.runtimeLeaders.Load(id); ok {
+		return alias.(string)
+	}
+	return id
+}
+
+func (s *Service) sameSupervisor(a, b string) bool {
+	return s.supervisorID(a) == s.supervisorID(b)
+}
+
+// supervisorTask gives legacy pure ownership predicates the same normalized IDs
+// without changing the stored task or its supervision ledger.
+func (s *Service) supervisorTask(t Todo) Todo {
+	t.Origin = s.supervisorID(t.Origin)
+	if t.Supervision != nil {
+		v := *t.Supervision
+		v.Supervisor = s.supervisorID(v.Supervisor)
+		t.Supervision = &v
+	}
+	return t
 }
 
 // leaderSettings finds the same overrides for a leader regardless of the routing

@@ -344,7 +344,7 @@ func (s *Service) supervisionHoldKey(ctx context.Context, self string) string {
 	if base, ok := s.backgroundForkBase(ctx, "", self); ok {
 		return base
 	}
-	return self
+	return s.supervisorID(self)
 }
 
 // backgroundMatch holds a precomputed snapshot for matching the current background supervisor and its manager-attested

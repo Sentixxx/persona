@@ -71,7 +71,7 @@ func (s *Service) cardWakesForRelay(to, delivery string, msg relayMsg) map[strin
 		}
 		for _, card := range signal.Cards {
 			p := s.fleet.interactions[card.ID]
-			if p == nil || p.claimed || p.route == nil || p.route.at() != to || p.route.todo != signal.Todo ||
+			if p == nil || p.claimed || p.route == nil || !s.sameSupervisor(p.route.at(), to) || p.route.todo != signal.Todo ||
 				(p.ix.Kind != proto.IxQuestion && p.ix.Kind != proto.IxPermission) {
 				continue
 			}
@@ -160,7 +160,7 @@ func (s *Service) retireRoutedCardWakes(ctx context.Context, to, card string, ro
 	changed := false
 	for id, wake := range b.st.CardWakes {
 		msg := wake.Msg
-		if wake.Done || msg.Owner || wake.To != to || msg.Card != card {
+		if wake.Done || msg.Owner || !s.sameSupervisor(wake.To, to) || msg.Card != card {
 			continue
 		}
 		at := route.routedAt

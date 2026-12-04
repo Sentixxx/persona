@@ -58,7 +58,7 @@ func (s *Service) toolTaskDecided(ctx context.Context, machine, self string, arg
 		supervisor = t.Supervision.Supervisor
 	}
 	// The main conversation (where the owner talks), or the task's supervisor, as for task_scope.
-	if supervisor != self && !s.isMain(ctx, self) && !s.backgroundSupervises(ctx, self, t) {
+	if !s.sameSupervisor(supervisor, self) && !s.isMain(ctx, self) && !s.backgroundSupervises(ctx, self, t) {
 		return "", fmt.Errorf("task %s is supervised by another conversation: record the owner's answer from the main conversation or its supervisor", t.ID)
 	}
 	// The decision it answers: a recurring check's goes to the supervisor, not the Agent (checkDecided), and the reply

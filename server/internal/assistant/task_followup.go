@@ -8,7 +8,7 @@ import (
 // Only a confirmed send from this task's supervisor resets its unattended-stop clock.
 func (s *Service) noteTaskFollowup(ctx context.Context, self, mid, sid string) {
 	t, ok := s.taskOf(ctx, mid, sid)
-	if !ok || t.Supervision == nil || t.Supervision.Supervisor != self {
+	if !ok || t.Supervision == nil || !s.sameSupervisor(t.Supervision.Supervisor, self) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
@@ -16,7 +16,7 @@ func (s *Service) noteTaskFollowup(ctx context.Context, self, mid, sid string) {
 	s.supervise.writeMu.Lock()
 	defer s.supervise.writeMu.Unlock()
 	t, ok = s.todoNow(t.ID)
-	if !ok || t.DoneAt != nil || t.Supervision == nil || t.Supervision.Supervisor != self {
+	if !ok || t.DoneAt != nil || t.Supervision == nil || !s.sameSupervisor(t.Supervision.Supervisor, self) {
 		return
 	}
 	now := time.Now().UTC()

@@ -54,7 +54,7 @@ func (s *Service) canReviewLedger(ctx context.Context, self string, t Todo, v *S
 	}
 	sup := v.Supervisor
 	if s.isLeader(ctx, sup) {
-		if d, _, loaded := s.directionSnapshot(ctx, sup); loaded && d.Outside != nil {
+		if d, _, loaded := s.directionSnapshot(ctx, s.supervisorID(sup)); loaded && d.Outside != nil {
 			// Legacy reporting-only assignments have no reviewer conversation; their reminders already go to main.
 			return isMain
 		}
@@ -64,7 +64,7 @@ func (s *Service) canReviewLedger(ctx context.Context, self string, t Todo, v *S
 	if !v.assigned() && !s.isLeader(ctx, sup) && !s.isLeaderRef(sup) {
 		return isMain
 	}
-	if sup == self {
+	if s.sameSupervisor(sup, self) {
 		return !isFormerMain(cfg, self)
 	}
 	return isMain && isFormerMain(cfg, sup)
@@ -263,7 +263,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 		return "", errors.New("record findings_review with verdict findings before changing task state")
 	}
 	if withdraw {
-		if err := withdrawNeedsUserError(t, self, isMain); err != nil {
+		if err := withdrawNeedsUserError(s.supervisorTask(t), s.supervisorID(self), isMain); err != nil {
 			return "", err
 		}
 	}
@@ -824,7 +824,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 			completed = committedCompletion(t.ID, *closing.row)
 		}
 		s.autoSeeAcceptedTodo(ctx, completed, conclusion.Outcome, a.UserCheck)
-		authorized := isMain || background || t.Supervision != nil && t.Supervision.Supervisor == self ||
+		authorized := isMain || background || t.Supervision != nil && s.sameSupervisor(t.Supervision.Supervisor, self) ||
 			t.Supervision == nil && t.Origin == self
 		cleanup := s.finishTaskTerminal(ctx, t, acceptedHere && authorized && a.Outcome != outcomeCannot && !a.UserCheck)
 		against := terminalCleanupWords(cleanup) + result.words() + deliveryNote + deferredScopeAdvisory

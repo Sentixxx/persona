@@ -362,6 +362,9 @@ func (s *Service) conversationMachine(ctx context.Context, sid, machine string) 
 		return machine
 	}
 	cfg := s.settings(ctx)
+	if caller, _ := ctx.Value(toolCallerKey{}).(toolCaller); caller.machine != "" && caller.conversation == sid {
+		return caller.machine
+	}
 	if cfg.Main != "" && cfg.Main == sid {
 		return cfg.mainRouteMachine()
 	}

@@ -161,7 +161,7 @@ func (s *Service) reuseHints(ctx context.Context, self, cwd string, limit int) [
 	var out []reuseHint
 	seen := map[string]bool{}
 	for _, t := range s.todos.todos {
-		if t.DoneAt != nil || (t.Origin != self && (t.Supervision == nil || t.Supervision.Supervisor != self)) {
+		if t.DoneAt != nil || (t.Origin != self && (t.Supervision == nil || !s.sameSupervisor(t.Supervision.Supervisor, self))) {
 			continue
 		}
 		for _, a := range t.Agents {
@@ -212,7 +212,7 @@ func (s *Service) activeReuseHints(ctx context.Context, self string, limit int) 
 	var out []reuseHint
 	seen := map[string]bool{}
 	for _, t := range s.todos.todos {
-		if t.DoneAt != nil || (t.Origin != self && (t.Supervision == nil || t.Supervision.Supervisor != self)) {
+		if t.DoneAt != nil || (t.Origin != self && (t.Supervision == nil || !s.sameSupervisor(t.Supervision.Supervisor, self))) {
 			continue
 		}
 		for _, a := range t.Agents {

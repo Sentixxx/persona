@@ -351,7 +351,7 @@ func (s *Service) ownedAgentFollowUp(ctx context.Context, machine, self string, 
 		return false
 	}
 	if task.Supervision != nil && task.Supervision.Supervisor != "" {
-		return task.Supervision.Supervisor == self
+		return s.sameSupervisor(task.Supervision.Supervisor, self)
 	}
 	return task.Origin == self
 }

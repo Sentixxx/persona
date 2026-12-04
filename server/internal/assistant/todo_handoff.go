@@ -102,7 +102,7 @@ func (s *Service) prepareTaskHandoff(ctx context.Context, self, machine, session
 		return nil, err
 	}
 	origin, ok := s.todoNow(req.TodoID)
-	if !ok || origin.DoneAt != nil || origin.Supervision == nil || self == "" || origin.Supervision.Supervisor != self {
+	if !ok || origin.DoneAt != nil || origin.Supervision == nil || self == "" || !s.sameSupervisor(origin.Supervision.Supervisor, self) {
 		return nil, fmt.Errorf("handoff requires an open to-do that this conversation supervises")
 	}
 	if s.handoffOwnerWait(origin) || origin.Supervision.AutoReview != nil && origin.Supervision.AutoReview.State == autoRunning {
