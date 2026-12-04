@@ -297,31 +297,52 @@ describe("the leader conversations in the sidebar", () => {
     expect(host.querySelector('a[href="/history"]')).not.toBeNull();
   });
 
-  it("leave out a leader bound to a project, which lives under its project folder, and keep the general ones", async () => {
-    conversations = [...base, conversation("lead-core", "persona-core", "2026-11-09T00:00:00Z"), conversation("lead-gone", "Old project", "2026-11-09T00:00:00Z")];
+  it("list each active project's manager under its project's name with the general leaders, and start one that has not started", async () => {
+    conversations = [...base, conversation("lead-core", "persona-core manager", "2026-11-09T00:00:00Z"), conversation("lead-gone", "Old project", "2026-11-09T00:00:00Z"), conversation("c-loose", "Loose manager", "2026-11-11T00:00:00Z")];
     leaders = ["lead-a", "lead-core", "lead-b", "lead-gone"];
     named!.leaders.push(
-      { id: "lead-core", title: "persona-core", name: "persona-core", counts: { working: 0, needs_you: 5 }, running: false },
+      { id: "lead-core", title: "persona-core", name: "Core lead", counts: { working: 0, needs_you: 5 }, running: false },
       { id: "lead-gone", title: "Old project", name: "Old project", counts: { working: 0, needs_you: 0 }, running: false },
     );
     projects = [
       { id: "persona-core", name: "persona-core", status: "active", master_direction_id: "lead-core", manager: { direction_id: "lead-core", state: "hibernated" }, signals: {}, revision: 1, created_at: "", updated_at: "" },
-      // an archived project has no folder: its leader stays where leaders are
+      // an archived project's leader stays a plain leader under its own name
       { id: "old", name: "Old project", status: "archived", master_direction_id: "lead-gone", signals: {}, revision: 1, created_at: "", updated_at: "" },
+      // a manager that has a conversation but is not among the leaders is listed too, and leaves Recent
+      { id: "loose", name: "Loose", status: "paused", manager: { direction_id: "c-loose", machine_id: "hub", session_id: "c-loose", state: "running" }, signals: {}, revision: 1, created_at: "", updated_at: "" },
+      // a manager that has not started has no conversation yet
+      { id: "fresh", name: "Fresh", status: "active", manager: { state: "not_started" }, signals: {}, revision: 1, created_at: "", updated_at: "" },
     ];
+    const fetchMock = vi.mocked(fetch);
+    const plain = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation((url, init) => {
+      if (new URL(String(url), "http://x").pathname === "/api/v1/projects/fresh/manager/open" && init?.method === "POST") {
+        posts.push("/api/v1/projects/fresh/manager/open");
+        return Promise.resolve(new Response(JSON.stringify({ direction_id: "c-fresh", machine_id: "hub", session_id: "c-fresh", state: "running" }), { headers: { "Content-Type": "application/json" } }));
+      }
+      return plain(url as string, init);
+    });
     await renderSidebar();
-    expect(rowIds()).toEqual(["lead-a", "lead-b", "lead-gone", "newest", "mine"]);
-    expect(host.querySelector('[data-direction="lead-core"]')).toBeNull();
-    // the section's counts are those of the leaders it shows: lead-core's 5 waiting on you are not among them
-    expect(host.querySelector("[data-direction-counts]")?.textContent).not.toContain("6");
-    expect(host.querySelector("[data-direction-counts]")?.textContent).toContain("1");
-    // a hub without Projects keeps every leader
-    projects = undefined;
-    resetProjectList();
-    act(() => root.unmount());
-    root = createRoot(host);
-    await renderSidebar();
-    expect(rowIds()).toEqual(["lead-a", "lead-core", "lead-b", "lead-gone", "newest", "mine"]);
+    expect(rowIds()).toEqual(["lead-a", "lead-core", "lead-b", "lead-gone", "c-loose", "newest", "mine"]);
+    // a project's manager is labelled with its project, wherever the leader's own name says otherwise
+    expect(row("lead-core").textContent).toContain("persona-core");
+    expect(row("lead-core").textContent).not.toContain("Core lead");
+    expect(row("lead-core").textContent).toContain("待处理 5");
+    expect(row("c-loose").textContent).toContain("Loose");
+    expect(row("lead-gone").textContent).toContain("Old project");
+    // 全部 Persona 对话 still counts every unarchived conversation
+    expect(host.querySelector<HTMLAnchorElement>('a[href="/history"]')!.textContent).toContain("8");
+    // the section's counts are of every row it shows, the project managers' included
+    expect(host.querySelector("[data-direction-counts]")?.textContent).toContain("6");
+
+    // the manager that has not started is a row too; opening it starts it and then shows its conversation
+    const fresh = host.querySelector<HTMLAnchorElement>('a[href="/project/fresh"]')!;
+    expect(fresh).not.toBeNull();
+    expect(fresh.textContent).toContain("Fresh");
+    await act(async () => fresh.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 })));
+    await flush();
+    expect(posts).toContain("/api/v1/projects/fresh/manager/open");
+    expect(location.pathname).toBe("/persona/c-fresh");
   });
 
   it("leave 最近 out when every other chat is 常驻", async () => {

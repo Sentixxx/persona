@@ -9,6 +9,8 @@ import { availableConversation } from "../lib/conversation-deleted";
 import { useDirectionTree, type Direction, type DirectionTree, type ExternalDirection } from "../lib/direction-tree";
 import { directionTaskNode } from "../lib/direction-agent-tree";
 import { sameManager } from "../lib/manager-choice";
+import { activeProjects, projectManagerIds } from "../lib/project-managers";
+import type { ProjectRecord } from "../lib/projects";
 import { useAgentSessions } from "../lib/sessions";
 import type { Session } from "../lib/types";
 import { useFolded } from "../lib/use-folded";
@@ -22,6 +24,9 @@ export type SidebarDirectionEntry = {
   id: string;
   conversation?: Session;
   external?: ExternalDirection;
+  /** The project whose manager this is (lib/project-managers.ts): the row is labelled with its name, and without a
+   *  conversation yet it starts the manager when opened. */
+  project?: { id: string; name: string };
 };
 
 /**
@@ -63,6 +68,9 @@ export function sidebarConversations(
  * Resolves every unarchived pinned direction in hub leader order without truncation: excludes the main
  * chat and built-in background supervisor, prefers a real unarchived conversation, and falls back only
  * to explicitly external directions (never fabricating rows for archived or removed leaders).
+ * Each active project's manager is one of them too: a leader the project list names is labelled with its
+ * project, and a project whose manager is not among the leaders follows them, with its conversation when
+ * it has one and otherwise as a row that starts it.
  */
 export function resolveSidebarDirections({
   leaders,
@@ -70,12 +78,15 @@ export function resolveSidebarDirections({
   backgroundSupervisor,
   conversations,
   externalOf,
+  projects,
 }: {
   leaders: readonly string[];
   main?: string;
   backgroundSupervisor?: string;
   conversations: readonly Session[];
   externalOf: (id: string) => ExternalDirection | undefined;
+  /** GET /projects, when read (lib/project-managers.ts useProjectList). */
+  projects?: readonly ProjectRecord[] | null;
 }): SidebarDirectionEntry[] {
   const byId = new Map<string, Session>();
   for (const c of conversations) {
@@ -93,6 +104,21 @@ export function resolveSidebarDirections({
     }
     const external = externalOf(id);
     if (external) out.push({ id, external });
+  }
+  for (const p of activeProjects(projects)) {
+    const ids = projectManagerIds(p);
+    const project = { id: p.id, name: p.name || p.id };
+    const listed = out.find((d) => ids.includes(d.id) || (!!d.conversation && ids.includes(d.conversation.session_id)));
+    if (listed) {
+      listed.project ??= project;
+      continue;
+    }
+    if (ids.some((id) => id === main || (backgroundSupervisor && id === backgroundSupervisor))) continue;
+    const conversation = ids.map((id) => byId.get(id)).find((c) => c !== undefined);
+    const id = conversation?.session_id ?? ids[0] ?? `project:${p.id}`;
+    // a leader with neither a conversation nor an outside Agent was left out above: its project still lists it
+    if (out.some((d) => d.id === id)) continue;
+    out.push(conversation ? { id, conversation, project } : { id, project });
   }
   return out;
 }
