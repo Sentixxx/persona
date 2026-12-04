@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"reflect"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -17,7 +18,8 @@ import (
 // countingPlanHistoryStore counts the plan execution history reads through it.
 type countingPlanHistoryStore struct {
 	Store
-	reads atomic.Int64
+	reads        atomic.Int64
+	bindingReads atomic.Int64
 }
 
 func (c *countingPlanHistoryStore) TaskPlansMadeSince(ctx context.Context, since time.Time) ([]db.TaskPlanRow, error) {
@@ -26,6 +28,73 @@ func (c *countingPlanHistoryStore) TaskPlansMadeSince(ctx context.Context, since
 		return h.TaskPlansMadeSince(ctx, since)
 	}
 	return nil, errTaskPlanHistory
+}
+
+func (c *countingPlanHistoryStore) StartedTaskPlansForTodo(ctx context.Context, todoID string) ([]db.TaskPlanRow, error) {
+	c.bindingReads.Add(1)
+	return c.Store.(interface {
+		StartedTaskPlansForTodo(context.Context, string) ([]db.TaskPlanRow, error)
+	}).StartedTaskPlansForTodo(ctx, todoID)
+}
+
+func TestCurrentPlanAssignmentReadsOnlyMatchingPlans(t *testing.T) {
+	store := &countingPlanHistoryStore{Store: taskRecoveryDatabase(t)}
+	service := &Service{}
+	service.setStore(func() Store { return store })
+	ctx := t.Context()
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	for _, plan := range []TaskPlan{
+		{ID: "binding", Conversation: "previous-owner", State: planStarted, Tasks: []PlanTask{
+			{Title: "Unbound"}, {TodoID: "reused", Title: "Exact binding", Prompt: "Check the example"},
+			{TodoID: "ambiguous"}, {TodoID: "duplicate"}, {TodoID: "duplicate"},
+		}},
+		{ID: "other", Conversation: "different-owner", State: planStarted, Tasks: []PlanTask{
+			{TodoID: "reused-sibling", ReuseTodo: "missing"}, {TodoID: "ambiguous"},
+		}},
+		{ID: "dismissed", State: planDismissed, Tasks: []PlanTask{{TodoID: "reused"}, {TodoID: "missing"}}},
+		{ID: "open", State: planOpen, Tasks: []PlanTask{{TodoID: "reused"}, {TodoID: "missing"}}},
+	} {
+		plan.CreatedAt, plan.UpdatedAt = at, at
+		if err := service.savePlan(ctx, &plan); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wantPlan, err := service.loadPlan(ctx, "binding")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, fixture := range []struct {
+		name         string
+		todo         Todo
+		wantBinding  bool
+		bindingReads int64
+	}{
+		{"no plan ID", Todo{ID: "reused", Origin: "current-owner"}, true, 1},
+		{"previous owner", Todo{ID: "reused", PlanID: "binding", Origin: "current-owner"}, true, 1},
+		{"direct match", Todo{ID: "reused", PlanID: "binding", Origin: "previous-owner"}, true, 0},
+		{"missing plan", Todo{ID: "reused", PlanID: "removed"}, true, 1},
+		{"not bound", Todo{ID: "missing"}, false, 1},
+		{"ambiguous in different plans", Todo{ID: "ambiguous"}, false, 1},
+		{"ambiguous within a plan", Todo{ID: "duplicate"}, false, 1},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			historyBefore, bindingsBefore := store.reads.Load(), store.bindingReads.Load()
+			plan, index, err := service.currentPlanAssignment(ctx, fixture.todo)
+			if fixture.wantBinding {
+				if err != nil || index != 1 || !reflect.DeepEqual(plan, wantPlan) {
+					t.Fatalf("assignment = %+v at %d (%v); want plan %s at 1", plan, index, err, wantPlan.ID)
+				}
+			} else if !errors.Is(err, errTaskNotInPlan) || plan != nil || index != 0 {
+				t.Fatalf("assignment = %+v at %d (%v); want no assignment", plan, index, err)
+			}
+			if count := store.reads.Load() - historyBefore; count != 0 {
+				t.Errorf("full plan history reads: got %d, want 0", count)
+			}
+			if count := store.bindingReads.Load() - bindingsBefore; count != fixture.bindingReads {
+				t.Errorf("exact plan binding reads: got %d, want %d", count, fixture.bindingReads)
+			}
+		})
+	}
 }
 
 // A task that runs on an existing to-do through task_plan's todo_id keeps that to-do's plan id, which a piece of a
@@ -341,10 +410,13 @@ func TestRemedyWatchSharesTheSweepsPlanHistoryRead(t *testing.T) {
 					t.Fatalf("the remedy did not end on the sweep: %+v", r)
 				}
 			}
-			// The sweep reads the history once for both tasks instead of once per task; giveUpStart then reads it once
-			// more per remedy it gives up, so the count is one (the sweep's) plus one per expired remedy.
-			if counting != nil && counting.reads.Load() != int64(1+len(plans)) {
-				t.Fatalf("plan execution history reads: %d, want one shared read plus %d give-ups", counting.reads.Load(), len(plans))
+			if counting != nil {
+				if reads := counting.reads.Load(); reads != 1 {
+					t.Fatalf("plan execution history reads: %d, want one for the sweep", reads)
+				}
+				if reads := counting.bindingReads.Load(); reads != int64(len(plans)) {
+					t.Fatalf("exact binding reads: %d, want one per expired remedy", reads)
+				}
 			}
 		})
 	}

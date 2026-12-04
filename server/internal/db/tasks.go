@@ -110,6 +110,16 @@ func (d *DB) TaskPlansMadeSince(ctx context.Context, since time.Time) ([]TaskPla
 	return scanTaskPlans(rows)
 }
 
+// StartedTaskPlansForTodo reads every started plan with this exact execution binding, including ambiguous matches.
+func (d *DB) StartedTaskPlansForTodo(ctx context.Context, todoID string) ([]TaskPlanRow, error) {
+	rows, err := d.pool.Query(ctx, `SELECT id, conversation, tasks, state, created_at, updated_at FROM task_plans
+		WHERE state = 'started' AND tasks @> jsonb_build_array(jsonb_build_object('todo_id', $1::text))`, todoID)
+	if err != nil {
+		return nil, err
+	}
+	return scanTaskPlans(rows)
+}
+
 // TaskPlansQueued lists recently updated started or dismissed plans, plus every plan with a serialized queue, oldest
 // update first. Queueing or retrying refreshes updated_at, but the durable record must also survive a longer hub outage.
 // Rule suggestions keep TaskPlansMadeSince's creation-time semantics instead.

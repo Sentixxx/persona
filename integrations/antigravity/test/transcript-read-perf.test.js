@@ -15,6 +15,7 @@ import fsPromises from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { performance } from 'node:perf_hooks'
 import { DatabaseSync } from 'node:sqlite'
 import { describe, it } from 'node:test'
 import { startFakeNode, until } from '../../runtime-sdk/testing/fake-node.js'
@@ -51,7 +52,7 @@ function line(step) {
 
 // Wrap real node:fs read operations and sync ESM bindings so we measure exact
 // bytes read from real temporary files without modifying production I/O paths.
-function installReadMeter(t, targetPrefix) {
+function installReadMeter(t, targetPrefix, filter = () => true) {
   const origOpen = fs.openSync
   const origRead = fs.readSync
   const origReadFile = fs.readFileSync
@@ -61,7 +62,7 @@ function installReadMeter(t, targetPrefix) {
   const trackedFds = new Set()
   let insideReadFile = 0
   const stats = { opens: 0, reads: 0, readFiles: 0, bytesRead: 0 }
-  const matches = (p) => typeof p === 'string' && p.startsWith(targetPrefix)
+  const matches = (p) => typeof p === 'string' && p.startsWith(targetPrefix) && filter(p)
 
   fs.openSync = function (path, ...rest) {
     const fd = origOpen.call(this, path, ...rest)
@@ -154,7 +155,141 @@ function installFakeNow(t, initialMs) {
     get: () => current,
     set: (ms) => { current = ms },
     advance: (deltaMs) => { current += deltaMs },
+    restore: () => { Date.now = origNow },
   }
+}
+
+function makeLargeExport(file, mib) {
+  const bytes = mib * 1024 * 1024
+  const padding = 'x'.repeat(16 * 1024)
+  const fd = openSync(file, 'w')
+  let size = 0
+  let index = 0
+  try {
+    while (size < bytes) {
+      const row = line(makeStep(index++, padding.slice(0, Math.min(padding.length, bytes - size))))
+      size += writeSync(fd, row)
+    }
+  } finally {
+    closeSync(fd)
+  }
+  return index
+}
+
+for (const sizes of [[32], [90], [14, 15, 16, 17, 18, 19, 20, 21]]) {
+  it(`active ticks and ACP chunks reuse ${sizes.join('/')} MiB transcript exports`, async (t) => {
+    const home = mkdtempSync(join(tmpdir(), 'agy-active-perf-'))
+    const agyDir = join(home, 'agy')
+    const brain = join(agyDir, 'brain')
+    const fakeAcp = join(home, 'fake-acp.mjs')
+    const exports = sizes.map((size, i) => {
+      const rawId = `11111111-2222-4333-8444-${String(i).padStart(12, '0')}`
+      const root = join(brain, rawId)
+      const logs = join(root, '.system_generated', 'logs')
+      mkdirSync(logs, { recursive: true })
+      const file = join(logs, 'transcript_full.jsonl')
+      return { rawId, root, file, index: makeLargeExport(file, size) }
+    })
+    writeFileSync(fakeAcp, String.raw`
+import { createInterface } from 'node:readline'
+import { existsSync, watch, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+const home = process.argv[2]
+const send = msg => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...msg }) + '\n')
+createInterface({ input: process.stdin }).on('line', line => {
+  const { id, method, params } = JSON.parse(line)
+  if (id === undefined) return
+  if (method !== 'session/prompt') return send({ id, result: {} })
+  const sessionId = params.sessionId
+  const gate = join(home, sessionId + '.chunks')
+  const finish = join(home, sessionId + '.done')
+  let streamed = false
+  const watcher = watch(home, () => {
+    if (!streamed && existsSync(gate)) {
+      streamed = true
+      for (const text of ['new ', 'stream ', 'text']) {
+        send({ method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { text } } } })
+      }
+    }
+    if (existsSync(finish)) {
+      watcher.close()
+      send({ id, result: { stopReason: 'end_turn' } })
+    }
+  })
+  writeFileSync(join(home, sessionId + '.held'), '')
+})
+`)
+    // Drive the actual runTurn callbacks in a known order, without wall-clock tick races.
+    const ticks = []
+    const setInterval = globalThis.setInterval
+    t.mock.method(globalThis, 'setInterval', (fn, ms, ...args) => {
+      if (ms !== 407) return setInterval(fn, ms, ...args)
+      const timer = setInterval(() => {}, 60_000)
+      ticks.push({ fn, timer })
+      return timer
+    })
+    const node = await startFakeNode(t)
+    const runtime = createAgyRuntime({ home, agyDir, agyBin: process.execPath, agyArgs: [fakeAcp, home],
+      socketPath: node.path, exportPollMs: 407, log: () => {} })
+    t.after(async () => {
+      await runtime.stop()
+      for (const { timer } of ticks) clearInterval(timer)
+      rmSync(home, { recursive: true, force: true })
+    })
+    runtime.start()
+    await node.ready
+    for (const { rawId } of exports) {
+      const sessionId = `agy-${rawId}`
+      await node.peer.call('session.watch', { session_id: sessionId })
+      await node.peer.call('session.send', { session_id: sessionId, text: 'Start turn' })
+      await until('ACP prompt held', () => fs.existsSync(join(home, rawId + '.held')), 5000)
+    }
+    assert.equal(ticks.length, sizes.length)
+    const meter = installReadMeter(t, brain, path => path.endsWith('.jsonl'))
+    const clock = installFakeNow(t, Date.now() + 100)
+    const measure = async (name, run) => {
+      meter.reset()
+      const start = performance.now()
+      await run()
+      const { bytesRead, readFiles } = meter.stats
+      t.diagnostic(`${name}: ${bytesRead} B, ${readFiles} full reads, ${(performance.now() - start).toFixed(2)} ms`)
+      return bytesRead
+    }
+    const onePass = () => { for (const { fn } of ticks) fn() }
+    const stable = await measure('three stable ticks per session', () => {
+      for (let i = 0; i < 3; i++) onePass()
+    })
+    const newest = exports.at(-1)
+    const appended = line(makeStep(newest.index, 'Start turn', { type: 'USER_INPUT', source: 'USER_EXPLICIT' })) +
+      line(makeStep(newest.index + 1, 'new stream text', { type: 'PLANNER_RESPONSE', source: 'MODEL' }))
+    appendFileSync(newest.file, appended)
+    // Simulate the append landing immediately before the poll while avoiding a race with the next ACP read.
+    const appendedAt = Math.max(fs.statSync(newest.file).mtimeMs, fs.statSync(newest.file).ctimeMs)
+    clock.set(appendedAt)
+    const changed = await measure('one tick after a small append', onePass)
+    clock.set(appendedAt + 1000)
+    onePass()
+    clock.restore()
+    const streamed = await measure('ACP chunks on the same export', async () => {
+      writeFileSync(join(home, newest.rawId + '.chunks'), '')
+      await until('live ACP text', () => node.last('session.delta')?.text === 'new stream text')
+    })
+    const refreshed = await measure('list refresh during active turns', async () => {
+      const sessionId = `agy-${newest.rawId}`
+      await node.peer.call('session.rename', { session_id: sessionId, title: 'Active export' })
+      await until('list refresh published', () => node.last('runtime.sessions')?.sessions.some(
+        row => row.session_id === sessionId && row.title === 'Active export'), 10_000)
+    })
+    assert.equal(readTranscript(newest.root, true).steps.at(-1).content, 'new stream text')
+    for (const { rawId } of exports) writeFileSync(join(home, rawId + '.done'), '')
+    await until('ACP turns completed', () => runtime.idle(), 15_000)
+    const page = await node.peer.call('session.items', { session_id: `agy-${newest.rawId}`, limit: 6 })
+    assert.ok(page.items.some(item => item.text === 'new stream text'), 'the append is visible after the turn ends')
+    assert.equal(stable, 0, 'stable active ticks must not reread transcript bytes')
+    assert.ok(changed <= 2 * 4096 + Buffer.byteLength(appended), 'a small append must read only bounded anchors and the added bytes')
+    assert.equal(streamed, 0, 'ACP chunks must reuse the verified transcript')
+    assert.equal(refreshed, 0, 'the active list refresh must reuse the verified exports')
+  })
 }
 
 describe('companion transcript read performance, integrity, backoff, and bounded caches', () => {

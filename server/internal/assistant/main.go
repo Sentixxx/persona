@@ -425,7 +425,11 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 		DirectUsageQuery: func(ctx context.Context, source devices.DirectUsageSource) (json.RawMessage, error) {
 			return ext.DirectUsageQuery(ctx, source)
 		},
-		Hub: lazyHost{c: func() *bus.Client { return bh.Client() }}})
+		Hub: lazyHost{c: func() *bus.Client { return bh.Client() }, devicesChanged: func() {
+			if svc != nil {
+				svc.invalidateDevicesList()
+			}
+		}}})
 	// The run-time module switch (the modules settings row), read once here, before the extensions: the kernel and every
 	// provider seam (moduleswitch) get the same list, so a module switched off is absent as one built out.
 	assistantStore := repositorystore.New(database)
@@ -558,12 +562,21 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 // lazyHost is the bus client, made after the devices that use it. Its apps' live updates (ws.broadcast) go through
 // the outbox like the assistant's (outbox.go), when b gives one.
 type lazyHost struct {
-	c func() *bus.Client
-	b func() *BusHub
+	c              func() *bus.Client
+	b              func() *BusHub
+	devicesChanged func()
 }
 
 func (l lazyHost) Call(ctx context.Context, method string, params, out any) error {
-	return l.c().Call(ctx, method, params, out)
+	err := l.c().Call(ctx, method, params, out)
+	// A Link rename or transport switch can change the hub's list before it replies (#22242).
+	if err == nil && l.devicesChanged != nil {
+		switch method {
+		case devicewire.MethodRename, devicewire.MethodLinkSwitchBegin, devicewire.MethodLinkSwitchEnd:
+			l.devicesChanged()
+		}
+	}
+	return err
 }
 
 func (l lazyHost) Notify(event string, params any) error {

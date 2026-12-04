@@ -57,6 +57,13 @@ type conversationHistoryBook struct {
 	changes, checked map[searchKey]uint64
 	probed           map[searchKey]time.Time
 	retry            map[searchKey]historyRetry
+	// settled is, by conversation, the revision at which historySync last found the stored history complete and the
+	// change count then: while both are the same and no probe is due, a sweep does not read the database again for it
+	// (#21969: four round trips a conversation a second, when nothing had changed).
+	settled map[searchKey]historySettled
+	// looks is, by listed conversation (the machine the sweep found it on), what the sweep's last authoritative look
+	// found: while it still holds, the sweep reads nothing for the conversation, not even the logical lookup (#22290).
+	looks map[searchKey]historyLook
 	// reads shares one source read among identical page requests in flight (historySharedRead); persisting is the
 	// conversations whose fetched page is being stored behind a reader's answer (historyRememberLater).
 	reads      singleflight.Group
@@ -101,6 +108,26 @@ type historyRetry struct {
 	until    time.Time
 	revision int64
 	change   uint64
+}
+
+// historySettled is a conversation whose stored history was found complete at revision, with change events told of it.
+type historySettled struct {
+	revision int64
+	change   uint64
+}
+
+// historyLook is what historySweep's last authoritative look at a listed conversation found, with the machine's
+// physical aliases it read under: the machine its durable history is kept under (source), or that it is deleted.
+// A source look holds while historySync would read nothing for that key (historyState's idle); a deleted look while
+// revision and change are the conversation's and until has not passed. Either way, anything that would make the
+// sweep read or write goes back to the authoritative lookup first.
+type historyLook struct {
+	aliases  string
+	source   string
+	deleted  bool
+	revision int64
+	change   uint64
+	until    time.Time
 }
 
 // historySourceKey prevents a synchronization source read from reading itself from the database.
@@ -1045,11 +1072,17 @@ func (s *Service) historySweep(ctx context.Context, st conversationHistoryStore)
 		if err != nil {
 			continue
 		}
+		aliases := strings.Join(s.physicalAliases(machine.ID), "\x00")
 		for _, c := range list {
 			if ctx.Err() != nil {
 				return
 			}
 			if !c.Assistant || c.PaneID != "" || c.IsDeleted() {
+				continue
+			}
+			listed := searchKey{machine.ID, c.SessionID}
+			// Nothing to read or write since the last authoritative look: no logical lookup either (#22290).
+			if s.historyLookHolds(listed, aliases, c) {
 				continue
 			}
 			source := machine.ID
@@ -1059,13 +1092,12 @@ func (s *Service) historySweep(ctx context.Context, st conversationHistoryStore)
 				}
 				return nil, nil
 			}()
-			if lookupErr != nil {
+			if errors.Is(lookupErr, db.ErrConversationDeleted) {
+				s.historyNoteLook(listed, historyLook{aliases: aliases, deleted: true}, c)
 				continue
 			}
-			if ctx.Value(logicalHistoryOnlyKey{}) != nil && root == nil {
-				continue
-			}
-			if root != nil {
+			skip := lookupErr != nil || ctx.Value(logicalHistoryOnlyKey{}) != nil && root == nil
+			if !skip && root != nil {
 				// Retired sources remain readable for frozen history, but their tails do
 				// not revise the logical generation. Keep their original durable keys.
 				matches := 0
@@ -1075,15 +1107,26 @@ func (s *Service) historySweep(ctx context.Context, st conversationHistoryStore)
 						matches++
 					}
 				}
-				if matches != 1 {
-					continue
-				}
+				skip = matches != 1
 			}
+			if skip {
+				// Nothing this look found can be kept (a failed read, no logical conversation where only those are
+				// synchronized, a segment it cannot place): the next sweep looks again, as it always has.
+				s.historyForgetLook(listed)
+				continue
+			}
+			s.historyNoteLook(listed, historyLook{aliases: aliases, source: source}, c)
 			err := s.historySync(ctx, st, source, c)
+			if isConversationDeletedErr(err) {
+				// Deleted for good (the ledger is never undone): the sweep looks again only when told of it, at a new
+				// revision or when a probe falls due, and still finds it deleted before anything is written.
+				s.historyNoteLook(listed, historyLook{aliases: aliases, deleted: true}, c)
+				continue
+			}
 			// A concurrent switch can hold the logical row briefly. Observation keeps
 			// its NOWAIT fence; contention is not a durable-history failure and needs
 			// neither an error log nor a one-minute backoff before the normal sweep.
-			if errors.Is(err, db.ErrConversationSwitchBusy) || isConversationDeletedErr(err) {
+			if errors.Is(err, db.ErrConversationSwitchBusy) {
 				continue
 			}
 			if err != nil && !errors.Is(err, db.ErrConversationHistoryChanged) && ctx.Err() == nil {
@@ -1111,26 +1154,88 @@ func isConversationDeletedErr(err error) bool {
 	return errors.As(err, &re) && re.Code == "conversation_deleted"
 }
 
-func (s *Service) historySync(ctx context.Context, st conversationHistoryStore, machine string, c proto.Session) error {
-	k := searchKey{machine, c.SessionID}
-	now := s.historyNow()
-	s.history.mu.Lock()
-	change := s.history.changes[k]
-	dirty := change != s.history.checked[k]
-	probedAt := s.history.probed[k]
-	retry := s.history.retry[k]
-	s.history.mu.Unlock()
-	if retry.revision == c.Rev && retry.change == change && now.Before(retry.until) {
-		return nil
-	}
-	probeInterval := historyProbeInterval
+// historyProbeEvery is how long c's stored history goes without its source being asked again.
+func historyProbeEvery(c proto.Session) time.Duration {
 	if c.Status == proto.StatusOffline {
 		// Idle offline conversations whose durable history already covers the full
 		// range at the current revision do not need a forced node probe every 30s;
 		// still re-probe periodically so a same-revision rewrite is detected.
-		probeInterval = historyOfflineProbeInterval
+		return historyOfflineProbeInterval
 	}
-	force := dirty || probedAt.IsZero() || now.Sub(probedAt) >= probeInterval
+	return historyProbeInterval
+}
+
+// historyState is what the book says of conversation k, listed as c, at now: the change events told of it, whether the
+// next look must read its source (force: something told of it, a first look or a probe due), and whether historySync
+// has nothing to read at all (idle: a retry wait, or found complete at this revision with nothing told of it since and
+// no probe due).
+func (s *Service) historyState(k searchKey, c proto.Session, now time.Time) (change uint64, force, idle bool) {
+	s.history.mu.Lock()
+	change = s.history.changes[k]
+	dirty := change != s.history.checked[k]
+	probedAt := s.history.probed[k]
+	retry := s.history.retry[k]
+	settled, wasSettled := s.history.settled[k]
+	s.history.mu.Unlock()
+	if retry.revision == c.Rev && retry.change == change && now.Before(retry.until) {
+		return change, false, true
+	}
+	force = dirty || probedAt.IsZero() || now.Sub(probedAt) >= historyProbeEvery(c)
+	// Found complete at this revision, nothing told of it since and no probe due: the reads would find it so again
+	// (the switch, the deletion ledger, the stored history), so they wait for a change or the next probe.
+	idle = !force && wasSettled && c.Rev > 0 && settled == (historySettled{revision: c.Rev, change: change})
+	return change, force, idle
+}
+
+// historyNoteLook keeps what an authoritative look at listed conversation c found (historyLook). A deleted look is
+// stamped with c's revision, the change events told of it and the time its probe falls due.
+func (s *Service) historyNoteLook(listed searchKey, look historyLook, c proto.Session) {
+	if look.deleted {
+		look.revision, look.until = c.Rev, s.historyNow().Add(historyProbeEvery(c))
+	}
+	s.history.mu.Lock()
+	defer s.history.mu.Unlock()
+	if look.deleted {
+		look.change = s.history.changes[listed]
+	}
+	if s.history.looks == nil {
+		s.history.looks = map[searchKey]historyLook{}
+	}
+	s.history.looks[listed] = look
+}
+
+// historyForgetLook drops what the last look at listed conversation found, so the next sweep looks again.
+func (s *Service) historyForgetLook(listed searchKey) {
+	s.history.mu.Lock()
+	delete(s.history.looks, listed)
+	s.history.mu.Unlock()
+}
+
+// historyLookHolds reports whether the last authoritative look at listed conversation c, under the machine's physical
+// aliases, still answers for it: deleted, with nothing told of it, the same revision and no probe due; or kept under a
+// source whose history historySync would read nothing for (historyState's idle). The sweep then reads nothing for c.
+func (s *Service) historyLookHolds(listed searchKey, aliases string, c proto.Session) bool {
+	now := s.historyNow()
+	s.history.mu.Lock()
+	look, ok := s.history.looks[listed]
+	change := s.history.changes[listed]
+	s.history.mu.Unlock()
+	if !ok || look.aliases != aliases {
+		return false
+	}
+	if look.deleted {
+		return look.revision == c.Rev && look.change == change && now.Before(look.until)
+	}
+	_, _, idle := s.historyState(searchKey{look.source, c.SessionID}, c, now)
+	return idle
+}
+
+func (s *Service) historySync(ctx context.Context, st conversationHistoryStore, machine string, c proto.Session) error {
+	k := searchKey{machine, c.SessionID}
+	change, force, idle := s.historyState(k, c, s.historyNow())
+	if idle {
+		return nil
+	}
 	for range 8 {
 		if s.historyDB(ctx) == nil {
 			return nil
@@ -1144,6 +1249,12 @@ func (s *Service) historySync(ctx context.Context, st conversationHistoryStore, 
 		}
 		revision := c.Rev
 		if !force && h != nil && revision > 0 && h.Revision == revision && h.TailSeq != nil && conversationlog.Covers(h.Coverage, 0, *h.TailSeq) {
+			s.history.mu.Lock()
+			if s.history.settled == nil {
+				s.history.settled = map[searchKey]historySettled{}
+			}
+			s.history.settled[k] = historySettled{revision: revision, change: change}
+			s.history.mu.Unlock()
 			return nil
 		}
 		after := 0

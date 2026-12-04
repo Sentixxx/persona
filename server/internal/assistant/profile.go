@@ -1336,7 +1336,8 @@ func (s *Service) profileRoutes() {
 			apierr.Write(w, http.StatusServiceUnavailable, i18n.Err("http-status.unavailable"))
 			return
 		}
-		out := s.viewWithSettings(r.Context(), s.effective(r.Context(), cfg), archived == "1" || archived == "true", space)
+		ctx := withCachedDevices(r.Context())
+		out := s.viewWithSettings(ctx, s.effective(ctx, cfg), archived == "1" || archived == "true", space)
 		if tag := strings.TrimSpace(r.URL.Query().Get("tag")); tag != "" {
 			out.Conversations = slices.DeleteFunc(out.Conversations, func(c proto.Session) bool { return !hasTag(c, tag) })
 		}

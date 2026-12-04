@@ -582,8 +582,16 @@ func (s *Service) hasExplicitRecommendMinMemory(ctx context.Context, machineID s
 // ((working_agents + claims) / (available_memory / 2.5 GiB)), breaking ties toward more available memory and then
 // lower load1-per-core. except and the optional suitable filter narrow the field.
 func (s *Service) recommendMachine(ctx context.Context, except string, suitable func(Device) bool) (Device, bool) {
-	if s.devs == nil {
+	ranked := s.rankedAdmissionMachines(ctx, except, suitable)
+	if len(ranked) == 0 {
 		return Device{}, false
+	}
+	return ranked[0], true
+}
+
+func (s *Service) rankedAdmissionMachines(ctx context.Context, except string, suitable func(Device) bool) []Device {
+	if s.devs == nil {
+		return nil
 	}
 	cfg := s.admissionSettings(ctx)
 	type candidate struct {
@@ -663,44 +671,16 @@ func (s *Service) recommendMachine(ctx context.Context, except string, suitable 
 		}
 		return candidates[i].d.ID < candidates[j].d.ID
 	})
-	if len(candidates) == 0 {
-		return Device{}, false
+	ranked := make([]Device, 0, len(candidates))
+	for _, candidate := range candidates {
+		ranked = append(ranked, candidate.d)
 	}
-	return candidates[0].d, true
+	return ranked
 }
 
-// admitTaskStart is the gate for startTaskAgent. A fixed task that fails is refused. A flexible task is moved to the
-// recommended machine when one can host its directory (its plan row records the reroute); when no machine can, it is
-// refused too. The direction cap cannot be fixed by moving machines, so it refuses either policy. The returned release
-// is idempotent and must run once the agent is linked into its todo or the start has failed for good — not when the
-// session.start RPC returns — so the slot stays counted through the metrics/ledger gap.
+// admitTaskStart holds the admission claim until the agent is linked into its to-do or the start fails.
 func (s *Service) admitTaskStart(ctx context.Context, t *PlanTask) (func(), error) {
 	return s.placeStart(ctx, t, placementPlan)
-}
-
-// rerouteTarget finds a reachable machine that passes the gate and actually has the task's directory (a leader never
-// lands on a work-trust computer), mirroring healthyPlace's constraints.
-func (s *Service) rerouteTarget(ctx context.Context, t *PlanTask) (Device, bool) {
-	from, ok := s.machineByName(ctx, t.Machine)
-	if !ok {
-		return Device{}, false
-	}
-	return s.recommendMachine(ctx, t.Machine, func(alt Device) bool {
-		// A reroute must land where the task's launcher can actually run, or fitTaskLauncher later turns a detour into a
-		// hard failure on a machine the plan never named.
-		if !s.launcherOn(ctx, alt.ID, s.startLauncher(ctx, t.Launcher)) {
-			placementOf(ctx).hit(alt.ID, "launcher_missing", nil)
-			return false
-		}
-		if t.scratchWorkspace() {
-			if !alt.ScratchWorkspace {
-				placementOf(ctx).hit(alt.ID, "scratch_unsupported", nil)
-				return false
-			}
-			return true
-		}
-		return s.taskDirectoryExists(ctx, alt.ID, rehome(t.Cwd, from, alt))
-	})
 }
 
 // reroutePlanTask moves t to alt and records the trail, the same fields healthyPlace writes.
@@ -852,6 +832,12 @@ func (s *Service) claimIfAllowed(ctx context.Context, machineID, direction strin
 			s.admission.groupClaims[group]--
 		}
 	}, nil
+}
+
+func (s *Service) placementViolation(ctx context.Context, machine, direction string, lim admissionLimits) *i18n.Message {
+	s.admission.mu.Lock()
+	defer s.admission.mu.Unlock()
+	return s.placementViolationLocked(placementOf(ctx), machine, direction, lim)
 }
 
 // placementViolationLocked runs the same lines for a reservation and a report. The

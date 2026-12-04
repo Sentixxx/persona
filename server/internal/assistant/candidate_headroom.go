@@ -3,6 +3,8 @@ package assistant
 import (
 	"cmp"
 	"context"
+	"net/url"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -292,10 +294,14 @@ func (s *Service) usageAccounts(ctx context.Context) []proto.UsageAccount {
 // other the agent it runs (launcherProvider: claude, codex, agy → antigravity); "" is unknown.
 //
 // A launcher with a gateway quota_pool counts only that gateway's accounts (poolAccounts), never a computer's own
-// subscription of the same provider (#17011). When the usage windows say nothing fresh about the provider (a gateway
-// lists accounts whose numbers carry no time window, so they never become usage rows), the account-pool view that
-// already decides detours answers instead: the pool's inventory for a quota_pool launcher, the provider's capacity
-// otherwise (capacityHeadroom).
+// subscription of the same provider (#17011). A non-gateway local subscription launcher counts only the local accounts
+// reported by machine (machineLocalAccounts), so distinct accounts on different machines keep separate headroom while a
+// shared account reported by multiple machines remains visible to each of them; when machine has no fresh local reading
+// it stays unknown/stale rather than falling back to provider-wide capacity across other machines. When the usage
+// windows say nothing fresh about a gateway provider (a gateway lists accounts whose numbers carry no time window, so
+// they never become usage rows), the account-pool view that already decides detours answers instead: the pool's
+// inventory for a quota_pool launcher, or the provider's capacity (capacityHeadroom) for an unmatched custom-gateway
+// launcher.
 func (s *Service) candidateHeadroomAt(ctx context.Context, accounts []proto.UsageAccount, machine, launcher, model string, now time.Time) candidateHeadroom {
 	return s.candidateHeadroomAtFor(ctx, accounts, machine, launcher, model, now, candidatePolicyPace)
 }
@@ -304,6 +310,7 @@ func (s *Service) candidateHeadroomAt(ctx context.Context, accounts []proto.Usag
 func (s *Service) candidateHeadroomAtFor(ctx context.Context, accounts []proto.UsageAccount, machine, launcher, model string, now time.Time, policy string) candidateHeadroom {
 	pool, pooled := s.gatewayPoolFor(ctx, machine, launcher)
 	var provider string
+	customGateway := false
 	if pooled {
 		var ok bool
 		pool, model, ok = s.resolvePoolProvider(ctx, machine, launcher, model, pool)
@@ -314,6 +321,10 @@ func (s *Service) candidateHeadroomAtFor(ctx context.Context, accounts []proto.U
 		accounts = poolAccounts(accounts, pool.Source)
 	} else {
 		provider = canonicalHeadroomProvider(s.launcherProvider(ctx, machine, launcher))
+		customGateway = s.isCustomGatewayLauncher(ctx, machine, launcher)
+		if !customGateway {
+			accounts = s.machineLocalAccounts(ctx, accounts, machine)
+		}
 	}
 	if provider == "" {
 		return candidateHeadroom{}
@@ -325,7 +336,133 @@ func (s *Service) candidateHeadroomAtFor(ctx context.Context, accounts []proto.U
 	if pooled {
 		return inventoryHeadroom(s.devs.UsageGatewayAccounts(), pool, now)
 	}
+	if !customGateway {
+		return h
+	}
 	return capacityHeadroom(s.capacitySnapshot(ctx), provider)
+}
+
+// isCustomGatewayLauncher reports whether launcher on machine routes through a non-official third-party gateway
+// BaseURL (not an empty local endpoint and not official Anthropic / OpenAI API hosts). Such launchers do not use
+// the machine's local subscription accounts and may fall back to provider-wide capacity when unmatched to a pool.
+func (s *Service) isCustomGatewayLauncher(ctx context.Context, machine, launcher string) bool {
+	baseURL := strings.TrimSpace(s.launcherBaseURL(ctx, machine, launcher))
+	if baseURL == "" || proto.AnthropicAPI(baseURL) || isOfficialOpenAIAPI(baseURL) {
+		return false
+	}
+	return true
+}
+
+func isOfficialOpenAIAPI(base string) bool {
+	u, err := url.Parse(strings.TrimSpace(base))
+	return err == nil && strings.EqualFold(u.Hostname(), "api.openai.com")
+}
+
+// machineLocalAccounts keeps only usage accounts that belong to machine's local subscriptions.
+// Accounts carrying canonical MachineIDs match exclusively by machine ID (including shared accounts folded across
+// multiple machines). Legacy rows without MachineIDs fall back to local Origin ("<machine id>/...") and display
+// Machines; gateway-only rows are excluded, while completely unattributed rows (neither machine nor gateway
+// provenance) remain readable for single-machine fixtures.
+func (s *Service) machineLocalAccounts(ctx context.Context, accounts []proto.UsageAccount, machine string) []proto.UsageAccount {
+	machine = strings.TrimSpace(machine)
+	if machine == "" {
+		return accounts
+	}
+	ids, names := s.machineUsageMatchers(ctx, machine)
+	return filterMachineLocalAccounts(accounts, ids, names)
+}
+
+func (s *Service) machineUsageMatchers(ctx context.Context, machine string) (ids, names []string) {
+	addID := func(v string) {
+		v = strings.TrimSpace(v)
+		if v != "" && !slices.Contains(ids, v) {
+			ids = append(ids, v)
+		}
+	}
+	addName := func(v string) {
+		v = strings.TrimSpace(v)
+		if v != "" && !slices.Contains(names, v) {
+			names = append(names, v)
+		}
+	}
+	addID(machine)
+	if s.devs != nil {
+		addID(s.devs.Canonical(machine))
+		if ld, ok := s.devs.(*logicalDevices); ok {
+			if target, redirected := ld.liveTarget(machine); redirected {
+				addID(target)
+				addID(ld.Devices.Canonical(target))
+			}
+		}
+		if phys := s.physicalDevices(); phys != nil {
+			addID(phys.Canonical(machine))
+		}
+		for _, id := range slices.Clone(ids) {
+			if sum, ok := s.devs.Summary(id); ok {
+				addID(sum.ID)
+				addName(sum.Name)
+			}
+		}
+	}
+	if dev, ok := s.machineByName(ctx, machine); ok {
+		addID(dev.ID)
+		addName(dev.Name)
+	}
+	for _, id := range ids {
+		addName(id)
+	}
+	return ids, names
+}
+
+func filterMachineLocalAccounts(accounts []proto.UsageAccount, machineIDs, machineNames []string) []proto.UsageAccount {
+	var out []proto.UsageAccount
+	for _, a := range accounts {
+		if matchesLocalAccountMachine(a, machineIDs, machineNames) {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+func matchesLocalAccountMachine(a proto.UsageAccount, machineIDs, machineNames []string) bool {
+	if len(a.MachineIDs) > 0 {
+		for _, mid := range a.MachineIDs {
+			if slices.Contains(machineIDs, mid.String()) {
+				return true
+			}
+		}
+		return false
+	}
+	originID := localAccountOriginMachine(a)
+	if originID != "" && len(a.Machines) <= 1 {
+		return slices.Contains(machineIDs, originID)
+	}
+	if originID != "" || len(a.Machines) > 0 {
+		if originID != "" && slices.Contains(machineIDs, originID) {
+			return true
+		}
+		for _, name := range a.Machines {
+			if slices.Contains(machineNames, name) {
+				return true
+			}
+		}
+		return false
+	}
+	if len(a.Sources) > 0 || a.Ref != "" || a.Pass {
+		return false
+	}
+	return true
+}
+
+func localAccountOriginMachine(a proto.UsageAccount) string {
+	if !a.Local || len(a.Sources) > 0 || a.Origin == "" {
+		return ""
+	}
+	id, _, ok := strings.Cut(a.Origin, "/")
+	if !ok || id == "" || strings.ContainsAny(id, ":#") {
+		return ""
+	}
+	return id
 }
 
 func isQuotaProvider(p string) bool {

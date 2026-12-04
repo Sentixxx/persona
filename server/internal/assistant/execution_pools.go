@@ -74,12 +74,14 @@ type storedExecutionPool struct {
 // execPoolBook caches saved pools for reads; any write updates it immediately.
 type execPoolBook struct {
 	mu      sync.Mutex
+	gen     uint64
 	fetched time.Time
 	list    []storedExecutionPool
 }
 
 func (b *execPoolBook) set(list []storedExecutionPool) {
 	b.mu.Lock()
+	b.gen++
 	b.list = slices.Clone(list)
 	b.fetched = time.Now()
 	b.mu.Unlock()
@@ -87,6 +89,7 @@ func (b *execPoolBook) set(list []storedExecutionPool) {
 
 func (b *execPoolBook) invalidate() {
 	b.mu.Lock()
+	b.gen++
 	b.fetched = time.Time{}
 	b.list = nil
 	b.mu.Unlock()
@@ -100,13 +103,22 @@ func (s *Service) poolCatalog(ctx context.Context) ([]storedExecutionPool, bool)
 		b.mu.Unlock()
 		return list, true
 	}
+	gen := b.gen
 	b.mu.Unlock()
 	list, err := s.readPoolCatalog(ctx)
 	if err != nil {
 		s.logf("execution: read %s: %v", execPoolsKey, err)
 		return nil, false
 	}
-	b.set(list)
+	b.mu.Lock()
+	if b.gen == gen {
+		b.gen++
+		b.list = slices.Clone(list)
+		b.fetched = time.Now()
+	} else if !b.fetched.IsZero() {
+		list = slices.Clone(b.list)
+	}
+	b.mu.Unlock()
 	return list, true
 }
 
@@ -535,6 +547,10 @@ type effectivePool struct {
 // from model settings or profiles (#18707).
 func (s *Service) effectiveExecutionPools(ctx context.Context) []effectivePool {
 	stored, _ := s.poolCatalog(ctx)
+	return effectivePoolsFromStored(stored)
+}
+
+func effectivePoolsFromStored(stored []storedExecutionPool) []effectivePool {
 	out := make([]effectivePool, 0, len(stored))
 	for _, item := range stored {
 		cfg := normalizePoolConfig(item.ExecutionPoolConfig)
@@ -669,14 +685,24 @@ func (s *Service) rollbackExecutionPools(ctx context.Context, revision *int64) e
 }
 
 func (s *Service) executionPoolCatalogView(ctx context.Context) (proto.ExecutionPoolCatalogView, error) {
+	// Read revision state and pool catalog together under s.models.mu so a response never mixes them across saves.
+	s.models.mu.Lock()
 	var state execPoolState
 	if st := s.store(); st != nil {
 		if _, err := st.Setting(ctx, execPoolStateKey, &state); err != nil {
+			s.models.mu.Unlock()
 			return proto.ExecutionPoolCatalogView{}, err
 		}
 	}
+	stored, err := s.readPoolCatalog(ctx)
+	if err != nil {
+		s.models.mu.Unlock()
+		return proto.ExecutionPoolCatalogView{}, err
+	}
+	s.execPools.set(stored)
+	s.models.mu.Unlock()
 	decl := s.execDecl(ctx)
-	effective := s.effectiveExecutionPools(ctx)
+	effective := effectivePoolsFromStored(stored)
 	pools := make([]proto.ExecutionPoolView, 0, len(effective))
 	for _, ep := range effective {
 		pools = append(pools, s.buildExecutionPoolView(ctx, ep, decl))

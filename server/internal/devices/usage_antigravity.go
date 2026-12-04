@@ -272,6 +272,7 @@ func reconcileAntigravityUsage(accounts []proto.UsageAccount, now time.Time) []p
 				remote.Windows = slices.Clone(remote.Windows)
 			}
 			remote.Machines = uniqueSorted(slices.Concat(remote.Machines, a.Machines))
+			remote.MachineIDs = uniqueSortedMachineIDs(slices.Concat(remote.MachineIDs, a.MachineIDs))
 			if to.window < 0 {
 				remote.Windows = append(remote.Windows, w)
 			} else if reading.preferredTo(usageAccountReading(accounts[to.account], now)) {

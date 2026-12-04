@@ -3566,6 +3566,7 @@ func (s *Service) taskViews(ctx context.Context) []TaskView {
 // in the request's language), one-offs that already ran left out. Empty while the schedule can't be read: the routes
 // check scheduleReadable first.
 func (s *Service) tasksView(ctx context.Context, keep func(Task) bool) []Task {
+	ctx = withCachedDevices(ctx)
 	sc := s.loadSchedule(ctx)
 	loc, lang := s.location(ctx), s.requestCtxLang(ctx)
 	machine := s.settings(ctx).MachineID

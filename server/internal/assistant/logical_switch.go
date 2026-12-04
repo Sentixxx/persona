@@ -434,6 +434,14 @@ func (s *Service) logicalSweep(ctx context.Context) {
 			_ = st.ConversationPreparedCandidateDone(ctx, candidate.MachineID, candidate.SessionID)
 		}
 	}
+	// One read says which conversations have undelivered input, not an EXISTS for each of them (#22290). When it fails
+	// none is advanced this sweep, as when every one of those reads failed.
+	var pending map[[2]string]bool
+	if len(rows) > 0 {
+		if pending, err = st.ConversationsWithPendingInput(ctx); err != nil {
+			rows = nil
+		}
+	}
 	s.logical.mu.Lock()
 	after := s.logical.sweepAfter
 	s.logical.mu.Unlock()
@@ -444,15 +452,11 @@ func (s *Service) logicalSweep(ctx context.Context) {
 	}) + 1
 	for i := range rows {
 		c := rows[(start+i)%len(rows)]
-		pending, err := st.ConversationInputPending(ctx, c.MachineID, c.SessionID)
-		if err != nil {
-			continue
-		}
 		closing := false
 		for _, seg := range c.Segments {
 			closing = closing || seg.ClosePending
 		}
-		if c.Switch == nil && !pending && !closing {
+		if c.Switch == nil && !pending[[2]string{c.MachineID, c.SessionID}] && !closing {
 			continue
 		}
 		key := [2]string{c.MachineID, c.SessionID}

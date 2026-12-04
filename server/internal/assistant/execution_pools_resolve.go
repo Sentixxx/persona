@@ -91,23 +91,25 @@ func (s *Service) countPoolActiveTasks(ctx context.Context, p proto.ExecutionPoo
 	for _, c := range cands {
 		if c.Launcher != "" {
 			launchers[c.Launcher] = true
+			continue
 		}
-		if c.Spec.Runtime != "" {
+		if c.Spec.Runtime != "" && c.Spec.Channel == "" {
 			runtimes[c.Spec.Runtime] = true
+			continue
 		}
-		if c.Launcher == "" && c.Spec.Runtime == "" {
-			if c.Spec.Model != "" {
-				models[c.Spec.Model] = true
+		if c.Spec.Runtime == "" && c.Spec.Model != "" {
+			models[c.Spec.Model] = true
+		}
+		// Native channel candidates keep the launcher open until placement. Count the aliases of that
+		// channel, since another channel can launch the same runtime.
+		if c.Spec.Channel != "" {
+			if decl == nil {
+				d := s.execDecl(ctx)
+				decl = &d
 			}
-			if c.Spec.Channel != "" {
-				if decl == nil {
-					d := s.execDecl(ctx)
-					decl = &d
-				}
-				for _, a := range decl.aliases {
-					if a.spec.Channel == c.Spec.Channel {
-						launchers[a.name] = true
-					}
+			for _, a := range decl.aliases {
+				if a.spec.Channel == c.Spec.Channel && (c.Spec.Runtime == "" || a.spec.Runtime == c.Spec.Runtime) {
+					launchers[a.name] = true
 				}
 			}
 		}
@@ -131,11 +133,15 @@ func (s *Service) countPoolActiveTasks(ctx context.Context, p proto.ExecutionPoo
 				continue
 			}
 			matched := false
-			if sess.Launcher != "" && launchers[sess.Launcher] {
+			if sess.Launcher != "" {
+				matched = launchers[sess.Launcher]
+			} else if sess.Agent != "" && launchers[sess.Agent] {
 				matched = true
-			} else if sess.Agent != "" && runtimes[sess.Agent] {
+			}
+			if !matched && sess.Agent != "" && runtimes[sess.Agent] {
 				matched = true
-			} else if sess.Model != "" && models[sess.Model] {
+			}
+			if !matched && sess.Model != "" && models[sess.Model] {
 				matched = true
 			}
 			if matched {

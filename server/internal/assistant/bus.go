@@ -223,6 +223,11 @@ func NewBusHub(o BusOptions) *BusHub {
 					return
 				}
 				if o.Devices != nil && o.Devices.Event(event, params) {
+					if event == devicewire.EventConfig {
+						if svc := b.service(); svc != nil {
+							svc.invalidateDevicesList()
+						}
+					}
 					return // the computers' (devices.go), in the order they came
 				}
 				if o.Extensions != nil && o.Extensions.Event(event, params) {
@@ -326,6 +331,9 @@ func (b *BusHub) onHello(res json.RawMessage) error {
 	b.mu.Lock()
 	svc, ctx := b.svc, b.ctx
 	b.mu.Unlock()
+	if svc != nil {
+		svc.invalidateDevicesList()
+	}
 	keep := func() { h = b.setHello(h) }
 	keepHello := func() {
 		if svc == nil {
@@ -1010,6 +1018,12 @@ func (b *BusHub) request(ctx context.Context, method string, params json.RawMess
 			}
 		}
 		if out, ok, err := d.Request(ctx, method, params); ok { // devices.* (devices.go)
+			if err == nil {
+				switch method {
+				case devicewire.MethodMachinesPut, devicewire.MethodMachinesRemove, devicewire.MethodEnginePut:
+					s.invalidateDevicesList()
+				}
+			}
 			if err != nil && (method == devicewire.MethodCall || method == devicewire.MethodReadCall) {
 				var p devicewire.NodeCall
 				if json.Unmarshal(params, &p) == nil && p.Method == assistantwire.DeviceSessionItem {
@@ -1283,6 +1297,7 @@ func (b *BusHub) event(ctx context.Context, ev busEvent) error {
 			}
 		}
 		// A computer just confirmed gets its keys (machine_trust.go).
+		s.invalidateDevicesList()
 		s.trustChanged(ctx, before, h.Assistant.Machines)
 		s.ProfileChanged(ctx) // the live context and the settings are read again
 		s.Resync(ctx)         // and the hub gets the profile in effect now (the default machine may be another)

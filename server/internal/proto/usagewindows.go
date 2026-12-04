@@ -3,6 +3,8 @@ package proto
 import (
 	"fmt"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // Subscription rate-limit windows (#2432, docs/server/usage-windows.md): how much of an account's 5-hour and weekly allowance
@@ -84,6 +86,10 @@ type UsageAccount struct {
 	// Machines are the names of the computers whose agents' files reported it (#1907), set with Local; clients name
 	// those instead of a word like "this computer", which reads as the device in hand.
 	Machines []string `json:"machines,omitempty"`
+	// MachineIDs are the canonical IDs of the machines whose nodes reported this account. Hub-internal: never sent out.
+	// Unlike Machines (display names) and Origin (which keeps only one origin after merging), MachineIDs preserves every
+	// reporting machine so per-machine quota headroom can scope local subscriptions accurately.
+	MachineIDs []wireids.MachineID `json:"-"`
 	// Problem: "error" when the gateway could not read the account's numbers just now (it kept the stored ones). When
 	// the gateway's own last read failed and this is its last answer, why: "rejected" (it turned the key away, 401 /
 	// 403), "unreachable" (it could not be asked: no connection, a timeout) or "failed" (it answered, but not with
