@@ -18,6 +18,10 @@ import (
 
 type leaderResumeSession struct{}
 
+// leaderPurpose is the model purpose a leader with no pool or launcher of its own runs on: the main chat's, so a
+// project manager or the General Master runs as the main Assistant does (its pool, then its model record).
+const leaderPurpose = purposeMain
+
 func leaderPlacementStartID(id, machine string, revision int64) string {
 	sum := sha256.Sum256(fmt.Appendf(nil, "%s\x00%s\x00%d", id, machine, revision))
 	sum[6] = sum[6]&0x0f | 0x40
@@ -39,9 +43,10 @@ type leaderLaunchPin struct {
 	Speed     string `json:"speed,omitempty"`
 }
 
-// leaderPool is the node pool a leader runs on: its own, else the supervisor's purpose pool, which follows the main
-// chat's (purposeLaunchPool). own says it is the leader's own. A leader still holding a launcher of its own from before
-// pools (legacy settings, no pool) keeps running it and follows no purpose pool.
+// leaderPool is the node pool a leader runs on: its own, else the main chat's purpose pool (purposeLaunchPool of
+// assistant.main): a leader with nothing of its own runs as the main Assistant does. own says it is the leader's own. A
+// leader still holding a launcher of its own from before pools (legacy settings, no pool) keeps running it and follows
+// no purpose pool.
 func (s *Service) leaderPool(ctx context.Context, settings assistantwire.LeaderSettings) (pool string, own bool) {
 	if settings.PoolID != "" {
 		return settings.PoolID.String(), true
@@ -49,7 +54,7 @@ func (s *Service) leaderPool(ctx context.Context, settings assistantwire.LeaderS
 	if settings.Launcher != "" {
 		return "", false
 	}
-	return s.purposeLaunchPool(ctx, purposeSupervise), false
+	return s.purposeLaunchPool(ctx, leaderPurpose), false
 }
 
 // leaderPoolMachine is the computer the leader's pool picks for a leader with no computer of its own and no
@@ -68,14 +73,15 @@ func (s *Service) leaderPoolMachine(ctx context.Context, settings assistantwire.
 	return res.Machine
 }
 
-// leaderStartParams is what a leader conversation on machine runs. Legacy launcher, model and effort a leader saved
-// before pools are honored: the launcher alone with no pool, the model and effort as the pool resolve's override, as
-// a plan task's are (applyTaskPool). pin, when it is the current conversation's on the same pool and computer, is
-// reused as it is; otherwise the pool is resolved and the option it picked is returned for the caller to pin.
+// leaderStartParams is what a leader conversation on machine runs: its own pool, else the main chat's pool, else the
+// main chat's model record (leaderPurpose). Legacy launcher, model and effort a leader saved before pools are honored:
+// the launcher alone with no pool, the model and effort as the pool resolve's override, as a plan task's are
+// (applyTaskPool). pin, when it is the current conversation's on the same pool and computer, is reused as it is;
+// otherwise the pool is resolved and the option it picked is returned for the caller to pin.
 func (s *Service) leaderStartParams(ctx context.Context, settings assistantwire.LeaderSettings, machine, cwd string, pin *leaderLaunchPin) (StartParams, *leaderLaunchPin, error) {
 	p := StartParams{
 		MachineID: machine, Cwd: cwd, Launcher: settings.Launcher, Model: settings.Model, Effort: settings.Effort,
-		Purpose: purposeSupervise, Origin: OriginUser, RequireLauncher: settings.Launcher != "",
+		Purpose: leaderPurpose, Origin: OriginUser, RequireLauncher: settings.Launcher != "",
 	}
 	poolID, own := s.leaderPool(ctx, settings)
 	if poolID == "" {
@@ -95,8 +101,8 @@ func (s *Service) leaderStartParams(ctx context.Context, settings assistantwire.
 			return p, nil, sessiontree.ErrConcurrencyExceeded
 		}
 		if !ready {
-			// An inherited pool that runs nothing here leaves the supervisor's model configuration, as the purpose does.
-			s.logf("leader on %s: pool %s runs nothing there (%v); using the supervisor's model configuration", machine, poolID, err)
+			// An inherited pool that runs nothing here leaves the main chat's model configuration, as the purpose does.
+			s.logf("leader on %s: pool %s runs nothing there (%v); using the main chat's model configuration", machine, poolID, err)
 			return p, nil, nil
 		}
 		pin = &leaderLaunchPin{
@@ -136,6 +142,16 @@ func (s *Service) startLeaderConversation(ctx context.Context, lead string, sett
 	if err != nil {
 		return proto.Session{}, nil, err
 	}
+	own := settings.PoolID != "" || settings.Launcher != ""
+	if p, pin, err = s.leaderRunnable(ctx, machine, p, pin, own); err != nil {
+		return proto.Session{}, nil, err
+	}
+	if resumeID != "" && s.leaderSessionGone(ctx, machine, resumeID) {
+		// The conversation is not on its computer (it never started, or it is gone): a new one starts, under an
+		// identity of its own so the dead one is never answered back as "existed".
+		s.logf("leader %s: conversation %s is not on %s; starting a new one", short(lead), short(resumeID), machine)
+		startID, resumeID = leaderReplacementStartID(cmp.Or(startID, lead), resumeID), ""
+	}
 	p.Text, p.NewSessionID, p.Untitled = text, startID, startID != "" || resumeID != ""
 	ctx = context.WithValue(ctx, supervisionStartup{}, supervisionrole.RoleLeader())
 	if resumeID != "" && s.leaderNeedsNewSession(ctx, p, resumeID) {
@@ -152,6 +168,7 @@ func (s *Service) startLeaderConversation(ctx context.Context, lead string, sett
 	if err != nil {
 		return sess, nil, err
 	}
+	s.noteLeaderStart(cmp.Or(sess.MachineID, machine), sess.SessionID)
 	if pin != nil {
 		next := *pin
 		next.Session, next.Machine = sess.SessionID, cmp.Or(sess.MachineID, pin.Machine)
@@ -292,5 +309,5 @@ func (s *Service) applyLeaderSettings(ctx context.Context, lead, machine, sid st
 	if launch.ServiceTier != "" {
 		p["service_tier"] = launch.ServiceTier
 	}
-	return preservePermissionMode(p, func() error { return s.applyModel(withPoolMachine(ctx, machine), purposeSupervise, p) })
+	return preservePermissionMode(p, func() error { return s.applyModel(withPoolMachine(ctx, machine), leaderPurpose, p) })
 }

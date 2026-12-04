@@ -126,7 +126,7 @@
   "manager_machine_hint": "Optional. Leave empty to let the pool choose; a running manager conversation stays on its computer.",
   "manager_legacy": "Earlier model settings",
   "manager_legacy_note": "Settings saved before pools still apply: {launch}. Choosing another pool clears them.",
-  "manager_pool_hint": "The pool chooses the agent, model, and effort. With none, the manager follows the assistant’s supervision pool, then its main chat pool, then its model settings.",
+  "manager_pool_hint": "The pool chooses the agent, model, and effort. With none, the manager runs as the main chat does: its pool, then its model settings.",
   "manager_label": "Project manager",
   "manager_default_name": "{name} manager",
   "manager_open": "Open",

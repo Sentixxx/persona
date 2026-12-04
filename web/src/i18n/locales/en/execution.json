@@ -197,7 +197,7 @@
   "pool_slot_triage": "Sorting and light calls",
   "pool_slot_triage_hint": "Inbox sorting, session triage, and quick decisions (stateless)",
   "pool_slot_supervise": "Background supervision",
-  "pool_slot_supervise_hint": "The pool background supervision runs on; also the default for project managers",
+  "pool_slot_supervise_hint": "The pool background supervision runs on",
   "pool_slot_supervise_inherit": "Follow main chat",
   "pool_slot_no_pool": "No pool (model settings)",
   "pool_slot_hint_current": "{hint} · Now: {current}",

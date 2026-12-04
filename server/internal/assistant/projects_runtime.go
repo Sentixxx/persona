@@ -59,6 +59,10 @@ func (s *Service) projectManagerRecord(ctx context.Context, p assistantwire.Proj
 		manager.State = assistantwire.ProjectManagerNotStarted
 	case node.Hibernated && !s.boundProjectManagerLive(ctx, *node):
 		manager.State = assistantwire.ProjectManagerHibernated
+	case !node.Hibernated && !s.leaderSessionBacked(ctx, machine, node.ResumeHandle):
+		// The handle names no conversation on its computer (it failed to start, or it is gone): the next open starts
+		// a new one (resumeProjectManager).
+		manager.State, manager.SessionID, p.ManagerSessionID = assistantwire.ProjectManagerNotStarted, "", ""
 	default:
 		manager.State = assistantwire.ProjectManagerRunning
 		p.ManagerSessionID = manager.SessionID
@@ -87,10 +91,15 @@ func (s *Service) openProjectManager(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	n, err := s.activateProject(ctx, p)
+	if err == nil && !s.leaderSessionBacked(ctx, sessiontree.RuntimeMachine(n), n.ResumeHandle) {
+		// Never answered as running without a conversation behind it (the guard of projectManagerRecord's).
+		err = leaderStartFailedErr{Machine: sessiontree.RuntimeMachine(n), Session: n.ResumeHandle}
+	}
 	if err != nil {
-		if errors.Is(err, apierr.ErrOffline) {
-			writeProjectManagerState(w, http.StatusServiceUnavailable, assistantwire.ProjectManagerOffline, i18n.Err("assistant-todos.machine_offline"))
-		} else if errors.Is(err, sessiontree.ErrInvalidState) {
+		if s.writeLeaderOpenError(w, err) {
+			return
+		}
+		if errors.Is(err, sessiontree.ErrInvalidState) {
 			apierr.Write(w, http.StatusConflict, i18n.Err("project.conflict"))
 		} else {
 			s.writeProjectStoreError(w, err)
@@ -104,6 +113,27 @@ func (s *Service) openProjectManager(w http.ResponseWriter, r *http.Request) {
 	p.Manager.MachineID = wireids.MachineID(sessiontree.RuntimeMachine(n))
 	p.Manager.SessionID = wireids.SessionID(n.ResumeHandle)
 	apierr.WriteJSON(w, p.Manager)
+}
+
+// writeLeaderOpenError answers an open of a project manager or the General Master that err stopped, when it is one an
+// open reports as the manager's state: its computer offline, nothing there to run it on (needs_device), or a start
+// that did not come up (not_started). false: err is none of those.
+func (s *Service) writeLeaderOpenError(w http.ResponseWriter, err error) bool {
+	var unavailable leaderUnavailableErr
+	var failed leaderStartFailedErr
+	switch {
+	case errors.Is(err, apierr.ErrOffline):
+		writeProjectManagerState(w, http.StatusServiceUnavailable, assistantwire.ProjectManagerOffline, i18n.Err("assistant-todos.machine_offline"))
+	case errors.As(err, &unavailable):
+		writeProjectManagerState(w, http.StatusConflict, assistantwire.ProjectManagerNeedsDevice,
+			i18n.Err("project.manager_launcher_unavailable", i18n.Args{"launcher": unavailable.Launcher, "machine": s.machineName(unavailable.Machine)}))
+	case errors.As(err, &failed):
+		writeProjectManagerState(w, http.StatusServiceUnavailable, assistantwire.ProjectManagerNotStarted,
+			i18n.Err("project.manager_start_failed", i18n.Args{"machine": s.machineName(failed.Machine)}))
+	default:
+		return false
+	}
+	return true
 }
 
 func writeProjectManagerState(w http.ResponseWriter, status int, state assistantwire.ProjectManagerState, err error) {

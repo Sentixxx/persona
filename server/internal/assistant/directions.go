@@ -139,6 +139,7 @@ func nameOf(d *direction, title string, pn map[string]string, ok bool) string {
 type directionBook struct {
 	mu             sync.Mutex
 	runtimeLeaders sync.Map // native session ID to direction ID
+	leaderStarts   sync.Map // leaderStartKey(machine, session) to when that leader conversation was started (leader_runnable.go)
 	loaded         bool
 	m              map[string]*direction // by leader conversation id
 	todoLabels     map[string]string     // last labels observed by directionsSync, including fallbacks

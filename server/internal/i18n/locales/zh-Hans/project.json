@@ -13,5 +13,7 @@
   "rule_subject_kind": "此规则不适用于此类条目。",
   "rule_shadowed": "前面的规则已覆盖此规则能匹配的所有条目。",
   "rule_conditions_not_met": "部分必需条件未匹配。",
-  "invalid_model_settings": "请输入两个介于 0 和 1 之间的阈值，建议阈值应较低；每小时调用上限应介于 0 和 1000 之间。"
+  "invalid_model_settings": "请输入两个介于 0 和 1 之间的阈值，建议阈值应较低；每小时调用上限应介于 0 和 1000 之间。",
+  "manager_launcher_unavailable": "“{launcher}”无法在 {machine} 上运行此负责人的会话。请为负责人设置一个能在那里运行的执行池，或修正主助手的模型配置。",
+  "manager_start_failed": "负责人的会话在 {machine} 上刚启动就停止了。请检查它所用的模型配置，然后再次打开。"
 }

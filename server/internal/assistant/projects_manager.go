@@ -319,11 +319,22 @@ func (s *Service) resumeProjectManager(ctx context.Context, node proto.SessionTr
 		return proto.SessionTreeNode{}, sessiontree.ErrInvalidState
 	}
 	machineID := s.projectManagerMachine(ctx, p, node)
+	replaced := ""
 	if !node.Hibernated && !node.Hibernating {
 		if !s.projectManagerReachable(ctx, machineID) {
 			return proto.SessionTreeNode{}, apierr.ErrOffline
 		}
-		return node, nil
+		if !s.leaderSessionGone(ctx, machineID, node.ResumeHandle) {
+			return node, nil
+		}
+		// The handle names no conversation on its computer (it failed to start, or it is gone): cleared, with the
+		// old handle kept in the project's history, and a new conversation starts on the current settings.
+		s.logf("project %s: manager conversation %s is not on %s; starting a new one", p.ID, short(node.ResumeHandle), machineID)
+		replaced = node.ResumeHandle
+		if node, err = s.clearProjectManagerHandle(ctx, node); err != nil {
+			return proto.SessionTreeNode{}, err
+		}
+		machineID = s.projectManagerMachine(ctx, p, node)
 	}
 	if node.Hibernated && s.boundProjectManagerLive(ctx, node) {
 		if !s.projectManagerReachable(ctx, machineID) {
@@ -379,6 +390,9 @@ func (s *Service) resumeProjectManager(ctx context.Context, node proto.SessionTr
 	if old.ResumeHandle != "" {
 		startID = leaderPlacementStartID(id, machine.ID, p.Revision)
 	}
+	if replaced != "" {
+		startID = leaderReplacementStartID(leaderPlacementStartID(id, machine.ID, p.Revision), replaced)
+	}
 	sess, pin, startErr := s.startLeaderConversation(startCtx, id, settings, machine.ID, cwd, startID, handle, p.Description)
 	saveCtx, cancelSave := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancelSave()
@@ -412,7 +426,20 @@ func (s *Service) resumeProjectManager(ctx context.Context, node proto.SessionTr
 		s.publish(saveCtx)
 	}
 	s.broadcastSessionTreeChanged(saveCtx)
+	if err := s.confirmLeaderStart(startCtx, sess.MachineID, sess.SessionID); err != nil {
+		return proto.SessionTreeNode{}, err
+	}
 	return node, nil
+}
+
+// clearProjectManagerHandle takes a project manager whose conversation is not on its computer out of running: no
+// handle, hibernated, with the old handle recorded in the project's history (as a rebinding does).
+func (s *Service) clearProjectManagerHandle(ctx context.Context, node proto.SessionTreeNode) (proto.SessionTreeNode, error) {
+	empty, yes := "", true
+	zero := time.Time{}
+	return s.sessionTreeStore().SessionTreePatchRuntime(ctx, proto.SessionTreeRuntimePatch{
+		Machine: node.MachineID, Session: node.SessionID, ResumeHandle: &empty, Hibernated: &yes, HibernatedAt: &zero,
+	}, node.UpdatedAt, db.ProjectManagerReboundEvent(node))
 }
 
 func (s *Service) nameProjectManager(ctx context.Context, p assistantwire.ProjectRecord) {

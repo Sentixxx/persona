@@ -122,7 +122,7 @@
   "manager_machine_hint": "选填。留空则由能力池选择；运行中的主管会话会留在原来的电脑上。",
   "manager_legacy": "早先的模型设置",
   "manager_legacy_note": "引入能力池前保存的设置仍然生效：{launch}。选择其他能力池后将被清除。",
-  "manager_pool_hint": "能力池决定 Agent、模型和推理强度。未指定时，依次跟随助理的后台督办能力池、主对话能力池和模型设置。",
+  "manager_pool_hint": "能力池决定 Agent、模型和推理强度。未指定时，与主对话相同：依次跟随主对话能力池和模型设置。",
   "manager_label": "项目主管",
   "manager_default_name": "{name}主管",
   "manager_open": "打开",

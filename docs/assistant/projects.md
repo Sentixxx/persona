@@ -28,11 +28,18 @@ A dormant leader can be included when editing the Assistant's leaders list.
 The Manager section on the project page opens the leader's conversation and edits its execution pool, computer, and
 working directory. Unsorted offers the same editor when a General Master is configured.
 
-- **Pool.** The leader runs the launcher, model, and effort its node pool picks. With none it follows the Assistant's
-  background supervision pool, then the main chat pool, then the supervision model settings. The option a
-  conversation starts on is pinned on the leader (`launch_pin`) for that conversation's life, so a later resolve of the
-  pool never moves it to another agent kind; a change of the leader's pool resolves again. A pool the leader names
-  that cannot run on its computer, or is full, refuses the start; an inherited one falls back to the model settings.
+- **Pool.** The leader runs the launcher, model, and effort its node pool picks. With none it runs as the main
+  Assistant does: the main chat pool (`assistant.main`), then the main chat model settings (which follow `assistant`).
+  The background supervision settings (`assistant.supervise`) do not apply to leaders. The option a conversation
+  starts on is pinned on the leader (`launch_pin`) for that conversation's life, so a later resolve of the pool never
+  moves it to another agent kind; a change of the leader's pool resolves again. A pool the leader names that cannot run
+  on its computer, or is full, refuses the start; an inherited one falls back to the model settings.
+- **Runnable launcher.** Before a leader conversation starts, its launcher must be able to host an interactive
+  conversation on that computer: present there and in scope, and, for a Messages API provider, with the agent CLI it
+  launches through (Claude Code) installed. An inherited pool option that fails this falls back to the main chat model
+  settings, and the reason is logged. A launcher of the leader's own (its pool, or a launcher saved before pools)
+  that fails it, or main chat settings that fail it too, refuse the open with state `needs_device` and a message
+  naming the launcher. Nothing is started.
 - **Computer.** Optional. A leader conversation stays on the computer it runs on: a pool never splits it across
   computers. With no computer set and no conversation yet, the pool picks where it starts; with no pool, the
   Assistant's computer.
@@ -49,6 +56,13 @@ uses `PUT /api/v1/projects/unsorted` to save the same object. `launcher`, `model
 are read only: still honored (the model and effort as the pool's override, the launcher while no pool applies), kept
 by a save that leaves `pool_id` as it was, and dropped by one that changes it. A save never sets them.
 The configured computer must be reachable to open a leader.
+
+A manager is reported `running` only when its conversation is on its computer. A start is given a short grace while
+it comes up. After that, a handle whose conversation the computer does not list (it exited right after starting, or
+it is gone) reads as `not_started`. The next open clears that handle, records it in the project's history, and starts
+a new conversation on the current settings, so a changed pool takes effect. A start whose conversation does not show
+up within a few seconds fails the open with state `not_started` instead of returning a dead session. The General
+Master for Unsorted follows the same rules.
 
 On startup, Persona replaces a placeholder binding with a dormant leader and records an old runtime handle in the
 project's history before clearing it. Registered legacy leaders keep their existing bindings. Archiving or merging a

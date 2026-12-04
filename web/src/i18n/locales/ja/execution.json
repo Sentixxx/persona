@@ -195,7 +195,7 @@
   "pool_slot_triage": "仕分けと軽い処理",
   "pool_slot_triage_hint": "受信箱の仕分け、会話の振り分け、簡単な判断（ステートレス）",
   "pool_slot_supervise": "バックグラウンド監督",
-  "pool_slot_supervise_hint": "バックグラウンド監督が使うプール。プロジェクトマネージャーの既定でもあります",
+  "pool_slot_supervise_hint": "バックグラウンド監督が使うプール",
   "pool_slot_supervise_inherit": "メインチャットに従う",
   "pool_slot_no_pool": "プールなし（モデル設定）",
   "pool_slot_hint_current": "{hint} · 現在：{current}",
