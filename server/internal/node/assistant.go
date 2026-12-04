@@ -326,7 +326,13 @@ func (n *Node) isAssistantSessionIn(id string, pass *codexListPass) bool {
 	if a.PaneID != "" {
 		return false
 	}
-	if st, ok := n.state.get(id); ok && (identity.IsAssistantDir(st.Cwd) || n.roomState(st) || st.AssistantStartID != "") {
+	// The node's own records say it started (or addressed) the conversation as the assistant's: the manager-reserved
+	// start id (a leader's conversation, which runs in its project folder), or, for one an agent runtime runs, that it
+	// went through the assistant's runtime path (assistantSendRuntime, or an attested origin/guest start). Both are kept
+	// by the manager across node restarts; neither depends on the working directory, so a leader is the assistant's
+	// wherever it runs and an ordinary session in the same folder is not.
+	if st, ok := n.state.get(id); ok && (identity.IsAssistantDir(st.Cwd) || n.roomState(st) || st.AssistantStartID != "" ||
+		(st.RuntimeAssistant && runtimeSessionID(id))) {
 		return true
 	}
 	if p := n.transcriptPathIn(id, pass); p != "" && (compat.IsAssistantTranscript(filepath.Base(filepath.Dir(p))) ||
