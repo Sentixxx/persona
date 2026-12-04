@@ -25,8 +25,8 @@ func (s *Service) projectToolRefusal(ctx context.Context, machine, session, tool
 	if err != nil || node == nil || node.Depth == 0 {
 		return err
 	}
-	if node.Kind == proto.SessionTreeKindProject && node.ResumeHandle == session && s.isLeader(ctx, session) && tool != "message_send" {
-		return nil
+	if s.leadsProjectNode(ctx, s.referenceKey(machine, session), *node) {
+		return nil // a project's manager starts and sends as the Assistant does
 	}
 	key := sessiontree.KeyOf(*node)
 	projects, err := s.effectiveSessionProjects(ctx, s.projectStore(), []sessiontree.NodeKey{key}, []proto.SessionTreeNode{*node}, nil, nil)

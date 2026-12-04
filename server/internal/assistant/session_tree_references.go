@@ -175,8 +175,11 @@ func (s *Service) sessionReferenceRules(ctx context.Context, machine, session st
 	// Observed nodes record topology only (session_tree_registration.go). The
 	// folder reference guardrails apply to sessions the tree governs, so an
 	// observed caller keeps the behavior of a session outside the tree.
+	// A project manager is an Assistant conversation that the project node only
+	// addresses: it acts with the Assistant's reach, like Main, not as a session
+	// the tree governs.
 	for _, node := range nodes {
-		if node.Observed && sessiontree.KeyOf(node) == from {
+		if node.Observed && sessiontree.KeyOf(node) == from || s.leadsProjectNode(ctx, original, node) {
 			return sessionReferenceRules{original: original, from: original}, nil
 		}
 	}
@@ -343,6 +346,17 @@ func (s *Service) toolTreeAllowSiblings(ctx context.Context, machine, session st
 func (s *Service) toolSessionReferenceRules(ctx context.Context) (sessionReferenceRules, error) {
 	caller, _ := ctx.Value(toolCallerKey{}).(toolCaller)
 	return s.sessionReferenceRules(ctx, caller.machine, caller.conversation)
+}
+
+// leadsProjectNode: conversation caller is the live Assistant conversation of project node, its manager.
+func (s *Service) leadsProjectNode(ctx context.Context, caller sessiontree.NodeKey, node proto.SessionTreeNode) bool {
+	if node.Kind != proto.SessionTreeKindProject || node.ResumeHandle == "" || node.ResumeHandle != caller.SessionID {
+		return false
+	}
+	if caller.MachineID != s.referenceMachine(node.MachineID) && caller.MachineID != s.referenceMachine(sessiontree.RuntimeMachine(node)) {
+		return false
+	}
+	return s.isLeader(ctx, caller.SessionID)
 }
 
 func (s *Service) requireUngovernedSession(ctx context.Context, machine, session string, decision sessiontree.ReferenceDecision) error {
