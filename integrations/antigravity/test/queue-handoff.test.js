@@ -53,7 +53,23 @@ input.on('line', (line) => {
     return
   }
   if (req.method === 'session/new' || req.method === 'session/resume') {
-    send({ id: req.id, result: { sessionId, modes: { currentModeId: 'default', availableModes: [{ id: 'default', name: 'Default' }, { id: 'plan', name: 'Plan' }] }, models: { availableModels: [{ modelId: 'test-model', name: 'Test Model' }] } } })
+    const resolvedId = req.method === 'session/resume'
+      ? (req.params?.sessionId || sessionId)
+      : (ctrl.nextSessionId || sessionId)
+    send({
+      id: req.id,
+      result: {
+        sessionId: resolvedId,
+        modes: { currentModeId: 'default', availableModes: [{ id: 'default', name: 'Default' }, { id: 'plan', name: 'Plan' }] },
+        models: { currentModelId: 'test-model', availableModels: [{ modelId: 'test-model', name: 'Test Model' }, { modelId: 'other-model', name: 'Other Model' }] },
+        configOptions: allConfigOptions(),
+      },
+    })
+    return
+  }
+  if (req.method === 'session/set_config_option') {
+    if (req.params?.configId) configState[req.params.configId] = req.params.value
+    send({ id: req.id, result: { configOptions: allConfigOptions() } })
     return
   }
   if (req.method === 'session/set_mode') {
@@ -77,7 +93,7 @@ input.on('line', (line) => {
 })
 `
 
-async function startFixture(t, initialControl = {}) {
+async function startFixture(t, initialControl = {}, runtimeOpts = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'agy-q-handoff-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const fakeScript = join(dir, 'fake-acp.mjs')
@@ -92,14 +108,24 @@ async function startFixture(t, initialControl = {}) {
   writeFileSync(agyBin, `#!/bin/sh\nexec '${process.execPath}' '${fakeScript}' '${dir}' "$@"\n`)
   chmodSync(agyBin, 0o755)
 
-  const n = await startFakeNode(t, { features: ['prefer_running', 'resume_argv', 'handover', 'input', 'session_live', 'assistant_pids'] })
+  const n = await startFakeNode(t, { features: ['prefer_running', 'resume_argv', 'handover', 'input', 'session_live', 'assistant_pids', 'a2a_mcp'] })
+  let a2aTokenRequests = 0
+  n.a2aMcpToken = (id) => {
+    a2aTokenRequests++
+    return `agy:ticket-${id}`
+  }
+  const personadBin = join(dir, 'personad')
+  writeFileSync(personadBin, '#!/bin/sh\nexit 0\n')
+  chmodSync(personadBin, 0o755)
   const runtime = createAgyRuntime({
     agyBin,
     agyDir,
+    personadBin,
     home: dir,
     socketPath: n.path,
     exportPollMs: 50,
     log: () => {},
+    ...runtimeOpts,
   })
   t.after(() => runtime.stop())
   runtime.start()
@@ -109,9 +135,9 @@ async function startFixture(t, initialControl = {}) {
   const calls = () => readFileSync(join(dir, 'calls.jsonl'), 'utf8').split('\n').filter(Boolean).map(JSON.parse)
   const pushUpdate = (u) => appendJsonLine(join(dir, 'updates.jsonl'), u)
   const setControl = (c) => writeFileSync(join(dir, 'control.json'), JSON.stringify(c))
-  const row = () => n.last('runtime.sessions')?.sessions.find((s) => s.session_id === pid)
+  const row = (id = pid) => n.last('runtime.sessions')?.sessions.find((s) => s.session_id === id)
   const pushedItems = () => n.all('session.items').flatMap((ev) => ev?.items ?? [])
-  return { dir, n, pid, calls, pushUpdate, setControl, row, pushedItems }
+  return { dir, agyBin, agyDir, personadBin, runtime, n, pid, calls, pushUpdate, setControl, row, pushedItems, a2aTokenRequests: () => a2aTokenRequests }
 }
 
 function appendJsonLine(path, value) {
@@ -227,4 +253,442 @@ test('rolls back early synthetic USER_INPUT cleanly when queued turn setup fails
   const finalItems = (await fx.n.peer.call('session.items', { session_id: fx.pid })).items ?? []
   assert.equal(finalItems.some((it) => it.client_msg_id === 'cmsg-fail' || it.text === 'fails in setup'), false,
     'early synthetic USER_INPUT must be rolled back without leaving a ghost step')
+})
+
+test('steers mid-turn immediately when steer: true carries unchanged Assistant options and wrapped interject context', async (t) => {
+  const fx = await startFixture(t)
+  const opts = {
+    model: 'test-model',
+    mode: 'plan',
+    effort: 'high',
+    orchestrator: { planner: 'test-model', executor: 'test-model' },
+    supervision_instructions: 'Follow policy.',
+  }
+  await fx.n.peer.call('session.start', {
+    cwd: fx.dir,
+    prompt: 'initial work',
+    assistant: true,
+    client_msg_id: 'cmsg-base',
+    permission_mode: opts.mode,
+    model: opts.model,
+    effort: opts.effort,
+    orchestrator: opts.orchestrator,
+    supervision_instructions: opts.supervision_instructions,
+  })
+  await fx.n.peer.call('session.watch', { session_id: fx.pid, since_seq: 0 })
+  await until('turn 1 prompt reached ACP', () => fx.calls().some((c) => c.method === 'session/prompt'), SLOW)
+
+  const wrappedContext = [
+    '<persona-context>\n<snapshot>state</snapshot>\n</persona-context>',
+    '<persona-context>\n<persona-context kind="context" title="插话" url="">\n用户在你这一轮还没做完时发来下面这条消息。在调用下一个工具之前，先用一句话回应用户。\n</persona-context>\n</persona-context>',
+  ].join('\n\n')
+  const steered = await fx.n.peer.call('session.send', {
+    session_id: fx.pid,
+    text: 'status update?',
+    assistant: true,
+    client_msg_id: 'cmsg-steer',
+    steer: true,
+    context: wrappedContext,
+    ...opts,
+  })
+  assert.equal(steered.queued, undefined, 'unchanged Assistant options must steer instead of queuing')
+
+  await until('steered session/prompt reaches ACP immediately', () => fx.calls().filter((c) => c.method === 'session/prompt').length === 2, SLOW)
+  const items = (await fx.n.peer.call('session.items', { session_id: fx.pid })).items ?? []
+  const steerItem = items.find((it) => it.role === 'user' && it.client_msg_id === 'cmsg-steer')
+  assert.ok(steerItem, 'steered USER_INPUT must be published immediately')
+  assert.equal(steerItem.text, 'status update?', 'wrapped snapshot and interject note must strip cleanly from user text')
+
+  fx.pushUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'steered reply' } })
+  fx.pushUpdate({ end: true })
+  await until('session settles cleanly', () => fx.row()?.status !== 'working', SLOW)
+})
+
+test('queues steer: true instead of steering mid-turn when model, mode, effort, or orchestrator changes', async (t) => {
+  for (const tc of [
+    { name: 'model changed', patch: { model: 'other-model' } },
+    { name: 'mode changed', patch: { mode: 'default' } },
+    { name: 'effort changed', patch: { effort: 'low' } },
+    { name: 'orchestrator changed', patch: { orchestrator: { planner: 'other-model', executor: 'test-model' } } },
+  ]) {
+    await t.test(tc.name, async (st) => {
+      const fx = await startFixture(st)
+      const baseOpts = {
+        model: 'test-model',
+        mode: 'plan',
+        effort: 'high',
+        orchestrator: { planner: 'test-model', executor: 'test-model' },
+        supervision_instructions: 'Follow policy.',
+      }
+      await fx.n.peer.call('session.start', {
+        cwd: fx.dir,
+        prompt: 'initial work',
+        assistant: true,
+        client_msg_id: 'cmsg-1',
+        permission_mode: baseOpts.mode,
+        model: baseOpts.model,
+        effort: baseOpts.effort,
+        orchestrator: baseOpts.orchestrator,
+        supervision_instructions: baseOpts.supervision_instructions,
+      })
+      await until('turn 1 prompt reached ACP', () => fx.calls().some((c) => c.method === 'session/prompt'), SLOW)
+
+      const res = await fx.n.peer.call('session.send', {
+        session_id: fx.pid,
+        text: `follow up (${tc.name})`,
+        assistant: true,
+        client_msg_id: 'cmsg-queued',
+        steer: true,
+        ...baseOpts,
+        ...tc.patch,
+      })
+      assert.equal(res.queued, true, `${tc.name} must fall back to queueing`)
+      assert.equal(fx.calls().filter((c) => c.method === 'session/prompt').length, 1, 'queued message must not steer active turn')
+
+      fx.pushUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'turn 1 answer' } })
+      fx.pushUpdate({ end: true })
+      await until('queued turn prompt eventually fires', () => fx.calls().filter((c) => c.method === 'session/prompt').length === 2, SLOW)
+      fx.pushUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'turn 2 answer' } })
+      fx.pushUpdate({ end: true })
+      await until('session settles', () => fx.row()?.status !== 'working', SLOW)
+    })
+  }
+})
+
+test('uses runner.activeEffort before stale stored effort for steer eligibility', async (t) => {
+  const fx = await startFixture(t)
+  await fx.n.peer.call('session.start', {
+    cwd: fx.dir,
+    prompt: 'turn with explicit high effort',
+    assistant: true,
+    client_msg_id: 'cmsg-start-high',
+    permission_mode: 'plan',
+    model: 'test-model',
+    effort: 'high',
+  })
+  await until('turn 1 prompt reached ACP', () => fx.calls().some((c) => c.method === 'session/prompt'), SLOW)
+
+  // Simulate ACP reporting a stale/reverted config_option_update while the turn keeps runner.activeEffort="high".
+  fx.pushUpdate({
+    sessionUpdate: 'config_option_update',
+    configOptions: [{ id: 'thought_level', currentValue: 'medium' }],
+  })
+  fx.pushUpdate({
+    sessionUpdate: 'session_info_update',
+    title: 'sync-config-update',
+  })
+  await until('config_option_update processed before follow-up send', () => fx.row()?.title === 'sync-config-update', SLOW)
+
+  const steered = await fx.n.peer.call('session.send', {
+    session_id: fx.pid,
+    text: 'steer with active high effort',
+    assistant: true,
+    client_msg_id: 'cmsg-steer-high',
+    steer: true,
+    model: 'test-model',
+    mode: 'plan',
+    effort: 'high',
+  })
+  assert.equal(steered.queued, undefined, 'explicit turn effort "high" must steer despite stale stored "medium"')
+  await until('steered prompt reaches ACP', () => fx.calls().filter((c) => c.method === 'session/prompt').length === 2, SLOW)
+
+  const queued = await fx.n.peer.call('session.send', {
+    session_id: fx.pid,
+    text: 'queue mismatched medium effort',
+    assistant: true,
+    client_msg_id: 'cmsg-queue-medium',
+    steer: true,
+    model: 'test-model',
+    mode: 'plan',
+    effort: 'medium',
+  })
+  assert.equal(queued.queued, true, 'effort matching stale stored mode rather than active turn must queue')
+  assert.equal(fx.calls().filter((c) => c.method === 'session/prompt').length, 2, 'queued turn must wait for active turn completion')
+
+  fx.pushUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'turn 1 answer' } })
+  fx.pushUpdate({ end: true })
+  await until('queued medium turn prompt fires', () => fx.calls().filter((c) => c.method === 'session/prompt').length === 3, SLOW)
+  fx.pushUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'turn 2 answer' } })
+  fx.pushUpdate({ end: true })
+  await until('session settles', () => fx.row()?.status !== 'working', SLOW)
+})
+
+test('buffers steer: true arriving during runSetup and steers immediately once acp.prompt begins', async (t) => {
+  const fx = await startFixture(t)
+  await fx.n.peer.call('session.start', {
+    cwd: fx.dir,
+    assistant: true,
+    permission_mode: 'default',
+    model: 'test-model',
+    effort: 'medium',
+  })
+  await fx.n.peer.call('session.watch', { session_id: fx.pid, since_seq: 0 })
+
+  // Delay Turn 1's runSetup on a mode transition to 'plan' so steer arrives before runner.steer is armed.
+  fx.setControl({ setModeDelayMs: 600 })
+  const turn1Send = fx.n.peer.call('session.send', {
+    session_id: fx.pid,
+    text: 'long background turn',
+    assistant: true,
+    client_msg_id: 'cmsg-bg-1',
+    mode: 'plan',
+    model: 'test-model',
+    effort: 'medium',
+  })
+  await until('turn 1 entered runSetup set_mode', () => fx.calls().some((c) => c.method === 'session/set_mode' && c.params?.modeId === 'plan'), SLOW)
+  assert.equal(fx.calls().filter((c) => c.method === 'session/prompt').length, 0, 'turn 1 must still be in runSetup')
+
+  const steerRes = await fx.n.peer.call('session.send', {
+    session_id: fx.pid,
+    text: 'urgent interject during setup',
+    assistant: true,
+    client_msg_id: 'cmsg-setup-steer',
+    steer: true,
+    mode: 'plan',
+    model: 'test-model',
+    effort: 'medium',
+  })
+  assert.equal(steerRes.queued, undefined, 'setup-window steer must buffer instead of queuing behind the whole turn')
+  assert.equal(fx.row()?.queued?.length ?? 0, 0, 'buffered steer must not appear in queuedTurns')
+
+  await turn1Send
+  await until('both turn 1 and buffered steer session/prompt reach ACP immediately', () =>
+    fx.calls().filter((c) => c.method === 'session/prompt').length === 2, SLOW)
+  const prompts = fx.calls().filter((c) => c.method === 'session/prompt')
+  assert.match(JSON.stringify(prompts[0].params.prompt), /long background turn/)
+  assert.match(JSON.stringify(prompts[1].params.prompt), /urgent interject during setup/)
+
+  const items = (await fx.n.peer.call('session.items', { session_id: fx.pid })).items ?? []
+  assert.ok(items.some((it) => it.role === 'user' && it.client_msg_id === 'cmsg-setup-steer' && it.text === 'urgent interject during setup'))
+
+  fx.pushUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'handled interject' } })
+  fx.pushUpdate({ end: true })
+  await until('session settles cleanly', () => fx.row()?.status !== 'working', SLOW)
+})
+
+test('deduplicates unchanged model, mode, effort, orchestrator, and a2aMcpToken setup RPCs across cold start and turns', async (t) => {
+  const fx = await startFixture(t)
+  const opts = {
+    model: 'test-model',
+    mode: 'plan',
+    effort: 'high',
+    orchestrator: { planner: 'test-model', executor: 'test-model' },
+  }
+  await fx.n.peer.call('session.start', {
+    cwd: fx.dir,
+    assistant: true,
+    permission_mode: opts.mode,
+    model: opts.model,
+    effort: opts.effort,
+    orchestrator: opts.orchestrator,
+  })
+
+  for (let i = 1; i <= 3; i++) {
+    await fx.n.peer.call('session.send', {
+      session_id: fx.pid,
+      text: `turn ${i}`,
+      assistant: true,
+      client_msg_id: `cmsg-dedup-${i}`,
+      ...opts,
+    })
+    await until(`turn ${i} prompt reached ACP`, () => fx.calls().filter((c) => c.method === 'session/prompt').length === i, SLOW)
+    fx.pushUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `reply ${i}` } })
+    fx.pushUpdate({ end: true })
+    await until(`turn ${i} settled`, () => fx.row()?.status !== 'working', SLOW)
+  }
+
+  const allCalls = fx.calls()
+  assert.equal(allCalls.filter((c) => c.method === 'session/set_model').length, 1, 'unchanged model must be sent once')
+  assert.equal(allCalls.filter((c) => c.method === 'session/set_mode').length, 1, 'unchanged mode must be sent once')
+  assert.equal(allCalls.filter((c) => c.method === 'session/set_config_option' && c.params?.configId === 'thought_level').length, 1, 'unchanged effort must be sent once')
+  assert.equal(allCalls.filter((c) => c.method === 'session/set_config_option' && c.params?.configId === 'orchestrator.planner').length, 1, 'unchanged planner must be sent once')
+
+  // Changing mode on turn 4 must still invoke session/set_mode immediately.
+  await fx.n.peer.call('session.send', {
+    session_id: fx.pid,
+    text: 'turn 4 switch mode',
+    assistant: true,
+    client_msg_id: 'cmsg-dedup-4',
+    ...opts,
+    mode: 'default',
+  })
+  await until('turn 4 prompt reached ACP', () => fx.calls().filter((c) => c.method === 'session/prompt').length === 4, SLOW)
+  assert.equal(fx.calls().filter((c) => c.method === 'session/set_mode').length, 2, 'changed mode must invoke session/set_mode')
+  fx.pushUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'reply 4' } })
+  fx.pushUpdate({ end: true })
+  await until('turn 4 settled', () => fx.row()?.status !== 'working', SLOW)
+})
+
+test('caches deterministic a2aMcpToken per non-assistant Agent session across turns', async (t) => {
+  const fx = await startFixture(t)
+  await fx.n.peer.call('session.start', {
+    cwd: fx.dir,
+    assistant: false,
+    permission_mode: 'default',
+    model: 'test-model',
+  })
+  for (let i = 1; i <= 3; i++) {
+    await fx.n.peer.call('session.send', {
+      session_id: fx.pid,
+      text: `agent turn ${i}`,
+      assistant: false,
+      client_msg_id: `cmsg-a2a-${i}`,
+      mode: 'default',
+      model: 'test-model',
+    })
+    await until(`agent turn ${i} prompt reached ACP`, () => fx.calls().filter((c) => c.method === 'session/prompt').length === i, SLOW)
+    fx.pushUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `agent reply ${i}` } })
+    fx.pushUpdate({ end: true })
+    await until(`agent turn ${i} settled`, () => fx.row()?.status !== 'working', SLOW)
+  }
+  assert.equal(fx.a2aTokenRequests(), 1, 'a2aMcpToken must be requested once per session instead of every turn')
+  assert.equal(fx.calls().filter((c) => c.method === 'session/resume').length, 1, 'cached a2aMcpToken must avoid redundant session/resume')
+})
+
+test('preserves accepted setup-window steer when acpFor throws before runTurn enters its inner try', async (t) => {
+  const savedChannel = { id: 'custom-provider', auth_mode: 'oauth', rev: 'r1', env: { EXAMPLE_EXTENSION_CREDENTIAL: 'example-credential' } }
+  const warmupRaw = '33333333-4444-4444-8555-777777777777'
+  const warmupPid = toPersonaId(warmupRaw)
+
+  // First runtime: prepare SESSION with a saved non-default channel, then stop to simulate companion restart.
+  const first = await startFixture(t)
+  await first.n.peer.call('session.start', {
+    cwd: first.dir,
+    assistant: true,
+    channel: savedChannel,
+  })
+  await first.runtime.stop()
+
+  // Second runtime on the same agyDir with a controllable credential-stamp gate so we deterministically pause
+  // inside checkCredentials() before acpFor() runs.
+  mkdirSync(join(first.agyDir, 'brain', warmupRaw, '.system_generated', 'logs'), { recursive: true })
+  let blockStamp = false
+  let stampEnteredResolve
+  let releaseStamp
+  let stampEntered = new Promise((r) => { stampEnteredResolve = r })
+  const n2 = await startFakeNode(t, { features: ['prefer_running', 'resume_argv', 'handover', 'input', 'session_live', 'assistant_pids', 'a2a_mcp'] })
+  const rt2 = createAgyRuntime({
+    agyBin: first.agyBin,
+    agyDir: first.agyDir,
+    personadBin: first.personadBin,
+    home: first.dir,
+    socketPath: n2.path,
+    exportPollMs: 50,
+    readCredentialStamp: async () => {
+      if (!blockStamp) return 'stamp-1'
+      stampEnteredResolve?.()
+      await new Promise((r) => { releaseStamp = r })
+      return 'stamp-1'
+    },
+    log: () => {},
+  })
+  t.after(() => rt2.stop())
+  rt2.start()
+  await n2.ready
+
+  // Start a separate default-OAuth session so checkCredentials() has a live OAuth ACP process and awaits readCredentialStamp().
+  first.setControl({ nextSessionId: warmupRaw })
+  await n2.peer.call('session.start', { cwd: first.dir, assistant: false, prompt: 'warm up oauth worker' })
+  await until('warmup prompt reached ACP', () => first.calls().some((c) => c.method === 'session/prompt' && c.params?.sessionId === warmupRaw), SLOW)
+  first.pushUpdate({ sessionId: warmupRaw, sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'warmed' } })
+  first.pushUpdate({ sessionId: warmupRaw, end: true })
+  await until('warmup settled', () => n2.last('runtime.sessions')?.sessions.find((s) => s.session_id === warmupPid)?.status !== 'working', SLOW)
+
+  // Case 1: send #1 omits required channel and pauses in checkCredentials(); matching steer #2 supplies the channel
+  // and is accepted into runner.pendingSteers before acpFor throws channel_required. Steer #2 must be requeued and
+  // delivered exactly once instead of vanishing silently.
+  blockStamp = true
+  const credGate1 = rt2._checkCredentials(true)
+  await stampEntered
+  const send1 = n2.peer.call('session.send', {
+    session_id: first.pid,
+    text: 'turn 1 missing channel',
+    assistant: true,
+    client_msg_id: 'cmsg-acpfor-1',
+  })
+  const steerRes = await n2.peer.call('session.send', {
+    session_id: first.pid,
+    text: 'steered before acpFor throws',
+    assistant: true,
+    steer: true,
+    channel: savedChannel,
+    client_msg_id: 'cmsg-acpfor-steer',
+  })
+  assert.equal(steerRes?.queued, undefined, 'setup-window steer must be accepted into pendingSteers')
+
+  blockStamp = false
+  releaseStamp()
+  await credGate1
+  await assert.rejects(send1, (err) => err?.code === 'channel_required')
+
+  await until('requeued steer prompt reached ACP', () =>
+    first.calls().some((c) => c.method === 'session/prompt' && c.params?.sessionId === SESSION && JSON.stringify(c.params?.prompt).includes('steered before acpFor throws')), SLOW)
+  first.pushUpdate({ sessionId: SESSION, sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'steer delivered' } })
+  first.pushUpdate({ sessionId: SESSION, end: true })
+  await until('requeued steer settled', () => n2.last('runtime.sessions')?.sessions.find((s) => s.session_id === first.pid)?.status !== 'working', SLOW)
+
+  const deliveredSteers = first.calls().filter((c) =>
+    c.method === 'session/prompt' && c.params?.sessionId === SESSION && JSON.stringify(c.params?.prompt).includes('steered before acpFor throws'))
+  assert.equal(deliveredSteers.length, 1, 'requeued setup-window steer must be delivered exactly once')
+
+  // Case 2: if the requeued steer also fails acpFor (both omit required channel), it must surface an explicit turn_error
+  // instead of silently disappearing.
+  await rt2.stop()
+  let blockStamp2 = false
+  let stampEntered2Resolve
+  let releaseStamp2
+  const stampEntered2 = new Promise((r) => { stampEntered2Resolve = r })
+  const n3 = await startFakeNode(t, { features: ['prefer_running', 'resume_argv', 'handover', 'input', 'session_live', 'assistant_pids', 'a2a_mcp'] })
+  const rt3 = createAgyRuntime({
+    agyBin: first.agyBin,
+    agyDir: first.agyDir,
+    personadBin: first.personadBin,
+    home: first.dir,
+    socketPath: n3.path,
+    exportPollMs: 50,
+    readCredentialStamp: async () => {
+      if (!blockStamp2) return 'stamp-1'
+      stampEntered2Resolve?.()
+      await new Promise((r) => { releaseStamp2 = r })
+      return 'stamp-1'
+    },
+    log: () => {},
+  })
+  t.after(() => rt3.stop())
+  rt3.start()
+  await n3.ready
+
+  first.setControl({ nextSessionId: warmupRaw })
+  await n3.peer.call('session.start', { cwd: first.dir, assistant: false, prompt: 'warm up oauth worker 2' })
+  await until('warmup 2 prompt reached ACP', () => first.calls().filter((c) => c.method === 'session/prompt' && c.params?.sessionId === warmupRaw).length >= 2, SLOW)
+  first.pushUpdate({ sessionId: warmupRaw, sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'warmed 2' } })
+  first.pushUpdate({ sessionId: warmupRaw, end: true })
+  await until('warmup 2 settled', () => n3.last('runtime.sessions')?.sessions.find((s) => s.session_id === warmupPid)?.status !== 'working', SLOW)
+
+  blockStamp2 = true
+  const credGate2 = rt3._checkCredentials(true)
+  await stampEntered2
+  const sendBad1 = n3.peer.call('session.send', {
+    session_id: first.pid,
+    text: 'bad turn 1 missing channel',
+    assistant: true,
+    client_msg_id: 'cmsg-acpfor-bad-1',
+  })
+  const steerBadRes = await n3.peer.call('session.send', {
+    session_id: first.pid,
+    text: 'bad steer also missing channel',
+    assistant: true,
+    steer: true,
+    client_msg_id: 'cmsg-acpfor-bad-steer',
+  })
+  assert.equal(steerBadRes?.queued, undefined)
+
+  blockStamp2 = false
+  releaseStamp2()
+  await credGate2
+  await assert.rejects(sendBad1, (err) => err?.code === 'channel_required')
+  await until('requeued failing steer surfaces explicit turn_error', () => {
+    const row = n3.last('runtime.sessions')?.sessions.find((s) => s.session_id === first.pid)
+    return row && row.status !== 'working' && /channel/i.test(row.turn_error || '')
+  }, SLOW)
 })
