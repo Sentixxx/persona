@@ -1148,8 +1148,23 @@ func TestSessionReferenceProjectTreeAndMainRoot(t *testing.T) {
 	if err := s.checkSessionReference(ctx, "server", mgrAlpha, "server", "w3", sessiontree.ReferenceRead); err != nil {
 		t.Fatalf("project @ mention did not grant read access to manager: %v", err)
 	}
-	if err := s.checkSessionReference(ctx, "server", mgrAlpha, "server", "w3", sessiontree.ReferenceMessage); err == nil {
-		t.Fatal("project @ mention unexpectedly granted message access")
+	// The real manager is an Assistant conversation: it reaches what the Assistant reaches (another project's
+	// worker, Main) and starts work as the Assistant does, where a bare handle on the node above stayed fenced.
+	for _, target := range []string{"w3", "main-chat", "unfiled"} {
+		if err := s.checkSessionReference(ctx, "server", mgrAlpha, "server", target, sessiontree.ReferenceMessage); err != nil {
+			t.Fatalf("project manager could not message %s as the Assistant does: %v", target, err)
+		}
+	}
+	if err := s.requireUngovernedSession(ctx, "server", mgrAlpha, sessiontree.ReferenceSpawnDescendant); err != nil {
+		t.Fatalf("project manager was refused the Assistant's starts: %v", err)
+	}
+	for _, tool := range []string{"task_plan", "agent_start", "conversation_new", "message_send"} {
+		if err := s.projectToolRefusal(ctx, "server", mgrAlpha, tool); err != nil {
+			t.Fatalf("project manager was refused %s: %v", tool, err)
+		}
+	}
+	if err := s.requireUngovernedSession(ctx, "server", "w1", sessiontree.ReferenceSpawnDescendant); err == nil {
+		t.Fatal("a project's worker was let start sessions outside tree_spawn")
 	}
 	// Grandchild below w2 (Alpha -> w2 -> gc) reports to its direct parent w2, not skipping to Alpha.
 	if _, err := s.sessionTreeStore().SessionTreeSpawnChild(ctx, proto.SessionTreeSpawnRequest{
@@ -1188,7 +1203,7 @@ func TestSessionReferenceProjectTreeAndMainRoot(t *testing.T) {
 	}{
 		{"w2", "gc", true},
 		{"main-chat", "gc", true},
-		{mgrAlpha, "gc", false},
+		{mgrAlpha, "gc", true}, // the manager keeps the Assistant's reach after the subtree leaves its project
 		{"w2", mgrAlpha, false},
 		{"w2", "main-chat", false},
 	} {

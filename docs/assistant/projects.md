@@ -49,6 +49,10 @@ working directory. Unsorted offers the same editor when a General Master is conf
   and keeps that record across restarts. The folder grants nothing, so another session in the same folder stays an
   ordinary agent session, and a session in a user's terminal is never the Assistant.
 
+A manager's reach is the Assistant's. It starts work with `task_plan` and `agent_start`, sends to Main and to other
+projects' sessions, and is not held to the session tree's reference limits, which apply to the sessions below it. A
+session that only shares the project node's address, without being its leader conversation, stays fenced.
+
 The project's default execution pool applies to the project's tasks and worker sessions, not to its manager.
 Placement changes take effect at the leader's next start. If a different computer, working directory, or agent
 requires a new session, the previous conversation remains available in history.
