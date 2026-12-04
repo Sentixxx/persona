@@ -218,6 +218,13 @@ func validatePlacementForceReason(t *PlanTask) error {
 	return nil
 }
 
+func (t *PlanTask) placementForceReason() string {
+	if !t.ForceMachine {
+		return ""
+	}
+	return strings.TrimSpace(t.ForceReason)
+}
+
 func placementSchedulerWarning(verdict placementMachineVerdict) string {
 	return "machine_throttled_by_scheduler: " + verdict.Reason
 }
@@ -263,8 +270,7 @@ func (s *Service) enforcePlacementMachineVerdictMode(ctx context.Context, t *Pla
 	}
 	switch verdict.Level {
 	case placementMachineVerdictBlocked:
-		forceReason := strings.TrimSpace(t.ForceReason)
-		if t.ForceMachine && forceReason != "" {
+		if forceReason := t.placementForceReason(); forceReason != "" {
 			if auditForce && !t.schedulerForceAudited {
 				s.recordPlacementVerdictAudit(ctx, t, machine, "forced", verdict, forceReason)
 				t.schedulerForceAudited = true

@@ -52,6 +52,8 @@ type logicalSwitchStore interface {
 	ResolveConversationPreparation(context.Context, string, string, string, string, string) error
 	ConversationUnresolvedInput(context.Context, string, string) (*db.ConversationInput, error)
 	ConversationInputPending(context.Context, string, string) (bool, error)
+	// ConversationsWithPendingInput is ConversationInputPending for every conversation at once (logicalSweep, #22290).
+	ConversationsWithPendingInput(context.Context) (map[[2]string]bool, error)
 	AcceptIdleConversationSwitch(context.Context, string, string, string, int64) (bool, error)
 	CancelConversationSwitch(context.Context, string, string, string, int64, string) (bool, error)
 	NoteConversationSwitchError(context.Context, string, string, string, string) error

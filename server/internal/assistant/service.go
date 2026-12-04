@@ -457,6 +457,7 @@ type Service struct {
 	inlineFull               inlineFullBook             // views_inline.go: truncated replies whose full text was already scanned
 
 	devs                 Devices // the computers (devices.go); nil: no fleet
+	devicesList          devicesListCache
 	mcpWaitMu            sync.Mutex
 	mcpWaits             map[string]*mcpWaitReporter // live opted-in mcp.call requests, by their validated call id
 	agentArchives        agentArchiveBook
@@ -537,7 +538,8 @@ var _ Handler = (*Service)(nil)
 func New(o Options) *Service {
 	s := &Service{moduleSwitch: moduleswitch.Off(o.ModulesOff...), hub: o.Hub, logf: o.Logf, mux: http.NewServeMux(), epoch: randomHex(8), tasks: newTasksState(), born: time.Now(),
 		devs: o.Devices, trustSrc: o.Trust, agentDirs: o.AgentDirs, herdrSessions: o.HerdrSessions, orcaChats: o.OrcaChats, id: o.ID, build: o.Build, repositoryConfig: o.RepositoryConfig, urgentWake: make(chan struct{}, 1),
-		machineHandoffWake: make(chan struct{}, 1), a2aWake: make(chan struct{}, 1), a2aLogicalWrites: make(chan struct{}, 4)}
+		machineHandoffWake: make(chan struct{}, 1), a2aWake: make(chan struct{}, 1), a2aLogicalWrites: make(chan struct{}, 4),
+		devicesList: devicesListCache{ttl: devicesListTTL, now: time.Now}}
 	if o.SpeakerTurnsImport {
 		s.speakerTurnsImport.Store(true)
 	} else if b, ok := o.Hub.(*BusHub); ok && b.speakerTurnsImport {
@@ -1165,20 +1167,6 @@ func (s *Service) session(ctx context.Context, machine, id string) (proto.Sessio
 func (s *Service) devices(ctx context.Context) []Device {
 	devices, _, _ := s.devicesAndPhone(ctx)
 	return devices
-}
-
-// devicesAndPhone are the user's machines, whether the phone's app is connected (phone_* tools work now) and the
-// Persona apps' versions as they last said (client_apps.go).
-func (s *Service) devicesAndPhone(ctx context.Context) ([]Device, bool, []ClientApp) {
-	var res struct {
-		Devices     []Device    `json:"devices"`
-		PhoneOnline bool        `json:"phone_online"`
-		Apps        []ClientApp `json:"apps"`
-	}
-	if err := s.call(ctx, DeviceAll, DeviceDevicesList, map[string]any{}, &res); err != nil {
-		s.logf("assistant: devices: %v", err)
-	}
-	return res.Devices, res.PhoneOnline, res.Apps
 }
 
 // device is the machine by id; false when the hub has none.

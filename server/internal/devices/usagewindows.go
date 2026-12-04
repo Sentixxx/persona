@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // Subscription rate-limit windows across machines (#2432, docs/server/usage-windows.md). Every node collects its agents'
@@ -199,7 +200,7 @@ func (u *usageWindowsHub) refresh(ctx context.Context, sources []usageSource, no
 		for n, sample := range a.accounts { // legacy nodes answer in a fixed order, sorted by where they read the data
 			acct := sample.UsageAccount
 			// what a node says of where it came from is not taken: it is this machine, by the name it has now
-			acct.Local, acct.Machines, acct.Sources, acct.Problem, acct.Ref = true, []string{name}, nil, "", ""
+			acct.Local, acct.Machines, acct.MachineIDs, acct.Sources, acct.Problem, acct.Ref = true, []string{name}, []wireids.MachineID{wireids.MachineID(id)}, nil, "", ""
 			acct.Origin = id + "/" + strconv.Itoa(n)
 			acct.CodexAccountKey = sample.AccountKey
 			if acct.Provider == "codex" && sample.SourceKey != "" {
@@ -435,6 +436,7 @@ func mergeUsageAccounts(in []proto.UsageAccount, now time.Time) []proto.UsageAcc
 		bySlot := map[slot]proto.UsageWindow{}
 		provider := canonicalUsageProvider(newest.Provider)
 		var sources, machines []string
+		var machineIDs []wireids.MachineID
 		for i, m := range members {
 			if acct.CodexAccountKey == "" && m.CodexAccountKey != "" {
 				acct.CodexAccountKey = m.CodexAccountKey
@@ -451,6 +453,11 @@ func mergeUsageAccounts(in []proto.UsageAccount, now time.Time) []proto.UsageAcc
 			acct.Local = acct.Local || m.Local
 			sources = append(sources, m.Sources...)
 			machines = append(machines, m.Machines...)
+			if len(m.MachineIDs) > 0 {
+				machineIDs = append(machineIDs, m.MachineIDs...)
+			} else if id := localOriginMachineID(m); id != "" {
+				machineIDs = append(machineIDs, id)
+			}
 			if acct.Provider == "codex" && i > 0 {
 				continue // older snapshots may describe different quota windows
 			}
@@ -482,7 +489,7 @@ func mergeUsageAccounts(in []proto.UsageAccount, now time.Time) []proto.UsageAcc
 		if acct.Windows == nil {
 			acct.Windows = []proto.UsageWindow{} // a JSON list, not null: clients filter it as one
 		}
-		acct.Sources, acct.Machines = uniqueSorted(sources), uniqueSorted(machines)
+		acct.Sources, acct.Machines, acct.MachineIDs = uniqueSorted(sources), uniqueSorted(machines), uniqueSortedMachineIDs(machineIDs)
 		acct.Ref, acct.Origin = firstOf(members, func(m proto.UsageAccount) string { return m.Ref }), firstOf(members, func(m proto.UsageAccount) string { return m.Origin })
 		// Row IDs predate provider aliases and are stored by clients that pin accounts.
 		acct.ID = usageAccountID(acct)
@@ -758,12 +765,15 @@ func mergeLocalIntoPassed(out, passed []proto.UsageAccount, now time.Time) []pro
 		p := &passed[pi]
 		extReading := usageAccountReading(*p, now)
 		machines := slices.Clone(p.Machines)
+		machineIDs := slices.Clone(p.MachineIDs)
 		for _, li := range matchedLocals {
 			consumed[li] = true
 			machines = append(machines, out[li].Machines...)
+			machineIDs = append(machineIDs, out[li].MachineIDs...)
 		}
 		p.Local = true
 		p.Machines = uniqueSorted(machines)
+		p.MachineIDs = uniqueSortedMachineIDs(machineIDs)
 
 		best := out[matchedLocals[0]]
 		bestReading := usageAccountReading(best, now)
@@ -841,6 +851,31 @@ func sameMachineOtherOrigin(a, b string) bool {
 	ma, _, okA := strings.Cut(a, "/")
 	mb, _, okB := strings.Cut(b, "/")
 	return okA && okB && ma != "" && ma == mb && a != b
+}
+
+func localOriginMachineID(a proto.UsageAccount) wireids.MachineID {
+	if !a.Local || len(a.Sources) > 0 || a.Origin == "" {
+		return ""
+	}
+	id, _, ok := strings.Cut(a.Origin, "/")
+	if !ok || id == "" || strings.ContainsAny(id, ":#") {
+		return ""
+	}
+	return wireids.MachineID(id)
+}
+
+func uniqueSortedMachineIDs(list []wireids.MachineID) []wireids.MachineID {
+	if len(list) == 0 {
+		return nil
+	}
+	out := slices.Clone(list)
+	slices.Sort(out)
+	out = slices.Compact(out)
+	out = slices.DeleteFunc(out, func(id wireids.MachineID) bool { return id == "" })
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // usageWindowModelKey normalizes a per-model window's scope for cross-machine deduplication and slot merging.

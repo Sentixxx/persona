@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -14,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 func TestExecutionPoolsAreOnlySavedPools(t *testing.T) {
@@ -600,6 +602,64 @@ func TestExecutionPoolResolveMixedHeadroom(t *testing.T) {
 	}
 }
 
+func TestExecutionPoolResolveLocalSubscriptionHeadroomPerMachine(t *testing.T) {
+	s, f := poolScopeTestService(t)
+	d := newFleetDevs()
+	s.devs = d
+	now := time.Now().UTC()
+
+	f.devices = append(f.devices,
+		Device{ID: "machine-a", Name: "Machine A", Online: true},
+		Device{ID: "machine-b", Name: "Machine B", Online: true},
+	)
+	f.sessions["machine-a"] = nil
+	f.sessions["machine-b"] = nil
+	d.add("machine-a", "Machine A")
+	d.add("machine-b", "Machine B")
+	putRcLaunchers(t, s, map[string][]proto.Launcher{
+		"machine-a": {{Name: "agy", Source: "agy", Agent: "agy"}},
+		"machine-b": {{Name: "agy", Source: "agy", Agent: "agy"}},
+	})
+
+	// Distinct local antigravity accounts: machine-a has 86% used (14% remaining), machine-b has 4% used (96% remaining).
+	d.accounts = []proto.UsageAccount{
+		{
+			ID: "agy-a", Provider: "antigravity", Local: true, Origin: "machine-a/0",
+			Machines: []string{"Machine A"}, MachineIDs: []wireids.MachineID{"machine-a"}, SampledAt: now,
+			Windows: []proto.UsageWindow{paceAt(now, "5h", 300, 3*time.Hour, 86, "Gemini models")},
+		},
+		{
+			ID: "agy-b", Provider: "antigravity", Local: true, Origin: "machine-b/0",
+			Machines: []string{"Machine B"}, MachineIDs: []wireids.MachineID{"machine-b"}, SampledAt: now,
+			Windows: []proto.UsageWindow{paceAt(now, "5h", 300, 3*time.Hour, 4, "Gemini models")},
+		},
+	}
+
+	for _, machines := range [][]string{{"machine-a", "machine-b"}, {"machine-b", "machine-a"}} {
+		rawCfg, _ := json.Marshal(proto.ExecutionPoolConfig{
+			Machines: machines, MemberMode: proto.PoolMembersExplicit,
+			Spec: proto.ExecutionSpec{Runtime: "agy", Channel: "native:agy", Model: "gemini"},
+		})
+		if code, body := launcherCall(t, s, "PUT", "/api/v1/execution/pools/agy-local", string(rawCfg)); code != 200 {
+			t.Fatalf("save agy-local: %d %s", code, body)
+		}
+		res := resolvePool(t, s, `{"pool":"agy-local"}`)
+		if res.Machine != "machine-b" {
+			t.Fatalf("order %v: winner = %q, want machine-b (checks=%+v)", machines, res.Machine, res.Checks)
+		}
+		perMachine := map[string]proto.ExecutionPoolCandidateCheck{}
+		for _, chk := range res.Checks {
+			perMachine[chk.Machine] = chk
+		}
+		if !perMachine["machine-a"].HeadroomKnown || !perMachine["machine-b"].HeadroomKnown {
+			t.Fatalf("order %v: expected known headroom for both machines: %+v", machines, res.Checks)
+		}
+		if perMachine["machine-b"].HeadroomPercent <= perMachine["machine-a"].HeadroomPercent {
+			t.Fatalf("order %v: machine-b headroom (%v) <= machine-a (%v)", machines, perMachine["machine-b"].HeadroomPercent, perMachine["machine-a"].HeadroomPercent)
+		}
+	}
+}
+
 func TestExecutionPoolAgentStartRequiresMachineOrPool(t *testing.T) {
 	s, _, _ := modelService(t)
 	_, err := s.runTool(t.Context(), "server", "conv", "agent_start", json.RawMessage(`{"cwd":"/project","prompt":"test","machine":" ","pool":" "}`))
@@ -828,5 +888,228 @@ func TestExecutionPoolReserveSkipsUnlimitedBlockedAndAPI(t *testing.T) {
 	}
 	if got := sCapped.poolGroupClaims(poolAdmissionGroupName("capped")); got != 0 {
 		t.Fatalf("blocked pool incremented groupClaims to %d", got)
+	}
+}
+
+func poolScopeTestService(t *testing.T) (*Service, *fakeHub) {
+	t.Helper()
+	f := newFakeHub().withMachine()
+	f.ownModels = true
+	st := &downStore{memStore: &memStore{}}
+	return New(Options{Hub: f, Store: func() Store { return st }, Logf: testLogf(t)}), f
+}
+
+func TestCountPoolActiveTasksRespectsLauncherScope(t *testing.T) {
+	svc, h := poolScopeTestService(t)
+	ctx := t.Context()
+	h.devices = []Device{{ID: "m1", Name: "box-1", Online: true, Home: "/home/me"}}
+	h.sessions["m1"] = nil
+	putRcLaunchers(t, svc, map[string][]proto.Launcher{
+		"m1": {{Name: "claude", Agent: "claude"}},
+	})
+	if code, body := launcherCall(t, svc, "PUT", "/api/v1/execution/channels/gw", testChannel); code != http.StatusOK {
+		t.Fatalf("seed gateway: %d %s", code, body)
+	}
+
+	if _, err := svc.saveExecutionPool(ctx, proto.ExecutionPoolConfig{
+		ID:                 "gw-pool",
+		Kind:               proto.ExecutionPoolNode,
+		MemberMode:         proto.PoolMembersExplicit,
+		Machines:           []string{"m1"},
+		Launcher:           "gw-claude",
+		MaxConcurrentTasks: 1,
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.saveExecutionPool(ctx, proto.ExecutionPoolConfig{
+		ID:                 "native-pool",
+		Kind:               proto.ExecutionPoolNode,
+		MemberMode:         proto.PoolMembersExplicit,
+		Machines:           []string{"m1"},
+		Spec:               proto.ExecutionSpec{Runtime: "claude", Channel: "native:claude"},
+		MaxConcurrentTasks: 1,
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.saveExecutionPool(ctx, proto.ExecutionPoolConfig{
+		ID:                 "any-claude",
+		Kind:               proto.ExecutionPoolNode,
+		MemberMode:         proto.PoolMembersExplicit,
+		Machines:           []string{"m1"},
+		Spec:               proto.ExecutionSpec{Runtime: "claude"},
+		MaxConcurrentTasks: 2,
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// Native claude sessions (explicit or empty launcher) must not saturate a gw-claude pool.
+	h.sessions["m1"] = []proto.Session{
+		{State: proto.StateWorking, Launcher: "claude", Agent: "claude"},
+		{State: proto.StateWorking, Launcher: "", Agent: "claude"},
+	}
+	res, err := svc.resolveExecutionPool(ctx, proto.ExecutionPoolResolveRequest{Pool: "gw-pool"}, i18n.En)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.ActiveTasks != 0 || res.Saturated {
+		t.Fatalf("gw-pool counted sessions from other launchers: active=%d saturated=%v", res.ActiveTasks, res.Saturated)
+	}
+	reserved, resID, err := svc.reserveExecutionPool(ctx, proto.ExecutionPoolResolveRequest{Pool: "gw-pool"}, i18n.En)
+	if err != nil || reserved.Saturated || resID == "" {
+		t.Fatalf("gw-pool reserve blocked by other launcher: %+v id=%q err=%v", reserved, resID, err)
+	}
+	svc.releaseExecutionPoolSlot(resID)
+
+	// A gw-claude session must not saturate native-pool, while a blank-launcher native session still counts.
+	h.sessions["m1"] = []proto.Session{
+		{State: proto.StateWorking, Launcher: "gw-claude", Agent: "claude"},
+	}
+	resNative, err := svc.resolveExecutionPool(ctx, proto.ExecutionPoolResolveRequest{Pool: "native-pool"}, i18n.En)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resNative.ActiveTasks != 0 || resNative.Saturated {
+		t.Fatalf("native-pool counted gw-claude session: active=%d saturated=%v", resNative.ActiveTasks, resNative.Saturated)
+	}
+
+	h.sessions["m1"] = []proto.Session{
+		{State: proto.StateWorking, Launcher: "gw-claude", Agent: "claude"},
+		{State: proto.StateWorking, Launcher: "", Agent: "claude"},
+	}
+	resNative, err = svc.resolveExecutionPool(ctx, proto.ExecutionPoolResolveRequest{Pool: "native-pool"}, i18n.En)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resNative.ActiveTasks != 1 || !resNative.Saturated {
+		t.Fatalf("native-pool missed blank-launcher native session: active=%d saturated=%v", resNative.ActiveTasks, resNative.Saturated)
+	}
+
+	// A runtime-only pool (no launcher) still counts working sessions across all launchers of that runtime.
+	resAny, err := svc.resolveExecutionPool(ctx, proto.ExecutionPoolResolveRequest{Pool: "any-claude"}, i18n.En)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resAny.ActiveTasks != 2 || !resAny.Saturated {
+		t.Fatalf("runtime-only pool count = %d saturated=%v, want 2 true", resAny.ActiveTasks, resAny.Saturated)
+	}
+}
+
+type poolHookStore struct {
+	Store
+	on func(key string)
+}
+
+func (hs *poolHookStore) Setting(ctx context.Context, key string, out any) (bool, error) {
+	ok, err := hs.Store.Setting(ctx, key, out)
+	if hs.on != nil {
+		hs.on(key)
+	}
+	return ok, err
+}
+
+func TestPoolCatalogStaleReadDoesNotOverwriteNewerWrite(t *testing.T) {
+	svc, _ := poolScopeTestService(t)
+	ctx := t.Context()
+	if err := svc.store().PutSetting(ctx, execPoolsKey, []storedExecutionPool{{proto.ExecutionPoolConfig{
+		ID: "stale-pool", Launcher: "codex", Source: proto.PoolSourceExplicit,
+	}}}); err != nil {
+		t.Fatal(err)
+	}
+
+	readCaptured := make(chan struct{})
+	releaseRead := make(chan struct{})
+	var (
+		hookMu  sync.Mutex
+		blocked bool
+	)
+	hs := &poolHookStore{
+		Store: svc.store(),
+		on: func(key string) {
+			if key != execPoolsKey {
+				return
+			}
+			hookMu.Lock()
+			if blocked {
+				hookMu.Unlock()
+				return
+			}
+			blocked = true
+			hookMu.Unlock()
+			close(readCaptured)
+			<-releaseRead
+		},
+	}
+	svc.setStore(func() Store { return hs })
+
+	readerDone := make(chan struct{})
+	go func() {
+		defer close(readerDone)
+		_, _ = svc.lookupEffectivePool(ctx, "stale-pool")
+	}()
+
+	<-readCaptured
+	err := svc.deleteExecutionPool(ctx, "stale-pool", nil)
+	close(releaseRead)
+	<-readerDone
+	if err != nil {
+		t.Fatalf("deleteExecutionPool: %v", err)
+	}
+
+	if p, ok := svc.lookupEffectivePool(ctx, "stale-pool"); ok {
+		t.Fatalf("stale catalog read overwrote newer delete in cache: got %+v", p.config)
+	}
+}
+
+func TestExecutionPoolCatalogViewConsistentWithConcurrentMutations(t *testing.T) {
+	svc, _ := poolScopeTestService(t)
+	ctx := t.Context()
+	hs := &poolHookStore{
+		Store: svc.store(),
+		on: func(key string) {
+			if key == execPoolStateKey {
+				runtime.Gosched()
+			}
+		},
+	}
+	svc.setStore(func() Store { return hs })
+
+	const rounds = 80
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	defer func() {
+		close(done)
+		wg.Wait()
+	}()
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-done:
+				return
+			default:
+			}
+			view, err := svc.executionPoolCatalogView(ctx)
+			if err != nil {
+				t.Errorf("executionPoolCatalogView: %v", err)
+				return
+			}
+			wantPools := int(view.Revision % 2)
+			if len(view.Pools) != wantPools {
+				t.Errorf("torn catalog view: revision=%d has %d pools, want %d", view.Revision, len(view.Pools), wantPools)
+				return
+			}
+		}
+	}()
+
+	for range rounds {
+		if _, err := svc.saveExecutionPool(ctx, proto.ExecutionPoolConfig{
+			ID: "toggle", Launcher: "codex",
+		}, nil); err != nil {
+			t.Fatalf("saveExecutionPool: %v", err)
+		}
+		if err := svc.deleteExecutionPool(ctx, "toggle", nil); err != nil {
+			t.Fatalf("deleteExecutionPool: %v", err)
+		}
 	}
 }

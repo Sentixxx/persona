@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 func uw(label string, minutes int, used float64, resets time.Time) proto.UsageWindow {
@@ -1697,5 +1698,99 @@ func TestMergeUsageAccountsPreservesIdleEpochZeroResetWindows(t *testing.T) {
 		if w.ResetsAt != nil || w.UsedPercent != 0 {
 			t.Fatalf("expected nil ResetsAt on untouched epoch-zero window, got %+v", w)
 		}
+	}
+}
+
+func TestUsageWindowsPreservesCanonicalMachineIDs(t *testing.T) {
+	now := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+	fiveA := now.Add(2 * time.Hour)
+	fiveB := now.Add(3 * time.Hour)
+	weekShared := now.Add(4 * 24 * time.Hour)
+
+	var hub usageWindowsHub
+	sources := []usageSource{
+		{
+			id: "machine-a", name: "Shared Display Name", online: true,
+			ask: func(context.Context) (proto.UsageSnapshot, error) {
+				return proto.UsageSnapshot{
+					Enabled: true,
+					Accounts: []proto.UsageNodeAccount{
+						{
+							UsageAccount: proto.UsageAccount{
+								Provider: "antigravity", Name: "alice@example.com", SampledAt: now,
+								Windows: []proto.UsageWindow{{Label: "5h", WindowMinutes: 300, UsedPercent: 86, ResetsAt: &fiveA, Model: "Gemini models"}},
+							},
+						},
+						{
+							UsageAccount: proto.UsageAccount{
+								Provider: "codex", Name: "Codex Pro", SampledAt: now.Add(-time.Minute),
+								Windows: []proto.UsageWindow{{Label: "7d", WindowMinutes: 10080, UsedPercent: 20, ResetsAt: &weekShared}},
+							},
+							AccountKey: "shared-codex-key",
+						},
+					},
+				}, nil
+			},
+		},
+		{
+			id: "machine-b", name: "Shared Display Name", online: true,
+			ask: func(context.Context) (proto.UsageSnapshot, error) {
+				return proto.UsageSnapshot{
+					Enabled: true,
+					Accounts: []proto.UsageNodeAccount{
+						{
+							UsageAccount: proto.UsageAccount{
+								Provider: "antigravity", Name: "bob@example.com", SampledAt: now,
+								Windows: []proto.UsageWindow{{Label: "5h", WindowMinutes: 300, UsedPercent: 4, ResetsAt: &fiveB, Model: "Gemini models"}},
+							},
+						},
+						{
+							UsageAccount: proto.UsageAccount{
+								Provider: "codex", Name: "Codex Pro", SampledAt: now,
+								Windows: []proto.UsageWindow{{Label: "7d", WindowMinutes: 10080, UsedPercent: 22, ResetsAt: &weekShared}},
+							},
+							AccountKey: "shared-codex-key",
+						},
+					},
+				}, nil
+			},
+		},
+	}
+
+	got := hub.poll(context.Background(), sources, now)
+	if len(got) != 3 {
+		t.Fatalf("merged accounts = %d, want 3: %+v", len(got), got)
+	}
+	byName := map[string]proto.UsageAccount{}
+	for _, a := range got {
+		byName[a.Name] = a
+		raw, err := json.Marshal(a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(raw), "machine_ids") || strings.Contains(string(raw), "MachineIDs") {
+			t.Fatalf("MachineIDs leaked into JSON wire payload: %s", raw)
+		}
+	}
+	if !slices.Equal(byName["alice@example.com"].MachineIDs, []wireids.MachineID{"machine-a"}) {
+		t.Fatalf("alice MachineIDs = %v, want [machine-a]", byName["alice@example.com"].MachineIDs)
+	}
+	if !slices.Equal(byName["bob@example.com"].MachineIDs, []wireids.MachineID{"machine-b"}) {
+		t.Fatalf("bob MachineIDs = %v, want [machine-b]", byName["bob@example.com"].MachineIDs)
+	}
+	shared := byName["Codex Pro"]
+	if !slices.Equal(shared.MachineIDs, []wireids.MachineID{"machine-a", "machine-b"}) {
+		t.Fatalf("shared codex MachineIDs = %v, want [machine-a machine-b]", shared.MachineIDs)
+	}
+
+	// Folding a shared local account into a pass-through extension row preserves all reporting MachineIDs.
+	extPass := proto.UsageAccount{
+		Provider: "codex", Name: "Work Codex", Pass: true, Origin: "ext#0", Sources: []string{"Extension"},
+		SampledAt: now.Add(-2 * time.Minute), Windows: []proto.UsageWindow{uw("7d", 10080, 22, weekShared)},
+	}
+	folded := mergeUsageAccounts([]proto.UsageAccount{shared, extPass}, now)
+	if len(folded) != 1 || !folded[0].Pass || !folded[0].Local ||
+		!slices.Equal(folded[0].MachineIDs, []wireids.MachineID{"machine-a", "machine-b"}) {
+		t.Fatalf("pass-through fold did not preserve MachineIDs: %+v", folded)
 	}
 }

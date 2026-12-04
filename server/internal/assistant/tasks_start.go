@@ -1848,25 +1848,51 @@ func (s *Service) planHistoryOnce() func(context.Context) ([]*TaskPlan, error) {
 	}
 }
 
+func (s *Service) planAssignmentCandidates(ctx context.Context, todoID string) ([]*TaskPlan, error) {
+	store, ok := s.store().(interface {
+		StartedTaskPlansForTodo(context.Context, string) ([]db.TaskPlanRow, error)
+	})
+	if !ok {
+		return s.planExecutionHistory(ctx)
+	}
+	rows, err := store.StartedTaskPlansForTodo(ctx, todoID)
+	if err != nil {
+		return nil, err
+	}
+	plans := make([]*TaskPlan, 0, len(rows))
+	for _, row := range rows {
+		plans = append(plans, planFromRow(row))
+	}
+	return plans, nil
+}
+
 // currentPlanAssignment resolves the execution binding, which is not the to-do's historical PlanID after a same-to-do
 // continuation. An exact binding in the same owning conversation keeps the ordinary direct lookup cheap. A handoff or
 // retired binding requires a global started-plan check: exactly one exact TodoID is current; guessing or merging
 // candidates could restore the wrong permission, so absence and ambiguity both fail closed with errTaskNotInPlan.
 func (s *Service) currentPlanAssignment(ctx context.Context, todo Todo) (*TaskPlan, int, error) {
-	return s.currentPlanAssignmentIn(ctx, todo, s.planExecutionHistory)
+	return s.currentPlanAssignmentIn(ctx, todo, nil)
 }
 
-// currentPlanAssignmentIn is currentPlanAssignment with the global check reading the plans' history through history.
+// currentPlanAssignmentIn can use a sweep's shared history for the global check. With no shared history it queries
+// the to-do's exact binding.
 func (s *Service) currentPlanAssignmentIn(ctx context.Context, todo Todo, history func(context.Context) ([]*TaskPlan, error)) (*TaskPlan, int, error) {
-	p, loadErr := s.loadPlan(ctx, todo.PlanID)
-	if loadErr != nil && !errors.Is(loadErr, errPlanNotFound) {
-		return nil, 0, loadErr
+	if todo.PlanID != "" {
+		p, loadErr := s.loadPlan(ctx, todo.PlanID)
+		if loadErr != nil && !errors.Is(loadErr, errPlanNotFound) {
+			return nil, 0, loadErr
+		}
+		if loadErr == nil {
+			i := slices.IndexFunc(p.Tasks, func(t PlanTask) bool { return t.TodoID == todo.ID })
+			sameOwner := p.Conversation == todo.Origin && (todo.Supervision == nil || todo.Supervision.Supervisor == "" || todo.Supervision.Supervisor == p.Conversation)
+			if i >= 0 && sameOwner {
+				return p, i, nil
+			}
+		}
 	}
-	if loadErr == nil {
-		i := slices.IndexFunc(p.Tasks, func(t PlanTask) bool { return t.TodoID == todo.ID })
-		sameOwner := p.Conversation == todo.Origin && (todo.Supervision == nil || todo.Supervision.Supervisor == "" || todo.Supervision.Supervisor == p.Conversation)
-		if i >= 0 && sameOwner {
-			return p, i, nil
+	if history == nil {
+		history = func(ctx context.Context) ([]*TaskPlan, error) {
+			return s.planAssignmentCandidates(ctx, todo.ID)
 		}
 	}
 	plans, err := history(ctx)

@@ -216,7 +216,7 @@ async function fixture(t, options = {}) {
   chmodSync(binary, 0o700)
   const node = await startFakeNode(t)
   const runtimeOptions = { home, agyDir: config, agyBin: binary, personadBin: binary, socketPath: node.path, log: () => {},
-    transient401RetryDelayMs: options.retryDelay ?? 10, exportPollMs: 20, nativeErrorRetryMs: options.nativeErrorRetryMs }
+    transient401RetryDelayMs: options.retryDelay ?? 10, exportPollMs: options.exportPollMs ?? 20, nativeErrorRetryMs: options.nativeErrorRetryMs }
   let runtime = createAgyRuntime(runtimeOptions)
   t.after(async () => { await runtime.stop(); db.close(); rmSync(home, { recursive: true, force: true }) })
   runtime.start()
@@ -332,6 +332,43 @@ test('a blank ACP cancelled result never starts a retry', async (t) => {
   assert.equal(calls().filter((call) => call.method === 'session/prompt').length, 1)
   assert.equal(row().turn_error, undefined)
   assert.equal((await items()).items.filter((item) => item.kind === 'notice' && item.text === '已中断').length, 1)
+})
+
+test('active ticks reuse the same export after a prior turn recorded a cancellation notice', async (t) => {
+  const ticks = []
+  const interval = globalThis.setInterval
+  t.mock.method(globalThis, 'setInterval', (fn, ms, ...args) => {
+    if (ms !== 407) return interval(fn, ms, ...args)
+    ticks.push(fn)
+    return interval(() => {}, 60_000)
+  })
+  const { node, items, calls, idle } = await fixture(t, { initialCount: 1, exportPollMs: 407, promptPlan: [
+    { export: true, thinking: 'Thinking', reply: '\n', stopReason: 'cancelled' },
+    { reply: '\n', holdForCancel: true },
+  ] })
+  const send = (text) => node.peer.call('session.send', { session_id: SESSION, text })
+  await send('Cancelled request.')
+  await until('cancelled turn settled', idle)
+  assert.equal((await items()).items.filter(item => item.text === '已中断').length, 1)
+  await send('Next request.')
+  await until('next prompt held', () => calls().filter(call => call.method === 'session/prompt').length === 2)
+  const tick = ticks.at(-1)
+  tick()
+
+  // Count projection passes over the real exported steps. Other item and ACP arrays are outside this meter.
+  let projections = 0
+  const map = Array.prototype.map
+  try {
+    Array.prototype.map = function (fn, self) {
+      if (this[0]?.content === input.content && this[1]?.content === 'Cancelled request.') projections++
+      return map.call(this, fn, self)
+    }
+    tick()
+    tick()
+  } finally {
+    Array.prototype.map = map
+  }
+  assert.equal(projections, 0, 'unchanged native steps must not reapply the historical notice on every active tick')
 })
 
 for (const [name, plan] of [
