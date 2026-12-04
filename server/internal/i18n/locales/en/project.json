@@ -13,5 +13,7 @@
   "rule_subject_kind": "This rule does not apply to this type of item.",
   "rule_shadowed": "An earlier rule matches every item this rule could match.",
   "rule_conditions_not_met": "Some required conditions did not match.",
-  "invalid_model_settings": "Enter two thresholds from 0 to 1, with the suggestion threshold lower, and an hourly budget from 0 to 1,000."
+  "invalid_model_settings": "Enter two thresholds from 0 to 1, with the suggestion threshold lower, and an hourly budget from 0 to 1,000.",
+  "manager_launcher_unavailable": "“{launcher}” can’t run this manager’s conversation on {machine}. Give the manager a pool that runs there, or fix the main Assistant’s model configuration.",
+  "manager_start_failed": "The manager’s conversation stopped as soon as it started on {machine}. Check the model configuration it runs on, then open it again."
 }

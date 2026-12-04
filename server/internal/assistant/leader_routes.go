@@ -3,7 +3,6 @@ package assistant
 import (
 	"cmp"
 	"context"
-	"errors"
 	"net/http"
 
 	"github.com/nwverse/persona/server/internal/apierr"
@@ -33,7 +32,8 @@ func (s *Service) unsortedLeader(ctx context.Context) (*assistantwire.ProjectMan
 		state = assistantwire.ProjectManagerNeedsDevice
 	case !s.projectManagerReachable(ctx, machine):
 		state = assistantwire.ProjectManagerOffline
-	case exists && live.Assistant && !live.IsDeleted() && !live.Archived && live.Status != proto.StatusOffline && !stoppedAgent(live):
+	case exists && live.Assistant && !live.IsDeleted() && !live.Archived && live.Status != proto.StatusOffline && !stoppedAgent(live) &&
+		s.leaderSessionBacked(ctx, machine, session):
 		state = assistantwire.ProjectManagerRunning
 	}
 	settings := d.Settings
@@ -93,8 +93,7 @@ func (s *Service) saveLeaderSettings(ctx context.Context, id string, settings *a
 
 func (s *Service) openUnsortedLeader(w http.ResponseWriter, r *http.Request) {
 	manager, err := s.wakeUnsortedLeader(r.Context())
-	if errors.Is(err, apierr.ErrOffline) {
-		writeProjectManagerState(w, http.StatusServiceUnavailable, assistantwire.ProjectManagerOffline, i18n.Err("assistant-todos.machine_offline"))
+	if err != nil && s.writeLeaderOpenError(w, err) {
 		return
 	}
 	if err != nil {
@@ -140,6 +139,9 @@ func (s *Service) wakeUnsortedLeader(ctx context.Context) (*assistantwire.Projec
 	sess, pin, err := s.startLeaderConversation(ctx, id, overrides, machine.ID, cwd, leaderPlacementStartID(id, machine.ID, 0), handle, "")
 	if err == nil {
 		err = s.recordLeaderSession(ctx, id, sess, pin)
+	}
+	if err == nil {
+		err = s.confirmLeaderStart(ctx, sess.MachineID, sess.SessionID)
 	}
 	if err != nil {
 		return nil, err

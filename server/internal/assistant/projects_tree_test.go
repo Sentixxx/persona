@@ -727,7 +727,7 @@ func TestProjectBoundManagerOpenChecksReachabilityAfterStart(t *testing.T) {
 	}
 }
 
-func TestProjectLeaderStartUsesSupervisorSettingsAndFolder(t *testing.T) {
+func TestProjectLeaderStartUsesMainChatSettingsAndFolder(t *testing.T) {
 	f := newFakeHub().withMachine()
 	f.setSessions("workstation")
 	f.devices = []Device{
@@ -736,7 +736,9 @@ func TestProjectLeaderStartUsesSupervisorSettingsAndFolder(t *testing.T) {
 	}
 	st := &memStore{}
 	s := New(Options{Hub: f, Store: func() Store { return st }, Logf: testLogf(t)})
-	setModel(t, s, purposeSupervise, ModelBinding{Provider: "launcher.claude", Model: "claude-sonnet-5-5", Effort: "medium"})
+	setModel(t, s, purposeMain, ModelBinding{Provider: "launcher.claude", Model: "claude-sonnet-5-5", Effort: "medium"})
+	// The background supervisor's own model is not the leaders': a leader with none of its own runs as Main chat does.
+	setModel(t, s, purposeSupervise, ModelBinding{Provider: "launcher.codex", Model: "gpt-x", Effort: "low"})
 
 	var p assistantwire.ProjectRecord
 	projectTreeRequest(t, s, http.MethodPost, "/api/v1/projects", `{"id":"work","name":"Work"}`, 201, &p)

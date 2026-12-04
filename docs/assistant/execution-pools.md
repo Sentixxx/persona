@@ -53,8 +53,9 @@ options, its computers, concurrency and quota checks stay in effect.
 - Sorting and light calls (`inbox.triage` and its uses, `agent.delegate`) have one control, session routing's triage
   pool: the Assistant settings slot and Session Routing edit the same `triage_pool_id`. Its candidates are tried in
   order with the purpose health circuit; with none callable the purpose's own model runs.
-- Leaders (project managers and the General Master) take a node pool in their settings, falling back to the
-  supervision pool, then the main chat's, then the supervision model settings ([Projects](projects.md)).
+- Leaders (project managers and the General Master) take a node pool in their settings, falling back to the main
+  chat's pool, then the main chat model settings. The supervision settings do not apply to them. A leader starts only
+  on a launcher that can host its conversation on that computer ([Projects](projects.md)).
 
 ## Resolution and sticky affinity
 

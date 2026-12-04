@@ -195,7 +195,7 @@
   "pool_slot_triage": "分拣与轻任务",
   "pool_slot_triage_hint": "收件箱分类、会话分拣与轻决策（无状态）",
   "pool_slot_supervise": "后台督办",
-  "pool_slot_supervise_hint": "后台督办巡检所用能力池，也是项目主管的默认能力池",
+  "pool_slot_supervise_hint": "后台督办巡检所用能力池",
   "pool_slot_supervise_inherit": "跟随主对话",
   "pool_slot_no_pool": "不使用能力池（按模型设置）",
   "pool_slot_hint_current": "{hint} · 当前：{current}",
