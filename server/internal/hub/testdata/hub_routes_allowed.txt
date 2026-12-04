@@ -212,6 +212,7 @@ POST /api/v1/machines/{mid}/worktree/status
 POST /api/v1/managers
 POST /api/v1/managers/{id}/code
 POST /api/v1/managers/{id}/machines
+POST /api/v1/managers/{id}/restart # hub owns its child supervisor and contacts the selected manager's supervisor path
 POST /api/v1/managers/{id}/sources
 POST /api/v1/notify
 POST /api/v1/phone/runtime-cli

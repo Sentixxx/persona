@@ -34,6 +34,12 @@ func (s *Service) launcherRoutes() {
 		if b, ok := s.builtinClaude(ctx, zshrc); ok {
 			views = append(views, b)
 		}
+		if r.Header.Get(RoleHeader) == roleExtension {
+			// The named launchers.read scope's redacted selector view; "sync" names machines, shells and rc files, so
+			// it stays with full credentials (extwire/launchers_scopes.go).
+			apierr.WriteJSON(w, map[string]any{"launchers": launchersForExtension(views)})
+			return
+		}
 		apierr.WriteJSON(w, map[string]any{"launchers": views, "sync": launcherSyncList(zshrc)})
 	})
 	s.handle("GET /api/v1/launchers/{name}", func(w http.ResponseWriter, r *http.Request) {

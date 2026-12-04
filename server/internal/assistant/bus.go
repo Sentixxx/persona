@@ -60,6 +60,8 @@ type BusOptions struct {
 	// StopWhenRevoked: Run returns bus.ErrRevoked once the hub refuses the token (bus.Client.StopWhenRevoked);
 	// StopWhenRejected: any refusal counts (bus.Client.StopWhenRejected).
 	StopWhenRevoked, StopWhenRejected bool
+	// StopForRestart cancels a supervised manager's run. Nil means there is no safe remote restart.
+	StopForRestart func()
 	// Outbox keeps the pushes and the apps' live updates made while the hub is away, for when it is back
 	// (outbox.go); nil: they are lost then (tests).
 	Outbox OutboxStore
@@ -191,7 +193,7 @@ func NewBusHub(o BusOptions) *BusHub {
 				assistantwire.CapabilityMCPWait, assistantwire.CapabilitySessionsSideFold, assistantwire.CapabilitySessionsSpaceOrder, assistantwire.CapabilityCountsView, assistantwire.CapabilityRemoteImages, assistantwire.CapabilityTodoView,
 				assistantwire.CapabilityTodoRevision, assistantwire.CapabilityTodoPlaces, assistantwire.CapabilityTodoAsks, assistantwire.CapabilityTodoTimeline, assistantwire.CapabilityTodoImages, devicewire.SharingCapability, devicewire.DevelopmentPackagesCapability, devicewire.PublishedPackagesCapability,
 				assistantwire.CapabilityExtensionInfoAccessScoped, assistantwire.CapabilityConversationTopics, assistantwire.CapabilityTaskContracts,
-				assistantwire.CapabilityTaskReadRoutes, assistantwire.CapabilityTaskWriteRoutes}
+				assistantwire.CapabilityTaskReadRoutes, assistantwire.CapabilityTaskWriteRoutes, assistantwire.CapabilityManagerRestart}
 			if reviewEnabled {
 				capabilities = append(capabilities, assistantwire.CapabilityProjectReview)
 			}
@@ -233,7 +235,7 @@ func NewBusHub(o BusOptions) *BusHub {
 		},
 		OnHello: b.onHello,
 		// A node's tool call that its caller stopped waiting for ends at the hub too (fleet_tools.go).
-		OnRequest: b.answer,
+		OnRequest: b.answerFromHub,
 	}
 	return b
 }

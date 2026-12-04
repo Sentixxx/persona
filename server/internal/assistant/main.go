@@ -481,9 +481,14 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 		Timezone: func() string { return svc.userTZ() },
 		Pages:    pages})
 	o.Errors.ext.Store(ext)
+	var stopForRestart func()
+	if managerRestartSupervised(o.ID, deploy, os.Getpid()) {
+		stopForRestart = stop
+	}
 	bh = NewBusHub(BusOptions{ID: o.ID, Hub: hub, Token: token, HTTPClient: httpClient, Version: version, Deploy: deploy,
 		HostDataDir: o.HostDataDir, ConfigFile: o.ConfigFile, Outbox: database, Features: func() []string { return svc.moduleFeatures() },
-		Logf: logf, Devices: devs, Extensions: ext, StopWhenRevoked: o.StopWhenRevoked, StopWhenRejected: o.TokenFirst})
+		Logf: logf, Devices: devs, Extensions: ext, StopWhenRevoked: o.StopWhenRevoked, StopWhenRejected: o.TokenFirst,
+		StopForRestart: stopForRestart})
 	if o.PendingRestart != nil {
 		o.PendingRestart(bh.SetPendingRestart)
 	}

@@ -8,6 +8,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/buswire"
+	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -33,6 +34,13 @@ func (h *Hub) callHTTP(ctx context.Context, id string, req assistantwire.HTTPReq
 	target, pinned := ctx.Value(taskConnectionKey{}).(taskConnection)
 	if pinned {
 		caller = target.conn
+	}
+	if p := principalOf(ctx); p.Role == roleExtension && p.extScope == extwire.ScopeLaunchersRead {
+		// The connection that grants this scope also implements the redacted list. A replacement may be older.
+		if p.Manager != id || p.extAuthConn == nil {
+			return errBusOffline
+		}
+		caller = p.extAuthConn
 	}
 	if len(req.Body) >= bodyStreamMin && (target.bodyStream || !pinned && h.managerCan(id, assistantwire.CapabilityHTTPBodyStream)) {
 		err := h.callHTTPStreamed(ctx, id, caller, req, res)

@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -32,11 +33,17 @@ func reachHub(t *testing.T) (*Hub, string, *guardManager, *guardManager) {
 	h, srv, _ := newBusHub(t)
 	h.cfg.Machines = []MachineConfig{{ID: "ma", Name: "ma", Kind: "local"}, {ID: "mb", Name: "mb", Kind: "local"}}
 	answer := func(who string, knows bool) func(string, json.RawMessage) (any, error) {
-		return func(method string, _ json.RawMessage) (any, error) {
+		return func(method string, params json.RawMessage) (any, error) {
 			switch method {
 			case extwire.MethodAuthorize:
 				if knows {
-					return extwire.Authorized{OK: true, Extension: "bx", Name: "BX"}, nil
+					var query extwire.Authorize
+					_ = json.Unmarshal(params, &query)
+					var scope string
+					if query.Pattern == "GET /api/v1/launchers" {
+						scope = extwire.ScopeLaunchersRead
+					}
+					return extwire.Authorized{OK: true, Extension: "bx", Name: "BX", Scope: scope}, nil
 				}
 				return extwire.Authorized{}, nil
 			case assistantwire.MethodHTTP:
@@ -179,6 +186,7 @@ func TestAnExtensionsTokenActsOnlyAsItsManager(t *testing.T) {
 		{"names A: an inbox reply", "POST", "/api/v1/inbox/item-1/reply", `{"text":"x"}`, namesA},
 		{"names A: an inbox retry", "POST", "/api/v1/inbox/item-1/retry", "", namesA},
 		{"names A: the knowledge base", "GET", "/api/v1/kb/people", "", namesA},
+		{"names A: the launcher list", "GET", "/api/v1/launchers", "", namesA},
 		{"names A: another extension's HTTP", "GET", "/api/v1/extensions/lark/things", "", namesA},
 		{"A's card choice", "POST", "/api/v1/interactions/ix_a/choose", `{"option":0,"rev":"old"}`, nil},
 		{"A's conversation's feed", "GET", "/api/v1/assistant/conversations/conv-a/feed", "", nil},
@@ -219,6 +227,7 @@ func TestAnExtensionsTokenActsOnlyAsItsManager(t *testing.T) {
 	for _, c := range []struct{ method, path, body string }{
 		{"GET", "/api/v1/assistant?manager=m-0b0b0b", ""},
 		{"GET", "/api/v1/assistant", ""},
+		{"GET", "/api/v1/launchers", ""},
 		{"POST", "/api/v1/assistant/workspace-naming/preview", `{"machine_id":"mb","layout":"root"}`},
 		{"POST", "/api/v1/assistant/workspace-naming/preview?manager=m-0b0b0b", `{"machine_id":"mb","layout":"root"}`},
 		{"GET", "/api/v1/inbox/done", ""},
@@ -235,6 +244,29 @@ func TestAnExtensionsTokenActsOnlyAsItsManager(t *testing.T) {
 		t.Errorf("an agent on B's machine: %d %s", code, clip(out, 200))
 	}
 	_ = h
+}
+
+func TestLauncherRelayUsesAuthorizingConnection(t *testing.T) {
+	const id = "m-0b0b0b"
+	h := &Hub{}
+	var replacementRequests bytes.Buffer
+	h.bus.current = map[string]*busConn{id: {peer: rpc.New("replacement", &replacementRequests)}}
+	authorizedBy := &busConn{peer: rpc.New("authorizing", &bytes.Buffer{})}
+	authorizedBy.peer.Close(rpc.ErrClosed)
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	ctx = context.WithValue(ctx, principalKey{}, principal{
+		Role: roleExtension, Manager: id, extScope: extwire.ScopeLaunchersRead, extAuthConn: authorizedBy,
+	})
+	var res assistantwire.HTTPResponse
+	err := h.callHTTP(ctx, id, assistantwire.HTTPRequest{Method: http.MethodGet, Path: "/api/v1/launchers"}, &res)
+	if !errors.Is(err, errBusOffline) {
+		t.Fatalf("launcher relay returned %v, want the authorizing connection's offline error", err)
+	}
+	if replacementRequests.Len() != 0 {
+		t.Fatal("the replacement received the launcher request")
+	}
 }
 
 func TestTodoRepositoryRoutesStayOnTheirManager(t *testing.T) {
@@ -534,22 +566,25 @@ func TestEveryExtensionRouteIsBounded(t *testing.T) {
 		"POST /api/v1/agents/sessions/{id}/messages":       "manager",
 		"POST /api/v1/agents/sessions/{id}/read":           "manager",
 		"GET /api/v1/machines":                             "own",
-		"GET /api/v1/machines/{id}/metrics":                "path",
-		"GET /api/v1/machines/{id}/usage":                  "path",
-		"GET /api/v1/machines/{mid}/stat":                  "path",
-		"POST /api/v1/notify":                              "body",    // machine_id, session_id: its manager's (ownsRef)
-		"GET /api/v1/push/intercepts":                      "manager", // only entries with its manager (pushGradingRoutes, TestPushGradingInterceptsHeldToManager)
-		"GET /api/v1/push/ln-mode":                         "own",     // the hub-wide switch state, no manager's data in the answer
-		"GET /api/v1/push/grading":                         "own",     // alias of the hub-wide switch state, same answer and authorization
-		"GET /api/v1/push/grading/layer":                   "manager", // only the calling extension's own layer on its manager (pushGradingLayerRoutes)
-		"PUT /api/v1/push/grading/layer":                   "manager", // writes only the calling extension's own layer on its manager (pushGradingLayerRoutes)
-		"DELETE /api/v1/push/grading/layer":                "manager", // deletes only the calling extension's own layer on its manager (pushGradingLayerRoutes)
-		"POST /api/v1/push/grading/preview":                "manager", // read-only preview bounded to the calling extension's manager (pushGradingLayerRoutes)
-		"GET /api/v1/push/stats/daily":                     "manager", // only its manager's counts (pushGradingRoutes, TestPushDailyStatsHeldToManager)
-		"GET /api/v1/agents/triage":                        "manager", // the token's manager's switches (byRequest; TestVoiceProgramOnAnExtensionsToken)
-		"GET /api/v1/assistant":                            "manager",
-		"GET /api/v1/assistant/capabilities":               "manager",
-		"GET /api/v1/assistant/entries":                    "manager", // TestAssistantEntriesStayOnTokenManager
+		// The launcher list names nothing in the path: the relay's requestManager holds the extension to its own
+		// manager, whose manager answers for its own machines, and the manager redacts the extension's answer.
+		"GET /api/v1/launchers":              "manager",
+		"GET /api/v1/machines/{id}/metrics":  "path",
+		"GET /api/v1/machines/{id}/usage":    "path",
+		"GET /api/v1/machines/{mid}/stat":    "path",
+		"POST /api/v1/notify":                "body",    // machine_id, session_id: its manager's (ownsRef)
+		"GET /api/v1/push/intercepts":        "manager", // only entries with its manager (pushGradingRoutes, TestPushGradingInterceptsHeldToManager)
+		"GET /api/v1/push/ln-mode":           "own",     // the hub-wide switch state, no manager's data in the answer
+		"GET /api/v1/push/grading":           "own",     // alias of the hub-wide switch state, same answer and authorization
+		"GET /api/v1/push/grading/layer":     "manager", // only the calling extension's own layer on its manager (pushGradingLayerRoutes)
+		"PUT /api/v1/push/grading/layer":     "manager", // writes only the calling extension's own layer on its manager (pushGradingLayerRoutes)
+		"DELETE /api/v1/push/grading/layer":  "manager", // deletes only the calling extension's own layer on its manager (pushGradingLayerRoutes)
+		"POST /api/v1/push/grading/preview":  "manager", // read-only preview bounded to the calling extension's manager (pushGradingLayerRoutes)
+		"GET /api/v1/push/stats/daily":       "manager", // only its manager's counts (pushGradingRoutes, TestPushDailyStatsHeldToManager)
+		"GET /api/v1/agents/triage":          "manager", // the token's manager's switches (byRequest; TestVoiceProgramOnAnExtensionsToken)
+		"GET /api/v1/assistant":              "manager",
+		"GET /api/v1/assistant/capabilities": "manager",
+		"GET /api/v1/assistant/entries":      "manager", // TestAssistantEntriesStayOnTokenManager
 		// The Health archive's reads (health.archive.read): the token manager's own archive, relayed like every
 		// assistant route; no selector reaches another manager's.
 		"GET /api/v1/assistant/health/archive/changes":      "manager",

@@ -75,7 +75,7 @@ func (e *env) l() i18n.Lang {
 }
 
 func unitName(id string) string     { return "persona-manager-" + id + ".service" }
-func launchdLabel(id string) string { return "com.persona.manager." + id }
+func launchdLabel(id string) string { return managerconf.LaunchdLabel(id) }
 
 func (e *env) unitPath(id string) string {
 	base := e.getenv("XDG_CONFIG_HOME")

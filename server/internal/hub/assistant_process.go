@@ -127,6 +127,7 @@ func (h *Hub) superviseAssistant(ctx context.Context) {
 			continue
 		}
 		err := h.runAssistant(runCtx, token)
+		stopped := runCtx.Err() != nil
 		cancel()
 		paused := h.assistantProc.unregister()
 		if ctx.Err() != nil {
@@ -134,6 +135,10 @@ func (h *Hub) superviseAssistant(ctx context.Context) {
 		}
 		if paused {
 			continue // the pause stopped it on purpose: no backoff, no restart yet
+		}
+		if stopped {
+			delay = first
+			continue // a requested restart does not use the crash backoff
 		}
 		if time.Since(began) >= time.Minute {
 			delay = first
