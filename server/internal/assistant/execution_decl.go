@@ -115,19 +115,61 @@ func agentModelsToChannelModels(models []proto.AgentModel) []proto.ChannelModel 
 	return concrete
 }
 
+// mergeChannelModels merges incoming models into base, preserving first-seen order and filling missing metadata.
+func mergeChannelModels(base, incoming []proto.ChannelModel) []proto.ChannelModel {
+	if len(incoming) == 0 {
+		return base
+	}
+	out := slices.Clone(base)
+	indexByKey := make(map[string]int, len(out))
+	for i, m := range out {
+		indexByKey[strings.ToLower(m.Canonical)] = i
+	}
+	for _, m := range incoming {
+		key := strings.ToLower(strings.TrimSpace(m.Canonical))
+		if key == "" {
+			continue
+		}
+		if idx, exists := indexByKey[key]; exists {
+			if out[idx].Name == "" && m.Name != "" {
+				out[idx].Name = m.Name
+			}
+			if len(out[idx].Efforts) == 0 && len(m.Efforts) > 0 {
+				out[idx].Efforts = slices.Clone(m.Efforts)
+			}
+			if out[idx].DefaultEffort == "" && m.DefaultEffort != "" {
+				out[idx].DefaultEffort = m.DefaultEffort
+			}
+			continue
+		}
+		indexByKey[key] = len(out)
+		m.Efforts = slices.Clone(m.Efforts)
+		out = append(out, m)
+	}
+	return out
+}
+
 // hydrateChannelModels fills missing Models (keeping passthrough policy) from cached node model rows.
+// For native channels, filters out slash-namespaced CLI gateway aliases so they never pollute native:<runtime>.
 func hydrateChannelModels(ch proto.ChannelSupply, rows []proto.AgentModel) proto.ChannelSupply {
-	if len(ch.Models) > 0 {
+	if ch.Kind != proto.ChannelNative && len(ch.Models) > 0 {
 		return ch
 	}
 	if ch.ModelPolicy != nil && ch.ModelPolicy.Mode == proto.ModelPolicyFixed {
 		return ch
 	}
 	converted := agentModelsToChannelModels(rows)
+	if ch.Kind == proto.ChannelNative {
+		converted, _ = splitNativeAndCLIGatewayModels(converted)
+	}
 	if len(converted) == 0 {
 		return ch
 	}
-	ch.Models = converted
+	if ch.Kind == proto.ChannelNative {
+		ch.Models = mergeChannelModels(ch.Models, converted)
+	} else {
+		ch.Models = converted
+	}
 	if ch.ModelPolicy == nil {
 		// Native and hydrated shell channels accept any model ID even while recommending cached rows.
 		ch.ModelPolicy = &proto.ModelPolicy{Mode: proto.ModelPolicyPassthrough}
@@ -377,12 +419,22 @@ func (s *Service) execDeclOf(ctx context.Context, computers bool, purpose string
 	}
 	d.channels = runnableRuntimes(d.channels, d.runtimes)
 	// Keep the shared catalog hydrated for callers without a target machine. Machine-specific reads use their own rows.
+	// For native channels, merge cached models across all machines rather than stopping after the first machine.
 	for _, id := range slices.Sorted(maps.Keys(d.machineChannels)) {
 		for name, local := range d.machineChannels[id] {
+			if len(local.Models) == 0 {
+				continue
+			}
 			ch := d.channels[name]
-			if len(ch.Models) == 0 && len(local.Models) > 0 {
+			if len(ch.Models) == 0 {
 				d.unhydratedChannels[name] = ch
-				ch.Models, ch.ModelPolicy = local.Models, local.ModelPolicy
+				ch.Models, ch.ModelPolicy = slices.Clone(local.Models), local.ModelPolicy
+				d.channels[name] = ch
+			} else if ch.Kind == proto.ChannelNative {
+				ch.Models = mergeChannelModels(ch.Models, local.Models)
+				if ch.ModelPolicy == nil {
+					ch.ModelPolicy = local.ModelPolicy
+				}
 				d.channels[name] = ch
 			}
 		}

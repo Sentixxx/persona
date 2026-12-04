@@ -161,6 +161,10 @@ func (s *Service) executionRoutes() {
 		changed(w, r, err, out)
 	}))
 	s.handle("POST /api/v1/execution/channels/{name}/refresh-models", full(func(w http.ResponseWriter, r *http.Request) {
+		if _, isNative := proto.NativeChannelRuntime(strings.TrimSpace(r.PathValue("name"))); isNative {
+			s.handleRefreshChannelModels(w, r)
+			return
+		}
 		var in channelRefreshRequest
 		if r.ContentLength != 0 {
 			if err := decodeBody(w, r, &in, 1<<12); err != nil {
