@@ -991,3 +991,33 @@ describe("Leader settings", () => {
     expect(JSON.parse(String(init?.body)).manager_settings).toEqual({ cwd: "~/source", pool_id: "pool" });
   });
 });
+
+
+describe("project to-do dispatch", () => {
+  it("shows linked sessions and asks the project manager to dispatch the selected to-do", async () => {
+    const fetchMock = vi.fn((input: string, _init?: RequestInit) => {
+      const url = new URL(input, "http://hub.example.com");
+      if (url.pathname === "/api/v1/projects/persona-web") return jsonResponse(SAMPLE_PROJECTS[0]);
+      if (url.pathname === "/api/v1/projects") return jsonResponse({ projects: SAMPLE_PROJECTS });
+      if (url.pathname.endsWith("/members")) return jsonResponse({ assignments: url.searchParams.get("kind") === "todo" ? [{
+        ...SAMPLE_MEMBERS[1], title: "Ship navigation", sessions: [{ machine_id: "box", session_id: "worker", title: "Navigation worker", state: "active", live_state: "working" }],
+      }] : [] });
+      return jsonResponse({});
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    act(() => root.render(<ProjectsPage id="persona-web" onToggleSidebar={() => {}} />));
+    await flush();
+    act(() => host.querySelector<HTMLButtonElement>("#project-tab-todo")!.click());
+    await flush();
+    const row = host.querySelector('[data-member-row="todo:todo-101"]')!;
+    expect(row.textContent).toContain("Navigation worker");
+    expect(row.textContent).not.toContain("session-tree.state_");
+    expect(row.querySelector('a[href="/s/box/worker"]')).not.toBeNull();
+    const dispatch = [...row.querySelectorAll("button")].find(b => b.textContent === t("projects.dispatch_todo"))!;
+    act(() => dispatch.click());
+    await flush();
+    const call = fetchMock.mock.calls.find(([url, init]) => String(url).endsWith("/projects/persona-web/messages") && init?.method === "POST");
+    expect(call).toBeDefined();
+    expect(JSON.parse(String(call![1]!.body)).text).toContain('todo_id="todo-101"');
+  });
+});

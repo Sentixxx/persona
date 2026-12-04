@@ -277,6 +277,7 @@ func (s *Service) listProjectAssignments(w http.ResponseWriter, r *http.Request)
 		}
 	}
 	markProjectSuggestionActions(out.Assignments)
+	s.enrichProjectTodoAssignments(ctx, out.Assignments)
 	apierr.WriteJSON(w, out)
 }
 

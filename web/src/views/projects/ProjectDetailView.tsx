@@ -9,6 +9,7 @@ import { otherManager, sameManager, useShownManager } from "../../lib/manager-ch
 import {
   archiveProject,
   assignProject,
+  bindProjectSessionTodo,
   extractOpenedManager,
   formatRuleSummary,
   getProject,
@@ -17,10 +18,12 @@ import {
   listProjectRules,
   listProjects,
   listUnsortedAssignments,
+  parseSessionSubjectId,
   resolveProjectSuggestion,
   openProjectManager,
   projectManagerRoute,
   rulesForProject,
+  sendProjectMessage,
   updateProject,
   updateUnsortedLeaderSettings,
   type LeaderSettings,
@@ -41,7 +44,7 @@ import { ListError } from "../../ui/ListError";
 import { conversationTitle } from "../assistant/conversations";
 import { Empty, Tag } from "../assistant/parts";
 import { Pill } from "../settings/SettingsParts";
-import { MemberRow, type ResolvedSubject } from "./MemberRow";
+import { MemberRow, type BindableProjectSession, type ResolvedSubject } from "./MemberRow";
 import { UnsortedRows, SortAllProjectsButton } from "./UnsortedRows";
 import { LeaderSettingsDialog, ProjectFormDialog } from "./ProjectFormDialog";
 import { statusLabel, statusTone } from "./ProjectsListView";
@@ -350,6 +353,67 @@ export function ProjectDetailView({
   const currentTab = tabs[activeTab];
   const backRoute = { name: "projects" as const };
 
+  const bindableSessions = useMemo<BindableProjectSession[]>(() => {
+    const out: BindableProjectSession[] = [];
+    for (const item of tabs.session.items) {
+      const ref = parseSessionSubjectId(item.subject_id);
+      if (!ref) continue;
+      out.push({
+        machine_id: ref.mid,
+        session_id: ref.sid,
+        title: item.title || ref.sid,
+      });
+    }
+    return out;
+  }, [tabs.session.items]);
+
+  const handleDispatchTodo = useCallback(
+    async (row: ProjectAssignment, title: string) => {
+      if (!project) return;
+      const key = assignmentKey(row);
+      setMovingKey(key);
+      try {
+        await sendProjectMessage(
+          project.id,
+          `Please dispatch to-do ${row.subject_id} (${title}) using tree_spawn with todo_id="${row.subject_id}".`,
+        );
+        toast(t("projects.dispatch_todo_sent", { title }));
+      } catch (err) {
+        toast(errorText(err));
+      } finally {
+        setMovingKey((cur) => (cur === key ? null : cur));
+      }
+    },
+    [project],
+  );
+
+  const handleBindSession = useCallback(
+    async (row: ProjectAssignment, sess: BindableProjectSession, title: string) => {
+      if (!project) return;
+      const key = assignmentKey(row);
+      setMovingKey(key);
+      try {
+        await bindProjectSessionTodo(sess.machine_id, sess.session_id, row.subject_id);
+        toast(t("projects.bind_session_done", { title }));
+        const refreshed = await listProjectMembers(project.id, { kind: "todo" });
+        setTabs((prev) => ({
+          ...prev,
+          todo: {
+            items: refreshed.assignments,
+            nextCursor: refreshed.next_cursor,
+            loaded: true,
+            loadingMore: false,
+          },
+        }));
+      } catch (err) {
+        toast(errorText(err));
+      } finally {
+        setMovingKey((cur) => (cur === key ? null : cur));
+      }
+    },
+    [project],
+  );
+
   return (
     <div className="flex h-full min-h-0 flex-col bg-page">
       <header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-line px-3 sm:px-5">
@@ -636,6 +700,9 @@ export function ProjectDetailView({
                                 currentProjectId={project.id}
                                 busy={movingKey === key}
                                 onMove={(row, targetId) => void handleMove(row, targetId)}
+                                onDispatchTodo={project.status === "active" ? (row, title) => void handleDispatchTodo(row, title) : undefined}
+                                onBindSession={project.status === "active" ? (row, sess, title) => void handleBindSession(row, sess, title) : undefined}
+                                bindableSessions={bindableSessions}
                                 resolvedOverride={initialData?.resolvedMap?.[key]}
                               />
                             );

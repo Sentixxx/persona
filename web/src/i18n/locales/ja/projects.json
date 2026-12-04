@@ -252,5 +252,12 @@
   "sort_all_move": "{from} → {to}",
   "sort_all_done": "振り分けが完了しました。{count} 件を移動しました。",
   "dismiss_suggestion": "提案を却下",
-  "suggestion_dismissed": "提案を却下しました"
+  "suggestion_dismissed": "提案を却下しました",
+  "dispatch_todo": "マネージャーに依頼",
+  "dispatch_todo_sent": "「{title}」の実行をプロジェクトマネージャーに依頼しました",
+  "bind_session": "セッションを紐付け",
+  "bind_session_header": "このプロジェクトのセッションに紐付け",
+  "bind_session_empty": "このプロジェクトにはセッションがありません",
+  "bind_session_done": "「{title}」をセッションに紐付けました",
+  "todo_done_badge": "完了"
 }

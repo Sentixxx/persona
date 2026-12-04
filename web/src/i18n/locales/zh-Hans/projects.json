@@ -252,5 +252,12 @@
   "sort_all_move": "{from} → {to}",
   "sort_all_done": "重新分拣完成，已移动 {count} 个条目。",
   "dismiss_suggestion": "忽略建议",
-  "suggestion_dismissed": "已忽略建议"
+  "suggestion_dismissed": "已忽略建议",
+  "dispatch_todo": "派发给主管",
+  "dispatch_todo_sent": "已通知项目主管派发「{title}」",
+  "bind_session": "绑定会话",
+  "bind_session_header": "绑定到本项目下的会话",
+  "bind_session_empty": "本项目下暂无可绑定会话",
+  "bind_session_done": "已将「{title}」绑定到会话",
+  "todo_done_badge": "已完成"
 }

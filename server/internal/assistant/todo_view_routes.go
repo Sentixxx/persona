@@ -125,6 +125,7 @@ func (s *Service) collectTodoReadRows(ctx context.Context, briefs, resultReports
 			list[i].Orphaned = &o
 		}
 	}
+	s.populateTodoProjects(ctx, list)
 	// Newest first; equal times by id, so unchanged state is the same bytes whatever order the map gave (the ETag).
 	slices.SortFunc(list, func(a, b listedTodo) int {
 		return cmp.Or(b.CreatedAt.Compare(a.CreatedAt), strings.Compare(a.ID, b.ID))

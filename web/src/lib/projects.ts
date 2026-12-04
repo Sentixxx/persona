@@ -193,6 +193,14 @@ export interface ProjectRuleWarning {
   shadowed_by?: string;
 }
 
+export interface ProjectTodoSession {
+  machine_id: string;
+  session_id: string;
+  title?: string;
+  state?: string;
+  live_state?: string;
+}
+
 export interface ProjectAssignment {
   candidates?: string[];
   subject_kind: ProjectSubjectKind;
@@ -206,6 +214,8 @@ export interface ProjectAssignment {
   reason?: string;
   updated_at: string;
   title?: string;
+  todo_done?: boolean;
+  sessions?: ProjectTodoSession[];
   older?: boolean;
   children?: ProjectAssignment[];
 }
@@ -792,4 +802,45 @@ export async function listProjectRoutingOptions(opts?: ProjectApiOptions): Promi
   } catch {
     return { nodePools: [], assistants: [] };
   }
+}
+
+/** Sends a message to a project's manager conversation, starting/resuming it if needed. */
+export async function sendProjectMessage(
+  id: string,
+  text: string,
+  clientMsgId?: string,
+  opts?: ProjectApiOptions,
+): Promise<void> {
+  await api(
+    `/projects/${enc(id)}/messages`,
+    withProjectManager({
+      ...opts,
+      method: "POST",
+      json: {
+        text,
+        client_msg_id: clientMsgId || `proj-dispatch-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      },
+    }),
+  );
+}
+
+/** Binds a session-tree node to a to-do via PUT /api/v1/sessions/tree/config (writes task_links). */
+export async function bindProjectSessionTodo(
+  machineId: string,
+  sessionId: string,
+  todoId: string,
+  opts?: ProjectApiOptions,
+): Promise<void> {
+  await api(
+    "/sessions/tree/config",
+    withProjectManager({
+      ...opts,
+      method: "PUT",
+      json: {
+        machine_id: machineId,
+        session_id: sessionId,
+        todo_id: todoId,
+      },
+    }),
+  );
 }

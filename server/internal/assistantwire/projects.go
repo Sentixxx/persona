@@ -116,23 +116,34 @@ type ProjectRecord struct {
 
 // ProjectAssignment is the single recorded filing decision for a subject.
 type ProjectAssignment struct {
-	NodeKey           string              `json:"node_key,omitempty"`
-	Candidates        []ProjectID         `json:"candidates,omitempty"`
-	SubjectKind       string              `json:"subject_kind"`
-	SubjectID         ProjectSubjectID    `json:"subject_id"`
-	ProjectID         ProjectID           `json:"project_id"`
-	State             string              `json:"state"`
-	Source            string              `json:"source"`
-	Locked            bool                `json:"locked"`
-	SuggestionActions bool                `json:"suggestion_actions,omitempty"`
-	PendingMove       bool                `json:"pending_move,omitempty"`
-	Confidence        float64             `json:"confidence"`
-	Reason            string              `json:"reason,omitempty"`
-	UpdatedAt         time.Time           `json:"updated_at"`
-	EffectiveProject  *ProjectEffective   `json:"effective_project,omitempty"`
-	Title             string              `json:"title,omitempty"`
-	Older             bool                `json:"older,omitempty"`
-	Children          []ProjectAssignment `json:"children,omitempty"`
+	NodeKey           string               `json:"node_key,omitempty"`
+	Candidates        []ProjectID          `json:"candidates,omitempty"`
+	SubjectKind       string               `json:"subject_kind"`
+	SubjectID         ProjectSubjectID     `json:"subject_id"`
+	ProjectID         ProjectID            `json:"project_id"`
+	State             string               `json:"state"`
+	Source            string               `json:"source"`
+	Locked            bool                 `json:"locked"`
+	SuggestionActions bool                 `json:"suggestion_actions,omitempty"`
+	PendingMove       bool                 `json:"pending_move,omitempty"`
+	Confidence        float64              `json:"confidence"`
+	Reason            string               `json:"reason,omitempty"`
+	UpdatedAt         time.Time            `json:"updated_at"`
+	EffectiveProject  *ProjectEffective    `json:"effective_project,omitempty"`
+	Title             string               `json:"title,omitempty"`
+	TodoDone          bool                 `json:"todo_done,omitempty"`
+	Sessions          []ProjectTodoSession `json:"sessions,omitempty"`
+	Older             bool                 `json:"older,omitempty"`
+	Children          []ProjectAssignment  `json:"children,omitempty"`
+}
+
+// ProjectTodoSession summarizes a session-tree node bound to a project's to-do via task_links.
+type ProjectTodoSession struct {
+	MachineID wireids.MachineID `json:"machine_id"`
+	SessionID wireids.SessionID `json:"session_id"`
+	Title     string            `json:"title,omitempty"`
+	State     string            `json:"state,omitempty"`
+	LiveState string            `json:"live_state,omitempty"`
 }
 
 // ProjectAssignmentChange carries the decision and whether storage needs an event.

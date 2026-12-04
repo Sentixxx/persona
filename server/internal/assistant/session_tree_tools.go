@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessiontree"
 )
@@ -66,6 +67,7 @@ func (s *Service) toolTreeSpawn(ctx context.Context, machine, session string, ar
 		AllowOutbound     bool                      `json:"allow_outbound"`
 		BaseCWD           string                    `json:"base_cwd"`
 		Branch            string                    `json:"branch"`
+		TodoID            string                    `json:"todo_id"`
 		MaxDepth          int                       `json:"max_depth"`
 		MaxActiveChildren int                       `json:"max_active_children"`
 		MaxTreeActive     int                       `json:"max_tree_active"`
@@ -80,6 +82,12 @@ func (s *Service) toolTreeSpawn(ctx context.Context, machine, session string, ar
 	}
 	if prompt == "" {
 		return "", errors.New("prompt is required")
+	}
+	todoID := strings.TrimSpace(a.TodoID)
+	if todoID != "" {
+		if _, ok := s.todoNow(todoID); !ok {
+			return "", fmt.Errorf("no to-do %q: todo_list has their ids", todoID)
+		}
 	}
 
 	live, ok := s.sessionTreeLiveSession(ctx, machine, handle)
@@ -139,16 +147,27 @@ func (s *Service) toolTreeSpawn(ctx context.Context, machine, session string, ar
 		parent = &rootNode
 	}
 
+	var proj *assistantwire.ProjectRecord
+	if p, perr := s.activeProjectForNode(ctx, *parent); perr == nil {
+		proj = &p
+	} else if p, ok := s.callerProject(ctx, machine, handle); ok {
+		proj = &p
+	}
+	defaultMachine, defaultPool, defaultCWD := s.projectDefaultDispatchTarget(ctx, proj, *parent, machine, live)
+	targetMachine := cmp.Or(strings.TrimSpace(a.MachineID), defaultMachine)
+	targetPool := cmp.Or(strings.TrimSpace(a.Pool), defaultPool)
+	targetCWD := cmp.Or(strings.TrimSpace(a.BaseCWD), defaultCWD)
+
 	ws := proto.SessionWorkspaceBinding{
 		Mode:       proto.WorkspaceModeSharedRO,
-		Path:       strings.TrimSpace(a.BaseCWD),
+		Path:       targetCWD,
 		AutoCommit: false,
 	}
 	createWorktree := false
 	if a.AllowWrite {
 		ws = proto.SessionWorkspaceBinding{
 			Mode:       proto.WorkspaceModeIsolatedWorktree,
-			BaseCWD:    cmp.Or(strings.TrimSpace(a.BaseCWD), parent.Workspace.BaseCWD, parent.Workspace.Path),
+			BaseCWD:    targetCWD,
 			Branch:     strings.TrimSpace(a.Branch),
 			AutoCommit: false,
 		}
@@ -156,15 +175,22 @@ func (s *Service) toolTreeSpawn(ctx context.Context, machine, session string, ar
 	}
 
 	intent, _ := json.Marshal(a)
+	if todoID != "" && proj != nil {
+		if err := s.assignTodoToProject(ctx, todoID, proj.ID, "explicit_binding", cmp.Or(handle, "assistant")); err != nil {
+			return "", fmt.Errorf("project assignment failed before starting the child: %w", err)
+		}
+	}
+
 	child, err := s.spawnSessionTreeChild(ctx, proto.SessionTreeSpawnRequest{
 		ParentMachineID: parent.MachineID,
 		ParentSessionID: parent.SessionID,
-		MachineID:       strings.TrimSpace(a.MachineID),
+		MachineID:       targetMachine,
 		Kind:            a.Kind,
 		Title:           title,
-		DefaultPool:     strings.TrimSpace(a.Pool),
+		DefaultPool:     targetPool,
 		Prompt:          prompt,
 		Launcher:        strings.TrimSpace(a.Launcher),
+		TodoID:          todoID,
 		Workspace:       ws,
 		CreateWorktree:  createWorktree,
 		LaunchRequired:  true,
@@ -192,6 +218,12 @@ func (s *Service) toolTreeSpawn(ctx context.Context, machine, session string, ar
 		"branch":         child.Workspace.Branch,
 		"auto_commit":    child.Workspace.AutoCommit,
 		"brief_queued":   true,
+	}
+	if child.TodoID != "" {
+		resp["todo_id"] = child.TodoID
+	}
+	if proj != nil {
+		resp["project_id"] = proj.ID
 	}
 	raw, _ := json.Marshal(resp)
 	return string(raw), nil

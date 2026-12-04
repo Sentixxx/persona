@@ -1,3 +1,4 @@
+import type { ProjectTodoSession } from "./projects";
 import { formatDate, t } from "../i18n";
 import { currentHeaders, noteItemManager, stampedHeaders } from "./manager-choice";
 import { acceptanceStands, decisionDismissed, linkedParkInteraction, linkedParkOwnerAsk, parkInteractionID, reviewState, type Supervision } from "./supervision";
@@ -160,6 +161,11 @@ export interface Todo {
   effective_direction_id?: string;
   /** Server-resolved effective direction display name under todos_v2 (#16939); unset when ungrouped or on older hubs. */
   effective_direction_name?: string;
+  /** Assigned Project ID from project_assignments (subject_kind='todo'). */
+  project_id?: string;
+  /** Assigned Project display name from project_assignments. */
+  project_name?: string;
+  sessions?: ProjectTodoSession[];
   after?: string[];
   /** Unmet prerequisite to-do IDs for a strict piece; an empty list means none, omission keeps legacy behavior. */
   prerequisite_blockers?: string[];

@@ -47,7 +47,8 @@ var toolNames = []string{"resource_status", "ask_user", "ask_user_withdraw", "no
 	"conversations_list", "conversations_switch", "conversation_read", "conversation_rename", "conversation_archive", "conversation_unarchive",
 	"conversation_tags_set",
 	"conversation_new", "conversation_send", "task_plan", "task_plan_withdraw", "task_review", "task_scope", "task_decided", "task_start_screen", "task_start_keys", "task_retry",
-	"todo_workspace", "todo_repositories_get", "todo_repositories_set", "todo_repository_links_set", "todo_repository_links_add", "todo_list", "todo_get", "todo_create", "todo_update", "todo_complete", "todo_reopen", "todo_delete", "concern_report",
+	"todo_workspace", "todo_repositories_get", "todo_repositories_set", "todo_repository_links_set", "todo_repository_links_add", "todo_list", "todo_get", "todo_create", "todo_update", "todo_complete", "todo_reopen", "todo_delete", "todo_link_session", "todo_unlink_session", "concern_report",
+	"tree_spawn", "tree_report", "tree_allow_siblings",
 	"direction_name", "leader_progress", "decision_record", "decisions_query", "rulebook_read"}
 
 // Tools are the assistant's tools (assistant.tools).
@@ -117,8 +118,10 @@ func (s *Service) tool(ctx context.Context, call ToolCall) proto.ToolResult {
 	case externalSourcesReadTool, externalSourcesWriteTool:
 		return s.toolExternalSources(ctx, call, args)
 	case "task_plan", "agent_start", "conversation_new":
-		if err := s.requireUngovernedSession(ctx, call.MachineID, call.SessionID, sessiontree.ReferenceSpawnDescendant); err != nil {
-			return proto.TextResult(err.Error(), true)
+		if !(call.Name == "task_plan" && s.projectManagerOwnerStepPlan(ctx, call.MachineID, call.SessionID, args)) {
+			if err := s.requireUngovernedSession(ctx, call.MachineID, call.SessionID, sessiontree.ReferenceSpawnDescendant); err != nil {
+				return proto.TextResult(err.Error(), true)
+			}
 		}
 		// The optional dispatch policy is checked first: it can refuse a model's call where the task-agent refusal
 		// below still lets a scheduled conversation through. The hub's own starts (an inbox hand-off) come through
@@ -254,8 +257,14 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		return s.toolTodoRepositoryLinksAdd(ctx, machine, self, name, args)
 	case "todo_repositories_get", "todo_repositories_set", "todo_repository_links_set":
 		return s.toolTodoRepositories(ctx, machine, self, name, args)
-	case "todo_list", "todo_get", "todo_create", "todo_update", "todo_complete", "todo_reopen", "todo_delete", "todo_split", "todo_merge", "todo_external_run":
+	case "todo_list", "todo_get", "todo_create", "todo_update", "todo_complete", "todo_reopen", "todo_delete", "todo_link_session", "todo_unlink_session", "todo_split", "todo_merge", "todo_external_run":
 		return s.toolTodo(ctx, machine, self, name, args) // todo_tools.go
+	case "tree_spawn":
+		return s.toolTreeSpawn(ctx, machine, self, args)
+	case "tree_report":
+		return s.toolTreeReport(ctx, machine, self, args, time.Now())
+	case "tree_allow_siblings":
+		return s.toolTreeAllowSiblings(ctx, machine, self, args)
 	case "direction_name":
 		return s.toolDirectionName(ctx, self, args) // direction_progress.go
 	case "leader_progress":

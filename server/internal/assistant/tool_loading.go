@@ -35,7 +35,7 @@ var coreTools = []string{
 // these definitions does not change each tool's caller authorization. agent_transfer joins
 // them because a lead hands off its own open tasks with it (#13192): behind lazy loading,
 // leads only discover that path after an extra ToolSearch round.
-var leaderCoreTools = []string{"agent_transfer", "leader_progress", "todo_create", "ask_escalate", "direction_name"}
+var leaderCoreTools = []string{"agent_transfer", "leader_progress", "todo_create", "todo_link_session", "todo_unlink_session", "tree_spawn", "tree_report", "tree_allow_siblings", "ask_escalate", "direction_name"}
 
 // The operations taught by persona-work. Match built-in names exactly: an
 // extension sharing a prefix must keep its own loading policy.
@@ -44,7 +44,8 @@ var workGuideTools = []string{
 	"agent_switch", "agents_switch", "agent_archive", "agent_unarchive", "agent_autoname", "agent_autoname_receipt",
 	"agent_supervise", "agent_transfer", "task_plan", "task_plan_withdraw", "task_scope", "task_retry",
 	"task_start_screen", "task_start_keys", "task_review", "task_decided", "leader_progress", "direction_name",
-	"todo_list", "todo_get", "todo_create", "todo_update", "todo_complete", "todo_reopen", "todo_delete", "concern_report",
+	"todo_list", "todo_get", "todo_create", "todo_update", "todo_complete", "todo_reopen", "todo_delete", "todo_link_session", "todo_unlink_session", "concern_report",
+	"tree_spawn", "tree_report", "tree_allow_siblings",
 	"conversations_list", "conversations_switch", "conversation_read", "conversation_rename", "conversation_tags_set", "conversation_new",
 	"conversation_send", "conversation_archive", "conversation_unarchive", "repositories_list", "repository_get",
 	"repository_add", "todo_repositories_get", "todo_repositories_set", "todo_repository_links_add", "todo_repository_links_set",

@@ -247,6 +247,9 @@ func ProposeRuleFiling(result assistantwire.ProjectRuleTestResult) assistantwire
 
 // ApplySort skips an empty result for a subject that has never been filed.
 func ApplySort(current *assistantwire.ProjectAssignment, proposed assistantwire.ProjectAssignment) (assistantwire.ProjectAssignmentChange, error) {
+	if current != nil && current.Source == "explicit_binding" {
+		return assistantwire.ProjectAssignmentChange{Assignment: *current}, nil
+	}
 	if current == nil && proposed.ProjectID == "" {
 		return assistantwire.ProjectAssignmentChange{}, nil
 	}

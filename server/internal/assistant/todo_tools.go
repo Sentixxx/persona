@@ -1,6 +1,7 @@
 package assistant
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,9 +10,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
 // The assistant's tools on Persona's todos (#1683, docs/assistant/todos.md "The assistant's todo tools"): list, read,
@@ -30,7 +33,7 @@ func (s *Service) toolTodo(ctx context.Context, machine, self, name string, args
 	}
 	switch name {
 	case "todo_list":
-		return s.toolTodoList(ctx, args)
+		return s.toolTodoListFor(ctx, machine, self, args)
 	case "todo_get":
 		return s.toolTodoGet(ctx, machine, self, args)
 	case "todo_create":
@@ -41,6 +44,10 @@ func (s *Service) toolTodo(ctx context.Context, machine, self, name string, args
 		return s.toolTodoDone(ctx, machine, self, name, args)
 	case "todo_delete":
 		return s.toolTodoDelete(ctx, machine, self, args)
+	case "todo_link_session":
+		return s.toolTodoLinkSession(ctx, machine, self, args)
+	case "todo_unlink_session":
+		return s.toolTodoUnlinkSession(ctx, machine, self, args)
 	case "todo_split":
 		return s.toolTodoSplit(ctx, args)
 	case "todo_merge":
@@ -54,6 +61,11 @@ func (s *Service) toolTodo(ctx context.Context, machine, self, name string, args
 // ---- reading ----
 
 func (s *Service) toolTodoList(ctx context.Context, args json.RawMessage) (string, error) {
+	caller, _ := ctx.Value(toolCallerKey{}).(toolCaller)
+	return s.toolTodoListFor(ctx, caller.machine, caller.conversation, args)
+}
+
+func (s *Service) toolTodoListFor(ctx context.Context, machine, self string, args json.RawMessage) (string, error) {
 	var a struct {
 		Status     string `json:"status"`
 		DueBefore  string `json:"due_before"`
@@ -101,12 +113,35 @@ func (s *Service) toolTodoList(ctx context.Context, args json.RawMessage) (strin
 	}
 	q := strings.ToLower(strings.TrimSpace(a.Query))
 	project := ""
+	var newProjectID assistantwire.ProjectID
 	if p := strings.TrimSpace(a.Project); p != "" {
-		slug, err := s.todoProject(ctx, p)
-		if err != nil {
+		if strings.EqualFold(p, "current") {
+			cp, ok := s.callerProject(ctx, machine, self)
+			if !ok {
+				return "", errors.New("current project could not be resolved for this conversation")
+			}
+			newProjectID = cp.ID
+			if cp.KBSlug != "" {
+				if slug, err := s.todoProject(ctx, cp.KBSlug); err == nil {
+					project = slug
+				}
+			}
+		} else if np, found, err := s.resolveNewProject(ctx, p); err != nil {
 			return "", err
+		} else if found {
+			newProjectID = np.ID
+			if np.KBSlug != "" {
+				if slug, err := s.todoProject(ctx, np.KBSlug); err == nil {
+					project = slug
+				}
+			}
+		} else {
+			slug, err := s.todoProject(ctx, p)
+			if err != nil {
+				return "", err
+			}
+			project = slug
 		}
-		project = slug
 	}
 
 	rules, err := s.toolSessionReferenceRules(ctx)
@@ -124,6 +159,11 @@ func (s *Service) toolTodoList(ctx context.Context, args json.RawMessage) (strin
 			list[i].Agents = s.visibleTodoAgents(rules, list[i].Agents)
 		}
 	}
+	allIDs := make([]string, len(list))
+	for i := range list {
+		allIDs[i] = list[i].ID
+	}
+	assignedProjects := s.todoAssignedProjects(ctx, allIDs)
 	list = slices.DeleteFunc(list, func(t Todo) bool {
 		done := t.DoneAt != nil
 		if status == "open" && done && t.StartError == "" || status == "done" && !done {
@@ -139,8 +179,12 @@ func (s *Service) toolTodoList(ctx context.Context, args json.RawMessage) (strin
 		if a.WithAgents != nil && *a.WithAgents != todoHasAgents(t) {
 			return true
 		}
-		if project != "" && t.Project != project {
-			return true
+		if newProjectID != "" || project != "" {
+			matchesNew := newProjectID != "" && assignedProjects[t.ID].ID == newProjectID
+			matchesKB := project != "" && t.Project == project
+			if !matchesNew && !matchesKB {
+				return true
+			}
 		}
 		if kind == db.KindConcern && !t.isConcern() || kind == "todo" && t.isConcern() {
 			return true
@@ -160,6 +204,21 @@ func (s *Service) toolTodoList(ctx context.Context, args json.RawMessage) (strin
 			break
 		}
 		b.WriteString("- " + todoLine(t, now, loc) + "\n")
+		if p, ok := assignedProjects[t.ID]; ok {
+			fmt.Fprintf(&b, "  project: %s (%s)\n", p.Name, p.ID)
+		}
+		if nodes, err := s.sessionTreeStore().SessionTreeListByTodo(ctx, t.ID); err == nil && len(nodes) > 0 {
+			var refs []string
+			for _, n := range nodes {
+				if rules.inTree && !rules.visible(sessiontree.KeyOf(n)) {
+					continue
+				}
+				refs = append(refs, fmt.Sprintf("%s/%s [%s]", n.MachineID, n.SessionID, n.State))
+			}
+			if len(refs) > 0 {
+				fmt.Fprintf(&b, "  sessions: %s\n", strings.Join(refs, ", "))
+			}
+		}
 		if n := oneLine(t.Notes); n != "" {
 			b.WriteString("  notes: " + clip(n, 160) + "\n")
 		}
@@ -180,6 +239,26 @@ func (s *Service) toolTodoGet(ctx context.Context, machine, self string, args js
 	now, loc := time.Now(), s.location(ctx)
 	var b strings.Builder
 	b.WriteString(todoLine(t, now, loc) + "\n")
+	if assigned := s.todoAssignedProjects(ctx, []string{t.ID}); len(assigned) > 0 {
+		if p, ok := assigned[t.ID]; ok {
+			fmt.Fprintf(&b, "project_assignment: %s (%s)\n", p.Name, p.ID)
+		}
+	}
+	if nodes, err := s.sessionTreeStore().SessionTreeListByTodo(ctx, t.ID); err == nil && len(nodes) > 0 {
+		var visibleNodes []proto.SessionTreeNode
+		for _, n := range nodes {
+			if rules.inTree && !rules.visible(sessiontree.KeyOf(n)) {
+				continue
+			}
+			visibleNodes = append(visibleNodes, n)
+		}
+		if len(visibleNodes) > 0 {
+			b.WriteString("session_tree_nodes:\n")
+			for _, n := range visibleNodes {
+				fmt.Fprintf(&b, "- %s/%s %q [%s]\n", n.MachineID, n.SessionID, clip(oneLine(n.Title), 80), n.State)
+			}
+		}
+	}
 	if t.DoneAt == nil {
 		task, err := s.readinessPlan(ctx, t)
 		if err != nil {
@@ -446,8 +525,22 @@ func (s *Service) toolTodoCreate(ctx context.Context, machine, self string, args
 		}
 		plan.ItemType = &it
 	}
-	if err := s.setTodoProject(ctx, &a.Project, &plan); err != nil {
-		return "", err
+	var newProjectID assistantwire.ProjectID
+	if p := strings.TrimSpace(a.Project); p != "" {
+		if np, found, err := s.resolveNewProject(ctx, p); err != nil {
+			return "", err
+		} else if found {
+			newProjectID = np.ID
+			if np.KBSlug != "" {
+				if slug, err := s.todoProject(ctx, np.KBSlug); err == nil {
+					plan.Project = &slug
+				}
+			}
+		} else if err := s.setTodoProject(ctx, &a.Project, &plan); err != nil {
+			return "", err
+		}
+	} else if callerProj, ok := s.callerProject(ctx, machine, self); ok {
+		newProjectID = callerProj.ID
 	}
 	pieces, err := pieceArgs(a.PartOf, a.After)
 	if err != nil {
@@ -489,6 +582,11 @@ func (s *Service) toolTodoCreate(ctx context.Context, machine, self string, args
 	if err != nil {
 		return "", fmt.Errorf("the to-do could not be saved, nothing changed: %w", err)
 	}
+	if newProjectID != "" {
+		if err := s.assignTodoToProject(ctx, t.ID, newProjectID, "explicit_binding", cmp.Or(self, "assistant")); err != nil {
+			return "", fmt.Errorf("to-do %s saved but project assignment failed: %w", t.ID, err)
+		}
+	}
 	switch {
 	case duplicate:
 		return "Already there, not created again: " + todoLine(t, now, loc), nil
@@ -499,7 +597,11 @@ func (s *Service) toolTodoCreate(ctx context.Context, machine, self string, args
 		if err != nil {
 			return "", fmt.Errorf("the to-do could not be saved, nothing changed: %w", err)
 		}
-		return "Created under your direction (you supervise it; to have an Agent do it, use task_plan with todo_id " + t.ID +
+		dispatchHint := "task_plan with todo_id " + t.ID
+		if _, isPM := s.callerProject(ctx, machine, self); isPM {
+			dispatchHint = "tree_spawn with todo_id " + t.ID
+		}
+		return "Created under your direction (you supervise it; to have an Agent do it, use " + dispatchHint +
 			"): " + todoLine(t, now, loc) + reuseHintText("todo_create", s.activeReuseHints(ctx, self, 3)), nil
 	case piece:
 		return "Created as a piece of " + t.PartOf + " (to have an Agent do it when its turn comes, use task_plan with todo_id " + t.ID +
@@ -543,6 +645,8 @@ func (s *Service) toolTodoUpdate(ctx context.Context, machine, self string, args
 	}
 	var e db.TodoEdit
 	changed := false
+	newProjectSet := false
+	var newProjectID assistantwire.ProjectID
 	for _, f := range []struct {
 		name string
 		raw  json.RawMessage
@@ -564,7 +668,33 @@ func (s *Service) toolTodoUpdate(ctx context.Context, machine, self string, args
 			e.Priority = &pr
 			return err
 		}},
-		{"project", a.Project, func(v string) error { return s.setTodoProject(ctx, &v, &e) }},
+		{"project", a.Project, func(v string) error {
+			v = strings.TrimSpace(v)
+			if v == "" {
+				newProjectSet = true
+				newProjectID = ""
+				empty := ""
+				e.Project = &empty
+				return nil
+			}
+			if np, found, err := s.resolveNewProject(ctx, v); err != nil {
+				return err
+			} else if found {
+				newProjectSet = true
+				newProjectID = np.ID
+				if np.KBSlug != "" {
+					if slug, err := s.todoProject(ctx, np.KBSlug); err == nil {
+						e.Project = &slug
+					}
+				}
+				return nil
+			}
+			if err := s.setTodoProject(ctx, &v, &e); err != nil {
+				return err
+			}
+			newProjectSet = true
+			return nil
+		}},
 		{"audience", a.Audience, func(v string) error {
 			aud, err := todoAudience(v)
 			e.Audience = &aud
@@ -623,6 +753,11 @@ func (s *Service) toolTodoUpdate(ctx context.Context, machine, self string, args
 		out, err = s.editTodo(ctx, t.ID, e)
 		if err != nil {
 			return "", fmt.Errorf("the change could not be saved, nothing changed: %w", err)
+		}
+	}
+	if newProjectSet {
+		if err := s.assignTodoToProject(ctx, t.ID, newProjectID, "explicit_binding", cmp.Or(self, "assistant")); err != nil {
+			return "", fmt.Errorf("the project assignment could not be saved: %w", err)
 		}
 	}
 	if a.OutwardReply != nil {

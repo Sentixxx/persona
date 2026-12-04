@@ -232,7 +232,7 @@ function DenseSessionRow({
           {p.activity && (
             <span className="inline-flex shrink-0 items-center gap-1 rounded bg-green/10 px-1.5 py-0.5 text-[10.5px] font-medium text-green">
               <Icon name="bolt" size={10} />
-              <span className="max-w-[120px] truncate">{p.activity}</span>
+              <span className="max-w-30 truncate">{p.activity}</span>
             </span>
           )}
 
@@ -1062,6 +1062,17 @@ export function SessionTreeWorkspace({
         </nav>
 
         <div className="flex shrink-0 items-center gap-1.5">
+          {currentView?.projection?.project_id && (
+            <button
+              type="button"
+              onClick={() => navigate({ name: "projects", id: currentView.projection!.project_id })}
+              title={currentView.projection.project_name || currentView.projection.project_id}
+              className="hidden shrink-0 items-center gap-1 rounded-control border border-line bg-field px-2 py-1 text-xs text-ink-2 transition-colors hover:border-accent hover:text-ink sm:inline-flex"
+            >
+              <Icon name="folder" size={12} />
+              <span className="max-w-30 truncate">{currentView.projection.project_name || currentView.projection.project_id}</span>
+            </button>
+          )}
           {currentNode?.todo_id && (
             <button
               type="button"
@@ -1070,7 +1081,7 @@ export function SessionTreeWorkspace({
               className="hidden shrink-0 items-center gap-1 rounded-control border border-line bg-field px-2 py-1 text-xs text-accent-ink transition-colors hover:border-accent sm:inline-flex"
             >
               <Icon name="todo" size={12} />
-              <span className="max-w-[120px] truncate">{todoById.get(currentNode.todo_id)?.title || t("session-tree.linked_todo_fallback")}</span>
+              <span className="max-w-30 truncate">{todoById.get(currentNode.todo_id)?.title || t("session-tree.linked_todo_fallback")}</span>
             </button>
           )}
           {currentNode ? (
@@ -1617,7 +1628,7 @@ export function SessionTreeWorkspace({
                         </div>
                         <div className="hidden shrink-0 items-center gap-1.5 font-mono text-[10.5px] text-ink-3 lg:flex">
                           {p.agent && <span className="rounded bg-field px-1.5 py-0.5 text-ink-2">{p.agent}</span>}
-                          {p.model && <span className="max-w-[120px] truncate">{p.model}</span>}
+                          {p.model && <span className="max-w-30 truncate">{p.model}</span>}
                         </div>
                         <span className="hidden w-[54px] shrink-0 text-right font-mono text-[11px] tabular-nums text-ink-3 sm:block">
                           {relTime || "-"}

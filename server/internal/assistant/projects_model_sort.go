@@ -160,7 +160,7 @@ func (p *projectSortPass) activeModelProject(id assistantwire.ProjectID) *assist
 }
 
 func modelMayReplace(a assistantwire.ProjectAssignment) bool {
-	return !a.Locked && a.State != "held_out" && (a.ProjectID == "" || a.Source == "model")
+	return !a.Locked && a.State != "held_out" && a.Source != "explicit_binding" && (a.ProjectID == "" || a.Source == "model")
 }
 
 func sameProjectDecision(a, b assistantwire.ProjectAssignment) bool {

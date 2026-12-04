@@ -259,3 +259,19 @@ func TestProjectSortDecisionsAreIdempotent(t *testing.T) {
 		t.Fatalf("no longer matches: %+v, %v", next, err)
 	}
 }
+
+func TestProjectSortPreservesExplicitTodoBinding(t *testing.T) {
+	at := time.Now()
+	current := assistantwire.ProjectAssignment{SubjectKind: "todo", SubjectID: "todo-1", State: "assigned", ProjectID: "work", Source: "explicit_binding", UpdatedAt: at}
+	for _, target := range []assistantwire.ProjectID{"", "other"} {
+		proposal := current
+		proposal.ProjectID, proposal.Source = target, "rule"
+		if target == "" {
+			proposal.State = "unassigned"
+		}
+		got, err := projectadapt.ApplySort(&current, proposal)
+		if err != nil || got.Changed || got.Assignment.ProjectID != current.ProjectID {
+			t.Fatalf("explicit binding replaced by sort: %+v, %v", got, err)
+		}
+	}
+}

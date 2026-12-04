@@ -9,6 +9,7 @@ import { openFromPage } from "../../../lib/handoff";
 import { lazyPage } from "../../../lib/lazy-page";
 import { defaultManager, MANAGER_HEADER, sameManager } from "../../../lib/manager-choice";
 import { plainMarkdown } from "../../../lib/plain-markdown";
+import { navigate } from "../../../lib/router";
 import { composing } from "../../../lib/send-history";
 import { useAgentSessions } from "../../../lib/sessions";
 import { planTaskOf, retryLauncher, retryOnLauncher } from "../../../lib/start-retry";
@@ -783,38 +784,53 @@ export function TodoDetail({
 
       {/* Title Row: auto-grow multiline textarea under todos_v2; single-line input + ⋯ menu on v1 */}
       {todosV2 === true ? (
-        <div className="flex items-start gap-2">
-          <textarea
-            ref={titleRef}
-            rows={1}
-            value={title.value}
-            aria-label={t("todos.title_label")}
-            aria-busy={title.saving}
-            data-testid="todo-detail-title"
-            onChange={(e) => title.edit(e.target.value.replace(/\r?\n/g, " "))}
-            onBlur={title.save}
-            onKeyDown={(e) => {
-              if (composing(e.nativeEvent)) return;
-              if (e.key === "Enter") {
-                e.preventDefault();
-                e.currentTarget.blur();
-              } else if (e.key === "Escape") {
-                e.preventDefault();
-                title.revert();
-                e.currentTarget.blur();
-              }
-            }}
-            placeholder={t("todos.title_placeholder")}
-            className="min-w-0 flex-1 resize-none overflow-hidden bg-transparent text-[22px] leading-snug font-bold text-ink outline-none transition-colors focus:border-b focus:border-accent"
-          />
-          {(title.saving || title.saved) && (
-            <span
-              data-testid="todo-title-status"
-              aria-live="polite"
-              className="mt-2 shrink-0 text-submeta whitespace-nowrap text-ink-3"
-            >
-              {title.saving ? t("todos.notes_saving") : t("todos.notes_saved")}
-            </span>
+        <div className="space-y-1.5">
+          <div className="flex items-start gap-2">
+            <textarea
+              ref={titleRef}
+              rows={1}
+              value={title.value}
+              aria-label={t("todos.title_label")}
+              aria-busy={title.saving}
+              data-testid="todo-detail-title"
+              onChange={(e) => title.edit(e.target.value.replace(/\r?\n/g, " "))}
+              onBlur={title.save}
+              onKeyDown={(e) => {
+                if (composing(e.nativeEvent)) return;
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  e.currentTarget.blur();
+                } else if (e.key === "Escape") {
+                  e.preventDefault();
+                  title.revert();
+                  e.currentTarget.blur();
+                }
+              }}
+              placeholder={t("todos.title_placeholder")}
+              className="min-w-0 flex-1 resize-none overflow-hidden bg-transparent text-[22px] leading-snug font-bold text-ink outline-none transition-colors focus:border-b focus:border-accent"
+            />
+            {(title.saving || title.saved) && (
+              <span
+                data-testid="todo-title-status"
+                aria-live="polite"
+                className="mt-2 shrink-0 text-submeta whitespace-nowrap text-ink-3"
+              >
+                {title.saving ? t("todos.notes_saving") : t("todos.notes_saved")}
+              </span>
+            )}
+          </div>
+          {todo.project_id && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                data-testid="todo-detail-project"
+                onClick={() => navigate({ name: "projects", id: todo.project_id })}
+                className="inline-flex items-center gap-1 rounded-full bg-field px-2 py-0.5 text-submeta font-medium text-ink-2 transition-colors hover:bg-hover-2 hover:text-ink"
+              >
+                <Icon name="folder" size={11} />
+                <span>{todo.project_name || todo.project_id}</span>
+              </button>
+            </div>
           )}
         </div>
       ) : (
@@ -878,6 +894,20 @@ export function TodoDetail({
                 </>
               )}
               <span>{t("todos.created_at", { time: clock(todo.created_at) })}</span>
+              {todo.project_id && (
+                <>
+                  <span aria-hidden>·</span>
+                  <button
+                    type="button"
+                    data-testid="todo-detail-project"
+                    onClick={() => navigate({ name: "projects", id: todo.project_id })}
+                    className="inline-flex items-center gap-1 rounded-full bg-field px-2 py-0.5 text-submeta font-medium text-ink-2 transition-colors hover:bg-hover-2 hover:text-ink"
+                  >
+                    <Icon name="folder" size={11} />
+                    <span>{todo.project_name || todo.project_id}</span>
+                  </button>
+                </>
+              )}
             </div>
           </div>
           <IconButton icon="more" label={t("todos.more_options")} onClick={menu.open} active={Boolean(menu.anchor)} />
@@ -996,6 +1026,22 @@ export function TodoDetail({
         />
       )}
       {!askAnswered && <HeldForBriefing todo={todo} />}
+
+      {(todo.sessions?.length ?? 0) > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {todo.sessions!.map((session) => (
+            <button
+              key={`${session.machine_id}/${session.session_id}`}
+              type="button"
+              onClick={() => navigate({ name: "session", mid: session.machine_id, sid: session.session_id })}
+              className="touch-hit inline-flex items-center gap-1 rounded-full bg-field px-2 py-1 text-submeta text-ink-2 hover:bg-hover-2 hover:text-ink"
+            >
+              <Icon name="agent" size={12} />
+              {session.title || t("projects.fallback_session")}
+            </button>
+          ))}
+        </div>
+      )}
 
       {/* Single progressive focus banner unifying wait, active blockers, repo gate, and merge train under todos_v2 (#17696, #17938, #18345) */}
       {todosV2 === true && (

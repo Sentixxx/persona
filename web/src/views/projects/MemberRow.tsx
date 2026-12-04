@@ -12,9 +12,11 @@ import {
   type ProjectAssignment,
   type ProjectRecord,
   type ProjectSubjectKind,
+  type ProjectTodoSession,
 } from "../../lib/projects";
 import { href, onLinkClick } from "../../lib/router";
 import { useStore } from "../../lib/store";
+import { stateName } from "../../lib/state-labels";
 import type { Machine, Session } from "../../lib/types";
 import type { Todo } from "../../lib/todos";
 import { Button, cx, Menu, useMenu, type MenuItem } from "../../ui/atoms";
@@ -85,11 +87,11 @@ export function resolveSubjectDisplay(
       const td = ctx.todos.find((x) => x.id === assignment.subject_id && sameManager(x.manager, ctx.manager));
       if (td) {
         return {
-          title: td.title || t("projects.fallback_todo"),
+          title: td.title || assignment.title || t("projects.fallback_todo"),
           subtitle: td.due_date || undefined,
         };
       }
-      return { title: t("projects.fallback_todo") };
+      return { title: assignment.title || t("projects.fallback_todo") };
     }
     case "inbox_item": {
       const item = ctx.inboxItems.find((x) => x.id === assignment.subject_id && sameManager(x.manager, ctx.manager));
@@ -104,6 +106,12 @@ export function resolveSubjectDisplay(
   }
 }
 
+export interface BindableProjectSession {
+  machine_id: string;
+  session_id: string;
+  title: string;
+}
+
 export function MemberRow({
   assignment,
   projects,
@@ -111,6 +119,9 @@ export function MemberRow({
   busy = false,
   onMove,
   onSuggestion,
+  onDispatchTodo,
+  onBindSession,
+  bindableSessions,
   resolvedOverride,
 }: {
   assignment: ProjectAssignment;
@@ -121,6 +132,9 @@ export function MemberRow({
   busy?: boolean;
   onMove: (assignment: ProjectAssignment, targetProjectId: string) => void;
   onSuggestion?: (assignment: ProjectAssignment, action: "confirm" | "dismiss") => void;
+  onDispatchTodo?: (assignment: ProjectAssignment, title: string) => void;
+  onBindSession?: (assignment: ProjectAssignment, session: BindableProjectSession, title: string) => void;
+  bindableSessions?: readonly BindableProjectSession[];
   /** Optional display override for deterministic tests or showcases. */
   resolvedOverride?: ResolvedSubject;
 }) {
@@ -132,6 +146,7 @@ export function MemberRow({
   const inboxItems = useInbox((s) => s.items);
   const manager = useShownManager();
   const moveMenu = useMenu();
+  const bindMenu = useMenu();
 
   const resolved =
     resolvedOverride ??
@@ -193,6 +208,32 @@ export function MemberRow({
     },
   ];
 
+  const todoItem =
+    assignment.subject_kind === "todo"
+      ? todos.find((x) => x.id === assignment.subject_id && sameManager(x.manager, manager))
+      : undefined;
+  const todoDone = Boolean(assignment.todo_done || (todoItem?.done_at && !todoItem?.start_error));
+  const todoSessions: ProjectTodoSession[] =
+    assignment.subject_kind === "todo" ? (assignment.sessions ?? []) : [];
+  const bindMenuItems: MenuItem[] =
+    (bindableSessions ?? []).length > 0
+      ? (bindableSessions ?? []).map((sess) => ({
+          key: `bind:${sess.machine_id}:${sess.session_id}`,
+          label: sess.title || sess.session_id,
+          icon: "agent" as const,
+          onSelect: () => {
+            onBindSession?.(assignment, sess, resolved.title);
+          },
+        }))
+      : [
+          {
+            key: "-empty-bind",
+            label: t("projects.bind_session_empty"),
+            disabled: true,
+            onSelect: () => {},
+          },
+        ];
+
   const metaParts: string[] = [];
   if (resolved.subtitle) metaParts.push(resolved.subtitle);
   if (assignment.source) metaParts.push(filingSourceLabel(assignment.source));
@@ -201,7 +242,7 @@ export function MemberRow({
   return (
     <div
       data-member-row={`${assignment.subject_kind}:${assignment.subject_id}`}
-      className="flex items-start gap-3 px-4 py-3 transition-colors hover:bg-hover/60 sm:items-center"
+      className={cx("flex items-start gap-3 px-4 py-3 transition-colors hover:bg-hover/60 sm:items-center", assignment.subject_kind === "todo" && (onDispatchTodo || onBindSession) && "grid grid-cols-[auto_minmax(0,1fr)] sm:flex")}
     >
       <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-[9px] bg-field text-ink-2 sm:mt-0">
         <Icon name={KIND_ICON[assignment.subject_kind]} size={15} />
@@ -242,11 +283,47 @@ export function MemberRow({
           {assignment.state === "unassigned" && (
             <Pill>{t("projects.state_unassigned")}</Pill>
           )}
+
+          {assignment.subject_kind === "todo" && todoDone && (
+            <Pill tone="green">{t("projects.todo_done_badge")}</Pill>
+          )}
         </div>
 
         <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12px] text-ink-3">
           {metaParts.length > 0 && <span className="truncate">{metaParts.join(" · ")}</span>}
         </div>
+
+        {todoSessions.length > 0 && (
+          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+            {todoSessions.map((sess) => {
+              const sessRoute = {
+                name: "session" as const,
+                mid: sess.machine_id,
+                sid: sess.session_id,
+              };
+              const status = sess.live_state;
+              const statusLabel = status === "working" || status === "idle" || status === "needs_you" || status === "offline" || status === "error" ? stateName(status) : "";
+              const running = status === "working" || status === "needs_you";
+              return (
+                <a
+                  key={`${sess.machine_id}/${sess.session_id}`}
+                  href={href(sessRoute)}
+                  onClick={(e) => onLinkClick(e, sessRoute)}
+                  className="touch-hit inline-flex h-6 max-w-60 items-center gap-1.5 rounded-full bg-field px-2 text-submeta font-medium text-ink-2 transition-colors hover:bg-hover-2 hover:text-ink"
+                >
+                  <span
+                    className={cx(
+                      "size-1.5 shrink-0 rounded-full",
+                      running ? "bg-green" : status === "error" ? "bg-red" : "bg-ink-3",
+                    )}
+                  />
+                  <span className="truncate">{sess.title || t("projects.fallback_session")}</span>
+                  {statusLabel && <span className="shrink-0 text-submeta text-ink-3">{statusLabel}</span>}
+                </a>
+              );
+            })}
+          </div>
+        )}
 
         {assignment.reason && (
           <p className="mt-1 line-clamp-2 text-[12px] leading-relaxed text-ink-2">{assignment.reason}</p>
@@ -271,7 +348,18 @@ export function MemberRow({
         )}
       </div>
 
-      <div className="flex shrink-0 items-center gap-1.5">
+      <div className={cx("flex shrink-0 items-center gap-1.5", assignment.subject_kind === "todo" && (onDispatchTodo || onBindSession) && "col-start-2 flex-wrap sm:flex-nowrap")}>
+        {assignment.subject_kind === "todo" && !todoDone && onDispatchTodo && (
+          <Button
+            size="sm"
+            tone="secondary"
+            disabled={busy}
+            className="whitespace-nowrap"
+            onClick={() => onDispatchTodo(assignment, resolved.title)}
+          >
+            {t("projects.dispatch_todo")}
+          </Button>
+        )}
         {canAcceptSuggestion && suggestedProject && (
           <Button
             size="sm"
@@ -294,7 +382,7 @@ export function MemberRow({
           aria-label={t("projects.move_to_aria", { title: resolved.title })}
           onClick={moveMenu.open}
           className={cx(
-            "touch-hit inline-flex h-8 items-center gap-1 whitespace-nowrap rounded-control px-2.5 text-[12.5px] font-medium text-ink-2 shadow-hairline transition-colors hover:bg-hover hover:text-ink disabled:opacity-50",
+            "touch-hit inline-flex h-8 items-center gap-1 whitespace-nowrap rounded-control px-2.5 text-tree-row font-medium text-ink-2 shadow-hairline transition-colors hover:bg-hover hover:text-ink disabled:opacity-50",
             moveMenu.anchor && "bg-hover text-ink",
           )}
         >
@@ -310,6 +398,34 @@ export function MemberRow({
             header={t("projects.move_menu_header")}
             items={menuItems}
           />
+        )}
+        {assignment.subject_kind === "todo" && onBindSession && (
+          <>
+            <button
+              type="button"
+              disabled={busy}
+              aria-haspopup="menu"
+              aria-expanded={Boolean(bindMenu.anchor)}
+              onClick={bindMenu.open}
+              className={cx(
+                "touch-hit inline-flex h-8 items-center gap-1 whitespace-nowrap rounded-control px-2.5 text-tree-row font-medium text-ink-2 shadow-hairline transition-colors hover:bg-hover hover:text-ink disabled:opacity-50",
+                bindMenu.anchor && "bg-hover text-ink",
+              )}
+            >
+              <span>{t("projects.bind_session")}</span>
+              <Icon name="chevron" size={12} className="text-ink-3" />
+            </button>
+            {bindMenu.anchor && (
+              <Menu
+                anchor={bindMenu.anchor}
+                onClose={bindMenu.close}
+                align="right"
+                width={240}
+                header={t("projects.bind_session_header")}
+                items={bindMenuItems}
+              />
+            )}
+          </>
         )}
       </div>
     </div>

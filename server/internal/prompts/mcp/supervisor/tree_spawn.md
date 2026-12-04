@@ -48,6 +48,10 @@ Spawn a child session beneath your current session or one of its descendants in 
       "type": "string",
       "description": "Optional branch name for an isolated worktree"
     },
+    "todo_id": {
+      "type": "string",
+      "description": "Optional to-do ID (todo_...) to dispatch and bind to this child session via task_links; inherits the project's default pool, working directory, and machine when omitted and ensures the to-do is assigned to the project"
+    },
     "max_depth": {
       "type": "integer",
       "minimum": 0,

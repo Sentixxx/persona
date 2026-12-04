@@ -43,6 +43,7 @@ type sessionTreeStore interface {
 	SessionTreeListRoots(context.Context, int) ([]proto.SessionTreeNode, error)
 	SessionTreeListAll(context.Context, int) ([]proto.SessionTreeNode, error)
 	SessionTreeListByTodo(context.Context, string) ([]proto.SessionTreeNode, error)
+	SessionTreeListByTodos(context.Context, []string) ([]proto.SessionTreeNode, error)
 	SessionTreeUpdateState(context.Context, proto.SessionTreeStateRequest) (proto.SessionTreeNode, error)
 	SessionTreePatchRuntime(context.Context, proto.SessionTreeRuntimePatch, time.Time, ...proto.SessionTreeEvent) (proto.SessionTreeNode, error)
 	SessionTreeContinueNode(context.Context, string, string, time.Time, assistantwire.SessionTreeLaunchReservation, ...string) (proto.SessionTreeNode, error)
@@ -210,11 +211,16 @@ func (b *sessionTreeBook) SessionTreeListByTodo(_ context.Context, todoID string
 	if tid == "" {
 		return nil, nil
 	}
+	return b.SessionTreeListByTodos(context.Background(), []string{tid})
+}
+
+func (b *sessionTreeBook) SessionTreeListByTodos(_ context.Context, ids []string) ([]proto.SessionTreeNode, error) {
+
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	var out []proto.SessionTreeNode
 	for _, n := range b.nodes {
-		if n.TodoID == tid {
+		if n.TodoID != "" && slices.Contains(ids, n.TodoID) {
 			out = append(out, n)
 		}
 	}

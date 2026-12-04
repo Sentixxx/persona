@@ -256,5 +256,12 @@
   "sort_all_move": "{from} → {to}",
   "sort_all_done": "Re-sort complete. Items moved: {count}.",
   "dismiss_suggestion": "Dismiss suggestion",
-  "suggestion_dismissed": "Suggestion dismissed"
+  "suggestion_dismissed": "Suggestion dismissed",
+  "dispatch_todo": "Dispatch",
+  "dispatch_todo_sent": "Sent to project manager to dispatch “{title}”",
+  "bind_session": "Bind session",
+  "bind_session_header": "Bind to a session in this project",
+  "bind_session_empty": "No sessions in this project yet",
+  "bind_session_done": "Bound “{title}” to session",
+  "todo_done_badge": "Done"
 }

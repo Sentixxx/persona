@@ -25,6 +25,15 @@ waits for the runtime to report it offline before marking it hibernated. The nex
 the conversation within the session tree's capacity limits. The project keeps its direction, children, and history.
 A dormant leader can be included when editing the Assistant's leaders list.
 
+Project managers can query `todo_list` with `project="current"`, create project to-dos, and dispatch them with
+`tree_spawn(todo_id=...)`. Dispatch inherits the project's execution pool and directory and starts without a Start
+card; owner steps still use `task_plan` and require confirmation. The child remains subject to session-tree capacity,
+workspace, and capability gates. `todo_link_session` and `todo_unlink_session` manage existing session associations.
+To-do project membership uses the project filing store; session delivery links use `task_links` with
+`kind=session_tree_node` and `role=delivery`. Explicit project bindings survive automatic classification.
+The project page shows linked sessions and offers Dispatch and Bind session. To-do details and session-tree headers
+link back to their project; to-do details also open their linked sessions.
+
 The Manager section on the project page opens the leader's conversation and edits its execution pool, computer, and
 working directory. Unsorted offers the same editor when a General Master is configured.
 

@@ -392,10 +392,18 @@ func (d *DB) SessionTreeListByTodo(ctx context.Context, todoID string) ([]proto.
 	if tid == "" {
 		return nil, nil
 	}
+	return d.SessionTreeListByTodos(ctx, []string{tid})
+}
+
+// SessionTreeListByTodos reads delivery nodes for a batch of to-dos in one query.
+func (d *DB) SessionTreeListByTodos(ctx context.Context, ids []string) ([]proto.SessionTreeNode, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
 	rows, err := d.pool.Query(ctx, `SELECT `+sessionTreeCols+` FROM session_tree_nodes
-		WHERE EXISTS (SELECT 1 FROM task_links l WHERE l.task_id = $1 AND l.kind = $2
+		WHERE EXISTS (SELECT 1 FROM task_links l WHERE l.task_id = ANY($1) AND l.kind = $2
 			AND l.external_ref = session_tree_nodes.machine_id || '/' || session_tree_nodes.session_id)
-		ORDER BY updated_at DESC`, tid, sessionTreeTodoLinkKind)
+		ORDER BY updated_at DESC`, ids, sessionTreeTodoLinkKind)
 	if err != nil {
 		return nil, err
 	}

@@ -1335,3 +1335,8 @@ catches what a focused set cannot.
 One of the eight was the fixture gap of "A node's own session rows never carry the assistant mark" above: its side
 conversations had no `Cwd`, so the manager's own device layer read them as listed but not assistant conversations,
 which the hold rightly waits on. Give such sessions `fleetMachine.assistantCwd`.
+
+- Explicit to-do project bindings must survive background classification. A newly inserted to-do schedules a sort
+  concurrently with the caller's project assignment; accepting the sort's empty rule result afterward made
+  `todo_list(project="current")` intermittently empty. Protect explicit bindings in the filing decision while the
+  store holds its write lock, and test repeated creation, project lookup, and dispatch together.
