@@ -10,6 +10,7 @@ interface RowActions {
   projects: readonly ProjectRecord[];
   movingKey: string | null;
   onMove: (row: ProjectAssignment, target: string) => void;
+  onSuggestion?: (row: ProjectAssignment, action: "confirm" | "dismiss") => void;
   resolvedMap?: Readonly<Record<string, ResolvedSubject>>;
 }
 
@@ -41,6 +42,7 @@ function Branch({ row, ...actions }: RowActions & { row: ProjectAssignment }) {
             projects={actions.projects}
             busy={actions.movingKey === key}
             onMove={actions.onMove}
+            onSuggestion={actions.onSuggestion}
             resolvedOverride={actions.resolvedMap?.[key]}
           />
         </div>

@@ -112,21 +112,22 @@ type SessionRouteRule struct {
 type SessionRoutingConfig struct {
 	treeProjects        bool
 	archivedManagers    []string
-	ProjectTreeRevision string              `json:"project_tree_revision,omitempty"`
-	RulesetRevision     *int64              `json:"ruleset_revision,omitempty"`
-	LegacyRuleOrder     [][2]string         `json:"legacy_rule_order,omitempty"`
-	Enabled             bool                `json:"enabled"`
-	HideRoutedFromMain  bool                `json:"hide_routed_from_main"`
-	AutoTriage          bool                `json:"auto_triage"`
-	KBProjectFallback   bool                `json:"kb_project_fallback"`
-	TriagePoolID        string              `json:"triage_pool_id,omitempty"`
-	TriagePrompt        string              `json:"triage_prompt,omitempty"`
-	GeneralMasterID     string              `json:"general_master_id,omitempty"`
-	GeneralEscalations  []string            `json:"general_escalations,omitempty"`
-	Projects            []RoutingProject    `json:"projects,omitempty"`
-	TaskAssignments     map[string]string   `json:"task_assignments,omitempty"`
-	MasterEscalations   map[string][]string `json:"master_escalations,omitempty"`
-	Rules               []SessionRouteRule  `json:"rules"`
+	ProjectTreeRevision string                    `json:"project_tree_revision,omitempty"`
+	RulesetRevision     *int64                    `json:"ruleset_revision,omitempty"`
+	LegacyRuleOrder     [][2]string               `json:"legacy_rule_order,omitempty"`
+	Enabled             bool                      `json:"enabled"`
+	HideRoutedFromMain  bool                      `json:"hide_routed_from_main"`
+	AutoTriage          bool                      `json:"auto_triage"`
+	KBProjectFallback   bool                      `json:"kb_project_fallback"`
+	TriagePoolID        string                    `json:"triage_pool_id,omitempty"`
+	ProjectModelSort    *projectModelSortSettings `json:"project_model_sort,omitempty"`
+	TriagePrompt        string                    `json:"triage_prompt,omitempty"`
+	GeneralMasterID     string                    `json:"general_master_id,omitempty"`
+	GeneralEscalations  []string                  `json:"general_escalations,omitempty"`
+	Projects            []RoutingProject          `json:"projects,omitempty"`
+	TaskAssignments     map[string]string         `json:"task_assignments,omitempty"`
+	MasterEscalations   map[string][]string       `json:"master_escalations,omitempty"`
+	Rules               []SessionRouteRule        `json:"rules"`
 }
 
 // SessionTriageClassification stores the stateless Level-1.5 / Level-2 triage verdict
@@ -286,6 +287,10 @@ type sessionRoutingBook struct {
 
 func cloneSessionRoutingConfig(cfg SessionRoutingConfig) SessionRoutingConfig {
 	out := cfg
+	if cfg.ProjectModelSort != nil {
+		copy := *cfg.ProjectModelSort
+		out.ProjectModelSort = &copy
+	}
 	if len(cfg.GeneralEscalations) > 0 {
 		out.GeneralEscalations = slices.Clone(cfg.GeneralEscalations)
 	}
@@ -462,6 +467,9 @@ func cleanSessionRoutingConfig(in SessionRoutingConfig) (SessionRoutingConfig, e
 	}
 	if len(in.Projects) > maxRoutingProjects {
 		return SessionRoutingConfig{}, fmt.Errorf("at most %d routing projects are allowed", maxRoutingProjects)
+	}
+	if in.ProjectModelSort != nil && !in.ProjectModelSort.valid() {
+		return SessionRoutingConfig{}, i18n.Err("project.invalid_model_settings")
 	}
 	triagePool := strings.TrimSpace(in.TriagePoolID)
 	if triagePool != "" && !validPoolID(triagePool) {
@@ -654,6 +662,7 @@ func cleanSessionRoutingConfig(in SessionRoutingConfig) (SessionRoutingConfig, e
 		AutoTriage:          in.AutoTriage,
 		KBProjectFallback:   in.KBProjectFallback,
 		TriagePoolID:        triagePool,
+		ProjectModelSort:    in.ProjectModelSort,
 		TriagePrompt:        triagePrompt,
 		GeneralMasterID:     generalMasterID,
 		GeneralEscalations:  generalEsc,
@@ -680,6 +689,9 @@ func (s *Service) setSessionRoutingConfig(ctx context.Context, in SessionRouting
 	defer s.sessionRouting.writeMu.Unlock()
 	if err := s.repairProjectRoutingLocked(ctx); err != nil {
 		return SessionRoutingConfig{}, err
+	}
+	if cleaned.ProjectModelSort == nil {
+		cleaned.ProjectModelSort = s.sessionRoutingConfig(ctx).ProjectModelSort
 	}
 	if err := s.saveTreeRoutingLocked(ctx, cleaned, false, requireRevisions); err != nil {
 		return SessionRoutingConfig{}, err

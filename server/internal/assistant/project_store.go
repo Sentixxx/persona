@@ -25,6 +25,8 @@ type projectStore interface {
 		func([]assistantwire.ProjectRecord, assistantwire.ProjectRuleset) ([]assistantwire.ProjectRecord, []assistantwire.ProjectRule, error),
 	) error
 	ProjectRules(context.Context) (assistantwire.ProjectRuleset, error)
+	ReserveProjectModelCall(context.Context, string, []db.ProjectModelInput, int, time.Time) ([]int, error)
+	ProjectOwnerCorrections(context.Context) ([]assistantwire.ProjectAssignment, error)
 	ChangeProjectRules(context.Context, func(assistantwire.ProjectRuleset) ([]assistantwire.ProjectRule, error)) (assistantwire.ProjectRuleset, error)
 	RecordProjectSessions(context.Context, map[string]assistantwire.ProjectRuleAttributes) error
 	ProjectSessionAttributes(context.Context, []string) (assistantwire.ProjectRuleAttributes, error)
@@ -64,6 +66,8 @@ type projectBook struct {
 	projects        map[assistantwire.ProjectID]assistantwire.ProjectRecord
 	assignments     map[[2]string]assistantwire.ProjectAssignment
 	events          []projectEvent
+	modelAttempts   map[[2]string]projectModelAttempts
+	modelCalls      []time.Time
 	imports         map[string]map[string]string
 	importedAt      map[string]time.Time
 	removals        map[string]time.Time
@@ -246,6 +250,22 @@ func (b *projectBook) AssignProject(_ context.Context, filing db.ProjectFiling, 
 	if err := filing.ValidateRulesetRevision(max(1, b.rules.Revision)); err != nil {
 		return assistantwire.ProjectAssignmentChange{}, err
 	}
+	if err := filing.ValidateProjectCatalogRevision(func() (string, error) {
+		revisions := make(map[assistantwire.ProjectID]int64, len(b.projects))
+		for id, p := range b.projects {
+			revisions[id] = p.Revision
+		}
+		return db.ProjectCatalogRevision(revisions), nil
+	}); err != nil {
+		return assistantwire.ProjectAssignmentChange{}, err
+	}
+	if subject.SessionNode().SessionID != "" {
+		if err := filing.ValidateProjectHoldOut(func() (bool, error) {
+			return b.projectSessionHeldOutLocked(subject.SessionNode()), nil
+		}); err != nil {
+			return assistantwire.ProjectAssignmentChange{}, err
+		}
+	}
 	next, err := decide(old, proposed)
 	if err != nil {
 		return next, err
@@ -264,7 +284,7 @@ func (b *projectBook) AssignProject(_ context.Context, filing db.ProjectFiling, 
 		}
 	}
 	if next.Changed {
-		key, err := b.attachProjectSubjectLocked(subject, next.Assignment, winner.ProjectID)
+		key, err := b.attachProjectSubjectLocked(subject, next.Assignment, db.AssignedProjectID(winner))
 		if err != nil {
 			return assistantwire.ProjectAssignmentChange{}, err
 		}

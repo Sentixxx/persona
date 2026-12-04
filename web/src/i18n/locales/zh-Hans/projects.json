@@ -250,5 +250,7 @@
   "sort_all_confirm": "应用调整",
   "sort_all_counts": "已检查 {scanned} 个条目，计划移动 {moved} 个。",
   "sort_all_move": "{from} → {to}",
-  "sort_all_done": "重新分拣完成，已移动 {count} 个条目。"
+  "sort_all_done": "重新分拣完成，已移动 {count} 个条目。",
+  "dismiss_suggestion": "忽略建议",
+  "suggestion_dismissed": "已忽略建议"
 }

@@ -202,6 +202,7 @@ export interface ProjectAssignment {
   source: ProjectFilingSource | string;
   locked: boolean;
   confidence: number;
+  suggestion_actions?: boolean;
   reason?: string;
   updated_at: string;
   title?: string;
@@ -663,6 +664,17 @@ export async function assignProject(input: AssignProjectInput, opts?: ProjectApi
       },
     }),
   );
+}
+
+export async function resolveProjectSuggestion(
+  assignment: ProjectAssignment,
+  action: "confirm" | "dismiss",
+): Promise<ProjectAssignment> {
+  const path = `/projects/suggestions/${enc(assignment.subject_kind)}/${enc(assignment.subject_id)}/${action}`;
+  return api<ProjectAssignment>(path, withProjectManager({
+    method: "POST",
+    json: { project_id: assignment.project_id, updated_at: assignment.updated_at },
+  }));
 }
 
 /** Starts or resumes a project's bound manager on demand (POST /api/v1/projects/{id}/manager/open). */

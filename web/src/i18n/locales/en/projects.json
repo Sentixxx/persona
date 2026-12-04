@@ -254,5 +254,7 @@
   "sort_all_confirm": "Apply moves",
   "sort_all_counts": "Checked {scanned} items. Planned moves: {moved}.",
   "sort_all_move": "{from} → {to}",
-  "sort_all_done": "Re-sort complete. Items moved: {count}."
+  "sort_all_done": "Re-sort complete. Items moved: {count}.",
+  "dismiss_suggestion": "Dismiss suggestion",
+  "suggestion_dismissed": "Suggestion dismissed"
 }

@@ -12,5 +12,6 @@
   "rule_inactive_target": "目标项目未处于启用状态。",
   "rule_subject_kind": "此规则不适用于此类条目。",
   "rule_shadowed": "前面的规则已覆盖此规则能匹配的所有条目。",
-  "rule_conditions_not_met": "部分必需条件未匹配。"
+  "rule_conditions_not_met": "部分必需条件未匹配。",
+  "invalid_model_settings": "请输入两个介于 0 和 1 之间的阈值，建议阈值应较低；每小时调用上限应介于 0 和 1000 之间。"
 }

@@ -414,6 +414,10 @@ func folderOnlySessionRule(r assistantwire.ProjectRule) bool {
 
 // projectRoutingView projects the same Projects and folder rules into the old studio shape.
 func (s *Service) projectRoutingView(ctx context.Context, cfg SessionRoutingConfig) (SessionRoutingConfig, []SessionRouteRule) {
+	if cfg.ProjectModelSort == nil {
+		defaults := defaultProjectModelSortSettings()
+		cfg.ProjectModelSort = &defaults
+	}
 	if !cfg.treeProjects {
 		return cfg, compiledRouteRules(cfg)
 	}

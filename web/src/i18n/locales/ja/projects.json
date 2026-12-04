@@ -250,5 +250,7 @@
   "sort_all_confirm": "移動を適用",
   "sort_all_counts": "{scanned} 件を確認しました。移動予定は {moved} 件です。",
   "sort_all_move": "{from} → {to}",
-  "sort_all_done": "振り分けが完了しました。{count} 件を移動しました。"
+  "sort_all_done": "振り分けが完了しました。{count} 件を移動しました。",
+  "dismiss_suggestion": "提案を却下",
+  "suggestion_dismissed": "提案を却下しました"
 }

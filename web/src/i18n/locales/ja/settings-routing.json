@@ -106,5 +106,11 @@
   "toast_saved": "ルーティング設定を保存しました",
   "toast_routine_assigned": "定期タスクの帰属を更新しました",
   "toast_reassigned": "セッションの帰属を更新しました",
-  "readonly_hint": "閲覧専用のため編集できません。"
+  "readonly_hint": "閲覧専用のため編集できません。",
+  "project_model_sort": "プロジェクトの振り分け",
+  "project_model_sort_hint": "一致するルールがないとき、Persona は振り分け用のモデルでプロジェクトを探せます。1 時間あたりの上限を 0 にすると無効になります。",
+  "project_suggest_threshold": "提案のしきい値",
+  "project_assign_threshold": "自動振り分けのしきい値",
+  "project_hourly_call_budget": "1 時間あたりのモデル呼び出し上限",
+  "project_sort_save": "振り分け設定を保存"
 }

@@ -110,6 +110,7 @@ export function MemberRow({
   currentProjectId,
   busy = false,
   onMove,
+  onSuggestion,
   resolvedOverride,
 }: {
   assignment: ProjectAssignment;
@@ -119,6 +120,7 @@ export function MemberRow({
   currentProjectId?: string;
   busy?: boolean;
   onMove: (assignment: ProjectAssignment, targetProjectId: string) => void;
+  onSuggestion?: (assignment: ProjectAssignment, action: "confirm" | "dismiss") => void;
   /** Optional display override for deterministic tests or showcases. */
   resolvedOverride?: ResolvedSubject;
 }) {
@@ -172,6 +174,13 @@ export function MemberRow({
             onSelect: () => {},
           },
         ]
+      : []),
+    ...(assignment.suggestion_actions && onSuggestion
+      ? [{
+          key: "dismiss-suggestion",
+          label: t("projects.dismiss_suggestion"),
+          onSelect: () => onSuggestion(assignment, "dismiss"),
+        }]
       : []),
     {
       key: "hold-out",
@@ -269,7 +278,10 @@ export function MemberRow({
             tone="secondary"
             disabled={busy}
             className="whitespace-nowrap"
-            onClick={() => onMove(assignment, suggestedProject.id)}
+            onClick={() => {
+              if (assignment.suggestion_actions && onSuggestion) onSuggestion(assignment, "confirm");
+              else onMove(assignment, suggestedProject.id);
+            }}
           >
             {t("projects.accept_suggestion")}
           </Button>

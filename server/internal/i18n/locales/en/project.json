@@ -12,5 +12,6 @@
   "rule_inactive_target": "The target Project is inactive.",
   "rule_subject_kind": "This rule does not apply to this type of item.",
   "rule_shadowed": "An earlier rule matches every item this rule could match.",
-  "rule_conditions_not_met": "Some required conditions did not match."
+  "rule_conditions_not_met": "Some required conditions did not match.",
+  "invalid_model_settings": "Enter two thresholds from 0 to 1, with the suggestion threshold lower, and an hourly budget from 0 to 1,000."
 }

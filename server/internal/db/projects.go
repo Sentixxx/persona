@@ -346,6 +346,14 @@ func (s ProjectStore) AssignProject(ctx context.Context, filing ProjectFiling, a
 		if err := lockProjectsForWrite(ctx, tx); err != nil {
 			return err
 		}
+		if err := filing.ValidateProjectCatalogRevision(func() (string, error) {
+			var revision string
+			err := tx.QueryRow(ctx, `SELECT COALESCE(string_agg(id || ':' || revision::text, ',' ORDER BY id COLLATE "C"), '')
+				FROM session_tree_projects`).Scan(&revision)
+			return revision, err
+		}); err != nil {
+			return err
+		}
 		subject, err := resolveProjectSubjectTx(ctx, tx, subject)
 		if err != nil {
 			return err
@@ -365,6 +373,13 @@ func (s ProjectStore) AssignProject(ctx context.Context, filing ProjectFiling, a
 			old = &current
 		case !errors.Is(err, pgx.ErrNoRows):
 			return err
+		}
+		if subject.kind == "session" {
+			if err := filing.ValidateProjectHoldOut(func() (bool, error) {
+				return projectSessionHeldOutTx(ctx, tx, subject.node)
+			}); err != nil {
+				return err
+			}
 		}
 		saved, err = decide(old, proposed)
 		if err != nil || !saved.Changed && !(current.PendingMove && proposed.Source == "user") {
@@ -388,7 +403,7 @@ func (s ProjectStore) AssignProject(ctx context.Context, filing ProjectFiling, a
 		}
 		saved.Changed = true
 		saved.Assignment.PendingMove = false
-		saved.Assignment, err = writeProjectAssignment(ctx, tx, subject, saved.Assignment, current.ProjectID, actor, false)
+		saved.Assignment, err = writeProjectAssignment(ctx, tx, subject, saved.Assignment, AssignedProjectID(current), actor, false)
 		return err
 	})
 	if err != nil {
@@ -487,6 +502,14 @@ func reconcileProjectSubject(ctx context.Context, tx pgx.Tx, subject ProjectSubj
 		}
 	}
 	return canonical, nil
+}
+
+// AssignedProjectID returns the previous direct attachment, excluding a suggestion.
+func AssignedProjectID(a assistantwire.ProjectAssignment) assistantwire.ProjectID {
+	if a.State == "assigned" {
+		return a.ProjectID
+	}
+	return ""
 }
 
 func writeProjectAssignment(ctx context.Context, tx pgx.Tx, subject ProjectSubject, a assistantwire.ProjectAssignment, previous assistantwire.ProjectID, actor string, createOnly bool) (assistantwire.ProjectAssignment, error) {
