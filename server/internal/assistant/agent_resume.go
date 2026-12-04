@@ -81,7 +81,7 @@ func (s *Service) resumeAllowed(ctx context.Context, self string, am Device, c p
 	// An archive lookup failure above leaves the last verified cause intact. Background forwarding never
 	// contributes evidence to a supervisor's decision.
 	if review.reviewer != "" {
-		s.todos.noteResumeCheck(self, review, am.ID, c, oldNode || ownerOnlyStop)
+		s.noteResumeCheck(self, review, am.ID, c, oldNode || ownerOnlyStop)
 	}
 	if oldNode {
 		return fmt.Errorf("%s cannot be resumed by the assistant: its computer's node reports no stop cause (too old). "+

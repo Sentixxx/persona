@@ -22,7 +22,7 @@ func (s *Service) transferableAskIDs(ctx context.Context, todo, target string, r
 	s.fleet.mu.Lock()
 	sources := make(map[string]transferableAsk)
 	for id, p := range s.fleet.interactions {
-		if route := p.route; !p.claimed && !p.told && route != nil && route.todo == todo && route.at() != "" && route.at() != target {
+		if route := p.route; !p.claimed && !p.told && route != nil && route.todo == todo && route.at() != "" && !s.sameSupervisor(route.at(), target) {
 			sources[id] = transferableAsk{ix: p.ix, held: route.held}
 		}
 	}
@@ -133,7 +133,7 @@ func (s *Service) transferPendingAsks(ctx context.Context, t Todo) error {
 	for id, p := range s.fleet.interactions {
 		route := p.route
 		ask, eligible := allowed[id]
-		if !eligible || p.claimed || p.told || route == nil || route.todo != t.ID || route.at() == "" || route.at() == target ||
+		if !eligible || p.claimed || p.told || route == nil || route.todo != t.ID || route.at() == "" || s.sameSupervisor(route.at(), target) ||
 			!p.ix.CreatedAt.Equal(ask.ix.CreatedAt) || !route.held.Equal(ask.held) {
 			continue
 		}

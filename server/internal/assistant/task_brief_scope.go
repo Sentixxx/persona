@@ -293,6 +293,7 @@ func (s *Service) rescope(ctx context.Context, t Todo, self, supervisor, via str
 
 // rescopeWithEvent marks a continuation's scope event with an in-memory identity for its exact rollback.
 func (s *Service) rescopeWithEvent(ctx context.Context, t Todo, self, supervisor, via string, doneWhen []string, expect int, eventID string) (Supervision, error) {
+	supervisor = s.supervisorID(supervisor)
 	if len(doneWhen) > 0 || expect > 0 {
 		c := scopeChange{By: self, Why: "set through " + via, Expect: expect, eventID: eventID} // the tool is named in why, which is not read for risky words
 		if len(doneWhen) > 0 {

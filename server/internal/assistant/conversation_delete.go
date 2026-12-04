@@ -342,7 +342,7 @@ func (s *Service) deleteConversation(ctx context.Context, machine, id string) er
 	s.todos.mu.RLock()
 	responsible := false
 	for _, task := range s.todos.todos {
-		if task.DoneAt == nil && !task.Cancelled() && (task.Origin == id || task.Supervision != nil && task.Supervision.Supervisor == id) {
+		if task.DoneAt == nil && !task.Cancelled() && (s.sameSupervisor(task.Origin, id) || task.Supervision != nil && s.sameSupervisor(task.Supervision.Supervisor, id)) {
 			responsible = true
 			break
 		}

@@ -47,11 +47,12 @@ func (b *todoBook) pruneResumeChecksLocked(now time.Time) {
 	})
 }
 
-func (b *todoBook) noteResumeCheck(sender string, review resumeReview, machine string, c proto.Session, ownerOnly bool) {
+func (s *Service) noteResumeCheck(sender string, review resumeReview, machine string, c proto.Session, ownerOnly bool) {
+	b := &s.todos
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	t, a := b.resumeBindingLocked(machine, c.SessionID)
-	if a == nil || othersTask(c, *t, sender) != nil || review.listedAt.Before(a.LinkedAt) || !review.listedAt.After(a.resumeInvalidatedAt) {
+	if a == nil || othersTask(c, s.supervisorTask(*t), s.supervisorID(sender)) != nil || review.listedAt.Before(a.LinkedAt) || !review.listedAt.After(a.resumeInvalidatedAt) {
 		return
 	}
 	if !ownerOnly {

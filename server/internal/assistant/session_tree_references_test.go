@@ -1350,15 +1350,18 @@ func TestSessionReferenceQueuedProjectReportRetiresAfterRefiling(t *testing.T) {
 	if err := pstore.InitializeProjectTree(ctx, "server", "main-chat"); err != nil {
 		t.Fatal(err)
 	}
-	alpha, err := pstore.CreateProject(ctx, assistantwire.ProjectRecord{ProjectSpec: assistantwire.ProjectSpec{ID: "alpha", Name: "Alpha", Status: "active"}})
+	alpha, err := s.createProjectWithManager(ctx, assistantwire.ProjectRecord{ProjectSpec: assistantwire.ProjectSpec{ID: "alpha", Name: "Alpha", Status: "active"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	beta, err := pstore.CreateProject(ctx, assistantwire.ProjectRecord{ProjectSpec: assistantwire.ProjectSpec{ID: "beta", Name: "Beta", Status: "active"}})
+	beta, err := s.createProjectWithManager(ctx, assistantwire.ProjectRecord{ProjectSpec: assistantwire.ProjectSpec{ID: "beta", Name: "Beta", Status: "active"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, pair := range [][2]string{{alpha.NodeKey, "mgr-alpha"}, {beta.NodeKey, "mgr-beta"}} {
+	for _, pair := range [][3]string{{alpha.NodeKey, "mgr-alpha", alpha.MasterDirectionID.String()}, {beta.NodeKey, "mgr-beta", beta.MasterDirectionID.String()}} {
+		if err := s.recordLeaderSession(ctx, pair[2], proto.Session{MachineID: "server", SessionID: pair[1]}, nil); err != nil {
+			t.Fatal(err)
+		}
 		key := projectNodeKey(pair[0])
 		node, _ := s.sessionTreeStore().SessionTreeGet(ctx, key.MachineID, key.SessionID)
 		handle := pair[1]

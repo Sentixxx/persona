@@ -174,7 +174,7 @@ func (s *Service) ownerAppeared(ctx context.Context, source, excludeConv string)
 	s.ownerWaits.mu.Unlock()
 
 	for _, w := range cardWaits {
-		if excludeConv != "" && w.Supervisor == excludeConv {
+		if excludeConv != "" && s.sameSupervisor(w.Supervisor, excludeConv) {
 			continue
 		}
 		var todoPtr *Todo

@@ -178,7 +178,7 @@ func (s *Service) batchTodoPolicyBlocked(ctx context.Context, t Todo, a *acceptA
 	if pol := s.exitPolicy(ctx, text, sessionID, space); pol.Redact || pol.ConfirmOutbound {
 		return true
 	}
-	if t.Supervision != nil && t.Supervision.Supervisor != "" && t.Supervision.Supervisor != sessionID {
+	if t.Supervision != nil && t.Supervision.Supervisor != "" && !s.sameSupervisor(t.Supervision.Supervisor, sessionID) {
 		supSpace, _ := s.selfSpace(ctx, t.Supervision.Supervisor)
 		if pol := s.exitPolicy(ctx, text, t.Supervision.Supervisor, supSpace); pol.Redact || pol.ConfirmOutbound {
 			return true

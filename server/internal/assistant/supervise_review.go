@@ -585,7 +585,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 				!v.assigned() && !s.isLeader(ctx, v.Supervisor) && !s.isLeaderRef(v.Supervisor)) {
 				v.Supervisor = self // the main conversation takes over an old main conversation's task, not another conversation's
 			} else if v.Supervisor == "" {
-				v.Supervisor = t.Origin
+				v.Supervisor = s.supervisorID(t.Origin)
 			}
 			if verdict == reviewRework {
 				if blocked, safetyCap, count := v.reworkBlockedWithLimit(a.ReworkKind, modelLed, reworkCap); blocked {

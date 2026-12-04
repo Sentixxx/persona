@@ -1890,9 +1890,8 @@ func (s *Service) conversationSessions(ctx context.Context, machine string) ([]p
 	if machine != "" {
 		list, err := s.sessions(ctx, machine)
 		for i := range list {
-			if list[i].MachineID == "" {
-				list[i].MachineID = machine
-			}
+			// The inventory source attests the machine, not the row's payload.
+			list[i].MachineID = machine
 		}
 		return list, err
 	}
