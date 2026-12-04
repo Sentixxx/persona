@@ -509,6 +509,7 @@ func managerName(s string) (string, error) {
 // managerRoutes are the roster's endpoints for the apps (docs/protocol/protocol.md "Managers"). Reading is open to every
 // signed-in device; changing it needs a full device (allowed()).
 func (h *Hub) managerRoutes(api *http.ServeMux) {
+	api.HandleFunc("POST /api/v1/managers/{id}/restart", h.restartManager)
 	api.HandleFunc("GET /api/v1/managers", func(w http.ResponseWriter, r *http.Request) {
 		list, err := h.managerList(r.Context())
 		if err != nil {

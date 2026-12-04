@@ -231,7 +231,7 @@ func (e *env) hubContainer(ctx context.Context) error {
 		hubURL := loopback(f.Listen)
 		bin, args := e.programOf(ctx, "persona-manager", []string{"assistant"}, []string{"assistant"})
 		progs = append(progs, &program{name: "manager", bin: bin, args: args,
-			env:    []string{"PERSONA_ASSISTANT_DEPLOY=" + assistant.DeployService},
+			env:    []string{"PERSONA_ASSISTANT_DEPLOY=" + assistant.DeployService, "PERSONA_SUPERVISED=1"},
 			before: func(ctx context.Context) error { return e.bind(ctx, hubURL) }})
 	}
 	return e.supervise(ctx, progs)
@@ -243,7 +243,7 @@ func (e *env) hubContainer(ctx context.Context) error {
 func (e *env) managerOnly(ctx context.Context, hubURL string) error {
 	bin, args := e.programOf(ctx, "persona-manager", []string{"assistant"}, []string{"assistant"})
 	return e.supervise(ctx, []*program{{name: "manager", bin: bin, args: args,
-		env: []string{"PERSONA_ASSISTANT_DEPLOY=" + assistant.DeployService},
+		env: []string{"PERSONA_ASSISTANT_DEPLOY=" + assistant.DeployService, "PERSONA_SUPERVISED=1"},
 		before: func(ctx context.Context) error {
 			if !e.waitService(ctx) {
 				return ctx.Err()

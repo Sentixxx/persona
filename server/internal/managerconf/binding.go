@@ -69,9 +69,13 @@ func WriteBinding(home string, b Binding) error {
 // The built-in manager's own service, as `persona-manager install --builtin` installs it and `persona-hub setup`
 // names it: the systemd user unit BuiltinService+".service" on Linux, the launchd agent BuiltinLabel on a Mac.
 const (
-	BuiltinService = "persona-manager-assistant"
-	BuiltinLabel   = "com.persona.manager.assistant"
+	BuiltinService     = "persona-manager-assistant"
+	BuiltinLabel       = launchdLabelPrefix + "assistant"
+	launchdLabelPrefix = "com.persona.manager."
 )
+
+// LaunchdLabel names the installed launch agent for a manager.
+func LaunchdLabel(id string) string { return launchdLabelPrefix + id }
 
 // BuiltinCodeEnv is where `persona-manager install --builtin --join` (and `join --builtin` given no code) reads the
 // one-time code from (`persona-hub setup` puts it there): not the command line, which any user of the machine can read

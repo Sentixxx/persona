@@ -35,6 +35,7 @@ const modulesFeature = "modules"
 // ModuleSwitch is the value of the modules settings row.
 type ModuleSwitch struct {
 	Disabled []string `json:"disabled"`
+	Enabled  []string `json:"enabled,omitempty"` // Preserves opt-in preferences saved by managers that support them.
 }
 
 // ReadModuleSwitch reads the modules settings row: the ids of the modules switched off, built-in ones, client-only
@@ -74,7 +75,13 @@ func canonicalModuleSwitch(sw ModuleSwitch) ModuleSwitch {
 		sw.Disabled = []string{}
 	}
 	slices.Sort(sw.Disabled)
+	sw.Enabled = slices.Clone(sw.Enabled)
+	slices.Sort(sw.Enabled)
 	return sw
+}
+
+func (sw ModuleSwitch) equal(other ModuleSwitch) bool {
+	return slices.Equal(sw.Disabled, other.Disabled) && slices.Equal(sw.Enabled, other.Enabled)
 }
 
 // getModuleSwitch is persona_settings' read of the runtime module switch. A missing row, stored null and an empty list
@@ -88,6 +95,14 @@ func (s *Service) getModuleSwitch(ctx context.Context) (string, error) {
 	return string(raw), err
 }
 
+func (s *Service) validateSwitchModule(id string) error {
+	if s.modules.Loaded(id) || s.modules.Skipped(id) != "" || slices.Contains(modapi.ClientModules(), id) || extensionModule(id) {
+		return nil
+	}
+	return errors.New("unknown module " + strconv.Quote(id) + "; client-only modules: " + strings.Join(modapi.ClientModules(), ", ") +
+		"; modules from extensions: " + strings.Join(extensionModuleIDs(), ", "))
+}
+
 // setModuleSwitch prepares a validated, owner-approved change of the runtime module switch. The manager reads this row
 // only at startup, so saving never pretends to change the modules in the running process.
 func (s *Service) setModuleSwitch(ctx context.Context, raw json.RawMessage) (*ownChange, error) {
@@ -97,9 +112,8 @@ func (s *Service) setModuleSwitch(ctx context.Context, raw json.RawMessage) (*ow
 	}
 	seen := map[string]bool{}
 	for _, id := range next.Disabled {
-		if !s.modules.Loaded(id) && s.modules.Skipped(id) == "" && !slices.Contains(modapi.ClientModules(), id) && !extensionModule(id) {
-			return nil, errors.New("unknown module " + strconv.Quote(id) + "; client-only modules: " + strings.Join(modapi.ClientModules(), ", ") +
-				"; modules from extensions: " + strings.Join(extensionModuleIDs(), ", "))
+		if err := s.validateSwitchModule(id); err != nil {
+			return nil, err
 		}
 		if seen[id] {
 			return nil, errors.New("duplicate module " + strconv.Quote(id))
@@ -111,7 +125,9 @@ func (s *Service) setModuleSwitch(ctx context.Context, raw json.RawMessage) (*ow
 	if err != nil {
 		return nil, err
 	}
-	if slices.Equal(before.Disabled, next.Disabled) {
+	// The settings tool edits the local disabled list. Retain any opt-in preferences from a newer build.
+	next.Enabled = slices.DeleteFunc(slices.Clone(before.Enabled), func(id string) bool { return seen[id] })
+	if before.equal(next) {
 		return &ownChange{summary: i18n.T(s.lang(ctx), "assistant-settings_tool.modules_unchanged")}, nil
 	}
 	st := s.store()

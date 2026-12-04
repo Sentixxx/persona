@@ -289,7 +289,7 @@ var readAdminJSON = apierr.ReadAdminJSON
 // supervised is whether something restarts the hub when it exits: systemd (INVOCATION_ID), a container's restart
 // policy, or PERSONA_SUPERVISED=1 for anything else that does.
 func (h *Hub) supervised() bool {
-	return os.Getenv("INVOCATION_ID") != "" || identity.Getenv("PERSONA_SUPERVISED") == "1" || h.adminContainer()
+	return identity.HasServiceSupervisor() || h.adminContainer()
 }
 
 // restartHub ends this process the way systemctl stop / docker stop would (SIGTERM: a clean shutdown); systemd's

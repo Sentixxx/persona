@@ -63,7 +63,12 @@ func (h *Manager) UsageQuery(ctx context.Context, id, launcher string) (json.Raw
 // DirectUsageSources discovers installed and enabled contributions. Their settings version
 // prevents the gateway poller from reusing samples after the extension configuration changes.
 func (h *Manager) DirectUsageSources() []devices.DirectUsageSource {
-	if h == nil || h.extensions == nil {
+	if h == nil {
+		return nil
+	}
+	select {
+	case <-h.started: // publishes the extension registry before the devices' poller reads it
+	default:
 		return nil
 	}
 	var out []devices.DirectUsageSource
