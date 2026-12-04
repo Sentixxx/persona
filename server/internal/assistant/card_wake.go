@@ -285,7 +285,7 @@ func (s *Service) recoverCardWakes(ctx context.Context, machine string, sess pro
 		if !msg.Owner {
 			s.fleet.mu.Lock()
 			p := s.fleet.interactions[msg.Card]
-			pending := msg.pendingCardWakeAt(p, to, time.Now())
+			pending := s.pendingCardWakeAt(msg, p, to, time.Now())
 			if pending {
 				todo = p.route.todo
 			}
@@ -385,7 +385,7 @@ func (s *Service) escalateCardWake(ctx context.Context, machine string, wake car
 	s.fleet.mu.Lock()
 	p := s.fleet.interactions[msg.Card]
 	now := time.Now()
-	if !msg.pendingCardWakeAt(p, wake.To, now) {
+	if !s.pendingCardWakeAt(msg, p, wake.To, now) {
 		s.fleet.mu.Unlock()
 		return true
 	}
@@ -400,7 +400,7 @@ func (s *Service) escalateCardWake(ctx context.Context, machine string, wake car
 			s.fleet.mu.Lock()
 			p = s.fleet.interactions[msg.Card]
 			now = time.Now()
-			if !msg.pendingCardWakeAt(p, wake.To, now) || !p.ix.CreatedAt.Equal(ix.CreatedAt) {
+			if !s.pendingCardWakeAt(msg, p, wake.To, now) || !p.ix.CreatedAt.Equal(ix.CreatedAt) {
 				s.fleet.mu.Unlock()
 				return true
 			}
