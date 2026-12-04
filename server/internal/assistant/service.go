@@ -534,7 +534,10 @@ type Service struct {
 	socketMux *http.ServeMux
 	// navMu: one change of the user's navigation choices at a time, each read and written whole (navigation.go)
 	navMu            sync.Mutex
-	idleArchiveAudit idleArchiveAuditBook // agent_archive_idle.go: audited guarded idle archive-and-close records
+	idleArchiveAudit    idleArchiveAuditBook   // agent_archive_idle.go: audited guarded idle archive-and-close records
+	commandGate         commandGatePolicyCache // command_gate_reload.go: file-only assistant.command_gate cache
+	commandGateWake     chan struct{}
+	commandGateInterval time.Duration // tests override defaultCommandGateReloadInterval
 }
 
 var _ Handler = (*Service)(nil)
@@ -545,7 +548,8 @@ func New(o Options) *Service {
 	s := &Service{moduleSwitch: moduleswitch.Off(o.ModulesOff...), hub: o.Hub, logf: o.Logf, mux: http.NewServeMux(), epoch: randomHex(8), tasks: newTasksState(), born: time.Now(),
 		devs: o.Devices, trustSrc: o.Trust, agentDirs: o.AgentDirs, herdrSessions: o.HerdrSessions, orcaChats: o.OrcaChats, id: o.ID, build: o.Build, repositoryConfig: o.RepositoryConfig, urgentWake: make(chan struct{}, 1),
 		machineHandoffWake: make(chan struct{}, 1), a2aWake: make(chan struct{}, 1), a2aLogicalWrites: make(chan struct{}, 4),
-		devicesList: devicesListCache{ttl: devicesListTTL, now: time.Now}}
+		commandGateWake: make(chan struct{}, 1),
+		devicesList:     devicesListCache{ttl: devicesListTTL, now: time.Now}}
 	if o.SpeakerTurnsImport {
 		s.speakerTurnsImport.Store(true)
 	} else if b, ok := o.Hub.(*BusHub); ok && b.speakerTurnsImport {
@@ -568,6 +572,9 @@ func New(o Options) *Service {
 	}
 	if s.logf == nil {
 		s.logf = func(string, ...any) {}
+	}
+	if s.repositoryConfig != "" {
+		s.commandGate.read(s.repositoryConfig, false, s.logf)
 	}
 	s.expireSupervisionHolds(context.Background(), time.Now())
 	// The kept old keys too while a rotation keeps them (keyrotate.go).

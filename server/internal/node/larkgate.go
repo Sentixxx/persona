@@ -124,15 +124,28 @@ func (n *Node) larkCheckOutcome(ctx context.Context, session, cwd, command strin
 	remote := n.isRemoteRuntimeSession(session)
 	confirmWrites := inSpace || remote
 	mode, _ := n.modesOf(session)
-	bypass := !confirmWrites && mode == proto.ModeBypass && n.isAssistantSession(session) && n.guestOf(session) == nil
+	guest := n.guestOf(session) != nil
+	bypass := !confirmWrites && mode == proto.ModeBypass && n.isAssistantSession(session) && !guest
+	origin, launchCwd := n.assistantOriginCwd(session)
+	effectivePolicy := cfg.Policy
+	if n.assistantLarkInvalid() {
+		effectivePolicy = proto.CommandGatePolicy{}
+	}
+	downloadOpts := larkDownloadOpts{
+		remote:      remote,
+		relaxedPath: effectivePolicy.AllowLocalDownloadPaths && !remote && !inSpace && origin != originInbox && !guest,
+		cwd:         cwd,
+		home:        n.home,
+		stateDirs:   []string{n.dir, identity.DataDir(n.home)},
+		secretCheck: n.inboxSecretPathDeniedIn,
+	}
 	// Only bypass reads file-driven read loops and notes through path variables as what they are (#15860): every
 	// other mode keeps the usual reading and its cards.
 	analysisCommand := normalizeLarkCommandRelaxed(command, cwd, cfg.Gates, nil, bypass)
-	v := classifyLarkRelaxed(command, cfg.Gates, cwd, n.larkCLIRisk(cfg), n.larkTrustedPATH(cfg), bypass)
+	v := classifyLarkRelaxedWithPolicy(command, cfg.Gates, cwd, n.larkCLIRisk(cfg), n.larkTrustedPATH(cfg), bypass, downloadOpts)
 	if n.assistantLarkInvalid() && (len(v.calls) > 0 || len(v.unread) > 0 || v.unknown || v.cliWrite) {
 		return larkCheckOutcome{decision: "deny", reason: i18n.T(i18n.From(ctx), "node-larkgate.refresh_unavailable")}, nil
 	}
-	origin, launchCwd := n.assistantOriginCwd(session)
 	if !remote && v.deny == "" && !v.unparsed && !v.unsure && len(v.calls) == 0 && len(v.unread) == 1 {
 		g := cfg.Gates[v.unread[0]]
 		if gateUsagePipeline(command, cfg.Gates, g.Command) {

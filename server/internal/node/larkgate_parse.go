@@ -48,7 +48,11 @@ func classifyLarkWith(cmd string, gates []proto.CommandGate, cwd string, risk la
 // loop over a file's words that only runs lark-cli reads (larkFileReadLoops) and a note written through a literal
 // path variable (normalizeLarkCommandRelaxed, larkWritesFileVars), #15860. Every other mode keeps the usual reading.
 func classifyLarkRelaxed(cmd string, gates []proto.CommandGate, cwd string, risk larkRisk, extraPATH larkExtraPATH, relax bool) larkVerdict {
-	v := classifyLarkAt(cmd, gates, cwd, risk, extraPATH, 0, false, relax)
+	return classifyLarkRelaxedWithPolicy(cmd, gates, cwd, risk, extraPATH, relax, larkDownloadOpts{})
+}
+
+func classifyLarkRelaxedWithPolicy(cmd string, gates []proto.CommandGate, cwd string, risk larkRisk, extraPATH larkExtraPATH, relax bool, dlOpts larkDownloadOpts) larkVerdict {
+	v := classifyLarkAt(cmd, gates, cwd, risk, extraPATH, 0, dlOpts.remote, relax, dlOpts)
 	// A relative @file body or query input is read from cwd at check time. Whatever else the command runs may run
 	// the call elsewhere (cd in any spelling, env -C, sudo -D, a subshell) or change the file first (a redirect, an
 	// earlier command), so its contents are known only for a lone call (larkLoneGateCall, #8404).
@@ -190,7 +194,11 @@ func larkReadFormattingPipeline(cmd string, gates []proto.CommandGate) bool {
 
 // classifyLarkAt reads a command run here or on another machine through ssh. Remote paths name that machine's
 // directories and cannot be verified against this machine's filesystem.
-func classifyLarkAt(cmd string, gates []proto.CommandGate, cwd string, risk larkRisk, extraPATH larkExtraPATH, depth int, remote, relax bool) larkVerdict {
+func classifyLarkAt(cmd string, gates []proto.CommandGate, cwd string, risk larkRisk, extraPATH larkExtraPATH, depth int, remote, relax bool, dlOpts larkDownloadOpts) larkVerdict {
+	if remote {
+		dlOpts.remote = true
+		dlOpts.relaxedPath = false
+	}
 	var v larkVerdict
 	if depth > 16 {
 		v.other, v.unparsed, v.unknown = true, true, true
@@ -230,7 +238,7 @@ func classifyLarkAt(cmd string, gates []proto.CommandGate, cwd string, risk lark
 	if commands, ok := literalLarkLoopCommands(cmd, gates); ok {
 		v.unknown, v.other = false, true
 		for _, command := range commands {
-			child := classifyLarkAt(command, gates, cwd, risk, extraPATH, depth+1, remote, relax)
+			child := classifyLarkAt(command, gates, cwd, risk, extraPATH, depth+1, remote, relax, dlOpts)
 			merge(child)
 			v.unsure = v.unsure || child.unsure
 			v.unparsed = v.unparsed || child.unparsed
@@ -297,7 +305,7 @@ func classifyLarkAt(cmd string, gates []proto.CommandGate, cwd string, risk lark
 				if syntax.NewPrinter().Print(&text, stmt) != nil || strings.TrimSpace(text.String()) == strings.TrimSpace(cmd) {
 					return false // never recursively classify the same unsplittable text
 				}
-				child := classifyLarkAt(text.String(), gates, cwd, risk, extraPATH, depth+1, remote, relax)
+				child := classifyLarkAt(text.String(), gates, cwd, risk, extraPATH, depth+1, remote, relax, dlOpts)
 				merge(child)
 				v.other = true
 				v.unsure = v.unsure || child.unsure
@@ -336,6 +344,7 @@ func classifyLarkAt(cmd string, gates []proto.CommandGate, cwd string, risk lark
 		vars = larkLiteralConstants(cmd, gates)
 	}
 	executableEnv := false
+	cwdChanged := depth > 0
 	// Text naming lark-cli is a call only where a program executes it (larkgate_text.go): flow notes each
 	// segment for larkTextRuns.
 	flow := make([]larkFlow, 0, len(segs))
@@ -371,7 +380,7 @@ func classifyLarkAt(cmd string, gates []proto.CommandGate, cwd string, risk lark
 				// value is evaluated as an expression, which may hold a substitution of its own).
 				nestedUnsure, fileReads = true, false
 				for _, c := range inner {
-					child := classifyLarkAt(c, gates, cwd, risk, extraPATH, depth+1, remote, relax)
+					child := classifyLarkAt(c, gates, cwd, risk, extraPATH, depth+1, remote, relax, dlOpts)
 					if len(child.calls) > 0 || child.unknown || child.unparsed {
 						v.other = true
 					}
@@ -379,7 +388,7 @@ func classifyLarkAt(cmd string, gates []proto.CommandGate, cwd string, risk lark
 				}
 				continue
 			}
-			child := classifyLarkAt(nested, gates, cwd, risk, extraPATH, depth+1, remote, relax)
+			child := classifyLarkAt(nested, gates, cwd, risk, extraPATH, depth+1, remote, relax, dlOpts)
 			if len(child.calls) > 0 || child.unknown || child.unparsed {
 				v.other = true
 			}
@@ -488,6 +497,7 @@ func classifyLarkAt(cmd string, gates []proto.CommandGate, cwd string, risk lark
 		var parsed bool
 		words, parsed = unwrapCommand(words)
 		if !parsed {
+			cwdChanged = true
 			v.other = true
 			v.unknown = v.unknown || gateNamed(gates, s.Text) || gateNamedFields(gates, words) || larkCLIRe.MatchString(s.Text)
 			for _, word := range words {
@@ -499,6 +509,9 @@ func classifyLarkAt(cmd string, gates []proto.CommandGate, cwd string, risk lark
 			continue
 		}
 		name := words[0]
+		if larkCommandChangesDir(name) {
+			cwdChanged = true
+		}
 		gate := -1
 		if (name == "bash" || name == "sh") && len(words) > 1 {
 			if i := gateOf(gates, words[1]); i >= 0 {
@@ -511,10 +524,10 @@ func classifyLarkAt(cmd string, gates []proto.CommandGate, cwd string, risk lark
 		switch {
 		case shellScriptIndex(words) >= 0:
 			v.other = true
-			merge(classifyLarkAt(words[shellScriptIndex(words)], gates, cwd, risk, extraPATH, depth+1, remote, relax))
+			merge(classifyLarkAt(words[shellScriptIndex(words)], gates, cwd, risk, extraPATH, depth+1, remote, relax, dlOpts))
 		case name == "eval":
 			v.other = true
-			merge(classifyLarkAt(strings.Join(words[1:], " "), gates, cwd, risk, extraPATH, depth+1, remote, relax))
+			merge(classifyLarkAt(strings.Join(words[1:], " "), gates, cwd, risk, extraPATH, depth+1, remote, relax, dlOpts))
 		case codeBuiltinRuns(name, words) && (gateNamed(gates, s.Text) || gateNamedFields(gates, words)):
 			v.other, v.unknown = true, true
 		case name == "trap" && (gateNamed(gates, strings.Join(words[1:], " ")) || gateNamedFields(gates, words) || larkCLIRe.MatchString(strings.Join(words[1:], " "))):
@@ -530,7 +543,15 @@ func classifyLarkAt(cmd string, gates []proto.CommandGate, cwd string, risk lark
 				args[i] = expandKnownVars(a, vars)
 			}
 			dynamic := strings.ContainsAny(strings.Join(args, " "), "$`")
-			c, deny, ok := parseLarkCLI(args, risk, remote)
+			callOpts := dlOpts
+			if remote {
+				callOpts.remote = true
+				callOpts.relaxedPath = false
+			}
+			if cwdChanged || larkSegmentChangesDir(s.Words, len(words)) {
+				callOpts.cwd = ""
+			}
+			c, deny, ok := parseLarkCLIWithOpts(args, risk, callOpts)
 			if deny != "" {
 				v.deny = deny
 				return v
@@ -596,7 +617,11 @@ func classifyLarkAt(cmd string, gates []proto.CommandGate, cwd string, risk lark
 				continue
 			}
 			// lark-cli there acts as the user too: only what the gate can read as reads stays out of the way.
-			child := classifyLarkAt(remote, gates, "", risk, extraPATH, depth+1, true, relax)
+			remoteOpts := dlOpts
+			remoteOpts.remote = true
+			remoteOpts.relaxedPath = false
+			remoteOpts.cwd = ""
+			child := classifyLarkAt(remote, gates, "", risk, extraPATH, depth+1, true, relax, remoteOpts)
 			for _, c := range child.calls {
 				child.unknown = child.unknown || !c.CLI // a gated command there is not this machine's gate
 			}
@@ -676,6 +701,28 @@ func classifyLarkAt(cmd string, gates []proto.CommandGate, cwd string, risk lark
 		v.other = true
 	}
 	return v
+}
+
+func larkCommandChangesDir(name string) bool {
+	switch name {
+	case "cd", "pushd", "popd", "builtin", "source", ".", "eval":
+		return true
+	}
+	return dynamicCommandName(name)
+}
+
+func larkSegmentChangesDir(rawWords []string, unwrappedLen int) bool {
+	prefixLen := len(rawWords) - unwrappedLen
+	if prefixLen <= 0 {
+		return false
+	}
+	for _, w := range rawWords[:prefixLen] {
+		if w == "-C" || w == "-D" || w == "--chdir" ||
+			strings.HasPrefix(w, "-C") || strings.HasPrefix(w, "-D") || strings.HasPrefix(w, "--chdir=") {
+			return true
+		}
+	}
+	return false
 }
 
 // codeBuiltinRuns reports a zsh builtin that executes code supplied as an argument. The code is not

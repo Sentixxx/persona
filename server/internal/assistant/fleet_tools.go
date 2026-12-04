@@ -498,12 +498,17 @@ func (s *Service) isOwnTool(ctx context.Context, name string) bool {
 // settings and rules, and the plugins' command gates (the hub's, app.call hub). The credentials go to the assistant's
 // machine only (its process runs them): another machine gets otherMachineLark.
 func (s *Service) assistantLark(ctx context.Context, machine string) (proto.AssistantLark, error) {
+	policy := s.commandGatePolicy()
 	if s.ext == nil {
-		return proto.AssistantLark{}, nil
+		return proto.AssistantLark{Policy: policy}, nil
 	}
 	cfg, err := s.ext.AssistantLark(ctx)
-	if err != nil || s.sameMachine(machine, s.settings(ctx).MachineID) {
+	if err != nil {
 		return cfg, err
+	}
+	cfg.Policy = policy
+	if s.sameMachine(machine, s.settings(ctx).MachineID) {
+		return cfg, nil
 	}
 	return otherMachineLark(cfg), nil
 }
@@ -514,7 +519,7 @@ func (s *Service) assistantLark(ctx context.Context, machine string) (proto.Assi
 // servers, and not the profile, which names one in the manager computer's lark-cli: that machine uses its lark-cli's
 // default profile, and an absolute bin is looked up there by its base name.
 func otherMachineLark(cfg proto.AssistantLark) proto.AssistantLark {
-	out := proto.AssistantLark{Rules: cfg.Rules}
+	out := proto.AssistantLark{Rules: cfg.Rules, Policy: cfg.Policy}
 	if cfg.CLI != nil {
 		out.CLI = &proto.LarkCLI{Bin: cfg.CLI.Bin}
 		if out.CLI.Bin != "" {
