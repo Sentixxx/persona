@@ -263,3 +263,33 @@ func TestAssistantSettingsAcceptLegacyWorkMachine(t *testing.T) {
 		t.Fatalf("persisted placement: %s, want work", got)
 	}
 }
+
+// A leader conversation keeps the assistant's tools wherever it runs: a project manager starts in its project folder
+// (or the home directory), not the assistant directory. An ordinary session in the same folder stays refused.
+func TestLeaderConversationUsesAssistantToolsOutsideTheAssistantDir(t *testing.T) {
+	f := &privacyHub{fakeHub: newFakeHub().withMachine()}
+	f.hello.Assistant.Machines = []string{"server"}
+	d := newFleetDevs()
+	d.add("server", "server")
+	s := New(Options{ID: "m-0a1b2c3d", Hub: f, Devices: d, Logf: t.Logf})
+	s.SetExtensions(&privacyExt{})
+	ctx := context.Background()
+	d.setSessions("server", []proto.Session{
+		{SessionID: "lead-session", Cwd: "/home/u"},
+		{SessionID: "ordinary", Cwd: "/home/u"},
+	})
+	setSettings(t, s, func(v *Settings) { v.MachineID, v.Leaders = "server", []string{"lead-direction"} })
+	s.directions.mu.Lock()
+	s.directionsLocked(ctx)
+	s.directions.m["lead-direction"] = &direction{MachineID: "server", SessionID: "lead-session", By: directionByUser}
+	s.directions.mu.Unlock()
+	if !s.assistantCaller(ctx, "server", "lead-session") {
+		t.Fatal("a leader's conversation outside the assistant dir was refused the assistant's tools")
+	}
+	if s.assistantCaller(ctx, "server", "ordinary") {
+		t.Fatal("an ordinary session in the same folder was given the assistant's tools")
+	}
+	if s.assistantCaller(ctx, "elsewhere", "lead-session") {
+		t.Fatal("the leader's session id on another computer was authorized")
+	}
+}

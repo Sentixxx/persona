@@ -160,7 +160,7 @@ func (s *Service) assistantCaller(ctx context.Context, machine, session string) 
 			allowed = true
 		}
 	}
-	if !allowed {
+	if !allowed && !s.leaderConversationOn(ctx, machine, session) {
 		return false
 	}
 	if _, guest, err := s.guestOf(ctx, machine, session); err != nil {
@@ -175,6 +175,11 @@ func (s *Service) assistantCaller(ctx context.Context, machine, session string) 
 		if sess.Cwd != "" {
 			m, ok := s.fleetMachine(machine)
 			if ok && m.isAssistant(sess) {
+				return true
+			}
+			// A leader's own conversation (a project manager runs in its project folder, not the assistant dir)
+			// keeps the assistant's tools wherever it runs: it is identified by the leader record, not its cwd.
+			if s.leaderConversationOn(ctx, machine, session) {
 				return true
 			}
 			// A background supervisor or its forked round branch (no host pane) keeps its assistant tool
@@ -207,6 +212,27 @@ func (s *Service) assistantDiscovery(ctx context.Context, machine, session strin
 	}
 	for _, o := range s.origins.m {
 		if o.By == originByStart && s.sameMachine(machine, o.MachineID) {
+			return true
+		}
+	}
+	return false
+}
+
+// leaderConversationOn: session on machine is a leader's recorded conversation (Settings.Leaders, by its direction
+// id, a runtime alias, or the conversation the leader record names on that computer).
+func (s *Service) leaderConversationOn(ctx context.Context, machine, session string) bool {
+	if session == "" || machine == "" {
+		return false
+	}
+	cfg := s.settings(ctx)
+	if session == cfg.Main {
+		return false
+	}
+	if s.leaderDirectionID(ctx, cfg, session) != "" {
+		return true
+	}
+	for _, id := range cfg.Leaders {
+		if d, ok, _ := s.directionSnapshot(ctx, id); ok && d.SessionID == session && s.sameMachine(machine, d.MachineID) {
 			return true
 		}
 	}
