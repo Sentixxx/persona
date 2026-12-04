@@ -55,7 +55,7 @@ func (s *Service) externalSessionRefusal(ctx context.Context, self string, am De
 			agentLabel(c), am.Name, c.SourceKind, err)
 	}
 	if t, ok := s.openTodoOfAgent(am.ID, c.SessionID); ok && self != "" &&
-		(t.Origin == self || supervisorOf(t) == self || s.backgroundSupervises(ctx, self, t)) {
+		(t.Origin == self || s.sameSupervisor(supervisorOf(t), self) || s.backgroundSupervises(ctx, self, t)) {
 		return nil
 	}
 	return fmt.Errorf("%s on %s is an external runtime session (source_kind=%s) that was not started by Persona and is not assigned to an open task of this conversation. Use agent_read instead",
@@ -180,7 +180,7 @@ func (s *Service) toolAgentInterrupt(ctx context.Context, machine, self string, 
 		}
 		return "", err
 	}
-	if t, ok := s.taskOf(ctx, am.ID, c.SessionID); ok && (t.Origin == self || t.Supervision != nil && t.Supervision.Supervisor == self) {
+	if t, ok := s.taskOf(ctx, am.ID, c.SessionID); ok && (t.Origin == self || t.Supervision != nil && s.sameSupervisor(t.Supervision.Supervisor, self)) {
 		// The conversation shows what it told its task, as for agent_send to a task (routed); marked when it cut in, and
 		// naming the run it told (#10465).
 		if _, err := s.appendFeed(ctx, self, feedRouted, t.ID, map[string]any{"text": then, "interrupted": working && !over, "from": routedFromAssistant,
@@ -340,12 +340,12 @@ func (s *Service) sideOwnsAgent(ctx context.Context, self, machineID, sessionID 
 	}
 	if t, ok := s.openTodoOfAgent(machineID, sessionID); ok {
 		if t.Supervision != nil && t.Supervision.Supervisor != "" {
-			return t.Supervision.Supervisor == self
+			return s.sameSupervisor(t.Supervision.Supervisor, self)
 		}
 		return t.Origin == self
 	}
 	if prev, ok := s.closedTodoOfAgent(machineID, sessionID); ok {
-		return prev.Origin == self || prev.Supervision != nil && prev.Supervision.Supervisor == self
+		return prev.Origin == self || prev.Supervision != nil && s.sameSupervisor(prev.Supervision.Supervisor, self)
 	}
 	return false
 }
@@ -391,7 +391,7 @@ func (s *Service) adoptAgentFor(ctx context.Context, self, supervisor string, am
 	defer s.adoptMu.Unlock()
 	doneWhen, expect = cleanDoneWhen(doneWhen), max(0, min(expect, 24*60))
 	if t, ok := s.openTodoOfAgent(am.ID, c.SessionID); ok {
-		if err := othersTask(c, t, self); err != nil {
+		if err := othersTask(c, s.supervisorTask(t), s.supervisorID(self)); err != nil {
 			return Todo{}, false, err
 		}
 		if opts.role == roleLeader {
@@ -530,9 +530,9 @@ func (s *Service) leadTakeAllowed(ctx context.Context, self string, am Device, c
 	}
 	if t, ok := s.openTodoOfAgent(am.ID, c.SessionID); ok {
 		if t.Origin == "" {
-			return othersTask(c, t, self)
+			return othersTask(c, s.supervisorTask(t), s.supervisorID(self))
 		}
-		if sup := cmp.Or(supervisorOf(t), t.Origin); sup != self && t.Origin != self {
+		if sup := cmp.Or(supervisorOf(t), t.Origin); !s.sameSupervisor(sup, self) && !s.sameSupervisor(t.Origin, self) {
 			return fmt.Errorf("%s works for task %q (%s), supervised by %s: it stays theirs until that task is closed or "+
 				"its supervisor hands it over", agentLabel(c), t.Title, t.ID, s.conversationWords(ctx, sup))
 		}
@@ -620,7 +620,7 @@ func (s *Service) sendTaskAllowed(ctx context.Context, self string, am Device, c
 	if !ok {
 		return nil
 	}
-	if err := othersTask(c, t, self); err != nil {
+	if err := othersTask(c, s.supervisorTask(t), s.supervisorID(self)); err != nil {
 		return fmt.Errorf("%w; nothing was sent (send it without task to only send it)", err)
 	}
 	if s.modelLedOrchestration(ctx) {
@@ -644,7 +644,7 @@ func (s *Service) supervisedElsewhere(ctx context.Context, self string, am Devic
 		return Todo{}, false, err
 	}
 	t, ok := s.taskOf(ctx, am.ID, c.SessionID)
-	return t, ok && t.Supervision != nil && t.Supervision.Supervisor != self && !s.backgroundSupervises(ctx, self, t), nil
+	return t, ok && t.Supervision != nil && !s.sameSupervisor(t.Supervision.Supervisor, self) && !s.backgroundSupervises(ctx, self, t), nil
 }
 
 // exitAllowed refuses /exit or /quit to an agent on a task another conversation supervises (#3537): a plain
@@ -739,7 +739,7 @@ func (h *handedTask) sent(ctx context.Context, s *Service, text string) string {
 	refused := ""
 	if h.made {
 		s.taskCard(ctx, h.self, h.todo.ID, h.wake)
-		if h.todo.Supervision != nil && h.todo.Supervision.Supervisor != "" && h.todo.Supervision.Supervisor != h.self {
+		if h.todo.Supervision != nil && h.todo.Supervision.Supervisor != "" && !s.sameSupervisor(h.todo.Supervision.Supervisor, h.self) {
 			s.taskCard(ctx, h.todo.Supervision.Supervisor, h.todo.ID, h.wake)
 		}
 	} else {

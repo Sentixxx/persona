@@ -420,7 +420,8 @@ func (s *Service) escalateToMain(ctx context.Context, t Todo, round int, why, re
 		g.To = s.settings(ctx).Main
 		g.ReferenceRecipient = s.supervisionRecipientKey(ctx, g.To)
 		g.Machine, g.Session = caller.machine, caller.conversation
-		if s.checkSupervisionSignalReference(ctx, g.ReferenceRecipient, g) != nil {
+		if err := s.checkSupervisionSignalReference(ctx, g.ReferenceRecipient, g); err != nil {
+			s.logf("escalateToMain: task %s round %d from %s/%s to %s/%s rejected: %v", t.ID, round, g.Machine, g.Session, g.ReferenceRecipient.MachineID, g.ReferenceRecipient.SessionID, err)
 			return
 		}
 	}

@@ -139,7 +139,7 @@ func (s *Service) toolLeaderProgress(ctx context.Context, self string, args json
 	if err != nil {
 		return "", err
 	}
-	told, err := s.leaderProgressReport(ctx, self, p)
+	told, err := s.leaderProgressReport(ctx, s.supervisorID(self), p)
 	if err != nil {
 		return "", err
 	}

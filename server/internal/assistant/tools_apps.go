@@ -391,14 +391,14 @@ func (s *Service) toolInteractionAnswer(ctx context.Context, self string, args j
 		// on its own, so a denial is not reported as an assistant conversation the
 		// reviewer cannot answer.
 		routeBackedRoutine := routed && ix.Kind == proto.IxPermission && s.internalCard(ix) &&
-			!cfg.supervisorConversation(ix.SessionID) &&
+			!cfg.supervisorConversation(s.supervisorID(ix.SessionID)) &&
 			s.unattendedAssistantConversation(ctx, ix.MachineID, ix.SessionID)
 		// The reviewer was handed this supervisor permission and the route still names
 		// them. activeInternalCard is false once the latest turn re-reads as
 		// owner-started, the same contradiction #19274 fixed for unattended routines.
 		// An Allow of that owner-started card is refused inside the permission branch.
 		routeBackedSupervisor := routed && ix.Kind == proto.IxPermission && s.internalCard(ix) &&
-			cfg.supervisorConversation(ix.SessionID)
+			cfg.supervisorConversation(s.supervisorID(ix.SessionID))
 		if s.activeInternalCard(ix) || routeBackedRoutine || routeBackedSupervisor {
 			if err := s.checkToolSessionReference(ctx, ix.MachineID, ix.SessionID, sessiontree.ReferenceMessage); err != nil {
 				return "", err
@@ -415,7 +415,7 @@ func (s *Service) toolInteractionAnswer(ctx context.Context, self string, args j
 				// source may have accepted owner input or become unreadable since routing.
 				// A designated reviewer's denial still executes nothing. A supervisor
 				// source is not re-proved here: an owner-started Allow is refused just below.
-				if a.Allow != nil && *a.Allow && s.inputCardSource(ix, false) == cardAgentPermission && !cfg.supervisorConversation(ix.SessionID) {
+				if a.Allow != nil && *a.Allow && s.inputCardSource(ix, false) == cardAgentPermission && !cfg.supervisorConversation(s.supervisorID(ix.SessionID)) {
 					if unattended, err := s.unattendedAssistantPermission(ctx, ix); err != nil || !unattended {
 						return "", errors.New("cannot approve this interaction without its current unattended input")
 					}
@@ -423,7 +423,7 @@ func (s *Service) toolInteractionAnswer(ctx context.Context, self string, args j
 				// The turn was not owner-started when this card was handed over. If it
 				// re-reads as the owner's now, Allow stays theirs (#18719). Denial
 				// executes nothing and still closes the card the route named.
-				if a.Allow != nil && *a.Allow && cfg.supervisorConversation(ix.SessionID) && s.ownerStartedSupervisorPermission(ctx, ix) {
+				if a.Allow != nil && *a.Allow && cfg.supervisorConversation(s.supervisorID(ix.SessionID)) && s.ownerStartedSupervisorPermission(ctx, ix) {
 					return "", errors.New("that interaction belongs to an assistant conversation; only the user answers it")
 				}
 				return s.answerApprovalCard(ctx, self, ix, a.Allow, a.Reason)

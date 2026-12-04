@@ -117,7 +117,7 @@ func (s *Service) resumeAllowed(ctx context.Context, self string, am Device, c p
 		return fmt.Errorf("%s is on no open task of yours: a resumed agent must be supervised. Give task to make it your "+
 			"task as you resume it. Nothing was started or sent", agentLabel(c))
 	}
-	if err := othersTask(c, t, self); err != nil {
+	if err := othersTask(c, s.supervisorTask(t), s.supervisorID(self)); err != nil {
 		return fmt.Errorf("%w; it is not yours to resume. Nothing was started or sent", err)
 	}
 	return nil
@@ -143,7 +143,7 @@ func (s *Service) resumeTodoForAgent(ctx context.Context, self string, am Device
 	if !ok {
 		return Todo{}, fmt.Errorf("todo_id %s: there is no such to-do", id)
 	}
-	if t.Origin != self && (t.Supervision == nil || t.Supervision.Supervisor != self) {
+	if t.Origin != self && (t.Supervision == nil || !s.sameSupervisor(t.Supervision.Supervisor, self)) {
 		return Todo{}, fmt.Errorf("todo_id %s: it was not opened from this conversation, nor is it supervised by it", id)
 	}
 	if t.DoneAt != nil {

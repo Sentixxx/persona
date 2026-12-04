@@ -106,7 +106,7 @@ func (s *Service) activeInternalCard(ix proto.Interaction) bool {
 	if ix.ToolName == "ask_user" || src == cardConfirmOutbound || src == cardExtensionApproval {
 		return true
 	}
-	if s.settings(context.Background()).supervisorConversation(ix.SessionID) {
+	if s.settings(context.Background()).supervisorConversation(s.supervisorID(ix.SessionID)) {
 		return !s.ownerStartedSupervisorPermission(context.Background(), ix)
 	}
 	unattended, _ := s.unattendedAssistantPermission(context.Background(), ix)
@@ -182,7 +182,7 @@ func (s *Service) permissionTurnInput(ctx context.Context, ix proto.Interaction)
 // side conversation's is (#17771): its reviewer could only decline it and has no to-do to escalate it to (#18719).
 func (s *Service) ownerStartedSupervisorPermission(ctx context.Context, ix proto.Interaction) bool {
 	if ix.Kind != proto.IxPermission || s.inputCardSource(ix, false) != cardAgentPermission ||
-		!s.settings(ctx).supervisorConversation(ix.SessionID) {
+		!s.settings(ctx).supervisorConversation(s.supervisorID(ix.SessionID)) {
 		return false
 	}
 	in := s.permissionTurnInput(ctx, ix)

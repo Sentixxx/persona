@@ -1,5 +1,10 @@
 # Lessons: assistant (headless Claude / Codex)
 
+- A project leader's stable direction ID and native runtime session ID name the same supervisor. Compare them
+  through the recorded runtime index for task ownership, card routing and hold keys; write progress under the stable
+  ID. Conversation discovery spans computers, while space checks and tree permissions still use each actual
+  recipient's machine. Permission and plan cards need transcript access checks just as question cards do.
+
 - A Claude Code `queued_command` absorbed mid-turn is delivery of that supervision send (#20091). The parser sets
   `Item.Queued` on the user text item; a matching `relay_id` in its message-source block completes confirmation.
   Do not require a non-queued user line, and do not read the attachment's `delivery_id` — that UUID is the runtime's,

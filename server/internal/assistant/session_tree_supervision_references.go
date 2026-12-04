@@ -36,15 +36,16 @@ func (s *Service) checkCardReviewerReference(ctx context.Context, reviewer sessi
 	return s.referenceError(ctx, s.cardReviewerReference(rules, ix))
 }
 
-// Question rungs are checked before installation and again before advancing.
-// A nil slice leaves the existing non-question ladder unchanged.
+// Card rungs are checked before installation and again before advancing.
+// Every card requires transcript visibility; questions also require message access.
 func (s *Service) questionRungAccess(ctx context.Context, ix proto.Interaction, machine string, ladder []string) []bool {
-	if !questionNeedsMessage(ix) {
-		return nil
-	}
 	eligible := make([]bool, len(ladder))
 	for i, rung := range ladder {
-		eligible[i] = s.checkCardReviewerReference(ctx, s.referenceKey(machine, rung), ix) == nil
+		key := s.supervisionRecipientKey(ctx, rung)
+		if key.MachineID == "" {
+			key = s.referenceKey(machine, key.SessionID)
+		}
+		eligible[i] = s.checkCardReviewerReference(ctx, key, ix) == nil
 	}
 	return eligible
 }
@@ -52,6 +53,11 @@ func (s *Service) questionRungAccess(ctx context.Context, ix proto.Interaction, 
 func (s *Service) supervisionRecipientKey(ctx context.Context, recipient string) sessiontree.NodeKey {
 	if machine, session, ok := parseLeaderRef(recipient); ok {
 		return s.referenceKey(machine, session)
+	}
+	if lead := s.leaderDirectionID(ctx, s.settings(ctx), recipient); lead != "" {
+		if d, ok, _ := s.directionSnapshot(ctx, lead); ok && d.MachineID != "" && d.SessionID != "" {
+			return s.referenceKey(d.MachineID, d.SessionID)
+		}
 	}
 	return s.referenceKey(s.conversationMachine(ctx, recipient, ""), recipient)
 }
@@ -157,7 +163,7 @@ func (s *Service) checkRenderedSupervisionReferences(ctx context.Context, recipi
 		if p := s.fleet.interactions[card.id]; p != nil {
 			card.ix = p.ix
 			current := p.route.at()
-			card.assigned = current != "" && (current == recipient.SessionID || main && current == card.reviewer) &&
+			card.assigned = current != "" && (s.sameSupervisor(current, recipient.SessionID) || main && current == card.reviewer) &&
 				!p.claimed && !p.told && now.Before(p.ix.ExpiresAt) &&
 				(p.route.standaloneUntil.IsZero() || now.Before(p.route.standaloneUntil))
 		}
