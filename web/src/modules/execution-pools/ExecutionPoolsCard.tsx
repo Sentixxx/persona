@@ -22,6 +22,7 @@ import {
 } from "./api";
 import {
   ALL_MACHINES_SCOPE,
+  clampPullMachineScope,
   classifyPoolModelFetchError,
   defaultPullMachineForTool,
   discoverGatewayModels,
@@ -399,10 +400,8 @@ export function ExecutionPoolsCard({ onMissing, onConnections }: { onMissing?: (
         const rt = row.runtime.trim() || "claude";
         const explicitMachines = draft.memberMode === "explicit" ? draft.machines : undefined;
         const eligible = nativeMachinesForTool(catalog, machines, rt, explicitMachines);
-        const scope =
-          routeMachineScope[routeKey] ||
-          defaultPullMachineForTool(catalog, machines, rt, explicitMachines) ||
-          ALL_MACHINES_SCOPE;
+        const defaultMachine = defaultPullMachineForTool(catalog, machines, rt, explicitMachines);
+        const scope = clampPullMachineScope(routeMachineScope[routeKey], eligible, defaultMachine);
         const targets =
           scope !== ALL_MACHINES_SCOPE
             ? eligible.filter((m) => m.id === scope)
@@ -675,11 +674,15 @@ export function ExecutionPoolsCard({ onMissing, onConnections }: { onMissing?: (
                         draft.kind === "node" && row.mode === "local"
                           ? nativeMachinesForTool(catalog, machines, row.runtime || "claude", explicitMachines)
                           : [];
-                      const activeScope =
-                        routeMachineScope[routeKey] ||
-                        (nativeMachines.length > 0
+                      const defaultMachine =
+                        nativeMachines.length > 0
                           ? defaultPullMachineForTool(catalog, machines, row.runtime || "claude", explicitMachines)
-                          : ALL_MACHINES_SCOPE);
+                          : "";
+                      const activeScope = clampPullMachineScope(
+                        routeMachineScope[routeKey],
+                        nativeMachines,
+                        defaultMachine,
+                      );
                       const routeCatalog = resolveRouteModelCatalog(
                         { mode: draft.kind === "api" ? "api" : row.mode, runtime: row.runtime, channel: row.channel },
                         catalog,

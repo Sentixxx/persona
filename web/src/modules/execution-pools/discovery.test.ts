@@ -3,6 +3,7 @@ import { ApiError } from "../../lib/api";
 import type { ExecutionCatalog } from "../../lib/execution";
 import {
   ALL_MACHINES_SCOPE,
+  clampPullMachineScope,
   classifyPoolModelFetchError,
   defaultPullMachineForTool,
   effortsForRoute,
@@ -150,6 +151,12 @@ describe("execution-pools discovery helpers", () => {
     expect(opts.map((m) => m.id)).toEqual(["m2", "hub-mac"]);
     expect(opts.find((m) => m.id === "hub-mac")?.kind).toBe("local");
     expect(defaultPullMachineForTool(execCatalog, storeMachines, "claude")).toBe("hub-mac");
+
+    // Stale machine scope re-clamps to the default eligible machine instead of targeting an ineligible id.
+    expect(clampPullMachineScope("m3", opts, "hub-mac")).toBe("hub-mac");
+    expect(clampPullMachineScope("m2", opts, "hub-mac")).toBe("m2");
+    expect(clampPullMachineScope(ALL_MACHINES_SCOPE, opts, "hub-mac")).toBe(ALL_MACHINES_SCOPE);
+    expect(clampPullMachineScope(ALL_MACHINES_SCOPE, [{ id: "hub-mac" }], "hub-mac")).toBe("hub-mac");
   });
 
   it("classifies quota, offline, auth, and gateway fetch errors", () => {

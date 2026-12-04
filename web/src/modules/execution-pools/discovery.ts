@@ -79,6 +79,25 @@ export function defaultPullMachineForTool(
   return local ? local.id : opts[0]!.id;
 }
 
+/**
+ * Re-clamps a stored per-route pull-machine scope against the currently eligible online machines so
+ * going offline or unchecking a machine in explicit member mode never leaves a stale target.
+ */
+export function clampPullMachineScope(
+  storedScope: string | undefined,
+  eligible: ReadonlyArray<{ id: string }>,
+  defaultMachine: string,
+): string {
+  const clean = storedScope?.trim() ?? "";
+  if (clean === ALL_MACHINES_SCOPE) {
+    return eligible.length > 1 ? ALL_MACHINES_SCOPE : eligible[0]?.id || ALL_MACHINES_SCOPE;
+  }
+  if (clean && eligible.some((m) => m.id === clean)) {
+    return clean;
+  }
+  return defaultMachine || eligible[0]?.id || ALL_MACHINES_SCOPE;
+}
+
 export interface FoldedModelOption {
   /** Base display ID (e.g. "gemini-4-neon" for effort-suffixed variants, or canonical ID for standalone models). */
   id: string;
