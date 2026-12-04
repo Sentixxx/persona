@@ -545,6 +545,38 @@ describe("SidebarLiveSessions thin projection renderer", () => {
     expect(host!.querySelector('[data-live-tree-node="devbox/pn_idle"]')).toBeNull();
   });
 
+  it("opens a project node's manager and a resumed node's own conversation outside the Projects grouping", async () => {
+    const manager = makeProjectedRoot("pn_core", "running", undefined, { title: "persona-core", project: "persona-core", projectId: "persona-core" });
+    manager.node.kind = "project";
+    const resumed = makeProjectedRoot("node-1", "running", undefined, { title: "Continued" });
+    resumed.node.resume_handle = "conv-2";
+    const projects = [
+      { id: "persona-core", name: "persona-core", status: "active", master_direction_id: "c-core", manager: { direction_id: "c-core", state: "not_started" } },
+    ];
+    apiMock.mockImplementation((path: string, opts?: { method?: string }) => {
+      if (path.startsWith("/sessions/tree")) return Promise.resolve({ trees: [manager, resumed] });
+      if (path === "/projects") return Promise.resolve({ projects });
+      if (path === "/projects/persona-core/manager/open" && opts?.method === "POST") {
+        return Promise.resolve({ direction_id: "c-core", machine_id: "devbox", session_id: "c-core", state: "running" });
+      }
+      return Promise.reject(new Error(`unexpected ${path}`));
+    });
+    localStorage.setItem("persona.liveSidebarGrouping", "status");
+    await renderSidebar();
+    await act(async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); });
+
+    const resumedLink = host!.querySelector<HTMLAnchorElement>('[data-live-tree-node="devbox/node-1"] a')!;
+    expect(resumedLink.getAttribute("href")).toContain("conv-2");
+
+    const projectRow = host!.querySelector<HTMLAnchorElement>('[data-live-tree-node="devbox/pn_core"] a')!;
+    expect(projectRow.getAttribute("href")).not.toContain("/s/");
+    await act(async () => projectRow.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 })));
+    await act(async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); });
+    expect(apiMock).toHaveBeenCalledWith("/projects/persona-core/manager/open", expect.objectContaining({ method: "POST" }));
+    expect(navigateMock).toHaveBeenLastCalledWith(expect.objectContaining({ name: "persona", sid: "c-core" }));
+    expect(apiMock.mock.calls.some(([path]) => String(path).includes("pn_core"))).toBe(false);
+  });
+
   it("renders a Pinned section in pin order without duplicating rows and offers Archived agents in the header list menu", async () => {
     mockStoreState.features = ["agent_session_archives"];
     mockStoreState.pins = { sessions: ["devbox/run-2", "devbox/run-1"], spaces: [] };
