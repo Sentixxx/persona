@@ -387,3 +387,161 @@ func TestOversizedSessionsFrameNamesRowsAndLargestRow(t *testing.T) {
 		t.Fatalf("a frame under the threshold warned: %q", buf.String())
 	}
 }
+
+func TestItemsToSubscribersDowngradesOversizedRewriteBroadcast(t *testing.T) {
+	// 200 items * 16 KiB ~= 3.2 MiB > wsRewriteBroadcastMaxBytes (2 MiB).
+	// A non-backlog from_seq=0 rewrite broadcast with a history token must be downgraded to
+	// a single lightweight history-reset frame so subsequent sessions updates are not blocked.
+	const secretBody = "SENSITIVE_REWRITE_TRANSCRIPT_DO_NOT_LOG"
+	payload := secretBody + strings.Repeat("x", 16<<10)
+	oversized := make([]proto.Item, 200)
+	for i := range oversized {
+		oversized[i] = proto.Item{
+			ID:   fmt.Sprintf("rw#%d", i+1),
+			Seq:  i + 1,
+			Role: "assistant",
+			Kind: proto.KindText,
+			Text: payload,
+		}
+	}
+
+	var logBuf bytes.Buffer
+	logger := log.New(&logBuf, "", 0)
+	cSub := &client{out: make(chan []byte, 32), subs: map[[2]string]bool{{"m1", "s1"}: true}}
+	h := &Hub{logger: logger, clients: map[*client]struct{}{cSub: {}}}
+
+	from, to := 0, len(oversized)
+	h.itemsToSubscribers("m1", "s1", oversized, itemSpan{History: "h-new", FromSeq: &from, ToSeq: &to}, true)
+	sessionsFrame := []byte(`{"type":"sessions","machine_id":"m1","sessions":[{"session_id":"s1","status":"done"}]}`)
+	if !cSub.queue(sessionsFrame) {
+		t.Fatal("failed to queue sessions status frame behind downgraded rewrite")
+	}
+
+	if got := len(cSub.out); got != 2 {
+		t.Fatalf("expected 2 queued frames (1 lightweight reset + 1 sessions), got %d", got)
+	}
+	resetRaw := <-cSub.out
+	if len(resetRaw) > 512 {
+		t.Fatalf("downgraded history-reset frame unexpectedly large: %d bytes", len(resetRaw))
+	}
+	reset := decodeItemsFrame(t, resetRaw)
+	if reset.Type != "items" || reset.MachineID != "m1" || reset.SessionID != "s1" ||
+		len(reset.Items) != 0 || reset.History != "h-new" ||
+		reset.FromSeq == nil || *reset.FromSeq != to ||
+		reset.ToSeq == nil || *reset.ToSeq != to ||
+		reset.MoreAfter || reset.Backlog || reset.HasMore != nil {
+		t.Fatalf("unexpected downgraded reset frame: %+v", reset)
+	}
+	nextRaw := <-cSub.out
+	if !bytes.Equal(nextRaw, sessionsFrame) {
+		t.Fatalf("expected sessions frame immediately behind reset, got %s", string(nextRaw))
+	}
+
+	logged := logBuf.String()
+	if !strings.Contains(logged, `warn: downgraded oversized rewrite items broadcast machine_id="m1" session_id="s1" items=200 to_seq=200`) {
+		t.Fatalf("expected metadata warning log, got %q", logged)
+	}
+	if strings.Contains(logged, secretBody) {
+		t.Fatalf("downgrade warning leaked transcript body: %q", logged)
+	}
+}
+
+func TestOversizedRewriteDowngradePreservesIncrementalSmallInitialAndBacklog(t *testing.T) {
+	payload := strings.Repeat("y", 16<<10)
+	oversized := make([]proto.Item, 200)
+	for i := range oversized {
+		oversized[i] = proto.Item{
+			ID:   fmt.Sprintf("it#%d", i+1),
+			Seq:  100 + i + 1,
+			Role: "assistant",
+			Kind: proto.KindText,
+			Text: payload,
+		}
+	}
+
+	// 1. Oversized incremental push (from_seq > 0) must still split and deliver every item.
+	fromInc, toInc := 100, 300
+	frames, downgraded, err := marshalItemsFramesWithLimits(itemsFrameOpts{
+		machineID: "m1",
+		sessionID: "s1",
+		items:     oversized,
+		span:      itemSpan{History: "h1", FromSeq: &fromInc, ToSeq: &toInc},
+	}, wsItemsFrameBudgetBytes, wsRewriteBroadcastMaxBytes, wsRewriteBroadcastMaxFrames)
+	if err != nil {
+		t.Fatalf("incremental marshal failed: %v", err)
+	}
+	if downgraded || len(frames) < 5 {
+		t.Fatalf("incremental push must split without downgrading: downgraded=%v frames=%d", downgraded, len(frames))
+	}
+	count := 0
+	for _, raw := range frames {
+		count += len(decodeItemsFrame(t, raw).Items)
+	}
+	if count != len(oversized) {
+		t.Fatalf("incremental push delivered %d items, want %d", count, len(oversized))
+	}
+
+	// 2. Small from_seq=0 initial push stays inline in a single frame.
+	small := []proto.Item{
+		{ID: "u1", Seq: 1, Role: "user", Kind: proto.KindText, Text: "Hello"},
+		{ID: "a1", Seq: 2, Role: "assistant", Kind: proto.KindText, Text: "Hi there"},
+	}
+	fromZero, toSmall := 0, 2
+	frames, downgraded, err = marshalItemsFramesWithLimits(itemsFrameOpts{
+		machineID: "m1",
+		sessionID: "s1",
+		items:     small,
+		span:      itemSpan{History: "h1", FromSeq: &fromZero, ToSeq: &toSmall},
+	}, wsItemsFrameBudgetBytes, wsRewriteBroadcastMaxBytes, wsRewriteBroadcastMaxFrames)
+	if err != nil || downgraded || len(frames) != 1 {
+		t.Fatalf("small initial push: err=%v downgraded=%v frames=%d", err, downgraded, len(frames))
+	}
+	if got := decodeItemsFrame(t, frames[0]); len(got.Items) != 2 || got.FromSeq == nil || *got.FromSeq != 0 {
+		t.Fatalf("small initial push altered: %+v", got)
+	}
+
+	// 3. Oversized backlog response (backlog=true) must never downgrade even with from_seq=0.
+	hasMore := true
+	frames, downgraded, err = marshalItemsFramesWithLimits(itemsFrameOpts{
+		machineID: "m1",
+		sessionID: "s1",
+		items:     oversized,
+		span:      itemSpan{History: "h1", FromSeq: &fromZero, ToSeq: &toInc},
+		backlog:   true,
+		hasMore:   &hasMore,
+	}, wsItemsFrameBudgetBytes, wsRewriteBroadcastMaxBytes, wsRewriteBroadcastMaxFrames)
+	if err != nil || downgraded || len(frames) < 5 {
+		t.Fatalf("backlog must split without downgrading: err=%v downgraded=%v frames=%d", err, downgraded, len(frames))
+	}
+
+	// 4. Oversized from_seq=0 push without a history token cannot trigger history-changed reload, so it must split normally.
+	frames, downgraded, err = marshalItemsFramesWithLimits(itemsFrameOpts{
+		machineID: "m1",
+		sessionID: "s1",
+		items:     oversized,
+		span:      itemSpan{FromSeq: &fromZero, ToSeq: &toInc},
+	}, wsItemsFrameBudgetBytes, wsRewriteBroadcastMaxBytes, wsRewriteBroadcastMaxFrames)
+	if err != nil || downgraded || len(frames) < 5 {
+		t.Fatalf("history-less push must not downgrade: err=%v downgraded=%v frames=%d", err, downgraded, len(frames))
+	}
+
+	// 5. Frame-count cap alone downgrades a from_seq=0 rewrite broadcast that splits into > maxRewriteFrames.
+	manySmall := make([]proto.Item, 10)
+	for i := range manySmall {
+		manySmall[i] = proto.Item{ID: fmt.Sprintf("f#%d", i+1), Seq: i + 1, Role: "assistant", Kind: proto.KindText, Text: strings.Repeat("z", 600)}
+	}
+	toMany := 10
+	frames, downgraded, err = marshalItemsFramesWithLimits(itemsFrameOpts{
+		machineID: "m1",
+		sessionID: "s1",
+		items:     manySmall,
+		span:      itemSpan{History: "h-cap", FromSeq: &fromZero, ToSeq: &toMany},
+	}, 1024, 1<<20, 4)
+	if err != nil || !downgraded || len(frames) != 1 {
+		t.Fatalf("frame-count cap should downgrade to 1 reset frame: err=%v downgraded=%v frames=%d", err, downgraded, len(frames))
+	}
+	f := decodeItemsFrame(t, frames[0])
+	if len(f.Items) != 0 || f.History != "h-cap" || f.FromSeq == nil || *f.FromSeq != 10 || f.ToSeq == nil || *f.ToSeq != 10 {
+		t.Fatalf("unexpected frame-cap reset frame: %+v", f)
+	}
+}

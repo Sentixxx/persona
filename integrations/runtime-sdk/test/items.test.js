@@ -345,3 +345,58 @@ test('page(turns) falls back to keeping the last 1 turn when every turn is syste
   assert.equal(oldest.has_more, false)
   assert.deepEqual(oldest.items.map((i) => i.seq), [1, 2])
 })
+
+test('page(turns) skips context-resource-wrapped and nested-context automated supervision, wake, and inbox turns', () => {
+  const mk = (seq, role, text, extra = {}) => ({ id: `${seq}#0`, seq, role, kind: 'text', text, ...extra })
+  const superviseBody = '📋 督办：你派出去的任务有 1 个要你处理\n（这是 Persona 的督办消息，不是用户发的。）\n<persona-supervision level="triage" />'
+  const wrappedSupervise = `Content of persona-context:///snapshot.txt:\n<persona-context>\nClock snapshot\n</persona-context>\n\n${superviseBody}`
+  const nestedCtxSupervise = `<persona-context kind="context" title="Memory">\nNotes mentioning <persona-context>inner</persona-context> tags\n</persona-context>\n\n${superviseBody}`
+  const orphanedLabelSupervise = `Content of persona-context:///snapshot.txt:\n${superviseBody}`
+  const wrappedWakeCrlf = 'Content of persona-context:///snapshot.txt:\r\n<persona-context>\r\nSnapshot\r\n</persona-context>\r\n\r\n<persona-wake>{"title":"Build check"}</persona-wake>\r\nVerify build.'
+  const wrappedInboxViewErr = 'Content of persona-context:///snapshot.txt:\n<persona-context>\nSnapshot\n</persona-context>\n<persona-view-errors>\nBad view\n</persona-view-errors>\n<persona-inbox>{"title":"Digest"}</persona-inbox>\nNew inbox event'
+  const wrappedLimitContinueCrlf = 'Content of persona-context:///snapshot.txt:\r\n<persona-context>\r\nSnapshot\r\n</persona-context>\r\n<persona-limit-continue />\r\nResume work.'
+  const wrappedSourceSupervision = 'Content of persona-context:///snapshot.txt:\n<persona-context>\nSnapshot\n</persona-context>\n<persona-context kind="message-source" title="">\n{"kind":"supervision"}\n</persona-context>\nReview pending work'
+
+  const all = [
+    mk(1, 'user', 'Question 1'),
+    mk(2, 'assistant', 'Answer 1'),
+    mk(3, 'user', 'Content of persona-context:///snapshot.txt:\n<persona-context>\nSnapshot\n</persona-context>\n\nQuestion 2'),
+    mk(4, 'assistant', 'Answer 2'),
+    mk(5, 'user', wrappedSupervise),
+    mk(6, 'assistant', 'Silent supervision 1'),
+    mk(7, 'user', nestedCtxSupervise),
+    mk(8, 'assistant', 'Silent supervision 2'),
+    mk(9, 'user', orphanedLabelSupervise),
+    mk(10, 'assistant', 'Silent supervision 3'),
+    mk(11, 'user', wrappedWakeCrlf),
+    mk(12, 'assistant', 'Wake reply'),
+    mk(13, 'user', wrappedInboxViewErr),
+    mk(14, 'assistant', 'Inbox reply'),
+    mk(15, 'user', wrappedLimitContinueCrlf),
+    mk(16, 'assistant', 'Continue reply'),
+    mk(17, 'user', wrappedSourceSupervision),
+    mk(18, 'assistant', 'Source supervision reply'),
+  ]
+
+  const p2 = page(all, { turns: 2 }, { history: 'h', toSeq: 18 })
+  assert.equal(p2.has_more, false)
+  assert.equal(p2.items[0].seq, 1)
+  assert.equal(p2.items.at(-1).seq, 18)
+
+  const p1 = page(all, { turns: 1 }, { history: 'h', toSeq: 18 })
+  assert.equal(p1.has_more, true)
+  assert.equal(p1.items[0].seq, 3)
+
+  // Real user messages, non-persona URI schemes, user prose before labels, and protected provenance still count as visible turns.
+  for (const visibleUser of [
+    mk(3, 'user', 'Content of persona-context:///snapshot.txt:\nPlease reply OK.'),
+    mk(3, 'user', `Example: Content of persona-context:///snapshot.txt:\n<persona-context>snap</persona-context>\n${superviseBody}`),
+    mk(3, 'user', `Content of file:///snapshot.txt:\n<persona-context>snap</persona-context>\n${superviseBody}`),
+    mk(3, 'user', `Content of persona-context:///snapshot.txt:\n<persona-context>snap</persona-context>\n<persona-context kind="message-source" title="">\n{"author":"user"}\n</persona-context>\n${superviseBody}`),
+    mk(3, 'user', wrappedSupervise, { client_msg_id: 'user-msg-1' }),
+  ]) {
+    const paged = page([mk(1, 'user', 'Earlier'), mk(2, 'assistant', 'Earlier reply'), visibleUser, mk(4, 'assistant', 'Reply')], { turns: 1 }, { history: 'h', toSeq: 4 })
+    assert.equal(paged.items[0].seq, 3)
+    assert.equal(paged.has_more, true)
+  }
+})

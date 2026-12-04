@@ -1598,3 +1598,107 @@ test('runtime session.image reads only referenced local images and bounds file a
   await assert.rejects(fetch(imageItems[0].id, { session_id: traversal }), { code: 'not_found' })
   await assert.rejects(node.peer.call('session.items', { session_id: traversal }), { code: 'not_found' })
 })
+
+test('long conversation export rewrite emits a lightweight history-reset span instead of replaying full history', { timeout: 25_000 }, async (t) => {
+  const { node, directory, update, chunk, promptCount } = await fixture(t, { exportPollMs: 40, watchPollMs: 40 }, { assistant: true })
+  const prior = []
+  for (let i = 0; i < 10; i++) {
+    prior.push(
+      { ...userStep(i * 2, `Historical prompt ${i + 1}`), created_at: `2026-01-01T00:00:${String(i * 2).padStart(2, '0')}Z` },
+      { ...replyStep(i * 2 + 1, `Historical reply ${i + 1}`), created_at: `2026-01-01T00:00:${String(i * 2 + 1).padStart(2, '0')}Z` },
+    )
+  }
+  transcripts(directory, prior, prior)
+  await until('seed history pushed or settled', async () => (await node.peer.call('session.items', { session_id: SESSION, turns: 1 })).to_seq === 20)
+  // Align watcher cursor after initial seed write.
+  await until('initial watched seq synced to 20', () => node.last('session.items')?.to_seq === 20)
+  const idle = await node.peer.call('session.items', { session_id: SESSION, turns: 2 })
+  assert.equal(idle.to_seq, 20)
+  const pushedBefore = node.all('session.items').length
+
+  await node.peer.call('session.send', { session_id: SESSION, text: 'Latest long-chat prompt.', assistant: true })
+  await promptCount(1)
+  await chunk('Latest long-chat reply.')
+  update({ end: true })
+  await until('settled synthetic reply pushed incrementally', () =>
+    node.all('session.items').slice(pushedBefore).some((b) => b.items.some((it) => it.text === 'Latest long-chat reply.')),
+  )
+  for (const batch of node.all('session.items').slice(pushedBefore)) {
+    assert.equal(batch.history, idle.history)
+    assert.ok(batch.from_seq >= 20, `expected incremental push from >=20, got ${batch.from_seq}`)
+  }
+
+  // Native export flushes all 22 steps (> REWRITE_INLINE_MAX_ITEMS): companion must emit a lightweight reset span, never from_seq: 0 with 22 items.
+  const flushed = [
+    ...prior,
+    { ...userStep(20, 'Latest long-chat prompt.'), created_at: '2026-01-01T00:01:00Z' },
+    { ...replyStep(21, 'Latest long-chat reply.'), created_at: '2026-01-01T00:01:01Z' },
+  ]
+  transcripts(directory, flushed, flushed)
+  await until('lightweight history-reset span emitted on native export', () => {
+    const latest = node.last('session.items')
+    return latest && latest.history !== idle.history && latest.to_seq === 22
+  })
+  const resetBatch = node.last('session.items')
+  assert.deepEqual(resetBatch.items, [], 'long-history rewrite must not replay unfolded history over WS')
+  assert.equal(resetBatch.from_seq, 22, 'lightweight history-reset span must anchor from_seq at to_seq')
+  assert.equal(resetBatch.to_seq, 22)
+
+  // Client reloads folded latest 2 turns via session.items and gets the canonical history & items.
+  const reloaded = await node.peer.call('session.items', { session_id: SESSION, turns: 2 })
+  assert.equal(reloaded.history, resetBatch.history)
+  assert.equal(reloaded.has_more, true)
+  assert.deepEqual(
+    reloaded.items.filter((it) => it.kind === 'text').map((it) => it.text),
+    ['Historical prompt 10', 'Historical reply 10', 'Latest long-chat prompt.', 'Latest long-chat reply.'],
+  )
+  assert.equal(reloaded.items.at(-1).kind, 'turn_duration')
+
+  // Subsequent incremental step continues normally under the new history.
+  const nextExport = [
+    ...flushed,
+    { ...userStep(22, 'Follow-up after reset.'), created_at: '2026-01-01T00:01:05Z' },
+  ]
+  transcripts(directory, nextExport, nextExport)
+  await until('incremental append after lightweight reset', () => node.last('session.items')?.to_seq === 23)
+  const incBatch = node.last('session.items')
+  assert.equal(incBatch.history, resetBatch.history)
+  assert.equal(incBatch.from_seq, 22)
+  assert.equal(incBatch.to_seq, 23)
+  assert.deepEqual(incBatch.items.map((it) => it.text), ['Follow-up after reset.'])
+})
+
+test('short conversation rewrite exceeding byte cap emits a lightweight history-reset span', { timeout: 25_000 }, async (t) => {
+  const { node, directory, update, chunk, promptCount } = await fixture(t, { exportPollMs: 40, watchPollMs: 40 }, { assistant: true })
+  const bigReply = 'R'.repeat(20 * 1024)
+  const prior = [
+    { ...userStep(0, 'First prompt'), created_at: '2026-01-01T00:00:00Z' },
+    { ...replyStep(1, bigReply), created_at: '2026-01-01T00:00:01Z' },
+    { ...userStep(2, 'Second prompt'), created_at: '2026-01-01T00:00:02Z' },
+    { ...replyStep(3, bigReply), created_at: '2026-01-01T00:00:03Z' },
+  ]
+  transcripts(directory, prior, prior)
+  await until('seed large short history synced', () => node.last('session.items')?.to_seq === 4)
+  const idle = await node.peer.call('session.items', { session_id: SESSION })
+
+  await node.peer.call('session.send', { session_id: SESSION, text: 'Third prompt', assistant: true })
+  await promptCount(1)
+  await chunk('Third reply')
+  update({ end: true })
+  await until('third reply settled', () => node.last('session.items')?.items.some((it) => it.text === 'Third reply'))
+
+  const flushed = [
+    ...prior,
+    { ...userStep(4, 'Third prompt'), created_at: '2026-01-01T00:00:04Z' },
+    { ...replyStep(5, 'Third reply'), created_at: '2026-01-01T00:00:05Z' },
+  ]
+  transcripts(directory, flushed, flushed)
+  await until('oversized-bytes short rewrite emits lightweight reset', () => {
+    const latest = node.last('session.items')
+    return latest && latest.history !== idle.history && latest.to_seq === 6
+  })
+  const resetBatch = node.last('session.items')
+  assert.deepEqual(resetBatch.items, [])
+  assert.equal(resetBatch.from_seq, 6)
+  assert.equal(resetBatch.to_seq, 6)
+})

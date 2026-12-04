@@ -1778,3 +1778,24 @@ test('append reports whether items were accepted and unwatched append does not p
   await n.peer.call('session.unwatch', { session_id: 's1' })
   assert.equal(rt.append('s1', { items: [{ id: 'i7', seq: 7 }], fromSeq: 6, toSeq: 7, history: 'h1' }), false)
 })
+
+test('append with reset: true emits a lightweight history-reset span without leaking reset on the wire', async (t) => {
+  const n = await startFakeNode(t)
+  const rt = createRuntime(minimal({
+    cursor: async () => ({ seq: 20, history: 'h2' }),
+  }), { runtime: 'toy', socketPath: n.path, retryMs: 20, refreshMs: 0 })
+  t.after(() => rt.stop())
+  rt.start()
+  await n.ready
+
+  await n.peer.call('session.watch', { session_id: 's1', since_seq: 0 })
+  assert.equal(rt.append('s1', { items: [], fromSeq: 20, toSeq: 20, history: 'h2', reset: true }), true)
+  await until('lightweight history reset delivered', () => n.all('session.items').length === 1)
+  assert.deepEqual(n.all('session.items')[0], {
+    session_id: 's1',
+    items: [],
+    from_seq: 20,
+    to_seq: 20,
+    history: 'h2',
+  })
+})

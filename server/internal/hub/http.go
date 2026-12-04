@@ -1976,14 +1976,23 @@ func (h *Hub) itemsToSubscribers(machineID, sessionID string, items []proto.Item
 	if items == nil {
 		items = []proto.Item{}
 	}
+	loggedDowngrade := false
 	buildFrames := func(items []proto.Item) [][]byte {
-		frames, _ := marshalItemsFrames(itemsFrameOpts{
+		frames, downgraded, _ := marshalItemsFramesWithLimits(itemsFrameOpts{
 			machineID: machineID,
 			sessionID: sessionID,
 			items:     items,
 			span:      span,
 			moreAfter: moreAfter,
-		})
+		}, wsItemsFrameBudgetBytes, wsRewriteBroadcastMaxBytes, wsRewriteBroadcastMaxFrames)
+		if downgraded && !loggedDowngrade && h.logger != nil {
+			loggedDowngrade = true
+			to := 0
+			if span.ToSeq != nil {
+				to = *span.ToSeq
+			}
+			h.logf("warn: downgraded oversized rewrite items broadcast machine_id=%q session_id=%q items=%d to_seq=%d", machineID, sessionID, len(items), to)
+		}
 		return frames
 	}
 	// One message per language and image mode: the node's Chinese lines read in each connection's (transcript_text.go).
