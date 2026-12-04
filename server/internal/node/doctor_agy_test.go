@@ -19,9 +19,58 @@ import (
 
 func TestDoctorLegacyAgyLaunchAgents(t *testing.T) {
 	dir := t.TempDir()
-	want := []string{"com.persona.antigravity.plist", "io.persona.antigravity-companion-old.plist", "io.persona.antigravity-companion.plist"}
-	for _, name := range append(slices.Clone(want), "com.persona.node.plist", "com.persona.antigravity.plist.disabled", "other.antigravity.plist") {
+	customDesktopPlist := `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.example.custom-desktop-label</string>
+  <key>ProgramArguments</key><array>
+    <string>/opt/homebrew/bin/node</string>
+    <string>/Users/example/.persona/runtime-packages/persona-antigravity-runtime/abc/antigravity/desktop.mjs</string>
+  </array>
+</dict></plist>`
+	customCompanionPlist := `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>Label</key><string>org.example.agy-desktop</string>
+  <key>ProgramArguments</key><array>
+    <string>/usr/local/bin/node</string>
+    <string>/Users/example/bin/desktop-companion.mjs</string>
+  </array>
+</dict></plist>`
+	unrelatedEnvPlist := `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.example.unrelated</string>
+  <key>ProgramArguments</key><array>
+    <string>/Users/example/.persona/bin/personad</string>
+    <string>node</string>
+  </array>
+  <key>EnvironmentVariables</key><dict>
+    <key>NOTE</key><string>antigravity/desktop.mjs</string>
+  </dict>
+</dict></plist>`
+	want := []string{
+		"com.example.custom-desktop.plist",
+		"com.persona.antigravity.plist",
+		"io.persona.antigravity-companion-old.plist",
+		"io.persona.antigravity-companion.plist",
+		"org.example.desktop-companion.plist",
+	}
+	for _, name := range []string{
+		"com.persona.antigravity.plist",
+		"io.persona.antigravity-companion-old.plist",
+		"io.persona.antigravity-companion.plist",
+		"com.persona.node.plist",
+		"com.persona.antigravity.plist.disabled",
+		"other.antigravity.plist",
+	} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte("legacy agent"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, body := range map[string]string{
+		"com.example.custom-desktop.plist":    customDesktopPlist,
+		"org.example.desktop-companion.plist": customCompanionPlist,
+		"com.example.unrelated.plist":         unrelatedEnvPlist,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -41,6 +90,42 @@ func TestDoctorLegacyAgyLaunchAgents(t *testing.T) {
 		if _, ok := checkLegacyAgyLaunchAgents(DoctorOptions{LegacyAgyLaunchAgentsDir: dir}); ok {
 			t.Fatalf("empty or missing directory %q included a check", dir)
 		}
+	}
+}
+
+func TestDoctorFixCustomAgyDesktopLaunchAgentUsesPlistLabel(t *testing.T) {
+	e := newDoctorEnv(t)
+	e.healthy(t)
+	dir := t.TempDir()
+	body := `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.example.custom-label</string>
+  <key>ProgramArguments</key><array>
+    <string>/opt/homebrew/bin/node</string>
+    <string>/Users/example/antigravity/desktop.mjs</string>
+  </array>
+</dict></plist>`
+	name := "com.example.custom-file.plist"
+	if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e.opts.LegacyAgyLaunchAgentsDir = dir
+	e.opts.LaunchdTarget = "gui/123/com.persona.node"
+	e.opts.Fix = true
+	var calls [][]string
+	e.opts.Launchctl = func(_ context.Context, args ...string) (string, error) {
+		calls = append(calls, args)
+		return "", errors.New("not loaded")
+	}
+	rep := RunDoctor(t.Context(), e.opts)
+	if !slices.Contains(rep.Fixed, legacyAgyLaunchAgentCheck) {
+		t.Fatalf("fixed = %v, want %s", rep.Fixed, legacyAgyLaunchAgentCheck)
+	}
+	if len(calls) != 1 || !slices.Equal(calls[0], []string{"bootout", "gui/123/com.example.custom-label"}) {
+		t.Fatalf("launchctl calls = %v, want bootout gui/123/com.example.custom-label", calls)
+	}
+	if _, err := os.Stat(filepath.Join(dir, name+".disabled")); err != nil {
+		t.Fatalf("expected disabled custom plist: %v", err)
 	}
 }
 

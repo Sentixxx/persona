@@ -365,23 +365,25 @@ function settledAsyncTranscript(target, info, fileMeta, receiptVersion) {
   };
 }
 
-function transcriptStateFromEvidence({ last, empty }, summary) {
+function transcriptStateFromEvidence({ last, empty }, summary, opts) {
   if (summary?.killed) return { status: "idle" };
   if (nativeWorking(summary)) return { status: "working" };
+  const quietIdle = opts?.quietUnspecified === true && !!summary &&
+    (summary.status == null || summary.status === "" || summary.status === "CASCADE_RUN_STATUS_UNSPECIFIED");
   if (!last) {
-    return empty && summary?.status === "CASCADE_RUN_STATUS_IDLE" && summary.step_count === 0
+    return empty && (summary?.status === "CASCADE_RUN_STATUS_IDLE" || quietIdle) && summary.step_count === 0
       ? { status: "idle" } : { status: "unknown", reason: "no_relevant_step" };
   }
   if (last.failed) return { status: "idle" };
   if (!summary) return { status: "unknown", reason: "no_summary" };
-  if (summary.status !== "CASCADE_RUN_STATUS_IDLE") return { status: "unknown", reason: "summary_not_idle" };
+  if (summary.status !== "CASCADE_RUN_STATUS_IDLE" && !quietIdle) return { status: "unknown", reason: "summary_not_idle" };
   if (!Number.isInteger(last.index)) return { status: "unknown", reason: "no_step_index" };
   if (!(summary.step_count > last.index)) return { status: "unknown", reason: "summary_behind" };
   return { status: last.completed ? "done" : "idle" };
 }
 
-function transcriptState(steps, summary) {
-  return transcriptStateFromEvidence(transcriptStateEvidence(steps), summary);
+function transcriptState(steps, summary, opts) {
+  return transcriptStateFromEvidence(transcriptStateEvidence(steps), summary, opts);
 }
 function workspacePathOf(summary,fallbackCwd="",skip=null){if(Array.isArray(summary?.WorkspaceURIs)&&summary.WorkspaceURIs.length>0)for(const raw of summary.WorkspaceURIs){if(typeof raw!="string")continue;const u=raw.trim();if(!u||u.includes("\0"))continue;let p=u;if(/^file:\/\//i.test(u))try{const parsed=new URL(u);if(parsed.hostname&&parsed.hostname.toLowerCase()!=="localhost"||parsed.pathname.startsWith("//")||(p=decodeURIComponent(parsed.pathname),p.startsWith("//")||p.includes("\0")))continue;/^\/[A-Za-z]:\//.test(p)&&(p=p.slice(1))}catch{continue}if(p&&!p.includes("\0")&&!(skip&&skip(p)))return p}return fallbackCwd}function personaModeToAgy(mode){switch(mode){case"plan":return"plan";case"acceptEdits":return"accept-edits";case"auto":return"auto";case"bypassPermissions":return"accept-edits";default:return"default"}}function agyModeToPersona(mode){switch(mode){case"auto":return"auto";case"plan":return"plan";case"accept-edits":return"acceptEdits";default:return"default"}}const AGY_CONTEXT_LABEL=/Content of persona-context:\/\/[^\s<>]+:\r?\n/g,AGY_CONTEXT_OPEN=CONTEXT_OPEN_RE,AGY_CONTEXT_TAG=CONTEXT_TAG_RE,AGY_TRAILING_VIEW_ERRORS=/(?:^|\n)<persona-view-errors\b[^>]*>[\s\S]*?<\/persona-view-errors>\s*$/i;function agyHasUserParagraph(text){let blank=!1;for(const line of text.split(`
 `).slice(1)){const trimmed=line.trim();if(!trimmed){blank=!0;continue}if(blank&&!trimmed.startsWith("<"))return!0;blank=!1}return!1}function agyResourceEnd(text,open,allowUserBoundary){let depth=0,firstNested=-1,m;for(AGY_CONTEXT_TAG.lastIndex=open;m=AGY_CONTEXT_TAG.exec(text);){const raw=m[0].trim();if(raw.startsWith("</")){if(--depth<0)return-1;if(depth===1&&firstNested<0&&(firstNested=AGY_CONTEXT_TAG.lastIndex),depth===0)return allowUserBoundary&&firstNested>=0&&agyHasUserParagraph(text.slice(firstNested,AGY_CONTEXT_TAG.lastIndex))?firstNested:AGY_CONTEXT_TAG.lastIndex}else raw.endsWith("/>")||depth++}return-1}function agyStripContextResources(text){for(let start=0;start<text.length;){AGY_CONTEXT_LABEL.lastIndex=start;const label=AGY_CONTEXT_LABEL.exec(text);if(!label)break;const at=label.index;if(at>0&&text[at-1]!==`
