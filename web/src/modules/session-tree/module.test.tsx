@@ -1,8 +1,12 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from "vitest";
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { SessionTreeWorkspace } from "./SessionTreeWorkspace";
 
 const { apiMock } = vi.hoisted(() => ({ apiMock: vi.fn() }));
-vi.mock("../../lib/api", () => ({
+vi.mock("../../lib/api", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../lib/api")>(),
   api: (...args: unknown[]) => apiMock(...args),
 }));
 
@@ -13,6 +17,7 @@ import {
   encodeNodeSegment,
   formatWorkLocationLabel,
   kanbanColumnOf,
+  isTerminalState,
   nodeMachineDirs,
   nodeMachines,
   preflightSpawnGate,
@@ -21,6 +26,7 @@ import {
   loadSessionTreeSpawn,
   saveSessionTreeSpawn,
   sessionTreeRuntimeID,
+  type AssistantSessionAdapter,
   type SessionTreeSpawnRequest,
   type SessionDirectory,
   type SessionTreeView,
@@ -89,6 +95,54 @@ const SAMPLE_TREE: SessionTreeView = {
 };
 
 describe("session-tree module", () => {
+  it("offers only explicit reopen to Waiting for terminal board cards", async () => {
+    const tree: SessionTreeView = {
+      ...SAMPLE_TREE,
+      children: (["completed", "failed", "error", "canceled"] as const).map((state) => ({
+        node: { ...SAMPLE_TREE.children![0].node, session_id: state, title: state, state, updated_at: "2026-12-04T07:00:00Z" },
+        rollup: { total: 1 },
+        projection: { own_status: "offline", status: "offline", bucket: "history", kanban_column: "done", sort_rank: 0 },
+      })),
+    };
+    const updateState = vi.fn().mockResolvedValue(tree.children![0].node);
+    const adapter: AssistantSessionAdapter = {
+      ...createHubSessionTreeAdapter(),
+      listProjectedTrees: async () => ({ trees: [tree] }),
+      listPools: async () => [],
+      updateState,
+    };
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    try {
+      await act(async () => { root.render(<SessionTreeWorkspace path={[encodeNodeSegment(tree.node)]} onToggleSidebar={() => {}} adapter={adapter} />); });
+      const reopenButtons = [...host.querySelectorAll("button")].filter((button) => button.textContent === "重新打开");
+      expect(reopenButtons).toHaveLength(4);
+      await act(async () => { reopenButtons[0].click(); });
+      expect(updateState).toHaveBeenCalledWith(expect.objectContaining({
+        session_id: "completed", state: "waiting", reopen: true, expected_updated_at: "2026-12-04T07:00:00Z",
+      }));
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  });
+
+  it("keeps every terminal state in Done and sends explicit versioned reopen", async () => {
+    for (const state of ["completed", "failed", "error", "canceled"] as const) {
+      expect(isTerminalState(state)).toBe(true);
+      expect(columnForState(state)).toBe("done");
+    }
+    apiMock.mockReset();
+    apiMock.mockResolvedValueOnce({ node: { ...SAMPLE_TREE.node, state: "waiting" } });
+    const request = {
+      machine_id: "machine", session_id: "worker", state: "waiting" as const,
+      reopen: true, expected_updated_at: "2026-12-04T07:00:00Z",
+    };
+    await createHubSessionTreeAdapter().updateState(request);
+    expect(apiMock).toHaveBeenCalledWith("/sessions/tree/state", { method: "POST", json: request });
+  });
+
   it("registers as a zero-core-edit Persona module with route and chat.bar slot, outside primary sidebar nav", () => {
     expect(sessionTree.id).toBe("session-tree");
     expect(sessionTree.routes?.[0]?.base).toBe("session-tree");

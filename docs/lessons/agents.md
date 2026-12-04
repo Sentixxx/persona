@@ -1,5 +1,12 @@
 # Lessons: Claude Code, Codex, and herdr
 
+## Durable session state takes precedence over live telemetry
+
+A completed or canceled session can still have a stale live-process entry. Classify its durable terminal state before
+live telemetry, and reopen it explicitly into Waiting. Reopening does not prove a process or turn is running. Likewise,
+resuming a hibernated process without a new prompt preserves Waiting, Needs you and In review. Apply the same transition
+validation to user updates and runtime patches, including the durable main coordinator's protection from terminal states.
+
 ## Unavailable history is not a stopped turn (#19096)
 
 A bounded history scan can retain a session as Unknown with no read capability. Do not decorate that placeholder

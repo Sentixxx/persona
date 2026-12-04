@@ -1066,10 +1066,14 @@ func (s *Service) resumeSessionTreeOnOlderNode(ctx context.Context, n proto.Sess
 	if handle == "" {
 		return proto.SessionTreeNode{}, sessiontree.ErrInvalidState
 	}
-	no, zero, state := false, time.Time{}, proto.SessionTreeStateActive
+	no, zero := false, time.Time{}
+	state, err := sessiontree.ResumeState(n, false)
+	if err != nil {
+		return proto.SessionTreeNode{}, err
+	}
 	updated, err := st.SessionTreePatchRuntime(ctx, proto.SessionTreeRuntimePatch{
 		Machine: n.MachineID, Session: n.SessionID, Hibernated: &no, Hibernating: &no, HibernatedAt: &zero,
-		ResumeHandle: &handle, State: &state,
+		ResumeHandle: &handle, State: &state, StateEvent: string(proto.EventResume),
 	}, n.UpdatedAt)
 	if err == nil {
 		s.syncSessionTreeFoldLink(updated)
@@ -1145,7 +1149,7 @@ func (s *Service) sessionTreeTurnSettled(ctx context.Context, machine, sid strin
 		var notifiedPtr *bool
 		var events []proto.SessionTreeEvent
 		if sessiontree.IsProjectSessionID(node.SessionID) && st.Terminal() {
-			st = proto.SessionTreeStateActive
+			st = proto.SessionTreeStateNeedsYou
 		}
 		if dec.EmitParentEvent {
 			t := true
@@ -1159,7 +1163,7 @@ func (s *Service) sessionTreeTurnSettled(ctx context.Context, machine, sid strin
 		}
 		s.sessionTreeRT.lifecycle.Lock()
 		updated, perr := s.sessionTreeStore().SessionTreePatchRuntime(ctx, proto.SessionTreeRuntimePatch{
-			Machine: node.MachineID, Session: node.SessionID, State: &st,
+			Machine: node.MachineID, Session: node.SessionID, State: &st, StateEvent: string(proto.EventTurnErrored),
 			RetryCount: &rc, RetryAfter: &ra, RetryAnchor: &anc, LastError: &lastErr, LastErrorKind: &lastKind, FinalFailureNotified: notifiedPtr,
 		}, node.UpdatedAt, events...)
 		s.sessionTreeRT.lifecycle.Unlock()
@@ -1201,15 +1205,18 @@ func (s *Service) sessionTreeTurnSettled(ctx context.Context, machine, sid strin
 			if diff.Dirty {
 				inRev := proto.SessionTreeStateInReview
 				patch.State = &inRev
+				patch.StateEvent = string(proto.EventTurnSettled)
 			} else if node.State == proto.SessionTreeStateRetrying {
 				active := proto.SessionTreeStateActive
 				patch.State = &active
+				patch.StateEvent = string(proto.EventTurnSettled)
 			}
 			changed = true
 		}
 	} else if node.State == proto.SessionTreeStateRetrying {
 		active := proto.SessionTreeStateActive
 		patch.State = &active
+		patch.StateEvent = string(proto.EventTurnSettled)
 		changed = true
 	}
 
@@ -1309,13 +1316,17 @@ func (s *Service) dispatchSessionTreeRetry(ctx context.Context, n proto.SessionT
 			}
 		}
 	}
-	patch := proto.SessionTreeRuntimePatch{Machine: n.MachineID, Session: n.SessionID, State: &next, RetryAfter: deferUntil}
+	patch := proto.SessionTreeRuntimePatch{
+		Machine: n.MachineID, Session: n.SessionID, State: &next,
+		StateEvent: string(proto.EventTurnStarted), RetryAfter: deferUntil,
+	}
 	var events []proto.SessionTreeEvent
 	if failure != "" {
 		next = proto.SessionTreeStateError
 		if sessiontree.IsProjectSessionID(n.SessionID) {
-			next = proto.SessionTreeStateActive
+			next = proto.SessionTreeStateNeedsYou
 		}
+		patch.StateEvent = string(proto.EventTurnErrored)
 		patch.LastError = &failure
 		yes := true
 		patch.FinalFailureNotified = &yes

@@ -504,7 +504,11 @@ function SessionCard({ view, todo, onDrillDown, onMoveState }: SessionCardProps)
       >
         <span className="truncate font-mono text-ink-3">{n.machine_id}</span>
         <div className="flex items-center gap-1">
-          {col === "in_review" ? (
+          {isTerminalState(n.state) ? (
+            <Button tone="secondary" size="sm" onClick={() => onMoveState(n, "waiting")}>
+              {t("session-tree.action_reopen")}
+            </Button>
+          ) : col === "in_review" ? (
             <Button
               tone="primary"
               size="sm"
@@ -521,11 +525,7 @@ function SessionCard({ view, todo, onDrillDown, onMoveState }: SessionCardProps)
             <Button tone="secondary" size="sm" onClick={() => onMoveState(n, "active")}>
               {t("session-tree.action_resume")}
             </Button>
-          ) : (
-            <Button tone="secondary" size="sm" onClick={() => onMoveState(n, "active")}>
-              {t("session-tree.action_reopen")}
-            </Button>
-          )}
+          ) : null}
         </div>
       </div>
     </div>
@@ -950,6 +950,8 @@ export function SessionTreeWorkspace({
         machine_id: node.machine_id,
         session_id: node.session_id,
         state,
+        reopen: isTerminalState(node.state) && state === "waiting" ? true : undefined,
+        expected_updated_at: node.updated_at,
         dirty,
         artifact_summary: summary,
       });

@@ -413,37 +413,45 @@ func (d *DB) SessionTreeListByTodo(ctx context.Context, todoID string) ([]proto.
 	return out, rows.Err()
 }
 
-// SessionTreeUpdateState updates a node's state, workspace dirty flag, and optional artifact summary.
+// SessionTreeUpdateState updates a node's state, workspace dirty flag, and optional artifact summary
+// through the authoritative SessionTree state machine with optimistic-lock protection.
 func (d *DB) SessionTreeUpdateState(ctx context.Context, req proto.SessionTreeStateRequest) (proto.SessionTreeNode, error) {
 	mid := strings.TrimSpace(req.MachineID)
 	sid := strings.TrimSpace(req.SessionID)
 	if mid == "" || sid == "" {
 		return proto.SessionTreeNode{}, fmt.Errorf("%w: machine_id and session_id are required", sessiontree.ErrInvalidRef)
 	}
-	if !req.State.Valid() {
-		return proto.SessionTreeNode{}, fmt.Errorf("%w: %q", sessiontree.ErrInvalidState, req.State)
+	target := req.State
+	if req.Reopen && target == "" {
+		target = proto.SessionTreeStateWaiting
+	}
+	if !target.Valid() {
+		return proto.SessionTreeNode{}, fmt.Errorf("%w: %q", sessiontree.ErrInvalidState, target)
+	}
+	event := proto.EventUserTransition
+	if req.Reopen {
+		event = proto.EventReopen
+	} else if target == proto.SessionTreeStateCanceled {
+		event = proto.EventCancel
 	}
 	var out proto.SessionTreeNode
 	err := pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
-		cur, ok, err := scanSessionTreeNode(tx.QueryRow(ctx,
-			`SELECT `+sessionTreeCols+` FROM session_tree_nodes WHERE machine_id=$1 AND session_id=$2`, mid, sid))
+		cur, err := lockSessionTreeNode(ctx, tx, mid, sid)
 		if err != nil {
 			return err
 		}
-		if !ok {
-			return fmt.Errorf("%w: %s/%s", sessiontree.ErrNodeNotFound, mid, sid)
-		}
-		if err := lockSessionTreeRoot(ctx, tx, cur.RootMachineID, cur.RootSessionID); err != nil {
-			return err
-		}
-		if req.State.Terminal() {
-			var main bool
-			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM session_tree_project_root WHERE node_machine=$1 AND node_session=$2)`, mid, sid).Scan(&main); err != nil {
+		if req.ExpectedUpdatedAt != nil && !req.ExpectedUpdatedAt.IsZero() {
+			if err := sessiontree.CheckRuntimeVersion(cur, *req.ExpectedUpdatedAt); err != nil {
 				return err
 			}
-			if main || sessiontree.IsProjectSessionID(sid) {
-				return sessiontree.ErrInvalidState
-			}
+		}
+		var main bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM session_tree_project_root WHERE node_machine=$1 AND node_session=$2)`, mid, sid).Scan(&main); err != nil {
+			return err
+		}
+		nextState, err := sessiontree.TransitionStateWithOptions(cur, event, target, main)
+		if err != nil {
+			return err
 		}
 		dirty := cur.Workspace.Dirty
 		if req.Dirty != nil {
@@ -453,12 +461,15 @@ func (d *DB) SessionTreeUpdateState(ctx context.Context, req proto.SessionTreeSt
 		if req.ArtifactSummary != nil {
 			summary = strings.TrimSpace(*req.ArtifactSummary)
 		}
-		updated, _, err := scanSessionTreeNode(tx.QueryRow(ctx, `UPDATE session_tree_nodes
-			SET state=$3, workspace_dirty=$4, artifact_summary=$5, updated_at=now()
-			WHERE machine_id=$1 AND session_id=$2 RETURNING `+sessionTreeCols,
-			mid, sid, string(req.State), dirty, summary))
+		updated, ok, err := scanSessionTreeNode(tx.QueryRow(ctx, `UPDATE session_tree_nodes
+			SET state=$3, workspace_dirty=$4, artifact_summary=$5, updated_at=clock_timestamp()
+			WHERE machine_id=$1 AND session_id=$2 AND updated_at=$6 RETURNING `+sessionTreeCols,
+			mid, sid, string(nextState), dirty, summary, cur.UpdatedAt))
 		if err != nil {
 			return err
+		}
+		if !ok {
+			return fmt.Errorf("%w: session tree node changed", sessiontree.ErrInvalidState)
 		}
 		out = updated
 		return nil
@@ -801,7 +812,11 @@ func (d *DB) SessionTreePatchRuntime(ctx context.Context, patch proto.SessionTre
 		if err := sessiontree.CheckRuntimeVersion(cur, expected); err != nil {
 			return err
 		}
-		next, err := sessiontree.ApplyRuntimePatch(cur, patch, time.Now().UTC())
+		var main bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM session_tree_project_root WHERE node_machine=$1 AND node_session=$2)`, mid, sid).Scan(&main); err != nil {
+			return err
+		}
+		next, err := sessiontree.ApplyRuntimePatchWithOptions(cur, patch, time.Now().UTC(), main)
 		if err != nil {
 			return err
 		}

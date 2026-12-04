@@ -155,6 +155,8 @@ export interface SessionTreeStateRequest {
   machine_id: string;
   session_id: string;
   state: SessionTreeState;
+  reopen?: boolean;
+  expected_updated_at?: string;
   dirty?: boolean;
   artifact_summary?: string;
 }
@@ -267,7 +269,7 @@ export const KANBAN_COLUMNS: readonly KanbanColumnSpec[] = [
   { id: "active", labelKey: "session-tree.column_active", targetState: "active", states: ["active"] },
   { id: "waiting", labelKey: "session-tree.column_waiting", targetState: "waiting", states: ["waiting"] },
   { id: "in_review", labelKey: "session-tree.column_in_review", targetState: "in_review", states: ["in_review", "needs_you"] },
-  { id: "done", labelKey: "session-tree.column_done", targetState: "completed", states: ["completed", "failed", "canceled"] },
+  { id: "done", labelKey: "session-tree.column_done", targetState: "completed", states: ["completed", "failed", "error", "canceled"] },
 ];
 
 export function columnForState(state: SessionTreeState): KanbanColumnId {
@@ -278,7 +280,7 @@ export function columnForState(state: SessionTreeState): KanbanColumnId {
 }
 
 export function isTerminalState(state: SessionTreeState): boolean {
-  return state === "completed" || state === "failed" || state === "canceled";
+  return state === "completed" || state === "failed" || state === "error" || state === "canceled";
 }
 
 export function flattenTree(view: SessionTreeView): SessionTreeNode[] {

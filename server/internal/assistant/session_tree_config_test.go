@@ -252,7 +252,7 @@ func TestSessionTreeTodoBidirectionalBinding(t *testing.T) {
 		t.Fatalf("expected bound todo to be marked done when issue completed")
 	}
 
-	// 5. Reopening the Todo via PATCH /api/v1/todos/{id} reopens the bound Issue back to active.
+	// 5. Reopening the Todo via PATCH /api/v1/todos/{id} reopens the bound Issue to waiting without starting a turn.
 	rec = doJSON(http.MethodPatch, "/api/v1/todos/"+todoID, map[string]any{"done": false})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("reopen todo: got %d: %s", rec.Code, rec.Body.String())
@@ -261,8 +261,8 @@ func TestSessionTreeTodoBidirectionalBinding(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get issue after todo reopen: %v", err)
 	}
-	if view.Node.State != proto.SessionTreeStateActive {
-		t.Fatalf("expected issue to reopen to active, got %q", view.Node.State)
+	if view.Node.State != proto.SessionTreeStateWaiting {
+		t.Fatalf("expected issue to reopen to waiting, got %q", view.Node.State)
 	}
 
 	// 6. Completing the Todo via PATCH /api/v1/todos/{id} completes the bound Issue.

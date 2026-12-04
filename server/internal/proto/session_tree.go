@@ -508,11 +508,13 @@ type SessionTreeReparentRequest struct {
 
 // SessionTreeStateRequest updates a node's lifecycle state, worktree dirty flag, and artifact summary.
 type SessionTreeStateRequest struct {
-	MachineID       string           `json:"machine_id"`
-	SessionID       string           `json:"session_id"`
-	State           SessionTreeState `json:"state"`
-	Dirty           *bool            `json:"dirty,omitempty"`
-	ArtifactSummary *string          `json:"artifact_summary,omitempty"`
+	MachineID         string           `json:"machine_id"`
+	SessionID         string           `json:"session_id"`
+	State             SessionTreeState `json:"state"`
+	Reopen            bool             `json:"reopen,omitempty"`
+	ExpectedUpdatedAt *time.Time       `json:"expected_updated_at,omitempty"`
+	Dirty             *bool            `json:"dirty,omitempty"`
+	ArtifactSummary   *string          `json:"artifact_summary,omitempty"`
 }
 
 // SessionTreeCancelRequest cancels a node and all non-terminal descendants without deleting uncommitted worktrees.
@@ -655,6 +657,7 @@ type SessionTreeRuntimePatch struct {
 	Session              string             `json:"session_id"`
 	ExpectedParent       EntityRef          `json:"expected_parent,omitempty"`
 	State                *SessionTreeState  `json:"state,omitempty"`
+	StateEvent           string             `json:"state_event,omitempty"`
 	Dirty                *bool              `json:"dirty,omitempty"`
 	ArtifactSummary      *string            `json:"artifact_summary,omitempty"`
 	Hibernated           *bool              `json:"hibernated,omitempty"`
@@ -692,3 +695,29 @@ type SessionTreeHandoverRequest struct {
 // by the Core Session reference policy.
 type SessionReferenceAction uint8
 type SessionReferenceDecision uint8
+
+// SessionTreeStateEvent identifies the lifecycle trigger requesting a SessionTreeState transition.
+type SessionTreeStateEvent string
+
+const (
+	EventTurnStarted       SessionTreeStateEvent = "turn_started"
+	EventTurnSettled       SessionTreeStateEvent = "turn_settled"
+	EventTurnErrored       SessionTreeStateEvent = "turn_errored"
+	EventLiveStatusChanged SessionTreeStateEvent = "live_status_changed"
+	EventReport            SessionTreeStateEvent = "report"
+	EventHibernate         SessionTreeStateEvent = "hibernate"
+	EventResume            SessionTreeStateEvent = "resume"
+	EventUserTransition    SessionTreeStateEvent = "user_transition"
+	EventReopen            SessionTreeStateEvent = "reopen"
+	EventCancel            SessionTreeStateEvent = "cancel"
+)
+
+// Valid reports whether e is a recognized session tree state event.
+func (e SessionTreeStateEvent) Valid() bool {
+	switch e {
+	case EventTurnStarted, EventTurnSettled, EventTurnErrored, EventLiveStatusChanged,
+		EventReport, EventHibernate, EventResume, EventUserTransition, EventReopen, EventCancel:
+		return true
+	}
+	return false
+}

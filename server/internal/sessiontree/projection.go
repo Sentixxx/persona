@@ -203,6 +203,17 @@ func liveSessionToTreeNode(ls proto.Session) proto.SessionTreeNode {
 }
 
 func classifyOwnStatus(n proto.SessionTreeNode, ls *proto.Session) (status proto.SessionProjectionStatus, unread, needsYou, hasError bool) {
+	// Terminal durable state takes precedence over any residual live-session telemetry
+	// so completed/canceled/failed/errored nodes never appear active or running.
+	if n.State.Terminal() {
+		switch n.State {
+		case proto.SessionTreeStateFailed, proto.SessionTreeStateError:
+			return proto.SessionStatusError, false, false, true
+		default:
+			return proto.SessionStatusOffline, false, false, false
+		}
+	}
+
 	raw := ""
 	if ls != nil {
 		raw = strings.ToLower(strings.TrimSpace(cmp.Or(ls.State, ls.Status)))
@@ -211,21 +222,20 @@ func classifyOwnStatus(n proto.SessionTreeNode, ls *proto.Session) (status proto
 	if ls != nil {
 		isOffline = raw == "offline" || raw == "done" || raw == "completed"
 	} else {
-		isOffline = n.Observed || n.State == proto.SessionTreeStateCompleted || n.State == proto.SessionTreeStateCanceled
+		isOffline = n.Observed
 	}
 	unread = ls != nil && !isOffline && raw == "unread"
-	hasError = !isOffline && (n.State == proto.SessionTreeStateFailed || n.State == proto.SessionTreeStateError ||
-		(ls != nil && (raw == "error" || raw == "failed" || strings.TrimSpace(ls.TurnError) != "")))
-	needsYou = n.State == proto.SessionTreeStateInReview ||
+	hasError = !isOffline && ls != nil && (raw == "error" || raw == "failed" || strings.TrimSpace(ls.TurnError) != "")
+	needsYou = !isOffline && !n.Hibernated && (n.State == proto.SessionTreeStateInReview ||
 		(ls == nil && n.State == proto.SessionTreeStateNeedsYou) ||
-		(ls != nil && !isOffline && (ls.PendingInteractions > 0 || raw == "needs_you" || raw == "waiting_approval" || ls.AwaitsReply))
+		(ls != nil && (ls.PendingInteractions > 0 || raw == "needs_you" || raw == "waiting_approval" || ls.AwaitsReply)))
 
 	switch {
 	case needsYou:
 		return proto.SessionStatusNeedsYou, unread, true, hasError
 	case hasError:
 		return proto.SessionStatusError, unread, false, true
-	case n.Hibernated && ls == nil && !n.State.Terminal():
+	case n.Hibernated && ls == nil:
 		return proto.SessionStatusIdle, false, false, false
 	case !isOffline && ((ls != nil && (raw == "working" || raw == "active")) || (ls == nil && (n.State == proto.SessionTreeStateActive || n.State == proto.SessionTreeStateRetrying))):
 		return proto.SessionStatusWorking, false, false, false
@@ -435,6 +445,29 @@ func KanbanColumnForState(st proto.SessionTreeState) proto.SessionKanbanColumn {
 		return proto.SessionKanbanDone
 	default:
 		return proto.SessionKanbanActive
+	}
+}
+
+// KanbanColumnForProjection maps a node's durable state and server-classified OwnStatus onto
+// its closed Kanban board column so list status and board column stay consistent.
+func KanbanColumnForProjection(n proto.SessionTreeNode, ownStatus proto.SessionProjectionStatus) proto.SessionKanbanColumn {
+	if n.State.Terminal() {
+		return proto.SessionKanbanDone
+	}
+	switch ownStatus {
+	case proto.SessionStatusNeedsYou, proto.SessionStatusUnread, proto.SessionStatusError:
+		return proto.SessionKanbanInReview
+	case proto.SessionStatusWorking:
+		return proto.SessionKanbanActive
+	case proto.SessionStatusIdle:
+		if n.State == proto.SessionTreeStateInReview || n.State == proto.SessionTreeStateNeedsYou {
+			return proto.SessionKanbanInReview
+		}
+		return proto.SessionKanbanWaiting
+	case proto.SessionStatusOffline:
+		return proto.SessionKanbanWaiting
+	default:
+		return KanbanColumnForState(n.State)
 	}
 }
 
@@ -710,7 +743,7 @@ func buildProjectedSubtree(mf mergedForest, target NodeKey) (proto.SessionTreeVi
 			OwnStatus:            ownStatus,
 			Status:               effStatus,
 			Bucket:               effBucket,
-			KanbanColumn:         KanbanColumnForState(n.State),
+			KanbanColumn:         KanbanColumnForProjection(n, ownStatus),
 			SortRank:             sortRank,
 			SortAt:               sortAt,
 			AutoExpand:           autoExpand,

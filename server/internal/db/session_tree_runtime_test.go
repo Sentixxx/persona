@@ -320,3 +320,50 @@ func TestSessionTreeLegacyCommittedHandoverCommitsReceiptAndBrief(t *testing.T) 
 		})
 	}
 }
+
+func TestSessionTreeStateWritesRequireReopenAndCurrentVersion(t *testing.T) {
+	d := open(t)
+	ctx := t.Context()
+	n, err := d.SessionTreeUpsertRoot(ctx, proto.SessionTreeRootRequest{MachineID: "box", SessionID: "worker"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	completed, err := d.SessionTreeUpdateState(ctx, proto.SessionTreeStateRequest{MachineID: n.MachineID, SessionID: n.SessionID, State: proto.SessionTreeStateCompleted, ExpectedUpdatedAt: &n.UpdatedAt})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dirty := true
+	if _, err := d.SessionTreeUpdateState(ctx, proto.SessionTreeStateRequest{MachineID: n.MachineID, SessionID: n.SessionID, State: proto.SessionTreeStateActive, Dirty: &dirty}); !errors.Is(err, sessiontree.ErrInvalidState) {
+		t.Fatalf("terminal overwrite: %v", err)
+	}
+	if _, err := d.SessionTreeUpdateState(ctx, proto.SessionTreeStateRequest{MachineID: n.MachineID, SessionID: n.SessionID, Reopen: true, ExpectedUpdatedAt: &n.UpdatedAt}); !errors.Is(err, sessiontree.ErrInvalidState) {
+		t.Fatalf("stale reopen: %v", err)
+	}
+	current, err := d.SessionTreeGet(ctx, n.MachineID, n.SessionID)
+	if err != nil || current == nil {
+		t.Fatalf("read: %v", err)
+	}
+	if current.State != proto.SessionTreeStateCompleted || current.Workspace.Dirty || !current.UpdatedAt.Equal(completed.UpdatedAt) {
+		t.Fatalf("rejected write mutated row: %+v", current)
+	}
+	reopened, err := d.SessionTreeUpdateState(ctx, proto.SessionTreeStateRequest{MachineID: n.MachineID, SessionID: n.SessionID, Reopen: true, ExpectedUpdatedAt: &completed.UpdatedAt})
+	if err != nil || reopened.State != proto.SessionTreeStateWaiting {
+		t.Fatalf("reopen = %+v, %v", reopened, err)
+	}
+	// Two clients editing one version must never silently overwrite each other.
+	results := make(chan error, 2)
+	var wg sync.WaitGroup
+	for _, state := range []proto.SessionTreeState{proto.SessionTreeStateActive, proto.SessionTreeStateInReview} {
+		wg.Go(func() {
+			_, err := d.SessionTreeUpdateState(ctx, proto.SessionTreeStateRequest{
+				MachineID: n.MachineID, SessionID: n.SessionID, State: state, ExpectedUpdatedAt: &reopened.UpdatedAt,
+			})
+			results <- err
+		})
+	}
+	wg.Wait()
+	a, b := <-results, <-results
+	if !(a == nil && errors.Is(b, sessiontree.ErrInvalidState) || b == nil && errors.Is(a, sessiontree.ErrInvalidState)) {
+		t.Fatalf("concurrent state writes = %v, %v", a, b)
+	}
+}

@@ -236,8 +236,18 @@ func (b *sessionTreeBook) SessionTreeUpdateState(_ context.Context, req proto.Se
 	if mid == "" || sid == "" {
 		return proto.SessionTreeNode{}, fmt.Errorf("%w: machine_id and session_id are required", sessiontree.ErrInvalidRef)
 	}
-	if !req.State.Valid() {
-		return proto.SessionTreeNode{}, fmt.Errorf("%w: %q", sessiontree.ErrInvalidState, req.State)
+	target := req.State
+	if req.Reopen && target == "" {
+		target = proto.SessionTreeStateWaiting
+	}
+	if !target.Valid() {
+		return proto.SessionTreeNode{}, fmt.Errorf("%w: %q", sessiontree.ErrInvalidState, target)
+	}
+	event := proto.EventUserTransition
+	if req.Reopen {
+		event = proto.EventReopen
+	} else if target == proto.SessionTreeStateCanceled {
+		event = proto.EventCancel
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -246,10 +256,16 @@ func (b *sessionTreeBook) SessionTreeUpdateState(_ context.Context, req proto.Se
 	if !ok {
 		return proto.SessionTreeNode{}, fmt.Errorf("%w: %s/%s", sessiontree.ErrNodeNotFound, mid, sid)
 	}
-	if (k == b.projectRoot || sessiontree.IsProjectSessionID(sid)) && req.State.Terminal() {
-		return proto.SessionTreeNode{}, sessiontree.ErrInvalidState
+	if req.ExpectedUpdatedAt != nil && !req.ExpectedUpdatedAt.IsZero() {
+		if err := sessiontree.CheckRuntimeVersion(n, *req.ExpectedUpdatedAt); err != nil {
+			return proto.SessionTreeNode{}, err
+		}
 	}
-	n.State = req.State
+	nextState, err := sessiontree.TransitionStateWithOptions(n, event, target, k == b.projectRoot)
+	if err != nil {
+		return proto.SessionTreeNode{}, err
+	}
+	n.State = nextState
 	if req.Dirty != nil {
 		n.Workspace.Dirty = *req.Dirty
 	}
@@ -445,7 +461,7 @@ func (b *sessionTreeBook) SessionTreePatchRuntime(_ context.Context, patch proto
 	if err := sessiontree.CheckRuntimeVersion(cur, expected); err != nil {
 		return proto.SessionTreeNode{}, err
 	}
-	next, err := sessiontree.ApplyRuntimePatch(cur, patch, time.Now().UTC())
+	next, err := sessiontree.ApplyRuntimePatchWithOptions(cur, patch, time.Now().UTC(), k == b.projectRoot)
 	if err != nil {
 		return proto.SessionTreeNode{}, err
 	}
@@ -1058,7 +1074,7 @@ func (s *Service) syncTodoFromSessionTreeState(ctx context.Context, node proto.S
 			done := true
 			_, _ = s.editTodo(ctx, node.TodoID, db.TodoEdit{Done: &done})
 		}
-	case proto.SessionTreeStateActive:
+	case proto.SessionTreeStateWaiting, proto.SessionTreeStateActive:
 		if cur.DoneAt != nil {
 			done := false
 			_, _ = s.editTodo(ctx, node.TodoID, db.TodoEdit{Done: &done})
@@ -1091,7 +1107,8 @@ func (s *Service) syncSessionTreeFromTodoDone(ctx context.Context, todoID string
 			if _, err := st.SessionTreeUpdateState(ctx, proto.SessionTreeStateRequest{
 				MachineID: n.MachineID,
 				SessionID: n.SessionID,
-				State:     proto.SessionTreeStateActive,
+				State:     proto.SessionTreeStateWaiting,
+				Reopen:    true,
 			}); err == nil {
 				changed = true
 			}

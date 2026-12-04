@@ -353,3 +353,31 @@ func TestProjectForestExcludesArchivedSessionsFromLiveScope(t *testing.T) {
 		t.Fatalf("unexpected ScopeAll tree ids: %+v", ids)
 	}
 }
+
+func TestTerminalProjectionOverridesResidualLiveSession(t *testing.T) {
+	for _, state := range []proto.SessionTreeState{proto.SessionTreeStateCompleted, proto.SessionTreeStateCanceled, proto.SessionTreeStateFailed, proto.SessionTreeStateError} {
+		for _, raw := range []string{"working", "needs_you", "unread"} {
+			n := proto.SessionTreeNode{MachineID: "box", SessionID: "worker", State: state}
+			forest := sessiontree.ProjectForest([]proto.SessionTreeNode{n}, []proto.Session{{MachineID: "box", SessionID: "worker", State: raw, PendingInteractions: 1}}, proto.SessionTreeQuery{Scope: sessiontree.ScopeAll})
+			if len(forest.Trees) != 1 {
+				t.Fatalf("forest = %+v", forest)
+			}
+			p := forest.Trees[0].Projection
+			if p.KanbanColumn != proto.SessionKanbanDone || p.NeedsYou || p.Unread || p.OwnStatus == proto.SessionStatusWorking {
+				t.Errorf("%s + %s = %+v", state, raw, p)
+			}
+		}
+	}
+}
+
+func TestOfflineReviewDoesNotAskForLiveAttention(t *testing.T) {
+	n := proto.SessionTreeNode{MachineID: "box", SessionID: "worker", State: proto.SessionTreeStateInReview}
+	forest := sessiontree.ProjectForest([]proto.SessionTreeNode{n}, []proto.Session{{MachineID: "box", SessionID: "worker", State: "offline"}}, proto.SessionTreeQuery{Scope: sessiontree.ScopeAll})
+	if len(forest.Trees) != 1 {
+		t.Fatalf("forest = %+v", forest)
+	}
+	p := forest.Trees[0].Projection
+	if p.NeedsYou || p.OwnStatus != proto.SessionStatusOffline || p.KanbanColumn != proto.SessionKanbanWaiting {
+		t.Fatalf("offline review = %+v", p)
+	}
+}

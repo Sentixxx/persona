@@ -682,14 +682,24 @@ func CheckContinuation(node proto.SessionTreeNode, expected time.Time) error {
 
 // ApplyRuntimePatch applies validated runtime lifecycle mutations to a persisted tree node.
 func ApplyRuntimePatch(n proto.SessionTreeNode, patch proto.SessionTreeRuntimePatch, now time.Time) (proto.SessionTreeNode, error) {
+	return ApplyRuntimePatchWithOptions(n, patch, now, false)
+}
+
+// ApplyRuntimePatchWithOptions applies a runtime mutation with durable coordinator context.
+func ApplyRuntimePatchWithOptions(n proto.SessionTreeNode, patch proto.SessionTreeRuntimePatch, now time.Time, isMainRoot bool) (proto.SessionTreeNode, error) {
 	if patch.ExpectedParent != "" && patch.ExpectedParent != n.ParentEntityRef() {
 		return proto.SessionTreeNode{}, ErrParentChanged
 	}
 	if patch.State != nil {
-		if !patch.State.Valid() || n.State.Terminal() && n.State != *patch.State {
-			return proto.SessionTreeNode{}, fmt.Errorf("%w: %q", ErrInvalidState, *patch.State)
+		event := proto.SessionTreeStateEvent(strings.TrimSpace(patch.StateEvent))
+		if event == "" {
+			event = inferRuntimePatchEvent(patch, *patch.State)
 		}
-		n.State = *patch.State
+		nextState, err := TransitionStateWithOptions(n, event, *patch.State, isMainRoot)
+		if err != nil {
+			return proto.SessionTreeNode{}, err
+		}
+		n.State = nextState
 	}
 	if patch.Dirty != nil {
 		n.Workspace.Dirty = *patch.Dirty

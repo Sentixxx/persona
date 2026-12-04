@@ -205,7 +205,8 @@ func (d *DB) SessionTreeFinishLaunch(ctx context.Context, op assistantwire.Sessi
 		}
 		var phase, brief string
 		var resume bool
-		err = tx.QueryRow(ctx, `SELECT phase, brief, resume FROM session_tree_launches WHERE operation_id=$1`, op.OperationID).Scan(&phase, &brief, &resume)
+		var startParams []byte
+		err = tx.QueryRow(ctx, `SELECT phase, brief, resume, start_params FROM session_tree_launches WHERE operation_id=$1`, op.OperationID).Scan(&phase, &brief, &resume, &startParams)
 		if err != nil {
 			return err
 		}
@@ -229,7 +230,11 @@ func (d *DB) SessionTreeFinishLaunch(ctx context.Context, op assistantwire.Sessi
 			}
 			state := n.State
 			if handle != "" && !state.Terminal() {
-				state = proto.SessionTreeStateActive
+				nextState, err := sessiontree.ResumeState(n, launchStartsTurn(startParams))
+				if err != nil {
+					return err
+				}
+				state = nextState
 			}
 			result, _, err = scanSessionTreeNode(tx.QueryRow(ctx, `UPDATE session_tree_nodes SET
 				state=$3, hibernated=($4=''), hibernating=false,
@@ -275,6 +280,19 @@ func (d *DB) SessionTreeFinishLaunch(ctx context.Context, op assistantwire.Sessi
 		return err
 	})
 	return result, err
+}
+
+func launchStartsTurn(raw []byte) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	var payload struct {
+		Prompt string `json:"prompt"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return false
+	}
+	return strings.TrimSpace(payload.Prompt) != ""
 }
 
 func finishSessionTreeContinuation(ctx context.Context, tx pgx.Tx, old proto.SessionTreeNode, next *proto.SessionTreeNode, started bool) error {

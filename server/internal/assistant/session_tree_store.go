@@ -157,7 +157,11 @@ func (b *sessionTreeBook) SessionTreeFinishLaunch(_ context.Context, op assistan
 			n.ResumeHandle = handle
 			n.HibernatedAt = time.Time{}
 			if !n.State.Terminal() {
-				n.State = proto.SessionTreeStateActive
+				nextState, err := sessiontree.ResumeState(n, launchStartParamsHasPrompt(stored.StartParams))
+				if err != nil {
+					return proto.SessionTreeNode{}, err
+				}
+				n.State = nextState
 			}
 		}
 		n.UpdatedAt = time.Now().UTC()
@@ -187,6 +191,19 @@ func (b *sessionTreeBook) SessionTreeFinishLaunch(_ context.Context, op assistan
 	n.ResumeHandle, n.LastError, n.UpdatedAt = handle, failure, time.Now().UTC()
 	b.nodes[sessiontree.NodeKey{MachineID: op.MachineID.String(), SessionID: op.SessionID.String()}] = n
 	return n, nil
+}
+
+func launchStartParamsHasPrompt(raw json.RawMessage) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	var payload struct {
+		Prompt string `json:"prompt"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return false
+	}
+	return strings.TrimSpace(payload.Prompt) != ""
 }
 
 func (b *sessionTreeBook) finishSessionTreeContinuationLocked(next proto.SessionTreeNode, started bool) proto.SessionTreeNode {
