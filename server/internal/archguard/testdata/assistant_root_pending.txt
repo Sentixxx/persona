@@ -1,0 +1,6 @@
+# Allowances of the assistant root ratchet (docs/server/architecture.md "The assistant root package"): one row
+# "<key> <ref> <name>" per file or Service field a PR open the day the ratchet landed adds to server/internal/assistant
+# (ref its number), or that an issue reserved (issue-N). A row raises its key's limit by one only while its name is in
+# the tree. Rows come off: python3 scripts/test/assistant_root_pending.py fold --write. The only row added later is one
+# a PR numbered at most the cutoff (the highest number the day the ratchet landed) was granted on request in #7891.
+cutoff 22588
