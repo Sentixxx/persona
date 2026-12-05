@@ -236,6 +236,7 @@ localize Persona Link's client UI; they do not supply the language of model prom
 | `assistant/space_claude_md.md` | The instructions of a track whose template is space: a short baseline (at most 2 KB without the owner's notes: answer in the UI language, complete final replies, paths in backticks, the information-use rules in brief, the track's directory as its workspace, SPACE.md as the user's and its state block as Persona's, written with `space_state_update`; a skill put in the track's `.claude/skills/` or `.agents/skills/` used in the same conversation, read directly this turn, About me); the node follows it with the track's SPACE.md. Like the health space's, without the instructions plugins give the main chat. en / zh-Hans / ja goldens ([health.md](health.md) "Tracks and kinds", #13472) | `assistant/track_space.go` `spaceClaudeMD` |
 | `assistant/space_md.md` | A track's first SPACE.md, in the owner's language: a title, three empty sections (what the space is for, how to answer, file conventions) and the state block Persona keeps. Written once by the node when the track has none; the user's from then on | `assistant/track_space.go` `initialSpaceMD` |
 | `assistant/extension_event.md` | An extension's event for the main conversation (`assistant.event`): not the user's message, its fields untrusted information passed in as one JSON object, what to do by `info` / `warning` / `critical` (`docs/extensions/extensions.md`, "Assistant events") | `assistant/extension_event.go` |
+| `assistant/extension_section.md` | The wrapper of one extension prompt section in the main assistant directory's instructions: a plugin comment and the provenance line in the owner's language, then the cleaned section (`docs/extensions/extensions.md` "Assistant prompt sections (`prompt_sections`, #13401)"). en / zh-Hans / ja goldens in extmgr | `extmgr/extension_assistant.go` |
 | `assistant/lost_tasks.md` | Tell the chat which background tasks were lost after personad restarts | `node/assistant.go` |
 | `assistant/interject.md` | `<persona-context>` with any message sent while a Claude chat was still answering (#4883): one sentence in the user's language on what it is doing and how long or what it waits for, before the next tool call, then answer the message; says the foreground work moved to the background only when it did (`Interject.Background`) (`docs/assistant/assistant.md`, "Interjecting while it answers") | `node/assistant_interject.go` |
 | `assistant/answer_again.md` | Requests one written reply from an Assistant conversation using the user's prior turn and its results, with instructions to avoid tools and repeated actions | `assistant/missing_reply.go` |
@@ -376,6 +377,10 @@ The manager applies the owner language from `hello.Locale` after discovery filte
 Mail search, send and attachment-save descriptions are shorter to make room for `mail_move` within the prompt budget
 (#16742). Their argument shapes are unchanged. The move tool uses the UIDVALIDITY now returned by single-account
 search and requires confirmation before writing.
+
+An extension's `mcp_tools` tools are not prompt files: their definitions come from the extension manifest through
+`extmgr.Manager.AgentTools`, and `LocalizeTool` never translates them — the package's own `l10n/<lang>.json`
+`mcp_tools.<name>.description` chain does (docs/extensions/extensions.md "Assistant tools (`mcp_tools`, #13401)").
 
 Health tool discovery (#14713) keeps `health_intake` and `health_strength` out of the shared Assistant list. The first
 list before a session snapshot uses the node's attested `caller_cwd` (#14855). Without that evidence (older nodes,

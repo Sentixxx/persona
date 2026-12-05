@@ -181,7 +181,7 @@ func (s *Service) toolModelProbe(ctx context.Context, args json.RawMessage) (str
 		}
 	}
 	if t.api == "chat" {
-		t.effort = chatEffortForModel(t.models, t.model, t.effort)
+		t.effort = ai.ChatEffortForModel(t.models, t.model, t.effort)
 	}
 	if strings.TrimSpace(t.model) == "" {
 		return "", i18n.Err("assistant-models_launchers.err_model_required")

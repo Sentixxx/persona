@@ -223,6 +223,17 @@ var goTypes = map[string]any{
 	// generated result (extmgr/routine_contributions.go), re-checking it before the routine uses it.
 	"RoutineFactsParams": wire.RoutineFactsParams{},
 	"RoutineFactsResult": wire.RoutineFactsResult{},
+	// The extension SDK answers schedule.run from Program.Schedules (sdk/go/ext/schedules.go); the manager-side
+	// scheduler that sends the call lands in the later runner slice of #13402.
+	"ScheduleRunParams": wire.ScheduleRunParams{},
+	"ScheduleRunResult": wire.ScheduleRunResult{},
+
+	// The mcp_tools protocol's calls (schema/extension/mcp_tools.schema.json, #13401) use the generated wire params and
+	// results; the manager's call path that sends them lands in the following #13401 slices.
+	"MCPToolCallParams":     wire.MCPToolCallParams{},
+	"MCPToolDoParams":       wire.MCPToolDoParams{},
+	"MCPToolCallResult":     wire.MCPToolCallResult{},
+	"MCPToolDescribeResult": wire.MCPToolDescribeResult{},
 
 	// The manager asks a model_channels contribution with the generated wire params and reads its live spec into
 	// the generated result (extmgr/extension_model_channels.go), validating before applying to stored channels.

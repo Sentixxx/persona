@@ -46,8 +46,17 @@ func (h *Manager) reportModules() []extwire.ModuleProvider {
 // official one (specOf: the spec of a market by id, false when there is none), verified with the official signing key
 // or a retired one (extension.Official). A local upload, a private market's package and a remote plugin never are.
 func approvedModuleProvider(m modapi.ExtensionModule, rec extension.Record, specOf func(id string) (string, bool)) bool {
-	id := string(m.ID)
-	if rec.ID != id || rec.Source != extension.SourceInstalled || (rec.Remote != nil && !rec.AttachedPackage()) {
+	return rec.ID == string(m.ID) && officialPackage(rec, specOf)
+}
+
+// officialPackage: rec is a package from the official market. It is a package installed on this machine (not a
+// built-in, not a remote plugin installed from remote: without a package; an installed package whose program is
+// attached, Record.AttachedPackage, still is one), from a market whose spec is the official one (specOf: the spec of a
+// market by id, false when there is none), verified with the official signing key or a retired one
+// (extension.Official). A local upload, a private market's package and a remote plugin never are.
+func officialPackage(rec extension.Record, specOf func(id string) (string, bool)) bool {
+	id := rec.ID
+	if rec.Source != extension.SourceInstalled || (rec.Remote != nil && !rec.AttachedPackage()) {
 		return false
 	}
 	mid := extension.FromMarket(rec.Origin)
@@ -59,6 +68,11 @@ func approvedModuleProvider(m modapi.ExtensionModule, rec extension.Record, spec
 		return false
 	}
 	return officialSigningKey(rec.MarketKey)
+}
+
+// agentSkillsAllowed: p is allowed to expose Agent-eligible contributions (official market or extension dev).
+func agentSkillsAllowed(p *extension.Extension, specOf func(id string) (string, bool)) bool {
+	return p.Record.Source == extension.SourceDev || officialPackage(p.Record, specOf)
 }
 
 // officialSigningKey: key is the official market's signing key, current or retired.

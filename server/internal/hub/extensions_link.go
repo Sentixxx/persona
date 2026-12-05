@@ -64,7 +64,8 @@ type extLink struct {
 	// calls are the requests being relayed, by caller, so a revoked device's end (extension_calls.go).
 	calls relayedCalls
 	// relays are the relay streams kept open to each manager between requests (extensions_relays.go).
-	relays relayPools
+	relays               relayPools
+	webBundleOwnerProofs sync.Map // proof -> webBundleOwnerAdmission
 }
 
 type keptAnswer struct {
@@ -458,6 +459,9 @@ func (h *Hub) emitToExtensionsContext(ctx context.Context, owner, event string, 
 func (h *Hub) extensionRoutesRelayed(api *http.ServeMux) {
 	for _, pattern := range extwire.Routes {
 		relay := func(w http.ResponseWriter, r *http.Request) { h.relayToManager(w, r, false) }
+		if op := extwire.WebBundleRoute(pattern); op != "" {
+			relay = func(w http.ResponseWriter, r *http.Request) { h.relayWebBundleOwner(w, r, op) }
+		}
 		if strings.HasPrefix(pattern, "/api/v1/agents/") || strings.Contains(pattern, " /api/v1/agents/") {
 			// Messages to the personal Agents (terminal_controls.go), on both broad and concrete relay patterns.
 			relay = h.withoutTerminalControls(relay)
@@ -584,10 +588,8 @@ func (h *Hub) relayTo(w http.ResponseWriter, r *http.Request, admin bool, id str
 		return
 	}
 	keep := r.Method == http.MethodGet && slices.Contains(extwire.KeptRoutes, r.URL.Path)
-	key := r.URL.Path + "?" + r.URL.RawQuery
-	if id != devicesOwner {
-		key = id + " " + key // each manager's own (the carrier's keys as before)
-	}
+	platform := relayedUIPlatform(r)
+	key := keptAnswerKey(r, id, platform)
 	if h.busConnOf(id) == nil && (id != devicesOwner || !h.awaitManager(r.Context(), linkManagerWait)) {
 		if keep && h.writeKept(w, key) {
 			return
@@ -605,6 +607,8 @@ func (h *Hub) relayTo(w http.ResponseWriter, r *http.Request, admin bool, id str
 		}
 	}
 	set(extwire.HeaderHub, h.hubID())
+	set(extwire.HeaderUIPlatform, platform)
+	set(extwire.HeaderWebBundleOwnerProof, webBundleOwnerProofOf(r.Context()))
 	if rc := requestClientOf(r.Context()); rc.Platform != "" {
 		v := rc.Platform
 		if rc.Version != "" {
@@ -710,6 +714,28 @@ func (h *Hub) relayTo(w http.ResponseWriter, r *http.Request, admin bool, id str
 		}
 		h.ext.kept[key] = keptAnswer{header: rec.Header().Clone(), body: rec.body}
 		h.ext.keptMu.Unlock()
+	}
+}
+
+func keptAnswerKey(r *http.Request, manager, platform string) string {
+	key := r.URL.Path + "?" + r.URL.RawQuery
+	if manager != devicesOwner {
+		key = manager + " " + key
+	}
+	if platform != "" {
+		key = platform + " " + key
+	}
+	return key
+}
+
+// The kept key and the relay must name the same renderer. Older hubs forward
+// the diagnostic client header but cannot keep different answers by platform.
+func relayedUIPlatform(r *http.Request) string {
+	switch r.URL.Path {
+	case "/api/v1/extensions/-/ui", "/api/v1/extensions/-/widgets", "/api/v1/plugins/-/ui", "/api/v1/plugins/-/widgets":
+		return requestClientOf(r.Context()).uiPlatform(r.URL.Query().Get("platform"))
+	default:
+		return ""
 	}
 }
 

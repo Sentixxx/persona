@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/extension"
+	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
@@ -60,6 +61,13 @@ type ExtensionDetail struct {
 	// keeps it): for the master token over loopback and the admin UI only, never a device; none for one installed from
 	// remote:, one from hub.json or manager.json, or one with no program on the manager.
 	DataDir string `json:"data_dir,omitempty"`
+	// Schedules are the owner-facing Automatic runs rows for every job of the extension's FULL manifest (#13402,
+	// design section 8), in manifest order including jobs switched off: each carries the translated title, the typed
+	// rule with the server-worded rule_text, the server-computed state (on/off/held), next_run while on and the
+	// newest last_run with localized status_text. Omitted when the manifest declares no scheduled jobs. The
+	// per-job switch is the existing contributions switch (Contributions above, point `schedules`); clients only
+	// draw these typed values.
+	Schedules []extwire.ExtensionScheduleView `json:"schedules,omitempty"`
 }
 
 // ExtensionSecretView is a declared secret and whether it has a value (never the value).
@@ -124,6 +132,9 @@ func (ps *extensions) detail(ctx context.Context, p *extension.Extension) Extens
 	d := ExtensionDetail{ExtensionView: ps.view(ctx, p), Publisher: m.Publisher, Homepage: m.Homepage, Origin: p.Record.Origin,
 		PreviousVersion: p.Record.PreviousVersion, ReadOnly: p.ReadOnly(), Form: form, Permissions: extension.ExplainWith(l, m, ps.reg.Config(p)),
 		Contributions: ps.contributionViews(p), Depends: ps.reg.DependenciesContext(ctx, m), ExtensionPack: m.ExtensionPack}
+	// The Automatic runs rows are server-decided values in the request language; nil when the manifest has no jobs,
+	// so the field is omitted from the answer.
+	d.Schedules = ps.scheduleViews(ctx, p, l)
 	if m.IsPack() {
 		d.PackMembersFollow = true
 		if cur := ps.reg.Snapshot(p.Record.ID); cur != nil {
@@ -145,7 +156,7 @@ func (ps *extensions) detail(ctx context.Context, p *extension.Extension) Extens
 		d.NodeMachines = m.Node.Machines
 		d.Form = nodeConfirmForm(l, form, m, d.Name)
 	}
-	for _, u := range ps.localizeUI(l, ps.uiPlaces("", "")) {
+	for _, u := range ps.localizeUI(l, ps.uiPlaces("", "", extwire.UIPlatform(principalOf(ctx).Client))) {
 		if u.Extension == p.Record.ID && extension.FullPage(u.Placement) {
 			d.UI = append(d.UI, u)
 		}

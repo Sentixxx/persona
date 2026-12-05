@@ -155,8 +155,8 @@ func TestWebBundleSnapshotInstallEnableAndReload(t *testing.T) {
 	if _, err := snapshot.WithBackendArtifactDigest(strings.Repeat("a", 64)); err == nil {
 		t.Fatal("static page accepted a backend artifact binding")
 	}
-	if len(ext.Manifest.UIs()) != 0 || len(ext.Full.UIs()) != 1 || ext.Manifest.Runtime != nil || !ext.Record.Enabled {
-		t.Fatal("static pages should be staged and retained without an RPC runtime or active UI")
+	if len(ext.Manifest.UIs()) != 1 || len(ext.Full.UIs()) != 1 || ext.Manifest.Runtime != nil || !ext.Record.Enabled {
+		t.Fatal("static pages should remain discoverable without an RPC runtime")
 	}
 	for _, miss := range []string{"", ".", "index.htm", "INDEX.HTML", "missing/path", "./index.html", "a/../index.html", "%69ndex.html"} {
 		if _, ok := snapshot.Open(miss); ok {
@@ -189,8 +189,8 @@ func TestWebBundleSnapshotInstallEnableAndReload(t *testing.T) {
 		t.Fatal(err)
 	}
 	loaded := restarted.Snapshot(ext.Record.ID)
-	if loaded == nil || loaded.WebBundleSnapshot("page") == nil || loaded.WebBundleSnapshot("page").Digest() != snapshot.Digest() || len(loaded.Manifest.UIs()) != 0 {
-		t.Fatal("reload lost snapshot identity or exposed an active page")
+	if loaded == nil || loaded.WebBundleSnapshot("page") == nil || loaded.WebBundleSnapshot("page").Digest() != snapshot.Digest() || len(loaded.Manifest.UIs()) != 1 {
+		t.Fatal("reload lost snapshot identity or the custom page declaration")
 	}
 }
 
@@ -437,6 +437,62 @@ func TestWebBundleDigestAndUpgradeDiff(t *testing.T) {
 	}
 }
 
+func TestWebBundleConfirmationPolicyUpdatesRevision(t *testing.T) {
+	reg, _, _ := newTestRegistry(t)
+	const entry = "<main>Example</main>"
+	makePackage := func(version, metadata string) string {
+		root := webPackageFixture(t, version, "privileged", map[string]string{"index.html": entry}, "reset")
+		if metadata != "" {
+			bundle := webBundleDeclaration("privileged", "index.html", webFileDeclaration("index.html", entry), "reset")
+			bundle = strings.TrimSuffix(bundle, "}") + `,"action_metadata":` + metadata + "}"
+			writeWebTestFile(t, root, ManifestFile, webTestManifest(version, webUIItem("nav_page", bundle), true))
+		}
+		return root
+	}
+	first, _ := installWebFixture(t, reg, makePackage("1.0.0", ""))
+	initial := first.WebBundleReviewSnapshot("assistant", "page")
+	if initial.Digest != "0fb7a2998bff2f2267ca22e1dcd81f23d3f20dc382d4cf9acf7fe9b83b7b3a95" {
+		t.Fatalf("the previously sealed digest without action metadata changed to %s", initial.Digest)
+	}
+	before := initial
+	for i, tc := range []struct {
+		name, metadata string
+		changed        bool
+	}{
+		{"explicit false flags", `{"reset":{"confirm":false,"destructive":false}}`, false},
+		{"add confirmation policy", `{"reset":{"confirm":true,"destructive":true}}`, true},
+		{"remove confirm", `{"reset":{"destructive":true}}`, true},
+		{"remove destructive", "", true},
+	} {
+		preview, err := reg.Preview(t.Context(), makePackage(fmt.Sprintf("1.%d.0", i+1), tc.metadata), first.Record.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		updated, err := reg.Upgrade(t.Context(), first.Record.ID, preview.ID, preview.Digest, "test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		after := updated.WebBundleReviewSnapshot("assistant", "page")
+		if after.BackendArtifactDigest != before.BackendArtifactDigest || after.Identity.InstallID != before.Identity.InstallID {
+			t.Fatalf("%s changed the backend or installation", tc.name)
+		}
+		if (after.Digest != before.Digest) != tc.changed || (after.SourceRevision != before.SourceRevision) != tc.changed {
+			t.Errorf("%s: digest %s -> %s, source revision %s -> %s; want change %t", tc.name,
+				before.Digest, after.Digest, before.SourceRevision, after.SourceRevision, tc.changed)
+		}
+		if !tc.changed {
+			contract, err := json.Marshal(after.ActionContract)
+			if err != nil || string(contract) != `["reset"]` {
+				t.Errorf("false flags changed the review contract: %s (%v)", contract, err)
+			}
+		}
+		before = after
+	}
+	if before.Digest != initial.Digest || before.SourceRevision == initial.SourceRevision {
+		t.Error("restoring the original policy must restore its digest with a new revision")
+	}
+}
+
 func TestWebBundleKeepsTierZeroDeclarativeExtensions(t *testing.T) {
 	reg, _, _ := newTestRegistry(t)
 	pkg := t.TempDir()
@@ -462,6 +518,80 @@ func TestWebBundleKeepsTierZeroDeclarativeExtensions(t *testing.T) {
 	}
 }
 
+func TestWebBundleReviewPermissionsPreserveEveryGrant(t *testing.T) {
+	var granted Permissions
+	for _, field := range grantFields(reflect.TypeFor[Permissions](), "", nil) {
+		field.askMore(t, &granted)
+	}
+	encoded, err := json.Marshal(webBundleReviewPermissions(granted))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restored Permissions
+	if err := json.Unmarshal(encoded, &restored); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(restored, granted) {
+		t.Fatalf("review evidence changed permissions: %s", encoded)
+	}
+}
+
+func TestWebBundleBackendUpgradePreservesIndependentPage(t *testing.T) {
+	reg, store, _ := newTestRegistry(t)
+	const entry = "<main>Example</main>"
+	makePackage := func(version, backend string) string {
+		root := webPackageFixture(t, version, "privileged", map[string]string{"index.html": entry}, "open")
+		writeWebTestFile(t, root, "example", backend)
+		writeWebTestFile(t, root, "web/static/help/index.html", entry)
+		privileged := webUIItem("nav_page", webBundleDeclaration("privileged", "index.html", webFileDeclaration("index.html", entry), "open"))
+		static := webUIItem("nav_page", webBundleDeclaration("static", "index.html", webFileDeclaration("index.html", entry)))
+		static = strings.Replace(static, `"id":"page"`, `"id":"help"`, 1)
+		writeWebTestFile(t, root, ManifestFile, webTestManifest(version, privileged+","+static, true))
+		return root
+	}
+	first, _ := installWebFixture(t, reg, makePackage("1.0.0", "#!/bin/sh\nexit 0\n"))
+	preview, err := reg.Preview(t.Context(), makePackage("2.0.0", "#!/bin/sh\nexit 1\n"), first.Record.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	upgraded, err := reg.Upgrade(t.Context(), first.Record.ID, preview.ID, preview.Digest, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, after := first.WebBundleReviewSnapshot("assistant", "page"), upgraded.WebBundleReviewSnapshot("assistant", "page")
+	if before.BackendArtifactDigest == "" || after.BackendArtifactDigest == before.BackendArtifactDigest ||
+		before.Digest == after.Digest || before.SourceRevision == after.SourceRevision ||
+		before.Identity.InstallID != after.Identity.InstallID {
+		t.Fatal("backend-only upgrade did not replace the privileged page in the same installation")
+	}
+	if a, b := first.WebBundleReviewSnapshot("assistant", "help"), upgraded.WebBundleReviewSnapshot("assistant", "help"); a.Digest != b.Digest ||
+		a.SourceRevision != b.SourceRevision || b.BackendArtifactDigest != "" {
+		t.Fatal("backend-only upgrade changed the static page")
+	}
+	reloaded := NewRegistry(reg.dir, store, reg.seal, reg.build)
+	if err := reloaded.Load(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if actual := reloaded.Snapshot(first.Record.ID).WebBundleReviewSnapshot("assistant", "page"); actual.SourceRevision != after.SourceRevision ||
+		actual.Identity.InstallID != after.Identity.InstallID || actual.Digest != after.Digest {
+		t.Fatal("restart changed the package's sealed activation")
+	}
+	rolled, err := reloaded.Rollback(t.Context(), first.Record.ID, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if actual := rolled.WebBundleReviewSnapshot("assistant", "page"); actual.Digest != before.Digest || actual.SourceRevision == before.SourceRevision {
+		t.Fatal("rollback reused the original privilege activation")
+	}
+	if err := reloaded.SetContribution(t.Context(), rolled.Record.ID, "ui", "page", false, "test"); err != nil {
+		t.Fatal(err)
+	}
+	off := reloaded.Snapshot(rolled.Record.ID)
+	if off.WebBundleReviewSnapshot("assistant", "page") != nil || off.WebBundleReviewSnapshot("assistant", "help") == nil {
+		t.Fatal("switching off the privileged contribution did not leave the other page available")
+	}
+}
+
 func TestWebBundleKeepsDeclarativeUIInMixedPackage(t *testing.T) {
 	reg, _, _ := newTestRegistry(t)
 	const entry = `<button onclick="persona.callAction('open')">Open</button>`
@@ -471,8 +601,8 @@ func TestWebBundleKeepsDeclarativeUIInMixedPackage(t *testing.T) {
 	writeWebTestFile(t, pkg, ManifestFile, webTestManifest("1.0.0", custom+","+ordinary, true))
 	ext, _ := installWebFixture(t, reg, pkg)
 	active := ext.Manifest.UIs()
-	if len(active) != 1 || active[0].ID != "ordinary" || len(ext.Full.UIs()) != 2 {
-		t.Fatalf("active UI = %+v, want the declarative page", active)
+	if len(active) != 2 || active[0].ID != "page" || active[1].ID != "ordinary" || len(ext.Full.UIs()) != 2 {
+		t.Fatalf("active UI = %+v, want the custom and declarative pages", active)
 	}
 	snapshot := ext.WebBundleSnapshot("page")
 	want := staticScanFinding{Path: "index.html", Kind: StaticPrivilegedBridge}
@@ -507,10 +637,10 @@ func TestWebBundlePackageScanHonorsIndependentContributions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if snapshots, err := verifyWebPackage(context.Background(), m, root); err != nil || len(snapshots) != 0 {
+	if snapshots, err := verifyWebPackage(context.Background(), m, root, "linux-amd64"); err != nil || len(snapshots) != 0 {
 		t.Fatalf("the isolated backend path was treated as Web UI: %v", err)
 	}
 	writeWebTestFile(t, root, "backend/extra.mjs", backend)
-	_, err = verifyWebPackage(t.Context(), m, root)
+	_, err = verifyWebPackage(t.Context(), m, root, "linux-amd64")
 	requireWebError(t, err, "undeclared_asset", "backend/extra.mjs")
 }

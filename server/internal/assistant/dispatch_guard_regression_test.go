@@ -24,7 +24,7 @@ func TestDispatchGuardMalformedWritesKeepExistingPolicy(t *testing.T) {
 	putGuard(t, s, guardPolicy(t, "task_plan"))
 	st := s.store().(*memStore)
 	beforePuts := st.putCount()
-	_, changed := s.mcpChanges.snapshot()
+	_, changed := s.mcpChanges.Snapshot()
 	bodies := []string{
 		`{}`,
 		`null`,
@@ -75,7 +75,7 @@ func TestDispatchGuardDuplicateRawValuesKeepExistingPolicy(t *testing.T) {
 				}
 				st := s.store().(*memStore)
 				beforePuts, beforeRaw := st.snapshotRaw(dispatchGuardSetting)
-				_, changed := s.mcpChanges.snapshot()
+				_, changed := s.mcpChanges.Snapshot()
 				w = serveAs(s, role, http.MethodPut, dispatchGuardRoute, body)
 				if w.Code != http.StatusBadRequest {
 					t.Fatalf("duplicate raw value returned %d %s", w.Code, w.Body.String())
@@ -103,7 +103,7 @@ func TestDispatchGuardEnabledEmptyTargetsClears(t *testing.T) {
 			f := newGuardFakeHub()
 			s := newTestService(t, f)
 			putGuard(t, s, guardPolicy(t, "task_plan"))
-			_, changed := s.mcpChanges.snapshot()
+			_, changed := s.mcpChanges.Snapshot()
 			body := `{"dispatch_guard":{"enabled":true,"targets":[]}}`
 			w := serveAs(s, role, http.MethodPut, "/api/v1/assistant/dispatch-guard", body)
 			if w.Code != http.StatusOK {
@@ -353,7 +353,7 @@ func TestDispatchGuardCaseAliasesKeepExistingPolicy(t *testing.T) {
 				putGuard(t, s, guardPolicy(t, "task_plan"))
 				st := s.store().(*memStore)
 				beforePuts, beforeRaw := st.snapshotRaw(dispatchGuardSetting)
-				_, changed := s.mcpChanges.snapshot()
+				_, changed := s.mcpChanges.Snapshot()
 				out := putGuardRelayed(t, s, role, c.body)
 				if out.Status != http.StatusBadRequest {
 					t.Fatalf("aliased write returned %d %s", out.Status, out.Body)

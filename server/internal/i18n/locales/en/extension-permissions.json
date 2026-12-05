@@ -159,5 +159,18 @@
   "assistant_data_detail": "Text its program writes can go into the assistant's instructions and skills, an Agent's project background or Inbox triage and drafts, within size limits. You can switch each part off in its details",
   "web_shells_title": "Provide a custom Web and Desktop interface",
   "web_shells_more_title": "Provide additional custom Web and Desktop interfaces",
-  "web_shells_detail": "Offers {names} as optional Web/Desktop UI shells on the hub origin. Nothing switches automatically on install; when selected, its scripts run on your hub origin and you can always return to the built-in interface via ?shell=builtin"
+  "web_shells_detail": "Offers {names} as optional Web/Desktop UI shells on the hub origin. Nothing switches automatically on install; when selected, its scripts run on your hub origin and you can always return to the built-in interface via ?shell=builtin",
+  "mcp_tools_title": "Add tools to your assistant",
+  "mcp_tools_more_title": "Add more tools to your assistant",
+  "mcp_tools_detail": "{tools}",
+  "mcp_tools_write_detail": "{tools}. These act on your behalf, and Persona asks you before each use: {writes}",
+  "mcp_tools_agents_title": "Let the Agents on your computers use tools too",
+  "mcp_tools_agents_more_title": "Let the Agents on your computers use more tools",
+  "mcp_tools_agents_detail": "{tools}. Only a package from the official marketplace gives tools to Agents",
+  "prompt_sections_title": "Add to your assistant's instructions",
+  "prompt_sections_detail": "While it is on, a few short notes from it go into what your assistant reads",
+  "schedules_title": "Runs on a schedule",
+  "schedules_more_title": "Runs on a new schedule",
+  "schedule_item": "{title} ({rule})",
+  "notification_categories_title": "Sends these kinds of alerts"
 }

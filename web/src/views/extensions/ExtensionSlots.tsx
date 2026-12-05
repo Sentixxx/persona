@@ -1,11 +1,11 @@
 // The extensions' places among the web's own pages (docs/extensions/extensions.md "UI slots"): a nav_page's full page (/extension/<id>/<ui>,
 // its entry is on the sidebar), the cards on "Overview" (overview_card, as the user arranged them: lib/overview-cards.ts,
-// laid out among Overview's own sections by views/OverviewBody.tsx) and the sections on a machine's page (machine_section). Each draws the extension's declarative View with ExtensionUI;
+// laid out among Overview's own sections by views/OverviewBody.tsx) and the sections on a machine's page (machine_section). Each draws the extension's View with ExtensionUI;
 // the list comes from lib/extension-slots.ts.
 import { Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { PAGES_INDEX, PAGES_UI, uiIcon, type UIIcon, type UIPlace, type UITone } from "../../lib/extension-ui-slots";
 import type { UIPush } from "../../lib/extension-ui";
-import { useExtensionPlace, useExtensionSlot } from "../../lib/extension-slots";
+import { useExtensionPlaceLookup, useExtensionSlot } from "../../lib/extension-slots";
 import { halvesPaired, type ArrangedCard, type ArrangedItem, type CardSpan, type SectionId } from "../../lib/overview-cards";
 import { credentialOwner, subscribeCredentialOwner } from "../../lib/api";
 import { href, navigate, onLinkClick, stripExtensionState, type Route } from "../../lib/router";
@@ -45,8 +45,8 @@ export const navIcon = (icon?: string): IconName => NAV_ICON[uiIcon(icon)];
 /** A badge's tone as the sidebar's badge colors. */
 export const BADGE_TONE: Record<UITone, "red" | "orange" | "green" | "accent"> = { danger: "red", caution: "orange", positive: "green", neutral: "accent" };
 
-/** Where an extension's page opens: its own route (a nav_page, or a plugin_page a card opens). */
-export const pageRoute = (extension: string, ui: string): Route => ({ name: "extension", extension, ui });
+/** Where an extension's full page opens. */
+export const pageRoute = (extension: string, ui: string, state?: string): Route => ({ name: "extension", extension, ui, ...(state ? { state } : {}) });
 
 /** The extension's name where it is written beside a place's title (a page's top bar, an Overview card's and a
  *  machine section's heading): nothing when it only says the title again ("Example Example", #3115, #10940), compared
@@ -60,7 +60,8 @@ export function ExtensionNavPage({ extension, ui, state: routeState, onToggleSid
   const picked = useChosenManager();
   const knownDefault = useKnownDefault();
   const slotManager = picked ?? undefined;
-  const place = useExtensionPlace(extension, ui, slotManager);
+  const findPlace = useExtensionPlaceLookup(slotManager);
+  const place = findPlace(extension, ui);
   const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, () => "offline");
   const [n, setN] = useState(0);
   const active = picked ?? knownDefault;
@@ -99,20 +100,21 @@ export function ExtensionNavPage({ extension, ui, state: routeState, onToggleSid
   const name = owned ? undefined : nameBesideTitle(place?.extension_name, title);
   // one heading, under which a Dashboards page adds its ownership line
   const heading = <h1 className="min-w-0 truncate text-[14px] font-semibold text-ink">{title}</h1>;
-  // the index opens a page as a page of its own (its title, its ownership line, its address), not on its own stack
+  // Custom bundles and links to a Dashboards page use the full page route.
   const openPage = useCallback(
     (p: UIPush) => {
-      if (!p.ui || p.ui === ui || p.state) return false;
-      navigate(pageRoute(extension, p.ui));
+      if (!p.ui || p.ui === ui) return false;
+      if (pages ? p.state : !findPlace(extension, p.ui)?.web_bundle) return false;
+      navigate(pageRoute(extension, p.ui, p.state));
       return true;
     },
-    [extension, ui],
+    [extension, ui, pages, findPlace],
   );
   // a code review or a file browser (UI version 4), a dashboard of columns (8), and interactive canvases (10–12: graph,
   // scene, map) take the page's whole width; everything else stays a column
   const [wideAt, setWideAt] = useState<{ at: string; wide: boolean }>();
   const onWide = useCallback((next: boolean) => setWideAt({ at, wide: next }), [at]);
-  const wide = wideAt?.at === at && wideAt.wide;
+  const wide = !!place?.web_bundle || (wideAt?.at === at && wideAt.wide);
   const missingView = (
     <div role="status">
       <Empty
@@ -159,10 +161,12 @@ export function ExtensionNavPage({ extension, ui, state: routeState, onToggleSid
               title={title}
               bare
               state={state}
+              webBundlePlace={place}
               missingView={missingView}
               onWide={onWide}
               remember
-              {...(pages ? { onTitle, openPage } : {})}
+              openPage={openPage}
+              onTitle={pages ? onTitle : undefined}
             />
           </Suspense>
         </div>

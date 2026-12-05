@@ -159,5 +159,18 @@
   "assistant_data_detail": "プログラムが書いたテキストを、アシスタントの指示とスキル、Agent のプロジェクト背景、受信箱の仕分けと下書きに、サイズ上限の範囲で加えられます。各項目は詳細画面で個別にオフにできます",
   "web_shells_title": "カスタム Web・デスクトップ UI を提供",
   "web_shells_more_title": "追加のカスタム Web・デスクトップ UI を提供",
-  "web_shells_detail": "{names} を選択式の Web / デスクトップ画面シェルとして提供します。インストールだけでは切り替わらず、選択した場合のみ hub と同一オリジンで動作します。いつでも ?shell=builtin で組み込み画面に戻せます"
+  "web_shells_detail": "{names} を選択式の Web / デスクトップ画面シェルとして提供します。インストールだけでは切り替わらず、選択した場合のみ hub と同一オリジンで動作します。いつでも ?shell=builtin で組み込み画面に戻せます",
+  "mcp_tools_title": "アシスタントにツールを追加",
+  "mcp_tools_more_title": "アシスタントにツールをさらに追加",
+  "mcp_tools_detail": "{tools}",
+  "mcp_tools_write_detail": "{tools}。このうち、あなたの代わりに操作するもの（使うたびに事前に確認します）：{writes}",
+  "mcp_tools_agents_title": "コンピュータの Agent にもツールを使わせる",
+  "mcp_tools_agents_more_title": "コンピュータの Agent が使えるツールを追加",
+  "mcp_tools_agents_detail": "{tools}。Agent にツールを渡すのは公式マーケットのパッケージだけです",
+  "prompt_sections_title": "アシスタントの指示に追加",
+  "prompt_sections_detail": "オンの間、短いメモがいくつかアシスタントの読む内容に加わります",
+  "schedules_title": "スケジュールに沿って自動実行",
+  "schedules_more_title": "新しいスケジュールで自動実行",
+  "schedule_item": "{title}（{rule}）",
+  "notification_categories_title": "次の種類の通知を送信"
 }

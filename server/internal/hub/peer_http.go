@@ -310,6 +310,10 @@ func (h *Hub) memberForward(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
+		if h.isWebBundleOwnerRoute(r) {
+			refuseWebBundleOwner(w)
+			return
+		}
 		public := h.sourceOf(r) == sourcePublic
 		kind := "lan"
 		if public {

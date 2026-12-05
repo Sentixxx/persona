@@ -68,6 +68,15 @@ func loadMCP(lang string) map[string]MCPTool {
 	return out
 }
 
+// ToolNames lists every MCP tool defined here.
+func ToolNames() []string {
+	out := make([]string, 0, len(mcpTools()))
+	for n := range mcpTools() {
+		out = append(out, n)
+	}
+	return out
+}
+
 // Tool is the MCP tool named name (mcp/<scene>/<name>.md); an unknown name is a bug and panics.
 func Tool(name string, language ...string) MCPTool {
 	lang := ""

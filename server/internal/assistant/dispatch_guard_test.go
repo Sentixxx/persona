@@ -190,7 +190,7 @@ func TestDispatchGuardRouteValidationAndFallback(t *testing.T) {
 	expiry := time.Now().Add(30 * time.Minute).UTC().Format(time.RFC3339Nano)
 	body := `{"dispatch_guard":{"enabled":true,"expires_at":"` + expiry + `","targets":[{"machine_id":"server","session_id":"session-1","deny":["task_plan"]}]}}`
 
-	_, listChanged := s.mcpChanges.snapshot()
+	_, listChanged := s.mcpChanges.Snapshot()
 	if w := serveAs(s, roleExtension, http.MethodPut, "/api/v1/assistant/dispatch-guard", body); w.Code != http.StatusOK {
 		t.Fatalf("extension write: %d %s", w.Code, w.Body.String())
 	}

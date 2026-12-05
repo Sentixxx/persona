@@ -35,6 +35,7 @@ import (
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/modapi"
+	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -76,6 +77,7 @@ type ExtensionView struct {
 	Source             string              `json:"source,omitempty"` // builtin | hub.json | installed
 	Enabled            bool                `json:"enabled"`
 	Description        string              `json:"description,omitempty"`
+	Clients            []string            `json:"clients,omitempty"`
 	IconURL            string              `json:"icon_url,omitempty"`
 	Downloads          *int64              `json:"downloads,omitempty"`
 	DownloadsUpdatedAt string              `json:"downloads_updated_at,omitempty"`
@@ -146,12 +148,13 @@ var extensionIDPattern = lazyre.New(`^[a-z0-9][a-z0-9_-]{0,31}$`)
 
 // hubExtension is one plugin as the hub runs it now.
 type hubExtension struct {
-	recordUpdatedAt time.Time
-	settingsEpoch   *uint64
-	contributionsMu sync.Mutex
-	contributions   map[string][]extension.ExportedContribution
-	invalid         invalidations
-	modelChannel    modelChannelDebouncer
+	recordUpdatedAt  time.Time
+	settingsEpoch    *uint64
+	contributionsMu  sync.Mutex
+	contributions    map[string][]extension.ExportedContribution
+	invalid          invalidations
+	modelChannel     modelChannelDebouncer
+	webBundleActions checkLimiter
 
 	id     string
 	kind   string
@@ -397,7 +400,7 @@ func (ps *extensions) summaryView(ctx context.Context, p *extension.Extension) E
 	m := p.Full
 	l := ps.h.contextLang(ctx)
 	v := ExtensionView{ID: p.Record.ID, Name: p.L10n.Name(l, m.Name), Kind: m.Kind(), Version: p.Record.Version, Source: p.Record.Source,
-		Enabled: p.Record.Enabled, Description: p.L10n.Description(l, m.Description), Contributes: m.Contributions(), Warnings: p.WarningTexts(l)}
+		Enabled: p.Record.Enabled, Description: p.L10n.Description(l, m.Description), Clients: m.Clients, Contributes: m.Contributions(), Warnings: p.WarningTexts(l)}
 	if c, ok := p.Legacy.(ExtensionConfig); ok {
 		v.Kind, v.Version = c.Kind, ""
 	}
@@ -596,6 +599,10 @@ func (h *Manager) attachExtensions(ctx context.Context) {
 	// Current and retired app-drawn IDs stay reserved; the hub separately gives its own packs precedence.
 	reg.Reserve("looks", extension.BuiltinLooks...)
 	reg.Reserve("looks", extension.RetiredLookIDs...)
+	// The hub's own assistant tool names are reserved under mcp_tools; the registry also refuses every family of
+	// them (extension/mcp_tools.go), so an extension cannot declare ask_more beside ask_user or kb_newthing beside
+	// kb_search.
+	reg.Reserve("mcp_tools", prompts.ToolNames()...)
 	// No agent_sources id is reserved: the hub has no personal agents source of its own (extension_agents.go).
 	if err := reg.AddBuiltin(cuaManifest(h), "", false); err != nil { // off until the user turns it on (computer.go)
 		h.logf("plugin cua: %v", err)
@@ -637,6 +644,7 @@ func (h *Manager) attachExtensions(ctx context.Context) {
 	}
 	// A node that connected while the extensions were loading was told of none (agent_filters.go).
 	h.agentFiltersChanged(ctx)
+	h.notifyAssistantTools(ctx)
 }
 
 // dataDirOrTemp is where plugins keep their packages and sockets.
@@ -671,6 +679,18 @@ func (h *Manager) startExtensions(ctx context.Context) {
 // changed is the registry's news: the plugin runs again as it is now; one just upgraded that fails to come up is
 // rolled back.
 func (ps *extensions) changed(c extension.Change) {
+	if ps.h != nil {
+		prune := c.Old != nil && c.Old.Full != nil && len(c.Old.Full.WebBundleItems()) != 0
+		if c.Kind == "enabled" && !prune {
+			next := ps.reg.Snapshot(c.ID)
+			prune = next != nil && next.Full != nil && len(next.Full.WebBundleItems()) != 0
+		}
+		ctx := ps.runtimeContext(nil)
+		if c.Old != nil && c.Old.Record.ID != c.ID {
+			ps.h.webBundleInstallationChanged(ctx, c.Old.Record.ID, prune)
+		}
+		ps.h.webBundleInstallationChanged(ctx, c.ID, prune)
+	}
 	memorySourcesChanged()                                               // the memory sources are read again at the next assembly (memory_sources.go)
 	go ps.refreshLeaseReadiness(ps.runtimeContext(context.Background())) // read the readiness again off the lease round's path
 	if ps.h != nil && ps.h.opts.TranscriptionChanged != nil {
@@ -757,6 +777,7 @@ func (ps *extensions) changed(c extension.Change) {
 	}
 	if ps.h != nil {
 		ps.h.agentFiltersChanged(ctx) // only when they changed (agent_filters.go)
+		ps.h.notifyAssistantTools(ctx)
 	}
 	if ps.h != nil && textLookupTouched(c.Old, c.ID, ps.reg) {
 		ps.h.textLookupChanged() // the apps ask GET /api/v1/text-lookup again
@@ -813,6 +834,19 @@ func (ps *extensions) changed(c extension.Change) {
 				ps.h.extensionUpgrades().watched(ctx, c.ID, from, to, rolledBack, why)
 			}
 		}()
+	}
+	if ps.h != nil {
+		// The scheduler reconciles the declared jobs with the registry after every change; the kick makes its loop
+		// wake at once instead of waiting for the 30 s tick (#13402).
+		ps.h.schedulesChanged()
+		// An uninstall (the id is gone from the registry) deletes the host bookkeeping rows; a rename moves the
+		// public id, so the old id's rows go with it. Pause-on-disable and drop-by-upgrade are reconcile's job.
+		if c.Kind == "removed" && ps.reg.Get(c.ID) == nil {
+			ps.h.deleteExtensionSchedules(ctx, c.ID)
+		}
+		if c.Old != nil && c.Old.Record.ID != c.ID {
+			ps.h.deleteExtensionSchedules(ctx, c.Old.Record.ID)
+		}
 	}
 }
 
@@ -945,6 +979,8 @@ func (ps *extensions) applyRuntime(ctx context.Context, id string, rollbackFrom 
 		return nil, nil
 	}
 	hp := &hubExtension{id: id, kind: p.Manifest.Kind(), stats: ps.stats.of(id), recordUpdatedAt: p.Record.UpdatedAt, settingsEpoch: &epoch}
+	hp.webBundleActions.most = 8
+	hp.webBundleActions.window = webBundleActionWindow
 	if p.Manifest.Exports != nil {
 		hp.contributions = ps.reg.ContributionsToContext(ctx, id)
 	}

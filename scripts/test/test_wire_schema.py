@@ -242,13 +242,30 @@ def urgent_call_values():
     for where, c in domain_cases("urgent-call"):
         yield c["expected"]["definition"], f"{where}.expected.value", c["expected"]["value"]
 
+def extension_schedules():
+    """(definition, sample) of every owner-facing schedule view extension-schedules/views.json pins (#13402)."""
+    for c in cases("extension-schedules/views.json"):
+        yield ("ExtensionScheduleView",
+               f"extension-schedules/views.json {c['name']}.expected.view", c["expected"]["view"])
+
+
+def extension_notifications():
+    """(definition, sample) of the ExtensionAlertCategories list extension-notifications/categories.json pins (#13402)."""
+    for c in cases("extension-notifications/categories.json"):
+        categories = c["expected"]["categories"]
+        yield ("ExtensionAlertCategories",
+               f"extension-notifications/categories.json {c['name']}.expected.categories", categories)
+
+
 def hub_upgrade_statuses():
     for where, c in domain_cases("hub-upgrade"):
         if status := c["event"]["update"].get("upgrade"):
             yield "HubUpgradeStatus", where, status
 
 
-SAMPLES = {"agent-view.schema.json": agent_views, "counts.schema.json": counts_views, "ids.schema.json": wire_ids,
+SAMPLES = {"extension-notifications.schema.json": extension_notifications,
+           "extension-schedules.schema.json": extension_schedules,
+           "agent-view.schema.json": agent_views, "counts.schema.json": counts_views, "ids.schema.json": wire_ids,
            "hub-upgrade.schema.json": hub_upgrade_statuses,
            "inbox-offers.schema.json": inbox_offers, "inbox-sources.schema.json": inbox_sources,
            "integrations-projection.schema.json": integrations_projections,

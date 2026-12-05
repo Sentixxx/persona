@@ -6,6 +6,7 @@ import { useMailboxEnabled } from "../../lib/mail";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { hubServes, moduleFeature } from "../../core/module-host";
 import { formatList, t } from "../../i18n";
+import { ExtensionClientSupport } from "./ExtensionClientSupport";
 import { ConnectedWorkGroup, useExternalBindingSummary } from "../../features/external-sources/ConnectedWorkGroup";
 import { externalProviderForConnector } from "../../features/external-sources/ExternalSourceSettingsEntry";
 import { PolicySummaryGroup } from "../../features/external-sources/PolicySummaryRow";
@@ -1210,10 +1211,11 @@ function ExtensionCapabilityResource({
   ) : undefined;
 
   const setupGuide = hasSetupGuideSteps(p?.setup_guide) ? p.setup_guide : null;
-  const hasHeroBody = Boolean(p?.description || (p && runNote(p)) || setupGuide);
+  const hasHeroBody = Boolean(p?.description || p?.clients?.length || (p && runNote(p)) || setupGuide);
   const headerBody = hasHeroBody ? (
     <>
       {p?.description && <p className="text-meta leading-relaxed text-ink-2">{p.description}</p>}
+      <ExtensionClientSupport clients={p?.clients} />
       {p && runNote(p) && <p className="text-submeta text-ink-3">{runNote(p)}</p>}
       {setupGuide && (
         <div className="mt-1 flex flex-wrap items-center gap-2">

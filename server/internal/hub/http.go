@@ -200,6 +200,11 @@ func (h *Hub) auth(next http.Handler) http.Handler {
 		if limited && h.authRateLimited(w, r, ext) {
 			return
 		}
+		webBundle := h.isWebBundleOwnerRoute(r)
+		if _, forwarded := forwardedOf(r); webBundle && (forwarded || ext || strings.HasPrefix(tok, viewLinkPrefix)) {
+			refuseWebBundleOwner(w)
+			return
+		}
 		// A manager's proof is read here and goes no further: not to a manager, a log or anything that copies headers.
 		proof := r.Header.Get(extwire.HeaderManagerProof)
 		if _, there := r.Header[http.CanonicalHeaderKey(extwire.HeaderManagerProof)]; there {
@@ -245,6 +250,10 @@ func (h *Hub) auth(next http.Handler) http.Handler {
 		}
 		if public && p.ID == "" {
 			h.securityError(w, r, http.StatusForbidden, "master_token_local_only", 0)
+			return
+		}
+		if webBundle && p.Role != roleFull {
+			refuseWebBundleOwner(w)
 			return
 		}
 		if p.Role == roleExtension {
