@@ -52,7 +52,7 @@ func TestExecutionPoolNamedLauncherIsNeverReplaced(t *testing.T) {
 		t.Fatalf("save pool: %d %s", code, raw)
 	}
 	res := resolvePool(t, mux, `{"pool":"gone"}`)
-	if res.Verdict.Level != proto.CombinationBlocked || res.Reason != poolReasonNoReadyMachine {
+	if res.Verdict.Level != proto.CombinationBlocked || res.Reason != "no_ready_machine" {
 		t.Fatalf("a pool whose only launcher is gone resolved to %s on %q (%s): %+v", res.Launcher, res.Machine, res.Reason, res.Verdict)
 	}
 
@@ -78,7 +78,7 @@ func TestExecutionPoolProjectRouteToAnEmptyZone(t *testing.T) {
 		"project_routes": [{"id":"secret","name":"Secret","zone":"lab"}, {"id":"site","name":"Site","zone":"office"}]}`); code != 200 {
 		t.Fatalf("save topology: %d %s", code, raw)
 	}
-	if res := resolvePool(t, mux, `{"pool":"coding","project":"secret"}`); res.Machine != "" || res.Reason != poolReasonNoReadyMachine {
+	if res := resolvePool(t, mux, `{"pool":"coding","project":"secret"}`); res.Machine != "" || res.Reason != "no_ready_machine" {
 		t.Fatalf("a project routed to an empty zone resolved to %q (%s)", res.Machine, res.Reason)
 	}
 	if res := resolvePool(t, mux, `{"pool":"coding","project":"site"}`); res.Machine != "m2" {

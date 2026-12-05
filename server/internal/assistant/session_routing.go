@@ -1130,8 +1130,8 @@ func (s *Service) routedPoolForWork(ctx context.Context, machine, cwd, superviso
 		if id == "" {
 			return ""
 		}
-		if ep, ok := s.lookupEffectivePool(ctx, id); ok && ep.config.Kind == proto.ExecutionPoolNode {
-			return ep.config.ID.String()
+		if ep, ok := s.lookupEffectivePool(ctx, id); ok && ep.Kind == proto.ExecutionPoolNode {
+			return ep.ID.String()
 		}
 		return ""
 	}
@@ -1185,11 +1185,11 @@ func (s *Service) routingPoolSummaries(ctx context.Context) (apiPools, nodePools
 	nodePools = []routedPoolSummary{}
 	for _, ep := range s.effectiveExecutionPools(ctx) {
 		item := routedPoolSummary{
-			ID:   ep.config.ID.String(),
-			Name: cmp.Or(ep.config.Name, ep.config.ID.String()),
-			Kind: string(ep.config.Kind),
+			ID:   ep.ID.String(),
+			Name: cmp.Or(ep.Name, ep.ID.String()),
+			Kind: string(ep.Kind),
 		}
-		switch ep.config.Kind {
+		switch ep.Kind {
 		case proto.ExecutionPoolAPI:
 			apiPools = append(apiPools, item)
 		case proto.ExecutionPoolNode:

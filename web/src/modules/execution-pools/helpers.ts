@@ -468,12 +468,13 @@ export interface NativeMachineOption {
   id: string;
   name: string;
   online: boolean;
+  kind?: string;
 }
 
 /** Returns machines eligible to pull native:<cliTool> models from (preferring online machines exposing that native channel). */
 export function nativeMachinesForTool(
   execCatalog: ExecutionCatalog | null,
-  machines: ReadonlyArray<{ id: string; name?: string; online?: boolean }>,
+  machines: ReadonlyArray<{ id: string; name?: string; online?: boolean; kind?: string }>,
   cliTool: string,
   explicitMachines?: readonly string[],
 ): NativeMachineOption[] {
@@ -482,14 +483,16 @@ export function nativeMachinesForTool(
   const catalogById = new Map((execCatalog?.machines ?? []).map((m) => [m.machine, m]));
   const nameById = new Map<string, string>();
   const onlineById = new Map<string, boolean>();
+  const kindById = new Map<string, string>();
   const order: string[] = [];
-  const register = (id: string, name?: string, online?: boolean) => {
+  const register = (id: string, name?: string, online?: boolean, kind?: string) => {
     if (!id || (allow && !allow.has(id))) return;
     if (!order.includes(id)) order.push(id);
     if (name && !nameById.has(id)) nameById.set(id, name);
     if (online !== undefined) onlineById.set(id, online);
+    if (kind && !kindById.has(id)) kindById.set(id, kind);
   };
-  for (const m of machines) register(m.id, m.name || m.id, Boolean(m.online));
+  for (const m of machines) register(m.id, m.name || m.id, Boolean(m.online), m.kind);
   for (const m of execCatalog?.machines ?? []) register(m.machine, m.name || m.machine, onlineById.get(m.machine) ?? m.online);
 
   const onlineAll = order.filter((id) => onlineById.get(id));
@@ -497,20 +500,44 @@ export function nativeMachinesForTool(
     ? onlineAll.filter((id) => catalogById.get(id)?.channels?.includes(nativeCh))
     : onlineAll;
   const picked = withNative.length > 0 ? withNative : onlineAll;
-  return picked.map((id) => ({ id, name: nameById.get(id) || id, online: Boolean(onlineById.get(id)) }));
+  return picked.map((id) => ({
+    id,
+    name: nameById.get(id) || id,
+    online: Boolean(onlineById.get(id)),
+    kind: kindById.get(id),
+  }));
 }
 
-/** Default single machine to pull local sign-in models from ("local" preferred when eligible, else first online machine). */
+/** Default single machine to pull local sign-in models from (hub-local kind preferred when eligible, else first online). */
 export function defaultPullMachineForTool(
   execCatalog: ExecutionCatalog | null,
-  machines: ReadonlyArray<{ id: string; name?: string; online?: boolean }>,
+  machines: ReadonlyArray<{ id: string; name?: string; online?: boolean; kind?: string }>,
   cliTool: string,
   explicitMachines?: readonly string[],
 ): string {
   const opts = nativeMachinesForTool(execCatalog, machines, cliTool, explicitMachines);
   if (opts.length === 0) return "";
-  const local = opts.find((m) => m.id === "local");
+  const local = opts.find((m) => m.kind === "local" || m.id === "local");
   return local ? local.id : opts[0]!.id;
+}
+
+/**
+ * Re-clamps a stored per-route pull-machine scope against the currently eligible online machines so
+ * going offline or unchecking a machine in explicit member mode never leaves a stale target.
+ */
+export function clampPullMachineScope(
+  storedScope: string | undefined,
+  eligible: ReadonlyArray<{ id: string }>,
+  defaultMachine: string,
+): string {
+  const clean = storedScope?.trim() ?? "";
+  if (clean === ALL_MACHINES_SCOPE) {
+    return eligible.length > 1 ? ALL_MACHINES_SCOPE : eligible[0]?.id || "";
+  }
+  if (clean && eligible.some((m) => m.id === clean)) {
+    return clean;
+  }
+  return defaultMachine || eligible[0]?.id || "";
 }
 
 export interface FoldedModelOption {
@@ -551,6 +578,9 @@ function channelModelVariantLevel(m: ChannelModel): string | undefined {
   for (const eff of m.efforts ?? []) {
     const clean = eff.trim().toLowerCase();
     if (clean && effortVariantBase(m.canonical, clean)) return clean;
+  }
+  for (const level of EFFORT_ORDER) {
+    if (effortVariantBase(m.canonical, level)) return level;
   }
   return undefined;
 }
@@ -725,7 +755,7 @@ function isCLIGatewayModelId(m: ChannelModel): boolean {
   return lowerName.includes("· super relay") || lowerName.includes("· routing group");
 }
 
-function splitNativeModelsList(list: readonly ChannelModel[]): {
+export function splitNativeModelsList(list: readonly ChannelModel[]): {
   native: ChannelModel[];
   gateway: ChannelModel[];
 } {
@@ -754,7 +784,7 @@ export function resolveRouteModelCatalog(
   const labels: Record<string, string> = {};
   const pushInto = (list: ChannelModel[], map: Map<string, ChannelModel>, m: ChannelModel) => {
     const clean = m.canonical?.trim();
-    if (!clean) return;
+    if (!clean || clean.toLowerCase() === "default") return;
     const existing = map.get(clean);
     if (!existing) {
       const copy: ChannelModel = {

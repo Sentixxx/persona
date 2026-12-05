@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -13,10 +12,77 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/execpoolhost"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/moduleswitch"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
+
+func testResolvePoolBus(t *testing.T, s *Service, req proto.ExecutionPoolResolveRequest) (proto.ExecutionPoolResolveResult, error) {
+	t.Helper()
+	raw, err := json.Marshal(assistantwire.ExecutionPoolResolveParams{Request: req, Lang: "en"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := s.handleExecPoolBus(t.Context(), assistantwire.MethodExecutionPoolResolve, func(v any) error {
+		return json.Unmarshal(raw, v)
+	})
+	if err != nil {
+		return proto.ExecutionPoolResolveResult{}, err
+	}
+	return out.(proto.ExecutionPoolResolveResult), nil
+}
+
+func testReservePoolBus(t *testing.T, s *Service, req proto.ExecutionPoolResolveRequest) (proto.ExecutionPoolResolveResult, assistantwire.ExecutionPoolReservationID, error) {
+	t.Helper()
+	raw, err := json.Marshal(assistantwire.ExecutionPoolResolveParams{Request: req, Lang: "en"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := s.handleExecPoolBus(t.Context(), assistantwire.MethodExecutionPoolReserve, func(v any) error {
+		return json.Unmarshal(raw, v)
+	})
+	if err != nil {
+		return proto.ExecutionPoolResolveResult{}, "", err
+	}
+	rr := out.(assistantwire.ExecutionPoolReserveResult)
+	return rr.Result, rr.ReservationID, nil
+}
+
+func testReleasePoolBus(t *testing.T, s *Service, id assistantwire.ExecutionPoolReservationID) bool {
+	t.Helper()
+	raw, err := json.Marshal(assistantwire.ExecutionPoolReleaseParams{ReservationID: id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := s.handleExecPoolBus(t.Context(), assistantwire.MethodExecutionPoolRelease, func(v any) error {
+		return json.Unmarshal(raw, v)
+	})
+	if err != nil {
+		t.Fatalf("release pool bus: %v", err)
+	}
+	return out.(assistantwire.ExecutionPoolReleaseResult).Released
+}
+
+func testSavePoolHTTP(t *testing.T, s *Service, cfg proto.ExecutionPoolConfig) proto.ExecutionPoolConfig {
+	t.Helper()
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, body := launcherCall(t, s, "PUT", "/api/v1/execution/pools/"+cfg.ID.String(), string(raw))
+	if code != http.StatusOK {
+		t.Fatalf("save pool %s = %d %s", cfg.ID, code, body)
+	}
+	var out struct {
+		Pool proto.ExecutionPoolConfig `json:"pool"`
+	}
+	if err := json.Unmarshal([]byte(body), &out); err != nil {
+		t.Fatalf("decode saved pool %s: %v (%s)", cfg.ID, err, body)
+	}
+	return out.Pool
+}
 
 func TestExecutionPoolsAreOnlySavedPools(t *testing.T) {
 	s, mux := launcherTestService(t)
@@ -169,7 +235,7 @@ func TestExecutionPoolResolveStickyFailoverAndTaskPlanHook(t *testing.T) {
 	if err := json.Unmarshal([]byte(body), &res); err != nil {
 		t.Fatal(err)
 	}
-	if res.Machine != "m1" || res.Launcher != "gw-codex" || res.Speed != "fast" || res.Verdict.Level != proto.CombinationAllowed || res.Reason != poolReasonFirst {
+	if res.Machine != "m1" || res.Launcher != "gw-codex" || res.Speed != "fast" || res.Verdict.Level != proto.CombinationAllowed || res.Reason != "first" {
 		t.Fatalf("default resolve = %+v", res)
 	}
 
@@ -182,7 +248,7 @@ func TestExecutionPoolResolveStickyFailoverAndTaskPlanHook(t *testing.T) {
 	if err := json.Unmarshal([]byte(body), &res); err != nil {
 		t.Fatal(err)
 	}
-	if res.Machine != "m2" || !res.StickyHit || res.Reason != poolReasonSticky {
+	if res.Machine != "m2" || !res.StickyHit || res.Reason != "sticky" {
 		t.Fatalf("sticky resolve = %+v", res)
 	}
 
@@ -195,7 +261,7 @@ func TestExecutionPoolResolveStickyFailoverAndTaskPlanHook(t *testing.T) {
 	if err := json.Unmarshal([]byte(body), &res); err != nil {
 		t.Fatal(err)
 	}
-	if res.Machine != "m1" || res.StickyHit || res.Reason != poolReasonFailover {
+	if res.Machine != "m1" || res.StickyHit || res.Reason != "failover" {
 		t.Fatalf("failover resolve = %+v", res)
 	}
 
@@ -550,18 +616,14 @@ func TestExecutionPoolLegacyRefIsServerOwned(t *testing.T) {
 	s, _, _ := modelService(t)
 	ctx := t.Context()
 	// A pool an older hub saved from a model tier keeps its provenance; a client cannot set one.
-	if err := s.store().PutSetting(ctx, execPoolsKey, []storedExecutionPool{{proto.ExecutionPoolConfig{
+	if err := s.store().PutSetting(ctx, execpoolhost.PoolsSettingKey, []proto.ExecutionPoolConfig{{
 		ID: "dev", Launcher: "codex", LegacyRef: "tier:dev", Source: proto.PoolSourceExplicit,
-	}}}); err != nil {
+	}}); err != nil {
 		t.Fatal(err)
 	}
-	s.execPools.invalidate()
 	for _, tc := range []struct{ id, want string }{{"custom", ""}, {"dev", "tier:dev"}, {"dev", "tier:dev"}} {
-		saved, err := s.saveExecutionPool(ctx, proto.ExecutionPoolConfig{ID: proto.ExecutionPoolID(tc.id),
-			Launcher: "codex", LegacyRef: "tier:review", Source: "legacy_tier"}, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
+		saved := testSavePoolHTTP(t, s, proto.ExecutionPoolConfig{ID: proto.ExecutionPoolID(tc.id),
+			Launcher: "codex", LegacyRef: "tier:review", Source: "legacy_tier"})
 		if saved.LegacyRef != tc.want || saved.Source != proto.PoolSourceExplicit {
 			t.Errorf("saved %s: legacy_ref=%q, source=%q", tc.id, saved.LegacyRef, saved.Source)
 		}
@@ -591,10 +653,8 @@ func TestExecutionPoolResolveMixedHeadroom(t *testing.T) {
 	}
 	putRcLaunchers(t, s, seen)
 	for _, machines := range [][]string{{"a", "b", "c"}, {"b", "c", "a"}, {"c", "a", "b"}, {"c", "b", "a"}, {"a", "c", "b"}, {"b", "a", "c"}} {
-		if _, err := s.saveExecutionPool(t.Context(), proto.ExecutionPoolConfig{ID: "coding", Machines: machines, MemberMode: proto.PoolMembersExplicit,
-			Spec: proto.ExecutionSpec{Runtime: "codex", Model: "m1"}}, nil); err != nil {
-			t.Fatal(err)
-		}
+		testSavePoolHTTP(t, s, proto.ExecutionPoolConfig{ID: "coding", Machines: machines, MemberMode: proto.PoolMembersExplicit,
+			Spec: proto.ExecutionSpec{Runtime: "codex", Model: "m1"}})
 		res := resolvePool(t, s, `{"pool":"coding"}`)
 		if res.Machine != "c" {
 			t.Errorf("order %v: winner %q, checks %+v", machines, res.Machine, res.Checks)
@@ -735,7 +795,7 @@ func TestExecutionPoolReserveConcurrentAtomicCap(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			res, id, err := s.reserveExecutionPool(t.Context(), proto.ExecutionPoolResolveRequest{Pool: "capped"}, i18n.En)
+			res, id, err := testReservePoolBus(t, s, proto.ExecutionPoolResolveRequest{Pool: "capped"})
 			if err != nil {
 				t.Errorf("reserveExecutionPool: %v", err)
 				return
@@ -766,29 +826,29 @@ func TestExecutionPoolReserveConcurrentAtomicCap(t *testing.T) {
 		t.Fatalf("duplicate reservation ids: %v", granted)
 	}
 	// Read-only resolve and pool view reflect the 2 held slots.
-	readOnly, err := s.resolveExecutionPool(t.Context(), proto.ExecutionPoolResolveRequest{Pool: "capped"}, i18n.En)
+	readOnly, err := testResolvePoolBus(t, s, proto.ExecutionPoolResolveRequest{Pool: "capped"})
 	if err != nil || !readOnly.Saturated || readOnly.ActiveTasks != 2 {
 		t.Fatalf("resolveExecutionPool with 2 reserved = %+v, %v", readOnly, err)
 	}
 
 	// Releasing one slot frees exactly one slot; double release is idempotent.
-	if !s.releaseExecutionPoolSlot(granted[0]) {
+	if !testReleasePoolBus(t, s, granted[0]) {
 		t.Fatalf("first release of %q returned false", granted[0])
 	}
-	if s.releaseExecutionPoolSlot(granted[0]) {
+	if testReleasePoolBus(t, s, granted[0]) {
 		t.Fatalf("second release of %q returned true", granted[0])
 	}
-	res3, id3, err := s.reserveExecutionPool(t.Context(), proto.ExecutionPoolResolveRequest{Pool: "capped"}, i18n.En)
+	res3, id3, err := testReservePoolBus(t, s, proto.ExecutionPoolResolveRequest{Pool: "capped"})
 	if err != nil || res3.Saturated || id3 == "" {
 		t.Fatalf("reserve after release = %+v id=%q err=%v", res3, id3, err)
 	}
-	res4, id4, err := s.reserveExecutionPool(t.Context(), proto.ExecutionPoolResolveRequest{Pool: "capped"}, i18n.En)
+	res4, id4, err := testReservePoolBus(t, s, proto.ExecutionPoolResolveRequest{Pool: "capped"})
 	if err != nil || !res4.Saturated || id4 != "" {
 		t.Fatalf("reserve when full again = %+v id=%q err=%v", res4, id4, err)
 	}
-	s.releaseExecutionPoolSlot(granted[1])
-	s.releaseExecutionPoolSlot(id3)
-	if got := s.poolGroupClaims(poolAdmissionGroupName("capped")); got != 0 {
+	testReleasePoolBus(t, s, granted[1])
+	testReleasePoolBus(t, s, id3)
+	if got := s.groupClaims("pool:capped"); got != 0 {
 		t.Fatalf("groupClaims after releasing all = %d, want 0", got)
 	}
 }
@@ -805,88 +865,50 @@ func TestExecutionPoolReserveSharesCapWithAssistantAdmission(t *testing.T) {
 	s.devs = d
 
 	// 1. HTTP reservation blocks assistant admission until released.
-	res, id, err := s.reserveExecutionPool(t.Context(), proto.ExecutionPoolResolveRequest{Pool: "capped"}, i18n.En)
+	res, id, err := testReservePoolBus(t, s, proto.ExecutionPoolResolveRequest{Pool: "capped"})
 	if err != nil || res.Saturated || id == "" {
 		t.Fatalf("http reserve = %+v id=%q err=%v", res, id, err)
 	}
 	if _, err := s.admitAgentStartInPool(t.Context(), "m1", "claude", "capped"); err == nil {
 		t.Fatalf("expected assistant admission to refuse while HTTP reservation holds the only slot")
 	}
-	s.releaseExecutionPoolSlot(id)
+	testReleasePoolBus(t, s, id)
 
 	// 2. Assistant admission blocks HTTP reservation until released.
 	releaseAsst, err := s.admitAgentStartInPool(t.Context(), "m1", "claude", "capped")
 	if err != nil {
 		t.Fatalf("assistant admit after HTTP release: %v", err)
 	}
-	res2, id2, err := s.reserveExecutionPool(t.Context(), proto.ExecutionPoolResolveRequest{Pool: "capped"}, i18n.En)
+	res2, id2, err := testReservePoolBus(t, s, proto.ExecutionPoolResolveRequest{Pool: "capped"})
 	if err != nil || !res2.Saturated || id2 != "" {
 		t.Fatalf("expected HTTP reserve saturated while assistant holds slot: %+v id=%q err=%v", res2, id2, err)
 	}
 	releaseAsst()
 
-	res3, id3, err := s.reserveExecutionPool(t.Context(), proto.ExecutionPoolResolveRequest{Pool: "capped"}, i18n.En)
+	res3, id3, err := testReservePoolBus(t, s, proto.ExecutionPoolResolveRequest{Pool: "capped"})
 	if err != nil || res3.Saturated || id3 == "" {
 		t.Fatalf("HTTP reserve after assistant release = %+v id=%q err=%v", res3, id3, err)
 	}
-	s.releaseExecutionPoolSlot(id3)
-}
-
-func TestExecutionPoolReserveTTLExpiry(t *testing.T) {
-	oldTTL := poolReservationTTL
-	poolReservationTTL = 40 * time.Millisecond
-	t.Cleanup(func() { poolReservationTTL = oldTTL })
-
-	s := seedCappedNodePool(t, 1)
-	res, id, err := s.reserveExecutionPool(t.Context(), proto.ExecutionPoolResolveRequest{Pool: "capped"}, i18n.En)
-	if err != nil || res.Saturated || id == "" {
-		t.Fatalf("initial reserve = %+v id=%q err=%v", res, id, err)
-	}
-	// Immediately saturated before TTL.
-	resBusy, idBusy, err := s.reserveExecutionPool(t.Context(), proto.ExecutionPoolResolveRequest{Pool: "capped"}, i18n.En)
-	if err != nil || !resBusy.Saturated || idBusy != "" {
-		t.Fatalf("expected saturated before TTL: %+v id=%q err=%v", resBusy, idBusy, err)
-	}
-
-	waitFor(t, "reservation ttl expiry", func() bool {
-		return s.poolGroupClaims(poolAdmissionGroupName("capped")) == 0
-	})
-
-	// Expired slot is reclaimed automatically for both HTTP and assistant paths.
-	resAfter, idAfter, err := s.reserveExecutionPool(t.Context(), proto.ExecutionPoolResolveRequest{Pool: "capped"}, i18n.En)
-	if err != nil || resAfter.Saturated || idAfter == "" {
-		t.Fatalf("expected slot reclaimed after TTL: %+v id=%q err=%v", resAfter, idAfter, err)
-	}
-	// Late release of the expired id must not decrement the new reservation's claim.
-	if s.releaseExecutionPoolSlot(id) {
-		t.Fatalf("late release of expired reservation %q returned true", id)
-	}
-	if got := s.poolGroupClaims(poolAdmissionGroupName("capped")); got != 1 {
-		t.Fatalf("groupClaims after late expired release = %d, want 1", got)
-	}
-	s.releaseExecutionPoolSlot(idAfter)
-	if got := s.poolGroupClaims(poolAdmissionGroupName("capped")); got != 0 {
-		t.Fatalf("groupClaims after releasing active reservation = %d, want 0", got)
-	}
+	testReleasePoolBus(t, s, id3)
 }
 
 func TestExecutionPoolReserveSkipsUnlimitedBlockedAndAPI(t *testing.T) {
 	s := seedCappedNodePool(t, 0)
 	// Unlimited node pool: resolves cleanly without minting a reservation.
-	res, id, err := s.reserveExecutionPool(t.Context(), proto.ExecutionPoolResolveRequest{Pool: "capped"}, i18n.En)
+	res, id, err := testReservePoolBus(t, s, proto.ExecutionPoolResolveRequest{Pool: "capped"})
 	if err != nil || res.Saturated || id != "" {
 		t.Fatalf("unlimited pool should not reserve: %+v id=%q err=%v", res, id, err)
 	}
 	// Blocked pool (disallowed machine): does not mint a reservation even if capped.
 	sCapped := seedCappedNodePool(t, 1)
-	resBlocked, idBlocked, err := sCapped.reserveExecutionPool(t.Context(), proto.ExecutionPoolResolveRequest{
+	resBlocked, idBlocked, err := testReservePoolBus(t, sCapped, proto.ExecutionPoolResolveRequest{
 		Pool:            "capped",
 		AllowedMachines: []string{"nonexistent"},
-	}, i18n.En)
+	})
 	if err != nil || resBlocked.Verdict.Level != proto.CombinationBlocked || idBlocked != "" {
 		t.Fatalf("blocked pool should not reserve: %+v id=%q err=%v", resBlocked, idBlocked, err)
 	}
-	if got := sCapped.poolGroupClaims(poolAdmissionGroupName("capped")); got != 0 {
+	if got := sCapped.groupClaims("pool:capped"); got != 0 {
 		t.Fatalf("blocked pool incremented groupClaims to %d", got)
 	}
 }
@@ -911,36 +933,30 @@ func TestCountPoolActiveTasksRespectsLauncherScope(t *testing.T) {
 		t.Fatalf("seed gateway: %d %s", code, body)
 	}
 
-	if _, err := svc.saveExecutionPool(ctx, proto.ExecutionPoolConfig{
+	testSavePoolHTTP(t, svc, proto.ExecutionPoolConfig{
 		ID:                 "gw-pool",
 		Kind:               proto.ExecutionPoolNode,
 		MemberMode:         proto.PoolMembersExplicit,
 		Machines:           []string{"m1"},
 		Launcher:           "gw-claude",
 		MaxConcurrentTasks: 1,
-	}, nil); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.saveExecutionPool(ctx, proto.ExecutionPoolConfig{
+	})
+	testSavePoolHTTP(t, svc, proto.ExecutionPoolConfig{
 		ID:                 "native-pool",
 		Kind:               proto.ExecutionPoolNode,
 		MemberMode:         proto.PoolMembersExplicit,
 		Machines:           []string{"m1"},
 		Spec:               proto.ExecutionSpec{Runtime: "claude", Channel: "native:claude"},
 		MaxConcurrentTasks: 1,
-	}, nil); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.saveExecutionPool(ctx, proto.ExecutionPoolConfig{
+	})
+	testSavePoolHTTP(t, svc, proto.ExecutionPoolConfig{
 		ID:                 "any-claude",
 		Kind:               proto.ExecutionPoolNode,
 		MemberMode:         proto.PoolMembersExplicit,
 		Machines:           []string{"m1"},
 		Spec:               proto.ExecutionSpec{Runtime: "claude"},
 		MaxConcurrentTasks: 2,
-	}, nil); err != nil {
-		t.Fatal(err)
-	}
+	})
 
 	// Native claude sessions (explicit or empty launcher) must not saturate a gw-claude pool.
 	h.sessions["m1"] = []proto.Session{
@@ -954,11 +970,11 @@ func TestCountPoolActiveTasksRespectsLauncherScope(t *testing.T) {
 	if res.ActiveTasks != 0 || res.Saturated {
 		t.Fatalf("gw-pool counted sessions from other launchers: active=%d saturated=%v", res.ActiveTasks, res.Saturated)
 	}
-	reserved, resID, err := svc.reserveExecutionPool(ctx, proto.ExecutionPoolResolveRequest{Pool: "gw-pool"}, i18n.En)
+	reserved, resID, err := testReservePoolBus(t, svc, proto.ExecutionPoolResolveRequest{Pool: "gw-pool"})
 	if err != nil || reserved.Saturated || resID == "" {
 		t.Fatalf("gw-pool reserve blocked by other launcher: %+v id=%q err=%v", reserved, resID, err)
 	}
-	svc.releaseExecutionPoolSlot(resID)
+	testReleasePoolBus(t, svc, resID)
 
 	// A gw-claude session must not saturate native-pool, while a blank-launcher native session still counts.
 	h.sessions["m1"] = []proto.Session{
@@ -994,122 +1010,60 @@ func TestCountPoolActiveTasksRespectsLauncherScope(t *testing.T) {
 	}
 }
 
-type poolHookStore struct {
-	Store
-	on func(key string)
-}
-
-func (hs *poolHookStore) Setting(ctx context.Context, key string, out any) (bool, error) {
-	ok, err := hs.Store.Setting(ctx, key, out)
-	if hs.on != nil {
-		hs.on(key)
-	}
-	return ok, err
-}
-
-func TestPoolCatalogStaleReadDoesNotOverwriteNewerWrite(t *testing.T) {
-	svc, _ := poolScopeTestService(t)
-	ctx := t.Context()
-	if err := svc.store().PutSetting(ctx, execPoolsKey, []storedExecutionPool{{proto.ExecutionPoolConfig{
-		ID: "stale-pool", Launcher: "codex", Source: proto.PoolSourceExplicit,
-	}}}); err != nil {
-		t.Fatal(err)
-	}
-
-	readCaptured := make(chan struct{})
-	releaseRead := make(chan struct{})
-	var (
-		hookMu  sync.Mutex
-		blocked bool
-	)
-	hs := &poolHookStore{
-		Store: svc.store(),
-		on: func(key string) {
-			if key != execPoolsKey {
-				return
-			}
-			hookMu.Lock()
-			if blocked {
-				hookMu.Unlock()
-				return
-			}
-			blocked = true
-			hookMu.Unlock()
-			close(readCaptured)
-			<-releaseRead
-		},
-	}
-	svc.setStore(func() Store { return hs })
-
-	readerDone := make(chan struct{})
-	go func() {
-		defer close(readerDone)
-		_, _ = svc.lookupEffectivePool(ctx, "stale-pool")
-	}()
-
-	<-readCaptured
-	err := svc.deleteExecutionPool(ctx, "stale-pool", nil)
-	close(releaseRead)
-	<-readerDone
-	if err != nil {
-		t.Fatalf("deleteExecutionPool: %v", err)
-	}
-
-	if p, ok := svc.lookupEffectivePool(ctx, "stale-pool"); ok {
-		t.Fatalf("stale catalog read overwrote newer delete in cache: got %+v", p.config)
-	}
-}
-
-func TestExecutionPoolCatalogViewConsistentWithConcurrentMutations(t *testing.T) {
-	svc, _ := poolScopeTestService(t)
-	ctx := t.Context()
-	hs := &poolHookStore{
-		Store: svc.store(),
-		on: func(key string) {
-			if key == execPoolStateKey {
-				runtime.Gosched()
-			}
-		},
-	}
-	svc.setStore(func() Store { return hs })
-
-	const rounds = 80
-	done := make(chan struct{})
-	var wg sync.WaitGroup
-	wg.Add(1)
-	defer func() {
-		close(done)
-		wg.Wait()
-	}()
-	go func() {
-		defer wg.Done()
-		for {
-			select {
-			case <-done:
-				return
-			default:
-			}
-			view, err := svc.executionPoolCatalogView(ctx)
-			if err != nil {
-				t.Errorf("executionPoolCatalogView: %v", err)
-				return
-			}
-			wantPools := int(view.Revision % 2)
-			if len(view.Pools) != wantPools {
-				t.Errorf("torn catalog view: revision=%d has %d pools, want %d", view.Revision, len(view.Pools), wantPools)
-				return
-			}
+// Execution pools are default-on when compiled in; switching the module off removes every pool surface while
+// leaving core entity links and saved pool records intact.
+func TestExecutionPoolsOffWithoutTheModule(t *testing.T) {
+	ctx := context.Background()
+	st := &memStore{}
+	for k, v := range map[string]any{
+		execpoolhost.PoolsSettingKey: []map[string]any{{"id": "dev"}},
+		"execution.pools.state":      map[string]any{"revision": 3},
+		"execution.pools.ledger":     []map[string]any{{"id": "dev", "point": 2}},
+	} {
+		if err := st.PutSetting(ctx, k, v); err != nil {
+			t.Fatal(err)
 		}
-	}()
-
-	for range rounds {
-		if _, err := svc.saveExecutionPool(ctx, proto.ExecutionPoolConfig{
-			ID: "toggle", Launcher: "codex",
-		}, nil); err != nil {
-			t.Fatalf("saveExecutionPool: %v", err)
+	}
+	s := New(Options{Hub: newFakeHub().withMachine(), Store: func() Store { return st }, Logf: testLogf(t), ModulesOff: []string{execpoolhost.ModuleID}})
+	if s.poolsOn() {
+		t.Fatal("pools on without the module")
+	}
+	if !slices.Contains(s.Routes(), "GET /api/v1/entities/resources") {
+		t.Fatal("core entity links route disappeared when execution-pools was off")
+	}
+	for _, route := range [][2]string{
+		{"GET", "/api/v1/execution/pools"}, {"GET", "/api/v1/execution/pools/dev"},
+		{"PUT", "/api/v1/execution/pools/dev"}, {"DELETE", "/api/v1/execution/pools/dev"},
+		{"POST", "/api/v1/execution/pools/rollback"}, {"POST", "/api/v1/execution/pools/resolve"},
+		{"GET", "/api/v1/execution/topology"}, {"PUT", "/api/v1/execution/topology"},
+	} {
+		if code, raw := launcherCall(t, s, route[0], route[1], `{}`); code != 404 {
+			t.Errorf("%s %s = %d %s, want 404", route[0], route[1], code, raw)
 		}
-		if err := svc.deleteExecutionPool(ctx, "toggle", nil); err != nil {
-			t.Fatalf("deleteExecutionPool: %v", err)
+	}
+	if err := s.applyTaskPool(ctx, &PlanTask{Pool: "dev"}); err != errPoolsOff {
+		t.Errorf("task pool = %v, want errPoolsOff", err)
+	}
+	for _, method := range []string{assistantwire.MethodExecutionPoolResolve, assistantwire.MethodExecutionPoolReserve} {
+		if _, err := s.handleExecPoolBus(ctx, method, func(any) error { return nil }); err == nil || !strings.Contains(err.Error(), "execution-pools module") {
+			t.Errorf("bus %s = %v, want errPoolsOff", method, err)
+		}
+	}
+	if lim := s.withPoolLimit(ctx, admissionLimits{directionCap: 4}, "dev", "claude"); lim.grouped {
+		t.Errorf("withPoolLimit grouped while off: %+v", lim)
+	}
+	caps := []string{assistantwire.CapabilityExecutionPools, assistantwire.CapabilityEntityLinks, assistantwire.CapabilityExecutionPoolReserve}
+	if got := withPools(slices.Clone(caps), s); !slices.Equal(got, []string{assistantwire.CapabilityEntityLinks}) {
+		t.Errorf("hello capabilities without pools = %v", got)
+	}
+	var kept []map[string]any
+	if _, err := st.Setting(ctx, execpoolhost.PoolsSettingKey, &kept); err != nil || len(kept) != 1 {
+		t.Errorf("saved pools = %v (%v), want kept", kept, err)
+	}
+	if execpoolhost.InBuild(moduleswitch.Set{}) {
+		on, _ := launcherTestService(t)
+		if !on.poolsOn() || !slices.Equal(withPools(slices.Clone(caps), on), caps) || !slices.Equal(withPools(slices.Clone(caps), nil), caps) {
+			t.Fatalf("expected execution-pools default-on when compiled in")
 		}
 	}
 }

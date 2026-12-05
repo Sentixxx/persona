@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/execpoolhost"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -554,6 +555,8 @@ func TestSessionRoutingHTTPRoutesAndConcurrency(t *testing.T) {
 
 func TestSessionRoutingExecutionPoolIntegration(t *testing.T) {
 	s, f := newTaskService(t)
+	st := &memStore{}
+	s.setStore(func() Store { return st })
 	ctx := context.Background()
 
 	f.hello.Assistant.MachineID = "box"
@@ -570,28 +573,26 @@ func TestSessionRoutingExecutionPoolIntegration(t *testing.T) {
 	f.devices = []Device{{ID: "box", Name: "Box", Online: true, Reachable: true, Home: "/home/dev"}}
 
 	// Seed one saved Node Execution Pool ("pool-core") and one API Execution Pool ("pool-triage-api").
-	s.execPools.set([]storedExecutionPool{
+	if err := s.store().PutSetting(ctx, execpoolhost.PoolsSettingKey, []proto.ExecutionPoolConfig{
 		{
-			ExecutionPoolConfig: proto.ExecutionPoolConfig{
-				ID:         "pool-core",
-				Name:       "Core Coding Pool",
-				Kind:       proto.ExecutionPoolNode,
-				MemberMode: proto.PoolMembersExplicit,
-				Machines:   []string{"box"},
-				Launcher:   "claude",
-				Spec:       proto.ExecutionSpec{Runtime: "claude", Model: "claude-sonnet-4-6"},
-			},
+			ID:         "pool-core",
+			Name:       "Core Coding Pool",
+			Kind:       proto.ExecutionPoolNode,
+			MemberMode: proto.PoolMembersExplicit,
+			Machines:   []string{"box"},
+			Launcher:   "claude",
+			Spec:       proto.ExecutionSpec{Runtime: "claude", Model: "claude-sonnet-4-6"},
 		},
 		{
-			ExecutionPoolConfig: proto.ExecutionPoolConfig{
-				ID:       "pool-triage-api",
-				Name:     "Fast Triage API Pool",
-				Kind:     proto.ExecutionPoolAPI,
-				Launcher: "magpie-api",
-				Spec:     proto.ExecutionSpec{Model: "seed-lite"},
-			},
+			ID:       "pool-triage-api",
+			Name:     "Fast Triage API Pool",
+			Kind:     proto.ExecutionPoolAPI,
+			Launcher: "magpie-api",
+			Spec:     proto.ExecutionSpec{Model: "seed-lite"},
 		},
-	})
+	}); err != nil {
+		t.Fatalf("seed execution pools: %v", err)
+	}
 
 	// Reject invalid pool_id / triage_pool_id values.
 	if _, err := cleanSessionRoutingConfig(SessionRoutingConfig{

@@ -241,12 +241,12 @@ func (s *Service) executionPoolsContext(ctx context.Context) []prompts.SnapshotE
 	}
 	var out []prompts.SnapshotExecutionPool
 	for _, ep := range effective {
-		if ep.config.Kind != proto.ExecutionPoolNode {
+		if ep.Kind != proto.ExecutionPoolNode {
 			continue
 		}
 		out = append(out, prompts.SnapshotExecutionPool{
-			ID:   ep.config.ID.String(),
-			Name: ep.config.Name,
+			ID:   ep.ID.String(),
+			Name: ep.Name,
 		})
 	}
 	return out

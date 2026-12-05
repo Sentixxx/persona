@@ -4,8 +4,10 @@ import type { ExecutionCatalog } from "../../lib/execution";
 import type { ExecutionPoolView } from "../../lib/execution-pools";
 import type { ModelProvider, ModelPurpose } from "../../lib/model-config";
 import {
+  ALL_MACHINES_SCOPE,
   availableModelsForRoute,
   buildGatewayProbeBody,
+  clampPullMachineScope,
   classifyPool,
   classifyPoolModelFetchError,
   defaultPullMachineForTool,
@@ -18,6 +20,7 @@ import {
   formatContextWindow,
   isPoolCompatibleWithPurpose,
   localModelsCacheKey,
+  nativeMachinesForTool,
   poolSubtitle,
   poolToDraft,
   probeApiForEndpoints,
@@ -26,6 +29,7 @@ import {
   rewriteModelsForEffort,
   routeModels,
   routeSourceOf,
+  splitNativeModelsList,
   switchRouteCliTool,
   switchRouteProvider,
   switchRouteSource,
@@ -401,5 +405,80 @@ describe("execution-pools module", () => {
     expect(localOnly.live).toBe(true);
     expect(localOnly.models).toEqual(["gpt-6.2-sol"]);
     expect(localOnly.machines).toEqual(["local"]);
+  });
+
+  it("adopts #22827 improvements: folds suffix variants without explicit efforts, prefers kind=local, clamps stale machine scope, and filters default placeholders", () => {
+    // Effort-suffixed variants fold even when backend/node omits explicit efforts/default_effort metadata.
+    const folded = foldChannelModels([
+      { canonical: "gemini-4-neon-low", name: "Gemini 4 Neon (low)" },
+      { canonical: "gemini-4-neon-medium", name: "Gemini 4 Neon (medium)" },
+      { canonical: "gemini-4-neon-high", name: "Gemini 4 Neon (high)" },
+      { canonical: "gemini-4-neon-xhigh", name: "Gemini 4 Neon (xhigh)" },
+    ]);
+    expect(folded).toHaveLength(1);
+    expect(folded[0]?.id).toBe("gemini-4-neon");
+    expect(folded[0]?.efforts).toEqual(["low", "medium", "high", "xhigh"]);
+    expect(resolveConcreteModelForEffort(folded[0]!, "xhigh")).toBe("gemini-4-neon-xhigh");
+    expect(resolveConcreteModelForEffort(folded[0]!, "")).toBe("gemini-4-neon-medium");
+
+    // CLI gateway alias isolation helper separates slash-namespaced models from native models.
+    const split = splitNativeModelsList([
+      { canonical: "claude-sonnet-4-6", name: "Claude Sonnet 4.6" },
+      { canonical: "super-relay/claude-opus-4", name: "Claude Opus · Super Relay" },
+      { canonical: "group/fast", name: "Fast" },
+    ]);
+    expect(split.native.map((m) => m.canonical)).toEqual(["claude-sonnet-4-6"]);
+    expect(split.gateway.map((m) => m.canonical)).toEqual(["super-relay/claude-opus-4", "group/fast"]);
+
+    // Hub-local machine kind is preferred even when its ID is not literally "local", and stale scopes re-clamp.
+    const execCatalog = {
+      runtimes: [],
+      channels: [],
+      machines: [
+        { machine: "m2", name: "Remote Box", online: true, channels: ["native:claude"] },
+        { machine: "hub-mac", name: "This Mac", online: true, channels: ["native:claude"] },
+        { machine: "m3", name: "Offline Box", online: false, channels: ["native:claude"] },
+      ],
+      aliases: [],
+    } as unknown as ExecutionCatalog;
+    const storeMachines = [
+      { id: "m2", name: "Remote Box", online: true, kind: "remote" },
+      { id: "hub-mac", name: "This Mac", online: true, kind: "local" },
+      { id: "m3", name: "Offline Box", online: false, kind: "remote" },
+    ];
+    const opts = nativeMachinesForTool(execCatalog, storeMachines, "claude");
+    expect(opts.map((m) => m.id)).toEqual(["m2", "hub-mac"]);
+    expect(opts.find((m) => m.id === "hub-mac")?.kind).toBe("local");
+    expect(defaultPullMachineForTool(execCatalog, storeMachines, "claude")).toBe("hub-mac");
+    expect(clampPullMachineScope("m3", opts, "hub-mac")).toBe("hub-mac");
+    expect(clampPullMachineScope("m2", opts, "hub-mac")).toBe("m2");
+    expect(clampPullMachineScope(ALL_MACHINES_SCOPE, opts, "hub-mac")).toBe(ALL_MACHINES_SCOPE);
+    expect(clampPullMachineScope(ALL_MACHINES_SCOPE, [{ id: "hub-mac" }], "hub-mac")).toBe("hub-mac");
+
+    // Synthetic "default" placeholder is ignored when building model catalogs.
+    const catalog = resolveRouteModelCatalog(
+      {
+        source: "local",
+        cliTool: "claude",
+        provider: "",
+        model: "",
+        models: [],
+        effort: "",
+        launcher: "",
+        speed: "",
+        permissionMode: "",
+      },
+      [],
+      execCatalog,
+      {
+        [localModelsCacheKey("claude", "hub-mac")]: {
+          models: [{ canonical: "default" }, { canonical: "claude-sonnet-4-6" }],
+          machines: ["hub-mac"],
+        },
+      },
+      {},
+      "hub-mac",
+    );
+    expect(catalog.models).toEqual(["claude-sonnet-4-6"]);
   });
 });

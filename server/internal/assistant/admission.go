@@ -12,7 +12,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -154,135 +153,50 @@ func (lim admissionLimits) withLauncher(cfg AdmissionSettings, launcher string) 
 	return lim
 }
 
-// withPoolLimit applies an execution pool's max_concurrent_tasks cap as a synthetic launcher group when no explicit
-// admission launcher_group already governs this start, letting pool saturation reuse claimIfAllowed and TaskQueue.
-func (s *Service) withPoolLimit(ctx context.Context, lim admissionLimits, poolID, launcher string) admissionLimits {
-	if lim.grouped || strings.TrimSpace(poolID) == "" {
-		return lim
-	}
-	ep, ok := s.lookupEffectivePool(ctx, poolID)
-	if !ok || ep.config.Kind != proto.ExecutionPoolNode || ep.config.MaxConcurrentTasks <= 0 {
-		return lim
-	}
-	var launchers []string
-	add := func(name string) {
-		name = strings.TrimSpace(name)
-		if name != "" && !strings.Contains(name, " ") {
-			for _, existing := range launchers {
-				if existing == name {
-					return
-				}
-			}
-			launchers = append(launchers, name)
-		}
-	}
-	for _, c := range poolCandidates(ep.config) {
-		add(c.Launcher)
-		if c.Launcher == "" {
-			add(c.Spec.Runtime)
-		}
-	}
-	add(launcher)
-	if len(launchers) == 0 {
-		return lim
-	}
-	lim.grouped = true
-	lim.group = LauncherGroup{
-		Name:      poolAdmissionGroupName(ep.config.ID),
-		Launchers: launchers,
-		Cap:       ep.config.MaxConcurrentTasks,
-	}
-	return lim
-}
-
-// poolReservationTTL bounds how long an HTTP session start may hold an unlinked pool slot before the manager
-// automatically reclaims it (for example if the hub crashes before calling execution.pool_release).
-var poolReservationTTL = 4 * time.Minute
-
-type poolReservation struct {
-	groupName string
-	expiresAt time.Time
-}
-
-func poolAdmissionGroupName(id proto.ExecutionPoolID) string {
-	return "pool:" + id.String()
-}
-
 // admissionBook keeps the setting cache and the in-flight claims that make check-then-start atomic: a start counts
 // against its machine, direction and launcher group from the moment it passes until its agent is linked into the todo
 // (or the start fails), so neither concurrent admits nor the 10-second metrics gap can let two starts take the last slot.
 type admissionBook struct {
-	mu               sync.Mutex
-	cached           *AdmissionSettings
-	at               time.Time
-	machineClaims    map[string]int
-	directionClaims  map[string]int
-	groupClaims      map[string]int // by launcher group name
-	poolReservations map[assistantwire.ExecutionPoolReservationID]poolReservation
+	mu              sync.Mutex
+	cached          *AdmissionSettings
+	at              time.Time
+	machineClaims   map[string]int
+	directionClaims map[string]int
+	groupClaims     map[string]int // by launcher group name
 }
 
-func (s *Service) sweepExpiredPoolReservationsLocked(now time.Time) {
-	for id, r := range s.admission.poolReservations {
-		if !now.Before(r.expiresAt) {
-			delete(s.admission.poolReservations, id)
-			if s.admission.groupClaims[r.groupName] > 0 {
-				s.admission.groupClaims[r.groupName]--
-			}
-		}
-	}
-}
-
-func (s *Service) poolGroupClaims(groupName string) int {
+func (s *Service) groupClaims(groupName string) int {
 	s.admission.mu.Lock()
 	defer s.admission.mu.Unlock()
-	s.sweepExpiredPoolReservationsLocked(time.Now())
 	return s.admission.groupClaims[groupName]
 }
 
-// reservePoolGroupSlot atomically checks workingActive plus in-flight claims for poolID against maxConcurrent and,
-// when capacity remains, increments groupClaims[pool:<poolID>] and records a TTL-bounded reservation handle.
-func (s *Service) reservePoolGroupSlot(poolID proto.ExecutionPoolID, workingActive, maxConcurrent int) (assistantwire.ExecutionPoolReservationID, int, bool) {
-	group := poolAdmissionGroupName(poolID)
-	now := time.Now()
+// tryClaimGroup atomically checks active plus in-flight claims for group against capVal and, when capacity remains,
+// increments groupClaims[group] and returns an idempotent release function.
+func (s *Service) tryClaimGroup(group string, active, capVal int) (func(), int, bool) {
 	s.admission.mu.Lock()
 	defer s.admission.mu.Unlock()
-	s.sweepExpiredPoolReservationsLocked(now)
-	inFlight := workingActive + s.admission.groupClaims[group]
-	if inFlight >= maxConcurrent {
-		return "", inFlight, false
+	inFlight := active + s.admission.groupClaims[group]
+	if inFlight >= capVal {
+		return nil, inFlight, false
 	}
 	if s.admission.groupClaims == nil {
 		s.admission.groupClaims = map[string]int{}
 	}
-	if s.admission.poolReservations == nil {
-		s.admission.poolReservations = map[assistantwire.ExecutionPoolReservationID]poolReservation{}
-	}
-	id := assistantwire.ExecutionPoolReservationID("res-" + randomHex(12))
 	s.admission.groupClaims[group]++
-	s.admission.poolReservations[id] = poolReservation{
-		groupName: group,
-		expiresAt: now.Add(poolReservationTTL),
+	var done bool
+	release := func() {
+		s.admission.mu.Lock()
+		defer s.admission.mu.Unlock()
+		if done {
+			return
+		}
+		done = true
+		if s.admission.groupClaims[group] > 0 {
+			s.admission.groupClaims[group]--
+		}
 	}
-	return id, inFlight, true
-}
-
-// releaseExecutionPoolSlot releases an HTTP pool slot reservation by id; repeating it or calling after TTL expiry is a no-op.
-func (s *Service) releaseExecutionPoolSlot(id assistantwire.ExecutionPoolReservationID) bool {
-	if id == "" {
-		return false
-	}
-	s.admission.mu.Lock()
-	defer s.admission.mu.Unlock()
-	s.sweepExpiredPoolReservationsLocked(time.Now())
-	r, ok := s.admission.poolReservations[id]
-	if !ok {
-		return false
-	}
-	delete(s.admission.poolReservations, id)
-	if s.admission.groupClaims[r.groupName] > 0 {
-		s.admission.groupClaims[r.groupName]--
-	}
-	return true
+	return release, inFlight, true
 }
 
 // admissionSettings reads the setting with the same short cache as the assistant's own settings; a storeless hub uses
@@ -880,7 +794,6 @@ func (s *Service) groupViolationLocked(lim admissionLimits) *i18n.Message {
 	if !lim.grouped {
 		return nil
 	}
-	s.sweepExpiredPoolReservationsLocked(time.Now())
 	if running := s.groupCountLocked(lim.group) + s.admission.groupClaims[lim.group.Name]; running >= lim.group.Cap {
 		return admissionMessage(admissionGroupFullKey, i18n.Args{
 			"group": lim.group.Name, "running": running, "limit": lim.group.Cap})
@@ -984,7 +897,6 @@ func (s *Service) groupCountLocked(g LauncherGroup) int {
 func (s *Service) groupInFlight(g LauncherGroup) int {
 	s.admission.mu.Lock()
 	defer s.admission.mu.Unlock()
-	s.sweepExpiredPoolReservationsLocked(time.Now())
 	return s.groupCountLocked(g) + s.admission.groupClaims[g.Name]
 }
 

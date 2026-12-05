@@ -52,12 +52,12 @@ func (s *Service) patchPurposePool(ctx context.Context, id string, raw json.RawM
 	}
 	ep, ok := s.lookupEffectivePool(ctx, v)
 	if !ok {
-		return nil, poolErr(errPoolNotFound)
+		return nil, i18n.Err("assistant-execution.err_pool_not_found")
 	}
-	if ep.config.Kind == proto.ExecutionPoolAPI {
+	if ep.Kind == proto.ExecutionPoolAPI {
 		return nil, i18n.Err("assistant-execution.err_pool_not_node", i18n.Args{"pool": v})
 	}
-	id2 := ep.config.ID
+	id2 := ep.ID
 	return &id2, nil
 }
 
@@ -139,10 +139,10 @@ func (s *Service) apiPoolClient(ctx context.Context, poolID, purpose, operation 
 		return nil, ai.Config{}, "", false
 	}
 	ep, ok := s.lookupEffectivePool(ctx, poolID)
-	if !ok || ep.config.Kind != proto.ExecutionPoolAPI {
+	if !ok || ep.Kind != proto.ExecutionPoolAPI {
 		return nil, ai.Config{}, "", false
 	}
-	for _, cand := range poolCandidates(ep.config) {
+	for _, cand := range purposePoolCandidates(ep) {
 		provider := strings.TrimSpace(cmp.Or(cand.Launcher, cand.Spec.Channel))
 		if provider == "" {
 			continue
@@ -185,4 +185,16 @@ func (s *Service) triagePoolClient(ctx context.Context, id, operation string) (*
 	}
 	client, c, _, ok := s.apiPoolClient(ctx, poolID, id, operation)
 	return client, c, ok
+}
+
+func purposePoolCandidates(p proto.ExecutionPoolConfig) []proto.ExecutionPoolCandidate {
+	if len(p.Candidates) > 0 {
+		return p.Candidates
+	}
+	return []proto.ExecutionPoolCandidate{{
+		Launcher:       p.Launcher,
+		Spec:           p.Spec,
+		Speed:          p.Speed,
+		PermissionMode: p.PermissionMode,
+	}}
 }

@@ -36,6 +36,7 @@ import {
   ALL_MACHINES_SCOPE,
   availableCliTools,
   buildPurposePatch,
+  clampPullMachineScope,
   classifyPool,
   classifyPoolModelFetchError,
   CONCURRENCY_CHOICES,
@@ -275,10 +276,8 @@ export function PoolsStudioView({
   const effectiveMachineScopeForRoute = useCallback(
     (idx: number, cliTool: string): string => {
       const opts = nativeMachinesForTool(execCatalog, onlineMachines, cliTool, explicitMachines);
-      const chosen = routeMachineScope[idx];
-      if (chosen === ALL_MACHINES_SCOPE && opts.length > 1) return ALL_MACHINES_SCOPE;
-      if (chosen && opts.some((m) => m.id === chosen)) return chosen;
-      return defaultPullMachineForTool(execCatalog, onlineMachines, cliTool, explicitMachines);
+      const fallback = defaultPullMachineForTool(execCatalog, onlineMachines, cliTool, explicitMachines);
+      return clampPullMachineScope(routeMachineScope[idx], opts, fallback);
     },
     [execCatalog, onlineMachines, explicitMachines, routeMachineScope],
   );

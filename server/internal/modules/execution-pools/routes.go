@@ -1,4 +1,4 @@
-package assistant
+package executionpools
 
 import (
 	"errors"
@@ -10,7 +10,7 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// executionPoolRoutes are the execution pool routes (docs/assistant/execution-pools.md):
+// Routes registers the execution pool and topology routes (docs/assistant/execution-pools.md):
 //
 //	GET    /api/v1/execution/pools              the saved pools and rollback points
 //	GET    /api/v1/execution/pools/{id}         one pool by id or alias
@@ -22,7 +22,7 @@ import (
 //	PUT    /api/v1/execution/topology           update network device topology zones and project placement rules (full role)
 //
 // Reads and resolve take any role; mutations require a full role. No pool change stops a running session.
-func (s *Service) executionPoolRoutes() {
+func (s *Service) Routes(handle func(pattern string, fn http.HandlerFunc)) {
 	full := func(fn http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			if !fullRole(r) {
@@ -51,7 +51,7 @@ func (s *Service) executionPoolRoutes() {
 		}
 	}
 
-	s.handle("GET /api/v1/execution/pools", func(w http.ResponseWriter, r *http.Request) {
+	handle("GET /api/v1/execution/pools", func(w http.ResponseWriter, r *http.Request) {
 		v, err := s.executionPoolCatalogView(r.Context())
 		if err != nil {
 			apierr.Write(w, http.StatusInternalServerError, err)
@@ -60,18 +60,18 @@ func (s *Service) executionPoolRoutes() {
 		apierr.WriteJSON(w, v)
 	})
 
-	s.handle("GET /api/v1/execution/pools/{id}", func(w http.ResponseWriter, r *http.Request) {
+	handle("GET /api/v1/execution/pools/{id}", func(w http.ResponseWriter, r *http.Request) {
 		id := strings.TrimSpace(r.PathValue("id"))
 		ep, ok := s.lookupEffectivePool(r.Context(), id)
 		if !ok {
 			apierr.Write(w, http.StatusNotFound, poolErr(errPoolNotFound))
 			return
 		}
-		view := s.buildExecutionPoolView(r.Context(), ep, s.execDecl(r.Context()))
+		view := s.buildExecutionPoolView(r.Context(), ep, s.h.ExecDecl(r.Context()))
 		apierr.WriteJSON(w, view)
 	})
 
-	s.handle("PUT /api/v1/execution/pools/{id}", full(func(w http.ResponseWriter, r *http.Request) {
+	handle("PUT /api/v1/execution/pools/{id}", full(func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			proto.ExecutionPoolConfig
 			Revision *int64 `json:"revision,omitempty"`
@@ -89,7 +89,7 @@ func (s *Service) executionPoolRoutes() {
 		changed(w, r, err, out)
 	}))
 
-	s.handle("DELETE /api/v1/execution/pools/{id}", full(func(w http.ResponseWriter, r *http.Request) {
+	handle("DELETE /api/v1/execution/pools/{id}", full(func(w http.ResponseWriter, r *http.Request) {
 		revision, ok := queryRevision(r)
 		if !ok {
 			apierr.Write(w, http.StatusBadRequest, i18n.Err("assistant-execution.err_pool_revision"))
@@ -98,7 +98,7 @@ func (s *Service) executionPoolRoutes() {
 		changed(w, r, s.deleteExecutionPool(r.Context(), r.PathValue("id"), revision), map[string]any{})
 	}))
 
-	s.handle("POST /api/v1/execution/pools/rollback", full(func(w http.ResponseWriter, r *http.Request) {
+	handle("POST /api/v1/execution/pools/rollback", full(func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			Revision *int64 `json:"revision,omitempty"`
 		}
@@ -109,13 +109,13 @@ func (s *Service) executionPoolRoutes() {
 		changed(w, r, s.rollbackExecutionPools(r.Context(), in.Revision), map[string]any{})
 	}))
 
-	s.handle("POST /api/v1/execution/pools/resolve", func(w http.ResponseWriter, r *http.Request) {
+	handle("POST /api/v1/execution/pools/resolve", func(w http.ResponseWriter, r *http.Request) {
 		var in proto.ExecutionPoolResolveRequest
 		if err := decodeBody(w, r, &in, 1<<14); err != nil {
 			writeBodyErr(w, err, err)
 			return
 		}
-		res, err := s.resolveExecutionPool(r.Context(), in, s.requestLang(r))
+		res, err := s.resolveExecutionPool(r.Context(), in, s.h.RequestLang(r))
 		if errors.Is(err, errPoolNotFound) {
 			apierr.Write(w, http.StatusNotFound, poolErr(err))
 			return
@@ -127,12 +127,12 @@ func (s *Service) executionPoolRoutes() {
 		apierr.WriteJSON(w, res)
 	})
 
-	s.handle("GET /api/v1/execution/topology", func(w http.ResponseWriter, r *http.Request) {
+	handle("GET /api/v1/execution/topology", func(w http.ResponseWriter, r *http.Request) {
 		// The document and its revision are two settings: read between a save's, never one from before it with the
 		// other from after, or the next save would pass its revision check over a change this reader never saw.
-		s.models.mu.Lock()
+		s.mu.Lock()
 		v, err := s.executionTopologyView(r.Context())
-		s.models.mu.Unlock()
+		s.mu.Unlock()
 		if err != nil {
 			apierr.Write(w, http.StatusInternalServerError, err)
 			return
@@ -140,7 +140,7 @@ func (s *Service) executionPoolRoutes() {
 		apierr.WriteJSON(w, v)
 	})
 
-	s.handle("PUT /api/v1/execution/topology", full(func(w http.ResponseWriter, r *http.Request) {
+	handle("PUT /api/v1/execution/topology", full(func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			proto.ExecutionTopologyConfig
 			Revision *int64 `json:"revision,omitempty"`
@@ -165,6 +165,4 @@ func (s *Service) executionPoolRoutes() {
 			"project_routes": saved.ProjectRoutes,
 		})
 	}))
-
-	s.entityLinksRoutes()
 }

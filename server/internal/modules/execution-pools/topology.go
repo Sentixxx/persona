@@ -1,4 +1,4 @@
-package assistant
+package executionpools
 
 import (
 	"cmp"
@@ -34,14 +34,13 @@ type execTopologyState struct {
 func (s *Service) readExecutionTopology(ctx context.Context) (proto.ExecutionTopologyConfig, execTopologyState, error) {
 	var cfg proto.ExecutionTopologyConfig
 	var stState execTopologyState
-	st := s.store()
-	if st == nil {
+	if s.h.Settings() == nil {
 		return cfg, stState, nil
 	}
-	if _, err := memoSetting(ctx, st, execTopologyKey, &cfg); err != nil {
+	if _, err := s.h.Setting(ctx, execTopologyKey, &cfg); err != nil {
 		return cfg, stState, err
 	}
-	if _, err := memoSetting(ctx, st, execTopologyStateKey, &stState); err != nil {
+	if _, err := s.h.Setting(ctx, execTopologyStateKey, &stState); err != nil {
 		return cfg, stState, err
 	}
 	return cfg, stState, nil
@@ -143,10 +142,10 @@ func normalizeAndCheckTopology(in proto.ExecutionTopologyConfig) (proto.Executio
 }
 
 func (s *Service) saveExecutionTopology(ctx context.Context, in proto.ExecutionTopologyConfig, revision *int64) (proto.ExecutionTopologyView, error) {
-	s.models.mu.Lock()
-	defer s.models.mu.Unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
 
-	st := s.store()
+	st := s.h.Settings()
 	if st == nil {
 		return proto.ExecutionTopologyView{}, errors.New("settings store is unavailable")
 	}
@@ -164,22 +163,11 @@ func (s *Service) saveExecutionTopology(ctx context.Context, in proto.ExecutionT
 	stState.Revision++
 	stState.Updated = time.Now().UTC()
 
-	values := map[string]any{
+	if err := s.h.PutSettings(ctx, map[string]any{
 		execTopologyKey:      checked,
 		execTopologyStateKey: stState,
-	}
-	if batch, ok := st.(interface {
-		PutSettings(context.Context, map[string]any) error
-	}); ok {
-		if err := batch.PutSettings(ctx, values); err != nil {
-			return proto.ExecutionTopologyView{}, err
-		}
-	} else {
-		for k, v := range values {
-			if err := st.PutSetting(ctx, k, v); err != nil {
-				return proto.ExecutionTopologyView{}, err
-			}
-		}
+	}); err != nil {
+		return proto.ExecutionTopologyView{}, err
 	}
 	zones := checked.Zones
 	if zones == nil {
@@ -194,6 +182,12 @@ func (s *Service) saveExecutionTopology(ctx context.Context, in proto.ExecutionT
 		Zones:         zones,
 		ProjectRoutes: routes,
 	}, nil
+}
+
+// ResolveProjectPlacement finds a project placement rule matching projectOrPath (exact ID/name first, then path/match
+// substring) and expands its bound zone and explicit machines into a deduplicated allowed machine list.
+func (s *Service) ResolveProjectPlacement(ctx context.Context, projectOrPath string) (*proto.ProjectRoute, []string) {
+	return s.resolveProjectPlacement(ctx, projectOrPath)
 }
 
 // resolveProjectPlacement finds a project placement rule matching projectOrPath (exact ID/name first, then path/match

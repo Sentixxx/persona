@@ -202,7 +202,7 @@ func NewBusHub(o BusOptions) *BusHub {
 			svc := b.svc
 			b.mu.Unlock()
 			params := map[string]any{"id": id, "host": host, "os": runtime.GOOS, "arch": runtime.GOARCH,
-				"deploy": o.Deploy, "version": o.Version, "capabilities": withPages(withHealth(withRecording(capabilities, svc), svc), id, svc), "project_review_app_inputs": reviewAppInputs}
+				"deploy": o.Deploy, "version": o.Version, "capabilities": withPages(withHealth(withRecording(withPools(capabilities, svc), svc), svc), id, svc), "project_review_app_inputs": reviewAppInputs}
 			if uid := b.machineUID(); uid != "" {
 				params["machine_uid"] = uid
 			}
@@ -792,32 +792,8 @@ func (b *BusHub) request(ctx context.Context, method string, params json.RawMess
 		return s.Rename(ctx, p)
 	case assistantwire.MethodAgentStartParams, assistantwire.MethodAgentResumeParams, assistantwire.MethodAgentTabName:
 		return b.agentRequest(ctx, s, method, decode) // agents_bus.go
-	case assistantwire.MethodExecutionPoolResolve:
-		var p assistantwire.ExecutionPoolResolveParams
-		if err := decode(&p); err != nil {
-			return nil, err
-		}
-		res, err := s.resolveExecutionPool(ctx, p.Request, s.appLang(ctx, p.Lang))
-		if err != nil {
-			return nil, badRequest(err, s.appLang(ctx, p.Lang))
-		}
-		return res, nil
-	case assistantwire.MethodExecutionPoolReserve:
-		var p assistantwire.ExecutionPoolResolveParams
-		if err := decode(&p); err != nil {
-			return nil, err
-		}
-		res, reservationID, err := s.reserveExecutionPool(ctx, p.Request, s.appLang(ctx, p.Lang))
-		if err != nil {
-			return nil, badRequest(err, s.appLang(ctx, p.Lang))
-		}
-		return assistantwire.ExecutionPoolReserveResult{Result: res, ReservationID: reservationID}, nil
-	case assistantwire.MethodExecutionPoolRelease:
-		var p assistantwire.ExecutionPoolReleaseParams
-		if err := decode(&p); err != nil {
-			return nil, err
-		}
-		return assistantwire.ExecutionPoolReleaseResult{Released: s.releaseExecutionPoolSlot(p.ReservationID)}, nil
+	case assistantwire.MethodExecutionPoolResolve, assistantwire.MethodExecutionPoolReserve, assistantwire.MethodExecutionPoolRelease:
+		return s.handleExecPoolBus(ctx, method, decode)
 	case assistantwire.MethodEntitySessionLinks:
 		var p assistantwire.EntitySessionLinksParams
 		if err := decode(&p); err != nil {

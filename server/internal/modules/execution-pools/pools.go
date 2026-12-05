@@ -1,10 +1,9 @@
-package assistant
+package executionpools
 
 import (
 	"cmp"
 	"context"
 	"errors"
-	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -96,7 +95,7 @@ func (b *execPoolBook) invalidate() {
 }
 
 func (s *Service) poolCatalog(ctx context.Context) ([]storedExecutionPool, bool) {
-	b := &s.execPools
+	b := &s.book
 	b.mu.Lock()
 	if !b.fetched.IsZero() && time.Since(b.fetched) < execPoolFresh {
 		list := slices.Clone(b.list)
@@ -123,7 +122,7 @@ func (s *Service) poolCatalog(ctx context.Context) ([]storedExecutionPool, bool)
 }
 
 func (s *Service) readPoolCatalog(ctx context.Context) ([]storedExecutionPool, error) {
-	st := s.store()
+	st := s.h.Settings()
 	if st == nil {
 		return nil, nil
 	}
@@ -160,7 +159,7 @@ type execPoolRecords struct {
 
 func (s *Service) readPoolRecords(ctx context.Context) (execPoolRecords, error) {
 	var r execPoolRecords
-	st := s.store()
+	st := s.h.Settings()
 	if st == nil {
 		return r, nil
 	}
@@ -214,8 +213,7 @@ func (r *execPoolRecords) restore(i int, now time.Time) []storedExecutionPool {
 }
 
 func (s *Service) storePoolRecords(ctx context.Context, r execPoolRecords) error {
-	st := s.store()
-	if st == nil {
+	if s.h.Settings() == nil {
 		return errors.New("settings store is unavailable")
 	}
 	catalog, ledger := r.catalog, r.ledger
@@ -225,30 +223,14 @@ func (s *Service) storePoolRecords(ctx context.Context, r execPoolRecords) error
 	if ledger == nil {
 		ledger = []ledgerExecutionPool{}
 	}
-	if err := putSettingsTogether(ctx, st, map[string]any{
+	if err := s.h.PutSettings(ctx, map[string]any{
 		execPoolsKey:      catalog,
 		execPoolStateKey:  r.state,
 		execPoolLedgerKey: ledger,
 	}); err != nil {
 		return err
 	}
-	s.execPools.set(catalog)
-	return nil
-}
-
-// putSettingsTogether writes values in one transaction where the store has one (the database does), so a change that
-// spans settings is never half kept; a store without one writes them in key order and stops at the first failure.
-func putSettingsTogether(ctx context.Context, st Store, values map[string]any) error {
-	if batch, ok := st.(interface {
-		PutSettings(context.Context, map[string]any) error
-	}); ok {
-		return batch.PutSettings(ctx, values)
-	}
-	for _, k := range slices.Sorted(maps.Keys(values)) {
-		if err := st.PutSetting(ctx, k, values[k]); err != nil {
-			return err
-		}
-	}
+	s.book.set(catalog)
 	return nil
 }
 
@@ -339,9 +321,9 @@ func cleanUniqueStrings(in []string) []string {
 	return out
 }
 
-// launcherAgrees: spec names no runtime and no channel other than launcher a's own.
-func launcherAgrees(a execAlias, spec proto.ExecutionSpec) bool {
-	return (spec.Runtime == "" || spec.Runtime == a.spec.Runtime) && (spec.Channel == "" || spec.Channel == a.spec.Channel)
+// launcherAgrees: spec names no runtime and no channel other than launcher aliasSpec's own.
+func launcherAgrees(aliasSpec, spec proto.ExecutionSpec) bool {
+	return (spec.Runtime == "" || spec.Runtime == aliasSpec.Runtime) && (spec.Channel == "" || spec.Channel == aliasSpec.Channel)
 }
 
 func poolHasAnyTarget(c proto.ExecutionPoolCandidate) bool {
@@ -409,86 +391,82 @@ func checkExecutionPool(in proto.ExecutionPoolConfig, existing []storedExecution
 		// A candidate starts under the launcher it names (resolvePoolCandidateVerdict), so one that also names a
 		// runtime or a channel that is not its launcher's says two things: the pool would start one while it shows
 		// and checks the other.
-		if a, ok := decl.alias(c.Launcher); ok && !launcherAgrees(a, c.Spec) {
+		if aliasSpec, ok := decl.Alias(c.Launcher); ok && !launcherAgrees(aliasSpec, c.Spec) {
 			return p, bad("launcher")
 		}
 		if p.Kind == proto.ExecutionPoolNode {
 			// Native local-login channel ("native:<runtime>"): valid even before any computer reports the login online.
 			// Keep Launcher empty when the caller did not pin one so resolution binds to each computer's actual native
-			// launcher alias (such as a built-in companion or non-shadowed alias) rather than hardcoding nativeRT.
+			// launcher alias rather than hardcoding nativeRT.
 			if nativeRT, isNative := proto.NativeChannelRuntime(c.Spec.Channel); isNative {
 				if cands[i].Spec.Runtime == "" {
 					cands[i].Spec.Runtime = nativeRT
 				} else if cands[i].Spec.Runtime != nativeRT {
 					return p, bad("channel")
 				}
-				if _, ok := decl.runtimes[nativeRT]; !ok {
+				if !decl.HasRuntime(nativeRT) {
 					return p, i18n.Err("assistant-execution.reason_runtime_unknown", i18n.Args{"runtime": nativeRT})
 				}
-				if ch, reported := decl.channels[cands[i].Spec.Channel]; reported {
-					if cands[i].Spec.Model == "default" {
-						if _, _, listed := findModel(ch, cands[i].Spec.Model); !listed {
-							cands[i].Spec.Model = ""
-						}
-					}
-					v := decl.judge(cands[i].Spec, "")
-					if v.blocked() {
-						return p, v.err()
-					}
-					cands[i].Spec.Model = v.spec.Model
-					cands[i].Spec.Effort = v.spec.Effort
-				} else if cands[i].Spec.Model == "default" {
+				_, reported, defaultListed, _, _, _ := decl.CheckChannelModel(cands[i].Spec.Channel, "default")
+				if cands[i].Spec.Model == "default" && (!reported || !defaultListed) {
 					cands[i].Spec.Model = ""
+				}
+				if reported {
+					v := decl.Judge(cands[i].Spec, "")
+					if v.Blocked() {
+						return p, v.Err()
+					}
+					cands[i].Spec.Model = v.Spec().Model
+					cands[i].Spec.Effort = v.Spec().Effort
 				}
 				continue
 			}
 			// Fully specified (runtime, channel) without launcher: validate and project onto a concrete launcher alias.
 			if c.Launcher == "" && c.Spec.Runtime != "" && c.Spec.Channel != "" {
 				if cands[i].Spec.Model == "default" {
-					if ch, ok := decl.channels[cands[i].Spec.Channel]; ok {
-						if _, _, listed := findModel(ch, cands[i].Spec.Model); !listed {
-							cands[i].Spec.Model = ""
-						}
+					if _, chKnown, defaultListed, _, _, _ := decl.CheckChannelModel(cands[i].Spec.Channel, "default"); chKnown && !defaultListed {
+						cands[i].Spec.Model = ""
 					}
 				}
-				v := decl.resolve(cands[i].Spec, "")
-				if v.blocked() {
-					return p, v.err()
+				v := decl.Resolve(cands[i].Spec, "")
+				if v.Blocked() {
+					return p, v.Err()
 				}
-				cands[i].Launcher = v.launcher
-				cands[i].Spec.Runtime = v.spec.Runtime
-				cands[i].Spec.Channel = v.spec.Channel
-				cands[i].Spec.Model = v.spec.Model
-				cands[i].Spec.Effort = v.spec.Effort
+				cands[i].Launcher = v.Launcher()
+				cands[i].Spec.Runtime = v.Spec().Runtime
+				cands[i].Spec.Channel = v.Spec().Channel
+				cands[i].Spec.Model = v.Spec().Model
+				cands[i].Spec.Effort = v.Spec().Effort
 			} else if c.Launcher == "" && (c.Spec.Runtime != "" || c.Spec.Channel != "" || c.Spec.Model != "") {
 				// Runtime-optional or channel-optional candidate: keep unspecified dimensions empty for late
 				// per-machine resolution, while validating any explicitly declared runtime/channel/model now.
-				if c.Spec.Runtime != "" {
-					if _, ok := decl.runtimes[c.Spec.Runtime]; !ok {
-						return p, i18n.Err("assistant-execution.reason_runtime_unknown", i18n.Args{"runtime": c.Spec.Runtime})
-					}
+				if c.Spec.Runtime != "" && !decl.HasRuntime(c.Spec.Runtime) {
+					return p, i18n.Err("assistant-execution.reason_runtime_unknown", i18n.Args{"runtime": c.Spec.Runtime})
 				}
 				if c.Spec.Channel != "" {
 					if _, isShell := proto.ShellChannelLauncher(c.Spec.Channel); !isShell {
-						ch, ok := decl.channels[c.Spec.Channel]
-						if !ok {
-							return p, i18n.Err("assistant-execution.reason_channel_unknown", i18n.Args{"channel": c.Spec.Channel})
-						}
 						if cands[i].Spec.Model == "default" {
-							if _, _, listed := findModel(ch, cands[i].Spec.Model); !listed {
+							_, chKnown, defaultListed, _, _, _ := decl.CheckChannelModel(cands[i].Spec.Channel, "default")
+							if !chKnown {
+								return p, i18n.Err("assistant-execution.reason_channel_unknown", i18n.Args{"channel": c.Spec.Channel})
+							}
+							if !defaultListed {
 								cands[i].Spec.Model = ""
 							}
 						}
+						displayName, chKnown, listed, modelOK, canonical, suffixEffort := decl.CheckChannelModel(c.Spec.Channel, cands[i].Spec.Model)
+						if !chKnown {
+							return p, i18n.Err("assistant-execution.reason_channel_unknown", i18n.Args{"channel": c.Spec.Channel})
+						}
 						if cands[i].Spec.Model != "" {
-							m, suffixEffort, listed := findModel(ch, cands[i].Spec.Model)
 							if listed {
-								cands[i].Spec.Model = m.Canonical
+								cands[i].Spec.Model = canonical
 								if cands[i].Spec.Effort == "" {
 									cands[i].Spec.Effort = suffixEffort
 								}
-							} else if proto.EffectiveModelPolicy(ch.ModelPolicy, ch.Models) == proto.ModelPolicyFixed {
+							} else if !modelOK {
 								return p, i18n.Err("assistant-execution.reason_model_not_offered", i18n.Args{
-									"channel": cmp.Or(ch.DisplayName, ch.Name),
+									"channel": cmp.Or(displayName, c.Spec.Channel),
 									"model":   cands[i].Spec.Model,
 								})
 							}
@@ -496,12 +474,12 @@ func checkExecutionPool(in proto.ExecutionPoolConfig, existing []storedExecution
 					}
 				}
 			} else if c.Launcher != "" && (c.Spec.Runtime == "" || c.Spec.Channel == "") {
-				if spec, ok := decl.specOfLauncher(c.Launcher, c.Spec.Model, c.Spec.Effort); ok {
+				if aliasSpec, ok := decl.Alias(c.Launcher); ok {
 					if cands[i].Spec.Runtime == "" {
-						cands[i].Spec.Runtime = spec.Runtime
+						cands[i].Spec.Runtime = aliasSpec.Runtime
 					}
 					if cands[i].Spec.Channel == "" {
-						cands[i].Spec.Channel = spec.Channel
+						cands[i].Spec.Channel = aliasSpec.Channel
 					}
 				}
 			}
@@ -541,6 +519,25 @@ func checkExecutionPool(in proto.ExecutionPoolConfig, existing []storedExecution
 // effectivePool is a saved pool's configuration as reads see it.
 type effectivePool struct {
 	config proto.ExecutionPoolConfig
+}
+
+// ListEffective returns the saved execution pools in deterministic order.
+func (s *Service) ListEffective(ctx context.Context) []proto.ExecutionPoolConfig {
+	eps := s.effectiveExecutionPools(ctx)
+	out := make([]proto.ExecutionPoolConfig, 0, len(eps))
+	for _, ep := range eps {
+		out = append(out, ep.config)
+	}
+	return out
+}
+
+// Lookup finds a saved execution pool by exact ID first, then by alias.
+func (s *Service) Lookup(ctx context.Context, idOrAlias string) (proto.ExecutionPoolConfig, bool) {
+	ep, ok := s.lookupEffectivePool(ctx, idOrAlias)
+	if !ok {
+		return proto.ExecutionPoolConfig{}, false
+	}
+	return ep.config, true
 }
 
 // effectiveExecutionPools are the saved pools, by id. Pools are only ever the ones the owner saved: none is derived
@@ -591,8 +588,8 @@ func findEffectivePool(pools []effectivePool, needle string) (effectivePool, boo
 
 // saveExecutionPool creates, updates, or materializes a pool atomically with optimistic revision check.
 func (s *Service) saveExecutionPool(ctx context.Context, in proto.ExecutionPoolConfig, revision *int64) (proto.ExecutionPoolConfig, error) {
-	s.models.mu.Lock()
-	defer s.models.mu.Unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
 
 	r, err := s.readPoolRecords(ctx)
 	if err != nil {
@@ -601,7 +598,7 @@ func (s *Service) saveExecutionPool(ctx context.Context, in proto.ExecutionPoolC
 	if revision != nil && *revision != r.state.Revision {
 		return proto.ExecutionPoolConfig{}, errPoolRevision
 	}
-	decl := s.execDecl(ctx)
+	decl := s.h.ExecDecl(ctx)
 	checked, err := checkExecutionPool(in, r.catalog, decl)
 	if err != nil {
 		return proto.ExecutionPoolConfig{}, err
@@ -637,8 +634,8 @@ func (s *Service) saveExecutionPool(ctx context.Context, in proto.ExecutionPoolC
 // deleteExecutionPool removes a saved pool.
 func (s *Service) deleteExecutionPool(ctx context.Context, id string, revision *int64) error {
 	id = strings.TrimSpace(id)
-	s.models.mu.Lock()
-	defer s.models.mu.Unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
 
 	r, err := s.readPoolRecords(ctx)
 	if err != nil {
@@ -660,8 +657,8 @@ func (s *Service) deleteExecutionPool(ctx context.Context, id string, revision *
 
 // rollbackExecutionPools restores a previous rollback point (newest when revision is nil).
 func (s *Service) rollbackExecutionPools(ctx context.Context, revision *int64) error {
-	s.models.mu.Lock()
-	defer s.models.mu.Unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
 
 	r, err := s.readPoolRecords(ctx)
 	if err != nil {
@@ -685,23 +682,23 @@ func (s *Service) rollbackExecutionPools(ctx context.Context, revision *int64) e
 }
 
 func (s *Service) executionPoolCatalogView(ctx context.Context) (proto.ExecutionPoolCatalogView, error) {
-	// Read revision state and pool catalog together under s.models.mu so a response never mixes them across saves.
-	s.models.mu.Lock()
+	// Read revision state and pool catalog together under s.mu so a response never mixes them across saves.
+	s.mu.Lock()
 	var state execPoolState
-	if st := s.store(); st != nil {
+	if st := s.h.Settings(); st != nil {
 		if _, err := st.Setting(ctx, execPoolStateKey, &state); err != nil {
-			s.models.mu.Unlock()
+			s.mu.Unlock()
 			return proto.ExecutionPoolCatalogView{}, err
 		}
 	}
 	stored, err := s.readPoolCatalog(ctx)
 	if err != nil {
-		s.models.mu.Unlock()
+		s.mu.Unlock()
 		return proto.ExecutionPoolCatalogView{}, err
 	}
-	s.execPools.set(stored)
-	s.models.mu.Unlock()
-	decl := s.execDecl(ctx)
+	s.book.set(stored)
+	s.mu.Unlock()
+	decl := s.h.ExecDecl(ctx)
 	effective := effectivePoolsFromStored(stored)
 	pools := make([]proto.ExecutionPoolView, 0, len(effective))
 	for _, ep := range effective {
@@ -734,8 +731,7 @@ func (s *Service) buildExecutionPoolView(ctx context.Context, ep effectivePool, 
 	if ep.config.Kind == proto.ExecutionPoolNode {
 		cands := poolCandidates(ep.config)
 		for _, mID := range poolCandidateMachines(ep.config, decl, nil) {
-			mr, ok := decl.machines[mID]
-			if !ok || !mr.Online {
+			if !decl.MachineOnline(mID) {
 				continue
 			}
 			for _, c := range cands {

@@ -25,6 +25,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/execpoolhost"
 	"github.com/nwverse/persona/server/internal/healthhost"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/kb"
@@ -351,10 +352,10 @@ type Service struct {
 	conversationsOut     conversationInflight // conversation_inflight.go
 
 	modelPicks modelPickBook // model_pick.go
-	// execChannels caches the managed channels for reads (execution_channels.go); execPools caches saved
-	// execution pools (execution_pools.go); lastGood is the conversations' last known good execution (execution_lastgood.go).
+	// execChannels caches the managed channels for reads (execution_channels.go); execPools is the
+	// execution pools module layer, nil without it (execpool_layer.go); lastGood is the conversations' last known good execution (execution_lastgood.go).
 	execChannels execChannelBook
-	execPools    execPoolBook
+	execPools    execpoolhost.Layer
 	// lastGood: see execChannels.
 	lastGood       lastGoodBook
 	projects       projectBook
@@ -575,7 +576,8 @@ func New(o Options) *Service {
 	s.modelPickRoutes()
 	s.lastGoodRoutes()      // execution_lastgood.go
 	s.executionRoutes()     // execution_routes.go
-	s.executionPoolRoutes() // execution_pools_routes.go
+	s.executionPoolRoutes() // execpool_layer.go
+	s.entityLinksRoutes()   // entity_links.go
 	s.sessionTreeRoutes()   // session_tree.go
 	s.projectRoutes()
 	s.agentArchiveRoutes()
