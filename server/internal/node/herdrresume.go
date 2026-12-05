@@ -90,6 +90,13 @@ func (n *Node) claudeCommandLine(spec claudeLaunch, args string, q func(string) 
 	if spec.TaskInstructionFile != "" {
 		cmd += " --append-system-prompt-file " + q(spec.TaskInstructionFile)
 	}
+	// This builder also produces the herdr resume_argv and launcher-switch command, which can be constructed
+	// without a fresh startOnce. Refresh the shared mcp.json from the same snapshot the --allowedTools list below
+	// reads, so a resumed Agent registers exactly the namespace set it is permitted (ST3a lifecycle closure). The
+	// write is best effort here; the start boundary and node startup write the same file authoritatively.
+	if err := n.writeAgentMCPConfig(); err != nil {
+		n.logf("write agent mcp config for claude command: %v", err)
+	}
 	cmd += " --mcp-config " + q(n.agentMCPConfig()) + " --allowedTools " + q(n.agentAllowedTools(spec.Plugins))
 	if spec.Model != "" {
 		cmd += " --model " + q(spec.Model)
