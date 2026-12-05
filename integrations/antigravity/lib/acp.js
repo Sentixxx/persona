@@ -180,9 +180,9 @@ async _start(startupSignal){if(startupSignal?.aborted)throw abortError(startupSi
           catch (failure) {
             // End a potentially interactive authentication rather than leave it running after our deadline.
             if (failure?.acpTimeout && this._forget(child, nativeAuthError("timeout"))) this._kill(child);
-            throw failure;
+             if (!failure?.acpTimeout && (this.closed || this.recycledChildren?.has(child))) throw nativeAuthError("connection_changed"); throw failure;
           }
-          if (this.closed || this.proc !== child) throw nativeAuthError("connection_changed");
+            
         }, this.log);
         if (signal?.aborted || opts?.cancelled?.() ) throw abortError(signal);
         if (this.closed || this.proc !== child) throw nativeAuthError("connection_changed");
@@ -343,7 +343,7 @@ async prompt(sessionId,promptBlocks ,opts ){return this.call("session/prompt",{s
     return {};
   }
 }
-recycle(reason="agy acp recycled",quiet=!1){const child=this.proc,err=reason instanceof Error?reason:new Error(reason);return!child||!this._forget(child,err)?Promise.resolve():(quiet||this.log(`agy acp: replacing the process (${err.message})`),this._kill(child))}stop(err){if(!this.closeError&&err)this.closeError=err;const stopErr=this.closeError||stoppedError();this.closeError?this.startAbort.abort(this.closeError):this.startAbort.abort();this.closed=!0;const child=this.proc;return child&&(this._forget(child,stopErr),this._kill(child)),Promise.all([...this.dying,...[...this.startFlights].map(f=>f.catch(()=>{}))]).then(()=>{})}}function promptInactivityFromEnv(){const raw=process.env.PERSONA_AGY_PROMPT_INACTIVITY_MS;if(raw===void 0||raw==="")return 8*6e4;const n=Number(raw);return Number.isFinite(n)&&n>=0?Math.floor(n):8*6e4}function stoppedError(){return new Error("agy acp client stopped")}
+recycle(reason="agy acp recycled",quiet=!1){const child=this.proc,err=reason instanceof Error?reason:new Error(reason);return child&&(this.recycledChildren??=new WeakSet).add(child), !child||!this._forget(child,err)?Promise.resolve():(quiet||this.log(`agy acp: replacing the process (${err.message})`),this._kill(child))}stop(err){if(!this.closeError&&err)this.closeError=err;const stopErr=this.closeError||stoppedError();this.closeError?this.startAbort.abort(this.closeError):this.startAbort.abort();this.closed=!0;const child=this.proc;return child&&(this._forget(child,stopErr),this._kill(child)),Promise.all([...this.dying,...[...this.startFlights].map(f=>f.catch(()=>{}))]).then(()=>{})}}function promptInactivityFromEnv(){const raw=process.env.PERSONA_AGY_PROMPT_INACTIVITY_MS;if(raw===void 0||raw==="")return 8*6e4;const n=Number(raw);return Number.isFinite(n)&&n>=0?Math.floor(n):8*6e4}function stoppedError(){return new Error("agy acp client stopped")}
 // The log keeps its existing temporary path for the node's native status probe.
 // Reserve a fresh empty workspace at a reusable name, with no existing path to trust.
 function reserveAssistantCwd(logDirectory, name) {
