@@ -334,7 +334,7 @@ func TestSessionTreeBridgeFoldSuperviseAndContextFilter(t *testing.T) {
 		RootMachineID: "box", RootSessionID: "root-personal",
 		Workspace: proto.SessionWorkspaceBinding{BaseCWD: "/home/dev/personal/hobby"},
 	}
-	s.deliverSessionTreeEvent(ctx, blockedChild, proto.SessionTreeEvent{
+	s.sessionTree().TestHookDeliverEvent(ctx, blockedChild, proto.SessionTreeEvent{
 		Kind:      proto.SessionTreeEventErrorFinal,
 		RootRef:   blockedChild.RootEntityRef(),
 		ParentRef: blockedChild.ParentEntityRef(),
@@ -357,7 +357,7 @@ func TestSessionTreeBridgeFoldSuperviseAndContextFilter(t *testing.T) {
 		RootMachineID: "box", RootSessionID: "root-a",
 		Workspace: proto.SessionWorkspaceBinding{BaseCWD: "/home/dev/work/repo"},
 	}
-	s.deliverSessionTreeEvent(ctx, allowedChild, proto.SessionTreeEvent{
+	s.sessionTree().TestHookDeliverEvent(ctx, allowedChild, proto.SessionTreeEvent{
 		Kind:      proto.SessionTreeEventErrorFinal,
 		RootRef:   allowedChild.RootEntityRef(),
 		ParentRef: allowedChild.ParentEntityRef(),
@@ -380,7 +380,7 @@ func TestSessionTreeBridgeFoldSuperviseAndContextFilter(t *testing.T) {
 	if queuedAfterOff != 0 {
 		t.Fatalf("turning automatic supervision off must withdraw queued session-tree failure relay, got %d", queuedAfterOff)
 	}
-	s.deliverSessionTreeEvent(ctx, allowedChild, proto.SessionTreeEvent{
+	s.sessionTree().TestHookDeliverEvent(ctx, allowedChild, proto.SessionTreeEvent{
 		Kind:      proto.SessionTreeEventErrorFinal,
 		RootRef:   allowedChild.RootEntityRef(),
 		ParentRef: allowedChild.ParentEntityRef(),
@@ -413,7 +413,7 @@ func TestSessionTreeBridgeFoldSuperviseAndContextFilter(t *testing.T) {
 		TodoID:    "todo-unsup",
 		Workspace: proto.SessionWorkspaceBinding{BaseCWD: "/home/dev/personal/excluded"},
 	}
-	s.deliverSessionTreeEvent(ctx, unsupTodoChild, proto.SessionTreeEvent{
+	s.sessionTree().TestHookDeliverEvent(ctx, unsupTodoChild, proto.SessionTreeEvent{
 		Kind:      proto.SessionTreeEventErrorFinal,
 		RootRef:   unsupTodoChild.RootEntityRef(),
 		ParentRef: unsupTodoChild.ParentEntityRef(),
@@ -434,7 +434,7 @@ func TestSessionTreeBridgeFoldSuperviseAndContextFilter(t *testing.T) {
 		TodoID:    "todo-42",
 		Workspace: proto.SessionWorkspaceBinding{BaseCWD: "/home/dev/personal/excluded"},
 	}
-	s.deliverSessionTreeEvent(ctx, todoChild, proto.SessionTreeEvent{
+	s.sessionTree().TestHookDeliverEvent(ctx, todoChild, proto.SessionTreeEvent{
 		Kind:      proto.SessionTreeEventErrorFinal,
 		RootRef:   todoChild.RootEntityRef(),
 		ParentRef: todoChild.ParentEntityRef(),

@@ -2034,7 +2034,7 @@ func (s *Service) findAgentInSpace(ctx context.Context, machine, id string, spac
 			if c.HiddenByDirectory() || space != nil && (c.IsDeleted() || runSpace(c) != *space) {
 				continue
 			}
-			decision := rules.check(s.referenceKey(m.ID, c.SessionID), action)
+			decision := rules.Check(s.referenceKey(m.ID, c.SessionID), action)
 			var found *match
 			switch {
 			case c.SessionID == id:
@@ -2091,7 +2091,7 @@ func (s *Service) describeAgents(ctx context.Context, state, machine, query stri
 	pending := map[[2]string][]pendingCard{}
 	folded := map[[2]string]bool{}
 	for _, ix := range res.Interactions {
-		if !rules.visible(s.referenceKey(ix.MachineID, ix.SessionID)) {
+		if !rules.Visible(s.referenceKey(ix.MachineID, ix.SessionID)) {
 			continue
 		}
 		if orcaOwnerItemCard(ix) {
@@ -2154,7 +2154,7 @@ func (s *Service) describeAgents(ctx context.Context, state, machine, query stri
 		}
 		list, muted, _ := s.sessionsMuted(ctx, m.ID)
 		for _, c := range list {
-			if !rules.visible(s.referenceKey(m.ID, c.SessionID)) || c.HiddenByDirectory() || c.IsDeleted() || runSpace(c) != space {
+			if !rules.Visible(s.referenceKey(m.ID, c.SessionID)) || c.HiddenByDirectory() || c.IsDeleted() || runSpace(c) != space {
 				continue
 			}
 			if source := [2]string{m.ID, c.SessionID}; c.FoldedUnder() != "" {
@@ -2162,7 +2162,7 @@ func (s *Service) describeAgents(ctx context.Context, state, machine, query stri
 					folded[source] = true
 				}
 			}
-			if c.Assistant || (!rules.inTree || rules.isMainRoot) && (c.FoldedUnder() != "" || c.IsSubagent || c.IsCodexSubagent()) ||
+			if c.Assistant || (!rules.InTree() || rules.IsMainRoot()) && (c.FoldedUnder() != "" || c.IsSubagent || c.IsCodexSubagent()) ||
 				s.isBackgroundSession(ctx, c.SessionID) {
 				continue
 			}

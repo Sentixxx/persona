@@ -546,7 +546,7 @@ func (s *Service) heldAsksFor(ctx context.Context, todo, to string, recipient se
 	if err != nil {
 		return nil
 	}
-	mainFallback := rules.inTree && to != recipient.SessionID && s.isMain(ctx, recipient.SessionID)
+	mainFallback := rules.InTree() && to != recipient.SessionID && s.isMain(ctx, recipient.SessionID)
 	type held struct {
 		ix       proto.Interaction
 		step     int
@@ -557,7 +557,7 @@ func (s *Service) heldAsksFor(ctx context.Context, todo, to string, recipient se
 	s.fleet.mu.Lock()
 	for _, p := range s.fleet.interactions {
 		if r := p.route; r != nil && !p.claimed && r.todo == todo && r.at() == to &&
-			(!rules.inTree || !p.told && now.Before(p.ix.ExpiresAt)) {
+			(!rules.InTree() || !p.told && now.Before(p.ix.ExpiresAt)) {
 			list = append(list, held{p.ix, r.step, r.reminded})
 		}
 	}
@@ -565,7 +565,7 @@ func (s *Service) heldAsksFor(ctx context.Context, todo, to string, recipient se
 	sort.Slice(list, func(i, j int) bool { return list[i].ix.CreatedAt.Before(list[j].ix.CreatedAt) })
 	out := make([]prompts.SuperviseAsk, 0, len(list))
 	for _, h := range list {
-		if rules.inTree && questionNeedsMessage(h.ix) && recipient.SessionID != to && !mainFallback ||
+		if rules.InTree() && questionNeedsMessage(h.ix) && recipient.SessionID != to && !mainFallback ||
 			s.cardReviewerReference(rules, h.ix) != sessiontree.ReferenceAllowed {
 			continue
 		}

@@ -231,3 +231,67 @@ func TestKnownSecretsFromHub(t *testing.T) {
 		t.Fatalf("ordinary text was refused: %v", err)
 	}
 }
+
+func TestNewProjectFallbackLookup(t *testing.T) {
+	ctx := context.Background()
+	if NewProjectFallbackLookup(nil) != nil {
+		t.Fatal("nil lookup should stay nil")
+	}
+
+	tr := tree{}
+	projectID := "pn_alpha"
+	tr.add(node("assistant", projectID, "", "", false))
+	tr.add(node("box", "worker-1", "box", projectID, true))
+
+	var calls [][2]string
+	wrapped := NewProjectFallbackLookup(func(ctx context.Context, machine, session string) (*proto.SessionTreeNode, error) {
+		calls = append(calls, [2]string{machine, session})
+		return tr.lookup(ctx, machine, session)
+	})
+
+	// Project session absent on "box" falls back to "assistant".
+	got, err := wrapped(ctx, "box", projectID)
+	if err != nil || got == nil || got.MachineID != "assistant" || got.SessionID != projectID {
+		t.Fatalf("project fallback lookup = (%+v, %v), want assistant/%s", got, err, projectID)
+	}
+	if len(calls) != 2 || calls[0] != [2]string{"box", projectID} || calls[1] != [2]string{"assistant", projectID} {
+		t.Fatalf("unexpected lookup calls: %+v", calls)
+	}
+
+	// End-to-end Gate policy check inherits AllowOutbound=false from the fallback project node.
+	g := NewGate(wrapped, nil)
+	d, ok := AsDenial(g.CheckPolicy(ctx, NewCaller("box", "worker-1"), "post"))
+	if !ok || !d.ByPolicy() || d.Blocker() != NewCaller("box", projectID) {
+		t.Fatalf("expected policy denial through project fallback, got (%+v, %v)", d, ok)
+	}
+
+	// Non-project session does not fall back to "assistant".
+	calls = nil
+	if got, err := wrapped(ctx, "box", "ordinary-missing"); err != nil || got != nil {
+		t.Fatalf("ordinary missing = (%+v, %v)", got, err)
+	}
+	if len(calls) != 1 {
+		t.Fatalf("non-project session triggered fallback: %+v", calls)
+	}
+
+	// Already querying "assistant" does not query twice when missing.
+	calls = nil
+	missingProj := "pn_missing"
+	if got, err := wrapped(ctx, "assistant", missingProj); err != nil || got != nil {
+		t.Fatalf("assistant missing project = (%+v, %v)", got, err)
+	}
+	if len(calls) != 1 {
+		t.Fatalf("assistant machine triggered redundant lookup: %+v", calls)
+	}
+
+	// Store error on first lookup propagates without fallback.
+	boom := errors.New("db offline")
+	errCalls := 0
+	errWrapped := NewProjectFallbackLookup(func(context.Context, string, string) (*proto.SessionTreeNode, error) {
+		errCalls++
+		return nil, boom
+	})
+	if _, err := errWrapped(ctx, "box", projectID); !errors.Is(err, boom) || errCalls != 1 {
+		t.Fatalf("error lookup = (%v, calls=%d), want boom with 1 call", err, errCalls)
+	}
+}

@@ -40,20 +40,20 @@ func (s *Service) a2aRead(ctx context.Context, cfg assistantwire.A2AConfig, from
 		return "", err
 	}
 	target := s.referenceKey(to.Machine, to.Session)
-	if err := s.referenceError(ctx, rules.check(target, sessiontree.ReferenceRead)); err != nil {
+	if err := s.referenceError(ctx, rules.Check(target, sessiontree.ReferenceRead)); err != nil {
 		return "", err
 	}
 	var sess proto.Session
-	if rules.inTree && !rules.visible(target) {
+	if rules.InTree() && !rules.Visible(target) {
 		if !s.a2aEndpointAllowed(ctx, cfg, to, true) {
 			return "", errA2AUnavailable
 		}
 		sess, err = s.userQuotedSession(ctx, cfg, to.Machine, to.Session, true)
 	} else {
-		if !s.a2aEndpointAllowed(ctx, cfg, to, rules.inTree) {
+		if !s.a2aEndpointAllowed(ctx, cfg, to, rules.InTree()) {
 			return "", errA2AUnavailable
 		}
-		sess, err = s.a2aReadable(ctx, to, rules.inTree)
+		sess, err = s.a2aReadable(ctx, to, rules.InTree())
 	}
 	if err != nil {
 		return "", err

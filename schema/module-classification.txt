@@ -119,6 +119,7 @@ go server/internal/assistant/repository core
 go server/internal/assistant/repositorystore core
 go server/internal/assistant/routinesignal core
 go server/internal/assistant/saved core
+go server/internal/assistant/sessiontreecomp core
 go server/internal/assistant/spaceorder core
 go server/internal/assistant/spaceorder/spaceorderadapt core
 go server/internal/assistant/supervisionrole core

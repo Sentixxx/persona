@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/agentevent"
 	"github.com/nwverse/persona/server/internal/assistant/projects"
+	"github.com/nwverse/persona/server/internal/assistant/sessiontreecomp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -90,7 +91,7 @@ func (s *Service) projectChildReportEventAllowed(ctx context.Context, machine, s
 		}
 	}
 	err := s.checkTreeReportParent(ctx, s.referenceKey(childKey.MachineID, childKey.SessionID), parentRef)
-	if _, denied := errors.AsType[sessionReferenceDenial](err); denied {
+	if _, denied := errors.AsType[sessiontreecomp.ReferenceDenial](err); denied {
 		return false, nil
 	}
 	return err == nil, err

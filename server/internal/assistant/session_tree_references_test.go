@@ -17,6 +17,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/agentevent"
 	"github.com/nwverse/persona/server/internal/assistant/projects"
+	"github.com/nwverse/persona/server/internal/assistant/sessiontreecomp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -284,7 +285,7 @@ func TestSessionReferenceDeniedExactMatchDoesNotUseVisiblePrefix(t *testing.T) {
 }
 
 func isReferenceTestDenial(err error) bool {
-	_, denied := errors.AsType[sessionReferenceDenial](err)
+	_, denied := errors.AsType[sessiontreecomp.ReferenceDenial](err)
 	return denied
 }
 
@@ -1426,7 +1427,7 @@ func TestSessionReferenceQueuedProjectReportRetiresAfterRefiling(t *testing.T) {
 	// recover source binding from session_tree_events when present, retire unverifiable reports, and
 	// preserve identifiable system alerts (SessionTreeEventErrorFinal).
 	fileTo(alpha.ID)
-	legacyReportEv := makeSessionTreeEvent(proto.SessionTreeEvent{
+	legacyReportEv := sessiontreecomp.TestHookMakeEvent(proto.SessionTreeEvent{
 		Kind:       proto.SessionTreeEventReport,
 		ParentRef:  proto.EntityRef(alpha.NodeKey),
 		NodeRef:    proto.SessionEntityRef("server", "worker-c"),
@@ -1456,7 +1457,7 @@ func TestSessionReferenceQueuedProjectReportRetiresAfterRefiling(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	legacyAlertEv := makeSessionTreeEvent(proto.SessionTreeEvent{
+	legacyAlertEv := sessiontreecomp.TestHookMakeEvent(proto.SessionTreeEvent{
 		Kind:      proto.SessionTreeEventErrorFinal,
 		ParentRef: proto.EntityRef(alpha.NodeKey),
 		NodeRef:   proto.SessionEntityRef("server", "worker-c"),
@@ -1567,7 +1568,7 @@ func TestSessionReferenceHandoverCarriesAliasGrants(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	succ, err := s.finishSessionTreeHandover(ctx, hibernated)
+	succ, err := s.sessionTree().TestHookFinishHandover(ctx, hibernated)
 	if err != nil {
 		t.Fatal(err)
 	}

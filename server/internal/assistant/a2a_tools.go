@@ -148,7 +148,7 @@ func (s *Service) a2aToolCall(ctx context.Context, st a2aStore, cfg assistantwir
 				return nil, referenceErr
 			}
 			if old, err := decodeA2A(st.A2ARequest(ctx, c.Owner, a.ID)); err == nil && old == nil && a2aValidID(a.ID) && a2aValidText(a.Text) &&
-				a.a2aRef != c.Ref && (launch != nil || s.a2aEndpointAllowed(ctx, cfg, a.a2aRef, rules.inTree)) {
+				a.a2aRef != c.Ref && (launch != nil || s.a2aEndpointAllowed(ctx, cfg, a.a2aRef, rules.InTree())) {
 				// A new hand-off, not a retry of one already made (a2aStart answers those). Its tier is resolved, or
 				// refused, before anything is asked or recorded (agent_presets.go), and a launch that could not start
 				// read-only where it would go is refused there too (start_host.go).
@@ -351,7 +351,7 @@ func (s *Service) a2aDiscover(ctx context.Context, cfg assistantwire.A2AConfig, 
 		}
 		for _, sess := range s.a2aSessionsOn(ctx, mid) {
 			ref := a2aRef{mid, sess.SessionID}
-			if ref != self && rules.visible(s.referenceKey(mid, sess.SessionID)) && (a2aSendable(sess) || rules.inTree && a2aEndpointSendable(sess)) && s.a2aEndpointAllowed(ctx, cfg, ref, rules.inTree) {
+			if ref != self && rules.Visible(s.referenceKey(mid, sess.SessionID)) && (a2aSendable(sess) || rules.InTree() && a2aEndpointSendable(sess)) && s.a2aEndpointAllowed(ctx, cfg, ref, rules.InTree()) {
 				out = append(out, peer{a2aRef: ref, Title: sess.Title, Agent: sess.Agent, Status: sess.Status, Assistant: sess.Assistant})
 			}
 		}

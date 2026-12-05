@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/sessiontreecomp"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -119,7 +120,7 @@ func (s *Service) toolTodoList(ctx context.Context, args json.RawMessage) (strin
 		list = append(list, formatTodo(copyTodoLocked(t)))
 	}
 	s.todos.mu.RUnlock()
-	if rules.inTree {
+	if rules.InTree() {
 		for i := range list {
 			list[i].Agents = s.visibleTodoAgents(rules, list[i].Agents)
 		}
@@ -223,7 +224,7 @@ func (s *Service) toolTodoGet(ctx context.Context, machine, self string, args js
 	if !linked {
 		originMachine, originSession = s.settings(ctx).MachineID, t.Origin
 	}
-	if rules.visible(s.referenceKey(originMachine, originSession)) {
+	if rules.Visible(s.referenceKey(originMachine, originSession)) {
 		if t.isConcern() {
 			fmt.Fprintf(&b, "a concern the user raised in conversation %s: it closes only with concern_report\n", t.Origin)
 		} else if t.Origin != "" {
@@ -996,11 +997,11 @@ func optionalText(raw json.RawMessage, name string) (string, bool, error) {
 	return v, true, nil
 }
 
-func (s *Service) visibleTodoAgents(rules sessionReferenceRules, agents []TodoAgent) []TodoAgent {
-	if !rules.inTree {
+func (s *Service) visibleTodoAgents(rules sessiontreecomp.ReferenceRules, agents []TodoAgent) []TodoAgent {
+	if !rules.InTree() {
 		return agents
 	}
 	return slices.DeleteFunc(slices.Clone(agents), func(agent TodoAgent) bool {
-		return !rules.visible(s.referenceKey(agent.MachineID, agent.SessionID))
+		return !rules.Visible(s.referenceKey(agent.MachineID, agent.SessionID))
 	})
 }

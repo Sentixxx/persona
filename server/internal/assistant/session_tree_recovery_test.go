@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/sessiontreecomp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -23,7 +24,7 @@ func TestSessionTreeReplaysUnsentLaunchWithSameRequest(t *testing.T) {
 	st := s.sessionTreeStore()
 	root := newTreeReviewRoot(t, s, 1)
 	req := treeReviewSpawn(root, "child")
-	id := sessionTreeOperationID(req.ParentMachineID, req.ParentSessionID, req.MachineID, req.SessionID)
+	id := sessiontreecomp.TestHookOperationID(req.ParentMachineID, req.ParentSessionID, req.MachineID, req.SessionID)
 	res := assistantwire.SessionTreeLaunchReservation{OperationID: id, Target: "reserved-handle", MachineCap: 1, Brief: req.Prompt}
 	n, err := st.SessionTreeSpawnChild(ctx, req, res)
 	if err != nil {
@@ -55,7 +56,7 @@ func TestSessionTreeReplaysUnsentLaunchWithSameRequest(t *testing.T) {
 		}
 		return map[string]any{"session": proto.Session{SessionID: "actual-handle"}}, nil
 	})
-	s.reconcileSessionTreeLaunches(ctx)
+	s.sessionTree().TestHookReconcileLaunches(ctx)
 	got, err := s.SessionTreeSpawnChild(ctx, req)
 	if err != nil || got.ResumeHandle != "actual-handle" || starts != 1 {
 		t.Fatalf("reconciled launch = %+v, %v, starts=%d", got, err, starts)
@@ -204,8 +205,8 @@ func TestSessionTreeReplaysUnsentResumeAndClearsDetachedRefusal(t *testing.T) {
 		cancel()
 		return nil, &rpc.Error{Code: "launcher_unavailable", Message: "Launcher unavailable"}
 	})
-	s.reconcileSessionTreeLaunches(ctx)
-	s.reconcileSessionTreeLaunches(t.Context())
+	s.sessionTree().TestHookReconcileLaunches(ctx)
+	s.sessionTree().TestHookReconcileLaunches(t.Context())
 	current, _ := st.SessionTreeGet(t.Context(), "box", n.SessionID)
 	if !current.Hibernated || current.Hibernating || current.ResumeHandle != n.ResumeHandle || starts != 1 {
 		t.Fatalf("refused resume stranded the operation: %+v, starts=%d", current, starts)
@@ -242,7 +243,7 @@ func TestSessionTreeCompletionFencesAllAutomaticPrompts(t *testing.T) {
 	if sent := s.DrainSessionTreeBriefs(ctx, "box", []proto.Session{{SessionID: n.ResumeHandle, Status: proto.StatusIdle}}); sent != 0 {
 		t.Fatalf("dispatched %d startup briefs", sent)
 	}
-	if s.dispatchSessionTreeRetry(ctx, n, 2) || s.dispatchSessionTreeHandoverPrompt(ctx, n, n.ResumeHandle, []string{"worker"}) {
+	if s.sessionTree().TestHookDispatchRetry(ctx, n, 2) || s.sessionTree().TestHookDispatchHandoverPrompt(ctx, n, n.ResumeHandle, []string{"worker"}) {
 		t.Fatal("a stale dispatch survived completion")
 	}
 }
@@ -277,7 +278,7 @@ func TestSessionTreeCompletionWaitsForAnInFlightRetry(t *testing.T) {
 		return map[string]bool{"ok": true}, nil
 	})
 	retried := make(chan bool, 1)
-	go func() { retried <- s.dispatchSessionTreeRetry(ctx, n, 2) }()
+	go func() { retried <- s.sessionTree().TestHookDispatchRetry(ctx, n, 2) }()
 	select {
 	case <-entered:
 	case <-time.After(2 * time.Second):
@@ -354,7 +355,7 @@ func TestSessionTreeOlderNodeRecoversLegacyStopAndResumeClaim(t *testing.T) {
 		return proto.StartStatus{State: proto.StartStatusUnknown}, nil
 	})
 	op.CreatedAt = time.Now().Add(-3 * agentStartTimeout)
-	s.reconcileSessionTreeLaunch(ctx, op)
+	s.sessionTree().TestHookReconcileLaunch(ctx, op)
 	currentRow, _ := s.sessionTreeStore().SessionTreeGet(ctx, "box", n.SessionID)
 	if currentRow == nil || !currentRow.Hibernated || currentRow.Hibernating {
 		t.Fatalf("older node left a confirmed stopped session fenced: %+v", currentRow)
@@ -375,7 +376,7 @@ func TestSessionTreeCodexAttachmentMovesStoredHandleAndBrief(t *testing.T) {
 	}
 	live := proto.Session{SessionID: "actual-thread", Status: proto.StatusWorking}
 	live.SetAliases([]string{waiting})
-	s.reconcileSessionTreePublications(ctx, DeviceSessions{MachineID: "box", Sessions: []proto.Session{live}})
+	s.sessionTree().TestHookReconcilePublications(ctx, DeviceSessions{MachineID: "box", Sessions: []proto.Session{live}})
 	current, err := s.sessionTreeStore().SessionTreeGet(ctx, "box", n.SessionID)
 	if err != nil || current == nil || current.ResumeHandle != live.SessionID {
 		t.Fatalf("attached thread was not persisted: %+v, %v", current, err)
@@ -386,7 +387,7 @@ func TestSessionTreeCodexAttachmentMovesStoredHandleAndBrief(t *testing.T) {
 	if brief, ok := s.SessionTreePendingBrief("box", live.SessionID); !ok || brief == "" {
 		t.Fatal("brief was lost during attachment")
 	}
-	resolved, err := s.findSessionTreeNode(ctx, "box", live.SessionID)
+	resolved, err := s.sessionTree().TestHookFindNode(ctx, "box", live.SessionID)
 	if err != nil || resolved == nil || resolved.SessionID != n.SessionID {
 		t.Fatalf("new thread does not resolve for a report: %+v, %v", resolved, err)
 	}
@@ -545,13 +546,10 @@ func TestSessionTreeRelocatedContinuationCancelsSuccessor(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Simulate a provisional successor already moved by an older manager before the reparent fence existed.
-	s.sessionTree.mu.Lock()
-	k := sessiontree.KeyOf(next)
-	moved := s.sessionTree.nodes[k]
-	moved.ParentMachineID, moved.ParentSessionID = other.MachineID, other.SessionID
-	moved.RootMachineID, moved.RootSessionID, moved.Depth = other.MachineID, other.SessionID, 1
-	s.sessionTree.nodes[k] = moved
-	s.sessionTree.mu.Unlock()
+	s.sessionTree().TestHookUpdateNode(sessiontree.KeyOf(next), func(moved *proto.SessionTreeNode) {
+		moved.ParentMachineID, moved.ParentSessionID = other.MachineID, other.SessionID
+		moved.RootMachineID, moved.RootSessionID, moved.Depth = other.MachineID, other.SessionID, 1
+	})
 
 	op.Phase = assistantwire.SessionTreeLaunchDispatched
 	final, err := st.SessionTreeFinishLaunch(ctx, op, "thread", "")
@@ -589,7 +587,7 @@ func TestSessionTreeLegacyCommittedHandoverRecoversReservedAndDispatched(t *test
 			t.Fatal(err)
 		}
 		res := assistantwire.SessionTreeLaunchReservation{
-			OperationID: sessionTreeOperationID("handover", "box", root.SessionID),
+			OperationID: sessiontreecomp.TestHookOperationID("handover", "box", root.SessionID),
 			Target:      "legacy-cont", Brief: artifact, MachineCap: 3,
 		}
 		next, err := st.SessionTreeContinueNode(ctx, "box", root.SessionID, root.UpdatedAt, res)
@@ -607,17 +605,15 @@ func TestSessionTreeLegacyCommittedHandoverRecoversReservedAndDispatched(t *test
 			op.Phase = assistantwire.SessionTreeLaunchDispatched
 		}
 		// Convert to origin/core's pre-upgrade committed topology: old completed, HandoverPending cleared, children moved.
-		s.sessionTree.mu.Lock()
-		oldRow := s.sessionTree.nodes[sessiontree.KeyOf(root)]
-		oldRow.State, oldRow.Hibernated, oldRow.Hibernating, oldRow.HandoverPending = proto.SessionTreeStateCompleted, true, false, false
-		s.sessionTree.nodes[sessiontree.KeyOf(root)] = oldRow
-		nextRow := s.sessionTree.nodes[sessiontree.KeyOf(next)]
-		nextRow.RootSessionID = next.SessionID
-		s.sessionTree.nodes[sessiontree.KeyOf(next)] = nextRow
-		childRow := s.sessionTree.nodes[sessiontree.KeyOf(child)]
-		childRow.ParentSessionID, childRow.RootSessionID = next.SessionID, next.SessionID
-		s.sessionTree.nodes[sessiontree.KeyOf(child)] = childRow
-		s.sessionTree.mu.Unlock()
+		s.sessionTree().TestHookUpdateNode(sessiontree.KeyOf(root), func(oldRow *proto.SessionTreeNode) {
+			oldRow.State, oldRow.Hibernated, oldRow.Hibernating, oldRow.HandoverPending = proto.SessionTreeStateCompleted, true, false, false
+		})
+		s.sessionTree().TestHookUpdateNode(sessiontree.KeyOf(next), func(nextRow *proto.SessionTreeNode) {
+			nextRow.RootSessionID = next.SessionID
+		})
+		s.sessionTree().TestHookUpdateNode(sessiontree.KeyOf(child), func(childRow *proto.SessionTreeNode) {
+			childRow.ParentSessionID, childRow.RootSessionID = next.SessionID, next.SessionID
+		})
 		return s, f, root, next, child, op
 	}
 
@@ -629,7 +625,7 @@ func TestSessionTreeLegacyCommittedHandoverRecoversReservedAndDispatched(t *test
 		f.answerNode(DeviceSessionStart, func(string, json.RawMessage) (any, error) {
 			return map[string]any{"session": proto.Session{SessionID: "cont-live"}}, nil
 		})
-		s.reconcileSessionTreeLaunches(t.Context())
+		s.sessionTree().TestHookReconcileLaunches(t.Context())
 		got, err := s.sessionTreeStore().SessionTreeGet(t.Context(), "box", next.SessionID)
 		if err != nil || got == nil || got.State != proto.SessionTreeStateActive || got.ResumeHandle != "cont-live" || got.PredecessorRef != root.EntityRef() {
 			t.Fatalf("reserved legacy handover failed: %+v, %v", got, err)
@@ -648,7 +644,7 @@ func TestSessionTreeLegacyCommittedHandoverRecoversReservedAndDispatched(t *test
 		f.answerNode(proto.MethodStartStatus, func(string, json.RawMessage) (any, error) {
 			return proto.StartStatus{State: proto.StartStatusStarted, SessionID: "cont-confirmed"}, nil
 		})
-		s.reconcileSessionTreeLaunches(t.Context())
+		s.sessionTree().TestHookReconcileLaunches(t.Context())
 		got, err := s.sessionTreeStore().SessionTreeGet(t.Context(), "box", next.SessionID)
 		if err != nil || got == nil || got.State != proto.SessionTreeStateActive || got.ResumeHandle != "cont-confirmed" || got.PredecessorRef != root.EntityRef() {
 			t.Fatalf("dispatched confirmed legacy handover failed: %+v, %v", got, err)
@@ -671,7 +667,7 @@ func TestSessionTreeLegacyCommittedHandoverRecoversReservedAndDispatched(t *test
 			starts++
 			return map[string]any{"session": proto.Session{SessionID: "cont-replayed"}}, nil
 		})
-		s.reconcileSessionTreeLaunches(t.Context())
+		s.sessionTree().TestHookReconcileLaunches(t.Context())
 		got, err := s.sessionTreeStore().SessionTreeGet(t.Context(), "box", next.SessionID)
 		if err != nil || got == nil || starts != 1 || got.State != proto.SessionTreeStateActive || got.ResumeHandle != "cont-replayed" || got.PredecessorRef != root.EntityRef() {
 			t.Fatalf("dispatched absent legacy handover failed: starts=%d got=%+v err=%v", starts, got, err)
@@ -692,11 +688,9 @@ func TestSessionTreeRetryAgentBusyPreservesRetryAndUsesRuntimeMachine(t *testing
 		t.Fatal(err)
 	}
 	// Put node on a different logical MachineID vs RuntimeMachine ("box") to verify RuntimeMachine is used.
-	s.sessionTree.mu.Lock()
-	row := s.sessionTree.nodes[sessiontree.KeyOf(n)]
-	row.RuntimeMachine = "box"
-	s.sessionTree.nodes[sessiontree.KeyOf(n)] = row
-	s.sessionTree.mu.Unlock()
+	s.sessionTree().TestHookUpdateNode(sessiontree.KeyOf(n), func(row *proto.SessionTreeNode) {
+		row.RuntimeMachine = "box"
+	})
 
 	retry, due, attempt := proto.SessionTreeStateRetrying, time.Now().Add(-time.Second), 1
 	n, err = st.SessionTreePatchRuntime(ctx, proto.SessionTreeRuntimePatch{
@@ -715,7 +709,7 @@ func TestSessionTreeRetryAgentBusyPreservesRetryAndUsesRuntimeMachine(t *testing
 		}
 		return map[string]bool{"ok": true}, nil
 	})
-	if s.dispatchSessionTreeRetry(ctx, n, 2) {
+	if s.sessionTree().TestHookDispatchRetry(ctx, n, 2) {
 		t.Fatal("agent_busy unexpectedly reported retry dispatched")
 	}
 	if dispatchedDevice != "box" {
@@ -729,7 +723,7 @@ func TestSessionTreeRetryAgentBusyPreservesRetryAndUsesRuntimeMachine(t *testing
 		t.Fatalf("agent_busy emitted unexpected parent events: %+v", evs)
 	}
 	// Once idle, the preserved retry succeeds.
-	if !s.dispatchSessionTreeRetry(ctx, *afterBusy, 2) {
+	if !s.sessionTree().TestHookDispatchRetry(ctx, *afterBusy, 2) {
 		t.Fatal("preserved retry did not dispatch once idle")
 	}
 	afterOK, _ := st.SessionTreeGet(ctx, "box", n.SessionID)
@@ -738,18 +732,15 @@ func TestSessionTreeRetryAgentBusyPreservesRetryAndUsesRuntimeMachine(t *testing
 	}
 
 	// Verify a logical node whose MachineID != RuntimeMachine dispatches retry to RuntimeMachine.
-	s.sessionTree.mu.Lock()
-	projKey := sessiontree.NodeKey{MachineID: "logical", SessionID: "pn_retry_test"}
-	s.sessionTree.nodes[projKey] = proto.SessionTreeNode{
+	projNode := proto.SessionTreeNode{
 		MachineID: "logical", SessionID: "pn_retry_test", RootMachineID: "box", RootSessionID: root.SessionID,
 		ParentMachineID: "box", ParentSessionID: root.SessionID, Depth: 1, Kind: proto.SessionTreeKindProject,
 		State: proto.SessionTreeStateRetrying, ResumeHandle: "proj-handle", RuntimeMachine: "box",
 		RetryCount: 1, RetryAfter: time.Now().Add(-time.Second), UpdatedAt: time.Now().UTC(),
 	}
-	projNode := s.sessionTree.nodes[projKey]
-	s.sessionTree.mu.Unlock()
+	s.sessionTree().TestHookPutNode(projNode)
 	dispatchedDevice = ""
-	if !s.dispatchSessionTreeRetry(ctx, projNode, 2) || dispatchedDevice != "box" {
+	if !s.sessionTree().TestHookDispatchRetry(ctx, projNode, 2) || dispatchedDevice != "box" {
 		t.Fatalf("project node retry dispatched to %q, want runtime machine box", dispatchedDevice)
 	}
 }

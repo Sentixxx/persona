@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/assistant/sessiontreecomp"
 	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
@@ -478,7 +479,7 @@ func (s *Service) deliverToLeaderAgent(ctx context.Context, lead TodoAgent, list
 	recipient := s.referenceKey(lead.MachineID, lead.SessionID)
 	for _, g := range list {
 		if err := s.checkSupervisionSignalReference(ctx, recipient, g); err != nil {
-			if _, denied := errors.AsType[sessionReferenceDenial](err); denied {
+			if _, denied := errors.AsType[sessiontreecomp.ReferenceDenial](err); denied {
 				moot = append(moot, g)
 				batch = append(batch, g)
 			} else {
@@ -708,7 +709,7 @@ func (s *Service) sendToLeaderNow(ctx context.Context, lead TodoAgent, text stri
 
 func (s *Service) sendLeaderSupervision(ctx context.Context, lead TodoAgent, text string, list []superviseSignal) error {
 	if err := s.checkRenderedSupervisionReferences(ctx, s.referenceKey(lead.MachineID, lead.SessionID), list); err != nil {
-		if _, denied := errors.AsType[sessionReferenceDenial](err); denied {
+		if _, denied := errors.AsType[sessiontreecomp.ReferenceDenial](err); denied {
 			return errSupervisionSuppressed
 		}
 		return err
@@ -936,7 +937,7 @@ func (s *Service) leaderReview(ctx context.Context, lead TodoAgent, args json.Ra
 			}
 		}
 		if verdict == reviewNeedsUser {
-			referenceDecision = references.check(upRecipient, sessiontree.ReferenceMessage)
+			referenceDecision = references.Check(upRecipient, sessiontree.ReferenceMessage)
 			if referenceDecision != sessiontree.ReferenceAllowed {
 				return false
 			}
@@ -1014,7 +1015,7 @@ func (s *Service) leaderReview(ctx context.Context, lead TodoAgent, args json.Ra
 			why = fmt.Sprintf("sent back %d times already, still short: %s", n, clip(oneLine(note), 160))
 		}
 		s.signal(superviseSignal{Todo: t.ID, Kind: sigDecide, To: up, Key: fmt.Sprintf("decide@%d@%s", v.Round, time.Now().UTC().Format(time.RFC3339Nano)),
-			Machine: references.original.MachineID, Session: references.original.SessionID, ReferenceRecipient: upRecipient,
+			Machine: references.Original().MachineID, Session: references.Original().SessionID, ReferenceRecipient: upRecipient,
 			Detail: why, Ask: clip(oneLine(a.Recommend), 200)})
 		if over {
 			if overSafetyCap {

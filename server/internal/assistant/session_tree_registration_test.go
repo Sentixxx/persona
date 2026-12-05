@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/sessiontreecomp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/project/projectadapt"
@@ -148,7 +149,7 @@ func TestSessionTreeRegistrationBackfillIsIdempotent(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.backfillSessionTree(ctx); err != nil {
+	if err := s.sessionTree().TestHookBackfill(ctx); err != nil {
 		t.Fatal(err)
 	}
 	before, err := s.projectSessionNode(ctx, "box", "archive")
@@ -156,10 +157,10 @@ func TestSessionTreeRegistrationBackfillIsIdempotent(t *testing.T) {
 		t.Fatalf("archived node = %+v, %v", before, err)
 	}
 	var done bool
-	if _, err := store.Setting(ctx, sessionTreeBackfillMarker, &done); err != nil || !done {
+	if _, err := store.Setting(ctx, sessiontreecomp.TestHookBackfillMarker, &done); err != nil || !done {
 		t.Fatalf("backfill marker = %t, %v", done, err)
 	}
-	if err := s.backfillSessionTree(ctx); err != nil {
+	if err := s.sessionTree().TestHookBackfill(ctx); err != nil {
 		t.Fatal(err)
 	}
 	after, err := s.projectSessionNode(ctx, "box", "archive")
@@ -179,6 +180,27 @@ func TestSessionTreeRegistrationHasOneObservationWriter(t *testing.T) {
 		}
 		set := token.NewFileSet()
 		tree, err := parser.ParseFile(set, file.Name(), nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ast.Inspect(tree, func(n ast.Node) bool {
+			sel, ok := n.(*ast.SelectorExpr)
+			if ok && sel.Sel.Name == "RegisterObservedSession" && file.Name() != "session_tree_wire.go" {
+				t.Errorf("%s bypasses the session parent resolution", set.Position(sel.Pos()))
+			}
+			return true
+		})
+	}
+	compFiles, err := os.ReadDir("sessiontreecomp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range compFiles {
+		if !strings.HasSuffix(file.Name(), ".go") || strings.HasSuffix(file.Name(), "_test.go") {
+			continue
+		}
+		set := token.NewFileSet()
+		tree, err := parser.ParseFile(set, "sessiontreecomp/"+file.Name(), nil, 0)
 		if err != nil {
 			t.Fatal(err)
 		}

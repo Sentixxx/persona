@@ -203,13 +203,7 @@ func TestProjectManagerOpenUnavailableLauncher(t *testing.T) {
 
 func (s *Service) sessionTreeEventsHave(t *testing.T, kind proto.SessionTreeEventKind, evidence string) bool {
 	t.Helper()
-	b, ok := s.sessionTreeStore().(*sessionTreeBook)
-	if !ok {
-		t.Fatalf("session tree store %T", s.sessionTreeStore())
-	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	for _, ev := range b.events {
+	for _, ev := range s.SessionTreeEvents("", "") {
 		if ev.Kind == kind && len(ev.Evidence) > 0 && ev.Evidence[0] == string(proto.SessionEntityRef("server", evidence)) {
 			return true
 		}

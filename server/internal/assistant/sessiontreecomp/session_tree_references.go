@@ -1,4 +1,4 @@
-package assistant
+package sessiontreecomp
 
 import (
 	"cmp"
@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/kernel/seam"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -107,7 +108,8 @@ func (b *sessionTreeBook) SessionTreeRecordUserReferences(_ context.Context, to 
 	return nil
 }
 
-type sessionReferenceRules struct {
+// ReferenceRules is the resolved session-tree reference view for one calling session.
+type ReferenceRules struct {
 	tree              sessiontree.ReferenceTree
 	from, original    sessiontree.NodeKey
 	allowlist, grants []sessiontree.NodeKey
@@ -115,37 +117,58 @@ type sessionReferenceRules struct {
 	isMainRoot        bool
 }
 
+// InTree reports whether the caller belongs to a governed session tree.
+func (rules ReferenceRules) InTree() bool { return rules.inTree }
+
+// IsMainRoot reports whether the caller is the hidden Main root of the project tree.
+func (rules ReferenceRules) IsMainRoot() bool { return rules.isMainRoot }
+
+// Original is the caller's original normalized session key before alias resolution.
+func (rules ReferenceRules) Original() sessiontree.NodeKey { return rules.original }
+
+// Check evaluates whether the caller may perform action on to.
+func (rules ReferenceRules) Check(to sessiontree.NodeKey, action sessiontree.ReferenceAction) sessiontree.ReferenceDecision {
+	if to == rules.original {
+		to = rules.from
+	}
+	return sessiontree.CanReference(rules.tree, rules.from, to, action, rules.allowlist, rules.grants)
+}
+
+// Visible reports whether to is visible to the caller without one-off user mention grants.
+func (rules ReferenceRules) Visible(to sessiontree.NodeKey) bool {
+	rules.grants = nil
+	return rules.Check(to, sessiontree.ReferenceRead) == sessiontree.ReferenceAllowed
+}
+
 const codeSessionReferenceDenied = "session_reference_denied"
 
-type sessionReferenceDenial struct{ message string }
+// ReferenceDenial is a localized refusal returned when a session reference violates tree governance.
+type ReferenceDenial struct{ message string }
 
-func (e sessionReferenceDenial) Error() string { return e.message }
-
-func (s *Service) referenceMachine(machine string) string {
-	machine = strings.TrimSpace(machine)
-	if d := s.physicalDevices(); d != nil && machine != "" {
-		return d.Canonical(machine)
-	}
-	return machine
+// NewReferenceDenial constructs a ReferenceDenial carrying message.
+func NewReferenceDenial(message string) ReferenceDenial {
+	return ReferenceDenial{message: message}
 }
 
-func (s *Service) referenceKey(machine, session string) sessiontree.NodeKey {
-	return sessiontree.NodeKey{MachineID: s.referenceMachine(machine), SessionID: strings.TrimSpace(session)}
+func (e ReferenceDenial) Error() string { return e.message }
+
+func (c *Component) referenceKey(machine, session string) sessiontree.NodeKey {
+	return sessiontree.NodeKey{MachineID: c.host.ReferenceMachine(machine), SessionID: strings.TrimSpace(session)}
 }
 
-func (s *Service) sessionReferenceRules(ctx context.Context, machine, session string) (sessionReferenceRules, error) {
-	from := s.referenceKey(machine, session)
+func (c *Component) sessionReferenceRules(ctx context.Context, machine, session string) (ReferenceRules, error) {
+	from := c.referenceKey(machine, session)
 	if from.MachineID == "" || from.SessionID == "" {
-		return sessionReferenceRules{}, nil
+		return ReferenceRules{}, nil
 	}
 	original := from
-	store, aliases := s.sessionTreeStore(), s.physicalAliases(from.MachineID)
+	store, aliases := c.sessionTreeStore(), c.host.PhysicalAliases(from.MachineID)
 	nodes, allowlist, grants, err := store.SessionTreeReferenceRules(ctx, from, aliases...)
 	if err == nil && len(nodes) == 0 {
-		if row, ok := s.nodeSession(from.MachineID, from.SessionID); ok {
+		if row, ok := c.host.NodeSession(from.MachineID, from.SessionID); ok {
 			// Runtime aliases are attested by the node's session snapshot.
 			for _, alias := range row.Aliases() {
-				candidate := s.referenceKey(from.MachineID, alias)
+				candidate := c.referenceKey(from.MachineID, alias)
 				nodes, allowlist, grants, err = store.SessionTreeReferenceRules(ctx, candidate, aliases...)
 				if err != nil || len(nodes) != 0 {
 					from = candidate
@@ -155,20 +178,20 @@ func (s *Service) sessionReferenceRules(ctx context.Context, machine, session st
 		}
 	}
 	if err != nil {
-		return sessionReferenceRules{}, err
+		return ReferenceRules{}, err
 	}
 	seen := make(map[sessiontree.NodeKey]bool, len(nodes))
 	for i := range nodes {
 		node := &nodes[i]
-		node.MachineID = s.referenceMachine(node.MachineID)
-		node.ParentMachineID = s.referenceMachine(node.ParentMachineID)
-		node.RootMachineID = s.referenceMachine(node.RootMachineID)
+		node.MachineID = c.host.ReferenceMachine(node.MachineID)
+		node.ParentMachineID = c.host.ReferenceMachine(node.ParentMachineID)
+		node.RootMachineID = c.host.ReferenceMachine(node.RootMachineID)
 		if node.RuntimeMachine != "" {
-			node.RuntimeMachine = wireids.MachineID(s.referenceMachine(node.RuntimeMachine.String()))
+			node.RuntimeMachine = wireids.MachineID(c.host.ReferenceMachine(node.RuntimeMachine.String()))
 		}
 		key := sessiontree.KeyOf(*node)
 		if seen[key] {
-			return sessionReferenceRules{}, sessiontree.ErrInvalidRef
+			return ReferenceRules{}, sessiontree.ErrInvalidRef
 		}
 		seen[key] = true
 	}
@@ -179,42 +202,30 @@ func (s *Service) sessionReferenceRules(ctx context.Context, machine, session st
 	// addresses: it acts with the Assistant's reach, like Main, not as a session
 	// the tree governs.
 	for _, node := range nodes {
-		if node.Observed && sessiontree.KeyOf(node) == from || s.leadsProjectNode(ctx, original, node) {
-			return sessionReferenceRules{original: original, from: original}, nil
+		if node.Observed && sessiontree.KeyOf(node) == from || c.leadsProjectNode(ctx, original, node) {
+			return ReferenceRules{original: original, from: original}, nil
 		}
 	}
 	for _, refs := range [][]sessiontree.NodeKey{allowlist, grants} {
 		for i, ref := range refs {
-			refs[i] = s.referenceKey(ref.MachineID, ref.SessionID)
+			refs[i] = c.referenceKey(ref.MachineID, ref.SessionID)
 		}
 	}
 	tree := sessiontree.NewReferenceTree(nodes)
 	isMainRoot := false
 	if len(nodes) != 0 {
-		if root, err := s.projectStore().ProjectTreeRoot(ctx); err == nil && root.SessionID != "" {
-			root = s.referenceKey(root.MachineID, root.SessionID)
+		if root, err := c.host.ProjectTreeRoot(ctx); err == nil && root.SessionID != "" {
+			root = c.referenceKey(root.MachineID, root.SessionID)
 			if seen[root] {
 				tree = tree.WithMainRoot(root)
 				isMainRoot = tree.Canonical(from) == root
 			}
 		}
 	}
-	return sessionReferenceRules{tree, from, original, allowlist, grants, len(nodes) != 0, isMainRoot}, nil
+	return ReferenceRules{tree, from, original, allowlist, grants, len(nodes) != 0, isMainRoot}, nil
 }
 
-func (rules sessionReferenceRules) check(to sessiontree.NodeKey, action sessiontree.ReferenceAction) sessiontree.ReferenceDecision {
-	if to == rules.original {
-		to = rules.from
-	}
-	return sessiontree.CanReference(rules.tree, rules.from, to, action, rules.allowlist, rules.grants)
-}
-
-func (rules sessionReferenceRules) visible(to sessiontree.NodeKey) bool {
-	rules.grants = nil
-	return rules.check(to, sessiontree.ReferenceRead) == sessiontree.ReferenceAllowed
-}
-
-func (s *Service) referenceError(ctx context.Context, decision sessiontree.ReferenceDecision) error {
+func (c *Component) referenceError(ctx context.Context, decision sessiontree.ReferenceDecision) error {
 	var key string
 	switch decision {
 	case sessiontree.ReferenceAllowed:
@@ -234,37 +245,48 @@ func (s *Service) referenceError(ctx context.Context, decision sessiontree.Refer
 	default:
 		key = "hidden"
 	}
-	return sessionReferenceDenial{message: i18n.T(i18n.Lang(s.toolLanguage(ctx)).Or(i18n.Default), "assistant-session_references."+key)}
+	return ReferenceDenial{message: i18n.T(i18n.Lang(c.host.ToolLanguage(ctx)).Or(i18n.Default), "assistant-session_references."+key)}
 }
 
-func (s *Service) checkSessionReference(ctx context.Context, fromMachine, fromSession, toMachine, toSession string, action sessiontree.ReferenceAction) error {
-	rules, err := s.sessionReferenceRules(ctx, fromMachine, fromSession)
+func (c *Component) checkSessionReference(ctx context.Context, fromMachine, fromSession, toMachine, toSession string, action sessiontree.ReferenceAction) error {
+	rules, err := c.sessionReferenceRules(ctx, fromMachine, fromSession)
 	if err != nil {
 		return err
 	}
-	return s.referenceError(ctx, rules.check(s.referenceKey(toMachine, toSession), action))
+	return c.referenceError(ctx, rules.Check(c.referenceKey(toMachine, toSession), action))
 }
 
-func (s *Service) checkToolSessionReference(ctx context.Context, toMachine, toSession string, action sessiontree.ReferenceAction) error {
-	caller, _ := ctx.Value(toolCallerKey{}).(toolCaller)
-	return s.checkSessionReference(ctx, caller.machine, caller.conversation, toMachine, toSession, action)
+func (c *Component) checkToolSessionReference(ctx context.Context, toMachine, toSession string, action sessiontree.ReferenceAction) error {
+	machine, conversation := c.host.ToolCaller(ctx)
+	return c.checkSessionReference(ctx, machine, conversation, toMachine, toSession, action)
 }
 
-func (s *Service) recordUserSessionMentions(ctx context.Context, p assistantwire.SessionMentionSubmission) error {
-	to := s.referenceKey(p.MachineID, p.SessionID)
+func (c *Component) checkTreeReportParent(ctx context.Context, from, to sessiontree.NodeKey) error {
+	rules, err := c.sessionReferenceRules(ctx, from.MachineID, from.SessionID)
+	if err != nil {
+		return err
+	}
+	if !rules.InTree() {
+		return c.referenceError(ctx, sessiontree.ReferenceReportParent)
+	}
+	return c.referenceError(ctx, rules.Check(to, sessiontree.ReferenceReport))
+}
+
+func (c *Component) recordUserSessionMentions(ctx context.Context, p assistantwire.SessionMentionSubmission) error {
+	to := c.referenceKey(p.MachineID, p.SessionID)
 	if to.MachineID == "" || to.SessionID == "" || p.MessageID.String() == "" {
 		return sessiontree.ErrInvalidRef
 	}
 	var targets []sessiontree.NodeKey
 	for _, mention := range prompts.SessionMentions(p.Text) {
-		machine := s.canonical(mention.MachineID)
-		ref := s.a2aResolve(ctx, assistantwire.A2AConfig{}, a2aRef{machine, mention.SessionID})
-		targets = append(targets, s.referenceKey(ref.Machine, ref.Session))
+		machine := c.host.Canonical(mention.MachineID)
+		outMachine, outSession := c.host.ResolveA2ARef(ctx, machine, mention.SessionID)
+		targets = append(targets, c.referenceKey(outMachine, outSession))
 	}
 	if len(targets) == 0 {
 		return nil
 	}
-	return s.sessionTreeStore().SessionTreeRecordUserReferences(ctx, to, p.MessageID.String(), targets)
+	return c.sessionTreeStore().SessionTreeRecordUserReferences(ctx, to, p.MessageID.String(), targets)
 }
 
 type referenceAllowlistRequest struct {
@@ -276,21 +298,21 @@ type referenceAllowlistRequest struct {
 	} `json:"siblings"`
 }
 
-func (s *Service) setReferenceAllowlist(ctx context.Context, actor sessiontree.NodeKey, req referenceAllowlistRequest) error {
-	child := s.referenceKey(req.MachineID, req.SessionID)
+func (c *Component) setReferenceAllowlist(ctx context.Context, actor sessiontree.NodeKey, req referenceAllowlistRequest) error {
+	child := c.referenceKey(req.MachineID, req.SessionID)
 	if child.MachineID == "" || child.SessionID == "" || req.Siblings == nil {
-		return s.referenceError(ctx, sessiontree.ReferenceAllowlistSibling)
+		return c.referenceError(ctx, sessiontree.ReferenceAllowlistSibling)
 	}
 	keys := make([]sessiontree.NodeKey, 2, 2+len(req.Siblings))
 	keys[0], keys[1] = actor, child
 	for _, ref := range req.Siblings {
-		keys = append(keys, s.referenceKey(ref.MachineID, ref.SessionID))
+		keys = append(keys, c.referenceKey(ref.MachineID, ref.SessionID))
 	}
 	for i, key := range keys {
 		if key.MachineID == "" || key.SessionID == "" {
 			continue
 		}
-		node, err := s.projectSessionNode(ctx, key.MachineID, key.SessionID)
+		node, err := c.host.ProjectSessionNode(ctx, key.MachineID, key.SessionID)
 		if err != nil {
 			return err
 		}
@@ -298,20 +320,20 @@ func (s *Service) setReferenceAllowlist(ctx context.Context, actor sessiontree.N
 			keys[i] = sessiontree.KeyOf(*node)
 		}
 	}
-	decision, err := s.sessionTreeStore().SessionTreeSetReferenceAllowlist(ctx, keys[0], keys[1], keys[2:])
+	decision, err := c.sessionTreeStore().SessionTreeSetReferenceAllowlist(ctx, keys[0], keys[1], keys[2:])
 	if err != nil {
 		return err
 	}
 	if decision == sessiontree.ReferenceAllowed {
-		s.recheckRoutedQuestions(ctx, time.Now())
+		c.host.RecheckRoutedQuestions(ctx, time.Now())
 	}
-	return s.referenceError(ctx, decision)
+	return c.referenceError(ctx, decision)
 }
 
-func (s *Service) sessionReferenceRoutes() {
-	s.handle("PUT /api/v1/sessions/tree/references", func(w http.ResponseWriter, r *http.Request) {
-		if !fullRole(r) {
-			apierr.Write(w, http.StatusForbidden, s.referenceError(r.Context(), sessiontree.ReferenceAllowlistParent))
+func (c *Component) registerSessionReferenceRoutes(k seam.Kernel) {
+	k.Route(seam.NewRoute("PUT /api/v1/sessions/tree/references", func(w http.ResponseWriter, r *http.Request) {
+		if !k.Full(r) {
+			apierr.Write(w, http.StatusForbidden, c.referenceError(r.Context(), sessiontree.ReferenceAllowlistParent))
 			return
 		}
 		var req referenceAllowlistRequest
@@ -319,83 +341,53 @@ func (s *Service) sessionReferenceRoutes() {
 			writeBodyErr(w, err, err)
 			return
 		}
-		if err := s.setReferenceAllowlist(r.Context(), sessiontree.NodeKey{}, req); err != nil {
+		if err := c.setReferenceAllowlist(r.Context(), sessiontree.NodeKey{}, req); err != nil {
 			apierr.Write(w, http.StatusForbidden, err)
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
-	})
+	}))
 }
 
-func (s *Service) toolTreeAllowSiblings(ctx context.Context, machine, session string, args json.RawMessage) (string, error) {
-	actor := s.referenceKey(machine, session)
+func (c *Component) toolTreeAllowSiblings(ctx context.Context, machine, session string, args json.RawMessage) (string, error) {
+	actor := c.referenceKey(machine, session)
 	if actor.MachineID == "" || actor.SessionID == "" {
-		return "", s.referenceError(ctx, sessiontree.ReferenceAllowlistParent)
+		return "", c.referenceError(ctx, sessiontree.ReferenceAllowlistParent)
 	}
 	var req referenceAllowlistRequest
 	if err := json.Unmarshal(args, &req); err != nil {
 		return "", err
 	}
 	req.MachineID = cmp.Or(req.MachineID, actor.MachineID)
-	if err := s.setReferenceAllowlist(ctx, actor, req); err != nil {
+	if err := c.setReferenceAllowlist(ctx, actor, req); err != nil {
 		return "", err
 	}
 	return `{"updated":true}`, nil
 }
 
-func (s *Service) toolSessionReferenceRules(ctx context.Context) (sessionReferenceRules, error) {
-	caller, _ := ctx.Value(toolCallerKey{}).(toolCaller)
-	return s.sessionReferenceRules(ctx, caller.machine, caller.conversation)
+func (c *Component) toolSessionReferenceRules(ctx context.Context) (ReferenceRules, error) {
+	machine, conversation := c.host.ToolCaller(ctx)
+	return c.sessionReferenceRules(ctx, machine, conversation)
 }
 
 // leadsProjectNode: conversation caller is the live Assistant conversation of project node, its manager.
-func (s *Service) leadsProjectNode(ctx context.Context, caller sessiontree.NodeKey, node proto.SessionTreeNode) bool {
+func (c *Component) leadsProjectNode(ctx context.Context, caller sessiontree.NodeKey, node proto.SessionTreeNode) bool {
 	if node.Kind != proto.SessionTreeKindProject || node.ResumeHandle == "" || node.ResumeHandle != caller.SessionID {
 		return false
 	}
-	if caller.MachineID != s.referenceMachine(node.MachineID) && caller.MachineID != s.referenceMachine(sessiontree.RuntimeMachine(node)) {
+	if caller.MachineID != c.host.ReferenceMachine(node.MachineID) && caller.MachineID != c.host.ReferenceMachine(sessiontree.RuntimeMachine(node)) {
 		return false
 	}
-	return s.isLeader(ctx, caller.SessionID)
+	return c.host.IsLeader(ctx, caller.SessionID)
 }
 
-func (s *Service) requireUngovernedSession(ctx context.Context, machine, session string, decision sessiontree.ReferenceDecision) error {
-	rules, err := s.sessionReferenceRules(ctx, machine, session)
+func (c *Component) requireUngovernedSession(ctx context.Context, machine, session string, decision sessiontree.ReferenceDecision) error {
+	rules, err := c.sessionReferenceRules(ctx, machine, session)
 	if err != nil {
 		return err
 	}
 	if rules.inTree && !rules.isMainRoot {
-		return s.referenceError(ctx, decision)
+		return c.referenceError(ctx, decision)
 	}
 	return nil
-}
-
-func (s *Service) checkConversationRelayReference(ctx context.Context, machine, to string, message relayMsg) error {
-	if message.Tool != "conversation_send" {
-		return nil
-	}
-	fromMachine := message.FromMachine
-	if fromMachine == "" {
-		fromMachine = s.settings(ctx).MachineID
-	}
-	return s.checkSessionReference(ctx, fromMachine, message.From, machine, to, sessiontree.ReferenceMessage)
-}
-
-func (s *Service) userQuotedSession(ctx context.Context, cfg assistantwire.A2AConfig, machine, session string, rejectAssistant bool) (proto.Session, error) {
-	if err := s.conversationAvailable(ctx, machine, session); err != nil {
-		return proto.Session{}, err
-	}
-	_, guest, err := s.guestOf(ctx, machine, session)
-	if err != nil || guest || !s.a2aMachineAllowed(ctx, cfg, machine) {
-		return proto.Session{}, s.referenceError(ctx, sessiontree.ReferenceHidden)
-	}
-	row, found := s.session(ctx, machine, session)
-	if !found {
-		// History can still serve the transcript after the runtime row has gone away.
-		row = proto.Session{MachineID: machine, SessionID: session}
-	}
-	if rejectAssistant && row.Assistant {
-		return proto.Session{}, errA2AReadAssistant
-	}
-	return row, nil
 }

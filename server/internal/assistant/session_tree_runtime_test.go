@@ -130,7 +130,7 @@ func TestSessionTreeSpawnLaunchesAgentQueuesBriefAndMCPTools(t *testing.T) {
 	if err := json.Unmarshal([]byte(res.Content[0].Text), &spawnOut); err != nil {
 		t.Fatalf("decode tree_spawn output: %v (%s)", err, res.Content[0].Text)
 	}
-	if launched, err := s.findSessionTreeNode(ctx, "box", "s1"); err != nil || launched == nil || launched.SessionID != spawnOut.SessionID {
+	if launched, err := s.sessionTree().TestHookFindNode(ctx, "box", "s1"); err != nil || launched == nil || launched.SessionID != spawnOut.SessionID {
 		t.Fatalf("expected launched session ID s1 to resolve to %s, got %+v, %v", spawnOut.SessionID, launched, err)
 	}
 	if spawnOut.WorkspaceMode != string(proto.WorkspaceModeIsolatedWorktree) || spawnOut.WorkspacePath == "" || spawnOut.AutoCommit {
@@ -302,12 +302,9 @@ func TestSessionTreeHibernateResampleTwoPhaseReconcileAndResume(t *testing.T) {
 	spawnDirect("c-noout")
 	spawnDirect("c-idle")
 
-	s.sessionTreeRT.mu.Lock()
-	s.sessionTreeRT.ensureLocked()
-	s.sessionTreeRT.sessionStarted[sessiontree.NodeKey{MachineID: "box", SessionID: "rt-c-active-screen"}] = now.Add(-45 * time.Minute)
-	s.sessionTreeRT.sessionStarted[sessiontree.NodeKey{MachineID: "box", SessionID: "rt-c-noout"}] = now.Add(-40 * time.Minute)
-	s.sessionTreeRT.sessionStarted[sessiontree.NodeKey{MachineID: "box", SessionID: "rt-c-idle"}] = now.Add(-150 * time.Minute)
-	s.sessionTreeRT.mu.Unlock()
+	s.sessionTree().TestHookSetSessionStarted(sessiontree.NodeKey{MachineID: "box", SessionID: "rt-c-active-screen"}, now.Add(-45*time.Minute))
+	s.sessionTree().TestHookSetSessionStarted(sessiontree.NodeKey{MachineID: "box", SessionID: "rt-c-noout"}, now.Add(-40*time.Minute))
+	s.sessionTree().TestHookSetSessionStarted(sessiontree.NodeKey{MachineID: "box", SessionID: "rt-c-idle"}, now.Add(-150*time.Minute))
 
 	s.fleet.shownMu.Lock()
 	s.fleet.shown = map[string][]proto.Session{

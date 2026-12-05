@@ -24,6 +24,7 @@ import (
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/assistant/sessiontreecomp"
 	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
@@ -1115,7 +1116,7 @@ func (s *Service) deliverRelay(ctx context.Context, machine, to string, msg rela
 // Supervision callers confirm the user item in the destination transcript before completing delivery (#12567).
 func (s *Service) sendRelay(ctx context.Context, machine, to string, msg relayMsg) (superviseRoundReply, bool, error) {
 	if err := s.checkConversationRelayReference(ctx, machine, to, msg); err != nil {
-		if _, denied := errors.AsType[sessionReferenceDenial](err); denied {
+		if _, denied := errors.AsType[sessiontreecomp.ReferenceDenial](err); denied {
 			err = &rpc.Error{Code: codeSessionReferenceDenied, Message: err.Error()}
 		}
 		return superviseRoundReply{}, false, err
@@ -1171,7 +1172,7 @@ func (s *Service) sendRelay(ctx context.Context, machine, to string, msg relayMs
 		}
 		ctx = context.WithValue(ctx, routedWakeKey{}, routedWake{To: to, Card: msg.Card, At: msg.At, Routed: msg.CardRouted})
 		if err := s.checkCardReviewerReference(ctx, s.referenceKey(machine, to), ix); err != nil {
-			if _, denied := errors.AsType[sessionReferenceDenial](err); denied {
+			if _, denied := errors.AsType[sessiontreecomp.ReferenceDenial](err); denied {
 				if questionNeedsMessage(ix) {
 					s.settleRevokedQuestion(ctx, ix, route.held)
 				}
@@ -1183,7 +1184,7 @@ func (s *Service) sendRelay(ctx context.Context, machine, to string, msg relayMs
 	if msg.Tool == superviseTool {
 		signals, _ := decodeDigestSignals(msg.Signals)
 		if err := s.checkRenderedSupervisionReferences(ctx, s.referenceKey(machine, to), signals); err != nil {
-			if _, denied := errors.AsType[sessionReferenceDenial](err); denied {
+			if _, denied := errors.AsType[sessiontreecomp.ReferenceDenial](err); denied {
 				refusal := &rpc.Error{Code: codeSessionReferenceDenied, Message: err.Error()}
 				if errors.Is(err, errDigestQuestionsChanged) {
 					err = errors.Join(errDigestQuestionsChanged, refusal)
@@ -1847,7 +1848,7 @@ func (s *Service) spaceConversationOnMachine(ctx context.Context, machine, id st
 		if !c.Assistant || in != nil && spaceOf(c) != *in {
 			continue
 		}
-		decision := rules.check(s.referenceKey(machine, c.SessionID), action)
+		decision := rules.Check(s.referenceKey(machine, c.SessionID), action)
 		if c.SessionID == id {
 			if err := s.referenceError(ctx, decision); err != nil {
 				return proto.Session{}, err
@@ -1937,7 +1938,7 @@ func (s *Service) toolConversationsList(ctx context.Context, self string, args j
 	var b strings.Builder
 	n := 0
 	for _, c := range list {
-		if !rules.visible(s.referenceKey(cmp.Or(c.MachineID, s.settings(ctx).MachineID), c.SessionID)) {
+		if !rules.Visible(s.referenceKey(cmp.Or(c.MachineID, s.settings(ctx).MachineID), c.SessionID)) {
 			continue
 		}
 		name := conversationName(c, main)
@@ -2020,14 +2021,14 @@ func (s *Service) toolConversationRead(ctx context.Context, self string, args js
 		return "", err
 	}
 	machine, id := s.settings(ctx).MachineID, strings.TrimSpace(a.ID)
-	if rules.inTree {
+	if rules.InTree() {
 		if qualifiedMachine, qualifiedID, ok := parseLeaderRef(id); ok {
 			machine, id = qualifiedMachine, qualifiedID
 		}
 	}
 	key := s.referenceKey(machine, id)
 	var c proto.Session
-	if rules.inTree && !rules.visible(key) && rules.check(key, sessiontree.ReferenceRead) == sessiontree.ReferenceAllowed {
+	if rules.InTree() && !rules.Visible(key) && rules.Check(key, sessiontree.ReferenceRead) == sessiontree.ReferenceAllowed {
 		c, err = s.userQuotedSession(ctx, s.a2aConfig(ctx), machine, id, false)
 	} else {
 		c, err = s.ownSpaceConversationOnMachine(ctx, machine, self, id, sessiontree.ReferenceRead)

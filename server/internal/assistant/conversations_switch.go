@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/assistant/sessiontreecomp"
 	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
@@ -752,7 +753,7 @@ func (s *Service) queuedConversationSwitchAuthorized(ctx context.Context, batch 
 	if err == nil {
 		return true, false
 	}
-	if _, denied := errors.AsType[sessionReferenceDenial](err); denied {
+	if _, denied := errors.AsType[sessiontreecomp.ReferenceDenial](err); denied {
 		item.Outcome, item.Reason = conversationSwitchRefused, err.Error()
 		return false, true
 	}
@@ -1097,14 +1098,14 @@ func (s *Service) toolConversationsSwitch(ctx context.Context, machine, self str
 	if err != nil {
 		return "", err
 	}
-	if status || rules.inTree && a.RestoreBatchID != "" {
+	if status || rules.InTree() && a.RestoreBatchID != "" {
 		batchID := cmp.Or(a.BatchID, a.RestoreBatchID)
 		report, err := s.conversationSwitchStatus(ctx, batchID, &space)
 		if err != nil {
 			return "", err
 		}
 		for _, item := range report.Items {
-			if err := s.referenceError(ctx, rules.check(s.referenceKey(item.Machine, item.ConversationID), sessiontree.ReferenceMessage)); err != nil {
+			if err := s.referenceError(ctx, rules.Check(s.referenceKey(item.Machine, item.ConversationID), sessiontree.ReferenceMessage)); err != nil {
 				return "", err
 			}
 		}

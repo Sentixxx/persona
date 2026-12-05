@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/closeout"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/assistant/sessiontreecomp"
 	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
@@ -474,7 +475,7 @@ func (s *Service) deliverDigest(ctx context.Context, here Settings, to string, l
 	s.remedyGoesTo(to, list) // a failed start is ended by this conversation's turn, no other's (start_remedy.go)
 	for _, g := range list {
 		if err := s.checkSupervisionSignalReference(ctx, recipient, g); err != nil {
-			if _, denied := errors.AsType[sessionReferenceDenial](err); denied {
+			if _, denied := errors.AsType[sessiontreecomp.ReferenceDenial](err); denied {
 				moot = append(moot, g)
 			} else {
 				retry = append(retry, g)
@@ -1551,7 +1552,7 @@ func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web
 			return prompts.SuperviseEntry{}, false
 		}
 		agents = slices.DeleteFunc(agents, func(c proto.Session) bool {
-			return rules.check(s.referenceKey(c.MachineID, c.SessionID), sessiontree.ReferenceRead) != sessiontree.ReferenceAllowed
+			return rules.Check(s.referenceKey(c.MachineID, c.SessionID), sessiontree.ReferenceRead) != sessiontree.ReferenceAllowed
 		})
 	}
 	var last proto.Session

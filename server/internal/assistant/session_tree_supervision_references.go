@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/sessiontreecomp"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessiontree"
 )
@@ -16,16 +17,16 @@ func questionNeedsMessage(ix proto.Interaction) bool {
 }
 
 // The same access needed to return an answer is required to take a question.
-func canAnswerQuestion(supervisor sessionReferenceRules, source sessiontree.NodeKey) sessiontree.ReferenceDecision {
-	return supervisor.check(source, sessiontree.ReferenceMessage)
+func canAnswerQuestion(supervisor sessiontreecomp.ReferenceRules, source sessiontree.NodeKey) sessiontree.ReferenceDecision {
+	return supervisor.Check(source, sessiontree.ReferenceMessage)
 }
 
-func (s *Service) cardReviewerReference(supervisor sessionReferenceRules, ix proto.Interaction) sessiontree.ReferenceDecision {
+func (s *Service) cardReviewerReference(supervisor sessiontreecomp.ReferenceRules, ix proto.Interaction) sessiontree.ReferenceDecision {
 	source := s.referenceKey(ix.MachineID, ix.SessionID)
 	if questionNeedsMessage(ix) {
 		return canAnswerQuestion(supervisor, source)
 	}
-	return supervisor.check(source, sessiontree.ReferenceRead)
+	return supervisor.Check(source, sessiontree.ReferenceRead)
 }
 
 func (s *Service) checkCardReviewerReference(ctx context.Context, reviewer sessiontree.NodeKey, ix proto.Interaction) error {
@@ -56,10 +57,10 @@ func (s *Service) supervisionRecipientKey(ctx context.Context, recipient string)
 	return s.referenceKey(s.conversationMachine(ctx, recipient, ""), recipient)
 }
 
-func (s *Service) reviewWorkerReference(rules sessionReferenceRules, t Todo) sessiontree.ReferenceDecision {
+func (s *Service) reviewWorkerReference(rules sessiontreecomp.ReferenceRules, t Todo) sessiontree.ReferenceDecision {
 	for _, worker := range t.Agents {
 		if worker.active() {
-			if decision := rules.check(s.referenceKey(worker.MachineID, worker.SessionID), sessiontree.ReferenceMessage); decision != sessiontree.ReferenceAllowed {
+			if decision := rules.Check(s.referenceKey(worker.MachineID, worker.SessionID), sessiontree.ReferenceMessage); decision != sessiontree.ReferenceAllowed {
 				return decision
 			}
 		}
@@ -67,19 +68,8 @@ func (s *Service) reviewWorkerReference(rules sessionReferenceRules, t Todo) ses
 	return sessiontree.ReferenceAllowed
 }
 
-func (s *Service) checkReviewWorkers(ctx context.Context, rules sessionReferenceRules, t Todo) error {
+func (s *Service) checkReviewWorkers(ctx context.Context, rules sessiontreecomp.ReferenceRules, t Todo) error {
 	return s.referenceError(ctx, s.reviewWorkerReference(rules, t))
-}
-
-func (s *Service) checkTreeReportParent(ctx context.Context, from, to sessiontree.NodeKey) error {
-	rules, err := s.sessionReferenceRules(ctx, from.MachineID, from.SessionID)
-	if err != nil {
-		return err
-	}
-	if !rules.inTree {
-		return s.referenceError(ctx, sessiontree.ReferenceReportParent)
-	}
-	return s.referenceError(ctx, rules.check(to, sessiontree.ReferenceReport))
 }
 
 // report signals queued before recipient binding cannot establish the report's original parent.
@@ -146,7 +136,7 @@ func (s *Service) checkRenderedSupervisionReferences(ctx context.Context, recipi
 		return nil
 	}
 	rules, err := s.sessionReferenceRules(ctx, recipient.MachineID, recipient.SessionID)
-	if err != nil || !rules.inTree {
+	if err != nil || !rules.InTree() {
 		return err
 	}
 	now := time.Now()
@@ -172,7 +162,7 @@ func (s *Service) checkRenderedSupervisionReferences(ctx context.Context, recipi
 			continue
 		}
 		// Owner escalations are informational. They keep their transcript visibility check.
-		if !found || rules.check(s.referenceKey(card.ix.MachineID, card.ix.SessionID), sessiontree.ReferenceRead) != sessiontree.ReferenceAllowed {
+		if !found || rules.Check(s.referenceKey(card.ix.MachineID, card.ix.SessionID), sessiontree.ReferenceRead) != sessiontree.ReferenceAllowed {
 			return s.referenceError(ctx, sessiontree.ReferenceHidden)
 		}
 	}

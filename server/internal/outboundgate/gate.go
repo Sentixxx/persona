@@ -4,6 +4,8 @@ import (
 	"context"
 
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
 // Gate is the outbound gate as a service holds it: how to read the session tree, and the values the hub holds as
@@ -12,6 +14,22 @@ type Gate struct {
 	lookup       Lookup          // reads the session tree by tree ID; nil: no tree
 	lookupResume Lookup          // fallback for a caller whose runtime ID differs from its tree ID
 	known        func() []string // the hub's secret values at the moment of the check; nil: none
+}
+
+// NewProjectFallbackLookup wraps lookup so a project session ID not found under the caller's
+// runtime machine falls back to the synthetic "assistant" machine where project nodes are rooted.
+// A nil lookup returns nil.
+func NewProjectFallbackLookup(lookup Lookup) Lookup {
+	if lookup == nil {
+		return nil
+	}
+	return func(ctx context.Context, machine, session string) (*proto.SessionTreeNode, error) {
+		n, err := lookup(ctx, machine, session)
+		if err != nil || n != nil || !sessiontree.IsProjectSessionID(session) || machine == "assistant" {
+			return n, err
+		}
+		return lookup(ctx, "assistant", session)
+	}
 }
 
 // NewGate is the gate over lookup (nil: no session tree) that also refuses the values known returns (nil: none).

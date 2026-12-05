@@ -391,9 +391,9 @@ func (s *Service) dispatchRead(ctx context.Context, machine, session string, arg
 		if t.FromMachine != machine || t.FromSession != session {
 			continue
 		}
-		if !rules.visible(s.referenceKey(t.Machine, t.Session)) {
+		if !rules.Visible(s.referenceKey(t.Machine, t.Session)) {
 			if t.Session == id {
-				return "", s.referenceError(ctx, rules.check(s.referenceKey(t.Machine, t.Session), sessiontree.ReferenceMessage))
+				return "", s.referenceError(ctx, rules.Check(s.referenceKey(t.Machine, t.Session), sessiontree.ReferenceMessage))
 			}
 			continue
 		}

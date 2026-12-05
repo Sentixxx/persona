@@ -358,7 +358,7 @@ func (s *Service) a2aDeliver(ctx context.Context, st a2aStore, t *a2aTask, i int
 	if err != nil {
 		return false, err
 	}
-	if rules.check(s.referenceKey(to.Machine, to.Session), sessiontree.ReferenceMessage) != sessiontree.ReferenceAllowed {
+	if rules.Check(s.referenceKey(to.Machine, to.Session), sessiontree.ReferenceMessage) != sessiontree.ReferenceAllowed {
 		e.Delivery = a2aDiscarded
 		if !a2aTerminal(t.State) {
 			t.append(a2aEvent{ID: randomHex(16), Kind: "status", State: a2aCanceled})
@@ -369,9 +369,9 @@ func (s *Service) a2aDeliver(ctx context.Context, st a2aStore, t *a2aTask, i int
 	if err != nil || !ok {
 		return s.a2aExpireDelivery(ctx, st, t, i)
 	}
-	allowSubagent := rules.inTree || t.Launch != nil && t.target() == to
+	allowSubagent := rules.InTree() || t.Launch != nil && t.target() == to
 	resume := e.Kind != "message" && a2aResumeAllowed(sess, allowSubagent)
-	if !resume && (!(a2aTaskSendable(sess, t, to) || rules.inTree && a2aEndpointSendable(sess)) || !a2aIdle(sess)) {
+	if !resume && (!(a2aTaskSendable(sess, t, to) || rules.InTree() && a2aEndpointSendable(sess)) || !a2aIdle(sess)) {
 		return s.a2aExpireDelivery(ctx, st, t, i)
 	}
 	if device, remote := strings.CutPrefix(t.Owner, "device:"); remote && e.Kind == "message" {

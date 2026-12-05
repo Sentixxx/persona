@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/sessiontreecomp"
 	"github.com/nwverse/persona/server/internal/prompts"
 )
 
@@ -311,7 +312,7 @@ func (s *Service) recheckQueuedDigestAtDetailed(ctx context.Context, to string, 
 		target := s.queuedDigestTarget(ctx, here, to, msg, g)
 		recipient := s.referenceKey(digestRecipientMachine(here.MachineID, target, []superviseSignal{g}), target)
 		if err := s.checkSupervisionSignalReference(ctx, recipient, g); err != nil {
-			if _, denied := errors.AsType[sessionReferenceDenial](err); denied {
+			if _, denied := errors.AsType[sessiontreecomp.ReferenceDenial](err); denied {
 				continue
 			}
 			return msg, false, true, false
@@ -385,7 +386,7 @@ func (s *Service) recheckQueuedDigestAtDetailed(ctx context.Context, to string, 
 					target = s.queuedDigestTarget(ctx, here, to, msg, g)
 					recipient = s.referenceKey(digestRecipientMachine(here.MachineID, target, []superviseSignal{g}), target)
 					if err := s.checkSupervisionSignalReference(ctx, recipient, g); err != nil {
-						if _, denied := errors.AsType[sessionReferenceDenial](err); denied {
+						if _, denied := errors.AsType[sessiontreecomp.ReferenceDenial](err); denied {
 							continue
 						}
 						return msg, false, true, false

@@ -5,7 +5,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/outboundgate"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
 // sessionTreeReader is the read of the session tree the outbound gate needs; the shared database has it.
@@ -18,13 +17,7 @@ type sessionTreeReader interface {
 // tree from the shared database and the active outbound secret inventory.
 func (h *Manager) outboundGate() outboundgate.Gate {
 	if st, ok := h.store.(sessionTreeReader); ok && st != nil {
-		lookup := func(ctx context.Context, machine, session string) (*proto.SessionTreeNode, error) {
-			n, err := st.SessionTreeGet(ctx, machine, session)
-			if err != nil || n != nil || !sessiontree.IsProjectSessionID(session) || machine == "assistant" {
-				return n, err
-			}
-			return st.SessionTreeGet(ctx, "assistant", session)
-		}
+		lookup := outboundgate.NewProjectFallbackLookup(st.SessionTreeGet)
 		return outboundgate.NewGate(lookup, h.KnownOutboundSecrets).WithResumeLookup(st.SessionTreeGetByHandle)
 	}
 	return outboundgate.NewGate(nil, h.KnownOutboundSecrets)

@@ -215,14 +215,14 @@ func (s *Service) a2aEndpointAllowed(ctx context.Context, cfg assistantwire.A2AC
 func (s *Service) a2aTaskEndpointAllowed(ctx context.Context, cfg assistantwire.A2AConfig, ref a2aRef, t *a2aTask) bool {
 	allowSubagent := t != nil && t.Launch != nil && t.target() == ref
 	rules, err := s.sessionReferenceRules(ctx, ref.Machine, ref.Session)
-	return err == nil && s.a2aEndpointAllowed(ctx, cfg, ref, allowSubagent || rules.inTree)
+	return err == nil && s.a2aEndpointAllowed(ctx, cfg, ref, allowSubagent || rules.InTree())
 }
 
 // a2aToolAllowed checks which sessions may invoke A2A tools. A tree session
 // keeps the manager's normal A2A machine and privacy scopes.
 func (s *Service) a2aToolAllowed(ctx context.Context, cfg assistantwire.A2AConfig, ref a2aRef) bool {
 	rules, err := s.sessionReferenceRules(ctx, ref.Machine, ref.Session)
-	return err == nil && s.a2aEndpointAllowed(ctx, cfg, ref, rules.inTree || s.isA2ASubagent(ctx, ref))
+	return err == nil && s.a2aEndpointAllowed(ctx, cfg, ref, rules.InTree() || s.isA2ASubagent(ctx, ref))
 }
 
 // a2aDiscoverable reports whether session may appear in peer discovery and accept
@@ -342,11 +342,11 @@ func (s *Service) a2aStart(ctx context.Context, st a2aStore, cfg assistantwire.A
 	if err != nil {
 		return nil, err
 	}
-	if launch != nil && rules.inTree && !rules.isMainRoot {
+	if launch != nil && rules.InTree() && !rules.IsMainRoot() {
 		return nil, s.referenceError(ctx, sessiontree.ReferenceSpawnDescendant)
 	}
 	if launch == nil {
-		if err := s.referenceError(ctx, rules.check(s.referenceKey(to.Machine, to.Session), sessiontree.ReferenceMessage)); err != nil {
+		if err := s.referenceError(ctx, rules.Check(s.referenceKey(to.Machine, to.Session), sessiontree.ReferenceMessage)); err != nil {
 			return nil, err
 		}
 	}
@@ -386,17 +386,17 @@ func (s *Service) a2aStart(ctx context.Context, st a2aStore, cfg assistantwire.A
 	if to == c.Ref {
 		return nil, errA2AInvalid
 	}
-	if !s.a2aEndpointAllowed(ctx, cfg, to, launch != nil || rules.inTree) {
+	if !s.a2aEndpointAllowed(ctx, cfg, to, launch != nil || rules.InTree()) {
 		return nil, errA2AUnavailable
 	}
 	if old, err := decodeA2A(st.A2ARequest(ctx, c.Owner, id)); old != nil || err != nil {
 		return a2aCheckRetry(old, err, to, contextID, text, wake, launch)
 	}
 	if launch == nil {
-		if c.Ref.Session != "" && !s.a2aEndpointAllowed(ctx, cfg, c.Ref, rules.inTree) {
+		if c.Ref.Session != "" && !s.a2aEndpointAllowed(ctx, cfg, c.Ref, rules.InTree()) {
 			return nil, errA2AUnavailable
 		}
-		if _, err := s.a2aSession(ctx, cfg, to, rules.inTree); err != nil {
+		if _, err := s.a2aSession(ctx, cfg, to, rules.InTree()); err != nil {
 			return nil, err
 		}
 	} else if err := s.checkDispatchCapacity(ctx, c.Ref, time.Now()); err != nil {
@@ -520,7 +520,7 @@ func (s *Service) a2aTaskVisible(ctx context.Context, cfg assistantwire.A2AConfi
 		return false
 	}
 	for _, ref := range []a2aRef{t.source(), t.target()} {
-		if ref.Session != "" && !rules.visible(s.referenceKey(ref.Machine, ref.Session)) {
+		if ref.Session != "" && !rules.Visible(s.referenceKey(ref.Machine, ref.Session)) {
 			return false
 		}
 	}

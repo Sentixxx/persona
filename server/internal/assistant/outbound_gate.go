@@ -6,9 +6,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/outboundgate"
-	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
-	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
 // outboundGate is the outbound gate over this service's session tree (read only).
@@ -18,13 +16,7 @@ func (s *Service) outboundGate() outboundgate.Gate {
 		known = ext.KnownOutboundSecrets
 	}
 	tree := s.sessionTreeStore()
-	lookup := func(ctx context.Context, machine, session string) (*proto.SessionTreeNode, error) {
-		n, err := tree.SessionTreeGet(ctx, machine, session)
-		if err != nil || n != nil || !sessiontree.IsProjectSessionID(session) || machine == "assistant" {
-			return n, err
-		}
-		return tree.SessionTreeGet(ctx, "assistant", session)
-	}
+	lookup := outboundgate.NewProjectFallbackLookup(tree.SessionTreeGet)
 	return outboundgate.NewGate(lookup, known).WithResumeLookup(tree.SessionTreeGetByHandle)
 }
 

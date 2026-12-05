@@ -420,10 +420,10 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 	reworkOverPre, _, _ := t.Supervision.reworkBlockedWithLimit(a.ReworkKind, modelLed, reworkCap)
 	mayRaiseDecision := verdict == reviewNeedsUser || verdict == reviewRework && decided && reworkOverPre
 	var escalationReference sessiontree.ReferenceDecision
-	if references.inTree && !isMain && t.Supervision != nil &&
+	if references.InTree() && !isMain && t.Supervision != nil &&
 		(background || s.isLeader(ctx, t.Supervision.Supervisor) || s.sideSupervisor(ctx, s.settings(ctx), t.Supervision.Supervisor)) {
 		mainRecipient := s.supervisionRecipientKey(ctx, s.settings(ctx).Main)
-		escalationReference = references.check(mainRecipient, sessiontree.ReferenceMessage)
+		escalationReference = references.Check(mainRecipient, sessiontree.ReferenceMessage)
 		if mayRaiseDecision && escalationReference != sessiontree.ReferenceAllowed {
 			return "", s.referenceError(ctx, escalationReference)
 		}
@@ -504,7 +504,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 		var ownerResultChanged bool
 		var referenceDecision sessiontree.ReferenceDecision
 		var guard func(Todo) bool
-		if references.inTree || a.FollowUpTodoID != "" || verdict == reviewParked || verdict == reviewAccepted || verdict == reviewCancelled {
+		if references.InTree() || a.FollowUpTodoID != "" || verdict == reviewParked || verdict == reviewAccepted || verdict == reviewCancelled {
 			guard = func(cur Todo) bool {
 				if referenceDecision = s.reviewWorkerReference(references, cur); referenceDecision != sessiontree.ReferenceAllowed {
 					return false

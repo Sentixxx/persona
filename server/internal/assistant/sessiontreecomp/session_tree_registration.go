@@ -1,15 +1,13 @@
-package assistant
+package sessiontreecomp
 
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"maps"
 	"slices"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/projects"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessiontree"
@@ -17,10 +15,10 @@ import (
 
 const sessionTreeBackfillMarker = "project_tree.observed_sessions_sorted"
 
-func (s *Service) backfillSessionTreeOnStartup(ctx context.Context) {
+func (c *Component) backfillSessionTreeOnStartup(ctx context.Context) {
 	for ctx.Err() == nil {
-		if err := s.backfillSessionTree(ctx); err != nil && ctx.Err() == nil {
-			s.logf("assistant: backfill session tree: %v", err)
+		if err := c.backfillSessionTree(ctx); err != nil && ctx.Err() == nil {
+			c.host.Logf("assistant: backfill session tree: %v", err)
 		} else {
 			return
 		}
@@ -34,8 +32,8 @@ func (s *Service) backfillSessionTreeOnStartup(ctx context.Context) {
 	}
 }
 
-func (s *Service) backfillSessionTree(ctx context.Context) error {
-	if st := s.store(); st != nil {
+func (c *Component) backfillSessionTree(ctx context.Context) error {
+	if st := c.host.Store(); st != nil {
 		var done bool
 		if _, err := st.Setting(ctx, sessionTreeBackfillMarker, &done); err != nil || done {
 			return err
@@ -43,7 +41,7 @@ func (s *Service) backfillSessionTree(ctx context.Context) error {
 	}
 	known := make(map[sessiontree.NodeKey]proto.Session)
 	add := func(row proto.Session) {
-		row.MachineID, _ = s.resolvePhysicalMachine(row.MachineID)
+		row.MachineID, _ = c.host.ResolvePhysicalMachine(row.MachineID)
 		if row.SessionID != "" && !row.IsDeleted() {
 			key := sessiontree.NodeKey{MachineID: row.MachineID, SessionID: row.SessionID}
 			old := known[key]
@@ -59,70 +57,36 @@ func (s *Service) backfillSessionTree(ctx context.Context) error {
 			known[key] = row
 		}
 	}
-	if st, ok := s.projectStore().(interface {
-		KnownProjectSessions(context.Context, [2]string, int) ([]proto.Session, error)
-	}); ok {
-		for after := ([2]string{}); ; {
-			page, err := st.KnownProjectSessions(ctx, after, projects.ProjectSortBatch)
-			if err != nil {
-				return err
-			}
-			for _, row := range page {
-				add(row)
-			}
-			if len(page) < projects.ProjectSortBatch {
-				break
-			}
-			last := page[len(page)-1]
-			after = [2]string{last.MachineID, last.SessionID}
-		}
+	projectSessions, err := c.host.KnownProjectSessions(ctx)
+	if err != nil {
+		return err
 	}
-	for after := ""; ; {
-		ids, err := s.projectStore().ProjectSubjectIDs(ctx, "session", after, projects.ProjectSortBatch)
-		if err != nil {
-			return err
-		}
-		for _, id := range ids {
-			var ref [2]string
-			if err := json.Unmarshal([]byte(id), &ref); err != nil {
-				return err
-			}
-			key := sessiontree.NodeKey{MachineID: ref[0], SessionID: ref[1]}
-			if _, found := known[key]; !found {
-				add(proto.Session{MachineID: ref[0], SessionID: ref[1]})
-			}
-		}
-		if len(ids) < projects.ProjectSortBatch {
-			break
-		}
-		after = ids[len(ids)-1]
+	for _, row := range projectSessions {
+		add(row)
 	}
-
-	if st := s.store(); st != nil {
-		var archive map[string]agentArchive
-		if _, err := st.Setting(ctx, agentArchivesKey, &archive); err != nil {
-			return err
-		}
-		for _, record := range archive {
-			add(archiveRow(record))
-		}
+	archived, err := c.host.ArchiveSessions(ctx)
+	if err != nil {
+		return err
 	}
-	for _, machine := range s.fleetMachines() {
-		for _, row := range s.nodeSessions(machine.ID) {
-			row.MachineID = machine.ID
+	for _, row := range archived {
+		add(row)
+	}
+	for _, mid := range c.host.FleetMachineIDs() {
+		for _, row := range c.host.NodeSessions(mid) {
+			row.MachineID = mid
 			add(row)
 		}
 	}
-	for _, row := range s.projectLiveSessions(nil, false) {
+	for _, row := range c.host.ProjectLiveSessions(nil, false) {
 		add(row)
 	}
-	if err := s.registerSessionTreeRows(ctx, slices.Collect(maps.Values(known))); err != nil {
+	if err := c.registerSessionTreeRows(ctx, slices.Collect(maps.Values(known))); err != nil {
 		return err
 	}
 	// Registration only places nodes on their recorded edges. Filing existing
 	// sessions by the ruleset is an explicit owner action (sort-all), which
 	// can be previewed with dry_run first.
-	if st := s.store(); st != nil {
+	if st := c.host.Store(); st != nil {
 		return st.PutSetting(ctx, sessionTreeBackfillMarker, true)
 	}
 	return nil
@@ -132,15 +96,15 @@ func (s *Service) backfillSessionTree(ctx context.Context) error {
 // persisted edges win before this is called. Prefer the direct herdr parent
 // and native subagent provenance, then the fleet's durable A2A, dispatch and
 // task-spawn link, then the projection's flattened parent and the supervisor.
-func sessionRegistrationParents(row proto.Session, link subagentLink, supervisor sessiontree.NodeKey) []sessiontree.NodeKey {
+func sessionRegistrationParents(row proto.Session, parentLink, supervisor sessiontree.NodeKey) []sessiontree.NodeKey {
 	direct := row
 	direct.Hierarchy = nil
 	direct.SetParentAgentID(row.ParentAgentID())
 	direct.SetSubagentProvenance(row.ParentMachineID(), row.A2ATaskID(), row.SubagentOrigin())
 	parents := sessiontree.LiveParentCandidates(direct)
-	if link.ParentSession != "" {
+	if parentLink.SessionID != "" {
 		parents = append(parents, sessiontree.NodeKey{
-			MachineID: cmp.Or(link.ParentMachine, row.MachineID), SessionID: link.ParentSession,
+			MachineID: cmp.Or(parentLink.MachineID, row.MachineID), SessionID: parentLink.SessionID,
 		})
 	}
 	if id := row.AskingParentSessionID(); id != "" {
@@ -160,22 +124,21 @@ func sessionRegistrationParents(row proto.Session, link subagentLink, supervisor
 
 // registerSessionTreeRows registers parents before children. Unknown references
 // stay at Main's Unsorted position until an explicit parent becomes available.
-func (s *Service) registerSessionTreeRows(ctx context.Context, rows []proto.Session) error {
+func (c *Component) registerSessionTreeRows(ctx context.Context, rows []proto.Session) error {
 	if len(rows) == 0 {
 		return nil
 	}
-	if err := s.initializeProjectTree(ctx); err != nil {
+	if err := c.host.InitializeProjectTree(ctx); err != nil {
 		return err
 	}
-	store := s.projectStore()
-	root, err := store.ProjectTreeRoot(ctx)
+	root, err := c.host.ProjectTreeRoot(ctx)
 	if err != nil {
 		return err
 	}
 	inventory := make(map[sessiontree.NodeKey]proto.Session, len(rows))
 	ids := make(map[string][]string)
 	for _, row := range rows {
-		row.MachineID, _ = s.resolvePhysicalMachine(row.MachineID)
+		row.MachineID, _ = c.host.ResolvePhysicalMachine(row.MachineID)
 		key := sessiontree.NodeKey{MachineID: row.MachineID, SessionID: row.SessionID}
 		if !db.ValidFilingNodeKey(key) || row.IsDeleted() || key == root {
 			continue
@@ -184,28 +147,22 @@ func (s *Service) registerSessionTreeRows(ctx context.Context, rows []proto.Sess
 		ids[key.MachineID] = append(ids[key.MachineID], key.SessionID)
 	}
 	for machine, sessions := range ids {
-		for batch := range slices.Chunk(sessions, projects.ProjectSortBatch) {
-			s.ensureSubagentsChecked(ctx, machine, batch)
+		for batch := range slices.Chunk(sessions, projectSortBatch) {
+			c.host.EnsureSubagentsChecked(ctx, machine, batch)
 		}
 	}
-	supervisors, err := s.sessionRegistrationSupervisors(ctx, inventory, root)
+	supervisors, err := c.sessionRegistrationSupervisors(ctx, inventory, root)
 	if err != nil {
 		return err
 	}
-	f := &s.fleet
-	f.subagentsMu.RLock()
-	links := make(map[sessiontree.NodeKey]subagentLink, len(inventory))
-	for key := range inventory {
-		links[key] = f.subagents[[2]string{key.MachineID, key.SessionID}]
-	}
-	f.subagentsMu.RUnlock()
+	links := c.host.SubagentParentLinks(slices.Collect(maps.Keys(inventory)))
 
 	visiting := make(map[sessiontree.NodeKey]bool)
 	resolved := make(map[sessiontree.NodeKey]*proto.SessionTreeNode)
 	changed := false
 	defer func() {
 		if changed {
-			s.broadcastSessionTreeChanged(ctx)
+			c.broadcastSessionTreeChanged(ctx)
 		}
 	}()
 	var register func(sessiontree.NodeKey) (*proto.SessionTreeNode, error)
@@ -216,7 +173,7 @@ func (s *Service) registerSessionTreeRows(ctx context.Context, rows []proto.Sess
 		if node, known := resolved[key]; known {
 			return node, nil
 		}
-		node, err := s.projectSessionNode(ctx, key.MachineID, key.SessionID)
+		node, err := c.host.ProjectSessionNode(ctx, key.MachineID, key.SessionID)
 		if err != nil {
 			return nil, err
 		}
@@ -230,7 +187,7 @@ func (s *Service) registerSessionTreeRows(ctx context.Context, rows []proto.Sess
 		defer delete(visiting, key)
 		parent := root
 		for _, candidate := range sessionRegistrationParents(row, links[key], supervisors[key]) {
-			candidate.MachineID, _ = s.resolvePhysicalMachine(candidate.MachineID)
+			candidate.MachineID, _ = c.host.ResolvePhysicalMachine(candidate.MachineID)
 			if candidate == key {
 				continue
 			}
@@ -244,15 +201,15 @@ func (s *Service) registerSessionTreeRows(ctx context.Context, rows []proto.Sess
 			}
 		}
 		if node == nil || parent != root {
-			wrote, err := store.RegisterObservedSession(ctx, row, parent)
+			wrote, err := c.host.RegisterObservedSession(ctx, row, parent)
 			if errors.Is(err, sessiontree.ErrCycleDetected) || errors.Is(err, sessiontree.ErrMaxDepthExceeded) {
-				wrote, err = store.RegisterObservedSession(ctx, row, root)
+				wrote, err = c.host.RegisterObservedSession(ctx, row, root)
 			}
 			if err != nil {
 				return nil, err
 			}
 			changed = changed || wrote
-			node, err = s.projectSessionNode(ctx, key.MachineID, key.SessionID)
+			node, err = c.host.ProjectSessionNode(ctx, key.MachineID, key.SessionID)
 			if err != nil {
 				return nil, err
 			}
@@ -272,58 +229,20 @@ func (s *Service) registerSessionTreeRows(ctx context.Context, rows []proto.Sess
 	return nil
 }
 
-func (s *Service) sessionRegistrationSupervisors(ctx context.Context, rows map[sessiontree.NodeKey]proto.Session, root sessiontree.NodeKey) (map[sessiontree.NodeKey]sessiontree.NodeKey, error) {
-	workers := make(map[sessiontree.NodeKey]string)
-	if st, ok := s.projectStore().(interface {
-		ProjectWorkerSupervisors(context.Context, []sessiontree.NodeKey) (map[sessiontree.NodeKey]string, error)
-	}); ok {
-		for batch := range slices.Chunk(slices.Collect(maps.Keys(rows)), projects.ProjectSortBatch) {
-			more, err := st.ProjectWorkerSupervisors(ctx, batch)
-			if err != nil {
-				return nil, err
-			}
-			maps.Copy(workers, more)
-		}
-	} else {
-		s.todos.mu.RLock()
-		for _, todo := range s.todos.todos {
-			if todo.Supervision == nil || todo.Supervision.Supervisor == "" {
-				continue
-			}
-			for _, worker := range todo.Agents {
-				key := sessiontree.NodeKey{MachineID: worker.MachineID, SessionID: worker.SessionID}
-				if _, found := rows[key]; found {
-					workers[key] = todo.Supervision.Supervisor
-				}
-			}
-		}
-		s.todos.mu.RUnlock()
+func (c *Component) sessionRegistrationSupervisors(ctx context.Context, rows map[sessiontree.NodeKey]proto.Session, root sessiontree.NodeKey) (map[sessiontree.NodeKey]sessiontree.NodeKey, error) {
+	workers, err := c.host.SessionWorkerSupervisors(ctx, slices.Collect(maps.Keys(rows)))
+	if err != nil {
+		return nil, err
 	}
 	out := make(map[sessiontree.NodeKey]sessiontree.NodeKey, len(workers))
 	if len(workers) == 0 {
 		return out, nil
 	}
-	projectList, err := s.projectStore().ListProjects(ctx)
+	projectManagers, err := c.host.ProjectManagerNodeKeys(ctx)
 	if err != nil {
 		return nil, err
 	}
-	projectManagers := make(map[string]sessiontree.NodeKey)
-	for _, project := range projectList {
-		if project.MasterDirectionID != "" {
-			projectManagers[project.MasterDirectionID.String()] = projects.ProjectNodeKey(project.NodeKey)
-		}
-	}
-
-	directionMachines := make(map[string]string)
-	s.directions.mu.Lock()
-	if s.directionsLocked(ctx) {
-		for id, direction := range s.directions.m {
-			if direction != nil {
-				directionMachines[id] = direction.MachineID
-			}
-		}
-	}
-	s.directions.mu.Unlock()
+	directionMachines := c.host.DirectionMachines(ctx)
 	for key, id := range workers {
 		switch {
 		case id == root.SessionID:

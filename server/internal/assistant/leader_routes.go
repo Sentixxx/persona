@@ -54,16 +54,19 @@ func (s *Service) updateUnsortedLeader(w http.ResponseWriter, r *http.Request, s
 		return
 	}
 	ctx := r.Context()
-	s.sessionTreeRT.lifecycle.Lock()
-	defer s.sessionTreeRT.lifecycle.Unlock()
-	manager, previous, err := s.unsortedLeader(ctx)
-	if err == nil && manager == nil {
-		err = db.ErrProjectNotFound
-	}
-	if err == nil {
-		projects.CarryLegacyLeaderSettings(settings, previous)
-		err = s.saveLeaderSettings(ctx, manager.DirectionID.String(), settings)
-	}
+	var manager *assistantwire.ProjectManager
+	err = s.sessionTree().WithLifecycle(func() error {
+		var previous *assistantwire.LeaderSettings
+		manager, previous, err = s.unsortedLeader(ctx)
+		if err == nil && manager == nil {
+			err = db.ErrProjectNotFound
+		}
+		if err == nil {
+			projects.CarryLegacyLeaderSettings(settings, previous)
+			err = s.saveLeaderSettings(ctx, manager.DirectionID.String(), settings)
+		}
+		return err
+	})
 	if err != nil {
 		s.writeProjectStoreError(w, err)
 		return
@@ -105,8 +108,16 @@ func (s *Service) openUnsortedLeader(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) wakeUnsortedLeader(ctx context.Context) (*assistantwire.ProjectManager, error) {
-	s.sessionTreeRT.lifecycle.Lock()
-	defer s.sessionTreeRT.lifecycle.Unlock()
+	var out *assistantwire.ProjectManager
+	err := s.sessionTree().WithLifecycle(func() error {
+		var err error
+		out, err = s.wakeUnsortedLeaderLocked(ctx)
+		return err
+	})
+	return out, err
+}
+
+func (s *Service) wakeUnsortedLeaderLocked(ctx context.Context) (*assistantwire.ProjectManager, error) {
 	manager, settings, err := s.unsortedLeader(ctx)
 	if err != nil {
 		return nil, err

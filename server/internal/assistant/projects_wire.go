@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/agentevent"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/projects"
+	"github.com/nwverse/persona/server/internal/assistant/sessiontreecomp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -51,25 +52,17 @@ func (h projectsHost) RunningContext() (context.Context, bool) {
 // --- Session tree ---
 
 func (h projectsHost) FallbackTree() projects.FallbackTree {
-	return sessionTreeFallback{b: &h.sessionTree}
+	return sessionTreeFallback{t: h.sessionTree().FallbackTree()}
 }
 
 func (h projectsHost) FallbackSessionTreeNodes() ([]proto.SessionTreeNode, bool) {
-	tree, ok := h.sessionTreeStore().(*sessionTreeBook)
-	if !ok {
-		return nil, false
-	}
-	tree.mu.Lock()
-	defer tree.mu.Unlock()
-	return slices.Collect(maps.Values(tree.nodes)), true
+	return h.sessionTree().FallbackNodes()
 }
 
 func (h projectsHost) SessionTreeStore() projects.SessionTreeStore { return h.sessionTreeStore() }
 
 func (h projectsHost) WithSessionTreeLifecycle(fn func() error) error {
-	h.sessionTreeRT.lifecycle.Lock()
-	defer h.sessionTreeRT.lifecycle.Unlock()
-	return fn()
+	return h.sessionTree().WithLifecycle(fn)
 }
 
 func (h projectsHost) BroadcastSessionTreeChanged(ctx context.Context) {
@@ -764,81 +757,58 @@ func (h projectsHost) RecheckRoutedQuestions(ctx context.Context, now time.Time)
 	h.recheckRoutedQuestions(ctx, now)
 }
 
-// --- FallbackTree adapter over *sessionTreeBook ---
+// --- FallbackTree adapter over sessiontreecomp.FallbackTree ---
 
-type sessionTreeFallback struct{ b *sessionTreeBook }
+type sessionTreeFallback struct{ t sessiontreecomp.FallbackTree }
 
 func (f sessionTreeFallback) WithLock(fn func(tx projects.FallbackTreeTx) error) error {
-	f.b.mu.Lock()
-	defer f.b.mu.Unlock()
-	return fn(sessionTreeFallbackTx{b: f.b})
+	return f.t.WithLock(func(tx sessiontreecomp.FallbackTreeTx) error {
+		return fn(sessionTreeFallbackTx{tx: tx})
+	})
 }
 
-type sessionTreeFallbackTx struct{ b *sessionTreeBook }
+type sessionTreeFallbackTx struct{ tx sessiontreecomp.FallbackTreeTx }
 
 func (x sessionTreeFallbackTx) Nodes() map[sessiontree.NodeKey]proto.SessionTreeNode {
-	return x.b.nodes
+	return x.tx.Nodes()
 }
 
 func (x sessionTreeFallbackTx) SetNodes(nodes map[sessiontree.NodeKey]proto.SessionTreeNode) {
-	x.b.nodes = nodes
+	x.tx.SetNodes(nodes)
 }
 
 func (x sessionTreeFallbackTx) SetProjectRoot(root sessiontree.NodeKey) {
-	x.b.projectRoot = root
+	x.tx.SetProjectRoot(root)
 }
 
-func (x sessionTreeFallbackTx) Ensure() { x.b.ensureLocked() }
+func (x sessionTreeFallbackTx) Ensure() { x.tx.Ensure() }
 
 func (x sessionTreeFallbackTx) RegisterFilingNode(key sessiontree.NodeKey, dormant bool) proto.SessionTreeNode {
-	if n, ok := x.b.nodes[key]; ok {
-		return n
-	}
-	pol := sessiontree.DefaultRootPolicy()
-	pol.AllowWrite = false
-	node, _ := sessiontree.ValidateRoot(proto.SessionTreeRootRequest{
-		MachineID: key.MachineID, SessionID: key.SessionID, Policy: &pol,
-	}, time.Now())
-	node.Hibernated = dormant
-	x.b.nodes[key] = node
-	return node
+	return x.tx.RegisterFilingNode(key, dormant)
 }
 
 func (x sessionTreeFallbackTx) Reparent(key, parent sessiontree.NodeKey) (proto.SessionTreeNode, error) {
-	return x.b.reparentLocked(key, parent)
+	return x.tx.Reparent(key, parent)
 }
 
 func (x sessionTreeFallbackTx) NodeByHandle(machine, handle string) *proto.SessionTreeNode {
-	return x.b.nodeByHandleLocked(machine, handle)
+	return x.tx.NodeByHandle(machine, handle)
 }
 
 func (x sessionTreeFallbackTx) Below(key, parent sessiontree.NodeKey) bool {
-	for key.SessionID != "" {
-		n := x.b.nodes[key]
-		key = sessiontree.NodeKey{MachineID: n.ParentMachineID, SessionID: n.ParentSessionID}
-		if key == parent {
-			return true
-		}
-	}
-	return false
+	return x.tx.Below(key, parent)
 }
 
 func (x sessionTreeFallbackTx) AppendEvent(ev proto.SessionTreeEvent) {
-	x.b.events = append(x.b.events, ev)
+	x.tx.AppendEvent(ev)
 }
 
 func (x sessionTreeFallbackTx) FailPendingLaunches(key sessiontree.NodeKey) {
-	for id, op := range x.b.launches {
-		if op.MachineID.String() == key.MachineID && op.SessionID.String() == key.SessionID &&
-			(op.Phase == assistantwire.SessionTreeLaunchReserved || op.Phase == assistantwire.SessionTreeLaunchDispatched) {
-			op.Phase = assistantwire.SessionTreeLaunchFailed
-			x.b.launches[id] = op
-		}
-	}
+	x.tx.FailPendingLaunches(key)
 }
 
 func (x sessionTreeFallbackTx) NewStaged(nodes map[sessiontree.NodeKey]proto.SessionTreeNode) projects.FallbackTree {
-	return sessionTreeFallback{b: &sessionTreeBook{nodes: nodes}}
+	return sessionTreeFallback{t: x.tx.NewStaged(nodes)}
 }
 
 // --- Thin outward methods on *Service delegating to s.projects() ---

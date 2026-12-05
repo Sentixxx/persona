@@ -23,6 +23,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/projects"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/saved"
+	"github.com/nwverse/persona/server/internal/assistant/sessiontreecomp"
 	"github.com/nwverse/persona/server/internal/assistant/todo/statestore"
 	"github.com/nwverse/persona/server/internal/assistant/turnchanges"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -362,10 +363,9 @@ type Service struct {
 	execPools    execpoolhost.Layer
 	// lastGood: see execChannels.
 	lastGood      lastGoodBook
-	projectsComp  atomic.Pointer[projects.Component] // projects/: project catalog, rules/sorting, manager lifecycle, session routing
-	sessionTree   sessionTreeBook                    // session_tree.go: fallback store when running without Postgres
-	sessionTreeRT sessionTreeRuntimeBook             // session_tree_runtime.go: brief queue, structured events, and runtime tracking
-	contextFilter contextDirFilterBook               // context_dir_filter.go: path-level Assistant context & wakeup filter
+	projectsComp    atomic.Pointer[projects.Component]        // projects/: project catalog, rules/sorting, manager lifecycle, session routing
+	sessionTreeComp atomic.Pointer[sessiontreecomp.Component] // sessiontreecomp/: session tree store, runtime, routes, references, registration, tools
+	contextFilter   contextDirFilterBook                      // context_dir_filter.go: path-level Assistant context & wakeup filter
 	// noBackground: there is no background supervisor whatever the setting says, so the main conversation gets its
 	// own tasks' signals. Only the tests of what the main conversation's own supervision does set it; the hub never does.
 	noBackground bool
@@ -555,6 +555,7 @@ func New(o Options) *Service {
 	bootEpoch := "boot_" + randomHex(8)
 	s.recoveryBootEpoch.Store(&bootEpoch)
 	s.setStore(o.Store)
+	s.sessionTreeComp.Store(sessiontreecomp.New(sessionTreeHost{s}))
 	s.projectsComp.Store(projects.New(projectsHost{s}))
 	s.inbox.lang = func() i18n.Lang { return s.lang(context.Background()) }
 	s.remoteImages = remoteimage.New(remoteimage.Options{CacheDir: o.RemoteImageCache, Logf: o.Logf, DoH: s.remoteImageDoH})
@@ -580,7 +581,6 @@ func New(o Options) *Service {
 	s.executionRoutes()     // execution_routes.go
 	s.executionPoolRoutes() // execpool_layer.go
 	s.entityLinksRoutes()   // entity_links.go
-	s.sessionTreeRoutes()   // session_tree.go
 	s.agentArchiveRoutes()
 	s.spaceCloseRoutes()
 	s.idleArchiveRoutes()
@@ -640,6 +640,7 @@ func New(o Options) *Service {
 	reg.Register(integrationRoutes{s: s})
 	reg.Register(turnchanges.NewModule(s)) // the Changed files card's switch (#23287)
 	reg.Register(projects.NewModule(s.projects()))
+	reg.Register(sessiontreecomp.NewModule(s.sessionTree()))
 	s.resourceRoutes()
 	s.repositoryRoutes()
 	s.repoMirrorRoutes()
@@ -814,7 +815,7 @@ func (s *Service) call(ctx context.Context, device, method string, params, out a
 			}
 			for _, id := range ids[:2] {
 				if id != "" {
-					if err := s.referenceError(ctx, rules.check(s.referenceKey(device, id), action)); err != nil {
+					if err := s.referenceError(ctx, rules.Check(s.referenceKey(device, id), action)); err != nil {
 						return beforeNodeWrite(method, err)
 					}
 				}

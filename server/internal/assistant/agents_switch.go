@@ -17,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/assistant/sessiontreecomp"
 	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
@@ -172,7 +173,7 @@ func (s *Service) switchItems(ctx context.Context, a agentsSwitchArgs, t switchT
 		}
 		list, _ := s.sessions(ctx, m.ID)
 		for _, c := range list {
-			if !rules.visible(s.referenceKey(m.ID, c.SessionID)) {
+			if !rules.Visible(s.referenceKey(m.ID, c.SessionID)) {
 				continue
 			}
 			// The filter takes the running Claude Code agents in terminals; the rest is not what "all of them" means.
@@ -573,9 +574,9 @@ func (s *Service) runQueuedSwitch(ctx context.Context, w queuedSwitch, c proto.S
 		err = s.checkSessionReference(ctx, w.ByMachine, w.By, w.Machine, w.Session, sessiontree.ReferenceMessage)
 	case switchRequesterOwner, switchRequesterSystem:
 	default:
-		err = sessionReferenceDenial{message: i18n.T(s.lang(ctx), "assistant-session_references.switch_requester_unknown")}
+		err = sessiontreecomp.NewReferenceDenial(i18n.T(s.lang(ctx), "assistant-session_references.switch_requester_unknown"))
 	}
-	_, denied := errors.AsType[sessionReferenceDenial](err)
+	_, denied := errors.AsType[sessiontreecomp.ReferenceDenial](err)
 	retryCheck := err != nil && !denied
 	// A queue drain can run during another tool's request. Its authorization belongs to the saved caller.
 	ctx = withToolCaller(ctx, "", "")
