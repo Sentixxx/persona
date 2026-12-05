@@ -104,13 +104,17 @@ func (n *Node) rewindRuntimeAssistant(ctx context.Context, id string, o rewindOp
 	if env := n.assistantEnvForRuntime(h, cwd, id); env != nil {
 		params["env"] = env
 	}
-	if h.agent() == agyAgent {
-		if ch, err := n.agyChannelFor(ctx, st.Launcher); err == nil && ch != nil {
+	cctx, cancel := context.WithTimeout(ctx, rewindTotalLimit)
+	defer cancel()
+	if h.agent() == agyAgent && st.Launcher != "" {
+		ch, err := n.agyChannelFor(cctx, st.Launcher)
+		if err != nil {
+			return nil, err
+		}
+		if ch != nil {
 			params["channel"] = ch
 		}
 	}
-	cctx, cancel := context.WithTimeout(ctx, rewindTotalLimit)
-	defer cancel()
 	var res map[string]any
 	finishAgy := n.runtimes.agyWorkBegin(h, "session.rewind", id)
 	err := h.peer.Call(cctx, "session.rewind", params, &res)
