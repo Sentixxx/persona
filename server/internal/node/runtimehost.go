@@ -873,10 +873,12 @@ func (rh *RuntimeHost) request(ctx context.Context, h *runtimeConn, method strin
 			Args      json.RawMessage `json:"args"`
 			SessionID string          `json:"session_id"`
 			Assistant bool            `json:"assistant"`
+			OpID      string          `json:"op_id"` // the caller's; one is made when it sends none
 		}
 		if err := json.Unmarshal(params, &p); err != nil {
 			return nil, fmt.Errorf("bad mcp.call: %w", err)
 		}
+		p.OpID = mcpOpID(p.OpID)
 		p.Name = compat.MCPToolIdentity(p.Name)
 		if h.isDaemon() && !assistantwire.IsA2ATool(p.Name) {
 			return nil, errUnsupportedForDaemons("non-A2A tools")
@@ -922,7 +924,8 @@ func (rh *RuntimeHost) request(ctx context.Context, h *runtimeConn, method strin
 		if isGuest {
 			mcpSID = n.guestMCPSessionID(p.SessionID)
 		}
-		params := map[string]any{"name": p.Name, "args": p.Args, "session_id": mcpSID, "assistant": assistant, "guest": isGuest}
+		params := map[string]any{"name": p.Name, "args": p.Args, "session_id": mcpSID, "assistant": assistant, "guest": isGuest,
+			"op_id": p.OpID}
 		if p.SessionID != "" && !owned {
 			params["visibility_unattributed"] = true
 		}
@@ -1408,4 +1411,13 @@ func pkgHash(hash string) string {
 		return "none"
 	}
 	return hash
+}
+
+// mcpOpID is the operation id a tool call carries to the hub: the caller's (the Persona MCP server makes one per call,
+// mcpserver), or a new one. It names the one call wherever it is answered, so a retry can be matched to it.
+func mcpOpID(id string) string {
+	if id = strings.TrimSpace(id); id != "" {
+		return id
+	}
+	return newUUID()
 }

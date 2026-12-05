@@ -70,6 +70,7 @@ func installMac(e *env, withNode bool, personad string, nodeBinAny bool, invite 
 			fmt.Fprintln(e.stdout, text("link-service.binary_installed", i18n.Args{"path": bin}))
 		}
 		fmt.Fprintln(e.stdout, text("link-service.smappservice_active", i18n.Args{"label": smAppServiceLinkLabel}))
+		printInvite(e, invite)
 		return nil
 	}
 	var oldPID int
@@ -100,11 +101,12 @@ func installMac(e *env, withNode bool, personad string, nodeBinAny bool, invite 
 	}
 	domain := e.linkLaunchdDomain()
 	_, _ = e.command("launchctl", "bootout", domain+"/"+linkLabel)
+	started := e.now()
 	if out, err := e.bootstrapLaunchd(domain, file); err != nil {
 		return fmt.Errorf("%s", text("link-service.bootstrap_failed", i18n.Args{"detail": orErr(out, err)}))
 	}
 	fmt.Fprintln(e.stdout, text("link-service.installed", i18n.Args{"label": linkLabel, "path": file}))
-	return waitStarted(e, e.now(), oldPID, invite)
+	return waitStarted(e, started, oldPID, invite)
 }
 
 func uninstallMac(e *env) error {

@@ -99,6 +99,7 @@ func (n *Node) worktreeAdd(ctx context.Context, kind, cwd, branch, nameHint stri
 		if err := n.addWorktree(ctx, repo.root, dest, args...); err != nil {
 			return res, refusal("worktree_failed", gitFailure(err), nil)
 		}
+		n.worktreeLocalFiles(ctx, repo.root, dest)
 		return proto.WorktreeAdded{Path: dest, Branch: b, Root: repo.root}, nil
 	}
 	return res, noAgentBranch(ctx)
@@ -188,6 +189,12 @@ func (n *Node) worktreeStatusOn(ctx context.Context, kind, cwd string, rt *runti
 			if p, ok := strings.CutPrefix(line, "worktree "); ok {
 				st.Root = strings.TrimSpace(p)
 				break
+			}
+		}
+		// the ports its start tabs get for dev servers (worktree_ports.go); a runtime's tabs get no such environment
+		if !runtime {
+			if base, ok := worktreePortFor(parseWorktreeList(out), st.Path); ok {
+				st.Port, st.PortRange = base, worktreePortRange(base)
 			}
 		}
 	}

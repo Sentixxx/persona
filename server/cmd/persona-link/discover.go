@@ -71,7 +71,7 @@ func browseCompatibleHubs(ctx context.Context, d time.Duration) ([]foundHub, err
 					Addresses: []string{},
 				}
 				for _, a := range e.Addrs {
-					if !a.IsValid() || (a.Is6() && a.Zone() != "") {
+					if !a.IsValid() || (a.Is6() && (a.Zone() != "" || a.IsLinkLocalUnicast())) {
 						continue // invalid or link-local: only usable with its interface
 					}
 					addr := "https://" + net.JoinHostPort(a.Unmap().String(), strconv.Itoa(port))

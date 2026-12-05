@@ -161,3 +161,47 @@ func TestBrowseCompatibleHubsValidatesPortAndDeduplicatesAddresses(t *testing.T)
 		t.Fatalf("expected non-null JSON addresses array, got %s", raw)
 	}
 }
+
+func TestBrowseCompatibleHubsDropsZonelessIPv6LinkLocal(t *testing.T) {
+	old := runMDNS
+	t.Cleanup(func() { runMDNS = old })
+	runMDNS = func(ctx context.Context, o mdns.Options) error {
+		if o.Browse != hubService {
+			return nil
+		}
+		o.Found(mdns.Entry{
+			Port: 18662,
+			TTL:  time.Minute,
+			TXT:  map[string]string{"hub_id": "h-mixed", "name": "Mixed"},
+			Addrs: []netip.Addr{
+				netip.MustParseAddr("fe80::1"),
+				netip.MustParseAddr("fe80::2%en0"),
+				netip.MustParseAddr("fd00::5"),
+				netip.MustParseAddr("198.51.100.7"),
+			},
+		})
+		o.Found(mdns.Entry{
+			Port: 18662,
+			TTL:  time.Minute,
+			TXT:  map[string]string{"hub_id": "h-only-ll", "name": "OnlyLL"},
+			Addrs: []netip.Addr{
+				netip.MustParseAddr("fe80::abcd"),
+			},
+		})
+		return nil
+	}
+	hubs, err := browseCompatibleHubs(context.Background(), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hubs) != 2 {
+		t.Fatalf("got %d hubs (%+v), want 2", len(hubs), hubs)
+	}
+	wantMixed := []string{"https://[fd00::5]:18662", "https://198.51.100.7:18662"}
+	if hubs[0].HubID != "h-mixed" || !slices.Equal(hubs[0].Addresses, wantMixed) {
+		t.Fatalf("mixed hub = %+v, want addresses %v", hubs[0], wantMixed)
+	}
+	if hubs[1].HubID != "h-only-ll" || len(hubs[1].Addresses) != 0 {
+		t.Fatalf("only-link-local hub = %+v, want empty addresses", hubs[1])
+	}
+}

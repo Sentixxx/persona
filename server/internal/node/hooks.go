@@ -385,7 +385,7 @@ func (n *Node) serveSock(ctx context.Context, c net.Conn) {
 			mcpSID = n.guestMCPSessionID(sid)
 		}
 		params := map[string]any{"name": req.Name, "args": req.Args, "session_id": mcpSID,
-			"assistant": assistant, "guest": guest}
+			"assistant": assistant, "guest": guest, "op_id": mcpOpID(req.OpID)}
 		if req.TreeSessionID != "" {
 			params["tree_session_id"] = req.TreeSessionID
 		}

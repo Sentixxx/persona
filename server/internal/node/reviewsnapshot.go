@@ -89,6 +89,7 @@ func (n *Node) worktreeSnapshot(ctx context.Context, kind, cwd, nameHint string)
 	if res.Skipped, err = copyUntracked(ctx, repo.root, dest); err != nil {
 		return fail(err)
 	}
+	n.worktreeLocalFiles(ctx, repo.root, dest) // last: never in the way of the change itself
 	return res, nil
 }
 

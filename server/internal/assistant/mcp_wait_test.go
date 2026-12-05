@@ -22,6 +22,7 @@ type mcpWaitDevices struct {
 type mcpWaitElicitExtension struct {
 	ExtensionTools
 	answer func(context.Context) (map[string]any, error)
+	call   func(context.Context, string, string, string, json.RawMessage, bool) (proto.ToolResult, bool)
 }
 
 // ConnectorTool: none of its tools is a connector's.
@@ -29,6 +30,17 @@ func (e *mcpWaitElicitExtension) ConnectorTool(string) bool { return false }
 
 func (e *mcpWaitElicitExtension) AnswerComputerElicit(ctx context.Context, _ string, _ json.RawMessage) (map[string]any, error) {
 	return e.answer(ctx)
+}
+
+func (e *mcpWaitElicitExtension) AgentTools(context.Context, bool) ([]proto.Tool, []proto.Tool) {
+	return nil, nil
+}
+
+func (e *mcpWaitElicitExtension) CallTool(ctx context.Context, machine, session, name string, args json.RawMessage, assistant bool) (proto.ToolResult, bool) {
+	if e.call == nil {
+		return proto.ToolResult{}, false
+	}
+	return e.call(ctx, machine, session, name, args, assistant)
 }
 
 func (d *mcpWaitDevices) Notify(event devicewire.NodeEvent) { d.events <- event }
@@ -396,5 +408,33 @@ func TestMCPWaitNestedWaitRestoresPreviousKind(t *testing.T) {
 	plain := ft.s.mcpWaitContext(context.Background(), "mac", "10000000-0000-4000-8000-000000000005", false)
 	if mcpWaitFrom(plain) != nil {
 		t.Fatal("a call without wait_updates must not publish live state")
+	}
+}
+
+func TestMCPCallOpIDDedupEndToEnd(t *testing.T) {
+	ft, _ := newMCPWaitTest(t)
+	runs := 0
+	ft.s.SetExtensions(&mcpWaitElicitExtension{call: func(_ context.Context, _, session, _ string, _ json.RawMessage, _ bool) (proto.ToolResult, bool) {
+		runs++
+		return proto.TextResult(session+":"+strings.Repeat("x", runs), false), true
+	}})
+	toolsOut, handled, err := ft.s.NodeRequest(t.Context(), "mac", assistantwire.NodeMCPTools, json.RawMessage(`{"session_id":"s1"}`))
+	if !handled || err != nil || toolsOut.(map[string]any)["op_id_dedup"] != true {
+		t.Fatalf("mcp.tools op_id_dedup = %v, handled=%v err=%v", toolsOut, handled, err)
+	}
+	call := func(raw string) proto.ToolResult {
+		out, ok, err := ft.s.NodeRequest(t.Context(), "mac", "mcp.call", json.RawMessage(raw))
+		if !ok || err != nil {
+			t.Fatalf("mcp.call %s: ok=%v err=%v", raw, ok, err)
+		}
+		return out.(proto.ToolResult)
+	}
+	r1 := call(`{"session_id":"s1","name":"demo_write","args":{"k":1},"op_id":"op-e2e-1"}`)
+	r2 := call(`{"session_id":"s1","name":"demo_write","args":{"k":1},"op_id":"op-e2e-1"}`)
+	rOther := call(`{"session_id":"s2","name":"demo_write","args":{"k":1},"op_id":"op-e2e-1"}`)
+	call(`{"session_id":"s1","name":"demo_write","args":{"k":1}}`)
+	call(`{"session_id":"s1","name":"demo_write","args":{"k":1}}`)
+	if r1.Content[0].Text != "s1:x" || r2.Content[0].Text != "s1:x" || rOther.Content[0].Text != "s2:xx" || runs != 4 {
+		t.Fatalf("dedup wiring: r1=%+v r2=%+v rOther=%+v runs=%d", r1, r2, rOther, runs)
 	}
 }

@@ -20,10 +20,8 @@ import (
 	installupgrade "github.com/nwverse/persona/server/internal/upgrade"
 )
 
-// The hub's edge (internal/hubedge, docs/operations/hub-restart.md "Blue-green switching: the hub's edge"): `personad hub run` holds the ports and runs the
-// hub as a slot behind them (`personad hub slot`), so an update or a deploy starts the new binary next to the one
-// serving and switches only once it is up. Without the edge (Windows, Docker, PERSONA_HUB_EDGE=0) the hub serves by
-// itself, as before.
+// The edge keeps the public ports while hub slots start, switch and drain.
+// Docker slots register over the shared control socket.
 
 // EnvEdge set to 0 runs the hub without its edge.
 const EnvEdge = "PERSONA_HUB_EDGE"
@@ -82,8 +80,7 @@ func Serve(ctx context.Context, b update.Build) error {
 	for i, a := range addrs {
 		ln, activated, err := listenTCP(a)
 		if err != nil && i > 0 && tlsAddressGone(a, err) {
-			// The TLS address is not this machine's now (DHCP moved it): serve without it, as the hub does by itself
-			// (public.go startPublic); the slot finds no socket for it and turns TLS off.
+			// A moved TLS address can be skipped when another listener is available.
 			logger.Printf("hub edge: %s is not an address of this machine now: no TLS port", a)
 			continue
 		}
@@ -102,18 +99,12 @@ func Serve(ctx context.Context, b update.Build) error {
 	return hubedge.Run(ctx, hubedge.Options{
 		Listeners: lns, Binary: binary, Args: []string{"hub", "slot"},
 		RunDir: edgeRunDir(), Control: ControlPath(), Version: b.Version, Logf: logger.Printf,
-		RestoreUpdate: restoreUpdate,
-		AdmitStart:    func(binary string) error { return admitEdgeStart(update.Dir(), binary, 0) },
-		AdmitSwitch:   func(m hubedge.Msg) error { return admitEdgeSwitch(update.Dir(), m) },
+		RestoreUpdate: func(build int64, cause error) (string, bool, error) {
+			return restoreUpdateIn(update.Dir(), build, cause)
+		},
+		AdmitStart:  func(binary string) (bool, error) { return false, admitEdgeStart(update.Dir(), binary, 0) },
+		AdmitSwitch: func(m hubedge.Msg) error { return admitEdgeSwitch(update.Dir(), m) },
 	})
-}
-
-// restoreUpdate is the edge's way back from an update whose new slot failed (hubedge.Options.RestoreUpdate): the
-// pending marker's binaries go back, the rollback is written down for the old version to record (history, bad build:
-// selfupdate.go recordRolledBack), and the program the hub ran as runs again (Pending.RunPath: persona-hub for a hub
-// that ran as persona-hub; an edge older than Pending.Run goes back to personad, which serves the same hub).
-func restoreUpdate(build int64, cause error) (string, bool, error) {
-	return restoreUpdateIn(update.Dir(), build, cause)
 }
 
 func restoreUpdateIn(dir string, build int64, cause error) (string, bool, error) {
@@ -125,10 +116,7 @@ func restoreUpdateIn(dir string, build int64, cause error) (string, bool, error)
 		if inspectErr != nil || status.Phase() != installupgrade.NoAttempt() {
 			return "", false, errors.Join(installupgrade.ErrInstallState, inspectErr)
 		}
-		if err != nil {
-			return "", false, err
-		}
-		return "", false, nil
+		return "", false, err
 	}
 	if err := store.RollbackPrograms(p.ControlledAttempt, func() error { return update.RestoreAll(p) }); err != nil {
 		log.Printf("hub edge: restore %s: %v", p.Prev, err)
@@ -151,8 +139,7 @@ func restoreUpdateIn(dir string, build int64, cause error) (string, bool, error)
 	return p.RunPath(), true, nil
 }
 
-// RunSlot is `personad hub slot`: the hub as the edge started it. A standby checks itself (its config, the database)
-// and waits; once activated, or started active, it serves on the edge's sockets until the edge releases it.
+// RunSlot verifies a standby before activation and serves until its edge releases it.
 func RunSlot(ctx context.Context, b update.Build) error {
 	claimInherited() // before anything can start a process (listen.go); the edge's pipes stay readable here
 	procs.AtStart()  // the edge's cap, out of the environment before the slot starts anything

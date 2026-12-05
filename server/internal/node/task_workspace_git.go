@@ -404,6 +404,13 @@ func (e *workspaceExecutor) materialize(ctx context.Context, r *taskworkspace.In
 		e.discardUnusedWorktree(ctx, r)
 		return code
 	}
+	// The local files a task needs that Git does not hold (.env), from the main checkout of a computer's own
+	// repository; a mirror has none (worktree_include.go). Never a reason for the workspace to fail.
+	if e.n != nil && r.Input.Local != nil {
+		if src := worktreeMainCheckout(ctx, r.CommonDir); src != "" {
+			e.n.copyLocalFiles(ctx, src, r.Path)
+		}
+	}
 	r.State = "ready"
 	if err = e.save(); err != nil {
 		return "persistence_failed"

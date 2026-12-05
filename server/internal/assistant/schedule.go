@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/mcpdedup"
 	"github.com/nwverse/persona/server/internal/assistant/routinesignal"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -1815,6 +1816,7 @@ func (s *Service) Run(ctx context.Context) {
 	s.reconcileSessionTreeHibernations(recoverCtx)
 	s.recoverHeldTodoWork(recoverCtx)
 	cancel()
+	s.fleet.mcpOps.Start(ctx, mcpdedup.StoreOf(s.store()), s.logf)
 	importCtx, cancelImport := context.WithTimeout(ctx, taskFailTimeout)
 	if err := s.importProjects(importCtx); err != nil {
 		s.logf("assistant: import projects: %v", err)
