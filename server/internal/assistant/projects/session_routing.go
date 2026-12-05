@@ -873,7 +873,9 @@ func (snap *SessionRoutingSnapshot) EscalationsForMaster(dirID string) []string 
 	return snap.escalationsForMaster(dirID)
 }
 
-func (snap *SessionRoutingSnapshot) escalationsForMaster(dirID string) []string {
+// ExplicitEscalationsForMaster returns only explicitly configured escalation targets
+// for a given master direction ID, without falling back to the main conversation.
+func (snap *SessionRoutingSnapshot) ExplicitEscalationsForMaster(dirID string) []string {
 	if dirID == "" {
 		return nil
 	}
@@ -886,7 +888,14 @@ func (snap *SessionRoutingSnapshot) escalationsForMaster(dirID string) []string 
 	if custom := snap.cfg.MasterEscalations[dirID]; len(custom) > 0 {
 		return slices.Clone(custom)
 	}
-	if snap.settings.main != "" {
+	return nil
+}
+
+func (snap *SessionRoutingSnapshot) escalationsForMaster(dirID string) []string {
+	if explicit := snap.ExplicitEscalationsForMaster(dirID); len(explicit) > 0 {
+		return explicit
+	}
+	if dirID != "" && snap.settings.main != "" {
 		return []string{snap.settings.main}
 	}
 	return nil

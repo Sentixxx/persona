@@ -449,8 +449,10 @@ func TestSessionReferenceQuestionRouteWriters(t *testing.T) {
 		"restoreRoute":        {"askLadder", 2},
 		"handNonOwnerCard":    {"checkCardReviewerReference", 2},
 		"transferPendingAsks": {"transferableAskIDs", 3},
-		"askTick":             {"questionRungAccess", 1},
-		"escalateCardWake":    {"questionRungAccess", 1},
+		"askTick":               {"questionRungAccess", 1},
+		"escalateCardWake":      {"questionRungAccess", 1},
+		"tryEscalateTodoToTier": {"nextEscalationTarget", 2},
+		"escalateStandaloneAsk": {"nextEscalationTarget", 3},
 	}
 	files, err := os.ReadDir(".")
 	if err != nil {
@@ -1352,11 +1354,11 @@ func TestSessionReferenceQueuedProjectReportRetiresAfterRefiling(t *testing.T) {
 	if err := pstore.InitializeProjectTree(ctx, "server", "main-chat"); err != nil {
 		t.Fatal(err)
 	}
-	alpha, err := s.createProjectWithManager(ctx, assistantwire.ProjectRecord{ProjectSpec: assistantwire.ProjectSpec{ID: "alpha", Name: "Alpha", Status: "active"}})
+	alpha, err := s.projects().CreateProjectWithManager(ctx, assistantwire.ProjectRecord{ProjectSpec: assistantwire.ProjectSpec{ID: "alpha", Name: "Alpha", Status: "active"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	beta, err := s.createProjectWithManager(ctx, assistantwire.ProjectRecord{ProjectSpec: assistantwire.ProjectSpec{ID: "beta", Name: "Beta", Status: "active"}})
+	beta, err := s.projects().CreateProjectWithManager(ctx, assistantwire.ProjectRecord{ProjectSpec: assistantwire.ProjectSpec{ID: "beta", Name: "Beta", Status: "active"}})
 	if err != nil {
 		t.Fatal(err)
 	}

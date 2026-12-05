@@ -939,6 +939,11 @@ func (s *Service) toolAskEscalate(ctx context.Context, self string, args json.Ra
 	if len(ids) == 0 {
 		return "", fmt.Errorf("task %s has no card waiting that the user has not been told of", t.ID)
 	}
+	if !main {
+		if msg, forwarded, err := s.tryEscalateTodoToTier(ctx, self, t, ids, d, esc); forwarded || err != nil {
+			return msg, err
+		}
+	}
 	rung := s.ringAsks(t.ID, ids, &d, esc)
 	if len(rung) == 0 {
 		return "", fmt.Errorf("task %s has no card waiting any more", t.ID)
@@ -971,6 +976,114 @@ func (s *Service) toolAskEscalate(ctx context.Context, self string, args json.Ra
 		"recommendation. Their answers go to the agents and are kept as the task's decisions; don't ask them the same again.", len(rung), t.ID), nil
 }
 
+func (s *Service) nextEscalationTarget(ctx context.Context, self string, ix proto.Interaction, route askRoute, explicitOnly bool) (string, string) {
+	cfg := s.settings(ctx)
+	if self == "" || s.isMain(ctx, self) {
+		return "", ""
+	}
+	dirID := s.leaderDirectionID(ctx, cfg, self)
+	if dirID == "" {
+		return "", ""
+	}
+	snap := s.newSessionRoutingSnapshot(ctx)
+	var targets []string
+	if explicitOnly {
+		targets = snap.ExplicitEscalationsForMaster(dirID)
+	} else {
+		targets = snap.EscalationsForMaster(dirID)
+	}
+	visited := route.ladder
+	if route.step >= 0 && route.step+1 < len(visited) {
+		visited = visited[:route.step+1]
+	}
+	for _, cand := range targets {
+		cand = strings.TrimSpace(cand)
+		if cand == "" || s.sameSupervisor(cand, self) || s.sameSupervisor(cand, ix.SessionID) {
+			continue
+		}
+		if slices.ContainsFunc(visited, func(r string) bool { return s.sameSupervisor(r, cand) }) {
+			continue
+		}
+		mach := cfg.MachineID
+		if s.isMain(ctx, cand) {
+			mach = cfg.mainRouteMachine()
+		} else {
+			mach = s.conversationMachine(ctx, cand, cfg.MachineID)
+		}
+		mach = s.canonical(cmp.Or(mach, cfg.MachineID))
+		if err := s.checkCardReviewerReference(ctx, s.referenceKey(mach, cand), ix); err != nil {
+			continue
+		}
+		return cand, mach
+	}
+	return "", ""
+}
+
+func (s *Service) tryEscalateTodoToTier(ctx context.Context, self string, t Todo, ids []string, d proto.Delegate, esc escalation) (string, bool, error) {
+	var firstIx proto.Interaction
+	var firstRoute askRoute
+	found := false
+	s.fleet.mu.Lock()
+	for _, id := range ids {
+		if p := s.fleet.interactions[id]; p != nil && !p.claimed && !p.told && p.route != nil && p.route.todo == t.ID {
+			firstIx, firstRoute, found = p.ix, *p.route, true
+			break
+		}
+	}
+	s.fleet.mu.Unlock()
+	if !found {
+		return "", false, nil
+	}
+	nextTo, nextMachine := s.nextEscalationTarget(ctx, self, firstIx, firstRoute, true)
+	if nextTo == "" {
+		return "", false, nil
+	}
+	now := time.Now()
+	type movedCard struct {
+		ix       proto.Interaction
+		oldRoute askRoute
+	}
+	var moved []movedCard
+	s.fleet.mu.Lock()
+	for _, id := range ids {
+		p := s.fleet.interactions[id]
+		if p == nil || p.claimed || p.told || p.route == nil || p.route.todo != t.ID || !now.Before(p.ix.ExpiresAt) {
+			continue
+		}
+		oldRoute := *p.route
+		prefix := p.route.ladder
+		if p.route.step >= 0 && p.route.step+1 <= len(prefix) {
+			prefix = prefix[:p.route.step+1]
+		}
+		nextLadder := append(slices.Clone(prefix), nextTo)
+		p.route.ladder = nextLadder
+		p.route.step = len(nextLadder) - 1
+		p.route.machine = nextMachine
+		p.route.since, p.route.held = now, now
+		p.route.parked, p.route.reminded, p.route.delivered = false, false, false
+		p.ix.Delegate = &d
+		p.ix.PushLevel = esc.level
+		moved = append(moved, movedCard{ix: p.ix, oldRoute: oldRoute})
+	}
+	s.fleet.mu.Unlock()
+	if len(moved) == 0 {
+		return "", false, fmt.Errorf("task %s has no card waiting any more", t.ID)
+	}
+	cards := make([]prompts.SuperviseAsk, 0, len(moved))
+	for _, m := range moved {
+		s.retireRoutedCardWakes(ctx, self, m.ix.ID, m.oldRoute)
+		s.workEvent(m.ix.MachineID, m.ix.SessionID, "ask_escalated_tier", map[string]any{
+			"by": self, "to": nextTo, "todo": t.ID, "card": m.ix.ID, "kind": m.ix.Kind,
+			"reason": d.Reason, "recommend": d.Recommend, "why_owner": esc.whyOwner, "level": esc.level,
+		})
+		cards = append(cards, prompts.SuperviseAsk{ID: m.ix.ID, Kind: m.ix.Kind, Machine: s.machineName(m.ix.MachineID),
+			Session: short(m.ix.SessionID), Text: noticeAsk(m.ix)})
+	}
+	s.signal(superviseSignal{Todo: t.ID, Kind: sigAsk, To: nextTo, Key: "escalate@" + moved[0].ix.ID,
+		Detail: d.Reason, Ask: d.Recommend, Cards: cards})
+	return fmt.Sprintf("Escalated %d card(s) of task %s to %s for review, with your reason and recommendation.", len(moved), t.ID, nextTo), true, nil
+}
+
 func (s *Service) escalateStandaloneAsk(ctx context.Context, self, id string, d proto.Delegate, esc escalation) (string, error) {
 	s.fleet.mu.Lock()
 	p := s.fleet.interactions[id]
@@ -985,6 +1098,80 @@ func (s *Service) escalateStandaloneAsk(ctx context.Context, self, id string, d 
 	}
 	route := *p.route
 	ix := p.ix
+	heldAt := p.route.held
+	s.fleet.mu.Unlock()
+
+	if nextTo, nextMachine := s.nextEscalationTarget(ctx, self, ix, route, false); nextTo != "" {
+		now := time.Now()
+		s.fleet.mu.Lock()
+		p = s.fleet.interactions[id]
+		if p == nil || p.claimed || p.told || p.answerDelivery != "" || p.route == nil || !now.Before(p.ix.ExpiresAt) ||
+			!p.route.held.Equal(heldAt) || !s.sameSupervisor(p.route.at(), self) {
+			s.fleet.mu.Unlock()
+			return "", fmt.Errorf("interaction %s is not a pending card held by you", id)
+		}
+		prefix := p.route.ladder
+		if p.route.step >= 0 && p.route.step+1 <= len(prefix) {
+			prefix = prefix[:p.route.step+1]
+		}
+		nextLadder := append(slices.Clone(prefix), nextTo)
+		p.route.ladder = nextLadder
+		p.route.step = len(nextLadder) - 1
+		p.route.machine = nextMachine
+		p.route.routedAt, p.route.since, p.route.held = now, now, now
+		p.route.delivered = false
+		if !p.route.standaloneUntil.IsZero() && p.route.standaloneUntil.Before(p.ix.ExpiresAt) {
+			if remaining := p.ix.ExpiresAt.Sub(now); remaining > 0 {
+				p.route.standaloneUntil = now.Add(min(askHoldFor, remaining/2))
+			}
+		}
+		p.ix.Delegate = &d
+		p.ix.PushLevel = esc.level
+		updatedIx := p.ix
+		s.fleet.mu.Unlock()
+
+		src := s.inputCardSource(updatedIx, false)
+		data := prompts.RoutedCard{
+			Language:            string(s.lang(ctx)),
+			EscalatedBy:         self,
+			EscalationReason:    d.Reason,
+			EscalationRecommend: d.Recommend,
+			EscalationWhyOwner:  esc.whyOwner,
+		}
+		if src == cardConfirmOutbound {
+			data.Target = s.outboundCardTarget(ctx, updatedIx, s.settings(ctx).Main)
+		}
+		msg := routedCardRelay(updatedIx, src, now, data)
+		if _, err := s.queueRelayDurable(nextTo, msg); err != nil {
+			s.fleet.mu.Lock()
+			if cur := s.fleet.interactions[id]; cur != nil && cur.route != nil && cur.route.held.Equal(now) {
+				restored := route
+				cur.route = &restored
+				cur.ix.Delegate = ix.Delegate
+				cur.ix.PushLevel = ix.PushLevel
+			}
+			s.fleet.mu.Unlock()
+			return "", fmt.Errorf("could not deliver escalated card to %s: %w", nextTo, err)
+		}
+		s.retireRoutedCardWakes(ctx, self, id, route)
+		s.drainAfter(nextMachine, nextTo, 0)
+		s.publish(ctx)
+		s.workEvent(ix.MachineID, ix.SessionID, "ask_escalated_tier", map[string]any{
+			"by": self, "to": nextTo, "card": ix.ID, "kind": ix.Kind,
+			"reason": d.Reason, "recommend": d.Recommend, "why_owner": esc.whyOwner, "level": esc.level,
+		})
+		return fmt.Sprintf("Escalated card %s to %s for review, with your reason and recommendation. Wait for their decision or follow-up.", id, nextTo), nil
+	}
+
+	s.fleet.mu.Lock()
+	p = s.fleet.interactions[id]
+	if p == nil || p.claimed || p.told || p.answerDelivery != "" || p.route == nil || !time.Now().Before(p.ix.ExpiresAt) ||
+		!p.route.held.Equal(heldAt) || !s.sameSupervisor(p.route.at(), self) {
+		s.fleet.mu.Unlock()
+		return "", fmt.Errorf("interaction %s is not a pending card held by you", id)
+	}
+	route = *p.route
+	ix = p.ix
 	ix.Delegating, ix.Delegate, ix.PushLevel = false, &d, esc.level
 	if ix.Resumable {
 		// Save before releasing authority. Restoration must see the same handoff.

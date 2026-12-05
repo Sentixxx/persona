@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/projects"
+	"github.com/nwverse/persona/server/internal/assistant/sessiontreecomp"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessiontree"
 )
@@ -249,7 +251,7 @@ func TestLeaderAssistantEscalateToMainLogsDenial(t *testing.T) {
 
 type pipelineFailReferences struct {
 	memStore
-	sessionTreeStore
+	sessiontreecomp.Store
 }
 
 func (*pipelineFailReferences) SessionTreeReferenceRules(context.Context, sessiontree.NodeKey, ...string) ([]proto.SessionTreeNode, []sessiontree.NodeKey, []sessiontree.NodeKey, error) {
@@ -315,4 +317,142 @@ func TestLeaderAssistantAssignmentsUseStableDirection(t *testing.T) {
 	if err := s.validateSupervisorLead(ctx, "native-leader"); err == nil {
 		t.Fatal("a native alias bypassed the reporting-only supervisor restriction")
 	}
+}
+
+func TestLeaderAssistantStandaloneMultiTierEscalation(t *testing.T) {
+	e := newRouteEnv(t, nil, true)
+	ctx := t.Context()
+	// Configure an explicit project escalation target from lead1 -> conv1 (main).
+	setSettings(t, e.s, func(v *Settings) {
+		v.Main = "conv1"
+		v.Leaders = []string{"lead1"}
+	})
+	if err := e.s.store().PutSetting(ctx, "assistant.session_routing", projects.SessionRoutingConfig{
+		MasterEscalations: map[string][]string{"lead1": {"conv1"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	ix := proto.Interaction{
+		ID:        "work_tier_standalone",
+		MachineID: "mac",
+		SessionID: "worker-1",
+		Kind:      proto.IxQuestion,
+		Questions: []proto.Question{{
+			Question: "Push local core branch to origin/core?",
+			Options:  []proto.QuestionOption{{Label: "Push now"}, {Label: "Hold"}},
+		}},
+		CreatedAt: time.Now(),
+		ExpiresAt: time.Now().Add(time.Hour),
+	}
+	e.f.withQueue(ix)
+	now := time.Now()
+	e.s.fleet.mu.Lock()
+	e.s.ixMapLocked()[ix.ID] = &pending{
+		ix: ix,
+		route: &askRoute{
+			machine:         "server",
+			ladder:          []string{"lead1"},
+			routedAt:        now,
+			since:           now,
+			held:            now,
+			standaloneUntil: ix.ExpiresAt,
+		},
+	}
+	e.s.fleet.mu.Unlock()
+
+	// L1 leader escalates: must be intercepted and routed to L0 main (conv1), NOT pushed to owner yet.
+	res, err := runJSON(t, e.s, "lead1", "ask_escalate", map[string]any{
+		"interaction_id": ix.ID,
+		"reason":         "Need main review before pushing core",
+		"recommend":      "Push now",
+		"why_owner":      "priority",
+	})
+	if err != nil {
+		t.Fatalf("L1 standalone escalate failed: %v", err)
+	}
+	if !strings.Contains(res, "conv1") {
+		t.Fatalf("L1 escalate response should name next tier conv1, got: %s", res)
+	}
+	if got := e.pushesOf(ix.ID); got != 0 {
+		t.Fatalf("L1 standalone escalate pushed directly to owner (%d times), want 0", got)
+	}
+	e.s.fleet.mu.Lock()
+	p := e.s.fleet.interactions[ix.ID]
+	if p == nil || p.told || p.handedToOwner || p.route == nil || p.route.at() != "conv1" {
+		e.s.fleet.mu.Unlock()
+		t.Fatalf("card route after L1 escalate = %+v", p)
+	}
+	e.s.fleet.mu.Unlock()
+
+	msg := e.noticeWith("conv1", ix.ID)
+	for _, want := range []string{"Need main review before pushing core", "Push now", "lead1"} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("main assistant escalation notice missing %q:\n%s", want, msg)
+		}
+	}
+	if evs := workEventsOf(e.s, "ask_escalated_tier"); len(evs) != 1 {
+		t.Fatalf("ask_escalated_tier events = %d, want 1", len(evs))
+	}
+
+	// L0 main escalates: top tier hands off to owner and sends push.
+	res2, err := runJSON(t, e.s, "conv1", "ask_escalate", map[string]any{
+		"interaction_id": ix.ID,
+		"reason":         "Confirmed owner priority decision required",
+		"recommend":      "Push now",
+		"why_owner":      "priority",
+	})
+	if err != nil {
+		t.Fatalf("L0 main standalone escalate failed: %v", err)
+	}
+	if !strings.Contains(res2, "The user is asked now") {
+		t.Fatalf("L0 escalate response = %q", res2)
+	}
+	waitFor(t, "owner push after main escalate", func() bool { return e.pushesOf(ix.ID) == 1 })
+}
+
+func TestLeaderAssistantTodoExplicitEscalationTargetsIntercept(t *testing.T) {
+	e := newRouteEnv(t, nil, true)
+	ctx := t.Context()
+	if err := e.s.store().PutSetting(ctx, "assistant.session_routing", projects.SessionRoutingConfig{
+		MasterEscalations: map[string][]string{"lead1": {"conv1"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	ix := askPermission("ix_todo_tier", "worker-1")
+	e.raise(ix)
+	_ = e.noticeWith("lead1", "interaction_id=ix_todo_tier")
+
+	res, err := runJSON(t, e.s, "lead1", "ask_escalate", map[string]any{
+		"todo_id":   e.todo.ID,
+		"reason":    "Need chief-of-staff review first",
+		"recommend": "Allow",
+	})
+	if err != nil {
+		t.Fatalf("L1 todo escalate failed: %v", err)
+	}
+	if !strings.Contains(res, "conv1") {
+		t.Fatalf("L1 todo escalate response should name conv1, got: %s", res)
+	}
+	if got := e.pushesOf(ix.ID); got != 0 {
+		t.Fatalf("L1 todo escalate with explicit escalation_targets pushed directly to owner (%d times)", got)
+	}
+	e.s.fleet.mu.Lock()
+	p := e.s.fleet.interactions[ix.ID]
+	if p == nil || p.told || p.route == nil || p.route.at() != "conv1" {
+		e.s.fleet.mu.Unlock()
+		t.Fatalf("todo card route after L1 escalate = %+v", p)
+	}
+	e.s.fleet.mu.Unlock()
+
+	_ = e.noticeWith("conv1", "interaction_id=ix_todo_tier")
+	if _, err := runJSON(t, e.s, "conv1", "ask_escalate", map[string]any{
+		"todo_id":   e.todo.ID,
+		"reason":    "Escalating to owner",
+		"recommend": "Allow",
+	}); err != nil {
+		t.Fatalf("L0 main todo escalate failed: %v", err)
+	}
+	waitFor(t, "owner push after main todo escalate", func() bool { return e.pushesOf(ix.ID) == 1 })
 }
