@@ -438,6 +438,53 @@ func (n *Node) classifyAgyCandidate(dir, parent, candidate string) agyCandidateD
 	}
 }
 
+// rawAgyDisagreementLocked returns (herdr, hook) when both sources report different conversations for pane and pane is
+// uniquely listed in n.hostAgents.
+func (n *Node) rawAgyDisagreementLocked(id, pane string) (string, string) {
+	a := n.agents[id]
+	if a.Agent != agyAgent || a.PaneID != pane || id != otherSession(a) {
+		return "", ""
+	}
+	herdr := reportedAgyConversation(a)
+	hook := n.agyReports[pane].conversation
+	if herdr == "" || hook == "" || herdr == hook {
+		return "", ""
+	}
+	matches := 0
+	for _, agents := range n.hostAgents {
+		for _, raw := range agents {
+			if raw.PaneID == pane {
+				if reportedAgyConversation(raw) != herdr {
+					return "", ""
+				}
+				matches++
+			}
+		}
+	}
+	if matches != 1 {
+		return "", ""
+	}
+	return herdr, hook
+}
+
+// resolveAgyDisagreement reconciles a host vs. hook conversation mismatch only when one (or both) is a built-in
+// subagent of the same normal parent conversation. Genuine disagreements between distinct normal conversations stay
+// unresolved ("").
+func (n *Node) resolveAgyDisagreement(herdr, hook string) string {
+	hookDir := n.agyRootFor(hook)
+	if resolveAgySubagentParent(hookDir, hook) == herdr || n.classifyAgyCandidate(hookDir, herdr, hook) == agyCandidateSubagent {
+		return herdr
+	}
+	herdrDir := n.agyRootFor(herdr)
+	if resolveAgySubagentParent(herdrDir, herdr) == hook || n.classifyAgyCandidate(herdrDir, hook, herdr) == agyCandidateSubagent {
+		return hook
+	}
+	if p1 := resolveAgySubagentParent(herdrDir, herdr); p1 != "" && p1 == resolveAgySubagentParent(hookDir, hook) {
+		return p1
+	}
+	return ""
+}
+
 // agyConversation resolves the pane's active parent agy conversation while ignoring
 // built-in subagent conversation IDs reported via inherited HERDR_PANE_ID hooks (#13336).
 func (n *Node) agyConversation(id, pane string) string {
@@ -445,9 +492,40 @@ func (n *Node) agyConversation(id, pane string) string {
 		n.mu.Lock()
 		raw := n.rawAgyConversationLocked(id, pane)
 		if raw == "" {
-			delete(n.agyBound, pane)
+			herdr, hook := n.rawAgyDisagreementLocked(id, pane)
+			if herdr == "" || hook == "" {
+				delete(n.agyBound, pane)
+				n.mu.Unlock()
+				return ""
+			}
 			n.mu.Unlock()
-			return ""
+			resolved := n.resolveAgyDisagreement(herdr, hook)
+			n.mu.Lock()
+			if resolved == "" {
+				delete(n.agyBound, pane)
+				n.mu.Unlock()
+				return ""
+			}
+			herdr2, hook2 := n.rawAgyDisagreementLocked(id, pane)
+			if herdr2 != herdr || hook2 != hook {
+				n.mu.Unlock()
+				continue
+			}
+			if n.agyConversationClaimedElsewhereLocked(pane, resolved) {
+				delete(n.agyBound, pane)
+				n.mu.Unlock()
+				return ""
+			}
+			if n.agyBound == nil {
+				n.agyBound = make(map[string]agyPaneBinding)
+			}
+			n.agyBound[pane] = agyPaneBinding{conversation: resolved, verified: true}
+			if n.agyShown == nil {
+				n.agyShown = make(map[string]agyShown)
+			}
+			n.agyShown[id] = agyShown{conversation: resolved, at: time.Now()}
+			n.mu.Unlock()
+			return resolved
 		}
 		bound := n.agyBound[pane]
 		if bound.conversation != "" && n.agyConversationClaimedElsewhereLocked(pane, bound.conversation) {

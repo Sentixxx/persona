@@ -401,3 +401,100 @@ func TestAgyHookOverTheSocket(t *testing.T) {
 		t.Errorf("node's conversation = %q", got)
 	}
 }
+
+func writeAgyTestTranscript(t *testing.T, root, conv, line string) {
+	t.Helper()
+	p := filepath.Join(root, "brain", conv, ".system_generated", "logs", "transcript.jsonl")
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(line+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAgyHookIgnoresNestedSubagentForBoundPane(t *testing.T) {
+	const (
+		pane          = "herdr-core:t8x"
+		parentID      = "047bca10-f3b4-4c78-a726-afe5a2d7e1c2"
+		leadID        = "54fbae59-3976-4b85-8309-d0ef9f89fe97"
+		interviewerID = "5a91a532-b7fb-4244-9c00-e1c488373957"
+	)
+	row := host.Agent{
+		Agent:  agyAgent,
+		PaneID: pane,
+		AgentSession: &host.AgentSession{
+			Source: agyPresenceSource,
+			Agent:  agyAgent,
+			Kind:   "id",
+			Value:  parentID,
+		},
+	}
+	n := agyNode(t, map[string][]host.Agent{host.HerdrCore: {row}})
+	id := otherSession(row)
+	agyRoot := n.agyDataRoot()
+	writeAgyTestTranscript(t, agyRoot, parentID, `{"step_index":0,"type":"USER_INPUT","source":"USER_EXPLICIT","content":"Start teamwork"}`)
+	writeAgyTestTranscript(t, agyRoot, leadID, `{"step_index":0,"type":"SYSTEM_MESSAGE","source":"SYSTEM","content":"<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-05T18:32:41Z sender=`+parentID+` priority=HIGH content=Lead\n</SYSTEM_MESSAGE>"}`)
+	writeAgyTestTranscript(t, agyRoot, interviewerID, `{"step_index":0,"type":"SYSTEM_MESSAGE","source":"SYSTEM","content":"<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-05T18:33:11Z sender=`+leadID+` priority=HIGH content=Interviewer\n</SYSTEM_MESSAGE>"}`)
+
+	// Parent binds and records its PreInvocation hook.
+	n.hookReport(pane, "PreInvocation", parentID)
+	if got := n.agyConversation(id, pane); got != parentID {
+		t.Fatalf("parent bind = %q, want %q", got, parentID)
+	}
+
+	// Depth-1 and depth-2 subagent hooks inheriting HERDR_PANE_ID must not overwrite parent hook state or unbind the pane.
+	for _, sub := range []string{leadID, interviewerID} {
+		n.hookReport(pane, "PreInvocation", sub)
+		in, _ := json.Marshal(nodeclient.AgyReport{Event: "Stop", Conversation: sub, Settled: true})
+		n.agyHookKind(sockRequest{Kind: nodeclient.AgyHookKind, Pane: pane, Input: in})
+		if got := n.agyReports[pane].conversation; got != parentID {
+			t.Fatalf("subagent %s overwrote hook conversation to %q", sub, got)
+		}
+		if n.agyReports[pane].settled {
+			t.Fatalf("subagent %s Stop falsely marked parent settled", sub)
+		}
+		if got := n.agyConversation(id, pane); got != parentID {
+			t.Fatalf("pane unbound during subagent %s: got %q, want %q", sub, got, parentID)
+		}
+	}
+}
+
+func TestAgyConversationReconcilesSubagentDisagreement(t *testing.T) {
+	const (
+		pane          = "herdr-core:t8x"
+		parentID      = "047bca10-f3b4-4c78-a726-afe5a2d7e1c2"
+		leadID        = "54fbae59-3976-4b85-8309-d0ef9f89fe97"
+		interviewerID = "5a91a532-b7fb-4244-9c00-e1c488373957"
+		otherNormalID = "33333333-3333-4333-8333-333333333333"
+	)
+	row := host.Agent{
+		Agent:  agyAgent,
+		PaneID: pane,
+		AgentSession: &host.AgentSession{
+			Source: agyPresenceSource,
+			Agent:  agyAgent,
+			Kind:   "id",
+			Value:  parentID,
+		},
+	}
+	n := agyNode(t, map[string][]host.Agent{host.HerdrCore: {row}})
+	id := otherSession(row)
+	agyRoot := n.agyDataRoot()
+	writeAgyTestTranscript(t, agyRoot, parentID, `{"step_index":0,"type":"USER_INPUT","source":"USER_EXPLICIT","content":"Start teamwork"}`)
+	writeAgyTestTranscript(t, agyRoot, leadID, `{"step_index":0,"type":"SYSTEM_MESSAGE","source":"SYSTEM","content":"<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-05T18:32:41Z sender=`+parentID+` priority=HIGH content=Lead\n</SYSTEM_MESSAGE>"}`)
+	writeAgyTestTranscript(t, agyRoot, interviewerID, `{"step_index":0,"type":"SYSTEM_MESSAGE","source":"SYSTEM","content":"<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-05T18:33:11Z sender=`+leadID+` priority=HIGH content=Interviewer\n</SYSTEM_MESSAGE>"}`)
+	writeAgyTestTranscript(t, agyRoot, otherNormalID, `{"step_index":0,"type":"USER_INPUT","source":"USER_EXPLICIT","content":"Unrelated normal session"}`)
+
+	// Simulate a stale subagent hook already present in n.agyReports while herdr-core:agy-presence reports the parent.
+	n.agyReports = map[string]agyHookReport{pane: {conversation: interviewerID, event: "PreInvocation"}}
+	if got := n.agyConversation(id, pane); got != parentID {
+		t.Fatalf("subagent disagreement = %q, want %q", got, parentID)
+	}
+
+	// Genuine disagreement between two distinct normal conversations must still unbind.
+	n.agyReports = map[string]agyHookReport{pane: {conversation: otherNormalID, event: "PreInvocation"}}
+	if got := n.agyConversation(id, pane); got != "" {
+		t.Fatalf("distinct normal disagreement = %q, want empty", got)
+	}
+}

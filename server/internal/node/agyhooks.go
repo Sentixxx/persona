@@ -251,8 +251,27 @@ func pathUnder(dir, path string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
 }
 
+// agyPaneOwnerLocked returns the pane's current parent conversation from binding, host report, or prior hook.
+func (n *Node) agyPaneOwnerLocked(pane string) string {
+	if bound := n.agyBound[pane].conversation; bound != "" {
+		return bound
+	}
+	for _, agents := range n.hostAgents {
+		for _, a := range agents {
+			if a.PaneID == pane {
+				if c := reportedAgyConversation(a); c != "" {
+					return c
+				}
+			}
+		}
+	}
+	return n.agyReports[pane].conversation
+}
+
 // agyHookKind handles an agy.hook request: it records which conversation the pane is in. A report without a pane or a
-// conversation id, or whose transcript is outside agy's data directory, is dropped.
+// conversation id, or whose transcript is outside agy's data directory, is dropped. Built-in subagent hooks that inherit
+// the parent pane's environment are ignored (or resolved to their parent on cold start) so they never clobber the
+// parent's pane binding or turn-settlement state.
 func (n *Node) agyHookKind(req sockRequest) map[string]any {
 	var rep nodeclient.AgyReport
 	if len(req.Input) > agyReportBytes || json.Unmarshal(req.Input, &rep) != nil || req.Pane == "" {
@@ -262,6 +281,29 @@ func (n *Node) agyHookKind(req sockRequest) map[string]any {
 	if !ok || identity.TranscriptPath != "" && !pathUnder(n.agyDataRoot(), identity.TranscriptPath) {
 		return map[string]any{"ok": false}
 	}
+	n.mu.Lock()
+	owner := n.agyPaneOwnerLocked(req.Pane)
+	n.mu.Unlock()
+
+	dir := n.agyRootFor(identity.Conversation)
+	if owner != "" && owner != identity.Conversation {
+		switch n.classifyAgyCandidate(dir, owner, identity.Conversation) {
+		case agyCandidateSubagent, agyCandidatePending:
+			return map[string]any{"ok": true}
+		}
+	} else if owner == "" && probeAgyConversation(dir, identity.Conversation) == agyTranscriptSubagent {
+		parent := resolveAgySubagentParent(dir, identity.Conversation)
+		if parent == "" {
+			return map[string]any{"ok": true}
+		}
+		identity.Conversation = parent
+		identity.TranscriptPath = ""
+		identity.Event = "PreInvocation"
+		rep.PromptDigest = ""
+		rep.InvocationSteps = 0
+		rep.Settled = false
+	}
+
 	n.mu.Lock()
 	if n.agyReports == nil {
 		n.agyReports = map[string]agyHookReport{}
