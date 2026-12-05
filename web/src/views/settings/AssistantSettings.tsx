@@ -266,6 +266,8 @@ interface AssistantState extends AgentAutoNamingState, CacheKeepaliveState {
   idle_close_hours?: number;
   memory_extension_standing_bytes?: number;
   memory_dreaming?: boolean;
+  /** "Follow-up messages while replying" (#3278, #23266): false = queue (default), true = send immediately; omitted on older hubs. */
+  interject_background?: boolean;
 }
 
 const MAX_ARCHIVE_DAYS = 3650;
@@ -465,6 +467,27 @@ function AssistantSettingsForManager({ manager, owner, bare }: { manager: string
       setInfo((i) => (i ? { ...i, main_background_folded: !on } : i));
       toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
     } finally { setFoldBusy(false); }
+  };
+
+  const [interjectBusy, setInterjectBusy] = useState(false);
+  const setInterjectBackground = async (on: boolean) => {
+    const before = info?.interject_background;
+    if (interjectBusy || typeof before !== "boolean" || before === on) return;
+    setInterjectBusy(true);
+    setInfo((i) => (i ? { ...i, interject_background: on } : i));
+    try {
+      const r = await scopedApi<AssistantState>("/assistant", { method: "PUT", json: { interject_background: on } });
+      if ((r.manager && r.manager !== manager) || r.interject_background !== on) {
+        throw new Error(t("settings-assistantsettings.follow_up_behavior_unconfirmed"));
+      }
+      setInfo((i) => (i ? { ...i, interject_background: r.interject_background } : i));
+      void Promise.resolve(refreshAssistant()).catch(() => {});
+    } catch (e) {
+      setInfo((i) => (i && typeof before === "boolean" ? { ...i, interject_background: before } : i));
+      toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
+    } finally {
+      setInterjectBusy(false);
+    }
   };
 
   const setRelayReplies = async (on: boolean) => {
@@ -754,6 +777,24 @@ function AssistantSettingsForManager({ manager, owner, bare }: { manager: string
 
         <ContextDirFilterSettings manager={manager} />
         <SessionRoutingSummaryRow manager={manager} />
+      {/* Follow-up messages while replying (#3278, #23266): Queue (false, default) or Send immediately (true); hidden on older hubs. */}
+      {typeof info?.interject_background === "boolean" && (
+        <Group footer={t("settings-assistantsettings.follow_up_behavior_footer")} anchor="follow-up-behavior">
+          <Row label={t("settings-assistantsettings.follow_up_behavior")}>
+            <select
+              aria-label={t("settings-assistantsettings.follow_up_behavior")}
+              value={info.interject_background ? "immediate" : "queue"}
+              disabled={interjectBusy}
+              className={cx(settingsInputClass, "w-full sm:w-auto")}
+              onChange={(e) => void setInterjectBackground(e.target.value === "immediate")}
+            >
+              <option value="queue">{t("settings-assistantsettings.follow_up_behavior_queue")}</option>
+              <option value="immediate">{t("settings-assistantsettings.follow_up_behavior_immediate")}</option>
+            </select>
+          </Row>
+        </Group>
+      )}
+
       </SettingsChapter>
 
       {/* ── L2 · 安全：权限与对外授权 ──────────────────────────────────── */}
