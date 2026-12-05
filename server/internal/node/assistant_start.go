@@ -220,8 +220,10 @@ func (n *Node) spawnAssistantWith(id, cwd, launcher string, resume, spare bool, 
 		// this; a compaction (assistant_compact.go) resumes a process that is not running through here alone.
 		return nil, errGuestAgent
 	}
-	if agent == "codex" || agent == traexAgent {
-		return n.spawnAssistantAppServer(agent, id, cwd, launcher, resume, spare, "", options...)
+	if rt, ok := runnerRuntimes[agent].(codexRunner); ok {
+		// Codex and the TRAE CLI run their app-server through their runtime adapter, hosted in a runner with runner
+		// hosting on (sessionhost_codex.go).
+		return rt.spawn(n, id, cwd, launcher, resume, spare, "", options...)
 	}
 	if id == "" {
 		id = newUUID()
@@ -385,7 +387,7 @@ func (n *Node) spawnClaudeWith(id, cwd, launcher string, resume, spare bool, rou
 	var runner *runnerProcess
 	var cacheProxy assistantCacheProxy
 	var cacheNoProxyUpper, cacheNoProxyLower string
-	if runnerHostingEnabled() && !proto.IsExternalLauncher(launcher) {
+	if runnerHostingEnabled() {
 		runner, cacheProxy, cacheNoProxyUpper, cacheNoProxyLower, err = n.prepareClaudeRunner(startCtx, id, launcher, cwd, settings, configPath, compaction, execution, spare || guest || round.anchor != "")
 		if err != nil {
 			return nil, err
@@ -501,14 +503,7 @@ func (n *Node) spawnClaudeWith(id, cwd, launcher string, resume, spare bool, rou
 		}
 	}()
 	if runner != nil {
-		gp := n.gates()
-		gp.mu.Lock()
-		local := ""
-		if gp.ln != nil {
-			local = gp.ln.Addr().String()
-		}
-		gp.mu.Unlock()
-		gateEnv = runnerGateEnv(gateEnv, runner.endpoints().GateBase, local)
+		gateEnv = runnerGateEnv(gateEnv, runner.endpoints().GateBase, n.gateProxyAddr())
 	}
 	env = identity.Environment(env, gateEnv...)
 	if guest {
@@ -557,9 +552,17 @@ func (n *Node) spawnClaudeWith(id, cwd, launcher string, resume, spare bool, rou
 	instructions := instructionsDigest(cwd)
 	if runner != nil {
 		ctx, cancel := context.WithTimeout(startCtx, 30*time.Second)
-		err = runner.start(ctx, noderunner.CommandSpec(cmd))
+		if proto.IsExternalLauncher(launcher) {
+			// Its own runtime (external:<adapter id>), handed over with its adapter's target (sessionhost_external.go).
+			err = n.startExternalHosted(ctx, runner, id, launcher, cmd)
+		} else {
+			err = runner.start(ctx, noderunner.CommandSpec(cmd))
+		}
 		cancel()
 		if err != nil {
+			if proto.IsExternalLauncher(launcher) {
+				return nil, externalAdapterError(startCtx, err)
+			}
 			return nil, err
 		}
 		stdin, stdout, stderr = runner, runner.stdout, runner.stderr
