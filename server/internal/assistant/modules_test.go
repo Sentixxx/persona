@@ -124,7 +124,7 @@ func TestSwitchedOffBriefingModuleIsAbsent(t *testing.T) {
 		t.Fatal(err)
 	}
 	off := ReadModuleSwitch(ctx, st, t.Logf)
-	if len(off) != 1 || off[0] != "briefing" {
+	if !slices.Equal(off, withOptIn("briefing")) {
 		t.Fatalf("switch read as %v", off)
 	}
 	f := newFakeHub().withMachine()

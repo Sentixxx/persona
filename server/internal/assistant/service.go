@@ -362,7 +362,7 @@ type Service struct {
 	execChannels execChannelBook
 	execPools    execpoolhost.Layer
 	// lastGood: see execChannels.
-	lastGood      lastGoodBook
+	lastGood        lastGoodBook
 	projectsComp    atomic.Pointer[projects.Component]        // projects/: project catalog, rules/sorting, manager lifecycle, session routing
 	sessionTreeComp atomic.Pointer[sessiontreecomp.Component] // sessiontreecomp/: session tree store, runtime, routes, references, registration, tools
 	contextFilter   contextDirFilterBook                      // context_dir_filter.go: path-level Assistant context & wakeup filter
@@ -539,6 +539,7 @@ var _ Handler = (*Service)(nil)
 
 // New makes the assistant; nothing runs until the hub calls it.
 func New(o Options) *Service {
+	o.ModulesOff = modapi.WithImpliedOff(o.ModulesOff)
 	s := &Service{moduleSwitch: moduleswitch.Off(o.ModulesOff...), hub: o.Hub, logf: o.Logf, mux: http.NewServeMux(), epoch: randomHex(8), tasks: newTasksState(), born: time.Now(),
 		devs: o.Devices, trustSrc: o.Trust, agentDirs: o.AgentDirs, herdrSessions: o.HerdrSessions, orcaChats: o.OrcaChats, id: o.ID, build: o.Build, repositoryConfig: o.RepositoryConfig, urgentWake: make(chan struct{}, 1),
 		machineHandoffWake: make(chan struct{}, 1), a2aWake: make(chan struct{}, 1), a2aLogicalWrites: make(chan struct{}, 4),

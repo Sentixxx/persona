@@ -50,3 +50,18 @@ func TestNoBuiltinModuleIsListedAsClientOnly(t *testing.T) {
 		}
 	}
 }
+
+// Every built-in module whose manifest declares "default": "off" is in modapi.OptInModules, and vice versa for
+// compiled-in modules: the manifest and the host's opt-in list (used on core-only builds too) never drift.
+func TestManifestDefaultMatchesOptInModules(t *testing.T) {
+	optIn := modapi.OptInModules()
+	for _, m := range Builtin() {
+		info := m.Info()
+		if !info.Default.Valid() {
+			t.Errorf("module %s has invalid default %q in module.json", info.ID, info.Default)
+		}
+		if info.DefaultOff() != slices.Contains(optIn, info.ID) {
+			t.Errorf("module %s has default %q in module.json, opt-in list membership is %v", info.ID, info.Default, slices.Contains(optIn, info.ID))
+		}
+	}
+}

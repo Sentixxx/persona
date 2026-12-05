@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"time"
 )
 
@@ -27,6 +28,20 @@ const (
 	OriginExtension Origin = "extension"
 )
 
+// Default says whether a module is loaded when the modules setting names it in neither enabled nor disabled.
+// Omitted (empty) means DefaultOn.
+type Default string
+
+const (
+	DefaultOn  Default = "on"
+	DefaultOff Default = "off"
+)
+
+// Valid reports whether d is empty, "on", or "off".
+func (d Default) Valid() bool {
+	return d == "" || d == DefaultOn || d == DefaultOff
+}
+
 // Info is a module's manifest: the fields of schema/module.schema.json with the same names on every platform
 // (#13430, section 4). Each list names what the module adds through one kind of slot; a module adds nothing it does
 // not declare, and the host refuses a contribution that is not declared. Slots the server does not serve yet are
@@ -36,8 +51,9 @@ type Info struct {
 	// ID is the module's id: lower case, words joined by "-" (briefing, voice, screen-share).
 	ID string `json:"id"`
 	// API is the contract version the module was written for (API).
-	API    int    `json:"api"`
-	Origin Origin `json:"origin"`
+	API     int     `json:"api"`
+	Origin  Origin  `json:"origin"`
+	Default Default `json:"default,omitempty"`
 	// Title is a short English label for logs and settings ("Daily briefing"); clients localize by id.
 	Title string `json:"title,omitempty"`
 	// Needs are module ids that must be loaded for this one to load (it may import them); Wants are ones it uses
@@ -64,6 +80,11 @@ type Info struct {
 	ChannelKinds    []string `json:"channel_kinds,omitempty"`    // channel kinds it adds
 	FrameHandlers   []string `json:"frame_handlers,omitempty"`   // hub frame / hello hooks
 	PushCategories  []string `json:"push_categories,omitempty"`  // notification categories
+}
+
+// DefaultOff reports whether the manifest declares the module opt-in ("default": "off").
+func (i Info) DefaultOff() bool {
+	return i.Default == DefaultOff
 }
 
 // Schedule names a Schedules entry the host knows.
@@ -162,10 +183,76 @@ type WaitRules interface {
 // no module of that id, so no manifest announces their flag. The manager announces module.<id> for each of them beside
 // the built-in modules' flags unless the modules setting switches it off, so a client that gates one on the hello
 // (docs/architecture/core-and-modules.md "Hub flags") keeps it on by default and the owner can turn it off from the
-// hub. An id leaves this list in the PR that gives the module a server half with its own feature
-// (internal/modules/all checks that no built-in module is listed).
+// An id leaves this list in the PR that gives the module a server half with its own feature
+// (internal/modules/all checks that no built-in module is listed), and joins it when its server half moves to a module
+// of another id: knowledge-ui, the knowledge pages Android gates, whose history import is knowledge-history (#16266).
 func ClientModules() []string {
-	return []string{"glasses"}
+	return []string{"glasses", "knowledge-ui"}
+}
+
+// FullEditionClientModules are the client-only modules (ClientModules) whose flag Persona Core alone
+// (persona_core_only) does not announce, as it never did while a built-in module announced it: knowledge-ui, whose
+// flag came from the history import module until #16266.
+func FullEditionClientModules() []string {
+	return []string{"knowledge-ui"}
+}
+
+// ImpliedOff are, by module id, the modules the modules setting switches off with it: one whose server half moved to a
+// module of its own id keeps switching that half off, so an owner's disabled list written before the move means what
+// it meant (knowledge-ui and its history import, #16266). Only the host adds to it.
+func ImpliedOff() map[string][]string {
+	return map[string][]string{"knowledge-ui": {"knowledge-history"}}
+}
+
+// WithImpliedOff is off with every module ImpliedOff switches off with one of it added after off's own, each id once.
+func WithImpliedOff(off []string) []string {
+	out := make([]string, 0, len(off))
+	for _, id := range off {
+		if !slices.Contains(out, id) {
+			out = append(out, id)
+		}
+	}
+	implied := ImpliedOff()
+	for _, id := range off {
+		for _, also := range implied[id] {
+			if !slices.Contains(out, also) {
+				out = append(out, also)
+			}
+		}
+	}
+	return out
+}
+
+// OptInModules are the ids of the built-in modules that are off until the owner turns them on: the modules setting
+// loads one only while its enabled list names it (docs/architecture/core-and-modules.md "The switch"). Every other
+// module is on until the setting's disabled list names it. Each id here matches a built-in manifest with
+// "default": "off" (kept in sync by internal/modules/all and scripts/test/test_module_schema.py), and stays listed
+// here so core-only builds still know the opt-in ids. Only the host adds to this list.
+func OptInModules() []string {
+	return []string{"execution-pools"}
+}
+
+// MergeOptIn merges extra opt-in module ids into OptInModules without duplicates.
+func MergeOptIn(extra []string) []string {
+	out := slices.Clone(OptInModules())
+	for _, modID := range extra {
+		if modID != "" && !slices.Contains(out, modID) {
+			out = append(out, modID)
+		}
+	}
+	return out
+}
+
+// OptInModuleIDs are the ids of the opt-in modules: OptInModules plus any module in mods whose manifest declares
+// "default": "off".
+func OptInModuleIDs(mods []Module) []string {
+	var extra []string
+	for _, m := range mods {
+		if info := m.Info(); info.DefaultOff() {
+			extra = append(extra, info.ID)
+		}
+	}
+	return MergeOptIn(extra)
 }
 
 // ExtensionModule is a module an approved installed extension may supply (docs/architecture/core-and-modules.md

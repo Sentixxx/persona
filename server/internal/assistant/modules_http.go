@@ -9,7 +9,6 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/moduleswitch"
 )
 
 func (s *Service) moduleSwitchRoutes() {
@@ -30,7 +29,7 @@ func (s *Service) getModulesHTTP(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, http.StatusInternalServerError, err)
 		return
 	}
-	s.writeModuleSwitchView(w, sw)
+	s.writeModuleSwitchView(w, sw, optInModules(s.modules))
 }
 
 func (s *Service) putModuleHTTP(w http.ResponseWriter, r *http.Request) {
@@ -49,7 +48,8 @@ func (s *Service) putModuleHTTP(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, http.StatusBadRequest, i18n.Err("assistant-profile.module_switch_request"))
 		return
 	}
-	if err := s.validateSwitchModule(in.Module); err != nil {
+	optIn := optInModules(s.modules)
+	if err := s.validateSwitchModule(in.Module, optIn); err != nil {
 		apierr.Write(w, http.StatusBadRequest, i18n.Err("assistant-profile.module_switch_unknown", i18n.Args{"id": in.Module}))
 		return
 	}
@@ -69,10 +69,15 @@ func (s *Service) putModuleHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		before := canonicalModuleSwitch(sw)
 		matches := func(id string) bool { return id == in.Module }
+		sw.Enabled = slices.DeleteFunc(sw.Enabled, matches)
 		sw.Disabled = slices.DeleteFunc(sw.Disabled, matches)
-		if in.State == assistantwire.ModuleSwitchStateDisabled {
+		switch in.State {
+		case assistantwire.ModuleSwitchStateDisabled:
 			sw.Disabled = append(sw.Disabled, in.Module)
-			sw.Enabled = slices.DeleteFunc(sw.Enabled, matches)
+		case assistantwire.ModuleSwitchStateEnabled:
+			if slices.Contains(optIn, in.Module) {
+				sw.Enabled = append(sw.Enabled, in.Module)
+			}
 		}
 		sw = canonicalModuleSwitch(sw)
 		if before.equal(sw) {
@@ -84,17 +89,17 @@ func (s *Service) putModuleHTTP(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, http.StatusInternalServerError, err)
 		return
 	}
-	s.writeModuleSwitchView(w, sw)
+	s.writeModuleSwitchView(w, sw, optIn)
 }
 
-func (s *Service) writeModuleSwitchView(w http.ResponseWriter, sw ModuleSwitch) {
+func (s *Service) writeModuleSwitchView(w http.ResponseWriter, sw ModuleSwitch, optIn []string) {
 	loaded := []string{}
 	for _, mod := range s.modules.Modules() {
 		loaded = append(loaded, mod.ID)
 	}
 	slices.Sort(loaded)
 	apierr.WriteJSON(w, assistantwire.ModuleSwitchView{
-		Enabled: append([]string{}, sw.Enabled...), Disabled: sw.Disabled, OptIn: []string{}, Loaded: loaded,
-		RestartRequired: !slices.Equal(moduleswitch.Off(sw.Disabled...).IDs(), moduleswitch.Off(s.modulesOff...).IDs()),
+		Enabled: append([]string{}, sw.Enabled...), Disabled: sw.Disabled, OptIn: optIn, Loaded: loaded,
+		RestartRequired: !s.modules.MatchesSwitch(sw.off(optIn)),
 	})
 }

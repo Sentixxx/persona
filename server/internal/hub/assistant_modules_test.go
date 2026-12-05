@@ -12,9 +12,11 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant"
+	"github.com/nwverse/persona/server/internal/assistant/kernel"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/db/dbtest"
+	"github.com/nwverse/persona/server/internal/modapi"
 )
 
 func TestAssistantModulesOverBus(t *testing.T) {
@@ -77,27 +79,34 @@ func TestAssistantModulesOverBus(t *testing.T) {
 		}
 		return v
 	}
-	const enable = `{"module":"glasses","state":"enabled"}`
+	const enable = `{"module":"execution-pools","state":"enabled"}`
 	request(http.MethodPut, "", enable, http.StatusBadRequest)
 	if got := request(http.MethodGet, "", "", http.StatusOK); len(got.Disabled) != 0 || len(got.Enabled) != 0 {
 		t.Fatalf("default manager switch = %+v", got)
 	}
-	if got := request(http.MethodPut, manager, enable, http.StatusOK); !got.RestartRequired || len(got.Disabled) != 0 {
-		t.Fatalf("selected manager switch = %+v", got)
+	compiled := slices.ContainsFunc(kernel.Builtin(), func(m modapi.Module) bool { return m.Info().ID == "execution-pools" })
+	if got := request(http.MethodPut, manager, enable, http.StatusOK); got.RestartRequired != compiled ||
+		!slices.Equal(got.Disabled, []string{"glasses"}) || !slices.Equal(got.Enabled, []string{"execution-pools"}) {
+		t.Fatalf("selected manager switch = %+v (compiled=%v)", got, compiled)
 	}
-	if got := request(http.MethodGet, manager, "", http.StatusOK); !got.RestartRequired || len(got.Disabled) != 0 {
-		t.Fatalf("selected manager read = %+v", got)
+	if got := request(http.MethodGet, manager, "", http.StatusOK); got.RestartRequired != compiled ||
+		!slices.Equal(got.Enabled, []string{"execution-pools"}) || slices.Contains(got.Loaded, "execution-pools") {
+		t.Fatalf("selected manager read = %+v (compiled=%v)", got, compiled)
 	}
-	if got := request(http.MethodPut, manager, `{"module":"glasses","state":"disabled"}`, http.StatusOK); got.RestartRequired ||
-		!slices.Equal(got.Disabled, []string{"glasses"}) {
-		t.Fatalf("selected manager reverted its switch = %+v", got)
+	if got := request(http.MethodPut, manager, `{"module":"execution-pools","state":"disabled"}`, http.StatusOK); got.RestartRequired ||
+		!slices.Equal(got.Disabled, []string{"execution-pools", "glasses"}) || len(got.Enabled) != 0 {
+		t.Fatalf("selected manager disabled opt-in module = %+v", got)
 	}
-	if got := request(http.MethodGet, assistantwire.AssistantID, "", http.StatusOK); len(got.Disabled) != 0 {
+	if got := request(http.MethodPut, manager, enable, http.StatusOK); got.RestartRequired != compiled ||
+		!slices.Equal(got.Disabled, []string{"glasses"}) || !slices.Equal(got.Enabled, []string{"execution-pools"}) {
+		t.Fatalf("selected manager re-enabled opt-in module = %+v (compiled=%v)", got, compiled)
+	}
+	if got := request(http.MethodGet, assistantwire.AssistantID, "", http.StatusOK); len(got.Enabled) != 0 {
 		t.Fatalf("write reached the built-in manager: %+v", got)
 	}
 	var saved assistant.ModuleSwitch
 	if found, err := store.Setting(ctx, "modules", &saved); err != nil || !found ||
-		!slices.Equal(saved.Disabled, []string{"glasses"}) {
+		!slices.Equal(saved.Disabled, []string{"glasses"}) || !slices.Equal(saved.Enabled, []string{"execution-pools"}) {
 		t.Fatalf("database switch = %+v, found %v, err %v", saved, found, err)
 	}
 }

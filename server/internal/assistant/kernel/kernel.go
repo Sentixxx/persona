@@ -6,11 +6,15 @@ package kernel
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/modapi"
 )
@@ -72,6 +76,7 @@ func served(info modapi.Info) error {
 // Kernel is the loaded modules and what they added.
 type Kernel struct {
 	loaded     []modapi.Info
+	optIn      []string          // ids of valid built-in modules handed to NewWithOptions with "default": "off"
 	skipped    map[string]string // id → why it is not loaded
 	settings   map[string]modapi.Setting
 	facts      *modapi.ScheduleFacts
@@ -138,10 +143,16 @@ func NewWithOptions(mods []modapi.Module, o LoadOptions) *Kernel {
 			why = fmt.Sprintf("written for module API %d, this host serves %d", info.API, modapi.API)
 		case info.Origin != modapi.OriginBuiltin:
 			why = fmt.Sprintf("origin %q: only built-in modules load here", info.Origin)
-		case off != nil && off(info.ID):
-			why = "switched off"
+		case !info.Default.Valid():
+			why = fmt.Sprintf("default %q: must be %q or %q", info.Default, modapi.DefaultOn, modapi.DefaultOff)
 		}
 		seen[info.ID] = true
+		if why == "" && info.DefaultOff() {
+			k.optIn = append(k.optIn, info.ID)
+		}
+		if why == "" && off != nil && off(info.ID) {
+			why = "switched off"
+		}
 		if why == "" {
 			if err := served(info); err != nil {
 				why = err.Error()
@@ -258,6 +269,124 @@ func (k *Kernel) Modules() []modapi.Info {
 		return nil
 	}
 	return slices.Clone(k.loaded)
+}
+
+// MatchesSwitch compares the desired switch with the loaded set for this build.
+func (k *Kernel) MatchesSwitch(off []string) bool {
+	for _, m := range k.loaded {
+		if slices.Contains(off, m.ID) {
+			return false
+		}
+	}
+	for id := range k.skipped {
+		if !slices.Contains(off, id) {
+			return false
+		}
+	}
+	return true
+}
+
+// OptIn are the ids of the valid built-in modules handed to NewWithOptions whose manifest declares "default": "off",
+// in input order.
+func (k *Kernel) OptIn() []string {
+	if k == nil {
+		return nil
+	}
+	return slices.Clone(k.optIn)
+}
+
+// SwitchStore reads and writes the manager's persisted settings row for the module switch.
+type SwitchStore interface {
+	Setting(ctx context.Context, key string, out any) (bool, error)
+	PutSetting(ctx context.Context, key string, val any) error
+}
+
+// CanonicalSwitch sorts Disabled and Enabled lists and preserves non-nil Disabled / nil-when-empty Enabled.
+func CanonicalSwitch(disabled, enabled []string) ([]string, []string) {
+	d := slices.Clone(disabled)
+	if d == nil {
+		d = []string{}
+	}
+	slices.Sort(d)
+	e := slices.Clone(enabled)
+	slices.Sort(e)
+	if len(e) == 0 {
+		e = nil
+	}
+	return d, e
+}
+
+// SwitchOff expands disabled with modapi.ImpliedOff and appends any opt-in module id not present in enabled.
+func SwitchOff(disabled, enabled, optIn []string) []string {
+	off := modapi.WithImpliedOff(disabled)
+	for _, modID := range optIn {
+		if !slices.Contains(enabled, modID) && !slices.Contains(off, modID) {
+			off = append(off, modID)
+		}
+	}
+	return off
+}
+
+// ValidateSwitch checks disabled/enabled module lists against optIn and known module ids.
+func ValidateSwitch(disabled, enabled, optIn []string, known func(string) bool, unknownErr func(string) error) error {
+	seen := map[string]bool{}
+	for _, modID := range disabled {
+		if !known(modID) && !slices.Contains(optIn, modID) {
+			return unknownErr(modID)
+		}
+		if seen[modID] {
+			return errors.New("duplicate module " + strconv.Quote(modID))
+		}
+		seen[modID] = true
+	}
+	for _, modID := range enabled {
+		if !slices.Contains(optIn, modID) {
+			return errors.New("module " + strconv.Quote(modID) + " is not opt-in; opt-in modules: " + strings.Join(optIn, ", "))
+		}
+		if seen[modID] {
+			return errors.New("module " + strconv.Quote(modID) + " is both disabled and enabled, or enabled twice")
+		}
+		seen[modID] = true
+	}
+	return nil
+}
+
+// ReadSwitch reads the modules settings row and returns the effective off list against mods, keeping
+// poolsModuleID on once if poolsKey already holds saved pools and the switch names it in neither list.
+func ReadSwitch(ctx context.Context, st SwitchStore, mods []modapi.Module, modulesKey, poolsKey, poolsModuleID string, logf func(format string, args ...any)) []string {
+	optIn := modapi.OptInModuleIDs(mods)
+	if st == nil {
+		return SwitchOff(nil, nil, optIn)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	var sw struct {
+		Disabled []string `json:"disabled"`
+		Enabled  []string `json:"enabled,omitempty"`
+	}
+	if _, err := st.Setting(ctx, modulesKey, &sw); err != nil {
+		if logf != nil {
+			logf("modules: reading the %s setting: %v; loading every built-in module but the opt-in ones", modulesKey, err)
+		}
+		return SwitchOff(nil, nil, optIn)
+	}
+	if poolsModuleID != "" && !slices.Contains(sw.Enabled, poolsModuleID) && !slices.Contains(sw.Disabled, poolsModuleID) {
+		var pools []json.RawMessage
+		found, err := st.Setting(ctx, poolsKey, &pools)
+		if err != nil {
+			if logf != nil {
+				logf("modules: reading %s: %v; keeping %s on for this start", poolsKey, err, poolsModuleID)
+			}
+			sw.Enabled = append(slices.Clone(sw.Enabled), poolsModuleID)
+		} else if found && len(pools) > 0 {
+			sw.Enabled = append(slices.Clone(sw.Enabled), poolsModuleID)
+			sw.Disabled, sw.Enabled = CanonicalSwitch(sw.Disabled, sw.Enabled)
+			if err := st.PutSetting(ctx, modulesKey, sw); err != nil && logf != nil {
+				logf("modules: keeping %s on for the saved pools: %v", poolsModuleID, err)
+			}
+		}
+	}
+	return SwitchOff(sw.Disabled, sw.Enabled, optIn)
 }
 
 // Skipped is why module id, compiled in, is not loaded ("" when it is loaded or not compiled in).

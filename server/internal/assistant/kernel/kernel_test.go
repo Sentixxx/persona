@@ -262,7 +262,7 @@ func TestTwoModulesCannotShareASlot(t *testing.T) {
 
 func TestNilKernelHasNothing(t *testing.T) {
 	var k *Kernel
-	if k.Loaded("a") || k.Modules() != nil || k.Skipped("a") != "" {
+	if k.Loaded("a") || k.Modules() != nil || k.OptIn() != nil || k.Skipped("a") != "" {
 		t.Fatal("a nil kernel answered")
 	}
 	if _, ok := k.Setting("x"); ok {
@@ -375,5 +375,117 @@ func TestAddMCPToolRefusalsKeepTheirText(t *testing.T) {
 	}
 	if tools := k.MCPTools(); len(tools) != 1 || tools[0].Name != "declared" {
 		t.Fatalf("tools = %+v, want the one accepted tool", tools)
+	}
+}
+
+func TestManifestDefaultValidationAndOptIn(t *testing.T) {
+	omitted := plainModule("def-omitted")
+	on := plainModule("def-on")
+	on.info.Default = modapi.DefaultOn
+	off := plainModule("def-off")
+	off.info.Default = modapi.DefaultOff
+	invalid := plainModule("def-invalid")
+	invalid.info.Default = modapi.Default("sometimes")
+
+	mods := []modapi.Module{omitted, on, off, invalid}
+
+	// New (Off == nil) loads every valid module regardless of default, and rejects invalid default values.
+	k := New(mods, nil, t.Logf)
+	for _, id := range []string{"def-omitted", "def-on", "def-off"} {
+		if !k.Loaded(id) {
+			t.Errorf("%s not loaded: %q", id, k.Skipped(id))
+		}
+	}
+	if k.Loaded("def-invalid") || !strings.Contains(k.Skipped("def-invalid"), `default "sometimes"`) {
+		t.Fatalf("invalid default: loaded=%v skipped=%q", k.Loaded("def-invalid"), k.Skipped("def-invalid"))
+	}
+	if !slices.Equal(k.OptIn(), []string{"def-off"}) {
+		t.Fatalf("OptIn() = %v, want [def-off]", k.OptIn())
+	}
+
+	// Off switches off a "default": "off" module, and OptIn still reports it so the switch can turn it back on.
+	kOff := New(mods, func(id string) bool { return id == "def-off" }, t.Logf)
+	if !kOff.Loaded("def-omitted") || !kOff.Loaded("def-on") {
+		t.Fatalf("default-on modules not loaded: omitted=%v on=%v", kOff.Loaded("def-omitted"), kOff.Loaded("def-on"))
+	}
+	if kOff.Loaded("def-off") || kOff.Skipped("def-off") != "switched off" {
+		t.Fatalf("def-off switched off: loaded=%v skipped=%q", kOff.Loaded("def-off"), kOff.Skipped("def-off"))
+	}
+	if !slices.Equal(kOff.OptIn(), []string{"def-off"}) {
+		t.Fatalf("kOff.OptIn() = %v, want [def-off]", kOff.OptIn())
+	}
+	if !kOff.MatchesSwitch([]string{"def-off", "def-invalid"}) || kOff.MatchesSwitch(nil) {
+		t.Fatalf("MatchesSwitch failed on kOff")
+	}
+	if !k.MatchesSwitch([]string{"def-invalid"}) || k.MatchesSwitch(nil) {
+		t.Fatalf("MatchesSwitch failed on k")
+	}
+}
+
+type fakeSwitchStore struct {
+	rows map[string][]byte
+	fail string
+}
+
+func (s *fakeSwitchStore) Setting(_ context.Context, key string, out any) (bool, error) {
+	if s.fail == key {
+		return false, errors.New("database hiccup")
+	}
+	raw, ok := s.rows[key]
+	if !ok {
+		return false, nil
+	}
+	return true, json.Unmarshal(raw, out)
+}
+
+func (s *fakeSwitchStore) PutSetting(_ context.Context, key string, val any) error {
+	raw, err := json.Marshal(val)
+	if err != nil {
+		return err
+	}
+	if s.rows == nil {
+		s.rows = map[string][]byte{}
+	}
+	s.rows[key] = raw
+	return nil
+}
+
+func TestReadSwitchAndSavedPoolsKeepExecutionPoolsOn(t *testing.T) {
+	ctx := context.Background()
+	st := &fakeSwitchStore{}
+	_ = st.PutSetting(ctx, "modules", map[string]any{"disabled": []string{"briefing"}})
+	_ = st.PutSetting(ctx, "execution.pools", []map[string]any{{"id": "dev"}})
+	got := ReadSwitch(ctx, st, nil, "modules", "execution.pools", "execution-pools", t.Logf)
+	if !slices.Equal(got, []string{"briefing"}) {
+		t.Fatalf("saved pools switched off %v, want [briefing]", got)
+	}
+	var sw struct {
+		Disabled []string `json:"disabled"`
+		Enabled  []string `json:"enabled"`
+	}
+	if found, err := st.Setting(ctx, "modules", &sw); err != nil || !found ||
+		!slices.Equal(sw.Enabled, []string{"execution-pools"}) || !slices.Equal(sw.Disabled, []string{"briefing"}) {
+		t.Fatalf("stored switch = %+v (found=%v err=%v)", sw, found, err)
+	}
+	_ = st.PutSetting(ctx, "execution.pools", []map[string]any{})
+	if got := ReadSwitch(ctx, st, nil, "modules", "execution.pools", "execution-pools", t.Logf); !slices.Equal(got, []string{"briefing"}) {
+		t.Fatalf("after deleting pools switched off %v, want [briefing]", got)
+	}
+
+	// Unreadable pools row keeps execution-pools on for this start without writing modules.
+	unread := &fakeSwitchStore{fail: "execution.pools"}
+	if got := ReadSwitch(ctx, unread, nil, "modules", "execution.pools", "execution-pools", t.Logf); len(got) != 0 {
+		t.Fatalf("unreadable pools row switched off %v, want none", got)
+	}
+	if _, ok := unread.rows["modules"]; ok {
+		t.Fatal("unreadable pools row wrote modules setting")
+	}
+
+	// Owner's disabled list still wins over saved pools.
+	off := &fakeSwitchStore{}
+	_ = off.PutSetting(ctx, "modules", map[string]any{"disabled": []string{"execution-pools"}})
+	_ = off.PutSetting(ctx, "execution.pools", []map[string]any{{"id": "dev"}})
+	if got := ReadSwitch(ctx, off, nil, "modules", "execution.pools", "execution-pools", t.Logf); !slices.Equal(got, []string{"execution-pools"}) {
+		t.Fatalf("disabled pools with saved pools switched off %v, want [execution-pools]", got)
 	}
 }

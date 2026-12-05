@@ -30,6 +30,8 @@ INVALID = {
     "empty name": {"id": "briefing", "api": 1, "origin": "builtin", "mcp_tools": [""]},
     "bad need": {"id": "briefing", "api": 1, "origin": "builtin", "needs": ["Voice"]},
     "feature without module prefix": {"id": "briefing", "api": 1, "origin": "builtin", "feature": "briefing"},
+    "invalid default": {"id": "briefing", "api": 1, "origin": "builtin", "default": "sometimes"},
+    "boolean default": {"id": "briefing", "api": 1, "origin": "builtin", "default": False},
 }
 
 
@@ -65,6 +67,23 @@ class ModuleSchemaTest(unittest.TestCase):
         tags = set(re.findall(r'json:"([a-z0-9_]+)', body))
         fields = set(self.schema["$defs"]["Module"]["properties"]) - {"$schema"}
         self.assertEqual(tags, fields, "modapi.Info and schema/module.schema.json name different fields")
+
+    def test_default_off_manifests_match_opt_in_modules(self):
+        manifest_opt_in = set()
+        for d in sorted(MODULES.iterdir()):
+            if d.is_dir() and d.name != "all":
+                manifest = json.loads((d / "module.json").read_text())
+                if manifest.get("default") == "off":
+                    manifest_opt_in.add(manifest["id"])
+        info = INFO.read_text()
+        body = re.search(r"func OptInModules\(\) \[\]string \{\s*return \[\]string\{([^}]*)\}", info)
+        self.assertIsNotNone(body, "no OptInModules list in server/internal/modapi/modapi.go")
+        go_opt_in = set(re.findall(r'"([a-z0-9-]+)"', body.group(1)))
+        self.assertEqual(
+            manifest_opt_in,
+            go_opt_in,
+            'module.json "default": "off" ids and modapi.OptInModules() differ',
+        )
 
 
 if __name__ == "__main__":

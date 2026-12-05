@@ -17,6 +17,7 @@
         "id": {"$ref": "#/$defs/ID"},
         "api": {"description": "The version of the module contract the module was written for; a host serving another version does not load it.", "type": "integer", "minimum": 1},
         "origin": {"description": "builtin: compiled into the app or the manager; extension: installed at run time.", "type": "string", "enum": ["builtin", "extension"]},
+        "default": {"description": "Whether the module is loaded when the modules setting names it in neither enabled nor disabled (omitted means on).", "type": "string", "enum": ["on", "off"]},
         "title": {"description": "A short English label for logs and settings; clients localize by id.", "type": "string", "maxLength": 80},
         "needs": {"description": "Module ids that must be loaded for this one to load.", "type": "array", "items": {"$ref": "#/$defs/ID"}, "uniqueItems": true},
         "wants": {"description": "Module ids this one uses when they are loaded.", "type": "array", "items": {"$ref": "#/$defs/ID"}, "uniqueItems": true},

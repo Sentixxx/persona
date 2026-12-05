@@ -58,7 +58,7 @@ func setExtensionModuleSwitch(t *testing.T, id string) {
 	if out := resultOf(t, done, 5*time.Second); !strings.Contains(out, "next manager start") {
 		t.Errorf("applied result = %q", out)
 	}
-	if got := ReadModuleSwitch(ctx, st, t.Logf); !slices.Equal(got, []string{id}) {
+	if got := ReadModuleSwitch(ctx, st, t.Logf); !slices.Equal(got, withOptIn(id)) {
 		t.Fatalf("stored disabled list = %v, want [%s]", got, id)
 	}
 

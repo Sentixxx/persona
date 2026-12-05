@@ -710,7 +710,7 @@ func assistantRootAt(t *testing.T, mergeBase, dir string) *assistantRootBase {
 	}
 	baselineText, ok := show(assistantRootBaseline)
 	if !ok {
-		return nil // the change that adds the ratchet is held to its own lists
+		return base // the change that adds the ratchet is held to its own lists
 	}
 	pendingText, _ := show(assistantRootPending)
 	lists, problems := parseAssistantRootLists(baselineText, pendingText)

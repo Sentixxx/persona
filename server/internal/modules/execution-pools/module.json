@@ -3,6 +3,7 @@
   "id": "execution-pools",
   "api": 1,
   "origin": "builtin",
+  "default": "off",
   "title": "Execution pools",
   "feature": "module.execution-pools"
 }
