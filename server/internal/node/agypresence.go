@@ -3,15 +3,18 @@ package node
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -51,9 +54,140 @@ const (
 // system the node cannot look into). A variable so tests can stand in for /proc.
 var agyPresenceOf = agyPresenceLocks
 
-// agyPresenceLockProbe inspects presence/<conversation>.lock without taking flock. A variable so tests can cover all
-// lock-table states and fallback paths deterministically.
-var agyPresenceLockProbe = agyPresenceLockState
+// agyPresenceLockProbe inspects presence/<conversation>.lock without taking flock, then whether an agy has the
+// conversation open without its lock (agyBrainState). A variable so tests can cover all lock-table states and fallback
+// paths deterministically.
+var agyPresenceLockProbe = func(path string) agyLockState {
+	state := agyPresenceLockState(path)
+	if state == agyLockHeld {
+		return state
+	}
+	open, ok := agyBrainRead.get()
+	return agyBrainState(state, path, open, ok)
+}
+
+// agyPresenceProbeTimeout bounds the open-file scan for terminal agy processes.
+const agyPresenceProbeTimeout = 2 * time.Second
+
+// agyListProcs reads the process table; a variable so tests stand in for it.
+var agyListProcs = listProcs
+
+// agyBrainOpen is, by conversation, the agy processes outside the node's own process tree that have its brain
+// directory open, an agy acp left out wherever it runs (an external companion's too); false when they cannot be read.
+// A variable so tests stand in for the process table.
+var agyBrainOpen = agyBrainHolders
+
+// agyProcFiles are the paths a process has open (agyOpenFiles); a variable so tests stand in for it.
+var agyProcFiles = agyOpenFiles
+
+// agyBrainState is the lock state of path once the open brain directories are known: held when an agy has its
+// conversation open, or when that cannot be told of a lock the node could read (missing or free); else state. An
+// unknown lock stays unknown, as on systems with no open-file probe at all.
+func agyBrainState(state agyLockState, path string, open map[string][]int, ok bool) agyLockState {
+	if len(open[strings.TrimSuffix(filepath.Base(path), ".lock")]) > 0 || !ok && state != agyLockUnknown {
+		return agyLockHeld
+	}
+	return state
+}
+
+// agyBrainTTL is how long a read of the agy processes' open files is reused: the session list and the checks on each
+// companion event read it at most this often. A call that drives a conversation reads afresh (agyOpenCall).
+const agyBrainTTL = 3 * time.Second
+
+// agyBrainRead is the last read of agyBrainOpen.
+var agyBrainRead agyBrainCache
+
+type agyBrainCache struct {
+	mu   sync.Mutex
+	at   time.Time
+	open map[string][]int
+	ok   bool
+}
+
+func (c *agyBrainCache) get() (map[string][]int, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if now := time.Now(); c.at.IsZero() || now.Sub(c.at) > agyBrainTTL {
+		ctx, cancel := context.WithTimeout(context.Background(), agyPresenceProbeTimeout)
+		c.open, c.ok = agyBrainOpen(ctx)
+		cancel()
+		c.at = now
+	}
+	return c.open, c.ok
+}
+
+// invalidate makes the next get read the processes again.
+func (c *agyBrainCache) invalidate() {
+	c.mu.Lock()
+	c.at = time.Time{}
+	c.mu.Unlock()
+}
+
+// agyBrainHolders reads the open files of every agy process the node did not start (the companion's agy acp opens
+// brain directories too) for the conversations whose brain directory each has open.
+func agyBrainHolders(ctx context.Context) (map[string][]int, bool) {
+	procs, err := agyListProcs(ctx)
+	if err != nil {
+		return nil, false
+	}
+	open := map[string][]int{}
+	self := os.Getpid()
+	for pid, p := range procs {
+		if p.cmd != agyAgent || procUnder(procs, pid, self) || agyIsACP(pid) {
+			continue
+		}
+		files, ok := agyProcFiles(ctx, pid)
+		if !ok {
+			if !alive(pid) {
+				continue
+			}
+			return nil, false
+		}
+		for _, conversation := range agyBrainConversations(files) {
+			open[conversation] = append(open[conversation], pid)
+		}
+	}
+	return open, ctx.Err() == nil
+}
+
+// agyIsACP: pid is an `agy acp`, a companion's agy, under this node or not (argv[1] is acp; a terminal agy has none
+// or flags). Unreadable arguments count as a terminal's.
+var agyIsACP = func(pid int) bool {
+	argv, err := processArgv(pid)
+	return err == nil && len(argv) > 1 && argv[1] == "acp"
+}
+
+// procUnder: pid descends from ancestor in procs.
+func procUnder(procs map[int]proc, pid, ancestor int) bool {
+	for range 64 {
+		p, ok := procs[pid]
+		if !ok || p.ppid <= 1 {
+			return false
+		}
+		if p.ppid == ancestor {
+			return true
+		}
+		pid = p.ppid
+	}
+	return false
+}
+
+// agyBrainConversations are the conversations whose brain/<uuid> directory (or a file in it) is among files.
+func agyBrainConversations(files []string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, f := range files {
+		parts := strings.Split(filepath.ToSlash(f), "/")
+		for i := 0; i+1 < len(parts); i++ {
+			if parts[i] == "brain" && uuidRe.MatchString(parts[i+1]) && !seen[parts[i+1]] {
+				seen[parts[i+1]] = true
+				out = append(out, parts[i+1])
+				break
+			}
+		}
+	}
+	return out
+}
 
 // agyPresenceNow is the clock for presence transcript-write windows; tests override it to avoid sleeping.
 var agyPresenceNow = time.Now
@@ -67,9 +201,11 @@ func agyConversationID(id string) (string, bool) {
 	return conversation, true
 }
 
-// agyPresenceConversation picks the conversation from a process's open files: exactly one presence/<uuid>.lock.
+// agyPresenceConversation picks the conversation from a process's open files: exactly one presence/<uuid>.lock, else,
+// when it holds no presence lock at all, its only open brain/<uuid> (an agy that opened a conversation whose lock
+// another process held: agyBrainOpen above). Several of either leave it unknown.
 func agyPresenceConversation(files []string) string {
-	found := ""
+	found, locks := "", 0
 	for _, f := range files {
 		dir, name := filepath.Split(f)
 		id, ok := strings.CutSuffix(name, ".lock")
@@ -79,9 +215,15 @@ func agyPresenceConversation(files []string) string {
 		if found != "" && found != id {
 			return ""
 		}
-		found = id
+		found, locks = id, locks+1
 	}
-	return found
+	if locks > 0 {
+		return found
+	}
+	if brain := agyBrainConversations(files); len(brain) == 1 {
+		return brain[0]
+	}
+	return ""
 }
 
 // agyPresenceSession is what a herdr-core terminal running agy reports about its conversation, nil when unknown.
@@ -470,12 +612,28 @@ func agyDrives(method string) bool {
 // codeAgyInTerminal refuses a call that would drive a conversation an agy in a terminal has open.
 const codeAgyInTerminal = "agy_in_terminal"
 
-// agyOpenCall is agyOpenIn for a call that drives the session; reads stay the companion's.
+// agyOpenCall is agyOpenIn for a call that drives the session, with the agy processes' open files read afresh; reads
+// stay the companion's.
 func (n *Node) agyOpenCall(method, id string) (pane string, a host.Agent, held bool) {
 	if !agyDrives(method) {
 		return "", host.Agent{}, false
 	}
+	if _, ok := agyConversationID(id); ok {
+		agyBrainRead.invalidate()
+	}
 	return n.agyOpenIn(id)
+}
+
+// agyHeldCall drives the companion's agy-<conversation> while an agy in a terminal has it open (agyOpenIn, #13603): a
+// message or an interrupt goes to the pane running it; nothing else may drive it from the companion, so the rest is
+// refused.
+func (n *Node) agyHeldCall(ctx context.Context, method, id, pane string, a host.Agent, params json.RawMessage, msg paneMessage) (any, error) {
+	if pane != "" && (method == "session.send" || method == "session.interrupt") {
+		if res, err, handled := n.workAgentCalls(ctx, method, pane, a, params, msg); handled {
+			return res, err
+		}
+	}
+	return nil, refusal(codeAgyInTerminal, i18n.T(i18n.Default, "rpc-errors.agy_in_terminal"), nil)
 }
 
 // agyOpenIn is where the companion's session agy-<conversation> is open, for a call that would drive it: the live pane

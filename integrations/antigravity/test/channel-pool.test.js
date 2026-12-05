@@ -7,6 +7,7 @@ import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { startFakeNode, until } from '../../runtime-sdk/testing/fake-node.js'
 import { toAgyId } from '../lib/map.js'
+import { AgyAcpPool } from '../lib/pool.js'
 import { createAgyRuntime } from '../lib/runtime.js'
 
 const FAKE_ACP_SOURCE = `
@@ -828,4 +829,25 @@ test('availability check bounds startup admission and recovers after capacity is
   const recovered = await node.peer.call('launchers.check', { cwd: checkCwd, prompt: 'Reply with OK' })
   assert.equal(recovered.ok, true)
   assert.match(recovered.answer, /Reply with OK/)
+})
+
+test('AgyAcpPool.get with markLatest: false preserves newer latestByChannel revision', () => {
+  const defaultSpec = { id: 'native', key: 'native' }
+  const pool = new AgyAcpPool({
+    defaultSpec,
+    defaultCwd: '/tmp/default',
+    make: (channelSpec, key) => ({ channelSpec, key }),
+  })
+  const r1 = { id: 'gw', key: 'gw:r1' }
+  const r2 = { id: 'gw', key: 'gw:r2' }
+  const acp1 = pool.get(r1, '/tmp/work')
+  assert.equal(pool.latestByChannel.get('gw'), 'gw:r1')
+  const acp2 = pool.get(r2, '/tmp/work')
+  assert.equal(pool.latestByChannel.get('gw'), 'gw:r2')
+  // Refusal follow-up touching superseded r1 must not downgrade latestByChannel back to r1.
+  const acp1Again = pool.get(r1, '/tmp/work', { markLatest: false })
+  assert.equal(acp1Again, acp1)
+  assert.equal(pool.latestByChannel.get('gw'), 'gw:r2')
+  assert.equal(pool.isSuperseded(acp2.key, acp2), false)
+  assert.equal(pool.isSuperseded(acp1.key, acp1), true)
 })

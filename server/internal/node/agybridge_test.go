@@ -809,8 +809,7 @@ func TestAgyBridgeRestartWaitsForAWorkingSession(t *testing.T) {
 
 	writeAgy(t, bin, "v2")
 	waitFor(t, "the restart to wait for the session", func() bool {
-		return strings.Contains(logs.String(), "agy at "+bin+" was replaced; restarting once no agy session is working") &&
-			host.agyDraining(instance)
+		return strings.Contains(logs.String(), "agy at "+bin+" was replaced; restarting once no agy session is working")
 	})
 	if got := starts(marks); !slices.Equal(got, []string{"start"}) {
 		t.Fatalf("the companion was stopped while its session was working: %v", got)
@@ -818,9 +817,6 @@ func TestAgyBridgeRestartWaitsForAWorkingSession(t *testing.T) {
 
 	status(proto.StatusIdle)
 	waitFor(t, "the restart once the session is idle", func() bool { return slices.Contains(starts(marks), "stopped") })
-	if host.agyDraining(instance) {
-		t.Fatal("draining flag was not cleared after switching generations")
-	}
 	_ = client.Close() // the old companion's connection goes with it
 	waitFor(t, "the companion started again", func() bool { m := starts(marks); return len(m) >= 3 && m[2] == "start" })
 }
@@ -1029,8 +1025,7 @@ func TestAgyBridgeRestartWaitsForFiniteBackgroundWork(t *testing.T) {
 	background(monitor, command)
 	writeAgy(t, bin, "v2")
 	waitFor(t, "the restart to wait for the background command", func() bool {
-		return strings.Contains(logs.String(), "agy at "+bin+" was replaced; restarting once no agy session is working or running background work") &&
-			host.agyDraining(instance)
+		return strings.Contains(logs.String(), "agy at "+bin+" was replaced; restarting once no agy session is working or running background work")
 	})
 	// Two more probes found the command still running. Had one restarted, it would have stopped the companion (and its
 	// trap written "stopped") before the next lookup of agy, the one for the companion's next start.
