@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/projects"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -814,9 +815,9 @@ func (s *Service) SessionTreeGet(ctx context.Context, machine, session string) (
 	}
 	live := s.liveFleetSessions()
 	memberships := s.sessionTreeProjects(ctx, persisted, live)
-	persisted, live = sessionTreeVisibleInputs(ctx, persisted, live)
+	persisted, live = projects.SessionTreeVisibleInputs(ctx, persisted, live)
 	view, err := sessiontree.ProjectSubtree(persisted, live, targetKey, memberships)
-	view.Ancestors = sessionTreeVisibleAncestors(view.Ancestors, root)
+	view.Ancestors = projects.SessionTreeVisibleAncestors(view.Ancestors, root)
 	return view, err
 }
 
@@ -853,7 +854,7 @@ func (s *Service) SessionTreeProject(ctx context.Context, opts proto.SessionTree
 	}
 	live := s.liveFleetSessions()
 	memberships := s.sessionTreeProjects(ctx, persisted, live)
-	persisted, live = sessionTreeVisibleInputs(ctx, persisted, live)
+	persisted, live = projects.SessionTreeVisibleInputs(ctx, persisted, live)
 	return sessiontree.ProjectForestWithHiddenRoot(persisted, live, opts, root, memberships), nil
 }
 
@@ -898,14 +899,14 @@ func (s *Service) SessionTreeListByTodoProjected(ctx context.Context, todoID str
 	}
 	live := s.liveFleetSessions()
 	memberships := s.sessionTreeProjects(ctx, persisted, live)
-	persisted, live = sessionTreeVisibleInputs(ctx, persisted, live)
+	persisted, live = projects.SessionTreeVisibleInputs(ctx, persisted, live)
 	res := sessiontree.ProjectTodoMatches(persisted, live, todoID, memberships)
 	if root.SessionID != "" {
 		res.Nodes = slices.DeleteFunc(res.Nodes, func(n proto.SessionTreeNode) bool { return sessiontree.KeyOf(n) == root })
 		res.Matches = slices.DeleteFunc(res.Matches, func(m proto.SessionTreeTodoMatch) bool { return sessiontree.KeyOf(m.Node) == root })
 		for i := range res.Matches {
 			m := &res.Matches[i]
-			m.Ancestors = sessionTreeVisibleAncestors(m.Ancestors, root)
+			m.Ancestors = projects.SessionTreeVisibleAncestors(m.Ancestors, root)
 			m.Root = m.Ancestors[0]
 		}
 	}
@@ -1139,7 +1140,7 @@ func (s *Service) reparentSessionTree(ctx context.Context, req proto.SessionTree
 		req.NewParentMachineID, req.NewParentSessionID = parent.MachineID, parent.SessionID
 		return store.SessionTreeReparent(ctx, req)
 	}
-	return s.projects.reparentFiling(&s.sessionTree, key, parent)
+	return s.projects().ReparentFiling(key, parent)
 }
 
 // SessionTreeCancelSubtree cancels target and all active descendants while preserving uncommitted worktrees.
@@ -1180,7 +1181,7 @@ func (s *Service) sessionTreeRoutes() {
 	s.sessionReferenceRoutes()
 	s.handle("GET /api/v1/sessions/tree", func(w http.ResponseWriter, r *http.Request) {
 		if !fullRole(r) {
-			r = r.WithContext(context.WithValue(r.Context(), hideSessionTreeProjects{}, true))
+			r = r.WithContext(context.WithValue(r.Context(), projects.HideSessionTreeProjects{}, true))
 		}
 		q := r.URL.Query()
 		mid := strings.TrimSpace(q.Get("machine_id"))

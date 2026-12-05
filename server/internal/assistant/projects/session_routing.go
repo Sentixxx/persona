@@ -1,4 +1,4 @@
-package assistant
+package projects
 
 import (
 	"cmp"
@@ -12,11 +12,14 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/kernel/seam"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/execpoolhost"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessiontree"
+	"github.com/nwverse/persona/server/internal/textfmt"
 )
 
 // Hierarchical session routing, first-class Projects, Project Masters (Direction Leads),
@@ -340,42 +343,42 @@ func cloneSessionRoutingConfig(cfg SessionRoutingConfig) SessionRoutingConfig {
 	return out
 }
 
-func (s *Service) invalidateSessionRouting() {
-	if s.store() == nil {
+func (c *Component) invalidateSessionRouting() {
+	if c.host.Store() == nil {
 		return
 	}
-	s.sessionRouting.mu.Lock()
-	s.sessionRouting.loaded = false
-	s.sessionRouting.gen++
-	s.sessionRouting.mu.Unlock()
+	c.routing.mu.Lock()
+	c.routing.loaded = false
+	c.routing.gen++
+	c.routing.mu.Unlock()
 
-	s.sessionRouting.triageMu.Lock()
-	s.sessionRouting.triageLoaded = false
-	s.sessionRouting.triageGen++
-	s.sessionRouting.triageMu.Unlock()
+	c.routing.triageMu.Lock()
+	c.routing.triageLoaded = false
+	c.routing.triageGen++
+	c.routing.triageMu.Unlock()
 }
 
 // sessionRoutingConfig reads the persisted routing policy, caching it in memory.
 // Missing settings or read errors fail closed to Enabled=false (no routing change).
-func (s *Service) sessionRoutingConfig(ctx context.Context) SessionRoutingConfig {
-	cfg, err := s.readSessionRoutingConfig(ctx, false)
+func (c *Component) sessionRoutingConfig(ctx context.Context) SessionRoutingConfig {
+	cfg, err := c.readSessionRoutingConfig(ctx, false)
 	if err != nil {
-		s.logf("assistant: session routing read: %v", err)
+		c.host.Logf("assistant: session routing read: %v", err)
 	}
 	return cfg
 }
 
-func (s *Service) readSessionRoutingConfig(ctx context.Context, refreshLegacy bool) (SessionRoutingConfig, error) {
-	s.sessionRouting.mu.RLock()
-	if s.sessionRouting.loaded && (!refreshLegacy || s.sessionRouting.stored.treeProjects || s.store() == nil) {
-		out := cloneSessionRoutingConfig(s.sessionRouting.stored)
-		s.sessionRouting.mu.RUnlock()
+func (c *Component) readSessionRoutingConfig(ctx context.Context, refreshLegacy bool) (SessionRoutingConfig, error) {
+	c.routing.mu.RLock()
+	if c.routing.loaded && (!refreshLegacy || c.routing.stored.treeProjects || c.host.Store() == nil) {
+		out := cloneSessionRoutingConfig(c.routing.stored)
+		c.routing.mu.RUnlock()
 		return out, nil
 	}
-	readGen := s.sessionRouting.gen
-	s.sessionRouting.mu.RUnlock()
+	readGen := c.routing.gen
+	c.routing.mu.RUnlock()
 
-	st := s.store()
+	st := c.host.Store()
 	if st == nil {
 		return SessionRoutingConfig{}, nil
 	}
@@ -390,7 +393,7 @@ func (s *Service) readSessionRoutingConfig(ctx context.Context, refreshLegacy bo
 			if _, e := st.Setting(ctx, sessionRoutingKey, &legacy); e == nil {
 				raw.LegacyRuleOrder = routingRuleOrder(legacy)
 			} else {
-				s.logf("assistant: legacy routing order read: %v", e)
+				c.host.Logf("assistant: legacy routing order read: %v", e)
 			}
 		}
 	} else if err == nil {
@@ -405,14 +408,14 @@ func (s *Service) readSessionRoutingConfig(ctx context.Context, refreshLegacy bo
 	if raw.Projects == nil {
 		raw.Projects = []RoutingProject{}
 	}
-	s.sessionRouting.mu.Lock()
-	if s.sessionRouting.gen == readGen {
-		s.sessionRouting.stored = cloneSessionRoutingConfig(raw)
-		s.sessionRouting.loaded = true
+	c.routing.mu.Lock()
+	if c.routing.gen == readGen {
+		c.routing.stored = cloneSessionRoutingConfig(raw)
+		c.routing.loaded = true
 	} else {
-		raw = cloneSessionRoutingConfig(s.sessionRouting.stored)
+		raw = cloneSessionRoutingConfig(c.routing.stored)
 	}
-	s.sessionRouting.mu.Unlock()
+	c.routing.mu.Unlock()
 	return cloneSessionRoutingConfig(raw), nil
 }
 
@@ -472,10 +475,10 @@ func cleanSessionRoutingConfig(in SessionRoutingConfig) (SessionRoutingConfig, e
 		return SessionRoutingConfig{}, i18n.Err("project.invalid_model_settings")
 	}
 	triagePool := strings.TrimSpace(in.TriagePoolID)
-	if triagePool != "" && !validPoolID(triagePool) {
+	if triagePool != "" && !execpoolhost.ValidPoolID(triagePool) {
 		return SessionRoutingConfig{}, fmt.Errorf("invalid triage_pool_id %q", in.TriagePoolID)
 	}
-	triagePrompt := clip(strings.TrimSpace(in.TriagePrompt), maxTriagePromptRunes)
+	triagePrompt := textfmt.Clip(strings.TrimSpace(in.TriagePrompt), maxTriagePromptRunes)
 	generalMasterID := strings.TrimSpace(in.GeneralMasterID)
 	if strings.ContainsAny(generalMasterID, " \t\r\n") {
 		return SessionRoutingConfig{}, fmt.Errorf("invalid general_master_id %q", in.GeneralMasterID)
@@ -509,7 +512,7 @@ func cleanSessionRoutingConfig(in SessionRoutingConfig) (SessionRoutingConfig, e
 	projects := make([]RoutingProject, 0, len(in.Projects))
 	seenProjIDs := make(map[string]bool, len(in.Projects))
 	for i, p := range in.Projects {
-		name := clip(oneLine(strings.TrimSpace(p.Name)), directionNameMost)
+		name := textfmt.Clip(textfmt.OneLine(strings.TrimSpace(p.Name)), directionNameMost)
 		if name == "" {
 			return SessionRoutingConfig{}, fmt.Errorf("project[%d]: name is required", i)
 		}
@@ -537,7 +540,7 @@ func cleanSessionRoutingConfig(in SessionRoutingConfig) (SessionRoutingConfig, e
 			return SessionRoutingConfig{}, fmt.Errorf("project %q: invalid master_id %q", name, p.MasterID)
 		}
 		poolID := strings.TrimSpace(p.DefaultPoolID)
-		if poolID != "" && !validPoolID(poolID) {
+		if poolID != "" && !execpoolhost.ValidPoolID(poolID) {
 			return SessionRoutingConfig{}, fmt.Errorf("project %q: invalid default_pool_id %q", name, p.DefaultPoolID)
 		}
 		if len(p.Folders) > maxProjectFolders {
@@ -571,7 +574,7 @@ func cleanSessionRoutingConfig(in SessionRoutingConfig) (SessionRoutingConfig, e
 			NodeKey:           strings.TrimSpace(p.NodeKey),
 			FolderRules:       slices.Clone(p.FolderRules),
 			Name:              name,
-			Description:       clip(strings.TrimSpace(p.Description), 300),
+			Description:       textfmt.Clip(strings.TrimSpace(p.Description), 300),
 			MachineID:         machine,
 			Folders:           folders,
 			MasterID:          masterID,
@@ -621,7 +624,7 @@ func cleanSessionRoutingConfig(in SessionRoutingConfig) (SessionRoutingConfig, e
 			return SessionRoutingConfig{}, fmt.Errorf("invalid direction_id %q", r.DirectionID)
 		}
 		poolID := strings.TrimSpace(r.PoolID)
-		if poolID != "" && !validPoolID(poolID) {
+		if poolID != "" && !execpoolhost.ValidPoolID(poolID) {
 			return SessionRoutingConfig{}, fmt.Errorf("invalid pool_id %q", r.PoolID)
 		}
 		reportTo, err := cleanTargetIDList(r.ReportTo, dirID)
@@ -676,27 +679,27 @@ func cleanSessionRoutingConfig(in SessionRoutingConfig) (SessionRoutingConfig, e
 }
 
 // SetSessionRoutingConfig validates, persists, and activates the session routing policy.
-func (s *Service) SetSessionRoutingConfig(ctx context.Context, in SessionRoutingConfig) (SessionRoutingConfig, error) {
-	return s.setSessionRoutingConfig(ctx, in, false)
+func (c *Component) SetSessionRoutingConfig(ctx context.Context, in SessionRoutingConfig) (SessionRoutingConfig, error) {
+	return c.setSessionRoutingConfig(ctx, in, false)
 }
 
-func (s *Service) setSessionRoutingConfig(ctx context.Context, in SessionRoutingConfig, requireRevisions bool) (SessionRoutingConfig, error) {
+func (c *Component) setSessionRoutingConfig(ctx context.Context, in SessionRoutingConfig, requireRevisions bool) (SessionRoutingConfig, error) {
 	cleaned, err := cleanSessionRoutingConfig(in)
 	if err != nil {
 		return SessionRoutingConfig{}, err
 	}
-	s.sessionRouting.writeMu.Lock()
-	defer s.sessionRouting.writeMu.Unlock()
-	if err := s.repairProjectRoutingLocked(ctx); err != nil {
+	c.routing.writeMu.Lock()
+	defer c.routing.writeMu.Unlock()
+	if err := c.repairProjectRoutingLocked(ctx); err != nil {
 		return SessionRoutingConfig{}, err
 	}
 	if cleaned.ProjectModelSort == nil {
-		cleaned.ProjectModelSort = s.sessionRoutingConfig(ctx).ProjectModelSort
+		cleaned.ProjectModelSort = c.sessionRoutingConfig(ctx).ProjectModelSort
 	}
-	if err := s.saveTreeRoutingLocked(ctx, cleaned, false, requireRevisions); err != nil {
+	if err := c.saveTreeRoutingLocked(ctx, cleaned, false, requireRevisions); err != nil {
 		return SessionRoutingConfig{}, err
 	}
-	saved, _ := s.projectRoutingView(ctx, s.sessionRoutingConfig(ctx))
+	saved, _ := c.projectRoutingView(ctx, c.sessionRoutingConfig(ctx))
 	return saved, nil
 }
 
@@ -740,18 +743,18 @@ func compiledRouteRules(cfg SessionRoutingConfig) []SessionRouteRule {
 	return sortSessionRouteRules(out)
 }
 
-// sessionRoutingSnapshot holds preloaded lookup tables so snapshotAgents and API
+// SessionRoutingSnapshot holds preloaded lookup tables so snapshotAgents and API
 // listings resolve hundreds of sessions without repeated store/lock overhead.
-type sessionRoutingSnapshot struct {
+type SessionRoutingSnapshot struct {
 	cfg             SessionRoutingConfig
-	settings        Settings
+	settings        SettingsView
 	activeLeaders   map[string]bool
 	leaderNames     map[string]string
 	projectsByID    map[string]RoutingProject
 	projectByLead   map[string]RoutingProject
 	projectLeader   map[string]string // unique KB project slug -> active leader id
-	filings         map[[2]string]directionEntry
-	origins         map[string]convOrigin
+	filings         map[[2]string]DirectionFilingView
+	origins         map[string]OriginRecord
 	triage          map[string]SessionTriageClassification
 	sortedRules     []SessionRouteRule
 	routingProjects map[assistantwire.ProjectID]assistantwire.ProjectRecord
@@ -794,12 +797,12 @@ func sortSessionRouteRules(rules []SessionRouteRule) []SessionRouteRule {
 	return out
 }
 
-func (s *Service) newSessionRoutingSnapshot(ctx context.Context) *sessionRoutingSnapshot {
-	cfg, rules := s.projectRoutingView(ctx, s.sessionRoutingConfig(ctx))
-	settings := s.settings(ctx)
-	active := make(map[string]bool, len(settings.Leaders))
-	for _, id := range settings.Leaders {
-		if id != "" && id != settings.Main && !slices.Contains(cfg.archivedManagers, id) {
+func (c *Component) newSessionRoutingSnapshot(ctx context.Context) *SessionRoutingSnapshot {
+	cfg, rules := c.projectRoutingView(ctx, c.sessionRoutingConfig(ctx))
+	settings := c.host.Settings(ctx)
+	active := make(map[string]bool, len(settings.leaders))
+	for _, id := range settings.leaders {
+		if id != "" && id != settings.main && !slices.Contains(cfg.archivedManagers, id) {
 			active[id] = true
 		}
 	}
@@ -814,62 +817,45 @@ func (s *Service) newSessionRoutingSnapshot(ctx context.Context) *sessionRouting
 			projByLead[p.MasterID] = p
 		}
 	}
-	snap := &sessionRoutingSnapshot{
+	snap := &SessionRoutingSnapshot{
 		cfg:           cfg,
 		settings:      settings,
 		activeLeaders: active,
-		leaderNames:   s.leaderNames(ctx, settings.Leaders),
+		leaderNames:   c.host.LeaderNames(ctx, settings.leaders),
 		projectsByID:  projByID,
 		projectByLead: projByLead,
 		projectLeader: map[string]string{},
 		sortedRules:   rules,
 	}
-	if records, err := s.directionSessionRecords(ctx); err == nil {
-		snap.filings = s.directionEntries(records)
+	if filings, err := c.host.DirectionSessionFilings(ctx); err == nil {
+		snap.filings = filings
 	}
-	if origins, err := s.directionOriginRecords(ctx); err == nil {
+	if origins, err := c.host.DirectionOriginRecords(ctx); err == nil {
 		snap.origins = origins
 	}
 	if cfg.KBProjectFallback && len(active) > 0 {
-		s.directions.mu.Lock()
-		if s.directionsLocked(ctx) {
-			counts := map[string]int{}
-			byProject := map[string]string{}
-			for id, d := range s.directions.m {
-				if !active[id] || d == nil || d.Project == "" {
-					continue
-				}
-				counts[d.Project]++
-				byProject[d.Project] = id
-			}
-			for slug, lead := range byProject {
-				if counts[slug] == 1 {
-					snap.projectLeader[slug] = lead
-				}
-			}
-		}
-		s.directions.mu.Unlock()
+		snap.projectLeader = c.host.UniqueProjectLeaders(ctx, active)
 	}
 	if cfg.AutoTriage {
-		snap.triage = s.sessionTriageMap(ctx)
+		snap.triage = c.sessionTriageMap(ctx)
 	}
 	return snap
 }
 
-func (s *Service) resolveMachineHomes(ctx context.Context, canon, hintHome, hintHomeReal string) (string, string) {
-	m, _ := s.fleetMachine(canon)
-	home, homeReal := m.Home, m.HomeReal
+func (c *Component) resolveMachineHomes(ctx context.Context, canon, hintHome, hintHomeReal string) (string, string) {
+	m, _ := c.host.FleetMachine(canon)
+	home, homeReal := m.home, m.homeReal
 	if home == "" {
 		home = hintHome
 	}
 	if homeReal == "" {
 		homeReal = hintHomeReal
 	}
-	if home == "" && s.agentDirs != nil {
-		_, home, _ = s.agentDirs.HiddenAgentDirs(ctx, canon)
+	if home == "" {
+		home = c.host.HiddenAgentHome(ctx, canon)
 	}
-	if (home == "" || homeReal == "") && s.hub != nil {
-		if d, ok := s.device(ctx, canon); ok {
+	if (home == "" || homeReal == "") && c.host.HasHub() {
+		if d, ok := c.host.Device(ctx, canon); ok {
 			if home == "" {
 				home = d.Home
 			}
@@ -881,7 +867,13 @@ func (s *Service) resolveMachineHomes(ctx context.Context, canon, hintHome, hint
 	return home, homeReal
 }
 
-func (snap *sessionRoutingSnapshot) escalationsForMaster(dirID string) []string {
+// EscalationsForMaster returns the configured escalation targets for a given master direction ID
+// (falling back to the main assistant conversation when unset).
+func (snap *SessionRoutingSnapshot) EscalationsForMaster(dirID string) []string {
+	return snap.escalationsForMaster(dirID)
+}
+
+func (snap *SessionRoutingSnapshot) escalationsForMaster(dirID string) []string {
 	if dirID == "" {
 		return nil
 	}
@@ -894,21 +886,21 @@ func (snap *sessionRoutingSnapshot) escalationsForMaster(dirID string) []string 
 	if custom := snap.cfg.MasterEscalations[dirID]; len(custom) > 0 {
 		return slices.Clone(custom)
 	}
-	if snap.settings.Main != "" {
-		return []string{snap.settings.Main}
+	if snap.settings.main != "" {
+		return []string{snap.settings.main}
 	}
 	return nil
 }
 
-func (s *Service) resolveSessionRouteWith(ctx context.Context, snap *sessionRoutingSnapshot, machine, hintHome, hintHomeReal string, sess proto.Session) SessionRouteResolution {
-	canon := s.canonical(machine)
+func (c *Component) resolveSessionRouteWith(ctx context.Context, snap *SessionRoutingSnapshot, machine, hintHome, hintHomeReal string, sess proto.Session) SessionRouteResolution {
+	canon := c.host.Canonical(machine)
 	if sess.Assistant || sess.SessionID == "" {
 		return SessionRouteResolution{Source: RouteSourceExempt}
 	}
 	if snap.settings.supervisorConversation(sess.SessionID) {
 		return SessionRouteResolution{Source: RouteSourceExempt}
 	}
-	if fm, ok := s.fleetMachine(canon); ok && fm.isAssistant(sess) {
+	if c.host.IsFleetAssistantSession(canon, sess) {
 		return SessionRouteResolution{Source: RouteSourceExempt}
 	}
 
@@ -932,7 +924,7 @@ func (s *Service) resolveSessionRouteWith(ctx context.Context, snap *sessionRout
 			}
 		}
 		if poolID == "" && strings.TrimSpace(sess.Cwd) != "" {
-			if pr, _ := s.resolveProjectPlacement(ctx, sess.Cwd); pr != nil && pr.DefaultPool != "" {
+			if pr, _ := c.host.ResolveProjectPlacement(ctx, sess.Cwd); pr != nil && pr.DefaultPool != "" {
 				poolID = pr.DefaultPool.String()
 			}
 		}
@@ -952,7 +944,7 @@ func (s *Service) resolveSessionRouteWith(ctx context.Context, snap *sessionRout
 			Classification:    cls,
 		}
 		if dirID != "" {
-			res.DirectionName = cmp.Or(snap.leaderNames[dirID], projName, short(dirID))
+			res.DirectionName = cmp.Or(snap.leaderNames[dirID], projName, textfmt.Short(dirID))
 		}
 		return res
 	}
@@ -960,10 +952,10 @@ func (s *Service) resolveSessionRouteWith(ctx context.Context, snap *sessionRout
 	// Pre-match project/directory rule once so Todo/Owner filings can still inherit DefaultPool and report_to.
 	var matchedRule *SessionRouteRule
 	if len(snap.sortedRules) > 0 && strings.TrimSpace(sess.Cwd) != "" {
-		home, homeReal := s.resolveMachineHomes(ctx, canon, hintHome, hintHomeReal)
+		home, homeReal := c.resolveMachineHomes(ctx, canon, hintHome, hintHomeReal)
 		for i := range snap.sortedRules {
 			r := snap.sortedRules[i]
-			if r.MachineID != sessionRouteMachineAll && s.canonical(r.MachineID) != canon {
+			if r.MachineID != sessionRouteMachineAll && c.host.Canonical(r.MachineID) != canon {
 				continue
 			}
 			if proto.DirPatternMatchedOn(sess.Cwd, home, homeReal, []string{r.Pattern}) == "" {
@@ -982,35 +974,28 @@ func (s *Service) resolveSessionRouteWith(ctx context.Context, snap *sessionRout
 	}
 
 	// 1. Authoritative open supervised Todo wins over everything else.
-	if s.todosLoaded() {
-		if t, found := s.todoOfSession(ctx, canon, sess.SessionID); found && t.Supervision != nil {
-			switch t.Supervision.state(t) {
-			case reviewAccepted, reviewCancelled:
-			default:
-				sup := s.effectiveSupervisor(ctx, snap.settings, t)
-				if sup != "" && snap.activeLeaders[sup] {
-					return finish("", "", sup, RouteSourceTodo, "", "", rulePool, fmt.Sprintf("open supervised todo %s", t.ID), ruleReportTo)
-				}
-				return finish("", "", "", RouteSourceTodoMain, "", "", rulePool, fmt.Sprintf("open todo %s supervised by main", t.ID), ruleReportTo)
-			}
+	if todoID, sup, open := c.host.OpenSupervisedSessionTodo(ctx, canon, sess.SessionID); open {
+		if sup != "" && snap.activeLeaders[sup] {
+			return finish("", "", sup, RouteSourceTodo, "", "", rulePool, fmt.Sprintf("open supervised todo %s", todoID), ruleReportTo)
 		}
+		return finish("", "", "", RouteSourceTodoMain, "", "", rulePool, fmt.Sprintf("open todo %s supervised by main", todoID), ruleReportTo)
 	}
 
 	// 2. Explicit owner filing (assistant.direction_sessions) wins over rules and triage.
 	if snap.filings != nil {
-		if entry, ok := snap.filings[[2]string{canon, sess.SessionID}]; ok && entry.live() {
-			if entry.Direction == "" {
+		if entry, ok := snap.filings[[2]string{canon, sess.SessionID}]; ok && entry.live {
+			if entry.direction == "" {
 				return finish("", "", "", RouteSourceOwnerStandalone, "", "", rulePool, "pinned standalone to main by owner", nil)
 			}
-			if snap.activeLeaders[entry.Direction] {
-				return finish("", "", entry.Direction, RouteSourceOwnerFiling, "", "", rulePool, "assigned to master by owner override", ruleReportTo)
+			if snap.activeLeaders[entry.direction] {
+				return finish("", "", entry.direction, RouteSourceOwnerFiling, "", "", rulePool, "assigned to master by owner override", ruleReportTo)
 			}
 		}
 	}
 
 	if snap.sessionProjects == nil {
 		sess.MachineID = machine
-		s.loadSessionProjectRoutes(ctx, snap, []proto.Session{sess}, false)
+		c.loadSessionProjectRoutes(ctx, snap, []proto.Session{sess}, false)
 	}
 	key := sessiontree.NodeKey{MachineID: canon, SessionID: sess.SessionID}
 	effective := snap.sessionProjects[key]
@@ -1030,10 +1015,10 @@ func (s *Service) resolveSessionRouteWith(ctx context.Context, snap *sessionRout
 
 	// 3. Session explicitly spawned by an active Direction Lead.
 	if snap.origins != nil {
-		if origin, ok := snap.origins[sess.SessionID]; ok && origin.Origin == OriginSpawned && snap.activeLeaders[origin.Ref] {
-			originMachine := s.canonical(cmp.Or(origin.MachineID, snap.settings.MachineID))
+		if origin, ok := snap.origins[sess.SessionID]; ok && origin.isSpawned && snap.activeLeaders[origin.ref] {
+			originMachine := c.host.Canonical(cmp.Or(origin.machineID, snap.settings.machineID))
 			if originMachine == "" || originMachine == canon {
-				return finish("", "", origin.Ref, RouteSourceLeaderSpawned, "", "", rulePool, "spawned directly by project master", ruleReportTo)
+				return finish("", "", origin.ref, RouteSourceLeaderSpawned, "", "", rulePool, "spawned directly by project master", ruleReportTo)
 			}
 		}
 	}
@@ -1064,13 +1049,13 @@ func (s *Service) resolveSessionRouteWith(ctx context.Context, snap *sessionRout
 				fmt.Sprintf("matched rule %s (%s on %s, priority %d)", matchedRule.ID, matchedRule.Pattern, matchedRule.MachineID, matchedRule.Priority),
 				matchedRule.ReportTo)
 		} else {
-			endedRuleNote = fmt.Sprintf("rule %s (%s) targeted ended master %s; fell back safely", matchedRule.ID, matchedRule.Pattern, short(matchedRule.DirectionID))
+			endedRuleNote = fmt.Sprintf("rule %s (%s) targeted ended master %s; fell back safely", matchedRule.ID, matchedRule.Pattern, textfmt.Short(matchedRule.DirectionID))
 		}
 	}
 
 	// 5. Optional Knowledge-Base Project Directory Fallback.
 	if snap.cfg.KBProjectFallback && len(snap.projectLeader) > 0 && strings.TrimSpace(sess.Cwd) != "" {
-		if kb, err := s.kbGet(ctx); err == nil && kb != nil {
+		if kb, err := c.host.KBGet(ctx); err == nil && kb != nil {
 			for _, p := range kb.ProjectsForDir(canon, sess.Cwd) {
 				if lead := snap.projectLeader[p.Slug]; lead != "" && snap.activeLeaders[lead] {
 					return finish("", p.Name, lead, RouteSourceKBProject, "", p.Slug, rulePool, fmt.Sprintf("matched knowledge-base project %s", p.Slug), ruleReportTo)
@@ -1090,7 +1075,7 @@ func (s *Service) resolveSessionRouteWith(ctx context.Context, snap *sessionRout
 
 	// 7. Dedicated General / Unassigned Master catches sessions outside any specific project.
 	if genID := snap.cfg.GeneralMasterID; genID != "" && snap.activeLeaders[genID] {
-		genName := cmp.Or(snap.leaderNames[genID], short(genID))
+		genName := cmp.Or(snap.leaderNames[genID], textfmt.Short(genID))
 		reason := fmt.Sprintf("unassigned to any project; routed to general master %s", genName)
 		if endedRuleNote != "" {
 			reason = endedRuleNote + "; routed to general master " + genName
@@ -1110,27 +1095,27 @@ func (s *Service) resolveSessionRouteWith(ctx context.Context, snap *sessionRout
 }
 
 // ResolveSessionRoute resolves Project Master ownership for sess on machine.
-func (s *Service) ResolveSessionRoute(ctx context.Context, machine string, sess proto.Session) SessionRouteResolution {
-	snap := s.newSessionRoutingSnapshot(ctx)
-	return s.resolveSessionRouteWith(ctx, snap, machine, "", "", sess)
+func (c *Component) ResolveSessionRoute(ctx context.Context, machine string, sess proto.Session) SessionRouteResolution {
+	snap := c.newSessionRoutingSnapshot(ctx)
+	return c.resolveSessionRouteWith(ctx, snap, machine, "", "", sess)
 }
 
 // routedPoolForWork resolves the default Node Execution Pool bound to a project/directory rule
 // (or to the supervisor's project/rule / execution.topology ProjectRoute.DefaultPool) when session
 // routing is enabled.
-func (s *Service) routedPoolForWork(ctx context.Context, machine, cwd, supervisor string) string {
-	cfg, rules := s.projectRoutingView(ctx, s.sessionRoutingConfig(ctx))
+func (c *Component) routedPoolForWork(ctx context.Context, machine, cwd, supervisor string) string {
+	cfg, rules := c.projectRoutingView(ctx, c.sessionRoutingConfig(ctx))
 	if !cfg.Enabled {
 		return ""
 	}
-	canon := s.canonical(strings.TrimSpace(machine))
+	canon := c.host.Canonical(strings.TrimSpace(machine))
 	cwd = strings.TrimSpace(cwd)
 	pickValidNodePool := func(id string) string {
 		id = strings.TrimSpace(id)
 		if id == "" {
 			return ""
 		}
-		if ep, ok := s.lookupEffectivePool(ctx, id); ok && ep.Kind == proto.ExecutionPoolNode {
+		if ep, ok := c.host.LookupEffectivePool(ctx, id); ok && ep.Kind == proto.ExecutionPoolNode {
 			return ep.ID.String()
 		}
 		return ""
@@ -1138,13 +1123,13 @@ func (s *Service) routedPoolForWork(ctx context.Context, machine, cwd, superviso
 	if cwd != "" && len(rules) > 0 {
 		home, homeReal := "", ""
 		if canon != "" {
-			home, homeReal = s.resolveMachineHomes(ctx, canon, "", "")
+			home, homeReal = c.resolveMachineHomes(ctx, canon, "", "")
 		}
 		for _, r := range rules {
 			if r.PoolID == "" {
 				continue
 			}
-			if canon != "" && r.MachineID != sessionRouteMachineAll && s.canonical(r.MachineID) != canon {
+			if canon != "" && r.MachineID != sessionRouteMachineAll && c.host.Canonical(r.MachineID) != canon {
 				continue
 			}
 			if proto.DirPatternMatchedOn(cwd, home, homeReal, []string{r.Pattern}) != "" {
@@ -1171,7 +1156,7 @@ func (s *Service) routedPoolForWork(ctx context.Context, machine, cwd, superviso
 		}
 	}
 	if cwd != "" {
-		if pr, _ := s.resolveProjectPlacement(ctx, cwd); pr != nil && pr.DefaultPool != "" {
+		if pr, _ := c.host.ResolveProjectPlacement(ctx, cwd); pr != nil && pr.DefaultPool != "" {
 			if pool := pickValidNodePool(pr.DefaultPool.String()); pool != "" {
 				return pool
 			}
@@ -1180,10 +1165,10 @@ func (s *Service) routedPoolForWork(ctx context.Context, machine, cwd, superviso
 	return ""
 }
 
-func (s *Service) routingPoolSummaries(ctx context.Context) (apiPools, nodePools []routedPoolSummary) {
+func (c *Component) routingPoolSummaries(ctx context.Context) (apiPools, nodePools []routedPoolSummary) {
 	apiPools = []routedPoolSummary{}
 	nodePools = []routedPoolSummary{}
-	for _, ep := range s.effectiveExecutionPools(ctx) {
+	for _, ep := range c.host.EffectiveExecutionPools(ctx) {
 		item := routedPoolSummary{
 			ID:   ep.ID.String(),
 			Name: cmp.Or(ep.Name, ep.ID.String()),
@@ -1199,35 +1184,26 @@ func (s *Service) routingPoolSummaries(ctx context.Context) (apiPools, nodePools
 	return apiPools, nodePools
 }
 
-func (s *Service) activeRoutedLeaders(ctx context.Context) []routedLeaderSummary {
-	cfg := s.settings(ctx)
-	routingCfg, _ := s.projectRoutingView(ctx, s.sessionRoutingConfig(ctx))
-	titles, _ := s.conversationTitles()
-	pnames, pok := s.projectNames(ctx)
+func (c *Component) activeRoutedLeaders(ctx context.Context) []routedLeaderSummary {
+	cfg := c.host.Settings(ctx)
+	routingCfg, _ := c.projectRoutingView(ctx, c.sessionRoutingConfig(ctx))
 	projByLead := make(map[string]RoutingProject, len(routingCfg.Projects))
 	for _, p := range routingCfg.Projects {
 		if p.MasterID != "" {
 			projByLead[p.MasterID] = p
 		}
 	}
-	s.directions.mu.Lock()
-	loaded := s.directionsLocked(ctx)
-	out := make([]routedLeaderSummary, 0, len(cfg.Leaders))
-	for _, id := range cfg.Leaders {
-		if id == "" || id == cfg.Main || slices.Contains(routingCfg.archivedManagers, id) {
+	dirInfo := c.host.LeaderDirections(ctx, cfg.leaders)
+	out := make([]routedLeaderSummary, 0, len(cfg.leaders))
+	for _, id := range cfg.leaders {
+		if id == "" || id == cfg.main || slices.Contains(routingCfg.archivedManagers, id) {
 			continue
 		}
-		var d *direction
-		if loaded {
-			d = s.directions.m[id]
-		}
-		name := directionName(nil, titles[id].title, "")
-		if d != nil {
-			name = nameOf(d, titles[id].title, pnames, pok)
-		}
+		d := dirInfo[id]
 		proj, hasProj := projByLead[id]
+		name := d.name
 		if name == "" {
-			name = cmp.Or(proj.Name, short(id))
+			name = cmp.Or(proj.Name, textfmt.Short(id))
 		}
 		isGeneral := id == routingCfg.GeneralMasterID
 		var esc []string
@@ -1237,13 +1213,13 @@ func (s *Service) activeRoutedLeaders(ctx context.Context) []routedLeaderSummary
 			esc = slices.Clone(proj.EscalationTargets)
 		} else if custom := routingCfg.MasterEscalations[id]; len(custom) > 0 {
 			esc = slices.Clone(custom)
-		} else if cfg.Main != "" {
-			esc = []string{cfg.Main}
+		} else if cfg.main != "" {
+			esc = []string{cfg.main}
 		}
 		item := routedLeaderSummary{
 			ID:                id,
 			Name:              name,
-			MachineID:         cfg.MachineID,
+			MachineID:         cfg.machineID,
 			EscalationTargets: esc,
 			IsGeneral:         isGeneral,
 		}
@@ -1255,19 +1231,18 @@ func (s *Service) activeRoutedLeaders(ctx context.Context) []routedLeaderSummary
 				item.Notes = proj.Description
 			}
 		}
-		if d != nil {
-			if d.MachineID != "" {
-				item.MachineID = d.MachineID
+		if d.hasRecord {
+			if d.machineID != "" {
+				item.MachineID = d.machineID
 			}
-			item.Project = d.Project
+			item.Project = d.project
 			if item.Notes == "" {
-				item.Notes = clip(oneLine(d.Notes), 200)
+				item.Notes = textfmt.Clip(textfmt.OneLine(d.notes), 200)
 			}
-			item.Ended = d.EndedAt != nil
+			item.Ended = d.ended
 		}
 		out = append(out, item)
 	}
-	s.directions.mu.Unlock()
 	return out
 }
 
@@ -1289,20 +1264,26 @@ func isScheduledTitle(title string) bool {
 // isRoutineOrAutomatedConversation returns (isRoutine, isAutomatedNonHuman) for a side assistant conversation.
 // Scheduled task runs (OriginTask, task RunSessionID/LastSessionID, or "| 定时 |" title) belong under
 // Project Masters or the General Master, NEVER in the human-facing Assistants or promotable Candidates lists.
-func isRoutineOrAutomatedConversation(c proto.Session, title string, origins map[string]convOrigin, taskRunSessions map[string]string) (isRoutine bool, isAutomated bool) {
+func isRoutineOrAutomatedConversation(c proto.Session, title string, origins map[string]OriginRecord, taskRunSessions map[string]string) (isRoutine bool, isAutomated bool) {
 	if _, ok := taskRunSessions[c.SessionID]; ok {
 		return true, true
 	}
 	origin := c.Origin
 	if origin == "" && origins != nil {
 		if rec, ok := origins[c.SessionID]; ok {
-			origin = rec.Origin
+			if rec.isRoutine {
+				return true, true
+			}
+			if rec.isAutomated {
+				return false, true
+			}
+			origin = rec.origin
 		}
 	}
 	switch origin {
-	case OriginTask:
+	case "task":
 		return true, true
-	case OriginInbox, OriginSpawned, OriginExtension, OriginLarkAgent:
+	case "inbox", "spawned", "extension", "lark_agent":
 		return false, true
 	}
 	if isScheduledTitle(title) || isScheduledTitle(c.Title) {
@@ -1311,15 +1292,15 @@ func isRoutineOrAutomatedConversation(c proto.Session, title string, origins map
 	return false, false
 }
 
-func (s *Service) taskRunSessionIndex(ctx context.Context) ([]Task, map[string]string) {
-	tasks := s.tasksView(ctx, nil)
+func (c *Component) taskRunSessionIndex(ctx context.Context) ([]TaskView, map[string]string) {
+	tasks := c.host.RoutedTasks(ctx)
 	bySession := make(map[string]string, len(tasks)*2)
 	for _, t := range tasks {
-		if t.RunSessionID != "" {
-			bySession[t.RunSessionID] = t.ID
+		if t.runSessionID != "" {
+			bySession[t.runSessionID] = t.id
 		}
-		if t.LastSessionID != "" {
-			bySession[t.LastSessionID] = t.ID
+		if t.lastSessionID != "" {
+			bySession[t.lastSessionID] = t.id
 		}
 	}
 	return tasks, bySession
@@ -1331,14 +1312,14 @@ func (s *Service) taskRunSessionIndex(ctx context.Context) ([]Task, map[string]s
 //  2. candidates: existing genuine non-leader side Assistant conversations promotable to Project Master.
 //  3. routineRuns: live/recent scheduled-run assistant conversations so they can be routed to Project
 //     Masters or the General Master instead of masquerading as Assistants.
-func (s *Service) routedAssistantNodesAndCandidates(ctx context.Context, origins map[string]convOrigin, taskRunSessions map[string]string) ([]routedAssistantNode, []routedCandidateConversation, []struct {
+func (c *Component) routedAssistantNodesAndCandidates(ctx context.Context, origins map[string]OriginRecord, taskRunSessions map[string]string) ([]routedAssistantNode, []routedCandidateConversation, []struct {
 	machine string
 	sess    proto.Session
 	title   string
 	taskID  string
 }) {
-	cfg := s.settings(ctx)
-	titles, _ := s.conversationTitles()
+	cfg := c.host.Settings(ctx)
+	titles := c.host.ConversationTitles()
 	assistants := make([]routedAssistantNode, 0, 4)
 	candidates := make([]routedCandidateConversation, 0, 8)
 	var routineRuns []struct {
@@ -1348,21 +1329,21 @@ func (s *Service) routedAssistantNodesAndCandidates(ctx context.Context, origins
 		taskID  string
 	}
 	seen := map[string]bool{}
-	if cfg.Main != "" {
-		mainName := strings.TrimSpace(titles[cfg.Main].title)
+	if cfg.main != "" {
+		mainName := strings.TrimSpace(titles[cfg.main])
 		if mainName == "" {
 			mainName = "Main"
 		}
 		assistants = append(assistants, routedAssistantNode{
-			ID:        cfg.Main,
+			ID:        cfg.main,
 			Name:      mainName,
-			MachineID: cfg.mainRouteMachine(),
+			MachineID: cfg.mainRouteMachine,
 			IsMain:    true,
 		})
-		seen[cfg.Main] = true
+		seen[cfg.main] = true
 	}
 	machines := make([]string, 0, 2)
-	for _, mid := range []string{cfg.MachineID, cfg.MainMachineID} {
+	for _, mid := range []string{cfg.machineID, cfg.mainMachineID} {
 		mid = strings.TrimSpace(mid)
 		if mid != "" && !slices.Contains(machines, mid) {
 			machines = append(machines, mid)
@@ -1377,7 +1358,7 @@ func (s *Service) routedAssistantNodesAndCandidates(ctx context.Context, origins
 	}
 	var sides []sideRow
 	for _, mid := range machines {
-		list, err := s.sessions(ctx, mid)
+		list, err := c.host.Sessions(ctx, mid)
 		if err != nil {
 			continue
 		}
@@ -1385,7 +1366,7 @@ func (s *Service) routedAssistantNodesAndCandidates(ctx context.Context, origins
 			if !c.Assistant || c.IsDeleted() || c.Archived || c.SessionID == "" {
 				continue
 			}
-			if c.SessionID == cfg.Main || c.SessionID == cfg.BackgroundSupervisor || spaceOf(c) != "" {
+			if c.SessionID == cfg.main || c.SessionID == cfg.backgroundSupervisor || spaceOf(c) != "" {
 				continue
 			}
 			sides = append(sides, sideRow{machine: mid, sess: c})
@@ -1396,7 +1377,7 @@ func (s *Service) routedAssistantNodesAndCandidates(ctx context.Context, origins
 	})
 	for _, row := range sides {
 		c := row.sess
-		title := strings.TrimSpace(cmp.Or(titles[c.SessionID].title, agentLabel(c), short(c.SessionID)))
+		title := strings.TrimSpace(cmp.Or(titles[c.SessionID], textfmt.AgentLabel(c), textfmt.Short(c.SessionID)))
 		isRoutine, isAutomated := isRoutineOrAutomatedConversation(c, title, origins, taskRunSessions)
 		if isRoutine {
 			if !seen[c.SessionID] {
@@ -1418,7 +1399,7 @@ func (s *Service) routedAssistantNodesAndCandidates(ctx context.Context, origins
 		if isAutomated {
 			continue
 		}
-		if !seen[c.SessionID] && !slices.Contains(cfg.Leaders, c.SessionID) {
+		if !seen[c.SessionID] && !slices.Contains(cfg.leaders, c.SessionID) {
 			seen[c.SessionID] = true
 			assistants = append(assistants, routedAssistantNode{
 				ID:        c.SessionID,
@@ -1438,7 +1419,7 @@ func (s *Service) routedAssistantNodesAndCandidates(ctx context.Context, origins
 	return assistants, candidates, routineRuns
 }
 
-func (s *Service) resolveRoutineOwnership(ctx context.Context, snap *sessionRoutingSnapshot, keyID, machine, cwd, sourceSessionID string) (assignedTarget, projID, projName, dirID, dirName string, isGeneral bool, esc []string, source, reason string) {
+func (c *Component) resolveRoutineOwnership(ctx context.Context, snap *SessionRoutingSnapshot, keyID, machine, cwd, sourceSessionID string) (assignedTarget, projID, projName, dirID, dirName string, isGeneral bool, esc []string, source, reason string) {
 	resolveTarget := func(target, label string) bool {
 		if target == "" {
 			return false
@@ -1446,7 +1427,7 @@ func (s *Service) resolveRoutineOwnership(ctx context.Context, snap *sessionRout
 		if target == generalMasterTargetKey {
 			if genID := snap.cfg.GeneralMasterID; genID != "" && snap.activeLeaders[genID] {
 				dirID = genID
-				dirName = cmp.Or(snap.leaderNames[genID], short(genID))
+				dirName = cmp.Or(snap.leaderNames[genID], textfmt.Short(genID))
 				isGeneral = true
 				esc = snap.escalationsForMaster(genID)
 				source = RouteSourceRoutineAssigned
@@ -1461,7 +1442,7 @@ func (s *Service) resolveRoutineOwnership(ctx context.Context, snap *sessionRout
 			projID, projName = p.ID, p.Name
 			if p.MasterID != "" && snap.activeLeaders[p.MasterID] {
 				dirID = p.MasterID
-				dirName = cmp.Or(snap.leaderNames[p.MasterID], p.Name, short(p.MasterID))
+				dirName = cmp.Or(snap.leaderNames[p.MasterID], p.Name, textfmt.Short(p.MasterID))
 				esc = snap.escalationsForMaster(p.MasterID)
 				source = RouteSourceRoutineAssigned
 				reason = fmt.Sprintf("%s -> project %q", label, p.Name)
@@ -1473,7 +1454,7 @@ func (s *Service) resolveRoutineOwnership(ctx context.Context, snap *sessionRout
 		}
 		if snap.activeLeaders[target] {
 			dirID = target
-			dirName = cmp.Or(snap.leaderNames[target], short(target))
+			dirName = cmp.Or(snap.leaderNames[target], textfmt.Short(target))
 			if p, ok := snap.projectByLead[target]; ok {
 				projID, projName = p.ID, p.Name
 			}
@@ -1501,10 +1482,10 @@ func (s *Service) resolveRoutineOwnership(ctx context.Context, snap *sessionRout
 	}
 	// 3. Working directory matches a Project or folder rule.
 	if strings.TrimSpace(cwd) != "" && len(snap.sortedRules) > 0 {
-		canon := s.canonical(machine)
-		home, homeReal := s.resolveMachineHomes(ctx, canon, "", "")
+		canon := c.host.Canonical(machine)
+		home, homeReal := c.resolveMachineHomes(ctx, canon, "", "")
 		for _, r := range snap.sortedRules {
-			if canon != "" && r.MachineID != sessionRouteMachineAll && s.canonical(r.MachineID) != canon {
+			if canon != "" && r.MachineID != sessionRouteMachineAll && c.host.Canonical(r.MachineID) != canon {
 				continue
 			}
 			if proto.DirPatternMatchedOn(cwd, home, homeReal, []string{r.Pattern}) == "" {
@@ -1515,7 +1496,7 @@ func (s *Service) resolveRoutineOwnership(ctx context.Context, snap *sessionRout
 			}
 			if r.DirectionID != "" && snap.activeLeaders[r.DirectionID] {
 				dirID = r.DirectionID
-				dirName = cmp.Or(snap.leaderNames[dirID], projName, short(dirID))
+				dirName = cmp.Or(snap.leaderNames[dirID], projName, textfmt.Short(dirID))
 				isGeneral = dirID == snap.cfg.GeneralMasterID
 				esc = snap.escalationsForMaster(dirID)
 				source = RouteSourceProject
@@ -1532,7 +1513,7 @@ func (s *Service) resolveRoutineOwnership(ctx context.Context, snap *sessionRout
 	// 4. Dedicated General / Unassigned Master catches routines outside any project.
 	if genID := snap.cfg.GeneralMasterID; genID != "" && snap.activeLeaders[genID] {
 		dirID = genID
-		dirName = cmp.Or(snap.leaderNames[genID], short(genID))
+		dirName = cmp.Or(snap.leaderNames[genID], textfmt.Short(genID))
 		isGeneral = true
 		esc = snap.escalationsForMaster(genID)
 		source = RouteSourceGeneralMaster
@@ -1542,25 +1523,6 @@ func (s *Service) resolveRoutineOwnership(ctx context.Context, snap *sessionRout
 	source = RouteSourceMain
 	reason = "unprojectized routine; routed to main (no general master set)"
 	return
-}
-
-func formatTaskScheduleSummary(t Task) string {
-	switch t.Repeat {
-	case repeatDaily:
-		if t.Time != "" {
-			return "daily " + t.Time
-		}
-		return "daily"
-	case repeatInterval:
-		if t.EveryMinutes > 0 {
-			return fmt.Sprintf("every %dm", t.EveryMinutes)
-		}
-		return "interval"
-	case repeatCron:
-		return cmp.Or(t.CronText, t.Cron, "cron")
-	default:
-		return "once"
-	}
 }
 
 type routedSessionRow struct {
@@ -1586,27 +1548,27 @@ type routedSessionRow struct {
 	Classification    *SessionTriageClassification `json:"classification,omitempty"`
 }
 
-func (s *Service) listRoutedSessions(ctx context.Context) []routedSessionRow {
-	snap := s.newSessionRoutingSnapshot(ctx)
+func (c *Component) listRoutedSessions(ctx context.Context) []routedSessionRow {
+	snap := c.newSessionRoutingSnapshot(ctx)
 	rows := make([]routedSessionRow, 0)
-	for _, m := range s.sessionRoutingInventory(ctx, snap, s.devices(ctx)) {
-		for _, c := range m.sessions {
-			if c.Assistant || c.HiddenByDirectory() || c.FoldedUnder() != "" || c.IsSubagent || c.IsCodexSubagent() {
+	for _, m := range c.sessionRoutingInventory(ctx, snap, c.host.Devices(ctx)) {
+		for _, sess := range m.sessions {
+			if sess.Assistant || sess.HiddenByDirectory() || sess.FoldedUnder() != "" || sess.IsSubagent || sess.IsCodexSubagent() {
 				continue
 			}
-			if s.excludedByContextDirFilterOn(ctx, m.ID, m.Home, m.HomeReal, c) {
+			if c.host.ExcludedByContextDirFilterOn(ctx, m.device.ID, m.device.Home, m.device.HomeReal, sess) {
 				continue
 			}
-			res := s.resolveSessionRouteWith(ctx, snap, m.ID, m.Home, m.HomeReal, c)
+			res := c.resolveSessionRouteWith(ctx, snap, m.device.ID, m.device.Home, m.device.HomeReal, sess)
 			escalate := res.Classification != nil && res.Classification.Action == TriageActionEscalateMain
-			reportsMain := snap.settings.Main != "" && slices.Contains(res.ReportTo, snap.settings.Main)
+			reportsMain := snap.settings.main != "" && slices.Contains(res.ReportTo, snap.settings.main)
 			hidden := snap.cfg.Enabled && snap.cfg.HideRoutedFromMain && res.DirectionID != "" && !escalate && !reportsMain
 			rows = append(rows, routedSessionRow{
-				MachineID:         m.ID,
-				SessionID:         c.SessionID,
-				Title:             agentLabel(c),
-				Cwd:               c.Cwd,
-				State:             c.FoldedState(),
+				MachineID:         m.device.ID,
+				SessionID:         sess.SessionID,
+				Title:             textfmt.AgentLabel(sess),
+				Cwd:               sess.Cwd,
+				State:             sess.FoldedState(),
 				ProjectID:         res.ProjectID,
 				ProjectName:       res.ProjectName,
 				DirectionID:       res.DirectionID,
@@ -1625,11 +1587,11 @@ func (s *Service) listRoutedSessions(ctx context.Context) []routedSessionRow {
 		}
 	}
 	// Also include active/recent scheduled-run conversations so users can observe & reassign them.
-	_, taskRunSessions := s.taskRunSessionIndex(ctx)
-	_, _, routineRuns := s.routedAssistantNodesAndCandidates(ctx, snap.origins, taskRunSessions)
+	_, taskRunSessions := c.taskRunSessionIndex(ctx)
+	_, _, routineRuns := c.routedAssistantNodesAndCandidates(ctx, snap.origins, taskRunSessions)
 	for _, rr := range routineRuns {
 		assignKey := cmp.Or(rr.taskID, rr.sess.SessionID)
-		_, projID, projName, dirID, dirName, isGen, esc, src, reason := s.resolveRoutineOwnership(ctx, snap, assignKey, rr.machine, rr.sess.Cwd, "")
+		_, projID, projName, dirID, dirName, isGen, esc, src, reason := c.resolveRoutineOwnership(ctx, snap, assignKey, rr.machine, rr.sess.Cwd, "")
 		rows = append(rows, routedSessionRow{
 			MachineID:         rr.machine,
 			SessionID:         rr.sess.SessionID,
@@ -1650,13 +1612,13 @@ func (s *Service) listRoutedSessions(ctx context.Context) []routedSessionRow {
 	return rows
 }
 
-func (s *Service) masterStartState(key string) *routingMasterStartState {
-	s.sessionRouting.startMu.Lock()
-	defer s.sessionRouting.startMu.Unlock()
-	if s.sessionRouting.masterStarts == nil {
+func (c *Component) masterStartState(key string) *routingMasterStartState {
+	c.routing.startMu.Lock()
+	defer c.routing.startMu.Unlock()
+	if c.routing.masterStarts == nil {
 		return nil
 	}
-	st := s.sessionRouting.masterStarts[key]
+	st := c.routing.masterStarts[key]
 	if st == nil {
 		return nil
 	}
@@ -1664,32 +1626,32 @@ func (s *Service) masterStartState(key string) *routingMasterStartState {
 	return &cp
 }
 
-func (s *Service) setMasterStartState(key string, st *routingMasterStartState) {
-	s.sessionRouting.startMu.Lock()
-	if s.sessionRouting.masterStarts == nil {
-		s.sessionRouting.masterStarts = map[string]*routingMasterStartState{}
+func (c *Component) setMasterStartState(key string, st *routingMasterStartState) {
+	c.routing.startMu.Lock()
+	if c.routing.masterStarts == nil {
+		c.routing.masterStarts = map[string]*routingMasterStartState{}
 	}
 	if st == nil {
-		delete(s.sessionRouting.masterStarts, key)
+		delete(c.routing.masterStarts, key)
 	} else {
 		cp := *st
-		s.sessionRouting.masterStarts[key] = &cp
+		c.routing.masterStarts[key] = &cp
 	}
-	s.sessionRouting.startMu.Unlock()
+	c.routing.startMu.Unlock()
 }
 
-func (s *Service) routingResponsePayload(ctx context.Context, cfg SessionRoutingConfig, canWrite bool) map[string]any {
-	snap := s.newSessionRoutingSnapshot(ctx)
+func (c *Component) routingResponsePayload(ctx context.Context, cfg SessionRoutingConfig, canWrite bool) map[string]any {
+	snap := c.newSessionRoutingSnapshot(ctx)
 	cfg = snap.cfg
-	apiPools, nodePools := s.routingPoolSummaries(ctx)
-	leaders := s.activeRoutedLeaders(ctx)
+	apiPools, nodePools := c.routingPoolSummaries(ctx)
+	leaders := c.activeRoutedLeaders(ctx)
 	leaderByID := make(map[string]routedLeaderSummary, len(leaders))
 	for _, l := range leaders {
 		leaderByID[l.ID] = l
 	}
 
-	tasks, taskRunSessions := s.taskRunSessionIndex(ctx)
-	assistants, candidates, routineRuns := s.routedAssistantNodesAndCandidates(ctx, snap.origins, taskRunSessions)
+	tasks, taskRunSessions := c.taskRunSessionIndex(ctx)
+	assistants, candidates, routineRuns := c.routedAssistantNodesAndCandidates(ctx, snap.origins, taskRunSessions)
 
 	// Build routines list (configured scheduled tasks + live scheduled-run conversations).
 	routines := make([]routedRoutineRow, 0, len(tasks)+len(routineRuns))
@@ -1697,18 +1659,18 @@ func (s *Service) routingResponsePayload(ctx context.Context, cfg SessionRouting
 	routineCountByProj := map[string]int{}
 	routineCountByDir := map[string]int{}
 	for _, t := range tasks {
-		assigned, projID, projName, dirID, dirName, isGen, esc, src, reason := s.resolveRoutineOwnership(ctx, snap, t.ID, cmp.Or(t.ExecutionMachineID, t.MachineID), t.Cwd, t.SessionID)
+		assigned, projID, projName, dirID, dirName, isGen, esc, src, reason := c.resolveRoutineOwnership(ctx, snap, t.id, cmp.Or(t.executionMachineID, t.machineID), t.cwd, t.sessionID)
 		routines = append(routines, routedRoutineRow{
-			ID:                t.ID,
+			ID:                t.id,
 			Kind:              "task",
-			Title:             t.label(),
-			MachineID:         cmp.Or(t.ExecutionMachineID, t.MachineID),
-			SessionID:         cmp.Or(t.RunSessionID, t.LastSessionID, t.SessionID),
-			Cwd:               t.Cwd,
-			Schedule:          formatTaskScheduleSummary(t),
-			Enabled:           t.Enabled,
-			State:             cmp.Or(t.LastStatus, "scheduled"),
-			UpdatedAt:         t.LastRun,
+			Title:             t.label,
+			MachineID:         cmp.Or(t.executionMachineID, t.machineID),
+			SessionID:         cmp.Or(t.runSessionID, t.lastSessionID, t.sessionID),
+			Cwd:               t.cwd,
+			Schedule:          t.scheduleSummary,
+			Enabled:           t.enabled,
+			State:             cmp.Or(t.lastStatus, "scheduled"),
+			UpdatedAt:         t.lastRun,
 			AssignedTarget:    assigned,
 			ProjectID:         projID,
 			ProjectName:       projName,
@@ -1719,7 +1681,7 @@ func (s *Service) routingResponsePayload(ctx context.Context, cfg SessionRouting
 			Source:            src,
 			MatchReason:       reason,
 		})
-		seenRoutineIDs[t.ID] = true
+		seenRoutineIDs[t.id] = true
 		if projID != "" {
 			routineCountByProj[projID]++
 		}
@@ -1731,7 +1693,7 @@ func (s *Service) routingResponsePayload(ctx context.Context, cfg SessionRouting
 		if rr.taskID != "" && seenRoutineIDs[rr.taskID] {
 			continue
 		}
-		assigned, projID, projName, dirID, dirName, isGen, esc, src, reason := s.resolveRoutineOwnership(ctx, snap, rr.sess.SessionID, rr.machine, rr.sess.Cwd, "")
+		assigned, projID, projName, dirID, dirName, isGen, esc, src, reason := c.resolveRoutineOwnership(ctx, snap, rr.sess.SessionID, rr.machine, rr.sess.Cwd, "")
 		routines = append(routines, routedRoutineRow{
 			ID:                rr.sess.SessionID,
 			Kind:              "run",
@@ -1762,7 +1724,7 @@ func (s *Service) routingResponsePayload(ctx context.Context, cfg SessionRouting
 
 	treeProjectRecords := make(map[string]assistantwire.ProjectRecord)
 	if cfg.treeProjects {
-		if records, err := s.projectStore().ListProjects(ctx); err == nil {
+		if records, err := c.projectStore().ListProjects(ctx); err == nil {
 			for _, record := range records {
 				treeProjectRecords[string(record.ID)] = record
 			}
@@ -1786,7 +1748,7 @@ func (s *Service) routingResponsePayload(ctx context.Context, cfg SessionRouting
 		var manager *assistantwire.ProjectManager
 		if cfg.treeProjects {
 			if record, ok := treeProjectRecords[p.ID]; ok {
-				manager = s.projectManagerRecord(ctx, record).Manager
+				manager = c.projectManagerRecord(ctx, record).Manager
 				masterName, masterMachine = manager.Name, manager.MachineID.String()
 				managerSession = manager.SessionID.String()
 				status = string(manager.State)
@@ -1800,17 +1762,17 @@ func (s *Service) routingResponsePayload(ctx context.Context, cfg SessionRouting
 				masterName = l.Name
 				masterMachine = l.MachineID
 			} else {
-				masterName = cmp.Or(snap.leaderNames[p.MasterID], short(p.MasterID))
+				masterName = cmp.Or(snap.leaderNames[p.MasterID], textfmt.Short(p.MasterID))
 			}
-		} else if st := s.masterStartState(p.ID); st != nil {
+		} else if st := c.masterStartState(p.ID); st != nil {
 			status = st.Status
 			masterErr = st.Error
 		}
 		effEsc := slices.Clone(p.EscalationTargets)
 		if len(effEsc) == 0 && p.MasterID != "" {
 			effEsc = snap.escalationsForMaster(p.MasterID)
-		} else if len(effEsc) == 0 && snap.settings.Main != "" {
-			effEsc = []string{snap.settings.Main}
+		} else if len(effEsc) == 0 && snap.settings.main != "" {
+			effEsc = []string{snap.settings.main}
 		}
 		projects = append(projects, routedProjectView{
 			RoutingProject:       p,
@@ -1876,8 +1838,8 @@ func (s *Service) routingResponsePayload(ctx context.Context, cfg SessionRouting
 		Status:            "unassigned",
 		EscalationTargets: slices.Clone(cfg.GeneralEscalations),
 	}
-	if len(genView.EscalationTargets) == 0 && snap.settings.Main != "" {
-		genView.EscalationTargets = []string{snap.settings.Main}
+	if len(genView.EscalationTargets) == 0 && snap.settings.main != "" {
+		genView.EscalationTargets = []string{snap.settings.main}
 	}
 	if cfg.GeneralMasterID != "" && snap.activeLeaders[cfg.GeneralMasterID] {
 		genView.Status = "ready"
@@ -1885,10 +1847,10 @@ func (s *Service) routingResponsePayload(ctx context.Context, cfg SessionRouting
 			genView.Name = l.Name
 			genView.MachineID = l.MachineID
 		} else {
-			genView.Name = cmp.Or(snap.leaderNames[cfg.GeneralMasterID], short(cfg.GeneralMasterID))
+			genView.Name = cmp.Or(snap.leaderNames[cfg.GeneralMasterID], textfmt.Short(cfg.GeneralMasterID))
 		}
 		genView.RoutineCount = routineCountByDir[cfg.GeneralMasterID]
-	} else if st := s.masterStartState(generalMasterTargetKey); st != nil {
+	} else if st := c.masterStartState(generalMasterTargetKey); st != nil {
 		genView.Status = st.Status
 		genView.Error = st.Error
 	}
@@ -1925,28 +1887,28 @@ type createRoutingMasterRequest struct {
 	ReportTo          []string `json:"report_to,omitempty"`
 }
 
-func (s *Service) startGeneralMasterAsync(name, description, notes, poolID string, escTargets []string) {
+func (c *Component) startGeneralMasterAsync(name, description, notes, poolID string, escTargets []string) {
 	key := generalMasterTargetKey
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 
 	fail := func(err error) {
-		s.logf("routing master async start %s: %v", key, err)
-		s.setMasterStartState(key, &routingMasterStartState{
+		c.host.Logf("routing master async start %s: %v", key, err)
+		c.setMasterStartState(key, &routingMasterStartState{
 			Status:    "error",
 			Error:     err.Error(),
 			StartedAt: time.Now().UTC(),
 		})
 	}
 
-	cfg := s.settings(ctx)
-	if cfg.MachineID == "" {
+	cfg := c.host.Settings(ctx)
+	if cfg.machineID == "" {
 		fail(errors.New("assistant machine is not configured"))
 		return
 	}
 
 	var initPrompt string
-	isZH := strings.HasPrefix(strings.ToLower(string(s.lang(ctx))), "zh")
+	isZH := strings.HasPrefix(strings.ToLower(string(c.host.Lang(ctx))), "zh")
 	if isZH {
 		initPrompt = fmt.Sprintf("你是「%s」（无项目/通用统一主管），负责承接不属于具体项目的散落会话与通用定时巡检任务，自行督办、答疑与收敛噪音；仅在需要主人拍板、跨项目冲突或高风险动作时升级给上级助理。", name)
 	} else {
@@ -1957,7 +1919,7 @@ func (s *Service) startGeneralMasterAsync(name, description, notes, poolID strin
 	}
 
 	settings := assistantwire.LeaderSettings{PoolID: proto.ExecutionPoolID(poolID)}
-	sess, pin, serr := s.startLeaderConversation(ctx, "", settings, cfg.MachineID, "", "", "", initPrompt)
+	sess, pin, serr := c.host.StartLeaderConversation(ctx, "", settings, cfg.machineID, "", "", "", initPrompt)
 	if serr != nil {
 		fail(fmt.Errorf("start general master conversation: %w", serr))
 		return
@@ -1965,7 +1927,7 @@ func (s *Service) startGeneralMasterAsync(name, description, notes, poolID strin
 	convID := sess.SessionID
 	deadline := time.Now().Add(6 * time.Second)
 	for time.Now().Before(deadline) {
-		if c, ok := s.session(ctx, cfg.MachineID, convID); ok && c.Assistant {
+		if c, ok := c.host.Session(ctx, cfg.machineID, convID); ok && c.Assistant {
 			break
 		}
 		select {
@@ -1976,37 +1938,37 @@ func (s *Service) startGeneralMasterAsync(name, description, notes, poolID strin
 		}
 	}
 
-	if _, err := s.makeDirection(ctx, convID, "", "", name); err != nil {
+	if _, _, _, err := c.host.MakeDirection(ctx, convID, "", "", name); err != nil {
 		fail(err)
 		return
 	}
-	if err := s.recordLeaderSession(ctx, convID, sess, pin); err != nil {
+	if err := c.host.RecordLeaderSession(ctx, convID, sess, pin); err != nil {
 		fail(err)
 		return
 	}
 	if poolID != "" {
-		if err := s.saveLeaderSettings(ctx, convID, &settings); err != nil {
+		if err := c.host.SaveLeaderSettings(ctx, convID, &settings); err != nil {
 			fail(err)
 			return
 		}
 	}
 	if noteText := strings.TrimSpace(cmp.Or(notes, description)); noteText != "" {
-		if _, _, nerr := s.setCurrentDirectionNotes(ctx, convID, noteText, nil); nerr != nil {
-			s.logf("routing master %s notes: %v", short(convID), nerr)
+		if nerr := c.host.SetCurrentDirectionNotes(ctx, convID, noteText); nerr != nil {
+			c.host.Logf("routing master %s notes: %v", textfmt.Short(convID), nerr)
 		}
 	}
 
-	routingCfg, _ := s.projectRoutingView(ctx, s.sessionRoutingConfig(ctx))
+	routingCfg, _ := c.projectRoutingView(ctx, c.sessionRoutingConfig(ctx))
 	routingCfg.Projects, routingCfg.Rules = nil, nil
 	routingCfg.GeneralMasterID = convID
 	if len(escTargets) > 0 {
 		routingCfg.GeneralEscalations, _ = cleanTargetIDList(escTargets, convID)
 	}
-	if _, err := s.SetSessionRoutingConfig(ctx, routingCfg); err != nil {
+	if _, err := c.SetSessionRoutingConfig(ctx, routingCfg); err != nil {
 		fail(err)
 		return
 	}
-	s.setMasterStartState(key, &routingMasterStartState{
+	c.setMasterStartState(key, &routingMasterStartState{
 		Status:    "ready",
 		SessionID: convID,
 		StartedAt: time.Now().UTC(),
@@ -2016,9 +1978,9 @@ func (s *Service) startGeneralMasterAsync(name, description, notes, poolID strin
 // createOrPromoteRoutingMaster creates or updates a Project (or the General Master)
 // without blocking on startup. Projects receive a bound identity immediately; an
 // explicit request to start the Unsorted manager can launch asynchronously.
-func (s *Service) createOrPromoteRoutingMaster(ctx context.Context, req createRoutingMasterRequest) (*leaderView, SessionRoutingConfig, string, error) {
-	name := clip(oneLine(strings.TrimSpace(req.Name)), directionNameMost)
-	description := clip(strings.TrimSpace(cmp.Or(req.Description, req.Notes)), 300)
+func (c *Component) createOrPromoteRoutingMaster(ctx context.Context, req createRoutingMasterRequest) (any, SessionRoutingConfig, string, error) {
+	name := textfmt.Clip(textfmt.OneLine(strings.TrimSpace(req.Name)), directionNameMost)
+	description := textfmt.Clip(strings.TrimSpace(cmp.Or(req.Description, req.Notes)), 300)
 	convID := strings.TrimSpace(req.ConversationID)
 	projID := strings.TrimSpace(req.ProjectID)
 
@@ -2029,7 +1991,7 @@ func (s *Service) createOrPromoteRoutingMaster(ctx context.Context, req createRo
 		return nil, SessionRoutingConfig{}, "", errors.New("project or master name is required")
 	}
 	poolID := strings.TrimSpace(req.PoolID)
-	if poolID != "" && !validPoolID(poolID) {
+	if poolID != "" && !execpoolhost.ValidPoolID(poolID) {
 		return nil, SessionRoutingConfig{}, "", fmt.Errorf("invalid pool_id %q", req.PoolID)
 	}
 
@@ -2070,8 +2032,9 @@ func (s *Service) createOrPromoteRoutingMaster(ctx context.Context, req createRo
 		startNow = *req.StartNow
 	}
 
-	routingCfg, _ := s.projectRoutingView(ctx, s.sessionRoutingConfig(ctx))
-	var view *leaderView
+	routingCfg, _ := c.projectRoutingView(ctx, c.sessionRoutingConfig(ctx))
+	var view any
+	var viewName, viewTitle string
 	masterStatus := "unassigned"
 
 	// 1. If promoting/binding an existing conversation, promote synchronously (fast DB write, no process spawn).
@@ -2083,14 +2046,14 @@ func (s *Service) createOrPromoteRoutingMaster(ctx context.Context, req createRo
 		}
 	}
 	if convID != "" {
-		v, merr := s.makeDirection(ctx, convID, "", "", name)
+		v, vName, vTitle, merr := c.host.MakeDirection(ctx, convID, "", "", name)
 		if merr != nil {
 			return nil, SessionRoutingConfig{}, "", merr
 		}
-		view = v
+		view, viewName, viewTitle = v, vName, vTitle
 		if description != "" {
-			if _, _, nerr := s.setCurrentDirectionNotes(ctx, convID, description, nil); nerr != nil {
-				s.logf("routing master %s notes: %v", short(convID), nerr)
+			if nerr := c.host.SetCurrentDirectionNotes(ctx, convID, description); nerr != nil {
+				c.host.Logf("routing master %s notes: %v", textfmt.Short(convID), nerr)
 			}
 		}
 		masterStatus = "ready"
@@ -2104,24 +2067,24 @@ func (s *Service) createOrPromoteRoutingMaster(ctx context.Context, req createRo
 			if len(escTargets) > 0 {
 				routingCfg.GeneralEscalations, _ = cleanTargetIDList(escTargets, convID)
 			}
-			s.setMasterStartState(generalMasterTargetKey, nil)
+			c.setMasterStartState(generalMasterTargetKey, nil)
 		} else {
 			if len(escTargets) > 0 {
 				routingCfg.GeneralEscalations = escTargets
 			}
 			if startNow {
-				if s.settings(ctx).MachineID == "" {
+				if c.host.Settings(ctx).machineID == "" {
 					return nil, SessionRoutingConfig{}, "", errors.New("assistant machine is not configured")
 				}
 				masterStatus = "starting"
-				s.setMasterStartState(generalMasterTargetKey, &routingMasterStartState{
+				c.setMasterStartState(generalMasterTargetKey, &routingMasterStartState{
 					Status:    "starting",
 					StartedAt: time.Now().UTC(),
 				})
-				go s.startGeneralMasterAsync(name, description, req.Notes, poolID, escTargets)
+				go c.startGeneralMasterAsync(name, description, req.Notes, poolID, escTargets)
 			}
 		}
-		saved, serr := s.SetSessionRoutingConfig(ctx, routingCfg)
+		saved, serr := c.SetSessionRoutingConfig(ctx, routingCfg)
 		if serr != nil {
 			return view, routingCfg, masterStatus, serr
 		}
@@ -2171,7 +2134,7 @@ func (s *Service) createOrPromoteRoutingMaster(ctx context.Context, req createRo
 		routingCfg.Projects[idx] = proj
 	} else {
 		if name == "" && view != nil {
-			name = cmp.Or(view.Name, view.Title, short(convID))
+			name = cmp.Or(viewName, viewTitle, textfmt.Short(convID))
 		}
 		proj = RoutingProject{
 			ID:                cmp.Or(projID, slugProjectID(name, len(routingCfg.Projects))),
@@ -2197,44 +2160,44 @@ func (s *Service) createOrPromoteRoutingMaster(ctx context.Context, req createRo
 	}
 
 	routingCfg.Rules = nil
-	saved, serr := s.setSessionRoutingConfig(ctx, routingCfg, true)
+	saved, serr := c.setSessionRoutingConfig(ctx, routingCfg, true)
 	if serr != nil {
 		return view, routingCfg, masterStatus, serr
 	}
 	// The project already owns its manager. Opening, messaging, or a report
 	// starts a process if needed.
-	if err := s.reconcileProjectManagers(ctx); err != nil {
+	if err := c.reconcileProjectManagers(ctx); err != nil {
 		return view, saved, masterStatus, err
 	}
 	if convID == "" {
 		masterStatus = "not_started"
-		saved, _ = s.projectRoutingView(ctx, s.sessionRoutingConfig(ctx))
+		saved, _ = c.projectRoutingView(ctx, c.sessionRoutingConfig(ctx))
 	}
 	return view, saved, masterStatus, nil
 }
 
-func (s *Service) sessionRoutingRoutes() {
-	s.handle("GET "+sessionRoutingRoute, func(w http.ResponseWriter, r *http.Request) {
+func (c *Component) registerSessionRoutingRoutes(k seam.Kernel) {
+	k.Route(seam.NewRoute("GET "+sessionRoutingRoute, func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
-		if err := s.repairProjectRouting(ctx); err != nil {
+		if err := c.repairProjectRouting(ctx); err != nil {
 			apierr.Write(w, http.StatusServiceUnavailable, err)
 			return
 		}
-		cfg := s.sessionRoutingConfig(ctx)
-		apierr.WriteJSON(w, s.routingResponsePayload(ctx, cfg, fullRole(r)))
-	})
+		cfg := c.sessionRoutingConfig(ctx)
+		apierr.WriteJSON(w, c.routingResponsePayload(ctx, cfg, k.Full(r)))
+	}))
 
-	s.handle("PUT "+sessionRoutingRoute, func(w http.ResponseWriter, r *http.Request) {
-		if !fullRole(r) {
+	k.Route(seam.NewRoute("PUT "+sessionRoutingRoute, func(w http.ResponseWriter, r *http.Request) {
+		if !k.Full(r) {
 			apierr.Write(w, http.StatusForbidden, errors.New("only full access may change session routing"))
 			return
 		}
 		var in SessionRoutingConfig
 		if err := decodeBody(w, r, &in, 256<<10); err != nil {
-			writeBodyErr(w, err, err)
+			k.BodyError(w, err, err)
 			return
 		}
-		saved, err := s.setSessionRoutingConfig(r.Context(), in, true)
+		saved, err := c.setSessionRoutingConfig(r.Context(), in, true)
 		if err != nil {
 			if errors.Is(err, db.ErrProjectConflict) {
 				apierr.Write(w, http.StatusConflict, i18n.Err("project.conflict"))
@@ -2247,46 +2210,46 @@ func (s *Service) sessionRoutingRoutes() {
 			apierr.Write(w, http.StatusServiceUnavailable, err)
 			return
 		}
-		apierr.WriteJSON(w, s.routingResponsePayload(r.Context(), saved, true))
-	})
+		apierr.WriteJSON(w, c.routingResponsePayload(r.Context(), saved, true))
+	}))
 
-	s.handle("POST "+sessionRoutingMastersPath, func(w http.ResponseWriter, r *http.Request) {
-		if !fullRole(r) {
+	k.Route(seam.NewRoute("POST "+sessionRoutingMastersPath, func(w http.ResponseWriter, r *http.Request) {
+		if !k.Full(r) {
 			apierr.Write(w, http.StatusForbidden, errors.New("only full access may create or promote project masters"))
 			return
 		}
 		var in createRoutingMasterRequest
 		if err := decodeBody(w, r, &in, 32<<10); err != nil {
-			writeBodyErr(w, err, err)
+			k.BodyError(w, err, err)
 			return
 		}
-		if err := s.repairProjectRouting(r.Context()); err != nil {
+		if err := c.repairProjectRouting(r.Context()); err != nil {
 			apierr.Write(w, http.StatusServiceUnavailable, err)
 			return
 		}
-		view, savedCfg, status, err := s.createOrPromoteRoutingMaster(r.Context(), in)
+		view, savedCfg, status, err := c.createOrPromoteRoutingMaster(r.Context(), in)
 		if err != nil {
 			apierr.Write(w, http.StatusBadRequest, err)
 			return
 		}
-		payload := s.routingResponsePayload(r.Context(), savedCfg, true)
+		payload := c.routingResponsePayload(r.Context(), savedCfg, true)
 		payload["leader"] = view
 		payload["master_status"] = status
 		apierr.WriteJSON(w, payload)
-	})
+	}))
 
-	s.handle("GET "+sessionRoutingSessRoute, func(w http.ResponseWriter, r *http.Request) {
+	k.Route(seam.NewRoute("GET "+sessionRoutingSessRoute, func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
-		cfg := s.sessionRoutingConfig(ctx)
+		cfg := c.sessionRoutingConfig(ctx)
 		apierr.WriteJSON(w, map[string]any{
 			"enabled":  cfg.Enabled,
-			"leaders":  s.activeRoutedLeaders(ctx),
-			"sessions": s.listRoutedSessions(ctx),
+			"leaders":  c.activeRoutedLeaders(ctx),
+			"sessions": c.listRoutedSessions(ctx),
 		})
-	})
+	}))
 
-	s.handle("POST "+sessionRoutingTriagePath, func(w http.ResponseWriter, r *http.Request) {
-		if !fullRole(r) {
+	k.Route(seam.NewRoute("POST "+sessionRoutingTriagePath, func(w http.ResponseWriter, r *http.Request) {
+		if !k.Full(r) {
 			apierr.Write(w, http.StatusForbidden, errors.New("only full access may run session routing triage"))
 			return
 		}
@@ -2298,15 +2261,15 @@ func (s *Service) sessionRoutingRoutes() {
 		}
 		if r.Body != nil && r.ContentLength != 0 {
 			if err := decodeBody(w, r, &req, 16<<10); err != nil {
-				writeBodyErr(w, err, err)
+				k.BodyError(w, err, err)
 				return
 			}
 		}
-		res, err := s.runSessionRoutingTriagePass(r.Context(), req.DryRun, req.MachineID, req.SessionID, req.Limit)
+		res, err := c.runSessionRoutingTriagePass(r.Context(), req.DryRun, req.MachineID, req.SessionID, req.Limit)
 		if err != nil {
 			apierr.Write(w, http.StatusServiceUnavailable, err)
 			return
 		}
 		apierr.WriteJSON(w, res)
-	})
+	}))
 }

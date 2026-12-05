@@ -25,7 +25,9 @@ import (
 var componentHooks = []struct {
 	file  string
 	decls int
-}{}
+}{
+	{"internal/assistant/projects/hooks.go", 45},
+}
 
 const componentHooksHint = "move the test that needs it into the component's own package and delete the hook " +
 	"(docs/server/architecture.md \"The assistant root package\")"

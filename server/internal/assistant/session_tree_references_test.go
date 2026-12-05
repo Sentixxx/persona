@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/agentevent"
+	"github.com/nwverse/persona/server/internal/assistant/projects"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -1062,7 +1063,7 @@ func TestSessionReferenceProjectTreeAndMainRoot(t *testing.T) {
 	}
 	// Bind live manager handles on "server" for both projects.
 	for _, pair := range [][2]string{{alpha.NodeKey, "mgr-alpha"}, {beta.NodeKey, "mgr-beta"}} {
-		key := projectNodeKey(pair[0])
+		key := projects.ProjectNodeKey(pair[0])
 		node, err := s.sessionTreeStore().SessionTreeGet(ctx, key.MachineID, key.SessionID)
 		if err != nil || node == nil {
 			t.Fatalf("project node %s missing: %v", pair[0], err)
@@ -1139,7 +1140,7 @@ func TestSessionReferenceProjectTreeAndMainRoot(t *testing.T) {
 		t.Fatalf("project message status %d: %s", rec.Code, rec.Body.String())
 	}
 	// Delivering the message starts Alpha's real leader, which may replace the bound handle.
-	alphaKey := projectNodeKey(alpha.NodeKey)
+	alphaKey := projects.ProjectNodeKey(alpha.NodeKey)
 	alphaNode, err := s.sessionTreeStore().SessionTreeGet(ctx, alphaKey.MachineID, alphaKey.SessionID)
 	if err != nil || alphaNode == nil || alphaNode.ResumeHandle == "" {
 		t.Fatalf("alpha manager node after message: %+v, %v", alphaNode, err)
@@ -1359,7 +1360,7 @@ func TestSessionReferenceQueuedProjectReportRetiresAfterRefiling(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, pair := range [][2]string{{alpha.NodeKey, "mgr-alpha"}, {beta.NodeKey, "mgr-beta"}} {
-		key := projectNodeKey(pair[0])
+		key := projects.ProjectNodeKey(pair[0])
 		node, _ := s.sessionTreeStore().SessionTreeGet(ctx, key.MachineID, key.SessionID)
 		handle := pair[1]
 		no := false
@@ -1384,7 +1385,7 @@ func TestSessionReferenceQueuedProjectReportRetiresAfterRefiling(t *testing.T) {
 	if rep.IsError {
 		t.Fatalf("tree_report failed: %s", resultText(rep))
 	}
-	alphaKey := projectNodeKey(alpha.NodeKey)
+	alphaKey := projects.ProjectNodeKey(alpha.NodeKey)
 	// Delivery starts Alpha's real leader, which replaces the bound handle; address its current one.
 	alphaManager := func() string {
 		t.Helper()

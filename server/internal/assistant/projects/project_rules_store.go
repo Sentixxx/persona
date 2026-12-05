@@ -1,4 +1,4 @@
-package assistant
+package projects
 
 import (
 	"context"
@@ -9,13 +9,13 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 )
 
-func (b *projectBook) ProjectRules(context.Context) (assistantwire.ProjectRuleset, error) {
+func (b *ProjectBook) ProjectRules(context.Context) (assistantwire.ProjectRuleset, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return db.CloneProjectRuleset(b.rules), nil
 }
 
-func (b *projectBook) ChangeProjectRules(_ context.Context, change func(assistantwire.ProjectRuleset) ([]assistantwire.ProjectRule, error)) (assistantwire.ProjectRuleset, error) {
+func (b *ProjectBook) ChangeProjectRules(_ context.Context, change func(assistantwire.ProjectRuleset) ([]assistantwire.ProjectRule, error)) (assistantwire.ProjectRuleset, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	old := db.CloneProjectRuleset(b.rules)
@@ -31,7 +31,7 @@ func (b *projectBook) ChangeProjectRules(_ context.Context, change func(assistan
 	return saved, nil
 }
 
-func (b *projectBook) ProjectCheckoutRemote(_ context.Context, machine, checkout string) (*string, error) {
+func (b *ProjectBook) ProjectCheckoutRemote(_ context.Context, machine, checkout string) (*string, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if remote, found := b.checkoutRemotes[[2]string{machine, checkout}]; found {
@@ -40,7 +40,7 @@ func (b *projectBook) ProjectCheckoutRemote(_ context.Context, machine, checkout
 	return nil, nil
 }
 
-func (b *projectBook) RecordProjectCheckoutRemote(_ context.Context, machine, checkout, remote string) error {
+func (b *ProjectBook) RecordProjectCheckoutRemote(_ context.Context, machine, checkout, remote string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.checkoutRemotes == nil {
@@ -50,7 +50,7 @@ func (b *projectBook) RecordProjectCheckoutRemote(_ context.Context, machine, ch
 	return nil
 }
 
-func (b *projectBook) RecordProjectSessions(_ context.Context, attrs map[string]assistantwire.ProjectRuleAttributes) error {
+func (b *ProjectBook) RecordProjectSessions(_ context.Context, attrs map[string]assistantwire.ProjectRuleAttributes) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.sessionAttrs == nil {
@@ -65,7 +65,7 @@ func (b *projectBook) RecordProjectSessions(_ context.Context, attrs map[string]
 	return nil
 }
 
-func (b *projectBook) ProjectSessionAttributes(_ context.Context, ids []string) (assistantwire.ProjectRuleAttributes, error) {
+func (b *ProjectBook) ProjectSessionAttributes(_ context.Context, ids []string) (assistantwire.ProjectRuleAttributes, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for _, id := range ids {
@@ -79,15 +79,15 @@ func (b *projectBook) ProjectSessionAttributes(_ context.Context, ids []string) 
 	return assistantwire.ProjectRuleAttributes{}, nil
 }
 
-func (b *projectBook) ProjectSubjectIDs(_ context.Context, kind, after string, limit int) ([]string, error) {
+func (b *ProjectBook) ProjectSubjectIDs(_ context.Context, kind, after string, limit int) ([]string, error) {
 	return b.projectSubjectIDs(kind, after, limit, false)
 }
 
-func (b *projectBook) ProjectUnsortedSubjectIDs(_ context.Context, kind, after string, limit int) ([]string, error) {
+func (b *ProjectBook) ProjectUnsortedSubjectIDs(_ context.Context, kind, after string, limit int) ([]string, error) {
 	return b.projectSubjectIDs(kind, after, limit, true)
 }
 
-func (b *projectBook) projectSubjectIDs(kind, after string, limit int, includeLocked bool) ([]string, error) {
+func (b *ProjectBook) projectSubjectIDs(kind, after string, limit int, includeLocked bool) ([]string, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	var ids []string

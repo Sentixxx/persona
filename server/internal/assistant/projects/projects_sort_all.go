@@ -1,4 +1,4 @@
-package assistant
+package projects
 
 import (
 	"context"
@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/kernel/seam"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -16,41 +17,43 @@ import (
 	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
-func (s *Service) projectSortAll(w http.ResponseWriter, r *http.Request) {
-	if !fullRole(r) {
-		apierr.Write(w, http.StatusForbidden, i18n.Err("http-status.forbidden"))
-		return
+func (c *Component) projectSortAllHandler(k seam.Kernel) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !k.Full(r) {
+			apierr.Write(w, http.StatusForbidden, i18n.Err("http-status.forbidden"))
+			return
+		}
+		var input struct {
+			DryRun *bool `json:"dry_run"`
+		}
+		if err := decodeOptionalBody(w, r, &input, 4<<10); err != nil {
+			writeProjectBodyError(w, err)
+			return
+		}
+		if input.DryRun == nil {
+			writeProjectInputError(w, "project.invalid_input")
+			return
+		}
+		out, err := c.sortAllProjects(r.Context(), *input.DryRun)
+		if err != nil {
+			c.writeProjectStoreError(w, err)
+			return
+		}
+		apierr.WriteJSON(w, out)
 	}
-	var input struct {
-		DryRun *bool `json:"dry_run"`
-	}
-	if err := decodeOptionalBody(w, r, &input, 4<<10); err != nil {
-		writeProjectBodyError(w, err)
-		return
-	}
-	if input.DryRun == nil {
-		writeProjectInputError(w, "project.invalid_input")
-		return
-	}
-	out, err := s.sortAllProjects(r.Context(), *input.DryRun)
-	if err != nil {
-		s.writeProjectStoreError(w, err)
-		return
-	}
-	apierr.WriteJSON(w, out)
 }
 
-func (s *Service) sortAllProjects(ctx context.Context, dryRun bool) (assistantwire.ProjectSortResult, error) {
-	s.projectSorting.pass.Lock()
-	defer s.projectSorting.pass.Unlock()
+func (c *Component) sortAllProjects(ctx context.Context, dryRun bool) (assistantwire.ProjectSortResult, error) {
+	c.sorting.pass.Lock()
+	defer c.sorting.pass.Unlock()
 	out := assistantwire.ProjectSortResult{Moves: []assistantwire.ProjectSortMove{}}
-	store := s.projectStore()
-	pass, err := s.projectRulePass(ctx, store)
+	store := c.projectStore()
+	pass, err := c.projectRulePass(ctx, store)
 	if err != nil {
 		return out, err
 	}
 	pass.movesOnly = true
-	nodes, err := s.projectInventoryNodes(ctx, store)
+	nodes, err := c.projectInventoryNodes(ctx, store)
 	if err != nil {
 		return out, err
 	}
@@ -64,12 +67,12 @@ func (s *Service) sortAllProjects(ctx context.Context, dryRun bool) (assistantwi
 	}
 	defer func() {
 		if pass.changed {
-			s.broadcastSessionTreeChanged(ctx)
+			c.host.BroadcastSessionTreeChanged(ctx)
 		}
 	}()
 	seen := make(map[projectSortKey]bool)
-	err = s.walkProjectSubjects(ctx, store, func(key projectSortKey) error {
-		subject, err := s.projectSubject(key.kind, key.id)
+	err = c.walkProjectSubjects(ctx, store, func(key projectSortKey) error {
+		subject, err := c.projectSubject(key.kind, key.id)
 		if err != nil {
 			return err
 		}
@@ -79,7 +82,7 @@ func (s *Service) sortAllProjects(ctx context.Context, dryRun bool) (assistantwi
 			if err := json.Unmarshal([]byte(id), &ref); err != nil {
 				return err
 			}
-			node, err := s.projectSessionNode(ctx, ref[0], ref[1])
+			node, err := c.projectSessionNode(ctx, ref[0], ref[1])
 			if err != nil {
 				return err
 			}
@@ -96,7 +99,7 @@ func (s *Service) sortAllProjects(ctx context.Context, dryRun bool) (assistantwi
 			return err
 		}
 		out.Scanned++
-		record, err := s.projectAttributes(ctx, store, subject)
+		record, err := c.projectAttributes(ctx, store, subject)
 		if err != nil || record == nil {
 			return err
 		}
@@ -131,8 +134,8 @@ func (p *projectSortPass) isRoot(ctx context.Context, subject db.ProjectSubject)
 			return projectNodeKey(project.NodeKey) == parent
 		}), nil
 	case "inbox_item":
-		item, err := p.service.projectInboxItem(ctx, string(id))
-		return item != nil && item.Parent == nil, err
+		item, err := p.service.host.ProjectInboxItem(ctx, string(id))
+		return item != nil && item.parentKind == "", err
 	default:
 		return true, nil
 	}

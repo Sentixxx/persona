@@ -1,4 +1,4 @@
-package assistant
+package projects
 
 import (
 	"cmp"
@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/externalbinding/externalbindingadapt"
+	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/project"
@@ -36,27 +37,27 @@ type projectSortBook struct {
 	todoText map[string][2]string // owned by the sorter
 }
 
-func (s *Service) queueProjectSessions(d DeviceSessions) {
+func (c *Component) queueProjectSessions(d assistantwire.DeviceSessions) {
 	items := make(map[projectSortKey]proto.Session, len(d.Sessions))
-	machine, _ := s.resolvePhysicalMachine(d.MachineID)
+	machine, _ := c.host.ResolvePhysicalMachine(d.MachineID)
 	for _, session := range d.Sessions {
 		if session.SessionID != "" && !session.IsDeleted() {
 			session.MachineID = machine
 			items[projectSortKey{"session", runtimeListID(machine, session.SessionID)}] = session
 		}
 	}
-	s.queueProjectSort(items, false, false)
+	c.queueProjectSort(items, false, false)
 }
 
-func (s *Service) queueProjectTodo(id string) {
-	s.queueProjectSort(map[projectSortKey]proto.Session{{"todo", id}: {}}, false, false)
+func (c *Component) queueProjectTodo(id string) {
+	c.queueProjectSort(map[projectSortKey]proto.Session{{"todo", id}: {}}, false, false)
 }
 
-func (s *Service) queueProjectSort(items map[projectSortKey]proto.Session, todos, rescan bool) {
+func (c *Component) queueProjectSort(items map[projectSortKey]proto.Session, todos, rescan bool) {
 	if len(items) == 0 && !todos && !rescan {
 		return
 	}
-	b := &s.projectSorting
+	b := &c.sorting
 	b.mu.Lock()
 	if b.pending == nil {
 		b.pending = items
@@ -72,12 +73,12 @@ func (s *Service) queueProjectSort(items map[projectSortKey]proto.Session, todos
 	b.running = true
 	b.mu.Unlock()
 	if start {
-		go s.runProjectSorter()
+		go c.runProjectSorter()
 	}
 }
 
-func (s *Service) runProjectSorter() {
-	b := &s.projectSorting
+func (c *Component) runProjectSorter() {
+	b := &c.sorting
 	for {
 		b.mu.Lock()
 		pending, todos, rescan := b.pending, b.todos, b.rescan
@@ -88,30 +89,30 @@ func (s *Service) runProjectSorter() {
 			return
 		}
 		b.mu.Unlock()
-		ctx := db.Background(s.runCtx())
-		if err := s.sortProjectBatch(ctx, pending, todos, rescan); err != nil && ctx.Err() == nil {
+		ctx := db.Background(c.host.RunCtx())
+		if err := c.sortProjectBatch(ctx, pending, todos, rescan); err != nil && ctx.Err() == nil {
 			if errors.Is(err, db.ErrProjectConflict) {
-				s.queueProjectSort(nil, false, true)
+				c.queueProjectSort(nil, false, true)
 			} else {
-				s.logf("sort projects: %v", err)
+				c.host.Logf("sort projects: %v", err)
 			}
 		}
 	}
 }
 
-func (s *Service) sortProjectBatch(ctx context.Context, pending map[projectSortKey]proto.Session, todos, rescan bool) error {
-	s.projectSorting.pass.Lock()
-	defer s.projectSorting.pass.Unlock()
-	store := s.projectStore()
-	if err := s.registerSessionTreeRows(ctx, slices.Collect(maps.Values(pending))); err != nil {
+func (c *Component) sortProjectBatch(ctx context.Context, pending map[projectSortKey]proto.Session, todos, rescan bool) error {
+	c.sorting.pass.Lock()
+	defer c.sorting.pass.Unlock()
+	store := c.projectStore()
+	if err := c.host.RegisterSessionTreeRows(ctx, slices.Collect(maps.Values(pending))); err != nil {
 		return err
 	}
 	for keys := range slices.Chunk(slices.Collect(maps.Keys(pending)), projectSortBatch) {
-		if err := s.recordProjectSessions(ctx, store, pending, keys); err != nil {
+		if err := c.recordProjectSessions(ctx, store, pending, keys); err != nil {
 			return err
 		}
 	}
-	p, err := s.projectRulePass(ctx, store)
+	p, err := c.projectRulePass(ctx, store)
 	if err != nil || len(p.projects) == 0 {
 		return err
 	}
@@ -119,23 +120,23 @@ func (s *Service) sortProjectBatch(ctx context.Context, pending map[projectSortK
 	if pending == nil {
 		pending = make(map[projectSortKey]proto.Session)
 	}
-	if todos && s.todosLoaded() {
-		s.queueChangedProjectTodos(pending)
+	if todos && c.host.TodosLoaded() {
+		c.queueChangedProjectTodos(pending)
 	}
 	defer func() {
 		if p.changed {
-			s.broadcastSessionTreeChanged(ctx)
+			c.host.BroadcastSessionTreeChanged(ctx)
 		}
 	}()
 	sort := func(key projectSortKey) error {
-		subject, err := s.projectSubject(key.kind, key.id)
+		subject, err := c.projectSubject(key.kind, key.id)
 		if err == nil {
 			root, rootErr := p.isRoot(ctx, subject)
 			if rootErr != nil || !root {
 				return rootErr
 			}
 			var record *projectAttributeRecord
-			record, err = s.projectAttributes(ctx, store, subject)
+			record, err = c.projectAttributes(ctx, store, subject)
 			if err == nil && record != nil {
 				err = p.sort(ctx, *record)
 			}
@@ -144,7 +145,7 @@ func (s *Service) sortProjectBatch(ctx context.Context, pending map[projectSortK
 			return err
 		}
 		if err != nil {
-			s.logf("sort project subject (%s): %v", key.kind, err)
+			c.host.Logf("sort project subject (%s): %v", key.kind, err)
 		}
 		return nil
 	}
@@ -156,13 +157,13 @@ func (s *Service) sortProjectBatch(ctx context.Context, pending map[projectSortK
 		}
 		return p.flushModelInbox(ctx)
 	}
-	if err := s.walkProjectSubjects(ctx, store, sort); err != nil {
+	if err := c.walkProjectSubjects(ctx, store, sort); err != nil {
 		return err
 	}
 	return p.flushModelInbox(ctx)
 }
 
-func (s *Service) walkProjectSubjects(ctx context.Context, store projectStore, visit func(projectSortKey) error) error {
+func (c *Component) walkProjectSubjects(ctx context.Context, store ProjectStore, visit func(projectSortKey) error) error {
 	seen := make(map[projectSortKey]bool)
 	once := func(key projectSortKey) error {
 		if seen[key] {
@@ -172,7 +173,7 @@ func (s *Service) walkProjectSubjects(ctx context.Context, store projectStore, v
 		return visit(key)
 	}
 	for _, kind := range []string{"session", "todo", "inbox_item"} {
-		for _, id := range slices.Sorted(slices.Values(s.memoryProjectSubjects(store, kind))) {
+		for _, id := range slices.Sorted(slices.Values(c.memoryProjectSubjects(store, kind))) {
 			if err := once(projectSortKey{kind, id}); err != nil {
 				return err
 			}
@@ -215,50 +216,43 @@ func (s *Service) walkProjectSubjects(ctx context.Context, store projectStore, v
 	return ctx.Err()
 }
 
-func (s *Service) memoryProjectSubjects(store projectStore, kind string) []string {
-	if _, memory := store.(*projectBook); !memory {
+func (c *Component) memoryProjectSubjects(store ProjectStore, kind string) []string {
+	if _, memory := store.(*ProjectBook); !memory {
 		return nil
 	}
 	var ids []string
 	switch kind {
 	case "session":
-		if tree, ok := s.sessionTreeStore().(*sessionTreeBook); ok {
-			tree.mu.Lock()
-			for _, node := range tree.nodes {
+		if nodes, ok := c.host.FallbackSessionTreeNodes(); ok {
+			for _, node := range nodes {
 				ids = append(ids, runtimeListID(node.MachineID, node.SessionID))
 			}
-			tree.mu.Unlock()
 		}
 	case "todo":
-		s.todos.mu.RLock()
-		ids = slices.Collect(maps.Keys(s.todos.todos))
-		s.todos.mu.RUnlock()
+		ids = slices.Collect(maps.Keys(c.host.MemoryTodoTexts()))
 	case "inbox_item":
-		ids = s.projectInboxIDs()
+		ids = c.host.ProjectInboxIDs()
 	}
 	return ids
 }
 
-func (s *Service) queueChangedProjectTodos(pending map[projectSortKey]proto.Session) {
+func (c *Component) queueChangedProjectTodos(pending map[projectSortKey]proto.Session) {
 	next := make(map[string][2]string)
-	s.todos.mu.RLock()
-	for id, todo := range s.todos.todos {
+	for id, text := range c.host.MemoryTodoTexts() {
 		if isAskTodo(id) {
 			continue
 		}
-		text := [2]string{todo.Title, todo.Notes}
 		next[id] = text
-		if old, found := s.projectSorting.todoText[id]; !found || old != text {
+		if old, found := c.sorting.todoText[id]; !found || old != text {
 			pending[projectSortKey{"todo", id}] = proto.Session{}
 		}
 	}
-	s.todos.mu.RUnlock()
-	s.projectSorting.todoText = next
+	c.sorting.todoText = next
 }
 
 type projectSortPass struct {
-	service    *Service
-	store      projectStore
+	service    *Component
+	store      ProjectStore
 	set        assistantwire.ProjectRuleset
 	projects   []assistantwire.ProjectRecord
 	homes      map[string][2]string
@@ -424,7 +418,7 @@ func (p *projectSortPass) apply(ctx context.Context, record projectAttributeReco
 
 func (p *projectSortPass) evaluate(ctx context.Context, attrs assistantwire.ProjectRuleAttributes, locked bool) (assistantwire.ProjectRuleTestResult, error) {
 	if attrs.Machine != "" {
-		attrs.Machine, _ = p.service.resolvePhysicalMachine(attrs.Machine)
+		attrs.Machine, _ = p.service.host.ResolvePhysicalMachine(attrs.Machine)
 	}
 	homes := p.homes[attrs.Machine]
 	if !locked && p.hasFolders && attrs.Folder != "" && attrs.Machine != "" {
@@ -436,7 +430,7 @@ func (p *projectSortPass) evaluate(ctx context.Context, attrs assistantwire.Proj
 	return projectadapt.EvaluateCompiledProjectRules(p.compiled, p.set.Rules, attrs, homes[0], homes[1], locked)
 }
 
-func (s *Service) projectRulePass(ctx context.Context, store projectStore) (projectSortPass, error) {
+func (c *Component) projectRulePass(ctx context.Context, store ProjectStore) (projectSortPass, error) {
 	set, err := store.ProjectRules(ctx)
 	if err != nil {
 		return projectSortPass{}, err
@@ -445,7 +439,7 @@ func (s *Service) projectRulePass(ctx context.Context, store projectStore) (proj
 		for j := range set.Rules[i].Conditions.Folders {
 			folder := &set.Rules[i].Conditions.Folders[j]
 			if folder.MachineID != "*" {
-				machine, _ := s.resolvePhysicalMachine(string(folder.MachineID))
+				machine, _ := c.host.ResolvePhysicalMachine(string(folder.MachineID))
 				folder.MachineID = wireids.MachineID(machine)
 			}
 		}
@@ -462,11 +456,11 @@ func (s *Service) projectRulePass(ctx context.Context, store projectStore) (proj
 		return projectSortPass{}, err
 	}
 	root, err := store.ProjectTreeRoot(ctx)
-	return projectSortPass{service: s, store: store, set: set, projects: projects, homes: make(map[string][2]string),
+	return projectSortPass{service: c, store: store, set: set, projects: projects, homes: make(map[string][2]string),
 		hasFolders: hasFolders, root: root, compiled: compiled}, err
 }
 
-func projectAssignmentOrEmpty(ctx context.Context, store projectStore, subject db.ProjectSubject) (assistantwire.ProjectAssignment, error) {
+func projectAssignmentOrEmpty(ctx context.Context, store ProjectStore, subject db.ProjectSubject) (assistantwire.ProjectAssignment, error) {
 	a, err := store.GetProjectAssignment(ctx, subject)
 	if errors.Is(err, db.ErrProjectNotFound) {
 		err = nil
@@ -474,7 +468,7 @@ func projectAssignmentOrEmpty(ctx context.Context, store projectStore, subject d
 	return a, err
 }
 
-func (s *Service) recordProjectSessions(ctx context.Context, store projectStore, pending map[projectSortKey]proto.Session, keys []projectSortKey) error {
+func (c *Component) recordProjectSessions(ctx context.Context, store ProjectStore, pending map[projectSortKey]proto.Session, keys []projectSortKey) error {
 	attrs := make(map[string]assistantwire.ProjectRuleAttributes)
 	remotes := make(map[[2]string]string)
 	for _, k := range keys {
@@ -490,7 +484,7 @@ func (s *Service) recordProjectSessions(ctx context.Context, store projectStore,
 			remote, found := remotes[key]
 			if !found {
 				var err error
-				remote, err = s.projectCheckoutRemote(ctx, store, live.MachineID, live.RepoRoot, k.id)
+				remote, err = c.projectCheckoutRemote(ctx, store, live.MachineID, live.RepoRoot, k.id)
 				if err != nil {
 					return err
 				}
@@ -505,11 +499,11 @@ func (s *Service) recordProjectSessions(ctx context.Context, store projectStore,
 	return store.RecordProjectSessions(ctx, attrs)
 }
 
-func (s *Service) projectCheckoutRemote(ctx context.Context, store projectStore, machine, checkout, subjectID string) (string, error) {
-	if s.hub != nil {
+func (c *Component) projectCheckoutRemote(ctx context.Context, store ProjectStore, machine, checkout, subjectID string) (string, error) {
+	if c.host.HasHub() {
 		var identity proto.RepositoryIdentity
 		lookup, cancel := context.WithTimeout(ctx, 2*time.Second)
-		err := s.call(lookup, machine, "git.status", map[string]any{"cwd": checkout, "identity_only": true}, &identity)
+		err := c.host.Call(lookup, machine, "git.status", map[string]any{"cwd": checkout, "identity_only": true}, &identity)
 		cancel()
 		if err == nil {
 			if canonical := repositorywire.CanonicalGitOrigin(identity.Origin); canonical != "" {
@@ -528,7 +522,7 @@ func (s *Service) projectCheckoutRemote(ctx context.Context, store projectStore,
 		return "", err
 	}
 	// Earlier session records may contain a remote from before the checkout cache existed.
-	subject, err := s.projectSubject("session", subjectID)
+	subject, err := c.projectSubject("session", subjectID)
 	if err != nil {
 		return "", err
 	}
@@ -543,7 +537,7 @@ func (s *Service) projectCheckoutRemote(ctx context.Context, store projectStore,
 	return cached, store.RecordProjectCheckoutRemote(ctx, machine, checkout, cached)
 }
 
-func (s *Service) projectAttributes(ctx context.Context, store projectStore, subject db.ProjectSubject) (*projectAttributeRecord, error) {
+func (c *Component) projectAttributes(ctx context.Context, store ProjectStore, subject db.ProjectSubject) (*projectAttributeRecord, error) {
 	kind, id := subject.Canonical()
 	a := assistantwire.ProjectRuleAttributes{Kind: kind}
 	complete := true
@@ -559,7 +553,7 @@ func (s *Service) projectAttributes(ctx context.Context, store projectStore, sub
 		if err := json.Unmarshal([]byte(id), &ref); err != nil {
 			return nil, err
 		}
-		node, err := s.projectSessionNode(ctx, ref[0], ref[1])
+		node, err := c.projectSessionNode(ctx, ref[0], ref[1])
 		if err != nil {
 			return nil, err
 		}
@@ -580,7 +574,7 @@ func (s *Service) projectAttributes(ctx context.Context, store projectStore, sub
 		complete = stored.Kind != "" || node != nil && (a.Folder != "" || a.Title != "" || node.Repo != "" || a.Summary != "")
 		hasSummary := false
 		if a.Summary == "" {
-			if st, ok := s.store().(interface {
+			if st, ok := c.host.Store().(interface {
 				ConversationHistory(context.Context, string, string) (*db.ConversationHistory, error)
 			}); ok {
 				history, err := st.ConversationHistory(ctx, ref[0], ref[1])
@@ -597,11 +591,11 @@ func (s *Service) projectAttributes(ctx context.Context, store projectStore, sub
 			return nil, nil
 		}
 		if complete {
-			inboxID, err := s.projectSessionInboxID(ctx, ref[0], ref[1])
+			inboxID, err := c.projectSessionInboxID(ctx, ref[0], ref[1])
 			if err != nil {
 				return nil, err
 			}
-			if err := s.addProjectInboxChannels(ctx, inboxID, &a); err != nil {
+			if err := c.addProjectInboxChannels(ctx, inboxID, &a); err != nil {
 				return nil, err
 			}
 		}
@@ -609,59 +603,44 @@ func (s *Service) projectAttributes(ctx context.Context, store projectStore, sub
 		if isAskTodo(string(id)) {
 			return nil, nil
 		}
-		var inboxID string
-		if st := s.todoDB(); st != nil {
-			todo, err := st.GetTodo(ctx, string(id))
-			if errors.Is(err, db.ErrTodoNotFound) {
-				return nil, nil
-			}
-			if err != nil {
-				return nil, err
-			}
-			a.Title, a.Summary, inboxID = todo.Title, todo.Notes, todo.InboxItem
-		} else if todo, ok := s.todoNow(string(id)); ok {
-			a.Title, a.Summary, inboxID = todo.Title, todo.Notes, todo.InboxItem
-		} else {
-			return nil, nil
-		}
-		if err := s.projectTodoAttributes(ctx, string(id), &a); err != nil {
+		todo, ok, err := c.host.TodoSummary(ctx, string(id), true)
+		if err != nil {
 			return nil, err
 		}
-		if err := s.addProjectInboxChannels(ctx, inboxID, &a); err != nil {
+		if !ok {
+			return nil, nil
+		}
+		a.Title, a.Summary = todo.title, todo.notes
+		inboxID := todo.inboxItem
+		if err := c.projectTodoAttributes(ctx, string(id), &a); err != nil {
+			return nil, err
+		}
+		if err := c.addProjectInboxChannels(ctx, inboxID, &a); err != nil {
 			return nil, err
 		}
 	case "inbox_item":
-		item, err := s.projectInboxItem(ctx, string(id))
+		item, err := c.host.ProjectInboxItem(ctx, string(id))
 		if err != nil || item == nil {
 			return nil, err
 		}
 		a = inboxRuleAttributes(item)
-		sender, preview = item.Sender, item.Preview
+		sender, preview = item.sender, item.preview
 	default:
 		return nil, db.ErrProjectSubject
 	}
 	return &projectAttributeRecord{subject: subject, attrs: a, complete: complete, sender: sender, preview: preview}, nil
 }
 
-func (s *Service) projectSessionInboxID(ctx context.Context, machine, session string) (string, error) {
-	_, aliases := s.resolvePhysicalMachine(machine)
-	s.origins.mu.Lock()
-	defer s.origins.mu.Unlock()
-	if !s.originsLocked(ctx) {
-		return "", errors.New("conversation origins could not be read")
-	}
-	if origin := s.origins.m[session]; origin != nil && origin.Origin == OriginInbox &&
-		(origin.MachineID == "" || origin.MachineID == machine || slices.Contains(aliases, origin.MachineID)) {
-		return origin.Ref, nil
-	}
-	return "", nil
+func (c *Component) projectSessionInboxID(ctx context.Context, machine, session string) (string, error) {
+	_, aliases := c.host.ResolvePhysicalMachine(machine)
+	return c.host.SessionInboxOrigin(ctx, machine, session, aliases)
 }
 
-func (s *Service) addProjectInboxChannels(ctx context.Context, id string, a *assistantwire.ProjectRuleAttributes) error {
+func (c *Component) addProjectInboxChannels(ctx context.Context, id string, a *assistantwire.ProjectRuleAttributes) error {
 	if id == "" {
 		return nil
 	}
-	item, err := s.projectInboxItem(ctx, id)
+	item, err := c.host.ProjectInboxItem(ctx, id)
 	if item != nil {
 		channels := inboxRuleAttributes(item)
 		a.Channels = append(a.Channels, channels.Channels...)
@@ -670,8 +649,10 @@ func (s *Service) addProjectInboxChannels(ctx context.Context, id string, a *ass
 	return err
 }
 
-func (s *Service) projectTodoAttributes(ctx context.Context, id string, a *assistantwire.ProjectRuleAttributes) error {
-	if st, ok := s.store().(todoRepositoryStore); ok {
+func (c *Component) projectTodoAttributes(ctx context.Context, id string, a *assistantwire.ProjectRuleAttributes) error {
+	if st, ok := c.host.Store().(interface {
+		TodoRepositories(context.Context, string) (repository.TaskSet, error)
+	}); ok {
 		set, err := st.TodoRepositories(ctx, id)
 		if err != nil {
 			return err
@@ -692,7 +673,7 @@ func (s *Service) projectTodoAttributes(ctx context.Context, id string, a *assis
 			}
 		}
 	}
-	if st, ok := s.taskLinkStore(); ok {
+	if st, ok := c.host.TaskLinkStore(); ok {
 		links, err := st.ListForTask(ctx, id, nil)
 		if err != nil {
 			return err
@@ -730,20 +711,20 @@ func appendProjectChannels(channels []string, ref assistantwire.ExternalRef) []s
 	return channels
 }
 
-func inboxRuleAttributes(item *InboxItem) assistantwire.ProjectRuleAttributes {
-	a := assistantwire.ProjectRuleAttributes{Kind: "inbox_item", Title: item.Title, Summary: item.Summary,
-		Channels: []string{item.Source}, ChannelRefs: slices.Clone(item.ExternalPath)}
-	for _, ref := range item.ExternalPath {
+func inboxRuleAttributes(item *InboxItemView) assistantwire.ProjectRuleAttributes {
+	a := assistantwire.ProjectRuleAttributes{Kind: "inbox_item", Title: item.title, Summary: item.summary,
+		Channels: []string{item.source}, ChannelRefs: slices.Clone(item.externalPath)}
+	for _, ref := range item.externalPath {
 		a.Channels = appendProjectChannels(a.Channels, ref)
 	}
-	if item.Mail != nil && item.Mail.From.Email != "" {
-		a.Channels = append(a.Channels, "mail:"+item.Mail.From.Email, item.Mail.From.Email)
+	if item.mailFromEmail != "" {
+		a.Channels = append(a.Channels, "mail:"+item.mailFromEmail, item.mailFromEmail)
 	}
-	if ref := conversationOf(item); ref != nil {
-		a.Channels = append(a.Channels, "feishu:"+ref.ID, ref.ID)
+	if item.conversationID != "" {
+		a.Channels = append(a.Channels, "feishu:"+item.conversationID, item.conversationID)
 	}
-	if item.Connector != nil && strings.HasPrefix(item.Connector.Thread, "sub:"+item.Source+":") {
-		a.Channels = append(a.Channels, "subscription:"+item.Source)
+	if strings.HasPrefix(item.connectorThread, "sub:"+item.source+":") {
+		a.Channels = append(a.Channels, "subscription:"+item.source)
 	}
 	return a
 }

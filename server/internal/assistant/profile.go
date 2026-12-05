@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/projects"
 	"github.com/nwverse/persona/server/internal/assistant/supervisionrole"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -457,7 +458,7 @@ func (s *Service) updateSettingsSaveChecked(ctx context.Context, fn func(*Settin
 		if err != nil {
 			return Settings{}, err
 		}
-		if p.ID != "" && !retiredProject(p) && id != projectNodeKey(p.NodeKey).SessionID {
+		if p.ID != "" && !projects.RetiredProject(p) && id != projects.ProjectNodeKey(p.NodeKey).SessionID {
 			return Settings{}, i18n.Err("project.manager_bound")
 		}
 	}

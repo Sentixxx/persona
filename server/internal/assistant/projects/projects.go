@@ -1,4 +1,4 @@
-package assistant
+package projects
 
 import (
 	"cmp"
@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/kernel/seam"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -19,68 +20,71 @@ import (
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
-func (s *Service) projectRoutes() {
-	s.handle(assistantwire.RouteProjectList, s.projectOwner(s.listProjects))
-	s.handle(assistantwire.RouteProjectGet, s.projectOwner(s.getProject))
-	s.handle(assistantwire.RouteProjectMembers, s.projectOwner(s.listProjectAssignments))
-	s.handle(assistantwire.RouteProjectUnsorted, s.projectOwner(s.listProjectAssignments))
-	s.handle(assistantwire.RouteProjectAssignmentGet, s.projectOwner(s.getProjectAssignment))
-	s.handle(assistantwire.RouteProjectCreate, s.projectOwner(s.writeProject))
-	s.handle(assistantwire.RouteProjectUpdate, s.projectOwner(s.writeProject))
-	s.handle(assistantwire.RouteProjectMessage, s.projectOwner(s.sendProjectMessage))
-	s.handle(assistantwire.RouteProjectManagerOpen, s.projectOwner(s.openProjectManager))
-	s.handle(assistantwire.RouteProjectArchive, s.projectOwner(s.archiveProject))
-	s.handle(assistantwire.RouteProjectAssign, s.projectOwner(s.assignProject))
-	s.handle(assistantwire.RouteProjectSortAll, s.projectSortAll)
-	s.handle(assistantwire.RouteProjectSuggestionConfirm, s.projectOwner(s.projectSuggestionAction(true)))
-	s.handle(assistantwire.RouteProjectSuggestionDismiss, s.projectOwner(s.projectSuggestionAction(false)))
-	s.projectRuleRoutes()
+func (c *Component) registerProjectRoutes(k seam.Kernel) {
+	owner := func(next http.HandlerFunc) http.HandlerFunc {
+		return c.projectOwner(k, next)
+	}
+	k.Route(seam.NewRoute(assistantwire.RouteProjectList, owner(c.listProjects)))
+	k.Route(seam.NewRoute(assistantwire.RouteProjectGet, owner(c.getProject)))
+	k.Route(seam.NewRoute(assistantwire.RouteProjectMembers, owner(c.listProjectAssignments)))
+	k.Route(seam.NewRoute(assistantwire.RouteProjectUnsorted, owner(c.listProjectAssignments)))
+	k.Route(seam.NewRoute(assistantwire.RouteProjectAssignmentGet, owner(c.getProjectAssignment)))
+	k.Route(seam.NewRoute(assistantwire.RouteProjectCreate, owner(c.writeProject)))
+	k.Route(seam.NewRoute(assistantwire.RouteProjectUpdate, owner(c.writeProject)))
+	k.Route(seam.NewRoute(assistantwire.RouteProjectMessage, owner(c.sendProjectMessage)))
+	k.Route(seam.NewRoute(assistantwire.RouteProjectManagerOpen, owner(c.openProjectManager)))
+	k.Route(seam.NewRoute(assistantwire.RouteProjectArchive, owner(c.archiveProject)))
+	k.Route(seam.NewRoute(assistantwire.RouteProjectAssign, owner(c.assignProject)))
+	k.Route(seam.NewRoute(assistantwire.RouteProjectSortAll, c.projectSortAllHandler(k)))
+	k.Route(seam.NewRoute(assistantwire.RouteProjectSuggestionConfirm, owner(c.projectSuggestionAction(true))))
+	k.Route(seam.NewRoute(assistantwire.RouteProjectSuggestionDismiss, owner(c.projectSuggestionAction(false))))
+	c.registerProjectRuleRoutes(k)
 }
 
-func (s *Service) projectOwner(next http.HandlerFunc) http.HandlerFunc {
+func (c *Component) projectOwner(k seam.Kernel, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !fullRole(r) {
+		if !k.Full(r) {
 			apierr.Write(w, http.StatusForbidden, i18n.Err("http-status.forbidden"))
 			return
 		}
-		if err := s.initializeProjectTree(r.Context()); err != nil {
-			s.writeProjectStoreError(w, err)
+		if err := c.initializeProjectTree(r.Context()); err != nil {
+			c.writeProjectStoreError(w, err)
 			return
 		}
 		next(w, r)
 	}
 }
 
-func (s *Service) listProjects(w http.ResponseWriter, r *http.Request) {
-	projects, err := s.projectStore().ListProjects(r.Context())
+func (c *Component) listProjects(w http.ResponseWriter, r *http.Request) {
+	projects, err := c.projectStore().ListProjects(r.Context())
 	if err != nil {
-		s.writeProjectStoreError(w, err)
+		c.writeProjectStoreError(w, err)
 		return
 	}
 	if projects == nil {
 		projects = []assistantwire.ProjectRecord{}
 	}
 	for i := range projects {
-		projects[i] = s.projectManagerRecord(r.Context(), projects[i])
+		projects[i] = c.projectManagerRecord(r.Context(), projects[i])
 	}
 	apierr.WriteJSON(w, map[string]any{"projects": projects})
 }
 
-func (s *Service) getProject(w http.ResponseWriter, r *http.Request) {
+func (c *Component) getProject(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if err := projectadapt.ValidateProjectID(id); err != nil {
 		writeProjectInputError(w, err.Error())
 		return
 	}
-	p, err := s.projectStore().GetProject(r.Context(), assistantwire.ProjectID(id))
+	p, err := c.projectStore().GetProject(r.Context(), assistantwire.ProjectID(id))
 	if err != nil {
-		s.writeProjectStoreError(w, err)
+		c.writeProjectStoreError(w, err)
 		return
 	}
-	apierr.WriteJSON(w, s.projectManagerRecord(r.Context(), p))
+	apierr.WriteJSON(w, c.projectManagerRecord(r.Context(), p))
 }
 
-func (s *Service) writeProject(w http.ResponseWriter, r *http.Request) {
+func (c *Component) writeProject(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		assistantwire.ProjectRecord
 		MasterDirectionID *wireids.ConversationID `json:"master_direction_id"`
@@ -90,7 +94,7 @@ func (s *Service) writeProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodPut && r.PathValue("id") == "unsorted" {
-		s.updateUnsortedLeader(w, r, in.ManagerSettings)
+		c.host.UpdateUnsortedLeader(w, r, in.ManagerSettings)
 		return
 	}
 	p := in.ProjectRecord
@@ -109,7 +113,7 @@ func (s *Service) writeProject(w http.ResponseWriter, r *http.Request) {
 		}
 		p.ID = assistantwire.ProjectID(id)
 		if in.MasterDirectionID != nil && *in.MasterDirectionID == "" {
-			s.writeProjectStoreError(w, db.ErrProjectManagerBound)
+			c.writeProjectStoreError(w, db.ErrProjectManagerBound)
 			return
 		}
 	}
@@ -126,12 +130,12 @@ func (s *Service) writeProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	store := s.projectStore()
+	store := c.projectStore()
 	boundManager := p.MasterDirectionID
 	if !create {
 		previous, loadErr := store.GetProject(r.Context(), p.ID)
 		if loadErr != nil {
-			s.writeProjectStoreError(w, loadErr)
+			c.writeProjectStoreError(w, loadErr)
 			return
 		}
 		boundManager = previous.MasterDirectionID
@@ -148,34 +152,36 @@ func (s *Service) writeProject(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if create {
-		p, err = s.createProjectWithManager(r.Context(), p)
+		p, err = c.createProjectWithManager(r.Context(), p)
 	} else {
-		s.sessionTreeRT.lifecycle.Lock()
-		p, err = store.UpdateProject(r.Context(), p)
-		s.sessionTreeRT.lifecycle.Unlock()
+		err = c.host.WithSessionTreeLifecycle(func() error {
+			var uerr error
+			p, uerr = store.UpdateProject(r.Context(), p)
+			return uerr
+		})
 	}
 	if err != nil {
-		s.writeProjectStoreError(w, err)
+		c.writeProjectStoreError(w, err)
 		return
 	}
 	if retiredProject(p) {
-		s.retireProjectManager(context.WithoutCancel(r.Context()), p)
+		c.retireProjectManager(context.WithoutCancel(r.Context()), p)
 	} else if !create {
-		s.nameProjectManager(r.Context(), p)
+		c.nameProjectManager(r.Context(), p)
 	}
-	s.queueProjectSort(nil, true, true)
-	s.broadcastSessionTreeChanged(r.Context())
+	c.queueProjectSort(nil, true, true)
+	c.host.BroadcastSessionTreeChanged(r.Context())
 	if create && p.Status == "active" {
-		s.startNewProjectManager(p)
+		c.startNewProjectManager(p)
 	}
 	if create {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(http.StatusCreated)
 	}
-	apierr.WriteJSON(w, s.projectManagerRecord(r.Context(), p))
+	apierr.WriteJSON(w, c.projectManagerRecord(r.Context(), p))
 }
 
-func (s *Service) archiveProject(w http.ResponseWriter, r *http.Request) {
+func (c *Component) archiveProject(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Revision *int64 `json:"revision"`
 	}
@@ -188,34 +194,36 @@ func (s *Service) archiveProject(w http.ResponseWriter, r *http.Request) {
 		writeProjectInputError(w, err.Error())
 		return
 	}
-	st := s.projectStore()
+	st := c.projectStore()
 	p, err := st.GetProject(r.Context(), assistantwire.ProjectID(id))
 	if err != nil {
-		s.writeProjectStoreError(w, err)
+		c.writeProjectStoreError(w, err)
 		return
 	}
 	if in.Revision != nil && *in.Revision != p.Revision {
-		s.writeProjectStoreError(w, db.ErrProjectConflict)
+		c.writeProjectStoreError(w, db.ErrProjectConflict)
 		return
 	}
 	if p.Status != "archived" {
 		p.Status, p.MergedInto = "archived", ""
 		p.UpdatedAt = time.Now().UTC()
-		s.sessionTreeRT.lifecycle.Lock()
-		p, err = st.UpdateProject(r.Context(), p)
-		s.sessionTreeRT.lifecycle.Unlock()
+		err = c.host.WithSessionTreeLifecycle(func() error {
+			var uerr error
+			p, uerr = st.UpdateProject(r.Context(), p)
+			return uerr
+		})
 		if err != nil {
-			s.writeProjectStoreError(w, err)
+			c.writeProjectStoreError(w, err)
 			return
 		}
-		s.queueProjectSort(nil, false, true)
+		c.queueProjectSort(nil, false, true)
 	}
-	s.retireProjectManager(context.WithoutCancel(r.Context()), p)
-	s.broadcastSessionTreeChanged(r.Context())
-	apierr.WriteJSON(w, s.projectManagerRecord(r.Context(), p))
+	c.retireProjectManager(context.WithoutCancel(r.Context()), p)
+	c.host.BroadcastSessionTreeChanged(r.Context())
+	apierr.WriteJSON(w, c.projectManagerRecord(r.Context(), p))
 }
 
-func (s *Service) listProjectAssignments(w http.ResponseWriter, r *http.Request) {
+func (c *Component) listProjectAssignments(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	q := r.URL.Query()
 	kind := q.Get("kind")
@@ -238,26 +246,26 @@ func (s *Service) listProjectAssignments(w http.ResponseWriter, r *http.Request)
 		}
 	}
 	id := r.PathValue("id")
-	st := s.projectStore()
+	st := c.projectStore()
 	if id != "" {
 		if err := projectadapt.ValidateProjectID(id); err != nil {
 			writeProjectInputError(w, err.Error())
 			return
 		}
 		if _, err := st.GetProject(ctx, assistantwire.ProjectID(id)); err != nil {
-			s.writeProjectStoreError(w, err)
+			c.writeProjectStoreError(w, err)
 			return
 		}
 	}
 	var rows []assistantwire.ProjectAssignment
 	var err error
 	if id == "" {
-		rows, err = s.unsortedProjects(ctx, kind, cursor, limit+1)
+		rows, err = c.unsortedProjects(ctx, kind, cursor, limit+1)
 	} else {
 		rows, err = st.ListProjectAssignments(ctx, assistantwire.ProjectID(id), kind, cursor[0], assistantwire.ProjectSubjectID(cursor[1]), limit+1)
 	}
 	if err != nil {
-		s.writeProjectStoreError(w, err)
+		c.writeProjectStoreError(w, err)
 		return
 	}
 	out := assistantwire.ProjectAssignmentPage{Assignments: rows}
@@ -270,9 +278,9 @@ func (s *Service) listProjectAssignments(w http.ResponseWriter, r *http.Request)
 		out.NextCursor = base64.RawURLEncoding.EncodeToString([]byte(runtimeListID(last.SubjectKind, string(last.SubjectID))))
 	}
 	if id == "" {
-		out.Manager, out.ManagerSettings, err = s.unsortedLeader(ctx)
+		out.Manager, out.ManagerSettings, err = c.host.UnsortedLeader(ctx)
 		if err != nil {
-			s.writeProjectStoreError(w, err)
+			c.writeProjectStoreError(w, err)
 			return
 		}
 	}
@@ -306,25 +314,25 @@ func parseProjectCursor(raw string) ([2]string, bool) {
 	return key, err == nil
 }
 
-func (s *Service) projectSubject(kind, id string) (db.ProjectSubject, error) {
-	return db.ResolveProjectSubject(kind, id, s.resolvePhysicalMachine)
+func (c *Component) projectSubject(kind, id string) (db.ProjectSubject, error) {
+	return db.ResolveProjectSubject(kind, id, c.host.ResolvePhysicalMachine)
 }
 
-func (s *Service) getProjectAssignment(w http.ResponseWriter, r *http.Request) {
+func (c *Component) getProjectAssignment(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	subject, err := s.projectSubject(q.Get("subject_kind"), q.Get("subject_id"))
+	subject, err := c.projectSubject(q.Get("subject_kind"), q.Get("subject_id"))
 	if err != nil {
 		writeProjectInputError(w, "project.invalid_subject")
 		return
 	}
 	ctx := r.Context()
-	store := s.projectStore()
+	store := c.projectStore()
 	a, err := projectAssignmentOrEmpty(ctx, store, subject)
 	if db.IsDerivedProjectSource(a.Source) {
 		a = assistantwire.ProjectAssignment{}
 	}
 	if err == nil {
-		a.EffectiveProject, err = s.effectiveProject(ctx, store, subject, a)
+		a.EffectiveProject, err = c.effectiveProject(ctx, store, subject, a)
 	}
 	if err == nil && a.SubjectID == "" {
 		if a.EffectiveProject == nil {
@@ -336,13 +344,13 @@ func (s *Service) getProjectAssignment(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err != nil {
-		s.writeProjectStoreError(w, err)
+		c.writeProjectStoreError(w, err)
 		return
 	}
 	apierr.WriteJSON(w, a)
 }
 
-func (s *Service) assignProject(w http.ResponseWriter, r *http.Request) {
+func (c *Component) assignProject(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		SubjectKind string  `json:"subject_kind"`
 		SubjectID   string  `json:"subject_id"`
@@ -353,7 +361,7 @@ func (s *Service) assignProject(w http.ResponseWriter, r *http.Request) {
 		writeProjectBodyError(w, err)
 		return
 	}
-	subject, err := s.projectSubject(in.SubjectKind, in.SubjectID)
+	subject, err := c.projectSubject(in.SubjectKind, in.SubjectID)
 	if err != nil {
 		writeProjectInputError(w, "project.invalid_subject")
 		return
@@ -376,18 +384,18 @@ func (s *Service) assignProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	actor := cmp.Or(r.Header.Get(assistantwire.DeviceIDHeader), "owner")
-	saved, err := s.projectStore().AssignProject(r.Context(), filing, actor, projectadapt.Apply)
+	saved, err := c.projectStore().AssignProject(r.Context(), filing, actor, projectadapt.Apply)
 	if err != nil {
-		s.writeProjectStoreError(w, err)
+		c.writeProjectStoreError(w, err)
 		return
 	}
 	if saved.Changed && saved.Assignment.SubjectKind == "session" {
-		s.syncProjectFiling(r.Context(), saved.Assignment)
+		c.syncProjectFiling(r.Context(), saved.Assignment)
 	}
 	if saved.Changed && (saved.Assignment.SubjectKind == "session" || saved.Assignment.SubjectKind == "todo") {
-		s.broadcastSessionTreeChanged(r.Context())
+		c.host.BroadcastSessionTreeChanged(r.Context())
 	}
-	saved.Assignment.EffectiveProject, _ = s.effectiveProject(r.Context(), s.projectStore(), subject, saved.Assignment)
+	saved.Assignment.EffectiveProject, _ = c.effectiveProject(r.Context(), c.projectStore(), subject, saved.Assignment)
 	apierr.WriteJSON(w, saved.Assignment)
 }
 
@@ -404,7 +412,7 @@ func writeProjectInputError(w http.ResponseWriter, code string) {
 	apierr.WriteCode(w, http.StatusBadRequest, code, i18n.Err("project.invalid_input"))
 }
 
-func (s *Service) writeProjectStoreError(w http.ResponseWriter, err error) {
+func (c *Component) writeProjectStoreError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, db.ErrProjectNotFound):
 		apierr.Write(w, http.StatusNotFound, i18n.Err("http-status.not_found"))
@@ -421,7 +429,7 @@ func (s *Service) writeProjectStoreError(w http.ResponseWriter, err error) {
 	case errors.Is(err, db.ErrProjectLinkCycle):
 		writeProjectInputError(w, "project.link_cycle")
 	default:
-		s.logf("assistant: project store: %v", err)
+		c.host.Logf("assistant: project store: %v", err)
 		apierr.Write(w, http.StatusServiceUnavailable, i18n.Err("http-status.unavailable"))
 	}
 }

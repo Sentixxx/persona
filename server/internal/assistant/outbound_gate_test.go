@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistant/projects"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/outboundgate"
@@ -61,7 +62,7 @@ func TestOutboundNodeCallUsesResolvedSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	projKey := projectNodeKey(projRec.NodeKey)
+	projKey := projects.ProjectNodeKey(projRec.NodeKey)
 	projNode, err := tree.SessionTreeGet(t.Context(), projKey.MachineID, projKey.SessionID)
 	if err != nil || projNode == nil {
 		t.Fatalf("project node %+v: %v", projKey, err)

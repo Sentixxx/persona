@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	projectscomp "github.com/nwverse/persona/server/internal/assistant/projects"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/kb"
@@ -22,16 +23,16 @@ func TestProjectRoutingRepairProjectsAndPreservesLegacyLead(t *testing.T) {
 		Leaders: []string{"lead-folder", "lead-explicit", "lead-general"}}); err != nil {
 		t.Fatal(err)
 	}
-	legacy := SessionRoutingConfig{
+	legacy := projectscomp.SessionRoutingConfig{
 		Enabled: true, GeneralMasterID: "lead-general", MasterEscalations: map[string][]string{"lead-folder": {"main-chat"}},
-		Projects: []RoutingProject{{ID: "planned", Name: "Planned", Folders: []string{"/work/planned"}, MasterID: "lead-explicit", Enabled: true}},
-		Rules:    []SessionRouteRule{{ID: "r_1", MachineID: "box", Pattern: "~/work", DirectionID: "lead-folder", PoolID: "fast", Enabled: true, Priority: 20}},
+		Projects: []projectscomp.RoutingProject{{ID: "planned", Name: "Planned", Folders: []string{"/work/planned"}, MasterID: "lead-explicit", Enabled: true}},
+		Rules:    []projectscomp.SessionRouteRule{{ID: "r_1", MachineID: "box", Pattern: "~/work", DirectionID: "lead-folder", PoolID: "fast", Enabled: true, Priority: 20}},
 	}
-	if err := st.PutSetting(ctx, sessionRoutingKey, legacy); err != nil {
+	if err := st.PutSetting(ctx, projectscomp.TestHookSessionRoutingKey, legacy); err != nil {
 		t.Fatal(err)
 	}
 	s := New(Options{Hub: newFakeHub(), Store: func() Store { return st }})
-	route := func(session string) SessionRouteResolution {
+	route := func(session string) projectscomp.SessionRouteResolution {
 		snap := s.newSessionRoutingSnapshot(ctx)
 		return s.resolveSessionRouteWith(ctx, snap, "box", "/work", "/work", proto.Session{SessionID: session, Cwd: "/work/work/src"})
 	}
@@ -73,8 +74,8 @@ func TestProjectRoutingRepairProjectsAndPreservesLegacyLead(t *testing.T) {
 		t.Fatalf("standalone hold-out lost its folder route: %+v", held)
 	}
 	var cfg struct {
-		Config   SessionRoutingConfig `json:"config"`
-		Projects []routedProjectView  `json:"projects"`
+		Config   projectscomp.SessionRoutingConfig        `json:"config"`
+		Projects []projectscomp.TestHookRoutedProjectView `json:"projects"`
 	}
 	projectTreeRequest(t, s, http.MethodGet, "/api/v1/assistant/routing", "", 200, &cfg)
 	if len(cfg.Projects) != 2 {
@@ -102,8 +103,8 @@ func TestProjectRoutingRepairProjectsAndPreservesLegacyLead(t *testing.T) {
 	if err != nil || archived.Status != "archived" {
 		t.Fatalf("deleted studio project still active: %+v, %v", archived, err)
 	}
-	var unchanged SessionRoutingConfig
-	if found, err := st.Setting(ctx, sessionRoutingKey, &unchanged); err != nil || !found || len(unchanged.Projects) != 1 || unchanged.Projects[0].Name != "Planned" {
+	var unchanged projectscomp.SessionRoutingConfig
+	if found, err := st.Setting(ctx, projectscomp.TestHookSessionRoutingKey, &unchanged); err != nil || !found || len(unchanged.Projects) != 1 || unchanged.Projects[0].Name != "Planned" {
 		t.Fatalf("legacy settings changed: %+v, %v", unchanged, err)
 	}
 }
@@ -116,8 +117,7 @@ func TestProjectRoutingImportDoesNotMergeDifferentNamedProject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.sessionRouting.loaded = true
-	s.sessionRouting.stored = SessionRoutingConfig{Projects: []RoutingProject{{ID: "same", Name: "Legacy", MasterID: "lead", Enabled: true}}}
+	s.projects().TestHookSeedRoutingCache(projectscomp.SessionRoutingConfig{Projects: []projectscomp.RoutingProject{{ID: "same", Name: "Legacy", MasterID: "lead", Enabled: true}}})
 	if err := s.repairProjectRouting(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +133,7 @@ func TestProjectRoutingImportDoesNotMergeDifferentNamedProject(t *testing.T) {
 			t.Fatalf("wrong imported project: %+v", p)
 		}
 	}
-	if _, err := s.SetSessionRoutingConfig(ctx, SessionRoutingConfig{Projects: []RoutingProject{
+	if _, err := s.SetSessionRoutingConfig(ctx, projectscomp.SessionRoutingConfig{Projects: []projectscomp.RoutingProject{
 		{ID: string(original.ID), Name: original.Name, MasterID: "lead", Enabled: true},
 	}}); !errors.Is(err, db.ErrProjectManagerBound) {
 		t.Fatalf("studio rebound an existing manager: %v", err)
@@ -143,29 +143,29 @@ func TestProjectRoutingImportDoesNotMergeDifferentNamedProject(t *testing.T) {
 func TestProjectRoutingGlobalSaveAndReplacementRevisions(t *testing.T) {
 	s := New(Options{Hub: newFakeHub()})
 	var initial, current struct {
-		Config SessionRoutingConfig `json:"config"`
+		Config projectscomp.SessionRoutingConfig `json:"config"`
 	}
-	projectTreeRequest(t, s, http.MethodGet, sessionRoutingRoute, "", 200, &initial)
+	projectTreeRequest(t, s, http.MethodGet, projectscomp.TestHookSessionRoutingRoute, "", 200, &initial)
 	projectTreeRequest(t, s, http.MethodPost, "/api/v1/projects", `{"id":"new","name":"New project"}`, 201, nil)
-	projectTreeRequest(t, s, http.MethodGet, sessionRoutingRoute, "", 200, &current)
+	projectTreeRequest(t, s, http.MethodGet, projectscomp.TestHookSessionRoutingRoute, "", 200, &current)
 	rules := `[{"id":"main","machine_id":"*","pattern":"/work","enabled":true}]`
-	replace := func(cfg SessionRoutingConfig, fields string) string {
+	replace := func(cfg projectscomp.SessionRoutingConfig, fields string) string {
 		return fmt.Sprintf(`{"enabled":true,"project_tree_revision":%q,"ruleset_revision":%d,%s}`,
 			cfg.ProjectTreeRevision, *cfg.RulesetRevision, fields)
 	}
-	projectTreeRequest(t, s, http.MethodPut, sessionRoutingRoute, replace(current.Config, `"rules":`+rules), 200, nil)
+	projectTreeRequest(t, s, http.MethodPut, projectscomp.TestHookSessionRoutingRoute, replace(current.Config, `"rules":`+rules), 200, nil)
 	staleRules := current.Config
 	staleRev := *staleRules.RulesetRevision
 	staleRules.RulesetRevision = &staleRev
-	projectTreeRequest(t, s, http.MethodPut, sessionRoutingRoute, `{"enabled":true,"auto_triage":true}`, 200, &current)
+	projectTreeRequest(t, s, http.MethodPut, projectscomp.TestHookSessionRoutingRoute, `{"enabled":true,"auto_triage":true}`, 200, &current)
 	if !current.Config.AutoTriage || len(current.Config.Projects) != 1 || len(current.Config.Rules) != 1 {
 		t.Fatalf("global save changed projects or rules: %+v", current.Config)
 	}
-	projectTreeRequest(t, s, http.MethodPut, sessionRoutingRoute, `{"projects":[]}`, 409, nil)
-	projectTreeRequest(t, s, http.MethodPut, sessionRoutingRoute, `{"rules":[]}`, 409, nil)
-	projectTreeRequest(t, s, http.MethodPut, sessionRoutingRoute, replace(initial.Config, `"projects":[]`), 409, nil)
-	projectTreeRequest(t, s, http.MethodPut, sessionRoutingRoute, replace(staleRules, `"rules":[]`), 409, nil)
-	projectTreeRequest(t, s, http.MethodPut, sessionRoutingRoute, replace(current.Config, `"rules":[]`), 200, &current)
+	projectTreeRequest(t, s, http.MethodPut, projectscomp.TestHookSessionRoutingRoute, `{"projects":[]}`, 409, nil)
+	projectTreeRequest(t, s, http.MethodPut, projectscomp.TestHookSessionRoutingRoute, `{"rules":[]}`, 409, nil)
+	projectTreeRequest(t, s, http.MethodPut, projectscomp.TestHookSessionRoutingRoute, replace(initial.Config, `"projects":[]`), 409, nil)
+	projectTreeRequest(t, s, http.MethodPut, projectscomp.TestHookSessionRoutingRoute, replace(staleRules, `"rules":[]`), 409, nil)
+	projectTreeRequest(t, s, http.MethodPut, projectscomp.TestHookSessionRoutingRoute, replace(current.Config, `"rules":[]`), 200, &current)
 	if len(current.Config.Projects) != 1 || len(current.Config.Rules) != 0 {
 		t.Fatalf("rule replacement changed projects: %+v", current.Config)
 	}
@@ -187,20 +187,19 @@ func TestProjectRoutingRepairSharedLegacyLead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.sessionRouting.loaded = true
-	s.sessionRouting.stored = SessionRoutingConfig{
+	s.projects().TestHookSeedRoutingCache(projectscomp.SessionRoutingConfig{
 		Enabled: true,
-		Projects: []RoutingProject{
+		Projects: []projectscomp.RoutingProject{
 			{ID: "alpha", Name: "Alpha", MasterID: "lead", Enabled: true},
 			{ID: "beta", Name: "Beta", MasterID: "lead", Enabled: true, Folders: []string{"/beta"}},
 		},
-		Rules: []SessionRouteRule{
+		Rules: []projectscomp.SessionRouteRule{
 			{ID: "alpha-rule", MachineID: "*", Pattern: "/alpha", DirectionID: "lead", Enabled: true},
 			{ID: "beta-rule", MachineID: "*", Pattern: "/other-beta", ProjectID: "beta", DirectionID: "lead", Enabled: true},
 		},
-	}
+	})
 	for range 2 {
-		projectTreeRequest(t, s, http.MethodGet, sessionRoutingRoute, "", 200, nil)
+		projectTreeRequest(t, s, http.MethodGet, projectscomp.TestHookSessionRoutingRoute, "", 200, nil)
 	}
 	a, _ := store.GetProject(ctx, "alpha")
 	b, _ := store.GetProject(ctx, "beta")
@@ -221,7 +220,7 @@ type legacyRoutingReadFailure struct {
 }
 
 func (m *legacyRoutingReadFailure) Setting(ctx context.Context, key string, into any) (bool, error) {
-	if m.fail && key == sessionRoutingKey {
+	if m.fail && key == projectscomp.TestHookSessionRoutingKey {
 		return false, errors.New("settings unavailable")
 	}
 	return m.memStore.Setting(ctx, key, into)
@@ -230,20 +229,20 @@ func (m *legacyRoutingReadFailure) Setting(ctx context.Context, key string, into
 func TestProjectRoutingRepairRetriesLegacyRead(t *testing.T) {
 	ctx := t.Context()
 	st := &legacyRoutingReadFailure{fail: true}
-	if err := st.PutSetting(ctx, sessionRoutingKey, SessionRoutingConfig{Enabled: true,
-		GeneralMasterID: "general", Rules: []SessionRouteRule{{ID: "main", MachineID: "*", Pattern: "/work", Enabled: true}},
+	if err := st.PutSetting(ctx, projectscomp.TestHookSessionRoutingKey, projectscomp.SessionRoutingConfig{Enabled: true,
+		GeneralMasterID: "general", Rules: []projectscomp.SessionRouteRule{{ID: "main", MachineID: "*", Pattern: "/work", Enabled: true}},
 	}); err != nil {
 		t.Fatal(err)
 	}
 	s := New(Options{Hub: newFakeHub(), Store: func() Store { return st }})
-	projectTreeRequest(t, s, http.MethodGet, sessionRoutingRoute, "", 503, nil)
-	var saved SessionRoutingConfig
-	if found, err := st.Setting(ctx, treeRoutingSettingsKey, &saved); found || err != nil {
+	projectTreeRequest(t, s, http.MethodGet, projectscomp.TestHookSessionRoutingRoute, "", 503, nil)
+	var saved projectscomp.SessionRoutingConfig
+	if found, err := st.Setting(ctx, projectscomp.TestHookTreeRoutingSettingsKey, &saved); found || err != nil {
 		t.Fatalf("migration saved after failed legacy read: %t, %v", found, err)
 	}
 	st.fail = false
-	projectTreeRequest(t, s, http.MethodGet, sessionRoutingRoute, "", 200, nil)
-	if got, _ := s.projectRoutingView(ctx, s.sessionRoutingConfig(ctx)); !got.Enabled || got.GeneralMasterID != "general" || len(got.Rules) != 1 {
+	projectTreeRequest(t, s, http.MethodGet, projectscomp.TestHookSessionRoutingRoute, "", 200, nil)
+	if got, _ := s.projects().TestHookProjectRoutingView(ctx, s.sessionRoutingConfig(ctx)); !got.Enabled || got.GeneralMasterID != "general" || len(got.Rules) != 1 {
 		t.Fatalf("retry lost legacy routing: %+v", got)
 	}
 }
@@ -254,12 +253,12 @@ func TestProjectRoutingRepairKeepsSharedFolderOrder(t *testing.T) {
 	if err := st.PutSetting(ctx, settingsKey, Settings{Leaders: []string{"lead"}}); err != nil {
 		t.Fatal(err)
 	}
-	legacy := SessionRoutingConfig{Enabled: true, Rules: []SessionRouteRule{
+	legacy := projectscomp.SessionRoutingConfig{Enabled: true, Rules: []projectscomp.SessionRouteRule{
 		{ID: "main-broad", MachineID: "*", Pattern: "/work", Enabled: true},
 		{ID: "lead-rule", MachineID: "box", Pattern: "/work/project", DirectionID: "lead", Enabled: true, Priority: 20},
 		{ID: "main-specific", MachineID: "*", Pattern: "/work/project/private", Enabled: true, Priority: 30},
 	}}
-	if err := st.PutSetting(ctx, sessionRoutingKey, legacy); err != nil {
+	if err := st.PutSetting(ctx, projectscomp.TestHookSessionRoutingKey, legacy); err != nil {
 		t.Fatal(err)
 	}
 	s := New(Options{Hub: newFakeHub(), Store: func() Store { return st }})
@@ -276,7 +275,7 @@ func TestProjectRoutingRepairKeepsSharedFolderOrder(t *testing.T) {
 		if oldV2 {
 			saved := s.sessionRoutingConfig(ctx)
 			saved.LegacyRuleOrder = nil
-			if err := st.PutSetting(ctx, treeRoutingSettingsKey, saved); err != nil {
+			if err := st.PutSetting(ctx, projectscomp.TestHookTreeRoutingSettingsKey, saved); err != nil {
 				t.Fatal(err)
 			}
 			s.invalidateSessionRouting()
@@ -304,11 +303,11 @@ func TestProjectRoutingKeepsKnowledgeBaseFallback(t *testing.T) {
 	if err := kbEng(t, s).Store.PutProject(&kb.Project{Slug: "notes", Name: "Notes", Status: "active", Dirs: []string{"box:/work/notes"}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.SetSessionRoutingConfig(ctx, SessionRoutingConfig{Enabled: true, KBProjectFallback: true}); err != nil {
+	if _, err := s.SetSessionRoutingConfig(ctx, projectscomp.SessionRoutingConfig{Enabled: true, KBProjectFallback: true}); err != nil {
 		t.Fatal(err)
 	}
 	got := s.ResolveSessionRoute(ctx, "box", proto.Session{SessionID: "worker", Cwd: "/work/notes"})
-	if got.Source != RouteSourceKBProject || got.DirectionID != "lead" {
+	if got.Source != projectscomp.RouteSourceKBProject || got.DirectionID != "lead" {
 		t.Fatalf("fallback lost: %+v", got)
 	}
 }

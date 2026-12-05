@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/agentevent"
+	projectscomp "github.com/nwverse/persona/server/internal/assistant/projects"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/project/projectadapt"
@@ -63,7 +64,7 @@ func TestProjectTreeFilesSessionsAndAttenuatesPolicy(t *testing.T) {
 		t.Fatalf("fourth level: %v", err)
 	}
 	tree := s.sessionTreeStore()
-	projectKey := projectNodeKey(nested.NodeKey)
+	projectKey := projectscomp.ProjectNodeKey(nested.NodeKey)
 	project, err := tree.SessionTreeGet(ctx, projectKey.MachineID, projectKey.SessionID)
 	if err != nil || project == nil || project.Kind != proto.SessionTreeKindProject || project.Depth != 2 ||
 		project.ParentEntityRef() != proto.EntityRef(top.NodeKey) || project.RootSessionID != "main-chat" ||
@@ -118,12 +119,12 @@ func TestProjectTreeManagerStartsOnDemandAndHibernates(t *testing.T) {
 	var p assistantwire.ProjectRecord
 	projectTreeRequest(t, s, http.MethodPost, "/api/v1/projects", `{"id":"work","name":"Work"}`, 201, &p)
 	if f.sent() != 0 || len(f.started()) != 0 || p.NodeKey == "" || p.ManagerSessionID != "" ||
-		p.MasterDirectionID.String() == projectNodeKey(p.NodeKey).SessionID ||
+		p.MasterDirectionID.String() == projectscomp.ProjectNodeKey(p.NodeKey).SessionID ||
 		p.Manager.State != assistantwire.ProjectManagerNotStarted {
 		t.Fatalf("creation launched a manager or lost the node key: %+v, %v", p, f.started())
 	}
 	var routing struct {
-		Leaders []routedLeaderSummary `json:"leaders"`
+		Leaders []projectscomp.TestHookRoutedLeaderSummary `json:"leaders"`
 	}
 	projectTreeRequest(t, s, http.MethodGet, "/api/v1/assistant/routing", "", 200, &routing)
 	if len(routing.Leaders) != 1 || routing.Leaders[0].ID != p.MasterDirectionID.String() || routing.Leaders[0].Name != "Work" {
@@ -140,7 +141,7 @@ func TestProjectTreeManagerStartsOnDemandAndHibernates(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	key := projectNodeKey(p.NodeKey)
+	key := projectscomp.ProjectNodeKey(p.NodeKey)
 	projectTreeRequest(t, s, http.MethodPost, "/api/v1/projects/work/messages", `{"text":"Check the work","client_msg_id":"message-001"}`, 200, nil)
 	n, err := s.sessionTreeStore().SessionTreeGet(ctx, key.MachineID, key.SessionID)
 	if err != nil || n == nil || n.Hibernated || n.ResumeHandle == "" || f.sent() != 1 {
@@ -222,7 +223,7 @@ func TestProjectTreeReportWakesManagerAndSiblingsStayHidden(t *testing.T) {
 	if err := s.projectSendRefusal(caller, "server", "sibling"); err == nil {
 		t.Fatal("a worker could address a sibling")
 	}
-	key := projectNodeKey(p.NodeKey)
+	key := projectscomp.ProjectNodeKey(p.NodeKey)
 	if err := s.projectSendRefusal(caller, key.MachineID, key.SessionID); err == nil {
 		t.Fatal("a worker could bypass reporting to its manager")
 	}
@@ -252,7 +253,7 @@ func TestProjectTreeResumeAndConfigResolveBeforeAccess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	key := projectNodeKey(p.NodeKey)
+	key := projectscomp.ProjectNodeKey(p.NodeKey)
 	node, _ := s.sessionTreeStore().SessionTreeGet(ctx, key.MachineID, key.SessionID)
 	handle := "live-manager"
 	if _, err := s.sessionTreeStore().SessionTreePatchRuntime(ctx, proto.SessionTreeRuntimePatch{
@@ -322,8 +323,8 @@ func TestProjectFilingResolvesLiveAndDurableIDsBeforeSorting(t *testing.T) {
 			t.Fatalf("filing via %s = %+v, %v", id, got, err)
 		}
 	}
-	if len(s.projects.assignments) != 1 {
-		t.Fatalf("multiple attachments: %+v", s.projects.assignments)
+	if got := s.projects().TestHookBookAssignments(); len(got) != 1 {
+		t.Fatalf("multiple attachments: %+v", got)
 	}
 }
 
@@ -340,7 +341,7 @@ func TestProjectGenericReparentUpdatesCompatibilityMembers(t *testing.T) {
 	}), "sorter", projectadapt.Apply); err != nil {
 		t.Fatal(err)
 	}
-	dest := projectNodeKey(b.NodeKey)
+	dest := projectscomp.ProjectNodeKey(b.NodeKey)
 	n, err := s.SessionTreeReparent(ctx, proto.SessionTreeReparentRequest{
 		MachineID: "box", SessionID: "worker", NewParentMachineID: dest.MachineID, NewParentSessionID: dest.SessionID,
 	})
@@ -369,7 +370,7 @@ func TestProjectDispatchedStartRetiresGenericOperation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	key := projectNodeKey(p.NodeKey)
+	key := projectscomp.ProjectNodeKey(p.NodeKey)
 	tree := s.sessionTreeStore()
 	node, _ := tree.SessionTreeGet(ctx, key.MachineID, key.SessionID)
 	op := assistantwire.SessionTreeLaunchOperation{
@@ -452,7 +453,7 @@ func TestProjectSupervisorReportPersistsTaskBeforeProjectDelivery(t *testing.T) 
 	if updated.Phase != assistantwire.TaskPhaseReviewing {
 		t.Fatalf("task phase was not persisted: %+v", updated)
 	}
-	key := projectNodeKey(p.NodeKey)
+	key := projectscomp.ProjectNodeKey(p.NodeKey)
 	manager, _ := s.sessionTreeStore().SessionTreeGet(ctx, key.MachineID, key.SessionID)
 	if manager == nil || manager.ResumeHandle == "" || len(f.sentOnce) != 1 || f.sentOnce[0]["session_id"] != manager.ResumeHandle {
 		t.Fatalf("report went elsewhere: %+v, sends %v", manager, f.sentOnce)
@@ -473,7 +474,7 @@ func TestProjectTreeShowEventAcceptsManagerLiveHandle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	key := projectNodeKey(p.NodeKey)
+	key := projectscomp.ProjectNodeKey(p.NodeKey)
 	node, _ := s.sessionTreeStore().SessionTreeGet(ctx, key.MachineID, key.SessionID)
 	handle := "manager-runtime"
 	if _, err := s.sessionTreeStore().SessionTreePatchRuntime(ctx, proto.SessionTreeRuntimePatch{Machine: "box", Session: key.SessionID, ResumeHandle: &handle}, node.UpdatedAt); err != nil {
@@ -625,7 +626,7 @@ func TestProjectTreeMainIsHiddenFromSessionViews(t *testing.T) {
 	if !seen[proto.EntityRef(project.NodeKey)] || !seen[proto.SessionEntityRef("box", "unfiled")] {
 		t.Fatalf("Main's child and the ordinary root must both be visible: %+v", forest)
 	}
-	key := projectNodeKey(project.NodeKey)
+	key := projectscomp.ProjectNodeKey(project.NodeKey)
 	view, err := s.SessionTreeGet(ctx, key.MachineID, key.SessionID)
 	if err != nil || len(view.Ancestors) != 1 || sessiontree.KeyOf(view.Ancestors[0]) != key {
 		t.Fatalf("project breadcrumb: %+v, %v", view.Ancestors, err)
@@ -664,7 +665,7 @@ func TestProjectArchiveHandsBackOpenSupervision(t *testing.T) {
 			case "general":
 				target = "general"
 				setSettings(t, s, func(v *Settings) { v.Leaders = append(v.Leaders, "general") })
-				if _, err := s.SetSessionRoutingConfig(ctx, SessionRoutingConfig{Enabled: true, GeneralMasterID: target}); err != nil {
+				if _, err := s.SetSessionRoutingConfig(ctx, projectscomp.SessionRoutingConfig{Enabled: true, GeneralMasterID: target}); err != nil {
 					t.Fatal(err)
 				}
 			}

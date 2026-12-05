@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	projectscomp "github.com/nwverse/persona/server/internal/assistant/projects"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/project/projectadapt"
@@ -24,7 +25,7 @@ func (f projectSortModelFunc) Complete(ctx context.Context, system, user string,
 	return f(ctx, system, user, tokens)
 }
 
-func projectModelTestService(t *testing.T) (*Service, projectStore) {
+func projectModelTestService(t *testing.T) (*Service, projectscomp.ProjectStore) {
 	t.Helper()
 	s := New(Options{})
 	if err := s.initializeProjectTree(t.Context()); err != nil {
@@ -48,30 +49,28 @@ func projectModelTestService(t *testing.T) (*Service, projectStore) {
 	return s, store
 }
 
-func testProjectModelPass(t *testing.T, s *Service, budget int, model projectSortModelFunc) projectSortPass {
+func testProjectModelPass(t *testing.T, s *Service, budget int, model projectSortModelFunc) projectscomp.TestHookProjectSortPass {
 	t.Helper()
-	p, err := s.projectRulePass(t.Context(), s.projectStore())
+	p, err := s.projects().TestHookProjectRulePass(t.Context(), s.projectStore())
 	if err != nil {
 		t.Fatal(err)
 	}
-	settings := defaultProjectModelSortSettings()
-	settings.HourlyCallBudget = budget
-	p.useProjectModel(settings, func(context.Context) projectSortModel { return model })
+	projectscomp.TestHookUseProjectModel(&p, budget, func(context.Context) projectscomp.TestHookProjectSortModel { return model })
 	return p
 }
 
-func sortProjectModelSubject(t *testing.T, pass *projectSortPass, subject db.ProjectSubject) error {
+func sortProjectModelSubject(t *testing.T, pass *projectscomp.TestHookProjectSortPass, subject db.ProjectSubject) error {
 	t.Helper()
-	record, err := pass.service.projectAttributes(t.Context(), pass.store, subject)
-	if err != nil || record == nil {
-		t.Fatalf("missing attributes for %+v: %v", subject, err)
+	found, err := projectscomp.TestHookSortSubject(t.Context(), pass, subject)
+	if !found && err == nil {
+		t.Fatalf("missing attributes for %+v", subject)
 	}
-	return pass.sort(t.Context(), *record)
+	return err
 }
 
-func readProjectModelAssignment(t *testing.T, store projectStore, subject db.ProjectSubject) assistantwire.ProjectAssignment {
+func readProjectModelAssignment(t *testing.T, store projectscomp.ProjectStore, subject db.ProjectSubject) assistantwire.ProjectAssignment {
 	t.Helper()
-	a, err := projectAssignmentOrEmpty(t.Context(), store, subject)
+	a, err := projectscomp.ProjectAssignmentOrEmpty(t.Context(), store, subject)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +102,7 @@ func TestProjectModelSorterThresholdsAndStrictOutput(t *testing.T) {
 			s, store := projectModelTestService(t)
 			s.todos.todos["seedlings"] = &Todo{ID: "seedlings", Title: "Seedlings", Notes: "Water after planting"}
 			model := func(_ context.Context, _, user string, _ int) (string, error) {
-				var in projectModelInput
+				var in projectscomp.TestHookProjectModelInput
 				if json.Unmarshal([]byte(user), &in) != nil || len(in.Projects) != 2 || len(in.Items) != 1 ||
 					in.Projects[0].Scope != "Outdoor plants only" || in.Projects[0].Description != "Plant care" ||
 					len(in.Projects[0].Aliases) != 1 || in.Items[0].Notes != "Water after planting" {
@@ -238,7 +237,7 @@ func TestProjectModelSorterBatchesInboxAndSharesHourlyBudget(t *testing.T) {
 	s.inbox.items = make(map[string]*InboxItem)
 	var batchSizes []int
 	model := func(_ context.Context, _, user string, _ int) (string, error) {
-		var in projectModelInput
+		var in projectscomp.TestHookProjectModelInput
 		if err := json.Unmarshal([]byte(user), &in); err != nil || len(in.Projects) != 2 {
 			t.Fatalf("invalid input: %s (%v)", user, err)
 		}
@@ -262,7 +261,7 @@ func TestProjectModelSorterBatchesInboxAndSharesHourlyBudget(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := p.flushModelInbox(t.Context()); err != nil {
+	if err := projectscomp.TestHookFlushModelInbox(t.Context(), &p); err != nil {
 		t.Fatal(err)
 	}
 	if len(batchSizes) != 2 || batchSizes[0] != 20 || batchSizes[1] != 20 {
@@ -292,9 +291,9 @@ func TestProjectModelSuggestionsOwnerActionsAndSessionTree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.recordProjectSessions(ctx, store, map[projectSortKey]proto.Session{
-		{"session", id}: {MachineID: machine, SessionID: session, Title: "Seedlings", Branch: "spring"},
-	}, []projectSortKey{{"session", id}}); err != nil {
+	if err := s.projects().TestHookRecordProjectSessions(ctx, store, map[projectscomp.ProjectSortKey]proto.Session{
+		projectscomp.NewProjectSortKey("session", id): {MachineID: machine, SessionID: session, Title: "Seedlings", Branch: "spring"},
+	}, []projectscomp.ProjectSortKey{projectscomp.NewProjectSortKey("session", id)}); err != nil {
 		t.Fatal(err)
 	}
 	s.todos.todos["water"] = &Todo{ID: "water", Title: "Water seedlings"}
@@ -346,7 +345,7 @@ func TestProjectModelSuggestionsOwnerActionsAndSessionTree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	parent := projectNodeKey(target.NodeKey)
+	parent := projectscomp.ProjectNodeKey(target.NodeKey)
 	node := getNode()
 	if !assigned.Locked || assigned.Source != "user" || assigned.ProjectID != "garden" ||
 		node.ParentSessionID != parent.SessionID || node.ParentMachineID != parent.MachineID {
@@ -367,7 +366,7 @@ func TestProjectModelSuggestionsOwnerActionsAndSessionTree(t *testing.T) {
 
 	s.todos.todos["other"] = &Todo{ID: "other", Title: "Plant herbs"}
 	p = testProjectModelPass(t, s, 60, func(_ context.Context, _, user string, _ int) (string, error) {
-		var in projectModelInput
+		var in projectscomp.TestHookProjectModelInput
 		if err := json.Unmarshal([]byte(user), &in); err != nil || len(in.Corrections) != 1 ||
 			in.Corrections[0].ProjectID != "garden" || in.Corrections[0].Item.Branch != "spring" {
 			t.Fatalf("missing owner correction: %s (%v)", user, err)
@@ -386,15 +385,15 @@ func TestProjectModelSorterPromptGolden(t *testing.T) {
 				golden(t, "project_sort."+locale, system+"\n\n"+user)
 				return `{"results":[{"project_id":"garden","confidence":0.8,"reason":"Plants"},{"project_id":"","confidence":0,"reason":""}]}`, nil
 			})
-			input := projectModelInput{
-				Projects:    []projectModelCandidate{{ProjectID: "garden", Name: "Garden", Scope: "Outdoor plants", Aliases: []string{"Vegetables"}}},
-				Corrections: []projectModelCorrection{{ProjectID: "garden", Item: projectModelText{Kind: "todo", Title: "Water the herbs"}}},
-				Items: []projectModelText{
+			input := projectscomp.TestHookProjectModelInput{
+				Projects:    []projectscomp.TestHookProjectModelCandidate{{ProjectID: "garden", Name: "Garden", Scope: "Outdoor plants", Aliases: []string{"Vegetables"}}},
+				Corrections: []projectscomp.TestHookProjectModelCorrection{{ProjectID: "garden", Item: projectscomp.TestHookProjectModelText{Kind: "todo", Title: "Water the herbs"}}},
+				Items: []projectscomp.TestHookProjectModelText{
 					{Kind: "inbox_item", Title: "Plant delivery", Sender: "Garden shop"},
 					{Kind: "inbox_item", Title: "Train receipt"},
 				},
 			}
-			if _, err := askProjectModel(t.Context(), model, answerLanguage(locale), input); err != nil {
+			if _, err := projectscomp.TestHookAskProjectModel(t.Context(), model, answerLanguage(locale), input); err != nil {
 				t.Fatal(err)
 			}
 		})
@@ -409,11 +408,11 @@ func TestProjectModelSorterSkipsAssistantOwnConversations(t *testing.T) {
 		v.Main, v.BackgroundSupervisor, v.Leaders = "main-conv", "bg-conv", []string{"lead-conv"}
 	})
 	for _, sid := range []string{"main-conv", "bg-conv", "lead-conv"} {
-		if !s.assistantOwnSession(ctx, `["box","`+sid+`"]`) {
+		if !s.projects().TestHookAssistantOwnSession(ctx, `["box","`+sid+`"]`) {
 			t.Errorf("%s should be skipped by the model sorter", sid)
 		}
 	}
-	if s.assistantOwnSession(ctx, `["box","worker-1"]`) {
+	if s.projects().TestHookAssistantOwnSession(ctx, `["box","worker-1"]`) {
 		t.Error("an ordinary session must stay eligible")
 	}
 }

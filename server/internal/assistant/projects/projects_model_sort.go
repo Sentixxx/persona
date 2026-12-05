@@ -1,4 +1,4 @@
-package assistant
+package projects
 
 import (
 	"bytes"
@@ -101,27 +101,27 @@ type projectModelSubject struct {
 }
 
 func (p *projectSortPass) configureModel(ctx context.Context) {
-	s := p.service
-	if s.hub == nil {
+	c := p.service
+	if !c.host.HasHub() {
 		return
 	}
-	cfg := s.sessionRoutingConfig(ctx)
+	cfg := c.sessionRoutingConfig(ctx)
 	settings := cmp.Or(cfg.ProjectModelSort, new(defaultProjectModelSortSettings()))
 	if !settings.valid() || settings.HourlyCallBudget == 0 {
 		return
 	}
 	pool := cfg.TriagePoolID
 	if pool == "" {
-		binding, err := s.resolveModel(ctx, "agent.triage")
-		if err != nil || !s.modelUsable(ctx, binding) {
+		binding, err := c.host.ResolveModel(ctx, "agent.triage")
+		if err != nil || !c.host.ModelUsable(ctx, binding) {
 			return
 		}
 	}
 	p.useProjectModel(*settings, func(ctx context.Context) projectSortModel {
-		if client, _, _, ok := s.apiPoolClient(ctx, pool, "agent.triage", "project_sort"); ok {
+		if client, _, _, ok := c.host.APIPoolClient(ctx, pool, "agent.triage", "project_sort"); ok {
 			return client
 		}
-		return s.purposeModelFor("agent.triage", "project_sort")
+		return c.host.PurposeModelFor("agent.triage", "project_sort")
 	})
 }
 
@@ -250,10 +250,10 @@ func (p *projectSortPass) modelText(ctx context.Context, r projectAttributeRecor
 }
 
 func (p *projectSortPass) sessionModelText(ctx context.Context, ref [2]string, summary string) (string, string) {
-	s := p.service
+	c := p.service
 	key := runtimeListID(ref[0], ref[1])
 	first, cached := p.model.first[key]
-	if st, ok := s.store().(interface {
+	if st, ok := c.host.Store().(interface {
 		ConversationHistory(context.Context, string, string) (*db.ConversationHistory, error)
 		ConversationItems(context.Context, string, string, string, int, int, int, bool) ([]conversationlog.Item, error)
 	}); ok {
@@ -272,9 +272,9 @@ func (p *projectSortPass) sessionModelText(ctx context.Context, ref [2]string, s
 			}
 		}
 	}
-	if !cached && first == "" && s.hub != nil {
-		if device, ok := s.device(ctx, ref[0]); ok && device.Online {
-			first, _ = s.firstMessage(ctx, ref[0], ref[1])
+	if !cached && first == "" && c.host.HasHub() {
+		if device, ok := c.host.Device(ctx, ref[0]); ok && device.Online {
+			first, _ = c.host.FirstMessage(ctx, ref[0], ref[1])
 		}
 	}
 	first = clipRunesTo(first, 300)
@@ -287,7 +287,7 @@ func (p *projectSortPass) loadModelCorrections(ctx context.Context) {
 	m.primed = true
 	events, err := p.store.ProjectOwnerCorrections(ctx)
 	if err != nil {
-		p.service.logf("project model sorter: read owner corrections: %v", err)
+		p.service.host.Logf("project model sorter: read owner corrections: %v", err)
 		return
 	}
 	seen := make(map[projectSortKey]bool)
@@ -331,15 +331,15 @@ func (p *projectSortPass) runModelSort(ctx context.Context, subjects []projectMo
 		input.Items = append(input.Items, subjects[i].text)
 	}
 	lang := ""
-	if p.service.hub != nil {
-		lang = answerLanguage(string(p.service.lang(ctx)))
+	if p.service.host.HasHub() {
+		lang = answerLanguage(string(p.service.host.Lang(ctx)))
 	}
 	tctx, cancel := context.WithTimeout(ctx, projectModelTimeout)
 	results, err := askProjectModel(tctx, m.call(tctx), lang, input)
 	cancel()
 	if err != nil && ctx.Err() == nil {
 		// A provider response can contain the owner's text. Keep it out of the log.
-		p.service.logf("project model sorter: no usable verdict")
+		p.service.host.Logf("project model sorter: no usable verdict")
 	}
 	for index, i := range claimed {
 		subject := subjects[i]
@@ -449,15 +449,15 @@ func projectModelObject(raw []byte, keys ...string) (map[string]json.RawMessage,
 // assistantOwnSession: the session subject id ([machine, session]) is one of the assistant's own conversations, which
 // the model sorter never files: the main conversation, the background supervisor, a leader, or any session the hub
 // lists as an assistant conversation.
-func (s *Service) assistantOwnSession(ctx context.Context, id string) bool {
+func (c *Component) assistantOwnSession(ctx context.Context, id string) bool {
 	var ref [2]string
 	if err := json.Unmarshal([]byte(id), &ref); err != nil || ref[1] == "" {
 		return false
 	}
-	cfg := s.settings(ctx)
-	if ref[1] == cfg.Main || ref[1] == cfg.BackgroundSupervisor || slices.Contains(cfg.Leaders, ref[1]) {
+	cfg := c.host.Settings(ctx)
+	if ref[1] == cfg.main || ref[1] == cfg.backgroundSupervisor || slices.Contains(cfg.leaders, ref[1]) {
 		return true
 	}
-	row, ok := s.decoratedSession(s.canonical(ref[0]), ref[1])
+	row, ok := c.host.DecoratedSession(c.host.Canonical(ref[0]), ref[1])
 	return ok && row.Assistant
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 
+	"github.com/nwverse/persona/server/internal/assistant/projects"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -78,7 +79,7 @@ func (s *Service) resolveTargetSession(ctx context.Context, subject deliverySubj
 	if err != nil {
 		return targetSession{}, err
 	}
-	var legacy SessionRouteResolution
+	var legacy projects.SessionRouteResolution
 	if effective.ProjectID == "" && effective.Path != "held_out" && subject.Source.SessionID != "" && s.sessionRoutingConfig(ctx).Enabled {
 		machine, sid := s.canonical(subject.Source.MachineID), subject.Source.SessionID
 		row, ok := s.decoratedSession(machine, sid)
@@ -238,7 +239,7 @@ func (s *Service) supervisionTarget(ctx context.Context, cfg Settings, subject d
 	return s.targetConversation(ctx, cfg, to)
 }
 
-func (s *Service) deliveryProject(ctx context.Context, store projectStore, subject deliverySubject) (assistantwire.ProjectEffective, error) {
+func (s *Service) deliveryProject(ctx context.Context, store projects.ProjectStore, subject deliverySubject) (assistantwire.ProjectEffective, error) {
 	if subject.Tree != nil {
 		return s.projectReportDestination(ctx, *subject.Tree)
 	}
@@ -254,7 +255,7 @@ func (s *Service) deliveryProject(ctx context.Context, store projectStore, subje
 			return assistantwire.ProjectEffective{}, err
 		}
 		none := assistantwire.ProjectEffective{}
-		filing, err := projectAssignmentOrEmpty(ctx, store, id)
+		filing, err := projects.ProjectAssignmentOrEmpty(ctx, store, id)
 		if err != nil {
 			return none, err
 		}

@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/assistant/projects"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -357,7 +358,7 @@ func (s *Service) scopeSnapshotAgents(ctx context.Context, snap prompts.Snapshot
 					out = append(out, a)
 					continue
 				}
-				if a.EscalateMain && a.RouteDirection != "" && slices.Contains(routingSnap.escalationsForMaster(a.RouteDirection), scope) {
+				if a.EscalateMain && a.RouteDirection != "" && slices.Contains(routingSnap.EscalationsForMaster(a.RouteDirection), scope) {
 					out = append(out, a)
 				}
 			}
@@ -365,8 +366,8 @@ func (s *Service) scopeSnapshotAgents(ctx context.Context, snap prompts.Snapshot
 		}
 		hasMultiTarget := len(cfg.MasterEscalations) > 0 ||
 			len(cfg.GeneralEscalations) > 0 ||
-			slices.ContainsFunc(cfg.Rules, func(r SessionRouteRule) bool { return len(r.ReportTo) > 0 }) ||
-			slices.ContainsFunc(cfg.Projects, func(p RoutingProject) bool { return len(p.ReportTo) > 0 || len(p.EscalationTargets) > 0 })
+			slices.ContainsFunc(cfg.Rules, func(r projects.SessionRouteRule) bool { return len(r.ReportTo) > 0 }) ||
+			slices.ContainsFunc(cfg.Projects, func(p projects.RoutingProject) bool { return len(p.ReportTo) > 0 || len(p.EscalationTargets) > 0 })
 		if isLead || hasMultiTarget {
 			snap.Needs = keep(snap.Needs)
 			snap.Unread = keep(snap.Unread)
@@ -671,30 +672,31 @@ func (s *Service) snapshotAgents(ctx context.Context, devices []Device, web stri
 	now := time.Now()
 	lang := s.lang(ctx)
 	loc := s.location(ctx)
-	var routingSnap *sessionRoutingSnapshot
+	var routingSnap *projects.SessionRoutingSnapshot
 	if s.sessionRoutingConfig(ctx).Enabled {
 		routingSnap = s.newSessionRoutingSnapshot(ctx)
 	}
 	for _, m := range s.sessionRoutingInventory(ctx, routingSnap, devices) {
-		off := m.muted
-		for _, c := range m.sessions {
+		dev := m.Device()
+		off := m.Muted()
+		for _, c := range m.Sessions() {
 			if c.Assistant || c.HiddenByDirectory() || c.FoldedUnder() != "" || c.IsSubagent || c.IsCodexSubagent() {
 				continue
 			}
-			if s.excludedByContextDirFilterOn(ctx, m.ID, m.Home, m.HomeReal, c) {
+			if s.excludedByContextDirFilterOn(ctx, dev.ID, dev.Home, dev.HomeReal, c) {
 				continue
 			}
 			c.State = c.FoldedState()
-			a := prompts.SnapshotAgent{Label: agentLabel(c), Machine: m.ID, Session: short(c.SessionID),
-				Link: sessionLink(web, m.ID, c.SessionID, false), Ultracode: ultracodeState(c.Ultracode), Plan: snapshotPlan(c)}
+			a := prompts.SnapshotAgent{Label: agentLabel(c), Machine: dev.ID, Session: short(c.SessionID),
+				Link: sessionLink(web, dev.ID, c.SessionID, false), Ultracode: ultracodeState(c.Ultracode), Plan: snapshotPlan(c)}
 			if routingSnap != nil {
-				res := s.resolveSessionRouteWith(ctx, routingSnap, m.ID, m.Home, m.HomeReal, c)
+				res := s.resolveSessionRouteWith(ctx, routingSnap, dev.ID, dev.Home, dev.HomeReal, c)
 				a.RouteDirection = res.DirectionID
 				a.ReportTo = res.ReportTo
 				if res.Classification != nil {
 					a.Category = res.Classification.Category
 					a.Topic = res.Classification.Topic
-					a.EscalateMain = res.Classification.Action == TriageActionEscalateMain
+					a.EscalateMain = res.Classification.Action == projects.TriageActionEscalateMain
 				}
 			}
 			w := c.Work
@@ -707,7 +709,7 @@ func (s *Service) snapshotAgents(ctx context.Context, devices []Device, web stri
 			if silentRow(c) {
 				a.Line = c.TurnError // why it is the owner's: no output, or Persona's Stop (#10187)
 			} else if upstreamRow(c) {
-				a.Line = s.upstreamSnapshotLine(lang, m.ID, c) // persistent upstream 5xx / pool outage (#13372)
+				a.Line = s.upstreamSnapshotLine(lang, dev.ID, c) // persistent upstream 5xx / pool outage (#13372)
 			} else if a.Line == "" && (strings.TrimSpace(c.TurnError) != "" || strings.TrimSpace(c.TurnErrorKind) != "") {
 				a.Line = turnErrorSnapshotLine(c, loc)
 			}

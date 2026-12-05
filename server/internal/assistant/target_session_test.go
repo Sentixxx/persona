@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/projects"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/project/projectadapt"
 )
@@ -26,7 +27,7 @@ func TestResolveTargetSessionForEveryDelivery(t *testing.T) {
 	store := s.projectStore()
 	setGeneral := func(id string) {
 		t.Helper()
-		if err := store.SaveProjectRouting(ctx, treeRoutingSettingsKey, id, SessionRoutingConfig{}, false, false,
+		if err := store.SaveProjectRouting(ctx, projects.TestHookTreeRoutingSettingsKey, id, projects.SessionRoutingConfig{}, false, false,
 			func(_ []assistantwire.ProjectRecord, rules assistantwire.ProjectRuleset) ([]assistantwire.ProjectRecord, []assistantwire.ProjectRule, error) {
 				return nil, rules.Rules, nil
 			}); err != nil {

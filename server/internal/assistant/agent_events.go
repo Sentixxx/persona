@@ -14,6 +14,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/agentevent"
+	"github.com/nwverse/persona/server/internal/assistant/projects"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -37,7 +38,7 @@ func parseProjectChildReportIdemKey(idemKey string) (sessiontree.NodeKey, bool) 
 	if !ok {
 		return sessiontree.NodeKey{}, false
 	}
-	key := projectNodeKey(ref)
+	key := projects.ProjectNodeKey(ref)
 	if key.MachineID == "" || key.SessionID == "" {
 		return sessiontree.NodeKey{}, false
 	}
@@ -74,7 +75,7 @@ func (s *Service) projectChildReportEventAllowed(ctx context.Context, machine, s
 				case proto.SessionTreeEventErrorFinal:
 					return true, nil
 				case proto.SessionTreeEventReport:
-					childKey = projectNodeKey(string(treeEv.NodeRef))
+					childKey = projects.ProjectNodeKey(string(treeEv.NodeRef))
 				}
 				found = true
 				break

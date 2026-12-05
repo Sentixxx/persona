@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/projects"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -47,7 +48,7 @@ func (s *Service) unsortedLeader(ctx context.Context) (*assistantwire.ProjectMan
 }
 
 func (s *Service) updateUnsortedLeader(w http.ResponseWriter, r *http.Request, settings *assistantwire.LeaderSettings) {
-	settings, err := normalizeLeaderSettings(settings)
+	settings, err := projects.NormalizeLeaderSettings(settings)
 	if err != nil || settings == nil {
 		apierr.Write(w, http.StatusBadRequest, cmp.Or(err, i18n.Err("project.invalid_input")))
 		return
@@ -60,7 +61,7 @@ func (s *Service) updateUnsortedLeader(w http.ResponseWriter, r *http.Request, s
 		err = db.ErrProjectNotFound
 	}
 	if err == nil {
-		carryLegacyLeaderSettings(settings, previous)
+		projects.CarryLegacyLeaderSettings(settings, previous)
 		err = s.saveLeaderSettings(ctx, manager.DirectionID.String(), settings)
 	}
 	if err != nil {

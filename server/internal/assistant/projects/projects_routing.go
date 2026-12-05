@@ -1,4 +1,4 @@
-package assistant
+package projects
 
 import (
 	"cmp"
@@ -21,33 +21,33 @@ const routingProjectRulePrefix = "studio-"
 
 // repairProjectRouting imports the legacy settings once. The saved v2 row and
 // all tree changes commit together in PostgreSQL.
-func (s *Service) repairProjectRouting(ctx context.Context) error {
-	s.sessionRouting.writeMu.Lock()
-	defer s.sessionRouting.writeMu.Unlock()
-	return s.repairProjectRoutingLocked(ctx)
+func (c *Component) repairProjectRouting(ctx context.Context) error {
+	c.routing.writeMu.Lock()
+	defer c.routing.writeMu.Unlock()
+	return c.repairProjectRoutingLocked(ctx)
 }
 
-func (s *Service) repairProjectRoutingLocked(ctx context.Context) error {
-	cfg, err := s.readSessionRoutingConfig(ctx, true)
+func (c *Component) repairProjectRoutingLocked(ctx context.Context) error {
+	cfg, err := c.readSessionRoutingConfig(ctx, true)
 	if err != nil {
 		return err
 	}
 	if cfg.treeProjects {
 		return nil
 	}
-	return s.saveTreeRoutingLocked(ctx, cfg, true, false)
+	return c.saveTreeRoutingLocked(ctx, cfg, true, false)
 }
 
-func (s *Service) saveTreeRoutingLocked(ctx context.Context, cfg SessionRoutingConfig, repair, requireRevisions bool) error {
-	if err := s.initializeProjectTree(ctx); err != nil {
+func (c *Component) saveTreeRoutingLocked(ctx context.Context, cfg SessionRoutingConfig, repair, requireRevisions bool) error {
+	if err := c.initializeProjectTree(ctx); err != nil {
 		return err
 	}
-	store := s.projectStore()
+	store := c.projectStore()
 	legacy := cloneSessionRoutingConfig(cfg)
 	legacy.Projects, legacy.Rules = cfg.Projects, cfg.Rules
 	replaceRules := !repair && cfg.Rules != nil
 	if !repair {
-		before, err := s.readSessionRoutingConfig(ctx, false)
+		before, err := c.readSessionRoutingConfig(ctx, false)
 		if err != nil {
 			return err
 		}
@@ -62,8 +62,8 @@ func (s *Service) saveTreeRoutingLocked(ctx context.Context, cfg SessionRoutingC
 		cfg.LegacyRuleOrder = routingRuleOrder(legacy)
 	}
 	cfg.ProjectTreeRevision, cfg.RulesetRevision = "", nil
-	settings, _ := s.settingsLastGood(ctx)
-	leads := s.leaderNames(ctx, settings.Leaders)
+	settings, _ := c.host.SettingsLastGood(ctx)
+	leads := c.host.LeaderNames(ctx, settings.leaders)
 	cfg.Rules = slices.DeleteFunc(slices.Clone(cfg.Rules), func(r SessionRouteRule) bool {
 		return (repair || replaceRules) && (r.ProjectID != "" || leads[r.DirectionID] != "" && r.DirectionID != cfg.GeneralMasterID)
 	})
@@ -98,27 +98,27 @@ func (s *Service) saveTreeRoutingLocked(ctx context.Context, cfg SessionRoutingC
 		return err
 	}
 	for _, p := range retired {
-		s.retireProjectManager(context.WithoutCancel(ctx), p)
+		c.retireProjectManager(context.WithoutCancel(ctx), p)
 	}
 	if _, durable := store.(db.ProjectStore); durable {
-		s.invalidateSessionRouting()
-		s.queueProjectSort(nil, false, true)
+		c.invalidateSessionRouting()
+		c.queueProjectSort(nil, false, true)
 		return nil
 	}
-	if st := s.store(); st != nil {
+	if st := c.host.Store(); st != nil {
 		if err := st.PutSetting(ctx, treeRoutingSettingsKey, cfg); err != nil {
 			return err
 		}
 	}
 	// The fallback project store is ephemeral, alongside the settings it serves.
 	cfg.treeProjects = true
-	s.sessionRouting.mu.Lock()
-	s.sessionRouting.stored = cloneSessionRoutingConfig(cfg)
-	s.sessionRouting.loaded = true
-	s.sessionRouting.gen++
-	s.sessionRouting.mu.Unlock()
-	s.queueProjectSort(nil, false, true)
-	s.snapshotStale()
+	c.routing.mu.Lock()
+	c.routing.stored = cloneSessionRoutingConfig(cfg)
+	c.routing.loaded = true
+	c.routing.gen++
+	c.routing.mu.Unlock()
+	c.queueProjectSort(nil, false, true)
+	c.host.SnapshotStale()
 	return nil
 }
 
@@ -413,7 +413,7 @@ func folderOnlySessionRule(r assistantwire.ProjectRule) bool {
 }
 
 // projectRoutingView projects the same Projects and folder rules into the old studio shape.
-func (s *Service) projectRoutingView(ctx context.Context, cfg SessionRoutingConfig) (SessionRoutingConfig, []SessionRouteRule) {
+func (c *Component) projectRoutingView(ctx context.Context, cfg SessionRoutingConfig) (SessionRoutingConfig, []SessionRouteRule) {
 	if cfg.ProjectModelSort == nil {
 		defaults := defaultProjectModelSortSettings()
 		cfg.ProjectModelSort = &defaults
@@ -421,12 +421,12 @@ func (s *Service) projectRoutingView(ctx context.Context, cfg SessionRoutingConf
 	if !cfg.treeProjects {
 		return cfg, compiledRouteRules(cfg)
 	}
-	store := s.projectStore()
+	store := c.projectStore()
 	projects, pErr := store.ListProjects(ctx)
 	set, rErr := store.ProjectRules(ctx)
 	unsorted, uErr := store.UnsortedProjectManager(ctx)
 	if pErr != nil || rErr != nil || uErr != nil {
-		s.logf("assistant: tree routing: projects=%v rules=%v unsorted=%v", pErr, rErr, uErr)
+		c.host.Logf("assistant: tree routing: projects=%v rules=%v unsorted=%v", pErr, rErr, uErr)
 		return cfg, sortSessionRouteRules(cfg.Rules)
 	}
 	cfg.GeneralMasterID = unsorted

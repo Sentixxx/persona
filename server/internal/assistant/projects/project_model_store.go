@@ -1,4 +1,4 @@
-package assistant
+package projects
 
 import (
 	"context"
@@ -14,7 +14,7 @@ type projectModelAttempts struct {
 	versions []string
 }
 
-func (b *projectBook) ReserveProjectModelCall(_ context.Context, revision string, inputs []db.ProjectModelInput, budget int, now time.Time) ([]int, error) {
+func (b *ProjectBook) ReserveProjectModelCall(_ context.Context, revision string, inputs []db.ProjectModelInput, budget int, now time.Time) ([]int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.modelCalls = slices.DeleteFunc(b.modelCalls, func(at time.Time) bool {
@@ -51,7 +51,7 @@ func (b *projectBook) ReserveProjectModelCall(_ context.Context, revision string
 	return claimed, nil
 }
 
-func (b *projectBook) ProjectOwnerCorrections(_ context.Context) ([]assistantwire.ProjectAssignment, error) {
+func (b *ProjectBook) ProjectOwnerCorrections(_ context.Context) ([]assistantwire.ProjectAssignment, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	var out []assistantwire.ProjectAssignment

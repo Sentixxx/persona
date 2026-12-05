@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/projects"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/closeout"
 	"github.com/nwverse/persona/server/internal/db"
@@ -254,7 +255,7 @@ func (s *Service) workSeen(machine, sid string, at time.Time) {
 // workTurnEnded: a session on machine stopped. Once it stays stopped a moment, its turn is triaged; agents waiting
 // for this one are woken.
 func (s *Service) workTurnEnded(ctx context.Context, machine, sid string) {
-	s.queueProjectSort(map[projectSortKey]proto.Session{{"session", runtimeListID(machine, sid)}: {}}, false, false)
+	s.queueProjectSort(map[projects.ProjectSortKey]proto.Session{projects.NewProjectSortKey("session", runtimeListID(machine, sid)): {}}, false, false)
 	if !s.workActive(ctx) || !s.loadWork(ctx) {
 		return
 	}

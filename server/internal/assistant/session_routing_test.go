@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	projectscomp "github.com/nwverse/persona/server/internal/assistant/projects"
 	"github.com/nwverse/persona/server/internal/execpoolhost"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -49,40 +50,6 @@ func routingCall(t *testing.T, s *Service, method, path, role, body string) (int
 	return w.Code, out
 }
 
-func TestCleanSessionRoutingConfigValidation(t *testing.T) {
-	if _, err := cleanSessionRoutingConfig(SessionRoutingConfig{
-		Enabled: true,
-		Rules:   []SessionRouteRule{{MachineID: "*", Pattern: "/", DirectionID: "lead-1", Enabled: true}},
-	}); err == nil {
-		t.Fatal("expected bare / pattern to be rejected")
-	}
-
-	if _, err := cleanSessionRoutingConfig(SessionRoutingConfig{
-		Enabled: true,
-		Rules: []SessionRouteRule{
-			{MachineID: "*", Pattern: "/work/persona", DirectionID: "lead-1", Enabled: true},
-			{MachineID: "*", Pattern: "/work/persona/", DirectionID: "lead-2", Enabled: true},
-		},
-	}); err == nil {
-		t.Fatal("expected duplicate (machine, pattern) rule to be rejected")
-	}
-
-	got, err := cleanSessionRoutingConfig(SessionRoutingConfig{
-		Enabled:            true,
-		HideRoutedFromMain: true,
-		AutoTriage:         true,
-		Rules: []SessionRouteRule{
-			{Pattern: "/work/persona/", DirectionID: "lead-1", Enabled: true, Priority: 10},
-		},
-	})
-	if err != nil {
-		t.Fatalf("valid config rejected: %v", err)
-	}
-	if len(got.Rules) != 1 || got.Rules[0].MachineID != "*" || got.Rules[0].Pattern != "/work/persona" || got.Rules[0].ID == "" {
-		t.Fatalf("unexpected cleaned rules: %+v", got.Rules)
-	}
-}
-
 func TestSessionRoutingPrecedenceAndSpecificity(t *testing.T) {
 	s, f := newTaskService(t)
 	ctx := context.Background()
@@ -109,11 +76,11 @@ func TestSessionRoutingPrecedenceAndSpecificity(t *testing.T) {
 
 	f.devices = []Device{{ID: "box", Name: "Box", Online: true, Reachable: true, Home: "/home/dev", HomeReal: "/data/home/dev"}}
 
-	_, err = s.SetSessionRoutingConfig(ctx, SessionRoutingConfig{
+	_, err = s.SetSessionRoutingConfig(ctx, projectscomp.SessionRoutingConfig{
 		Enabled:            true,
 		HideRoutedFromMain: true,
 		AutoTriage:         true,
-		Rules: []SessionRouteRule{
+		Rules: []projectscomp.SessionRouteRule{
 			{MachineID: "*", Pattern: "~/work", DirectionID: "lead-core", Enabled: true, Priority: 0},
 			{MachineID: "*", Pattern: "~/work/sub", DirectionID: "lead-sub", Enabled: true, Priority: 0},
 			{MachineID: "box", Pattern: "~/work/ended", DirectionID: "lead-old", Enabled: true, Priority: 5},
@@ -156,16 +123,16 @@ func TestSessionRoutingPrecedenceAndSpecificity(t *testing.T) {
 	s.directionFilings.mu.Unlock()
 
 	// Seed a cached Level-1.5 triage fallback for an unmapped bare-$HOME session.
-	if err := s.putSessionTriageClassification(ctx, SessionTriageClassification{
+	if err := s.projects().TestHookPutSessionTriageClassification(ctx, projectscomp.SessionTriageClassification{
 		MachineID:   "box",
 		SessionID:   "sess-home-triaged",
 		DirectionID: "lead-core",
-		Category:    TriageCategoryBugfix,
+		Category:    projectscomp.TriageCategoryBugfix,
 		Topic:       "ci-flaky",
-		Urgency:     TriageUrgencyHigh,
-		Action:      TriageActionNotifyMaster,
+		Urgency:     projectscomp.TriageUrgencyHigh,
+		Action:      projectscomp.TriageActionNotifyMaster,
 		Summary:     "Investigating flaky CI test",
-		Source:      RouteSourceTriage,
+		Source:      projectscomp.RouteSourceTriage,
 		TurnAt:      now,
 		At:          now,
 	}); err != nil {
@@ -182,61 +149,61 @@ func TestSessionRoutingPrecedenceAndSpecificity(t *testing.T) {
 			name:       "assistant conversation exempt",
 			sess:       proto.Session{SessionID: "lead-core", Assistant: true, Cwd: "/home/dev/work"},
 			wantDir:    "",
-			wantSource: RouteSourceExempt,
+			wantSource: projectscomp.RouteSourceExempt,
 		},
 		{
 			name:       "todo supervised by main beats directory rule",
 			sess:       proto.Session{SessionID: "sess-todo-main", Cwd: "/home/dev/work/sub"},
 			wantDir:    "",
-			wantSource: RouteSourceTodoMain,
+			wantSource: projectscomp.RouteSourceTodoMain,
 		},
 		{
 			name:       "todo supervised by leader beats unmatched cwd",
 			sess:       proto.Session{SessionID: "sess-todo-lead", Cwd: "/tmp/random"},
 			wantDir:    "lead-core",
-			wantSource: RouteSourceTodo,
+			wantSource: projectscomp.RouteSourceTodo,
 		},
 		{
 			name:       "explicit owner standalone overrides directory rule",
 			sess:       proto.Session{SessionID: "sess-owner-standalone", Cwd: "/home/dev/work/app"},
 			wantDir:    "",
-			wantSource: RouteSourceOwnerStandalone,
+			wantSource: projectscomp.RouteSourceOwnerStandalone,
 		},
 		{
 			name:       "explicit owner filing overrides directory rule",
 			sess:       proto.Session{SessionID: "sess-owner-filed", Cwd: "/home/dev/work/app"},
 			wantDir:    "lead-sub",
-			wantSource: RouteSourceOwnerFiling,
+			wantSource: projectscomp.RouteSourceOwnerFiling,
 		},
 		{
 			name:       "more specific pattern beats broader parent pattern",
 			sess:       proto.Session{SessionID: "sess-sub", Cwd: "/data/home/dev/work/sub/pkg"},
 			wantDir:    "lead-sub",
-			wantSource: RouteSourceRule,
+			wantSource: projectscomp.RouteSourceRule,
 		},
 		{
 			name:       "parent pattern matches sibling subdir",
 			sess:       proto.Session{SessionID: "sess-core", Cwd: "/home/dev/work/core"},
 			wantDir:    "lead-core",
-			wantSource: RouteSourceRule,
+			wantSource: projectscomp.RouteSourceRule,
 		},
 		{
 			name:       "ended leader falls back safely to main",
 			sess:       proto.Session{SessionID: "sess-ended", Cwd: "/home/dev/work/ended/app"},
 			wantDir:    "",
-			wantSource: RouteSourceMain,
+			wantSource: projectscomp.RouteSourceMain,
 		},
 		{
 			name:       "unmatched bare home uses Level-1.5 triage fallback",
 			sess:       proto.Session{SessionID: "sess-home-triaged", Cwd: "/home/dev", UpdatedAt: now},
 			wantDir:    "lead-core",
-			wantSource: RouteSourceTriage,
+			wantSource: projectscomp.RouteSourceTriage,
 		},
 		{
 			name:       "unmatched session without triage defaults to main",
 			sess:       proto.Session{SessionID: "sess-unmatched", Cwd: "/var/tmp/misc"},
 			wantDir:    "",
-			wantSource: RouteSourceMain,
+			wantSource: projectscomp.RouteSourceMain,
 		},
 	}
 
@@ -248,61 +215,6 @@ func TestSessionRoutingPrecedenceAndSpecificity(t *testing.T) {
 					tc.sess.SessionID, res.DirectionID, res.Source, tc.wantDir, tc.wantSource)
 			}
 		})
-	}
-}
-
-func TestClassifySessionRoutingWithGuardrails(t *testing.T) {
-	now := time.Date(2026, 12, 2, 1, 0, 0, 0, time.UTC)
-	masters := []routedLeaderSummary{
-		{ID: "lead-core", Name: "Persona Core", Project: "persona"},
-		{ID: "lead-ended", Name: "Old", Ended: true},
-	}
-	sess := proto.Session{
-		SessionID: "s-ambiguous",
-		Title:     "Fix CI race in persona",
-		Cwd:       "/home/dev",
-		State:     proto.StateUnread,
-		LastText:  "Found a race in server/internal/assistant",
-		UpdatedAt: now,
-	}
-
-	// Level-1.5 picks valid active master + Level-2 assigns category/topic/action.
-	m1 := &fakeRoutingModel{
-		reply: `{"direction_id":"lead-core","category":"bugfix","topic":"race-condition","urgency":"high","action":"notify_master","summary":"Race found in assistant"}`,
-	}
-	rec, err := classifySessionRoutingWith(context.Background(), m1, "Chinese", "box", sess, "", masters, now)
-	if err != nil {
-		t.Fatalf("classifySessionRoutingWith: %v", err)
-	}
-	if rec.DirectionID != "lead-core" || rec.Category != TriageCategoryBugfix || rec.Topic != "race-condition" || rec.Action != TriageActionNotifyMaster {
-		t.Fatalf("unexpected classification: %+v", rec)
-	}
-
-	// Hallucinated or ended direction_id is strictly rejected (falls back to Main "").
-	m2 := &fakeRoutingModel{
-		reply: `{"direction_id":"lead-ended","category":"bogus","topic":"t","urgency":"bogus","action":"bogus","summary":"ignored"}`,
-	}
-	rec2, err := classifySessionRoutingWith(context.Background(), m2, "English", "box", sess, "", masters, now)
-	if err != nil {
-		t.Fatalf("classifySessionRoutingWith(hallucinated): %v", err)
-	}
-	if rec2.DirectionID != "" {
-		t.Fatalf("expected ended/invalid direction_id to be rejected, got %q", rec2.DirectionID)
-	}
-	if rec2.Category != TriageCategoryFeature || rec2.Urgency != TriageUrgencyNormal || rec2.Action != TriageActionNotifyMaster {
-		t.Fatalf("expected closed-set fallback defaults, got %+v", rec2)
-	}
-
-	// Pre-assigned Level-1 master cannot be overwritten by model output.
-	m3 := &fakeRoutingModel{
-		reply: `{"direction_id":"other","category":"review_ci","topic":"pr-check","urgency":"high","action":"escalate_main","summary":"Needs user release approval"}`,
-	}
-	rec3, err := classifySessionRoutingWith(context.Background(), m3, "English", "box", sess, "lead-core", masters, now)
-	if err != nil {
-		t.Fatalf("classifySessionRoutingWith(preAssigned): %v", err)
-	}
-	if rec3.DirectionID != "lead-core" || rec3.Action != TriageActionEscalateMain {
-		t.Fatalf("expected pre-assigned master preserved and escalate_main kept, got %+v", rec3)
 	}
 }
 
@@ -336,11 +248,11 @@ func TestProjectMasterSnapshotIsolationAndMainRollup(t *testing.T) {
 		proto.Session{SessionID: "s-main-1", Title: "General Chat", Cwd: "/tmp/general", State: proto.StateNeedsYou, UpdatedAt: now},
 	)
 
-	_, err = s.SetSessionRoutingConfig(ctx, SessionRoutingConfig{
+	_, err = s.SetSessionRoutingConfig(ctx, projectscomp.SessionRoutingConfig{
 		Enabled:            true,
 		HideRoutedFromMain: true,
 		AutoTriage:         true,
-		Rules: []SessionRouteRule{
+		Rules: []projectscomp.SessionRouteRule{
 			{MachineID: "*", Pattern: "~/persona-core", DirectionID: "lead-core", Enabled: true},
 			{MachineID: "*", Pattern: "~/wksp", DirectionID: "lead-wksp", Enabled: true},
 		},
@@ -348,27 +260,27 @@ func TestProjectMasterSnapshotIsolationAndMainRollup(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SetSessionRoutingConfig: %v", err)
 	}
-	if err := s.putSessionTriageClassification(ctx, SessionTriageClassification{
+	if err := s.projects().TestHookPutSessionTriageClassification(ctx, projectscomp.SessionTriageClassification{
 		MachineID:   "box",
 		SessionID:   "s-core-1",
 		DirectionID: "lead-core",
-		Category:    TriageCategoryBugfix,
+		Category:    projectscomp.TriageCategoryBugfix,
 		Topic:       "routing",
-		Urgency:     TriageUrgencyNormal,
-		Action:      TriageActionNotifyMaster,
+		Urgency:     projectscomp.TriageUrgencyNormal,
+		Action:      projectscomp.TriageActionNotifyMaster,
 		TurnAt:      now,
 		At:          now,
 	}); err != nil {
 		t.Fatalf("putSessionTriageClassification(s-core-1): %v", err)
 	}
-	if err := s.putSessionTriageClassification(ctx, SessionTriageClassification{
+	if err := s.projects().TestHookPutSessionTriageClassification(ctx, projectscomp.SessionTriageClassification{
 		MachineID:   "box",
 		SessionID:   "s-core-esc",
 		DirectionID: "lead-core",
-		Category:    TriageCategoryOps,
+		Category:    projectscomp.TriageCategoryOps,
 		Topic:       "deploy",
-		Urgency:     TriageUrgencyHigh,
-		Action:      TriageActionEscalateMain,
+		Urgency:     projectscomp.TriageUrgencyHigh,
+		Action:      projectscomp.TriageActionEscalateMain,
 		TurnAt:      now,
 		At:          now,
 	}); err != nil {
@@ -453,9 +365,9 @@ func TestNonOwnerCardTargetRoutesStandaloneToProjectMaster(t *testing.T) {
 	}
 
 	// Enable routing -> standalone in ~/persona-core routes to lead-core!
-	_, err = s.SetSessionRoutingConfig(ctx, SessionRoutingConfig{
+	_, err = s.SetSessionRoutingConfig(ctx, projectscomp.SessionRoutingConfig{
 		Enabled: true,
-		Rules:   []SessionRouteRule{{MachineID: "*", Pattern: "~/persona-core", DirectionID: "lead-core", Enabled: true}},
+		Rules:   []projectscomp.SessionRouteRule{{MachineID: "*", Pattern: "~/persona-core", DirectionID: "lead-core", Enabled: true}},
 	})
 	if err != nil {
 		t.Fatalf("SetSessionRoutingConfig: %v", err)
@@ -493,36 +405,36 @@ func TestSessionRoutingHTTPRoutesAndConcurrency(t *testing.T) {
 	)
 
 	// GET allowed for read-only; PUT and POST forbidden for read-only.
-	code, initial := routingCall(t, s, http.MethodGet, sessionRoutingRoute, "read", "")
+	code, initial := routingCall(t, s, http.MethodGet, projectscomp.TestHookSessionRoutingRoute, "read", "")
 	if code != http.StatusOK {
-		t.Fatalf("GET %s read-only = %d, want 200", sessionRoutingRoute, code)
+		t.Fatalf("GET %s read-only = %d, want 200", projectscomp.TestHookSessionRoutingRoute, code)
 	}
-	if code, _ := routingCall(t, s, http.MethodPut, sessionRoutingRoute, "read", `{"enabled":true,"rules":[]}`); code != http.StatusForbidden {
-		t.Fatalf("PUT %s read-only = %d, want 403", sessionRoutingRoute, code)
+	if code, _ := routingCall(t, s, http.MethodPut, projectscomp.TestHookSessionRoutingRoute, "read", `{"enabled":true,"rules":[]}`); code != http.StatusForbidden {
+		t.Fatalf("PUT %s read-only = %d, want 403", projectscomp.TestHookSessionRoutingRoute, code)
 	}
-	if code, _ := routingCall(t, s, http.MethodPost, sessionRoutingTriagePath, "read", `{"dry_run":true}`); code != http.StatusForbidden {
-		t.Fatalf("POST %s read-only = %d, want 403", sessionRoutingTriagePath, code)
+	if code, _ := routingCall(t, s, http.MethodPost, projectscomp.TestHookSessionRoutingTriagePath, "read", `{"dry_run":true}`); code != http.StatusForbidden {
+		t.Fatalf("POST %s read-only = %d, want 403", projectscomp.TestHookSessionRoutingTriagePath, code)
 	}
 
 	// PUT full access persists config; GET /routing/sessions reflects rule match.
 	cfg := initial["config"].(map[string]any)
-	code, out := routingCall(t, s, http.MethodPut, sessionRoutingRoute, "full",
+	code, out := routingCall(t, s, http.MethodPut, projectscomp.TestHookSessionRoutingRoute, "full",
 		fmt.Sprintf(`{"enabled":true,"hide_routed_from_main":true,"project_tree_revision":%q,"ruleset_revision":%.0f,
   "rules":[{"machine_id":"*","pattern":"~/persona-core","direction_id":"lead-core","enabled":true}]}`,
 			cfg["project_tree_revision"], cfg["ruleset_revision"]))
 	if code != http.StatusOK {
-		t.Fatalf("PUT %s full = %d (%v), want 200", sessionRoutingRoute, code, out)
+		t.Fatalf("PUT %s full = %d (%v), want 200", projectscomp.TestHookSessionRoutingRoute, code, out)
 	}
-	code, sessOut := routingCall(t, s, http.MethodGet, sessionRoutingSessRoute, "read", "")
+	code, sessOut := routingCall(t, s, http.MethodGet, projectscomp.TestHookSessionRoutingSessRoute, "read", "")
 	if code != http.StatusOK {
-		t.Fatalf("GET %s = %d, want 200", sessionRoutingSessRoute, code)
+		t.Fatalf("GET %s = %d, want 200", projectscomp.TestHookSessionRoutingSessRoute, code)
 	}
 	list, _ := sessOut["sessions"].([]any)
 	if len(list) != 1 {
 		t.Fatalf("expected 1 routed session, got %+v", sessOut)
 	}
 	row := list[0].(map[string]any)
-	if row["direction_id"] != "lead-core" || row["source"] != RouteSourceRule || row["hidden_from_main"] != true {
+	if row["direction_id"] != "lead-core" || row["source"] != projectscomp.RouteSourceRule || row["hidden_from_main"] != true {
 		t.Fatalf("unexpected routed session row: %+v", row)
 	}
 
@@ -535,16 +447,16 @@ func TestSessionRoutingHTTPRoutesAndConcurrency(t *testing.T) {
 			for j := 0; j < 20; j++ {
 				_ = s.ResolveSessionRoute(ctx, "box", proto.Session{SessionID: "s-1", Cwd: "/home/dev/persona-core"})
 				if n%2 == 0 {
-					_, _ = s.SetSessionRoutingConfig(ctx, SessionRoutingConfig{
+					_, _ = s.SetSessionRoutingConfig(ctx, projectscomp.SessionRoutingConfig{
 						Enabled:            true,
 						HideRoutedFromMain: j%2 == 0,
-						Rules:              []SessionRouteRule{{MachineID: "*", Pattern: "~/persona-core", DirectionID: "lead-core", Enabled: true}},
+						Rules:              []projectscomp.SessionRouteRule{{MachineID: "*", Pattern: "~/persona-core", DirectionID: "lead-core", Enabled: true}},
 					})
 				} else {
-					_ = s.putSessionTriageClassification(ctx, SessionTriageClassification{
+					_ = s.projects().TestHookPutSessionTriageClassification(ctx, projectscomp.SessionTriageClassification{
 						MachineID: "box", SessionID: "s-1", DirectionID: "lead-core",
-						Category: TriageCategoryFeature, Topic: "concurrency", Urgency: TriageUrgencyNormal,
-						Action: TriageActionNotifyMaster, Source: RouteSourceTriage, TurnAt: now, At: time.Now().UTC(),
+						Category: projectscomp.TriageCategoryFeature, Topic: "concurrency", Urgency: projectscomp.TriageUrgencyNormal,
+						Action: projectscomp.TriageActionNotifyMaster, Source: projectscomp.RouteSourceTriage, TurnAt: now, At: time.Now().UTC(),
 					})
 				}
 			}
@@ -595,25 +507,25 @@ func TestSessionRoutingExecutionPoolIntegration(t *testing.T) {
 	}
 
 	// Reject invalid pool_id / triage_pool_id values.
-	if _, err := cleanSessionRoutingConfig(SessionRoutingConfig{
+	if _, err := projectscomp.TestHookCleanSessionRoutingConfig(projectscomp.SessionRoutingConfig{
 		Enabled:      true,
 		TriagePoolID: "INVALID POOL!",
 	}); err == nil {
 		t.Fatal("expected invalid triage_pool_id to be rejected")
 	}
-	if _, err := cleanSessionRoutingConfig(SessionRoutingConfig{
+	if _, err := projectscomp.TestHookCleanSessionRoutingConfig(projectscomp.SessionRoutingConfig{
 		Enabled: true,
-		Rules:   []SessionRouteRule{{MachineID: "*", Pattern: "~/persona-core", DirectionID: "lead-core", PoolID: "resolve", Enabled: true}},
+		Rules:   []projectscomp.SessionRouteRule{{MachineID: "*", Pattern: "~/persona-core", DirectionID: "lead-core", PoolID: "resolve", Enabled: true}},
 	}); err == nil {
 		t.Fatal("expected reserved pool_id to be rejected")
 	}
 
 	// Save valid config binding both TriagePoolID (API pool) and rule PoolID (Node pool).
-	_, err = s.SetSessionRoutingConfig(ctx, SessionRoutingConfig{
+	_, err = s.SetSessionRoutingConfig(ctx, projectscomp.SessionRoutingConfig{
 		Enabled:      true,
 		AutoTriage:   true,
 		TriagePoolID: "pool-triage-api",
-		Rules: []SessionRouteRule{
+		Rules: []projectscomp.SessionRouteRule{
 			{MachineID: "*", Pattern: "~/persona-core", DirectionID: "lead-core", PoolID: "pool-core", Enabled: true},
 		},
 	})
@@ -639,9 +551,9 @@ func TestSessionRoutingExecutionPoolIntegration(t *testing.T) {
 	}
 
 	// 3. GET /api/v1/assistant/routing exposes api_pools and node_pools for the Settings UI.
-	code, body := routingCall(t, s, http.MethodGet, sessionRoutingRoute, "read", "")
+	code, body := routingCall(t, s, http.MethodGet, projectscomp.TestHookSessionRoutingRoute, "read", "")
 	if code != http.StatusOK {
-		t.Fatalf("GET %s = %d, want 200", sessionRoutingRoute, code)
+		t.Fatalf("GET %s = %d, want 200", projectscomp.TestHookSessionRoutingRoute, code)
 	}
 	apiPools, _ := body["api_pools"].([]any)
 	nodePools, _ := body["node_pools"].([]any)
@@ -650,7 +562,7 @@ func TestSessionRoutingExecutionPoolIntegration(t *testing.T) {
 	}
 
 	// 4. sessionRoutingTriageModel falls back cleanly to purposeModel when API pool's launcher has no key.
-	if m := s.sessionRoutingTriageModel(ctx); m == nil {
+	if m := s.projects().TestHookSessionRoutingTriageModel(ctx); m == nil {
 		t.Fatal("expected non-nil fallback triage model")
 	}
 }
@@ -680,7 +592,7 @@ func TestSessionRoutingMultiAssistantObservabilityAndMasterPromote(t *testing.T)
 	)
 
 	// 1. Multi-assistant report_to + MasterEscalations + MatchReason observability.
-	_, err = s.SetSessionRoutingConfig(ctx, SessionRoutingConfig{
+	_, err = s.SetSessionRoutingConfig(ctx, projectscomp.SessionRoutingConfig{
 		Enabled:            true,
 		HideRoutedFromMain: true,
 		AutoTriage:         true,
@@ -688,7 +600,7 @@ func TestSessionRoutingMultiAssistantObservabilityAndMasterPromote(t *testing.T)
 		MasterEscalations: map[string][]string{
 			"lead-core": {"main-conv", "asst-ops"},
 		},
-		Rules: []SessionRouteRule{
+		Rules: []projectscomp.SessionRouteRule{
 			{
 				ID:          "r-core",
 				MachineID:   "*",
@@ -731,28 +643,28 @@ func TestSessionRoutingMultiAssistantObservabilityAndMasterPromote(t *testing.T)
 	fm := &fakeRoutingModel{
 		reply: `{"direction_id":"lead-core","category":"ops","topic":"deploy","urgency":"high","action":"escalate_main","summary":"Prod deploy","reason":"Touches production hub config"}`,
 	}
-	cls, err := classifySessionRoutingDetailed(ctx, fm, "Chinese", "Escalate prod deploys", "codex", "seed-lite", "box",
+	cls, err := projectscomp.TestHookClassifySessionRoutingDetailed(ctx, fm, "Chinese", "Escalate prod deploys", "codex", "seed-lite", "box",
 		proto.Session{SessionID: "s-core", Title: "Deploy", Cwd: "/home/dev/persona-core", UpdatedAt: now},
 		"lead-core", nil, now)
 	if err != nil {
-		t.Fatalf("classifySessionRoutingDetailed: %v", err)
+		t.Fatalf("projectscomp.TestHookClassifySessionRoutingDetailed: %v", err)
 	}
 	if cls.Reason != "Touches production hub config" || cls.PoolUsed != "codex" || cls.ModelUsed != "seed-lite" {
 		t.Fatalf("expected explicit model judgment metadata, got %+v", cls)
 	}
 
 	// 3. GET /routing lists assistants + promotable candidate conversations; POST /routing/masters enforces full role.
-	code, body := routingCall(t, s, http.MethodGet, sessionRoutingRoute, "read", "")
+	code, body := routingCall(t, s, http.MethodGet, projectscomp.TestHookSessionRoutingRoute, "read", "")
 	if code != http.StatusOK {
-		t.Fatalf("GET %s = %d, want 200", sessionRoutingRoute, code)
+		t.Fatalf("GET %s = %d, want 200", projectscomp.TestHookSessionRoutingRoute, code)
 	}
 	candidates, _ := body["candidates"].([]any)
 	assistants, _ := body["assistants"].([]any)
 	if len(candidates) != 1 || len(assistants) != 2 {
 		t.Fatalf("expected 1 candidate (asst-ops) and 2 assistants (main-conv, asst-ops), got cand=%+v asst=%+v", candidates, assistants)
 	}
-	if code, _ := routingCall(t, s, http.MethodPost, sessionRoutingMastersPath, "read", `{"name":"Ops"}`); code != http.StatusForbidden {
-		t.Fatalf("POST %s read-only = %d, want 403", sessionRoutingMastersPath, code)
+	if code, _ := routingCall(t, s, http.MethodPost, projectscomp.TestHookSessionRoutingMastersPath, "read", `{"name":"Ops"}`); code != http.StatusForbidden {
+		t.Fatalf("POST %s read-only = %d, want 403", projectscomp.TestHookSessionRoutingMastersPath, code)
 	}
 }
 
@@ -785,12 +697,12 @@ func TestSessionRoutingProjectsGeneralMasterRoutinesAndNonBlockingCreate(t *test
 	)
 
 	// 1. Configure first-class Project + General Master + Routine task assignment.
-	_, err = s.SetSessionRoutingConfig(ctx, SessionRoutingConfig{
+	_, err = s.SetSessionRoutingConfig(ctx, projectscomp.SessionRoutingConfig{
 		Enabled:            true,
 		HideRoutedFromMain: true,
 		GeneralMasterID:    "lead-general",
 		GeneralEscalations: []string{"main-conv", "asst-human"},
-		Projects: []RoutingProject{
+		Projects: []projectscomp.RoutingProject{
 			{
 				ID:                "proj_core",
 				Name:              "Persona Core",
@@ -812,18 +724,18 @@ func TestSessionRoutingProjectsGeneralMasterRoutinesAndNonBlockingCreate(t *test
 
 	// Coding session inside ~/persona-core matches the Project; unmatched session falls to General Master.
 	resCore := s.ResolveSessionRoute(ctx, "box", proto.Session{SessionID: "s-core", Cwd: "/home/dev/persona-core/server"})
-	if resCore.Source != RouteSourceProject || resCore.ProjectID != "proj_core" || resCore.DirectionID != "lead-core" {
+	if resCore.Source != projectscomp.RouteSourceProject || resCore.ProjectID != "proj_core" || resCore.DirectionID != "lead-core" {
 		t.Fatalf("expected project route for s-core, got %+v", resCore)
 	}
 	resMisc := s.ResolveSessionRoute(ctx, "box", proto.Session{SessionID: "s-misc", Cwd: "/home/dev/scratch"})
-	if resMisc.Source != RouteSourceGeneralMaster || resMisc.DirectionID != "lead-general" || !resMisc.IsGeneralMaster {
+	if resMisc.Source != projectscomp.RouteSourceGeneralMaster || resMisc.DirectionID != "lead-general" || !resMisc.IsGeneralMaster {
 		t.Fatalf("expected general_master route for s-misc, got %+v", resMisc)
 	}
 
 	// 2. GET /routing must exclude scheduled runs from assistants/candidates and list them under routines.
-	code, body := routingCall(t, s, http.MethodGet, sessionRoutingRoute, "full", "")
+	code, body := routingCall(t, s, http.MethodGet, projectscomp.TestHookSessionRoutingRoute, "full", "")
 	if code != http.StatusOK {
-		t.Fatalf("GET %s = %d, want 200", sessionRoutingRoute, code)
+		t.Fatalf("GET %s = %d, want 200", projectscomp.TestHookSessionRoutingRoute, code)
 	}
 	assistants, _ := body["assistants"].([]any)
 	candidates, _ := body["candidates"].([]any)
@@ -854,10 +766,10 @@ func TestSessionRoutingProjectsGeneralMasterRoutinesAndNonBlockingCreate(t *test
 
 	// 3. POST /routing/masters with start_now=false creates a Project instantly without blocking on agent start.
 	start := time.Now()
-	code, created := routingCall(t, s, http.MethodPost, sessionRoutingMastersPath, "full",
+	code, created := routingCall(t, s, http.MethodPost, projectscomp.TestHookSessionRoutingMastersPath, "full",
 		`{"name":"Infra","description":"CI & deploy","folders":["~/infra"],"start_now":false}`)
 	if code != http.StatusOK {
-		t.Fatalf("POST %s = %d body=%+v", sessionRoutingMastersPath, code, created)
+		t.Fatalf("POST %s = %d body=%+v", projectscomp.TestHookSessionRoutingMastersPath, code, created)
 	}
 	if elapsed := time.Since(start); elapsed > 2*time.Second {
 		t.Fatalf("expected instant non-blocking project creation, took %v", elapsed)

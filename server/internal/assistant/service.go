@@ -20,6 +20,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/exttools"
 	"github.com/nwverse/persona/server/internal/assistant/kernel"
 	"github.com/nwverse/persona/server/internal/assistant/kernel/seam"
+	"github.com/nwverse/persona/server/internal/assistant/projects"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/saved"
 	"github.com/nwverse/persona/server/internal/assistant/todo/statestore"
@@ -360,13 +361,11 @@ type Service struct {
 	execChannels execChannelBook
 	execPools    execpoolhost.Layer
 	// lastGood: see execChannels.
-	lastGood       lastGoodBook
-	projects       projectBook
-	projectSorting projectSortBook
-	sessionTree    sessionTreeBook        // session_tree.go: fallback store when running without Postgres
-	sessionTreeRT  sessionTreeRuntimeBook // session_tree_runtime.go: brief queue, structured events, and runtime tracking
-	contextFilter  contextDirFilterBook   // context_dir_filter.go: path-level Assistant context & wakeup filter
-	sessionRouting sessionRoutingBook     // session_routing.go: hierarchical Project Master routing & stateless triage
+	lastGood      lastGoodBook
+	projectsComp  atomic.Pointer[projects.Component] // projects/: project catalog, rules/sorting, manager lifecycle, session routing
+	sessionTree   sessionTreeBook                    // session_tree.go: fallback store when running without Postgres
+	sessionTreeRT sessionTreeRuntimeBook             // session_tree_runtime.go: brief queue, structured events, and runtime tracking
+	contextFilter contextDirFilterBook               // context_dir_filter.go: path-level Assistant context & wakeup filter
 	// noBackground: there is no background supervisor whatever the setting says, so the main conversation gets its
 	// own tasks' signals. Only the tests of what the main conversation's own supervision does set it; the hub never does.
 	noBackground bool
@@ -556,7 +555,7 @@ func New(o Options) *Service {
 	bootEpoch := "boot_" + randomHex(8)
 	s.recoveryBootEpoch.Store(&bootEpoch)
 	s.setStore(o.Store)
-	s.projects.tree = &s.sessionTree
+	s.projectsComp.Store(projects.New(projectsHost{s}))
 	s.inbox.lang = func() i18n.Lang { return s.lang(context.Background()) }
 	s.remoteImages = remoteimage.New(remoteimage.Options{CacheDir: o.RemoteImageCache, Logf: o.Logf, DoH: s.remoteImageDoH})
 	if _, ok := s.store().(logicalConversationStore); ok && s.devs != nil {
@@ -582,7 +581,6 @@ func New(o Options) *Service {
 	s.executionPoolRoutes() // execpool_layer.go
 	s.entityLinksRoutes()   // entity_links.go
 	s.sessionTreeRoutes()   // session_tree.go
-	s.projectRoutes()
 	s.agentArchiveRoutes()
 	s.spaceCloseRoutes()
 	s.idleArchiveRoutes()
@@ -609,7 +607,6 @@ func New(o Options) *Service {
 	s.dispatchPolicyRoutes()   // dispatch_policy_routes.go
 	s.dispatchGuardRoutes()    // dispatch_guard.go
 	s.contextDirFilterRoutes() // context_dir_filter.go
-	s.sessionRoutingRoutes()   // session_routing.go
 	s.toolVisibilityRoutes()
 	s.startPresetRoutes()
 	s.startDefaultsRoutes()    // start_defaults_routes.go
@@ -642,6 +639,7 @@ func New(o Options) *Service {
 	reg.Register(externalSourceRoutes{service: s})
 	reg.Register(integrationRoutes{s: s})
 	reg.Register(turnchanges.NewModule(s)) // the Changed files card's switch (#23287)
+	reg.Register(projects.NewModule(s.projects()))
 	s.resourceRoutes()
 	s.repositoryRoutes()
 	s.repoMirrorRoutes()

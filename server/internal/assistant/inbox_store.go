@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/projects"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -284,10 +285,10 @@ func (s *Service) saveInboxPrepared(ctx context.Context, changed []*InboxItem, p
 		b.mu.Unlock()
 	}
 	b.saving.Unlock()
-	pending := make(map[projectSortKey]proto.Session, len(rows))
+	pending := make(map[projects.ProjectSortKey]proto.Session, len(rows))
 	for _, row := range rows {
 		if !failed[row.ID] {
-			pending[projectSortKey{"inbox_item", row.ID}] = proto.Session{}
+			pending[projects.NewProjectSortKey("inbox_item", row.ID)] = proto.Session{}
 		}
 	}
 	s.queueProjectSort(pending, false, false)

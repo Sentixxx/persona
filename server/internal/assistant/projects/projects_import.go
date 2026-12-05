@@ -1,4 +1,4 @@
-package assistant
+package projects
 
 import (
 	"cmp"
@@ -18,53 +18,51 @@ import (
 
 const projectImportMarker = "assistant.projects_import.v1"
 
-func (s *Service) importProjects(ctx context.Context) error {
-	settings := s.store()
+func (c *Component) importProjects(ctx context.Context) error {
+	settings := c.host.Store()
 	if settings == nil {
-		return s.initializeProjectTree(ctx)
+		return c.initializeProjectTree(ctx)
 	}
 	// Both legacy writers must finish before the snapshot or start after its commit.
-	s.sessionRouting.writeMu.Lock()
-	defer s.sessionRouting.writeMu.Unlock()
-	s.directionFilings.mu.Lock()
-	defer s.directionFilings.mu.Unlock()
-
-	var done bool
-	if _, err := settings.Setting(ctx, projectImportMarker+".removals", &done); err != nil {
-		return err
-	}
-	if done {
-		return s.initializeProjectTree(ctx)
-	}
-	var routing SessionRoutingConfig
-	if _, err := settings.Setting(ctx, sessionRoutingKey, &routing); err != nil {
-		return err
-	}
-	var legacy map[string]*directionFiling
-	if _, err := settings.Setting(ctx, directionSessionsKey, &legacy); err != nil {
-		return err
-	}
-
-	if err := s.initializeProjectTree(ctx); err != nil {
-		return err
-	}
-
-	records := directionRecordsOf(legacy)
-	entries := s.projectImportEntries(records)
-	removals := make([]db.ProjectRemoval, 0)
-	for key, record := range records {
-		if _, err := db.ResolveProjectSubject("session", key, nil); err == nil && !record.live() {
-			removals = append(removals, db.ProjectRemoval{SessionKey: key, At: (directionEntry{directionFiling: record}).changedAt()})
+	c.routing.writeMu.Lock()
+	defer c.routing.writeMu.Unlock()
+	return c.host.WithLegacyDirectionFilingsLock(func() error {
+		var done bool
+		if _, err := settings.Setting(ctx, projectImportMarker+".removals", &done); err != nil {
+			return err
 		}
-	}
-	now := time.Now().UTC()
-	return s.projectStore().ImportProjects(ctx, projectImportMarker,
-		func(existing []assistantwire.ProjectID) ([]assistantwire.ProjectRecord, map[string]string) {
-			return planProjectImport(routing.Projects, existing, now)
-		},
-		func(inserted []assistantwire.ProjectRecord) []db.ProjectFiling {
-			return projectImportFilings(inserted, entries, now)
-		}, removals)
+		if done {
+			return c.initializeProjectTree(ctx)
+		}
+		var routing SessionRoutingConfig
+		if _, err := settings.Setting(ctx, sessionRoutingKey, &routing); err != nil {
+			return err
+		}
+		records, err := c.host.ReadLegacyDirectionFilings(ctx)
+		if err != nil {
+			return err
+		}
+
+		if err := c.initializeProjectTree(ctx); err != nil {
+			return err
+		}
+
+		entries := c.projectImportEntries(records)
+		removals := make([]db.ProjectRemoval, 0)
+		for key, record := range records {
+			if _, err := db.ResolveProjectSubject("session", key, nil); err == nil && !record.live {
+				removals = append(removals, db.ProjectRemoval{SessionKey: key, At: record.changedAt})
+			}
+		}
+		now := time.Now().UTC()
+		return c.projectStore().ImportProjects(ctx, projectImportMarker,
+			func(existing []assistantwire.ProjectID) ([]assistantwire.ProjectRecord, map[string]string) {
+				return planProjectImport(routing.Projects, existing, now)
+			},
+			func(inserted []assistantwire.ProjectRecord) []db.ProjectFiling {
+				return projectImportFilings(inserted, entries, now)
+			}, removals)
+	})
 }
 
 func planProjectImport(routing []RoutingProject, existing []assistantwire.ProjectID, now time.Time) ([]assistantwire.ProjectRecord, map[string]string) {
@@ -140,21 +138,31 @@ func normalizeLegacyProjectID(original string, reserved map[string]bool) string 
 
 type projectImportEntry struct {
 	subject db.ProjectSubject
-	directionEntry
+	filing  LegacyDirectionFiling
 }
 
-func (s *Service) projectImportEntries(records map[string]directionFiling) map[assistantwire.ProjectSubjectID]projectImportEntry {
+func legacyDirectionFilingNewer(a, b LegacyDirectionFiling, canonicalID string) bool {
+	if c := a.changedAt.Compare(b.changedAt); c != 0 {
+		return c > 0
+	}
+	if (a.key == canonicalID) != (b.key == canonicalID) {
+		return a.key == canonicalID
+	}
+	return a.key < b.key
+}
+
+func (c *Component) projectImportEntries(records map[string]LegacyDirectionFiling) map[assistantwire.ProjectSubjectID]projectImportEntry {
 	entries := make(map[assistantwire.ProjectSubjectID]projectImportEntry, len(records))
 	// Resolve aliases before the transaction and compare removals along with filings.
 	for key, record := range records {
-		subject, err := s.projectSubject("session", key)
+		subject, err := c.projectSubject("session", key)
 		if err != nil {
 			continue
 		}
 		_, id := subject.Canonical()
-		entry := directionEntry{key: key, directionFiling: record}
-		if old, ok := entries[id]; !ok || directionNewer(entry, old.directionEntry, string(id)) {
-			entries[id] = projectImportEntry{subject: subject, directionEntry: entry}
+		record.key = key
+		if old, ok := entries[id]; !ok || legacyDirectionFilingNewer(record, old.filing, string(id)) {
+			entries[id] = projectImportEntry{subject: subject, filing: record}
 		}
 	}
 	return entries
@@ -170,22 +178,22 @@ func projectImportFilings(imported []assistantwire.ProjectRecord, entries map[as
 
 	filings := make([]db.ProjectFiling, 0, len(entries))
 	for _, id := range slices.Sorted(maps.Keys(entries)) {
-		filing := entries[id]
-		if !filing.live() {
+		entry := entries[id]
+		if !entry.filing.live {
 			continue
 		}
 		a := assistantwire.ProjectAssignment{
 			State: "held_out", Source: "import",
-			Locked: true, Confidence: 1, UpdatedAt: cmp.Or(filing.At, now),
+			Locked: true, Confidence: 1, UpdatedAt: cmp.Or(entry.filing.at, now),
 		}
-		if filing.Direction != "" {
-			targets := masters[wireids.ConversationID(filing.Direction)]
+		if entry.filing.direction != "" {
+			targets := masters[wireids.ConversationID(entry.filing.direction)]
 			if len(targets) != 1 {
 				continue
 			}
 			a.ProjectID, a.State = targets[0], "assigned"
 		}
-		filings = append(filings, filing.subject.Filing(a))
+		filings = append(filings, entry.subject.Filing(a))
 	}
 	return filings
 }

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistant/projects"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
@@ -111,17 +112,17 @@ func TestLeaderLegacyModelFieldsStillHonored(t *testing.T) {
 
 	// Saves: kept while the pool is as it was, dropped when it changes, never taken from the request.
 	next := &assistantwire.LeaderSettings{Cwd: "~/work", Launcher: "codex"}
-	carryLegacyLeaderSettings(next, &legacy)
+	projects.CarryLegacyLeaderSettings(next, &legacy)
 	if next.Launcher != "claude" || next.Model != "claude-opus-5-5" || next.Effort != "low" || next.Cwd != "~/work" {
 		t.Fatalf("an unchanged pool lost the legacy settings: %+v", next)
 	}
 	next = &assistantwire.LeaderSettings{PoolID: "lead"}
-	carryLegacyLeaderSettings(next, &legacy)
+	projects.CarryLegacyLeaderSettings(next, &legacy)
 	if next.Launcher != "" || next.Model != "" || next.Effort != "" {
 		t.Fatalf("a new pool kept the legacy settings: %+v", next)
 	}
 	next = &assistantwire.LeaderSettings{Launcher: "claude", Model: "x"}
-	carryLegacyLeaderSettings(next, nil)
+	projects.CarryLegacyLeaderSettings(next, nil)
 	if next.Launcher != "" || next.Model != "" {
 		t.Fatalf("a save wrote launch fields: %+v", next)
 	}
@@ -193,7 +194,7 @@ func TestTriagePoolIsTheSingleControl(t *testing.T) {
 	s, _ := poolRoutingFleet(t)
 	ctx := context.Background()
 	savePoolForTest(t, s, "fast", `{"kind":"api","launcher":"gw-api","spec":{"model":"m1"}}`)
-	if _, err := s.SetSessionRoutingConfig(ctx, SessionRoutingConfig{TriagePoolID: "fast"}); err != nil {
+	if _, err := s.SetSessionRoutingConfig(ctx, projects.SessionRoutingConfig{TriagePoolID: "fast"}); err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"inbox.triage", "agent.triage", "agent.delegate"} {

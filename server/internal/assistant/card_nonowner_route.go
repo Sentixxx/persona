@@ -7,6 +7,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/projects"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessiontree"
@@ -54,7 +55,7 @@ func (s *Service) cardSupervisor(ctx context.Context, cfg Settings, t Todo) stri
 	if err != nil {
 		return cfg.Main
 	}
-	if retiredProject(p) {
+	if projects.RetiredProject(p) {
 		return s.projectManagerHandback(ctx, p, cfg)
 	}
 	return id

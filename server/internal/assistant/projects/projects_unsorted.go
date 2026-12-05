@@ -1,9 +1,8 @@
-package assistant
+package projects
 
 import (
 	"cmp"
 	"context"
-	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -23,7 +22,7 @@ type unsortedProjectEntry struct {
 	live       bool
 }
 
-func (s *Service) projectInventoryNodes(ctx context.Context, store projectStore) ([]proto.SessionTreeNode, error) {
+func (c *Component) projectInventoryNodes(ctx context.Context, store ProjectStore) ([]proto.SessionTreeNode, error) {
 	if st, ok := store.(interface {
 		ProjectInventoryNodes(context.Context, [2]string, int) ([]proto.SessionTreeNode, error)
 	}); ok {
@@ -41,21 +40,19 @@ func (s *Service) projectInventoryNodes(ctx context.Context, store projectStore)
 			after = [2]string{last.MachineID, last.SessionID}
 		}
 	}
-	if tree, ok := s.sessionTreeStore().(*sessionTreeBook); ok {
-		tree.mu.Lock()
-		defer tree.mu.Unlock()
-		return slices.Collect(maps.Values(tree.nodes)), nil
+	if nodes, ok := c.host.FallbackSessionTreeNodes(); ok {
+		return nodes, nil
 	}
-	return s.sessionTreeStore().SessionTreeListAll(ctx, 2000)
+	return c.host.SessionTreeStore().SessionTreeListAll(ctx, 2000)
 }
 
-func (s *Service) unsortedProjects(ctx context.Context, kind string, cursor [2]string, limit int) ([]assistantwire.ProjectAssignment, error) {
-	store := s.projectStore()
+func (c *Component) unsortedProjects(ctx context.Context, kind string, cursor [2]string, limit int) ([]assistantwire.ProjectAssignment, error) {
+	store := c.projectStore()
 	main, err := store.ProjectTreeRoot(ctx)
 	if err != nil {
 		return nil, err
 	}
-	nodes, err := s.projectInventoryNodes(ctx, store)
+	nodes, err := c.projectInventoryNodes(ctx, store)
 	if err != nil {
 		return nil, err
 	}
@@ -63,14 +60,14 @@ func (s *Service) unsortedProjects(ctx context.Context, kind string, cursor [2]s
 	for _, n := range nodes {
 		keys = append(keys, sessiontree.KeyOf(n))
 	}
-	filings, err := s.sessionProjectFilings(ctx, store, keys)
+	filings, err := c.sessionProjectFilings(ctx, store, keys)
 	if err != nil {
 		return nil, err
 	}
 	entries := make(map[projectSortKey]*unsortedProjectEntry)
 	live := make(map[projectSortKey]proto.Session)
-	for _, row := range s.projectLiveSessions(nil, false) {
-		machine, _ := s.resolvePhysicalMachine(row.MachineID)
+	for _, row := range c.projectLiveSessions(nil, false) {
+		machine, _ := c.host.ResolvePhysicalMachine(row.MachineID)
 		live[unsortedSessionKey(machine, row.SessionID)] = row
 	}
 	for _, node := range nodes {
@@ -108,7 +105,7 @@ func (s *Service) unsortedProjects(ctx context.Context, kind string, cursor [2]s
 		entry.row = row
 		entries[key] = entry
 	}
-	if err := s.unsortedProjectItems(ctx, store, entries); err != nil {
+	if err := c.unsortedProjectItems(ctx, store, entries); err != nil {
 		return nil, err
 	}
 	return unsortedProjectPage(entries, kind, cursor, limit, time.Now()), nil
@@ -118,9 +115,9 @@ func unsortedSessionKey(machine, session string) projectSortKey {
 	return projectSortKey{"session", db.ProjectSessionKey(machine, session)}
 }
 
-func (s *Service) unsortedProjectItems(ctx context.Context, store projectStore, entries map[projectSortKey]*unsortedProjectEntry) error {
+func (c *Component) unsortedProjectItems(ctx context.Context, store ProjectStore, entries map[projectSortKey]*unsortedProjectEntry) error {
 	for _, kind := range []string{"todo", "inbox_item"} {
-		ids := s.memoryProjectSubjects(store, kind)
+		ids := c.memoryProjectSubjects(store, kind)
 		list := store.ProjectSubjectIDs
 		if st, ok := store.(interface {
 			ProjectUnsortedSubjectIDs(context.Context, string, string, int) ([]string, error)
@@ -144,7 +141,7 @@ func (s *Service) unsortedProjectItems(ctx context.Context, store projectStore, 
 			if entries[key] != nil || kind == "todo" && isAskTodo(id) {
 				continue
 			}
-			subject, err := s.projectSubject(kind, id)
+			subject, err := c.projectSubject(kind, id)
 			if err != nil {
 				return err
 			}
@@ -157,33 +154,33 @@ func (s *Service) unsortedProjectItems(ctx context.Context, store projectStore, 
 				row = assistantwire.ProjectAssignment{SubjectKind: kind, SubjectID: assistantwire.ProjectSubjectID(id), State: "unassigned"}
 			}
 			if kind == "todo" {
-				if todo, found := s.todoNow(id); found {
-					row.Title = todo.Title
+				if todo, found, _ := c.host.TodoSummary(ctx, id, false); found {
+					row.Title = todo.title
 					if row.UpdatedAt.IsZero() {
-						row.UpdatedAt = todo.UpdatedAt
+						row.UpdatedAt = todo.updatedAt
 					}
 				}
 			}
 			if kind == "inbox_item" && !entry.classified {
-				item, err := s.projectInboxItem(ctx, id)
+				item, err := c.host.ProjectInboxItem(ctx, id)
 				if err != nil {
 					return err
 				}
 				if item != nil {
-					row.Title = item.Title
+					row.Title = item.title
 					if row.UpdatedAt.IsZero() {
-						row.UpdatedAt = item.UpdatedAt
+						row.UpdatedAt = item.updatedAt
 					}
 				}
-				if item != nil && item.Parent != nil {
-					switch item.Parent.Kind {
-					case ParentInbox:
-						entry.parent = projectSortKey{"inbox_item", item.Parent.ID}
-					case ParentTodo:
-						entry.parent = projectSortKey{"todo", item.Parent.ID}
-					case ParentSession:
-						if machine, sid, ok := strings.Cut(item.Parent.ID, "/"); ok {
-							machine, _ = s.resolvePhysicalMachine(machine)
+				if item != nil && item.parentKind != "" {
+					switch item.parentKind {
+					case "inbox":
+						entry.parent = projectSortKey{"inbox_item", item.parentID}
+					case "todo":
+						entry.parent = projectSortKey{"todo", item.parentID}
+					case "session":
+						if machine, sid, ok := strings.Cut(item.parentID, "/"); ok {
+							machine, _ = c.host.ResolvePhysicalMachine(machine)
 							entry.parent = unsortedSessionKey(machine, sid)
 						}
 					}

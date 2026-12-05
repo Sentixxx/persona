@@ -1,4 +1,4 @@
-package assistant
+package projects
 
 import (
 	"context"
@@ -8,11 +8,11 @@ import (
 	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
-func (s *Service) projectSendRefusal(ctx context.Context, machine, session string) error {
-	return s.checkToolSessionReference(ctx, machine, session, sessiontree.ReferenceMessage)
+func (c *Component) projectSendRefusal(ctx context.Context, machine, session string) error {
+	return c.host.CheckToolSessionReference(ctx, machine, session, sessiontree.ReferenceMessage)
 }
 
-func (s *Service) projectToolRefusal(ctx context.Context, machine, session, tool string) error {
+func (c *Component) projectToolRefusal(ctx context.Context, machine, session, tool string) error {
 	switch tool {
 	case "agent_start", "task_spawn", "task_plan", "conversation_new", "message_send":
 	default:
@@ -21,15 +21,15 @@ func (s *Service) projectToolRefusal(ctx context.Context, machine, session, tool
 	if machine == "" || session == "" {
 		return nil
 	}
-	node, err := s.projectSessionNode(ctx, machine, session)
+	node, err := c.projectSessionNode(ctx, machine, session)
 	if err != nil || node == nil || node.Depth == 0 {
 		return err
 	}
-	if s.leadsProjectNode(ctx, s.referenceKey(machine, session), *node) {
+	if c.host.LeadsProjectNode(ctx, c.host.ReferenceKey(machine, session), *node) {
 		return nil // a project's manager starts and sends as the Assistant does
 	}
 	key := sessiontree.KeyOf(*node)
-	projects, err := s.effectiveSessionProjects(ctx, s.projectStore(), []sessiontree.NodeKey{key}, []proto.SessionTreeNode{*node}, nil, nil)
+	projects, err := c.effectiveSessionProjects(ctx, c.projectStore(), []sessiontree.NodeKey{key}, []proto.SessionTreeNode{*node}, nil, nil)
 	if err != nil || projects[key].ProjectID == "" {
 		return err
 	}

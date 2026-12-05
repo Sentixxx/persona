@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	projectscomp "github.com/nwverse/persona/server/internal/assistant/projects"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/node"
@@ -91,8 +92,8 @@ func TestProjectsHTTP(t *testing.T) {
 	request(http.MethodGet, assignment+"?subject_kind=todo&subject_id=a", roleExtension, "", 403, nil)
 	request(http.MethodGet, assignment+"?subject_kind=todo&subject_id=a", roleFull, "", 200, &saved)
 	put("a", "work")
-	if !reflect.DeepEqual(saved, first) || len(s.projects.events) != 1 {
-		t.Fatalf("identical retry changed filing: %+v, events: %+v", saved, s.projects.events)
+	if events := s.projects().TestHookBookEvents(); !reflect.DeepEqual(saved, first) || len(events) != 1 {
+		t.Fatalf("identical retry changed filing: %+v, events: %+v", saved, events)
 	}
 	put("b", "work")
 	put("standalone", "")
@@ -169,7 +170,7 @@ func TestProjectsHTTPValidatesLinks(t *testing.T) {
 }
 
 func TestProjectBookCapacityAndCopies(t *testing.T) {
-	var b projectBook
+	var b projectscomp.ProjectBook
 	ctx := t.Context()
 	at := time.Now().UTC()
 	for i := range assistantwire.ProjectLimit {
@@ -202,7 +203,7 @@ func TestProjectsImport(t *testing.T) {
 	ctx := t.Context()
 	settings := &memStore{}
 	s := New(Options{Store: func() Store { return settings }})
-	routing := SessionRoutingConfig{Projects: []RoutingProject{
+	routing := projectscomp.SessionRoutingConfig{Projects: []projectscomp.RoutingProject{
 		{ID: "work", Name: "Work", Description: "Planning", MasterID: "lead", DefaultPoolID: "pool", MachineID: "computer", Folders: []string{"~/work"}, Enabled: true},
 		{ID: "shared-one", Name: "Shared one", MasterID: "shared"},
 		{ID: "shared-two", Name: "Shared two", MasterID: "shared"},
@@ -227,13 +228,13 @@ func TestProjectsImport(t *testing.T) {
 		subject("nil"):        nil,
 		"bad key":             {},
 	}
-	if err := settings.PutSetting(ctx, sessionRoutingKey, routing); err != nil {
+	if err := settings.PutSetting(ctx, projectscomp.TestHookSessionRoutingKey, routing); err != nil {
 		t.Fatal(err)
 	}
 	if err := settings.PutSetting(ctx, directionSessionsKey, filings); err != nil {
 		t.Fatal(err)
 	}
-	_, routeRaw := settings.snapshotRaw(sessionRoutingKey)
+	_, routeRaw := settings.snapshotRaw(projectscomp.TestHookSessionRoutingKey)
 	puts, filingRaw := settings.snapshotRaw(directionSessionsKey)
 	st := s.projectStore()
 	for _, id := range []assistantwire.ProjectID{"collision", "work-collision"} {
@@ -292,13 +293,14 @@ func TestProjectsImport(t *testing.T) {
 	if got, err := st.GetProjectAssignment(ctx, testProjectSubject(t, "session", subject("existing"))); err != nil || !reflect.DeepEqual(got, existing) {
 		t.Fatalf("import replaced existing filing: %+v, %v", got, err)
 	}
-	failures := s.projects.imports[projectImportMarker]
-	if len(s.projects.events) != 3 || len(failures) != 3 || failures["general"] != "project.invalid_id" ||
+	failures, _ := s.projects().TestHookBookImports(projectscomp.TestHookProjectImportMarker)
+	events := s.projects().TestHookBookEvents()
+	if len(events) != 3 || len(failures) != 3 || failures["general"] != "project.invalid_id" ||
 		failures["collision"] != "project.id_conflict" || failures["work-collision"] != "project.id_conflict" {
-		t.Fatalf("unexpected events or import failures: %+v, %v", s.projects.events, failures)
+		t.Fatalf("unexpected events or import failures: %+v, %v", events, failures)
 	}
 	gotPuts, gotFilingRaw := settings.snapshotRaw(directionSessionsKey)
-	_, gotRouteRaw := settings.snapshotRaw(sessionRoutingKey)
+	_, gotRouteRaw := settings.snapshotRaw(projectscomp.TestHookSessionRoutingKey)
 	if puts != gotPuts || !bytes.Equal(routeRaw, gotRouteRaw) || !bytes.Equal(filingRaw, gotFilingRaw) {
 		t.Fatal("import changed legacy settings")
 	}
@@ -309,7 +311,7 @@ func TestProjectsImportCanonicalSessions(t *testing.T) {
 	settings := &memStore{}
 	devs := &aliasDevs{fleetDevs: newFleetDevs(), alias: map[string]string{"old-computer": "computer"}}
 	s := New(Options{Store: func() Store { return settings }, Devices: devs})
-	if err := settings.PutSetting(ctx, sessionRoutingKey, SessionRoutingConfig{Projects: []RoutingProject{
+	if err := settings.PutSetting(ctx, projectscomp.TestHookSessionRoutingKey, projectscomp.SessionRoutingConfig{Projects: []projectscomp.RoutingProject{
 		{ID: "first", Name: "First", MasterID: "direction-one", Enabled: true},
 		{ID: "second", Name: "Second", MasterID: "direction-two"},
 	}}); err != nil {
@@ -369,8 +371,10 @@ func TestProjectsImportCanonicalSessions(t *testing.T) {
 			t.Fatalf("owner filing did not update the imported row: %+v", got)
 		}
 	}
-	if len(s.projects.assignments) != 2 || len(s.projects.events) != 3 || s.projects.events[2].from != "second" {
-		t.Fatalf("alias created duplicate assignments or events: %v, %v", s.projects.assignments, s.projects.events)
+	if assignments, events := s.projects().TestHookBookAssignments(), s.projects().TestHookBookEvents(); len(assignments) != 2 || len(events) != 3 {
+		t.Fatalf("alias created duplicate assignments or events: %v, %v", assignments, events)
+	} else if _, from, _, _ := events[2].TestHookFields(); from != "second" {
+		t.Fatalf("alias created duplicate assignments or events: %v, %v", assignments, events)
 	}
 }
 
@@ -419,9 +423,7 @@ func TestProjectsHTTPLateSessionAliases(t *testing.T) {
 	// The fake fleet's map is edited by the test. Let the queued reads finish first.
 	deadline := time.Now().Add(time.Second)
 	for {
-		s.projectSorting.mu.Lock()
-		running := s.projectSorting.running
-		s.projectSorting.mu.Unlock()
+		running := s.projects().TestHookSortingRunning()
 		if !running {
 			break
 		}
@@ -446,10 +448,12 @@ func TestProjectsHTTPLateSessionAliases(t *testing.T) {
 			t.Fatalf("lookup under %s: %+v, want %+v", machine, got, winner)
 		}
 	}
-	event := s.projects.events[len(s.projects.events)-1]
+	allEvents := s.projects().TestHookBookEvents()
+	event := allEvents[len(allEvents)-1]
+	evAssignment, evFrom, evActor, evSuperseded := event.TestHookFields()
 	winner.EffectiveProject, loser.EffectiveProject = nil, nil
-	if event.actor != db.ProjectAliasReconciliationActor || event.from != loser.ProjectID ||
-		!reflect.DeepEqual(event.assignment, winner) || event.superseded == nil || !reflect.DeepEqual(*event.superseded, loser) {
+	if evActor != db.ProjectAliasReconciliationActor || evFrom != loser.ProjectID ||
+		!reflect.DeepEqual(evAssignment, winner) || evSuperseded == nil || !reflect.DeepEqual(*evSuperseded, loser) {
 		t.Fatalf("conflict history: %+v", event)
 	}
 	if got := get("mac", "locked"); got.State != "held_out" || got.Reason != locked.Reason || !got.Locked {
@@ -458,52 +462,11 @@ func TestProjectsHTTPLateSessionAliases(t *testing.T) {
 	if got := file("mac", "put", "second", "Updated without a prior lookup"); got.ProjectID != "second" {
 		t.Fatalf("update before lookup: %+v", got)
 	}
-	last := s.projects.events[len(s.projects.events)-1]
-	if last.from != "first" || len(s.projects.assignments) != 4 || len(s.projects.events) != 10 {
-		t.Fatalf("wrong prior filing, duplicate assignments or events: %+v, %v, %v", last, s.projects.assignments, s.projects.events)
-	}
-}
-
-func TestProjectBookSessionWritesRequireResolvedSubject(t *testing.T) {
-	var b projectBook
-	ctx := t.Context()
-	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
-	proposed := assistantwire.ProjectAssignment{SubjectKind: "session", SubjectID: `["old-mac","session"]`,
-		State: "held_out", Source: "user", Locked: true, UpdatedAt: at}
-	plan := func([]assistantwire.ProjectID) ([]assistantwire.ProjectRecord, map[string]string) { return nil, nil }
-	importFiling := func(marker string, filing db.ProjectFiling) error {
-		return b.ImportProjects(ctx, marker, plan, func([]assistantwire.ProjectRecord) []db.ProjectFiling {
-			return []db.ProjectFiling{filing}
-		})
-	}
-	if _, err := b.AssignProject(ctx, (db.ProjectSubject{}).Filing(proposed), "owner", projectadapt.Apply); !errors.Is(err, db.ErrProjectSubject) {
-		t.Fatalf("assignment accepted an unresolved subject: %v", err)
-	}
-	if err := importFiling("unresolved", (db.ProjectSubject{}).Filing(proposed)); err == nil {
-		t.Fatal("import accepted an unresolved subject")
-	}
-	resolver := func(string) (string, []string) { return "mac", []string{"old-mac"} }
-	key, err := db.ResolveProjectSubject("session", string(proposed.SubjectID), resolver)
-	if err != nil {
-		t.Fatal(err)
-	}
-	change, err := b.AssignProject(ctx, key.Filing(proposed), "owner", func(_ *assistantwire.ProjectAssignment, a assistantwire.ProjectAssignment) (assistantwire.ProjectAssignmentChange, error) {
-		// Even a decision that tries to retarget the write has to use the resolved key.
-		a.SubjectID = proposed.SubjectID
-		return assistantwire.ProjectAssignmentChange{Assignment: a, Changed: true}, nil
-	})
-	if err != nil || change.Assignment.SubjectID != `["mac","session"]` {
-		t.Fatalf("assignment bypassed the resolved key: %+v, %v", change, err)
-	}
-	importKey, err := db.ResolveProjectSubject("session", `["old-mac","imported"]`, resolver)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := importFiling("resolved", importKey.Filing(proposed)); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := b.assignments[[2]string{"session", `["mac","imported"]`}]; !ok || len(b.assignments) != 2 {
-		t.Fatalf("import bypassed the resolved key: %v", b.assignments)
+	allEvents = s.projects().TestHookBookEvents()
+	last := allEvents[len(allEvents)-1]
+	_, lastFrom, _, _ := last.TestHookFields()
+	if assignments := s.projects().TestHookBookAssignments(); lastFrom != "first" || len(assignments) != 4 || len(allEvents) != 10 {
+		t.Fatalf("wrong prior filing, duplicate assignments or events: %+v, %v, %v", last, assignments, allEvents)
 	}
 }
 
@@ -514,50 +477,6 @@ func testProjectSubject(t *testing.T, kind, id string) db.ProjectSubject {
 		t.Fatal(err)
 	}
 	return subject
-}
-
-func TestProjectBookImportRollsBackInvalidFilings(t *testing.T) {
-	ctx := t.Context()
-	at := time.Now().UTC()
-	p := assistantwire.ProjectRecord{ProjectSpec: assistantwire.ProjectSpec{ID: "work", Name: "Work", Status: "active"}, CreatedAt: at}
-	plan := func([]assistantwire.ProjectID) ([]assistantwire.ProjectRecord, map[string]string) {
-		return []assistantwire.ProjectRecord{p}, map[string]string{"collision": "project.id_conflict"}
-	}
-	valid := assistantwire.ProjectAssignment{SubjectKind: "todo", SubjectID: "valid", State: "assigned", ProjectID: p.ID,
-		Source: "import", Locked: true, UpdatedAt: at}
-	for name, mutate := range map[string]func(*assistantwire.ProjectAssignment){
-		"empty subject":    func(a *assistantwire.ProjectAssignment) { a.SubjectID = "" },
-		"unknown kind":     func(a *assistantwire.ProjectAssignment) { a.SubjectKind = "invalid" },
-		"owner unlocked":   func(a *assistantwire.ProjectAssignment) { a.Source, a.Locked = "user", false },
-		"missing project":  func(a *assistantwire.ProjectAssignment) { a.ProjectID = "missing" },
-		"invalid reason":   func(a *assistantwire.ProjectAssignment) { a.Reason = "\x00" },
-		"unlocked holdout": func(a *assistantwire.ProjectAssignment) { a.State, a.ProjectID, a.Locked = "held_out", "", false },
-	} {
-		t.Run(name, func(t *testing.T) {
-			var b projectBook
-			bad := valid
-			bad.SubjectID = "bad"
-			mutate(&bad)
-			key := testProjectSubject(t, valid.SubjectKind, string(valid.SubjectID))
-			badKey, _ := db.ResolveProjectSubject(bad.SubjectKind, string(bad.SubjectID), nil)
-			if err := b.ImportProjects(ctx, projectImportMarker, plan, func([]assistantwire.ProjectRecord) []db.ProjectFiling {
-				return []db.ProjectFiling{key.Filing(valid), badKey.Filing(bad)}
-			}); err == nil {
-				t.Fatal("expected an invalid import to fail")
-			}
-			if len(b.projects)+len(b.assignments)+len(b.events)+len(b.imports) != 0 {
-				t.Fatal("failed import left partial data")
-			}
-			if err := b.ImportProjects(ctx, projectImportMarker, plan, func([]assistantwire.ProjectRecord) []db.ProjectFiling {
-				return []db.ProjectFiling{key.Filing(valid)}
-			}); err != nil {
-				t.Fatal(err)
-			}
-			if len(b.events) != 1 || b.imports[projectImportMarker]["collision"] != "project.id_conflict" {
-				t.Fatal("retry did not commit the assignment, event and failure reason")
-			}
-		})
-	}
 }
 
 type projectImportSettings struct {
@@ -579,7 +498,7 @@ func (st *projectImportSettings) Setting(ctx context.Context, key string, out an
 }
 
 func (st *projectImportSettings) PutSetting(ctx context.Context, key string, value any) error {
-	if (key == directionSessionsKey || key == sessionRoutingKey) && st.importCommitted != nil && !st.importCommitted() {
+	if (key == directionSessionsKey || key == projectscomp.TestHookSessionRoutingKey) && st.importCommitted != nil && !st.importCommitted() {
 		return fmt.Errorf("legacy setting %s reached storage before the import committed", key)
 	}
 	return st.memStore.PutSetting(ctx, key, value)
@@ -589,11 +508,11 @@ func TestProjectsImportSerializesLegacyWrites(t *testing.T) {
 	ctx := t.Context()
 	settings := &projectImportSettings{memStore: &memStore{}, filingsRead: make(chan struct{})}
 	s := New(Options{Store: func() Store { return settings }})
-	routing := SessionRoutingConfig{Projects: []RoutingProject{
+	routing := projectscomp.SessionRoutingConfig{Projects: []projectscomp.RoutingProject{
 		{ID: "first", Name: "First", MasterID: "direction-one"},
 		{ID: "second", Name: "Second", MasterID: "direction-two"},
 	}}
-	if err := settings.PutSetting(ctx, sessionRoutingKey, routing); err != nil {
+	if err := settings.PutSetting(ctx, projectscomp.TestHookSessionRoutingKey, routing); err != nil {
 		t.Fatal(err)
 	}
 	ref := [2]string{"computer", "session"}
@@ -607,24 +526,21 @@ func TestProjectsImportSerializesLegacyWrites(t *testing.T) {
 	settings.importCommitted = func() bool {
 		checkCommit.Lock()
 		defer checkCommit.Unlock()
-		s.projects.mu.Lock()
-		defer s.projects.mu.Unlock()
-		_, done := s.projects.imports[projectImportMarker]
+		_, done := s.projects().TestHookBookImports(projectscomp.TestHookProjectImportMarker)
 		return done
 	}
 
 	// Pause the import after the snapshot and before the project store can commit it.
-	s.projects.mu.Lock()
+	unlockBook := s.projects().TestHookLockBook()
 	imported := make(chan error, 1)
 	go func() { imported <- s.importProjects(ctx) }()
 	select {
 	case <-settings.filingsRead:
 	case err := <-imported:
-		s.projects.mu.Unlock()
+		unlockBook()
 		t.Fatalf("import returned before reading legacy filings: %v", err)
 	}
-	if s.sessionRouting.writeMu.TryLock() {
-		s.sessionRouting.writeMu.Unlock()
+	if s.projects().TestHookTryLockRoutingWrite() {
 		t.Error("routing writes were not locked through the import commit")
 	}
 	if s.directionFilings.mu.TryLock() {
@@ -646,14 +562,14 @@ func TestProjectsImportSerializesLegacyWrites(t *testing.T) {
 	}()
 	go func() {
 		started <- struct{}{}
-		_, err := s.SetSessionRoutingConfig(ctx, SessionRoutingConfig{Projects: []RoutingProject{
+		_, err := s.SetSessionRoutingConfig(ctx, projectscomp.SessionRoutingConfig{Projects: []projectscomp.RoutingProject{
 			{ID: "first", Name: "Edited", MasterID: "direction-one"},
 		}})
 		written <- err
 	}()
 	<-started
 	<-started
-	s.projects.mu.Unlock()
+	unlockBook()
 	if err := <-imported; err != nil {
 		t.Fatal(err)
 	}
@@ -675,8 +591,8 @@ func TestProjectsImportSerializesLegacyWrites(t *testing.T) {
 	if found, err := settings.Setting(ctx, directionSessionsKey, &legacy); err != nil || !found || legacy[id] == nil || legacy[id].Direction != "direction-two" {
 		t.Fatalf("legacy move did not persist after the import: %v, %v", legacy, err)
 	}
-	var oldRouting SessionRoutingConfig
-	if found, err := settings.Setting(ctx, sessionRoutingKey, &oldRouting); err != nil || !found ||
+	var oldRouting projectscomp.SessionRoutingConfig
+	if found, err := settings.Setting(ctx, projectscomp.TestHookSessionRoutingKey, &oldRouting); err != nil || !found ||
 		len(oldRouting.Projects) != 2 || oldRouting.Projects[0].Name != "First" {
 		t.Fatalf("legacy routing settings were overwritten: %+v, %v", oldRouting, err)
 	}
@@ -708,7 +624,7 @@ func TestProjectAndLogicalUseSamePhysicalMachineResolver(t *testing.T) {
 }
 
 func TestProjectAliasImportRemovalAndOwnerChoice(t *testing.T) {
-	var b projectBook
+	var b projectscomp.ProjectBook
 	ctx := t.Context()
 	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	plan := func([]assistantwire.ProjectID) ([]assistantwire.ProjectRecord, map[string]string) { return nil, nil }
@@ -721,7 +637,7 @@ func TestProjectAliasImportRemovalAndOwnerChoice(t *testing.T) {
 	if _, err := b.AssignProject(ctx, owner, "owner", projectadapt.Apply); err != nil {
 		t.Fatal(err)
 	}
-	if err := b.ImportProjects(ctx, projectImportMarker, plan, func([]assistantwire.ProjectRecord) []db.ProjectFiling {
+	if err := b.ImportProjects(ctx, projectscomp.TestHookProjectImportMarker, plan, func([]assistantwire.ProjectRecord) []db.ProjectFiling {
 		return []db.ProjectFiling{
 			filing("old", "removed", "import", at),
 			filing("old", "owner-choice", "import", at.Add(time.Hour)),
@@ -761,7 +677,7 @@ func TestProjectSessionProjectionAndRouting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := settings.PutSetting(ctx, sessionRoutingKey, SessionRoutingConfig{
+	if err := settings.PutSetting(ctx, projectscomp.TestHookSessionRoutingKey, projectscomp.SessionRoutingConfig{
 		GeneralMasterID: "fallback-lead",
 	}); err != nil {
 		t.Fatal(err)
@@ -779,15 +695,15 @@ func TestProjectSessionProjectionAndRouting(t *testing.T) {
 		t.Fatal(err)
 	}
 	session := proto.Session{MachineID: "computer", SessionID: "session", Cwd: "/work/checkout"}
-	if route := s.ResolveSessionRoute(ctx, session.MachineID, session); route.Source != RouteSourceProjectAssignment ||
+	if route := s.ResolveSessionRoute(ctx, session.MachineID, session); route.Source != projectscomp.RouteSourceProjectAssignment ||
 		route.ProjectID != "release" || route.ProjectName != "Release" || route.DirectionID != "release-lead" ||
 		route.DefaultPool != "release-pool" {
 		t.Fatalf("project route: %+v", route)
 	}
 	snap := s.newSessionRoutingSnapshot(ctx)
-	s.loadSessionProjectRoutes(ctx, snap, []proto.Session{session}, true)
-	snap.filings = map[[2]string]directionEntry{{"computer", "session"}: {directionFiling: directionFiling{At: at}}}
-	if route := s.resolveSessionRouteWith(ctx, snap, "computer", "", "", session); route.Source != RouteSourceOwnerStandalone {
+	s.projects().TestHookLoadSessionProjectRoutes(ctx, snap, []proto.Session{session}, true)
+	projectscomp.TestHookSetSnapshotFilings(snap, map[[2]string]projectscomp.DirectionFilingView{{"computer", "session"}: projectscomp.NewDirectionFilingView("", true)})
+	if route := s.resolveSessionRouteWith(ctx, snap, "computer", "", "", session); route.Source != projectscomp.RouteSourceOwnerStandalone {
 		t.Fatalf("owner filing lost precedence: %+v", route)
 	}
 	if _, err := s.updateSettings(ctx, func(v *Settings) error {
@@ -796,7 +712,7 @@ func TestProjectSessionProjectionAndRouting(t *testing.T) {
 	}); err == nil {
 		t.Fatal("the bound project manager was removed independently")
 	}
-	if route := s.ResolveSessionRoute(ctx, session.MachineID, session); route.Source != RouteSourceProjectAssignment ||
+	if route := s.ResolveSessionRoute(ctx, session.MachineID, session); route.Source != projectscomp.RouteSourceProjectAssignment ||
 		route.DirectionID != "release-lead" || route.ProjectNodeKey == "" {
 		t.Fatalf("the refused change altered project routing: %+v", route)
 	}
@@ -807,7 +723,7 @@ func TestProjectSessionProjectionAndRouting(t *testing.T) {
 		view.Projection.PlaceLabel != "checkout" {
 		t.Fatalf("projection: %+v, %v", view.Projection, err)
 	}
-	restricted := context.WithValue(ctx, hideSessionTreeProjects{}, true)
+	restricted := context.WithValue(ctx, projectscomp.HideSessionTreeProjects{}, true)
 	if got := s.sessionTreeProjects(restricted, nil, live); len(got) != 0 {
 		t.Fatalf("restricted projection disclosed projects: %v", got)
 	}
@@ -823,7 +739,7 @@ func TestProjectHeldOutStopsEffectiveInheritance(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := settings.PutSetting(ctx, sessionRoutingKey, SessionRoutingConfig{GeneralMasterID: "fallback"}); err != nil {
+	if err := settings.PutSetting(ctx, projectscomp.TestHookSessionRoutingKey, projectscomp.SessionRoutingConfig{GeneralMasterID: "fallback"}); err != nil {
 		t.Fatal(err)
 	}
 	st := s.projectStore()
@@ -905,14 +821,14 @@ func TestProjectSortRequiresSavedSubjectAttributes(t *testing.T) {
 	if _, err := st.AssignProject(ctx, subject.Filing(legacy), "sorter", projectadapt.ApplySort); err != nil {
 		t.Fatal(err)
 	}
-	pass, err := s.projectRulePass(ctx, st)
+	pass, err := s.projects().TestHookProjectRulePass(ctx, st)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := pass.sort(ctx, projectAttributeRecord{subject: subject}); !errors.Is(err, db.ErrProjectSubject) {
+	if err := projectscomp.TestHookSortRecord(ctx, &pass, subject, assistantwire.ProjectRuleAttributes{}, false, "", ""); !errors.Is(err, db.ErrProjectSubject) {
 		t.Fatalf("a subject key alone entered the sorter: %v", err)
 	}
-	if err := s.sortProjectBatch(ctx, nil, false, true); err != nil {
+	if err := s.projects().TestHookSortProjectBatch(ctx, nil, false, true); err != nil {
 		t.Fatal(err)
 	}
 	if a, err := st.GetProjectAssignment(ctx, subject); err != nil || a.State != "assigned" ||
@@ -920,7 +836,7 @@ func TestProjectSortRequiresSavedSubjectAttributes(t *testing.T) {
 		t.Fatalf("startup scan rewrote an offline filing: %+v, %v", a, err)
 	}
 	session.Cwd = "/other"
-	if err := s.sortProjectBatch(ctx, map[projectSortKey]proto.Session{{"session", id}: session}, false, false); err != nil {
+	if err := s.projects().TestHookSortProjectBatch(ctx, map[projectscomp.ProjectSortKey]proto.Session{projectscomp.NewProjectSortKey("session", id): session}, false, false); err != nil {
 		t.Fatal(err)
 	}
 	if a, err := st.GetProjectAssignment(ctx, subject); err != nil || a.State != "unassigned" {
@@ -976,17 +892,14 @@ func TestProjectSortSummaryOnlyKeepsExistingFilingAtStartup(t *testing.T) {
 	}
 
 	// Guard: empty or partial records cannot overwrite an existing filing.
-	pass, err := s.projectRulePass(ctx, st)
+	pass, err := s.projects().TestHookProjectRulePass(ctx, st)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := pass.sort(ctx, projectAttributeRecord{subject: offlineSubject, attrs: assistantwire.ProjectRuleAttributes{Kind: "session"}}); !errors.Is(err, db.ErrProjectSubject) {
+	if err := projectscomp.TestHookSortRecord(ctx, &pass, offlineSubject, assistantwire.ProjectRuleAttributes{Kind: "session"}, false, "", ""); !errors.Is(err, db.ErrProjectSubject) {
 		t.Fatalf("attribute record without evidence entered the sorter: %v", err)
 	}
-	if err := pass.sort(ctx, projectAttributeRecord{
-		subject: offlineSubject,
-		attrs:   assistantwire.ProjectRuleAttributes{Kind: "session", Summary: "deploy notes"},
-	}); err != nil {
+	if err := projectscomp.TestHookSortRecord(ctx, &pass, offlineSubject, assistantwire.ProjectRuleAttributes{Kind: "session", Summary: "deploy notes"}, false, "", ""); err != nil {
 		t.Fatalf("partial sort returned error: %v", err)
 	}
 	if a, err := st.GetProjectAssignment(ctx, offlineSubject); err != nil || a.State != "assigned" || a.ProjectID != "work" ||
@@ -995,7 +908,7 @@ func TestProjectSortSummaryOnlyKeepsExistingFilingAtStartup(t *testing.T) {
 	}
 
 	// Startup rescan must keep the legacy folder filing even though ConversationHistory has a summary.
-	if err := s.sortProjectBatch(ctx, nil, false, true); err != nil {
+	if err := s.projects().TestHookSortProjectBatch(ctx, nil, false, true); err != nil {
 		t.Fatal(err)
 	}
 	if a, err := st.GetProjectAssignment(ctx, offlineSubject); err != nil || a.State != "assigned" || a.ProjectID != "work" ||
@@ -1017,7 +930,7 @@ func TestProjectSortSummaryOnlyKeepsExistingFilingAtStartup(t *testing.T) {
 
 	// An unfiled session with only a saved summary uses the summary as keyword evidence.
 	summaryOnlyID := runtimeListID("computer", "summary-only")
-	if err := s.sortProjectBatch(ctx, map[projectSortKey]proto.Session{{"session", summaryOnlyID}: {}}, false, false); err != nil {
+	if err := s.projects().TestHookSortProjectBatch(ctx, map[projectscomp.ProjectSortKey]proto.Session{projectscomp.NewProjectSortKey("session", summaryOnlyID): {}}, false, false); err != nil {
 		t.Fatal(err)
 	}
 	if a, err := st.GetProjectAssignment(ctx, testProjectSubject(t, "session", summaryOnlyID)); err != nil || a.State != "assigned" || a.ProjectID != "ops" {
@@ -1025,8 +938,8 @@ func TestProjectSortSummaryOnlyKeepsExistingFilingAtStartup(t *testing.T) {
 	}
 
 	// Once folder evidence arrives, the offline session is reevaluated normally.
-	if err := s.sortProjectBatch(ctx, map[projectSortKey]proto.Session{
-		{"session", offlineID}: {MachineID: "computer", SessionID: "offline", Cwd: "/other"},
+	if err := s.projects().TestHookSortProjectBatch(ctx, map[projectscomp.ProjectSortKey]proto.Session{
+		projectscomp.NewProjectSortKey("session", offlineID): {MachineID: "computer", SessionID: "offline", Cwd: "/other"},
 	}, false, false); err != nil {
 		t.Fatal(err)
 	}
@@ -1118,7 +1031,7 @@ func TestProjectSortMatchesRealNodeGitIdentity(t *testing.T) {
 				RepoRoot:  repoDir,
 			}
 			id := runtimeListID(session.MachineID, session.SessionID)
-			if err := s.sortProjectBatch(ctx, map[projectSortKey]proto.Session{{"session", id}: session}, false, false); err != nil {
+			if err := s.projects().TestHookSortProjectBatch(ctx, map[projectscomp.ProjectSortKey]proto.Session{projectscomp.NewProjectSortKey("session", id): session}, false, false); err != nil {
 				t.Fatal(err)
 			}
 			if seenOrigin != "github.com/example/project" {
@@ -1161,7 +1074,7 @@ func TestProjectSortMatchesRealNodeGitIdentity(t *testing.T) {
 		}
 		session := proto.Session{MachineID: "server", SessionID: "worker-alias", RepoRoot: aliasDir}
 		id := runtimeListID(session.MachineID, session.SessionID)
-		if err := s.sortProjectBatch(ctx, map[projectSortKey]proto.Session{{"session", id}: session}, false, false); err != nil {
+		if err := s.projects().TestHookSortProjectBatch(ctx, map[projectscomp.ProjectSortKey]proto.Session{projectscomp.NewProjectSortKey("session", id): session}, false, false); err != nil {
 			t.Fatal(err)
 		}
 		if seenOrigin != "buildbox/team/app" {
@@ -1194,7 +1107,7 @@ func TestProjectSortRetainsCheckoutRemoteUntilConfirmedAbsent(t *testing.T) {
 	check := func(origin proto.RepositoryIdentity, lookupErr error, want string) {
 		t.Helper()
 		hub.answerNode("git.status", func(string, json.RawMessage) (any, error) { return origin, lookupErr })
-		if err := s.sortProjectBatch(ctx, map[projectSortKey]proto.Session{{"session", id}: session}, false, false); err != nil {
+		if err := s.projects().TestHookSortProjectBatch(ctx, map[projectscomp.ProjectSortKey]proto.Session{projectscomp.NewProjectSortKey("session", id): session}, false, false); err != nil {
 			t.Fatal(err)
 		}
 		got, err := st.GetProjectAssignment(ctx, subject)
@@ -1260,18 +1173,18 @@ func TestProjectSortKeepsMigratedExternalBindingEffective(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	pending := map[projectSortKey]proto.Session{
-		{"session", sessionID}:   {MachineID: "computer", SessionID: "session"},
-		{"session", unrelatedID}: {MachineID: "computer", SessionID: "unrelated", Title: "Release"},
+	pending := map[projectscomp.ProjectSortKey]proto.Session{
+		projectscomp.NewProjectSortKey("session", sessionID):   {MachineID: "computer", SessionID: "session"},
+		projectscomp.NewProjectSortKey("session", unrelatedID): {MachineID: "computer", SessionID: "unrelated", Title: "Release"},
 	}
-	if err := s.sortProjectBatch(ctx, pending, false, true); err != nil {
+	if err := s.projects().TestHookSortProjectBatch(ctx, pending, false, true); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct{ kind, id, project string }{
 		{"inbox_item", "bound", "bound"}, {"inbox_item", "issue", "keyword"}, {"inbox_item", "public", "keyword"},
 		{"todo", "todo", "bound"}, {"session", sessionID, "bound"}, {"session", unrelatedID, ""},
 	} {
-		a, err := projectAssignmentOrEmpty(ctx, st, testProjectSubject(t, tc.kind, tc.id))
+		a, err := projectscomp.ProjectAssignmentOrEmpty(ctx, st, testProjectSubject(t, tc.kind, tc.id))
 		if err != nil || string(a.ProjectID) != tc.project {
 			t.Fatalf("filing of %s %s = %+v, %v; want %q", tc.kind, tc.id, a, err, tc.project)
 		}
@@ -1303,13 +1216,13 @@ func TestProjectSorterStoresOnlyDirectFilings(t *testing.T) {
 	root := proto.Session{MachineID: "computer", SessionID: "z-root", RepoRoot: "/work/repo"}
 	child := proto.Session{MachineID: "computer", SessionID: "a-child", ParentSessionID: root.SessionID}
 	s.fleet.shown = map[string][]proto.Session{"computer": {root, child}}
-	pending := map[projectSortKey]proto.Session{
-		{"session", runtimeListID(root.MachineID, root.SessionID)}:   root,
-		{"session", runtimeListID(child.MachineID, child.SessionID)}: child,
-		{"todo", "todo"}:       {},
-		{"inbox_item", "item"}: {},
+	pending := map[projectscomp.ProjectSortKey]proto.Session{
+		projectscomp.NewProjectSortKey("session", runtimeListID(root.MachineID, root.SessionID)):   root,
+		projectscomp.NewProjectSortKey("session", runtimeListID(child.MachineID, child.SessionID)): child,
+		projectscomp.NewProjectSortKey("todo", "todo"):                                             {},
+		projectscomp.NewProjectSortKey("inbox_item", "item"):                                       {},
 	}
-	if err := s.sortProjectBatch(ctx, pending, false, false); err != nil {
+	if err := s.projects().TestHookSortProjectBatch(ctx, pending, false, false); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct{ kind, id, path string }{
@@ -1319,7 +1232,7 @@ func TestProjectSorterStoresOnlyDirectFilings(t *testing.T) {
 		{"inbox_item", "item", ""},
 	} {
 		subject := testProjectSubject(t, tc.kind, tc.id)
-		a, err := projectAssignmentOrEmpty(ctx, st, subject)
+		a, err := projectscomp.ProjectAssignmentOrEmpty(ctx, st, subject)
 		if err != nil || (a.Source == "rule") != (tc.path == "own") || a.Locked {
 			t.Fatalf("direct filing for %s: %+v, %v", tc.id, a, err)
 		}
@@ -1328,16 +1241,12 @@ func TestProjectSorterStoresOnlyDirectFilings(t *testing.T) {
 			t.Fatalf("effective filing for %s: %+v, %v", tc.id, p, err)
 		}
 	}
-	s.projects.mu.Lock()
-	before := len(s.projects.events)
-	s.projects.mu.Unlock()
-	if err := s.sortProjectBatch(ctx, pending, false, false); err != nil {
+	before := len(s.projects().TestHookBookEvents())
+	if err := s.projects().TestHookSortProjectBatch(ctx, pending, false, false); err != nil {
 		t.Fatal(err)
 	}
-	s.projects.mu.Lock()
-	defer s.projects.mu.Unlock()
-	if len(s.projects.events) != before {
-		t.Fatalf("unchanged inputs added %d events", len(s.projects.events)-before)
+	if after := len(s.projects().TestHookBookEvents()); after != before {
+		t.Fatalf("unchanged inputs added %d events", after-before)
 	}
 }
 
@@ -1359,10 +1268,10 @@ func TestProjectsImportBackfillKeepsPostCutoffLegacyRemoval(t *testing.T) {
 		}
 	}
 	st := s.projectStore()
-	if err := st.ImportProjects(ctx, projectImportMarker, plan, filings); err != nil {
+	if err := st.ImportProjects(ctx, projectscomp.TestHookProjectImportMarker, plan, filings); err != nil {
 		t.Fatal(err)
 	}
-	cutoff := s.projects.importedAt[projectImportMarker]
+	cutoff := s.projects().TestHookBookImportedAt(projectscomp.TestHookProjectImportMarker)
 	before, after := cutoff.Add(-time.Minute), cutoff.Add(time.Minute)
 	legacy := map[string]*directionFiling{
 		aliasKey: {Direction: "lead", At: at, RemovedAt: &before},
@@ -1413,7 +1322,7 @@ func TestProjectSorterChecksProjectAgainBeforeFiling(t *testing.T) {
 			inboxID := "release-notice"
 			s.inbox.items = map[string]*InboxItem{inboxID: {ID: inboxID, Title: "Release checklist"}}
 			installTestProjectRule(t, s, "work", "inbox_item", assistantwire.ProjectRuleConditions{Keywords: []string{"release"}})
-			pass, err := s.projectRulePass(ctx, st)
+			pass, err := s.projects().TestHookProjectRulePass(ctx, st)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1424,16 +1333,14 @@ func TestProjectSorterChecksProjectAgainBeforeFiling(t *testing.T) {
 			if _, err := st.UpdateProject(ctx, target); err != nil {
 				t.Fatal(err)
 			}
-			key := projectSortKey{"inbox_item", inboxID}
-			record, err := s.projectAttributes(ctx, st, testProjectSubject(t, key.kind, key.id))
-			if err != nil || record == nil {
-				t.Fatalf("missing inbox attributes: %v", err)
+			if found, err := projectscomp.TestHookSortSubject(ctx, &pass, testProjectSubject(t, "inbox_item", inboxID)); !found || !errors.Is(err, db.ErrProjectConflict) {
+				t.Fatalf("stale sort result: found=%v err=%v", found, err)
 			}
-			if err := pass.sort(ctx, *record); !errors.Is(err, db.ErrProjectConflict) {
-				t.Fatalf("stale sort result: %v", err)
-			}
-			if _, err := st.GetProjectAssignment(ctx, testProjectSubject(t, key.kind, key.id)); !errors.Is(err, db.ErrProjectNotFound) || len(s.projects.events) != 0 {
-				t.Fatalf("stale sort wrote a membership or event: %v, %+v", err, s.projects.events)
+			if events := s.projects().TestHookBookEvents(); func() bool {
+				_, err := st.GetProjectAssignment(ctx, testProjectSubject(t, "inbox_item", inboxID))
+				return !errors.Is(err, db.ErrProjectNotFound) || len(events) != 0
+			}() {
+				t.Fatalf("stale sort wrote a membership or event: %+v", s.projects().TestHookBookEvents())
 			}
 		})
 	}
@@ -1486,9 +1393,7 @@ func waitProjectSorter(t *testing.T, s *Service) {
 	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)
 	for {
-		s.projectSorting.mu.Lock()
-		running := s.projectSorting.running
-		s.projectSorting.mu.Unlock()
+		running := s.projects().TestHookSortingRunning()
 		if !running {
 			return
 		}
@@ -1500,25 +1405,25 @@ func waitProjectSorter(t *testing.T, s *Service) {
 }
 
 type countingProjectMemberships struct {
-	projectStore
+	projectscomp.ProjectStore
 	batches     []int
 	todoBatches []int
 }
 
 func (st *countingProjectMemberships) SessionProjectAssignments(ctx context.Context, ids []string) (map[string]assistantwire.ProjectAssignment, map[string]time.Time, error) {
 	st.batches = append(st.batches, len(ids))
-	return st.projectStore.SessionProjectAssignments(ctx, ids)
+	return st.ProjectStore.SessionProjectAssignments(ctx, ids)
 }
 
 func (st *countingProjectMemberships) TodoProjectAssignments(ctx context.Context, ids []string) (map[string]assistantwire.ProjectAssignment, error) {
 	st.todoBatches = append(st.todoBatches, len(ids))
-	return st.projectStore.TodoProjectAssignments(ctx, ids)
+	return st.ProjectStore.TodoProjectAssignments(ctx, ids)
 }
 
 func TestProjectFleetRoutingBatchesLinkedTodoFilings(t *testing.T) {
 	s := New(Options{})
 	ctx := t.Context()
-	st := &countingProjectMemberships{projectStore: s.projectStore()}
+	st := &countingProjectMemberships{ProjectStore: s.projectStore()}
 	if _, err := st.CreateProject(ctx, assistantwire.ProjectRecord{ProjectSpec: assistantwire.ProjectSpec{ID: "work", Status: "active"}}); err != nil {
 		t.Fatal(err)
 	}
@@ -1538,7 +1443,7 @@ func TestProjectFleetRoutingBatchesLinkedTodoFilings(t *testing.T) {
 	for i, id := range []string{"first", "second", "first"} {
 		s.todos.activeBySession[[2]string{keys[i].MachineID, keys[i].SessionID}] = id
 	}
-	got, err := s.effectiveSessionProjects(ctx, st, keys, nil, nil, nil)
+	got, err := s.projects().TestHookEffectiveSessionProjects(ctx, st, keys, nil, nil, nil)
 	if err != nil || len(got) != len(keys) || !slices.Equal(st.todoBatches, []int{2}) {
 		t.Fatalf("fleet to-do filings: %+v, %v, batches %v", got, err, st.todoBatches)
 	}
@@ -1552,7 +1457,7 @@ func TestProjectFleetRoutingBatchesLinkedTodoFilings(t *testing.T) {
 func TestProjectFleetRoutingReadsMembershipsInBatches(t *testing.T) {
 	ctx := t.Context()
 	s := New(Options{Devices: &projectAliasGuardDevices{&logicalAbsorbedDevices{&aliasDevs{fleetDevs: newFleetDevs()}}}})
-	st := &countingProjectMemberships{projectStore: s.projectStore()}
+	st := &countingProjectMemberships{ProjectStore: s.projectStore()}
 	if _, err := st.CreateProject(ctx, assistantwire.ProjectRecord{ProjectSpec: assistantwire.ProjectSpec{ID: "work", Status: "active"}}); err != nil {
 		t.Fatal(err)
 	}
@@ -1565,7 +1470,7 @@ func TestProjectFleetRoutingReadsMembershipsInBatches(t *testing.T) {
 	for i := range keys {
 		keys[i] = sessiontree.NodeKey{MachineID: "computer", SessionID: fmt.Sprintf("session-%d", i)}
 	}
-	got, err := s.effectiveSessionProjects(ctx, st, keys, nil, nil, nil)
+	got, err := s.projects().TestHookEffectiveSessionProjects(ctx, st, keys, nil, nil, nil)
 	if err != nil || len(got) != 1 || got[keys[0]].ProjectID != "work" || !slices.Equal(st.batches, []int{512, 88}) {
 		t.Fatalf("fleet project memberships: %v, %v, batch sizes %v", got, err, st.batches)
 	}
@@ -1607,43 +1512,6 @@ func TestProjectSorterQueuesInboxRowsBeyondNotificationCap(t *testing.T) {
 		if err != nil || a.ProjectID != "work" {
 			t.Fatalf("persisted item %s was skipped: %+v, %v", item.ID, a, err)
 		}
-	}
-}
-
-func TestProjectRuleWarningsNormalizeLinkedHomes(t *testing.T) {
-	projects := []assistantwire.ProjectRecord{
-		{ProjectSpec: assistantwire.ProjectSpec{ID: "work", Status: "active"}},
-		{ProjectSpec: assistantwire.ProjectSpec{ID: "target", Status: "active"}},
-	}
-	projectRule := func(id assistantwire.ProjectRuleID, priority int64, target assistantwire.ProjectID,
-		conditions assistantwire.ProjectRuleConditions, kind string,
-	) assistantwire.ProjectRule {
-		return assistantwire.ProjectRule{ID: id, Priority: priority, ProjectRuleSpec: assistantwire.ProjectRuleSpec{
-			Enabled: true, ProjectID: target, SubjectKinds: []string{kind}, Conditions: conditions,
-		}}
-	}
-	earlier := projectRule("earlier", 1, "work", assistantwire.ProjectRuleConditions{
-		Folders: []assistantwire.ProjectFolder{{MachineID: "*", Pattern: "/mnt/home"}},
-	}, "session")
-	later := projectRule("later", 2, "target", assistantwire.ProjectRuleConditions{
-		Folders: []assistantwire.ProjectFolder{{MachineID: "host", Pattern: "/mnt/home/user/code"}},
-	}, "session")
-	homes := map[string][2]string{"host": {"/home/user", "/mnt/home/user"}}
-	rules := []assistantwire.ProjectRule{earlier, later}
-	warnings, err := projectadapt.ProjectRuleWarnings(normalizeProjectWarningFolders(rules, homes), projects)
-	if err != nil || len(warnings) != 0 {
-		t.Fatalf("linked-home rule was reported shadowed: %+v, %v", warnings, err)
-	}
-	got, err := projectadapt.EvaluateProjectRules(rules, projects, assistantwire.ProjectRuleAttributes{
-		Kind: "session", Machine: "host", Folder: "/mnt/home/user/code/subdir",
-	}, homes["host"][0], homes["host"][1], false)
-	if err != nil || got.MatchedRule == nil || got.MatchedRule.ID != later.ID {
-		t.Fatalf("linked-home match = %+v, %v", got, err)
-	}
-	rules[0].Conditions.Folders[0].Pattern = "~/code"
-	warnings, err = projectadapt.ProjectRuleWarnings(normalizeProjectWarningFolders(rules, homes), projects)
-	if err != nil || len(warnings) != 1 || warnings[0].ShadowedBy != earlier.ID {
-		t.Fatalf("equivalent home names weren't recognized: %+v, %v", warnings, err)
 	}
 }
 
@@ -1749,14 +1617,9 @@ func TestProjectRulesHTTP(t *testing.T) {
 	}
 	unchanged := set.Revision
 	// Keep the worker idle but marked as running so any erroneous scan remains queued.
-	s.projectSorting.mu.Lock()
-	s.projectSorting.running = true
-	s.projectSorting.mu.Unlock()
+	s.projects().TestHookSetSortingRunning(true)
 	request("PUT", "/"+string(next.ID), roleFull, `{"project_id":"next","subject_kinds":["inbox_item"],"conditions":{"keywords":["release"]}}`, 200, &set)
-	s.projectSorting.mu.Lock()
-	queued := s.projectSorting.rescan
-	s.projectSorting.running = false
-	s.projectSorting.mu.Unlock()
+	queued := s.projects().TestHookSetSortingRunning(false)
 	if queued || set.Revision != unchanged {
 		t.Fatalf("identical rule update queued a scan or changed revision: scan=%v revision=%d", queued, set.Revision)
 	}

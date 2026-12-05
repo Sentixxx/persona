@@ -105,20 +105,20 @@ func TestSessionTreeRegistrationAndSortAllUseStructuralRoots(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	preview, err := s.sortAllProjects(ctx, true)
+	preview, err := s.projects().TestHookSortAllProjects(ctx, true)
 	if err != nil || preview.Moved != 1 || preview.Moves[0].To != "core" ||
 		preview.Moves[0].SubjectID != assistantwire.ProjectSubjectID(runtimeListID("box", "project-root")) {
 		t.Fatalf("preview = %+v, %v", preview, err)
 	}
-	if got := len(s.projects.events); got != 1 {
+	if got := len(s.projects().TestHookBookEvents()); got != 1 {
 		t.Fatalf("dry run wrote %d additional events", got-1)
 	}
-	applied, err := s.sortAllProjects(ctx, false)
+	applied, err := s.projects().TestHookSortAllProjects(ctx, false)
 	if err != nil || !reflect.DeepEqual(applied, preview) {
 		t.Fatalf("apply = %+v, %v; preview = %+v", applied, err, preview)
 	}
-	if again, err := s.sortAllProjects(ctx, false); err != nil || again.Moved != 0 || len(s.projects.events) != 2 {
-		t.Fatalf("retry = %+v, %v; events = %d", again, err, len(s.projects.events))
+	if again, err := s.projects().TestHookSortAllProjects(ctx, false); err != nil || again.Moved != 0 || len(s.projects().TestHookBookEvents()) != 2 {
+		t.Fatalf("retry = %+v, %v; events = %d", again, err, len(s.projects().TestHookBookEvents()))
 	}
 	if after, err := st.GetProjectAssignment(ctx, held); err != nil || !reflect.DeepEqual(locked.Assignment, after) {
 		t.Fatalf("hold-out changed: %+v, %v", after, err)
@@ -132,7 +132,7 @@ func TestSessionTreeRegistrationAndSortAllUseStructuralRoots(t *testing.T) {
 			t.Fatalf("%s effective = %+v, %v", id, got, err)
 		}
 	}
-	unsorted, err := s.unsortedProjects(ctx, "session", [2]string{}, 10)
+	unsorted, err := s.projects().TestHookUnsortedProjects(ctx, "session", [2]string{}, 10)
 	if err != nil || len(unsorted) != 1 || unsorted[0].State != "held_out" || len(unsorted[0].Children) != 1 ||
 		unsorted[0].Children[0].SubjectID != assistantwire.ProjectSubjectID(runtimeListID("box", "held-child")) {
 		t.Fatalf("Unsorted = %+v, %v", unsorted, err)

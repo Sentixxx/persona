@@ -1,4 +1,4 @@
-package assistant
+package projects
 
 import (
 	"cmp"
@@ -10,8 +10,10 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/ai"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/textfmt"
 )
 
 // Stateless Level-1.5 (unmatched session -> Project Master) and Level-2 (project-internal
@@ -103,14 +105,14 @@ Responsibilities:
 
 Return strict JSON: {"direction_id":"","category":"","topic":"","urgency":"","action":"","summary":"","reason":""}`
 	if extra := strings.TrimSpace(extraRules); extra != "" {
-		base += "\n\nAdditional user routing criteria:\n" + clip(extra, maxTriagePromptRunes)
+		base += "\n\nAdditional user routing criteria:\n" + textfmt.Clip(extra, maxTriagePromptRunes)
 	}
 	return base
 }
 
 func classifySessionRoutingWith(
 	ctx context.Context,
-	m jsonModel,
+	m JSONModel,
 	lang string,
 	machine string,
 	sess proto.Session,
@@ -123,7 +125,7 @@ func classifySessionRoutingWith(
 
 func classifySessionRoutingDetailed(
 	ctx context.Context,
-	m jsonModel,
+	m JSONModel,
 	lang string,
 	extraPrompt string,
 	poolUsed string,
@@ -137,11 +139,11 @@ func classifySessionRoutingDetailed(
 	var in sessionRoutingTriageInput
 	in.Session.MachineID = machine
 	in.Session.SessionID = sess.SessionID
-	in.Session.Title = clip(oneLine(agentLabel(sess)), 120)
-	in.Session.Cwd = clip(oneLine(sess.Cwd), 240)
+	in.Session.Title = textfmt.Clip(textfmt.OneLine(textfmt.AgentLabel(sess)), 120)
+	in.Session.Cwd = textfmt.Clip(textfmt.OneLine(sess.Cwd), 240)
 	in.Session.State = sess.FoldedState()
 	if sess.Work != nil {
-		in.Session.WorkLine = clip(oneLine(sess.Work.Line), 160)
+		in.Session.WorkLine = textfmt.Clip(textfmt.OneLine(sess.Work.Line), 160)
 	}
 	in.Session.LastReply = clipMiddleRunes(turnReplyText(sess.LastText, false), 600)
 	in.Session.AssignedMaster = preAssigned
@@ -193,11 +195,11 @@ func classifySessionRoutingDetailed(
 		SessionID:   sess.SessionID,
 		DirectionID: dirID,
 		Category:    category,
-		Topic:       clip(oneLine(raw.Topic), 32),
+		Topic:       textfmt.Clip(textfmt.OneLine(raw.Topic), 32),
 		Urgency:     urgency,
 		Action:      action,
-		Summary:     clip(oneLine(raw.Summary), 100),
-		Reason:      clip(oneLine(raw.Reason), 140),
+		Summary:     textfmt.Clip(textfmt.OneLine(raw.Summary), 100),
+		Reason:      textfmt.Clip(textfmt.OneLine(raw.Reason), 140),
 		PoolUsed:    poolUsed,
 		ModelUsed:   modelUsed,
 		Source:      RouteSourceTriage,
@@ -206,45 +208,45 @@ func classifySessionRoutingDetailed(
 	}, nil
 }
 
-func (s *Service) sessionTriageMap(ctx context.Context) map[string]SessionTriageClassification {
-	s.sessionRouting.triageMu.RLock()
-	if s.sessionRouting.triageLoaded {
-		out := maps.Clone(s.sessionRouting.triageRecords)
-		s.sessionRouting.triageMu.RUnlock()
+func (c *Component) sessionTriageMap(ctx context.Context) map[string]SessionTriageClassification {
+	c.routing.triageMu.RLock()
+	if c.routing.triageLoaded {
+		out := maps.Clone(c.routing.triageRecords)
+		c.routing.triageMu.RUnlock()
 		return out
 	}
-	readGen := s.sessionRouting.triageGen
-	s.sessionRouting.triageMu.RUnlock()
+	readGen := c.routing.triageGen
+	c.routing.triageMu.RUnlock()
 
-	st := s.store()
+	st := c.host.Store()
 	if st == nil {
 		return map[string]SessionTriageClassification{}
 	}
 	raw := map[string]SessionTriageClassification{}
 	if _, err := st.Setting(ctx, sessionRoutingTriageKey, &raw); err != nil {
-		s.logf("assistant: session routing triage read: %v", err)
+		c.host.Logf("assistant: session routing triage read: %v", err)
 		return map[string]SessionTriageClassification{}
 	}
 	if raw == nil {
 		raw = map[string]SessionTriageClassification{}
 	}
-	s.sessionRouting.triageMu.Lock()
-	if s.sessionRouting.triageGen == readGen {
-		s.sessionRouting.triageRecords = maps.Clone(raw)
-		s.sessionRouting.triageLoaded = true
+	c.routing.triageMu.Lock()
+	if c.routing.triageGen == readGen {
+		c.routing.triageRecords = maps.Clone(raw)
+		c.routing.triageLoaded = true
 	} else {
-		raw = maps.Clone(s.sessionRouting.triageRecords)
+		raw = maps.Clone(c.routing.triageRecords)
 	}
-	s.sessionRouting.triageMu.Unlock()
+	c.routing.triageMu.Unlock()
 	return raw
 }
 
-func (s *Service) putSessionTriageClassification(ctx context.Context, rec SessionTriageClassification) error {
-	key := runtimeListID(s.canonical(rec.MachineID), rec.SessionID)
-	s.sessionRouting.triageWriteMu.Lock()
-	defer s.sessionRouting.triageWriteMu.Unlock()
+func (c *Component) putSessionTriageClassification(ctx context.Context, rec SessionTriageClassification) error {
+	key := runtimeListID(c.host.Canonical(rec.MachineID), rec.SessionID)
+	c.routing.triageWriteMu.Lock()
+	defer c.routing.triageWriteMu.Unlock()
 
-	cur := s.sessionTriageMap(ctx)
+	cur := c.sessionTriageMap(ctx)
 	cur[key] = rec
 	if len(cur) > maxTriageCacheEntries {
 		type kv struct {
@@ -264,94 +266,94 @@ func (s *Service) putSessionTriageClassification(ctx context.Context, rec Sessio
 		}
 		cur = trimmed
 	}
-	if st := s.store(); st != nil {
+	if st := c.host.Store(); st != nil {
 		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		if err := st.PutSetting(writeCtx, sessionRoutingTriageKey, cur); err != nil {
 			return err
 		}
 	}
-	s.sessionRouting.triageMu.Lock()
-	s.sessionRouting.triageRecords = maps.Clone(cur)
-	s.sessionRouting.triageLoaded = true
-	s.sessionRouting.triageGen++
-	s.sessionRouting.triageMu.Unlock()
-	s.snapshotStale()
+	c.routing.triageMu.Lock()
+	c.routing.triageRecords = maps.Clone(cur)
+	c.routing.triageLoaded = true
+	c.routing.triageGen++
+	c.routing.triageMu.Unlock()
+	c.host.SnapshotStale()
 	return nil
 }
 
 // resolveTriagePoolClient resolves a saved API Execution Pool (kind="api") into a direct-API
 // *ai.Client using candidate failover and the purpose health circuit breaker. Returns (nil, false)
 // when no healthy direct-API candidate is available, letting callers fall back to agent.triage.
-func (s *Service) resolveTriagePoolClient(ctx context.Context, poolID string) (*ai.Client, string, bool) {
-	client, _, label, ok := s.apiPoolClient(ctx, poolID, "agent.triage", "session_routing_triage")
+func (c *Component) resolveTriagePoolClient(ctx context.Context, poolID string) (*ai.Client, string, bool) {
+	client, _, label, ok := c.host.APIPoolClient(ctx, poolID, "agent.triage", "session_routing_triage")
 	return client, label, ok
 }
 
 // sessionRoutingTriageModelWithInfo returns the triage model along with pool/model provenance labels
 // for observability in routing traces.
-func (s *Service) sessionRoutingTriageModelWithInfo(ctx context.Context) (jsonModel, string, string) {
-	if poolID := s.sessionRoutingConfig(ctx).TriagePoolID; poolID != "" {
-		if client, modelLabel, ok := s.resolveTriagePoolClient(ctx, poolID); ok {
+func (c *Component) sessionRoutingTriageModelWithInfo(ctx context.Context) (JSONModel, string, string) {
+	if poolID := c.sessionRoutingConfig(ctx).TriagePoolID; poolID != "" {
+		if client, modelLabel, ok := c.resolveTriagePoolClient(ctx, poolID); ok {
 			return client, poolID, modelLabel
 		}
 	}
 	modelLabel := "agent.triage"
-	if b, err := s.resolveModel(ctx, "agent.triage"); err == nil {
+	if b, err := c.host.ResolveModel(ctx, "agent.triage"); err == nil {
 		modelLabel = strings.Trim(cmp.Or(b.Model, b.Provider), "/")
 	}
-	return s.purposeModelFor("agent.triage", "session_routing_triage"), "agent.triage", modelLabel
+	return c.host.PurposeModelFor("agent.triage", "session_routing_triage"), "agent.triage", modelLabel
 }
 
 // sessionRoutingTriageModel returns the API Execution Pool client configured via
 // SessionRoutingConfig.TriagePoolID, or falls back to the standard agent.triage purpose model.
-func (s *Service) sessionRoutingTriageModel(ctx context.Context) jsonModel {
-	m, _, _ := s.sessionRoutingTriageModelWithInfo(ctx)
+func (c *Component) sessionRoutingTriageModel(ctx context.Context) JSONModel {
+	m, _, _ := c.sessionRoutingTriageModelWithInfo(ctx)
 	return m
 }
 
 // scheduleSessionRoutingTriage asynchronously runs the stateless Level-1.5 / Level-2
 // classifier after a session turn completes when SessionRoutingConfig.Enabled and AutoTriage
 // are both turned on. Unchanged turns (same UpdatedAt) are skipped with zero model calls.
-func (s *Service) scheduleSessionRoutingTriage(machine string, sess proto.Session) {
+func (c *Component) scheduleSessionRoutingTriage(machine string, sess proto.Session) {
 	if machine == "" || sess.SessionID == "" || sess.Assistant {
 		return
 	}
-	ctx := s.runCtx()
-	cfg := s.sessionRoutingConfig(ctx)
+	ctx := c.host.RunCtx()
+	cfg := c.sessionRoutingConfig(ctx)
 	if !cfg.Enabled || !cfg.AutoTriage {
 		return
 	}
-	if s.excludedByContextDirFilter(ctx, machine, sess) {
+	if c.host.ExcludedByContextDirFilter(ctx, machine, sess) {
 		return
 	}
-	canon := s.canonical(machine)
+	canon := c.host.Canonical(machine)
 	k := [2]string{canon, sess.SessionID}
 
-	if existing, ok := s.sessionTriageMap(ctx)[runtimeListID(canon, sess.SessionID)]; ok && !sess.UpdatedAt.IsZero() && existing.TurnAt.Equal(sess.UpdatedAt.UTC()) {
+	if existing, ok := c.sessionTriageMap(ctx)[runtimeListID(canon, sess.SessionID)]; ok && !sess.UpdatedAt.IsZero() && existing.TurnAt.Equal(sess.UpdatedAt.UTC()) {
 		return
 	}
-	s.sessionRouting.triageMu.Lock()
-	if s.sessionRouting.triaging == nil {
-		s.sessionRouting.triaging = map[[2]string]bool{}
+	c.routing.triageMu.Lock()
+	if c.routing.triaging == nil {
+		c.routing.triaging = map[[2]string]bool{}
 	}
-	if s.sessionRouting.triaging[k] {
-		s.sessionRouting.triageMu.Unlock()
+	if c.routing.triaging[k] {
+		c.routing.triageMu.Unlock()
 		return
 	}
-	s.sessionRouting.triaging[k] = true
-	s.sessionRouting.triageMu.Unlock()
+	c.routing.triaging[k] = true
+	c.routing.triageMu.Unlock()
 
 	go func() {
 		defer func() {
-			s.sessionRouting.triageMu.Lock()
-			delete(s.sessionRouting.triaging, k)
-			s.sessionRouting.triageMu.Unlock()
+			c.routing.triageMu.Lock()
+			delete(c.routing.triaging, k)
+			c.routing.triageMu.Unlock()
 		}()
 		tctx, cancel := context.WithTimeout(ctx, sessionRoutingTriageTimeout)
 		defer cancel()
-		snap := s.newSessionRoutingSnapshot(tctx)
-		res := s.resolveSessionRouteWith(tctx, snap, canon, "", "", sess)
+		snap := c.newSessionRoutingSnapshot(tctx)
+		res := c.resolveSessionRouteWith(tctx, snap, canon, "", "", sess)
 		if res.Source == RouteSourceExempt || res.Source == RouteSourceOwnerStandalone {
 			return
 		}
@@ -359,15 +361,15 @@ func (s *Service) scheduleSessionRoutingTriage(machine string, sess proto.Sessio
 		if res.Source == RouteSourceTriage {
 			preAssigned = "" // allow fresh Level-1.5 reclassification on new turn
 		}
-		lang := answerLanguage(string(i18n.Resolve(s.hello(tctx).Locale)))
-		model, poolUsed, modelUsed := s.sessionRoutingTriageModelWithInfo(tctx)
-		rec, err := classifySessionRoutingDetailed(tctx, model, lang, snap.cfg.TriagePrompt, poolUsed, modelUsed, canon, sess, preAssigned, s.activeRoutedLeaders(tctx), time.Now())
+		lang := answerLanguage(string(i18n.Resolve(c.host.Hello(tctx).Locale)))
+		model, poolUsed, modelUsed := c.sessionRoutingTriageModelWithInfo(tctx)
+		rec, err := classifySessionRoutingDetailed(tctx, model, lang, snap.cfg.TriagePrompt, poolUsed, modelUsed, canon, sess, preAssigned, c.activeRoutedLeaders(tctx), time.Now())
 		if err != nil {
-			s.logf("session routing triage %s/%s: %v", canon, short(sess.SessionID), err)
+			c.host.Logf("session routing triage %s/%s: %v", canon, textfmt.Short(sess.SessionID), err)
 			return
 		}
-		if err := s.putSessionTriageClassification(tctx, rec); err != nil {
-			s.logf("session routing triage save %s/%s: %v", canon, short(sess.SessionID), err)
+		if err := c.putSessionTriageClassification(tctx, rec); err != nil {
+			c.host.Logf("session routing triage save %s/%s: %v", canon, textfmt.Short(sess.SessionID), err)
 		}
 	}()
 }
@@ -380,19 +382,19 @@ type sessionRoutingTriagePassResult struct {
 	Items     []SessionTriageClassification `json:"items"`
 }
 
-func (s *Service) runSessionRoutingTriagePass(ctx context.Context, dryRun bool, filterMachine, filterSession string, limit int) (sessionRoutingTriagePassResult, error) {
+func (c *Component) runSessionRoutingTriagePass(ctx context.Context, dryRun bool, filterMachine, filterSession string, limit int) (sessionRoutingTriagePassResult, error) {
 	if limit <= 0 || limit > sessionRoutingTriageMaxBatch {
 		limit = sessionRoutingTriageMaxBatch
 	}
-	snap := s.newSessionRoutingSnapshot(ctx)
-	masters := s.activeRoutedLeaders(ctx)
-	lang := answerLanguage(string(i18n.Resolve(s.hello(ctx).Locale)))
-	model, poolUsed, modelUsed := s.sessionRoutingTriageModelWithInfo(ctx)
-	existing := s.sessionTriageMap(ctx)
+	snap := c.newSessionRoutingSnapshot(ctx)
+	masters := c.activeRoutedLeaders(ctx)
+	lang := answerLanguage(string(i18n.Resolve(c.host.Hello(ctx).Locale)))
+	model, poolUsed, modelUsed := c.sessionRoutingTriageModelWithInfo(ctx)
+	existing := c.sessionTriageMap(ctx)
 
 	filterMachine = strings.TrimSpace(filterMachine)
 	if filterMachine != "" {
-		filterMachine = s.canonical(filterMachine)
+		filterMachine = c.host.Canonical(filterMachine)
 	}
 	filterSession = strings.TrimSpace(filterSession)
 
@@ -400,30 +402,30 @@ func (s *Service) runSessionRoutingTriagePass(ctx context.Context, dryRun bool, 
 		DryRun: dryRun,
 		Items:  []SessionTriageClassification{},
 	}
-	devices := s.devices(ctx)
+	devices := c.host.Devices(ctx)
 	if filterMachine != "" {
-		devices = slices.DeleteFunc(slices.Clone(devices), func(m Device) bool { return s.canonical(m.ID) != filterMachine })
+		devices = slices.DeleteFunc(slices.Clone(devices), func(m assistantwire.Device) bool { return c.host.Canonical(m.ID) != filterMachine })
 	}
-	for _, m := range s.sessionRoutingInventory(ctx, snap, devices) {
-		for _, c := range m.sessions {
+	for _, m := range c.sessionRoutingInventory(ctx, snap, devices) {
+		for _, sess := range m.sessions {
 			if len(out.Items) >= limit {
 				return out, nil
 			}
-			if c.Assistant || c.HiddenByDirectory() || c.FoldedUnder() != "" || c.IsSubagent || c.IsCodexSubagent() {
+			if sess.Assistant || sess.HiddenByDirectory() || sess.FoldedUnder() != "" || sess.IsSubagent || sess.IsCodexSubagent() {
 				continue
 			}
-			if filterSession != "" && c.SessionID != filterSession {
+			if filterSession != "" && sess.SessionID != filterSession {
 				continue
 			}
-			if s.excludedByContextDirFilterOn(ctx, m.ID, m.Home, m.HomeReal, c) {
+			if c.host.ExcludedByContextDirFilterOn(ctx, m.device.ID, m.device.Home, m.device.HomeReal, sess) {
 				continue
 			}
-			res := s.resolveSessionRouteWith(ctx, snap, m.ID, m.Home, m.HomeReal, c)
+			res := c.resolveSessionRouteWith(ctx, snap, m.device.ID, m.device.Home, m.device.HomeReal, sess)
 			if res.Source == RouteSourceExempt || res.Source == RouteSourceOwnerStandalone {
 				continue
 			}
-			key := runtimeListID(s.canonical(m.ID), c.SessionID)
-			if prev, ok := existing[key]; ok && !c.UpdatedAt.IsZero() && prev.TurnAt.Equal(c.UpdatedAt.UTC()) && filterSession == "" {
+			key := runtimeListID(c.host.Canonical(m.device.ID), sess.SessionID)
+			if prev, ok := existing[key]; ok && !sess.UpdatedAt.IsZero() && prev.TurnAt.Equal(sess.UpdatedAt.UTC()) && filterSession == "" {
 				out.Cached++
 				out.Items = append(out.Items, prev)
 				continue
@@ -434,15 +436,15 @@ func (s *Service) runSessionRoutingTriagePass(ctx context.Context, dryRun bool, 
 			}
 			out.Evaluated++
 			tctx, cancel := context.WithTimeout(ctx, sessionRoutingTriageTimeout)
-			rec, err := classifySessionRoutingDetailed(tctx, model, lang, snap.cfg.TriagePrompt, poolUsed, modelUsed, s.canonical(m.ID), c, preAssigned, masters, time.Now())
+			rec, err := classifySessionRoutingDetailed(tctx, model, lang, snap.cfg.TriagePrompt, poolUsed, modelUsed, c.host.Canonical(m.device.ID), sess, preAssigned, masters, time.Now())
 			cancel()
 			if err != nil {
 				out.Failed++
-				s.logf("session routing triage pass %s/%s: %v", m.ID, short(c.SessionID), err)
+				c.host.Logf("session routing triage pass %s/%s: %v", m.device.ID, textfmt.Short(sess.SessionID), err)
 				continue
 			}
 			if !dryRun {
-				_ = s.putSessionTriageClassification(ctx, rec)
+				_ = c.putSessionTriageClassification(ctx, rec)
 			}
 			out.Items = append(out.Items, rec)
 		}

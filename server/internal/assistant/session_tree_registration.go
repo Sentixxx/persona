@@ -9,6 +9,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/projects"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessiontree"
@@ -62,14 +63,14 @@ func (s *Service) backfillSessionTree(ctx context.Context) error {
 		KnownProjectSessions(context.Context, [2]string, int) ([]proto.Session, error)
 	}); ok {
 		for after := ([2]string{}); ; {
-			page, err := st.KnownProjectSessions(ctx, after, projectSortBatch)
+			page, err := st.KnownProjectSessions(ctx, after, projects.ProjectSortBatch)
 			if err != nil {
 				return err
 			}
 			for _, row := range page {
 				add(row)
 			}
-			if len(page) < projectSortBatch {
+			if len(page) < projects.ProjectSortBatch {
 				break
 			}
 			last := page[len(page)-1]
@@ -77,7 +78,7 @@ func (s *Service) backfillSessionTree(ctx context.Context) error {
 		}
 	}
 	for after := ""; ; {
-		ids, err := s.projectStore().ProjectSubjectIDs(ctx, "session", after, projectSortBatch)
+		ids, err := s.projectStore().ProjectSubjectIDs(ctx, "session", after, projects.ProjectSortBatch)
 		if err != nil {
 			return err
 		}
@@ -91,7 +92,7 @@ func (s *Service) backfillSessionTree(ctx context.Context) error {
 				add(proto.Session{MachineID: ref[0], SessionID: ref[1]})
 			}
 		}
-		if len(ids) < projectSortBatch {
+		if len(ids) < projects.ProjectSortBatch {
 			break
 		}
 		after = ids[len(ids)-1]
@@ -183,7 +184,7 @@ func (s *Service) registerSessionTreeRows(ctx context.Context, rows []proto.Sess
 		ids[key.MachineID] = append(ids[key.MachineID], key.SessionID)
 	}
 	for machine, sessions := range ids {
-		for batch := range slices.Chunk(sessions, projectSortBatch) {
+		for batch := range slices.Chunk(sessions, projects.ProjectSortBatch) {
 			s.ensureSubagentsChecked(ctx, machine, batch)
 		}
 	}
@@ -276,7 +277,7 @@ func (s *Service) sessionRegistrationSupervisors(ctx context.Context, rows map[s
 	if st, ok := s.projectStore().(interface {
 		ProjectWorkerSupervisors(context.Context, []sessiontree.NodeKey) (map[sessiontree.NodeKey]string, error)
 	}); ok {
-		for batch := range slices.Chunk(slices.Collect(maps.Keys(rows)), projectSortBatch) {
+		for batch := range slices.Chunk(slices.Collect(maps.Keys(rows)), projects.ProjectSortBatch) {
 			more, err := st.ProjectWorkerSupervisors(ctx, batch)
 			if err != nil {
 				return nil, err
@@ -302,14 +303,14 @@ func (s *Service) sessionRegistrationSupervisors(ctx context.Context, rows map[s
 	if len(workers) == 0 {
 		return out, nil
 	}
-	projects, err := s.projectStore().ListProjects(ctx)
+	projectList, err := s.projectStore().ListProjects(ctx)
 	if err != nil {
 		return nil, err
 	}
 	projectManagers := make(map[string]sessiontree.NodeKey)
-	for _, project := range projects {
+	for _, project := range projectList {
 		if project.MasterDirectionID != "" {
-			projectManagers[project.MasterDirectionID.String()] = projectNodeKey(project.NodeKey)
+			projectManagers[project.MasterDirectionID.String()] = projects.ProjectNodeKey(project.NodeKey)
 		}
 	}
 
@@ -350,34 +351,4 @@ func (s *Service) sessionRegistrationSupervisors(ctx context.Context, rows map[s
 		}
 	}
 	return out, nil
-}
-
-func (b *projectBook) RegisterObservedSession(_ context.Context, row proto.Session, parentKey sessiontree.NodeKey) (bool, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	tree := b.projectTreeLocked()
-	tree.mu.Lock()
-	defer tree.mu.Unlock()
-	key := sessiontree.NodeKey{MachineID: row.MachineID, SessionID: row.SessionID}
-	if existing, found := tree.nodes[key]; found {
-		if !existing.Observed || parentKey == b.root || existing.ParentMachineID != b.root.MachineID || existing.ParentSessionID != b.root.SessionID {
-			return false, nil
-		}
-		for _, filing := range b.assignments {
-			if filing.SubjectKind == "session" && filing.NodeKey == string(existing.EntityRef()) && (filing.Locked || filing.State == "assigned") {
-				return false, nil
-			}
-		}
-		_, err := tree.reparentLocked(key, parentKey)
-		return err == nil, err
-	}
-	parent, found := tree.nodes[parentKey]
-	if !found {
-		return false, sessiontree.ErrParentNotFound
-	}
-	node, err := sessiontree.PlanObservedSession(parent, row, time.Now())
-	if err == nil {
-		tree.nodes[key] = node
-	}
-	return err == nil, err
 }

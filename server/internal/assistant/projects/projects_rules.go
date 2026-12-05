@@ -1,4 +1,4 @@
-package assistant
+package projects
 
 import (
 	"errors"
@@ -9,6 +9,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/externalbinding/externalbindingadapt"
+	"github.com/nwverse/persona/server/internal/assistant/kernel/seam"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -17,26 +18,29 @@ import (
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
-func (s *Service) projectRuleRoutes() {
-	s.handle(assistantwire.RouteProjectRulesList, s.projectOwner(s.listProjectRules))
-	s.handle(assistantwire.RouteProjectRulesCreate, s.projectOwner(s.writeProjectRule))
-	s.handle(assistantwire.RouteProjectRulesUpdate, s.projectOwner(s.writeProjectRule))
-	s.handle(assistantwire.RouteProjectRulesDelete, s.projectOwner(s.deleteProjectRule))
-	s.handle(assistantwire.RouteProjectRulesOrder, s.projectOwner(s.orderProjectRules))
-	s.handle(assistantwire.RouteProjectRulesTest, s.projectOwner(s.testProjectRule))
-	s.handle(assistantwire.RouteProjectRulesConflicts, s.projectOwner(s.projectRuleConflicts))
+func (c *Component) registerProjectRuleRoutes(k seam.Kernel) {
+	owner := func(next http.HandlerFunc) http.HandlerFunc {
+		return c.projectOwner(k, next)
+	}
+	k.Route(seam.NewRoute(assistantwire.RouteProjectRulesList, owner(c.listProjectRules)))
+	k.Route(seam.NewRoute(assistantwire.RouteProjectRulesCreate, owner(c.writeProjectRule)))
+	k.Route(seam.NewRoute(assistantwire.RouteProjectRulesUpdate, owner(c.writeProjectRule)))
+	k.Route(seam.NewRoute(assistantwire.RouteProjectRulesDelete, owner(c.deleteProjectRule)))
+	k.Route(seam.NewRoute(assistantwire.RouteProjectRulesOrder, owner(c.orderProjectRules)))
+	k.Route(seam.NewRoute(assistantwire.RouteProjectRulesTest, owner(c.testProjectRule)))
+	k.Route(seam.NewRoute(assistantwire.RouteProjectRulesConflicts, owner(c.projectRuleConflicts)))
 }
 
-func (s *Service) listProjectRules(w http.ResponseWriter, r *http.Request) {
-	set, err := s.projectStore().ProjectRules(r.Context())
+func (c *Component) listProjectRules(w http.ResponseWriter, r *http.Request) {
+	set, err := c.projectStore().ProjectRules(r.Context())
 	if err != nil {
-		s.writeProjectStoreError(w, err)
+		c.writeProjectStoreError(w, err)
 		return
 	}
 	apierr.WriteJSON(w, set)
 }
 
-func (s *Service) writeProjectRule(w http.ResponseWriter, r *http.Request) {
+func (c *Component) writeProjectRule(w http.ResponseWriter, r *http.Request) {
 	var input assistantwire.ProjectRuleInput
 	if err := decodeOptionalBody(w, r, &input, 64<<10); err != nil {
 		writeProjectBodyError(w, err)
@@ -60,14 +64,14 @@ func (s *Service) writeProjectRule(w http.ResponseWriter, r *http.Request) {
 		}
 		input.Conditions.ChannelRefs[i] = path[0]
 	}
-	projects, err := s.projectStore().ListProjects(r.Context())
+	projects, err := c.projectStore().ListProjects(r.Context())
 	if err != nil {
-		s.writeProjectStoreError(w, err)
+		c.writeProjectStoreError(w, err)
 		return
 	}
 	input.ProjectRuleSpec, err = db.ResolveProjectRuleTarget(projects, input.ProjectRuleSpec)
 	if err != nil {
-		s.writeProjectStoreError(w, err)
+		c.writeProjectStoreError(w, err)
 		return
 	}
 	rule, err := projectadapt.NormalizeProjectRule(assistantwire.ProjectRule{
@@ -77,7 +81,7 @@ func (s *Service) writeProjectRule(w http.ResponseWriter, r *http.Request) {
 		writeProjectInputError(w, err.Error())
 		return
 	}
-	s.editProjectRules(w, r, func(set assistantwire.ProjectRuleset) ([]assistantwire.ProjectRule, error) {
+	c.editProjectRules(w, r, func(set assistantwire.ProjectRuleset) ([]assistantwire.ProjectRule, error) {
 		index := slices.IndexFunc(set.Rules, func(existing assistantwire.ProjectRule) bool { return existing.ID == id })
 		if create {
 			if index >= 0 {
@@ -128,9 +132,9 @@ func (s *Service) writeProjectRule(w http.ResponseWriter, r *http.Request) {
 	}, create)
 }
 
-func (s *Service) deleteProjectRule(w http.ResponseWriter, r *http.Request) {
+func (c *Component) deleteProjectRule(w http.ResponseWriter, r *http.Request) {
 	id := assistantwire.ProjectRuleID(r.PathValue("id"))
-	s.editProjectRules(w, r, func(set assistantwire.ProjectRuleset) ([]assistantwire.ProjectRule, error) {
+	c.editProjectRules(w, r, func(set assistantwire.ProjectRuleset) ([]assistantwire.ProjectRule, error) {
 		index := slices.IndexFunc(set.Rules, func(rule assistantwire.ProjectRule) bool { return rule.ID == id })
 		if index < 0 {
 			return nil, db.ErrProjectNotFound
@@ -143,7 +147,7 @@ type projectRuleSpecError struct{ error }
 
 var errProjectRuleOrder = errors.New("project.invalid_rule_order")
 
-func (s *Service) orderProjectRules(w http.ResponseWriter, r *http.Request) {
+func (c *Component) orderProjectRules(w http.ResponseWriter, r *http.Request) {
 	var order assistantwire.ProjectRuleOrder
 	if err := decodeOptionalBody(w, r, &order, 1<<20); err != nil {
 		writeProjectBodyError(w, err)
@@ -154,7 +158,7 @@ func (s *Service) orderProjectRules(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	s.editProjectRules(w, r, func(set assistantwire.ProjectRuleset) ([]assistantwire.ProjectRule, error) {
+	c.editProjectRules(w, r, func(set assistantwire.ProjectRuleset) ([]assistantwire.ProjectRule, error) {
 		if order.Revision != set.Revision {
 			return nil, db.ErrProjectConflict
 		}
@@ -184,11 +188,11 @@ func (s *Service) orderProjectRules(w http.ResponseWriter, r *http.Request) {
 	}, false)
 }
 
-func (s *Service) editProjectRules(w http.ResponseWriter, r *http.Request,
+func (c *Component) editProjectRules(w http.ResponseWriter, r *http.Request,
 	edit func(assistantwire.ProjectRuleset) ([]assistantwire.ProjectRule, error), create bool,
 ) {
 	var previousRevision int64
-	saved, err := s.projectStore().ChangeProjectRules(r.Context(), func(set assistantwire.ProjectRuleset) ([]assistantwire.ProjectRule, error) {
+	saved, err := c.projectStore().ChangeProjectRules(r.Context(), func(set assistantwire.ProjectRuleset) ([]assistantwire.ProjectRule, error) {
 		previousRevision = set.Revision
 		return edit(set)
 	})
@@ -198,11 +202,11 @@ func (s *Service) editProjectRules(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	if err != nil {
-		s.writeProjectStoreError(w, err)
+		c.writeProjectStoreError(w, err)
 		return
 	}
 	if saved.Revision != previousRevision {
-		s.queueProjectSort(nil, false, true)
+		c.queueProjectSort(nil, false, true)
 	}
 	if create {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -211,14 +215,14 @@ func (s *Service) editProjectRules(w http.ResponseWriter, r *http.Request,
 	apierr.WriteJSON(w, saved)
 }
 
-func (s *Service) testProjectRule(w http.ResponseWriter, r *http.Request) {
+func (c *Component) testProjectRule(w http.ResponseWriter, r *http.Request) {
 	var input assistantwire.ProjectRuleTestInput
 	if err := decodeOptionalBody(w, r, &input, 64<<10); err != nil {
 		writeProjectBodyError(w, err)
 		return
 	}
 	ctx := r.Context()
-	store := s.projectStore()
+	store := c.projectStore()
 	var subject db.ProjectSubject
 	var attrs assistantwire.ProjectRuleAttributes
 	var own assistantwire.ProjectAssignment
@@ -231,34 +235,34 @@ func (s *Service) testProjectRule(w http.ResponseWriter, r *http.Request) {
 		attrs = *input.Attributes
 	} else {
 		var err error
-		subject, err = s.projectSubject(input.SubjectKind, string(input.SubjectID))
+		subject, err = c.projectSubject(input.SubjectKind, string(input.SubjectID))
 		if err != nil {
 			writeProjectInputError(w, "project.invalid_subject")
 			return
 		}
-		record, err := s.projectAttributes(ctx, store, subject)
+		record, err := c.projectAttributes(ctx, store, subject)
 		if err != nil {
-			s.writeProjectStoreError(w, err)
+			c.writeProjectStoreError(w, err)
 			return
 		}
 		own, err = projectAssignmentOrEmpty(ctx, store, subject)
 		if err != nil {
-			s.writeProjectStoreError(w, err)
+			c.writeProjectStoreError(w, err)
 			return
 		}
 		hasAttributes = record != nil && record.canEvaluate(own)
 		if hasAttributes {
 			attrs = record.evaluableAttributes()
 		} else if own.SubjectID == "" {
-			s.writeProjectStoreError(w, db.ErrProjectNotFound)
+			c.writeProjectStoreError(w, db.ErrProjectNotFound)
 			return
 		}
 	}
 	result := assistantwire.ProjectRuleTestResult{Evaluated: []assistantwire.ProjectRuleEvaluation{}}
 	if hasAttributes {
-		pass, err := s.projectRulePass(ctx, store)
+		pass, err := c.projectRulePass(ctx, store)
 		if err != nil {
-			s.writeProjectStoreError(w, err)
+			c.writeProjectStoreError(w, err)
 			return
 		}
 		result, err = pass.evaluate(ctx, attrs, own.Locked)
@@ -266,7 +270,7 @@ func (s *Service) testProjectRule(w http.ResponseWriter, r *http.Request) {
 			if input.Attributes != nil {
 				writeProjectInputError(w, err.Error())
 			} else {
-				s.writeProjectStoreError(w, err)
+				c.writeProjectStoreError(w, err)
 			}
 			return
 		}
@@ -276,9 +280,9 @@ func (s *Service) testProjectRule(w http.ResponseWriter, r *http.Request) {
 		own = projectadapt.ProposeRuleFiling(result)
 	}
 	if input.Attributes == nil {
-		effective, err := s.effectiveProject(ctx, store, subject, own)
+		effective, err := c.effectiveProject(ctx, store, subject, own)
 		if err != nil {
-			s.writeProjectStoreError(w, err)
+			c.writeProjectStoreError(w, err)
 			return
 		}
 		result.EffectiveProject = effective
@@ -294,24 +298,24 @@ func (s *Service) testProjectRule(w http.ResponseWriter, r *http.Request) {
 	apierr.WriteJSON(w, result)
 }
 
-func (s *Service) projectRuleConflicts(w http.ResponseWriter, r *http.Request) {
-	pass, err := s.projectRulePass(r.Context(), s.projectStore())
+func (c *Component) projectRuleConflicts(w http.ResponseWriter, r *http.Request) {
+	pass, err := c.projectRulePass(r.Context(), c.projectStore())
 	if err != nil {
-		s.writeProjectStoreError(w, err)
+		c.writeProjectStoreError(w, err)
 		return
 	}
 	for _, rule := range pass.set.Rules {
 		for _, folder := range rule.Conditions.Folders {
 			machine := string(folder.MachineID)
 			if _, found := pass.homes[machine]; machine != "*" && !found {
-				home, real := s.resolveMachineHomes(r.Context(), machine, "", "")
+				home, real := c.resolveMachineHomes(r.Context(), machine, "", "")
 				pass.homes[machine] = [2]string{home, real}
 			}
 		}
 	}
 	warnings, err := projectadapt.ProjectRuleWarnings(normalizeProjectWarningFolders(pass.set.Rules, pass.homes), pass.projects)
 	if err != nil {
-		s.writeProjectStoreError(w, err)
+		c.writeProjectStoreError(w, err)
 		return
 	}
 	for i := range warnings {

@@ -114,6 +114,7 @@ go server/internal/assistant/kernel/seam core
 go server/internal/assistant/mcpdedup core
 go server/internal/assistant/platform core
 go server/internal/assistant/platform/platformtest core
+go server/internal/assistant/projects core
 go server/internal/assistant/repository core
 go server/internal/assistant/repositorystore core
 go server/internal/assistant/routinesignal core
