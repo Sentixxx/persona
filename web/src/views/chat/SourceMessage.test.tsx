@@ -18,8 +18,9 @@ const render = (input: Item[]) => {
 const input = (seq: number, text: string, kind = "conversation"): Item => ({ id: `${seq}#0`, seq, role: "user", kind: "text", text, source: { kind, title: "Build review", conversation_id: "test-source" } });
 
 describe("source messages in the actual transcript renderer", () => {
-  it.each(["conversation", "patrol", "followup", "supervision", "future-kind"])("renders %s at the source, not the user", (kind) => {
+  it.each(["conversation", "patrol", "followup", "supervision", "future-kind"])("renders %s at the source, not the user", async (kind) => {
     const host = render([input(1, "Checks passed", kind)]);
+    await vi.waitFor(() => expect(host.querySelector("[data-message-source]")).not.toBeNull());
     expect(host.querySelector("[data-user-bubble]")).toBeNull();
     expect(host.querySelector("[data-message-source]")?.getAttribute("data-message-source")).toBe(kind);
     if (kind === "conversation") {

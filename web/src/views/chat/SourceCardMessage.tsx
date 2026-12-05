@@ -1,16 +1,19 @@
 import type { ReactNode } from "react";
+import "./source-card.css";
 import { t } from "../../i18n";
 import { cardState, requestRoute } from "../../lib/card-focus";
 import { conversationPage, conversationRoute } from "../../lib/conversation-page";
 import { href, onLinkClick, type Route } from "../../lib/router";
-import type {
-  A2ACardData,
-  ConversationCardData,
-  NoticeCardData,
-  RoutedCardData,
-  SourceCardData,
-  SupervisionCardData,
-  SupervisionEntryData,
+import {
+  parseSourceCard,
+  parseSupervisionMessage,
+  type A2ACardData,
+  type ConversationCardData,
+  type NoticeCardData,
+  type RoutedCardData,
+  type SourceCardData,
+  type SupervisionCardData,
+  type SupervisionEntryData,
 } from "../../lib/source-card";
 import { useStore } from "../../lib/store";
 import type { Todo } from "../../lib/todos";
@@ -40,45 +43,45 @@ const ROUTED_KIND_KEY: Record<string, string> = {
 };
 
 const SIGNAL_KEY: Record<string, string> = {
-  review: "chat-messages.source_signal_review",
-  review_nudge: "chat-messages.source_signal_review",
-  needs_you: "chat-messages.source_signal_needs_you",
-  ask: "chat-messages.source_signal_needs_you",
-  stuck: "chat-messages.source_signal_stuck",
-  stuck_escalated: "chat-messages.source_signal_stuck",
-  leader_stuck: "chat-messages.source_signal_stuck",
-  pr_conflict: "chat-messages.source_signal_pr_conflict",
-  idle: "chat-messages.source_signal_idle",
-  unjudged: "chat-messages.source_signal_review",
-  stalled: "chat-messages.source_signal_stalled",
-  no_progress: "chat-messages.source_signal_stalled",
-  timed_out: "chat-messages.source_signal_stalled",
-  interrupted: "chat-messages.source_signal_interrupted",
-  failed: "chat-messages.source_signal_failed",
-  orphaned: "chat-messages.source_signal_failed",
-  report: "chat-messages.source_signal_report",
-  todo_ready: "chat-messages.source_signal_ready",
-  inbox: "chat-messages.source_signal_inbox",
+  review: "chat-messages.sourcecard_signal_review",
+  review_nudge: "chat-messages.sourcecard_signal_review",
+  needs_you: "chat-messages.sourcecard_signal_needs_you",
+  ask: "chat-messages.sourcecard_signal_needs_you",
+  stuck: "chat-messages.sourcecard_signal_stuck",
+  stuck_escalated: "chat-messages.sourcecard_signal_stuck",
+  leader_stuck: "chat-messages.sourcecard_signal_stuck",
+  pr_conflict: "chat-messages.sourcecard_signal_pr_conflict",
+  idle: "chat-messages.sourcecard_signal_idle",
+  unjudged: "chat-messages.sourcecard_signal_review",
+  stalled: "chat-messages.sourcecard_signal_stalled",
+  no_progress: "chat-messages.sourcecard_signal_stalled",
+  timed_out: "chat-messages.sourcecard_signal_stalled",
+  interrupted: "chat-messages.sourcecard_signal_interrupted",
+  failed: "chat-messages.sourcecard_signal_failed",
+  orphaned: "chat-messages.sourcecard_signal_failed",
+  report: "chat-messages.sourcecard_signal_report",
+  todo_ready: "chat-messages.sourcecard_signal_ready",
+  inbox: "chat-messages.sourcecard_signal_inbox",
 };
 
 const NOTICE_BADGE_KEY: Record<NoticeCardData["variant"], string> = {
-  spawn_notice: "chat-messages.source_notice_spawn",
-  task_ended: "chat-messages.source_notice_task_ended",
-  relay_refused: "chat-messages.source_notice_relay_refused",
-  pr_followup: "chat-messages.source_notice_pr_followup",
-  chat_reply: "chat-messages.source_notice_chat_reply",
+  spawn_notice: "chat-messages.sourcecard_notice_spawn",
+  task_ended: "chat-messages.sourcecard_notice_task_ended",
+  relay_refused: "chat-messages.sourcecard_notice_relay_refused",
+  pr_followup: "chat-messages.sourcecard_notice_pr_followup",
+  chat_reply: "chat-messages.sourcecard_notice_chat_reply",
 };
 
 type Tone = "ok" | "warn" | "danger" | "neutral";
 
 const A2A_STATE_KEY: Record<string, string> = {
-  submitted: "chat-messages.source_a2a_state_submitted",
-  working: "chat-messages.source_a2a_state_working",
-  input_required: "chat-messages.source_a2a_state_input_required",
-  completed: "chat-messages.source_a2a_state_completed",
-  failed: "chat-messages.source_a2a_state_failed",
-  canceled: "chat-messages.source_a2a_state_canceled",
-  rejected: "chat-messages.source_a2a_state_rejected",
+  submitted: "chat-messages.sourcecard_a2a_state_submitted",
+  working: "chat-messages.sourcecard_a2a_state_working",
+  input_required: "chat-messages.sourcecard_a2a_state_input_required",
+  completed: "chat-messages.sourcecard_a2a_state_completed",
+  failed: "chat-messages.sourcecard_a2a_state_failed",
+  canceled: "chat-messages.sourcecard_a2a_state_canceled",
+  rejected: "chat-messages.sourcecard_a2a_state_rejected",
 };
 
 function findLinkedTodo(todos: readonly Todo[], query: { todoId?: string; machine?: string; sessionId?: string }): Todo | undefined {
@@ -330,7 +333,7 @@ function A2ACardView({ card, msg, mid }: { card: A2ACardData; msg: UserMessage; 
       body={card.body || undefined}
       route={route}
       icon="agent"
-      kicker={t("chat-messages.source_a2a")}
+      kicker={t("chat-messages.sourcecard_a2a")}
       title={title}
       notes={notes}
       status={A2A_STATE_KEY[card.state] ? t(A2A_STATE_KEY[card.state]) : card.state}
@@ -417,7 +420,7 @@ function SupervisionEntryRow({
   }
 
   const machineName = entry.machine ? (machines.find((m) => m.id === entry.machine)?.name?.trim() || entry.machine) : undefined;
-  const signalLabel = t(SIGNAL_KEY[entry.signal] ?? "chat-messages.source_signal_default");
+  const signalLabel = t(SIGNAL_KEY[entry.signal] ?? "chat-messages.sourcecard_signal_default");
 
   return (
     <div className="source-cream-row">
@@ -442,7 +445,7 @@ function SupervisionCardView({ card, msg, mid }: { card: SupervisionCardData; ms
         <Icon name="todo" size={13} stroke={2} className="shrink-0" />
         <span className="truncate">{t("chat-messages.source_supervision")}</span>
         <span className="flex-1" />
-        <span className="source-cream-count">{t("chat-messages.source_supervision_count", { count: card.entries.length })}</span>
+        <span className="source-cream-count">{t("chat-messages.sourcecard_supervision_count", { count: card.entries.length })}</span>
       </span>
       {card.entries.map((entry, idx) => (
         <SupervisionEntryRow key={`${entry.todoId ?? entry.title}-${idx}`} entry={entry} index={idx} msg={msg} mid={mid} />
@@ -479,17 +482,32 @@ function ConversationCardView({ card, msg, mid }: { card: ConversationCardData; 
   );
 }
 
+export default SourceCardMessage;
 export function SourceCardMessage({
   msg,
-  card,
+  card: preParsed,
+  text,
+  rawSupervision,
   mid,
   extras,
+  fallback = null,
 }: {
   msg: UserMessage;
-  card: SourceCardData;
+  card?: SourceCardData | null;
+  text?: string;
+  rawSupervision?: string | null;
   mid: string;
   extras?: ReactNode;
+  fallback?: ReactNode;
 }) {
+  const card = preParsed !== undefined
+    ? preParsed
+    : rawSupervision
+      ? parseSupervisionMessage(rawSupervision)
+      : text !== undefined
+        ? parseSourceCard(text, msg.source)
+        : null;
+  if (!card) return <>{fallback}</>;
   return (
     <div
       className="flex min-w-0 w-full flex-col items-start gap-1.5"

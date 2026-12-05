@@ -1,0 +1,197 @@
+/* Incoming source cards (assistant, supervisor, Agents): an envelope and its letter, in plain card stock.
+   Near-white cream paper with ~1% accent tint, one 1px ink edge slightly heavier along the bottom, pure white inner
+   letter sheet, serif display titles, grouped vertical rhythm, and one 23px left text edge throughout. */
+.source-cream-card {
+  --sc-stock: #faf7f2;
+  --sc-paper: color-mix(in srgb, color-mix(in srgb, var(--surface) 64%, var(--sc-stock)) 99%, var(--accent));
+  --sc-letter: var(--surface);
+  --sc-edge: color-mix(in srgb, var(--ink) 8.5%, var(--sc-paper));
+  --sc-edge-low: color-mix(in srgb, var(--ink) 14.5%, var(--sc-paper));
+  --sc-hair: color-mix(in srgb, var(--ink) 6.5%, var(--sc-paper));
+  --sc-press: color-mix(in srgb, var(--ink) 2.5%, var(--sc-paper));
+  --sc-tick: color-mix(in srgb, var(--ink) 16%, var(--sc-paper));
+  --sc-ink: color-mix(in srgb, var(--ink) 95%, var(--accent));
+  --sc-ink-2: color-mix(in srgb, var(--ink-2) 94%, var(--accent));
+  --sc-ink-3: color-mix(in srgb, var(--ink-3) 94%, var(--accent));
+  --sc-mark: color-mix(in srgb, var(--accent-ink) 88%, var(--ink));
+  --sc-serif: "New York", "Songti SC", "Noto Serif SC", "Noto Serif CJK SC", "Source Han Serif SC", "STSong", Georgia, ui-serif, serif;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: min(100%, 560px);
+  min-width: 0;
+  padding: 6px;
+  border: 1px solid var(--sc-edge);
+  border-bottom-color: var(--sc-edge-low);
+  border-radius: 16px;
+  background: var(--sc-paper);
+  color: var(--sc-ink);
+  text-align: left;
+  text-decoration: none;
+  text-autospace: normal;
+  transition: border-color 160ms, background-color 160ms;
+}
+.dark .source-cream-card {
+  --sc-stock: #26221e;
+  --sc-paper: color-mix(in srgb, color-mix(in srgb, var(--surface) 58%, var(--sc-stock)) 97.5%, var(--accent));
+  --sc-letter: color-mix(in srgb, var(--page) 58%, var(--sc-paper));
+  --sc-edge: color-mix(in srgb, var(--ink) 11%, var(--sc-paper));
+  --sc-edge-low: color-mix(in srgb, #000 35%, var(--sc-edge));
+  --sc-hair: color-mix(in srgb, var(--ink) 8%, var(--sc-paper));
+  --sc-tick: color-mix(in srgb, var(--ink) 22%, var(--sc-paper));
+  --sc-press: color-mix(in srgb, var(--ink) 4%, var(--sc-paper));
+  --sc-ink: color-mix(in srgb, var(--ink) 95%, var(--accent));
+  --sc-ink-2: color-mix(in srgb, var(--ink-2) 94%, var(--accent));
+  --sc-ink-3: color-mix(in srgb, var(--ink-3) 94%, var(--accent));
+  --sc-mark: var(--accent-ink);
+}
+/* Without a body the envelope is the link, as wide as its words. */
+.source-cream-compact { width: auto; padding: 15px 21px 16px 20px; }
+a.source-cream-card:hover { border-color: color-mix(in srgb, var(--accent) 38%, var(--sc-edge)); background: var(--sc-press); }
+a.source-cream-card:focus-visible, .source-cream-head:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.source-cream-head {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 12px 17px 14px;
+  border-radius: 11px;
+  color: var(--sc-ink);
+  text-decoration: none;
+  transition: background-color 160ms;
+}
+a.source-cream-head:hover { background: var(--sc-press); }
+.source-cream-from {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-family: var(--sc-serif);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 18px;
+  color: var(--sc-mark);
+}
+.source-cream-status {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 5px;
+  margin-left: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 18px;
+  color: var(--sc-ink-3);
+}
+.source-cream-dot { width: 6px; height: 6px; border-radius: 999px; background: currentColor; }
+.source-cream-status[data-tone="ok"] { color: var(--green); }
+.source-cream-status[data-tone="warn"] { color: var(--orange); }
+.source-cream-status[data-tone="danger"] { color: var(--red); }
+.source-cream-arrow { flex-shrink: 0; margin-left: 14px; color: var(--sc-ink-3); opacity: 0.72; transition: color 160ms, opacity 160ms; }
+.group:hover .source-cream-arrow { color: var(--sc-mark); opacity: 1; }
+.source-cream-title {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  margin-top: 9px;
+  font-family: var(--sc-serif);
+  font-size: 15.5px;
+  font-weight: 600;
+  line-height: 23px;
+  letter-spacing: -0.006em;
+  text-wrap: pretty;
+  color: var(--sc-ink);
+}
+.source-cream-line {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  margin-top: 5px;
+  font-size: 13.5px;
+  line-height: 22px;
+  text-wrap: pretty;
+  color: var(--sc-ink-2);
+}
+.source-cream-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 0;
+  min-width: 0;
+  margin-top: 10px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--sc-ink-3);
+}
+.source-cream-meta > * + *::before {
+  content: "";
+  display: inline-block;
+  width: 1px;
+  height: 10px;
+  margin: 0 8px;
+  vertical-align: -1px;
+  background: var(--sc-tick);
+}
+.source-cream-task, .source-cream-note { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.source-cream-task { display: inline-flex; align-items: center; gap: 4px; font-weight: 550; color: var(--sc-ink-2); }
+.source-cream-task > svg { color: var(--sc-mark); }
+.source-cream-letter {
+  padding: 15px 16px 16px;
+  border: 1px solid var(--sc-hair);
+  border-radius: 11px;
+  background: var(--sc-letter);
+  font-size: 13.5px;
+  line-height: 1.75;
+  text-wrap: pretty;
+  color: var(--sc-ink-2);
+}
+.source-cream-letter .chat-source-body { font-size: inherit; line-height: inherit; }
+.source-cream-letter .prose-j p,
+.source-cream-letter .prose-j ul,
+.source-cream-letter .prose-j ol { margin-block: 0.7em; }
+.source-cream-letter .prose-j li + li { margin-top: 0.3em; }
+.source-cream-letter .prose-j strong { color: var(--sc-ink); font-weight: 620; }
+.source-cream-letter .prose-j :not(pre) > code {
+  padding: 0.05em 0.35em;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--sc-ink) 5%, transparent);
+  color: var(--sc-ink);
+}
+.source-cream-letter .prose-j li::marker { color: color-mix(in srgb, var(--sc-ink-3) 70%, transparent); }
+.source-cream-folded {
+  max-height: 6lh;
+  overflow: hidden;
+  mask-image: linear-gradient(to bottom, #000 58%, transparent);
+}
+.source-cream-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 18px;
+  color: var(--sc-mark);
+}
+.source-cream-toggle:hover { color: var(--sc-ink); }
+.source-cream-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.source-cream-list-head { padding: 12px 17px 10px; }
+.source-cream-count { font-weight: 500; font-variant-numeric: tabular-nums; color: var(--sc-ink-3); }
+.source-cream-row { position: relative; display: flex; flex-direction: column; gap: 4px; padding-bottom: 6px; }
+.source-cream-row + .source-cream-row { padding-top: 6px; }
+.source-cream-row + .source-cream-row::before {
+  content: "";
+  display: block;
+  height: 1px;
+  margin: 0 17px 4px;
+  background: var(--sc-hair);
+}
+.source-cream-row .source-cream-head { padding: 10px 17px 11px; }
+.source-cream-row .source-cream-title { margin-top: 0; font-size: 14.5px; line-height: 21px; }
+.source-cream-row .source-cream-meta { margin-top: 6px; }
+.source-cream-row .source-cream-letter { margin: 2px 0 4px; }
