@@ -536,6 +536,8 @@ func (n *Node) runtimeNewWorktree(ctx context.Context, h *runtimeConn, src runti
 		return runtimeWorkspace{}, composerError(ctx, "runtime_unconfirmed", i18n.Args{"engine": h.label()})
 	}
 	h.keepWorkspace(made[0])
+	// The runtime made it on this computer: it gets the local files a node-made one does (worktree_include.go).
+	n.worktreeLocalFiles(ctx, src.repo.root, n.catalogDir(made[0].Cwd))
 	return made[0], nil
 }
 

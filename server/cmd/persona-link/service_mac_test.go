@@ -289,3 +289,33 @@ func TestInstallSkipsLegacyPlistAndUsesThinSymlinksWhenSMAppServiceActive(t *tes
 		t.Fatalf("expected SMAppService node uninstall hint, got %q", f.out.String())
 	}
 }
+
+func TestInstallOnMacAcceptsStatusWrittenDuringBootstrapAndPrintsSMAppServiceInvite(t *testing.T) {
+	t.Run("status_written_before_bootstrap_returns", func(t *testing.T) {
+		f := newFakeEnv(t)
+		f.goos = "darwin"
+		f.pairHere(t)
+		f.onCommand = func(call string) (string, error) {
+			if strings.HasPrefix(call, "launchctl bootstrap") {
+				f.saveStatus(t, link.Status{State: "connected", Kind: "lan", Address: "https://192.0.2.10:18662", Node: "online", HubName: "Studio"}, 42)
+				f.sleep(100 * time.Millisecond)
+			}
+			return "", nil
+		}
+		if err := install(f.env, []string{"--no-node"}); err != nil {
+			t.Fatalf("installMac missed status written before launchctl bootstrap returned: %v\n%s", err, f.out)
+		}
+	})
+
+	t.Run("smappservice_prints_passive_invite", func(t *testing.T) {
+		f := newFakeEnv(t)
+		f.goos = "darwin"
+		f.smAppService = func(label string) bool { return label == smAppServiceLinkLabel }
+		if err := install(f.env, []string{"--no-node", "--listen", "--addr", "workstation.example.com"}); err != nil {
+			t.Fatalf("install --listen under SMAppService: %v\n%s", err, f.out)
+		}
+		if !strings.Contains(f.out.String(), "persona://connector?addr=workstation.example.com%3A18663&fp=") {
+			t.Fatalf("expected passive pairing invite in output, got:\n%s", f.out)
+		}
+	})
+}
