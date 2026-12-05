@@ -358,7 +358,7 @@ func reparentGraphSubtree(ctx context.Context, g nodegraph.Port, key, parentKey,
 		return proto.SessionTreeNode{}, err
 	}
 	if parentKey.SessionID != "" {
-		if _, err := g.PutConnection(ctx, nodegraphwire.Connection{
+		if _, err := g.PutConnection(nodegraph.WithAttenuatedReparent(ctx), nodegraphwire.Connection{
 			Src:    nodegraphwire.SessionNodeID(key.MachineID, key.SessionID),
 			Dst:    nodegraphwire.SessionNodeID(parentKey.MachineID, parentKey.SessionID),
 			Kind:   nodegraphwire.ConnParent,

@@ -49,6 +49,19 @@ type dynamicBacking interface {
 	Active() bool
 }
 
+type attenuatedReparentKey struct{}
+
+// WithAttenuatedReparent marks ctx as an already-attenuated subtree reparent so ConnParent
+// validation runs against the post-reparent policy rather than the pre-reparent snapshot.
+func WithAttenuatedReparent(ctx context.Context) context.Context {
+	return context.WithValue(ctx, attenuatedReparentKey{}, true)
+}
+
+// IsAttenuatedReparent reports whether ctx was tagged by WithAttenuatedReparent.
+func IsAttenuatedReparent(ctx context.Context) bool {
+	return ctx != nil && ctx.Value(attenuatedReparentKey{}) != nil
+}
+
 func (s *StoreAdapter) useBacking() bool {
 	if s.backing == nil {
 		return false

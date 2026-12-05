@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"runtime/debug"
 
+	"github.com/nwverse/persona/server/internal/assistant/hierarchy"
 	"github.com/nwverse/persona/server/internal/assistant/kernel/seam"
-	"github.com/nwverse/persona/server/internal/assistant/sessiontreecomp"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/domainkit/defect"
 	"github.com/nwverse/persona/server/internal/nodegraph"
@@ -56,7 +56,7 @@ func (d seamDefects) Report(r *http.Request, err defect.Defect) {
 func (s *Service) newNodeGraph() *nodegraph.StoreAdapter {
 	return nodegraph.NewStoreAdapter(nodegraph.NewDBBacking(
 		func() nodegraph.TreeBacking {
-			st, _ := s.store().(sessiontreecomp.Store)
+			st, _ := s.store().(hierarchy.Store)
 			return st
 		},
 		func() nodegraph.ProjectBacking {
@@ -72,11 +72,11 @@ func (s *Service) newNodeGraph() *nodegraph.StoreAdapter {
 
 // nodeGraph returns the Service's shared L0 graph port.
 func (s *Service) nodeGraph() nodegraph.Port {
-	if c := s.sessionTreeComp.Load(); c != nil {
-		return c.Graph()
+	if tb := s.treeComps.Load(); tb != nil {
+		return tb.hierarchy.Graph()
 	}
 	if c := s.projectsComp.Load(); c != nil {
 		return c.Graph()
 	}
-	return s.sessionTree().Graph()
+	return s.hierarchy().Graph()
 }

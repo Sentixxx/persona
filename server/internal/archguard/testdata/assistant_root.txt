@@ -3,8 +3,8 @@
 # only is the test's assistantRootKeys. python3 scripts/ci/lower_baselines.py --only assistant-root lowers the numbers;
 # python3 scripts/test/assistant_root_pending.py fold --write moves a landed allowance into them. Nothing raises them.
 src_files        967
-test_files       1771
+test_files       1770
 service_fields   278     # the fields declared in type Service
 service_methods  6620    # every build variant's methods with receiver Service or *Service; printed only
-src_lines        362107  # hard limit, locked after Part 2 Slices 1-3 extraction
-test_lines       578587  # hard limit, locked after Part 2 Slices 1-3 extraction
+src_lines        362085  # hard limit, locked after Part 2 Slices 1-3 extraction
+test_lines       577065  # hard limit, locked after Part 2 Slices 1-3 extraction

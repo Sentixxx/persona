@@ -1,15 +1,20 @@
 package assistant
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/sessiontreecomp"
+	"github.com/nwverse/persona/server/internal/assistant/references"
 	"github.com/nwverse/persona/server/internal/prompts"
+	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
 func encodeDigestSignals(list []superviseSignal) string {
@@ -312,7 +317,7 @@ func (s *Service) recheckQueuedDigestAtDetailed(ctx context.Context, to string, 
 		target := s.queuedDigestTarget(ctx, here, to, msg, g)
 		recipient := s.referenceKey(digestRecipientMachine(here.MachineID, target, []superviseSignal{g}), target)
 		if err := s.checkSupervisionSignalReference(ctx, recipient, g); err != nil {
-			if _, denied := errors.AsType[sessiontreecomp.ReferenceDenial](err); denied {
+			if _, denied := errors.AsType[references.ReferenceDenial](err); denied {
 				continue
 			}
 			return msg, false, true, false
@@ -386,7 +391,7 @@ func (s *Service) recheckQueuedDigestAtDetailed(ctx context.Context, to string, 
 					target = s.queuedDigestTarget(ctx, here, to, msg, g)
 					recipient = s.referenceKey(digestRecipientMachine(here.MachineID, target, []superviseSignal{g}), target)
 					if err := s.checkSupervisionSignalReference(ctx, recipient, g); err != nil {
-						if _, denied := errors.AsType[sessiontreecomp.ReferenceDenial](err); denied {
+						if _, denied := errors.AsType[references.ReferenceDenial](err); denied {
 							continue
 						}
 						return msg, false, true, false
@@ -527,4 +532,79 @@ func (s *Service) queuedDigestSignals(to string) []superviseSignal {
 		return legacy
 	}
 	return nil
+}
+
+func (s *Service) emitTreeSuperviseSignal(ctx context.Context, child proto.SessionTreeNode, parent sessiontree.NodeKey, ev proto.SessionTreeEvent, reportKind, detail string) {
+	g := superviseSignal{
+		Todo:     child.TodoID,
+		Kind:     sigReport,
+		Key:      "session_tree_failure:" + ev.EventKey,
+		Machine:  child.MachineID,
+		Session:  cmp.Or(child.ResumeHandle, child.SessionID),
+		Report:   reportKind,
+		Detail:   clip(oneLine(detail), 300),
+		Evidence: ev.Evidence,
+	}
+	if ev.Kind == proto.SessionTreeEventReport {
+		g.Key = "session_tree_report:" + ev.EventKey
+		g.Session = child.SessionID
+		g.ReferenceRecipient = sessiontree.NodeKey{MachineID: child.ParentMachineID, SessionID: child.ParentSessionID}
+		g.To = parent.SessionID
+		if p, ok := s.decoratedSession(parent.MachineID, parent.SessionID); ok && p.Assistant {
+			s.signal(g)
+		} else if t, ok := s.todoNow(child.TodoID); ok {
+			lead, _, reachable := s.leaderSupervisor(t)
+			if reachable && s.referenceKey(lead.MachineID, lead.SessionID) == parent {
+				g.To = leaderRef(parent.MachineID, parent.SessionID)
+				s.signal(g)
+			}
+		}
+		return
+	}
+	s.signal(g)
+}
+
+func (s *Service) wakeFailureTargets(ctx context.Context, child proto.SessionTreeNode, detail string) {
+	var targets []string
+	addTarget := func(id string) {
+		id = strings.TrimSpace(id)
+		if id != "" && !slices.Contains(targets, id) {
+			targets = append(targets, id)
+		}
+	}
+	target, err := s.resolveTargetSession(ctx, deliverySubject{Kind: deliveryReport,
+		Source: SessionRef{MachineID: child.MachineID, SessionID: cmp.Or(child.ResumeHandle, child.SessionID)}, Tree: &child}, true)
+	if err != nil {
+		s.logf("session tree failure route %s: %v", child.EntityRef(), err)
+	} else {
+		addTarget(target.SessionID)
+		for _, extra := range target.ReportTo {
+			addTarget(extra)
+		}
+	}
+	if len(targets) == 0 {
+		return
+	}
+	title := cmp.Or(strings.TrimSpace(child.Title), child.SessionID)
+	text := fmt.Sprintf("Session tree worker failed (%s, machine=%s session_id=%s): %s",
+		title, child.MachineID, cmp.Or(child.ResumeHandle, child.SessionID), detail)
+	queuedAny := false
+	for _, to := range targets {
+		if n, qerr := s.queueRelayDurable(to, relayMsg{
+			From:      superviseTool,
+			FromTitle: title,
+			Tool:      superviseTool,
+			Text:      text,
+			At:        time.Now().UTC(),
+			Urgent:    true,
+		}); qerr == nil && n > 0 {
+			queuedAny = true
+			if home := s.conversationMachine(ctx, to, ""); home != "" {
+				s.drainAfter(home, to, 0)
+			}
+		}
+	}
+	if queuedAny {
+		s.publish(ctx)
+	}
 }

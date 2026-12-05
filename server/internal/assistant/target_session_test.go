@@ -27,7 +27,7 @@ func TestResolveTargetSessionForEveryDelivery(t *testing.T) {
 	store := s.projectStore()
 	setGeneral := func(id string) {
 		t.Helper()
-		if err := store.SaveProjectRouting(ctx, projects.TestHookTreeRoutingSettingsKey, id, projects.SessionRoutingConfig{}, false, false,
+		if err := store.SaveProjectRouting(ctx, "assistant.session_routing.v2", id, projects.SessionRoutingConfig{}, false, false,
 			func(_ []assistantwire.ProjectRecord, rules assistantwire.ProjectRuleset) ([]assistantwire.ProjectRecord, []assistantwire.ProjectRule, error) {
 				return nil, rules.Rules, nil
 			}); err != nil {
@@ -87,18 +87,17 @@ func TestResolveTargetSessionForEveryDelivery(t *testing.T) {
 // recipients of a replay or an owner-selected handoff already have an address.
 func TestDeliveryPathsUseTargetSessionResolver(t *testing.T) {
 	boundaries := map[string][]string{
-		"inbox_handoff.go":        {"sendHandoff"},
-		"ask_route.go":            {"askLadder"},
-		"internal_card.go":        {"internalReviewer"},
-		"card_nonowner_route.go":  {"nonOwnerCardTarget", "scheduleFailureTarget"},
+		"inbox_handoff.go":       {"sendHandoff"},
+		"ask_route.go":           {"askLadder"},
+		"internal_card.go":       {"internalReviewer"},
+		"card_nonowner_route.go": {"nonOwnerCardTarget", "scheduleFailureTarget"},
 		"projects_wire.go":       {"ResolveReportTarget"},
 		"agent_control.go":       {"reportToSupervisor"},
-		"session_tree_wire.go":   {"WakeFailureTargets"},
-		"supervise_digest.go":     {"routeTo"},
-		"supervise_leader.go":     {"digestTarget"},
-		"supervise_queue.go":      {"recheckDigestTarget"},
-		"agents_reply.go":         {"remindReply"},
-		"park_closeout.go":        {"automaticParkSummaryTo"},
+		"supervise_digest.go":    {"routeTo"},
+		"supervise_leader.go":    {"digestTarget"},
+		"supervise_queue.go":     {"recheckDigestTarget", "wakeFailureTargets"},
+		"agents_reply.go":        {"remindReply"},
+		"park_closeout.go":       {"automaticParkSummaryTo"},
 	}
 	for file, names := range boundaries {
 		src, err := parser.ParseFile(token.NewFileSet(), file, nil, 0)

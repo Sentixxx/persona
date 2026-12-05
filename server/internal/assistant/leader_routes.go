@@ -55,7 +55,7 @@ func (s *Service) updateUnsortedLeader(w http.ResponseWriter, r *http.Request, s
 	}
 	ctx := r.Context()
 	var manager *assistantwire.ProjectManager
-	err = s.sessionTree().WithLifecycle(func() error {
+	err = s.hierarchy().WithLifecycle(func() error {
 		var previous *assistantwire.LeaderSettings
 		manager, previous, err = s.unsortedLeader(ctx)
 		if err == nil && manager == nil {
@@ -109,7 +109,7 @@ func (s *Service) openUnsortedLeader(w http.ResponseWriter, r *http.Request) {
 
 func (s *Service) wakeUnsortedLeader(ctx context.Context) (*assistantwire.ProjectManager, error) {
 	var out *assistantwire.ProjectManager
-	err := s.sessionTree().WithLifecycle(func() error {
+	err := s.hierarchy().WithLifecycle(func() error {
 		var err error
 		out, err = s.wakeUnsortedLeaderLocked(ctx)
 		return err
@@ -160,4 +160,18 @@ func (s *Service) wakeUnsortedLeaderLocked(ctx context.Context) (*assistantwire.
 	}
 	manager.MachineID, manager.SessionID, manager.State = wireids.MachineID(sess.MachineID), wireids.SessionID(sess.SessionID), assistantwire.ProjectManagerRunning
 	return manager, nil
+}
+
+func (s *Service) directionMachines(ctx context.Context) map[string]string {
+	out := make(map[string]string)
+	s.directions.mu.Lock()
+	if s.directionsLocked(ctx) {
+		for id, direction := range s.directions.m {
+			if direction != nil {
+				out[id] = direction.MachineID
+			}
+		}
+	}
+	s.directions.mu.Unlock()
+	return out
 }

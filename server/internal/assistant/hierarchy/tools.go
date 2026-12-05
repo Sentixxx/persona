@@ -1,4 +1,4 @@
-package sessiontreecomp
+package hierarchy
 
 import (
 	"cmp"
@@ -10,15 +10,15 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/kernel/seam"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessiontree"
 	"github.com/nwverse/persona/server/internal/textfmt"
 )
 
-func (c *Component) registerSessionTreeTools(k seam.Kernel) {
+func (c *Component) registerTools(k seam.Kernel) {
 	k.Tool(seam.NewTool("tree_spawn", c.seamToolTreeSpawn))
 	k.Tool(seam.NewTool("tree_report", c.seamToolTreeReport))
-	k.Tool(seam.NewTool("tree_allow_siblings", c.seamToolTreeAllowSiblings))
 }
 
 func (c *Component) seamToolTreeSpawn(ctx context.Context, args json.RawMessage) (string, error) {
@@ -41,18 +41,6 @@ func (c *Component) seamToolTreeReport(ctx context.Context, args json.RawMessage
 	return c.toolTreeReport(ctx, machine, session, args, now)
 }
 
-func (c *Component) seamToolTreeAllowSiblings(ctx context.Context, args json.RawMessage) (string, error) {
-	if !c.host.IsAgentToolSurface(ctx) {
-		return "", errors.New("unknown tool tree_allow_siblings")
-	}
-	machine, session := c.host.ToolCaller(ctx)
-	return c.toolTreeAllowSiblings(ctx, machine, session, args)
-}
-
-// toolTreeSpawn is the agent-callable MCP tool `tree_spawn`.
-// It enforces all ValidateSpawn gates (depth, concurrency budget, monotonic policy, isolated worktree
-// for writers, no auto-commit) plus per-machine live child caps, launches the child agent through
-// the manager launch path, queues the brief, and returns the spawned node details.
 func (c *Component) toolTreeSpawn(ctx context.Context, machine, session string, args json.RawMessage) (string, error) {
 	machine = c.host.Canonical(strings.TrimSpace(machine))
 	session = strings.TrimSpace(session)
@@ -60,8 +48,8 @@ func (c *Component) toolTreeSpawn(ctx context.Context, machine, session string, 
 		return "", errors.New("tree_spawn requires an active agent session caller")
 	}
 	machine = c.host.Canonical(machine)
-	st := c.sessionTreeStore()
-	caller, err := c.findSessionTreeNode(ctx, machine, session)
+	st := c.Store()
+	caller, err := c.FindNode(ctx, machine, session)
 	if err != nil {
 		return "", err
 	}
@@ -101,8 +89,8 @@ func (c *Component) toolTreeSpawn(ctx context.Context, machine, session string, 
 		return "", errors.New("prompt is required")
 	}
 
-	live, ok := c.sessionTreeLiveSession(ctx, machine, handle)
-	if !ok || live.Status == proto.StatusOffline || stoppedAgent(live) {
+	live, ok := c.LiveSession(ctx, machine, handle)
+	if !ok || live.Status == proto.StatusOffline || sessiontree.StoppedAgent(live) {
 		return "", sessiontree.ErrParentNotFound
 	}
 	parentMachine, parentSession := machine, session
@@ -110,32 +98,23 @@ func (c *Component) toolTreeSpawn(ctx context.Context, machine, session string, 
 		parentMachine = c.host.Canonical(cmp.Or(strings.TrimSpace(a.ParentMachineID), machine))
 		parentSession = strings.TrimSpace(a.ParentSessionID)
 		if parentSession == "" {
-			return "", c.referenceError(ctx, sessiontree.ReferenceSpawnDescendant)
+			return "", c.host.ReferenceError(ctx, sessiontree.ReferenceSpawnDescendant)
 		}
 	}
-	rules, err := c.sessionReferenceRules(ctx, machine, session)
+	inTree, err := c.host.CheckSpawnParent(ctx, machine, session, parentMachine, parentSession)
 	if err != nil {
 		return "", err
 	}
-	if !rules.inTree && (parentMachine != machine || parentSession != session) {
-		return "", c.referenceError(ctx, sessiontree.ReferenceSpawnDescendant)
-	}
-	if err := c.referenceError(ctx, rules.Check(c.referenceKey(parentMachine, parentSession), sessiontree.ReferenceSpawn)); err != nil {
-		return "", err
-	}
-	parent, err := c.findSessionTreeNode(ctx, parentMachine, parentSession)
+	parent, err := c.FindNode(ctx, parentMachine, parentSession)
 	if err != nil {
 		return "", err
 	}
 	if parent == nil {
-		if rules.inTree {
-			return "", c.referenceError(ctx, sessiontree.ReferenceSpawnDescendant)
+		if inTree {
+			return "", c.host.ReferenceError(ctx, sessiontree.ReferenceSpawnDescendant)
 		}
-		// An absent caller can register its own live session without replacing owner policy.
 		rootPath := cmp.Or(strings.TrimSpace(live.WorkspaceCwd), strings.TrimSpace(live.Cwd))
 		pol := sessiontree.DefaultRootPolicy()
-		// The trust boundary is the operating-system user (docs/assistant/session-tree.md "Trust model"): a guardrail, not a
-		// proof. A session in plan mode cannot write, so the tree it starts cannot either; any other mode can.
 		pol.AllowWrite = live.PermissionMode != "plan"
 		pol.AllowOutbound = false
 		rootNode, rerr := st.SessionTreeUpsertRoot(ctx, proto.SessionTreeRootRequest{
@@ -175,7 +154,8 @@ func (c *Component) toolTreeSpawn(ctx context.Context, machine, session string, 
 	}
 
 	intent, _ := json.Marshal(a)
-	child, err := c.spawnSessionTreeChild(ctx, proto.SessionTreeSpawnRequest{
+	opID := assistantwire.SessionTreeOperationID(sessiontree.OperationID(machine, session, string(intent)))
+	child, err := c.spawnChild(ctx, proto.SessionTreeSpawnRequest{
 		ParentMachineID: parent.MachineID,
 		ParentSessionID: parent.SessionID,
 		MachineID:       strings.TrimSpace(a.MachineID),
@@ -194,7 +174,7 @@ func (c *Component) toolTreeSpawn(ctx context.Context, machine, session string, 
 			AllowWrite:        a.AllowWrite,
 			AllowOutbound:     a.AllowOutbound,
 		},
-	}, sessionTreeOperationID(machine, session, string(intent)))
+	}, opID)
 	if err != nil {
 		return "", err
 	}
@@ -216,15 +196,11 @@ func (c *Component) toolTreeSpawn(ctx context.Context, machine, session string, 
 	return string(raw), nil
 }
 
-// toolTreeReport is the agent-callable MCP tool `tree_report`.
-// A child reports progress, question, blocked, or done to its parent as a structured
-// SessionTreeEvent (never as a fake user message). For isolated_worktree children reporting done,
-// uncommitted git diff stats and the dirty flag are computed and attached without auto-committing.
 func (c *Component) toolTreeReport(ctx context.Context, machine, session string, args json.RawMessage, now time.Time) (string, error) {
 	machine = c.host.Canonical(strings.TrimSpace(machine))
 	session = strings.TrimSpace(session)
 	if machine == "" || session == "" {
-		return "", c.referenceError(ctx, sessiontree.ReferenceReportParent)
+		return "", c.host.ReferenceError(ctx, sessiontree.ReferenceReportParent)
 	}
 	machine = c.host.Canonical(machine)
 	var a struct {
@@ -248,19 +224,18 @@ func (c *Component) toolTreeReport(ctx context.Context, machine, session string,
 		return "", fmt.Errorf("too many reports: at most %d in %d minutes", limit, windowMinutes)
 	}
 
-	node, err := c.findSessionTreeNode(ctx, machine, session)
+	node, err := c.FindNode(ctx, machine, session)
 	if err != nil {
 		return "", err
 	}
 	if node == nil {
-		return "", c.referenceError(ctx, sessiontree.ReferenceReportParent)
+		return "", c.host.ReferenceError(ctx, sessiontree.ReferenceReportParent)
 	}
-	reporter := c.referenceKey(machine, session)
-	parent := c.referenceKey(node.ParentMachineID, node.ParentSessionID)
-	if err := c.checkTreeReportParent(ctx, reporter, parent); err != nil {
+	reporter := sessiontree.NodeKey{MachineID: c.host.ReferenceMachine(machine), SessionID: session}
+	parent := sessiontree.NodeKey{MachineID: c.host.ReferenceMachine(node.ParentMachineID), SessionID: strings.TrimSpace(node.ParentSessionID)}
+	if err := c.host.CheckTreeReportParent(ctx, reporter, parent); err != nil {
 		return "", err
 	}
-
 	if node.State.Terminal() {
 		return "", sessiontree.ErrInvalidState
 	}
@@ -283,7 +258,7 @@ func (c *Component) toolTreeReport(ctx context.Context, machine, session string,
 			break
 		}
 		if node.Workspace.Mode == proto.WorkspaceModeIsolatedWorktree && strings.TrimSpace(node.Workspace.Path) != "" {
-			if diff, derr := c.computeSessionTreeDiff(ctx, *node); derr == nil {
+			if diff, derr := c.host.ComputeWorktreeDiff(ctx, *node); derr == nil {
 				diffSummary = &diff
 				d := diff.Dirty
 				dirtyPtr = &d
@@ -303,34 +278,32 @@ func (c *Component) toolTreeReport(ctx context.Context, machine, session string,
 		}
 	}
 
-	ev := makeSessionTreeEvent(proto.SessionTreeEvent{
+	ev := MakeEvent(proto.SessionTreeEvent{
 		Kind: proto.SessionTreeEventReport, RootRef: node.RootEntityRef(), ParentRef: node.ParentEntityRef(), NodeRef: node.EntityRef(),
 		ReportKind: a.Kind, Text: text, Evidence: evidence, Diff: diffSummary, CreatedAt: now.UTC(),
 	})
-	c.rt.lifecycle.Lock()
-	// A retry may have settled while the report collected evidence. Completion
-	// applies to the current row as long as it is still the same active child.
+	c.lifecycle.Lock()
 	if a.Kind == upReportDone {
-		current, err := c.sessionTreeStore().SessionTreeGet(ctx, node.MachineID, node.SessionID)
+		current, err := c.Store().SessionTreeGet(ctx, node.MachineID, node.SessionID)
 		if err == nil && current != nil && current.ParentEntityRef() != node.ParentEntityRef() {
-			c.rt.lifecycle.Unlock()
-			return "", c.referenceError(ctx, sessiontree.ReferenceReportParent)
+			c.lifecycle.Unlock()
+			return "", c.host.ReferenceError(ctx, sessiontree.ReferenceReportParent)
 		}
 		if err != nil || current == nil || current.State.Terminal() || current.Hibernating ||
 			current.ParentEntityRef() != node.ParentEntityRef() || current.Workspace.Path != node.Workspace.Path ||
 			current.ResumeHandle != node.ResumeHandle {
-			c.rt.lifecycle.Unlock()
+			c.lifecycle.Unlock()
 			return "", cmp.Or(err, sessiontree.ErrInvalidState)
 		}
 		node = current
 	}
-	updated, err := c.sessionTreeStore().SessionTreePatchRuntime(ctx, proto.SessionTreeRuntimePatch{
+	updated, err := c.Store().SessionTreePatchRuntime(ctx, proto.SessionTreeRuntimePatch{
 		Machine: node.MachineID, Session: node.SessionID, ExpectedParent: node.ParentEntityRef(),
 		State: &nextState, Dirty: dirtyPtr, ArtifactSummary: &artifactSummary,
 	}, node.UpdatedAt, ev)
-	c.rt.lifecycle.Unlock()
+	c.lifecycle.Unlock()
 	if errors.Is(err, sessiontree.ErrParentChanged) {
-		return "", c.referenceError(ctx, sessiontree.ReferenceReportParent)
+		return "", c.host.ReferenceError(ctx, sessiontree.ReferenceReportParent)
 	}
 	if err != nil {
 		return "", err
@@ -338,8 +311,8 @@ func (c *Component) toolTreeReport(ctx context.Context, machine, session string,
 	if updated.TodoID != "" {
 		c.host.SyncTodoFromNodeState(ctx, updated)
 	}
-	c.publishSessionTreeReport(ctx, updated, ev)
-	c.broadcastSessionTreeChanged(ctx)
+	c.PublishReport(ctx, updated, ev)
+	c.BroadcastChanged(ctx)
 
 	resp := map[string]any{
 		"delivered":  true,

@@ -1,4 +1,4 @@
-package assistant
+package projects
 
 import (
 	"context"
@@ -8,11 +8,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	projectscomp "github.com/nwverse/persona/server/internal/assistant/projects"
+	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/project/projectadapt"
@@ -25,13 +27,14 @@ func (f projectSortModelFunc) Complete(ctx context.Context, system, user string,
 	return f(ctx, system, user, tokens)
 }
 
-func projectModelTestService(t *testing.T) (*Service, projectscomp.ProjectStore) {
+func projectModelTestComp(t *testing.T) (*Component, *memProjectHost, ProjectStore, *http.ServeMux) {
 	t.Helper()
-	s := New(Options{})
-	if err := s.initializeProjectTree(t.Context()); err != nil {
+	h := newMemProjectHost(t)
+	c, mux := newTestProjectsComponent(t, h)
+	if err := c.InitializeProjectTree(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	store := s.projectStore()
+	store := c.projectStore()
 	for _, candidate := range []assistantwire.ProjectSpec{
 		{ID: "garden", Name: "Garden", Status: "active", Aliases: []string{"Vegetables"}, Scope: "Outdoor plants only", Description: "Plant care"},
 		{ID: "home", Name: "Home", Status: "active"},
@@ -43,34 +46,36 @@ func projectModelTestService(t *testing.T) (*Service, projectscomp.ProjectStore)
 			t.Fatal(err)
 		}
 	}
-	if _, err := s.loadTodoInventory(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	return s, store
+	return c, h, store, mux
 }
 
-func testProjectModelPass(t *testing.T, s *Service, budget int, model projectSortModelFunc) projectscomp.TestHookProjectSortPass {
+func testProjectModelPass(t *testing.T, c *Component, store ProjectStore, budget int, model projectSortModelFunc) projectSortPass {
 	t.Helper()
-	p, err := s.projects().TestHookProjectRulePass(t.Context(), s.projectStore())
+	p, err := c.projectRulePass(t.Context(), store)
 	if err != nil {
 		t.Fatal(err)
 	}
-	projectscomp.TestHookUseProjectModel(&p, budget, func(context.Context) projectscomp.TestHookProjectSortModel { return model })
+	settings := defaultProjectModelSortSettings()
+	settings.HourlyCallBudget = budget
+	p.useProjectModel(settings, func(context.Context) projectSortModel { return model })
 	return p
 }
 
-func sortProjectModelSubject(t *testing.T, pass *projectscomp.TestHookProjectSortPass, subject db.ProjectSubject) error {
+func sortProjectModelSubject(t *testing.T, pass *projectSortPass, subject db.ProjectSubject) error {
 	t.Helper()
-	found, err := projectscomp.TestHookSortSubject(t.Context(), pass, subject)
-	if !found && err == nil {
+	record, err := pass.service.projectAttributes(t.Context(), pass.store, subject)
+	if err != nil {
+		return err
+	}
+	if record == nil {
 		t.Fatalf("missing attributes for %+v", subject)
 	}
-	return err
+	return pass.sort(t.Context(), *record)
 }
 
-func readProjectModelAssignment(t *testing.T, store projectscomp.ProjectStore, subject db.ProjectSubject) assistantwire.ProjectAssignment {
+func readProjectModelAssignment(t *testing.T, store ProjectStore, subject db.ProjectSubject) assistantwire.ProjectAssignment {
 	t.Helper()
-	a, err := projectscomp.ProjectAssignmentOrEmpty(t.Context(), store, subject)
+	a, err := ProjectAssignmentOrEmpty(t.Context(), store, subject)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,10 +104,11 @@ func TestProjectModelSorterThresholdsAndStrictOutput(t *testing.T) {
 		{"fenced", "```json\n{\"project_id\":\"garden\",\"confidence\":1,\"reason\":\"\"}\n```", "unassigned"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s, store := projectModelTestService(t)
-			s.todos.todos["seedlings"] = &Todo{ID: "seedlings", Title: "Seedlings", Notes: "Water after planting"}
+			c, h, store, _ := projectModelTestComp(t)
+			h.todos["seedlings"] = NewTodoView("seedlings", "Seedlings", "Water after planting", "", time.Time{})
+			h.todoBodies["seedlings"] = [2]string{"Seedlings", "Water after planting"}
 			model := func(_ context.Context, _, user string, _ int) (string, error) {
-				var in projectscomp.TestHookProjectModelInput
+				var in projectModelInput
 				if json.Unmarshal([]byte(user), &in) != nil || len(in.Projects) != 2 || len(in.Items) != 1 ||
 					in.Projects[0].Scope != "Outdoor plants only" || in.Projects[0].Description != "Plant care" ||
 					len(in.Projects[0].Aliases) != 1 || in.Items[0].Notes != "Water after planting" {
@@ -110,7 +116,7 @@ func TestProjectModelSorterThresholdsAndStrictOutput(t *testing.T) {
 				}
 				return tc.output, nil
 			}
-			p := testProjectModelPass(t, s, 60, model)
+			p := testProjectModelPass(t, c, store, 60, model)
 			subject := testProjectSubject(t, "todo", "seedlings")
 			if err := sortProjectModelSubject(t, &p, subject); err != nil {
 				t.Fatal(err)
@@ -124,11 +130,12 @@ func TestProjectModelSorterThresholdsAndStrictOutput(t *testing.T) {
 }
 
 func TestProjectModelSorterDoesNotReplaceRuleLockOrHoldOut(t *testing.T) {
-	s, store := projectModelTestService(t)
+	c, h, store, _ := projectModelTestComp(t)
 	ctx := t.Context()
-	installTestProjectRule(t, s, "home", "todo", assistantwire.ProjectRuleConditions{Keywords: []string{"Repair"}})
+	installRule(t, store, "home", "todo", assistantwire.ProjectRuleConditions{Keywords: []string{"Repair"}})
 	for _, id := range []string{"rule", "lock", "held"} {
-		s.todos.todos[id] = &Todo{ID: id, Title: "Repair fence"}
+		h.todos[id] = NewTodoView(id, "Repair fence", "", "", time.Time{})
+		h.todoBodies[id] = [2]string{"Repair fence", ""}
 	}
 	for _, a := range []assistantwire.ProjectAssignment{
 		{SubjectID: "lock", State: "assigned", ProjectID: "garden"},
@@ -140,7 +147,7 @@ func TestProjectModelSorterDoesNotReplaceRuleLockOrHoldOut(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	p := testProjectModelPass(t, s, 60, func(context.Context, string, string, int) (string, error) {
+	p := testProjectModelPass(t, c, store, 60, func(context.Context, string, string, int) (string, error) {
 		t.Fatal("called model for a ruled or owner-filed to-do")
 		return "", nil
 	})
@@ -158,14 +165,15 @@ func TestProjectModelSorterDoesNotReplaceRuleLockOrHoldOut(t *testing.T) {
 func TestProjectModelSorterRejectsConcurrentChanges(t *testing.T) {
 	for _, change := range []string{"rules", "project", "lock", "hold-out", "content"} {
 		t.Run(change, func(t *testing.T) {
-			s, store := projectModelTestService(t)
+			c, h, store, _ := projectModelTestComp(t)
 			ctx := t.Context()
 			subject := testProjectSubject(t, "todo", "water")
-			s.todos.todos["water"] = &Todo{ID: "water", Title: "Water seedlings"}
-			p := testProjectModelPass(t, s, 60, func(context.Context, string, string, int) (string, error) {
+			h.todos["water"] = NewTodoView("water", "Water seedlings", "", "", time.Time{})
+			h.todoBodies["water"] = [2]string{"Water seedlings", ""}
+			p := testProjectModelPass(t, c, store, 60, func(context.Context, string, string, int) (string, error) {
 				switch change {
 				case "rules":
-					installTestProjectRule(t, s, "home", "todo", assistantwire.ProjectRuleConditions{Keywords: []string{"Water"}})
+					installRule(t, store, "home", "todo", assistantwire.ProjectRuleConditions{Keywords: []string{"Water"}})
 				case "project":
 					target, err := store.GetProject(ctx, "garden")
 					if err != nil {
@@ -184,7 +192,10 @@ func TestProjectModelSorterRejectsConcurrentChanges(t *testing.T) {
 						t.Fatal(err)
 					}
 				case "content":
-					s.todos.todos["water"].Title = "Repair a door"
+					h.mu.Lock()
+					h.todos["water"] = NewTodoView("water", "Repair a door", "", "", time.Time{})
+					h.todoBodies["water"] = [2]string{"Repair a door", ""}
+					h.mu.Unlock()
 				}
 				return `{"project_id":"garden","confidence":1,"reason":"seedlings"}`, nil
 			})
@@ -201,10 +212,10 @@ func TestProjectModelSorterRejectsConcurrentChanges(t *testing.T) {
 }
 
 func TestProjectModelSorterUnchangedCapAndFailure(t *testing.T) {
-	s, store := projectModelTestService(t)
-	todo := &Todo{ID: "water", Title: "Water seedlings"}
-	s.todos.todos[todo.ID] = todo
-	subject := testProjectSubject(t, "todo", todo.ID)
+	c, h, store, _ := projectModelTestComp(t)
+	h.todos["water"] = NewTodoView("water", "Water seedlings", "", "", time.Time{})
+	h.todoBodies["water"] = [2]string{"Water seedlings", ""}
+	subject := testProjectSubject(t, "todo", "water")
 	calls := 0
 	model := func(context.Context, string, string, int) (string, error) {
 		calls++
@@ -212,20 +223,23 @@ func TestProjectModelSorterUnchangedCapAndFailure(t *testing.T) {
 	}
 	sort := func(want int) {
 		t.Helper()
-		p := testProjectModelPass(t, s, 60, model)
+		p := testProjectModelPass(t, c, store, 60, model)
 		if err := sortProjectModelSubject(t, &p, subject); err != nil || calls != want {
 			t.Fatalf("calls = %d, want %d (err = %v)", calls, want, err)
 		}
 	}
 	sort(1)
 	sort(1)
-	todo.Notes = "Water in the morning"
+	h.todos["water"] = NewTodoView("water", "Water seedlings", "Water in the morning", "", time.Time{})
+	h.todoBodies["water"] = [2]string{"Water seedlings", "Water in the morning"}
 	sort(2)
-	todo.Notes = ""
+	h.todos["water"] = NewTodoView("water", "Water seedlings", "", "", time.Time{})
+	h.todoBodies["water"] = [2]string{"Water seedlings", ""}
 	sort(2)
-	todo.Notes = "Check it again this afternoon"
+	h.todos["water"] = NewTodoView("water", "Water seedlings", "Check it again this afternoon", "", time.Time{})
+	h.todoBodies["water"] = [2]string{"Water seedlings", "Check it again this afternoon"}
 	sort(2)
-	installTestProjectRule(t, s, "home", "todo", assistantwire.ProjectRuleConditions{Keywords: []string{"Unrelated"}})
+	installRule(t, store, "home", "todo", assistantwire.ProjectRuleConditions{Keywords: []string{"Unrelated"}})
 	sort(3)
 	if a := readProjectModelAssignment(t, store, subject); a.State != "unassigned" || a.ProjectID != "" {
 		t.Fatalf("failure filed a project: %+v", a)
@@ -233,11 +247,10 @@ func TestProjectModelSorterUnchangedCapAndFailure(t *testing.T) {
 }
 
 func TestProjectModelSorterBatchesInboxAndSharesHourlyBudget(t *testing.T) {
-	s, store := projectModelTestService(t)
-	s.inbox.items = make(map[string]*InboxItem)
+	c, h, store, _ := projectModelTestComp(t)
 	var batchSizes []int
 	model := func(_ context.Context, _, user string, _ int) (string, error) {
-		var in projectscomp.TestHookProjectModelInput
+		var in projectModelInput
 		if err := json.Unmarshal([]byte(user), &in); err != nil || len(in.Projects) != 2 {
 			t.Fatalf("invalid input: %s (%v)", user, err)
 		}
@@ -253,15 +266,15 @@ func TestProjectModelSorterBatchesInboxAndSharesHourlyBudget(t *testing.T) {
 		raw, _ := json.Marshal(map[string][]json.RawMessage{"results": out})
 		return string(raw), nil
 	}
-	p := testProjectModelPass(t, s, 2, model)
+	p := testProjectModelPass(t, c, store, 2, model)
 	for i := range 43 {
 		id := fmt.Sprintf("item-%d", i)
-		s.inbox.items[id] = &InboxItem{ID: id, Title: "Plants", Summary: "Watering guide", Source: "mail", Sender: "Gardener", Preview: "Plants need water"}
+		h.inbox[id] = &InboxItemView{id: id, title: "Plants", summary: "Watering guide", source: "mail", sender: "Gardener", preview: "Plants need water"}
 		if err := sortProjectModelSubject(t, &p, testProjectSubject(t, "inbox_item", id)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := projectscomp.TestHookFlushModelInbox(t.Context(), &p); err != nil {
+	if err := p.flushModelInbox(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if len(batchSizes) != 2 || batchSizes[0] != 20 || batchSizes[1] != 20 {
@@ -273,7 +286,6 @@ func TestProjectModelSorterBatchesInboxAndSharesHourlyBudget(t *testing.T) {
 	if a := readProjectModelAssignment(t, store, testProjectSubject(t, "inbox_item", "item-40")); a.SubjectID != "" {
 		t.Fatalf("over-budget item = %+v", a)
 	}
-
 	future := time.Now().Add(time.Hour + time.Minute)
 	candidate := db.ProjectModelInput{Subject: testProjectSubject(t, "todo", "other"), Version: "one"}
 	claimed, err := store.ReserveProjectModelCall(t.Context(), "test", []db.ProjectModelInput{candidate}, 2, future)
@@ -283,21 +295,27 @@ func TestProjectModelSorterBatchesInboxAndSharesHourlyBudget(t *testing.T) {
 }
 
 func TestProjectModelSuggestionsOwnerActionsAndSessionTree(t *testing.T) {
-	s, store := projectModelTestService(t)
+	c, h, store, mux := projectModelTestComp(t)
 	ctx := t.Context()
 	const machine, session = "computer", "seedlings"
 	id := runtimeListID(machine, session)
-	original, err := s.sessionTreeStore().SessionTreeUpsertRoot(ctx, proto.SessionTreeRootRequest{MachineID: machine, SessionID: session})
-	if err != nil {
+	original := proto.SessionTreeNode{
+		MachineID: machine, SessionID: session,
+		RootMachineID: machine, RootSessionID: session,
+		Kind: proto.SessionTreeKindSession, State: proto.SessionTreeStateActive,
+		UpdatedAt: time.Now().UTC(),
+	}
+	if err := platformtest.PutTreeNode(ctx, h.graph, original, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.projects().TestHookRecordProjectSessions(ctx, store, map[projectscomp.ProjectSortKey]proto.Session{
-		projectscomp.NewProjectSortKey("session", id): {MachineID: machine, SessionID: session, Title: "Seedlings", Branch: "spring"},
-	}, []projectscomp.ProjectSortKey{projectscomp.NewProjectSortKey("session", id)}); err != nil {
+	if err := c.recordProjectSessions(ctx, store, map[ProjectSortKey]proto.Session{
+		NewProjectSortKey("session", id): {MachineID: machine, SessionID: session, Title: "Seedlings", Branch: "spring"},
+	}, []ProjectSortKey{NewProjectSortKey("session", id)}); err != nil {
 		t.Fatal(err)
 	}
-	s.todos.todos["water"] = &Todo{ID: "water", Title: "Water seedlings"}
-	p := testProjectModelPass(t, s, 60, func(_ context.Context, _, user string, _ int) (string, error) {
+	h.todos["water"] = NewTodoView("water", "Water seedlings", "", "", time.Time{})
+	h.todoBodies["water"] = [2]string{"Water seedlings", ""}
+	p := testProjectModelPass(t, c, store, 60, func(_ context.Context, _, user string, _ int) (string, error) {
 		if !strings.Contains(user, "Seedlings") && !strings.Contains(user, "seedlings") {
 			t.Fatalf("subject input = %s", user)
 		}
@@ -310,52 +328,41 @@ func TestProjectModelSuggestionsOwnerActionsAndSessionTree(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	getNode := func() *proto.SessionTreeNode {
-		t.Helper()
-		node, err := s.sessionTreeStore().SessionTreeGet(ctx, machine, session)
-		if err != nil || node == nil {
-			t.Fatalf("session node = %+v, %v", node, err)
-		}
-		return node
+	nodeBefore, err := platformtest.GetTreeNode(ctx, h.graph, machine, session)
+	if err != nil || nodeBefore == nil || nodeBefore.ParentSessionID != original.ParentSessionID || nodeBefore.ParentMachineID != original.ParentMachineID {
+		t.Fatalf("suggestion moved the node: %+v (err=%v)", nodeBefore, err)
 	}
-	if node := getNode(); node.ParentSessionID != original.ParentSessionID || node.ParentMachineID != original.ParentMachineID {
-		t.Fatalf("suggestion moved the node: %+v", node)
-	}
-
-	request := func(method, path, role, body string, want int) string {
+	request := func(method, path, body string, want int) string {
 		t.Helper()
 		r := httptest.NewRequest(method, "/api/v1/projects/"+path, strings.NewReader(body))
-		r.Header.Set(RoleHeader, role)
 		w := httptest.NewRecorder()
-		s.ServeHTTP(w, r)
+		mux.ServeHTTP(w, r)
 		if w.Code != want {
 			t.Fatalf("%s: status %d, want %d: %s", path, w.Code, want, w.Body.String())
 		}
 		return w.Body.String()
 	}
-	if body := request(http.MethodGet, "unsorted", roleFull, "", 200); !strings.Contains(body, `"suggestion_actions":true`) {
+	if body := request(http.MethodGet, "unsorted", "", 200); !strings.Contains(body, `"suggestion_actions":true`) {
 		t.Fatalf("suggestion action missing: %s", body)
 	}
 	confirm := "suggestions/session/" + url.PathEscape(id) + "/confirm"
-	request(http.MethodPost, confirm, roleExtension, "{}", 403)
-	request(http.MethodPost, confirm, roleFull, `{"project_id":"home"}`, 409)
-	request(http.MethodPost, confirm, roleFull, "{}", 200)
+	request(http.MethodPost, confirm, `{"project_id":"home"}`, 409)
+	request(http.MethodPost, confirm, "{}", 200)
 	assigned := readProjectModelAssignment(t, store, sessionSubject)
 	target, err := store.GetProject(ctx, "garden")
 	if err != nil {
 		t.Fatal(err)
 	}
-	parent := projectscomp.ProjectNodeKey(target.NodeKey)
-	node := getNode()
+	parent := ProjectNodeKey(target.NodeKey)
+	nodeAfter, _ := platformtest.GetTreeNode(ctx, h.graph, machine, session)
 	if !assigned.Locked || assigned.Source != "user" || assigned.ProjectID != "garden" ||
-		node.ParentSessionID != parent.SessionID || node.ParentMachineID != parent.MachineID {
-		t.Fatalf("confirmation did not file the session: %+v", assigned)
+		nodeAfter == nil || nodeAfter.ParentSessionID != parent.SessionID || nodeAfter.ParentMachineID != parent.MachineID {
+		t.Fatalf("confirmation did not file the session: %+v node=%+v", assigned, nodeAfter)
 	}
-	request(http.MethodPost, confirm, roleFull, "{}", 409)
+	request(http.MethodPost, confirm, "{}", 409)
 
 	dismiss := "suggestions/todo/water/dismiss"
-	request(http.MethodPost, dismiss, roleAnswer, "{}", 403)
-	request(http.MethodPost, dismiss, roleFull, "{}", 200)
+	request(http.MethodPost, dismiss, "{}", 200)
 	if err := sortProjectModelSubject(t, &p, todoSubject); err != nil {
 		t.Fatal(err)
 	}
@@ -364,9 +371,10 @@ func TestProjectModelSuggestionsOwnerActionsAndSessionTree(t *testing.T) {
 		t.Fatalf("dismissed filing = %+v", dismissed)
 	}
 
-	s.todos.todos["other"] = &Todo{ID: "other", Title: "Plant herbs"}
-	p = testProjectModelPass(t, s, 60, func(_ context.Context, _, user string, _ int) (string, error) {
-		var in projectscomp.TestHookProjectModelInput
+	h.todos["other"] = NewTodoView("other", "Plant herbs", "", "", time.Time{})
+	h.todoBodies["other"] = [2]string{"Plant herbs", ""}
+	p = testProjectModelPass(t, c, store, 60, func(_ context.Context, _, user string, _ int) (string, error) {
+		var in projectModelInput
 		if err := json.Unmarshal([]byte(user), &in); err != nil || len(in.Corrections) != 1 ||
 			in.Corrections[0].ProjectID != "garden" || in.Corrections[0].Item.Branch != "spring" {
 			t.Fatalf("missing owner correction: %s (%v)", user, err)
@@ -382,18 +390,26 @@ func TestProjectModelSorterPromptGolden(t *testing.T) {
 	for _, locale := range []string{"en", "zh-Hans", "ja"} {
 		t.Run(locale, func(t *testing.T) {
 			model := projectSortModelFunc(func(_ context.Context, system, user string, _ int) (string, error) {
-				golden(t, "project_sort."+locale, system+"\n\n"+user)
+				got := system + "\n\n" + user
+				wantPath := filepath.Join("..", "testdata", "prompts", "project_sort."+locale+".golden")
+				want, err := os.ReadFile(wantPath)
+				if err != nil {
+					t.Fatalf("read golden %s: %v", wantPath, err)
+				}
+				if got != string(want) {
+					t.Fatalf("prompt mismatch for %s:\ngot:\n%s\nwant:\n%s", locale, got, string(want))
+				}
 				return `{"results":[{"project_id":"garden","confidence":0.8,"reason":"Plants"},{"project_id":"","confidence":0,"reason":""}]}`, nil
 			})
-			input := projectscomp.TestHookProjectModelInput{
-				Projects:    []projectscomp.TestHookProjectModelCandidate{{ProjectID: "garden", Name: "Garden", Scope: "Outdoor plants", Aliases: []string{"Vegetables"}}},
-				Corrections: []projectscomp.TestHookProjectModelCorrection{{ProjectID: "garden", Item: projectscomp.TestHookProjectModelText{Kind: "todo", Title: "Water the herbs"}}},
-				Items: []projectscomp.TestHookProjectModelText{
+			input := projectModelInput{
+				Projects:    []projectModelCandidate{{ProjectID: "garden", Name: "Garden", Scope: "Outdoor plants", Aliases: []string{"Vegetables"}}},
+				Corrections: []projectModelCorrection{{ProjectID: "garden", Item: projectModelText{Kind: "todo", Title: "Water the herbs"}}},
+				Items: []projectModelText{
 					{Kind: "inbox_item", Title: "Plant delivery", Sender: "Garden shop"},
 					{Kind: "inbox_item", Title: "Train receipt"},
 				},
 			}
-			if _, err := projectscomp.TestHookAskProjectModel(t.Context(), model, answerLanguage(locale), input); err != nil {
+			if _, err := askProjectModel(t.Context(), model, answerLanguage(locale), input); err != nil {
 				t.Fatal(err)
 			}
 		})
@@ -402,17 +418,15 @@ func TestProjectModelSorterPromptGolden(t *testing.T) {
 
 func TestProjectModelSorterSkipsAssistantOwnConversations(t *testing.T) {
 	ctx := t.Context()
-	store := &memStore{}
-	s := New(Options{Store: func() Store { return store }})
-	setSettings(t, s, func(v *Settings) {
-		v.Main, v.BackgroundSupervisor, v.Leaders = "main-conv", "bg-conv", []string{"lead-conv"}
-	})
+	h := newMemProjectHost(t)
+	h.settings = NewSettingsView("", "", "", "main-conv", "bg-conv", []string{"lead-conv"})
+	c, _ := newTestProjectsComponent(t, h)
 	for _, sid := range []string{"main-conv", "bg-conv", "lead-conv"} {
-		if !s.projects().TestHookAssistantOwnSession(ctx, `["box","`+sid+`"]`) {
+		if !c.assistantOwnSession(ctx, `["box","`+sid+`"]`) {
 			t.Errorf("%s should be skipped by the model sorter", sid)
 		}
 	}
-	if s.projects().TestHookAssistantOwnSession(ctx, `["box","worker-1"]`) {
+	if c.assistantOwnSession(ctx, `["box","worker-1"]`) {
 		t.Error("an ordinary session must stay eligible")
 	}
 }

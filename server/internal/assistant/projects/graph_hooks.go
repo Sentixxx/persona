@@ -254,7 +254,7 @@ func (b *ProjectBook) filingProjectMapLocked(nodes map[sessiontree.NodeKey]proto
 }
 
 // syncRunsOnConnections publishes folder/project -> pool ConnRunsOn edges into nodegraph
-// so sessiontreecomp can resolve RoutedPoolForWork without calling into projects.
+// so hierarchy can resolve RoutedPoolForWork without calling into projects.
 func (c *Component) syncRunsOnConnections(ctx context.Context) {
 	if c.host == nil {
 		return

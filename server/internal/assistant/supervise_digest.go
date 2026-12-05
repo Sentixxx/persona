@@ -11,10 +11,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/references"
 	"github.com/nwverse/persona/server/internal/closeout"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/assistant/sessiontreecomp"
 	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
@@ -475,7 +475,7 @@ func (s *Service) deliverDigest(ctx context.Context, here Settings, to string, l
 	s.remedyGoesTo(to, list) // a failed start is ended by this conversation's turn, no other's (start_remedy.go)
 	for _, g := range list {
 		if err := s.checkSupervisionSignalReference(ctx, recipient, g); err != nil {
-			if _, denied := errors.AsType[sessiontreecomp.ReferenceDenial](err); denied {
+			if _, denied := errors.AsType[references.ReferenceDenial](err); denied {
 				moot = append(moot, g)
 			} else {
 				retry = append(retry, g)

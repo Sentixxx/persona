@@ -9,6 +9,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/projects"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/nodegraph"
 	"github.com/nwverse/persona/server/internal/outboundgate"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -131,7 +132,7 @@ func TestOutboundGateFollowsTheSessionTree(t *testing.T) {
 	// Forge the worker's stored policy as an edit could leave it: the ancestor still wins.
 	n, _ := s.sessionTreeStore().SessionTreeGet(ctx, "box", "worker")
 	n.Policy.AllowOutbound = true
-	s.sessionTree().TestHookPutNode(*n)
+	_, _ = s.nodeGraph().UpsertNode(ctx, nodegraph.GraphNodeFromSessionTreeNode(*n, false))
 
 	if err := s.checkOutbound(ctx, "box", "root", "message_send", "hello"); err != nil {
 		t.Fatalf("the root allows outbound: %v", err)

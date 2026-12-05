@@ -124,7 +124,10 @@ func TestProjectTreeManagerStartsOnDemandAndHibernates(t *testing.T) {
 		t.Fatalf("creation launched a manager or lost the node key: %+v, %v", p, f.started())
 	}
 	var routing struct {
-		Leaders []projectscomp.TestHookRoutedLeaderSummary `json:"leaders"`
+		Leaders []struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		} `json:"leaders"`
 	}
 	projectTreeRequest(t, s, http.MethodGet, "/api/v1/assistant/routing", "", 200, &routing)
 	if len(routing.Leaders) != 1 || routing.Leaders[0].ID != p.MasterDirectionID.String() || routing.Leaders[0].Name != "Work" {
@@ -323,8 +326,13 @@ func TestProjectFilingResolvesLiveAndDurableIDsBeforeSorting(t *testing.T) {
 			t.Fatalf("filing via %s = %+v, %v", id, got, err)
 		}
 	}
-	if got := s.projects().TestHookBookAssignments(); len(got) != 1 {
-		t.Fatalf("multiple attachments: %+v", got)
+	listA, err := store.ListProjectAssignments(ctx, a.ID, "session", "", "", 10)
+	if err != nil || len(listA) != 1 {
+		t.Fatalf("expected 1 assignment in alpha: %+v, %v", listA, err)
+	}
+	listB, err := store.ListProjectAssignments(ctx, b.ID, "session", "", "", 10)
+	if err != nil || len(listB) != 0 {
+		t.Fatalf("expected 0 assignments in beta: %+v, %v", listB, err)
 	}
 }
 

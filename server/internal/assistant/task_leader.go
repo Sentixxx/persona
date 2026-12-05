@@ -11,10 +11,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/references"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/assistant/sessiontreecomp"
 	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
@@ -479,7 +479,7 @@ func (s *Service) deliverToLeaderAgent(ctx context.Context, lead TodoAgent, list
 	recipient := s.referenceKey(lead.MachineID, lead.SessionID)
 	for _, g := range list {
 		if err := s.checkSupervisionSignalReference(ctx, recipient, g); err != nil {
-			if _, denied := errors.AsType[sessiontreecomp.ReferenceDenial](err); denied {
+			if _, denied := errors.AsType[references.ReferenceDenial](err); denied {
 				moot = append(moot, g)
 				batch = append(batch, g)
 			} else {
@@ -709,7 +709,7 @@ func (s *Service) sendToLeaderNow(ctx context.Context, lead TodoAgent, text stri
 
 func (s *Service) sendLeaderSupervision(ctx context.Context, lead TodoAgent, text string, list []superviseSignal) error {
 	if err := s.checkRenderedSupervisionReferences(ctx, s.referenceKey(lead.MachineID, lead.SessionID), list); err != nil {
-		if _, denied := errors.AsType[sessiontreecomp.ReferenceDenial](err); denied {
+		if _, denied := errors.AsType[references.ReferenceDenial](err); denied {
 			return errSupervisionSuppressed
 		}
 		return err

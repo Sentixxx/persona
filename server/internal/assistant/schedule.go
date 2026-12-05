@@ -1830,7 +1830,7 @@ func (s *Service) Run(ctx context.Context) {
 	}
 	s.reconcileRetiredProjectManagers(importCtx)
 	cancelImport()
-	go s.backfillSessionTreeOnStartup(ctx)
+	go s.observedDiscovery().BackfillOnStartup(ctx)
 	go s.sessionTreeRuntimeLoop(ctx)       // session tree hibernation, retries, brief delivery, and parent handover
 	go s.delayedWaitsRecoveryLoop(ctx)     // usage-limit retries and task receipt rechecks left by the previous manager
 	go s.failedStartBatchRecoveryLoop(ctx) // deferred leader failures, including when every failed to-do is closed

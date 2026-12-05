@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/nwverse/persona/server/internal/assistant/sessiontreecomp"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -16,7 +15,7 @@ func TestSessionTreeWorkspaceGroupAndReparent(t *testing.T) {
 	mux := http.NewServeMux()
 	svc.mux = mux
 	reg := svc.newRegistry()
-	reg.Register(sessiontreecomp.NewModule(svc.sessionTree()))
+	svc.registerTreeModules(reg)
 	reg.Seal()
 
 	doJSON := func(method, path string, body any) *httptest.ResponseRecorder {

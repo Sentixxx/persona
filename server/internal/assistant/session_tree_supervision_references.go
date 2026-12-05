@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/sessiontreecomp"
+	"github.com/nwverse/persona/server/internal/assistant/references"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessiontree"
 )
@@ -17,11 +17,11 @@ func questionNeedsMessage(ix proto.Interaction) bool {
 }
 
 // The same access needed to return an answer is required to take a question.
-func canAnswerQuestion(supervisor sessiontreecomp.ReferenceRules, source sessiontree.NodeKey) sessiontree.ReferenceDecision {
+func canAnswerQuestion(supervisor references.ReferenceRules, source sessiontree.NodeKey) sessiontree.ReferenceDecision {
 	return supervisor.Check(source, sessiontree.ReferenceMessage)
 }
 
-func (s *Service) cardReviewerReference(supervisor sessiontreecomp.ReferenceRules, ix proto.Interaction) sessiontree.ReferenceDecision {
+func (s *Service) cardReviewerReference(supervisor references.ReferenceRules, ix proto.Interaction) sessiontree.ReferenceDecision {
 	source := s.referenceKey(ix.MachineID, ix.SessionID)
 	if questionNeedsMessage(ix) {
 		return canAnswerQuestion(supervisor, source)
@@ -57,7 +57,7 @@ func (s *Service) supervisionRecipientKey(ctx context.Context, recipient string)
 	return s.referenceKey(s.conversationMachine(ctx, recipient, ""), recipient)
 }
 
-func (s *Service) reviewWorkerReference(rules sessiontreecomp.ReferenceRules, t Todo) sessiontree.ReferenceDecision {
+func (s *Service) reviewWorkerReference(rules references.ReferenceRules, t Todo) sessiontree.ReferenceDecision {
 	for _, worker := range t.Agents {
 		if worker.active() {
 			if decision := rules.Check(s.referenceKey(worker.MachineID, worker.SessionID), sessiontree.ReferenceMessage); decision != sessiontree.ReferenceAllowed {
@@ -68,7 +68,7 @@ func (s *Service) reviewWorkerReference(rules sessiontreecomp.ReferenceRules, t 
 	return sessiontree.ReferenceAllowed
 }
 
-func (s *Service) checkReviewWorkers(ctx context.Context, rules sessiontreecomp.ReferenceRules, t Todo) error {
+func (s *Service) checkReviewWorkers(ctx context.Context, rules references.ReferenceRules, t Todo) error {
 	return s.referenceError(ctx, s.reviewWorkerReference(rules, t))
 }
 

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/references"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -24,7 +25,6 @@ import (
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
-	"github.com/nwverse/persona/server/internal/assistant/sessiontreecomp"
 	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
@@ -1116,7 +1116,7 @@ func (s *Service) deliverRelay(ctx context.Context, machine, to string, msg rela
 // Supervision callers confirm the user item in the destination transcript before completing delivery (#12567).
 func (s *Service) sendRelay(ctx context.Context, machine, to string, msg relayMsg) (superviseRoundReply, bool, error) {
 	if err := s.checkConversationRelayReference(ctx, machine, to, msg); err != nil {
-		if _, denied := errors.AsType[sessiontreecomp.ReferenceDenial](err); denied {
+		if _, denied := errors.AsType[references.ReferenceDenial](err); denied {
 			err = &rpc.Error{Code: codeSessionReferenceDenied, Message: err.Error()}
 		}
 		return superviseRoundReply{}, false, err
@@ -1172,7 +1172,7 @@ func (s *Service) sendRelay(ctx context.Context, machine, to string, msg relayMs
 		}
 		ctx = context.WithValue(ctx, routedWakeKey{}, routedWake{To: to, Card: msg.Card, At: msg.At, Routed: msg.CardRouted})
 		if err := s.checkCardReviewerReference(ctx, s.referenceKey(machine, to), ix); err != nil {
-			if _, denied := errors.AsType[sessiontreecomp.ReferenceDenial](err); denied {
+			if _, denied := errors.AsType[references.ReferenceDenial](err); denied {
 				if questionNeedsMessage(ix) {
 					s.settleRevokedQuestion(ctx, ix, route.held)
 				}
@@ -1184,7 +1184,7 @@ func (s *Service) sendRelay(ctx context.Context, machine, to string, msg relayMs
 	if msg.Tool == superviseTool {
 		signals, _ := decodeDigestSignals(msg.Signals)
 		if err := s.checkRenderedSupervisionReferences(ctx, s.referenceKey(machine, to), signals); err != nil {
-			if _, denied := errors.AsType[sessiontreecomp.ReferenceDenial](err); denied {
+			if _, denied := errors.AsType[references.ReferenceDenial](err); denied {
 				refusal := &rpc.Error{Code: codeSessionReferenceDenied, Message: err.Error()}
 				if errors.Is(err, errDigestQuestionsChanged) {
 					err = errors.Join(errDigestQuestionsChanged, refusal)
@@ -2501,4 +2501,31 @@ func (s *Service) ownSpaceConversationOnMachine(ctx context.Context, machine, se
 		return proto.Session{}, s.conversationAvailable(ctx, row.Machine, id)
 	}
 	return s.spaceConversationOnMachine(ctx, machine, id, &space, actions...)
+}
+
+func (s *Service) archiveSessions(ctx context.Context) ([]proto.Session, error) {
+	st := s.store()
+	if st == nil {
+		return nil, nil
+	}
+	var archive map[string]agentArchive
+	if _, err := st.Setting(ctx, agentArchivesKey, &archive); err != nil {
+		return nil, err
+	}
+	out := make([]proto.Session, 0, len(archive))
+	for _, record := range archive {
+		out = append(out, archiveRow(record))
+	}
+	return out, nil
+}
+
+func (s *Service) checkConversationRelayReference(ctx context.Context, machine, to string, message relayMsg) error {
+	if message.Tool != "conversation_send" {
+		return nil
+	}
+	fromMachine := message.FromMachine
+	if fromMachine == "" {
+		fromMachine = s.settings(ctx).MachineID
+	}
+	return s.checkSessionReference(ctx, fromMachine, message.From, machine, to, sessiontree.ReferenceMessage)
 }

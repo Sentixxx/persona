@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/sessiontreecomp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -101,7 +100,7 @@ func TestSessionTreeImplicitRootFollowsPermissionMode(t *testing.T) {
 
 func TestSessionTreeReadOnlyOverridesPoolAndRootInsertOnly(t *testing.T) {
 	params := map[string]any{"permission_mode": "bypassPermissions", "launcher": "codex"}
-	sessiontreecomp.TestHookApplyPermission(params, false)
+	sessiontree.ApplyPermission(params, false)
 	if params["permission_mode"] != "plan" || params["launcher"] != "codex" {
 		t.Fatalf("read-only launch params = %v", params)
 	}
@@ -128,7 +127,7 @@ func TestSessionTreeReservationsBoundConcurrentLaunchAndLiveCapacity(t *testing.
 			<-start
 			req := treeReviewSpawn(root, sid)
 			_, err := st.SessionTreeSpawnChild(ctx, req, assistantwire.SessionTreeLaunchReservation{
-				OperationID: sessiontreecomp.TestHookOperationID(sid), Target: "process", MachineCap: 2,
+				OperationID: assistantwire.SessionTreeOperationID(sessiontree.OperationID(sid)), Target: "process", MachineCap: 2,
 			})
 			results <- err
 		})
@@ -230,7 +229,7 @@ func TestSessionTreeCancellationRejectsStalePatchReportAndRetry(t *testing.T) {
 	if _, err := s.SessionTreeCancelSubtree(ctx, proto.SessionTreeCancelRequest{MachineID: "box", SessionID: child.SessionID}); err != nil {
 		t.Fatal(err)
 	}
-	if s.sessionTree().TestHookDispatchRetry(ctx, n, 2) {
+	if s.treeRetry().DispatchRetry(ctx, n, 2) {
 		t.Fatal("a retry snapshot survived cancellation")
 	}
 	if _, _, err := s.runAgentKernelTool(ctx, "box", child.SessionID, "tree_report", json.RawMessage(`{"kind":"question","text":"Late report"}`), time.Now()); !errors.Is(err, sessiontree.ErrInvalidState) {

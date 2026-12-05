@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/sessiontreecomp"
+	"github.com/nwverse/persona/server/internal/assistant/observeddiscovery"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/project/projectadapt"
@@ -106,20 +106,24 @@ func TestSessionTreeRegistrationAndSortAllUseStructuralRoots(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	preview, err := s.projects().TestHookSortAllProjects(ctx, true)
-	if err != nil || preview.Moved != 1 || preview.Moves[0].To != "core" ||
+	var preview assistantwire.ProjectSortResult
+	projectTreeRequest(t, s, http.MethodPost, "/api/v1/projects/sort-all", `{"dry_run":true}`, 200, &preview)
+	if preview.Moved != 1 || preview.Moves[0].To != "core" ||
 		preview.Moves[0].SubjectID != assistantwire.ProjectSubjectID(runtimeListID("box", "project-root")) {
-		t.Fatalf("preview = %+v, %v", preview, err)
+		t.Fatalf("preview = %+v", preview)
 	}
-	if got := len(s.projects().TestHookBookEvents()); got != 1 {
-		t.Fatalf("dry run wrote %d additional events", got-1)
+	if _, err := st.GetProjectAssignment(ctx, testProjectSubject(t, "session", runtimeListID("box", "project-root"))); !errors.Is(err, db.ErrProjectNotFound) {
+		t.Fatalf("dry run wrote assignment: %v", err)
 	}
-	applied, err := s.projects().TestHookSortAllProjects(ctx, false)
-	if err != nil || !reflect.DeepEqual(applied, preview) {
-		t.Fatalf("apply = %+v, %v; preview = %+v", applied, err, preview)
+	var applied assistantwire.ProjectSortResult
+	projectTreeRequest(t, s, http.MethodPost, "/api/v1/projects/sort-all", `{"dry_run":false}`, 200, &applied)
+	if !reflect.DeepEqual(applied, preview) {
+		t.Fatalf("apply = %+v; preview = %+v", applied, preview)
 	}
-	if again, err := s.projects().TestHookSortAllProjects(ctx, false); err != nil || again.Moved != 0 || len(s.projects().TestHookBookEvents()) != 2 {
-		t.Fatalf("retry = %+v, %v; events = %d", again, err, len(s.projects().TestHookBookEvents()))
+	var again assistantwire.ProjectSortResult
+	projectTreeRequest(t, s, http.MethodPost, "/api/v1/projects/sort-all", `{"dry_run":false}`, 200, &again)
+	if again.Moved != 0 {
+		t.Fatalf("retry = %+v", again)
 	}
 	if after, err := st.GetProjectAssignment(ctx, held); err != nil || !reflect.DeepEqual(locked.Assignment, after) {
 		t.Fatalf("hold-out changed: %+v, %v", after, err)
@@ -133,10 +137,12 @@ func TestSessionTreeRegistrationAndSortAllUseStructuralRoots(t *testing.T) {
 			t.Fatalf("%s effective = %+v, %v", id, got, err)
 		}
 	}
-	unsorted, err := s.projects().TestHookUnsortedProjects(ctx, "session", [2]string{}, 10)
-	if err != nil || len(unsorted) != 1 || unsorted[0].State != "held_out" || len(unsorted[0].Children) != 1 ||
+	var unsortedPage assistantwire.ProjectAssignmentPage
+	projectTreeRequest(t, s, http.MethodGet, "/api/v1/projects/unsorted?kind=session&limit=10", "", 200, &unsortedPage)
+	unsorted := unsortedPage.Assignments
+	if len(unsorted) != 1 || unsorted[0].State != "held_out" || len(unsorted[0].Children) != 1 ||
 		unsorted[0].Children[0].SubjectID != assistantwire.ProjectSubjectID(runtimeListID("box", "held-child")) {
-		t.Fatalf("Unsorted = %+v, %v", unsorted, err)
+		t.Fatalf("Unsorted = %+v", unsorted)
 	}
 }
 
@@ -149,7 +155,7 @@ func TestSessionTreeRegistrationBackfillIsIdempotent(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.sessionTree().TestHookBackfill(ctx); err != nil {
+	if err := s.observedDiscovery().Backfill(ctx); err != nil {
 		t.Fatal(err)
 	}
 	before, err := s.projectSessionNode(ctx, "box", "archive")
@@ -157,10 +163,10 @@ func TestSessionTreeRegistrationBackfillIsIdempotent(t *testing.T) {
 		t.Fatalf("archived node = %+v, %v", before, err)
 	}
 	var done bool
-	if _, err := store.Setting(ctx, sessiontreecomp.TestHookBackfillMarker, &done); err != nil || !done {
+	if _, err := store.Setting(ctx, observeddiscovery.BackfillMarker, &done); err != nil || !done {
 		t.Fatalf("backfill marker = %t, %v", done, err)
 	}
-	if err := s.sessionTree().TestHookBackfill(ctx); err != nil {
+	if err := s.observedDiscovery().Backfill(ctx); err != nil {
 		t.Fatal(err)
 	}
 	after, err := s.projectSessionNode(ctx, "box", "archive")
@@ -191,26 +197,29 @@ func TestSessionTreeRegistrationHasOneObservationWriter(t *testing.T) {
 			return true
 		})
 	}
-	compFiles, err := os.ReadDir("sessiontreecomp")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, file := range compFiles {
-		if !strings.HasSuffix(file.Name(), ".go") || strings.HasSuffix(file.Name(), "_test.go") {
-			continue
-		}
-		set := token.NewFileSet()
-		tree, err := parser.ParseFile(set, "sessiontreecomp/"+file.Name(), nil, 0)
+	for _, dir := range []string{"observeddiscovery", "hierarchy", "references", "treehibernate", "treeretry", "treehandover", "worktreediff"} {
+		compFiles, err := os.ReadDir(dir)
 		if err != nil {
 			t.Fatal(err)
 		}
-		ast.Inspect(tree, func(n ast.Node) bool {
-			sel, ok := n.(*ast.SelectorExpr)
-			if ok && sel.Sel.Name == "RegisterObservedSession" && file.Name() != "session_tree_registration.go" {
-				t.Errorf("%s bypasses the session parent resolution", set.Position(sel.Pos()))
+		for _, file := range compFiles {
+			if !strings.HasSuffix(file.Name(), ".go") || strings.HasSuffix(file.Name(), "_test.go") {
+				continue
 			}
-			return true
-		})
+			set := token.NewFileSet()
+			path := dir + "/" + file.Name()
+			tree, err := parser.ParseFile(set, path, nil, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ast.Inspect(tree, func(n ast.Node) bool {
+				sel, ok := n.(*ast.SelectorExpr)
+				if ok && sel.Sel.Name == "RegisterObservedSession" && path != "observeddiscovery/component.go" {
+					t.Errorf("%s bypasses the session parent resolution", set.Position(sel.Pos()))
+				}
+				return true
+			})
+		}
 	}
 }
 

@@ -5,14 +5,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/sessiontreecomp"
+	"github.com/nwverse/persona/server/internal/assistant/references"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
 // The assistant's tools on Persona's todos (#1683, docs/assistant/todos.md "The assistant's todo tools"): list, read,
@@ -997,11 +999,136 @@ func optionalText(raw json.RawMessage, name string) (string, bool, error) {
 	return v, true, nil
 }
 
-func (s *Service) visibleTodoAgents(rules sessiontreecomp.ReferenceRules, agents []TodoAgent) []TodoAgent {
+func (s *Service) visibleTodoAgents(rules references.ReferenceRules, agents []TodoAgent) []TodoAgent {
 	if !rules.InTree() {
 		return agents
 	}
 	return slices.DeleteFunc(slices.Clone(agents), func(agent TodoAgent) bool {
 		return !rules.Visible(s.referenceKey(agent.MachineID, agent.SessionID))
 	})
+}
+
+func (s *Service) createTodoForNode(ctx context.Context, title, description, fallbackID string) (string, error) {
+	if err := s.ensureTodosLoaded(ctx); err != nil {
+		return "", err
+	}
+	t := strings.TrimSpace(title)
+	if t == "" {
+		if t = strings.TrimSpace(fallbackID); t == "" {
+			t = "Issue"
+		}
+	}
+	taskType := "task"
+	todo, err := s.createPlainTodo(ctx, t, strings.TrimSpace(description), db.TodoEdit{ItemType: &taskType}, nil)
+	if err != nil {
+		return "", err
+	}
+	return todo.ID, nil
+}
+
+func (s *Service) bindNodeTodo(ctx context.Context, node proto.SessionTreeNode) {
+	if node.TodoID == "" {
+		return
+	}
+	if err := s.ensureTodosLoaded(ctx); err != nil {
+		return
+	}
+	if _, ok := s.todoNow(node.TodoID); !ok {
+		return
+	}
+	_ = s.linkTodoAgentWithSourceAllowingDone(ctx, node.TodoID, node.MachineID, node.SessionID, node.Title, node.Workspace.Path, "", "", "manual", "", true)
+	s.superviseLinkedTodo(ctx, node.TodoID)
+}
+
+func (s *Service) unbindNodeTodo(ctx context.Context, todoID, mid, sid string) {
+	if todoID == "" || mid == "" || sid == "" {
+		return
+	}
+	if err := s.ensureTodosLoaded(ctx); err != nil {
+		return
+	}
+	key := [2]string{mid, sid}
+	s.todos.writing.Lock()
+	if st := s.todoDB(); st != nil {
+		_ = st.UnlinkTodoAgent(ctx, todoID, mid, sid)
+	}
+	now := time.Now().UTC()
+	s.todos.mu.Lock()
+	if target, ok := s.todos.todos[todoID]; ok {
+		for i := range target.Agents {
+			if target.Agents[i].MachineID == mid && target.Agents[i].SessionID == sid {
+				target.Agents[i].ReleasedAt = &now
+				target.Agents[i].DismissedAt = &now
+				break
+			}
+		}
+		target.UpdatedAt = now
+	}
+	if h := s.todos.activeBySession; h[key] == todoID {
+		delete(h, key)
+	}
+	s.todos.mu.Unlock()
+	s.todos.writing.Unlock()
+	s.todosChanged(ctx)
+}
+
+func (s *Service) syncTodoFromNodeState(ctx context.Context, node proto.SessionTreeNode) {
+	if node.TodoID == "" {
+		return
+	}
+	if err := s.ensureTodosLoaded(ctx); err != nil {
+		return
+	}
+	cur, ok := s.todoNow(node.TodoID)
+	if !ok {
+		return
+	}
+	switch node.State {
+	case proto.SessionTreeStateCompleted:
+		if cur.DoneAt == nil {
+			done := true
+			_, _ = s.editTodo(ctx, node.TodoID, db.TodoEdit{Done: &done})
+		}
+	case proto.SessionTreeStateActive:
+		if cur.DoneAt != nil {
+			done := false
+			_, _ = s.editTodo(ctx, node.TodoID, db.TodoEdit{Done: &done})
+		}
+	}
+}
+
+func (s *Service) todoWorkerSupervisors(ctx context.Context, keys []sessiontree.NodeKey) (map[sessiontree.NodeKey]string, error) {
+	workers := make(map[sessiontree.NodeKey]string)
+	if st, ok := s.store().(interface {
+		Projects() db.ProjectStore
+	}); ok {
+		ps := st.Projects()
+		const batch = 64
+		for chunk := range slices.Chunk(keys, batch) {
+			more, err := ps.ProjectWorkerSupervisors(ctx, chunk)
+			if err != nil {
+				return nil, err
+			}
+			maps.Copy(workers, more)
+		}
+		return workers, nil
+	}
+	keySet := make(map[sessiontree.NodeKey]bool, len(keys))
+	for _, k := range keys {
+		keySet[k] = true
+	}
+	s.todos.mu.RLock()
+	for _, todo := range s.todos.todos {
+		if todo.Supervision == nil || todo.Supervision.Supervisor == "" {
+			continue
+		}
+		for _, worker := range todo.Agents {
+			key := sessiontree.NodeKey{MachineID: worker.MachineID, SessionID: worker.SessionID}
+			if keySet[key] {
+				workers[key] = todo.Supervision.Supervisor
+			}
+		}
+	}
+	s.todos.mu.RUnlock()
+	return workers, nil
 }

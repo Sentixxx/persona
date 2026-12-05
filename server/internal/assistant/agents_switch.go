@@ -12,12 +12,12 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/references"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
-	"github.com/nwverse/persona/server/internal/assistant/sessiontreecomp"
 	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
@@ -574,9 +574,9 @@ func (s *Service) runQueuedSwitch(ctx context.Context, w queuedSwitch, c proto.S
 		err = s.checkSessionReference(ctx, w.ByMachine, w.By, w.Machine, w.Session, sessiontree.ReferenceMessage)
 	case switchRequesterOwner, switchRequesterSystem:
 	default:
-		err = sessiontreecomp.NewReferenceDenial(i18n.T(s.lang(ctx), "assistant-session_references.switch_requester_unknown"))
+		err = references.NewReferenceDenial(i18n.T(s.lang(ctx), "assistant-session_references.switch_requester_unknown"))
 	}
-	_, denied := errors.AsType[sessiontreecomp.ReferenceDenial](err)
+	_, denied := errors.AsType[references.ReferenceDenial](err)
 	retryCheck := err != nil && !denied
 	// A queue drain can run during another tool's request. Its authorization belongs to the saved caller.
 	ctx = withToolCaller(ctx, "", "")

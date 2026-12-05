@@ -3,6 +3,7 @@ package assistant
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -708,8 +709,8 @@ func (s *Service) projects() *projects.Component {
 		return c
 	}
 	var g nodegraph.Port
-	if st := s.sessionTreeComp.Load(); st != nil {
-		g = st.Graph()
+	if tb := s.treeComps.Load(); tb != nil {
+		g = tb.hierarchy.Graph()
 	} else {
 		g = s.newNodeGraph()
 	}
@@ -867,4 +868,53 @@ func (s *Service) writeLeaderOpenError(w http.ResponseWriter, err error) bool {
 
 func (s *Service) writeProjectStoreError(w http.ResponseWriter, err error) {
 	s.projects().WriteProjectStoreError(w, err)
+}
+
+func (s *Service) knownRecordedSessions(ctx context.Context) ([]proto.Session, error) {
+	st, ok := s.store().(interface{ Projects() db.ProjectStore })
+	if !ok {
+		return nil, nil
+	}
+	ps := st.Projects()
+	const batch = 64
+	var out []proto.Session
+	seen := make(map[sessiontree.NodeKey]bool)
+	for after := ([2]string{}); ; {
+		page, err := ps.KnownProjectSessions(ctx, after, batch)
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range page {
+			out = append(out, row)
+			if row.SessionID != "" && !row.IsDeleted() {
+				m, _ := s.resolvePhysicalMachine(row.MachineID)
+				seen[sessiontree.NodeKey{MachineID: m, SessionID: row.SessionID}] = true
+			}
+		}
+		if len(page) < batch {
+			break
+		}
+		last := page[len(page)-1]
+		after = [2]string{last.MachineID, last.SessionID}
+	}
+	for after := ""; ; {
+		ids, err := ps.ProjectSubjectIDs(ctx, "session", after, batch)
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range ids {
+			var ref [2]string
+			if err := json.Unmarshal([]byte(id), &ref); err != nil {
+				return nil, err
+			}
+			if !seen[sessiontree.NodeKey{MachineID: ref[0], SessionID: ref[1]}] {
+				out = append(out, proto.Session{MachineID: ref[0], SessionID: ref[1]})
+			}
+		}
+		if len(ids) < batch {
+			break
+		}
+		after = ids[len(ids)-1]
+	}
+	return out, nil
 }

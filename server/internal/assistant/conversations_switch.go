@@ -13,12 +13,12 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/references"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
-	"github.com/nwverse/persona/server/internal/assistant/sessiontreecomp"
 	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
@@ -753,7 +753,7 @@ func (s *Service) queuedConversationSwitchAuthorized(ctx context.Context, batch 
 	if err == nil {
 		return true, false
 	}
-	if _, denied := errors.AsType[sessiontreecomp.ReferenceDenial](err); denied {
+	if _, denied := errors.AsType[references.ReferenceDenial](err); denied {
 		item.Outcome, item.Reason = conversationSwitchRefused, err.Error()
 		return false, true
 	}

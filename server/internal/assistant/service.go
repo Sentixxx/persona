@@ -18,12 +18,13 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/exttools"
+	"github.com/nwverse/persona/server/internal/assistant/hierarchy"
 	"github.com/nwverse/persona/server/internal/assistant/kernel"
 	"github.com/nwverse/persona/server/internal/assistant/kernel/seam"
 	"github.com/nwverse/persona/server/internal/assistant/projects"
+	"github.com/nwverse/persona/server/internal/assistant/references"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/saved"
-	"github.com/nwverse/persona/server/internal/assistant/sessiontreecomp"
 	"github.com/nwverse/persona/server/internal/assistant/todo/statestore"
 	"github.com/nwverse/persona/server/internal/assistant/turnchanges"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -37,6 +38,7 @@ import (
 	"github.com/nwverse/persona/server/internal/modapi"
 	"github.com/nwverse/persona/server/internal/modelhttp"
 	"github.com/nwverse/persona/server/internal/moduleswitch"
+	"github.com/nwverse/persona/server/internal/nodegraphwire"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/remoteimage"
@@ -362,10 +364,10 @@ type Service struct {
 	execChannels execChannelBook
 	execPools    execpoolhost.Layer
 	// lastGood: see execChannels.
-	lastGood        lastGoodBook
-	projectsComp    atomic.Pointer[projects.Component]        // projects/: project catalog, rules/sorting, manager lifecycle, session routing
-	sessionTreeComp atomic.Pointer[sessiontreecomp.Component] // sessiontreecomp/: session tree store, runtime, routes, references, registration, tools
-	contextFilter   contextDirFilterBook                      // context_dir_filter.go: path-level Assistant context & wakeup filter
+	lastGood      lastGoodBook
+	projectsComp  atomic.Pointer[projects.Component] // projects/: project catalog, rules/sorting, manager lifecycle, session routing
+	treeComps     atomic.Pointer[sessionTreeBundle]  // hierarchy, references, treehibernate, treeretry, treehandover, worktreediff, observeddiscovery
+	contextFilter contextDirFilterBook               // context_dir_filter.go: path-level Assistant context & wakeup filter
 	// noBackground: there is no background supervisor whatever the setting says, so the main conversation gets its
 	// own tasks' signals. Only the tests of what the main conversation's own supervision does set it; the hub never does.
 	noBackground bool
@@ -557,7 +559,7 @@ func New(o Options) *Service {
 	s.recoveryBootEpoch.Store(&bootEpoch)
 	s.setStore(o.Store)
 	sharedGraph := s.newNodeGraph()
-	s.sessionTreeComp.Store(sessiontreecomp.New(sessionTreeHost{Service: s, graph: sharedGraph}))
+	s.initTreeComponents(sharedGraph)
 	s.projectsComp.Store(projects.New(projectsHost{Service: s, graph: sharedGraph}))
 	s.inbox.lang = func() i18n.Lang { return s.lang(context.Background()) }
 	s.remoteImages = remoteimage.New(remoteimage.Options{CacheDir: o.RemoteImageCache, Logf: o.Logf, DoH: s.remoteImageDoH})
@@ -642,7 +644,7 @@ func New(o Options) *Service {
 	reg.Register(integrationRoutes{s: s})
 	reg.Register(turnchanges.NewModule(s)) // the Changed files card's switch (#23287)
 	reg.Register(projects.NewModule(s.projects()))
-	reg.Register(sessiontreecomp.NewModule(s.sessionTree()))
+	s.registerTreeModules(reg)
 	s.resourceRoutes()
 	s.repositoryRoutes()
 	s.repoMirrorRoutes()
@@ -1014,7 +1016,7 @@ func (s *Service) call(ctx context.Context, device, method string, params, out a
 		if launcher == "" && resume != "" {
 			if method == assistantwire.DeviceSessionTreeWriterStart {
 				var err error
-				launcher, err = s.sessionTreeResumeLauncher(ctx, device, resume)
+				launcher, err = s.hierarchy().ResumeLauncher(ctx, device, resume)
 				if err != nil {
 					return beforeNodeWrite(method, err)
 				}
@@ -1614,4 +1616,489 @@ func randomHex(n int) string {
 	b := make([]byte, n)
 	_, _ = rand.Read(b)
 	return hex.EncodeToString(b)
+}
+
+const sessionTreeRuntimeTick = 30 * time.Second
+
+func (s *Service) sessionTreeStore() hierarchy.Store { return s.hierarchy().Store() }
+
+func (s *Service) referenceMachine(machine string) string {
+	machine = strings.TrimSpace(machine)
+	if d := s.physicalDevices(); d != nil && machine != "" {
+		return d.Canonical(machine)
+	}
+	return machine
+}
+
+func (s *Service) SessionTreeUpsertRoot(ctx context.Context, req proto.SessionTreeRootRequest) (proto.SessionTreeNode, error) {
+	return s.hierarchy().UpsertRoot(ctx, req)
+}
+
+func (s *Service) SessionTreeSpawnChild(ctx context.Context, req proto.SessionTreeSpawnRequest) (proto.SessionTreeNode, error) {
+	return s.hierarchy().SpawnChild(ctx, req)
+}
+
+func (s *Service) SessionTreeGet(ctx context.Context, machine, session string) (proto.SessionTreeView, error) {
+	return s.hierarchy().Get(ctx, machine, session)
+}
+
+func (s *Service) SessionTreeProject(ctx context.Context, opts proto.SessionTreeQuery) (proto.SessionTreeListResponse, error) {
+	return s.hierarchy().Project(ctx, opts)
+}
+
+func (s *Service) SessionTreeReparent(ctx context.Context, req proto.SessionTreeReparentRequest) (proto.SessionTreeNode, error) {
+	return s.hierarchy().Reparent(ctx, req)
+}
+
+func (s *Service) SessionTreeCancelSubtree(ctx context.Context, req proto.SessionTreeCancelRequest) (proto.SessionTreeCancelResult, error) {
+	return s.hierarchy().CancelSubtree(ctx, req)
+}
+
+func (s *Service) SessionTreeResume(ctx context.Context, req proto.SessionTreeResumeRequest) (proto.SessionTreeNode, error) {
+	return s.treeHibernate().Resume(ctx, req)
+}
+
+func (s *Service) SessionTreeCompleteHandover(ctx context.Context, req proto.SessionTreeHandoverRequest) (proto.SessionTreeNode, error) {
+	return s.treeHandover().CompleteHandover(ctx, req, time.Time{})
+}
+
+func (s *Service) SessionTreeEvents(parentRef, nodeRef proto.EntityRef) []proto.SessionTreeEvent {
+	return s.hierarchy().Events(parentRef, nodeRef)
+}
+
+func (s *Service) SessionTreePendingBrief(machine, session string) (string, bool) {
+	return s.hierarchy().PendingBrief(machine, session)
+}
+
+func (s *Service) DrainSessionTreeBriefs(ctx context.Context, machine string, sessions []proto.Session) int {
+	return s.hierarchy().DrainBriefs(ctx, machine, sessions)
+}
+
+func (s *Service) RunSessionTreeHibernatePass(ctx context.Context, now time.Time) []proto.SessionTreeHibernateDecision {
+	return s.treeHibernate().RunPass(ctx, now)
+}
+
+func (s *Service) RunSessionTreeRetryPass(ctx context.Context, now time.Time) int {
+	return s.treeRetry().RunPass(ctx, now)
+}
+
+func (s *Service) RunSessionTreeHandoverPass(ctx context.Context) int {
+	return s.treeHandover().RunPass(ctx)
+}
+
+func (s *Service) reconcileSessionTreeHibernations(ctx context.Context) int {
+	return s.treeHibernate().ReconcileHibernations(ctx)
+}
+
+func (s *Service) sessionTreeRuntimeConfig(ctx context.Context) proto.SessionTreeRuntimeConfig {
+	return s.hierarchy().RuntimeConfig(ctx)
+}
+
+func (s *Service) sessionTreeRuntimeLoop(ctx context.Context) {
+	t := time.NewTicker(sessionTreeRuntimeTick)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if s.Hello(ctx).Assistant.Standby {
+				continue
+			}
+			now := time.Now().UTC()
+			s.hierarchy().ReconcileLaunches(ctx)
+			s.treeHibernate().ReconcileHibernations(ctx)
+			byMachine := make(map[string][]proto.Session)
+			for _, m := range s.fleetMachines() {
+				for _, live := range s.decorated(m.ID) {
+					byMachine[live.MachineID] = append(byMachine[live.MachineID], live)
+				}
+			}
+			_ = s.hierarchy().WithLifecycle(func() error {
+				for machine, sessions := range byMachine {
+					s.treeHibernate().ReconcilePublications(ctx, assistantwire.DeviceSessions{MachineID: machine, Sessions: sessions})
+					s.hierarchy().DrainBriefs(ctx, machine, sessions)
+				}
+				return nil
+			})
+			s.treeRetry().RunPass(ctx, now)
+			s.treeHibernate().RunPass(ctx, now)
+			s.treeHandover().RunPass(ctx)
+		}
+	}
+}
+
+func (s *Service) sessionTreeTurnSettled(ctx context.Context, machine, sid string) {
+	s.nodeGraph().Emit(ctx, nodegraphwire.Event{
+		Kind:   nodegraphwire.TurnSettled,
+		NodeID: nodegraphwire.SessionNodeID(machine, sid),
+	})
+}
+
+func (s *Service) sessionTreeSessionsChanged(ctx context.Context, d DeviceSessions) {
+	s.hierarchy().ObserveSessions(ctx, d)
+	s.hierarchy().TryWithLifecycle(func() {
+		s.treeHibernate().ReconcilePublications(ctx, d)
+		s.treeHibernate().ReconcileHibernationsOnMachine(ctx, d.MachineID)
+		s.hierarchy().DrainBriefs(ctx, d.MachineID, d.Sessions)
+	})
+}
+
+func (s *Service) registerSessionTreeRows(ctx context.Context, rows []proto.Session) error {
+	return s.observedDiscovery().RegisterRows(ctx, rows)
+}
+
+func (s *Service) sessionTreeDevice(ctx context.Context, machine string) (Device, bool) {
+	return s.hierarchy().Device(ctx, machine)
+}
+
+func (s *Service) sessionTreeLiveSession(ctx context.Context, machine, sid string) (proto.Session, bool) {
+	return s.hierarchy().LiveSession(ctx, machine, sid)
+}
+
+func (s *Service) referenceKey(machine, session string) sessiontree.NodeKey {
+	return s.references().ReferenceKey(machine, session)
+}
+
+func (s *Service) sessionReferenceRules(ctx context.Context, machine, session string) (references.ReferenceRules, error) {
+	return s.references().ReferenceRules(ctx, machine, session)
+}
+
+func (s *Service) toolSessionReferenceRules(ctx context.Context) (references.ReferenceRules, error) {
+	return s.references().ToolReferenceRules(ctx)
+}
+
+func (s *Service) referenceError(ctx context.Context, decision sessiontree.ReferenceDecision) error {
+	return s.references().ReferenceError(ctx, decision)
+}
+
+func (s *Service) checkSessionReference(ctx context.Context, fromMachine, fromSession, toMachine, toSession string, action sessiontree.ReferenceAction) error {
+	return s.references().CheckReference(ctx, fromMachine, fromSession, toMachine, toSession, action)
+}
+
+func (s *Service) checkToolSessionReference(ctx context.Context, toMachine, toSession string, action sessiontree.ReferenceAction) error {
+	return s.references().CheckToolReference(ctx, toMachine, toSession, action)
+}
+
+func (s *Service) checkTreeReportParent(ctx context.Context, from, to sessiontree.NodeKey) error {
+	return s.references().CheckTreeReportParent(ctx, from, to)
+}
+
+func (s *Service) requireUngovernedSession(ctx context.Context, machine, session string, decision sessiontree.ReferenceDecision) error {
+	return s.references().RequireUngoverned(ctx, machine, session, decision)
+}
+
+func (s *Service) recordUserSessionMentions(ctx context.Context, p assistantwire.SessionMentionSubmission) error {
+	return s.references().RecordUserMentions(ctx, p)
+}
+
+func (s *Service) userQuotedSession(ctx context.Context, cfg assistantwire.A2AConfig, machine, session string, rejectAssistant bool) (proto.Session, error) {
+	if err := s.conversationAvailable(ctx, machine, session); err != nil {
+		return proto.Session{}, err
+	}
+	_, guest, err := s.guestOf(ctx, machine, session)
+	if err != nil || guest || !s.a2aMachineAllowed(ctx, cfg, machine) {
+		return proto.Session{}, s.referenceError(ctx, sessiontree.ReferenceHidden)
+	}
+	row, found := s.session(ctx, machine, session)
+	if !found {
+		row = proto.Session{MachineID: machine, SessionID: session}
+	}
+	if rejectAssistant && row.Assistant {
+		return proto.Session{}, errA2AReadAssistant
+	}
+	return row, nil
+}
+
+func (h treeHost) BroadcastSessionTreeChanged(ctx context.Context) { h.BroadcastChanged(ctx) }
+func (h treeHost) BroadcastChanged(ctx context.Context) {
+	if h.hub != nil {
+		h.broadcastEvent(context.WithoutCancel(ctx), assistantwire.ChangedEvent{Type: assistantwire.SessionTreeChanged})
+	}
+}
+func (h treeHost) SessionTreeRuntimeSetting(ctx context.Context) *proto.SessionTreeRuntimeConfig {
+	return h.settings(ctx).SessionTreeRuntime
+}
+func (h treeHost) SaveSessionTreeRuntimeSetting(ctx context.Context, cfg proto.SessionTreeRuntimeConfig) error {
+	_, err := h.updateSettings(ctx, func(st *Settings) error {
+		cp := cfg
+		st.SessionTreeRuntime = &cp
+		return nil
+	})
+	return err
+}
+func (h treeHost) IsMainRootSession(ctx context.Context, machine, session string) bool {
+	cfg, _ := h.settingsLastGood(ctx)
+	return session == cfg.Main && h.physicalSameMachine(machine, cfg.mainRouteMachine())
+}
+func (h treeHost) ToolLanguage(ctx context.Context) string { return h.toolLanguage(ctx) }
+func (h treeHost) ToolCaller(ctx context.Context) (string, string) {
+	caller, _ := ctx.Value(toolCallerKey{}).(toolCaller)
+	return caller.machine, caller.conversation
+}
+func (h treeHost) IsAgentToolSurface(ctx context.Context) bool {
+	return ctx != nil && ctx.Value(agentToolSurfaceKey{}) != nil
+}
+func (h treeHost) ToolClock(ctx context.Context) time.Time {
+	if ctx == nil {
+		return time.Time{}
+	}
+	now, _ := ctx.Value(toolClockKey{}).(time.Time)
+	return now
+}
+func (h treeHost) Canonical(machine string) string         { return h.canonical(machine) }
+func (h treeHost) ReferenceMachine(machine string) string  { return h.referenceMachine(machine) }
+func (h treeHost) PhysicalAliases(machine string) []string { return h.physicalAliases(machine) }
+func (h treeHost) ResolvePhysicalMachine(m string) (string, []string) {
+	return h.resolvePhysicalMachine(m)
+}
+func (h treeHost) FleetMachineIDs() []string {
+	list := h.fleetMachines()
+	out := make([]string, len(list))
+	for i, m := range list {
+		out[i] = m.ID
+	}
+	return out
+}
+func (h treeHost) DecoratedSessions(machine string) []proto.Session { return h.decorated(machine) }
+func (h treeHost) DecoratedSession(m, sid string) (proto.Session, bool) {
+	return h.decoratedSession(m, sid)
+}
+func (h treeHost) NodeSession(m, id string) (proto.Session, bool) { return h.nodeSession(m, id) }
+func (h treeHost) NodeSessions(machine string) []proto.Session    { return h.nodeSessions(machine) }
+func (h treeHost) FleetShownSessions() map[string][]proto.Session {
+	h.fleet.shownMu.Lock()
+	defer h.fleet.shownMu.Unlock()
+	return maps.Clone(h.fleet.shown)
+}
+func (h treeHost) SyncFoldLink(node proto.SessionTreeNode) {
+	if node.Observed || node.MachineID == "" || node.SessionID == "" {
+		return
+	}
+	h.fleet.subagentsMu.Lock()
+	defer h.fleet.subagentsMu.Unlock()
+	if node.ParentSessionID == "" {
+		if h.fleet.subagents != nil {
+			delete(h.fleet.subagents, [2]string{node.MachineID, node.SessionID})
+			if node.ResumeHandle != "" && node.ResumeHandle != node.SessionID {
+				delete(h.fleet.subagents, [2]string{node.MachineID, node.ResumeHandle})
+			}
+		}
+		return
+	}
+	link := subagentLink{
+		ParentMachine: node.ParentMachineID,
+		ParentSession: node.ParentSessionID,
+		Origin:        proto.SubagentOriginSpawned,
+	}
+	h.putSubagentLinkLocked(node.MachineID, node.SessionID, link)
+	if node.ResumeHandle != "" && node.ResumeHandle != node.SessionID {
+		h.putSubagentLinkLocked(node.MachineID, node.ResumeHandle, link)
+	}
+}
+func (h treeHost) ExcludedByContextDirFilter(ctx context.Context, m string, sess proto.Session) bool {
+	return h.excludedByContextDirFilter(ctx, m, sess)
+}
+func (h treeHost) EnsureSubagentsChecked(ctx context.Context, m string, sessions []string) {
+	h.ensureSubagentsChecked(ctx, m, sessions)
+}
+func (h treeHost) SubagentParentLinks(keys []sessiontree.NodeKey) map[sessiontree.NodeKey]sessiontree.NodeKey {
+	f := &h.fleet
+	f.subagentsMu.RLock()
+	defer f.subagentsMu.RUnlock()
+	out := make(map[sessiontree.NodeKey]sessiontree.NodeKey, len(keys))
+	for _, key := range keys {
+		if link := f.subagents[[2]string{key.MachineID, key.SessionID}]; link.ParentSession != "" {
+			out[key] = sessiontree.NodeKey{MachineID: link.ParentMachine, SessionID: link.ParentSession}
+		}
+	}
+	return out
+}
+func (h treeHost) ArchiveSessions(ctx context.Context) ([]proto.Session, error) {
+	return h.archiveSessions(ctx)
+}
+func (h treeHost) DirectionMachines(ctx context.Context) map[string]string {
+	return h.directionMachines(ctx)
+}
+func (h treeHost) KnownRecordedSessions(ctx context.Context) ([]proto.Session, error) {
+	return h.knownRecordedSessions(ctx)
+}
+func (h treeHost) TodoWorkerSupervisors(ctx context.Context, keys []sessiontree.NodeKey) (map[sessiontree.NodeKey]string, error) {
+	return h.todoWorkerSupervisors(ctx, keys)
+}
+func (h treeHost) ProjectLiveSessions(sessions []proto.Session, complete bool) []proto.Session {
+	return h.projectLiveSessions(sessions, complete)
+}
+func (h treeHost) LookupEffectivePool(ctx context.Context, idOrAlias string) (proto.ExecutionPoolConfig, bool) {
+	return h.lookupEffectivePool(ctx, idOrAlias)
+}
+func (h treeHost) ResolveExecutionPool(ctx context.Context, req proto.ExecutionPoolResolveRequest, lang i18n.Lang) (proto.ExecutionPoolResolveResult, error) {
+	return h.resolveExecutionPool(ctx, req, lang)
+}
+func (h treeHost) ApplyModel(ctx context.Context, op string, params map[string]any) error {
+	return h.applyModel(ctx, op, params)
+}
+func (h treeHost) AgentStartedHost(ctx context.Context, m assistantwire.Device, p map[string]any) error {
+	_, err := h.agentStartedHost(ctx, m, p)
+	return err
+}
+func (h treeHost) NewWorktreeOn(ctx context.Context, m, base, branch, ek string, iso bool) (string, string, error) {
+	wt, err := h.newWorktreeOn(ctx, m, base, branch, ek, iso)
+	if err != nil {
+		return "", "", err
+	}
+	return wt.Path, wt.Branch, nil
+}
+func (h treeHost) LauncherScopeErr(ctx context.Context, m, l string) error {
+	return h.launcherScopeErr(ctx, m, l)
+}
+func (h treeHost) StartTimeout() time.Duration             { return agentStartTimeout }
+func (h treeHost) StartResultUnknown(err error) bool       { return startResultUnknown(err) }
+func (h treeHost) SendUnknown(err error) bool              { return sendUnknown(err) }
+func (h treeHost) RefusedWith(err error, code string) bool { return refusedWith(err, code) }
+func (h treeHost) IsNoTerminalStopError(err error) bool    { return isNoTerminalStopError(err) }
+func (h treeHost) LocalTabName(prompt string) string       { return localTabName(prompt) }
+func (h treeHost) LatestTurnError(sess proto.Session) (string, string, string) {
+	turnErr, turnKind := latestTurnError(sess)
+	return turnErr, turnKind, cmp.Or(strings.TrimSpace(sess.TurnErrorCode), turnErrorCode(turnErr))
+}
+func (h treeHost) RuntimeSessionBusy(sess proto.Session) bool { return runtimeSessionBusy(sess) }
+func (h treeHost) CheckTreeSpawnGuards(ctx context.Context, m, handle, s string) error {
+	return h.checkTreeSpawnGuards(ctx, m, handle, s)
+}
+func (h treeHost) AllowUpReport(m, s string, now time.Time) (bool, int, int) {
+	return h.upReports.allow(m, s, now), reportLimit, int(reportWindow.Minutes())
+}
+func (h treeHost) ResolveA2ARef(ctx context.Context, m, s string) (string, string) {
+	ref := h.a2aResolve(ctx, assistantwire.A2AConfig{}, a2aRef{m, s})
+	return ref.Machine, ref.Session
+}
+func (h treeHost) RecheckRoutedQuestions(ctx context.Context, now time.Time) {
+	h.recheckRoutedQuestions(ctx, now)
+}
+func (h treeHost) CheckSpawnParent(ctx context.Context, cm, cs, pm, ps string) (bool, error) {
+	refs := h.references()
+	rules, err := refs.ReferenceRules(ctx, cm, cs)
+	if err != nil {
+		return false, err
+	}
+	if !rules.InTree() && (pm != cm || ps != cs) {
+		return false, refs.ReferenceError(ctx, sessiontree.ReferenceSpawnDescendant)
+	}
+	if err := refs.ReferenceError(ctx, rules.Check(refs.ReferenceKey(pm, ps), sessiontree.ReferenceSpawn)); err != nil {
+		return rules.InTree(), err
+	}
+	return rules.InTree(), nil
+}
+func (h treeHost) CheckTreeReportParent(ctx context.Context, from, to sessiontree.NodeKey) error {
+	return h.references().CheckTreeReportParent(ctx, from, to)
+}
+func (h treeHost) ReferenceError(ctx context.Context, d sessiontree.ReferenceDecision) error {
+	return h.references().ReferenceError(ctx, d)
+}
+func (h treeHost) ComputeWorktreeDiff(ctx context.Context, n proto.SessionTreeNode) (proto.SessionTreeDiffSummary, error) {
+	return h.worktreeDiff().Compute(ctx, n)
+}
+func (h treeHost) EnsureContinuationFence(ctx context.Context, n proto.SessionTreeNode) error {
+	return h.treeHandover().EnsureContinuationFence(ctx, n)
+}
+func (h treeHost) IsLegacyCommittedContinuation(ctx context.Context, n proto.SessionTreeNode) bool {
+	return h.treeHandover().IsLegacyCommittedContinuation(ctx, n)
+}
+func (h treeHost) DispatchContinuation(ctx context.Context, m assistantwire.Device, n proto.SessionTreeNode, op assistantwire.SessionTreeLaunchOperation) (proto.SessionTreeNode, error) {
+	return h.treeHandover().DispatchContinuation(ctx, m, n, op)
+}
+func (h treeHost) ContinuationStartParams(ctx context.Context, m assistantwire.Device, n proto.SessionTreeNode, op assistantwire.SessionTreeLaunchOperation) (json.RawMessage, error) {
+	return h.treeHandover().ContinuationStartParams(ctx, m, n, op)
+}
+func (h treeHost) RecordSessionStarted(m, s string, at time.Time) {
+	h.treeHibernate().RecordSessionStarted(m, s, at)
+}
+func (h treeHost) CompactRecoveryExtra(ctx context.Context, m, s string, rem int) string {
+	return assembleCompactRecovery(h.toolLanguage(ctx), "handover:"+s, h.compactRecoverySource(ctx, ContextParams{MachineID: m, SessionID: s}), rem)
+}
+func (h treeHost) LiveSession(ctx context.Context, m, sid string) (proto.Session, bool) {
+	return h.hierarchy().LiveSession(ctx, m, sid)
+}
+func (h treeHost) DeviceInfo(ctx context.Context, m string) (assistantwire.Device, bool) {
+	return h.hierarchy().Device(ctx, m)
+}
+func (h treeHost) LifecycleCapable(ctx context.Context, m string) bool {
+	return h.hierarchy().LifecycleCapable(ctx, m)
+}
+func (h treeHost) RuntimeConfig(ctx context.Context) proto.SessionTreeRuntimeConfig {
+	return h.hierarchy().RuntimeConfig(ctx)
+}
+func (h treeHost) VerifiedWorktree(ctx context.Context, n proto.SessionTreeNode) (string, error) {
+	return h.hierarchy().VerifiedWorktree(ctx, n)
+}
+func (h treeHost) ResumeLauncher(ctx context.Context, m, handle string) (string, error) {
+	return h.hierarchy().ResumeLauncher(ctx, m, handle)
+}
+func (h treeHost) WithLifecycle(fn func() error) error     { return h.hierarchy().WithLifecycle(fn) }
+func (h treeHost) PendingBrief(m, s string) (string, bool) { return h.hierarchy().PendingBrief(m, s) }
+func (h treeHost) PendingLaunchOps(ctx context.Context) ([]assistantwire.SessionTreeLaunchOperation, error) {
+	return h.hierarchy().Store().SessionTreeLaunches(ctx, "")
+}
+func (h treeHost) ClaimResume(ctx context.Context, n proto.SessionTreeNode, cap int, l ...assistantwire.SessionTreeLaunchReservation) (proto.SessionTreeNode, error) {
+	return h.hierarchy().Store().SessionTreeClaimResume(ctx, n, cap, l...)
+}
+func (h treeHost) SendStart(ctx context.Context, m string, op assistantwire.SessionTreeLaunchOperation) (proto.SessionTreeNode, error) {
+	return h.hierarchy().SendStart(ctx, m, op)
+}
+func (h treeHost) AttachHandle(ctx context.Context, n proto.SessionTreeNode, handle string) (proto.SessionTreeNode, error) {
+	return h.hierarchy().Store().SessionTreePatchRuntime(ctx, proto.SessionTreeRuntimePatch{
+		Machine: n.MachineID, Session: n.SessionID, ResumeHandle: &handle,
+	}, n.UpdatedAt)
+}
+func (h treeHost) ContinueNode(ctx context.Context, m, old string, exp time.Time, r assistantwire.SessionTreeLaunchReservation, al ...string) (proto.SessionTreeNode, error) {
+	return h.hierarchy().Store().SessionTreeContinueNode(ctx, m, old, exp, r, al...)
+}
+func (h treeHost) FinishHandover(ctx context.Context, n proto.SessionTreeNode) (proto.SessionTreeNode, error) {
+	return h.treeHandover().FinishHandover(ctx, n)
+}
+func (h treeHost) CloseProcess(ctx context.Context, m, handle, fence string, a bool) error {
+	return h.treeHibernate().CloseProcess(ctx, m, handle, fence, a)
+}
+func (h treeHost) LaunchSettled(ctx context.Context, n proto.SessionTreeNode) bool {
+	return h.hierarchy().LaunchSettled(ctx, n)
+}
+func (h treeHost) LaunchResult(ctx context.Context, id assistantwire.SessionTreeOperationID, f ...bool) (proto.SessionTreeNode, bool, error) {
+	return h.hierarchy().LaunchResult(ctx, id, f...)
+}
+func (h treeHost) StartParams(ctx context.Context, m assistantwire.Device, p proto.SessionTreeNode, req proto.SessionTreeSpawnRequest, pr *proto.ExecutionPoolResolveResult, op assistantwire.SessionTreeLaunchOperation) (json.RawMessage, error) {
+	return h.hierarchy().StartParams(ctx, m, p, req, pr, op)
+}
+func (h treeHost) DispatchReservedLaunch(ctx context.Context, m assistantwire.Device, res, pl proto.SessionTreeNode, req proto.SessionTreeSpawnRequest, pr *proto.ExecutionPoolResolveResult, op assistantwire.SessionTreeLaunchOperation) (proto.SessionTreeNode, error) {
+	return h.hierarchy().DispatchReservedLaunch(ctx, m, res, pl, req, pr, op)
+}
+func (h treeHost) DeliverEvent(ctx context.Context, child proto.SessionTreeNode, ev proto.SessionTreeEvent) {
+	h.hierarchy().DeliverEvent(ctx, child, ev)
+}
+func (h treeHost) PublishReport(ctx context.Context, child proto.SessionTreeNode, ev proto.SessionTreeEvent) {
+	h.hierarchy().PublishReport(ctx, child, ev)
+}
+func (h treeHost) CreateTodoForNode(ctx context.Context, t, d, f string) (string, error) {
+	return h.createTodoForNode(ctx, t, d, f)
+}
+func (h treeHost) BindNodeTodo(ctx context.Context, n proto.SessionTreeNode) { h.bindNodeTodo(ctx, n) }
+func (h treeHost) UnbindNodeTodo(ctx context.Context, id, m, s string) {
+	h.unbindNodeTodo(ctx, id, m, s)
+}
+func (h treeHost) SyncTodoFromNodeState(ctx context.Context, n proto.SessionTreeNode) {
+	h.syncTodoFromNodeState(ctx, n)
+}
+func (h treeHost) IsTodoActivelySupervised(todoID string) bool {
+	t, ok := h.todoNow(todoID)
+	return ok && t.DoneAt == nil && t.Supervision != nil && t.Supervision.Supervisor != ""
+}
+func (h treeHost) EmitTreeSuperviseSignal(ctx context.Context, c proto.SessionTreeNode, p sessiontree.NodeKey, ev proto.SessionTreeEvent, rk, d string) {
+	h.emitTreeSuperviseSignal(ctx, c, p, ev, rk, d)
+}
+func (h treeHost) AppendReportFeed(ctx context.Context, ps, ref, k, t string, ev []string) error {
+	_, err := h.appendFeed(ctx, ps, feedReport, ref, reportBody{Kind: k, Text: t, Evidence: ev})
+	return err
+}
+func (h treeHost) WakeFailureTargets(ctx context.Context, c proto.SessionTreeNode, d string) {
+	h.wakeFailureTargets(ctx, c, d)
 }

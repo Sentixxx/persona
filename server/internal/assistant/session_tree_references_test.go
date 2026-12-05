@@ -17,7 +17,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/agentevent"
 	"github.com/nwverse/persona/server/internal/assistant/projects"
-	"github.com/nwverse/persona/server/internal/assistant/sessiontreecomp"
+	"github.com/nwverse/persona/server/internal/assistant/references"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -285,7 +285,7 @@ func TestSessionReferenceDeniedExactMatchDoesNotUseVisiblePrefix(t *testing.T) {
 }
 
 func isReferenceTestDenial(err error) bool {
-	_, denied := errors.AsType[sessiontreecomp.ReferenceDenial](err)
+	_, denied := errors.AsType[references.ReferenceDenial](err)
 	return denied
 }
 
@@ -1427,14 +1427,15 @@ func TestSessionReferenceQueuedProjectReportRetiresAfterRefiling(t *testing.T) {
 	// recover source binding from session_tree_events when present, retire unverifiable reports, and
 	// preserve identifiable system alerts (SessionTreeEventErrorFinal).
 	fileTo(alpha.ID)
-	legacyReportEv := sessiontreecomp.TestHookMakeEvent(proto.SessionTreeEvent{
+	legacyReportEv := proto.SessionTreeEvent{
+		EventKey:   "ste_legacy_report",
 		Kind:       proto.SessionTreeEventReport,
 		ParentRef:  proto.EntityRef(alpha.NodeKey),
 		NodeRef:    proto.SessionEntityRef("server", "worker-c"),
 		ReportKind: "progress",
 		Text:       "Legacy pre-upgrade report",
 		CreatedAt:  time.Now().UTC(),
-	})
+	}
 	if err := s.sessionTreeStore().SessionTreeAddEvent(ctx, legacyReportEv); err != nil {
 		t.Fatal(err)
 	}
@@ -1457,13 +1458,14 @@ func TestSessionReferenceQueuedProjectReportRetiresAfterRefiling(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	legacyAlertEv := sessiontreecomp.TestHookMakeEvent(proto.SessionTreeEvent{
+	legacyAlertEv := proto.SessionTreeEvent{
+		EventKey:  "ste_legacy_alert",
 		Kind:      proto.SessionTreeEventErrorFinal,
 		ParentRef: proto.EntityRef(alpha.NodeKey),
 		NodeRef:   proto.SessionEntityRef("server", "worker-c"),
 		Text:      "Worker failed permanently",
 		CreatedAt: time.Now().UTC(),
-	})
+	}
 	if err := s.sessionTreeStore().SessionTreeAddEvent(ctx, legacyAlertEv); err != nil {
 		t.Fatal(err)
 	}
@@ -1568,7 +1570,7 @@ func TestSessionReferenceHandoverCarriesAliasGrants(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	succ, err := s.sessionTree().TestHookFinishHandover(ctx, hibernated)
+	succ, err := s.treeHandover().FinishHandover(ctx, hibernated)
 	if err != nil {
 		t.Fatal(err)
 	}

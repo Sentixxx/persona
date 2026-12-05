@@ -16,7 +16,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/kernel/seam"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
-	"github.com/nwverse/persona/server/internal/assistant/sessiontreecomp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -1017,36 +1016,16 @@ var errNoSupervisor = errors.New("no supervisor")
 type agentToolSurfaceKey struct{}
 type toolClockKey struct{}
 
-func withAgentToolSurface(ctx context.Context) context.Context {
-	return context.WithValue(ctx, agentToolSurfaceKey{}, true)
-}
-
-func isAgentToolSurface(ctx context.Context) bool {
-	return ctx != nil && ctx.Value(agentToolSurfaceKey{}) != nil
-}
-
-func withToolClock(ctx context.Context, now time.Time) context.Context {
-	return context.WithValue(ctx, toolClockKey{}, now)
-}
-
-func toolClock(ctx context.Context) time.Time {
-	if ctx == nil {
-		return time.Time{}
-	}
-	now, _ := ctx.Value(toolClockKey{}).(time.Time)
-	return now
-}
-
 func (s *Service) runAgentKernelTool(ctx context.Context, machine, session, name string, args json.RawMessage, now time.Time) (string, bool, error) {
-	tctx := withToolCaller(withAgentToolSurface(ctx), machine, session)
+	tctx := withToolCaller(context.WithValue(ctx, agentToolSurfaceKey{}, true), machine, session)
 	if !now.IsZero() {
-		tctx = withToolClock(tctx, now)
+		tctx = context.WithValue(tctx, toolClockKey{}, now)
 	}
 	if s.kernel != nil {
 		return s.kernel.RunTool(tctx, name, args)
 	}
 	reg := seam.NewRegistry(noopRoutes{}, seamAccess{}, seamBodies{}, seamDefects{s})
-	reg.Register(sessiontreecomp.NewModule(s.sessionTree()))
+	s.registerTreeModules(reg)
 	reg.Seal()
 	if sink, ok := s.nodeGraph().(nodegraph.HookSink); ok {
 		reg.BindGraph(sink)
@@ -1531,4 +1510,28 @@ func stoppedAgent(c proto.Session) bool {
 		return c.Capabilities == nil || !c.Capabilities.Send
 	}
 	return false
+}
+
+func (s *Service) checkTreeSpawnGuards(ctx context.Context, machine, handle, session string) error {
+	if err := s.toolVisibilityRefusal(ctx, machine, handle, "agent_start"); err != nil {
+		return err
+	}
+	if err := s.guardRefusal(ctx, machine, handle, "agent_start"); err != nil {
+		return err
+	}
+	if err := s.dispatchToolGuard(ctx, machine, handle, "agent_start"); err != nil {
+		return err
+	}
+	if err := s.ensureTodosLoaded(ctx); err != nil {
+		return err
+	}
+	if err := s.workerRefusal(ctx, machine, handle); err != nil {
+		return err
+	}
+	if handle != session {
+		if err := s.workerRefusal(ctx, machine, session); err != nil {
+			return err
+		}
+	}
+	return nil
 }

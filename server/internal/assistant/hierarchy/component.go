@@ -1,15 +1,9 @@
-// Package sessiontreecomp owns Persona's session tree runtime, in-memory fallback store,
-// HTTP routes, launch/resume/hibernation/retry/handover orchestration, session reference
-// governance, observed-session registration, and tree MCP tools.
-// It is an application component of the assistant built on platform.Base and registered
-// with the assistant's kernel through Module (kernel/seam).
-//
-//persona:layer application
-package sessiontreecomp
+package hierarchy
 
 import (
 	"context"
 	"encoding/json"
+	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/kernel/seam"
@@ -52,29 +46,25 @@ type Store interface {
 	SessionTreeCancelSubtree(context.Context, proto.SessionTreeCancelRequest) (proto.SessionTreeCancelResult, error)
 }
 
-// Host is what the sessiontreecomp component takes from the assistant Service: platform.Base
-// plus narrow ports for nodegraph, settings, fleet/machines, execution pools, worktrees, todos,
-// supervision signals, and tool guards.
+// Host is what the hierarchy component takes from the assistant Service: platform.Base
+// plus narrow ports for nodegraph, settings, fleet, execution pools, worktrees, todos,
+// supervision signals, and tool/reference/diff delegations.
 type Host interface {
 	platform.Base
 
 	Graph() nodegraph.Port
 
-	HasHub() bool
-	HasDevs() bool
-	HasStoreFn() bool
+	HasRuntime() bool
 
 	// Broadcast, settings, and caller context
 	BroadcastSessionTreeChanged(ctx context.Context)
 	SessionTreeRuntimeSetting(ctx context.Context) *proto.SessionTreeRuntimeConfig
 	SaveSessionTreeRuntimeSetting(ctx context.Context, cfg proto.SessionTreeRuntimeConfig) error
-	IsMainRootSession(ctx context.Context, machine, session string) bool
-	ToolLanguage(ctx context.Context) string
 	ToolCaller(ctx context.Context) (machine, conversation string)
 	IsAgentToolSurface(ctx context.Context) bool
 	ToolClock(ctx context.Context) time.Time
 
-	// Machines, fleet, subagents, archives, and directions
+	// Machines, fleet, and context filter
 	Canonical(machine string) string
 	ReferenceMachine(machine string) string
 	PhysicalAliases(machine string) []string
@@ -83,16 +73,9 @@ type Host interface {
 	DecoratedSessions(machine string) []proto.Session
 	DecoratedSession(machine, sid string) (proto.Session, bool)
 	NodeSession(machine, id string) (proto.Session, bool)
-	NodeSessions(machine string) []proto.Session
 	FleetShownSessions() map[string][]proto.Session
 	SyncFoldLink(node proto.SessionTreeNode)
-	EnsureSubagentsChecked(ctx context.Context, machine string, sessions []string)
-	SubagentParentLinks(keys []sessiontree.NodeKey) map[sessiontree.NodeKey]sessiontree.NodeKey
 	ExcludedByContextDirFilter(ctx context.Context, machine string, sess proto.Session) bool
-	ArchiveSessions(ctx context.Context) ([]proto.Session, error)
-	DirectionMachines(ctx context.Context) map[string]string
-	KnownRecordedSessions(ctx context.Context) ([]proto.Session, error)
-	TodoWorkerSupervisors(ctx context.Context, keys []sessiontree.NodeKey) (map[sessiontree.NodeKey]string, error)
 
 	// Execution pools, models, worktree, and agent runtime helpers
 	LookupEffectivePool(ctx context.Context, idOrAlias string) (proto.ExecutionPoolConfig, bool)
@@ -105,17 +88,21 @@ type Host interface {
 	StartResultUnknown(err error) bool
 	SendUnknown(err error) bool
 	RefusedWith(err error, code string) bool
-	IsNoTerminalStopError(err error) bool
 	LocalTabName(prompt string) string
-	LatestTurnError(sess proto.Session) (errText, errKind, errCode string)
-	RuntimeSessionBusy(sess proto.Session) bool
 
-	// Tools, guards, mentions, and compact recovery
+	// Tools, guards, references, diff, continuation, and startup tracking
 	CheckTreeSpawnGuards(ctx context.Context, machine, handle, session string) error
 	AllowUpReport(machine, session string, now time.Time) (ok bool, limit int, windowMinutes int)
-	ResolveA2ARef(ctx context.Context, machine, session string) (outMachine, outSession string)
 	RecheckRoutedQuestions(ctx context.Context, now time.Time)
-	CompactRecoveryExtra(ctx context.Context, machine, session string, remaining int) string
+	CheckSpawnParent(ctx context.Context, callerMachine, callerSession, parentMachine, parentSession string) (inTree bool, err error)
+	CheckTreeReportParent(ctx context.Context, from, to sessiontree.NodeKey) error
+	ReferenceError(ctx context.Context, decision sessiontree.ReferenceDecision) error
+	ComputeWorktreeDiff(ctx context.Context, node proto.SessionTreeNode) (proto.SessionTreeDiffSummary, error)
+	EnsureContinuationFence(ctx context.Context, next proto.SessionTreeNode) error
+	IsLegacyCommittedContinuation(ctx context.Context, next proto.SessionTreeNode) bool
+	DispatchContinuation(ctx context.Context, m assistantwire.Device, n proto.SessionTreeNode, op assistantwire.SessionTreeLaunchOperation) (proto.SessionTreeNode, error)
+	ContinuationStartParams(ctx context.Context, m assistantwire.Device, n proto.SessionTreeNode, op assistantwire.SessionTreeLaunchOperation) (json.RawMessage, error)
+	RecordSessionStarted(machine, session string, at time.Time)
 
 	// Todos, supervision signals, feed, and relay wakeups
 	CreateTodoForNode(ctx context.Context, title, description, fallbackID string) (string, error)
@@ -128,18 +115,19 @@ type Host interface {
 	WakeFailureTargets(ctx context.Context, child proto.SessionTreeNode, detail string)
 }
 
-// Component owns all session tree fallback storage, runtime tracking, lifecycle orchestration,
-// reference governance, registration, and MCP tool handlers.
+// Component owns session tree topology, fallback storage, lifecycle lock, HTTP routes, and tree_spawn/tree_report.
 type Component struct {
-	host Host
-	book sessionTreeBook
-	rt   sessionTreeRuntimeBook
+	host           Host
+	book           sessionTreeBook
+	mu             sync.Mutex
+	lifecycle      sync.Mutex
+	configOverride *proto.SessionTreeRuntimeConfig
 }
 
-// New constructs a session tree Component backed by host. A nil host is a defect.
+// New constructs a hierarchy Component backed by host. A nil host is a defect.
 func New(host Host) *Component {
 	if host == nil {
-		defect.Raise("sessiontreecomp.New", "the host is nil")
+		defect.Raise("hierarchy.New", "the host is nil")
 	}
 	return &Component{
 		host: host,
@@ -147,30 +135,38 @@ func New(host Host) *Component {
 	}
 }
 
-// Module registers all session-tree HTTP routes, tools, and graph hooks through the assistant's kernel (kernel/seam).
-// The zero Module has no component; only NewModule makes one.
+// Module registers session tree HTTP routes, tree_spawn/tree_report tools, ConnParent constraint, and graph subscriber.
 type Module struct {
 	comp *Component
 }
 
-// NewModule wraps comp as a kernel seam.Module. A nil comp is a defect.
+// NewModule wraps comp as a seam.Module. A nil comp is a defect.
 func NewModule(comp *Component) Module {
 	if comp == nil {
-		defect.Raise("sessiontreecomp.NewModule", "the component is nil")
+		defect.Raise("hierarchy.NewModule", "the component is nil")
 	}
 	return Module{comp: comp}
 }
 
-// Name is the session tree module's name in the kernel.
-func (Module) Name() seam.ModuleName { return seam.NewModuleName("sessiontree") }
+// Name is the hierarchy module's name in the kernel.
+func (Module) Name() seam.ModuleName { return seam.NewModuleName("hierarchy") }
 
-// Register adds all session-tree and session-reference HTTP routes, tools, and graph hooks through k. A zero Module is a defect.
+// Register adds session tree HTTP routes, tree_spawn/tree_report tools, ConnParent constraint, and graph subscriber through k.
 func (m Module) Register(k seam.Kernel) {
 	if m.comp == nil {
-		defect.Raise("sessiontreecomp.Module.Register", "a Module comes from NewModule")
+		defect.Raise("hierarchy.Module.Register", "a Module comes from NewModule")
 	}
-	m.comp.registerSessionTreeRoutes(k)
-	m.comp.registerSessionTreeTools(k)
-	k.GraphSubscriber(sessionTreeGraphSubscriber{comp: m.comp})
-	k.PolicyHook(sessionTreePolicyHook{comp: m.comp})
+	m.comp.registerRoutes(k)
+	m.comp.registerTools(k)
+	k.GraphConstraint(parentGraphConstraint{})
+	k.GraphSubscriber(hierarchyGraphSubscriber{comp: m.comp})
+}
+
+// BindGraphHooks installs the component's ConnParent constraint and GraphSubscriber directly on sink.
+func (c *Component) BindGraphHooks(sink nodegraph.HookSink) {
+	if sink == nil {
+		return
+	}
+	sink.RegisterConstraint(parentGraphConstraint{})
+	sink.RegisterSubscriber(hierarchyGraphSubscriber{comp: c})
 }
