@@ -50,6 +50,7 @@ import { useFreshWords } from "./fresh-words";
 import { Icon } from "../../ui/icons";
 import { WorkGroup, WorkNodes, type WorkProps } from "./WorkGroup";
 import { turnChanges, turnChangesHeight } from "../../lib/turn-changes";
+import { useTurnChangesShown } from "../../lib/turn-changes-shown";
 import type { Step } from "../../lib/turns";
 import { useCallSeeker } from "./jump";
 import { t } from "../../i18n";
@@ -535,7 +536,9 @@ export const SegmentView = memo(function SegmentView({
   // the files this finished Agent exchange changed (cindy's TurnChangesCard): its own edits, never a Persona
   // conversation's (super rules 0 and 4), never while it runs, never in a supervision trace, and never when the page
   // starts inside it (no message of the user's): edits before the page would be missing from its counts
-  const counted = !live && !trace && lineStyle === "agents" && Boolean(seg.user);
+  // (and only while Settings › Agents › "Changed files after each reply" is on: off by default, lib/turn-changes-shown.ts)
+  const cardOn = useTurnChangesShown();
+  const counted = cardOn && !live && !trace && lineStyle === "agents" && Boolean(seg.user);
   // the session's folder from the store, so the card follows it when it comes in after the transcript
   const cwd = useStore(() => (counted ? getSession(mid, sid)?.cwd : undefined));
   const changes = useMemo(() => (counted ? turnChanges(own, cwd) : null), [counted, own, cwd]);

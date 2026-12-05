@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
@@ -297,48 +296,6 @@ func (s *Service) openTaskSupervises(ctx context.Context, machine, sessionID str
 	}
 }
 
-// questionTexts are the question wordings on ix, lower-cased, for telling two cards of one ask apart.
-func questionTexts(ix proto.Interaction) []string {
-	var out []string
-	seen := map[string]bool{}
-	add := func(t string) {
-		t = strings.ToLower(strings.TrimSpace(t))
-		if t == "" || seen[t] {
-			return
-		}
-		seen[t] = true
-		out = append(out, t)
-	}
-	for _, q := range ix.Questions {
-		add(q.Question)
-		add(q.Header)
-	}
-	if ix.Dialog != nil {
-		add(ix.Dialog.Question)
-	}
-	return out
-}
-
-// questionTextsOverlap reports whether two cards ask the same thing. A short fragment does not count: a header of a
-// few letters would match an unrelated question.
-func questionTextsOverlap(a, b []string) bool {
-	for _, x := range a {
-		for _, y := range b {
-			if x == y {
-				return true
-			}
-			short, long := x, y
-			if len(long) < len(short) {
-				short, long = long, short
-			}
-			if utf8.RuneCountInString(short) >= 8 && strings.Contains(long, short) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 // approvalWordsDecisionClass maps the owner-decision risk words shared by userScreen and userApproval
 // to their trusted DecisionClass (money, irreversible, or outward), or "" when none match.
 func approvalWordsDecisionClass(text string) proto.DecisionClass {
@@ -548,7 +505,11 @@ func (s *Service) routeAsk(ix proto.Interaction) bool {
 	shown.Delegating = true
 	s.show(shown)
 	s.workEvent(ix.MachineID, ix.SessionID, "ask_routed", map[string]any{"to": ladder[0], "kind": ix.Kind, "todo": todo, "id": ix.ID})
-	s.signalAsk(todo, ladder[0], ix, 0)
+	if v, suppressed := s.cardBurstTracker().ShouldSuppressNotification(ix.ID); suppressed {
+		s.noteCardBurstCoalesced(ix, v, "supervisor_route")
+	} else {
+		s.signalAsk(todo, ladder[0], ix, 0)
+	}
 	return true
 }
 

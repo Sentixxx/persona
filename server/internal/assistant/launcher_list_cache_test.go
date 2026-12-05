@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -884,4 +885,46 @@ func TestLauncherListCacheOutOfOrderRefreshDoesNotOverwriteNewerEntry(t *testing
 			t.Fatalf("total RPCs = %d, want 2 (third read must hit cache)", got)
 		}
 	})
+}
+
+func TestModelConfigAndLaunchersRequestDeviceMemo(t *testing.T) {
+	readMemo := func(t *testing.T, s *Service, f *fakeHub, path string) []byte {
+		t.Helper()
+		var calls []DeviceCall
+		ctx := context.WithValue(t.Context(), deviceCallsForTest{}, &calls)
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil))
+		if w.Code != http.StatusOK {
+			t.Fatalf("GET %s: %d %s", path, w.Code, w.Body)
+		}
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		devReads, lReads := 0, 0
+		for _, c := range calls {
+			switch c.Method {
+			case DeviceDevicesList:
+				devReads++
+			case DeviceLaunchersList:
+				lReads++
+			}
+		}
+		if devReads != 1 || lReads != 0 {
+			t.Fatalf("GET %s sent %d devices.list and %d launchers.list calls, want 1 and 0", path, devReads, lReads)
+		}
+		return w.Body.Bytes()
+	}
+
+	s, f, _ := modelService(t)
+	f.mu.Lock()
+	f.devices = []Device{{ID: "server", Online: true, ClaudeVersion: "2.1.308"}}
+	f.zshrc = map[string][]proto.Launcher{"server": {{Name: "claude"}}}
+	f.mu.Unlock()
+	setModel(t, s, "assistant", ModelBinding{Provider: "launcher.claude", Model: "main-model"})
+	setModel(t, s, purposeMeetingRoom, ModelBinding{Provider: "launcher.claude", Model: "room-model"})
+	s.zshrcLaunchers(t.Context(), false)
+
+	readMemo(t, s, f, "/api/v1/model-config")
+	readMemo(t, s, f, "/api/v1/model-config/purposes/"+purposeMeetingRoom)
+	readMemo(t, s, f, "/api/v1/machines/server/launchers?purpose=assistant")
+	readMemo(t, s, f, "/api/v1/machines/server/launchers")
 }

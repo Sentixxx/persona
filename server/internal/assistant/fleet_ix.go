@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/assistant/cardburst"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/db"
@@ -149,6 +150,7 @@ func orcaOwnerItemCard(ix proto.Interaction) bool {
 // supervising conversation first (ask_route.go); a question the assistant may answer for the user goes to it first
 // (fleet_delegate.go).
 func (s *Service) announce(ix proto.Interaction) {
+	s.noteCardBurstTripped(ix, s.cardBurstTracker().Observe(s.cardBurstScope(context.Background(), ix), ix))
 	// The owner answers this in Orca. Do not delegate it, route it to a supervisor, or fold a quiet task's
 	// copy into the main conversation: an answer from there cannot be written back.
 	if orcaOwnerItemCard(ix) {
@@ -185,6 +187,36 @@ func (s *Service) announce(ix proto.Interaction) {
 		return
 	}
 	s.tell(ix)
+}
+
+func (s *Service) cardBurstTracker() *cardburst.Tracker {
+	s.fleet.mu.Lock()
+	if s.fleet.cardBurst == nil {
+		s.fleet.cardBurst = cardburst.New()
+	}
+	t := s.fleet.cardBurst
+	s.fleet.mu.Unlock()
+	return t
+}
+func (s *Service) cardBurstScope(ctx context.Context, ix proto.Interaction) string {
+	if ix.SessionID == "" {
+		return ""
+	}
+	machine := s.canonical(ix.MachineID)
+	if t, found := s.taskOf(ctx, machine, ix.SessionID); found && t.DoneAt == nil {
+		return "task:" + t.ID
+	}
+	return "session:" + machine + "\x00" + ix.SessionID
+}
+func (s *Service) noteCardBurstCoalesced(ix proto.Interaction, v cardburst.Verdict, surface string) {
+	s.workEvent(ix.MachineID, ix.SessionID, "card_burst_coalesced", map[string]any{"id": ix.ID, "kind": ix.Kind, "surface": surface, "count": v.Count(), "suppressed": v.Suppressed(), "pattern": v.Label(), "sample": v.Sample()})
+}
+func (s *Service) noteCardBurstTripped(ix proto.Interaction, v cardburst.Verdict) {
+	if !v.JustTripped() {
+		return
+	}
+	s.logf("card burst circuit breaker tripped (%s): %d similar requests (%s)", v.Scope(), v.Count(), v.Label())
+	s.workEvent(ix.MachineID, ix.SessionID, "card_burst_tripped", map[string]any{"id": ix.ID, "kind": ix.Kind, "count": v.Count(), "suppressed": v.Suppressed(), "pattern": v.Label(), "sample": v.Sample(), "cooldown_sec": int(v.CooldownRemaining().Seconds())})
 }
 
 // ownerQuestionRingFor is how long a pushed owner-turn question still counts as that session's open ask after its
@@ -277,7 +309,7 @@ func (s *Service) takeOwnerQuestionPush(ix proto.Interaction) bool {
 }
 
 func newOwnerQuestionRing(ix proto.Interaction, now time.Time) ownerQuestionRing {
-	return ownerQuestionRing{id: ix.ID, toolUse: ix.ToolUseID, texts: questionTexts(ix), at: now}
+	return ownerQuestionRing{id: ix.ID, toolUse: ix.ToolUseID, texts: cardburst.QuestionTexts(ix), at: now}
 }
 
 // takenBy keeps the remembered wording and moves the ring onto ix, the card now open for that ask.
@@ -296,7 +328,7 @@ func ownerAskRelationOf(ring ownerQuestionRing, ix proto.Interaction, now time.T
 		return ownerAskPush()
 	}
 	sameTool := ring.toolUse != "" && ring.toolUse == ix.ToolUseID
-	if !sameTool && !questionTextsOverlap(ring.texts, questionTexts(ix)) {
+	if !sameTool && !cardburst.QuestionTextsOverlap(ring.texts, cardburst.QuestionTexts(ix)) {
 		return ownerAskPush()
 	}
 	if sameTool || now.Sub(ring.at) <= ownerQuestionRingFor {
@@ -352,6 +384,10 @@ func (s *Service) tellApps(ix proto.Interaction) proto.Interaction {
 // and the topic of the agent's todo unless the agent is muted, and the Feishu bot and the channels.
 func (s *Service) tellUser(ix proto.Interaction, push bool) {
 	if s.directoryHiddenSession(ix.MachineID, ix.SessionID) {
+		return
+	}
+	if v, suppressed := s.cardBurstTracker().ShouldSuppressNotification(ix.ID); suppressed {
+		s.noteCardBurstCoalesced(ix, v, "user_push")
 		return
 	}
 	s.recordConfirmationNotification(ix)
@@ -866,6 +902,20 @@ func (s *Service) waitRegisteredInteraction(ctx context.Context, ix proto.Intera
 	}
 	if ix.Kind == proto.IxElicitation && !s.elicitationReachable(ix) {
 		return proto.Resolution{Dismiss: true}, nil
+	}
+	if !again && restoredHandoff == nil {
+		if burst := s.cardBurstTracker().Observe(s.cardBurstScope(ctx, ix), ix); burst.Tripped() {
+			if res, ok := burst.FailClosedResolution(ix); ok {
+				s.noteCardBurstTripped(ix, burst)
+				if prepared != nil {
+					prepared.result, prepared.outcome = res, approvalops.Outcome{Text: res.Message}
+				}
+				releaseAdmission()
+				return res, nil
+			}
+		} else if note := burst.CoalesceNote(); note != "" {
+			ix.Reason = strings.TrimSpace(ix.Reason + " " + note)
+		}
 	}
 	p := &pending{ix: ix, done: make(chan proto.Resolution, 1), prepared: prepared, seenTTL: seenTTL, deadlineChanged: make(chan struct{}, 1)}
 	if restoredHandoff != nil {
@@ -1780,6 +1830,7 @@ func (s *Service) resolveActiveAnswer(ctx context.Context, id string, r proto.Re
 		if err := s.recordEndOccurrenceStrictBy(p.ix, status, by, &kept); err != nil {
 			s.logf("record local interaction occurrence outcome: %v", err)
 		}
+		s.cardBurstTracker().OnResolved(s.cardBurstScope(ctx, p.ix), p.ix, told, status)
 		s.finished(p)
 		s.interactionResolvedSoon(context.Background(), InteractionResolved{Interaction: p.ix, Resolution: told, Status: status})
 		return err
@@ -1801,6 +1852,7 @@ func (s *Service) resolveActiveAnswer(ctx context.Context, id string, r proto.Re
 	if ownerOnlyTimedCard(p.ix) {
 		s.clearOwnerActionCardWait(p.ix)
 	}
+	s.cardBurstTracker().OnResolved(s.cardBurstScope(ctx, p.ix), p.ix, told, status)
 	s.interactionResolvedSoon(context.Background(), InteractionResolved{Interaction: p.ix, Resolution: told, Status: status})
 	if remember {
 		s.keepAlways(p.ix, r) // kept before the hook hears: its next card may follow at once
@@ -1991,6 +2043,7 @@ func (s *Service) finished(p *pending) {
 	if p.claimed || p.expired || p.answeredBy != "" {
 		s.clearOwnerQuestionRing(ix)
 	}
+	s.cardBurstTracker().OnFinished(ix.ID)
 	if v, ok := s.cardAsks.Load(ix.ID); ok {
 		if src, _ := v.(string); src == cardOwnerTurnQuestion {
 			s.cardAsks.Delete(ix.ID)

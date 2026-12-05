@@ -4,7 +4,7 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
 import { Button } from "../ui/atoms";
 import { t } from "../i18n";
-import { reportBoundary } from "../lib/error-reports";
+import { reportBoundary } from "../lib/error-hook";
 
 const RELOADED = "persona.chunkReload";
 

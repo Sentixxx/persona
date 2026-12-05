@@ -204,6 +204,7 @@ func launcherListFetchTimeout(ctx context.Context) time.Duration {
 // short-TTL cache and singleflight group. Explicit refreshes bypass the positive cache, forward
 // refresh:true to the node, and backfill the cache on success. Failed or timed-out reads are never cached.
 func (s *Service) cachedLauncherList(ctx context.Context, machine string, opts launcherListReadOpts, out any) error {
+	ctx = withoutRequestDeviceMemo(ctx)
 	if err := ctx.Err(); err != nil {
 		return err
 	}

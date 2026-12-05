@@ -8,11 +8,11 @@ import (
 	"net/http"
 	"runtime/debug"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/inboxview"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
@@ -68,14 +68,9 @@ func leanListed(c *InboxItem) *InboxItem {
 	return &l
 }
 
-// inboxListOrder is the list's order: newest first, and by id among items of the same moment (mail and Feishu items
-// are often filed together). The items come from a map: without the id, the same list came out in another order on
-// every request, so the merged answer's validator never matched (#4739).
-func inboxListOrder(at1 time.Time, id1 string, at2 time.Time, id2 string) int {
-	if c := at2.Compare(at1); c != 0 {
-		return c
-	}
-	return strings.Compare(id1, id2)
+// keepWithoutFoldedNoise keeps handoffs so conversations can show their wrap-up chips.
+func (it *InboxItem) keepWithoutFoldedNoise() bool {
+	return len(it.Handoffs) > 0 || it.status() != StatusNoise || it.nowKey() != NowFolded
 }
 
 // forgetListed drops the kept bytes of the items changed, under b.mu.
@@ -123,7 +118,7 @@ func (s *Service) inboxListBytes(shape inboxShape, withIDs bool) ([][]byte, []st
 	rows := make([]inboxListRow, 0, len(b.items))
 	misses := 0
 	for _, it := range b.items {
-		if duplicates.hidden[it.ID] || !inboxShows(it, cutoff, cut, all) {
+		if duplicates.hidden[it.ID] || !inboxShows(it, cutoff, cut, all) || (shape.omitFolded && !it.keepWithoutFoldedNoise()) {
 			continue
 		}
 		it.arrived(now)
@@ -158,7 +153,7 @@ func (s *Service) inboxListBytes(shape inboxShape, withIDs bool) ([][]byte, []st
 		}
 	}
 	b.mu.Unlock()
-	slices.SortFunc(rows, func(x, y inboxListRow) int { return inboxListOrder(x.at, x.it.ID, y.at, y.it.ID) })
+	slices.SortFunc(rows, func(x, y inboxListRow) int { return inboxview.CompareListRows(x.at, x.it.ID, y.at, y.it.ID) })
 	out := make([][]byte, len(rows))
 	var encoded []inboxListed // the misses' bytes, both shapes, to keep (tok is the row's)
 	if misses > 0 {
@@ -218,18 +213,22 @@ type inboxListResponse struct {
 // writeInboxList writes GET /api/v1/inbox's answer for all (and POST /api/v1/inbox/refresh's): the bytes
 // apierr.WriteJSON writes of inboxListResponse, its keys in declaration order, HTML escaped as encoding/json escapes
 // them and a newline at the end, with each item's kept bytes in place.
-func (s *Service) writeInboxList(ctx context.Context, w http.ResponseWriter, all bool) {
+func (s *Service) writeInboxList(ctx context.Context, w http.ResponseWriter, all, omitFolded bool) {
 	stored, known := s.inboxStoredSources(ctx)
 	var presence *assistantwire.InboxStoredSources
 	if known {
 		presence = &stored
 	}
 	if inboxListMemoOn {
-		if items, asOf, ok := s.inboxListRaw(all); ok && writeInboxItems(w, items, asOf, s.inboxTriage(), presence) {
+		if items, _, asOf, ok := s.inboxListBytes(inboxShape{all: all, omitFolded: omitFolded}, false); ok && writeInboxItems(w, items, asOf, s.inboxTriage(), presence) {
 			return
 		}
 	}
-	items, asOf := s.inboxListAt(all)
+	var keep func(*InboxItem) bool
+	if omitFolded {
+		keep = (*InboxItem).keepWithoutFoldedNoise
+	}
+	items, asOf := s.inboxListWhere(all, keep)
 	apierr.WriteJSON(w, inboxListResponse{AsOf: asOf, Items: items, StoredSources: presence, Triage: s.inboxTriage()})
 }
 

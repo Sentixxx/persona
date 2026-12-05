@@ -8,7 +8,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const reported = vi.hoisted(() => vi.fn());
-vi.mock("../lib/error-reports", () => ({ reportBoundary: reported }));
+vi.mock("../lib/error-hook", () => ({ reportBoundary: reported }));
 
 import { lazyDialog, lazyOverlay } from "./LazyOverlay";
 

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/inboxview"
 	"github.com/nwverse/persona/server/internal/deeplink"
 	"github.com/nwverse/persona/server/internal/kb"
 )
@@ -71,7 +72,7 @@ func (s *Service) inboxOfKBChat(ctx context.Context, c *kb.Chat) []*kbChatInboxI
 			}
 			return 1
 		}
-		return inboxListOrder(x.UpdatedAt, x.ID, y.UpdatedAt, y.ID)
+		return inboxview.CompareListRows(x.UpdatedAt, x.ID, y.UpdatedAt, y.ID)
 	})
 	return out[:min(len(out), kbChatInboxMost)]
 }

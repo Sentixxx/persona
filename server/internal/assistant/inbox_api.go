@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/inboxview"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -51,11 +52,14 @@ func (s *Service) inboxRoutes() {
 		if !s.inboxUp(w, r) {
 			return
 		}
-		if q := r.URL.Query(); q.Has("since") { // only what changed since a list it had (inbox_delta.go)
-			s.writeInboxSince(r.Context(), w, inboxShape{all: q.Get("sources") == "all", lean: q.Get("chain") == "last"}, q.Get("since"))
+		q := r.URL.Query()
+		all := q.Get("sources") == "all"
+		omitFolded := q.Get("folded") == "omit"
+		if q.Has("since") { // only what changed since a list it had (inbox_delta.go)
+			s.writeInboxSince(r.Context(), w, inboxShape{all: all, lean: q.Get("chain") == "last", omitFolded: omitFolded}, q.Get("since"))
 			return
 		}
-		s.writeInboxList(r.Context(), w, r.URL.Query().Get("sources") == "all") // from each item's kept bytes (inbox_list_memo.go)
+		s.writeInboxList(r.Context(), w, all, omitFolded) // from each item's kept bytes (inbox_list_memo.go)
 	})
 	s.handle("GET /api/v1/inbox/{id}", func(w http.ResponseWriter, r *http.Request) {
 		if !s.inboxUp(w, r) {
@@ -308,7 +312,7 @@ func (s *Service) inboxRoutes() {
 				"error": i18n.T(l, "assistant-inbox.refresh_failed"), "detail": i18n.Localize(err, l), "retryable": true})
 			return
 		}
-		s.writeInboxList(r.Context(), w, r.URL.Query().Get("sources") == "all")
+		s.writeInboxList(r.Context(), w, r.URL.Query().Get("sources") == "all", false)
 	})
 }
 
@@ -387,7 +391,11 @@ func (s *Service) inboxList(all bool) []InboxItem {
 
 // inboxListAt is inboxList and the moment it was read (as_of): everything listed arrived by then.
 func (s *Service) inboxListAt(all bool) ([]InboxItem, time.Time) {
-	if inboxMemoVerify { // tests: every list checks the bytes GET /api/v1/inbox keeps too (inbox_list_memo.go)
+	return s.inboxListWhere(all, nil)
+}
+
+func (s *Service) inboxListWhere(all bool, keep func(*InboxItem) bool) ([]InboxItem, time.Time) {
+	if inboxMemoVerify && keep == nil { // tests: every list checks the bytes GET /api/v1/inbox keeps too (inbox_list_memo.go)
 		s.inboxListRaw(all)
 	}
 	b := &s.inbox
@@ -399,7 +407,7 @@ func (s *Service) inboxListAt(all bool) ([]InboxItem, time.Time) {
 	duplicates := b.larkDuplicates(cutoff, cut, all)
 	out := make([]InboxItem, 0, len(b.items))
 	for _, it := range b.items {
-		if duplicates.hidden[it.ID] || !inboxShows(it, cutoff, cut, all) {
+		if duplicates.hidden[it.ID] || !inboxShows(it, cutoff, cut, all) || (keep != nil && !keep(it)) {
 			continue
 		}
 		it.arrived(now)
@@ -408,7 +416,7 @@ func (s *Service) inboxListAt(all bool) ([]InboxItem, time.Time) {
 		out = append(out, item)
 	}
 	sort.Slice(out, func(i, j int) bool {
-		return inboxListOrder(out[i].UpdatedAt, out[i].ID, out[j].UpdatedAt, out[j].ID) < 0
+		return inboxview.CompareListRows(out[i].UpdatedAt, out[i].ID, out[j].UpdatedAt, out[j].ID) < 0
 	})
 	return out, now
 }

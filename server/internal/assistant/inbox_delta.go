@@ -37,9 +37,10 @@ const (
 	inboxSnapshotTTL  = time.Hour
 )
 
-// inboxShape is what a list holds besides its items' state: the connectors' items too (sources=all), and done items'
-// chains cut to their newest entry (chain=last, #4742). A cursor follows only a list of its own shape.
-type inboxShape struct{ all, lean bool }
+// inboxShape is what a list holds besides its items' state: the connectors' items too (sources=all), done items'
+// chains cut to their newest entry (chain=last, #4742), and open folded noise omitted (folded=omit, #23145).
+// A cursor follows only a list of its own shape.
+type inboxShape struct{ all, lean, omitFolded bool }
 
 // inboxSnapshot is a list a cursor names: each item's sum by id, and a sum of the whole (ids and sums in order).
 type inboxSnapshot struct {
@@ -148,7 +149,7 @@ func (k *inboxSnapshots) expire(now time.Time) {
 func (s *Service) writeInboxSince(ctx context.Context, w http.ResponseWriter, shape inboxShape, since string) {
 	raws, ids, asOf, ok := s.inboxListRawIDs(shape)
 	if !inboxListMemoOn || !ok {
-		s.writeInboxList(ctx, w, shape.all)
+		s.writeInboxList(ctx, w, shape.all, shape.omitFolded)
 		return
 	}
 	stored, known := s.inboxStoredSources(ctx)

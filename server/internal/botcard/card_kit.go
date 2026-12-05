@@ -267,13 +267,7 @@ func (c *Card) Panel(title string, expanded bool, md string) *Card {
 	if strings.TrimSpace(md) == "" {
 		return c
 	}
-	c.Body.Elements = append(c.Body.Elements, map[string]any{"tag": "collapsible_panel", "expanded": expanded,
-		"header": map[string]any{"title": map[string]any{"tag": "markdown", "content": title}, "vertical_align": "center",
-			"icon":          map[string]any{"tag": "standard_icon", "token": "down-small-ccm_outlined", "size": "16px 16px"},
-			"icon_position": "right", "icon_expanded_angle": -180},
-		"border": map[string]any{"color": "grey", "corner_radius": "6px"}, "vertical_spacing": "8px",
-		"padding": "8px 12px 8px 12px", "elements": []any{map[string]any{"tag": "markdown", "content": md}}})
-	return c
+	return c.PanelElements(title, expanded, MarkdownBlock(md))
 }
 
 // MarkdownID adds a block of card Markdown with an element id (what a streaming card writes into), empty or not.

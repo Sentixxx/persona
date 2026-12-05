@@ -90,6 +90,7 @@ go server/internal/assistant/agentlistview core
 go server/internal/assistant/agentlistview/agentlistviewadapt core
 go server/internal/assistant/agentview core
 go server/internal/assistant/archiverecovery core
+go server/internal/assistant/cardburst core
 go server/internal/assistant/chatsearch core
 go server/internal/assistant/closedtasks core
 go server/internal/assistant/conversationtopics core
@@ -97,6 +98,8 @@ go server/internal/assistant/conversationtopics/conversationtopicsadapt core
 go server/internal/assistant/externalbinding core
 go server/internal/assistant/externalbinding/externalbindingadapt core
 go server/internal/assistant/externalsourcestore core
+go server/internal/assistant/feedwindow core
+go server/internal/assistant/feishutier core
 go server/internal/assistant/fleetcount core
 go server/internal/assistant/fleetcount/fleetcountadapt core
 go server/internal/assistant/fleetcount/fleetcounttest core
@@ -104,6 +107,7 @@ go server/internal/assistant/fleetview core
 go server/internal/assistant/inboxoffer core
 go server/internal/assistant/inboxoffer/inboxofferadapt core
 go server/internal/assistant/inboxoffer/inboxoffertest core
+go server/internal/assistant/inboxview core
 go server/internal/assistant/kblark core
 go server/internal/assistant/kernel core
 go server/internal/assistant/kernel/seam core
@@ -133,6 +137,7 @@ go server/internal/assistant/todo/state/stateadapt core
 go server/internal/assistant/todo/statestore core
 go server/internal/assistant/todo/topology core
 go server/internal/assistant/todo/timeline core
+go server/internal/assistant/turnchanges core
 go server/internal/assistant/webbundlereview core
 go server/internal/assistantskills core
 go server/internal/assistantwire core

@@ -1,102 +1,131 @@
 package assistant
 
 import (
-	"cmp"
 	"context"
-	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"slices"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/feedwindow"
 	"github.com/nwverse/persona/server/internal/db"
 )
 
-var errFeedCursor = errors.New("invalid feed cursor")
-
-type feedCursor struct {
-	Version      int       `json:"version"`
-	Conversation string    `json:"conversation"`
-	Since        time.Time `json:"since"`
-	Until        time.Time `json:"until"`
-	AfterAt      time.Time `json:"after_at"`
-	AfterID      string    `json:"after_id"`
+// feedOpenStore reads what a bounded feed read keeps from before its window (db.FeedOpen).
+type feedOpenStore interface {
+	FeedOpen(context.Context, string, time.Time, time.Time, int) ([]db.FeedRow, error)
 }
 
-func parseFeedCursor(raw, conversation string) (feedCursor, error) {
-	var c feedCursor
-	if len(raw) > 8192 {
-		return c, errFeedCursor
-	}
-	body, err := base64.RawURLEncoding.DecodeString(raw)
-	if err != nil || json.Unmarshal(body, &c) != nil || c.Version != 1 || c.Conversation != conversation ||
-		c.Until.IsZero() || c.AfterAt.IsZero() || c.AfterID == "" || c.AfterAt.After(c.Until) || c.Since.After(c.Until) {
-		return feedCursor{}, errFeedCursor
-	}
-	return c, nil
-}
-
-// feedPageStore is optional so legacy Store implementations retain their original
-// Feed behavior. Explicit pagination needs a store with this bounded query.
-type feedPageStore interface {
-	FeedPage(context.Context, string, time.Time, time.Time, time.Time, string, int) ([]db.FeedRow, error)
-}
-
-func inFeedWindow(it FeedItem, c feedCursor, plan *TaskPlan) bool {
-	within := func(at *time.Time) bool { return at != nil && at.After(c.Since) && !at.After(c.Until) }
-	return !it.At.After(c.Until) && (it.At.After(c.Since) ||
+func inFeedWindow(it FeedItem, c feedwindow.Cursor, plan *TaskPlan) bool {
+	within := func(at *time.Time) bool { return at != nil && at.After(c.Since()) && !at.After(c.Until()) }
+	return !it.At.After(c.Until()) && (it.At.After(c.Since()) ||
 		it.Kind == feedPlan && plan != nil && within(&plan.UpdatedAt) || it.Kind == feedMessage &&
 		(within(cardSentAt(it)) || within(cardChangedAt(it))))
+}
+
+type feedClearWindow struct {
+	at     *time.Time
+	now    time.Time
+	before bool
+}
+
+type feedClearWindowKey struct{}
+
+func (s *Service) feedClearWindow(_ context.Context, _ string, _ bool, now time.Time) (feedClearWindow, error) {
+	return feedClearWindow{now: now}, nil
 }
 
 // pagedFeed preserves since and until across every page. The cursor advances by
 // (at,id), never by since: old updates may fill an entire first page.
 func (s *Service) pagedFeed(ctx context.Context, conversation string, since time.Time, cursor string) ([]FeedItem, string, error) {
-	c := feedCursor{Version: 1, Conversation: conversation, Since: since, Until: decisionNow()}
+	window, ok := ctx.Value(feedClearWindowKey{}).(feedClearWindow)
+	if !ok {
+		window.now = decisionNow()
+	}
+	c, ok := feedwindow.Start(conversation, since, window.now, window.at, window.before)
 	if cursor != "" {
 		var err error
-		c, err = parseFeedCursor(cursor, conversation)
-		if err != nil {
+		if c, err = feedwindow.Resume(cursor, conversation, window.at, window.before); err != nil {
 			return nil, "", err
 		}
+	} else if !ok {
+		return []FeedItem{}, "", nil
 	}
 	var items []FeedItem
 	if st := s.store(); st != nil {
-		ps, ok := st.(feedPageStore)
+		ps, ok := st.(feedwindow.PageStore)
 		if !ok {
 			return nil, "", errors.New("feed pagination requires a compatible store")
 		}
-		rows, err := ps.FeedPage(ctx, conversation, c.Since, c.Until, c.AfterAt, c.AfterID, feedPage+1)
+		afterAt, afterID := c.After()
+		rows, err := ps.FeedPage(ctx, conversation, c.Since(), c.Until(), afterAt, afterID, feedPage+1)
 		if err != nil {
 			return nil, "", err
 		}
 		for _, row := range rows {
-			items = append(items, FeedItem{ID: row.ID, Conversation: row.Conversation, At: row.At, Kind: row.Kind, Ref: row.Ref, Body: row.Body})
+			items = append(items, FeedItem(row))
 		}
 	} else {
 		s.tasks.mu.Lock()
 		for _, it := range s.tasks.feed[conversation] {
-			after := it.At.After(c.AfterAt) || it.At.Equal(c.AfterAt) && it.ID > c.AfterID
-			if after && inFeedWindow(it, c, s.tasks.plans[it.Ref]) {
+			if c.Follows(it.At, it.ID) && inFeedWindow(it, c, s.tasks.plans[it.Ref]) {
 				items = append(items, it)
 			}
 		}
 		s.tasks.mu.Unlock()
-		slices.SortFunc(items, func(a, b FeedItem) int { return cmp.Or(a.At.Compare(b.At), cmp.Compare(a.ID, b.ID)) })
+		feedwindow.SortItems(items)
 	}
-	next := ""
-	if len(items) > feedPage {
-		items = items[:feedPage]
-		last := items[len(items)-1]
-		c.AfterAt, c.AfterID = last.At, last.ID
-		raw, _ := json.Marshal(c)
-		next = base64.RawURLEncoding.EncodeToString(raw)
+	items, next := c.Page(items, feedPage)
+	return s.shownFeed(ctx, conversation, items), next, nil
+}
+
+// openFeed is page with what a bounded feed read adds from before its window: the cards in (floor, before] that
+// still ask something of the owner (feedwindow.Open), at most the newest feedPage, as the apps read them, all in
+// (at, id) order. A card page already has (an older one changed in the window) is not repeated.
+func (s *Service) openFeed(ctx context.Context, conversation string, before time.Time, floor *time.Time, page []FeedItem) ([]FeedItem, error) {
+	var after time.Time
+	if floor != nil {
+		after = *floor
 	}
+	var items []FeedItem
+	if st := s.store(); st != nil {
+		fo, ok := st.(feedOpenStore)
+		if !ok {
+			return page, nil
+		}
+		rows, err := fo.FeedOpen(ctx, conversation, after, before, feedPage)
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			items = append(items, FeedItem(row))
+		}
+	} else {
+		openPlans := map[string]bool{}
+		s.tasks.mu.Lock()
+		for _, it := range s.tasks.feed[conversation] {
+			if it.At.After(after) && !it.At.After(before) {
+				items = append(items, it)
+				openPlans[it.Ref] = s.tasks.plans[it.Ref] != nil && s.tasks.plans[it.Ref].State == planOpen
+			}
+		}
+		s.tasks.mu.Unlock()
+		items = slices.DeleteFunc(items, func(it FeedItem) bool {
+			todo, ok := s.todoNow(it.Ref)
+			return !feedwindow.Open(it.Kind, openPlans[it.Ref], ok && todo.DoneAt == nil, it.Body)
+		})
+		feedwindow.SortItems(items)
+		items = items[max(0, len(items)-feedPage):]
+	}
+	return feedwindow.MergeOpen(s.shownFeed(ctx, conversation, items), page), nil
+}
+
+// shownFeed is items as the apps read them: task notices and plan snapshots worked out, message cards settled and
+// filed, archived cards left out.
+func (s *Service) shownFeed(ctx context.Context, conversation string, items []FeedItem) []FeedItem {
 	for i, item := range items {
 		items[i] = s.presentPlanFeed(ctx, readTaskNotice(item), nil)
 	}
 	s.settleCards(ctx, items)
 	s.fileCards(ctx, items)
-	items = s.filterArchivedFeed(ctx, conversation, items)
-	return items, next, nil
+	return s.filterArchivedFeed(ctx, conversation, items)
 }

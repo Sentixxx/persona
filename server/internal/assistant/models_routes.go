@@ -328,8 +328,8 @@ func (s *Service) larkAgentIncompatibleStatus(ctx context.Context, l i18n.Lang, 
 
 func (s *Service) modelConfigRoutes() {
 	s.handle("GET /api/v1/model-config", func(w http.ResponseWriter, r *http.Request) {
-		// Every purpose resolves against the same provider list and records: each key is read once (read-only).
-		ctx := withSettingsMemo(withLocalDefaultProbe(r.Context()))
+		// Every purpose shares the provider list, settings reads and device inventory.
+		ctx := withRequestDeviceMemo(withLocalDefaultProbe(r.Context()))
 		providers := s.modelProviders(ctx)
 		purposes := []ModelPurpose{}
 		for _, id := range modelConfigIDs {
@@ -352,9 +352,7 @@ func (s *Service) modelConfigRoutes() {
 		s.addModelUsage(ctx, purposes)
 		apierr.WriteJSON(w, map[string]any{"purposes": purposes, "providers": providers})
 	})
-	detail := func(w http.ResponseWriter, r *http.Request) {
-		// Read-only, also after update's write: a memo of its own, made after the write.
-		ctx := withSettingsMemo(r.Context())
+	detail := func(ctx context.Context, w http.ResponseWriter, r *http.Request) {
 		providers := s.modelProviders(ctx)
 		p, err := s.modelPurpose(ctx, r.PathValue("id"), providers)
 		if err != nil {
@@ -368,7 +366,7 @@ func (s *Service) modelConfigRoutes() {
 		apierr.WriteJSON(w, map[string]any{"purpose": p, "providers": providers})
 	}
 	s.handle("GET /api/v1/model-config/purposes/{id}", func(w http.ResponseWriter, r *http.Request) {
-		detail(w, r.WithContext(withLocalDefaultProbe(r.Context())))
+		detail(withRequestDeviceMemo(withLocalDefaultProbe(r.Context())), w, r)
 	})
 	s.handle("GET /api/v1/model-config/providers/{id}/models", s.providerModels)
 	// Both verbs keep sparse updates and the same revision-checked write path.
@@ -428,7 +426,7 @@ func (s *Service) modelConfigRoutes() {
 					apierr.Write(w, status, err)
 					return
 				}
-				detail(w, r)
+				detail(withSettingsMemo(ctx), w, r)
 				return
 			}
 		}
@@ -488,7 +486,8 @@ func (s *Service) modelConfigRoutes() {
 			apierr.Write(w, status, err)
 			return
 		}
-		detail(w, r)
+		// Read the saved settings with a memo created after the write.
+		detail(withSettingsMemo(ctx), w, r)
 	}
 	s.handle("PATCH /api/v1/model-config/purposes/{id}", update)
 	s.handle("PUT /api/v1/model-config/purposes/{id}", update)
