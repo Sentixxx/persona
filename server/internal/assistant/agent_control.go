@@ -14,10 +14,13 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/kernel/seam"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
+	"github.com/nwverse/persona/server/internal/assistant/sessiontreecomp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/nodegraph"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -1011,6 +1014,46 @@ func joinReports(cur, g superviseSignal) superviseSignal {
 
 var errNoSupervisor = errors.New("no supervisor")
 
+type agentToolSurfaceKey struct{}
+type toolClockKey struct{}
+
+func withAgentToolSurface(ctx context.Context) context.Context {
+	return context.WithValue(ctx, agentToolSurfaceKey{}, true)
+}
+
+func isAgentToolSurface(ctx context.Context) bool {
+	return ctx != nil && ctx.Value(agentToolSurfaceKey{}) != nil
+}
+
+func withToolClock(ctx context.Context, now time.Time) context.Context {
+	return context.WithValue(ctx, toolClockKey{}, now)
+}
+
+func toolClock(ctx context.Context) time.Time {
+	if ctx == nil {
+		return time.Time{}
+	}
+	now, _ := ctx.Value(toolClockKey{}).(time.Time)
+	return now
+}
+
+func (s *Service) runAgentKernelTool(ctx context.Context, machine, session, name string, args json.RawMessage, now time.Time) (string, bool, error) {
+	tctx := withToolCaller(withAgentToolSurface(ctx), machine, session)
+	if !now.IsZero() {
+		tctx = withToolClock(tctx, now)
+	}
+	if s.kernel != nil {
+		return s.kernel.RunTool(tctx, name, args)
+	}
+	reg := seam.NewRegistry(noopRoutes{}, seamAccess{}, seamBodies{}, seamDefects{s})
+	reg.Register(sessiontreecomp.NewModule(s.sessionTree()))
+	reg.Seal()
+	if sink, ok := s.nodeGraph().(nodegraph.HookSink); ok {
+		reg.BindGraph(sink)
+	}
+	return reg.RunTool(tctx, name, args)
+}
+
 // agentTool runs one of the agents' own tools for agent session on machine.
 func (s *Service) agentTool(ctx context.Context, machine, session, name string, args json.RawMessage) proto.ToolResult {
 	switch name {
@@ -1019,24 +1062,6 @@ func (s *Service) agentTool(ctx context.Context, machine, session, name string, 
 		if errors.Is(err, errNoSupervisor) {
 			return proto.TextResult(res, false) // not an error: there is nobody to tell, and the agent goes on
 		}
-		if err != nil {
-			return proto.TextResult(err.Error(), true)
-		}
-		return proto.TextResult(res, false)
-	case "tree_allow_siblings":
-		res, err := s.toolTreeAllowSiblings(ctx, machine, session, args)
-		if err != nil {
-			return proto.TextResult(err.Error(), true)
-		}
-		return proto.TextResult(res, false)
-	case "tree_spawn":
-		res, err := s.toolTreeSpawn(ctx, machine, session, args)
-		if err != nil {
-			return proto.TextResult(err.Error(), true)
-		}
-		return proto.TextResult(res, false)
-	case "tree_report":
-		res, err := s.toolTreeReport(ctx, machine, session, args, time.Now())
 		if err != nil {
 			return proto.TextResult(err.Error(), true)
 		}
@@ -1061,6 +1086,12 @@ func (s *Service) agentTool(ctx context.Context, machine, session, name string, 
 		return proto.TextResult(res, false)
 	case "todo_bind_thread": // todo_thread.go
 		res, err := s.agentThreadTool(ctx, machine, session, args)
+		if err != nil {
+			return proto.TextResult(err.Error(), true)
+		}
+		return proto.TextResult(res, false)
+	}
+	if res, ok, err := s.runAgentKernelTool(ctx, machine, session, name, args, time.Time{}); ok {
 		if err != nil {
 			return proto.TextResult(err.Error(), true)
 		}
@@ -1157,7 +1188,8 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 		t, ok = s.superviseOpenTodoOf(ctx, machine, session)
 	}
 	if !ok && project.ProjectID != "" && phase == "" && a.Wait == nil && a.PR == "" && a.Findings == nil && len(a.Criteria) == 0 {
-		return s.toolTreeReport(ctx, node.MachineID, node.SessionID, args, now)
+		out, _, err := s.runAgentKernelTool(ctx, node.MachineID, node.SessionID, "tree_report", args, now)
+		return out, err
 	}
 	if !ok {
 		return "Nobody receives this: your work is not a task Persona supervises. Ask the user what you need the usual way.", errNoSupervisor

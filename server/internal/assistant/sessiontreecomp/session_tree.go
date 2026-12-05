@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -17,17 +18,22 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/nodegraph"
+	"github.com/nwverse/persona/server/internal/nodegraphwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessiontree"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // sessionTreeBook holds the in-memory fallback store used when the service runs without Postgres
-// (unit tests and lightweight headless instances).
+// (unit tests and lightweight headless instances). Graph topology/nodes live in b.graph; mu only
+// protects launches, briefs, events, and reference grants (never held across b.graph calls).
 type sessionTreeBook struct {
+	opMu               sync.Mutex
 	mu                 sync.Mutex
-	nodes              map[sessiontree.NodeKey]proto.SessionTreeNode
-	projectRoot        sessiontree.NodeKey
+	graph              nodegraph.Port
+	fallbackOnce       sync.Once
+	fallback           *nodegraph.MemGraph
 	launches           map[assistantwire.SessionTreeOperationID]assistantwire.SessionTreeLaunchOperation
 	launchBriefs       map[assistantwire.SessionTreeOperationID]string
 	briefs             map[sessiontree.NodeKey]assistantwire.SessionTreeBrief
@@ -36,86 +42,74 @@ type sessionTreeBook struct {
 	userReferences     map[sessiontree.NodeKey][]sessiontree.NodeKey
 }
 
-func (b *sessionTreeBook) ensureLocked() {
-	if b.nodes == nil {
-		b.nodes = make(map[sessiontree.NodeKey]proto.SessionTreeNode)
-	}
-}
-
-func (b *sessionTreeBook) listByRootLocked(rootMachine, rootSession string) []proto.SessionTreeNode {
-	var out []proto.SessionTreeNode
-	for _, n := range b.nodes {
-		if n.RootMachineID == rootMachine && n.RootSessionID == rootSession {
-			out = append(out, n)
-		}
-	}
-	slices.SortFunc(out, func(a, b proto.SessionTreeNode) int {
-		if c := cmp.Compare(a.Depth, b.Depth); c != 0 {
-			return c
-		}
-		if c := a.CreatedAt.Compare(b.CreatedAt); c != 0 {
-			return c
-		}
-		if c := cmp.Compare(a.MachineID, b.MachineID); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.SessionID, b.SessionID)
-	})
-	return out
-}
-
-func (b *sessionTreeBook) SessionTreeUpsertRoot(_ context.Context, req proto.SessionTreeRootRequest, createOnly ...bool) (proto.SessionTreeNode, error) {
+func (b *sessionTreeBook) SessionTreeUpsertRoot(ctx context.Context, req proto.SessionTreeRootRequest, createOnly ...bool) (proto.SessionTreeNode, error) {
 	node, err := sessiontree.ValidateRoot(req, time.Now().UTC())
 	if err != nil {
 		return proto.SessionTreeNode{}, err
 	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.ensureLocked()
-	k := sessiontree.KeyOf(node)
-	if prev, ok := b.nodes[k]; ok {
-		if len(createOnly) != 0 && createOnly[0] {
-			return prev, nil
-		}
-		if prev.Depth != 0 {
-			return proto.SessionTreeNode{}, fmt.Errorf("%w: %s/%s already exists at depth %d",
-				sessiontree.ErrDuplicateNode, node.MachineID, node.SessionID, prev.Depth)
-		}
-		prev.Kind, prev.Title, prev.Description = node.Kind, node.Title, node.Description
-		prev.Repo, prev.Directories, prev.DefaultPool = node.Repo, node.Directories, node.DefaultPool
-		prev.Zone, prev.Instructions, prev.TodoID = node.Zone, node.Instructions, node.TodoID
-		prev.ProfileArtifact, prev.Workspace, prev.Policy = node.ProfileArtifact, node.Workspace, node.Policy
-		prev.UpdatedAt = node.UpdatedAt
-		node = prev
+	b.opMu.Lock()
+	defer b.opMu.Unlock()
+	g := b.nodeGraph()
+	gn, err := g.GetNode(ctx, nodegraphwire.SessionNodeID(node.MachineID, node.SessionID))
+	if err != nil {
+		return proto.SessionTreeNode{}, err
 	}
-	b.nodes[k] = node
+	isRoot := false
+	if gn != nil {
+		isRoot = gn.Labels["role"] == "project_root"
+		if prev, ok := nodegraph.SessionTreeNodeFromGraphNode(*gn); ok {
+			if len(createOnly) != 0 && createOnly[0] {
+				return prev, nil
+			}
+			if prev.Depth != 0 {
+				return proto.SessionTreeNode{}, fmt.Errorf("%w: %s/%s already exists at depth %d",
+					sessiontree.ErrDuplicateNode, node.MachineID, node.SessionID, prev.Depth)
+			}
+			prev.Kind, prev.Title, prev.Description = node.Kind, node.Title, node.Description
+			prev.Repo, prev.Directories, prev.DefaultPool = node.Repo, node.Directories, node.DefaultPool
+			prev.Zone, prev.Instructions, prev.TodoID = node.Zone, node.Instructions, node.TodoID
+			prev.ProfileArtifact, prev.Workspace, prev.Policy = node.ProfileArtifact, node.Workspace, node.Policy
+			prev.UpdatedAt = node.UpdatedAt
+			node = prev
+		}
+	}
+	if _, err := g.UpsertNode(ctx, nodegraph.GraphNodeFromSessionTreeNode(node, isRoot)); err != nil {
+		return proto.SessionTreeNode{}, err
+	}
 	return node, nil
 }
 
-func (b *sessionTreeBook) SessionTreeSpawnChild(_ context.Context, req proto.SessionTreeSpawnRequest, reservations ...assistantwire.SessionTreeLaunchReservation) (proto.SessionTreeNode, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.ensureLocked()
+func (b *sessionTreeBook) SessionTreeSpawnChild(ctx context.Context, req proto.SessionTreeSpawnRequest, reservations ...assistantwire.SessionTreeLaunchReservation) (proto.SessionTreeNode, error) {
+	b.opMu.Lock()
+	defer b.opMu.Unlock()
+	g := b.nodeGraph()
+	allNodes, err := graphTreeNodesMap(ctx, g)
+	if err != nil {
+		return proto.SessionTreeNode{}, err
+	}
 	pk := sessiontree.NodeKey{MachineID: strings.TrimSpace(req.ParentMachineID), SessionID: strings.TrimSpace(req.ParentSessionID)}
-	parent, ok := b.nodes[pk]
+	parent, ok := allNodes[pk]
 	if !ok {
 		return proto.SessionTreeNode{}, fmt.Errorf("%w: %s/%s", sessiontree.ErrParentNotFound, pk.MachineID, pk.SessionID)
 	}
-	treeNodes := b.listByRootLocked(parent.RootMachineID, parent.RootSessionID)
+	treeNodes := filterNodesByRoot(slices.Collect(maps.Values(allNodes)), parent.RootMachineID, parent.RootSessionID)
 	child, err := sessiontree.ValidateSpawn(treeNodes, req, time.Now().UTC())
 	if err != nil {
 		return proto.SessionTreeNode{}, err
 	}
 	ck := sessiontree.KeyOf(child)
-	if _, exists := b.nodes[ck]; exists {
+	if _, exists := allNodes[ck]; exists {
 		return proto.SessionTreeNode{}, fmt.Errorf("%w: %s/%s", sessiontree.ErrDuplicateNode, ck.MachineID, ck.SessionID)
 	}
+	var reservedOp assistantwire.SessionTreeOperationID
 	if len(reservations) != 0 {
 		res := reservations[0]
-		if b.machineLiveCountLocked(child.MachineID) >= res.MachineCap {
+		if machineLiveCountFromNodes(slices.Collect(maps.Values(allNodes)), child.MachineID) >= res.MachineCap {
 			return proto.SessionTreeNode{}, sessiontree.ErrMachineLiveCapExceeded
 		}
+		b.mu.Lock()
 		if _, exists := b.launches[res.OperationID]; exists {
+			b.mu.Unlock()
 			return proto.SessionTreeNode{}, sessiontree.ErrDuplicateNode
 		}
 		if b.launches == nil {
@@ -127,81 +121,93 @@ func (b *sessionTreeBook) SessionTreeSpawnChild(_ context.Context, req proto.Ses
 			OperationID: res.OperationID, MachineID: wireids.MachineID(ck.MachineID), SessionID: wireids.SessionID(ck.SessionID), Target: res.Target, Phase: assistantwire.SessionTreeLaunchReserved, CreatedAt: child.CreatedAt,
 		}
 		b.launchBriefs[res.OperationID] = res.Brief
+		reservedOp = res.OperationID
+		b.mu.Unlock()
 	}
-	b.nodes[ck] = child
+	if _, err := g.UpsertNode(ctx, nodegraph.GraphNodeFromSessionTreeNode(child, false)); err != nil {
+		if reservedOp != "" {
+			b.mu.Lock()
+			delete(b.launches, reservedOp)
+			delete(b.launchBriefs, reservedOp)
+			b.mu.Unlock()
+		}
+		return proto.SessionTreeNode{}, err
+	}
+	if _, err := g.PutConnection(ctx, nodegraphwire.Connection{
+		Src:    nodegraphwire.SessionNodeID(ck.MachineID, ck.SessionID),
+		Dst:    nodegraphwire.SessionNodeID(pk.MachineID, pk.SessionID),
+		Kind:   nodegraphwire.ConnParent,
+		Source: nodegraphwire.SourceRuntime,
+	}); err != nil {
+		if reservedOp != "" {
+			b.mu.Lock()
+			delete(b.launches, reservedOp)
+			delete(b.launchBriefs, reservedOp)
+			b.mu.Unlock()
+		}
+		return proto.SessionTreeNode{}, err
+	}
 	return child, nil
 }
 
-func (b *sessionTreeBook) SessionTreeGet(_ context.Context, machine, session string) (*proto.SessionTreeNode, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	n, ok := b.nodes[sessiontree.NodeKey{MachineID: strings.TrimSpace(machine), SessionID: strings.TrimSpace(session)}]
-	if !ok {
-		return nil, nil
+func (b *sessionTreeBook) SessionTreeGet(ctx context.Context, machine, session string) (*proto.SessionTreeNode, error) {
+	return getGraphTreeNode(ctx, b.nodeGraph(), strings.TrimSpace(machine), strings.TrimSpace(session))
+}
+
+func (b *sessionTreeBook) SessionTreeListByRoot(ctx context.Context, rootMachine, rootSession string) ([]proto.SessionTreeNode, error) {
+	nodes, err := listGraphTreeNodes(ctx, b.nodeGraph())
+	if err != nil {
+		return nil, err
 	}
-	cp := n
-	return &cp, nil
+	return filterNodesByRoot(nodes, strings.TrimSpace(rootMachine), strings.TrimSpace(rootSession)), nil
 }
 
-func (b *sessionTreeBook) SessionTreeListByRoot(_ context.Context, rootMachine, rootSession string) ([]proto.SessionTreeNode, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.listByRootLocked(strings.TrimSpace(rootMachine), strings.TrimSpace(rootSession)), nil
-}
-
-func (b *sessionTreeBook) SessionTreeListRoots(_ context.Context, limit int) ([]proto.SessionTreeNode, error) {
+func (b *sessionTreeBook) SessionTreeListRoots(ctx context.Context, limit int) ([]proto.SessionTreeNode, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
+	g := b.nodeGraph()
+	rootKey, err := getGraphProjectRoot(ctx, g)
+	if err != nil {
+		return nil, err
+	}
+	nodes, err := listGraphTreeNodes(ctx, g)
+	if err != nil {
+		return nil, err
+	}
 	var out []proto.SessionTreeNode
-	for _, n := range b.nodes {
-		if n.Depth == 0 && sessiontree.KeyOf(n) != b.projectRoot {
+	for _, n := range nodes {
+		if n.Depth == 0 && sessiontree.KeyOf(n) != rootKey {
 			out = append(out, n)
 		}
 	}
-	slices.SortFunc(out, func(a, b proto.SessionTreeNode) int {
-		if c := b.UpdatedAt.Compare(a.UpdatedAt); c != 0 {
-			return c
-		}
-		if c := cmp.Compare(a.MachineID, b.MachineID); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.SessionID, b.SessionID)
-	})
+	sortTreeNodesDesc(out)
 	if len(out) > limit {
 		out = out[:limit]
 	}
 	return out, nil
 }
 
-func (b *sessionTreeBook) SessionTreeListByTodo(_ context.Context, todoID string) ([]proto.SessionTreeNode, error) {
+func (b *sessionTreeBook) SessionTreeListByTodo(ctx context.Context, todoID string) ([]proto.SessionTreeNode, error) {
 	tid := strings.TrimSpace(todoID)
 	if tid == "" {
 		return nil, nil
 	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
+	nodes, err := listGraphTreeNodes(ctx, b.nodeGraph())
+	if err != nil {
+		return nil, err
+	}
 	var out []proto.SessionTreeNode
-	for _, n := range b.nodes {
+	for _, n := range nodes {
 		if n.TodoID == tid {
 			out = append(out, n)
 		}
 	}
-	slices.SortFunc(out, func(a, b proto.SessionTreeNode) int {
-		if c := b.UpdatedAt.Compare(a.UpdatedAt); c != 0 {
-			return c
-		}
-		if c := cmp.Compare(a.MachineID, b.MachineID); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.SessionID, b.SessionID)
-	})
+	sortTreeNodesDesc(out)
 	return out, nil
 }
 
-func (b *sessionTreeBook) SessionTreeUpdateState(_ context.Context, req proto.SessionTreeStateRequest) (proto.SessionTreeNode, error) {
+func (b *sessionTreeBook) SessionTreeUpdateState(ctx context.Context, req proto.SessionTreeStateRequest) (proto.SessionTreeNode, error) {
 	mid := strings.TrimSpace(req.MachineID)
 	sid := strings.TrimSpace(req.SessionID)
 	if mid == "" || sid == "" {
@@ -210,14 +216,23 @@ func (b *sessionTreeBook) SessionTreeUpdateState(_ context.Context, req proto.Se
 	if !req.State.Valid() {
 		return proto.SessionTreeNode{}, fmt.Errorf("%w: %q", sessiontree.ErrInvalidState, req.State)
 	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
+	b.opMu.Lock()
+	defer b.opMu.Unlock()
+	g := b.nodeGraph()
+	rootKey, err := getGraphProjectRoot(ctx, g)
+	if err != nil {
+		return proto.SessionTreeNode{}, err
+	}
 	k := sessiontree.NodeKey{MachineID: mid, SessionID: sid}
-	n, ok := b.nodes[k]
-	if !ok {
+	cur, err := getGraphTreeNode(ctx, g, mid, sid)
+	if err != nil {
+		return proto.SessionTreeNode{}, err
+	}
+	if cur == nil {
 		return proto.SessionTreeNode{}, fmt.Errorf("%w: %s/%s", sessiontree.ErrNodeNotFound, mid, sid)
 	}
-	if (k == b.projectRoot || sessiontree.IsProjectSessionID(sid)) && req.State.Terminal() {
+	n := *cur
+	if (k == rootKey || sessiontree.IsProjectSessionID(sid)) && req.State.Terminal() {
 		return proto.SessionTreeNode{}, sessiontree.ErrInvalidState
 	}
 	n.State = req.State
@@ -228,23 +243,31 @@ func (b *sessionTreeBook) SessionTreeUpdateState(_ context.Context, req proto.Se
 		n.ArtifactSummary = strings.TrimSpace(*req.ArtifactSummary)
 	}
 	n.UpdatedAt = time.Now().UTC()
-	b.nodes[k] = n
+	if _, err := g.UpsertNode(ctx, nodegraph.GraphNodeFromSessionTreeNode(n, k == rootKey)); err != nil {
+		return proto.SessionTreeNode{}, err
+	}
 	return n, nil
 }
 
-func (b *sessionTreeBook) SessionTreeUpdateConfig(_ context.Context, req proto.SessionTreeConfigRequest) (proto.SessionTreeNode, error) {
+func (b *sessionTreeBook) SessionTreeUpdateConfig(ctx context.Context, req proto.SessionTreeConfigRequest) (proto.SessionTreeNode, error) {
 	mid := strings.TrimSpace(req.MachineID)
 	sid := strings.TrimSpace(req.SessionID)
 	if mid == "" || sid == "" {
 		return proto.SessionTreeNode{}, fmt.Errorf("%w: machine_id and session_id are required", sessiontree.ErrInvalidRef)
 	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
+	b.opMu.Lock()
+	defer b.opMu.Unlock()
+	g := b.nodeGraph()
+	rootKey, _ := getGraphProjectRoot(ctx, g)
 	k := sessiontree.NodeKey{MachineID: mid, SessionID: sid}
-	n, ok := b.nodes[k]
-	if !ok {
+	cur, err := getGraphTreeNode(ctx, g, mid, sid)
+	if err != nil {
+		return proto.SessionTreeNode{}, err
+	}
+	if cur == nil {
 		return proto.SessionTreeNode{}, fmt.Errorf("%w: %s/%s", sessiontree.ErrNodeNotFound, mid, sid)
 	}
+	n := *cur
 	if req.Title != nil {
 		n.Title = strings.TrimSpace(*req.Title)
 	}
@@ -284,32 +307,42 @@ func (b *sessionTreeBook) SessionTreeUpdateConfig(_ context.Context, req proto.S
 		n.TodoID = strings.TrimSpace(*req.TodoID)
 	}
 	n.UpdatedAt = time.Now().UTC()
-	b.nodes[k] = n
+	if _, err := g.UpsertNode(ctx, nodegraph.GraphNodeFromSessionTreeNode(n, k == rootKey)); err != nil {
+		return proto.SessionTreeNode{}, err
+	}
 	return n, nil
 }
 
-func (b *sessionTreeBook) SessionTreeReparent(_ context.Context, req proto.SessionTreeReparentRequest) (proto.SessionTreeNode, error) {
-	key, parent, err := sessiontree.ReparentKeys(req)
+func (b *sessionTreeBook) SessionTreeReparent(ctx context.Context, req proto.SessionTreeReparentRequest) (proto.SessionTreeNode, error) {
+	key, parentKey, err := sessiontree.ReparentKeys(req)
 	if err != nil {
 		return proto.SessionTreeNode{}, err
 	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.reparentLocked(key, parent)
-}
-
-func (b *sessionTreeBook) reparentLocked(key, parentKey sessiontree.NodeKey) (proto.SessionTreeNode, error) {
-	cur, ok := b.nodes[key]
+	b.opMu.Lock()
+	defer b.opMu.Unlock()
+	g := b.nodeGraph()
+	rootKey, err := getGraphProjectRoot(ctx, g)
+	if err != nil {
+		return proto.SessionTreeNode{}, err
+	}
+	allNodes, err := graphTreeNodesMap(ctx, g)
+	if err != nil {
+		return proto.SessionTreeNode{}, err
+	}
+	cur, ok := allNodes[key]
 	if !ok {
 		return proto.SessionTreeNode{}, sessiontree.ErrNodeNotFound
 	}
 	var parent *proto.SessionTreeNode
 	if parentKey.SessionID != "" {
-		p, ok := b.nodes[parentKey]
+		p, ok := allNodes[parentKey]
 		if !ok {
 			return proto.SessionTreeNode{}, sessiontree.ErrParentNotFound
 		}
-		if b.pendingHandoverEndpointLocked(p) {
+		b.mu.Lock()
+		pending := b.pendingHandoverEndpointLocked(p)
+		b.mu.Unlock()
+		if pending {
 			return proto.SessionTreeNode{}, sessiontree.ErrInvalidState
 		}
 		parent = &p
@@ -317,47 +350,85 @@ func (b *sessionTreeBook) reparentLocked(key, parentKey sessiontree.NodeKey) (pr
 	if cur.ParentMachineID == parentKey.MachineID && cur.ParentSessionID == parentKey.SessionID {
 		return cur, nil
 	}
-	updated, err := sessiontree.ReparentSubtree(b.listByRootLocked(cur.RootMachineID, cur.RootSessionID), key, parent, time.Now())
+	updated, err := sessiontree.ReparentSubtree(filterNodesByRoot(slices.Collect(maps.Values(allNodes)), cur.RootMachineID, cur.RootSessionID), key, parent, time.Now())
 	if err != nil {
 		return proto.SessionTreeNode{}, err
 	}
-	b.clearReparentedReferencesLocked(key, cur)
+	b.mu.Lock()
 	for _, n := range updated {
 		if b.pendingHandoverEndpointLocked(n) {
+			b.mu.Unlock()
 			return proto.SessionTreeNode{}, sessiontree.ErrInvalidState
 		}
 	}
-	for _, n := range updated {
-		b.nodes[sessiontree.KeyOf(n)] = n
+	b.mu.Unlock()
+
+	if parentKey.SessionID != "" {
+		if _, err := g.PutConnection(ctx, nodegraphwire.Connection{
+			Src:    nodegraphwire.SessionNodeID(key.MachineID, key.SessionID),
+			Dst:    nodegraphwire.SessionNodeID(parentKey.MachineID, parentKey.SessionID),
+			Kind:   nodegraphwire.ConnParent,
+			Source: nodegraphwire.SourceUser,
+		}); err != nil {
+			return proto.SessionTreeNode{}, err
+		}
+	} else {
+		srcID := nodegraphwire.SessionNodeID(key.MachineID, key.SessionID)
+		if err := g.RemoveConnections(ctx, nodegraphwire.ConnFilter{Src: &srcID, Kind: nodegraphwire.ConnParent}); err != nil {
+			return proto.SessionTreeNode{}, err
+		}
 	}
-	return b.nodes[key], nil
+
+	var moved proto.SessionTreeNode
+	for _, n := range updated {
+		nk := sessiontree.KeyOf(n)
+		if _, err := g.UpsertNode(ctx, nodegraph.GraphNodeFromSessionTreeNode(n, nk == rootKey)); err != nil {
+			return proto.SessionTreeNode{}, err
+		}
+		if nk == key {
+			moved = n
+		}
+	}
+	b.mu.Lock()
+	b.clearReparentedReferencesLocked(allNodes, key, cur)
+	b.mu.Unlock()
+	return moved, nil
 }
 
-func (b *sessionTreeBook) SessionTreeCancelSubtree(_ context.Context, req proto.SessionTreeCancelRequest) (proto.SessionTreeCancelResult, error) {
+func (b *sessionTreeBook) SessionTreeCancelSubtree(ctx context.Context, req proto.SessionTreeCancelRequest) (proto.SessionTreeCancelResult, error) {
 	mid := strings.TrimSpace(req.MachineID)
 	sid := strings.TrimSpace(req.SessionID)
 	if mid == "" || sid == "" {
 		return proto.SessionTreeCancelResult{}, fmt.Errorf("%w: machine_id and session_id are required", sessiontree.ErrInvalidRef)
 	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
+	b.opMu.Lock()
+	defer b.opMu.Unlock()
+	g := b.nodeGraph()
+	rootKey, err := getGraphProjectRoot(ctx, g)
+	if err != nil {
+		return proto.SessionTreeCancelResult{}, err
+	}
 	key := sessiontree.NodeKey{MachineID: mid, SessionID: sid}
-	if key == b.projectRoot || sessiontree.IsProjectSessionID(sid) {
+	if key == rootKey || sessiontree.IsProjectSessionID(sid) {
 		return proto.SessionTreeCancelResult{}, sessiontree.ErrInvalidState
 	}
-	target, ok := b.nodes[key]
+	allNodes, err := graphTreeNodesMap(ctx, g)
+	if err != nil {
+		return proto.SessionTreeCancelResult{}, err
+	}
+	target, ok := allNodes[key]
 	if !ok {
 		return proto.SessionTreeCancelResult{}, fmt.Errorf("%w: %s/%s", sessiontree.ErrNodeNotFound, mid, sid)
 	}
-	treeNodes := b.listByRootLocked(target.RootMachineID, target.RootSessionID)
-	keys, err := sessiontree.CollectSubtreeKeys(treeNodes, sessiontree.NodeKey{MachineID: mid, SessionID: sid})
+	treeNodes := filterNodesByRoot(slices.Collect(maps.Values(allNodes)), target.RootMachineID, target.RootSessionID)
+	keys, err := sessiontree.CollectSubtreeKeys(treeNodes, key)
 	if err != nil {
 		return proto.SessionTreeCancelResult{}, err
 	}
 	now := time.Now().UTC()
 	var res proto.SessionTreeCancelResult
 	for _, k := range keys {
-		n := b.nodes[k]
+		n := allNodes[k]
 		if n.Workspace.Mode == proto.WorkspaceModeIsolatedWorktree && n.Workspace.Path != "" {
 			res.PreservedWorktrees = append(res.PreservedWorktrees, n.Workspace)
 		}
@@ -366,67 +437,71 @@ func (b *sessionTreeBook) SessionTreeCancelSubtree(_ context.Context, req proto.
 		}
 		n.State = proto.SessionTreeStateCanceled
 		n.UpdatedAt = now
-		b.nodes[k] = n
+		if _, err := g.UpsertNode(ctx, nodegraph.GraphNodeFromSessionTreeNode(n, k == rootKey)); err != nil {
+			return proto.SessionTreeCancelResult{}, err
+		}
 		res.Canceled = append(res.Canceled, n.EntityRef())
 	}
 	return res, nil
 }
 
-func (b *sessionTreeBook) SessionTreeListAll(_ context.Context, limit int) ([]proto.SessionTreeNode, error) {
+func (b *sessionTreeBook) SessionTreeListAll(ctx context.Context, limit int) ([]proto.SessionTreeNode, error) {
 	if limit <= 0 || limit > 2000 {
 		limit = 500
 	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	out := make([]proto.SessionTreeNode, 0, len(b.nodes))
-	for _, n := range b.nodes {
-		out = append(out, n)
+	out, err := listGraphTreeNodes(ctx, b.nodeGraph())
+	if err != nil {
+		return nil, err
 	}
-	slices.SortFunc(out, func(a, b proto.SessionTreeNode) int {
-		if c := b.UpdatedAt.Compare(a.UpdatedAt); c != 0 {
-			return c
-		}
-		if c := cmp.Compare(a.MachineID, b.MachineID); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.SessionID, b.SessionID)
-	})
+	sortTreeNodesDesc(out)
 	if len(out) > limit {
 		out = out[:limit]
 	}
 	return out, nil
 }
 
-func (b *sessionTreeBook) SessionTreePatchRuntime(_ context.Context, patch proto.SessionTreeRuntimePatch, expected time.Time, events ...proto.SessionTreeEvent) (proto.SessionTreeNode, error) {
+func (b *sessionTreeBook) SessionTreePatchRuntime(ctx context.Context, patch proto.SessionTreeRuntimePatch, expected time.Time, events ...proto.SessionTreeEvent) (proto.SessionTreeNode, error) {
 	mid := strings.TrimSpace(patch.Machine)
 	sid := strings.TrimSpace(patch.Session)
 	if mid == "" || sid == "" {
 		return proto.SessionTreeNode{}, fmt.Errorf("%w: machine_id and session_id are required", sessiontree.ErrInvalidRef)
 	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
+	b.opMu.Lock()
+	defer b.opMu.Unlock()
+	g := b.nodeGraph()
+	rootKey, err := getGraphProjectRoot(ctx, g)
+	if err != nil {
+		return proto.SessionTreeNode{}, err
+	}
 	k := sessiontree.NodeKey{MachineID: mid, SessionID: sid}
-	cur, ok := b.nodes[k]
-	if !ok {
+	cur, err := getGraphTreeNode(ctx, g, mid, sid)
+	if err != nil {
+		return proto.SessionTreeNode{}, err
+	}
+	if cur == nil {
 		return proto.SessionTreeNode{}, fmt.Errorf("%w: %s/%s", sessiontree.ErrNodeNotFound, mid, sid)
 	}
 	if patch.ExpectedParent != "" && cur.ParentEntityRef() != patch.ExpectedParent {
 		return proto.SessionTreeNode{}, sessiontree.ErrParentChanged
 	}
-	if err := sessiontree.CheckRuntimeVersion(cur, expected); err != nil {
+	if err := sessiontree.CheckRuntimeVersion(*cur, expected); err != nil {
 		return proto.SessionTreeNode{}, err
 	}
-	next, err := sessiontree.ApplyRuntimePatch(cur, patch, time.Now().UTC())
+	next, err := sessiontree.ApplyRuntimePatch(*cur, patch, time.Now().UTC())
 	if err != nil {
 		return proto.SessionTreeNode{}, err
 	}
-	b.moveBriefLocked(cur, next.ResumeHandle)
-	b.nodes[k] = next
+	if _, err := g.UpsertNode(ctx, nodegraph.GraphNodeFromSessionTreeNode(next, k == rootKey)); err != nil {
+		return proto.SessionTreeNode{}, err
+	}
+	b.mu.Lock()
+	b.moveBriefLocked(*cur, next.ResumeHandle)
 	b.events = append(b.events, events...)
+	b.mu.Unlock()
 	return next, nil
 }
 
-func (b *sessionTreeBook) SessionTreeContinueNode(_ context.Context, machine, oldSession string, expected time.Time, reservation assistantwire.SessionTreeLaunchReservation, machineAliases ...string) (proto.SessionTreeNode, error) {
+func (b *sessionTreeBook) SessionTreeContinueNode(ctx context.Context, machine, oldSession string, expected time.Time, reservation assistantwire.SessionTreeLaunchReservation, machineAliases ...string) (proto.SessionTreeNode, error) {
 	mid := strings.TrimSpace(machine)
 	oldSID := strings.TrimSpace(oldSession)
 	newSID := reservation.Target.String()
@@ -436,31 +511,44 @@ func (b *sessionTreeBook) SessionTreeContinueNode(_ context.Context, machine, ol
 	if oldSID == newSID {
 		return proto.SessionTreeNode{}, fmt.Errorf("%w: continuation session_id must differ from predecessor", sessiontree.ErrDuplicateNode)
 	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.ensureLocked()
+	b.opMu.Lock()
+	defer b.opMu.Unlock()
+	g := b.nodeGraph()
+	rootKey, err := getGraphProjectRoot(ctx, g)
+	if err != nil {
+		return proto.SessionTreeNode{}, err
+	}
+	allNodes, err := graphTreeNodesMap(ctx, g)
+	if err != nil {
+		return proto.SessionTreeNode{}, err
+	}
 	oldKey := sessiontree.NodeKey{MachineID: mid, SessionID: oldSID}
-	cur, ok := b.nodes[oldKey]
+	cur, ok := allNodes[oldKey]
 	if !ok {
 		return proto.SessionTreeNode{}, fmt.Errorf("%w: %s/%s", sessiontree.ErrNodeNotFound, mid, oldSID)
 	}
 	if err := sessiontree.CheckContinuation(cur, expected); err != nil {
 		return proto.SessionTreeNode{}, err
 	}
+	b.mu.Lock()
 	for _, op := range b.launches {
 		if op.MachineID.String() == mid && op.SessionID.String() == oldSID &&
 			(op.Phase == assistantwire.SessionTreeLaunchReserved || op.Phase == assistantwire.SessionTreeLaunchDispatched) {
+			b.mu.Unlock()
 			return proto.SessionTreeNode{}, sessiontree.ErrInvalidState
 		}
 	}
-	if cur.Depth > 0 && b.machineLiveCountLocked(mid) >= reservation.MachineCap {
+	b.mu.Unlock()
+
+	nodesList := slices.Collect(maps.Values(allNodes))
+	if cur.Depth > 0 && machineLiveCountFromNodes(nodesList, mid) >= reservation.MachineCap {
 		return proto.SessionTreeNode{}, sessiontree.ErrMachineLiveCapExceeded
 	}
-	if err := sessiontree.CheckResumeBudget(b.listByRootLocked(cur.RootMachineID, cur.RootSessionID), cur); err != nil {
+	if err := sessiontree.CheckResumeBudget(filterNodesByRoot(nodesList, cur.RootMachineID, cur.RootSessionID), cur); err != nil {
 		return proto.SessionTreeNode{}, err
 	}
 	newKey := sessiontree.NodeKey{MachineID: mid, SessionID: newSID}
-	if _, exists := b.nodes[newKey]; exists {
+	if _, exists := allNodes[newKey]; exists {
 		return proto.SessionTreeNode{}, fmt.Errorf("%w: %s/%s", sessiontree.ErrDuplicateNode, mid, newSID)
 	}
 	now := time.Now().UTC()
@@ -491,15 +579,31 @@ func (b *sessionTreeBook) SessionTreeContinueNode(_ context.Context, machine, ol
 
 	cur.SuccessorRef = newRef
 	cur.UpdatedAt = now
-	b.nodes[oldKey] = cur
-	b.nodes[newKey] = next
+	if _, err := g.UpsertNode(ctx, nodegraph.GraphNodeFromSessionTreeNode(cur, oldKey == rootKey)); err != nil {
+		return proto.SessionTreeNode{}, err
+	}
+	if _, err := g.UpsertNode(ctx, nodegraph.GraphNodeFromSessionTreeNode(next, newKey == rootKey)); err != nil {
+		return proto.SessionTreeNode{}, err
+	}
+	if next.ParentSessionID != "" {
+		if _, err := g.PutConnection(ctx, nodegraphwire.Connection{
+			Src:    nodegraphwire.SessionNodeID(next.MachineID, next.SessionID),
+			Dst:    nodegraphwire.SessionNodeID(next.ParentMachineID, next.ParentSessionID),
+			Kind:   nodegraphwire.ConnParent,
+			Source: nodegraphwire.SourceRuntime,
+		}); err != nil {
+			return proto.SessionTreeNode{}, err
+		}
+	}
+
+	b.mu.Lock()
 	if b.referenceAllowlist != nil {
 		if list, ok := b.referenceAllowlist[oldKey]; ok {
 			b.referenceAllowlist[newKey] = slices.Clone(list)
 		}
 		if cur.ParentSessionID != "" {
 			for sibling, targets := range b.referenceAllowlist {
-				row := b.nodes[sibling]
+				row := allNodes[sibling]
 				if row.ParentMachineID == cur.ParentMachineID && row.ParentSessionID == cur.ParentSessionID {
 					for i, target := range targets {
 						if target == oldKey {
@@ -536,6 +640,7 @@ func (b *sessionTreeBook) SessionTreeContinueNode(_ context.Context, machine, ol
 		OperationID: reservation.OperationID, MachineID: wireids.MachineID(mid), SessionID: wireids.SessionID(newSID), Target: wireids.SessionID(newSID), Phase: assistantwire.SessionTreeLaunchReserved, CreatedAt: now,
 	}
 	b.launchBriefs[reservation.OperationID] = reservation.Brief
+	b.mu.Unlock()
 
 	return next, nil
 }
@@ -619,7 +724,7 @@ func (c *Component) spawnSessionTreeChild(ctx context.Context, req proto.Session
 		SessionID: parent.SessionID,
 	}, planned.DefaultPool)
 	if effectivePool == "" {
-		effectivePool = c.host.RoutedPoolForWork(ctx, planned.MachineID, cmp.Or(planned.Workspace.BaseCWD, planned.Workspace.Path), "")
+		effectivePool = c.routedPoolForWork(ctx, planned.MachineID, cmp.Or(planned.Workspace.BaseCWD, planned.Workspace.Path))
 	}
 	var poolRes *proto.ExecutionPoolResolveResult
 	if effectivePool != "" && (c.host.HasHub() || c.host.HasStoreFn()) {
@@ -744,7 +849,7 @@ func (c *Component) treeFleetSessions(includeAssistant bool) []proto.Session {
 func (c *Component) sessionTreeGet(ctx context.Context, machine, session string) (proto.SessionTreeView, error) {
 	st := c.sessionTreeStore()
 	targetKey := sessiontree.NodeKey{MachineID: strings.TrimSpace(machine), SessionID: strings.TrimSpace(session)}
-	root, err := c.host.ProjectTreeRoot(ctx)
+	root, err := c.graphProjectRoot(ctx)
 	if err != nil {
 		return proto.SessionTreeView{}, err
 	}
@@ -766,10 +871,10 @@ func (c *Component) sessionTreeGet(ctx context.Context, machine, session string)
 		}
 	}
 	live := c.liveFleetSessions()
-	memberships := c.host.SessionTreeProjects(ctx, persisted, live)
-	persisted, live = c.host.SessionTreeVisibleInputs(ctx, persisted, live)
+	memberships := c.projectDecorations(ctx, persisted)
+	persisted, live = sessionTreeVisibleInputs(ctx, persisted, live)
 	view, err := sessiontree.ProjectSubtree(persisted, live, targetKey, memberships)
-	view.Ancestors = c.host.SessionTreeVisibleAncestors(view.Ancestors, root)
+	view.Ancestors = sessionTreeVisibleAncestors(view.Ancestors, root)
 	return view, err
 }
 
@@ -779,7 +884,7 @@ func (c *Component) sessionTreeProject(ctx context.Context, opts proto.SessionTr
 	if rootLimit <= 0 || rootLimit > 200 {
 		rootLimit = 200
 	}
-	root, err := c.host.ProjectTreeRoot(ctx)
+	root, err := c.graphProjectRoot(ctx)
 	if err != nil {
 		return proto.SessionTreeListResponse{}, err
 	}
@@ -804,8 +909,8 @@ func (c *Component) sessionTreeProject(ctx context.Context, opts proto.SessionTr
 		persisted = append(persisted, nodes...)
 	}
 	live := c.liveFleetSessions()
-	memberships := c.host.SessionTreeProjects(ctx, persisted, live)
-	persisted, live = c.host.SessionTreeVisibleInputs(ctx, persisted, live)
+	memberships := c.projectDecorations(ctx, persisted)
+	persisted, live = sessionTreeVisibleInputs(ctx, persisted, live)
 	return sessiontree.ProjectForestWithHiddenRoot(persisted, live, opts, root, memberships), nil
 }
 
@@ -822,7 +927,7 @@ func (c *Component) sessionTreeListRoots(ctx context.Context, limit int) ([]prot
 
 func (c *Component) sessionTreeListByTodoProjected(ctx context.Context, todoID string) (proto.SessionTreeTodoResponse, error) {
 	st := c.sessionTreeStore()
-	root, err := c.host.ProjectTreeRoot(ctx)
+	root, err := c.graphProjectRoot(ctx)
 	if err != nil {
 		return proto.SessionTreeTodoResponse{}, err
 	}
@@ -845,15 +950,15 @@ func (c *Component) sessionTreeListByTodoProjected(ctx context.Context, todoID s
 		persisted = append(persisted, nodes...)
 	}
 	live := c.liveFleetSessions()
-	memberships := c.host.SessionTreeProjects(ctx, persisted, live)
-	persisted, live = c.host.SessionTreeVisibleInputs(ctx, persisted, live)
+	memberships := c.projectDecorations(ctx, persisted)
+	persisted, live = sessionTreeVisibleInputs(ctx, persisted, live)
 	res := sessiontree.ProjectTodoMatches(persisted, live, todoID, memberships)
 	if root.SessionID != "" {
 		res.Nodes = slices.DeleteFunc(res.Nodes, func(n proto.SessionTreeNode) bool { return sessiontree.KeyOf(n) == root })
 		res.Matches = slices.DeleteFunc(res.Matches, func(m proto.SessionTreeTodoMatch) bool { return sessiontree.KeyOf(m.Node) == root })
 		for i := range res.Matches {
 			m := &res.Matches[i]
-			m.Ancestors = c.host.SessionTreeVisibleAncestors(m.Ancestors, root)
+			m.Ancestors = sessionTreeVisibleAncestors(m.Ancestors, root)
 			m.Root = m.Ancestors[0]
 		}
 	}
@@ -882,7 +987,7 @@ func (c *Component) sessionTreeRequestNode(ctx context.Context, machine, session
 	if machine == "" || session == "" {
 		return nil, sessiontree.ErrInvalidRef
 	}
-	node, err := c.host.ProjectSessionNode(ctx, machine, session)
+	node, err := c.graphSessionNode(ctx, machine, session)
 	if err != nil || node == nil {
 		return nil, cmp.Or(err, sessiontree.ErrNodeNotFound)
 	}
@@ -974,7 +1079,7 @@ func (c *Component) reparentSessionTree(ctx context.Context, req proto.SessionTr
 		if k.SessionID == "" {
 			continue
 		}
-		node, err := c.host.ProjectSessionNode(ctx, k.MachineID, k.SessionID)
+		node, err := c.graphSessionNode(ctx, k.MachineID, k.SessionID)
 		if err != nil {
 			return proto.SessionTreeNode{}, err
 		}
@@ -982,12 +1087,9 @@ func (c *Component) reparentSessionTree(ctx context.Context, req proto.SessionTr
 			*k = sessiontree.KeyOf(*node)
 		}
 	}
-	if store != &c.book {
-		req.MachineID, req.SessionID = key.MachineID, key.SessionID
-		req.NewParentMachineID, req.NewParentSessionID = parent.MachineID, parent.SessionID
-		return store.SessionTreeReparent(ctx, req)
-	}
-	return c.host.ReparentFiling(key, parent)
+	req.MachineID, req.SessionID = key.MachineID, key.SessionID
+	req.NewParentMachineID, req.NewParentSessionID = parent.MachineID, parent.SessionID
+	return store.SessionTreeReparent(ctx, req)
 }
 
 func (c *Component) sessionTreeCancelSubtree(ctx context.Context, req proto.SessionTreeCancelRequest) (proto.SessionTreeCancelResult, error) {
@@ -1027,7 +1129,7 @@ func (c *Component) registerSessionTreeRoutes(k seam.Kernel) {
 	c.registerSessionReferenceRoutes(k)
 	k.Route(seam.NewRoute("GET /api/v1/sessions/tree", func(w http.ResponseWriter, r *http.Request) {
 		if !k.Full(r) {
-			r = r.WithContext(c.host.WithHideSessionTreeProjects(r.Context()))
+			r = r.WithContext(nodegraph.WithHideProjects(r.Context()))
 		}
 		q := r.URL.Query()
 		mid := strings.TrimSpace(q.Get("machine_id"))

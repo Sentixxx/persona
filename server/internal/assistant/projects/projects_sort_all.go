@@ -67,7 +67,7 @@ func (c *Component) sortAllProjects(ctx context.Context, dryRun bool) (assistant
 	}
 	defer func() {
 		if pass.changed {
-			c.host.BroadcastSessionTreeChanged(ctx)
+			c.broadcastTreeChanged(ctx)
 		}
 	}()
 	seen := make(map[projectSortKey]bool)

@@ -87,7 +87,7 @@ func (c *Component) projectSuggestionAction(confirm bool) http.HandlerFunc {
 		if confirm && saved.Assignment.SubjectKind == "session" {
 			c.syncProjectFiling(ctx, saved.Assignment)
 		}
-		c.host.BroadcastSessionTreeChanged(ctx)
+		c.broadcastTreeChanged(ctx)
 		apierr.WriteJSON(w, saved.Assignment)
 	}
 }

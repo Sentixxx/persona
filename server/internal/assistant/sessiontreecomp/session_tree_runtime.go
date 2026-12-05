@@ -13,6 +13,9 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/nodegraph"
+	"github.com/nwverse/persona/server/internal/nodegraphwire"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessiontree"
@@ -220,7 +223,7 @@ func (c *Component) drainSessionTreeBriefs(ctx context.Context, machine string, 
 		}
 		n, err := st.SessionTreeGet(ctx, brief.Machine.String(), brief.Node.String())
 		if err == nil && n == nil {
-			n, err = c.host.ProjectSessionNode(ctx, brief.Machine.String(), brief.Target.String())
+			n, err = c.graphSessionNode(ctx, brief.Machine.String(), brief.Target.String())
 		}
 		if err != nil || n == nil || n.SessionID != brief.Node.String() || n.Hibernated || n.Hibernating || n.ResumeHandle != brief.Target.String() {
 			continue
@@ -341,7 +344,19 @@ func (c *Component) publishSessionTreeReport(ctx context.Context, child proto.Se
 		// but do not emit supervision escalations or wake the main Assistant conversation.
 		return
 	}
-	if c.host.DeliverProjectReport(ctx, child, ev, detail) {
+	badge := c.projectReportDecoration(ctx, child)
+	if g := c.host.Graph(); g != nil {
+		g.Emit(ctx, nodegraphwire.Event{
+			Kind:    nodegraphwire.ReportSubmitted,
+			NodeID:  nodegraphwire.SessionNodeID(child.MachineID, child.SessionID),
+			Payload: nodegraph.MarshalReportEventPayload(child, ev, detail),
+		})
+	}
+	if badge.ID != "" {
+		if !(ev.Kind == proto.SessionTreeEventReport && proto.EntityRef(badge.NodeKey) != child.ParentEntityRef()) {
+			return
+		}
+	} else if (badge.RoutedReport || (ev.Kind == proto.SessionTreeEventReport && badge.HasReportTarget)) && child.TodoID == "" {
 		return
 	}
 	// Todo-bound trees bridge terminal failures and explicit reports into upstream supervise_signals.
@@ -836,7 +851,7 @@ func (c *Component) resumeSessionTreeNode(ctx context.Context, key sessiontree.N
 		return proto.SessionTreeNode{}, sessiontree.ErrInvalidState
 	}
 	if node.Kind == proto.SessionTreeKindProject {
-		return c.host.ResumeProjectManager(ctx, *node)
+		return proto.SessionTreeNode{}, fmt.Errorf("%w: %w", sessiontree.ErrInvalidState, i18n.Err("project.use_project_route"))
 	}
 	runtimeMachine := sessiontree.RuntimeMachine(*node)
 	if node.Hibernating && !node.HandoverPending && !c.sessionTreeLifecycleCapable(ctx, runtimeMachine) &&

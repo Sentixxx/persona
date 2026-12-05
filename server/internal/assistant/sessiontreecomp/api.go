@@ -2,12 +2,10 @@ package sessiontreecomp
 
 import (
 	"context"
-	"encoding/json"
-	"maps"
-	"slices"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/nodegraph"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessiontree"
 )
@@ -15,24 +13,14 @@ import (
 // CodeSessionReferenceDenied is the wire error code returned when a session reference violates tree visibility rules.
 const CodeSessionReferenceDenied = codeSessionReferenceDenied
 
+// Graph returns the shared L0 node graph port wired into the component.
+func (c *Component) Graph() nodegraph.Port {
+	return c.book.nodeGraph()
+}
+
 // Store returns the active session tree store (Postgres when available, otherwise the in-memory fallback book).
 func (c *Component) Store() Store {
 	return c.sessionTreeStore()
-}
-
-// FallbackTree returns a FallbackTree adapter over the component's in-memory fallback book.
-func (c *Component) FallbackTree() FallbackTree {
-	return fallbackTree{b: &c.book}
-}
-
-// FallbackNodes returns a snapshot of nodes in the in-memory fallback book when the component is using it.
-func (c *Component) FallbackNodes() ([]proto.SessionTreeNode, bool) {
-	if c.sessionTreeStore() != &c.book {
-		return nil, false
-	}
-	c.book.mu.Lock()
-	defer c.book.mu.Unlock()
-	return slices.Collect(maps.Values(c.book.nodes)), true
 }
 
 // WithLifecycle executes fn while holding the session tree lifecycle mutex.
@@ -252,27 +240,7 @@ func (c *Component) RequireUngoverned(ctx context.Context, machine, session stri
 	return c.requireUngovernedSession(ctx, machine, session, decision)
 }
 
-// LeadsProjectNode reports whether caller is the live Assistant conversation managing project node.
-func (c *Component) LeadsProjectNode(ctx context.Context, caller sessiontree.NodeKey, node proto.SessionTreeNode) bool {
-	return c.leadsProjectNode(ctx, caller, node)
-}
-
 // RecordUserMentions records user-authored @session mentions as session tree reference grants.
 func (c *Component) RecordUserMentions(ctx context.Context, p assistantwire.SessionMentionSubmission) error {
 	return c.recordUserSessionMentions(ctx, p)
-}
-
-// ToolTreeSpawn handles the agent-callable MCP tool `tree_spawn`.
-func (c *Component) ToolTreeSpawn(ctx context.Context, machine, session string, args json.RawMessage) (string, error) {
-	return c.toolTreeSpawn(ctx, machine, session, args)
-}
-
-// ToolTreeReport handles the agent-callable MCP tool `tree_report`.
-func (c *Component) ToolTreeReport(ctx context.Context, machine, session string, args json.RawMessage, now time.Time) (string, error) {
-	return c.toolTreeReport(ctx, machine, session, args, now)
-}
-
-// ToolTreeAllowSiblings handles the agent-callable MCP tool `tree_allow_siblings`.
-func (c *Component) ToolTreeAllowSiblings(ctx context.Context, machine, session string, args json.RawMessage) (string, error) {
-	return c.toolTreeAllowSiblings(ctx, machine, session, args)
 }

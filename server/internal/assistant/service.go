@@ -556,8 +556,9 @@ func New(o Options) *Service {
 	bootEpoch := "boot_" + randomHex(8)
 	s.recoveryBootEpoch.Store(&bootEpoch)
 	s.setStore(o.Store)
-	s.sessionTreeComp.Store(sessiontreecomp.New(sessionTreeHost{s}))
-	s.projectsComp.Store(projects.New(projectsHost{s}))
+	sharedGraph := s.newNodeGraph()
+	s.sessionTreeComp.Store(sessiontreecomp.New(sessionTreeHost{Service: s, graph: sharedGraph}))
+	s.projectsComp.Store(projects.New(projectsHost{Service: s, graph: sharedGraph}))
 	s.inbox.lang = func() i18n.Lang { return s.lang(context.Background()) }
 	s.remoteImages = remoteimage.New(remoteimage.Options{CacheDir: o.RemoteImageCache, Logf: o.Logf, DoH: s.remoteImageDoH})
 	if _, ok := s.store().(logicalConversationStore); ok && s.devs != nil {
@@ -670,6 +671,7 @@ func New(o Options) *Service {
 	s.searchRoutes()
 	s.historyRoutes()
 	reg.Register(newInboxModule(s)) // the Inbox's routes, bus methods, hooks and snapshot part (inbox_module.go)
+	reg.BindGraph(sharedGraph)
 	s.modelConfigRoutes()
 	s.purposeHealthRoutes()
 	s.modelProfileRoutes()

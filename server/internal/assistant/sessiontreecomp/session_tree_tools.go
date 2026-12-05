@@ -9,10 +9,45 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/kernel/seam"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessiontree"
 	"github.com/nwverse/persona/server/internal/textfmt"
 )
+
+func (c *Component) registerSessionTreeTools(k seam.Kernel) {
+	k.Tool(seam.NewTool("tree_spawn", c.seamToolTreeSpawn))
+	k.Tool(seam.NewTool("tree_report", c.seamToolTreeReport))
+	k.Tool(seam.NewTool("tree_allow_siblings", c.seamToolTreeAllowSiblings))
+}
+
+func (c *Component) seamToolTreeSpawn(ctx context.Context, args json.RawMessage) (string, error) {
+	if !c.host.IsAgentToolSurface(ctx) {
+		return "", errors.New("unknown tool tree_spawn")
+	}
+	machine, session := c.host.ToolCaller(ctx)
+	return c.toolTreeSpawn(ctx, machine, session, args)
+}
+
+func (c *Component) seamToolTreeReport(ctx context.Context, args json.RawMessage) (string, error) {
+	if !c.host.IsAgentToolSurface(ctx) {
+		return "", errors.New("unknown tool tree_report")
+	}
+	machine, session := c.host.ToolCaller(ctx)
+	now := c.host.ToolClock(ctx)
+	if now.IsZero() {
+		now = time.Now()
+	}
+	return c.toolTreeReport(ctx, machine, session, args, now)
+}
+
+func (c *Component) seamToolTreeAllowSiblings(ctx context.Context, args json.RawMessage) (string, error) {
+	if !c.host.IsAgentToolSurface(ctx) {
+		return "", errors.New("unknown tool tree_allow_siblings")
+	}
+	machine, session := c.host.ToolCaller(ctx)
+	return c.toolTreeAllowSiblings(ctx, machine, session, args)
+}
 
 // toolTreeSpawn is the agent-callable MCP tool `tree_spawn`.
 // It enforces all ValidateSpawn gates (depth, concurrency budget, monotonic policy, isolated worktree

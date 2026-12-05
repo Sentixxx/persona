@@ -10,11 +10,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/projects"
 	"github.com/nwverse/persona/server/internal/assistant/sessiontreecomp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/nodegraph"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessiontree"
 )
@@ -22,9 +22,19 @@ import (
 const codeSessionReferenceDenied = sessiontreecomp.CodeSessionReferenceDenied
 
 // sessionTreeHost adapts *Service to sessiontreecomp.Host, embedding *Service for platform.Base.
-type sessionTreeHost struct{ *Service }
+type sessionTreeHost struct {
+	*Service
+	graph nodegraph.Port
+}
 
 var _ sessiontreecomp.Host = sessionTreeHost{}
+
+func (h sessionTreeHost) Graph() nodegraph.Port {
+	if h.graph != nil {
+		return h.graph
+	}
+	return h.nodeGraph()
+}
 
 func (h sessionTreeHost) HasHub() bool     { return h.hub != nil }
 func (h sessionTreeHost) HasDevs() bool    { return h.devs != nil }
@@ -64,6 +74,14 @@ func (h sessionTreeHost) ToolLanguage(ctx context.Context) string {
 func (h sessionTreeHost) ToolCaller(ctx context.Context) (string, string) {
 	caller, _ := ctx.Value(toolCallerKey{}).(toolCaller)
 	return caller.machine, caller.conversation
+}
+
+func (h sessionTreeHost) IsAgentToolSurface(ctx context.Context) bool {
+	return isAgentToolSurface(ctx)
+}
+
+func (h sessionTreeHost) ToolClock(ctx context.Context) time.Time {
+	return toolClock(ctx)
 }
 
 // --- Machines, fleet, subagents, archives, and directions ---
@@ -169,32 +187,16 @@ func (h sessionTreeHost) DirectionMachines(ctx context.Context) map[string]strin
 	return out
 }
 
-// --- Projects ---
-
-func (h sessionTreeHost) InitializeProjectTree(ctx context.Context) error {
-	return h.initializeProjectTree(ctx)
-}
-
-func (h sessionTreeHost) ProjectTreeRoot(ctx context.Context) (sessiontree.NodeKey, error) {
-	return h.projectStore().ProjectTreeRoot(ctx)
-}
-
-func (h sessionTreeHost) ProjectSessionNode(ctx context.Context, machine, session string) (*proto.SessionTreeNode, error) {
-	return h.projectSessionNode(ctx, machine, session)
-}
-
-func (h sessionTreeHost) ProjectLiveSessions(sessions []proto.Session, complete bool) []proto.Session {
-	return h.projectLiveSessions(sessions, complete)
-}
-
-func (h sessionTreeHost) KnownProjectSessions(ctx context.Context) ([]proto.Session, error) {
+func (h sessionTreeHost) KnownRecordedSessions(ctx context.Context) ([]proto.Session, error) {
 	var out []proto.Session
 	seen := make(map[sessiontree.NodeKey]bool)
-	if st, ok := h.projectStore().(interface {
-		KnownProjectSessions(context.Context, [2]string, int) ([]proto.Session, error)
+	if st, ok := h.store().(interface {
+		Projects() db.ProjectStore
 	}); ok {
+		ps := st.Projects()
+		const batch = 64
 		for after := ([2]string{}); ; {
-			page, err := st.KnownProjectSessions(ctx, after, projects.ProjectSortBatch)
+			page, err := ps.KnownProjectSessions(ctx, after, batch)
 			if err != nil {
 				return nil, err
 			}
@@ -205,47 +207,45 @@ func (h sessionTreeHost) KnownProjectSessions(ctx context.Context) ([]proto.Sess
 					seen[sessiontree.NodeKey{MachineID: m, SessionID: row.SessionID}] = true
 				}
 			}
-			if len(page) < projects.ProjectSortBatch {
+			if len(page) < batch {
 				break
 			}
 			last := page[len(page)-1]
 			after = [2]string{last.MachineID, last.SessionID}
 		}
-	}
-	for after := ""; ; {
-		ids, err := h.projectStore().ProjectSubjectIDs(ctx, "session", after, projects.ProjectSortBatch)
-		if err != nil {
-			return nil, err
-		}
-		for _, id := range ids {
-			var ref [2]string
-			if err := json.Unmarshal([]byte(id), &ref); err != nil {
+		for after := ""; ; {
+			ids, err := ps.ProjectSubjectIDs(ctx, "session", after, batch)
+			if err != nil {
 				return nil, err
 			}
-			key := sessiontree.NodeKey{MachineID: ref[0], SessionID: ref[1]}
-			if !seen[key] {
-				out = append(out, proto.Session{MachineID: ref[0], SessionID: ref[1]})
+			for _, id := range ids {
+				var ref [2]string
+				if err := json.Unmarshal([]byte(id), &ref); err != nil {
+					return nil, err
+				}
+				key := sessiontree.NodeKey{MachineID: ref[0], SessionID: ref[1]}
+				if !seen[key] {
+					out = append(out, proto.Session{MachineID: ref[0], SessionID: ref[1]})
+				}
 			}
+			if len(ids) < batch {
+				break
+			}
+			after = ids[len(ids)-1]
 		}
-		if len(ids) < projects.ProjectSortBatch {
-			break
-		}
-		after = ids[len(ids)-1]
 	}
 	return out, nil
 }
 
-func (h sessionTreeHost) RegisterObservedSession(ctx context.Context, row proto.Session, parent sessiontree.NodeKey) (bool, error) {
-	return h.projectStore().RegisterObservedSession(ctx, row, parent)
-}
-
-func (h sessionTreeHost) SessionWorkerSupervisors(ctx context.Context, keys []sessiontree.NodeKey) (map[sessiontree.NodeKey]string, error) {
+func (h sessionTreeHost) TodoWorkerSupervisors(ctx context.Context, keys []sessiontree.NodeKey) (map[sessiontree.NodeKey]string, error) {
 	workers := make(map[sessiontree.NodeKey]string)
-	if st, ok := h.projectStore().(interface {
-		ProjectWorkerSupervisors(context.Context, []sessiontree.NodeKey) (map[sessiontree.NodeKey]string, error)
+	if st, ok := h.store().(interface {
+		Projects() db.ProjectStore
 	}); ok {
-		for batch := range slices.Chunk(keys, projects.ProjectSortBatch) {
-			more, err := st.ProjectWorkerSupervisors(ctx, batch)
+		ps := st.Projects()
+		const batch = 64
+		for chunk := range slices.Chunk(keys, batch) {
+			more, err := ps.ProjectWorkerSupervisors(ctx, chunk)
 			if err != nil {
 				return nil, err
 			}
@@ -271,56 +271,6 @@ func (h sessionTreeHost) SessionWorkerSupervisors(ctx context.Context, keys []se
 	}
 	h.todos.mu.RUnlock()
 	return workers, nil
-}
-
-func (h sessionTreeHost) ProjectManagerNodeKeys(ctx context.Context) (map[string]sessiontree.NodeKey, error) {
-	projectList, err := h.projectStore().ListProjects(ctx)
-	if err != nil {
-		return nil, err
-	}
-	out := make(map[string]sessiontree.NodeKey)
-	for _, project := range projectList {
-		if project.MasterDirectionID != "" {
-			out[project.MasterDirectionID.String()] = projects.ProjectNodeKey(project.NodeKey)
-		}
-	}
-	return out, nil
-}
-
-func (h sessionTreeHost) ReparentFiling(key, parent sessiontree.NodeKey) (proto.SessionTreeNode, error) {
-	return h.projects().ReparentFiling(key, parent)
-}
-
-func (h sessionTreeHost) ResumeProjectManager(ctx context.Context, node proto.SessionTreeNode) (proto.SessionTreeNode, error) {
-	return h.resumeProjectManager(ctx, node)
-}
-
-func (h sessionTreeHost) DeliverProjectReport(ctx context.Context, child proto.SessionTreeNode, ev proto.SessionTreeEvent, text string) bool {
-	return h.deliverProjectReport(ctx, child, ev, text)
-}
-
-func (h sessionTreeHost) RoutedPoolForWork(ctx context.Context, machine, cwd, explicitPool string) string {
-	return h.routedPoolForWork(ctx, machine, cwd, explicitPool)
-}
-
-func (h sessionTreeHost) WithHideSessionTreeProjects(ctx context.Context) context.Context {
-	return context.WithValue(ctx, projects.HideSessionTreeProjects{}, true)
-}
-
-func (h sessionTreeHost) SessionTreeProjects(ctx context.Context, nodes []proto.SessionTreeNode, live []proto.Session) map[sessiontree.NodeKey]proto.SessionTreeProject {
-	return h.sessionTreeProjects(ctx, nodes, live)
-}
-
-func (h sessionTreeHost) SessionTreeVisibleInputs(ctx context.Context, nodes []proto.SessionTreeNode, live []proto.Session) ([]proto.SessionTreeNode, []proto.Session) {
-	return projects.SessionTreeVisibleInputs(ctx, nodes, live)
-}
-
-func (h sessionTreeHost) SessionTreeVisibleAncestors(ancestors []proto.SessionTreeNode, root sessiontree.NodeKey) []proto.SessionTreeNode {
-	return projects.SessionTreeVisibleAncestors(ancestors, root)
-}
-
-func (h sessionTreeHost) IsLeader(ctx context.Context, sessionID string) bool {
-	return h.isLeader(ctx, sessionID)
 }
 
 // --- Execution pools, models, worktree, and agent runtime helpers ---
@@ -610,8 +560,17 @@ func (s *Service) sessionTree() *sessiontreecomp.Component {
 	if c := s.sessionTreeComp.Load(); c != nil {
 		return c
 	}
-	c := sessiontreecomp.New(sessionTreeHost{s})
+	var g nodegraph.Port
+	if pr := s.projectsComp.Load(); pr != nil {
+		g = pr.Graph()
+	} else {
+		g = s.newNodeGraph()
+	}
+	c := sessiontreecomp.New(sessionTreeHost{Service: s, graph: g})
 	if s.sessionTreeComp.CompareAndSwap(nil, c) {
+		if sink, ok := g.(nodegraph.HookSink); ok {
+			c.BindGraphHooks(sink)
+		}
 		return c
 	}
 	return s.sessionTreeComp.Load()
@@ -818,24 +777,8 @@ func (s *Service) requireUngovernedSession(ctx context.Context, machine, session
 	return s.sessionTree().RequireUngoverned(ctx, machine, session, decision)
 }
 
-func (s *Service) leadsProjectNode(ctx context.Context, caller sessiontree.NodeKey, node proto.SessionTreeNode) bool {
-	return s.sessionTree().LeadsProjectNode(ctx, caller, node)
-}
-
 func (s *Service) recordUserSessionMentions(ctx context.Context, p assistantwire.SessionMentionSubmission) error {
 	return s.sessionTree().RecordUserMentions(ctx, p)
-}
-
-func (s *Service) toolTreeSpawn(ctx context.Context, machine, session string, args json.RawMessage) (string, error) {
-	return s.sessionTree().ToolTreeSpawn(ctx, machine, session, args)
-}
-
-func (s *Service) toolTreeReport(ctx context.Context, machine, session string, args json.RawMessage, now time.Time) (string, error) {
-	return s.sessionTree().ToolTreeReport(ctx, machine, session, args, now)
-}
-
-func (s *Service) toolTreeAllowSiblings(ctx context.Context, machine, session string, args json.RawMessage) (string, error) {
-	return s.sessionTree().ToolTreeAllowSiblings(ctx, machine, session, args)
 }
 
 // Root-local helpers bridging conversation relays and A2A quoted-session reads to reference governance.

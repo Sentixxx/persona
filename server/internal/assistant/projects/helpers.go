@@ -13,14 +13,16 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/nodegraph"
+	"github.com/nwverse/persona/server/internal/nodegraphwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessiontree"
 	"github.com/nwverse/persona/server/internal/textfmt"
@@ -194,48 +196,124 @@ func newStartSessionID() string {
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }
 
-// memoryFallbackTree is a self-contained FallbackTree used only when ProjectBook is
-// exercised standalone without a host-supplied session tree fallback.
-type memoryFallbackTree struct {
-	mu          sync.Mutex
-	nodes       map[sessiontree.NodeKey]proto.SessionTreeNode
-	projectRoot sessiontree.NodeKey
-	events      []proto.SessionTreeEvent
+type ownerFilingCtxKey struct{}
+
+func withOwnerFiling(ctx context.Context) context.Context {
+	return context.WithValue(ctx, ownerFilingCtxKey{}, true)
 }
 
-func newMemoryFallbackTree(nodes map[sessiontree.NodeKey]proto.SessionTreeNode) *memoryFallbackTree {
-	return &memoryFallbackTree{nodes: nodes}
+func isOwnerFiling(ctx context.Context) bool {
+	return ctx != nil && ctx.Value(ownerFilingCtxKey{}) != nil
 }
 
-func (t *memoryFallbackTree) WithLock(fn func(tx FallbackTreeTx) error) error {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return fn(memoryFallbackTreeTx{t: t})
+func (c *Component) broadcastTreeChanged(ctx context.Context) {
+	c.host.Graph().Emit(ctx, nodegraphwire.Event{Kind: nodegraphwire.TreeChanged})
 }
 
-type memoryFallbackTreeTx struct{ t *memoryFallbackTree }
-
-func (x memoryFallbackTreeTx) Nodes() map[sessiontree.NodeKey]proto.SessionTreeNode {
-	return x.t.nodes
-}
-
-func (x memoryFallbackTreeTx) SetNodes(nodes map[sessiontree.NodeKey]proto.SessionTreeNode) {
-	x.t.nodes = nodes
-}
-
-func (x memoryFallbackTreeTx) SetProjectRoot(root sessiontree.NodeKey) {
-	x.t.projectRoot = root
-}
-
-func (x memoryFallbackTreeTx) Ensure() {
-	if x.t.nodes == nil {
-		x.t.nodes = make(map[sessiontree.NodeKey]proto.SessionTreeNode)
+func (c *Component) sessionTreeDevice(ctx context.Context, machine string) (assistantwire.Device, bool) {
+	if !c.host.HasHub() {
+		return assistantwire.Device{}, false
 	}
+	return c.host.Device(ctx, machine)
 }
 
-func (x memoryFallbackTreeTx) RegisterFilingNode(key sessiontree.NodeKey, dormant bool) proto.SessionTreeNode {
-	if n, ok := x.t.nodes[key]; ok {
-		return n
+func (c *Component) sessionTreeLiveSession(ctx context.Context, machine, sid string) (proto.Session, bool) {
+	if sess, ok := c.host.DecoratedSession(machine, sid); ok {
+		return sess, true
+	}
+	if c.host.HasHub() {
+		if sess, ok := c.host.Session(ctx, machine, sid); ok {
+			return sess, true
+		}
+	}
+	for _, item := range c.host.FleetShownSessions()[machine] {
+		if item.SessionID == sid {
+			return item, true
+		}
+	}
+	return proto.Session{}, false
+}
+
+func listGraphTreeNodes(ctx context.Context, g nodegraph.Reader) ([]proto.SessionTreeNode, error) {
+	gnodes, err := g.ListNodes(ctx, nodegraphwire.NodeFilter{})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]proto.SessionTreeNode, 0, len(gnodes))
+	for _, gn := range gnodes {
+		if n, ok := nodegraph.SessionTreeNodeFromGraphNode(gn); ok {
+			out = append(out, n)
+		}
+	}
+	return out, nil
+}
+
+func graphTreeNodesMap(ctx context.Context, g nodegraph.Reader) (map[sessiontree.NodeKey]proto.SessionTreeNode, error) {
+	list, err := listGraphTreeNodes(ctx, g)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[sessiontree.NodeKey]proto.SessionTreeNode, len(list))
+	for _, n := range list {
+		out[sessiontree.KeyOf(n)] = n
+	}
+	return out, nil
+}
+
+func getGraphTreeNode(ctx context.Context, g nodegraph.Reader, machine, session string) (*proto.SessionTreeNode, error) {
+	gn, err := g.GetNode(ctx, nodegraphwire.SessionNodeID(machine, session))
+	if err != nil || gn == nil {
+		return nil, err
+	}
+	n, ok := nodegraph.SessionTreeNodeFromGraphNode(*gn)
+	if !ok {
+		return nil, nil
+	}
+	return &n, nil
+}
+
+func getGraphTreeNodeByHandle(ctx context.Context, g nodegraph.Reader, machine, handle string) (*proto.SessionTreeNode, error) {
+	if handle == "" {
+		return nil, nil
+	}
+	nodes, err := listGraphTreeNodes(ctx, g)
+	if err != nil {
+		return nil, err
+	}
+	var latest *proto.SessionTreeNode
+	for _, n := range nodes {
+		if (machine == "" || n.MachineID == machine || sessiontree.RuntimeMachine(n) == machine) && n.ResumeHandle == handle &&
+			(latest == nil || n.UpdatedAt.After(latest.UpdatedAt) || n.UpdatedAt.Equal(latest.UpdatedAt) && n.SessionID < latest.SessionID) {
+			cp := n
+			latest = &cp
+		}
+	}
+	return latest, nil
+}
+
+func getGraphProjectRoot(ctx context.Context, g nodegraph.Reader) (sessiontree.NodeKey, error) {
+	roots, err := g.ListNodes(ctx, nodegraphwire.NodeFilter{Labels: map[string]string{"role": "project_root"}})
+	if err != nil {
+		return sessiontree.NodeKey{}, err
+	}
+	for _, r := range roots {
+		if n, ok := nodegraph.SessionTreeNodeFromGraphNode(r); ok {
+			return sessiontree.KeyOf(n), nil
+		}
+	}
+	return sessiontree.NodeKey{}, nil
+}
+
+func registerGraphFilingNode(ctx context.Context, g nodegraph.Port, key sessiontree.NodeKey, dormant, isRoot bool) (proto.SessionTreeNode, error) {
+	if existing, err := getGraphTreeNode(ctx, g, key.MachineID, key.SessionID); err != nil {
+		return proto.SessionTreeNode{}, err
+	} else if existing != nil {
+		if isRoot {
+			if _, err := g.UpsertNode(ctx, nodegraph.GraphNodeFromSessionTreeNode(*existing, true)); err != nil {
+				return proto.SessionTreeNode{}, err
+			}
+		}
+		return *existing, nil
 	}
 	pol := sessiontree.DefaultRootPolicy()
 	pol.AllowWrite = false
@@ -243,18 +321,24 @@ func (x memoryFallbackTreeTx) RegisterFilingNode(key sessiontree.NodeKey, dorman
 		MachineID: key.MachineID, SessionID: key.SessionID, Policy: &pol,
 	}, time.Now())
 	node.Hibernated = dormant
-	x.t.nodes[key] = node
-	return node
+	if _, err := g.UpsertNode(ctx, nodegraph.GraphNodeFromSessionTreeNode(node, isRoot)); err != nil {
+		return proto.SessionTreeNode{}, err
+	}
+	return node, nil
 }
 
-func (x memoryFallbackTreeTx) Reparent(key, parentKey sessiontree.NodeKey) (proto.SessionTreeNode, error) {
-	cur, ok := x.t.nodes[key]
+func reparentGraphSubtree(ctx context.Context, g nodegraph.Port, key, parentKey, rootKey sessiontree.NodeKey, source nodegraphwire.EdgeSource) (proto.SessionTreeNode, error) {
+	nodes, err := graphTreeNodesMap(ctx, g)
+	if err != nil {
+		return proto.SessionTreeNode{}, err
+	}
+	cur, ok := nodes[key]
 	if !ok {
 		return proto.SessionTreeNode{}, sessiontree.ErrNodeNotFound
 	}
 	var parent *proto.SessionTreeNode
 	if parentKey.SessionID != "" {
-		p, ok := x.t.nodes[parentKey]
+		p, ok := nodes[parentKey]
 		if !ok {
 			return proto.SessionTreeNode{}, sessiontree.ErrParentNotFound
 		}
@@ -264,7 +348,7 @@ func (x memoryFallbackTreeTx) Reparent(key, parentKey sessiontree.NodeKey) (prot
 		return cur, nil
 	}
 	var byRoot []proto.SessionTreeNode
-	for _, n := range x.t.nodes {
+	for _, n := range nodes {
 		if n.RootMachineID == cur.RootMachineID && n.RootSessionID == cur.RootSessionID {
 			byRoot = append(byRoot, n)
 		}
@@ -273,39 +357,108 @@ func (x memoryFallbackTreeTx) Reparent(key, parentKey sessiontree.NodeKey) (prot
 	if err != nil {
 		return proto.SessionTreeNode{}, err
 	}
+	if parentKey.SessionID != "" {
+		if _, err := g.PutConnection(ctx, nodegraphwire.Connection{
+			Src:    nodegraphwire.SessionNodeID(key.MachineID, key.SessionID),
+			Dst:    nodegraphwire.SessionNodeID(parentKey.MachineID, parentKey.SessionID),
+			Kind:   nodegraphwire.ConnParent,
+			Source: source,
+		}); err != nil {
+			return proto.SessionTreeNode{}, err
+		}
+	} else {
+		srcID := nodegraphwire.SessionNodeID(key.MachineID, key.SessionID)
+		if err := g.RemoveConnections(ctx, nodegraphwire.ConnFilter{Src: &srcID, Kind: nodegraphwire.ConnParent}); err != nil {
+			return proto.SessionTreeNode{}, err
+		}
+	}
+	var moved proto.SessionTreeNode
 	for _, n := range updated {
-		x.t.nodes[sessiontree.KeyOf(n)] = n
-	}
-	return x.t.nodes[key], nil
-}
-
-func (x memoryFallbackTreeTx) NodeByHandle(machine, handle string) *proto.SessionTreeNode {
-	for _, n := range x.t.nodes {
-		if n.ResumeHandle == handle && (machine == "" || sessiontree.RuntimeMachine(n) == machine || n.MachineID == machine) {
-			cp := n
-			return &cp
+		nk := sessiontree.KeyOf(n)
+		if _, err := g.UpsertNode(ctx, nodegraph.GraphNodeFromSessionTreeNode(n, nk == rootKey)); err != nil {
+			return proto.SessionTreeNode{}, err
+		}
+		if nk == key {
+			moved = n
 		}
 	}
-	return nil
+	return moved, nil
 }
 
-func (x memoryFallbackTreeTx) Below(key, parent sessiontree.NodeKey) bool {
-	for key.SessionID != "" {
-		n := x.t.nodes[key]
-		key = sessiontree.NodeKey{MachineID: n.ParentMachineID, SessionID: n.ParentSessionID}
-		if key == parent {
-			return true
+func claimGraphResume(ctx context.Context, g nodegraph.Port, node proto.SessionTreeNode, maxPerMachine int) (proto.SessionTreeNode, error) {
+	nodes, err := listGraphTreeNodes(ctx, g)
+	if err != nil {
+		return proto.SessionTreeNode{}, err
+	}
+	var cur *proto.SessionTreeNode
+	for i := range nodes {
+		if nodes[i].MachineID == node.MachineID && nodes[i].SessionID == node.SessionID {
+			cur = &nodes[i]
+			break
 		}
 	}
-	return false
+	if cur == nil {
+		return proto.SessionTreeNode{}, sessiontree.ErrNodeNotFound
+	}
+	if err := sessiontree.CheckResume(*cur, node.UpdatedAt); err != nil {
+		return proto.SessionTreeNode{}, err
+	}
+	if err := sessiontree.CheckResumeBudget(nodes, *cur); err != nil {
+		return proto.SessionTreeNode{}, err
+	}
+	runtimeMachine := sessiontree.RuntimeMachine(node)
+	liveOnMachine := 0
+	for _, n := range nodes {
+		if n.Depth > 0 && !n.Observed && !n.State.Terminal() && (!n.Hibernated || n.Hibernating) && sessiontree.RuntimeMachine(n) == runtimeMachine {
+			liveOnMachine++
+		}
+	}
+	if err := sessiontree.CheckMachineLiveCap(runtimeMachine, liveOnMachine, proto.SessionTreeRuntimeConfig{MaxLiveChildrenPerMachine: maxPerMachine}); err != nil {
+		return proto.SessionTreeNode{}, err
+	}
+	no, yes := false, true
+	updated, err := sessiontree.ApplyRuntimePatch(*cur, proto.SessionTreeRuntimePatch{
+		Machine: cur.MachineID, Session: cur.SessionID, Hibernated: &no, Hibernating: &yes, RuntimeMachine: &node.RuntimeMachine,
+	}, time.Now())
+	if err != nil {
+		return proto.SessionTreeNode{}, err
+	}
+	rootKey, _ := getGraphProjectRoot(ctx, g)
+	isRoot := sessiontree.KeyOf(updated) == rootKey
+	if _, err := g.UpsertNode(ctx, nodegraph.GraphNodeFromSessionTreeNode(updated, isRoot)); err != nil {
+		return proto.SessionTreeNode{}, err
+	}
+	return updated, nil
 }
 
-func (x memoryFallbackTreeTx) AppendEvent(ev proto.SessionTreeEvent) {
-	x.t.events = append(x.t.events, ev)
-}
-
-func (x memoryFallbackTreeTx) FailPendingLaunches(sessiontree.NodeKey) {}
-
-func (x memoryFallbackTreeTx) NewStaged(nodes map[sessiontree.NodeKey]proto.SessionTreeNode) FallbackTree {
-	return newMemoryFallbackTree(nodes)
+func patchGraphRuntime(ctx context.Context, g nodegraph.Port, patch proto.SessionTreeRuntimePatch, expected time.Time, events ...proto.SessionTreeEvent) (proto.SessionTreeNode, error) {
+	cur, err := getGraphTreeNode(ctx, g, patch.Machine, patch.Session)
+	if err != nil {
+		return proto.SessionTreeNode{}, err
+	}
+	if cur == nil {
+		return proto.SessionTreeNode{}, sessiontree.ErrNodeNotFound
+	}
+	if !expected.IsZero() {
+		if err := sessiontree.CheckRuntimeVersion(*cur, expected); err != nil {
+			return proto.SessionTreeNode{}, err
+		}
+	}
+	updated, err := sessiontree.ApplyRuntimePatch(*cur, patch, time.Now())
+	if err != nil {
+		return proto.SessionTreeNode{}, err
+	}
+	rootKey, _ := getGraphProjectRoot(ctx, g)
+	isRoot := sessiontree.KeyOf(updated) == rootKey
+	if _, err := g.UpsertNode(ctx, nodegraph.GraphNodeFromSessionTreeNode(updated, isRoot)); err != nil {
+		return proto.SessionTreeNode{}, err
+	}
+	for _, ev := range events {
+		g.Emit(ctx, nodegraphwire.Event{
+			Kind:    nodegraphwire.TreeEventRecorded,
+			NodeID:  nodegraphwire.SessionNodeID(updated.MachineID, updated.SessionID),
+			Payload: nodegraph.MarshalSessionTreeEventPayload(ev),
+		})
+	}
+	return updated, nil
 }

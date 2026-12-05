@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/nodegraph"
+	"github.com/nwverse/persona/server/internal/nodegraphwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessiontree"
 )
@@ -28,19 +30,33 @@ func TestHookMakeEvent(ev proto.SessionTreeEvent) proto.SessionTreeEvent {
 }
 
 func (c *Component) TestHookPutNode(node proto.SessionTreeNode) {
-	c.book.mu.Lock()
-	defer c.book.mu.Unlock()
-	c.book.ensureLocked()
-	c.book.nodes[sessiontree.KeyOf(node)] = node
+	ctx := context.Background()
+	g := c.book.nodeGraph()
+	rootKey, _ := getGraphProjectRoot(ctx, g)
+	_, _ = g.UpsertNode(ctx, nodegraph.GraphNodeFromSessionTreeNode(node, sessiontree.KeyOf(node) == rootKey))
+	if node.ParentSessionID != "" {
+		_, _ = g.PutConnection(ctx, nodegraphwire.Connection{
+			Src:    nodegraphwire.SessionNodeID(node.MachineID, node.SessionID),
+			Dst:    nodegraphwire.SessionNodeID(node.ParentMachineID, node.ParentSessionID),
+			Kind:   nodegraphwire.ConnParent,
+			Source: nodegraphwire.SourceRuntime,
+		})
+	}
 }
 
 func (c *Component) TestHookUpdateNode(key sessiontree.NodeKey, fn func(*proto.SessionTreeNode)) {
-	c.book.mu.Lock()
-	defer c.book.mu.Unlock()
-	c.book.ensureLocked()
-	n := c.book.nodes[key]
+	ctx := context.Background()
+	g := c.book.nodeGraph()
+	rootKey, _ := getGraphProjectRoot(ctx, g)
+	cur, _ := getGraphTreeNode(ctx, g, key.MachineID, key.SessionID)
+	var n proto.SessionTreeNode
+	if cur != nil {
+		n = *cur
+	} else {
+		n = proto.SessionTreeNode{MachineID: key.MachineID, SessionID: key.SessionID}
+	}
 	fn(&n)
-	c.book.nodes[key] = n
+	_, _ = g.UpsertNode(ctx, nodegraph.GraphNodeFromSessionTreeNode(n, sessiontree.KeyOf(n) == rootKey))
 }
 
 func (c *Component) TestHookSetSessionStarted(key sessiontree.NodeKey, at time.Time) {

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -19,9 +20,11 @@ import (
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
-func (b *sessionTreeBook) SessionTreeReferenceRules(_ context.Context, caller sessiontree.NodeKey, aliases ...string) ([]proto.SessionTreeNode, []sessiontree.NodeKey, []sessiontree.NodeKey, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
+func (b *sessionTreeBook) SessionTreeReferenceRules(ctx context.Context, caller sessiontree.NodeKey, aliases ...string) ([]proto.SessionTreeNode, []sessiontree.NodeKey, []sessiontree.NodeKey, error) {
+	allNodes, err := graphTreeNodesMap(ctx, b.nodeGraph())
+	if err != nil {
+		return nil, nil, nil, err
+	}
 	if !slices.Contains(aliases, caller.MachineID) {
 		aliases = append(slices.Clone(aliases), caller.MachineID)
 	}
@@ -29,7 +32,7 @@ func (b *sessionTreeBook) SessionTreeReferenceRules(_ context.Context, caller se
 	var node proto.SessionTreeNode
 	for _, machine := range aliases {
 		key.MachineID = machine
-		if exact, ok := b.nodes[key]; ok {
+		if exact, ok := allNodes[key]; ok {
 			if node.SessionID != "" {
 				return nil, nil, nil, sessiontree.ErrInvalidRef
 			}
@@ -37,7 +40,7 @@ func (b *sessionTreeBook) SessionTreeReferenceRules(_ context.Context, caller se
 		}
 	}
 	if node.SessionID == "" {
-		for _, n := range b.nodes {
+		for _, n := range allNodes {
 			if n.ResumeHandle == caller.SessionID &&
 				(slices.Contains(aliases, n.MachineID) || slices.Contains(aliases, sessiontree.RuntimeMachine(n))) &&
 				(node.SessionID == "" || n.SuccessorRef == "" && node.SuccessorRef != "" || n.SuccessorRef == node.SuccessorRef && n.UpdatedAt.After(node.UpdatedAt)) {
@@ -55,6 +58,8 @@ func (b *sessionTreeBook) SessionTreeReferenceRules(_ context.Context, caller se
 	var grants []sessiontree.NodeKey
 	grantSessions := []string{node.SessionID, caller.SessionID, node.ResumeHandle}
 	slices.Sort(grantSessions)
+
+	b.mu.Lock()
 	for _, grantSession := range slices.Compact(grantSessions) {
 		if grantSession == "" {
 			continue
@@ -66,30 +71,36 @@ func (b *sessionTreeBook) SessionTreeReferenceRules(_ context.Context, caller se
 			grants = append(grants, b.userReferences[sessiontree.NodeKey{MachineID: machine, SessionID: grantSession}]...)
 		}
 	}
-	return b.listByRootLocked(node.RootMachineID, node.RootSessionID), slices.Clone(b.referenceAllowlist[key]), grants, nil
+	allowlist := slices.Clone(b.referenceAllowlist[key])
+	b.mu.Unlock()
+	return filterNodesByRoot(slices.Collect(maps.Values(allNodes)), node.RootMachineID, node.RootSessionID), allowlist, grants, nil
 }
 
-func (b *sessionTreeBook) clearReparentedReferencesLocked(key sessiontree.NodeKey, node proto.SessionTreeNode) {
+func (b *sessionTreeBook) clearReparentedReferencesLocked(allNodes map[sessiontree.NodeKey]proto.SessionTreeNode, key sessiontree.NodeKey, node proto.SessionTreeNode) {
 	delete(b.referenceAllowlist, key)
 	for sibling, targets := range b.referenceAllowlist {
-		row := b.nodes[sibling]
+		row := allNodes[sibling]
 		if row.ParentMachineID == node.ParentMachineID && row.ParentSessionID == node.ParentSessionID {
 			b.referenceAllowlist[sibling] = slices.DeleteFunc(targets, func(target sessiontree.NodeKey) bool { return target == key })
 		}
 	}
 }
 
-func (b *sessionTreeBook) SessionTreeSetReferenceAllowlist(_ context.Context, actor, child sessiontree.NodeKey, targets []sessiontree.NodeKey) (sessiontree.ReferenceDecision, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	node := b.nodes[child]
-	tree := sessiontree.NewReferenceTree(b.listByRootLocked(node.RootMachineID, node.RootSessionID))
+func (b *sessionTreeBook) SessionTreeSetReferenceAllowlist(ctx context.Context, actor, child sessiontree.NodeKey, targets []sessiontree.NodeKey) (sessiontree.ReferenceDecision, error) {
+	allNodes, err := graphTreeNodesMap(ctx, b.nodeGraph())
+	if err != nil {
+		return sessiontree.ReferenceAllowed, err
+	}
+	node := allNodes[child]
+	tree := sessiontree.NewReferenceTree(filterNodesByRoot(slices.Collect(maps.Values(allNodes)), node.RootMachineID, node.RootSessionID))
 	decision := sessiontree.ValidateReferenceAllowlist(tree, actor, child, targets)
 	if decision == sessiontree.ReferenceAllowed {
+		b.mu.Lock()
 		if b.referenceAllowlist == nil {
 			b.referenceAllowlist = make(map[sessiontree.NodeKey][]sessiontree.NodeKey)
 		}
 		b.referenceAllowlist[child] = slices.Clone(targets)
+		b.mu.Unlock()
 	}
 	return decision, nil
 }
@@ -214,7 +225,7 @@ func (c *Component) sessionReferenceRules(ctx context.Context, machine, session 
 	tree := sessiontree.NewReferenceTree(nodes)
 	isMainRoot := false
 	if len(nodes) != 0 {
-		if root, err := c.host.ProjectTreeRoot(ctx); err == nil && root.SessionID != "" {
+		if root, err := c.graphProjectRoot(ctx); err == nil && root.SessionID != "" {
 			root = c.referenceKey(root.MachineID, root.SessionID)
 			if seen[root] {
 				tree = tree.WithMainRoot(root)
@@ -312,7 +323,7 @@ func (c *Component) setReferenceAllowlist(ctx context.Context, actor sessiontree
 		if key.MachineID == "" || key.SessionID == "" {
 			continue
 		}
-		node, err := c.host.ProjectSessionNode(ctx, key.MachineID, key.SessionID)
+		node, err := c.graphSessionNode(ctx, key.MachineID, key.SessionID)
 		if err != nil {
 			return err
 		}
@@ -368,17 +379,6 @@ func (c *Component) toolTreeAllowSiblings(ctx context.Context, machine, session 
 func (c *Component) toolSessionReferenceRules(ctx context.Context) (ReferenceRules, error) {
 	machine, conversation := c.host.ToolCaller(ctx)
 	return c.sessionReferenceRules(ctx, machine, conversation)
-}
-
-// leadsProjectNode: conversation caller is the live Assistant conversation of project node, its manager.
-func (c *Component) leadsProjectNode(ctx context.Context, caller sessiontree.NodeKey, node proto.SessionTreeNode) bool {
-	if node.Kind != proto.SessionTreeKindProject || node.ResumeHandle == "" || node.ResumeHandle != caller.SessionID {
-		return false
-	}
-	if caller.MachineID != c.host.ReferenceMachine(node.MachineID) && caller.MachineID != c.host.ReferenceMachine(sessiontree.RuntimeMachine(node)) {
-		return false
-	}
-	return c.host.IsLeader(ctx, caller.SessionID)
 }
 
 func (c *Component) requireUngovernedSession(ctx context.Context, machine, session string, decision sessiontree.ReferenceDecision) error {

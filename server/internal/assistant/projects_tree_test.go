@@ -227,8 +227,8 @@ func TestProjectTreeReportWakesManagerAndSiblingsStayHidden(t *testing.T) {
 	if err := s.projectSendRefusal(caller, key.MachineID, key.SessionID); err == nil {
 		t.Fatal("a worker could bypass reporting to its manager")
 	}
-	if _, err := s.toolTreeReport(ctx, "server", "worker", json.RawMessage(`{"kind":"progress","text":"Ready for review."}`), time.Now()); err != nil {
-		t.Fatal(err)
+	if res := s.agentTool(ctx, "server", "worker", "tree_report", json.RawMessage(`{"kind":"progress","text":"Ready for review."}`)); res.IsError {
+		t.Fatalf("tree_report error: %+v", res)
 	}
 	n, err := s.sessionTreeStore().SessionTreeGet(ctx, key.MachineID, key.SessionID)
 	if err != nil || n == nil || n.Hibernated || n.ResumeHandle == "" || f.sent() != 1 || len(f.started()) != 0 {

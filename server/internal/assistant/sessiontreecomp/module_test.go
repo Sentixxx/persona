@@ -15,15 +15,25 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/domainkit/defect"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/nodegraph"
+	"github.com/nwverse/persona/server/internal/nodegraphwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
 type stubHost struct {
 	*platformtest.FakeBase
-	hideCalls int
+	graph        *nodegraph.MemGraph
+	agentSurface bool
+	caller       sessiontree.NodeKey
 }
 
+func (h *stubHost) Graph() nodegraph.Port {
+	if h.graph == nil {
+		h.graph = nodegraph.NewMemGraph()
+	}
+	return h.graph
+}
 func (stubHost) HasHub() bool                                { return false }
 func (stubHost) HasDevs() bool                               { return false }
 func (stubHost) HasStoreFn() bool                            { return false }
@@ -34,69 +44,38 @@ func (stubHost) SessionTreeRuntimeSetting(context.Context) *proto.SessionTreeRun
 func (stubHost) SaveSessionTreeRuntimeSetting(context.Context, proto.SessionTreeRuntimeConfig) error {
 	return nil
 }
-func (stubHost) IsMainRootSession(context.Context, string, string) bool   { return false }
-func (stubHost) ToolLanguage(context.Context) string                      { return "" }
-func (stubHost) ToolCaller(context.Context) (string, string)              { return "", "" }
-func (stubHost) Canonical(m string) string                                { return m }
-func (stubHost) ReferenceMachine(m string) string                         { return m }
-func (stubHost) PhysicalAliases(m string) []string                        { return []string{m} }
-func (stubHost) ResolvePhysicalMachine(m string) (string, []string)       { return m, []string{m} }
-func (stubHost) FleetMachineIDs() []string                                { return nil }
-func (stubHost) DecoratedSessions(string) []proto.Session                 { return nil }
-func (stubHost) DecoratedSession(string, string) (proto.Session, bool)    { return proto.Session{}, false }
-func (stubHost) NodeSession(string, string) (proto.Session, bool)         { return proto.Session{}, false }
-func (stubHost) NodeSessions(string) []proto.Session                      { return nil }
-func (stubHost) FleetShownSessions() map[string][]proto.Session           { return nil }
-func (stubHost) SyncFoldLink(proto.SessionTreeNode)                       {}
-func (stubHost) EnsureSubagentsChecked(context.Context, string, []string) {}
+func (stubHost) IsMainRootSession(context.Context, string, string) bool { return false }
+func (stubHost) ToolLanguage(context.Context) string                    { return "" }
+func (h *stubHost) ToolCaller(context.Context) (string, string) {
+	return h.caller.MachineID, h.caller.SessionID
+}
+func (h *stubHost) IsAgentToolSurface(context.Context) bool { return h.agentSurface }
+func (stubHost) ToolClock(context.Context) time.Time        { return time.Time{} }
+func (stubHost) Canonical(m string) string                  { return m }
+func (stubHost) ReferenceMachine(m string) string           { return m }
+func (stubHost) PhysicalAliases(m string) []string          { return []string{m} }
+func (stubHost) ResolvePhysicalMachine(m string) (string, []string) {
+	return m, []string{m}
+}
+func (stubHost) FleetMachineIDs() []string                             { return nil }
+func (stubHost) DecoratedSessions(string) []proto.Session              { return nil }
+func (stubHost) DecoratedSession(string, string) (proto.Session, bool) { return proto.Session{}, false }
+func (stubHost) NodeSession(string, string) (proto.Session, bool)      { return proto.Session{}, false }
+func (stubHost) NodeSessions(string) []proto.Session                   { return nil }
+func (stubHost) FleetShownSessions() map[string][]proto.Session        { return nil }
+func (stubHost) SyncFoldLink(proto.SessionTreeNode)                    {}
+func (stubHost) EnsureSubagentsChecked(context.Context, string, []string) {
+}
 func (stubHost) SubagentParentLinks([]sessiontree.NodeKey) map[sessiontree.NodeKey]sessiontree.NodeKey {
 	return nil
 }
 func (stubHost) ExcludedByContextDirFilter(context.Context, string, proto.Session) bool { return false }
 func (stubHost) ArchiveSessions(context.Context) ([]proto.Session, error)               { return nil, nil }
 func (stubHost) DirectionMachines(context.Context) map[string]string                    { return nil }
-func (stubHost) InitializeProjectTree(context.Context) error                            { return nil }
-func (stubHost) ProjectTreeRoot(context.Context) (sessiontree.NodeKey, error) {
-	return sessiontree.NodeKey{}, nil
-}
-func (stubHost) ProjectSessionNode(context.Context, string, string) (*proto.SessionTreeNode, error) {
+func (stubHost) KnownRecordedSessions(context.Context) ([]proto.Session, error)         { return nil, nil }
+func (stubHost) TodoWorkerSupervisors(context.Context, []sessiontree.NodeKey) (map[sessiontree.NodeKey]string, error) {
 	return nil, nil
 }
-func (stubHost) ProjectLiveSessions([]proto.Session, bool) []proto.Session     { return nil }
-func (stubHost) KnownProjectSessions(context.Context) ([]proto.Session, error) { return nil, nil }
-func (stubHost) RegisterObservedSession(context.Context, proto.Session, sessiontree.NodeKey) (bool, error) {
-	return false, nil
-}
-func (stubHost) SessionWorkerSupervisors(context.Context, []sessiontree.NodeKey) (map[sessiontree.NodeKey]string, error) {
-	return nil, nil
-}
-func (stubHost) ProjectManagerNodeKeys(context.Context) (map[string]sessiontree.NodeKey, error) {
-	return nil, nil
-}
-func (stubHost) ReparentFiling(sessiontree.NodeKey, sessiontree.NodeKey) (proto.SessionTreeNode, error) {
-	return proto.SessionTreeNode{}, nil
-}
-func (stubHost) ResumeProjectManager(context.Context, proto.SessionTreeNode) (proto.SessionTreeNode, error) {
-	return proto.SessionTreeNode{}, nil
-}
-func (stubHost) DeliverProjectReport(context.Context, proto.SessionTreeNode, proto.SessionTreeEvent, string) bool {
-	return false
-}
-func (stubHost) RoutedPoolForWork(context.Context, string, string, string) string { return "" }
-func (h *stubHost) WithHideSessionTreeProjects(ctx context.Context) context.Context {
-	h.hideCalls++
-	return ctx
-}
-func (stubHost) SessionTreeProjects(context.Context, []proto.SessionTreeNode, []proto.Session) map[sessiontree.NodeKey]proto.SessionTreeProject {
-	return nil
-}
-func (stubHost) SessionTreeVisibleInputs(_ context.Context, nodes []proto.SessionTreeNode, live []proto.Session) ([]proto.SessionTreeNode, []proto.Session) {
-	return nodes, live
-}
-func (stubHost) SessionTreeVisibleAncestors(ancestors []proto.SessionTreeNode, _ sessiontree.NodeKey) []proto.SessionTreeNode {
-	return ancestors
-}
-func (stubHost) IsLeader(context.Context, string) bool { return false }
 func (stubHost) LookupEffectivePool(context.Context, string) (proto.ExecutionPoolConfig, bool) {
 	return proto.ExecutionPoolConfig{}, false
 }
@@ -149,7 +128,11 @@ type seamPorts struct {
 }
 
 func newSeamPorts(full bool) *seamPorts {
-	return &seamPorts{mux: http.NewServeMux(), routes: map[string]bool{}, full: full}
+	return &seamPorts{
+		mux:    http.NewServeMux(),
+		routes: map[string]bool{},
+		full:   full,
+	}
 }
 
 func (p *seamPorts) Install(r seam.Route) { r.Accept(p) }
@@ -162,12 +145,13 @@ func (p *seamPorts) Write(w http.ResponseWriter, _, _ error) { w.WriteHeader(htt
 func (p *seamPorts) Report(*http.Request, defect.Defect)     {}
 
 func TestModuleRegistrationAndRoutes(t *testing.T) {
-	host := &stubHost{FakeBase: platformtest.NewBase(t)}
+	host := &stubHost{FakeBase: platformtest.NewBase(t), graph: nodegraph.NewMemGraph()}
 	comp := sessiontreecomp.New(host)
 	p := newSeamPorts(true)
 	reg := seam.NewRegistry(p, p, p, p)
 	reg.Register(sessiontreecomp.NewModule(comp))
 	reg.Seal()
+	reg.BindGraph(host.graph)
 
 	wantRoutes := []string{
 		"PUT /api/v1/sessions/tree/references",
@@ -207,40 +191,57 @@ func TestModuleRegistrationAndRoutes(t *testing.T) {
 		t.Fatalf("GET /api/v1/sessions/tree = %d: %s", recGet.Code, recGet.Body.String())
 	}
 
-	// Read-only caller hides projects on GET and is denied on PUT /references.
+	// Read-only caller gets HTTP 200 on GET and is denied on PUT /references.
 	p.full = false
 	recROGet := httptest.NewRecorder()
 	p.mux.ServeHTTP(recROGet, httptest.NewRequest(http.MethodGet, "/api/v1/sessions/tree", nil))
-	if recROGet.Code != http.StatusOK || host.hideCalls != 1 {
-		t.Fatalf("read-only GET /api/v1/sessions/tree = %d (hideCalls=%d)", recROGet.Code, host.hideCalls)
+	if recROGet.Code != http.StatusOK {
+		t.Fatalf("read-only GET /api/v1/sessions/tree = %d", recROGet.Code)
 	}
 	recRORef := httptest.NewRecorder()
 	p.mux.ServeHTTP(recRORef, httptest.NewRequest(http.MethodPut, "/api/v1/sessions/tree/references", bytes.NewReader([]byte(`{}`))))
 	if recRORef.Code != http.StatusForbidden {
 		t.Fatalf("read-only PUT /api/v1/sessions/tree/references = %d, want 403", recRORef.Code)
 	}
+
+	// Verify agent-only tree tools are registered and refuse non-agent surface calls.
+	for _, toolName := range []string{"tree_spawn", "tree_report", "tree_allow_siblings"} {
+		_, ok, err := reg.RunTool(context.Background(), toolName, json.RawMessage(`{}`))
+		if !ok {
+			t.Fatalf("missing registered seam.Tool %q", toolName)
+		}
+		if err == nil {
+			t.Fatalf("%s unexpectedly succeeded without agent tool surface", toolName)
+		}
+	}
 }
 
-func TestFallbackTreeAndSettingsStandalone(t *testing.T) {
-	host := &stubHost{FakeBase: platformtest.NewBase(t)}
+func TestGraphStoreAndSettingsStandalone(t *testing.T) {
+	g := nodegraph.NewMemGraph()
+	host := &stubHost{FakeBase: platformtest.NewBase(t), graph: g}
 	comp := sessiontreecomp.New(host)
 
-	// FallbackTree mutates the same in-memory book seen by Store() and FallbackNodes().
-	key := sessiontree.NodeKey{MachineID: "box", SessionID: "filed-1"}
-	if err := comp.FallbackTree().WithLock(func(tx sessiontreecomp.FallbackTreeTx) error {
-		tx.Ensure()
-		tx.RegisterFilingNode(key, false)
-		return nil
-	}); err != nil {
-		t.Fatalf("FallbackTree.WithLock: %v", err)
+	// UpsertNode on shared MemGraph is visible through Store().SessionTreeGet.
+	node, err := sessiontree.ValidateRoot(proto.SessionTreeRootRequest{MachineID: "box", SessionID: "filed-1"}, time.Now())
+	if err != nil {
+		t.Fatal(err)
 	}
-	nodes, ok := comp.FallbackNodes()
-	if !ok || len(nodes) != 1 || nodes[0].SessionID != "filed-1" {
-		t.Fatalf("FallbackNodes = (%+v, %v), want 1 node filed-1", nodes, ok)
+	if _, err := g.UpsertNode(context.Background(), nodegraph.GraphNodeFromSessionTreeNode(node, false)); err != nil {
+		t.Fatal(err)
 	}
 	got, err := comp.Store().SessionTreeGet(context.Background(), "box", "filed-1")
 	if err != nil || got == nil || got.SessionID != "filed-1" {
 		t.Fatalf("Store().SessionTreeGet = (%+v, %v)", got, err)
+	}
+	// PolicyHook enforces ActionReport via nodegraph.Can.
+	parent, _ := sessiontree.ValidateRoot(proto.SessionTreeRootRequest{MachineID: "box", SessionID: "root-p"}, time.Now())
+	_, _ = g.UpsertNode(context.Background(), nodegraph.GraphNodeFromSessionTreeNode(parent, false))
+	reg := seam.NewRegistry(newSeamPorts(true), newSeamPorts(true), newSeamPorts(true), newSeamPorts(true))
+	reg.Register(sessiontreecomp.NewModule(comp))
+	reg.Seal()
+	reg.BindGraph(g)
+	if dec, err := g.Can(context.Background(), nodegraphwire.SessionNodeID("box", "filed-1"), nodegraphwire.SessionNodeID("box", "root-p"), nodegraphwire.ActionReport); err != nil || dec.Allowed {
+		t.Fatalf("Can(ActionReport) for non-parent = (%+v, %v), want Allowed=false", dec, err)
 	}
 
 	// Runtime settings round-trip in standalone mode without hub/store.

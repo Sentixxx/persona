@@ -206,6 +206,7 @@ func (c *Component) editProjectRules(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	if saved.Revision != previousRevision {
+		c.syncRunsOnConnections(r.Context())
 		c.queueProjectSort(nil, false, true)
 	}
 	if create {

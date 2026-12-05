@@ -40,10 +40,7 @@ func (c *Component) projectInventoryNodes(ctx context.Context, store ProjectStor
 			after = [2]string{last.MachineID, last.SessionID}
 		}
 	}
-	if nodes, ok := c.host.FallbackSessionTreeNodes(); ok {
-		return nodes, nil
-	}
-	return c.host.SessionTreeStore().SessionTreeListAll(ctx, 2000)
+	return listGraphTreeNodes(ctx, c.host.Graph())
 }
 
 func (c *Component) unsortedProjects(ctx context.Context, kind string, cursor [2]string, limit int) ([]assistantwire.ProjectAssignment, error) {

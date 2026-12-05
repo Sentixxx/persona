@@ -59,12 +59,13 @@ func TestSessionTreeSpawnNeedsNoAttestationButKeepsLaunchChecks(t *testing.T) {
 	args := json.RawMessage(`{"title":"Writer","prompt":"Update its own checkout","allow_write":true}`)
 	// A task worker is refused by agent_start's own check, with or without any permission observation.
 	s.todos.mu.Lock()
-	s.todos.loaded = true
-	s.todos.todos = map[string]*Todo{"todo-worker": {ID: "todo-worker", Origin: "supervisor", Title: "Worker task"}}
-	s.todos.activeBySession = map[[2]string]string{{"box", "worker"}: "todo-worker"}
+	s.todos.loaded, s.todos.todos, s.todos.activeBySession = true, map[string]*Todo{"todo-worker": {ID: "todo-worker", Origin: "supervisor", Title: "Worker task"}}, map[[2]string]string{{"box", "worker"}: "todo-worker"}
 	s.todos.mu.Unlock()
-	if _, err := s.toolTreeSpawn(ctx, "box", "worker", args); err == nil || !strings.Contains(err.Error(), "agent_start") {
+	if _, _, err := s.runAgentKernelTool(ctx, "box", "worker", "tree_spawn", args, time.Time{}); err == nil || !strings.Contains(err.Error(), "agent_start") {
 		t.Fatalf("task worker refusal = %v", err)
+	}
+	if _, ok, err := s.kernel.RunTool(withToolCaller(ctx, "box", "worker"), "tree_spawn", args); !ok || err == nil {
+		t.Fatalf("non-agent RunTool(tree_spawn) = (%v, %v), want refused", ok, err)
 	}
 	if n, err := s.sessionTreeStore().SessionTreeGet(ctx, "box", "worker"); n != nil || err != nil || len(f.started()) != 0 {
 		t.Fatalf("denied call registered a root or started a process: %+v, %v", n, err)
@@ -80,7 +81,7 @@ func TestSessionTreeImplicitRootFollowsPermissionMode(t *testing.T) {
 		ctx := t.Context()
 		f.sessions["box"] = []proto.Session{{MachineID: "box", SessionID: "lead", Cwd: "/repo", Status: proto.StatusIdle, PermissionMode: tc.mode}}
 		args := json.RawMessage(`{"title":"Reader","prompt":"Read the code"}`)
-		_, _ = s.toolTreeSpawn(ctx, "box", "lead", args)
+		_, _, _ = s.runAgentKernelTool(ctx, "box", "lead", "tree_spawn", args, time.Time{})
 		root, err := s.sessionTreeStore().SessionTreeGet(ctx, "box", "lead")
 		if err != nil || root == nil {
 			t.Fatalf("mode %q: no implicit root: %+v, %v", tc.mode, root, err)
@@ -91,7 +92,7 @@ func TestSessionTreeImplicitRootFollowsPermissionMode(t *testing.T) {
 		// A writer under a plan-mode root is refused by the tree's monotonic policy, not by an attestation.
 		if !tc.write {
 			wargs := json.RawMessage(`{"title":"Writer","prompt":"Edit","allow_write":true}`)
-			if _, err := s.toolTreeSpawn(ctx, "box", "lead", wargs); !errors.Is(err, sessiontree.ErrPolicyEscalation) {
+			if _, _, err := s.runAgentKernelTool(ctx, "box", "lead", "tree_spawn", wargs, time.Time{}); !errors.Is(err, sessiontree.ErrPolicyEscalation) {
 				t.Fatalf("writer under a plan-mode root = %v, want policy escalation", err)
 			}
 		}
@@ -232,7 +233,7 @@ func TestSessionTreeCancellationRejectsStalePatchReportAndRetry(t *testing.T) {
 	if s.sessionTree().TestHookDispatchRetry(ctx, n, 2) {
 		t.Fatal("a retry snapshot survived cancellation")
 	}
-	if _, err := s.toolTreeReport(ctx, "box", child.SessionID, json.RawMessage(`{"kind":"question","text":"Late report"}`), time.Now()); !errors.Is(err, sessiontree.ErrInvalidState) {
+	if _, _, err := s.runAgentKernelTool(ctx, "box", child.SessionID, "tree_report", json.RawMessage(`{"kind":"question","text":"Late report"}`), time.Now()); !errors.Is(err, sessiontree.ErrInvalidState) {
 		t.Fatalf("late report = %v", err)
 	}
 	if got, _ := st.SessionTreeGet(ctx, "box", child.SessionID); got.State != proto.SessionTreeStateCanceled {

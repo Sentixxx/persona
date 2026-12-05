@@ -17,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/domainkit/defect"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/nodegraph"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessiontree"
 )
@@ -51,33 +52,13 @@ type Store interface {
 	SessionTreeCancelSubtree(context.Context, proto.SessionTreeCancelRequest) (proto.SessionTreeCancelResult, error)
 }
 
-// FallbackTree exposes the component's in-memory session tree fallback store so the in-memory
-// project fallback store can execute atomic filing updates while preserving the
-// ProjectBook.mu -> sessionTreeBook.mu lock ordering.
-type FallbackTree interface {
-	WithLock(fn func(tx FallbackTreeTx) error) error
-}
-
-// FallbackTreeTx is the mutable view of a locked FallbackTree passed to WithLock.
-type FallbackTreeTx interface {
-	Nodes() map[sessiontree.NodeKey]proto.SessionTreeNode
-	SetNodes(nodes map[sessiontree.NodeKey]proto.SessionTreeNode)
-	SetProjectRoot(root sessiontree.NodeKey)
-	Ensure()
-	RegisterFilingNode(key sessiontree.NodeKey, dormant bool) proto.SessionTreeNode
-	Reparent(key, parent sessiontree.NodeKey) (proto.SessionTreeNode, error)
-	NodeByHandle(machine, handle string) *proto.SessionTreeNode
-	Below(key, parent sessiontree.NodeKey) bool
-	AppendEvent(ev proto.SessionTreeEvent)
-	FailPendingLaunches(key sessiontree.NodeKey)
-	NewStaged(nodes map[sessiontree.NodeKey]proto.SessionTreeNode) FallbackTree
-}
-
 // Host is what the sessiontreecomp component takes from the assistant Service: platform.Base
-// plus narrow ports for settings, fleet/machines, projects, execution pools, worktrees, todos,
+// plus narrow ports for nodegraph, settings, fleet/machines, execution pools, worktrees, todos,
 // supervision signals, and tool guards.
 type Host interface {
 	platform.Base
+
+	Graph() nodegraph.Port
 
 	HasHub() bool
 	HasDevs() bool
@@ -90,6 +71,8 @@ type Host interface {
 	IsMainRootSession(ctx context.Context, machine, session string) bool
 	ToolLanguage(ctx context.Context) string
 	ToolCaller(ctx context.Context) (machine, conversation string)
+	IsAgentToolSurface(ctx context.Context) bool
+	ToolClock(ctx context.Context) time.Time
 
 	// Machines, fleet, subagents, archives, and directions
 	Canonical(machine string) string
@@ -108,25 +91,8 @@ type Host interface {
 	ExcludedByContextDirFilter(ctx context.Context, machine string, sess proto.Session) bool
 	ArchiveSessions(ctx context.Context) ([]proto.Session, error)
 	DirectionMachines(ctx context.Context) map[string]string
-
-	// Projects (bridged through root so sibling components stay decoupled)
-	InitializeProjectTree(ctx context.Context) error
-	ProjectTreeRoot(ctx context.Context) (sessiontree.NodeKey, error)
-	ProjectSessionNode(ctx context.Context, machine, session string) (*proto.SessionTreeNode, error)
-	ProjectLiveSessions(sessions []proto.Session, complete bool) []proto.Session
-	KnownProjectSessions(ctx context.Context) ([]proto.Session, error)
-	RegisterObservedSession(ctx context.Context, row proto.Session, parent sessiontree.NodeKey) (bool, error)
-	SessionWorkerSupervisors(ctx context.Context, keys []sessiontree.NodeKey) (map[sessiontree.NodeKey]string, error)
-	ProjectManagerNodeKeys(ctx context.Context) (map[string]sessiontree.NodeKey, error)
-	ReparentFiling(key, parent sessiontree.NodeKey) (proto.SessionTreeNode, error)
-	ResumeProjectManager(ctx context.Context, node proto.SessionTreeNode) (proto.SessionTreeNode, error)
-	DeliverProjectReport(ctx context.Context, child proto.SessionTreeNode, ev proto.SessionTreeEvent, text string) bool
-	RoutedPoolForWork(ctx context.Context, machine, cwd, explicitPool string) string
-	WithHideSessionTreeProjects(ctx context.Context) context.Context
-	SessionTreeProjects(ctx context.Context, nodes []proto.SessionTreeNode, live []proto.Session) map[sessiontree.NodeKey]proto.SessionTreeProject
-	SessionTreeVisibleInputs(ctx context.Context, nodes []proto.SessionTreeNode, live []proto.Session) ([]proto.SessionTreeNode, []proto.Session)
-	SessionTreeVisibleAncestors(ancestors []proto.SessionTreeNode, root sessiontree.NodeKey) []proto.SessionTreeNode
-	IsLeader(ctx context.Context, sessionID string) bool
+	KnownRecordedSessions(ctx context.Context) ([]proto.Session, error)
+	TodoWorkerSupervisors(ctx context.Context, keys []sessiontree.NodeKey) (map[sessiontree.NodeKey]string, error)
 
 	// Execution pools, models, worktree, and agent runtime helpers
 	LookupEffectivePool(ctx context.Context, idOrAlias string) (proto.ExecutionPoolConfig, bool)
@@ -175,10 +141,13 @@ func New(host Host) *Component {
 	if host == nil {
 		defect.Raise("sessiontreecomp.New", "the host is nil")
 	}
-	return &Component{host: host}
+	return &Component{
+		host: host,
+		book: sessionTreeBook{graph: host.Graph()},
+	}
 }
 
-// Module registers all session-tree HTTP routes through the assistant's kernel (kernel/seam).
+// Module registers all session-tree HTTP routes, tools, and graph hooks through the assistant's kernel (kernel/seam).
 // The zero Module has no component; only NewModule makes one.
 type Module struct {
 	comp *Component
@@ -195,10 +164,13 @@ func NewModule(comp *Component) Module {
 // Name is the session tree module's name in the kernel.
 func (Module) Name() seam.ModuleName { return seam.NewModuleName("sessiontree") }
 
-// Register adds all session-tree and session-reference HTTP routes through k. A zero Module is a defect.
+// Register adds all session-tree and session-reference HTTP routes, tools, and graph hooks through k. A zero Module is a defect.
 func (m Module) Register(k seam.Kernel) {
 	if m.comp == nil {
 		defect.Raise("sessiontreecomp.Module.Register", "a Module comes from NewModule")
 	}
 	m.comp.registerSessionTreeRoutes(k)
+	m.comp.registerSessionTreeTools(k)
+	k.GraphSubscriber(sessionTreeGraphSubscriber{comp: m.comp})
+	k.PolicyHook(sessionTreePolicyHook{comp: m.comp})
 }

@@ -102,6 +102,7 @@ func (c *Component) saveTreeRoutingLocked(ctx context.Context, cfg SessionRoutin
 	}
 	if _, durable := store.(db.ProjectStore); durable {
 		c.invalidateSessionRouting()
+		c.syncRunsOnConnections(ctx)
 		c.queueProjectSort(nil, false, true)
 		return nil
 	}
@@ -117,6 +118,7 @@ func (c *Component) saveTreeRoutingLocked(ctx context.Context, cfg SessionRoutin
 	c.routing.loaded = true
 	c.routing.gen++
 	c.routing.mu.Unlock()
+	c.syncRunsOnConnections(ctx)
 	c.queueProjectSort(nil, false, true)
 	c.host.SnapshotStale()
 	return nil

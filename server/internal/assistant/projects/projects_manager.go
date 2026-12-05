@@ -15,6 +15,8 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/execpoolhost"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/nodegraph"
+	"github.com/nwverse/persona/server/internal/nodegraphwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessiontree"
 	"github.com/nwverse/persona/server/internal/shellcmd"
@@ -121,7 +123,7 @@ func (c *Component) createProjectWithManager(ctx context.Context, p assistantwir
 	}
 	keepRuntime := false
 	if id != "" && machine != "" {
-		if live, ok := c.host.SessionTreeLiveSession(ctx, machine, id); ok {
+		if live, ok := c.sessionTreeLiveSession(ctx, machine, id); ok {
 			keepRuntime = live.Assistant && !live.IsDeleted() && !live.Archived
 		}
 	}
@@ -154,18 +156,18 @@ func (c *Component) ensureProjectManager(ctx context.Context, p assistantwire.Pr
 }
 
 func (c *Component) reconcileProjectManagers(ctx context.Context) error {
-	return c.host.WithSessionTreeLifecycle(func() error {
-		projects, err := c.projectStore().ListProjects(ctx)
-		if err != nil {
-			return err
-		}
-		var repairs error
-		for _, p := range projects {
-			_, err := c.ensureProjectManager(ctx, p)
-			repairs = errors.Join(repairs, err)
-		}
-		return repairs
-	})
+	c.lifecycle.Lock()
+	defer c.lifecycle.Unlock()
+	projects, err := c.projectStore().ListProjects(ctx)
+	if err != nil {
+		return err
+	}
+	var repairs error
+	for _, p := range projects {
+		_, err := c.ensureProjectManager(ctx, p)
+		repairs = errors.Join(repairs, err)
+	}
+	return repairs
 }
 
 // registerProjectManager uses the same direction book and leader setting as
@@ -190,6 +192,11 @@ func (c *Component) registerProjectManager(ctx context.Context, p assistantwire.
 	if err != nil {
 		return p, err
 	}
+	handle := ""
+	if keepRuntime {
+		handle = saved.MasterDirectionID.String()
+	}
+	c.syncProjectManagesEdge(ctx, saved, machine, handle)
 	if c.host.HasHub() {
 		c.host.SettingsChanged(ctx)
 		c.host.DirectionsSoon()
@@ -200,76 +207,139 @@ func (c *Component) registerProjectManager(ctx context.Context, p assistantwire.
 func (b *ProjectBook) registerManager(ctx context.Context, p assistantwire.ProjectRecord, leader wireids.ConversationID,
 	machine string, keepRuntime bool, st platform.Store, values map[string]any,
 ) (assistantwire.ProjectRecord, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
+	g := b.nodeGraph()
+	rootKey, err := getGraphProjectRoot(ctx, g)
+	if err != nil {
+		return p, err
+	}
+	var nodes map[sessiontree.NodeKey]proto.SessionTreeNode
+	if p.NodeKey == "" {
+		rootKey, nodes, err = b.ensureGraphRoot(ctx, g)
+		if err != nil {
+			return p, err
+		}
+	}
 	create := p.NodeKey == ""
+
+	b.mu.Lock()
 	if !create {
 		old := b.projects[p.ID]
 		if old.Revision != p.Revision || old.MasterDirectionID != p.MasterDirectionID || retiredProject(old) {
+			b.mu.Unlock()
 			return p, db.ErrProjectConflict
 		}
 	}
 	p.MasterDirectionID = leader
+	var plannedNode proto.SessionTreeNode
+	var parentKey sessiontree.NodeKey
 	if create {
-		saved, err := b.createLocked(p)
-		if err != nil {
-			return p, err
+		var perr error
+		p, plannedNode, parentKey, perr = b.planCreateLocked(p, rootKey, nodes)
+		if perr != nil {
+			b.mu.Unlock()
+			return p, perr
 		}
-		p = saved
 	}
-	tree := b.projectTreeLocked()
-	key := projectNodeKey(p.NodeKey)
 	if st != nil {
-		var err error
+		var serr error
 		if atomic, ok := st.(interface {
 			PutSettings(context.Context, map[string]any) error
 		}); ok {
-			err = atomic.PutSettings(ctx, values)
+			serr = atomic.PutSettings(ctx, values)
 		} else {
-			err = st.PutSetting(ctx, directionsKey, values[directionsKey])
-			if err == nil {
-				err = st.PutSetting(ctx, settingsKey, values[settingsKey])
+			serr = st.PutSetting(ctx, directionsKey, values[directionsKey])
+			if serr == nil {
+				serr = st.PutSetting(ctx, settingsKey, values[settingsKey])
 			}
 		}
-		if err != nil {
+		if serr != nil {
 			if create {
 				delete(b.projects, p.ID)
-				_ = tree.WithLock(func(tx FallbackTreeTx) error {
-					delete(tx.Nodes(), key)
-					return nil
-				})
 			}
-			return p, err
+			b.mu.Unlock()
+			return p, serr
 		}
 	}
-	_ = tree.WithLock(func(tx FallbackTreeTx) error {
-		nodes := tx.Nodes()
-		node := nodes[key]
-		if keepRuntime {
-			node.RuntimeMachine = wireids.MachineID(machine)
-		} else {
-			if !create && node.ResumeHandle != "" {
-				tx.AppendEvent(db.ProjectManagerReboundEvent(node))
-			}
-			tx.FailPendingLaunches(key)
-			node.State, node.ResumeHandle, node.RuntimeMachine = proto.SessionTreeStateActive, "", ""
-			node.Hibernated, node.Hibernating, node.HandoverPending = true, false, false
-			node.HibernatedAt, node.RetryAfter = time.Time{}, time.Time{}
-			node.RetryCount, node.RetryAnchor, node.LastError, node.LastErrorKind = 0, "", "", ""
-			node.FinalFailureNotified, node.UpdatedAt = false, time.Now().UTC()
-		}
-		nodes[key] = node
-		return nil
-	})
 	if !create {
 		p.Revision++
+		b.projects[p.ID] = cloneProject(p)
 	}
-	b.projects[p.ID] = cloneProject(p)
+	b.mu.Unlock()
+
+	key := projectNodeKey(p.NodeKey)
+	if create {
+		if keepRuntime {
+			plannedNode.RuntimeMachine = wireids.MachineID(machine)
+		} else {
+			plannedNode.State, plannedNode.ResumeHandle, plannedNode.RuntimeMachine = proto.SessionTreeStateActive, "", ""
+			plannedNode.Hibernated, plannedNode.Hibernating, plannedNode.HandoverPending = true, false, false
+			plannedNode.HibernatedAt, plannedNode.RetryAfter = time.Time{}, time.Time{}
+			plannedNode.RetryCount, plannedNode.RetryAnchor, plannedNode.LastError, plannedNode.LastErrorKind = 0, "", "", ""
+			plannedNode.FinalFailureNotified, plannedNode.UpdatedAt = false, time.Now().UTC()
+		}
+		if err := commitProjectNode(ctx, g, plannedNode, parentKey); err != nil {
+			b.mu.Lock()
+			delete(b.projects, p.ID)
+			b.mu.Unlock()
+			return p, err
+		}
+		return p, nil
+	}
+
+	cur, err := getGraphTreeNode(ctx, g, key.MachineID, key.SessionID)
+	if err != nil {
+		return p, err
+	}
+	var node proto.SessionTreeNode
+	if cur != nil {
+		node = *cur
+	} else {
+		node = proto.SessionTreeNode{MachineID: key.MachineID, SessionID: key.SessionID, Kind: proto.SessionTreeKindProject}
+	}
+	var reboundEv *proto.SessionTreeEvent
+	if keepRuntime {
+		node.RuntimeMachine = wireids.MachineID(machine)
+	} else {
+		if node.ResumeHandle != "" {
+			ev := db.ProjectManagerReboundEvent(node)
+			reboundEv = &ev
+		}
+		node.State, node.ResumeHandle, node.RuntimeMachine = proto.SessionTreeStateActive, "", ""
+		node.Hibernated, node.Hibernating, node.HandoverPending = true, false, false
+		node.HibernatedAt, node.RetryAfter = time.Time{}, time.Time{}
+		node.RetryCount, node.RetryAnchor, node.LastError, node.LastErrorKind = 0, "", "", ""
+		node.FinalFailureNotified, node.UpdatedAt = false, time.Now().UTC()
+	}
+	gn := nodegraph.GraphNodeFromSessionTreeNode(node, key == rootKey)
+	if !keepRuntime {
+		if gn.Labels == nil {
+			gn.Labels = make(map[string]string)
+		}
+		gn.Labels["fail_launches"] = "true"
+	}
+	if _, err := g.UpsertNode(ctx, gn); err != nil {
+		return p, err
+	}
+	if !keepRuntime {
+		g.Emit(ctx, nodegraphwire.Event{
+			Kind:   nodegraphwire.LaunchesFailRequested,
+			NodeID: nodegraphwire.SessionNodeID(key.MachineID, key.SessionID),
+		})
+	}
+	if reboundEv != nil {
+		g.Emit(ctx, nodegraphwire.Event{
+			Kind:    nodegraphwire.TreeEventRecorded,
+			NodeID:  nodegraphwire.SessionNodeID(key.MachineID, key.SessionID),
+			Payload: nodegraph.MarshalSessionTreeEventPayload(*reboundEv),
+		})
+	}
 	return p, nil
 }
 
 // resumeProjectManager maps a project tree position to its bound leader.
 func (c *Component) resumeProjectManager(ctx context.Context, node proto.SessionTreeNode) (proto.SessionTreeNode, error) {
+	c.lifecycle.Lock()
+	defer c.lifecycle.Unlock()
 	p, err := c.activeProjectForNode(ctx, node)
 	if err != nil {
 		return proto.SessionTreeNode{}, err
@@ -279,9 +349,9 @@ func (c *Component) resumeProjectManager(ctx context.Context, node proto.Session
 	if err != nil {
 		return proto.SessionTreeNode{}, err
 	}
-	st := c.host.SessionTreeStore()
+	g := c.host.Graph()
 	if p.MasterDirectionID != oldID {
-		current, err := st.SessionTreeGet(ctx, node.MachineID, node.SessionID)
+		current, err := getGraphTreeNode(ctx, g, node.MachineID, node.SessionID)
 		if err != nil || current == nil {
 			return proto.SessionTreeNode{}, cmp.Or(err, sessiontree.ErrNodeNotFound)
 		}
@@ -297,6 +367,7 @@ func (c *Component) resumeProjectManager(ctx context.Context, node proto.Session
 			return proto.SessionTreeNode{}, apierr.ErrOffline
 		}
 		if !c.host.LeaderSessionGone(ctx, machineID, node.ResumeHandle) {
+			c.syncProjectManagesEdge(ctx, p, machineID, node.ResumeHandle)
 			return node, nil
 		}
 		// The handle names no conversation on its computer (it failed to start, or it is gone): cleared, with the
@@ -313,9 +384,13 @@ func (c *Component) resumeProjectManager(ctx context.Context, node proto.Session
 			return proto.SessionTreeNode{}, apierr.ErrOffline
 		}
 		no := false
-		return st.SessionTreePatchRuntime(ctx, proto.SessionTreeRuntimePatch{
+		resumed, err := patchGraphRuntime(ctx, g, proto.SessionTreeRuntimePatch{
 			Machine: node.MachineID, Session: node.SessionID, Hibernated: &no,
 		}, node.UpdatedAt)
+		if err == nil {
+			c.syncProjectManagesEdge(ctx, p, sessiontree.RuntimeMachine(resumed), resumed.ResumeHandle)
+		}
+		return resumed, err
 	}
 
 	// A saved computer change applies when the leader next starts. The
@@ -338,7 +413,7 @@ func (c *Component) resumeProjectManager(ctx context.Context, node proto.Session
 	if handle != "" && !c.host.PhysicalSameMachine(machineID, sessiontree.RuntimeMachine(node)) {
 		handle = ""
 	}
-	machine, ok := c.host.SessionTreeDevice(ctx, machineID)
+	machine, ok := c.sessionTreeDevice(ctx, machineID)
 	if !ok || !machine.Reachable {
 		return proto.SessionTreeNode{}, apierr.ErrOffline
 	}
@@ -349,7 +424,7 @@ func (c *Component) resumeProjectManager(ctx context.Context, node proto.Session
 	cwd := projectManagerDirectory(p, machine.ID, machine.Home, rules.Rules, c.host.PhysicalSameMachine)
 	if node.Hibernated {
 		node.RuntimeMachine = wireids.MachineID(machine.ID)
-		node, err = st.SessionTreeClaimResume(ctx, node, c.host.SessionTreeRuntimeConfig(ctx).MaxLiveChildrenPerMachine)
+		node, err = claimGraphResume(ctx, g, node, c.host.Settings(ctx).effectiveMaxLiveChildren())
 		if err != nil {
 			return proto.SessionTreeNode{}, err
 		}
@@ -376,7 +451,7 @@ func (c *Component) resumeProjectManager(ctx context.Context, node proto.Session
 		if !c.host.StartResultUnknown(startErr) && !c.host.SendUnknown(startErr) {
 			yes := true
 			patch.Hibernated = &yes
-			_, _ = st.SessionTreePatchRuntime(saveCtx, patch, node.UpdatedAt)
+			_, _ = patchGraphRuntime(saveCtx, g, patch, node.UpdatedAt)
 		}
 		return proto.SessionTreeNode{}, startErr
 	}
@@ -390,14 +465,15 @@ func (c *Component) resumeProjectManager(ctx context.Context, node proto.Session
 	if old.ResumeHandle != "" && old.ResumeHandle != sess.SessionID {
 		events = append(events, db.ProjectManagerReboundEvent(old))
 	}
-	node, err = st.SessionTreePatchRuntime(saveCtx, patch, node.UpdatedAt, events...)
+	node, err = patchGraphRuntime(saveCtx, g, patch, node.UpdatedAt, events...)
 	if err != nil {
 		return proto.SessionTreeNode{}, err
 	}
+	c.syncProjectManagesEdge(saveCtx, p, sess.MachineID, sess.SessionID)
 	if c.host.HasHub() {
 		c.host.Publish(saveCtx)
 	}
-	c.host.BroadcastSessionTreeChanged(saveCtx)
+	c.broadcastTreeChanged(saveCtx)
 	if err := c.host.ConfirmLeaderStart(startCtx, sess.MachineID, sess.SessionID); err != nil {
 		return proto.SessionTreeNode{}, err
 	}
@@ -409,7 +485,7 @@ func (c *Component) resumeProjectManager(ctx context.Context, node proto.Session
 func (c *Component) clearProjectManagerHandle(ctx context.Context, node proto.SessionTreeNode) (proto.SessionTreeNode, error) {
 	empty, yes := "", true
 	zero := time.Time{}
-	return c.host.SessionTreeStore().SessionTreePatchRuntime(ctx, proto.SessionTreeRuntimePatch{
+	return patchGraphRuntime(ctx, c.host.Graph(), proto.SessionTreeRuntimePatch{
 		Machine: node.MachineID, Session: node.SessionID, ResumeHandle: &empty, Hibernated: &yes, HibernatedAt: &zero,
 	}, node.UpdatedAt, db.ProjectManagerReboundEvent(node))
 }

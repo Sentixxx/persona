@@ -233,7 +233,7 @@ func TestSessionTreeCompletionFencesAllAutomaticPrompts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.toolTreeReport(ctx, "box", n.ResumeHandle, json.RawMessage(`{"kind":"done","text":"Finished"}`), time.Now()); err != nil {
+	if _, _, err := s.runAgentKernelTool(ctx, "box", n.ResumeHandle, "tree_report", json.RawMessage(`{"kind":"done","text":"Finished"}`), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	f.answerNode(assistantwire.DeviceSessionTreeIdleSend, func(string, json.RawMessage) (any, error) {
@@ -288,7 +288,7 @@ func TestSessionTreeCompletionWaitsForAnInFlightRetry(t *testing.T) {
 	ready := make(chan struct{})
 	go func() {
 		close(ready)
-		_, err := s.toolTreeReport(ctx, "box", n.SessionID, json.RawMessage(`{"kind":"done","text":"Finished"}`), time.Now())
+		_, _, err := s.runAgentKernelTool(ctx, "box", n.SessionID, "tree_report", json.RawMessage(`{"kind":"done","text":"Finished"}`), time.Now())
 		reported <- err
 	}()
 	<-ready

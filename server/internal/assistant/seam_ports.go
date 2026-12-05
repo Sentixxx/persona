@@ -1,11 +1,15 @@
 package assistant
 
 import (
+	"context"
 	"net/http"
 	"runtime/debug"
 
 	"github.com/nwverse/persona/server/internal/assistant/kernel/seam"
+	"github.com/nwverse/persona/server/internal/assistant/sessiontreecomp"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/domainkit/defect"
+	"github.com/nwverse/persona/server/internal/nodegraph"
 )
 
 // The ports the kernel's registry takes from the Service (kernel/seam; docs/server/architecture.md "Validated and
@@ -27,6 +31,10 @@ func (t seamRoutes) VisitRoute(pattern string, serve http.HandlerFunc) {
 	t.s.serveRoute(pattern, serve)
 }
 
+type noopRoutes struct{}
+
+func (noopRoutes) Install(seam.Route) {}
+
 // seamAccess is fullRole: a device that may do everything (RoleHeader).
 type seamAccess struct{}
 
@@ -42,4 +50,33 @@ type seamDefects struct{ s *Service }
 
 func (d seamDefects) Report(r *http.Request, err defect.Defect) {
 	d.s.logf("assistant: defect on %s: %v\n%s", r.Pattern, err, debug.Stack())
+}
+
+// newNodeGraph creates the shared L0 nodegraph adapter for this Service.
+func (s *Service) newNodeGraph() *nodegraph.StoreAdapter {
+	return nodegraph.NewStoreAdapter(nodegraph.NewDBBacking(
+		func() nodegraph.TreeBacking {
+			st, _ := s.store().(sessiontreecomp.Store)
+			return st
+		},
+		func() nodegraph.ProjectBacking {
+			st, ok := s.store().(interface{ Projects() db.ProjectStore })
+			if !ok {
+				return nil
+			}
+			return st.Projects()
+		},
+		func(ctx context.Context) []string { return s.settings(ctx).Leaders },
+	))
+}
+
+// nodeGraph returns the Service's shared L0 graph port.
+func (s *Service) nodeGraph() nodegraph.Port {
+	if c := s.sessionTreeComp.Load(); c != nil {
+		return c.Graph()
+	}
+	if c := s.projectsComp.Load(); c != nil {
+		return c.Graph()
+	}
+	return s.sessionTree().Graph()
 }

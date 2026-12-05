@@ -16,33 +16,6 @@ import (
 
 type hideSessionTreeProjects struct{}
 
-func sessionTreeVisibleAncestors(ancestors []proto.SessionTreeNode, root sessiontree.NodeKey) []proto.SessionTreeNode {
-	if len(ancestors) > 0 && sessiontree.KeyOf(ancestors[0]) == root {
-		return ancestors[1:]
-	}
-	return ancestors
-}
-
-func sessionTreeVisibleInputs(ctx context.Context, nodes []proto.SessionTreeNode, live []proto.Session) ([]proto.SessionTreeNode, []proto.Session) {
-	if ctx.Value(hideSessionTreeProjects{}) == nil {
-		return nodes, live
-	}
-	nodes = slices.Clone(nodes)
-	managers := make(map[sessiontree.NodeKey]bool)
-	for i := range nodes {
-		n := &nodes[i]
-		if sessiontree.IsProjectSessionID(n.SessionID) {
-			managers[sessiontree.NodeKey{MachineID: sessiontree.RuntimeMachine(*n), SessionID: n.ResumeHandle}] = true
-			n.Title, n.Description, n.DefaultPool, n.Instructions, n.ArtifactSummary = "", "", "", "", ""
-			n.ResumeHandle = ""
-		}
-	}
-	live = slices.DeleteFunc(slices.Clone(live), func(s proto.Session) bool {
-		return managers[sessiontree.NodeKey{MachineID: s.MachineID, SessionID: s.SessionID}]
-	})
-	return nodes, live
-}
-
 func (c *Component) sessionTreeProjects(ctx context.Context, nodes []proto.SessionTreeNode, live []proto.Session) map[sessiontree.NodeKey]proto.SessionTreeProject {
 	if ctx.Value(hideSessionTreeProjects{}) != nil {
 		return nil
@@ -193,7 +166,7 @@ func (c *Component) loadSessionProjectRoutes(ctx context.Context, snap *SessionR
 			keys = append(keys, sessiontree.NodeKey{MachineID: session.MachineID, SessionID: session.SessionID})
 		}
 	}
-	nodes, err := c.host.SessionTreeStore().SessionTreeListAll(ctx, 2000)
+	nodes, err := listGraphTreeNodes(ctx, c.host.Graph())
 	if err != nil {
 		c.host.Logf("session routing project tree: %v", err)
 		return
@@ -246,8 +219,7 @@ func (c *Component) projectLiveSessions(sessions []proto.Session, complete bool)
 }
 
 func (c *Component) projectSessionNode(ctx context.Context, machine, session string) (*proto.SessionTreeNode, error) {
-	canon, aliases := c.host.ResolvePhysicalMachine(strings.TrimSpace(machine))
-	return c.host.ResolveSessionTreeNode(ctx, session, append([]string{canon}, aliases...)...)
+	return c.resolveGraphSessionNode(ctx, machine, session)
 }
 
 func (c *Component) effectiveSessionProjects(ctx context.Context, store ProjectStore, keys []sessiontree.NodeKey,
@@ -377,7 +349,7 @@ func (c *Component) effectiveSessionProjects(ctx context.Context, store ProjectS
 			parents[key] = parent
 		} else if filing.NodeKey != "" {
 			alias := projectNodeKey(filing.NodeKey)
-			n, err := c.host.SessionTreeStore().SessionTreeGet(ctx, alias.MachineID, alias.SessionID)
+			n, err := getGraphTreeNode(ctx, c.host.Graph(), alias.MachineID, alias.SessionID)
 			if err != nil {
 				return nil, err
 			}

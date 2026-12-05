@@ -10,6 +10,7 @@ import (
 	"context"
 	"net/http"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/ai"
@@ -19,42 +20,10 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/domainkit/defect"
 	"github.com/nwverse/persona/server/internal/kb"
+	"github.com/nwverse/persona/server/internal/nodegraph"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessiontree"
 )
-
-// FallbackTree exposes the in-memory session tree fallback store so the in-memory
-// project fallback store can execute atomic filing updates while preserving the
-// projectBook.mu -> sessionTreeBook.mu lock ordering.
-type FallbackTree interface {
-	// WithLock acquires the tree's mutex and invokes fn on its locked state.
-	WithLock(fn func(tx FallbackTreeTx) error) error
-}
-
-// FallbackTreeTx is the mutable view of a locked FallbackTree passed to WithLock.
-type FallbackTreeTx interface {
-	Nodes() map[sessiontree.NodeKey]proto.SessionTreeNode
-	SetNodes(nodes map[sessiontree.NodeKey]proto.SessionTreeNode)
-	SetProjectRoot(root sessiontree.NodeKey)
-	Ensure()
-	RegisterFilingNode(key sessiontree.NodeKey, dormant bool) proto.SessionTreeNode
-	Reparent(key, parent sessiontree.NodeKey) (proto.SessionTreeNode, error)
-	NodeByHandle(machine, handle string) *proto.SessionTreeNode
-	Below(key, parent sessiontree.NodeKey) bool
-	AppendEvent(ev proto.SessionTreeEvent)
-	FailPendingLaunches(key sessiontree.NodeKey)
-	NewStaged(nodes map[sessiontree.NodeKey]proto.SessionTreeNode) FallbackTree
-}
-
-// SessionTreeStore is the narrow subset of the session tree store that projects and routing call.
-type SessionTreeStore interface {
-	SessionTreeGet(ctx context.Context, machine, session string) (*proto.SessionTreeNode, error)
-	SessionTreeListAll(ctx context.Context, limit int) ([]proto.SessionTreeNode, error)
-	SessionTreeAddEvent(ctx context.Context, ev proto.SessionTreeEvent) error
-	SessionTreeObserveRegisteredSessions(ctx context.Context, machine string, sessions []string) error
-	SessionTreePatchRuntime(ctx context.Context, patch proto.SessionTreeRuntimePatch, updatedAt time.Time, events ...proto.SessionTreeEvent) (proto.SessionTreeNode, error)
-	SessionTreeClaimResume(ctx context.Context, node proto.SessionTreeNode, maxLive int, res ...assistantwire.SessionTreeLaunchReservation) (proto.SessionTreeNode, error)
-}
 
 // SettingsView carries the subset of assistant settings that projects and session routing read.
 type SettingsView struct {
@@ -64,6 +33,7 @@ type SettingsView struct {
 	main                 string
 	backgroundSupervisor string
 	leaders              []string
+	maxLiveChildren      int
 }
 
 // NewSettingsView constructs a SettingsView from the assistant's settings fields.
@@ -76,6 +46,19 @@ func NewSettingsView(machineID, mainMachineID, mainRouteMachine, main, backgroun
 		backgroundSupervisor: backgroundSupervisor,
 		leaders:              leaders,
 	}
+}
+
+// WithMaxLiveChildren returns a copy of v carrying maxLiveChildren for project manager resume checks.
+func (v SettingsView) WithMaxLiveChildren(n int) SettingsView {
+	v.maxLiveChildren = n
+	return v
+}
+
+func (v SettingsView) effectiveMaxLiveChildren() int {
+	if v.maxLiveChildren > 0 {
+		return v.maxLiveChildren
+	}
+	return sessiontree.DefaultMaxLiveChildrenPerMachine
 }
 
 func (v SettingsView) supervisorConversation(session string) bool {
@@ -288,26 +271,7 @@ type Host interface {
 
 	HasHub() bool
 	RunningContext() (context.Context, bool)
-
-	// Session tree
-	FallbackTree() FallbackTree
-	FallbackSessionTreeNodes() ([]proto.SessionTreeNode, bool)
-	SessionTreeStore() SessionTreeStore
-	WithSessionTreeLifecycle(fn func() error) error
-	BroadcastSessionTreeChanged(ctx context.Context)
-	RegisterSessionTreeRows(ctx context.Context, rows []proto.Session) error
-	ResolveSessionTreeNode(ctx context.Context, session string, machines ...string) (*proto.SessionTreeNode, error)
-	SessionTreeResume(ctx context.Context, req proto.SessionTreeResumeRequest) (proto.SessionTreeNode, error)
-	SessionTreeRuntimeConfig(ctx context.Context) proto.SessionTreeRuntimeConfig
-	SessionTreeDevice(ctx context.Context, machine string) (assistantwire.Device, bool)
-	SessionTreeLiveSession(ctx context.Context, machine, sid string) (proto.Session, bool)
-	SyncSessionTreeFoldLink(node proto.SessionTreeNode)
-	RecordSessionTreeEvent(ctx context.Context, ev proto.SessionTreeEvent) proto.SessionTreeEvent
-	CheckToolSessionReference(ctx context.Context, toMachine, toSession string, action sessiontree.ReferenceAction) error
-	CheckTreeReportParent(ctx context.Context, from, to sessiontree.NodeKey) error
-	ReferenceKey(machine, session string) sessiontree.NodeKey
-	LeadsProjectNode(ctx context.Context, caller sessiontree.NodeKey, node proto.SessionTreeNode) bool
-	RecordUserSessionMentions(ctx context.Context, p assistantwire.SessionMentionSubmission) error
+	Graph() nodegraph.Port
 
 	// Settings, machines, fleet, and conversations
 	Settings(ctx context.Context) SettingsView
@@ -396,10 +360,11 @@ type Host interface {
 
 // Component owns all project catalog, sorting, manager lifecycle, and session routing state.
 type Component struct {
-	host     Host
-	projects ProjectBook
-	sorting  projectSortBook
-	routing  sessionRoutingBook
+	host      Host
+	projects  ProjectBook
+	sorting   projectSortBook
+	routing   sessionRoutingBook
+	lifecycle sync.Mutex
 }
 
 // New constructs a projects Component backed by host. A nil host is a defect.
@@ -408,11 +373,27 @@ func New(host Host) *Component {
 		defect.Raise("projects.New", "the host is nil")
 	}
 	c := &Component{host: host}
-	c.projects.tree = host.FallbackTree()
+	c.projects.graph = host.Graph()
 	return c
 }
 
-// Module registers the projects and session-routing HTTP routes through the assistant's kernel (kernel/seam).
+// Graph returns the L0 nodegraph Port used by this component.
+func (c *Component) Graph() nodegraph.Port {
+	return c.projects.nodeGraph()
+}
+
+// BindGraphHooks installs projects' constraints, decorators, and subscribers onto sink
+// when the component is used standalone without kernel registration.
+func (c *Component) BindGraphHooks(sink nodegraph.HookSink) {
+	if sink == nil {
+		return
+	}
+	sink.RegisterConstraint(projectOwnerLockConstraint{comp: c})
+	sink.RegisterDecorator(projectNodeDecorator{comp: c})
+	sink.RegisterSubscriber(projectGraphSubscriber{comp: c})
+}
+
+// Module registers the projects and session-routing HTTP routes and graph hooks through the assistant's kernel (kernel/seam).
 // The zero Module has no component; only NewModule makes one.
 type Module struct {
 	comp *Component
@@ -429,11 +410,14 @@ func NewModule(comp *Component) Module {
 // Name is the projects module's name in the kernel.
 func (Module) Name() seam.ModuleName { return seam.NewModuleName("projects") }
 
-// Register adds all project, project-rule, and session-routing routes through k. A zero Module is a defect.
+// Register adds all project, project-rule, session-routing routes and graph hooks through k. A zero Module is a defect.
 func (m Module) Register(k seam.Kernel) {
 	if m.comp == nil {
 		defect.Raise("projects.Module.Register", "a Module comes from NewModule")
 	}
 	m.comp.registerProjectRoutes(k)
 	m.comp.registerSessionRoutingRoutes(k)
+	k.GraphConstraint(projectOwnerLockConstraint{comp: m.comp})
+	k.NodeDecorator(projectNodeDecorator{comp: m.comp})
+	k.GraphSubscriber(projectGraphSubscriber{comp: m.comp})
 }

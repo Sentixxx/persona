@@ -57,7 +57,7 @@ func (c *Component) backfillSessionTree(ctx context.Context) error {
 			known[key] = row
 		}
 	}
-	projectSessions, err := c.host.KnownProjectSessions(ctx)
+	projectSessions, err := c.knownProjectSessions(ctx)
 	if err != nil {
 		return err
 	}
@@ -77,7 +77,7 @@ func (c *Component) backfillSessionTree(ctx context.Context) error {
 			add(row)
 		}
 	}
-	for _, row := range c.host.ProjectLiveSessions(nil, false) {
+	for _, row := range c.projectLiveSessions(nil, false) {
 		add(row)
 	}
 	if err := c.registerSessionTreeRows(ctx, slices.Collect(maps.Values(known))); err != nil {
@@ -128,10 +128,10 @@ func (c *Component) registerSessionTreeRows(ctx context.Context, rows []proto.Se
 	if len(rows) == 0 {
 		return nil
 	}
-	if err := c.host.InitializeProjectTree(ctx); err != nil {
+	if err := c.ensureProjectTreeInitialized(ctx); err != nil {
 		return err
 	}
-	root, err := c.host.ProjectTreeRoot(ctx)
+	root, err := c.graphProjectRoot(ctx)
 	if err != nil {
 		return err
 	}
@@ -173,7 +173,7 @@ func (c *Component) registerSessionTreeRows(ctx context.Context, rows []proto.Se
 		if node, known := resolved[key]; known {
 			return node, nil
 		}
-		node, err := c.host.ProjectSessionNode(ctx, key.MachineID, key.SessionID)
+		node, err := c.graphSessionNode(ctx, key.MachineID, key.SessionID)
 		if err != nil {
 			return nil, err
 		}
@@ -201,15 +201,15 @@ func (c *Component) registerSessionTreeRows(ctx context.Context, rows []proto.Se
 			}
 		}
 		if node == nil || parent != root {
-			wrote, err := c.host.RegisterObservedSession(ctx, row, parent)
+			wrote, err := c.registerObservedSession(ctx, row, parent)
 			if errors.Is(err, sessiontree.ErrCycleDetected) || errors.Is(err, sessiontree.ErrMaxDepthExceeded) {
-				wrote, err = c.host.RegisterObservedSession(ctx, row, root)
+				wrote, err = c.registerObservedSession(ctx, row, root)
 			}
 			if err != nil {
 				return nil, err
 			}
 			changed = changed || wrote
-			node, err = c.host.ProjectSessionNode(ctx, key.MachineID, key.SessionID)
+			node, err = c.graphSessionNode(ctx, key.MachineID, key.SessionID)
 			if err != nil {
 				return nil, err
 			}
@@ -230,7 +230,7 @@ func (c *Component) registerSessionTreeRows(ctx context.Context, rows []proto.Se
 }
 
 func (c *Component) sessionRegistrationSupervisors(ctx context.Context, rows map[sessiontree.NodeKey]proto.Session, root sessiontree.NodeKey) (map[sessiontree.NodeKey]sessiontree.NodeKey, error) {
-	workers, err := c.host.SessionWorkerSupervisors(ctx, slices.Collect(maps.Keys(rows)))
+	workers, err := c.host.TodoWorkerSupervisors(ctx, slices.Collect(maps.Keys(rows)))
 	if err != nil {
 		return nil, err
 	}
@@ -238,7 +238,7 @@ func (c *Component) sessionRegistrationSupervisors(ctx context.Context, rows map
 	if len(workers) == 0 {
 		return out, nil
 	}
-	projectManagers, err := c.host.ProjectManagerNodeKeys(ctx)
+	projectManagers, err := c.projectManagerNodeKeys(ctx)
 	if err != nil {
 		return nil, err
 	}

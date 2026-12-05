@@ -1,0 +1,516 @@
+package nodegraph
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/nodegraphwire"
+	"github.com/nwverse/persona/server/internal/proto"
+)
+
+// BackingStore is the narrow Phase 1 persistence adapter over existing DB tables
+// (session_tree_nodes, session_tree_projects, session_tree_project_root, session_tree_attachments,
+// session_tree_user_references, task_links).
+type BackingStore interface {
+	GetSessionTreeNode(ctx context.Context, machine, session string) (*proto.SessionTreeNode, error)
+	ListSessionTreeNodes(ctx context.Context, limit int) ([]proto.SessionTreeNode, error)
+	UpsertSessionTreeNode(ctx context.Context, node proto.SessionTreeNode) (proto.SessionTreeNode, error)
+	ReparentSessionTreeNode(ctx context.Context, machine, session, parentMachine, parentSession string) (proto.SessionTreeNode, error)
+	GetProjectRoot(ctx context.Context) (machine, session string, err error)
+	SetProjectRoot(ctx context.Context, machine, session string) error
+	ListProjects(ctx context.Context) ([]assistantwire.ProjectRecord, error)
+	ListProjectAssignments(ctx context.Context) ([]assistantwire.ProjectAssignment, error)
+	ListLeaderIDs(ctx context.Context) ([]string, error)
+	ListReferenceEdges(ctx context.Context, srcMachine, srcSession string) ([]nodegraphwire.Connection, error)
+	ListWorkLinks(ctx context.Context) ([]nodegraphwire.Connection, error)
+}
+
+// StoreAdapter implements Port and HookSink over a BackingStore when DB is available,
+// or falls back to MemGraph when backing is nil.
+type StoreAdapter struct {
+	backing BackingStore
+	mem     *MemGraph
+}
+
+// NewStoreAdapter constructs a StoreAdapter. When backing is nil, all operations use MemGraph.
+func NewStoreAdapter(backing BackingStore) *StoreAdapter {
+	return &StoreAdapter{
+		backing: backing,
+		mem:     NewMemGraph(),
+	}
+}
+
+type dynamicBacking interface {
+	Active() bool
+}
+
+func (s *StoreAdapter) useBacking() bool {
+	if s.backing == nil {
+		return false
+	}
+	if d, ok := s.backing.(dynamicBacking); ok {
+		return d.Active()
+	}
+	return true
+}
+
+// Mem returns the fallback/hook-hosting MemGraph backing this adapter.
+func (s *StoreAdapter) Mem() *MemGraph { return s.mem }
+
+// RegisterConstraint registers c on the adapter's hook table.
+func (s *StoreAdapter) RegisterConstraint(c Constraint) { s.mem.RegisterConstraint(c) }
+
+// RegisterSubscriber registers sub on the adapter's hook table.
+func (s *StoreAdapter) RegisterSubscriber(sub Subscriber) { s.mem.RegisterSubscriber(sub) }
+
+// RegisterDecorator registers d on the adapter's hook table.
+func (s *StoreAdapter) RegisterDecorator(d Decorator) { s.mem.RegisterDecorator(d) }
+
+// RegisterPolicyHook registers p on the adapter's hook table.
+func (s *StoreAdapter) RegisterPolicyHook(p PolicyHook) { s.mem.RegisterPolicyHook(p) }
+
+// GetNode fetches a single node by ID from BackingStore (or MemGraph when nil).
+func (s *StoreAdapter) GetNode(ctx context.Context, id nodegraphwire.NodeID) (*nodegraphwire.Node, error) {
+	if !s.useBacking() {
+		return s.mem.GetNode(ctx, id)
+	}
+	if id.Kind == nodegraphwire.KindSession {
+		n, err := s.backing.GetSessionTreeNode(ctx, string(id.Scope), string(id.Entity))
+		if err != nil {
+			return nil, err
+		}
+		if n != nil {
+			rm, rs, err := s.backing.GetProjectRoot(ctx)
+			if err != nil {
+				return nil, err
+			}
+			isRoot := rm != "" && rs != "" && n.MachineID == rm && n.SessionID == rs
+			gn := GraphNodeFromSessionTreeNode(*n, isRoot)
+			return &gn, nil
+		}
+	}
+	if id.Kind == nodegraphwire.KindProject {
+		projs, err := s.backing.ListProjects(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range projs {
+			if string(p.ID) == string(id.Entity) {
+				state := nodegraphwire.StateActive
+				if p.Status == "archived" || p.Status == "merged" {
+					state = nodegraphwire.StateTerminal
+				} else if p.Status == "paused" {
+					state = nodegraphwire.StateHibernated
+				}
+				return &nodegraphwire.Node{
+					ID:        id,
+					Kind:      nodegraphwire.KindProject,
+					State:     state,
+					Labels:    map[string]string{"node_key": p.NodeKey, "status": p.Status, "name": p.Name},
+					CreatedAt: p.CreatedAt,
+					UpdatedAt: p.UpdatedAt,
+				}, nil
+			}
+		}
+	}
+	return s.mem.GetNode(ctx, id)
+}
+
+// ListNodes returns all matching nodes from BackingStore and MemGraph.
+func (s *StoreAdapter) ListNodes(ctx context.Context, filter nodegraphwire.NodeFilter) ([]nodegraphwire.Node, error) {
+	if !s.useBacking() {
+		return s.mem.ListNodes(ctx, filter)
+	}
+	byID := make(map[nodegraphwire.NodeID]nodegraphwire.Node)
+	if filter.Kind == "" || filter.Kind == nodegraphwire.KindSession || filter.Kind == nodegraphwire.KindProject {
+		rm, rs, err := s.backing.GetProjectRoot(ctx)
+		if err != nil {
+			return nil, err
+		}
+		rows, err := s.backing.ListSessionTreeNodes(ctx, 2000)
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			isRoot := rm != "" && rs != "" && row.MachineID == rm && row.SessionID == rs
+			gn := GraphNodeFromSessionTreeNode(row, isRoot)
+			if matchesNodeFilter(gn, filter) {
+				byID[gn.ID] = gn
+			}
+		}
+	}
+	memNodes, err := s.mem.ListNodes(ctx, filter)
+	if err != nil {
+		return nil, err
+	}
+	for _, n := range memNodes {
+		if _, exists := byID[n.ID]; !exists {
+			byID[n.ID] = n
+		}
+	}
+	out := make([]nodegraphwire.Node, 0, len(byID))
+	for _, n := range byID {
+		out = append(out, n)
+	}
+	slices.SortFunc(out, func(a, b nodegraphwire.Node) int {
+		return cmp.Compare(a.ID.String(), b.ID.String())
+	})
+	return out, nil
+}
+
+// ListConnections returns all matching connections synthesized from BackingStore tables and MemGraph.
+func (s *StoreAdapter) ListConnections(ctx context.Context, filter nodegraphwire.ConnFilter) ([]nodegraphwire.Connection, error) {
+	if !s.useBacking() {
+		return s.mem.ListConnections(ctx, filter)
+	}
+	byID := make(map[nodegraphwire.ConnectionID]nodegraphwire.Connection)
+	add := func(c nodegraphwire.Connection) {
+		if matchesConnFilter(c, filter) {
+			byID[c.ID] = c
+		}
+	}
+	wantKind := func(k nodegraphwire.ConnectionKind) bool {
+		return filter.Kind == "" || filter.Kind == k
+	}
+	if wantKind(nodegraphwire.ConnParent) {
+		rows, err := s.backing.ListSessionTreeNodes(ctx, 2000)
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			if row.ParentSessionID == "" {
+				continue
+			}
+			src := nodegraphwire.SessionNodeID(row.MachineID, row.SessionID)
+			dst := nodegraphwire.SessionNodeID(row.ParentMachineID, row.ParentSessionID)
+			add(nodegraphwire.Connection{
+				ID:        defaultConnectionID(src, nodegraphwire.ConnParent, dst),
+				Src:       src,
+				Dst:       dst,
+				Kind:      nodegraphwire.ConnParent,
+				Source:    nodegraphwire.SourceRuntime,
+				Revision:  1,
+				CreatedAt: row.CreatedAt,
+				UpdatedAt: row.UpdatedAt,
+			})
+		}
+	}
+	if wantKind(nodegraphwire.ConnBelongsTo) {
+		projs, err := s.backing.ListProjects(ctx)
+		if err != nil {
+			return nil, err
+		}
+		projectNodeByID := make(map[assistantwire.ProjectID]nodegraphwire.NodeID, len(projs))
+		for _, p := range projs {
+			if m, sid, ok := parseSessionRef(p.NodeKey); ok {
+				projectNodeByID[p.ID] = nodegraphwire.SessionNodeID(m, sid)
+			}
+		}
+		assignments, err := s.backing.ListProjectAssignments(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, a := range assignments {
+			if a.SubjectKind != "session" || (a.State != "assigned" && a.State != "held_out") {
+				continue
+			}
+			var src nodegraphwire.NodeID
+			if m, sid, ok := parseSessionRef(a.NodeKey); ok {
+				src = nodegraphwire.SessionNodeID(m, sid)
+			} else {
+				continue
+			}
+			dst := nodegraphwire.ExternalNodeID()
+			if a.State == "assigned" {
+				if pnode, ok := projectNodeByID[a.ProjectID]; ok {
+					dst = pnode
+				} else {
+					dst = nodegraphwire.ProjectNodeID(string(a.ProjectID))
+				}
+			}
+			srcKind := nodegraphwire.EdgeSource(a.Source)
+			if a.Locked {
+				srcKind = nodegraphwire.SourceOwnerLock
+			}
+			add(nodegraphwire.Connection{
+				ID:        defaultConnectionID(src, nodegraphwire.ConnBelongsTo, dst),
+				Src:       src,
+				Dst:       dst,
+				Kind:      nodegraphwire.ConnBelongsTo,
+				Source:    srcKind,
+				Locked:    a.Locked,
+				Meta:      MarshalProjectFilingMeta(a),
+				Revision:  1,
+				UpdatedAt: a.UpdatedAt,
+			})
+		}
+	}
+	if wantKind(nodegraphwire.ConnManages) {
+		projs, err := s.backing.ListProjects(ctx)
+		if err != nil {
+			return nil, err
+		}
+		nodes, err := s.backing.ListSessionTreeNodes(ctx, 2000)
+		if err != nil {
+			return nil, err
+		}
+		leaders, err := s.backing.ListLeaderIDs(ctx)
+		if err != nil {
+			return nil, err
+		}
+		leaderSet := make(map[string]bool, len(leaders))
+		for _, id := range leaders {
+			leaderSet[id] = true
+		}
+		nodeByKey := make(map[string]proto.SessionTreeNode, len(nodes))
+		for _, n := range nodes {
+			nodeByKey[string(n.EntityRef())] = n
+		}
+		for _, p := range projs {
+			m, sid, ok := parseSessionRef(p.NodeKey)
+			if !ok {
+				continue
+			}
+			dst := nodegraphwire.SessionNodeID(m, sid)
+			dirID := p.MasterDirectionID.String()
+			n := nodeByKey[p.NodeKey]
+			handle := n.ResumeHandle
+			if handle == "" {
+				handle = dirID
+			}
+			if handle == "" || (!leaderSet[dirID] && !leaderSet[handle]) {
+				continue
+			}
+			runtimeMachine := n.RuntimeMachine.String()
+			if runtimeMachine == "" {
+				runtimeMachine = m
+			}
+			src := nodegraphwire.SessionNodeID(runtimeMachine, handle)
+			add(nodegraphwire.Connection{
+				ID:        defaultConnectionID(src, nodegraphwire.ConnManages, dst),
+				Src:       src,
+				Dst:       dst,
+				Kind:      nodegraphwire.ConnManages,
+				Perms:     []nodegraphwire.Perm{nodegraphwire.PermManage, nodegraphwire.PermRead, nodegraphwire.PermMessage},
+				Source:    nodegraphwire.SourceExplicitBinding,
+				Meta:      MarshalManagesMeta(string(p.ID), dirID),
+				Revision:  max(1, p.Revision),
+				CreatedAt: p.CreatedAt,
+				UpdatedAt: p.UpdatedAt,
+			})
+		}
+	}
+	if wantKind(nodegraphwire.ConnSiblingShare) || wantKind(nodegraphwire.ConnQuoteGrant) {
+		if filter.Src != nil && filter.Src.Kind == nodegraphwire.KindSession {
+			edges, err := s.backing.ListReferenceEdges(ctx, string(filter.Src.Scope), string(filter.Src.Entity))
+			if err != nil {
+				return nil, err
+			}
+			for _, e := range edges {
+				add(e)
+			}
+		}
+	}
+	if wantKind(nodegraphwire.ConnWorksOn) {
+		links, err := s.backing.ListWorkLinks(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, l := range links {
+			add(l)
+		}
+	}
+	memConns, err := s.mem.ListConnections(ctx, filter)
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range memConns {
+		if _, exists := byID[c.ID]; !exists {
+			byID[c.ID] = c
+		}
+	}
+	out := make([]nodegraphwire.Connection, 0, len(byID))
+	for _, c := range byID {
+		out = append(out, c)
+	}
+	slices.SortFunc(out, func(a, b nodegraphwire.Connection) int {
+		return cmp.Compare(a.ID, b.ID)
+	})
+	return out, nil
+}
+
+// Can evaluates action from src to dst over this StoreAdapter.
+func (s *StoreAdapter) Can(ctx context.Context, src, dst nodegraphwire.NodeID, action nodegraphwire.Action) (nodegraphwire.Decision, error) {
+	if !s.useBacking() {
+		return s.mem.Can(ctx, src, dst, action)
+	}
+	return evalPolicyHooks(ctx, s, s.mem.snapshotPolicyHooks(), src, dst, action)
+}
+
+// Decorate runs registered Decorators for ids.
+func (s *StoreAdapter) Decorate(ctx context.Context, ids []nodegraphwire.NodeID) (map[nodegraphwire.NodeID][]nodegraphwire.NodeDecoration, error) {
+	return runDecorators(ctx, s.mem.snapshotDecorators(), ids)
+}
+
+// UpsertNode persists node via BackingStore (when present) and notifies Subscribers.
+func (s *StoreAdapter) UpsertNode(ctx context.Context, node nodegraphwire.Node) (nodegraphwire.Node, error) {
+	if !s.useBacking() {
+		return s.mem.UpsertNode(ctx, node)
+	}
+	if treeNode, ok := SessionTreeNodeFromGraphNode(node); ok {
+		saved, err := s.backing.UpsertSessionTreeNode(ctx, treeNode)
+		if err != nil {
+			return nodegraphwire.Node{}, err
+		}
+		isRoot := node.Labels["role"] == "project_root"
+		if isRoot {
+			if err := s.backing.SetProjectRoot(ctx, saved.MachineID, saved.SessionID); err != nil {
+				return nodegraphwire.Node{}, err
+			}
+		}
+		out := GraphNodeFromSessionTreeNode(saved, isRoot)
+		s.mem.notifySubscribers(ctx, s.mem.snapshotSubscribers(), nodegraphwire.Event{
+			ID:        s.mem.nextEventID(),
+			Kind:      nodegraphwire.NodeUpserted,
+			Seq:       s.mem.seq.Add(1),
+			Timestamp: time.Now().UTC(),
+			NodeID:    out.ID,
+		})
+		return out, nil
+	}
+	return s.mem.UpsertNode(ctx, node)
+}
+
+// PutConnection validates Constraints against s and commits conn.
+func (s *StoreAdapter) PutConnection(ctx context.Context, conn nodegraphwire.Connection) (nodegraphwire.Connection, error) {
+	if !s.useBacking() {
+		return s.mem.PutConnection(ctx, conn)
+	}
+	if conn.Src.IsZero() || conn.Dst.IsZero() || conn.Kind == "" {
+		return nodegraphwire.Connection{}, fmt.Errorf("nodegraph: connection src, dst, and kind are required")
+	}
+	if err := s.mem.validatePutWithReader(ctx, s, conn); err != nil {
+		return nodegraphwire.Connection{}, err
+	}
+	if conn.Kind == nodegraphwire.ConnParent {
+		updated, err := s.backing.ReparentSessionTreeNode(ctx,
+			string(conn.Src.Scope), string(conn.Src.Entity),
+			string(conn.Dst.Scope), string(conn.Dst.Entity),
+		)
+		if err != nil {
+			return nodegraphwire.Connection{}, err
+		}
+		now := time.Now().UTC()
+		out := cloneConn(conn)
+		if out.ID == "" {
+			out.ID = defaultConnectionID(out.Src, out.Kind, out.Dst)
+		}
+		out.Revision = max(1, out.Revision)
+		out.CreatedAt = updated.CreatedAt
+		out.UpdatedAt = updated.UpdatedAt
+		cp := cloneConn(out)
+		s.mem.notifySubscribers(ctx, s.mem.snapshotSubscribers(), nodegraphwire.Event{
+			ID:        s.mem.nextEventID(),
+			Kind:      nodegraphwire.ConnectionPut,
+			Seq:       s.mem.seq.Add(1),
+			Timestamp: now,
+			NodeID:    cp.Src,
+			Conn:      &cp,
+		})
+		return out, nil
+	}
+	return s.mem.PutConnection(ctx, conn)
+}
+
+// RemoveConnection validates Constraints and deletes a connection by ID.
+func (s *StoreAdapter) RemoveConnection(ctx context.Context, id nodegraphwire.ConnectionID) error {
+	if !s.useBacking() {
+		return s.mem.RemoveConnection(ctx, id)
+	}
+	conns, err := s.ListConnections(ctx, nodegraphwire.ConnFilter{})
+	if err != nil {
+		return err
+	}
+	for _, c := range conns {
+		if c.ID == id {
+			if err := s.mem.validateRemoveWithReader(ctx, s, c); err != nil {
+				return err
+			}
+			if c.Kind == nodegraphwire.ConnParent {
+				if _, err := s.backing.ReparentSessionTreeNode(ctx, string(c.Src.Scope), string(c.Src.Entity), "", ""); err != nil {
+					return err
+				}
+				cp := cloneConn(c)
+				s.mem.notifySubscribers(ctx, s.mem.snapshotSubscribers(), nodegraphwire.Event{
+					ID:        s.mem.nextEventID(),
+					Kind:      nodegraphwire.ConnectionRemoved,
+					Seq:       s.mem.seq.Add(1),
+					Timestamp: time.Now().UTC(),
+					NodeID:    cp.Src,
+					Conn:      &cp,
+				})
+				return nil
+			}
+			break
+		}
+	}
+	return s.mem.RemoveConnection(ctx, id)
+}
+
+// RemoveConnections validates Constraints and deletes matching connections.
+func (s *StoreAdapter) RemoveConnections(ctx context.Context, filter nodegraphwire.ConnFilter) error {
+	if !s.useBacking() {
+		return s.mem.RemoveConnections(ctx, filter)
+	}
+	if filter.Kind == "" || filter.Kind == nodegraphwire.ConnParent {
+		conns, err := s.ListConnections(ctx, nodegraphwire.ConnFilter{Src: filter.Src, Dst: filter.Dst, Kind: nodegraphwire.ConnParent})
+		if err != nil {
+			return err
+		}
+		for _, c := range conns {
+			if err := s.mem.validateRemoveWithReader(ctx, s, c); err != nil {
+				return err
+			}
+			if _, err := s.backing.ReparentSessionTreeNode(ctx, string(c.Src.Scope), string(c.Src.Entity), "", ""); err != nil {
+				return err
+			}
+			cp := cloneConn(c)
+			s.mem.notifySubscribers(ctx, s.mem.snapshotSubscribers(), nodegraphwire.Event{
+				ID:        s.mem.nextEventID(),
+				Kind:      nodegraphwire.ConnectionRemoved,
+				Seq:       s.mem.seq.Add(1),
+				Timestamp: time.Now().UTC(),
+				NodeID:    cp.Src,
+				Conn:      &cp,
+			})
+		}
+	}
+	return s.mem.RemoveConnections(ctx, filter)
+}
+
+// Emit forwards ev to all registered Subscribers.
+func (s *StoreAdapter) Emit(ctx context.Context, ev nodegraphwire.Event) {
+	s.mem.Emit(ctx, ev)
+}
+
+func parseSessionRef(ref string) (machine, session string, ok bool) {
+	raw, found := strings.CutPrefix(strings.TrimSpace(ref), "session:")
+	if !found {
+		return "", "", false
+	}
+	m, s, ok := strings.Cut(raw, "/")
+	if !ok || m == "" || s == "" {
+		return "", "", false
+	}
+	return m, s, true
+}
+
+var (
+	_ Port     = (*StoreAdapter)(nil)
+	_ HookSink = (*StoreAdapter)(nil)
+)

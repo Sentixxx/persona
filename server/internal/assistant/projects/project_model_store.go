@@ -14,7 +14,11 @@ type projectModelAttempts struct {
 	versions []string
 }
 
-func (b *ProjectBook) ReserveProjectModelCall(_ context.Context, revision string, inputs []db.ProjectModelInput, budget int, now time.Time) ([]int, error) {
+func (b *ProjectBook) ReserveProjectModelCall(ctx context.Context, revision string, inputs []db.ProjectModelInput, budget int, now time.Time) ([]int, error) {
+	nodes, err := graphTreeNodesMap(ctx, b.nodeGraph())
+	if err != nil {
+		return nil, err
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.modelCalls = slices.DeleteFunc(b.modelCalls, func(at time.Time) bool {
@@ -28,7 +32,7 @@ func (b *ProjectBook) ReserveProjectModelCall(_ context.Context, revision string
 	}
 	var claimed []int
 	for i, in := range inputs {
-		subject, err := b.resolveFilingSubjectLocked(in.Subject)
+		subject, err := resolveGraphFilingSubject(nodes, in.Subject)
 		if err != nil {
 			return nil, err
 		}

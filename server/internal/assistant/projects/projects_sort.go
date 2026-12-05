@@ -15,6 +15,8 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/nodegraph"
+	"github.com/nwverse/persona/server/internal/nodegraphwire"
 	"github.com/nwverse/persona/server/internal/project"
 	"github.com/nwverse/persona/server/internal/project/projectadapt"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -104,9 +106,10 @@ func (c *Component) sortProjectBatch(ctx context.Context, pending map[projectSor
 	c.sorting.pass.Lock()
 	defer c.sorting.pass.Unlock()
 	store := c.projectStore()
-	if err := c.host.RegisterSessionTreeRows(ctx, slices.Collect(maps.Values(pending))); err != nil {
-		return err
-	}
+	c.host.Graph().Emit(ctx, nodegraphwire.Event{
+		Kind:    nodegraphwire.ObservedDiscoveryRequested,
+		Payload: nodegraph.MarshalSessionRowsPayload(slices.Collect(maps.Values(pending))),
+	})
 	for keys := range slices.Chunk(slices.Collect(maps.Keys(pending)), projectSortBatch) {
 		if err := c.recordProjectSessions(ctx, store, pending, keys); err != nil {
 			return err
@@ -125,7 +128,7 @@ func (c *Component) sortProjectBatch(ctx context.Context, pending map[projectSor
 	}
 	defer func() {
 		if p.changed {
-			c.host.BroadcastSessionTreeChanged(ctx)
+			c.broadcastTreeChanged(ctx)
 		}
 	}()
 	sort := func(key projectSortKey) error {
@@ -223,7 +226,7 @@ func (c *Component) memoryProjectSubjects(store ProjectStore, kind string) []str
 	var ids []string
 	switch kind {
 	case "session":
-		if nodes, ok := c.host.FallbackSessionTreeNodes(); ok {
+		if nodes, err := listGraphTreeNodes(context.Background(), c.host.Graph()); err == nil {
 			for _, node := range nodes {
 				ids = append(ids, runtimeListID(node.MachineID, node.SessionID))
 			}

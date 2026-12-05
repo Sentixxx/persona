@@ -17,55 +17,23 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/domainkit/defect"
 	"github.com/nwverse/persona/server/internal/kb"
+	"github.com/nwverse/persona/server/internal/nodegraph"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
 type stubHost struct {
 	*platformtest.FakeBase
+	graph *nodegraph.MemGraph
 }
 
-func (stubHost) HasHub() bool                                                   { return false }
-func (stubHost) RunningContext() (context.Context, bool)                        { return nil, false }
-func (stubHost) FallbackTree() projects.FallbackTree                            { return nil }
-func (stubHost) FallbackSessionTreeNodes() ([]proto.SessionTreeNode, bool)      { return nil, false }
-func (stubHost) SessionTreeStore() projects.SessionTreeStore                    { return stubTreeStore{} }
-func (stubHost) WithSessionTreeLifecycle(fn func() error) error                 { return fn() }
-func (stubHost) BroadcastSessionTreeChanged(context.Context)                    {}
-func (stubHost) RegisterSessionTreeRows(context.Context, []proto.Session) error { return nil }
-func (stubHost) ResolveSessionTreeNode(context.Context, string, ...string) (*proto.SessionTreeNode, error) {
-	return nil, nil
-}
-func (stubHost) SessionTreeResume(context.Context, proto.SessionTreeResumeRequest) (proto.SessionTreeNode, error) {
-	return proto.SessionTreeNode{}, nil
-}
-func (stubHost) SessionTreeRuntimeConfig(context.Context) proto.SessionTreeRuntimeConfig {
-	return proto.SessionTreeRuntimeConfig{}
-}
-func (stubHost) SessionTreeDevice(context.Context, string) (assistantwire.Device, bool) {
-	return assistantwire.Device{}, false
-}
-func (stubHost) SessionTreeLiveSession(context.Context, string, string) (proto.Session, bool) {
-	return proto.Session{}, false
-}
-func (stubHost) SyncSessionTreeFoldLink(proto.SessionTreeNode) {}
-func (stubHost) RecordSessionTreeEvent(_ context.Context, ev proto.SessionTreeEvent) proto.SessionTreeEvent {
-	return ev
-}
-func (stubHost) CheckToolSessionReference(context.Context, string, string, sessiontree.ReferenceAction) error {
-	return nil
-}
-func (stubHost) CheckTreeReportParent(context.Context, sessiontree.NodeKey, sessiontree.NodeKey) error {
-	return nil
-}
-func (stubHost) ReferenceKey(m, s string) sessiontree.NodeKey {
-	return sessiontree.NodeKey{MachineID: m, SessionID: s}
-}
-func (stubHost) LeadsProjectNode(context.Context, sessiontree.NodeKey, proto.SessionTreeNode) bool {
-	return false
-}
-func (stubHost) RecordUserSessionMentions(context.Context, assistantwire.SessionMentionSubmission) error {
-	return nil
+func (stubHost) HasHub() bool                            { return false }
+func (stubHost) RunningContext() (context.Context, bool) { return nil, false }
+func (h stubHost) Graph() nodegraph.Port {
+	if h.graph == nil {
+		return nil
+	}
+	return h.graph
 }
 func (stubHost) Settings(context.Context) projects.SettingsView { return projects.SettingsView{} }
 func (stubHost) SettingsLastGood(context.Context) (projects.SettingsView, error) {
@@ -195,25 +163,6 @@ func (stubHost) DeliverChildReportEvent(context.Context, sessiontree.NodeKey, pr
 func (stubHost) SendAgentEventText(context.Context, string, string, string, string) error { return nil }
 func (stubHost) RecheckRoutedQuestions(context.Context, time.Time)                        {}
 
-type stubTreeStore struct{}
-
-func (stubTreeStore) SessionTreeGet(context.Context, string, string) (*proto.SessionTreeNode, error) {
-	return nil, nil
-}
-func (stubTreeStore) SessionTreeListAll(context.Context, int) ([]proto.SessionTreeNode, error) {
-	return nil, nil
-}
-func (stubTreeStore) SessionTreeAddEvent(context.Context, proto.SessionTreeEvent) error { return nil }
-func (stubTreeStore) SessionTreeObserveRegisteredSessions(context.Context, string, []string) error {
-	return nil
-}
-func (stubTreeStore) SessionTreePatchRuntime(context.Context, proto.SessionTreeRuntimePatch, time.Time, ...proto.SessionTreeEvent) (proto.SessionTreeNode, error) {
-	return proto.SessionTreeNode{}, nil
-}
-func (stubTreeStore) SessionTreeClaimResume(context.Context, proto.SessionTreeNode, int, ...assistantwire.SessionTreeLaunchReservation) (proto.SessionTreeNode, error) {
-	return proto.SessionTreeNode{}, nil
-}
-
 type seamPorts struct {
 	mux    *http.ServeMux
 	routes map[string]bool
@@ -234,12 +183,14 @@ func (p *seamPorts) Write(w http.ResponseWriter, _, _ error) { w.WriteHeader(htt
 func (p *seamPorts) Report(*http.Request, defect.Defect)     {}
 
 func TestModuleRegistrationAndRoutes(t *testing.T) {
-	host := stubHost{FakeBase: platformtest.NewBase(t)}
+	g := nodegraph.NewMemGraph()
+	host := stubHost{FakeBase: platformtest.NewBase(t), graph: g}
 	comp := projects.New(host)
 	p := newSeamPorts(true)
 	reg := seam.NewRegistry(p, p, p, p)
 	reg.Register(projects.NewModule(comp))
 	reg.Seal()
+	reg.BindGraph(g)
 
 	wantRoutes := []string{
 		assistantwire.RouteProjectList,

@@ -9,6 +9,7 @@ import (
 	"github.com/nwverse/persona/server/internal/agentref"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/domainkit/defect"
+	"github.com/nwverse/persona/server/internal/nodegraph"
 )
 
 // RouteTable is where the assistant serves the routes the hub relays to it (package assistant's Service.handle).
@@ -102,18 +103,22 @@ func (r Route) made(op string) {
 // so far, and whether New has sealed it. Only NewRegistry makes one. Modules register only while New runs; the
 // Service reads what they registered (Answer and the hooks) once New has returned it, so nothing guards the tables.
 type Registry struct {
-	routes    RouteTable
-	access    Access
-	bodies    BodyErrors
-	defects   Defects
-	modules   []ModuleName
-	patterns  map[string]ModuleName
-	methods   map[string]registeredMethod // bus.go
-	tools     map[string]registeredTool   // tools.go
-	settled   hooks[func(context.Context, agentref.Ref)]
-	connected hooks[func(context.Context)]
-	parts     hooks[func(context.Context, *assistantwire.Snapshot)]
-	sealed    bool
+	routes      RouteTable
+	access      Access
+	bodies      BodyErrors
+	defects     Defects
+	modules     []ModuleName
+	patterns    map[string]ModuleName
+	methods     map[string]registeredMethod // bus.go
+	tools       map[string]registeredTool   // tools.go
+	settled     hooks[func(context.Context, agentref.Ref)]
+	connected   hooks[func(context.Context)]
+	parts       hooks[func(context.Context, *assistantwire.Snapshot)]
+	constraints []nodegraph.Constraint // graph.go
+	subscribers []nodegraph.Subscriber // graph.go
+	decorators  []nodegraph.Decorator  // graph.go
+	policyHooks []nodegraph.PolicyHook // graph.go
+	sealed      bool
 }
 
 // NewRegistry is an open registry over package assistant's ports. A nil port is a defect.

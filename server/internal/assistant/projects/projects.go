@@ -154,11 +154,7 @@ func (c *Component) writeProject(w http.ResponseWriter, r *http.Request) {
 	if create {
 		p, err = c.createProjectWithManager(r.Context(), p)
 	} else {
-		err = c.host.WithSessionTreeLifecycle(func() error {
-			var uerr error
-			p, uerr = store.UpdateProject(r.Context(), p)
-			return uerr
-		})
+		p, err = store.UpdateProject(r.Context(), p)
 	}
 	if err != nil {
 		c.writeProjectStoreError(w, err)
@@ -170,7 +166,7 @@ func (c *Component) writeProject(w http.ResponseWriter, r *http.Request) {
 		c.nameProjectManager(r.Context(), p)
 	}
 	c.queueProjectSort(nil, true, true)
-	c.host.BroadcastSessionTreeChanged(r.Context())
+	c.broadcastTreeChanged(r.Context())
 	if create && p.Status == "active" {
 		c.startNewProjectManager(p)
 	}
@@ -207,11 +203,7 @@ func (c *Component) archiveProject(w http.ResponseWriter, r *http.Request) {
 	if p.Status != "archived" {
 		p.Status, p.MergedInto = "archived", ""
 		p.UpdatedAt = time.Now().UTC()
-		err = c.host.WithSessionTreeLifecycle(func() error {
-			var uerr error
-			p, uerr = st.UpdateProject(r.Context(), p)
-			return uerr
-		})
+		p, err = st.UpdateProject(r.Context(), p)
 		if err != nil {
 			c.writeProjectStoreError(w, err)
 			return
@@ -219,7 +211,7 @@ func (c *Component) archiveProject(w http.ResponseWriter, r *http.Request) {
 		c.queueProjectSort(nil, false, true)
 	}
 	c.retireProjectManager(context.WithoutCancel(r.Context()), p)
-	c.host.BroadcastSessionTreeChanged(r.Context())
+	c.broadcastTreeChanged(r.Context())
 	apierr.WriteJSON(w, c.projectManagerRecord(r.Context(), p))
 }
 
@@ -393,7 +385,7 @@ func (c *Component) assignProject(w http.ResponseWriter, r *http.Request) {
 		c.syncProjectFiling(r.Context(), saved.Assignment)
 	}
 	if saved.Changed && (saved.Assignment.SubjectKind == "session" || saved.Assignment.SubjectKind == "todo") {
-		c.host.BroadcastSessionTreeChanged(r.Context())
+		c.broadcastTreeChanged(r.Context())
 	}
 	saved.Assignment.EffectiveProject, _ = c.effectiveProject(r.Context(), c.projectStore(), subject, saved.Assignment)
 	apierr.WriteJSON(w, saved.Assignment)

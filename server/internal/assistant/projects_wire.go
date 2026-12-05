@@ -15,22 +15,32 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/agentevent"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/projects"
-	"github.com/nwverse/persona/server/internal/assistant/sessiontreecomp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/kb"
+	"github.com/nwverse/persona/server/internal/nodegraph"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
 // projectsHost adapts *Service to projects.Host, embedding *Service for platform.Base.
-type projectsHost struct{ *Service }
+type projectsHost struct {
+	*Service
+	graph nodegraph.Port
+}
 
 var _ projects.Host = projectsHost{}
 
+func (h projectsHost) Graph() nodegraph.Port {
+	if h.graph != nil {
+		return h.graph
+	}
+	return h.nodeGraph()
+}
+
 func settingsViewOf(cfg Settings) projects.SettingsView {
-	return projects.NewSettingsView(
+	v := projects.NewSettingsView(
 		cfg.MachineID,
 		cfg.MainMachineID,
 		cfg.mainRouteMachine(),
@@ -38,6 +48,10 @@ func settingsViewOf(cfg Settings) projects.SettingsView {
 		cfg.BackgroundSupervisor,
 		cfg.Leaders,
 	)
+	if cfg.SessionTreeRuntime != nil {
+		v = v.WithMaxLiveChildren(cfg.SessionTreeRuntime.MaxLiveChildrenPerMachine)
+	}
+	return v
 }
 
 func (h projectsHost) HasHub() bool { return h.hub != nil }
@@ -47,78 +61,6 @@ func (h projectsHost) RunningContext() (context.Context, bool) {
 		return *p, true
 	}
 	return nil, false
-}
-
-// --- Session tree ---
-
-func (h projectsHost) FallbackTree() projects.FallbackTree {
-	return sessionTreeFallback{t: h.sessionTree().FallbackTree()}
-}
-
-func (h projectsHost) FallbackSessionTreeNodes() ([]proto.SessionTreeNode, bool) {
-	return h.sessionTree().FallbackNodes()
-}
-
-func (h projectsHost) SessionTreeStore() projects.SessionTreeStore { return h.sessionTreeStore() }
-
-func (h projectsHost) WithSessionTreeLifecycle(fn func() error) error {
-	return h.sessionTree().WithLifecycle(fn)
-}
-
-func (h projectsHost) BroadcastSessionTreeChanged(ctx context.Context) {
-	h.broadcastSessionTreeChanged(ctx)
-}
-
-func (h projectsHost) RegisterSessionTreeRows(ctx context.Context, rows []proto.Session) error {
-	return h.registerSessionTreeRows(ctx, rows)
-}
-
-func (h projectsHost) ResolveSessionTreeNode(ctx context.Context, session string, machines ...string) (*proto.SessionTreeNode, error) {
-	return h.resolveSessionTreeNode(ctx, session, machines...)
-}
-
-func (h projectsHost) SessionTreeResume(ctx context.Context, req proto.SessionTreeResumeRequest) (proto.SessionTreeNode, error) {
-	return h.Service.SessionTreeResume(ctx, req)
-}
-
-func (h projectsHost) SessionTreeRuntimeConfig(ctx context.Context) proto.SessionTreeRuntimeConfig {
-	return h.sessionTreeRuntimeConfig(ctx)
-}
-
-func (h projectsHost) SessionTreeDevice(ctx context.Context, machine string) (assistantwire.Device, bool) {
-	return h.sessionTreeDevice(ctx, machine)
-}
-
-func (h projectsHost) SessionTreeLiveSession(ctx context.Context, machine, sid string) (proto.Session, bool) {
-	return h.sessionTreeLiveSession(ctx, machine, sid)
-}
-
-func (h projectsHost) SyncSessionTreeFoldLink(node proto.SessionTreeNode) {
-	h.syncSessionTreeFoldLink(node)
-}
-
-func (h projectsHost) RecordSessionTreeEvent(ctx context.Context, ev proto.SessionTreeEvent) proto.SessionTreeEvent {
-	return h.recordSessionTreeEvent(ctx, ev)
-}
-
-func (h projectsHost) CheckToolSessionReference(ctx context.Context, toMachine, toSession string, action sessiontree.ReferenceAction) error {
-	return h.checkToolSessionReference(ctx, toMachine, toSession, action)
-}
-
-func (h projectsHost) CheckTreeReportParent(ctx context.Context, from, to sessiontree.NodeKey) error {
-	return h.checkTreeReportParent(ctx, from, to)
-}
-
-func (h projectsHost) ReferenceKey(machine, session string) sessiontree.NodeKey {
-	return h.referenceKey(machine, session)
-}
-
-func (h projectsHost) LeadsProjectNode(ctx context.Context, caller sessiontree.NodeKey, node proto.SessionTreeNode) bool {
-	return h.leadsProjectNode(ctx, caller, node)
-}
-
-func (h projectsHost) RecordUserSessionMentions(ctx context.Context, p assistantwire.SessionMentionSubmission) error {
-	return h.recordUserSessionMentions(ctx, p)
 }
 
 // --- Settings, machines, fleet, and conversations ---
@@ -750,65 +692,11 @@ func (h projectsHost) DeliverChildReportEvent(ctx context.Context, parent sessio
 }
 
 func (h projectsHost) SendAgentEventText(ctx context.Context, machine, session, onceID, text string) error {
-	return h.sendAgentEventText(ctx, machine, session, onceID, text)
+	return h.sendAgentEventText(context.WithValue(ctx, toolCallerKey{}, toolCaller{}), machine, session, onceID, text)
 }
 
 func (h projectsHost) RecheckRoutedQuestions(ctx context.Context, now time.Time) {
 	h.recheckRoutedQuestions(ctx, now)
-}
-
-// --- FallbackTree adapter over sessiontreecomp.FallbackTree ---
-
-type sessionTreeFallback struct{ t sessiontreecomp.FallbackTree }
-
-func (f sessionTreeFallback) WithLock(fn func(tx projects.FallbackTreeTx) error) error {
-	return f.t.WithLock(func(tx sessiontreecomp.FallbackTreeTx) error {
-		return fn(sessionTreeFallbackTx{tx: tx})
-	})
-}
-
-type sessionTreeFallbackTx struct{ tx sessiontreecomp.FallbackTreeTx }
-
-func (x sessionTreeFallbackTx) Nodes() map[sessiontree.NodeKey]proto.SessionTreeNode {
-	return x.tx.Nodes()
-}
-
-func (x sessionTreeFallbackTx) SetNodes(nodes map[sessiontree.NodeKey]proto.SessionTreeNode) {
-	x.tx.SetNodes(nodes)
-}
-
-func (x sessionTreeFallbackTx) SetProjectRoot(root sessiontree.NodeKey) {
-	x.tx.SetProjectRoot(root)
-}
-
-func (x sessionTreeFallbackTx) Ensure() { x.tx.Ensure() }
-
-func (x sessionTreeFallbackTx) RegisterFilingNode(key sessiontree.NodeKey, dormant bool) proto.SessionTreeNode {
-	return x.tx.RegisterFilingNode(key, dormant)
-}
-
-func (x sessionTreeFallbackTx) Reparent(key, parent sessiontree.NodeKey) (proto.SessionTreeNode, error) {
-	return x.tx.Reparent(key, parent)
-}
-
-func (x sessionTreeFallbackTx) NodeByHandle(machine, handle string) *proto.SessionTreeNode {
-	return x.tx.NodeByHandle(machine, handle)
-}
-
-func (x sessionTreeFallbackTx) Below(key, parent sessiontree.NodeKey) bool {
-	return x.tx.Below(key, parent)
-}
-
-func (x sessionTreeFallbackTx) AppendEvent(ev proto.SessionTreeEvent) {
-	x.tx.AppendEvent(ev)
-}
-
-func (x sessionTreeFallbackTx) FailPendingLaunches(key sessiontree.NodeKey) {
-	x.tx.FailPendingLaunches(key)
-}
-
-func (x sessionTreeFallbackTx) NewStaged(nodes map[sessiontree.NodeKey]proto.SessionTreeNode) projects.FallbackTree {
-	return sessionTreeFallback{t: x.tx.NewStaged(nodes)}
 }
 
 // --- Thin outward methods on *Service delegating to s.projects() ---
@@ -819,8 +707,17 @@ func (s *Service) projects() *projects.Component {
 	if c := s.projectsComp.Load(); c != nil {
 		return c
 	}
-	c := projects.New(projectsHost{s})
+	var g nodegraph.Port
+	if st := s.sessionTreeComp.Load(); st != nil {
+		g = st.Graph()
+	} else {
+		g = s.newNodeGraph()
+	}
+	c := projects.New(projectsHost{Service: s, graph: g})
 	if s.projectsComp.CompareAndSwap(nil, c) {
+		if sink, ok := g.(nodegraph.HookSink); ok {
+			c.BindGraphHooks(sink)
+		}
 		return c
 	}
 	return s.projectsComp.Load()
@@ -911,7 +808,7 @@ func (s *Service) projectReportDestination(ctx context.Context, child proto.Sess
 }
 
 func (s *Service) projectSendRefusal(ctx context.Context, machine, session string) error {
-	return s.projects().ProjectSendRefusal(ctx, machine, session)
+	return s.checkToolSessionReference(ctx, machine, session, sessiontree.ReferenceMessage)
 }
 
 func (s *Service) projectSessionNode(ctx context.Context, machine, session string) (*proto.SessionTreeNode, error) {

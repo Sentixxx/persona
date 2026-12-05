@@ -1,6 +1,7 @@
 package projects
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
@@ -11,6 +12,8 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/nodegraph"
+	"github.com/nwverse/persona/server/internal/nodegraphwire"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessiontree"
@@ -22,7 +25,7 @@ func (c *Component) boundProjectManagerLive(ctx context.Context, node proto.Sess
 	if handle == "" || !node.HibernatedAt.IsZero() {
 		return false
 	}
-	live, found := c.host.SessionTreeLiveSession(ctx, sessiontree.RuntimeMachine(node), handle)
+	live, found := c.sessionTreeLiveSession(ctx, sessiontree.RuntimeMachine(node), handle)
 	return found && live.Assistant && !live.IsDeleted() && !live.Archived && live.Status != proto.StatusOffline && !stoppedAgent(live)
 }
 
@@ -33,7 +36,7 @@ func (c *Component) projectManagerRecord(ctx context.Context, p assistantwire.Pr
 	key := projectNodeKey(p.NodeKey)
 	manager := &assistantwire.ProjectManager{DirectionID: p.MasterDirectionID, Name: p.Name, State: assistantwire.ProjectManagerNeedsDevice}
 	p.Manager = manager
-	node, err := c.host.SessionTreeStore().SessionTreeGet(ctx, key.MachineID, key.SessionID)
+	node, err := getGraphTreeNode(ctx, c.host.Graph(), key.MachineID, key.SessionID)
 	if err != nil || node == nil {
 		return p
 	}
@@ -132,7 +135,7 @@ func writeProjectManagerState(w http.ResponseWriter, status int, state assistant
 }
 
 func (c *Component) projectManagerReachable(ctx context.Context, machine string) bool {
-	d, ok := c.host.SessionTreeDevice(ctx, machine)
+	d, ok := c.sessionTreeDevice(ctx, machine)
 	return ok && d.Reachable
 }
 
@@ -162,7 +165,7 @@ func (c *Component) retireProjectManager(ctx context.Context, p assistantwire.Pr
 	target := c.projectManagerHandback(ctx, p, cfg)
 	ids := []string{p.MasterDirectionID.String()}
 	key := projectNodeKey(p.NodeKey)
-	node, err := c.host.SessionTreeStore().SessionTreeGet(ctx, key.MachineID, key.SessionID)
+	node, err := getGraphTreeNode(ctx, c.host.Graph(), key.MachineID, key.SessionID)
 	if err == nil && node != nil && node.ResumeHandle != ids[0] {
 		ids = append(ids, node.ResumeHandle)
 	}
@@ -209,7 +212,7 @@ func (c *Component) projectManagerBinding(ctx context.Context, id string) (assis
 	}
 	for _, p := range projects {
 		key := projectNodeKey(p.NodeKey)
-		node, err := c.host.SessionTreeStore().SessionTreeGet(ctx, key.MachineID, key.SessionID)
+		node, err := getGraphTreeNode(ctx, c.host.Graph(), key.MachineID, key.SessionID)
 		if err != nil {
 			return assistantwire.ProjectRecord{}, err
 		}
@@ -236,7 +239,11 @@ func (c *Component) activateProject(ctx context.Context, p assistantwire.Project
 		return proto.SessionTreeNode{}, sessiontree.ErrInvalidState
 	}
 	key := projectNodeKey(p.NodeKey)
-	return c.host.SessionTreeResume(ctx, proto.SessionTreeResumeRequest{Machine: key.MachineID, Session: key.SessionID})
+	node, err := getGraphTreeNode(ctx, c.host.Graph(), key.MachineID, key.SessionID)
+	if err != nil || node == nil {
+		return proto.SessionTreeNode{}, cmp.Or(err, sessiontree.ErrNodeNotFound)
+	}
+	return c.resumeProjectManager(ctx, *node)
 }
 
 // startNewProjectManager starts a new project's leader right away so the
@@ -255,7 +262,7 @@ func (c *Component) startNewProjectManager(p assistantwire.ProjectRecord) {
 			c.host.Logf("assistant: start manager for project %s: %v", p.ID, err)
 			return
 		}
-		c.host.BroadcastSessionTreeChanged(ctx)
+		c.broadcastTreeChanged(ctx)
 	}()
 }
 
@@ -310,7 +317,7 @@ func (c *Component) projectReportDestination(ctx context.Context, child proto.Se
 	}
 	project := projects[key]
 	if project.NodeKey == string(child.EntityRef()) {
-		parent, err := c.host.SessionTreeStore().SessionTreeGet(ctx, child.ParentMachineID, child.ParentSessionID)
+		parent, err := getGraphTreeNode(ctx, c.host.Graph(), child.ParentMachineID, child.ParentSessionID)
 		if err != nil {
 			return assistantwire.ProjectEffective{}, err
 		}
@@ -334,9 +341,11 @@ func (c *Component) recordProjectSupervisorReport(ctx context.Context, node prot
 		Kind: proto.SessionTreeEventReport, RootRef: node.RootEntityRef(), ParentRef: proto.EntityRef(project.NodeKey),
 		NodeRef: node.EntityRef(), ReportKind: kind, Text: text, Evidence: evidence, CreatedAt: now.UTC(),
 	})
-	if err := c.host.SessionTreeStore().SessionTreeAddEvent(ctx, ev); err != nil {
-		return ev, err
-	}
+	c.host.Graph().Emit(ctx, nodegraphwire.Event{
+		Kind:    nodegraphwire.TreeEventRecorded,
+		NodeID:  nodegraphwire.SessionNodeID(node.MachineID, node.SessionID),
+		Payload: nodegraph.MarshalSessionTreeEventPayload(ev),
+	})
 	c.sendProjectReport(ctx, node, project, ev, text)
 	return ev, nil
 }
@@ -347,7 +356,11 @@ func (c *Component) sendProjectReport(ctx context.Context, child proto.SessionTr
 	if ev.ParentRef != proto.EntityRef(project.NodeKey) {
 		ev.ParentRef = proto.EntityRef(project.NodeKey)
 		ev.EventKey += ":project"
-		c.host.RecordSessionTreeEvent(ctx, ev)
+		c.host.Graph().Emit(ctx, nodegraphwire.Event{
+			Kind:    nodegraphwire.TreeEventRecorded,
+			NodeID:  nodegraphwire.SessionNodeID(child.MachineID, child.SessionID),
+			Payload: nodegraph.MarshalSessionTreeEventPayload(ev),
+		})
 	}
 	durable, err := c.host.DeliverChildReportEvent(ctx, parentKey, child, ev.Kind, ev.EventKey, text)
 	if !durable {
@@ -357,7 +370,15 @@ func (c *Component) sendProjectReport(ctx context.Context, child proto.SessionTr
 			var manager proto.SessionTreeNode
 			manager, err = c.activateProject(ctx, p)
 			if err == nil && ev.Kind == proto.SessionTreeEventReport {
-				err = c.host.CheckTreeReportParent(ctx, c.host.ReferenceKey(child.MachineID, child.SessionID), c.host.ReferenceKey(parentKey.MachineID, parentKey.SessionID))
+				d, cerr := c.host.Graph().Can(ctx,
+					nodegraphwire.SessionNodeID(child.MachineID, child.SessionID),
+					nodegraphwire.SessionNodeID(parentKey.MachineID, parentKey.SessionID),
+					nodegraphwire.ActionReport)
+				if cerr != nil {
+					err = cerr
+				} else if !d.Allowed {
+					err = errors.New(d.Reason)
+				}
 			}
 			if err == nil {
 				err = c.host.SendAgentEventText(ctx, sessiontree.RuntimeMachine(manager), manager.ResumeHandle, "tree-report:"+ev.EventKey, text)
@@ -390,15 +411,18 @@ func (c *Component) sendProjectMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	node, err := c.activateProject(ctx, p)
 	if err == nil {
-		if err = c.host.RecordUserSessionMentions(ctx, assistantwire.SessionMentionSubmission{
-			SessionRef: assistantwire.SessionRef{MachineID: node.MachineID, SessionID: node.SessionID},
-			MessageID:  wireids.ClientMsgID(in.ClientMessageID),
-			Text:       in.Text,
-		}); err == nil {
-			err = c.host.Call(ctx, sessiontree.RuntimeMachine(node), assistantwire.DeviceSessionSendOnce, map[string]any{
-				"session_id": node.ResumeHandle, "text": prompts.ProtectUserMessage(in.Text), "client_msg_id": in.ClientMessageID,
-			}, nil)
-		}
+		c.host.Graph().Emit(ctx, nodegraphwire.Event{
+			Kind:   nodegraphwire.UserMentionsSubmitted,
+			NodeID: nodegraphwire.SessionNodeID(node.MachineID, node.SessionID),
+			Payload: nodegraph.MarshalSessionMentionsPayload(assistantwire.SessionMentionSubmission{
+				SessionRef: assistantwire.SessionRef{MachineID: node.MachineID, SessionID: node.SessionID},
+				MessageID:  wireids.ClientMsgID(in.ClientMessageID),
+				Text:       in.Text,
+			}),
+		})
+		err = c.host.Call(ctx, sessiontree.RuntimeMachine(node), assistantwire.DeviceSessionSendOnce, map[string]any{
+			"session_id": node.ResumeHandle, "text": prompts.ProtectUserMessage(in.Text), "client_msg_id": in.ClientMessageID,
+		}, nil)
 	}
 	if err != nil {
 		if errors.Is(err, sessiontree.ErrInvalidState) {
@@ -422,6 +446,11 @@ func (c *Component) projectEventRuntime(ctx context.Context, machine, session st
 	ref := string(proto.SessionEntityRef(machine, session))
 	for _, p := range projects {
 		if p.NodeKey == ref {
+			if n, gerr := getGraphTreeNode(ctx, c.host.Graph(), machine, session); gerr == nil && n != nil &&
+				!n.Hibernated && !n.Hibernating && n.ResumeHandle != "" &&
+				!c.host.LeaderSessionGone(ctx, sessiontree.RuntimeMachine(*n), n.ResumeHandle) {
+				return sessiontree.RuntimeMachine(*n), n.ResumeHandle, nil
+			}
 			n, err := c.activateProject(ctx, p)
 			return sessiontree.RuntimeMachine(n), n.ResumeHandle, err
 		}
@@ -431,15 +460,21 @@ func (c *Component) projectEventRuntime(ctx context.Context, machine, session st
 
 func (c *Component) syncProjectFiling(ctx context.Context, a assistantwire.ProjectAssignment) {
 	key := projectNodeKey(a.NodeKey)
-	n, err := c.host.SessionTreeStore().SessionTreeGet(ctx, key.MachineID, key.SessionID)
+	g := c.host.Graph()
+	n, err := getGraphTreeNode(ctx, g, key.MachineID, key.SessionID)
 	if err == nil && n != nil {
-		c.host.SyncSessionTreeFoldLink(*n)
+		g.Emit(ctx, nodegraphwire.Event{
+			Kind:   nodegraphwire.FoldLinkSyncRequested,
+			NodeID: nodegraphwire.SessionNodeID(n.MachineID, n.SessionID),
+		})
 		c.host.RecheckRoutedQuestions(ctx, time.Now())
 		if n.Hibernated && n.ResumeHandle == "" {
 			if live, found := c.host.NodeSession(key.MachineID, key.SessionID); found && readyRegisteredSession(live) {
-				if err := c.host.SessionTreeStore().SessionTreeObserveRegisteredSessions(ctx, key.MachineID, []string{key.SessionID}); err != nil {
-					c.host.Logf("observe filed tree session: %v", err)
-				}
+				g.Emit(ctx, nodegraphwire.Event{
+					Kind:    nodegraphwire.ObservedDiscoveryRequested,
+					NodeID:  nodegraphwire.SessionNodeID(key.MachineID, key.SessionID),
+					Payload: nodegraph.MarshalSessionRowsPayload([]proto.Session{live}),
+				})
 			}
 		}
 	}

@@ -45,16 +45,6 @@ func RetiredProject(p assistantwire.ProjectRecord) bool {
 	return retiredProject(p)
 }
 
-// SessionTreeVisibleAncestors strips the synthetic project tree root from an ancestor chain.
-func SessionTreeVisibleAncestors(ancestors []proto.SessionTreeNode, root sessiontree.NodeKey) []proto.SessionTreeNode {
-	return sessionTreeVisibleAncestors(ancestors, root)
-}
-
-// SessionTreeVisibleInputs applies HideSessionTreeProjects filtering to session tree nodes and live sessions.
-func SessionTreeVisibleInputs(ctx context.Context, nodes []proto.SessionTreeNode, live []proto.Session) ([]proto.SessionTreeNode, []proto.Session) {
-	return sessionTreeVisibleInputs(ctx, nodes, live)
-}
-
 // RoutingConfig returns the effective session routing configuration.
 func (c *Component) RoutingConfig(ctx context.Context) SessionRoutingConfig {
 	return c.sessionRoutingConfig(ctx)
@@ -143,11 +133,6 @@ func (c *Component) ProjectManagerRecord(ctx context.Context, p assistantwire.Pr
 // ProjectReportDestination finds the effective project manager destination for a child session node.
 func (c *Component) ProjectReportDestination(ctx context.Context, child proto.SessionTreeNode) (assistantwire.ProjectEffective, error) {
 	return c.projectReportDestination(ctx, child)
-}
-
-// ProjectSendRefusal checks whether sending to machine/session violates project session-tree scope.
-func (c *Component) ProjectSendRefusal(ctx context.Context, machine, session string) error {
-	return c.projectSendRefusal(ctx, machine, session)
 }
 
 // ProjectSessionNode resolves a session's node across canonical and alias machine IDs.

@@ -2,14 +2,36 @@ package projects
 
 import (
 	"context"
+	"strings"
 
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/nodegraphwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
-func (c *Component) projectSendRefusal(ctx context.Context, machine, session string) error {
-	return c.host.CheckToolSessionReference(ctx, machine, session, sessiontree.ReferenceMessage)
+func (c *Component) leadsProjectNode(ctx context.Context, caller sessiontree.NodeKey, node proto.SessionTreeNode) bool {
+	if node.Kind != proto.SessionTreeKindProject || node.ResumeHandle == "" || node.ResumeHandle != caller.SessionID {
+		return false
+	}
+	if !c.host.PhysicalSameMachine(caller.MachineID, node.MachineID) && !c.host.PhysicalSameMachine(caller.MachineID, sessiontree.RuntimeMachine(node)) {
+		return false
+	}
+	g := c.host.Graph()
+	if g == nil {
+		return false
+	}
+	dst := nodegraphwire.SessionNodeID(node.MachineID, node.SessionID)
+	conns, err := g.ListConnections(ctx, nodegraphwire.ConnFilter{Dst: &dst, Kind: nodegraphwire.ConnManages})
+	if err != nil {
+		return false
+	}
+	for _, conn := range conns {
+		if conn.Src.Kind == nodegraphwire.KindSession && string(conn.Src.Entity) == caller.SessionID {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *Component) projectToolRefusal(ctx context.Context, machine, session, tool string) error {
@@ -25,7 +47,11 @@ func (c *Component) projectToolRefusal(ctx context.Context, machine, session, to
 	if err != nil || node == nil || node.Depth == 0 {
 		return err
 	}
-	if c.host.LeadsProjectNode(ctx, c.host.ReferenceKey(machine, session), *node) {
+	caller := sessiontree.NodeKey{
+		MachineID: c.host.Canonical(strings.TrimSpace(machine)),
+		SessionID: strings.TrimSpace(session),
+	}
+	if c.leadsProjectNode(ctx, caller, *node) {
 		return nil // a project's manager starts and sends as the Assistant does
 	}
 	key := sessiontree.KeyOf(*node)
