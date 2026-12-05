@@ -523,6 +523,7 @@ func (r *Registry) validatePlan(ctx context.Context, id, previewID, digest strin
 		}
 		// Overwrite on every install/upgrade, including a return to unsigned code.
 		row.MarketKey = pv.verifiedMarketKey
+		row.WebBundleLineage = nextWebBundleLineage(old, row.MarketKey, pv.webBundles)
 		row.Manifest, _ = json.Marshal(m)
 		if pv.source.Kind == "remote" {
 			row.Remote = &Remote{RPCSocket: pv.source.RPCSocket, HTTPSocket: pv.source.HTTPSocket}
@@ -587,6 +588,9 @@ func (r *Registry) validatePlan(ctx context.Context, id, previewID, digest strin
 	for _, plan := range plans {
 		m := plan.preview.Manifest
 		if errs := claimClashes(m, owners); len(errs) > 0 {
+			return nil, errors.Join(errs...)
+		}
+		if errs := r.mcpToolFamilyClashes(m); len(errs) > 0 {
 			return nil, errors.Join(errs...)
 		}
 		for point, ids := range m.Contributions() {

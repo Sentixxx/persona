@@ -21,6 +21,11 @@ type Config struct {
 	// output_config.effort. "off" maps to Chat/Responses "none" and the model's supported Messages no-thinking mode,
 	// or low effort when it cannot disable it.
 	ReasoningEffort string `json:"reasoning_effort"`
+	// ModelEfforts holds the model's declared supported thinking levels from the provider catalog (AllEfforts when set,
+	// else Efforts); empty means unknown.
+	ModelEfforts []string `json:"-"`
+	// ModelNoEffort reports that the provider catalog explicitly declared this model takes no thinking level.
+	ModelNoEffort bool `json:"-"`
 	// Bearer sends the key to the Messages API as Authorization: Bearer instead of x-api-key, for gateways that take
 	// only that (what Claude Code does with ANTHROPIC_AUTH_TOKEN). Responses and Chat Completions always use Bearer.
 	Bearer bool `json:"bearer,omitempty"`

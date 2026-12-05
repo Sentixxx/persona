@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/exttools"
 	"github.com/nwverse/persona/server/internal/assistant/kernel"
 	"github.com/nwverse/persona/server/internal/assistant/kernel/seam"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
@@ -165,8 +166,9 @@ type Service struct {
 	taskStarting atomic.Int64
 	// leaderStarts counts leaders through linking: only legacy one-shot discovery waits for them (task_leader.go).
 	leaderStarts atomic.Int64
-	// mcpChanges wakes tool discovery when task membership or leader rights change.
-	mcpChanges mcpToolChanges
+	// mcpChanges wakes tool discovery when task membership, leader rights, visibility, language or the extension
+	// manager's MCPToolsChanged signal change the tool list; the cursor lives in the exttools component.
+	mcpChanges exttools.Changes
 	// ext is the extensions' tools in this process (extensions.go SetExtensions); nil: none (tests).
 	ext ExtensionTools
 	// trackKindsExt supplies declarative domain-space kinds from enabled extensions.
@@ -797,7 +799,7 @@ func (s *Service) lang(ctx context.Context) i18n.Lang {
 func (s *Service) call(ctx context.Context, device, method string, params, out any) error {
 	if caller, ok := ctx.Value(toolCallerKey{}).(toolCaller); ok &&
 		(strings.HasPrefix(method, "session.") || method == DeviceAssistantSend || method == DeviceAssistantHandoff || method == DeviceSessionSendOnce) {
-		ids := conversationParamIDs(params)
+		ids := assistantwire.ConversationParamIDs(params)
 		if ids[0] != "" || ids[1] != "" {
 			rules, err := s.sessionReferenceRules(ctx, caller.machine, caller.conversation)
 			if err != nil {

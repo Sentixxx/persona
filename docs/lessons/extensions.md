@@ -1,5 +1,9 @@
 # Lessons: extension settings lifecycle
 
+- Extension UI discovery and the hub's kept answers must use the same normalized platform (#22675). The desktop
+  shell uses Web even when its render body says `desktop`. Keep that old render context for undeclared pages.
+  Separate the platform-specific lists from the unfiltered list and use the same fallback resolution on a direct open.
+
 - Installed extension ids can collide with connector or channel ids under one assistant (#17762). Use the live
   host registration when it exists and an unambiguous contribution of the matching resource type next. Check both
   before using an older producer's equal id, so a built-in connector or a second claimant keeps its own settings.
@@ -37,6 +41,31 @@
 - A display profile can outlive its connection and inherit the built-in Assistant's defaults (#17699). Bind an
   extension's read authorization to the connection that validated its route and token. Legacy owner trust comes
   from that connection's own snapshot. A partial snapshot without a profile or a reconnect requires fresh evidence.
+
+## Custom Web page authorization
+
+- A package can return to an earlier digest after rollback or reinstall. Fence review completions by activation and
+  grants by receipt and revision. A confirmation carries the grant that opened it, including across revocation and
+  reauthorization of the same digest. Persist package lineage with the registry transaction so a disconnected manager
+  can prove that a restored digest is a new activation. Keep the revision of each page whose sealed contents and
+  backend binding are unchanged.
+- Resolve the live owner credential at the Hub and carry a one-use proof bound to the exact page decision across
+  the manager relay. A personal Hub uses the `hub:` subject namespace. Serialize its page transactions with the
+  first subject insertion so admissions and leases captured before enrollment fail once enrollment commits.
+- Send the Hub status's opaque revision and digest with every decision. The receipt stays bound to its page
+  activation when owner revocation advances the revision. A client can still show the verified report after revoke.
+- Bind an explicit reviewer choice to the same one-use proof (#23259). Require the manager to echo it before
+  creating the job so an older manager cannot start the automatic reviewer for that request. An in-manager API
+  review has an empty machine ID in the ledger. A node receipt still has to match its original machine binding.
+- Check isolated CLI setup against the model request as well as the command line (#23259). Codex model metadata
+  can enable patching, clocks and delegation independently of feature flags. Antigravity's init event lists its
+  process inventory. Check the selected agent and permission mode there and reject tool and subagent steps in the turn.
+- Keep a custom page's declarative alias on the declarative renderer and action route. Dispatch its privileged
+  actions only with the running instance's exact grant. A frame's browser-trusted click can authorize one
+  synchronous worker callback. Startup, hover, timers and promise continuations cannot borrow it.
+- Use the manager's full discovery list to resolve a pushed Web bundle by extension and page ID. The sidebar
+  projection only has `nav_page` places. Handle the push in both Web renderers so a custom subpage opens with the
+  review and authorization gate.
 
 ## Settings recovery and connector identity
 

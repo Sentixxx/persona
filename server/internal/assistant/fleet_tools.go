@@ -10,9 +10,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/exttools"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/connector"
+	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -131,7 +133,7 @@ func (s *Service) sessionMCPToolsChecked(ctx context.Context, machine, session s
 }
 
 func (s *Service) sessionMCPToolsVisible(ctx context.Context, machine, session string, assistant, guestHint bool, visibility assistantwire.ToolVisibilityDecision) (result []proto.Tool, resultErr error) {
-	if visibility.Mode == assistantwire.ToolVisibilityFailClosed {
+	if extwire.IsWebBundleReviewSession(session) || visibility.Mode == assistantwire.ToolVisibilityFailClosed {
 		return []proto.Tool{}, nil
 	}
 	defer func() {
@@ -184,7 +186,7 @@ func (s *Service) sessionMCPToolsVisible(ctx context.Context, machine, session s
 		if assistant {
 			tools = append(tools, s.healthTools(ctx, machine, session)...)
 			tools = append(tools, s.externalSourceTools(ctx, machine, session)...)
-			tools = s.guardTools(ctx, machine, session, tools)
+			tools = exttools.FilterMainSpace(s.guardTools(ctx, machine, session, tools), s.ext, s.agentCallerSpace(ctx, machine, session))
 			tools = append(tools, s.spaceTools(ctx, machine, session)...) // space_state_update (track_space_md.go)
 		}
 		if !assistant {
@@ -205,12 +207,22 @@ func (s *Service) sessionMCPToolsVisible(ctx context.Context, machine, session s
 		}
 		return tools, nil
 	}
+	// A plain guest's persisted allowlist names connector tools as they were when the guest was created. Intersect
+	// the listed tools with the connectors that currently offer each name, so a connector removed or a name rebound
+	// to an extension mcp_tools tool after the grant is never listed to the guest (the call path and the manager's
+	// dispatch scope enforce the same boundary).
 	tools := guestTools(s.mcpTools(ctx, assistant), allowed)
+	if s.ext != nil {
+		tools = slices.DeleteFunc(tools, func(t proto.Tool) bool { return !s.ext.ConnectorTool(t.Name) })
+	}
 	return slices.DeleteFunc(tools, func(t proto.Tool) bool { return isPrivateKnowledgeTool(t.Name) }), nil
 }
 
 // guestRefuses refuses a guest conversation's call of a tool it was not given (and any call of one the hub cannot
-// tell about, or that the node says is a guest the hub does not know).
+// tell about, or that the node says is a guest the hub does not know). A plain guest's persisted allowlist is also
+// checked against the connector registry's CURRENT ownership: a granted name whose connector was removed and that
+// now resolves to an extension mcp_tools tool must be refused here; the manager's dispatch scope is the race-safe
+// backstop for a rebind between this check and dispatch.
 func (s *Service) guestRefuses(ctx context.Context, machine, session, name string, guestHint bool) (proto.ToolResult, bool) {
 	allowed, guest, err := s.guestOf(ctx, machine, session)
 	switch {
@@ -221,6 +233,12 @@ func (s *Service) guestRefuses(ctx context.Context, machine, session, name strin
 		return proto.TextResult("unknown tool "+name, true), true
 	case guest && (isPrivateKnowledgeTool(name) || !slices.Contains(allowed, name)):
 		return proto.TextResult("unknown tool "+name, true), true
+	}
+	if guest {
+		kind, _ := s.guestKindOf(ctx, machine, session)
+		if !exttools.PlainGuestConnectorOnly(s.ext, kind, name) {
+			return proto.TextResult("unknown tool "+name, true), true
+		}
 	}
 	return proto.ToolResult{}, false
 }
@@ -238,6 +256,9 @@ func (s *Service) mcpCall(ctx context.Context, machine, session, name string, ar
 // mcpCallWithOrigin also takes the node's attested conversation origin. It is needed before assistant.send returns:
 // the manager's origin book is written from the returned session afterwards.
 func (s *Service) mcpCallWithOrigin(ctx context.Context, machine, session, name string, args json.RawMessage, assistant bool, origin string) proto.ToolResult {
+	if extwire.IsWebBundleReviewSession(session) {
+		return proto.TextResult(i18n.T(s.lang(ctx), "web-bundle.restricted_session"), true)
+	}
 	if res, refused := s.meetingRefuses(ctx, machine, session, name, assistant); refused {
 		return res // a meeting's batch started this turn: only reading tools (meeting_turns.go)
 	}
@@ -281,8 +302,18 @@ func (s *Service) mcpCallWithOrigin(ctx context.Context, machine, session, name 
 		}
 		return s.agentKnowledgeCall(ctx, name, args)
 	}
+	callerSpace := s.agentCallerSpace(ctx, machine, session)
+	// Attach the conversation's caller-space/guest policy to the dispatch context. The manager enforces it against
+	// its own atomic offer resolution (extmgr/serve.go), so the assistant's discovery-time lookup and the manager's
+	// dispatch are not two independent authorization decisions a registry rebind can race.
+	_, callerGuest, _ := s.guestOf(ctx, machine, session)
+	ctx = connector.WithToolCallScope(ctx, callerSpace == "" && !callerGuest, callerGuest)
+	extTool, extResult, extRefused := exttools.BeforeCall(s.ext, assistant, name, callerSpace)
+	if extRefused {
+		return extResult // NotOfferedResult is already an error result with the exact sentence
+	}
 	if s.ext != nil { // the connectors', Cua's, ego's: ctx is the node's call (its caller going away withdraws a card)
-		if s.ext.ConnectorTool(name) { // a connector is told where the call comes from (connector_context.go)
+		if s.ext.ConnectorTool(name) || extTool { // a connector or an extension mcp_tools call is told where it comes from (connector_context.go)
 			cc := s.connectorCallContext(ctx, session)
 			ownerCaller := false
 			if assistant && machine != "" && session != "" && !s.isRoom(session) {

@@ -2,9 +2,10 @@ package assistant
 
 import (
 	"context"
-	"encoding/json"
 	"sync"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
 // conversationInflight counts the conversation writes out on a node right now, by the conversations they name
@@ -21,30 +22,6 @@ type conversationInflight struct {
 // conversationDeleteDrain is how long a deletion waits, holding no lock, for the writes out on its conversation to
 // come back before it takes the lock and checks again.
 const conversationDeleteDrain = 2 * time.Second
-
-// conversationParamIDs is every conversation params names: the session, the transcript a resume copies, a new id.
-func conversationParamIDs(params any) [3]string {
-	var ids [3]string
-	if p, ok := params.(map[string]any); ok {
-		ids[0], _ = p["session_id"].(string)
-		ids[1], _ = p["resume_session_id"].(string)
-		ids[2], _ = p["new_session_id"].(string)
-		return ids
-	}
-	var b []byte
-	if raw, ok := params.(json.RawMessage); ok {
-		b = raw
-	} else {
-		b, _ = json.Marshal(params)
-	}
-	var p struct {
-		SessionID string `json:"session_id"`
-		Resume    string `json:"resume_session_id"`
-		New       string `json:"new_session_id"`
-	}
-	_ = json.Unmarshal(b, &p)
-	return [3]string{p.SessionID, p.Resume, p.New}
-}
 
 // enter counts a write out on ids; the func it returns ends it (once).
 func (c *conversationInflight) enter(ids [3]string) func() {
@@ -121,5 +98,5 @@ func (s *Service) admitConversationWrite(params any, check func() error) (func()
 			return func() {}, err
 		}
 	}
-	return s.conversationsOut.enter(conversationParamIDs(params)), nil
+	return s.conversationsOut.enter(assistantwire.ConversationParamIDs(params)), nil
 }

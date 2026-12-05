@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -57,6 +58,11 @@ func (b *WebBundleSpec) UnmarshalJSON(raw []byte) error {
 	}
 	if !entryListed {
 		return errors.New("web_bundle entry must appear in files")
+	}
+	for action := range spec.ActionMetadata {
+		if !slices.Contains(spec.AllowedActions, action) {
+			return fmt.Errorf("web_bundle action metadata for undeclared action %q", action)
+		}
 	}
 	*b = WebBundleSpec(spec)
 	return nil
@@ -109,6 +115,7 @@ type WebBundleSnapshot struct {
 	data     []string
 	scan     staticScanReport
 	digest   string
+	backend  string
 }
 
 func (s *WebBundleSnapshot) Digest() string           { return s.digest }
@@ -143,6 +150,7 @@ func (s *WebBundleSnapshot) WithBackendArtifactDigest(digest string) (*WebBundle
 		return nil, errors.New("web_bundle backend binding requires a privileged page and a verified SHA-256")
 	}
 	bound := *s
+	bound.backend = digest
 	bound.digest = digestWebBundle(bound.contract, digest)
 	return &bound, nil
 }
@@ -150,12 +158,13 @@ func (s *WebBundleSnapshot) WithBackendArtifactDigest(digest string) (*WebBundle
 func digestWebBundle(contract wire.WebBundle, backend string) string {
 	// Keep the digest format independent of extension metadata and future manifest fields.
 	data, _ := json.Marshal(struct {
-		Tier    wire.WebBundleTier   `json:"tier"`
-		Entry   string               `json:"entry"`
-		Files   []wire.WebBundleFile `json:"files"`
-		Actions []string             `json:"allowed_actions,omitempty"`
-		Backend string               `json:"backend_artifact_digest,omitempty"`
-	}{contract.Tier, contract.Entry, contract.Files, contract.AllowedActions, backend})
+		Tier           wire.WebBundleTier                      `json:"tier"`
+		Entry          string                                  `json:"entry"`
+		Files          []wire.WebBundleFile                    `json:"files"`
+		Actions        []string                                `json:"allowed_actions,omitempty"`
+		Backend        string                                  `json:"backend_artifact_digest,omitempty"`
+		ActionMetadata map[string]wire.WebBundleActionMetadata `json:"action_metadata,omitempty"`
+	}{contract.Tier, contract.Entry, contract.Files, contract.AllowedActions, backend, contract.ActionMetadata})
 	return fmt.Sprintf("%x", sha256.Sum256(append([]byte("persona:web_bundle:v1\n"), data...)))
 }
 
@@ -214,12 +223,12 @@ func diffWebBundles(prior, next *WebBundleSnapshot) webBundleDiff {
 	return diff
 }
 
-func verifyWebPackage(ctx context.Context, m *Manifest, root string) (webBundleSnapshots, error) {
+func verifyWebPackage(ctx context.Context, m *Manifest, root, platform string) (webBundleSnapshots, error) {
 	shells, err := checkedWebShellDirs(m, root)
 	if err != nil {
 		return nil, err
 	}
-	sealed, err := sealWebBundles(ctx, m, root, shells)
+	sealed, err := sealWebBundles(ctx, m, root, platform, shells)
 	if err != nil {
 		return nil, err
 	}
@@ -229,7 +238,7 @@ func verifyWebPackage(ctx context.Context, m *Manifest, root string) (webBundleS
 	return sealed, nil
 }
 
-func sealWebBundles(ctx context.Context, m *Manifest, root string, shells []string) (webBundleSnapshots, error) {
+func sealWebBundles(ctx context.Context, m *Manifest, root, platform string, shells []string) (webBundleSnapshots, error) {
 	items := m.WebBundleItems()
 	if len(items) == 0 {
 		return nil, nil
@@ -256,14 +265,58 @@ func sealWebBundles(ctx context.Context, m *Manifest, root string, shells []stri
 		}
 	}
 	out := make(webBundleSnapshots, len(items))
+	var backend string
 	for _, u := range items {
 		s, err := sealWebBundle(ctx, root, u)
 		if err != nil {
 			return nil, err
 		}
+		if s.Tier() == wire.WebBundleTierPrivileged {
+			if backend == "" {
+				backend, err = webBundleBackendDigest(m.Runtime, root, platform)
+				if err != nil {
+					return nil, err
+				}
+			}
+			s, err = s.WithBackendArtifactDigest(backend)
+			if err != nil {
+				return nil, err
+			}
+		}
 		out[u.ID] = s
 	}
 	return out, nil
+}
+
+func webBundleBackendDigest(runtime *Runtime, root, platform string) (string, error) {
+	if runtime == nil {
+		return "", webPackageError("invalid_path", "runtime")
+	}
+	if runtime.IsDeno() {
+		if _, err := CheckSourceBundleIntegrity(root, runtime.Source); err != nil {
+			return "", err
+		}
+		return runtime.Source.SHA256, nil
+	}
+	name, ok := runtime.Command.For(platform)
+	if !ok || !sourcePath(name) {
+		return "", webPackageError("invalid_path", name)
+	}
+	file, err := openUnlinkedPackageFile(root, name)
+	if err != nil {
+		return "", webPackageError("invalid_path", name)
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() || !singlePackageLink(file, info) {
+		return "", webPackageError("invalid_path", name)
+	}
+	hash := sha256.New()
+	n, err := io.Copy(hash, io.LimitReader(file, PackageMost+1))
+	if err != nil || n != info.Size() || n > PackageMost {
+		return "", webPackageError("file_integrity", name)
+	}
+	return fmt.Sprintf("%x", hash.Sum(nil)), nil
 }
 
 func sealWebBundle(ctx context.Context, root string, item UIItem) (*WebBundleSnapshot, error) {
@@ -282,6 +335,11 @@ func sealWebBundle(ctx context.Context, root string, item UIItem) (*WebBundleSna
 	contract := wire.WebBundle(item.WebBundle)
 	contract.Files = slices.Clone(contract.Files)
 	contract.AllowedActions = slices.Clone(contract.AllowedActions)
+	contract.ActionMetadata = maps.Clone(contract.ActionMetadata)
+	// Treat absent and false flags alike in both the digest and the reviewed action contract.
+	maps.DeleteFunc(contract.ActionMetadata, func(_ string, metadata wire.WebBundleActionMetadata) bool {
+		return !metadata.Confirm && !metadata.Destructive
+	})
 	slices.Sort(contract.AllowedActions)
 	s := &WebBundleSnapshot{contract: contract, data: make([]string, len(contract.Files))}
 	pos := make(map[string]int, len(contract.Files))

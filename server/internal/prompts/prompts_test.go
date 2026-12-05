@@ -40,15 +40,6 @@ func (s *templateSet) parseAll() error {
 	})
 }
 
-// ToolNames lists every MCP tool defined here.
-func ToolNames() []string {
-	out := make([]string, 0, len(mcpTools()))
-	for n := range mcpTools() {
-		out = append(out, n)
-	}
-	return out
-}
-
 // Each prompt's output is pinned by the golden tests of the package that uses it (hub, kb, node: *_golden_test.go);
 // these check the package's own rules.
 

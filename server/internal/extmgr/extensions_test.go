@@ -108,6 +108,10 @@ func TestMain(m *testing.M) {
 		serveRoutineForTest()
 		return
 	}
+	if os.Getenv("PERSONA_TEST_PLUGIN") == "schedules" { // schedules_test.go: the arm/pause reconcile fixture
+		serveSchedulesForTest()
+		return
+	}
 	if os.Getenv("PERSONA_TEST_PLUGIN") == "modelchannel" {
 		serveModelChannelExtensionForTest()
 		return
@@ -178,6 +182,10 @@ func TestMain(m *testing.M) {
 	}
 	if os.Getenv("PERSONA_TEST_PLUGIN") == "live" {
 		serveLiveExtensionForTest()
+		return
+	}
+	if os.Getenv("PERSONA_TEST_PLUGIN") == "mcptools" { // assistant_tools_test.go: the mcp_tools read-tool fixture
+		serveMCPToolsExtensionForTest()
 		return
 	}
 	// The official market (#2351) is added only by the tests about it: the others' markets are their own.
