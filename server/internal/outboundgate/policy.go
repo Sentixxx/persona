@@ -47,6 +47,8 @@ const (
 	reasonPolicy     = iota + 1 // the session or one of its ancestors has allow_outbound off
 	reasonUnverified            // in a tree, but the policy chain could not be read: the gate fails closed
 	reasonSecret                // the payload carries a secret
+	reasonExpired               // the authority or a delegation hop has expired
+	reasonFenced                // the authority was revoked or a delegation epoch changed
 )
 
 // Denial is a refusal of the gate. Its Error text is English and names no secret value; Text gives it in a language.
@@ -58,6 +60,9 @@ type Denial struct {
 	secret SecretKind
 	// action names what was refused, for the message.
 	action string
+	// code and detail preserve the graph's machine-readable code and refusal reason.
+	code   string
+	detail string
 }
 
 func (d *Denial) Error() string { return d.Text(i18n.En) }
@@ -73,6 +78,18 @@ func (d *Denial) ByPolicy() bool { return d.reason == reasonPolicy }
 
 // Unverified reports whether the session-tree policy could not be read.
 func (d *Denial) Unverified() bool { return d.reason == reasonUnverified }
+
+// Expired reports whether the authority or one of its grants has expired.
+func (d *Denial) Expired() bool { return d.reason == reasonExpired }
+
+// Fenced reports whether the authority was revoked or superseded by a newer epoch.
+func (d *Denial) Fenced() bool { return d.reason == reasonFenced }
+
+// Code is the graph's refusal code, or the gate's code for an authority failure.
+func (d *Denial) Code() string { return d.code }
+
+// Reason is the graph's refusal reason, or the gate's explanation of an authority failure.
+func (d *Denial) Reason() string { return d.detail }
 
 // Secret is the kind of secret that refused the write, and whether a secret did.
 func (d *Denial) Secret() (SecretKind, bool) { return d.secret, d.reason == reasonSecret }

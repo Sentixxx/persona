@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"slices"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/domainkit/defect"
+	"github.com/nwverse/persona/server/internal/domainkit/instant"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/nodegraph"
 	"github.com/nwverse/persona/server/internal/nodegraphwire"
@@ -148,10 +150,33 @@ func (c *Component) CloseProcess(ctx context.Context, machine, handle, fence str
 	return nil
 }
 
+const (
+	hibernateSignalOwner    nodegraphwire.LeaseOwner = "treehibernate"
+	hibernateSignalLeaseTTL                          = 60 * time.Second
+	hibernateSignalBatch                             = 8
+)
+
+type hibernateSignalPayload struct {
+	MachineID string                           `json:"machine_id"`
+	SessionID string                           `json:"session_id"`
+	Reason    proto.SessionTreeHibernateReason `json:"reason,omitempty"`
+	IdleFor   time.Duration                    `json:"idle_for,omitempty"`
+}
+
 // RunPass runs one per-machine hibernation pass in strict priority order.
 func (c *Component) RunPass(ctx context.Context, now time.Time) []proto.SessionTreeHibernateDecision {
 	if !c.host.HasRuntime() {
 		return nil
+	}
+	g := c.host.Graph()
+	if g == nil {
+		return nil
+	}
+	if k, ok := nodegraph.AsKernel(g); ok {
+		if now.IsZero() {
+			now = nowOf(k)
+		}
+		return c.runPassKernel(ctx, k, now)
 	}
 	var reclaimed []proto.SessionTreeHibernateDecision
 	_ = c.host.WithLifecycle(func() error {
@@ -160,7 +185,7 @@ func (c *Component) RunPass(ctx context.Context, now time.Time) []proto.SessionT
 			return nil
 		}
 		if now.IsZero() {
-			now = time.Now().UTC()
+			now = nowOf(g)
 		}
 		all, err := listGraphTreeNodes(ctx, g)
 		if err != nil || len(all) == 0 {
@@ -282,6 +307,394 @@ func (c *Component) RunPass(ctx context.Context, now time.Time) []proto.SessionT
 	return reclaimed
 }
 
+// ScheduleHibernateDue atomically enqueues a SignalHibernateDue bound to node's current ConnLease epoch.
+// When the graph does not implement nodegraph.Kernel, it returns nodegraph.ErrUnsupported.
+func (c *Component) ScheduleHibernateDue(ctx context.Context, node proto.SessionTreeNode, deliverAt time.Time, reason proto.SessionTreeHibernateReason, idleFor time.Duration) error {
+	g := c.host.Graph()
+	k, ok := nodegraph.AsKernel(g)
+	if !ok {
+		return nodegraph.ErrUnsupported
+	}
+	nodeID := nodegraphwire.SessionNodeID(node.MachineID, node.SessionID)
+	lease, err := findLeaseEdge(ctx, k, nodeID)
+	if err != nil {
+		return err
+	}
+	req := nodegraphwire.CommitRequest{
+		CheckNodes: []nodegraphwire.NodeCheck{{ID: nodeID, MustExist: true}},
+	}
+	var leaseID nodegraphwire.ConnectionID
+	var leaseEpoch int64
+	if lease != nil {
+		leaseID = lease.ID
+		leaseEpoch = lease.Epoch
+		req.CheckEdges = []nodegraphwire.EdgeCheck{{
+			ID:            lease.ID,
+			MustExist:     true,
+			ExpectedEpoch: epochPtr(lease.Epoch),
+		}}
+	} else {
+		leaseID = defaultLeaseEdgeID(nodeID, sessiontree.RuntimeMachine(node))
+		leaseEpoch = 1
+		req.PutEdges = []nodegraphwire.Connection{{
+			ID:     leaseID,
+			Src:    nodeID,
+			Dst:    nodegraphwire.MachineNodeID(sessiontree.RuntimeMachine(node)),
+			Kind:   nodegraphwire.ConnLease,
+			Source: nodegraphwire.SourceRuntime,
+			Epoch:  leaseEpoch,
+		}}
+	}
+	payload, _ := json.Marshal(hibernateSignalPayload{
+		MachineID: node.MachineID,
+		SessionID: node.SessionID,
+		Reason:    reason,
+		IdleFor:   idleFor,
+	})
+	if deliverAt.IsZero() {
+		deliverAt = nowOf(k)
+	}
+	req.Signals = []nodegraphwire.Signal{{
+		Kind:           nodegraphwire.SignalHibernateDue,
+		Src:            nodeID,
+		Dst:            nodeID,
+		DeliverAt:      deliverAt.UTC(),
+		IdempotencyKey: nodegraphwire.IdempotencyKey(sessiontree.OperationID("hibernate_due", node.MachineID, node.SessionID, fmt.Sprintf("ep%d", leaseEpoch), deliverAt.UTC().Format(time.RFC3339Nano))),
+		Epoch:          nodegraphwire.Epoch(leaseEpoch),
+		LeaseEdge:      leaseID,
+		State:          nodegraphwire.SignalPending,
+		Payload:        payload,
+		MaxAttempts:    3,
+	}}
+	_, err = k.Commit(ctx, req)
+	return err
+}
+
+func (c *Component) runPassKernel(ctx context.Context, k nodegraph.Kernel, now time.Time) []proto.SessionTreeHibernateDecision {
+	var reclaimed []proto.SessionTreeHibernateDecision
+	handled := make(map[nodegraphwire.NodeID]bool)
+
+	// Step 1: Drain due SignalHibernateDue deliveries one at a time so leases never expire across serial RPCs.
+	for range hibernateSignalBatch {
+		deliveries, err := k.ClaimDue(ctx, []nodegraphwire.SignalKind{nodegraphwire.SignalHibernateDue}, hibernateSignalOwner, 1, hibernateSignalLeaseTTL)
+		if err != nil || len(deliveries) == 0 {
+			break
+		}
+		del := deliveries[0]
+		handled[del.Signal.Dst] = true
+		if dec, ok := c.executeHibernateSignalKernel(ctx, k, del, now); ok {
+			reclaimed = append(reclaimed, dec)
+		}
+	}
+
+	// Step 2: Evaluate live candidates without holding WithLifecycle across RPCs.
+	gnodes, err := k.ListNodes(ctx, nodegraphwire.NodeFilter{})
+	if err != nil || len(gnodes) == 0 {
+		return reclaimed
+	}
+	cfg := c.host.RuntimeConfig(ctx)
+	liveByKey := make(map[sessiontree.NodeKey]proto.Session)
+	for _, ls := range c.treeFleetSessions(true) {
+		liveByKey[sessiontree.NodeKey{MachineID: ls.MachineID, SessionID: ls.SessionID}] = ls
+	}
+	launches, err := c.host.PendingLaunchOps(ctx)
+	if err != nil {
+		return reclaimed
+	}
+	pending := make(map[sessiontree.NodeKey]bool, len(launches))
+	for _, op := range launches {
+		pending[sessiontree.NodeKey{MachineID: op.MachineID.String(), SessionID: op.SessionID.String()}] = true
+	}
+	capable := make(map[string]bool)
+	for _, m := range c.host.Devices(ctx) {
+		capable[m.ID] = m.Reachable && m.SessionTreeLifecycle
+	}
+	byMachine := make(map[string][]proto.SessionTreeHibernateCandidate)
+	nodeByKey := make(map[sessiontree.NodeKey]proto.SessionTreeNode, len(gnodes))
+	gnByKey := make(map[sessiontree.NodeKey]nodegraphwire.Node, len(gnodes))
+	for _, gn := range gnodes {
+		n, ok := nodegraph.SessionTreeNodeFromGraphNode(gn)
+		if !ok {
+			continue
+		}
+		key := sessiontree.KeyOf(n)
+		nodeByKey[key] = n
+		gnByKey[key] = gn
+		if handled[gn.ID] || n.Depth <= 0 || n.Hibernated || n.Hibernating || n.HandoverPending || pending[key] {
+			continue
+		}
+		handle := cmp.Or(n.ResumeHandle, n.SessionID)
+		machine := sessiontree.RuntimeMachine(n)
+		if !capable[machine] {
+			continue
+		}
+		ls, ok := liveByKey[sessiontree.NodeKey{MachineID: machine, SessionID: handle}]
+		if !ok || ls.Status == proto.StatusOffline || sessiontree.StoppedAgent(ls) {
+			if n.ResumeHandle != "" && (ok || n.State.Terminal()) {
+				if m, reachable := c.host.DeviceInfo(ctx, machine); reachable && m.Reachable {
+					lease, _ := findLeaseEdge(ctx, k, gn.ID)
+					_, _ = c.hibernateNodeKernel(ctx, k, gn, n, lease, now, nil)
+				}
+			}
+			continue
+		}
+		c.mu.Lock()
+		started := c.sessionStarted[sessiontree.NodeKey{MachineID: machine, SessionID: handle}]
+		c.mu.Unlock()
+		if started.IsZero() {
+			started = n.CreatedAt
+		}
+		lastAct := ls.UpdatedAt
+		if ls.ActivityAt != nil && ls.ActivityAt.After(lastAct) {
+			lastAct = *ls.ActivityAt
+		}
+		if lastAct.IsZero() {
+			lastAct = ls.StateSince
+		}
+		hasOutput := strings.TrimSpace(ls.LastText) != "" || ls.Rev > 0 || ls.ContextTokens > 0
+		byMachine[machine] = append(byMachine[machine], proto.SessionTreeHibernateCandidate{
+			Node:           n,
+			Live:           true,
+			Busy:           c.nodeBusy(ls, !hasOutput) || ls.SourceKind == proto.SourceRuntime && ls.PaneID == "" && !ls.Assistant,
+			HasOutput:      hasOutput,
+			StartedAt:      started,
+			LastActivityAt: lastAct,
+		})
+	}
+	machines := make([]string, 0, len(byMachine))
+	for m := range byMachine {
+		machines = append(machines, m)
+	}
+	slices.Sort(machines)
+
+	for _, machine := range machines {
+		decisions := sessiontree.SelectHibernateCandidates(byMachine[machine], cfg, now)
+		for _, dec := range decisions {
+			key := sessiontree.NodeKey{MachineID: dec.Machine, SessionID: dec.Session}
+			node, ok := nodeByKey[key]
+			if !ok {
+				continue
+			}
+			gn := gnByKey[key]
+			handle := cmp.Or(node.ResumeHandle, node.SessionID)
+			if c.resampleActive(ctx, sessiontree.RuntimeMachine(node), handle, dec.Reason == proto.HibernateReasonStartupNoOutput) {
+				continue
+			}
+			lease, _ := findLeaseEdge(ctx, k, gn.ID)
+			updated, err := c.hibernateNodeKernel(ctx, k, gn, node, lease, now, nil)
+			if err != nil {
+				continue
+			}
+			c.host.DeliverEvent(ctx, updated, proto.SessionTreeEvent{
+				Kind: proto.SessionTreeEventHibernated, RootRef: updated.RootEntityRef(), ParentRef: updated.ParentEntityRef(), NodeRef: updated.EntityRef(),
+				Text: fmt.Sprintf("Hibernated (%s) after %s; worktree and transcript preserved.", dec.Reason, dec.IdleFor.Round(time.Minute)), CreatedAt: now.UTC(),
+			})
+			reclaimed = append(reclaimed, dec)
+			c.host.BroadcastChanged(ctx)
+		}
+	}
+	return reclaimed
+}
+
+func (c *Component) executeHibernateSignalKernel(ctx context.Context, k nodegraph.Kernel, del nodegraphwire.Delivery, now time.Time) (proto.SessionTreeHibernateDecision, bool) {
+	var payload hibernateSignalPayload
+	if len(del.Signal.Payload) > 0 {
+		_ = json.Unmarshal(del.Signal.Payload, &payload)
+	}
+	gn, err := k.GetNode(ctx, del.Signal.Dst)
+	if err != nil {
+		_ = k.RetryAfter(ctx, del.Claim, 5*time.Second, err.Error())
+		return proto.SessionTreeHibernateDecision{}, false
+	}
+	if gn == nil {
+		_ = k.Discard(ctx, del.Claim, nodegraphwire.SignalCancelled, "node not found")
+		return proto.SessionTreeHibernateDecision{}, false
+	}
+	cur, valid := nodegraph.SessionTreeNodeFromGraphNode(*gn)
+	inFlightRetry := valid && (del.Signal.Attempts > 0 || del.Signal.Generation > 1) && cur.Depth > 0 && cur.Hibernated && cur.Hibernating && !cur.HandoverPending && !cur.State.Terminal()
+	if !valid || cur.Depth <= 0 || cur.HandoverPending || cur.State.Terminal() || (!inFlightRetry && (cur.Hibernated || cur.Hibernating)) {
+		_ = k.Discard(ctx, del.Claim, nodegraphwire.SignalCancelled, "node no longer eligible for hibernation")
+		return proto.SessionTreeHibernateDecision{}, false
+	}
+	lease, lerr := findLeaseEdge(ctx, k, gn.ID)
+	if lerr != nil {
+		_ = k.RetryAfter(ctx, del.Claim, 5*time.Second, lerr.Error())
+		return proto.SessionTreeHibernateDecision{}, false
+	}
+	if del.Signal.LeaseEdge != "" || del.Signal.Epoch > 0 {
+		if lease == nil || (del.Signal.LeaseEdge != "" && lease.ID != del.Signal.LeaseEdge) || int64(del.Signal.Epoch) != lease.Epoch {
+			_ = k.Discard(ctx, del.Claim, nodegraphwire.SignalFenced, "lease epoch fenced")
+			return proto.SessionTreeHibernateDecision{}, false
+		}
+	}
+	runtimeMachine := sessiontree.RuntimeMachine(cur)
+	if !c.host.LifecycleCapable(ctx, runtimeMachine) {
+		_ = k.RetryAfter(ctx, del.Claim, 30*time.Second, "machine not lifecycle capable")
+		return proto.SessionTreeHibernateDecision{}, false
+	}
+	handle := cmp.Or(cur.ResumeHandle, cur.SessionID)
+	reason := payload.Reason
+	if reason == "" {
+		reason = proto.HibernateReasonIdleTimeout
+	}
+	if !inFlightRetry && c.resampleActive(ctx, runtimeMachine, handle, reason == proto.HibernateReasonStartupNoOutput) {
+		_ = k.Discard(ctx, del.Claim, nodegraphwire.SignalCancelled, "session active")
+		return proto.SessionTreeHibernateDecision{}, false
+	}
+	var (
+		updated proto.SessionTreeNode
+		herr    error
+	)
+	if inFlightRetry {
+		updated, herr = c.completeClaimedHibernateKernel(ctx, k, gn.ID, gn.Revision, cur, lease, &del.Claim)
+	} else {
+		updated, herr = c.hibernateNodeKernel(ctx, k, *gn, cur, lease, now, &del.Claim)
+	}
+	if herr != nil {
+		return proto.SessionTreeHibernateDecision{}, false
+	}
+	dec := proto.SessionTreeHibernateDecision{
+		Machine: cur.MachineID,
+		Session: cur.SessionID,
+		Reason:  reason,
+		IdleFor: payload.IdleFor,
+	}
+	c.host.DeliverEvent(ctx, updated, proto.SessionTreeEvent{
+		Kind: proto.SessionTreeEventHibernated, RootRef: updated.RootEntityRef(), ParentRef: updated.ParentEntityRef(), NodeRef: updated.EntityRef(),
+		Text: fmt.Sprintf("Hibernated (%s) after %s; worktree and transcript preserved.", dec.Reason, dec.IdleFor.Round(time.Minute)), CreatedAt: now.UTC(),
+	})
+	c.host.BroadcastChanged(ctx)
+	return dec, true
+}
+
+// hibernateNodeKernel executes two-phase Claim Commit -> lock-free CloseProcess RPC -> Settle Commit
+// with optimistic node revision and ConnLease Epoch fencing.
+func (c *Component) hibernateNodeKernel(
+	ctx context.Context,
+	k nodegraph.Kernel,
+	gn nodegraphwire.Node,
+	node proto.SessionTreeNode,
+	lease *nodegraphwire.Connection,
+	now time.Time,
+	claim *nodegraphwire.Claim,
+) (proto.SessionTreeNode, error) {
+	handle := cmp.Or(node.ResumeHandle, node.SessionID)
+	claimNode := node
+	claimNode.Hibernated = true
+	claimNode.Hibernating = true
+	claimNode.HibernatedAt = now
+	claimNode.ResumeHandle = handle
+	claimNode.UpdatedAt = now
+
+	// Phase 1: Claim Commit (no RPC inside Commit or WithLifecycle).
+	claimReq := nodegraphwire.CommitRequest{
+		CheckNodes: []nodegraphwire.NodeCheck{{
+			ID:               gn.ID,
+			MustExist:        true,
+			ExpectedRevision: revPtr(gn.Revision),
+		}},
+		PutNodes: []nodegraphwire.Node{nodegraph.GraphNodeFromSessionTreeNode(claimNode, false)},
+	}
+	if lease != nil {
+		claimReq.CheckEdges = []nodegraphwire.EdgeCheck{{
+			ID:            lease.ID,
+			MustExist:     true,
+			ExpectedEpoch: epochPtr(lease.Epoch),
+		}}
+	}
+	claimReceipt, err := k.Commit(ctx, claimReq)
+	if err != nil {
+		if claim != nil {
+			if errors.Is(err, nodegraph.ErrFenced) {
+				_ = k.Discard(ctx, *claim, nodegraphwire.SignalFenced, err.Error())
+			} else {
+				_ = k.RetryAfter(ctx, *claim, 5*time.Second, err.Error())
+			}
+		}
+		return proto.SessionTreeNode{}, err
+	}
+	claimedRev := committedNodeRev(claimReceipt, gn.ID, gn.Revision+1)
+	return c.completeClaimedHibernateKernel(ctx, k, gn.ID, claimedRev, claimNode, lease, claim)
+}
+
+func (c *Component) completeClaimedHibernateKernel(
+	ctx context.Context,
+	k nodegraph.Kernel,
+	nodeID nodegraphwire.NodeID,
+	claimedRev int64,
+	claimNode proto.SessionTreeNode,
+	lease *nodegraphwire.Connection,
+	claim *nodegraphwire.Claim,
+) (proto.SessionTreeNode, error) {
+	handle := cmp.Or(claimNode.ResumeHandle, claimNode.SessionID)
+	// Phase 2: CloseProcess RPC completely outside locks and transactions.
+	if err := c.CloseProcess(ctx, sessiontree.RuntimeMachine(claimNode), handle, "", claimNode.Kind == proto.SessionTreeKindProject); err != nil {
+		if c.host.RefusedWith(err, "not_retirable") || c.host.IsNoTerminalStopError(err) {
+			keep, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			reverted := claimNode
+			reverted.Hibernated = false
+			reverted.Hibernating = false
+			reverted.HibernatedAt = time.Time{}
+			reverted.UpdatedAt = nowOf(k)
+			revReq := nodegraphwire.CommitRequest{
+				CheckNodes: []nodegraphwire.NodeCheck{{
+					ID:               nodeID,
+					MustExist:        true,
+					ExpectedRevision: revPtr(claimedRev),
+				}},
+				PutNodes: []nodegraphwire.Node{nodegraph.GraphNodeFromSessionTreeNode(reverted, false)},
+			}
+			if lease != nil {
+				revReq.CheckEdges = []nodegraphwire.EdgeCheck{{
+					ID:            lease.ID,
+					MustExist:     true,
+					ExpectedEpoch: epochPtr(lease.Epoch),
+				}}
+			}
+			if claim != nil {
+				cp := *claim
+				revReq.Ack = &cp
+			}
+			_, _ = k.Commit(keep, revReq)
+		} else if claim != nil {
+			_ = k.RetryAfter(ctx, *claim, 15*time.Second, err.Error())
+		}
+		return proto.SessionTreeNode{}, err
+	}
+
+	// Phase 3: Settle Commit atomically with optimistic node revision + lease epoch check + Ack.
+	done := claimNode
+	done.Hibernating = false
+	done.UpdatedAt = nowOf(k)
+	settleReq := nodegraphwire.CommitRequest{
+		CheckNodes: []nodegraphwire.NodeCheck{{
+			ID:               nodeID,
+			MustExist:        true,
+			ExpectedRevision: revPtr(claimedRev),
+		}},
+		PutNodes: []nodegraphwire.Node{nodegraph.GraphNodeFromSessionTreeNode(done, false)},
+	}
+	if lease != nil {
+		settleReq.CheckEdges = []nodegraphwire.EdgeCheck{{
+			ID:            lease.ID,
+			MustExist:     true,
+			ExpectedEpoch: epochPtr(lease.Epoch),
+		}}
+	}
+	if claim != nil {
+		cp := *claim
+		settleReq.Ack = &cp
+	}
+	if _, err := k.Commit(ctx, settleReq); err != nil {
+		if claim != nil && errors.Is(err, nodegraph.ErrFenced) {
+			_ = k.Discard(ctx, *claim, nodegraphwire.SignalFenced, err.Error())
+		}
+		return proto.SessionTreeNode{}, err
+	}
+	return done, nil
+}
+
 func (c *Component) finishHibernate(ctx context.Context, g nodegraph.Port, n proto.SessionTreeNode) (proto.SessionTreeNode, error) {
 	handle := cmp.Or(n.ResumeHandle, n.SessionID)
 	if err := c.CloseProcess(ctx, sessiontree.RuntimeMachine(n), handle, "", n.Kind == proto.SessionTreeKindProject); err != nil {
@@ -292,14 +705,14 @@ func (c *Component) finishHibernate(ctx context.Context, g nodegraph.Port, n pro
 			reverted.Hibernated = false
 			reverted.Hibernating = false
 			reverted.HibernatedAt = time.Time{}
-			reverted.UpdatedAt = time.Now().UTC()
+			reverted.UpdatedAt = nowOf(g)
 			_, _ = g.UpsertNode(keep, nodegraph.GraphNodeFromSessionTreeNode(reverted, false))
 		}
 		return proto.SessionTreeNode{}, err
 	}
 	done := n
 	done.Hibernating = false
-	done.UpdatedAt = time.Now().UTC()
+	done.UpdatedAt = nowOf(g)
 	saved, err := g.UpsertNode(ctx, nodegraph.GraphNodeFromSessionTreeNode(done, false))
 	if err != nil {
 		return proto.SessionTreeNode{}, err
@@ -312,6 +725,9 @@ func (c *Component) finishHibernate(ctx context.Context, g nodegraph.Port, n pro
 
 // ReconcileHibernations reconciles in-flight hibernations and handovers across all machines.
 func (c *Component) ReconcileHibernations(ctx context.Context) int {
+	if _, ok := nodegraph.AsKernel(c.host.Graph()); ok {
+		return c.ReconcileHibernationsOnMachine(ctx, "")
+	}
 	reconciled := 0
 	_ = c.host.WithLifecycle(func() error {
 		reconciled = c.ReconcileHibernationsOnMachine(ctx, "")
@@ -446,6 +862,43 @@ func (c *Component) settleProcess(ctx context.Context, n proto.SessionTreeNode, 
 	if !abandonHandover && !n.Hibernating && n.Hibernated == hibernated {
 		return false
 	}
+	if k, ok := nodegraph.AsKernel(g); ok {
+		nodeID := nodegraphwire.SessionNodeID(n.MachineID, n.SessionID)
+		gn, gerr := k.GetNode(ctx, nodeID)
+		if gerr != nil || gn == nil {
+			return false
+		}
+		cur, valid := nodegraph.SessionTreeNodeFromGraphNode(*gn)
+		if !valid {
+			return false
+		}
+		// Refuse to overwrite concurrent updates made while ReconcileProcess probed the node.
+		if !n.UpdatedAt.IsZero() && sessiontree.CheckRuntimeVersion(cur, n.UpdatedAt) != nil {
+			return false
+		}
+		if !abandonHandover && !cur.Hibernating && cur.Hibernated == hibernated {
+			return false
+		}
+		next := cur
+		next.Hibernated = hibernated
+		next.Hibernating = false
+		if !hibernated {
+			next.HibernatedAt = time.Time{}
+		}
+		if abandonHandover {
+			next.HandoverPending = false
+		}
+		next.UpdatedAt = nowOf(k)
+		_, err := k.Commit(ctx, nodegraphwire.CommitRequest{
+			CheckNodes: []nodegraphwire.NodeCheck{{
+				ID:               nodeID,
+				MustExist:        true,
+				ExpectedRevision: revPtr(gn.Revision),
+			}},
+			PutNodes: []nodegraphwire.Node{nodegraph.GraphNodeFromSessionTreeNode(next, false)},
+		})
+		return err == nil
+	}
 	next := n
 	next.Hibernated = hibernated
 	next.Hibernating = false
@@ -455,7 +908,7 @@ func (c *Component) settleProcess(ctx context.Context, n proto.SessionTreeNode, 
 	if abandonHandover {
 		next.HandoverPending = false
 	}
-	next.UpdatedAt = time.Now().UTC()
+	next.UpdatedAt = nowOf(g)
 	_, err := g.UpsertNode(ctx, nodegraph.GraphNodeFromSessionTreeNode(next, false))
 	return err == nil
 }
@@ -475,6 +928,11 @@ func (c *Component) Resume(ctx context.Context, req proto.SessionTreeResumeReque
 
 // ResumeNode relaunches the hibernated node identified by key.
 func (c *Component) ResumeNode(ctx context.Context, key sessiontree.NodeKey) (proto.SessionTreeNode, error) {
+	if g := c.host.Graph(); g != nil {
+		if k, ok := nodegraph.AsKernel(g); ok {
+			return c.resumeNodeKernel(ctx, k, key)
+		}
+	}
 	var out proto.SessionTreeNode
 	err := c.host.WithLifecycle(func() error {
 		g := c.host.Graph()
@@ -575,6 +1033,174 @@ func (c *Component) ResumeNode(ctx context.Context, key sessiontree.NodeKey) (pr
 	return out, err
 }
 
+// resumeNodeKernel resumes a hibernated node outside WithLifecycle and bumps its ConnLease epoch
+// atomically so any stale SignalHibernateDue from an older epoch is fenced.
+func (c *Component) resumeNodeKernel(ctx context.Context, k nodegraph.Kernel, key sessiontree.NodeKey) (proto.SessionTreeNode, error) {
+	mid, sid := key.MachineID, key.SessionID
+	nodeID := nodegraphwire.SessionNodeID(mid, sid)
+	gn, err := k.GetNode(ctx, nodeID)
+	if err != nil || gn == nil {
+		return proto.SessionTreeNode{}, cmp.Or(err, sessiontree.ErrNodeNotFound)
+	}
+	nodeVal, ok := nodegraph.SessionTreeNodeFromGraphNode(*gn)
+	if !ok {
+		return proto.SessionTreeNode{}, sessiontree.ErrNodeNotFound
+	}
+	node := &nodeVal
+	if node.Observed {
+		return proto.SessionTreeNode{}, sessiontree.ErrInvalidState
+	}
+	if node.Kind == proto.SessionTreeKindProject {
+		return proto.SessionTreeNode{}, fmt.Errorf("%w: %w", sessiontree.ErrInvalidState, i18n.Err("project.use_project_route"))
+	}
+	runtimeMachine := sessiontree.RuntimeMachine(*node)
+	if node.Hibernating && !node.HandoverPending && !c.host.LifecycleCapable(ctx, runtimeMachine) &&
+		c.ReconcileHibernationsOnMachine(ctx, runtimeMachine) > 0 {
+		gn, err = k.GetNode(ctx, nodeID)
+		if err != nil || gn == nil {
+			return proto.SessionTreeNode{}, cmp.Or(err, sessiontree.ErrNodeNotFound)
+		}
+		if decoded, valid := nodegraph.SessionTreeNodeFromGraphNode(*gn); valid {
+			nodeVal = decoded
+			node = &nodeVal
+		} else {
+			return proto.SessionTreeNode{}, sessiontree.ErrNodeNotFound
+		}
+	}
+	if node.Hibernating || node.HandoverPending || node.State.Terminal() {
+		return proto.SessionTreeNode{}, sessiontree.ErrInvalidState
+	}
+	if !node.Hibernated {
+		return *node, nil
+	}
+	m, reachable := c.host.DeviceInfo(ctx, runtimeMachine)
+	if !reachable || !m.Reachable {
+		return proto.SessionTreeNode{}, fmt.Errorf("machine %s is offline; cannot resume %s", node.MachineID, node.EntityRef())
+	}
+
+	resumeHandle := cmp.Or(strings.TrimSpace(node.ResumeHandle), node.SessionID)
+	cwd := cmp.Or(strings.TrimSpace(node.Workspace.Path), strings.TrimSpace(node.Workspace.BaseCWD))
+	if node.Depth > 0 && node.Policy.AllowWrite {
+		cwd, err = c.host.VerifiedWorktree(ctx, *node)
+		if err != nil {
+			return proto.SessionTreeNode{}, err
+		}
+	}
+	params := map[string]any{
+		"cwd":                   cwd,
+		"resume_session_id":     resumeHandle,
+		"tree_session_id":       node.SessionID,
+		"tree_handover_release": sessiontree.HandoverFence(*node),
+		"tab_name":              cmp.Or(node.Title, node.SessionID),
+	}
+	if err := c.host.ApplyModel(ctx, "agent.new", params); err != nil {
+		c.host.Logf("session_tree resume %s: applyModel fallback: %v", node.EntityRef(), err)
+	}
+	sessiontree.ApplyPermission(params, node.Policy.AllowWrite || node.Depth == 0)
+	if node.Depth > 0 && node.Policy.AllowWrite {
+		params["tree_writer"] = true
+		params["prompt_language"] = c.host.Lang(ctx)
+		params["worktree_engine"] = node.Workspace.EngineKind
+		delete(params, "launcher")
+		launcher, err := c.host.ResumeLauncher(ctx, runtimeMachine, resumeHandle)
+		if err != nil {
+			return proto.SessionTreeNode{}, err
+		}
+		if launcher != "" {
+			params["launcher"] = launcher
+		}
+		delete(params, "model")
+		delete(params, "effort")
+	}
+	op := assistantwire.SessionTreeLaunchOperation{
+		OperationID: assistantwire.SessionTreeOperationID(sessiontree.OperationID("resume", mid, sid, node.UpdatedAt.Format(time.RFC3339Nano))),
+		MachineID:   wireids.MachineID(mid), SessionID: wireids.SessionID(sid),
+		Target: wireids.SessionID(resumeHandle), Resume: true, Phase: assistantwire.SessionTreeLaunchDispatched,
+	}
+	params["op_id"] = sessiontree.NodeOperation(string(op.OperationID), node.Depth > 0 && node.Policy.AllowWrite)
+	op.StartParams, err = json.Marshal(params)
+	if err != nil {
+		return proto.SessionTreeNode{}, err
+	}
+	if !m.SessionTreeLifecycle {
+		return c.resumeOnOlderNodeKernel(ctx, k, *gn, *node, params)
+	}
+	res := assistantwire.SessionTreeLaunchReservation{
+		OperationID: op.OperationID, Target: op.Target, StartParams: op.StartParams, Resume: true,
+	}
+	if _, err := c.host.ClaimResume(ctx, *node, c.host.RuntimeConfig(ctx).MaxLiveChildrenPerMachine, res); err != nil {
+		return proto.SessionTreeNode{}, err
+	}
+	// Fence any stale epoch hibernation signals before exposing the resumed process.
+	if berr := bumpLeaseEpochKernel(ctx, k, nodeID, runtimeMachine); berr != nil {
+		return proto.SessionTreeNode{}, berr
+	}
+	out, err := c.host.SendStart(ctx, m.ID, op)
+	if err != nil {
+		return proto.SessionTreeNode{}, err
+	}
+	c.host.BroadcastChanged(ctx)
+	return out, nil
+}
+
+func (c *Component) resumeOnOlderNodeKernel(ctx context.Context, k nodegraph.Kernel, gn nodegraphwire.Node, n proto.SessionTreeNode, params map[string]any) (proto.SessionTreeNode, error) {
+	all, err := listGraphTreeNodes(ctx, k)
+	if err != nil {
+		return proto.SessionTreeNode{}, err
+	}
+	nodes := sessiontree.FilterNodesByRoot(all, n.RootMachineID, n.RootSessionID)
+	if err := sessiontree.CheckResumeBudget(nodes, n); err != nil {
+		return proto.SessionTreeNode{}, err
+	}
+	runtimeMachine := sessiontree.RuntimeMachine(n)
+	count := sessiontree.MachineLiveCount(all, runtimeMachine)
+	if err := sessiontree.CheckMachineLiveCap(runtimeMachine, count, c.host.RuntimeConfig(ctx)); err != nil {
+		return proto.SessionTreeNode{}, err
+	}
+	nodeID := nodegraphwire.SessionNodeID(n.MachineID, n.SessionID)
+	// Fence any stale epoch hibernation signals before starting the resumed process.
+	if err := bumpLeaseEpochKernel(ctx, k, nodeID, runtimeMachine); err != nil {
+		return proto.SessionTreeNode{}, err
+	}
+	method := assistantwire.DeviceSessionStart
+	if n.Depth > 0 && n.Policy.AllowWrite {
+		method = assistantwire.DeviceSessionTreeWriterStart
+	}
+	var receipt struct {
+		Session proto.Session `json:"session"`
+	}
+	// Send RPC outside locks and transactions.
+	if err := c.host.Call(ctx, runtimeMachine, method, params, &receipt); err != nil {
+		return proto.SessionTreeNode{}, err
+	}
+	handle := receipt.Session.SessionID
+	if handle == "" {
+		return proto.SessionTreeNode{}, sessiontree.ErrInvalidState
+	}
+	next := n
+	next.Hibernated = false
+	next.Hibernating = false
+	next.HibernatedAt = time.Time{}
+	next.ResumeHandle = handle
+	next.State = proto.SessionTreeStateActive
+	next.UpdatedAt = nowOf(k)
+
+	req := nodegraphwire.CommitRequest{
+		CheckNodes: []nodegraphwire.NodeCheck{{
+			ID:               nodeID,
+			MustExist:        true,
+			ExpectedRevision: revPtr(gn.Revision),
+		}},
+		PutNodes: []nodegraphwire.Node{nodegraph.GraphNodeFromSessionTreeNode(next, false)},
+	}
+	if _, err := k.Commit(ctx, req); err != nil {
+		return proto.SessionTreeNode{}, err
+	}
+	c.host.SyncFoldLink(next)
+	c.host.BroadcastChanged(ctx)
+	return next, nil
+}
+
 func (c *Component) resumeOnOlderNode(ctx context.Context, g nodegraph.Port, n proto.SessionTreeNode, params map[string]any) (proto.SessionTreeNode, error) {
 	all, err := listGraphTreeNodes(ctx, g)
 	if err != nil {
@@ -609,7 +1235,7 @@ func (c *Component) resumeOnOlderNode(ctx context.Context, g nodegraph.Port, n p
 	next.HibernatedAt = time.Time{}
 	next.ResumeHandle = handle
 	next.State = proto.SessionTreeStateActive
-	next.UpdatedAt = time.Now().UTC()
+	next.UpdatedAt = nowOf(g)
 	saved, err := g.UpsertNode(ctx, nodegraph.GraphNodeFromSessionTreeNode(next, false))
 	if err != nil {
 		return proto.SessionTreeNode{}, err
@@ -848,6 +1474,90 @@ func getGraphTreeNode(ctx context.Context, g nodegraph.Reader, machine, session 
 		return nil, nil
 	}
 	return &n, nil
+}
+
+func nowOf(g nodegraph.Port) time.Time {
+	if k, ok := nodegraph.AsKernel(g); ok {
+		if clk := k.Clock(); clk != nil {
+			return instantNowToTime(clk.Now())
+		}
+	}
+	return time.Now().UTC()
+}
+
+func instantNowToTime(n instant.Now) time.Time {
+	at := n.Stamp()
+	var lo int64 = math.MinInt64
+	var hi int64 = math.MaxInt64
+	for lo < hi {
+		mid := lo + int64((uint64(hi)-uint64(lo))/2)
+		if at.Before(instant.At(time.Unix(0, mid+1))) {
+			hi = mid
+		} else {
+			lo = mid + 1
+		}
+	}
+	return time.Unix(0, lo).UTC()
+}
+
+func findLeaseEdge(ctx context.Context, r nodegraph.Reader, nodeID nodegraphwire.NodeID) (*nodegraphwire.Connection, error) {
+	conns, err := r.ListConnections(ctx, nodegraphwire.ConnFilter{
+		Src:  &nodeID,
+		Kind: nodegraphwire.ConnLease,
+	})
+	if err != nil || len(conns) == 0 {
+		return nil, err
+	}
+	cp := conns[0]
+	return &cp, nil
+}
+
+func defaultLeaseEdgeID(nodeID nodegraphwire.NodeID, runtimeMachine string) nodegraphwire.ConnectionID {
+	return nodegraphwire.ConnectionID("lease:" + nodeID.String() + "->" + nodegraphwire.MachineNodeID(runtimeMachine).String())
+}
+
+func bumpLeaseEpochKernel(ctx context.Context, k nodegraph.Kernel, nodeID nodegraphwire.NodeID, runtimeMachine string) error {
+	lease, err := findLeaseEdge(ctx, k, nodeID)
+	if err != nil {
+		return err
+	}
+	req := nodegraphwire.CommitRequest{}
+	if lease != nil {
+		req.BumpEpoch = []nodegraphwire.ConnectionID{lease.ID}
+	} else {
+		req.PutEdges = []nodegraphwire.Connection{{
+			ID:     defaultLeaseEdgeID(nodeID, runtimeMachine),
+			Src:    nodeID,
+			Dst:    nodegraphwire.MachineNodeID(runtimeMachine),
+			Kind:   nodegraphwire.ConnLease,
+			Source: nodegraphwire.SourceRuntime,
+			Epoch:  1,
+		}}
+	}
+	_, err = k.Commit(ctx, req)
+	return err
+}
+
+func revPtr(rev int64) *int64 {
+	if rev <= 0 {
+		return nil
+	}
+	v := rev
+	return &v
+}
+
+func epochPtr(ep int64) *nodegraphwire.Epoch {
+	v := nodegraphwire.Epoch(ep)
+	return &v
+}
+
+func committedNodeRev(receipt nodegraphwire.CommitReceipt, id nodegraphwire.NodeID, fallback int64) int64 {
+	for _, nc := range receipt.Nodes {
+		if nc.ID == id && nc.ExpectedRevision != nil && *nc.ExpectedRevision > 0 {
+			return *nc.ExpectedRevision
+		}
+	}
+	return fallback
 }
 
 type hibernateSubscriber struct {
