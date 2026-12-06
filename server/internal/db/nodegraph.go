@@ -196,16 +196,59 @@ func putGraphConnectionAt(ctx context.Context, exec dbExec, conn nodegraphwire.C
 	if err := nodegraph.CheckConnection(conn); err != nil {
 		return nodegraphwire.Connection{}, err
 	}
+	if conn.Epoch < 0 {
+		return nodegraphwire.Connection{}, fmt.Errorf("%w: negative edge epoch", nodegraph.ErrFenced)
+	}
 	if err := ensureGraphNodeEndpointTx(ctx, exec, conn.Src, now); err != nil {
 		return nodegraphwire.Connection{}, err
 	}
 	if err := ensureGraphNodeEndpointTx(ctx, exec, conn.Dst, now); err != nil {
 		return nodegraphwire.Connection{}, err
 	}
+
+	prev, existed, err := scanGraphConnRow(exec.QueryRow(ctx,
+		`SELECT `+graphEdgeColumns+` FROM connections WHERE src_node_id = $1 AND dst_node_id = $2 AND kind = $3 FOR UPDATE`,
+		conn.Src.String(), conn.Dst.String(), string(conn.Kind)))
+	if err != nil {
+		return nodegraphwire.Connection{}, err
+	}
+
 	id := conn.ID
-	if id == "" {
+	rev := max(1, conn.Revision)
+	epoch := conn.Epoch
+	createdAt := conn.CreatedAt
+	if createdAt.IsZero() {
+		createdAt = now
+	}
+	updatedAt := conn.UpdatedAt
+	if updatedAt.IsZero() {
+		updatedAt = now
+	}
+
+	if existed {
+		switch {
+		case epoch == 0:
+			epoch = prev.Epoch
+		case epoch < prev.Epoch:
+			return nodegraphwire.Connection{}, fmt.Errorf("%w: connection %s epoch %d is behind %d", nodegraph.ErrFenced, prev.ID, epoch, prev.Epoch)
+		}
+		rev = prev.Revision + 1
+		if !prev.CreatedAt.IsZero() {
+			createdAt = prev.CreatedAt
+		}
+		if id == "" {
+			id = prev.ID
+		} else if id != prev.ID {
+			// An explicit ID replacement retires the old ID and any grant hops referencing it.
+			if _, err := exec.Exec(ctx, `DELETE FROM connections WHERE id = $1`, string(prev.ID)); err != nil {
+				return nodegraphwire.Connection{}, err
+			}
+			existed = false
+		}
+	} else if id == "" {
 		id = defaultGraphConnID(conn.Src, conn.Kind, conn.Dst)
 	}
+
 	srcKind := conn.Source
 	if srcKind == "" {
 		srcKind = nodegraphwire.EdgeSource("runtime")
@@ -218,30 +261,29 @@ func putGraphConnectionAt(ctx context.Context, exec dbExec, conn nodegraphwire.C
 	if len(meta) == 0 {
 		meta = json.RawMessage(`{}`)
 	}
-	rev := max(1, conn.Revision)
-	createdAt := conn.CreatedAt
-	if createdAt.IsZero() {
-		createdAt = now
+
+	if existed {
+		saved, _, err := scanGraphConnRow(exec.QueryRow(ctx, `UPDATE connections SET
+			perms = $2,
+			source = $3,
+			locked = $4,
+			meta = $5,
+			revision = $6,
+			epoch = $7,
+			expires_at = $8,
+			updated_at = $9
+		WHERE id = $1
+		RETURNING `+graphEdgeColumns,
+			string(id), perms, string(srcKind), conn.Locked, meta, rev, epoch, conn.ExpiresAt, updatedAt))
+		return saved, err
 	}
-	updatedAt := conn.UpdatedAt
-	if updatedAt.IsZero() {
-		updatedAt = now
-	}
+
 	saved, _, err := scanGraphConnRow(exec.QueryRow(ctx, `INSERT INTO connections
 		(id, src_node_id, dst_node_id, kind, perms, source, locked, meta, revision, created_at, updated_at, epoch, expires_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
-		ON CONFLICT (src_node_id, dst_node_id, kind) DO UPDATE SET
-			perms = EXCLUDED.perms,
-			source = EXCLUDED.source,
-			locked = EXCLUDED.locked,
-			meta = EXCLUDED.meta,
-			revision = connections.revision + 1,
-			epoch = GREATEST(connections.epoch, EXCLUDED.epoch),
-			expires_at = EXCLUDED.expires_at,
-			updated_at = EXCLUDED.updated_at
 		RETURNING `+graphEdgeColumns,
 		string(id), conn.Src.String(), conn.Dst.String(), string(conn.Kind),
-		perms, string(srcKind), conn.Locked, meta, rev, createdAt, updatedAt, conn.Epoch, conn.ExpiresAt))
+		perms, string(srcKind), conn.Locked, meta, rev, createdAt, updatedAt, epoch, conn.ExpiresAt))
 	return saved, err
 }
 
