@@ -69,8 +69,8 @@ func (g *MemGraph) commitLocked(ctx context.Context, req CommitRequest) (CommitR
 	added := make(map[SignalID]Signal, len(req.Signals))
 	keys := make(map[IdempotencyKey]SignalID, len(req.Signals))
 	for _, s := range req.Signals {
-		if s.Kind == "" || s.IdempotencyKey == "" {
-			return CommitReceipt{}, fmt.Errorf("nodegraph: signal kind and idempotency key are required")
+		if err := CheckSignal(s); err != nil {
+			return CommitReceipt{}, err
 		}
 		if s.Epoch < 0 || s.Attempts < 0 || s.MaxAttempts < 0 {
 			return CommitReceipt{}, fmt.Errorf("nodegraph: signal epoch and attempt counts must be nonnegative")

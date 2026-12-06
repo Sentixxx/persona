@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/nodegraph"
 	"github.com/nwverse/persona/server/internal/nodegraphwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessiontree"
@@ -210,8 +211,8 @@ func upsertGraphNodeTx(ctx context.Context, exec dbExec, node nodegraphwire.Node
 }
 
 func upsertGraphNodeAt(ctx context.Context, exec dbExec, node nodegraphwire.Node, now time.Time) (nodegraphwire.Node, error) {
-	if node.ID.IsZero() {
-		return nodegraphwire.Node{}, fmt.Errorf("nodegraph: node id is required")
+	if err := nodegraph.CheckNode(node); err != nil {
+		return nodegraphwire.Node{}, err
 	}
 	norm := normalizeNodeForIndex(node, now)
 	labelsJSON, err := json.Marshal(norm.Labels)
@@ -241,8 +242,8 @@ func putGraphConnectionTx(ctx context.Context, exec dbExec, conn nodegraphwire.C
 }
 
 func putGraphConnectionAt(ctx context.Context, exec dbExec, conn nodegraphwire.Connection, now time.Time) (nodegraphwire.Connection, error) {
-	if conn.Src.IsZero() || conn.Dst.IsZero() || conn.Kind == "" {
-		return nodegraphwire.Connection{}, fmt.Errorf("nodegraph: connection src, dst, and kind are required")
+	if err := nodegraph.CheckConnection(conn); err != nil {
+		return nodegraphwire.Connection{}, err
 	}
 	// Endpoint FK ordering invariant: upsert both endpoint nodes BEFORE writing connections.
 	if err := ensureGraphNodeEndpointTx(ctx, exec, conn.Src, now); err != nil {

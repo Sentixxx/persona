@@ -41,6 +41,7 @@ var (
 	ErrDuplicateSignal = errors.New("nodegraph: duplicate signal idempotency key")
 	ErrInvalidClaim    = errors.New("nodegraph: invalid or stale signal claim")
 	ErrUnsupported     = errors.New("nodegraph: operation unsupported")
+	ErrInvalid         = errors.New("nodegraph: malformed node, connection or signal")
 )
 
 // Committer executes atomic Node/Connection/Signal transitions with optimistic version and Epoch checks.

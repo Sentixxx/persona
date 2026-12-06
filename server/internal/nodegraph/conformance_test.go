@@ -71,6 +71,73 @@ func runKernelConformance(t *testing.T, factory func(*testing.T, clock.Clock) Ke
 		}
 	})
 
+	t.Run("open vocabularies", func(t *testing.T) {
+		k, _ := setup(t)
+		// No build lists these names. The kernel stores, filters and delivers them as it does Persona's own.
+		page := nodegraphwire.NewNodeID("ext.wiki-page", "space", "home")
+		bot := nodegraphwire.NewNodeID("ext.bot", "", "indexer")
+		link := Connection{Src: bot, Dst: page, Kind: "ext.indexes", Source: "ext.sync", Perms: []Perm{"ext.crawl"}}
+		due := Signal{Kind: "ext.reindex_due", Src: bot, Dst: page, IdempotencyKey: "reindex-home"}
+		mustKernelCommit(t, k, CommitRequest{
+			PutNodes: []Node{{ID: page, State: "ext.stale"}, {ID: bot}},
+			PutEdges: []Connection{link}, Signals: []Signal{due},
+		})
+		nodes, err := k.ListNodes(t.Context(), NodeFilter{Kind: "ext.wiki-page"})
+		if err != nil || len(nodes) != 1 || nodes[0].ID != page || nodes[0].Kind != page.Kind || nodes[0].State != "ext.stale" {
+			t.Fatalf("nodes of an unlisted kind = %+v, %v", nodes, err)
+		}
+		edges, err := k.ListConnections(t.Context(), ConnFilter{Src: &bot, Kind: "ext.indexes"})
+		if err != nil || len(edges) != 1 || edges[0].Dst != page || edges[0].Source != "ext.sync" || !slices.Equal(edges[0].Perms, link.Perms) {
+			t.Fatalf("edges of an unlisted kind = %+v, %v", edges, err)
+		}
+		if ds, err := k.ClaimDue(t.Context(), []SignalKind{nodegraphwire.SignalRetryDue}, "worker", 1, time.Minute); err != nil || len(ds) != 0 {
+			t.Fatalf("claim of another kind = %+v, %v", ds, err)
+		}
+		ds, err := k.ClaimDue(t.Context(), []SignalKind{"ext.reindex_due"}, "worker", 1, time.Minute)
+		if err != nil || len(ds) != 1 || ds[0].Signal.Kind != due.Kind || ds[0].Signal.Src != bot || ds[0].Signal.Dst != page {
+			t.Fatalf("claim of an unlisted kind = %+v, %v", ds, err)
+		}
+
+		// A name outside the grammar is refused, with the whole commit it came in.
+		canary := nodegraphwire.TodoNodeID("canary")
+		colon, upper := nodegraphwire.NewNodeID("ext:page", "", "x"), nodegraphwire.NewNodeID("Page", "", "x")
+		for _, bad := range []struct {
+			name string
+			req  CommitRequest
+		}{
+			{"node id kind", CommitRequest{PutNodes: []Node{{ID: upper}}}},
+			{"node kind", CommitRequest{PutNodes: []Node{{ID: page, Kind: "wiki page"}}}},
+			{"node state", CommitRequest{PutNodes: []Node{{ID: page, State: "stale|fresh"}}}},
+			{"edge kind", CommitRequest{PutEdges: []Connection{{Src: bot, Dst: page, Kind: "ext|indexes"}}}},
+			{"edge endpoint kind", CommitRequest{PutEdges: []Connection{{Src: bot, Dst: colon, Kind: "ext.indexes"}}}},
+			{"edge source", CommitRequest{PutEdges: []Connection{{Src: bot, Dst: page, Kind: "ext.indexes", Source: "Sync"}}}},
+			{"edge permission", CommitRequest{PutEdges: []Connection{{Src: bot, Dst: page, Kind: "ext.indexes", Perms: []Perm{"read", ""}}}}},
+			{"signal kind", CommitRequest{Signals: []Signal{{Kind: "reindex due", Dst: page, IdempotencyKey: "bad-kind"}}}},
+			{"signal dst kind", CommitRequest{Signals: []Signal{{Kind: "ext.reindex_due", Dst: colon, IdempotencyKey: "bad-dst"}}}},
+		} {
+			bad.req.PutNodes = append([]Node{{ID: canary}}, bad.req.PutNodes...)
+			if _, err := k.Commit(t.Context(), bad.req); !errors.Is(err, ErrInvalid) {
+				t.Fatalf("%s: commit = %v, want ErrInvalid", bad.name, err)
+			}
+			if n, err := k.GetNode(t.Context(), canary); err != nil || n != nil {
+				t.Fatalf("%s: refused commit installed %+v, %v", bad.name, n, err)
+			}
+		}
+		if _, err := k.UpsertNode(t.Context(), Node{ID: upper}); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("upsert of a malformed kind = %v", err)
+		}
+		if _, err := k.PutConnection(t.Context(), Connection{Src: bot, Dst: page, Kind: "Indexes"}); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("put of a malformed kind = %v", err)
+		}
+		if _, err := k.PutConnection(t.Context(), Connection{Src: bot, Dst: page}); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("put without a kind = %v", err)
+		}
+		signals, err := k.ListSignals(t.Context(), SignalFilter{})
+		if err != nil || len(signals) != 1 || signals[0].Kind != due.Kind {
+			t.Fatalf("signals after refused commits = %+v, %v", signals, err)
+		}
+	})
+
 	t.Run("atomic enqueue and replay", func(t *testing.T) {
 		k, _ := setup(t)
 		s := signal

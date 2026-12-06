@@ -42,8 +42,8 @@ func optionalGraphNodeID(id wire.NodeID) *string {
 }
 
 func enqueueGraphSignal(ctx context.Context, tx pgx.Tx, s wire.Signal, now time.Time) (wire.SignalID, error) {
-	if s.Kind == "" || s.IdempotencyKey == "" {
-		return "", fmt.Errorf("nodegraph: signal kind and idempotency key are required")
+	if err := nodegraph.CheckSignal(s); err != nil {
+		return "", err
 	}
 	if s.ID == "" {
 		s.ID = wire.SignalID(rand.Text())

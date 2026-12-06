@@ -100,7 +100,8 @@ func TestNodeGraphBackfillParity(t *testing.T) {
 	if _, err := d.pool.Exec(ctx, `
 		DROP TABLE nodegraph_signals, connections, nodes;
 		DELETE FROM schema_migrations WHERE part = 'manager' AND name IN (
-			'20261205232212_nodegraph_index.sql', '20261206041919_nodegraph_signals.sql');
+			'20261205232212_nodegraph_index.sql', '20261206041919_nodegraph_signals.sql',
+			'20261206075231_nodegraph_open_vocabularies.sql');
 		TRUNCATE session_tree_user_references, session_tree_attachments, session_tree_projects, session_tree_project_root, task_links, todos, session_tree_nodes CASCADE;
 		INSERT INTO session_tree_nodes (
 			machine_id, session_id, parent_machine, parent_session, root_machine, root_session,

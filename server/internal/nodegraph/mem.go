@@ -331,8 +331,8 @@ func connEvent(kind nodegraphwire.EventKind, c nodegraphwire.Connection, now tim
 
 // stageNode applies node to st (bumping its Revision) and returns the saved node and its event.
 func stageNode(st memState, node nodegraphwire.Node, now time.Time) (nodegraphwire.Node, nodegraphwire.Event, error) {
-	if node.ID.IsZero() {
-		return nodegraphwire.Node{}, nodegraphwire.Event{}, fmt.Errorf("nodegraph: node id is required")
+	if err := CheckNode(node); err != nil {
+		return nodegraphwire.Node{}, nodegraphwire.Event{}, err
 	}
 	prev, existed := st.nodes[node.ID]
 	saved := cloneNode(node)
@@ -365,8 +365,8 @@ func stageNode(st memState, node nodegraphwire.Node, now time.Time) (nodegraphwi
 
 // stagePutConn validates conn against st and applies it there; st is unchanged when it returns an error.
 func (g *MemGraph) stagePutConn(ctx context.Context, st memState, conn nodegraphwire.Connection, now time.Time) (nodegraphwire.Connection, []nodegraphwire.Event, error) {
-	if conn.Src.IsZero() || conn.Dst.IsZero() || conn.Kind == "" {
-		return nodegraphwire.Connection{}, nil, fmt.Errorf("nodegraph: connection src, dst, and kind are required")
+	if err := CheckConnection(conn); err != nil {
+		return nodegraphwire.Connection{}, nil, err
 	}
 	if conn.Epoch < 0 {
 		return Connection{}, nil, fmt.Errorf("%w: negative edge epoch", ErrFenced)

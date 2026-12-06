@@ -7,7 +7,9 @@ import (
 
 // Named identifier and version primitives (contract-bare-id compliant).
 type (
-	SignalID        string
+	SignalID string
+	// SignalKind names what a Signal asks its receiver to do. The set is open: the queue delivers any well-formed
+	// name to the workers that claim it. The kinds Persona's own components use are in vocab.go.
 	SignalKind      string
 	SignalState     string
 	IdempotencyKey  string
@@ -18,16 +20,11 @@ type (
 	Epoch           int64
 )
 
-const (
-	SignalRetryDue         SignalKind = "retry_due"
-	SignalHibernateDue     SignalKind = "hibernate_due"
-	SignalHandoverPrompt   SignalKind = "handover_prompt"
-	SignalHandoverFinish   SignalKind = "handover_finish"
-	SignalReportDeliver    SignalKind = "report_deliver"
-	SignalOutboundDispatch SignalKind = "outbound_dispatch"
-	SignalNodeWake         SignalKind = "node_wake"
-)
+// Valid reports whether k is a well-formed kind name.
+func (k SignalKind) Valid() bool { return ValidName(string(k)) }
 
+// The delivery states of a Signal. Unlike the kinds, this set is closed: it is the queue's own state machine, and the
+// nodegraph_signals table holds the same six values as a CHECK.
 const (
 	SignalPending   SignalState = "pending"
 	SignalLeased    SignalState = "leased"
@@ -53,7 +50,8 @@ type Authority struct {
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
 }
 
-// Signal is the persistent, time-scheduled, idempotent delivery unit flowing along the Node & Connection graph.
+// Signal is the persistent, time-scheduled, idempotent delivery unit flowing along the Node & Connection graph: an
+// open kind, the Node it is for, when it is due, and a payload that belongs to its sender.
 type Signal struct {
 	ID             SignalID        `json:"id"`
 	Kind           SignalKind      `json:"kind"`

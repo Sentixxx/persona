@@ -3,7 +3,6 @@ package nodegraph
 import (
 	"cmp"
 	"context"
-	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -629,8 +628,8 @@ func (s *StoreAdapter) PutConnection(ctx context.Context, conn nodegraphwire.Con
 	if !s.useBacking() {
 		return s.mem.PutConnection(ctx, conn)
 	}
-	if conn.Src.IsZero() || conn.Dst.IsZero() || conn.Kind == "" {
-		return nodegraphwire.Connection{}, fmt.Errorf("nodegraph: connection src, dst, and kind are required")
+	if err := CheckConnection(conn); err != nil {
+		return nodegraphwire.Connection{}, err
 	}
 	if err := s.mem.validatePutWithReader(ctx, s, conn); err != nil {
 		return nodegraphwire.Connection{}, err
