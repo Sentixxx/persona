@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/domainkit/clock/clocktest"
 	"github.com/nwverse/persona/server/internal/nodegraphwire"
 )
 
@@ -85,7 +87,7 @@ func TestMemGraphCRUDHooksAndConcurrency(t *testing.T) {
 	p1ID := nodegraphwire.SessionNodeID("box", "p1")
 	cID := nodegraphwire.SessionNodeID("box", "c1")
 
-	if _, err := g.UpsertNode(ctx, nodegraphwire.Node{ID: rootID, State: nodegraphwire.StateActive, CreatedAt: time.Now().UTC()}); err != nil {
+	if _, err := g.UpsertNode(ctx, nodegraphwire.Node{ID: rootID, State: nodegraphwire.StateActive}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := g.UpsertNode(ctx, nodegraphwire.Node{ID: p1ID, State: nodegraphwire.StateActive}); err != nil {
@@ -135,4 +137,138 @@ func TestMemGraphCRUDHooksAndConcurrency(t *testing.T) {
 		})
 	}
 	wg.Wait()
+}
+
+type commitObserver struct {
+	observe func(context.Context, Event)
+}
+
+func (commitObserver) Name() string                                 { return "commit-observer" }
+func (s commitObserver) OnGraphEvent(ctx context.Context, ev Event) { s.observe(ctx, ev) }
+
+func TestMemCommitPublishesAfterInstallingAllWrites(t *testing.T) {
+	start := time.Unix(1700000000, 42).UTC()
+	g := NewMemGraphWithClock(clocktest.Fixed(start))
+	n := Node{ID: nodegraphwire.TodoNodeID("item")}
+	s := Signal{Kind: nodegraphwire.SignalNodeWake, Dst: n.ID, IdempotencyKey: "wake"}
+	var events []Event
+	g.RegisterSubscriber(commitObserver{func(ctx context.Context, ev Event) {
+		if got, err := g.GetNode(ctx, n.ID); err != nil || got == nil {
+			t.Fatalf("node during event = %+v, %v", got, err)
+		}
+		if ss, err := g.ListSignals(ctx, SignalFilter{}); err != nil || len(ss) != 1 {
+			t.Fatalf("outbox during event = %+v, %v", ss, err)
+		}
+		events = append(events, ev)
+	}})
+	req := CommitRequest{PutNodes: []Node{n}, Signals: []Signal{s}, BumpEpoch: []ConnectionID{"missing"},
+		Events: []Event{{Kind: nodegraphwire.TreeChanged}, {Kind: nodegraphwire.TurnSettled}}}
+	if _, err := g.Commit(t.Context(), req); !errors.Is(err, ErrNotFound) || len(events) != 0 {
+		t.Fatalf("failed commit = %v, events = %+v", err, events)
+	}
+	req.BumpEpoch = nil
+	r := mustKernelCommit(t, g, req)
+	if !r.CommittedAt.Equal(start) || len(events) != 2 || !events[0].Timestamp.Equal(start) ||
+		events[0].Kind != req.Events[0].Kind || events[1].Kind != req.Events[1].Kind ||
+		events[0].ID == events[1].ID || events[0].Seq >= events[1].Seq {
+		t.Fatalf("committed at %v, events = %+v", r.CommittedAt, events)
+	}
+}
+
+func TestMemSignalRetryDiscardAndFilters(t *testing.T) {
+	ctx := t.Context()
+	start := time.Unix(1700000000, 0).UTC()
+	clk := clocktest.NewFake(start)
+	g := NewMemGraphWithClock(clk)
+	a, b := nodegraphwire.TodoNodeID("a"), nodegraphwire.TodoNodeID("b")
+	first := Signal{ID: "a", Dst: a, Kind: nodegraphwire.SignalNodeWake, IdempotencyKey: "wake", MaxAttempts: 2}
+	second := Signal{ID: "b", Dst: b, Kind: nodegraphwire.SignalRetryDue, IdempotencyKey: "retry"}
+	mustKernelCommit(t, g, CommitRequest{Signals: []Signal{second, first}})
+	d := mustKernelClaim(t, g)
+	if d.Signal.ID != first.ID {
+		t.Fatalf("first due = %v", d.Signal.ID)
+	}
+	if err := g.RetryAfter(ctx, d.Claim, time.Minute, "busy"); err != nil {
+		t.Fatal(err)
+	}
+	kinds := []SignalKind{first.Kind}
+	if ds, err := g.ClaimDue(ctx, kinds, "w", 1, time.Minute); err != nil || len(ds) != 0 {
+		t.Fatalf("early retry = %+v, %v", ds, err)
+	}
+	f := SignalFilter{Dst: &b, Kind: second.Kind, State: nodegraphwire.SignalPending,
+		IdempotencyKey: second.IdempotencyKey, DueBefore: &start, Limit: 1}
+	if ss, err := g.ListSignals(ctx, f); err != nil || len(ss) != 1 || ss[0].ID != second.ID {
+		t.Fatalf("filtered outbox = %+v, %v", ss, err)
+	}
+	d = mustKernelClaim(t, g)
+	if err := g.Discard(ctx, d.Claim, nodegraphwire.SignalPending, "invalid state"); err == nil {
+		t.Fatal("discard accepted a pending state")
+	}
+	if err := g.Discard(ctx, d.Claim, nodegraphwire.SignalCancelled, "cancel"); err != nil {
+		t.Fatal(err)
+	}
+	clk.Advance(time.Minute)
+	d = mustKernelClaim(t, g)
+	if d.Signal.LastError != "busy" || d.Signal.Attempts != 2 || d.Signal.Generation != 2 {
+		t.Fatalf("second attempt = %+v", d.Signal)
+	}
+	if err := g.RetryAfter(ctx, d.Claim, time.Second, "limit"); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := g.ListSignals(ctx, SignalFilter{})
+	if err != nil || len(rows) != 2 || rows[0].State != nodegraphwire.SignalCancelled ||
+		rows[1].State != nodegraphwire.SignalDead || rows[1].LastError != "limit" || rows[1].LeaseUntil != nil {
+		t.Fatalf("final outbox = %+v, %v", rows, err)
+	}
+}
+
+func TestMemSignalSnapshotsOwnMutableFields(t *testing.T) {
+	start := time.Unix(1700000000, 0).UTC()
+	g := NewMemGraphWithClock(clocktest.Fixed(start))
+	expiry := start.Add(time.Hour)
+	req := Signal{Kind: nodegraphwire.SignalNodeWake, IdempotencyKey: "wake", Payload: json.RawMessage(`"ok"`),
+		Authority: Authority{ExpiresAt: &expiry, Chain: []GrantHop{{Edge: "grant"}}, Perms: []Perm{nodegraphwire.PermRead}}}
+	mustKernelCommit(t, g, CommitRequest{Signals: []Signal{req}})
+	req.Authority.Chain[0].Edge = ""
+	req.Payload[1] = 'x'
+	d := mustKernelClaim(t, g)
+	*d.Signal.LeaseUntil = start
+	*d.Signal.Authority.ExpiresAt = start
+	d.Signal.Authority.Perms[0] = nodegraphwire.PermManage
+	rows, err := g.ListSignals(t.Context(), SignalFilter{})
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("signals = %+v, %v", rows, err)
+	}
+	got := rows[0]
+	if !got.LeaseUntil.Equal(start.Add(time.Minute)) || !got.Authority.ExpiresAt.Equal(start.Add(time.Hour)) ||
+		got.Authority.Chain[0].Edge != "grant" || got.Authority.Perms[0] != nodegraphwire.PermRead || string(got.Payload) != `"ok"` {
+		t.Fatalf("aliased signal = %+v", got)
+	}
+}
+
+func TestMemClockRange(t *testing.T) {
+	for _, ns := range []int64{math.MinInt64, -1, 1, math.MaxInt64} {
+		want := time.Unix(0, ns).UTC()
+		g := NewMemGraphWithClock(clocktest.Fixed(want))
+		if got := mustKernelCommit(t, g, CommitRequest{}).CommittedAt; !got.Equal(want) {
+			t.Fatalf("committed at %v, want %v", got, want)
+		}
+	}
+}
+
+func TestMemReplacingEdgeIDRevokesOldGrant(t *testing.T) {
+	g := NewMemGraph()
+	edge := Connection{ID: "old", Kind: nodegraphwire.ConnQuoteGrant,
+		Src: nodegraphwire.TodoNodeID("owner"), Dst: nodegraphwire.TodoNodeID("reader"), Perms: []Perm{nodegraphwire.PermRead}}
+	mustKernelCommit(t, g, CommitRequest{PutEdges: []Connection{edge}})
+	old := Authority{Principal: edge.Src, Target: edge.Dst, Action: nodegraphwire.ActionRead,
+		Perms: edge.Perms, Chain: []GrantHop{{Edge: edge.ID}}}
+	edge.ID = "new"
+	mustKernelCommit(t, g, CommitRequest{PutEdges: []Connection{edge}})
+	if d, err := g.Verify(t.Context(), old); d.Allowed || !errors.Is(err, ErrNotFound) {
+		t.Fatalf("retired grant = %+v, %v", d, err)
+	}
+	if rows, err := g.ListConnections(t.Context(), ConnFilter{IncludeExpired: true}); err != nil || len(rows) != 1 || rows[0].ID != edge.ID {
+		t.Fatalf("after replacing edge ID = %+v, %v", rows, err)
+	}
 }

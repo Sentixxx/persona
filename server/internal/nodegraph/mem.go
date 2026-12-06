@@ -6,11 +6,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/domainkit/clock"
+	"github.com/nwverse/persona/server/internal/domainkit/instant"
 	"github.com/nwverse/persona/server/internal/nodegraphwire"
 )
 
@@ -20,28 +23,70 @@ type connTriplet struct {
 	kind nodegraphwire.ConnectionKind
 }
 
-// MemGraph is a thread-safe in-memory implementation of Port and HookSink.
-// It never holds its internal mutex across Subscriber, Decorator, or PolicyHook callbacks.
-type MemGraph struct {
-	mu            sync.RWMutex
-	nodes         map[nodegraphwire.NodeID]nodegraphwire.Node
-	conns         map[nodegraphwire.ConnectionID]nodegraphwire.Connection
-	connByTriplet map[connTriplet]nodegraphwire.ConnectionID
-	constraints   []Constraint
-	subscribers   []Subscriber
-	decorators    []Decorator
-	policyHooks   []PolicyHook
-	seq           atomic.Int64
+// memState is one consistent view of the graph's nodes and connections. Values in the maps are never mutated in
+// place, so a commit can stage its writes in shallow copies of the affected maps.
+type memState struct {
+	nodes     map[nodegraphwire.NodeID]nodegraphwire.Node
+	conns     map[nodegraphwire.ConnectionID]nodegraphwire.Connection
+	byTriplet map[connTriplet]nodegraphwire.ConnectionID
 }
 
-// NewMemGraph constructs an empty thread-safe MemGraph.
-func NewMemGraph() *MemGraph {
-	return &MemGraph{
-		nodes:         make(map[nodegraphwire.NodeID]nodegraphwire.Node),
-		conns:         make(map[nodegraphwire.ConnectionID]nodegraphwire.Connection),
-		connByTriplet: make(map[connTriplet]nodegraphwire.ConnectionID),
+func newMemState() memState {
+	return memState{
+		nodes:     make(map[nodegraphwire.NodeID]nodegraphwire.Node),
+		conns:     make(map[nodegraphwire.ConnectionID]nodegraphwire.Connection),
+		byTriplet: make(map[connTriplet]nodegraphwire.ConnectionID),
 	}
 }
+
+type clockBox struct{ c clock.Clock }
+
+// MemGraph is a thread-safe in-memory implementation of Kernel and HookSink.
+// It never holds its internal mutex across Subscriber, Decorator, or PolicyHook callbacks.
+type MemGraph struct {
+	mu          sync.RWMutex
+	st          memState
+	signals     map[nodegraphwire.SignalID]nodegraphwire.Signal
+	sigByKey    map[nodegraphwire.IdempotencyKey]nodegraphwire.SignalID
+	constraints []Constraint
+	subscribers []Subscriber
+	decorators  []Decorator
+	policyHooks []PolicyHook
+	clk         atomic.Pointer[clockBox]
+	seq         atomic.Int64
+}
+
+// NewMemGraph constructs an empty thread-safe MemGraph reading the machine's clock.
+func NewMemGraph() *MemGraph { return NewMemGraphWithClock(clock.System{}) }
+
+// NewMemGraphWithClock constructs an empty thread-safe MemGraph reading c; a nil c is the machine's clock.
+func NewMemGraphWithClock(c clock.Clock) *MemGraph {
+	g := &MemGraph{
+		st:       newMemState(),
+		signals:  make(map[nodegraphwire.SignalID]nodegraphwire.Signal),
+		sigByKey: make(map[nodegraphwire.IdempotencyKey]nodegraphwire.SignalID),
+	}
+	g.SetClock(c)
+	return g
+}
+
+// SetClock replaces the graph's clock; a nil c is the machine's clock.
+func (g *MemGraph) SetClock(c clock.Clock) {
+	if c == nil {
+		c = clock.System{}
+	}
+	g.clk.Store(&clockBox{c: c})
+}
+
+// Clock returns the graph's authoritative clock.
+func (g *MemGraph) Clock() clock.Clock {
+	if b := g.clk.Load(); b != nil {
+		return b.c
+	}
+	return clock.System{}
+}
+
+func (g *MemGraph) graphNow() time.Time { return clockTime(g.Clock()) }
 
 // RegisterConstraint registers c to validate connection puts and removals.
 func (g *MemGraph) RegisterConstraint(c Constraint) {
@@ -128,7 +173,7 @@ func (g *MemGraph) RegisterPolicyHook(p PolicyHook) {
 // GetNode returns a cloned copy of the node with id, or nil if absent.
 func (g *MemGraph) GetNode(_ context.Context, id nodegraphwire.NodeID) (*nodegraphwire.Node, error) {
 	g.mu.RLock()
-	n, ok := g.nodes[id]
+	n, ok := g.st.nodes[id]
 	g.mu.RUnlock()
 	if !ok {
 		return nil, nil
@@ -140,36 +185,22 @@ func (g *MemGraph) GetNode(_ context.Context, id nodegraphwire.NodeID) (*nodegra
 // ListNodes returns all nodes matching filter in deterministic ID order.
 func (g *MemGraph) ListNodes(_ context.Context, filter nodegraphwire.NodeFilter) ([]nodegraphwire.Node, error) {
 	g.mu.RLock()
-	var out []nodegraphwire.Node
-	for _, n := range g.nodes {
-		if matchesNodeFilter(n, filter) {
-			out = append(out, cloneNode(n))
-		}
-	}
+	out := listNodes(g.st, filter)
 	g.mu.RUnlock()
-	slices.SortFunc(out, func(a, b nodegraphwire.Node) int {
-		return cmp.Compare(a.ID.String(), b.ID.String())
-	})
 	return out, nil
 }
 
-// ListConnections returns all connections matching filter in deterministic ID order.
+// ListConnections returns the connections matching filter in deterministic ID order. Connections whose ExpiresAt is
+// at or before the graph clock's now are left out unless filter.IncludeExpired is set.
 func (g *MemGraph) ListConnections(_ context.Context, filter nodegraphwire.ConnFilter) ([]nodegraphwire.Connection, error) {
 	g.mu.RLock()
-	var out []nodegraphwire.Connection
-	for _, c := range g.conns {
-		if matchesConnFilter(c, filter) {
-			out = append(out, cloneConn(c))
-		}
-	}
+	now := g.graphNow()
+	out := listConns(g.st, filter, now)
 	g.mu.RUnlock()
-	slices.SortFunc(out, func(a, b nodegraphwire.Connection) int {
-		return cmp.Compare(a.ID, b.ID)
-	})
 	return out, nil
 }
 
-// Can evaluates action from src to dst against registered PolicyHooks.
+// Can evaluates action from src to dst against registered PolicyHooks; expired connections take no part.
 func (g *MemGraph) Can(ctx context.Context, src, dst nodegraphwire.NodeID, action nodegraphwire.Action) (nodegraphwire.Decision, error) {
 	return evalPolicyHooks(ctx, g, g.snapshotPolicyHooks(), src, dst, action)
 }
@@ -179,14 +210,131 @@ func (g *MemGraph) Decorate(ctx context.Context, ids []nodegraphwire.NodeID) (ma
 	return runDecorators(ctx, g.snapshotDecorators(), ids)
 }
 
-// UpsertNode inserts or updates node and notifies subscribers outside MemGraph.mu.
+// UpsertNode inserts or updates node, bumping its Revision, and notifies subscribers outside MemGraph.mu.
 func (g *MemGraph) UpsertNode(ctx context.Context, node nodegraphwire.Node) (nodegraphwire.Node, error) {
-	if node.ID.IsZero() {
-		return nodegraphwire.Node{}, fmt.Errorf("nodegraph: node id is required")
-	}
-	now := time.Now().UTC()
 	g.mu.Lock()
-	prev, existed := g.nodes[node.ID]
+	now := g.graphNow()
+	saved, ev, err := stageNode(g.st, node, now)
+	if err != nil {
+		g.mu.Unlock()
+		return nodegraphwire.Node{}, err
+	}
+	subs := slices.Clone(g.subscribers)
+	g.mu.Unlock()
+	g.publish(ctx, subs, []nodegraphwire.Event{ev})
+	return saved, nil
+}
+
+// PutConnection validates constraints, persists conn atomically, and notifies subscribers outside MemGraph.mu.
+// For single-target functional edges (ConnParent, ConnBelongsTo), any previous edge of the same kind from conn.Src
+// to a different Dst is validated for removal and replaced atomically. A non-zero conn.Epoch below the stored
+// connection's Epoch is fenced (ErrFenced); a zero Epoch keeps the stored one.
+func (g *MemGraph) PutConnection(ctx context.Context, conn nodegraphwire.Connection) (nodegraphwire.Connection, error) {
+	g.mu.Lock()
+	now := g.graphNow()
+	next, evs, err := g.stagePutConn(ctx, g.st, conn, now)
+	if err != nil {
+		g.mu.Unlock()
+		return nodegraphwire.Connection{}, err
+	}
+	subs := slices.Clone(g.subscribers)
+	g.mu.Unlock()
+	g.publish(ctx, subs, evs)
+	return next, nil
+}
+
+// RemoveConnection validates removal constraints and deletes the connection with id.
+func (g *MemGraph) RemoveConnection(ctx context.Context, id nodegraphwire.ConnectionID) error {
+	g.mu.Lock()
+	now := g.graphNow()
+	ev, ok, err := g.stageRemoveConn(ctx, g.st, id, now)
+	if err != nil || !ok {
+		g.mu.Unlock()
+		return err
+	}
+	subs := slices.Clone(g.subscribers)
+	g.mu.Unlock()
+	g.publish(ctx, subs, []nodegraphwire.Event{ev})
+	return nil
+}
+
+// RemoveConnections validates removal constraints and deletes all connections matching filter, expired ones included.
+func (g *MemGraph) RemoveConnections(ctx context.Context, filter nodegraphwire.ConnFilter) error {
+	g.mu.Lock()
+	now := g.graphNow()
+	lr := g.readerOver(g.st, now)
+	var targets []nodegraphwire.Connection
+	for _, c := range g.st.conns {
+		if matchesConnFilter(c, filter) {
+			if err := g.validateRemoveLocked(ctx, lr, c); err != nil {
+				g.mu.Unlock()
+				return err
+			}
+			targets = append(targets, c)
+		}
+	}
+	slices.SortFunc(targets, func(a, b nodegraphwire.Connection) int { return cmp.Compare(a.ID, b.ID) })
+	evs := make([]nodegraphwire.Event, 0, len(targets))
+	for _, c := range targets {
+		g.st.dropConn(c)
+		evs = append(evs, connEvent(nodegraphwire.ConnectionRemoved, c, now))
+	}
+	subs := slices.Clone(g.subscribers)
+	g.mu.Unlock()
+	g.publish(ctx, subs, evs)
+	return nil
+}
+
+// Emit delivers ev to all registered Subscribers outside MemGraph.mu.
+func (g *MemGraph) Emit(ctx context.Context, ev nodegraphwire.Event) {
+	if ev.Timestamp.IsZero() {
+		ev.Timestamp = g.graphNow()
+	}
+	g.publish(ctx, g.snapshotSubscribers(), []nodegraphwire.Event{ev})
+}
+
+// publish stamps each event with the next sequence number (and an ID when it has none) and notifies subs in order.
+// Callers never hold MemGraph.mu.
+func (g *MemGraph) publish(ctx context.Context, subs []Subscriber, evs []nodegraphwire.Event) {
+	for _, ev := range evs {
+		ev.Seq = g.seq.Add(1)
+		if ev.ID == "" {
+			ev.ID = nodegraphwire.EventID(fmt.Sprintf("gev_%d", ev.Seq))
+		}
+		g.notifySubscribers(ctx, subs, ev)
+	}
+}
+
+func (g *MemGraph) nextEventID() nodegraphwire.EventID {
+	return nodegraphwire.EventID(fmt.Sprintf("gev_%d", g.seq.Load()+1))
+}
+
+// The legacy connection copier handles the payload and permissions. The kernel
+// also owns the optional deadline, including in values handed to callbacks.
+func cloneMemConnection(c Connection) Connection {
+	c = cloneConn(c)
+	c.ExpiresAt = copyTime(c.ExpiresAt)
+	return c
+}
+
+func copyTime(t *time.Time) *time.Time {
+	if t == nil {
+		return nil
+	}
+	return new(*t)
+}
+
+func connEvent(kind nodegraphwire.EventKind, c nodegraphwire.Connection, now time.Time) nodegraphwire.Event {
+	cp := cloneMemConnection(c)
+	return nodegraphwire.Event{Kind: kind, Timestamp: now, NodeID: cp.Src, Conn: &cp}
+}
+
+// stageNode applies node to st (bumping its Revision) and returns the saved node and its event.
+func stageNode(st memState, node nodegraphwire.Node, now time.Time) (nodegraphwire.Node, nodegraphwire.Event, error) {
+	if node.ID.IsZero() {
+		return nodegraphwire.Node{}, nodegraphwire.Event{}, fmt.Errorf("nodegraph: node id is required")
+	}
+	prev, existed := st.nodes[node.ID]
 	saved := cloneNode(node)
 	if saved.Kind == "" {
 		saved.Kind = saved.ID.Kind
@@ -199,60 +347,72 @@ func (g *MemGraph) UpsertNode(ctx context.Context, node nodegraphwire.Node) (nod
 	if saved.UpdatedAt.IsZero() {
 		saved.UpdatedAt = now
 	}
-	g.nodes[saved.ID] = cloneNode(saved)
-	subs := slices.Clone(g.subscribers)
-	g.mu.Unlock()
-
+	if existed {
+		if prev.Revision == math.MaxInt64 {
+			return Node{}, Event{}, fmt.Errorf("%w: node revision exhausted", ErrConflict)
+		}
+		saved.Revision = prev.Revision + 1
+	} else if saved.Revision <= 0 {
+		saved.Revision = 1
+	}
+	st.nodes[saved.ID] = cloneNode(saved)
 	kind := nodegraphwire.NodeUpserted
 	if existed && prev.State != saved.State {
 		kind = nodegraphwire.NodeStateChanged
 	}
-	g.notifySubscribers(ctx, subs, nodegraphwire.Event{
-		ID:        g.nextEventID(),
-		Kind:      kind,
-		Seq:       g.seq.Add(1),
-		Timestamp: now,
-		NodeID:    saved.ID,
-	})
-	return saved, nil
+	return saved, nodegraphwire.Event{Kind: kind, Timestamp: now, NodeID: saved.ID}, nil
 }
 
-// PutConnection validates constraints, persists conn atomically, and notifies subscribers outside MemGraph.mu.
-// For single-target functional edges (ConnParent, ConnBelongsTo), any previous edge of the same kind from conn.Src
-// to a different Dst is validated for removal and replaced atomically.
-func (g *MemGraph) PutConnection(ctx context.Context, conn nodegraphwire.Connection) (nodegraphwire.Connection, error) {
+// stagePutConn validates conn against st and applies it there; st is unchanged when it returns an error.
+func (g *MemGraph) stagePutConn(ctx context.Context, st memState, conn nodegraphwire.Connection, now time.Time) (nodegraphwire.Connection, []nodegraphwire.Event, error) {
 	if conn.Src.IsZero() || conn.Dst.IsZero() || conn.Kind == "" {
-		return nodegraphwire.Connection{}, fmt.Errorf("nodegraph: connection src, dst, and kind are required")
+		return nodegraphwire.Connection{}, nil, fmt.Errorf("nodegraph: connection src, dst, and kind are required")
 	}
-	now := time.Now().UTC()
-	g.mu.Lock()
-	lr := &lockedMemReader{g: g}
+	if conn.Epoch < 0 {
+		return Connection{}, nil, fmt.Errorf("%w: negative edge epoch", ErrFenced)
+	}
+	lr := g.readerOver(st, now)
 	var replaced []nodegraphwire.Connection
 	if conn.Kind == nodegraphwire.ConnParent || conn.Kind == nodegraphwire.ConnBelongsTo {
-		for _, existing := range g.conns {
+		for _, existing := range st.conns {
 			if existing.Src == conn.Src && existing.Kind == conn.Kind && existing.Dst != conn.Dst {
 				if err := g.validateRemoveLocked(ctx, lr, existing); err != nil {
-					g.mu.Unlock()
-					return nodegraphwire.Connection{}, err
+					return nodegraphwire.Connection{}, nil, err
 				}
 				replaced = append(replaced, existing)
 			}
 		}
+		slices.SortFunc(replaced, func(a, b nodegraphwire.Connection) int { return cmp.Compare(a.ID, b.ID) })
 	}
 
-	next := cloneConn(conn)
+	next := cloneMemConnection(conn)
 	triplet := connTriplet{src: next.Src, dst: next.Dst, kind: next.Kind}
-	if prevID, ok := g.connByTriplet[triplet]; ok {
-		prev := g.conns[prevID]
+	if prevID, ok := st.byTriplet[triplet]; ok {
+		prev := st.conns[prevID]
 		if next.ID == "" {
 			next.ID = prev.ID
+		} else if next.ID != prev.ID {
+			// An explicit replacement retires the old ID and its grants.
+			if err := g.validateRemoveLocked(ctx, lr, prev); err != nil {
+				return Connection{}, nil, err
+			}
+			replaced = append(replaced, prev)
 		}
 		if prev.CreatedAt.IsZero() {
 			next.CreatedAt = now
 		} else {
 			next.CreatedAt = prev.CreatedAt
 		}
+		if prev.Revision == math.MaxInt64 {
+			return Connection{}, nil, fmt.Errorf("%w: edge revision exhausted", ErrConflict)
+		}
 		next.Revision = prev.Revision + 1
+		switch {
+		case next.Epoch == 0:
+			next.Epoch = prev.Epoch
+		case next.Epoch < prev.Epoch:
+			return nodegraphwire.Connection{}, nil, fmt.Errorf("%w: connection %s epoch %d is behind %d", ErrFenced, prev.ID, next.Epoch, prev.Epoch)
+		}
 	} else {
 		if next.ID == "" {
 			next.ID = defaultConnectionID(next.Src, next.Kind, next.Dst)
@@ -264,135 +424,77 @@ func (g *MemGraph) PutConnection(ctx context.Context, conn nodegraphwire.Connect
 			next.Revision = 1
 		}
 	}
+	if other, ok := st.conns[next.ID]; ok && (other.Src != next.Src || other.Dst != next.Dst || other.Kind != next.Kind) {
+		return Connection{}, nil, fmt.Errorf("%w: connection id %s belongs to another edge", ErrConflict, next.ID)
+	}
 	if next.UpdatedAt.IsZero() {
 		next.UpdatedAt = now
 	}
 	if err := g.validatePutLocked(ctx, lr, next); err != nil {
-		g.mu.Unlock()
-		return nodegraphwire.Connection{}, err
+		return nodegraphwire.Connection{}, nil, err
 	}
+	evs := make([]nodegraphwire.Event, 0, len(replaced)+1)
 	for _, old := range replaced {
-		delete(g.conns, old.ID)
-		delete(g.connByTriplet, connTriplet{src: old.Src, dst: old.Dst, kind: old.Kind})
+		st.dropConn(old)
+		evs = append(evs, connEvent(nodegraphwire.ConnectionRemoved, old, now))
 	}
-	g.conns[next.ID] = cloneConn(next)
-	g.connByTriplet[triplet] = next.ID
-	subs := slices.Clone(g.subscribers)
-	g.mu.Unlock()
-
-	for _, old := range replaced {
-		cp := cloneConn(old)
-		g.notifySubscribers(ctx, subs, nodegraphwire.Event{
-			ID:        g.nextEventID(),
-			Kind:      nodegraphwire.ConnectionRemoved,
-			Seq:       g.seq.Add(1),
-			Timestamp: now,
-			NodeID:    cp.Src,
-			Conn:      &cp,
-		})
-	}
-	cp := cloneConn(next)
-	g.notifySubscribers(ctx, subs, nodegraphwire.Event{
-		ID:        g.nextEventID(),
-		Kind:      nodegraphwire.ConnectionPut,
-		Seq:       g.seq.Add(1),
-		Timestamp: now,
-		NodeID:    cp.Src,
-		Conn:      &cp,
-	})
-	return next, nil
+	st.conns[next.ID] = cloneMemConnection(next)
+	st.byTriplet[triplet] = next.ID
+	evs = append(evs, connEvent(nodegraphwire.ConnectionPut, next, now))
+	return next, evs, nil
 }
 
-// RemoveConnection validates removal constraints and deletes the connection with id.
-func (g *MemGraph) RemoveConnection(ctx context.Context, id nodegraphwire.ConnectionID) error {
-	now := time.Now().UTC()
-	g.mu.Lock()
-	prev, ok := g.conns[id]
+// stageRemoveConn validates and removes the connection id from st; ok is false when it is absent.
+func (g *MemGraph) stageRemoveConn(ctx context.Context, st memState, id nodegraphwire.ConnectionID, now time.Time) (nodegraphwire.Event, bool, error) {
+	prev, ok := st.conns[id]
 	if !ok {
-		g.mu.Unlock()
-		return nil
+		return nodegraphwire.Event{}, false, nil
 	}
-	lr := &lockedMemReader{g: g}
-	if err := g.validateRemoveLocked(ctx, lr, prev); err != nil {
-		g.mu.Unlock()
-		return err
+	if err := g.validateRemoveLocked(ctx, g.readerOver(st, now), prev); err != nil {
+		return nodegraphwire.Event{}, false, err
 	}
-	delete(g.conns, id)
-	delete(g.connByTriplet, connTriplet{src: prev.Src, dst: prev.Dst, kind: prev.Kind})
-	subs := slices.Clone(g.subscribers)
-	g.mu.Unlock()
-
-	cp := cloneConn(prev)
-	g.notifySubscribers(ctx, subs, nodegraphwire.Event{
-		ID:        g.nextEventID(),
-		Kind:      nodegraphwire.ConnectionRemoved,
-		Seq:       g.seq.Add(1),
-		Timestamp: now,
-		NodeID:    cp.Src,
-		Conn:      &cp,
-	})
-	return nil
+	st.dropConn(prev)
+	return connEvent(nodegraphwire.ConnectionRemoved, prev, now), true, nil
 }
 
-// RemoveConnections validates removal constraints and deletes all connections matching filter.
-func (g *MemGraph) RemoveConnections(ctx context.Context, filter nodegraphwire.ConnFilter) error {
-	now := time.Now().UTC()
-	g.mu.Lock()
-	lr := &lockedMemReader{g: g}
-	var targets []nodegraphwire.Connection
-	for _, c := range g.conns {
-		if matchesConnFilter(c, filter) {
-			if err := g.validateRemoveLocked(ctx, lr, c); err != nil {
-				g.mu.Unlock()
-				return err
-			}
-			targets = append(targets, c)
+func (s memState) dropConn(c nodegraphwire.Connection) {
+	delete(s.conns, c.ID)
+	triplet := connTriplet{src: c.Src, dst: c.Dst, kind: c.Kind}
+	if s.byTriplet[triplet] == c.ID {
+		delete(s.byTriplet, triplet)
+	}
+}
+
+func listNodes(st memState, filter nodegraphwire.NodeFilter) []nodegraphwire.Node {
+	var out []nodegraphwire.Node
+	for _, n := range st.nodes {
+		if matchesNodeFilter(n, filter) {
+			out = append(out, cloneNode(n))
 		}
 	}
-	for _, c := range targets {
-		delete(g.conns, c.ID)
-		delete(g.connByTriplet, connTriplet{src: c.Src, dst: c.Dst, kind: c.Kind})
-	}
-	subs := slices.Clone(g.subscribers)
-	g.mu.Unlock()
-
-	for _, c := range targets {
-		cp := cloneConn(c)
-		g.notifySubscribers(ctx, subs, nodegraphwire.Event{
-			ID:        g.nextEventID(),
-			Kind:      nodegraphwire.ConnectionRemoved,
-			Seq:       g.seq.Add(1),
-			Timestamp: now,
-			NodeID:    cp.Src,
-			Conn:      &cp,
-		})
-	}
-	return nil
+	slices.SortFunc(out, func(a, b nodegraphwire.Node) int {
+		return cmp.Compare(a.ID.String(), b.ID.String())
+	})
+	return out
 }
 
-// Emit delivers ev to all registered Subscribers outside MemGraph.mu.
-func (g *MemGraph) Emit(ctx context.Context, ev nodegraphwire.Event) {
-	if ev.Timestamp.IsZero() {
-		ev.Timestamp = time.Now().UTC()
+func listConns(st memState, filter nodegraphwire.ConnFilter, now time.Time) []nodegraphwire.Connection {
+	var out []nodegraphwire.Connection
+	for _, c := range st.conns {
+		if matchesConnFilter(c, filter) && (filter.IncludeExpired || connAlive(c, now)) {
+			out = append(out, cloneMemConnection(c))
+		}
 	}
-	ev.Seq = g.seq.Add(1)
-	if ev.ID == "" {
-		ev.ID = nodegraphwire.EventID(fmt.Sprintf("gev_%d", ev.Seq))
-	}
-	g.mu.RLock()
-	subs := slices.Clone(g.subscribers)
-	g.mu.RUnlock()
-	g.notifySubscribers(ctx, subs, ev)
-}
-
-func (g *MemGraph) nextEventID() nodegraphwire.EventID {
-	return nodegraphwire.EventID(fmt.Sprintf("gev_%d", g.seq.Load()+1))
+	slices.SortFunc(out, func(a, b nodegraphwire.Connection) int {
+		return cmp.Compare(a.ID, b.ID)
+	})
+	return out
 }
 
 func (g *MemGraph) validatePutLocked(ctx context.Context, r Reader, next nodegraphwire.Connection) error {
 	for _, c := range g.constraints {
 		if slices.Contains(c.Kinds(), next.Kind) {
-			if err := c.ValidatePut(ctx, r, cloneConn(next)); err != nil {
+			if err := c.ValidatePut(ctx, r, cloneMemConnection(next)); err != nil {
 				return err
 			}
 		}
@@ -403,7 +505,7 @@ func (g *MemGraph) validatePutLocked(ctx context.Context, r Reader, next nodegra
 func (g *MemGraph) validateRemoveLocked(ctx context.Context, r Reader, prev nodegraphwire.Connection) error {
 	for _, c := range g.constraints {
 		if slices.Contains(c.Kinds(), prev.Kind) {
-			if err := c.ValidateRemove(ctx, r, cloneConn(prev)); err != nil {
+			if err := c.ValidateRemove(ctx, r, cloneMemConnection(prev)); err != nil {
 				return err
 			}
 		}
@@ -417,7 +519,7 @@ func (g *MemGraph) validatePutWithReader(ctx context.Context, r Reader, next nod
 	g.mu.RUnlock()
 	for _, c := range constraints {
 		if slices.Contains(c.Kinds(), next.Kind) {
-			if err := c.ValidatePut(ctx, r, cloneConn(next)); err != nil {
+			if err := c.ValidatePut(ctx, r, cloneMemConnection(next)); err != nil {
 				return err
 			}
 		}
@@ -431,7 +533,7 @@ func (g *MemGraph) validateRemoveWithReader(ctx context.Context, r Reader, prev 
 	g.mu.RUnlock()
 	for _, c := range constraints {
 		if slices.Contains(c.Kinds(), prev.Kind) {
-			if err := c.ValidateRemove(ctx, r, cloneConn(prev)); err != nil {
+			if err := c.ValidateRemove(ctx, r, cloneMemConnection(prev)); err != nil {
 				return err
 			}
 		}
@@ -462,17 +564,29 @@ func (g *MemGraph) snapshotPolicyHooks() []PolicyHook {
 
 func (g *MemGraph) notifySubscribers(ctx context.Context, subs []Subscriber, ev nodegraphwire.Event) {
 	for _, s := range subs {
-		s.OnGraphEvent(ctx, ev)
+		copy := ev
+		copy.Payload = slices.Clone(ev.Payload)
+		if ev.Conn != nil {
+			copy.Conn = new(cloneMemConnection(*ev.Conn))
+		}
+		s.OnGraphEvent(ctx, copy)
 	}
 }
 
-// lockedMemReader serves Reader queries while MemGraph.mu is already held by the caller.
+func (g *MemGraph) readerOver(st memState, now time.Time) *lockedMemReader {
+	return &lockedMemReader{g: g, st: st, now: now}
+}
+
+// lockedMemReader serves Reader queries over st while MemGraph.mu is already held by the caller; st may be a
+// Commit's staged state.
 type lockedMemReader struct {
-	g *MemGraph
+	g   *MemGraph
+	st  memState
+	now time.Time
 }
 
 func (r *lockedMemReader) GetNode(_ context.Context, id nodegraphwire.NodeID) (*nodegraphwire.Node, error) {
-	n, ok := r.g.nodes[id]
+	n, ok := r.st.nodes[id]
 	if !ok {
 		return nil, nil
 	}
@@ -481,29 +595,11 @@ func (r *lockedMemReader) GetNode(_ context.Context, id nodegraphwire.NodeID) (*
 }
 
 func (r *lockedMemReader) ListNodes(_ context.Context, filter nodegraphwire.NodeFilter) ([]nodegraphwire.Node, error) {
-	var out []nodegraphwire.Node
-	for _, n := range r.g.nodes {
-		if matchesNodeFilter(n, filter) {
-			out = append(out, cloneNode(n))
-		}
-	}
-	slices.SortFunc(out, func(a, b nodegraphwire.Node) int {
-		return cmp.Compare(a.ID.String(), b.ID.String())
-	})
-	return out, nil
+	return listNodes(r.st, filter), nil
 }
 
 func (r *lockedMemReader) ListConnections(_ context.Context, filter nodegraphwire.ConnFilter) ([]nodegraphwire.Connection, error) {
-	var out []nodegraphwire.Connection
-	for _, c := range r.g.conns {
-		if matchesConnFilter(c, filter) {
-			out = append(out, cloneConn(c))
-		}
-	}
-	slices.SortFunc(out, func(a, b nodegraphwire.Connection) int {
-		return cmp.Compare(a.ID, b.ID)
-	})
-	return out, nil
+	return listConns(r.st, filter, r.now), nil
 }
 
 func (r *lockedMemReader) Can(ctx context.Context, src, dst nodegraphwire.NodeID, action nodegraphwire.Action) (nodegraphwire.Decision, error) {
@@ -572,6 +668,7 @@ func matchesNodeFilter(n nodegraphwire.Node, filter nodegraphwire.NodeFilter) bo
 	return true
 }
 
+// matchesConnFilter matches Kind, Src, Dst and MinEpoch; expiry needs a clock and is checked by connAlive.
 func matchesConnFilter(c nodegraphwire.Connection, filter nodegraphwire.ConnFilter) bool {
 	if filter.Kind != "" && c.Kind != filter.Kind {
 		return false
@@ -582,15 +679,39 @@ func matchesConnFilter(c nodegraphwire.Connection, filter nodegraphwire.ConnFilt
 	if filter.Dst != nil && c.Dst != *filter.Dst {
 		return false
 	}
+	if filter.MinEpoch > 0 && c.Epoch < filter.MinEpoch {
+		return false
+	}
 	return true
+}
+
+// connAlive reports whether c has not expired at now: a nil ExpiresAt never expires, and ExpiresAt <= now has.
+func connAlive(c nodegraphwire.Connection, now time.Time) bool {
+	return c.ExpiresAt == nil || now.Before(*c.ExpiresAt)
 }
 
 func defaultConnectionID(src nodegraphwire.NodeID, kind nodegraphwire.ConnectionKind, dst nodegraphwire.NodeID) nodegraphwire.ConnectionID {
 	return nodegraphwire.ConnectionID(src.String() + "|" + string(kind) + "|" + dst.String())
 }
 
+// clockTime converts the single reading through the public ordering on Instant.
+func clockTime(c clock.Clock) time.Time {
+	stamp := c.Now().Stamp()
+	lo, hi := int64(math.MinInt64), int64(math.MaxInt64)
+	for lo < hi {
+		// The unsigned distance also fits when the interval spans the epoch.
+		mid := lo + int64((uint64(hi)-uint64(lo))/2)
+		if stamp.Before(instant.At(time.Unix(0, mid+1))) {
+			hi = mid
+		} else {
+			lo = mid + 1
+		}
+	}
+	return time.Unix(0, lo).UTC()
+}
+
 var (
-	_ Port     = (*MemGraph)(nil)
+	_ Kernel   = (*MemGraph)(nil)
 	_ HookSink = (*MemGraph)(nil)
 )
 

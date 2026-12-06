@@ -3,6 +3,7 @@ package seam
 import (
 	"strconv"
 
+	"github.com/nwverse/persona/server/internal/domainkit/clock"
 	"github.com/nwverse/persona/server/internal/domainkit/defect"
 	"github.com/nwverse/persona/server/internal/nodegraph"
 )
@@ -55,24 +56,54 @@ func (k Kernel) PolicyHook(p nodegraph.PolicyHook) {
 	reg.policyHooks = append(reg.policyHooks, p)
 }
 
-// BindGraph installs all registered graph constraints, subscribers, decorators, and policy hooks into sink.
-// A zero Registry or a nil sink is a defect.
+// GraphKernelBinder is an optional hook capability. Binding supplies the same
+// clock that the kernel uses to commit and claim. A hook registered in several
+// slots can receive the same binding more than once.
+type GraphKernelBinder interface {
+	BindGraphKernel(nodegraph.Kernel, clock.Clock)
+}
+
+// BindGraph installs the registered hooks. A sink implementing Kernel also
+// supplies its graph and clock to kernel-aware hooks.
 func (r *Registry) BindGraph(sink nodegraph.HookSink) {
+	kernel, _ := sink.(nodegraph.Kernel)
+	r.bindGraph(sink, kernel)
+}
+
+// BindGraphKernel installs hooks on sink using kernel for their operations.
+// It also supports a composition root with separate hook and kernel ports.
+func (r *Registry) BindGraphKernel(sink nodegraph.HookSink, kernel nodegraph.Kernel) {
+	if kernel == nil {
+		defect.Raise("seam.Registry.BindGraphKernel", "the graph Kernel is nil")
+	}
+	r.bindGraph(sink, kernel)
+}
+
+func (r *Registry) bindGraph(sink nodegraph.HookSink, kernel nodegraph.Kernel) {
 	const op = "seam.Registry.BindGraph"
 	r.made(op)
 	if sink == nil {
 		defect.Raise(op, "the HookSink is nil")
 	}
+	bind := func(hook any) {
+		if b, ok := hook.(GraphKernelBinder); ok && kernel != nil {
+			b.BindGraphKernel(kernel, kernel.Clock())
+		}
+	}
 	for _, c := range r.constraints {
+		bind(c)
 		sink.RegisterConstraint(c)
 	}
 	for _, s := range r.subscribers {
+		bind(s)
 		sink.RegisterSubscriber(s)
 	}
 	for _, d := range r.decorators {
+		bind(d)
 		sink.RegisterDecorator(d)
 	}
 	for _, p := range r.policyHooks {
+		bind(p)
 		sink.RegisterPolicyHook(p)
 	}
 }
