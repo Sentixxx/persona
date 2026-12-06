@@ -321,7 +321,8 @@ func copyTime(t *time.Time) *time.Time {
 	if t == nil {
 		return nil
 	}
-	return new(*t)
+	v := *t
+	return &v
 }
 
 func connEvent(kind nodegraphwire.EventKind, c nodegraphwire.Connection, now time.Time) nodegraphwire.Event {
@@ -556,7 +557,8 @@ func (g *MemGraph) notifySubscribers(ctx context.Context, subs []Subscriber, ev 
 		copy := ev
 		copy.Payload = slices.Clone(ev.Payload)
 		if ev.Conn != nil {
-			copy.Conn = new(cloneMemConnection(*ev.Conn))
+			cp := cloneMemConnection(*ev.Conn)
+			copy.Conn = &cp
 		}
 		s.OnGraphEvent(ctx, copy)
 	}

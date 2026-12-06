@@ -43,14 +43,14 @@ CREATE INDEX IF NOT EXISTS idx_connections_expires_at ON connections (expires_at
 CREATE TABLE IF NOT EXISTS nodegraph_signals (
     id              TEXT        PRIMARY KEY,
     kind            TEXT        NOT NULL CHECK (kind ~ '^[a-z][a-z0-9_.-]{0,63}$'),
-    src_node_id     TEXT        NOT NULL DEFAULT '',
+    src_node_id     TEXT,
     dst_node_id     TEXT        NOT NULL,
     deliver_at      TIMESTAMPTZ NOT NULL,
     idempotency_key TEXT        NOT NULL UNIQUE,
     correlation_id  TEXT        NOT NULL DEFAULT '',
     authority       JSONB       NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(authority) = 'object'),
     epoch           BIGINT      NOT NULL DEFAULT 0,
-    lease_edge_id   TEXT        NOT NULL DEFAULT '',
+    lease_edge_id   TEXT,
     state           TEXT        NOT NULL DEFAULT 'pending'
                                 CHECK (state IN ('pending', 'leased', 'delivered', 'fenced', 'dead', 'cancelled')),
     payload         JSONB,

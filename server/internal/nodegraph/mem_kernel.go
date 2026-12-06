@@ -195,12 +195,15 @@ func (g *MemGraph) stageGraph(ctx context.Context, st memState, req CommitReques
 	// A receipt is itself a set of checks for the final state, even when a
 	// batch changes the same edge more than once or puts and removes it.
 	for i, n := range r.Nodes {
-		r.Nodes[i].ExpectedRevision = new(st.nodes[n.ID].Revision)
+		rev := st.nodes[n.ID].Revision
+		r.Nodes[i].ExpectedRevision = &rev
 	}
 	for i, check := range r.Edges {
 		if e, ok := st.conns[check.ID]; ok {
+			rev := e.Revision
+			ep := Epoch(e.Epoch)
 			r.Edges[i] = EdgeCheck{ID: e.ID, Src: e.Src, Dst: e.Dst, Kind: e.Kind, MustExist: true,
-				ExpectedRevision: &e.Revision, ExpectedEpoch: new(Epoch(e.Epoch))}
+				ExpectedRevision: &rev, ExpectedEpoch: &ep}
 		}
 	}
 	return r, nil
