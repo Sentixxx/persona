@@ -72,9 +72,6 @@ func (g *MemGraph) commitLocked(ctx context.Context, req CommitRequest) (CommitR
 		if err := CheckSignal(s); err != nil {
 			return CommitReceipt{}, err
 		}
-		if s.Epoch < 0 || s.Attempts < 0 || s.MaxAttempts < 0 {
-			return CommitReceipt{}, fmt.Errorf("nodegraph: signal epoch and attempt counts must be nonnegative")
-		}
 		id := cmp.Or(g.sigByKey[s.IdempotencyKey], keys[s.IdempotencyKey])
 		if id == "" {
 			id = s.ID

@@ -36,8 +36,8 @@ func CheckNode(n nodegraphwire.Node) error {
 	if err := checkNodeID(n.ID, "node id"); err != nil {
 		return err
 	}
-	if n.Kind != "" && !n.Kind.Valid() {
-		return fmt.Errorf("%w: node kind %q", ErrInvalid, n.Kind)
+	if n.Kind != "" && n.Kind != n.ID.Kind {
+		return fmt.Errorf("%w: node kind %q does not match id kind %q", ErrInvalid, n.Kind, n.ID.Kind)
 	}
 	if n.State != "" && !n.State.Valid() {
 		return fmt.Errorf("%w: node state %q", ErrInvalid, n.State)
@@ -90,6 +90,9 @@ func CheckSignal(s nodegraphwire.Signal) error {
 		if err := checkNodeID(s.Src, "signal src"); err != nil {
 			return err
 		}
+	}
+	if s.Epoch < 0 || s.Attempts < 0 || s.MaxAttempts < 0 {
+		return fmt.Errorf("%w: signal epoch and attempt counts must be nonnegative", ErrInvalid)
 	}
 	return nil
 }

@@ -84,28 +84,107 @@ func (s *StoreAdapter) UpsertNode(ctx context.Context, node nodegraphwire.Node) 
 	if s.backing == nil {
 		return s.mem.UpsertNode(ctx, node)
 	}
-	return s.backing.UpsertGraphNode(ctx, node)
+	prev, err := s.backing.GetGraphNode(ctx, node.ID)
+	if err != nil {
+		return nodegraphwire.Node{}, err
+	}
+	saved, err := s.backing.UpsertGraphNode(ctx, node)
+	if err != nil {
+		return nodegraphwire.Node{}, err
+	}
+	kind := nodegraphwire.NodeUpserted
+	if prev != nil && prev.State != saved.State {
+		kind = nodegraphwire.NodeStateChanged
+	}
+	s.Emit(ctx, nodegraphwire.Event{Kind: kind, Timestamp: s.now(), NodeID: saved.ID})
+	return saved, nil
 }
 
 func (s *StoreAdapter) PutConnection(ctx context.Context, conn nodegraphwire.Connection) (nodegraphwire.Connection, error) {
 	if s.backing == nil {
 		return s.mem.PutConnection(ctx, conn)
 	}
-	return s.backing.PutGraphConnection(ctx, conn)
+	if err := CheckConnection(conn); err != nil {
+		return nodegraphwire.Connection{}, err
+	}
+	existing, err := s.backing.ListGraphConnections(ctx, nodegraphwire.ConnFilter{
+		Src:            &conn.Src,
+		Dst:            &conn.Dst,
+		Kind:           conn.Kind,
+		IncludeExpired: true,
+	})
+	if err != nil {
+		return nodegraphwire.Connection{}, err
+	}
+	var replaced *nodegraphwire.Connection
+	if len(existing) > 0 && conn.ID != "" && conn.ID != existing[0].ID {
+		if err := s.mem.validateRemoveWithReader(ctx, s, existing[0]); err != nil {
+			return nodegraphwire.Connection{}, err
+		}
+		cp := existing[0]
+		replaced = &cp
+	}
+	if err := s.mem.validatePutWithReader(ctx, s, conn); err != nil {
+		return nodegraphwire.Connection{}, err
+	}
+	saved, err := s.backing.PutGraphConnection(ctx, conn)
+	if err != nil {
+		return nodegraphwire.Connection{}, err
+	}
+	now := s.now()
+	if replaced != nil {
+		s.Emit(ctx, connEvent(nodegraphwire.ConnectionRemoved, *replaced, now))
+	}
+	s.Emit(ctx, connEvent(nodegraphwire.ConnectionPut, saved, now))
+	return saved, nil
 }
 
 func (s *StoreAdapter) RemoveConnection(ctx context.Context, id nodegraphwire.ConnectionID) error {
 	if s.backing == nil {
 		return s.mem.RemoveConnection(ctx, id)
 	}
-	return s.backing.RemoveGraphConnection(ctx, id)
+	existing, err := s.backing.GraphGrantEdges(ctx, []nodegraphwire.ConnectionID{id})
+	if err != nil {
+		return err
+	}
+	for _, c := range existing {
+		if err := s.mem.validateRemoveWithReader(ctx, s, c); err != nil {
+			return err
+		}
+	}
+	if err := s.backing.RemoveGraphConnection(ctx, id); err != nil {
+		return err
+	}
+	now := s.now()
+	for _, c := range existing {
+		s.Emit(ctx, connEvent(nodegraphwire.ConnectionRemoved, c, now))
+	}
+	return nil
 }
 
 func (s *StoreAdapter) RemoveConnections(ctx context.Context, filter nodegraphwire.ConnFilter) error {
 	if s.backing == nil {
 		return s.mem.RemoveConnections(ctx, filter)
 	}
-	return s.backing.RemoveGraphConnections(ctx, filter)
+	query := filter
+	query.IncludeExpired = true
+	targets, err := s.backing.ListGraphConnections(ctx, query)
+	if err != nil {
+		return err
+	}
+	for _, c := range targets {
+		if err := s.mem.validateRemoveWithReader(ctx, s, c); err != nil {
+			return err
+		}
+	}
+	if err := s.backing.RemoveGraphConnections(ctx, filter); err != nil {
+		return err
+	}
+	now := s.now()
+	for _, c := range targets {
+		s.Emit(ctx, connEvent(nodegraphwire.ConnectionRemoved, c, now))
+	}
+	return nil
 }
 
 func (s *StoreAdapter) Emit(ctx context.Context, ev nodegraphwire.Event) { s.mem.Emit(ctx, ev) }
@@ -118,7 +197,36 @@ func (s *StoreAdapter) Commit(ctx context.Context, req CommitRequest) (CommitRec
 	if s.backing == nil {
 		return s.mem.Commit(ctx, req)
 	}
-	return s.backing.CommitGraph(ctx, req, s.now())
+	for _, edge := range req.PutEdges {
+		if err := CheckConnection(edge); err != nil {
+			return CommitReceipt{}, err
+		}
+		if err := s.mem.validatePutWithReader(ctx, s, edge); err != nil {
+			return CommitReceipt{}, err
+		}
+	}
+	if len(req.RemoveEdges) > 0 {
+		existing, err := s.backing.GraphGrantEdges(ctx, req.RemoveEdges)
+		if err != nil {
+			return CommitReceipt{}, err
+		}
+		for _, c := range existing {
+			if err := s.mem.validateRemoveWithReader(ctx, s, c); err != nil {
+				return CommitReceipt{}, err
+			}
+		}
+	}
+	receipt, err := s.backing.CommitGraph(ctx, req, s.now())
+	if err != nil {
+		return CommitReceipt{}, err
+	}
+	for _, ev := range req.Events {
+		if ev.Timestamp.IsZero() {
+			ev.Timestamp = receipt.CommittedAt
+		}
+		s.Emit(ctx, ev)
+	}
+	return receipt, nil
 }
 
 func (s *StoreAdapter) ClaimDue(ctx context.Context, kinds []SignalKind, owner LeaseOwner, limit int, lease time.Duration) ([]Delivery, error) {

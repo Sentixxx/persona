@@ -634,7 +634,8 @@ func matchesNodeFilter(n nodegraphwire.Node, filter nodegraphwire.NodeFilter) bo
 		return false
 	}
 	for k, v := range filter.Labels {
-		if n.Labels[k] != v {
+		got, ok := n.Labels[k]
+		if !ok || got != v {
 			return false
 		}
 	}
