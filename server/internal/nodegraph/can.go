@@ -2,7 +2,6 @@ package nodegraph
 
 import (
 	"context"
-	"encoding/json"
 	"maps"
 	"slices"
 	"time"
@@ -16,7 +15,7 @@ func cloneNode(n nodegraphwire.Node) nodegraphwire.Node {
 		cp.Labels = maps.Clone(n.Labels)
 	}
 	if n.Meta != nil {
-		cp.Meta = append(json.RawMessage(nil), n.Meta...)
+		cp.Meta = append(nodegraphwire.OpaqueJSON(nil), n.Meta...)
 	}
 	return cp
 }
@@ -27,7 +26,7 @@ func cloneConn(c nodegraphwire.Connection) nodegraphwire.Connection {
 		cp.Perms = slices.Clone(c.Perms)
 	}
 	if c.Meta != nil {
-		cp.Meta = append(json.RawMessage(nil), c.Meta...)
+		cp.Meta = append(nodegraphwire.OpaqueJSON(nil), c.Meta...)
 	}
 	return cp
 }
@@ -39,10 +38,6 @@ func cloneAuthority(a Authority) Authority {
 	}
 	if a.Perms != nil {
 		cp.Perms = slices.Clone(a.Perms)
-	}
-	if a.ExpiresAt != nil {
-		t := *a.ExpiresAt
-		cp.ExpiresAt = &t
 	}
 	return cp
 }
@@ -59,7 +54,7 @@ func (g *MemGraph) Verify(ctx context.Context, auth Authority) (Decision, error)
 }
 
 func verifyGrantChain(auth Authority, edges map[ConnectionID]Connection, now time.Time) (Decision, error) {
-	if auth.ExpiresAt != nil && !now.Before(*auth.ExpiresAt) {
+	if !auth.ExpiresAt.IsZero() && !now.Before(auth.ExpiresAt) {
 		return Decision{Code: "expired", Reason: "grant expired"}, ErrExpired
 	}
 	if auth.Principal.IsZero() || auth.Target.IsZero() || len(auth.Chain) == 0 {

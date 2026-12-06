@@ -20,15 +20,34 @@ const graphSignalColumns = `id, kind, coalesce(src_node_id, ''), coalesce(dst_no
 
 func scanGraphSignal(row pgx.CollectableRow) (wire.Signal, error) {
 	var s wire.Signal
-	var src, dst string
+	var src, dst, lastError string
+	var payload []byte
+	var leaseUntil, deliveredAt *time.Time
 	err := row.Scan(&s.ID, &s.Kind, &src, &dst, &s.DeliverAt, &s.IdempotencyKey, &s.CorrelationID,
-		&s.Authority, &s.Epoch, &s.LeaseEdge, &s.State, &s.Payload, &s.Attempts, &s.MaxAttempts,
-		&s.Generation, &s.LeaseOwner, &s.LeaseUntil, &s.LastError, &s.CreatedAt, &s.UpdatedAt, &s.DeliveredAt)
+		&s.Authority, &s.Epoch, &s.LeaseEdge, &s.State, &payload, &s.Attempts, &s.MaxAttempts,
+		&s.Generation, &s.LeaseOwner, &leaseUntil, &lastError, &s.CreatedAt, &s.UpdatedAt, &deliveredAt)
 	if err == nil && src != "" {
 		s.Src, err = wire.ParseNodeID(src)
 	}
 	if err == nil && dst != "" {
 		s.Dst, err = wire.ParseNodeID(dst)
+	}
+	if len(payload) > 0 {
+		s.Payload = wire.OpaqueJSON(payload)
+	}
+	if leaseUntil != nil {
+		s.LeaseUntil = leaseUntil.UTC()
+	}
+	if deliveredAt != nil {
+		s.DeliveredAt = deliveredAt.UTC()
+	}
+	if lastError != "" {
+		code := wire.SignalFailureRetry
+		switch s.State {
+		case wire.SignalDead, wire.SignalCancelled, wire.SignalFenced:
+			code = wire.SignalFailureDiscard
+		}
+		s.LastError = wire.SignalFailure{Code: code, Message: lastError}
 	}
 	return s, err
 }
@@ -58,7 +77,7 @@ func enqueueGraphSignal(ctx context.Context, tx pgx.Tx, s wire.Signal, now time.
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,NULLIF($10,''),$11,$12,$13,$14,$15,$15)
 		ON CONFLICT (idempotency_key) DO NOTHING RETURNING id`, s.ID, s.Kind,
 		optionalGraphNodeID(s.Src), optionalGraphNodeID(s.Dst), s.DeliverAt, s.IdempotencyKey, s.CorrelationID,
-		s.Authority, s.Epoch, s.LeaseEdge, s.Payload, s.MaxAttempts, s.Attempts, s.LastError, now).Scan(&id)
+		s.Authority, s.Epoch, s.LeaseEdge, []byte(s.Payload), s.MaxAttempts, s.Attempts, s.LastError.Message, now).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// A replay returns the original ID even after the signal has been delivered.
 		err = tx.QueryRow(ctx, `SELECT id FROM nodegraph_signals WHERE idempotency_key = $1`, s.IdempotencyKey).Scan(&id)
@@ -107,7 +126,7 @@ func (s *NodeGraphStore) ClaimDueSignals(ctx context.Context, kinds []wire.Signa
 			}
 			for _, signal := range changed {
 				if signal.State == wire.SignalLeased {
-					deliveries = append(deliveries, wire.Delivery{Signal: signal, LeaseUntil: *signal.LeaseUntil,
+					deliveries = append(deliveries, wire.Delivery{Signal: signal, LeaseUntil: signal.LeaseUntil,
 						Claim: wire.Claim{SignalID: signal.ID, Generation: signal.Generation}})
 				}
 			}
@@ -200,7 +219,7 @@ func (s *NodeGraphStore) ListGraphSignals(ctx context.Context, f wire.SignalFilt
 		WHERE ($1::text IS NULL OR dst_node_id = $1) AND ($2 = '' OR kind = $2)
 			AND ($3 = '' OR state = $3) AND ($4 = '' OR idempotency_key = $4)
 			AND ($5::timestamptz IS NULL OR deliver_at <= $5)
-		ORDER BY deliver_at, id LIMIT NULLIF($6::int, 0)`, dst, f.Kind, f.State, f.IdempotencyKey, f.DueBefore, max(f.Limit, 0))
+		ORDER BY deliver_at, id LIMIT NULLIF($6::int, 0)`, dst, f.Kind, f.State, f.IdempotencyKey, optionalGraphTime(f.DueBefore), max(f.Limit, 0))
 	if err != nil {
 		return nil, err
 	}

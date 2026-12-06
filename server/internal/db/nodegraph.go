@@ -63,11 +63,19 @@ const graphEdgeColumns = "id, src_node_id, dst_node_id, kind, perms, source, loc
 
 func graphSystemTime() time.Time { return time.Now().UTC() }
 
+func optionalGraphTime(t time.Time) *time.Time {
+	if t.IsZero() {
+		return nil
+	}
+	v := t
+	return &v
+}
+
 func scanGraphNodeRow(row pgx.Row) (nodegraphwire.Node, bool, error) {
 	var nodeIDRaw, kindRaw, scopeRaw, entityRaw, stateRaw string
 	var revision int64
 	var labelsJSON []byte
-	var meta json.RawMessage
+	var meta []byte
 	var createdAt, updatedAt time.Time
 	err := row.Scan(&nodeIDRaw, &kindRaw, &scopeRaw, &entityRaw, &stateRaw, &labelsJSON, &meta, &revision, &createdAt, &updatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -91,7 +99,7 @@ func scanGraphNodeRow(row pgx.Row) (nodegraphwire.Node, bool, error) {
 		Kind:      nodegraphwire.NodeKind(kindRaw),
 		State:     nodegraphwire.NodeState(stateRaw),
 		Labels:    labels,
-		Meta:      meta,
+		Meta:      nodegraphwire.OpaqueJSON(meta),
 		Revision:  revision,
 		CreatedAt: createdAt.UTC(),
 		UpdatedAt: updatedAt.UTC(),
@@ -125,9 +133,13 @@ func scanGraphConnRow(row pgx.Row) (nodegraphwire.Connection, bool, error) {
 	for _, p := range permsRaw {
 		perms = append(perms, nodegraphwire.Perm(p))
 	}
-	var meta json.RawMessage
+	var meta nodegraphwire.OpaqueJSON
 	if len(metaJSON) > 0 && string(metaJSON) != "{}" {
-		meta = append(json.RawMessage(nil), metaJSON...)
+		meta = append(nodegraphwire.OpaqueJSON(nil), metaJSON...)
+	}
+	var exp time.Time
+	if expiresAt != nil {
+		exp = expiresAt.UTC()
 	}
 	return nodegraphwire.Connection{
 		ID:        nodegraphwire.ConnectionID(idRaw),
@@ -140,7 +152,7 @@ func scanGraphConnRow(row pgx.Row) (nodegraphwire.Connection, bool, error) {
 		Meta:      meta,
 		Revision:  rev,
 		Epoch:     epoch,
-		ExpiresAt: expiresAt,
+		ExpiresAt: exp,
 		CreatedAt: createdAt.UTC(),
 		UpdatedAt: updatedAt.UTC(),
 	}, true, nil
@@ -184,7 +196,7 @@ func upsertGraphNodeAt(ctx context.Context, exec dbExec, node nodegraphwire.Node
 			updated_at = EXCLUDED.updated_at
 		RETURNING `+graphNodeColumns,
 		norm.ID.String(), string(norm.Kind), string(norm.ID.Scope), string(norm.ID.Entity),
-		string(norm.State), labelsJSON, norm.CreatedAt, norm.UpdatedAt, norm.Meta))
+		string(norm.State), labelsJSON, norm.CreatedAt, norm.UpdatedAt, []byte(norm.Meta)))
 	return saved, err
 }
 
@@ -257,9 +269,9 @@ func putGraphConnectionAt(ctx context.Context, exec dbExec, conn nodegraphwire.C
 	for i, p := range conn.Perms {
 		perms[i] = string(p)
 	}
-	meta := conn.Meta
+	meta := []byte(conn.Meta)
 	if len(meta) == 0 {
-		meta = json.RawMessage(`{}`)
+		meta = []byte(`{}`)
 	}
 
 	if existed {
@@ -274,7 +286,7 @@ func putGraphConnectionAt(ctx context.Context, exec dbExec, conn nodegraphwire.C
 			updated_at = $9
 		WHERE id = $1
 		RETURNING `+graphEdgeColumns,
-			string(id), perms, string(srcKind), conn.Locked, meta, rev, epoch, conn.ExpiresAt, updatedAt))
+			string(id), perms, string(srcKind), conn.Locked, meta, rev, epoch, optionalGraphTime(conn.ExpiresAt), updatedAt))
 		return saved, err
 	}
 
@@ -283,7 +295,7 @@ func putGraphConnectionAt(ctx context.Context, exec dbExec, conn nodegraphwire.C
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 		RETURNING `+graphEdgeColumns,
 		string(id), conn.Src.String(), conn.Dst.String(), string(conn.Kind),
-		perms, string(srcKind), conn.Locked, meta, rev, createdAt, updatedAt, epoch, conn.ExpiresAt))
+		perms, string(srcKind), conn.Locked, meta, rev, createdAt, updatedAt, epoch, optionalGraphTime(conn.ExpiresAt)))
 	return saved, err
 }
 

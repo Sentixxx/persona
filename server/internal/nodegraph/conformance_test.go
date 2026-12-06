@@ -250,7 +250,7 @@ func runKernelConformance(t *testing.T, factory func(*testing.T, clock.Clock) Ke
 			t.Fatalf("fenced redelivery = %+v, %v", ds, err)
 		}
 		rows, err := k.ListSignals(t.Context(), SignalFilter{State: nodegraphwire.SignalFenced})
-		if err != nil || len(rows) != 1 || rows[0].LeaseUntil != nil {
+		if err != nil || len(rows) != 1 || !rows[0].LeaseUntil.IsZero() {
 			t.Fatalf("fenced signals = %+v, %v", rows, err)
 		}
 	})
@@ -260,7 +260,7 @@ func runKernelConformance(t *testing.T, factory func(*testing.T, clock.Clock) Ke
 		expires := start.Add(time.Minute)
 		read := nodegraphwire.PermRead
 		one := Connection{ID: "one", Src: a, Dst: b, Kind: nodegraphwire.ConnectionKind("grant"), Perms: []Perm{read}}
-		two := Connection{ID: "two", Src: b, Dst: c, Kind: nodegraphwire.ConnectionKind("grant"), Epoch: 3, Perms: []Perm{read}, ExpiresAt: &expires}
+		two := Connection{ID: "two", Src: b, Dst: c, Kind: nodegraphwire.ConnectionKind("grant"), Epoch: 3, Perms: []Perm{read}, ExpiresAt: expires}
 		mustKernelCommit(t, k, CommitRequest{PutEdges: []Connection{one, two}})
 		auth := Authority{Principal: a, Target: c, Action: nodegraphwire.ActionRead, Perms: []Perm{read},
 			Chain: []GrantHop{{Edge: one.ID}, {Edge: two.ID, Epoch: 3}}}
@@ -284,7 +284,7 @@ func runKernelConformance(t *testing.T, factory func(*testing.T, clock.Clock) Ke
 		two.Perms = []Perm{read}
 		mustKernelCommit(t, k, CommitRequest{PutEdges: []Connection{two}})
 		bad = auth
-		bad.ExpiresAt = &start
+		bad.ExpiresAt = start
 		verify(bad, false, "expired", ErrExpired)
 		mustKernelCommit(t, k, CommitRequest{BumpEpoch: []ConnectionID{one.ID}})
 		verify(auth, false, "fenced", ErrFenced)
