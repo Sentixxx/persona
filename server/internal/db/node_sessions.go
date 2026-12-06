@@ -35,6 +35,7 @@ func normalizeSegmentInputs(ids []string) []string {
 // rows without a launcher or directory; newer nodes ignore those rows when loading
 // and write no rows for sessions they did not start (#5510).
 type NodeSession struct {
+	CodexGoalPause   json.RawMessage `json:"codex_goal_pause,omitempty"`
 	ModelSource      json.RawMessage `json:"model_source,omitempty"`
 	CreationID       string          `json:"creation_id,omitempty"`
 	Incarnation      string          `json:"incarnation,omitempty"`
@@ -175,7 +176,8 @@ func (d *DB) PutNodeSession(ctx context.Context, machine, id string, s NodeSessi
 			'agy_idle_uncompactable', $42::jsonb, 'external_resume', $43::boolean, 'launch_transcript', $44::text,
 			'app_mode_at', $45::bigint, 'agy_idle_compacted', $46::jsonb, 'is_subagent', $47::boolean,
 			'parent_session_id', $48::text, 'parent_machine_id', $49::text, 'subagent_origin', $50::text,
-			'guest_room_id', $51::text, 'assistant_start_id', $52::text), now() FROM saved
+			'guest_room_id', $51::text, 'assistant_start_id', $52::text,
+			'codex_goal_pause', $53::jsonb), now() FROM saved
 		ON CONFLICT (key) DO UPDATE SET value = (CASE
 			WHEN COALESCE((settings.value->>'stop_cause_at')::bigint, 0) > $26
 				OR (COALESCE((settings.value->>'stop_cause_at')::bigint, 0) = $26
@@ -194,7 +196,8 @@ func (d *DB) PutNodeSession(ctx context.Context, machine, id string, s NodeSessi
 				'is_subagent', COALESCE((settings.value->>'is_subagent')::boolean, false) OR $47::boolean,
 				'parent_session_id', COALESCE(NULLIF(settings.value->>'parent_session_id', ''), $48::text),
 				'parent_machine_id', COALESCE(NULLIF(settings.value->>'parent_machine_id', ''), $49::text),
-				'subagent_origin', COALESCE(NULLIF(settings.value->>'subagent_origin', ''), $50::text))
+				'subagent_origin', COALESCE(NULLIF(settings.value->>'subagent_origin', ''), $50::text),
+				'codex_goal_pause', COALESCE($53::jsonb, settings.value->'codex_goal_pause'))
 			-- start_op_id is immutable once recorded: a later update carrying "" keeps the original op id.
 			|| CASE WHEN COALESCE(settings.value->>'start_op_id', '') <> '' AND $37::text = ''
 				THEN jsonb_build_object('start_op_id', settings.value->'start_op_id')
@@ -233,7 +236,7 @@ func (d *DB) PutNodeSession(ctx context.Context, machine, id string, s NodeSessi
 		modelRecovery, s.FollowsSetting, string(s.StopCause), s.StopCauseAt, s.AwaitingFirstMessage, jsonOrNil(s.IdleCompaction), s.Origin, s.OriginKnown,
 		s.EngineRuntime, jsonOrNil(s.ModelSource), s.DesktopPendingModel, s.DesktopPendingEffort, s.AppModeExplicit, s.RanAt, s.StartOpID, s.RemoteAgent,
 		jsonOrNil(segmentInputs), jsonOrNil(s.OrcaTerminal), s.RuntimeAssistant, jsonOrNil(s.AgyIdleUncompactable), s.ExternalResume, s.LaunchTranscript, s.AppModeAt,
-		jsonOrNil(s.AgyIdleCompacted), s.IsSubagent, s.ParentSessionID, s.ParentMachineID, s.SubagentOrigin, s.GuestRoomID, s.AssistantStartID)
+		jsonOrNil(s.AgyIdleCompacted), s.IsSubagent, s.ParentSessionID, s.ParentMachineID, s.SubagentOrigin, s.GuestRoomID, s.AssistantStartID, jsonOrNil(s.CodexGoalPause))
 	return err
 }
 
@@ -249,6 +252,7 @@ const nodeSessionsSQL = `SELECT n.session_id, n.pane, n.launcher, n.cwd, n.start
 
 // nodeModel is the node_model.<machine>.<session> settings value PutNodeSession writes.
 type nodeModel struct {
+	CodexGoalPause       json.RawMessage `json:"codex_goal_pause"`
 	Model                string          `json:"model"`
 	ModelFingerprint     string          `json:"model_fingerprint"`
 	ModelEffort          string          `json:"model_effort"`
@@ -338,6 +342,7 @@ func (d *DB) NodeSessions(ctx context.Context, machine string) (map[string]NodeS
 		s.PendingHandoff = jsonOrNil(m.PendingHandoff)
 		s.ModelRecovery = jsonOrNil(m.ModelRecovery)
 		s.IdleCompaction = jsonOrNil(m.IdleCompaction)
+		s.CodexGoalPause = jsonOrNil(m.CodexGoalPause)
 		s.AgyIdleUncompactable = jsonOrNil(m.AgyIdleUncompactable)
 		s.AgyIdleCompacted = jsonOrNil(m.AgyIdleCompacted)
 		s.IsSubagent = m.IsSubagent
