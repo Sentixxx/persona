@@ -181,6 +181,7 @@ const (
 	ConnBelongsTo    ConnectionKind = "belongs_to"
 	ConnWorkspace    ConnectionKind = "workspace"
 	ConnRunsOn       ConnectionKind = "runs_on"
+	ConnLease        ConnectionKind = "lease"
 	ConnContinues    ConnectionKind = "continues"
 	ConnWorksOn      ConnectionKind = "works_on"
 	ConnAttachedTo   ConnectionKind = "attached_to"
@@ -250,6 +251,7 @@ type Node struct {
 	State     NodeState         `json:"state"`
 	Labels    map[string]string `json:"labels,omitempty"`
 	Meta      json.RawMessage   `json:"meta,omitempty"`
+	Revision  int64             `json:"revision,omitempty"`
 	CreatedAt time.Time         `json:"created_at"`
 	UpdatedAt time.Time         `json:"updated_at"`
 }
@@ -265,16 +267,19 @@ type Connection struct {
 	Locked    bool            `json:"locked,omitempty"`
 	Meta      json.RawMessage `json:"meta,omitempty"`
 	Revision  int64           `json:"revision"`
+	Epoch     int64           `json:"epoch,omitempty"`
+	ExpiresAt *time.Time      `json:"expires_at,omitempty"`
 	CreatedAt time.Time       `json:"created_at"`
 	UpdatedAt time.Time       `json:"updated_at"`
 }
 
-// Decision is the result of a graph Can(src, dst, action) evaluation.
+// Decision is the result of a graph Can(src, dst, action) or Verify(authority) evaluation.
 type Decision struct {
-	Allowed bool    `json:"allowed"`
-	Reason  string  `json:"reason,omitempty"`
-	Blocker *NodeID `json:"blocker,omitempty"`
-	Code    string  `json:"code,omitempty"`
+	Allowed   bool       `json:"allowed"`
+	Reason    string     `json:"reason,omitempty"`
+	Blocker   *NodeID    `json:"blocker,omitempty"`
+	Code      string     `json:"code,omitempty"`
+	Authority *Authority `json:"authority,omitempty"`
 }
 
 // Event is an immutable graph mutation or domain notification emitted by Writer.Emit or mutations.
@@ -297,9 +302,11 @@ type NodeFilter struct {
 
 // ConnFilter selects connections matching non-zero fields.
 type ConnFilter struct {
-	Src  *NodeID        `json:"src,omitempty"`
-	Dst  *NodeID        `json:"dst,omitempty"`
-	Kind ConnectionKind `json:"kind,omitempty"`
+	Src            *NodeID        `json:"src,omitempty"`
+	Dst            *NodeID        `json:"dst,omitempty"`
+	Kind           ConnectionKind `json:"kind,omitempty"`
+	IncludeExpired bool           `json:"include_expired,omitempty"`
+	MinEpoch       int64          `json:"min_epoch,omitempty"`
 }
 
 // NodeDecoration is a typed component-contributed annotation attached to a Node via NodeDecorator.
