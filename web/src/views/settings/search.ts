@@ -3,7 +3,7 @@ import { getState } from "../../lib/store";
 import { INBOX_SOURCES_FEATURE } from "../../lib/subscriptions";
 import { t } from "../../i18n";
 import { LOCAL_SHORTCUTS, SHORTCUTS } from "../../lib/shortcut-catalog";
-import { registeredModules } from "../../core/module-host";
+import { enabledSettingsSearch, registeredModules } from "../../core/module-host";
 import { enabledSettingsTabs } from "../../core/module-settings";
 import { MODULE_FEATURES_ID } from "../../core/module-features";
 import { INTEGRATIONS_SETTINGS_REGISTRATION } from "./integrations-registration";
@@ -171,8 +171,6 @@ const SHARED_INDEX: SearchGroup[] = [
   { tab: "models", group: path(t("settings-nav.tab_model_config"), t("settings-modelconfiguration.effort")), hint: words(t("settings-modelconfiguration.model_provider"), t("settings-modelconfiguration.model"), t("settings-modelconfiguration.search_effort_words")), anchor: "settings-model-config" },
   { tab: "models", group: t("execution.runtimes_title"), anchor: "settings-runtimes" },
   { tab: "models", group: t("execution.channels_title"), hint: words(t("execution.channel_base_url"), t("execution.rollback")), anchor: "settings-execution-channels" },
-  { tab: "models", group: t("execution.pools_title"), hint: words(t("execution.pool_add"), t("execution.pool_test_resolve")), anchor: "settings-execution-pools" },
-  { tab: "models", group: t("execution.zones_title"), anchor: "settings-execution-zones" },
   { tab: "models", group: t("settings-modelprofiles.title"), hint: t("settings-modelprofiles.search_profile_words"), anchor: "model-profiles" },
   { tab: "agents", group: "Claude Code", anchor: "settings-claude" },
   { tab: "agents", group: "Codex", anchor: "settings-codex" },
@@ -255,6 +253,16 @@ function moduleSwitchEntries(): SearchGroup[] {
   ];
 }
 
+/** Settings search entries contributed by enabled feature modules inside core Settings categories. */
+function moduleSearchEntries(): SearchGroup[] {
+  return enabledSettingsSearch().map((e): SearchGroup => ({
+    tab: e.tab,
+    group: e.group(),
+    hint: e.hint?.(),
+    anchor: e.anchor,
+  }));
+}
+
 // What is typed and what is matched, compared without case or spaces: "timezone" finds "Time zone", "apikey" "API Key".
 const fold = (s: string) => s.toLocaleLowerCase().replace(/\s+/g, "");
 
@@ -306,6 +314,6 @@ export function searchSettings(
   const showMailbox = mailReading().kind === "full";
   return {
     tabs: searchableTabs.filter(tabMatches),
-    groups: [...indexed, ...advancedPageSearchEntries(), ...featureEntries].filter((g) => (g.anchor !== "mail" || showMailbox) && has(g.group, g.hint)),
+    groups: [...indexed, ...advancedPageSearchEntries(), ...moduleSearchEntries(), ...featureEntries].filter((g) => (g.anchor !== "mail" || showMailbox) && has(g.group, g.hint)),
   };
 }

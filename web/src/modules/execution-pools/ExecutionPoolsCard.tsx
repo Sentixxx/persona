@@ -23,9 +23,9 @@ import {
 import { ago } from "../../lib/format";
 import { useStore } from "../../lib/store";
 import { Button, Loading, toast } from "../../ui/atoms";
-import { useExecutionCatalog } from "../execution/hooks";
-import { slugify, unusedId } from "./execution-pool-ids";
-import { Group, SettingsHint } from "./SettingsParts";
+import { useExecutionCatalog } from "../../views/execution/hooks";
+import { slugify, unusedId } from "./ids";
+import { Group, SettingsHint } from "../../views/settings/SettingsParts";
 
 const POOL_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 const RESERVED_POOL_IDS = new Set(["slots", "rollback", "resolve"]);

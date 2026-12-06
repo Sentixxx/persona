@@ -186,12 +186,12 @@ describe("SessionRoutingSettings (slimmed Routing & triage studio)", () => {
     // Each project renders as a compact row linking to its tree project page with bound manager state.
     const coreRow = host.querySelector<HTMLAnchorElement>('[data-testid="routing-project-row-persona-core"]');
     expect(coreRow).not.toBeNull();
-    expect(coreRow?.getAttribute("href")).toBe("/project/persona-core");
+    expect(coreRow?.getAttribute("href")).toBe("/projects/persona-core");
     expect(coreRow?.textContent).toContain("Persona Core");
     expect(coreRow?.textContent).toContain(t("settings-routing.manager_state_running"));
 
     const mobileRow = host.querySelector<HTMLAnchorElement>('[data-testid="routing-project-row-mobile-app"]');
-    expect(mobileRow?.getAttribute("href")).toBe("/project/mobile-app");
+    expect(mobileRow?.getAttribute("href")).toBe("/projects/mobile-app");
     expect(mobileRow?.textContent).toContain(t("settings-routing.manager_state_needs_device"));
 
     // General / Unsorted manager card and Assistants summary remain.

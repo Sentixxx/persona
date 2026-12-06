@@ -38,9 +38,10 @@ import type { Machine } from "../../lib/types";
 import { Button, cx, Dialog, IconButton, Loading, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { ListError } from "../../ui/ListError";
-import { conversationTitle } from "../assistant/conversations";
-import { Empty, Tag } from "../assistant/parts";
-import { Pill } from "../settings/SettingsParts";
+import { conversationTitle } from "../../views/assistant/conversations";
+import { Empty, Tag } from "../../views/assistant/parts";
+import { Pill } from "../../views/settings/SettingsParts";
+import { projectRoute } from "./ProjectsTabs";
 import { MemberRow, type ResolvedSubject } from "./MemberRow";
 import { UnsortedRows, SortAllProjectsButton } from "./UnsortedRows";
 import { LeaderSettingsDialog, ProjectFormDialog } from "./ProjectFormDialog";
@@ -348,7 +349,7 @@ export function ProjectDetailView({
     : null;
   const boundManager = project?.manager;
   const currentTab = tabs[activeTab];
-  const backRoute = { name: "projects" as const };
+  const backRoute = projectRoute();
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-page">
@@ -613,7 +614,7 @@ export function ProjectDetailView({
                             size="sm"
                             tone="secondary"
                             className="whitespace-nowrap"
-                            onClick={() => navigate({ name: "projects", id: "unsorted" })}
+                            onClick={() => navigate(projectRoute("unsorted"))}
                           >
                             {t("projects.review_unsorted")}
                           </Button>
@@ -1011,7 +1012,7 @@ export function UnsortedView({
     return `${tabs[kind].items.length}${tabs[kind].nextCursor ? "+" : ""}`;
   };
 
-  const backRoute = { name: "projects" as const };
+  const backRoute = projectRoute();
   const emptyCopy = emptyUnsortedCopy(activeTab);
 
   return (

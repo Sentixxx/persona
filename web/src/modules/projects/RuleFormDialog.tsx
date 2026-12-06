@@ -19,7 +19,7 @@ import { useStore } from "../../lib/store";
 import type { Machine } from "../../lib/types";
 import { Button, cx, Dialog, IconButton, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
-import { Field, inputClass, Switch, textareaClass } from "../assistant/parts";
+import { Field, inputClass, Switch, textareaClass } from "../../views/assistant/parts";
 import { statusLabel } from "./ProjectsListView";
 import { resolveMachineLabel, subjectKindLabel } from "./ProjectsTabs";
 

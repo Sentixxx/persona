@@ -1,20 +1,16 @@
 // @vitest-environment jsdom
-// Settings › Models as pages (#18378): which pages a hub has, which one opens, and that each keeps its sections'
-// #settings-* anchors.
-import { act } from "react";
+// Settings › Models as pages (#18378, #19426): core pages, module-registered pages and Computers rows,
+// 404 fallback, state preservation across tab switches, and assistant resets.
+import { act, useEffect, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { connectModuleHub, MODULES_FEATURE, registerModule, resetModulesForTest, type ModuleModelsPageProps } from "../../core/module-host";
 import { initI18n, t } from "../../i18n";
-import type { ModelsPage } from "./models-pages";
 import { clearExecutionCatalogCache } from "../../lib/execution";
+import { getState, reset, subscribe } from "../../lib/store";
+import type { ModelsPage } from "./models-pages";
 import { ModelsSettings } from "./ModelsSettings";
 
-const hub = vi.hoisted(() => ({ features: [] as string[] }));
-vi.mock("../../lib/store", async (original) => {
-  const real = await original<typeof import("../../lib/store")>();
-  type State = ReturnType<typeof real.getState>;
-  return { ...real, useStore: <T,>(select: (s: State) => T): T => select({ ...real.getState(), features: hub.features, machines: [{ id: "m1", name: "Office Mac", online: true }] } as State) };
-});
 // The pages' own cards have their tests; here only where each is mounted.
 vi.mock("./ModelConfiguration", () => ({
   ModelConfiguration: ({ open }: { open: string | null }) => <div data-card="model-config" data-open={open ?? undefined} />,
@@ -23,24 +19,63 @@ vi.mock("./ExecutionChannelsCard", () => ({ ExecutionChannelsCard: () => <div da
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-let status: { pools: number; catalog: number };
-let pools: unknown[];
-let requests: string[];
+let status: { catalog: number; extraMissing: boolean };
 let host: HTMLDivElement;
 let root: Root;
 
 const json = (body: unknown, code = 200) => new Response(JSON.stringify(body), { status: code, headers: { "content-type": "application/json" } });
 const flush = async () => {
-  for (let i = 0; i < 6; i++) await act(async () => { await Promise.resolve(); });
+  for (let i = 0; i < 8; i++) await act(async () => { await Promise.resolve(); });
 };
 
 const onPage = vi.fn<(page: ModelsPage) => void>();
 const onPurpose = vi.fn();
 
-async function mount(requested: ModelsPage | null, purpose: string | null = null) {
+function SyntheticPage({ onMissing, onPage: go }: ModuleModelsPageProps) {
+  const [draft, setDraft] = useState("");
+  useEffect(() => {
+    if (status.extraMissing) onMissing();
+  }, [onMissing]);
+  if (status.extraMissing) return null;
+  return (
+    <section id="settings-synthetic-page">
+      <div data-card="synthetic-page">
+        <input aria-label="Synthetic draft" value={draft} onChange={(e) => setDraft(e.target.value)} />
+        <button type="button" onClick={() => go("connections")}>Go connections</button>
+      </div>
+    </section>
+  );
+}
+
+function SyntheticComputerRow() {
+  return <section id="settings-synthetic-row"><div data-card="synthetic-row" /></section>;
+}
+
+function registerSyntheticModule() {
+  registerModule({
+    id: "synthetic-models",
+    feature: "module.synthetic-models",
+    title: () => "Synthetic",
+    description: () => "Synthetic",
+    modelsPages: [{
+      key: "synthetic",
+      before: "connections",
+      label: () => "Synthetic",
+      hint: () => "Synthetic page hint.",
+      anchors: ["settings-synthetic-page"],
+    }],
+    settingsRows: ["models.computers"],
+    load: async () => ({
+      modelsPages: { synthetic: SyntheticPage },
+      settingsRows: { "models.computers": SyntheticComputerRow },
+    }),
+  });
+}
+
+async function mount(requested: ModelsPage | null, purpose: string | null = null, manager?: string) {
   await act(async () => {
     root.render(
-      <ModelsSettings requested={requested} onPage={onPage} providers={<div data-card="providers" />} purpose={purpose} onPurpose={onPurpose} onProviders={() => {}} />,
+      <ModelsSettings requested={requested} onPage={onPage} manager={manager} providers={<div data-card="providers" />} purpose={purpose} onPurpose={onPurpose} onProviders={() => {}} />,
     );
   });
   await flush();
@@ -56,22 +91,18 @@ const panels = () => [...host.querySelectorAll<HTMLElement>("[data-models-panel]
 beforeEach(async () => {
   clearExecutionCatalogCache();
   await initI18n("en");
-  hub.features = ["execution_pools"];
-  status = { pools: 200, catalog: 200 };
-  pools = [{ id: "coding", name: "Coding", kind: "node", spec: { runtime: "codex", channel: "gw" }, source: "explicit", ready_machines: [], active_tasks: 0, available_slots: -1 }];
-  requests = [];
+  reset();
+  connectModuleHub(getState, subscribe);
+  resetModulesForTest();
+  Object.assign(getState(), { loaded: true, features: [MODULES_FEATURE], machines: [{ id: "m1", name: "Office Mac", online: true }] });
+  status = { catalog: 200, extraMissing: false };
   onPage.mockClear();
   onPurpose.mockClear();
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
-    requests.push(url);
-    if (url.endsWith("/execution/pools")) {
-      return status.pools === 200 ? json({ revision: 1, pools, rollbacks: [] }) : json({ error: "not found" }, status.pools);
-    }
     if (url.includes("/execution/catalog")) {
       return status.catalog === 200 ? json({ runtimes: [{ runtime: "codex" }], channels: [], machines: [] }) : json({ error: "not found" }, status.catalog);
     }
-    if (url.endsWith("/execution/topology")) return json({ revision: 1, zones: [], project_routes: [] });
     return json({ error: "not found" }, 404);
   }));
   host = document.createElement("div");
@@ -82,69 +113,64 @@ beforeEach(async () => {
 afterEach(async () => {
   await act(async () => root.unmount());
   host.remove();
+  resetModulesForTest();
   vi.unstubAllGlobals();
 });
 
 describe("the pages a hub has", () => {
-  it("opens on Pools and offers all four when the hub announces pools", async () => {
+  it("opens on core Connections when no module registers extra pages", async () => {
     await mount(null);
     expect(labels()).toEqual([
-      t("execution.models_page_pools"),
       t("execution.models_page_connections"),
       t("execution.models_page_computers"),
       t("execution.models_page_uses"),
     ]);
-    expect(shown()).toBe("pools");
+    expect(shown()).toBe("connections");
+    expect(cards()).toEqual(["providers", "channels"]);
+    await mount("synthetic");
+    expect(shown()).toBe("connections");
+  });
+
+  it("inserts module-registered pages and renders them only while the module is enabled", async () => {
+    registerSyntheticModule();
+    // Module flag absent: page remains hidden.
+    await mount(null);
+    expect(shown()).toBe("connections");
+    expect(labels()).not.toContain("Synthetic");
+
+    // Module flag present: module page mounts before Connections.
+    await act(async () => {
+      Object.assign(getState(), { loaded: true, features: [MODULES_FEATURE, "module.synthetic-models"] });
+    });
+    await mount(null);
+    expect(labels()).toEqual([
+      "Synthetic",
+      t("execution.models_page_connections"),
+      t("execution.models_page_computers"),
+      t("execution.models_page_uses"),
+    ]);
+    expect(shown()).toBe("synthetic");
     expect(segments().map((b) => b.getAttribute("aria-checked"))).toEqual(["true", "false", "false", "false"]);
-    expect(document.getElementById("settings-execution-pools")).not.toBeNull();
-    expect(host.querySelector('[data-settings-group="execution-pool-defaults"]')).toBeNull();
-    expect(host.querySelector('[data-settings-group="execution-pools"]')).not.toBeNull();
-    // a page is drawn when it is first opened: nothing of the others yet, nor asked of the hub
-    expect(panels()).toEqual(["pools"]);
-    expect(requests.some((u) => u.endsWith("/execution/topology"))).toBe(false);
+    expect(document.getElementById("settings-synthetic-page")).not.toBeNull();
+    expect(panels()).toEqual(["synthetic", "connections (hidden)"]);
   });
 
-  it("is as it was on a hub that announces no pools: the providers first, and no Pools page", async () => {
-    hub.features = [];
-    await mount(null);
-    expect(labels()).toEqual([t("execution.models_page_connections"), t("execution.models_page_computers"), t("execution.models_page_uses")]);
-    expect(shown()).toBe("connections");
-    expect(cards()).toEqual(["providers", "channels"]);
-    expect(requests.some((u) => u.endsWith("/execution/pools"))).toBe(false);
-    // a link to a page it does not have opens the first one it has
-    await mount("pools");
-    expect(shown()).toBe("connections");
-  });
-
-  it("drops Pools when the hub announces them but answers 404 (an older manager behind it)", async () => {
-    status.pools = 404;
+  it("drops a module page when its component calls onMissing and resets when manager changes", async () => {
+    registerSyntheticModule();
+    Object.assign(getState(), { loaded: true, features: [MODULES_FEATURE, "module.synthetic-models"] });
+    status.extraMissing = true;
     await mount(null);
     expect(shown()).toBe("connections");
-    expect(labels()).not.toContain(t("execution.models_page_pools"));
+    expect(labels()).not.toContain("Synthetic");
     expect(cards()).toEqual(["providers", "channels"]);
-  });
 
-  it("offers another assistant's Pools when the hub announces them only for its default (#18442)", async () => {
-    hub.features = [];
-    const render = async () => {
-      await act(async () => {
-        root.render(<ModelsSettings requested="pools" manager="m-other" onPage={onPage} providers={<div data-card="providers" />} purpose={null} onPurpose={onPurpose} onProviders={() => {}} />);
-      });
-      await flush();
-    };
-    await render();
-    expect(shown()).toBe("pools");
-    expect(labels()).toContain(t("execution.models_page_pools"));
-    // that assistant older than pools answers 404, and the page goes as for the default's
-    status.pools = 404;
-    await act(async () => root.unmount());
-    root = createRoot(host);
-    await render();
-    expect(labels()).not.toContain(t("execution.models_page_pools"));
+    status.extraMissing = false;
+    await mount("synthetic", null, "m-other");
+    expect(shown()).toBe("synthetic");
+    expect(labels()).toContain("Synthetic");
   });
 
   it("has no Computers page on a hub from before the execution catalog", async () => {
-    hub.features = [];
     status.catalog = 404;
     await mount("computers");
     expect(labels()).toEqual([t("execution.models_page_connections"), t("execution.models_page_uses")]);
@@ -153,7 +179,10 @@ describe("the pages a hub has", () => {
 });
 
 describe("each page", () => {
-  it("keeps its sections' anchors", async () => {
+  it("keeps its sections' anchors and renders models.computers rows when a module is on", async () => {
+    registerSyntheticModule();
+    Object.assign(getState(), { loaded: true, features: [MODULES_FEATURE, "module.synthetic-models"] });
+
     await mount("connections");
     expect(document.getElementById("settings-providers")?.querySelector('[data-card="providers"]')).not.toBeNull();
     expect(document.getElementById("settings-execution-channels")?.querySelector('[data-card="channels"]')).not.toBeNull();
@@ -162,8 +191,7 @@ describe("each page", () => {
     await mount("computers");
     expect(shown()).toBe("computers");
     expect(document.getElementById("settings-runtimes")).not.toBeNull();
-    expect(document.getElementById("settings-execution-zones")?.querySelector('[data-settings-group="execution-zones"]')).not.toBeNull();
-    expect(cards()).toEqual([]);
+    expect(document.getElementById("settings-synthetic-row")?.querySelector('[data-card="synthetic-row"]')).not.toBeNull();
 
     await mount("uses", "kb");
     expect(shown()).toBe("uses");
@@ -173,31 +201,30 @@ describe("each page", () => {
   });
 
   it("keeps what was typed on a page while another is looked at", async () => {
-    await mount("pools");
-    const name = () => host.querySelector<HTMLInputElement>('input[placeholder="Coding Pool"]')!;
+    registerSyntheticModule();
+    Object.assign(getState(), { loaded: true, features: [MODULES_FEATURE, "module.synthetic-models"] });
+    await mount("synthetic");
+    const input = () => host.querySelector<HTMLInputElement>('input[aria-label="Synthetic draft"]')!;
     await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(name(), "Night shift");
-      name().dispatchEvent(new Event("input", { bubbles: true }));
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input(), "Night shift");
+      input().dispatchEvent(new Event("input", { bubbles: true }));
     });
     await mount("connections");
     expect(shown()).toBe("connections");
     expect(cards()).toEqual(["providers", "channels"]);
-    await mount("pools");
-    expect(name().value).toBe("Night shift");
-    expect(panels()).toEqual(["pools", "connections (hidden)"]);
-    // the pools were read once: coming back asks the hub nothing
-    expect(requests.filter((u) => u.endsWith("/execution/pools"))).toHaveLength(1);
+    await mount("synthetic");
+    expect(input().value).toBe("Night shift");
+    expect(panels()).toEqual(["synthetic", "connections (hidden)"]);
   });
 
   it("starts another assistant's pages over", async () => {
+    registerSyntheticModule();
+    Object.assign(getState(), { loaded: true, features: [MODULES_FEATURE, "module.synthetic-models"] });
     await mount("connections");
-    await mount("pools");
-    expect(panels()).toEqual(["pools", "connections (hidden)"]);
-    await act(async () => {
-      root.render(<ModelsSettings requested="pools" manager="m-other" onPage={onPage} providers={<div data-card="providers" />} purpose={null} onPurpose={onPurpose} onProviders={() => {}} />);
-    });
-    await flush();
-    expect(panels()).toEqual(["pools"]);
+    await mount("synthetic");
+    expect(panels()).toEqual(["synthetic", "connections (hidden)"]);
+    await mount("synthetic", null, "m-other");
+    expect(panels()).toEqual(["synthetic"]);
   });
 
   it("says in one line what it is for", async () => {
@@ -208,13 +235,14 @@ describe("each page", () => {
     expect(host.textContent).not.toContain(t("execution.models_page_connections_hint"));
   });
 
-  it("asks for the page a segment names, and for the providers from an empty pool list", async () => {
-    pools = [];
+  it("asks for the page a segment names, and lets a module page switch to another page", async () => {
+    registerSyntheticModule();
+    Object.assign(getState(), { loaded: true, features: [MODULES_FEATURE, "module.synthetic-models"] });
     await mount(null);
     await act(async () => segments()[2].click());
     expect(onPage).toHaveBeenLastCalledWith("computers");
-    const add = [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === t("execution.pool_empty_connections"));
-    await act(async () => add!.click());
+    const go = [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Go connections");
+    await act(async () => go!.click());
     expect(onPage).toHaveBeenLastCalledWith("connections");
   });
 });

@@ -102,6 +102,7 @@ import { AssistantSwitcher } from "./AssistantSwitcher";
 import { sidebarPending } from "./sidebar-pending";
 import { usePendingWorkSessions } from "./sidebar-pending-sessions";
 import { useMainWaiting } from "./assistant/use-main-waiting";
+import { ShellLive } from "../core/ShellSlots";
 // Declared in the files split out of this one; re-exported so the files that import them from here stay as they are.
 export { useNavPages, type NavPage } from "./SidebarParts";
 export { AgentRow, PersonaRow, SessionRow, ShellRow } from "./SidebarRows";
@@ -424,8 +425,8 @@ export function Sidebar({ route, onSearch, onNewAgent, onNavigate, workspaceActi
   const startingManager = useRef(new Set<string>());
   const goManager = useCallback<GoFn>(
     (to, open) => go(to, () => {
-      if (to.name !== "projects" || !to.id) return open?.() ?? false;
-      const projectId = to.id;
+      if (to.name !== "module" || to.base !== "projects" || !to.path[0]) return open?.() ?? false;
+      const projectId = to.path[0];
       if (startingManager.current.has(projectId)) return true;
       startingManager.current.add(projectId);
       void openProjectManagerRoute(projectId, projectManagerOf(latestProjects.current, projectId), manager)
@@ -450,7 +451,7 @@ export function Sidebar({ route, onSearch, onNewAgent, onNavigate, workspaceActi
       const key = `j:${d.id}`;
       const label = directionName(d);
       const s: Session = { machine_id: assistant?.machine_id ?? "", session_id: d.id, title: label, cwd: "", status: "idle", state: "idle", assistant: true };
-      return <SessionRow key={d.id} s={s} k={key} reg={reg} hover={hover} active={activeKey === key} to={{ name: "projects", id: d.project.id }} go={goManager} label={label} hint={directionHint(counts.get(d.id), t) || undefined} hintFull showState={false} workingMark={counts.get(d.id)?.running ?? false} keepTrailing />;
+      return <SessionRow key={d.id} s={s} k={key} reg={reg} hover={hover} active={activeKey === key} to={{ name: "module", module: "projects", base: "projects", path: [d.project.id] }} go={goManager} label={label} hint={directionHint(counts.get(d.id), t) || undefined} hintFull showState={false} workingMark={counts.get(d.id)?.running ?? false} keepTrailing />;
     }
     const { machine_id: mid, session_id: sid } = d.external ?? {};
     const key = mid && sid ? `s:${mid}/${sid}` : `j:${d.id}`;
@@ -608,6 +609,8 @@ export function Sidebar({ route, onSearch, onNewAgent, onNavigate, workspaceActi
           </Suspense>
         );
       })()}
+      {/* what a module keeps live away from its page (a voice call, #20622): nothing is drawn while nothing is */}
+      <ShellLive place="sidebar" />
       {/* subscription rate-limit windows (#2432, #19559): nothing is drawn without data */}
       <SidebarUsage />
     </aside>

@@ -19,7 +19,7 @@ import type { Machine, Session } from "../../lib/types";
 import type { Todo } from "../../lib/todos";
 import { Button, cx, Menu, useMenu, type MenuItem } from "../../ui/atoms";
 import { Icon, type IconName } from "../../ui/icons";
-import { Pill } from "../settings/SettingsParts";
+import { Pill } from "../../views/settings/SettingsParts";
 
 export interface ResolvedSubject {
   title: string;

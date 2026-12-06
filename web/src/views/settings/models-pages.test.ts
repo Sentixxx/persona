@@ -1,7 +1,7 @@
-// Settings › Models' pages: which one an address asks for, and which a hub has (#18378).
-import { describe, expect, it } from "vitest";
+// Settings › Models' pages: which one an address asks for, and which a hub has (#18378, #19426).
+import { afterEach, describe, expect, it } from "vitest";
+import { registerModule, resetModulesForTest, type ModuleModelsPage } from "../../core/module-host";
 import { takeImportLink } from "../../lib/import-link";
-import { MODEL_CONFIG_PATH, PROVIDERS_PATH, providersPath } from "../../lib/readiness";
 import { MODELS_VIEW_PARAM, availableModelsPages, modelsPageOfAnchor, requestedModelsPage, shownModelsPage } from "./models-pages";
 import { settingsAt } from "./nav";
 import { SEARCH_INDEX } from "./search";
@@ -11,16 +11,49 @@ const at = (address: string) => {
   return requestedModelsPage(u.search, u.hash, settingsAt(u.search, u.hash).sub);
 };
 
+const syntheticPage: ModuleModelsPage = {
+  key: "extra",
+  before: "connections",
+  label: () => "Extra",
+  hint: () => "Extra hint",
+  anchors: ["settings-extra-items", "extra-items"],
+};
+
+afterEach(() => {
+  resetModulesForTest();
+});
+
 describe("the page an address asks for", () => {
   it("names none on the plain tab, so the hub's first page is shown", () => {
     expect(at("/settings?tab=models")).toBeNull();
     expect(at("/settings?tab=models&view=nothing")).toBeNull();
   });
 
-  it("opens the page it names", () => {
-    for (const page of ["pools", "connections", "computers", "uses"] as const) {
+  it("opens the core page it names", () => {
+    for (const page of ["connections", "computers", "uses"] as const) {
       expect(at(`/settings?tab=models&${MODELS_VIEW_PARAM}=${page}`)).toBe(page);
     }
+  });
+
+  it("opens a module-registered page and resolves its anchors only while registered", () => {
+    expect(at(`/settings?tab=models&${MODELS_VIEW_PARAM}=extra`)).toBeNull();
+    expect(at("/settings?tab=models#settings-extra-items")).toBeNull();
+    expect(settingsAt("?tab=models", "#settings-extra-items").section).toBeNull();
+
+    registerModule({
+      id: "extra-mod",
+      title: () => "Extra",
+      description: () => "Extra",
+      modelsPages: [syntheticPage],
+      settingsSearch: [{ tab: "models", group: () => "Extra rows", anchor: "settings-extra-zones", modelsPage: "computers", anchors: ["settings-extra-zones", "extra-zones"] }],
+      load: async () => ({ modelsPages: { extra: () => null } }),
+    });
+
+    expect(at(`/settings?tab=models&${MODELS_VIEW_PARAM}=extra`)).toBe("extra");
+    expect(at("/settings?tab=models#settings-extra-items")).toBe("extra");
+    expect(at("/settings?tab=models#settings-extra-zones")).toBe("computers");
+    expect(modelsPageOfAnchor("extra-items")).toBe("extra");
+    expect(modelsPageOfAnchor("extra-zones")).toBe("computers");
   });
 
   it("opens the page that holds a section linked from before the pages", () => {
@@ -33,17 +66,8 @@ describe("the page an address asks for", () => {
     expect(modelsPageOfAnchor(`settings-${settingsAt("?tab=model-config").section}`)).toBe("uses");
   });
 
-  it("opens the new sections' pages and scrolls to them", () => {
-    expect(at("/settings?tab=models#settings-execution-pools")).toBe("pools");
-    expect(at("/settings?tab=models#settings-execution-zones")).toBe("computers");
-    expect(settingsAt("?tab=models", "#settings-execution-pools").section).toBe("execution-pools");
-    expect(settingsAt("?tab=models", "#settings-execution-zones").section).toBe("execution-zones");
-  });
-
   it("opens the model configuration for the links that mean the main chat's model", () => {
-    // lib/readiness.ts main_chat_model and pick_model, and the launcher note's action (lib/assistant-start.ts)
-    expect(at(MODEL_CONFIG_PATH)).toBe("uses");
-    expect(MODEL_CONFIG_PATH).toBe("/settings?tab=models#settings-model-config");
+    expect(at("/settings?tab=models#settings-model-config")).toBe("uses");
   });
 
   it("keeps an open use on its page whatever else the address says", () => {
@@ -56,9 +80,8 @@ describe("the page an address asks for", () => {
   });
 
   it("opens the providers for the links that add or open one", () => {
-    expect(at(providersPath())).toBe("connections");
-    expect(at(providersPath("work-claude"))).toBe("connections");
-    expect(at(PROVIDERS_PATH)).toBe("connections");
+    expect(at("/settings?tab=models&add=1")).toBe("connections");
+    expect(at("/settings?tab=models&launcher=work-claude")).toBe("connections");
     // a provider import link, as main.tsx and App.tsx leave the address (lib/import-link.ts)
     expect(at(takeImportLink("https://hub.example/settings?tab=models#import=eyJr")!.rest)).toBe("connections");
     expect(at(takeImportLink("https://hub.example/overview#import=eyJr")!.rest)).toBe("connections");
@@ -67,23 +90,24 @@ describe("the page an address asks for", () => {
 });
 
 describe("the pages a hub has", () => {
-  it("has all four with pools and the execution catalog", () => {
-    expect(availableModelsPages({ pools: true, catalog: true })).toEqual(["pools", "connections", "computers", "uses"]);
+  it("inserts module pages before their anchor core page", () => {
+    expect(availableModelsPages({ catalog: true }, [syntheticPage])).toEqual(["extra", "connections", "computers", "uses"]);
+    expect(availableModelsPages({ catalog: true, missing: new Set(["extra"]) }, [syntheticPage])).toEqual(["connections", "computers", "uses"]);
   });
 
-  it("opens on the providers without pools, and has no Computers page before the catalog", () => {
-    expect(availableModelsPages({ pools: false, catalog: true })).toEqual(["connections", "computers", "uses"]);
-    expect(availableModelsPages({ pools: false, catalog: false })).toEqual(["connections", "uses"]);
+  it("opens on the providers without module pages, and has no Computers page before the catalog", () => {
+    expect(availableModelsPages({ catalog: true }, [])).toEqual(["connections", "computers", "uses"]);
+    expect(availableModelsPages({ catalog: false }, [])).toEqual(["connections", "uses"]);
   });
 
   it("shows the page asked for when the hub has it, else its first", () => {
-    const old = availableModelsPages({ pools: false, catalog: false });
+    const old = availableModelsPages({ catalog: false }, []);
     expect(shownModelsPage(null, old)).toBe("connections");
-    expect(shownModelsPage("pools", old)).toBe("connections");
+    expect(shownModelsPage("extra", old)).toBe("connections");
     expect(shownModelsPage("computers", old)).toBe("connections");
     expect(shownModelsPage("uses", old)).toBe("uses");
-    const all = availableModelsPages({ pools: true, catalog: true });
-    expect(shownModelsPage(null, all)).toBe("pools");
+    const all = availableModelsPages({ catalog: true }, [syntheticPage]);
+    expect(shownModelsPage(null, all)).toBe("extra");
     expect(shownModelsPage("computers", all)).toBe("computers");
   });
 });

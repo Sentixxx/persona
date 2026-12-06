@@ -19,7 +19,7 @@ import {
 import type { Machine } from "../../lib/types";
 import { Button, cx, Dialog, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
-import { Field, inputClass, Segmented, textareaClass } from "../assistant/parts";
+import { Field, inputClass, Segmented, textareaClass } from "../../views/assistant/parts";
 import { onRulesLinkClick, rulesHref } from "./ProjectsTabs";
 
 export function ProjectFormDialog({

@@ -11,8 +11,8 @@ import {
 } from "../../lib/execution-pools";
 import { useStore } from "../../lib/store";
 import { Button, Loading, toast } from "../../ui/atoms";
-import { unusedId } from "./execution-pool-ids";
-import { Group, SettingsHint } from "./SettingsParts";
+import { unusedId } from "./ids";
+import { Group, SettingsHint } from "../../views/settings/SettingsParts";
 
 const inputCls =
   "h-9 w-full rounded-control bg-field px-3 text-meta text-ink shadow-inset-field outline-none placeholder:text-ink-3 focus:shadow-[inset_0_0_0_1px_var(--accent)] disabled:opacity-60";

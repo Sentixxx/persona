@@ -185,7 +185,7 @@ describe("Projects list page", () => {
 
     const unsorted = host.querySelector('[data-project-system="unsorted"]');
     expect(unsorted).not.toBeNull();
-    expect(unsorted?.getAttribute("href")).toBe("/project/unsorted");
+    expect(unsorted?.getAttribute("href")).toBe("/projects/unsorted");
     expect(unsorted?.textContent).toContain("1");
 
     // Archived projects start folded away.

@@ -14,10 +14,11 @@ afterEach(() => {
 });
 
 describe("simplified primary nav and Settings › Advanced group", () => {
-  it("puts Projects in primary nav and removes routines, pools, providers, topology, and session-tree", () => {
-    expect(NAV_PAGES).toEqual(["home", "inbox", "messages", "todos", "projects", "machines", "terminal", "settings"]);
+  it("puts Projects in module nav and removes routines, pools, providers, topology, and session-tree from primary nav", () => {
+    expect(NAV_PAGES).toEqual(["home", "inbox", "messages", "todos", "machines", "terminal", "settings"]);
     expect(NAV_PAGES as readonly string[]).not.toContain("routines");
     const modulePaths = enabledNavItems().map((n) => n.path);
+    expect(modulePaths).toContain("/projects");
     for (const moved of ["/pools", "/providers", "/topology", "/session-tree"]) {
       expect(modulePaths).not.toContain(moved);
     }

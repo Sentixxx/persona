@@ -1,33 +1,29 @@
 // Settings › Models: one page per layer of execution instead of one long scroll (models-pages.ts names them).
 // The page control is the only thing shared; every page keeps the cards and the #settings-* anchors it had, and
-// what is typed on a page stays while another is looked at.
-import { useEffect, useState, type ReactNode } from "react";
+// what is typed on a page stays while another is looked at. Optional feature modules contribute extra pages
+// (`modelsPages`) and Computer rows (`settingsRows: ["models.computers"]`) through the module host.
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { enabledModelsPages, useModuleStates } from "../../core/module-host";
+import { ModuleModelsPage } from "../../core/ModuleModelsPage";
+import { SettingsRows } from "../../core/SettingsRows";
 import { t } from "../../i18n";
-import { hubHas, useStore } from "../../lib/store";
 import { Segmented } from "../assistant/parts";
 import { useExecutionCatalog } from "../execution/hooks";
 import { DiscoveredToolsCard } from "./DiscoveredToolsCard";
 import { ExecutionChannelsCard } from "./ExecutionChannelsCard";
-import { ExecutionPoolsCard } from "./ExecutionPoolsCard";
 import { ModelConfiguration } from "./ModelConfiguration";
 import { availableModelsPages, shownModelsPage, type ModelsPage } from "./models-pages";
 import { RuntimesCard } from "./RuntimesCard";
-import { TopologyZonesCard } from "./TopologyZonesCard";
 
-/** The hub announces execution pools (the routes under /api/v1/execution/pools). */
-const POOLS_FEATURE = "execution_pools";
+const corePageLabel = (p: ModelsPage): string =>
+  p === "connections" ? t("execution.models_page_connections")
+    : p === "computers" ? t("execution.models_page_computers")
+      : t("execution.models_page_uses");
 
-const pageLabel = (p: ModelsPage): string =>
-  p === "pools" ? t("execution.models_page_pools")
-    : p === "connections" ? t("execution.models_page_connections")
-      : p === "computers" ? t("execution.models_page_computers")
-        : t("execution.models_page_uses");
-
-const pageHint = (p: ModelsPage): string =>
-  p === "pools" ? t("execution.models_page_pools_hint")
-    : p === "connections" ? t("execution.models_page_connections_hint")
-      : p === "computers" ? t("execution.models_page_computers_hint")
-        : t("execution.models_page_uses_hint");
+const corePageHint = (p: ModelsPage): string =>
+  p === "connections" ? t("execution.models_page_connections_hint")
+    : p === "computers" ? t("execution.models_page_computers_hint")
+      : t("execution.models_page_uses_hint");
 
 export interface ModelsSettingsProps {
   /** The page the address asks for (models-pages.ts requestedModelsPage); null: the hub's first. */
@@ -45,34 +41,35 @@ export interface ModelsSettingsProps {
 }
 
 export function ModelsSettings({ requested, onPage, manager, providers, purpose, onPurpose, onProviders, onJump }: ModelsSettingsProps) {
-  // Until the hub says it has pools the tab is as it was before them, opening on the providers: nothing changes for
-  // a hub that never says so.
-  const announced = useStore((s) => hubHas(s.features, POOLS_FEATURE));
-  // The hub announces pools only for its default assistant: another assistant's pages ask that assistant itself. One
-  // older than pools answers 404: the card says so, and the page goes.
-  const [poolsGone, setPoolsGone] = useState(false);
+  const moduleStates = useModuleStates();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const extraPages = useMemo(() => enabledModelsPages(), [moduleStates]);
+  // A module page whose assistant answers 404 hides itself until the assistant changes.
+  const [missingPages, setMissingPages] = useState<ReadonlySet<string>>(() => new Set());
+  const markMissing = (key: string) => setMissingPages((prev) => (prev.has(key) ? prev : new Set([...prev, key])));
   const catalog = useExecutionCatalog(undefined, true);
-  const pages = availableModelsPages({ pools: (announced || Boolean(manager)) && !poolsGone, catalog: !catalog.missing });
+  const pages = availableModelsPages({ catalog: !catalog.missing, missing: missingPages }, extraPages);
   const page = shownModelsPage(requested, pages);
-  // A page is drawn when it is first opened, then kept, hidden, while the tab is open: a pool or a group being
-  // edited and the provider wizard are as they were left when the person comes back, as on the one long page this
-  // was. Another assistant's pages start over.
+  // A page is drawn when it is first opened, then kept, hidden, while the tab is open: an editor or wizard stays
+  // as it was left when the person comes back, as on the one long page this was. Another assistant's pages start over.
   const [opened, setOpened] = useState<readonly ModelsPage[]>([]);
   const drawn = opened.includes(page) ? opened : [...opened, page];
   if (drawn !== opened) setOpened(drawn);
   useEffect(() => {
-    setPoolsGone(false);
+    setMissingPages(new Set());
     setOpened([]);
   }, [manager]);
 
+  const extraByKey = new Map(extraPages.map((p) => [p.key, p]));
+  const pageLabel = (p: ModelsPage) => extraByKey.get(p)?.label() ?? corePageLabel(p);
+  const pageHint = (p: ModelsPage) => extraByKey.get(p)?.hint() ?? corePageHint(p);
+
   const content = (p: ModelsPage) => {
+    const extra = extraByKey.get(p);
+    if (extra) {
+      return <ModuleModelsPage module={extra.module} page={extra.key} onMissing={() => markMissing(extra.key)} onPage={onPage} />;
+    }
     switch (p) {
-      case "pools":
-        return (
-          <section id="settings-execution-pools" className="scroll-mt-4">
-            <ExecutionPoolsCard onMissing={() => setPoolsGone(true)} onConnections={() => onPage("connections")} />
-          </section>
-        );
       case "connections":
         return <>
           <section id="settings-providers" className="scroll-mt-4">{providers}</section>
@@ -88,7 +85,7 @@ export function ModelsSettings({ requested, onPage, manager, providers, purpose,
           <section id="settings-discovered-tools" className="scroll-mt-4">
             <DiscoveredToolsCard />
           </section>
-          <section id="settings-execution-zones" className="scroll-mt-4"><TopologyZonesCard /></section>
+          <SettingsRows place="models.computers" />
         </>;
       case "uses":
         return (
@@ -97,6 +94,8 @@ export function ModelsSettings({ requested, onPage, manager, providers, purpose,
             <ModelConfiguration open={purpose} onOpen={onPurpose} onProviders={onProviders} onJump={onJump} />
           </section>
         );
+      default:
+        return null;
     }
   };
 

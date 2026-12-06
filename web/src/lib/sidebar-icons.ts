@@ -24,7 +24,6 @@ export const BUILTIN_PAGE_COLORS: Record<Exclude<(typeof NAV_PAGES)[number], "te
   inbox: "orange",
   messages: "green",
   todos: "blue",
-  projects: "purple",
   machines: "teal",
   settings: "gray",
 };

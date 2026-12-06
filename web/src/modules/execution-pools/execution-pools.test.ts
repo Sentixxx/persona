@@ -37,10 +37,15 @@ import {
 import { executionPoolsModule } from "./module";
 
 describe("execution-pools module", () => {
-  it("exposes pools, providers, and topology routes without adding primary sidebar entries", () => {
+  it("exposes pools, providers, and topology routes plus Settings & New Agent slots without adding primary sidebar entries", () => {
     expect(executionPoolsModule.id).toBe("execution-pools");
+    expect(executionPoolsModule.feature).toBe("module.execution-pools");
     expect(executionPoolsModule.routes?.map((r) => r.base)).toEqual(["pools", "providers", "topology"]);
     expect(executionPoolsModule.navItems ?? []).toEqual([]);
+    expect(executionPoolsModule.modelsPages?.map((p) => p.key)).toEqual(["pools"]);
+    expect(executionPoolsModule.settingsRows).toEqual(["models.computers"]);
+    expect(executionPoolsModule.newAgentSlots).toEqual(["advanced.options"]);
+    expect(executionPoolsModule.settingsSearch?.map((s) => s.anchor)).toEqual(["settings-execution-pools", "settings-execution-zones"]);
   });
 
   it("classifies local, gateway, hybrid, and pure API pools accurately", () => {

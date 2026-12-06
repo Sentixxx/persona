@@ -20,8 +20,9 @@ import { useStore } from "../../lib/store";
 import type { Machine } from "../../lib/types";
 import { Button, cx } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
-import { Field, inputClass, Segmented } from "../assistant/parts";
-import { Pill } from "../settings/SettingsParts";
+import { Field, inputClass, Segmented } from "../../views/assistant/parts";
+import { Pill } from "../../views/settings/SettingsParts";
+import { projectRoute } from "./ProjectsTabs";
 import { conditionNameLabel, resolveMachineLabel, subjectKindLabel } from "./ProjectsTabs";
 
 type TestMode = "item" | "attributes";
@@ -356,8 +357,8 @@ export function RuleTestPanel({
                   })}
                 </span>
                 <a
-                  href={href({ name: "projects", id: result.effective_project.project_id })}
-                  onClick={(e) => onLinkClick(e, { name: "projects", id: result.effective_project!.project_id })}
+                  href={href(projectRoute(result.effective_project.project_id))}
+                  onClick={(e) => onLinkClick(e, projectRoute(result.effective_project!.project_id))}
                   className="touch-hit inline-flex items-center gap-1 rounded-full bg-green-tint px-2 py-0.5 text-[11.5px] font-medium text-green hover:underline"
                 >
                   <Icon name="folder" size={11} />

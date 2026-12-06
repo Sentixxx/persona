@@ -4,6 +4,7 @@ import { MODULES } from "../modules";
 import { parse, showsSession } from "./router";
 // the health module, when this run has it (the core-only lane, #13932, runs with no module)
 const HEALTH = MODULES.some((m) => m.id === "health");
+const PROJECTS = MODULES.some((m) => m.id === "projects");
 
 describe("showsSession", () => {
   it("knows an agent's chat by its own address and by its tab's (#3405)", () => {
@@ -45,7 +46,7 @@ describe("an address that is no page (web usability audit item 42)", () => {
   it("leaves every page's own address alone", () => {
     expect(parse("/")).toEqual({ name: "persona" });
     expect(parse("/overview")).toEqual({ name: "home" });
-    for (const path of ["/inbox", "/inbox/nope", "/messages", "/messages/oc_1", "/projects", "/project/demo", "/projects/unsorted", "/kb", "/kb/x/y", "/todos", "/settings", "/machines", "/machines/nope", "/a", "/a/nope", "/agents", "/agents/archived", "/history", ...(HEALTH ? ["/health"] : []), "/routines", "/assistant", "/terminal", "/subscriptions", "/workspace-board", "/plugin/x/y", "/persona/new"]) {
+    for (const path of ["/inbox", "/inbox/nope", "/messages", "/messages/oc_1", ...(PROJECTS ? ["/projects", "/project/demo", "/projects/unsorted"] : []), "/kb", "/kb/x/y", "/todos", "/settings", "/machines", "/machines/nope", "/a", "/a/nope", "/agents", "/agents/archived", "/history", ...(HEALTH ? ["/health"] : []), "/routines", "/assistant", "/terminal", "/subscriptions", "/workspace-board", "/plugin/x/y", "/persona/new"]) {
       expect(parse(path).name, path).not.toBe("not-found");
     }
   });

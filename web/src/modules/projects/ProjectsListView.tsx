@@ -17,8 +17,9 @@ import { href, navigate, onLinkClick } from "../../lib/router";
 import { Button, Collapse, cx, IconButton, Loading } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { ListError } from "../../ui/ListError";
-import { Empty, IconTile, SectionTitle } from "../assistant/parts";
-import { Pill } from "../settings/SettingsParts";
+import { Empty, IconTile, SectionTitle } from "../../views/assistant/parts";
+import { Pill } from "../../views/settings/SettingsParts";
+import { projectRoute } from "./ProjectsTabs";
 import { ProjectFormDialog } from "./ProjectFormDialog";
 import { ProjectsTopTabs } from "./ProjectsTabs";
 
@@ -243,7 +244,7 @@ export function ProjectsListView({
         onSaved={(created) => {
           setProjects((prev) => [...(prev ?? []), created]);
           setCounts((prev) => ({ ...prev, [created.id]: { session: 0, todo: 0, inbox_item: 0, total: 0 } }));
-          navigate({ name: "projects", id: created.id });
+          navigate(projectRoute(created.id));
         }}
       />
     </div>
@@ -251,7 +252,7 @@ export function ProjectsListView({
 }
 
 function ProjectCard({ project, counts }: { project: ProjectRecord; counts?: MemberCounts }) {
-  const to = { name: "projects" as const, id: project.id };
+  const to = projectRoute(project.id);
   return (
     <a
       href={href(to)}
@@ -295,7 +296,7 @@ function ProjectCard({ project, counts }: { project: ProjectRecord; counts?: Mem
 }
 
 function UnsortedEntryRow({ count }: { count: MemberCounts | null }) {
-  const to = { name: "projects" as const, id: "unsorted" };
+  const to = projectRoute("unsorted");
   return (
     <a
       href={href(to)}
@@ -326,7 +327,7 @@ function UnsortedEntryRow({ count }: { count: MemberCounts | null }) {
 }
 
 function ArchivedProjectRow({ project, counts }: { project: ProjectRecord; counts?: MemberCounts }) {
-  const to = { name: "projects" as const, id: project.id };
+  const to = projectRoute(project.id);
   return (
     <a
       href={href(to)}

@@ -27,10 +27,11 @@ import type { Machine } from "../../lib/types";
 import { Button, cx, Dialog, IconButton, Loading, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { ListError } from "../../ui/ListError";
-import { Empty, Switch, Tag } from "../assistant/parts";
-import { Pill } from "../settings/SettingsParts";
+import { Empty, Switch, Tag } from "../../views/assistant/parts";
+import { Pill } from "../../views/settings/SettingsParts";
 import {
   formatRuleWarning,
+  projectRoute,
   ProjectsTopTabs,
   resolveMachineLabel,
   subjectKindLabel,
@@ -327,7 +328,7 @@ export function ProjectRulesView({
                   {rules.map((rule, index) => {
                     const number = index + 1;
                     const target = projectById.get(rule.project_id);
-                    const targetRoute = { name: "projects" as const, id: rule.project_id };
+                    const targetRoute = projectRoute(rule.project_id);
                     const ruleWarnings = warningsByRule.get(rule.id) ?? [];
                     const summary = formatRuleSummary(rule.conditions, machineName);
                     const rowBusy = staleRevision || reordering || togglingId === rule.id;

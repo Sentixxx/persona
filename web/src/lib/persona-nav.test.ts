@@ -84,21 +84,23 @@ describe("Persona is the front door (#1239)", () => {
     expect(firstAndCurrent([1, 2, 3], 2, isFour)).toEqual([1, 2]);
   });
 
-  it("orders the primary pages cleanly with Projects and without moved advanced pages", () => {
-    expect(NAV_PAGES).toEqual(["home", "inbox", "messages", "todos", "projects", "machines", "terminal", "settings"]);
+  it("orders the primary pages cleanly without moved advanced pages or pluginized projects", () => {
+    expect(NAV_PAGES).toEqual(["home", "inbox", "messages", "todos", "machines", "terminal", "settings"]);
   });
 
-  it("routes /projects and /project/:id and lights the Projects sidebar entry", () => {
-    expect(parse("/projects")).toEqual({ name: "projects" });
-    expect(parse("/project/mobile-app")).toEqual({ name: "projects", id: "mobile-app" });
-    expect(parse("/projects/unsorted")).toEqual({ name: "projects", id: "unsorted" });
-    expect(href({ name: "projects" })).toBe("/projects");
-    expect(href({ name: "projects", id: "mobile-app" })).toBe("/project/mobile-app");
-    expect(sidebarActiveKey({ name: "projects" }, "main")).toBe("projects");
-    expect(sidebarActiveKey({ name: "projects", id: "mobile-app" }, "main")).toBe("projects");
-    expect(routeAfterSwitch({ name: "projects" })).toBeNull();
-    expect(routeAfterSwitch({ name: "projects", id: "mobile-app" })).toEqual({ name: "projects" });
-    expect(reopensOnSwitch({ name: "projects" })).toBe(true);
+  it("routes /projects and /project/:id via module host when registered and lights the Projects sidebar entry", async () => {
+    const { MODULES } = await import("../modules");
+    if (!MODULES.some((m) => m.id === "projects")) return;
+    expect(parse("/projects")).toEqual({ name: "module", module: "projects", base: "projects", path: [] });
+    expect(parse("/project/mobile-app")).toEqual({ name: "module", module: "projects", base: "projects", path: ["mobile-app"] });
+    expect(parse("/projects/unsorted")).toEqual({ name: "module", module: "projects", base: "projects", path: ["unsorted"] });
+    expect(href({ name: "module", module: "projects", base: "projects", path: [] })).toBe("/projects");
+    expect(href({ name: "module", module: "projects", base: "projects", path: ["mobile-app"] })).toBe("/projects/mobile-app");
+    expect(sidebarActiveKey({ name: "module", module: "projects", base: "projects", path: [] }, "main")).toBe("projects");
+    expect(sidebarActiveKey({ name: "module", module: "projects", base: "projects", path: ["mobile-app"] }, "main")).toBe("projects");
+    expect(routeAfterSwitch({ name: "module", module: "projects", base: "projects", path: [] })).toBeNull();
+    expect(routeAfterSwitch({ name: "module", module: "projects", base: "projects", path: ["mobile-app"] })).toEqual({ name: "module", module: "projects", base: "projects", path: [] });
+    expect(reopensOnSwitch({ name: "module", module: "projects", base: "projects", path: [] })).toBe(true);
   });
 });
 

@@ -13,7 +13,13 @@ export interface RulesRouteState {
   addForProjectId?: string;
 }
 
-export const PROJECTS_ROUTE = { name: "projects" as const };
+export const PROJECTS_ROUTE = { name: "module" as const, module: "projects", base: "projects", path: [] as string[] };
+export const projectRoute = (id?: string) => ({
+  name: "module" as const,
+  module: "projects",
+  base: "projects",
+  path: id ? [id] : ([] as string[]),
+});
 export const RULES_PATH = "/projects/rules";
 
 export function rulesHref(): string {

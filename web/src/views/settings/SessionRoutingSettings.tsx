@@ -700,7 +700,7 @@ export function SessionRoutingSettings({
     projects.filter((p) => p.manager?.state === "running" || (!p.manager && p.master_status === "ready")).length +
     (generalMaster.status === "ready" ? 1 : 0);
 
-  const projectsRoute = { name: "projects" as const };
+  const projectsRoute = { name: "module" as const, module: "projects", base: "projects", path: [] as string[] };
   const rulesPathHref = `${BASE}/projects/rules`;
 
   if (loading) {
@@ -832,7 +832,7 @@ export function SessionRoutingSettings({
                   {projects.map((proj) => {
                     const slug = projectRouteId(proj);
                     const linkSlug = projectLinkSlug(proj);
-                    const to = linkSlug ? { name: "projects" as const, id: linkSlug } : null;
+                    const to = linkSlug ? { name: "module" as const, module: "projects", base: "projects", path: [linkSlug] } : null;
                     const badge = projectManagerBadge(proj);
                     const managerName = proj.manager?.name || proj.master_name;
                     const sCount = Math.max(
