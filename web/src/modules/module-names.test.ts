@@ -68,6 +68,25 @@ describe("each module's namespaces", () => {
       // and none of them is on the first screen: they load with the module
       const startup = JSON.parse(read("i18n/startup-namespaces.json")) as string[];
       expect(startup.filter((e) => (m.i18nNamespaces ?? []).includes(e.split(".")[0]!))).toEqual([]);
+
+      // Conversely, any locale file owned by this module (<id>.json or <id>-*.json) is stripped from client-startup/client-rest
+      // by web/i18n-catalogs.ts, so the module must declare it in i18nNamespaces and provide a locales loader.
+      const owned = new Set<string>();
+      for (const lang of langs) {
+        for (const dir of [`i18n/locales/${lang}`, `modules/${m.id}/locales/${lang}`]) {
+          const url = new URL(dir, src);
+          if (!existsSync(url)) continue;
+          for (const file of readdirSync(url)) {
+            if (!file.endsWith(".json") || file.startsWith("_")) continue;
+            const ns = file.slice(0, -".json".length);
+            if (ns === m.id || ns.startsWith(`${m.id}-`)) owned.add(ns);
+          }
+        }
+      }
+      if (owned.size > 0) {
+        expect([...(m.i18nNamespaces ?? [])].sort(), `${m.id} i18nNamespaces`).toEqual([...owned].sort());
+        expect(m.locales, `${m.id} locales loader`).toBeDefined();
+      }
     }
   });
 });
