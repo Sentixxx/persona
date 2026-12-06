@@ -75,6 +75,7 @@ import {
   type BuiltinIntegrationId, type IntegrationSectionId, type IntegrationTarget,
 } from "./integrations/model";
 import { DangerZone, DisclosureRow } from "./integrations/primitives";
+import { ExtensionSchedulesSection } from "./ExtensionSchedulesSection";
 import { editableSection, projectedSections, type ProjectedDetail } from "./integrations/projectedDetail";
 
 export type { BuiltinIntegrationId, IntegrationSectionId, IntegrationTarget };
@@ -1811,6 +1812,8 @@ function ExtensionCapabilityResource({
             </div>
           </DisclosureRow>
         )}
+
+        <ExtensionSchedulesSection schedules={p.schedules} />
 
         {!!p.depends?.length && (() => {
           const badDeps = p.depends.filter((d) => d.state !== "ok").length;

@@ -69,5 +69,11 @@
   "low_distraction_hint": "対応が必要なことだけ通知し、ほかはブリーフィングに回します",
   "low_distraction_footer": "すべてのデバイスに適用されます。オンにすると、質問、承認、あなたにしかできない判断、設定したリマインダー、メイン会話からのお知らせは通常どおり通知されます。タスクの結果、「確認してください」の依頼、ほかの会話のお知らせはブリーフィングと「保留された通知」に回り、エージェントの完了は通知されません。",
   "low_distraction_load_failed": "プッシュ通知の優先度フィルターを読み込めません",
-  "low_distraction_unsupported": "このハブはまだプッシュ通知の優先度フィルターに対応していません。ハブを更新するとここでオンにできます。"
+  "low_distraction_unsupported": "このハブはまだプッシュ通知の優先度フィルターに対応していません。ハブを更新するとここでオンにできます。",
+  "extension_alerts_title": "拡張機能の通知",
+  "extension_alerts_footer": "オフにすると、すべてのデバイスでこの通知が届かなくなります。",
+  "extension_alerts_failed": "この通知を変更できませんでした：{error}",
+  "extension_alerts_reason_config_readonly": "このアシスタントの設定ファイルで設定されているため、そこで変更してください",
+  "extension_alerts_reason_readonly": "この通知を変更できるのはオーナーだけです",
+  "extension_alerts_saving": "保存中…"
 }
