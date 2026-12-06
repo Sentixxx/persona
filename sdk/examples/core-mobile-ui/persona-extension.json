@@ -1,0 +1,48 @@
+{
+  "manifest_version": 1,
+  "id": "core-mobile-ui",
+  "name": "Core Mobile",
+  "version": "0.1.0",
+  "description": "Declarative native-app surfaces for Persona Core Session Tree and Execution Pools, decoupled from Core storage internals.",
+  "clients": ["ios", "android", "mac"],
+  "engines": {"extension_protocol": 1, "plugin_protocol": 1},
+  "runtime": {
+    "command": {
+      "linux-amd64": "bin/core-mobile-ui-linux-amd64",
+      "linux-arm64": "bin/core-mobile-ui-linux-arm64",
+      "darwin-amd64": "bin/core-mobile-ui-darwin-amd64",
+      "darwin-arm64": "bin/core-mobile-ui-darwin-arm64"
+    }
+  },
+  "activation_events": ["on_startup"],
+  "permissions": {
+    "hub": [
+      "agents.read",
+      "agents.control",
+      "assistant.start_defaults",
+      "machines.read"
+    ]
+  },
+  "contributes": {
+    "ui": [
+      {
+        "id": "session-tree",
+        "title": "Session Tree",
+        "placement": "nav_page",
+        "icon": "branch"
+      },
+      {
+        "id": "execution-pools",
+        "title": "Execution Pools",
+        "placement": "nav_page",
+        "icon": "gauge"
+      },
+      {
+        "id": "session-overview",
+        "title": "Session Tree",
+        "placement": "overview_card",
+        "opens": "session-tree"
+      }
+    ]
+  }
+}

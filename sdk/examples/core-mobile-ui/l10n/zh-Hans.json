@@ -1,0 +1,9 @@
+{
+  "name": "Core 移动视图",
+  "description": "面向官方 iOS / Android / Mac 原生 App 的声明式 Session Tree 与 Execution Pools 界面，仅依赖稳定的 Hub HTTP 投影接口。",
+  "ui": {
+    "session-tree": "会话树",
+    "execution-pools": "执行池",
+    "session-overview": "会话树概览"
+  }
+}

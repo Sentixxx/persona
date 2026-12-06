@@ -1,0 +1,9 @@
+{
+  "name": "Core Mobile",
+  "description": "Declarative native-app surfaces for Persona Core Session Tree and Execution Pools, decoupled from Core storage internals.",
+  "ui": {
+    "session-tree": "Session Tree",
+    "execution-pools": "Execution Pools",
+    "session-overview": "Session Tree"
+  }
+}
