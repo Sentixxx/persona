@@ -116,6 +116,20 @@ func TestModuleRegistrationPolicyAndAllowlist(t *testing.T) {
 	if dec, err := g.Can(ctx, nodegraphwire.SessionNodeID("box", "b"), nodegraphwire.SessionNodeID("box", "a"), nodegraphwire.ActionRead); err != nil || !dec.Allowed {
 		t.Fatalf("Can(ActionRead) after mention = (%+v, %v), want Allowed=true", dec, err)
 	}
+	// Quote grant gives read-only access (ActionMessage remains denied).
+	if err := comp.CheckReference(ctx, "box", "b", "box", "a", sessiontree.ReferenceMessage); err == nil {
+		t.Fatal("CheckReference(Message) with only quote grant should fail")
+	}
+	if err := comp.CheckReference(ctx, "box", "b", "box", "a", sessiontree.ReferenceRead); err != nil {
+		t.Fatalf("CheckReference(Read) with quote grant = %v", err)
+	}
+	// Parent report allowed via CheckTreeReportParent / ActionReport; child cannot spawn under sibling.
+	if err := comp.CheckTreeReportParent(ctx, sessiontree.NodeKey{MachineID: "box", SessionID: "a"}, sessiontree.NodeKey{MachineID: "box", SessionID: "root"}); err != nil {
+		t.Fatalf("CheckTreeReportParent(a->root) = %v", err)
+	}
+	if dec, err := g.Can(ctx, nodegraphwire.SessionNodeID("box", "a"), nodegraphwire.SessionNodeID("box", "b"), nodegraphwire.ActionSpawn); err != nil || dec.Allowed {
+		t.Fatalf("Can(ActionSpawn) sibling = (%+v, %v), want Allowed=false", dec, err)
+	}
 
 	// Read-only caller denied on PUT /api/v1/sessions/tree/references.
 	p.FullOK = false

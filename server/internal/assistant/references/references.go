@@ -170,8 +170,39 @@ func (c *Component) ReferenceError(ctx context.Context, decision sessiontree.Ref
 	return ReferenceDenial{message: i18n.T(i18n.Lang(c.host.ToolLanguage(ctx)).Or(i18n.Default), "assistant-session_references."+key)}
 }
 
-// CheckReference checks whether (fromMachine, fromSession) may perform action on (toMachine, toSession).
+// CheckReference checks whether (fromMachine, fromSession) may perform action on (toMachine, toSession)
+// by routing authorization through nodegraph.Can.
 func (c *Component) CheckReference(ctx context.Context, fromMachine, fromSession, toMachine, toSession string, action sessiontree.ReferenceAction) error {
+	from := c.ReferenceKey(fromMachine, fromSession)
+	to := c.ReferenceKey(toMachine, toSession)
+	var graphAction nodegraphwire.Action
+	switch action {
+	case sessiontree.ReferenceRead:
+		graphAction = nodegraphwire.ActionRead
+	case sessiontree.ReferenceMessage:
+		graphAction = nodegraphwire.ActionMessage
+	case sessiontree.ReferenceSpawn:
+		graphAction = nodegraphwire.ActionSpawn
+	case sessiontree.ReferenceReport:
+		graphAction = nodegraphwire.ActionReport
+	default:
+		return c.evaluateReference(ctx, fromMachine, fromSession, toMachine, toSession, action)
+	}
+	dec, err := c.nodeGraph().Can(ctx,
+		nodegraphwire.SessionNodeID(from.MachineID, from.SessionID),
+		nodegraphwire.SessionNodeID(to.MachineID, to.SessionID),
+		graphAction,
+	)
+	if err != nil {
+		return err
+	}
+	if !dec.Allowed {
+		return ReferenceDenial{message: cmp.Or(dec.Reason, c.ReferenceError(ctx, sessiontree.ReferenceHidden).Error())}
+	}
+	return nil
+}
+
+func (c *Component) evaluateReference(ctx context.Context, fromMachine, fromSession, toMachine, toSession string, action sessiontree.ReferenceAction) error {
 	rules, err := c.ReferenceRules(ctx, fromMachine, fromSession)
 	if err != nil {
 		return err
@@ -185,8 +216,25 @@ func (c *Component) CheckToolReference(ctx context.Context, toMachine, toSession
 	return c.CheckReference(ctx, machine, conversation, toMachine, toSession, action)
 }
 
-// CheckTreeReportParent checks whether from may report to to as its tree parent.
+// CheckTreeReportParent checks whether from may report to to as its tree parent via nodegraph.Can(ActionReport).
 func (c *Component) CheckTreeReportParent(ctx context.Context, from, to sessiontree.NodeKey) error {
+	fromKey := c.ReferenceKey(from.MachineID, from.SessionID)
+	toKey := c.ReferenceKey(to.MachineID, to.SessionID)
+	dec, err := c.nodeGraph().Can(ctx,
+		nodegraphwire.SessionNodeID(fromKey.MachineID, fromKey.SessionID),
+		nodegraphwire.SessionNodeID(toKey.MachineID, toKey.SessionID),
+		nodegraphwire.ActionReport,
+	)
+	if err != nil {
+		return err
+	}
+	if !dec.Allowed {
+		return ReferenceDenial{message: cmp.Or(dec.Reason, c.ReferenceError(ctx, sessiontree.ReferenceReportParent).Error())}
+	}
+	return nil
+}
+
+func (c *Component) evaluateReportParent(ctx context.Context, from, to sessiontree.NodeKey) error {
 	rules, err := c.ReferenceRules(ctx, from.MachineID, from.SessionID)
 	if err != nil {
 		return err
@@ -644,6 +692,8 @@ type referencesPolicyHook struct {
 	comp *Component
 }
 
+func (referencesPolicyHook) Name() string { return "references" }
+
 func (referencesPolicyHook) Actions() []nodegraphwire.Action {
 	return []nodegraphwire.Action{
 		nodegraphwire.ActionReport,
@@ -660,12 +710,16 @@ func (h referencesPolicyHook) Evaluate(ctx context.Context, _ nodegraph.Reader, 
 	from := h.comp.ReferenceKey(string(src.Scope), string(src.Entity))
 	to := h.comp.ReferenceKey(string(dst.Scope), string(dst.Entity))
 	if action == nodegraphwire.ActionReport {
-		if err := h.comp.CheckTreeReportParent(ctx, from, to); err != nil {
-			return nodegraphwire.Decision{
-				Allowed: false,
-				Reason:  err.Error(),
-				Code:    CodeSessionReferenceDenied,
-			}, true, nil
+		if err := h.comp.evaluateReportParent(ctx, from, to); err != nil {
+			var denial ReferenceDenial
+			if errors.As(err, &denial) {
+				return nodegraphwire.Decision{
+					Allowed: false,
+					Reason:  err.Error(),
+					Code:    CodeSessionReferenceDenied,
+				}, true, nil
+			}
+			return nodegraphwire.Decision{}, true, err
 		}
 		return nodegraphwire.Decision{Allowed: true}, true, nil
 	}
@@ -674,6 +728,13 @@ func (h referencesPolicyHook) Evaluate(ctx context.Context, _ nodegraph.Reader, 
 		return nodegraphwire.Decision{}, true, err
 	}
 	if !rules.InTree() {
+		if action == nodegraphwire.ActionSpawn && from != to {
+			return nodegraphwire.Decision{
+				Allowed: false,
+				Reason:  h.comp.ReferenceError(ctx, sessiontree.ReferenceSpawnDescendant).Error(),
+				Code:    CodeSessionReferenceDenied,
+			}, true, nil
+		}
 		return nodegraphwire.Decision{Allowed: true}, false, nil
 	}
 	var refAction sessiontree.ReferenceAction

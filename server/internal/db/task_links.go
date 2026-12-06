@@ -60,6 +60,7 @@ type TaskLinkRow struct {
 
 // TaskLinkStore persists generic associations. The existing binding stores own external sources and thread routing.
 type TaskLinkStore struct {
+	pool    *guardedPool
 	queries interface {
 		rowQuerier
 		QueryRow(context.Context, string, ...any) pgx.Row
@@ -67,10 +68,21 @@ type TaskLinkStore struct {
 }
 
 // TaskLinks uses the manager's existing pool.
-func (d *DB) TaskLinks() TaskLinkStore { return TaskLinkStore{queries: d.pool} }
+func (d *DB) TaskLinks() TaskLinkStore { return TaskLinkStore{pool: d.pool, queries: d.pool} }
 
 // TaskLinksTx uses the caller's transaction for all operations on the returned store.
 func TaskLinksTx(tx pgx.Tx) TaskLinkStore { return TaskLinkStore{queries: tx} }
+
+func (s TaskLinkStore) withWriteTx(ctx context.Context, fn func(dbExec) error) error {
+	if s.pool != nil {
+		return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error { return fn(tx) })
+	}
+	exec, ok := s.queries.(dbExec)
+	if !ok {
+		return fmt.Errorf("task links store cannot execute graph dual-write")
+	}
+	return fn(exec)
+}
 
 const taskLinkColumns = `id, task_id, kind, external_ref, source_extension, role, delivery_state,
 	label, url, meta_json, created_at, updated_at`
@@ -80,10 +92,19 @@ func (s TaskLinkStore) CreateLink(ctx context.Context, link TaskLinkRow) (TaskLi
 	if err := link.Role.validate(); err != nil {
 		return TaskLinkRow{}, err
 	}
-	return scanTaskLink(s.queries.QueryRow(ctx, `INSERT INTO task_links (`+taskLinkColumns+`)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, COALESCE($10, '{}'::jsonb), $11, $12)
-		RETURNING `+taskLinkColumns, link.ID, link.TaskID, link.Kind, link.ExternalRef, link.SourceExtension,
-		link.Role.name, link.DeliveryState, link.Label, link.URL, link.MetaJSON, link.CreatedAt, link.UpdatedAt))
+	var saved TaskLinkRow
+	err := s.withWriteTx(ctx, func(exec dbExec) error {
+		var err error
+		saved, err = scanTaskLink(exec.QueryRow(ctx, `INSERT INTO task_links (`+taskLinkColumns+`)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, COALESCE($10, '{}'::jsonb), $11, $12)
+			RETURNING `+taskLinkColumns, link.ID, link.TaskID, link.Kind, link.ExternalRef, link.SourceExtension,
+			link.Role.name, link.DeliveryState, link.Label, link.URL, link.MetaJSON, link.CreatedAt, link.UpdatedAt))
+		if err != nil {
+			return err
+		}
+		return syncTaskLinkGraphTx(ctx, exec, saved)
+	})
+	return saved, err
 }
 
 // GetLink reads a link by ID. A missing link returns pgx.ErrNoRows.
@@ -97,15 +118,30 @@ func (s TaskLinkStore) UpdateLink(ctx context.Context, taskID, id string, attrib
 	if err := attributes.Role.validate(); err != nil {
 		return TaskLinkRow{}, err
 	}
-	return scanTaskLink(s.queries.QueryRow(ctx, `UPDATE task_links SET source_extension = $2, role = $3,
-		delivery_state = $4, label = $5, url = $6, meta_json = COALESCE($7, '{}'::jsonb), updated_at = $8
-		WHERE id = $1 AND task_id = $9 RETURNING `+taskLinkColumns, id, attributes.SourceExtension, attributes.Role.name,
-		attributes.DeliveryState, attributes.Label, attributes.URL, attributes.MetaJSON, at, taskID))
+	var saved TaskLinkRow
+	err := s.withWriteTx(ctx, func(exec dbExec) error {
+		var err error
+		saved, err = scanTaskLink(exec.QueryRow(ctx, `UPDATE task_links SET source_extension = $2, role = $3,
+			delivery_state = $4, label = $5, url = $6, meta_json = COALESCE($7, '{}'::jsonb), updated_at = $8
+			WHERE id = $1 AND task_id = $9 RETURNING `+taskLinkColumns, id, attributes.SourceExtension, attributes.Role.name,
+			attributes.DeliveryState, attributes.Label, attributes.URL, attributes.MetaJSON, at, taskID))
+		if err != nil {
+			return err
+		}
+		return syncTaskLinkGraphTx(ctx, exec, saved)
+	})
+	return saved, err
 }
 
 // DeleteLink removes a link within its owning task. A missing link returns pgx.ErrNoRows.
 func (s TaskLinkStore) DeleteLink(ctx context.Context, taskID, id string) error {
-	return s.queries.QueryRow(ctx, `DELETE FROM task_links WHERE task_id = $1 AND id = $2 RETURNING id`, taskID, id).Scan(&id)
+	return s.withWriteTx(ctx, func(exec dbExec) error {
+		deleted, err := scanTaskLink(exec.QueryRow(ctx, `DELETE FROM task_links WHERE task_id = $1 AND id = $2 RETURNING `+taskLinkColumns, taskID, id))
+		if err != nil {
+			return err
+		}
+		return deleteTaskLinkGraphTx(ctx, exec, deleted)
+	})
 }
 
 // ListForTask reads a task's links by ID order. A nil role includes every role.

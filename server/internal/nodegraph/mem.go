@@ -85,12 +85,24 @@ func (g *MemGraph) RegisterDecorator(d Decorator) {
 	g.mu.Unlock()
 }
 
+type namedPolicyHook interface {
+	Name() string
+}
+
 // RegisterPolicyHook registers p to evaluate authorization queries in Can.
 func (g *MemGraph) RegisterPolicyHook(p PolicyHook) {
 	if p == nil {
 		return
 	}
 	g.mu.Lock()
+	if np, ok := p.(namedPolicyHook); ok && np.Name() != "" {
+		for _, existing := range g.policyHooks {
+			if ep, ok := existing.(namedPolicyHook); ok && ep.Name() == np.Name() {
+				g.mu.Unlock()
+				return
+			}
+		}
+	}
 	g.policyHooks = append(g.policyHooks, p)
 	g.mu.Unlock()
 }
@@ -496,6 +508,12 @@ func evalPolicyHooks(ctx context.Context, r Reader, hooks []PolicyHook, src, dst
 		if handled {
 			return d, nil
 		}
+	}
+	switch action {
+	case nodegraphwire.ActionOutboundWrite:
+		return evaluateOutboundWrite(ctx, r, src, dst)
+	case nodegraphwire.ActionWorkspaceWrite:
+		return evaluateWorkspaceWrite(ctx, r, src, dst)
 	}
 	return nodegraphwire.Decision{Allowed: true}, nil
 }

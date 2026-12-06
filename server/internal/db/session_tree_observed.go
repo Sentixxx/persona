@@ -67,7 +67,13 @@ func insertObservedSession(ctx context.Context, tx pgx.Tx, n proto.SessionTreeNo
 		n.MachineID, n.SessionID, n.ParentMachineID, n.ParentSessionID, n.RootMachineID, n.RootSessionID,
 		n.Depth, n.Title, n.Repo, n.Workspace.BaseCWD, n.Policy.MaxDepth, n.Policy.MaxActiveChildren,
 		n.Policy.MaxTreeActive, n.CreatedAt, n.UpdatedAt, nullableTime(n.ObservedActivityAt))
-	return result.RowsAffected() != 0, err
+	if err != nil {
+		return false, err
+	}
+	if result.RowsAffected() == 0 {
+		return false, nil
+	}
+	return true, syncSessionTreeGraphNodeTx(ctx, tx, n)
 }
 
 // KnownProjectSessions pages saved runtime rows, transcript identities, and

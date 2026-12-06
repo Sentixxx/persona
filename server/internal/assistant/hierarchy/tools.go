@@ -144,6 +144,9 @@ func (c *Component) toolTreeSpawn(ctx context.Context, machine, session string, 
 	}
 	createWorktree := false
 	if a.AllowWrite {
+		if err := c.checkWorkspaceWrite(ctx, *parent); err != nil {
+			return "", err
+		}
 		ws = proto.SessionWorkspaceBinding{
 			Mode:       proto.WorkspaceModeIsolatedWorktree,
 			BaseCWD:    cmp.Or(strings.TrimSpace(a.BaseCWD), parent.Workspace.BaseCWD, parent.Workspace.Path),

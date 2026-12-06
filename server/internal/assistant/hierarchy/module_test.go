@@ -240,6 +240,70 @@ func TestGraphStoreAndSettingsStandalone(t *testing.T) {
 	}
 }
 
+func TestWorkspaceEdgeMaterializationAndCanAuthorization(t *testing.T) {
+	ctx := t.Context()
+	g := nodegraph.NewMemGraph()
+	host := &stubHost{FakeBase: platformtest.NewBase(t), graph: g}
+	comp := hierarchy.New(host)
+
+	root, err := comp.UpsertRoot(ctx, proto.SessionTreeRootRequest{
+		MachineID: "box",
+		SessionID: "root-ws",
+		Title:     "Root",
+		Workspace: proto.SessionWorkspaceBinding{Mode: proto.WorkspaceModeSharedRO, Path: "/repo", BaseCWD: "/repo"},
+		Policy:    &proto.SessionTreePolicy{AllowWrite: true, MaxDepth: 3},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	childRW, err := comp.SpawnChild(ctx, proto.SessionTreeSpawnRequest{
+		ParentMachineID: root.MachineID,
+		ParentSessionID: root.SessionID,
+		MachineID:       "box",
+		SessionID:       "child-rw",
+		Title:           "Writer",
+		Workspace:       proto.SessionWorkspaceBinding{Mode: proto.WorkspaceModeIsolatedWorktree, Path: "/repo/.wt/child-rw", BaseCWD: "/repo"},
+		Policy:          &proto.SessionTreePolicy{AllowWrite: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	childRO, err := comp.SpawnChild(ctx, proto.SessionTreeSpawnRequest{
+		ParentMachineID: root.MachineID,
+		ParentSessionID: root.SessionID,
+		MachineID:       "box",
+		SessionID:       "child-ro",
+		Title:           "Reader",
+		Policy:          &proto.SessionTreePolicy{AllowWrite: false},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	wsConns, err := g.ListConnections(ctx, nodegraphwire.ConnFilter{Kind: nodegraphwire.ConnWorkspace})
+	if err != nil || len(wsConns) != 3 {
+		t.Fatalf("ConnWorkspace count = %d, err = %v", len(wsConns), err)
+	}
+	if dec, err := g.Can(ctx, nodegraphwire.SessionNodeID("box", childRW.SessionID), nodegraphwire.WorktreeNodeID("box", "/repo/.wt/child-rw"), nodegraphwire.ActionWorkspaceWrite); err != nil || !dec.Allowed {
+		t.Fatalf("Can(child-rw ActionWorkspaceWrite) = (%+v, %v), want Allowed=true", dec, err)
+	}
+	if dec, err := g.Can(ctx, nodegraphwire.SessionNodeID("box", childRO.SessionID), nodegraphwire.WorktreeNodeID("box", "/repo"), nodegraphwire.ActionWorkspaceWrite); err != nil || dec.Allowed {
+		t.Fatalf("Can(child-ro ActionWorkspaceWrite) = (%+v, %v), want Allowed=false", dec, err)
+	}
+
+	// VerifiedWorktree refuses forged child whose ancestor revoked AllowWrite.
+	rootNoWrite := root
+	rootNoWrite.Policy.AllowWrite = false
+	_, _ = g.UpsertNode(ctx, nodegraph.GraphNodeFromSessionTreeNode(rootNoWrite, false))
+	forged := childRO
+	forged.Policy.AllowWrite = true
+	forged.Workspace = proto.SessionWorkspaceBinding{Mode: proto.WorkspaceModeIsolatedWorktree, Path: "/repo/.wt/forged", BaseCWD: "/repo"}
+	_, _ = g.UpsertNode(ctx, nodegraph.GraphNodeFromSessionTreeNode(forged, false))
+	if _, err := comp.VerifiedWorktree(ctx, forged); !errors.Is(err, sessiontree.ErrPolicyEscalation) {
+		t.Fatalf("VerifiedWorktree(forged) = %v, want ErrPolicyEscalation", err)
+	}
+}
+
 func TestModuleDefectsOnZeroOrNil(t *testing.T) {
 	assertDefect := func(name string, fn func()) {
 		t.Helper()

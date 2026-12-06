@@ -1,13 +1,17 @@
 package nodegraph
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"maps"
+	"strconv"
+	"strings"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/nodegraphwire"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
 type hideProjectsKey struct{}
@@ -56,7 +60,13 @@ func GraphNodeFromSessionTreeNode(n proto.SessionTreeNode, isProjectRoot bool) n
 		kind = nodegraphwire.KindProject
 	}
 	labels := map[string]string{
-		"tree_kind": string(n.Kind),
+		"tree_kind":      string(n.Kind),
+		"allow_write":    strconv.FormatBool(n.Policy.AllowWrite),
+		"allow_outbound": strconv.FormatBool(n.Policy.AllowOutbound),
+		"auto_commit":    strconv.FormatBool(n.Workspace.AutoCommit),
+	}
+	if n.Workspace.Mode != "" {
+		labels["workspace_mode"] = string(n.Workspace.Mode)
 	}
 	if n.RootSessionID != "" {
 		labels["root"] = nodegraphwire.SessionNodeID(n.RootMachineID, n.RootSessionID).String()
@@ -177,6 +187,68 @@ func UnmarshalManagesMeta(raw json.RawMessage) (projectID, directionID string, o
 		return "", "", false
 	}
 	return v.ProjectID, v.DirectionID, true
+}
+
+// MarshalWorkspaceMeta encodes workspace binding metadata onto ConnWorkspace.Meta.
+func MarshalWorkspaceMeta(ws proto.SessionWorkspaceBinding) json.RawMessage {
+	raw, _ := json.Marshal(ws)
+	return raw
+}
+
+// UnmarshalWorkspaceMeta decodes a SessionWorkspaceBinding from ConnWorkspace.Meta.
+func UnmarshalWorkspaceMeta(raw json.RawMessage) (proto.SessionWorkspaceBinding, bool) {
+	if len(raw) == 0 {
+		return proto.SessionWorkspaceBinding{}, false
+	}
+	var out proto.SessionWorkspaceBinding
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return proto.SessionWorkspaceBinding{}, false
+	}
+	return out, true
+}
+
+// WorktreeNodeFromSession builds the KindWorktree node and ConnWorkspace edge for a SessionTreeNode when it has a workspace path or base CWD.
+func WorktreeNodeFromSession(n proto.SessionTreeNode) (nodegraphwire.Node, nodegraphwire.Connection, bool) {
+	path := cmp.Or(strings.TrimSpace(n.Workspace.Path), strings.TrimSpace(n.Workspace.BaseCWD))
+	if path == "" {
+		return nodegraphwire.Node{}, nodegraphwire.Connection{}, false
+	}
+	machine := cmp.Or(sessiontree.RuntimeMachine(n), strings.TrimSpace(n.MachineID))
+	wtID := nodegraphwire.WorktreeNodeID(machine, path)
+	labels := map[string]string{
+		"mode":        string(n.Workspace.Mode),
+		"auto_commit": strconv.FormatBool(n.Workspace.AutoCommit),
+	}
+	if base := strings.TrimSpace(n.Workspace.BaseCWD); base != "" {
+		labels["base_cwd"] = base
+	}
+	if branch := strings.TrimSpace(n.Workspace.Branch); branch != "" {
+		labels["branch"] = branch
+	}
+	wtNode := nodegraphwire.Node{
+		ID:        wtID,
+		Kind:      nodegraphwire.KindWorktree,
+		State:     nodegraphwire.StateActive,
+		Labels:    labels,
+		CreatedAt: n.CreatedAt,
+		UpdatedAt: n.UpdatedAt,
+	}
+	perms := []nodegraphwire.Perm{nodegraphwire.PermRead}
+	if n.Policy.AllowWrite && !n.Workspace.AutoCommit && (n.Depth == 0 || n.Workspace.Mode == proto.WorkspaceModeIsolatedWorktree) {
+		perms = []nodegraphwire.Perm{nodegraphwire.PermRead, nodegraphwire.PermWrite}
+	}
+	conn := nodegraphwire.Connection{
+		Src:       nodegraphwire.SessionNodeID(n.MachineID, n.SessionID),
+		Dst:       wtID,
+		Kind:      nodegraphwire.ConnWorkspace,
+		Perms:     perms,
+		Source:    nodegraphwire.SourceRuntime,
+		Meta:      MarshalWorkspaceMeta(n.Workspace),
+		Revision:  1,
+		CreatedAt: n.CreatedAt,
+		UpdatedAt: n.UpdatedAt,
+	}
+	return wtNode, conn, true
 }
 
 // MarshalReportEventPayload encodes a child report event for ReportSubmitted notifications.

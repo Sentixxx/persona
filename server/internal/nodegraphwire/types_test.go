@@ -10,6 +10,9 @@ func TestNodeIDRoundTrip(t *testing.T) {
 		TodoNodeID("todo-1"),
 		MachineNodeID("box"),
 		RepoNodeID("box", "/src/app"),
+		WorktreeNodeID("box", "/worktrees/w1"),
+		InboxItemNodeID("inbox-1"),
+		ChannelNodeID("github", "org/repo#1"),
 		ExternalNodeID(),
 	}
 	for _, want := range cases {

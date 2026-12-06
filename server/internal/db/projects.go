@@ -198,6 +198,12 @@ func updateProjectTx(ctx context.Context, tx pgx.Tx, p assistantwire.ProjectReco
 	}
 	_, err = tx.Exec(ctx, `UPDATE session_tree_nodes SET title=$3, description=$4, default_pool=$5, instructions=$6
 			WHERE machine_id=$1 AND session_id=$2`, key.MachineID, key.SessionID, p.Name, p.Description, p.DefaultPool, p.Scope)
+	if err != nil {
+		return saved, err
+	}
+	if err := syncProjectGraphTx(ctx, tx, saved); err != nil {
+		return saved, err
+	}
 	return saved, err
 }
 
@@ -469,6 +475,9 @@ func reconcileProjectSubject(ctx context.Context, tx pgx.Tx, subject ProjectSubj
 				return assistantwire.ProjectAssignment{}, err
 			}
 			removed := subject.Bind(assistantwire.ProjectAssignment{State: "unassigned", Source: "import", Reason: "newer legacy removal", UpdatedAt: removal})
+			if err := syncProjectAttachmentGraphTx(ctx, tx, removed, subject.node); err != nil {
+				return assistantwire.ProjectAssignment{}, err
+			}
 			if err := unfileProjectAliasTx(ctx, tx, a, ""); err != nil {
 				return assistantwire.ProjectAssignment{}, err
 			}
@@ -543,6 +552,9 @@ func persistProjectAssignment(ctx context.Context, tx pgx.Tx, subject ProjectSub
 		if errors.As(err, &pgErr) && pgErr.Code == "23503" && pgErr.ConstraintName == "session_tree_attachments_project_id_fkey" {
 			return saved, ErrProjectNotFound
 		}
+		return saved, err
+	}
+	if err := syncProjectAttachmentGraphTx(ctx, tx, saved, key); err != nil {
 		return saved, err
 	}
 	return saved, recordProjectAssignmentEvent(ctx, tx, saved, previous, actor, nil)

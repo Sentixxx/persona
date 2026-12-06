@@ -4,16 +4,28 @@ import (
 	"context"
 
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/nodegraphwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessiontree"
 )
+
+// GraphEvaluator evaluates L0 graph authorization queries (structurally satisfied by nodegraph.Port / nodegraph.Reader).
+type GraphEvaluator interface {
+	Can(ctx context.Context, src, dst nodegraphwire.NodeID, action nodegraphwire.Action) (nodegraphwire.Decision, error)
+}
 
 // Gate is the outbound gate as a service holds it: how to read the session tree, and the values the hub holds as
 // secrets. The zero Gate checks payloads for well-known secrets only and lets every caller's policy through.
 type Gate struct {
 	lookup       Lookup          // reads the session tree by tree ID; nil: no tree
 	lookupResume Lookup          // fallback for a caller whose runtime ID differs from its tree ID
+	eval         GraphEvaluator  // unified L0 graph evaluator (ActionOutboundWrite)
 	known        func() []string // the hub's secret values at the moment of the check; nil: none
+}
+
+// NewGraphGate builds a Gate backed by an L0 nodegraph.Reader/Port evaluator for ActionOutboundWrite.
+func NewGraphGate(eval GraphEvaluator, known func() []string) Gate {
+	return Gate{eval: eval, known: known}
 }
 
 // NewProjectFallbackLookup wraps lookup so a project session ID not found under the caller's
@@ -67,6 +79,25 @@ func (g Gate) CheckAgentWrite(ctx context.Context, caller Caller, action, payloa
 // which carries none.
 func (g Gate) CheckPolicy(ctx context.Context, caller Caller, action string) error {
 	if !caller.Known() {
+		return nil
+	}
+	if g.eval != nil {
+		dec, err := g.eval.Can(ctx, nodegraphwire.SessionNodeID(caller.Machine(), caller.Session()), nodegraphwire.ExternalNodeID(), nodegraphwire.ActionOutboundWrite)
+		if err != nil {
+			return &Denial{reason: reasonUnverified, blocker: caller, action: action}
+		}
+		if !dec.Allowed {
+			blocker := caller
+			if dec.Blocker != nil && !dec.Blocker.IsZero() {
+				if b := NewCaller(string(dec.Blocker.Scope), string(dec.Blocker.Entity)); b.Known() {
+					blocker = b
+				}
+			}
+			if dec.Code == "unverified" || dec.Reason == "unverified" {
+				return &Denial{reason: reasonUnverified, blocker: blocker, action: action}
+			}
+			return &Denial{reason: reasonPolicy, blocker: blocker, action: action}
+		}
 		return nil
 	}
 	v, err := g.effective(ctx, caller)

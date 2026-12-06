@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/nodegraphwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessiontree"
 )
@@ -49,13 +50,19 @@ func syncSessionTreeTodoLink(ctx context.Context, tx pgx.Tx, machine, session, t
 		return err
 	}
 	if todoID == "" {
-		return nil
+		return syncSessionTreeTodoLinkGraphTx(ctx, tx, machine, session, "", label)
 	}
-	_, err := tx.Exec(ctx, `INSERT INTO task_links (id, task_id, kind, external_ref, role, label, created_at, updated_at)
+	tag, err := tx.Exec(ctx, `INSERT INTO task_links (id, task_id, kind, external_ref, role, label, created_at, updated_at)
 		SELECT $1, $2, $3, $4, 'delivery', $5, now(), now() WHERE EXISTS (SELECT 1 FROM todos WHERE id = $2)
 		ON CONFLICT (task_id, kind, external_ref) DO UPDATE SET label = EXCLUDED.label, updated_at = now()`,
 		"link_"+randomHex16(), todoID, sessionTreeTodoLinkKind, ref, label)
-	return err
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() > 0 {
+		return syncSessionTreeTodoLinkGraphTx(ctx, tx, machine, session, todoID, label)
+	}
+	return syncSessionTreeTodoLinkGraphTx(ctx, tx, machine, session, "", label)
 }
 
 func marshalSessionDirs(dirs []proto.SessionDirectory) ([]byte, error) {
@@ -209,6 +216,9 @@ func (d *DB) SessionTreeUpsertRoot(ctx context.Context, req proto.SessionTreeRoo
 			if err != nil {
 				return err
 			}
+			if err := syncSessionTreeGraphNodeTx(ctx, tx, updated); err != nil {
+				return err
+			}
 			out = updated
 			return nil
 		}
@@ -231,6 +241,9 @@ func (d *DB) SessionTreeUpsertRoot(ctx context.Context, req proto.SessionTreeRoo
 			node.Policy.MaxDepth, node.Policy.MaxActiveChildren, node.Policy.MaxTreeActive,
 			node.Policy.AllowWrite, node.Policy.AllowOutbound, node.Policy.PolicyArtifact))
 		if err != nil {
+			return err
+		}
+		if err := syncSessionTreeGraphNodeTx(ctx, tx, inserted); err != nil {
 			return err
 		}
 		out = inserted
@@ -311,6 +324,9 @@ func (d *DB) SessionTreeSpawnChild(ctx context.Context, req proto.SessionTreeSpa
 			child.Policy.MaxDepth, child.Policy.MaxActiveChildren, child.Policy.MaxTreeActive,
 			child.Policy.AllowWrite, child.Policy.AllowOutbound, child.Policy.PolicyArtifact, reservation.Target))
 		if err != nil {
+			return err
+		}
+		if err := syncSessionTreeGraphNodeTx(ctx, tx, inserted); err != nil {
 			return err
 		}
 		if reservation.OperationID != "" {
@@ -460,6 +476,9 @@ func (d *DB) SessionTreeUpdateState(ctx context.Context, req proto.SessionTreeSt
 		if err != nil {
 			return err
 		}
+		if err := syncSessionTreeGraphNodeTx(ctx, tx, updated); err != nil {
+			return err
+		}
 		out = updated
 		return nil
 	})
@@ -538,6 +557,9 @@ func (d *DB) SessionTreeUpdateConfig(ctx context.Context, req proto.SessionTreeC
 			WHERE machine_id=$1 AND session_id=$2 RETURNING `+sessionTreeCols,
 			mid, sid, cur.Title, string(cur.Kind), cur.Description, cur.Repo, dirsJSON, cur.DefaultPool, cur.Zone, cur.Instructions))
 		if err != nil {
+			return err
+		}
+		if err := syncSessionTreeGraphNodeTx(ctx, tx, updated); err != nil {
 			return err
 		}
 		out = updated
@@ -658,6 +680,16 @@ func reparentSessionTreeTx(ctx context.Context, tx pgx.Tx, key, parentKey sessio
 			return proto.SessionTreeNode{}, err
 		}
 	}
+	movedID := nodegraphwire.SessionNodeID(key.MachineID, key.SessionID)
+	if err := deleteGraphConnectionsTx(ctx, tx, nodegraphwire.ConnFilter{Src: &movedID, Kind: nodegraphwire.ConnSiblingShare}); err != nil {
+		return proto.SessionTreeNode{}, err
+	}
+	if err := deleteGraphConnectionsTx(ctx, tx, nodegraphwire.ConnFilter{Dst: &movedID, Kind: nodegraphwire.ConnSiblingShare}); err != nil {
+		return proto.SessionTreeNode{}, err
+	}
+	if err := syncSubtreeGraphNodesTx(ctx, tx, updated); err != nil {
+		return proto.SessionTreeNode{}, err
+	}
 	return sessionTreeNodeTx(ctx, tx, key)
 }
 
@@ -729,6 +761,10 @@ func (d *DB) SessionTreeCancelSubtree(ctx context.Context, req proto.SessionTree
 			if _, err := tx.Exec(ctx, `UPDATE session_tree_nodes
 				SET state='canceled', updated_at=now() WHERE machine_id=$1 AND session_id=$2`,
 				k.MachineID, k.SessionID); err != nil {
+				return err
+			}
+			n.State = proto.SessionTreeStateCanceled
+			if err := syncSessionTreeGraphNodeTx(ctx, tx, n); err != nil {
 				return err
 			}
 			res.Canceled = append(res.Canceled, n.EntityRef())
@@ -820,6 +856,9 @@ func (d *DB) SessionTreePatchRuntime(ctx context.Context, patch proto.SessionTre
 			next.HandoverArtifact, next.HandoverPending, next.HandoverCount,
 			string(next.PredecessorRef), string(next.SuccessorRef), next.RuntimeMachine))
 		if err != nil {
+			return err
+		}
+		if err := syncSessionTreeGraphNodeTx(ctx, tx, updated); err != nil {
 			return err
 		}
 		if err := moveSessionTreeBrief(ctx, tx, cur, next.ResumeHandle); err != nil {
@@ -950,6 +989,47 @@ func (d *DB) SessionTreeContinueNode(ctx context.Context, machine, oldSession st
 			reservation.OperationID, mid, newSID, reservation.Brief); err != nil {
 			return err
 		}
+		cur.SuccessorRef = newRef
+		if err := syncSessionTreeGraphNodeTx(ctx, tx, cur); err != nil {
+			return err
+		}
+		if err := syncSessionTreeGraphNodeTx(ctx, tx, inserted); err != nil {
+			return err
+		}
+		if _, err := putGraphConnectionTx(ctx, tx, nodegraphwire.Connection{
+			Src:    nodegraphwire.SessionNodeID(mid, oldSID),
+			Dst:    nodegraphwire.SessionNodeID(mid, newSID),
+			Kind:   nodegraphwire.ConnContinues,
+			Source: nodegraphwire.SourceRuntime,
+		}); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO connections (id, src_node_id, dst_node_id, kind, perms, source, locked, meta, revision, created_at, updated_at)
+			SELECT $1 || '|' || kind || '|' || dst_node_id, $1, dst_node_id, kind, perms, source, locked, meta, 1, now(), now()
+			FROM connections
+			WHERE src_node_id = $2 AND kind = 'sibling_share'
+			ON CONFLICT (src_node_id, dst_node_id, kind) DO NOTHING`,
+			nodegraphwire.SessionNodeID(mid, newSID).String(),
+			nodegraphwire.SessionNodeID(mid, oldSID).String()); err != nil {
+			return err
+		}
+		grantSrcs := make([]string, 0, len(grantMachines)*len(grantSessions))
+		for _, gm := range grantMachines {
+			for _, gs := range grantSessions {
+				grantSrcs = append(grantSrcs, nodegraphwire.SessionNodeID(gm, gs).String())
+			}
+		}
+		if len(grantSrcs) > 0 {
+			if _, err := tx.Exec(ctx, `INSERT INTO connections (id, src_node_id, dst_node_id, kind, perms, source, locked, meta, revision, created_at, updated_at)
+				SELECT DISTINCT ON (dst_node_id)
+					$1 || '|quote_grant|' || dst_node_id, $1, dst_node_id, 'quote_grant', perms, source, locked, meta, 1, now(), now()
+				FROM connections
+				WHERE src_node_id = ANY($2) AND kind = 'quote_grant'
+				ON CONFLICT (src_node_id, dst_node_id, kind) DO NOTHING`,
+				nodegraphwire.SessionNodeID(mid, newSID).String(), grantSrcs); err != nil {
+				return err
+			}
+		}
 		out = inserted
 		return nil
 	})
@@ -1032,9 +1112,11 @@ func (d *DB) SessionTreeSetReferenceAllowlist(ctx context.Context, actor, child 
 		if targets == nil {
 			targets = []sessiontree.NodeKey{}
 		}
-		_, err = tx.Exec(ctx, `UPDATE session_tree_nodes SET reference_allowlist=$3 WHERE machine_id=$1 AND session_id=$2`,
-			child.MachineID, child.SessionID, targets)
-		return err
+		if _, err = tx.Exec(ctx, `UPDATE session_tree_nodes SET reference_allowlist=$3 WHERE machine_id=$1 AND session_id=$2`,
+			child.MachineID, child.SessionID, targets); err != nil {
+			return err
+		}
+		return syncSessionTreeAllowlistGraphTx(ctx, tx, child, targets)
 	})
 	return decision, err
 }
@@ -1047,10 +1129,14 @@ func (d *DB) SessionTreeRecordUserReferences(ctx context.Context, to sessiontree
 		machines = append(machines, target.MachineID)
 		sessions = append(sessions, target.SessionID)
 	}
-	_, err := d.pool.Exec(ctx, `INSERT INTO session_tree_user_references
-		(granted_to_machine, granted_to_session, target_machine, target_session, message_id)
-		SELECT $1, $2, target.machine, target.session, $3
-		FROM unnest($4::text[], $5::text[]) AS target(machine, session)
-		ON CONFLICT DO NOTHING`, to.MachineID, to.SessionID, messageID, machines, sessions)
-	return err
+	return pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `INSERT INTO session_tree_user_references
+			(granted_to_machine, granted_to_session, target_machine, target_session, message_id)
+			SELECT $1, $2, target.machine, target.session, $3
+			FROM unnest($4::text[], $5::text[]) AS target(machine, session)
+			ON CONFLICT DO NOTHING`, to.MachineID, to.SessionID, messageID, machines, sessions); err != nil {
+			return err
+		}
+		return syncSessionTreeUserGrantsGraphTx(ctx, tx, to, messageID, targets)
+	})
 }

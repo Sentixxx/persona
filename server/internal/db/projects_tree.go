@@ -101,6 +101,9 @@ func (s ProjectStore) InitializeProjectTree(ctx context.Context, machine, main s
 			if _, err := tx.Exec(ctx, `INSERT INTO session_tree_project_root (node_machine, node_session) VALUES ($1,$2)`, root.MachineID, root.SessionID); err != nil {
 				return err
 			}
+			if err := syncProjectRootLabelTx(ctx, tx, root); err != nil {
+				return err
+			}
 		} else if useRequested && root != requested {
 			if err := moveProjectTreeRoot(ctx, tx, root, requested); err != nil {
 				return err
@@ -122,6 +125,9 @@ func (s ProjectStore) InitializeProjectTree(ctx context.Context, machine, main s
 			return err
 		}
 		if err := reconcileLegacyProjectManagers(ctx, tx); err != nil {
+			return err
+		}
+		if err := syncProjectRootLabelTx(ctx, tx, root); err != nil {
 			return err
 		}
 		_, err = tx.Exec(ctx, `INSERT INTO settings (key, value) VALUES ($1, 'true'::jsonb), ($2, 'true'::jsonb)
@@ -172,8 +178,10 @@ func moveProjectTreeRoot(ctx context.Context, tx pgx.Tx, old, next sessiontree.N
 		WHERE node_machine=$1 AND node_session=$2`, old.MachineID, old.SessionID, next.MachineID, next.SessionID); err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, `UPDATE session_tree_project_root SET node_machine=$1, node_session=$2 WHERE singleton`, next.MachineID, next.SessionID)
-	return err
+	if _, err := tx.Exec(ctx, `UPDATE session_tree_project_root SET node_machine=$1, node_session=$2 WHERE singleton`, next.MachineID, next.SessionID); err != nil {
+		return err
+	}
+	return syncProjectRootLabelTx(ctx, tx, next)
 }
 
 func registerProjectTreeSession(ctx context.Context, tx pgx.Tx, key sessiontree.NodeKey, dormant bool) (proto.SessionTreeNode, error) {
@@ -184,7 +192,14 @@ func registerProjectTreeSession(ctx context.Context, tx pgx.Tx, key sessiontree.
 		p.MaxDepth, p.MaxActiveChildren, p.MaxTreeActive, dormant); err != nil {
 		return proto.SessionTreeNode{}, err
 	}
-	return sessionTreeNodeTx(ctx, tx, key)
+	n, err := sessionTreeNodeTx(ctx, tx, key)
+	if err != nil {
+		return proto.SessionTreeNode{}, err
+	}
+	if err := syncSessionTreeGraphNodeTx(ctx, tx, n); err != nil {
+		return proto.SessionTreeNode{}, err
+	}
+	return n, nil
 }
 
 func projectParentTx(ctx context.Context, tx pgx.Tx, project assistantwire.ProjectID) (sessiontree.NodeKey, error) {
@@ -241,7 +256,18 @@ func insertProjectNodeTx(ctx context.Context, tx pgx.Tx, parentKey sessiontree.N
 	if errors.As(err, &pgErr) && pgErr.ConstraintName == "session_tree_project_manager_unique" {
 		return saved, ErrProjectManagerBound
 	}
-	return saved, err
+	if err != nil {
+		return saved, err
+	}
+	if treeNode, terr := sessionTreeNodeTx(ctx, tx, sessiontree.NodeKey{MachineID: n.MachineID, SessionID: n.SessionID}); terr == nil {
+		if serr := syncSessionTreeGraphNodeTx(ctx, tx, treeNode); serr != nil {
+			return saved, serr
+		}
+	}
+	if err := syncProjectGraphTx(ctx, tx, saved); err != nil {
+		return saved, err
+	}
+	return saved, nil
 }
 
 // RegisterProjectManager commits a leader and its project binding together. A
@@ -300,6 +326,14 @@ func (s ProjectStore) RegisterProjectManager(ctx context.Context, p assistantwir
 				updated_at=clock_timestamp() WHERE (machine_id,session_id)=($1,$2)`, key.MachineID, key.SessionID); err != nil {
 				return err
 			}
+			if updatedNode, nerr := sessionTreeNodeTx(ctx, tx, key); nerr == nil {
+				if serr := syncSessionTreeGraphNodeTx(ctx, tx, updatedNode); serr != nil {
+					return serr
+				}
+			}
+		}
+		if err := syncProjectGraphTx(ctx, tx, saved); err != nil {
+			return err
 		}
 		return putSettings(ctx, tx, "settings", keys, raws)
 	})
@@ -689,7 +723,19 @@ func reconcileLegacyProjectManagers(ctx context.Context, tx pgx.Tx) error {
    retry_count=0, retry_after=NULL, retry_anchor='', last_error='', last_error_kind='',
    final_failure_notified=false, updated_at=clock_timestamp()
  FROM replacements r WHERE (n.machine_id,n.session_id)=(r.machine_id,r.session_id)`)
-	return err
+	if err != nil {
+		return err
+	}
+	projs, err := listProjects(ctx, tx)
+	if err != nil {
+		return err
+	}
+	for _, p := range projs {
+		if err := syncProjectGraphTx(ctx, tx, p); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func restoreLegacyProject(ctx context.Context, tx pgx.Tx, root sessiontree.NodeKey, p assistantwire.ProjectRecord,

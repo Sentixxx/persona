@@ -14,6 +14,7 @@ import (
 // TreeBacking is the minimal session-tree persistence subset needed by StoreAdapter.
 type TreeBacking interface {
 	SessionTreeGet(context.Context, string, string) (*proto.SessionTreeNode, error)
+	SessionTreeGetByHandle(context.Context, string, string) (*proto.SessionTreeNode, error)
 	SessionTreeListAll(context.Context, int) ([]proto.SessionTreeNode, error)
 	SessionTreeUpsertRoot(context.Context, proto.SessionTreeRootRequest, ...bool) (proto.SessionTreeNode, error)
 	SessionTreeSpawnChild(context.Context, proto.SessionTreeSpawnRequest, ...assistantwire.SessionTreeLaunchReservation) (proto.SessionTreeNode, error)
@@ -35,14 +36,27 @@ func NewDBBacking(treeFn func() TreeBacking, projFn func() ProjectBacking, leade
 	return dbBacking{treeFn: treeFn, projFn: projFn, leadersFn: leadersFn}
 }
 
+// NewDBBackingWithIndex builds a dynamic BackingStore with unified nodes/connections index access.
+func NewDBBackingWithIndex(treeFn func() TreeBacking, projFn func() ProjectBacking, leadersFn func(context.Context) []string, indexFn func() GraphIndexBacking) BackingStore {
+	return dbBacking{treeFn: treeFn, projFn: projFn, leadersFn: leadersFn, indexFn: indexFn}
+}
+
 type dbBacking struct {
 	treeFn    func() TreeBacking
 	projFn    func() ProjectBacking
 	leadersFn func(context.Context) []string
+	indexFn   func() GraphIndexBacking
 }
 
 func (b dbBacking) Active() bool {
-	return b.treeFn != nil && b.treeFn() != nil
+	return (b.treeFn != nil && b.treeFn() != nil) || (b.indexFn != nil && b.indexFn() != nil)
+}
+
+func (b dbBacking) GraphIndex() GraphIndexBacking {
+	if b.indexFn == nil {
+		return nil
+	}
+	return b.indexFn()
 }
 
 func (b dbBacking) tree() TreeBacking {
@@ -65,6 +79,14 @@ func (b dbBacking) GetSessionTreeNode(ctx context.Context, machine, session stri
 		return nil, nil
 	}
 	return st.SessionTreeGet(ctx, machine, session)
+}
+
+func (b dbBacking) GetSessionTreeNodeByHandle(ctx context.Context, machine, handle string) (*proto.SessionTreeNode, error) {
+	st := b.tree()
+	if st == nil {
+		return nil, nil
+	}
+	return st.SessionTreeGetByHandle(ctx, machine, handle)
 }
 
 func (b dbBacking) ListSessionTreeNodes(ctx context.Context, limit int) ([]proto.SessionTreeNode, error) {

@@ -30,6 +30,23 @@ type BackingStore interface {
 	ListWorkLinks(ctx context.Context) ([]nodegraphwire.Connection, error)
 }
 
+// HandleBacking is an optional BackingStore extension for indexed resume-handle lookups.
+type HandleBacking interface {
+	GetSessionTreeNodeByHandle(ctx context.Context, machine, handle string) (*proto.SessionTreeNode, error)
+}
+
+// GraphIndexBacking provides direct persistence against the unified nodes and connections index tables.
+type GraphIndexBacking interface {
+	GetGraphNode(ctx context.Context, id nodegraphwire.NodeID) (*nodegraphwire.Node, error)
+	GetGraphNodeByHandle(ctx context.Context, machine, handle string) (*nodegraphwire.Node, error)
+	ListGraphNodes(ctx context.Context, filter nodegraphwire.NodeFilter) ([]nodegraphwire.Node, error)
+	ListGraphConnections(ctx context.Context, filter nodegraphwire.ConnFilter) ([]nodegraphwire.Connection, error)
+	UpsertGraphNode(ctx context.Context, node nodegraphwire.Node) (nodegraphwire.Node, error)
+	PutGraphConnection(ctx context.Context, conn nodegraphwire.Connection) (nodegraphwire.Connection, error)
+	RemoveGraphConnection(ctx context.Context, id nodegraphwire.ConnectionID) error
+	RemoveGraphConnections(ctx context.Context, filter nodegraphwire.ConnFilter) error
+}
+
 // StoreAdapter implements Port and HookSink over a BackingStore when DB is available,
 // or falls back to MemGraph when backing is nil.
 type StoreAdapter struct {
@@ -47,6 +64,10 @@ func NewStoreAdapter(backing BackingStore) *StoreAdapter {
 
 type dynamicBacking interface {
 	Active() bool
+}
+
+type graphIndexProvider interface {
+	GraphIndex() GraphIndexBacking
 }
 
 type attenuatedReparentKey struct{}
@@ -72,6 +93,29 @@ func (s *StoreAdapter) useBacking() bool {
 	return true
 }
 
+func (s *StoreAdapter) indexBacking() GraphIndexBacking {
+	if s.backing == nil {
+		return nil
+	}
+	if p, ok := s.backing.(graphIndexProvider); ok {
+		return p.GraphIndex()
+	}
+	if idx, ok := s.backing.(GraphIndexBacking); ok {
+		return idx
+	}
+	return nil
+}
+
+func (s *StoreAdapter) hasTreeBacking() bool {
+	if !s.useBacking() {
+		return false
+	}
+	if db, ok := s.backing.(dbBacking); ok {
+		return db.tree() != nil
+	}
+	return true
+}
+
 // Mem returns the fallback/hook-hosting MemGraph backing this adapter.
 func (s *StoreAdapter) Mem() *MemGraph { return s.mem }
 
@@ -87,8 +131,15 @@ func (s *StoreAdapter) RegisterDecorator(d Decorator) { s.mem.RegisterDecorator(
 // RegisterPolicyHook registers p on the adapter's hook table.
 func (s *StoreAdapter) RegisterPolicyHook(p PolicyHook) { s.mem.RegisterPolicyHook(p) }
 
-// GetNode fetches a single node by ID from BackingStore (or MemGraph when nil).
+// GetNode fetches a single node by ID from GraphIndexBacking / BackingStore (or MemGraph when nil).
 func (s *StoreAdapter) GetNode(ctx context.Context, id nodegraphwire.NodeID) (*nodegraphwire.Node, error) {
+	if idx := s.indexBacking(); idx != nil {
+		n, err := idx.GetGraphNode(ctx, id)
+		if err != nil || n != nil {
+			return n, err
+		}
+		return s.mem.GetNode(ctx, id)
+	}
 	if !s.useBacking() {
 		return s.mem.GetNode(ctx, id)
 	}
@@ -105,6 +156,18 @@ func (s *StoreAdapter) GetNode(ctx context.Context, id nodegraphwire.NodeID) (*n
 			isRoot := rm != "" && rs != "" && n.MachineID == rm && n.SessionID == rs
 			gn := GraphNodeFromSessionTreeNode(*n, isRoot)
 			return &gn, nil
+		}
+	}
+	if id.Kind == nodegraphwire.KindWorktree {
+		rows, err := s.backing.ListSessionTreeNodes(ctx, 2000)
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			if wt, _, ok := WorktreeNodeFromSession(row); ok && wt.ID == id {
+				cp := cloneNode(wt)
+				return &cp, nil
+			}
 		}
 	}
 	if id.Kind == nodegraphwire.KindProject {
@@ -134,13 +197,90 @@ func (s *StoreAdapter) GetNode(ctx context.Context, id nodegraphwire.NodeID) (*n
 	return s.mem.GetNode(ctx, id)
 }
 
-// ListNodes returns all matching nodes from BackingStore and MemGraph.
+// GetNodeByHandle resolves a session-tree node by runtime resume handle.
+func (s *StoreAdapter) GetNodeByHandle(ctx context.Context, machine, handle string) (*nodegraphwire.Node, error) {
+	if idx := s.indexBacking(); idx != nil {
+		n, err := idx.GetGraphNodeByHandle(ctx, machine, handle)
+		if err != nil || n != nil {
+			return n, err
+		}
+		return lookupNodeByHandle(ctx, s.mem, machine, handle)
+	}
+	if !s.useBacking() {
+		return lookupNodeByHandle(ctx, s.mem, machine, handle)
+	}
+	if hb, ok := s.backing.(HandleBacking); ok {
+		n, err := hb.GetSessionTreeNodeByHandle(ctx, machine, handle)
+		if err != nil || n == nil {
+			return nil, err
+		}
+		rm, rs, err := s.backing.GetProjectRoot(ctx)
+		if err != nil {
+			return nil, err
+		}
+		isRoot := rm != "" && rs != "" && n.MachineID == rm && n.SessionID == rs
+		gn := GraphNodeFromSessionTreeNode(*n, isRoot)
+		return &gn, nil
+	}
+	nodes, err := s.ListNodes(ctx, nodegraphwire.NodeFilter{})
+	if err != nil {
+		return nil, err
+	}
+	var best *nodegraphwire.Node
+	var bestSession proto.SessionTreeNode
+	for i := range nodes {
+		gn := nodes[i]
+		tn, ok := SessionTreeNodeFromGraphNode(gn)
+		if !ok || tn.ResumeHandle != handle {
+			continue
+		}
+		if machine != "" && tn.MachineID != machine && tn.RuntimeMachine.String() != machine &&
+			!(tn.MachineID == "assistant" && tn.Kind == proto.SessionTreeKindProject && tn.RootMachineID == machine) {
+			continue
+		}
+		if best == nil || tn.UpdatedAt.After(bestSession.UpdatedAt) || (tn.UpdatedAt.Equal(bestSession.UpdatedAt) && tn.SessionID < bestSession.SessionID) {
+			cp := cloneNode(gn)
+			best = &cp
+			bestSession = tn
+		}
+	}
+	return best, nil
+}
+
+// ListNodes returns all matching nodes from GraphIndexBacking / BackingStore and MemGraph.
 func (s *StoreAdapter) ListNodes(ctx context.Context, filter nodegraphwire.NodeFilter) ([]nodegraphwire.Node, error) {
+	if idx := s.indexBacking(); idx != nil {
+		rows, err := idx.ListGraphNodes(ctx, filter)
+		if err != nil {
+			return nil, err
+		}
+		byID := make(map[nodegraphwire.NodeID]nodegraphwire.Node, len(rows))
+		for _, n := range rows {
+			byID[n.ID] = n
+		}
+		memNodes, err := s.mem.ListNodes(ctx, filter)
+		if err != nil {
+			return nil, err
+		}
+		for _, n := range memNodes {
+			if _, exists := byID[n.ID]; !exists {
+				byID[n.ID] = n
+			}
+		}
+		out := make([]nodegraphwire.Node, 0, len(byID))
+		for _, n := range byID {
+			out = append(out, n)
+		}
+		slices.SortFunc(out, func(a, b nodegraphwire.Node) int {
+			return cmp.Compare(a.ID.String(), b.ID.String())
+		})
+		return out, nil
+	}
 	if !s.useBacking() {
 		return s.mem.ListNodes(ctx, filter)
 	}
 	byID := make(map[nodegraphwire.NodeID]nodegraphwire.Node)
-	if filter.Kind == "" || filter.Kind == nodegraphwire.KindSession || filter.Kind == nodegraphwire.KindProject {
+	if filter.Kind == "" || filter.Kind == nodegraphwire.KindSession || filter.Kind == nodegraphwire.KindProject || filter.Kind == nodegraphwire.KindWorktree {
 		rm, rs, err := s.backing.GetProjectRoot(ctx)
 		if err != nil {
 			return nil, err
@@ -154,6 +294,9 @@ func (s *StoreAdapter) ListNodes(ctx context.Context, filter nodegraphwire.NodeF
 			gn := GraphNodeFromSessionTreeNode(row, isRoot)
 			if matchesNodeFilter(gn, filter) {
 				byID[gn.ID] = gn
+			}
+			if wt, _, ok := WorktreeNodeFromSession(row); ok && matchesNodeFilter(wt, filter) {
+				byID[wt.ID] = wt
 			}
 		}
 	}
@@ -176,8 +319,35 @@ func (s *StoreAdapter) ListNodes(ctx context.Context, filter nodegraphwire.NodeF
 	return out, nil
 }
 
-// ListConnections returns all matching connections synthesized from BackingStore tables and MemGraph.
+// ListConnections returns all matching connections from GraphIndexBacking / BackingStore and MemGraph.
 func (s *StoreAdapter) ListConnections(ctx context.Context, filter nodegraphwire.ConnFilter) ([]nodegraphwire.Connection, error) {
+	if idx := s.indexBacking(); idx != nil {
+		rows, err := idx.ListGraphConnections(ctx, filter)
+		if err != nil {
+			return nil, err
+		}
+		byID := make(map[nodegraphwire.ConnectionID]nodegraphwire.Connection, len(rows))
+		for _, c := range rows {
+			byID[c.ID] = c
+		}
+		memConns, err := s.mem.ListConnections(ctx, filter)
+		if err != nil {
+			return nil, err
+		}
+		for _, c := range memConns {
+			if _, exists := byID[c.ID]; !exists {
+				byID[c.ID] = c
+			}
+		}
+		out := make([]nodegraphwire.Connection, 0, len(byID))
+		for _, c := range byID {
+			out = append(out, c)
+		}
+		slices.SortFunc(out, func(a, b nodegraphwire.Connection) int {
+			return cmp.Compare(a.ID, b.ID)
+		})
+		return out, nil
+	}
 	if !s.useBacking() {
 		return s.mem.ListConnections(ctx, filter)
 	}
@@ -190,27 +360,32 @@ func (s *StoreAdapter) ListConnections(ctx context.Context, filter nodegraphwire
 	wantKind := func(k nodegraphwire.ConnectionKind) bool {
 		return filter.Kind == "" || filter.Kind == k
 	}
-	if wantKind(nodegraphwire.ConnParent) {
+	if wantKind(nodegraphwire.ConnParent) || wantKind(nodegraphwire.ConnWorkspace) {
 		rows, err := s.backing.ListSessionTreeNodes(ctx, 2000)
 		if err != nil {
 			return nil, err
 		}
 		for _, row := range rows {
-			if row.ParentSessionID == "" {
-				continue
+			if wantKind(nodegraphwire.ConnParent) && row.ParentSessionID != "" {
+				src := nodegraphwire.SessionNodeID(row.MachineID, row.SessionID)
+				dst := nodegraphwire.SessionNodeID(row.ParentMachineID, row.ParentSessionID)
+				add(nodegraphwire.Connection{
+					ID:        defaultConnectionID(src, nodegraphwire.ConnParent, dst),
+					Src:       src,
+					Dst:       dst,
+					Kind:      nodegraphwire.ConnParent,
+					Source:    nodegraphwire.SourceRuntime,
+					Revision:  1,
+					CreatedAt: row.CreatedAt,
+					UpdatedAt: row.UpdatedAt,
+				})
 			}
-			src := nodegraphwire.SessionNodeID(row.MachineID, row.SessionID)
-			dst := nodegraphwire.SessionNodeID(row.ParentMachineID, row.ParentSessionID)
-			add(nodegraphwire.Connection{
-				ID:        defaultConnectionID(src, nodegraphwire.ConnParent, dst),
-				Src:       src,
-				Dst:       dst,
-				Kind:      nodegraphwire.ConnParent,
-				Source:    nodegraphwire.SourceRuntime,
-				Revision:  1,
-				CreatedAt: row.CreatedAt,
-				UpdatedAt: row.UpdatedAt,
-			})
+			if wantKind(nodegraphwire.ConnWorkspace) {
+				if _, wsConn, ok := WorktreeNodeFromSession(row); ok {
+					wsConn.ID = defaultConnectionID(wsConn.Src, nodegraphwire.ConnWorkspace, wsConn.Dst)
+					add(wsConn)
+				}
+			}
 		}
 	}
 	if wantKind(nodegraphwire.ConnBelongsTo) {
@@ -370,31 +545,48 @@ func (s *StoreAdapter) Decorate(ctx context.Context, ids []nodegraphwire.NodeID)
 	return runDecorators(ctx, s.mem.snapshotDecorators(), ids)
 }
 
-// UpsertNode persists node via BackingStore (when present) and notifies Subscribers.
+// UpsertNode persists node via BackingStore / GraphIndexBacking (when present) and notifies Subscribers.
 func (s *StoreAdapter) UpsertNode(ctx context.Context, node nodegraphwire.Node) (nodegraphwire.Node, error) {
 	if !s.useBacking() {
 		return s.mem.UpsertNode(ctx, node)
 	}
-	if treeNode, ok := SessionTreeNodeFromGraphNode(node); ok {
-		saved, err := s.backing.UpsertSessionTreeNode(ctx, treeNode)
+	idx := s.indexBacking()
+	if s.hasTreeBacking() {
+		if treeNode, ok := SessionTreeNodeFromGraphNode(node); ok {
+			saved, err := s.backing.UpsertSessionTreeNode(ctx, treeNode)
+			if err != nil {
+				return nodegraphwire.Node{}, err
+			}
+			isRoot := node.Labels["role"] == "project_root"
+			if isRoot {
+				if err := s.backing.SetProjectRoot(ctx, saved.MachineID, saved.SessionID); err != nil {
+					return nodegraphwire.Node{}, err
+				}
+			}
+			out := GraphNodeFromSessionTreeNode(saved, isRoot)
+			s.mem.notifySubscribers(ctx, s.mem.snapshotSubscribers(), nodegraphwire.Event{
+				ID:        s.mem.nextEventID(),
+				Kind:      nodegraphwire.NodeUpserted,
+				Seq:       s.mem.seq.Add(1),
+				Timestamp: time.Now().UTC(),
+				NodeID:    out.ID,
+			})
+			return out, nil
+		}
+	}
+	if idx != nil {
+		saved, err := idx.UpsertGraphNode(ctx, node)
 		if err != nil {
 			return nodegraphwire.Node{}, err
 		}
-		isRoot := node.Labels["role"] == "project_root"
-		if isRoot {
-			if err := s.backing.SetProjectRoot(ctx, saved.MachineID, saved.SessionID); err != nil {
-				return nodegraphwire.Node{}, err
-			}
-		}
-		out := GraphNodeFromSessionTreeNode(saved, isRoot)
 		s.mem.notifySubscribers(ctx, s.mem.snapshotSubscribers(), nodegraphwire.Event{
 			ID:        s.mem.nextEventID(),
 			Kind:      nodegraphwire.NodeUpserted,
 			Seq:       s.mem.seq.Add(1),
 			Timestamp: time.Now().UTC(),
-			NodeID:    out.ID,
+			NodeID:    saved.ID,
 		})
-		return out, nil
+		return saved, nil
 	}
 	return s.mem.UpsertNode(ctx, node)
 }
@@ -410,7 +602,7 @@ func (s *StoreAdapter) PutConnection(ctx context.Context, conn nodegraphwire.Con
 	if err := s.mem.validatePutWithReader(ctx, s, conn); err != nil {
 		return nodegraphwire.Connection{}, err
 	}
-	if conn.Kind == nodegraphwire.ConnParent {
+	if conn.Kind == nodegraphwire.ConnParent && s.hasTreeBacking() {
 		updated, err := s.backing.ReparentSessionTreeNode(ctx,
 			string(conn.Src.Scope), string(conn.Src.Entity),
 			string(conn.Dst.Scope), string(conn.Dst.Entity),
@@ -437,6 +629,22 @@ func (s *StoreAdapter) PutConnection(ctx context.Context, conn nodegraphwire.Con
 		})
 		return out, nil
 	}
+	if idx := s.indexBacking(); idx != nil {
+		saved, err := idx.PutGraphConnection(ctx, conn)
+		if err != nil {
+			return nodegraphwire.Connection{}, err
+		}
+		cp := cloneConn(saved)
+		s.mem.notifySubscribers(ctx, s.mem.snapshotSubscribers(), nodegraphwire.Event{
+			ID:        s.mem.nextEventID(),
+			Kind:      nodegraphwire.ConnectionPut,
+			Seq:       s.mem.seq.Add(1),
+			Timestamp: time.Now().UTC(),
+			NodeID:    cp.Src,
+			Conn:      &cp,
+		})
+		return saved, nil
+	}
 	return s.mem.PutConnection(ctx, conn)
 }
 
@@ -449,27 +657,33 @@ func (s *StoreAdapter) RemoveConnection(ctx context.Context, id nodegraphwire.Co
 	if err != nil {
 		return err
 	}
+	idx := s.indexBacking()
 	for _, c := range conns {
 		if c.ID == id {
 			if err := s.mem.validateRemoveWithReader(ctx, s, c); err != nil {
 				return err
 			}
-			if c.Kind == nodegraphwire.ConnParent {
+			if c.Kind == nodegraphwire.ConnParent && s.hasTreeBacking() {
 				if _, err := s.backing.ReparentSessionTreeNode(ctx, string(c.Src.Scope), string(c.Src.Entity), "", ""); err != nil {
 					return err
 				}
-				cp := cloneConn(c)
-				s.mem.notifySubscribers(ctx, s.mem.snapshotSubscribers(), nodegraphwire.Event{
-					ID:        s.mem.nextEventID(),
-					Kind:      nodegraphwire.ConnectionRemoved,
-					Seq:       s.mem.seq.Add(1),
-					Timestamp: time.Now().UTC(),
-					NodeID:    cp.Src,
-					Conn:      &cp,
-				})
-				return nil
+			} else if idx != nil {
+				if err := idx.RemoveGraphConnection(ctx, id); err != nil {
+					return err
+				}
+			} else {
+				return s.mem.RemoveConnection(ctx, id)
 			}
-			break
+			cp := cloneConn(c)
+			s.mem.notifySubscribers(ctx, s.mem.snapshotSubscribers(), nodegraphwire.Event{
+				ID:        s.mem.nextEventID(),
+				Kind:      nodegraphwire.ConnectionRemoved,
+				Seq:       s.mem.seq.Add(1),
+				Timestamp: time.Now().UTC(),
+				NodeID:    cp.Src,
+				Conn:      &cp,
+			})
+			return nil
 		}
 	}
 	return s.mem.RemoveConnection(ctx, id)
@@ -478,6 +692,39 @@ func (s *StoreAdapter) RemoveConnection(ctx context.Context, id nodegraphwire.Co
 // RemoveConnections validates Constraints and deletes matching connections.
 func (s *StoreAdapter) RemoveConnections(ctx context.Context, filter nodegraphwire.ConnFilter) error {
 	if !s.useBacking() {
+		return s.mem.RemoveConnections(ctx, filter)
+	}
+	idx := s.indexBacking()
+	if idx != nil {
+		conns, err := idx.ListGraphConnections(ctx, filter)
+		if err != nil {
+			return err
+		}
+		for _, c := range conns {
+			if err := s.mem.validateRemoveWithReader(ctx, s, c); err != nil {
+				return err
+			}
+		}
+		for _, c := range conns {
+			if c.Kind == nodegraphwire.ConnParent && s.hasTreeBacking() {
+				if _, err := s.backing.ReparentSessionTreeNode(ctx, string(c.Src.Scope), string(c.Src.Entity), "", ""); err != nil {
+					return err
+				}
+			} else {
+				if err := idx.RemoveGraphConnection(ctx, c.ID); err != nil {
+					return err
+				}
+			}
+			cp := cloneConn(c)
+			s.mem.notifySubscribers(ctx, s.mem.snapshotSubscribers(), nodegraphwire.Event{
+				ID:        s.mem.nextEventID(),
+				Kind:      nodegraphwire.ConnectionRemoved,
+				Seq:       s.mem.seq.Add(1),
+				Timestamp: time.Now().UTC(),
+				NodeID:    cp.Src,
+				Conn:      &cp,
+			})
+		}
 		return s.mem.RemoveConnections(ctx, filter)
 	}
 	if filter.Kind == "" || filter.Kind == nodegraphwire.ConnParent {

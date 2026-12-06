@@ -9,15 +9,13 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-// outboundGate is the outbound gate over this service's session tree (read only).
+// outboundGate is the outbound gate over this service's L0 nodegraph (read only).
 func (s *Service) outboundGate() outboundgate.Gate {
 	var known func() []string
 	if ext, ok := s.ext.(interface{ KnownOutboundSecrets() []string }); ok {
 		known = ext.KnownOutboundSecrets
 	}
-	tree := s.sessionTreeStore()
-	lookup := outboundgate.NewProjectFallbackLookup(tree.SessionTreeGet)
-	return outboundgate.NewGate(lookup, known).WithResumeLookup(tree.SessionTreeGetByHandle)
+	return outboundgate.NewGraphGate(s.nodeGraph(), known)
 }
 
 // checkOutbound is the outbound gate's refusal, in the conversation's language, of a write the model asked for in

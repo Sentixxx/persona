@@ -54,19 +54,21 @@ func (d seamDefects) Report(r *http.Request, err defect.Defect) {
 
 // newNodeGraph creates the shared L0 nodegraph adapter for this Service.
 func (s *Service) newNodeGraph() *nodegraph.StoreAdapter {
-	return nodegraph.NewStoreAdapter(nodegraph.NewDBBacking(
-		func() nodegraph.TreeBacking {
-			st, _ := s.store().(hierarchy.Store)
-			return st
-		},
+	return nodegraph.NewStoreAdapter(nodegraph.NewDBBackingWithIndex(
+		func() nodegraph.TreeBacking { st, _ := s.store().(hierarchy.Store); return st },
 		func() nodegraph.ProjectBacking {
-			st, ok := s.store().(interface{ Projects() db.ProjectStore })
-			if !ok {
-				return nil
+			if st, ok := s.store().(interface{ Projects() db.ProjectStore }); ok {
+				return st.Projects()
 			}
-			return st.Projects()
+			return nil
 		},
 		func(ctx context.Context) []string { return s.settings(ctx).Leaders },
+		func() nodegraph.GraphIndexBacking {
+			if d, _ := s.store().(*db.DB); d != nil {
+				return d.NodeGraph()
+			}
+			return nil
+		},
 	))
 }
 

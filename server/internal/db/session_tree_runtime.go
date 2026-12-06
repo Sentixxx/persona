@@ -48,10 +48,37 @@ func (d *DB) SessionTreeObserveRegisteredSessions(ctx context.Context, machine s
 	if len(live) == 0 {
 		return nil
 	}
-	_, err := d.pool.Exec(ctx, `UPDATE session_tree_nodes SET hibernated=false, resume_handle=session_id, updated_at=clock_timestamp()
-		WHERE machine_id=$1 AND session_id=ANY($2) AND hibernated AND NOT observed AND NOT hibernating AND resume_handle=''
-		  AND state NOT IN ('completed','failed','canceled','error')`, machine, live)
-	return err
+	return pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `UPDATE session_tree_nodes SET hibernated=false, resume_handle=session_id, updated_at=clock_timestamp()
+			WHERE machine_id=$1 AND session_id=ANY($2) AND hibernated AND NOT observed AND NOT hibernating AND resume_handle=''
+			  AND state NOT IN ('completed','failed','canceled','error')
+			RETURNING `+sessionTreeCols, machine, live)
+		if err != nil {
+			return err
+		}
+		var updated []proto.SessionTreeNode
+		for rows.Next() {
+			n, ok, err := scanSessionTreeNode(rows)
+			if err != nil {
+				rows.Close()
+				return err
+			}
+			if ok {
+				updated = append(updated, n)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+		for _, n := range updated {
+			if err := syncSessionTreeGraphNodeTx(ctx, tx, n); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func (d *DB) SessionTreeClaimResume(ctx context.Context, node proto.SessionTreeNode, cap int, launch ...assistantwire.SessionTreeLaunchReservation) (proto.SessionTreeNode, error) {
@@ -123,7 +150,10 @@ func (d *DB) SessionTreeClaimResume(ctx context.Context, node proto.SessionTreeN
 			SET hibernated=false, hibernating=$3, resume_handle=$4,
  runtime_machine=CASE WHEN kind='project' AND resume_handle='' THEN $5 ELSE runtime_machine END, updated_at=clock_timestamp()
 			WHERE machine_id=$1 AND session_id=$2 RETURNING `+sessionTreeCols, cur.MachineID, cur.SessionID, hibernating, handle, machine))
-		return err
+		if err != nil {
+			return err
+		}
+		return syncSessionTreeGraphNodeTx(ctx, tx, result)
 	})
 	return result, err
 }
@@ -162,9 +192,12 @@ func (d *DB) SessionTreeDispatchLaunch(ctx context.Context, op assistantwire.Ses
 		if mark.RowsAffected() != 1 {
 			return sessiontree.ErrInvalidState
 		}
-		_, err = tx.Exec(ctx, `UPDATE session_tree_nodes SET workspace_path=$3, workspace_branch=$4, updated_at=clock_timestamp()
-			WHERE machine_id=$1 AND session_id=$2`, n.MachineID, n.SessionID, ws.Path, ws.Branch)
-		return err
+		updated, _, err := scanSessionTreeNode(tx.QueryRow(ctx, `UPDATE session_tree_nodes SET workspace_path=$3, workspace_branch=$4, updated_at=clock_timestamp()
+			WHERE machine_id=$1 AND session_id=$2 RETURNING `+sessionTreeCols, n.MachineID, n.SessionID, ws.Path, ws.Branch))
+		if err != nil {
+			return err
+		}
+		return syncSessionTreeGraphNodeTx(ctx, tx, updated)
 	})
 }
 
@@ -236,7 +269,10 @@ func (d *DB) SessionTreeFinishLaunch(ctx context.Context, op assistantwire.Sessi
 				resume_handle=COALESCE(NULLIF($4,''),resume_handle),
 				hibernated_at=CASE WHEN $4='' THEN hibernated_at ELSE NULL END, updated_at=clock_timestamp()
 				WHERE machine_id=$1 AND session_id=$2 RETURNING `+sessionTreeCols, n.MachineID, n.SessionID, state, handle))
-			return err
+			if err != nil {
+				return err
+			}
+			return syncSessionTreeGraphNodeTx(ctx, tx, result)
 		}
 		if n.PredecessorRef != "" {
 			old, err := sessionTreeNodeTx(ctx, tx, sessiontree.NodeKey{MachineID: machine, SessionID: oldID})
@@ -272,7 +308,25 @@ func (d *DB) SessionTreeFinishLaunch(ctx context.Context, op assistantwire.Sessi
 		result, _, err = scanSessionTreeNode(tx.QueryRow(ctx, `UPDATE session_tree_nodes
 			SET state=$3, resume_handle=$4, last_error=$5, hibernated=$6, predecessor_ref=$7, root_session=$8, updated_at=clock_timestamp()
 			WHERE machine_id=$1 AND session_id=$2 RETURNING `+sessionTreeCols, n.MachineID, n.SessionID, state, handle, failure, hibernated, n.PredecessorRef, n.RootSessionID))
-		return err
+		if err != nil {
+			return err
+		}
+		if err := syncSessionTreeGraphNodeTx(ctx, tx, result); err != nil {
+			return err
+		}
+		if n.PredecessorRef != "" {
+			if oldNode, oerr := sessionTreeNodeTx(ctx, tx, sessiontree.NodeKey{MachineID: machine, SessionID: oldID}); oerr == nil {
+				if err := syncSessionTreeGraphNodeTx(ctx, tx, oldNode); err != nil {
+					return err
+				}
+			}
+			if children, cerr := listTreeNodesTx(ctx, tx, result.RootMachineID, result.RootSessionID); cerr == nil {
+				if err := syncSubtreeGraphNodesTx(ctx, tx, children); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
 	})
 	return result, err
 }

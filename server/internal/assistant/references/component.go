@@ -52,7 +52,11 @@ func New(host Host) *Component {
 	if host == nil {
 		defect.Raise("references.New", "the host is nil")
 	}
-	return &Component{host: host}
+	c := &Component{host: host}
+	if sink, ok := host.Graph().(nodegraph.HookSink); ok && sink != nil {
+		sink.RegisterPolicyHook(referencesPolicyHook{comp: c})
+	}
+	return c
 }
 
 // Module registers the reference HTTP route, tree_allow_siblings tool, and graph hooks through kernel/seam.
@@ -97,6 +101,7 @@ func (c *Component) nodeGraph() nodegraph.Port {
 	}
 	c.fallbackOnce.Do(func() {
 		c.fallback = nodegraph.NewMemGraph()
+		c.fallback.RegisterPolicyHook(referencesPolicyHook{comp: c})
 	})
 	return c.fallback
 }

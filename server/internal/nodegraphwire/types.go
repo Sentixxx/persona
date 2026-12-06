@@ -97,6 +97,32 @@ func RepoNodeID(machine, pattern string) NodeID {
 	}
 }
 
+// WorktreeNodeID builds the canonical NodeID for a workspace/worktree path on machine.
+func WorktreeNodeID(machine, path string) NodeID {
+	return NodeID{
+		Kind:   KindWorktree,
+		Scope:  ScopeID(strings.TrimSpace(machine)),
+		Entity: EntityID(strings.TrimSpace(path)),
+	}
+}
+
+// InboxItemNodeID builds the canonical NodeID for an inbox item.
+func InboxItemNodeID(itemID string) NodeID {
+	return NodeID{
+		Kind:   KindInboxItem,
+		Entity: EntityID(strings.TrimSpace(itemID)),
+	}
+}
+
+// ChannelNodeID builds the canonical NodeID for an external channel reference.
+func ChannelNodeID(channelKind, externalRef string) NodeID {
+	return NodeID{
+		Kind:   KindChannel,
+		Scope:  ScopeID(strings.TrimSpace(channelKind)),
+		Entity: EntityID(strings.TrimSpace(externalRef)),
+	}
+}
+
 // ExternalNodeID returns the sentinel NodeID representing external outbound targets.
 func ExternalNodeID() NodeID {
 	return NodeID{

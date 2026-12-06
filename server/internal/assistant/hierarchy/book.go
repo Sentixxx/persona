@@ -265,6 +265,9 @@ func (b *sessionTreeBook) SessionTreeUpsertRoot(ctx context.Context, req proto.S
 	if _, err := g.UpsertNode(ctx, nodegraph.GraphNodeFromSessionTreeNode(node, isRoot)); err != nil {
 		return proto.SessionTreeNode{}, err
 	}
+	if err := syncGraphWorkspace(ctx, g, node); err != nil {
+		return proto.SessionTreeNode{}, err
+	}
 	return node, nil
 }
 
@@ -328,6 +331,15 @@ func (b *sessionTreeBook) SessionTreeSpawnChild(ctx context.Context, req proto.S
 		Kind:   nodegraphwire.ConnParent,
 		Source: nodegraphwire.SourceRuntime,
 	}); err != nil {
+		if reservedOp != "" {
+			b.mu.Lock()
+			delete(b.launches, reservedOp)
+			delete(b.launchBriefs, reservedOp)
+			b.mu.Unlock()
+		}
+		return proto.SessionTreeNode{}, err
+	}
+	if err := syncGraphWorkspace(ctx, g, child); err != nil {
 		if reservedOp != "" {
 			b.mu.Lock()
 			delete(b.launches, reservedOp)
@@ -616,6 +628,9 @@ func (b *sessionTreeBook) SessionTreeReparent(ctx context.Context, req proto.Ses
 		if _, err := g.UpsertNode(ctx, nodegraph.GraphNodeFromSessionTreeNode(n, nk == rootKey)); err != nil {
 			return proto.SessionTreeNode{}, err
 		}
+		if err := syncGraphWorkspace(ctx, g, n); err != nil {
+			return proto.SessionTreeNode{}, err
+		}
 		if nk == key {
 			moved = n
 		}
@@ -808,6 +823,9 @@ func (b *sessionTreeBook) SessionTreeContinueNode(ctx context.Context, machine, 
 			return proto.SessionTreeNode{}, err
 		}
 	}
+	if err := syncGraphWorkspace(ctx, g, next); err != nil {
+		return proto.SessionTreeNode{}, err
+	}
 
 	b.mu.Lock()
 	if b.launches == nil {
@@ -961,7 +979,34 @@ func (b *sessionTreeBook) SessionTreeDispatchLaunch(ctx context.Context, op assi
 
 	n.Workspace.Path, n.Workspace.Branch = ws.Path, ws.Branch
 	n.UpdatedAt = time.Now().UTC()
-	_, err = g.UpsertNode(ctx, nodegraph.GraphNodeFromSessionTreeNode(n, key == rootKey))
+	if _, err = g.UpsertNode(ctx, nodegraph.GraphNodeFromSessionTreeNode(n, key == rootKey)); err != nil {
+		return err
+	}
+	return syncGraphWorkspace(ctx, g, n)
+}
+
+func syncGraphWorkspace(ctx context.Context, g nodegraph.Port, n proto.SessionTreeNode) error {
+	if g == nil {
+		return nil
+	}
+	src := nodegraphwire.SessionNodeID(n.MachineID, n.SessionID)
+	wtNode, wsConn, ok := nodegraph.WorktreeNodeFromSession(n)
+	if !ok {
+		return g.RemoveConnections(ctx, nodegraphwire.ConnFilter{Src: &src, Kind: nodegraphwire.ConnWorkspace})
+	}
+	if _, err := g.UpsertNode(ctx, wtNode); err != nil {
+		return err
+	}
+	if existing, err := g.ListConnections(ctx, nodegraphwire.ConnFilter{Src: &src, Kind: nodegraphwire.ConnWorkspace}); err == nil {
+		for _, c := range existing {
+			if c.Dst != wsConn.Dst {
+				if rerr := g.RemoveConnection(ctx, c.ID); rerr != nil {
+					return rerr
+				}
+			}
+		}
+	}
+	_, err := g.PutConnection(ctx, wsConn)
 	return err
 }
 

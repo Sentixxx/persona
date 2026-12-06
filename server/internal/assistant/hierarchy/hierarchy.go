@@ -587,8 +587,38 @@ func (c *Component) ResumeLauncher(ctx context.Context, machine, handle string) 
 	return info.Launcher, nil
 }
 
-// VerifiedWorktree checks that n's isolated worktree path exists on its runtime machine.
+func (c *Component) checkWorkspaceWrite(ctx context.Context, n proto.SessionTreeNode) error {
+	g := c.Graph()
+	if g == nil {
+		return nil
+	}
+	path := cmp.Or(strings.TrimSpace(n.Workspace.Path), strings.TrimSpace(n.Workspace.BaseCWD))
+	var dst nodegraphwire.NodeID
+	if path != "" {
+		dst = nodegraphwire.WorktreeNodeID(cmp.Or(sessiontree.RuntimeMachine(n), n.MachineID), path)
+	}
+	dec, err := g.Can(ctx, nodegraphwire.SessionNodeID(n.MachineID, n.SessionID), dst, nodegraphwire.ActionWorkspaceWrite)
+	if err != nil {
+		return err
+	}
+	if !dec.Allowed {
+		switch dec.Code {
+		case "auto_commit_forbidden":
+			return sessiontree.ErrAutoCommitForbidden
+		case "write_not_allowed":
+			return sessiontree.ErrPolicyEscalation
+		default:
+			return sessiontree.ErrWorkspaceViolation
+		}
+	}
+	return nil
+}
+
+// VerifiedWorktree checks ActionWorkspaceWrite via nodegraph.Can and that n's isolated worktree path exists on its runtime machine.
 func (c *Component) VerifiedWorktree(ctx context.Context, n proto.SessionTreeNode) (string, error) {
+	if err := c.checkWorkspaceWrite(ctx, n); err != nil {
+		return "", err
+	}
 	path := strings.TrimSpace(n.Workspace.Path)
 	if path == "" || n.Workspace.Mode != proto.WorkspaceModeIsolatedWorktree {
 		return "", sessiontree.ErrWorkspaceViolation
@@ -801,11 +831,14 @@ func (c *Component) StartParams(ctx context.Context, m assistantwire.Device, pla
 func (c *Component) DispatchReservedLaunch(ctx context.Context, m assistantwire.Device, reserved, planned proto.SessionTreeNode, req proto.SessionTreeSpawnRequest, pool *proto.ExecutionPoolResolveResult, op assistantwire.SessionTreeLaunchOperation) (proto.SessionTreeNode, error) {
 	st := c.Store()
 	if planned.Depth > 0 && planned.Policy.AllowWrite {
+		_ = syncGraphWorkspace(ctx, c.Graph(), planned)
 		path, err := c.VerifiedWorktree(ctx, planned)
 		if err != nil {
 			return c.FinishLaunch(ctx, op, "", err)
 		}
 		planned.Workspace.Path = path
+	} else {
+		_ = syncGraphWorkspace(ctx, c.Graph(), planned)
 	}
 	params, err := c.StartParams(ctx, m, planned, req, pool, op)
 	if err != nil {

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/nodegraphwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessiontree"
 )
@@ -293,5 +294,60 @@ func TestNewProjectFallbackLookup(t *testing.T) {
 	})
 	if _, err := errWrapped(ctx, "box", projectID); !errors.Is(err, boom) || errCalls != 1 {
 		t.Fatalf("error lookup = (%v, calls=%d), want boom with 1 call", err, errCalls)
+	}
+}
+
+type stubGraphEval struct {
+	fn func(ctx context.Context, src, dst nodegraphwire.NodeID, action nodegraphwire.Action) (nodegraphwire.Decision, error)
+}
+
+func (s stubGraphEval) Can(ctx context.Context, src, dst nodegraphwire.NodeID, action nodegraphwire.Action) (nodegraphwire.Decision, error) {
+	return s.fn(ctx, src, dst, action)
+}
+
+func TestNewGraphGate(t *testing.T) {
+	ctx := t.Context()
+	// Allowed decision passes policy and still scans secrets.
+	gAllow := NewGraphGate(stubGraphEval{
+		fn: func(_ context.Context, src, dst nodegraphwire.NodeID, action nodegraphwire.Action) (nodegraphwire.Decision, error) {
+			if src != nodegraphwire.SessionNodeID("box", "s1") || dst != nodegraphwire.ExternalNodeID() || action != nodegraphwire.ActionOutboundWrite {
+				t.Fatalf("unexpected Can args: src=%v dst=%v action=%v", src, dst, action)
+			}
+			return nodegraphwire.Decision{Allowed: true}, nil
+		},
+	}, nil)
+	if err := gAllow.CheckPolicy(ctx, NewCaller("box", "s1"), "post"); err != nil {
+		t.Fatalf("allowed CheckPolicy = %v", err)
+	}
+	if d, ok := AsDenial(gAllow.CheckAgentWrite(ctx, NewCaller("box", "s1"), "post", "AKIAABCDEFGHIJKLMNOP")); !ok || func() bool { _, s := d.Secret(); return !s }() {
+		t.Fatalf("secret scan after allowed policy = (%+v, %v)", d, ok)
+	}
+
+	// Policy denial preserves blocker and ByPolicy().
+	blocker := nodegraphwire.SessionNodeID("box", "parent")
+	gDeny := NewGraphGate(stubGraphEval{
+		fn: func(context.Context, nodegraphwire.NodeID, nodegraphwire.NodeID, nodegraphwire.Action) (nodegraphwire.Decision, error) {
+			return nodegraphwire.Decision{Allowed: false, Reason: "policy", Blocker: &blocker, Code: "outbound_policy"}, nil
+		},
+	}, nil)
+	d, ok := AsDenial(gDeny.CheckAgentWrite(ctx, NewCaller("box", "s1"), "post", "AKIAABCDEFGHIJKLMNOP"))
+	if !ok || !d.ByPolicy() || d.Blocker() != NewCaller("box", "parent") || !errors.Is(d, ErrDenied) {
+		t.Fatalf("policy denial = (%+v, %v)", d, ok)
+	}
+
+	// Unverified decision and evaluator error fail closed as Unverified().
+	for _, eval := range []GraphEvaluator{
+		stubGraphEval{fn: func(context.Context, nodegraphwire.NodeID, nodegraphwire.NodeID, nodegraphwire.Action) (nodegraphwire.Decision, error) {
+			return nodegraphwire.Decision{Allowed: false, Reason: "unverified", Code: "unverified"}, nil
+		}},
+		stubGraphEval{fn: func(context.Context, nodegraphwire.NodeID, nodegraphwire.NodeID, nodegraphwire.Action) (nodegraphwire.Decision, error) {
+			return nodegraphwire.Decision{}, errors.New("db down")
+		}},
+	} {
+		gUnv := NewGraphGate(eval, nil)
+		d, ok := AsDenial(gUnv.CheckPolicy(ctx, NewCaller("box", "s1"), "post"))
+		if !ok || !d.Unverified() || d.ByPolicy() || !errors.Is(d, ErrDenied) {
+			t.Fatalf("unverified denial = (%+v, %v)", d, ok)
+		}
 	}
 }
