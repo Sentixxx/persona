@@ -19,6 +19,7 @@ import (
 func (c *Component) registerTools(k seam.Kernel) {
 	k.Tool(seam.NewTool("tree_spawn", c.seamToolTreeSpawn))
 	k.Tool(seam.NewTool("tree_report", c.seamToolTreeReport))
+	k.Tool(seam.NewTool("tree_manage", c.seamToolTreeManage))
 }
 
 func (c *Component) seamToolTreeSpawn(ctx context.Context, args json.RawMessage) (string, error) {
@@ -330,5 +331,76 @@ func (c *Component) toolTreeReport(ctx context.Context, machine, session string,
 		resp["diff"] = diffSummary
 	}
 	raw, _ := json.Marshal(resp)
+	return string(raw), nil
+}
+
+func (c *Component) seamToolTreeManage(ctx context.Context, args json.RawMessage) (string, error) {
+	machine, session := c.host.ToolCaller(ctx)
+	return c.toolTreeManage(ctx, machine, session, args)
+}
+
+// toolTreeManage allows a project leader or parent session to transition a descendant task's
+// state (for example completing or archiving finished work off the active Kanban board).
+func (c *Component) toolTreeManage(ctx context.Context, callerMachine, callerSession string, args json.RawMessage) (string, error) {
+	var a struct {
+		MachineID string                 `json:"machine_id"`
+		SessionID string                 `json:"session_id"`
+		State     proto.SessionTreeState `json:"state"`
+		Summary   string                 `json:"summary"`
+	}
+	if err := json.Unmarshal(args, &a); err != nil {
+		return "", fmt.Errorf("invalid tree_manage arguments: %w", err)
+	}
+	targetMachine := c.host.Canonical(strings.TrimSpace(a.MachineID))
+	targetSession := strings.TrimSpace(a.SessionID)
+	if targetMachine == "" || targetSession == "" {
+		return "", errors.New("tree_manage requires machine_id and session_id")
+	}
+	if !a.State.Valid() {
+		return "", fmt.Errorf("invalid tree_manage state %q", a.State)
+	}
+	target, err := c.RequestNode(ctx, targetMachine, targetSession)
+	if err != nil {
+		return "", err
+	}
+	if target.Kind == proto.SessionTreeKindProject || sessiontree.IsProjectSessionID(target.SessionID) {
+		return "", errors.New("tree_manage cannot modify project root nodes")
+	}
+	callerMachine = c.host.Canonical(strings.TrimSpace(callerMachine))
+	callerSession = strings.TrimSpace(callerSession)
+	if c.host.IsAgentToolSurface(ctx) {
+		if callerMachine == "" || callerSession == "" {
+			return "", errors.New("tree_manage requires an active caller")
+		}
+		caller, cerr := c.FindNode(ctx, callerMachine, callerSession)
+		if cerr != nil || caller == nil {
+			return "", cmp.Or(cerr, sessiontree.ErrNodeNotFound)
+		}
+		if caller.RootMachineID != target.RootMachineID || caller.RootSessionID != target.RootSessionID {
+			return "", errors.New("tree_manage target is outside caller's session tree")
+		}
+		if caller.Depth >= target.Depth {
+			return "", errors.New("tree_manage can only manage descendant tasks")
+		}
+	}
+	req := proto.SessionTreeStateRequest{
+		MachineID: target.MachineID,
+		SessionID: target.SessionID,
+		State:     a.State,
+	}
+	if summary := strings.TrimSpace(a.Summary); summary != "" {
+		req.ArtifactSummary = &summary
+	}
+	updated, err := c.UpdateState(ctx, req)
+	if err != nil {
+		return "", err
+	}
+	raw, _ := json.Marshal(map[string]any{
+		"ok":         true,
+		"node_ref":   updated.EntityRef(),
+		"state":      updated.State,
+		"summary":    updated.ArtifactSummary,
+		"updated_at": updated.UpdatedAt,
+	})
 	return string(raw), nil
 }

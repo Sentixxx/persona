@@ -232,8 +232,15 @@ export function formatWorkLocationLabel(loc: SessionWorkLocation): string {
 }
 
 /** Reads the server-computed Kanban column for a projected tree node (falling back to "active" on legacy hubs). */
+export function isArchivedView(view: SessionTreeView): boolean {
+  return view.node.state === "archived" || view.projection?.kanban_column === "archived";
+}
+
 export function kanbanColumnOf(view: SessionTreeView): KanbanColumnId {
-  return view.projection?.kanban_column ?? "active";
+  const col = view.projection?.kanban_column;
+  if (!col) return "active";
+  if (col === "archived") return "done";
+  return col;
 }
 
 export function nodeKey(n: Pick<SessionTreeNode, "machine_id" | "session_id">): string {
@@ -278,7 +285,7 @@ export function columnForState(state: SessionTreeState): KanbanColumnId {
 }
 
 export function isTerminalState(state: SessionTreeState): boolean {
-  return state === "completed" || state === "failed" || state === "canceled";
+  return state === "completed" || state === "failed" || state === "canceled" || state === "archived";
 }
 
 export function flattenTree(view: SessionTreeView): SessionTreeNode[] {

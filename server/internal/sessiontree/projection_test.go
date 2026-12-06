@@ -432,3 +432,31 @@ func TestProjectForestObservedSessionPrefersLiveTitleOverStalePersistedTitle(t *
 		}
 	}
 }
+
+func TestEffectiveTreeStateAndArchivedKanbanColumn(t *testing.T) {
+	// Observed session: reflects live state; offline -> completed; archived stays archived unless actively working.
+	obs := proto.SessionTreeNode{MachineID: "local", SessionID: "obs-1", Depth: 1, Observed: true, Kind: proto.SessionTreeKindSession, State: proto.SessionTreeStateActive}
+	if got := sessiontree.EffectiveTreeState(obs, nil); got != proto.SessionTreeStateCompleted {
+		t.Fatalf("offline observed node = %q, want completed", got)
+	}
+	if got := sessiontree.EffectiveTreeState(obs, &proto.Session{Status: proto.StatusIdle}); got != proto.SessionTreeStateWaiting {
+		t.Fatalf("idle observed node = %q, want waiting", got)
+	}
+	if got := sessiontree.EffectiveTreeState(obs, &proto.Session{Status: proto.StatusWorking}); got != proto.SessionTreeStateActive {
+		t.Fatalf("working observed node = %q, want active", got)
+	}
+
+	// Managed child session: idle -> in_review; hibernated -> waiting (or in_review when dirty); archived -> archived column.
+	child := proto.SessionTreeNode{MachineID: "local", SessionID: "child-1", Depth: 1, Kind: proto.SessionTreeKindSession, State: proto.SessionTreeStateActive}
+	if got := sessiontree.EffectiveTreeState(child, &proto.Session{Status: proto.StatusIdle}); got != proto.SessionTreeStateInReview {
+		t.Fatalf("idle managed child = %q, want in_review", got)
+	}
+	child.Hibernated = true
+	if got := sessiontree.EffectiveTreeState(child, nil); got != proto.SessionTreeStateWaiting {
+		t.Fatalf("hibernated managed child = %q, want waiting", got)
+	}
+	child.State = proto.SessionTreeStateArchived
+	if col := sessiontree.KanbanColumnForState(child.State); col != proto.SessionKanbanArchived {
+		t.Fatalf("archived kanban column = %q, want archived", col)
+	}
+}

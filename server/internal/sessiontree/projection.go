@@ -249,7 +249,7 @@ func classifyOwnStatus(n proto.SessionTreeNode, ls *proto.Session) (status proto
 	if ls != nil {
 		isOffline = raw == "offline" || raw == "done" || raw == "completed"
 	} else {
-		isOffline = n.Observed || n.State == proto.SessionTreeStateCompleted || n.State == proto.SessionTreeStateCanceled
+		isOffline = n.Observed || n.State == proto.SessionTreeStateCompleted || n.State == proto.SessionTreeStateCanceled || n.State == proto.SessionTreeStateArchived
 	}
 	unread = ls != nil && !isOffline && raw == "unread"
 	hasError = !isOffline && (n.State == proto.SessionTreeStateFailed || n.State == proto.SessionTreeStateError ||
@@ -460,6 +460,82 @@ func assembleMergedForest(persisted []proto.SessionTreeNode, live []proto.Sessio
 	}
 }
 
+// EffectiveTreeState reconciles a node's persisted SessionTreeState with its live runtime
+// session state (and hibernation status) so Kanban columns and badges never stay stuck in "active".
+func EffectiveTreeState(n proto.SessionTreeNode, ls *proto.Session) proto.SessionTreeState {
+	if n.Kind == proto.SessionTreeKindProject {
+		return n.State
+	}
+	if n.State == proto.SessionTreeStateArchived {
+		if ls != nil && liveSessionToTreeState(*ls) == proto.SessionTreeStateActive {
+			return proto.SessionTreeStateActive
+		}
+		return proto.SessionTreeStateArchived
+	}
+	if n.Observed {
+		if ls == nil {
+			if n.State.Terminal() {
+				return n.State
+			}
+			return proto.SessionTreeStateCompleted
+		}
+		liveState := liveSessionToTreeState(*ls)
+		if n.State.Terminal() {
+			if liveState == proto.SessionTreeStateActive {
+				return proto.SessionTreeStateActive
+			}
+			return n.State
+		}
+		if n.State == proto.SessionTreeStateInReview && liveState == proto.SessionTreeStateWaiting {
+			return proto.SessionTreeStateInReview
+		}
+		return liveState
+	}
+	if n.State.Terminal() {
+		if ls != nil && liveSessionToTreeState(*ls) == proto.SessionTreeStateActive {
+			return proto.SessionTreeStateActive
+		}
+		return n.State
+	}
+	if n.State == proto.SessionTreeStateRetrying {
+		return proto.SessionTreeStateRetrying
+	}
+	if ls != nil {
+		liveState := liveSessionToTreeState(*ls)
+		switch liveState {
+		case proto.SessionTreeStateActive:
+			return proto.SessionTreeStateActive
+		case proto.SessionTreeStateNeedsYou:
+			return proto.SessionTreeStateNeedsYou
+		case proto.SessionTreeStateFailed:
+			return proto.SessionTreeStateFailed
+		case proto.SessionTreeStateCompleted:
+			if n.State == proto.SessionTreeStateInReview || n.Workspace.Dirty {
+				return proto.SessionTreeStateInReview
+			}
+			return proto.SessionTreeStateCompleted
+		case proto.SessionTreeStateWaiting:
+			if n.State == proto.SessionTreeStateInReview {
+				return proto.SessionTreeStateInReview
+			}
+			if n.State == proto.SessionTreeStateActive {
+				if n.Depth > 0 || n.Workspace.Dirty {
+					return proto.SessionTreeStateInReview
+				}
+				return proto.SessionTreeStateWaiting
+			}
+			return n.State
+		}
+	}
+	if n.Hibernated && n.State == proto.SessionTreeStateActive {
+		if n.Workspace.Dirty {
+			return proto.SessionTreeStateInReview
+		}
+		return proto.SessionTreeStateWaiting
+	}
+	return n.State
+}
+
 // KanbanColumnForState maps a SessionTreeState onto its closed Multica-style Kanban board column.
 func KanbanColumnForState(st proto.SessionTreeState) proto.SessionKanbanColumn {
 	switch st {
@@ -471,6 +547,8 @@ func KanbanColumnForState(st proto.SessionTreeState) proto.SessionKanbanColumn {
 		return proto.SessionKanbanInReview
 	case proto.SessionTreeStateCompleted, proto.SessionTreeStateFailed, proto.SessionTreeStateError, proto.SessionTreeStateCanceled:
 		return proto.SessionKanbanDone
+	case proto.SessionTreeStateArchived:
+		return proto.SessionKanbanArchived
 	default:
 		return proto.SessionKanbanActive
 	}
@@ -606,6 +684,7 @@ func buildProjectedSubtree(mf mergedForest, target NodeKey) (proto.SessionTreeVi
 		n := mf.byKey[k]
 		ls := mf.liveByKey[k]
 		persisted := mf.persistedKeys[k]
+		n.State = EffectiveTreeState(n, ls)
 
 		curCtx := inh
 		if p := strings.TrimSpace(n.DefaultPool); p != "" {

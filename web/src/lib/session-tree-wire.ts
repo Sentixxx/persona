@@ -25,7 +25,8 @@ export type SessionTreeState =
   | "completed"
   | "failed"
   | "error"
-  | "canceled";
+  | "canceled"
+  | "archived";
 
 export type WorkspaceMode = "shared_ro" | "isolated_worktree";
 
@@ -103,7 +104,7 @@ export interface SessionTreeProjection {
   own_status: SessionProjectionStatus;
   status: SessionProjectionStatus;
   bucket: SessionViewBucket;
-  kanban_column?: KanbanColumnId;
+  kanban_column?: KanbanColumnId | "archived";
   sort_rank: number;
   sort_at?: string;
   auto_expand?: boolean;

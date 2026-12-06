@@ -163,6 +163,20 @@ type hibernateSignalPayload struct {
 	IdleFor   time.Duration                    `json:"idle_for,omitempty"`
 }
 
+// DefaultDoneArchiveTimeout is how long a completed/failed/canceled (awaiting-acceptance)
+// task stays visible in the Done column before being automatically archived off the board.
+const DefaultDoneArchiveTimeout = 24 * time.Hour
+
+func hibernatedState(n proto.SessionTreeNode) proto.SessionTreeState {
+	if n.State == proto.SessionTreeStateActive {
+		if n.Workspace.Dirty {
+			return proto.SessionTreeStateInReview
+		}
+		return proto.SessionTreeStateWaiting
+	}
+	return n.State
+}
+
 // RunPass runs one per-machine hibernation pass in strict priority order.
 func (c *Component) RunPass(ctx context.Context, now time.Time) []proto.SessionTreeHibernateDecision {
 	if !c.host.HasRuntime() {
@@ -176,8 +190,13 @@ func (c *Component) RunPass(ctx context.Context, now time.Time) []proto.SessionT
 		if now.IsZero() {
 			now = nowOf(k)
 		}
+		c.autoArchiveExpiredDone(ctx, g, now)
 		return c.runPassKernel(ctx, k, now)
 	}
+	if now.IsZero() {
+		now = nowOf(g)
+	}
+	c.autoArchiveExpiredDone(ctx, g, now)
 	var reclaimed []proto.SessionTreeHibernateDecision
 	_ = c.host.WithLifecycle(func() error {
 		g := c.host.Graph()
@@ -225,6 +244,7 @@ func (c *Component) RunPass(ctx context.Context, now time.Time) []proto.SessionT
 				if n.ResumeHandle != "" && (ok || n.State.Terminal()) {
 					if m, reachable := c.host.DeviceInfo(ctx, machine); reachable && m.Reachable {
 						claim := n
+						claim.State = hibernatedState(claim)
 						claim.Hibernated = true
 						claim.Hibernating = true
 						claim.HibernatedAt = now
@@ -277,6 +297,7 @@ func (c *Component) RunPass(ctx context.Context, now time.Time) []proto.SessionT
 					continue
 				}
 				claim := node
+				claim.State = hibernatedState(claim)
 				claim.Hibernated = true
 				claim.Hibernating = true
 				claim.HibernatedAt = now
@@ -591,6 +612,7 @@ func (c *Component) hibernateNodeKernel(
 ) (proto.SessionTreeNode, error) {
 	handle := cmp.Or(node.ResumeHandle, node.SessionID)
 	claimNode := node
+	claimNode.State = hibernatedState(claimNode)
 	claimNode.Hibernated = true
 	claimNode.Hibernating = true
 	claimNode.HibernatedAt = now
@@ -1569,6 +1591,70 @@ func committedNodeRev(receipt nodegraphwire.CommitReceipt, id nodegraphwire.Node
 		}
 	}
 	return fallback
+}
+
+// autoArchiveExpiredDone archives non-project child tasks that have remained in a done/terminal
+// awaiting-acceptance state (or offline observed state) longer than DefaultDoneArchiveTimeout.
+func (c *Component) autoArchiveExpiredDone(ctx context.Context, g nodegraph.Port, now time.Time) {
+	if g == nil || now.IsZero() {
+		return
+	}
+	changed := false
+	run := func() error {
+		all, err := listGraphTreeNodes(ctx, g)
+		if err != nil || len(all) == 0 {
+			return nil
+		}
+		liveByKey := make(map[sessiontree.NodeKey]proto.Session)
+		for _, ls := range c.treeFleetSessions(true) {
+			liveByKey[sessiontree.NodeKey{MachineID: ls.MachineID, SessionID: ls.SessionID}] = ls
+		}
+		for _, n := range all {
+			if n.Kind == proto.SessionTreeKindProject || n.Depth <= 0 || n.State == proto.SessionTreeStateArchived {
+				continue
+			}
+			handle := cmp.Or(n.ResumeHandle, n.SessionID)
+			machine := sessiontree.RuntimeMachine(n)
+			ls, live := liveByKey[sessiontree.NodeKey{MachineID: machine, SessionID: handle}]
+			if live && (ls.Status == proto.StatusWorking || ls.Starting) {
+				continue
+			}
+			refTime := n.UpdatedAt
+			if refTime.IsZero() {
+				refTime = n.CreatedAt
+			}
+			if refTime.IsZero() || now.Sub(refTime) < DefaultDoneArchiveTimeout {
+				continue
+			}
+			shouldArchive := false
+			switch n.State {
+			case proto.SessionTreeStateCompleted, proto.SessionTreeStateFailed, proto.SessionTreeStateError, proto.SessionTreeStateCanceled:
+				shouldArchive = true
+			default:
+				if n.Observed && !live {
+					shouldArchive = true
+				}
+			}
+			if !shouldArchive {
+				continue
+			}
+			archived := n
+			archived.State = proto.SessionTreeStateArchived
+			archived.UpdatedAt = now.UTC()
+			if _, uerr := g.UpsertNode(ctx, nodegraph.GraphNodeFromSessionTreeNode(archived, false)); uerr == nil {
+				changed = true
+			}
+		}
+		return nil
+	}
+	if _, isKernel := nodegraph.AsKernel(g); isKernel {
+		_ = run()
+	} else {
+		_ = c.host.WithLifecycle(run)
+	}
+	if changed {
+		c.host.BroadcastChanged(ctx)
+	}
 }
 
 type hibernateSubscriber struct {

@@ -695,6 +695,8 @@ func stageAttachSubject(nodes map[sessiontree.NodeKey]proto.SessionTreeNode, b *
 		node, _ := sessiontree.ValidateRoot(proto.SessionTreeRootRequest{
 			MachineID: key.MachineID, SessionID: key.SessionID, Policy: &pol,
 		}, time.Now())
+		node.Observed = true
+		node.State = proto.SessionTreeStateArchived
 		node.Hibernated = true
 		n = node
 		nodes[key] = n

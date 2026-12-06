@@ -31,6 +31,11 @@ func PlanObservedSession(parent proto.SessionTreeNode, row proto.Session, now ti
 	}
 	node.Observed = true
 	node.ObservedActivityAt = row.UpdatedAt.UTC()
+	if row.Archived {
+		node.State = proto.SessionTreeStateArchived
+	} else {
+		node.State = liveSessionToTreeState(row)
+	}
 	node.ParentMachineID, node.ParentSessionID = parent.MachineID, parent.SessionID
 	node.RootMachineID, node.RootSessionID = parent.RootMachineID, parent.RootSessionID
 	node.Depth = parent.Depth + 1

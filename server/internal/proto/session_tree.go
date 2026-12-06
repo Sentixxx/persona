@@ -63,6 +63,7 @@ const (
 	SessionTreeStateFailed    SessionTreeState = "failed"
 	SessionTreeStateError     SessionTreeState = "error"
 	SessionTreeStateCanceled  SessionTreeState = "canceled"
+	SessionTreeStateArchived  SessionTreeState = "archived"
 )
 
 // Valid reports whether st is a recognized session tree state.
@@ -70,7 +71,8 @@ func (st SessionTreeState) Valid() bool {
 	switch st {
 	case SessionTreeStateActive, SessionTreeStateWaiting, SessionTreeStateRetrying,
 		SessionTreeStateInReview, SessionTreeStateNeedsYou, SessionTreeStateCompleted,
-		SessionTreeStateFailed, SessionTreeStateError, SessionTreeStateCanceled:
+		SessionTreeStateFailed, SessionTreeStateError, SessionTreeStateCanceled,
+		SessionTreeStateArchived:
 		return true
 	}
 	return false
@@ -79,7 +81,7 @@ func (st SessionTreeState) Valid() bool {
 // Terminal reports whether the node no longer consumes active concurrency budget.
 func (st SessionTreeState) Terminal() bool {
 	switch st {
-	case SessionTreeStateCompleted, SessionTreeStateFailed, SessionTreeStateError, SessionTreeStateCanceled:
+	case SessionTreeStateCompleted, SessionTreeStateFailed, SessionTreeStateError, SessionTreeStateCanceled, SessionTreeStateArchived:
 		return true
 	}
 	return false
@@ -266,12 +268,13 @@ const (
 	SessionKanbanWaiting  SessionKanbanColumn = "waiting"
 	SessionKanbanInReview SessionKanbanColumn = "in_review"
 	SessionKanbanDone     SessionKanbanColumn = "done"
+	SessionKanbanArchived SessionKanbanColumn = "archived"
 )
 
 // Valid reports whether col is a recognized Kanban column.
 func (col SessionKanbanColumn) Valid() bool {
 	switch col {
-	case SessionKanbanActive, SessionKanbanWaiting, SessionKanbanInReview, SessionKanbanDone:
+	case SessionKanbanActive, SessionKanbanWaiting, SessionKanbanInReview, SessionKanbanDone, SessionKanbanArchived:
 		return true
 	}
 	return false

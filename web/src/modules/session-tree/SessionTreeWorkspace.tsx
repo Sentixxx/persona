@@ -24,6 +24,7 @@ import {
   encodeNodeSegment,
   flattenTree,
   formatWorkLocationLabel,
+  isArchivedView,
   isTerminalState,
   KANBAN_COLUMNS,
   kanbanColumnOf,
@@ -751,6 +752,7 @@ export function SessionTreeWorkspace({
       done: [],
     };
     for (const item of currentChildren) {
+      if (isArchivedView(item)) continue;
       grouped[kanbanColumnOf(item)].push(item);
     }
     return grouped;
