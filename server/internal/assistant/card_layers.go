@@ -18,11 +18,11 @@ import (
 // kinds of things; every card or push the manager sends to the owner's phone is recorded with which of the six it is
 // (or none), its source and its owner, counted per day of the owner's time zone. Once a day, after the morning
 // briefing's time, the main conversation (it supervises everything) is told the day before's count: how many, how many
-// of each kind, and how many were none of the six, by source. Every push that is none of the six is a bug. The report
-// goes to the main conversation without waking it (relay_later.go) and is never pushed to the owner. The ledger only
+// of each kind, and how many were none of the six, by source. Every decision card that is none of the six is a bug.
+// Ordinary notify_user notices are counted separately. The report goes to the main conversation without waking it (relay_later.go) and is never pushed to the owner. The ledger only
 // records: which cards are pushed is decided where they are made.
 //
-// The six kinds (plus two non-decision buckets):
+// The six kinds (plus three non-decision buckets):
 //
 //	1 goals and direction: whether to do it, what it should become, what counts as good, how directions trade off
 //	2 what only the owner knows: their preferences, the facts of their life and of the people in it
@@ -33,6 +33,7 @@ import (
 //	6 only the owner in person: a login, a second factor, a password or a form, the experience check
 //	7 owner-subscribed alerts and reminders: pushes the owner explicitly opted into (neither one of the six decisions
 //	  nor a platform defect)
+//	8 ordinary conversation notices: informational pushes, not decision cards or subscription evidence
 //	0 none of the six: a bug each time
 //
 // A card's kind is fixed in code by its source (cardCategories), never by a model: the source is a constant named
@@ -47,7 +48,8 @@ const (
 	cardCatIrreversible = 5
 	cardCatInPerson     = 6
 	cardCatSubscribed   = 7 // owner-subscribed alerts and reminders: neither a decision nor a platform defect
-	cardCatCount        = 8
+	cardCatNotice       = 8 // ordinary conversation notices: neither a decision nor proof of an owner subscription
+	cardCatCount        = 9
 )
 
 // The sources: one constant per code point that pushes to the owner. Each has its kind in cardCategories, and the
@@ -128,7 +130,7 @@ const (
 )
 
 // cardCategories is each source's kind: 1-6 for owner decisions, 7 for owner-subscribed alerts/reminders,
-// or 0 for none of the six. A source missing here is 0 too.
+// 8 for ordinary conversation notices, or 0 for none of the six. A source missing here is 0 too.
 var cardCategories = map[string]int{
 	// 6, only the owner in person: a password, fields or a form are typed by them.
 	cardSecretForm:       cardCatInPerson,
@@ -180,6 +182,9 @@ var cardCategories = map[string]int{
 	cardBriefFallback: cardCatSubscribed, // the briefing the owner subscribed to, when its run failed
 	cardAgentDone:     cardCatSubscribed, // the owner's own "done" pushes setting
 
+	// Ordinary notices have no decision interaction; urgency does not establish a decision class.
+	cardNotifyUser: cardCatNotice,
+
 	// 0, none of the six: a bug each time it reaches the owner.
 	cardConfirmOutbound:    cardCatNone, // work handed to another Agent: nobody outside sees it, the owner's identity is not used
 	cardPlanWaiting:        cardCatNone, // a plan's start: the supervisor's (the owner asked for the work)
@@ -199,7 +204,6 @@ var cardCategories = map[string]int{
 	cardSubscriptionSave:   cardCatNone, // saving a subscription the owner asked for: asking again is not theirs
 	cardDeviceControl:      cardCatNone, // the agent drives the owner's device: execution, not one of the six
 	cardExtensionApproval:  cardCatNone, // another extension approval: not by kind
-	cardNotifyUser:         cardCatNone, // the conversation chose to push: results go in the briefing
 	cardUrgentCall:         cardCatNone, // an urgent call: the conversation's call, not by kind
 	cardDecisionDeadline:   cardCatNone, // an ask_user decision past its deadline: as ask_user
 	cardScheduleFailed:     cardCatNone, // a scheduled run failed: the main conversation's to fix
@@ -627,7 +631,7 @@ func (s *Service) cardsOnChecked(ctx context.Context, day string) ([]cardCount, 
 }
 
 // cardTally is one day's count: pushed to the phone in all, of each kind (1-6 decisions, 7 owner-subscribed alerts
-// and reminders, 0 none of the six), per-source breakdowns for every kind, bugs (kind 0), and pushes held by hub
+// and reminders, 8 ordinary conversation notices, 0 none of the six), per-source breakdowns for every kind, bugs (kind 0), and pushes held by hub
 // push grading (excluded from Total, ByKind and Bugs).
 type cardTally struct {
 	Total        int
@@ -679,6 +683,7 @@ var cardKindNames = [cardCatCount]string{
 	"irreversible, never said",
 	"only the owner in person",
 	"owner-subscribed alerts and reminders",
+	"ordinary conversation notices",
 }
 
 // formatCardSources formats source counts descending by count, then ascending by source name.
@@ -723,6 +728,9 @@ func cardLedgerReport(day string, rows []cardCount) string {
 		fmt.Fprintf(&b, " — %s", detail)
 	}
 	b.WriteByte('\n')
+	if t.ByKind[cardCatNotice] > 0 {
+		fmt.Fprintf(&b, "Ordinary conversation notices (not decisions, not subscriptions): %d — %s\n", t.ByKind[cardCatNotice], formatCardSources(t.BySource[cardCatNotice]))
+	}
 	fmt.Fprintf(&b, "None of the six (each one a bug): %d", t.ByKind[cardCatNone])
 	if detail := formatCardSources(t.Bugs); detail != "" {
 		fmt.Fprintf(&b, " — %s", detail)

@@ -55,7 +55,7 @@ func cardSourceConsts(t *testing.T) map[string]string {
 	return nil
 }
 
-// Every source constant has a kind in cardCategories (none is left to the missing-key 0), every kind is 0-7, and the
+// Every source constant has a kind in cardCategories (none is left to the missing-key 0), every kind is in range, and the
 // table names no source that is not a constant.
 func TestCardCategoriesCoverEverySource(t *testing.T) {
 	consts := cardSourceConsts(t)
@@ -72,8 +72,8 @@ func TestCardCategoriesCoverEverySource(t *testing.T) {
 		if !ok {
 			t.Errorf("source %s (%q) has no kind in cardCategories", name, v)
 		}
-		if cat < cardCatNone || cat > cardCatSubscribed {
-			t.Errorf("source %s has kind %d, want 0-%d", name, cat, cardCatSubscribed)
+		if cat < cardCatNone || cat >= cardCatCount {
+			t.Errorf("source %s has kind %d, want 0-%d", name, cat, cardCatCount-1)
 		}
 	}
 	for src := range cardCategories {

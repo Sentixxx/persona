@@ -1340,3 +1340,11 @@ catches what a focused set cannot.
 One of the eight was the fixture gap of "A node's own session rows never carry the assistant mark" above: its side
 conversations had no `Cwd`, so the manager's own device layer read them as listed but not assistant conversations,
 which the hold rightly waits on. Give such sessions `fleetMachine.assistantCwd`.
+
+## Ordinary notices are not decision cards
+
+`notify_user` sends a plain notification without a decision interaction (`track_attention.go`, `cardPush`).
+The card ledger must count it separately from owner decisions and owner-subscribed alerts: neither an explicit
+P0 nor the hub deriving P0 for the main conversation proves a decision class or a subscription. Keep the delivered
+total and held counts; use the current source classification for historical rows and retain unknown decision
+sources as defects. `TestNotifyUserCardClassLedgerAndPushGrading` covers the notification and ledger boundary.
