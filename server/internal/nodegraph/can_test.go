@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/domainkit/clock/clocktest"
 	"github.com/nwverse/persona/server/internal/nodegraphwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -57,8 +58,8 @@ func putSessionNode(t *testing.T, ctx context.Context, g Port, n proto.SessionTr
 
 func TestCanOutboundWrite(t *testing.T) {
 	ctx := t.Context()
-	now := time.Now().UTC()
-	g := NewMemGraph()
+	now := time.Unix(1700000000, 0).UTC()
+	g := NewMemGraphWithClock(clocktest.Fixed(now))
 
 	putSessionNode(t, ctx, g, proto.SessionTreeNode{
 		MachineID: "box", SessionID: "root", RootMachineID: "box", RootSessionID: "root", Depth: 0,
@@ -138,8 +139,8 @@ func TestCanOutboundWrite(t *testing.T) {
 
 func TestCanWorkspaceWrite(t *testing.T) {
 	ctx := t.Context()
-	now := time.Now().UTC()
-	g := NewMemGraph()
+	now := time.Unix(1700000000, 0).UTC()
+	g := NewMemGraphWithClock(clocktest.Fixed(now))
 
 	putSessionNode(t, ctx, g, proto.SessionTreeNode{
 		MachineID: "box", SessionID: "root-rw", RootMachineID: "box", RootSessionID: "root-rw", Depth: 0,
@@ -191,8 +192,8 @@ func TestCanWorkspaceWrite(t *testing.T) {
 
 func TestWorkspaceWriteCrossTargetAndReadOnlyConn(t *testing.T) {
 	ctx := t.Context()
-	now := time.Now().UTC()
-	g := NewMemGraph()
+	now := time.Unix(1700000000, 0).UTC()
+	g := NewMemGraphWithClock(clocktest.Fixed(now))
 
 	putSessionNode(t, ctx, g, proto.SessionTreeNode{
 		MachineID: "box", SessionID: "root-rw", RootMachineID: "box", RootSessionID: "root-rw", Depth: 0,
@@ -284,5 +285,54 @@ func TestMemGraphRegisterConstraintDeduplication(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Fatalf("constraint invoked %d times after duplicate registration, want 1", calls)
+	}
+}
+
+func TestMemExpiredWorkspaceGrantAndMinEpoch(t *testing.T) {
+	ctx := t.Context()
+	start := time.Unix(1700000000, 0).UTC()
+	clk := clocktest.NewFake(start)
+	g := NewMemGraphWithClock(clk)
+	src := nodegraphwire.SessionNodeID("box", "session")
+	dst := nodegraphwire.WorktreeNodeID("box", "/work")
+	expires := start.Add(time.Minute)
+	wantExpiry := expires
+	r := mustKernelCommit(t, g, CommitRequest{
+		PutNodes: []Node{{ID: src, Labels: map[string]string{"allow_write": "true"}}},
+		PutEdges: []Connection{{Src: src, Dst: dst, Kind: nodegraphwire.ConnWorkspace, Epoch: 2,
+			ExpiresAt: &expires, Perms: []Perm{nodegraphwire.PermWrite}}},
+	})
+	expires = start
+	rows, err := g.ListConnections(ctx, ConnFilter{MinEpoch: 2})
+	if err != nil || len(rows) != 1 || !rows[0].ExpiresAt.Equal(wantExpiry) {
+		t.Fatalf("live edges = %+v, %v", rows, err)
+	}
+	*rows[0].ExpiresAt = start
+	d, err := g.Can(ctx, src, dst, nodegraphwire.ActionWorkspaceWrite)
+	if err != nil || !d.Allowed {
+		t.Fatalf("live workspace grant = %+v, %v", d, err)
+	}
+	clk.Advance(time.Minute)
+	d, err = g.Can(ctx, src, dst, nodegraphwire.ActionWorkspaceWrite)
+	if err != nil || d.Allowed {
+		t.Fatalf("expired workspace grant = %+v, %v", d, err)
+	}
+	for _, tc := range []struct {
+		filter ConnFilter
+		want   int
+	}{
+		{ConnFilter{}, 0},
+		{ConnFilter{IncludeExpired: true, MinEpoch: 2}, 1},
+		{ConnFilter{IncludeExpired: true, MinEpoch: 3}, 0},
+	} {
+		rows, err := g.ListConnections(ctx, tc.filter)
+		if err != nil || len(rows) != tc.want {
+			t.Fatalf("ListConnections(%+v) = %+v, %v", tc.filter, rows, err)
+		}
+	}
+	// Older writers omit the epoch, even when updating a versioned edge.
+	saved, err := g.PutConnection(ctx, Connection{ID: r.Edges[0].ID, Src: src, Dst: dst, Kind: nodegraphwire.ConnWorkspace})
+	if err != nil || saved.Epoch != 2 || saved.ExpiresAt != nil {
+		t.Fatalf("legacy edge update = %+v, %v", saved, err)
 	}
 }

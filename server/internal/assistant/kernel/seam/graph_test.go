@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/kernel/seam"
+	"github.com/nwverse/persona/server/internal/domainkit/clock"
+	"github.com/nwverse/persona/server/internal/domainkit/clock/clocktest"
 	"github.com/nwverse/persona/server/internal/nodegraph"
 	"github.com/nwverse/persona/server/internal/nodegraphwire"
 )
@@ -118,5 +121,55 @@ func (m nilGraphHookModule) Register(k seam.Kernel) {
 		k.NodeDecorator(nil)
 	case "policy":
 		k.PolicyHook(nil)
+	}
+}
+
+type kernelSubscriber struct {
+	kernel nodegraph.Kernel
+	clock  clock.Clock
+	events int
+}
+
+func (s *kernelSubscriber) BindGraphKernel(k nodegraph.Kernel, c clock.Clock) {
+	s.kernel, s.clock = k, c
+}
+func (s *kernelSubscriber) Name() string                                      { return "kernel-subscriber" }
+func (s *kernelSubscriber) OnGraphEvent(context.Context, nodegraphwire.Event) { s.events++ }
+
+type kernelSubscriberModule struct{ sub *kernelSubscriber }
+
+func (kernelSubscriberModule) Name() seam.ModuleName    { return seam.NewModuleName("observer") }
+func (m kernelSubscriberModule) Register(k seam.Kernel) { k.GraphSubscriber(m.sub) }
+
+func TestBindGraphKernelAndClock(t *testing.T) {
+	type hooksOnly struct{ nodegraph.HookSink }
+	for _, mode := range []string{"kernel sink", "separate ports", "legacy sink"} {
+		t.Run(mode, func(t *testing.T) {
+			sub := &kernelSubscriber{}
+			reg := newPorts().registry()
+			reg.Register(kernelSubscriberModule{sub})
+			reg.Seal()
+			clk := clocktest.NewFake(time.Unix(1700000000, 0))
+			g := nodegraph.NewMemGraphWithClock(clk)
+			switch mode {
+			case "kernel sink":
+				reg.BindGraph(g)
+			case "separate ports":
+				reg.BindGraphKernel(hooksOnly{g}, g)
+			case "legacy sink":
+				reg.BindGraph(hooksOnly{g})
+			}
+			g.Emit(t.Context(), nodegraphwire.Event{Kind: nodegraphwire.TreeChanged})
+			if sub.events != 1 {
+				t.Fatalf("events = %d", sub.events)
+			}
+			if mode == "legacy sink" {
+				if sub.kernel != nil || sub.clock != nil {
+					t.Fatal("unexpected kernel on a legacy sink")
+				}
+			} else if sub.kernel != g || sub.clock != clk {
+				t.Fatal("hook did not receive the bound kernel and its clock")
+			}
+		})
 	}
 }

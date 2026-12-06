@@ -5,6 +5,7 @@ import (
 	"context"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/nodegraphwire"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -377,4 +378,87 @@ func evaluateWorkspaceWrite(ctx context.Context, r Reader, src, dst nodegraphwir
 	}
 
 	return nodegraphwire.Decision{Allowed: true}, nil
+}
+
+// Verify follows the grants in order against one graph snapshot and clock reading.
+func (g *MemGraph) Verify(ctx context.Context, auth Authority) (Decision, error) {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	if err := ctx.Err(); err != nil {
+		return Decision{}, err
+	}
+	return verifyGrantChain(auth, g.st.conns, g.graphNow())
+}
+
+func verifyGrantChain(auth Authority, edges map[ConnectionID]Connection, now time.Time) (Decision, error) {
+	if auth.ExpiresAt != nil && !now.Before(*auth.ExpiresAt) {
+		return Decision{Code: "expired", Reason: "grant expired"}, ErrExpired
+	}
+	if auth.Principal.IsZero() || auth.Target.IsZero() || len(auth.Chain) == 0 {
+		return Decision{Code: "invalid_chain"}, nil
+	}
+	current := auth.Principal
+	var bound []Perm
+	for i, hop := range auth.Chain {
+		edge, ok := edges[hop.Edge]
+		if !ok {
+			return Decision{Code: "revoked", Reason: "grant edge was removed"}, ErrNotFound
+		}
+		if edge.Src != current {
+			return Decision{Code: "invalid_chain"}, nil
+		}
+		if Epoch(edge.Epoch) != hop.Epoch {
+			return Decision{Code: "fenced", Reason: "grant epoch changed"}, ErrFenced
+		}
+		if !connAlive(edge, now) {
+			return Decision{Code: "expired", Reason: "grant expired"}, ErrExpired
+		}
+		if i > 0 && !permissionsContain(bound, edge.Perms) {
+			return Decision{Code: "permission_escalation"}, nil
+		}
+		current, bound = edge.Dst, edge.Perms
+	}
+	if current != auth.Target {
+		return Decision{Code: "invalid_chain"}, nil
+	}
+	if !permissionsContain(bound, auth.Perms) {
+		return Decision{Code: "permission_escalation"}, nil
+	}
+	required := permissionForAction(auth.Action)
+	if required == "" || !slices.Contains(auth.Perms, required) {
+		return Decision{Code: "permission_denied"}, nil
+	}
+	return Decision{Allowed: true, Authority: new(cloneAuthority(auth))}, nil
+}
+
+func cloneAuthority(a Authority) Authority {
+	a.Chain = slices.Clone(a.Chain)
+	a.Perms = slices.Clone(a.Perms)
+	a.ExpiresAt = copyTime(a.ExpiresAt)
+	return a
+}
+
+func permissionsContain(bound, requested []Perm) bool {
+	for _, p := range requested {
+		if !slices.Contains(bound, p) {
+			return false
+		}
+	}
+	return true
+}
+
+func permissionForAction(action Action) Perm {
+	switch action {
+	case nodegraphwire.ActionRead:
+		return nodegraphwire.PermRead
+	case nodegraphwire.ActionMessage, nodegraphwire.ActionReport:
+		return nodegraphwire.PermMessage
+	case nodegraphwire.ActionWorkspaceWrite:
+		return nodegraphwire.PermWrite
+	case nodegraphwire.ActionOutboundWrite:
+		return nodegraphwire.PermOutbound
+	case nodegraphwire.ActionManage, nodegraphwire.ActionSpawn:
+		return nodegraphwire.PermManage
+	}
+	return ""
 }
