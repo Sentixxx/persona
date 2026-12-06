@@ -1,5 +1,9 @@
 # Lessons: extension settings lifecycle
 
+- Record the previous sealed page when producing Web bundle review lineage (#24161). A privileged first install
+  adds all its actions, and an upgrade that only adds files has no previous file digests. Test both cases through
+  the installed package's review snapshot.
+
 - Extension UI discovery and the hub's kept answers must use the same normalized platform (#22675). The desktop
   shell uses Web even when its render body says `desktop`. Keep that old render context for undeclared pages.
   Separate the platform-specific lists from the unfiltered list and use the same fallback resolution on a direct open.
