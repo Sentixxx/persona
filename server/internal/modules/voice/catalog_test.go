@@ -59,11 +59,11 @@ type testCatalog struct {
 	lines []string
 }
 
-func newTestCatalog(p Provider) *testCatalog {
+func newTestCatalog(p voiceProvider) *testCatalog {
 	if p.ID == "" {
 		p.ID = "rt"
 	}
-	cfg := Config{Providers: []Provider{p}}
+	cfg := voiceConfig{Providers: []voiceProvider{p}}
 	tc := &testCatalog{at: time.Date(2026, 11, 9, 9, 0, 0, 0, time.UTC)}
 	tc.catalog = &catalog{cfg: &cfg, now: func() time.Time {
 		tc.mu.Lock()
@@ -101,7 +101,7 @@ func ids(v voiceList) string {
 // read clears both.
 func TestVoicesFallBackToTheLastGoodList(t *testing.T) {
 	up := newListService(t)
-	tc := newTestCatalog(Provider{URL: up.url(), Key: "k"})
+	tc := newTestCatalog(voiceProvider{URL: up.url(), Key: "k"})
 	v, err := tc.voices(t.Context(), "rt/m1")
 	if err != nil || ids(v) != "v_m1" || v.Stale {
 		t.Fatalf("first read: %+v %v", v, err)
@@ -147,7 +147,7 @@ func TestVoicesFallBackToTheLastGoodList(t *testing.T) {
 func TestVoicesFallBackToTheBuiltInList(t *testing.T) {
 	up := newListService(t)
 	up.voicesFail.Store(http.StatusInternalServerError)
-	tc := newTestCatalog(Provider{URL: up.url(), Key: "k"})
+	tc := newTestCatalog(voiceProvider{URL: up.url(), Key: "k"})
 	v, err := tc.voices(t.Context(), "rt/m1")
 	if err != nil || !v.Stale || v.Default != "marin" || len(v.Voices) != len(liveVoices) || v.Voices[0].Name != "Alloy" {
 		t.Fatalf("built-in: %+v %v", v, err)
@@ -157,7 +157,7 @@ func TestVoicesFallBackToTheBuiltInList(t *testing.T) {
 		t.Fatalf("no time has passed, and the service's list comes: %+v", v)
 	}
 	// A codex upstream has its own list and is never asked.
-	codex := newTestCatalog(Provider{URL: "wss://gateway.example.com/v1/live", Dialect: DialectCodex})
+	codex := newTestCatalog(voiceProvider{URL: "wss://gateway.example.com/v1/live", Dialect: DialectCodex})
 	if v, err := codex.voices(t.Context(), "rt/gpt-live-1-codex"); err != nil || v.Stale || v.Default != "cove" {
 		t.Fatalf("codex: %+v %v", v, err)
 	}
@@ -168,8 +168,8 @@ func TestVoicesFallBackToTheBuiltInList(t *testing.T) {
 func TestVoicesNeverFallBackToAnotherModelsList(t *testing.T) {
 	up := newListService(t)
 	other := newListService(t)
-	tc := newTestCatalog(Provider{URL: up.url(), Key: "k"})
-	tc.cfg.Providers = append(tc.cfg.Providers, Provider{ID: "rt2", URL: other.url(), Key: "k"})
+	tc := newTestCatalog(voiceProvider{URL: up.url(), Key: "k"})
+	tc.cfg.Providers = append(tc.cfg.Providers, voiceProvider{ID: "rt2", URL: other.url(), Key: "k"})
 	other.voicesPrefix.Store("o")
 	if v, err := tc.voices(t.Context(), "rt/m1"); err != nil || ids(v) != "v_m1" {
 		t.Fatalf("m1: %+v %v", v, err)
@@ -191,7 +191,7 @@ func TestVoicesNeverFallBackToAnotherModelsList(t *testing.T) {
 func TestVoicesOfAServiceWithoutAList(t *testing.T) {
 	up := newListService(t)
 	up.voicesFail.Store(http.StatusNotFound)
-	tc := newTestCatalog(Provider{URL: up.url(), Key: "k"})
+	tc := newTestCatalog(voiceProvider{URL: up.url(), Key: "k"})
 	for range 2 {
 		if v, err := tc.voices(t.Context(), "rt/m1"); err != nil || v.Stale || v.Default != "marin" {
 			t.Fatalf("%+v %v", v, err)
@@ -208,7 +208,7 @@ func TestVoicesOfAServiceWithoutAList(t *testing.T) {
 func TestVoicesWhenTheDefaultModelCannotBeRead(t *testing.T) {
 	up := newListService(t)
 	up.modelsFail.Store(http.StatusBadGateway)
-	tc := newTestCatalog(Provider{URL: up.url(), Key: "k"})
+	tc := newTestCatalog(voiceProvider{URL: up.url(), Key: "k"})
 	v, err := tc.voices(t.Context(), "")
 	if err != nil || !v.Stale || v.Default != "marin" {
 		t.Fatalf("never read: %+v %v", v, err)
@@ -227,7 +227,7 @@ func TestVoicesWhenTheDefaultModelCannotBeRead(t *testing.T) {
 	if _, err := tc.voices(t.Context(), "nope/x"); err == nil {
 		t.Fatal("unknown provider")
 	}
-	empty := &catalog{cfg: &Config{}}
+	empty := &catalog{cfg: &voiceConfig{}}
 	if _, err := empty.voices(t.Context(), ""); err == nil {
 		t.Fatal("no upstream")
 	}
@@ -239,7 +239,7 @@ func TestVoicesEndpointAnswersStale(t *testing.T) {
 	up := newListService(t)
 	up.voicesFail.Store(http.StatusBadGateway)
 	var logs bytes.Buffer
-	pl := New(Config{Providers: []Provider{
+	pl := New(voiceConfig{Providers: []voiceProvider{
 		{ID: "rt", URL: up.url(), Key: "k", Dialect: DialectLive},
 		{ID: "cmd", URL: up.url(), KeyCommand: "echo very-secret-token >&2; exit 3", Dialect: DialectLive},
 	}}, "http://127.0.0.1:1", "", log.New(&logs, "", 0))

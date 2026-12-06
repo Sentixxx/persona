@@ -21,12 +21,12 @@ func TestUnknownAccountError(t *testing.T) {
 		{"read", func() error { _, err := s.GetMessage(context.Background(), "none", 1, "INBOX"); return err }},
 		{"delete", func() error { return s.DeleteAccount("none") }},
 	} {
-		var unknown *UnknownAccountError
+		var unknown *mailUnknownAccountError
 		if err := check.call(); !errors.As(err, &unknown) || unknown.Account != "none" {
-			t.Fatalf("%s: got %v, want UnknownAccountError naming none", check.name, err)
+			t.Fatalf("%s: got %v, want mailUnknownAccountError naming none", check.name, err)
 		}
 	}
-	if got := statusFor(fmt.Errorf("read mail: %w", &UnknownAccountError{Account: "none"})); got != http.StatusNotFound {
+	if got := statusFor(fmt.Errorf("read mail: %w", &mailUnknownAccountError{Account: "none"})); got != http.StatusNotFound {
 		t.Fatalf("wrapped error status %d, want 404", got)
 	}
 }

@@ -52,20 +52,20 @@ type toolDecl struct {
 	Parameters  json.RawMessage `json:"parameters"`
 }
 
-type evKind int
+type evKind struct{ v int }
 
-const (
-	evStarted     evKind = iota // the session is up; rate: its output audio rate (0: the wire's default)
-	evAudio                     // audio: PCM16 to play
-	evUser                      // text of what the user said (replace: the whole line so far; final: it is done)
-	evAssistant                 // text of what the model says
-	evTurnEnd                   // the model's turn is over (id: the reply's, when the service names its replies)
-	evInterrupted               // the model's answer was cut off: drop what has not been played (id: as evTurnEnd)
-	evDelegation                // the model hands work over: id, text (what to do, may be empty)
-	evToolCall                  // a function call: id (its delegation), callID, name, args
-	evAck                       // the service took in what was sent as eventID (it may hold it while the model speaks)
-	evError                     // text, code; param (the field it refused), eventID (what it refused), when it says
-	evReply                     // the model began a reply (id): the service says when its replies start, end and are cut off
+var (
+	evStarted     = evKind{0}  // the session is up; rate: its output audio rate (0: the wire's default)
+	evAudio       = evKind{1}  // audio: PCM16 to play
+	evUser        = evKind{2}  // text of what the user said (replace: the whole line so far; final: it is done)
+	evAssistant   = evKind{3}  // text of what the model says
+	evTurnEnd     = evKind{4}  // the model's turn is over (id: the reply's, when the service names its replies)
+	evInterrupted = evKind{5}  // the model's answer was cut off: drop what has not been played (id: as evTurnEnd)
+	evDelegation  = evKind{6}  // the model hands work over: id, text (what to do, may be empty)
+	evToolCall    = evKind{7}  // a function call: id (its delegation), callID, name, args
+	evAck         = evKind{8}  // the service took in what was sent as eventID (it may hold it while the model speaks)
+	evError       = evKind{9}  // text, code; param (the field it refused), eventID (what it refused), when it says
+	evReply       = evKind{10} // the model began a reply (id): the service says when its replies start, end and are cut off
 )
 
 type event struct {

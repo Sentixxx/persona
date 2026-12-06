@@ -40,15 +40,15 @@ var (
 	httpClient     = &http.Client{Timeout: networkTimeout}
 )
 
-// OAuthStart is the POST /api/v1/mail/oauth/google/start response.
-type OAuthStart struct {
+// mailOAuthStart is the POST /api/v1/mail/oauth/google/start response.
+type mailOAuthStart struct {
 	AuthURL        string `json:"auth_url"`
 	CallbackScheme string `json:"callback_scheme"`
 	State          string `json:"state"`
 }
 
-// OAuthFinishRequest is the POST /api/v1/mail/oauth/google/finish body: the callback URL's query.
-type OAuthFinishRequest struct {
+// mailOAuthFinishRequest is the POST /api/v1/mail/oauth/google/finish body: the callback URL's query.
+type mailOAuthFinishRequest struct {
 	State            string `json:"state"`
 	Code             string `json:"code"`
 	Error            string `json:"error,omitempty"`
@@ -120,15 +120,15 @@ func randomURLSafe(n int) string {
 	return base64.RawURLEncoding.EncodeToString(b)
 }
 
-// GoogleConfig says whether "Sign in with Google" can start on this hub (GET /mail/oauth/google/config). There is no
+// mailGoogleConfig says whether "Sign in with Google" can start on this hub (GET /mail/oauth/google/config). There is no
 // shared client: each hub has its own iOS OAuth client (google.client_id), so the apps ask before offering the button
 // and add Gmail with an app password on a hub without one (#2442).
-type GoogleConfig struct {
+type mailGoogleConfig struct {
 	Configured bool `json:"configured"`
 }
 
-func (s *Service) GoogleConfig() GoogleConfig {
-	return GoogleConfig{Configured: s.googleClientID != ""}
+func (s *Service) GoogleConfig() mailGoogleConfig {
+	return mailGoogleConfig{Configured: s.googleClientID != ""}
 }
 
 // errGoogleNotConfigured says who sets Google sign-in up and what works meanwhile, in the client's language (English
@@ -146,7 +146,7 @@ func googleNotConfiguredText(r *http.Request) string {
 }
 
 // StartGoogleOAuth begins a "Sign in with Google" flow. loginHint preselects an account.
-func (s *Service) StartGoogleOAuth(loginHint string) (*OAuthStart, error) {
+func (s *Service) StartGoogleOAuth(loginHint string) (*mailOAuthStart, error) {
 	if s.googleClientID == "" {
 		return nil, errGoogleNotConfigured
 	}
@@ -173,12 +173,12 @@ func (s *Service) StartGoogleOAuth(loginHint string) (*OAuthStart, error) {
 		q.Set("login_hint", hint)
 	}
 
-	return &OAuthStart{AuthURL: googleAuthURL + "?" + q.Encode(), CallbackScheme: scheme, State: state}, nil
+	return &mailOAuthStart{AuthURL: googleAuthURL + "?" + q.Encode(), CallbackScheme: scheme, State: state}, nil
 }
 
 // FinishGoogleOAuth exchanges the authorization code, verifies IMAP and SMTP access and saves
 // the account. Signing in again with an existing Gmail account replaces its credentials.
-func (s *Service) FinishGoogleOAuth(ctx context.Context, req OAuthFinishRequest) (*MailAccount, error) {
+func (s *Service) FinishGoogleOAuth(ctx context.Context, req mailOAuthFinishRequest) (*MailAccount, error) {
 	// Each state is good for one attempt (remembered in memory; Google's codes are single use anyway).
 	st, err := s.claimState(req.State)
 	if err != nil {

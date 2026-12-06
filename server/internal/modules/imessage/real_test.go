@@ -19,7 +19,7 @@ func TestRealMessagesCounts(t *testing.T) {
 		t.Skip("set PERSONA_IMESSAGE_HOME to a Mac home to count its messages")
 	}
 	ctx := context.Background()
-	r := &Reader{Home: home, SQLite: sqlite3WithJSON(t)}
+	r := &imReader{Home: home, SQLite: sqlite3WithJSON(t)}
 	if st := r.Status(ctx); st.State != "ok" {
 		t.Fatalf("status %s", st.State)
 	}

@@ -40,7 +40,7 @@ func (l *lockedLog) String() string {
 }
 
 // speakPlugin is a plugin with cfg's upstreams and no hub (a read-aloud needs none), its log kept.
-func speakPlugin(t *testing.T, cfg Config) (*Plugin, *httptest.Server, *lockedLog) {
+func speakPlugin(t *testing.T, cfg voiceConfig) (*Plugin, *httptest.Server, *lockedLog) {
 	t.Helper()
 	if err := cfg.validate(); err != nil {
 		t.Fatal(err)
@@ -123,8 +123,8 @@ func TestSpeakStreamsTheVoice(t *testing.T) {
 			u.send(c, replyEvent("response.completed"))
 		}
 	})
-	pl, srv, logs := speakPlugin(t, Config{Owner: "Alex", Notes: "never say these notes",
-		Providers: []Provider{{ID: "rt", URL: up.url(), Key: "k"}}})
+	pl, srv, logs := speakPlugin(t, voiceConfig{Owner: "Alex", Notes: "never say these notes",
+		Providers: []voiceProvider{{ID: "rt", URL: up.url(), Key: "k"}}})
 	res, body := speak(t, srv, roleFull, map[string]any{"text": "  " + text + "\n", "model": "rt/m1", "voice": "v1", "lang": "en-US"})
 	if res.StatusCode != http.StatusOK || res.Header.Get("Content-Type") != "audio/pcm" || res.Header.Get(headerAudioRate) != "24000" ||
 		res.Header.Get("Cache-Control") != "no-store" {
@@ -162,7 +162,7 @@ func TestSpeakEndsOnQuiet(t *testing.T) {
 			u.send(c, audioDelta([]byte{7, 7}))
 		}
 	})
-	_, srv, logs := speakPlugin(t, Config{Providers: []Provider{{ID: "rt", URL: up.url(), Key: "k"}}})
+	_, srv, logs := speakPlugin(t, voiceConfig{Providers: []voiceProvider{{ID: "rt", URL: up.url(), Key: "k"}}})
 	res, body := speak(t, srv, "", map[string]any{"text": "好的"}) // no role: an old socket-only deployment, the hub's own
 	if res.StatusCode != http.StatusOK || !bytes.Equal(body, []byte{7, 7}) {
 		t.Fatalf("answer %d %v", res.StatusCode, body)
@@ -176,7 +176,7 @@ func TestSpeakEndsOnQuiet(t *testing.T) {
 // What it refuses before any session: another extension or an answer-only device, and a body it cannot read.
 func TestSpeakRefusesBeforeASession(t *testing.T) {
 	up := newFakeUpstream(t, func(u *fakeUpstream, c *websocket.Conn, f map[string]any) { started(u, c) })
-	_, srv, _ := speakPlugin(t, Config{Providers: []Provider{{ID: "rt", URL: up.url()}}})
+	_, srv, _ := speakPlugin(t, voiceConfig{Providers: []voiceProvider{{ID: "rt", URL: up.url()}}})
 	for _, tc := range []struct {
 		name, role string
 		body       any
@@ -203,7 +203,7 @@ func TestSpeakRefusesBeforeASession(t *testing.T) {
 
 // Without an upstream set up: 503 no_upstream, as a call's error.
 func TestSpeakWithoutAnUpstream(t *testing.T) {
-	cfg, err := Merge(Sources{Form: json.RawMessage(`{"url":"wss://live.example.com/v1/live"}`)})
+	cfg, err := Merge(voiceSources{Form: json.RawMessage(`{"url":"wss://live.example.com/v1/live"}`)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -225,8 +225,8 @@ func TestSpeakUpstreamFailures(t *testing.T) {
 	defer srvUp.Close()
 	url := "ws" + strings.TrimPrefix(srvUp.URL, "http") + "/v1/live"
 	// The session's handshake (a model given), and the service's model list (none given: its default is read).
-	_, listed, logs := speakPlugin(t, Config{Providers: []Provider{{ID: "rt", URL: url, Key: "secret-key", Models: []string{"m1"}}}})
-	_, unlisted, _ := speakPlugin(t, Config{Providers: []Provider{{ID: "rt", URL: url, Key: "secret-key"}}})
+	_, listed, logs := speakPlugin(t, voiceConfig{Providers: []voiceProvider{{ID: "rt", URL: url, Key: "secret-key", Models: []string{"m1"}}}})
+	_, unlisted, _ := speakPlugin(t, voiceConfig{Providers: []voiceProvider{{ID: "rt", URL: url, Key: "secret-key"}}})
 	for _, srv := range []*httptest.Server{listed, unlisted} {
 		status.Store(http.StatusUnauthorized)
 		res, body := speak(t, srv, roleFull, map[string]any{"text": "hi"})
@@ -258,7 +258,7 @@ func TestSpeakUpstreamFailures(t *testing.T) {
 			u.send(c, map[string]any{"type": "error", "error": map[string]any{"message": "boom", "code": "server_error"}})
 		}
 	})
-	_, srv, _ := speakPlugin(t, Config{Providers: []Provider{{ID: "rt", URL: up.url(), Key: "k"}}})
+	_, srv, _ := speakPlugin(t, voiceConfig{Providers: []voiceProvider{{ID: "rt", URL: up.url(), Key: "k"}}})
 	res, body := speak(t, srv, roleFull, map[string]any{"text": "hi"})
 	if res.StatusCode != http.StatusBadGateway || errorCode(t, body) != codeUpstreamFailed {
 		t.Fatalf("an error before audio: %d %s", res.StatusCode, body)
@@ -282,7 +282,7 @@ func TestSpeakRetriesWithoutTheVoice(t *testing.T) {
 			u.send(c, replyEvent("response.completed"))
 		}
 	})
-	_, srv, logs := speakPlugin(t, Config{Providers: []Provider{{ID: "rt", URL: up.url(), Key: "k"}}})
+	_, srv, logs := speakPlugin(t, voiceConfig{Providers: []voiceProvider{{ID: "rt", URL: up.url(), Key: "k"}}})
 	res, body := speak(t, srv, roleFull, map[string]any{"text": "hi", "voice": "v_gone"})
 	if res.StatusCode != http.StatusOK || !bytes.Equal(body, []byte{3, 3}) {
 		t.Fatalf("answer %d %v", res.StatusCode, body)
@@ -323,7 +323,7 @@ func TestSpeakClosesTheSessionWhenThePhoneHangsUp(t *testing.T) {
 		}
 	}))
 	defer srvUp.Close()
-	_, srv, logs := speakPlugin(t, Config{Providers: []Provider{{ID: "rt", URL: "ws" + strings.TrimPrefix(srvUp.URL, "http"), Models: []string{"m1"}}}})
+	_, srv, logs := speakPlugin(t, voiceConfig{Providers: []voiceProvider{{ID: "rt", URL: "ws" + strings.TrimPrefix(srvUp.URL, "http"), Models: []string{"m1"}}}})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/speak", strings.NewReader(`{"text":"hi"}`))
@@ -358,7 +358,7 @@ func TestSpeakWithoutAudioInTime(t *testing.T) {
 			u.send(c, replyEvent("response.completed"))
 		}
 	})
-	_, srv, _ := speakPlugin(t, Config{Providers: []Provider{{ID: "rt", URL: up.url(), Key: "k"}}})
+	_, srv, _ := speakPlugin(t, voiceConfig{Providers: []voiceProvider{{ID: "rt", URL: up.url(), Key: "k"}}})
 	began := time.Now()
 	res, body := speak(t, srv, roleFull, map[string]any{"text": "hi"})
 	if res.StatusCode != http.StatusGatewayTimeout || errorCode(t, body) != codeNoAudio || time.Since(began) > 3*time.Second {
@@ -369,7 +369,7 @@ func TestSpeakWithoutAudioInTime(t *testing.T) {
 // The fake dialect reads it as a little silence at its rate; a model of an upstream no longer set up falls back to
 // the default one, without the voice it named.
 func TestSpeakFakeDialectAndAGoneModel(t *testing.T) {
-	_, srv, logs := speakPlugin(t, Config{Providers: []Provider{{ID: "dev", Dialect: DialectFake}}})
+	_, srv, logs := speakPlugin(t, voiceConfig{Providers: []voiceProvider{{ID: "dev", Dialect: DialectFake}}})
 	res, body := speak(t, srv, roleFull, map[string]any{"text": "hi", "model": "gone/m1", "voice": "v1"})
 	if res.StatusCode != http.StatusOK || res.Header.Get(headerAudioRate) != "16000" || len(body) != 2*fakeSpoken {
 		t.Fatalf("answer %d %v %d bytes", res.StatusCode, res.Header, len(body))

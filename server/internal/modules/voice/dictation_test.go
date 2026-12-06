@@ -22,11 +22,11 @@ import (
 func dictationTestPlugin(t *testing.T, live *voicetest.Live, inputRate ...int) (*Plugin, *fakeHub) {
 	t.Helper()
 	hub := newFakeHub(t)
-	provider := Provider{ID: "rt", URL: live.URL(), Dialect: DialectLive, Key: "k", Models: []string{"m1"}, Tools: new(true)}
+	provider := voiceProvider{ID: "rt", URL: live.URL(), Dialect: DialectLive, Key: "k", Models: []string{"m1"}, Tools: new(true)}
 	if len(inputRate) > 0 {
 		provider.InputRate = inputRate[0]
 	}
-	pl := testPlugin(t, Config{Default: "rt/m1", Providers: []Provider{provider}}, hub.server(t))
+	pl := testPlugin(t, voiceConfig{Default: "rt/m1", Providers: []voiceProvider{provider}}, hub.server(t))
 	return pl, hub
 }
 
@@ -394,7 +394,7 @@ func TestDictationCaptionRefusalUsesStandardTranscripts(t *testing.T) {
 func TestDictationRequiresLiveUpstream(t *testing.T) {
 	live := voicetest.NewLive(t, voicetest.Script{})
 	hub := newFakeHub(t)
-	pl := testPlugin(t, Config{Default: "codex/m1", Providers: []Provider{{
+	pl := testPlugin(t, voiceConfig{Default: "codex/m1", Providers: []voiceProvider{{
 		ID: "codex", URL: live.URL(), Dialect: DialectCodex, Key: "k", Models: []string{"m1"},
 	}}}, hub.server(t))
 	a := dialApp(t, pl, dictationTestStart())

@@ -17,7 +17,7 @@ import (
 
 // hub.json's upstreams first, the form's after them as custom; the form's owner and notes win.
 func TestMergeHubJSONFirstThenTheForm(t *testing.T) {
-	c, err := Merge(Sources{
+	c, err := Merge(voiceSources{
 		HubJSON: json.RawMessage(`{"providers":[{"id":"rt","url":"wss://rt.example.com/v1/live","key_file":"~/k"}],"default":"rt/m1","owner":"hub owner","notes":"hub notes"}`),
 		Form:    json.RawMessage(`{"url":"wss://live.example.com/v1/live","name":"GPT-Live","dialect":"codex","models":["gpt-live-1"],"input_rate":24000,"owner":"form owner"}`),
 		Key:     "sk-form",
@@ -44,7 +44,7 @@ func TestMergeHubJSONFirstThenTheForm(t *testing.T) {
 
 // The form alone (no hub.json entry): its upstream is the only one, its default the default.
 func TestMergeTheFormAlone(t *testing.T) {
-	c, err := Merge(Sources{Form: json.RawMessage(`{"url":"wss://live.example.com/v1/live","dialect":"live","default_model":"m2"}`), Key: "k"})
+	c, err := Merge(voiceSources{Form: json.RawMessage(`{"url":"wss://live.example.com/v1/live","dialect":"live","default_model":"m2"}`), Key: "k"})
 	if err != nil || len(c.Providers) != 1 || c.Providers[0].defaultModel() != "m2" || c.Setup != "" {
 		t.Fatalf("%+v %v", c, err)
 	}
@@ -52,7 +52,7 @@ func TestMergeTheFormAlone(t *testing.T) {
 
 // hub.json has an upstream of id custom: it wins, the form's is left out with a warning.
 func TestMergeIDTakenByHubJSON(t *testing.T) {
-	c, err := Merge(Sources{
+	c, err := Merge(voiceSources{
 		HubJSON: json.RawMessage(`{"providers":[{"id":"custom","url":"wss://mine.example.com/v1/live"}]}`),
 		Form:    json.RawMessage(`{"url":"wss://other.example.com/v1/live"}`),
 		Key:     "k",
@@ -72,15 +72,15 @@ func TestMergeIDTakenByHubJSON(t *testing.T) {
 func TestMergeWithoutAnUpstream(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
-		s     Sources
+		s     voiceSources
 		setup string
 		warn  []string
 	}{
-		{"nothing", Sources{}, SetupURLAndKey, nil},
-		{"the form's defaults only", Sources{Form: json.RawMessage(`{"name":"GPT-Live","dialect":"live"}`)}, SetupURLAndKey, nil},
-		{"an address without its key", Sources{Form: json.RawMessage(`{"url":"wss://live.example.com/v1/live"}`)}, SetupKey, nil},
-		{"a key without an address", Sources{Form: json.RawMessage(`{}`), Key: "k"}, SetupURL, nil},
-		{"hub.json without providers", Sources{HubJSON: json.RawMessage(`{"owner":"x","default":"rt/m1"}`)}, SetupURLAndKey, nil},
+		{"nothing", voiceSources{}, SetupURLAndKey, nil},
+		{"the form's defaults only", voiceSources{Form: json.RawMessage(`{"name":"GPT-Live","dialect":"live"}`)}, SetupURLAndKey, nil},
+		{"an address without its key", voiceSources{Form: json.RawMessage(`{"url":"wss://live.example.com/v1/live"}`)}, SetupKey, nil},
+		{"a key without an address", voiceSources{Form: json.RawMessage(`{}`), Key: "k"}, SetupURL, nil},
+		{"hub.json without providers", voiceSources{HubJSON: json.RawMessage(`{"owner":"x","default":"rt/m1"}`)}, SetupURLAndKey, nil},
 	} {
 		c, err := Merge(tc.s)
 		if err != nil || len(c.Providers) != 0 || c.Setup != tc.setup || !slices.Equal(c.Warnings, tc.warn) || c.Default != "" {
@@ -88,7 +88,7 @@ func TestMergeWithoutAnUpstream(t *testing.T) {
 		}
 	}
 	// hub.json's upstream serves: the form's address without a key is only a warning.
-	c, err := Merge(Sources{HubJSON: json.RawMessage(`{"providers":[{"id":"rt","url":"wss://rt.example.com/v1/live"}]}`),
+	c, err := Merge(voiceSources{HubJSON: json.RawMessage(`{"providers":[{"id":"rt","url":"wss://rt.example.com/v1/live"}]}`),
 		Form: json.RawMessage(`{"url":"wss://live.example.com/v1/live"}`)})
 	if err != nil || len(c.Providers) != 1 || c.Setup != "" || !slices.Equal(c.Warnings, []string{WarnFormNoKey}) {
 		t.Fatalf("%+v %v", c, err)
@@ -97,7 +97,7 @@ func TestMergeWithoutAnUpstream(t *testing.T) {
 
 // hub.json's default naming no upstream is dropped: the first upstream's default instead.
 func TestMergeDefaultOfNoUpstream(t *testing.T) {
-	c, err := Merge(Sources{HubJSON: json.RawMessage(`{"providers":[{"id":"rt","url":"wss://rt.example.com/v1/live","models":["m1"]}],"default":"gone/m9"}`)})
+	c, err := Merge(voiceSources{HubJSON: json.RawMessage(`{"providers":[{"id":"rt","url":"wss://rt.example.com/v1/live","models":["m1"]}],"default":"gone/m9"}`)})
 	if err != nil || c.Default != "" || !slices.Equal(c.Warnings, []string{WarnDefaultUnknown}) {
 		t.Fatalf("%+v %v", c, err)
 	}
@@ -108,19 +108,19 @@ func TestMergeDefaultOfNoUpstream(t *testing.T) {
 
 // Settings holding providers are the old format (a plugin run by hand): taken whole, as before.
 func TestMergeOldFormat(t *testing.T) {
-	c, err := Merge(Sources{Form: json.RawMessage(`{"providers":[{"id":"rt","url":"wss://rt.example.com/v1/live","key":"k"}],"owner":"me"}`),
+	c, err := Merge(voiceSources{Form: json.RawMessage(`{"providers":[{"id":"rt","url":"wss://rt.example.com/v1/live","key":"k"}],"owner":"me"}`),
 		HubJSON: json.RawMessage(`{"providers":[{"id":"other","url":"wss://other.example.com/v1/live"}]}`), Key: "ignored"})
 	if err != nil || len(c.Providers) != 1 || c.Providers[0].ID != "rt" || c.Providers[0].Key != "k" || c.Owner != "me" {
 		t.Fatalf("%+v %v", c, err)
 	}
-	if _, err := Merge(Sources{Form: json.RawMessage(`{"providers":[]}`)}); err == nil {
+	if _, err := Merge(voiceSources{Form: json.RawMessage(`{"providers":[]}`)}); err == nil {
 		t.Fatal("the old format still needs a provider")
 	}
 }
 
 // A broken hub.json entry or form refuses to start (the hub shows the extension's error).
 func TestMergeRefusesBrokenSettings(t *testing.T) {
-	for _, s := range []Sources{
+	for _, s := range []voiceSources{
 		{HubJSON: json.RawMessage(`{"providers":[{"id":"rt","url":"https://rt.example.com"}]}`)},
 		{HubJSON: json.RawMessage(`{"providers":[{"id":"rt","url":"wss://a"},{"id":"rt","url":"wss://b"}]}`)},
 		{HubJSON: json.RawMessage(`[1]`)},
@@ -165,7 +165,7 @@ func TestLoadConfigFromTheHub(t *testing.T) {
 
 // Without an upstream the plugin runs: /health and /info answer, a conversation is refused with no_upstream.
 func TestPluginWithoutAnUpstream(t *testing.T) {
-	cfg, err := Merge(Sources{Form: json.RawMessage(`{"url":"wss://live.example.com/v1/live"}`)})
+	cfg, err := Merge(voiceSources{Form: json.RawMessage(`{"url":"wss://live.example.com/v1/live"}`)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,7 +213,7 @@ func TestModelOfAGoneUpstreamFallsBack(t *testing.T) {
 			u.send(c, map[string]any{"type": "session.started", "session": map[string]any{}})
 		}
 	})
-	pl := testPlugin(t, Config{Providers: []Provider{{ID: "rt", URL: up.url(), Key: "k", Models: []string{"m1"}}}}, hub.server(t))
+	pl := testPlugin(t, voiceConfig{Providers: []voiceProvider{{ID: "rt", URL: up.url(), Key: "k", Models: []string{"m1"}}}}, hub.server(t))
 	a := dialApp(t, pl, map[string]any{"type": "start", "model": "custom/gpt-live-1", "voice": "v_custom"})
 	ready := a.until(ofType("ready"))
 	if ready["model"] != "rt/m1" || ready["voice"] != nil {
@@ -231,7 +231,7 @@ func TestModelOfAGoneUpstreamFallsBack(t *testing.T) {
 // The fake dialect is for hub.json (or a hand-run plugin's config) only: it connects nowhere, has no url, and the
 // settings form cannot make one.
 func TestFakeDialectOnlyFromHubJSON(t *testing.T) {
-	c, err := Merge(Sources{HubJSON: json.RawMessage(`{"providers":[{"id":"dev","dialect":"fake"}]}`)})
+	c, err := Merge(voiceSources{HubJSON: json.RawMessage(`{"providers":[{"id":"dev","dialect":"fake"}]}`)})
 	if err != nil || len(c.Providers) != 1 || c.Providers[0].Dialect != DialectFake || c.Setup != "" {
 		t.Fatalf("%+v %v", c, err)
 	}
@@ -242,10 +242,10 @@ func TestFakeDialectOnlyFromHubJSON(t *testing.T) {
 	if v, err := cat.voices(t.Context(), ""); err != nil || len(v.Voices) != 0 || v.Voices == nil {
 		t.Fatalf("voices: %+v %v", v, err)
 	}
-	if _, err := Merge(Sources{HubJSON: json.RawMessage(`{"providers":[{"id":"dev","dialect":"fake","url":"wss://x.example.com/v1/live"}]}`)}); err == nil {
+	if _, err := Merge(voiceSources{HubJSON: json.RawMessage(`{"providers":[{"id":"dev","dialect":"fake","url":"wss://x.example.com/v1/live"}]}`)}); err == nil {
 		t.Fatal("a fake upstream with a url")
 	}
-	if _, err := Merge(Sources{Form: json.RawMessage(`{"url":"wss://x.example.com/v1/live","dialect":"fake"}`), Key: "k"}); err == nil {
+	if _, err := Merge(voiceSources{Form: json.RawMessage(`{"url":"wss://x.example.com/v1/live","dialect":"fake"}`), Key: "k"}); err == nil {
 		t.Fatal("the form made a fake upstream")
 	}
 }
@@ -282,13 +282,13 @@ func TestGatewayProviderAndRealtimeDialect(t *testing.T) {
 		t.Fatalf("GatewayProviderFromConfig: %+v (%v)", prov, ok)
 	}
 	gwRaw, _ := json.Marshal(prov)
-	cfg, err := Merge(Sources{Gateway: gwRaw})
+	cfg, err := Merge(voiceSources{Gateway: gwRaw})
 	if err != nil || cfg.Setup != "" || len(cfg.Providers) != 1 || cfg.Providers[0].ID != GatewayProvider {
 		t.Fatalf("Merge with Gateway: %+v (%v)", cfg, err)
 	}
 
 	// OpenAI Realtime dialect (/v1/realtime, gpt-realtime).
-	rtCfg, err := Merge(Sources{Form: json.RawMessage(`{"url":"wss://gw.example.com/v1/realtime","dialect":"realtime"}`), Key: "gw-key"})
+	rtCfg, err := Merge(voiceSources{Form: json.RawMessage(`{"url":"wss://gw.example.com/v1/realtime","dialect":"realtime"}`), Key: "gw-key"})
 	if err != nil || len(rtCfg.Providers) != 1 || rtCfg.Providers[0].Dialect != DialectRealtime || rtCfg.Providers[0].defaultModel() != "gpt-realtime" {
 		t.Fatalf("Merge realtime dialect: %+v (%v)", rtCfg, err)
 	}

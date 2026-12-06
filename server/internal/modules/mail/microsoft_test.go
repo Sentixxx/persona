@@ -148,7 +148,7 @@ func TestMicrosoftSignInAndRotation(t *testing.T) {
 		f.serve(t)
 		state, ch := startMicrosoft(t, s)
 		f.challenge = ch
-		a, err := s.FinishMicrosoftOAuth(ctx, OAuthFinishRequest{State: state, Code: "the-code"})
+		a, err := s.FinishMicrosoftOAuth(ctx, mailOAuthFinishRequest{State: state, Code: "the-code"})
 		if err != nil {
 			t.Fatalf("finish %v: %v", claims, err)
 		}
@@ -235,13 +235,13 @@ func TestMicrosoftErrorsSayWhatToDo(t *testing.T) {
 	f := &fakeMicrosoft{idClaims: map[string]any{"email": "me@example.com"}, scope: outlookScope}
 	f.serve(t)
 	state, _ := startMicrosoft(t, s)
-	if _, err := s.FinishMicrosoftOAuth(ctx, OAuthFinishRequest{State: state, Error: "access_denied",
+	if _, err := s.FinishMicrosoftOAuth(ctx, mailOAuthFinishRequest{State: state, Error: "access_denied",
 		ErrorDescription: "AADSTS90094: Admin consent is required for the permissions requested."}); err == nil || !strings.Contains(err.Error(), "管理员同意") {
 		t.Fatalf("admin consent: %v", err)
 	}
 	f.scope = "openid email"
 	state, f.challenge = startMicrosoft(t, s)
-	if _, err := s.FinishMicrosoftOAuth(ctx, OAuthFinishRequest{State: state, Code: "the-code"}); err == nil || !strings.Contains(err.Error(), "API 权限") {
+	if _, err := s.FinishMicrosoftOAuth(ctx, mailOAuthFinishRequest{State: state, Code: "the-code"}); err == nil || !strings.Contains(err.Error(), "API 权限") {
 		t.Fatalf("no mail scope: %v", err)
 	}
 	if accts, _ := s.ListAccounts(); len(accts) != 0 {

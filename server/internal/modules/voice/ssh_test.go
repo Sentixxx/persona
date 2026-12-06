@@ -73,7 +73,7 @@ func TestSSHListsReuseOneConnection(t *testing.T) {
 	}
 	srv.Start()
 	t.Cleanup(srv.Close)
-	p := &Provider{ID: "up", URL: "ws" + strings.TrimPrefix(srv.URL, "http") + "/v1/live", SSH: "jump.example"}
+	p := &voiceProvider{ID: "up", URL: "ws" + strings.TrimPrefix(srv.URL, "http") + "/v1/live", SSH: "jump.example"}
 	t.Cleanup(func() {
 		if c, ok := sshClients.LoadAndDelete(p.SSH); ok {
 			c.(*http.Client).CloseIdleConnections()
@@ -97,7 +97,7 @@ func TestSSHListsReuseOneConnection(t *testing.T) {
 	}
 
 	c := p.httpClient()
-	if other := (&Provider{SSH: p.SSH}).httpClient(); other != c {
+	if other := (&voiceProvider{SSH: p.SSH}).httpClient(); other != c {
 		t.Fatal("two providers on the same SSH machine got different clients")
 	}
 	if tr, ok := c.Transport.(*http.Transport); !ok || tr.IdleConnTimeout != 90*time.Second {

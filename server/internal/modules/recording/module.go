@@ -6,6 +6,8 @@
 // The core reaches it through internal/recordinghost, filled by internal/modules/all; it reaches the core through its
 // Host (host.go) and the knowledge base (internal/kb, which keeps the recordings' storage: a declared core-service
 // dependency, archguard's testdata/module_services.txt).
+//
+//persona:layer application
 package recording
 
 import (

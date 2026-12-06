@@ -18,7 +18,7 @@ import (
 // MCP does not route here — and nothing is logged: no number, no message. The node reaches ServeLocal through its port
 // (internal/node/imessageport), which the node's composition root fills.
 
-var messagesReader = sync.OnceValue(func() *Reader {
+var messagesReader = sync.OnceValue(func() *imReader {
 	home, _ := os.UserHomeDir()
 	exe, _ := os.Executable()
 	// A resident node is started by launchd and has no ssh in its environment: Full Disk Access is then its own.
@@ -26,13 +26,13 @@ var messagesReader = sync.OnceValue(func() *Reader {
 	if os.Getenv("SSH_CONNECTION") != "" || os.Getenv("SSH_CLIENT") != "" {
 		via = "ssh"
 	}
-	return &Reader{Home: home, Via: via, Executable: exe}
+	return &imReader{Home: home, Via: via, Executable: exe}
 })
 
 // localConnectorStatus is one entry of connector.list.
 type localConnectorStatus struct {
 	ID string `json:"id"`
-	Status
+	imStatus
 }
 
 // ServeLocal answers the hub's connector.* RPCs on this computer (imessagewire.LocalConnector).
@@ -41,7 +41,7 @@ func ServeLocal(ctx context.Context, method string, params json.RawMessage) (any
 }
 
 // serveLocalConnector answers connector.list, .chats, .older, .changes and .search with r (mac: this is a Mac).
-func serveLocalConnector(ctx context.Context, r *Reader, mac bool, method string, params json.RawMessage) (any, error) {
+func serveLocalConnector(ctx context.Context, r *imReader, mac bool, method string, params json.RawMessage) (any, error) {
 	var p struct {
 		ID     string `json:"id"`
 		Chat   string `json:"chat"`
@@ -56,7 +56,7 @@ func serveLocalConnector(ctx context.Context, r *Reader, mac bool, method string
 	if method == "connector.list" {
 		list := []localConnectorStatus{}
 		if mac {
-			list = append(list, localConnectorStatus{ID: ID, Status: r.Status(ctx)})
+			list = append(list, localConnectorStatus{ID: ID, imStatus: r.Status(ctx)})
 		}
 		return map[string]any{"connectors": list}, nil
 	}
@@ -80,7 +80,7 @@ func serveLocalConnector(ctx context.Context, r *Reader, mac bool, method string
 	case "connector.changes":
 		res, err = r.Changes(ctx, p.Cursor, p.Limit, since, p.Keep)
 	case "connector.search":
-		var hits []Hit
+		var hits []imHit
 		hits, err = r.Search(ctx, p.Query, p.Limit, since, p.Keep)
 		res = map[string]any{"hits": hits}
 	}

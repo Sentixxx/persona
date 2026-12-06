@@ -261,8 +261,19 @@ func evaluateWorkspaceWrite(ctx context.Context, r Reader, src, dst nodegraphwir
 	if err != nil {
 		return unverifiedDecision(srcNode.ID), nil
 	}
+	targetSpecified := !dst.IsZero() && dst.Entity != ""
+	if targetSpecified && dst.Kind != nodegraphwire.KindWorktree {
+		cp := srcNode.ID
+		return nodegraphwire.Decision{
+			Allowed: false,
+			Reason:  sessiontree.ErrWorkspaceViolation.Error(),
+			Blocker: &cp,
+			Code:    "workspace_violation",
+		}, nil
+	}
+	matchedWriteConn := false
 	for _, conn := range wsConns {
-		if !dst.IsZero() && dst.Entity != "" && conn.Dst != dst {
+		if targetSpecified && conn.Dst != dst {
 			continue
 		}
 		if ws, ok := UnmarshalWorkspaceMeta(conn.Meta); ok && ws.AutoCommit {
@@ -274,16 +285,16 @@ func evaluateWorkspaceWrite(ctx context.Context, r Reader, src, dst nodegraphwir
 				Code:    "auto_commit_forbidden",
 			}, nil
 		}
+		if len(conn.Perms) > 0 && !slices.Contains(conn.Perms, nodegraphwire.PermWrite) {
+			cp := srcNode.ID
+			return nodegraphwire.Decision{
+				Allowed: false,
+				Reason:  sessiontree.ErrWorkspaceViolation.Error(),
+				Blocker: &cp,
+				Code:    "workspace_violation",
+			}, nil
+		}
 		if isChild {
-			if len(conn.Perms) > 0 && !slices.Contains(conn.Perms, nodegraphwire.PermWrite) {
-				cp := srcNode.ID
-				return nodegraphwire.Decision{
-					Allowed: false,
-					Reason:  sessiontree.ErrWorkspaceViolation.Error(),
-					Blocker: &cp,
-					Code:    "workspace_violation",
-				}, nil
-			}
 			if ws, ok := UnmarshalWorkspaceMeta(conn.Meta); ok && ws.Mode != "" && ws.Mode != proto.WorkspaceModeIsolatedWorktree {
 				cp := srcNode.ID
 				return nodegraphwire.Decision{
@@ -294,6 +305,18 @@ func evaluateWorkspaceWrite(ctx context.Context, r Reader, src, dst nodegraphwir
 				}, nil
 			}
 		}
+		if targetSpecified && conn.Dst == dst && slices.Contains(conn.Perms, nodegraphwire.PermWrite) {
+			matchedWriteConn = true
+		}
+	}
+	if targetSpecified && !matchedWriteConn {
+		cp := srcNode.ID
+		return nodegraphwire.Decision{
+			Allowed: false,
+			Reason:  sessiontree.ErrWorkspaceViolation.Error(),
+			Blocker: &cp,
+			Code:    "workspace_violation",
+		}, nil
 	}
 
 	if !dst.IsZero() && dst.Kind == nodegraphwire.KindWorktree && dst.Entity != "" {

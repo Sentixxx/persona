@@ -59,10 +59,10 @@ func (e TTSEndpoint) SampleRate() int { return e.sampleRate }
 func (e TTSEndpoint) Key() string { return e.key }
 
 // HasTTS reports whether a valid streaming TTS endpoint is configured.
-func (c *Config) HasTTS() bool { return c != nil && c.TTS().Configured() }
+func (c *voiceConfig) HasTTS() bool { return c != nil && c.TTS().Configured() }
 
 // TTS returns the resolved streaming TTS endpoint, or the zero TTSEndpoint when TTS is not configured.
-func (c *Config) TTS() TTSEndpoint {
+func (c *voiceConfig) TTS() TTSEndpoint {
 	if c == nil {
 		return TTSEndpoint{}
 	}
@@ -166,7 +166,7 @@ func resolveTTS(rawURL, rawModel, rawDefaultVoice string, sampleRate int, key st
 
 // validateTTS normalizes and validates the TTS fields on c. Bad values record warnings and are cleared; a bad tts_url
 // disables TTS with WarnTTSURL and never stops the extension.
-func (c *Config) validateTTS() {
+func (c *voiceConfig) validateTTS() {
 	c.TTSURL = strings.TrimSpace(c.TTSURL)
 	c.TTSModel = strings.TrimSpace(c.TTSModel)
 	c.TTSDefaultVoice = strings.TrimSpace(c.TTSDefaultVoice)

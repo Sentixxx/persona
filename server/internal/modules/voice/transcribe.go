@@ -97,13 +97,13 @@ func newTrJob(pl *Plugin, c *websocket.Conn, ctx context.Context, cancel context
 }
 
 // usableForTranscription: a provider meeting transcription can use, GPT-Live-compatible (or the fake dialect).
-func usableForTranscription(p *Provider) bool {
+func usableForTranscription(p *voiceProvider) bool {
 	return p.Dialect == DialectLive || p.Dialect == DialectFake
 }
 
 // transcribeProvider is the upstream meeting transcription uses, without asking any service: the default model's
 // when it is GPT-Live-compatible (def), else the first that is; nil when none is.
-func (pl *Plugin) transcribeProvider() (p *Provider, def bool) {
+func (pl *Plugin) transcribeProvider() (p *voiceProvider, def bool) {
 	if len(pl.cfg.Providers) == 0 {
 		return nil, false
 	}
@@ -126,7 +126,7 @@ func (pl *Plugin) transcribeProvider() (p *Provider, def bool) {
 
 // transcriber is the upstream and model a job transcribes with: the voice extension's default model when its upstream
 // is GPT-Live-compatible, else the first such upstream's default model.
-func (pl *Plugin) transcriber(ctx context.Context) (*Provider, string, error) {
+func (pl *Plugin) transcriber(ctx context.Context) (*voiceProvider, string, error) {
 	p, def := pl.transcribeProvider()
 	switch {
 	case p == nil && len(pl.cfg.Providers) == 0:
@@ -167,7 +167,7 @@ type trMemo struct {
 
 var trMemos sync.Map // provider id and address → *trMemo
 
-func trMemoOf(p *Provider) *trMemo {
+func trMemoOf(p *voiceProvider) *trMemo {
 	m, _ := trMemos.LoadOrStore(p.ID+"\x00"+p.URL, &trMemo{})
 	return m.(*trMemo)
 }

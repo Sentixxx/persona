@@ -119,7 +119,7 @@ func (s *Recordings) minutesRoutes(engine func(http.ResponseWriter, *http.Reques
 				apierr.WriteCode(w, http.StatusConflict, codeMinutesStale, i18n.Err("assistant-day-recap.stale"))
 				return
 			case errors.As(err, &unknown):
-				apierr.Write(w, http.StatusNotFound, i18n.Err("assistant-day-recap.unknown_action", i18n.Args{"id": string(unknown)}))
+				apierr.Write(w, http.StatusNotFound, i18n.Err("assistant-day-recap.unknown_action", i18n.Args{"id": unknown.id}))
 				return
 			case errors.Is(err, kbwire.ErrNotFound):
 				apierr.Write(w, http.StatusNotFound, i18n.Err("assistant-day-recap.no_recap"))
@@ -138,7 +138,7 @@ func (s *Recordings) minutesRoutes(engine func(http.ResponseWriter, *http.Reques
 			apierr.WriteCode(w, http.StatusConflict, codeMinutesStale, i18n.Err("assistant-minutes.stale"))
 			return
 		case errors.As(err, &unknown):
-			apierr.Write(w, http.StatusNotFound, i18n.Err("assistant-minutes.unknown_action", i18n.Args{"id": string(unknown)}))
+			apierr.Write(w, http.StatusNotFound, i18n.Err("assistant-minutes.unknown_action", i18n.Args{"id": unknown.id}))
 			return
 		case errors.Is(err, kbwire.ErrNotFound):
 			apierr.Write(w, http.StatusNotFound, i18n.Err("assistant-minutes.no_minutes"))
@@ -152,9 +152,9 @@ func (s *Recordings) minutesRoutes(engine func(http.ResponseWriter, *http.Reques
 }
 
 // unknownActionError names an action id the minutes don't have.
-type unknownActionError string
+type unknownActionError struct{ id string }
 
-func (u unknownActionError) Error() string { return "no action item " + string(u) }
+func (u unknownActionError) Error() string { return "no action item " + u.id }
 
 // minutesTodos makes a to-do of each action of version of recording id's minutes (one that has one already keeps it)
 // and records them in the minutes. A to-do's id comes from the recording, the version and the action, so a request

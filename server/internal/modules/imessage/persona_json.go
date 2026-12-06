@@ -10,15 +10,15 @@ import "time"
 type chatJSON struct {
 	// ID is the chat's and its latest message's time: each new latest message is a new item, one row a chat
 	// (thread) in the Inbox.
-	ID      string   `json:"id"`
-	Thread  string   `json:"thread"` // the chat's id, for imessage_read
-	Title   string   `json:"title"`  // the chat's name
-	Group   bool     `json:"group,omitempty"`
-	Members []Person `json:"members"` // the others
-	Time    string   `json:"time"`    // of its latest message
-	FromMe  bool     `json:"from_me,omitempty"`
-	Unread  int      `json:"unread,omitempty"`
-	Body    string   `json:"body,omitempty"` // its latest message's start
+	ID      string     `json:"id"`
+	Thread  string     `json:"thread"` // the chat's id, for imessage_read
+	Title   string     `json:"title"`  // the chat's name
+	Group   bool       `json:"group,omitempty"`
+	Members []imPerson `json:"members"` // the others
+	Time    string     `json:"time"`    // of its latest message
+	FromMe  bool       `json:"from_me,omitempty"`
+	Unread  int        `json:"unread,omitempty"`
+	Body    string     `json:"body,omitempty"` // its latest message's start
 }
 
 type chatsJSON struct {
@@ -27,7 +27,7 @@ type chatsJSON struct {
 	Chats  []chatJSON `json:"chats"`
 }
 
-func chatsData(page ChatsPage) chatsJSON {
+func chatsData(page imChatsPage) chatsJSON {
 	out := chatsJSON{More: page.More, Before: page.Before, Chats: make([]chatJSON, 0, len(page.Chats))}
 	for _, ch := range page.Chats {
 		id := ch.ID
@@ -40,31 +40,31 @@ func chatsData(page ChatsPage) chatsJSON {
 	return out
 }
 
-func members(ch Chat) []Person {
+func members(ch imChat) []imPerson {
 	if ch.Members == nil {
-		return []Person{}
+		return []imPerson{}
 	}
 	return ch.Members
 }
 
 type messageJSON struct {
-	ID          string       `json:"id"`
-	Thread      string       `json:"thread"` // the chat's id
-	Title       string       `json:"title"`  // the chat's name
-	Kind        string       `json:"kind"`   // message | event (a line about the group)
-	Sender      string       `json:"sender,omitempty"`
-	Handle      string       `json:"handle,omitempty"`
-	FromMe      bool         `json:"from_me,omitempty"`
-	Time        string       `json:"time"`
-	Body        string       `json:"body,omitempty"`
-	Attachments []Attachment `json:"attachments,omitempty"`
-	ReplyTo     string       `json:"reply_to,omitempty"`
-	Edited      bool         `json:"edited,omitempty"`
-	Unsent      bool         `json:"unsent,omitempty"`
-	Undecoded   bool         `json:"undecoded,omitempty"`
+	ID          string         `json:"id"`
+	Thread      string         `json:"thread"` // the chat's id
+	Title       string         `json:"title"`  // the chat's name
+	Kind        string         `json:"kind"`   // message | event (a line about the group)
+	Sender      string         `json:"sender,omitempty"`
+	Handle      string         `json:"handle,omitempty"`
+	FromMe      bool           `json:"from_me,omitempty"`
+	Time        string         `json:"time"`
+	Body        string         `json:"body,omitempty"`
+	Attachments []imAttachment `json:"attachments,omitempty"`
+	ReplyTo     string         `json:"reply_to,omitempty"`
+	Edited      bool           `json:"edited,omitempty"`
+	Unsent      bool           `json:"unsent,omitempty"`
+	Undecoded   bool           `json:"undecoded,omitempty"`
 }
 
-func messageData(m Message, ch Chat) messageJSON {
+func messageData(m imMessage, ch imChat) messageJSON {
 	out := messageJSON{ID: m.ID, Thread: ch.ID, Title: ch.Name, Kind: m.Kind, FromMe: m.FromMe, Time: rfc3339(m.At),
 		Body: MaskCodes(m.Text), Attachments: m.Attachments, ReplyTo: MaskCodes(m.ReplyTo), Edited: m.Edited, Unsent: m.Unsent,
 		Undecoded: m.Undecoded}
@@ -75,10 +75,10 @@ func messageData(m Message, ch Chat) messageJSON {
 }
 
 type chatInfoJSON struct {
-	ID      string   `json:"id"`
-	Name    string   `json:"name"`
-	Group   bool     `json:"group,omitempty"`
-	Members []Person `json:"members"`
+	ID      string     `json:"id"`
+	Name    string     `json:"name"`
+	Group   bool       `json:"group,omitempty"`
+	Members []imPerson `json:"members"`
 }
 
 type messagesJSON struct {
@@ -88,7 +88,7 @@ type messagesJSON struct {
 	Messages []messageJSON `json:"messages"`         // oldest first
 }
 
-func messagesData(page MessagesPage) messagesJSON {
+func messagesData(page imMessagesPage) messagesJSON {
 	ch := page.Chat
 	out := messagesJSON{Chat: chatInfoJSON{ID: ch.ID, Name: ch.Name, Group: ch.Group, Members: members(ch)}, More: page.More,
 		Before: page.Before, Messages: make([]messageJSON, 0, len(page.Messages))}
@@ -102,7 +102,7 @@ type hitsJSON struct {
 	Hits []messageJSON `json:"hits"` // newest first
 }
 
-func hitsData(list []Hit) hitsJSON {
+func hitsData(list []imHit) hitsJSON {
 	out := hitsJSON{Hits: make([]messageJSON, 0, len(list))}
 	for _, h := range list {
 		out.Hits = append(out.Hits, messageData(h.Message, h.Chat))

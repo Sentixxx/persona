@@ -157,6 +157,16 @@ ON CONFLICT (node_id) DO NOTHING;
 INSERT INTO nodes (node_id, kind, scope, entity_id, state, labels)
 SELECT 'channel::external', 'channel', '', 'external', 'active', '{}'::jsonb
 WHERE EXISTS (SELECT 1 FROM session_tree_nodes WHERE allow_outbound)
+   OR EXISTS (
+        SELECT 1
+        FROM session_tree_attachments a
+        LEFT JOIN session_tree_projects p ON p.id = a.project_id
+        WHERE a.subject_kind = 'session'
+          AND a.state IN ('assigned', 'held_out')
+          AND a.node_machine IS NOT NULL AND a.node_session IS NOT NULL
+          AND a.node_machine <> '' AND a.node_session <> ''
+          AND NOT (a.state = 'assigned' AND (p.node_machine IS NOT NULL OR a.project_id IS NOT NULL))
+   )
 ON CONFLICT (node_id) DO NOTHING;
 
 INSERT INTO nodes (node_id, kind, scope, entity_id, state, labels, created_at, updated_at)

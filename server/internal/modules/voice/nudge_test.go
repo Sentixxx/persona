@@ -249,7 +249,7 @@ func TestNudgeForAResult(t *testing.T) {
 				"type": "function_call", "call_id": "c1", "name": "search_knowledge", "arguments": `{"query":"咖啡"}`,
 			}})
 		})
-		pl := testPlugin(t, Config{Providers: []Provider{{ID: "rt", URL: up.url(), Models: []string{"m1"}, Tools: new(true)}}},
+		pl := testPlugin(t, voiceConfig{Providers: []voiceProvider{{ID: "rt", URL: up.url(), Models: []string{"m1"}, Tools: new(true)}}},
 			newFakeHub(t).server(t))
 		logs := captureLog(t, pl)
 		a := dialApp(t, pl, map[string]any{"type": "start"})

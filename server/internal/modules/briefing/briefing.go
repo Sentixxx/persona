@@ -1,5 +1,7 @@
 // Package briefing gathers scheduled routine facts, writes the conversation feed, renders the
 // delivery cards and handles the feed's deferred questions. It reaches the core through modapi.
+//
+//persona:layer application
 package briefing
 
 import (

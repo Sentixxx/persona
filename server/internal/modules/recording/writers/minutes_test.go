@@ -541,10 +541,10 @@ func TestRecordingUploadKindAndCalendar(t *testing.T) {
 		}
 	}
 	var l modelLine
-	for in, want := range map[string]modelLine{`12`: 12, `"12"`: 12, `"[12]"`: 12, `"L7"`: 7, `"#3"`: 3, `0`: 0, `-2`: 0, `1.5`: 0, `"x"`: 0, `null`: 0, `{}`: 0} {
-		l = 0
+	for in, want := range map[string]modelLine{`12`: {12}, `"12"`: {12}, `"[12]"`: {12}, `"L7"`: {7}, `"#3"`: {3}, `0`: {0}, `-2`: {0}, `1.5`: {0}, `"x"`: {0}, `null`: {0}, `{}`: {0}} {
+		l = modelLine{}
 		if err := json.Unmarshal([]byte(in), &l); err != nil || l != want {
-			t.Errorf("%s: %d %v", in, l, err)
+			t.Errorf("%s: %d %v", in, l.v, err)
 		}
 	}
 }

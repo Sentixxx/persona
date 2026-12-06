@@ -24,7 +24,7 @@ import (
 
 // Plugin serves the voice plugin's HTTP API on the hub's socket.
 type Plugin struct {
-	cfg    Config
+	cfg    voiceConfig
 	cat    *catalog
 	hub    *hubClient
 	link   *hubLink // the conversations' one WebSocket to the hub (hublink.go)
@@ -45,13 +45,22 @@ type Plugin struct {
 	open   sync.Map // *conversation
 }
 
-func New(cfg Config, hubURL, hubToken string, logger *log.Logger) *Plugin {
+func New(cfg voiceConfig, hubURL, hubToken string, logger *log.Logger) *Plugin {
 	c := cfg
 	pl := &Plugin{cfg: c, cat: &catalog{cfg: &c, now: time.Now}, hub: newHubClient(hubURL, hubToken), logger: logger,
 		stop: context.Background(), nonce: randomNonce()}
 	pl.link = newHubLink(pl.hub, pl.logf)
 	pl.cat.logf = pl.logf
 	return pl
+}
+
+// NewHandler merges hub.json voice config and returns the plugin's HTTP handler.
+func NewHandler(config json.RawMessage, hubURL, hubToken string, logger *log.Logger) (http.Handler, error) {
+	cfg, err := Merge(voiceSources{HubJSON: config})
+	if err != nil {
+		return nil, err
+	}
+	return New(cfg, hubURL, hubToken, logger).Handler(), nil
 }
 
 func (pl *Plugin) logf(format string, args ...any) { pl.logger.Printf(format, args...) }

@@ -7,6 +7,8 @@
 //
 // The audio carries the script: each 20 ms block of a sentence holds the sentence's number in its level, so a session
 // knows which sentence it hears wherever its audio starts (a reconnect, a rollover, a window of the final pass).
+//
+//persona:layer testkit
 package voicetest
 
 import (

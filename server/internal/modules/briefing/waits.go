@@ -14,12 +14,12 @@ import (
 // SettingKey is the persona_settings key of Waits (kept in the assistant's settings, field briefing_waits).
 const SettingKey = "assistant.briefing_waits"
 
-// Waits tunes the deterministic wait lists, not the supervisor's own signals. The defaults deliberately reuse the
+// waits tunes the deterministic wait lists, not the supervisor's own signals. The defaults deliberately reuse the
 // existing supervision floors: a working agent is stalled after 20 minutes, any other silent session after two hours,
 // an offline agent is orphaned after ten minutes, and an unanswered card waits three minutes (the core's test pins
 // them to superviseStallMin, superviseSilentMin, orphanOfflineAfter and superviseNeedsAfter). MaxRows is a display
 // bound per direction; owner-wait rows are always kept in full.
-type Waits struct {
+type waits struct {
 	StalledMinutes int `json:"stalled_minutes"`
 	SilentMinutes  int `json:"silent_minutes"`
 	OrphanMinutes  int `json:"orphan_minutes"`
@@ -27,18 +27,18 @@ type Waits struct {
 	MaxRows        int `json:"max_rows"`
 }
 
-// Defaults are the waits when none are set.
-func Defaults() Waits {
-	return Waits{StalledMinutes: 20, SilentMinutes: 120, OrphanMinutes: 10, CardMinutes: 3, MaxRows: 15}
+// defaultWaits are the waits when none are set.
+func defaultWaits() waits {
+	return waits{StalledMinutes: 20, SilentMinutes: 120, OrphanMinutes: 10, CardMinutes: 3, MaxRows: 15}
 }
 
 // waitsOf is the waits in force for what is stored: the defaults when nothing (or nothing readable) is.
-func waitsOf(stored json.RawMessage) Waits {
-	out := Defaults()
+func waitsOf(stored json.RawMessage) waits {
+	out := defaultWaits()
 	if len(stored) == 0 || string(stored) == "null" {
 		return out
 	}
-	var w Waits
+	var w waits
 	if json.Unmarshal(stored, &w) != nil {
 		return out
 	}
@@ -46,7 +46,7 @@ func waitsOf(stored json.RawMessage) Waits {
 }
 
 // Validate says whether w may be stored.
-func (w Waits) Validate() error {
+func (w waits) Validate() error {
 	for _, n := range []int{w.StalledMinutes, w.SilentMinutes, w.OrphanMinutes, w.CardMinutes} {
 		if n < 1 || n > 7*24*60 {
 			return errors.New("minute thresholds must be whole numbers, 1–10080")
@@ -64,7 +64,7 @@ func value(stored json.RawMessage) json.RawMessage {
 }
 
 func check(proposed json.RawMessage) (json.RawMessage, error) {
-	var next *Waits
+	var next *waits
 	if err := json.Unmarshal(proposed, &next); err != nil {
 		return nil, errors.New("value must be the whole BriefingWaits object, or null for the defaults")
 	}
@@ -82,14 +82,14 @@ func describe(v json.RawMessage) string {
 	return fmt.Sprintf("stalled=%dm, silent=%dm, orphan=%dm, cards=%dm, max_rows=%d", w.StalledMinutes, w.SilentMinutes, w.OrphanMinutes, w.CardMinutes, w.MaxRows)
 }
 
-func (w Waits) CardAfter() time.Duration   { return time.Duration(w.CardMinutes) * time.Minute }
-func (w Waits) OrphanAfter() time.Duration { return time.Duration(w.OrphanMinutes) * time.Minute }
+func (w waits) CardAfter() time.Duration   { return time.Duration(w.CardMinutes) * time.Minute }
+func (w waits) OrphanAfter() time.Duration { return time.Duration(w.OrphanMinutes) * time.Minute }
 
-func (w Waits) StalledAfter(expect int) time.Duration {
+func (w waits) StalledAfter(expect int) time.Duration {
 	return max(time.Duration(w.StalledMinutes)*time.Minute, time.Duration(expect)*time.Minute*3/2)
 }
 
-func (w Waits) SilentAfter(expect int) time.Duration {
+func (w waits) SilentAfter(expect int) time.Duration {
 	return max(time.Duration(w.SilentMinutes)*time.Minute, time.Duration(expect)*time.Minute*3/2)
 }
 
@@ -99,7 +99,7 @@ func OwnerWait(kind string) bool {
 }
 
 // FoldDirection keeps every owner wait, then up to MaxRows other waits. Each group is oldest first.
-func (w Waits) FoldDirection(d *modapi.BriefDirection) {
+func (w waits) FoldDirection(d *modapi.BriefDirection) {
 	rows := append([]modapi.BriefWait{}, d.Waits...)
 	slices.SortStableFunc(rows, func(a, b modapi.BriefWait) int {
 		if ao, bo := OwnerWait(a.Kind), OwnerWait(b.Kind); ao != bo {

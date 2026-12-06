@@ -99,11 +99,11 @@ var ttsTestProviderSeq atomic.Uint64
 // ttsPlugin builds a voice Plugin configured with a live upstream and a streaming TTS endpoint.
 // Uses a distinct provider ID and clears its trMemos entry on cleanup so ephemeral loopback port
 // reuse across subtests never inherits another test's cached text-only refusal.
-func ttsPlugin(t *testing.T, up *fakeUpstream, ttsSrv *mockTTSServer, hub *httptest.Server, edit func(*Config)) *Plugin {
+func ttsPlugin(t *testing.T, up *fakeUpstream, ttsSrv *mockTTSServer, hub *httptest.Server, edit func(*voiceConfig)) *Plugin {
 	t.Helper()
 	id := fmt.Sprintf("rt-tts-%d", ttsTestProviderSeq.Add(1))
-	cfg := Config{
-		Providers:       []Provider{{ID: id, URL: up.url(), Dialect: DialectLive, Key: "k", Models: []string{"m1"}, Tools: new(false)}},
+	cfg := voiceConfig{
+		Providers:       []voiceProvider{{ID: id, URL: up.url(), Dialect: DialectLive, Key: "k", Models: []string{"m1"}, Tools: new(false)}},
 		TTSURL:          ttsSrv.srv.URL,
 		TTSModel:        "kokoro-test",
 		TTSDefaultVoice: "af_heart",
@@ -295,7 +295,7 @@ func TestTTSCallOutputRatePolicy(t *testing.T) {
 					u.send(c, replyLifecycleEvent("r1", "response.completed"))
 				}
 			})
-			pl := ttsPlugin(t, up, ttsSrv, hub.server(t), func(c *Config) { c.TTSSampleRate = tc.cfgRate })
+			pl := ttsPlugin(t, up, ttsSrv, hub.server(t), func(c *voiceConfig) { c.TTSSampleRate = tc.cfgRate })
 			a := dialApp(t, pl, boundStart("a1", nil))
 			ready := a.until(ofType("ready"))
 			if ready["output_rate"] != float64(tc.wantOutRate) {
@@ -351,7 +351,7 @@ func TestTTSCallVoiceResolution(t *testing.T) {
 					u.send(c, replyLifecycleEvent("r1", "response.completed"))
 				}
 			})
-			pl := ttsPlugin(t, up, ttsSrv, hub.server(t), func(c *Config) { c.TTSDefaultVoice = tc.defaultVoice })
+			pl := ttsPlugin(t, up, ttsSrv, hub.server(t), func(c *voiceConfig) { c.TTSDefaultVoice = tc.defaultVoice })
 			logs := captureLog(t, pl)
 			start := boundStart("a1", nil)
 			if tc.appVoice != "" {
@@ -1001,7 +1001,7 @@ func TestTTSCallSilentReplyLogic(t *testing.T) {
 			u.send(c, map[string]any{"type": "session.started", "session": map[string]any{"output_modalities": []string{"text"}}})
 		}
 	})
-	pl := ttsPlugin(t, up, ttsSrv, hub.server(t), func(c *Config) {
+	pl := ttsPlugin(t, up, ttsSrv, hub.server(t), func(c *voiceConfig) {
 		c.Providers[0].Tools = new(true)
 	})
 	a, conv := openCallForTest(t, pl, boundStart("a1", nil), false)
@@ -1098,7 +1098,7 @@ func TestTTSCallPieceFailures(t *testing.T) {
 			u.send(c, map[string]any{"type": "session.started", "session": map[string]any{"output_modalities": []string{"text"}}})
 		}
 	})
-	pl := ttsPlugin(t, up, ttsSrv, hub.server(t), func(c *Config) { c.TTSKey = secretKey })
+	pl := ttsPlugin(t, up, ttsSrv, hub.server(t), func(c *voiceConfig) { c.TTSKey = secretKey })
 	logs := captureLog(t, pl)
 	a := dialApp(t, pl, boundStart("a1", nil))
 	a.until(ofType("ready"))

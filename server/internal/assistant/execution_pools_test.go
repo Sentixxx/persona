@@ -919,7 +919,7 @@ func TestCountPoolActiveTasksRespectsLauncherScope(t *testing.T) {
 	}
 }
 
-// Execution pools are default-on when compiled in; switching the module off removes every pool surface while
+// Execution pools opt in with "default": "off"; switching the module off removes every pool surface while
 // leaving core entity links and saved pool records intact.
 func TestExecutionPoolsOffWithoutTheModule(t *testing.T) {
 	ctx := context.Background()

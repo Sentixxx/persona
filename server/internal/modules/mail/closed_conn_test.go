@@ -296,9 +296,9 @@ func TestConnectionThatKeepsEndingIsReportedInWords(t *testing.T) {
 	srv.appendMessage(t, "INBOX", rawMessage("Invoice", "a@example.com", "x"))
 
 	_, err := s.ListMessages(context.Background(), ListOptions{AccountID: "acc_test", Query: "invoice"})
-	var unreachable *UnreachableError
+	var unreachable *mailUnreachableError
 	if !errors.As(err, &unreachable) || unreachable.Account != "acc_test" {
-		t.Fatalf("err = %v, want UnreachableError", err)
+		t.Fatalf("err = %v, want mailUnreachableError", err)
 	}
 	var searchFailure *stepError
 	if !errors.As(unreachable, &searchFailure) || !isHangupCause(searchFailure.err) {

@@ -712,7 +712,7 @@ func TestCardAfterANewSession(t *testing.T) {
 // The tracker can see an empty queue while the speaker holds a question that missed the previous session.
 func TestReaskWhenSpeakerAlreadyHasTheQuestion(t *testing.T) {
 	up := &recLink{left: -1}
-	c := &conversation{ctx: t.Context(), p: &Provider{}, w: liveWire{}, up: up, ready: true, lang: "zh-Hans",
+	c := &conversation{ctx: t.Context(), p: &voiceProvider{}, w: liveWire{}, up: up, ready: true, lang: "zh-Hans",
 		wake: make(chan struct{}, 1), unacked: make(map[string]*sentWords)}
 	k := newAsker(&tracker{c: c}, true)
 	k.queue = []proto.Interaction{{ID: "q", Kind: proto.IxQuestion, Questions: []proto.Question{{Question: "选哪天？"}}}}

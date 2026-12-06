@@ -42,7 +42,7 @@ func (s *scripted) sent(method string) []string {
 	return out
 }
 
-func personaRemote(t *testing.T, answers map[string]string) (*Remote, *scripted) {
+func personaRemote(t *testing.T, answers map[string]string) (*imRemote, *scripted) {
 	t.Helper()
 	n := &scripted{answers: answers}
 	c := NewRemote(Config{Machine: "m1"}, "示例 Mac", n.call)

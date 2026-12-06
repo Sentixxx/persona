@@ -39,7 +39,7 @@ func convID(key string) string {
 }
 
 // conversations groups every chat with a message into conversations, newest first.
-func (r *Reader) conversations(ctx context.Context) ([]*conversation, error) {
+func (r *imReader) conversations(ctx context.Context) ([]*conversation, error) {
 	var rows []chatRow
 	err := r.query(ctx, r.chatDB(), `SELECT c.ROWID AS rowid, c.guid AS guid, c.style AS style, c.chat_identifier AS ident,
   c.service_name AS service, c.display_name AS name, j.last AS last
@@ -86,26 +86,26 @@ FROM chat c JOIN (SELECT chat_id, max(message_date) AS last FROM chat_message_jo
 
 // Chats is a page of conversations, newest first, before the cursor a previous page returned. keep KeepContacts
 // leaves out what does not go to Persona (Changes); anything else lists them all (the app's own view).
-func (r *Reader) Chats(ctx context.Context, limit int, before, keep string) (ChatsPage, error) {
+func (r *imReader) Chats(ctx context.Context, limit int, before, keep string) (imChatsPage, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
 	convs, err := r.conversations(ctx)
 	if err != nil {
-		return ChatsPage{}, err
+		return imChatsPage{}, err
 	}
 	start := 0
 	if before != "" {
 		at, id, ok := parseChatCursor(before)
 		if !ok {
-			return ChatsPage{}, fmt.Errorf("bad cursor")
+			return imChatsPage{}, fmt.Errorf("bad cursor")
 		}
 		start = sort.Search(len(convs), func(i int) bool {
 			return convs[i].last < at || convs[i].last == at && convs[i].id > id
 		})
 	}
 	page := convs[start:min(len(convs), start+limit)]
-	out := ChatsPage{Chats: []Chat{}, More: start+limit < len(convs)}
+	out := imChatsPage{Chats: []imChat{}, More: start+limit < len(convs)}
 	if len(page) == 0 {
 		return out, nil
 	}
@@ -115,20 +115,20 @@ func (r *Reader) Chats(ctx context.Context, limit int, before, keep string) (Cha
 	}
 	people, err := r.members(ctx, page)
 	if err != nil {
-		return ChatsPage{}, err
+		return imChatsPage{}, err
 	}
 	previews, err := r.previews(ctx, page)
 	if err != nil {
-		return ChatsPage{}, err
+		return imChatsPage{}, err
 	}
 	unread, err := r.unread(ctx, page)
 	if err != nil {
-		return ChatsPage{}, err
+		return imChatsPage{}, err
 	}
 	names := r.names(ctx)
 	handles, err := r.handles(ctx, previewHandles(previews))
 	if err != nil {
-		return ChatsPage{}, err
+		return imChatsPage{}, err
 	}
 	var withFiles []int64
 	for _, p := range previews {
@@ -138,12 +138,12 @@ func (r *Reader) Chats(ctx context.Context, limit int, before, keep string) (Cha
 	}
 	files, err := r.attachments(ctx, withFiles)
 	if err != nil {
-		return ChatsPage{}, err
+		return imChatsPage{}, err
 	}
 	wrote := map[string]bool{}
 	if keep == KeepContacts {
 		if wrote, err = r.wrote(ctx, page); err != nil {
-			return ChatsPage{}, err
+			return imChatsPage{}, err
 		}
 	}
 	for i, cv := range page {
@@ -168,10 +168,10 @@ func parseChatCursor(s string) (int64, string, bool) {
 }
 
 // chat is a conversation as the app shows it: a group's name, or else its people's names.
-func (r *Reader) chat(cv *conversation, members []Person, names *contacts) Chat {
-	c := Chat{ID: cv.id, Group: cv.group, Members: members, Services: cv.service, Last: appleTime(cv.last), Name: cv.name}
+func (r *imReader) chat(cv *conversation, members []imPerson, names *contacts) imChat {
+	c := imChat{ID: cv.id, Group: cv.group, Members: members, Services: cv.service, Last: appleTime(cv.last), Name: cv.name}
 	if c.Members == nil {
-		c.Members = []Person{}
+		c.Members = []imPerson{}
 	}
 	if c.Services == nil {
 		c.Services = []string{}
@@ -198,7 +198,7 @@ func (r *Reader) chat(cv *conversation, members []Person, names *contacts) Chat 
 	return c
 }
 
-func (p Person) shown() string {
+func (p imPerson) shown() string {
 	if p.Name != "" {
 		return p.Name
 	}
@@ -206,7 +206,7 @@ func (p Person) shown() string {
 }
 
 // members are each conversation's people (the user is never one of them), by conversation id.
-func (r *Reader) members(ctx context.Context, convs []*conversation) (map[string][]Person, error) {
+func (r *imReader) members(ctx context.Context, convs []*conversation) (map[string][]imPerson, error) {
 	var chats []int64
 	owner := map[int64]string{}
 	for _, cv := range convs {
@@ -232,7 +232,7 @@ func (r *Reader) members(ctx context.Context, convs []*conversation) (map[string
 		return nil, err
 	}
 	names := r.names(ctx)
-	out := map[string][]Person{}
+	out := map[string][]imPerson{}
 	seen := map[string]bool{}
 	for _, row := range rows {
 		h, ok := handles[row.Handle]
@@ -243,14 +243,14 @@ func (r *Reader) members(ctx context.Context, convs []*conversation) (map[string
 		// The same person over iMessage and SMS is two handles with one address.
 		if key := conv + "\x00" + strings.ToLower(h); !seen[key] {
 			seen[key] = true
-			out[conv] = append(out[conv], Person{Handle: h, Name: names.name(h)})
+			out[conv] = append(out[conv], imPerson{Handle: h, Name: names.name(h)})
 		}
 	}
 	return out, nil
 }
 
 // handles are the numbers and addresses of handle rows.
-func (r *Reader) handles(ctx context.Context, ids []int64) (map[int64]string, error) {
+func (r *imReader) handles(ctx context.Context, ids []int64) (map[int64]string, error) {
 	out := map[int64]string{}
 	var want []int64
 	for _, id := range ids {
@@ -275,7 +275,7 @@ func (r *Reader) handles(ctx context.Context, ids []int64) (map[int64]string, er
 }
 
 // previews are each conversation's newest message that is not a tapback, by index in convs.
-func (r *Reader) previews(ctx context.Context, convs []*conversation) (map[int]msgRow, error) {
+func (r *imReader) previews(ctx context.Context, convs []*conversation) (map[int]msgRow, error) {
 	parts := make([]string, len(convs))
 	for i, cv := range convs {
 		parts[i] = fmt.Sprintf(`SELECT * FROM (SELECT %d AS conv, %s FROM chat_message_join j JOIN message m ON m.ROWID = j.message_id
@@ -301,7 +301,7 @@ func previewHandles(rows map[int]msgRow) []int64 {
 }
 
 // preview is one line for the list: the text, or what the message is.
-func preview(m msgRow, names *contacts, handles map[int64]string, files []Attachment, group bool) string {
+func preview(m msgRow, names *contacts, handles map[int64]string, files []imAttachment, group bool) string {
 	msg := message(m, names, handles, files)
 	text := msg.Text
 	switch {
@@ -321,7 +321,7 @@ func preview(m msgRow, names *contacts, handles map[int64]string, files []Attach
 	return text
 }
 
-func (a Attachment) placeholder() string {
+func (a imAttachment) placeholder() string {
 	switch a.Kind {
 	case "image":
 		return "[图片]"
@@ -334,7 +334,7 @@ func (a Attachment) placeholder() string {
 }
 
 // unread counts each conversation's messages from others not read yet, by index in convs.
-func (r *Reader) unread(ctx context.Context, convs []*conversation) (map[int]int, error) {
+func (r *imReader) unread(ctx context.Context, convs []*conversation) (map[int]int, error) {
 	var owners []string
 	for i, cv := range convs {
 		for _, id := range cv.chats {

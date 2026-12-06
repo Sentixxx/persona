@@ -184,7 +184,7 @@ func (s *Service) withConn(ctx context.Context, a *MailAccount, op string, fn fu
 // same deadline. A read can request one additional reconnect when it changes its request after a decoder failure.
 // fn starts over on a retry or carries on from what it kept of the first try. Every failed try is logged
 // with the account, op, the step and the raw error. When the last try could not reach the server either, the caller
-// gets an UnreachableError, which says so in words; the raw error stays in the log and in its chain.
+// gets an mailUnreachableError, which says so in words; the raw error stays in the log and in its chain.
 func (s *Service) withConnAt(ctx context.Context, a *MailAccount, op string, fn func(c *imapclient.Client, deadline time.Time) error) error {
 	return s.withConnAtRetry(ctx, a, op, fn, nil)
 }
@@ -270,7 +270,7 @@ func (s *Service) withConnTimeoutRetry(ctx context.Context, a *MailAccount, op s
 		case retry:
 			continue
 		case lost:
-			return &UnreachableError{Account: a.ID.String(), err: err}
+			return &mailUnreachableError{Account: a.ID.String(), err: err}
 		}
 		return err
 	}

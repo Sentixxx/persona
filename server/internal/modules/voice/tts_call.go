@@ -50,7 +50,7 @@ func (c *conversation) resolveTTSVoice(ctx context.Context, requested string, tt
 		return defVoice
 	}
 	list := c.pl.cat.ttsVoices(ctx, tts)
-	if requested != "" && slices.ContainsFunc(list.Voices, func(v VoiceChoice) bool { return v.ID == requested }) {
+	if requested != "" && slices.ContainsFunc(list.Voices, func(v voiceChoice) bool { return v.ID == requested }) {
 		return requested
 	}
 	if defVoice != "" {

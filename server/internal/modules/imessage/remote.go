@@ -30,7 +30,7 @@ var (
 )
 
 // Remote is the connector on the hub.
-type Remote struct {
+type imRemote struct {
 	cfg     Config
 	machine string // the Mac's name, for messages
 	call    Caller
@@ -52,8 +52,8 @@ type Remote struct {
 }
 
 // NewRemote is the connector reading the Messages of cfg.Machine (named machine) through call.
-func NewRemote(cfg Config, machine string, call Caller) *Remote {
-	c := &Remote{cfg: cfg, machine: machine, call: call, poke: make(chan struct{}, 1), contexts: map[string]string{},
+func NewRemote(cfg Config, machine string, call Caller) *imRemote {
+	c := &imRemote{cfg: cfg, machine: machine, call: call, poke: make(chan struct{}, 1), contexts: map[string]string{},
 		status: connectorwire.Status{State: connectorwire.StateError, Error: "正在问 " + machine + "…"}}
 	c.ai.Store(true)
 	return c
@@ -64,29 +64,29 @@ func Provider(cfg Config, machine string, call Caller) imessagewire.Remote {
 	return NewRemote(cfg, machine, call)
 }
 
-var _ imessagewire.Remote = (*Remote)(nil)
+var _ imessagewire.Remote = (*imRemote)(nil)
 
 // BuiltinIMessage marks the module's connector (imessagewire.Remote).
-func (c *Remote) BuiltinIMessage() {}
+func (c *imRemote) BuiltinIMessage() {}
 
 // SetZone sets Zone, the user's time zone.
-func (c *Remote) SetZone(z func() *time.Location) { c.Zone = z }
+func (c *imRemote) SetZone(z func() *time.Location) { c.Zone = z }
 
 // ChatsPage is Chats for the manager's route (imessagewire.Remote).
-func (c *Remote) ChatsPage(ctx context.Context, limit int, before string) (any, error) {
+func (c *imRemote) ChatsPage(ctx context.Context, limit int, before string) (any, error) {
 	return c.Chats(ctx, limit, before)
 }
 
 // MessagesPage is Messages for the manager's route (imessagewire.Remote).
-func (c *Remote) MessagesPage(ctx context.Context, chat string, limit int, before string) (any, error) {
+func (c *imRemote) MessagesPage(ctx context.Context, chat string, limit int, before string) (any, error) {
 	return c.Messages(ctx, chat, limit, before)
 }
 
-func (c *Remote) ID() string   { return ID }
-func (c *Remote) Name() string { return "信息" }
+func (c *imRemote) ID() string   { return ID }
+func (c *imRemote) Name() string { return "信息" }
 
 // Manifest: it reads one Mac's Messages through the node; nothing is sent and nothing signed in to from the app.
-func (c *Remote) Manifest() connectorwire.Manifest {
+func (c *imRemote) Manifest() connectorwire.Manifest {
 	return connectorwire.Manifest{
 		Capabilities: []connectorwire.Capability{connectorwire.CapStatus, connectorwire.CapTools, connectorwire.CapEvents, connectorwire.CapInbox,
 			connectorwire.CapArchive, connectorwire.CapMachines, connectorwire.CapCatalog},
@@ -94,7 +94,7 @@ func (c *Remote) Manifest() connectorwire.Manifest {
 	}
 }
 
-func (c *Remote) Status(context.Context) connectorwire.Status {
+func (c *imRemote) Status(context.Context) connectorwire.Status {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	st := c.status
@@ -104,7 +104,7 @@ func (c *Remote) Status(context.Context) connectorwire.Status {
 	return st
 }
 
-func (c *Remote) Detail(ctx context.Context) Detail {
+func (c *imRemote) Detail(ctx context.Context) Detail {
 	st := c.Status(ctx)
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -112,17 +112,17 @@ func (c *Remote) Detail(ctx context.Context) Detail {
 }
 
 // Machine is the Mac it reads, as it was configured (an id, or hub.json's name).
-func (c *Remote) Machine() string { return c.cfg.Machine }
+func (c *imRemote) Machine() string { return c.cfg.Machine }
 
 // MachineOnline: the Mac just connected, so look again.
-func (c *Remote) MachineOnline(id string) {
+func (c *imRemote) MachineOnline(id string) {
 	if id == c.cfg.Machine {
 		c.Refresh()
 	}
 }
 
 // Refresh checks again soon (a read just failed for want of permission, or it may have been granted).
-func (c *Remote) Refresh() {
+func (c *imRemote) Refresh() {
 	select {
 	case c.poke <- struct{}{}:
 	default:
@@ -136,7 +136,7 @@ var (
 )
 
 // Run checks the Mac now and then until ctx ends.
-func (c *Remote) Run(ctx context.Context) {
+func (c *imRemote) Run(ctx context.Context) {
 	for {
 		c.Check(ctx)
 		wait := checkOK
@@ -153,11 +153,11 @@ func (c *Remote) Run(ctx context.Context) {
 }
 
 // Check asks the Mac whether its Messages can be read, and keeps the answer for Status and Detail.
-func (c *Remote) Check(ctx context.Context) {
+func (c *imRemote) Check(ctx context.Context) {
 	var list struct {
 		Connectors []struct {
 			ID string `json:"id"`
-			Status
+			imStatus
 		} `json:"connectors"`
 	}
 	err := c.call(ctx, "connector.list", map[string]any{}, &list)
@@ -182,7 +182,7 @@ func (c *Remote) Check(ctx context.Context) {
 }
 
 // explain is a failed call in words for the app.
-func (c *Remote) explain(err error) string {
+func (c *imRemote) explain(err error) string {
 	switch {
 	case errors.Is(err, ErrOffline):
 		return c.machine + " 不在线"
@@ -197,7 +197,7 @@ func (c *Remote) explain(err error) string {
 }
 
 // Explain is err in words for the app (the same as Status uses).
-func (c *Remote) Explain(err error) string { return c.explain(err) }
+func (c *imRemote) Explain(err error) string { return c.explain(err) }
 
 var chatID = lazyre.New(`^` + ID + `-[0-9a-f]{12}$`)
 
@@ -205,23 +205,23 @@ var chatID = lazyre.New(`^` + ID + `-[0-9a-f]{12}$`)
 func ValidChat(id string) bool { return chatID.MatchString(id) }
 
 // Chats is a page of the Mac's conversations (Reader.Chats there).
-func (c *Remote) Chats(ctx context.Context, limit int, before string) (ChatsPage, error) {
-	var page ChatsPage
+func (c *imRemote) Chats(ctx context.Context, limit int, before string) (imChatsPage, error) {
+	var page imChatsPage
 	err := c.read(ctx, "connector.chats", map[string]any{"id": ID, "limit": limit, "before": before}, &page)
 	return page, err
 }
 
 // Messages is a page of one conversation (Reader.Messages there).
-func (c *Remote) Messages(ctx context.Context, chat string, limit int, before string) (MessagesPage, error) {
+func (c *imRemote) Messages(ctx context.Context, chat string, limit int, before string) (imMessagesPage, error) {
 	if !ValidChat(chat) {
-		return MessagesPage{}, ErrNoChat
+		return imMessagesPage{}, ErrNoChat
 	}
-	var page MessagesPage
+	var page imMessagesPage
 	err := c.read(ctx, "connector.older", map[string]any{"id": ID, "chat": chat, "limit": limit, "before": before}, &page)
 	return page, err
 }
 
-func (c *Remote) read(ctx context.Context, method string, params map[string]any, out any) error {
+func (c *imRemote) read(ctx context.Context, method string, params map[string]any, out any) error {
 	err := c.call(ctx, method, params, out)
 	if errors.Is(err, ErrNoPermission) || errors.Is(err, ErrNodeTooOld) || errors.Is(err, ErrOffline) {
 		c.Refresh() // the status says it too, and the settings page shows the steps

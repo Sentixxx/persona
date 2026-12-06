@@ -391,7 +391,7 @@ func TestHoldEndsTheReplyUnderWay(t *testing.T) {
 			setVar(t, &pauseAfter, time.Hour)
 			hub := workingAgent(t)
 			up := newSessionsUp(t, false, nil)
-			pl := testPlugin(t, Config{Providers: []Provider{{ID: "rt", URL: up.url(), Dialect: DialectRealtime, Models: []string{"m1"},
+			pl := testPlugin(t, voiceConfig{Providers: []voiceProvider{{ID: "rt", URL: up.url(), Dialect: DialectRealtime, Models: []string{"m1"},
 				Tools: new(false)}}}, hub.server(t))
 			logs := captureLog(t, pl)
 			a := dialApp(t, pl, boundStart("a1", nil))

@@ -4,6 +4,8 @@
 //
 // The core reaches it through internal/healthhost, filled by internal/modules/all; it reaches the core through its
 // Host (host.go). The Health space (its conversations' directory and policies) stays in the core.
+//
+//persona:layer application
 package health
 
 import (

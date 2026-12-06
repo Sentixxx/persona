@@ -216,7 +216,7 @@ func (b *boundTarget) logName() string {
 }
 
 // logStart is the call's line once its start is read: what it asked for and what it got (before its upstream connects).
-func (c *conversation) logStart(s *startFrame, p *Provider) {
+func (c *conversation) logStart(s *startFrame, p *voiceProvider) {
 	c.mu.Lock()
 	lines, runs := len(c.history), len(c.resume)
 	resumed, echoes, gateOff, modelID, voice, ttsRate := c.resumed, c.gate.echoes, c.gate.off, c.modelID, c.voice, c.ttsOutRate
@@ -272,7 +272,7 @@ func (c *conversation) logStart(s *startFrame, p *Provider) {
 }
 
 // toolsLog is the function tools a session declares, for the log: their names and the instructions' mode, or why none.
-func (c *conversation) toolsLog(p *Provider, tools []string) string {
+func (c *conversation) toolsLog(p *voiceProvider, tools []string) string {
 	if len(tools) > 0 {
 		return strings.Join(tools, ",") + " (" + c.toolMode(tools) + ")"
 	}

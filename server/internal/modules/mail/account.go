@@ -34,7 +34,7 @@ func (s *Service) account(id string) (*MailAccount, error) {
 	defer s.mu.Unlock()
 	a, ok := s.accts[id]
 	if !ok {
-		return nil, &UnknownAccountError{Account: id}
+		return nil, &mailUnknownAccountError{Account: id}
 	}
 	return cloneAccount(a), nil
 }
@@ -143,7 +143,7 @@ func (s *Service) DeleteAccount(id string) error {
 	s.mu.Lock()
 	if _, ok := s.accts[id]; !ok {
 		s.mu.Unlock()
-		return &UnknownAccountError{Account: id}
+		return &mailUnknownAccountError{Account: id}
 	}
 	s.mu.Unlock()
 	return s.commitAccount(id, nil, true, nil)

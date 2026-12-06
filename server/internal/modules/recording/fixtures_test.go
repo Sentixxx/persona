@@ -388,9 +388,16 @@ func (m *meetingFixture) photosOf(id string) []map[string]any {
 // minutesFor writes minutes for recording id from reply, as the minutes round would.
 func (m *meetingFixture) minutesFor(id, reply string) {
 	m.t.Helper()
+	m.s.mu.Lock()
+	prev := m.s.meetingModel
+	m.s.meetingModel = minutesModel{reply: reply}
+	m.s.mu.Unlock()
+	defer func() {
+		m.s.mu.Lock()
+		m.s.meetingModel = prev
+		m.s.mu.Unlock()
+	}()
 	e := m.engine()
-	model := minutesModel{reply: reply}
-	e.Model, e.ModelFor = model, func(string) kb.Model { return model }
 	if n := e.RecordingProvider().WriteMinutes(context.Background(), 5); n < 1 {
 		m.t.Fatalf("no minutes written for %s", id)
 	}

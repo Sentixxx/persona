@@ -133,7 +133,7 @@ func buildDebates(raw []answerDebate, lineByN map[int]minutesLine, decisions []p
 	seenQ := map[string]bool{}
 	var out []MinutesDebate
 	for _, d := range raw {
-		q := cardLine(string(d.Question), minutesDebateQRunes)
+		q := cardLine(d.Question.v, minutesDebateQRunes)
 		if q == "" {
 			continue
 		}
@@ -147,11 +147,11 @@ func buildDebates(raw []answerDebate, lineByN map[int]minutesLine, decisions []p
 			if len(positions) == minutesDebatePosMax {
 				break
 			}
-			stance := cardLine(string(pos.Stance), minutesTextRunes)
+			stance := cardLine(pos.Stance.v, minutesTextRunes)
 			if stance == "" || seenStance[stance] {
 				continue
 			}
-			ml, ok := lineByN[int(pos.Line)]
+			ml, ok := lineByN[pos.Line.v]
 			if !ok {
 				continue
 			}
@@ -159,7 +159,7 @@ func buildDebates(raw []answerDebate, lineByN map[int]minutesLine, decisions []p
 			mp := MinutesDebatePosition{
 				Stance: stance,
 				At:     ml.At,
-				Who:    named(string(pos.Who)),
+				Who:    named(pos.Who.v),
 			}
 			if storeSpan {
 				end := ml.End
@@ -170,13 +170,13 @@ func buildDebates(raw []answerDebate, lineByN map[int]minutesLine, decisions []p
 				mp.Est = ml.UnreliableTiming
 			}
 			if numbered {
-				mp.SaidBy = parseModelHolder(string(pos.Holder))
-				seenLines := map[int]bool{int(pos.Line): true}
+				mp.SaidBy = parseModelHolder(pos.Holder.v)
+				seenLines := map[int]bool{pos.Line.v: true}
 				for _, al := range pos.Also {
 					if len(mp.Also) == minutesDebateAlsoMax {
 						break
 					}
-					aln := int(al.Line)
+					aln := al.Line.v
 					if seenLines[aln] {
 						continue
 					}
@@ -187,7 +187,7 @@ func buildDebates(raw []answerDebate, lineByN map[int]minutesLine, decisions []p
 					seenLines[aln] = true
 					entry := MinutesDebateAlso{
 						At:     aml.At,
-						SaidBy: parseModelHolder(string(al.Holder)),
+						SaidBy: parseModelHolder(al.Holder.v),
 					}
 					if storeSpan {
 						aEnd := aml.End
@@ -207,14 +207,14 @@ func buildDebates(raw []answerDebate, lineByN map[int]minutesLine, decisions []p
 		}
 		slices.SortStableFunc(positions, func(x, y MinutesDebatePosition) int { return cmp.Compare(x.At, y.At) })
 		status := DebateOpen
-		if strings.EqualFold(strings.TrimSpace(stripMarks(string(d.Status))), string(DebateSettled)) {
+		if strings.EqualFold(strings.TrimSpace(stripMarks(d.Status.v)), string(DebateSettled)) {
 			status = DebateSettled
 		}
 		var outcome *MinutesDebateOutcome
 		if status == DebateSettled {
 			if o := d.Outcome.val; o != nil {
-				text := cardLine(string(o.Text), minutesTextRunes)
-				outLine := int(o.Line)
+				text := cardLine(o.Text.v, minutesTextRunes)
+				outLine := o.Line.v
 				if oml, ok := lineByN[outLine]; ok && text != "" {
 					outcome = &MinutesDebateOutcome{Text: text, At: oml.At}
 					if idx, ok := decisionByLine[outLine]; ok {
@@ -230,7 +230,7 @@ func buildDebates(raw []answerDebate, lineByN map[int]minutesLine, decisions []p
 		seenQ[qKey] = true
 		out = append(out, MinutesDebate{
 			Question:  q,
-			Topic:     cardLine(string(d.Topic), minutesTopicRunes),
+			Topic:     cardLine(d.Topic.v, minutesTopicRunes),
 			Status:    status,
 			At:        positions[0].At,
 			Positions: positions,
@@ -258,7 +258,7 @@ func debateNotesForMerge(a minutesAnswer, lines map[int]int, lineByN map[int]min
 	}
 	var list []placedDebate
 	for _, d := range a.Debates {
-		q := clipRunes(stripMarks(string(d.Question)), minutesNoteRunes)
+		q := clipRunes(stripMarks(d.Question.v), minutesNoteRunes)
 		if q == "" {
 			continue
 		}
@@ -268,26 +268,26 @@ func debateNotesForMerge(a minutesAnswer, lines map[int]int, lineByN map[int]min
 			if len(positions) == minutesDebatePosMax {
 				break
 			}
-			stance := clipRunes(stripMarks(string(pos.Stance)), minutesNoteRunes)
+			stance := clipRunes(stripMarks(pos.Stance.v), minutesNoteRunes)
 			if stance == "" {
 				continue
 			}
-			at, ok := lines[int(pos.Line)]
+			at, ok := lines[pos.Line.v]
 			if !ok {
 				continue
 			}
 			if earliest < 0 || at < earliest {
 				earliest = at
 			}
-			ml := lineByN[int(pos.Line)]
+			ml := lineByN[pos.Line.v]
 			var also []prompts.KBMinutesDebateAlso
 			if len(pos.Also) > 0 {
-				seenLines := map[int]bool{int(pos.Line): true}
+				seenLines := map[int]bool{pos.Line.v: true}
 				for _, al := range pos.Also {
 					if len(also) == minutesDebateAlsoMax {
 						break
 					}
-					aln := int(al.Line)
+					aln := al.Line.v
 					if seenLines[aln] {
 						continue
 					}
@@ -299,16 +299,16 @@ func debateNotesForMerge(a minutesAnswer, lines map[int]int, lineByN map[int]min
 					also = append(also, prompts.KBMinutesDebateAlso{
 						Line:    aln,
 						Speaker: formatPromptSpeaker(aml.Speaker, aml.Unsure),
-						Holder:  strings.ToUpper(string(parseModelHolder(string(al.Holder)))),
+						Holder:  strings.ToUpper(string(parseModelHolder(al.Holder.v))),
 					})
 				}
 			}
 			positions = append(positions, prompts.KBMinutesDebatePosition{
-				Line:    int(pos.Line),
+				Line:    pos.Line.v,
 				Stance:  stance,
-				Who:     plainLine(string(pos.Who)),
+				Who:     plainLine(pos.Who.v),
 				Speaker: formatPromptSpeaker(ml.Speaker, ml.Unsure),
-				Holder:  strings.ToUpper(string(parseModelHolder(string(pos.Holder)))),
+				Holder:  strings.ToUpper(string(parseModelHolder(pos.Holder.v))),
 				Also:    also,
 			})
 		}
@@ -317,15 +317,15 @@ func debateNotesForMerge(a minutesAnswer, lines map[int]int, lineByN map[int]min
 		}
 		note := prompts.KBMinutesDebate{
 			Question:  q,
-			Topic:     cardLine(string(d.Topic), minutesTopicRunes),
+			Topic:     cardLine(d.Topic.v, minutesTopicRunes),
 			Positions: positions,
 		}
-		if strings.EqualFold(strings.TrimSpace(stripMarks(string(d.Status))), string(DebateSettled)) && d.Outcome.val != nil {
-			outText := clipRunes(stripMarks(string(d.Outcome.val.Text)), minutesNoteRunes)
-			if _, ok := lines[int(d.Outcome.val.Line)]; ok && outText != "" {
+		if strings.EqualFold(strings.TrimSpace(stripMarks(d.Status.v)), string(DebateSettled)) && d.Outcome.val != nil {
+			outText := clipRunes(stripMarks(d.Outcome.val.Text.v), minutesNoteRunes)
+			if _, ok := lines[d.Outcome.val.Line.v]; ok && outText != "" {
 				note.Settled = true
 				note.OutcomeText = outText
-				note.OutcomeLine = int(d.Outcome.val.Line)
+				note.OutcomeLine = d.Outcome.val.Line.v
 			}
 		}
 		list = append(list, placedDebate{debate: note, at: earliest})

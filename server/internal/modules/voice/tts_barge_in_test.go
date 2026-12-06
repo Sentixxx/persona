@@ -361,7 +361,7 @@ func TestTTSBargeInDuringStreamingAndNoDoubleClear(t *testing.T) {
 			}
 		})
 
-		pl := ttsPlugin(t, up, ttsSrv, hub.server(t), func(c *Config) {
+		pl := ttsPlugin(t, up, ttsSrv, hub.server(t), func(c *voiceConfig) {
 			c.Providers[0].Dialect = "realtime"
 			c.Providers[0].InputRate = 16000 // matches a.speak's 16 kHz frames
 		})

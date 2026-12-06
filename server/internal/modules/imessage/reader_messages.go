@@ -63,13 +63,13 @@ func (m msgRow) text() (string, bool) {
 
 // Messages is a page of a conversation's messages, the newest ones or those before the cursor a previous page
 // returned, oldest first. Tapbacks are left out. keep KeepContacts refuses a conversation that does not go to Persona.
-func (r *Reader) Messages(ctx context.Context, id string, limit int, before, keep string) (MessagesPage, error) {
+func (r *imReader) Messages(ctx context.Context, id string, limit int, before, keep string) (imMessagesPage, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
 	convs, err := r.conversations(ctx)
 	if err != nil {
-		return MessagesPage{}, err
+		return imMessagesPage{}, err
 	}
 	var cv *conversation
 	for _, c := range convs {
@@ -79,22 +79,22 @@ func (r *Reader) Messages(ctx context.Context, id string, limit int, before, kee
 		}
 	}
 	if cv == nil {
-		return MessagesPage{}, ErrNoChat
+		return imMessagesPage{}, ErrNoChat
 	}
 	if len(cv.chats) > maxHistoryChats {
-		return MessagesPage{}, ErrTooManyAssociations
+		return imMessagesPage{}, ErrTooManyAssociations
 	}
 	if keep == KeepContacts {
 		people, err := r.members(ctx, []*conversation{cv})
 		if err != nil {
-			return MessagesPage{}, err
+			return imMessagesPage{}, err
 		}
 		wrote, err := r.wrote(ctx, []*conversation{cv})
 		if err != nil {
-			return MessagesPage{}, err
+			return imMessagesPage{}, err
 		}
 		if !wrote[cv.id] && !anyNamed(people[cv.id]) {
-			return MessagesPage{}, ErrNoChat
+			return imMessagesPage{}, ErrNoChat
 		}
 	}
 	where := ""
@@ -103,7 +103,7 @@ func (r *Reader) Messages(ctx context.Context, id string, limit int, before, kee
 		d, err1 := strconv.ParseInt(at, 10, 64)
 		n, err2 := strconv.ParseInt(row, 10, 64)
 		if !ok || err1 != nil || err2 != nil {
-			return MessagesPage{}, fmt.Errorf("bad cursor")
+			return imMessagesPage{}, fmt.Errorf("bad cursor")
 		}
 		where = fmt.Sprintf(" AND (j.message_date < %d OR j.message_date = %d AND j.message_id < %d)", d, d, n)
 	}
@@ -134,9 +134,9 @@ WHERE j.chat_id = %d AND m.associated_message_type = 0%s ORDER BY j.message_date
 	}
 	var rows []msgRow
 	if err := r.query(ctx, r.chatDB(), sql, &rows); err != nil {
-		return MessagesPage{}, err
+		return imMessagesPage{}, err
 	}
-	page := MessagesPage{Messages: []Message{}}
+	page := imMessagesPage{Messages: []imMessage{}}
 	if len(rows) > limit {
 		rows, page.More = rows[:limit], true
 	}
@@ -158,20 +158,20 @@ WHERE j.chat_id = %d AND m.associated_message_type = 0%s ORDER BY j.message_date
 	}
 	handles, err := r.handles(ctx, ids)
 	if err != nil {
-		return MessagesPage{}, err
+		return imMessagesPage{}, err
 	}
 	files, err := r.attachments(ctx, withFiles)
 	if err != nil {
-		return MessagesPage{}, err
+		return imMessagesPage{}, err
 	}
 	replied, err := r.replied(ctx, threads)
 	if err != nil {
-		return MessagesPage{}, err
+		return imMessagesPage{}, err
 	}
 	names := r.names(ctx)
 	people, err := r.members(ctx, []*conversation{cv})
 	if err != nil {
-		return MessagesPage{}, err
+		return imMessagesPage{}, err
 	}
 	page.Chat = r.chat(cv, people[cv.id], names)
 	for i := len(rows) - 1; i >= 0; i-- {
@@ -185,13 +185,13 @@ WHERE j.chat_id = %d AND m.associated_message_type = 0%s ORDER BY j.message_date
 }
 
 // message turns a row into what the app shows.
-func message(m msgRow, names *contacts, handles map[int64]string, files []Attachment) Message {
-	out := Message{ID: strconv.FormatInt(m.RowID, 10), At: appleTime(m.Date), Kind: "message", FromMe: m.FromMe == 1,
+func message(m msgRow, names *contacts, handles map[int64]string, files []imAttachment) imMessage {
+	out := imMessage{ID: strconv.FormatInt(m.RowID, 10), At: appleTime(m.Date), Kind: "message", FromMe: m.FromMe == 1,
 		Service: str(m.Service), Edited: m.Edited != 0, Unsent: m.Retracted != 0, Unread: m.FromMe == 0 && m.Read == 0,
 		Attachments: files}
 	if !out.FromMe {
 		if h, ok := handles[m.Handle]; ok {
-			out.Sender = &Person{Handle: h, Name: names.name(h)}
+			out.Sender = &imPerson{Handle: h, Name: names.name(h)}
 		}
 	}
 	who := "你"
@@ -206,7 +206,7 @@ func message(m msgRow, names *contacts, handles map[int64]string, files []Attach
 		out.Kind = "event"
 		other := "有人"
 		if h, ok := handles[m.Other]; ok {
-			other = Person{Handle: h, Name: names.name(h)}.shown()
+			other = imPerson{Handle: h, Name: names.name(h)}.shown()
 		}
 		if m.Action == 1 {
 			out.Text = who + "把" + other + "移出了群聊"
@@ -258,8 +258,8 @@ func message(m msgRow, names *contacts, handles map[int64]string, files []Attach
 }
 
 // attachments describe the files of messages, by message ROWID.
-func (r *Reader) attachments(ctx context.Context, messages []int64) (map[int64][]Attachment, error) {
-	out := map[int64][]Attachment{}
+func (r *imReader) attachments(ctx context.Context, messages []int64) (map[int64][]imAttachment, error) {
+	out := map[int64][]imAttachment{}
 	if len(messages) == 0 {
 		return out, nil
 	}
@@ -285,7 +285,7 @@ WHERE j.message_id IN (`+ints(messages)+`) AND a.hide_attachment = 0 ORDER BY j.
 		case strings.HasPrefix(mime, "audio/"):
 			kind = "audio"
 		}
-		out[row.Message] = append(out[row.Message], Attachment{Kind: kind, Name: str(row.Name), Mime: mime, Size: row.Size})
+		out[row.Message] = append(out[row.Message], imAttachment{Kind: kind, Name: str(row.Name), Mime: mime, Size: row.Size})
 	}
 	return out, nil
 }
@@ -304,7 +304,7 @@ func guidLike(s string) bool {
 }
 
 // replied are the starts of the messages that others answer in a thread, by guid.
-func (r *Reader) replied(ctx context.Context, guids []string) (map[string]string, error) {
+func (r *imReader) replied(ctx context.Context, guids []string) (map[string]string, error) {
 	out := map[string]string{}
 	var quoted []string
 	for _, g := range guids {

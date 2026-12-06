@@ -1,3 +1,6 @@
+// Package mail is the mail connector module.
+//
+//persona:layer application
 package mail
 
 import (

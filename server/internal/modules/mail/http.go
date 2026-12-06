@@ -111,9 +111,9 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 }
 
 func writeError(w http.ResponseWriter, status int, err error) {
-	var unknown *UnknownAccountError
+	var unknown *mailUnknownAccountError
 	var incomplete *IncompleteSearchError
-	var unreachable *UnreachableError
+	var unreachable *mailUnreachableError
 	switch {
 	case errors.As(err, &unknown):
 		apierr.WriteCode(w, status, unknown.Code(), unknown)
@@ -132,9 +132,9 @@ func writeError(w http.ResponseWriter, status int, err error) {
 func statusFor(err error) int {
 	msg := err.Error()
 	var ue userError
-	var unknown *UnknownAccountError
+	var unknown *mailUnknownAccountError
 	var incomplete *IncompleteSearchError
-	var unreachable *UnreachableError
+	var unreachable *mailUnreachableError
 	switch {
 	case errors.As(err, &unknown):
 		return unknown.HTTPStatus()
@@ -220,7 +220,7 @@ func (s *Service) handleGoogleStart(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) handleGoogleFinish(w http.ResponseWriter, r *http.Request) {
-	var req OAuthFinishRequest
+	var req mailOAuthFinishRequest
 	if !decodeBody(w, r, &req) {
 		return
 	}
@@ -271,7 +271,7 @@ func (s *Service) handleMicrosoftStart(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) handleMicrosoftFinish(w http.ResponseWriter, r *http.Request) {
-	var req OAuthFinishRequest
+	var req mailOAuthFinishRequest
 	if !decodeBody(w, r, &req) {
 		return
 	}

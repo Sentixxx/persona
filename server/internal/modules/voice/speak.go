@@ -284,7 +284,7 @@ func (sp *speech) serve(w http.ResponseWriter, r *http.Request, modelID, text, i
 
 // open dials the upstream and starts the session; a service that refuses the voice (not one that is down) gets the
 // same session once more with its default voice.
-func (sp *speech) open(ctx context.Context, p *Provider, w wire, model, instructions string) (upLink, int, error) {
+func (sp *speech) open(ctx context.Context, p *voiceProvider, w wire, model, instructions string) (upLink, int, error) {
 	sctx, cancel := context.WithTimeout(ctx, startTimeout)
 	defer cancel()
 	start := func(voice string) (upLink, int, error) {

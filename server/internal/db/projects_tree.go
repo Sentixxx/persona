@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/nodegraphwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessiontree"
 	"github.com/nwverse/persona/server/internal/wireids"
@@ -174,9 +175,28 @@ func moveProjectTreeRoot(ctx context.Context, tx pgx.Tx, old, next sessiontree.N
 			}
 		}
 	}
-	if _, err := tx.Exec(ctx, `UPDATE session_tree_attachments SET node_machine=$3, node_session=$4
-		WHERE node_machine=$1 AND node_session=$2`, old.MachineID, old.SessionID, next.MachineID, next.SessionID); err != nil {
+	rows, err := tx.Query(ctx, `UPDATE session_tree_attachments SET node_machine=$3, node_session=$4
+		WHERE node_machine=$1 AND node_session=$2
+		RETURNING `+projectAssignmentColumns, old.MachineID, old.SessionID, next.MachineID, next.SessionID)
+	if err != nil {
 		return err
+	}
+	movedAttachments, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (assistantwire.ProjectAssignment, error) {
+		return scanProjectAssignment(row)
+	})
+	if err != nil {
+		return err
+	}
+	if len(movedAttachments) > 0 {
+		oldSrc := nodegraphwire.SessionNodeID(old.MachineID, old.SessionID)
+		if err := deleteGraphConnectionsTx(ctx, tx, nodegraphwire.ConnFilter{Src: &oldSrc, Kind: nodegraphwire.ConnBelongsTo}); err != nil {
+			return err
+		}
+		for _, a := range movedAttachments {
+			if err := syncProjectAttachmentGraphTx(ctx, tx, a, next); err != nil {
+				return err
+			}
+		}
 	}
 	if _, err := tx.Exec(ctx, `UPDATE session_tree_project_root SET node_machine=$1, node_session=$2 WHERE singleton`, next.MachineID, next.SessionID); err != nil {
 		return err
@@ -693,7 +713,7 @@ func reconcileLegacyProjectManagers(ctx context.Context, tx pgx.Tx) error {
 	// Preserve the old conversation address in the tree's history before
 	// changing the live destination. The old conversation and its history
 	// stay at their original address.
-	_, err := tx.Exec(ctx, `WITH replacements AS (
+	rows, err := tx.Query(ctx, `WITH replacements AS (
    SELECT n.machine_id, n.session_id, n.parent_machine, n.parent_session, n.root_machine, n.root_session,
     n.resume_handle AS previous_handle,
     COALESCE(NULLIF(n.runtime_machine,''), CASE WHEN n.machine_id='assistant' THEN n.root_machine ELSE n.machine_id END) AS previous_machine,
@@ -722,9 +742,27 @@ func reconcileLegacyProjectManagers(ctx context.Context, tx pgx.Tx) error {
    state='active', hibernated=true, hibernating=false, hibernated_at=NULL, handover_pending=false,
    retry_count=0, retry_after=NULL, retry_anchor='', last_error='', last_error_kind='',
    final_failure_notified=false, updated_at=clock_timestamp()
- FROM replacements r WHERE (n.machine_id,n.session_id)=(r.machine_id,r.session_id)`)
+ FROM replacements r WHERE (n.machine_id,n.session_id)=(r.machine_id,r.session_id)
+ RETURNING n.machine_id, n.session_id`)
 	if err != nil {
 		return err
+	}
+	reboundKeys, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (sessiontree.NodeKey, error) {
+		var key sessiontree.NodeKey
+		err := row.Scan(&key.MachineID, &key.SessionID)
+		return key, err
+	})
+	if err != nil {
+		return err
+	}
+	for _, key := range reboundKeys {
+		n, err := sessionTreeNodeTx(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		if err := syncSessionTreeGraphNodeTx(ctx, tx, n); err != nil {
+			return err
+		}
 	}
 	projs, err := listProjects(ctx, tx)
 	if err != nil {

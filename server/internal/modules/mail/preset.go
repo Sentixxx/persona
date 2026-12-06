@@ -25,14 +25,14 @@ type preset struct {
 
 // codeGuide is which provider's authorization code steps a preset has. The clients' add-mail forms show the same
 // steps for the same domains (MailAccountForm on iOS / Android, mailCodeGuide on the web): change them together.
-type codeGuide int
+type codeGuide struct{ v int }
 
-const (
-	guideNone codeGuide = iota
-	guideQQ
-	guideNetEase
-	guideGmail
-	guideICloud
+var (
+	guideNone    = codeGuide{0}
+	guideQQ      = codeGuide{1}
+	guideNetEase = codeGuide{2}
+	guideGmail   = codeGuide{3}
+	guideICloud  = codeGuide{4}
 )
 
 func qqPreset() *preset {

@@ -14,12 +14,12 @@ import (
 )
 
 // ModelChoice and VoiceChoice are what GET /models and GET /voices list (docs/extensions/extensions.md "Voice").
-type ModelChoice struct {
+type voiceModelChoice struct {
 	ID   string `json:"id"`
 	Name string `json:"name,omitempty"`
 }
 
-type VoiceChoice struct {
+type voiceChoice struct {
 	ID        string   `json:"id"`
 	Name      string   `json:"name,omitempty"`
 	Gender    string   `json:"gender,omitempty"`
@@ -27,7 +27,7 @@ type VoiceChoice struct {
 }
 
 type voiceList struct {
-	Voices  []VoiceChoice `json:"voices"`
+	Voices  []voiceChoice `json:"voices"`
 	Default string        `json:"default,omitempty"`
 	// Stale: the service's list could not be read just now; this is the last one it gave, or the dialect's built-in
 	// list when it never gave one (#2411). The app asks again later.
@@ -46,7 +46,7 @@ var liveVoices = []string{"alloy", "ash", "ballad", "beacon", "bossa", "brise", 
 // catalog lists models and voices across the providers; the services' own lists are kept 10 minutes, and the last
 // good one stays as the answer while a service's list cannot be read (#2411).
 type catalog struct {
-	cfg  *Config
+	cfg  *voiceConfig
 	now  func() time.Time
 	logf func(string, ...any) // nil: say nothing
 
@@ -119,7 +119,7 @@ func (c *catalog) last(key string) (any, bool) {
 	return hit.value, ok
 }
 
-func (c *catalog) provider(id string) *Provider {
+func (c *catalog) provider(id string) *voiceProvider {
 	for i := range c.cfg.Providers {
 		if c.cfg.Providers[i].ID == id {
 			return &c.cfg.Providers[i]
@@ -129,12 +129,12 @@ func (c *catalog) provider(id string) *Provider {
 }
 
 type providerModels struct {
-	models []ModelChoice // ids without the provider prefix
+	models []voiceModelChoice // ids without the provider prefix
 	def    string
 }
 
 // providerModels: the configured models, else the service's own list (live dialect), else the dialect's default.
-func (c *catalog) providerModels(ctx context.Context, p *Provider) (providerModels, error) {
+func (c *catalog) providerModels(ctx context.Context, p *voiceProvider) (providerModels, error) {
 	if len(p.Models) > 0 || p.Dialect == DialectCodex || p.Dialect == DialectRealtime || p.Dialect == DialectFake {
 		ids := p.Models
 		if len(ids) == 0 {
@@ -146,7 +146,7 @@ func (c *catalog) providerModels(ctx context.Context, p *Provider) (providerMode
 		}
 		out := providerModels{def: p.defaultModel()}
 		for _, id := range ids {
-			out.models = append(out.models, ModelChoice{ID: id})
+			out.models = append(out.models, voiceModelChoice{ID: id})
 		}
 		return out, nil
 	}
@@ -172,7 +172,7 @@ func (c *catalog) providerModels(ctx context.Context, p *Provider) (providerMode
 			if name == m.ID {
 				name = ""
 			}
-			out.models = append(out.models, ModelChoice{ID: m.ID, Name: name})
+			out.models = append(out.models, voiceModelChoice{ID: m.ID, Name: name})
 		}
 		if out.def == "" && len(out.models) > 0 {
 			out.def = out.models[0].ID
@@ -187,8 +187,8 @@ func (c *catalog) providerModels(ctx context.Context, p *Provider) (providerMode
 
 // models is GET /models: every provider's models as "<provider>/<model>". A provider whose list cannot be read is
 // left out (and logged) rather than failing the others.
-func (c *catalog) models(ctx context.Context, logf func(string, ...any)) ([]ModelChoice, string, error) {
-	out := []ModelChoice{} // none while no upstream is set up: an empty list, not null
+func (c *catalog) models(ctx context.Context, logf func(string, ...any)) ([]voiceModelChoice, string, error) {
+	out := []voiceModelChoice{} // none while no upstream is set up: an empty list, not null
 	var firstErr error
 	def := ""
 	several := len(c.cfg.Providers) > 1
@@ -207,7 +207,7 @@ func (c *catalog) models(ctx context.Context, logf func(string, ...any)) ([]Mode
 			if several {
 				name += " · " + p.name()
 			}
-			out = append(out, ModelChoice{ID: p.ID + "/" + m.ID, Name: name})
+			out = append(out, voiceModelChoice{ID: p.ID + "/" + m.ID, Name: name})
 		}
 		if def == "" && pm.def != "" {
 			def = p.ID + "/" + pm.def
@@ -223,7 +223,7 @@ func (c *catalog) models(ctx context.Context, logf func(string, ...any)) ([]Mode
 }
 
 // resolve turns the app's model ("<provider>/<model>", or empty for the default) into a provider and its model.
-func (c *catalog) resolve(ctx context.Context, id string) (*Provider, string, error) {
+func (c *catalog) resolve(ctx context.Context, id string) (*voiceProvider, string, error) {
 	if len(c.cfg.Providers) == 0 {
 		return nil, "", errNoUpstream
 	}
@@ -281,7 +281,7 @@ func (c *catalog) voices(ctx context.Context, id string) (voiceList, error) {
 	key := "voices:" + p.ID + "/" + model
 	v, wasStale, err := c.getOrLast(key, func() (any, error) {
 		var res struct {
-			Voices       []VoiceChoice `json:"voices"`
+			Voices       []voiceChoice `json:"voices"`
 			DefaultVoice string        `json:"defaultVoice"`
 			Default      string        `json:"default_voice"`
 		}
@@ -293,7 +293,7 @@ func (c *catalog) voices(ctx context.Context, id string) (voiceList, error) {
 			}
 			return nil, err
 		}
-		out := voiceList{Default: firstNonEmpty(res.DefaultVoice, res.Default), Voices: []VoiceChoice{}}
+		out := voiceList{Default: firstNonEmpty(res.DefaultVoice, res.Default), Voices: []voiceChoice{}}
 		for _, v := range res.Voices {
 			if voicePattern.MatchString(v.ID) {
 				out.Voices = append(out.Voices, v)
@@ -352,9 +352,9 @@ func (c *catalog) ttsVoices(ctx context.Context, tts TTSEndpoint) voiceList {
 
 func ttsDefaultOnly(defaultVoice string) voiceList {
 	if defaultVoice == "" {
-		return voiceList{Voices: []VoiceChoice{}}
+		return voiceList{Voices: []voiceChoice{}}
 	}
-	return voiceList{Voices: []VoiceChoice{{ID: defaultVoice}}, Default: defaultVoice}
+	return voiceList{Voices: []voiceChoice{{ID: defaultVoice}}, Default: defaultVoice}
 }
 
 func getTTSVoices(ctx context.Context, tts TTSEndpoint) ([]byte, error) {
@@ -399,10 +399,10 @@ func parseTTSVoices(raw []byte, defaultVoice string) (voiceList, error) {
 	if err := json.Unmarshal(raw, &res); err != nil {
 		return voiceList{}, err
 	}
-	out := voiceList{Voices: []VoiceChoice{}}
+	out := voiceList{Voices: []voiceChoice{}}
 	seen := map[string]bool{}
 	for _, item := range res.Voices {
-		var v VoiceChoice
+		var v voiceChoice
 		var s string
 		if err := json.Unmarshal(item, &s); err == nil {
 			v.ID = strings.TrimSpace(s)
@@ -424,12 +424,12 @@ func parseTTSVoices(raw []byte, defaultVoice string) (voiceList, error) {
 	switch {
 	case defaultVoice != "":
 		if !seen[defaultVoice] {
-			out.Voices = append([]VoiceChoice{{ID: defaultVoice}}, out.Voices...)
+			out.Voices = append([]voiceChoice{{ID: defaultVoice}}, out.Voices...)
 		}
 		out.Default = defaultVoice
 	case epDefault != "":
 		if !seen[epDefault] {
-			out.Voices = append([]VoiceChoice{{ID: epDefault}}, out.Voices...)
+			out.Voices = append([]voiceChoice{{ID: epDefault}}, out.Voices...)
 		}
 		out.Default = epDefault
 	case len(out.Voices) > 0:
@@ -446,11 +446,11 @@ func builtinVoices(dialect string) voiceList {
 	case DialectCodex:
 		ids, def = codexVoices, "cove"
 	case DialectFake:
-		return voiceList{Voices: []VoiceChoice{}}
+		return voiceList{Voices: []voiceChoice{}}
 	}
-	out := voiceList{Default: def, Voices: make([]VoiceChoice, 0, len(ids))}
+	out := voiceList{Default: def, Voices: make([]voiceChoice, 0, len(ids))}
 	for _, v := range ids {
-		out.Voices = append(out.Voices, VoiceChoice{ID: v, Name: strings.ToUpper(v[:1]) + v[1:]})
+		out.Voices = append(out.Voices, voiceChoice{ID: v, Name: strings.ToUpper(v[:1]) + v[1:]})
 	}
 	return out
 }
@@ -498,7 +498,7 @@ func fetchFailure(err error) string {
 }
 
 // getJSON GETs <the provider's url>/<path> over HTTPS with its credential.
-func getJSON(ctx context.Context, p *Provider, path string, q url.Values, out any) error {
+func getJSON(ctx context.Context, p *voiceProvider, path string, q url.Values, out any) error {
 	u, err := url.Parse(p.URL)
 	if err != nil {
 		return errors.New("the service address does not parse")

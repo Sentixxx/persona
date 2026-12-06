@@ -404,18 +404,18 @@ type answerAction struct {
 }
 
 // modelLine is a cited line number as models write it: 12, "12", "[12]" or "L12"; anything else is 0 (no line).
-type modelLine int
+type modelLine struct{ v int }
 
 func (l *modelLine) UnmarshalJSON(data []byte) error {
-	*l = modelLine(modelNumber(data, "[]#Ll "))
+	l.v = modelNumber(data, "[]#Ll ")
 	return nil
 }
 
 // modelPhoto is a cited photo number as models write it: 3, "3", "P3" or "[P3]"; anything else is 0 (no photo).
-type modelPhoto int
+type modelPhoto struct{ v int }
 
 func (p *modelPhoto) UnmarshalJSON(data []byte) error {
-	*p = modelPhoto(modelNumber(data, "[]#Pp "))
+	p.v = modelNumber(data, "[]#Pp ")
 	return nil
 }
 
@@ -706,11 +706,11 @@ func notesForMerge(part int, a minutesAnswer, chunk []minutesLine, start time.Ti
 		if text == "" {
 			return
 		}
-		if i, ok := photos[int(photo)]; ok && photo > 0 {
-			n.Photo, at = int(photo), i
-		} else if i, ok := lines[int(line)]; ok {
-			n.Line, at = int(line), i
-			if ml, has := lineByN[int(line)]; has {
+		if i, ok := photos[photo.v]; ok && photo.v > 0 {
+			n.Photo, at = photo.v, i
+		} else if i, ok := lines[line.v]; ok {
+			n.Line, at = line.v, i
+			if ml, has := lineByN[line.v]; has {
 				n.Speaker = formatPromptSpeaker(ml.Speaker, ml.Unsure)
 			}
 		} else {
@@ -726,7 +726,7 @@ func notesForMerge(part int, a minutesAnswer, chunk []minutesLine, start time.Ti
 	}
 	var points, decisions, actions, open []placedNote
 	for _, t := range a.Topics {
-		title := cardLine(string(t.Title), minutesTopicRunes)
+		title := cardLine(t.Title.v, minutesTopicRunes)
 		for _, x := range t.Points {
 			note(&points, title, x.Text, x.Line, x.Photo, x.Who)
 		}
@@ -851,11 +851,11 @@ func (e *engine) buildMinutesWith(r *Recording, a minutesAnswer, read []minutesL
 	cited, dropped := 0, 0
 	// The photo when the item cites one read, else its line: one citing neither is dropped.
 	line := func(l modelLine, p modelPhoto) (float64, int, bool) {
-		if sec, ok := photoSec[int(p)]; ok && p > 0 {
+		if sec, ok := photoSec[p.v]; ok && p.v > 0 {
 			cited++
-			return sec, int(p), true
+			return sec, p.v, true
 		}
-		sec, ok := at[int(l)]
+		sec, ok := at[l.v]
 		if ok {
 			cited++
 		} else {
@@ -896,7 +896,7 @@ func (e *engine) buildMinutesWith(r *Recording, a minutesAnswer, read []minutesL
 			if sec, photo, ok := line(x.Line, x.Photo); ok && fresh("p", t) {
 				lineN := 0
 				if photo == 0 {
-					lineN = int(x.Line)
+					lineN = x.Line.v
 				}
 				points = append(points, placed[MinutesPoint]{MinutesPoint{Text: t, At: sec, Photo: photo, Who: named(x.Who)}, topic, strong, lineN})
 			}
@@ -907,7 +907,7 @@ func (e *engine) buildMinutesWith(r *Recording, a minutesAnswer, read []minutesL
 			if sec, photo, ok := line(x.Line, x.Photo); ok && fresh("d", t) {
 				lineN := 0
 				if photo == 0 {
-					lineN = int(x.Line)
+					lineN = x.Line.v
 				}
 				decisions = append(decisions, placed[MinutesItem]{MinutesItem{Text: t, At: sec, Photo: photo}, topic, strong, lineN})
 			}

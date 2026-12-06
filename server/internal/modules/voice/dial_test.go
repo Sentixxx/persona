@@ -122,7 +122,7 @@ func TestModelsSkipAnAddressThatNeverAnswersTLS(t *testing.T) {
 	}))
 	stall, stalled := stallListener(t)
 	upstreamAt(t, srv, stall, srv.Listener.Addr().String())
-	p := &Provider{ID: "up", URL: "wss://example.com:7001/v1/live"}
+	p := &voiceProvider{ID: "up", URL: "wss://example.com:7001/v1/live"}
 
 	start := time.Now()
 	var out struct {
@@ -171,7 +171,7 @@ func TestSessionDialSkipsAnAddressThatNeverAnswersTLS(t *testing.T) {
 	}))
 	stall, _ := stallListener(t)
 	upstreamAt(t, srv, stall, srv.Listener.Addr().String())
-	p := &Provider{ID: "up", URL: "wss://example.com:7002/v1/live"}
+	p := &voiceProvider{ID: "up", URL: "wss://example.com:7002/v1/live"}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

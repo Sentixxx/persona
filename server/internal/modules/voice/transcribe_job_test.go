@@ -80,13 +80,13 @@ func trLive(t *testing.T, s voicetest.Script) (*Plugin, *httptest.Server, *locke
 	// A recycled loopback port belongs to a new stand-in. Give it its own provider identity so its first
 	// info request observes an unnegotiated upstream, and later jobs still share this upstream's actual grant.
 	id := fmt.Sprintf("test-live-%d", trFixtureProviderID.Add(1))
-	pl, srv, logs := speakPlugin(t, Config{Providers: []Provider{{ID: id, URL: live.URL(), Dialect: DialectLive, Key: "k",
+	pl, srv, logs := speakPlugin(t, voiceConfig{Providers: []voiceProvider{{ID: id, URL: live.URL(), Dialect: DialectLive, Key: "k",
 		DefaultModel: "m1"}}, Default: id + "/m1"})
 	return pl, srv, logs, live
 }
 
 // bareTrPlugin serves a plugin of cfg as it is (one without upstreams is not valid to Config.validate).
-func bareTrPlugin(t *testing.T, cfg Config) *httptest.Server {
+func bareTrPlugin(t *testing.T, cfg voiceConfig) *httptest.Server {
 	t.Helper()
 	pl := New(cfg, "http://127.0.0.1:1", "hubtoken", log.New(io.Discard, "", 0))
 	srv := httptest.NewServer(pl.Handler())
@@ -742,9 +742,9 @@ func TestTranscriptionUpstreamFailures(t *testing.T) {
 			tc.done()
 		})
 	}
-	for name, cfg := range map[string]Config{
+	for name, cfg := range map[string]voiceConfig{
 		"no upstream":      {Setup: SetupKey},
-		"no live upstream": {Providers: []Provider{{ID: "c", URL: "wss://example.com/v1/realtime", Dialect: DialectCodex, Key: "k"}}},
+		"no live upstream": {Providers: []voiceProvider{{ID: "c", URL: "wss://example.com/v1/realtime", Dialect: DialectCodex, Key: "k"}}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			srv := bareTrPlugin(t, cfg)
@@ -995,7 +995,7 @@ func TestTranscriptionFakeDialect(t *testing.T) {
 	trFast(t)
 	script, _ := json.Marshal([]map[string]any{{"start": 0.5, "end": 3.0, "text": trScript[0].Text}, {"start": 3.8, "end": 5.6, "text": trScript[1].Text}})
 	t.Setenv(fakeTranscriptEnv, string(script))
-	_, srv, _ := speakPlugin(t, Config{Providers: []Provider{{ID: "dev", Dialect: DialectFake}}})
+	_, srv, _ := speakPlugin(t, voiceConfig{Providers: []voiceProvider{{ID: "dev", Dialect: DialectFake}}})
 	tc := startTr(t, srv, liveStart())
 	if ready := tc.next(extwire.TFReady); strings.Join(ready.Features, ",") != "live,interim" {
 		t.Fatalf("ready %+v", ready)

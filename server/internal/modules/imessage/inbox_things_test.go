@@ -66,7 +66,7 @@ func TestInboxThingsAreCollectsRows(t *testing.T) {
 }
 
 // oneConnector is the subscriptions' registry with only this Mac's iMessage in it.
-type oneConnector struct{ c *Remote }
+type oneConnector struct{ c *imRemote }
 
 func (o oneConnector) Find(_ context.Context, id string) (subscriptions.ConnectorInfo, bool) {
 	if id != ID {

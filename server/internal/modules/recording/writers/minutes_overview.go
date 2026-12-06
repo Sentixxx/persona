@@ -39,14 +39,14 @@ var minutesTopicIcons = []string{"progress", "schedule", "release", "performance
 
 // modelText is a string the model wrote; anything else (a number, an object) is "" rather than an unusable answer:
 // a malformed headline or topic title costs only itself.
-type modelText string
+type modelText struct{ v string }
 
 func (t *modelText) UnmarshalJSON(data []byte) error {
 	var s string
 	if json.Unmarshal(data, &s) != nil {
 		s = ""
 	}
-	*t = modelText(s)
+	t.v = s
 	return nil
 }
 
@@ -352,14 +352,14 @@ func buildOverview(a minutesAnswer, points []placed[MinutesPoint], decisions []p
 		if len(bs) == 0 {
 			continue
 		}
-		name := cardLine(string(t.Title), minutesTopicRunes)
+		name := cardLine(t.Title.v, minutesTopicRunes)
 		if name == "" {
 			return nil, "a topic with items has no title"
 		}
 		j := slices.IndexFunc(drafts, func(d topicDraft) bool { return strings.EqualFold(d.topic.Title, name) })
 		if j < 0 {
-			drafts = append(drafts, topicDraft{topic: MinutesTopic{Title: name, Icon: topicIcon(string(t.Icon))},
-				group: cardLine(string(t.Group), minutesGroupRunes)})
+			drafts = append(drafts, topicDraft{topic: MinutesTopic{Title: name, Icon: topicIcon(t.Icon.v)},
+				group: cardLine(t.Group.v, minutesGroupRunes)})
 			j = len(drafts) - 1
 		}
 		drafts[j].topic.Bullets = append(drafts[j].topic.Bullets, bs...)
@@ -377,7 +377,7 @@ func buildOverview(a minutesAnswer, points []placed[MinutesPoint], decisions []p
 		}
 	}
 	o := &MinutesOverview{Groups: arrangeTopics(drafts)}
-	if h := cardLine(string(a.Headline), minutesHeadlineRunes); h != "" && !strings.EqualFold(h, strings.TrimSpace(title)) {
+	if h := cardLine(a.Headline.v, minutesHeadlineRunes); h != "" && !strings.EqualFold(h, strings.TrimSpace(title)) {
 		o.Headline = h
 	}
 	// The conclusions never count as what makes the answer usable (cited), and cite a photo only when a bullet does:
@@ -387,14 +387,14 @@ func buildOverview(a minutesAnswer, points []placed[MinutesPoint], decisions []p
 		if len(o.Conclusions) == minutesConclusions {
 			break
 		}
-		text, strong := strongText(string(c.Text), minutesConclusionRunes)
+		text, strong := strongText(c.Text.v, minutesConclusionRunes)
 		if text == "" || seen[text] {
 			continue
 		}
 		x := MinutesConclusion{Text: text, Strong: strong}
-		if sec, ok := photoAt[int(c.Photo)]; ok && c.Photo > 0 && cites[int(c.Photo)] {
-			x.At, x.Photo = sec, int(c.Photo)
-		} else if sec, ok := lineAt[int(c.Line)]; ok {
+		if sec, ok := photoAt[c.Photo.v]; ok && c.Photo.v > 0 && cites[c.Photo.v] {
+			x.At, x.Photo = sec, c.Photo.v
+		} else if sec, ok := lineAt[c.Line.v]; ok {
 			x.At = sec
 		} else {
 			continue

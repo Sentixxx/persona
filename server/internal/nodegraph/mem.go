@@ -48,7 +48,25 @@ func (g *MemGraph) RegisterConstraint(c Constraint) {
 	if c == nil {
 		return
 	}
+	name := ""
+	if named, ok := c.(interface{ Name() string }); ok {
+		name = named.Name()
+	}
+	typeName := fmt.Sprintf("%T", c)
 	g.mu.Lock()
+	for _, existing := range g.constraints {
+		if name != "" {
+			if en, ok := existing.(interface{ Name() string }); ok && en.Name() == name {
+				g.mu.Unlock()
+				return
+			}
+			continue
+		}
+		if fmt.Sprintf("%T", existing) == typeName {
+			g.mu.Unlock()
+			return
+		}
+	}
 	g.constraints = append(g.constraints, c)
 	g.mu.Unlock()
 }

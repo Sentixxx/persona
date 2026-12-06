@@ -141,7 +141,7 @@ func toolError(ctx context.Context, err error) string {
 	if errors.As(err, &incomplete) {
 		return i18n.Localize(incomplete, i18n.From(ctx))
 	}
-	var unreachable *UnreachableError
+	var unreachable *mailUnreachableError
 	if errors.As(err, &unreachable) {
 		return i18n.Localize(unreachable, i18n.From(ctx))
 	}

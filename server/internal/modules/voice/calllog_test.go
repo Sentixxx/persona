@@ -108,7 +108,7 @@ func TestCallLogOneHandover(t *testing.T) {
 			}})
 		}
 	})
-	pl := testPlugin(t, Config{Providers: []Provider{{ID: "rt", URL: up.url(), Models: []string{"m1"}, Tools: new(true)}}}, hub.server(t))
+	pl := testPlugin(t, voiceConfig{Providers: []voiceProvider{{ID: "rt", URL: up.url(), Models: []string{"m1"}, Tools: new(true)}}}, hub.server(t))
 	logs := captureLog(t, pl)
 	a := dialApp(t, pl, boundStart("a1", nil))
 	a.until(ofType("ready"))

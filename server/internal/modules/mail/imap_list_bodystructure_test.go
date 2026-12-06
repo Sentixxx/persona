@@ -194,7 +194,7 @@ func TestListMessagesBodyStructureTransportRetry(t *testing.T) {
 					t.Fatalf("combined search subjects = %v, want both memos", subjects)
 				}
 			} else {
-				var unreachable *UnreachableError
+				var unreachable *mailUnreachableError
 				var step *stepError
 				if res != nil || !errors.As(err, &unreachable) || !errors.As(err, &step) ||
 					!strings.Contains(step.err.Error(), "in body-type-1part: unexpected EOF") {

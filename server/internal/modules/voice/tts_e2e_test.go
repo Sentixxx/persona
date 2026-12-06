@@ -61,8 +61,8 @@ func TestTTSRealSynthesisE2E(t *testing.T) {
 		}
 	})
 
-	pl := testPlugin(t, Config{
-		Providers:       []Provider{{ID: "rt-tts-e2e", Dialect: "live", URL: up.url(), Models: []string{"m1"}, InputRate: 16000}},
+	pl := testPlugin(t, voiceConfig{
+		Providers:       []voiceProvider{{ID: "rt-tts-e2e", Dialect: "live", URL: up.url(), Models: []string{"m1"}, InputRate: 16000}},
 		TTSURL:          ttsURL,
 		TTSModel:        "kokoro",
 		TTSDefaultVoice: enVoice,
@@ -79,7 +79,7 @@ func TestTTSRealSynthesisE2E(t *testing.T) {
 		t.Fatalf("GET /voices: %v", err)
 	}
 	var voicesResp struct {
-		Voices  []VoiceChoice `json:"voices"`
+		Voices  []voiceChoice `json:"voices"`
 		Default string        `json:"default"`
 		Stale   bool          `json:"stale"`
 	}
@@ -91,8 +91,8 @@ func TestTTSRealSynthesisE2E(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || voicesResp.Stale {
 		t.Fatalf("GET /voices status=%d stale=%v count=%d", resp.StatusCode, voicesResp.Stale, len(voicesResp.Voices))
 	}
-	hasZH := slices.ContainsFunc(voicesResp.Voices, func(v VoiceChoice) bool { return v.ID == zhVoice })
-	hasEN := slices.ContainsFunc(voicesResp.Voices, func(v VoiceChoice) bool { return v.ID == enVoice })
+	hasZH := slices.ContainsFunc(voicesResp.Voices, func(v voiceChoice) bool { return v.ID == zhVoice })
+	hasEN := slices.ContainsFunc(voicesResp.Voices, func(v voiceChoice) bool { return v.ID == enVoice })
 	if !hasZH || !hasEN {
 		t.Fatalf("GET /voices missing %s or %s (got %d voices, default=%q)", zhVoice, enVoice, len(voicesResp.Voices), voicesResp.Default)
 	}

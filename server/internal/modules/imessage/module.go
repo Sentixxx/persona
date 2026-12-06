@@ -1,3 +1,6 @@
+// Package imessage is the iMessage connector module.
+//
+//persona:layer application
 package imessage
 
 import (

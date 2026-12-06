@@ -31,7 +31,7 @@ import (
 const ID = imessagewire.ID
 
 // Reader reads one home's Messages data.
-type Reader struct {
+type imReader struct {
 	Home string
 	// SQLite is the sqlite3 to run; macOS's own when empty.
 	SQLite string
@@ -47,7 +47,7 @@ type Reader struct {
 }
 
 // Status is whether this Mac's messages can be read, and if not, how to fix it.
-type Status struct {
+type imStatus struct {
 	State string   `json:"status"` // ok | not_configured | no_permission | error
 	Error string   `json:"error,omitempty"`
 	Guide []string `json:"guide,omitempty"` // steps on this Mac, when State is no_permission
@@ -55,44 +55,44 @@ type Status struct {
 }
 
 // Person is someone in a conversation: their number or address, and their name in this Mac's contacts.
-type Person struct {
+type imPerson struct {
 	Handle string `json:"handle"`
 	Name   string `json:"name,omitempty"`
 }
 
 // Chat is a conversation as the list shows it.
-type Chat struct {
-	ID       string    `json:"id"`
-	Name     string    `json:"name"`
-	Group    bool      `json:"group,omitempty"`
-	Members  []Person  `json:"members"` // the others; for a one-to-one chat, the one
-	Services []string  `json:"services"`
-	Last     time.Time `json:"last"`
-	Preview  string    `json:"preview,omitempty"`
-	FromMe   bool      `json:"from_me,omitempty"` // the last message is the user's
-	Unread   int       `json:"unread,omitempty"`
+type imChat struct {
+	ID       string     `json:"id"`
+	Name     string     `json:"name"`
+	Group    bool       `json:"group,omitempty"`
+	Members  []imPerson `json:"members"` // the others; for a one-to-one chat, the one
+	Services []string   `json:"services"`
+	Last     time.Time  `json:"last"`
+	Preview  string     `json:"preview,omitempty"`
+	FromMe   bool       `json:"from_me,omitempty"` // the last message is the user's
+	Unread   int        `json:"unread,omitempty"`
 }
 
 // Message is one message, or a line about the group (Kind event).
-type Message struct {
-	ID          string       `json:"id"`
-	At          time.Time    `json:"at"`
-	Kind        string       `json:"kind"` // message | event
-	FromMe      bool         `json:"from_me,omitempty"`
-	Sender      *Person      `json:"sender,omitempty"` // who wrote it, when not the user
-	Text        string       `json:"text,omitempty"`
-	Service     string       `json:"service,omitempty"`
-	Attachments []Attachment `json:"attachments,omitempty"`
-	ReplyTo     string       `json:"reply_to,omitempty"` // the start of the message it answers
-	Edited      bool         `json:"edited,omitempty"`
-	Unsent      bool         `json:"unsent,omitempty"`
-	Unread      bool         `json:"unread,omitempty"`
+type imMessage struct {
+	ID          string         `json:"id"`
+	At          time.Time      `json:"at"`
+	Kind        string         `json:"kind"` // message | event
+	FromMe      bool           `json:"from_me,omitempty"`
+	Sender      *imPerson      `json:"sender,omitempty"` // who wrote it, when not the user
+	Text        string         `json:"text,omitempty"`
+	Service     string         `json:"service,omitempty"`
+	Attachments []imAttachment `json:"attachments,omitempty"`
+	ReplyTo     string         `json:"reply_to,omitempty"` // the start of the message it answers
+	Edited      bool           `json:"edited,omitempty"`
+	Unsent      bool           `json:"unsent,omitempty"`
+	Unread      bool           `json:"unread,omitempty"`
 	// Undecoded: the text is archived in a form this reader does not understand; the app says so.
 	Undecoded bool `json:"undecoded,omitempty"`
 }
 
 // Attachment is described, not copied: its file stays on the Mac.
-type Attachment struct {
+type imAttachment struct {
 	Kind string `json:"kind"` // image | video | audio | file
 	Name string `json:"name,omitempty"`
 	Mime string `json:"mime,omitempty"`
@@ -100,18 +100,18 @@ type Attachment struct {
 }
 
 // ChatsPage is a page of conversations, newest first; Before asks for the next one.
-type ChatsPage struct {
-	Chats  []Chat `json:"chats"`
-	More   bool   `json:"more,omitempty"`
-	Before string `json:"before,omitempty"`
+type imChatsPage struct {
+	Chats  []imChat `json:"chats"`
+	More   bool     `json:"more,omitempty"`
+	Before string   `json:"before,omitempty"`
 }
 
 // MessagesPage is a page of one conversation's messages, oldest first; Before asks for the older ones.
-type MessagesPage struct {
-	Chat     Chat      `json:"chat"`
-	Messages []Message `json:"messages"`
-	More     bool      `json:"more,omitempty"`
-	Before   string    `json:"before,omitempty"`
+type imMessagesPage struct {
+	Chat     imChat      `json:"chat"`
+	Messages []imMessage `json:"messages"`
+	More     bool        `json:"more,omitempty"`
+	Before   string      `json:"before,omitempty"`
 }
 
 // Why a read failed (errors.Is); defined in the contract package imessagewire, so the manager names them too.
@@ -122,9 +122,9 @@ var (
 	ErrNoChat = imessagewire.ErrNoChat
 )
 
-func (r *Reader) chatDB() string { return filepath.Join(r.Home, "Library", "Messages", "chat.db") }
+func (r *imReader) chatDB() string { return filepath.Join(r.Home, "Library", "Messages", "chat.db") }
 
-func (r *Reader) sqlite() string {
+func (r *imReader) sqlite() string {
 	if r.SQLite != "" {
 		return r.SQLite
 	}
@@ -132,8 +132,8 @@ func (r *Reader) sqlite() string {
 }
 
 // Status checks that chat.db is there and readable.
-func (r *Reader) Status(ctx context.Context) Status {
-	st := Status{State: connectorwire.StateOK, Via: r.Via}
+func (r *imReader) Status(ctx context.Context) imStatus {
+	st := imStatus{State: connectorwire.StateOK, Via: r.Via}
 	if _, err := os.Stat(r.chatDB()); err != nil {
 		if errors.Is(err, fs.ErrPermission) {
 			return r.denied(st)
@@ -151,7 +151,7 @@ func (r *Reader) Status(ctx context.Context) Status {
 	return st
 }
 
-func (r *Reader) denied(st Status) Status {
+func (r *imReader) denied(st imStatus) imStatus {
 	st.State = connectorwire.StateNoPermission
 	st.Error = "macOS 不让 Persona 读这台 Mac 上的「信息」：要给它「完全磁盘访问权限」"
 	if r.Via == "launchd" {
@@ -176,7 +176,7 @@ func (r *Reader) denied(st Status) Status {
 
 // query runs one SELECT read-only and decodes its rows (sqlite3's -json) into out, a pointer to a slice of structs.
 // Every value spliced into SQL is an integer or a checked identifier: nothing from a request reaches it as text.
-func (r *Reader) query(ctx context.Context, db, sql string, out any) error {
+func (r *imReader) query(ctx context.Context, db, sql string, out any) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, r.sqlite(), "-readonly", "-bail", "-json", "-cmd", ".timeout 3000", db)
@@ -248,7 +248,7 @@ func ints(ids []int64) string {
 }
 
 // names are this Mac's contacts, read again every few minutes.
-func (r *Reader) names(ctx context.Context) *contacts {
+func (r *imReader) names(ctx context.Context) *contacts {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.contacts != nil && time.Since(r.loaded) < 5*time.Minute {

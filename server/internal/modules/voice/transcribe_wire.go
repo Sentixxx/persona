@@ -47,18 +47,18 @@ func transcribeStart(model, instructions string, partial, textOnly bool) map[str
 	return start
 }
 
-type tevKind int
+type tevKind struct{ v int }
 
-const (
-	tevStarted  tevKind = iota // the session is up; captions: the caption extension was granted
-	tevCaption                 // an interim caption: item, text; final: withdrawn when text is ""
-	tevReply                   // a reply began
-	tevText                    // a piece of the reply's text
-	tevTextDone                // the reply's whole text (text, "" when the service does not repeat it)
-	tevReplyEnd                // the reply is over (completed, failed, cut off)
-	tevUsage                   // seconds: the session's billed audio seconds so far
-	tevClosed                  // the service closed the session: reason, seconds when it said
-	tevError                   // the service's error: code, param, text
+var (
+	tevStarted  = tevKind{0} // the session is up; captions: the caption extension was granted
+	tevCaption  = tevKind{1} // an interim caption: item, text; final: withdrawn when text is ""
+	tevReply    = tevKind{2} // a reply began
+	tevText     = tevKind{3} // a piece of the reply's text
+	tevTextDone = tevKind{4} // the reply's whole text (text, "" when the service does not repeat it)
+	tevReplyEnd = tevKind{5} // the reply is over (completed, failed, cut off)
+	tevUsage    = tevKind{6} // seconds: the session's billed audio seconds so far
+	tevClosed   = tevKind{7} // the service closed the session: reason, seconds when it said
+	tevError    = tevKind{8} // the service's error: code, param, text
 )
 
 // tevent is one thing a transcription session's service said.

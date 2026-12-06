@@ -130,7 +130,7 @@ func TestMergeTTSConfig(t *testing.T) {
 	baseHub := json.RawMessage(`{"providers":[{"id":"rt","url":"wss://rt.example.com/v1/live","models":["m1"]}]}`)
 
 	// Without TTS configured, behavior is unchanged.
-	c, err := Merge(Sources{HubJSON: baseHub})
+	c, err := Merge(voiceSources{HubJSON: baseHub})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +139,7 @@ func TestMergeTTSConfig(t *testing.T) {
 	}
 
 	// Form TTS settings + secret tts_key; empty tts_model resolves to "default".
-	c, err = Merge(Sources{
+	c, err = Merge(voiceSources{
 		HubJSON: baseHub,
 		Form: json.RawMessage(`{
 			"tts_url": "https://tts.example.com/custom",
@@ -163,7 +163,7 @@ func TestMergeTTSConfig(t *testing.T) {
 	}
 
 	// hub.json TTS settings work, inline tts_key is ignored, and form's TTSKey is not attached when form has no tts_url.
-	c, err = Merge(Sources{
+	c, err = Merge(voiceSources{
 		HubJSON: json.RawMessage(`{
 			"providers":[{"id":"rt","url":"wss://rt.example.com/v1/live"}],
 			"tts_url":"http://127.0.0.1:8880/v1/audio/speech",
@@ -189,7 +189,7 @@ func TestMergeTTSConfig(t *testing.T) {
 	}
 
 	// Form overrides hub.json per field; unset form fields fall back to hub.json.
-	c, err = Merge(Sources{
+	c, err = Merge(voiceSources{
 		HubJSON: json.RawMessage(`{
 			"providers":[{"id":"rt","url":"wss://rt.example.com/v1/live"}],
 			"tts_url":"https://hub-tts.example.com",
@@ -217,7 +217,7 @@ func TestMergeTTSConfig(t *testing.T) {
 	}
 
 	// Old format (providers in Form) supports TTS settings and secret tts_key, ignoring inline tts_key.
-	c, err = Merge(Sources{
+	c, err = Merge(voiceSources{
 		Form: json.RawMessage(`{
 			"providers":[{"id":"rt","url":"wss://rt.example.com/v1/live"}],
 			"tts_url":"https://old-tts.example.com",
@@ -239,7 +239,7 @@ func TestMergeTTSConfig(t *testing.T) {
 
 	// Boundary sample rates 8000 and 48000 are accepted without warnings.
 	for _, rate := range []int{8000, 48000} {
-		c, err = Merge(Sources{
+		c, err = Merge(voiceSources{
 			HubJSON: baseHub,
 			Form:    json.RawMessage(`{"tts_url":"https://tts.example.com","tts_sample_rate":` + jsonNumber(rate) + `}`),
 		})
@@ -253,7 +253,7 @@ func TestMergeTTSBadValuesWarnWithoutStoppingExtension(t *testing.T) {
 	baseHub := json.RawMessage(`{"providers":[{"id":"rt","url":"wss://rt.example.com/v1/live"}]}`)
 
 	// Bad tts_url disables TTS with a warning and keeps the extension and its realtime provider running.
-	c, err := Merge(Sources{
+	c, err := Merge(voiceSources{
 		HubJSON: json.RawMessage(`{"providers":[{"id":"rt","url":"wss://rt.example.com/v1/live"}],"tts_url":"https://good.example.com"}`),
 		Form:    json.RawMessage(`{"tts_url":"wss://not-http.example.com"}`),
 		TTSKey:  "sk-never-sent",
@@ -266,7 +266,7 @@ func TestMergeTTSBadValuesWarnWithoutStoppingExtension(t *testing.T) {
 	}
 
 	// Bad tts_model, tts_default_voice and tts_sample_rate warn and fall back while keeping TTS enabled.
-	c, err = Merge(Sources{
+	c, err = Merge(voiceSources{
 		HubJSON: baseHub,
 		Form: json.RawMessage(`{
 			"tts_url":"https://tts.example.com",
@@ -289,7 +289,7 @@ func TestMergeTTSBadValuesWarnWithoutStoppingExtension(t *testing.T) {
 	}
 
 	// Sample rate above upper bound and overly long model name also warn.
-	c, err = Merge(Sources{
+	c, err = Merge(voiceSources{
 		HubJSON: baseHub,
 		Form: json.RawMessage(`{
 			"tts_url":"https://tts.example.com",
@@ -322,7 +322,7 @@ func TestLoadConfigReadsTTSKey(t *testing.T) {
 }
 
 func TestDirectConfigStructResolvesTTS(t *testing.T) {
-	cfg := Config{
+	cfg := voiceConfig{
 		TTSURL:          "https://tts.example.com/api",
 		TTSDefaultVoice: "v1",
 		TTSSampleRate:   24000,

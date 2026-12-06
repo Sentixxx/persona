@@ -315,15 +315,19 @@ func (d *DB) SessionTreeFinishLaunch(ctx context.Context, op assistantwire.Sessi
 			return err
 		}
 		if n.PredecessorRef != "" {
-			if oldNode, oerr := sessionTreeNodeTx(ctx, tx, sessiontree.NodeKey{MachineID: machine, SessionID: oldID}); oerr == nil {
-				if err := syncSessionTreeGraphNodeTx(ctx, tx, oldNode); err != nil {
-					return err
-				}
+			oldNode, oerr := sessionTreeNodeTx(ctx, tx, sessiontree.NodeKey{MachineID: machine, SessionID: oldID})
+			if oerr != nil {
+				return oerr
 			}
-			if children, cerr := listTreeNodesTx(ctx, tx, result.RootMachineID, result.RootSessionID); cerr == nil {
-				if err := syncSubtreeGraphNodesTx(ctx, tx, children); err != nil {
-					return err
-				}
+			if err := syncSessionTreeGraphNodeTx(ctx, tx, oldNode); err != nil {
+				return err
+			}
+			children, cerr := listTreeNodesTx(ctx, tx, result.RootMachineID, result.RootSessionID)
+			if cerr != nil {
+				return cerr
+			}
+			if err := syncSubtreeGraphNodesTx(ctx, tx, children); err != nil {
+				return err
 			}
 		}
 		return nil
@@ -364,16 +368,50 @@ func finishSessionTreeContinuation(ctx context.Context, tx pgx.Tx, old proto.Ses
 	}
 	// Sibling allowlist entries naming the predecessor now name the continuation.
 	if old.ParentSessionID != "" {
-		if _, err := tx.Exec(ctx, `UPDATE session_tree_nodes AS node
+		rows, err := tx.Query(ctx, `UPDATE session_tree_nodes AS node
 			SET reference_allowlist=COALESCE((
 				SELECT jsonb_agg(CASE WHEN entry = jsonb_build_object('MachineID', $1::text, 'SessionID', $2::text)
 					THEN jsonb_build_object('MachineID', $1::text, 'SessionID', $3::text) ELSE entry END)
 				FROM jsonb_array_elements(node.reference_allowlist) AS allowed(entry)
 			), '[]'::jsonb)
 			WHERE parent_machine=$4 AND parent_session=$5
-			  AND reference_allowlist @> jsonb_build_array(jsonb_build_object('MachineID', $1::text, 'SessionID', $2::text))`,
-			old.MachineID, old.SessionID, next.SessionID, old.ParentMachineID, old.ParentSessionID); err != nil {
+			  AND reference_allowlist @> jsonb_build_array(jsonb_build_object('MachineID', $1::text, 'SessionID', $2::text))
+			RETURNING machine_id, session_id, reference_allowlist`,
+			old.MachineID, old.SessionID, next.SessionID, old.ParentMachineID, old.ParentSessionID)
+		if err != nil {
 			return err
+		}
+		type sibAllowlist struct {
+			key sessiontree.NodeKey
+			raw []byte
+		}
+		var updatedSibs []sibAllowlist
+		for rows.Next() {
+			var m, s string
+			var raw []byte
+			if err := rows.Scan(&m, &s, &raw); err != nil {
+				rows.Close()
+				return err
+			}
+			updatedSibs = append(updatedSibs, sibAllowlist{
+				key: sessiontree.NodeKey{MachineID: m, SessionID: s},
+				raw: raw,
+			})
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for _, sib := range updatedSibs {
+			var targets []sessiontree.NodeKey
+			if len(sib.raw) > 0 {
+				if err := json.Unmarshal(sib.raw, &targets); err != nil {
+					return err
+				}
+			}
+			if err := syncSessionTreeAllowlistGraphTx(ctx, tx, sib.key, targets); err != nil {
+				return err
+			}
 		}
 	}
 	if old.Depth == 0 {

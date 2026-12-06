@@ -215,7 +215,7 @@ func finalLine(role, text string) func(map[string]any) bool {
 	}
 }
 
-func testPlugin(t *testing.T, cfg Config, hub *httptest.Server) *Plugin {
+func testPlugin(t *testing.T, cfg voiceConfig, hub *httptest.Server) *Plugin {
 	t.Helper()
 	if err := cfg.validate(); err != nil {
 		t.Fatal(err)
@@ -254,7 +254,7 @@ func TestLiveDialectConversation(t *testing.T) {
 			}
 		}
 	})
-	pl := testPlugin(t, Config{Owner: "老板", Providers: []Provider{{ID: "rt", URL: up.url(), Key: "k", Tools: new(false)}}}, hub.server(t))
+	pl := testPlugin(t, voiceConfig{Owner: "老板", Providers: []voiceProvider{{ID: "rt", URL: up.url(), Key: "k", Tools: new(false)}}}, hub.server(t))
 	a := dialApp(t, pl, map[string]any{"type": "start", "model": "rt/m1", "voice": "v1"})
 
 	ready := a.until(ofType("ready"))
@@ -339,7 +339,7 @@ func TestLiveDialectTools(t *testing.T) {
 			}})
 		}
 	})
-	pl := testPlugin(t, Config{Providers: []Provider{{ID: "rt", URL: up.url(), Key: "k", Models: []string{"m1"}, Tools: new(true)}}}, hub.server(t))
+	pl := testPlugin(t, voiceConfig{Providers: []voiceProvider{{ID: "rt", URL: up.url(), Key: "k", Models: []string{"m1"}, Tools: new(true)}}}, hub.server(t))
 	a := dialApp(t, pl, map[string]any{"type": "start"})
 	a.until(ofType("ready"))
 	start := up.next("session.start")["session"].(map[string]any)
@@ -381,7 +381,7 @@ func TestCodexDialect(t *testing.T) {
 			}})
 		}
 	})
-	pl := testPlugin(t, Config{Providers: []Provider{{ID: "codex", URL: up.url(), Dialect: DialectCodex, Key: "k"}}}, hub.server(t))
+	pl := testPlugin(t, voiceConfig{Providers: []voiceProvider{{ID: "codex", URL: up.url(), Dialect: DialectCodex, Key: "k"}}}, hub.server(t))
 	a := dialApp(t, pl, map[string]any{"type": "start", "voice": "cove"})
 	ready := a.until(ofType("ready"))
 	if ready["input_rate"] != float64(24000) || ready["output_rate"] != float64(24000) || ready["model"] != "codex/gpt-live-1-codex" {
@@ -461,7 +461,7 @@ func TestReconnectTellsTheNewSessionWhatWasSaid(t *testing.T) {
 			_ = c.Close(websocket.StatusGoingAway, "upstream restarts")
 		}
 	})
-	pl := testPlugin(t, Config{Providers: []Provider{{ID: "rt", URL: up.url(), Models: []string{"m1"}}}}, hub.server(t))
+	pl := testPlugin(t, voiceConfig{Providers: []voiceProvider{{ID: "rt", URL: up.url(), Models: []string{"m1"}}}}, hub.server(t))
 	a := dialApp(t, pl, map[string]any{"type": "start"})
 	a.until(ofType("ready"))
 	a.until(func(f map[string]any) bool {
@@ -478,7 +478,7 @@ func TestReconnectTellsTheNewSessionWhatWasSaid(t *testing.T) {
 func TestModelsAcrossProviders(t *testing.T) {
 	hub := newFakeHub(t)
 	up := newFakeUpstream(t, func(*fakeUpstream, *websocket.Conn, map[string]any) {})
-	pl := testPlugin(t, Config{Providers: []Provider{
+	pl := testPlugin(t, voiceConfig{Providers: []voiceProvider{
 		{ID: "rt", Name: "公司", URL: up.url(), Key: "k"},
 		{ID: "codex", Name: "Codex", URL: "wss://gateway.example.com/v1/live", Dialect: DialectCodex},
 	}}, hub.server(t))
@@ -494,11 +494,11 @@ func TestModelsAcrossProviders(t *testing.T) {
 		return res.StatusCode
 	}
 	var models struct {
-		Models  []ModelChoice
+		Models  []voiceModelChoice
 		Default string
 	}
 	get("/models", &models)
-	want := []ModelChoice{{"rt/m1", "Model One · 公司"}, {"rt/m2", "m2 · 公司"}, {"codex/gpt-live-1-codex", "gpt-live-1-codex · Codex"}}
+	want := []voiceModelChoice{{"rt/m1", "Model One · 公司"}, {"rt/m2", "m2 · 公司"}, {"codex/gpt-live-1-codex", "gpt-live-1-codex · Codex"}}
 	if len(models.Models) != 3 || models.Models[0] != want[0] || models.Models[1] != want[1] || models.Models[2] != want[2] || models.Default != "rt/m1" {
 		t.Fatalf("%+v", models)
 	}
@@ -524,7 +524,7 @@ func TestStartFailureIsFatal(t *testing.T) {
 	up := newFakeUpstream(t, func(u *fakeUpstream, c *websocket.Conn, f map[string]any) {
 		u.send(c, map[string]any{"type": "error", "error": map[string]any{"message": "unknown model", "code": "invalid_request"}})
 	})
-	pl := testPlugin(t, Config{Providers: []Provider{{ID: "rt", URL: up.url(), Models: []string{"m1"}}}}, hub.server(t))
+	pl := testPlugin(t, voiceConfig{Providers: []voiceProvider{{ID: "rt", URL: up.url(), Models: []string{"m1"}}}}, hub.server(t))
 	a := dialApp(t, pl, map[string]any{"type": "start", "model": "rt/zzz"})
 	f := a.until(ofType("error"))
 	if f["fatal"] != true || !strings.Contains(f["message"].(string), "unknown model") {
@@ -548,13 +548,13 @@ func TestClipTokens(t *testing.T) {
 }
 
 func TestConfigValidation(t *testing.T) {
-	for _, bad := range []Config{
+	for _, bad := range []voiceConfig{
 		{},
-		{Providers: []Provider{{ID: "Bad", URL: "wss://x"}}},
-		{Providers: []Provider{{ID: "a", URL: "https://x"}}},
-		{Providers: []Provider{{ID: "a", URL: "wss://x", Dialect: "other"}}},
-		{Providers: []Provider{{ID: "a", URL: "wss://x"}, {ID: "a", URL: "wss://y"}}},
-		{Providers: []Provider{{ID: "a", URL: "wss://x", InputRate: 8000}}},
+		{Providers: []voiceProvider{{ID: "Bad", URL: "wss://x"}}},
+		{Providers: []voiceProvider{{ID: "a", URL: "https://x"}}},
+		{Providers: []voiceProvider{{ID: "a", URL: "wss://x", Dialect: "other"}}},
+		{Providers: []voiceProvider{{ID: "a", URL: "wss://x"}, {ID: "a", URL: "wss://y"}}},
+		{Providers: []voiceProvider{{ID: "a", URL: "wss://x", InputRate: 8000}}},
 	} {
 		if err := bad.validate(); err == nil {
 			t.Errorf("%+v: no error", bad)

@@ -9,7 +9,7 @@ import (
 
 // Every inbox kind the manifest declares has its own description for the models (prompts/inbox/kinds/imessage.md).
 func TestKindsAreDescribed(t *testing.T) {
-	m := (*Remote)(nil).Manifest()
+	m := (*imRemote)(nil).Manifest()
 	if len(m.Kinds) == 0 {
 		t.Fatal("no kinds declared")
 	}

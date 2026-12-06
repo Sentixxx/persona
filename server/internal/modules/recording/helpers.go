@@ -146,7 +146,7 @@ func (s *Recordings) actionTodos(ctx context.Context, list []recordingwire.Minut
 	note func(recordingwire.MinutesAction) string) (out []any, made, byTask map[string]string, err error) {
 	for _, a := range actions {
 		if !slices.ContainsFunc(list, func(m recordingwire.MinutesAction) bool { return m.ID == a }) {
-			return nil, nil, nil, unknownActionError(a)
+			return nil, nil, nil, unknownActionError{id: a}
 		}
 	}
 	return s.h.ActionTodos(ctx, list, actions, kind, recording, version, note)

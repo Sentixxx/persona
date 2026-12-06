@@ -56,7 +56,7 @@ func TestVoiceDeclaresLocalizedMCPToolsUpstream(t *testing.T) {
 					u.send(c, map[string]any{"type": "session.started", "session": map[string]any{}})
 				}
 			})
-			pl := testPlugin(t, Config{Providers: []Provider{{ID: "custom", URL: up.url(), Models: []string{"m1"}}}}, hub.server(t))
+			pl := testPlugin(t, voiceConfig{Providers: []voiceProvider{{ID: "custom", URL: up.url(), Models: []string{"m1"}}}}, hub.server(t))
 			a := dialApp(t, pl, map[string]any{"type": "start", "model": "custom/m1"}, http.Header{extwire.HeaderLang: {lang}})
 			a.until(ofType("ready"))
 			start, _ := sessionStart(up)

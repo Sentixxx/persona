@@ -66,7 +66,7 @@ func (m *mockTTSVoicesServer) path() string {
 	return m.lastPath
 }
 
-func newTTSTestCatalog(cfg Config) *testCatalog {
+func newTTSTestCatalog(cfg voiceConfig) *testCatalog {
 	tc := &testCatalog{at: time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)}
 	tc.catalog = &catalog{
 		cfg: &cfg,
@@ -89,7 +89,7 @@ func TestTTSVoicesObjectShapeAndDefaults(t *testing.T) {
 	srv := newMockTTSVoicesServer(t, body)
 
 	// Without tts_default_voice: endpoint's default wins and metadata is preserved.
-	tc := newTTSTestCatalog(Config{TTSURL: srv.srv.URL})
+	tc := newTTSTestCatalog(voiceConfig{TTSURL: srv.srv.URL})
 	v, err := tc.voices(t.Context(), "")
 	if err != nil || v.Stale || v.Default != "bf_emma" || ids(v) != "af_heart,bf_emma" {
 		t.Fatalf("endpoint default: %+v %v", v, err)
@@ -102,14 +102,14 @@ func TestTTSVoicesObjectShapeAndDefaults(t *testing.T) {
 	}
 
 	// With tts_default_voice matching an existing voice: marked default, no duplicate, metadata kept.
-	tc = newTTSTestCatalog(Config{TTSURL: srv.srv.URL, TTSDefaultVoice: "af_heart"})
+	tc = newTTSTestCatalog(voiceConfig{TTSURL: srv.srv.URL, TTSDefaultVoice: "af_heart"})
 	v, err = tc.voices(t.Context(), "")
 	if err != nil || v.Stale || v.Default != "af_heart" || ids(v) != "af_heart,bf_emma" || v.Voices[0].Name != "Heart" {
 		t.Fatalf("configured default in list: %+v %v", v, err)
 	}
 
 	// With tts_default_voice not listed by the endpoint: always included and marked default.
-	tc = newTTSTestCatalog(Config{TTSURL: srv.srv.URL, TTSDefaultVoice: "custom_voice"})
+	tc = newTTSTestCatalog(voiceConfig{TTSURL: srv.srv.URL, TTSDefaultVoice: "custom_voice"})
 	v, err = tc.voices(t.Context(), "")
 	if err != nil || v.Stale || v.Default != "custom_voice" || ids(v) != "custom_voice,af_heart,bf_emma" {
 		t.Fatalf("configured default not in list: %+v %v", v, err)
@@ -117,7 +117,7 @@ func TestTTSVoicesObjectShapeAndDefaults(t *testing.T) {
 
 	// Without tts_default_voice and without endpoint default: first voice is default.
 	srv.setBody(`{"voices":[{"id":"v1","name":"One"},{"id":"v2","name":"Two"}]}`)
-	tc = newTTSTestCatalog(Config{TTSURL: srv.srv.URL})
+	tc = newTTSTestCatalog(voiceConfig{TTSURL: srv.srv.URL})
 	v, err = tc.voices(t.Context(), "")
 	if err != nil || v.Stale || v.Default != "v1" || ids(v) != "v1,v2" {
 		t.Fatalf("first voice default: %+v %v", v, err)
@@ -128,7 +128,7 @@ func TestTTSVoicesStringArrayShape(t *testing.T) {
 	srv := newMockTTSVoicesServer(t, `{"voices":["a","b","bad voice","a"]}`)
 
 	// String array without default: first valid voice becomes default; invalid and duplicate entries skipped.
-	tc := newTTSTestCatalog(Config{TTSURL: srv.srv.URL})
+	tc := newTTSTestCatalog(voiceConfig{TTSURL: srv.srv.URL})
 	v, err := tc.voices(t.Context(), "")
 	if err != nil || v.Stale || v.Default != "a" || ids(v) != "a,b" {
 		t.Fatalf("string array: %+v %v", v, err)
@@ -136,14 +136,14 @@ func TestTTSVoicesStringArrayShape(t *testing.T) {
 
 	// String array with endpoint default.
 	srv.setBody(`{"voices":["a","b"],"default":"b"}`)
-	tc = newTTSTestCatalog(Config{TTSURL: srv.srv.URL})
+	tc = newTTSTestCatalog(voiceConfig{TTSURL: srv.srv.URL})
 	v, err = tc.voices(t.Context(), "")
 	if err != nil || v.Stale || v.Default != "b" || ids(v) != "a,b" {
 		t.Fatalf("string array with default: %+v %v", v, err)
 	}
 
 	// String array with tts_default_voice not in array: included and default.
-	tc = newTTSTestCatalog(Config{TTSURL: srv.srv.URL, TTSDefaultVoice: "c"})
+	tc = newTTSTestCatalog(voiceConfig{TTSURL: srv.srv.URL, TTSDefaultVoice: "c"})
 	v, err = tc.voices(t.Context(), "")
 	if err != nil || v.Stale || v.Default != "c" || ids(v) != "c,a,b" {
 		t.Fatalf("string array with configured default: %+v %v", v, err)
@@ -154,7 +154,7 @@ func TestTTSVoices404GivesDefaultOnlyAndCaches(t *testing.T) {
 	srv := newMockTTSVoicesServer(t, "")
 	srv.status.Store(http.StatusNotFound)
 
-	tc := newTTSTestCatalog(Config{TTSURL: srv.srv.URL, TTSDefaultVoice: "af_heart"})
+	tc := newTTSTestCatalog(voiceConfig{TTSURL: srv.srv.URL, TTSDefaultVoice: "af_heart"})
 	for range 2 {
 		v, err := tc.voices(t.Context(), "")
 		if err != nil || v.Stale || v.Default != "af_heart" || ids(v) != "af_heart" {
@@ -166,7 +166,7 @@ func TestTTSVoices404GivesDefaultOnlyAndCaches(t *testing.T) {
 	}
 
 	// Without tts_default_voice, 404 yields an empty non-nil list.
-	tc = newTTSTestCatalog(Config{TTSURL: srv.srv.URL})
+	tc = newTTSTestCatalog(voiceConfig{TTSURL: srv.srv.URL})
 	v, err := tc.voices(t.Context(), "")
 	if err != nil || v.Stale || v.Default != "" || v.Voices == nil || len(v.Voices) != 0 {
 		t.Fatalf("404 without default: %+v %v", v, err)
@@ -175,7 +175,7 @@ func TestTTSVoices404GivesDefaultOnlyAndCaches(t *testing.T) {
 
 func TestTTSVoicesCachingAndFailureServesStale(t *testing.T) {
 	srv := newMockTTSVoicesServer(t, `{"voices":["a","b"]}`)
-	tc := newTTSTestCatalog(Config{TTSURL: srv.srv.URL, TTSDefaultVoice: "a", TTSKey: "sk-secret-value"})
+	tc := newTTSTestCatalog(voiceConfig{TTSURL: srv.srv.URL, TTSDefaultVoice: "a", TTSKey: "sk-secret-value"})
 
 	v, err := tc.voices(t.Context(), "")
 	if err != nil || v.Stale || ids(v) != "a,b" || srv.asked.Load() != 1 {
@@ -221,7 +221,7 @@ func TestTTSVoicesUnreachableGivesDefaultOnly(t *testing.T) {
 	deadURL := closed.URL
 	closed.Close()
 
-	tc := newTTSTestCatalog(Config{TTSURL: deadURL, TTSDefaultVoice: "fallback_voice", TTSKey: "sk-unreachable-secret"})
+	tc := newTTSTestCatalog(voiceConfig{TTSURL: deadURL, TTSDefaultVoice: "fallback_voice", TTSKey: "sk-unreachable-secret"})
 	v, err := tc.voices(t.Context(), "")
 	if err != nil || !v.Stale || v.Default != "fallback_voice" || ids(v) != "fallback_voice" {
 		t.Fatalf("unreachable: %+v %v", v, err)
@@ -237,7 +237,7 @@ func TestTTSVoicesBearerOnlyWithKey(t *testing.T) {
 	srv := newMockTTSVoicesServer(t, `{"voices":["v1"]}`)
 
 	// Without a key: no Authorization header is sent.
-	tc := newTTSTestCatalog(Config{TTSURL: srv.srv.URL})
+	tc := newTTSTestCatalog(voiceConfig{TTSURL: srv.srv.URL})
 	if _, err := tc.voices(t.Context(), ""); err != nil {
 		t.Fatal(err)
 	}
@@ -246,7 +246,7 @@ func TestTTSVoicesBearerOnlyWithKey(t *testing.T) {
 	}
 
 	// With a key: Authorization: Bearer <key> is sent.
-	tc = newTTSTestCatalog(Config{TTSURL: srv.srv.URL, TTSKey: "sk-tts-123"})
+	tc = newTTSTestCatalog(voiceConfig{TTSURL: srv.srv.URL, TTSKey: "sk-tts-123"})
 	if _, err := tc.voices(t.Context(), ""); err != nil {
 		t.Fatal(err)
 	}
@@ -262,8 +262,8 @@ func TestPluginVoicesEndpointWithAndWithoutTTS(t *testing.T) {
 	// With TTS configured (using a full speech URL with a prefix): GET /voices queries sibling .../v1/audio/voices
 	// instead of the realtime upstream, regardless of the model query param.
 	var logs bytes.Buffer
-	pl := New(Config{
-		Providers:       []Provider{{ID: "rt", URL: up.url(), Key: "k", Dialect: DialectLive}},
+	pl := New(voiceConfig{
+		Providers:       []voiceProvider{{ID: "rt", URL: up.url(), Key: "k", Dialect: DialectLive}},
 		TTSURL:          ttsSrv.srv.URL + "/prefix/v1/audio/speech",
 		TTSDefaultVoice: "tts_def",
 		TTSKey:          "sk-tts-handler",
@@ -298,8 +298,8 @@ func TestPluginVoicesEndpointWithAndWithoutTTS(t *testing.T) {
 	}
 
 	// Without TTS configured: GET /voices still uses the realtime upstream as before.
-	plNoTTS := New(Config{
-		Providers: []Provider{{ID: "rt", URL: up.url(), Key: "k", Dialect: DialectLive}},
+	plNoTTS := New(voiceConfig{
+		Providers: []voiceProvider{{ID: "rt", URL: up.url(), Key: "k", Dialect: DialectLive}},
 	}, "http://127.0.0.1:1", "", log.New(io.Discard, "", 0))
 	srvNoTTS := httptest.NewServer(plNoTTS.Handler())
 	defer srvNoTTS.Close()

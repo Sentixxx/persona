@@ -336,7 +336,7 @@ describe("the leader conversations in the sidebar", () => {
     expect(host.querySelector("[data-direction-counts]")?.textContent).toContain("6");
 
     // the manager that has not started is a row too; opening it starts it and then shows its conversation
-    const fresh = host.querySelector<HTMLAnchorElement>('a[href="/project/fresh"]')!;
+    const fresh = host.querySelector<HTMLAnchorElement>('a[href="/projects/fresh"]')!;
     expect(fresh).not.toBeNull();
     expect(fresh.textContent).toContain("Fresh");
     await act(async () => fresh.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 })));

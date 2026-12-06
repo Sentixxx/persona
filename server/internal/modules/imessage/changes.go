@@ -16,16 +16,16 @@ import (
 // own view of a conversation (Messages) shows everything as it is.
 
 // Batch is one conversation's new messages in a Changes page, oldest first.
-type Batch struct {
-	Chat     Chat      `json:"chat"`
-	Messages []Message `json:"messages"`
+type imBatch struct {
+	Chat     imChat      `json:"chat"`
+	Messages []imMessage `json:"messages"`
 }
 
 // ChangesPage is what came in after a cursor (a message ROWID), and the cursor to go on from.
-type ChangesPage struct {
-	Batches []Batch `json:"batches"`
-	Next    string  `json:"next"`
-	More    bool    `json:"more,omitempty"`
+type imChangesPage struct {
+	Batches []imBatch `json:"batches"`
+	Next    string    `json:"next"`
+	More    bool      `json:"more,omitempty"`
 }
 
 // Keep modes: which conversations go to Persona.
@@ -51,7 +51,7 @@ type conversationMessage struct {
 // Changes reads at most limit distinct physical messages (tapbacks left out), in the conversations keep lets
 // through, codes masked. A message in multiple conversations may make the page contain more than limit entries.
 // The first time (cursor "") it starts at since. Next moves past everything read, kept or not.
-func (r *Reader) Changes(ctx context.Context, cursor string, limit int, since time.Time, keep string) (ChangesPage, error) {
+func (r *imReader) Changes(ctx context.Context, cursor string, limit int, since time.Time, keep string) (imChangesPage, error) {
 	if limit <= 0 || limit > 1000 {
 		limit = 200
 	}
@@ -59,7 +59,7 @@ func (r *Reader) Changes(ctx context.Context, cursor string, limit int, since ti
 	if cursor != "" {
 		n, err := strconv.ParseInt(cursor, 10, 64)
 		if err != nil || n < 0 {
-			return ChangesPage{}, fmt.Errorf("bad cursor")
+			return imChangesPage{}, fmt.Errorf("bad cursor")
 		}
 		start = n
 	} else {
@@ -69,7 +69,7 @@ func (r *Reader) Changes(ctx context.Context, cursor string, limit int, since ti
 		err := r.query(ctx, r.chatDB(), fmt.Sprintf(`SELECT coalesce(min(ROWID), (SELECT coalesce(max(ROWID), 0) + 1 FROM message)) - 1 AS n
 FROM message WHERE date >= %d`, appleNanos(since)), &rows)
 		if err != nil {
-			return ChangesPage{}, err
+			return imChangesPage{}, err
 		}
 		if len(rows) == 1 {
 			start = rows[0].N
@@ -88,12 +88,12 @@ SELECT j.chat_id AS chat, EXISTS(SELECT 1 FROM chat c WHERE c.ROWID = j.chat_id)
   %s, EXISTS(SELECT 1 FROM candidates LIMIT 1 OFFSET %d) AS has_more
 FROM selected s JOIN message m ON m.ROWID = s.id JOIN chat_message_join j ON j.message_id = m.ROWID
 ORDER BY m.ROWID, j.chat_id LIMIT %d`, start, limit+1, limit, msgColumns, limit, maxChangesAssociations+1), &rows); err != nil {
-		return ChangesPage{}, err
+		return imChangesPage{}, err
 	}
 	if len(rows) > maxChangesAssociations {
-		return ChangesPage{}, ErrTooManyAssociations
+		return imChangesPage{}, ErrTooManyAssociations
 	}
-	page := ChangesPage{Batches: []Batch{}, Next: strconv.FormatInt(start, 10)}
+	page := imChangesPage{Batches: []imBatch{}, Next: strconv.FormatInt(start, 10)}
 	if len(rows) == 0 {
 		return page, nil
 	}
@@ -102,7 +102,7 @@ ORDER BY m.ROWID, j.chat_id LIMIT %d`, start, limit+1, limit, msgColumns, limit,
 
 	convs, err := r.conversations(ctx)
 	if err != nil {
-		return ChangesPage{}, err
+		return imChangesPage{}, err
 	}
 	byChat := map[int64]*conversation{}
 	for _, cv := range convs {
@@ -121,7 +121,7 @@ ORDER BY m.ROWID, j.chat_id LIMIT %d`, start, limit+1, limit, msgColumns, limit,
 			// A chat present in the message snapshot may disappear before conversations is read. Retrying is safer
 			// than advancing past one of the boundary's associations. Old orphan join rows remain filtered out.
 			if m.ChatPresent != 0 {
-				return ChangesPage{}, errors.New("message chat changed while reading")
+				return imChangesPage{}, errors.New("message chat changed while reading")
 			}
 			continue
 		}
@@ -147,33 +147,33 @@ ORDER BY m.ROWID, j.chat_id LIMIT %d`, start, limit+1, limit, msgColumns, limit,
 	}
 	people, err := r.members(ctx, order)
 	if err != nil {
-		return ChangesPage{}, err
+		return imChangesPage{}, err
 	}
 	names := r.names(ctx)
 	wrote := map[string]bool{}
 	if keep != KeepAll {
 		if wrote, err = r.wrote(ctx, order); err != nil {
-			return ChangesPage{}, err
+			return imChangesPage{}, err
 		}
 	}
 	handles, err := r.handles(ctx, ids)
 	if err != nil {
-		return ChangesPage{}, err
+		return imChangesPage{}, err
 	}
 	files, err := r.attachments(ctx, withFiles)
 	if err != nil {
-		return ChangesPage{}, err
+		return imChangesPage{}, err
 	}
 	replied, err := r.replied(ctx, threads)
 	if err != nil {
-		return ChangesPage{}, err
+		return imChangesPage{}, err
 	}
 	for _, cv := range order {
 		chat := r.chat(cv, people[cv.id], names)
 		if keep != KeepAll && !wrote[cv.id] && !anyNamed(chat.Members) {
 			continue
 		}
-		b := Batch{Chat: chat}
+		b := imBatch{Chat: chat}
 		for _, m := range grouped[cv.id] {
 			msg := message(m, names, handles, files[m.RowID])
 			if t := str(m.Thread); t != "" {
@@ -187,7 +187,7 @@ ORDER BY m.ROWID, j.chat_id LIMIT %d`, start, limit+1, limit, msgColumns, limit,
 	return page, nil
 }
 
-func anyNamed(people []Person) bool {
+func anyNamed(people []imPerson) bool {
 	for _, p := range people {
 		if p.Name != "" {
 			return true
@@ -197,7 +197,7 @@ func anyNamed(people []Person) bool {
 }
 
 // wrote says which conversations the user has written in, ever.
-func (r *Reader) wrote(ctx context.Context, convs []*conversation) (map[string]bool, error) {
+func (r *imReader) wrote(ctx context.Context, convs []*conversation) (map[string]bool, error) {
 	var chats []int64
 	owner := map[int64]string{}
 	for _, cv := range convs {
@@ -238,9 +238,9 @@ func MaskCodes(s string) string {
 }
 
 // Hit is a message a search found, with its conversation.
-type Hit struct {
-	Chat    Chat    `json:"chat"`
-	Message Message `json:"message"`
+type imHit struct {
+	Chat    imChat    `json:"chat"`
+	Message imMessage `json:"message"`
 }
 
 // searchScan is how many distinct newest messages a search reads: the texts only in attributedBody have to be
@@ -252,11 +252,11 @@ const (
 
 // Search finds the newest messages since then whose text contains query (any case), in the conversations keep lets
 // through, at most limit, codes masked.
-func (r *Reader) Search(ctx context.Context, query string, limit int, since time.Time, keep string) ([]Hit, error) {
+func (r *imReader) Search(ctx context.Context, query string, limit int, since time.Time, keep string) ([]imHit, error) {
 	return r.search(ctx, query, limit, since, keep, searchScan)
 }
 
-func (r *Reader) search(ctx context.Context, query string, limit int, since time.Time, keep string, scan int) ([]Hit, error) {
+func (r *imReader) search(ctx context.Context, query string, limit int, since time.Time, keep string, scan int) ([]imHit, error) {
 	q := strings.ToLower(strings.TrimSpace(query))
 	if q == "" {
 		return nil, fmt.Errorf("empty query")
@@ -286,7 +286,7 @@ ORDER BY m.date DESC, m.ROWID DESC, j.chat_id LIMIT %d`, appleNanos(since), scan
 		}
 	}
 	if len(found) == 0 {
-		return []Hit{}, nil
+		return []imHit{}, nil
 	}
 	convs, err := r.conversations(ctx)
 	if err != nil {
@@ -332,11 +332,11 @@ ORDER BY m.date DESC, m.ROWID DESC, j.chat_id LIMIT %d`, appleNanos(since), scan
 	if err != nil {
 		return nil, err
 	}
-	chats := map[string]Chat{}
+	chats := map[string]imChat{}
 	for _, cv := range hitConvs {
 		chats[cv.id] = r.chat(cv, people[cv.id], names)
 	}
-	hits := []Hit{}
+	hits := []imHit{}
 	for _, m := range found {
 		cv := byChat[m.ChatRow]
 		if cv == nil || keep != KeepAll && !wrote[cv.id] && !anyNamed(chats[cv.id].Members) {
@@ -344,7 +344,7 @@ ORDER BY m.date DESC, m.ROWID DESC, j.chat_id LIMIT %d`, appleNanos(since), scan
 		}
 		msg := message(m, names, handles, nil)
 		msg.Text = MaskCodes(msg.Text)
-		hits = append(hits, Hit{Chat: chats[cv.id], Message: msg})
+		hits = append(hits, imHit{Chat: chats[cv.id], Message: msg})
 		if len(hits) == limit {
 			break
 		}

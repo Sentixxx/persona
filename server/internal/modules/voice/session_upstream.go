@@ -192,7 +192,7 @@ func (c *conversation) historyForConnect() ([]prompts.VoiceLine, error) {
 // startCallSession negotiates one call session on up (already dialed), falling back when the service refuses
 // text-only output (error frame or echoed non-text output_modalities) or auto function tools (#1420).
 // Returns the session's audio rate, whether text-only output was granted, the connected upLink, and any error.
-func (c *conversation) startCallSession(ctx context.Context, up upLink, p *Provider, w wire, model, voice string,
+func (c *conversation) startCallSession(ctx context.Context, up upLink, p *voiceProvider, w wire, model, voice string,
 	in prompts.VoiceInstructions, tools []string, auto, wantTextOnly bool) (int, bool, upLink, error) {
 	upVoice := voice
 	if wantTextOnly {
@@ -270,7 +270,7 @@ func (c *conversation) startCallSession(ctx context.Context, up upLink, p *Provi
 
 // startSession starts the upstream session on up, declaring tools (nil: none), and waits for the service to start it:
 // the rate of its audio. A failure closes up; the service's refusal is a *sessionRefused.
-func (c *conversation) startSession(ctx context.Context, up upLink, w wire, p *Provider, model, voice string,
+func (c *conversation) startSession(ctx context.Context, up upLink, w wire, p *voiceProvider, model, voice string,
 	in prompts.VoiceInstructions, tools []string, textOnly bool, onStarted ...func(event)) (int, error) {
 	s := session{Model: model, Voice: voice, InputRate: p.inputRate(), Instructions: c.instructions(in, tools),
 		Tools: toolDecls(tools, c.meeting != nil, string(c.language())), TextOnly: textOnly}
@@ -291,7 +291,7 @@ func (c *conversation) instructions(in prompts.VoiceInstructions, tools []string
 // closes up; the service's refusal is a *sessionRefused. A call's sessions and a read-aloud's (speak.go) start alike.
 // onStarted, when given, receives the started event before the return (dictation reads its interim-caption grant;
 // calls inspect echoed output_modalities).
-func startUpstream(ctx context.Context, up upLink, w wire, p *Provider, s session, onStarted ...func(event)) (int, error) {
+func startUpstream(ctx context.Context, up upLink, w wire, p *voiceProvider, s session, onStarted ...func(event)) (int, error) {
 	if err := writeJSON(ctx, up, w.start(s)); err != nil {
 		_ = up.CloseNow()
 		return 0, err
@@ -434,13 +434,13 @@ func fitInstructions(in prompts.VoiceInstructions) string {
 }
 
 // dial opens the upstream socket: the service's WebSocket, or the fake dialect's stand-in.
-func (c *conversation) dial(ctx context.Context, p *Provider, w wire, model string) (upLink, error) {
+func (c *conversation) dial(ctx context.Context, p *voiceProvider, w wire, model string) (upLink, error) {
 	return dialUpstream(ctx, p, w, model)
 }
 
 // dialUpstream opens provider p's socket for model, with its credential: the service's WebSocket, or the fake
 // dialect's stand-in.
-func dialUpstream(ctx context.Context, p *Provider, w wire, model string) (upLink, error) {
+func dialUpstream(ctx context.Context, p *voiceProvider, w wire, model string) (upLink, error) {
 	if p.Dialect == DialectFake {
 		return newFakeLink(), nil
 	}

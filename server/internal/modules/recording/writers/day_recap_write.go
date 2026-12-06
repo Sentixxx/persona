@@ -565,16 +565,16 @@ func chunkNotes(a dayAnswer, c dayChunk) recapChunkNote {
 		first, last := 0, 0
 		for _, p := range x.Points {
 			t := clipRunes(p.Text, minutesNoteRunes)
-			sec, ok := at[int(p.Line)]
+			sec, ok := at[p.Line.v]
 			if t == "" || !ok {
 				continue
 			}
-			en.Points = append(en.Points, recapNoteItem{Line: int(p.Line), Text: t, Who: oneLine(p.Who)})
+			en.Points = append(en.Points, recapNoteItem{Line: p.Line.v, Text: t, Who: oneLine(p.Who)})
 			if first == 0 || sec < at[first] {
-				first = int(p.Line)
+				first = p.Line.v
 			}
 			if last == 0 || sec > at[last] {
-				last = int(p.Line)
+				last = p.Line.v
 			}
 		}
 		if len(en.Points) == 0 {
@@ -582,19 +582,19 @@ func chunkNotes(a dayAnswer, c dayChunk) recapChunkNote {
 		}
 		en.Points = firstN(en.Points, recapNotePoints)
 		en.FromLine, en.ToLine = first, last
-		if _, ok := at[int(x.FromLine)]; ok && at[int(x.FromLine)] <= at[first] {
-			en.FromLine = int(x.FromLine)
+		if _, ok := at[x.FromLine.v]; ok && at[x.FromLine.v] <= at[first] {
+			en.FromLine = x.FromLine.v
 		}
-		if _, ok := at[int(x.ToLine)]; ok && at[int(x.ToLine)] >= at[last] {
-			en.ToLine = int(x.ToLine)
+		if _, ok := at[x.ToLine.v]; ok && at[x.ToLine.v] >= at[last] {
+			en.ToLine = x.ToLine.v
 		}
 		note.Entries = append(note.Entries, en)
 	}
 	note.Entries = firstN(note.Entries, recapNoteEntries)
 	for _, x := range a.Actions {
 		if t := clipRunes(x.What, minutesNoteRunes); t != "" {
-			if _, ok := at[int(x.Line)]; ok {
-				note.Actions = append(note.Actions, recapNoteItem{Line: int(x.Line), Text: t, Who: oneLine(x.Who),
+			if _, ok := at[x.Line.v]; ok {
+				note.Actions = append(note.Actions, recapNoteItem{Line: x.Line.v, Text: t, Who: oneLine(x.Who),
 					By: oneLine(x.By), DueDate: strings.TrimSpace(x.DueDate)})
 			}
 		}
@@ -950,8 +950,8 @@ func (e *engine) buildDayRecap(r *Recording, a dayAnswer, read []minutesLine, no
 	}
 	cited := 0
 	line := func(l modelLine) (float64, bool) {
-		sec, ok := at[int(l)]
-		if !ok || !noted[int(l)] {
+		sec, ok := at[l.v]
+		if !ok || !noted[l.v] {
 			return 0, false
 		}
 		cited++
@@ -981,8 +981,8 @@ func (e *engine) buildDayRecap(r *Recording, a dayAnswer, read []minutesLine, no
 		en.Points = firstN(en.Points, recapEntryPoints)
 		en.From, en.To = en.Points[0].At, en.Points[len(en.Points)-1].At
 		span := func(l modelLine) (float64, bool) {
-			sec, ok := at[int(l)]
-			return sec, ok && (noted[int(l)] || bounds[int(l)])
+			sec, ok := at[l.v]
+			return sec, ok && (noted[l.v] || bounds[l.v])
 		}
 		if sec, ok := span(x.FromLine); ok && sec < en.From {
 			en.From = sec
@@ -1000,7 +1000,7 @@ func (e *engine) buildDayRecap(r *Recording, a dayAnswer, read []minutesLine, no
 		startsIn := slices.IndexFunc(meetings, func(m dayMeeting) bool {
 			return m.Ref.Kind != KindRecording && !m.From.Before(from) && !m.From.After(to)
 		})
-		switch i := int(x.Meeting); {
+		switch i := x.Meeting.v; {
 		case inRecording >= 0:
 			ref := meetings[inRecording].Ref
 			en.Meeting, en.Kind = &ref, RecapMeeting

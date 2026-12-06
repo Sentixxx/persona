@@ -26,7 +26,7 @@ func TestManifest(t *testing.T) {
 
 // The value persona_settings shows is the defaults until a value is stored, and stored values come back as written.
 func TestSettingValueAndCheck(t *testing.T) {
-	def, _ := json.Marshal(Defaults())
+	def, _ := json.Marshal(defaultWaits())
 	if got := string(value(nil)); got != string(def) || got != `{"stalled_minutes":20,"silent_minutes":120,"orphan_minutes":10,"card_minutes":3,"max_rows":15}` {
 		t.Fatalf("default value %s", got)
 	}
@@ -57,7 +57,7 @@ func TestRules(t *testing.T) {
 		w.SilentAfter(0) != 2*time.Hour || w.StalledAfter(40) != time.Hour || w.SilentAfter(100) != 150*time.Minute {
 		t.Fatalf("rules %+v", w)
 	}
-	if got := waitsOf(json.RawMessage(`not json`)); got != Defaults() {
+	if got := waitsOf(json.RawMessage(`not json`)); got != defaultWaits() {
 		t.Fatalf("unreadable stored value: %+v", got)
 	}
 }
@@ -74,7 +74,7 @@ func TestFoldKeepsEveryOwnerWait(t *testing.T) {
 		rows = append(rows, modapi.BriefWait{Kind: kind, Since: now.Add(time.Duration(i) * time.Minute), TodoID: fmt.Sprintf("owner-%02d", i)})
 	}
 	d := modapi.BriefDirection{Waits: rows}
-	Defaults().FoldDirection(&d)
+	defaultWaits().FoldDirection(&d)
 	keep, more := d.Waits, d.More
 	if len(keep) != 35 || more != 2 {
 		t.Fatalf("kept %d, more %d; want 35 and 2", len(keep), more)
@@ -89,7 +89,7 @@ func TestFoldKeepsEveryOwnerWait(t *testing.T) {
 	}
 	same := []modapi.BriefWait{{Kind: "stalled", Since: now, TodoID: "b"}, {Kind: "stalled", Since: now, TodoID: "a"}}
 	d.Waits = same
-	Defaults().FoldDirection(&d)
+	defaultWaits().FoldDirection(&d)
 	if d.Waits[0].TodoID != "a" {
 		t.Fatalf("ties are not broken by key: %v", d.Waits)
 	}
@@ -479,7 +479,7 @@ func TestDayMergesAndBounds(t *testing.T) {
 // max_rows bounds only the non-owner tail, in main as well as every leader. Every owner-wait row remains, even when
 // owner rows alone exceed the configured limit; the folded rows become one direction-level "N more" count.
 func TestFoldBriefDirectionKeepsEveryOwnerWait(t *testing.T) {
-	waits := Defaults()
+	waits := defaultWaits()
 	now := time.Now().UTC()
 	for _, ownerDirection := range []bool{false, true} {
 		t.Run(fmt.Sprintf("owner_direction_%v", ownerDirection), func(t *testing.T) {

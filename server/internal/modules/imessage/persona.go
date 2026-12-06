@@ -25,7 +25,7 @@ import (
 // user deletes it (extmgr/imessage.go).
 
 // SetAI turns "Hand to Persona" on or off (the hub keeps the choice).
-func (c *Remote) SetAI(on bool) {
+func (c *imRemote) SetAI(on bool) {
 	c.ai.Store(on)
 	if !on {
 		c.inboxMu.Lock()
@@ -35,10 +35,10 @@ func (c *Remote) SetAI(on bool) {
 }
 
 // AI says whether the messages go to Persona.
-func (c *Remote) AI() bool { return c.ai.Load() }
+func (c *imRemote) AI() bool { return c.ai.Load() }
 
 // zone is the user's time zone (the hub sets Zone); never the machine's, which for a hub is UTC.
-func (c *Remote) zone() *time.Location {
+func (c *imRemote) zone() *time.Location {
 	if c.Zone != nil {
 		if z := c.Zone(); z != nil {
 			return z
@@ -52,11 +52,11 @@ const changesPage = 300
 
 // Changes is connectorwire.Archive: the new messages of the conversations that go to Persona, as knowledge-base chats
 // "imessage-<12 hex>" (the conversation's id) with people "imessage-<hash of their number>".
-func (c *Remote) Changes(ctx context.Context, cursor string, _ int) ([]connectorwire.ChatBatch, string, bool, error) {
+func (c *imRemote) Changes(ctx context.Context, cursor string, _ int) ([]connectorwire.ChatBatch, string, bool, error) {
 	if !c.AI() {
 		return nil, cursor, false, nil
 	}
-	var page ChangesPage
+	var page imChangesPage
 	if err := c.read(ctx, "connector.changes", map[string]any{"id": ID, "cursor": cursor, "limit": changesPage,
 		"days": 30, "keep": KeepContacts}, &page); err != nil {
 		return nil, cursor, false, err
@@ -68,7 +68,7 @@ func (c *Remote) Changes(ctx context.Context, cursor string, _ int) ([]connector
 	return out, page.Next, page.More, nil
 }
 
-func kbBatch(b Batch) connectorwire.ChatBatch {
+func kbBatch(b imBatch) connectorwire.ChatBatch {
 	kind := "dm"
 	if b.Chat.Group {
 		kind = "group"
@@ -104,7 +104,7 @@ func PersonKey(handle string) string {
 }
 
 // lineText is a message as one line of text: what it says, what it answers, what it carries.
-func lineText(m Message) string {
+func lineText(m imMessage) string {
 	switch {
 	case m.Kind == "event":
 		return m.Text
@@ -123,7 +123,7 @@ func lineText(m Message) string {
 	return text
 }
 
-func (a Attachment) describe() string {
+func (a imAttachment) describe() string {
 	switch a.Kind {
 	case "image":
 		return "[图片]"
@@ -140,7 +140,7 @@ func (a Attachment) describe() string {
 
 // Collect is connectorwire.Inbox: the conversations Watch last saw (unread ones open or add to an item; one read
 // elsewhere or answered closes it).
-func (c *Remote) Collect(context.Context) ([]connectorwire.InboxThing, error) {
+func (c *imRemote) Collect(context.Context) ([]connectorwire.InboxThing, error) {
 	if !c.AI() {
 		return nil, nil
 	}
@@ -155,7 +155,7 @@ var errNoReply = errors.New("在「信息」里回复：Persona 不替你发信�
 var errNotHanded = errors.New("「信息」没有交给 Persona（设置 › 连接器 › 信息）")
 
 // Reply: Persona does not send messages (the item's "Reply in Messages" opens Messages with the number).
-func (c *Remote) Reply(context.Context, connectorwire.InboxReply) error { return errNoReply }
+func (c *imRemote) Reply(context.Context, connectorwire.InboxReply) error { return errNoReply }
 
 // How often Watch looks at the Mac for new messages, how many conversations it looks at, and how many of a
 // conversation's last messages go to the inbox (triage, the AI twin).
@@ -168,7 +168,7 @@ var (
 // Watch is connectorwire.Events: every couple of minutes it lists the newest conversations, keeps the inbox's things
 // from them and kicks the knowledge base when anything came in. A Mac that does not answer is waited for (the
 // status says why), so the hub does not restart and log this every few minutes.
-func (c *Remote) Watch(ctx context.Context, changed func(connectorwire.Scope)) error {
+func (c *imRemote) Watch(ctx context.Context, changed func(connectorwire.Scope)) error {
 	for {
 		if c.AI() && c.Status(ctx).State == connectorwire.StateOK {
 			c.look(ctx, changed)
@@ -181,7 +181,7 @@ func (c *Remote) Watch(ctx context.Context, changed func(connectorwire.Scope)) e
 	}
 }
 
-func (c *Remote) look(ctx context.Context, changed func(connectorwire.Scope)) {
+func (c *imRemote) look(ctx context.Context, changed func(connectorwire.Scope)) {
 	things, newest, err := c.rows(ctx)
 	if err != nil {
 		return
@@ -206,8 +206,8 @@ func (c *Remote) look(ctx context.Context, changed func(connectorwire.Scope)) {
 
 // rows are the inbox's things of the newest conversations, those of the last week, and when the newest one moved:
 // what the watch keeps for Collect, and what inbox_things answers a things subscription, one computation (#6317).
-func (c *Remote) rows(ctx context.Context) ([]connectorwire.InboxThing, time.Time, error) {
-	var page ChatsPage
+func (c *imRemote) rows(ctx context.Context) ([]connectorwire.InboxThing, time.Time, error) {
+	var page imChatsPage
 	if err := c.read(ctx, "connector.chats", map[string]any{"id": ID, "limit": watchChats, "keep": KeepContacts}, &page); err != nil {
 		return nil, time.Time{}, err
 	}
@@ -226,7 +226,7 @@ func (c *Remote) rows(ctx context.Context) ([]connectorwire.InboxThing, time.Tim
 }
 
 // thing is a conversation as the inbox sees it; an unread one carries its last messages for triage.
-func (c *Remote) thing(ctx context.Context, chat Chat) connectorwire.InboxThing {
+func (c *imRemote) thing(ctx context.Context, chat imChat) connectorwire.InboxThing {
 	last := strconv.FormatInt(chat.Last.UnixNano(), 10)
 	t := connectorwire.InboxThing{Thread: chat.ID, Kind: "dm", Title: chat.Name, Sender: chat.Name, Preview: MaskCodes(chat.Preview),
 		At: chat.Last, Last: last, ReplyTo: "在「信息」里回复（Persona 不替你发）", Tier: connectorwire.TierAction,
@@ -252,7 +252,7 @@ func (c *Remote) thing(ctx context.Context, chat Chat) connectorwire.InboxThing 
 }
 
 // context is a conversation's last messages as text, read once for each newest message.
-func (c *Remote) context(ctx context.Context, chat, last string) string {
+func (c *imRemote) context(ctx context.Context, chat, last string) string {
 	key := chat + "\n" + last
 	c.inboxMu.Lock()
 	text, ok := c.contexts[key]
@@ -260,7 +260,7 @@ func (c *Remote) context(ctx context.Context, chat, last string) string {
 	if ok {
 		return text
 	}
-	var page MessagesPage
+	var page imMessagesPage
 	if err := c.read(ctx, "connector.older", map[string]any{"id": ID, "chat": chat, "limit": contextLines, "keep": KeepContacts}, &page); err != nil {
 		return ""
 	}
@@ -275,7 +275,7 @@ func (c *Remote) context(ctx context.Context, chat, last string) string {
 }
 
 // transcript is messages as the models read them: "Name (10-30 08:00): …" with full-width punctuation, codes masked.
-func (c *Remote) transcript(msgs []Message) string {
+func (c *imRemote) transcript(msgs []imMessage) string {
 	var b strings.Builder
 	for _, m := range msgs {
 		who := "我"
@@ -299,11 +299,11 @@ var readTools = []string{"imessage_chats", "imessage_read", "imessage_search"}
 // assistant's tools (Tools), which read conversations.
 const inboxThings = "inbox_things"
 
-var _ connectorwire.Catalog = (*Remote)(nil)
+var _ connectorwire.Catalog = (*imRemote)(nil)
 
 // Catalog is connectorwire.Catalog: the read tools as the derived catalog had them (the same names, descriptions and
 // schemas, so a subscription keeps its tool), and inbox_things. None while the switch is off.
-func (c *Remote) Catalog(context.Context) ([]connectorwire.CatalogSource, error) {
+func (c *imRemote) Catalog(context.Context) ([]connectorwire.CatalogSource, error) {
 	src := connectorwire.CatalogSource{ID: ID, Name: c.Name(), Tools: []connectorwire.CatalogTool{}}
 	tools := c.Tools()
 	if len(tools) > 0 {
@@ -318,7 +318,7 @@ func (c *Remote) Catalog(context.Context) ([]connectorwire.CatalogSource, error)
 }
 
 // CatalogCall is connectorwire.Catalog: the read tools' JSON answers (CallJSON, as before), and inbox_things' rows.
-func (c *Remote) CatalogCall(ctx context.Context, q connectorwire.CatalogQuery) (string, error) {
+func (c *imRemote) CatalogCall(ctx context.Context, q connectorwire.CatalogQuery) (string, error) {
 	if q.Tool == inboxThings {
 		if !c.AI() {
 			return "", errNotHanded
@@ -341,7 +341,7 @@ func (c *Remote) CatalogCall(ctx context.Context, q connectorwire.CatalogQuery) 
 }
 
 // Tools is connectorwire.ReadTools: none while the switch is off.
-func (c *Remote) Tools() []proto.Tool {
+func (c *imRemote) Tools() []proto.Tool {
 	if !c.AI() {
 		return nil
 	}
@@ -354,15 +354,15 @@ func (c *Remote) Tools() []proto.Tool {
 }
 
 // Call runs one of the read tools on the Mac's messages (the conversations that go to Persona, codes masked).
-func (c *Remote) Call(ctx context.Context, name string, args json.RawMessage) (string, error) {
+func (c *imRemote) Call(ctx context.Context, name string, args json.RawMessage) (string, error) {
 	v, err := c.answer(ctx, name, args)
 	if err != nil {
 		return "", err
 	}
 	switch v := v.(type) {
-	case ChatsPage:
+	case imChatsPage:
 		return c.chatsText(v), nil
-	case MessagesPage:
+	case imMessagesPage:
 		return c.messagesText(v), nil
 	case hits:
 		return c.hitsText(v.query, v.list), nil
@@ -370,11 +370,11 @@ func (c *Remote) Call(ctx context.Context, name string, args json.RawMessage) (s
 	return "", fmt.Errorf("unknown tool %s", name)
 }
 
-var _ connectorwire.ReadJSON = (*Remote)(nil)
+var _ connectorwire.ReadJSON = (*imRemote)(nil)
 
 // CallJSON is connectorwire.ReadJSON: the same answers for subscriptions, as JSON with an id on each item
 // (persona_json.go).
-func (c *Remote) CallJSON(ctx context.Context, name string, args json.RawMessage) (json.RawMessage, bool, error) {
+func (c *imRemote) CallJSON(ctx context.Context, name string, args json.RawMessage) (json.RawMessage, bool, error) {
 	if !slices.Contains(readTools, name) {
 		return nil, false, nil
 	}
@@ -384,9 +384,9 @@ func (c *Remote) CallJSON(ctx context.Context, name string, args json.RawMessage
 	}
 	var data any
 	switch v := v.(type) {
-	case ChatsPage:
+	case imChatsPage:
 		data = chatsData(v)
-	case MessagesPage:
+	case imMessagesPage:
 		data = messagesData(v)
 	case hits:
 		data = hitsData(v.list)
@@ -398,11 +398,11 @@ func (c *Remote) CallJSON(ctx context.Context, name string, args json.RawMessage
 // hits is what imessage_search found.
 type hits struct {
 	query string
-	list  []Hit
+	list  []imHit
 }
 
 // answer is what a read tool found: a ChatsPage, a MessagesPage or hits.
-func (c *Remote) answer(ctx context.Context, name string, args json.RawMessage) (any, error) {
+func (c *imRemote) answer(ctx context.Context, name string, args json.RawMessage) (any, error) {
 	if !c.AI() {
 		return nil, errNotHanded
 	}
@@ -420,7 +420,7 @@ func (c *Remote) answer(ctx context.Context, name string, args json.RawMessage) 
 	}
 	switch name {
 	case "imessage_chats":
-		var page ChatsPage
+		var page imChatsPage
 		if err := c.read(ctx, "connector.chats", map[string]any{"id": ID, "limit": clamp(a.Limit, 30, 100), "before": a.Before,
 			"keep": KeepContacts}, &page); err != nil {
 			return nil, errors.New(c.explain(err))
@@ -431,7 +431,7 @@ func (c *Remote) answer(ctx context.Context, name string, args json.RawMessage) 
 		if !ValidChat(chat) {
 			return nil, errors.New("chat must be a conversation id from imessage_chats or imessage_search (imessage-<12 hex>)")
 		}
-		var page MessagesPage
+		var page imMessagesPage
 		if err := c.read(ctx, "connector.older", map[string]any{"id": ID, "chat": chat, "limit": clamp(a.Limit, 40, 200),
 			"before": a.Before, "keep": KeepContacts}, &page); err != nil {
 			return nil, errors.New(c.explain(err))
@@ -442,7 +442,7 @@ func (c *Remote) answer(ctx context.Context, name string, args json.RawMessage) 
 			return nil, errors.New("query is empty")
 		}
 		var res struct {
-			Hits []Hit `json:"hits"`
+			Hits []imHit `json:"hits"`
 		}
 		if err := c.read(ctx, "connector.search", map[string]any{"id": ID, "query": a.Query, "limit": clamp(a.Limit, 20, 50),
 			"days": clamp(a.Days, 365, 3650), "keep": KeepContacts}, &res); err != nil {
@@ -460,9 +460,9 @@ func clamp(n, def, most int) int {
 	return min(n, most)
 }
 
-func (c *Remote) when(t time.Time) string { return t.In(c.zone()).Format("2006-01-02 15:04") }
+func (c *imRemote) when(t time.Time) string { return t.In(c.zone()).Format("2006-01-02 15:04") }
 
-func (c *Remote) chatsText(page ChatsPage) string {
+func (c *imRemote) chatsText(page imChatsPage) string {
 	if len(page.Chats) == 0 {
 		return "没有会话。"
 	}
@@ -498,7 +498,7 @@ func (c *Remote) chatsText(page ChatsPage) string {
 	return strings.TrimSpace(b.String())
 }
 
-func (c *Remote) messagesText(page MessagesPage) string {
+func (c *imRemote) messagesText(page imMessagesPage) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "会话「%s」[%s]，旧的在前：\n", page.Chat.Name, page.Chat.ID)
 	if page.More {
@@ -522,7 +522,7 @@ func (c *Remote) messagesText(page MessagesPage) string {
 	return strings.TrimSpace(b.String())
 }
 
-func (c *Remote) hitsText(query string, hits []Hit) string {
+func (c *imRemote) hitsText(query string, hits []imHit) string {
 	if len(hits) == 0 {
 		return "没有找到含「" + query + "」的消息。"
 	}

@@ -188,3 +188,101 @@ func TestCanWorkspaceWrite(t *testing.T) {
 		t.Fatalf("child-autocommit Can = (%+v, %v), want auto_commit_forbidden", dec, err)
 	}
 }
+
+func TestWorkspaceWriteCrossTargetAndReadOnlyConn(t *testing.T) {
+	ctx := t.Context()
+	now := time.Now().UTC()
+	g := NewMemGraph()
+
+	putSessionNode(t, ctx, g, proto.SessionTreeNode{
+		MachineID: "box", SessionID: "root-rw", RootMachineID: "box", RootSessionID: "root-rw", Depth: 0,
+		Workspace: proto.SessionWorkspaceBinding{Mode: proto.WorkspaceModeSharedRO, Path: "/repo", BaseCWD: "/repo"},
+		Policy:    proto.SessionTreePolicy{AllowWrite: true, MaxDepth: 3}, CreatedAt: now, UpdatedAt: now,
+	})
+	// Child with isolated_worktree + AllowWrite=true, but its ConnWorkspace only grants PermRead.
+	if _, err := g.UpsertNode(ctx, GraphNodeFromSessionTreeNode(proto.SessionTreeNode{
+		MachineID: "box", SessionID: "child-ro-conn", ParentMachineID: "box", ParentSessionID: "root-rw", RootMachineID: "box", RootSessionID: "root-rw", Depth: 1,
+		Workspace: proto.SessionWorkspaceBinding{Mode: proto.WorkspaceModeIsolatedWorktree, Path: "/repo/.wt/c1", BaseCWD: "/repo"},
+		Policy:    proto.SessionTreePolicy{AllowWrite: true}, CreatedAt: now, UpdatedAt: now,
+	}, false)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.PutConnection(ctx, nodegraphwire.Connection{
+		Src:    nodegraphwire.SessionNodeID("box", "child-ro-conn"),
+		Dst:    nodegraphwire.SessionNodeID("box", "root-rw"),
+		Kind:   nodegraphwire.ConnParent,
+		Source: nodegraphwire.SourceRuntime,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.PutConnection(ctx, nodegraphwire.Connection{
+		Src:    nodegraphwire.SessionNodeID("box", "child-ro-conn"),
+		Dst:    nodegraphwire.WorktreeNodeID("box", "/repo/.wt/c1"),
+		Kind:   nodegraphwire.ConnWorkspace,
+		Perms:  []nodegraphwire.Perm{nodegraphwire.PermRead},
+		Source: nodegraphwire.SourceRuntime,
+		Meta:   MarshalWorkspaceMeta(proto.SessionWorkspaceBinding{Mode: proto.WorkspaceModeIsolatedWorktree, Path: "/repo/.wt/c1", BaseCWD: "/repo"}),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Unbound / cross-target dst must NOT bypass ConnWorkspace authorization.
+	if dec, err := g.Can(ctx, nodegraphwire.SessionNodeID("box", "child-ro-conn"), nodegraphwire.WorktreeNodeID("box", "/repo/.wt/unrelated"), nodegraphwire.ActionWorkspaceWrite); err != nil || dec.Allowed || dec.Code != "workspace_violation" {
+		t.Fatalf("cross-target Can = (%+v, %v), want workspace_violation", dec, err)
+	}
+	// Read-only ConnWorkspace target must be denied.
+	if dec, err := g.Can(ctx, nodegraphwire.SessionNodeID("box", "child-ro-conn"), nodegraphwire.WorktreeNodeID("box", "/repo/.wt/c1"), nodegraphwire.ActionWorkspaceWrite); err != nil || dec.Allowed || dec.Code != "workspace_violation" {
+		t.Fatalf("ro-conn Can = (%+v, %v), want workspace_violation", dec, err)
+	}
+
+	// Even when child has PermWrite for /repo/.wt/c2, unrelated target must be rejected.
+	putSessionNode(t, ctx, g, proto.SessionTreeNode{
+		MachineID: "box", SessionID: "child-rw", ParentMachineID: "box", ParentSessionID: "root-rw", RootMachineID: "box", RootSessionID: "root-rw", Depth: 1,
+		Workspace: proto.SessionWorkspaceBinding{Mode: proto.WorkspaceModeIsolatedWorktree, Path: "/repo/.wt/c2", BaseCWD: "/repo"},
+		Policy:    proto.SessionTreePolicy{AllowWrite: true}, CreatedAt: now, UpdatedAt: now,
+	})
+	if dec, err := g.Can(ctx, nodegraphwire.SessionNodeID("box", "child-rw"), nodegraphwire.WorktreeNodeID("box", "/repo/.wt/unrelated"), nodegraphwire.ActionWorkspaceWrite); err != nil || dec.Allowed || dec.Code != "workspace_violation" {
+		t.Fatalf("child-rw cross-target Can = (%+v, %v), want workspace_violation", dec, err)
+	}
+	if dec, err := g.Can(ctx, nodegraphwire.SessionNodeID("box", "child-rw"), nodegraphwire.WorktreeNodeID("box", "/repo/.wt/c2"), nodegraphwire.ActionWorkspaceWrite); err != nil || !dec.Allowed {
+		t.Fatalf("child-rw own worktree Can = (%+v, %v), want Allowed=true", dec, err)
+	}
+}
+
+type countConstraint struct {
+	calls *int
+}
+
+func (countConstraint) Kinds() []nodegraphwire.ConnectionKind {
+	return []nodegraphwire.ConnectionKind{nodegraphwire.ConnParent}
+}
+
+func (c countConstraint) ValidatePut(context.Context, Reader, nodegraphwire.Connection) error {
+	*c.calls++
+	return nil
+}
+
+func (countConstraint) ValidateRemove(context.Context, Reader, nodegraphwire.Connection) error {
+	return nil
+}
+
+func TestMemGraphRegisterConstraintDeduplication(t *testing.T) {
+	ctx := t.Context()
+	g := NewMemGraph()
+	calls := 0
+	g.RegisterConstraint(countConstraint{calls: &calls})
+	g.RegisterConstraint(countConstraint{calls: &calls})
+	g.RegisterConstraint(countConstraint{calls: &calls})
+
+	if _, err := g.PutConnection(ctx, nodegraphwire.Connection{
+		Src:    nodegraphwire.SessionNodeID("box", "a"),
+		Dst:    nodegraphwire.SessionNodeID("box", "b"),
+		Kind:   nodegraphwire.ConnParent,
+		Source: nodegraphwire.SourceRuntime,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Fatalf("constraint invoked %d times after duplicate registration, want 1", calls)
+	}
+}

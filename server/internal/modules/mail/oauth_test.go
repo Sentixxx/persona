@@ -151,7 +151,7 @@ func TestGoogleOAuthSignIn(t *testing.T) {
 	state, ch := startFlow(t, s)
 	challenge = ch
 
-	a, err := s.FinishGoogleOAuth(context.Background(), OAuthFinishRequest{State: state, Code: "the-code"})
+	a, err := s.FinishGoogleOAuth(context.Background(), mailOAuthFinishRequest{State: state, Code: "the-code"})
 	if err != nil {
 		t.Fatalf("finish: %v", err)
 	}
@@ -159,7 +159,7 @@ func TestGoogleOAuthSignIn(t *testing.T) {
 		t.Fatalf("account = %+v", a)
 	}
 	// The state is single use.
-	if _, err := s.FinishGoogleOAuth(context.Background(), OAuthFinishRequest{State: state, Code: "the-code"}); err == nil {
+	if _, err := s.FinishGoogleOAuth(context.Background(), mailOAuthFinishRequest{State: state, Code: "the-code"}); err == nil {
 		t.Fatal("state reused")
 	}
 	if strings.Contains(recs.dump(), "rt-secret") {
@@ -190,12 +190,12 @@ func TestGoogleOAuthSignInAgainKeepsAccount(t *testing.T) {
 	fakeGoogle(t, &challenge, "rt-1")
 	state, ch := startFlow(t, s)
 	challenge = ch
-	first, err := s.FinishGoogleOAuth(context.Background(), OAuthFinishRequest{State: state, Code: "the-code"})
+	first, err := s.FinishGoogleOAuth(context.Background(), mailOAuthFinishRequest{State: state, Code: "the-code"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	state, challenge = startFlow(t, s)
-	second, err := s.FinishGoogleOAuth(context.Background(), OAuthFinishRequest{State: state, Code: "the-code"})
+	second, err := s.FinishGoogleOAuth(context.Background(), mailOAuthFinishRequest{State: state, Code: "the-code"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,11 +211,11 @@ func TestGoogleOAuthErrors(t *testing.T) {
 	s, _ := newOAuthService(t)
 	var challenge string
 	fakeGoogle(t, &challenge, "rt")
-	if _, err := s.FinishGoogleOAuth(context.Background(), OAuthFinishRequest{State: "nope", Code: "x"}); err == nil || statusFor(err) != http.StatusBadRequest {
+	if _, err := s.FinishGoogleOAuth(context.Background(), mailOAuthFinishRequest{State: "nope", Code: "x"}); err == nil || statusFor(err) != http.StatusBadRequest {
 		t.Fatalf("unknown state: %v", err)
 	}
 	state, _ := startFlow(t, s)
-	if _, err := s.FinishGoogleOAuth(context.Background(), OAuthFinishRequest{State: state, Error: "access_denied"}); err == nil || !strings.Contains(err.Error(), "access_denied") {
+	if _, err := s.FinishGoogleOAuth(context.Background(), mailOAuthFinishRequest{State: state, Error: "access_denied"}); err == nil || !strings.Contains(err.Error(), "access_denied") {
 		t.Fatalf("denied: %v", err)
 	}
 	// A revoked refresh token asks for a new sign-in.
@@ -276,11 +276,11 @@ func TestGoogleOAuthSurvivesRestart(t *testing.T) {
 	defer s2.Close()
 	s2.SetGoogleClientID(testClientID)
 	s2.verify = s.verify
-	if _, err := s2.FinishGoogleOAuth(context.Background(), OAuthFinishRequest{State: state, Code: "the-code"}); err != nil {
+	if _, err := s2.FinishGoogleOAuth(context.Background(), mailOAuthFinishRequest{State: state, Code: "the-code"}); err != nil {
 		t.Fatalf("finish after restart: %v", err)
 	}
 	// A forged or tampered state is rejected.
-	if _, err := s2.FinishGoogleOAuth(context.Background(), OAuthFinishRequest{State: state[:len(state)-2] + "AA", Code: "the-code"}); err == nil {
+	if _, err := s2.FinishGoogleOAuth(context.Background(), mailOAuthFinishRequest{State: state[:len(state)-2] + "AA", Code: "the-code"}); err == nil {
 		t.Fatal("tampered state accepted")
 	}
 }

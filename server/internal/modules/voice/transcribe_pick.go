@@ -233,13 +233,13 @@ func pickLive(caption string, texts []string) (pick int, dropped []bool) {
 }
 
 // How a final-pass window's reference was used (pickReplay).
-type trRefUse int
+type trRefUse struct{ v int }
 
-const (
-	trRefNone     trRefUse = iota // no reference
-	trRefChecked                  // the sessions were checked against it
-	trRefShort                    // too short to check against: chosen as without one
-	trRefOutvoted                 // the sessions agree with each other and none with it: trusted over it
+var (
+	trRefNone     = trRefUse{0} // no reference
+	trRefChecked  = trRefUse{1} // the sessions were checked against it
+	trRefShort    = trRefUse{2} // too short to check against: chosen as without one
+	trRefOutvoted = trRefUse{3} // the sessions agree with each other and none with it: trusted over it
 )
 
 // A final-pass window's reference that has fewer letters and digits (normalized) than trRefShortShare of the text of

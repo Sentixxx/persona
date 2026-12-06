@@ -17,17 +17,17 @@ const messagesHome = "testdata/home" // synthetic (testdata/gen/make.py)
 
 func TestLocalConnectorsOnlyOnAMac(t *testing.T) {
 	ctx := context.Background()
-	res, err := serveLocalConnector(ctx, &Reader{Home: messagesHome}, false, "connector.list", nil)
+	res, err := serveLocalConnector(ctx, &imReader{Home: messagesHome}, false, "connector.list", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if raw, _ := json.Marshal(res); string(raw) != `{"connectors":[]}` {
 		t.Errorf("list = %s", raw)
 	}
-	if _, err := serveLocalConnector(ctx, &Reader{Home: messagesHome}, false, "connector.chats", json.RawMessage(`{"id":"imessage"}`)); err == nil {
+	if _, err := serveLocalConnector(ctx, &imReader{Home: messagesHome}, false, "connector.chats", json.RawMessage(`{"id":"imessage"}`)); err == nil {
 		t.Error("chats off a Mac")
 	}
-	if _, err := serveLocalConnector(ctx, &Reader{Home: messagesHome}, true, "connector.chats", json.RawMessage(`{"id":"github"}`)); err == nil {
+	if _, err := serveLocalConnector(ctx, &imReader{Home: messagesHome}, true, "connector.chats", json.RawMessage(`{"id":"github"}`)); err == nil {
 		t.Error("a connector this node does not have")
 	}
 }
@@ -37,7 +37,7 @@ func TestLocalConnectorWithoutPermission(t *testing.T) {
 	ctx := context.Background()
 	denied := filepath.Join(t.TempDir(), "sqlite3")
 	_ = os.WriteFile(denied, []byte("#!/bin/sh\necho 'Error: in prepare, authorization denied (23)' >&2\nexit 1\n"), 0o755)
-	r := &Reader{Home: messagesHome, SQLite: denied, Via: "ssh"}
+	r := &imReader{Home: messagesHome, SQLite: denied, Via: "ssh"}
 	res, err := serveLocalConnector(ctx, r, true, "connector.list", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -65,12 +65,12 @@ func TestLocalConnectorWithoutPermission(t *testing.T) {
 
 func TestLocalConnectorReadsMessages(t *testing.T) {
 	ctx := context.Background()
-	r := &Reader{Home: messagesHome, SQLite: sqlite3WithJSON(t)}
+	r := &imReader{Home: messagesHome, SQLite: sqlite3WithJSON(t)}
 	res, err := serveLocalConnector(ctx, r, true, "connector.chats", json.RawMessage(`{"id":"imessage","limit":2}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	chats := res.(ChatsPage)
+	chats := res.(imChatsPage)
 	if len(chats.Chats) != 2 || !chats.More || chats.Before == "" {
 		t.Fatalf("chats = %+v", chats)
 	}
@@ -78,7 +78,7 @@ func TestLocalConnectorReadsMessages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if page := res.(MessagesPage); len(page.Messages) != 3 || !page.More || page.Chat.ID != chats.Chats[0].ID {
+	if page := res.(imMessagesPage); len(page.Messages) != 3 || !page.More || page.Chat.ID != chats.Chats[0].ID {
 		t.Errorf("older = %+v", page)
 	}
 	_, err = serveLocalConnector(ctx, r, true, "connector.older", json.RawMessage(`{"id":"imessage","chat":"imessage-000000000000"}`))
@@ -92,7 +92,7 @@ func TestLocalConnectorReadsMessages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if changes := res.(ChangesPage); len(changes.Batches) != 4 || changes.Next != "22" {
+	if changes := res.(imChangesPage); len(changes.Batches) != 4 || changes.Next != "22" {
 		t.Errorf("changes = %d batches, next %q", len(changes.Batches), changes.Next)
 	}
 	res, err = serveLocalConnector(ctx, r, true, "connector.search", json.RawMessage(`{"id":"imessage","query":"周五","days":4000}`))

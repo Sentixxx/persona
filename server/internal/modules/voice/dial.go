@@ -31,7 +31,7 @@ import (
 // keyCommandWaitDelay once the command has exited; without it Output read the pipe until that process ended, and the
 // call start waited with it. Once the command has exited, what it left in its group is stopped too: the group is no
 // longer the extension's, so nothing else would ever stop it, and the command runs for every conversation and list.
-func (p *Provider) credential(ctx context.Context) (string, error) {
+func (p *voiceProvider) credential(ctx context.Context) (string, error) {
 	switch {
 	case p.Key != "":
 		return p.Key, nil
@@ -79,7 +79,7 @@ func firstLine(b []byte) string {
 // httpClient reaches the provider: directly, or through its SSH machine. GET /models, GET /voices and the session's
 // WebSocket use it. One client per SSH machine: its lists reuse one `ssh -W` connection, closed after 90 s idle (a
 // client per call left every list's ssh process open for good). An upgraded WebSocket is taken out of the pool.
-func (p *Provider) httpClient() *http.Client {
+func (p *voiceProvider) httpClient() *http.Client {
 	if p.SSH == "" {
 		return directClient
 	}
@@ -270,16 +270,16 @@ func (c *cmdConn) Close() error {
 	return nil
 }
 
-func (c *cmdConn) LocalAddr() net.Addr              { return sshAddr("ssh") }
-func (c *cmdConn) RemoteAddr() net.Addr             { return sshAddr(c.addr) }
+func (c *cmdConn) LocalAddr() net.Addr              { return sshAddr{"ssh"} }
+func (c *cmdConn) RemoteAddr() net.Addr             { return sshAddr{c.addr} }
 func (c *cmdConn) SetDeadline(time.Time) error      { return nil }
 func (c *cmdConn) SetReadDeadline(time.Time) error  { return nil }
 func (c *cmdConn) SetWriteDeadline(time.Time) error { return nil }
 
-type sshAddr string
+type sshAddr struct{ s string }
 
 func (a sshAddr) Network() string { return "ssh" }
-func (a sshAddr) String() string  { return string(a) }
+func (a sshAddr) String() string  { return a.s }
 
 // tailBuffer keeps the last 2 KB written to it.
 type tailBuffer struct {

@@ -16,7 +16,7 @@ type contacts struct {
 	byEmail  map[string]string
 }
 
-func (r *Reader) addressBooks() []string {
+func (r *imReader) addressBooks() []string {
 	dir := filepath.Join(r.Home, "Library", "Application Support", "AddressBook")
 	books, _ := filepath.Glob(filepath.Join(dir, "Sources", "*", "AddressBook-v22.abcddb"))
 	return append([]string{filepath.Join(dir, "AddressBook-v22.abcddb")}, books...)
@@ -32,7 +32,7 @@ type contactRow struct {
 
 const contactName = `r.ZFIRSTNAME AS first, r.ZLASTNAME AS last, r.ZNICKNAME AS nick, r.ZORGANIZATION AS org`
 
-func (r *Reader) loadContacts(ctx context.Context) (*contacts, error) {
+func (r *imReader) loadContacts(ctx context.Context) (*contacts, error) {
 	c := &contacts{byNumber: map[string]string{}, bySeven: map[string]string{}, byEmail: map[string]string{}}
 	var lastErr error
 	read := 0

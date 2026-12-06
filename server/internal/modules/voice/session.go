@@ -74,7 +74,7 @@ type conversation struct {
 
 	mu         sync.Mutex
 	closed     bool
-	p          *Provider
+	p          *voiceProvider
 	w          wire
 	model      string // the provider's model id
 	modelID    string // <provider>/<model>, what the app knows

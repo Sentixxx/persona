@@ -15,7 +15,7 @@ import (
 )
 
 // multiChatFixture copies only the repository's synthetic databases before adding associations to the copy.
-func multiChatFixture(t *testing.T) *Reader {
+func multiChatFixture(t *testing.T) *imReader {
 	t.Helper()
 	home := t.TempDir()
 	for _, name := range []string{
@@ -35,7 +35,7 @@ func multiChatFixture(t *testing.T) *Reader {
 			t.Fatal(err)
 		}
 	}
-	r := &Reader{Home: home, SQLite: sqlite3WithJSON(t), Via: "ssh"}
+	r := &imReader{Home: home, SQLite: sqlite3WithJSON(t), Via: "ssh"}
 	modifyMultiChatFixture(t, r, `
 INSERT INTO chat_message_join(chat_id, message_id, message_date)
   SELECT 2, ROWID, date FROM message WHERE ROWID IN (3, 5, 6, 9);
@@ -53,14 +53,14 @@ UPDATE message SET text = 'shared needle new' WHERE ROWID = 9;
 	return r
 }
 
-func modifyMultiChatFixture(t *testing.T, r *Reader, sql string) {
+func modifyMultiChatFixture(t *testing.T, r *imReader, sql string) {
 	t.Helper()
 	if out, err := exec.Command(r.SQLite, r.chatDB(), sql).CombinedOutput(); err != nil {
 		t.Fatalf("synthetic fixture setup: %v: %s", err, out)
 	}
 }
 
-func messageIDs(messages []Message) []string {
+func messageIDs(messages []imMessage) []string {
 	var ids []string
 	for _, m := range messages {
 		ids = append(ids, m.ID)
@@ -177,7 +177,7 @@ UPDATE chat_message_join SET message_date = (SELECT date FROM message WHERE ROWI
 		})
 	}
 	// A saved date.ROWID cursor remains valid after restarting the reader, with ROWID breaking ties.
-	restarted := &Reader{Home: r.Home, SQLite: r.SQLite, Via: r.Via}
+	restarted := &imReader{Home: r.Home, SQLite: r.SQLite, Via: r.Via}
 	legacy := fmt.Sprintf("%d.6", at)
 	page, err := restarted.Messages(ctx, conversation, 3, legacy, KeepContacts)
 	if err != nil || !reflect.DeepEqual(messageIDs(page.Messages), []string{"2", "3", "5"}) ||
@@ -204,7 +204,7 @@ func TestMultiChatChangesPagesAndLegacyCursor(t *testing.T) {
 		t.Fatalf("limit-1 boundary = %+v, ids %v", boundary, got)
 	}
 	// A numeric cursor saved by an older version remains valid on a fresh Reader.
-	restarted := &Reader{Home: r.Home, SQLite: r.SQLite, Via: r.Via}
+	restarted := &imReader{Home: r.Home, SQLite: r.SQLite, Via: r.Via}
 	again, err := restarted.Changes(ctx, "8", 1, fixtureSince, KeepContacts)
 	if err != nil || !reflect.DeepEqual(boundary, again) {
 		t.Fatalf("restart at legacy cursor = %+v, %v", again, err)

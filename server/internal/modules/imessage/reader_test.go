@@ -33,9 +33,9 @@ func sqlite3WithJSON(t *testing.T) string {
 
 // fixture reads testdata/home: a made-up Mac home with Messages' chat.db and an address book (testdata/gen/make.py),
 // every row synthetic. It needs the sqlite3 command line, which macOS has; elsewhere the test is skipped.
-func fixture(t *testing.T) *Reader {
+func fixture(t *testing.T) *imReader {
 	t.Helper()
-	return &Reader{Home: "testdata/home", SQLite: sqlite3WithJSON(t), Via: "ssh"}
+	return &imReader{Home: "testdata/home", SQLite: sqlite3WithJSON(t), Via: "ssh"}
 }
 
 func TestChatsAreConversationsNewestFirst(t *testing.T) {
@@ -67,7 +67,7 @@ func TestChatsAreConversationsNewestFirst(t *testing.T) {
 	}
 	zhang, hike := page.Chats[0], page.Chats[3]
 	if strings.Join(zhang.Services, ",") != "SMS,iMessage" || zhang.Unread != 1 || zhang.Group || len(zhang.Members) != 1 ||
-		zhang.Members[0] != (Person{Handle: "+15550100", Name: "张三"}) {
+		zhang.Members[0] != (imPerson{Handle: "+15550100", Name: "张三"}) {
 		t.Errorf("张三 = %+v", zhang)
 	}
 	if !hike.Group || hike.Unread != 1 || len(hike.Members) != 3 || !page.Chats[2].FromMe {
@@ -138,7 +138,7 @@ func TestMessagesOfAConversation(t *testing.T) {
 	if m[3].ReplyTo != "示例消息：周五下午三点见" {
 		t.Errorf("reply = %+v", m[3])
 	}
-	if len(m[4].Attachments) != 1 || m[4].Attachments[0] != (Attachment{Kind: "image", Name: "IMG_0001.HEIC", Mime: "image/heic", Size: 1234567}) {
+	if len(m[4].Attachments) != 1 || m[4].Attachments[0] != (imAttachment{Kind: "image", Name: "IMG_0001.HEIC", Mime: "image/heic", Size: 1234567}) {
 		t.Errorf("photo = %+v", m[4])
 	}
 	if !m[5].Edited || !m[6].Unsent || !m[7].Unread || m[6].Unread {
@@ -215,7 +215,7 @@ func TestMessagesOfAConversation(t *testing.T) {
 
 func TestStatus(t *testing.T) {
 	ctx := context.Background()
-	if st := (&Reader{Home: t.TempDir()}).Status(ctx); st.State != connectorwire.StateNotConfigured {
+	if st := (&imReader{Home: t.TempDir()}).Status(ctx); st.State != connectorwire.StateNotConfigured {
 		t.Errorf("no Messages: %+v", st)
 	}
 
@@ -223,15 +223,15 @@ func TestStatus(t *testing.T) {
 	dir := t.TempDir()
 	denied := filepath.Join(dir, "sqlite3")
 	_ = os.WriteFile(denied, []byte("#!/bin/sh\necho 'Error: unable to open database \"chat.db\": unable to open database file' >&2\nexit 1\n"), 0o755)
-	ssh := (&Reader{Home: "testdata/home", SQLite: denied, Via: "ssh"}).Status(ctx)
+	ssh := (&imReader{Home: "testdata/home", SQLite: denied, Via: "ssh"}).Status(ctx)
 	if ssh.State != connectorwire.StateNoPermission || len(ssh.Guide) != 3 || !strings.Contains(ssh.Guide[1], "允许远程用户完全访问磁盘") {
 		t.Errorf("ssh: %+v", ssh)
 	}
-	launchd := (&Reader{Home: "testdata/home", SQLite: denied, Via: "launchd", Executable: "/opt/persona/personad"}).Status(ctx)
+	launchd := (&imReader{Home: "testdata/home", SQLite: denied, Via: "launchd", Executable: "/opt/persona/personad"}).Status(ctx)
 	if launchd.State != connectorwire.StateNoPermission || !strings.Contains(launchd.Guide[1], "/opt/persona/personad") {
 		t.Errorf("launchd: %+v", launchd)
 	}
-	if _, err := (&Reader{Home: "testdata/home", SQLite: denied}).Chats(ctx, 10, "", ""); !errors.Is(err, ErrNoPermission) {
+	if _, err := (&imReader{Home: "testdata/home", SQLite: denied}).Chats(ctx, 10, "", ""); !errors.Is(err, ErrNoPermission) {
 		t.Errorf("chats without permission: %v", err)
 	}
 

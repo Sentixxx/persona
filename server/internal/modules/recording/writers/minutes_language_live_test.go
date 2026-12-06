@@ -77,16 +77,16 @@ func strayPhotoConclusions(a minutesAnswer) []string {
 	cited := map[modelPhoto]bool{}
 	for _, tp := range a.Topics {
 		for _, p := range tp.Points {
-			cited[p.Photo] = cited[p.Photo] || p.Photo > 0
+			cited[p.Photo] = cited[p.Photo] || p.Photo.v > 0
 		}
 		for _, d := range tp.Decisions {
-			cited[d.Photo] = cited[d.Photo] || d.Photo > 0
+			cited[d.Photo] = cited[d.Photo] || d.Photo.v > 0
 		}
 	}
 	var out []string
 	for _, c := range a.Conclusions {
-		if c.Photo > 0 && !cited[c.Photo] {
-			out = append(out, string(c.Text))
+		if c.Photo.v > 0 && !cited[c.Photo] {
+			out = append(out, c.Text.v)
 		}
 	}
 	return out

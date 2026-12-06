@@ -111,7 +111,7 @@ type trJob struct {
 	ups   chan trUp
 	reads chan trRead
 
-	p        *Provider
+	p        *voiceProvider
 	model    string
 	fake     *trFake
 	mode     string

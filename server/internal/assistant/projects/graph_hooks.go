@@ -67,6 +67,9 @@ func (c projectOwnerLockConstraint) ValidatePut(ctx context.Context, g nodegraph
 }
 
 func (c projectOwnerLockConstraint) ValidateRemove(ctx context.Context, g nodegraph.Reader, prev nodegraphwire.Connection) error {
+	if prev.Kind == nodegraphwire.ConnBelongsTo && prev.Locked && !isOwnerFiling(ctx) {
+		return sessiontree.ErrInvalidState
+	}
 	if prev.Kind == nodegraphwire.ConnParent && !isOwnerFiling(ctx) {
 		filings, err := g.ListConnections(ctx, nodegraphwire.ConnFilter{Src: &prev.Src, Kind: nodegraphwire.ConnBelongsTo})
 		if err != nil {

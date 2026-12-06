@@ -100,6 +100,26 @@ func TestNodeGraphBackfillParity(t *testing.T) {
 	if err != nil || len(roots) != 1 || roots[0].ID != nodegraphwire.SessionNodeID("box", "main") {
 		t.Fatalf("project_root = %+v, err=%v", roots, err)
 	}
+
+	// Verify backfill succeeds when all session_tree_nodes have allow_outbound=false
+	// and a held_out attachment exists (requires channel::external node in Step 1e).
+	if _, err := d.pool.Exec(ctx, `
+		DROP TABLE connections, nodes;
+		TRUNCATE session_tree_user_references, session_tree_attachments, session_tree_projects, session_tree_project_root, task_links, todos, session_tree_nodes CASCADE;
+		INSERT INTO session_tree_nodes (
+			machine_id, session_id, parent_machine, parent_session, root_machine, root_session,
+			depth, kind, title, state, workspace_mode, workspace_path, workspace_base_cwd,
+			max_depth, max_active_children, max_tree_active, allow_write, allow_outbound,
+			resume_handle, reference_allowlist
+		) VALUES
+			('box', 'main-no-out', '', '', 'box', 'main-no-out', 0, 'session', 'Main', 'active', 'shared_ro', '/repo', '/repo', 4, 4, 12, true, false, '', '[]'::jsonb),
+			('box', 'held-worker', 'box', 'main-no-out', 'box', 'main-no-out', 1, 'session', 'Held', 'active', 'shared_ro', '/repo', '/repo', 4, 4, 12, false, false, '', '[]'::jsonb);
+		INSERT INTO session_tree_attachments (subject_kind, subject_id, node_machine, node_session, state, source, locked, confidence, updated_at)
+			VALUES ('session', '["box","held-worker"]', 'box', 'held-worker', 'held_out', 'user', true, 1, now());
+	`+string(sqlBytes)); err != nil {
+		t.Fatalf("held_out backfill with allow_outbound=false failed: %v", err)
+	}
+	assertConn(nodegraphwire.SessionNodeID("box", "held-worker"), nodegraphwire.ExternalNodeID(), nodegraphwire.ConnBelongsTo)
 }
 
 func TestNodeGraphEndpointFKOrderingAndRevisionBump(t *testing.T) {
@@ -345,5 +365,68 @@ func TestNodeGraphDualWriteCascadeAndCanAccuracy(t *testing.T) {
 	dUnv, ok := outboundgate.AsDenial(gate.CheckPolicy(ctx, outboundgate.NewCaller("box", "root"), "send"))
 	if !ok || !dUnv.Unverified() {
 		t.Fatalf("closed DB gate denial = (%+v, %v), want Unverified", dUnv, ok)
+	}
+}
+
+func TestNodeGraphHandoverSiblingAllowlistSync(t *testing.T) {
+	ctx := t.Context()
+	d := open(t)
+	g := newDBNodeGraphAdapter(d)
+
+	rootNode, err := d.SessionTreeUpsertRoot(ctx, proto.SessionTreeRootRequest{
+		MachineID: "box",
+		SessionID: "root",
+		Policy:    &proto.SessionTreePolicy{MaxDepth: 4, MaxActiveChildren: 4, MaxTreeActive: 12, AllowWrite: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s1, err := d.SessionTreeSpawnChild(ctx, proto.SessionTreeSpawnRequest{
+		ParentMachineID: "box", ParentSessionID: "root", SessionID: "sib-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s2, err := d.SessionTreeSpawnChild(ctx, proto.SessionTreeSpawnRequest{
+		ParentMachineID: "box", ParentSessionID: "root", SessionID: "sib-2",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.SessionTreeSetReferenceAllowlist(ctx, sessiontree.KeyOf(rootNode), sessiontree.KeyOf(s1), []sessiontree.NodeKey{sessiontree.KeyOf(s2)}); err != nil {
+		t.Fatal(err)
+	}
+
+	yes, artifact := true, "Handover to successor"
+	patched, err := d.SessionTreePatchRuntime(ctx, proto.SessionTreeRuntimePatch{
+		Machine: "box", Session: s2.SessionID, Hibernated: &yes, HandoverPending: &yes, HandoverArtifact: &artifact,
+	}, s2.UpdatedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := assistantwire.SessionTreeLaunchReservation{OperationID: "op-sib-sync", Target: "sib-2-next", MachineCap: 4}
+	next, err := d.SessionTreeContinueNode(ctx, "box", s2.SessionID, patched.UpdatedAt, res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	op := assistantwire.SessionTreeLaunchOperation{
+		OperationID: res.OperationID, MachineID: "box", SessionID: wireids.SessionID(next.SessionID), Target: res.Target,
+	}
+	if err := d.SessionTreeDispatchLaunch(ctx, op, next.UpdatedAt, next.Workspace); err != nil {
+		t.Fatal(err)
+	}
+	op.Phase = assistantwire.SessionTreeLaunchDispatched
+	if _, err := d.SessionTreeFinishLaunch(ctx, op, "thread-next", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	s1ID := nodegraphwire.SessionNodeID("box", "sib-1")
+	shares, err := g.ListConnections(ctx, nodegraphwire.ConnFilter{Src: &s1ID, Kind: nodegraphwire.ConnSiblingShare})
+	if err != nil || len(shares) != 1 || shares[0].Dst != nodegraphwire.SessionNodeID("box", "sib-2-next") {
+		t.Fatalf("ConnSiblingShare after handover = %+v, err=%v (want single edge to box/sib-2-next)", shares, err)
+	}
+	_, allowlist, _, err := d.SessionTreeReferenceRules(ctx, sessiontree.KeyOf(s1))
+	if err != nil || len(allowlist) != 1 || allowlist[0].SessionID != "sib-2-next" {
+		t.Fatalf("ReferenceAllowlist after handover = %+v, err=%v", allowlist, err)
 	}
 }

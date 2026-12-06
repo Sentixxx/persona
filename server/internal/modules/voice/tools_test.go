@@ -80,7 +80,7 @@ func TestFormUpstreamDeclaresToolsAndHandsOver(t *testing.T) {
 		}
 	})
 	form, _ := json.Marshal(map[string]any{"url": up.url(), "dialect": "live", "models": []string{"m1"}})
-	cfg, err := Merge(Sources{Form: form, Key: "k"})
+	cfg, err := Merge(voiceSources{Form: form, Key: "k"})
 	if err != nil || len(cfg.Providers) != 1 || cfg.Providers[0].ID != FormProvider || cfg.Providers[0].Tools != nil {
 		t.Fatalf("%+v %v", cfg, err)
 	}
@@ -121,7 +121,7 @@ func TestRefusedToolsStartTheSessionWithoutThem(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			hub := newFakeHub(t)
 			up := refusingTools(t, refuse)
-			pl := testPlugin(t, Config{Providers: []Provider{{ID: "rt", URL: up.url(), Models: []string{"m1"}}}}, hub.server(t))
+			pl := testPlugin(t, voiceConfig{Providers: []voiceProvider{{ID: "rt", URL: up.url(), Models: []string{"m1"}}}}, hub.server(t))
 			a := dialApp(t, pl, map[string]any{"type": "start"})
 			a.until(ofType("ready"))
 			if _, tools := sessionStart(up); len(tools) != len(toolNames) {
@@ -157,7 +157,7 @@ func TestRefusedWithoutToolsTooIsNotRemembered(t *testing.T) {
 			u.send(c, map[string]any{"type": "error", "error": map[string]any{"code": "unknown_parameter", "message": "unknown parameter"}})
 		}
 	})
-	pl := testPlugin(t, Config{Providers: []Provider{{ID: "rt", URL: up.url(), Models: []string{"m1"}}}}, hub.server(t))
+	pl := testPlugin(t, voiceConfig{Providers: []voiceProvider{{ID: "rt", URL: up.url(), Models: []string{"m1"}}}}, hub.server(t))
 	a := dialApp(t, pl, map[string]any{"type": "start"})
 	if f := a.until(ofType("error")); f["fatal"] != true || !strings.Contains(f["message"].(string), "unknown parameter") {
 		t.Fatalf("%v", f)
@@ -173,7 +173,7 @@ func TestExplicitToolsHaveNoFallback(t *testing.T) {
 	t.Run("false", func(t *testing.T) {
 		hub := newFakeHub(t)
 		up := refusingTools(t, unknownTools)
-		pl := testPlugin(t, Config{Providers: []Provider{{ID: "rt", URL: up.url(), Models: []string{"m1"}, Tools: new(false)}}}, hub.server(t))
+		pl := testPlugin(t, voiceConfig{Providers: []voiceProvider{{ID: "rt", URL: up.url(), Models: []string{"m1"}, Tools: new(false)}}}, hub.server(t))
 		a := dialApp(t, pl, map[string]any{"type": "start"})
 		a.until(ofType("ready"))
 		if start, tools := sessionStart(up); len(tools) != 0 || start["tools"] != nil {
@@ -186,7 +186,7 @@ func TestExplicitToolsHaveNoFallback(t *testing.T) {
 	t.Run("true", func(t *testing.T) {
 		hub := newFakeHub(t)
 		up := refusingTools(t, unknownTools)
-		pl := testPlugin(t, Config{Providers: []Provider{{ID: "rt", URL: up.url(), Models: []string{"m1"}, Tools: new(true)}}}, hub.server(t))
+		pl := testPlugin(t, voiceConfig{Providers: []voiceProvider{{ID: "rt", URL: up.url(), Models: []string{"m1"}, Tools: new(true)}}}, hub.server(t))
 		a := dialApp(t, pl, map[string]any{"type": "start"})
 		if f := a.until(ofType("error")); f["fatal"] != true || !strings.Contains(f["message"].(string), "session.tools") {
 			t.Fatalf("%v", f)
@@ -214,7 +214,7 @@ func TestAuthErrorHasNoFallback(t *testing.T) {
 		}))
 		t.Cleanup(srv.Close)
 		url := "ws" + strings.TrimPrefix(srv.URL, "http") + "/v1/live"
-		pl := testPlugin(t, Config{Providers: []Provider{{ID: "rt", URL: url, Models: []string{"m1"}}}}, hub.server(t))
+		pl := testPlugin(t, voiceConfig{Providers: []voiceProvider{{ID: "rt", URL: url, Models: []string{"m1"}}}}, hub.server(t))
 		a := dialApp(t, pl, map[string]any{"type": "start"})
 		if f := a.until(ofType("error")); f["fatal"] != true || f["code"] != codeUpstreamForbidden {
 			t.Fatalf("%v", f)
@@ -230,7 +230,7 @@ func TestAuthErrorHasNoFallback(t *testing.T) {
 				u.send(c, map[string]any{"type": "error", "error": map[string]any{"code": "invalid_api_key", "message": "Incorrect API key provided"}})
 			}
 		})
-		pl := testPlugin(t, Config{Providers: []Provider{{ID: "rt", URL: up.url(), Models: []string{"m1"}}}}, hub.server(t))
+		pl := testPlugin(t, voiceConfig{Providers: []voiceProvider{{ID: "rt", URL: up.url(), Models: []string{"m1"}}}}, hub.server(t))
 		a := dialApp(t, pl, map[string]any{"type": "start"})
 		if f := a.until(ofType("error")); f["fatal"] != true || !strings.Contains(f["message"].(string), "API key") {
 			t.Fatalf("%v", f)
@@ -271,7 +271,7 @@ func TestRefusedTools(t *testing.T) {
 
 // hub.json's "tools": unset is auto, true and false are kept as said; only the live dialect declares any.
 func TestToolsMode(t *testing.T) {
-	c, err := Merge(Sources{HubJSON: json.RawMessage(`{"providers":[
+	c, err := Merge(voiceSources{HubJSON: json.RawMessage(`{"providers":[
 		{"id":"auto","url":"wss://a.example.com/v1/live"},
 		{"id":"on","url":"wss://b.example.com/v1/live","tools":true},
 		{"id":"off","url":"wss://c.example.com/v1/live","tools":false},

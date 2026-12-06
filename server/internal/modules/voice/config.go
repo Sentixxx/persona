@@ -42,8 +42,8 @@ const (
 
 // Config is the plugin's configuration: the upstreams of the hub.json entry the hub took over and of the settings
 // form, merged (Merge, docs/assistant/voice.md "Configurable GPT-Live upstream"); a hand-run plugin's is given whole (the old format).
-type Config struct {
-	Providers []Provider `json:"providers"`
+type voiceConfig struct {
+	Providers []voiceProvider `json:"providers"`
 	// Default is the model a conversation uses when the app names none ("<provider>/<model>"); empty: the first
 	// provider's default.
 	Default string `json:"default,omitempty"`
@@ -95,7 +95,7 @@ const GatewayProvider = "gateway"
 
 // Form is the built-in extension's settings form (its manifest's configuration, extmgr/voice_extension.go): one upstream
 // and how the model talks; the upstream's key is the extension's secret "key".
-type Form struct {
+type voiceForm struct {
 	URL          string   `json:"url"`
 	Name         string   `json:"name"`
 	Dialect      string   `json:"dialect"`
@@ -115,7 +115,7 @@ type Form struct {
 }
 
 // Sources are where the built-in extension's settings come from (docs/assistant/voice.md "How the extension receives config").
-type Sources struct {
+type voiceSources struct {
 	// Form is the settings form (PERSONA_EXTENSION_CONFIG), Key and TTSKey its secrets (PERSONA_EXTENSION_SECRETS).
 	Form   json.RawMessage
 	Key    string
@@ -132,17 +132,17 @@ type Sources struct {
 // an address and a key; the form's owner and notes over hub.json's. A form holding providers is the old format (a
 // plugin run by hand, or hub.json's config given as the plugin's own): taken whole. No usable upstream is not an
 // error: Setup says what is missing.
-func Merge(s Sources) (Config, error) {
-	var c Config
+func Merge(s voiceSources) (voiceConfig, error) {
+	var c voiceConfig
 	form := bytes.TrimSpace(s.Form)
 	if len(form) > 0 {
 		var keys map[string]json.RawMessage
 		if err := json.Unmarshal(form, &keys); err != nil {
-			return Config{}, fmt.Errorf("config: %w", err)
+			return voiceConfig{}, fmt.Errorf("config: %w", err)
 		}
 		if _, old := keys["providers"]; old {
 			if err := json.Unmarshal(form, &c); err != nil {
-				return Config{}, fmt.Errorf("config: %w", err)
+				return voiceConfig{}, fmt.Errorf("config: %w", err)
 			}
 			if strings.TrimSpace(c.TTSURL) != "" {
 				c.TTSKey = strings.TrimSpace(s.TTSKey)
@@ -152,22 +152,22 @@ func Merge(s Sources) (Config, error) {
 	}
 	if raw := bytes.TrimSpace(s.HubJSON); len(raw) > 0 {
 		if err := json.Unmarshal(raw, &c); err != nil {
-			return Config{}, fmt.Errorf("hub.json config: %w", err)
+			return voiceConfig{}, fmt.Errorf("hub.json config: %w", err)
 		}
 		if err := c.validateProviders(); err != nil {
-			return Config{}, fmt.Errorf("hub.json %w", err)
+			return voiceConfig{}, fmt.Errorf("hub.json %w", err)
 		}
 	}
-	var f Form
+	var f voiceForm
 	if len(form) > 0 {
 		if err := json.Unmarshal(form, &f); err != nil {
-			return Config{}, fmt.Errorf("config: %w", err)
+			return voiceConfig{}, fmt.Errorf("config: %w", err)
 		}
 	}
 	c.Owner, c.Notes = firstNonEmpty(f.Owner, c.Owner), firstNonEmpty(f.Notes, c.Notes)
 	c.ArchiveMachine, c.ArchiveDir = firstNonEmpty(strings.TrimSpace(f.ArchiveMachine), c.ArchiveMachine), firstNonEmpty(strings.TrimSpace(f.ArchiveDir), c.ArchiveDir)
 	if err := c.validateArchive(); err != nil {
-		return Config{}, err
+		return voiceConfig{}, err
 	}
 	formTTSURL := strings.TrimSpace(f.TTSURL)
 	c.TTSURL = firstNonEmpty(formTTSURL, strings.TrimSpace(c.TTSURL))
@@ -184,34 +184,34 @@ func Merge(s Sources) (Config, error) {
 	fromHubJSON := len(c.Providers) > 0
 	switch {
 	case f.URL == "":
-	case slices.ContainsFunc(c.Providers, func(p Provider) bool { return p.ID == FormProvider }):
+	case slices.ContainsFunc(c.Providers, func(p voiceProvider) bool { return p.ID == FormProvider }):
 		c.Warnings = append(c.Warnings, WarnFormIDTaken)
 	case s.Key == "":
 		if fromHubJSON {
 			c.Warnings = append(c.Warnings, WarnFormNoKey)
 		}
 	default:
-		p := Provider{ID: FormProvider, Name: f.Name, URL: f.URL, Dialect: f.Dialect, Key: s.Key, Models: f.Models,
+		p := voiceProvider{ID: FormProvider, Name: f.Name, URL: f.URL, Dialect: f.Dialect, Key: s.Key, Models: f.Models,
 			DefaultModel: f.DefaultModel, InputRate: f.InputRate}
 		if err := p.validate(); err != nil {
-			return Config{}, fmt.Errorf("settings form: %w", err)
+			return voiceConfig{}, fmt.Errorf("settings form: %w", err)
 		}
 		c.Providers = append(c.Providers, p)
 	}
 	if raw := bytes.TrimSpace(s.Gateway); len(raw) > 0 {
-		var gw Provider
+		var gw voiceProvider
 		if err := json.Unmarshal(raw, &gw); err != nil {
-			return Config{}, fmt.Errorf("gateway config: %w", err)
+			return voiceConfig{}, fmt.Errorf("gateway config: %w", err)
 		}
 		if err := gw.validate(); err != nil {
-			return Config{}, fmt.Errorf("gateway %w", err)
+			return voiceConfig{}, fmt.Errorf("gateway %w", err)
 		}
-		if !slices.ContainsFunc(c.Providers, func(p Provider) bool { return p.ID == gw.ID }) {
+		if !slices.ContainsFunc(c.Providers, func(p voiceProvider) bool { return p.ID == gw.ID }) {
 			c.Providers = append(c.Providers, gw)
 		}
 	}
 	if c.Default != "" {
-		if id, _, ok := splitModel(c.Default); !ok || !slices.ContainsFunc(c.Providers, func(p Provider) bool { return p.ID == id }) {
+		if id, _, ok := splitModel(c.Default); !ok || !slices.ContainsFunc(c.Providers, func(p voiceProvider) bool { return p.ID == id }) {
 			c.Default = ""
 			if len(c.Providers) > 0 {
 				c.Warnings = append(c.Warnings, WarnDefaultUnknown)
@@ -231,8 +231,31 @@ func Merge(s Sources) (Config, error) {
 	return c, nil
 }
 
+// MergeState merges voice settings sources and returns only the resulting setup issue and warnings.
+func MergeState(form json.RawMessage, key, ttsKey string, hubJSON, gateway json.RawMessage) (string, []string, error) {
+	cfg, err := Merge(voiceSources{Form: form, Key: key, TTSKey: ttsKey, HubJSON: hubJSON, Gateway: gateway})
+	if err != nil {
+		return "", nil, err
+	}
+	return cfg.Setup, cfg.Warnings, nil
+}
+
+// FormURL extracts the trimmed realtime URL from a voice form config.
+func FormURL(config json.RawMessage) string {
+	var f voiceForm
+	_ = json.Unmarshal(config, &f)
+	return strings.TrimSpace(f.URL)
+}
+
+// FormTTSURL extracts the trimmed TTS URL from a voice form config.
+func FormTTSURL(config json.RawMessage) string {
+	var f voiceForm
+	_ = json.Unmarshal(config, &f)
+	return strings.TrimSpace(f.TTSURL)
+}
+
 // Provider is one upstream realtime service.
-type Provider struct {
+type voiceProvider struct {
 	ID      string `json:"id"`             // a-z0-9_-, the prefix of its model ids
 	Name    string `json:"name,omitempty"` // shown after the model's name when there are several providers
 	URL     string `json:"url"`            // the session socket: wss://<host>/v1/live
@@ -268,14 +291,14 @@ var (
 // LoadConfig reads the settings the hub hands the plugin (docs/assistant/voice.md "How the extension receives config"): the settings form in
 // PERSONA_EXTENSION_CONFIG, its key in PERSONA_EXTENSION_SECRETS, the config of the hub.json entry the hub took over
 // in PERSONA_VOICE_HUB_CONFIG. The former PERSONA_PLUGIN_* names are read too.
-func LoadConfig() (Config, error) {
+func LoadConfig() (voiceConfig, error) {
 	var secrets map[string]string
 	if raw := strings.TrimSpace(extensionEnv("SECRETS")); raw != "" {
 		if err := json.Unmarshal([]byte(raw), &secrets); err != nil {
-			return Config{}, errors.New("PERSONA_EXTENSION_SECRETS is not a JSON object of strings")
+			return voiceConfig{}, errors.New("PERSONA_EXTENSION_SECRETS is not a JSON object of strings")
 		}
 	}
-	return Merge(Sources{Form: json.RawMessage(extensionEnv("CONFIG")), Key: secrets["key"], TTSKey: secrets["tts_key"],
+	return Merge(voiceSources{Form: json.RawMessage(extensionEnv("CONFIG")), Key: secrets["key"], TTSKey: secrets["tts_key"],
 		HubJSON: json.RawMessage(identity.Getenv("PERSONA_VOICE_HUB_CONFIG")),
 		Gateway: json.RawMessage(identity.Getenv("PERSONA_VOICE_GATEWAY_CONFIG"))})
 }
@@ -318,28 +341,38 @@ func GatewayLiveURL(raw string) (string, bool) {
 	return scheme + "://" + u.Host + basePath + "/v1/live", true
 }
 
+// GatewayProviderJSON encodes GatewayProviderFromConfig as JSON when available.
+func GatewayProviderJSON(config json.RawMessage, name, key string) (json.RawMessage, bool) {
+	prov, ok := GatewayProviderFromConfig(config, name, key)
+	if !ok {
+		return nil, false
+	}
+	b, _ := json.Marshal(prov)
+	return b, true
+}
+
 // GatewayProviderFromConfig builds a voice Provider from a quota gateway extension's configuration and gateway_key when
 // gateway_url is valid and key_kind is "api" (management keys cannot authenticate model/realtime routes).
-func GatewayProviderFromConfig(config json.RawMessage, name, key string) (Provider, bool) {
+func GatewayProviderFromConfig(config json.RawMessage, name, key string) (voiceProvider, bool) {
 	key = strings.TrimSpace(key)
 	if key == "" {
-		return Provider{}, false
+		return voiceProvider{}, false
 	}
 	var c struct {
 		URL  string `json:"gateway_url"`
 		Kind string `json:"key_kind"`
 	}
 	if err := json.Unmarshal(config, &c); err != nil || c.Kind != "api" {
-		return Provider{}, false
+		return voiceProvider{}, false
 	}
 	liveURL, ok := GatewayLiveURL(c.URL)
 	if !ok {
-		return Provider{}, false
+		return voiceProvider{}, false
 	}
 	if name = strings.TrimSpace(name); name == "" {
 		name = "Gateway"
 	}
-	return Provider{
+	return voiceProvider{
 		ID:           GatewayProvider,
 		Name:         name,
 		URL:          liveURL,
@@ -360,7 +393,7 @@ func extensionEnv(name string) string {
 }
 
 // validate holds a whole configuration (the old format) to having an upstream, each of them sound.
-func (c *Config) validate() error {
+func (c *voiceConfig) validate() error {
 	if len(c.Providers) == 0 {
 		return errors.New("config: no providers")
 	}
@@ -373,7 +406,7 @@ func (c *Config) validate() error {
 
 // validateArchive: the archive's folder is in the home (~/…) or absolute, as the computer's file writes take it; any
 // other turns the archive off (WarnArchiveDir) and leaves the rest of the configuration as it is.
-func (c *Config) validateArchive() error {
+func (c *voiceConfig) validateArchive() error {
 	c.ArchiveMachine, c.ArchiveDir = strings.TrimSpace(c.ArchiveMachine), strings.TrimSpace(c.ArchiveDir)
 	if d := c.ArchiveDir; d != "" && !strings.HasPrefix(d, "~/") && !strings.HasPrefix(d, "/") {
 		c.ArchiveMachine, c.ArchiveDir = "", ""
@@ -383,7 +416,7 @@ func (c *Config) validateArchive() error {
 }
 
 // validateProviders checks each upstream and that no two share an id.
-func (c *Config) validateProviders() error {
+func (c *voiceConfig) validateProviders() error {
 	seen := map[string]bool{}
 	for i := range c.Providers {
 		p := &c.Providers[i]
@@ -399,7 +432,7 @@ func (c *Config) validateProviders() error {
 }
 
 // validate checks one upstream and fills in its dialect.
-func (p *Provider) validate() error {
+func (p *voiceProvider) validate() error {
 	if !providerIDPattern.MatchString(p.ID) {
 		return fmt.Errorf("config: provider id %q: a-z0-9_-, at most 32", p.ID)
 	}
@@ -431,7 +464,7 @@ func (p *Provider) validate() error {
 	return nil
 }
 
-func (p *Provider) name() string {
+func (p *voiceProvider) name() string {
 	if p.Name != "" {
 		return p.Name
 	}
@@ -440,7 +473,7 @@ func (p *Provider) name() string {
 
 // toolsMode is whether the provider's sessions declare Persona's function tools, and whether that is auto (Tools
 // unset): only then does a session the service refuses them on start again without them (connect).
-func (p *Provider) toolsMode() (declare, auto bool) {
+func (p *voiceProvider) toolsMode() (declare, auto bool) {
 	switch {
 	case p.Dialect != DialectLive && p.Dialect != DialectRealtime:
 		return false, false
@@ -450,7 +483,7 @@ func (p *Provider) toolsMode() (declare, auto bool) {
 	return *p.Tools, false
 }
 
-func (p *Provider) inputRate() int {
+func (p *voiceProvider) inputRate() int {
 	switch {
 	case p.InputRate != 0:
 		return p.InputRate
@@ -462,7 +495,7 @@ func (p *Provider) inputRate() int {
 }
 
 // defaultModel is the provider's own default: configured, else the first configured, else the dialect's.
-func (p *Provider) defaultModel() string {
+func (p *voiceProvider) defaultModel() string {
 	switch {
 	case p.DefaultModel != "":
 		return p.DefaultModel

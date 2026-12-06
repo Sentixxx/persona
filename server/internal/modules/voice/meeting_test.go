@@ -68,7 +68,7 @@ func TestMeetingCall(t *testing.T) {
 	hub := roomHub(t)
 	hub.reply = func(string) string { return "On Nov 3 you kept them through Q3." }
 	up := boundUpstream(t, true)
-	pl := testPlugin(t, Config{Owner: "Alex", Notes: "quagga-note-17", Providers: []Provider{{ID: "rt", URL: up.url(),
+	pl := testPlugin(t, voiceConfig{Owner: "Alex", Notes: "quagga-note-17", Providers: []voiceProvider{{ID: "rt", URL: up.url(),
 		Models: []string{"m1"}, Tools: new(true)}}}, hub.server(t))
 	logs := captureLog(t, pl)
 	a := dialApp(t, pl, meetingStart("rec1", "room1", map[string]any{"recent": []map[string]string{
@@ -341,7 +341,7 @@ func TestMeetingCallResumes(t *testing.T) {
 	hub := roomHub(t)
 	hub.manual = true
 	up := newSessionsUp(t, true, nil)
-	pl := testPlugin(t, Config{Owner: "Alex", Notes: "quagga-note-17", Providers: []Provider{{ID: "rt", URL: up.url(),
+	pl := testPlugin(t, voiceConfig{Owner: "Alex", Notes: "quagga-note-17", Providers: []voiceProvider{{ID: "rt", URL: up.url(),
 		Models: []string{"m1"}, Tools: new(false)}}}, hub.server(t))
 	a := dialApp(t, pl, meetingStart("rec1", "room1", map[string]any{
 		"recent":  []map[string]string{{"role": "user", "text": "kiwi-just-me-48"}},
@@ -380,7 +380,7 @@ func TestMeetingCallReadsNoMarks(t *testing.T) {
 	hub := roomHub(t)
 	hub.reply = func(string) string { return "Noted." }
 	up := boundUpstream(t, true)
-	pl := testPlugin(t, Config{Owner: "Alex", Providers: []Provider{{ID: "rt", URL: up.url(), Models: []string{"m1"}, Tools: new(true)}}},
+	pl := testPlugin(t, voiceConfig{Owner: "Alex", Providers: []voiceProvider{{ID: "rt", URL: up.url(), Models: []string{"m1"}, Tools: new(true)}}},
 		hub.server(t))
 	a := dialApp(t, pl, meetingStart("rec1", "room1", nil))
 	a.until(ofType("ready"))

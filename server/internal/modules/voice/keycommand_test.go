@@ -25,7 +25,7 @@ const (
 
 // backgroundKeyCommand is a key_command that starts background, writes its pid to the answered file and then runs
 // the shell code in then. The background process is killed when the test ends either way.
-func backgroundKeyCommand(t *testing.T, background, then string) (*Provider, string) {
+func backgroundKeyCommand(t *testing.T, background, then string) (*voiceProvider, string) {
 	t.Helper()
 	pidFile := filepath.Join(t.TempDir(), "pid")
 	t.Cleanup(func() {
@@ -33,7 +33,7 @@ func backgroundKeyCommand(t *testing.T, background, then string) (*Provider, str
 			_ = syscall.Kill(pid, syscall.SIGKILL)
 		}
 	})
-	return &Provider{ID: "rt", KeyCommand: background + " echo $! > '" + pidFile + "'; " + then}, pidFile
+	return &voiceProvider{ID: "rt", KeyCommand: background + " echo $! > '" + pidFile + "'; " + then}, pidFile
 }
 
 func readBackgroundPid(pidFile string) (int, error) {
@@ -74,7 +74,7 @@ func waitBackgroundGone(t *testing.T, pidFile string) {
 }
 
 // credentialWithin runs p.credential and fails the test if it has not returned within 10 s.
-func credentialWithin(t *testing.T, p *Provider) (string, error) {
+func credentialWithin(t *testing.T, p *voiceProvider) (string, error) {
 	t.Helper()
 	type result struct {
 		key string

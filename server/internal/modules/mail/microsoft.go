@@ -77,9 +77,9 @@ func (s *Service) SetMicrosoft(clientID, redirect string) {
 	}
 }
 
-// MicrosoftConfig is GET /api/v1/mail/oauth/microsoft/config: whether Outlook sign-in can start, with which client
+// mailMicrosoftConfig is GET /api/v1/mail/oauth/microsoft/config: whether Outlook sign-in can start, with which client
 // ID (not a secret: it is in every sign-in URL) from where ("app" | "config"), and the redirect URI to register.
-type MicrosoftConfig struct {
+type mailMicrosoftConfig struct {
 	Configured  bool   `json:"configured"`
 	ClientID    string `json:"client_id,omitempty"`
 	Source      string `json:"source,omitempty"`
@@ -126,10 +126,10 @@ func (s *Service) microsoftClient(ctx context.Context) (id, source string) {
 	return "", ""
 }
 
-// MicrosoftConfig reports how Outlook sign-in is set up.
-func (s *Service) MicrosoftConfig(ctx context.Context) MicrosoftConfig {
+// mailMicrosoftConfig reports how Outlook sign-in is set up.
+func (s *Service) MicrosoftConfig(ctx context.Context) mailMicrosoftConfig {
 	id, src := s.microsoftClient(ctx)
-	return MicrosoftConfig{Configured: id != "", ClientID: id, Source: src, RedirectURI: s.redirectURI()}
+	return mailMicrosoftConfig{Configured: id != "", ClientID: id, Source: src, RedirectURI: s.redirectURI()}
 }
 
 // SetMicrosoftClientID keeps the client ID the user registered (encrypted on the hub); "" forgets it.
@@ -160,7 +160,7 @@ func (s *Service) SetMicrosoftClientID(ctx context.Context, id string) error {
 }
 
 // StartMicrosoftOAuth begins a "Sign in with Microsoft" flow. loginHint preselects an account.
-func (s *Service) StartMicrosoftOAuth(ctx context.Context, loginHint string) (*OAuthStart, error) {
+func (s *Service) StartMicrosoftOAuth(ctx context.Context, loginHint string) (*mailOAuthStart, error) {
 	clientID, _ := s.microsoftClient(ctx)
 	if clientID == "" {
 		return nil, userErr("还没有 Outlook 登录用的 client ID：先在 App 里填上你在 Microsoft Entra 注册的应用的 client ID（docs/extensions/mail.md「Outlook 接入方式」）")
@@ -187,12 +187,12 @@ func (s *Service) StartMicrosoftOAuth(ctx context.Context, loginHint string) (*O
 		q.Set("login_hint", hint)
 	}
 	scheme, _, _ := strings.Cut(redirect, ":")
-	return &OAuthStart{AuthURL: microsoftAuthURL + "?" + q.Encode(), CallbackScheme: scheme, State: state}, nil
+	return &mailOAuthStart{AuthURL: microsoftAuthURL + "?" + q.Encode(), CallbackScheme: scheme, State: state}, nil
 }
 
 // FinishMicrosoftOAuth exchanges the code, checks IMAP and SMTP with the token and saves the account; signing in
 // again with an account already added replaces its credentials.
-func (s *Service) FinishMicrosoftOAuth(ctx context.Context, req OAuthFinishRequest) (*MailAccount, error) {
+func (s *Service) FinishMicrosoftOAuth(ctx context.Context, req mailOAuthFinishRequest) (*MailAccount, error) {
 	st, err := s.claimState(req.State)
 	if err != nil {
 		return nil, err

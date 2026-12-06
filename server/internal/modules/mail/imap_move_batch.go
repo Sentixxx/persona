@@ -361,7 +361,7 @@ func (s *Service) moveMessagesChecked(ctx context.Context, accountID string, req
 			continue
 		}
 		if lost {
-			return BatchMoveResult{}, &UnreachableError{Account: a.ID.String(), err: err}
+			return BatchMoveResult{}, &mailUnreachableError{Account: a.ID.String(), err: err}
 		}
 		return BatchMoveResult{}, err
 	}
@@ -433,7 +433,7 @@ func (s *Service) moveMessagesChecked(ctx context.Context, accountID string, req
 
 	reconnectBeforeChunk := func() error {
 		if reconnectsUsed >= connTries-1 {
-			return &UnreachableError{Account: a.ID.String(), err: net.ErrClosed}
+			return &mailUnreachableError{Account: a.ID.String(), err: net.ErrClosed}
 		}
 		reconnectsUsed++
 		stepCtx, stepCancel := context.WithTimeout(batchCtx, batchChunkTimeout)
@@ -445,7 +445,7 @@ func (s *Service) moveMessagesChecked(ctx context.Context, accountID string, req
 		s.noteLogin(a.ID.String(), err)
 		if err != nil {
 			if isConnError(err) && networkError(err) {
-				return &UnreachableError{Account: a.ID.String(), err: err}
+				return &mailUnreachableError{Account: a.ID.String(), err: err}
 			}
 			return err
 		}
@@ -473,7 +473,7 @@ func (s *Service) moveMessagesChecked(ctx context.Context, accountID string, req
 		if err != nil {
 			if !errors.Is(err, ErrTimedOut) && ctx.Err() == nil && connEnded(newClient, err) {
 				s.discard(a.ID.String(), newClient)
-				return &UnreachableError{Account: a.ID.String(), err: err}
+				return &mailUnreachableError{Account: a.ID.String(), err: err}
 			}
 			return err
 		}

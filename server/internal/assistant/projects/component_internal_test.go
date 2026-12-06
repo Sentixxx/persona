@@ -1552,3 +1552,39 @@ func TestSessionRoutingTriagePoolFallbackAndDetailedModel(t *testing.T) {
 
 // Keep nodegraphwire import check used cleanly across component tests.
 var _ = nodegraphwire.KindSession
+
+func TestProjectOwnerLockConstraintBlocksLockedBelongsToRemoval(t *testing.T) {
+	ctx := t.Context()
+	h := newMemProjectHost(t)
+	_, _ = newTestProjectsComponent(t, h)
+
+	src := nodegraphwire.SessionNodeID("box", "worker-1")
+	dst := nodegraphwire.SessionNodeID("box", "pn_alpha")
+	conn, err := h.graph.PutConnection(withOwnerFiling(ctx), nodegraphwire.Connection{
+		Src:    src,
+		Dst:    dst,
+		Kind:   nodegraphwire.ConnBelongsTo,
+		Source: nodegraphwire.SourceOwnerLock,
+		Locked: true,
+	})
+	if err != nil {
+		t.Fatalf("PutConnection locked ConnBelongsTo: %v", err)
+	}
+
+	if err := h.graph.RemoveConnection(ctx, conn.ID); !errors.Is(err, sessiontree.ErrInvalidState) {
+		t.Fatalf("RemoveConnection without owner lock = %v, want ErrInvalidState", err)
+	}
+	if err := h.graph.RemoveConnections(ctx, nodegraphwire.ConnFilter{Src: &src, Kind: nodegraphwire.ConnBelongsTo}); !errors.Is(err, sessiontree.ErrInvalidState) {
+		t.Fatalf("RemoveConnections without owner lock = %v, want ErrInvalidState", err)
+	}
+	if remaining, err := h.graph.ListConnections(ctx, nodegraphwire.ConnFilter{Src: &src, Kind: nodegraphwire.ConnBelongsTo}); err != nil || len(remaining) != 1 {
+		t.Fatalf("locked ConnBelongsTo after blocked remove = %+v, err=%v", remaining, err)
+	}
+
+	if err := h.graph.RemoveConnection(withOwnerFiling(ctx), conn.ID); err != nil {
+		t.Fatalf("RemoveConnection with owner lock = %v", err)
+	}
+	if remaining, err := h.graph.ListConnections(ctx, nodegraphwire.ConnFilter{Src: &src, Kind: nodegraphwire.ConnBelongsTo}); err != nil || len(remaining) != 0 {
+		t.Fatalf("locked ConnBelongsTo after owner remove = %+v, err=%v", remaining, err)
+	}
+}

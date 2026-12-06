@@ -31,10 +31,10 @@ func archiveUpstream(t *testing.T, caption, reply string) *fakeUpstream {
 
 // archivedCall runs a call with cfg's archive settings: the user types a line, the service answers it with a caption
 // of the user's and a reply of its own; hangUp ends it (the app hangs up, or the extension stops).
-func archivedCall(t *testing.T, cfg Config, hub *fakeHub, typed, caption, reply string, hangUp func(*Plugin, *app)) (*Plugin, *logCapture) {
+func archivedCall(t *testing.T, cfg voiceConfig, hub *fakeHub, typed, caption, reply string, hangUp func(*Plugin, *app)) (*Plugin, *logCapture) {
 	t.Helper()
 	up := archiveUpstream(t, caption, reply)
-	cfg.Providers = []Provider{{ID: "rt", URL: up.url(), Models: []string{"m1"}, Tools: new(true)}}
+	cfg.Providers = []voiceProvider{{ID: "rt", URL: up.url(), Models: []string{"m1"}, Tools: new(true)}}
 	pl := testPlugin(t, cfg, hub.server(t))
 	logs := captureLog(t, pl)
 	a := dialApp(t, pl, boundStart("a1", nil))
@@ -70,7 +70,7 @@ func TestArchiveWritesTheCallToTheComputer(t *testing.T) {
 		reply   = "ocelot-reply-13 a meeting at three"
 	)
 	hub := agentHub(t)
-	pl, logs := archivedCall(t, Config{ArchiveMachine: "mac", ArchiveDir: "~/PersonaCalls"}, hub, typed, caption, reply, appHangsUp)
+	pl, logs := archivedCall(t, voiceConfig{ArchiveMachine: "mac", ArchiveDir: "~/PersonaCalls"}, hub, typed, caption, reply, appHangsUp)
 	line := logs.wait("call 1: archived ", " lines to mac:~/PersonaCalls/")
 	files, dirs := hubFiles(hub)
 	if len(files) != 1 {
@@ -115,7 +115,7 @@ func TestArchiveWritesTheCallToTheComputer(t *testing.T) {
 // for its WebSockets).
 func TestArchiveWhenTheExtensionStops(t *testing.T) {
 	hub := agentHub(t)
-	_, logs := archivedCall(t, Config{ArchiveMachine: "mac"}, hub, "typed line", "a caption", "the reply", func(pl *Plugin, _ *app) {
+	_, logs := archivedCall(t, voiceConfig{ArchiveMachine: "mac"}, hub, "typed line", "a caption", "the reply", func(pl *Plugin, _ *app) {
 		pl.endOpenCalls()
 		pl.waitArchives(5 * time.Second)
 	})
@@ -129,7 +129,7 @@ func TestArchiveWhenTheExtensionStops(t *testing.T) {
 // Without archive_machine nothing is written anywhere.
 func TestArchiveOffWritesNothing(t *testing.T) {
 	hub := agentHub(t)
-	_, logs := archivedCall(t, Config{}, hub, "hello", "and you", "fine", appHangsUp)
+	_, logs := archivedCall(t, voiceConfig{}, hub, "hello", "and you", "fine", appHangsUp)
 	// Off, shutdown starts no write at all (archive() is nil before any goroutine), so nothing can come later.
 	if files, dirs := hubFiles(hub); len(files) != 0 || len(dirs) != 0 {
 		t.Fatalf("wrote %v %v", files, dirs)
@@ -142,7 +142,7 @@ func TestArchiveOffWritesNothing(t *testing.T) {
 func archivePlugin(t *testing.T, hub *fakeHub) (*Plugin, *logCapture) {
 	t.Helper()
 	srv := hub.server(t)
-	pl := New(Config{ArchiveMachine: "mac"}, srv.URL, "tok", log.New(io.Discard, t.Name()+": ", 0))
+	pl := New(voiceConfig{ArchiveMachine: "mac"}, srv.URL, "tok", log.New(io.Discard, t.Name()+": ", 0))
 	return pl, captureLog(t, pl)
 }
 
@@ -262,7 +262,7 @@ func TestArchiveMakesNestedFolders(t *testing.T) {
 // counted, not kept; nothing is kept with the archive off.
 func TestKeepOrder(t *testing.T) {
 	t0 := time.Now()
-	c := &conversation{pl: &Plugin{cfg: Config{ArchiveMachine: "mac"}}}
+	c := &conversation{pl: &Plugin{cfg: voiceConfig{ArchiveMachine: "mac"}}}
 	c.keep("assistant", "a1", t0)
 	c.keep("assistant", "a2", t0.Add(2*time.Second))
 	c.keep("user", "u1", t0.Add(time.Second))
@@ -313,11 +313,11 @@ func TestArchiveMarkdown(t *testing.T) {
 // turns the archive off with a warning and leaves the rest of the configuration working.
 func TestArchiveConfig(t *testing.T) {
 	hubJSON := []byte(`{"providers":[{"id":"rt","url":"wss://x/v1/live","key":"k"}],"archive_machine":"m1","archive_dir":"/data/calls"}`)
-	c, err := Merge(Sources{HubJSON: hubJSON, Form: []byte(`{"archive_machine":" mac "}`)})
+	c, err := Merge(voiceSources{HubJSON: hubJSON, Form: []byte(`{"archive_machine":" mac "}`)})
 	if err != nil || c.ArchiveMachine != "mac" || c.ArchiveDir != "/data/calls" {
 		t.Fatalf("%+v %v", c, err)
 	}
-	c, err = Merge(Sources{HubJSON: hubJSON, Form: []byte(`{"archive_dir":"calls"}`)})
+	c, err = Merge(voiceSources{HubJSON: hubJSON, Form: []byte(`{"archive_dir":"calls"}`)})
 	if err != nil || c.ArchiveMachine != "" || !slices.Contains(c.Warnings, WarnArchiveDir) || len(c.Providers) != 1 {
 		t.Errorf("%+v %v", c, err)
 	}

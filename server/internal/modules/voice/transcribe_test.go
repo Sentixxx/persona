@@ -39,15 +39,15 @@ func TestTranscriptionInfo(t *testing.T) {
 	trFast(t)
 	for _, tt := range []struct {
 		name     string
-		cfg      Config
+		cfg      voiceConfig
 		setup    string
 		features string
 	}{
-		{"no upstream", Config{Setup: SetupKey}, SetupKey, "live,replay"},
-		{"only a codex upstream", Config{Providers: []Provider{{ID: "gateway", URL: "wss://example.com/v1/live", Dialect: DialectCodex}}},
+		{"no upstream", voiceConfig{Setup: SetupKey}, SetupKey, "live,replay"},
+		{"only a codex upstream", voiceConfig{Providers: []voiceProvider{{ID: "gateway", URL: "wss://example.com/v1/live", Dialect: DialectCodex}}},
 			extwire.TSetupLiveUpstream, "live,replay"},
-		{"the fake dialect", Config{Providers: []Provider{{ID: "dev", Dialect: DialectFake}}}, "", "live,replay,interim"},
-		{"a live upstream after a codex default", Config{Providers: []Provider{
+		{"the fake dialect", voiceConfig{Providers: []voiceProvider{{ID: "dev", Dialect: DialectFake}}}, "", "live,replay,interim"},
+		{"a live upstream after a codex default", voiceConfig{Providers: []voiceProvider{
 			{ID: "gateway", URL: "wss://example.com/v1/live", Dialect: DialectCodex},
 			{ID: "dev", Dialect: DialectFake}}, Default: "gateway/gpt-live-1-codex"}, "", "live,replay,interim"},
 	} {
@@ -75,7 +75,7 @@ func TestTranscriptionInfo(t *testing.T) {
 // Only the manager reaches the routes: another contribution's id is 404, a caller the apps' forward names other than
 // a full device is 403, on both routes.
 func TestTranscriptionRoutesRefuse(t *testing.T) {
-	srv := bareTrPlugin(t, Config{Providers: []Provider{{ID: "dev", Dialect: DialectFake}}})
+	srv := bareTrPlugin(t, voiceConfig{Providers: []voiceProvider{{ID: "dev", Dialect: DialectFake}}})
 	if status, _ := getInfo(t, srv, "other", ""); status != http.StatusNotFound {
 		t.Errorf("another contribution: %d", status)
 	}

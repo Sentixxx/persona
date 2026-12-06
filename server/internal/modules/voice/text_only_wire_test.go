@@ -319,7 +319,7 @@ func TestCallDefaultLeavesTextOnlyUnset(t *testing.T) {
 				u.send(c, map[string]any{"type": "session.started", "session": map[string]any{}})
 			}
 		})
-		pl := testPlugin(t, Config{Providers: []Provider{{ID: "rt", URL: up.url(), Models: []string{"m1"}, Tools: new(true)}}}, hub.server(t))
+		pl := testPlugin(t, voiceConfig{Providers: []voiceProvider{{ID: "rt", URL: up.url(), Models: []string{"m1"}, Tools: new(true)}}}, hub.server(t))
 		a, conv := openCallForTest(t, pl, map[string]any{"type": "start", "model": "rt/m1", "voice": "alloy"}, false)
 		a.until(ofType("ready"))
 		sess := up.next("session.start")["session"].(map[string]any)
@@ -341,7 +341,7 @@ func TestCallDefaultLeavesTextOnlyUnset(t *testing.T) {
 				u.send(c, map[string]any{"type": "session.updated", "session": map[string]any{}})
 			}
 		})
-		pl := testPlugin(t, Config{Providers: []Provider{{ID: "rt", URL: up.url(), Dialect: DialectRealtime, Models: []string{"m1"}, Tools: new(true)}}}, hub.server(t))
+		pl := testPlugin(t, voiceConfig{Providers: []voiceProvider{{ID: "rt", URL: up.url(), Dialect: DialectRealtime, Models: []string{"m1"}, Tools: new(true)}}}, hub.server(t))
 		a, conv := openCallForTest(t, pl, map[string]any{"type": "start", "model": "rt/m1", "voice": "marin"}, false)
 		a.until(ofType("ready"))
 		sess := up.next("session.update")["session"].(map[string]any)
@@ -363,7 +363,7 @@ func TestCallDefaultLeavesTextOnlyUnset(t *testing.T) {
 				u.send(c, map[string]any{"type": "session.started", "session": map[string]any{}})
 			}
 		})
-		pl := testPlugin(t, Config{Providers: []Provider{{ID: "cx", URL: up.url(), Dialect: DialectCodex}}}, hub.server(t))
+		pl := testPlugin(t, voiceConfig{Providers: []voiceProvider{{ID: "cx", URL: up.url(), Dialect: DialectCodex}}}, hub.server(t))
 		a, conv := openCallForTest(t, pl, map[string]any{"type": "start", "voice": "cove"}, false)
 		a.until(ofType("ready"))
 		sess := up.next("session.update")["session"].(map[string]any)
@@ -386,7 +386,7 @@ func TestCallTextOnlyGrantedPerDialect(t *testing.T) {
 				u.send(c, map[string]any{"type": "session.started", "session": map[string]any{"output_modalities": []string{"text"}}})
 			}
 		})
-		pl := testPlugin(t, Config{Providers: []Provider{{ID: "rt", URL: up.url(), Models: []string{"m1"}, Tools: new(true)}}}, hub.server(t))
+		pl := testPlugin(t, voiceConfig{Providers: []voiceProvider{{ID: "rt", URL: up.url(), Models: []string{"m1"}, Tools: new(true)}}}, hub.server(t))
 		a, conv := openCallForTest(t, pl, map[string]any{"type": "start", "model": "rt/m1", "voice": "tts-voice-1"}, true)
 		ready := a.until(ofType("ready"))
 		if ready["voice"] != "tts-voice-1" {
@@ -417,7 +417,7 @@ func TestCallTextOnlyGrantedPerDialect(t *testing.T) {
 				u.send(c, map[string]any{"type": "session.started", "session": map[string]any{}})
 			}
 		})
-		pl := testPlugin(t, Config{Providers: []Provider{{ID: "rt", URL: up.url(), Models: []string{"m1"}, Tools: new(false)}}}, hub.server(t))
+		pl := testPlugin(t, voiceConfig{Providers: []voiceProvider{{ID: "rt", URL: up.url(), Models: []string{"m1"}, Tools: new(false)}}}, hub.server(t))
 		a, conv := openCallForTest(t, pl, map[string]any{"type": "start", "model": "rt/m1"}, true)
 		a.until(ofType("ready"))
 		if !convTextOnly(conv) {
@@ -437,7 +437,7 @@ func TestCallTextOnlyGrantedPerDialect(t *testing.T) {
 				u.send(c, map[string]any{"type": "session.updated", "session": map[string]any{"type": "realtime", "output_modalities": []string{"text"}}})
 			}
 		})
-		pl := testPlugin(t, Config{Providers: []Provider{{ID: "rt", URL: up.url(), Dialect: DialectRealtime, Models: []string{"m1"}, Tools: new(true)}}}, hub.server(t))
+		pl := testPlugin(t, voiceConfig{Providers: []voiceProvider{{ID: "rt", URL: up.url(), Dialect: DialectRealtime, Models: []string{"m1"}, Tools: new(true)}}}, hub.server(t))
 		a, conv := openCallForTest(t, pl, map[string]any{"type": "start", "model": "rt/m1", "voice": "tts-voice-1"}, true)
 		a.until(ofType("ready"))
 		sess := up.next("session.update")["session"].(map[string]any)
@@ -470,7 +470,7 @@ func TestCallTextOnlyGrantedPerDialect(t *testing.T) {
 				u.send(c, map[string]any{"type": "session.started", "session": map[string]any{}})
 			}
 		})
-		pl := testPlugin(t, Config{Providers: []Provider{{ID: "cx", URL: up.url(), Dialect: DialectCodex}}}, hub.server(t))
+		pl := testPlugin(t, voiceConfig{Providers: []voiceProvider{{ID: "cx", URL: up.url(), Dialect: DialectCodex}}}, hub.server(t))
 		a, conv := openCallForTest(t, pl, map[string]any{"type": "start", "voice": "tts-voice-1"}, true)
 		ready := a.until(ofType("ready"))
 		if ready["voice"] != "tts-voice-1" {
@@ -493,7 +493,7 @@ func TestCallTextOnlyGrantedPerDialect(t *testing.T) {
 
 	t.Run("fake grants text-only and sends no fake audio", func(t *testing.T) {
 		hub := newFakeHub(t)
-		pl := testPlugin(t, Config{Providers: []Provider{{ID: "dev", Dialect: DialectFake}}}, hub.server(t))
+		pl := testPlugin(t, voiceConfig{Providers: []voiceProvider{{ID: "dev", Dialect: DialectFake}}}, hub.server(t))
 		a, conv := openCallForTest(t, pl, map[string]any{"type": "start"}, true)
 		a.until(ofType("ready"))
 		if !convTextOnly(conv) {
@@ -606,7 +606,7 @@ func TestCallTextOnlyRefusalRetryAndMemory(t *testing.T) {
 					}
 					u.send(c, map[string]any{"type": "session.started", "session": map[string]any{}})
 				})
-				pl := testPlugin(t, Config{Providers: []Provider{{ID: "rt", URL: up.url(), Models: []string{"m1"}, Tools: new(false)}}}, hub.server(t))
+				pl := testPlugin(t, voiceConfig{Providers: []voiceProvider{{ID: "rt", URL: up.url(), Models: []string{"m1"}, Tools: new(false)}}}, hub.server(t))
 				logs := captureLog(t, pl)
 
 				a, conv1 := openCallForTest(t, pl, map[string]any{"type": "start", "model": "rt/m1", "voice": "tts-v1"}, true)
@@ -686,7 +686,7 @@ func TestCallTextOnlyRefusalRetryAndMemory(t *testing.T) {
 					u.send(c, map[string]any{"type": "session.created", "session": map[string]any{"type": "realtime", "output_modalities": []string{"audio"}}})
 					u.send(c, map[string]any{"type": "session.updated", "session": map[string]any{"type": "realtime", "output_modalities": []string{"audio"}}})
 				})
-				pl := testPlugin(t, Config{Providers: []Provider{{ID: "rt", URL: up.url(), Dialect: DialectRealtime, Models: []string{"m1"}, Tools: new(false)}}}, hub.server(t))
+				pl := testPlugin(t, voiceConfig{Providers: []voiceProvider{{ID: "rt", URL: up.url(), Dialect: DialectRealtime, Models: []string{"m1"}, Tools: new(false)}}}, hub.server(t))
 				logs := captureLog(t, pl)
 
 				a, conv1 := openCallForTest(t, pl, map[string]any{"type": "start", "model": "rt/m1", "voice": "tts-v1"}, true)
@@ -761,9 +761,9 @@ func TestCallTextOnlyMemorySharedWithDictationAndScopedPerProvider(t *testing.T)
 		refusing := voicetest.NewLive(t, voicetest.Script{TextOnlyRefused: true})
 		accepting := voicetest.NewLive(t, voicetest.Script{})
 		hub := newFakeHub(t)
-		pl := testPlugin(t, Config{
+		pl := testPlugin(t, voiceConfig{
 			Default: "refusing/m1",
-			Providers: []Provider{
+			Providers: []voiceProvider{
 				{ID: "refusing", URL: refusing.URL(), Dialect: DialectLive, Key: "k", Models: []string{"m1"}, Tools: new(false)},
 				{ID: "accepting", URL: accepting.URL(), Dialect: DialectLive, Key: "k", Models: []string{"m1"}, Tools: new(false)},
 			},
@@ -836,7 +836,7 @@ func TestCallTextOnlyReconnectWakeAndResumeHonourMemory(t *testing.T) {
 				_ = c.Close(websocket.StatusGoingAway, "upstream restart")
 			}
 		})
-		pl := testPlugin(t, Config{Providers: []Provider{{ID: "rt", URL: up.url(), Models: []string{"m1"}, Tools: new(false)}}}, hub.server(t))
+		pl := testPlugin(t, voiceConfig{Providers: []voiceProvider{{ID: "rt", URL: up.url(), Models: []string{"m1"}, Tools: new(false)}}}, hub.server(t))
 		logs := captureLog(t, pl)
 		a, conv := openCallForTest(t, pl, map[string]any{"type": "start", "model": "rt/m1"}, true)
 		a.until(ofType("ready"))
@@ -898,7 +898,7 @@ func TestCallTextOnlyReconnectWakeAndResumeHonourMemory(t *testing.T) {
 				_ = c.Close(websocket.StatusGoingAway, "restart 1")
 			}
 		})
-		pl := testPlugin(t, Config{Providers: []Provider{{ID: "rt", URL: up.url(), Models: []string{"m1"}, Tools: new(false)}}}, hub.server(t))
+		pl := testPlugin(t, voiceConfig{Providers: []voiceProvider{{ID: "rt", URL: up.url(), Models: []string{"m1"}, Tools: new(false)}}}, hub.server(t))
 		a, conv := openCallForTest(t, pl, map[string]any{"type": "start", "model": "rt/m1"}, true)
 		a.until(ofType("ready"))
 		a.until(func(f map[string]any) bool {
@@ -960,7 +960,7 @@ func TestCallTextOnlyReconnectWakeAndResumeHonourMemory(t *testing.T) {
 			}
 			u.send(c, map[string]any{"type": "session.started", "session": map[string]any{}})
 		})
-		pl := testPlugin(t, Config{Providers: []Provider{{ID: "rt", URL: up.url(), Models: []string{"m1"}, Tools: new(false)}}}, hub.server(t))
+		pl := testPlugin(t, voiceConfig{Providers: []voiceProvider{{ID: "rt", URL: up.url(), Models: []string{"m1"}, Tools: new(false)}}}, hub.server(t))
 		a, conv := openCallForTest(t, pl, boundStart("a1", nil), true)
 		a.until(ofType("ready"))
 		if convTextOnly(conv) {
@@ -1013,7 +1013,7 @@ func TestCallTextOnlyOtherErrorsDoNotFallbackOrRemember(t *testing.T) {
 		}))
 		t.Cleanup(srv.Close)
 		url := "ws" + strings.TrimPrefix(srv.URL, "http") + "/v1/live"
-		pl := testPlugin(t, Config{Providers: []Provider{{ID: "rt", URL: url, Models: []string{"m1"}, Tools: new(false)}}}, hub.server(t))
+		pl := testPlugin(t, voiceConfig{Providers: []voiceProvider{{ID: "rt", URL: url, Models: []string{"m1"}, Tools: new(false)}}}, hub.server(t))
 		a, _ := openCallForTest(t, pl, map[string]any{"type": "start", "model": "rt/m1"}, true)
 		f := a.until(ofType("error"))
 		if f["fatal"] != true || f["code"] != codeUpstreamForbidden {
@@ -1059,7 +1059,7 @@ func TestCallTextOnlyOtherErrorsDoNotFallbackOrRemember(t *testing.T) {
 					u.send(c, map[string]any{"type": "error", "error": tc.errFrame})
 				}
 			})
-			pl := testPlugin(t, Config{Providers: []Provider{{ID: "rt", URL: up.url(), Models: []string{"m1"}, Tools: new(false)}}}, hub.server(t))
+			pl := testPlugin(t, voiceConfig{Providers: []voiceProvider{{ID: "rt", URL: up.url(), Models: []string{"m1"}, Tools: new(false)}}}, hub.server(t))
 			a, _ := openCallForTest(t, pl, map[string]any{"type": "start", "model": "rt/m1"}, true)
 			f := a.until(ofType("error"))
 			if f["fatal"] != true {
@@ -1091,7 +1091,7 @@ func TestCallTextOnlyAndAutoToolsInteraction(t *testing.T) {
 			}
 			u.send(c, map[string]any{"type": "session.started", "session": map[string]any{"output_modalities": []string{"text"}}})
 		})
-		pl := testPlugin(t, Config{Providers: []Provider{{ID: "rt", URL: up.url(), Models: []string{"m1"}}}}, hub.server(t))
+		pl := testPlugin(t, voiceConfig{Providers: []voiceProvider{{ID: "rt", URL: up.url(), Models: []string{"m1"}}}}, hub.server(t))
 		a, conv := openCallForTest(t, pl, map[string]any{"type": "start", "model": "rt/m1"}, true)
 		a.until(ofType("ready"))
 		s1 := up.next("session.start")["session"].(map[string]any)
@@ -1120,7 +1120,7 @@ func TestCallTextOnlyAndAutoToolsInteraction(t *testing.T) {
 			}
 			u.send(c, map[string]any{"type": "session.started", "session": map[string]any{"output_modalities": []string{"text"}}})
 		})
-		pl := testPlugin(t, Config{Providers: []Provider{{ID: "rt", URL: up.url(), Models: []string{"m1"}}}}, hub.server(t))
+		pl := testPlugin(t, voiceConfig{Providers: []voiceProvider{{ID: "rt", URL: up.url(), Models: []string{"m1"}}}}, hub.server(t))
 		a, conv := openCallForTest(t, pl, map[string]any{"type": "start", "model": "rt/m1"}, true)
 		a.until(ofType("ready"))
 		if !convTextOnly(conv) || !pl.refusesTools("rt") || refusesTextOnly(&pl.cfg.Providers[0]) {
@@ -1147,7 +1147,7 @@ func TestCallTextOnlyAndAutoToolsInteraction(t *testing.T) {
 			}
 			u.send(c, map[string]any{"type": "session.started", "session": map[string]any{}})
 		})
-		pl := testPlugin(t, Config{Providers: []Provider{{ID: "rt", URL: up.url(), Models: []string{"m1"}}}}, hub.server(t))
+		pl := testPlugin(t, voiceConfig{Providers: []voiceProvider{{ID: "rt", URL: up.url(), Models: []string{"m1"}}}}, hub.server(t))
 		a, conv := openCallForTest(t, pl, map[string]any{"type": "start", "model": "rt/m1"}, true)
 		a.until(ofType("ready"))
 		if convTextOnly(conv) || !pl.refusesTools("rt") || !refusesTextOnly(&pl.cfg.Providers[0]) || up.connections() != 3 {
@@ -1171,7 +1171,7 @@ func TestCallTextOnlyAndAutoToolsInteraction(t *testing.T) {
 			}
 			u.send(c, map[string]any{"type": "session.started", "session": map[string]any{}})
 		})
-		pl := testPlugin(t, Config{Providers: []Provider{{ID: "rt", URL: up.url(), Models: []string{"m1"}}}}, hub.server(t))
+		pl := testPlugin(t, voiceConfig{Providers: []voiceProvider{{ID: "rt", URL: up.url(), Models: []string{"m1"}}}}, hub.server(t))
 		a, conv := openCallForTest(t, pl, map[string]any{"type": "start", "model": "rt/m1"}, true)
 		a.until(ofType("ready"))
 		up.next("session.start")
