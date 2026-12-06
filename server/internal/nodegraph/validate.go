@@ -54,8 +54,8 @@ func CheckConnection(c nodegraphwire.Connection) error {
 	return nil
 }
 
-// CheckSignal reports whether s can be enqueued: it has a well-formed Kind and an idempotency key, and the Nodes it
-// names, if any, are of well-formed kinds.
+// CheckSignal reports whether s can be enqueued: it has a well-formed Kind, a non-zero Dst of a well-formed kind, an
+// idempotency key, and (when set) a Src of a well-formed kind.
 func CheckSignal(s nodegraphwire.Signal) error {
 	if s.Kind == "" || s.IdempotencyKey == "" {
 		return fmt.Errorf("%w: signal kind and idempotency key are required", ErrInvalid)
@@ -63,11 +63,14 @@ func CheckSignal(s nodegraphwire.Signal) error {
 	if !s.Kind.Valid() {
 		return fmt.Errorf("%w: signal kind %q", ErrInvalid, s.Kind)
 	}
+	if s.Dst.IsZero() {
+		return fmt.Errorf("%w: signal dst is required", ErrInvalid)
+	}
+	if !s.Dst.Kind.Valid() {
+		return fmt.Errorf("%w: signal dst kind %q", ErrInvalid, s.Dst.Kind)
+	}
 	if !s.Src.IsZero() && !s.Src.Kind.Valid() {
 		return fmt.Errorf("%w: signal src kind %q", ErrInvalid, s.Src.Kind)
-	}
-	if !s.Dst.IsZero() && !s.Dst.Kind.Valid() {
-		return fmt.Errorf("%w: signal dst kind %q", ErrInvalid, s.Dst.Kind)
 	}
 	return nil
 }

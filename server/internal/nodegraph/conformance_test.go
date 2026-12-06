@@ -118,6 +118,7 @@ func runKernelConformance(t *testing.T, factory func(*testing.T, clock.Clock) Ke
 			{"edge source", CommitRequest{PutEdges: []Connection{{Src: bot, Dst: page, Kind: "ext.indexes", Source: "Sync"}}}},
 			{"edge permission", CommitRequest{PutEdges: []Connection{{Src: bot, Dst: page, Kind: "ext.indexes", Perms: []Perm{"read", ""}}}}},
 			{"signal kind", CommitRequest{Signals: []Signal{{Kind: "reindex due", Dst: page, IdempotencyKey: "bad-kind"}}}},
+			{"signal missing dst", CommitRequest{Signals: []Signal{{Kind: "ext.reindex_due", IdempotencyKey: "no-dst"}}}},
 			{"signal dst kind", CommitRequest{Signals: []Signal{{Kind: "ext.reindex_due", Dst: colon, IdempotencyKey: "bad-dst"}}}},
 		} {
 			bad.req.PutNodes = append([]Node{{ID: canary}}, bad.req.PutNodes...)
