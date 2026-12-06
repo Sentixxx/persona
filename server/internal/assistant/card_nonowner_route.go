@@ -331,7 +331,7 @@ func (s *Service) pendingCardRelay(to string, msg relayMsg, now time.Time) (prot
 	s.fleet.mu.Lock()
 	defer s.fleet.mu.Unlock()
 	p := s.fleet.interactions[msg.Card]
-	if !msg.pendingCardWakeAt(p, to, now) {
+	if !s.pendingCardWakeAt(msg, p, to, now) {
 		return proto.Interaction{}, askRoute{}, false
 	}
 	return p.ix, *p.route, true
@@ -339,8 +339,8 @@ func (s *Service) pendingCardRelay(to string, msg relayMsg, now time.Time) (prot
 
 // pendingCardWakeAt checks the original occurrence and the current reviewer
 // while holding fleet.mu. Moving a card to another rung invalidates old wakes.
-func (msg relayMsg) pendingCardWakeAt(p *pending, to string, now time.Time) bool {
-	if p == nil || p.claimed || p.told || p.route == nil || p.route.at() != to || !now.Before(p.ix.ExpiresAt) {
+func (s *Service) pendingCardWakeAt(msg relayMsg, p *pending, to string, now time.Time) bool {
+	if p == nil || p.claimed || p.told || p.route == nil || !s.sameSupervisor(p.route.at(), to) || !now.Before(p.ix.ExpiresAt) {
 		return false
 	}
 	if msg.CardRouted {

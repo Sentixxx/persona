@@ -76,7 +76,7 @@ func (s *Service) backgroundSupervises(ctx context.Context, self string, t Todo)
 	if s.isLeaderRef(sup) {
 		return false
 	}
-	if sup == self || s.legacyBackgroundNotice(ctx, self, t.ID) {
+	if s.sameSupervisor(sup, self) || s.legacyBackgroundNotice(ctx, self, t.ID) {
 		return true
 	}
 	// A leader conversation on a runtime without supervision_policy cannot be told anything (digestTarget): its tasks are this route's to review.
@@ -168,7 +168,7 @@ func (s *Service) rememberLegacyBackground(conversation string, list []supervise
 // followUpWords tells the caller who follows a newly handed-out task: the caller when it supervises the task itself
 // (main, a direction lead, or a live side conversation), else the main conversation (#5732, #13657).
 func (s *Service) followUpWords(ctx context.Context, self, supervisor string) string {
-	if supervisor != "" && supervisor != self {
+	if supervisor != "" && !s.sameSupervisor(supervisor, self) {
 		return "the main conversation gets a supervision message (📋) when it needs review, and closes it with task_review"
 	}
 	return "you get a supervision message (📋) when it needs you, and close it with task_review"

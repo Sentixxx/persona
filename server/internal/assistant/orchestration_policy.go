@@ -260,7 +260,7 @@ func (s *Service) collectSupervisorBacklog(ctx context.Context, self, excludeTod
 				continue
 			}
 		}
-		if !todoMatchesSupervisorDirection(*todo, self, taskDir) {
+		if !todoMatchesSupervisorDirection(s.supervisorTask(*todo), s.supervisorID(self), taskDir) {
 			continue
 		}
 		candidates = append(candidates, copyTodoLocked(todo))

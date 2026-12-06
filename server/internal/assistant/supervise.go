@@ -512,6 +512,7 @@ func cleanDoneWhen(list []string) []string {
 // superviseTodo makes todo id a supervised task of conversation supervisor. A persistence failure leaves its in-memory
 // ledger untouched; callers that must not start untracked work check the returned error.
 func (s *Service) superviseTodo(ctx context.Context, id, supervisor string, doneWhen []string, expect int, source ...string) error {
+	supervisor = s.supervisorID(supervisor)
 	change := func(v *Supervision) bool {
 		if len(source) > 0 && !v.assigned() {
 			v.SupervisorSource = source[0]

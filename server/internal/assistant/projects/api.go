@@ -55,6 +55,11 @@ func (c *Component) InvalidateSessionRouting() {
 	c.invalidateSessionRouting()
 }
 
+// CreateProjectWithManager creates a project and registers its manager direction/node.
+func (c *Component) CreateProjectWithManager(ctx context.Context, p assistantwire.ProjectRecord) (assistantwire.ProjectRecord, error) {
+	return c.createProjectWithManager(ctx, p)
+}
+
 // NewSessionRoutingSnapshot builds a snapshot of routing config, leaders, filings, origins, and triage state.
 func (c *Component) NewSessionRoutingSnapshot(ctx context.Context) *SessionRoutingSnapshot {
 	return c.newSessionRoutingSnapshot(ctx)

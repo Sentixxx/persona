@@ -8,6 +8,10 @@ type RoutedCard struct {
 	Supervisory, Answer, Approval bool
 	ConfirmOutbound               bool
 	Target                        OutboundCardTarget
+	EscalatedBy                   string
+	EscalationReason              string
+	EscalationRecommend           string
+	EscalationWhyOwner            string
 }
 
 // OutboundCardTarget carries only the target address and open to-do authorization facts.

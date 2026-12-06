@@ -15,6 +15,9 @@ interaction_id={{.InteractionID}} kind={{.Kind}}{{with .Machine}} machine={{.}}{
 {{- else if .Ask}}
 {{.Ask}}
 {{- end}}
+{{- if .EscalationReason}}
+{{if eq .Language "zh-Hans"}}下级主管升级说明{{with .EscalatedBy}}（来自 {{.}}）{{end}}：{{.EscalationReason}}{{with .EscalationRecommend}}；推荐：{{.}}{{end}}{{with .EscalationWhyOwner}}（why_owner={{.}}）{{end}}。如你能直接决策请调用 interaction_answer；如确需主人拍板请调用 ask_escalate。{{else if eq .Language "ja"}}下位リーダーからのエスカレーション{{with .EscalatedBy}}（{{.}}）{{end}}: {{.EscalationReason}}{{with .EscalationRecommend}} / 推奨: {{.}}{{end}}{{with .EscalationWhyOwner}} (why_owner={{.}}){{end}}。判断できる場合は interaction_answer、オーナー確認が必要な場合は ask_escalate を呼んでください。{{else}}Escalated by subordinate supervisor{{with .EscalatedBy}} ({{.}}){{end}}: {{.EscalationReason}}{{with .EscalationRecommend}}; recommendation: {{.}}{{end}}{{with .EscalationWhyOwner}} (why_owner={{.}}){{end}}. Decide with interaction_answer if you can handle it, or call ask_escalate if the owner must decide.{{end}}
+{{- end}}
 {{- if .Answer}}
 
 {{if eq .Language "zh-Hans"}}调用 interaction_answer，使用下方卡片发起方的 machine 和 session_id，并在 reason 中简要说明理由。{{if .Approval}}allow 为 true 表示允许，为 false 表示拒绝。{{else}}在 answers 中将每个问题映射到选中的选项。{{end}}仅用文字回复会让卡片继续等待。
