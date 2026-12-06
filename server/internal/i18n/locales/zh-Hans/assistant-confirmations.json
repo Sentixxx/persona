@@ -1,4 +1,5 @@
 {
+  "heading": "今日确认卡",
   "summary": "今天向你发送确认卡 {user} 张 · 按长期授权自动放行 {auto} 张",
   "unknown": "今日确认卡统计读取失败，数量未知。",
   "unnamed_agent": "未命名 Agent",

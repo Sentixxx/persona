@@ -1,4 +1,5 @@
 {
+  "untitled": "録音 {when}",
   "when": "日時：{when}",
   "where": "場所：{where}",
   "attendees": "参加者：{names}",
@@ -7,7 +8,18 @@
   "decisions": "決定事項",
   "actions": "アクション項目",
   "open": "未解決の質問",
+  "conclusions": "主な結論",
+  "debates": "意見の相違",
+  "debate_open": "未合意",
+  "debate_settled": "合意済み",
+  "debate_status": "（{status}）",
+  "debate_outcome": "結果：",
+  "decided": "決定：",
+  "who": "（{who}）",
+  "speaker": "話者 {n}",
   "owner": "{who}：",
   "by": "（{by}）",
-  "partial": "文字起こしが長すぎたため、最後の部分は議事録に入っていません。"
+  "photo": "（写真 {n}）",
+  "partial": "文字起こしが長すぎたため、最後の部分は議事録に入っていません。",
+  "ai_note": "録音から AI が作成しました。重要な内容は確認してください。"
 }

@@ -1,4 +1,5 @@
 {
+  "untitled": "Recording {when}",
   "when": "When: {when}",
   "where": "Location: {where}",
   "attendees": "Attendees: {names}",
@@ -7,7 +8,18 @@
   "decisions": "Decisions",
   "actions": "Action items",
   "open": "Open questions",
+  "conclusions": "Core conclusions",
+  "debates": "Disagreements",
+  "debate_open": "still disagreed",
+  "debate_settled": "settled",
+  "debate_status": " ({status})",
+  "debate_outcome": "Outcome: ",
+  "decided": "Decided: ",
+  "who": " ({who})",
+  "speaker": "Speaker {n}",
   "owner": "{who}: ",
   "by": " ({by})",
-  "partial": "The transcript was too long: its end is not in these minutes."
+  "photo": " (photo {n})",
+  "partial": "The transcript was too long: its end is not in these minutes.",
+  "ai_note": "AI-generated from the recording. Check anything important."
 }

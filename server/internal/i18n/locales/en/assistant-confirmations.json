@@ -1,4 +1,5 @@
 {
+  "heading": "Today's confirmation cards",
   "summary": "Today: {user} confirmation cards sent to you · {auto} automatically authorized",
   "unknown": "Today's confirmation counts could not be read; they are unknown.",
   "unnamed_agent": "Unnamed Agent",

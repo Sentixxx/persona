@@ -1,3 +1,25 @@
 {
-  "move_approval_required": "メールの移動には承認が必要です。"
+  "account_unknown": "メールアカウント「{account}」はこのアシスタントに接続されていません。",
+  "search_incomplete": "すべてのメールアカウントからメールを読み込めませんでした。アカウントを確認してもう一度お試しください。",
+  "unreachable": "このメールボックスに接続できません。一度再接続しましたが、うまくいきませんでした。しばらくしてからもう一度お試しください。",
+  "move_invalid": "メールボックスと UIDVALIDITY でメールを指定し、移動先を一つ選んでください。",
+  "move_same_mailbox": "別のメールボックスを移動先に選んでください。",
+  "move_mailbox_missing": "移動に必要なメールボックスが見つかりません。",
+  "move_message_missing": "移動元のメールボックスにメールが見つかりません。メールボックスを更新し、メールを選び直してください。",
+  "move_validity_changed": "サーバーがこのメールボックスのメール ID を振り直しました。メールボックスを更新し、メールを選び直してください。",
+  "move_gmail_archive": "Gmail のアーカイブは INBOX 内のメールのみ対象です。ほかのフォルダやラベルから移動する場合は、to_mailbox または to: \"inbox\" を明示的に指定してください。",
+  "move_unsupported": "このメールサーバーでは、1 通のメールを安全に移動できません。",
+  "move_failed": "メールを移動できませんでした。両方のメールボックスを確認してから、もう一度お試しください。",
+  "move_timeout": "移動を始める前にメールサーバーの応答がタイムアウトしました。もう一度お試しください。",
+  "move_partial": "メールは移動先にコピーされましたが、移動元から削除されたか確認できませんでした。両方のメールボックスを更新し、メールの場所を確認してからもう一度お試しください。",
+  "move_unknown": "メールサーバーから移動の結果を確認できませんでした。両方のメールボックスを更新し、メールの場所を確認してからもう一度お試しください。",
+  "move_approval_required": "メールの移動には承認が必要です。",
+  "move_no_subject": "件名なし",
+  "move_summary": "{account} のメールを {source} から {target} に移動\n件名：{subject}",
+  "move_unknown_sender": "差出人不明",
+  "move_batch_summary_one": "{account} の 1 通のメールを {source} から {target} に移動",
+  "move_batch_summary": "{account} の {count} 通のメールを {source} から {target} に移動",
+  "move_batch_summary_one_skipped": "{account} の 1 通のメールを {source} から {target} に移動（見つからない {missing} 通をスキップ）",
+  "move_batch_summary_skipped": "{account} の {count} 通のメールを {source} から {target} に移動（見つからない {missing} 通をスキップ）",
+  "move_batch_more": "…ほか {count} 通は省略"
 }
