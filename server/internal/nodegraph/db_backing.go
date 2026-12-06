@@ -124,7 +124,12 @@ func (b dbBacking) UpsertSessionTreeNode(ctx context.Context, node proto.Session
 			TodoID: node.TodoID, ProfileArtifact: node.ProfileArtifact, Workspace: node.Workspace, Policy: &pol,
 		})
 	}
-	return st.SessionTreePatchRuntime(ctx, proto.SessionTreeRuntimePatch{
+	return st.SessionTreePatchRuntime(ctx, RuntimePatchFromSessionNode(node), existing.UpdatedAt)
+}
+
+// RuntimePatchFromSessionNode selects the lifecycle fields a graph writer can update on a tree node.
+func RuntimePatchFromSessionNode(node proto.SessionTreeNode) proto.SessionTreeRuntimePatch {
+	return proto.SessionTreeRuntimePatch{
 		Machine: node.MachineID, Session: node.SessionID, State: &node.State,
 		Dirty: &node.Workspace.Dirty, ArtifactSummary: &node.ArtifactSummary,
 		Hibernated: &node.Hibernated, Hibernating: &node.Hibernating, HibernatedAt: &node.HibernatedAt,
@@ -134,7 +139,7 @@ func (b dbBacking) UpsertSessionTreeNode(ctx context.Context, node proto.Session
 		FinalFailureNotified: &node.FinalFailureNotified, HandoverArtifact: &node.HandoverArtifact,
 		HandoverPending: &node.HandoverPending, HandoverCount: &node.HandoverCount,
 		PredecessorRef: &node.PredecessorRef, SuccessorRef: &node.SuccessorRef,
-	}, existing.UpdatedAt)
+	}
 }
 
 func (b dbBacking) ReparentSessionTreeNode(ctx context.Context, machine, session, parentMachine, parentSession string) (proto.SessionTreeNode, error) {
@@ -245,4 +250,14 @@ func (b dbBacking) ListWorkLinks(ctx context.Context) ([]nodegraphwire.Connectio
 		})
 	}
 	return out, nil
+}
+
+// A legacy backing may only serve graph projections. Kernel mutations require
+// the transactional index so their outbox and graph share a commit boundary.
+type graphKernelBacking interface {
+	CommitGraph(context.Context, CommitRequest, time.Time) (CommitReceipt, error)
+	ClaimDueSignals(context.Context, []SignalKind, LeaseOwner, int, time.Duration, time.Time) ([]Delivery, error)
+	RetrySignalAfter(context.Context, Claim, time.Duration, string, time.Time) error
+	DiscardSignal(context.Context, Claim, SignalState, string, time.Time) error
+	ListGraphSignals(context.Context, SignalFilter) ([]Signal, error)
 }

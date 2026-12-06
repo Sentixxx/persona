@@ -3,7 +3,7 @@ package db
 import (
 	"encoding/json"
 	"errors"
-	"io/fs"
+
 	"testing"
 	"time"
 
@@ -28,16 +28,17 @@ func newDBNodeGraphAdapter(d *DB) *nodegraph.StoreAdapter {
 func TestNodeGraphBackfillParity(t *testing.T) {
 	ctx := t.Context()
 	url := freshDatabase(t)
-	d, err := Open(ctx, url, AllSets)
+	d, err := Attach(ctx, url, AllSets)
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(d.Close)
+	const indexVersion = 20261205232212
+	if err := d.migrateFrom(ctx, buildOf(t, func(v int64) bool { return v < indexVersion }, nil)); err != nil {
+		t.Fatal(err)
+	}
 
-	// Simulate an existing database prior to 20261205232212_nodegraph_index.sql by
-	// clearing nodes/connections, seeding domain tables directly, and re-running the
-	// backfill section of the migration SQL.
 	if _, err := d.pool.Exec(ctx, `
-		TRUNCATE connections, nodes CASCADE;
 		INSERT INTO todos (id, title) VALUES ('t-backfill', 'Backfill Task');
 		INSERT INTO session_tree_nodes (
 			machine_id, session_id, parent_machine, parent_session, root_machine, root_session,
@@ -66,16 +67,9 @@ func TestNodeGraphBackfillParity(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	sqlBytes, err := fs.ReadFile(migrations, "migrations/manager/20261205232212_nodegraph_index.sql")
-	if err != nil {
+	if err := d.migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	// Strip the DDL CREATE TABLE/INDEX statements and run the backfill idempotently,
-	// or simply drop tables and execute the entire migration SQL in a tx.
-	if _, err := d.pool.Exec(ctx, `DROP TABLE connections, nodes;`+string(sqlBytes)); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(d.Close)
 
 	g := newDBNodeGraphAdapter(d)
 	assertConn := func(src, dst nodegraphwire.NodeID, kind nodegraphwire.ConnectionKind) {
@@ -104,7 +98,9 @@ func TestNodeGraphBackfillParity(t *testing.T) {
 	// Verify backfill succeeds when all session_tree_nodes have allow_outbound=false
 	// and a held_out attachment exists (requires channel::external node in Step 1e).
 	if _, err := d.pool.Exec(ctx, `
-		DROP TABLE connections, nodes;
+		DROP TABLE nodegraph_signals, connections, nodes;
+		DELETE FROM schema_migrations WHERE part = 'manager' AND name IN (
+			'20261205232212_nodegraph_index.sql', '20261206041919_nodegraph_signals.sql');
 		TRUNCATE session_tree_user_references, session_tree_attachments, session_tree_projects, session_tree_project_root, task_links, todos, session_tree_nodes CASCADE;
 		INSERT INTO session_tree_nodes (
 			machine_id, session_id, parent_machine, parent_session, root_machine, root_session,
@@ -116,7 +112,10 @@ func TestNodeGraphBackfillParity(t *testing.T) {
 			('box', 'held-worker', 'box', 'main-no-out', 'box', 'main-no-out', 1, 'session', 'Held', 'active', 'shared_ro', '/repo', '/repo', 4, 4, 12, false, false, '', '[]'::jsonb);
 		INSERT INTO session_tree_attachments (subject_kind, subject_id, node_machine, node_session, state, source, locked, confidence, updated_at)
 			VALUES ('session', '["box","held-worker"]', 'box', 'held-worker', 'held_out', 'user', true, 1, now());
-	`+string(sqlBytes)); err != nil {
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.migrate(ctx); err != nil {
 		t.Fatalf("held_out backfill with allow_outbound=false failed: %v", err)
 	}
 	assertConn(nodegraphwire.SessionNodeID("box", "held-worker"), nodegraphwire.ExternalNodeID(), nodegraphwire.ConnBelongsTo)

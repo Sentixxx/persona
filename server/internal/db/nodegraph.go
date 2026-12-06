@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/domainkit/clock"
 	"github.com/nwverse/persona/server/internal/nodegraphwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessiontree"
@@ -106,11 +107,18 @@ func normalizeNodeForIndex(node nodegraphwire.Node, now time.Time) nodegraphwire
 	return node
 }
 
+const graphNodeColumns = "node_id, kind, scope, entity_id, state, labels, meta, revision, created_at, updated_at"
+const graphEdgeColumns = "id, src_node_id, dst_node_id, kind, perms, source, locked, meta, revision, epoch, expires_at, created_at, updated_at"
+
+func graphSystemTime() time.Time { return time.Unix(0, (clock.System{}).Now().Stamp().Wire()).UTC() }
+
 func scanGraphNodeRow(row pgx.Row) (nodegraphwire.Node, bool, error) {
 	var nodeIDRaw, kindRaw, scopeRaw, entityRaw, stateRaw string
+	var revision int64
 	var labelsJSON []byte
+	var meta json.RawMessage
 	var createdAt, updatedAt time.Time
-	err := row.Scan(&nodeIDRaw, &kindRaw, &scopeRaw, &entityRaw, &stateRaw, &labelsJSON, &createdAt, &updatedAt)
+	err := row.Scan(&nodeIDRaw, &kindRaw, &scopeRaw, &entityRaw, &stateRaw, &labelsJSON, &meta, &revision, &createdAt, &updatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nodegraphwire.Node{}, false, nil
 	}
@@ -132,6 +140,8 @@ func scanGraphNodeRow(row pgx.Row) (nodegraphwire.Node, bool, error) {
 		Kind:      nodegraphwire.NodeKind(kindRaw),
 		State:     nodegraphwire.NodeState(stateRaw),
 		Labels:    labels,
+		Meta:      meta,
+		Revision:  revision,
 		CreatedAt: createdAt.UTC(),
 		UpdatedAt: updatedAt.UTC(),
 	}, true, nil
@@ -142,9 +152,10 @@ func scanGraphConnRow(row pgx.Row) (nodegraphwire.Connection, bool, error) {
 	var permsRaw []string
 	var locked bool
 	var metaJSON []byte
-	var rev int64
+	var rev, epoch int64
+	var expiresAt *time.Time
 	var createdAt, updatedAt time.Time
-	err := row.Scan(&idRaw, &srcRaw, &dstRaw, &kindRaw, &permsRaw, &sourceRaw, &locked, &metaJSON, &rev, &createdAt, &updatedAt)
+	err := row.Scan(&idRaw, &srcRaw, &dstRaw, &kindRaw, &permsRaw, &sourceRaw, &locked, &metaJSON, &rev, &epoch, &expiresAt, &createdAt, &updatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nodegraphwire.Connection{}, false, nil
 	}
@@ -177,6 +188,8 @@ func scanGraphConnRow(row pgx.Row) (nodegraphwire.Connection, bool, error) {
 		Locked:    locked,
 		Meta:      meta,
 		Revision:  rev,
+		Epoch:     epoch,
+		ExpiresAt: expiresAt,
 		CreatedAt: createdAt.UTC(),
 		UpdatedAt: updatedAt.UTC(),
 	}, true, nil
@@ -194,42 +207,44 @@ func ensureGraphNodeEndpointTx(ctx context.Context, exec dbExec, id nodegraphwir
 }
 
 func upsertGraphNodeTx(ctx context.Context, exec dbExec, node nodegraphwire.Node) (nodegraphwire.Node, error) {
+	return upsertGraphNodeAt(ctx, exec, node, graphSystemTime())
+}
+
+func upsertGraphNodeAt(ctx context.Context, exec dbExec, node nodegraphwire.Node, now time.Time) (nodegraphwire.Node, error) {
 	if node.ID.IsZero() {
 		return nodegraphwire.Node{}, fmt.Errorf("nodegraph: node id is required")
 	}
-	now := time.Now().UTC()
 	norm := normalizeNodeForIndex(node, now)
 	labelsJSON, err := json.Marshal(norm.Labels)
 	if err != nil {
 		return nodegraphwire.Node{}, err
 	}
 	saved, _, err := scanGraphNodeRow(exec.QueryRow(ctx, `INSERT INTO nodes
-		(node_id, kind, scope, entity_id, state, labels, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		(node_id, kind, scope, entity_id, state, labels, created_at, updated_at, meta)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 		ON CONFLICT (node_id) DO UPDATE SET
 			kind = EXCLUDED.kind,
 			scope = EXCLUDED.scope,
 			entity_id = EXCLUDED.entity_id,
 			state = EXCLUDED.state,
 			labels = EXCLUDED.labels,
+			meta = EXCLUDED.meta,
+			revision = nodes.revision + 1,
 			updated_at = EXCLUDED.updated_at
-		RETURNING node_id, kind, scope, entity_id, state, labels, created_at, updated_at`,
+		RETURNING `+graphNodeColumns,
 		norm.ID.String(), string(norm.Kind), string(norm.ID.Scope), string(norm.ID.Entity),
-		string(norm.State), labelsJSON, norm.CreatedAt, norm.UpdatedAt))
-	if err != nil {
-		return nodegraphwire.Node{}, err
-	}
-	if len(node.Meta) > 0 {
-		saved.Meta = append(json.RawMessage(nil), node.Meta...)
-	}
-	return saved, nil
+		string(norm.State), labelsJSON, norm.CreatedAt, norm.UpdatedAt, norm.Meta))
+	return saved, err
 }
 
 func putGraphConnectionTx(ctx context.Context, exec dbExec, conn nodegraphwire.Connection) (nodegraphwire.Connection, error) {
+	return putGraphConnectionAt(ctx, exec, conn, graphSystemTime())
+}
+
+func putGraphConnectionAt(ctx context.Context, exec dbExec, conn nodegraphwire.Connection, now time.Time) (nodegraphwire.Connection, error) {
 	if conn.Src.IsZero() || conn.Dst.IsZero() || conn.Kind == "" {
 		return nodegraphwire.Connection{}, fmt.Errorf("nodegraph: connection src, dst, and kind are required")
 	}
-	now := time.Now().UTC()
 	// Endpoint FK ordering invariant: upsert both endpoint nodes BEFORE writing connections.
 	if err := ensureGraphNodeEndpointTx(ctx, exec, conn.Src, now); err != nil {
 		return nodegraphwire.Connection{}, err
@@ -269,18 +284,20 @@ func putGraphConnectionTx(ctx context.Context, exec dbExec, conn nodegraphwire.C
 		updatedAt = now
 	}
 	saved, _, err := scanGraphConnRow(exec.QueryRow(ctx, `INSERT INTO connections
-		(id, src_node_id, dst_node_id, kind, perms, source, locked, meta, revision, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+		(id, src_node_id, dst_node_id, kind, perms, source, locked, meta, revision, created_at, updated_at, epoch, expires_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 		ON CONFLICT (src_node_id, dst_node_id, kind) DO UPDATE SET
 			perms = EXCLUDED.perms,
 			source = EXCLUDED.source,
 			locked = EXCLUDED.locked,
 			meta = EXCLUDED.meta,
 			revision = connections.revision + 1,
+			epoch = GREATEST(connections.epoch, EXCLUDED.epoch),
+			expires_at = EXCLUDED.expires_at,
 			updated_at = EXCLUDED.updated_at
-		RETURNING id, src_node_id, dst_node_id, kind, perms, source, locked, meta, revision, created_at, updated_at`,
+		RETURNING `+graphEdgeColumns,
 		string(id), conn.Src.String(), conn.Dst.String(), string(conn.Kind),
-		perms, string(srcKind), conn.Locked, meta, rev, createdAt, updatedAt))
+		perms, string(srcKind), conn.Locked, meta, rev, createdAt, updatedAt, conn.Epoch, conn.ExpiresAt))
 	return saved, err
 }
 
@@ -347,7 +364,7 @@ func (s *NodeGraphStore) GetGraphNode(ctx context.Context, id nodegraphwire.Node
 	if id.IsZero() {
 		return nil, nil
 	}
-	n, ok, err := scanGraphNodeRow(s.pool.QueryRow(ctx, `SELECT node_id, kind, scope, entity_id, state, labels, created_at, updated_at
+	n, ok, err := scanGraphNodeRow(s.pool.QueryRow(ctx, `SELECT `+graphNodeColumns+`
 		FROM nodes WHERE node_id = $1`, id.String()))
 	if err != nil || !ok {
 		return nil, err
@@ -376,7 +393,7 @@ func (s *NodeGraphStore) GetGraphNodeByHandle(ctx context.Context, machine, hand
 	if err != nil {
 		return nil, err
 	}
-	n, ok, err := scanGraphNodeRow(s.pool.QueryRow(ctx, `SELECT node_id, kind, scope, entity_id, state, labels, created_at, updated_at
+	n, ok, err := scanGraphNodeRow(s.pool.QueryRow(ctx, `SELECT `+graphNodeColumns+`
 		FROM nodes WHERE node_id = $1`, id.String()))
 	if err != nil {
 		return nil, err
@@ -409,7 +426,7 @@ func (s *NodeGraphStore) ListGraphNodes(ctx context.Context, filter nodegraphwir
 			return nil, err
 		}
 	}
-	rows, err := s.pool.Query(ctx, `SELECT node_id, kind, scope, entity_id, state, labels, created_at, updated_at
+	rows, err := s.pool.Query(ctx, `SELECT `+graphNodeColumns+`
 		FROM nodes
 		WHERE ($1 = '' OR kind = $1)
 		  AND ($2 = '' OR scope = $2)
@@ -448,7 +465,7 @@ func (s *NodeGraphStore) ListGraphConnections(ctx context.Context, filter nodegr
 	if filter.Dst != nil {
 		dstStr = filter.Dst.String()
 	}
-	rows, err := s.pool.Query(ctx, `SELECT id, src_node_id, dst_node_id, kind, perms, source, locked, meta, revision, created_at, updated_at
+	rows, err := s.pool.Query(ctx, `SELECT `+graphEdgeColumns+`
 		FROM connections
 		WHERE ($1 = '' OR kind = $1)
 		  AND ($2 = '' OR src_node_id = $2)
@@ -826,9 +843,9 @@ func deleteTaskLinkGraphTx(ctx context.Context, exec dbExec, link TaskLinkRow) e
 
 func syncProjectRootLabelTx(ctx context.Context, tx pgx.Tx, root sessiontree.NodeKey) error {
 	if _, err := tx.Exec(ctx, `UPDATE nodes
-		SET labels = labels - 'role' - 'hidden_in_tree', updated_at = now()
+		SET labels = labels - 'role' - 'hidden_in_tree', updated_at = $2, revision = revision + 1
 		WHERE labels->>'role' = 'project_root' AND node_id <> $1`,
-		nodegraphwire.SessionNodeID(root.MachineID, root.SessionID).String()); err != nil {
+		nodegraphwire.SessionNodeID(root.MachineID, root.SessionID).String(), graphSystemTime()); err != nil {
 		return err
 	}
 	n, err := sessionTreeNodeTx(ctx, tx, root)
@@ -851,4 +868,16 @@ func syncSubtreeGraphNodesTx(ctx context.Context, tx pgx.Tx, nodes []proto.Sessi
 		}
 	}
 	return nil
+}
+
+// GraphGrantEdges reads the connections of one authority chain from a single snapshot.
+func (s *NodeGraphStore) GraphGrantEdges(ctx context.Context, ids []nodegraphwire.ConnectionID) ([]nodegraphwire.Connection, error) {
+	rows, err := s.pool.Query(ctx, `SELECT `+graphEdgeColumns+` FROM connections WHERE id = ANY($1::text[])`, ids)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (nodegraphwire.Connection, error) {
+		edge, _, err := scanGraphConnRow(row)
+		return edge, err
+	})
 }
