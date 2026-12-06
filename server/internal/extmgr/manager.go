@@ -129,6 +129,9 @@ type Options struct {
 	// Pages draws the assistant's pages (Dashboards, #15017) under the reserved extension id PagesExtension
 	// (pages_hook.go); nil: there are none (only the default manager has them).
 	Pages Pages
+	// CoreMobile draws Persona Core's native-app declarative pages under CoreMobileExtension
+	// (core_mobile_hook.go); nil: disabled.
+	CoreMobile CoreMobile
 }
 
 // Manager is the extensions, connectors and bots as the manager runs them.

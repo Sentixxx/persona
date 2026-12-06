@@ -24,6 +24,7 @@ import (
 	"github.com/nwverse/persona/sdk/go/wire"
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/assistant/coremobileui"
 	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
 	"github.com/nwverse/persona/server/internal/assistant/webbundlereview"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -497,9 +498,8 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 			}
 			return nil
 		},
-		Lang:     func() i18n.Lang { return svc.lang(context.Background()) },
-		Timezone: func() string { return svc.userTZ() },
-		Pages:    pages})
+		Lang: func() i18n.Lang { return svc.lang(context.Background()) }, Timezone: func() string { return svc.userTZ() },
+		Pages: pages, CoreMobile: coremobileui.New(func() http.Handler { return svc })})
 	o.Errors.ext.Store(ext)
 	var stopForRestart func()
 	if managerRestartSupervised(o.ID, deploy, os.Getpid()) {

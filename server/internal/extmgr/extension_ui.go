@@ -664,6 +664,7 @@ func (h *Manager) extensionUIRoutes(api *http.ServeMux) {
 		places := h.extensions.localizeUI(h.requestLang(r), h.extensions.uiPlaces(placement, base, discoveryUIPlatform(r)))
 		pagesOverview := r.URL.Query().Get("pages_overview") == "1"
 		places = append(places, h.pagesPlaces(r, placement, pagesOverview)...) // the assistant's pages, after the extensions' own (pages_hook.go)
+		places = append(places, h.coreMobilePlaces(r, placement)...)           // Persona Core native-app pages (core_mobile_hook.go)
 		writeJSON(w, map[string]any{"ui": uiPlacesOut(r, places)})
 	})
 	api.HandleFunc("POST /api/v1/extensions/{id}/-/ui/{ui}", func(w http.ResponseWriter, r *http.Request) {
@@ -673,6 +674,10 @@ func (h *Manager) extensionUIRoutes(api *http.ServeMux) {
 		}
 		if r.PathValue("id") == PagesExtension {
 			h.pagesUI(w, r) // the assistant's pages, never an extension's process
+			return
+		}
+		if r.PathValue("id") == CoreMobileExtension {
+			h.coreMobileUI(w, r) // Persona Core native-app pages, in-process
 			return
 		}
 		var in uiRequest
