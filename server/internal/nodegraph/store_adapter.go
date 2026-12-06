@@ -75,7 +75,7 @@ func NewStoreAdapterWithClock(backing BackingStore, c clock.Clock) *StoreAdapter
 
 func (s *StoreAdapter) Clock() clock.Clock { return s.clock }
 
-func (s *StoreAdapter) now() time.Time { return time.Unix(0, s.clock.Now().Stamp().Wire()).UTC() }
+func (s *StoreAdapter) now() time.Time { return clockTime(s.clock) }
 
 type dynamicBacking interface {
 	Active() bool

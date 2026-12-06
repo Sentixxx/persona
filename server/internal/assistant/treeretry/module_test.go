@@ -9,6 +9,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistant/treeretry"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/domainkit/clock/clocktest"
 	"github.com/nwverse/persona/server/internal/domainkit/defect"
 	"github.com/nwverse/persona/server/internal/nodegraph"
 	"github.com/nwverse/persona/server/internal/nodegraphwire"
@@ -58,11 +59,13 @@ func TestTurnSettledRetryAndDispatch(t *testing.T) {
 		}
 		return nil, nil
 	})
-	g := nodegraph.NewMemGraph()
+	start := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	fc := clocktest.NewFake(start)
+	g := nodegraph.NewMemGraphWithClock(fc)
 	host := &stubHost{
 		FakeBase: base,
 		graph:    g,
-		live:     proto.Session{MachineID: "box", SessionID: "child-1", Status: proto.StatusIdle, Rev: 1, UpdatedAt: time.Now()},
+		live:     proto.Session{MachineID: "box", SessionID: "child-1", Status: proto.StatusIdle, Rev: 1, UpdatedAt: start},
 		turnErr:  "rate limit 429",
 		turnKind: "rate_limit",
 		capable:  true,
@@ -74,10 +77,10 @@ func TestTurnSettledRetryAndDispatch(t *testing.T) {
 	reg.Seal()
 	reg.BindGraph(g)
 
-	root, _ := sessiontree.ValidateRoot(proto.SessionTreeRootRequest{MachineID: "box", SessionID: "root-1"}, time.Now())
+	root, _ := sessiontree.ValidateRoot(proto.SessionTreeRootRequest{MachineID: "box", SessionID: "root-1"}, start)
 	child, _ := sessiontree.ValidateSpawn([]proto.SessionTreeNode{root}, proto.SessionTreeSpawnRequest{
 		ParentMachineID: "box", ParentSessionID: "root-1", MachineID: "box", SessionID: "child-1", Title: "Retry",
-	}, time.Now())
+	}, start)
 	_ = platformtest.PutTreeNode(ctx, g, root, false)
 	_ = platformtest.PutTreeNode(ctx, g, child, false)
 
@@ -90,6 +93,7 @@ func TestTurnSettledRetryAndDispatch(t *testing.T) {
 	if afterErr.State != proto.SessionTreeStateRetrying || afterErr.RetryCount != 1 {
 		t.Fatalf("after TurnSettled = state:%s retry:%d, want retrying/1", afterErr.State, afterErr.RetryCount)
 	}
+	fc.Advance(afterErr.RetryAfter.Sub(start) + time.Second)
 	if n := comp.RunPass(ctx, afterErr.RetryAfter.Add(time.Second)); n != 1 || sent != 1 {
 		t.Fatalf("RunPass = %d (sent=%d), want 1/1", n, sent)
 	}

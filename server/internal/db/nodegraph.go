@@ -15,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/domainkit/clock"
 	"github.com/nwverse/persona/server/internal/nodegraphwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessiontree"
@@ -110,7 +109,7 @@ func normalizeNodeForIndex(node nodegraphwire.Node, now time.Time) nodegraphwire
 const graphNodeColumns = "node_id, kind, scope, entity_id, state, labels, meta, revision, created_at, updated_at"
 const graphEdgeColumns = "id, src_node_id, dst_node_id, kind, perms, source, locked, meta, revision, epoch, expires_at, created_at, updated_at"
 
-func graphSystemTime() time.Time { return time.Unix(0, (clock.System{}).Now().Stamp().Wire()).UTC() }
+func graphSystemTime() time.Time { return time.Now().UTC() }
 
 func scanGraphNodeRow(row pgx.Row) (nodegraphwire.Node, bool, error) {
 	var nodeIDRaw, kindRaw, scopeRaw, entityRaw, stateRaw string
