@@ -298,8 +298,9 @@ func deleteGraphConnectionsTx(ctx context.Context, exec dbExec, filter nodegraph
 	_, err := exec.Exec(ctx, `DELETE FROM connections
 		WHERE ($1 = '' OR kind = $1)
 		  AND ($2 = '' OR src_node_id = $2)
-		  AND ($3 = '' OR dst_node_id = $3)`,
-		string(filter.Kind), srcStr, dstStr)
+		  AND ($3 = '' OR dst_node_id = $3)
+		  AND ($4::bigint <= 0 OR epoch >= $4)`,
+		string(filter.Kind), srcStr, dstStr, filter.MinEpoch)
 	return err
 }
 
