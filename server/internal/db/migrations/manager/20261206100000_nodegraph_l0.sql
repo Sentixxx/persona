@@ -50,7 +50,7 @@ CREATE TABLE IF NOT EXISTS nodegraph_signals (
     correlation_id  TEXT        NOT NULL DEFAULT '',
     authority       JSONB       NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(authority) = 'object'),
     epoch           BIGINT      NOT NULL DEFAULT 0,
-    lease_edge      TEXT        NOT NULL DEFAULT '',
+    lease_edge_id   TEXT        NOT NULL DEFAULT '',
     state           TEXT        NOT NULL DEFAULT 'pending'
                                 CHECK (state IN ('pending', 'leased', 'delivered', 'fenced', 'dead', 'cancelled')),
     payload         JSONB,

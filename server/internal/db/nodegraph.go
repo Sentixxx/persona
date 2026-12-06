@@ -25,6 +25,8 @@ type NodeGraphStore struct {
 	pool *guardedPool
 }
 
+var _ nodegraph.GraphIndexBacking = (*NodeGraphStore)(nil)
+
 // NodeGraph returns a store backed by the unified L0 nodegraph tables.
 func (d *DB) NodeGraph() *NodeGraphStore {
 	if d == nil {
@@ -319,8 +321,10 @@ func (s *NodeGraphStore) ListGraphConnections(ctx context.Context, filter nodegr
 		WHERE ($1 = '' OR kind = $1)
 		  AND ($2 = '' OR src_node_id = $2)
 		  AND ($3 = '' OR dst_node_id = $3)
+		  AND ($4::boolean OR expires_at IS NULL OR expires_at > now())
+		  AND ($5::bigint <= 0 OR epoch >= $5)
 		ORDER BY id`,
-		string(filter.Kind), srcStr, dstStr)
+		string(filter.Kind), srcStr, dstStr, filter.IncludeExpired, filter.MinEpoch)
 	if err != nil {
 		return nil, err
 	}

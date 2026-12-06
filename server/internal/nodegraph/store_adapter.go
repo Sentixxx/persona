@@ -19,9 +19,9 @@ type GraphIndexBacking interface {
 	RemoveGraphConnections(ctx context.Context, filter nodegraphwire.ConnFilter) error
 	GraphGrantEdges(ctx context.Context, ids []nodegraphwire.ConnectionID) ([]nodegraphwire.Connection, error)
 	CommitGraph(ctx context.Context, req nodegraphwire.CommitRequest, now time.Time) (nodegraphwire.CommitReceipt, error)
-	ClaimDueGraphSignals(ctx context.Context, kinds []nodegraphwire.SignalKind, owner nodegraphwire.LeaseOwner, limit int, lease time.Duration, now time.Time) ([]nodegraphwire.Delivery, error)
-	RetryGraphSignal(ctx context.Context, claim nodegraphwire.Claim, delay time.Duration, reason string, now time.Time) error
-	DiscardGraphSignal(ctx context.Context, claim nodegraphwire.Claim, state nodegraphwire.SignalState, reason string, now time.Time) error
+	ClaimDueSignals(ctx context.Context, kinds []nodegraphwire.SignalKind, owner nodegraphwire.LeaseOwner, limit int, lease time.Duration, now time.Time) ([]nodegraphwire.Delivery, error)
+	RetrySignalAfter(ctx context.Context, claim nodegraphwire.Claim, delay time.Duration, reason string, now time.Time) error
+	DiscardSignal(ctx context.Context, claim nodegraphwire.Claim, state nodegraphwire.SignalState, reason string, now time.Time) error
 	ListGraphSignals(ctx context.Context, filter nodegraphwire.SignalFilter) ([]nodegraphwire.Signal, error)
 }
 
@@ -125,21 +125,21 @@ func (s *StoreAdapter) ClaimDue(ctx context.Context, kinds []SignalKind, owner L
 	if s.backing == nil {
 		return s.mem.ClaimDue(ctx, kinds, owner, limit, lease)
 	}
-	return s.backing.ClaimDueGraphSignals(ctx, kinds, owner, limit, lease, s.now())
+	return s.backing.ClaimDueSignals(ctx, kinds, owner, limit, lease, s.now())
 }
 
 func (s *StoreAdapter) RetryAfter(ctx context.Context, claim Claim, delay time.Duration, reason string) error {
 	if s.backing == nil {
 		return s.mem.RetryAfter(ctx, claim, delay, reason)
 	}
-	return s.backing.RetryGraphSignal(ctx, claim, delay, reason, s.now())
+	return s.backing.RetrySignalAfter(ctx, claim, delay, reason, s.now())
 }
 
 func (s *StoreAdapter) Discard(ctx context.Context, claim Claim, state SignalState, reason string) error {
 	if s.backing == nil {
 		return s.mem.Discard(ctx, claim, state, reason)
 	}
-	return s.backing.DiscardGraphSignal(ctx, claim, state, reason, s.now())
+	return s.backing.DiscardSignal(ctx, claim, state, reason, s.now())
 }
 
 func (s *StoreAdapter) ListSignals(ctx context.Context, filter SignalFilter) ([]Signal, error) {
