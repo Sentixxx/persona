@@ -54,7 +54,7 @@ export function conversationMenuItems(s: Session, o: ConversationMenuOptions, de
   const own: MenuItem[] = o.main
     ? assistantContextItems(s, o, true, deps)
     : [
-        leaderItem(s, !!o.leader, deps),
+        ...(o.leader && o.permanent ? [] : [leaderItem(s, !!o.leader, deps)]),
         {
           key: "rename",
           label: t("conversation-menu.rename"),

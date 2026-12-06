@@ -49,6 +49,7 @@ describe("a Persona conversation's sidebar menu (iOS AssistantSidebar)", () => {
 
   it("has no 结束… once it has stopped", () => {
     expect(conversationMenuItems(conv({ status: "offline" }), { main: false, leader: true }).map((i) => i.label)).toEqual(["取消常驻", "重命名…", "归档", "复制会话 ID"]);
+    expect(conversationMenuItems(conv({ status: "offline" }), { main: false, leader: true, permanent: true }).map((i) => i.label)).toEqual(["重命名…", "归档", "复制会话 ID"]);
   });
 
   it("asks a second time before pinning or unpinning, and says what moves (#6214)", () => {

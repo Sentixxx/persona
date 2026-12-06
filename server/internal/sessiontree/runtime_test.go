@@ -337,3 +337,42 @@ func TestUntrackedDiffStatsAndReplaceOldSummary(t *testing.T) {
 		t.Fatalf("diff summary = %q", got)
 	}
 }
+
+func TestSelectHibernateCandidatesExemptsProjectManagers(t *testing.T) {
+	now := time.Date(2026, 12, 6, 14, 0, 0, 0, time.UTC)
+	old := now.Add(-5 * time.Hour)
+	candidates := []proto.SessionTreeHibernateCandidate{
+		{
+			Node: proto.SessionTreeNode{
+				MachineID: "mac",
+				SessionID: "project:alpha",
+				Kind:      proto.SessionTreeKindProject,
+				Depth:     1,
+				CreatedAt: old,
+				UpdatedAt: old,
+			},
+			Live:           true,
+			HasOutput:      false,
+			StartedAt:      old,
+			LastActivityAt: old,
+		},
+		{
+			Node: proto.SessionTreeNode{
+				MachineID: "mac",
+				SessionID: "worker-1",
+				Kind:      proto.SessionTreeKindSession,
+				Depth:     2,
+				CreatedAt: old,
+				UpdatedAt: old,
+			},
+			Live:           true,
+			HasOutput:      true,
+			StartedAt:      old,
+			LastActivityAt: old,
+		},
+	}
+	got := sessiontree.SelectHibernateCandidates(candidates, sessiontree.DefaultRuntimeConfig(), now)
+	if len(got) != 1 || got[0].Session != "worker-1" {
+		t.Fatalf("SelectHibernateCandidates = %+v, want only worker-1 (project manager must be exempt)", got)
+	}
+}

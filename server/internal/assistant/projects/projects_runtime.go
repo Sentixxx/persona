@@ -224,11 +224,18 @@ func (c *Component) projectManagerBinding(ctx context.Context, id string) (assis
 }
 
 func (c *Component) refuseBoundProjectManager(ctx context.Context, id string) error {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return nil
+	}
 	p, err := c.projectManagerBinding(ctx, id)
 	if err != nil {
 		return err
 	}
 	if p.ID != "" {
+		return i18n.Err("project.manager_bound")
+	}
+	if genID := strings.TrimSpace(c.newSessionRoutingSnapshot(ctx).cfg.GeneralMasterID); genID != "" && genID == id {
 		return i18n.Err("project.manager_bound")
 	}
 	return nil

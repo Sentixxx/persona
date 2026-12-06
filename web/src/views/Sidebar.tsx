@@ -599,6 +599,7 @@ export function Sidebar({ route, onSearch, onNewAgent, onNavigate, workspaceActi
               s={activeSession}
               main={activeSession.session_id === assistant?.main}
               leader={isLeader(activeSession.session_id)}
+              permanent={Boolean(projectManagerOf(projects, activeSession.session_id))}
               builtIn={isBackgroundSupervisor(assistant, activeSession.session_id)}
               anchor={convMenu.anchor}
               at={convMenu.at}

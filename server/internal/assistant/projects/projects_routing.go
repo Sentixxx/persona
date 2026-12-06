@@ -97,6 +97,11 @@ func (c *Component) saveTreeRoutingLocked(ctx context.Context, cfg SessionRoutin
 	if err != nil {
 		return err
 	}
+	if genID := strings.TrimSpace(legacy.GeneralMasterID); genID != "" && !slices.Contains(settings.leaders, genID) {
+		if _, _, _, merr := c.host.MakeDirection(ctx, genID, "", "", ""); merr != nil {
+			c.host.Logf("assistant: ensure general master %s resident: %v", genID, merr)
+		}
+	}
 	for _, p := range retired {
 		c.retireProjectManager(context.WithoutCancel(ctx), p)
 	}

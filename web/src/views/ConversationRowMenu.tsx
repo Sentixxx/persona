@@ -117,6 +117,7 @@ export interface ConversationRowMenuProps {
   s: Session;
   main: boolean;
   leader?: boolean;
+  permanent?: boolean;
   builtIn?: boolean;
   anchor: HTMLElement;
   at?: MenuAt;
@@ -369,6 +370,7 @@ interface ConversationRowMenuBodyProps {
   s: Session;
   main: boolean;
   leader?: boolean;
+  permanent?: boolean;
   builtIn?: boolean;
   at: MenuAt;
   canDelete: boolean;
@@ -402,6 +404,7 @@ function ConversationRowMenuBody({
   s,
   main,
   leader,
+  permanent,
   builtIn,
   at,
   canDelete,
@@ -509,6 +512,7 @@ function ConversationRowMenuBody({
         {
           main,
           leader,
+          permanent,
           builtIn,
           canDelete,
           onDelete: openDelete,
@@ -575,7 +579,7 @@ function ConversationRowMenuBody({
 }
 
 /** The menu of a row (`at`: where a right click opened it; without it, beside `anchor`). */
-export function ConversationRowMenu({ s, main, leader, builtIn, anchor, at, onClose, onArrange, onNavigate, deps }: ConversationRowMenuProps) {
+export function ConversationRowMenu({ s, main, leader, permanent, builtIn, anchor, at, onClose, onArrange, onNavigate, deps }: ConversationRowMenuProps) {
   const trackedScope = useTrackedScope(deps?.scopeKey, deps?.subscribeScopeKey);
   const rowScope = JSON.stringify([trackedScope.token, s.machine_id, s.session_id, s.manager ?? "", main, Boolean(builtIn)]);
   const [scope, setScope] = useState<{ key: string; epoch: number }>(() => ({ key: rowScope, epoch: 1 }));
@@ -759,6 +763,7 @@ export function ConversationRowMenu({ s, main, leader, builtIn, anchor, at, onCl
       s={s}
       main={main}
       leader={leader}
+      permanent={permanent}
       builtIn={builtIn}
       at={p}
       canDelete={canDelete}

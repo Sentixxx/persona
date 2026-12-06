@@ -82,6 +82,8 @@ export function conversationArchiveItem(s: Session, deps: ConversationMenuDeps =
 export interface ConversationMenuOptions {
   main: boolean;
   leader?: boolean;
+  /** Bound project managers and general masters are always resident and cannot be unpinned. */
+  permanent?: boolean;
   builtIn?: boolean;
   canDelete?: boolean;
   onDelete?: () => void;

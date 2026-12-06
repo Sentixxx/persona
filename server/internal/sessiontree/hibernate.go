@@ -112,7 +112,7 @@ func CheckMachineLiveCap(machine string, liveChildrenOnMachine int, cfg proto.Se
 //   - Priority 3 (machine_live_cap_lru): when live children on the machine > MaxLiveChildrenPerMachine (default 6),
 //     least-recently-used idle children inactive for > LRUHibernateIdleMinutes (default 15 min)
 //
-// Roots (Depth == 0), terminal nodes, already hibernated nodes, non-live nodes, and busy nodes are never selected.
+// Roots (Depth == 0), resident leader/project managers, terminal nodes, already hibernated nodes, non-live nodes, and busy nodes are never selected.
 func SelectHibernateCandidates(candidates []proto.SessionTreeHibernateCandidate, cfg proto.SessionTreeRuntimeConfig, now time.Time) []proto.SessionTreeHibernateDecision {
 	norm := NormalizeRuntimeConfig(cfg)
 	if now.IsZero() {
@@ -131,7 +131,7 @@ func SelectHibernateCandidates(candidates []proto.SessionTreeHibernateCandidate,
 	liveChildren := 0
 	for _, c := range candidates {
 		n := c.Node
-		if n.Observed || n.Depth <= 0 || n.Hibernated || n.Hibernating || !c.Live {
+		if n.Observed || n.Depth <= 0 || n.Hibernated || n.Hibernating || !c.Live || n.Kind == proto.SessionTreeKindProject || IsProjectSessionID(n.SessionID) {
 			continue
 		}
 		liveChildren++

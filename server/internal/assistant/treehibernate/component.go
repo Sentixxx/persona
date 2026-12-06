@@ -307,9 +307,17 @@ func (c *Component) RunPass(ctx context.Context, now time.Time) []proto.SessionT
 	return reclaimed
 }
 
+func isResidentLeaderNode(n proto.SessionTreeNode) bool {
+	return n.Kind == proto.SessionTreeKindProject || sessiontree.IsProjectSessionID(n.SessionID)
+}
+
 // ScheduleHibernateDue atomically enqueues a SignalHibernateDue bound to node's current ConnLease epoch.
+// Resident leader/project manager nodes are exempt from automatic hibernation.
 // When the graph does not implement nodegraph.Kernel, it returns nodegraph.ErrUnsupported.
 func (c *Component) ScheduleHibernateDue(ctx context.Context, node proto.SessionTreeNode, deliverAt time.Time, reason proto.SessionTreeHibernateReason, idleFor time.Duration) error {
+	if isResidentLeaderNode(node) {
+		return nil
+	}
 	g := c.host.Graph()
 	k, ok := nodegraph.AsKernel(g)
 	if !ok {
@@ -451,6 +459,9 @@ func (c *Component) runPassKernel(ctx context.Context, k nodegraph.Kernel, now t
 		if lastAct.IsZero() {
 			lastAct = ls.StateSince
 		}
+		if isResidentLeaderNode(n) || ls.Assistant {
+			continue
+		}
 		hasOutput := strings.TrimSpace(ls.LastText) != "" || ls.Rev > 0 || ls.ContextTokens > 0
 		byMachine[machine] = append(byMachine[machine], proto.SessionTreeHibernateCandidate{
 			Node:           n,
@@ -512,7 +523,7 @@ func (c *Component) executeHibernateSignalKernel(ctx context.Context, k nodegrap
 	}
 	cur, valid := nodegraph.SessionTreeNodeFromGraphNode(*gn)
 	inFlightRetry := valid && (del.Signal.Attempts > 0 || del.Signal.Generation > 1) && cur.Depth > 0 && cur.Hibernated && cur.Hibernating && !cur.HandoverPending && !cur.State.Terminal()
-	if !valid || cur.Depth <= 0 || cur.HandoverPending || cur.State.Terminal() || (!inFlightRetry && (cur.Hibernated || cur.Hibernating)) {
+	if !valid || cur.Depth <= 0 || isResidentLeaderNode(cur) || cur.HandoverPending || cur.State.Terminal() || (!inFlightRetry && (cur.Hibernated || cur.Hibernating)) {
 		_ = k.Discard(ctx, del.Claim, nodegraphwire.SignalCancelled, "node no longer eligible for hibernation")
 		return proto.SessionTreeHibernateDecision{}, false
 	}
