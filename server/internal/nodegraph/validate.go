@@ -2,6 +2,7 @@ package nodegraph
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/nwverse/persona/server/internal/nodegraphwire"
 )
@@ -10,14 +11,30 @@ import (
 // the open vocabularies (nodegraphwire.ValidName) and nothing else: a kind, state, source or permission passes for
 // being well formed, whether or not any component has named it before. Each failure wraps ErrInvalid.
 
-// CheckNode reports whether n can be stored: it has an ID of a well-formed kind, and its Kind and State are well
-// formed or left empty for the implementation to fill.
+func checkNodeID(id nodegraphwire.NodeID, role string) error {
+	if !id.Kind.Valid() {
+		return fmt.Errorf("%w: %s kind %q", ErrInvalid, role, id.Kind)
+	}
+	if id.Entity == "" {
+		return fmt.Errorf("%w: %s entity is required", ErrInvalid, role)
+	}
+	if strings.ContainsAny(string(id.Scope), ":|") {
+		return fmt.Errorf("%w: %s scope %q contains reserved separator", ErrInvalid, role, id.Scope)
+	}
+	if strings.ContainsAny(string(id.Entity), ":|") {
+		return fmt.Errorf("%w: %s entity %q contains reserved separator", ErrInvalid, role, id.Entity)
+	}
+	return nil
+}
+
+// CheckNode reports whether n can be stored: it has an ID of a well-formed kind with separator-free scope/entity, and
+// its Kind and State are well formed or left empty for the implementation to fill.
 func CheckNode(n nodegraphwire.Node) error {
 	if n.ID.IsZero() {
 		return fmt.Errorf("%w: node id is required", ErrInvalid)
 	}
-	if !n.ID.Kind.Valid() {
-		return fmt.Errorf("%w: node id kind %q", ErrInvalid, n.ID.Kind)
+	if err := checkNodeID(n.ID, "node id"); err != nil {
+		return err
 	}
 	if n.Kind != "" && !n.Kind.Valid() {
 		return fmt.Errorf("%w: node kind %q", ErrInvalid, n.Kind)
@@ -28,17 +45,17 @@ func CheckNode(n nodegraphwire.Node) error {
 	return nil
 }
 
-// CheckConnection reports whether c can be stored: it joins two Nodes of well-formed kinds, its own Kind and every
+// CheckConnection reports whether c can be stored: it joins two valid Nodes, its own Kind and every
 // permission it carries are well formed, and its Source is well formed or left empty.
 func CheckConnection(c nodegraphwire.Connection) error {
 	if c.Src.IsZero() || c.Dst.IsZero() || c.Kind == "" {
 		return fmt.Errorf("%w: connection src, dst, and kind are required", ErrInvalid)
 	}
-	if !c.Src.Kind.Valid() {
-		return fmt.Errorf("%w: connection src kind %q", ErrInvalid, c.Src.Kind)
+	if err := checkNodeID(c.Src, "connection src"); err != nil {
+		return err
 	}
-	if !c.Dst.Kind.Valid() {
-		return fmt.Errorf("%w: connection dst kind %q", ErrInvalid, c.Dst.Kind)
+	if err := checkNodeID(c.Dst, "connection dst"); err != nil {
+		return err
 	}
 	if !c.Kind.Valid() {
 		return fmt.Errorf("%w: connection kind %q", ErrInvalid, c.Kind)
@@ -54,8 +71,8 @@ func CheckConnection(c nodegraphwire.Connection) error {
 	return nil
 }
 
-// CheckSignal reports whether s can be enqueued: it has a well-formed Kind, a non-zero Dst of a well-formed kind, an
-// idempotency key, and (when set) a Src of a well-formed kind.
+// CheckSignal reports whether s can be enqueued: it has a well-formed Kind, a valid non-zero Dst, an
+// idempotency key, and (when set) a valid Src.
 func CheckSignal(s nodegraphwire.Signal) error {
 	if s.Kind == "" || s.IdempotencyKey == "" {
 		return fmt.Errorf("%w: signal kind and idempotency key are required", ErrInvalid)
@@ -66,11 +83,13 @@ func CheckSignal(s nodegraphwire.Signal) error {
 	if s.Dst.IsZero() {
 		return fmt.Errorf("%w: signal dst is required", ErrInvalid)
 	}
-	if !s.Dst.Kind.Valid() {
-		return fmt.Errorf("%w: signal dst kind %q", ErrInvalid, s.Dst.Kind)
+	if err := checkNodeID(s.Dst, "signal dst"); err != nil {
+		return err
 	}
-	if !s.Src.IsZero() && !s.Src.Kind.Valid() {
-		return fmt.Errorf("%w: signal src kind %q", ErrInvalid, s.Src.Kind)
+	if !s.Src.IsZero() {
+		if err := checkNodeID(s.Src, "signal src"); err != nil {
+			return err
+		}
 	}
 	return nil
 }

@@ -120,6 +120,9 @@ func runKernelConformance(t *testing.T, factory func(*testing.T, clock.Clock) Ke
 			{"signal kind", CommitRequest{Signals: []Signal{{Kind: "reindex due", Dst: page, IdempotencyKey: "bad-kind"}}}},
 			{"signal missing dst", CommitRequest{Signals: []Signal{{Kind: "ext.reindex_due", IdempotencyKey: "no-dst"}}}},
 			{"signal dst kind", CommitRequest{Signals: []Signal{{Kind: "ext.reindex_due", Dst: colon, IdempotencyKey: "bad-dst"}}}},
+			{"node scope separator", CommitRequest{PutNodes: []Node{{ID: nodegraphwire.NewNodeID("ext.page", "host:8080", "home")}}}},
+			{"node entity separator", CommitRequest{PutNodes: []Node{{ID: nodegraphwire.NewNodeID("ext.page", "s", "a:b")}}}},
+			{"node empty entity", CommitRequest{PutNodes: []Node{{ID: nodegraphwire.NewNodeID("ext.page", "s", "")}}}},
 		} {
 			bad.req.PutNodes = append([]Node{{ID: canary}}, bad.req.PutNodes...)
 			if _, err := k.Commit(t.Context(), bad.req); !errors.Is(err, ErrInvalid) {
