@@ -320,6 +320,12 @@ func registerGraphFilingNode(ctx context.Context, g nodegraph.Port, key sessiont
 	node, _ := sessiontree.ValidateRoot(proto.SessionTreeRootRequest{
 		MachineID: key.MachineID, SessionID: key.SessionID, Policy: &pol,
 	}, time.Now())
+	if !isRoot {
+		node.Observed = true
+		if dormant {
+			node.State = proto.SessionTreeStateArchived
+		}
+	}
 	node.Hibernated = dormant
 	if _, err := g.UpsertNode(ctx, nodegraph.GraphNodeFromSessionTreeNode(node, isRoot)); err != nil {
 		return proto.SessionTreeNode{}, err
