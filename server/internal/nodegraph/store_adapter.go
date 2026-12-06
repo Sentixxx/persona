@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/domainkit/clock"
 	"github.com/nwverse/persona/server/internal/nodegraphwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -52,15 +53,29 @@ type GraphIndexBacking interface {
 type StoreAdapter struct {
 	backing BackingStore
 	mem     *MemGraph
+	clock   clock.Clock
 }
 
 // NewStoreAdapter constructs a StoreAdapter. When backing is nil, all operations use MemGraph.
 func NewStoreAdapter(backing BackingStore) *StoreAdapter {
-	return &StoreAdapter{
-		backing: backing,
-		mem:     NewMemGraph(),
-	}
+	return NewStoreAdapterWithClock(backing, clock.System{})
 }
+
+// NewStoreAdapterWithClock uses c for commit timestamps and lease deadlines.
+func NewStoreAdapterWithClock(backing BackingStore, c clock.Clock) *StoreAdapter {
+	if c == nil {
+		c = clock.System{}
+	}
+	mem := NewMemGraph()
+	if setter, ok := any(mem).(interface{ SetClock(clock.Clock) }); ok {
+		setter.SetClock(c)
+	}
+	return &StoreAdapter{clock: c, backing: backing, mem: mem}
+}
+
+func (s *StoreAdapter) Clock() clock.Clock { return s.clock }
+
+func (s *StoreAdapter) now() time.Time { return time.Unix(0, s.clock.Now().Stamp().Wire()).UTC() }
 
 type dynamicBacking interface {
 	Active() bool
@@ -321,6 +336,18 @@ func (s *StoreAdapter) ListNodes(ctx context.Context, filter nodegraphwire.NodeF
 
 // ListConnections returns all matching connections from GraphIndexBacking / BackingStore and MemGraph.
 func (s *StoreAdapter) ListConnections(ctx context.Context, filter nodegraphwire.ConnFilter) ([]nodegraphwire.Connection, error) {
+	// Apply visibility after merging: an expired index row still shadows its memory copy.
+	rows, err := s.allConnections(ctx, nodegraphwire.ConnFilter{Src: filter.Src, Dst: filter.Dst, Kind: filter.Kind, IncludeExpired: true})
+	if err != nil {
+		return nil, err
+	}
+	now := s.now()
+	return slices.DeleteFunc(rows, func(c Connection) bool {
+		return c.Epoch < filter.MinEpoch || (!filter.IncludeExpired && c.ExpiresAt != nil && !c.ExpiresAt.After(now))
+	}), nil
+}
+
+func (s *StoreAdapter) allConnections(ctx context.Context, filter nodegraphwire.ConnFilter) ([]nodegraphwire.Connection, error) {
 	if idx := s.indexBacking(); idx != nil {
 		rows, err := idx.ListGraphConnections(ctx, filter)
 		if err != nil {
@@ -534,9 +561,6 @@ func (s *StoreAdapter) ListConnections(ctx context.Context, filter nodegraphwire
 
 // Can evaluates action from src to dst over this StoreAdapter.
 func (s *StoreAdapter) Can(ctx context.Context, src, dst nodegraphwire.NodeID, action nodegraphwire.Action) (nodegraphwire.Decision, error) {
-	if !s.useBacking() {
-		return s.mem.Can(ctx, src, dst, action)
-	}
 	return evalPolicyHooks(ctx, s, s.mem.snapshotPolicyHooks(), src, dst, action)
 }
 
@@ -564,11 +588,20 @@ func (s *StoreAdapter) UpsertNode(ctx context.Context, node nodegraphwire.Node) 
 				}
 			}
 			out := GraphNodeFromSessionTreeNode(saved, isRoot)
+			if idx != nil {
+				row, err := idx.GetGraphNode(ctx, out.ID)
+				if err != nil {
+					return Node{}, err
+				}
+				if row != nil {
+					out = *row
+				}
+			}
 			s.mem.notifySubscribers(ctx, s.mem.snapshotSubscribers(), nodegraphwire.Event{
 				ID:        s.mem.nextEventID(),
 				Kind:      nodegraphwire.NodeUpserted,
 				Seq:       s.mem.seq.Add(1),
-				Timestamp: time.Now().UTC(),
+				Timestamp: s.now(),
 				NodeID:    out.ID,
 			})
 			return out, nil
@@ -583,7 +616,7 @@ func (s *StoreAdapter) UpsertNode(ctx context.Context, node nodegraphwire.Node) 
 			ID:        s.mem.nextEventID(),
 			Kind:      nodegraphwire.NodeUpserted,
 			Seq:       s.mem.seq.Add(1),
-			Timestamp: time.Now().UTC(),
+			Timestamp: s.now(),
 			NodeID:    saved.ID,
 		})
 		return saved, nil
@@ -610,7 +643,7 @@ func (s *StoreAdapter) PutConnection(ctx context.Context, conn nodegraphwire.Con
 		if err != nil {
 			return nodegraphwire.Connection{}, err
 		}
-		now := time.Now().UTC()
+		now := s.now()
 		out := cloneConn(conn)
 		if out.ID == "" {
 			out.ID = defaultConnectionID(out.Src, out.Kind, out.Dst)
@@ -618,6 +651,15 @@ func (s *StoreAdapter) PutConnection(ctx context.Context, conn nodegraphwire.Con
 		out.Revision = max(1, out.Revision)
 		out.CreatedAt = updated.CreatedAt
 		out.UpdatedAt = updated.UpdatedAt
+		if idx := s.indexBacking(); idx != nil {
+			rows, err := idx.ListGraphConnections(ctx, ConnFilter{Src: &conn.Src, Dst: &conn.Dst, Kind: conn.Kind, IncludeExpired: true})
+			if err != nil {
+				return Connection{}, err
+			}
+			if len(rows) == 1 {
+				out = rows[0]
+			}
+		}
 		cp := cloneConn(out)
 		s.mem.notifySubscribers(ctx, s.mem.snapshotSubscribers(), nodegraphwire.Event{
 			ID:        s.mem.nextEventID(),
@@ -639,7 +681,7 @@ func (s *StoreAdapter) PutConnection(ctx context.Context, conn nodegraphwire.Con
 			ID:        s.mem.nextEventID(),
 			Kind:      nodegraphwire.ConnectionPut,
 			Seq:       s.mem.seq.Add(1),
-			Timestamp: time.Now().UTC(),
+			Timestamp: s.now(),
 			NodeID:    cp.Src,
 			Conn:      &cp,
 		})
@@ -653,7 +695,7 @@ func (s *StoreAdapter) RemoveConnection(ctx context.Context, id nodegraphwire.Co
 	if !s.useBacking() {
 		return s.mem.RemoveConnection(ctx, id)
 	}
-	conns, err := s.ListConnections(ctx, nodegraphwire.ConnFilter{})
+	conns, err := s.ListConnections(ctx, nodegraphwire.ConnFilter{IncludeExpired: true})
 	if err != nil {
 		return err
 	}
@@ -679,7 +721,7 @@ func (s *StoreAdapter) RemoveConnection(ctx context.Context, id nodegraphwire.Co
 				ID:        s.mem.nextEventID(),
 				Kind:      nodegraphwire.ConnectionRemoved,
 				Seq:       s.mem.seq.Add(1),
-				Timestamp: time.Now().UTC(),
+				Timestamp: s.now(),
 				NodeID:    cp.Src,
 				Conn:      &cp,
 			})
@@ -720,7 +762,7 @@ func (s *StoreAdapter) RemoveConnections(ctx context.Context, filter nodegraphwi
 				ID:        s.mem.nextEventID(),
 				Kind:      nodegraphwire.ConnectionRemoved,
 				Seq:       s.mem.seq.Add(1),
-				Timestamp: time.Now().UTC(),
+				Timestamp: s.now(),
 				NodeID:    cp.Src,
 				Conn:      &cp,
 			})
@@ -744,7 +786,7 @@ func (s *StoreAdapter) RemoveConnections(ctx context.Context, filter nodegraphwi
 				ID:        s.mem.nextEventID(),
 				Kind:      nodegraphwire.ConnectionRemoved,
 				Seq:       s.mem.seq.Add(1),
-				Timestamp: time.Now().UTC(),
+				Timestamp: s.now(),
 				NodeID:    cp.Src,
 				Conn:      &cp,
 			})
@@ -755,6 +797,9 @@ func (s *StoreAdapter) RemoveConnections(ctx context.Context, filter nodegraphwi
 
 // Emit forwards ev to all registered Subscribers.
 func (s *StoreAdapter) Emit(ctx context.Context, ev nodegraphwire.Event) {
+	if ev.Timestamp.IsZero() {
+		ev.Timestamp = s.now()
+	}
 	s.mem.Emit(ctx, ev)
 }
 
@@ -771,6 +816,185 @@ func parseSessionRef(ref string) (machine, session string, ok bool) {
 }
 
 var (
-	_ Port     = (*StoreAdapter)(nil)
+	_ Kernel   = (*StoreAdapter)(nil)
 	_ HookSink = (*StoreAdapter)(nil)
 )
+
+func (s *StoreAdapter) kernelBacking() graphKernelBacking {
+	backing, _ := s.indexBacking().(graphKernelBacking)
+	return backing
+}
+
+func (s *StoreAdapter) memoryKernel() (Kernel, bool) {
+	if s.useBacking() {
+		return nil, false
+	}
+	return AsKernel(s.mem)
+}
+
+func (s *StoreAdapter) Commit(ctx context.Context, req CommitRequest) (CommitReceipt, error) {
+	backing := s.kernelBacking()
+	if backing == nil {
+		if k, ok := s.memoryKernel(); ok {
+			return k.Commit(ctx, req)
+		}
+		return CommitReceipt{}, ErrUnsupported
+	}
+	for _, edge := range req.PutEdges {
+		if err := s.mem.validatePutWithReader(ctx, s, edge); err != nil {
+			return CommitReceipt{}, err
+		}
+	}
+	if len(req.RemoveEdges) > 0 {
+		rows, err := s.ListConnections(ctx, ConnFilter{IncludeExpired: true})
+		if err != nil {
+			return CommitReceipt{}, err
+		}
+		for _, edge := range rows {
+			if slices.Contains(req.RemoveEdges, edge.ID) {
+				if err := s.mem.validateRemoveWithReader(ctx, s, edge); err != nil {
+					return CommitReceipt{}, err
+				}
+			}
+		}
+	}
+	receipt, err := backing.CommitGraph(ctx, req, s.now())
+	if err != nil {
+		return CommitReceipt{}, err
+	}
+	for _, event := range req.Events {
+		if event.Timestamp.IsZero() {
+			event.Timestamp = receipt.CommittedAt
+		}
+		s.Emit(ctx, event)
+	}
+	return receipt, nil
+}
+
+func (s *StoreAdapter) ClaimDue(ctx context.Context, kinds []SignalKind, owner LeaseOwner, limit int, ttl time.Duration) ([]Delivery, error) {
+	if backing := s.kernelBacking(); backing != nil {
+		return backing.ClaimDueSignals(ctx, kinds, owner, limit, ttl, s.now())
+	}
+	if k, ok := s.memoryKernel(); ok {
+		return k.ClaimDue(ctx, kinds, owner, limit, ttl)
+	}
+	return nil, ErrUnsupported
+}
+
+func (s *StoreAdapter) RetryAfter(ctx context.Context, claim Claim, delay time.Duration, reason string) error {
+	if backing := s.kernelBacking(); backing != nil {
+		return backing.RetrySignalAfter(ctx, claim, delay, reason, s.now())
+	}
+	if k, ok := s.memoryKernel(); ok {
+		return k.RetryAfter(ctx, claim, delay, reason)
+	}
+	return ErrUnsupported
+}
+
+func (s *StoreAdapter) Discard(ctx context.Context, claim Claim, state SignalState, reason string) error {
+	if backing := s.kernelBacking(); backing != nil {
+		return backing.DiscardSignal(ctx, claim, state, reason, s.now())
+	}
+	if k, ok := s.memoryKernel(); ok {
+		return k.Discard(ctx, claim, state, reason)
+	}
+	return ErrUnsupported
+}
+
+func (s *StoreAdapter) ListSignals(ctx context.Context, filter SignalFilter) ([]Signal, error) {
+	if backing := s.kernelBacking(); backing != nil {
+		return backing.ListGraphSignals(ctx, filter)
+	}
+	if k, ok := s.memoryKernel(); ok {
+		return k.ListSignals(ctx, filter)
+	}
+	return nil, ErrUnsupported
+}
+
+// Verify checks the directed delegation path and the permission bound at every hop.
+func (s *StoreAdapter) Verify(ctx context.Context, auth Authority) (Decision, error) {
+	now := s.now()
+	if auth.ExpiresAt != nil && !auth.ExpiresAt.After(now) {
+		return Decision{Code: "expired", Reason: "grant expired"}, ErrExpired
+	}
+	if auth.Principal.IsZero() || auth.Target.IsZero() || len(auth.Chain) == 0 {
+		return Decision{Code: "invalid_chain"}, nil
+	}
+	var edges []Connection
+	var err error
+	if idx, ok := s.indexBacking().(interface {
+		GraphGrantEdges(context.Context, []ConnectionID) ([]Connection, error)
+	}); ok {
+		ids := make([]ConnectionID, len(auth.Chain))
+		for i, hop := range auth.Chain {
+			ids[i] = hop.Edge
+		}
+		edges, err = idx.GraphGrantEdges(ctx, ids)
+	} else {
+		edges, err = s.allConnections(ctx, ConnFilter{IncludeExpired: true})
+	}
+	if err != nil {
+		return Decision{}, err
+	}
+	byID := make(map[ConnectionID]Connection, len(edges))
+	for _, edge := range edges {
+		byID[edge.ID] = edge
+	}
+	current := auth.Principal
+	var previous []Perm
+	for i, hop := range auth.Chain {
+		edge, ok := byID[hop.Edge]
+		if !ok {
+			return Decision{Code: "revoked", Reason: "grant edge was removed"}, ErrNotFound
+		}
+		if edge.Src != current {
+			return Decision{Code: "invalid_chain"}, nil
+		}
+		if Epoch(edge.Epoch) != hop.Epoch {
+			return Decision{Code: "fenced", Reason: "grant epoch changed"}, ErrFenced
+		}
+		if edge.ExpiresAt != nil && !edge.ExpiresAt.After(now) {
+			return Decision{Code: "expired", Reason: "grant expired"}, ErrExpired
+		}
+		if i > 0 && !grantsAll(previous, edge.Perms) {
+			return Decision{Code: "permission_escalation"}, nil
+		}
+		current, previous = edge.Dst, edge.Perms
+	}
+	if current != auth.Target {
+		return Decision{Code: "invalid_chain"}, nil
+	}
+	if !grantsAll(previous, auth.Perms) {
+		return Decision{Code: "permission_escalation"}, nil
+	}
+	required := grantActionPermission(auth.Action)
+	if required == "" || !slices.Contains(auth.Perms, required) {
+		return Decision{Code: "permission_denied"}, nil
+	}
+	return Decision{Allowed: true, Authority: &auth}, nil
+}
+
+func grantsAll(bound, requested []Perm) bool {
+	for _, p := range requested {
+		if !slices.Contains(bound, p) {
+			return false
+		}
+	}
+	return true
+}
+
+func grantActionPermission(action Action) Perm {
+	switch action {
+	case nodegraphwire.ActionRead:
+		return nodegraphwire.PermRead
+	case nodegraphwire.ActionReport, nodegraphwire.ActionMessage:
+		return nodegraphwire.PermMessage
+	case nodegraphwire.ActionWorkspaceWrite:
+		return nodegraphwire.PermWrite
+	case nodegraphwire.ActionOutboundWrite:
+		return nodegraphwire.PermOutbound
+	case nodegraphwire.ActionSpawn, nodegraphwire.ActionManage:
+		return nodegraphwire.PermManage
+	}
+	return ""
+}
