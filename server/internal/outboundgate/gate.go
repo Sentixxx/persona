@@ -2,8 +2,13 @@ package outboundgate
 
 import (
 	"context"
+	"errors"
+	"slices"
+	"strings"
 
+	"github.com/nwverse/persona/server/internal/domainkit/instant"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/nodegraph"
 	"github.com/nwverse/persona/server/internal/nodegraphwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessiontree"
@@ -75,9 +80,44 @@ func (g Gate) CheckAgentWrite(ctx context.Context, caller Caller, action, payloa
 	return nil
 }
 
+// CheckAgentWriteWithAuthority checks auth's delegation bounds before scanning the Agent's payload for secrets.
+// A zero auth keeps any authority already carried by ctx.
+func (g Gate) CheckAgentWriteWithAuthority(ctx context.Context, caller Caller, auth nodegraphwire.Authority, action, payload string) error {
+	if hasAuthority(auth) {
+		ctx = WithAuthority(ctx, auth)
+	}
+	return g.CheckAgentWrite(ctx, caller, action, payload)
+}
+
+// CheckAuthority checks auth for an outbound write, using ctx's caller when known and otherwise its session
+// principal. A zero auth keeps any authority already carried by ctx and otherwise uses the legacy policy check.
+func (g Gate) CheckAuthority(ctx context.Context, auth nodegraphwire.Authority, action string) error {
+	if hasAuthority(auth) {
+		ctx = WithAuthority(ctx, auth)
+	} else {
+		auth, _ = AuthorityOf(ctx)
+	}
+	caller := CallerOf(ctx)
+	if !caller.Known() {
+		caller = sessionCaller(auth.Principal)
+	}
+	return g.CheckPolicy(ctx, caller, action)
+}
+
 // CheckPolicy is CheckAgentWrite without the payload scan: for a write whose content the user wrote themselves, or
 // which carries none.
 func (g Gate) CheckPolicy(ctx context.Context, caller Caller, action string) error {
+	if auth, ok := AuthorityOf(ctx); ok {
+		if !caller.Known() {
+			caller = sessionCaller(auth.Principal)
+		}
+		if verifier, ok := g.authorityVerifier(); ok {
+			return g.checkAuthority(ctx, verifier, caller, auth, action)
+		}
+		if err := g.checkAuthorityWithoutVerifier(caller, auth, action); err != nil {
+			return err
+		}
+	}
 	if !caller.Known() {
 		return nil
 	}
@@ -87,16 +127,17 @@ func (g Gate) CheckPolicy(ctx context.Context, caller Caller, action string) err
 			return &Denial{reason: reasonUnverified, blocker: caller, action: action}
 		}
 		if !dec.Allowed {
-			blocker := caller
-			if dec.Blocker != nil && !dec.Blocker.IsZero() {
-				if b := NewCaller(string(dec.Blocker.Scope), string(dec.Blocker.Entity)); b.Known() {
-					blocker = b
-				}
-			}
+			d := decisionDenial(dec, caller, action)
 			if dec.Code == "unverified" || dec.Reason == "unverified" {
-				return &Denial{reason: reasonUnverified, blocker: blocker, action: action}
+				d.reason = reasonUnverified
 			}
-			return &Denial{reason: reasonPolicy, blocker: blocker, action: action}
+			return d
+		}
+		if dec.Authority != nil && hasAuthority(*dec.Authority) {
+			if verifier, ok := g.authorityVerifier(); ok {
+				return g.checkAuthority(ctx, verifier, caller, *dec.Authority, action)
+			}
+			return g.checkAuthorityWithoutVerifier(caller, *dec.Authority, action)
 		}
 		return nil
 	}
@@ -113,6 +154,143 @@ func (g Gate) CheckPolicy(ctx context.Context, caller Caller, action string) err
 	return nil
 }
 
+func (g Gate) checkAuthorityWithoutVerifier(caller Caller, auth nodegraphwire.Authority, action string) error {
+	if err := g.checkAuthorityBounds(caller, auth, action); err != nil {
+		return err
+	}
+	if auth.ExpiresAt != nil {
+		if provider, ok := g.eval.(nodegraph.ClockProvider); ok {
+			if clk := provider.Clock(); clk != nil {
+				if !clk.Now().Stamp().Before(instant.At(*auth.ExpiresAt)) {
+					return &Denial{reason: reasonExpired, blocker: caller, action: action, code: "expired", detail: "authority expired"}
+				}
+			} else {
+				return &Denial{reason: reasonUnverified, blocker: caller, action: action, code: "unverified", detail: "authority expiry cannot be verified without a graph clock"}
+			}
+		} else {
+			return &Denial{reason: reasonUnverified, blocker: caller, action: action, code: "unverified", detail: "authority expiry cannot be verified without a graph verifier"}
+		}
+	}
+	if len(auth.Chain) > 0 {
+		return &Denial{reason: reasonUnverified, blocker: caller, action: action, code: "unverified", detail: "authority chain cannot be verified without a graph verifier"}
+	}
+	if !caller.Known() {
+		return &Denial{reason: reasonUnverified, blocker: caller, action: action, code: "unverified", detail: "authority principal could not be verified"}
+	}
+	return nil
+}
+
+// authorityVerifier uses the full kernel when available, while supporting evaluators that expose verification
+// without implementing the other kernel operations.
+func (g Gate) authorityVerifier() (nodegraph.AuthorityVerifier, bool) {
+	if port, ok := g.eval.(nodegraph.Port); ok {
+		if kernel, ok := nodegraph.AsKernel(port); ok {
+			return kernel, true
+		}
+	}
+	verifier, ok := g.eval.(nodegraph.AuthorityVerifier)
+	return verifier, ok
+}
+
+func sessionCaller(id nodegraphwire.NodeID) Caller {
+	if id.Kind != nodegraphwire.KindSession {
+		return Caller{}
+	}
+	return NewCaller(string(id.Scope), string(id.Entity))
+}
+
+func decisionDenial(dec nodegraphwire.Decision, caller Caller, action string) *Denial {
+	if dec.Blocker != nil {
+		if b := sessionCaller(*dec.Blocker); b.Known() {
+			caller = b
+		}
+	}
+	return &Denial{reason: reasonPolicy, blocker: caller, action: action, code: dec.Code, detail: dec.Reason}
+}
+
+func (g Gate) checkAuthorityBounds(caller Caller, auth nodegraphwire.Authority, action string) error {
+	if auth.Action != "" && auth.Action != nodegraphwire.ActionOutboundWrite {
+		return &Denial{reason: reasonPolicy, blocker: caller, action: action, code: "action_mismatch", detail: "authority does not allow outbound writes"}
+	}
+	if !auth.Target.IsZero() && auth.Target != nodegraphwire.ExternalNodeID() {
+		return &Denial{reason: reasonPolicy, blocker: caller, action: action, code: "target_mismatch", detail: "authority does not authorize external outbound writes"}
+	}
+	if len(auth.Perms) > 0 && !slices.Contains(auth.Perms, nodegraphwire.PermOutbound) {
+		return &Denial{reason: reasonPolicy, blocker: caller, action: action, code: "missing_outbound_perm", detail: "authority lacks outbound permission"}
+	}
+	return nil
+}
+
+func (g Gate) checkAuthority(ctx context.Context, verifier nodegraph.AuthorityVerifier, caller Caller, auth nodegraphwire.Authority, action string) error {
+	if err := g.checkAuthorityBounds(caller, auth, action); err != nil {
+		return err
+	}
+	if auth.Action == "" {
+		auth.Action = nodegraphwire.ActionOutboundWrite
+	}
+	if auth.Target.IsZero() {
+		auth.Target = nodegraphwire.ExternalNodeID()
+	}
+	if auth.Principal.IsZero() && caller.Known() {
+		auth.Principal = nodegraphwire.SessionNodeID(caller.Machine(), caller.Session())
+	}
+	dec, err := verifier.Verify(ctx, auth)
+	if err != nil {
+		d := decisionDenial(dec, caller, action)
+		switch {
+		case errors.Is(err, nodegraph.ErrExpired):
+			d.reason, d.code, d.detail = reasonExpired, "expired", "authority expired"
+		case errors.Is(err, nodegraph.ErrFenced):
+			d.reason, d.code, d.detail = reasonFenced, "fenced", "authority epoch fenced"
+		case errors.Is(err, nodegraph.ErrNotFound):
+			d.reason, d.code, d.detail = reasonFenced, "revoked", "authority revoked"
+		default:
+			d.reason, d.code, d.detail = reasonUnverified, "unverified", "authority could not be verified"
+		}
+		return d
+	}
+	if !dec.Allowed {
+		d := decisionDenial(dec, caller, action)
+		code, detail := strings.ToLower(dec.Code), strings.ToLower(dec.Reason)
+		switch {
+		case strings.Contains(code, "expired") || strings.Contains(detail, "expired"):
+			d.reason = reasonExpired
+			if d.code == "" {
+				d.code = "expired"
+			}
+		case strings.Contains(code, "fenced") || strings.Contains(detail, "fenced") ||
+			strings.Contains(code, "revoked") || strings.Contains(detail, "revoked") ||
+			strings.Contains(code, "epoch") || strings.Contains(detail, "epoch"):
+			d.reason = reasonFenced
+			if d.code == "" {
+				d.code = "fenced"
+				if strings.Contains(detail, "revoked") {
+					d.code = "revoked"
+				}
+			}
+		case strings.Contains(code, "unverified") || strings.Contains(detail, "unverified"):
+			d.reason = reasonUnverified
+			if d.code == "" {
+				d.code = "unverified"
+			}
+		}
+		if d.detail == "" {
+			d.detail = d.code
+		}
+		return d
+	}
+	if auth.ExpiresAt != nil {
+		if provider, ok := g.eval.(nodegraph.ClockProvider); ok {
+			if clk := provider.Clock(); clk != nil && !clk.Now().Stamp().Before(instant.At(*auth.ExpiresAt)) {
+				d := decisionDenial(dec, caller, action)
+				d.reason, d.code, d.detail = reasonExpired, "expired", "authority expired"
+				return d
+			}
+		}
+	}
+	return nil
+}
+
 // Text is the refusal as the Agent is told it, in l ("" is the hub's default). It names the action, the reason and
 // what the Agent can do; it never quotes the payload.
 func (d *Denial) Text(l i18n.Lang) string {
@@ -125,6 +303,10 @@ func (d *Denial) Text(l i18n.Lang) string {
 		return i18n.T(l, "outbound-gate.denied_policy", i18n.Args{"action": action, "machine": d.blocker.machine, "session": d.blocker.session})
 	case reasonSecret:
 		return i18n.T(l, "outbound-gate.denied_secret", i18n.Args{"action": action, "kind": i18n.T(l, "outbound-gate.kind_"+d.secret.name)})
+	case reasonExpired:
+		return i18n.T(l, "outbound-gate.denied_unverified", i18n.Args{"action": action}) + " " + i18n.T(l, "hub-larksync.auth_expired")
+	case reasonFenced:
+		return i18n.T(l, "outbound-gate.denied_unverified", i18n.Args{"action": action}) + " " + i18n.T(l, "assistant-outbound.scope_changed")
 	default:
 		return i18n.T(l, "outbound-gate.denied_unverified", i18n.Args{"action": action})
 	}
