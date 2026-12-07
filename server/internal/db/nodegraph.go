@@ -647,6 +647,21 @@ func syncSessionTreeUserGrantsGraphTx(ctx context.Context, exec dbExec, to sessi
 }
 
 func syncSessionTreeTodoLinkGraphTx(ctx context.Context, tx pgx.Tx, machine, session, todoID, label string) error {
+	if todoID != "" {
+		// Serialize this second graph writer with link rejection and revival before reading visibility.
+		if err := lockTaskLinkTask(ctx, tx, todoID); err != nil {
+			return err
+		}
+		var active bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM task_links
+            WHERE task_id = $1 AND kind = $2 AND external_ref = $3 AND state <> 'rejected')`,
+			todoID, sessionTreeTodoLinkKind, SessionTreeTodoLinkRef(machine, session)).Scan(&active); err != nil {
+			return err
+		}
+		if !active {
+			todoID = ""
+		}
+	}
 	srcID := nodegraphwire.SessionNodeID(machine, session)
 	if todoID == "" {
 		return deleteGraphConnectionsTx(ctx, tx, nodegraphwire.ConnFilter{Src: &srcID, Kind: nodegraphwire.ConnWorksOn})
@@ -789,7 +804,7 @@ func syncProjectAttachmentGraphTx(ctx context.Context, tx pgx.Tx, a assistantwir
 }
 
 func taskLinkGraphEdge(link TaskLinkRow) (nodegraphwire.Connection, bool) {
-	if link.TaskID == "" || link.ExternalRef == "" {
+	if link.State == "rejected" || link.TaskID == "" || link.ExternalRef == "" {
 		return nodegraphwire.Connection{}, false
 	}
 	if link.Kind == sessionTreeTodoLinkKind {
@@ -821,6 +836,9 @@ func taskLinkGraphEdge(link TaskLinkRow) (nodegraphwire.Connection, bool) {
 }
 
 func syncTaskLinkGraphTx(ctx context.Context, exec dbExec, link TaskLinkRow) error {
+	if link.State == "rejected" {
+		return deleteTaskLinkGraphTx(ctx, exec, link)
+	}
 	conn, ok := taskLinkGraphEdge(link)
 	if !ok {
 		return nil
@@ -830,6 +848,8 @@ func syncTaskLinkGraphTx(ctx context.Context, exec dbExec, link TaskLinkRow) err
 }
 
 func deleteTaskLinkGraphTx(ctx context.Context, exec dbExec, link TaskLinkRow) error {
+	// Resolve the endpoints even when removing a rejected link's former connection.
+	link.State = "confirmed"
 	conn, ok := taskLinkGraphEdge(link)
 	if !ok {
 		return nil

@@ -34,7 +34,7 @@ const sessionTreeTodoLinkKind = "session_tree_node"
 
 // sessionTreeTodoCol reads a node's bound To-do from task_links in place of the former session_tree_nodes.todo_id.
 const sessionTreeTodoCol = `COALESCE((SELECT l.task_id FROM task_links l WHERE l.kind = '` + sessionTreeTodoLinkKind + `'
-		AND l.external_ref = session_tree_nodes.machine_id || '/' || session_tree_nodes.session_id
+		AND l.state <> 'rejected' AND l.external_ref = session_tree_nodes.machine_id || '/' || session_tree_nodes.session_id
 		ORDER BY l.created_at, l.id LIMIT 1), '')`
 
 // SessionTreeTodoLinkRef is the task_links external_ref of the SessionTree node machine/session.
@@ -45,24 +45,28 @@ func SessionTreeTodoLinkRef(machine, session string) string { return machine + "
 func syncSessionTreeTodoLink(ctx context.Context, tx pgx.Tx, machine, session, todoID, label string) error {
 	ref := SessionTreeTodoLinkRef(machine, session)
 	todoID = strings.TrimSpace(todoID)
-	if _, err := tx.Exec(ctx, `DELETE FROM task_links WHERE kind = $1 AND external_ref = $2 AND task_id <> $3`,
+	// Existing unbind/rebind behavior removes active bindings; owner rejections remain durable.
+	if _, err := tx.Exec(ctx, `DELETE FROM task_links WHERE kind = $1 AND external_ref = $2 AND task_id <> $3 AND state <> 'rejected'`,
 		sessionTreeTodoLinkKind, ref, todoID); err != nil {
 		return err
 	}
 	if todoID == "" {
 		return syncSessionTreeTodoLinkGraphTx(ctx, tx, machine, session, "", label)
 	}
-	tag, err := tx.Exec(ctx, `INSERT INTO task_links (id, task_id, kind, external_ref, role, label, created_at, updated_at)
-		SELECT $1, $2, $3, $4, 'delivery', $5, now(), now() WHERE EXISTS (SELECT 1 FROM todos WHERE id = $2)
-		ON CONFLICT (task_id, kind, external_ref) DO UPDATE SET label = EXCLUDED.label, updated_at = now()`,
-		"link_"+randomHex16(), todoID, sessionTreeTodoLinkKind, ref, label)
+	at := time.Now().UTC()
+	// Registration is an automatic refresh of an explicit binding, not an owner request to revive a rejection.
+	_, err := TaskLinksTx(tx).createLink(ctx, TaskLinkRow{
+		ID: "link_" + randomHex16(), TaskID: todoID, Kind: sessionTreeTodoLinkKind, ExternalRef: ref,
+		TaskLinkAttributes: TaskLinkAttributes{Role: TaskLinkDelivery(), SourceKind: "binding", Label: label},
+		CreatedAt:          at, UpdatedAt: at,
+	}, true)
+	if errors.Is(err, ErrTaskLinkTombstone) || errors.Is(err, pgx.ErrNoRows) {
+		return syncSessionTreeTodoLinkGraphTx(ctx, tx, machine, session, "", label)
+	}
 	if err != nil {
 		return err
 	}
-	if tag.RowsAffected() > 0 {
-		return syncSessionTreeTodoLinkGraphTx(ctx, tx, machine, session, todoID, label)
-	}
-	return syncSessionTreeTodoLinkGraphTx(ctx, tx, machine, session, "", label)
+	return syncSessionTreeTodoLinkGraphTx(ctx, tx, machine, session, todoID, label)
 }
 
 func marshalSessionDirs(dirs []proto.SessionDirectory) ([]byte, error) {
@@ -410,7 +414,7 @@ func (d *DB) SessionTreeListByTodo(ctx context.Context, todoID string) ([]proto.
 	}
 	rows, err := d.pool.Query(ctx, `SELECT `+sessionTreeCols+` FROM session_tree_nodes
 		WHERE EXISTS (SELECT 1 FROM task_links l WHERE l.task_id = $1 AND l.kind = $2
-			AND l.external_ref = session_tree_nodes.machine_id || '/' || session_tree_nodes.session_id)
+			AND l.state <> 'rejected' AND l.external_ref = session_tree_nodes.machine_id || '/' || session_tree_nodes.session_id)
 		ORDER BY updated_at DESC`, tid, sessionTreeTodoLinkKind)
 	if err != nil {
 		return nil, err

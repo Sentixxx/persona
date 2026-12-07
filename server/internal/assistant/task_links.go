@@ -12,9 +12,13 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/task/links/linksstore"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 )
+
+// Register the manager policy before pool-backed or caller-owned task-link writes can run.
+func init() { linksstore.Install() }
 
 // personalTodoLinkKind is the task link kind upstream's opt-in Personal To-dos module writes for an Agent task delegated
 // from a personal item. The module is not built here; the kind stays known so links written elsewhere still read.
@@ -52,24 +56,10 @@ func (s *Service) taskLinksForRequest(w http.ResponseWriter, r *http.Request) (d
 	return st, id, ok
 }
 
-func taskLinkRecord(l db.TaskLinkRow) assistantwire.TaskLinkRecord {
-	return assistantwire.TaskLinkRecord{
-		ID: assistantwire.TaskLinkID(l.ID), Kind: assistantwire.TaskLinkKind(l.Kind), ExternalRef: l.ExternalRef, SourceExtension: l.SourceExtension,
-		Role: assistantwire.TaskLinkRole(l.Role.String()), DeliveryState: assistantwire.TaskLinkDeliveryState(l.DeliveryState), Label: l.Label, URL: l.URL,
-		Meta: assistantwire.TaskLinkMetadata(l.MetaJSON), CreatedAt: l.CreatedAt, UpdatedAt: l.UpdatedAt,
-	}
-}
+func taskLinkRecord(l db.TaskLinkRow) assistantwire.TaskLinkRecord { return linksstore.LinkRecord(l) }
 
 func listTaskLinkRecords(ctx context.Context, st db.TaskLinkStore, id string) ([]assistantwire.TaskLinkRecord, error) {
-	rows, err := st.ListForTask(ctx, id, nil)
-	if err != nil {
-		return nil, err
-	}
-	links := make([]assistantwire.TaskLinkRecord, 0, len(rows))
-	for _, row := range rows {
-		links = append(links, taskLinkRecord(row))
-	}
-	return links, nil
+	return linksstore.ListForTask(ctx, st, id)
 }
 
 func (s *Service) getTaskLinks(w http.ResponseWriter, r *http.Request) {
@@ -220,7 +210,7 @@ func writeTaskLinkError(w http.ResponseWriter, err error) {
 		apierr.WriteCode(w, http.StatusConflict, "task_link_managed", err)
 	case errors.Is(err, pgx.ErrNoRows):
 		apierr.WriteCode(w, http.StatusNotFound, "task_link_not_found", errors.New("task link not found"))
-	case errors.As(err, &pgErr) && pgErr.Code == "23505":
+	case errors.Is(err, db.ErrTaskLinkExists) || (errors.As(err, &pgErr) && pgErr.Code == "23505"):
 		apierr.WriteCode(w, http.StatusConflict, "task_link_exists", errors.New("the task already has this link"))
 	case pgErr != nil && pgErr.Code == "23503":
 		writeTaskNotFound(w)

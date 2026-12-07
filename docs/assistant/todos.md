@@ -339,6 +339,25 @@ carry their round and outcome information.
 | `GET`, `POST`, `PUT` or `DELETE /api/v1/tasks/{id}/links` | List `{"links":[...]}`. POST uses `kind` and `external_ref` to create one link. PUT uses the link's `id` in its body and replaces its attributes. DELETE takes `?id=<link id>`. POST and PUT return `{"link": {...}}`. |
 | `PUT` or `DELETE /api/v1/tasks/{id}/external-run` | Bind, update or remove the run using the typed Core Task external-run fields. The reply includes the committed task and `changed`. |
 
+Task links have a governed lifecycle, separate from their role or delivery review:
+
+- `suggested` records an association awaiting confirmation. It cannot trigger automation.
+- `confirmed` records an authoritative association. Only this state permits automated side effects.
+- `rejected` retains an owner rejection as a durable tombstone for the same `(task_id, kind, external_ref)`.
+
+The source records how the association was made: `manual`, `handoff`, `plan`, and `binding` are explicit;
+`judge`, `url`, and `forward` are automatic. Model judgments and URL matches start as suggestions; deterministic
+forwarding and explicit sources start confirmed. Session-tree execution links use `binding` and start confirmed,
+including links created before governance was added. Optional confidence is `high`, `medium`, `low`, or unspecified.
+
+Automatic writes preserve confirmed links and cannot revive a tombstone, even after a restart. An explicit owner
+confirmation or re-link can restore a rejected link and clears its rejection timestamp. Repeated rejection preserves
+the original timestamp. Removing a generic link records this rejection instead of deleting its association.
+Ordinary link reads hide rejected rows; governance lookups can explicitly include them. Automated consumers must
+use the confirmed-state gate and fail closed when a link cannot be read or its state is unknown.
+Rejecting a link removes its graph connection in the same transaction; owner revival restores it. Session-tree
+refreshes must also respect the tombstone and cannot recreate that connection.
+
 Generic links default to `reference`. Only links with role `delivery` can carry
 `delivery_state`. Reference and context links leave delivery review alone. The delegation
 command owns the `personal_todo` association it uses to replay a delegation.

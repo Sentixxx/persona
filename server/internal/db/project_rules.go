@@ -273,8 +273,8 @@ func IsDerivedProjectSource(source string) bool {
 func (d *DB) ProjectInboxTodo(ctx context.Context, id, url string) (todo string, err error) {
 	err = d.pool.QueryRow(ctx, `SELECT id FROM (
    SELECT id COLLATE "C" FROM todos WHERE inbox_item = $1
-   UNION SELECT task_id COLLATE "C" FROM task_links WHERE (kind = 'inbox_item' AND external_ref = $1)
-   OR ($2 != '' AND (external_ref = $2 OR url = $2))
+   UNION SELECT task_id COLLATE "C" FROM task_links WHERE state <> 'rejected' AND (
+   (kind = 'inbox_item' AND external_ref = $1) OR ($2 != '' AND (external_ref = $2 OR url = $2)))
  ) linked ORDER BY id LIMIT 1`, id, url).Scan(&todo)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = nil
