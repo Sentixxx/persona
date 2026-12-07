@@ -166,6 +166,9 @@ Exclusions are case-insensitive. Directory paths are relative to the configured 
 - People can read and edit directly too (an edited `summary.md` is treated as existing context on the next compression).
 - Postgres holds only the index needed for sorting and filtering (`kb_entities`: type, name, importance, relevance, tags, path, updated time); it can be rebuilt from files if lost.
 - The full-text search index is files as well (`.search/` in the data directory, "Search index" below): worked out from the files, built again from them when it is lost, and gone when they go.
+- The manager keeps the decoded `meta.json` of chats and projects in memory (`kb/meta_cache.go`, #21982). An entry is
+  used while its file has the same size, modification time and inode, so a file rewritten by the manager, another process
+  or a hand edit is read again. Listing every chat or project then costs a `stat` per file instead of a read and decode.
 
 ## Directory layout
 
@@ -177,8 +180,10 @@ Exclusions are case-insensitive. Directory paths are relative to the configured 
     messages/YYYY-MM-DD.md  # Full text, one file per day, appended to (imported history merged in); deleted after 365 days
     attachments/YYYY-MM-DD/ # Images, files; deleted after 30 days (per source: kb.attachment_days_by_source)
     summary.md              # Compressed context (AI-maintained, rolling updates)
-    .receipts.json          # Live-ingestion source/chat message IDs and original times (bookkeeping, not searched)
-    retention.json          # Retention ledger: the selection rule of each line another rule than the chat's usual one decided (not searched)
+    .receipts.json          # Receipt baseline: live-ingestion source/chat message IDs and original times (not searched)
+    .receipts.log           # Optional receipt deltas (not searched)
+    retention.json          # Retention ledger baseline: rules for lines decided by a rule other than the chat's usual one (not searched)
+    .retention.log          # Optional retention ledger deltas (not searched)
     .ingest.json            # Pending live-ingestion recovery intent, removed after completion (not searched)
   people/<person id>/       # One directory per person: Lark lark-<userId>, mail mail-<address>
     meta.json               # Name, chats, linked projects, tags
@@ -341,18 +346,23 @@ assistant is not connected, the knowledge base closes once no lane runs; a lane 
 ### Connector replay and recovery (#1343)
 
 Live connector batches go through `Engine.Ingest`. A nonempty `SourceMessage.ID` is a stable identity within the exact source and chat, recorded in that chat's
-`.receipts.json`. `Position` is a pagination token, not an identity. Repeated or reordered IDs add no line and change neither `messages` nor `pending`; distinct IDs
+`.receipts.json` baseline and `.receipts.log` deltas. `Position` is a pagination token, not an identity. Repeated or reordered IDs add no line and change neither `messages` nor `pending`; distinct IDs
 with identical timestamp, sender and text remain distinct. The archive is append-only: the first durable version of an ID wins, so redelivering an edited source
 message does not update its old text or attachments. Sources that need to archive revisions must give those revisions distinct IDs.
 
-Ingestion installs `.ingest.json` before replacing any affected day file. It holds complete intended day contents (preserving all original bytes), receipts and chat
-metadata, including both counters. Each file is replaced through a temporary file, flushed and renamed. Recovery repeats those replacements and removes the intent
-only after all succeed. A writable `NewStore` finishes pending intents before returning; `Ingest`, history, compression, archive metadata updates and hand edits
+Ingestion installs `.ingest.json` before changing the archive. Version 2 holds complete intended day contents, chat metadata including both counters, and the batch's
+receipt and retention ledger assignments. It flushes the log appends and atomically replaces the day and metadata files. Recovery can repeat the same assignments and
+file replacements, and still completes version 1 intents containing full snapshots. The logs are folded into the baselines when they exceed the larger of 256 KiB and
+one tenth of their respective baselines, during daily pruning, and when the manager releases the archive. A writable `NewStore` finishes pending intents before
+returning. `Ingest`, history, compression, archive metadata updates and hand edits
 of a chat (`kb_update`, the app) also recover before reading counters. A hand edit reads the chat again under the same chat lock and changes only the fields the user
 set, so it never writes back older counters, cursor or last-message time over an ingest that ran meanwhile. Until recovery succeeds, other writes to that chat refuse to overwrite the pending snapshots, timezone conversion waits, and cleanup
 keeps the files. A read-only open refuses an unfinished intent because it cannot repair it. Remove the filesystem obstruction and retry the operation or reopen
 the writable store; retain the intent for recovery. The directory has one owning writer, with concurrent callers serialized by the Store's locks. Operations needing
 both persistence locks acquire metadata before message files, matching project commit's frozen-input check when it reads the timeline.
+
+Receipt and retention readers apply newline-terminated delta records with the baseline's `gen` in order, treating an omitted baseline `gen` as zero.
+Each delta sets the supplied entries. A full replacement advances `gen` before removing the old log. Ingestion continues to write complete snapshots.
 
 The connector checkpoint advances only after every batch on its page succeeds, using atomic replacement so a failed replacement preserves the previous cursor.
 A failed later batch, an interrupted ingestion, or failure between ingestion and checkpoint can therefore replay a page without adding any already receipted ID.
@@ -449,8 +459,8 @@ The manager hands the document to the engine (`Engine.Selection`); an engine wit
   days changed later apply to what is stored) of every line another rule decided than the ledger's own, the chat's usual rule when the ledger began
   (`Selection.UsualRule`, also kept as the chat's `rule`). Lines are keyed by their day and a hash of minute, sender and text (attachments folded as
   `MergeMessages` compares them); identical lines of different rules get the union; a timezone change moves the entries with their lines. Lines written before
-  the ledger, and every line of a chat without one, have the chat's rule (none: `text_days`). Live ingestion writes the ledger inside its recovery intent;
-  history writes it before the day files.
+  the ledger, and every line of a chat without one, have the chat's rule (none: `text_days`). Live ingestion appends changed entries to `.retention.log` before
+  replacing the day files. History writes its ledger baseline before the day files.
 - **Pruning** (`Store.PruneSelected`): a day file goes when every line in it is past its days, stays when none is, and is otherwise rewritten without the lines
   that are, every other row byte for byte and in its order (headers, blank rows, hand-written rows, which always stay). A property test over thousands of random
   files and a fuzz target check it, as for merging. Attachments go with the last line that links them (the most attachment days of those lines); a file no line
