@@ -104,6 +104,7 @@ type larkCheckOutcome struct {
 	pending    bool
 	dismiss    bool
 	approvalID string
+	reasonCode string
 	userDenied bool
 	userNote   string
 }
@@ -270,6 +271,9 @@ func (n *Node) larkCheckOutcome(ctx context.Context, session, cwd, command strin
 		needsConfirmation := decision != "allow" || (confirmWrites && !larkCallRead(cfg.Gates, c))
 		if c.queryUnknown && needsConfirmation {
 			return larkCheckOutcome{decision: "deny", reason: "查询要在执行时才能确定，无法绑定这次确认；请把查询直接写在路径或 --url-query 参数里。"}, nil
+		}
+		if reason := larkInvalidClientIDReason(c); reason != "" {
+			return larkCheckOutcome{decision: "deny", reason: reason}, nil
 		}
 		classified = classified && canBypass(c)
 	}

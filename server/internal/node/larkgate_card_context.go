@@ -555,6 +555,124 @@ func larkMessageTarget(c larkCall) (kind, chatID, messageID string) {
 	return "", "", ""
 }
 
+const larkInvalidClientIDMsg = "clientId must be a valid UUID (xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx) or omitted; fix clientId and retry"
+
+// larkInvalidClientIDReason fails fast before popping an approval card when an HTTP message, reply,
+// scheduled-message, upload, or outbox write supplies a non-empty, non-UUID clientId. Omitted, null,
+// empty "", dynamic ($), and valid canonical UUID values pass through, and unrelated routes stay untouched.
+func larkInvalidClientIDReason(c larkCall) string {
+	checkBodyAndQuery, outboxPathID := larkClientIDRoute(c)
+	if outboxPathID != "" && !strings.Contains(outboxPathID, "$") && !isCanonicalUUID(outboxPathID) {
+		return larkInvalidClientIDMsg
+	}
+	if !checkBodyAndQuery {
+		return ""
+	}
+	if !c.fileBody && !c.dataInQuery && strings.TrimSpace(c.Body) != "" && larkBodyHasInvalidClientID(c.Body) {
+		return larkInvalidClientIDMsg
+	}
+	if !c.queryUnknown && c.Query != "" {
+		q, _ := url.ParseQuery(c.Query)
+		for _, v := range q["clientId"] {
+			if v != "" && !strings.Contains(v, "$") && !isCanonicalUUID(v) {
+				return larkInvalidClientIDMsg
+			}
+		}
+	}
+	return ""
+}
+
+func larkClientIDRoute(c larkCall) (checkBodyAndQuery bool, outboxPathID string) {
+	if c.CLI || c.Gate < 0 {
+		return false, ""
+	}
+	if kind, _, _ := larkMessageTarget(c); kind != "" {
+		return true, ""
+	}
+	parts := strings.Split(strings.Trim(c.Path, "/"), "/")
+	if len(parts) == 0 || parts[0] == "" {
+		return false, ""
+	}
+	switch parts[0] {
+	case "conversations":
+		if c.Method == http.MethodPost && len(parts) == 3 {
+			switch parts[2] {
+			case "scheduled-messages", "files", "images", "videos", "voice", "image-uploads", "stickers", "location":
+				return true, ""
+			}
+		}
+	case "scheduled-messages":
+		if c.Method == http.MethodPost && len(parts) == 1 {
+			return true, ""
+		}
+	case "outbox":
+		if len(parts) == 2 && c.Method == http.MethodDelete {
+			return false, parts[1]
+		}
+		if len(parts) == 3 && c.Method == http.MethodPost &&
+			(parts[2] == "retry" || parts[2] == "cancel" || parts[2] == "reconcile") {
+			return true, parts[1]
+		}
+		if c.Method == http.MethodPost || c.Method == http.MethodPut || c.Method == http.MethodPatch {
+			return true, ""
+		}
+	}
+	return false, ""
+}
+
+func larkBodyHasInvalidClientID(body string) bool {
+	dec := json.NewDecoder(strings.NewReader(body))
+	dec.UseNumber()
+	tok, err := dec.Token()
+	if err != nil || tok != json.Delim('{') {
+		return false
+	}
+	for dec.More() {
+		key, err := dec.Token()
+		if err != nil {
+			return false
+		}
+		name, ok := key.(string)
+		if !ok {
+			return false
+		}
+		var raw json.RawMessage
+		if err := dec.Decode(&raw); err != nil {
+			return false
+		}
+		if name != "clientId" {
+			continue
+		}
+		s, ok := decodeJSONNullOrString(raw)
+		if !ok {
+			return true
+		}
+		if s != "" && !strings.Contains(s, "$") && !isCanonicalUUID(s) {
+			return true
+		}
+	}
+	return false
+}
+
+func isCanonicalUUID(s string) bool {
+	if len(s) != 36 {
+		return false
+	}
+	for i := 0; i < 36; i++ {
+		ch := s[i]
+		if i == 8 || i == 13 || i == 18 || i == 23 {
+			if ch != '-' {
+				return false
+			}
+			continue
+		}
+		if !(ch >= '0' && ch <= '9' || ch >= 'a' && ch <= 'f' || ch >= 'A' && ch <= 'F') {
+			return false
+		}
+	}
+	return true
+}
+
 func larkNestedText(content string) string {
 	var v struct {
 		Text string `json:"text"`
