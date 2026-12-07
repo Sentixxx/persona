@@ -1,5 +1,31 @@
 package proto
 
+// PaneSpaceRole is what the node keeps a workspace for, when it is more than an ordinary one: "" (left out on the wire)
+// for an ordinary workspace, PaneSpaceRoleHome for the computer's home space, the one workspace on the computer's own
+// classic herdr server that keeps the user's own shells (docs/integrations/terminal.md "Home space"). The node decides
+// it; clients read it and never match a label. A value this side does not know keeps its raw string on JSON round-trips
+// and is not Valid: a client treats such a workspace as an ordinary one.
+type PaneSpaceRole string
+
+const (
+	PaneSpaceRoleHome PaneSpaceRole = "home"
+)
+
+// PaneSpaceRoles lists every known PaneSpaceRole but the empty one, in order.
+var PaneSpaceRoles = []PaneSpaceRole{
+	PaneSpaceRoleHome,
+}
+
+// Valid reports whether role is one of PaneSpaceRoles.
+func (role PaneSpaceRole) Valid() bool {
+	switch role {
+	case PaneSpaceRoleHome:
+		return true
+	default:
+		return false
+	}
+}
+
 // PanesResponse is a machine's terminal host layout for the terminal browser (docs/integrations/terminal.md "Standalone terminal"): every
 // workspace, tab and pane of each host, agent or plain shell. It is read from the snapshot the node already takes;
 // ids are host-local (classic herdr's also per herdr session: a named session's are "@<session>:<id>", herdr.QualifyID).
@@ -44,6 +70,10 @@ type PaneAbilities struct {
 	// RunHere: "Run agent here" starts an agent in one of its plain shell panes (panes.agent): the host is the
 	// default engine's and can name a pane's foreground programs.
 	RunHere bool `json:"run_here"`
+	// HomeSpace: this host keeps the computer's home space, the workspace of the user's own shells (panes.home, POST
+	// /machines/{mid}/panes with home): the classic herdr host of a node with the pane_home_space capability. Left out
+	// everywhere else, and by an older node; clients offer the home terminal on a computer only where it says so.
+	HomeSpace bool `json:"home_space,omitempty"`
 }
 
 type PaneSpace struct {
@@ -52,6 +82,8 @@ type PaneSpace struct {
 	Number int    `json:"number,omitempty"`
 	Cwd    string `json:"cwd,omitempty"`
 	Branch string `json:"branch,omitempty"`
+	// Role is PaneSpaceRoleHome on the computer's home space, left out on every other workspace.
+	Role PaneSpaceRole `json:"role,omitempty"`
 }
 
 type PaneTab struct {
