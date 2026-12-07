@@ -197,7 +197,7 @@ func TestLarkCLIRuntimeShimBypasses(t *testing.T) {
 			if kind == "opaque" {
 				command = "python3 - <<'PY'\n" + script + "PY"
 			}
-			decision, _, err := n.larkCheck(context.Background(), testThread, cwd, command, proto.Interaction{SessionID: testThread, Cwd: cwd})
+			decision, _, err := n.larkCheck(context.Background(), testThread, cwd, command, proto.Interaction{SessionID: testThread, Cwd: cwd, ExpiresAt: time.Now().Add(time.Minute)})
 			if kind == "bare" {
 				if err != nil || decision != "" || len(hub.interactions()) != 0 {
 					t.Fatalf("bare name did not defer to shim: decision=%q err=%v cards=%d", decision, err, len(hub.interactions()))
