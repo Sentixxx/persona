@@ -2,6 +2,7 @@ package assistant
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -86,3 +87,16 @@ func (b *inboxBook) inboxAgentPromptFor(it *InboxItem, owner string, kbc *prompt
 // after acting sees them. The caller must know nothing else is recording events meanwhile (no Run,
 // no triage goroutine from workTick), as a WaitGroup's Add from zero must not race its Wait.
 func (s *Service) waitWorkEvents() { s.work.eventWrites.Wait() }
+
+// withKnowledge gives s, a Service a test built as a literal, the knowledge component New gives every Service, with
+// no knowledge base: a literal's knowledge field is nil.
+func withKnowledge(s *Service) *Service {
+	s.knowledge = newKnowledge(s, nil)
+	return s
+}
+
+// recordedKBEvent is one event a test hub took: its name and its params as JSON.
+type recordedKBEvent struct {
+	name string
+	raw  json.RawMessage
+}

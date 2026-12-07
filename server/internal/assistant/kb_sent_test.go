@@ -64,7 +64,7 @@ func TestKBDaySentDatabaseAndTimezone(t *testing.T) {
 	}
 	for _, day := range []string{"2026-01-02", "2026-01-03"} {
 		params, _ := json.Marshal(assistantwire.KBDayParams{ID: assistantwire.KBEntityID(chat.ID), Day: day})
-		out, ok, err := s.kbRequest(context.Background(), assistantwire.MethodKBExtensionDay, params)
+		out, ok, err := s.knowledge.Request(context.Background(), assistantwire.MethodKBExtensionDay, params)
 		if err != nil || !ok {
 			t.Fatalf("RPC: %v %v", ok, err)
 		}
@@ -80,7 +80,7 @@ func TestKBDaySentDatabaseAndTimezone(t *testing.T) {
 		}
 	}
 	// Direct, ordinary kb.day never leaks privileged markers.
-	out, _, err := s.kbRequest(context.Background(), assistantwire.MethodKBDay, json.RawMessage(`{"id":"example-sent-thread","day":"2026-01-03"}`))
+	out, _, err := s.knowledge.Request(context.Background(), assistantwire.MethodKBDay, json.RawMessage(`{"id":"example-sent-thread","day":"2026-01-03"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +143,7 @@ func TestKBDaySentIngestedReference(t *testing.T) {
 		t.Fatal(err)
 	}
 	params, _ := json.Marshal(assistantwire.KBDayParams{ID: "example-thread", Day: at.In(e.Store.Zone()).Format("2006-01-02")})
-	out, ok, err := s.kbRequest(context.Background(), assistantwire.MethodKBExtensionDay, params)
+	out, ok, err := s.knowledge.Request(context.Background(), assistantwire.MethodKBExtensionDay, params)
 	if err != nil || !ok {
 		t.Fatalf("RPC handled=%v error=%v", ok, err)
 	}

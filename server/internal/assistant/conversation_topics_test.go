@@ -75,14 +75,14 @@ func TestConversationTopicsPreviouslyVerifiedHandoffSurvivesLinkChanges(t *testi
 	old.TodoID = "todo-missing-now"
 	old.SourceItemID = "item-old"
 	current := &db.AssistantConversationTopicSnapshot{Topics: []db.AssistantConversationTopicRow{old}}
-	proof := (&Service{}).conversationTopicProofFromItems(t.Context(), conversationTopicResolved{}, current, old, nil)
+	proof := (withKnowledge(&Service{})).conversationTopicProofFromItems(t.Context(), conversationTopicResolved{}, current, old, nil)
 	if proof != "todo" {
 		t.Fatalf("an already verified to-do handoff was rejudged by its later deletion: %q", proof)
 	}
 	old.TodoID = ""
 	old.TargetConversationID = "conversation-b"
 	current.Topics[0] = old
-	proof = (&Service{}).conversationTopicProofFromItems(t.Context(), conversationTopicResolved{}, current, old, nil)
+	proof = (withKnowledge(&Service{})).conversationTopicProofFromItems(t.Context(), conversationTopicResolved{}, current, old, nil)
 	if proof != "delivered" {
 		t.Fatalf("an already verified conversation handoff left the incremental page: %q", proof)
 	}

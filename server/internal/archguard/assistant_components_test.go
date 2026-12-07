@@ -22,9 +22,11 @@ import (
 // componentHooks are the components whose hooks.go a PR may only shrink: the file, and how many declarations it has
 // now (top-level functions and methods, each counted once). Lower the count in the PR that removes one; never raise
 // it. A new component with hooks adds a row.
-var componentHooks []struct {
+var componentHooks = []struct {
 	file  string
 	decls int
+}{
+	{"internal/assistant/knowledge/hooks.go", 13}, // the root's kb_*_test.go integration tests (#22547)
 }
 
 const componentHooksHint = "move the test that needs it into the component's own package and delete the hook " +

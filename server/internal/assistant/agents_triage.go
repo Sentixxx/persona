@@ -143,7 +143,7 @@ func triageAnswered(records []db.InteractionRecord) []prompts.AgentAnswerItem {
 // projectsFor are the names of the knowledge base's projects whose directories hold cwd on machine (none when it
 // cannot say): the assistant's own knowledge base (kb.go).
 func (s *Service) projectsFor(ctx context.Context, machine, cwd string) []string {
-	e, err := s.kbGet(ctx)
+	e, err := s.knowledge.Get(ctx)
 	if err != nil || e == nil {
 		return nil
 	}
