@@ -763,7 +763,7 @@ func (s *Service) todoPlaces(ctx context.Context, p todoProjection) assistantwir
 // todoProjectTitles are the titles of the live projects the to-dos are in, by slug, as ownProject finds them; a
 // project it does not find, or a knowledge base that cannot be read, leaves the place titled by its slug.
 func (s *Service) todoProjectTitles(ctx context.Context, facts []projection.Facts) map[string]string {
-	e, err := s.kbGet(ctx)
+	e, err := s.knowledge.Get(ctx)
 	if err != nil {
 		return nil
 	}

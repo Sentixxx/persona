@@ -113,7 +113,12 @@ func runKernelConformance(t *testing.T, factory func(*testing.T, clock.Clock) Ke
 			{"edge source", CommitRequest{PutEdges: []Connection{{Src: bot, Dst: page, Kind: "ext.indexes", Source: "Sync"}}}},
 			{"edge permission", CommitRequest{PutEdges: []Connection{{Src: bot, Dst: page, Kind: "ext.indexes", Perms: []Perm{"read", ""}}}}},
 			{"signal kind", CommitRequest{Signals: []Signal{{Kind: "reindex due", Dst: page, IdempotencyKey: "bad-kind"}}}},
+			{"signal missing dst", CommitRequest{Signals: []Signal{{Kind: "ext.reindex_due", IdempotencyKey: "no-dst"}}}},
 			{"signal dst kind", CommitRequest{Signals: []Signal{{Kind: "ext.reindex_due", Dst: colon, IdempotencyKey: "bad-dst"}}}},
+			{"node scope separator", CommitRequest{PutNodes: []Node{{ID: nodegraphwire.NewNodeID("ext.page", "host:8080", "home")}}}},
+			{"node entity separator", CommitRequest{PutNodes: []Node{{ID: nodegraphwire.NewNodeID("ext.page", "s", "a|b")}}}},
+			{"node empty entity", CommitRequest{PutNodes: []Node{{ID: nodegraphwire.NewNodeID("ext.page", "s", "")}}}},
+			{"signal negative max attempts", CommitRequest{Signals: []Signal{{Kind: "ext.reindex_due", Dst: page, IdempotencyKey: "neg-max", MaxAttempts: -1}}}},
 		} {
 			bad.req.PutNodes = append([]Node{{ID: canary}}, bad.req.PutNodes...)
 			if _, err := k.Commit(t.Context(), bad.req); !errors.Is(err, ErrInvalid) {
@@ -245,7 +250,7 @@ func runKernelConformance(t *testing.T, factory func(*testing.T, clock.Clock) Ke
 			t.Fatalf("fenced redelivery = %+v, %v", ds, err)
 		}
 		rows, err := k.ListSignals(t.Context(), SignalFilter{State: nodegraphwire.SignalFenced})
-		if err != nil || len(rows) != 1 || rows[0].LeaseUntil != nil {
+		if err != nil || len(rows) != 1 || !rows[0].LeaseUntil.IsZero() {
 			t.Fatalf("fenced signals = %+v, %v", rows, err)
 		}
 	})
@@ -255,7 +260,7 @@ func runKernelConformance(t *testing.T, factory func(*testing.T, clock.Clock) Ke
 		expires := start.Add(time.Minute)
 		read := nodegraphwire.PermRead
 		one := Connection{ID: "one", Src: a, Dst: b, Kind: nodegraphwire.ConnQuoteGrant, Perms: []Perm{read}}
-		two := Connection{ID: "two", Src: b, Dst: c, Kind: nodegraphwire.ConnQuoteGrant, Epoch: 3, Perms: []Perm{read}, ExpiresAt: &expires}
+		two := Connection{ID: "two", Src: b, Dst: c, Kind: nodegraphwire.ConnQuoteGrant, Epoch: 3, Perms: []Perm{read}, ExpiresAt: expires}
 		mustKernelCommit(t, k, CommitRequest{PutEdges: []Connection{one, two}})
 		auth := Authority{Principal: a, Target: c, Action: nodegraphwire.ActionRead, Perms: []Perm{read},
 			Chain: []GrantHop{{Edge: one.ID}, {Edge: two.ID, Epoch: 3}}}
@@ -279,7 +284,7 @@ func runKernelConformance(t *testing.T, factory func(*testing.T, clock.Clock) Ke
 		two.Perms = []Perm{read}
 		mustKernelCommit(t, k, CommitRequest{PutEdges: []Connection{two}})
 		bad = auth
-		bad.ExpiresAt = &start
+		bad.ExpiresAt = start
 		verify(bad, false, "expired", ErrExpired)
 		mustKernelCommit(t, k, CommitRequest{BumpEpoch: []ConnectionID{one.ID}})
 		verify(auth, false, "fenced", ErrFenced)

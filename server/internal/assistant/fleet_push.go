@@ -612,7 +612,7 @@ func (s *Service) kbAgentDone(machine string, sess proto.Session) {
 	if strings.TrimSpace(sess.LastText) == "" {
 		return
 	}
-	s.kbAgentTurn(context.Background(), assistantwire.KBAgentTurn{MachineID: machine, SessionID: sess.SessionID, Cwd: sess.Cwd,
+	s.knowledge.AgentTurn(context.Background(), assistantwire.KBAgentTurn{MachineID: machine, SessionID: sess.SessionID, Cwd: sess.Cwd,
 		Title: sess.Title, Line: workLogLine(sess)})
 }
 

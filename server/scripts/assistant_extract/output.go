@@ -210,6 +210,9 @@ func (pl *plan) report(w io.Writer) {
 	if len(other) > 0 {
 		fmt.Fprintf(w, "left out on this platform (moved, package clause only): %s\n", strings.Join(other, ", "))
 	}
+	for _, e := range pl.embeds {
+		fmt.Fprintf(w, "embedded, moves with %s: %s\n", strings.Join(e.by, ", "), e.path)
+	}
 
 	im, roots := imports{}, map[string]bool{}
 	fmt.Fprintf(w, "\n## Service members the set uses from outside it (%d methods, %d fields)\n\n", len(pl.hostMethods), len(pl.hostFields))
@@ -249,13 +252,15 @@ func (pl *plan) report(w io.Writer) {
 	fmt.Fprintf(w, "\n## Export surface: what the rest of the package uses from the set (%d)\n\n", len(pl.exports))
 	for _, obj := range sortedObjs(pl.exports) {
 		u := pl.exports[obj]
-		to := pl.toName + "." + pl.exported[obj]
-		if pl.isServiceMethod(obj) {
-			to = "s." + pl.o.field + "." + pl.exported[obj]
-		}
+		name := pl.exported[obj]
 		if obj.Exported() {
-			to = pl.toName + "." + obj.Name()
-		} else if pl.exported[obj] == "" {
+			name = obj.Name()
+		}
+		to := pl.toName + "." + name
+		if pl.isServiceMethod(obj) {
+			to = "s." + pl.o.field + "." + name
+		}
+		if name == "" {
 			to = "TODO (name taken)"
 		}
 		kind := kindOf(obj)
@@ -274,7 +279,14 @@ func (pl *plan) report(w io.Writer) {
 		fmt.Fprintf(w, "\nunexported members of set types the rest uses:\n\n")
 		for _, obj := range sortedObjs(pl.restMembers) {
 			u := pl.restMembers[obj]
-			fmt.Fprintf(w, "- %s (%s): %d uses in %s\n", obj.Name(), p.fileOf(obj.Pos()), u.n, u.fileList())
+			kind, to := "field", "stays unexported"
+			if _, ok := obj.(*types.Func); ok {
+				kind = "method"
+			}
+			if n, ok := pl.members[obj]; ok {
+				to = "-> " + n
+			}
+			fmt.Fprintf(w, "- %s %s (%s) %s: %d uses in %s\n", kind, obj.Name(), p.fileOf(obj.Pos()), to, u.n, u.fileList())
 		}
 	}
 
@@ -285,6 +297,7 @@ func (pl *plan) report(w io.Writer) {
 	if len(roots) > 0 {
 		fmt.Fprintf(w, "\nroot types in Host signatures (move them down or narrow the method): %s\n", strings.Join(sortedKeys(roots), ", "))
 	}
+	pl.recordReport(w)
 	pl.todos(w)
 }
 
@@ -305,7 +318,7 @@ func (pl *plan) host(w io.Writer) {
 func (pl *plan) hostFiles() (comp, wire string) {
 	im, roots := imports{}, map[string]bool{}
 	var hb strings.Builder
-	if pl.baseIface != "" && pl.usesBase() {
+	if pl.embedsBase() {
 		im[pl.baseIface[:strings.Index(pl.baseIface, ".")]] = pl.baseImportPath
 		fmt.Fprintf(&hb, "\t%s\n\n", pl.baseIface)
 	}
@@ -338,14 +351,22 @@ func (pl *plan) hostFiles() (comp, wire string) {
 	rim := imports{pl.toName: pl.toPath}
 	var wb strings.Builder
 	adapter := pl.toName + "Host"
-	fmt.Fprintf(&wb, "// %s is the %s component's Host: the Service it forwards to.\ntype %s struct{ *Service }\n\n", adapter, pl.toName, adapter)
+	// The adapter holds the Service in a field s, and as the base interface Host embeds: embedding *Service would
+	// make the compiler write the adapter a wrapper for each of the Service's methods, thousands in the root (#23973).
+	held := "{ s *Service }"
+	if pl.embedsBase() {
+		rim[pl.baseIface[:strings.Index(pl.baseIface, ".")]] = pl.baseImportPath
+		held = fmt.Sprintf(" {\n\t%s\n\ts *Service\n}", pl.baseIface)
+	}
+	fmt.Fprintf(&wb, "// %s is the %s component's Host: the Service it forwards to, held in a field so that the compiler\n"+
+		"// writes the adapter no wrapper for each of the Service's methods.\ntype %s struct%s\n\n", adapter, pl.toName, adapter, held)
 	fmt.Fprintf(&wb, "var _ %s.Host = %s{}\n", pl.toName, adapter)
 	for _, e := range pl.hostEntries() {
 		if e.base {
 			continue
 		}
 		if e.sig == nil {
-			fmt.Fprintf(&wb, "\nfunc (h %s) %s() %s { return h.%s }\n", adapter, e.name, pl.typeStr(e.typ, false, rim, roots), e.member)
+			fmt.Fprintf(&wb, "\nfunc (h %s) %s() %s { return h.s.%s }\n", adapter, e.name, pl.typeStr(e.typ, false, rim, roots), e.member)
 			continue
 		}
 		params, results, args := pl.sigParts(e.sig, false, rim, roots, true)
@@ -353,10 +374,21 @@ func (pl *plan) hostFiles() (comp, wire string) {
 		if results == "" {
 			ret = ""
 		}
-		fmt.Fprintf(&wb, "\nfunc (h %s) %s(%s)%s { %sh.%s(%s) }\n", adapter, e.name, params, results, ret, e.member, args)
+		fmt.Fprintf(&wb, "\nfunc (h %s) %s(%s)%s { %sh.s.%s(%s) }\n", adapter, e.name, params, results, ret, e.member, args)
 	}
 	wire = fmt.Sprintf("package %s\n\n%s\n%s", pl.p.types.Name(), rim.block(), wb.String())
 	return c.String(), wire
+}
+
+// embedsBase: Host embeds the base interface (-base), which the adapter holds the Service as.
+func (pl *plan) embedsBase() bool { return pl.baseIface != "" && pl.usesBase() }
+
+// adapterLit is the root adapter built on the Service s.
+func (pl *plan) adapterLit(s string) string {
+	if pl.embedsBase() {
+		return fmt.Sprintf("%sHost{%s, %s}", pl.toName, s, s)
+	}
+	return fmt.Sprintf("%sHost{%s}", pl.toName, s)
 }
 
 func (pl *plan) usesBase() bool {

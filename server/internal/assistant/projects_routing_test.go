@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	projectscomp "github.com/nwverse/persona/server/internal/assistant/projects"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/kb"
@@ -229,8 +230,8 @@ func TestProjectRoutingKeepsKnowledgeBaseFallback(t *testing.T) {
 	f := newFakeHub().withMachine()
 	f.hello.KB = &KBSettings{}
 	st := &memStore{}
-	s := New(Options{Hub: f, Store: func() Store { return st }, KB: &KBOptions{Dir: t.TempDir()}})
-	t.Cleanup(s.kbEnd)
+	s := New(Options{Hub: f, Store: func() Store { return st }, KB: &knowledge.Options{Dir: t.TempDir()}})
+	t.Cleanup(s.knowledge.End)
 	if err := s.store().PutSetting(ctx, directionsKey, map[string]*direction{"lead": {Project: "notes"}}); err != nil {
 		t.Fatal(err)
 	}

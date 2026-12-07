@@ -11,8 +11,8 @@ import (
 )
 
 // *Service is every component's platform.Base: each method forwards to the Service method of the same name, so a
-// component reaches the store, the hub and the log without *Service. A component's Host adapter embeds *Service and
-// adds only what the component takes from elsewhere. Nothing here holds logic: a change of behaviour goes in the
+// component reaches the store, the hub and the log without *Service. A component's Host adapter embeds platform.Base
+// and holds the Service in a field for the capabilities it takes from elsewhere. Nothing here holds logic: a change of behaviour goes in the
 // method it forwards to.
 var _ platform.Base = (*Service)(nil)
 

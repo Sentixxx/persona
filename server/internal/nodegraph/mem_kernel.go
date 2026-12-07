@@ -86,7 +86,7 @@ func (g *MemGraph) commitLocked(ctx context.Context, req CommitRequest) (CommitR
 			}
 			s.ID, s.State = id, nodegraphwire.SignalPending
 			s.CreatedAt, s.UpdatedAt = now, now
-			s.LeaseOwner, s.LeaseUntil, s.Generation, s.DeliveredAt = "", nil, 0, nil
+			s.LeaseOwner, s.LeaseUntil, s.Generation, s.DeliveredAt = "", time.Time{}, 0, time.Time{}
 			if s.DeliverAt.IsZero() {
 				s.DeliverAt = now
 			}
@@ -101,7 +101,7 @@ func (g *MemGraph) commitLocked(ctx context.Context, req CommitRequest) (CommitR
 	maps.Copy(g.signals, added)
 	maps.Copy(g.sigByKey, keys)
 	if req.Ack != nil {
-		ack.DeliveredAt = &now
+		ack.DeliveredAt = now
 		g.finishClaim(ack, nodegraphwire.SignalDelivered, now)
 	}
 	if receipt.ID == "" {
@@ -209,8 +209,6 @@ func (g *MemGraph) stageGraph(ctx context.Context, st memState, req CommitReques
 func cloneSignal(s Signal) Signal {
 	s.Payload = slices.Clone(s.Payload)
 	s.Authority = cloneAuthority(s.Authority)
-	s.LeaseUntil = copyTime(s.LeaseUntil)
-	s.DeliveredAt = copyTime(s.DeliveredAt)
 	return s
 }
 
@@ -233,14 +231,14 @@ func (g *MemGraph) checkSignalLease(s Signal, now time.Time) error {
 func (g *MemGraph) liveClaim(claim Claim, now time.Time) (Signal, error) {
 	s, ok := g.signals[claim.SignalID]
 	if !ok || s.State != nodegraphwire.SignalLeased || s.Generation != claim.Generation ||
-		s.LeaseUntil == nil || !now.Before(*s.LeaseUntil) {
+		s.LeaseUntil.IsZero() || !now.Before(s.LeaseUntil) {
 		return Signal{}, ErrInvalidClaim
 	}
 	return s, nil
 }
 
 func (g *MemGraph) finishClaim(s Signal, state SignalState, now time.Time) {
-	s.State, s.LeaseOwner, s.LeaseUntil, s.UpdatedAt = state, "", nil, now
+	s.State, s.LeaseOwner, s.LeaseUntil, s.UpdatedAt = state, "", time.Time{}, now
 	g.signals[s.ID] = s
 }
 
@@ -268,7 +266,7 @@ func (g *MemGraph) ClaimDue(ctx context.Context, kinds []SignalKind, owner Lease
 			continue
 		}
 		if (s.State == nodegraphwire.SignalPending && !s.DeliverAt.After(now)) ||
-			(s.State == nodegraphwire.SignalLeased && s.LeaseUntil != nil && !s.LeaseUntil.After(now)) {
+			(s.State == nodegraphwire.SignalLeased && !s.LeaseUntil.IsZero() && !s.LeaseUntil.After(now)) {
 			due = append(due, s)
 		}
 	}
@@ -286,7 +284,7 @@ func (g *MemGraph) ClaimDue(ctx context.Context, kinds []SignalKind, owner Lease
 		}
 		s.Generation++
 		s.Attempts++
-		s.State, s.LeaseOwner, s.LeaseUntil, s.UpdatedAt = nodegraphwire.SignalLeased, owner, &until, now
+		s.State, s.LeaseOwner, s.LeaseUntil, s.UpdatedAt = nodegraphwire.SignalLeased, owner, until, now
 		g.signals[s.ID] = s
 		deliveries = append(deliveries, Delivery{Signal: cloneSignal(s), LeaseUntil: until,
 			Claim: Claim{SignalID: s.ID, Generation: s.Generation}})
@@ -316,7 +314,8 @@ func (g *MemGraph) RetryAfter(ctx context.Context, claim Claim, delay time.Durat
 	if s.MaxAttempts > 0 && s.Attempts >= s.MaxAttempts {
 		state = nodegraphwire.SignalDead
 	}
-	s.DeliverAt, s.LastError = now.Add(delay), reason
+	s.DeliverAt = now.Add(delay)
+	s.LastError = nodegraphwire.SignalFailure{Code: nodegraphwire.SignalFailureRetry, Message: reason}
 	g.finishClaim(s, state, now)
 	return nil
 }
@@ -338,7 +337,7 @@ func (g *MemGraph) Discard(ctx context.Context, claim Claim, state SignalState, 
 	if err != nil {
 		return err
 	}
-	s.LastError = reason
+	s.LastError = nodegraphwire.SignalFailure{Code: nodegraphwire.SignalFailureDiscard, Message: reason}
 	g.finishClaim(s, state, now)
 	return nil
 }
@@ -354,7 +353,7 @@ func (g *MemGraph) ListSignals(ctx context.Context, f SignalFilter) ([]Signal, e
 	for _, s := range g.signals {
 		if (f.Dst != nil && s.Dst != *f.Dst) || (f.Kind != "" && s.Kind != f.Kind) ||
 			(f.State != "" && s.State != f.State) || (f.IdempotencyKey != "" && s.IdempotencyKey != f.IdempotencyKey) ||
-			(f.DueBefore != nil && s.DeliverAt.After(*f.DueBefore)) {
+			(!f.DueBefore.IsZero() && s.DeliverAt.After(f.DueBefore)) {
 			continue
 		}
 		rows = append(rows, s)

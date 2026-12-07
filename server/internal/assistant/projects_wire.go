@@ -193,7 +193,7 @@ func (h projectsHost) PurposeModelFor(id, operation string) *ai.Client {
 }
 
 func (h projectsHost) KBGet(ctx context.Context) (*kb.Engine, error) {
-	return h.kbGet(ctx)
+	return h.knowledge.Get(ctx)
 }
 
 // --- Leaders, directions, and legacy filings ---

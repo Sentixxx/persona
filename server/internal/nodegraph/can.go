@@ -391,7 +391,7 @@ func (g *MemGraph) Verify(ctx context.Context, auth Authority) (Decision, error)
 }
 
 func verifyGrantChain(auth Authority, edges map[ConnectionID]Connection, now time.Time) (Decision, error) {
-	if auth.ExpiresAt != nil && !now.Before(*auth.ExpiresAt) {
+	if !auth.ExpiresAt.IsZero() && !now.Before(auth.ExpiresAt) {
 		return Decision{Code: "expired", Reason: "grant expired"}, ErrExpired
 	}
 	if auth.Principal.IsZero() || auth.Target.IsZero() || len(auth.Chain) == 0 {
@@ -434,7 +434,6 @@ func verifyGrantChain(auth Authority, edges map[ConnectionID]Connection, now tim
 func cloneAuthority(a Authority) Authority {
 	a.Chain = slices.Clone(a.Chain)
 	a.Perms = slices.Clone(a.Perms)
-	a.ExpiresAt = copyTime(a.ExpiresAt)
 	return a
 }
 

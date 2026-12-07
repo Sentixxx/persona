@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/kb"
@@ -163,8 +164,8 @@ func TestKnowledgeUIFollowsItsModule(t *testing.T) {
 				return assistantwire.HistoryChatsResult{Chats: []connectorwire.HistoryChat{{ID: "d1", Name: "Direct One", Kind: "dm"}}}, nil
 			})
 			st := newKBStore()
-			s := New(Options{Hub: f, Store: func() Store { return st }, Logf: t.Logf, KB: &KBOptions{Dir: t.TempDir()}, ModulesOff: c.off})
-			t.Cleanup(s.kbEnd)
+			s := New(Options{Hub: f, Store: func() Store { return st }, Logf: t.Logf, KB: &knowledge.Options{Dir: t.TempDir()}, ModulesOff: c.off})
+			t.Cleanup(s.knowledge.End)
 			if (s.ui != nil) != c.on {
 				t.Fatalf("knowledge-ui layer %v, want %v", s.ui != nil, c.on)
 			}
@@ -201,7 +202,7 @@ func TestKnowledgeUIToolsFollowTheModuleSwitchBeforeTheLayerStarts(t *testing.T)
 		on   bool
 	}{{"build", nil, knowledgeuihost.InBuild(moduleswitch.Set{})}, {"switched off", []string{knowledgeuihost.ModuleID}, false}} {
 		t.Run(c.name, func(t *testing.T) {
-			s := &Service{moduleSwitch: moduleswitch.Off(c.off...)}
+			s := withKnowledge(&Service{moduleSwitch: moduleswitch.Off(c.off...)})
 			var names []string
 			for _, tool := range s.Tools(context.Background()) {
 				names = append(names, tool.Name)

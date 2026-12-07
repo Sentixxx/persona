@@ -405,7 +405,7 @@ func (c *Component) dispatchHandoverPromptKernel(ctx context.Context, k nodegrap
 				IdempotencyKey: nodegraphwire.IdempotencyKey(sessiontree.OperationID("handover_prompt", current.MachineID, current.SessionID, deliverAt.Format(time.RFC3339Nano))),
 				State:          nodegraphwire.SignalPending,
 				Payload:        payload,
-				LastError:      "agent_busy",
+				LastError:      nodegraphwire.SignalFailure{Code: nodegraphwire.SignalFailureRetry, Message: "agent_busy"},
 				MaxAttempts:    3,
 			}
 			schedReq := nodegraphwire.CommitRequest{
@@ -766,7 +766,7 @@ func (c *Component) finishHandoverKernel(
 				DeliverAt:      deliverAt,
 				IdempotencyKey: nodegraphwire.IdempotencyKey(sessiontree.OperationID("handover_finish", node.MachineID, node.SessionID, deliverAt.Format(time.RFC3339Nano))),
 				State:          nodegraphwire.SignalPending,
-				LastError:      err.Error(),
+				LastError:      nodegraphwire.SignalFailure{Code: nodegraphwire.SignalFailureRetry, Message: err.Error()},
 				MaxAttempts:    3,
 			}
 			schedReq := nodegraphwire.CommitRequest{

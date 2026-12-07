@@ -15,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/nodegraph"
 	"github.com/nwverse/persona/server/internal/nodegraphwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessiontree"
@@ -140,11 +139,21 @@ func scanGraphNodeRow(row pgx.Row) (nodegraphwire.Node, bool, error) {
 		Kind:      nodegraphwire.NodeKind(kindRaw),
 		State:     nodegraphwire.NodeState(stateRaw),
 		Labels:    labels,
-		Meta:      meta,
+		Meta:      nodegraphwire.OpaqueJSON(meta),
 		Revision:  revision,
 		CreatedAt: createdAt.UTC(),
 		UpdatedAt: updatedAt.UTC(),
 	}, true, nil
+}
+
+// optionalGraphTime is t for a nullable timestamp column: NULL for the zero time, which the graph's types use for
+// "none" (no expiry, no lease, not delivered).
+func optionalGraphTime(t time.Time) *time.Time {
+	if t.IsZero() {
+		return nil
+	}
+	v := t
+	return &v
 }
 
 func scanGraphConnRow(row pgx.Row) (nodegraphwire.Connection, bool, error) {
@@ -174,9 +183,13 @@ func scanGraphConnRow(row pgx.Row) (nodegraphwire.Connection, bool, error) {
 	for _, p := range permsRaw {
 		perms = append(perms, nodegraphwire.Perm(p))
 	}
-	var meta json.RawMessage
+	var meta nodegraphwire.OpaqueJSON
 	if len(metaJSON) > 0 && string(metaJSON) != "{}" {
-		meta = append(json.RawMessage(nil), metaJSON...)
+		meta = append(nodegraphwire.OpaqueJSON(nil), metaJSON...)
+	}
+	var exp time.Time
+	if expiresAt != nil {
+		exp = expiresAt.UTC()
 	}
 	return nodegraphwire.Connection{
 		ID:        nodegraphwire.ConnectionID(idRaw),
@@ -189,7 +202,7 @@ func scanGraphConnRow(row pgx.Row) (nodegraphwire.Connection, bool, error) {
 		Meta:      meta,
 		Revision:  rev,
 		Epoch:     epoch,
-		ExpiresAt: expiresAt,
+		ExpiresAt: exp,
 		CreatedAt: createdAt.UTC(),
 		UpdatedAt: updatedAt.UTC(),
 	}, true, nil
@@ -211,7 +224,7 @@ func upsertGraphNodeTx(ctx context.Context, exec dbExec, node nodegraphwire.Node
 }
 
 func upsertGraphNodeAt(ctx context.Context, exec dbExec, node nodegraphwire.Node, now time.Time) (nodegraphwire.Node, error) {
-	if err := nodegraph.CheckNode(node); err != nil {
+	if err := nodegraphwire.CheckNode(node); err != nil {
 		return nodegraphwire.Node{}, err
 	}
 	norm := normalizeNodeForIndex(node, now)
@@ -233,7 +246,7 @@ func upsertGraphNodeAt(ctx context.Context, exec dbExec, node nodegraphwire.Node
 			updated_at = EXCLUDED.updated_at
 		RETURNING `+graphNodeColumns,
 		norm.ID.String(), string(norm.Kind), string(norm.ID.Scope), string(norm.ID.Entity),
-		string(norm.State), labelsJSON, norm.CreatedAt, norm.UpdatedAt, norm.Meta))
+		string(norm.State), labelsJSON, norm.CreatedAt, norm.UpdatedAt, []byte(norm.Meta)))
 	return saved, err
 }
 
@@ -242,7 +255,7 @@ func putGraphConnectionTx(ctx context.Context, exec dbExec, conn nodegraphwire.C
 }
 
 func putGraphConnectionAt(ctx context.Context, exec dbExec, conn nodegraphwire.Connection, now time.Time) (nodegraphwire.Connection, error) {
-	if err := nodegraph.CheckConnection(conn); err != nil {
+	if err := nodegraphwire.CheckConnection(conn); err != nil {
 		return nodegraphwire.Connection{}, err
 	}
 	// Endpoint FK ordering invariant: upsert both endpoint nodes BEFORE writing connections.
@@ -272,7 +285,7 @@ func putGraphConnectionAt(ctx context.Context, exec dbExec, conn nodegraphwire.C
 	}
 	meta := conn.Meta
 	if len(meta) == 0 {
-		meta = json.RawMessage(`{}`)
+		meta = nodegraphwire.OpaqueJSON(`{}`)
 	}
 	rev := max(1, conn.Revision)
 	createdAt := conn.CreatedAt
@@ -297,7 +310,7 @@ func putGraphConnectionAt(ctx context.Context, exec dbExec, conn nodegraphwire.C
 			updated_at = EXCLUDED.updated_at
 		RETURNING `+graphEdgeColumns,
 		string(id), conn.Src.String(), conn.Dst.String(), string(conn.Kind),
-		perms, string(srcKind), conn.Locked, meta, rev, createdAt, updatedAt, conn.Epoch, conn.ExpiresAt))
+		perms, string(srcKind), conn.Locked, []byte(meta), rev, createdAt, updatedAt, conn.Epoch, optionalGraphTime(conn.ExpiresAt)))
 	return saved, err
 }
 

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -23,9 +24,9 @@ func TestDispatchedAgentKnowledge(t *testing.T) {
 	store := &memStore{}
 	s := withSettings(t, hub, New(Options{
 		Hub: hub, Devices: newFleetDevs(), Store: func() Store { return store },
-		Logf: testLogf(t), KB: &KBOptions{Dir: archive},
+		Logf: testLogf(t), KB: &knowledge.Options{Dir: archive},
 	}))
-	t.Cleanup(s.kbEnd)
+	t.Cleanup(s.knowledge.End)
 
 	task, err := s.createTodo(ctx, "Cross-project lookup", "", "assistant-session", "")
 	if err != nil {

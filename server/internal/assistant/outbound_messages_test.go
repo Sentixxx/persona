@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/connectorwire"
@@ -252,7 +253,7 @@ func TestOutboundPromptsFitExistingBudget(t *testing.T) {
 	f := claudeMDHub(Device{ID: "server", Name: "服务器", Kind: "local"})
 	f.ownModels = true
 	s := newTestService(t, f)
-	s.kb.dir = "<hub>/data"
+	s.knowledge = newKnowledge(s, &knowledge.Options{Dir: "<hub>/data"})
 	total := len(s.claudeMD(context.Background(), "server", true))
 	for key, size := range sizes {
 		if !strings.HasPrefix(key, "assistant_claude_md.lark_cli#") {

@@ -10,11 +10,17 @@
 //		go run ./scripts/assistant_extract -set kb_,kb.go -to internal/assistant/knowledge -map m.txt rewrite
 //
 //	  - report prints what the set takes from outside it (Service methods and fields, root-package objects, root types it
-//	    reaches through values) and what the rest of the package takes from the set (the export surface), with a TODO
-//	    list of what the tool leaves to a person.
+//	    reaches through values) and what the rest of the package takes from the set (the export surface), how many
+//	    records the domain rules' app-exported-record count finds in the new package (counted in the root already, or
+//	    exported by the move: archguard's TestDomainLayers carries both, net of what the move unexports, but not a
+//	    record written new in the new package), with a TODO list of what the tool leaves to a person.
 //	  - host prints a Host interface, a Component skeleton holding the set's state fields, and the root adapter that
-//	    implements Host by forwarding to *Service.
-//	  - rewrite moves the set's files into the new directory (git mv when the tree is a git checkout) and rewrites them:
+//	    implements Host by forwarding to *Service. The adapter holds the Service in a field s, and as the base
+//	    interface Host embeds ({s, s}), rather than embedding *Service, which would make the compiler write it a
+//	    wrapper for each of the Service's thousands of methods (#23973).
+//	  - rewrite moves the set's files into the new directory (git mv when the tree is a git checkout), with the files
+//	    and directories their //go:embed lines name (to the same place in the new directory, so the lines stay as they
+//	    are; one the rest of the package embeds too stays, as a TODO), and rewrites them:
 //	    receivers (s *Service) become (c *Component), s.m(...) of a method outside the set becomes c.host.M(...), s.f of
 //	    a state field becomes c.f, a root forwarder (var oneLine = textfmt.OneLine, type Hello = assistantwire.Hello)
 //	    becomes what it forwards to, and an object the rest of the package uses is exported. The rest of the package
@@ -28,20 +34,34 @@
 // _test.go files on both sides; -to is the new package's directory; -field names
 // the Service field that holds the component (default: the new package's name); -state lists the Service fields that
 // become the component's (default: the fields only the set uses); -trim strips a name prefix when exporting (kbOn
-// becomes On with -trim kb); -base names the interface Host embeds (default: platform.Base when the map has base
+// becomes On with -trim kb); -export-members exports the fields and methods of the set's types the rest of the
+// package uses (below); -base names the interface Host embeds (default: platform.Base when the map has base
 // lines); -map lists files (comma-separated, a later one winning; platform.map here holds platform.Base's) of lines:
 //
 //	base <service member> <Name>    the member is reached through the embedded base interface: c.host.<Name>
 //	host <service member> <Name>    the Host method's name for the member (default: the member's name capitalized)
 //	ident <root name> <expr> [path] a root object the set uses becomes expr, importing path
 //	export <set name> <Name>        the exported name of a set object the rest of the package uses
+//	export <Type>.<member> <Name>   the same for a field or method of a set type (-export-members)
 //	stay <file>                     a file -set names that stays where it is, as -stay lists it
 //
 // A *Service the set holds or hands on (a field of a set type, a parameter) becomes a *Component, and a member reached
 // through it is rewritten as through the receiver: b.s.appCall(...) becomes b.s.host.AppCall(...).
 //
+// With -export-members, a field or method of a set type the rest of the package uses (selected, or a composite
+// literal's key) is exported: renamed at its declaration, its doc comment and every use go/types resolves to it. A
+// field embedding a set type the move exports is named after it, so its uses follow the type with or without the flag.
+// Unexported, the field was never seen by a reflection-based encoder, so its declaration gets `json:"-"` (any value
+// may reach encoding/json), and `xml:"-"`, `yaml:"-"` or `toml:"-"` where the package hands that encoder a value
+// holding the struct or the struct already carries the key. A member stays unexported, with a TODO, where exporting
+// it would change the program: a tag of an encoder other than "-", a struct that reaches encoding/gob, a type that
+// has a member of the new name, a selector that would resolve differently, an interface's method, a method that
+// implements one of the package's interfaces or would newly implement one, or a method name fmt, errors or an
+// encoder look for (String, Error, MarshalJSON...).
+//
 // What it does not do is listed as TODO lines, each with its position: a root object with no mapping, a root type in a
-// Host signature, a state field the rest of the package still reads. Unused imports left in rewritten files are for
+// Host signature, a state field the rest of the package still reads, a method declared on the other side of the
+// move's boundary from its type, a member -export-members leaves unexported. Unused imports left in rewritten files are for
 // the compiler to name.
 //
 //persona:layer application
@@ -59,7 +79,7 @@ import (
 type options struct {
 	dir, to, field, mapFile, base, trim, tags string
 	set, state, stay                          []string
-	tests                                     bool
+	tests, exportMembers                      bool
 }
 
 func main() {
@@ -76,6 +96,7 @@ func main() {
 	flag.StringVar(&o.mapFile, "map", "", "the mapping file")
 	flag.StringVar(&o.base, "base", "", "the interface Host embeds, as path.Name (default: platform.Base when the map has base lines)")
 	flag.StringVar(&o.tags, "tags", "", "build tags")
+	flag.BoolVar(&o.exportMembers, "export-members", false, "export the fields and methods of the set's types the rest of the package uses")
 	flag.Usage = func() {
 		fmt.Fprintln(os.Stderr, "usage: assistant_extract -set <names> -to <dir> [flags] report|host|rewrite")
 		flag.PrintDefaults()

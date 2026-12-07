@@ -450,12 +450,12 @@ func (s *Service) startInboxAgents(ctx context.Context, cfg InboxAgentConfig, on
 		todoID := it.Agent.TodoID
 		a := b.inboxAgentForIn(it, owner, linked[todoID], larkDefault, loc, language)
 		a.ReplyPolicy = replyPolicyItemApplies(replyPolicy, it)
-		a.KnowledgeDir = s.kb.dir // the heading of what the knowledge base knows names where it is
+		a.KnowledgeDir = s.knowledge.Dir() // the heading of what the knowledge base knows names where it is
 		turn := rand.Text()
 		it.Agent.ProcessingTurn = turn
 		jobs = append(jobs, job{it: it, todoID: todoID, chat: b.kbChatOf(it), prompt: func(kbc *prompts.KBContext, allowKBContext bool, targets []prompts.InboxHandoffTarget) string {
 			if allowKBContext {
-				a.KnowledgeDir = s.kb.dir // the heading of what the knowledge base knows names where it is
+				a.KnowledgeDir = s.knowledge.Dir() // the heading of what the knowledge base knows names where it is
 			}
 			a.KB = kbc
 			a.HandoffTargets = targets
@@ -522,7 +522,7 @@ func (s *Service) startInboxAgents(ctx context.Context, cfg InboxAgentConfig, on
 				promptAgent := b.inboxAgentForIn(j.it, owner, linked[a.TodoID], larkDefault, loc, language)
 				promptAgent.ReplyPolicy = replyPolicyItemApplies(jobCfg.ReplyPolicy, j.it)
 				if allowKBContext {
-					promptAgent.KnowledgeDir = s.kb.dir
+					promptAgent.KnowledgeDir = s.knowledge.Dir()
 				}
 				turn := j.turn
 				j.todoID = a.TodoID
@@ -531,7 +531,7 @@ func (s *Service) startInboxAgents(ctx context.Context, cfg InboxAgentConfig, on
 				j.contentVersion = replyPolicyContentVersion(j.it)
 				j.prompt = func(kbc *prompts.KBContext, allowKBContext bool, targets []prompts.InboxHandoffTarget) string {
 					if allowKBContext {
-						promptAgent.KnowledgeDir = s.kb.dir
+						promptAgent.KnowledgeDir = s.knowledge.Dir()
 					}
 					promptAgent.KB = kbc
 					promptAgent.HandoffTargets = targets
@@ -555,7 +555,7 @@ func (s *Service) startInboxAgents(ctx context.Context, cfg InboxAgentConfig, on
 		}
 		var kbc *prompts.KBContext
 		if allowKBContext && j.chat != "" {
-			kbc = s.kbChatContext(ctx, j.chat)
+			kbc = s.knowledge.ChatContext(ctx, j.chat)
 		}
 		targets := s.inboxPromptHandoffTargets(ctx, j.todoID)
 		cctx, cancel := context.WithTimeout(ctx, inboxAgentStartWait)

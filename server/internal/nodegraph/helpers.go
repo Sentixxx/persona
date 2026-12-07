@@ -109,13 +109,13 @@ func SessionTreeNodeFromGraphNode(n nodegraphwire.Node) (proto.SessionTreeNode, 
 }
 
 // MarshalProjectFilingMeta serializes a ProjectAssignment into ConnBelongsTo.Meta.
-func MarshalProjectFilingMeta(a assistantwire.ProjectAssignment) json.RawMessage {
+func MarshalProjectFilingMeta(a assistantwire.ProjectAssignment) nodegraphwire.OpaqueJSON {
 	raw, _ := json.Marshal(a)
 	return raw
 }
 
 // UnmarshalProjectFilingMeta decodes a ProjectAssignment from ConnBelongsTo.Meta.
-func UnmarshalProjectFilingMeta(raw json.RawMessage) (assistantwire.ProjectAssignment, bool) {
+func UnmarshalProjectFilingMeta(raw nodegraphwire.OpaqueJSON) (assistantwire.ProjectAssignment, bool) {
 	if len(raw) == 0 {
 		return assistantwire.ProjectAssignment{}, false
 	}
@@ -127,7 +127,7 @@ func UnmarshalProjectFilingMeta(raw json.RawMessage) (assistantwire.ProjectAssig
 }
 
 // MarshalRunsOnMeta serializes routing rule metadata onto a ConnRunsOn edge.
-func MarshalRunsOnMeta(machine, pattern, projectID, directionID string, priority int64) json.RawMessage {
+func MarshalRunsOnMeta(machine, pattern, projectID, directionID string, priority int64) nodegraphwire.OpaqueJSON {
 	raw, _ := json.Marshal(struct {
 		MachineID   string `json:"machine_id,omitempty"`
 		Pattern     string `json:"pattern,omitempty"`
@@ -145,7 +145,7 @@ func MarshalRunsOnMeta(machine, pattern, projectID, directionID string, priority
 }
 
 // UnmarshalRunsOnMeta decodes routing metadata from ConnRunsOn.Meta.
-func UnmarshalRunsOnMeta(raw json.RawMessage) (machine, pattern, projectID, directionID string, priority int64, ok bool) {
+func UnmarshalRunsOnMeta(raw nodegraphwire.OpaqueJSON) (machine, pattern, projectID, directionID string, priority int64, ok bool) {
 	if len(raw) == 0 {
 		return "", "", "", "", 0, false
 	}
@@ -163,7 +163,7 @@ func UnmarshalRunsOnMeta(raw json.RawMessage) (machine, pattern, projectID, dire
 }
 
 // MarshalManagesMeta encodes project/direction identifiers onto ConnManages.Meta.
-func MarshalManagesMeta(projectID, directionID string) json.RawMessage {
+func MarshalManagesMeta(projectID, directionID string) nodegraphwire.OpaqueJSON {
 	raw, _ := json.Marshal(struct {
 		ProjectID   string `json:"project_id,omitempty"`
 		DirectionID string `json:"direction_id,omitempty"`
@@ -175,7 +175,7 @@ func MarshalManagesMeta(projectID, directionID string) json.RawMessage {
 }
 
 // UnmarshalManagesMeta decodes project/direction identifiers from ConnManages.Meta.
-func UnmarshalManagesMeta(raw json.RawMessage) (projectID, directionID string, ok bool) {
+func UnmarshalManagesMeta(raw nodegraphwire.OpaqueJSON) (projectID, directionID string, ok bool) {
 	if len(raw) == 0 {
 		return "", "", false
 	}
@@ -190,13 +190,13 @@ func UnmarshalManagesMeta(raw json.RawMessage) (projectID, directionID string, o
 }
 
 // MarshalWorkspaceMeta encodes workspace binding metadata onto ConnWorkspace.Meta.
-func MarshalWorkspaceMeta(ws proto.SessionWorkspaceBinding) json.RawMessage {
+func MarshalWorkspaceMeta(ws proto.SessionWorkspaceBinding) nodegraphwire.OpaqueJSON {
 	raw, _ := json.Marshal(ws)
 	return raw
 }
 
 // UnmarshalWorkspaceMeta decodes a SessionWorkspaceBinding from ConnWorkspace.Meta.
-func UnmarshalWorkspaceMeta(raw json.RawMessage) (proto.SessionWorkspaceBinding, bool) {
+func UnmarshalWorkspaceMeta(raw nodegraphwire.OpaqueJSON) (proto.SessionWorkspaceBinding, bool) {
 	if len(raw) == 0 {
 		return proto.SessionWorkspaceBinding{}, false
 	}
@@ -252,7 +252,7 @@ func WorktreeNodeFromSession(n proto.SessionTreeNode) (nodegraphwire.Node, nodeg
 }
 
 // MarshalReportEventPayload encodes a child report event for ReportSubmitted notifications.
-func MarshalReportEventPayload(child proto.SessionTreeNode, ev proto.SessionTreeEvent, detail string) json.RawMessage {
+func MarshalReportEventPayload(child proto.SessionTreeNode, ev proto.SessionTreeEvent, detail string) nodegraphwire.OpaqueJSON {
 	raw, _ := json.Marshal(struct {
 		Child  proto.SessionTreeNode  `json:"child"`
 		Event  proto.SessionTreeEvent `json:"event"`
@@ -266,7 +266,7 @@ func MarshalReportEventPayload(child proto.SessionTreeNode, ev proto.SessionTree
 }
 
 // UnmarshalReportEventPayload decodes a ReportSubmitted event payload.
-func UnmarshalReportEventPayload(raw json.RawMessage) (child proto.SessionTreeNode, ev proto.SessionTreeEvent, detail string, ok bool) {
+func UnmarshalReportEventPayload(raw nodegraphwire.OpaqueJSON) (child proto.SessionTreeNode, ev proto.SessionTreeEvent, detail string, ok bool) {
 	if len(raw) == 0 {
 		return proto.SessionTreeNode{}, proto.SessionTreeEvent{}, "", false
 	}
@@ -282,13 +282,13 @@ func UnmarshalReportEventPayload(raw json.RawMessage) (child proto.SessionTreeNo
 }
 
 // MarshalSessionTreeEventPayload encodes a proto.SessionTreeEvent for TreeEventRecorded notifications.
-func MarshalSessionTreeEventPayload(ev proto.SessionTreeEvent) json.RawMessage {
+func MarshalSessionTreeEventPayload(ev proto.SessionTreeEvent) nodegraphwire.OpaqueJSON {
 	raw, _ := json.Marshal(ev)
 	return raw
 }
 
 // UnmarshalSessionTreeEventPayload decodes a TreeEventRecorded payload.
-func UnmarshalSessionTreeEventPayload(raw json.RawMessage) (proto.SessionTreeEvent, bool) {
+func UnmarshalSessionTreeEventPayload(raw nodegraphwire.OpaqueJSON) (proto.SessionTreeEvent, bool) {
 	if len(raw) == 0 {
 		return proto.SessionTreeEvent{}, false
 	}
@@ -300,13 +300,13 @@ func UnmarshalSessionTreeEventPayload(raw json.RawMessage) (proto.SessionTreeEve
 }
 
 // MarshalSessionMentionsPayload encodes a SessionMentionSubmission for UserMentionsSubmitted notifications.
-func MarshalSessionMentionsPayload(sub assistantwire.SessionMentionSubmission) json.RawMessage {
+func MarshalSessionMentionsPayload(sub assistantwire.SessionMentionSubmission) nodegraphwire.OpaqueJSON {
 	raw, _ := json.Marshal(sub)
 	return raw
 }
 
 // UnmarshalSessionMentionsPayload decodes a UserMentionsSubmitted payload.
-func UnmarshalSessionMentionsPayload(raw json.RawMessage) (assistantwire.SessionMentionSubmission, bool) {
+func UnmarshalSessionMentionsPayload(raw nodegraphwire.OpaqueJSON) (assistantwire.SessionMentionSubmission, bool) {
 	if len(raw) == 0 {
 		return assistantwire.SessionMentionSubmission{}, false
 	}
@@ -318,13 +318,13 @@ func UnmarshalSessionMentionsPayload(raw json.RawMessage) (assistantwire.Session
 }
 
 // MarshalSessionRowsPayload encodes session discovery rows for ObservedDiscoveryRequested notifications.
-func MarshalSessionRowsPayload(rows []proto.Session) json.RawMessage {
+func MarshalSessionRowsPayload(rows []proto.Session) nodegraphwire.OpaqueJSON {
 	raw, _ := json.Marshal(rows)
 	return raw
 }
 
 // UnmarshalSessionRowsPayload decodes an ObservedDiscoveryRequested session rows payload.
-func UnmarshalSessionRowsPayload(raw json.RawMessage) ([]proto.Session, bool) {
+func UnmarshalSessionRowsPayload(raw nodegraphwire.OpaqueJSON) ([]proto.Session, bool) {
 	if len(raw) == 0 {
 		return nil, false
 	}
@@ -338,7 +338,7 @@ func UnmarshalSessionRowsPayload(raw json.RawMessage) ([]proto.Session, bool) {
 func cloneNode(n nodegraphwire.Node) nodegraphwire.Node {
 	n.Labels = maps.Clone(n.Labels)
 	if n.Meta != nil {
-		n.Meta = append(json.RawMessage(nil), n.Meta...)
+		n.Meta = append(nodegraphwire.OpaqueJSON(nil), n.Meta...)
 	}
 	return n
 }
@@ -348,7 +348,7 @@ func cloneConn(c nodegraphwire.Connection) nodegraphwire.Connection {
 		c.Perms = append([]nodegraphwire.Perm(nil), c.Perms...)
 	}
 	if c.Meta != nil {
-		c.Meta = append(json.RawMessage(nil), c.Meta...)
+		c.Meta = append(nodegraphwire.OpaqueJSON(nil), c.Meta...)
 	}
 	return c
 }
