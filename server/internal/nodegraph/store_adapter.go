@@ -342,7 +342,7 @@ func (s *StoreAdapter) ListConnections(ctx context.Context, filter nodegraphwire
 	}
 	now := s.now()
 	return slices.DeleteFunc(rows, func(c Connection) bool {
-		return c.Epoch < filter.MinEpoch || (!filter.IncludeExpired && c.ExpiresAt != nil && !c.ExpiresAt.After(now))
+		return c.Epoch < filter.MinEpoch || (!filter.IncludeExpired && !c.ExpiresAt.IsZero() && !c.ExpiresAt.After(now))
 	}), nil
 }
 
@@ -913,7 +913,7 @@ func (s *StoreAdapter) ListSignals(ctx context.Context, filter SignalFilter) ([]
 // Verify checks the directed delegation path and the permission bound at every hop.
 func (s *StoreAdapter) Verify(ctx context.Context, auth Authority) (Decision, error) {
 	now := s.now()
-	if auth.ExpiresAt != nil && !auth.ExpiresAt.After(now) {
+	if !auth.ExpiresAt.IsZero() && !auth.ExpiresAt.After(now) {
 		return Decision{Code: "expired", Reason: "grant expired"}, ErrExpired
 	}
 	if auth.Principal.IsZero() || auth.Target.IsZero() || len(auth.Chain) == 0 {
@@ -952,7 +952,7 @@ func (s *StoreAdapter) Verify(ctx context.Context, auth Authority) (Decision, er
 		if Epoch(edge.Epoch) != hop.Epoch {
 			return Decision{Code: "fenced", Reason: "grant epoch changed"}, ErrFenced
 		}
-		if edge.ExpiresAt != nil && !edge.ExpiresAt.After(now) {
+		if !edge.ExpiresAt.IsZero() && !edge.ExpiresAt.After(now) {
 			return Decision{Code: "expired", Reason: "grant expired"}, ErrExpired
 		}
 		if i > 0 && !grantsAll(previous, edge.Perms) {

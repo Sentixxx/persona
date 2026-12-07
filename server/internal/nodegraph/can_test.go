@@ -300,14 +300,14 @@ func TestMemExpiredWorkspaceGrantAndMinEpoch(t *testing.T) {
 	r := mustKernelCommit(t, g, CommitRequest{
 		PutNodes: []Node{{ID: src, Labels: map[string]string{"allow_write": "true"}}},
 		PutEdges: []Connection{{Src: src, Dst: dst, Kind: nodegraphwire.ConnWorkspace, Epoch: 2,
-			ExpiresAt: &expires, Perms: []Perm{nodegraphwire.PermWrite}}},
+			ExpiresAt: expires, Perms: []Perm{nodegraphwire.PermWrite}}},
 	})
 	expires = start
 	rows, err := g.ListConnections(ctx, ConnFilter{MinEpoch: 2})
 	if err != nil || len(rows) != 1 || !rows[0].ExpiresAt.Equal(wantExpiry) {
 		t.Fatalf("live edges = %+v, %v", rows, err)
 	}
-	*rows[0].ExpiresAt = start
+	rows[0].ExpiresAt = start
 	d, err := g.Can(ctx, src, dst, nodegraphwire.ActionWorkspaceWrite)
 	if err != nil || !d.Allowed {
 		t.Fatalf("live workspace grant = %+v, %v", d, err)
@@ -332,7 +332,7 @@ func TestMemExpiredWorkspaceGrantAndMinEpoch(t *testing.T) {
 	}
 	// Older writers omit the epoch, even when updating a versioned edge.
 	saved, err := g.PutConnection(ctx, Connection{ID: r.Edges[0].ID, Src: src, Dst: dst, Kind: nodegraphwire.ConnWorkspace})
-	if err != nil || saved.Epoch != 2 || saved.ExpiresAt != nil {
+	if err != nil || saved.Epoch != 2 || !saved.ExpiresAt.IsZero() {
 		t.Fatalf("legacy edge update = %+v, %v", saved, err)
 	}
 }

@@ -168,7 +168,7 @@ func (k *fakeKernel) Commit(ctx context.Context, req nodegraphwire.CommitRequest
 	if req.Ack != nil {
 		sig := k.signals[req.Ack.SignalID]
 		sig.State = nodegraphwire.SignalDelivered
-		sig.DeliveredAt = &now
+		sig.DeliveredAt = now
 		sig.UpdatedAt = now
 	}
 	for _, s := range req.Signals {
@@ -236,7 +236,7 @@ func (k *fakeKernel) ClaimDue(_ context.Context, kinds []nodegraphwire.SignalKin
 			continue
 		}
 		due := s.State == nodegraphwire.SignalPending && !s.DeliverAt.After(now)
-		expiredLease := s.State == nodegraphwire.SignalLeased && s.LeaseUntil != nil && !s.LeaseUntil.After(now)
+		expiredLease := s.State == nodegraphwire.SignalLeased && !s.LeaseUntil.IsZero() && !s.LeaseUntil.After(now)
 		if !due && !expiredLease {
 			continue
 		}
@@ -244,7 +244,7 @@ func (k *fakeKernel) ClaimDue(_ context.Context, kinds []nodegraphwire.SignalKin
 		s.Generation++
 		s.LeaseOwner = owner
 		until := now.Add(leaseTTL)
-		s.LeaseUntil = &until
+		s.LeaseUntil = until
 		s.UpdatedAt = now
 		out = append(out, nodegraphwire.Delivery{
 			Signal:     *s,
@@ -265,9 +265,9 @@ func (k *fakeKernel) RetryAfter(_ context.Context, claim nodegraphwire.Claim, de
 	now := k.now()
 	s.State = nodegraphwire.SignalPending
 	s.DeliverAt = now.Add(delay)
-	s.LeaseUntil = nil
+	s.LeaseUntil = time.Time{}
 	s.Attempts++
-	s.LastError = reason
+	s.LastError = nodegraphwire.SignalFailure{Code: nodegraphwire.SignalFailureRetry, Message: reason}
 	s.UpdatedAt = now
 	return nil
 }
@@ -280,8 +280,8 @@ func (k *fakeKernel) Discard(_ context.Context, claim nodegraphwire.Claim, state
 		return nodegraph.ErrInvalidClaim
 	}
 	s.State = state
-	s.LeaseUntil = nil
-	s.LastError = reason
+	s.LeaseUntil = time.Time{}
+	s.LastError = nodegraphwire.SignalFailure{Code: nodegraphwire.SignalFailureDiscard, Message: reason}
 	s.UpdatedAt = k.now()
 	return nil
 }

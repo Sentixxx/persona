@@ -193,7 +193,7 @@ func TestStoreAdapterGrantChainAndExpiration(t *testing.T) {
 	read, write := nodegraphwire.PermRead, nodegraphwire.PermWrite
 	idx := &adapterTestIndex{edges: []Connection{
 		{ID: "first", Kind: nodegraphwire.ConnLease, Src: a, Dst: b, Epoch: 1, Perms: []Perm{read, write}},
-		{ID: "second", Kind: nodegraphwire.ConnLease, Src: b, Dst: c, Epoch: 2, Perms: []Perm{read}, ExpiresAt: &expires},
+		{ID: "second", Kind: nodegraphwire.ConnLease, Src: b, Dst: c, Epoch: 2, Perms: []Perm{read}, ExpiresAt: expires},
 	}}
 	s := NewStoreAdapterWithClock(NewDBBackingWithIndex(nil, nil, nil, func() GraphIndexBacking { return idx }), clk)
 	auth := Authority{Principal: a, Target: c, Action: nodegraphwire.ActionRead, Perms: []Perm{read},
@@ -227,7 +227,7 @@ func TestStoreAdapterGrantChainAndExpiration(t *testing.T) {
 	check(auth, false, "permission_escalation")
 	idx.edges[1].Perms = []Perm{read}
 	bad = auth
-	bad.ExpiresAt = &now
+	bad.ExpiresAt = now
 	check(bad, false, "expired")
 	rows, err := s.ListConnections(ctx, ConnFilter{MinEpoch: 2})
 	if err != nil || len(rows) != 1 || rows[0].ID != "second" {

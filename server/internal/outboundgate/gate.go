@@ -158,10 +158,10 @@ func (g Gate) checkAuthorityWithoutVerifier(caller Caller, auth nodegraphwire.Au
 	if err := g.checkAuthorityBounds(caller, auth, action); err != nil {
 		return err
 	}
-	if auth.ExpiresAt != nil {
+	if !auth.ExpiresAt.IsZero() {
 		if provider, ok := g.eval.(nodegraph.ClockProvider); ok {
 			if clk := provider.Clock(); clk != nil {
-				if !clk.Now().Stamp().Before(instant.At(*auth.ExpiresAt)) {
+				if !clk.Now().Stamp().Before(instant.At(auth.ExpiresAt)) {
 					return &Denial{reason: reasonExpired, blocker: caller, action: action, code: "expired", detail: "authority expired"}
 				}
 			} else {
@@ -279,9 +279,9 @@ func (g Gate) checkAuthority(ctx context.Context, verifier nodegraph.AuthorityVe
 		}
 		return d
 	}
-	if auth.ExpiresAt != nil {
+	if !auth.ExpiresAt.IsZero() {
 		if provider, ok := g.eval.(nodegraph.ClockProvider); ok {
-			if clk := provider.Clock(); clk != nil && !clk.Now().Stamp().Before(instant.At(*auth.ExpiresAt)) {
+			if clk := provider.Clock(); clk != nil && !clk.Now().Stamp().Before(instant.At(auth.ExpiresAt)) {
 				d := decisionDenial(dec, caller, action)
 				d.reason, d.code, d.detail = reasonExpired, "expired", "authority expired"
 				return d

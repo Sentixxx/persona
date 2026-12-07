@@ -3,7 +3,6 @@ package nodegraph
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"math"
@@ -309,19 +308,9 @@ func (g *MemGraph) nextEventID() nodegraphwire.EventID {
 	return nodegraphwire.EventID(fmt.Sprintf("gev_%d", g.seq.Load()+1))
 }
 
-// The legacy connection copier handles the payload and permissions. The kernel
-// also owns the optional deadline, including in values handed to callbacks.
+// cloneMemConnection returns a detached copy of c.
 func cloneMemConnection(c Connection) Connection {
-	c = cloneConn(c)
-	c.ExpiresAt = copyTime(c.ExpiresAt)
-	return c
-}
-
-func copyTime(t *time.Time) *time.Time {
-	if t == nil {
-		return nil
-	}
-	return new(*t)
+	return cloneConn(c)
 }
 
 func connEvent(kind nodegraphwire.EventKind, c nodegraphwire.Connection, now time.Time) nodegraphwire.Event {
@@ -646,7 +635,7 @@ func runDecorators(ctx context.Context, decs []Decorator, ids []nodegraphwire.No
 		for id, payload := range byID {
 			out[id] = append(out[id], nodegraphwire.NodeDecoration{
 				Key:     key,
-				Payload: append(json.RawMessage(nil), payload...),
+				Payload: append(nodegraphwire.OpaqueJSON(nil), payload...),
 			})
 		}
 	}
@@ -661,7 +650,8 @@ func matchesNodeFilter(n nodegraphwire.Node, filter nodegraphwire.NodeFilter) bo
 		return false
 	}
 	for k, v := range filter.Labels {
-		if n.Labels[k] != v {
+		got, ok := n.Labels[k]
+		if !ok || got != v {
 			return false
 		}
 	}
@@ -685,9 +675,9 @@ func matchesConnFilter(c nodegraphwire.Connection, filter nodegraphwire.ConnFilt
 	return true
 }
 
-// connAlive reports whether c has not expired at now: a nil ExpiresAt never expires, and ExpiresAt <= now has.
+// connAlive reports whether c has not expired at now: a zero ExpiresAt never expires, and ExpiresAt <= now has.
 func connAlive(c nodegraphwire.Connection, now time.Time) bool {
-	return c.ExpiresAt == nil || now.Before(*c.ExpiresAt)
+	return c.ExpiresAt.IsZero() || now.Before(c.ExpiresAt)
 }
 
 func defaultConnectionID(src nodegraphwire.NodeID, kind nodegraphwire.ConnectionKind, dst nodegraphwire.NodeID) nodegraphwire.ConnectionID {
