@@ -130,6 +130,7 @@ go server/internal/assistant/routinesignal core
 go server/internal/assistant/saved core
 go server/internal/assistant/spaceorder core
 go server/internal/assistant/spaceorder/spaceorderadapt core
+go server/internal/assistant/startfailure core
 go server/internal/assistant/supervisionrole core
 go server/internal/assistant/supervisionrole/supervisionroleadapt core
 go server/internal/assistant/task core
