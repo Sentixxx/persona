@@ -4,7 +4,7 @@
 # python3 scripts/test/assistant_root_pending.py fold --write moves a landed allowance into them. Nothing raises them.
 src_files        941
 test_files       1748
-service_fields   277     # the fields declared in type Service
+service_fields   278  # the fields declared in type Service; calibrated after merging Round 5 (structure split + runtime-ext #22620)
 service_methods  6524    # every build variant's methods with receiver Service or *Service; printed only
-src_lines        355910  # hard limit, calibrated after merging origin/core (d4b0495555)
-test_lines       572622  # hard limit, calibrated after merging origin/core (d4b0495555)
+src_lines        355967  # hard limit, calibrated after merging Round 5 (structure split + runtime-ext ports)
+test_lines       572846  # hard limit, calibrated after merging Round 5 (structure split + runtime-ext ports)
