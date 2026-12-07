@@ -9,6 +9,7 @@
   "state_completed": "已完成",
   "state_failed": "已失败",
   "state_canceled": "已取消",
+  "state_archived": "已归档",
   "column_active": "进行中",
   "column_waiting": "等待中",
   "column_in_review": "待审查",

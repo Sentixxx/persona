@@ -9,6 +9,7 @@
   "state_completed": "Completed",
   "state_failed": "Failed",
   "state_canceled": "Canceled",
+  "state_archived": "Archived",
   "column_active": "Active",
   "column_waiting": "Waiting",
   "column_in_review": "In review",
