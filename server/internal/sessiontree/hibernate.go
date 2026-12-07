@@ -131,7 +131,7 @@ func SelectHibernateCandidates(candidates []proto.SessionTreeHibernateCandidate,
 	liveChildren := 0
 	for _, c := range candidates {
 		n := c.Node
-		if n.Observed || n.Depth <= 0 || n.Hibernated || n.Hibernating || !c.Live || n.Kind == proto.SessionTreeKindProject || IsProjectSessionID(n.SessionID) {
+		if n.Observed || n.Resident || n.Depth <= 0 || n.Hibernated || n.Hibernating || !c.Live || n.Kind == proto.SessionTreeKindProject || IsProjectSessionID(n.SessionID) {
 			continue
 		}
 		liveChildren++

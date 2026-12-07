@@ -151,6 +151,7 @@ type SessionTreeNode struct {
 	ArtifactSummary      string                  `json:"artifact_summary,omitempty"`
 	Observed             bool                    `json:"observed,omitempty"`
 	ObservedActivityAt   time.Time               `json:"observed_activity_at,omitzero"`
+	Resident             bool                    `json:"resident,omitempty"`
 	Hibernated           bool                    `json:"hibernated,omitempty"`
 	Hibernating          bool                    `json:"hibernating,omitempty"`
 	HibernatedAt         time.Time               `json:"hibernated_at,omitzero"`

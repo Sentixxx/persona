@@ -80,6 +80,9 @@ func GraphNodeFromSessionTreeNode(n proto.SessionTreeNode, isProjectRoot bool) n
 	if n.Observed {
 		labels["observed"] = "true"
 	}
+	if n.Resident {
+		labels["resident"] = "true"
+	}
 	if isProjectRoot {
 		labels["role"] = "project_root"
 		labels["hidden_in_tree"] = "true"
@@ -104,6 +107,9 @@ func SessionTreeNodeFromGraphNode(n nodegraphwire.Node) (proto.SessionTreeNode, 
 	var out proto.SessionTreeNode
 	if err := json.Unmarshal(n.Meta, &out); err != nil || out.SessionID == "" {
 		return proto.SessionTreeNode{}, false
+	}
+	if n.Labels["resident"] == "true" {
+		out.Resident = true
 	}
 	return out, true
 }

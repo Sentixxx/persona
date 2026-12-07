@@ -376,3 +376,27 @@ func TestSelectHibernateCandidatesExemptsProjectManagers(t *testing.T) {
 		t.Fatalf("SelectHibernateCandidates = %+v, want only worker-1 (project manager must be exempt)", got)
 	}
 }
+
+func TestSelectHibernateCandidatesExemptsResidentSession(t *testing.T) {
+	now := time.Date(2026, 12, 6, 14, 0, 0, 0, time.UTC)
+	old := now.Add(-5 * time.Hour)
+	candidate := proto.SessionTreeHibernateCandidate{
+		Node: proto.SessionTreeNode{
+			MachineID: "mac",
+			SessionID: "resident-worker",
+			Kind:      proto.SessionTreeKindSession,
+			Depth:     1,
+			Resident:  true,
+			CreatedAt: old,
+			UpdatedAt: old,
+		},
+		Live:           true,
+		HasOutput:      true,
+		StartedAt:      old,
+		LastActivityAt: old,
+	}
+	got := sessiontree.SelectHibernateCandidates([]proto.SessionTreeHibernateCandidate{candidate}, sessiontree.DefaultRuntimeConfig(), now)
+	if len(got) != 0 {
+		t.Fatalf("SelectHibernateCandidates = %+v, want no resident session candidates", got)
+	}
+}

@@ -231,7 +231,7 @@ func (c *Component) RunPass(ctx context.Context, now time.Time) []proto.SessionT
 		nodeByKey := make(map[sessiontree.NodeKey]proto.SessionTreeNode, len(all))
 		for _, n := range all {
 			nodeByKey[sessiontree.KeyOf(n)] = n
-			if n.Depth <= 0 || n.Hibernated || n.Hibernating || n.HandoverPending || pending[sessiontree.KeyOf(n)] {
+			if isResidentLeaderNode(n) || n.Depth <= 0 || n.Hibernated || n.Hibernating || n.HandoverPending || pending[sessiontree.KeyOf(n)] {
 				continue
 			}
 			handle := cmp.Or(n.ResumeHandle, n.SessionID)
@@ -329,7 +329,7 @@ func (c *Component) RunPass(ctx context.Context, now time.Time) []proto.SessionT
 }
 
 func isResidentLeaderNode(n proto.SessionTreeNode) bool {
-	return n.Kind == proto.SessionTreeKindProject || sessiontree.IsProjectSessionID(n.SessionID)
+	return n.Resident || n.Kind == proto.SessionTreeKindProject || sessiontree.IsProjectSessionID(n.SessionID)
 }
 
 // ScheduleHibernateDue atomically enqueues a SignalHibernateDue bound to node's current ConnLease epoch.
@@ -449,7 +449,7 @@ func (c *Component) runPassKernel(ctx context.Context, k nodegraph.Kernel, now t
 		key := sessiontree.KeyOf(n)
 		nodeByKey[key] = n
 		gnByKey[key] = gn
-		if handled[gn.ID] || n.Depth <= 0 || n.Hibernated || n.Hibernating || n.HandoverPending || pending[key] {
+		if handled[gn.ID] || isResidentLeaderNode(n) || n.Depth <= 0 || n.Hibernated || n.Hibernating || n.HandoverPending || pending[key] {
 			continue
 		}
 		handle := cmp.Or(n.ResumeHandle, n.SessionID)
@@ -480,7 +480,7 @@ func (c *Component) runPassKernel(ctx context.Context, k nodegraph.Kernel, now t
 		if lastAct.IsZero() {
 			lastAct = ls.StateSince
 		}
-		if isResidentLeaderNode(n) || ls.Assistant {
+		if ls.Assistant {
 			continue
 		}
 		hasOutput := strings.TrimSpace(ls.LastText) != "" || ls.Rev > 0 || ls.ContextTokens > 0
