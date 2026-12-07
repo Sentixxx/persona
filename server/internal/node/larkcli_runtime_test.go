@@ -384,3 +384,22 @@ func TestLarkCLIRuntimeFailedWrapperKeepsStaticGate(t *testing.T) {
 		t.Fatal("failed wrapper disabled static CLI checks")
 	}
 }
+
+// A dry run whose arguments xargs can extend (here --dry-run=false) is not a read: its card is an outward write, for
+// the owner only, never an Agent reviewer.
+func TestLarkCLIXargsUnknownDryRunIsOutwardWrite(t *testing.T) {
+	n, hub, cwd, _, calls := runtimeCLIRig(t, proto.ModeBypass, false, false)
+	bin := n.larkCfg.CLI.Bin
+	command := "printf '%s\\n' '--dry-run=false' | xargs " + shellQuote(bin) + ` api POST /open-apis/im/v1/messages --data '{"x":1}' --dry-run`
+	decision, _, err := n.larkCheck(context.Background(), testThread, cwd, command, proto.Interaction{SessionID: testThread, Cwd: cwd, ExpiresAt: time.Now().Add(time.Minute)})
+	if err != nil || decision != "deny" {
+		t.Fatalf("decision=%q err=%v, want deny (the fake owner refuses)", decision, err)
+	}
+	cards := hub.interactions()
+	if len(cards) != 1 || !cards[0].OutwardWrite {
+		t.Fatalf("need one owner-only outward-write card: %+v", cards)
+	}
+	if _, err := os.Stat(calls); !os.IsNotExist(err) {
+		t.Fatalf("unapproved call reached CLI: %v", err)
+	}
+}

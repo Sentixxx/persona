@@ -648,7 +648,9 @@ func wholeCommandReads(gates []proto.CommandGate, v larkVerdict, write bool) boo
 	if write || v.cliWrite || v.dynamic || len(v.calls) == 0 {
 		return false
 	}
-	return !slices.ContainsFunc(v.calls, func(c larkCall) bool { return !larkCallRead(gates, c) || !larkBypassSafe(c) })
+	// A call whose arguments the command cannot pin down (xargs input, positional parameters) may stop being a read
+	// at run time (--dry-run=false): its card stays an outward write, for the owner, not an Agent reviewer.
+	return !slices.ContainsFunc(v.calls, func(c larkCall) bool { return c.unverified || !larkCallRead(gates, c) || !larkBypassSafe(c) })
 }
 
 // wholeCommandTitle is what a whole-command card names as the place the command acts on, from what the command
