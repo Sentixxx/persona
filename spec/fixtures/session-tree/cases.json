@@ -110,12 +110,10 @@
             "rollup": {
               "total": 3,
               "active": 1,
-              "waiting": 1,
-              "needs_you": 1,
+              "waiting": 2,
               "working": 1,
               "unread": 1,
               "idle": 1,
-              "attention": 1,
               "max_depth": 2
             },
             "projection": {
@@ -170,10 +168,9 @@
                 "rollup": {
                   "total": 2,
                   "active": 1,
-                  "needs_you": 1,
+                  "waiting": 1,
                   "working": 1,
                   "unread": 1,
-                  "attention": 1,
                   "max_depth": 2
                 },
                 "projection": {
@@ -183,7 +180,6 @@
                   "kanban_column": "active",
                   "sort_rank": 2,
                   "sort_at": "2026-12-01T08:20:00Z",
-                  "auto_expand": true,
                   "live": true,
                   "views": [
                     "active",
@@ -210,7 +206,7 @@
                       "depth": 2,
                       "kind": "session",
                       "title": "Review gateway config",
-                      "state": "needs_you",
+                      "state": "waiting",
                       "workspace": {
                         "mode": "shared_ro",
                         "path": "/wt/gw-config"
@@ -226,22 +222,20 @@
                     },
                     "rollup": {
                       "total": 1,
-                      "needs_you": 1,
+                      "waiting": 1,
                       "unread": 1,
-                      "attention": 1,
                       "max_depth": 2
                     },
                     "projection": {
                       "own_status": "unread",
                       "status": "unread",
-                      "bucket": "attention",
-                      "kanban_column": "in_review",
+                      "bucket": "idle",
+                      "kanban_column": "waiting",
                       "sort_rank": 3,
                       "sort_at": "2026-12-01T08:15:00Z",
                       "live": true,
                       "views": [
                         "active",
-                        "attention",
                         "all"
                       ],
                       "title": "Review gateway config",
@@ -267,7 +261,7 @@
               "depth": 0,
               "kind": "session",
               "title": "Needs review reply",
-              "state": "needs_you",
+              "state": "waiting",
               "workspace": {
                 "mode": "shared_ro",
                 "path": "/repo/notes"
@@ -283,21 +277,19 @@
             },
             "rollup": {
               "total": 1,
-              "needs_you": 1,
-              "unread": 1,
-              "attention": 1
+              "waiting": 1,
+              "unread": 1
             },
             "projection": {
               "own_status": "unread",
               "status": "unread",
-              "bucket": "attention",
-              "kanban_column": "in_review",
+              "bucket": "idle",
+              "kanban_column": "waiting",
               "sort_rank": 3,
               "sort_at": "2026-12-01T08:10:00Z",
               "live": true,
               "views": [
                 "active",
-                "attention",
                 "all"
               ],
               "title": "Needs review reply",
@@ -312,7 +304,7 @@
           "total": 3,
           "active": 2,
           "running": 1,
-          "attention": 1,
+          "attention": 0,
           "needs_you": 0,
           "unread": 1,
           "trees": 1,
@@ -1203,58 +1195,12 @@
         }
       },
       "expected": {
-        "trees": [
-          {
-            "node": {
-              "machine_id": "local",
-              "session_id": "unread-1",
-              "root_machine_id": "local",
-              "root_session_id": "unread-1",
-              "depth": 0,
-              "kind": "session",
-              "title": "Reply ready",
-              "state": "needs_you",
-              "workspace": {
-                "mode": "shared_ro"
-              },
-              "policy": {
-                "max_depth": 3,
-                "max_active_children": 4,
-                "max_tree_active": 12,
-                "allow_write": true
-              },
-              "updated_at": "2026-12-01T08:03:00Z",
-              "created_at": "2026-12-01T08:03:00Z"
-            },
-            "rollup": {
-              "total": 1,
-              "needs_you": 1,
-              "unread": 1,
-              "attention": 1
-            },
-            "projection": {
-              "own_status": "unread",
-              "status": "unread",
-              "bucket": "attention",
-              "kanban_column": "in_review",
-              "sort_rank": 3,
-              "sort_at": "2026-12-01T08:03:00Z",
-              "live": true,
-              "views": [
-                "active",
-                "attention",
-                "all"
-              ],
-              "title": "Reply ready",
-              "unread": true
-            }
-          }
-        ],
+        "trees": [],
         "counts": {
           "total": 3,
           "active": 2,
           "running": 1,
-          "attention": 1,
+          "attention": 0,
           "needs_you": 0,
           "unread": 1,
           "trees": 1,
@@ -1401,7 +1347,7 @@
           "total": 2,
           "active": 2,
           "running": 1,
-          "attention": 1,
+          "attention": 0,
           "needs_you": 0,
           "unread": 1,
           "trees": 1,

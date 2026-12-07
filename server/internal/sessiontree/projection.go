@@ -134,11 +134,11 @@ func StatusRank(st proto.SessionProjectionStatus) int {
 // BucketForStatus maps the closed SessionProjectionStatus enum to its UI section bucket.
 func BucketForStatus(st proto.SessionProjectionStatus) proto.SessionViewBucket {
 	switch st {
-	case proto.SessionStatusNeedsYou, proto.SessionStatusError, proto.SessionStatusUnread:
+	case proto.SessionStatusNeedsYou, proto.SessionStatusError:
 		return proto.SessionBucketAttention
 	case proto.SessionStatusWorking:
 		return proto.SessionBucketRunning
-	case proto.SessionStatusIdle:
+	case proto.SessionStatusUnread, proto.SessionStatusIdle:
 		return proto.SessionBucketIdle
 	default:
 		return proto.SessionBucketHistory
@@ -156,10 +156,10 @@ func liveSessionToTreeState(ls proto.Session) proto.SessionTreeState {
 	if st == "working" || st == "active" {
 		return proto.SessionTreeStateActive
 	}
-	if st == "unread" || ls.AwaitsReply {
+	if ls.AwaitsReply {
 		return proto.SessionTreeStateNeedsYou
 	}
-	if st == "idle" || st == "waiting" {
+	if st == "unread" || st == "idle" || st == "waiting" {
 		return proto.SessionTreeStateWaiting
 	}
 	if st == "done" || st == "completed" || st == "offline" {
@@ -516,10 +516,13 @@ func EffectiveTreeState(n proto.SessionTreeNode, ls *proto.Session) proto.Sessio
 			return proto.SessionTreeStateCompleted
 		case proto.SessionTreeStateWaiting:
 			if n.State == proto.SessionTreeStateInReview {
-				return proto.SessionTreeStateInReview
+				if n.Workspace.Dirty || n.Workspace.Mode == proto.WorkspaceModeIsolatedWorktree {
+					return proto.SessionTreeStateInReview
+				}
+				return proto.SessionTreeStateWaiting
 			}
-			if n.State == proto.SessionTreeStateActive {
-				if n.Depth > 0 || n.Workspace.Dirty {
+			if n.State == proto.SessionTreeStateActive || n.State == proto.SessionTreeStateNeedsYou {
+				if n.Workspace.Dirty {
 					return proto.SessionTreeStateInReview
 				}
 				return proto.SessionTreeStateWaiting
@@ -712,7 +715,6 @@ func buildProjectedSubtree(mf mergedForest, target NodeKey) (proto.SessionTreeVi
 			rollup.Working = 1
 		case proto.SessionStatusUnread:
 			rollup.Unread = 1
-			rollup.Attention = 1
 		case proto.SessionStatusError:
 			rollup.Error = 1
 			rollup.Attention = 1

@@ -143,7 +143,7 @@ func TestProjectForestClassificationOrderingHerdrDepthAndRollups(t *testing.T) {
 	if leadTree.Node.Depth != 0 || leadTree.Rollup.Total != 3 || leadTree.Rollup.MaxDepth != 2 {
 		t.Fatalf("unexpected lead tree structure: node=%+v rollup=%+v", leadTree.Node, leadTree.Rollup)
 	}
-	if leadTree.Rollup.Working != 1 || leadTree.Rollup.Unread != 1 || leadTree.Rollup.Idle != 1 || leadTree.Rollup.Attention != 1 {
+	if leadTree.Rollup.Working != 1 || leadTree.Rollup.Unread != 1 || leadTree.Rollup.Idle != 1 || leadTree.Rollup.Attention != 0 {
 		t.Fatalf("unexpected lead rollup counts: %+v", leadTree.Rollup)
 	}
 	lp := leadTree.Projection
@@ -157,7 +157,7 @@ func TestProjectForestClassificationOrderingHerdrDepthAndRollups(t *testing.T) {
 		t.Fatalf("expected worker-1 at depth 1, got %+v", leadTree.Children)
 	}
 	w := leadTree.Children[0]
-	if w.Projection.WorkerName != "build-gw-config" || w.Projection.Activity != "Running tests" || !w.Projection.AutoExpand {
+	if w.Projection.WorkerName != "build-gw-config" || w.Projection.Activity != "Running tests" || w.Projection.AutoExpand {
 		t.Fatalf("unexpected worker projection: %+v", w.Projection)
 	}
 	if len(w.Children) != 1 || w.Children[0].Node.SessionID != "review-1" || w.Children[0].Node.Depth != 2 {
@@ -168,8 +168,8 @@ func TestProjectForestClassificationOrderingHerdrDepthAndRollups(t *testing.T) {
 		t.Fatalf("unexpected reviewer projection: %+v", rev.Projection)
 	}
 
-	// Verify forest-wide counts.
-	if all.Counts.Total != 5 || all.Counts.Active != 4 || all.Counts.Running != 1 || all.Counts.Attention != 3 || all.Counts.Trees != 2 || all.Counts.History != 1 {
+	// Verify forest-wide counts (unread-solo is in idle bucket, not attention).
+	if all.Counts.Total != 5 || all.Counts.Active != 4 || all.Counts.Running != 1 || all.Counts.Attention != 2 || all.Counts.Unread != 1 || all.Counts.Trees != 2 || all.Counts.History != 1 {
 		t.Fatalf("unexpected forest counts: %+v", all.Counts)
 	}
 
@@ -446,10 +446,28 @@ func TestEffectiveTreeStateAndArchivedKanbanColumn(t *testing.T) {
 		t.Fatalf("working observed node = %q, want active", got)
 	}
 
-	// Managed child session: idle -> in_review; hibernated -> waiting (or in_review when dirty); archived -> archived column.
-	child := proto.SessionTreeNode{MachineID: "local", SessionID: "child-1", Depth: 1, Kind: proto.SessionTreeKindSession, State: proto.SessionTreeStateActive}
-	if got := sessiontree.EffectiveTreeState(child, &proto.Session{Status: proto.StatusIdle}); got != proto.SessionTreeStateInReview {
-		t.Fatalf("idle managed child = %q, want in_review", got)
+	// Managed child session: clean idle -> waiting; dirty idle -> in_review; stuck clean shared_ro in_review or needs_you heals to waiting; archived -> archived column.
+	child := proto.SessionTreeNode{
+		MachineID: "local", SessionID: "child-1", Depth: 1, Kind: proto.SessionTreeKindSession, State: proto.SessionTreeStateActive,
+		Workspace: proto.SessionWorkspaceBinding{Mode: proto.WorkspaceModeSharedRO},
+	}
+	if got := sessiontree.EffectiveTreeState(child, &proto.Session{Status: proto.StatusIdle}); got != proto.SessionTreeStateWaiting {
+		t.Fatalf("clean idle managed child = %q, want waiting", got)
+	}
+	dirtyChild := child
+	dirtyChild.Workspace = proto.SessionWorkspaceBinding{Mode: proto.WorkspaceModeIsolatedWorktree, Dirty: true}
+	if got := sessiontree.EffectiveTreeState(dirtyChild, &proto.Session{Status: proto.StatusIdle}); got != proto.SessionTreeStateInReview {
+		t.Fatalf("dirty idle managed child = %q, want in_review", got)
+	}
+	stuckCleanReview := child
+	stuckCleanReview.State = proto.SessionTreeStateInReview
+	if got := sessiontree.EffectiveTreeState(stuckCleanReview, &proto.Session{Status: proto.StatusIdle}); got != proto.SessionTreeStateWaiting {
+		t.Fatalf("clean shared_ro in_review child on idle session = %q, want waiting", got)
+	}
+	stuckNeedsYou := child
+	stuckNeedsYou.State = proto.SessionTreeStateNeedsYou
+	if got := sessiontree.EffectiveTreeState(stuckNeedsYou, &proto.Session{Status: proto.StatusIdle}); got != proto.SessionTreeStateWaiting {
+		t.Fatalf("stale needs_you child on idle session = %q, want waiting", got)
 	}
 	child.Hibernated = true
 	if got := sessiontree.EffectiveTreeState(child, nil); got != proto.SessionTreeStateWaiting {
@@ -458,5 +476,20 @@ func TestEffectiveTreeStateAndArchivedKanbanColumn(t *testing.T) {
 	child.State = proto.SessionTreeStateArchived
 	if col := sessiontree.KanbanColumnForState(child.State); col != proto.SessionKanbanArchived {
 		t.Fatalf("archived kanban column = %q, want archived", col)
+	}
+
+	// Unread child must not pull an idle parent into attention or auto-expand it.
+	now := time.Date(2026, 12, 8, 1, 0, 0, 0, time.UTC)
+	idleParent := proto.Session{MachineID: "local", SessionID: "p-1", Status: proto.StatusIdle, State: "idle", UpdatedAt: now}
+	unreadChild := proto.Session{MachineID: "local", SessionID: "c-1", ParentSessionID: "p-1", Status: "unread", State: "unread", LastText: "No BLOCKING findings.", UpdatedAt: now}
+	f := sessiontree.ProjectForest(nil, []proto.Session{idleParent, unreadChild}, proto.SessionTreeQuery{Scope: sessiontree.ScopeLive})
+	if len(f.Trees) != 1 {
+		t.Fatalf("expected 1 root, got %d", len(f.Trees))
+	}
+	if f.Trees[0].Projection.Bucket != proto.SessionBucketIdle || f.Trees[0].Projection.AutoExpand {
+		t.Fatalf("unread child must keep idle parent in idle bucket without auto_expand: %+v", f.Trees[0].Projection)
+	}
+	if f.Counts.Attention != 0 || f.Counts.Unread != 1 {
+		t.Fatalf("unexpected counts for idle parent + unread child: %+v", f.Counts)
 	}
 }

@@ -210,9 +210,9 @@ func (c *Component) ObserveTurnSettled(ctx context.Context, machine, sid string)
 			nextState = proto.SessionTreeStateNeedsYou
 		case sess.Status == proto.StatusDone || sess.Status == proto.StatusOffline:
 			nextState = proto.SessionTreeStateCompleted
-		case !latest.Observed && latest.Depth > 0:
-			nextState = proto.SessionTreeStateInReview
-		case latest.State == proto.SessionTreeStateActive || latest.State == proto.SessionTreeStateRetrying:
+		case latest.State == proto.SessionTreeStateInReview && !latest.Workspace.Dirty && latest.Workspace.Mode == proto.WorkspaceModeSharedRO:
+			nextState = proto.SessionTreeStateWaiting
+		case latest.State == proto.SessionTreeStateActive || latest.State == proto.SessionTreeStateRetrying || latest.State == proto.SessionTreeStateNeedsYou:
 			nextState = proto.SessionTreeStateWaiting
 		}
 		if nextState != latest.State {

@@ -87,12 +87,13 @@ function stateLabel(state: SessionTreeState): string {
   }
 }
 
-function toStatusMark(state: SessionTreeState): StatusMarkState {
+function toStatusMark(state: SessionTreeState, unread = false): StatusMarkState {
   switch (state) {
     case "active":
     case "retrying":
-    case "waiting":
       return "working";
+    case "waiting":
+      return unread ? "unread" : "idle";
     case "in_review":
     case "needs_you":
       return "needs_you";
@@ -102,6 +103,7 @@ function toStatusMark(state: SessionTreeState): StatusMarkState {
     case "error":
       return "error";
     case "canceled":
+    case "archived":
       return "offline";
   }
 }
@@ -430,7 +432,7 @@ function SessionCard({ view, todo, onDrillDown, onMoveState }: SessionCardProps)
     >
       <div className="flex items-start justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-1">
-          <StatePill state={toStatusMark(n.state)} waiting={n.state === "waiting"} dot={n.state === "active" || n.state === "needs_you"} />
+          <StatePill state={toStatusMark(n.state, Boolean(p.unread))} dot={n.state === "active" || n.state === "needs_you"} />
           {p.worker_name && (
             <span className="rounded border border-line bg-field px-1.5 py-0.5 font-mono text-[10px] font-medium text-ink-2">
               {p.worker_name}

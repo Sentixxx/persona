@@ -31,7 +31,7 @@ export interface SessionSectionGroup {
 export function projectionOf(tree: SessionTreeView): SessionTreeProjection {
   if (tree.projection) return tree.projection;
   const n = tree.node;
-  const isDone = n.state === "completed" || n.state === "canceled";
+  const isDone = n.state === "completed" || n.state === "canceled" || n.state === "archived";
   const bucket: SessionViewBucket =
     n.state === "in_review" || n.state === "needs_you" || n.state === "failed"
       ? "attention"

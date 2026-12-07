@@ -1616,12 +1616,20 @@ func (c *Component) autoArchiveExpiredDone(ctx context.Context, g nodegraph.Port
 			handle := cmp.Or(n.ResumeHandle, n.SessionID)
 			machine := sessiontree.RuntimeMachine(n)
 			ls, live := liveByKey[sessiontree.NodeKey{MachineID: machine, SessionID: handle}]
-			if live && (ls.Status == proto.StatusWorking || ls.Starting) {
+			if live && (ls.Status == proto.StatusWorking || ls.Starting || ls.PendingInteractions > 0 || ls.AwaitsReply) {
 				continue
 			}
 			refTime := n.UpdatedAt
 			if refTime.IsZero() {
 				refTime = n.CreatedAt
+			}
+			if live {
+				if ls.UpdatedAt.After(refTime) {
+					refTime = ls.UpdatedAt
+				}
+				if ls.ActivityAt != nil && ls.ActivityAt.After(refTime) {
+					refTime = *ls.ActivityAt
+				}
 			}
 			if refTime.IsZero() || now.Sub(refTime) < DefaultDoneArchiveTimeout {
 				continue
@@ -1630,6 +1638,14 @@ func (c *Component) autoArchiveExpiredDone(ctx context.Context, g nodegraph.Port
 			switch n.State {
 			case proto.SessionTreeStateCompleted, proto.SessionTreeStateFailed, proto.SessionTreeStateError, proto.SessionTreeStateCanceled:
 				shouldArchive = true
+			case proto.SessionTreeStateWaiting:
+				if !n.Workspace.Dirty {
+					shouldArchive = true
+				}
+			case proto.SessionTreeStateInReview:
+				if !live && !n.Workspace.Dirty && n.Workspace.Mode == proto.WorkspaceModeSharedRO {
+					shouldArchive = true
+				}
 			default:
 				if n.Observed && !live {
 					shouldArchive = true

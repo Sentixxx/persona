@@ -88,6 +88,44 @@ func TestTurnSettledComputesDiffAndDecoratesNode(t *testing.T) {
 	}
 }
 
+func TestTurnSettledCleanReadOnlyChildTransitionsToWaitingNotInReview(t *testing.T) {
+	ctx := context.Background()
+	base := platformtest.NewBase(t)
+	g := nodegraph.NewMemGraph()
+	host := &stubHost{
+		FakeBase: base,
+		graph:    g,
+		live:     proto.Session{MachineID: "box", SessionID: "ro-child", Status: proto.StatusIdle, State: "unread"},
+	}
+	comp := worktreediff.New(host)
+	p := platformtest.NewSeamPorts(true)
+	reg := seam.NewRegistry(p, p, p, p)
+	reg.Register(worktreediff.NewModule(comp))
+	reg.Seal()
+	reg.BindGraph(g)
+
+	root, _ := sessiontree.ValidateRoot(proto.SessionTreeRootRequest{MachineID: "box", SessionID: "root-1"}, time.Now())
+	child, _ := sessiontree.ValidateSpawn([]proto.SessionTreeNode{root}, proto.SessionTreeSpawnRequest{
+		ParentMachineID: "box", ParentSessionID: "root-1", MachineID: "box", SessionID: "ro-child", Title: "Read-only Reviewer",
+		Workspace: proto.SessionWorkspaceBinding{Mode: proto.WorkspaceModeSharedRO},
+	}, time.Now())
+	_ = platformtest.PutTreeNode(ctx, g, root, false)
+	_ = platformtest.PutTreeNode(ctx, g, child, false)
+
+	g.Emit(ctx, nodegraphwire.Event{
+		Kind:   nodegraphwire.TurnSettled,
+		NodeID: nodegraphwire.SessionNodeID("box", "ro-child"),
+	})
+
+	updated, err := platformtest.GetTreeNode(ctx, g, "box", "ro-child")
+	if err != nil || updated == nil {
+		t.Fatalf("GetTreeNode = (%+v, %v)", updated, err)
+	}
+	if updated.State != proto.SessionTreeStateWaiting {
+		t.Fatalf("clean shared_ro child state = %s, want waiting", updated.State)
+	}
+}
+
 func TestModuleDefectsOnZeroOrNil(t *testing.T) {
 	assertDefect := func(name string, fn func()) {
 		t.Helper()
