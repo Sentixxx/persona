@@ -81,7 +81,9 @@ func newInboxReadOnlyFixture(t *testing.T, enabled bool, mode string) inboxReadO
 		"\x00im +chat-search":                 "read",
 		"\x00im +messages-resources-download": "write",
 	}
+	n.mu.Lock()
 	n.procs[testThread] = &assistantProc{id: testThread, agent: "claude", origin: originInbox, cwd: repo, exited: make(chan struct{})}
+	n.mu.Unlock()
 	if mode == "" {
 		mode = proto.ModeDefault
 	}
@@ -580,7 +582,9 @@ func TestInboxLocalReadOnlyBashRuntimesAndNoAlwaysBash(t *testing.T) {
 		if !ok || h == nil {
 			t.Fatal("missing runtime conn for inboxSID")
 		}
+		n.mu.Lock()
 		n.procs[inboxSID] = &assistantProc{id: inboxSID, agent: agyAgent, origin: originInbox, cwd: repo, exited: make(chan struct{})}
+		n.mu.Unlock()
 		n.persistModes(inboxSID, proto.ModeDefault, "")
 		no := false
 		hub.mu.Lock()
