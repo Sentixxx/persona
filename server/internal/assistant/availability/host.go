@@ -17,8 +17,6 @@ import (
 type Host interface {
 	platform.Base
 
-	FullRole(r *http.Request) bool
-
 	// AssistantConversation is Service.availabilityAssistantConversation (1 uses).
 	AssistantConversation(machine string, session string) bool
 	// Handle is Service.handle (1 uses).

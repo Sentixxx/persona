@@ -26,6 +26,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/projects"
 	"github.com/nwverse/persona/server/internal/assistant/references"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
+	"github.com/nwverse/persona/server/internal/assistant/requestrole"
 	"github.com/nwverse/persona/server/internal/assistant/saved"
 	"github.com/nwverse/persona/server/internal/assistant/todo/statestore"
 	"github.com/nwverse/persona/server/internal/assistant/turnchanges"
@@ -735,10 +736,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // fullRole: the request came from a device that may do everything (RoleHeader; none: a test's own request).
-func fullRole(r *http.Request) bool {
-	role := r.Header.Get(RoleHeader)
-	return role == "" || role == roleFull
-}
+func fullRole(r *http.Request) bool { return requestrole.Full(r) }
 
 // todoWriter says whether r may change todos: a full device, or an extension token. The hub relays an extension's
 // request only to the routes its granted scopes open (extwire.RouteScopes: todos.write), so reaching a todo write

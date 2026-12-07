@@ -18,6 +18,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/agentprompt"
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/answerlang"
 	"github.com/nwverse/persona/server/internal/assistant/supervisionrole"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -1970,10 +1971,4 @@ func (s *Service) Rename(ctx context.Context, p RenameParams) (json.RawMessage, 
 // answerLanguage is what the CLAUDE.md asks the assistant to answer in, and the language the inbox's summaries and
 // the conversations' titles are written in: the user's language by its own name, "" for zh-Hans (the prompts then
 // say "use Chinese", as they did before i18n).
-func answerLanguage(locale string) string {
-	l := i18n.Lang(locale)
-	if !i18n.Valid(l) || l == i18n.ZhHans {
-		return ""
-	}
-	return l.Name()
-}
+func answerLanguage(locale string) string { return answerlang.Of(locale) }

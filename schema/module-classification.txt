@@ -90,8 +90,10 @@ go server/internal/assistant/agentevent core
 go server/internal/assistant/agentlistview core
 go server/internal/assistant/agentlistview/agentlistviewadapt core
 go server/internal/assistant/agentview core
+go server/internal/assistant/answerlang core
 go server/internal/assistant/archiverecovery core
 go server/internal/assistant/availability core
+go server/internal/assistant/callerror core
 go server/internal/assistant/cardburst core
 go server/internal/assistant/chatsearch core
 go server/internal/assistant/closedtasks core
@@ -126,6 +128,7 @@ go server/internal/assistant/projects core
 go server/internal/assistant/references core
 go server/internal/assistant/repository core
 go server/internal/assistant/repositorystore core
+go server/internal/assistant/requestrole core
 go server/internal/assistant/routinesignal core
 go server/internal/assistant/saved core
 go server/internal/assistant/spaceorder core
@@ -152,6 +155,7 @@ go server/internal/assistant/treehandover core
 go server/internal/assistant/treehibernate core
 go server/internal/assistant/treeretry core
 go server/internal/assistant/turnchanges core
+go server/internal/assistant/usagelimit core
 go server/internal/assistant/webbundlereview core
 go server/internal/assistant/worktreediff core
 go server/internal/assistantskills core
