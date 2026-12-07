@@ -54,13 +54,16 @@ func TestLoadedModulesNamesThemOrNone(t *testing.T) {
 	if got := loadedModules(nil); got != "none" {
 		t.Fatalf("nil kernel: %q, want none", got)
 	}
-	var want []string
-	for _, m := range kernel.Builtin() {
-		want = append(want, m.Info().ID)
-	}
-	k := kernel.New(kernel.Builtin(), nil, nil)
-	if len(k.Modules()) != len(want) {
+	builtin := kernel.Builtin()
+	k := kernel.New(builtin, nil, nil)
+	loaded := k.Modules()
+	if len(loaded) != len(builtin) {
 		t.Skip("a built-in module does not load here; the kernel's tests say why")
+	}
+	// The kernel orders modules by their dependencies before the manager logs them.
+	var want []string
+	for _, info := range loaded {
+		want = append(want, info.ID)
 	}
 	if got := loadedModules(k); len(want) > 0 && got != strings.Join(want, ", ") {
 		t.Fatalf("loaded %q, want %q", got, strings.Join(want, ", "))

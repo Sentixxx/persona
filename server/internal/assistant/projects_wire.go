@@ -22,6 +22,7 @@ import (
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/nodegraph"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/roleswire"
 	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
@@ -38,6 +39,13 @@ func (h projectsHost) Graph() nodegraph.Port {
 		return h.graph
 	}
 	return h.nodeGraph()
+}
+
+func (h projectsHost) Roles() roleswire.ScopeClient {
+	if !h.projectsOn {
+		return nil
+	}
+	return h.RolesScopeClient()
 }
 
 func settingsViewOf(cfg Settings) projects.SettingsView {

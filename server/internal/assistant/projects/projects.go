@@ -162,8 +162,11 @@ func (c *Component) writeProject(w http.ResponseWriter, r *http.Request) {
 	}
 	if retiredProject(p) {
 		c.retireProjectManager(context.WithoutCancel(r.Context()), p)
-	} else if !create {
-		c.nameProjectManager(r.Context(), p)
+	} else {
+		c.syncProjectRoles(r.Context(), p)
+		if !create {
+			c.nameProjectManager(r.Context(), p)
+		}
 	}
 	c.queueProjectSort(nil, true, true)
 	c.broadcastTreeChanged(r.Context())

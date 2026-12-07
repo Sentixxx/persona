@@ -19,6 +19,8 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/projectshost"
+	"github.com/nwverse/persona/server/internal/roleshost"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -52,10 +54,48 @@ func TestRoutesAreTheWireOnes(t *testing.T) {
 			return path == "/api/v1/roles" || strings.HasPrefix(path, "/api/v1/roles/")
 		})
 	}
+	if !s.projectsOn {
+		want = slices.DeleteFunc(want, isProjectsRoute)
+	}
 	slices.Sort(got)
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
 		t.Fatalf("the assistant serves %v\nthe hub relays %v", got, want)
+	}
+}
+
+func isProjectsRoute(pattern string) bool {
+	_, path, _ := strings.Cut(pattern, " ")
+	for _, base := range []string{"/api/v1/projects", "/api/v1/project-rules", "/api/v1/assistant/routing"} {
+		if path == base || strings.HasPrefix(path, base+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func TestProjectsModuleSwitch(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		off  []string
+		want bool
+	}{
+		{name: "default", want: projectshost.InBuild()},
+		{name: "roles off", off: []string{roleshost.ModuleID}, want: projectshost.InBuild()},
+		{name: "projects off", off: []string{projectshost.ModuleID}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := New(Options{ModulesOff: tc.off})
+			routes := s.Routes()
+			for _, route := range assistantwire.Routes {
+				if isProjectsRoute(route) && slices.Contains(routes, route) != tc.want {
+					t.Errorf("route %q availability should be %v", route, tc.want)
+				}
+			}
+			if got := slices.Contains(s.moduleFeatures(), "module.projects"); got != tc.want {
+				t.Errorf("Projects feature = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 

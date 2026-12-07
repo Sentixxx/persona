@@ -293,6 +293,7 @@ go server/internal/procs core
 go server/internal/promptcontent core
 go server/internal/project core
 go server/internal/project/projectadapt core
+go server/internal/projectshost core
 go server/internal/prompts core
 go server/internal/proto core
 go server/internal/proxyproto core
