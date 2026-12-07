@@ -106,6 +106,7 @@ DOMAINS = [
     "feishu_chat_mock",  # Feishu chat page, topic group, and Moments fixtures (MOCK_LARK, MOCK_LARK_TOPIC, MOCK_LARK_RICH)
     "add_computer_mock",  # Adding a computer from a signed-in device (#287), MOCK_ADD_COMPUTER
     "home_terminal_mock",  # each computer's home space, My terminals (POST …/panes {home}, #24421), MOCK_HOME_TERMINAL
+    "put_in_terminal_mock",  # replies with commands to put in a terminal, a chat in a folder (#24423), MOCK_PUT_IN_TERMINAL
 ]
 
 METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")
