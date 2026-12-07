@@ -23,7 +23,7 @@ const api = vi.hoisted(() => ({
   deleteRole: vi.fn(),
   openRole: vi.fn(),
 }));
-vi.mock("./api", () => api);
+vi.mock("./api", () => ({ ...api, roleErrorText: (e: unknown) => (e instanceof Error ? e.message : String(e)) }));
 vi.mock("../../lib/projects", () => ({ listProjectRoutingOptions: async () => ({ nodePools: [], assistants: [] }) }));
 const navigate = vi.hoisted(() => vi.fn());
 vi.mock("../../lib/router", async (orig) => ({ ...(await orig<typeof import("../../lib/router")>()), navigate }));
@@ -56,9 +56,9 @@ const flush = async () => {
 let host: HTMLDivElement;
 let root: Root;
 
-async function mount(records: RoleRecord[]) {
+async function mount(records: RoleRecord[], manager?: string) {
   api.listRoles.mockResolvedValue(records);
-  await act(async () => { root.render(<ScopeRolesPanel scopeKind="project" scopeID="web" rootAnchor="Web" />); });
+  await act(async () => { root.render(<ScopeRolesPanel scopeKind="project" scopeID="web" rootAnchor="Web" manager={manager} />); });
   await flush();
 }
 
@@ -114,7 +114,7 @@ describe("layoutRoles", () => {
 describe("ScopeRolesPanel", () => {
   it("draws the hierarchy with each role's pills and indentation", async () => {
     await mount([LOOSE, REVIEWER, PM]);
-    expect(api.listRoles).toHaveBeenCalledWith("web", "project");
+    expect(api.listRoles).toHaveBeenCalledWith("web", "project", undefined);
     const rows = [...host.querySelectorAll<HTMLElement>("[data-role-row]")];
     expect(rows.map((r) => [r.dataset.roleRow, r.dataset.roleDepth, r.dataset.roleState])).toEqual([
       ["project-manager", "0", "running"],
@@ -135,8 +135,17 @@ describe("ScopeRolesPanel", () => {
     await mount([PM, REVIEWER]);
     api.openRole.mockResolvedValue(role("reviewer", {}, { bound_session_id: "s-9", bound_machine_id: "m-1", runtime_state: "running" }));
     await click(q("[data-testid='role-open-reviewer']"));
-    expect(api.openRole).toHaveBeenCalledWith("web", "reviewer");
+    expect(api.openRole).toHaveBeenCalledWith("web", "reviewer", undefined);
     expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ name: "persona", sid: "s-9", mid: "m-1" }));
+  });
+
+  it("forwards the manager on role calls and keeps it on the Open link", async () => {
+    await mount([PM, REVIEWER], "m2");
+    expect(api.listRoles).toHaveBeenCalledWith("web", "project", "m2");
+    api.openRole.mockResolvedValue(role("reviewer", {}, { bound_session_id: "s-9", bound_machine_id: "m-1", runtime_state: "running" }));
+    await click(q("[data-testid='role-open-reviewer']"));
+    expect(api.openRole).toHaveBeenCalledWith("web", "reviewer", "m2");
+    expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ name: "persona", sid: "s-9", mid: "m-1", manager: "m2" }));
   });
 
   it("creates a role from the dialog, reporting to the root by default", async () => {
@@ -171,7 +180,20 @@ describe("ScopeRolesPanel", () => {
     await click(document.body.querySelector("[data-testid='role-form-submit']"));
     expect(api.updateRole).toHaveBeenCalledWith("web", "reviewer", expect.objectContaining({
       slug: "reviewer", name: "Lead reviewer", reports_to: PM.id, rulebook_slugs: ["house-style"],
-    }));
+    }), undefined);
+  });
+
+  it("forwards the manager when editing and archiving", async () => {
+    const reviewer = role("reviewer", { name: "Reviewer", reports_to: PM.id });
+    await mount([PM, reviewer], "m2");
+    api.updateRole.mockResolvedValue(reviewer);
+    await click(q("[data-testid='role-edit-reviewer']"));
+    await click(document.body.querySelector("[data-testid='role-form-submit']"));
+    expect(api.updateRole).toHaveBeenCalledWith("web", "reviewer", expect.anything(), "m2");
+    api.deleteRole.mockResolvedValue(reviewer);
+    await click(q("[data-testid='role-archive-reviewer']"));
+    await click(document.body.querySelector("[data-testid='role-archive-confirm']"));
+    expect(api.deleteRole).toHaveBeenCalledWith("web", "reviewer", "m2");
   });
 
   it("will not archive the locked root, and archives other roles after confirming", async () => {
@@ -185,6 +207,6 @@ describe("ScopeRolesPanel", () => {
     api.deleteRole.mockResolvedValue({ ...REVIEWER, spec: { ...REVIEWER.spec, status: "archived" } });
     await click(q("[data-testid='role-archive-reviewer']"));
     await click(document.body.querySelector("[data-testid='role-archive-confirm']"));
-    expect(api.deleteRole).toHaveBeenCalledWith("web", "reviewer");
+    expect(api.deleteRole).toHaveBeenCalledWith("web", "reviewer", undefined);
   });
 });

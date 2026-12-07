@@ -453,6 +453,7 @@ type SessionTreeRootRequest struct {
 	Instructions    string                  `json:"instructions,omitempty"`
 	TodoID          string                  `json:"todo_id,omitempty"`
 	CreateTodo      bool                    `json:"create_todo,omitempty"`
+	Resident        *bool                   `json:"-"` // set by trusted session owners only
 	ProfileArtifact string                  `json:"profile_artifact,omitempty"`
 	Workspace       SessionWorkspaceBinding `json:"workspace"`
 	Policy          *SessionTreePolicy      `json:"policy,omitempty"`
@@ -661,6 +662,7 @@ type SessionTreeRuntimePatch struct {
 	State                *SessionTreeState  `json:"state,omitempty"`
 	Dirty                *bool              `json:"dirty,omitempty"`
 	ArtifactSummary      *string            `json:"artifact_summary,omitempty"`
+	Resident             *bool              `json:"-"` // set by trusted session owners only
 	Hibernated           *bool              `json:"hibernated,omitempty"`
 	Hibernating          *bool              `json:"hibernating,omitempty"`
 	HibernatedAt         *time.Time         `json:"hibernated_at,omitempty"`

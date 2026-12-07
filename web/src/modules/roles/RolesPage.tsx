@@ -49,16 +49,16 @@ export function RolesPage({ onToggleSidebar }: { onToggleSidebar: () => void }) 
       <header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-line px-3 sm:px-5">
         <div className="flex min-w-0 items-center gap-2">
           <IconButton icon="sidebar" label={t("app.sidebar")} onClick={onToggleSidebar} className="lg:hidden" />
-          <h1 className="truncate text-[14px] font-semibold text-ink">{t("roles.title")}</h1>
+          <h1 className="truncate text-card-title font-semibold text-ink">{t("roles.title")}</h1>
         </div>
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
         <div className="mx-auto max-w-[820px] space-y-4 px-4 py-6 sm:px-6">
-          <p className="text-[12.5px] text-ink-3">{t("roles.page_hint")}</p>
-          {error && <p role="alert" className="text-[12.5px] text-red">{t("roles.load_failed", { error })}</p>}
+          <p className="text-tree-row text-ink-3">{t("roles.page_hint")}</p>
+          {error && <p role="alert" className="text-tree-row text-red">{t("roles.load_failed", { error })}</p>}
           {scopes.length > 1 && (
             <div className="space-y-1" data-roles-scope-switcher>
-              <span className="block text-[12px] font-medium text-ink-2">{t("roles.scope_label")}</span>
+              <span className="block text-label font-medium text-ink-2">{t("roles.scope_label")}</span>
               <Segmented label={t("roles.scope_label")} value={current.key} onChange={setScope} wrap
                 options={scopes.map((s) => ({ v: s.key, label: scopeName(s) }))} />
             </div>

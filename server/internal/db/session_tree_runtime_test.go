@@ -7,10 +7,44 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/nodegraphwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessiontree"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
+
+func TestSessionTreeResidencyPersistsAndUpdatesGraph(t *testing.T) {
+	d := open(t)
+	ctx := t.Context()
+	req := proto.SessionTreeRootRequest{MachineID: "box", SessionID: "resident"}
+	req.Resident = new(true)
+	node, err := d.SessionTreeUpsertRoot(ctx, req)
+	if err != nil || !node.Resident {
+		t.Fatalf("registered resident session = %+v, %v", node, err)
+	}
+
+	req.Resident = nil
+	node, err = d.SessionTreeUpsertRoot(ctx, req)
+	if err != nil || !node.Resident {
+		t.Fatalf("updating the root cleared residency: %+v, %v", node, err)
+	}
+	for _, resident := range []bool{true, false} {
+		node, err = d.SessionTreePatchRuntime(ctx, proto.SessionTreeRuntimePatch{
+			Machine: req.MachineID, Session: req.SessionID, Resident: &resident,
+		}, node.UpdatedAt)
+		if err != nil || node.Resident != resident {
+			t.Fatalf("patched residency to %v: %+v, %v", resident, node, err)
+		}
+		got, err := d.SessionTreeGet(ctx, req.MachineID, req.SessionID)
+		if err != nil || got == nil || got.Resident != resident {
+			t.Fatalf("persisted residency for %v = %+v, %v", resident, got, err)
+		}
+		graph, err := d.NodeGraph().GetGraphNode(ctx, nodegraphwire.SessionNodeID(req.MachineID, req.SessionID))
+		if err != nil || graph == nil || (graph.Labels["resident"] == "true") != resident {
+			t.Fatalf("graph residency for %v = %+v, %v", resident, graph, err)
+		}
+	}
+}
 
 func TestSessionTreeRuntimeReceiptsPersistAndReserveBudget(t *testing.T) {
 	d := open(t)

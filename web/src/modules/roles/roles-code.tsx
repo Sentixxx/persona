@@ -6,8 +6,8 @@ function RolesModulePage({ onToggleSidebar }: ModulePageProps) {
   return <RolesPage onToggleSidebar={onToggleSidebar ?? (() => {})} />;
 }
 
-function ProjectRoles({ projectId, projectName, projectNodeKey }: ProjectDetailSlotProps) {
-  return <ScopeRolesPanel key={projectId} scopeKind="project" scopeID={projectId} rootAnchor={projectNodeKey ? projectName : undefined} />;
+function ProjectRoles({ projectId, projectName, projectNodeKey, manager }: ProjectDetailSlotProps) {
+  return <ScopeRolesPanel key={projectId} scopeKind="project" scopeID={projectId} manager={manager} rootAnchor={projectNodeKey ? projectName : undefined} />;
 }
 
 export const code: ModuleCode = {

@@ -1,12 +1,11 @@
 // Create / edit a role. Uses the Dialog and Form tokens from ui/atoms and views/assistant/parts.
 import { useEffect, useMemo, useState } from "react";
 import { t } from "../../i18n";
-import { errorText } from "../../lib/api";
 import { listProjectRoutingOptions } from "../../lib/projects";
 import { useStore } from "../../lib/store";
 import { Button, Dialog, toast } from "../../ui/atoms";
 import { Field, inputClass, Segmented, textareaClass } from "../../views/assistant/parts";
-import { createRole, updateRole, type RoleArchetype, type RoleCapabilities, type RoleRecord, type RoleResidency, type RoleSpec, type RoleWorkspaceMode } from "./api";
+import { createRole, roleErrorText, updateRole, type RoleArchetype, type RoleCapabilities, type RoleRecord, type RoleResidency, type RoleSpec, type RoleWorkspaceMode } from "./api";
 import { isValidRoleSlug, reportsToChoices, slugifyRoleName } from "./hierarchy";
 
 export const ARCHETYPES: readonly RoleArchetype[] = ["lead", "specialist", "reviewer", "worker"];
@@ -40,6 +39,7 @@ const EMPTY_CAPS: RoleCapabilities = { can_spawn: false, can_delegate: false, al
 export function RoleFormDialog({
   scopeKind,
   scopeID,
+  manager,
   roles,
   existing,
   defaultReportsTo,
@@ -48,6 +48,8 @@ export function RoleFormDialog({
 }: {
   scopeKind: string;
   scopeID: string;
+  /** The non-default manager whose roles these are. */
+  manager?: string;
   /** Every role of the scope, for the Reports to choices and slug uniqueness. */
   roles: readonly RoleRecord[];
   /** When set, edits this role; otherwise creates a new one. */
@@ -125,12 +127,12 @@ export function RoleFormDialog({
         capabilities: caps,
         reports_to: lockedTarget ? spec?.reports_to : reportsTo || undefined,
       };
-      const record = editing ? await updateRole(scopeID, effectiveSlug, next) : await createRole(next);
+      const record = editing ? await updateRole(scopeID, effectiveSlug, next, manager) : await createRole(next, manager);
       toast(t(editing ? "roles.form_saved_toast" : "roles.form_created_toast", { name: record.spec.name }), "ok");
       onSaved(record);
       onClose();
     } catch (err) {
-      setError(errorText(err));
+      setError(roleErrorText(err));
     } finally {
       setBusy(false);
     }
@@ -161,15 +163,15 @@ export function RoleFormDialog({
           </Field>
         )}
         <div>
-          <span className="mb-1 block text-[12px] font-medium text-ink-2">{t("roles.field_archetype")}</span>
+          <span className="mb-1 block text-label font-medium text-ink-2">{t("roles.field_archetype")}</span>
           <Segmented<RoleArchetype> label={t("roles.field_archetype")} value={archetype} onChange={setArchetype}
             options={ARCHETYPES.map((a) => ({ v: a, label: archetypeLabel(a) }))} wrap />
         </div>
         <div>
-          <span className="mb-1 block text-[12px] font-medium text-ink-2">{t("roles.field_residency")}</span>
+          <span className="mb-1 block text-label font-medium text-ink-2">{t("roles.field_residency")}</span>
           <Segmented<RoleResidency> label={t("roles.field_residency")} value={residency} onChange={setResidency}
             options={[{ v: "on_demand", label: t("roles.residency_on_demand") }, { v: "resident", label: t("roles.residency_resident") }]} />
-          <span className="mt-1 block text-[11.5px] leading-relaxed text-ink-3">{t("roles.field_residency_note")}</span>
+          <span className="mt-1 block text-submeta leading-relaxed text-ink-3">{t("roles.field_residency_note")}</span>
         </div>
         <Field label={t("roles.field_reports_to")}>
           <select className={inputClass} data-role-field="reports_to" value={reportsTo} disabled={lockedTarget}
@@ -204,20 +206,20 @@ export function RoleFormDialog({
             onChange={(e) => setCwd(e.target.value)} />
         </Field>
         <div>
-          <span className="mb-1 block text-[12px] font-medium text-ink-2">{t("roles.field_workspace")}</span>
+          <span className="mb-1 block text-label font-medium text-ink-2">{t("roles.field_workspace")}</span>
           <Segmented<RoleWorkspaceMode> label={t("roles.field_workspace")} value={workspace} onChange={setWorkspace} wrap
             options={WORKSPACES.map((w) => ({ v: w, label: workspaceLabel(w) }))} />
         </div>
         <fieldset className="space-y-2">
-          <legend className="mb-1 text-[12px] font-medium text-ink-2">{t("roles.field_capabilities")}</legend>
+          <legend className="mb-1 text-label font-medium text-ink-2">{t("roles.field_capabilities")}</legend>
           {CAPABILITY_KEYS.map((key) => (
-            <label key={key} className="flex items-center gap-2 text-[13px] text-ink">
+            <label key={key} className="flex items-center gap-2 text-meta text-ink">
               <input type="checkbox" data-role-cap={key} checked={caps[key]} onChange={(e) => setCaps({ ...caps, [key]: e.target.checked })} />
               {capabilityLabel(key)}
             </label>
           ))}
         </fieldset>
-        {error && <p role="alert" className="text-[12.5px] text-red">{error}</p>}
+        {error && <p role="alert" className="text-tree-row text-red">{error}</p>}
       </form>
     </Dialog>
   );

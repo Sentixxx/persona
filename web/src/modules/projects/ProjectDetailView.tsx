@@ -472,6 +472,7 @@ export function ProjectDetailView({
                 projectId={project.id}
                 projectName={project.name}
                 projectNodeKey={project.node_key}
+                manager={ownerManager}
               />
 
               <section aria-label={t("projects.rules_section")} data-project-rules-section>

@@ -18,7 +18,7 @@ import (
 )
 
 type projectScope struct {
-	kind string
+	kind roleswire.ScopeKind
 	id   roleswire.ScopeID
 }
 
@@ -42,11 +42,11 @@ func (r *projectRolesClient) EnsureRootRole(_ context.Context, spec roleswire.Ro
 	return nil
 }
 
-func (*projectRolesClient) ListRolesByScope(context.Context, string, roleswire.ScopeID) ([]roleswire.RoleRecord, error) {
+func (*projectRolesClient) ListRolesByScope(context.Context, roleswire.ScopeKind, roleswire.ScopeID) ([]roleswire.RoleRecord, error) {
 	return nil, nil
 }
 
-func (r *projectRolesClient) RetireScopeRoles(_ context.Context, kind string, id roleswire.ScopeID) error {
+func (r *projectRolesClient) RetireScopeRoles(_ context.Context, kind roleswire.ScopeKind, id roleswire.ScopeID) error {
 	r.calls = append(r.calls, "retire")
 	r.retired = append(r.retired, projectScope{kind: kind, id: id})
 	return nil

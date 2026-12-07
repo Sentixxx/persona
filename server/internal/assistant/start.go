@@ -25,6 +25,7 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/roleswire"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
@@ -565,6 +566,12 @@ func (s *Service) startOn(ctx context.Context, machine string, p StartParams, ma
 	if main && p.Space == "" && p.GuestTools == nil {
 		ctx = context.WithValue(ctx, supervisionStartup{}, supervisionrole.RoleMain())
 	}
+	role, roleStart := ctx.Value(roleStartKey{}).(roleswire.RoleSpec)
+	if roleStart {
+		if err := s.registerRoleStart(ctx, machine, used, cwd, p.NewSessionID, role); err != nil {
+			return proto.Session{}, err
+		}
+	}
 	err = s.call(ctx, machine, DeviceAssistantSend, params, &res)
 	if fromSetting && (nodeOutdated(err) || profileRefused(err)) {
 		// A node too old to be told a profile starts it where it always has; a launcher running another agent than
@@ -578,6 +585,16 @@ func (s *Service) startOn(ctx context.Context, machine string, p StartParams, ma
 			err = apierr.OnMachine(err, d.Name) // claude_missing on a sample user's MacBook (docs/assistant/onboarding.md 4.6)
 		}
 		return proto.Session{}, err
+	}
+	if roleStart && (res.SessionID != p.NewSessionID || res.PermissionMode != proto.ModePlan) {
+		if res.SessionID != "" {
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			if err := s.call(cleanup, machine, "session.close", map[string]string{"session_id": res.SessionID}, nil); err != nil {
+				s.logf("close unconfirmed session for role %s: %v", role.Slug, err)
+			}
+		}
+		return proto.Session{}, fmt.Errorf("the node did not confirm the session identity and read-only permissions for role %q", role.Slug)
 	}
 	requestedMode, _ := params["permission_mode"].(string)
 	finalMode := cmp.Or(res.PermissionMode, requestedMode)

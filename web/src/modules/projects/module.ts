@@ -1,13 +1,12 @@
 // Projects feature module: plugs into Persona Core's shell via ModuleDescriptor.
 // Contributes /projects (and /project/:id alias) and the Projects primary sidebar item.
-import { moduleFeature, type ModuleDescriptor } from "../../core/module-host";
+import type { ModuleDescriptor } from "../../core/module-host";
 import { byLanguage, currentLanguage, t, type CatalogModule } from "../../i18n";
 
 const zh = () => currentLanguage() !== "en";
 
 export const projectsModule: ModuleDescriptor = {
   id: "projects",
-  feature: moduleFeature("projects"),
   title: () => t("sidebar.nav_projects"),
   description: () =>
     zh()

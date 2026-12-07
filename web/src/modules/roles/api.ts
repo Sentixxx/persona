@@ -1,6 +1,7 @@
 // Roles API client (server/internal/roleswire/roles.go, server/internal/modules/roles/routes.go). Wire shapes match
 // roleswire.RoleSpec / RoleRecord; every route is owner-only on the hub.
-import { api, enc } from "../../lib/api";
+import { api, ApiError, enc, errorText } from "../../lib/api";
+import { itemHeaders } from "../../lib/manager-choice";
 
 export type RoleResidency = "resident" | "on_demand";
 export type RoleStatus = "active" | "paused" | "archived";
@@ -74,6 +75,23 @@ export interface RoleTopology {
   spaces: { id: string; scope_kind: string; scope_id: string; name: string; topology: string; coordinator_role_id?: string }[];
 }
 
+/** Request options naming the manager whose roles these are (a Project Detail slot passes the project's manager); none for the default. */
+function managerInit(manager?: string): { headers?: Record<string, string> } {
+  const headers = itemHeaders(manager);
+  return headers ? { headers } : {};
+}
+
+/** The hub's own words for a failure (`detail`, `message` or `error` in its answer) before the generic text. */
+export function roleErrorText(err: unknown): string {
+  if (err instanceof ApiError) {
+    for (const key of ["detail", "message", "error"]) {
+      const v = err.body?.[key];
+      if (typeof v === "string" && v.trim()) return v.trim();
+    }
+  }
+  return errorText(err);
+}
+
 const rolePath = (scopeID: string, slug: string) => `/roles/${enc(scopeID)}/${enc(slug)}`;
 
 function scopeQuery(scopeID?: string, scopeKind?: string): string {
@@ -85,34 +103,34 @@ function scopeQuery(scopeID?: string, scopeKind?: string): string {
 }
 
 /** Roles of one scope, or every scope with no arguments (GET /api/v1/roles). */
-export async function listRoles(scopeID?: string, scopeKind?: string): Promise<RoleRecord[]> {
-  const res = await api<RoleRecord[] | null>(`/roles${scopeQuery(scopeID, scopeKind)}`);
+export async function listRoles(scopeID?: string, scopeKind?: string, manager?: string): Promise<RoleRecord[]> {
+  const res = await api<RoleRecord[] | null>(`/roles${scopeQuery(scopeID, scopeKind)}`, managerInit(manager));
   return Array.isArray(res) ? res : [];
 }
 
-export function createRole(spec: RoleSpec): Promise<RoleRecord> {
-  return api<RoleRecord>("/roles", { method: "POST", json: spec });
+export function createRole(spec: RoleSpec, manager?: string): Promise<RoleRecord> {
+  return api<RoleRecord>("/roles", { method: "POST", json: spec, ...managerInit(manager) });
 }
 
-export function updateRole(scopeID: string, slug: string, spec: RoleSpec): Promise<RoleRecord> {
-  return api<RoleRecord>(rolePath(scopeID, slug), { method: "PUT", json: spec });
+export function updateRole(scopeID: string, slug: string, spec: RoleSpec, manager?: string): Promise<RoleRecord> {
+  return api<RoleRecord>(rolePath(scopeID, slug), { method: "PUT", json: spec, ...managerInit(manager) });
 }
 
 /** Archives the role (DELETE keeps its history; the hub refuses a locked root). */
-export function deleteRole(scopeID: string, slug: string): Promise<RoleRecord> {
-  return api<RoleRecord>(rolePath(scopeID, slug), { method: "DELETE" });
+export function deleteRole(scopeID: string, slug: string, manager?: string): Promise<RoleRecord> {
+  return api<RoleRecord>(rolePath(scopeID, slug), { method: "DELETE", ...managerInit(manager) });
 }
 
 /** Starts or resumes the role's bound conversation. */
-export function openRole(scopeID: string, slug: string): Promise<RoleRecord> {
-  return api<RoleRecord>(`${rolePath(scopeID, slug)}/open`, { method: "POST" });
+export function openRole(scopeID: string, slug: string, manager?: string): Promise<RoleRecord> {
+  return api<RoleRecord>(`${rolePath(scopeID, slug)}/open`, { method: "POST", ...managerInit(manager) });
 }
 
-export function messageRole(scopeID: string, slug: string, text: string): Promise<RoleRecord> {
-  return api<RoleRecord>(`${rolePath(scopeID, slug)}/message`, { method: "POST", json: { text } });
+export function messageRole(scopeID: string, slug: string, text: string, manager?: string): Promise<RoleRecord> {
+  return api<RoleRecord>(`${rolePath(scopeID, slug)}/message`, { method: "POST", json: { text }, ...managerInit(manager) });
 }
 
-export async function getRoleTopology(scopeID?: string, scopeKind?: string): Promise<RoleTopology> {
-  const res = await api<Partial<RoleTopology> | null>(`/roles/topology${scopeQuery(scopeID, scopeKind)}`);
+export async function getRoleTopology(scopeID?: string, scopeKind?: string, manager?: string): Promise<RoleTopology> {
+  const res = await api<Partial<RoleTopology> | null>(`/roles/topology${scopeQuery(scopeID, scopeKind)}`, managerInit(manager));
   return { nodes: res?.nodes ?? [], edges: res?.edges ?? [], spaces: res?.spaces ?? [] };
 }

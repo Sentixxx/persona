@@ -61,7 +61,8 @@ type Host interface {
 	Full(r *http.Request) bool
 	StartRoleConversation(ctx context.Context, spec roleswire.RoleSpec) (machineID, sessionID string, err error)
 	SendRoleMessage(ctx context.Context, machineID, sessionID, text string) error
-	LiveSessionState(ctx context.Context, machineID, sessionID string) (state string, live bool)
+	LiveSessionState(ctx context.Context, machineID, sessionID string) (roleswire.RuntimeState, roleswire.SessionAvailability)
+	SyncRoleSessionResidency(ctx context.Context, machineID, sessionID string, resident bool) error
 	RulebooksForRole(ctx context.Context, roleSlugs []string, project string) (string, error)
 }
 

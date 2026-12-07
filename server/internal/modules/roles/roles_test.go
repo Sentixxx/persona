@@ -41,10 +41,18 @@ func TestRoleCRUD(t *testing.T) {
 	f.assertTarget(id, roleswire.ConnRoleInSpace, space)
 
 	spec.Name = "Build coordinator"
-	f.call(http.MethodPost, rolesURL, spec, http.StatusOK)
+	conflict := decodeResponse[map[string]any](t, f.call(http.MethodPost, rolesURL, spec, http.StatusConflict))
+	if !strings.Contains(conflict["error"].(string), "already exists") {
+		t.Fatalf("duplicate role error = %v", conflict)
+	}
+	unchanged := decodeResponse[roleswire.RoleRecord](t, f.call(http.MethodGet, roleURL(spec.Slug), nil, http.StatusOK))
+	if unchanged.Spec.Name != out.Spec.Name || unchanged.Revision != out.Revision {
+		t.Fatalf("duplicate create changed the role: %+v", unchanged)
+	}
+	f.call(http.MethodPut, roleURL(spec.Slug), spec, http.StatusOK)
 	got := decodeResponse[roleswire.RoleRecord](t, f.call(http.MethodGet, roleURL(spec.Slug), nil, http.StatusOK))
 	if got.Spec.Name != spec.Name || got.Revision != out.Revision+1 || !got.CreatedAt.Equal(out.CreatedAt) {
-		t.Fatalf("upserted role = %+v", got)
+		t.Fatalf("updated role = %+v", got)
 	}
 
 	f.create("lead", "")
@@ -70,6 +78,61 @@ func TestRoleCRUD(t *testing.T) {
 	}
 	f.call(http.MethodDelete, roleURL("builder"), nil, http.StatusOK)
 	f.call(http.MethodGet, roleURL("missing"), nil, http.StatusNotFound)
+}
+
+func TestLockedRootHTTPProtection(t *testing.T) {
+	f := newFixture(t)
+	ctx := t.Context()
+	anchor := nodegraphwire.ProjectNodeID("alpha")
+	otherAnchor := nodegraphwire.ProjectNodeID("other")
+	for _, id := range []nodegraphwire.NodeID{anchor, otherAnchor} {
+		if _, err := f.graph.UpsertNode(ctx, nodegraphwire.Node{ID: id, State: nodegraphwire.StateActive}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	spec := exampleRole("lead")
+	spec.ReportsTo = roleswire.RoleID(anchor.String())
+	if err := f.service.EnsureRootRole(ctx, spec); err != nil {
+		t.Fatal(err)
+	}
+	path := roleURL(spec.Slug)
+	f.call(http.MethodPost, rolesURL, spec, http.StatusConflict)
+	spec.Name = "Project lead"
+	spec.ReportsTo = ""
+	got := decodeResponse[roleswire.RoleRecord](t, f.call(http.MethodPut, path, spec, http.StatusOK))
+	if !got.Spec.LockedRoot || got.Spec.Name != spec.Name || got.Spec.ReportsTo != roleswire.RoleID(anchor.String()) {
+		t.Fatalf("locked root after edit = %+v", got.Spec)
+	}
+	spec.ReportsTo = roleswire.RoleID(otherAnchor.String())
+	f.call(http.MethodPut, path, spec, http.StatusForbidden)
+	spec.ReportsTo = ""
+	spec.Status = roleswire.RoleStatusArchived
+	f.call(http.MethodPut, path, spec, http.StatusForbidden)
+	f.call(http.MethodDelete, path, nil, http.StatusForbidden)
+	got = decodeResponse[roleswire.RoleRecord](t, f.call(http.MethodGet, path, nil, http.StatusOK))
+	if !got.Spec.LockedRoot || got.Spec.Status != roleswire.RoleStatusActive || got.Spec.ReportsTo != roleswire.RoleID(anchor.String()) {
+		t.Fatalf("forbidden writes changed locked root: %+v", got.Spec)
+	}
+	if err := f.service.RetireScopeRoles(ctx, spec.ScopeKind, spec.ScopeID); err != nil {
+		t.Fatal(err)
+	}
+	got = decodeResponse[roleswire.RoleRecord](t, f.call(http.MethodGet, path, nil, http.StatusOK))
+	if !got.Spec.LockedRoot || got.Spec.Status != roleswire.RoleStatusArchived {
+		t.Fatalf("scope owner did not retire locked root: %+v", got.Spec)
+	}
+
+	unlocked := exampleRole("builder")
+	unlocked.LockedRoot = true
+	for _, method := range []string{http.MethodPost, http.MethodPut} {
+		path, status := rolesURL, http.StatusCreated
+		if method == http.MethodPut {
+			path, status = roleURL(unlocked.Slug), http.StatusOK
+		}
+		record := decodeResponse[roleswire.RoleRecord](t, f.call(method, path, unlocked, status))
+		if record.Spec.LockedRoot {
+			t.Fatalf("%s let the caller lock its role", method)
+		}
+	}
 }
 
 func TestRoleValidation(t *testing.T) {
@@ -113,7 +176,8 @@ func TestRoleValidation(t *testing.T) {
 	f.call(http.MethodPut, roleURL("builder"), spec, http.StatusBadRequest)
 	spec = exampleRole("builder")
 	spec.ScopeKind = "team"
-	f.call(http.MethodPost, rolesURL, spec, http.StatusBadRequest)
+	f.call(http.MethodPost, rolesURL, spec, http.StatusConflict)
+	f.call(http.MethodPut, roleURL("builder"), spec, http.StatusBadRequest)
 }
 
 func TestReportingConstraint(t *testing.T) {
@@ -215,6 +279,61 @@ func TestOpenAndMessageReuseOrReplaceBinding(t *testing.T) {
 	f.call(http.MethodPost, path+"/message", map[string]string{"text": "Too late"}, http.StatusConflict)
 	if len(f.host.launches) != 2 || len(f.host.messages) != 2 {
 		t.Fatal("archived role started a session or received a message")
+	}
+}
+
+func TestUnavailableBindingSurvivesOpenAndMessage(t *testing.T) {
+	f := newFixture(t)
+	f.create("builder", "")
+	path := roleURL("builder")
+	f.call(http.MethodPost, path+"/open", nil, http.StatusOK)
+	bound := nodegraphwire.SessionNodeID("machine", "session-1")
+	f.host.live[bound] = roleswire.SessionUnavailable
+	f.call(http.MethodPost, path+"/open", nil, http.StatusServiceUnavailable)
+	f.call(http.MethodPost, path+"/message", map[string]string{"text": "Check the build"}, http.StatusServiceUnavailable)
+	f.assertTarget(roleID("builder"), roleswire.ConnRoleBindsSession, bound)
+	if len(f.host.launches) != 1 || len(f.host.messages) != 0 {
+		t.Fatalf("unavailable binding triggered launches %v or messages %v", f.host.launches, f.host.messages)
+	}
+	f.host.live[bound] = roleswire.SessionLive
+	f.call(http.MethodPost, path+"/message", map[string]string{"text": "Check again"}, http.StatusOK)
+	if len(f.host.launches) != 1 || !slices.Equal(f.host.messages, []string{"machine/session-1: Check again"}) {
+		t.Fatalf("reconnected binding triggered launches %v or messages %v", f.host.launches, f.host.messages)
+	}
+}
+
+func TestBoundSessionResidencyFollowsRoleLifecycle(t *testing.T) {
+	f := newFixture(t)
+	spec := exampleRole("builder")
+	spec.Residency = roleswire.RoleResidencyResident
+	f.call(http.MethodPost, rolesURL, spec, http.StatusCreated)
+	path := roleURL(spec.Slug)
+	f.call(http.MethodPost, path+"/open", nil, http.StatusOK)
+	first := nodegraphwire.SessionNodeID("machine", "session-1")
+	if !f.host.resident[first] {
+		t.Fatal("the first binding should be resident")
+	}
+	spec.Residency = roleswire.RoleResidencyOnDemand
+	f.call(http.MethodPut, path, spec, http.StatusOK)
+	if f.host.resident[first] {
+		t.Fatal("an on-demand binding is still resident")
+	}
+	spec.Residency = roleswire.RoleResidencyResident
+	f.call(http.MethodPut, path, spec, http.StatusOK)
+	if !f.host.resident[first] {
+		t.Fatal("the residency update was not reflected on the bound session")
+	}
+	delete(f.host.live, first)
+	f.call(http.MethodPost, path+"/open", nil, http.StatusOK)
+	second := nodegraphwire.SessionNodeID("machine", "session-2")
+	if f.host.resident[first] || !f.host.resident[second] {
+		t.Fatalf("residency after rebinding = %v", f.host.resident)
+	}
+	if err := f.service.RetireScopeRoles(t.Context(), spec.ScopeKind, spec.ScopeID); err != nil {
+		t.Fatal(err)
+	}
+	if f.host.resident[second] {
+		t.Fatal("the retired role kept its bound session resident")
 	}
 }
 
@@ -383,13 +502,27 @@ func TestScopeClientAndTopology(t *testing.T) {
 		}
 	}
 	topology := decodeResponse[struct {
-		Nodes  []roleswire.RoleRecord
-		Edges  []nodegraphwire.Connection
+		Nodes []roleswire.RoleRecord
+		Edges []struct {
+			Src  string
+			Dst  string
+			Kind nodegraphwire.ConnectionKind
+		}
 		Spaces []spaceRecord
 	}](t, f.call(http.MethodGet, rolesURL+"/topology?scope_id=alpha", nil, http.StatusOK))
 	if len(topology.Nodes) != 2 || len(topology.Spaces) != 1 || len(topology.Edges) != 5 ||
 		topology.Spaces[0].ID != roleswire.SpaceID(spaceID.String()) || topology.Spaces[0].Name != space.Name {
 		t.Fatalf("topology = %+v", topology)
+	}
+
+	if !slices.ContainsFunc(topology.Edges, func(edge struct {
+		Src  string
+		Dst  string
+		Kind nodegraphwire.ConnectionKind
+	}) bool {
+		return edge.Kind == roleswire.ConnRoleReportsTo && edge.Src == roleID("lead").String() && edge.Dst == anchor.String()
+	}) {
+		t.Fatalf("topology did not encode the reporting anchor as a canonical ID: %+v", topology.Edges)
 	}
 
 	if err := scope.RetireScopeRoles(ctx, "", ""); !errors.Is(err, errInvalidRole) {
@@ -454,7 +587,7 @@ func newFixture(t *testing.T) fixture {
 		nodes: map[nodegraphwire.NodeID]nodegraphwire.Node{},
 		edges: map[nodegraphwire.ConnectionID]nodegraphwire.Connection{},
 	}
-	h := &fakeHost{graph: g, full: true, live: map[nodegraphwire.NodeID]bool{}}
+	h := &fakeHost{graph: g, full: true, live: map[nodegraphwire.NodeID]roleswire.SessionAvailability{}, resident: map[nodegraphwire.NodeID]bool{}}
 	s := New(h)
 	g.constraints, g.subscribers = s.Constraints(), s.Subscribers()
 	mux := http.NewServeMux()
@@ -631,7 +764,8 @@ func (g *fakeGraph) DeleteConnection(ctx context.Context, id nodegraphwire.Conne
 type fakeHost struct {
 	graph     *fakeGraph
 	full      bool
-	live      map[nodegraphwire.NodeID]bool
+	live      map[nodegraphwire.NodeID]roleswire.SessionAvailability
+	resident  map[nodegraphwire.NodeID]bool
 	launches  []roleswire.RoleSpec
 	messages  []string
 	bookRoles []string
@@ -648,7 +782,8 @@ func (h *fakeHost) StartRoleConversation(ctx context.Context, spec roleswire.Rol
 	machine, session := "machine", fmt.Sprintf("session-%d", len(h.launches))
 	id := nodegraphwire.SessionNodeID(machine, session)
 	_, err := h.graph.UpsertNode(ctx, nodegraphwire.Node{ID: id, State: nodegraphwire.StateLive})
-	h.live[id] = true
+	h.live[id] = roleswire.SessionLive
+	h.resident[id] = roleResident(spec)
 	return machine, session, err
 }
 
@@ -657,11 +792,20 @@ func (h *fakeHost) SendRoleMessage(_ context.Context, machine, session, text str
 	return nil
 }
 
-func (h *fakeHost) LiveSessionState(_ context.Context, machine, session string) (string, bool) {
-	if !h.live[nodegraphwire.SessionNodeID(machine, session)] {
-		return "", false
+func (h *fakeHost) LiveSessionState(_ context.Context, machine, session string) (roleswire.RuntimeState, roleswire.SessionAvailability) {
+	switch h.live[nodegraphwire.SessionNodeID(machine, session)] {
+	case roleswire.SessionLive:
+		return "idle", roleswire.SessionLive
+	case roleswire.SessionUnavailable:
+		return roleswire.RuntimeOffline, roleswire.SessionUnavailable
+	default:
+		return "", roleswire.SessionGone
 	}
-	return "idle", true
+}
+
+func (h *fakeHost) SyncRoleSessionResidency(_ context.Context, machine, session string, resident bool) error {
+	h.resident[nodegraphwire.SessionNodeID(machine, session)] = resident
+	return nil
 }
 
 func (h *fakeHost) RulebooksForRole(_ context.Context, slugs []string, project string) (string, error) {

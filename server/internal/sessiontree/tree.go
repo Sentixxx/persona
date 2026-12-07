@@ -167,6 +167,7 @@ func ValidateRoot(req proto.SessionTreeRootRequest, now time.Time) (proto.Sessio
 		Instructions:    strings.TrimSpace(req.Instructions),
 		TodoID:          strings.TrimSpace(req.TodoID),
 		State:           proto.SessionTreeStateActive,
+		Resident:        req.Resident != nil && *req.Resident,
 		ProfileArtifact: strings.TrimSpace(req.ProfileArtifact),
 		Workspace:       ws,
 		Policy:          policy,
@@ -696,6 +697,9 @@ func ApplyRuntimePatch(n proto.SessionTreeNode, patch proto.SessionTreeRuntimePa
 	}
 	if patch.ArtifactSummary != nil {
 		n.ArtifactSummary = strings.TrimSpace(*patch.ArtifactSummary)
+	}
+	if patch.Resident != nil {
+		n.Resident = *patch.Resident
 	}
 	if patch.Hibernated != nil {
 		n.Hibernated = *patch.Hibernated

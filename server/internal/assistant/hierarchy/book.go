@@ -258,6 +258,9 @@ func (b *sessionTreeBook) SessionTreeUpsertRoot(ctx context.Context, req proto.S
 			prev.Repo, prev.Directories, prev.DefaultPool = node.Repo, node.Directories, node.DefaultPool
 			prev.Zone, prev.Instructions, prev.TodoID = node.Zone, node.Instructions, node.TodoID
 			prev.ProfileArtifact, prev.Workspace, prev.Policy = node.ProfileArtifact, node.Workspace, node.Policy
+			if req.Resident != nil {
+				prev.Resident = node.Resident
+			}
 			prev.UpdatedAt = node.UpdatedAt
 			node = prev
 		}

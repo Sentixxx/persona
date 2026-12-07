@@ -69,7 +69,7 @@ func (s *Service) ContextSection(ctx context.Context, machineID, sessionID strin
 		return "", false
 	}
 	var project string
-	if meta.ScopeKind == "project" {
+	if meta.ScopeKind == roleswire.ScopeKindProject {
 		project = string(meta.ScopeID)
 	}
 	section := "<role-context>\n" + string(body) + "\n"

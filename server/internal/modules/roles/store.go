@@ -14,9 +14,12 @@ import (
 )
 
 var (
-	errInvalidRole = errors.New("invalid role")
-	errRoleMissing = errors.New("role not found")
-	errRoleClosed  = errors.New("role is not active")
+	errInvalidRole        = errors.New("invalid role")
+	errRoleMissing        = errors.New("role not found")
+	errRoleClosed         = errors.New("role is not active")
+	errRoleExists         = errors.New("a role with this scope and slug already exists")
+	errLockedRoot         = errors.New("the scope owner controls this root role")
+	errSessionUnavailable = errors.New("the role's bound session is currently unavailable")
 )
 
 type roleMetadata struct {
@@ -57,7 +60,7 @@ func roleNode(id nodegraphwire.NodeID, meta roleMetadata) (nodegraphwire.Node, e
 	labels[roleswire.LabelResidency] = string(meta.Residency)
 	labels[roleswire.LabelTopology] = string(meta.Topology)
 	labels[roleswire.LabelStatus] = string(meta.Status)
-	if meta.Residency == roleswire.RoleResidencyResident {
+	if roleResident(meta.RoleSpec) {
 		labels[roleswire.LabelResident] = "true"
 	}
 	return nodegraphwire.Node{
@@ -65,10 +68,14 @@ func roleNode(id nodegraphwire.NodeID, meta roleMetadata) (nodegraphwire.Node, e
 	}, nil
 }
 
-func scopeLabels(kind string, id roleswire.ScopeID) map[string]string {
+func roleResident(spec roleswire.RoleSpec) bool {
+	return spec.Status != roleswire.RoleStatusArchived && spec.Residency == roleswire.RoleResidencyResident
+}
+
+func scopeLabels(kind roleswire.ScopeKind, id roleswire.ScopeID) map[string]string {
 	labels := make(map[string]string, 2)
 	if kind != "" {
-		labels[roleswire.LabelScopeKind] = kind
+		labels[roleswire.LabelScopeKind] = string(kind)
 	}
 	if id != "" {
 		labels[roleswire.LabelScopeID] = string(id)
@@ -76,7 +83,7 @@ func scopeLabels(kind string, id roleswire.ScopeID) map[string]string {
 	return labels
 }
 
-func scopedNodes(ctx context.Context, g GraphReader, kind nodegraphwire.NodeKind, scopeKind string, scopeID roleswire.ScopeID) ([]nodegraphwire.Node, error) {
+func scopedNodes(ctx context.Context, g GraphReader, kind nodegraphwire.NodeKind, scopeKind roleswire.ScopeKind, scopeID roleswire.ScopeID) ([]nodegraphwire.Node, error) {
 	nodes, err := g.ListNodes(ctx, nodegraphwire.NodeFilter{Kind: kind, Labels: scopeLabels(scopeKind, scopeID)})
 	slices.SortFunc(nodes, func(a, b nodegraphwire.Node) int { return cmp.Compare(a.ID.String(), b.ID.String()) })
 	return nodes, err
@@ -171,7 +178,7 @@ func spaceAnchor(ctx context.Context, g GraphReader, spec roleswire.OrgSpaceSpec
 		if err != nil || id.Kind == roleswire.NodeKindRole || id.Kind == roleswire.NodeKindOrgSpace {
 			return nodegraphwire.NodeID{}, fmt.Errorf("%w: invalid organization space anchor", errInvalidRole)
 		}
-	} else if spec.ScopeKind == "project" {
+	} else if spec.ScopeKind == roleswire.ScopeKindProject {
 		id = nodegraphwire.ProjectNodeID(string(spec.ScopeID))
 	} else {
 		return id, nil
@@ -190,14 +197,14 @@ func spaceAnchor(ctx context.Context, g GraphReader, spec roleswire.OrgSpaceSpec
 }
 
 func saveSpace(ctx context.Context, g GraphPort, spec roleswire.OrgSpaceSpec) error {
-	spec.ScopeKind = strings.TrimSpace(spec.ScopeKind)
+	spec.ScopeKind = roleswire.ScopeKind(strings.TrimSpace(string(spec.ScopeKind)))
 	spec.ScopeID = roleswire.ScopeID(strings.TrimSpace(string(spec.ScopeID)))
 	spec.Name = strings.TrimSpace(spec.Name)
 	spec.ExternalScopeRef = strings.TrimSpace(spec.ExternalScopeRef)
 	if spec.Topology == "" {
 		spec.Topology = roleswire.TopologyHierarchy
 	}
-	if !nodegraphwire.ValidName(spec.ScopeKind) || !nodegraphwire.ValidName(string(spec.ScopeID)) || spec.Name == "" {
+	if !nodegraphwire.ValidName(string(spec.ScopeKind)) || !nodegraphwire.ValidName(string(spec.ScopeID)) || spec.Name == "" {
 		return fmt.Errorf("%w: an organization space needs a valid scope and name", errInvalidRole)
 	}
 	if _, err := topologyDriver(spec.Topology); err != nil {

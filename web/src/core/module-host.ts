@@ -263,6 +263,8 @@ export interface ProjectDetailSlotProps {
   projectName: string;
   /** The project's graph anchor, when the hub has one. */
   projectNodeKey?: string;
+  /** The non-default manager the page is showing; requests and conversation links keep it. */
+  manager?: string;
 }
 
 export interface ProjectDetailSlotComponents {

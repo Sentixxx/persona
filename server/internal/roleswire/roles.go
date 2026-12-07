@@ -54,8 +54,8 @@ func RoleNodeID(scopeID, roleSlug string) nodegraphwire.NodeID {
 }
 
 // OrgSpaceNodeID builds the canonical graph ID for a scoped organization space.
-func OrgSpaceNodeID(scopeKind, scopeID string) nodegraphwire.NodeID {
-	return nodegraphwire.NewNodeID(NodeKindOrgSpace, nodegraphwire.ScopeID(strings.TrimSpace(scopeKind)), nodegraphwire.EntityID(strings.TrimSpace(scopeID)))
+func OrgSpaceNodeID(scopeKind ScopeKind, scopeID string) nodegraphwire.NodeID {
+	return nodegraphwire.NewNodeID(NodeKindOrgSpace, nodegraphwire.ScopeID(strings.TrimSpace(string(scopeKind))), nodegraphwire.EntityID(strings.TrimSpace(scopeID)))
 }
 
 // Named identifier types used across role contracts.
@@ -65,6 +65,29 @@ type (
 	SpaceID   string
 	MachineID string
 	SessionID string
+)
+
+// ScopeKind names the kind of scope that owns a role or organization space.
+type ScopeKind string
+
+const ScopeKindProject ScopeKind = "project"
+
+// RuntimeState is the reported state of a role's bound session.
+type RuntimeState string
+
+const (
+	RuntimeStarting   RuntimeState = "starting"
+	RuntimeOffline    RuntimeState = "offline"
+	RuntimeHibernated RuntimeState = "hibernated"
+)
+
+// SessionAvailability distinguishes a session that can be used from one whose absence is confirmed.
+type SessionAvailability string
+
+const (
+	SessionUnavailable SessionAvailability = "unavailable"
+	SessionLive        SessionAvailability = "live"
+	SessionGone        SessionAvailability = "gone"
 )
 
 // RoleResidency describes whether a role has a continuously resident session or starts on demand.
@@ -134,7 +157,7 @@ type RolePolicyCeiling struct {
 
 // RoleSpec is the configurable definition of a role.
 type RoleSpec struct {
-	ScopeKind      string                        `json:"scope_kind"`
+	ScopeKind      ScopeKind                     `json:"scope_kind"`
 	ScopeID        ScopeID                       `json:"scope_id"`
 	Slug           string                        `json:"slug"`
 	Name           string                        `json:"name"`
@@ -158,20 +181,20 @@ type RoleSpec struct {
 
 // RoleRecord is a role definition and its current session binding.
 type RoleRecord struct {
-	ID              RoleID    `json:"id"`
-	Spec            RoleSpec  `json:"spec"`
-	BoundSessionKey string    `json:"bound_session_key,omitempty"`
-	BoundMachineID  MachineID `json:"bound_machine_id,omitempty"`
-	BoundSessionID  SessionID `json:"bound_session_id,omitempty"`
-	RuntimeState    string    `json:"runtime_state,omitempty"`
-	Revision        int64     `json:"revision"`
-	CreatedAt       time.Time `json:"created_at"`
-	UpdatedAt       time.Time `json:"updated_at"`
+	ID              RoleID       `json:"id"`
+	Spec            RoleSpec     `json:"spec"`
+	BoundSessionKey string       `json:"bound_session_key,omitempty"`
+	BoundMachineID  MachineID    `json:"bound_machine_id,omitempty"`
+	BoundSessionID  SessionID    `json:"bound_session_id,omitempty"`
+	RuntimeState    RuntimeState `json:"runtime_state,omitempty"`
+	Revision        int64        `json:"revision"`
+	CreatedAt       time.Time    `json:"created_at"`
+	UpdatedAt       time.Time    `json:"updated_at"`
 }
 
 // OrgSpaceSpec defines one topology space within an external or local scope.
 type OrgSpaceSpec struct {
-	ScopeKind         string       `json:"scope_kind"`
+	ScopeKind         ScopeKind    `json:"scope_kind"`
 	ScopeID           ScopeID      `json:"scope_id"`
 	Name              string       `json:"name"`
 	Topology          TopologyKind `json:"topology"`
@@ -207,8 +230,8 @@ type RoleRef struct {
 type ScopeClient interface {
 	EnsureOrgSpace(ctx context.Context, spec OrgSpaceSpec) error
 	EnsureRootRole(ctx context.Context, spec RoleSpec) error
-	ListRolesByScope(ctx context.Context, scopeKind string, scopeID ScopeID) ([]RoleRecord, error)
-	RetireScopeRoles(ctx context.Context, scopeKind string, scopeID ScopeID) error
+	ListRolesByScope(ctx context.Context, scopeKind ScopeKind, scopeID ScopeID) ([]RoleRecord, error)
+	RetireScopeRoles(ctx context.Context, scopeKind ScopeKind, scopeID ScopeID) error
 }
 
 // ValidateRoleSlug validates a role slug using the node graph name grammar.
@@ -231,7 +254,7 @@ func ValidateScopeID(raw string) (ScopeID, error) {
 
 // ValidateRoleSpec validates the identifying and required lifecycle fields of a role definition.
 func ValidateRoleSpec(spec RoleSpec) error {
-	if !nodegraphwire.ValidName(strings.TrimSpace(spec.ScopeKind)) {
+	if !nodegraphwire.ValidName(strings.TrimSpace(string(spec.ScopeKind))) {
 		return fmt.Errorf("invalid scope kind %q", spec.ScopeKind)
 	}
 	if _, err := ValidateScopeID(string(spec.ScopeID)); err != nil {

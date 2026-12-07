@@ -9,7 +9,7 @@ import (
 )
 
 const (
-	projectRoleScope       = "project"
+	projectRoleScope       = roleswire.ScopeKindProject
 	projectManagerRoleSlug = "project-manager"
 )
 

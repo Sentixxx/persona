@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"slices"
@@ -42,14 +43,18 @@ func writeRoleError(w http.ResponseWriter, err error) {
 		status = http.StatusBadRequest
 	case errors.Is(err, errRoleMissing):
 		status = http.StatusNotFound
-	case errors.Is(err, errRoleClosed):
+	case errors.Is(err, errRoleClosed), errors.Is(err, errRoleExists):
 		status = http.StatusConflict
+	case errors.Is(err, errLockedRoot):
+		status = http.StatusForbidden
+	case errors.Is(err, errSessionUnavailable):
+		status = http.StatusServiceUnavailable
 	}
 	if status == http.StatusInternalServerError {
 		apierr.Write(w, status, err)
 		return
 	}
-	body := apierr.CodeBody(w, status, "", errors.New(http.StatusText(status)))
+	body := apierr.CodeBody(w, status, "", err)
 	body["detail"] = err.Error()
 	apierr.WriteBody(w, status, body)
 }
@@ -87,14 +92,18 @@ func pathRole(w http.ResponseWriter, r *http.Request) (nodegraphwire.NodeID, boo
 	return roleswire.RoleNodeID(string(scopeID), slug), true
 }
 
-func scopeQuery(w http.ResponseWriter, r *http.Request) (string, roleswire.ScopeID, bool) {
+func scopeQuery(w http.ResponseWriter, r *http.Request) (roleswire.ScopeKind, roleswire.ScopeID, bool) {
 	query := r.URL.Query()
 	kind, id := strings.TrimSpace(query.Get("scope_kind")), strings.TrimSpace(query.Get("scope_id"))
-	if (kind != "" && !nodegraphwire.ValidName(kind)) || (id != "" && !nodegraphwire.ValidName(id)) {
-		writeRoleError(w, errInvalidRole)
+	if kind != "" && !nodegraphwire.ValidName(kind) {
+		writeRoleError(w, fmt.Errorf("%w: invalid scope kind %q", errInvalidRole, kind))
 		return "", "", false
 	}
-	return kind, roleswire.ScopeID(id), true
+	if id != "" && !nodegraphwire.ValidName(id) {
+		writeRoleError(w, fmt.Errorf("%w: invalid scope id %q", errInvalidRole, id))
+		return "", "", false
+	}
+	return roleswire.ScopeKind(kind), roleswire.ScopeID(id), true
 }
 
 func (s *Service) list(w http.ResponseWriter, r *http.Request) {
@@ -116,7 +125,11 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	spec := normalizeRoleSpec(*body)
-	if err := roleswire.ValidateRoleSpec(spec); err != nil {
+	if _, err := roleswire.ValidateScopeID(string(spec.ScopeID)); err != nil {
+		writeRoleError(w, errors.Join(errInvalidRole, err))
+		return
+	}
+	if _, err := roleswire.ValidateRoleSlug(spec.Slug); err != nil {
 		writeRoleError(w, errors.Join(errInvalidRole, err))
 		return
 	}
@@ -129,12 +142,13 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request) {
 		writeRoleError(w, err)
 		return
 	}
-	node, err := saveRole(ctx, g, spec, prev)
-	status := http.StatusOK
-	if prev == nil {
-		status = http.StatusCreated
+	if prev != nil {
+		writeRoleError(w, errRoleExists)
+		return
 	}
-	s.writeRecord(w, r, node, status, err)
+	spec.LockedRoot = false
+	node, err := saveRole(ctx, g, spec, nil)
+	s.writeRecord(w, r, node, http.StatusCreated, err)
 }
 
 func (s *Service) get(w http.ResponseWriter, r *http.Request) {
@@ -174,9 +188,29 @@ func (s *Service) update(w http.ResponseWriter, r *http.Request) {
 		writeRoleError(w, err)
 		return
 	}
-	spec.ScopeKind = cmp.Or(spec.ScopeKind, prev.Labels[roleswire.LabelScopeKind])
+	current, err := decodeRole(*prev)
+	if err != nil {
+		writeRoleError(w, err)
+		return
+	}
+	spec.ScopeKind = cmp.Or(spec.ScopeKind, current.ScopeKind)
 	spec.ScopeID, spec.Slug = roleswire.ScopeID(id.Scope), string(id.Entity)
+	spec.LockedRoot = current.LockedRoot
+	if spec.LockedRoot {
+		if spec.Status == roleswire.RoleStatusArchived || current.Status == roleswire.RoleStatusArchived {
+			writeRoleError(w, fmt.Errorf("%w: only the scope owner can retire this role", errLockedRoot))
+			return
+		}
+		if spec.ReportsTo != "" && spec.ReportsTo != current.ReportsTo {
+			writeRoleError(w, fmt.Errorf("%w: the reporting anchor cannot change", errLockedRoot))
+			return
+		}
+		spec.ReportsTo = current.ReportsTo
+	}
 	node, err := saveRole(ctx, g, spec, prev)
+	if err == nil {
+		err = s.syncBindingResidency(ctx, g, id, roleResident(spec))
+	}
 	s.writeRecord(w, r, node, http.StatusOK, err)
 }
 
@@ -194,7 +228,16 @@ func (s *Service) archive(w http.ResponseWriter, r *http.Request) {
 		writeRoleError(w, err)
 		return
 	}
-	out, err := archiveRole(ctx, g, *node)
+	current, err := decodeRole(*node)
+	if err != nil {
+		writeRoleError(w, err)
+		return
+	}
+	if current.LockedRoot {
+		writeRoleError(w, fmt.Errorf("%w: only the scope owner can retire this role", errLockedRoot))
+		return
+	}
+	out, err := s.archiveRole(ctx, g, *node)
 	s.writeRecord(w, r, out, http.StatusOK, err)
 }
 
@@ -253,6 +296,12 @@ func (s *Service) writeRecord(w http.ResponseWriter, r *http.Request, node nodeg
 	apierr.WriteJSON(w, record)
 }
 
+type topologyEdge struct {
+	nodegraphwire.Connection
+	Src string `json:"src"`
+	Dst string `json:"dst"`
+}
+
 func (s *Service) topology(w http.ResponseWriter, r *http.Request) {
 	kind, id, ok := scopeQuery(w, r)
 	if !ok {
@@ -283,7 +332,7 @@ func (s *Service) topology(w http.ResponseWriter, r *http.Request) {
 		inScope[node.ID.String()] = true
 		spaces = append(spaces, space)
 	}
-	edges := make([]nodegraphwire.Connection, 0)
+	edges := make([]topologyEdge, 0)
 	for _, kind := range []nodegraphwire.ConnectionKind{
 		roleswire.ConnRoleReportsTo, roleswire.ConnRoleInSpace, roleswire.ConnRoleBindsSession, roleswire.ConnSpaceAttachedTo,
 	} {
@@ -294,14 +343,14 @@ func (s *Service) topology(w http.ResponseWriter, r *http.Request) {
 		}
 		for _, link := range links {
 			if inScope[link.Src.String()] {
-				edges = append(edges, link)
+				edges = append(edges, topologyEdge{Connection: link, Src: link.Src.String(), Dst: link.Dst.String()})
 			}
 		}
 	}
-	slices.SortFunc(edges, func(a, b nodegraphwire.Connection) int { return cmp.Compare(a.ID, b.ID) })
+	slices.SortFunc(edges, func(a, b topologyEdge) int { return cmp.Compare(a.ID, b.ID) })
 	apierr.WriteJSON(w, struct {
-		Nodes  []roleswire.RoleRecord     `json:"nodes"`
-		Edges  []nodegraphwire.Connection `json:"edges"`
-		Spaces []spaceRecord              `json:"spaces"`
+		Nodes  []roleswire.RoleRecord `json:"nodes"`
+		Edges  []topologyEdge         `json:"edges"`
+		Spaces []spaceRecord          `json:"spaces"`
 	}{Nodes: roles, Edges: edges, Spaces: spaces})
 }

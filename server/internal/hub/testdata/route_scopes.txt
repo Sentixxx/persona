@@ -116,6 +116,7 @@ push.grading         DELETE /api/v1/push/grading/layer
 -                    DELETE /api/v1/push/web/{device}
 -                    DELETE /api/v1/recordings/{id}
 -                    DELETE /api/v1/recordings/{id}/photos/{n}
+-                    DELETE /api/v1/roles/{scope}/{slug}
 -                    DELETE /api/v1/sessions/{mid}/{sid}
 -                    DELETE /api/v1/sessions/{mid}/{sid}/held/{msg}
 -                    DELETE /api/v1/subscriptions/{id}
@@ -485,6 +486,9 @@ notify               GET /api/v1/push/stats/daily
 -                    GET /api/v1/recordings/{id}/photos/{n}
 -                    GET /api/v1/remote-image
 -                    GET /api/v1/resources
+-                    GET /api/v1/roles
+-                    GET /api/v1/roles/topology
+-                    GET /api/v1/roles/{scope}/{slug}
 agents.read          GET /api/v1/saved-agent-searches
 agents.read          GET /api/v1/sessions
 agents.archive_idle  GET /api/v1/sessions/archive-idle/audit
@@ -894,6 +898,9 @@ push.grading         POST /api/v1/push/grading/preview
 -                    POST /api/v1/recordings/{id}/segments
 -                    POST /api/v1/recordings/{id}/speakers
 -                    POST /api/v1/resources/{action}
+-                    POST /api/v1/roles
+-                    POST /api/v1/roles/{scope}/{slug}/message
+-                    POST /api/v1/roles/{scope}/{slug}/open
 -                    POST /api/v1/saved-agent-searches
 agents.control       POST /api/v1/sessions
 agents.control       POST /api/v1/sessions/tree/cancel
@@ -1123,6 +1130,7 @@ push.grading         PUT /api/v1/push/grading/layer
 -                    PUT /api/v1/recordings/{id}/speakers/turns
 -                    PUT /api/v1/recordings/{id}/title
 -                    PUT /api/v1/resources
+-                    PUT /api/v1/roles/{scope}/{slug}
 agents.control       PUT /api/v1/sessions/tree/config
 -                    PUT /api/v1/sessions/tree/references
 agents.control       PUT /api/v1/sessions/tree/settings

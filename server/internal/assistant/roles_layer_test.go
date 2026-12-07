@@ -2,6 +2,8 @@ package assistant
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -10,9 +12,12 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/nodegraphwire"
+	"github.com/nwverse/persona/server/internal/outboundgate"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/roleshost"
 	"github.com/nwverse/persona/server/internal/roleswire"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 func TestRolesDisabled(t *testing.T) {
@@ -129,5 +134,139 @@ func TestRulebookForRole(t *testing.T) {
 	}
 	if rulebookForRole(audience, []string{"writer"}, "beta") {
 		t.Fatal("the role audience matched a different project")
+	}
+}
+
+func TestRoleLaunchRegistersPolicyBeforeNodeStart(t *testing.T) {
+	ctx := t.Context()
+	f := newFakeHub().withMachine()
+	s := New(Options{Hub: f, Logf: testLogf(t)})
+	h := rolesHost{s: s}
+	var registered string
+	f.mu.Lock()
+	f.onAssistantSend = func(_ *fakeHub, params map[string]any) {
+		if params["permission_mode"] != proto.ModePlan || params[assistantwire.PermissionModeExplicitParam] != true {
+			t.Errorf("role launched without explicit plan permissions: %v", params)
+		}
+		registered, _ = params["new_session_id"].(string)
+		node, err := s.sessionTreeStore().SessionTreeGet(ctx, "server", registered)
+		if err != nil || node == nil {
+			t.Errorf("role policy missing before node startup: %v", err)
+			return
+		}
+		if node.Policy.AllowWrite || node.Policy.AllowOutbound || node.Policy.MaxDepth != 2 ||
+			node.Policy.MaxActiveChildren != 1 || node.Policy.MaxTreeActive != 4 ||
+			node.Workspace.Mode != proto.WorkspaceModeSharedRO || node.Workspace.AutoCommit ||
+			node.Workspace.Path != "/shared" || !node.Resident {
+			t.Errorf("registered role session = %+v", node)
+		}
+	}
+	f.assistantAnswer = func(params map[string]any) map[string]any {
+		return map[string]any{"permission_mode": params["permission_mode"]}
+	}
+	f.mu.Unlock()
+	spec := roleswire.RoleSpec{
+		Slug: "reviewer", Name: "Reviewer", Residency: roleswire.RoleResidencyResident,
+		WorkspaceMode:  string(proto.WorkspaceModeSharedRO),
+		LaunchSettings: &assistantwire.LeaderSettings{MachineID: "server", Cwd: "/shared"},
+		Capabilities:   roleswire.RoleCapabilities{CanSpawn: true, AllowWrite: true, AllowOutbound: true, MaxActiveChildren: 2},
+		PolicyCeiling:  &roleswire.RolePolicyCeiling{AllowWrite: true, MaxDepth: 2, MaxActiveChildren: 1, MaxTreeActive: 4},
+	}
+	machine, session, err := h.StartRoleConversation(ctx, spec)
+	if err != nil || session == "" || session != registered || machine != "server" {
+		t.Fatalf("role launch = %q/%q, %v; registered session = %q", machine, session, err, registered)
+	}
+	caller := outboundgate.NewCaller(machine, session)
+	if err := s.outboundGate().CheckPolicy(ctx, caller, "send"); !errors.Is(err, outboundgate.ErrDenied) {
+		t.Fatalf("outbound gate accepted the role's send: %v", err)
+	}
+	id := nodegraphwire.SessionNodeID(machine, session)
+	for _, resident := range []bool{true, false, true} {
+		if err := h.SyncRoleSessionResidency(ctx, machine, session, resident); err != nil {
+			t.Fatal(err)
+		}
+		graph, err := s.nodeGraph().GetNode(ctx, id)
+		if err != nil || graph == nil || (graph.Labels[roleswire.LabelResident] == "true") != resident {
+			t.Fatalf("resident label for %v = %+v, %v", resident, graph, err)
+		}
+	}
+}
+
+func TestRoleSessionResidencyRegistersLegacyBinding(t *testing.T) {
+	s := New(Options{Hub: newFakeHub(), Logf: testLogf(t)})
+	ctx := t.Context()
+	if err := (rolesHost{s: s}).SyncRoleSessionResidency(ctx, "server", "legacy", true); err != nil {
+		t.Fatal(err)
+	}
+	node, err := s.sessionTreeStore().SessionTreeGet(ctx, "server", "legacy")
+	if err != nil || node == nil || !node.Resident || node.Policy.AllowOutbound || node.Policy.AllowWrite {
+		t.Fatalf("legacy binding session node = %+v, %v", node, err)
+	}
+}
+
+func TestRoleLaunchRefusesUnsupportedRestrictions(t *testing.T) {
+	for _, test := range []struct {
+		name, mode, launcher, want string
+	}{
+		{name: "isolated worktree", mode: string(proto.WorkspaceModeIsolatedWorktree), want: "isolated worktree"},
+		{name: "unsupported launcher", launcher: "codex", want: "verified read-only permissions"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newFakeHub().withMachine()
+			f.launcherList = []proto.Launcher{{Name: "claude", Agent: "claude"}, {Name: "codex", Agent: "codex"}}
+			s := New(Options{Hub: f, Logf: testLogf(t)})
+			spec := roleswire.RoleSpec{Slug: "reviewer", WorkspaceMode: test.mode}
+			if test.launcher != "" {
+				spec.LaunchSettings = &assistantwire.LeaderSettings{MachineID: "server", Launcher: test.launcher}
+			}
+			_, _, err := (rolesHost{s: s}).StartRoleConversation(t.Context(), spec)
+			if err == nil || !strings.Contains(err.Error(), test.want) || f.sent() != 0 {
+				t.Fatalf("launch = %v, launches = %d; want %q before assistant.send", err, f.sent(), test.want)
+			}
+		})
+	}
+}
+
+func TestRoleSessionAvailability(t *testing.T) {
+	const machine, session = "server", "bound"
+	missing := &rpc.Error{Code: "not_found", Data: json.RawMessage(`{"reason":"unknown_session"}`)}
+	deleted := proto.Session{MachineID: machine, SessionID: session, Status: proto.StatusOffline}
+	deleted.SetDeleted(true)
+	for _, test := range []struct {
+		name                     string
+		row                      proto.Session
+		offline, hibernated      bool
+		inventoryError, probeErr error
+		want                     roleswire.SessionAvailability
+	}{
+		{name: "live", row: proto.Session{SessionID: session, State: proto.StateIdle}, want: roleswire.SessionLive},
+		{name: "machine offline", offline: true, probeErr: missing, want: roleswire.SessionUnavailable},
+		{name: "inventory unavailable", inventoryError: errors.New("inventory unavailable"), probeErr: missing, want: roleswire.SessionUnavailable},
+		{name: "hibernated", hibernated: true, probeErr: missing, want: roleswire.SessionUnavailable},
+		{name: "offline session", row: proto.Session{SessionID: session, State: proto.StateOffline}, want: roleswire.SessionUnavailable},
+		{name: "stopped", row: proto.Session{SessionID: session, Status: proto.StatusInterrupted}, want: roleswire.SessionUnavailable},
+		{name: "missing transcript", probeErr: &rpc.Error{Code: "not_found", Data: json.RawMessage(`{"reason":"no_transcript"}`)}, want: roleswire.SessionUnavailable},
+		{name: "unconfirmed absence", probeErr: &rpc.Error{Code: "not_found"}, want: roleswire.SessionUnavailable},
+		{name: "node confirmed missing", probeErr: missing, want: roleswire.SessionGone},
+		{name: "deleted row", row: deleted, want: roleswire.SessionGone},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newFakeHub().withMachine()
+			f.devices = []Device{{ID: machine, Online: !test.offline, Reachable: !test.offline}}
+			f.nodes = map[string]nodeAnswer{
+				DeviceSessionGet: func(string, json.RawMessage) (any, error) {
+					return map[string]any{"session": test.row, "ok": test.row.SessionID != ""}, test.inventoryError
+				},
+				"session.info": func(string, json.RawMessage) (any, error) { return nil, test.probeErr },
+			}
+			s := New(Options{Hub: f, Logf: testLogf(t)})
+			if test.hibernated {
+				putTestTreeNode(s, proto.SessionTreeNode{MachineID: machine, SessionID: session, Hibernated: true})
+			}
+			state, availability := (rolesHost{s: s}).LiveSessionState(t.Context(), machine, session)
+			if availability != test.want {
+				t.Fatalf("session availability = %q (%q), want %q", availability, state, test.want)
+			}
+		})
 	}
 }

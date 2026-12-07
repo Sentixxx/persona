@@ -2,13 +2,12 @@
 // user picks; a project's detail page draws it through the Project Detail slot.
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { t } from "../../i18n";
-import { errorText } from "../../lib/api";
 import { conversationPage } from "../../lib/conversation-page";
 import { navigate } from "../../lib/router";
 import { Button, Dialog, Loading, Pill, toast } from "../../ui/atoms";
 import { ListError } from "../../ui/ListError";
 import { Empty, Tag } from "../../views/assistant/parts";
-import { deleteRole, listRoles, openRole, type RoleRecord } from "./api";
+import { deleteRole, listRoles, openRole, roleErrorText, type RoleRecord } from "./api";
 import { layoutRoles } from "./hierarchy";
 import { archetypeLabel, RoleFormDialog } from "./RoleFormDialog";
 
@@ -54,14 +53,14 @@ function RoleRowView({
       className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 py-2.5" style={{ paddingLeft: depth * 20 }}>
       <div className="min-w-0 space-y-1">
         <div className="flex flex-wrap items-center gap-2">
-          <span className="break-words text-[13.5px] font-medium text-ink" data-role-name>{spec.name}</span>
-          <span className="text-[11.5px] text-ink-3" data-role-slug>{spec.slug}</span>
+          <span className="break-words text-meta font-medium text-ink" data-role-name>{spec.name}</span>
+          <span className="text-submeta text-ink-3" data-role-slug>{spec.slug}</span>
           {spec.archetype && <Tag tone="accent">{archetypeLabel(spec.archetype)}</Tag>}
           <Pill>{spec.residency === "resident" ? t("roles.residency_resident") : t("roles.residency_on_demand")}</Pill>
           <Pill tone={stateTone(state)}>{stateLabel(state)}</Pill>
           {spec.locked_root && <Tag>{t("roles.locked_root")}</Tag>}
         </div>
-        {reportsToName && <p className="text-[12px] text-ink-3" data-role-reports-to>{t("roles.reports_to_label")}: {reportsToName}</p>}
+        {reportsToName && <p className="text-label text-ink-3" data-role-reports-to>{t("roles.reports_to_label")}: {reportsToName}</p>}
       </div>
       <div className="flex flex-wrap items-center gap-2">
         <Button size="sm" tone="secondary" icon="arrowUpRight" busy={busy} testId={`role-open-${spec.slug}`} onClick={onOpen}>{t("roles.open_button")}</Button>
@@ -78,6 +77,7 @@ export function ScopeRolesPanel({
   scopeID,
   title,
   rootAnchor,
+  manager,
   onChanged,
 }: {
   scopeKind: string;
@@ -85,6 +85,8 @@ export function ScopeRolesPanel({
   title?: string;
   /** A name for what the scope's root role hangs from (the project), shown under the title. */
   rootAnchor?: string;
+  /** The non-default manager whose roles these are; kept on every request and on the Open link. */
+  manager?: string;
   /** Called after a role was added, changed or archived. */
   onChanged?: () => void;
 }) {
@@ -99,11 +101,11 @@ export function ScopeRolesPanel({
   const load = useCallback(async () => {
     setError("");
     try {
-      setRecords(await listRoles(scopeID, scopeKind));
+      setRecords(await listRoles(scopeID, scopeKind, manager));
     } catch (err) {
-      setError(errorText(err));
+      setError(roleErrorText(err));
     }
-  }, [scopeID, scopeKind]);
+  }, [scopeID, scopeKind, manager]);
 
   useEffect(() => {
     setRecords(null);
@@ -122,15 +124,15 @@ export function ScopeRolesPanel({
     if (opening) return;
     setOpening(record.id);
     try {
-      const opened = await openRole(record.spec.scope_id, record.spec.slug);
+      const opened = await openRole(record.spec.scope_id, record.spec.slug, manager);
       if (opened.bound_session_id) {
-        navigate(conversationPage(opened.bound_session_id, opened.bound_machine_id, undefined, undefined, true));
+        navigate(conversationPage(opened.bound_session_id, opened.bound_machine_id, manager, undefined, true));
       } else {
         toast(t("roles.opened_toast", { name: record.spec.name }), "ok");
         void load();
       }
     } catch (err) {
-      toast(errorText(err), "error");
+      toast(roleErrorText(err), "error");
     } finally {
       setOpening("");
     }
@@ -140,12 +142,12 @@ export function ScopeRolesPanel({
     if (!archiving || archiveBusy) return;
     setArchiveBusy(true);
     try {
-      await deleteRole(archiving.spec.scope_id, archiving.spec.slug);
+      await deleteRole(archiving.spec.scope_id, archiving.spec.slug, manager);
       toast(t("roles.archived_toast", { name: archiving.spec.name }), "ok");
       setArchiving(null);
       changed();
     } catch (err) {
-      toast(errorText(err), "error");
+      toast(roleErrorText(err), "error");
     } finally {
       setArchiveBusy(false);
     }
@@ -162,8 +164,8 @@ export function ScopeRolesPanel({
       className="space-y-3 rounded-card bg-surface p-4 shadow-card sm:p-5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0">
-          <h2 className="text-[12px] font-medium text-ink-3">{title ?? t("roles.panel_title")}</h2>
-          {rootAnchor && <p className="text-[12px] text-ink-3">{t("roles.anchor_caption", { anchor: rootAnchor })}</p>}
+          <h2 className="text-label font-medium text-ink-3">{title ?? t("roles.panel_title")}</h2>
+          {rootAnchor && <p className="text-label text-ink-3">{t("roles.anchor_caption", { anchor: rootAnchor })}</p>}
         </div>
         <Button size="sm" tone="secondary" icon="plus" testId="role-add" onClick={() => setAdding(true)}>{t("roles.add_button")}</Button>
       </div>
@@ -179,7 +181,7 @@ export function ScopeRolesPanel({
           {layout.tree.length > 0 && <ul className="divide-y divide-line" data-roles-tree>{layout.tree.map((row) => draw(row.record, row.depth))}</ul>}
           {layout.unattached.length > 0 && (
             <div className="space-y-1 border-t border-line pt-3" data-roles-unattached>
-              <h3 className="text-[12px] font-medium text-ink-3">{t("roles.unattached_section")}</h3>
+              <h3 className="text-label font-medium text-ink-3">{t("roles.unattached_section")}</h3>
               <ul className="divide-y divide-line">{layout.unattached.map((r) => draw(r, 0))}</ul>
             </div>
           )}
@@ -187,11 +189,11 @@ export function ScopeRolesPanel({
       )}
 
       {adding && (
-        <RoleFormDialog scopeKind={scopeKind} scopeID={scopeID} roles={records ?? []} defaultReportsTo={root?.record.id}
+        <RoleFormDialog scopeKind={scopeKind} scopeID={scopeID} manager={manager} roles={records ?? []} defaultReportsTo={root?.record.id}
           onClose={() => setAdding(false)} onSaved={changed} />
       )}
       {editing && (
-        <RoleFormDialog scopeKind={scopeKind} scopeID={scopeID} roles={records ?? []} existing={editing}
+        <RoleFormDialog scopeKind={scopeKind} scopeID={scopeID} manager={manager} roles={records ?? []} existing={editing}
           onClose={() => setEditing(null)} onSaved={changed} />
       )}
       {archiving && (
@@ -200,7 +202,7 @@ export function ScopeRolesPanel({
             <Button tone="quiet" disabled={archiveBusy} onClick={() => setArchiving(null)}>{t("common.cancel")}</Button>
             <Button tone="danger" busy={archiveBusy} testId="role-archive-confirm" onClick={() => void archive()}>{t("roles.archive_action")}</Button>
           </>}>
-          <p className="text-[13px] leading-relaxed text-ink-2">{t("roles.archive_body")}</p>
+          <p className="text-meta leading-relaxed text-ink-2">{t("roles.archive_body")}</p>
         </Dialog>
       )}
     </section>
