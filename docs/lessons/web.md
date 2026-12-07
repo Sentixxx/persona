@@ -1811,3 +1811,17 @@ and use the existing message outline when the passage cannot be matched in the d
 ## Keep active rolling text in flex flow inside `<button>`
 
 In Chromium, placing a child with `position: absolute` inside a shrink-to-fit (`w-fit`) `<button>` alongside `min-w-0 shrink` makes `border-box` width measurement subtract the button's horizontal padding and collapse the active label box down to ~18 px, prematurely ellipsizing short labels during blur-roll transitions. Keep the active label (`TurnStatusVerb` in `web/src/views/chat/TurnStatusCapsuleBody.tsx`) in normal flex flow so the button measures its natural width, and position only the transient outgoing ghost text (`verb.outgoing`) absolutely (`top-0 left-0 pointer-events-none`) with no inline `width` freeze.
+
+## A Playwright click on a touch page turns it into a mouse page (#24422)
+
+`locator.click()` in a context with `hasTouch` still sends mouse pointer events (`pointerType: "mouse"`). The page takes
+the first one as a mouse plugged in (`lib/viewport.ts` `useFinePointer`, its one-time mouse promotion) and switches to
+its fine-pointer layout halfway through the test: on the Terminal page the bar under the terminal moved into the header,
+the key bar stopped being the way to saved commands, and a tap on the open tab no longer opened its menu, so the phone
+run tested the desktop. A touch run uses `locator.tap()` for every press, and a long press goes through CDP
+(`Input.dispatchTouchEvent` `touchStart`, wait for the menu, `touchEnd`), since Playwright has no touch hold
+(`web/e2e/shell-tabs.mjs`). A failed hub request whose code is `internal` is shown with the hub's generic words, not the
+node's, so an e2e check on a refusal matches the action's prefix ("Couldn't rename"), not the node's text. A touch
+target checked right after its popover opens is measured by layout (`offsetHeight`), as a fading-in block is (#23000): its
+box on screen (`getBoundingClientRect`) still has the `pop-in` animation's 0.96 scale, which Playwright's
+`reducedMotion: "reduce"` does not stop for an inline animation, so a 44 px row read 42.24 px.
