@@ -698,3 +698,21 @@ phone widths, light and dark, and standard and large text. Save the output outsi
 ```sh
 node web/e2e/extension-web-bundle.mjs http://127.0.0.1:5173 /tmp/persona-web-bundle chromium
 ```
+
+## The Terminal page and My terminals (#24421)
+
+```sh
+MOCK_TERMINAL_STREAM=1 MOCK_TERMINAL_CONTROL=1 MOCK_TERMINAL_PANES=1 MOCK_HOME_TERMINAL=1 PORT=<hub port> python3 scripts/mock/mock_hub.py &
+(cd web && PERSONA_HUB_URL=http://127.0.0.1:<hub port> npx vite --port <web port> --strictPort &)
+node web/e2e/home-terminal.mjs http://127.0.0.1:<web port> --hub http://127.0.0.1:<hub port> --shots <out directory>
+```
+
+At 1280 × 800 and 390 × 844 (touch), light and dark, default and large text: the sidebar's Terminal row (the phone:
+Terminal in Agents +, with the Agents header's switch read in full) opens a shell in the home space with one
+`{home: true, reuse: true}` request, typing reaches it, **+** opens a second tab, the strip lists both, `/shell` after a
+reload opens the last one without asking again, the switcher says why the others cannot be picked, a computer without a
+terminal app and an offline one are said, never swapped; on the desktop also the shortcut, ⌘K (no row for a computer
+that cannot keep terminals) and the sidebar's My terminals group. At 844 × 390 (a phone on its side) the switcher, the
+strip and **+** are in the header. A failed **+** is said over its shell, goes with another tab, and its Retry asks for
+a new tab again; a failure where a closed terminal was is said there. With the mock restarted on
+`MOCK_HOME_TERMINAL=old` or `=node_old`, `--mode old` / `--mode node_old` check what an older hub or older nodes show.

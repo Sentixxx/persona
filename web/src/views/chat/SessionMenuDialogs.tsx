@@ -14,6 +14,7 @@ import { showSide } from "../../lib/side-panel";
 import { dropSession, getSession, refresh, refreshAssistant, upsertSession } from "../../lib/store";
 import type { Session } from "../../lib/types";
 import { Button, Dialog, toast } from "../../ui/atoms";
+import { homeSession } from "../../lib/space-name";
 import { currentLanguage, t } from "../../i18n";
 import { cleanupReady, KEEP, runCleanup, useAgentWorktree, WorktreeCleanup, type Cleanup } from "./SessionWorktreeCleanup";
 
@@ -90,8 +91,10 @@ export function RenameDialog({ session, open, onClose }: { session: Session; ope
 }
 
 // "Rename space": the terminal engine's workspace (herdr's, an Orca worktree), or Paseo's project (and the pins / mutes
-// that name it). The hint names the engine (#17053).
+// that name it). The hint names the engine (#17053). Never the computer's home space (My terminals, lib/space-name.ts):
+// its node keeps it by its label, and no menu offers it.
 export function RenameSpaceDialog({ session, open, onClose }: { session: Session; open: boolean; onClose: () => void }) {
+  const home = homeSession(session);
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   useEffect(() => {
@@ -101,7 +104,7 @@ export function RenameSpaceDialog({ session, open, onClose }: { session: Session
   const next = name.trim();
   const save = async () => {
     if (busy) return; // a second Enter while the first rename is out
-    if (!session.space_id || !next || next === session.space_name) return onClose();
+    if (home || !session.space_id || !next || next === session.space_name) return onClose();
     setBusy(true);
     try {
       await api(`/machines/${enc(session.machine_id)}/spaces/${enc(session.space_id)}/rename`, { method: "POST", json: { name: next } });
@@ -116,7 +119,7 @@ export function RenameSpaceDialog({ session, open, onClose }: { session: Session
   };
   return (
     <Dialog
-      open={open}
+      open={open && !home}
       onClose={onClose}
       title={t("chat-sessiondialogs.rename_space")}
       footer={

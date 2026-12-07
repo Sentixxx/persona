@@ -66,6 +66,7 @@ import { SidebarUsage as SidebarUsageContent } from "./UsageBars";
 import type { MenuNode } from "../lib/node-actions";
 import type { MenuAt } from "../ui/menu-model";
 import { useSidebarTerminals } from "../lib/sidebar-terminals";
+import { useShellEntry } from "../lib/shell-entry";
 import { usePanes } from "../lib/terminal-panes";
 import { buildTerminalTree, filterTerminalTree, shellsOnly, type TermSpace } from "../lib/terminals";
 import type { LinkTargetSpace } from "./LinkTodoDialog";
@@ -418,6 +419,8 @@ export function Sidebar({ route, onSearch, onNewAgent, onNavigate, workspaceActi
   const leaderTotal = visibleSectionCounts(counts, directions.map((d) => d.id), recentFolded ? [] : recent.map((c) => c.session_id));
   const { nav, track, reg, hover, highlight } = useGlide(activeKey);
   const go = useGo(onNavigate);
+  const shellEntry = useShellEntry();
+  const goShell = useGoShell(go, route);
   // A project manager's row opens its conversation, asking the hub to start it first when it has none (its route, the
   // project's page, stays the link's target for a new tab).
   const latestProjects = useRef(projects);
@@ -585,6 +588,9 @@ export function Sidebar({ route, onSearch, onNewAgent, onNavigate, workspaceActi
           />
         )}
 
+        {/* Terminal (/shell), the computer's home-space shells (lib/shell-entry.ts) */}
+        {active && shellEntry && <NavRow k="shell" reg={reg} hover={hover} active={route.name === "shell"} to={{ name: "shell" }} go={goShell} label={t("sidebar.nav_shell")} icon="terminal" />}
+
         {false && active && (workBrowserReady ? <PendingAgents route={route} reg={reg} hover={hover} go={go} onNewAgent={onNewAgent} onNavigate={onNavigate} />
           : !(narrow && route.name === "agent-list") && <AgentsBlock reg={reg} hover={hover} activeKey={activeKey} go={go} onNewAgent={onNewAgent} onNavigate={onNavigate} workspaceActions={workspaceActions} foldable />)}
         {false && !workBrowserReady && <NavRow k="terminal" reg={reg} hover={hover} active={activeKey === "terminal"} to={{ name: "terminal" }} go={go} label={t("work-entry.title")} icon={HISTORY_ICON} />}
@@ -616,6 +622,19 @@ export function Sidebar({ route, onSearch, onNewAgent, onNavigate, workspaceActi
       <SidebarUsage />
     </aside>
   );
+}
+
+/** The Terminal row's way there (lib/shell-entry.ts): from the Terminal page itself it takes the place of the shell on
+ *  screen, which the page then puts back, so Back does not land on the same shell again. It is lit on any of the page's
+ *  addresses; a shell of the opt-in listing is lit too (lib/persona-nav.ts sidebarActiveKey). */
+function useGoShell(go: GoFn, route: Route): GoFn {
+  const onShell = route.name === "shell";
+  return useCallback<GoFn>((to, open) => go(to, () => {
+    if (open?.()) return true;
+    if (!onShell) return false;
+    navigate(to, true);
+    return true;
+  }), [go, onShell]);
 }
 
 function PendingAgents({ route, reg, hover, go, onNewAgent, onNavigate }: {
