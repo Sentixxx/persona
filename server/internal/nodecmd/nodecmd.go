@@ -98,6 +98,8 @@ func Run(ctx context.Context, stop func(), args []string, b Build) (handled bool
 		return true, runNode(ctx, rest, b)
 	case "net":
 		os.Exit(netCommand(ctx, rest, os.Stdin, os.Stdout, os.Stderr))
+	case "lark-cli-run":
+		os.Exit(nodeclient.RunLarkCLI(ctx, rest, os.Stdin, os.Stdout, os.Stderr))
 	case "hook":
 		nodeclient.RunHook(ctx, rest, os.Stdin, os.Stdout)
 	case node.CodexHookCommand:
