@@ -84,6 +84,8 @@ function stateLabel(state: SessionTreeState): string {
       return t("session-tree.state_failed");
     case "canceled":
       return t("session-tree.state_canceled");
+    case "archived":
+      return t("session-tree.state_completed");
   }
 }
 
@@ -102,6 +104,7 @@ function toStatusMark(state: SessionTreeState): StatusMarkState {
     case "error":
       return "error";
     case "canceled":
+    case "archived":
       return "offline";
   }
 }
