@@ -1186,8 +1186,12 @@ of entry goes through the same design. The central lists keep the entries they h
   1. the registry, with `saved` (S1, #15182);
   2. the Inbox's routes, bus methods, hooks and snapshot part (S4, #15418), as the module "inbox"
      (`server/internal/assistant/inbox_module.go`);
-  3. `registerRoutes` and `registerLoop` (#7891);
-  4. `registerTools`, with or just before the Inbox's tools (S5).
+  3. the knowledge base's bus methods, events, loops and hello and stop hooks (#22702), as the module "knowledge"
+     (`server/internal/assistant/knowledge/module.go`), with the raw bus method and the event, hello and stop slots.
+     Its loops take the `Loop` slot #16163 designed, `server/internal/assistant/kernel/seam/loops.go` as draft
+     #16183 wrote it, which `registerLoop` then adds the listed loops through;
+  4. `registerRoutes` and `registerLoop` (#7891);
+  5. `registerTools`, with or just before the Inbox's tools (S5).
 
   Until a slot exists, its entries go where they went before. The route calls already in `New`, and the tools and
   loops already listed, stay where they are.
@@ -1239,12 +1243,17 @@ func (Module) Name() seam.ModuleName { return seam.NewModuleName("saved") }
   by dots (`inbox.repo_mutes`), a name no domain lists as a module's, and a nil `fn`; `Kernel.Bus` refuses a name
   another module registered. A domain lists its modules' methods from an init() in its own wire file,
   `func init() { addModuleMethods(…) }` (`server/internal/assistantwire/module_methods.go`; the Inbox's are in
-  `server/internal/assistantwire/inbox_bus.go`), so a module cannot take a name the central dispatch answers.
+  `server/internal/assistantwire/inbox_bus.go`, the knowledge base's in `server/internal/assistantwire/kb.go`), so a
+  module cannot take a name the central dispatch answers.
   `BusHub.request` asks `Registry.Answer` after its own cases, where the Inbox's switch was, and before the extension
   manager and the devices: the params are decoded into `P` once (a field `P` lacks is ignored), a body that does not
   decode is answered `invalid_params` as the switch answered it, and the reply is encoded as the bus encodes answers.
   `P` and `R` are contract types (`typed-seam-contract` in `TestDomainTyped` checks every instantiation, inferred type
-  arguments included). archguard's `TestModuleBusMethodsAreNoCentralCase` keeps the list off the central
+  arguments included). `seam.NewRawBusMethod[R](name, fn)`, or `NewTypedRawBusMethod` bound to a descriptor, takes
+  the same names and hands `fn` the params as they came, for a module whose calls decode the way an entry of its own
+  decodes them: the knowledge base's kb.* calls share `DecodeParams` with the apps' and MCP's entry, which refuses an
+  unknown field, more than 1 MiB and more than one object, and `NewBusMethod`'s decoder would loosen that; `fn`
+  answers what it refuses itself. archguard's `TestModuleBusMethodsAreNoCentralCase` keeps the list off the central
   dispatch: it reads the cases of `BusHub.request`, of each function in package assistant it hands the method name
   to, and of the extension manager's and the devices' `Request`, and fails on a listed name among them or on a case
   whose name is not a string literal or constant. `TestTheCentralSwitchLeavesTheKernelsBusMethods`
@@ -1255,7 +1264,11 @@ func (Module) Name() seam.ModuleName { return seam.NewModuleName("saved") }
   (`server/internal/assistant/seam_slots.go`). Ids that name no session run no hook and are logged as they came: that
   is the hub's bad input, not a defect. No hook takes `(machine, session string)`.
 - **Handshake.** `Kernel.Connected(func(ctx))`: after each handshake with the hub, once the connection counts as up,
-  on a goroutine of its own (`BusHub.onHello`).
+  on a goroutine of its own (`BusHub.onHello`). `Kernel.Helloed(func(ctx))` runs earlier, once the hello is kept and
+  before the connection counts as up, on a goroutine of its own: the knowledge base files there the agents' turns that
+  waited for the hub's kb settings.
+- **Stop.** `Kernel.Stopped(func())`: as `BusHub.Serve` returns, after the connection's last calls; the knowledge base
+  lets its data directory go for good there.
 - **Snapshot part.** `Kernel.Snapshot(func(ctx, *assistantwire.Snapshot))`: where `Service.snapshot` filled the
   Inbox's part, before `snap.Work`, because `fleetTakeSnapshot` reads the parts back.
 - **One hook of a kind per module.** A hook has no name of its own, so its module is its key: a second hook of a
