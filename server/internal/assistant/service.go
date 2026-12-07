@@ -533,7 +533,7 @@ type Service struct {
 	sockets   sync.Once
 	socketMux *http.ServeMux
 	// navMu: one change of the user's navigation choices at a time, each read and written whole (navigation.go)
-	navMu            sync.Mutex
+	navMu               sync.Mutex
 	idleArchiveAudit    idleArchiveAuditBook   // agent_archive_idle.go: audited guarded idle archive-and-close records
 	commandGate         commandGatePolicyCache // command_gate_reload.go: file-only assistant.command_gate cache
 	commandGateWake     chan struct{}

@@ -128,6 +128,7 @@ func TestReservedHotUpdateCapabilitiesAreNotAnnounced(t *testing.T) {
 		}
 	}
 }
+
 // The home space (#24420) is announced with its method and the params both ends read.
 func TestPaneHomeSpaceIsAnnounced(t *testing.T) {
 	if !slices.Contains(Announced, PaneHomeSpace) || slices.Contains(Required, PaneHomeSpace) {
