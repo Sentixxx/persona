@@ -143,7 +143,7 @@ fi
 cp models.json ` + settings
 			} else {
 				stream = agyReviewStream(verdict, "")
-				flags = []string{"--agent", agyModelRunAgentName, "--disable-slash-commands", "--settings", "stream-json"}
+				flags = []string{"--agent", agyModelRunAgentName, "--disable-slash-commands", "--settings", "--input-format", "stream-json"}
 				instrument = `test "$AGY_CLI_DISABLE_AUTO_UPDATE" = true
 cp settings.json ` + settings + `
 cat .agents/agents/persona-model-run/agent.md >> ` + settings + `
@@ -174,6 +174,17 @@ printf '%s' "$HOME" > ` + home
 				t.Fatalf("review directory still exists: %v", err)
 			}
 			if agent == "agy" {
+				// Antigravity's stdin transport wraps the evidence JSON in a user event.
+				var user struct {
+					Event   string `json:"event"`
+					Message struct {
+						Content string `json:"content"`
+					} `json:"message"`
+				}
+				if err := json.Unmarshal([]byte(input), &user); err != nil || user.Event != "user" {
+					t.Fatalf("decode Antigravity stdin user event: event=%q err=%v", user.Event, err)
+				}
+				input = user.Message.Content
 				for _, setting := range []string{"tools: []", "mcpServers: []", "commandExecutionPolicy: off", "plugins: []",
 					"inheritMcp: false", "inheritCustomizations: false", `"deny"`, `"command(*)"`, `"mcp(*)"`} {
 					if !strings.Contains(read("settings"), setting) {
