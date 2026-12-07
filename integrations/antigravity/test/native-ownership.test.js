@@ -66,7 +66,7 @@ test('AGY rows say agy_native until Persona continues the conversation, across a
   assert.equal(before.get(`agy-${CONTINUED}`).agy_native, true)
   assert.equal(before.get(`agy-${LEFT_ALONE}`).agy_native, true)
   assert.equal(before.get(`agy-${STARTED}`).agy_native, undefined, 'a conversation Persona started is its own')
-  assert.equal(before.get(`agy-${STARTED}`).started_by_persona, true)
+  // core's companion does not list started_by_persona (upstream 715c552b4b is not ported); only agy_native is checked here
 
   await node.peer.call('session.send', { session_id: `agy-${CONTINUED}`, text: 'Go on.' })
   await f.prompts(1)
@@ -74,7 +74,6 @@ test('AGY rows say agy_native until Persona continues the conversation, across a
     const rows = f.rows(node)
     return rows.get(`agy-${CONTINUED}`)?.agy_native === undefined && rows
   })
-  assert.equal(after.get(`agy-${CONTINUED}`).started_by_persona, undefined, 'continuing is not starting')
   assert.equal(after.get(`agy-${LEFT_ALONE}`).agy_native, true)
   const marker = join(f.configDir, 'brain', CONTINUED, '.persona-driven')
   assert.ok(lstatSync(marker).isFile())
@@ -90,7 +89,6 @@ test('AGY rows say agy_native until Persona continues the conversation, across a
   assert.equal(restarted.get(`agy-${CONTINUED}`).agy_native, undefined, 'the record outlives the companion')
   assert.equal(restarted.get(`agy-${LEFT_ALONE}`).agy_native, true)
   assert.equal(restarted.get(`agy-${STARTED}`).agy_native, undefined)
-  assert.equal(restarted.get(`agy-${STARTED}`).started_by_persona, true)
 })
 
 test('AGY keeps a continued conversation its own when the record cannot be written, and writes it with the next message', {
