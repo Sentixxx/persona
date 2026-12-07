@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/navprefs"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/extmgr"
 )
@@ -218,11 +219,11 @@ func (s *Service) showPagesInSidebar(ctx context.Context, id string) error {
 	}
 	s.navMu.Lock()
 	defer s.navMu.Unlock()
-	var n navigation
+	var n navprefs.Record
 	if _, err := st.Setting(ctx, navigationKey, &n); err != nil {
 		return err
 	}
-	pages := sidebarPages{Order: []string{}, Shown: []string{}, Hidden: []string{}}
+	pages := navprefs.Pages{Order: []string{}, Shown: []string{}, Hidden: []string{}}
 	if n.Pages != nil {
 		pages = *n.Pages
 	}
@@ -243,7 +244,7 @@ func (s *Service) showPagesInSidebar(ctx context.Context, id string) error {
 	if pages.Hidden == nil {
 		pages.Hidden = []string{}
 	}
-	if err := pages.check(); err != nil {
+	if err := pages.Check(); err != nil {
 		return err
 	}
 	n.Pages = &pages

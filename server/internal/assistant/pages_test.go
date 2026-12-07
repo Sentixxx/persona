@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/nwverse/persona/sdk/go/wire"
+	"github.com/nwverse/persona/server/internal/assistant/navprefs"
 	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/extension"
@@ -301,7 +302,7 @@ func TestPagesOwnerActions(t *testing.T) {
 	if got := s.pagePlaces(ctx, i18n.En); len(got) != 4 {
 		t.Fatalf("the index and three pinned pages: %+v", got)
 	}
-	var nav navigation
+	var nav navprefs.Record
 	if _, err := s.store().Setting(ctx, navigationKey, &nav); err != nil || nav.Pages == nil {
 		t.Fatalf("%+v %v", nav, err)
 	}

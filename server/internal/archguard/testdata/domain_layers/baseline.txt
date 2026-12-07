@@ -77,6 +77,8 @@ internal/assistant/kblark app-exported-record Doc #13449
 internal/assistant/kblark app-exported-record Minute #13449
 internal/assistant/kblark app-exported-record Result #13449
 internal/assistant/kernel app-exported-record 1
+internal/assistant/knowledge app-exported-record 1
+internal/assistant/navprefs app-exported-record 4
 internal/assistant/projects app-exported-record 5
 internal/assistant/repository app-exported-record 10
 internal/assistant/repositorystore app-exported-record 2

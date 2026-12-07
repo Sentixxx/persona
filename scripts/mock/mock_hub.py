@@ -21793,7 +21793,7 @@ NAVIGATION_SECTION = re.compile(r"[a-z][a-z0-9_]{0,31}")  # one of Overview's ow
 
 
 def navigation_overview_ok(cards):
-    """Whether `cards` is Overview's arrangement as the manager takes it (server/internal/assistant/navigation.go): its
+    """Whether `cards` is Overview's arrangement as the manager takes it (server/internal/assistant/navprefs/navprefs.go): its
     cards and its own sections (#10905), each once."""
     if not isinstance(cards, list) or len(cards) > 256:
         return False
