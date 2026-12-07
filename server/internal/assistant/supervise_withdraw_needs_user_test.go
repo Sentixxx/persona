@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/availability"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 )
@@ -102,7 +103,7 @@ func TestSupervisorWithdrawsItsNeedsUserQuietly(t *testing.T) {
 		}
 	}
 	for _, ask := range s.availabilityAsks(ctx, time.Now().Add(-time.Hour)) {
-		if ask.kind == "decision" && ask.who == askByOwner {
+		if ask.Kind == "decision" && ask.Who == availability.AskByOwner {
 			t.Fatalf("the withdrawn decision counts as the owner's answer: %+v", ask)
 		}
 	}

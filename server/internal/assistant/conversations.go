@@ -1195,7 +1195,7 @@ func (s *Service) sendRelay(ctx context.Context, machine, to string, msg relayMs
 			return superviseRoundReply{}, false, err
 		}
 	}
-	s.availInput(machine, to, relayKind(msg), time.Now())
+	s.availability().AvailInput(machine, to, relayKind(msg), time.Now())
 	var res superviseRoundReply
 	if msg.Tool == superviseTool {
 		if hold {

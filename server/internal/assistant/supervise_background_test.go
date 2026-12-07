@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/availability"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -1434,7 +1435,7 @@ func TestMainSupervisionRoundsAreSupervisionRounds(t *testing.T) {
 	waitFor(t, "main's supervision round", func() bool {
 		rounds = nil
 		for _, e := range testEvents(s) {
-			if e.Kind == roundEvent && e.SessionID == "conv1" {
+			if e.Kind == availability.RoundEvent && e.SessionID == "conv1" {
 				rounds = append(rounds, e.Detail)
 			}
 		}
@@ -1444,13 +1445,9 @@ func TestMainSupervisionRoundsAreSupervisionRounds(t *testing.T) {
 		t.Fatalf("main's round: %+v", rounds[0])
 	}
 
-	s.avail.mu.Lock()
-	s.avail.rounds[[2]string{"server", "bg-late"}] = availRound{source: roundOther, started: time.Now()}
-	s.avail.mu.Unlock()
-	s.availStartedBy("server", "bg-late", proto.SourceSupervision, time.Now())
-	s.avail.mu.Lock()
-	got := s.avail.rounds[[2]string{"server", "bg-late"}].source
-	s.avail.mu.Unlock()
+	s.availability().SeedRound("server", "bg-late", availability.RoundOther, time.Now())
+	s.availability().AvailStartedBy("server", "bg-late", proto.SourceSupervision, time.Now())
+	got := s.availability().RoundSource("server", "bg-late")
 	if got != proto.SourceSupervision {
 		t.Fatalf("the round already under way is %q", got)
 	}
