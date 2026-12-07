@@ -113,6 +113,7 @@
   "scope_assistant_events": "Tell your Persona main chat what it observes (events it can pass on to you; it cannot start or change chats)",
   "scope_lark_messages_read": "Receive newly synced Lark message metadata events (binding, chat ID, message ID, sender open ID, time and type; no message bodies)",
   "scope_call": "Call the API of extension “{id}”",
+  "scope_device_relay": "Communicate with paired devices over channel “{channel}”",
   "slot_nav_page": "Entry in the main navigation",
   "slot_overview_card": "Card on the overview",
   "slot_capsule_card": "Card in Android’s cross-app floating capsule (outside the app)",

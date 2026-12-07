@@ -40,6 +40,7 @@ function world(
   env: Record<string, string> = { HOME: '/home/me' },
   opts: {
     onPermission?: PermResponder
+    onElicitation?: PermResponder
     corePermission?: (e: Record<string, unknown>) => unknown | Promise<unknown>
     stepToolUses?: StepToolUse[]
     onCompact?: CompactResponder
@@ -57,13 +58,14 @@ function world(
   let sessionId = SESSION
   let sessionModel = 'claude-sonnet-5-5'
   let permCalls = 0
+  let elicitationCalls = 0
   mock.env(on, env)
   const clock = mock.clock(on, { now: 1_000 })
   on('session.start', (_$, e) => ({ cwd: e.cwd }))
   on('session.id', () => ({ value: sessionId }))
   on('session.model', () => ({ value: sessionModel }))
   on('session.version', () => ({ value: { version: '2.1.330', base: '2.1.330' } }))
-  on('fs.read', () => ({ value: '{"name":"persona","version":"0.3.3"}' }))
+  on('fs.read', () => ({ value: '{"name":"persona","version":"0.3.4"}' }))
   on('ui.log', () => ({ value: undefined }))
   on('turn.start', (_$, e) => ({ turnId: e.turnId }))
   on('turn.complete', () => ({ text: 'done' }))
@@ -124,6 +126,11 @@ function world(
       if ('fail' in next) throw new Error('connection refused')
       return { value: { status: next.status, ok: next.status === 200, headers: {}, text: JSON.stringify(next.body) } }
     }
+    if (e.url.endsWith('/elicitation')) {
+      const next = await opts.onElicitation?.(parsed, ++elicitationCalls) ?? { fail: true as const }
+      if ('fail' in next) throw new Error('connection refused')
+      return { value: { status: next.status, ok: next.status === 200, headers: {}, text: JSON.stringify(next.body) } }
+    }
     const next = polls.shift() ?? { fail: true }
     if ('fail' in next) throw new Error('connection refused')
     return { value: { status: next.status, ok: next.status === 200, headers: {}, text: JSON.stringify(next.body) } }
@@ -174,6 +181,88 @@ function permEvent(overrides: Record<string, unknown> = {}) {
     ...overrides,
   }
 }
+
+const elicitationForm = {
+  session_id: SESSION,
+  mcp_server_name: 'example-mcp',
+  message: 'Choose a color',
+  requested_schema: { type: 'object', properties: { color: { type: 'string' } } },
+  agent_id: 'example-agent',
+}
+
+const elicitationPoll = { status: 200, body: { permissions: true, elicitation: true, retry_ms: 60_000 } }
+
+type TestElicitation = { Elicitation: (input: Record<string, unknown>) => Promise<unknown> }
+type OnTestElicitation = (event: 'classic.Elicitation', handler: () => Record<string, unknown>) => void
+
+function elicitationOutput(action: string, content?: Record<string, unknown>) {
+  return { hookSpecificOutput: { hookEventName: 'Elicitation', action, ...(content === undefined ? {} : { content }) } }
+}
+
+describe('MCP elicitation bridge', () => {
+  test('renews one form request and forwards its acceptance content', async ($, on) => {
+    const content = { color: 'blue', enabled: true }
+    const w = world(on, [elicitationPoll], undefined, {
+      onElicitation: (_body, call) => ({ status: 200, body: call === 1 ? { action: 'renew' } : {
+        action: 'decide', decision: elicitationOutput('accept', content),
+      } }),
+    })
+    await $.session.start(start)
+    await w.clock.settle()
+    const classic = $.classic as unknown as TestElicitation
+    expect(await classic.Elicitation(elicitationForm)).toEqual(elicitationOutput('accept', content))
+    const requests = w.requests.filter(r => r.url.endsWith('/elicitation'))
+    expect(requests.length).toBe(2)
+    expect(requests[0]?.body).toMatchObject({ ...elicitationForm, req_id: expect.any(String), wait_ms: 25_000 })
+    expect(requests[1]).toEqual(requests[0])
+  })
+
+  test('passes through when an older node only authorizes tool permissions', async ($, on) => {
+    const w = world(on, [{ status: 200, body: { permissions: true, retry_ms: 60_000 } }])
+    const onElicitation = on as unknown as OnTestElicitation
+    onElicitation('classic.Elicitation', () => ({}))
+    await $.session.start(start)
+    await w.clock.settle()
+    const classic = $.classic as unknown as TestElicitation
+    expect(await classic.Elicitation(elicitationForm)).toEqual({})
+    expect(w.requests.filter(r => r.url.endsWith('/elicitation'))).toEqual([])
+  })
+
+  test('gives a local elicitation answer precedence without contacting the node', async ($, on) => {
+    const w = world(on, [elicitationPoll])
+    const onElicitation = on as unknown as OnTestElicitation
+    let answer: Record<string, unknown> = elicitationOutput('decline')
+    onElicitation('classic.Elicitation', () => answer)
+    await $.session.start(start)
+    await w.clock.settle()
+    const classic = $.classic as unknown as TestElicitation
+    expect(await classic.Elicitation(elicitationForm)).toEqual(answer)
+    answer = { block: 'Blocked by a local hook' }
+    expect(await classic.Elicitation(elicitationForm)).toEqual(answer)
+    expect(w.requests.filter(r => r.url.endsWith('/elicitation'))).toEqual([])
+  })
+
+  test('forwards URL actions and falls back to the computer when the node passes through', async ($, on) => {
+    const w = world(on, [elicitationPoll], undefined, {
+      onElicitation: (_body, call) => ({ status: 200, body: call === 3 ? { action: 'passthrough' } : {
+        action: 'decide', decision: elicitationOutput(call === 1 ? 'cancel' : 'accept'),
+      } }),
+    })
+    await $.session.start(start)
+    await w.clock.settle()
+    const classic = $.classic as unknown as TestElicitation
+    const url = {
+      session_id: SESSION, mcp_server_name: 'example-mcp', message: 'Confirm access',
+      mode: 'url', url: 'https://example.com/confirm', elicitation_id: 'example-request',
+    }
+    expect(await classic.Elicitation(url)).toEqual(elicitationOutput('cancel'))
+    expect(await classic.Elicitation(url)).toEqual(elicitationOutput('accept'))
+    expect(await classic.Elicitation(url)).toEqual({})
+    const requests = w.requests.filter(r => r.url.endsWith('/elicitation'))
+    expect(requests[0]?.body).toMatchObject({ ...url, req_id: expect.any(String), wait_ms: 25_000 })
+    expect(new Set(requests.map(r => r.body.req_id)).size).toBe(3)
+  })
+})
 
 describe('persona plugin', () => {
   test('loads the module and exports its registration hook', () => {
@@ -277,7 +366,7 @@ describe('persona plugin', () => {
     expect(poll?.socketPath).toBe('/home/me/.persona/node.sock')
     expect(poll?.body).toEqual({
       session_id: SESSION,
-      plugin_version: '0.3.3',
+      plugin_version: '0.3.4',
       observed_effort: { at_ms: 1000, reset: true },
       engine_version: '2.1.330',
       capabilities: ['busy_input', 'interrupt', 'settings', 'permissions'],
@@ -424,7 +513,7 @@ describe('persona plugin', () => {
     expect(cleared?.observed_effort).toEqual({ at_ms: 1600, reset: true })
   })
 
-  test('submits nothing late, empty or a slash command, and tells the node why', async ($, on) => {
+  test('submits nothing late, empty or a disallowed slash command, and tells the node why', async ($, on) => {
     const w = world(on, [{
       status: 200,
       body: {
@@ -490,16 +579,18 @@ describe('persona plugin', () => {
     expect(w.requests.filter(r => r.url.endsWith('/permission'))).toEqual([])
   })
 
-  test('reports classic hooks passed over after a main-loop turn uses tools without classic.PreToolUse', async ($, on) => {
+  test('suspends bridging after two missed turns and restores it on the next classic.PreToolUse', async ($, on) => {
     const w = world(
       on,
       [
         { status: 200, body: { messages: [], permissions: true, retry_ms: 60_000 } },
         { status: 200, body: { messages: [], permissions: false, retry_ms: 60_000 } },
+        { status: 200, body: { messages: [], permissions: true, retry_ms: 60_000 } },
       ],
       { HOME: '/home/me' },
       {
         stepToolUses: [{ tool_use_id: 'toolu_skipped', tool: 'Bash', input: { command: 'echo skipped' } }],
+        onPermission: () => ({ status: 200, body: { action: 'decide', decision: { behavior: 'allow' } } }),
       },
     )
     await $.session.start(start)
@@ -514,6 +605,13 @@ describe('persona plugin', () => {
       // drain the step
     }
     await w.clock.advance(2_000)
+    await $.turn.complete({ turnId: 'turn-passed-over', answer: 'done' } as never)
+    await w.clock.settle()
+    expect(w.requests.length).toBe(1)
+
+    await $.turn.start({ text: 'run another tool', turnId: 'second' } as never)
+    await $.turn.step({ turnId: 'second', index: 0, model: 'claude-sonnet-5-5', messageCount: 1 }).next()
+    await $.turn.complete({ turnId: 'second', answer: 'done' } as never)
     await w.clock.settle()
 
     expect(await $.classic.PermissionRequest(permEvent({ tool_use_id: 'toolu_skipped' }) as never)).toEqual({})
@@ -522,7 +620,11 @@ describe('persona plugin', () => {
     const polls = w.requests.filter(r => r.url.endsWith('/poll'))
     expect(polls.length).toBe(2)
     expect(polls[1]?.body).toMatchObject({ classic_passed_over: true })
-    await $.turn.complete({ turnId: 'turn-passed-over', answer: 'done' } as never)
+    await $.tool.call({ tool: 'Bash', tool_use_id: 'toolu_restored', agent_id: 'sub-1' } as never)
+    expect(w.requests[2]?.body.classic_passed_over).toBeUndefined()
+    expect(await $.classic.PermissionRequest(permEvent({ tool_use_id: 'toolu_restored' }) as never)).toEqual({
+      decision: { behavior: 'allow' },
+    })
   })
 
   test('keeps classic permission bridging when classic.PreToolUse reaches the plugin', async ($, on) => {
@@ -680,7 +782,9 @@ describe('persona plugin', () => {
     await w.clock.settle()
     expect(w.requests.filter(r => r.url.endsWith('/permission')).length).toBe(0)
 
-    await w.clock.advance(500)
+    await w.clock.advance(999)
+    expect(w.requests.filter(r => r.url.endsWith('/permission')).length).toBe(0)
+    await w.clock.advance(1)
     await w.clock.settle()
     expect(w.requests.filter(r => r.url.endsWith('/permission')).length).toBe(1)
 
@@ -808,7 +912,6 @@ describe('persona plugin', () => {
       on,
       [
         { status: 200, body: { messages: [], permissions: true, retry_ms: 1_000 } },
-        // Second /poll fails -> clears permissionAuth while the card is active.
         { fail: true },
       ],
       { HOME: '/home/me' },
@@ -837,13 +940,13 @@ describe('persona plugin', () => {
     expect(calls).toBe(13)
   })
 
-  test('still delivers /permission-done using the request socket even after /poll fails and clears permissionAuth', async ($, on) => {
+  test('still delivers /permission-done using the request socket after /poll revokes authorization', async ($, on) => {
     let releasePerm!: (ans: Answer) => void
     const w = world(
       on,
       [
         { status: 200, body: { messages: [], permissions: true, retry_ms: 100 } },
-        { fail: true }, // clears permissionAuth after 100 ms
+        { status: 200, body: { permissions: false, retry_ms: 60_000 } },
       ],
       { HOME: '/home/me' },
       {
@@ -860,7 +963,6 @@ describe('persona plugin', () => {
     const permP = $.classic.PermissionRequest(permEvent({ tool_input: { command: 'echo hi' } }) as never)
     await w.clock.settle()
 
-    // Let the second /poll fail and clear permissionAuth.
     await w.clock.advance(100)
     await w.clock.settle()
 
@@ -1026,17 +1128,20 @@ describe('persona plugin', () => {
     expect(dones[0]?.body.reason).toBe('permission_denied')
   })
 
-  test('falls back to passthrough after repeated transient fetch failures on /permission', async ($, on) => {
+  test('retries a new permission request during a poll outage and expires the cached authorization after two minutes', async ($, on) => {
     const w = world(
       on,
-      [{ status: 200, body: { messages: [], permissions: true, retry_ms: 60_000 } }],
+      [{ status: 200, body: { permissions: true, retry_ms: 1 } }, { fail: true }],
       { HOME: '/home/me' },
       {
-        onPermission: () => ({ fail: true }),
+        onPermission: (_body, call) => call <= 3
+          ? { fail: true }
+          : { status: 200, body: { action: 'decide', decision: { behavior: 'allow' } } },
       },
     )
     await $.session.start(start)
     await w.clock.settle()
+    await w.clock.advance(1)
 
     const permP = $.classic.PermissionRequest(permEvent() as never)
     await w.clock.settle()
@@ -1044,9 +1149,15 @@ describe('persona plugin', () => {
     await w.clock.settle()
     await w.clock.advance(1_000)
     await w.clock.settle()
+    await w.clock.advance(1_000)
 
-    expect(await permP).toEqual({})
-    expect(w.requests.filter(r => r.url.endsWith('/permission')).length).toBe(3)
+    expect(await permP).toEqual({ decision: { behavior: 'allow' } })
+    const calls = () => w.requests.filter(r => r.url.endsWith('/permission'))
+    expect(calls().length).toBe(4)
+    expect(new Set(calls().map(r => r.body.req_id)).size).toBe(1)
+    await w.clock.advance(116_999)
+    expect(await $.classic.PermissionRequest(permEvent() as never)).toEqual({})
+    expect(calls().length).toBe(4)
   })
 })
 
@@ -1135,16 +1246,24 @@ describe('protocol helpers', () => {
   })
 
   test('classic hook observation', () => {
+    const hookless = { toolUses: ['View', 'GlobTool', 'GrepTool', 'ToolSearch'].map(tool => ({ tool })) }
     let observed = createClassicHookObservation()
     observed = noteTurnStepToolUses(observed, undefined, { toolUses: [1, 2] })
     expect(observed.toolUses).toBe(2)
     observed = finishClassicTurn(observed)
+    expect(observed.passedOver).toBe(false)
+    observed = finishClassicTurn(noteTurnStepToolUses(observed, undefined, hookless))
+    expect(observed.consecutivePassedOver).toBe(0)
+    observed = finishClassicTurn(noteTurnStepToolUses(observed, undefined, { toolUses: [1] }))
+    expect(observed.passedOver).toBe(false)
+    observed = finishClassicTurn(noteTurnStepToolUses(observed, undefined, { toolUses: [1] }))
     expect(observed.passedOver).toBe(true)
     expect(observed.toolUses).toBe(0)
 
-    let present = createClassicHookObservation()
+    let present = observed
     present = noteTurnStepToolUses(present, undefined, { toolUses: [1] })
     present = noteClassicPreToolUse(present, { tool_use_id: 't1' })
+    expect(present).toMatchObject({ passedOver: false, consecutivePassedOver: 0 })
     present = finishClassicTurn(present)
     expect(present.passedOver).toBe(false)
 

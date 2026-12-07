@@ -7,7 +7,7 @@
 // Beside that single-pane surface the panel has a second, "Full view" (docs/integrations/terminal.md "Full herdr UI"): herdr's own
 // client with its sidebar, tabs and splits (terminal/FullTerminal.tsx). The header's switch chooses, and the two give
 // way to each other with a short slide and fade. Each surface draws its own controls into the header's slot.
-import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { resumeAgent, useResume } from "../../lib/agent-resume";
 import { isStoppedAgent, sessionTitle, activityOf } from "../../lib/format";
@@ -47,7 +47,7 @@ import { KEYBAR_KEY, savedKeyBar } from "./terminal/keybar-pref";
 import { LinkStatus } from "./terminal/LinkStatus";
 import { PaneActions } from "./terminal/PaneActions";
 import { ModeToggle } from "./terminal/ModeToggle";
-import { ShortcutsEditor } from "./terminal/Shortcuts";
+import { ShortcutsEditor, ShortcutsPopover } from "./terminal/Shortcuts";
 import { lazyDialog } from "../LazyOverlay";
 import { Surface } from "./terminal/Surface";
 import { TerminalOptions } from "./terminal/TerminalOptions";
@@ -65,8 +65,9 @@ function useFeed(feed: TerminalFeed | null): FeedView | null {
   return useSyncExternalStore(feed?.subscribe ?? nothing, () => feed?.snapshot() ?? null);
 }
 
-/** The single-pane surface: the panel as it has always been, less its header (the panel draws that; this draws its controls into `slot`). */
-function PaneTerminal({
+/** The single-pane surface: the panel as it has always been, less its header (the panel draws that; this draws its controls
+ *  into `slot`). The Terminal page (`/shell`, views/terminal/ShellPage.tsx) draws it alone: no Full view, no mode switch. */
+export function PaneTerminal({
   mid,
   sid,
   cwd,
@@ -78,6 +79,12 @@ function PaneTerminal({
   compact,
   fullSupported,
   onSplit,
+  aboveKeyBar,
+  shortcutDefaults,
+  shortcutsInHeader,
+  tabItems,
+  omitPaneItems,
+  onFeed,
 }: {
   mid: string;
   sid: string;
@@ -94,6 +101,20 @@ function PaneTerminal({
   compact?: boolean;
   fullSupported?: boolean;
   onSplit?: () => void;
+  /** Drawn under the terminal, over the key bar (the Terminal page's bar of shells on a phone). */
+  aboveKeyBar?: ReactNode;
+  /** The saved commands shown while nobody edited them (the Terminal page's are a shell's, lib/terminal.ts). */
+  shortcutDefaults?: readonly string[];
+  /** The saved commands from a button in the header too, wherever the key bar is not shown (the Terminal page: a mouse
+   *  has no key bar by default), so every pointer reaches them. */
+  shortcutsInHeader?: boolean;
+  /** The tab's own items (the Terminal page's Rename tab…, Close tab), first in the compact header's ⋯. */
+  tabItems?: MenuItem[];
+  /** The pane's items the ⋯ leaves out, by key (PaneActions `omit`). */
+  omitPaneItems?: readonly string[];
+  /** Hands the terminal's feed to the page while this surface has it (the Terminal page types a command waiting for it,
+   *  views/terminal/pending-paste.ts); null once it goes. */
+  onFeed?: (feed: TerminalFeed | null) => void;
 }) {
   const session = useStore(() => getSession(mid, sid));
   const canDrive = useStore((s) => s.features.includes("terminal_control"));
@@ -105,6 +126,7 @@ function PaneTerminal({
   const [keyBar, setKeyBar] = useState(savedKeyBar);
   const [options, setOptions] = useState<HTMLElement | null>(null);
   const [editing, setEditing] = useState(false);
+  const [headerShortcuts, setHeaderShortcuts] = useState(false);
   const [labs, setLabs] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const [find, dispatchFind] = useReducer(findReducer, FIND_CLOSED);
@@ -127,6 +149,11 @@ function PaneTerminal({
   useEffect(() => {
     if (feed) feed.cwd = dir;
   }, [feed, dir]);
+  useEffect(() => {
+    if (!onFeed || !feed) return;
+    onFeed(feed);
+    return () => onFeed(null);
+  }, [feed, onFeed]);
 
   // Resume (#4754): once the Agent is back (the hub answered, or its row no longer says stopped) the stream is asked for
   // again at once instead of after the back-off.
@@ -153,6 +180,11 @@ function PaneTerminal({
   const drawn = Boolean(v?.screen);
   const older = v?.older ?? [];
   const showKeyBar = Boolean(feed && v && keyBar && switching && v.wants);
+  // the header's saved commands: where they are asked for and the key bar (which has them) is not shown
+  const headerCommands = Boolean(shortcutsInHeader && feed && v && switching && v.wants && !showKeyBar);
+  useEffect(() => {
+    if (!typing || !headerCommands) setHeaderShortcuts(false);
+  }, [typing, headerCommands]);
 
   // A page of history placed above keeps what is on screen where it was; the drawn screen follows its end unless the
   // user scrolled up.
@@ -275,6 +307,34 @@ function PaneTerminal({
           <>
             {v && <SizeLabel v={v} switching={Boolean(feed && switching)} />}
             {feed && v && switching && <ModeSwitch v={v} onChange={(on) => feed.setWants(on)} />}
+            {headerCommands && feed && (
+              <span className="relative flex shrink-0">
+                <IconButton
+                  icon="bolt"
+                  label={t("session-terminal-keybar.shortcuts")}
+                  active={headerShortcuts}
+                  disabled={!typing}
+                  onClick={() => setHeaderShortcuts((o) => !o)}
+                />
+                {headerShortcuts && (
+                  <ShortcutsPopover
+                    placement="header"
+                    defaults={shortcutDefaults}
+                    // a pick types it and the terminal has the keyboard again: Return (or ↵) runs it, as at the prompt
+                    onPick={(text, run) => {
+                      feed.typeText(text, run);
+                      setHeaderShortcuts(false);
+                      feed.focus();
+                    }}
+                    onEdit={() => {
+                      setHeaderShortcuts(false);
+                      setEditing(true);
+                    }}
+                    onClose={() => setHeaderShortcuts(false)}
+                  />
+                )}
+              </span>
+            )}
             {compact ? (
               <PaneActions
                 mid={mid}
@@ -282,8 +342,9 @@ function PaneTerminal({
                 fullSupported={Boolean(fullSupported)}
                 onSplit={onSplit ?? (() => {})}
                 compact
+                omit={omitPaneItems}
                 onButton={(el) => { overflowAnchor.current = el; }}
-                extraItems={[
+                extraItems={withTabItems(tabItems, [
                   ...(feed && v && !driving && !typing ? [{
                     key: "wrap",
                     label: v.wrap ? t("session-terminalpanel.wrap_on") : t("session-terminalpanel.wrap_off"),
@@ -294,7 +355,7 @@ function PaneTerminal({
                   ...(onFiles && dir ? [{ key: "files", label: t("session-terminalpanel.files"), icon: "folder" as const, onSelect: onFiles }] : []),
                   { key: "settings", label: t("session-terminalpanel.settings"), icon: "gear" as const, disabled: !feed, onSelect: () => setOptions(overflowAnchor.current) },
                   { key: "reconnect", label: t("session-terminalpanel.reconnect"), icon: "retry" as const, disabled: !feed, onSelect: () => feed?.retry() },
-                ]}
+                ])}
               />
             ) : (
               <>
@@ -404,7 +465,16 @@ function PaneTerminal({
           </div>
         )}
       </div>
-      {showKeyBar && feed && v && <KeyBar feed={feed} v={v} onEditShortcuts={() => setEditing(true)} />}
+      {aboveKeyBar === undefined ? (
+        showKeyBar && feed && v && <KeyBar feed={feed} v={v} onEditShortcuts={() => setEditing(true)} shortcutDefaults={shortcutDefaults} />
+      ) : (
+        // the page's bar and the key bar, one block the toasts keep clear of on a phone (ui/toast-lift.tsx); a page
+        // with no bar here (a desktop's, a layer behind) leaves the toasts where they are
+        <div data-toast-clear={aboveKeyBar !== null || undefined} className="shrink-0">
+          {aboveKeyBar}
+          {showKeyBar && feed && v && <KeyBar feed={feed} v={v} onEditShortcuts={() => setEditing(true)} shortcutDefaults={shortcutDefaults} />}
+        </div>
+      )}
       {options && feed && v && (
         <TerminalOptions
           anchor={options}
@@ -432,6 +502,7 @@ function PaneTerminal({
       <LabsDialog open={labs} onClose={() => setLabs(false)} />
       <ShortcutsEditor
         open={editing}
+        defaults={shortcutDefaults}
         onClose={() => {
           setEditing(false);
           feed?.focus();
@@ -476,6 +547,12 @@ function PaneTerminal({
       </Dialog>
     </div>
   );
+}
+
+/** The tab's own items first in the ⋯, a hairline, then the terminal's. */
+function withTabItems(tab: MenuItem[] | undefined, rest: MenuItem[]): MenuItem[] {
+  if (!tab?.length) return rest;
+  return [...tab.map((it, i) => (i === 0 ? { ...it, divider: false } : it)), ...rest.map((it, i) => (i === 0 ? { ...it, divider: true } : it))];
 }
 
 /** Terminals whose mode was chosen with the switch in this page's life (the last choice and Settings decide for the others). */

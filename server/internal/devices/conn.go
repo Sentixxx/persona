@@ -318,10 +318,16 @@ func (m *Machine) establishViaOnce(ctx context.Context, p *nodePath, via string,
 
 	ictx, icancel := context.WithTimeout(cctx, wait)
 	if err = m.useEngine(ictx, peer); !handshakeInterrupted(err) {
+		// What the last manager never read of the node's events comes first, before the node's answer (replay.go).
+		replay := m.d.takeReplay(ictx, m.cfg.ID)
 		c.info, err = buswire.Call(ictx, peer, devicewire.NodeInfoMethod, nodeproto.NodeInfoQuery{
 			ManagerFeatures:  []string{nodeproto.SourcePermissions, nodeproto.ToolVisibility, nodeproto.NetTunnel, nodeproto.SessionRouteLeases, nodeproto.SessionRouteFencing},
 			RouteEpochPrefix: m.d.routeEpochs.prefixID(),
+			Replay:           replay,
 		})
+		if err != nil {
+			m.d.putBackReplay(m.cfg.ID, replay) // the node may never have seen it: the next connection asks again
+		}
 	}
 	m.mu.Lock()
 	off := m.lanesOffUntil
@@ -635,10 +641,14 @@ func (m *Machine) detach(err error, planned bool) {
 	stopping := m.d.stopping.Load()
 	quiet := stopping || m.stopped()
 	m.mu.Lock()
+	peer := m.peer
 	m.peer, m.active, m.transport = nil, nil, ""
 	m.forgetNetExposedLocked()
 	if quiet {
 		m.mu.Unlock()
+		if stopping {
+			m.d.noteReplay(m.cfg.ID, peer)
+		}
 		return
 	}
 	warm := !planned && m.online && m.reconnectGrace > 0 && m.cfg.Kind != kindLink

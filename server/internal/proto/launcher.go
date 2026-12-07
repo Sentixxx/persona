@@ -63,6 +63,12 @@ type Launcher struct {
 	// BuiltinCompanion: this runtime launcher is backed by the node's own built-in Antigravity companion (wrapping the
 	// local `agy` CLI), not an external runtime. Set only by the node when the verified built-in companion registers.
 	BuiltinCompanion bool `json:"builtin_companion,omitempty"`
+	// RemoteAgent: an Antigravity CLI launcher whose conversations run on remote agents (`agy --remote-agent`): the
+	// node's built-in agy-remote-cli row, or a wrapper or alias that passes the flag (docs/integrations/launchers.md
+	// "Work agents: pi, the Cursor CLI, the Antigravity CLI"). It starts only in a terminal pane: never on a companion,
+	// and the node runs no model request or usage probe through it (its check asks for its models instead). Not the companion's remote instance (agy-remote).
+	// Older nodes leave it out.
+	RemoteAgent bool `json:"remote_agent,omitempty"`
 	// InboxPolicy: this verified built-in companion enforces Persona's Inbox origin attestation and isolation policy
 	// on origin:inbox. Set only by the node when all built-in companion and local environment requirements hold.
 	InboxPolicy bool `json:"inbox_policy,omitempty"`

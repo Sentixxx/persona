@@ -18,11 +18,20 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/noderunner/runnerproto"
+	"github.com/nwverse/persona/server/internal/osproc"
 )
 
 func TestRunnerChild(t *testing.T) {
 	if os.Getenv("PERSONA_RUNNER_TEST_CHILD") != "1" {
 		return
+	}
+	if codeStr := os.Getenv("PERSONA_RUNNER_TEST_EXIT"); codeStr != "" {
+		code, err := strconv.Atoi(codeStr)
+		if err != nil {
+			os.Exit(8)
+		}
+		fmt.Fprintln(os.Stdout, "exiting")
+		os.Exit(code)
 	}
 	sc := bufio.NewScanner(os.Stdin)
 	for sc.Scan() {
@@ -548,4 +557,46 @@ func TestRunnerLargeClaudeLineRoundTrip(t *testing.T) {
 	}
 	cancel()
 	waitExit(t, done)
+}
+
+func TestStopAfterChildCompletePreservesExitError(t *testing.T) {
+	// Exercise Run when stop (context cancellation) races with an already-completed
+	// non-zero child before the select loop consumes <-exited.
+	for i := range 32 {
+		dir, err := os.MkdirTemp("", "nr-stop-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		o := Options{
+			dataDir:     dir,
+			conv:        "stoprace",
+			command:     []string{os.Args[0], "-test.run=^TestRunnerChild$"},
+			environment: append(os.Environ(), "PERSONA_RUNNER_TEST_CHILD=1", "PERSONA_RUNNER_TEST_EXIT=42"),
+			ready: func(m runnerproto.Metadata) error {
+				id := osproc.ProcIdentity{Start: m.ChildStartTime}
+				tick := time.NewTicker(5 * time.Millisecond)
+				defer tick.Stop()
+				deadline := time.NewTimer(5 * time.Second)
+				defer deadline.Stop()
+				for id.StillIs(m.ChildPID) {
+					select {
+					case <-tick.C:
+					case <-deadline.C:
+						cancel()
+						return errors.New("child exit timeout")
+					}
+				}
+				cancel()
+				return nil
+			},
+		}
+		err = Run(ctx, o)
+		cancel()
+		_ = os.RemoveAll(dir)
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) || exitErr.ExitCode() != 42 {
+			t.Fatalf("trial %d: Run returned %v, want exit code 42", i, err)
+		}
+	}
 }

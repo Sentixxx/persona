@@ -52,7 +52,7 @@ func TestAgyBackfillResumePreservesPermissionMode(t *testing.T) {
 		{"acceptEdits", "acceptEdits", " --mode accept-edits"},
 		{"auto", "auto", " --mode auto"},
 		{"default", proto.ModeDefault, ""},
-		{"plan_no_escalation", "plan", ""},
+		{"plan_no_escalation", "plan", " --mode plan"},
 		{"legacy_empty_no_escalation", "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

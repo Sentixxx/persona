@@ -138,6 +138,10 @@ func TestProcLocksHasDevIno(t *testing.T) {
 			if got := procLocksHasDevIno([]byte(tc.table), tc.major, tc.minor, tc.ino); got != tc.want {
 				t.Fatalf("procLocksHasDevIno(%q, %d, %d, %d) = %v, want %v", tc.table, tc.major, tc.minor, tc.ino, got, tc.want)
 			}
+			// The sweep's one read of the table agrees (#21257).
+			if got := procLocksHeld([]byte(tc.table))[lockedFile{tc.major, tc.minor, tc.ino}]; got != tc.want {
+				t.Fatalf("procLocksHeld(%q) has %d:%d:%d = %v, want %v", tc.table, tc.major, tc.minor, tc.ino, got, tc.want)
+			}
 		})
 	}
 }
@@ -240,7 +244,7 @@ func TestAgyPresenceHeldFallback(t *testing.T) {
 // A herdr-core terminal running agy is an agy pane whose conversation is the presence lock its agy holds (#13603).
 func TestHerdrCoreAgyTerminal(t *testing.T) {
 	old := agyPresenceOf
-	agyPresenceOf = func(pid int) string {
+	agyPresenceOf = func(_ context.Context, pid int) string {
 		if pid == 42 {
 			return agyTestID
 		}
@@ -597,7 +601,7 @@ func TestHerdrAgyPanePresenceMergesCompanionRow(t *testing.T) {
 
 	oldPresence := agyPresenceOf
 	presencePIDs := map[int]string{4242: agyTestID}
-	agyPresenceOf = func(pid int) string { return presencePIDs[pid] }
+	agyPresenceOf = func(_ context.Context, pid int) string { return presencePIDs[pid] }
 	t.Cleanup(func() { agyPresenceOf = oldPresence })
 
 	f.reply("pane.process_info", map[string]any{
@@ -675,7 +679,7 @@ func TestOrcaAgyPanePresenceMergesCompanionRow(t *testing.T) {
 `)
 	oldPresence := agyPresenceOf
 	presencePIDs := map[int]string{4242: agyTestID}
-	agyPresenceOf = func(pid int) string { return presencePIDs[pid] }
+	agyPresenceOf = func(_ context.Context, pid int) string { return presencePIDs[pid] }
 	t.Cleanup(func() { agyPresenceOf = oldPresence })
 
 	o.SetTerminals(orcaTerm("term_1", "tab1", "leaf1", ""))

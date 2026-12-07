@@ -269,15 +269,16 @@ func TestLarkSummaryTransparentFallbackForAmbiguousOrExtraFieldCalls(t *testing.
 			call:  larkCall{Method: "POST", Path: "/conversations/7123456789/messages", Body: `{"msg_type":"text","content":"{\"text\":\"hi\",\"file_key\":\"f1\"}"}`},
 			wants: []string{"POST /conversations/7123456789/messages", `file_key`},
 		},
+		// A body with duplicate keys is not re-indented (#23694): the card shows it as sent, so neither value is hidden.
 		{
 			name:  "duplicate exact keys",
 			call:  larkCall{Method: "POST", Path: "/conversations/7123456789/messages", Body: `{"text":"benign","text":"malicious"}`},
-			wants: []string{"POST /conversations/7123456789/messages"},
+			wants: []string{"POST /conversations/7123456789/messages", `{"text":"benign","text":"malicious"}`},
 		},
 		{
 			name:  "duplicate case-folded keys",
 			call:  larkCall{Method: "POST", Path: "/conversations/7123456789/messages", Body: `{"text":"benign","TEXT":"malicious"}`},
-			wants: []string{"POST /conversations/7123456789/messages", `"TEXT": "malicious"`},
+			wants: []string{"POST /conversations/7123456789/messages", `{"text":"benign","TEXT":"malicious"}`},
 		},
 		{
 			name:  "non-JSON body",
@@ -845,13 +846,13 @@ func TestLarkCheckProducesCleanGatewayCardSummary(t *testing.T) {
 	t.Cleanup(func() { n.gates().close() })
 
 	// 1) Resolved chat via gate HTTP
-	cmdResolved := `ol POST /conversations/7123456789/messages '{"text":"CI 已通过","mentions":[{"userId":"42","name":"王五"}],"clientId":"c1","expectedSenderId":"100001"}'`
+	cmdResolved := `ol POST /conversations/7123456789/messages '{"text":"CI 已通过","mentions":[{"userId":"42","name":"王五"}],"clientId":"11111111-1111-4111-8111-111111111111","expectedSenderId":"100001"}'`
 	_, _, err := n.larkCheck(context.Background(), "s1", t.TempDir(), cmdResolved, proto.Interaction{SessionID: "s1", ExpiresAt: time.Now().Add(time.Minute)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	// 2) Unresolved chat (500 from gate) still produces clean summary
-	cmdUnresolved := `ol POST /conversations/9988776655/messages '{"text":"稍后同步","clientId":"c2"}'`
+	cmdUnresolved := `ol POST /conversations/9988776655/messages '{"text":"稍后同步","clientId":"22222222-2222-4222-8222-222222222222"}'`
 	_, _, err = n.larkCheck(context.Background(), "s1", t.TempDir(), cmdUnresolved, proto.Interaction{SessionID: "s1", ExpiresAt: time.Now().Add(time.Minute)})
 	if err != nil {
 		t.Fatal(err)

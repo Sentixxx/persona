@@ -318,7 +318,8 @@ var agyBridgeCommand = func(ctx context.Context, rh *RuntimeHost, agyBin, instan
 	}
 	args := []string{filepath.Join(dir, "antigravity", "companion.mjs"),
 		"--socket", rh.dialPath(), "--agy-bin", agyBin, "--no-update", "--parent-stdin",
-		"--native-proxy-file", filepath.Join(filepath.Dir(rh.path), "agy-proxy")}
+		"--native-proxy-file", filepath.Join(filepath.Dir(rh.path), "agy-proxy"),
+		"--companion-source", "builtin"}
 	if instance != "" {
 		args = append(args, "--instance", instance)
 	}
@@ -349,9 +350,8 @@ func (rh *RuntimeHost) agyConnected() bool {
 	if rh.reg == nil {
 		return false
 	}
-	rh.reg.mu.Lock()
-	defer rh.reg.mu.Unlock()
-	return rh.reg.byRuntime(agyRuntimeID) != nil
+	builtin, external := rh.agyPeers(rh.builtinAgyInstance())
+	return builtin != nil || external
 }
 
 func (rh *RuntimeHost) agyBridgeLoop(ctx context.Context, done chan struct{}, wake <-chan struct{}) {
@@ -615,6 +615,16 @@ func (c *agyChange) logWait(logger *log.Logger, bin agyBinary) {
 	}
 }
 
+// A missing hash identifies a legacy external companion; only compare when a built-in package is available.
+func (rh *RuntimeHost) outdatedExternalAgy(hello runtimeHello) bool {
+	pkg, err := runtimepkg.Load(agyPackage)
+	if err != nil || pkg == nil || pkg.Hash == "" || hello.CompanionHash == pkg.Hash {
+		return false
+	}
+	rh.logger.Printf("agy runtime: preempting outdated external companion (hash %s) with builtin %s", hello.CompanionHash, pkg.Hash)
+	return true
+}
+
 func (rh *RuntimeHost) agyPeers(instance string) (builtin *runtimeConn, external bool) {
 	rh.reg.mu.Lock()
 	defer rh.reg.mu.Unlock()
@@ -628,7 +638,18 @@ func (rh *RuntimeHost) agyPeers(instance string) (builtin *runtimeConn, external
 		ready, hello := conn.ready, conn.hello
 		conn.mu.Unlock()
 		if ready && hello.Runtime == agyRuntimeID {
-			if hello.Instance != instance {
+			if instance == "" || hello.Instance != instance {
+				if !conn.isDaemon() && rh.outdatedExternalAgy(hello) {
+					conn.mu.Lock()
+					conn.ready = false
+					drop := conn.drop
+					conn.mu.Unlock()
+					conn.peer.Close(errors.New("outdated external agy companion"))
+					if drop != nil {
+						drop()
+					}
+					continue
+				}
 				external = true
 			} else if builtin == nil || conn.serial > builtin.serial {
 				builtin = conn

@@ -58,6 +58,7 @@ type Node struct {
 	managerToolVisibility atomic.Bool
 	managerNetTunnel      atomic.Bool
 	managerRouteLeases    atomic.Bool
+	managerGoalWait       atomic.Bool // the manager answers structured goal wait queries
 	routeFences           routeFenceState
 	netTunnels            netTunnelState
 
@@ -68,6 +69,7 @@ type Node struct {
 
 	memoryMu           sync.Mutex
 	scratchMu          sync.Mutex
+	homeSpaceMu        sync.Mutex // panes.home: one look, find or make, open at a time (panes_home.go)
 	Version            string
 	skillImports       assistantskills.Importer
 	updater            *nodeupdate.Manager // resident-owned, shared across attach connections
@@ -238,6 +240,7 @@ type Node struct {
 	goneDirs            map[string]time.Time              // cwd -> newest mtime of a deleted transcript pruned from metas (dirsByUse)
 	bgScans             map[string]*bgScan                // transcript path -> incremental background-task scan
 	panePIDs            map[string]panePID                // pane -> its claude pid (machines without herdr's claude integration)
+	processSessions     map[string]string                 // pane -> session its claude process last named (panes_bind.go)
 	codexPanePIDs       map[string]codexPanePID           // pane -> its running codex pid (codex_terminal_modes.go)
 	paneSeen            map[string]time.Time              // claude pane without a host session id -> first seen (zero: there when node started)
 	modes               map[string]sessionModes           // session id -> mode / effort set from the app (modes.go)
@@ -266,25 +269,34 @@ type Node struct {
 	livePhases          livePhases // a Persona conversation's wait before its first words (assistant_live_phase.go)
 	toolViews           toolViewTracker
 	// profileSeedMu orders a new/empty assistant profile's hook seed across concurrent starts of one launcher.
-	profileSeedMu sync.Mutex
-	hooks         *hookTurns  // per-session turn counters from Persona's hooks (hookturn.go)
-	live          liveReplies // the replies Claude is showing, from its MessageDisplay hook (livereply.go)
-	bgWait        bgWatch     // whether background commands only wait (bgwait.go)
-	codices       *codexRegistry
-	oldCache      map[string]oldCodexLookup // opaque-id hits and misses, bounded by directory stamps and a one-minute TTL
-	takeovers     codexTakeovers
-	usageWin      usageWindowsState // subscription rate-limit windows (usagewindows.go, #2432)
-	machineID     string
-	sends         sentLog           // recent client_msg_ids (sendsafe.go)
-	channelStarts channelStartBook  // receipts for plugin-channel first turns
-	echoes        echoLog           // sends tied to their transcript lines (echo.go)
-	typing        typingLocks       // one send at a time per session (sendsafe_turns.go)
-	recovery      typingLocks       // guarded resumes and user closures; first-message delivery takes typing independently
-	sendOrder     sendQueue         // sends waiting for a start, in the order they came (sendsafe_turns.go)
-	cx            codexCards        // Codex questions and approvals listed to the hub (codexask.go)
-	kept          map[string]bool   // sessions always listed (node.configure keep_sessions)
-	forked        map[string]bool   // sessions "Branch to new chat" made (fork.go): listed however short they are
-	roundForks    map[string]string // forked background supervision round session id -> base supervisor id (assistant_round.go)
+	profileSeedMu  sync.Mutex
+	hooks          *hookTurns  // per-session turn counters from Persona's hooks (hookturn.go)
+	live           liveReplies // the replies Claude is showing, from its MessageDisplay hook (livereply.go)
+	bgWait         bgWatch     // whether background commands only wait (bgwait.go)
+	codices        *codexRegistry
+	codexQueues    *codexQueueCache          // short-TTL app-server queue text projection (#21867)
+	codexHooks     map[string]codexHookState // session -> last observation, under mu
+	codexHookPanes map[string]string         // pane -> observed Codex session, under mu
+
+	// Injectable daemon lifecycle command; nil uses the installed Codex CLI.
+	codexDaemonRestart func(context.Context, string) error
+
+	oldCache        map[string]oldCodexLookup // opaque-id hits and misses, bounded by directory stamps and a one-minute TTL
+	takeovers       codexTakeovers
+	claudeTakeovers claudeTakeovers
+	usageWin        usageWindowsState // subscription rate-limit windows (usagewindows.go, #2432)
+	machineID       string
+	sends           sentLog           // recent client_msg_ids (sendsafe.go)
+	channelStarts   channelStartBook  // receipts for plugin-channel first turns
+	echoes          echoLog           // sends tied to their transcript lines (echo.go)
+	typing          typingLocks       // one send at a time per session (sendsafe_turns.go)
+	goalGuard       codexGoalGuards   // Codex goals paused while their Agent waits (codex_goal_guard.go)
+	recovery        typingLocks       // guarded resumes and user closures; first-message delivery takes typing independently
+	sendOrder       sendQueue         // sends waiting for a start, in the order they came (sendsafe_turns.go)
+	cx              codexCards        // Codex questions and approvals listed to the hub (codexask.go)
+	kept            map[string]bool   // sessions always listed (node.configure keep_sessions)
+	forked          map[string]bool   // sessions "Branch to new chat" made (fork.go): listed however short they are
+	roundForks      map[string]string // forked background supervision round session id -> base supervisor id (assistant_round.go)
 	// ccPlugins: Persona's Claude Code plugin in the sessions outside Persona's terminals that loaded it (ccplugin.go).
 	ccPlugins ccPluginRegistry
 	// uncertainResumes: resumes whose outcome was uncertain, which the assistant's next resume waits out
@@ -364,6 +376,9 @@ type Node struct {
 	// manager to take back; onPeer is told the connection's peer once it is made.
 	resumeWindow time.Duration
 	onPeer       func(*rpc.Peer)
+	// unread: what the connection this one replaced wrote that its manager may not have read, for a next manager
+	// that asks for it (unread_carry.go); nil without one.
+	unread *unreadCarry
 	// hookOut sends a resident node's hook events without holding the hooks (hook_outbox.go).
 	hookOut hookOutbox
 	// replayed is closed once what standby took while no manager was connected went to this one (spool_replay.go): new
@@ -445,12 +460,13 @@ type Node struct {
 	larkCfgAt    time.Time
 	larkCfgTryAt time.Time // the last attempt to refresh it, kept even when that failed
 	// Explicit invalidation and transport replacement discard old allow rules. A pull commits only at the generation it started at.
-	larkCfgGen           uint64
-	larkCfgInvalid       bool
-	larkCfgTransport     uint64
-	larkCfgTransportLive bool
-	larkCfgTransportSeen bool
-	larkAllowed          map[string]bool
+	larkCfgGen                uint64
+	larkCfgInvalid            bool
+	larkCfgTransport          uint64
+	larkCfgTransportLive      bool
+	larkCfgTransportSeen      bool
+	larkAllowed               map[string]bool
+	relaxCompoundReadOnlyGate atomic.Bool // opt-in PermissionTierGateway Legacy Adapter (default false, permission_tier_gateway.go)
 	// secrets is a test's own hand-offs; nil: the process's, shared by every connection (secretenv.go handoffs).
 	secrets *secretStage
 	// gp is the proxy that adds the gates' credentials, made at its first use (gateproxy.go, #1317).
@@ -898,7 +914,12 @@ func (n *Node) recoverAssistantSend(id, text string) error {
 }
 
 // writeClaudeConfig writes the files the sessions Persona starts load (hooks, MCP, skills; generatedFiles).
-func (n *Node) writeClaudeConfig() error { return writeGeneratedConfig(n.dir, n.bin) }
+// The shared mcp.json follows the connection's current hub-capability snapshot: until the authenticated hub's
+// features arrive (and for an old hub that does not announce persona_contracts_v1) it keeps the dual legacy
+// registration, exactly as agentAllowedToolsWith reads the same snapshot for the Agent --allowedTools list.
+func (n *Node) writeClaudeConfig() error {
+	return writeGeneratedConfig(n.dir, n.bin, !n.hubSupportsPersonaContracts())
+}
 
 // hubSupportsPersonaContracts snapshots the hub capability for one process start.
 // Until the authenticated hub's configuration arrives, keep the legacy MCP alias.
@@ -1019,6 +1040,9 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 	}
 	if method == codexTakeoverPrepare || method == codexTakeoverCommit {
 		return n.codexTakeoverCall(ctx, method, params)
+	}
+	if method == proto.ClaudeTakeoverPrepare || method == proto.ClaudeTakeoverCommit {
+		return n.claudeTakeoverCall(ctx, method, params)
 	}
 	var p struct {
 		Path                    string             `json:"path"`
@@ -1418,8 +1442,18 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 	forceAppServer := hasRoute && route.Kind == proto.SessionRouteAppServer
 	if forceAppServer || (!hasRoute && func() bool { h, _, _ := n.runtimes.belongs(p.SessionID); return h == nil }() && n.externalCodex(p.SessionID)) {
 		switch method {
-		case "session.keys", "session.screen", "session.screen.before", "terminal.watch", "session.close", "session.queue.edit", "session.queue.send_now", "session.rename", "assistant.send":
+		case "session.keys", "session.screen", "session.screen.before", "terminal.watch", "session.close", "session.queue.edit", "session.rename", "assistant.send":
 			return nil, refusal("codex_read_only", "这个会话没有终端或启动器控制能力，请在原 app-server 中操作", nil)
+		case "session.queue.send_now":
+			// #21867 real-UI round 4: the manager leases the app_server route to a default /t pane Codex too
+			// (two live routes tie and app_server sorts first), so blacklisting this method here made the Web's
+			// Send now a guaranteed 409 even though sendQueuedNow -> sendCodexQueuedNow is the app-server
+			// reconcile (pinned owner/turn, full-page uniqueness, steer + queue/delete). An explicit
+			// app_server lease reaches that safe handler; only the un-routed external/read-only Codex stays
+			// refused here.
+			if !forceAppServer {
+				return nil, refusal("codex_read_only", "这个会话没有终端或启动器控制能力，请在原 app-server 中操作", nil)
+			}
 		case "session.modes":
 			if err := p.Orchestrator.Validate(); err != nil {
 				return nil, refusal("invalid_orchestrator_model", err.Error(), nil)
@@ -1617,10 +1651,12 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 				n.managerToolVisibility.Store(slices.Contains(q.ManagerFeatures, nodeproto.ToolVisibility))
 				n.managerNetTunnel.Store(slices.Contains(q.ManagerFeatures, nodeproto.NetTunnel))
 				n.managerRouteLeases.Store(slices.Contains(q.ManagerFeatures, nodeproto.SessionRouteLeases))
+				n.managerGoalWait.Store(slices.Contains(q.ManagerFeatures, assistantwire.NodeGoalWait))
 			})
 			if q.RouteEpochPrefix != "" {
 				n.noteRouteEpochPrefix(q.RouteEpochPrefix)
 			}
+			n.writeUnread(ctx, q.Replay) // before the answer: the last manager's unread events come first
 		}
 		return n.info(ctx), nil
 	case "herdr.server.start": // the "Start" button beside "herdr is not running" (herdrstart.go)
@@ -1748,6 +1784,13 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		if c.HubFeatures != nil || c.MachineID != "" {
 			n.hubPersonaContracts.Store(c.HubFeatures != nil && slices.Contains(*c.HubFeatures, nodeproto.PersonaContracts))
 			n.hubMCPWait.Store(c.HubFeatures != nil && slices.Contains(*c.HubFeatures, nodeproto.MCPWait))
+			// Node startup wrote the dual legacy mcp.json before the handshake. Once the capability snapshot is
+			// known, narrow (or restore) just that shared file so a herdr resume or the Paseo bridge that reads it
+			// before the next startOnce sees the same namespace policy as the --allowedTools lists. A write
+			// failure is logged and never blocks applying the configuration.
+			if err := n.writeAgentMCPConfig(); err != nil {
+				n.logf("write agent mcp config after hub features: %v", err)
+			}
 		}
 		if c.ClaudeDirs != nil || (c.Keep == nil && c.AgyIdleCompaction == nil && c.PendingInteractionSessions == nil && c.BotmuxOwnerUnionID == nil) { // partial updates leave the directories
 			n.setKnownClaudeDirsWithExplicit(c.ClaudeDirs, c.ClaudeConfigDirs)
@@ -2096,7 +2139,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			echoImages = len(p.Images)
 			startCtx := withStartHost(ctx, p.Host)
 			runtime, _ := n.startRuntimeIn(startCtx, p.Launcher)
-			if p.ResumeSessionID == "" && runtime != nil && runtime.id() == agyAgent && !n.usesAgyPane(startCtx, p.Launcher, p.AgentType) {
+			if p.ResumeSessionID == "" && runtime != nil && (runtime.id() == agyAgent || runtime.id() == agyDesktopRuntimeID) && !n.usesAgyPane(startCtx, p.Launcher, p.AgentType) {
 				runtimeImages = p.Images
 			} else {
 				paths, err := n.saveImages(p.Images)
@@ -2177,7 +2220,11 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			}()
 		}
 		if p.ResumeSessionID != "" && p.Host == "" {
-			p.Host = n.startKind(n.withResumeHost(ctx, p.ResumeSessionID))
+			resumeCtx, err := n.forkTerminal(n.withResumeHost(ctx, p.ResumeSessionID), p.ResumeSessionID)
+			if err != nil {
+				return nil, err
+			}
+			p.Host = n.startKind(resumeCtx)
 		}
 		var work workStartOptions
 		if method == devicewire.MethodStartWorkSession {
@@ -2253,7 +2300,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			tab = *p.TabName
 		}
 		rp := runtimeStartParams{Cwd: p.Cwd, Prompt: taskFallback(taskFallback(p.Prompt, p.TaskInstructions), p.TaskAttachments), Launcher: p.Launcher, Model: p.Model, PermissionMode: p.PermissionMode,
-			Effort: p.Effort, Orchestrator: p.Orchestrator, WorkspaceID: p.WorkspaceID, DesktopProjectID: p.DesktopProjectID, Resume: p.ResumeSessionID, AgentType: p.AgentType, ClientMsgID: p.ClientMsgID, Images: runtimeImages, RequireLauncher: p.RequireLauncher, DeferMCP: p.DeferMCP}
+			Effort: p.Effort, PlanThen: p.PlanThen, Orchestrator: p.Orchestrator, WorkspaceID: p.WorkspaceID, DesktopProjectID: p.DesktopProjectID, Resume: p.ResumeSessionID, AgentType: p.AgentType, ClientMsgID: p.ClientMsgID, Images: runtimeImages, RequireLauncher: p.RequireLauncher, DeferMCP: p.DeferMCP}
 		if (isDesktopLauncher(p.Launcher) || isCodexAppLauncher(p.Launcher)) &&
 			strings.TrimSpace(p.Prompt) == "" && strings.TrimSpace(p.TaskAttachments) == "" {
 			// Platform instructions configure a task; they are not a desktop conversation's first message.

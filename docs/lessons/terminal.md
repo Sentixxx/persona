@@ -136,3 +136,19 @@ Codex can draw an empty input box before its folder-trust dialog arrives. A take
 ## A daemonized tmux server cuts a process off from whoever started it (#10058)
 
 `tmux new-session` forks a server that daemonizes: its panes descend from init, not from the process that ran tmux. The node tells the assistant's MCP server and hooks from an Agent's by their ancestry (`mcpAssistantOf`), so interactive Claude Code in such a pane got an Agent's four tools in the main conversation. Run the server in the foreground as a child (`tmux -D`, tmux 3.2 or later), create the session detached with `-N` (without it, a `new-session` that comes before the server listens starts a daemon of its own, and `tmux -D` then finds a server there, acts as a client and exits with "open terminal failed: not a terminal": 1 start in 4 in tests), and set `destroy-unattached` only once a client is attached (a detached session goes at once otherwise). tmux also sets the pane's `PWD` to the `-c` folder as written, and Claude Code takes its working directory from `PWD`: a symlinked home's other spelling became a second working directory. Give the pane the `PWD` the print-mode process gets; `exec.Cmd` with no `Env` adds `PWD=Dir` the same way.
+
+## Never pick out a workspace the node made by a label herdr can give on its own (#24420)
+
+The home space (My terminals) was first the classic herdr workspace labelled exactly `~`, on the reasoning that folder
+names never produce `~`. herdr does: a workspace it opens without a name is labelled after its folder, and one opened in
+the home folder is labelled `~` (`custom_name: null` in herdr's `session.json`). That is herdr's usual first workspace,
+full of Agents, so the node took the user's main Agent workspace for My terminals: the listing marked it home, the
+catalog dropped it, and `panes.home` reused its plain shell. The home space is now labelled `Persona ~/`, which no folder
+name or git branch can hold; herdr keeps custom labels and workspace ids across its restarts, so no node state is needed.
+When a label picks out a workspace the node made, choose one herdr can never generate (check herdr's own naming, not only
+folder names), keep it off every workspace the node makes or renames with a caller's label at the host's one create and
+rename call (`ordinarySpaceLabel`), refuse renaming the special one, and leave it out through one test
+(`homeSpaceCandidate`) in every reader that places Agents or folders: the catalog, the launch spaces, the space holding a
+directory and the folder spaces sessions join. Send the role to clients on the wire (`role`, `space_role`) so they never
+match the label, and copy it wherever a session's space is copied from another's (a sub-Agent takes its root's space in
+`resolveCodexHierarchy`): a row with the home space's id and name but no role shows the raw label and offers a rename.

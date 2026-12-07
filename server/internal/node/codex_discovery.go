@@ -195,7 +195,8 @@ func scanCodexProcessesChecked() ([]codexProcess, bool) {
 	ok := true
 	// The shared walk of this user's processes (userProcesses: /proc, or macOS's process table), which the Claude scan
 	// took moments ago in steady state (runCodex).
-	if procs, _, listed := userProcessArgv(false); listed {
+	if procs, complete, listed := userProcessArgv(false); listed {
+		ok = complete
 		for _, pid := range slices.Sorted(maps.Keys(procs)) {
 			args := procs[pid]
 			// Read no environments of unrelated processes.

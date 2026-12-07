@@ -121,6 +121,28 @@ type panePID struct {
 	checked time.Time
 }
 
+// noteProcessSession remembers the session the pane's own claude process named (sessions/<pid>.json).
+// A later look that cannot read the process keeps this instead of a stale start/hook binding or the newest
+// transcript. A new process file replaces it. Callers do not hold n.mu.
+func (n *Node) noteProcessSession(pane, id string) {
+	if pane == "" || !validID(id) {
+		return
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.processSessions == nil {
+		n.processSessions = map[string]string{}
+	}
+	n.processSessions[pane] = id
+}
+
+// processSession is the session noteProcessSession remembers for pane, "" when none.
+func (n *Node) processSession(pane string) string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.processSessions[pane]
+}
+
 // bindPane records which session runs in a pane (from start() and from hook events).
 func (n *Node) bindPane(pane, id string) {
 	if pane == "" || !validID(id) {

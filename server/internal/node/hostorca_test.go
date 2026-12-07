@@ -439,7 +439,7 @@ func TestOrcaSendsToForegroundAgy(t *testing.T) {
 	const pane, pid, command = "tab1:leaf1", 4646, "/usr/local/bin/agy"
 	paneID := "orca:" + pane
 	oldPresence := agyPresenceOf
-	agyPresenceOf = func(int) string { return "" } // no open presence lock is read: the hook alone names the conversation
+	agyPresenceOf = func(context.Context, int) string { return "" } // the hook alone names the conversation
 	t.Cleanup(func() { agyPresenceOf = oldPresence })
 	withAgyPresenceHooks(t, func(path string) agyLockState {
 		if filepath.Base(path) == agyTestID+".lock" {

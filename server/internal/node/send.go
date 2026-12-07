@@ -56,6 +56,12 @@ func (n *Node) paneFor(ctx context.Context, id string) (string, error) {
 			return a.PaneID, nil
 		}
 	}
+	// A claude Persona drives still has the session open (its process names an enabled engine's pane) even when the
+	// live list lost the row: a socket blip, or a process read that missed. Type there. Do not resume.
+	if pane, ok := n.drivenClaudePane(id); ok {
+		log.Printf("session %s: not on the live list; its claude is in %s", id, pane)
+		return pane, nil
+	}
 	// A botmux session parked for too long to be listed is still botmux's: a reply goes to botmux, which resumes it,
 	// not to a claude --resume of ours.
 	if h, ok := n.hosts.Get(host.Botmux).(*botmuxHost); ok {
@@ -139,10 +145,13 @@ func (n *Node) sendLocked(ctx context.Context, id, text string, images []proto.I
 		return r
 	}
 	if _, live := n.agent(id); !live {
-		// A claude outside Persona's panes has it open (the desktop app, another terminal): its peer inbox, or a
+		// A claude in a pane Persona drives is typed into that pane below, not handed to an outside inbox and not
+		// resumed. One outside Persona's panes (the desktop app, another terminal) uses its peer inbox, or a
 		// refusal saying why not; never a second claude on the same transcript (claudebg.go).
-		if handled, err := n.sendOutside(ctx, id, text, images); handled {
-			return err
+		if _, driven := n.drivenClaudePane(id); !driven {
+			if handled, err := n.sendOutside(ctx, id, text, images); handled {
+				return err
+			}
 		}
 	}
 	n.dropSuggestion(id)
@@ -178,6 +187,21 @@ func (n *Node) sendLocked(ctx context.Context, id, text string, images []proto.I
 			// the switch waits; a failed switch is dropped with nothing typed.
 			if handled, err := n.applyEngineSwitch(ctx, id, pane, kind, *ps, text, images, opts); handled {
 				return err
+			}
+		}
+		if kind == "codex" && !treeIdleOnly(ctx) {
+			// On the default terminal route a modern Codex still runs its thread on the shared
+			// app-server daemon (codex_daemon.go). While a turn is active, queue the follow-up
+			// through thread/queue/add so session.send answers {queued:true} at once and the
+			// projected queue renders the row + Send now; typing it into the TUI would block the
+			// echo until turn end (#21867 real-UI acceptance). An idle session keeps the terminal
+			// path below, and a route whose pane lease is gone stays route_unavailable (#18551).
+			useQueue, derr := n.codexTerminalQueueDispatch(ctx, id, kind)
+			if derr != nil {
+				return derr
+			}
+			if useQueue {
+				return n.sendCodexQueuedAppServer(ctx, id, text, images)
 			}
 		}
 		if route, ok := sessionRouteFrom(ctx); (!ok || route.Kind != proto.SessionRouteTerminal) && kind == "codex" && n.codexJoined(id) {
@@ -230,6 +254,10 @@ func (n *Node) sendLocked(ctx context.Context, id, text string, images []proto.I
 		// A session of the desktop app's sidebar that nothing runs: the app opens it, and the message goes to its inbox,
 		// not to a claude --resume of ours (claudedesktop_open.go).
 		if handled, err := n.sendThroughDesktopApp(ctx, id, text, images); handled {
+			return err
+		}
+		ctx, err = n.forkTerminal(ctx, id)
+		if err != nil {
 			return err
 		}
 		// A session continuing in a runtime is taken over there (runtimecontrol.go).

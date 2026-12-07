@@ -49,16 +49,24 @@ func wrapperHasOption(list, word string) bool {
 
 // unwrapCommand returns a suffix of words, retaining its indexes for syntax metadata.
 func unwrapCommand(words []string) ([]string, bool) {
+	rest, parsed, _ := unwrapCommandRuntimeArgs(words)
+	return rest, parsed
+}
+
+// unwrapCommandRuntimeArgs also reports wrappers whose runtime input may append or replace arguments. Keep the
+// wrapped command visible, including a dynamic executable, without trusting its written arguments as complete.
+func unwrapCommandRuntimeArgs(words []string) (rest []string, parsed, runtimeArgs bool) {
 	for len(words) > 0 {
 		name := filepath.Base(words[0])
 		spec, wrapper := commandWrappers[name]
 		if !wrapper {
-			return words, true
+			return words, true, runtimeArgs
 		}
+		runtimeArgs = runtimeArgs || name == "xargs"
 		words = words[1:]
 		// command's lookup mode prints names rather than invoking them.
 		if name == "command" && len(words) > 0 && (words[0] == "-v" || words[0] == "-V") {
-			return nil, true
+			return nil, true, runtimeArgs
 		}
 		for len(words) > 0 {
 			w := words[0]
@@ -86,7 +94,7 @@ func unwrapCommand(words []string) ([]string, bool) {
 			takes, known := wrapperOption(spec, option)
 			if strings.HasPrefix(w, "--") {
 				if !known || inline && !takes {
-					return words, false
+					return words, false, runtimeArgs
 				}
 			} else {
 				// Short options can be combined; a value consumes the rest of the word.
@@ -104,13 +112,13 @@ func unwrapCommand(words []string) ([]string, bool) {
 					}
 				}
 				if !known {
-					return words, false
+					return words, false, runtimeArgs
 				}
 			}
 			words = words[1:]
 			if takes && !inline {
 				if len(words) == 0 {
-					return words, false
+					return words, false, runtimeArgs
 				}
 				words = words[1:]
 			}
@@ -121,11 +129,11 @@ func unwrapCommand(words []string) ([]string, bool) {
 			}
 		}
 		if len(words) < spec.positional {
-			return words, false
+			return words, false, runtimeArgs
 		}
 		words = words[spec.positional:]
 	}
-	return words, true
+	return words, true, runtimeArgs
 }
 
 // Direct invocations and applets exposed by busybox use the same shell table.
@@ -234,6 +242,73 @@ func dynamicCommandName(name string) bool {
 		return false
 	}
 	return strings.ContainsAny(name, "$`*?[]{}")
+}
+
+// segmentArgsHaveShellExpansion reports whether the argument words of one split
+// segment's command text contain an expansion the shell performs before the
+// interpreter runs the inline code: a parameter expansion ($VAR, ${VAR}, $5),
+// a command substitution ($(…), `…`) or a process substitution (<(…), >(…)).
+// Unlike a scan of the quote-stripped Words, the parsed AST keeps single-quoted
+// parts literal: '$' and backticks inside a single-quoted Python string are data
+// the shell passes through unchanged. The walk visits every CallExpr, so a
+// wrapper statement such as `time python3 -c "$CODE"` (a *syntax.TimeClause
+// whose inner call is not the top-level statement) is inspected too. A segment
+// the parser cannot read falls back to the quote-stripped word scan the guard
+// used before, so classification never becomes more permissive on an
+// unparseable shape.
+func segmentArgsHaveShellExpansion(segmentText string, decodedWords []string) bool {
+	tree, err := syntax.NewParser().Parse(strings.NewReader(segmentText), "")
+	if err != nil {
+		return decodedWordsContainExpansion(decodedWords)
+	}
+	found := false
+	syntax.Walk(tree, func(node syntax.Node) bool {
+		if found {
+			return false
+		}
+		call, ok := node.(*syntax.CallExpr)
+		if !ok {
+			return true
+		}
+		for _, word := range call.Args[1:] { // argv[0] is the command spelling
+			if wordHasShellExpansion(word) {
+				found = true
+				return false
+			}
+		}
+		return true
+	})
+	return found
+}
+
+// decodedWordsContainExpansion is the pre-AST guard scan over quote-stripped
+// splitter words (used only when the segment text does not parse).
+func decodedWordsContainExpansion(decodedWords []string) bool {
+	if len(decodedWords) <= 1 {
+		return false
+	}
+	return strings.ContainsAny(strings.Join(decodedWords[1:], " "), "$`")
+}
+
+// wordHasShellExpansion walks one parsed shell word for expansion nodes. A
+// *syntax.SglQuoted part has no expansion children: even $'…' ANSI-C quoting
+// only processes backslash escapes, never $ or backticks. $((…)) arithmetic
+// expansion is its own *syntax.ArithmExp word part (it can read/assign shell
+// variables), so it must be detected like a parameter expansion.
+func wordHasShellExpansion(word *syntax.Word) bool {
+	found := false
+	syntax.Walk(word, func(node syntax.Node) bool {
+		if found {
+			return false
+		}
+		switch node.(type) {
+		case *syntax.ParamExp, *syntax.CmdSubst, *syntax.ProcSubst, *syntax.ArithmExp:
+			found = true
+			return false
+		}
+		return true
+	})
+	return found
 }
 
 // Inspect partial syntax trees too: a shell can execute complete statements before

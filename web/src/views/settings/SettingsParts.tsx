@@ -11,7 +11,7 @@ export function Group({ title, footer, children, right, anchor }: { title?: Reac
     <section className="mb-6" data-settings-group={anchor}>
       {(title || right) && (
         <div className="mb-1.5 flex items-end gap-2 px-1">
-          <h2 className="flex-1 text-[12px] font-medium text-ink-3">{title}</h2>
+          <h2 data-group-title="" className="flex-1 text-[12px] font-medium text-ink-3">{title}</h2>
           {right}
         </div>
       )}
@@ -112,18 +112,18 @@ export function Row({ label, hint, children, onClick, mono, icon, wrapHint, wrap
       )}
       <div className="min-w-0 flex-1">
         <div className="truncate text-[13px] text-ink">{label}</div>
-        {hint && <div className={cx("mt-0.5 text-[11.5px] text-ink-3", wrapHint ? "whitespace-normal leading-snug" : "truncate")}>{hint}</div>}
+        {hint && <div data-row-hint="" className={cx("mt-0.5 text-[11.5px] text-ink-3", wrapHint ? "whitespace-normal leading-snug" : "truncate")}>{hint}</div>}
       </div>
       {children !== undefined && <div className={cx("flex min-w-0 items-center gap-2 text-[12.5px] text-ink-2", wrapValue ? "max-w-1/2 shrink break-all" : "shrink-0", stackOnNarrow && "max-sm:w-full", mono && "font-mono")}>{children}</div>}
       {onClick && <Icon name="chevronRight" size={12} stroke={2} className="shrink-0 text-ink-3" />}
     </>
   );
   return onClick ? (
-    <button type="button" onClick={onClick} data-settings-row={anchor} className="flex w-full items-center gap-3 whitespace-nowrap px-4 py-2.5 text-left transition-colors hover:bg-hover pointer-coarse:min-h-11">
+    <button type="button" onClick={onClick} data-row="" data-settings-row={anchor} className="flex w-full items-center gap-3 whitespace-nowrap px-4 py-2.5 text-left transition-colors hover:bg-hover pointer-coarse:min-h-11">
       {body}
     </button>
   ) : (
-    <div data-settings-row={anchor} className={cx("flex gap-3 px-4 py-2.5", stackOnNarrow ? "flex-col items-stretch sm:flex-row sm:items-center" : "items-center")}>{body}</div>
+    <div data-row="" data-settings-row={anchor} className={cx("flex gap-3 px-4 py-2.5", stackOnNarrow ? "flex-col items-stretch sm:flex-row sm:items-center" : "items-center")}>{body}</div>
   );
 }
 

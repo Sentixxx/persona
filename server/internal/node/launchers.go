@@ -435,6 +435,17 @@ func mergeLaunchers(out string) (list []proto.Launcher, codex map[string][]strin
 			list = append(list, l)
 		}
 	}
+	// The same agy, its conversations on remote agents, in a pane only (agyRemoteCLILauncher): listed last, so any
+	// launcher of the user's own with that name (a function, an alias, a script) keeps it, and never a runtime fallback.
+	// Only beside the built-in agy row, and only when agy is no function or alias of the user's (taken), whatever agent
+	// it starts: an interactive pane would run `agy --remote-agent` through it.
+	if !taken[agyAgent] &&
+		slices.ContainsFunc(list, func(l proto.Launcher) bool { return l.Name == agyAgent && l.Agent == agyAgent && l.Source == "zshrc" }) &&
+		codex[agyRemoteCLILauncher] == nil &&
+		!slices.ContainsFunc(list, func(existing proto.Launcher) bool { return existing.Name == agyRemoteCLILauncher }) {
+		list = append(list, proto.Launcher{Name: agyRemoteCLILauncher, Agent: agyAgent, Source: "zshrc",
+			DisplayName: agyRemoteCLIDisplayName, RemoteAgent: true})
+	}
 	return list, codex, settings, scripts
 }
 
@@ -703,7 +714,8 @@ func parseAgyAliases(out string) []proto.Launcher {
 		args, ok := agyAliasArgs(fields[1 : len(fields)-1])
 		if ok {
 			w := wrapper{agent: agyAgent, args: args}
-			list = append(list, proto.Launcher{Name: name, Agent: agyAgent, Model: w.model(), Source: "zshrc"})
+			list = append(list, proto.Launcher{Name: name, Agent: agyAgent, Model: w.model(), Source: "zshrc",
+				RemoteAgent: slices.Contains(args, agyRemoteAgentFlag)})
 		}
 	}
 	slices.SortFunc(list, func(a, b proto.Launcher) int { return strings.Compare(a.Name, b.Name) })

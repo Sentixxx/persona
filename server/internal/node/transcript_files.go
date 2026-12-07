@@ -84,8 +84,8 @@ func (n *Node) knownSession(id string) bool {
 }
 
 // startingSession reports whether a session without a transcript may not have written its first line yet, so a read
-// of its history answers an empty page rather than not_found: it runs (a live agent, an assistant process, an external
-// start under way, a thread a Codex app-server has loaded: a new one has no rollout before its first message), waits
+// of its history answers an empty page rather than not_found: it runs (a live agent, an outside Claude process, an
+// assistant process, an external start under way, a thread a Codex app-server has loaded), waits
 // for its first message (a Codex waiting row too: its record names its pane until a thread takes it, also before a
 // host refresh lists it again after a reconnect), has a start in progress or one that failed within the time a failed
 // start stays listed (startFailedFor), or was started less than the start bound (startWait) ago: by its record, or by
@@ -106,8 +106,12 @@ func (n *Node) startingSession(id string) bool {
 		return true
 	}
 	st, ok := n.state.get(id)
-	return ok && (st.AwaitingFirstMessage || isCodexWaitID(id) && st.Pane != "" ||
-		!st.StartedAt.IsZero() && time.Since(st.StartedAt) < n.startWait())
+	if ok && (st.AwaitingFirstMessage || isCodexWaitID(id) && st.Pane != "" ||
+		!st.StartedAt.IsZero() && time.Since(st.StartedAt) < n.startWait()) {
+		return true
+	}
+	_, live := n.outsideClaude(id)
+	return live
 }
 
 // startsBegun is when the latest start of each session that startLog does not hold began: a synchronous start, and a

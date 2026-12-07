@@ -28,6 +28,10 @@ func (n *Node) doctorOptions() DoctorOptions {
 		ClaudeConfigDir: claudeDirOf(n.home), ClaudeVersion: claudeVersion, ClaudeProbe: claudeProbe,
 		Orca:          doctorOrca,
 		SessionRoutes: n.sessionRoutesCheckIn,
+		CodexHooks:    n.codexHooksCheckIn,
+		// The in-node doctor shares the live hub-capability snapshot with Agent starts, so its mcp.json check and
+		// --fix narrow or retain the same namespace set the starts use.
+		MCPContracts: n.hubSupportsPersonaContracts(),
 	}
 	if def, err := DefaultDoctorOptions(); err == nil {
 		opts.HerdrSock = def.HerdrSock

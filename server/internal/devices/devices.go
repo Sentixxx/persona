@@ -144,6 +144,7 @@ type Devices struct {
 	net        netBridge     // tunnels between computers bridged in memory (net_bridge.go)
 	held       heldBook      // the owner's messages held for Agents whose computer is away (held.go)
 	heldStarts heldStartBook // the owner's new-Agent starts held while their computer is away (held_starts.go)
+	replay     replayBook    // where the nodes' events were read, handed to the next manager (replay.go)
 
 	mu    sync.Mutex
 	cfg   devicewire.Config
@@ -315,6 +316,11 @@ func (d *Devices) Run(ctx context.Context) error {
 	d.links.closeAll("manager stopping")
 	stopMachines()
 	d.workers.Wait()
+	// Every machine's connection ended now (Machine.detach noted where each was read): the next manager asks the
+	// nodes for what came after (replay.go).
+	rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	d.saveReplay(rctx)
+	rcancel()
 	d.closeTailcat()
 	return ctx.Err()
 }
@@ -728,6 +734,9 @@ func (d *Devices) callNode(ctx context.Context, p devicewire.NodeCall) (json.Raw
 	if strings.HasPrefix(p.Method, "session.codex.takeover.") {
 		return nil, &rpc.Error{Code: "user_confirmation_required", Message: i18n.Err("codex-takeover.user_only").Error()}
 	}
+	if strings.HasPrefix(p.Method, "session.claude.takeover.") {
+		return nil, &rpc.Error{Code: "user_confirmation_required", Message: i18n.Err("claude-takeover.user_only").Error()}
+	}
 	if strings.HasPrefix(p.Method, "net.") {
 		return nil, errReservedNetMethod
 	}
@@ -935,7 +944,7 @@ func (d *Devices) Notify(p devicewire.NodeEvent) {
 			return // correlation is optional, but an invalid id must never consume the machine's note budget
 		}
 	}
-	if strings.HasPrefix(p.Event, "session.codex.takeover.") {
+	if strings.HasPrefix(p.Event, "session.codex.takeover.") || strings.HasPrefix(p.Event, "session.claude.takeover.") {
 		return
 	}
 	if hubEventBlocked(p.Event, p.Params) {

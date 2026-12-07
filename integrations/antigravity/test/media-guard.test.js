@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { decide, inspectImage, installMediaGuard } from '../lib/media-guard.js'
+import { decide, inspectImage, installMediaGuard, stableNodePath } from '../lib/media-guard.js'
 
 const SCRIPT = fileURLToPath(new URL('../media-guard.mjs', import.meta.url))
 // A baseline JPEG: SOI, a quantization table, a frame header, SOS, two bytes of image data, EOI.
@@ -217,4 +217,18 @@ test('cmd.exe runs the Windows hook and answers "ask" once its script or Node.js
   for (const answer of cmd(missingScript, payload)) assert.deepEqual(answer, { decision: 'ask' })
   // Node.js moved (an upgrade, a reinstall): cmd would say "is not recognized" and print no JSON.
   for (const answer of cmd(hook(SCRIPT, join(home, 'old node (x86)', 'node.exe')), payload)) assert.deepEqual(answer, { decision: 'ask' })
+})
+
+test('Cellar Node.js is replaced by an executable stable Homebrew or PATH binary', { skip: process.platform === 'win32' && 'Homebrew paths' }, (t) => {
+  const cellar = '/opt/homebrew/Cellar/node/26.1.0/bin/node'
+  assert.equal(stableNodePath(cellar, '', (p) => p === '/opt/homebrew/bin/node'), '/opt/homebrew/bin/node')
+  assert.equal(stableNodePath(cellar, '', (p) => p === '/usr/local/bin/node'), '/usr/local/bin/node')
+  assert.equal(stableNodePath(cellar, '/opt/homebrew/Cellar/node/old/bin:/usr/bin', (p) => p.includes('/Cellar/') || p === '/usr/bin/node'), '/usr/bin/node')
+  assert.equal(stableNodePath(cellar, '/usr/bin', (p) => p === '/usr/bin/node'), '/usr/bin/node')
+  assert.throws(() => stableNodePath(cellar, '', () => false), /no stable Node.js/)
+  const home = mkdtempSync(join(tmpdir(), 'agy-media-guard-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const dir = installMediaGuard({ agyDir: join(home, 'antigravity-cli'), script: SCRIPT, node: cellar })
+  const command = JSON.parse(readFileSync(join(dir, 'hooks.json'), 'utf8'))['persona-media-guard'].PreToolUse[0].hooks[0].command
+  assert.ok(command.includes(stableNodePath(cellar)) && !command.includes('/Cellar/'))
 })

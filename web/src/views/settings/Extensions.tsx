@@ -1,6 +1,7 @@
 // Settings › Extensions: all sources use the host-owned layout in ExtensionSettingsPage.
 // This controller owns manager routing, configuration drafts, authentication and mutation results;
 // extensions supply only their configuration fields and custom content (docs/extensions/extension-settings.md).
+import { ExtensionSchedulesSection } from "./ExtensionSchedulesSection";
 import { OwnerMark } from "./OwnerMark";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { currentListViewKey, listViewCache, useListViewKey } from "../../lib/list-view-cache";
@@ -667,6 +668,7 @@ function ExtensionResourceDetail({ binding, id, manager, onBack: back, headerBac
               ))}
             </Group>
           )}
+          <ExtensionSchedulesSection schedules={p.schedules} />
           {!p.contributions?.length && p.contributes && Object.keys(p.contributes).length > 0 && (
             <Group title={t("settings-extensions.provides_title")}>
               {Object.keys(p.contributes)

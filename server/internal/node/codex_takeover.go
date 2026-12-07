@@ -507,7 +507,7 @@ func (n *Node) commitCodexTakeover(ctx context.Context, id, token string, confir
 	if n.codexWriterLockHeld(src) || desktopConflict() {
 		return nil, takeoverRefusal("writer_busy")
 	}
-	if err := settledCodexRollout(ctx, src.path); err != nil {
+	if err := settledTakeoverTranscript(ctx, src.path, takeoverRefusal("writer_busy")); err != nil {
 		return nil, err
 	}
 	if current, err = n.takeoverWriters(src); err != nil || len(current) != 0 || n.codexWriterLockHeld(src) || desktopConflict() {
@@ -677,7 +677,7 @@ func (n *Node) sharedTakeoverCodex(ctx context.Context, src codexSource) ([]stri
 	return argv, nil
 }
 
-func settledCodexRollout(ctx context.Context, path string) error {
+func settledTakeoverTranscript(ctx context.Context, path string, busy error) error {
 	first, err := os.Stat(path)
 	if err != nil {
 		return err
@@ -691,8 +691,8 @@ func settledCodexRollout(ctx context.Context, path string) error {
 	if err != nil {
 		return err
 	}
-	if first.Size() != second.Size() || !first.ModTime().Equal(second.ModTime()) {
-		return takeoverRefusal("writer_busy")
+	if !os.SameFile(first, second) || first.Size() != second.Size() || !first.ModTime().Equal(second.ModTime()) {
+		return busy
 	}
 	f, err := os.Open(path)
 	if err != nil {
@@ -702,7 +702,7 @@ func settledCodexRollout(ctx context.Context, path string) error {
 	if second.Size() > 0 {
 		var last [1]byte
 		if _, err := f.ReadAt(last[:], second.Size()-1); err != nil || last[0] != '\n' {
-			return takeoverRefusal("writer_busy")
+			return busy
 		}
 	}
 	return nil

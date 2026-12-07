@@ -21,7 +21,7 @@ import (
 // The index's sessions and sessions created for the app that await import, only when no claude has the session open: one
 // that does (a terminal's claude without an inbox, a program's) is refused as before, never given a second claude.
 
-// desktopOpenWait bounds the wait for the app to start the session's claude and its inbox; desktopInboxGrace is how
+// desktopOpenWait bounds the wait for the app to start the session's claude and its input route; desktopInboxGrace is how
 // long a claude seen without an inbox is given to name one before it is taken for one that has none.
 var (
 	desktopOpenWait   = 30 * time.Second
@@ -58,8 +58,10 @@ func (n *Node) sendThroughDesktopApp(ctx context.Context, id, text string, image
 	if r := n.openElsewhereRefusal(id); r != nil {
 		return true, r
 	}
-	if strings.HasPrefix(strings.TrimSpace(text), "/") {
-		// The inbox runs no commands, and a command resumed in a terminal would take the session out of the app.
+	slash := strings.HasPrefix(strings.TrimSpace(text), "/")
+	owner := ownerDeliveryOf(ctx) != nil
+	if slash && (!ccPluginSafeSlash(text) || !owner || len(images) > 0) {
+		// Only safe commands from the owner may try the app's native plugin input after opening.
 		return true, refusal(peerCommand, peerCommandMsg, nil)
 	}
 	if local == "" {
@@ -83,22 +85,30 @@ func (n *Node) sendThroughDesktopApp(ctx context.Context, id, text string, image
 	for {
 		// The app may go on in a new transcript as it opens the session: the one its entry names now.
 		cur := n.desktopTranscript(local, id)
-		if c, ok := n.outsideClaude(cur); ok {
-			if p, has := peerOf(c); has {
-				if peerReachable(p) && peerInboxExists(p.socket) {
-					if cur != id {
-						log.Printf("send %s: the desktop app went on in %s", id, cur)
-						n.transferDesktopSettings(id, cur)
-					}
-					return n.sendOpened(ctx, cur, text, images)
+		c, live := n.outsideClaude(cur)
+		if live {
+			ready := owner && n.ccPluginInput(cur, c.pid)
+			if !slash && !ready {
+				if p, has := peerOf(c); has {
+					ready = peerReachable(p) && peerInboxExists(p.socket)
+				} else if noInbox.IsZero() {
+					noInbox = time.Now()
+				} else if time.Since(noInbox) >= desktopInboxGrace {
+					ready = true // an older Claude Code: refused below, left open in the app
 				}
-			} else if noInbox.IsZero() {
-				noInbox = time.Now()
-			} else if time.Since(noInbox) >= desktopInboxGrace {
-				return n.sendOpened(ctx, cur, text, images) // an older Claude Code: refused below, left open in the app
+			}
+			if ready {
+				if cur != id {
+					log.Printf("send %s: the desktop app went on in %s", id, cur)
+					n.transferDesktopSettings(id, cur)
+				}
+				return n.sendOpened(ctx, cur, text, images)
 			}
 		}
 		if time.Now().After(deadline) {
+			if slash && live {
+				return true, refusal(peerCommand, peerCommandMsg, nil)
+			}
 			log.Printf("send %s: the desktop app did not start it within %s", id, desktopOpenWait)
 			return true, refusal(desktopOpenFailed, desktopOpenTimeoutMsg, nil)
 		}

@@ -240,6 +240,7 @@ func Run(ctx context.Context, o Options) error {
 	var result error
 	running := true
 	childWait := exited
+	ctxDone := ctx.Done()
 	for running {
 		select {
 		case result = <-childWait:
@@ -269,7 +270,8 @@ func Run(ctx context.Context, o Options) error {
 					h.requestStop()
 				}
 			}
-		case <-ctx.Done():
+		case <-ctxDone:
+			ctxDone = nil
 			h.requestStop()
 		case <-tick.C:
 			if h.cache != nil {
@@ -288,7 +290,17 @@ func Run(ctx context.Context, o Options) error {
 			h.mu.Lock()
 			childExited := h.childExited
 			h.mu.Unlock()
-			if childExited || h.childComplete() {
+			if childExited {
+				running = false
+				continue
+			}
+			if h.childComplete() {
+				// j.finish already ran before exited <- err was consumed by childWait;
+				// drain exited without signaling a potentially reused child PID.
+				result = <-exited
+				if h.cache != nil {
+					h.cache.CloseListener()
+				}
 				running = false
 				continue
 			}

@@ -61,7 +61,7 @@ func TestRetiredAgentRowUsesSessionHost(t *testing.T) {
 					t.Fatalf("retire = %v, %v", res, err)
 				}
 				row := byID(listSessions(t, n))[sidA]
-				want := &proto.SessionCapabilities{Read: true, Terminal: true}
+				want := &proto.SessionCapabilities{Read: true, Terminal: true, ClaudeTakeover: &proto.ClaudeTakeover{CanResume: true}}
 				if row.SessionID != sidA || row.Status != proto.StatusOffline || !reflect.DeepEqual(row.Capabilities, want) || row.ReadOnlyReason != stoppedReason {
 					t.Fatalf("retired row: status=%q capabilities=%+v reason=%q", row.Status, row.Capabilities, row.ReadOnlyReason)
 				}

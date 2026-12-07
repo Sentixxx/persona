@@ -56,8 +56,10 @@ type agyUsageLauncher struct {
 	path string
 }
 
+// isAgyWrapperLauncher: a per-account agy wrapper the usage poller asks through `<launcher> acp`. A remote-agent
+// launcher is none: `agy acp` takes no --remote-agent, and the built-in remote row is no command of its own.
 func isAgyWrapperLauncher(l proto.Launcher) bool {
-	return l.Agent == agyAgent && l.Name != "" && l.Name != agyAgent && (l.Source == "path" || l.Source == "zshrc")
+	return l.Agent == agyAgent && l.Name != "" && l.Name != agyAgent && !l.RemoteAgent && (l.Source == "path" || l.Source == "zshrc")
 }
 
 // agyUsageLaunchers uses the existing launcher discovery. A cached list without wrappers needs no background shell scan.

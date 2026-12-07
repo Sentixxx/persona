@@ -44,6 +44,7 @@ type agentLaunch struct {
 	TaskInstructions                 string
 	Agent                            string // "claude" (empty means claude), "codex", "traex", "pi"
 	Launcher, Settings, Hooks, Model string
+	ConfigDir                        string // a pinned Claude profile for a fork or takeover
 	managed                          bool   // a refresh must run through personad launch even if a later catalog omits it
 	Effort                           string // a work agent's explicit effort, empty for its default
 	// Mode is the permission mode the agent resumes in: an agy's (agyModeFlags), and a Claude's that Persona started in
@@ -70,8 +71,14 @@ type claudeLaunch = agentLaunch
 // quoting with q.
 func (n *Node) claudeCommandLine(spec claudeLaunch, args string, q func(string) string) string {
 	launcher := n.launcherCommandQ(spec.Launcher, q)
+	if spec.ConfigDir != "" {
+		launcher = n.launcherCommandIn(spec.Launcher, spec.ConfigDir, q)
+	}
 	if spec.managed {
 		launcher = q(n.bin) + " launch " + spec.Launcher
+		if spec.ConfigDir != "" {
+			launcher = commandInProfile(launcher, spec.ConfigDir, q)
+		}
 	}
 	cmd := launcher + " " + args
 	for _, dir := range spec.AdditionalDirs {
@@ -82,6 +89,13 @@ func (n *Node) claudeCommandLine(spec claudeLaunch, args string, q func(string) 
 	}
 	if spec.TaskInstructionFile != "" {
 		cmd += " --append-system-prompt-file " + q(spec.TaskInstructionFile)
+	}
+	// This builder also produces the herdr resume_argv and launcher-switch command, which can be constructed
+	// without a fresh startOnce. Refresh the shared mcp.json from the same snapshot the --allowedTools list below
+	// reads, so a resumed Agent registers exactly the namespace set it is permitted (ST3a lifecycle closure). The
+	// write is best effort here; the start boundary and node startup write the same file authoritatively.
+	if err := n.writeAgentMCPConfig(); err != nil {
+		n.logf("write agent mcp config for claude command: %v", err)
 	}
 	cmd += " --mcp-config " + q(n.agentMCPConfig()) + " --allowedTools " + q(n.agentAllowedTools(spec.Plugins))
 	if spec.Model != "" {
@@ -274,7 +288,7 @@ func (n *Node) agentResumeArgv(spec agentLaunch, id string) (argv []string, ok b
 		resumeID := id
 		model := spec.Model
 		if kind == agyAgent {
-			launcher = n.launcherCommandQ(launcher, dquote)
+			launcher = n.agyPaneLauncherQ(launcher, dquote)
 			resumeID = spec.AgyConversation
 			model = agyEffortModel(model, spec.Effort)
 			if proto.IsOrchestratorModelID(model) {
@@ -575,8 +589,12 @@ func (n *Node) backfillResume(agents []host.Agent) {
 		for _, w := range work {
 			var spec agentLaunch
 			if w.kind == "claude" || w.kind == "" {
-				settings, hooks := n.claudeStartSettings(ctx, w.st.Launcher, "claude", w.st.Cwd)
-				spec = agentLaunch{Agent: w.kind, Launcher: w.st.Launcher, Settings: settings, Hooks: hooks, Display: n.liveRepliesPlugin(hooks),
+				var profile []string
+				if w.st.ConfigDir != "" {
+					profile = []string{w.st.ConfigDir}
+				}
+				settings, hooks := n.claudeStartSettings(ctx, w.st.Launcher, "claude", w.st.Cwd, profile...)
+				spec = agentLaunch{Agent: w.kind, Launcher: w.st.Launcher, ConfigDir: w.st.ConfigDir, Settings: settings, Hooks: hooks, Display: n.liveRepliesPlugin(hooks),
 					TaskInstructionFile: w.st.TaskInstructionFile, Model: n.claudeModelArg(w.st.Launcher, w.st.Model), Effort: w.st.ModelEffort, Plugins: n.claudeLoadsPlugins(ctx), ID: w.id,
 					Mode: backfillMode(w.kind, w.st), PlanThen: backfillPlanThen(w.kind, w.st)}
 			} else {

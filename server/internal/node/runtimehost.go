@@ -55,6 +55,7 @@ type RuntimeHost struct {
 	leaseDisconnectGrace time.Duration                   // zero: runtimeLeaseDisconnectGrace (tests shorten it)
 	pendingReleases      map[string]*pendingLeaseRelease // runtime id -> deferred disconnect release while same instance may reconnect
 	closed               bool                            // Listen context ended; no new deferred timers are armed
+	hubGate              hubGate                         // when the hub went away, for mcp.call to wait out a switch (runtimehost_hubwait.go)
 
 	// The daemons it dials (daemons.go), by id: their ids are reserved against runtimes on the socket.
 	dmu        sync.Mutex
@@ -116,6 +117,7 @@ func (rh *RuntimeHost) attach(n *Node) {
 		rh.reg.clearAssistantPIDs()
 	}
 	rh.node = n
+	rh.hubGate.upLocked()
 	rh.hubSeq++
 	rh.hubEpoch++
 	seq, epoch := rh.hubSeq, rh.hubEpoch
@@ -139,6 +141,7 @@ func (rh *RuntimeHost) detach(n *Node) {
 		rh.gp = gp
 	}
 	rh.node = nil
+	rh.hubGate.downLocked(time.Now())
 	rh.hubSeq++
 	seq, epoch := rh.hubSeq, rh.hubEpoch
 	rh.reg.clearAssistantPIDs()
@@ -562,6 +565,17 @@ func (rh *RuntimeHost) registerRuntime(ctx context.Context, h *runtimeConn, hell
 				isBuiltinAgy = false
 			}
 		}
+		if isBuiltinAgy {
+			preempt = func(old *runtimeConn, _ runtimeHello) bool {
+				old.mu.Lock()
+				previous := old.hello
+				old.mu.Unlock()
+				return previous.Instance != instance && !old.isDaemon() && rh.outdatedExternalAgy(previous)
+			}
+		} else if (rh.autoCompanions || instance != "") && rh.outdatedExternalAgy(hello) {
+			return &rpc.Error{Code: "runtime_conflict", Message: "outdated external agy companion; builtin takes precedence"}
+		}
+
 		if instance != "" && hello.Instance != instance {
 			if !rh.agy.takeover.TryLock() {
 				return &rpc.Error{Code: "runtime_conflict", Message: "another agy runtime is taking over"}
@@ -864,10 +878,6 @@ func (rh *RuntimeHost) request(ctx context.Context, h *runtimeConn, method strin
 			Tools []proto.Tool `json:"tools"`
 		}{res.Tools}, nil
 	case "mcp.call":
-		n := rh.current()
-		if n == nil || n.peer == nil {
-			return proto.TextResult("Persona hub is not connected", true), nil
-		}
 		var p struct {
 			Name      string          `json:"name"`
 			Args      json.RawMessage `json:"args"`
@@ -877,6 +887,12 @@ func (rh *RuntimeHost) request(ctx context.Context, h *runtimeConn, method strin
 		}
 		if err := json.Unmarshal(params, &p); err != nil {
 			return nil, fmt.Errorf("bad mcp.call: %w", err)
+		}
+		// A hub that went away moments ago is switching (a planned restart or a slot switch): the call waits for the
+		// next one instead of failing at once (awaitHub). Nothing was sent yet, so it cannot run twice.
+		n := rh.awaitHub(ctx)
+		if n == nil || n.peer == nil {
+			return proto.TextResult("Persona hub is not connected", true), nil
 		}
 		p.OpID = mcpOpID(p.OpID)
 		p.Name = compat.MCPToolIdentity(p.Name)
@@ -1019,7 +1035,7 @@ func (rh *RuntimeHost) event(h *runtimeConn, event string, params json.RawMessag
 			return
 		}
 		var moved []string
-		var agyPaneBackground map[string][]proto.BackgroundTask
+		var agy agyRowExtras
 		var waits map[runtimeInputKey]runtimeInputReport
 		if !h.isDaemon() { // a daemon's offline sessions are not resumed in this machine's terminal engine
 			if h.reportsInput() {
@@ -1027,7 +1043,7 @@ func (rh *RuntimeHost) event(h *runtimeConn, event string, params json.RawMessag
 			}
 			x := runtimeRowExtras(params, len(p.Sessions))
 			if h.id() == agyRuntimeID {
-				agyPaneBackground = agyPaneBackgroundFromRows(params)
+				agy = agyRowExtrasFrom(params)
 			}
 			h.setResume(x.resume)
 			// …nor read from this machine's transcripts: a daemon names none (runtimetranscript.go).
@@ -1045,7 +1061,7 @@ func (rh *RuntimeHost) event(h *runtimeConn, event string, params json.RawMessag
 		if cap(list) > 2*len(list)+8 { // the list shrank: keep no array of the old size
 			list = append(make([]proto.Session, 0, len(list)), list...)
 		}
-		rewatch, driven := rh.reg.setSessionList(h, list, agyPaneBackground, waits)
+		rewatch, driven := rh.reg.setSessionList(h, list, agy, waits)
 		for _, id := range driven { // started for the hub by another runtime: its cards go to the phone first here too
 			if h.peer != nil {
 				_ = h.peer.Notify("runtime.driven", map[string]any{"session_id": id})

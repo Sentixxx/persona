@@ -7,9 +7,8 @@ import (
 	"os"
 )
 
-// agyPresenceLocks: only Linux shows a process's open files without another program; elsewhere a herdr-core terminal's
-// agy conversation stays unknown, and agyPresenceHeld still guards the companion without taking flock.
-func agyPresenceLocks(pid int) string { return "" }
+// agyPresenceLocks leaves the terminal's conversation unknown on platforms without an open-file probe.
+func agyPresenceLocks(context.Context, int) string { return "" }
 
 // agyOpenFiles reads nothing on platforms without an open-file probe: no agy counts as having a conversation open.
 func agyOpenFiles(context.Context, int) ([]string, bool) { return nil, true }
@@ -22,4 +21,13 @@ func agyPresenceLockState(path string) agyLockState {
 		return agyLockMissing
 	}
 	return agyLockUnknown
+}
+
+// agyPresenceLockStates is agyPresenceLockState for each of paths.
+func agyPresenceLockStates(paths []string) []agyLockState {
+	states := make([]agyLockState, len(paths))
+	for i, path := range paths {
+		states[i] = agyPresenceLockState(path)
+	}
+	return states
 }

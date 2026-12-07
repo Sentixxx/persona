@@ -97,6 +97,26 @@ const (
 	AnswerUnconfirmed = "unconfirmed"
 )
 
+// GatedCommandRisk is the node's static assessment for display on a permission card.
+type GatedCommandRisk string
+
+const (
+	GatedCommandRead    GatedCommandRisk = "read"
+	GatedCommandWrite   GatedCommandRisk = "write"
+	GatedCommandUnknown GatedCommandRisk = "unknown"
+)
+
+// GatedCommandSummary describes the command text examined by a node's command gate. References are clues from
+// that text, including mentions in code the gate cannot follow. These fields grant no permission to execute.
+type GatedCommandSummary struct {
+	Risk         GatedCommandRisk `json:"risk"`
+	Script       bool             `json:"script,omitempty"`
+	References   []string         `json:"references,omitempty"`
+	Interpreters []string         `json:"interpreters,omitempty"`
+	LineCount    int              `json:"line_count"`
+	LocalFiles   bool             `json:"local_files,omitempty"`
+}
+
 type Interaction struct {
 	// CanQueueAnswer is advertised by a node that can defer a terminal question without typing.
 	CanQueueAnswer bool `json:"can_queue_answer,omitempty"`
@@ -140,6 +160,8 @@ type Interaction struct {
 	ReviewCount       *int            `json:"review_count,omitempty"`
 	ReviewerSessionID string          `json:"reviewer_session_id,omitempty"`
 	ToolInput         json.RawMessage `json:"tool_input,omitempty"`
+	// GatedCommand is set by the node gate from the submitted command. Runtime-supplied values are discarded.
+	GatedCommand *GatedCommandSummary `json:"gated_command,omitempty"`
 	// PlanThen is the permission mode recorded at a plan-mode start to use after approval; empty on legacy cards.
 	PlanThen string `json:"plan_then,omitempty"`
 	// EditableText is the outgoing body text an eligible Lark send/reply approval card (Claude Code Bash PreToolUse,
@@ -183,6 +205,8 @@ type Interaction struct {
 	// honors it only for a permission in one of its assistant conversations with complete input and ExecutionCwd;
 	// a later Allow creates a one-time grant for the exact original call rather than executing it in another process.
 	Detachable bool `json:"detachable,omitempty"`
+	// ContinueApprovalID restricts a fresh command request to the exact one-time grant of this original card.
+	ContinueApprovalID ApprovalID `json:"continue_approval_id,omitempty"`
 	// WriteOperation is the node command gate's classification for display routing:
 	// true only for a known write, never for a GET/HEAD or an unknown command. It
 	// does not authorize execution; the ordinary approval path remains the gate.
@@ -350,6 +374,12 @@ func PlanAfterMode(mode string) string {
 	}
 	return mode
 }
+
+// ReasonDetachedApproved marks an original replay with a separately claimable continuation.
+const ReasonDetachedApproved = "detached_approved"
+
+// ApprovalID identifies an approval card for detached grant continuation.
+type ApprovalID string
 
 type Resolution struct {
 	// ModeActor is manager-authenticated display provenance for a plan mode change; callers cannot set it.

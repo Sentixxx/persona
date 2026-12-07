@@ -68,6 +68,8 @@ type SessionCapabilities struct {
 	RewindCode *bool `json:"rewind_code,omitempty"`
 	// Takeover is advertised for eligible local, read-only Codex CLI and idle unowned Codex App threads.
 	Takeover *CodexTakeover `json:"takeover,omitempty"`
+	// ClaudeTakeover is the opt-in for the signed-in device's Claude takeover route. Older peers omit it.
+	ClaudeTakeover *ClaudeTakeover `json:"claude_takeover,omitempty"`
 }
 
 type CodexTakeover struct {

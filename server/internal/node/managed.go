@@ -198,6 +198,11 @@ func (n *Node) launcherCommandQ(name string, q func(string) string) string {
 	if _, ok := n.managedLauncher(name); ok {
 		return q(n.bin) + " launch " + name
 	}
+	if n.isAgyRemoteCLI(name, false) {
+		// The program itself: model lists and sign-in checks ask the same agy; only a pane's start and resume line
+		// add --remote-agent (agyPaneLauncherQ).
+		return agyAgent
+	}
 	if name == "claude" {
 		if d := n.claudeStartDir.Load(); d != nil && *d != "" {
 			return "CLAUDE_CONFIG_DIR=" + shellDirQ(*d, q) + " " + name

@@ -245,6 +245,12 @@ func (n *Node) planEngineSwitch(ctx context.Context, id string, ps proto.Pending
 		case "codex":
 			p.parkedCwd, why = n.codexParked(ctx, parked, ps.Launcher)
 		case agyAgent:
+			if n.launcherRemoteAgent(ps.Launcher) {
+				// A parked conversation is this computer's; agy on remote agents has its own. The new one gets the
+				// whole conversation handed over instead (docs/integrations/launchers.md, agy-remote-cli).
+				why = "the launcher runs Antigravity on remote agents"
+				break
+			}
 			p.parkedCwd, why = n.agyParked(ctx, parked, p.cwd)
 		}
 		if why != "" {

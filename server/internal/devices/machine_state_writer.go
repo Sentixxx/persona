@@ -197,6 +197,9 @@ func (w *nodeStateWriter) flushed(ctx context.Context) bool {
 }
 
 func mergePendingNodeState(newer *db.NodeSession, older db.NodeSession) {
+	if len(newer.CodexGoalPause) == 0 {
+		newer.CodexGoalPause = older.CodexGoalPause
+	}
 	newer.Cwd = cmp.Or(newer.Cwd, older.Cwd)
 	newer.Launcher = cmp.Or(newer.Launcher, older.Launcher)
 	if newer.StartedAt.IsZero() {

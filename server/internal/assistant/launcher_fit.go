@@ -500,7 +500,7 @@ func launcherInsteadForFamily(m Device, list []proto.Launcher, preferredKind str
 		candidates = append(candidates, proto.Launcher{Name: "claude", Agent: "claude"})
 	}
 	for _, l := range list {
-		if !startableLauncher(l) {
+		if !startableLauncher(l) || l.RemoteAgent { // agy on remote agents runs only when someone picks it
 			continue
 		}
 		if l.Name == "claude" && hasPlainClaude {

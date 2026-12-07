@@ -300,7 +300,7 @@ func (n *Node) startCodex(ctx context.Context, launch host.Launcher, cwd, launch
 	dedicatedInstructions := execution.TaskInstructions != "" && slices.Contains(argv, codexTaskConfig(execution.TaskInstructions))
 	if execution.CodexEffortFallback == proto.CodexFallbackAnnounced {
 		runs.Effort = execution.Effort
-	} else if runs.Effort != "" && !treeWriterSandboxed(argv) {
+	} else if shouldPrepareCodexThread(argv, cwd, runs, dedicatedInstructions) && !treeWriterSandboxed(argv) {
 		var err error
 		prepared, err = n.prepareCodexEffort(ctx, launch, argv, cwd, execution)
 		if err != nil {
@@ -312,7 +312,7 @@ func (n *Node) startCodex(ctx context.Context, launch host.Launcher, cwd, launch
 			}
 			return nil, err
 		}
-		if prepared == nil && execution.CodexEffortFallback == proto.CodexFallbackNotify && !codexOnRemote(argv) {
+		if prepared == nil && runs.Effort != "" && execution.CodexEffortFallback == proto.CodexFallbackNotify && !codexOnRemote(argv) {
 			return nil, refusal(proto.CodeCodexEffortTerminal, i18n.T(i18n.From(ctx), "assistant-tasks.codex_effort_terminal"), nil)
 		}
 	}
@@ -337,7 +337,8 @@ func (n *Node) startCodex(ctx context.Context, launch host.Launcher, cwd, launch
 	} else {
 		argv = codexExecutionArgs(argv, runs)
 		if n.codexOnSharedDaemon(argv) {
-			if err := codexDaemonSocketGone(n.codexHome()); err != nil {
+			home, _ := n.codexConfigHomeForArgv(argv)
+			if err := n.healCodexDaemonSocket(ctx, firstNonEmpty(home, n.codexHome())); err != nil {
 				return nil, err // a new tab would only show Codex failing to connect after the startup wait
 			}
 		}
@@ -466,7 +467,7 @@ func (n *Node) startCodex(ctx context.Context, launch host.Launcher, cwd, launch
 		st.TaskInstructionChannel = "codex"
 	}
 	if mode == "plan" {
-		st.AppMode = mode
+		st.AppMode, st.PlanThen = mode, proto.PlanAfterMode(execution.PlanThen)
 	}
 	if legs, ok := engineHistoryOf(ctx); ok { // a switch from Claude Code starts it (engine_switch.go)
 		st.EngineHistory = legs

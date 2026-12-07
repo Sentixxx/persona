@@ -805,7 +805,7 @@ func TestEveryDevicesLayerRefusalWaits(t *testing.T) {
 	notOnSend := map[string]string{ // the methods they answer; assistant.send is none of them
 		proto.CodeStartGoalUnsupported: "session.start with a goal",
 		"forbidden":                    "session.send_unseen",
-		"user_confirmation_required":   "session.codex.takeover.*",
+		"user_confirmation_required":   "session.codex.takeover.* and session.claude.takeover.*",
 		"invalid_params":               "port.dial",
 	}
 	code := regexp.MustCompile(`Code:\s*([A-Za-z.]+|"[a-z_]+")`)

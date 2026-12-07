@@ -183,8 +183,7 @@ func (n *Node) newDesktopSession(ctx context.Context, p runtimeStartParams, name
 	if !n.desktopKeepsSessions() {
 		return nil, errors.New("这台电脑上没有 Claude 桌面版的 Code 会话，不能在桌面版里新开会话，这次没有发送。")
 	}
-	if p.PermissionMode == "plan" {
-		// The app runs the session in its own mode, and a plan waiting for approval there could not be answered here.
+	if p.PermissionMode == "plan" && !n.desktopPlanReady("") {
 		return nil, readonlyStartUnsupported()
 	}
 	if strings.HasPrefix(strings.TrimSpace(p.Prompt), "/") {
@@ -207,7 +206,8 @@ func (n *Node) newDesktopSession(ctx context.Context, p runtimeStartParams, name
 	}
 	id, title := newUUID(), desktopTitle(cmp.Or(strings.TrimSpace(p.Prompt), nameHint), dir)
 	s := &proto.Session{SessionID: id, Cwd: dir, Title: title, Agent: "claude", Status: proto.StatusIdle,
-		Model: model, Effort: p.Effort, StartedByPersona: true, SourceKind: proto.SourceClaudeDesktop, UpdatedAt: time.Now().UTC()}
+		Model: model, Effort: p.Effort, StartedByPersona: true, SourceKind: proto.SourceClaudeDesktop,
+		Capabilities: claudeDesktopCapabilities(claudeDesktopOpens), UpdatedAt: time.Now().UTC()}
 	backend := backendLaunchFrom(ctx)
 	if backend != nil {
 		if err := backend.beforeDispatch(id); err != nil {
@@ -219,7 +219,9 @@ func (n *Node) newDesktopSession(ctx context.Context, p runtimeStartParams, name
 	if seedErr != nil && path == "" {
 		return nil, fmt.Errorf("Claude Code 没能写出新会话：%v", seedErr)
 	}
-	n.state.put(id, sessionState{Launcher: claudeDesktopLauncher, Cwd: dir, StartedAt: s.UpdatedAt})
+	plan := p.PermissionMode == proto.ModePlan
+	n.state.put(id, sessionState{Launcher: claudeDesktopLauncher, Cwd: dir, StartedAt: s.UpdatedAt,
+		DesktopImportPlan: plan, PlanThen: planThenOf(p.PermissionMode, p.PlanThen)})
 	if backend != nil {
 		if err := backend.executor.recordLaunchSession(id); err != nil {
 			return nil, err
@@ -228,9 +230,10 @@ func (n *Node) newDesktopSession(ctx context.Context, p runtimeStartParams, name
 	if path == "" {
 		return s, desktopCreatedError(s, fmt.Errorf("Claude Code 没有写出会话 %s", id), false)
 	}
-	if err := stampDesktopMode(path, desktopStartMode(p.PermissionMode)); err != nil {
-		// The session still imports, in the app's own choice of mode (Accept edits where settings say bypass).
-		log.Printf("new desktop session %s: permission mode not written: %v", id, err)
+	if !plan {
+		if err := stampDesktopMode(path, desktopStartMode(p.PermissionMode)); err != nil {
+			log.Printf("new desktop session %s: permission mode not written: %v", id, err)
+		}
 	}
 	if model != "" {
 		n.noteModel(id, model, "")
@@ -276,6 +279,11 @@ func (n *Node) ensureDesktopImport(ctx context.Context, id string) error {
 	if index.about[id].local != "" {
 		return nil
 	}
+	if state, _ := n.state.get(id); state.DesktopImportPlan {
+		if err := stampDesktopMode(n.transcriptPath(id), proto.ModePlan); err != nil {
+			return fmt.Errorf("could not set Claude Desktop plan mode: %w", err)
+		}
+	}
 	if err := openDesktopLink(ctx, "claude://resume?session="+id); err != nil {
 		return refusal(desktopOpenFailed, desktopOpenTimeoutMsg, nil)
 	}
@@ -294,7 +302,7 @@ func (n *Node) resumeDesktopSession(ctx context.Context, p runtimeStartParams) (
 	if err := claudeDesktopProjectSelectionError(p.DesktopProjectID); err != nil {
 		return nil, err
 	}
-	if p.PermissionMode == "plan" {
+	if p.PermissionMode == "plan" && !n.desktopPlanReady(p.Resume) {
 		return nil, readonlyStartUnsupported()
 	}
 	model := strings.TrimSpace(p.Model)
@@ -313,13 +321,21 @@ func (n *Node) resumeDesktopSession(ctx context.Context, p runtimeStartParams) (
 		return nil, refusal("desktop_session_unknown", "The requested session is not a known Claude desktop session.", nil)
 	}
 	s := &proto.Session{SessionID: p.Resume, Cwd: cmp.Or(about.cwd, state.Cwd), Title: about.title, Agent: "claude",
-		Status: proto.StatusIdle, Model: model, Effort: p.Effort, StartedByPersona: known, SourceKind: proto.SourceClaudeDesktop, UpdatedAt: time.Now().UTC()}
+		Status: proto.StatusIdle, Model: model, Effort: p.Effort, StartedByPersona: known, SourceKind: proto.SourceClaudeDesktop,
+		Capabilities: claudeDesktopCapabilities(claudeDesktopOpens), UpdatedAt: time.Now().UTC()}
 	if err := n.checkClaudeDesktopProject(p.DesktopProjectID, s.Cwd); err != nil {
 		return nil, err
 	}
 	if known && state.Launcher == claudeDesktopLauncher && about.local == "" {
 		// A failed seed can leave its transcript before newDesktopSession stamps the requested import mode.
-		if path := n.transcriptPath(p.Resume); path != "" {
+		if p.PermissionMode == proto.ModePlan {
+			n.state.update(p.Resume, func(s *sessionState) bool {
+				then := cmp.Or(planThenOf(p.PermissionMode, p.PlanThen), s.PlanThen)
+				changed := !s.DesktopImportPlan || s.PlanThen != then
+				s.DesktopImportPlan, s.PlanThen = true, then
+				return changed
+			})
+		} else if path := n.transcriptPath(p.Resume); !state.DesktopImportPlan && path != "" {
 			if err := stampDesktopMode(path, desktopStartMode(p.PermissionMode)); err != nil {
 				log.Printf("resume desktop session %s: permission mode not written: %v", p.Resume, err)
 			}
@@ -394,14 +410,28 @@ func (n *Node) awaitDesktopImport(ctx context.Context, id string) bool {
 	}
 }
 
+// desktopPlanReady requires a current plugin enabled in Desktop's config directory, or a live Desktop plugin
+// advertising permission approval for the session being resumed (any Desktop session for a new start).
+func (n *Node) desktopPlanReady(id string) bool {
+	if n.desktopPluginReady() && ccPluginInstalledFor(n, filepath.Join(n.home, ".claude")) {
+		return true
+	}
+	for _, c := range n.liveClaudes() {
+		if (id == "" || id == c.SessionID) && desktopEntrypoint(c.Entrypoint) && n.ccPluginPermissionsCapable(c.SessionID, c.pid) {
+			return true
+		}
+	}
+	return false
+}
+
 // desktopStartMode is the permission mode a new session of the app starts in for a start asking mode (#9350). The app
 // imports a transcript in the mode of its last user line that names one, else in the settings' defaultMode, and always
 // lowers bypassPermissions to acceptEdits for an imported session (measured in Claude.app 5.11492.5); auto it keeps,
 // unless device policy withholds auto mode. So no mode, and bypassPermissions, which the app would not keep, start in
-// auto, the mode closest to it the app runs an imported session in; default, acceptEdits and auto are kept as asked.
+// auto, the mode closest to it the app runs an imported session in; default, acceptEdits, auto and plan are kept as asked.
 func desktopStartMode(mode string) string {
 	switch mode {
-	case "default", "acceptEdits", "auto":
+	case "default", "acceptEdits", "auto", "plan":
 		return mode
 	}
 	return "auto"
@@ -417,14 +447,20 @@ func stampDesktopMode(path, mode string) error {
 	}
 	field := []byte(`{"permissionMode":` + strconv.Quote(mode) + `,`)
 	lines := bytes.SplitAfter(b, []byte("\n"))
-	stamped := 0
+	stamped, lastMode := false, ""
 	for i, line := range lines {
 		body := bytes.TrimRight(line, "\r\n")
 		var row struct {
 			Type           string  `json:"type"`
 			PermissionMode *string `json:"permissionMode"`
 		}
-		if len(body) < 2 || body[0] != '{' || json.Unmarshal(body, &row) != nil || row.Type != "user" || row.PermissionMode != nil {
+		if len(body) < 2 || body[0] != '{' || json.Unmarshal(body, &row) != nil || row.Type != "user" {
+			continue
+		}
+		if row.PermissionMode != nil {
+			if *row.PermissionMode != "" {
+				lastMode = *row.PermissionMode
+			}
 			continue
 		}
 		next := append(append(slices.Clone(field), body[1:]...), line[len(body):]...)
@@ -432,9 +468,15 @@ func stampDesktopMode(path, mode string) error {
 			continue
 		}
 		lines[i] = next
-		stamped++
+		stamped, lastMode = true, mode
 	}
-	if stamped == 0 {
+	if mode == proto.ModePlan && lastMode != mode {
+		return errors.New("the transcript could not be stamped in plan mode")
+	}
+	if !stamped {
+		if lastMode == mode {
+			return nil // a retry after the mode was already written
+		}
 		return errors.New("the transcript has no user line to carry it")
 	}
 	return writeFileAtomic(path, bytes.Join(lines, nil))

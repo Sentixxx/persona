@@ -319,6 +319,14 @@ Audience: maintainers operating nodes with `PERSONA_NODE_RUNNER_HOST=1`; nothing
 
 ### Capability-gated Runner handover
 
+The herdr panes with a detected agent are entries of the pty host
+(`server/internal/node/sessionhost_herdr.go`): `terminal:<agent>`, the pane's shell as the child (a herdr server that
+restarted gave it a new one, and verification fails), the pane id and herdr session in `adapter_blob`. herdr keeps
+the panes, so taking one over only checks it and never rebuilds or releases it. A hot exit lists panes only when the
+replacement's `node-update-check` says `pty_handover`; a node includes the pty host in a take over only when the
+generation lists panes, so a generation from an image without it is verified on its headless sessions alone. A take
+back that fails drops the panes and retries the headless sessions alone.
+
 All additions are optional and leave the node protocol floor unchanged. Old nodes keep
 `waiting_idle` and, when supported, `draining`; missing capabilities never authorize a hot switch.
 A node may announce `node_hot_update_v1` only when its commit path bounds starting work to

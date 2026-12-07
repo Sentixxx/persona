@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -30,7 +31,73 @@ const (
 	cursorAgent             = "cursor"
 	agyAgent                = "agy"
 	workAgentPaneLockPrefix = "run-agent-in-pane:"
+	// agyRemoteCLILauncher runs the interactive Antigravity CLI with `--remote-agent` in a herdr pane: the
+	// conversations run in a hosted remote project (agy's own default; a wrapper or alias names another with --project).
+	// It is not the ACP companion's `agy-remote` launcher (integrations/antigravity/lib/remote-agent.js), which stays
+	// fail-closed until `agy acp` takes --remote-agent; the two never share a name, a process or a config directory.
+	agyRemoteCLILauncher    = "agy-remote-cli"
+	agyRemoteCLIDisplayName = "Antigravity CLI (remote)"
+	agyRemoteAgentFlag      = "--remote-agent"
 )
+
+// isAgyRemoteCLIRow: l is the node's own agy-remote-cli row (mergeLaunchers), not a launcher of the user's that took
+// the name. Only that row is turned into `agy --remote-agent`.
+func isAgyRemoteCLIRow(l proto.Launcher) bool {
+	return l.Name == agyRemoteCLILauncher && l.Agent == agyAgent && l.Source == "zshrc" && l.RemoteAgent &&
+		l.DisplayName == agyRemoteCLIDisplayName
+}
+
+// isAgyRemoteCLI: name runs as the built-in remote row. Never for a managed or external launcher of that name, nor
+// when the listed row of that name is the user's own. Before the first listing (a herdr resume right after the node
+// started) a pane line (discover) reads the list first, so a user's own launcher of that name keeps its words; when
+// the list cannot be read, the name is the built-in row's, the only one Persona lists by default.
+func (n *Node) isAgyRemoteCLI(name string, discover bool) bool {
+	if name != agyRemoteCLILauncher || proto.IsExternalLauncher(name) {
+		return false
+	}
+	if _, ok := n.managedLauncher(name); ok {
+		return false
+	}
+	launcherCache.Lock()
+	list := launcherCache.list
+	launcherCache.Unlock()
+	if list == nil {
+		if !discover {
+			return false
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		read, err := n.launchers(ctx)
+		if err != nil {
+			return true
+		}
+		list = read
+	}
+	return slices.ContainsFunc(list, isAgyRemoteCLIRow)
+}
+
+// launcherRemoteAgent: the listed launcher name runs agy on remote agents (proto.Launcher.RemoteAgent). A launcher
+// managed in Persona is listed by the hub, not this discovery, and is never one, whatever a row of its name says.
+func (n *Node) launcherRemoteAgent(name string) bool {
+	if _, ok := n.managedLauncher(name); ok {
+		return false
+	}
+	launcherCache.Lock()
+	defer launcherCache.Unlock()
+	return slices.ContainsFunc(launcherCache.list, func(l proto.Launcher) bool { return l.Name == name && l.RemoteAgent })
+}
+
+// agyPaneLauncherQ is what an agy pane's start and herdr resume line begins with: `agy --remote-agent` for the
+// built-in remote row, else the launcher's own command (launcherCommandQ). The row is no command of its own, so model
+// lists and sign-in checks run plain agy for it (launcherCommandQ); agy 1.5.22 lists the same models either way.
+func (n *Node) agyPaneLauncherQ(name string, q func(string) string) string {
+	if n.isAgyRemoteCLI(name, true) {
+		return agyAgent + " " + agyRemoteAgentFlag
+	}
+	return n.launcherCommandQ(name, q)
+}
+
+var agyRemoteProjectRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
 
 // workAgent is one such agent: its herdr name, and the program a start types when the launcher is the agent itself.
 func workAgent(kind string) (herdrName, program string, ok bool) {
@@ -161,6 +228,8 @@ func agyModeFlags(mode string) string {
 		return " --mode accept-edits"
 	case "auto":
 		return " --mode auto"
+	case proto.ModePlan:
+		return " --mode plan"
 	}
 	return ""
 }
@@ -262,7 +331,7 @@ func (n *Node) startWorkAgentWithConfig(ctx context.Context, launch host.Launche
 	shells := n.startPaneShells(ctx, launch, created)
 	command := launcher
 	if kind == agyAgent {
-		command = n.launcherCommand(launcher)
+		command = n.agyPaneLauncherQ(launcher, shellQuote)
 	}
 	rawCmd := workAgentCommandWithSettings(command, program, model, effort, mode, settingsJSON)
 	if kind == agyAgent && uuidRe.MatchString(resumeConv) {
@@ -397,6 +466,7 @@ func (n *Node) sendToPi(ctx context.Context, id, text string) error {
 func (n *Node) waitWorkAgent(ctx context.Context, pane, herdrName string, exited *paneStartExit) (string, host.Agent, error) {
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
+	var welcome agyWelcomeWatch
 	for {
 		select {
 		case <-ctx.Done():
@@ -406,7 +476,7 @@ func (n *Node) waitWorkAgent(ctx context.Context, pane, herdrName string, exited
 		}
 		if herdrName == agyAgent {
 			shown, _ := n.readPane(ctx, pane, "visible", 40)
-			if err := n.agyStartupFailure(ctx, pane, shown, exited); err != nil {
+			if err := n.agyStartupFailure(ctx, pane, shown, exited, &welcome); err != nil {
 				return "", host.Agent{}, err
 			}
 		}

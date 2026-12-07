@@ -2,11 +2,15 @@ package node
 
 import (
 	"os"
+	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/proto"
 	"mvdan.cc/sh/v3/syntax"
 )
 
@@ -22,6 +26,7 @@ type larkFlow struct {
 	call     bool     // lark-cli's own call (or ssh's, read remotely): its words reach no other program
 	filter   bool     // an output filter: it prints what it is given or told, and runs none of it
 	program  bool     // anything else: a program that may run a file
+	inline   bool     // inline Python that starts, evaluates and loads nothing, pickle included (inertPythonCode), with no shell expansion in its words
 	opaque   bool     // a program whose code the command does not show (a script, a shell reading its input)
 	writes   bool     // it writes a file
 	notes    []string // the notes it writes (larkNoteFile): run only by a program that names them (#8148)
@@ -56,7 +61,10 @@ func larkTextRuns(cmd string, flow []larkFlow, sequential bool) bool {
 			return true
 		}
 		tainted = f.filter && (own || piped && tainted)
-		program = program || f.program && (!sequential || mentioned && writes)
+		// Inert inline Python cannot run a written file; it may read one as data, as it may read lark-cli's output
+		// from a pipe (#21575). selfContainedCode is not enough here: ruby require, lua dofile or pickle.load would
+		// load the file and run it.
+		program = program || f.program && !f.inline && (!sequential || mentioned && writes)
 		notesRun = notesRun || mentioned && runsNote(f)
 		mentioned = mentioned || own
 		writes = writes || f.writes
@@ -112,40 +120,273 @@ func selfContainedCode(words []string) bool {
 		return false
 	}
 	base := filepath.Base(words[0])
-	code, ok := "", false
 	switch {
 	case base == "awk" || base == "gawk":
-		code, ok = larkInlineScript(words[1:], "-F -v", "")
-		ok = ok && !strings.ContainsAny(code, "|") && !strings.Contains(code, "system") && !strings.Contains(code, "getline")
-		return ok
-	case base == "sed":
-		code, ok = larkInlineScript(words[1:], "", "-n -E -r")
-		return ok && sedScriptReadsOnly(code)
-	case larkInterpreter.MatchString(base):
-		flag := "-e"
-		if strings.HasPrefix(base, "python") {
-			flag = "-c"
+		scripts, ok := larkInlineScripts(words[1:], "-F -v", "", base == "gawk")
+		if !ok {
+			return false
 		}
-		for i := 1; i < len(words); i++ {
-			w := words[i]
-			if w == flag || base == "node" && (w == "--eval" || w == "-p" || w == "--print") {
-				if i+1 < len(words) {
-					code, ok = words[i+1], true
-					for _, a := range words[i+2:] {
-						ok = ok && !strings.ContainsAny(a, "|<>&") // perl's <> runs "cmd|" given as a file
+		for _, code := range scripts {
+			if strings.ContainsAny(code, "|>") || strings.Contains(code, "system") || strings.Contains(code, "getline") ||
+				strings.Contains(code, "@include") || strings.Contains(code, "@load") || strings.Contains(code, "/inet") {
+				return false
+			}
+		}
+		return true
+	case base == "sed":
+		scripts, ok := larkInlineScripts(words[1:], "", "-n -E -r", true)
+		if !ok {
+			return false
+		}
+		for _, code := range scripts {
+			if !sedScriptReadsOnly(code) {
+				return false
+			}
+		}
+		return true
+	case larkInterpreter.MatchString(base):
+		scripts, ok := larkInterpreterScripts(base, words[1:])
+		if !ok {
+			return false
+		}
+		for _, code := range scripts {
+			if larkCodeRuns.MatchString(code) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+// larkInterpreterScripts parses inline-code invocations of python/node/perl/ruby/lua/php with per-interpreter
+// allowlists, rejecting attached preload/module flags (e.g. -c..., -m..., -r..., --require=..., --import=...)
+// and scanning all arguments so trailing -e scripts or preload options cannot bypass validation.
+func larkInterpreterScripts(base string, args []string) ([]string, bool) {
+	if strings.HasPrefix(base, "python") {
+		for i := 0; i < len(args); i++ {
+			w := args[i]
+			if w == "-c" {
+				if i+1 >= len(args) {
+					return nil, false
+				}
+				for _, a := range args[i+2:] {
+					if strings.ContainsAny(a, "|<>&") {
+						return nil, false
 					}
 				}
-				break
+				return []string{args[i+1]}, true
 			}
-			if !strings.HasPrefix(w, "-") || w == "-" || w == "-m" || w == "-r" || w == "--require" || w == "--import" {
-				return false // a program file, stdin, a module or a preload
+			if !larkPythonStdinFlags.MatchString(w) {
+				return nil, false
 			}
 		}
+		return nil, false
 	}
-	if !ok {
+	var scripts []string
+	afterEnd := false
+	seenOperand := false
+	for i := 0; i < len(args); i++ {
+		w := args[i]
+		if !afterEnd && w == "--" {
+			if seenOperand {
+				return nil, false
+			}
+			afterEnd = true
+			continue
+		}
+		if !afterEnd {
+			switch base {
+			case "node":
+				if w == "-e" || w == "--eval" || w == "-p" || w == "--print" {
+					if seenOperand || i+1 >= len(args) {
+						return nil, false
+					}
+					i++
+					scripts = append(scripts, args[i])
+					continue
+				}
+				if w == "--no-warnings" || w == "--no-deprecation" {
+					if seenOperand {
+						return nil, false
+					}
+					continue
+				}
+			case "perl":
+				if w == "-e" {
+					if seenOperand || i+1 >= len(args) {
+						return nil, false
+					}
+					i++
+					scripts = append(scripts, args[i])
+					continue
+				}
+				if isSafePerlFlags(w) {
+					if seenOperand {
+						return nil, false
+					}
+					continue
+				}
+			default: // ruby, lua, php
+				if w == "-e" {
+					if seenOperand || i+1 >= len(args) {
+						return nil, false
+					}
+					i++
+					scripts = append(scripts, args[i])
+					continue
+				}
+			}
+			if strings.HasPrefix(w, "-") {
+				return nil, false
+			}
+		}
+		if len(scripts) == 0 || strings.ContainsAny(w, "|<>&") {
+			return nil, false
+		}
+		seenOperand = true
+	}
+	if len(scripts) == 0 {
+		return nil, false
+	}
+	return scripts, true
+}
+
+func isSafePerlFlags(w string) bool {
+	if len(w) < 2 || w[0] != '-' {
 		return false
 	}
-	return !larkCodeRuns.MatchString(code)
+	for i := 1; i < len(w); i++ {
+		switch w[i] {
+		case 'n', 'p', 'l', 'w', 'a', '0':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func isInertSegmentEnv(name string) bool {
+	switch name {
+	case "LANG", "TZ", "NO_COLOR", "TERM", "COLUMNS", "LINES":
+		return true
+	}
+	return strings.HasPrefix(name, "LC_")
+}
+
+func wordHasDynamicOrGlobOrBrace(word *syntax.Word) bool {
+	if _, dynamic := executionWord(word); dynamic {
+		return true
+	}
+	if wordExpandsToMany(word) {
+		return true
+	}
+	for _, part := range word.Parts {
+		if lit, ok := part.(*syntax.Lit); ok && hasUnescapedShellGlobOrBrace(lit.Value) {
+			return true
+		}
+	}
+	return false
+}
+
+// staticSelfContainedSegment reports whether a raw shell segment has no xargs wrapper, no dynamic or
+// non-inert env assignments, and no runtime shell expansions, brace expansions, or unquoted globs in its
+// argument words. Leading control keywords (do/then/else) and time clauses are unwrapped before inspection.
+// stdinProgram says the segment is, word for word, a python program the gate read from a quoted here-document
+// (larkInlineSyntax): then, and only then, its arguments after the program may be double-quoted plain variables
+// (larkQuotedPlainVars). Python reads no option after `-`, so they are sys.argv data: they change neither the program
+// the gate read nor the interpreter's options (#23867). Nothing before them may vary.
+func staticSelfContainedSegment(rawText string, rawWords, unwrappedWords []string, stdinProgram bool) bool {
+	prefixLen := len(rawWords) - len(unwrappedWords)
+	if prefixLen < 0 {
+		return false
+	}
+	for _, w := range rawWords[:prefixLen] {
+		if filepath.Base(strings.TrimPrefix(w, "=")) == "xargs" {
+			return false
+		}
+	}
+	trimmed := larkStripLeadingKeywords(rawText, "do", "then", "else")
+	file, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(trimmed), "")
+	if err != nil || len(file.Stmts) != 1 {
+		return false
+	}
+	cmd := file.Stmts[0].Cmd
+	for {
+		tc, ok := cmd.(*syntax.TimeClause)
+		if !ok {
+			break
+		}
+		if tc.Stmt == nil {
+			return false
+		}
+		cmd = tc.Stmt.Cmd
+	}
+	call, ok := cmd.(*syntax.CallExpr)
+	if !ok || len(call.Args) == 0 {
+		return false
+	}
+	for _, assign := range call.Assigns {
+		if assign.Name == nil || assign.Array != nil || !isInertSegmentEnv(assign.Name.Value) {
+			return false
+		}
+		if assign.Value != nil && wordHasDynamicOrGlobOrBrace(assign.Value) {
+			return false
+		}
+	}
+	dataFrom := len(call.Args)
+	if stdinProgram && len(call.Args) == len(rawWords) {
+		dataFrom = larkPythonInlineDataFrom(call.Args, prefixLen)
+	}
+	for i, arg := range call.Args {
+		if i >= dataFrom && larkQuotedPlainVars(arg) {
+			continue
+		}
+		if wordHasDynamicOrGlobOrBrace(arg) {
+			return false
+		}
+	}
+	return true
+}
+
+// larkPythonInlineDataFrom is the index of the first program argument in args when args[at:] is
+// `python [stdin flags] -c CODE …` with every word up to CODE static, else len(args).
+func larkPythonInlineDataFrom(args []*syntax.Word, at int) int {
+	static := func(i int) (string, bool) {
+		if i >= len(args) || wordHasDynamicOrGlobOrBrace(args[i]) {
+			return "", false
+		}
+		v, _ := executionWord(args[i])
+		return v, true
+	}
+	name, ok := static(at)
+	if base := filepath.Base(name); !ok || !strings.HasPrefix(base, "python") || !larkInterpreter.MatchString(base) {
+		return len(args)
+	}
+	i := at + 1
+	for {
+		w, ok := static(i)
+		if !ok {
+			return len(args)
+		}
+		if w == "-c" {
+			break
+		}
+		if !larkPythonStdinFlags.MatchString(w) {
+			return len(args)
+		}
+		i++
+	}
+	if _, ok := static(i + 1); !ok {
+		return len(args)
+	}
+	return i + 2
+}
+
+// selfContainedSegment requires both selfContainedCode(words) and staticSelfContainedSegment(rawText, rawWords, words).
+// It is used for substitution filters (larkSubstitutionFilter), which never get the here-document exception.
+func selfContainedSegment(words, rawWords []string, rawText string) bool {
+	return selfContainedCode(words) && staticSelfContainedSegment(rawText, rawWords, words, false)
 }
 
 // larkCodeRuns: what in inline code starts a program, evaluates code or loads it from elsewhere: calls, not words in
@@ -155,72 +396,323 @@ var larkCodeRuns = lazyre.New("(?i)(?:^|[^.\\w])(?:eval|exec|compile|__import__|
 	"|subprocess|importlib|runpy|child_process|ctypes|getattr|__builtins__|builtins|__dict__|globals\\s*\\(|\\bpty\\.|`|\\bqx\\W|%x[{(\\[]|open\\s*\\(\\s*[\"']\\s*\\|" +
 	"|\\b(?:posix_spawn\\w*|environ|putenv|unsetenv)\\b")
 
-// sedScriptReadsOnly ignores letters inside /regular-expression/ addresses and the pattern and replacement of an
-// s command. Elsewhere e executes a command and w/W writes a file, including when they are s flags. Unknown or
-// unterminated syntax stays opaque. This avoids mistaking "/## Messages/,/## Summary/p" for execution without
-// allowing sed's actual evaluation and file-writing forms.
+// sedScriptReadsOnly reports whether a sed script uses only non-mutating, non-executing, non-file-reading
+// commands. It parses commands with an allowlist and handles POSIX [...] bracket expressions inside regex
+// sections so comments (#), backslash escapes (\c...c, a\/i\/c\), branch/label commands, multiline sections,
+// and unsafe flags (e/E/w/W/r/R) fail closed instead of desynchronizing delimiter scanning.
 func sedScriptReadsOnly(code string) bool {
-	section := func(start int, delimiter byte) (int, bool) {
-		for i := start; i < len(code); i++ {
-			if code[i] == '\\' {
-				i++ // an escaped delimiter (or backslash) remains part of the section
-				continue
-			}
-			if code[i] == delimiter {
-				return i + 1, true
+	if strings.TrimSpace(code) == "" || strings.IndexByte(code, 0) >= 0 {
+		return false
+	}
+	isPOSIXCharClass := func(name string) bool {
+		switch name {
+		case "alnum", "alpha", "blank", "cntrl", "digit", "graph", "lower", "print", "punct", "space", "upper", "xdigit":
+			return true
+		}
+		return false
+	}
+	scanBracket := func(start int) (int, bool) {
+		j := start + 1
+		if j < len(code) && code[j] == '^' {
+			j++
+		}
+		if j < len(code) && code[j] == ']' {
+			j++
+		}
+		for j < len(code) {
+			switch code[j] {
+			case '\n', '\r', '\\':
+				// Reject multiline brackets and backslashes inside [...] (BSD vs GNU portability differential).
+				return len(code), false
+			case '[':
+				if j+1 < len(code) && (code[j+1] == ':' || code[j+1] == '.' || code[j+1] == '=') {
+					if code[j+1] != ':' {
+						// Reject collating symbols ([....]) and equivalence classes ([=...=]) for regex engine portability.
+						return len(code), false
+					}
+					j += 2
+					bodyStart := j
+					closed := false
+					for j+1 < len(code) {
+						if code[j] == ':' && code[j+1] == ']' {
+							if !isPOSIXCharClass(code[bodyStart:j]) {
+								return len(code), false
+							}
+							j += 2
+							closed = true
+							break
+						}
+						if code[j] < 'a' || code[j] > 'z' {
+							return len(code), false
+						}
+						j++
+					}
+					if !closed {
+						return len(code), false
+					}
+					continue
+				}
+				j++
+			case ']':
+				return j + 1, true
+			default:
+				j++
 			}
 		}
 		return len(code), false
 	}
-	for i := 0; i < len(code); {
-		switch code[i] {
-		case 'e', 'w', 'W':
-			return false
-		case '/':
-			next, ok := section(i+1, '/')
-			if !ok {
-				return false
+	section := func(start int, delimiter byte, regex bool) (int, bool) {
+		for i := start; i < len(code); i++ {
+			switch code[i] {
+			case '\n', '\r':
+				return len(code), false
+			case '\\':
+				if i+1 >= len(code) || code[i+1] == '\n' || code[i+1] == '\r' {
+					return len(code), false
+				}
+				i++ // an escaped delimiter (or backslash) remains part of the section
+			case '[':
+				if regex {
+					next, ok := scanBracket(i)
+					if !ok {
+						return len(code), false
+					}
+					i = next - 1
+				} else if code[i] == delimiter {
+					return i + 1, true
+				}
+			default:
+				if code[i] == delimiter {
+					return i + 1, true
+				}
 			}
-			i = next
-		case 's':
-			if i+1 >= len(code) || code[i+1] == '\\' || code[i+1] == '\n' || code[i+1] == '\r' || code[i+1] == ' ' || code[i+1] == '\t' {
-				return false
-			}
-			delimiter := code[i+1]
-			next, ok := section(i+2, delimiter)
-			if !ok {
-				return false
-			}
-			next, ok = section(next, delimiter)
-			if !ok {
-				return false
-			}
-			i = next // flags stay visible: s///e evaluates and s///w writes
-		default:
+		}
+		return len(code), false
+	}
+	isSedDelim := func(b byte) bool {
+		return b >= 0x21 && b <= 0x7e && b != '\\' && b != '[' && b != ']' && b != ';'
+	}
+	isTerm := func(b byte) bool {
+		return b == ';' || b == '\n' || b == '\r' || b == '}'
+	}
+	skipWS := func(i int) int {
+		for i < len(code) && (code[i] == ' ' || code[i] == '\t') {
 			i++
 		}
+		return i
 	}
-	return true
+	scanAddress := func(i int) (int, bool) {
+		if i >= len(code) {
+			return i, false
+		}
+		switch {
+		case code[i] >= '0' && code[i] <= '9':
+			for i < len(code) && code[i] >= '0' && code[i] <= '9' {
+				i++
+			}
+			// Optional GNU step address: first~step.
+			if i < len(code) && code[i] == '~' {
+				i++
+				if i >= len(code) || code[i] < '0' || code[i] > '9' {
+					return i, false
+				}
+				for i < len(code) && code[i] >= '0' && code[i] <= '9' {
+					i++
+				}
+			}
+			return i, true
+		case code[i] == '$':
+			return i + 1, true
+		case code[i] == '/':
+			next, ok := section(i+1, '/', true)
+			if !ok {
+				return len(code), false
+			}
+			// Optional GNU regex address modifiers (I/M).
+			for next < len(code) && (code[next] == 'I' || code[next] == 'M') {
+				next++
+			}
+			return next, true
+		default:
+			return i, false
+		}
+	}
+
+	depth := 0
+	cmdCount := 0
+	for i := 0; i < len(code); {
+		for i < len(code) && (code[i] == ' ' || code[i] == '\t' || code[i] == ';' || code[i] == '\n' || code[i] == '\r') {
+			i++
+		}
+		if i >= len(code) {
+			break
+		}
+		if code[i] == '}' {
+			if depth == 0 {
+				return false
+			}
+			depth--
+			i++
+			continue
+		}
+		// Optional address or address range.
+		if next, ok := scanAddress(i); ok {
+			i = skipWS(next)
+			if i < len(code) && code[i] == ',' {
+				i = skipWS(i + 1)
+				if i < len(code) && (code[i] == '+' || code[i] == '~') {
+					i++
+					if i >= len(code) || code[i] < '0' || code[i] > '9' {
+						return false
+					}
+					for i < len(code) && code[i] >= '0' && code[i] <= '9' {
+						i++
+					}
+				} else if next2, ok := scanAddress(i); ok {
+					i = next2
+				} else {
+					return false
+				}
+			}
+		} else if code[i] == '/' {
+			return false
+		}
+		i = skipWS(i)
+		for i < len(code) && code[i] == '!' {
+			i = skipWS(i + 1)
+		}
+		if i >= len(code) {
+			return false
+		}
+		switch code[i] {
+		case '{':
+			depth++
+			i++
+		case 's':
+			if i+1 >= len(code) {
+				return false
+			}
+			delim := code[i+1]
+			if !isSedDelim(delim) {
+				return false
+			}
+			next, ok := section(i+2, delim, true)
+			if !ok {
+				return false
+			}
+			next, ok = section(next, delim, false)
+			if !ok {
+				return false
+			}
+			// Allow only safe substitution flags (count digits, g, p, i/I, m/M); reject e, w, W, etc.
+			for next < len(code) && code[next] != ' ' && code[next] != '\t' && !isTerm(code[next]) {
+				switch code[next] {
+				case '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'g', 'p', 'i', 'I', 'm', 'M':
+					next++
+				default:
+					return false
+				}
+			}
+			next = skipWS(next)
+			if next < len(code) && !isTerm(code[next]) {
+				return false
+			}
+			cmdCount++
+			i = next
+		case 'y':
+			if i+1 >= len(code) {
+				return false
+			}
+			delim := code[i+1]
+			if !isSedDelim(delim) {
+				return false
+			}
+			next, ok := section(i+2, delim, false)
+			if !ok {
+				return false
+			}
+			next, ok = section(next, delim, false)
+			if !ok {
+				return false
+			}
+			next = skipWS(next)
+			if next < len(code) && !isTerm(code[next]) {
+				return false
+			}
+			cmdCount++
+			i = next
+		case 'p', 'P', 'd', 'D', 'n', 'N', 'h', 'H', 'g', 'G', 'x', 'z', '=':
+			i = skipWS(i + 1)
+			if i < len(code) && !isTerm(code[i]) {
+				return false
+			}
+			cmdCount++
+		case 'q', 'Q', 'l':
+			i = skipWS(i + 1)
+			for i < len(code) && code[i] >= '0' && code[i] <= '9' {
+				i++
+			}
+			i = skipWS(i)
+			if i < len(code) && !isTerm(code[i]) {
+				return false
+			}
+			cmdCount++
+		default:
+			return false
+		}
+	}
+	return depth == 0 && cmdCount > 0
 }
 
-// larkInlineScript is the script of `awk|sed [options] SCRIPT [files…]` (or -e SCRIPT): valued lists the options
-// that take a value, flags those that do not; any other option makes it unknown.
-func larkInlineScript(args []string, valued, flags string) (string, bool) {
+// larkInlineScripts collects every inline script of `awk|gawk|sed [options] SCRIPT [files…]` (or `-e SCRIPT` when
+// allowE is true) while checking all arguments and rejecting options after operands so trailing options such as
+// `-i`, `-f`, or additional `-e` scripts cannot bypass validation.
+func larkInlineScripts(args []string, valued, flags string, allowE bool) ([]string, bool) {
+	var scripts []string
+	hasE := false
+	afterEnd := false
+	seenOperand := false
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		switch {
-		case a == "-e" && i+1 < len(args):
-			return args[i+1], true
-		case wrapperHasOption(valued, a) && i+1 < len(args):
+		case !afterEnd && a == "--":
+			if seenOperand {
+				return nil, false
+			}
+			afterEnd = true
+		case !afterEnd && allowE && a == "-e":
+			if seenOperand || i+1 >= len(args) {
+				return nil, false
+			}
 			i++
-		case wrapperHasOption(flags, a):
-		case strings.HasPrefix(a, "-"):
-			return "", false
+			scripts = append(scripts, args[i])
+			hasE = true
+		case !afterEnd && wrapperHasOption(valued, a):
+			if seenOperand || i+1 >= len(args) {
+				return nil, false
+			}
+			i++
+		case !afterEnd && wrapperHasOption(flags, a):
+			if seenOperand {
+				return nil, false
+			}
+		case !afterEnd && strings.HasPrefix(a, "-"):
+			if a == "-" && len(scripts) > 0 {
+				seenOperand = true
+				continue // stdin filename after script
+			}
+			return nil, false
 		default:
-			return a, true
+			if !hasE && len(scripts) == 0 {
+				scripts = append(scripts, a)
+			}
+			seenOperand = true
 		}
 	}
-	return "", false
+	if len(scripts) == 0 {
+		return nil, false
+	}
+	return scripts, true
 }
 
 // larkWritesFileVars: a segment's redirections write a file (anything but /dev/null or another descriptor); the notes
@@ -284,8 +776,175 @@ func larkExecutableAssignment(w string, remote bool, extraPATH larkExtraPATH) bo
 	return k != "PATH" || !remote && !trustedPATH(val, extraPATH)
 }
 
+// larkPolicyExecutableAssignment extends larkExecutableAssignment for opt-in script-relaxation
+// checks by also treating any LD_* or DYLD_* dynamic-linker variable as executable-affecting.
+func larkPolicyExecutableAssignment(w string, remote bool, extraPATH larkExtraPATH) bool {
+	if larkExecutableAssignment(w, remote, extraPATH) {
+		return true
+	}
+	k, _, ok := strings.Cut(w, "=")
+	return ok && (strings.HasPrefix(k, "LD_") || strings.HasPrefix(k, "DYLD_"))
+}
+
+// gateMentionedRes caches compiled word-boundary regexps for configured gate command/script names.
+var gateMentionedRes sync.Map // string -> *regexp.Regexp
+
+// gateMentionedLiteral reports whether text mentions any configured gate's command name,
+// script path, or script basename as an isolated token (matching larkCLINamed boundaries).
+func gateMentionedLiteral(gates []proto.CommandGate, text string) bool {
+	if text == "" || len(gates) == 0 {
+		return false
+	}
+	var names []string
+	seen := map[string]bool{}
+	add := func(s string) {
+		if s == "" || seen[s] {
+			return
+		}
+		seen[s] = true
+		names = append(names, regexp.QuoteMeta(s))
+	}
+	for _, g := range gates {
+		add(g.Command)
+		if g.Script != "" {
+			add(g.Script)
+			add(path.Base(g.Script))
+		}
+	}
+	if len(names) == 0 {
+		return false
+	}
+	key := strings.Join(names, "|")
+	var re *regexp.Regexp
+	if cached, ok := gateMentionedRes.Load(key); ok {
+		re = cached.(*regexp.Regexp)
+	} else {
+		re = regexp.MustCompile(`(^|[^A-Za-z0-9_.-])(?:` + key + `)([^A-Za-z0-9_.-]|$)`)
+		gateMentionedRes.Store(key, re)
+	}
+	return re.MatchString(text)
+}
+
+// gateMentionedAnywhere reports whether text mentions any configured command gate
+// (command name, script path, or script basename) literally or as a parsed shell command.
+func gateMentionedAnywhere(gates []proto.CommandGate, text string) bool {
+	if len(gates) == 0 || text == "" {
+		return false
+	}
+	return gateMentionedLiteral(gates, text) || gateNamed(gates, text)
+}
+
+// textMentionsGateOrCLI reports whether text mentions lark-cli or any configured command gate,
+// either literally (with token boundaries) or after shell quote/escape decoding of parsed words.
+func textMentionsGateOrCLI(gates []proto.CommandGate, text string) bool {
+	if text == "" {
+		return false
+	}
+	if larkCLINamed.MatchString(text) || gateMentionedAnywhere(gates, text) {
+		return true
+	}
+	tree, err := syntax.NewParser().Parse(strings.NewReader(text), "")
+	if err != nil {
+		return false
+	}
+	found := false
+	syntax.Walk(tree, func(node syntax.Node) bool {
+		if found {
+			return false
+		}
+		word, ok := node.(*syntax.Word)
+		if !ok {
+			return true
+		}
+		val, _ := executionWord(word)
+		if val != "" && (larkCLINamed.MatchString(val) || gateMentionedLiteral(gates, val)) {
+			found = true
+			return false
+		}
+		return true
+	})
+	return found
+}
+
+// segmentMentionsGateOrCLI checks a segment's raw text, redirections, and unquoted words
+// for any mention of lark-cli or a configured command gate.
+func segmentMentionsGateOrCLI(gates []proto.CommandGate, rawText, redirect string, words []string) bool {
+	if textMentionsGateOrCLI(gates, rawText) || textMentionsGateOrCLI(gates, redirect) {
+		return true
+	}
+	if gateNamedFields(gates, words) {
+		return true
+	}
+	for _, w := range words {
+		if larkCLINamed.MatchString(w) || gateMentionedLiteral(gates, w) {
+			return true
+		}
+	}
+	return false
+}
+
+// strippedHeredocsMentionGateOrCLI inspects every here-document (and here-string) in rawCommand
+// before normalizeLarkCommandRelaxed can strip it, returning true if any body mentions lark-cli
+// or a configured command gate (or if rawCommand contains a heredoc marker that fails to parse).
+func strippedHeredocsMentionGateOrCLI(rawCommand string, gates []proto.CommandGate) bool {
+	if !strings.Contains(rawCommand, "<<") {
+		return false
+	}
+	tree, err := syntax.NewParser().Parse(strings.NewReader(rawCommand), "")
+	if err != nil {
+		return true // fail closed when heredoc syntax cannot be inspected
+	}
+	mentioned := false
+	syntax.Walk(tree, func(node syntax.Node) bool {
+		if mentioned {
+			return false
+		}
+		r, ok := node.(*syntax.Redirect)
+		if !ok {
+			return true
+		}
+		var doc *syntax.Word
+		if r.Hdoc != nil {
+			doc = r.Hdoc
+		} else if r.Op == syntax.WordHdoc && r.Word != nil {
+			doc = r.Word
+		}
+		if doc == nil {
+			return true
+		}
+		var raw strings.Builder
+		if syntax.NewPrinter().Print(&raw, doc) == nil {
+			if textMentionsGateOrCLI(gates, raw.String()) {
+				mentioned = true
+				return false
+			}
+		} else {
+			mentioned = true // fail closed if heredoc cannot be printed
+			return false
+		}
+		val, _ := executionWord(doc)
+		if val != "" && textMentionsGateOrCLI(gates, val) {
+			mentioned = true
+			return false
+		}
+		return true
+	})
+	return mentioned
+}
+
 // larkSystemPath: where lark-cli and the programs it starts are installed in the usual setups.
 var larkSystemPath = []string{"/usr/bin", "/bin", "/usr/sbin", "/sbin", "/usr/local/bin", "/opt/homebrew/bin"}
+
+func addTrustedDir(known map[string]bool, d string) {
+	if !filepath.IsAbs(d) {
+		return
+	}
+	c := filepath.Clean(d)
+	known[c] = true
+	if r := realPath(c); filepath.IsAbs(r) {
+		known[filepath.Clean(r)] = true
+	}
+}
 
 // trustedPATH: every directory of a PATH value is one this process's PATH, the login shell's (extraPATH) or the system
 // already has, so a command resolves among programs the gate already runs by name (an absolute lark-cli path is taken
@@ -298,9 +957,7 @@ func trustedPATH(val string, extraPATH larkExtraPATH) bool {
 		extra = append(extra, extraPATH()...)
 	}
 	for _, d := range append(filepath.SplitList(os.Getenv("PATH")), extra...) {
-		if filepath.IsAbs(d) {
-			known[filepath.Clean(d)] = true
-		}
+		addTrustedDir(known, d)
 	}
 	home, _ := os.UserHomeDir()
 	for _, d := range strings.Split(val, ":") {
@@ -313,7 +970,8 @@ func trustedPATH(val string, extraPATH larkExtraPATH) bool {
 				break
 			}
 		}
-		if strings.ContainsAny(d, "$`~") || !known[filepath.Clean(d)] {
+		c := filepath.Clean(d)
+		if strings.ContainsAny(d, "$`~") || (!known[c] && !known[filepath.Clean(realPath(c))]) {
 			return false
 		}
 	}

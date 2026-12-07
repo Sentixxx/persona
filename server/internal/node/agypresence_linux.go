@@ -14,8 +14,8 @@ import (
 var agyProcLocksPath = "/proc/locks"
 
 // agyPresenceLocks reads the process's open files from /proc.
-func agyPresenceLocks(pid int) string {
-	files, _ := agyOpenFiles(context.Background(), pid)
+func agyPresenceLocks(ctx context.Context, pid int) string {
+	files, _ := agyOpenFiles(ctx, pid)
 	return agyPresenceConversation(files)
 }
 
@@ -55,4 +55,47 @@ func agyPresenceLockState(path string) agyLockState {
 		return agyLockHeld
 	}
 	return agyLockFree
+}
+
+// agyPresenceLockStates is agyPresenceLockState for each of paths, with /proc/locks read once for all of them, and
+// only when one of the lock files exists. Every file is stat-ed before the read, as agyPresenceLockState does for its
+// one: a lock file an agy CLI creates and takes after the read is then missing, never free.
+func agyPresenceLockStates(paths []string) []agyLockState {
+	states := make([]agyLockState, len(paths))
+	files := make([]lockedFile, len(paths))
+	exist := false
+	for i, path := range paths {
+		info, err := os.Stat(path)
+		if err != nil || info.IsDir() {
+			states[i] = agyLockMissing
+			continue
+		}
+		st, ok := info.Sys().(*syscall.Stat_t)
+		if !ok {
+			states[i] = agyLockUnknown
+			continue
+		}
+		files[i], exist = lockedFile{unix.Major(uint64(st.Dev)), unix.Minor(uint64(st.Dev)), uint64(st.Ino)}, true
+		states[i] = agyLockFree // until /proc/locks says otherwise
+	}
+	if !exist {
+		return states
+	}
+	data, err := os.ReadFile(agyProcLocksPath)
+	var held map[lockedFile]bool
+	if err == nil {
+		held = procLocksHeld(data)
+	}
+	for i := range paths {
+		if states[i] != agyLockFree {
+			continue
+		}
+		switch {
+		case err != nil:
+			states[i] = agyLockUnknown
+		case held[files[i]]:
+			states[i] = agyLockHeld
+		}
+	}
+	return states
 }

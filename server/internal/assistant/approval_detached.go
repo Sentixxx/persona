@@ -254,6 +254,9 @@ func (s *Service) consumeDetachedGrant(ctx context.Context, ix proto.Interaction
 	})
 	now := time.Now().UTC()
 	for _, id := range ids {
+		if ix.ContinueApprovalID != "" && string(ix.ContinueApprovalID) != id {
+			continue
+		}
 		grant := b.grants[id]
 		if !detachedFingerprintMatches(grant.Fingerprint, fingerprint) || !grant.ExpiresAt.After(now) {
 			continue
@@ -382,6 +385,9 @@ func (s *Service) journaledDetachedReplay(ctx context.Context, ix proto.Interact
 	}
 	r.Allow, r.Approve, r.Pending = nil, nil, false
 	r.Dismiss, r.ApprovalID = true, ix.ID
+	if entry.Continuation && entry.Status == "approved" {
+		r.Reason = proto.ReasonDetachedApproved
+	}
 	return r, true, nil
 }
 
@@ -623,8 +629,12 @@ func (s *Service) waitDetachedCard(ctx context.Context, ix proto.Interaction) (p
 		// This also closes a resumable interaction.create replay after its grant
 		// was consumed; an immediate Allow has no ApprovalID and keeps the ordinary
 		// resumable-hook behavior.
-		return proto.Resolution{Dismiss: true, ApprovalID: res.ApprovalID,
-			Message: "The one-time continuation for this approval was already consumed or must be consumed by its exact retry; do not replay the original approval."}, nil
+		r := proto.Resolution{Dismiss: true, ApprovalID: res.ApprovalID,
+			Message: "The one-time continuation for this approval was already consumed or must be consumed by its exact retry; do not replay the original approval."}
+		if !res.Remembered {
+			r.Reason = proto.ReasonDetachedApproved
+		}
+		return r, nil
 	}
 	return res, nil
 }

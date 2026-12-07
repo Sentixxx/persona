@@ -52,6 +52,8 @@ var hubMessageTypes = map[string]bool{
 	"mutes": true, "pins": true,
 	"hub_restarting":                           true,
 	"extension_ui_stream":                      true, // reserved targeted transport; never a manager broadcast
+	"device_relay_call":                        true, // reserved targeted transport; never a manager broadcast
+	"device_relay_cancel":                      true, // reserved targeted transport; never a manager broadcast
 	string(extwire.EventWebBundleGrantRevoked): true,
 }
 

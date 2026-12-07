@@ -17,7 +17,7 @@ import type { Route } from "./router";
 import { isResumed } from "./reconnect";
 import { sameValue } from "./stable-lines";
 import { onHubEvent } from "./store";
-import type { Interaction, Session } from "./types";
+import type { GatedCommandSummary, Interaction, Session } from "./types";
 import { toast } from "../ui/atoms";
 import { byTime } from "./times";
 import { homeKey } from "./folded-rows";
@@ -455,6 +455,14 @@ export function interactionTitle(ix: Interaction): string {
   return { question: t("lib-inbox.ix_persona_asks"), plan: t("lib-inbox.ix_plan"), permission: t("lib-inbox.ix_permission"), screen: t("lib-inbox.ix_screen") }[ix.kind];
 }
 
+export function gatedCommandRiskLabel(risk: GatedCommandSummary["risk"]): string {
+  switch (risk) {
+    case "read": return t("lib-inbox.gated_read");
+    case "write": return t("lib-inbox.gated_write");
+    default: return t("lib-inbox.gated_unknown");
+  }
+}
+
 /** What it asks, in a line. */
 export function interactionAsk(ix: Interaction): string {
   const input = ix.tool_input as { description?: unknown; command?: unknown } | undefined;
@@ -463,6 +471,11 @@ export function interactionAsk(ix: Interaction): string {
     case "question":
       return ix.questions?.[0]?.question || ix.summary || "";
     case "permission":
+      if (ix.gated_command) {
+        const risk = gatedCommandRiskLabel(ix.gated_command.risk);
+        const reference = ix.gated_command.references?.[0];
+        return reference ? `${risk} · ${reference}` : risk;
+      }
       return ix.summary || str(input?.description) || str(input?.command) || ix.tool_title || ix.tool_name || "";
     case "screen":
       return ix.dialog?.question || ix.summary || "";
