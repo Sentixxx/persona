@@ -57,6 +57,7 @@ func (s *Service) Context(ctx context.Context, p ContextParams) ContextResult {
 		}
 		// Leader sessions: attach bound-project extension memory and active scoped user decisions on start/resume/compaction.
 		snapshot = s.withLeaderMemory(ctx, p.MachineID, p.SessionID, snapshot)
+		snapshot = s.withRoleContext(ctx, p.MachineID, p.SessionID, snapshot)
 	}
 	modelLed := s.modelLedOrchestration(ctx)
 	c := prompts.AssistantContext{ScheduledWorkPlan: cleanRound && s.settings(ctx).workGuideOn(), ModelLed: modelLed, Snapshot: snapshot, Owner: s.owner(ctx),

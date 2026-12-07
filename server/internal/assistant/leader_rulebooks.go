@@ -3,6 +3,7 @@ package assistant
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -70,6 +71,51 @@ func rulebookForLeader(a assistantwire.RulebookAudience, session, project string
 			return true
 		}
 		if want, ok := strings.CutPrefix(role, "leader:"); ok && want != "" && (want == session || want == project) {
+			return true
+		}
+	}
+	return false
+}
+
+// rulebooksForRole returns the active rulebook snapshots addressed to any of roleSlugs in project.
+func (s *Service) rulebooksForRole(ctx context.Context, roleSlugs []string, project string) (string, error) {
+	if len(roleSlugs) == 0 {
+		return "", nil
+	}
+	now := time.Now()
+	var d prompts.LeaderRulebooks
+	for _, cfg := range s.settings(ctx).Rulebooks {
+		if !cfg.Audience.InjectSnapshot || !rulebookForRole(cfg.Audience, roleSlugs, project) {
+			continue
+		}
+		// The role selector was matched above. Validate the remaining configuration
+		// without applying the legacy conversation audience grammar.
+		cfg.Audience.Roles = nil
+		if validRulebook(cfg) != nil {
+			continue
+		}
+		// The host call carries no conversation identity for authorizing personal entries.
+		entries, err := s.rulebookEntries(ctx, cfg.Slug, false)
+		if err != nil {
+			return "", fmt.Errorf("read rulebook %s: %w", cfg.Slug, err)
+		}
+		md, omitted, count := fitRulebookSnapshot(cfg, entries, now)
+		if count > 0 {
+			d.Books = append(d.Books, prompts.LeaderRulebook{Slug: cfg.Slug, Markdown: md, Omitted: omitted})
+		}
+	}
+	if len(d.Books) > 0 {
+		d.Language = answerLanguage(s.hello(ctx).Locale)
+	}
+	return prompts.RenderLeaderRulebooks(d), nil
+}
+
+func rulebookForRole(a assistantwire.RulebookAudience, roleSlugs []string, project string) bool {
+	if a.Project != "" && a.Project != project {
+		return false
+	}
+	for _, role := range a.Roles {
+		if slug, ok := strings.CutPrefix(role, "role:"); ok && slug != "" && slices.Contains(roleSlugs, slug) {
 			return true
 		}
 	}

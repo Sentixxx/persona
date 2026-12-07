@@ -307,8 +307,9 @@ go server/internal/relay core
 go server/internal/relayproto core
 go server/internal/remoteimage core
 go server/internal/repositorywire core
-go server/internal/roleswire core
 go server/internal/resourcequeue core
+go server/internal/roleshost core
+go server/internal/roleswire core
 go server/internal/rpc core
 go server/internal/runtimepkg core
 go server/internal/runtimepkg/gen core

@@ -42,6 +42,7 @@ import (
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/remoteimage"
+	"github.com/nwverse/persona/server/internal/roleshost"
 	"github.com/nwverse/persona/server/internal/secretkey"
 	"github.com/nwverse/persona/server/internal/sessiontree"
 )
@@ -363,6 +364,7 @@ type Service struct {
 	// execution pools module layer, nil without it (execpool_layer.go); lastGood is the conversations' last known good execution (execution_lastgood.go).
 	execChannels execChannelBook
 	execPools    execpoolhost.Layer
+	roles        roleshost.Layer
 	// lastGood: see execChannels.
 	lastGood      lastGoodBook
 	projectsComp  atomic.Pointer[projects.Component] // projects/: project catalog, rules/sorting, manager lifecycle, session routing
@@ -673,6 +675,7 @@ func New(o Options) *Service {
 	s.searchRoutes()
 	s.historyRoutes()
 	reg.Register(newInboxModule(s)) // the Inbox's routes, bus methods, hooks and snapshot part (inbox_module.go)
+	s.loadRoles(sharedGraph, o.ModulesOff)
 	reg.BindGraph(sharedGraph)
 	s.modelConfigRoutes()
 	s.purposeHealthRoutes()

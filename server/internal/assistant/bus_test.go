@@ -46,6 +46,12 @@ func TestRoutesAreTheWireOnes(t *testing.T) {
 				path != "/api/v1/assistant/health/tell" && path != "/api/v1/assistant/health/workouts"
 		})
 	}
+	if !s.rolesOn() { // the Roles module's routes are served only when the roles module is loaded (roles_layer.go)
+		want = slices.DeleteFunc(want, func(r string) bool {
+			_, path, _ := strings.Cut(r, " ")
+			return path == "/api/v1/roles" || strings.HasPrefix(path, "/api/v1/roles/")
+		})
+	}
 	slices.Sort(got)
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
