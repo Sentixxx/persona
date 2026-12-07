@@ -2,6 +2,7 @@
 // Shows project metadata (name, status, scope, bound manager header), targeting rules,
 // tabbed members (Sessions / To-dos / Inbox), and per-row "Move to…" filing via PUT /api/v1/projects/assignments.
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { ProjectDetailSlots } from "../../core/ProjectDetailSlots";
 import { t } from "../../i18n";
 import { errorText } from "../../lib/api";
 import { reloadInbox, useInbox } from "../../lib/inbox";
@@ -465,6 +466,13 @@ export function ProjectDetailView({
                   }}
                 />
               )}
+
+              <ProjectDetailSlots
+                slot="project-detail:after-leader"
+                projectId={project.id}
+                projectName={project.name}
+                projectNodeKey={project.node_key}
+              />
 
               <section aria-label={t("projects.rules_section")} data-project-rules-section>
                 <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 px-1">

@@ -253,6 +253,22 @@ export interface NewAgentSlotComponents {
   "advanced.options"?: ComponentType<NewAgentSlotProps>;
 }
 
+/** The typed slots a module may fill on a project's detail page. */
+export type ProjectDetailSlot = "project-detail:after-leader";
+export const PROJECT_DETAIL_SLOTS: readonly ProjectDetailSlot[] = ["project-detail:after-leader"];
+
+/** What a Project Detail slot component receives: the project it is drawn for. */
+export interface ProjectDetailSlotProps {
+  projectId: string;
+  projectName: string;
+  /** The project's graph anchor, when the hub has one. */
+  projectNodeKey?: string;
+}
+
+export interface ProjectDetailSlotComponents {
+  "project-detail:after-leader"?: ComponentType<ProjectDetailSlotProps>;
+}
+
 /** A Settings category of the module (#13430 `settings`), in one of Settings' groups. Its words are read before the
  *  module's strings are in (the Settings sidebar, its search), so its keys live in the shell's namespaces. */
 export interface ModuleSettingsTab {
@@ -388,6 +404,8 @@ export interface ModuleCode {
   settingsRows?: Partial<Readonly<Record<SettingsRowPlace, ComponentType>>>;
   /** What it draws in the New Agent slots its descriptor names (`newAgentSlots`). */
   newAgent?: NewAgentSlotComponents;
+  /** What it draws in the Project Detail slots its descriptor names (`projectDetailSlots`). */
+  projectDetail?: ProjectDetailSlotComponents;
   /** The page its `standalonePages` open (main.tsx draws what it returns as the whole page, with no app shell), given
    *  the page's address. It takes from the address what must not stay there (a token in the fragment) before App
    *  could read it; null when the address is not one of its pages after all, and the app opens instead. */
@@ -440,6 +458,8 @@ export interface ModuleDescriptor {
   settingsRows?: readonly SettingsRowPlace[];
   /** The New Agent slots it fills; its code's `newAgent` draws each. */
   newAgentSlots?: readonly NewAgentSlot[];
+  /** The Project Detail slots it fills; its code's `projectDetail` draws each. */
+  projectDetailSlots?: readonly ProjectDetailSlot[];
   /** The chat slots it fills; its code's `chat` draws each. */
   chatSlots?: readonly ChatSlot[];
   /** The shell slots it fills; its code's `shell` draws each, once a page loaded that code. */
@@ -554,6 +574,9 @@ export function registerModule(d: ModuleDescriptor): void {
   }
   for (const slot of d.newAgentSlots ?? []) {
     if (!NEW_AGENT_SLOTS.includes(slot)) fail(`fills the New Agent slot "${slot}", which the web shell does not have`);
+  }
+  for (const slot of d.projectDetailSlots ?? []) {
+    if (!PROJECT_DETAIL_SLOTS.includes(slot)) fail(`fills the Project Detail slot "${slot}", which the web shell does not have`);
   }
   const ownModelsPages = new Set<string>();
   for (const page of d.modelsPages ?? []) {
@@ -780,6 +803,7 @@ function checkCode(d: ModuleDescriptor, code: ModuleCode): ModuleCode {
     ...miss(d.modelsPages?.map((x) => x.key), code.modelsPages, "Models page"),
     ...miss(d.settingsRows, code.settingsRows, "Settings rows"),
     ...miss(d.newAgentSlots, code.newAgent as Readonly<Record<string, unknown>> | undefined, "New Agent slot"),
+    ...miss(d.projectDetailSlots, code.projectDetail as Readonly<Record<string, unknown>> | undefined, "Project Detail slot"),
     ...miss(d.cardRenderers, code.cards, "card kind"),
     ...(d.kbKinds?.length && !code.KBDetail ? [`the knowledge kind "${d.kbKinds[0]}"`] : []),
     ...(d.standalonePages?.length && !code.Standalone ? [`the page of its own /${d.standalonePages[0]}`] : []),
@@ -905,6 +929,16 @@ export function newAgentSlotFillers<S extends NewAgentSlot>(
   return enabledModules(s)
     .filter((d) => d.newAgentSlots?.includes(slot))
     .map((d) => ({ id: d.id, Component: loaded.get(d.id)?.newAgent?.[slot] as NonNullable<NewAgentSlotComponents[S]> | undefined }));
+}
+
+/** The enabled modules that fill a Project Detail slot, each with what its code draws there once it is in. */
+export function projectDetailSlotFillers<S extends ProjectDetailSlot>(
+  slot: S,
+  s?: Pick<State, "features" | "loaded">,
+): { id: string; Component: NonNullable<ProjectDetailSlotComponents[S]> | undefined }[] {
+  return enabledModules(s)
+    .filter((d) => d.projectDetailSlots?.includes(slot))
+    .map((d) => ({ id: d.id, Component: loaded.get(d.id)?.projectDetail?.[slot] as NonNullable<ProjectDetailSlotComponents[S]> | undefined }));
 }
 
 /** The enabled module that renders a card kind. */
