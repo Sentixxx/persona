@@ -498,7 +498,7 @@ func (s *Service) isOwnTool(ctx context.Context, name string) bool {
 // settings and rules, and the plugins' command gates (the hub's, app.call hub). The credentials go to the assistant's
 // machine only (its process runs them): another machine gets otherMachineLark.
 func (s *Service) assistantLark(ctx context.Context, machine string) (proto.AssistantLark, error) {
-	policy := s.commandGatePolicy()
+	policy := s.commandGate.Policy()
 	if s.ext == nil {
 		return proto.AssistantLark{Policy: policy}, nil
 	}
