@@ -157,10 +157,14 @@ func TestLarkCLIRuntimePolicies(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			n, hub, cwd, base, calls := runtimeCLIRig(t, tc.mode, tc.space, tc.remote)
 			if tc.deny {
+				n.mu.Lock()
 				n.larkCfg.Rules = []proto.LarkRule{{Method: "*", Path: "**", Action: "deny"}, {Method: "*", Path: "**", Action: "allow"}}
+				n.mu.Unlock()
 			}
 			if tc.allow {
+				n.mu.Lock()
 				n.larkCfg.Rules = []proto.LarkRule{{Method: "CLI", Path: "/im/+messages-send", Action: "allow"}}
+				n.mu.Unlock()
 			}
 			argv, _ := json.Marshal(append([]string{"lark-cli"}, tc.args...))
 			err := runRuntimeScript(t, cwd, base, "import subprocess\nsubprocess.run("+string(argv)+",check=True)\n")
