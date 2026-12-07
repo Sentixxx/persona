@@ -3,9 +3,10 @@
 // tabbed members (Sessions / To-dos / Inbox), and per-row "Move to…" filing via PUT /api/v1/projects/assignments.
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { t } from "../../i18n";
-import { errorText } from "../../lib/api";
+import { api, errorText } from "../../lib/api";
 import { reloadInbox, useInbox } from "../../lib/inbox";
 import { otherManager, sameManager, useShownManager } from "../../lib/manager-choice";
+import type { SessionTreeListResponse, SessionTreeView } from "../../lib/session-tree-wire";
 import {
   archiveProject,
   assignProject,
@@ -43,6 +44,8 @@ import { Empty, Tag } from "../../views/assistant/parts";
 import { Pill } from "../../views/settings/SettingsParts";
 import { projectRoute } from "./ProjectsTabs";
 import { MemberRow, type ResolvedSubject } from "./MemberRow";
+import { ProjectSessionsPanel } from "./ProjectSessionsPanel";
+import type { WorkspaceViewMode } from "../session-tree/SessionWorkspaceView";
 import { UnsortedRows, SortAllProjectsButton } from "./UnsortedRows";
 import { LeaderSettingsDialog, ProjectFormDialog } from "./ProjectFormDialog";
 import { statusLabel, statusTone } from "./ProjectsListView";
@@ -56,9 +59,15 @@ import {
 import { RuleFormDialog } from "./RuleFormDialog";
 
 type MemberTab = ProjectSubjectKind;
+type DetailTab = MemberTab | "settings";
 type UnsortedTab = "all" | ProjectSubjectKind;
 
 const MEMBER_TABS: readonly MemberTab[] = ["session", "todo", "inbox_item"];
+const DETAIL_TABS: readonly DetailTab[] = ["session", "todo", "inbox_item", "settings"];
+
+function detailTabLabel(tab: DetailTab): string {
+  return tab === "settings" ? t("projects.tab_settings") : tabLabel(tab);
+}
 const UNSORTED_TABS: readonly UnsortedTab[] = ["all", "session", "todo", "inbox_item"];
 
 interface TabPageState {
@@ -89,6 +98,17 @@ function managerStateTone(state: string): "green" | "orange" | undefined {
       return "orange";
     default:
       return undefined;
+  }
+}
+
+function managerStateDot(state: string): string {
+  switch (managerStateTone(state)) {
+    case "green":
+      return "bg-green";
+    case "orange":
+      return "bg-orange";
+    default:
+      return "bg-ink-3/50";
   }
 }
 
@@ -190,7 +210,9 @@ export function ProjectDetailView({
   const [projects, setProjects] = useState<ProjectRecord[]>(() => initialData?.projects ?? []);
   const [allRules, setAllRules] = useState<ProjectRule[]>(() => initialData?.rules ?? []);
   const [ruleWarnings, setRuleWarnings] = useState<ProjectRuleWarning[]>(() => initialData?.warnings ?? []);
-  const [activeTab, setActiveTab] = useState<MemberTab>("session");
+  const [activeTab, setActiveTab] = useState<DetailTab>("session");
+  const [sessionsView, setSessionsView] = useState<WorkspaceViewMode>("tree");
+  const [openingLeader, setOpeningLeader] = useState(false);
   const [tabs, setTabs] = useState<Record<MemberTab, TabPageState>>(() =>
     initialData
       ? {
@@ -200,6 +222,7 @@ export function ProjectDetailView({
         }
       : { session: EMPTY_TAB, todo: EMPTY_TAB, inbox_item: EMPTY_TAB },
   );
+  const [treeViews, setTreeViews] = useState<SessionTreeView[]>([]);
   const [error, setError] = useState("");
   const [movingKey, setMovingKey] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
@@ -226,7 +249,7 @@ export function ProjectDetailView({
     const mine = ++seq.current;
     setError("");
     try {
-      const [detail, all, sessionsPage, todosPage, inboxPage, ruleset, conflicts] = await Promise.all([
+      const [detail, all, sessionsPage, todosPage, inboxPage, ruleset, conflicts, treeRes] = await Promise.all([
         getProject(projectId),
         listProjects().catch(() => [] as ProjectRecord[]),
         listProjectMembers(projectId, { kind: "session", limit: 50 }),
@@ -234,12 +257,14 @@ export function ProjectDetailView({
         listProjectMembers(projectId, { kind: "inbox_item", limit: 50 }),
         listProjectRules().catch(() => ({ revision: 0, rules: [] as ProjectRule[] })),
         listProjectRuleConflicts().catch(() => [] as ProjectRuleWarning[]),
+        api<SessionTreeListResponse>("/sessions/tree?scope=all&limit=200").catch(() => ({ trees: [] as SessionTreeView[] })),
       ]);
       if (mine !== seq.current) return;
       setProject(detail);
       setProjects(all);
       setAllRules(ruleset.rules);
       setRuleWarnings(conflicts);
+      setTreeViews(treeRes.trees ?? []);
       setTabs({
         session: { items: sessionsPage.assignments, nextCursor: sessionsPage.next_cursor, loaded: true, loadingMore: false },
         todo: { items: todosPage.assignments, nextCursor: todosPage.next_cursor, loaded: true, loadingMore: false },
@@ -306,6 +331,35 @@ export function ProjectDetailView({
     }
   };
 
+  const handleSuggestion = async (assignment: ProjectAssignment, action: "confirm" | "dismiss") => {
+    const key = assignmentKey(assignment);
+    setMovingKey(key);
+    try {
+      const updated = await resolveProjectSuggestion(assignment, action);
+      setTabs((prev) => ({
+        ...prev,
+        [assignment.subject_kind]: {
+          ...prev[assignment.subject_kind],
+          items:
+            action === "confirm" && updated.project_id === projectId
+              ? prev[assignment.subject_kind].items.map((x) => (assignmentKey(x) === key ? updated : x))
+              : prev[assignment.subject_kind].items.filter((x) => assignmentKey(x) !== key),
+        },
+      }));
+      const target = projects.find((p) => p.id === updated.project_id);
+      toast(
+        action === "confirm"
+          ? t("projects.moved_to_toast", { name: target?.name ?? updated.project_id })
+          : t("projects.suggestion_dismissed"),
+        "ok",
+      );
+    } catch (err) {
+      toast(errorText(err), "error");
+    } finally {
+      setMovingKey(null);
+    }
+  };
+
   const handleArchive = async () => {
     if (!project || archiving) return;
     setArchiving(true);
@@ -348,7 +402,7 @@ export function ProjectDetailView({
     ? { name: "persona" as const, sid: project.master_direction_id, ...(ownerManager ? { manager: ownerManager } : {}) }
     : null;
   const boundManager = project?.manager;
-  const currentTab = tabs[activeTab];
+  const currentMemberTab = activeTab === "settings" ? tabs.session : tabs[activeTab];
   const backRoute = projectRoute();
 
   return (
@@ -387,7 +441,12 @@ export function ProjectDetailView({
       </header>
 
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-        <div className="mx-auto max-w-[820px] space-y-5 px-4 py-6 sm:px-6">
+        <div
+          className={cx(
+            "mx-auto space-y-6 px-4 py-6 sm:px-6 sm:py-8",
+            activeTab === "session" && sessionsView === "board" ? "max-w-[1320px]" : "max-w-[960px]",
+          )}
+        >
           {error && !project ? (
             <ListError text={t("projects.detail_load_failed", { error })} onRetry={() => void load()} />
           ) : !project ? (
@@ -396,43 +455,74 @@ export function ProjectDetailView({
             </div>
           ) : (
             <>
-              <section className="rounded-card bg-surface p-4 shadow-card sm:p-5">
-                <div className="flex flex-wrap items-start justify-between gap-3">
+              <section className="rounded-card bg-surface px-4 py-4 shadow-card sm:px-5 sm:py-5">
+                <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-3">
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <h2 className="text-[18px] font-semibold text-ink">{project.name}</h2>
+                      <h2 className="min-w-0 break-words text-[20px] leading-tight font-semibold tracking-[-0.015em] text-ink">
+                        {project.name}
+                      </h2>
                       <Pill tone={statusTone(project.status)}>{statusLabel(project.status)}</Pill>
                     </div>
                     {project.description && (
-                      <p className="mt-1.5 text-[13.5px] leading-relaxed text-ink-2">{project.description}</p>
+                      <p className="mt-1.5 max-w-[62ch] text-[13px] leading-relaxed break-words text-ink-2">
+                        {project.description}
+                      </p>
                     )}
                   </div>
+                  {boundManager && project.status === "active" && (
+                    <div className="flex shrink-0 flex-wrap items-center gap-2" data-project-manager data-manager-state={boundManager.state}>
+                      <span className="inline-flex h-7 max-w-[260px] items-center gap-1.5 rounded-control px-2.5 text-[12px] shadow-hairline">
+                        <span aria-hidden className={cx("size-1.5 shrink-0 rounded-full", managerStateDot(boundManager.state))} />
+                        <span data-project-manager-name className="truncate font-medium text-ink">
+                          {boundManager.name || project.name}
+                        </span>
+                        <span className="shrink-0 whitespace-nowrap text-ink-3">· {managerStateLabel(boundManager.state)}</span>
+                      </span>
+                      {boundManager.state === "needs_device" ? (
+                        <>
+                          <span className="text-[12px] text-orange">{t("projects.manager_needs_device_hint")}</span>
+                          <a
+                            href={href({ name: "machines" })}
+                            onClick={(event) => onLinkClick(event, { name: "machines" })}
+                            data-project-manager-machines-link
+                            className="touch-hit inline-flex items-center gap-1.5 text-[12.5px] font-medium text-accent-ink hover:underline"
+                          >
+                            <Icon name="machine" size={13} />
+                            {t("projects.manager_choose_device")}
+                          </a>
+                        </>
+                      ) : (
+                        <Button
+                          size="sm"
+                          tone="secondary"
+                          icon="arrowUpRight"
+                          busy={openingLeader}
+                          testId="project-manager-open"
+                          onClick={async () => {
+                            if (openingLeader) return;
+                            setOpeningLeader(true);
+                            try {
+                              const opened = extractOpenedManager(await openProjectManager(project.id), boundManager);
+                              setProject((cur) => (cur ? { ...cur, manager: opened } : cur));
+                              const destination = projectManagerRoute(opened, ownerManager);
+                              if (destination) navigate(destination);
+                            } catch (err) {
+                              toast(errorText(err), "error");
+                            } finally {
+                              setOpeningLeader(false);
+                            }
+                          }}
+                        >
+                          {t("projects.manager_open")}
+                        </Button>
+                      )}
+                    </div>
+                  )}
                 </div>
 
-                {project.scope && (
-                  <div className="mt-4 rounded-control bg-inset px-3.5 py-2.5 shadow-hairline">
-                    <div className="text-[11.5px] font-medium text-ink-3">{t("projects.scope_label")}</div>
-                    <p className="mt-1 whitespace-pre-wrap text-[13px] leading-relaxed text-ink">{project.scope}</p>
-                  </div>
-                )}
-
-                {(project.default_pool || (project.escalation_targets?.length ?? 0) > 0) && (
-                  <div className="mt-3 flex flex-wrap items-center gap-1.5" data-project-routing-meta>
-                    {project.default_pool && (
-                      <Pill>{t("projects.detail_pool_label", { pool: project.default_pool })}</Pill>
-                    )}
-                    {(project.escalation_targets?.length ?? 0) > 0 && (
-                      <Pill>
-                        {t("projects.detail_escalation_label", {
-                          targets: project.escalation_targets!.join(", "),
-                        })}
-                      </Pill>
-                    )}
-                  </div>
-                )}
-
                 {!boundManager && masterRoute && (
-                  <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-line pt-3">
+                  <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-line pt-3">
                     <span className="text-[12px] text-ink-3">{t("projects.master_label")}</span>
                     <a
                       href={href(masterRoute)}
@@ -448,163 +538,200 @@ export function ProjectDetailView({
                 )}
               </section>
 
-              {boundManager && (
-                <LeaderSection
-                  id={project.id}
-                  manager={boundManager}
-                  name={project.name}
-                  settings={project.manager_settings}
-                  machines={machines}
-                  canOpen={project.status === "active"}
-                  canEdit={project.status !== "archived" && project.status !== "merged"}
-                  onOpened={(opened) => setProject((current) => current ? { ...current, manager: opened } : current)}
-                  onSave={async (settings) => {
-                    const updated = await updateProject(project.id, { ...project, manager_settings: settings });
-                    setProject(updated);
-                    setProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
-                  }}
-                />
-              )}
-
-              <section aria-label={t("projects.rules_section")} data-project-rules-section>
-                <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 px-1">
-                  <h2 className="text-[12px] font-medium text-ink-3">{t("projects.rules_section")}</h2>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <a
-                      href={rulesHref()}
-                      onClick={(e) => onRulesLinkClick(e)}
-                      data-project-rules-manage-link
-                      className="touch-hit inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-control px-2 text-[12px] font-medium text-accent-ink transition-colors hover:bg-hover"
-                    >
-                      <span>{t("projects.rules_manage_link")}</span>
-                      <Icon name="arrowUpRight" size={12} />
-                    </a>
-                    <Button
-                      size="sm"
-                      tone="secondary"
-                      icon="plus"
-                      testId="project-add-rule"
-                      className="whitespace-nowrap"
-                      onClick={() => setAddingRule(true)}
-                    >
-                      {t("projects.rules_add_for_project")}
-                    </Button>
-                  </div>
-                </div>
-
-                <div className="overflow-hidden rounded-card bg-surface shadow-card">
-                  {targetingRules.length === 0 ? (
-                    <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-[12.5px] text-ink-3">
-                      <span>{t("projects.rules_project_empty")}</span>
-                    </div>
-                  ) : (
-                    <ul className="divide-y divide-line">
-                      {targetingRules.map(({ rule, position }) => {
-                        const rowWarnings = warningsByRule.get(rule.id) ?? [];
-                        return (
-                          <li
-                            key={rule.id}
-                            data-project-rule-row={rule.id}
-                            className="flex flex-wrap items-start gap-2.5 px-4 py-3 sm:items-center"
-                          >
-                            <span className="inline-flex h-5 min-w-6 shrink-0 items-center justify-center rounded-full bg-field px-1.5 font-mono text-[11px] font-semibold tabular-nums text-ink-2">
-                              #{position}
-                            </span>
-                            <div className={cx("min-w-0 flex-1 space-y-1", !rule.enabled && "opacity-60")}>
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <Pill tone={rule.enabled ? "green" : undefined}>
-                                  {t(rule.enabled ? "projects.rules_enabled_badge" : "projects.rules_disabled_badge")}
-                                </Pill>
-                                {rule.subject_kinds.map((kind) => (
-                                  <Tag key={kind} tone="neutral">
-                                    {subjectKindLabel(kind)}
-                                  </Tag>
-                                ))}
-                              </div>
-                              <p className="break-words text-[13px] leading-snug text-ink">
-                                {formatRuleSummary(rule.conditions, machineName)}
-                              </p>
-                              {rule.note && (
-                                <p className="break-words text-[12px] text-ink-3">{rule.note}</p>
-                              )}
-                              {rowWarnings.length > 0 && (
-                                <div className="flex flex-wrap gap-1.5">
-                                  {rowWarnings.map((w, wi) => (
-                                    <span
-                                      key={`${w.reason}-${wi}`}
-                                      className="inline-flex items-center gap-1 rounded-control bg-orange-tint px-2 py-0.5 text-[11.5px] font-medium text-orange"
-                                    >
-                                      <Icon name="warning" size={12} className="shrink-0" />
-                                      <span>{formatRuleWarning(w, allRules)}</span>
-                                    </span>
-                                  ))}
-                                </div>
-                              )}
-                            </div>
-                            <a
-                              href={rulesHref()}
-                              onClick={(e) => onRulesLinkClick(e, { editRuleId: rule.id })}
-                              data-project-rule-edit-link={rule.id}
-                              className="touch-hit ml-auto inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-control px-2 text-[12px] font-medium text-ink-2 transition-colors hover:bg-hover hover:text-ink"
-                            >
-                              <Icon name="pencil" size={12} />
-                              <span>{t("projects.edit_button")}</span>
-                            </a>
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  )}
-                </div>
-              </section>
-
               <section aria-label={t("projects.members_section")} className="space-y-3">
                 <div
                   role="tablist"
                   aria-label={t("projects.members_section")}
-                  className="flex gap-1 border-b border-line"
+                  className="flex gap-0.5 overflow-x-auto border-b border-line"
                 >
-                  {MEMBER_TABS.map((kind) => {
-                    const selected = activeTab === kind;
-                    const count = tabs[kind].items.length;
-                    const suffix = tabs[kind].nextCursor ? "+" : "";
+                  {DETAIL_TABS.map((tab) => {
+                    const selected = activeTab === tab;
+                    const isMember = tab !== "settings";
+                    const count = isMember ? tabs[tab].items.length : targetingRules.length;
+                    const suffix = isMember && tabs[tab].nextCursor ? "+" : "";
+                    const loaded = isMember ? tabs[tab].loaded : true;
                     return (
                       <button
-                        key={kind}
+                        key={tab}
                         type="button"
                         role="tab"
-                        id={`project-tab-${kind}`}
+                        id={`project-tab-${tab}`}
                         tabIndex={selected ? 0 : -1}
                         aria-selected={selected}
-                        aria-controls={`project-panel-${kind}`}
-                        onClick={() => setActiveTab(kind)}
-                        onKeyDown={(e) => handleTabListKeyDown(e, MEMBER_TABS, kind, setActiveTab, "project-tab-")}
+                        aria-controls={`project-panel-${tab}`}
+                        onClick={() => setActiveTab(tab)}
+                        onKeyDown={(e) => handleTabListKeyDown(e, DETAIL_TABS, tab, setActiveTab, "project-tab-")}
                         className={cx(
-                          "touch-hit relative inline-flex h-10 items-center gap-1.5 whitespace-nowrap px-3 text-[13px] font-medium transition-colors",
+                          "touch-hit relative inline-flex h-10 items-center gap-1.5 whitespace-nowrap px-3 text-[13px] font-medium transition-colors focus-visible:outline-2 focus-visible:-outline-offset-4 focus-visible:outline-accent",
                           selected ? "text-ink" : "text-ink-3 hover:text-ink-2",
                         )}
                       >
-                        <span>{tabLabel(kind)}</span>
-                        <span className="rounded-full bg-field px-1.5 py-0.5 text-[11px] tabular-nums text-ink-3">
-                          {tabs[kind].loaded ? `${count}${suffix}` : "–"}
-                        </span>
-                        {selected && <span aria-hidden className="absolute right-2 bottom-0 left-2 h-[2px] rounded-full bg-accent" />}
+                        <span>{detailTabLabel(tab)}</span>
+                        {(isMember || count > 0) && (
+                          <span className={cx("text-[11.5px] font-normal tabular-nums", selected ? "text-ink-2" : "text-ink-3")}>
+                            {loaded ? `${count}${suffix}` : "–"}
+                          </span>
+                        )}
+                        {selected && <span aria-hidden className="absolute right-3 bottom-0 left-3 h-[2px] rounded-full bg-ink" />}
                       </button>
                     );
                   })}
                 </div>
 
+                {activeTab === "settings" ? (
+                  <div
+                    role="tabpanel"
+                    id="project-panel-settings"
+                    aria-labelledby="project-tab-settings"
+                    className="space-y-4"
+                  >
+                    {(project.scope || project.default_pool || (project.escalation_targets?.length ?? 0) > 0) && (
+                      <section className="rounded-card bg-surface p-4 shadow-card sm:p-5">
+                        {project.scope && (
+                          <div className="rounded-control bg-inset px-3.5 py-2.5 shadow-hairline">
+                            <div className="text-[11.5px] font-medium text-ink-3">{t("projects.scope_label")}</div>
+                            <p className="mt-1 whitespace-pre-wrap text-[13px] leading-relaxed text-ink">{project.scope}</p>
+                          </div>
+                        )}
+                        {(project.default_pool || (project.escalation_targets?.length ?? 0) > 0) && (
+                          <div className={cx("flex flex-wrap items-center gap-1.5", project.scope && "mt-3")} data-project-routing-meta>
+                            {project.default_pool && (
+                              <Pill>{t("projects.detail_pool_label", { pool: project.default_pool })}</Pill>
+                            )}
+                            {(project.escalation_targets?.length ?? 0) > 0 && (
+                              <Pill>
+                                {t("projects.detail_escalation_label", {
+                                  targets: project.escalation_targets!.join(", "),
+                                })}
+                              </Pill>
+                            )}
+                          </div>
+                        )}
+                      </section>
+                    )}
+
+                    {boundManager && (
+                      <LeaderSection
+                        id={project.id}
+                        manager={boundManager}
+                        name={project.name}
+                        settings={project.manager_settings}
+                        machines={machines}
+                        canOpen={project.status === "active"}
+                        canEdit={project.status !== "archived" && project.status !== "merged"}
+                        onOpened={(opened) => setProject((current) => (current ? { ...current, manager: opened } : current))}
+                        onSave={async (settings) => {
+                          const updated = await updateProject(project.id, { ...project, manager_settings: settings });
+                          setProject(updated);
+                          setProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+                        }}
+                      />
+                    )}
+
+                    <section aria-label={t("projects.rules_section")} data-project-rules-section>
+                      <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 px-1">
+                        <h2 className="text-[12px] font-medium tracking-[0.01em] text-ink-3">{t("projects.rules_section")}</h2>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <a
+                            href={rulesHref()}
+                            onClick={(e) => onRulesLinkClick(e)}
+                            data-project-rules-manage-link
+                            className="touch-hit inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-control px-2 text-[12px] font-medium text-accent-ink transition-colors hover:bg-hover"
+                          >
+                            <span>{t("projects.rules_manage_link")}</span>
+                            <Icon name="arrowUpRight" size={12} />
+                          </a>
+                          <Button
+                            size="sm"
+                            tone="secondary"
+                            icon="plus"
+                            testId="project-add-rule"
+                            className="whitespace-nowrap"
+                            onClick={() => setAddingRule(true)}
+                          >
+                            {t("projects.rules_add_for_project")}
+                          </Button>
+                        </div>
+                      </div>
+
+                      <div className="overflow-hidden rounded-card bg-surface shadow-card">
+                        {targetingRules.length === 0 ? (
+                          <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-[12.5px] text-ink-3">
+                            <span>{t("projects.rules_project_empty")}</span>
+                          </div>
+                        ) : (
+                          <ul className="divide-y divide-line">
+                            {targetingRules.map(({ rule, position }) => {
+                              const rowWarnings = warningsByRule.get(rule.id) ?? [];
+                              return (
+                                <li
+                                  key={rule.id}
+                                  data-project-rule-row={rule.id}
+                                  className="flex flex-wrap items-start gap-2.5 px-4 py-3 sm:items-center"
+                                >
+                                  <span className="inline-flex h-5 min-w-6 shrink-0 items-center justify-center rounded-chip px-1.5 font-mono text-[11px] font-medium tabular-nums text-ink-2 shadow-hairline">
+                                    #{position}
+                                  </span>
+                                  <div className={cx("min-w-0 flex-1 space-y-1", !rule.enabled && "opacity-60")}>
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <Pill tone={rule.enabled ? "green" : undefined}>
+                                        {t(rule.enabled ? "projects.rules_enabled_badge" : "projects.rules_disabled_badge")}
+                                      </Pill>
+                                      {rule.subject_kinds.map((kind) => (
+                                        <Tag key={kind} tone="neutral">
+                                          {subjectKindLabel(kind)}
+                                        </Tag>
+                                      ))}
+                                    </div>
+                                    <p className="break-words text-[13px] leading-snug text-ink">
+                                      {formatRuleSummary(rule.conditions, machineName)}
+                                    </p>
+                                    {rule.note && (
+                                      <p className="break-words text-[12px] text-ink-3">{rule.note}</p>
+                                    )}
+                                    {rowWarnings.length > 0 && (
+                                      <div className="flex flex-wrap gap-1.5">
+                                        {rowWarnings.map((w, wi) => (
+                                          <span
+                                            key={`${w.reason}-${wi}`}
+                                            className="inline-flex items-center gap-1 rounded-control bg-orange-tint px-2 py-0.5 text-[11.5px] font-medium text-orange"
+                                          >
+                                            <Icon name="warning" size={12} className="shrink-0" />
+                                            <span>{formatRuleWarning(w, allRules)}</span>
+                                          </span>
+                                        ))}
+                                      </div>
+                                    )}
+                                  </div>
+                                  <a
+                                    href={rulesHref()}
+                                    onClick={(e) => onRulesLinkClick(e, { editRuleId: rule.id })}
+                                    data-project-rule-edit-link={rule.id}
+                                    className="touch-hit ml-auto inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-control px-2 text-[12px] font-medium text-ink-2 transition-colors hover:bg-hover hover:text-ink"
+                                  >
+                                    <Icon name="pencil" size={12} />
+                                    <span>{t("projects.edit_button")}</span>
+                                  </a>
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        )}
+                      </div>
+                    </section>
+                  </div>
+                ) : (
                 <div
                   role="tabpanel"
                   id={`project-panel-${activeTab}`}
                   aria-labelledby={`project-tab-${activeTab}`}
                   className="overflow-hidden rounded-card bg-surface shadow-card"
                 >
-                  {!currentTab.loaded ? (
+                  {!currentMemberTab.loaded ? (
                     <div className="py-10">
                       <Loading />
                     </div>
-                  ) : currentTab.items.length === 0 && !currentTab.nextCursor ? (
+                  ) : currentMemberTab.items.length === 0 && !currentMemberTab.nextCursor ? (
                     <Empty
                       icon={activeTab === "session" ? "agent" : activeTab === "todo" ? "todo" : "inbox"}
                       title={emptyMemberCopy(activeTab).title}
@@ -623,11 +750,28 @@ export function ProjectDetailView({
                     >
                       {emptyMemberCopy(activeTab).body}
                     </Empty>
+                  ) : activeTab === "session" ? (
+                    <ProjectSessionsPanel
+                      project={project}
+                      projects={projects}
+                      assignments={currentMemberTab.items}
+                      treeViews={treeViews}
+                      hasMore={Boolean(currentMemberTab.nextCursor)}
+                      loadingMore={currentMemberTab.loadingMore}
+                      movingKey={movingKey}
+                      resolvedMap={initialData?.resolvedMap}
+                      onMove={(row, targetId) => void handleMove(row, targetId)}
+                      onSuggestion={(row, action) => void handleSuggestion(row, action)}
+                      onLoadMore={() => void loadMore("session")}
+                      onRefresh={() => void load()}
+                      viewMode={sessionsView}
+                      onViewModeChange={setSessionsView}
+                    />
                   ) : (
                     <>
-                      {currentTab.items.length > 0 && (
+                      {currentMemberTab.items.length > 0 && (
                         <div className="divide-y divide-line">
-                          {currentTab.items.map((a) => {
+                          {currentMemberTab.items.map((a) => {
                             const key = assignmentKey(a);
                             return (
                               <MemberRow
@@ -637,18 +781,19 @@ export function ProjectDetailView({
                                 currentProjectId={project.id}
                                 busy={movingKey === key}
                                 onMove={(row, targetId) => void handleMove(row, targetId)}
+                                onSuggestion={(row, action) => void handleSuggestion(row, action)}
                                 resolvedOverride={initialData?.resolvedMap?.[key]}
                               />
                             );
                           })}
                         </div>
                       )}
-                      {currentTab.nextCursor && (
-                        <div className={cx("px-4 py-3 text-center", currentTab.items.length > 0 && "border-t border-line")}>
+                      {currentMemberTab.nextCursor && (
+                        <div className={cx("px-4 py-3 text-center", currentMemberTab.items.length > 0 && "border-t border-line")}>
                           <Button
                             size="sm"
                             tone="quiet"
-                            busy={currentTab.loadingMore}
+                            busy={currentMemberTab.loadingMore}
                             onClick={() => void loadMore(activeTab)}
                           >
                             {t("projects.load_more")}
@@ -658,6 +803,7 @@ export function ProjectDetailView({
                     </>
                   )}
                 </div>
+                )}
               </section>
             </>
           )}
@@ -1057,7 +1203,7 @@ export function UnsortedView({
             </div>
           ) : (
             <section aria-label={t("projects.unsorted_title")} className="space-y-3">
-              <div role="tablist" aria-label={t("projects.unsorted_title")} className="flex gap-1 border-b border-line">
+              <div role="tablist" aria-label={t("projects.unsorted_title")} className="flex gap-0.5 overflow-x-auto border-b border-line">
                 {UNSORTED_TABS.map((kind) => {
                   const selected = activeTab === kind;
                   return (
@@ -1072,15 +1218,15 @@ export function UnsortedView({
                       onClick={() => setActiveTab(kind)}
                       onKeyDown={(e) => handleTabListKeyDown(e, UNSORTED_TABS, kind, setActiveTab, "unsorted-tab-")}
                       className={cx(
-                        "touch-hit relative inline-flex h-10 items-center gap-1.5 whitespace-nowrap px-3 text-[13px] font-medium transition-colors",
+                        "touch-hit relative inline-flex h-10 items-center gap-1.5 whitespace-nowrap px-3 text-[13px] font-medium transition-colors focus-visible:outline-2 focus-visible:-outline-offset-4 focus-visible:outline-accent",
                         selected ? "text-ink" : "text-ink-3 hover:text-ink-2",
                       )}
                     >
                       <span>{tabLabel(kind)}</span>
-                      <span className="rounded-full bg-field px-1.5 py-0.5 text-[11px] tabular-nums text-ink-3">
+                      <span className={cx("text-[11.5px] font-normal tabular-nums", selected ? "text-ink-2" : "text-ink-3")}>
                         {tabBadge(kind)}
                       </span>
-                      {selected && <span aria-hidden className="absolute right-2 bottom-0 left-2 h-[2px] rounded-full bg-accent" />}
+                      {selected && <span aria-hidden className="absolute right-3 bottom-0 left-3 h-[2px] rounded-full bg-ink" />}
                     </button>
                   );
                 })}

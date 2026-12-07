@@ -84,6 +84,8 @@ function stateLabel(state: SessionTreeState): string {
       return t("session-tree.state_failed");
     case "canceled":
       return t("session-tree.state_canceled");
+    case "archived":
+      return t("session-tree.state_completed");
   }
 }
 

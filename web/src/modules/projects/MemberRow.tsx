@@ -14,16 +14,65 @@ import {
   type ProjectSubjectKind,
 } from "../../lib/projects";
 import { href, onLinkClick } from "../../lib/router";
+import type { SessionTreeView } from "../../lib/session-tree-wire";
 import { useStore } from "../../lib/store";
 import type { Machine, Session } from "../../lib/types";
 import type { Todo } from "../../lib/todos";
 import { Button, cx, Menu, useMenu, type MenuItem } from "../../ui/atoms";
 import { Icon, type IconName } from "../../ui/icons";
-import { Pill } from "../../views/settings/SettingsParts";
+import { attentionTone, Chip, chipClass, statusDotClass } from "../session-tree/SessionWorkspaceView";
 
 export interface ResolvedSubject {
   title: string;
   subtitle?: string;
+}
+
+export type ProjectSessionStatus = "working" | "needs_you" | "in_review" | "unread" | "error" | "idle" | "history";
+
+export function resolveSessionStatus(row?: Session, treeView?: SessionTreeView): ProjectSessionStatus {
+  const proj = treeView?.projection;
+  const nodeState = treeView?.node.state;
+  if (proj) {
+    if (proj.needs_you || proj.status === "needs_you" || nodeState === "needs_you") return "needs_you";
+    if (proj.has_error || proj.status === "error" || nodeState === "error" || nodeState === "failed") return "error";
+    if (nodeState === "in_review") return "in_review";
+    if (proj.status === "working") return "working";
+    if (proj.unread || proj.status === "unread") return "unread";
+    if (proj.bucket === "history" || proj.status === "offline" || nodeState === "completed" || nodeState === "canceled" || nodeState === "archived") {
+      return "history";
+    }
+    return "idle";
+  }
+  if (row) {
+    if (row.archived || row.status === "offline") return "history";
+    if (row.status === "working") return "working";
+    if (row.status === "waiting" || row.status === "error") return row.status === "error" ? "error" : "needs_you";
+    return "idle";
+  }
+  return "history";
+}
+
+export function isSessionActiveStatus(status: ProjectSessionStatus): boolean {
+  return status !== "history";
+}
+
+function basePathLabel(raw?: string): string {
+  if (!raw) return "";
+  const clean = raw.replaceAll("\\", "/").replace(/\/+$/, "");
+  if (!clean) return "";
+  const parts = clean.split("/");
+  return parts[parts.length - 1] || "";
+}
+
+function shortSessionFallback(sid: string): string {
+  const trimmed = sid.trim();
+  if (!trimmed) return t("projects.fallback_session");
+  const short = trimmed.length > 10 ? trimmed.slice(0, 8) : trimmed;
+  return `${t("projects.fallback_session")} ${short}`;
+}
+
+function statusText(status: ProjectSessionStatus): string {
+  return t(`projects.sessions_status_${status}`);
 }
 
 const KIND_ICON: Record<ProjectSubjectKind, IconName> = {
@@ -57,6 +106,7 @@ export function resolveSubjectDisplay(
     inboxItems: readonly InboxItem[];
     conversations?: readonly Session[];
     manager?: string;
+    treeView?: SessionTreeView;
   },
 ): ResolvedSubject {
   switch (assignment.subject_kind) {
@@ -70,15 +120,29 @@ export function resolveSubjectDisplay(
           (s) => s.machine_id === ref.mid && s.session_id === ref.sid && sameManager(s.manager, ctx.manager),
         );
       const host = machineWithHub(ref.mid, ctx.machines as Machine[]);
+      const proj = ctx.treeView?.projection;
+      const node = ctx.treeView?.node;
+      const folder = proj?.place_label || basePathLabel(proj?.full_path) || basePathLabel(node?.workspace.path) || basePathLabel(row?.cwd);
+      const branch = proj?.branch || node?.workspace.branch || "";
+      const agent = proj?.agent || row?.agent || "";
+      const subtitleParts = [folder, branch, agent, host].filter(Boolean);
+      const subtitle = subtitleParts.length > 0 ? subtitleParts.join(" · ") : undefined;
       if (row) {
         return {
           title: sessionTitle(row),
-          subtitle: host || undefined,
+          subtitle,
+        };
+      }
+      const treeTitle = proj?.title?.trim() || node?.title?.trim() || "";
+      if (treeTitle) {
+        return {
+          title: treeTitle,
+          subtitle,
         };
       }
       return {
-        title: assignment.title || t("projects.fallback_session"),
-        subtitle: host || undefined,
+        title: assignment.title?.trim() || folder || shortSessionFallback(ref.sid),
+        subtitle,
       };
     }
     case "todo": {
@@ -89,7 +153,7 @@ export function resolveSubjectDisplay(
           subtitle: td.due_date || undefined,
         };
       }
-      return { title: t("projects.fallback_todo") };
+      return { title: assignment.title?.trim() || t("projects.fallback_todo") };
     }
     case "inbox_item": {
       const item = ctx.inboxItems.find((x) => x.id === assignment.subject_id && sameManager(x.manager, ctx.manager));
@@ -99,7 +163,7 @@ export function resolveSubjectDisplay(
           subtitle: [item.where || item.sender, item.account_name].filter(Boolean).join(" · ") || undefined,
         };
       }
-      return { title: t("projects.fallback_inbox") };
+      return { title: assignment.title?.trim() || t("projects.fallback_inbox") };
     }
   }
 }
@@ -112,6 +176,7 @@ export function MemberRow({
   onMove,
   onSuggestion,
   resolvedOverride,
+  treeView,
 }: {
   assignment: ProjectAssignment;
   /** All known projects (only active ones other than currentProjectId are offered as move targets). */
@@ -123,6 +188,8 @@ export function MemberRow({
   onSuggestion?: (assignment: ProjectAssignment, action: "confirm" | "dismiss") => void;
   /** Optional display override for deterministic tests or showcases. */
   resolvedOverride?: ResolvedSubject;
+  /** Optional matched SessionTreeView when rendering a session member. */
+  treeView?: SessionTreeView;
 }) {
   const sessionsByMachine = useStore((s) => s.sessions);
   const sessionSummaries = useStore((s) => s.sessionSummaries);
@@ -132,6 +199,21 @@ export function MemberRow({
   const inboxItems = useInbox((s) => s.items);
   const manager = useShownManager();
   const moveMenu = useMenu();
+
+  const sessionRef = assignment.subject_kind === "session" ? parseSessionSubjectId(assignment.subject_id) : null;
+  const liveSession = sessionRef
+    ? ((sessionsByMachine[sessionRef.mid] ?? []).find((s) => s.session_id === sessionRef.sid) ??
+      sessionSummaries.find((s) => s.machine_id === sessionRef.mid && s.session_id === sessionRef.sid) ??
+      (conversations ?? []).find(
+        (s) => s.machine_id === sessionRef.mid && s.session_id === sessionRef.sid && sameManager(s.manager, manager),
+      ))
+    : undefined;
+  const sessionStatus = assignment.subject_kind === "session" ? resolveSessionStatus(liveSession, treeView) : null;
+  const linkedTodoId = treeView?.node.todo_id || liveSession?.todo?.id || "";
+  const linkedTodo = linkedTodoId ? todos.find((td) => td.id === linkedTodoId) : undefined;
+  const linkedTodoTitle = linkedTodo?.title || liveSession?.todo?.title || "";
+  const dirtyWorktree = Boolean(treeView?.node.workspace.dirty || (treeView?.rollup.dirty_worktrees ?? 0) > 0);
+  const childCount = treeView ? Math.max(0, (treeView.rollup.total ?? 1) - 1) : 0;
 
   const resolved =
     resolvedOverride ??
@@ -143,6 +225,7 @@ export function MemberRow({
       inboxItems,
       conversations,
       manager,
+      treeView,
     });
   const to = subjectRoute(assignment.subject_kind, assignment.subject_id, manager);
 
@@ -195,73 +278,128 @@ export function MemberRow({
 
   const metaParts: string[] = [];
   if (resolved.subtitle) metaParts.push(resolved.subtitle);
-  if (assignment.source) metaParts.push(filingSourceLabel(assignment.source));
-  if (assignment.updated_at) metaParts.push(ago(assignment.updated_at));
+  const displaySource =
+    assignment.source === "model" && assignment.state === "assigned"
+      ? filingSourceLabel("rule")
+      : assignment.source
+        ? filingSourceLabel(assignment.source)
+        : "";
+  const activityAt = treeView?.projection?.sort_at || assignment.updated_at;
+  if (activityAt) metaParts.push(ago(activityAt));
+  const showReasonBody = Boolean(assignment.reason && assignment.state !== "assigned");
+
+  const attention = sessionStatus ? attentionTone(sessionStatus) : null;
+  const hasMetaChips = Boolean(
+    dirtyWorktree || linkedTodoId || childCount > 0 || assignment.locked || displaySource || assignment.state === "unassigned",
+  );
 
   return (
     <div
       data-member-row={`${assignment.subject_kind}:${assignment.subject_id}`}
-      className="flex items-start gap-3 px-4 py-3 transition-colors hover:bg-hover/60 sm:items-center"
+      className="group flex items-start gap-3 px-4 py-3 transition-colors hover:bg-hover/50 focus-within:bg-hover/40"
     >
-      <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-[9px] bg-field text-ink-2 sm:mt-0">
-        <Icon name={KIND_ICON[assignment.subject_kind]} size={15} />
+      <span
+        className="relative mt-px flex size-7 shrink-0 items-center justify-center rounded-[8px] bg-surface text-ink-2 shadow-btn"
+        title={sessionStatus ? statusText(sessionStatus) : undefined}
+      >
+        <Icon name={KIND_ICON[assignment.subject_kind]} size={14} />
+        {sessionStatus && (
+          <span
+            aria-label={statusText(sessionStatus)}
+            className={cx(
+              "absolute -right-[3px] -bottom-[3px] size-2.5 rounded-full ring-2 ring-surface",
+              statusDotClass(sessionStatus),
+            )}
+          />
+        )}
       </span>
 
       <div className="min-w-0 flex-1">
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
           {to ? (
             <a
               href={href(to)}
               onClick={(e) => onLinkClick(e, to)}
-              className="touch-hit min-w-0 truncate text-[13.5px] font-medium text-ink hover:text-accent-ink hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+              title={resolved.title}
+              className="touch-hit min-w-0 max-w-full truncate rounded-[3px] text-[13px] font-medium tracking-[-0.005em] text-ink decoration-ink-3/50 underline-offset-[3px] transition-colors hover:text-accent-ink hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
             >
               {resolved.title}
             </a>
           ) : (
-            <span className="min-w-0 truncate text-[13.5px] font-medium text-ink">{resolved.title}</span>
-          )}
-
-          {assignment.locked && (
-            <span
-              className="inline-flex items-center gap-1 rounded-full bg-field px-1.5 py-0.5 text-[11px] font-medium text-ink-2"
-              title={t("projects.locked_hint")}
-            >
-              <Icon name="lock" size={11} />
-              {t("projects.locked_label")}
+            <span title={resolved.title} className="min-w-0 max-w-full truncate text-[13px] font-medium tracking-[-0.005em] text-ink">
+              {resolved.title}
             </span>
           )}
 
+          {sessionStatus && attention && <Chip tone={attention}>{statusText(sessionStatus)}</Chip>}
+
           {assignment.state === "suggested" && (
-            <Pill tone="accent">
+            <Chip tone="accent">
+              <Icon name="sparkles" size={10} />
               {suggestedProject
                 ? t("projects.suggested_for", { name: suggestedProject.name })
                 : t("projects.state_suggested")}
-            </Pill>
-          )}
-
-          {assignment.state === "unassigned" && (
-            <Pill>{t("projects.state_unassigned")}</Pill>
+            </Chip>
           )}
         </div>
 
-        <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12px] text-ink-3">
-          {metaParts.length > 0 && <span className="truncate">{metaParts.join(" · ")}</span>}
+        <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-[11.5px] text-ink-3">
+          {metaParts.length > 0 && <span className="min-w-0 max-w-full truncate">{metaParts.join(" · ")}</span>}
+          {hasMetaChips && (
+            <span className="ml-0.5 inline-flex min-w-0 flex-wrap items-center gap-1">
+              {dirtyWorktree && <Chip tone="orange">{t("projects.sessions_dirty_worktree")}</Chip>}
+              {linkedTodoId && (
+                <a
+                  href={href({ name: "todos", id: linkedTodoId })}
+                  onClick={(e) => onLinkClick(e, { name: "todos", id: linkedTodoId })}
+                  title={linkedTodoTitle || linkedTodoId}
+                  className={cx(chipClass("neutral"), "max-w-[200px] transition-colors hover:bg-hover hover:text-ink")}
+                >
+                  <Icon name="todo" size={10} className="shrink-0" />
+                  <span className="truncate">{linkedTodoTitle || t("projects.sessions_todo_linked")}</span>
+                </a>
+              )}
+              {childCount > 0 && (
+                <Chip tone="muted" className="tabular-nums">
+                  <Icon name="branch" size={10} />
+                  {t("projects.sessions_children_count", { count: childCount })}
+                </Chip>
+              )}
+              {assignment.locked && (
+                <Chip tone="muted" title={t("projects.locked_hint")}>
+                  <Icon name="lock" size={10} />
+                  {t("projects.locked_label")}
+                </Chip>
+              )}
+              {assignment.state === "unassigned" && <Chip tone="muted">{t("projects.state_unassigned")}</Chip>}
+              {displaySource && (
+                <Chip tone="muted" title={assignment.reason || undefined}>
+                  {displaySource}
+                </Chip>
+              )}
+            </span>
+          )}
         </div>
 
-        {assignment.reason && (
-          <p className="mt-1 line-clamp-2 text-[12px] leading-relaxed text-ink-2">{assignment.reason}</p>
+        {showReasonBody && (
+          <p className="mt-2 line-clamp-2 border-l-2 border-accent/30 pl-2.5 text-[12px] leading-relaxed break-words text-ink-2 [overflow-wrap:anywhere]">
+            {assignment.reason}
+          </p>
         )}
 
         {activeCandidates.length > 0 && (
-          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-            <span className="text-[11.5px] text-ink-3">{t("projects.candidates_label")}</span>
+          <div className="mt-2 flex flex-wrap items-center gap-1">
+            <span className="mr-0.5 text-[11.5px] text-ink-3">{t("projects.candidates_label")}</span>
             {activeCandidates.map((cand) => (
               <button
                 key={cand.id}
                 type="button"
                 disabled={busy}
                 onClick={() => onMove(assignment, cand.id)}
-                className="touch-hit inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-full bg-field px-2 text-[11.5px] font-medium text-ink-2 transition-colors hover:bg-hover-2 hover:text-ink disabled:opacity-50"
+                className={cx(
+                  chipClass("neutral"),
+                  "touch-hit h-6 rounded-[6px] px-2 text-[11.5px] transition-colors hover:bg-hover hover:text-ink disabled:opacity-50",
+                )}
               >
                 <Icon name="folder" size={11} />
                 {cand.name}
@@ -271,11 +409,12 @@ export function MemberRow({
         )}
       </div>
 
-      <div className="flex shrink-0 items-center gap-1.5">
+      <div className="flex shrink-0 items-center gap-1">
         {canAcceptSuggestion && suggestedProject && (
           <Button
             size="sm"
             tone="secondary"
+            icon="check"
             disabled={busy}
             className="whitespace-nowrap"
             onClick={() => {
@@ -292,14 +431,14 @@ export function MemberRow({
           aria-haspopup="menu"
           aria-expanded={Boolean(moveMenu.anchor)}
           aria-label={t("projects.move_to_aria", { title: resolved.title })}
+          title={t("projects.move_to")}
           onClick={moveMenu.open}
           className={cx(
-            "touch-hit inline-flex h-8 items-center gap-1 whitespace-nowrap rounded-control px-2.5 text-[12.5px] font-medium text-ink-2 shadow-hairline transition-colors hover:bg-hover hover:text-ink disabled:opacity-50",
+            "touch-hit inline-flex size-7 shrink-0 items-center justify-center rounded-control text-ink-3 transition-colors hover:bg-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent disabled:opacity-50",
             moveMenu.anchor && "bg-hover text-ink",
           )}
         >
-          <span>{t("projects.move_to")}</span>
-          <Icon name="chevron" size={12} className="text-ink-3" />
+          <Icon name="more" size={14} />
         </button>
         {moveMenu.anchor && (
           <Menu
