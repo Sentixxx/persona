@@ -49,16 +49,24 @@ func wrapperHasOption(list, word string) bool {
 
 // unwrapCommand returns a suffix of words, retaining its indexes for syntax metadata.
 func unwrapCommand(words []string) ([]string, bool) {
+	rest, parsed, _ := unwrapCommandRuntimeArgs(words)
+	return rest, parsed
+}
+
+// unwrapCommandRuntimeArgs also reports wrappers whose runtime input may append or replace arguments. Keep the
+// wrapped command visible, including a dynamic executable, without trusting its written arguments as complete.
+func unwrapCommandRuntimeArgs(words []string) (rest []string, parsed, runtimeArgs bool) {
 	for len(words) > 0 {
 		name := filepath.Base(words[0])
 		spec, wrapper := commandWrappers[name]
 		if !wrapper {
-			return words, true
+			return words, true, runtimeArgs
 		}
+		runtimeArgs = runtimeArgs || name == "xargs"
 		words = words[1:]
 		// command's lookup mode prints names rather than invoking them.
 		if name == "command" && len(words) > 0 && (words[0] == "-v" || words[0] == "-V") {
-			return nil, true
+			return nil, true, runtimeArgs
 		}
 		for len(words) > 0 {
 			w := words[0]
@@ -86,7 +94,7 @@ func unwrapCommand(words []string) ([]string, bool) {
 			takes, known := wrapperOption(spec, option)
 			if strings.HasPrefix(w, "--") {
 				if !known || inline && !takes {
-					return words, false
+					return words, false, runtimeArgs
 				}
 			} else {
 				// Short options can be combined; a value consumes the rest of the word.
@@ -104,13 +112,13 @@ func unwrapCommand(words []string) ([]string, bool) {
 					}
 				}
 				if !known {
-					return words, false
+					return words, false, runtimeArgs
 				}
 			}
 			words = words[1:]
 			if takes && !inline {
 				if len(words) == 0 {
-					return words, false
+					return words, false, runtimeArgs
 				}
 				words = words[1:]
 			}
@@ -121,11 +129,11 @@ func unwrapCommand(words []string) ([]string, bool) {
 			}
 		}
 		if len(words) < spec.positional {
-			return words, false
+			return words, false, runtimeArgs
 		}
 		words = words[spec.positional:]
 	}
-	return words, true
+	return words, true, runtimeArgs
 }
 
 // Direct invocations and applets exposed by busybox use the same shell table.

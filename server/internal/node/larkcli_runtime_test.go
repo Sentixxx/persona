@@ -118,6 +118,54 @@ func TestLarkCLIRuntimeSendScript(t *testing.T) {
 	}
 }
 
+func TestLarkCLIGateXargsRuntimeArguments(t *testing.T) {
+	needsLarkGate(t)
+	bin := filepath.Join(t.TempDir(), "lark-cli")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, command string
+		cards         int
+	}{
+		{"xargs actor override", `printf '%s\n' '--as user' | xargs <cli> im +messages-send --chat-id oc_x --text hi --as bot`, 1},
+		{"xargs dry-run override", `printf '%s\n' '--dry-run=false' | xargs <cli> im +messages-send --chat-id oc_x --text hi --dry-run`, 1},
+		{"xargs read", `printf '%s\n' '--extra' | xargs <cli> docs get`, 1},
+		{"xargs known variable executable", `C=<cli>; xargs "$C" im +messages-send --as bot`, 1},
+		{"xargs unknown variable executable", `xargs "$C" im +messages-send --text hello`, 1},
+		{"xargs replacement variable executable", `xargs -I{} $C im +messages-send --text hello`, 1},
+		{"xargs shell read", `xargs sh -c '<cli> docs get'`, 1},
+		{"find exec", `find . -exec <cli> im +messages-send --as bot '{}' +`, 1},
+		{"find execdir", `find . -execdir <cli> im +messages-send --dry-run '{}' +`, 1},
+		{"parallel", `printf '%s\n' '--as user' | parallel <cli> im +messages-send --as bot`, 1},
+		{"env split string", `env -S '<cli> im +messages-send --as bot' --as user`, 1},
+		{"shell positional read", `sh -c '<cli> docs get "$@"' _ --extra`, 1},
+		{"shell positional actor", `sh -c '<cli> im +messages-send --as bot "$@"' _ --as user`, 1},
+		{"shell positional dry-run", `sh -c '<cli> im +messages-send --dry-run "$@"' _ --dry-run=false`, 1},
+		{"shell positional flag value", `sh -c '<cli> docs get --doc-id "$@"' _ example --extra`, 1},
+		{"direct bot send", `<cli> im +messages-send --chat-id oc_x --text hi --as bot`, 0},
+		{"direct dry-run", `<cli> im +messages-send --chat-id oc_x --text hi --dry-run`, 0},
+		{"transparent wrappers", `env NO_COLOR=1 timeout 30 <cli> im +messages-send --as bot`, 0},
+		{"literal positional parameter text", `<cli> docs get --doc-id '$@'`, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Check the actual binary path with cached metadata, without requiring a runtime shim or a socket.
+			n, hub := readCardBypassNode(t, proto.AssistantLark{CLI: &proto.LarkCLI{Bin: bin}})
+			n.larkRisks = map[string]string{"\x00im +messages-send": "write", "\x00docs get": "read"}
+			cwd := t.TempDir()
+			command := strings.ReplaceAll(tc.command, "<cli>", shellQuote(bin))
+			decision, reason, err := n.larkCheck(context.Background(), testThread, cwd, command,
+				proto.Interaction{SessionID: testThread, Cwd: cwd, ExpiresAt: time.Now().Add(time.Minute)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cards := len(hub.interactions()); cards != tc.cards || (decision == "allow") != (tc.cards == 0) {
+				t.Fatalf("decision=%q reason=%q cards=%d; want allow=%v cards=%d", decision, reason, cards, tc.cards == 0, tc.cards)
+			}
+		})
+	}
+}
+
 func TestLarkCLIRuntimePolicies(t *testing.T) {
 	for _, tc := range []struct {
 		name, mode                 string

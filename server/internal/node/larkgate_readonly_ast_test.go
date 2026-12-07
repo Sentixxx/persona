@@ -2,6 +2,91 @@ package node
 
 import "testing"
 
+func TestLarkGateXargsRuntimeArgumentsStayUnknown(t *testing.T) {
+	for _, tc := range []struct {
+		name, command string
+	}{
+		{"xargs actor override", `printf '%s\n' '--as user' | xargs lark-cli im +messages-send --chat-id oc_x --text hi --as bot`},
+		{"xargs dry-run override", `printf '%s\n' '--dry-run=false' | xargs lark-cli im +messages-send --chat-id oc_x --text hi --dry-run`},
+		{"xargs read", `printf '%s\n' '--extra' | xargs lark-cli docs +fetch --doc-id example`},
+		{"wrapped absolute xargs", `printf '%s\n' '--as user' | env NO_COLOR=1 timeout 30 /usr/bin/xargs -n 2 lark-cli im +messages-send --as bot`},
+		{"xargs replacement", `printf '%s\n' '--dry-run=false' | xargs -I '{}' lark-cli im +messages-send --dry-run '{}'`},
+		{"find exec", `find . -exec lark-cli im +messages-send --as bot '{}' +`},
+		{"find execdir", `find . -execdir lark-cli im +messages-send --dry-run '{}' +`},
+		{"parallel", `printf '%s\n' '--as user' | parallel lark-cli im +messages-send --as bot`},
+		{"env split string", `env -S 'lark-cli im +messages-send --as bot' --as user`},
+		{"shell positional actor", `sh -c 'lark-cli im +messages-send --as bot "$@"' _ --as user`},
+		{"shell positional dry-run", `sh -c 'lark-cli im +messages-send --dry-run "$@"' _ --dry-run=false`},
+		{"shell positional read", `sh -c 'lark-cli docs +fetch --doc-id example "$@"' _ --extra`},
+		{"shell positional flag value", `sh -c 'lark-cli docs +fetch --doc-id "$@"' _ example --extra`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := classifyLark(tc.command, nil, "", nil)
+			if !v.unknown && !v.unsure {
+				t.Fatalf("runtime arguments were classified from the written prefix: %+v", v)
+			}
+		})
+	}
+}
+
+func TestLarkXargsCallsRemainVisible(t *testing.T) {
+	for _, tc := range []struct {
+		name, command string
+		calls         int
+	}{
+		{"literal bot send", `xargs lark-cli im +messages-send --as bot`, 1},
+		{"dry-run", `xargs lark-cli im +messages-send --dry-run`, 1},
+		{"read", `xargs lark-cli docs +fetch --doc-id example`, 1},
+		{"replacement", `xargs -I{} lark-cli docs +fetch --doc-id '{}'`, 1},
+		{"nested wrappers", `env NO_COLOR=1 timeout 30 /usr/bin/xargs nice -n 5 lark-cli docs +fetch --doc-id example`, 1},
+		{"shell reads", `xargs sh -c 'lark-cli docs +fetch --doc-id one; lark-cli docs +fetch --doc-id two'`, 2},
+		{"eval", `xargs sh -c 'eval "lark-cli docs +fetch --doc-id example"'`, 1},
+		{"remote read", `xargs ssh example 'lark-cli docs +fetch --doc-id example'`, 1},
+		{"configured gate", `xargs ` + olCfg().Gates[0].Command + ` GET /me`, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := classifyLark(tc.command, olCfg().Gates, "", nil)
+			if len(v.calls) != tc.calls || !v.other || !v.unknown {
+				t.Fatalf("wrapped calls must remain visible and unknown: %+v", v)
+			}
+			for _, call := range v.calls {
+				if !call.unverified {
+					t.Fatalf("xargs-supplied call was trusted: %+v", call)
+				}
+			}
+		})
+	}
+
+	v := classifyLark(`env -u xargs lark-cli docs +fetch --doc-id example`, nil, "", nil)
+	if len(v.calls) != 1 || v.calls[0].unverified || v.unknown {
+		t.Fatalf("a wrapper option value is not an xargs invocation: %+v", v)
+	}
+}
+
+func TestLarkPositionalArgumentsScope(t *testing.T) {
+	for _, tc := range []struct {
+		name, command string
+		want          bool
+	}{
+		{"CLI argument vector", `lark-cli docs +fetch --doc-id "$@"`, true},
+		{"CLI scalar positional", `lark-cli docs +fetch --doc-id "$1"`, true},
+		{"resolved wrapper name", `=env lark-cli docs +fetch --doc-id "$@"`, true},
+		{"loop segment", `do lark-cli docs +fetch --doc-id "$t"`, false},
+		{"loop header", `for t in "$@"; do lark-cli docs +fetch --doc-id "$t"; done`, false},
+		{"wrapper option", `env -u "$1" lark-cli docs +fetch --doc-id "$t"`, false},
+		{"redirect", `lark-cli docs +fetch --doc-id "$t" > "$1"`, false},
+		{"another command", `printf '%s' "$@"; lark-cli docs +fetch --doc-id "$t"`, false},
+		{"literal text", `lark-cli docs +fetch --doc-id '$@'`, false},
+		{"nested execution", `lark-cli docs +fetch --doc-id "$(printf '%s' "$1")"`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := larkPositionalArguments(tc.command); got != tc.want {
+				t.Fatalf("larkPositionalArguments(%q) = %v, want %v", tc.command, got, tc.want)
+			}
+		})
+	}
+}
+
 // Read-only commands are classified without executing them. The positive cases cover command names used as data,
 // document/Wiki reads with output formatting, and literal wrappers. The negative cases pin the fail-closed boundary.
 func TestLarkReadonlyASTClassification(t *testing.T) {

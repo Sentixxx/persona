@@ -511,8 +511,7 @@ func classifyLarkAt(cmd string, gates []proto.CommandGate, cwd string, risk lark
 		// unwrapCommand, shellScriptIndex, gateOf and isLarkCLI must all read the resolved name, not its `=` spelling,
 		// or a shell, wrapper or gate behind it stays ordinary and its carried write reaches the gate without a card.
 		words = append([]string{strings.TrimPrefix(words[0], "=")}, words[1:]...)
-		var parsed bool
-		words, parsed = unwrapCommand(words)
+		words, parsed, runtimeArgs := unwrapCommandRuntimeArgs(words)
 		if !parsed {
 			cwdChanged = true
 			v.other = true
@@ -527,6 +526,15 @@ func classifyLarkAt(cmd string, gates []proto.CommandGate, cwd string, risk lark
 		}
 		if len(words) == 0 {
 			continue
+		}
+		mergeWrapped := func(child larkVerdict) {
+			if runtimeArgs && len(child.calls) > 0 {
+				for i := range child.calls {
+					child.calls[i].unverified = true
+				}
+				v.other, v.unknown = true, true
+			}
+			merge(child)
 		}
 		name := words[0]
 		if larkCommandChangesDir(name) {
@@ -554,7 +562,7 @@ func classifyLarkAt(cmd string, gates []proto.CommandGate, cwd string, risk lark
 				idx+1 < len(words) && segmentMentionsGateOrCLI(gates, "", "", words[idx+1:]) {
 				v.nonCallMentionsGateOrCLI = true
 			}
-			merge(larkCarriedBodies(classifyLarkAt(words[idx], gates, cwd, risk, extraPATH, depth+1, remote, relax, dlOpts), s, prefixLen+idx, prefixLen+idx+1))
+			mergeWrapped(larkCarriedBodies(classifyLarkAt(words[idx], gates, cwd, risk, extraPATH, depth+1, remote, relax, dlOpts), s, prefixLen+idx, prefixLen+idx+1))
 		case name == "eval":
 			nonCallSegment = false
 			v.other = true
@@ -563,7 +571,7 @@ func classifyLarkAt(cmd string, gates []proto.CommandGate, cwd string, risk lark
 				textMentionsGateOrCLI(gates, s.Redirect) {
 				v.nonCallMentionsGateOrCLI = true
 			}
-			merge(larkCarriedBodies(classifyLarkAt(strings.Join(words[1:], " "), gates, cwd, risk, extraPATH, depth+1, remote, relax, dlOpts), s, prefixLen+1, len(s.Words)))
+			mergeWrapped(larkCarriedBodies(classifyLarkAt(strings.Join(words[1:], " "), gates, cwd, risk, extraPATH, depth+1, remote, relax, dlOpts), s, prefixLen+1, len(s.Words)))
 		case codeBuiltinRuns(name, words) && (gateNamed(gates, s.Text) || gateNamedFields(gates, words)):
 			v.other, v.unknown = true, true
 		case name == "trap" && (gateNamed(gates, strings.Join(words[1:], " ")) || gateNamedFields(gates, words) || larkCLIRe.MatchString(strings.Join(words[1:], " "))):
@@ -608,8 +616,9 @@ func classifyLarkAt(cmd string, gates []proto.CommandGate, cwd string, risk lark
 			}
 			// An unquoted variable can add words; that matters only to a read that --dry-run or --help made one
 			// (a later --dry-run=false sends): a command's own risk and an api method are set by its literal words.
+			// Positional parameters stay unknown even as a read's flag value: "$@" may inject additional flags.
 			flagRead := flagOn(args, "--dry-run") || flagOn(args, "-h", "--help")
-			if dynamic && (!c.cliRead() || strings.Contains(c.Path, "$") || strings.Contains(strings.Join(args, " "), "`") || flagRead && splitGateArguments(s.Text)) {
+			if runtimeArgs || dynamic && (!c.cliRead() || strings.Contains(c.Path, "$") || strings.Contains(strings.Join(args, " "), "`") || flagRead && splitGateArguments(s.Text) || larkPositionalArguments(s.Text)) {
 				c.unverified = true
 				v.other, v.unknown = true, true
 			}
@@ -660,6 +669,10 @@ func classifyLarkAt(cmd string, gates []proto.CommandGate, cwd string, risk lark
 				v.nonCallMentionsGateOrCLI = true
 			}
 			c.Gate = gate
+			if runtimeArgs {
+				c.unverified = true
+				v.other, v.unknown = true, true
+			}
 			v.calls = append(v.calls, c)
 		case name == "curl" || name == "wget" || name == "http" || name == "xh":
 			if g, ok := gateAimed(gates, s.Text); ok {
@@ -697,7 +710,7 @@ func classifyLarkAt(cmd string, gates []proto.CommandGate, cwd string, risk lark
 					child.calls[i].unverified = true
 				}
 			}
-			merge(child)
+			mergeWrapped(child)
 			v.unsure = v.unsure || child.unsure
 			v.unknown = v.unknown || child.unparsed && larkCLIRe.MatchString(remote)
 			seg.call = true // the remote command, read above, is what its words do
@@ -1585,6 +1598,52 @@ func wordExpandsToMany(word *syntax.Word) bool {
 			}
 		}
 		return true
+	})
+	return found
+}
+
+// Positional parameters in a CLI call's own arguments can inject flags even as a quoted read flag value. Wrapper
+// options, redirects, loop headers and other commands' arguments do not supply that call's argv.
+func larkPositionalArguments(cmd string) bool {
+	tree, err := syntax.NewParser().Parse(strings.NewReader(larkStripLeadingKeywords(cmd, "do", "then", "else")), "")
+	if err != nil {
+		return true
+	}
+	found := false
+	syntax.Walk(tree, func(node syntax.Node) bool {
+		if found {
+			return false
+		}
+		call, ok := node.(*syntax.CallExpr)
+		if !ok {
+			return true
+		}
+		words := make([]string, len(call.Args))
+		for i, arg := range call.Args {
+			words[i], _ = executionWord(arg)
+		}
+		if len(words) > 0 {
+			words[0] = strings.TrimPrefix(words[0], "=")
+		}
+		rest, parsed := unwrapCommand(words)
+		if !parsed || len(rest) == 0 || !isLarkCLI(rest[0]) {
+			return false
+		}
+		for _, arg := range call.Args[len(call.Args)-len(rest)+1:] {
+			syntax.Walk(arg, func(inner syntax.Node) bool {
+				switch n := inner.(type) {
+				case *syntax.CmdSubst, *syntax.ProcSubst:
+					return false // nested execution is classified separately
+				case *syntax.ParamExp:
+					if n.Param != nil {
+						name := n.Param.Value
+						found = found || name == "@" || name == "*" || name != "" && strings.Trim(name, "0123456789") == ""
+					}
+				}
+				return !found
+			})
+		}
+		return false
 	})
 	return found
 }
