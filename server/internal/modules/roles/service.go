@@ -1,0 +1,303 @@
+package roles
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"sync"
+
+	"github.com/nwverse/persona/server/internal/nodegraphwire"
+	"github.com/nwverse/persona/server/internal/roleswire"
+)
+
+// Service is the roles layer on one manager.
+type Service struct {
+	host Host
+	// Serialize role writes and session starts. Subscribers run synchronously and use the graph directly.
+	mu sync.Mutex
+}
+
+var (
+	_ Layer                 = (*Service)(nil)
+	_ roleswire.ScopeClient = (*Service)(nil)
+)
+
+// New constructs the layer for the given host.
+func New(h Host) *Service { return &Service{host: h} }
+
+// ScopeClient exposes this layer to scope owners.
+func (s *Service) ScopeClient() roleswire.ScopeClient { return s }
+
+// EnsureOrgSpace creates or updates a scope's organization space.
+func (s *Service) EnsureOrgSpace(ctx context.Context, spec roleswire.OrgSpaceSpec) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return saveSpace(ctx, s.host.Graph(), spec)
+}
+
+// EnsureRootRole installs the initial root role and preserves subsequent edits on repeated calls.
+func (s *Service) EnsureRootRole(ctx context.Context, spec roleswire.RoleSpec) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	spec = normalizeRoleSpec(spec)
+	if spec.Status == "" {
+		spec.Status = roleswire.RoleStatusActive
+	}
+	if spec.Residency == "" {
+		spec.Residency = roleswire.RoleResidencyResident
+	}
+	spec.LockedRoot = true
+	if err := roleswire.ValidateRoleSpec(spec); err != nil {
+		return fmt.Errorf("%w: %s", errInvalidRole, err)
+	}
+	g := s.host.Graph()
+	id := roleswire.RoleNodeID(string(spec.ScopeID), spec.Slug)
+	node, err := g.GetNode(ctx, id)
+	if err != nil {
+		return err
+	}
+	if node != nil {
+		meta, err := decodeRole(*node)
+		if err != nil {
+			return err
+		}
+		if meta.ScopeKind != spec.ScopeKind {
+			return fmt.Errorf("%w: scope kind differs from the existing role", errInvalidRole)
+		}
+		// The node can exist before all its links if a prior create was interrupted.
+		space, err := ensureRoleSpace(ctx, g, meta.RoleSpec)
+		if err != nil {
+			return err
+		}
+		if err := setLink(ctx, g, id, roleswire.ConnRoleInSpace, space.ID, nodegraphwire.SourceRuntime); err != nil {
+			return err
+		}
+		if meta.LockedRoot && meta.Status != roleswire.RoleStatusArchived && meta.ReportsTo != "" {
+			target, err := reportsToID(meta.ReportsTo, meta.ScopeID)
+			if err != nil {
+				return err
+			}
+			return setLink(ctx, g, id, roleswire.ConnRoleReportsTo, target, nodegraphwire.SourceRuntime)
+		}
+		return nil
+	}
+	target, err := reportsToID(spec.ReportsTo, spec.ScopeID)
+	if err != nil {
+		return err
+	}
+	if target.Kind == roleswire.NodeKindRole {
+		return fmt.Errorf("%w: a root role can only report to an anchor", errInvalidRole)
+	}
+	_, err = saveRole(ctx, g, spec, nil)
+	return err
+}
+
+// ListRolesByScope returns the roles and their current bindings in a scope.
+func (s *Service) ListRolesByScope(ctx context.Context, scopeKind string, scopeID roleswire.ScopeID) ([]roleswire.RoleRecord, error) {
+	nodes, err := scopedNodes(ctx, s.host.Graph(), roleswire.NodeKindRole, scopeKind, scopeID)
+	if err != nil {
+		return nil, err
+	}
+	records := make([]roleswire.RoleRecord, 0, len(nodes))
+	for _, node := range nodes {
+		record, err := s.record(ctx, node)
+		if err != nil {
+			return nil, err
+		}
+		records = append(records, record)
+	}
+	return records, nil
+}
+
+// RetireScopeRoles archives every role in the scope and hands off its reports.
+func (s *Service) RetireScopeRoles(ctx context.Context, scopeKind string, scopeID roleswire.ScopeID) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if !nodegraphwire.ValidName(scopeKind) || !nodegraphwire.ValidName(string(scopeID)) {
+		return fmt.Errorf("%w: a scope kind and id are required to retire roles", errInvalidRole)
+	}
+	g := s.host.Graph()
+	nodes, err := scopedNodes(ctx, g, roleswire.NodeKindRole, scopeKind, scopeID)
+	if err != nil {
+		return err
+	}
+	for _, node := range nodes {
+		current, err := getRole(ctx, g, node.ID)
+		if err != nil {
+			return err
+		}
+		if _, err := archiveRole(ctx, g, *current); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func normalizeRoleSpec(spec roleswire.RoleSpec) roleswire.RoleSpec {
+	spec.ScopeKind = strings.TrimSpace(spec.ScopeKind)
+	spec.ScopeID = roleswire.ScopeID(strings.TrimSpace(string(spec.ScopeID)))
+	spec.Slug = strings.TrimSpace(spec.Slug)
+	spec.Name = strings.TrimSpace(spec.Name)
+	spec.ReportsTo = roleswire.RoleID(strings.TrimSpace(string(spec.ReportsTo)))
+	spec.SpaceID = roleswire.SpaceID(strings.TrimSpace(string(spec.SpaceID)))
+	return spec
+}
+
+func ensureRoleSpace(ctx context.Context, g GraphPort, spec roleswire.RoleSpec) (nodegraphwire.Node, error) {
+	id := roleswire.OrgSpaceNodeID(spec.ScopeKind, string(spec.ScopeID))
+	if spec.SpaceID != "" && string(spec.SpaceID) != id.String() {
+		return nodegraphwire.Node{}, fmt.Errorf("%w: role must belong to its scope's organization space", errInvalidRole)
+	}
+	space, err := g.GetNode(ctx, id)
+	if err != nil {
+		return nodegraphwire.Node{}, err
+	}
+	if space != nil {
+		return *space, nil
+	}
+	if err := saveSpace(ctx, g, roleswire.OrgSpaceSpec{
+		ScopeKind: spec.ScopeKind, ScopeID: spec.ScopeID, Name: string(spec.ScopeID), Topology: roleswire.TopologyHierarchy,
+	}); err != nil {
+		return nodegraphwire.Node{}, err
+	}
+	space, err = g.GetNode(ctx, id)
+	if err == nil && space == nil {
+		err = fmt.Errorf("organization space %s was not stored", id)
+	}
+	if err != nil {
+		return nodegraphwire.Node{}, err
+	}
+	return *space, nil
+}
+
+func saveRole(ctx context.Context, g GraphPort, spec roleswire.RoleSpec, prev *nodegraphwire.Node) (nodegraphwire.Node, error) {
+	if err := roleswire.ValidateRoleSpec(spec); err != nil {
+		return nodegraphwire.Node{}, fmt.Errorf("%w: %s", errInvalidRole, err)
+	}
+	id := roleswire.RoleNodeID(string(spec.ScopeID), spec.Slug)
+	if prev != nil && prev.Labels[roleswire.LabelScopeKind] != spec.ScopeKind {
+		return nodegraphwire.Node{}, fmt.Errorf("%w: scope kind cannot change", errInvalidRole)
+	}
+	target, err := reportsToID(spec.ReportsTo, spec.ScopeID)
+	if err != nil {
+		return nodegraphwire.Node{}, err
+	}
+	// Validate before creating the space or updating the role.
+	if !target.IsZero() {
+		if err := (LeaderHierarchyDriver{}).ValidateEdge(ctx, g, nodegraphwire.Connection{Src: id, Dst: target, Kind: roleswire.ConnRoleReportsTo}); err != nil {
+			return nodegraphwire.Node{}, err
+		}
+		spec.ReportsTo = roleswire.RoleID(target.String())
+	}
+	space, err := ensureRoleSpace(ctx, g, spec)
+	if err != nil {
+		return nodegraphwire.Node{}, err
+	}
+	spec.SpaceID = roleswire.SpaceID(space.ID.String())
+	topology := roleswire.TopologyKind(space.Labels[roleswire.LabelTopology])
+	node, err := roleNode(id, roleMetadata{RoleSpec: spec, Topology: topology})
+	if err != nil {
+		return nodegraphwire.Node{}, err
+	}
+
+	if prev == nil {
+		// Graph implementations may require the source node to exist before adding an edge.
+		node, err = g.UpsertNode(ctx, node)
+		if err != nil {
+			return nodegraphwire.Node{}, err
+		}
+	}
+	if err := setLink(ctx, g, id, roleswire.ConnRoleInSpace, space.ID, nodegraphwire.SourceRuntime); err != nil {
+		return nodegraphwire.Node{}, err
+	}
+	if err := setLink(ctx, g, id, roleswire.ConnRoleReportsTo, target, nodegraphwire.SourceUser); err != nil {
+		return nodegraphwire.Node{}, err
+	}
+	if prev != nil {
+		// The archive subscriber reads these links as soon as the new state is committed.
+		node, err = g.UpsertNode(ctx, node)
+		if err != nil {
+			return nodegraphwire.Node{}, err
+		}
+	}
+	if spec.Status == roleswire.RoleStatusArchived {
+		err = handoffReports(ctx, g, id)
+	}
+	return node, err
+}
+
+func archiveRole(ctx context.Context, g GraphPort, node nodegraphwire.Node) (nodegraphwire.Node, error) {
+	if roleStatus(node) != roleswire.RoleStatusArchived {
+		meta, err := decodeRole(node)
+		if err != nil {
+			return nodegraphwire.Node{}, err
+		}
+		meta.Status = roleswire.RoleStatusArchived
+		next, err := roleNode(node.ID, meta)
+		if err != nil {
+			return nodegraphwire.Node{}, err
+		}
+		node, err = g.UpsertNode(ctx, next)
+		if err != nil {
+			return nodegraphwire.Node{}, err
+		}
+	}
+	// A scope owner or HTTP caller can retry the handoff if a graph hook write failed.
+	return node, handoffReports(ctx, g, node.ID)
+}
+
+func (s *Service) record(ctx context.Context, node nodegraphwire.Node) (roleswire.RoleRecord, error) {
+	record, err := roleRecord(ctx, s.host.Graph(), node)
+	if err == nil && record.BoundSessionID != "" {
+		record.RuntimeState, _ = s.host.LiveSessionState(ctx, string(record.BoundMachineID), string(record.BoundSessionID))
+	}
+	return record, err
+}
+
+func (s *Service) open(ctx context.Context, id nodegraphwire.NodeID) (roleswire.RoleRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	g := s.host.Graph()
+	node, err := getRole(ctx, g, id)
+	if err != nil {
+		return roleswire.RoleRecord{}, err
+	}
+	record, err := roleRecord(ctx, g, *node)
+	if err != nil {
+		return roleswire.RoleRecord{}, err
+	}
+	if record.Spec.Status != roleswire.RoleStatusActive {
+		return roleswire.RoleRecord{}, errRoleClosed
+	}
+	if record.BoundSessionID != "" {
+		state, live := s.host.LiveSessionState(ctx, string(record.BoundMachineID), string(record.BoundSessionID))
+		if live {
+			binding := nodegraphwire.SessionNodeID(string(record.BoundMachineID), string(record.BoundSessionID))
+			// Finish pruning stale bindings if a prior wake installed this session but did not finish cleanup.
+			if err := setLink(ctx, g, id, roleswire.ConnRoleBindsSession, binding, nodegraphwire.SourceRuntime); err != nil {
+				return roleswire.RoleRecord{}, err
+			}
+			record.RuntimeState = state
+			return record, nil
+		}
+	}
+	machine, session, err := s.host.StartRoleConversation(ctx, record.Spec)
+	if err != nil {
+		return roleswire.RoleRecord{}, err
+	}
+	binding := nodegraphwire.SessionNodeID(machine, session)
+	if binding.Scope == "" || binding.Entity == "" {
+		return roleswire.RoleRecord{}, fmt.Errorf("role launch returned an incomplete session identity")
+	}
+	if err := setLink(ctx, g, id, roleswire.ConnRoleBindsSession, binding, nodegraphwire.SourceRuntime); err != nil {
+		return roleswire.RoleRecord{}, err
+	}
+	out, err := s.record(ctx, *node)
+	if err == nil && out.RuntimeState == "" {
+		out.RuntimeState = string(nodegraphwire.StateStarting)
+	}
+	return out, err
+}
