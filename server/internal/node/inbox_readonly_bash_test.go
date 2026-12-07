@@ -1050,6 +1050,35 @@ func TestInboxLocalReadOnlyBashGitOperandCredentialGuard(t *testing.T) {
 	}
 }
 
+func TestInboxHelpOrVersionBuiltinSubcommands(t *testing.T) {
+	for _, tc := range []struct {
+		command string
+		want    bool
+	}{
+		{"git --version", true},
+		{"git --help", true},
+		{"git status --help", true},
+		{"git myalias --version", false},
+		{"git myalias --help", false},
+		{"git myalias -h", false},
+		{"git external-helper -V", false},
+		{"git help myalias --version", false},
+		{"go --help", true},
+		{"go doc --help", true},
+		{"go tool mytool --version", false},
+		{"go run mytool --help", false},
+		{"go test --help", false},
+		{"lark-cli im +chat-search --help", true},
+		{"personad hub --help", true},
+	} {
+		t.Run(tc.command, func(t *testing.T) {
+			if got := inboxHelpOrVersionAllowed(strings.Fields(tc.command), nil); got != tc.want {
+				t.Fatalf("help/version shortcut=%v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestInboxLocalReadOnlyBashPlumbingAndHelpAllowlist(t *testing.T) {
 	needsLarkGate(t)
 	f := newInboxReadOnlyFixture(t, true, proto.ModeDefault)
@@ -1079,6 +1108,10 @@ func TestInboxLocalReadOnlyBashPlumbingAndHelpAllowlist(t *testing.T) {
 		{"for-each-ref sort format", "git for-each-ref --sort=-committerdate --format='%(refname:short)' --count=5 refs/heads"},
 		{"show-ref heads tags", "git show-ref --heads --tags"},
 		// Help/version strict allowlist (multi-subcmd CLIs and 2-word Category B tools)
+		{"git version", "git --version"},
+		{"git help", "git --help"},
+		{"git short help", "git -h"},
+		{"git status help", "git status --help"},
 		{"git diff help", "git diff --help"},
 		{"go doc help", "go doc --help"},
 		{"go version help", "go --help"},
@@ -1167,6 +1200,18 @@ func TestInboxLocalReadOnlyBashPlumbingAndHelpAllowlist(t *testing.T) {
 		{"multi-subcmd personad dot subcmd --help", "personad foo.bar --help"},
 		{"multi-subcmd git slash subcmd --help", "git a/b --help"},
 		{"multi-subcmd git flag before help", "git -c diff --help"},
+		// Aliases and external helpers receive trailing flags as arguments, not as
+		// proof that no command runs. Nested Go tool/run operands can execute code too.
+		{"git alias version", "git myalias --version"},
+		{"git alias help", "git myalias --help"},
+		{"git alias short help", "git myalias -h"},
+		{"git helper short version", "git external-helper -V"},
+		{"git nested alias version", "git help myalias --version"},
+		{"go module tool version", "go tool mytool --version"},
+		{"go module tool help", "go tool mytool --help"},
+		{"go run package help", "go run mytool --help"},
+		{"go test help executes init", "go test --help"},
+		{"go unknown subcommand help", "go myalias --help"},
 	}
 	for _, tc := range rejected {
 		t.Run("reject/"+tc.name, func(t *testing.T) {

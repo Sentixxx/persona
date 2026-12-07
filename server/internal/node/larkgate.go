@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/shellcmd"
+	"mvdan.cc/sh/v3/syntax"
 )
 
 // The assistant's skills call HTTP APIs as the user through commands (`<command> METHOD PATH [BODY]`, the
@@ -77,6 +78,44 @@ type larkVerdict struct {
 	unread                   []int  // gates (indexes in the config's Gates) called in a way the gate could not read
 	nonCallMentionsGateOrCLI bool   // any non-call segment, assignment, redirect or wrapper mentions lark-cli or a gate
 	executableEnv            bool   // an untrusted executable-loading environment assignment (PATH, LD_*, etc.) appeared
+}
+
+// larkCLICommandUsesShim proves that every CLI invocation uses the prepared PATH.
+// Paths, wrappers, assignments and opaque scripts must keep the static gate: a
+// prepared session alone does not make the real binary pass through the shim.
+func larkCLICommandUsesShim(command string) bool {
+	tree, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(command), "")
+	if err != nil {
+		return false
+	}
+	safe, cli := true, false
+	syntax.Walk(tree, func(node syntax.Node) bool {
+		if node == nil || !safe {
+			return false
+		}
+		switch x := node.(type) {
+		case *syntax.File:
+		case *syntax.Stmt:
+			safe = !x.Background && !x.Coprocess && !x.Negated && len(x.Redirs) == 0
+		case *syntax.BinaryCmd:
+			safe = x.Op == syntax.Pipe || x.Op == syntax.PipeAll || x.Op == syntax.AndStmt || x.Op == syntax.OrStmt
+		case *syntax.CallExpr:
+			words, ok := literalOnlyWords(x.Args)
+			if !ok || len(words) == 0 || len(x.Assigns) != 0 {
+				safe = false
+			} else if words[0] == "lark-cli" {
+				cli = true
+			} else {
+				// Shell builtins such as printf -v can replace PATH before a later call.
+				safe = words[0] != "cd" && words[0] != "printf" && isLarkFilter(words)
+			}
+			return false // literalOnlyWords already excluded executable argument expansions
+		default:
+			safe = false
+		}
+		return safe
+	})
+	return safe && cli
 }
 
 // larkGate decides an assistant Bash call (see the top of the file); nil leaves it to the usual permission flow.
@@ -238,9 +277,9 @@ func (n *Node) larkCheckOutcome(ctx context.Context, session, cwd, command strin
 	if v.deny != "" {
 		return larkCheckOutcome{decision: "deny", reason: v.deny}, nil
 	}
-	// Prepared CLI-only scripts defer to actual argv checks. Keep any identified
-	// explicit deny here; other shell-dependent validation belongs to execution.
-	if n.larkCLIRuntimeSession(session) && larkCLIOnlyCommand(cfg, v, command) {
+	// Defer to actual argv checks only when the command invokes the PATH shim.
+	// Direct binary paths and opaque execution still need the static decision.
+	if n.larkCLIRuntimeSession(session) && larkCLIOnlyCommand(cfg, v, command) && larkCLICommandUsesShim(command) {
 		for _, c := range v.calls {
 			if larkDecision(cfg, c) == "deny" {
 				return larkCheckOutcome{decision: "deny", reason: i18n.T(i18n.From(ctx), "node-larkgate.runtime_denied")}, nil

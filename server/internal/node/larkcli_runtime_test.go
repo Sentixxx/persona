@@ -90,15 +90,10 @@ func runRuntimeScript(t *testing.T, cwd, base, script string) error {
 }
 
 func TestLarkCLIRuntimeReadScript(t *testing.T) {
-	n, hub, cwd, base, calls := runtimeCLIRig(t, proto.ModeBypass, false, false)
+	_, hub, cwd, base, calls := runtimeCLIRig(t, proto.ModeBypass, false, false)
 	// Keep the incident shape: an opaque multi-line interpreter script, including
 	// a literal dollar sign in actual argv that is data rather than shell expansion.
 	script := "import subprocess,json\n" + strings.Repeat("# local data processing\n", 29) + "subprocess.run(['lark-cli','api','GET','/open-apis/docx/v1/documents/example?text=$value'],check=True)\n"
-	command := "python3 - <<'PY'\n" + script + "PY"
-	decision, _, err := n.larkCheck(context.Background(), testThread, cwd, command, proto.Interaction{SessionID: testThread, Cwd: cwd})
-	if err != nil || decision != "" || len(hub.interactions()) != 0 {
-		t.Fatalf("script was checked before argv: decision=%q err=%v cards=%d", decision, err, len(hub.interactions()))
-	}
 	if err := runRuntimeScript(t, cwd, base, script); err != nil {
 		t.Fatal(err)
 	}
@@ -109,12 +104,8 @@ func TestLarkCLIRuntimeReadScript(t *testing.T) {
 }
 
 func TestLarkCLIRuntimeSendScript(t *testing.T) {
-	n, hub, cwd, base, calls := runtimeCLIRig(t, proto.ModeBypass, false, false)
+	_, hub, cwd, base, calls := runtimeCLIRig(t, proto.ModeBypass, false, false)
 	script := "import subprocess\nsubprocess.run(['lark-cli','im','+messages-send','--as','user','--text','hello $literal'],check=True)\n"
-	command := "python3 - <<'PY'\n" + script + "PY"
-	if d, _, err := n.larkCheck(context.Background(), testThread, cwd, command, proto.Interaction{SessionID: testThread, Cwd: cwd}); d != "" || err != nil || len(hub.interactions()) != 0 {
-		t.Fatalf("premature script card: %q %v", d, err)
-	}
 	if err := runRuntimeScript(t, cwd, base, script); err == nil {
 		t.Fatal("denied send executed")
 	}
@@ -180,20 +171,80 @@ func TestLarkCLIRuntimePolicies(t *testing.T) {
 }
 
 func TestLarkCLIRuntimeShimBypasses(t *testing.T) {
-	for _, kind := range []string{"absolute", "PATH"} {
+	for _, kind := range []string{"bare", "absolute", "relative", "PATH", "opaque"} {
 		t.Run(kind, func(t *testing.T) {
 			n, hub, cwd, base, calls := runtimeCLIRig(t, proto.ModeBypass, false, false)
 			bin := n.larkCfg.CLI.Bin
-			argv, _ := json.Marshal([]string{bin, "im", "+messages-send"})
+			switch kind {
+			case "bare":
+				bin = "lark-cli"
+			case "relative":
+				if err := os.Mkdir(filepath.Join(cwd, "direct"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(bin, filepath.Join(cwd, "direct", "lark-cli")); err != nil {
+					t.Fatal(err)
+				}
+				bin = "./direct/lark-cli"
+			}
+			args := []string{bin, "im", "+messages-send", "--as", "user"}
+			command := shellJoinCLI(args)
+			argv, _ := json.Marshal(args)
 			script := "import subprocess\nsubprocess.run(" + string(argv) + ",check=True)\n"
 			if kind == "PATH" {
-				script = "import os,subprocess\nos.environ['PATH']=" + fmt.Sprintf("%q", filepath.Dir(bin)) + "\nsubprocess.run(['lark-cli','im','+messages-send'],check=True)\n"
+				command = "PATH=" + shellQuote(filepath.Dir(bin)) + " lark-cli im +messages-send --as user"
 			}
-			if err := runRuntimeScript(t, cwd, base, script); err != nil {
-				t.Fatal(err)
+			if kind == "opaque" {
+				command = "python3 - <<'PY'\n" + script + "PY"
 			}
-			if _, err := os.Stat(calls); err != nil || len(hub.interactions()) != 0 {
-				t.Fatalf("expected documented shim bypass, execution=%v cards=%d", err, len(hub.interactions()))
+			decision, _, err := n.larkCheck(context.Background(), testThread, cwd, command, proto.Interaction{SessionID: testThread, Cwd: cwd})
+			if kind == "bare" {
+				if err != nil || decision != "" || len(hub.interactions()) != 0 {
+					t.Fatalf("bare name did not defer to shim: decision=%q err=%v cards=%d", decision, err, len(hub.interactions()))
+				}
+				if err := runRuntimeScript(t, cwd, base, script); err == nil {
+					t.Fatal("shim executed denied send")
+				}
+			} else if err != nil || decision != "deny" {
+				t.Fatalf("unmediated command did not require approval: decision=%q err=%v", decision, err)
+			}
+			cards := hub.interactions()
+			if len(cards) != 1 || !cards[0].OutwardWrite {
+				t.Fatalf("need one send approval card: %+v", cards)
+			}
+			if _, err := os.Stat(calls); !os.IsNotExist(err) {
+				t.Fatalf("unapproved send reached CLI: %v", err)
+			}
+		})
+	}
+}
+
+func TestLarkCLICommandUsesShim(t *testing.T) {
+	for _, tc := range []struct {
+		command string
+		want    bool
+	}{
+		{"lark-cli im +messages-send --as user", true},
+		{"'lark-cli' docs list | jq '.'", true},
+		{"lark-cli docs list && lark-cli docs get", true},
+		{"/opt/bin/lark-cli im +messages-send", false},
+		{"./lark-cli im +messages-send", false},
+		{"./x im +messages-send", false},
+		{"=lark-cli im +messages-send", false},
+		{"PATH=/usr/bin lark-cli im +messages-send", false},
+		{"env -i lark-cli im +messages-send", false},
+		{"command -p lark-cli im +messages-send", false},
+		{"sh -c 'lark-cli im +messages-send'", false},
+		{"python3 -c 'import subprocess; subprocess.run([\"lark-cli\",\"im\",\"+messages-send\"])'", false},
+		{"lark-cli im +messages-send --text $(/opt/bin/lark-cli im +messages-send)", false},
+		{"lark-cli im +messages-send > lark-cli", false},
+		{"cd /tmp; lark-cli im +messages-send", false},
+		{"printf -v PATH /opt/bin; lark-cli im +messages-send", false},
+		{"lark-cli() { /opt/bin/lark-cli \"$@\"; }; lark-cli im +messages-send", false},
+	} {
+		t.Run(tc.command, func(t *testing.T) {
+			if got := larkCLICommandUsesShim(tc.command); got != tc.want {
+				t.Fatalf("shim invocation=%v, want %v", got, tc.want)
 			}
 		})
 	}

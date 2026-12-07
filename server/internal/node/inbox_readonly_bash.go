@@ -335,6 +335,27 @@ var inboxHelpMultiSubcmdCommands = map[string]bool{
 	"personad": true,
 }
 
+// Git dispatches unknown subcommands to aliases and git-* PATH helpers. Go's
+// tool subcommand can run tools declared in go.mod, and run/test can execute
+// user code once a package operand ends option parsing. Only a single known
+// builtin may precede a help/version flag for these commands. Go test is omitted
+// because even its bare --help can run a test binary's init functions.
+var inboxHelpBuiltinSubcommands = map[string]map[string]bool{
+	"git": {
+		"help": true, "version": true, "status": true, "log": true, "shortlog": true,
+		"show": true, "diff": true, "branch": true, "tag": true, "symbolic-ref": true,
+		"grep": true, "blame": true, "annotate": true, "cat-file": true,
+		"ls-tree": true, "ls-files": true, "rev-parse": true, "rev-list": true,
+		"describe": true, "merge-base": true, "name-rev": true, "for-each-ref": true, "show-ref": true,
+	},
+	"go": {
+		"bug": true, "build": true, "clean": true, "doc": true, "env": true,
+		"fix": true, "fmt": true, "generate": true, "get": true, "help": true,
+		"install": true, "list": true, "mod": true, "run": true, "telemetry": true,
+		"tool": true, "version": true, "vet": true, "work": true,
+	},
+}
+
 // inboxHelpAllowedCommands is the strict allowlist of bare commands permitted on the
 // --help / -h / --version / -V fast path (Category B audited local read-only commands plus
 // lark-cli and personad). Any command outside this allowlist (including shells, interpreters,
@@ -382,6 +403,9 @@ func inboxHelpOrVersionAllowed(words []string, gates []proto.CommandGate) bool {
 		if !inboxHelpSubcmdRe.MatchString(sub) || strings.Contains(sub, "..") {
 			return false
 		}
+	}
+	if builtins, ok := inboxHelpBuiltinSubcommands[cmd]; ok && len(words) > 2 {
+		return len(words) == 3 && builtins[words[1]]
 	}
 	return true
 }
