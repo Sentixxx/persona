@@ -96,6 +96,7 @@ go server/internal/assistant/chatsearch core
 go server/internal/assistant/closedtasks core
 go server/internal/assistant/conversationtopics core
 go server/internal/assistant/conversationtopics/conversationtopicsadapt core
+go server/internal/assistant/decisionformat core
 go server/internal/assistant/externalbinding core
 go server/internal/assistant/externalbinding/externalbindingadapt core
 go server/internal/assistant/externalsourcestore core
