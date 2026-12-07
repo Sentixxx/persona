@@ -435,7 +435,7 @@ func (n *Node) runtimeAsk(ctx context.Context, h *runtimeConn, params json.RawMe
 					inboxBaseCwd = resolvedCwds[0]
 				}
 			}
-			if badRawCwd || (rawCwd != "" && n.inboxSecretPathDeniedWithMode(rawCwd, sessionCwd, false)) || n.inboxRuntimePermissionSecretDenied(ix.ToolName, ix.ToolInput, inboxBaseCwd) {
+			if badRawCwd || (rawCwd != "" && n.inboxSecretPathDeniedWithMode(rawCwd, sessionCwd, false)) || n.inboxRuntimePermissionSecretDeniedFor(inboxOwnStepsFor(h.id(), ix.SessionID, ix.ToolName), ix.ToolName, ix.ToolInput, inboxBaseCwd) {
 				return proto.Resolution{
 					Allow:   proto.Bool(false),
 					Reason:  "inbox_secret_deny",
