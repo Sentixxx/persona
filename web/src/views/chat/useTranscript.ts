@@ -983,7 +983,7 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
       } finally {
         if (!dead && version === pageRequest) {
           // Even a refused first page can release the sidebar while the transcript recovers.
-          if (onFirstItemsRead && !pageCtl.signal.aborted) {
+          if (onFirstItemsRead && !ctl.signal.aborted) {
             onFirstItemsRead();
             onFirstItemsRead = undefined;
           }
