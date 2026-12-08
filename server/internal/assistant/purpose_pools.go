@@ -83,8 +83,6 @@ func (s *Service) purposeLaunchPool(ctx context.Context, id string) string {
 	switch id {
 	case "inbox.agent", purposeLarkAgent:
 		parent = "agent.new"
-	case "assistant":
-		parent = purposeMain
 	default:
 		return ""
 	}

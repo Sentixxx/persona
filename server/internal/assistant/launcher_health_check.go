@@ -72,7 +72,7 @@ func (s *Service) healthLaunchersOf(ctx context.Context, machine string, list []
 			runtimes = append(runtimes, l.Name)
 		}
 	}
-	d := s.startLauncher(ctx, "")
+	d := s.startLauncher(withPoolMachine(ctx, machine), "")
 	if !slices.Contains(names, d) && (d != "claude" || len(known) == 0 || !known[0]) {
 		if agent, _ := s.launcherWithoutInventory(ctx, machine, d); agent.agent != "" {
 			names = append(names, d)

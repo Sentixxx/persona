@@ -756,7 +756,7 @@ func (s *Service) fallbackTaskLauncher(ctx context.Context, pt PlanTask, machine
 		}
 		return s.startLauncher(ctx, pick.Tier.Launcher), nil
 	}
-	return s.startLauncher(ctx, ""), nil
+	return s.startLauncher(withPoolMachine(ctx, machine), ""), nil
 }
 
 func (s *Service) runPlacementFallback(ctx context.Context, p *TaskPlan, idx int, pt PlanTask, version int, now time.Time) {

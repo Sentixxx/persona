@@ -29,16 +29,6 @@ func (s *Service) larkAgentFollowsCurrentModel(ctx context.Context, machine, sid
 	if !s.larkAgentConversation(ctx, machine, sid) {
 		return false, nil
 	}
-	binding, err := s.resolveModelWithPool(withPoolMachine(ctx, machine), purposeLarkAgent)
-	if err != nil {
-		return false, err
-	}
-	launcher, ok := strings.CutPrefix(binding.Provider, "launcher.")
-	if !ok || launcher == "" || proto.IsExternalLauncher(launcher) {
-		// The ordinary purpose validation and start path reject unsupported
-		// providers; do not guess an execution identity here.
-		return false, nil
-	}
 	row, known := s.session(ctx, machine, sid)
 	if !known || !row.Assistant || row.PaneID != "" || row.IsDeleted() {
 		return false, nil
@@ -48,6 +38,16 @@ func (s *Service) larkAgentFollowsCurrentModel(ctx context.Context, machine, sid
 		return false, err
 	}
 	executionMachine := cmp.Or(current.Machine, machine)
+	binding, err := s.resolveModelWithPool(withPoolMachine(ctx, executionMachine), purposeLarkAgent)
+	if err != nil {
+		return false, err
+	}
+	launcher, ok := strings.CutPrefix(binding.Provider, "launcher.")
+	if !ok || launcher == "" || proto.IsExternalLauncher(launcher) {
+		// The ordinary purpose validation and start path reject unsupported
+		// providers; do not guess an execution identity here.
+		return false, nil
+	}
 	targetEngine := currentEngine
 	if current.Launcher != launcher {
 		targetEngine, err = s.larkAgentExecutionIdentity(ctx, executionMachine, launcher)
@@ -69,8 +69,7 @@ func (s *Service) larkAgentFollowsCurrentModel(ctx context.Context, machine, sid
 		return false, nil
 	}
 	// A model or effort change within one execution path needs no new segment.
-	// Apply the whole purpose binding, not just its launcher name.
-	params["launcher"] = launcher
+	// Apply the already-resolved purpose binding directly so pooled models and efforts are preserved.
 	if err := s.larkAgentApplyCurrentModel(withPoolMachine(ctx, executionMachine), params, binding, launcher, lang); err != nil {
 		return true, err
 	}
@@ -92,11 +91,24 @@ func (s *Service) larkAgentConversation(ctx context.Context, machine, sid string
 }
 
 func (s *Service) larkAgentApplyCurrentModel(ctx context.Context, params map[string]any, binding ModelBinding, launcher string, lang i18n.Lang) error {
+	p, err := s.modelPurposeDef(ctx, purposeLarkAgent)
+	if err != nil {
+		return err
+	}
 	delete(params, "model_fingerprint")
 	delete(params, "proc_fingerprint")
 	delete(params, "model")
 	delete(params, "effort")
-	if err := s.applyModelBinding(ctx, purposeLarkAgent, params, false); err != nil {
+	params["launch"] = p.launch()
+	params["launcher"] = launcher
+	b := binding
+	if b.Model != "" && strings.HasPrefix(b.Provider, "launcher.") && !proto.ValidModelID(b.Model) {
+		b.Model = ""
+	}
+	if mode, _ := params["permission_mode"].(string); strings.TrimSpace(mode) != "" {
+		b.PermissionMode = strings.TrimSpace(mode)
+	}
+	if err := s.finishModel(ctx, purposeLarkAgent, params, b); err != nil {
 		return err
 	}
 	if binding.Effort != "" && params["effort"] != binding.Effort {

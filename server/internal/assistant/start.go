@@ -1809,8 +1809,8 @@ func (s *Service) sendModel(ctx context.Context, machine, sid string, p map[stri
 			if err != nil {
 				return err
 			}
-			if record.Binding == (ModelBinding{}) {
-				resolved, err := s.resolveModel(ctx, purposeMain)
+			if record.Binding == (ModelBinding{}) && record.Pool == "" {
+				resolved, err := s.resolveModelWithPool(withPoolMachine(ctx, machine), purposeMain)
 				if err != nil {
 					return err
 				}

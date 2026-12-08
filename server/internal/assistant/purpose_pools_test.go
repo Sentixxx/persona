@@ -7,6 +7,8 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/projects"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 func savePoolForTest(t *testing.T, s *Service, id, body string) {
@@ -290,5 +292,85 @@ func TestAgentNewPoolInheritanceSummaryAndHelpers(t *testing.T) {
 	}
 	if got := s.startLauncher(withPoolMachine(ctx, "m1"), ""); got != "gw-codex" {
 		t.Fatalf("startLauncher = %q, want gw-codex", got)
+	}
+}
+
+func TestMainPoolDoesNotAffectNewConversationDefaults(t *testing.T) {
+	s, _ := poolRoutingFleet(t)
+	ctx := context.Background()
+	savePoolForTest(t, s, "main-only", `{"launcher":"gw-codex","spec":{"model":"m1","effort":"high"},"permission_mode":"bypassPermissions"}`)
+	rev := purposeOf(t, s, purposeMain).Revision
+	if r := modelRequest(s, "PATCH", purposeMain, fmt.Sprintf(`{"revision":%d,"pool":"main-only"}`, rev)); r.Code != 200 {
+		t.Fatalf("set assistant.main pool = %d %s", r.Code, r.Body)
+	}
+	if got := s.purposeLaunchPool(ctx, "assistant"); got != "" {
+		t.Fatalf("assistant inherited assistant.main pool %q, want empty", got)
+	}
+	params := map[string]any{}
+	if err := s.applyModel(withPoolMachine(ctx, "m1"), "assistant", params); err != nil {
+		t.Fatal(err)
+	}
+	if params["launcher"] == "gw-codex" || params["permission_mode"] == "bypassPermissions" {
+		t.Fatalf("ordinary assistant conversation took main-only pool: %+v", params)
+	}
+}
+
+func TestLarkAgentApplyCurrentModelPreservesPooledBinding(t *testing.T) {
+	s, _ := poolRoutingFleet(t)
+	ctx := context.Background()
+	savePoolForTest(t, s, "coding-high", `{"launcher":"gw-codex","spec":{"model":"m1","effort":"high"}}`)
+	setModel(t, s, "agent.new", ModelBinding{Provider: "launcher.claude", Model: "claude-opus-5-5", Effort: "low"})
+	rev := purposeOf(t, s, "agent.new").Revision
+	if r := modelRequest(s, "PATCH", "agent.new", fmt.Sprintf(`{"revision":%d,"pool":"coding-high"}`, rev)); r.Code != 200 {
+		t.Fatalf("set agent.new pool = %d %s", r.Code, r.Body)
+	}
+
+	binding, err := s.resolveModelWithPool(withPoolMachine(ctx, "m1"), purposeLarkAgent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	params := map[string]any{"model": "stale-model", "effort": "low"}
+	if err := s.larkAgentApplyCurrentModel(withPoolMachine(ctx, "m1"), params, binding, "gw-codex", i18n.Lang("en")); err != nil {
+		t.Fatalf("larkAgentApplyCurrentModel: %v", err)
+	}
+	if params["launcher"] != "gw-codex" || params["model"] != "m1" || params["effort"] != "high" {
+		t.Fatalf("larkAgentApplyCurrentModel lost pooled binding: %+v", params)
+	}
+}
+
+func TestRuntimeMainConversationHonorsPoolOnlyConfig(t *testing.T) {
+	s, _ := poolRoutingFleet(t)
+	ctx := context.Background()
+	savePoolForTest(t, s, "main-pool", `{"launcher":"gw-codex","spec":{"model":"m1","effort":"high"}}`)
+	rev := purposeOf(t, s, purposeMain).Revision
+	if r := modelRequest(s, "PATCH", purposeMain, fmt.Sprintf(`{"revision":%d,"pool":"main-pool"}`, rev)); r.Code != 200 {
+		t.Fatalf("set assistant.main pool = %d %s", r.Code, r.Body)
+	}
+	f := s.hub.(*fakeHub)
+	f.hello.Assistant.MachineID = "m1"
+	f.hello.Assistant.Machines = []string{"m1", "m2"}
+	cfg := s.settings(ctx)
+	cfg.Main = "main-runtime"
+	cfg.MainMachineID = "m1"
+	cfg.MachineID = "m1"
+	if err := s.store().PutSetting(ctx, settingsKey, cfg); err != nil {
+		t.Fatalf("PutSetting: %v", err)
+	}
+	s.prefs.mu.Lock()
+	s.prefs.cached = nil
+	s.prefs.mu.Unlock()
+	f.sessions["m1"] = append(f.sessions["m1"], proto.Session{
+		MachineID:  "m1",
+		SessionID:  "main-runtime",
+		Assistant:  true,
+		SourceKind: proto.SourceRuntime,
+		Launcher:   "claude",
+	})
+	params := map[string]any{"is_main": true}
+	if err := s.sendModel(ctx, "m1", "main-runtime", params, i18n.Lang("en")); err != nil {
+		t.Fatalf("sendModel: %v", err)
+	}
+	if params["launcher"] != "gw-codex" || params["model"] != "m1" || params["effort"] != "high" {
+		t.Fatalf("runtime main conversation ignored pool-only config: %+v", params)
 	}
 }
