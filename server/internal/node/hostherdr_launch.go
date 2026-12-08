@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"strings"
-	"sync"
 
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/host"
@@ -214,11 +213,8 @@ func (h *herdrHost) createWorktree(ctx context.Context, space, mainRoot, base, b
 
 func (h *herdrHost) WorktreesDir(home string) string { return herdr.WorktreesDir(home) }
 
-// worktreeSupport caches whether this herdr has `worktree` (herdr 0.9 on Unix).
-var worktreeSupport struct {
-	once sync.Once
-	ok   bool
-}
+// worktreeSupport caches whether each herdr binary has `worktree` (herdr 0.9 on Unix).
+var worktreeSupport herdrSupportCache
 
 func (h *herdrHost) CanWorktree() bool {
 	return h.has(&worktreeSupport, "worktree")

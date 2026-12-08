@@ -462,8 +462,8 @@ func TestHerdrCoreScreenIsPlain(t *testing.T) {
 // A live stream is not available: the hub falls back to screen reads.
 func TestHerdrCoreHasNoTerminalStream(t *testing.T) {
 	n, _ := hcSession(t)
-	// herdr can stream here (the process-wide cache terminal_test.go sets the same way): only herdr-core cannot.
-	observeSupport.once.Do(func() { observeSupport.ok = true })
+	// herdr can stream here (the default-binary cache terminal tests use): only herdr-core cannot.
+	observeSupport.set("", true)
 	_, err := request(t, n, "terminal.watch", map[string]any{"session_id": sidA})
 	if err == nil || !strings.HasPrefix(err.Error(), "unsupported") {
 		t.Fatalf("terminal.watch = %v", err)

@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/herdr"
@@ -445,15 +444,11 @@ func (h *herdrHost) serverVersion(ctx context.Context, pane host.PaneRef) string
 	return t.c.ServerVersion(ctx)
 }
 
-// has runs `herdr <args> --help` once: whether this herdr knows the command.
-func (h *herdrHost) has(cache *struct {
-	once sync.Once
-	ok   bool
-}, args ...string) bool {
-	cache.once.Do(func() {
+// has runs `herdr <args> --help` once per herdr binary path: whether this herdr knows the command.
+func (h *herdrHost) has(cache *herdrSupportCache, args ...string) bool {
+	return cache.getOrProbe(h.c.Bin, func() bool {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		cache.ok = exec.CommandContext(ctx, h.c.Bin, append(args, "--help")...).Run() == nil
+		return exec.CommandContext(ctx, h.c.Bin, append(args, "--help")...).Run() == nil
 	})
-	return cache.ok
 }

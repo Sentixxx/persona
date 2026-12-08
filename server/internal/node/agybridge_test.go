@@ -1729,7 +1729,7 @@ func TestAgyBridgeDrainLimitRestartsLegacyCompanionAndFailsStartsFast(t *testing
 	defer cancel()
 	n, _ := runtimeNode(t)
 	logs := &syncBuffer{}
-	n.runtimeHost.logger = log.New(logs, "", 0)
+	n.runtimeHost.logger.SetOutput(logs)
 	n.runtimeHost.setAgyBridge(true)
 	defer n.runtimeHost.setAgyBridge(false)
 	waitFor(t, "the companion started", func() bool { return slices.Equal(starts(marks), []string{"start"}) })

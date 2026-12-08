@@ -6,9 +6,12 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/herdr"
 )
 
 // When herdr's probe times out (busy host), herdrRunning must report known=false instead of falsely
@@ -69,5 +72,32 @@ func TestEnsureHerdrDoesNotSpawnDuplicateOnTimeout(t *testing.T) {
 				t.Fatalf("ensureHerdr spawned %d duplicate server(s) during busy probe", got)
 			}
 		})
+	}
+}
+
+// A failed probe of one launcher must not hide another launcher's terminal capabilities.
+func TestHerdrSupportProbeDoesNotPoisonAnotherBinary(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a shell executable")
+	}
+	dir := t.TempDir()
+	missing := &herdrHost{c: &herdr.Client{Bin: filepath.Join(dir, "missing-herdr")}}
+	bin := writeExecutable(t, filepath.Join(dir, "supported-herdr"), "#!/bin/sh\nexit 0\n")
+	supported := &herdrHost{c: &herdr.Client{Bin: bin}}
+	var cache herdrSupportCache
+	if missing.has(&cache, "terminal", "session", "observe") {
+		t.Fatal("a missing binary reported terminal support")
+	}
+	if !supported.has(&cache, "terminal", "session", "observe") {
+		t.Fatal("the missing binary poisoned a different binary's support probe")
+	}
+	if err := os.Remove(bin); err != nil {
+		t.Fatal(err)
+	}
+	if !supported.has(&cache, "terminal", "session", "observe") {
+		t.Fatal("an unchanged binary path lost its cached support answer")
+	}
+	if missing.has(&cache, "terminal", "session", "observe") {
+		t.Fatal("another binary's positive answer replaced the missing binary's answer")
 	}
 }

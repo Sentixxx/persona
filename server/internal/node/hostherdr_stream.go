@@ -11,12 +11,52 @@ import (
 	"github.com/nwverse/persona/server/internal/host"
 )
 
-// observeSupport, controlSupport cache whether this herdr has `terminal session observe` / `control` (herdr 0.9 on
-// Unix).
-var observeSupport, controlSupport struct {
-	once sync.Once
-	ok   bool
+// herdrSupportCache caches per-binary support probes (`herdr terminal session observe|control --help`) so a missing
+// default binary or one test's fake script cannot poison another binary path in the same process.
+type herdrSupportCache struct {
+	mu    sync.Mutex
+	byBin map[string]bool
 }
+
+func (c *herdrSupportCache) getOrProbe(bin string, probe func() bool) bool {
+	c.mu.Lock()
+	if ok, seen := c.byBin[bin]; seen {
+		c.mu.Unlock()
+		return ok
+	}
+	c.mu.Unlock()
+	ok := probe()
+	c.mu.Lock()
+	if c.byBin == nil {
+		c.byBin = map[string]bool{}
+	}
+	if prev, seen := c.byBin[bin]; seen {
+		c.mu.Unlock()
+		return prev
+	}
+	c.byBin[bin] = ok
+	c.mu.Unlock()
+	return ok
+}
+
+func (c *herdrSupportCache) set(bin string, ok bool) {
+	c.mu.Lock()
+	if c.byBin == nil {
+		c.byBin = map[string]bool{}
+	}
+	c.byBin[bin] = ok
+	c.mu.Unlock()
+}
+
+func (c *herdrSupportCache) clear(bin string) {
+	c.mu.Lock()
+	delete(c.byBin, bin)
+	c.mu.Unlock()
+}
+
+// observeSupport, controlSupport cache whether each herdr binary has `terminal session observe` / `control` (herdr 0.9
+// on Unix).
+var observeSupport, controlSupport herdrSupportCache
 
 func (h *herdrHost) CanObserve() bool {
 	return h.has(&observeSupport, "terminal", "session", "observe")

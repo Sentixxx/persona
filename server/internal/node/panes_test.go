@@ -14,11 +14,10 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// streamingHerdr: this herdr streams and can be driven, as the other terminal tests assume (the answer is cached for
-// the whole test binary: a first ask against a fake with no binary would stay "no" for every test after it).
+// streamingHerdr: the default herdr (Bin == "") streams and can be driven, as the fake-RPC pane tests assume.
 func streamingHerdr() {
-	observeSupport.once.Do(func() { observeSupport.ok = true })
-	controlSupport.once.Do(func() { controlSupport.ok = true })
+	observeSupport.set("", true)
+	controlSupport.set("", true)
 }
 
 func paneSnapshot(cwd string) map[string]any {

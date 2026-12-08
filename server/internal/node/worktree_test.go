@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -19,13 +18,8 @@ import (
 // setWorktreeSupport decides whether the fake herdr "has" the worktree command, for this test only.
 func setWorktreeSupport(t *testing.T, ok bool) {
 	t.Helper()
-	reset := func() {
-		worktreeSupport.once = sync.Once{}
-		worktreeSupport.ok = false
-	}
-	reset()
-	worktreeSupport.once.Do(func() { worktreeSupport.ok = ok })
-	t.Cleanup(reset)
+	worktreeSupport.set("", ok)
+	t.Cleanup(func() { worktreeSupport.clear("") })
 }
 
 type worktreeFixture struct {

@@ -142,11 +142,14 @@ func TestHookCardFollowsItsEvent(t *testing.T) {
 	})
 	t.Run("slow", func(t *testing.T) {
 		n, _ := testNode(t)
-		o := frameHookNode(t, n, netshape.Config{Rate: 1 << 20})
-		// Events ahead of the hook's, each a frame: 2 MiB at 1 MiB/s, past what a hook waits for its event.
-		note := strings.Repeat("x", 30<<10)
+		o := frameHookNode(t, n, netshape.Config{Rate: 512 << 10})
+		// Events ahead of the hook's, each a frame: ~2 MiB at 512 KiB/s (~4 s), safely past hookEventWait even under -race.
+		raw, err := json.Marshal(map[string]string{"x": strings.Repeat("x", 30<<10)})
+		if err != nil {
+			t.Fatal(err)
+		}
 		for range 64 {
-			go func() { _ = n.peer.Notify("bulk.note", map[string]string{"x": note}) }()
+			go func() { _ = n.peer.Notify("bulk.note", rpc.Marshaled(raw)) }()
 		}
 		time.Sleep(100 * time.Millisecond) // sleep-ok: they are queued before the hook's event
 		start := time.Now()

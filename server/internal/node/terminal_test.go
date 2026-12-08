@@ -221,7 +221,7 @@ esac
 // controlNode is a node on a fake herdr, wired to a hub peer whose events are collected.
 func controlNode(t *testing.T, bin string) (*Node, *rpc.Peer, func() []termEvent) {
 	t.Helper()
-	controlSupport.once.Do(func() { controlSupport.ok = true })
+	controlSupport.set(bin, true)
 	n := &Node{agents: map[string]host.Agent{"s1": {PaneID: "w1:p1"}}, procs: map[string]*assistantProc{}, state: newState(),
 		hosts: herdrHosts(&herdr.Client{Bin: bin})}
 	ctx, cancel := context.WithCancel(context.Background())

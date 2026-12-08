@@ -109,8 +109,10 @@ func TestScheduledPromptDeliveryThroughNode(t *testing.T) {
 	create := func(field, prompt string) string {
 		t.Helper()
 		var res struct{ Task assistant.Task }
+		// Recurring tasks default to quiet push=asked (#21152); request every-run pushes so a follow-up scheduled from
+		// this conversation continues in the same conversation instead of isolating out of a quiet task.
 		request(http.MethodPost, "/api/v1/assistant/tasks", map[string]any{
-			"title": "Review", "repeat": "daily", "time": "09:00", "enabled": true, "cwd": cwd, field: prompt,
+			"title": "Review", "repeat": "daily", "time": "09:00", "enabled": true, "cwd": cwd, "push": "", field: prompt,
 		}, &res)
 		if res.Task.ID == "" || res.Task.Prompt != prompt || res.Task.PromptSelections != (field == "structured_prompt") {
 			t.Fatalf("saved task lost prompt provenance: %+v", res.Task)
