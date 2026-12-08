@@ -123,7 +123,7 @@ function runHelp(bin, args) {
   return new Promise((resolve, reject) => {
     let child;
     try {
-      child = spawn(bin, args, { stdio: ["ignore", "pipe", "pipe"] });
+      child = spawn(bin, args, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
     } catch (err) {
       reject(err);
       return;

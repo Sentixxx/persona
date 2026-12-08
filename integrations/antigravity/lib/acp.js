@@ -128,7 +128,7 @@ async _start(startupSignal){if(startupSignal?.aborted)throw abortError(startupSi
     const launch = this.proxy ? this.proxy.command(this.bin, args, childEnv) : { bin: this.bin, args, env: childEnv };
     paths.workspace = reserveAssistantCwd(launchDirectory, this.assistantCwd);
     child = spawn(launch.bin, launch.args, {
-      cwd: paths.workspace?.path ?? launchDirectory, stdio: ["pipe", "pipe", "pipe"], env: launch.env,
+      cwd: paths.workspace?.path ?? launchDirectory, stdio: ["pipe", "pipe", "pipe"], env: launch.env, windowsHide: true,
     });
   } catch (error) {
     this._removeLaunchPaths(paths);
