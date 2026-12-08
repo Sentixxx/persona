@@ -335,7 +335,7 @@ func (n *Node) assistantSessionRoute(id string, pass *codexListPass) (bool, stri
 	}
 	if n.state != nil {
 		if st, ok := n.state.get(id); ok {
-			if (st.RuntimeAssistant && st.Pane == "") || n.roomState(st) {
+			if (st.RuntimeAssistant && runtimeSessionID(id) && st.Pane == "") || n.roomState(st) {
 				return true, ""
 			}
 			if st.AssistantStartID != "" || (identity.IsAssistantDir(st.Cwd) && st.Launcher != "codex") {

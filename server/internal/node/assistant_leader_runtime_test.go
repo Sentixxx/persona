@@ -56,12 +56,24 @@ func TestMCPRuntimeLeaderOutsideTheAssistantDir(t *testing.T) {
 
 // The record is a runtime conversation's: a Claude Code / Codex id carrying it is not made the assistant's by it.
 func TestRuntimeAssistantRecordOnlyForRuntimeConversations(t *testing.T) {
-	const id = "33333333-3333-4333-8333-333333333333"
-	n := &Node{state: &stateFile{Sessions: map[string]sessionState{
-		id: {Cwd: "/work/project", RuntimeAssistant: true},
-	}}}
-	if n.isAssistantSession(id) {
-		t.Fatal("a native session id was taken for the assistant's by a runtime record")
+	for _, tc := range []struct {
+		name, id, pane string
+		want           bool
+	}{
+		{name: "native UUID", id: "33333333-3333-4333-8333-333333333333"},
+		{name: "scoped Codex ID", id: "c0de-33333333333343338333333333333333"},
+		{name: "runtime leader", id: "session-lead", want: true},
+		{name: "Antigravity leader", id: "agy-33333333-3333-4333-8333-333333333333", want: true},
+		{name: "pane-hosted runtime", id: "session-lead", pane: "pane"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := &Node{state: &stateFile{Sessions: map[string]sessionState{
+				tc.id: {Cwd: "/work/project", RuntimeAssistant: true, Pane: tc.pane},
+			}}}
+			if got := n.isAssistantSession(tc.id); got != tc.want {
+				t.Fatalf("runtime record for %q: assistant=%t, want %t", tc.id, got, tc.want)
+			}
+		})
 	}
 }
 
