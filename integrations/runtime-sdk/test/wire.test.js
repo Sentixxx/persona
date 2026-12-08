@@ -175,3 +175,29 @@ test('call() with params that cannot be encoded rejects at once and leaves nothi
   assert.equal(await answered, 'sent')
   assert.equal(peer.pending.size, 0)
 })
+test('rpc.cancel aborts an in-flight request signal on the callee when caller times out', async (t) => {
+  const [served, client] = await socketPair(t)
+  let abortedReason
+  let sawAbort
+  const aborted = new Promise((resolve) => { sawAbort = resolve })
+  new Peer(served, {
+    onRequest: async (_method, _params, signal) => {
+      await new Promise((resolve, reject) => {
+        signal.addEventListener('abort', () => {
+          abortedReason = signal.reason
+          sawAbort()
+          reject(signal.reason)
+        }, { once: true })
+      })
+    },
+  })
+  const caller = new Peer(client, { prefix: 'n', cancels: ['session.start'] })
+  await assert.rejects(caller.call('session.start', { cwd: '/tmp' }, { timeoutMs: 40 }), (err) => {
+    assert.ok(err instanceof RpcError)
+    assert.equal(err.code, 'timeout')
+    return true
+  })
+  await aborted
+  assert.ok(abortedReason instanceof RpcError)
+  assert.equal(abortedReason.code, 'cancelled')
+})

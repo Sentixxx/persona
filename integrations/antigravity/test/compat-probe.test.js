@@ -414,3 +414,13 @@ test('without the option the runtime never probes', async (t) => {
   assert.deepEqual(f.nativeCalls(), [])
   assert.deepEqual(f.logs.filter((line) => /compatib/.test(line)), [])
 })
+
+test('session.start fails fast with agy_incompatible once compatibility probe concludes an incompatible agy', async (t) => {
+  const f = await runtimeFixture(t, { version: '1.6.0', mode: 'missing' })
+  await assert.rejects(f.check(), (err) => err.code === INCOMPATIBLE)
+  await assert.rejects(f.node.peer.call('session.start', { cwd: f.home }), (err) => {
+    assert.equal(err.code, INCOMPATIBLE)
+    assert.equal(err.data?.delivered, 'none')
+    return true
+  })
+})

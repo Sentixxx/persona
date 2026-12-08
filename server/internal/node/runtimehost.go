@@ -499,6 +499,7 @@ func (rh *RuntimeHost) serveConn(ctx context.Context, c io.ReadWriteCloser, daem
 	defer c.Close()
 	peer := rpc.New("r", c)
 	peer.TrackReplies = true
+	peer.Cancels = map[string]bool{"session.start": true}
 	pid := 0
 	var procID osproc.ProcIdentity
 	if nc, ok := c.(net.Conn); ok {

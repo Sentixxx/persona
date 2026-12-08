@@ -1835,3 +1835,34 @@ test('append with reset: true emits a lightweight history-reset span without lea
     history: 'h2',
   })
 })
+
+test('session.start receives rpc.cancel signal and runtime.binary_update is advertised when implemented', async (t) => {
+  const n = await startFakeNode(t, { cancels: ['session.start'] })
+  let startAborted = false
+  let updatedPath = ''
+  const rt = createRuntime(minimal({
+    start: async (_params, _onEarlyId, { signal }) => {
+      await new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => {
+          startAborted = true
+          reject(signal.reason)
+        }, { once: true })
+      })
+    },
+    updateBinary: async ({ path }) => {
+      updatedPath = path
+      return { ok: true, binary_gen: 1 }
+    },
+  }), { runtime: 'toy', socketPath: n.path, retryMs: 20, refreshMs: 0 })
+  t.after(() => rt.stop())
+  rt.start()
+  await n.ready
+
+  assert.equal(n.hello.caps.binary_update, true)
+  const updated = await n.peer.call('runtime.binary_update', { path: '/opt/new/agy' })
+  assert.deepEqual(updated, { ok: true, binary_gen: 1 })
+  assert.equal(updatedPath, '/opt/new/agy')
+
+  await assert.rejects(n.peer.call('session.start', { cwd: '/tmp' }, { timeoutMs: 40 }), (err) => err.code === 'timeout')
+  await until('driver.start signal aborted by rpc.cancel', () => startAborted)
+})

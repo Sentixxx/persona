@@ -40,6 +40,7 @@ var (
 	agyBridgeProbeEvery = 30 * time.Second
 	agyBridgeSteady     = 5 * time.Minute
 	agyBridgeStopWait   = 3 * time.Second
+	agyBridgeDrainMax   = 2 * time.Minute
 )
 
 var agyInstanceSeq atomic.Uint64
@@ -49,6 +50,7 @@ type agyBridge struct {
 	cancel     context.CancelFunc
 	done       chan struct{}
 	instance   string
+	draining   bool
 	pid        int
 	bin        string
 	wakeCh     chan struct{}
@@ -415,7 +417,7 @@ func (rh *RuntimeHost) agyBridgeLoop(ctx context.Context, done chan struct{}, wa
 func (rh *RuntimeHost) runAgyBridge(ctx context.Context, agyBin string, wake <-chan struct{}) (bool, error) {
 	instance := fmt.Sprintf("builtin-agy-%d-%d-%s", os.Getpid(), agyInstanceSeq.Add(1), randHex(8))
 	rh.agy.mu.Lock()
-	rh.agy.instance, rh.agy.pid, rh.agy.bin = instance, 0, agyBin
+	rh.agy.instance, rh.agy.pid, rh.agy.bin, rh.agy.draining = instance, 0, agyBin, false
 	rh.agy.mu.Unlock()
 	c, err := rh.launchAgyCompanion(ctx, agyBin, instance)
 	if err != nil {
@@ -504,12 +506,56 @@ func (rh *RuntimeHost) superviseAgyCompanion(ctx context.Context, c *agyCompanio
 			return false, err
 		case <-wake:
 		case <-probe.C:
-			if change.see(bin, statAgy(findAgyExecutable())) {
+			now := statAgy(findAgyExecutable())
+			if change.see(bin, now) {
 				builtin, _ := rh.agyPeers(instance)
-				if !idleRestart(builtin) {
+				if builtin != nil && builtin.agyBusy() {
+					if now.path != "" && builtin.supportsBinaryUpdate() {
+						cutCtx, cutCancel := context.WithTimeout(ctx, 5*time.Second)
+						err := builtin.peer.Call(cutCtx, "runtime.binary_update", map[string]any{"path": now.path}, nil)
+						cutCancel()
+						if err == nil {
+							rh.setAgyDraining(instance, false)
+							rh.logger.Printf("agy runtime: %s; switched companion live to new binary while active sessions finish", change.describe(bin))
+							bin = now
+							change = agyChange{}
+							continue
+						}
+						rh.logger.Printf("agy runtime: live binary cutover failed (%v); falling back to drain", err)
+					}
+					if change.drainSince.IsZero() {
+						change.drainSince = time.Now()
+					}
+					if agyBridgeDrainMax > 0 && time.Since(change.drainSince) >= agyBridgeDrainMax {
+						rh.setAgyDraining(instance, false)
+						rh.logger.Printf("agy runtime: %s; drain limit (%s) reached while sessions remain active; restarting", change.describe(bin), agyBridgeDrainMax)
+						stopChild()
+						return true, nil
+					}
+					rh.setAgyDraining(instance, true)
 					change.logWait(rh.logger, bin)
 					continue
 				}
+				if builtin != nil {
+					// Suspend new admissions and re-verify agyBusy so no turn racing in is killed.
+					builtin.peer.SuspendCalls()
+					if builtin.agyBusy() {
+						builtin.peer.ResumeCalls()
+						if change.drainSince.IsZero() {
+							change.drainSince = time.Now()
+						}
+						if agyBridgeDrainMax > 0 && time.Since(change.drainSince) >= agyBridgeDrainMax {
+							rh.setAgyDraining(instance, false)
+							rh.logger.Printf("agy runtime: %s; drain limit (%s) reached while sessions remain active; restarting", change.describe(bin), agyBridgeDrainMax)
+							stopChild()
+							return true, nil
+						}
+						rh.setAgyDraining(instance, true)
+						change.logWait(rh.logger, bin)
+						continue
+					}
+				}
+				rh.setAgyDraining(instance, false)
 				rh.logger.Printf("agy runtime: %s; restarting", change.describe(bin))
 				stopChild()
 				return true, nil
@@ -576,18 +622,19 @@ func (b agyBinary) same(o agyBinary) bool {
 // agyChange follows what the probes find in place of the companion's agy. A change counts once two probes in a row
 // see the same one, so an installer caught between removing the old file and writing the new one restarts nothing.
 type agyChange struct {
-	seen   *agyBinary
-	logged bool
+	seen       *agyBinary
+	logged     bool
+	drainSince time.Time
 }
 
 // see records what a probe found, now, against the companion's own bin; true once the same change was seen twice.
 func (c *agyChange) see(bin, now agyBinary) bool {
 	if now.same(bin) {
-		c.seen, c.logged = nil, false
+		c.seen, c.logged, c.drainSince = nil, false, time.Time{}
 		return false
 	}
 	if c.seen == nil || !c.seen.same(now) {
-		c.seen, c.logged = &now, false
+		c.seen, c.logged, c.drainSince = &now, false, time.Time{}
 		return false
 	}
 	return true
@@ -623,6 +670,21 @@ func (rh *RuntimeHost) outdatedExternalAgy(hello runtimeHello) bool {
 	}
 	rh.logger.Printf("agy runtime: preempting outdated external companion (hash %s) with builtin %s", hello.CompanionHash, pkg.Hash)
 	return true
+}
+
+// setAgyDraining fences admission to the companion instance waiting for a binary restart.
+func (rh *RuntimeHost) setAgyDraining(instance string, draining bool) {
+	rh.agy.mu.Lock()
+	defer rh.agy.mu.Unlock()
+	if rh.agy.instance == instance {
+		rh.agy.draining = draining
+	}
+}
+
+func (rh *RuntimeHost) agyDraining(instance string) bool {
+	rh.agy.mu.Lock()
+	defer rh.agy.mu.Unlock()
+	return rh.agy.instance == instance && rh.agy.draining
 }
 
 func (rh *RuntimeHost) agyPeers(instance string) (builtin *runtimeConn, external bool) {

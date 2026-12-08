@@ -45,10 +45,17 @@ const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n')
 let seq = 0
 let authed = ''
 
+let exitRecorded = false
+const recordExit = (signal) => {
+  if (exitRecorded) return
+  exitRecorded = true
+  record({ kind: 'exit', signal })
+}
 process.on('SIGTERM', () => {
-  record({ kind: 'exit', signal: 'SIGTERM' })
+  recordExit('SIGTERM')
   process.exit(0)
 })
+process.on('exit', () => recordExit('EOF'))
 
 createInterface({ input: process.stdin }).on('line', async (line) => {
   const msg = JSON.parse(line)
@@ -168,7 +175,7 @@ async function poolFixture(t, options = {}) {
   writeFileSync(bin, `#!/bin/sh\nexec '${process.execPath}' '${scriptPath}' '${home}' "$@"\n`)
   chmodSync(bin, 0o700)
   const logs = []
-  const node = await startFakeNode(t, { features: ['assistant_pids'] })
+  const node = await startFakeNode(t, { features: ['assistant_pids'], cancels: options.cancels })
   const runtime = createAgyRuntime({
     home,
     agyDir,
@@ -176,6 +183,8 @@ async function poolFixture(t, options = {}) {
     socketPath: node.path,
     sharedAcpIdleMs: options.sharedAcpIdleMs ?? 300_000,
     sharedAcpMax: options.sharedAcpMax,
+    availableMemoryBytes: options.availableMemoryBytes,
+    sharedAdmissionWaitMs: options.sharedAdmissionWaitMs,
     coldStartGateMs: options.coldStartGateMs,
     checkTimeoutMs: options.checkTimeoutMs,
     assistantAcpIdleMs: options.assistantAcpIdleMs ?? 300_000,
@@ -850,4 +859,181 @@ test('AgyAcpPool.get with markLatest: false preserves newer latestByChannel revi
   assert.equal(pool.latestByChannel.get('gw'), 'gw:r2')
   assert.equal(pool.isSuperseded(acp2.key, acp2), false)
   assert.equal(pool.isSuperseded(acp1.key, acp1), true)
+})
+
+test('shared pool full fails fast with agy_pool_full instead of hanging until caller timeout and spawns nothing later', { timeout: 10_000 }, async (t) => {
+  const { home, node, events } = await poolFixture(t, {
+    sharedAcpIdleMs: 0,
+    sharedAcpMax: 1,
+    sharedAdmissionWaitMs: 120,
+    coldStartGateMs: 0,
+  })
+  const activeCwd = join(home, 'pool-full-active')
+  const rejectedCwd = join(home, 'pool-full-rejected')
+  mkdirSync(activeCwd)
+  mkdirSync(rejectedCwd)
+  const gate = join(home, 'release-pool-full')
+  await node.peer.call('session.start', { cwd: activeCwd, prompt: `hold:${gate}` })
+  await until('active slot busy', () => events().some((event) => event.kind === 'holding'))
+
+  const startedAt = Date.now()
+  await assert.rejects(node.peer.call('session.start', { cwd: rejectedCwd }), (err) => {
+    assert.equal(err.code, 'agy_pool_full')
+    assert.equal(err.data?.delivered, 'none')
+    assert.equal(err.data?.retryable, true)
+    assert.equal(err.data?.limit, 1)
+    return true
+  })
+  assert.ok(Date.now() - startedAt < 1_500, 'pool full must fail promptly instead of waiting 30s')
+
+  writeFileSync(gate, 'go')
+  await until('active turn finished', () => events().some((event) => event.kind === 'prompt_done'))
+  await delay(150)
+  assert.equal(
+    events().some((event) => event.kind === 'rpc' && event.method === 'session/new' && event.params.cwd === rejectedCwd),
+    false,
+    'fast-failed start must never spawn later once capacity frees',
+  )
+})
+
+test('rpc.cancel aborts a queued shared-pool start so releasing capacity never spawns a late orphan session', { timeout: 10_000 }, async (t) => {
+  const { home, node, events } = await poolFixture(t, {
+    sharedAcpIdleMs: 0,
+    sharedAcpMax: 1,
+    sharedAdmissionWaitMs: 10_000,
+    coldStartGateMs: 0,
+    cancels: ['session.start'],
+  })
+  const activeCwd = join(home, 'cancel-active')
+  const cancelledCwd = join(home, 'cancel-queued')
+  mkdirSync(activeCwd)
+  mkdirSync(cancelledCwd)
+  const gate = join(home, 'release-cancel')
+  await node.peer.call('session.start', { cwd: activeCwd, prompt: `hold:${gate}` })
+  await until('active slot busy', () => events().some((event) => event.kind === 'holding'))
+
+  await assert.rejects(
+    node.peer.call('session.start', { cwd: cancelledCwd }, { timeoutMs: 120 }),
+    (err) => err.code === 'timeout',
+  )
+
+  writeFileSync(gate, 'go')
+  await until('active turn finished', () => events().some((event) => event.kind === 'prompt_done'))
+  await delay(200)
+  assert.equal(
+    events().some((event) => event.kind === 'rpc' && event.method === 'session/new' && event.params.cwd === cancelledCwd),
+    false,
+    'cancelled queued start spawned a late orphan session after capacity freed',
+  )
+})
+
+test('an active turn in another directory does not pin an idle default shared worker', { timeout: 10_000 }, async (t) => {
+  const { home, node, events } = await poolFixture(t, {
+    sharedAcpIdleMs: 0,
+    sharedAcpMax: 2,
+    sharedAdmissionWaitMs: 1_500,
+    coldStartGateMs: 0,
+  })
+  const busyCwd = join(home, 'dir-busy')
+  const nextCwd = join(home, 'dir-next')
+  mkdirSync(busyCwd)
+  mkdirSync(nextCwd)
+  // Warm the default shared worker (cwd === home), then leave it idle.
+  const defStart = await node.peer.call('session.start', { cwd: home })
+  assert.equal(defStart.session.started_by_persona, true)
+  const defaultPid = events().find((event) => event.kind === 'rpc' && event.method === 'session/new' && event.params.cwd === home)?.pid
+  assert.ok(defaultPid)
+
+  const gate = join(home, 'release-default-pin')
+  await node.peer.call('session.start', { cwd: busyCwd, prompt: `hold:${gate}` })
+  await until('busy directory active', () => events().some((event) => event.kind === 'holding'))
+
+  // With cap 2, starting nextCwd must evict the idle default worker rather than treating it as pinned by busyCwd.
+  const next = await node.peer.call('session.start', { cwd: nextCwd })
+  assert.equal(next.session.started_by_persona, true)
+  assert.ok(events().some((event) => event.kind === 'exit' && event.pid === defaultPid), 'idle default worker was not evicted')
+
+  writeFileSync(gate, 'go')
+  await until('busy directory turn completed', () => events().some((event) => event.kind === 'prompt_done'))
+})
+
+test('runtime.binary_update cuts over new sessions live while an active turn finishes on the old binary', { timeout: 10_000 }, async (t) => {
+  const { home, node, events } = await poolFixture(t, {
+    sharedAcpIdleMs: 0,
+    sharedAcpMax: 4,
+    coldStartGateMs: 0,
+  })
+  const activeCwd = join(home, 'cutover-active')
+  const freshCwd = join(home, 'cutover-fresh')
+  mkdirSync(activeCwd)
+  mkdirSync(freshCwd)
+  const scriptPath = join(home, 'fake-acp.mjs')
+  const binV2 = join(home, 'fake-agy-v2')
+  writeFileSync(binV2, `#!/bin/sh\nexport PERSONA_ASSISTANT_BIN=binary-v2\nexec '${process.execPath}' '${scriptPath}' '${home}' "$@"\n`)
+  chmodSync(binV2, 0o700)
+
+  const gate = join(home, 'release-cutover')
+  const s1 = await node.peer.call('session.start', { cwd: activeCwd, prompt: `hold:${gate}` })
+  const oldPid = await until('old worker holding turn', () => events().find((event) => event.kind === 'holding')?.pid)
+
+  assert.equal(node.hello.caps.binary_update, true)
+  const updated = await node.peer.call('runtime.binary_update', { path: binV2 })
+  assert.equal(updated.ok, true)
+
+  // New session immediately spawns on the new binary without waiting for the long active turn.
+  const s2 = await node.peer.call('session.start', { cwd: freshCwd })
+  await node.peer.call('session.send', { session_id: s2.session.session_id, text: 'after-upgrade' })
+  const done2 = await until('fresh session done on v2', () => events().find((e) => e.kind === 'prompt_done' && e.sessionId === toAgyId(s2.session.session_id)))
+  assert.equal(done2.ext, 'binary-v2')
+  assert.notEqual(done2.pid, oldPid)
+  process.kill(oldPid, 0)
+
+  // Release the old turn: it finishes cleanly and its superseded old-binary worker retires automatically.
+  writeFileSync(gate, 'go')
+  const done1 = await until('old session done on v1', () => events().find((e) => e.kind === 'prompt_done' && e.sessionId === toAgyId(s1.session.session_id)))
+  assert.equal(done1.pid, oldPid)
+  assert.equal(done1.ext, '')
+  await until('superseded old-binary worker retired', () => events().some((e) => e.kind === 'exit' && e.pid === oldPid))
+})
+
+test('cold-start courtesy window does not burn its full duration on every new worker during a long session', { timeout: 10_000 }, async (t) => {
+  const { home, node, events, logs } = await poolFixture(t, {
+    sharedAcpIdleMs: 0,
+    sharedAcpMax: 4,
+    coldStartGateMs: 300,
+  })
+  const dirs = ['long-active', 'worker-two', 'worker-three', 'worker-four'].map((name) => join(home, name))
+  for (const dir of dirs) mkdirSync(dir)
+  const gate = join(home, 'release-long-turn')
+  await node.peer.call('session.start', { cwd: dirs[0], prompt: `hold:${gate}` })
+  await until('long turn holding', () => events().some((event) => event.kind === 'holding'))
+
+  // First new worker pays the courtesy window once; subsequent new workers skip while the long turn stays active.
+  await node.peer.call('session.start', { cwd: dirs[1] })
+  const secondBatchStart = Date.now()
+  await node.peer.call('session.start', { cwd: dirs[2] })
+  await node.peer.call('session.start', { cwd: dirs[3] })
+  const secondBatchElapsed = Date.now() - secondBatchStart
+  assert.ok(secondBatchElapsed < 400, `subsequent workers burned courtesy windows (${secondBatchElapsed}ms)`)
+  assert.ok(logs.some((line) => line.includes('"outcome":"skipped_sustained"') || line.includes('"outcome":"timeout"')))
+
+  writeFileSync(gate, 'go')
+  await until('long turn done', () => events().some((event) => event.kind === 'prompt_done'))
+})
+
+test('memory-estimated PERSONA_AGY_SHARED_MAX scales above 4 without explicit override', { timeout: 10_000 }, async (t) => {
+  const { home, node, events } = await poolFixture(t, {
+    sharedAcpIdleMs: 0,
+    availableMemoryBytes: 12 * 1024 * 1024 * 1024, // 12 GiB -> cap 6
+    coldStartGateMs: 0,
+    env: { ...process.env, PERSONA_AGY_SHARED_MAX: '' },
+  })
+  const dirs = Array.from({ length: 5 }, (_, i) => join(home, `mem-dir-${i}`))
+  for (const dir of dirs) {
+    mkdirSync(dir)
+    await node.peer.call('session.start', { cwd: dir })
+  }
+  const exited = new Set(events().filter((e) => e.kind === 'exit').map((e) => e.pid))
+  const live = new Set(events().filter((e) => e.kind === 'spawn' && e.argv.includes('acp')).map((e) => e.pid).filter((pid) => !exited.has(pid)))
+  assert.equal(live.size, 5, '5 distinct workers should stay resident when estimated cap is 6')
 })

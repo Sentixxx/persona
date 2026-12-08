@@ -142,6 +142,9 @@ type runtimeHello struct {
 		// History: sessions.history goes to it (its driver's listHistory), for sessions active in a time window,
 		// inactive ones too (sessions_history.go).
 		History bool `json:"history"`
+		// BinaryUpdate: runtime.binary_update updates the companion's CLI binary path in place so new sessions
+		// spawn on the updated binary immediately while active turns finish on their existing workers (#21106).
+		BinaryUpdate bool `json:"binary_update,omitempty"`
 	} `json:"caps"`
 	// CodexClaims are the Codex app-server instances the runtime serves itself, which the node leaves to it
 	// (codex_instance_claims.go): a runtime on the socket's, never a daemon's.
@@ -238,6 +241,26 @@ func (h *runtimeConn) id() string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.hello.Runtime
+}
+
+// instance is the runtime's instance identifier from hello ("" before hello or when omitted).
+func (h *runtimeConn) instance() string {
+	if h == nil {
+		return ""
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.hello.Instance
+}
+
+// supportsBinaryUpdate reports whether the runtime can switch new workers to an updated CLI binary live.
+func (h *runtimeConn) supportsBinaryUpdate() bool {
+	if h == nil {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.hello.Caps.BinaryUpdate
 }
 
 // agent is the agent its sessions run.

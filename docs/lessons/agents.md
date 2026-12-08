@@ -2103,11 +2103,19 @@ session would multiply resident memory without improving directory isolation. No
 as the cwd in the key so `..` aliases cannot create two logical workspaces.
 
 `PERSONA_AGY_SHARED_IDLE_MS` defaults to five minutes (zero disables idle expiry), and `PERSONA_AGY_SHARED_MAX`
-defaults to four resident non-Assistant workers (clamped to 1–64). At capacity, retire the least recently used idle
-worker; active turns, permissions, exports and native background work pin their worker, so a new start waits instead
-of interrupting work or exceeding the cap. Count pre-spawn reservations and processes still exiting as resident, and
-abort queued starts on runtime shutdown. A failed start must release its reservation. Assistant workers retain their
-separate per-conversation lifecycle and limits.
+defaults to an estimate from available system memory (1 resident worker per 2 GiB available memory, using
+`/proc/meminfo` `MemAvailable` capped by cgroup limits on Linux, free memory on Windows, and total memory on macOS,
+falling back to 4 when unreadable), always clamped to 1–64 with `PERSONA_AGY_SHARED_MAX` taking precedence (#21106).
+At capacity, retire the least recently used idle worker; active turns, permissions, exports and native background work
+pin only their own worker (never the default shared worker from unrelated directories). If every slot stays busy past
+`PERSONA_AGY_SHARED_ADMISSION_WAIT_MS` (default five seconds), `session.start` fails promptly with `agy_pool_full`
+instead of hanging until the 30-second node RPC timeout, and `rpc.cancel` aborts any queued start waiter when the node
+cancels or times out so late starts cannot pile up after capacity returns. Post-upgrade binary cutover switches new
+sessions to the updated `agy` binary live (`runtime.binary_update`) while active turns finish on their existing workers,
+and legacy draining has a bounded deadline. The cold-start courtesy window defaults to three seconds and skips repeated
+waits while sustained long-running turns remain active. Count pre-spawn reservations and processes still exiting as
+resident, and abort queued starts on runtime shutdown. A failed start must release its reservation. Assistant workers
+retain their separate per-conversation lifecycle and limits.
 
 ## Availability checks include ACP startup admission in their timeout (#19291)
 

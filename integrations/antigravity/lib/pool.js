@@ -3,22 +3,30 @@ import{resolve}from"node:path";import{nativeAuthError}from"./errors.js";import{A
     this.defaultSpec = defaultSpec
     this.defaultCwd = defaultCwd || process.cwd()
     this.make = make
+    this.binaryGen = 0
     this.pools = new Map
     this.latestByChannel = new Map
     this.sessionPools = new Map
     this.defaultKey = this.keyFor(defaultSpec, this.defaultCwd)
-    this.defaultAcp = make(defaultSpec, this.defaultKey)
+    this.defaultAcp = make(defaultSpec, this.defaultKey, this.binaryGen)
     this.pools.set(this.defaultKey, this.defaultAcp)
     this.latestByChannel.set(defaultSpec.id, defaultSpec.key)
   }
-  keyFor(spec, cwd) {
-    return `${spec.key}\0${resolve(cwd || this.defaultCwd)}`
+  keyFor(spec, cwd, gen = this.binaryGen) {
+    return `${spec.key}\0${resolve(cwd || this.defaultCwd)}\0g${gen}`
+  }
+  bumpBinaryGeneration() {
+    this.binaryGen++
+    this.defaultKey = this.keyFor(this.defaultSpec, this.defaultCwd)
+    this.defaultAcp = this.make(this.defaultSpec, this.defaultKey, this.binaryGen)
+    this.pools.set(this.defaultKey, this.defaultAcp)
+    return this.binaryGen
   }
   get(spec, cwd, opts) {
     const s = spec || this.defaultSpec, key = this.keyFor(s, cwd)
     let acp = this.pools.get(key)
     if (!acp) {
-      acp = this.make(s, key)
+      acp = this.make(s, key, this.binaryGen)
       this.pools.set(key, acp)
     }
     if (s.id !== 'native' && (opts?.markLatest !== false || !this.latestByChannel.has(s.id))) this.latestByChannel.set(s.id, s.key)
@@ -35,6 +43,7 @@ import{resolve}from"node:path";import{nativeAuthError}from"./errors.js";import{A
     return key && this.pools.get(key) || this.defaultAcp
   }
   isSuperseded(key, acp) {
+    if (typeof acp?.binaryGen === 'number' && acp.binaryGen !== this.binaryGen) return true
     const spec = acp?.channelSpec, id = spec?.id
     return !!(id && id !== 'native' && this.latestByChannel.get(id) && this.latestByChannel.get(id) !== spec.key)
   }

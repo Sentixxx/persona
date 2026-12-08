@@ -1305,3 +1305,188 @@ func TestAgyBridgePreemptsOutdatedExternalCompanion(t *testing.T) {
 		}
 	}
 }
+
+// A companion advertising caps.binary_update cuts over to a new agy binary live without blocking on long sessions or
+// setting draining, while active sessions finish on their existing workers (#21106).
+func TestAgyBridgeLiveBinaryCutoverWhileBusy(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell script fixture")
+	}
+	dir := t.TempDir()
+	bin, marks := filepath.Join(dir, "agy"), filepath.Join(dir, "marks")
+	writeAgy(t, bin, "v1")
+	oldFind, oldCmd, oldProbe := findAgyExecutable, agyBridgeCommand, agyBridgeProbeEvery
+	t.Cleanup(func() { findAgyExecutable, agyBridgeCommand, agyBridgeProbeEvery = oldFind, oldCmd, oldProbe })
+	agyBridgeProbeEvery = 10 * time.Millisecond
+	findAgyExecutable = func() string { return bin }
+	agyBridgeCommand = func(context.Context, *RuntimeHost, string, string) (*exec.Cmd, error) {
+		script := fmt.Sprintf("echo start >> %q; trap 'echo stopped >> %q; exit 0' TERM; while :; do sleep 0.02; done", marks, marks)
+		return exec.Command("/bin/sh", "-c", script), nil
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	host := NewRuntimeHost("test", filepath.Join(dir, "runtime.sock"))
+	logs := &syncBuffer{}
+	host.logger = log.New(logs, "", 0)
+	host.setAgyBridge(true)
+	defer host.setAgyBridge(false)
+	waitFor(t, "the companion started", func() bool { return slices.Equal(starts(marks), []string{"start"}) })
+
+	instance := host.builtinAgyInstance()
+	server, client := net.Pipe()
+	t.Cleanup(func() { _ = client.Close() })
+	go host.serve(ctx, server)
+	peer := rpc.New("test", client)
+	updatedPaths := make(chan string, 2)
+	peer.OnRequest = func(_ context.Context, method string, params json.RawMessage) (any, error) {
+		if method == "runtime.binary_update" {
+			var p struct {
+				Path string `json:"path"`
+			}
+			if err := json.Unmarshal(params, &p); err != nil {
+				return nil, err
+			}
+			updatedPaths <- p.Path
+			return map[string]any{"ok": true, "binary_gen": 1}, nil
+		}
+		return nil, &rpc.Error{Code: "unsupported", Message: method}
+	}
+	go peer.Serve(ctx, client)
+	helloParams := map[string]any{
+		"runtime":  "agy",
+		"instance": instance,
+		"caps":     map[string]any{"start": true, "binary_update": true},
+	}
+	if pkg, _ := runtimepkg.Load(agyPackage); pkg != nil {
+		helloParams["companion_hash"] = pkg.Hash
+	}
+	if err := peer.Call(ctx, "runtime.hello", helloParams, nil); err != nil {
+		t.Fatal(err)
+	}
+	var builtin *runtimeConn
+	waitFor(t, "the companion registered", func() bool { builtin, _ = host.agyPeers(instance); return builtin != nil })
+	builtin.mu.Lock()
+	builtin.sessions = []proto.Session{{SessionID: "s1", Status: proto.StatusWorking}}
+	builtin.mu.Unlock()
+
+	writeAgy(t, bin, "v2")
+	select {
+	case got := <-updatedPaths:
+		if got != bin {
+			t.Fatalf("runtime.binary_update path = %q, want %q", got, bin)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("live binary cutover was not sent while busy; log:\n%s", logs.String())
+	}
+	if host.agyDraining(instance) {
+		t.Fatal("live binary cutover must not leave companion draining")
+	}
+	if got := starts(marks); !slices.Equal(got, []string{"start"}) {
+		t.Fatalf("live binary cutover restarted the companion process: %v", got)
+	}
+	waitFor(t, "live cutover logged", func() bool {
+		return strings.Contains(logs.String(), "switched companion live to new binary")
+	})
+}
+
+// A legacy companion without live binary cutover fails new starts promptly with agy_upgrading while draining and
+// restarts once agyBridgeDrainMax elapses instead of stalling indefinitely behind long sessions (#21106).
+func TestAgyBridgeDrainLimitRestartsLegacyCompanionAndFailsStartsFast(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell script fixture")
+	}
+	dir := t.TempDir()
+	bin, marks := filepath.Join(dir, "agy"), filepath.Join(dir, "marks")
+	writeAgy(t, bin, "v1")
+	oldFind, oldCmd, oldProbe, oldDrain := findAgyExecutable, agyBridgeCommand, agyBridgeProbeEvery, agyBridgeDrainMax
+	t.Cleanup(func() {
+		findAgyExecutable, agyBridgeCommand, agyBridgeProbeEvery, agyBridgeDrainMax = oldFind, oldCmd, oldProbe, oldDrain
+	})
+	agyBridgeProbeEvery = 10 * time.Millisecond
+	agyBridgeDrainMax = 150 * time.Millisecond
+	findAgyExecutable = func() string { return bin }
+	agyBridgeCommand = func(context.Context, *RuntimeHost, string, string) (*exec.Cmd, error) {
+		script := fmt.Sprintf("echo start >> %q; trap 'echo stopped >> %q; exit 0' TERM; while :; do sleep 0.02; done", marks, marks)
+		return exec.Command("/bin/sh", "-c", script), nil
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	n, _ := runtimeNode(t)
+	logs := &syncBuffer{}
+	n.runtimeHost.logger = log.New(logs, "", 0)
+	n.runtimeHost.setAgyBridge(true)
+	defer n.runtimeHost.setAgyBridge(false)
+	waitFor(t, "the companion started", func() bool { return slices.Equal(starts(marks), []string{"start"}) })
+
+	instance := n.runtimeHost.builtinAgyInstance()
+	client, hello := startAgyHello(t, ctx, n.runtimeHost, instance)
+	if err := <-hello; err != nil {
+		t.Fatal(err)
+	}
+	var builtin *runtimeConn
+	waitFor(t, "the companion registered", func() bool { builtin, _ = n.runtimeHost.agyPeers(instance); return builtin != nil })
+	builtin.mu.Lock()
+	builtin.hello.Agent = agyAgent
+	builtin.sessions = []proto.Session{{SessionID: "s1", Status: proto.StatusWorking}}
+	builtin.mu.Unlock()
+
+	writeAgy(t, bin, "v2")
+	waitFor(t, "legacy companion entered draining", func() bool { return n.runtimeHost.agyDraining(instance) })
+
+	_, _, err := n.runtimeStartOn(ctx, builtin, runtimeStartParams{Cwd: dir, Launcher: agyAgent})
+	var rpcErr *rpc.Error
+	if !errors.As(err, &rpcErr) || rpcErr.Code != "agy_upgrading" {
+		t.Fatalf("runtimeStartOn while draining = %v, want agy_upgrading", err)
+	}
+
+	waitFor(t, "drain limit forced restart despite active session", func() bool {
+		return slices.Contains(starts(marks), "stopped") && strings.Contains(logs.String(), "drain limit")
+	})
+	_ = client.Close()
+}
+
+// Timing out a runtime session.start sends rpc.cancel over the runtime socket so the companion aborts any queued start (#21106).
+func TestRuntimeStartPropagatesRPCCancelOnTimeout(t *testing.T) {
+	oldTimeout := runtimeCallTimeout
+	t.Cleanup(func() { runtimeCallTimeout = oldTimeout })
+	runtimeCallTimeout = 80 * time.Millisecond
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	n, _ := runtimeNode(t)
+	server, client := net.Pipe()
+	t.Cleanup(func() { _ = client.Close() })
+	go n.runtimeHost.serve(ctx, server)
+
+	cancelled := make(chan string, 1)
+	peer := rpc.New("rt", client)
+	peer.OnRequest = func(reqCtx context.Context, method string, _ json.RawMessage) (any, error) {
+		if method == "session.start" {
+			<-reqCtx.Done()
+			cancelled <- "cancelled"
+			return nil, reqCtx.Err()
+		}
+		return nil, &rpc.Error{Code: "unsupported", Message: method}
+	}
+	go peer.Serve(ctx, client)
+	if err := peer.Call(ctx, "runtime.hello", map[string]any{
+		"runtime":  "toy",
+		"agent":    "agy",
+		"launcher": "toy",
+		"caps":     map[string]any{"start": true},
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	var h *runtimeConn
+	waitFor(t, "toy runtime registered", func() bool { h = n.runtimes.launcherRuntime("toy"); return h != nil })
+
+	_, _, err := n.runtimeStartOn(ctx, h, runtimeStartParams{Cwd: t.TempDir(), Launcher: "toy"})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("runtimeStartOn err = %v, want DeadlineExceeded", err)
+	}
+	select {
+	case <-cancelled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("runtime handler was not cancelled via rpc.cancel after session.start timeout")
+	}
+}

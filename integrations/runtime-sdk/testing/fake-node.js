@@ -35,6 +35,7 @@ export async function startFakeNode(t, opts = {}) {
   const server = createServer((socket) => {
     const p = new Peer(socket, {
       prefix: 'b',
+      cancels: opts.cancels,
       onRequest: async (method, params) => {
         if (method === 'runtime.hello') {
           n.hellos++
