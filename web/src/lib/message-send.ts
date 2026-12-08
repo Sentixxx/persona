@@ -7,6 +7,7 @@ import { activityOf } from "./format";
 import { MANAGER_HEADER, managerHeaderFor, onManagerChoice, shownManager } from "./manager-choice";
 import type { Item, Session } from "./types";
 import { sameMessage } from "./echo";
+import { stripPersonaQueueMark } from "./queue";
 import { timeNs } from "./times";
 
 interface FeedbackDeps {
@@ -264,7 +265,7 @@ function handoffAuthority() {
     const row = deps.getSession(e.mid, e.sid);
     if (!row) continue;
     const state = activityOf(row);
-    const queued = !e.handoff && !e.echoed && e.text && (row.queued ?? []).filter(q => sameMessage(q, e.text!)).length > e.queued.filter(q => sameMessage(q, e.text!)).length;
+    const queued = !e.handoff && !e.echoed && e.text && (row.queued ?? []).filter(q => sameMessage(stripPersonaQueueMark(q), e.text!)).length > e.queued.filter(q => sameMessage(stripPersonaQueueMark(q), e.text!)).length;
     if (queued) { end(e); changed = true; continue; }
     const fresh = e.state !== "working" && (row.state_since !== e.since || state !== e.state);
     const executing = (fresh || (!e.handoff && e.phase === "delivered") || e.echoed) && (state === "working" || state === "needs_you");

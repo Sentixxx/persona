@@ -719,4 +719,37 @@ describe("QueuePanel pull-back lifecycle and cross-session isolation", () => {
       unsubB();
     }
   });
+
+  it.each([
+    { label: "zh-Hans", prefix: "【来自 Persona】", text: "就是强推一波应该就是" },
+    { label: "en", prefix: "[From Persona] ", text: "Ship the fix" },
+    { label: "ja", prefix: "【Personaから】", text: "このまま進めて" },
+  ])("accepts optimistic queued row when hub echoes Persona peer prefix ($label)", ({ prefix, text }) => {
+    const accepted: string[][] = [];
+    const local = { id: "local-1", raw: text, before: [] as string[] };
+    render(
+      <QueuePanel
+        session={{ ...session, queued: [] }}
+        draftKey={`qp-peer-${text}`}
+        canEdit
+        pending={[local]}
+        optimistic={[local]}
+        onAccepted={(ids) => accepted.push(ids)}
+      />,
+    );
+    expect(rows()).toHaveLength(1);
+
+    render(
+      <QueuePanel
+        session={{ ...session, queued: [`${prefix}${text}`] }}
+        draftKey={`qp-peer-${text}`}
+        canEdit
+        pending={[local]}
+        optimistic={[local]}
+        onAccepted={(ids) => accepted.push(ids)}
+      />,
+    );
+    expect(rows()).toHaveLength(1);
+    expect(accepted).toEqual([["local-1"]]);
+  });
 });

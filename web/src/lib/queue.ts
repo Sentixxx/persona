@@ -72,6 +72,16 @@ const STAND_INS = [
 
 const IMAGES_BLOCK = /<attached_images>([\s\S]*?)<\/attached_images>/g;
 
+// Sender marks the hub prepends to a message queued through Persona's peer inbox
+// (server/internal/transcript/user_text.go applyQueue + assistant/fleet_text.go localizeSession).
+// i18n-ignore: matches the hub's localized queued_from prefix for Persona
+const PERSONA_QUEUE_MARK = /^(?:【来自 Persona】|\[From Persona\] |【Personaから】)/;
+
+/** Removes one leading hub sender mark for a message queued via Persona's peer inbox. */
+export function stripPersonaQueueMark(raw: string): string {
+  return raw.replace(PERSONA_QUEUE_MARK, "");
+}
+
 /**
  * Reads a queued message apart, as Claude Code keeps it (made-up example):
  *

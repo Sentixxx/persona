@@ -1,5 +1,5 @@
 import { useLayoutEffect, useState, type RefObject } from "react";
-import { parseQueued } from "../../lib/queue";
+import { parseQueued, stripPersonaQueueMark } from "../../lib/queue";
 import type { Session } from "../../lib/types";
 
 export interface QueueEntry {
@@ -31,7 +31,7 @@ function previewPrefix(text: string): string | undefined {
 
 export function matchesQueuedEntry(raw: string, local: Pick<QueueEntry, "raw" | "images">): boolean {
   const sent = content(local.raw, local.images?.length);
-  const queued = content(raw);
+  const queued = content(stripPersonaQueueMark(raw));
   if (!sent.text && !queued.photos) return false;
   if (queued.photos && sent.photos !== queued.photos) return false;
   if (sent.words === queued.words) return true;

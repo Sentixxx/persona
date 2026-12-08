@@ -36,6 +36,21 @@ describe("dedupeQueuedOutbox", () => {
     expect(dedupeQueuedOutbox([photoOnly], ["Some unrelated text"]).map((e) => e.id)).toEqual(["img1"]);
     expect(dedupeQueuedOutbox([photoOnly], ["<attached_images>\n/tmp/a.png\n</attached_images>"])).toEqual([]);
   });
+
+  it("matches queued entries prefixed with Persona's localized peer sender mark", () => {
+    const entries: OutboxEntry[] = [
+      entry({ id: "zh", text: "就是强推一波应该就是" }),
+      entry({ id: "en", text: "Push it through" }),
+      entry({ id: "ja", text: "このまま進めて" }),
+    ];
+    expect(
+      dedupeQueuedOutbox(entries, [
+        "【来自 Persona】就是强推一波应该就是",
+        "[From Persona] Push it through",
+        "【Personaから】このまま進めて",
+      ]),
+    ).toEqual([]);
+  });
 });
 
 describe("OutboxBubbles", () => {
