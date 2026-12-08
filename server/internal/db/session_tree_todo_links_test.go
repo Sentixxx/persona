@@ -1,10 +1,10 @@
 package db
 
 import (
-	"github.com/nwverse/persona/server/internal/assistantwire"
 	"slices"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -64,7 +64,15 @@ func TestSessionTreeTodoBindingUsesTaskLinks(t *testing.T) {
 	if err != nil || cur == nil {
 		t.Fatalf("root before continuation = %+v, %v", cur, err)
 	}
-	next, err := d.SessionTreeContinueNode(ctx, "box", "root", cur.UpdatedAt, assistantwire.SessionTreeLaunchReservation{
+	// Continuation requires a stopped predecessor reserved for handover.
+	yes := true
+	predecessor, err := d.SessionTreePatchRuntime(ctx, proto.SessionTreeRuntimePatch{
+		Machine: "box", Session: "root", Hibernated: &yes, HandoverPending: &yes,
+	}, cur.UpdatedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := d.SessionTreeContinueNode(ctx, "box", "root", predecessor.UpdatedAt, assistantwire.SessionTreeLaunchReservation{
 		OperationID: "op-handover", Target: "root-2", Brief: "handover", MachineCap: 8,
 	})
 	if err != nil || next.TodoID != "todo-b" {

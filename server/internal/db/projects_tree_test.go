@@ -332,9 +332,6 @@ func TestProjectTreeReviewRepairReconcilesSavedLocks(t *testing.T) {
 	if err := store.InitializeProjectTree(ctx, "box", "main"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.pool.Exec(ctx, `DELETE FROM settings WHERE key=$1`, projectTreeReconciliationMarker); err != nil {
-		t.Fatal(err)
-	}
 	parent, err := store.CreateProject(ctx, assistantwire.ProjectRecord{ProjectSpec: assistantwire.ProjectSpec{
 		ID: "parent", Name: "Parent", Status: "active",
 	}, CreatedAt: time.Now().UTC()})
@@ -365,6 +362,11 @@ func TestProjectTreeReviewRepairReconcilesSavedLocks(t *testing.T) {
   INSERT INTO session_tree_attachments(subject_kind,subject_id,node_machine,node_session,state,source,locked,confidence,updated_at) VALUES
   ('session','["box","worker"]','box','worker','unassigned','rule',false,1,now()),
   ('session','["box","other"]','box','other','held_out','user',true,1,now());`); err != nil {
+		t.Fatal(err)
+	}
+	// Project creation initializes the tree. Request the repair only after the
+	// legacy rows and conflicting live attachments are in place.
+	if _, err := d.pool.Exec(ctx, `DELETE FROM settings WHERE key=$1`, projectTreeReconciliationMarker); err != nil {
 		t.Fatal(err)
 	}
 	for range 2 {
@@ -424,9 +426,13 @@ func TestProjectLeaderRegistrationPersistsBindingAndHistory(t *testing.T) {
 	}
 	key := projectNodeKey(p.NodeKey)
 	oldHandle := "obsolete-session"
+	current, err := d.SessionTreeGet(ctx, key.MachineID, key.SessionID)
+	if err != nil || current == nil {
+		t.Fatalf("project runtime before patch: %+v, %v", current, err)
+	}
 	if _, err := d.SessionTreePatchRuntime(ctx, proto.SessionTreeRuntimePatch{
 		Machine: key.MachineID, Session: key.SessionID, ResumeHandle: &oldHandle,
-	}, time.Time{}); err != nil {
+	}, current.UpdatedAt); err != nil {
 		t.Fatal(err)
 	}
 	values := map[string]any{"assistant": map[string][]string{"leaders": {"new-lead"}}}

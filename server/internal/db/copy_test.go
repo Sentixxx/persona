@@ -30,6 +30,7 @@ func TestCopyTables(t *testing.T) {
 and a tab	and a \ backslash')`,
 		`INSERT INTO todo_agents (todo_id, machine_id, session_id) VALUES ('t1', 'm', 's')`,
 		`INSERT INTO settings (key, value) VALUES ('assistant', '{"main":"m-1","list":[1,2]}')`,
+		`UPDATE project_ruleset SET revision = 7, rules = '[{"id":"kept"}]'`,
 	} {
 		if _, err := from.pool.Exec(ctx, q); err != nil {
 			t.Fatal(err)
@@ -42,7 +43,7 @@ and a tab	and a \ backslash')`,
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rep.Rows["todos"] != 1 || rep.Rows["todo_agents"] != 1 || rep.Rows["settings"] != 1 || rep.Rows["manager_outbox"] != 1 {
+	if rep.Rows["todos"] != 1 || rep.Rows["todo_agents"] != 1 || rep.Rows["settings"] != 1 || rep.Rows["manager_outbox"] != 1 || rep.Rows["project_ruleset"] != 1 {
 		t.Fatalf("copied %v", rep.Rows)
 	}
 	if _, ok, err := to.MovedIn(ctx); err != nil || !ok {
@@ -61,6 +62,10 @@ and a tab	and a \ backslash')`,
 	}
 	if err := to.pool.QueryRow(ctx, `SELECT value::text FROM settings WHERE key = 'assistant'`).Scan(&value); err != nil || value != `{"list": [1, 2], "main": "m-1"}` {
 		t.Fatalf("settings %q %v", value, err)
+	}
+	var revision int64
+	if err := to.pool.QueryRow(ctx, `SELECT revision, rules::text FROM project_ruleset`).Scan(&revision, &value); err != nil || revision != 7 || value != `[{"id": "kept"}]` {
+		t.Fatalf("ruleset revision %d, rules %q, error %v", revision, value, err)
 	}
 	var n int
 	items, err := to.OutboxItems(ctx, 10)
@@ -204,6 +209,37 @@ func TestCopyTablesRefuses(t *testing.T) {
 	var n int
 	if err := to.pool.QueryRow(ctx, `SELECT count(*) FROM todos WHERE id = 'live'`).Scan(&n); err != nil || n != 1 {
 		t.Fatalf("the data there: %d %v", n, err)
+	}
+	if err := to.pool.QueryRow(ctx, `SELECT count(*) FROM project_ruleset WHERE revision = 1 AND rules = '[]'::jsonb`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("failed copy changed the seeded ruleset: %d %v", n, err)
+	}
+}
+
+func TestCopyTablesRefusesEditedRuleset(t *testing.T) {
+	ctx := t.Context()
+	from, err := Open(ctx, migratedDatabase(t, AllSets), AllSets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer from.Close()
+	for _, rules := range []string{`[]`, `[{"id":"destination"}]`} {
+		t.Run(rules, func(t *testing.T) {
+			to, err := Open(ctx, migratedDatabase(t, ManagerSet), ManagerSet)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer to.Close()
+			if _, err := to.pool.Exec(ctx, `UPDATE project_ruleset SET revision = 2, rules = $1`, rules); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := CopyTables(ctx, from, to, nil); !errors.Is(err, ErrNotEmpty) {
+				t.Fatalf("copied over an edited ruleset: %v", err)
+			}
+			var kept bool
+			if err := to.pool.QueryRow(ctx, `SELECT revision = 2 AND rules = $1::jsonb FROM project_ruleset`, rules).Scan(&kept); err != nil || !kept {
+				t.Fatalf("destination ruleset changed: %t, %v", kept, err)
+			}
+		})
 	}
 }
 
