@@ -2,9 +2,18 @@
 // reads and saves the pools the owner saved with optimistic revision checking, manages pure topology zones,
 // resolves pool targets (including per-machine directory translation), and reads/writes peer entity links.
 import { api, enc } from "./api";
-import { MANAGER_HEADER } from "./manager-choice";
 import type { CombinationLevel, CombinationVerdict, ExecutionSpec } from "./execution";
 import type { ModelProvider, ModelPurpose } from "./model-config";
+import {
+  purposePool,
+  purposePoolSlot,
+  registerPoolBindingSlot,
+  registerPoolSlotGroup,
+  saveRoutingPool,
+  type PoolBindingContext,
+  type PoolBindingSlot,
+  type PoolSlotGroup,
+} from "./pool-slots";
 
 export type ExecutionPoolKind = "node" | "api";
 export type ExecutionPoolMemberMode = "auto_matching" | "explicit";
@@ -256,47 +265,64 @@ export const deleteEntityLink = (id: string) =>
 
 // ── Purpose ↔ Pool Kind Compatibility & Binding Helpers ──────────────────
 
-export interface ExecutionPoolSlotSpec {
-  key: "chat" | "agent" | "triage" | "supervise" | "naming";
-  /** i18n keys of the slot's name, what it is for and (when it follows another slot) its unset option. */
-  labelKey: string;
-  hintKey: string;
-  inheritKey?: string;
-  /** The model-config purposes the slot covers; the first is the one whose record stores the slot's pool. */
-  purposeIds: readonly string[];
-  requiredKind: ExecutionPoolKind;
-  /** Where the pool reference lives: a purpose's model-config record, or session routing's triage/naming pool. */
-  store: "purpose" | "triage" | "naming";
-}
+/** A core binding slot: the pool-slot registry's binding slot (lib/pool-slots.ts). */
+export type ExecutionPoolSlotSpec = PoolBindingSlot;
+
+/** The core slot groups: the assistant's own conversations, and the light background work around them. */
+export const ASSISTANT_SLOT_GROUP: PoolSlotGroup = { id: "assistant", labelKey: "execution.pool_group_assistant", order: 10, defaultOpen: true };
+export const BACKGROUND_SLOT_GROUP: PoolSlotGroup = { id: "background", labelKey: "execution.pool_group_background", order: 20 };
+/** Where modules put the parts of work that run on pools (projects, roles) and the connectors' Agents. */
+export const WORK_SLOT_GROUP: PoolSlotGroup = { id: "work", labelKey: "execution.pool_group_work", order: 30 };
+export const CONNECTORS_SLOT_GROUP: PoolSlotGroup = { id: "connectors", labelKey: "execution.pool_group_connectors", order: 40 };
+
+const triagePool = (ctx: PoolBindingContext) =>
+  ctx.routing?.triagePoolId ?? purposePool("inbox.triage")(ctx);
 
 /** Core default capability bindings shown in compact top bars and L1 assistant settings. The slots store a pool
  *  reference the server resolves at every start (docs/assistant/execution-pools.md "Assistant purposes"). */
 export const PRIMARY_POOL_SLOTS: readonly ExecutionPoolSlotSpec[] = [
-  { key: "chat", labelKey: "execution.pool_slot_chat", hintKey: "execution.pool_slot_chat_hint", purposeIds: ["assistant.main", "assistant"], requiredKind: "node", store: "purpose" },
-  { key: "agent", labelKey: "execution.pool_slot_agent", hintKey: "execution.pool_slot_agent_hint", purposeIds: ["agent.new"], requiredKind: "node", store: "purpose" },
-  { key: "triage", labelKey: "execution.pool_slot_triage", hintKey: "execution.pool_slot_triage_hint", purposeIds: ["inbox.triage", "agent.delegate"], requiredKind: "api", store: "triage" },
+  purposePoolSlot({ id: "chat", group: "assistant", order: 10, labelKey: "execution.pool_slot_chat", hintKey: "execution.pool_slot_chat_hint", purposeIds: ["assistant.main", "assistant"], requiredKind: "node" }),
+  purposePoolSlot({ id: "agent", group: "assistant", order: 20, labelKey: "execution.pool_slot_agent", hintKey: "execution.pool_slot_agent_hint", purposeIds: ["agent.new"], requiredKind: "node" }),
+  {
+    id: "triage",
+    group: "background",
+    order: 10,
+    labelKey: "execution.pool_slot_triage",
+    hintKey: "execution.pool_slot_triage_hint",
+    purposeIds: ["inbox.triage", "agent.delegate"],
+    requiredKind: "api",
+    // Session routing's triage pool is the one control for sorting; the purpose's own pool is read while it is unset.
+    read: triagePool,
+    write: (poolId, ctx) => saveRoutingPool("triage_pool_id", poolId, ctx.manager),
+  },
 ];
 
-/** Secondary slot placed alongside Supervision settings (and under "More" in Pools studio). */
-export const SUPERVISE_POOL_SLOT: ExecutionPoolSlotSpec = {
-  key: "supervise",
+/** Secondary slot placed alongside Supervision settings (and in the background group in Pools studio). */
+export const SUPERVISE_POOL_SLOT: ExecutionPoolSlotSpec = purposePoolSlot({
+  id: "supervise",
+  group: "background",
+  order: 20,
   labelKey: "execution.pool_slot_supervise",
   hintKey: "execution.pool_slot_supervise_hint",
   inheritKey: "execution.pool_slot_supervise_inherit",
+  inheritFrom: "chat",
   purposeIds: ["assistant.supervise"],
   requiredKind: "node",
-  store: "purpose",
-};
+});
 
 /** Secondary slot for automatic session naming (pure API pool; unset follows triage). */
 export const NAMING_POOL_SLOT: ExecutionPoolSlotSpec = {
-  key: "naming",
+  id: "naming",
+  group: "background",
+  order: 30,
   labelKey: "execution.pool_slot_naming",
   hintKey: "execution.pool_slot_naming_hint",
   inheritKey: "execution.pool_slot_naming_inherit",
+  inheritFrom: "triage",
   purposeIds: [],
   requiredKind: "api",
-  store: "naming",
+  read: (ctx) => ctx.routing?.namingPoolId ?? "",
+  write: (poolId, ctx) => saveRoutingPool("naming_pool_id", poolId, ctx.manager),
 };
 
 export const EXECUTION_POOL_SLOTS: readonly ExecutionPoolSlotSpec[] = [
@@ -305,6 +331,9 @@ export const EXECUTION_POOL_SLOTS: readonly ExecutionPoolSlotSpec[] = [
   NAMING_POOL_SLOT,
 ];
 
+for (const g of [ASSISTANT_SLOT_GROUP, BACKGROUND_SLOT_GROUP, WORK_SLOT_GROUP, CONNECTORS_SLOT_GROUP]) registerPoolSlotGroup(g);
+for (const slot of EXECUTION_POOL_SLOTS) registerPoolBindingSlot(slot);
+
 /** The pool a slot names ("" none): the slot purpose's stored reference, or session routing's triage/naming pool. */
 export function slotPoolId(
   slot: ExecutionPoolSlotSpec,
@@ -312,33 +341,7 @@ export function slotPoolId(
   triagePoolId?: string,
   namingPoolId?: string,
 ): string {
-  if (slot.store === "naming") return namingPoolId ?? "";
-  if (slot.store === "triage") return triagePoolId ?? purposes.find((p) => p.id === slot.purposeIds[0])?.pool ?? "";
-  return purposes.find((p) => p.id === slot.purposeIds[0])?.pool ?? "";
-}
-
-/** The session routing preferences body the routing PUT takes, updating one routing pool field while preserving the rest. */
-async function saveRoutingPool(field: "triage_pool_id" | "naming_pool_id", poolId: string, manager?: string): Promise<void> {
-  const path = manager ? `/assistant/routing?manager=${enc(manager)}` : "/assistant/routing";
-  const { config } = await api<{ config: Record<string, unknown> }>(path);
-  const keep = [
-    "enabled",
-    "hide_routed_from_main",
-    "auto_triage",
-    "kb_project_fallback",
-    "triage_pool_id",
-    "naming_pool_id",
-    "project_model_sort",
-    "triage_prompt",
-    "general_master_id",
-    "general_escalations",
-    "task_assignments",
-    "master_escalations",
-  ] as const;
-  const body: Record<string, unknown> = {};
-  for (const k of keep) if (config[k] !== undefined) body[k] = config[k];
-  body[field] = poolId;
-  await api(path, { method: "PUT", body: JSON.stringify(body) });
+  return slot.read({ purposes, routing: { triagePoolId, namingPoolId } });
 }
 
 /** Saves a slot's pool reference ("" clears it): the purpose keeps its own model settings as the fallback. */
@@ -348,21 +351,8 @@ export async function saveSlotPool(
   purposes: readonly ModelPurpose[],
   manager?: string,
 ): Promise<void> {
-  if (slot.store === "triage") {
-    await saveRoutingPool("triage_pool_id", poolId, manager);
-    return;
-  }
-  if (slot.store === "naming") {
-    await saveRoutingPool("naming_pool_id", poolId, manager);
-    return;
-  }
-  const purpose = purposes.find((p) => p.id === slot.purposeIds[0]);
-  if (!purpose) throw new Error(slot.purposeIds[0]);
-  await api(`/model-config/purposes/${enc(purpose.id)}`, {
-    method: "PATCH",
-    json: { revision: purpose.revision, pool: poolId || null },
-    headers: manager ? { [MANAGER_HEADER]: manager } : undefined,
-  });
+  if (!slot.write) throw new Error(slot.id);
+  await slot.write(poolId, { purposes, manager });
 }
 
 export interface SlotBindingTarget {

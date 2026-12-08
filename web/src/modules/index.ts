@@ -3,6 +3,7 @@
 // feature flag) whose code is a dynamic import(), so importing this list loads no module's code and none of its strings.
 // App.tsx imports it once, before the first route is read. Adding a module: docs/web/web.md "Adding a module".
 import { registerModule, registeredModules, type ModuleDescriptor } from "../core/module-host";
+import { addPoolSlotSource } from "../lib/pool-slots";
 import { executionPoolsModule } from "./execution-pools/module";
 import { lark } from "./lark/module";
 import { projectsModule } from "./projects/module";
@@ -31,3 +32,12 @@ export function registerModules(list: readonly ModuleDescriptor[] = MODULES, str
 }
 
 registerModules();
+
+// Each module's execution pool slots (lib/pool-slots.ts): loaded when Pools Studio opens, never on the first screen.
+// Studio leaves out the slots of a module that is off.
+export const POOL_SLOT_SOURCES: readonly (() => Promise<unknown>)[] = [
+  () => import("./lark/pool-slots"),
+  () => import("./projects/pool-slots"),
+  () => import("./roles/pool-slots"),
+];
+for (const source of POOL_SLOT_SOURCES) addPoolSlotSource(source);

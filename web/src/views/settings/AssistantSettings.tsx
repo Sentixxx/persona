@@ -86,7 +86,7 @@ function useAssistantPoolBindingData(manager?: string) {
       toast(t(slot.requiredKind === "api" ? "execution.pool_slot_api_only" : "execution.pool_slot_node_only", { slot: label }), "error");
       return;
     }
-    setSavingKey(slot.key);
+    setSavingKey(slot.id);
     try {
       await saveSlotPool(slot, poolId, purposes, manager);
       toast(t("execution.pool_slot_saved", { slot: label }), "ok");
@@ -142,7 +142,7 @@ function PoolBindingRow({
         <select
           aria-label={label}
           value={currentValue}
-          disabled={binding.savingKey === slot.key || !purpose}
+          disabled={binding.savingKey === slot.id || !purpose}
           onChange={(e) => void binding.handleBind(slot, e.target.value)}
           className="w-full min-w-0 max-w-[240px] rounded-control bg-field px-3 py-2 text-[13px] text-ink shadow-inset-field sm:w-auto [@media(pointer:coarse)]:min-h-11"
         >
@@ -178,7 +178,7 @@ function AssistantModelPoolBindings({ binding }: { binding: ReturnType<typeof us
       {binding.loading ? (
         <div className="px-4 py-4"><Loading /></div>
       ) : (
-        PRIMARY_POOL_SLOTS.map((slot) => <PoolBindingRow key={slot.key} slot={slot} binding={binding} />)
+        PRIMARY_POOL_SLOTS.map((slot) => <PoolBindingRow key={slot.id} slot={slot} binding={binding} />)
       )}
     </Group>
   );

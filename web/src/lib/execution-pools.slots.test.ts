@@ -13,30 +13,31 @@ afterEach(() => {
 
 describe("execution pool slots", () => {
   it("store a pool reference on the purpose whose record runs it", () => {
-    const chat = PRIMARY_POOL_SLOTS.find((s) => s.key === "chat");
+    const chat = PRIMARY_POOL_SLOTS.find((s) => s.id === "chat");
     expect(chat?.purposeIds[0]).toBe("assistant.main");
-    expect(chat?.store).toBe("purpose");
-    expect(EXECUTION_POOL_SLOTS.find((s) => s.key === "supervise")?.purposeIds[0]).toBe("assistant.supervise");
+    expect(chat?.group).toBe("assistant");
+    expect(EXECUTION_POOL_SLOTS.find((s) => s.id === "supervise")?.purposeIds[0]).toBe("assistant.supervise");
   });
 
   it("read the pool ID directly, never matched back from model settings", () => {
-    const chat = PRIMARY_POOL_SLOTS.find((s) => s.key === "chat")!;
+    const chat = PRIMARY_POOL_SLOTS.find((s) => s.id === "chat")!;
     expect(slotPoolId(chat, [purpose("assistant.main", "fast-node")])).toBe("fast-node");
     expect(slotPoolId(chat, [purpose("assistant.main")])).toBe("");
   });
 
   it("make session routing's triage pool the one control for sorting", () => {
-    const triage = PRIMARY_POOL_SLOTS.find((s) => s.key === "triage")!;
-    expect(triage.store).toBe("triage");
+    const triage = PRIMARY_POOL_SLOTS.find((s) => s.id === "triage")!;
+    expect(triage.purposeIds[0]).toBe("inbox.triage");
     expect(triage.requiredKind).toBe("api");
     expect(slotPoolId(triage, [purpose("inbox.triage", "fast-api")])).toBe("fast-api");
     expect(slotPoolId(triage, [purpose("inbox.triage", "fast-api")], "other")).toBe("other");
   });
 
   it("exposes session routing's auto-naming API pool slot", () => {
-    expect(NAMING_POOL_SLOT.store).toBe("naming");
+    expect(NAMING_POOL_SLOT.purposeIds).toEqual([]);
+    expect(NAMING_POOL_SLOT.inheritFrom).toBe("triage");
     expect(NAMING_POOL_SLOT.requiredKind).toBe("api");
-    expect(EXECUTION_POOL_SLOTS.some((s) => s.key === "naming")).toBe(true);
+    expect(EXECUTION_POOL_SLOTS.some((s) => s.id === "naming")).toBe(true);
     expect(slotPoolId(NAMING_POOL_SLOT, [], "triage-api", "naming-api")).toBe("naming-api");
     expect(slotPoolId(NAMING_POOL_SLOT, [], "triage-api", "")).toBe("");
   });
@@ -59,7 +60,7 @@ describe("execution pool slots", () => {
       return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "content-type": "application/json" } });
     }));
 
-    const triage = PRIMARY_POOL_SLOTS.find((s) => s.key === "triage")!;
+    const triage = PRIMARY_POOL_SLOTS.find((s) => s.id === "triage")!;
     await saveSlotPool(triage, "triage-v2", [purpose("inbox.triage")]);
     await saveSlotPool(NAMING_POOL_SLOT, "naming-v2", []);
 
