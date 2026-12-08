@@ -22,6 +22,7 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/nodegraphwire"
 	"github.com/nwverse/persona/server/internal/project/projectadapt"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -1585,5 +1586,99 @@ func TestSessionReferenceHandoverCarriesAliasGrants(t *testing.T) {
 	}
 	if err := s.checkSessionReference(ctx, "new-box", succ.SessionID, "new-box", "hidden", sessiontree.ReferenceMessage); err == nil {
 		t.Fatal("handover expanded the alias-keyed read grant to message access")
+	}
+}
+
+// managerWithoutHandleFixture is a project whose node lost its manager handle (a failed manager restart cleared it
+// and left the node hibernated) while the manager conversation was filed as a child session of its own project node.
+// The explicit manages edge from the manager to the project node is still in the graph.
+func managerWithoutHandleFixture(t *testing.T) *Service {
+	t.Helper()
+	requireProjects(t)
+	f := newFakeHub().withMachine()
+	f.setSessions("server",
+		proto.Session{MachineID: "server", SessionID: "main-chat", Assistant: true, Status: proto.StatusIdle},
+		proto.Session{MachineID: "server", SessionID: "mgr-alpha", Assistant: true, Status: proto.StatusIdle, Cwd: "/work/alpha"},
+		proto.Session{MachineID: "server", SessionID: "w1", Status: proto.StatusIdle, Cwd: "/work/alpha"},
+	)
+	s := New(Options{Hub: f, Logf: testLogf(t)})
+	ctx := t.Context()
+	pstore := s.projectStore()
+	if err := pstore.InitializeProjectTree(ctx, "server", "main-chat"); err != nil {
+		t.Fatal(err)
+	}
+	alpha, err := pstore.CreateProject(ctx, assistantwire.ProjectRecord{
+		ProjectSpec: assistantwire.ProjectSpec{ID: "alpha", Name: "Alpha", Status: "active"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := projects.ProjectNodeKey(alpha.NodeKey)
+	node, err := s.sessionTreeStore().SessionTreeGet(ctx, key.MachineID, key.SessionID)
+	if err != nil || node == nil {
+		t.Fatalf("project node %s missing: %v", alpha.NodeKey, err)
+	}
+	empty, yes := "", true
+	if _, err := s.sessionTreeStore().SessionTreePatchRuntime(ctx, proto.SessionTreeRuntimePatch{
+		Machine: key.MachineID, Session: key.SessionID, Hibernated: &yes, ResumeHandle: &empty,
+	}, node.UpdatedAt); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"mgr-alpha", "w1"} {
+		subject := testProjectSubject(t, "session", runtimeListID("server", id))
+		if _, err := pstore.AssignProject(ctx, subject.Filing(assistantwire.ProjectAssignment{
+			ProjectID: alpha.ID, State: "assigned", Source: "user", UpdatedAt: time.Now(),
+		}), "owner", projectadapt.Apply); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []string{"mgr-alpha", "w1"} {
+		n, err := s.projectSessionNode(ctx, "server", id)
+		if err != nil || n == nil || n.Kind == proto.SessionTreeKindProject || n.ParentSessionID != key.SessionID {
+			t.Fatalf("%s was not filed under the project node: %+v, %v", id, n, err)
+		}
+	}
+	if _, err := s.nodeGraph().PutConnection(ctx, nodegraphwire.Connection{
+		Src:    nodegraphwire.SessionNodeID("server", "mgr-alpha"),
+		Dst:    nodegraphwire.SessionNodeID(key.MachineID, key.SessionID),
+		Kind:   nodegraphwire.ConnManages,
+		Perms:  []nodegraphwire.Perm{nodegraphwire.PermManage, nodegraphwire.PermRead, nodegraphwire.PermMessage},
+		Source: nodegraphwire.SourceExplicitBinding,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// A project manager is recognized by its explicit manages edge even when the project node lost its handle: it starts
+// and references work as the Assistant does instead of being told to use tree_spawn, a tool it does not have.
+func TestProjectManagerWithoutNodeHandleKeepsAssistantReach(t *testing.T) {
+	s := managerWithoutHandleFixture(t)
+	ctx := t.Context()
+	for _, tool := range []string{"task_plan", "agent_start", "conversation_new"} {
+		if err := s.projectToolRefusal(ctx, "server", "mgr-alpha", tool); err != nil {
+			t.Fatalf("project manager without a node handle was refused %s: %v", tool, err)
+		}
+	}
+	if err := s.requireUngovernedSession(ctx, "server", "mgr-alpha", sessiontree.ReferenceSpawnDescendant); err != nil {
+		t.Fatalf("project manager without a node handle was refused the Assistant's starts: %v", err)
+	}
+	for _, target := range []string{"w1", "main-chat"} {
+		if err := s.checkSessionReference(ctx, "server", "mgr-alpha", "server", target, sessiontree.ReferenceMessage); err != nil {
+			t.Fatalf("project manager without a node handle could not message %s: %v", target, err)
+		}
+	}
+}
+
+// A child session of the same project with no manages edge stays fenced: it starts work through tree_spawn.
+func TestProjectChildWithoutManagesEdgeStillUsesTreeSpawn(t *testing.T) {
+	s := managerWithoutHandleFixture(t)
+	ctx := t.Context()
+	want := i18n.Err("project.use_tree_spawn").Error()
+	for _, tool := range []string{"task_plan", "agent_start", "conversation_new"} {
+		err := s.projectToolRefusal(ctx, "server", "w1", tool)
+		if err == nil || err.Error() != want {
+			t.Fatalf("project child without a manages edge: %s refusal = %v, want %q", tool, err, want)
+		}
 	}
 }

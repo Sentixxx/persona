@@ -470,6 +470,10 @@ func (c *Component) projectEventRuntime(ctx context.Context, machine, session st
 func (c *Component) syncProjectFiling(ctx context.Context, a assistantwire.ProjectAssignment) {
 	key := projectNodeKey(a.NodeKey)
 	g := c.host.Graph()
+	if c.managesAssignedProject(ctx, key, a.ProjectID) {
+		// A project's manager is the project node's conversation, never an observed child filed under it.
+		return
+	}
 	n, err := getGraphTreeNode(ctx, g, key.MachineID, key.SessionID)
 	if err == nil && n != nil {
 		g.Emit(ctx, nodegraphwire.Event{
@@ -487,4 +491,22 @@ func (c *Component) syncProjectFiling(ctx context.Context, a assistantwire.Proje
 			}
 		}
 	}
+}
+
+// managesAssignedProject reports whether the session at key holds the manages edge to the node of the project it
+// is being filed into.
+func (c *Component) managesAssignedProject(ctx context.Context, key sessiontree.NodeKey, project assistantwire.ProjectID) bool {
+	if project == "" || key.SessionID == "" {
+		return false
+	}
+	p, err := c.projectStore().GetProject(ctx, project)
+	if err != nil || p.NodeKey == "" {
+		return false
+	}
+	pk := projectNodeKey(p.NodeKey)
+	pn, err := getGraphTreeNode(ctx, c.host.Graph(), pk.MachineID, pk.SessionID)
+	if err != nil || pn == nil {
+		return false
+	}
+	return c.managesProjectNode(ctx, key, *pn)
 }

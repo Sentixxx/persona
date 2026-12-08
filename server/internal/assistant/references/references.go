@@ -638,15 +638,47 @@ func (c *Component) graphSessionNode(ctx context.Context, machine, session strin
 	return nil, nil
 }
 
+// leadsProjectNode reports whether caller is the manager of the project that
+// node is or belongs to. It mirrors the projects component: the project node's
+// resume handle is the fast path, and the explicit manages edge from the caller
+// to the parent project node still identifies a manager whose handle was cleared.
 func (c *Component) leadsProjectNode(ctx context.Context, caller sessiontree.NodeKey, node proto.SessionTreeNode) bool {
-	if node.Kind != proto.SessionTreeKindProject || node.ResumeHandle == "" || node.ResumeHandle != caller.SessionID {
+	if node.Kind == proto.SessionTreeKindProject {
+		return node.ResumeHandle != "" && node.ResumeHandle == caller.SessionID && c.managesProjectNode(ctx, caller, node)
+	}
+	if node.ParentMachineID == "" || node.ParentSessionID == "" {
 		return false
 	}
-	if caller.MachineID != c.host.ReferenceMachine(node.MachineID) && caller.MachineID != c.host.ReferenceMachine(sessiontree.RuntimeMachine(node)) {
+	g := c.nodeGraph()
+	if g == nil {
 		return false
 	}
-	dst := nodegraphwire.SessionNodeID(node.MachineID, node.SessionID)
-	conns, err := c.nodeGraph().ListConnections(ctx, nodegraphwire.ConnFilter{Dst: &dst, Kind: nodegraphwire.ConnManages})
+	gn, err := g.GetNode(ctx, nodegraphwire.SessionNodeID(node.ParentMachineID, node.ParentSessionID))
+	if err != nil || gn == nil {
+		return false
+	}
+	parent, ok := nodegraph.SessionTreeNodeFromGraphNode(*gn)
+	if !ok || parent.Kind != proto.SessionTreeKindProject {
+		return false
+	}
+	return c.managesProjectNode(ctx, caller, parent)
+}
+
+// managesProjectNode reports whether the graph holds a manages edge from the
+// caller's session to the project node, and the caller runs on that node's machine.
+func (c *Component) managesProjectNode(ctx context.Context, caller sessiontree.NodeKey, project proto.SessionTreeNode) bool {
+	if project.Kind != proto.SessionTreeKindProject || caller.SessionID == "" {
+		return false
+	}
+	if caller.MachineID != c.host.ReferenceMachine(project.MachineID) && caller.MachineID != c.host.ReferenceMachine(sessiontree.RuntimeMachine(project)) {
+		return false
+	}
+	g := c.nodeGraph()
+	if g == nil {
+		return false
+	}
+	dst := nodegraphwire.SessionNodeID(project.MachineID, project.SessionID)
+	conns, err := g.ListConnections(ctx, nodegraphwire.ConnFilter{Dst: &dst, Kind: nodegraphwire.ConnManages})
 	if err != nil {
 		return false
 	}

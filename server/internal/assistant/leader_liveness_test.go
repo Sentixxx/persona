@@ -9,8 +9,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/projects"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 func setLeaderTiming(t *testing.T, grace, confirm time.Duration) {
@@ -209,4 +211,38 @@ func (s *Service) sessionTreeEventsHave(t *testing.T, kind proto.SessionTreeEven
 		}
 	}
 	return false
+}
+
+// A replacement manager whose start is refused (for example the tree's concurrency budget is full) leaves the project
+// node bound to its previous handle and running, so the manager is still recognized by its node and the next open
+// judges that handle again; a cleared, hibernated node with no handle would turn the manager into a worker.
+func TestProjectManagerRestartRefusalKeepsPreviousHandle(t *testing.T) {
+	setLeaderTiming(t, 0, time.Second)
+	s, f, dead := deadManagerFixture(t)
+	var p assistantwire.ProjectRecord
+	projectTreeRequest(t, s, http.MethodGet, "/api/v1/projects/work", "", 200, &p)
+	node := s.projectNodeForTest(t, p.NodeKey)
+	if node.ResumeHandle != dead || node.Hibernated {
+		t.Fatalf("fixture project node: %+v", node)
+	}
+	f.mu.Lock()
+	f.failAssistant = &rpc.Error{Code: "budget_exceeded", Message: "session tree concurrency budget exceeded"}
+	f.mu.Unlock()
+	if _, err := s.resumeProjectManager(t.Context(), node); err == nil {
+		t.Fatal("a refused replacement start reported success")
+	}
+	after := s.projectNodeForTest(t, p.NodeKey)
+	if after.ResumeHandle != dead || after.Hibernated || after.Hibernating {
+		t.Fatalf("a refused replacement start left the project node %+v, want handle %s and running", after, dead)
+	}
+}
+
+func (s *Service) projectNodeForTest(t *testing.T, nodeKey string) proto.SessionTreeNode {
+	t.Helper()
+	key := projects.ProjectNodeKey(nodeKey)
+	node, err := s.sessionTreeStore().SessionTreeGet(t.Context(), key.MachineID, key.SessionID)
+	if err != nil || node == nil {
+		t.Fatalf("project node %s: %v", nodeKey, err)
+	}
+	return *node
 }

@@ -362,6 +362,15 @@ func (c *Component) resumeProjectManager(ctx context.Context, node proto.Session
 	}
 	machineID := c.projectManagerMachine(ctx, p, node)
 	replaced := ""
+	// When the replacement conversation cannot be placed, the cleared handle is
+	// restored so the manager is still recognized by its project node.
+	var beforeClear proto.SessionTreeNode
+	rollback := false
+	defer func() {
+		if rollback {
+			c.restoreProjectManagerHandle(context.WithoutCancel(ctx), beforeClear)
+		}
+	}()
 	if !node.Hibernated && !node.Hibernating {
 		if !c.projectManagerReachable(ctx, machineID) {
 			return proto.SessionTreeNode{}, apierr.ErrOffline
@@ -374,9 +383,11 @@ func (c *Component) resumeProjectManager(ctx context.Context, node proto.Session
 		// old handle kept in the project's history, and a new conversation starts on the current settings.
 		c.host.Logf("project %s: manager conversation %s is not on %s; starting a new one", p.ID, textfmt.Short(node.ResumeHandle), machineID)
 		replaced = node.ResumeHandle
+		beforeClear = node
 		if node, err = c.clearProjectManagerHandle(ctx, node); err != nil {
 			return proto.SessionTreeNode{}, err
 		}
+		rollback = true
 		machineID = c.projectManagerMachine(ctx, p, node)
 	}
 	if node.Hibernated && c.boundProjectManagerLive(ctx, node) {
@@ -388,6 +399,7 @@ func (c *Component) resumeProjectManager(ctx context.Context, node proto.Session
 			Machine: node.MachineID, Session: node.SessionID, Hibernated: &no,
 		}, node.UpdatedAt)
 		if err == nil {
+			rollback = false
 			c.syncProjectManagesEdge(ctx, p, sessiontree.RuntimeMachine(resumed), resumed.ResumeHandle)
 		}
 		return resumed, err
@@ -448,13 +460,16 @@ func (c *Component) resumeProjectManager(ctx context.Context, node proto.Session
 	if startErr != nil {
 		// Leaving the claim on uncertain delivery makes the retry use the
 		// same start identity. A refusal releases the concurrency slot.
-		if !c.host.StartResultUnknown(startErr) && !c.host.SendUnknown(startErr) {
+		if c.host.StartResultUnknown(startErr) || c.host.SendUnknown(startErr) {
+			rollback = false
+		} else if !rollback {
 			yes := true
 			patch.Hibernated = &yes
 			_, _ = patchGraphRuntime(saveCtx, g, patch, node.UpdatedAt)
 		}
 		return proto.SessionTreeNode{}, startErr
 	}
+	rollback = false
 	if err := c.host.RecordLeaderSession(saveCtx, id, sess, pin); err != nil {
 		return proto.SessionTreeNode{}, err
 	}
@@ -488,6 +503,26 @@ func (c *Component) clearProjectManagerHandle(ctx context.Context, node proto.Se
 	return patchGraphRuntime(ctx, c.host.Graph(), proto.SessionTreeRuntimePatch{
 		Machine: node.MachineID, Session: node.SessionID, ResumeHandle: &empty, Hibernated: &yes, HibernatedAt: &zero,
 	}, node.UpdatedAt, db.ProjectManagerReboundEvent(node))
+}
+
+// restoreProjectManagerHandle undoes clearProjectManagerHandle after the replacement conversation failed to start:
+// the node gets its previous handle, runtime machine and running state back (releasing any start claim), unless
+// another start bound a handle in the meantime.
+func (c *Component) restoreProjectManagerHandle(ctx context.Context, before proto.SessionTreeNode) {
+	g := c.host.Graph()
+	cur, err := getGraphTreeNode(ctx, g, before.MachineID, before.SessionID)
+	if err != nil || cur == nil || cur.ResumeHandle != "" || before.ResumeHandle == "" {
+		return
+	}
+	handle, runtimeMachine := before.ResumeHandle, before.RuntimeMachine
+	hibernated, hibernating, hibernatedAt := before.Hibernated, before.Hibernating, before.HibernatedAt
+	if _, err := patchGraphRuntime(ctx, g, proto.SessionTreeRuntimePatch{
+		Machine: before.MachineID, Session: before.SessionID,
+		ResumeHandle: &handle, RuntimeMachine: &runtimeMachine,
+		Hibernated: &hibernated, Hibernating: &hibernating, HibernatedAt: &hibernatedAt,
+	}, cur.UpdatedAt); err != nil {
+		c.host.Logf("restore project manager handle %s: %v", textfmt.Short(before.ResumeHandle), err)
+	}
 }
 
 func (c *Component) nameProjectManager(ctx context.Context, p assistantwire.ProjectRecord) {
