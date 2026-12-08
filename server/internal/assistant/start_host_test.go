@@ -52,6 +52,7 @@ func TestTaskPlanStartHost(t *testing.T) {
 		failed                     string   // the task's error code
 	}{
 		{name: "companion connected", launcher: "agy", launchers: companionLaunchers(), want: []string{"agy"}},
+		{name: "shell wrapper with companion", launcher: "agy-wrapper", launchers: append(companionLaunchers(), proto.Launcher{Name: "agy-wrapper", Agent: "agy", Source: "path", Assistant: true}), want: []string{""}},
 		{name: "no companion", launcher: "agy", launchers: paneLaunchers(), want: []string{""}},
 		{name: "companion went away", launcher: "agy", launchers: companionLaunchers(), away: true, want: []string{"agy", ""}},
 		{name: "named herdr", launcher: "agy", host: proto.EngineHerdr, launchers: companionLaunchers(), want: []string{"herdr"}},
@@ -150,6 +151,7 @@ func TestAgentStartHost(t *testing.T) {
 		want       []string
 	}{
 		{name: "companion connected", args: `"launcher":"agy"`, launchers: companionLaunchers(), want: []string{"agy"}},
+		{name: "shell wrapper with companion", args: `"launcher":"agy-wrapper"`, launchers: append(companionLaunchers(), proto.Launcher{Name: "agy-wrapper", Agent: "agy", Source: "path", Assistant: true}), want: []string{""}},
 		{name: "no companion", args: `"launcher":"agy"`, launchers: paneLaunchers(), want: []string{""}},
 		{name: "companion went away", args: `"launcher":"agy"`, launchers: companionLaunchers(), away: true, want: []string{"agy", ""}},
 		{name: "named herdr", args: `"launcher":"agy","host":"herdr"`, launchers: companionLaunchers(), want: []string{"herdr"}},

@@ -753,8 +753,9 @@ var reasonKeys = map[string]map[string]string{
 	"pane_foreground_unknown": {"unreadable": "rpc-errors.pane_foreground_unreadable"},
 	"unsupported":             {"engine_unsupported": "rpc-errors.engine_unsupported"},
 	proto.CodeLauncherIncompatible: {
-		"inbox_launcher_unsupported": "rpc-errors.inbox_launcher_unsupported",
-		"traex_inbox_only":           "rpc-errors.traex_inbox_only",
+		"agy_companion_launcher_unsupported": "rpc-errors.agy_companion_launcher_unsupported",
+		"inbox_launcher_unsupported":         "rpc-errors.inbox_launcher_unsupported",
+		"traex_inbox_only":                   "rpc-errors.traex_inbox_only",
 	},
 }
 
