@@ -18,11 +18,18 @@ const render = (input: Item[]) => {
 const input = (seq: number, text: string, kind = "conversation"): Item => ({ id: `${seq}#0`, seq, role: "user", kind: "text", text, source: { kind, title: "Build review", conversation_id: "test-source" } });
 
 describe("source messages in the actual transcript renderer", () => {
-  it.each(["conversation", "patrol", "followup", "supervision", "future-kind"])("renders %s at the source, not the user", (kind) => {
+  it.each(["conversation", "patrol", "followup", "supervision", "future-kind"])("renders %s at the source, not the user", async (kind) => {
     const host = render([input(1, "Checks passed", kind)]);
+    await vi.waitFor(() => expect(host.querySelector("[data-message-source]")).not.toBeNull());
     expect(host.querySelector("[data-user-bubble]")).toBeNull();
     expect(host.querySelector("[data-message-source]")?.getAttribute("data-message-source")).toBe(kind);
-    expect(host.textContent).toContain("@Build review");
+    if (kind === "conversation") {
+      expect(host.querySelector('[data-source-card="conversation"]')).not.toBeNull();
+      expect(host.querySelector(".chat-source-label")).toBeNull();
+      expect(host.textContent).toContain("Build review");
+    } else {
+      expect(host.textContent).toContain("@Build review");
+    }
   });
 
   it("shows each scheduled check as a compact, non-user bubble with a reversible preview", async () => {
@@ -55,7 +62,7 @@ describe("source messages in the actual transcript renderer", () => {
   });
 
   it("shows the source once for consecutive messages", () => {
-    const host = render([input(1, "First report"), input(2, "Second report")]);
+    const host = render([input(1, "First report", "patrol"), input(2, "Second report", "patrol")]);
     expect(host.querySelectorAll(".chat-source-label")).toHaveLength(1);
     expect(host.querySelectorAll("[data-message-source]")).toHaveLength(2);
   });
@@ -131,5 +138,113 @@ describe("source messages in the actual transcript renderer", () => {
       expect(host.textContent).toContain("User handed control back.");
       expect(host.textContent).not.toContain("This is an event reported by an extension");
     }
+  });
+
+  it("renders internal routed cards as a clean clickable link card without raw syntax", () => {
+    const raw = [
+      "请审核这张内部卡片（agent_question）。",
+      "interaction_id=scr_devbox_agy-herdr-core-t1jy_9639045d61cd kind=screen machine=devbox session_id=agy-herdr-core-t1jy",
+      "",
+      "调用 interaction_answer，使用下方卡片发起方的 machine 和 session_id，并在 reason 中简要说明理由。",
+      '{"interaction_id":"scr_devbox_agy-herdr-core-t1jy_9639045d61cd","machine":"devbox","session_id":"agy-herdr-core-t1jy","answers":{"<question>":"<option>"},"reason":"<reason>"}',
+    ].join("\n");
+    const item: Item = {
+      id: "10#0",
+      seq: 10,
+      role: "user",
+      kind: "text",
+      text: raw,
+      source: { kind: "conversation", title: "Persona", conversation_id: "main" },
+    };
+    const host = render([item]);
+    const card = host.querySelector('[data-routed-card="scr_devbox_agy-herdr-core-t1jy_9639045d61cd"]');
+    expect(card).not.toBeNull();
+    const link = card?.querySelector<HTMLAnchorElement>("a");
+    expect(link).not.toBeNull();
+    expect(link?.getAttribute("href")).toBe("/s/devbox/agy-herdr-core-t1jy");
+    expect(card?.textContent).toContain("agy-herdr-core-t1jy");
+    expect(card?.textContent).toContain("devbox");
+    expect(card?.textContent).not.toContain("interaction_id=");
+    expect(card?.textContent).not.toContain("kind=screen");
+    expect(card?.textContent).not.toContain("请审核这张内部卡片");
+    expect(card?.textContent).not.toContain("interaction_answer");
+    expect(card?.querySelector("button[aria-expanded]")).toBeNull();
+
+    act(() => link?.click());
+    expect(location.pathname).toBe("/s/devbox/agy-herdr-core-t1jy");
+    expect(history.state).toEqual({ card: "scr_devbox_agy-herdr-core-t1jy_9639045d61cd" });
+  });
+
+  it("links session-less routed cards to the request page and preserves the ask summary", () => {
+    const raw = [
+      "请审核这张内部卡片（extension_approval）。",
+      "interaction_id=ix_permission kind=permission machine=server tool=enkeep_rerun",
+      "Rerun extraction",
+    ].join("\n");
+    const host = render([input(11, raw)]);
+    const link = host.querySelector<HTMLAnchorElement>('[data-routed-card="ix_permission"] a');
+    expect(link?.getAttribute("href")).toBe("/requests/ix_permission");
+    expect(link?.textContent).toContain("Rerun extraction");
+    expect(link?.textContent).toContain("enkeep_rerun");
+    expect(link?.textContent).not.toContain("interaction_id=");
+  });
+
+  it("renders A2A messages as a rich link card without protocol boilerplate", () => {
+    const raw = [
+      "Persona A2A 任务 a2a-task-0001 来自 devbox/caller-0001，状态为 submitted。",
+      "这是会话间的消息。原有任务范围和用户审批要求继续有效。",
+      "用任务 ID 调用 a2a_report，可以提问、报告失败或提交结果。",
+      "",
+      "请检查 **构建产物** 并回传日志。",
+    ].join("\n");
+    const host = render([input(12, raw, "conversation")]);
+    const card = host.querySelector('[data-source-card="a2a"]');
+    expect(card).not.toBeNull();
+    const link = card?.querySelector<HTMLAnchorElement>("a");
+    expect(link?.getAttribute("href")).toBe("/s/devbox/caller-0001");
+    expect(card?.textContent).toContain("请检查 构建产物 并回传日志。");
+    expect(card?.textContent).not.toContain("a2a_report");
+    expect(card?.textContent).not.toContain("这是会话间的消息");
+  });
+
+  it("renders supervision batches as clickable task cards with task titles and stripped syntax", () => {
+    const raw = [
+      "📋 督办：你派出去的任务有 2 个要你处理",
+      "（这是 Persona 的督办消息，不是用户发的。）",
+      '<persona-supervision level="triage" />',
+      "1. 任务「修复 Linux CI 构建」（todo_ci1，signal=review）：待逐项复核，不代表完成；在 devbox session_id=worker-ci",
+      "   验收标准用 todo_get 取原文",
+      "   它说：所有单测已通过。",
+      "2. 任务「排查消息桥接断连」（todo_bridge2，signal=stuck）：卡住了，请现在处置；在 devbox session_id=worker-bridge",
+    ].join("\n");
+    const host = render([input(13, raw, "supervision")]);
+    const card = host.querySelector('[data-source-card="supervision"]');
+    expect(card).not.toBeNull();
+    const links = [...card!.querySelectorAll<HTMLAnchorElement>("a")];
+    expect(links).toHaveLength(2);
+    expect(links[0].getAttribute("href")).toBe("/todos?id=todo_ci1");
+    expect(links[1].getAttribute("href")).toBe("/todos?id=todo_bridge2");
+    expect(card?.textContent).toContain("修复 Linux CI 构建");
+    expect(card?.textContent).toContain("排查消息桥接断连");
+    expect(card?.textContent).toContain("所有单测已通过");
+    expect(card?.textContent).not.toContain("todo_get");
+    expect(card?.textContent).not.toContain("session_id=");
+    expect(card?.textContent).not.toContain("signal=review");
+  });
+
+  it("renders Persona notices as clean clickable link cards", () => {
+    const raw = [
+      "🔔 这段对话派出去的任务「重构链接卡片」已验收，结束了：https://hub.example/todos?id=todo_99",
+      "验收说明：视觉与单测已验收",
+      "（这是 Persona 的通知，不是用户发的消息。）",
+    ].join("\n");
+    const host = render([input(14, raw, "notice")]);
+    const card = host.querySelector('[data-source-card="notice"]');
+    expect(card).not.toBeNull();
+    const link = card?.querySelector<HTMLAnchorElement>("a");
+    expect(link?.getAttribute("href")).toBe("/todos?id=todo_99");
+    expect(card?.textContent).toContain("重构链接卡片");
+    expect(card?.textContent).toContain("验收说明：视觉与单测已验收");
+    expect(card?.textContent).not.toContain("这是 Persona 的通知");
   });
 });
