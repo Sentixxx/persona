@@ -198,6 +198,9 @@ func (n *Node) startOnce(ctx context.Context, cwd, launcher, prompt, resume, wor
 	if !explicitSpeed {
 		argv, codex = n.codexLauncher(ctx, launcher)
 	}
+	if !codex && kind == "codex" && nativeHerdrCoreHost(n.startKind(ctx)) {
+		argv, codex = []string{launcher}, true
+	}
 	if treeWriterFrom(ctx).Path != "" {
 		if codex && kind == "codex" && backendLaunchFrom(ctx) == nil {
 			argv = n.treeWriterArgs(ctx, cwd, launcher, argv)
@@ -434,6 +437,19 @@ func (n *Node) startOnce(ctx context.Context, cwd, launcher, prompt, resume, wor
 	if err := n.writeAgentMCPConfig(); err != nil {
 		return nil, err
 	}
+	args := "--session-id " + id
+	if resumeWithTranscript {
+		args = "--resume " + id
+	}
+	planThen := planThenOf(mode, execution.PlanThen)
+	line := n.claudeCommandLine(lineSpec, args+modeFlags(mode, effort)+planThenFlags(mode, planThen), shellQuote)
+	if execution.SecretTicket != "" {
+		line = n.withSecretTicket(line, launcher, execution.SecretTicket, shellQuote)
+	}
+	ctx, err = n.prepareHerdrCoreProgram(ctx, launch, line, id)
+	if err != nil {
+		return nil, err
+	}
 	created, err := n.newTab(ctx, launch, cwd, ws, tabName, id) // retire.go
 	if err != nil {
 		return nil, err
@@ -443,12 +459,6 @@ func (n *Node) startOnce(ctx context.Context, cwd, launcher, prompt, resume, wor
 		_ = renameSlot(ctx, launch, created.SlotID, name)
 	}
 
-	// A session without a usable transcript starts again under its id.
-	args := "--session-id " + id
-	if resumeWithTranscript {
-		args = "--resume " + id
-	}
-	planThen := planThenOf(mode, execution.PlanThen)
 	n.notePaneStart(launcher) // not in the agent sandbox unless a managed launcher (agentsandbox.go)
 	st := sessionState{ModelSource: execution.Source, Pane: pane, Launcher: launcher, ConfigDir: execution.ConfigDir, Cwd: cwd, StartedAt: time.Now().UTC(), Model: execution.Model, ModelEffort: effort, ModelFingerprint: execution.Fingerprint,
 		PlanThen: planThen, TaskInstructions: execution.TaskInstructions, TaskInstructionFile: instructionFile, TaskInstructionChannel: instructionChannel}
@@ -482,10 +492,6 @@ func (n *Node) startOnce(ctx context.Context, cwd, launcher, prompt, resume, wor
 	// herdr told it is Claude (hostherdr.go): a launcher that wraps another binary is otherwise not seen as one. The
 	// node's directory in front, the assistant's environment left out (agentenv.go).
 	shells := n.startPaneShells(ctx, launch, created)
-	line := n.claudeCommandLine(lineSpec, args+modeFlags(mode, effort)+planThenFlags(mode, planThen), shellQuote)
-	if execution.SecretTicket != "" { // through personad launch --ticket; the spec herdr resumes with keeps none (secretenv.go)
-		line = n.withSecretTicket(line, launcher, execution.SecretTicket, shellQuote)
-	}
 	cmd := withHerdrAgent(typedHerdrAgent(launch, "claude", shells...), line)
 	cmd = n.treeAgentStartCommand(ctx, cmd, id, shellQuote, shells...)
 	if cdFirst(ctx) { // a launcher switch in a shell that is not in the conversation's folder (launcher_switch.go)

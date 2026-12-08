@@ -967,6 +967,10 @@ func (n *Node) resumeCodex(ctx context.Context, launch host.Launcher, id string,
 	if err := os.WriteFile(file, b, 0o600); err != nil {
 		return err
 	}
+	ctx, err = n.prepareHerdrCoreProgram(ctx, launch, shellQuote(n.bin)+" codex-start "+shellQuote(file), "")
+	if err != nil {
+		return err
+	}
 	created, err := n.newTab(ctx, launch, st.Cwd, ws, tabName, id)
 	if err != nil {
 		return err

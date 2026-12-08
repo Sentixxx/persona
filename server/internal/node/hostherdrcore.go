@@ -276,7 +276,7 @@ func (h *herdrCoreHost) SendText(context.Context, host.PaneRef, string) error {
 // SendKeys passes Persona's key names through: herdr-core takes the same spelling ("enter", "esc", "shift+tab",
 // "ctrl+u", "up", "backspace"…).
 func (h *herdrCoreHost) SendKeys(ctx context.Context, pane host.PaneRef, keys ...string) error {
-	return inputErr(h.c.Keys(ctx, pane.ID, keys...))
+	return inputErr(herdrCoreSendKeys(ctx, h.c, pane.ID, keys...))
 }
 
 // Prompt is terminal.send: a paste and a submit. The terminal is looked at first: once the agent has exited, its last

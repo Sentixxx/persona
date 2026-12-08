@@ -1,5 +1,14 @@
 # Windows pitfalls
 
+## Herdr App native launches
+
+Prepare `terminal.run` arguments before creating a Claude/Codex pane. A PowerShell pane sourcing a POSIX start file
+still invokes Git Bash. Native launches skip shell settling and typed-start retry, retain the private Codex message
+helper, and carry hook environment explicitly. Set `keep` off so losing an Agent cannot restore a configured Git Bash
+shell. Resume creates a fresh terminal; shell-pane reuse is refused. Custom launchers use PowerShell profiles with
+literal arguments and PowerShell 7 / system PowerShell fallback. Bash rc functions require migration.
+See `docs/integrations/herdr-core.md`.
+
 Read this before changing the Windows node (#1090), or developing or testing `personad` on a Windows computer. See [windows.md](../operations/windows.md) for the design and current status.
 
 ## Release packages and native verification

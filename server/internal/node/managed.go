@@ -551,6 +551,12 @@ func Launch(ctx context.Context, name string, args []string, ticket string) erro
 		// Prefer the probe's on-disk CLI before agentExecutable would look in the user's shell.
 		exe = managedProbeExecutable(agent)
 	}
+	if exe == "" && os.Getenv("PERSONA_HERDR_NATIVE") == "1" {
+		exe = herdrCoreNativeExecutable(agent)
+		if exe == "" {
+			return fmt.Errorf("personad launch: %s native executable not found", agent)
+		}
+	}
 	if exe == "" {
 		exe, err = agentExecutable(agent)
 		if err != nil {
@@ -657,6 +663,13 @@ func LaunchWithSecrets(ctx context.Context, ticket string, argv []string) error 
 		return errors.New("personad launch --ticket: only -- claude …")
 	}
 	exe, err := exec.LookPath(argv[0])
+	if os.Getenv("PERSONA_HERDR_NATIVE") == "1" {
+		argv, err = herdrCoreFallbackArgv(herdrCoreNativeExecutable(argv[0]), argv)
+		if err != nil {
+			return err
+		}
+		exe = argv[0]
+	}
 	if err != nil {
 		if exe, err = agentExecutable(argv[0]); err != nil {
 			return fmt.Errorf("personad launch: %w", err)

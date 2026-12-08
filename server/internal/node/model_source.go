@@ -50,6 +50,9 @@ func (n *Node) sourceClaudeSettingsFor(ctx context.Context, launcher, cwd, setti
 	if managed, ok := n.managedLauncher(launcher); ok {
 		probe = Probe{Env: providerEnv(managed, "", "", false), Args: managed.Args}
 	} else {
+		if nativeHerdrCoreHost(n.startKind(ctx)) {
+			return settings, nil // no verified profile endpoint; never probe a POSIX rc file for this launch
+		}
 		var err error
 		probe, err = n.keptProbe(ctx, launcher)
 		if err != nil {

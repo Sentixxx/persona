@@ -172,6 +172,9 @@ func (t *typedStart) preserveScript() (name string, content []byte) {
 // again types the same line once more, for a shell that did not take it (startLineRejected): its start file is still
 // there, so nothing of it ran. A file the shell has read (and removed) is not typed again.
 func (t *typedStart) again(ctx context.Context) error {
+	if herdrCoreProgramIn(ctx) != nil {
+		return errors.New("a native terminal start cannot be replayed")
+	}
 	if t.path != "" {
 		if _, err := os.Stat(t.path); err != nil {
 			return fmt.Errorf("the start file is gone (the shell ran it): %w", err)
@@ -194,6 +197,10 @@ func (n *Node) typeStart(ctx context.Context, launch host.Launcher, created *hos
 // typeStartMode is typeStart with closeOnError controlling only its own failure cleanup. Work agents keep the terminal
 // on every error because launch.Run cannot prove an accepted command did not run; other starts retain closeNewTab.
 func (n *Node) typeStartMode(ctx context.Context, launch host.Launcher, created *host.Created, ws, anchor, cmd string, closeOnError bool, shells ...string) (*typedStart, error) {
+	if herdrCoreProgramIn(ctx) != nil {
+		// terminal.run already started this program. No shell, start file, or input.
+		return &typedStart{launch: launch, created: created}, nil
+	}
 	if err := windowsPaneShellError(shells...); err != nil {
 		if closeOnError {
 			n.closeNewTab(ctx, launch, created, ws)

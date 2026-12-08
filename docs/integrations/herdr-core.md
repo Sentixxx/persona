@@ -109,6 +109,42 @@ isolating the four issues in "Why not combine by default":
   with `terminal.kill`. Tested on an owned instance: after ctrl+c terminal stayed `live` with a foreground shell; after kill it was `finished`,
   with no revival after the keep grace period (`TestHerdrCoreLiveCloseKeep`).
 
+### Windows program starts (#22310)
+
+On Windows, Claude/Codex starts and resumes prepare their launch before creating a terminal
+(`node/hostherdrcore_program_windows.go`, `control.go`, `codex_start.go`, `retire.go`). The Create row above describes
+the unchanged Unix path. Windows `terminal.run` receives explicit `argv`, `cwd`, `env`, and `no_parent`, retaining
+layout placement and conflict cleanup. There is no shell settling, start script or command paste. Only Persona's
+generated launcher line is unquoted, without executing shell expansions.
+
+Cold Codex lookup and Claude's plugin-version check also use on-disk discovery. PowerShell functions are not probed
+as POSIX aliases. Managed provider source headers remain verified; an unverified profile endpoint receives no inferred
+source header. Windows menu navigation followed by Enter waits for the selection redraw between keys, because native
+Claude can discard an Enter batched with the movement.
+
+- Claude starts its native executable with the existing settings, MCP config, plugins, model, permissions and
+  session/resume arguments. Its first prompt still follows readiness and transcript verification (`firstprompt.go`).
+- Codex starts `personad codex-start <private file>` directly. The existing helper claims the file and passes the
+  first message as one native argument, preserving source/provider handling and the Windows command-line limit.
+  Discovery includes the usual Windows CLI locations. Managed providers retain `personad launch`, its node RPC,
+  provider environment and sandbox handling. Secret-ticket launches also use native arguments.
+- The core supplies `HC_TERMINAL_ID`. Persona overlays `PERSONA_HOME`, `PERSONA_AGENT`, terminal identity, profile and
+  guard variables, and blanks inherited assistant-only variables. Hooks/MCP still name the node binary and directory.
+- Shell-dependent launchers use PowerShell 7 on PATH or in its standard installation, then system Windows PowerShell.
+  Literal arguments travel through `-EncodedCommand`; the selected PowerShell loads its own profile. Bash rc functions
+  must move to that profile or become managed launchers. There is no Git Bash fallback.
+- Native terminals use `keep: false`: exit, process loss and Close finish the terminal without a replacement shell.
+  Resume opens a fresh terminal with the saved launcher/session. Exited panes reject messages. Reusing a shell pane
+  (Run Agent Here / a failed start's kept pane) is refused before launch; select a new tab. Generic `Run` retains its
+  shell guard. Close stays `terminal.kill`, leaving the finished record for the app.
+
+Client capabilities remain as documented in Findings: no colored reads, live stream or arbitrary text without Enter.
+Enabling those requires attach framing, input ownership, backpressure, reconnection and compatible client rendering.
+
+Focused Windows tests: `go test ./internal/node -run '^TestHerdrCoreNative' -count=1 -v`. Real-agent checks are opt-in:
+set `PERSONA_TEST_HERDR_NATIVE=1`, `HC_BIN` to hc and `PERSONA_TEST_BIN` to the candidate personad. The test uses an
+owned session with isolated HC/XDG paths, exercises both installed CLIs and stops only that session.
+
 ### Layout document
 
 Herdr App keeps its spaces and tabs in the core's `herdr-app` document (`doc.get` / `doc.set`, checked 2026-11-09 on 0.1.19):

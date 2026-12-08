@@ -562,6 +562,9 @@ func (n *Node) plainPluginWorktreeSettings(ours, cwd string) (string, error) {
 // launcherOwnSettings is the --settings the launcher's alias gives claude, "" for none (plain claude, a managed
 // launcher, a function, an alias without one). The list is read first when it has not been since the node started.
 func (n *Node) launcherOwnSettings(ctx context.Context, launcher string) string {
+	if nativeHerdrCoreHost(n.startKind(ctx)) {
+		return "" // PowerShell profile functions are not POSIX launcher aliases
+	}
 	if launcher == "" || launcher == "claude" {
 		return ""
 	}
