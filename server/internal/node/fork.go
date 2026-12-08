@@ -32,31 +32,38 @@ func (n *Node) forkable(s proto.Session) bool {
 	if !forkTarget(s) {
 		return false
 	}
-	if isGuest, _, _, _, _ := n.guestSessionInfoFast(s.SessionID, s.Cwd); isGuest {
-		return false
-	}
+	var transcriptID string
 	if s.SourceKind == proto.SourceRuntime {
-		if s.Capabilities != nil && s.Capabilities.Fork {
-			return true
-		}
-		t := n.runtimes.transcriptOf(s.SessionID)
-		if t != "" {
-			if isGuest, _, _, _, _ := n.guestSessionInfoFast(t, s.Cwd); isGuest {
+		if s.Capabilities == nil || !s.Capabilities.Fork {
+			transcriptID = n.runtimes.transcriptOf(s.SessionID)
+			if transcriptID == "" || (s.Agent != "" && s.Agent != "claude") ||
+				n.runtimeAssistant(s.SessionID) || n.claudeTranscript(transcriptID, false) == "" {
 				return false
 			}
 		}
-		return t != "" && (s.Agent == "" || s.Agent == "claude") &&
-			!n.runtimeAssistant(s.SessionID) && n.claudeTranscript(t, false) != ""
+	} else {
+		switch s.SourceKind {
+		case "", proto.SourceClaudeTerminal, proto.SourceClaudeDesktop, proto.SourceClaudeBg:
+		default:
+			return false
+		}
+		if (s.Agent != "" && s.Agent != "claude") || !validID(s.SessionID) {
+			return false
+		}
+		if _, codex := n.codexSource(s.SessionID); codex || n.runtimeAssistant(s.SessionID) || n.claudeTranscript(s.SessionID, false) == "" {
+			return false
+		}
 	}
-	switch s.SourceKind {
-	case "", proto.SourceClaudeTerminal, proto.SourceClaudeDesktop, proto.SourceClaudeBg:
-	default:
+	// Resolve Guest identity only for a supported fork; every admitted fork still passes both identity fences.
+	if isGuest, _, _, _, _ := n.guestSessionInfoFast(s.SessionID, s.Cwd); isGuest {
 		return false
 	}
-	if _, codex := n.codexSource(s.SessionID); codex || (s.Agent != "" && s.Agent != "claude") || !validID(s.SessionID) || n.runtimeAssistant(s.SessionID) {
-		return false
+	if transcriptID != "" {
+		if isGuest, _, _, _, _ := n.guestSessionInfoFast(transcriptID, s.Cwd); isGuest {
+			return false
+		}
 	}
-	return n.claudeTranscript(s.SessionID, false) != ""
+	return true
 }
 
 func forkTarget(s proto.Session) bool {

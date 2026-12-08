@@ -107,8 +107,22 @@ func TestSessionListAllocatesOneList(t *testing.T) {
 	const rows = 300
 	n := runtimeListNode(t, rows)
 	per := bytesPerRun(20, func() { n.sessionList(context.Background(), false) })
+	t.Logf("a list of %d rows allocates %.0f bytes", rows, per)
 	if most := 1.125 * rows * float64(unsafe.Sizeof(proto.Session{})); per > most {
 		t.Errorf("a list of %d rows allocates %.0f bytes, want at most %.0f", rows, per, most)
+	}
+}
+
+func TestForkabilityKeepsGuestFenceAfterCapabilityCheck(t *testing.T) {
+	n := runtimeListNode(t, 1)
+	row := proto.Session{SessionID: listID(0), Agent: "pi", SourceKind: proto.SourceRuntime, Status: proto.StatusIdle,
+		Capabilities: &proto.SessionCapabilities{Fork: true}}
+	if !n.forkable(row) {
+		t.Fatal("owner's native runtime fork was refused")
+	}
+	n.state.revokeGuest(row.SessionID, guestMeeting)
+	if n.forkable(row) {
+		t.Fatal("native runtime fork bypassed the revoked Guest fence")
 	}
 }
 
