@@ -8,7 +8,7 @@ let session: Session | undefined;
 const apiOp = vi.fn();
 const ended: unknown[][] = [];
 vi.mock("./ops", () => ({ apiOp: (...a: unknown[]) => apiOp(...a) }));
-vi.mock("./store", () => ({ getSession: () => session, endInteraction: (...a: unknown[]) => ended.push(a) }));
+vi.mock("./store", () => ({ cardSessionRow: () => session, getSession: () => session, endInteraction: (...a: unknown[]) => ended.push(a) }));
 
 const { answerCard } = await import("./card-answer");
 const { allowBody, denyBody } = await import("./quick-answers");
@@ -45,6 +45,23 @@ describe("answerCard", () => {
     apiOp.mockResolvedValue({});
     expect(await answerCard(work, { answers: { "What next?": "Leave it" } })).toEqual({ ok: true, already: false });
     expect(await answerCard(work, { dismiss: true })).toEqual({ ok: true, already: false });
+    expect(apiOp).toHaveBeenCalledTimes(2);
+  });
+
+  it("allows message-answered questions when the session can send even without approve", async () => {
+    session = { machine_id: "m", session_id: "a", source_kind: "claude_cli", capabilities: { read: true, send: true, approve: false } } as Session;
+    const work: Interaction = {
+      ...ix, kind: "question", tool_name: "persona_triage",
+      questions: [{ question: "What next?", options: [{ label: "Continue" }, { label: "Leave it", action: "defer" }] }],
+    };
+    const asyncCodex: Interaction = {
+      ...ix, id: "cxq_1", kind: "question", tool_name: "request_user_input_async",
+      questions: [{ question: "Which target?", options: [{ label: "A" }, { label: "B" }] }],
+    };
+    apiOp.mockResolvedValue({});
+    expect(await answerCard(work, { answers: { "What next?": "Continue" } })).toEqual({ ok: true, already: false });
+    expect(await answerCard(asyncCodex, { answers: { "Which target?": "A" } })).toEqual({ ok: true, already: false });
+    expect(await answerCard(ix, allowBody())).toEqual({ ok: false, error: "此会话不允许审批" });
     expect(apiOp).toHaveBeenCalledTimes(2);
   });
 

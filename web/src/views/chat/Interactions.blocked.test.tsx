@@ -161,11 +161,27 @@ describe("a card the page can't answer", () => {
   it("a manager work card has no line: its local defer and dismiss still work", async () => {
     const work = { ...question, id: "work_1", tool_name: "persona_triage", questions: [{ question: "What next?", options: [{ label: "Handled, continue" }, { label: "Leave it", action: "defer" }] }] } as Interaction;
     Object.assign(getState(), { interactions: [work] });
-    upsertSession(unjoined);
+    upsertSession(subagent);
     await render(<InteractionCard ix={work} />);
     expect(line()).toBeNull();
     expect(locked(option("Leave it"))).toBe(false);
     expect(locked(option("Handled, continue"))).toBe(true);
+  });
+
+  it("message-answered questions stay answerable on send-only sessions without approve", async () => {
+    const claudeCli = row({ read: true, send: true, approve: false, attach: false }, "claude_cli");
+    const work = { ...question, id: "work_2", tool_name: "persona_triage", questions: [{ question: "What next?", options: [{ label: "Handled, continue" }, { label: "Leave it", action: "defer" }] }] } as Interaction;
+    const asyncCodex = { ...question, id: "cxq_2", tool_name: "request_user_input_async" } as Interaction;
+    upsertSession(claudeCli);
+    Object.assign(getState(), { interactions: [work] });
+    await render(<InteractionCard ix={work} />);
+    expect(line()).toBeNull();
+    expect(locked(option("Handled, continue"))).toBe(false);
+
+    Object.assign(getState(), { interactions: [asyncCodex] });
+    await render(<InteractionCard ix={asyncCodex} />);
+    expect(line()).toBeNull();
+    expect(locked(option("A"))).toBe(false);
   });
 });
 

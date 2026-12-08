@@ -26,7 +26,7 @@ import { plainMarkdown } from "../../lib/plain-markdown";
 import { cardToolName, mcpServerLabel } from "../../lib/turns";
 import { isCommandInput, isSecretHandoff, isSecretRun, optionDisplay, secretHandoffInput, secretRunInput } from "../../lib/tool-detail";
 import { RecommendedTag } from "../../ui/RecommendedTag";
-import { dropAnswered, getSession, useStore, type AnsweredCard as Answered } from "../../lib/store";
+import { cardSessionRow, dropAnswered, getSession, useStore, type AnsweredCard as Answered } from "../../lib/store";
 import { useChildRow } from "../../lib/use-child-sessions";
 import { isSide } from "../../lib/side-fold";
 import { Button, Collapse, cx, EASE, Kbd, Loading, Menu, SECRET_INPUT, toast, useMenu } from "../../ui/atoms";
@@ -1270,7 +1270,7 @@ function ElicitationCard({ ix }: { ix: Interaction }) {
   // a card that moves on the page (the one above it answered) is drawn anew: it picks up what was typed and opened
   const [values, setValues] = useState<Values>(() => elicitationDraft(ix.id)?.values ?? defaults(form?.requested_schema));
   const [opened, setOpened] = useState<string | undefined>(() => elicitationDraft(ix.id)?.opened);
-  const canApprove = useStore(() => interactionCanAnswer(ix, getSession(ix.machine_id, ix.session_id)));
+  const canApprove = useStore(() => interactionCanAnswer(ix, cardSessionRow(ix.machine_id, ix.session_id)));
   useEffect(() => saveElicitationDraft(ix.id, form?.requested_schema, { values, opened }), [ix.id, form?.requested_schema, values, opened]);
   const [busy, setBusy] = useState<ElicitationAction | "dismiss" | null>(null);
   const go = async (body: Record<string, unknown>, key: ElicitationAction | "dismiss") => {
@@ -1595,7 +1595,7 @@ export function InteractionCard({ ix }: { ix: Interaction }) {
   // a child session's card on its parent's page (#5120): its row is the one the parent's chat holds (a paging hub's
   // summary, which the store's complete rows never have)
   const child = useChildRow(ix.machine_id, ix.session_id);
-  const block = useStore(() => answerBlock(ix, child ?? getSession(ix.machine_id, ix.session_id)));
+  const block = useStore(() => answerBlock(ix, child ?? cardSessionRow(ix.machine_id, ix.session_id)));
   const canApprove = block === null;
   const managerWork = ix.kind === "question" && (ix.tool_name === "persona_triage" || isSessionReview(ix));
   // an answer still on its way (the hub away, apiOp retrying) holds the card, also after leaving the chat and coming back

@@ -6,7 +6,7 @@
 import { useContext, useState } from "react";
 import { answerCard } from "../../lib/card-answer";
 import { answerBlock } from "../../lib/format";
-import { getSession, useStore, type AnsweredCard, type State } from "../../lib/store";
+import { cardSessionRow, useStore, type AnsweredCard, type State } from "../../lib/store";
 import { choiceOptions, isSuggestionCard, leavesDock, pickedOption, type ChoiceOption, type QuestionCall } from "../../lib/suggestion-cards";
 import type { Interaction } from "../../lib/types";
 import { t } from "../../i18n";
@@ -41,7 +41,7 @@ export function InlineChoices(props: Ref & { /** The reply's words are folded ab
   const waiting = useStore((s) => waitingCard(s, props));
   const answered = useStore((s) => answeredCard(s, props));
   const card = waiting && isSuggestionCard(waiting) ? waiting : undefined;
-  const block = useStore(() => (card ? answerBlock(card, getSession(mid, sid)) : null));
+  const block = useStore(() => (card ? answerBlock(card, cardSessionRow(mid, sid)) : null));
   const [local, setLocal] = useState<string>();
   const [busy, setBusy] = useState(false);
   const q = card?.questions?.[0] ?? (answered && isSuggestionCard(answered.ix) ? answered.ix.questions?.[0] : undefined);

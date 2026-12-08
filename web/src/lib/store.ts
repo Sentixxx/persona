@@ -486,6 +486,8 @@ function listedRows(): Map<string, Session> {
 /** The row that says whether a card's session is hidden (#8584). On a paging hub a chat detail kept from an opened chat
  *  is not refreshed by summary deltas: the list's row decides, else the card's exact lookup, and only then any row. */
 export function cardSessionRow(mid: string, sid: string): Session | undefined {
+  const deleted = deletedConversation(mid, sid);
+  if (deleted) return deleted;
   if (state.features.includes(SESSIONS_LIST_FEATURE)) {
     const id = cardIdentity(mid, sid);
     const row = listedRows().get(id) ?? cardRows.get(id)?.row;
@@ -567,11 +569,14 @@ async function lookUpCardSession(id: string, mid: string, sid: string) {
     if (!current()) return;
     const found = page?.sessions?.[0];
     const row = found && runtimeIdentity(found) === id ? found : undefined;
+    const prev = cardRows.get(id)?.row;
     cardRows.set(id, { row, fresh: true });
     cardRetries.delete(id);
     if (row) {
       rememberSessionRow(row);
       notify(); // what reads the card's row (can it be answered, is its folder hidden) reads it again
+    } else if (prev) {
+      notify();
     }
   } catch {
     if (!current()) return;
@@ -613,10 +618,12 @@ export function getState() {
 }
 
 export function getSession(mid: string, sid: string): Session | undefined {
+  const id = runtimeIdentity({ machine_id: mid, session_id: sid } as Session);
   return deletedConversation(mid, sid) ?? (state.sessions[mid] ?? []).find((s) => s.session_id === sid)
     ?? state.assistant?.conversations.find((s) => s.machine_id === mid && s.session_id === sid)
     ?? state.sessionSummaries.find((s) => s.machine_id === mid && s.session_id === sid)
-    ?? rowHints.get(runtimeIdentity({ machine_id: mid, session_id: sid } as Session));
+    ?? rowHints.get(id)
+    ?? cardRows.get(id)?.row;
 }
 
 /** Complete snapshots replace optional fields as well: omitted task arrays must not survive from an older snapshot.
@@ -1110,7 +1117,13 @@ if (typeof document !== "undefined") {
   document.addEventListener("visibilitychange", () => {
     if (!pageInFront()) return;
     if (pushedHidden) todosPushed();
-    if (!stopped && (!ws || Date.now() - lastMessage > 40_000)) connect();
+    if (!stopped) {
+      if (cardRetries.size > 0) {
+        cardRetries.clear();
+        lookUpCardSessions(true);
+      }
+      if (!ws || Date.now() - lastMessage > 40_000) connect();
+    }
   });
 }
 if (typeof window !== "undefined") {
@@ -1205,6 +1218,7 @@ function onMessage(msg: Record<string, unknown>, refreshOnHello: () => Promise<v
       setAgentListMode(state.features.includes(SESSIONS_LIST_FEATURE));
       taskRowsAsked.clear();
       forgetCardRows(true); // asked again on this connection; the answers stand until then
+      lookUpCardSessions(true);
       void lookUpTaskAgents();
       // subscriptions are per connection: chats resubscribe from what they have either way
       sessionListeners.forEach((ls) => ls.forEach((l) => l.reconnected?.()));

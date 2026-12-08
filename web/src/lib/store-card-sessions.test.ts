@@ -1,7 +1,7 @@
 // A pending card on a paging hub: child sessions (#5120) and off-page root sessions (#6432) need one exact lookup,
 // so capability checks work wherever the card appears, not only after opening the Agent.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { connect, getSession, getState, reset } from "./store";
+import { cardSessionRow, connect, getSession, getState, rememberSessionRow, reset, upsertSession } from "./store";
 import { directoryVisibleCards, stateCounts } from "./sessions";
 import { runtimeSessions } from "./runtime-list";
 import { interactionCanAnswer } from "./format";
@@ -318,5 +318,42 @@ describe("directory-hidden cards on a paging hub", () => {
     await settle();
     await vi.advanceTimersByTimeAsync(10 * 60_000);
     expect(lookups.length).toBe(before);
+  });
+
+  it("keeps a pending card answerable via cardSessionRow even after rowHints evicts 100+ other rows", async () => {
+    exactRows = [rootSession];
+    await pagingHub([]);
+    Socket.last.push({ type: "interaction", interaction: rootCard });
+    await settle();
+    expect(interactionCanAnswer(rootCard, cardSessionRow("demo", "off-page"))).toBe(true);
+    for (let i = 0; i < 120; i++) {
+      rememberSessionRow({ ...rootSession, session_id: `other-${i}` });
+    }
+    expect(interactionCanAnswer(rootCard, cardSessionRow("demo", "off-page"))).toBe(true);
+    expect(interactionCanAnswer(rootCard, getSession("demo", "off-page"))).toBe(true);
+  });
+
+  it("prefers the fresh exact lookup over a stale cached detail row on a paging hub", async () => {
+    exactRows = [rootSession];
+    await pagingHub([]);
+    upsertSession({ ...rootSession, capabilities: { read: true, approve: false } });
+    Socket.last.push({ type: "interaction", interaction: rootCard });
+    await settle();
+    expect(interactionCanAnswer(rootCard, cardSessionRow("demo", "off-page"))).toBe(true);
+  });
+
+  it("re-looks up pending card sessions on a resumed reconnect after forgetCardRows(true)", async () => {
+    exactRows = [{ ...rootSession, capabilities: { read: true, approve: false } }];
+    await pagingHub([]);
+    Socket.last.push({ type: "interaction", interaction: rootCard });
+    await settle();
+    expect(lookups).toHaveLength(1);
+    expect(interactionCanAnswer(rootCard, cardSessionRow("demo", "off-page"))).toBe(false);
+
+    exactRows = [rootSession];
+    Socket.last.push({ type: "hello", resumed: true, features: ["sessions_list", "sessions_lookup"] });
+    await settle();
+    expect(lookups).toHaveLength(2);
+    expect(interactionCanAnswer(rootCard, cardSessionRow("demo", "off-page"))).toBe(true);
   });
 });

@@ -39,16 +39,30 @@ export function isStoppedAgent(s: Session | undefined): boolean {
   return Boolean(c && c.read === true && c.terminal === true && !c.send);
 }
 
+/** Question cards delivered via session.send rather than an approval hook can be answered whenever the session allows
+ *  sending messages (e.g. claude_cli / claude_bg / codex_history with send: true, approve: false). */
+function isMessageAnsweredQuestion(ix: Partial<Pick<Interaction, "kind" | "tool_name">>): boolean {
+  return ix.kind === "question" && (ix.tool_name === "persona_triage" || ix.tool_name === "request_user_input_async");
+}
+
 /** A script request explicitly outside a session has no session-source approval
  *  policy. A nonempty session id still requires its real session metadata. */
-export function interactionCanAnswer(ix: Pick<Interaction, "session_id">, session: Session | undefined): boolean {
-  return ix.session_id === "" || sessionCan(session, "approve");
+export function interactionCanAnswer(
+  ix: Pick<Interaction, "session_id"> & Partial<Pick<Interaction, "kind" | "tool_name">>,
+  session: Session | undefined,
+): boolean {
+  if (ix.session_id === "") return true;
+  if (sessionCan(session, "approve")) return true;
+  return isMessageAnsweredQuestion(ix) && sessionCan(session, "send");
 }
 
 /** Why this page can't answer a card (#7497), as iOS (#6868) and Android (`approvalBlockedReason`) say it: null when it
  *  can; "attach" when linking the session live would let it (a Codex thread Persona hasn't joined yet); else "computer",
  *  an unknown session included. */
-export function answerBlock(ix: Pick<Interaction, "session_id">, session: Session | undefined): "attach" | "computer" | null {
+export function answerBlock(
+  ix: Pick<Interaction, "session_id"> & Partial<Pick<Interaction, "kind" | "tool_name">>,
+  session: Session | undefined,
+): "attach" | "computer" | null {
   if (interactionCanAnswer(ix, session)) return null;
   return sessionCan(session, "attach") ? "attach" : "computer";
 }
