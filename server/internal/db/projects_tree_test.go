@@ -426,9 +426,13 @@ func TestProjectLeaderRegistrationPersistsBindingAndHistory(t *testing.T) {
 	}
 	key := projectNodeKey(p.NodeKey)
 	oldHandle := "obsolete-session"
+	current, err := d.SessionTreeGet(ctx, key.MachineID, key.SessionID)
+	if err != nil || current == nil {
+		t.Fatalf("project runtime before patch: %+v, %v", current, err)
+	}
 	if _, err := d.SessionTreePatchRuntime(ctx, proto.SessionTreeRuntimePatch{
 		Machine: key.MachineID, Session: key.SessionID, ResumeHandle: &oldHandle,
-	}, time.Time{}); err != nil {
+	}, current.UpdatedAt); err != nil {
 		t.Fatal(err)
 	}
 	values := map[string]any{"assistant": map[string][]string{"leaders": {"new-lead"}}}
