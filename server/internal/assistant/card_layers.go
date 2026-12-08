@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -77,6 +78,7 @@ const (
 	cardLeadStalled        = "lead_stalled"         // lead_stall.go notifyLeadStalled: a task leader still stuck after its nudge
 	cardAgentPermission    = "agent_permission"     // an Agent's tool approval
 	cardAgentQuestion      = "agent_question"       // an Agent's question or screen dialog
+	cardWorkTriage         = "work_triage"          // agents_work_act.go openCard: the manager's own triage card about an Agent's blocked turn (persona_triage)
 	cardAgentReply         = "agent_reply"          // agents_reply.go: an Agent still waits for an answer
 	cardRelayRefusal       = "relay_refusal"        // relay_refusal.go
 	cardAskHeld            = "ask_held"             // ask_route.go quietRemind
@@ -188,6 +190,7 @@ var cardCategories = map[string]int{
 	cardLeadStalled:        cardCatNone, // a stuck task leader after its nudge: the platform's escalation, not one of the six
 	cardAgentPermission:    cardCatNone, // an Agent's tool approval: its supervisor's
 	cardAgentQuestion:      cardCatNone, // an Agent's question: its supervisor answers
+	cardWorkTriage:         cardCatNone, // the manager's triage of an Agent's blocked turn: the session's supervisor or project master answers
 	cardAgentReply:         cardCatNone, // an Agent waiting for an answer: its supervisor's
 	cardRelayRefusal:       cardCatNone, // a relay refused: between conversations
 	cardAskHeld:            cardCatNone, // a held card's reminder: the supervisor did not handle it
@@ -409,6 +412,17 @@ func (s *Service) inputCardSourceWithWhy(ix proto.Interaction, escalated bool, w
 		return cardAgentPlan
 	}
 	return cardAgentQuestion
+}
+
+// pushCardSource is the ledger source of card ix's push. It refines inputCardSourceWithWhy for reporting only: a
+// manager-made triage card (assistantwire.WorkCardTool) that reaches the owner unescalated counts as work_triage, so
+// the ledger tells a leaked triage card apart from an Agent's own question. Routing keeps reading inputCardSource.
+func (s *Service) pushCardSource(ix proto.Interaction, escalated bool, whyOwner string) string {
+	src := s.inputCardSourceWithWhy(ix, escalated, whyOwner)
+	if src == cardAgentQuestion && ix.ToolName == assistantwire.WorkCardTool {
+		return cardWorkTriage
+	}
+	return src
 }
 
 // cardLedgerKey keeps the counts (Store.Setting), cardLedgerDays days of them; cardLedgerToldKey the last day told to

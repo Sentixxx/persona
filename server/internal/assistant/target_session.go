@@ -66,6 +66,8 @@ type targetSession struct {
 	Project   assistantwire.ProjectEffective
 	ReportTo  []string
 	Routed    bool
+	// General: the route is the general (unsorted) manager, not a project or direction master assigned to the source.
+	General bool
 }
 
 // resolveTargetSession chooses the receiving conversation for an outgoing
@@ -176,7 +178,7 @@ func (s *Service) resolveTargetSession(ctx context.Context, subject deliverySubj
 	if slices.Contains(cfg.Leaders, general) {
 		target := s.targetConversation(ctx, cfg, general)
 		if target.SessionID != subject.Source.SessionID {
-			target.Routed = true
+			target.Routed, target.General = true, true
 			if _, exists, _ := s.directionSnapshot(ctx, general); wake && exists {
 				manager, err := s.wakeUnsortedLeader(ctx)
 				if err != nil {

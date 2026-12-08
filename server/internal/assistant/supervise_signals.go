@@ -1514,8 +1514,9 @@ func (s *Service) superviseWatch(ctx context.Context, now time.Time) {
 	s.sessionReviewTick(ctx, now)
 	s.recheckOutageHolds(ctx, now)
 	s.recheckRoutedQuestions(ctx, now)
-	s.askTick(now)                 // cards held past their time go up a rung (ask_route.go)
-	s.handOverUnreviewed(ctx, now) // a review a side conversation left waiting goes to the main one's follow-up (side_handover.go)
+	s.askTick(now)                  // cards held past their time go up a rung (ask_route.go)
+	s.retryUnreviewedQuestions(now) // internal questions whose reviewer lookup failed look again (card_nonowner_route.go)
+	s.handOverUnreviewed(ctx, now)  // a review a side conversation left waiting goes to the main one's follow-up (side_handover.go)
 	routed := s.routedSessions()
 	s.pruneTurns(ctx) // the turns' ledger: read before the first signal (what was told before a restart is not told again), closed tasks off it
 	s.recoverTaskInboxEvents(ctx)

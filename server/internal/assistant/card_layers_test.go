@@ -629,3 +629,28 @@ func TestCardLedgerReportIncludesPerKindBreakdown(t *testing.T) {
 		t.Errorf("held ask_held leaked into Bugs line:\n%s", report)
 	}
 }
+
+// A manager triage card (persona_triage) that reaches the owner unescalated is counted as work_triage, apart from an
+// Agent's own question; routing still reads it as an Agent's question, and an escalation keeps its why_owner kind.
+func TestCardLedgerSeparatesTriageCards(t *testing.T) {
+	s, _ := newQuietService(t)
+	triage := proto.Interaction{ID: "work_ledger", Kind: proto.IxQuestion, ToolName: assistantwire.WorkCardTool,
+		Questions: []proto.Question{{Question: "Continue?"}}}
+	agent := triage
+	agent.ID, agent.ToolName = "ix_ledger", "AskUserQuestion"
+	if got := s.pushCardSource(triage, false, ""); got != cardWorkTriage {
+		t.Fatalf("triage push source = %q, want %q", got, cardWorkTriage)
+	}
+	if got := s.inputCardSource(triage, false); got != cardAgentQuestion {
+		t.Fatalf("triage routing source = %q, want %q (reporting only)", got, cardAgentQuestion)
+	}
+	if got := s.pushCardSource(agent, false, ""); got != cardAgentQuestion {
+		t.Fatalf("agent question push source = %q, want %q", got, cardAgentQuestion)
+	}
+	if got := s.pushCardSource(triage, true, whyOnlyOwnerKnow); got == cardWorkTriage || cardCategoryOf(got) == cardCatNone {
+		t.Fatalf("escalated triage card lost its owner-decision kind: %q", got)
+	}
+	if cat, ok := cardCategories[cardWorkTriage]; !ok || cat != cardCatNone {
+		t.Fatalf("work_triage category = %d (known %t), want none of the six", cat, ok)
+	}
+}

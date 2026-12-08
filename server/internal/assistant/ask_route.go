@@ -422,7 +422,10 @@ func (s *Service) askLadder(ctx context.Context, ix proto.Interaction) (ladder [
 		if !routable(ix) || !s.internalCard(ix) || s.ownerStartedSupervisorPermission(ctx, ix) {
 			return nil, "", "", false
 		}
-		to, home := s.internalReviewer(ctx, ix)
+		to, home, err := s.internalReviewer(ctx, ix)
+		if err != nil && !errors.Is(err, errNoInternalReviewer) {
+			s.logf("ask %s: %v", ix.ID, err)
+		}
 		if to == "" || home == "" || to == sid {
 			return nil, "", "", false
 		}
@@ -438,6 +441,9 @@ func (s *Service) askLadder(ctx context.Context, ix proto.Interaction) (ladder [
 	}
 	t, found := s.taskOf(ctx, machine, sid)
 	if !found || t.Supervision == nil {
+		if master, at := s.assignedProjectMaster(ctx, cfg, ix, machine, sid); master != "" {
+			return []string{master}, "", cmp.Or(at, home), true
+		}
 		return nil, "", "", false
 	}
 	switch t.Supervision.state(t) {
@@ -473,6 +479,32 @@ func (s *Service) askLadder(ctx context.Context, ix proto.Interaction) (ladder [
 		return []string{lead, cfg.Main}, t.ID, home, true
 	}
 	return []string{lead}, t.ID, home, true
+}
+
+// assignedProjectMaster is the Project Master (or direction master) project routing already assigned to machine/sid,
+// a session no supervised task owns, with the machine it is on: the one session triage's notify_master names. ""
+// when routing assigned none, assigned only the general manager, or the master is the asker or main. A read-only
+// look comes first, so a session without an assigned master never starts sorting or wakes a project.
+func (s *Service) assignedProjectMaster(ctx context.Context, cfg Settings, ix proto.Interaction, machine, sid string) (string, string) {
+	subject := deliverySubject{Kind: deliveryCard, Source: SessionRef{MachineID: machine, SessionID: sid}, Review: true,
+		Ladder: true, Screen: ix.Kind == proto.IxScreen, ContextText: interactionRoutingContext(ix)}
+	assigned := func(t targetSession) bool {
+		return t.Routed && !t.General && t.SessionID != "" && t.SessionID != sid && t.SessionID != cfg.Main
+	}
+	if peek, err := s.resolveTargetSession(ctx, subject, false); err != nil || !peek.Routed || peek.General {
+		return "", ""
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), internalReviewerTimeout)
+	defer cancel()
+	target, err := s.resolveTargetSession(ctx, subject, true)
+	if err != nil {
+		s.logf("ask %s: project master: %v", ix.ID, err)
+		return "", ""
+	}
+	if !assigned(target) {
+		return "", ""
+	}
+	return target.SessionID, s.canonical(target.MachineID)
 }
 
 // routeAsk sends new card ix to its supervisor instead of the user (announce); false when it is not one to route.

@@ -1261,3 +1261,38 @@ func TestAskEscalatePreservesLongMultiParagraphReason(t *testing.T) {
 		t.Fatalf("escalated reason = %q, want %q", shown.Delegate, wantReason)
 	}
 }
+
+// A session with no supervised to-do but an assigned Project Master has that master as its only rung, as session
+// triage's notify_master names it; without an assigned master the ladder stays empty.
+func TestAskRouteLadderUsesAssignedProjectMasterWithoutTodo(t *testing.T) {
+	e := newRouteEnv(t, nil, true)
+	projectMasterStarts(t, e, true)
+	ctx := context.Background()
+	q := triageCard("ix_ladder_none", "standalone-none")
+	if ladder, _, _, ok := e.s.askLadder(ctx, q); ok {
+		t.Fatalf("a session with no to-do and no master got a ladder: %v", ladder)
+	}
+	if n := len(e.f.started()); n != 0 {
+		t.Fatalf("a session without an assigned master started %d sessions", n)
+	}
+
+	assignProjectSession(t, e.s, "ladder-project", "standalone-master")
+	q = triageCard("ix_ladder_master", "standalone-master")
+	ladder, todo, home, ok := e.s.askLadder(ctx, q)
+	if !ok || len(ladder) != 1 || todo != "" || home == "" {
+		t.Fatalf("assigned project master is not the only rung: ladder=%v todo=%q home=%q ok=%t", ladder, todo, home, ok)
+	}
+	if slices.Contains([]string{"", "conv1", "lead1", "standalone-master"}, ladder[0]) {
+		t.Fatalf("rung %q is not the project master", ladder[0])
+	}
+}
+
+// A to-do-less session whose master cannot be started gets no ladder: the card falls to the fail-closed reviewer path.
+func TestAskRouteLadderProjectMasterFailureGivesNoRung(t *testing.T) {
+	e := newRouteEnv(t, nil, true)
+	assignProjectSession(t, e.s, "ladder-failing", "standalone-fail")
+	projectMasterStarts(t, e, false)
+	if ladder, _, _, ok := e.s.askLadder(context.Background(), triageCard("ix_ladder_fail", "standalone-fail")); ok {
+		t.Fatalf("a failed master activation became a rung: %v", ladder)
+	}
+}

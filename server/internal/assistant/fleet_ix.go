@@ -90,6 +90,12 @@ type pending struct {
 	// when the user views the card in an app (owner_card_expiry.go).
 	seenTTL         time.Duration
 	deadlineChanged chan struct{}
+	// reviewerRetry: an internal question shown without a reviewer after a transient lookup failure waits for the next
+	// supervise tick to look again (retryUnreviewedQuestions); reviewerRetries counts the attempts, reviewerShown
+	// whether the apps already have it (card_nonowner_route.go showUnreviewedQuestion).
+	reviewerRetry   bool
+	reviewerRetries int
+	reviewerShown   bool
 	// remindTimer fires once after pendingReminderDelay to re-push an unanswered owner-facing card (#16159).
 	remindTimer *time.Timer
 	reminded    bool
@@ -443,6 +449,10 @@ func (s *Service) firePendingReminder(id string, p *pending) {
 		return
 	}
 	if s.directoryHiddenSession(ix.MachineID, ix.SessionID) || s.muted(ix.MachineID, ix.SessionID) || s.quietSession(ix.MachineID, ix.SessionID) {
+		return
+	}
+	// A manager triage card is not an owner decision: one that leaked to the owner is not rung a second time.
+	if s.pushCardSource(ix, false, "") == cardWorkTriage {
 		return
 	}
 	s.notifyInteraction(ix, s.machineName(ix.MachineID), s.linkCovers(ix))

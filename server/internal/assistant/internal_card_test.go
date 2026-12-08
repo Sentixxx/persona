@@ -3,6 +3,7 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -385,7 +386,7 @@ func TestMainCreatesIndependentInternalReviewer(t *testing.T) {
 	s.noBackground = false
 	cfg := s.settings(context.Background())
 	ix := proto.Interaction{MachineID: cfg.MachineID, SessionID: cfg.Main, Kind: proto.IxPermission, ToolName: "Read"}
-	to, home := s.internalReviewer(context.Background(), ix)
+	to, home, _ := s.internalReviewer(context.Background(), ix)
 	if to == "" || to == cfg.Main || home == "" || s.settings(context.Background()).BackgroundSupervisor != to {
 		t.Fatalf("root reviewer was not independently registered: to=%q home=%q", to, home)
 	}
@@ -445,18 +446,18 @@ func TestMainInternalReviewerIsIndependentOfItsSourceTask(t *testing.T) {
 	}
 	ix := askPermission("ix_main_on_task", "conv1")
 	ix.MachineID = "server"
-	to, home := e.s.internalReviewer(ctx, ix)
+	to, home, _ := e.s.internalReviewer(ctx, ix)
 	if to != "bg1" || home != "server" {
 		t.Fatalf("main approval followed a lower task supervisor: %q on %q", to, home)
 	}
 	setSettings(t, e.s, func(v *Settings) { v.BackgroundSupervisorMachineID = "review-machine" })
-	to, home = e.s.internalReviewer(ctx, ix)
+	to, home, _ = e.s.internalReviewer(ctx, ix)
 	if to != "bg1" || home != "review-machine" {
 		t.Fatalf("background reviewer migration lost its machine: %q on %q", to, home)
 	}
 	setSettings(t, e.s, func(v *Settings) { v.MainMachineID = "main-machine" })
 	ix.SessionID = "lead1"
-	to, home = e.s.internalReviewer(ctx, ix)
+	to, home, _ = e.s.internalReviewer(ctx, ix)
 	if to != "conv1" || home != "main-machine" {
 		t.Fatalf("upward approval ignored main's confirmed machine: %q on %q", to, home)
 	}
@@ -548,5 +549,36 @@ func TestInternalQueuePersistenceFailureEndsWithoutAuthorization(t *testing.T) {
 	}
 	if e.pushesOf(ix.ID) != 0 || len(workEventsOf(e.s, "ask_internal_delivery_failed")) != 1 {
 		t.Fatal("queue failure pushed to the owner or lost its failure receipt")
+	}
+}
+
+// internalReviewer tells "nothing configured" (errNoInternalReviewer) apart from a transient failure to resolve one.
+func TestInternalReviewerReportsWhyItHasNone(t *testing.T) {
+	e := newRouteEnv(t, nil, true)
+	ctx := context.Background()
+	assignProjectSession(t, e.s, "reviewer-failing", "standalone-rv")
+	projectMasterStarts(t, e, false)
+	to, _, err := e.s.internalReviewer(ctx, triageCard("ix_rv_transient", "standalone-rv"))
+	if to != "" || err == nil || errors.Is(err, errNoInternalReviewer) {
+		t.Fatalf("transient failure not reported: to=%q err=%v", to, err)
+	}
+	projectMasterStarts(t, e, true)
+	if to, home, err := e.s.internalReviewer(ctx, triageCard("ix_rv_ok", "standalone-rv")); err != nil || to == "" || home == "" {
+		t.Fatalf("resolvable reviewer: to=%q home=%q err=%v", to, home, err)
+	}
+	unconfigured := newRouteEnv(t, nil, true)
+	setSettings(t, unconfigured.s, func(v *Settings) { v.Main, v.BackgroundSupervisor, v.Leaders = "", "", nil })
+	if to, _, err := unconfigured.s.internalReviewer(ctx, askQuestion("ix_rv_none", "standalone-none")); to != "" || !errors.Is(err, errNoInternalReviewer) {
+		t.Fatalf("unconfigured reviewer: to=%q err=%v", to, err)
+	}
+}
+
+// The reviewer lookup has its own budget: a caller whose deadline is already spent still gets a reviewer.
+func TestInternalReviewerOwnsItsDeadline(t *testing.T) {
+	e := newRouteEnv(t, nil, true)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if to, _, err := e.s.internalReviewer(ctx, askQuestion("ix_rv_deadline", "standalone-d")); err != nil || to == "" {
+		t.Fatalf("spent caller deadline starved the reviewer lookup: to=%q err=%v", to, err)
 	}
 }

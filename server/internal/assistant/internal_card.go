@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -229,18 +230,32 @@ func (s *Service) unattendedAssistantConversation(ctx context.Context, machine, 
 	}
 }
 
+// errNoInternalReviewer: no conversation other than the card's own can review it (nothing is configured to). Any other
+// internalReviewer error is transient (a project manager that could not start, a store still loading, a deadline).
+var errNoInternalReviewer = errors.New("no internal reviewer is configured")
+
+// internalReviewerTimeout bounds the reviewer lookup on its own budget, apart from the caller's turn reads: waking a
+// dormant project manager must not run out of a deadline another lookup already spent.
+const internalReviewerTimeout = 10 * time.Second
+
 // internalReviewer never sends an approval back to the conversation that raised
 // it. Main's own cards use a separate, auditable background conversation. Failure
 // to create it is closed unanswered, never interpreted as approval or owner work.
-func (s *Service) internalReviewer(ctx context.Context, ix proto.Interaction) (string, string) {
+// The error tells errNoInternalReviewer apart from a transient failure the caller may retry.
+func (s *Service) internalReviewer(ctx context.Context, ix proto.Interaction) (string, string, error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), internalReviewerTimeout)
+	defer cancel()
 	subject, _ := s.cardDeliverySubject(ctx, deliveryCard, ix.MachineID, ix.SessionID)
 	subject.Internal = true
 	subject.ContextText = interactionRoutingContext(ix)
 	to, err := s.resolveTargetSession(ctx, subject, true)
-	if err == nil && to.SessionID != "" && to.SessionID != ix.SessionID {
-		return to.SessionID, s.canonical(to.MachineID)
+	if err != nil {
+		return "", s.canonical(s.settings(ctx).MachineID), fmt.Errorf("resolve internal reviewer: %w", err)
 	}
-	return "", s.canonical(s.settings(ctx).MachineID)
+	if to.SessionID == "" || to.SessionID == ix.SessionID {
+		return "", s.canonical(s.settings(ctx).MachineID), errNoInternalReviewer
+	}
+	return to.SessionID, s.canonical(to.MachineID), nil
 }
 
 func validInternalAnswer(ix proto.Interaction, r proto.Resolution) bool {
