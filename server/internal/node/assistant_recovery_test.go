@@ -729,6 +729,7 @@ func TestCodexBackgroundInventoryRequiresAnExplicitDataList(t *testing.T) {
 			n := codexTestNode(t)
 			p, c, f := newFakeCodex(t, n, t.TempDir())
 			p.id, c.threadID = testThread, testThread
+			n.procs[p.id] = p
 			f.results["thread/backgroundTerminals/list"] = tc.result
 			c.syncTasks(context.Background())
 			p.mu.Lock()

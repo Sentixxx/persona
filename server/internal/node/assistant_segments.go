@@ -178,23 +178,18 @@ func (n *Node) assistantSegment(ctx context.Context, method string, raw json.Raw
 		}
 		defer life()
 		retired := method == "assistant.segment.retire"
+		var process *assistantProc
 		if retired {
 			if n.segmentHasInteraction(id) || !n.typing.inputIdle(id, 0) || n.runtimes.activeCompaction(id) != nil {
 				return nil, refusal(assistantwire.CodeConversationBusy, i18n.T(i18n.From(ctx), "assistant-conversation_segments.busy"), nil)
 			}
 			n.mu.Lock()
-			process := n.procs[id]
+			process = n.procs[id]
 			n.mu.Unlock()
 			if process != nil {
-				process.refreshIdleCodexTasks(ctx)
+				process.refreshCodexTasksForRetire(ctx)
 				if err := ctx.Err(); err != nil {
 					return nil, err
-				}
-				process.mu.Lock()
-				busy := process.workingLocked()
-				process.mu.Unlock()
-				if busy {
-					return nil, refusal(assistantwire.CodeConversationBusy, i18n.T(i18n.From(ctx), "rpc-errors.assistant_supervision_busy"), nil)
 				}
 			}
 			if h, _, _ := n.runtimes.belongs(id); h != nil {
@@ -211,15 +206,16 @@ func (n *Node) assistantSegment(ctx context.Context, method string, raw json.Raw
 		if retired && (n.segmentHasInteraction(id) || !n.typing.inputIdle(id, 0)) {
 			return nil, refusal(assistantwire.CodeConversationBusy, i18n.T(i18n.From(ctx), "assistant-conversation_segments.busy"), nil)
 		}
-		n.state.update(id, func(st *sessionState) bool {
-			st.SegmentRetired = retired
-			if retired {
-				st.RetiredAtEpoch = max(st.RetiredAtEpoch, epoch)
-			}
-			return true
-		})
 		if retired {
+			if err := n.markAssistantSegmentRetired(ctx, id, epoch, process); err != nil {
+				return nil, err
+			}
 			n.cancelAssistantRecovery(id)
+		} else {
+			n.state.update(id, func(st *sessionState) bool {
+				st.SegmentRetired = false
+				return true
+			})
 		}
 		return map[string]bool{"ok": true}, nil
 	}
@@ -376,6 +372,13 @@ func (n *Node) segmentEpochRefusal(ctx context.Context, id string, epoch int64, 
 	if !ok {
 		return nil
 	}
+	return segmentEpochRefusalState(ctx, st, epoch, restore)
+}
+
+func segmentEpochRefusalState(ctx context.Context, st sessionState, epoch int64, restore bool) error {
+	if epoch <= 0 {
+		return nil
+	}
 	if epoch < st.MinSegmentEpoch || restore && epoch < st.RetiredAtEpoch {
 		return refusal("conversation_retired", i18n.T(i18n.From(ctx), "rpc-errors.conversation_retired"), nil)
 	}
@@ -396,4 +399,44 @@ func (n *Node) segmentSendRefusal(ctx context.Context, params json.RawMessage) e
 
 func (n *Node) segmentHasInteraction(id string) bool {
 	return n.hasPendingInteraction(id) || n.activeAsks.active(id)
+}
+
+func (n *Node) markAssistantSegmentRetired(ctx context.Context, id string, epoch int64, process *assistantProc) error {
+	n.state.persistMu.Lock()
+	defer n.state.persistMu.Unlock()
+	st, persist, err := n.retireIdleSegmentState(ctx, id, epoch, process)
+	if persist != nil {
+		persist(id, st)
+	}
+	return err
+}
+
+func (n *Node) retireIdleSegmentState(ctx context.Context, id string, epoch int64, process *assistantProc) (sessionState, func(string, sessionState), error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	idle := n.procs[id] == process
+	if idle && process != nil {
+		process.mu.Lock()
+		defer process.mu.Unlock()
+		idle = !process.workingLocked()
+		if idle && process.cx != nil && process.alive() {
+			process.cx.mu.Lock()
+			defer process.cx.mu.Unlock()
+			idle = process.tasksEmptyLocked() && process.cx.turnID == ""
+		}
+	}
+	if !idle {
+		return sessionState{}, nil, refusal(assistantwire.CodeConversationBusy, i18n.T(i18n.From(ctx), "rpc-errors.assistant_supervision_busy"), nil)
+	}
+	var fenceErr error
+	st, persist, _ := n.state.updateRecordLocked(id, nil, func(st *sessionState) bool {
+		if err := segmentEpochRefusalState(ctx, *st, epoch, false); err != nil {
+			fenceErr = err // re-checked atomically under state locks: a seal may have landed meanwhile
+			return false
+		}
+		st.SegmentRetired = true
+		st.RetiredAtEpoch = max(st.RetiredAtEpoch, epoch)
+		return true
+	})
+	return st, persist, fenceErr
 }

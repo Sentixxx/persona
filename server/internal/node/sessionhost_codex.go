@@ -146,7 +146,7 @@ func trackCodexProtocol(c *codexConn) *codexProtocolLedger {
 		switch {
 		case m.Method != "" && len(m.ID) > 0:
 			l.asked(codexPendingAsk{ID: m.ID, Method: m.Method, Params: m.Params, ExpiresAt: time.Now().Add(nodeclient.HookTimeout).UTC()})
-			go c.serve(m)
+			c.serve(m) // register the ask before the reader advances; serve answers asynchronously
 		case m.Method != "":
 			c.notification(m.Method, m.Params)
 		}

@@ -67,7 +67,7 @@ func residentFixture(t *testing.T, dataDir, version string) *cliFixture {
 func exitHot(t *testing.T, f *cliFixture, updateID string) {
 	t.Helper()
 	f.n.mu.Lock()
-	stop := f.n.keeper.keep(f.n, f.n.procs, f.n.recoveries)
+	stop := f.n.keeper.keep(f.n, f.n.procs)
 	f.n.procs = map[string]*assistantProc{}
 	f.n.mu.Unlock()
 	if len(stop) > 0 {

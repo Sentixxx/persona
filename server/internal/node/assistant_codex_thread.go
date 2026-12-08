@@ -315,6 +315,9 @@ func (c *codexConn) interrupt(ctx context.Context) error {
 	c.mu.Lock()
 	thread, turn := c.threadID, c.turnID
 	c.mu.Unlock()
+	if thread == "" {
+		return nil
+	}
 	if turn != "" {
 		if err := c.call(ctx, "turn/interrupt", map[string]any{"threadId": thread, "turnId": turn}, nil); err != nil {
 			return err
@@ -323,7 +326,9 @@ func (c *codexConn) interrupt(ctx context.Context) error {
 	return c.cleanBackgroundTerminals(ctx)
 }
 
-// cleanBackgroundTerminals asks Codex to stop PTY-hosted background terminals before the thread stops or restarts.
+// cleanBackgroundTerminals asks Codex to stop PTY-hosted background terminals. The response acknowledges that
+// Codex queued the operation. Discard lists from before or during the RPC and keep the previous inventory until
+// a subsequent list observes what is running.
 func (c *codexConn) cleanBackgroundTerminals(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -336,15 +341,20 @@ func (c *codexConn) cleanBackgroundTerminals(ctx context.Context) error {
 	if thread == "" {
 		return nil
 	}
-	if err := c.call(ctx, "thread/backgroundTerminals/clean", map[string]any{"threadId": thread}, nil); err != nil {
-		c.p.ownerOr(c.n).logger.Printf("assistant codex %s: clean background terminals: %v", short(thread), err)
-		c.p.invalidateUpdateTasks()
-		return err
+	p := c.p
+	p.mu.Lock()
+	p.tasksCleaning++
+	p.invalidateUpdateTasksLocked()
+	p.mu.Unlock()
+	err := c.call(ctx, "thread/backgroundTerminals/clean", map[string]any{"threadId": thread}, nil)
+	p.mu.Lock()
+	p.tasksCleaning--
+	p.invalidateUpdateTasksLocked()
+	p.mu.Unlock()
+	if err != nil {
+		p.ownerOr(c.n).logger.Printf("assistant codex %s: clean background terminals: %v", short(thread), err)
 	}
-	c.p.mu.Lock()
-	c.p.tasks = nil
-	c.p.mu.Unlock()
-	return nil
+	return err
 }
 
 // compact asks Codex to compact the thread (the user's compaction, assistant_compact.go); it reports the end with
@@ -380,7 +390,7 @@ func (c *codexConn) readBackgroundTasks(ctx context.Context) ([]string, error) {
 		return nil, errors.New("no Codex thread for background inventory")
 	}
 	var res struct {
-		Data *[]struct {
+		Data *[]*struct {
 			Command string `json:"command"`
 		} `json:"data"`
 	}
@@ -392,39 +402,27 @@ func (c *codexConn) readBackgroundTasks(ctx context.Context) ([]string, error) {
 	}
 	tasks := make([]string, 0, len(*res.Data))
 	for _, t := range *res.Data {
+		if t == nil {
+			return nil, errors.New("Codex background terminal entry is null")
+		}
 		tasks = append(tasks, "后台命令："+unwrapShell(t.Command))
 	}
 	return tasks, nil
 }
 
-// syncTasks records the thread's background terminals so they keep it resident and a restart can report lost work.
-func (c *codexConn) syncTasks(ctx context.Context) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	tasks, err := c.readBackgroundTasks(ctx)
-	if err != nil {
-		if !errors.Is(err, context.Canceled) {
-			c.p.ownerOr(c.n).logger.Printf("assistant codex %s: list background terminals: %v", short(c.p.id), err)
-		}
-		c.p.invalidateUpdateTasks()
-		return
-	}
-	c.p.mu.Lock()
-	c.p.tasks, c.p.tasksObserved = tasks, true
-	c.p.tasksRevision++
-	c.p.mu.Unlock()
-	c.p.ownerOr(c.n).rememberTasks(c.p.id, tasks)
-}
-
 // refreshIdleCodexTasks refreshes a live, idle Codex process's cached background terminals.
 // Codex app-server emits no push notification when a background terminal exits, so callers
-// refresh before letting stale tasks block a restart or segment retirement.
-func (p *assistantProc) refreshIdleCodexTasks(ctx context.Context) {
+// refresh before letting stale tasks block a restart.
+func (p *assistantProc) refreshIdleCodexTasks(ctx context.Context, requireObservation bool) {
 	p.mu.Lock()
-	refresh := p.cx != nil && !p.busy && !p.compacting && len(p.tasks) > 0
+	done := p.tasksSyncDone
+	refresh := p.cx != nil && !p.busy && !p.compacting && (done != nil || len(p.tasks) > 0 || requireObservation && !p.tasksObserved)
 	p.mu.Unlock()
 	if refresh && p.alive() {
-		p.cx.syncTasks(ctx)
+		if done != nil {
+			p.cx.waitTaskSync(ctx, done)
+		} else {
+			p.cx.syncTasks(ctx)
+		}
 	}
 }

@@ -40,7 +40,7 @@ func (n *Node) rewindCodexAssistant(ctx context.Context, id string, o rewindOpts
 		if err := n.checkLiveAssistantDir(p); err != nil {
 			return nil, rewindError(rewindFailed, "%v", err)
 		}
-		p.refreshIdleCodexTasks(ctx)
+		p.refreshIdleCodexTasks(ctx, false)
 		p.mu.Lock()
 		other := p.agent != "codex"
 		busy := p.workingLocked() || len(p.queuedLocked()) > 0
