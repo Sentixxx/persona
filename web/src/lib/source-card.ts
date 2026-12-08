@@ -76,8 +76,8 @@ export type SourceCardData =
 // --- 1. Routed internal card (server/internal/prompts/assistant/routed_card.md) ---
 
 const ROUTED_NON_OWNER = [
-  /^请审核这张内部卡片[（(]([a-z0-9_-]+)[）)]。$/u, // i18n-ignore: canonical server prompt template
-  /^この内部カード[（(]([a-z0-9_-]+)[）)]を審査してください。$/u, // i18n-ignore: canonical server prompt template
+  /^请审核这张内部卡片\s*[（(]([a-z0-9_-]+)[）)]。$/u, // i18n-ignore: canonical server prompt template
+  /^この内部カード\s*[（(]([a-z0-9_-]+)[）)]を審査してください。$/u, // i18n-ignore: canonical server prompt template
   /^Non-owner card \(([a-z0-9_-]+)\) routed to you for a decision\.$/u, // i18n-ignore: canonical server prompt template
 ];
 const ROUTED_SUPERVISORY = /^Card \(([a-z0-9_-]+)\) routed to you for a decision\.$/u; // i18n-ignore: canonical server prompt template

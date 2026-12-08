@@ -19,6 +19,24 @@ describe("parseSourceCard", () => {
       machine: "devbox",
       sessionId: "agy-herdr-core-t1jy",
     });
+
+    const spaced = [
+      "请审核这张内部卡片 (agent_question)。",
+      "interaction_id=work_0001 kind=question machine=local session_id=session-01 tool=persona_triage",
+      "• 需要确认执行部署并运行冒烟检查吗？（选项：继续 / 取消）",
+      "调用 interaction_answer，使用下方卡片发起方的 machine 和 session_id，并在 reason 中简要说明理由。",
+    ].join("\n");
+    expect(parseRoutedCard(spaced)).toEqual({
+      kind: "routed_card",
+      source: "agent_question",
+      supervisory: false,
+      interactionId: "work_0001",
+      cardKind: "question",
+      machine: "local",
+      sessionId: "session-01",
+      tool: "persona_triage",
+      summary: "• 需要确认执行部署并运行冒烟检查吗？（选项：继续 / 取消）",
+    });
   });
 
   it("parses A2A messages and strips protocol instructions while keeping rich body", () => {
