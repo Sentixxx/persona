@@ -89,8 +89,8 @@ type agyWarmKey struct {
 	proc          agyProcKey
 	provider      string // "gemini" or "" (agy's own sign-in); also hashed into proc.channel
 	settingsHash  [32]byte
-	oauthStat     agyFileStamp
-	keychainStamp string // macOS login-keychain sign-in (modelrun_agy_account.go)
+	tokenFile     string // the account in antigravity-oauth-token (modelrun_agy_account.go)
+	keychainStamp string // the account in the macOS login keychain (modelrun_agy_account.go)
 	realDataRoot  string
 }
 
@@ -487,8 +487,9 @@ func (n *Node) agyWarmKeyFor(ctx context.Context, p proto.ModelRunParams, builti
 		realDataRoot: realDataRoot,
 	}
 	if provider == "" {
-		// agy's own sign-in: a new token or keychain sign-in replaces the worker.
-		key.oauthStat = statAgyFileStamp(filepath.Join(realDataRoot, "antigravity-oauth-token"))
+		// agy's own sign-in: another account, in the token file or the keychain, replaces the worker; agy's hourly
+		// refresh of the same account's token does not (#20670).
+		key.tokenFile = agyTokenFileStamp(filepath.Join(realDataRoot, "antigravity-oauth-token"))
 		key.keychainStamp = agyKeychainStampFn()
 	}
 	return key, launch, req, true, nil

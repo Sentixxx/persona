@@ -133,16 +133,61 @@ test('an account that really is out of quota is not replaced again and again', a
   assert.equal(f.logs.filter((line) => /replacing the process/.test(line)).length, 1)
 })
 
-test('the sign-in stamp follows the token file without reading it', async (t) => {
+test('the sign-in stamp follows who the token file belongs to, not each rewrite of it', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'agy-stamp-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const read = credentialStampReader({ agyDir: dir })
+  const token = (email, refresh, access) => JSON.stringify({ token: { access_token: access, refresh_token: refresh, expires_in: 3599 }, id_token_email: email })
   assert.equal(await read(), 'file:none keychain:off')
-  writeFileSync(join(dir, 'antigravity-oauth-token'), 'one')
+  writeFileSync(join(dir, 'antigravity-oauth-token'), token('me@example.com', 'refresh-1', 'access-1'))
   const first = await read()
-  assert.match(first, /^file:\d+:3:[\d.]+ keychain:off$/)
-  writeFileSync(join(dir, 'antigravity-oauth-token'), 'second')
+  assert.match(first, /^file:account:[0-9a-f]{16}:[0-9a-f]{16} keychain:off$/)
+  assert.doesNotMatch(first, /me@example|refresh-1|access-1/, 'the stamp never holds the token in the clear')
+  // The hourly refresh: a new access token for the same account.
+  writeFileSync(join(dir, 'antigravity-oauth-token'), token('me@example.com', 'refresh-1', 'access-2'))
+  assert.equal(await read(), first)
+  writeFileSync(join(dir, 'antigravity-oauth-token'), token('other@example.com', 'refresh-2', 'access-3'))
   assert.notEqual(await read(), first)
+  // A token that does not parse still changes the stamp when its content changes.
+  writeFileSync(join(dir, 'antigravity-oauth-token'), 'one')
+  const opaque = await read()
+  assert.match(opaque, /^file:content:[0-9a-f]{16} keychain:off$/)
+  writeFileSync(join(dir, 'antigravity-oauth-token'), 'second')
+  assert.notEqual(await read(), opaque)
+})
+
+test('the keychain identity reads the secret only when the item dates change, and ignores a same-account refresh', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-keychain-id-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const calls = join(dir, 'calls')
+  const state = join(dir, 'state')
+  const program = join(dir, 'security')
+  // The fake item: line 1 of state is its mdat, line 2 its stored value.
+  writeFileSync(program, [
+    '#!/bin/sh',
+    `echo "$@" >> '${calls}'`,
+    `mdat=$(sed -n 1p '${state}'); value=$(sed -n 2p '${state}')`,
+    'case "$*" in *" -w") printf "%s\\n" "$value" ;;',
+    '*) echo "    \\"cdat\\"<timedate>=0x00  \\"20261112163904Z\\\\000\\""; echo "    \\"mdat\\"<timedate>=0x00  \\"${mdat}\\\\000\\"" ;; esac',
+  ].join('\n') + '\n')
+  chmodSync(program, 0o755)
+  const keyring = (email, refresh, access) => 'go-keyring-base64:' + Buffer.from(JSON.stringify({ token: { access_token: access, refresh_token: refresh }, id_token_email: email })).toString('base64')
+  const item = (mdat, value) => writeFileSync(state, `${mdat}\n${value}\n`)
+  const secretReads = () => readFileSync(calls, 'utf8').trim().split('\n').filter((line) => line.endsWith(' -w')).length
+  const read = credentialStampReader({ agyDir: dir, keychain: true, platform: 'darwin', security: { program } })
+
+  item('20261202055253Z', keyring('me@example.com', 'refresh-1', 'access-1'))
+  const first = await read()
+  assert.match(first, /^file:none keychain:account:[0-9a-f]{16}:[0-9a-f]{16}$/)
+  assert.equal(await read(), first)
+  assert.equal(secretReads(), 1, 'unchanged dates do not read the secret again')
+
+  item('20261202065253Z', keyring('me@example.com', 'refresh-1', 'access-2'))
+  assert.equal(await read(), first, 'the hourly refresh is not a new sign-in')
+  assert.equal(secretReads(), 2)
+
+  item('20261202070000Z', keyring('other@example.com', 'refresh-2', 'access-3'))
+  assert.notEqual(await read(), first, 'another account is')
 })
 
 test('the keychain stamp is the item dates from security, never its secret', async (t) => {
