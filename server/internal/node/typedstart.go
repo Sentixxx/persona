@@ -98,32 +98,41 @@ func startLineChoice(cmd, path, anchor, bash string, useStartFile bool, shells .
 // writeStartScript writes the start file for cmd in dir (0600; dir made 0700 when missing) and returns its path.
 // prelude runs before cmd (startPrelude; "" for none).
 func writeStartScript(dir, cmd, prelude string) (string, error) {
+	path, _, err := writeStartScriptContent(dir, cmd, prelude)
+	return path, err
+}
+
+// writeStartScriptContent is writeStartScript that also returns the exact bytes written, so a failed start can
+// preserve the script after its first line and done() delete it (#21297).
+func writeStartScriptContent(dir, cmd, prelude string) (string, []byte, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	f, err := os.CreateTemp(dir, startScriptPrefix+"*.sh")
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
-	_, err = f.WriteString(startScript(f.Name(), cmd, prelude))
+	content := []byte(startScript(f.Name(), cmd, prelude))
+	_, err = f.Write(content)
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
 	if err != nil {
 		_ = os.Remove(f.Name())
-		return "", err
+		return "", nil, err
 	}
-	return f.Name(), nil
+	return f.Name(), content, nil
 }
 
-// runAgentCommand types cmd, built with agentCommand for shells, into the new pane created (typeStart). done removes
-// the start file if the shell has not read it yet; call it once the start is over.
-func (n *Node) runAgentCommand(ctx context.Context, launch host.Launcher, created *host.Created, ws, anchor, cmd string, shells ...string) (done func(), err error) {
+// runAgentCommand types cmd, built with agentCommand for shells, into the new pane created (typeStart). The returned
+// typedStart's done removes the start file if the shell has not read it yet; call done once the start is over. The
+// typedStart itself stays available after done for preserving its script as failure evidence (#21297).
+func (n *Node) runAgentCommand(ctx context.Context, launch host.Launcher, created *host.Created, ws, anchor, cmd string, shells ...string) (*typedStart, error) {
 	t, err := n.typeStart(ctx, launch, created, ws, anchor, cmd, shells...)
 	if err != nil {
-		return func() {}, err
+		return t, err
 	}
-	return t.done, nil
+	return t, nil
 }
 
 // typedStart is a start's line typed into its new pane (typeStart): the line, and the start file it sources ("" when
@@ -133,6 +142,9 @@ type typedStart struct {
 	created *host.Created
 	line    string
 	path    string
+	// script is the exact agent-start-*.sh content written at path, retained so a failed start can preserve it after
+	// the shell's first line and done() delete the file (#21297).
+	script []byte
 }
 
 // done removes the start file, if the shell has not read it yet.
@@ -140,6 +152,21 @@ func (t *typedStart) done() {
 	if t.path != "" {
 		_ = os.Remove(t.path)
 	}
+}
+
+// preserveScript returns the script content, reading a still-on-disk file when the in-memory copy is absent.
+func (t *typedStart) preserveScript() (name string, content []byte) {
+	if t == nil || t.path == "" {
+		return "", nil
+	}
+	name = t.path
+	if len(t.script) > 0 {
+		return name, t.script
+	}
+	if b, err := os.ReadFile(t.path); err == nil {
+		return name, b
+	}
+	return name, nil
 }
 
 // again types the same line once more, for a shell that did not take it (startLineRejected): its start file is still
@@ -193,7 +220,7 @@ func (n *Node) typeStartMode(ctx context.Context, launch host.Launcher, created 
 	if useStartFile {
 		// The Agent's own systemd scope, where the computer has one to give (agentscope.go, #18675).
 		prelude := startPrelude(launch, shells...) + agentScopeLines(agentScopeUnit(anchor, strconv.FormatInt(time.Now().UnixNano(), 36)), shells...)
-		path, err := writeStartScript(n.dir, cmd, prelude)
+		path, content, err := writeStartScriptContent(n.dir, cmd, prelude)
 		if err != nil {
 			if closeOnError {
 				n.closeNewTab(ctx, launch, created, ws)
@@ -201,6 +228,7 @@ func (n *Node) typeStartMode(ctx context.Context, launch host.Launcher, created 
 			return nil, err
 		}
 		t.path = path
+		t.script = content
 	}
 	t.line = startLineChoice(cmd, t.path, anchor, bash, useStartFile, shells...)
 	if backend != nil {

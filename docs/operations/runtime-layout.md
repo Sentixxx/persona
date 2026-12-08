@@ -98,6 +98,7 @@ older deployment paths such as `releases/`, `deps/`, and `hub.json.bak-*` on exi
 | Path | Owner or source | Hub-version-coupled | Upgrade backup | Purpose |
 | --- | --- | --- | --- | --- |
 | `task-workspaces/` | [Node task execution](../../server/internal/node/task_workspace.go) | No | No | Node-managed worktrees, private Git objects, and task execution state survive a Hub upgrade in place. |
+| `start-evidence/` | [Node start diagnostics](../../server/internal/node/startevidence_bundle.go) | No | No | Capped local bundles (start script, pane capture, record) kept after a failed Agent start for diagnosis; safe to delete. |
 | `repos/` | [Node Git mirrors](../../server/internal/node/repo_mirror.go) | No | No | Git mirrors owned and refreshed by the Node independently of the Hub. |
 | `runtime-packages/` | [Node Agent bridges](../../server/internal/node/opencodebridge.go) | No | No | Agent bridge packages installed and managed by the Node. |
 | `cache/` | [Hub, Manager, and Node](../../server/internal/identity/paths.go) | No | No | Derived images, media, downloads, and package caches can be fetched or rebuilt. |

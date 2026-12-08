@@ -185,7 +185,7 @@ func (n *Node) waitReady(ctx context.Context, pane string, probe *startProbe) (*
 				}
 			}
 			if !sawClaude {
-				if err := exited.check(ctx, n, pane, "Claude Code"); err != nil {
+				if err := exited.check(ctx, n, pane, "Claude Code", screen); err != nil {
 					return nil, err
 				}
 			}

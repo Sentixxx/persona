@@ -985,14 +985,14 @@ func (n *Node) resumeCodex(ctx context.Context, launch host.Launcher, id string,
 		return n.startTabFailed(ctx, launch, created, ws, id, err)
 	}
 	shells := n.startPaneShells(ctx, launch, created)
-	done, err := n.runAgentCommand(ctx, launch, created, ws, "", n.treeAgentStartCommand(ctx, shellQuote(n.bin)+" codex-start "+shellQuote(file), "", shellQuote, shells...), shells...) // typedstart.go
+	typed, err := n.runAgentCommand(ctx, launch, created, ws, "", n.treeAgentStartCommand(ctx, shellQuote(n.bin)+" codex-start "+shellQuote(file), "", shellQuote, shells...), shells...) // typedstart.go
 	if err != nil {
 		if adoptedPane(ctx) != nil && prompt != "" && n.codexMessageMayHaveGone(ctx, pane, file) {
 			return unconfirmedStart(err) // a switch's message may be in it (engine_switch.go)
 		}
 		return err // the tab is closed: no pane to bind
 	}
-	defer done()
+	defer typed.done()
 	n.bindPane(pane, id) // the pane runs this thread (kept in its state): no guessing another rollout for it
 	if src, ok := n.codexSource(id); ok && src.home != "" && n.codices != nil {
 		n.codices.mu.Lock()

@@ -42,8 +42,15 @@ func (b *backendLaunch) beforeDispatch(expectedID string) error {
 
 func (e *workspaceExecutor) startSession(ctx context.Context, req taskworkspace.Request, params json.RawMessage) (any, error) {
 	j := &e.journal
-	problem := func(code string) (any, error) {
-		return taskworkspace.Record{Error: taskworkspace.Failure(code, "start", j.OperationID, "", j.Plan.RootPath)}, nil
+	problem := func(code string, causes ...error) (any, error) {
+		p := taskworkspace.Failure(code, "start", j.OperationID, "", j.Plan.RootPath)
+		for _, cause := range causes {
+			if cause != nil {
+				p = p.WithReason(cause)
+				break
+			}
+		}
+		return taskworkspace.Record{Error: p}, nil
 	}
 	if !strings.HasPrefix(req.UseID, "launch_") || j.State != "ready" || j.Cleanup != nil || !slices.Contains(j.Uses, req.UseID) {
 		return problem("not_ready")
@@ -108,7 +115,7 @@ func (e *workspaceExecutor) startSession(ctx context.Context, req taskworkspace.
 			if observed := e.observedLaunch(ctx); observed != nil {
 				return map[string]any{"session": observed}, nil
 			}
-			return problem("operation_unknown")
+			return problem("operation_unknown", err)
 		}
 		return nil, err
 	}

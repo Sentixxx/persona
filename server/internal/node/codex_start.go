@@ -381,14 +381,14 @@ func (n *Node) startCodex(ctx context.Context, launch host.Launcher, cwd, launch
 	}
 	shells := n.startPaneShells(ctx, launch, created)
 	cmd := n.treeAgentStartCommand(ctx, shellQuote(n.bin)+" codex-start "+shellQuote(file), "", shellQuote, shells...) // agentenv.go
-	done, err := n.runAgentCommand(ctx, launch, created, ws, "", cmd, shells...)                                       // typedstart.go
+	typed, err := n.runAgentCommand(ctx, launch, created, ws, "", cmd, shells...)                                       // typedstart.go
 	if err != nil {
 		if adoptedPane(ctx) != nil && filePrompt != "" && n.codexMessageMayHaveGone(ctx, pane, file) {
 			return nil, unconfirmedStart(err) // a switch's message may be in it (engine_switch.go)
 		}
 		return nil, err
 	}
-	defer done()
+	defer typed.done()
 	exited := paneStartExit{file: file}
 	var id string
 	if prepared != nil {
@@ -410,6 +410,17 @@ func (n *Node) startCodex(ctx context.Context, launch host.Launcher, cwd, launch
 		if strings.TrimSpace(shown) == "" { // a screen Codex draws from the top of a tall pane: the bottom rows are blank
 			shown, _ = n.readPane(ctx, pane, "visible", 30)
 		}
+		// Preserve the self-deleting start script and the pane at the failure before cleanup can close it (#21297).
+		scriptName, scriptContent := typed.preserveScript()
+		var failCode string
+		var coded0 *rpc.Error
+		if errors.As(err, &coded0) {
+			failCode = coded0.Code
+		}
+		n.saveStartEvidence(startEvidenceRecord{
+			Engine: "Codex", Pane: pane, Workspace: ws, Cwd: cwd, Launcher: launcher,
+			Code: failCode, Error: err.Error(),
+		}, scriptName, scriptContent, shown)
 		if adoptedPane(ctx) != nil && filePrompt != "" && n.codexMessageMayHaveGone(ctx, pane, file) {
 			// A switch's message (engine_switch.go) may be in the Codex the line started: no other start may get it too.
 			return nil, unconfirmedStart(fmt.Errorf("%v\n%s", err, lastLines(shown, 12)))

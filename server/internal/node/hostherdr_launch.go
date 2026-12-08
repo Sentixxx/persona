@@ -92,6 +92,10 @@ func (h *herdrHost) RenameSlot(ctx context.Context, slot, name string) error {
 
 // Close closes the pane when its tab is split, else the whole tab. When the panes cannot be counted it closes only the
 // pane: herdr closes the tab itself when that was its last pane, and a split tab keeps its other panes (#4873).
+//
+// A classic herdr workspace refuses to close its only tab ("cannot close the last tab in a workspace",
+// tab_close_failed). A start that owns such a workspace must still be reaped, or the failed close stays in
+// Node.codexAbandoned and blocks every later start for the same key (#21297): close the whole workspace then.
 func (h *herdrHost) Close(ctx context.Context, pane host.PaneRef, space, slot string) error {
 	t, ids, err := h.targets(ctx, pane.ID, space, slot)
 	if err != nil {
@@ -100,9 +104,29 @@ func (h *herdrHost) Close(ctx context.Context, pane host.PaneRef, space, slot st
 	space, slot = ids[0], ids[1]
 	panes, err := t.c.TabPanes(ctx, space, slot)
 	if err != nil || panes > 1 {
-		return t.c.PaneClose(ctx, t.id)
+		if err := t.c.PaneClose(ctx, t.id); err != nil && isLastTabCloseError(err) && space != "" {
+			return t.c.WorkspaceClose(ctx, space)
+		} else {
+			return err
+		}
 	}
-	return t.c.TabClose(ctx, slot)
+	if err := t.c.TabClose(ctx, slot); err != nil {
+		if isLastTabCloseError(err) && space != "" {
+			return t.c.WorkspaceClose(ctx, space)
+		}
+		return err
+	}
+	return nil
+}
+
+// isLastTabCloseError reports herdr's refusal to close a workspace's only tab. The code is stable; the message
+// fragment guards against a future tab_close_failed with another cause.
+func isLastTabCloseError(err error) bool {
+	var he *herdr.Error
+	if !errors.As(err, &he) || he.Code != "tab_close_failed" {
+		return false
+	}
+	return strings.Contains(strings.ToLower(he.Message), "last tab")
 }
 
 // CloseSlot closes the whole tab, every pane in it.
