@@ -398,6 +398,8 @@ func (n *Node) unavailableCodexRow(s proto.Session) proto.Session {
 		Title: s.Title, Cwd: s.Cwd, WorkspaceCwd: s.WorkspaceCwd, RepoRoot: s.RepoRoot, Worktree: s.Worktree,
 		Branch: s.Branch, Model: s.Model, Effort: s.Effort, UpdatedAt: s.UpdatedAt, Rev: s.Rev,
 		ContextTokens: s.ContextTokens, ContextWindow: s.ContextWindow,
+		// A scan gap is not consumption; keep the last confirmed native queue for reloads.
+		Queued: s.Queued, QueuedRelayed: s.QueuedRelayed,
 		SourceKind: s.SourceKind, SourceInstanceID: s.SourceInstanceID, SourceThreadID: s.SourceThreadID,
 		ParentThreadID: s.ParentThreadID, ParentSessionID: s.ParentSessionID, RootSessionID: s.RootSessionID,
 		IsSubagent: s.IsSubagent, Status: proto.StatusUnknown, Capabilities: &proto.SessionCapabilities{},
@@ -426,6 +428,16 @@ func (n *Node) unavailableCodexRow(s proto.Session) proto.Session {
 			row.Effort = thread.effort
 		}
 		row.ParentThreadID = firstNonEmpty(thread.parent, row.ParentThreadID)
+	}
+	// Preserve explicit queue denials without restoring cached operation authority.
+	// A missing flag enables legacy client defaults; current owner flags take precedence.
+	if s.Capabilities != nil {
+		if row.Capabilities.QueueEdit == nil && s.Capabilities.QueueEdit != nil && !*s.Capabilities.QueueEdit {
+			row.Capabilities.QueueEdit = s.Capabilities.QueueEdit
+		}
+		if row.Capabilities.QueueSendNow == nil && s.Capabilities.QueueSendNow != nil && !*s.Capabilities.QueueSendNow {
+			row.Capabilities.QueueSendNow = s.Capabilities.QueueSendNow
+		}
 	}
 	return row
 }

@@ -367,6 +367,43 @@ describe("the working chat's outgoing queue", () => {
     expect(host.querySelector('[data-user-bubble]')).toBeNull();
   });
 
+  it.each(["codex_app_server", "codex_history"])("uses a queued receipt for %s and restores the native queue after remount", async (source_kind) => {
+    const text = "Native follow-up";
+    await open({ ...working, agent: "codex", source_kind, capabilities: { send: true, queue_edit: false, queue_send_now: false } });
+    const sent = sendFromBox({ text, images: [] });
+    await flush();
+    expect(rows()).toHaveLength(0); // No guessed queue support for older turn/steer peers.
+    await finish(0, sent, json({ ok: true, queued: true }));
+    expect(rows()).toHaveLength(1);
+    expect(rows()[0].textContent).toContain(text);
+    expect(host.querySelector('[data-user-bubble]')).toBeNull();
+    await open({ ...captured.session!, state: "needs_you", status: "blocked" });
+    expect(rows()).toHaveLength(1); // Queue acceptance does not become delivery when the current turn blocks.
+    await pushQueue([text]);
+    expect(rows()).toHaveLength(1);
+    act(() => root.unmount());
+    root = createRoot(host);
+    await open(captured.session!);
+    expect(rows()).toHaveLength(1);
+    expect(rows()[0].textContent).toContain(text);
+    expect(rows()[0].querySelector('[data-queue-edit]')).toBeNull();
+    transcript.items = [{ id: "native-delivered", seq: 1, role: "user", kind: "text", text, client_msg_id: bodies[0].client_msg_id, ts: new Date().toISOString() }];
+    await pushQueue([]);
+    expect(rows()).toHaveLength(0);
+    expect(host.querySelector('[data-user-bubble]')?.textContent).toContain(text);
+    expect(bodies).toHaveLength(1);
+    transcript.items = [];
+  });
+
+  it("does not label a Codex steer receipt as queued", async () => {
+    await open({ ...working, agent: "codex", source_kind: "codex_app_server", capabilities: { send: true } });
+    const sent = sendFromBox({ text: "Steered follow-up", images: [] });
+    await flush();
+    await finish(0, sent, json({ ok: true }));
+    expect(rows()).toHaveLength(0);
+    expect(host.querySelector('[data-user-bubble]')).not.toBeNull();
+  });
+
   it("reveals a new send past the queue's fold and keeps it visible after confirmation", async () => {
     const queued = ["First", "Second", "Third", "Fourth", "Fifth"];
     await open({ ...working, queued });
