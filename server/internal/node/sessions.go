@@ -491,7 +491,7 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 		if !s.Assistant && (s.Status == proto.StatusDone || s.Status == proto.StatusIdle) {
 			if a.Agent == "codex" && !isCodexWaitID(id) && (pass == nil || !pass.unavailable[id]) && n.codexSessionArchived(id, pass) {
 				settleDownstreamArchived(&s)
-			} else if a.Agent == traexAgent && cachedCodexArchivedInDB(n.traexHome(), id) {
+			} else if a.Agent == traexAgent && n.cachedCodexArchivedInDB(n.traexHome(), id) {
 				settleDownstreamArchived(&s)
 			}
 		}

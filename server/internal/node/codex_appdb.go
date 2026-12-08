@@ -204,34 +204,45 @@ func readCodexArchivedIDs(ctx context.Context, db string) map[string]bool {
 }
 
 // cachedCodexArchivedInDB reports whether the cached state_*.sqlite snapshot for home marks thread archived.
-func cachedCodexArchivedInDB(home, thread string) bool {
+func (n *Node) cachedCodexArchivedInDB(home, thread string) bool {
 	if home == "" || thread == "" {
 		return false
 	}
-	check := func(byHome map[string]*codexAppDB) bool {
-		if c := byHome[home]; c != nil {
-			return c.archived[thread]
-		}
-		if len(byHome) == 0 {
-			return false
-		}
-		real := realPath(home)
-		for _, c := range byHome {
-			if c != nil && c.realHome == real && c.archived[thread] {
-				return true
+	lookup := func(real string) (bool, bool) {
+		check := func(byHome map[string]*codexAppDB) (bool, bool) {
+			if c := byHome[home]; c != nil {
+				return c.archived[thread], false
 			}
+			if real == "" {
+				return false, len(byHome) > 0
+			}
+			for _, c := range byHome {
+				if c != nil && c.realHome == real && c.archived[thread] {
+					return true, false
+				}
+			}
+			return false, false
 		}
+		codexAppDBs.Lock()
+		hit, appNeedsReal := check(codexAppDBs.byHome)
+		codexAppDBs.Unlock()
+		if hit {
+			return true, false
+		}
+		codexPagedDBs.Lock()
+		hit, pagedNeedsReal := check(codexPagedDBs.byHome)
+		codexPagedDBs.Unlock()
+		return hit, appNeedsReal || pagedNeedsReal
+	}
+	if hit, needsReal := lookup(""); hit || !needsReal {
+		return hit
+	}
+	// Resolve aliases outside both cache locks; a stalled home must not block other readers.
+	real, ok := n.dirReadable(home, time.Now().Add(dirProbeWait))
+	if !ok {
 		return false
 	}
-	codexAppDBs.Lock()
-	hit := check(codexAppDBs.byHome)
-	codexAppDBs.Unlock()
-	if hit {
-		return true
-	}
-	codexPagedDBs.Lock()
-	hit = check(codexPagedDBs.byHome)
-	codexPagedDBs.Unlock()
+	hit, _ := lookup(real)
 	return hit
 }
 

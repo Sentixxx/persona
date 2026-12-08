@@ -7,12 +7,104 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
+
+func TestCachedCodexArchivedInDBBoundsAliasProbe(t *testing.T) {
+	for _, paged := range []bool{false, true} {
+		t.Run(fmt.Sprintf("paged=%t", paged), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				n := &Node{}
+				home := t.TempDir()
+				alias := filepath.Join(t.TempDir(), "alias")
+				if err := os.Symlink(home, alias); err != nil {
+					t.Fatal(err)
+				}
+				blocked := filepath.Join(t.TempDir(), "offline")
+				cache := &codexAppDB{realHome: realPath(home), archived: map[string]bool{appArchived: true}}
+				dbs := &codexAppDBs
+				if paged {
+					dbs = &codexPagedDBs
+				}
+				dbs.Lock()
+				dbs.byHome[home] = cache
+				dbs.Unlock()
+				defer func() {
+					dbs.Lock()
+					delete(dbs.byHome, home)
+					delete(dbs.byHome, blocked)
+					dbs.Unlock()
+				}()
+
+				entered, release := make(chan struct{}), make(chan struct{})
+				unblock := sync.OnceFunc(func() { close(release) })
+				old := dirProbeEval
+				var calls atomic.Int32
+				dirProbeEval = func(dir string) (string, bool) {
+					if dir == blocked {
+						calls.Add(1)
+						close(entered)
+						<-release
+						return "", false
+					}
+					return old(dir)
+				}
+				defer func() {
+					unblock()
+					synctest.Wait()
+					dirProbeEval = old
+				}()
+				result := make(chan bool, 1)
+				go func() { result <- n.cachedCodexArchivedInDB(blocked, appArchived) }()
+				select {
+				case <-entered:
+				case <-time.After(time.Second):
+					t.Fatal("uncached home did not use the bounded directory probe")
+				}
+				// Both cache readers and a different alias must remain available while this probe stalls.
+				healthy := make(chan bool, 1)
+				go func() {
+					cachedCodexAppThreads(home)
+					cachedCodexPaginatedThreads(home)
+					healthy <- n.cachedCodexArchivedInDB(home, appArchived) &&
+						n.cachedCodexArchivedInDB(alias, appArchived) && !n.cachedCodexArchivedInDB(alias, appChat)
+				}()
+				select {
+				case ok := <-healthy:
+					if !ok {
+						t.Fatal("unrelated archive lookup lost cached or symlinked history")
+					}
+				case <-time.After(time.Second):
+					t.Fatal("stalled home blocked an unrelated cache reader")
+				}
+				select {
+				case archived := <-result:
+					if archived {
+						t.Fatal("unresolved home borrowed another home's archived thread")
+					}
+				case <-time.After(2 * dirProbeWait):
+					t.Fatal("archive lookup exceeded the bounded probe wait")
+				}
+				if n.cachedCodexArchivedInDB(blocked, appArchived) || calls.Load() != 1 {
+					t.Fatal("retry started another blocked probe or reported an unresolved archive")
+				}
+				// An exact cached home needs no probe, even while its filesystem is unavailable.
+				dbs.Lock()
+				dbs.byHome[blocked] = cache
+				dbs.Unlock()
+				if !n.cachedCodexArchivedInDB(blocked, appArchived) || calls.Load() != 1 {
+					t.Fatal("exact cached archive required filesystem access")
+				}
+			})
+		})
+	}
+}
 
 func TestCodexHistoryAsksAfterUserReply(test *testing.T) {
 	const question = "Where should updates go?"

@@ -81,7 +81,7 @@ func (n *Node) codexSourceArchived(id string, src codexSource, pass *codexListPa
 	if src.path != "" && pass.realPath(filepath.Dir(src.path)) == filepath.Join(src.home, "archived_sessions") {
 		return true
 	}
-	if cachedCodexArchivedInDB(src.home, src.thread) {
+	if n.cachedCodexArchivedInDB(src.home, src.thread) {
 		return true
 	}
 	if _, t, err := n.codexOwner(id); err == nil && t.archived {
@@ -108,7 +108,7 @@ func (n *Node) codexSessionArchived(id string, pass *codexListPass) bool {
 	if home == "" || pass.homeUnavailable(home) {
 		return false
 	}
-	if cachedCodexArchivedInDB(home, thread) {
+	if n.cachedCodexArchivedInDB(home, thread) {
 		return true
 	}
 	if path != "" {
