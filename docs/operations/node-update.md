@@ -317,6 +317,17 @@ Audience: maintainers operating nodes with `PERSONA_NODE_RUNNER_HOST=1`; nothing
   `node.info` and refuses `node.update.confirm` until the takeover ran and both are equal; a successful confirm drops the
   file. Another version (a rollback, a later update) discards it at startup.
 
+- **A companion's role is a host fact.** The stdio host lists a runner whose recorded runtime is a companion's
+  (`companionRuntime`) as a companion entry, so the snapshot a hot exit writes and the list a take over verifies it
+  against name it the same way; verification compares sessions and companions as distinct identities and never
+  relaxes that.
+- **A companion after a crash.** Each companion the node supervises also has a record,
+  `<DataDir>/run/runner-handover/companions/<conv>.json` (written when it is supervised, refreshed with the
+  conversations' records, removed when it is released or ends in this process): its runner's exact pid and start time,
+  the applied cursor and its adapter state. A node killed outright (`SIGKILL`, a crash) leaves the companion running in
+  its runner, which reconnects to `runtime.sock` on its own; the restarted image makes a companion entry of the record
+  (`importLegacyRunnerRecords`) instead of reclaiming that runner, and takes it over under the same instance.
+
 ### Capability-gated Runner handover
 
 The herdr panes with a detected agent are entries of the pty host
