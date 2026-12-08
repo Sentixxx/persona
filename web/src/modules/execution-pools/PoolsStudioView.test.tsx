@@ -38,6 +38,7 @@ const flush = async () => {
 
 beforeEach(async () => {
   await initI18n("zh-Hans");
+  localStorage.clear();
   toast.mockClear();
   calls = [];
   host = document.createElement("div");
@@ -552,7 +553,7 @@ describe("PoolsStudioView local sign-in model alignment", () => {
     storeMocks.session = undefined;
   });
 
-  it("renders and saves the auto-naming API pool slot under secondary overrides without dropping triage_pool_id", async () => {
+  it("renders and saves the auto-naming API pool slot in the folded background group without dropping triage_pool_id", async () => {
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
       const method = (init?.method ?? "GET").toUpperCase();
@@ -630,8 +631,11 @@ describe("PoolsStudioView local sign-in model alignment", () => {
     });
     await flush();
 
-    const moreBtn = Array.from(host.querySelectorAll("button")).find((b) => b.textContent?.includes("专项覆写"));
-    expect(moreBtn).toBeTruthy();
+    // Background slots sit in their own group, folded by default; the folded header says how many are set.
+    expect(host.querySelector('select[aria-label="自动命名"]')).toBeNull();
+    expect(host.querySelector('[data-testid="pool-slot-group-summary-background"]')?.textContent).toContain("2/3");
+    const moreBtn = host.querySelector<HTMLButtonElement>('[data-testid="pool-slot-group-toggle-background"]');
+    expect(moreBtn?.getAttribute("aria-expanded")).toBe("false");
     await act(async () => { moreBtn!.click(); });
     await flush();
 

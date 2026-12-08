@@ -57,6 +57,26 @@ options, its computers, concurrency and quota checks stay in effect.
   chat's pool, then the main chat model settings. The supervision settings do not apply to them. A leader starts only
   on a launcher that can host its conversation on that computer ([Projects](projects.md)).
 
+## Pool slots
+
+Pools Studio (`/pools`) has a folding board, "Where pools are used", that lists every place a pool can be picked. Its
+contents come from a registry (`web/src/lib/pool-slots.ts`), so the pool page never names the parts that use pools:
+
+- **Binding slots** hold one pool reference, with a read and a write adapter: a model-config purpose's `pool`
+  (`purposePoolSlot`) or a session-routing field (`saveRoutingPool`). The five core slots above register from
+  `web/src/lib/execution-pools.ts`. A slot without a write adapter is one the hub keeps no pool for: Studio shows the
+  pool of the slot it follows (`inheritFrom`) and offers no picker. The Lark connector's `/agent` slot is one, since
+  `lark.agent` runs on the Default Agent's pool.
+- **Component panels** list many references (each project's `default_pool`, each role's `launch_settings.pool_id`).
+  A panel declares a `references` reader for its folded count and the pool cards' "Used by" marks, and its component
+  loads only when it is opened.
+
+A module declares its slots in `web/src/modules/<id>/pool-slots.ts`; the module list (`web/src/modules/index.ts`)
+adds each file as a source that Studio loads when it opens, so the declarations cost the first screen nothing and the
+pool module imports no module. Slots of a module that is off are left out. Slots sit in groups (assistant, background
+work, projects and roles, connectors); each group, each panel and the board itself fold, and the folding is kept per
+browser. Only the assistant group is open at first.
+
 ## Resolution and sticky affinity
 
 `POST /api/v1/execution/pools/resolve` evaluates `(machine, candidate)` pairs across eligible machines using

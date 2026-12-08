@@ -9,15 +9,12 @@ import {
   eligibleProvidersForPurpose,
   formatReadablePurposeBinding,
   isPoolCompatibleWithPurpose,
-  NAMING_POOL_SLOT,
-  PRIMARY_POOL_SLOTS,
   requiredPoolKindForPurpose,
   resolveExecutionPool,
   rollbackExecutionPools,
   saveExecutionPool,
   saveSlotPool,
   slotPoolId,
-  SUPERVISE_POOL_SLOT,
   type ExecutionPoolCatalogView,
   type ExecutionPoolResolveResult,
   type ExecutionPoolSlotSpec,
@@ -33,6 +30,8 @@ import type { Machine, ModelPick, Session } from "../../lib/types";
 import { Button, cx, Pill, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { ProviderMark } from "../../ui/model-panel/ProviderMark";
+import { effectiveSlotPool } from "../../lib/pool-slots";
+import { PoolSlotsBoard, PoolUsageBadge, usePoolSlots } from "./PoolSlotsBoard";
 import {
   ALL_MACHINES_SCOPE,
   availableCliTools,
@@ -116,6 +115,8 @@ export function PoolsStudioView({
   const rollbacks = useMemo(() => poolCatalog?.rollbacks ?? [], [poolCatalog]);
   const providers = useMemo(() => modelConfig?.providers ?? [], [modelConfig]);
   const purposes = useMemo(() => modelConfig?.purposes ?? [], [modelConfig]);
+  const slotCtx = useMemo(() => ({ purposes, routing: routingPools ?? null }), [purposes, routingPools]);
+  const poolSlots = usePoolSlots(slotCtx);
 
   const [filter, setFilter] = useState<FilterKind>("all");
   const [selectedId, setSelectedId] = useState<string | null>(initialPoolId ?? null);
@@ -125,7 +126,6 @@ export function PoolsStudioView({
   const [slotBusy, setSlotBusy] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
-  const [showMoreSlots, setShowMoreSlots] = useState(false);
   const [resolveBusy, setResolveBusy] = useState(false);
   const [resolveResult, setResolveResult] = useState<ExecutionPoolResolveResult | null>(null);
   const [liveGatewayModels, setLiveGatewayModels] = useState<Record<string, string[]>>({});
@@ -603,12 +603,12 @@ export function PoolsStudioView({
     const label = t(spec.labelKey);
     const targets = findTargetPurposes(spec);
     const primary = targets[0];
-    const poolOnlyRoutingSlot = spec.store === "naming";
+    const poolOnlyRoutingSlot = spec.purposeIds.length === 0;
     if (!primary && !poolOnlyRoutingSlot) {
       toast(t("execution.pool_slot_unavailable"), "error");
       return;
     }
-    setSlotBusy(spec.key);
+    setSlotBusy(spec.id);
     try {
       let appliedPool: ExecutionPoolView | undefined;
       let appliedProvider = "";
@@ -647,7 +647,7 @@ export function PoolsStudioView({
       const poolLauncher = appliedPool ? appliedPool.candidates?.[0]?.launcher || appliedPool.launcher || "" : "";
       const firstSpec = appliedPool ? appliedPool.candidates?.[0]?.spec ?? appliedPool.spec : undefined;
       const targetLauncher = (appliedProvider || (poolLauncher ? `launcher.${poolLauncher}` : "")).replace(/^launcher\./, "");
-      if (spec.key === "chat" && targetLauncher) {
+      if (spec.id === "chat" && targetLauncher) {
         const assistant = assistantInfo;
         const mainSession =
           assistant?.machine_id && assistant?.main ? getSession(assistant.machine_id, assistant.main) : undefined;
@@ -715,7 +715,18 @@ export function PoolsStudioView({
 
   const renderSlotControl = (slot: ExecutionPoolSlotSpec) => {
     const label = t(slot.labelKey);
-    const poolOnlyRoutingSlot = slot.store === "naming";
+    if (!slot.write) {
+      // A slot the hub keeps no pool for: it runs where the slot it follows runs.
+      const followed = effectiveSlotPool(slot, slotCtx).poolId;
+      const followedName = followed ? pools.find((p) => p.id === followed)?.name || followed : t("execution.pool_slot_no_pool");
+      return (
+        <div key={slot.id} className="flex items-center gap-1.5 text-[12px]" data-pool-slot-readonly={slot.id} title={t(slot.hintKey)}>
+          <span className="shrink-0 text-ink-3">{label}</span>
+          <span className="text-ink-2">{t("execution.pool_slot_follows", { follows: t(slot.inheritKey ?? "execution.pool_slot_no_pool"), pool: followedName })}</span>
+        </div>
+      );
+    }
+    const poolOnlyRoutingSlot = slot.purposeIds.length === 0;
     const purpose = findPrimaryPurpose(slot);
     const needKind = purpose ? requiredPoolKindForPurpose(purpose) : slot.requiredKind;
     const poolId = slotPoolId(slot, purposes, routingPools?.triagePoolId, routingPools?.namingPoolId);
@@ -734,7 +745,7 @@ export function PoolsStudioView({
     const allowedPools = pools.filter((p) => isPoolCompatibleWithPurpose(p, purpose, slot.requiredKind));
 
     return (
-      <div key={slot.key} className="flex items-center gap-1.5 text-[12px]">
+      <div key={slot.id} className="flex items-center gap-1.5 text-[12px]">
         <span className="shrink-0 text-ink-3">{label}</span>
         {needKind === "api" && (
           <span className="shrink-0 rounded bg-accent-tint px-1.5 py-0.5 text-[10px] font-medium text-accent-ink">
@@ -754,7 +765,7 @@ export function PoolsStudioView({
             aria-label={label}
             className={cx(selectCls, "h-7 max-w-[176px] text-[12px]")}
             value={currentVal}
-            disabled={slotBusy === slot.key || (!purpose && !poolOnlyRoutingSlot)}
+            disabled={slotBusy === slot.id || (!purpose && !poolOnlyRoutingSlot)}
             onChange={(e) => void handleSlotChange(slot, e.target.value)}
             title={t("execution.pool_slot_hint_current", { hint: t(slot.hintKey), current: currentSummary })}
           >
@@ -796,29 +807,8 @@ export function PoolsStudioView({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      {/* Compact single-row default bindings bar (3 core slots + on-demand secondary overrides) */}
-      <div className="border-b border-hairline bg-surface/60 px-5 py-2">
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-          <span className="text-[11.5px] font-medium text-ink-3">默认绑定</span>
-          {PRIMARY_POOL_SLOTS.map(renderSlotControl)}
-          <button
-            type="button"
-            onClick={() => setShowMoreSlots((v) => !v)}
-            className="ml-auto inline-flex items-center gap-1 rounded-control px-2 py-1 text-[11.5px] text-ink-3 hover:bg-hover hover:text-ink"
-          >
-            <span>专项覆写</span>
-            <Icon name="chevronRight" size={11} className={cx("transition-transform", showMoreSlots && "rotate-90")} />
-          </button>
-        </div>
-        {showMoreSlots && (
-          <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-hairline/70 pt-2">
-            {renderSlotControl(SUPERVISE_POOL_SLOT)}
-            {renderSlotControl(NAMING_POOL_SLOT)}
-            <span className="text-[11px] text-ink-3">
-              其余专项设置（如后台督办开关、会话分拣策略）可在「设置 › 助手资料」对应章节中按需调整。
-            </span>
-          </div>
-        )}
+      {/* Registered pool slots: core bindings and module panels, grouped and folded (lib/pool-slots.ts) */}
+      <PoolSlotsBoard slots={poolSlots} ctx={slotCtx} pools={pools} renderBinding={renderSlotControl}>
         {pendingMainSwitch && (
           <div
             role="status"
@@ -850,7 +840,7 @@ export function PoolsStudioView({
             </div>
           </div>
         )}
-      </div>
+      </PoolSlotsBoard>
 
       {/* Master-Detail Split Body */}
       <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
@@ -922,7 +912,10 @@ export function PoolsStudioView({
                     </span>
                     <div className="min-w-0 flex-1">
                       <div className="truncate text-[13px] font-medium text-ink">{pool.name || pool.id}</div>
-                      <div className="truncate text-[11.5px] text-ink-3">{poolSubtitle(pool)}</div>
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <span className="truncate text-[11.5px] text-ink-3">{poolSubtitle(pool)}</span>
+                        <PoolUsageBadge users={poolSlots.references.get(pool.id)} />
+                      </div>
                     </div>
                     <div className="flex shrink-0 items-center gap-1.5 text-[11px] text-ink-3">
                       {!isApi && <span>{readyCount}/{totalMachineCount}</span>}
