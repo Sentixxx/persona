@@ -213,36 +213,18 @@ func (n *Node) codexPermissionMode(id string) string {
 	return ""
 }
 
-// codexPolicy maps the explicitly selected permission mode to the native thread and turn settings.
+// codexPolicy maps the explicitly selected permission mode or capability level to native thread and turn settings.
 // Full access disables command approvals; connector confirmations remain in their proxies and CLI wrappers.
 func codexPolicy(mode string) (approval, sandbox string) {
-	switch mode {
-	case "auto":
-		return "on-request", "workspace-write"
-	case "plan":
-		return "untrusted", "read-only"
-	case proto.ModeBypass:
-		return "never", "danger-full-access"
-	}
-	return "untrusted", "workspace-write"
+	spec := codexPolicySpec(mode)
+	return spec.approval, spec.threadSandbox
 }
 
 // codexSandboxPolicy is the turn's sandbox. The network is open in workspace-write where every command is asked
 // about anyway (the Lark extension's ol, ssh to the user's computers); in auto it stays closed, so going out (ol included)
 // is an escalation that comes to the node. The memory directory (outside the assistant's own) is writable.
 func codexSandboxPolicy(mode, memDir string) map[string]any {
-	roots := []string{}
-	if memDir != "" {
-		roots = append(roots, memDir)
-	}
-	switch _, sandbox := codexPolicy(mode); sandbox {
-	case "read-only":
-		return map[string]any{"type": "readOnly", "networkAccess": false}
-	case "danger-full-access":
-		return map[string]any{"type": "dangerFullAccess"}
-	}
-	return map[string]any{"type": "workspaceWrite", "writableRoots": roots, "networkAccess": mode != "auto",
-		"excludeTmpdirEnvVar": false, "excludeSlashTmp": false}
+	return codexPolicySpec(mode).sandboxPolicy(memDir)
 }
 
 // deliver hands a user message to the thread: a new turn when idle, steered into the running turn otherwise. live is

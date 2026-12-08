@@ -121,7 +121,7 @@ func (c *codexConn) decide(ctx context.Context, method string, raw json.RawMessa
 		paths := c.files[r.ItemID]
 		c.mu.Unlock()
 		// Writing its memory is unasked, like Claude's auto-memory (not in plan mode, which writes nothing).
-		if mode == proto.ModeBypass || mode == "acceptEdits" || (mode != "plan" && r.GrantRoot == "" && allUnder(paths, cwd, c.memDir)) {
+		if mode == proto.ModeBypass || mode == "acceptEdits" || (!codexModeIsReadOnly(mode) && r.GrantRoot == "" && allUnder(paths, cwd, c.memDir)) {
 			return map[string]any{"decision": "accept"}, nil
 		}
 		ix.ToolName = "Edit"

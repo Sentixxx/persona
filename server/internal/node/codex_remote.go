@@ -1411,7 +1411,7 @@ func (n *Node) sendCodex(ctx context.Context, id, text string, images []proto.Im
 			}
 			params["collaborationMode"] = map[string]any{"mode": "default", "settings": settings}
 			st, _ := n.state.get(id)
-			leavingPlan = st.AppMode == "plan"
+			leavingPlan = codexModeIsReadOnly(st.AppMode)
 			if leavingPlan || decision.afterMode != "default" {
 				approval, _ := codexPolicy(decision.afterMode)
 				if leavingPlan && (decision.afterMode == "default" || decision.afterMode == "acceptEdits") {
@@ -1419,6 +1419,12 @@ func (n *Node) sendCodex(ctx context.Context, id, text string, images []proto.Im
 				}
 				params["approvalPolicy"], params["sandboxPolicy"] = approval, codexSandboxPolicy(decision.afterMode, "")
 			}
+		}
+	}
+	if method == "turn/start" && (!planDecision || decision.afterMode == "") && n.state != nil {
+		if st, ok := n.state.get(id); ok && codexModeIsReadOnly(st.AppMode) {
+			spec := codexPolicySpec(st.AppMode)
+			params["approvalPolicy"], params["sandboxPolicy"] = spec.approval, spec.sandboxPolicy("")
 		}
 	}
 	if method == "turn/start" {
@@ -1465,7 +1471,7 @@ func (n *Node) sendCodex(ctx context.Context, id, text string, images []proto.Im
 	}
 	if leavingPlan {
 		n.state.update(id, func(st *sessionState) bool {
-			if st.AppMode != "plan" {
+			if !codexModeIsReadOnly(st.AppMode) {
 				return false
 			}
 			st.AppMode = decision.afterMode
