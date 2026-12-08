@@ -51,7 +51,7 @@ var migrationName = regexp.MustCompile(`^([0-9]{4}|[0-9]{14})_[a-z0-9_]+\.sql$`)
 // sharedTables are the tables both sets make (a database the hub and the default manager share has one of each).
 var sharedTables = []string{"sent_messages"}
 
-var createTable = regexp.MustCompile(`(?i)CREATE TABLE (?:IF NOT EXISTS )?([a-z_][a-z0-9_]*)`)
+var tableChange = regexp.MustCompile(`(?im)^\s*(CREATE TABLE(?: IF NOT EXISTS)?|DROP TABLE(?: IF EXISTS)?)\s+([a-z_][a-z0-9_]*)`)
 
 // setFiles are each part's migration names, sorted.
 func setFiles(t *testing.T) map[string][]string {
@@ -70,7 +70,7 @@ func setFiles(t *testing.T) map[string][]string {
 	return out
 }
 
-// setTables are the tables a part's migrations make.
+// setTables are the tables left by a part's migrations, excluding comments and dropped tables.
 func setTables(t *testing.T, part string) []string {
 	t.Helper()
 	var out []string
@@ -79,9 +79,12 @@ func setTables(t *testing.T, part string) []string {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, m := range createTable.FindAllStringSubmatch(string(b), -1) {
-			if !slices.Contains(out, strings.ToLower(m[1])) {
-				out = append(out, strings.ToLower(m[1]))
+		for _, m := range tableChange.FindAllStringSubmatch(string(b), -1) {
+			name := strings.ToLower(m[2])
+			if strings.HasPrefix(strings.ToUpper(m[1]), "DROP") {
+				out = slices.DeleteFunc(out, func(table string) bool { return table == name })
+			} else if !slices.Contains(out, name) {
+				out = append(out, name)
 			}
 		}
 	}
