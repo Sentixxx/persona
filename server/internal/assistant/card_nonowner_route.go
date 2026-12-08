@@ -105,7 +105,7 @@ func (s *Service) handNonOwnerCard(ix proto.Interaction) bool {
 		return false
 	}
 	src := s.inputCardSource(ix, false)
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	cfg := s.settings(ctx)
 	supervisorConversation := cfg.supervisorConversation(ix.SessionID) || s.isLeader(ctx, ix.SessionID)

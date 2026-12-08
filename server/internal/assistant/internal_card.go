@@ -235,6 +235,7 @@ func (s *Service) unattendedAssistantConversation(ctx context.Context, machine, 
 func (s *Service) internalReviewer(ctx context.Context, ix proto.Interaction) (string, string) {
 	subject, _ := s.cardDeliverySubject(ctx, deliveryCard, ix.MachineID, ix.SessionID)
 	subject.Internal = true
+	subject.ContextText = interactionRoutingContext(ix)
 	to, err := s.resolveTargetSession(ctx, subject, true)
 	if err == nil && to.SessionID != "" && to.SessionID != ix.SessionID {
 		return to.SessionID, s.canonical(to.MachineID)

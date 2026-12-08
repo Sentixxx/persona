@@ -1254,7 +1254,7 @@ export function SessionRoutingSettings({
                         type="number"
                         required
                         min={0}
-                        max={field === "hourly_call_budget" ? 1000 : 1}
+                        max={field === "hourly_call_budget" ? 5000 : 1}
                         step={field === "hourly_call_budget" ? 1 : "any"}
                         value={projectModelDraft[field] ?? config.project_model_sort![field]}
                         onChange={(event) => setProjectModelDraft({ ...projectModelDraft, [field]: event.target.value })}

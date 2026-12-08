@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 
 	"github.com/nwverse/persona/server/internal/assistant/projects"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -24,20 +25,39 @@ var (
 )
 
 type deliverySubject struct {
-	Kind      deliveryKind
-	Source    SessionRef
-	InboxID   string
-	TodoID    string
-	Signal    *superviseSignal
-	Settings  *Settings
-	Tree      *proto.SessionTreeNode
-	Review    bool
-	Internal  bool
-	Scheduled bool
-	Queued    bool
-	Screen    bool
-	Ladder    bool
-	Reachable func(string) bool
+	Kind        deliveryKind
+	Source      SessionRef
+	InboxID     string
+	TodoID      string
+	Signal      *superviseSignal
+	Settings    *Settings
+	Tree        *proto.SessionTreeNode
+	Review      bool
+	Internal    bool
+	Scheduled   bool
+	Queued      bool
+	Screen      bool
+	Ladder      bool
+	ContextText string
+	Reachable   func(string) bool
+}
+
+func interactionRoutingContext(ix proto.Interaction) string {
+	var parts []string
+	add := func(s string) {
+		if s = strings.TrimSpace(s); s != "" {
+			parts = append(parts, s)
+		}
+	}
+	add(ix.SessionTitle)
+	add(ix.Summary)
+	for _, q := range ix.Questions {
+		add(q.Question)
+	}
+	if len(parts) == 0 {
+		add(ix.Plan)
+	}
+	return strings.Join(parts, "\n")
 }
 
 type targetSession struct {
@@ -95,6 +115,18 @@ func (s *Service) resolveTargetSession(ctx context.Context, subject deliverySubj
 		legacy = s.ResolveSessionRoute(ctx, machine, row)
 		if legacy.ProjectNodeKey != "" {
 			effective.ProjectID, effective.NodeKey = assistantwire.ProjectID(legacy.ProjectID), legacy.ProjectNodeKey
+		}
+	}
+	if wake && effective.ProjectID == "" && effective.Path != "held_out" &&
+		(legacy.DirectionID == "" || legacy.IsGeneralMaster) &&
+		subject.Source.SessionID != "" &&
+		(subject.Kind == deliveryCard || subject.Kind == deliverySupervision ||
+			subject.Kind == deliveryReport || subject.Kind == deliveryReplyReminder) {
+		machine := s.canonical(subject.Source.MachineID)
+		if s.projects().SortSessionForRouting(ctx, machine, subject.Source.SessionID, subject.ContextText) {
+			if refreshed, err := s.deliveryProject(ctx, store, subject); err == nil && refreshed.ProjectID != "" {
+				effective = refreshed
+			}
 		}
 	}
 

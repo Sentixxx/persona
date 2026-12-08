@@ -120,6 +120,9 @@ func (c *Component) sortProjectBatch(ctx context.Context, pending map[projectSor
 		return err
 	}
 	p.configureModel(ctx)
+	if p.model != nil {
+		p.model.batchSessions = true
+	}
 	if pending == nil {
 		pending = make(map[projectSortKey]proto.Session)
 	}
@@ -153,17 +156,44 @@ func (c *Component) sortProjectBatch(ctx context.Context, pending map[projectSor
 		return nil
 	}
 	if !rescan {
-		for key := range pending {
+		for _, key := range orderedPendingProjectKeys(pending) {
 			if err := sort(key); err != nil {
 				return err
 			}
 		}
-		return p.flushModelInbox(ctx)
+		return p.flushModelBatches(ctx)
 	}
 	if err := c.walkProjectSubjects(ctx, store, sort); err != nil {
 		return err
 	}
-	return p.flushModelInbox(ctx)
+	return p.flushModelBatches(ctx)
+}
+
+func sessionSortActivityTime(sess proto.Session) time.Time {
+	t := sess.UpdatedAt
+	if sess.ActivityAt != nil && sess.ActivityAt.After(t) {
+		t = *sess.ActivityAt
+	}
+	return t
+}
+
+func orderedPendingProjectKeys(pending map[projectSortKey]proto.Session) []projectSortKey {
+	keys := slices.Collect(maps.Keys(pending))
+	slices.SortFunc(keys, func(a, b projectSortKey) int {
+		at := sessionSortActivityTime(pending[a])
+		bt := sessionSortActivityTime(pending[b])
+		if !at.Equal(bt) {
+			if at.After(bt) {
+				return -1
+			}
+			return 1
+		}
+		if c := cmp.Compare(a.kind, b.kind); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.id, b.id)
+	})
+	return keys
 }
 
 func (c *Component) walkProjectSubjects(ctx context.Context, store ProjectStore, visit func(projectSortKey) error) error {

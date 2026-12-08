@@ -454,7 +454,7 @@ func (s *Service) askLadder(ctx context.Context, ix proto.Interaction) (ladder [
 		return nil, "", "", false
 	}
 	target, err := s.resolveTargetSession(ctx, deliverySubject{Kind: deliveryCard, Source: SessionRef{MachineID: machine, SessionID: sid},
-		TodoID: t.ID, Review: true, Ladder: true, Screen: ix.Kind == proto.IxScreen}, true)
+		TodoID: t.ID, Review: true, Ladder: true, Screen: ix.Kind == proto.IxScreen, ContextText: interactionRoutingContext(ix)}, true)
 	if err != nil || target.SessionID == "" {
 		return nil, "", "", false
 	}

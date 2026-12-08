@@ -24,9 +24,12 @@ import (
 )
 
 const (
-	projectModelBatchSize = 20
-	projectModelMaxBudget = 1000
-	projectModelTimeout   = 30 * time.Second
+	projectModelBatchSize       = 20
+	projectModelDefaultBudget   = 300
+	projectModelMaxBudget       = 5000
+	projectModelFallbackReserve = 60
+	projectModelTimeout         = 30 * time.Second
+	projectModelFallbackTimeout = 6 * time.Second
 )
 
 type projectModelSortSettings struct {
@@ -36,7 +39,7 @@ type projectModelSortSettings struct {
 }
 
 func defaultProjectModelSortSettings() projectModelSortSettings {
-	return projectModelSortSettings{SuggestThreshold: 0.45, AssignThreshold: 0.78, HourlyCallBudget: 60}
+	return projectModelSortSettings{SuggestThreshold: 0.45, AssignThreshold: 0.78, HourlyCallBudget: projectModelDefaultBudget}
 }
 
 func (c projectModelSortSettings) valid() bool {
@@ -49,15 +52,17 @@ type projectSortModel interface {
 }
 
 type projectModelPass struct {
-	call       func(context.Context) projectSortModel
-	thresholds project.ModelThresholds
-	budget     int
-	catalog    string
-	revision   string
-	input      projectModelInput
-	primed     bool
-	inbox      []projectModelSubject
-	first      map[string]string
+	call          func(context.Context) projectSortModel
+	thresholds    project.ModelThresholds
+	budget        int
+	catalog       string
+	revision      string
+	input         projectModelInput
+	primed        bool
+	batchSessions bool
+	sessions      []projectModelSubject
+	inbox         []projectModelSubject
+	first         map[string]string
 }
 
 type projectModelCandidate struct {
@@ -192,14 +197,31 @@ func (p *projectSortPass) queueModel(ctx context.Context, record projectAttribut
 		return nil
 	}
 	subject := projectModelSubject{record: record, old: old, text: text, version: text.version()}
-	if kind != "inbox_item" {
+	switch {
+	case kind == "inbox_item":
+		p.model.inbox = append(p.model.inbox, subject)
+		if len(p.model.inbox) >= projectModelBatchSize {
+			return p.flushModelInbox(ctx)
+		}
+		return nil
+	case kind == "session" && p.model.batchSessions:
+		p.model.sessions = append(p.model.sessions, subject)
+		if len(p.model.sessions) >= projectModelBatchSize {
+			return p.flushModelSessions(ctx)
+		}
+		return nil
+	default:
 		return p.runModelSort(ctx, []projectModelSubject{subject})
 	}
-	p.model.inbox = append(p.model.inbox, subject)
-	if len(p.model.inbox) >= projectModelBatchSize {
-		return p.flushModelInbox(ctx)
+}
+
+func (p *projectSortPass) flushModelSessions(ctx context.Context) error {
+	if p.model == nil || len(p.model.sessions) == 0 {
+		return nil
 	}
-	return nil
+	subjects := p.model.sessions
+	p.model.sessions = nil
+	return p.runModelSort(ctx, subjects)
 }
 
 func (p *projectSortPass) flushModelInbox(ctx context.Context) error {
@@ -209,6 +231,13 @@ func (p *projectSortPass) flushModelInbox(ctx context.Context) error {
 	subjects := p.model.inbox
 	p.model.inbox = nil
 	return p.runModelSort(ctx, subjects)
+}
+
+func (p *projectSortPass) flushModelBatches(ctx context.Context) error {
+	if err := p.flushModelSessions(ctx); err != nil {
+		return err
+	}
+	return p.flushModelInbox(ctx)
 }
 
 func projectModelHash(raw []byte) string {
@@ -314,12 +343,31 @@ func (p *projectSortPass) loadModelCorrections(ctx context.Context) {
 }
 
 func (p *projectSortPass) runModelSort(ctx context.Context, subjects []projectModelSubject) error {
+	return p.runModelSortWithOptions(ctx, subjects, p.model.budget, projectModelTimeout, "")
+}
+
+func appendRoutingContext(text projectModelText, extraContext string) projectModelText {
+	extra := strings.TrimSpace(extraContext)
+	if extra == "" {
+		return text
+	}
+	if text.Summary == "" {
+		text.Summary = clipRunesTo(extra, 1500)
+		return text
+	}
+	if !strings.Contains(text.Summary, extra) {
+		text.Summary = clipRunesTo(text.Summary+"\n"+extra, 1500)
+	}
+	return text
+}
+
+func (p *projectSortPass) runModelSortWithOptions(ctx context.Context, subjects []projectModelSubject, budget int, timeout time.Duration, extraContext string) error {
 	m := p.model
 	inputs := make([]db.ProjectModelInput, len(subjects))
 	for i, subject := range subjects {
 		inputs[i] = db.ProjectModelInput{Subject: subject.record.subject, Version: subject.version}
 	}
-	claimed, err := p.store.ReserveProjectModelCall(ctx, m.revision, inputs, m.budget, time.Now().UTC())
+	claimed, err := p.store.ReserveProjectModelCall(ctx, m.revision, inputs, budget, time.Now().UTC())
 	if err != nil || len(claimed) == 0 {
 		return err
 	}
@@ -334,7 +382,7 @@ func (p *projectSortPass) runModelSort(ctx context.Context, subjects []projectMo
 	if p.service.host.HasHub() {
 		lang = answerLanguage(string(p.service.host.Lang(ctx)))
 	}
-	tctx, cancel := context.WithTimeout(ctx, projectModelTimeout)
+	tctx, cancel := context.WithTimeout(ctx, timeout)
 	results, err := askProjectModel(tctx, m.call(tctx), lang, input)
 	cancel()
 	if err != nil && ctx.Err() == nil {
@@ -348,14 +396,18 @@ func (p *projectSortPass) runModelSort(ctx context.Context, subjects []projectMo
 			return err
 		}
 		if fresh == nil {
-			continue
+			if extraContext == "" {
+				continue
+			}
+			fallback := subject.record
+			fresh = &fallback
 		}
 		attrs := fresh.evaluableAttributes()
 		rule, err := p.evaluate(ctx, attrs, false)
 		if err != nil {
 			return err
 		}
-		if rule.MatchedRule != nil || subject.version != p.modelText(ctx, *fresh).version() {
+		if rule.MatchedRule != nil || subject.version != appendRoutingContext(p.modelText(ctx, *fresh), extraContext).version() {
 			continue
 		}
 		if ok, err := p.modelEligible(ctx, *fresh, subject.old); !ok || err != nil {
@@ -460,4 +512,90 @@ func (c *Component) assistantOwnSession(ctx context.Context, id string) bool {
 	}
 	row, ok := c.host.DecoratedSession(c.host.Canonical(ref[0]), ref[1])
 	return ok && row.Assistant
+}
+
+// sortSessionForRouting runs an immediate fallback classification for an unsorted session right
+// before a delivery would fall back to the General Master. It respects locked/held_out filings,
+// uses the delivery context (such as an interaction card's question text) as additional evidence,
+// and draws from a small reserve above the background hourly call budget so active reviews are
+// not starved by historical backlog.
+func (c *Component) sortSessionForRouting(ctx context.Context, machine, sessionID, extraContext string) bool {
+	if machine == "" || sessionID == "" {
+		return false
+	}
+	machine, _ = c.host.ResolvePhysicalMachine(machine)
+	subject, err := c.projectSubject("session", runtimeListID(machine, sessionID))
+	if err != nil {
+		return false
+	}
+	store := c.projectStore()
+	p, err := c.projectRulePass(ctx, store)
+	if err != nil || len(p.projects) == 0 {
+		return false
+	}
+	root, err := p.isRoot(ctx, subject)
+	if err != nil || !root {
+		return false
+	}
+	old, err := projectAssignmentOrEmpty(ctx, store, subject)
+	if err != nil || old.Locked || old.State == "held_out" {
+		return false
+	}
+	if old.State == "assigned" && old.ProjectID != "" && p.activeModelProject(old.ProjectID) != nil {
+		return true
+	}
+	record, err := c.projectAttributes(ctx, store, subject)
+	if err != nil {
+		return false
+	}
+	extra := strings.TrimSpace(extraContext)
+	if record == nil {
+		if extra == "" {
+			return false
+		}
+		record = &projectAttributeRecord{
+			subject: subject,
+			attrs: assistantwire.ProjectRuleAttributes{
+				Kind:    "session",
+				Machine: machine,
+				Summary: clipRunesTo(extra, 1500),
+			},
+		}
+	}
+	defer func() {
+		if p.changed {
+			c.broadcastTreeChanged(ctx)
+		}
+	}()
+	if record.canEvaluate(old) {
+		result, err := p.evaluate(ctx, record.evaluableAttributes(), false)
+		if err != nil {
+			return false
+		}
+		if result.MatchedRule != nil {
+			if _, err := p.apply(ctx, *record, old, projectadapt.ProposeRuleFiling(result), false, false, result.MatchedRule); err != nil {
+				return false
+			}
+			after, err := projectAssignmentOrEmpty(ctx, store, subject)
+			return err == nil && after.State == "assigned" && after.ProjectID != ""
+		}
+	}
+	p.configureModel(ctx)
+	if p.model == nil || !modelMayReplace(old) {
+		return false
+	}
+	if ok, err := p.modelEligible(ctx, *record, old); !ok || err != nil {
+		return false
+	}
+	text := appendRoutingContext(p.modelText(ctx, *record), extra)
+	if text.Title == "" && text.Notes == "" && text.FirstPrompt == "" && text.CWD == "" && len(text.Repos) == 0 &&
+		text.Branch == "" && text.Summary == "" && text.Source == "" && text.Sender == "" && text.Preview == "" {
+		return false
+	}
+	item := projectModelSubject{record: *record, old: old, text: text, version: text.version()}
+	if err := p.runModelSortWithOptions(ctx, []projectModelSubject{item}, p.model.budget+projectModelFallbackReserve, projectModelFallbackTimeout, extra); err != nil {
+		return false
+	}
+	after, err := projectAssignmentOrEmpty(ctx, store, subject)
+	return err == nil && after.State == "assigned" && after.ProjectID != ""
 }

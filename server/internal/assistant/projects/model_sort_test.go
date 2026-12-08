@@ -430,3 +430,165 @@ func TestProjectModelSorterSkipsAssistantOwnConversations(t *testing.T) {
 		t.Error("an ordinary session must stay eligible")
 	}
 }
+
+func TestProjectModelSorterDefaultBudgetAndMaxBudget(t *testing.T) {
+	def := defaultProjectModelSortSettings()
+	if def.HourlyCallBudget != 300 {
+		t.Fatalf("default HourlyCallBudget = %d, want 300", def.HourlyCallBudget)
+	}
+	if !def.valid() {
+		t.Fatalf("default settings invalid: %+v", def)
+	}
+	atMax := def
+	atMax.HourlyCallBudget = 5000
+	if !atMax.valid() {
+		t.Fatalf("HourlyCallBudget 5000 should be valid")
+	}
+	overMax := def
+	overMax.HourlyCallBudget = 5001
+	if overMax.valid() {
+		t.Fatalf("HourlyCallBudget 5001 should be invalid")
+	}
+}
+
+func TestProjectModelSorterBatchesSessionsAndOrdersRecentFirst(t *testing.T) {
+	c, _, store, _ := projectModelTestComp(t)
+	ctx := t.Context()
+	now := time.Now().UTC()
+	pending := make(map[ProjectSortKey]proto.Session, 25)
+	keys := make([]ProjectSortKey, 0, 25)
+	for i := range 25 {
+		sid := fmt.Sprintf("sess-%02d", i)
+		id := runtimeListID("box", sid)
+		key := NewProjectSortKey("session", id)
+		pending[key] = proto.Session{
+			MachineID: "box",
+			SessionID: sid,
+			Title:     fmt.Sprintf("Plant care %02d", i),
+			UpdatedAt: now.Add(time.Duration(i) * time.Minute),
+		}
+		keys = append(keys, key)
+	}
+	if err := c.recordProjectSessions(ctx, store, pending, keys); err != nil {
+		t.Fatal(err)
+	}
+	ordered := orderedPendingProjectKeys(pending)
+	if len(ordered) != 25 || ordered[0].id != runtimeListID("box", "sess-24") || ordered[24].id != runtimeListID("box", "sess-00") {
+		t.Fatalf("ordered keys not sorted by recent activity first: first=%+v last=%+v", ordered[0], ordered[len(ordered)-1])
+	}
+	var batchSizes []int
+	var firstBatchFirstTitle string
+	model := func(_ context.Context, _, user string, _ int) (string, error) {
+		var in projectModelInput
+		if err := json.Unmarshal([]byte(user), &in); err != nil {
+			t.Fatalf("invalid input: %v", err)
+		}
+		batchSizes = append(batchSizes, len(in.Items))
+		if len(batchSizes) == 1 && len(in.Items) > 0 {
+			firstBatchFirstTitle = in.Items[0].Title
+		}
+		if len(in.Items) == 1 {
+			return `{"project_id":"garden","confidence":0.9,"reason":"Plants"}`, nil
+		}
+		out := make([]json.RawMessage, len(in.Items))
+		for i := range in.Items {
+			out[i] = json.RawMessage(`{"project_id":"garden","confidence":0.9,"reason":"Plants"}`)
+		}
+		raw, _ := json.Marshal(map[string][]json.RawMessage{"results": out})
+		return string(raw), nil
+	}
+	p := testProjectModelPass(t, c, store, 10, model)
+	p.model.batchSessions = true
+	for _, key := range ordered {
+		if err := sortProjectModelSubject(t, &p, testProjectSubject(t, "session", key.id)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := p.flushModelBatches(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(batchSizes) != 2 || batchSizes[0] != 20 || batchSizes[1] != 5 {
+		t.Fatalf("session batch sizes = %v, want [20 5]", batchSizes)
+	}
+	if firstBatchFirstTitle != "Plant care 24" {
+		t.Fatalf("first sorted session title = %q, want %q", firstBatchFirstTitle, "Plant care 24")
+	}
+	if a := readProjectModelAssignment(t, store, testProjectSubject(t, "session", runtimeListID("box", "sess-24"))); a.State != "assigned" || a.ProjectID != "garden" {
+		t.Fatalf("sess-24 assignment = %+v", a)
+	}
+}
+
+func TestProjectModelSorterFallbackForRoutingUsesReserveAndContext(t *testing.T) {
+	c, h, store, _ := projectModelTestComp(t)
+	ctx := t.Context()
+	// Exhaust the normal budget (1) using an unrelated todo.
+	h.todos["backlog"] = NewTodoView("backlog", "Backlog item", "", "", time.Time{})
+	h.todoBodies["backlog"] = [2]string{"Backlog item", ""}
+	if _, err := store.ReserveProjectModelCall(ctx, "rev", []db.ProjectModelInput{
+		{Subject: testProjectSubject(t, "todo", "backlog"), Version: "v1"},
+	}, 1, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+
+	// Record a session whose title/folder alone do not match any static rule.
+	const machine, sid = "box", "active-card-session"
+	id := runtimeListID(machine, sid)
+	if err := c.recordProjectSessions(ctx, store, map[ProjectSortKey]proto.Session{
+		NewProjectSortKey("session", id): {MachineID: machine, SessionID: sid, Title: "General debugging", Cwd: "/home/dev/wksp"},
+	}, []ProjectSortKey{NewProjectSortKey("session", id)}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify held_out sessions are never overridden by routing fallback.
+	const heldSID = "held-out-session"
+	heldID := runtimeListID(machine, heldSID)
+	if err := c.recordProjectSessions(ctx, store, map[ProjectSortKey]proto.Session{
+		NewProjectSortKey("session", heldID): {MachineID: machine, SessionID: heldSID, Title: "General debugging"},
+	}, []ProjectSortKey{NewProjectSortKey("session", heldID)}); err != nil {
+		t.Fatal(err)
+	}
+	heldSubj := testProjectSubject(t, "session", heldID)
+	if _, err := store.AssignProject(ctx, heldSubj.Filing(assistantwire.ProjectAssignment{
+		Source: "user", State: "held_out", UpdatedAt: time.Now().UTC(),
+	}), "owner", projectadapt.Apply); err != nil {
+		t.Fatal(err)
+	}
+
+	var sawCardContext bool
+	p := testProjectModelPass(t, c, store, 1, func(_ context.Context, _, user string, _ int) (string, error) {
+		if strings.Contains(user, "Fix tomato greenhouse irrigation") {
+			sawCardContext = true
+			return `{"project_id":"garden","confidence":0.92,"reason":"Card mentions greenhouse irrigation"}`, nil
+		}
+		return `{"project_id":"","confidence":0,"reason":""}`, nil
+	})
+	// Normal budget (1) is exhausted, so standard runModelSort does not call the model.
+	subject := testProjectSubject(t, "session", id)
+	if err := sortProjectModelSubject(t, &p, subject); err != nil {
+		t.Fatal(err)
+	}
+	if a := readProjectModelAssignment(t, store, subject); a.ProjectID != "" {
+		t.Fatalf("expected standard sort to be budget-limited, got %+v", a)
+	}
+
+	// Now run the fallback path with reserve budget and card context.
+	record, err := c.projectAttributes(ctx, store, subject)
+	if err != nil || record == nil {
+		t.Fatalf("projectAttributes: %v", err)
+	}
+	extra := "Fix tomato greenhouse irrigation"
+	text := appendRoutingContext(p.modelText(ctx, *record), extra)
+	item := projectModelSubject{record: *record, text: text, version: text.version()}
+	if err := p.runModelSortWithOptions(ctx, []projectModelSubject{item}, p.model.budget+projectModelFallbackReserve, projectModelFallbackTimeout, extra); err != nil {
+		t.Fatal(err)
+	}
+	if !sawCardContext {
+		t.Fatal("routing fallback did not pass card context to the model")
+	}
+	if a := readProjectModelAssignment(t, store, subject); a.State != "assigned" || a.ProjectID != "garden" {
+		t.Fatalf("routing fallback assignment = %+v, want assigned to garden", a)
+	}
+	if c.SortSessionForRouting(ctx, machine, heldSID, extra) {
+		t.Fatal("SortSessionForRouting must not refile a held_out session")
+	}
+}

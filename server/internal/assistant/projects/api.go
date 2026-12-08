@@ -85,6 +85,12 @@ func (c *Component) ScheduleSessionRoutingTriage(machine string, sess proto.Sess
 	c.scheduleSessionRoutingTriage(machine, sess)
 }
 
+// SortSessionForRouting runs an immediate on-demand project classification for an unsorted
+// session before a delivery falls back to the General Master.
+func (c *Component) SortSessionForRouting(ctx context.Context, machine, sessionID, extraContext string) bool {
+	return c.sortSessionForRouting(ctx, machine, sessionID, extraContext)
+}
+
 // ActivateProject resumes or starts the project's bound manager session tree node.
 func (c *Component) ActivateProject(ctx context.Context, p assistantwire.ProjectRecord) (proto.SessionTreeNode, error) {
 	return c.activateProject(ctx, p)
