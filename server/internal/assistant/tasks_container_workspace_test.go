@@ -312,7 +312,7 @@ func (m *containerWorkspaceMemStore) BeginTaskWorkspace(ctx context.Context, tod
 		if cur := m.workspaces[head]; cur != nil && cur.State != "cancelled" && cur.State != "removed" {
 			switch {
 			case len(replacing) > 0 && replacing[0].OperationID == head && replacing[0].Revision == cur.Revision &&
-				len(cur.Uses) == 0 && cur.Plan.RootPath != plan.RootPath:
+				len(cur.Uses) == 0 && (cur.Plan.Source.MachineID != plan.Source.MachineID || cur.Plan.RootPath != plan.RootPath):
 				cur.State, cur.Revision = "cancelled", cur.Revision+1
 			case cur.InputDigest == taskworkspace.InputKey(plan):
 				return cloneWorkspaceRecord(cur), nil

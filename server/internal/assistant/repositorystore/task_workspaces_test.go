@@ -304,3 +304,44 @@ func TestBackendWorkspaceReplacesCancelledHeadAfterRelease(t *testing.T) {
 		t.Fatalf("replacement did not get an independent workspace: %+v", next)
 	}
 }
+
+func TestBackendWorkspaceReplacesHeadAcrossMachinesWithSamePath(t *testing.T) {
+	d := backendDB(t)
+	ctx := t.Context()
+	empty := func(machine string) func(*workspacenaming.Source) {
+		return func(source *workspacenaming.Source) {
+			source.MachineID = machine
+			source.Layout = repository.LayoutContainer
+			source.Repositories, _ = repository.Snapshot(source.Manager, source.TodoID, source.Repositories.Revision, nil, nil)
+		}
+	}
+	backendPlan(t, d, "op_box_a", empty("box-a"))
+	old, err := d.BeginTaskWorkspace(ctx, "backend", "op_box_a", "assistant")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ready := *old
+	ready.State = "ready"
+	old, err = d.SaveTaskWorkspaceResult(ctx, "backend", old.OperationID, old.Revision, ready)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Same machine with identical RootPath must still be refused.
+	backendPlan(t, d, "op_box_a_same_path", empty("box-a"))
+	if _, err := d.BeginTaskWorkspace(ctx, "backend", "op_box_a_same_path", "assistant", old); err == nil {
+		t.Fatal("same-machine replacement with identical RootPath succeeded")
+	}
+	// Different machine with identical RootPath is safe to replace once uses are empty.
+	backendPlan(t, d, "op_box_b", empty("box-b"))
+	next, err := d.BeginTaskWorkspace(ctx, "backend", "op_box_b", "assistant", old)
+	if err != nil {
+		t.Fatalf("cross-machine replacement failed: %v", err)
+	}
+	if next.WorkspaceID == old.WorkspaceID || next.Plan.Source.MachineID != "box-b" || next.PreviousOperationID != "" {
+		t.Fatalf("cross-machine replacement did not get an independent workspace: %+v", next)
+	}
+	retired, err := d.TaskWorkspace(ctx, "backend", old.OperationID)
+	if err != nil || retired == nil || retired.State != "cancelled" {
+		t.Fatalf("old head was not retired to cancelled: %+v, %v", retired, err)
+	}
+}

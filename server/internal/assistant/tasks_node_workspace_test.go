@@ -571,3 +571,146 @@ func TestDriftedDispatchReplacesWorkspaceOnRetryAndContinuation(t *testing.T) {
 		})
 	}
 }
+
+func TestNodeDispatchedWorkspaceCrossMachineContinuation(t *testing.T) {
+	ctx := t.Context()
+	for _, tc := range []struct {
+		name       string
+		oldLive    bool
+		failed     bool
+		oldOffline bool
+	}{
+		{name: "ready_stopped_launch_moves_to_other_machine"},
+		{name: "ready_live_launch_blocks_cross_machine_move", oldLive: true},
+		{name: "failed_head_moves_to_other_machine", failed: true},
+		{name: "offline_old_machine_empty_uses_moves_to_other_machine", oldOffline: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := newContainerWorkspaceMemStore()
+			h := newWorkspaceTestHarness(t, st)
+			h.f.sessions["box2"] = nil
+			h.f.devices = append(h.f.devices, Device{ID: "box2", Name: "Box Two", Home: "/home/example", Reachable: true, ClaudeVersion: "2.1.0"})
+			h.f.nodes["task.workspace.capabilities"] = func(string, json.RawMessage) (any, error) {
+				return taskworkspace.Capabilities{Capability: taskworkspace.Capability, Start: true, LocalGit: true}, nil
+			}
+			sourceRepo := repositorywire.PreparationRepository{
+				RepoID: "local", DirectoryAlias: "app", RequestedRef: repository.RequestedRef{Kind: "branch", Value: "main"},
+				Local: &repositorywire.LocalCheckout{CommonDir: "/code/app/.git", Commit: strings.Repeat("a", 40)},
+			}
+			h.f.nodes[taskworkspace.LocalSourceMethod] = func(string, json.RawMessage) (any, error) {
+				return taskworkspace.LocalSource{Repository: &sourceRepo}, nil
+			}
+
+			const chat, oldPlan, oldUse = "dispatch-chat", "plan_original", "launch_previous"
+			todo, err := h.s.createTodo(ctx, "Move task across machines", "Complete the task", chat, oldPlan)
+			if err != nil {
+				t.Fatal(err)
+			}
+			snapshot, err := repositorywire.LocalSnapshot(h.s.managerIdentity(), todo.ID, sourceRepo)
+			if err != nil {
+				t.Fatal(err)
+			}
+			src := workspacenaming.Source{Manager: h.s.managerIdentity(), TodoID: todo.ID, Title: todo.Title, MachineID: "box",
+				PlannedAt: time.Now(), Layout: repository.LayoutRoot, Rules: workspacenaming.Defaults(), Repositories: snapshot}
+			view := workspacenaming.Resolve(src, workspacenaming.NodeContext{Home: "/home/example"})
+			if view.Plan == nil {
+				t.Fatal(view.Diagnostics)
+			}
+			task := PlanTask{TodoID: todo.ID, Title: todo.Title, Prompt: todo.Notes, Machine: "box",
+				Launcher: "claude", Permission: "bypassPermissions", planID: oldPlan, Workspace: &TaskWorkspace{Mode: workspaceNew}}
+			op := task.dispatchedWorkspaceOperationID()
+			if _, err := st.SaveWorkspaceNamingPlan(ctx, todo.ID, op, 0, *view.Plan); err != nil {
+				t.Fatal(err)
+			}
+			applySavedBackendPlan(&task, view.Plan, op)
+			p := &TaskPlan{ID: oldPlan, Conversation: chat, State: planStarted, Tasks: []PlanTask{task},
+				CreatedAt: time.Now(), UpdatedAt: time.Now()}
+			if err := h.s.savePlan(ctx, p); err != nil {
+				t.Fatal(err)
+			}
+			prepared, err := h.s.PrepareBackendWorkspace(ctx, todo.ID, op)
+			if err != nil || prepared.State != "ready" {
+				t.Fatal("prepare old workspace", prepared, err)
+			}
+			if tc.failed {
+				failedRec := *prepared
+				failedRec.State = "failed"
+				failedRec.Error = taskworkspace.Failure("git_layout_mismatch", "prepare", op, "local", prepared.Plan.RootPath)
+				if _, err := st.SaveTaskWorkspaceResult(ctx, todo.ID, op, prepared.Revision, failedRec); err != nil {
+					t.Fatal(err)
+				}
+			} else if tc.oldOffline {
+				h.f.devices[0].Reachable = false
+			} else {
+				if _, err := h.s.AcquireBackendWorkspace(ctx, todo.ID, op, oldUse); err != nil {
+					t.Fatal(err)
+				}
+				h.mu.Lock()
+				h.physical[op].Launch = &taskworkspace.Launch{UseID: oldUse, SessionID: "previous-agent", TaskDispatch: true}
+				h.mu.Unlock()
+				release := h.f.nodes["task.workspace.release"]
+				h.f.nodes["task.workspace.release"] = func(machine string, raw json.RawMessage) (any, error) {
+					if tc.oldLive {
+						observed := *h.physical[op]
+						observed.Error = taskworkspace.Failure("worktree_in_use", "release", op, "", "")
+						return observed, nil
+					}
+					return release(machine, raw)
+				}
+			}
+			if err := h.s.failTodo(ctx, todo.ID, "previous machine failed"); err != nil {
+				t.Fatal(err)
+			}
+
+			raw, err := json.Marshal(map[string]any{"tasks": []map[string]any{{
+				"title": todo.Title, "prompt": todo.Notes, "machine": "box2", "cwd": "/code/app",
+				"continues": todo.ID, "continues_why": "Move task to box2", "readonly": true,
+				"workspace": map[string]any{"new": map[string]any{"branch": "topic/cross-machine"}},
+			}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := h.s.toolTaskPlan(ctx, chat, raw); err != nil {
+				t.Fatal(err)
+			}
+
+			waitFor(t, "cross-machine start outcome", func() bool {
+				cur, ok := h.s.todoNow(todo.ID)
+				if !ok {
+					return false
+				}
+				return len(cur.Agents) == 1 || tc.oldLive && strings.Contains(cur.StartError, "worktree_in_use")
+			})
+
+			head, err := st.TaskWorkspace(ctx, todo.ID, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			prior, err := st.TaskWorkspace(ctx, todo.ID, op)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.oldLive {
+				errText := todoNow(h.s, todo.ID).StartError
+				if !strings.Contains(errText, "previous-agent") || !strings.Contains(errText, op) {
+					t.Fatalf("missing owner diagnostic on live launch refusal: %s", errText)
+				}
+				if head.OperationID != op || len(prior.Uses) != 1 {
+					t.Fatalf("live launch lost its workspace: head=%+v prior=%+v", head, prior)
+				}
+				return
+			}
+			if head.OperationID == op || head.Plan.Source.MachineID != "box2" || head.State != "ready" ||
+				prior.State != "cancelled" || len(prior.Uses) != 0 || head.PreviousOperationID != "" {
+				t.Fatalf("cross-machine workspace was not safely replaced: head=%+v prior=%+v", head, prior)
+			}
+			agent := todoNow(h.s, todo.ID).Agents[0]
+			if agent.MachineID != "box2" || agent.Cwd != head.Plan.RootPath || strings.Contains(agent.Cwd, "-retry-") {
+				t.Fatalf("agent did not start cleanly on box2: %+v", agent)
+			}
+			if head.Repositories[0].TaskBranch != "topic/cross-machine" {
+				t.Fatalf("cross-machine continuation lost requested branch: %+v", head.Repositories)
+			}
+		})
+	}
+}

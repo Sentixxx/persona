@@ -147,7 +147,7 @@ func (s *Service) prepareBackendWorkspace(ctx context.Context, id, op string, re
 			}
 		}
 	}
-	if current != nil && current.State == "cancelled" && current.NodeOperationID == "" {
+	if len(replacing) == 0 && current != nil && current.State == "cancelled" && current.NodeOperationID == "" {
 		settled, err := s.CancelBackendWorkspace(ctx, id, current.OperationID)
 		if err != nil {
 			return settled, err

@@ -237,7 +237,8 @@ func (s *Service) admitDispatchedWorkspace(ctx context.Context, t *PlanTask) err
 		return err
 	}
 	if head != nil && (head.State == "failed" && head.Error != nil && head.Error.Code == "workspace_drift" ||
-		t.Continues != "" && head.OperationID != op && (head.State == "ready" || head.State == "cancelled")) {
+		t.Continues != "" && head.OperationID != op && (head.State == "ready" || head.State == "cancelled" ||
+			head.State == "failed" && head.Plan.Source.MachineID != t.Machine)) {
 		if replaced, err := s.replaceDriftedDispatch(ctx, st, t, op, head); replaced || err != nil {
 			return err
 		}
@@ -259,12 +260,41 @@ func (s *Service) admitDispatchedWorkspace(ctx context.Context, t *PlanTask) err
 	return err
 }
 
-// replaceDriftedDispatch preserves the old checkout. The Node must attest drift,
-// or a clean continuation, and release every old launch before replacement.
-// A timeout, lost reply or different Node never authorizes replacement.
+// replaceDriftedDispatch preserves the old checkout. On the same Node, the Node
+// must attest drift, or a clean continuation, and release every old launch
+// before replacement. Across Nodes, an explicit continuation may retire a
+// non-cleaning old head once every old launch has been released, then prepare
+// the new Node's saved plan directly. Live or unverified launches remain protected.
 func (s *Service) replaceDriftedDispatch(ctx context.Context, st taskWorkspaceStore, t *PlanTask, op string, old *taskworkspace.Record) (bool, error) {
-	if old.Plan.Source.MachineID != t.Machine || old.Plan.Source.Manager != s.managerIdentity() {
+	if old.Plan.Source.Manager != s.managerIdentity() {
 		return false, nil
+	}
+	if old.Plan.Source.MachineID != t.Machine {
+		if t.Continues == "" || old.OperationID == op || old.Cleanup != nil ||
+			old.State != "ready" && old.State != "cancelled" && old.State != "failed" {
+			return false, nil
+		}
+		if len(old.Uses) > 0 {
+			if err := s.releaseStoppedBackendUses(ctx, old, ""); err != nil {
+				return false, err
+			}
+			var err error
+			old, err = st.TaskWorkspace(ctx, t.TodoID, old.OperationID)
+			if err != nil {
+				return false, err
+			}
+			if old == nil {
+				return false, taskworkspace.Failure("not_found", "prepare", op, "", "")
+			}
+		}
+		r, err := s.prepareBackendWorkspace(ctx, t.TodoID, op, old)
+		if err != nil {
+			return false, err
+		}
+		if r.Error != nil {
+			return false, r.Error
+		}
+		return true, s.admitPreparedTaskWorkspace(ctx, t, op)
 	}
 	view, err := s.InspectBackendWorkspace(ctx, t.TodoID, old.OperationID)
 	if err != nil {
