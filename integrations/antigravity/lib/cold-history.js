@@ -3,6 +3,9 @@ import { isPagePrompt, page } from "../../runtime-sdk/index.js";
 const MAX_HISTORY_BYTES = 24 * 1024 * 1024;
 const MAX_ENTRY_BYTES = 1024 * 1024;
 const MAX_ENTRIES = 256;
+// Tips are separately bounded because even transcripts too small or large for a retained tail need tail probes.
+const MAX_TIPS = 4096;
+const MAX_TIP_BYTES = 16 * 1024;
 
 function retainedSize(json) {
   // Include room for parsed objects as well as the serialized payload.
@@ -24,6 +27,7 @@ function countPagePrompts(items) {
 
 export function createColdHistoryCache() {
   const entries = new Map();
+  const tips = new Map();
   let bytes = 0;
 
   function remove(key) {
@@ -51,6 +55,30 @@ export function createColdHistoryCache() {
       }
       return entry;
     },
+    tip(key) {
+      const entry = tips.get(key);
+      if (entry) { tips.delete(key); tips.set(key, entry); }
+      return entry;
+    },
+    saveTip(key, entry, mapped) {
+      let lastSeq = 0, minSeq = Infinity;
+      for (const item of mapped.items) {
+        if (!item) continue;
+        if (item.seq > lastSeq) lastSeq = item.seq;
+        if (item.seq < minSeq) minSeq = item.seq;
+      }
+      const tip = { ...entry, history: mapped.history, toSeq: mapped.toSeq, lastSeq, minSeq: Number.isFinite(minSeq) ? minSeq : 1 };
+      tips.delete(key);
+      let size = 0;
+      try {
+        // The revision is shared with the transcript's existing revision bookkeeping.
+        size = JSON.stringify(tip, (name, value) => name === "revision" ? undefined : value).length;
+      } catch { return; }
+      if (size > MAX_TIP_BYTES) return;
+      while (tips.size >= MAX_TIPS) tips.delete(tips.keys().next().value);
+      tips.set(key, tip);
+    },
+    get tips() { return tips.size; },
     saveTail(key, entry, mapped) {
       const { items, history, toSeq } = mapped;
       const tail = [];
@@ -104,6 +132,7 @@ export function createColdHistoryCache() {
     },
     clear() {
       entries.clear();
+      tips.clear();
       bytes = 0;
     },
   };
@@ -134,4 +163,11 @@ export function coldTailPage(entry, params) {
   if (!(params.turns > 0)) return result.has_more ? result : undefined;
   const want = Math.min(params.turns, 10);
   if (result.has_more && countPagePrompts(result.items) >= want) return result;
+}
+
+// Answer only probes that need no retained item from an unchanged transcript.
+export function coldTipPage(entry, params) {
+  if (!entry || typeof params.through_seq === "number" && params.through_seq > 0) return;
+  if (params.after_seq != null) return params.after_seq >= entry.toSeq && params.after_seq >= entry.lastSeq ? page([], params, entry) : undefined;
+  if (params.before_seq === 1 && entry.minSeq >= 1) return page([], params, entry);
 }

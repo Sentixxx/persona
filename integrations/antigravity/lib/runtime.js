@@ -1,6 +1,6 @@
 import { agyDiskMs, fileMtimeMs, historyMs, scanBrainIds } from "./history.js";
 import { createFileVersions } from "./file-versions.js";
- import { coldTailPage, createColdHistoryCache } from "./cold-history.js"; import { boundedOption, createColdStartGate, DEFAULT_COLD_START_GATE_MS, DEFAULT_SHARED_ADMISSION_WAIT_MS, MAX_COLD_START_GATE_MS, MAX_SHARED_ADMISSION_WAIT_MS, resolveSharedAcpMax } from "./start-gate.js";
+ import { coldTailPage, coldTipPage, createColdHistoryCache } from "./cold-history.js"; import { boundedOption, createColdStartGate, DEFAULT_COLD_START_GATE_MS, DEFAULT_SHARED_ADMISSION_WAIT_MS, MAX_COLD_START_GATE_MS, MAX_SHARED_ADMISSION_WAIT_MS, resolveSharedAcpMax } from "./start-gate.js";
 import{createSessionStateStore}from"./session-state.js";import{createSummaryStateStore,isAgentIntroducedHead}from"./summary-db.js";import{backgroundRow,extractBackground ,isBackgroundReport }from"./background.js";import{daemonBinary,mcpServers,contextOpening}from"./compat.js";import{contextWrapped,wirePackageName}from"../../runtime-sdk/lib/compat.js";import{createHash,randomBytes}from"node:crypto";import{constants,existsSync,lstatSync,mkdirSync,readFileSync,statSync,writeFileSync}from"node:fs";import{homedir}from"node:os";import{basename,join,resolve}from"node:path";import"node:sqlite";import{setTimeout as delay}from"node:timers/promises";import{pathToFileURL}from"node:url";import{createRuntime,installCurrent,interactionId,page,RpcError,snippet,summaryOf,verifyPackage}from"../../runtime-sdk/index.js";import{isAssistantDir}from"../../runtime-sdk/lib/identity.js";import{AgyAcpClient ,sweepOrphanLaunchDirs }from"./acp.js";import{createCompatProbe,incompatibleError}from"./probe.js";import{inspectImage}from"./media-guard.js";import{readMediaImage}from"./media.js";import{discoverModels,EFFORT_SUFFIX,isOrchestratorModel,mapModels,SIGNIN_TIMEOUT}from"./models.js";import{isAuthenticationRequired,isInterruptedErrorText,nativeErrorStep,streamedErrorInfo}from"./errors.js";import{credentialStampReader}from"./sign-in.js";import{quotaFromUsageCli,usageAccountFromQuota}from"./usage.js";import{API_KEY_METHOD,discoverProviderModels,geminiKeyMode,redactLog}from"./provider.js";import{AgyAcpPool,isNativeOAuthChannel,NativeOAuthRecovery,NATIVE_UNSET,normalizeChannel}from"./pool.js";import{isPolicyDir,POLICY_DIR_NAME,policyDirOf,readPolicy,removePolicy,splitPolicy,SUPERVISION_ERROR_CODE,syncPolicy}from"./policy.js";import{buildInboxAgyArgs,GUEST_POLICY_ERROR_CODE,INBOX_ORIGIN,INBOX_PERMISSION_MODES,INBOX_POLICY_ERROR_CODE,isGuestToolAllowed,isInboxPersonaMcpAllowed,isInboxToolPermissionDenied,normalizeGuestPolicy,normalizeInboxPolicy,removeInboxSettings,SAFE_TOKEN_RE,writeGuestSettings,writeInboxSettings}from"./inbox-policy.js";import{MAX_TRANSCRIPT_CACHE_BYTES,abortErr,beginHighWork,clearPagingBrain,makeWorkCtrl,normalizePriority,pinPagingBrain,promoteWorkCtrl,agyModeToPersona,cleanAssistantText,cleanUserText,completedReply,forkReplyPosition,forkStepIndex,isCompactCommand,isUpdateStepsTool,LABEL,LIVE_TOOL_USE_ID,mapElicitationAnswer,mapElicitationRequest,mapPermissionToolCall,hasExternalOutput,modelWork,nativeWorking,personaModeToAgy,lookupCachedItem,PREFIX,protectActiveTranscript,protectBrainDir,readTranscript,readTranscriptAsync,rememberObservedWake,RUNTIME,captureStepIds,stepsMaxSeq,stepsPrefixMatchesIds,stepsToItems,stepsToItemsAsync,transcriptState,transcriptStateEvidence,transcriptStateFromEvidence,transcriptVersion,touchTranscriptRevision,verifiedTranscriptVersion,workspacePathOf}from"./map.js";const UNKNOWN_MODEL=/\bunknown model\b|\bmodel_not_found\b/i,ACCOUNT_TROUBLE=/\b(?:quota|RESOURCE_EXHAUSTED)\b/i,SIGNED_IN_AGAIN="the Antigravity CLI signed in again",ACCOUNT_TROUBLE_REASON="agy reported a quota or sign-in error",SIGNED_OUT=/\b(?:signed out|logged out|not signed in|not logged in|(?:log|sign)[ -]?in required|please (?:sign|log)[ -]?in|invalid_grant|re-?authenticat\w*|refresh[ _-]?token\b.*\b(?:expired|revoked|invalid)|(?:expired|revoked|invalid) refresh[ _-]?token|revoked\b.*\b(?:log[ -]?in|credentials?))\b/i,AUTO_REFUSAL_NOTICE="agy \u62D2\u7EDD\u4E86 Auto \u6A21\u5F0F\uFF0C\u5DF2\u6539\u7531 Persona \u81EA\u52A8\u6279\u51C6\u6743\u9650\u8BF7\u6C42",AUTO_MODE_REFUSAL=/\bauto(?:\s+mode)?\b.*\b(?:not available|unavailable|unsupported|disabled|not rolled out|sandbox)\b|\b(?:invalid|unknown|unsupported)\s+mode(?:\s*id)?\b/i,AGY_NO_AUTO_MODES=["default","acceptEdits","plan","bypassPermissions"],MODE_NOTICE_STEP="PERSONA_MODE_NOTICE",CONVERSATION_ID=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i,HISTORY_EPOCH=".persona-history-epoch",TURN_COMPLETION=".persona-turn-completion" ,STEERED_INPUTS=".persona-steered-inputs" ,SESSION_MODE=".persona-permission-mode",SESSION_MODEL=".persona-model",PERSONA_DRIVEN=".persona-driven",VALID_MODES=new Set(["default","acceptEdits","plan","auto","bypassPermissions"]),RUNTIME_ID_RE=/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/,LAUNCHER_RE=/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/,PREFIX_RE=/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/,ASSISTANT_FOR_RE=/^[A-Za-z_][A-Za-z0-9_-]*$/,newToken=()=>randomBytes(4).toString("hex");function previewTitle(preview){const line=cleanUserText(preview).split(/\s*\n/)[0];if(/^Content of \S+:$/.test(line)||contextOpening(line))return"";const chars=[...line];return chars.length>60?chars.slice(0,60).join("").trimEnd()+"\u2026":chars.join("")}const BG_WAIT_GRACE_MS=5e3;function bgLastRelevantStep(steps){for(let i=steps.length-1;i>=0;i--){const s=steps[i];if(s&&["USER_INPUT","PLANNER_RESPONSE","GENERIC","ERROR_MESSAGE"].includes(s.type))return s}}function bgReplyMatchesStep(step,reply){const content=String(step?.content??"").trim();if(content===reply)return!0;if(!step?.truncated_fields?.includes?.("content"))return!1;const parts=content.split(/<truncated \d+ bytes>/);if(parts.length!==2)return!1;const[head,tail]=parts,omitted=/<truncated (\d+) bytes>/.exec(content)?.[1];return!omitted||head.trimEnd().length<8||tail.trimStart().length<8?!1:Buffer.byteLength(head)+Number(omitted)+Buffer.byteLength(tail)===Buffer.byteLength(reply)&&reply.startsWith(head.trimEnd().slice(0,8))&&reply.endsWith(tail.trimStart().slice(-8))}function backgroundWaitTurnIdle(turn,options={}){if(!turn)return!1;const now=Number.isFinite(options.now)?options.now:Date.now(),grace=Number.isFinite(options.graceMs)?options.graceMs:BG_WAIT_GRACE_MS;if(!(typeof turn.streamingText=="string"?turn.streamingText.trim():""))return!1;const lastUpdate=Number.isFinite(turn.lastSessionUpdateAt)?turn.lastSessionUpdateAt:Number.isFinite(turn.startedAt)?turn.startedAt:NaN;return!(!Number.isFinite(lastUpdate)||now-lastUpdate<grace||turn.activeThoughtStep!=null||typeof turn.pendingThought=="string"&&turn.pendingThought.trim()||Array.isArray(turn.liveSteps)&&turn.liveSteps.some(s=>s&&s.status==="RUNNING"&&Array.isArray(s.tool_calls)&&s.tool_calls.length>0))}function isWaitingOnlyOnBackground(rawId,turn,exported,options={}){if(!rawId||!exported||!Array.isArray(exported.steps)||!backgroundWaitTurnIdle(turn,options))return!1;const reply=turn.streamingText.trim(),last=bgLastRelevantStep(exported.steps);if(!last||!completedReply(last)||!(Number.isInteger(last.step_index)&&Number.isInteger(turn.exportedBaseMax)&&last.step_index>turn.exportedBaseMax)||!(options.replyMatches||bgReplyMatchesStep)(last,reply))return!1;const tasks=options.tasks||extractBackground(exported.steps,rawId),since=Number.isFinite(options.since)?options.since:Number.isFinite(turn.startedAt)?turn.startedAt:0;return!(!tasks||!Array.isArray(tasks.running)||!tasks.running.some(t=>{const at=Date.parse(t?.started_at);return Number.isFinite(at)&&at>=since})||options.blocked===!0)}function settleBackgroundWaitOnce(turn,index,effects={}){return!turn||turn.bgSettledIndex===index?!1:(turn.bgSettledIndex=index,effects.endStream?.(),effects.remember?.(index),effects.flush?.(),effects.notify?.(),!0)}function createAgyRuntime(options={}){const fileVersions=createFileVersions(),runtimeId=typeof options.runtime=="string"&&options.runtime.trim()?options.runtime.trim():RUNTIME;if(!RUNTIME_ID_RE.test(runtimeId))throw new Error("Unsupported Antigravity runtime id");if(options.remoteAgent===!0&&runtimeId===RUNTIME)throw new Error("An Antigravity remote agent needs its own runtime id, never the shared agy one");const launcherName=typeof options.launcher=="string"&&options.launcher.trim()?options.launcher.trim():runtimeId;if(!LAUNCHER_RE.test(launcherName))throw new Error("Unsupported Antigravity launcher name");const displayName=typeof options.displayName=="string"&&options.displayName.trim()?options.displayName.trim():LABEL,prefix=typeof options.prefix=="string"&&options.prefix.trim()?options.prefix.trim():runtimeId===RUNTIME?PREFIX:`${runtimeId}-`;if(!PREFIX_RE.test(prefix))throw new Error("Unsupported Antigravity session prefix");if(options.remoteAgent===!0&&(launcherName===RUNTIME||prefix.startsWith(PREFIX)||PREFIX.startsWith(prefix)))throw new Error("An Antigravity remote agent needs its own launcher and session prefix, never the shared agy ones");const assistantFor=typeof options.assistantFor=="string"?options.assistantFor.trim():"";if(assistantFor&&(!ASSISTANT_FOR_RE.test(assistantFor)||assistantFor===launcherName))throw new Error("Unsupported Antigravity assistant-for launcher");const toPersonaId=rawId=>{const s=String(rawId??"").trim();return s?s.startsWith(prefix)?s:`${prefix}${s}`:""},toAgyId=personaId=>{const s=String(personaId??"").trim();return s.startsWith(prefix)?s.slice(prefix.length):s},home=options.home||homedir(),baseEnv=options.env||process.env,agyDir=options.agyDir||baseEnv.ANTIGRAVITY_CLI_CONFIG_DIR||join(home,".gemini","antigravity-cli"),providerEnv=options.agyDir?{...baseEnv,ANTIGRAVITY_CLI_CONFIG_DIR:agyDir}:baseEnv,acpBaseEnv=options.agyDir?{ANTIGRAVITY_CLI_CONFIG_DIR:agyDir}:void 0,mergeAcpEnv=env=>acpBaseEnv?{...acpBaseEnv,...env||{}}:env,policyRoot=options.policyRoot||join(agyDir,POLICY_DIR_NAME),skipPolicyDir=p=>isPolicyDir(policyRoot,p),personadBin=daemonBinary(home,options);let agyBin=options.agyBin||join(home,".local","bin","agy");const log=redactLog(options.log||(m=>console.error(m)),providerEnv),keyMode=()=>geminiKeyMode({env:providerEnv,agyDir}),listDays=options.listDays??14,maxSessions=options.maxSessions??80,exportPollMs=options.exportPollMs??400,bgWaitGraceMs=Number.isFinite(options.bgWaitGraceMs)?options.bgWaitGraceMs:BG_WAIT_GRACE_MS,watchPollMs=options.watchPollMs??400,watchIdleMaxMs=Math.max(watchPollMs,options.watchIdleMaxMs??2e3),maxListSummaryBytes=options.maxListSummaryBytes??16*1024*1024,maxListSummaryEntries=options.maxListSummaryEntries??32,scheduleWatch=options.watchTimer?.set??((fn,ms)=>{const t=setTimeout(fn,ms);return t.unref?.(),t}),clearWatch=options.watchTimer?.clear??clearTimeout,exportSettleTimeoutMs=options.exportSettleTimeoutMs??15e3,nativeErrorRetryMs=options.nativeErrorRetryMs??3e4,autonomousIdleMs=options.autonomousIdleMs??3e4,promptRetryDelayMs=options.transient401RetryDelayMs??1500,activeTurns=new Map,selfCancels=new Map,promptTurns=new Map,queuedTurns=new Map,autonomousTurns=new Map,missedWakes=new Map,unexportedTurns=new Map,exportPolls=new Map,sentMsgIds=new Map,sentMsgVersions =new Map,steeredInputs =new Map;let nextTurnSeq=1,listSummaryBytes=0;function sentMsgVersionOf(rawId){return sentMsgVersions.get(rawId)||0}function bumpSentMsgVersion(rawId){const next=sentMsgVersionOf(rawId)+1;for(sentMsgVersions.delete(rawId),sentMsgVersions.set(rawId,next);sentMsgVersions.size>512;)sentMsgVersions.delete(sentMsgVersions.keys().next().value)}const itemsFlights=new Map,cursorFlights=new Map,prepareFlights=new Map,watchedRawIds=new Set,modeNoticeCache=new WeakMap,listSummaryCache=new WeakMap,listSummaryBySession=new Map,backgroundCache=new WeakMap,createdAt=new Map,deferredStarts=new Map,forkSeeds=new Map,forkOptions=new Map,completedTurns=new Set,sessionTitles=new Map,sessionCwds=new Map,sessionModels=new Map,explicitModels=new Map,sessionConfigOptions=new Map,sessionWindows=new Map,sessionModes=new Map,sessionAvailableModes=new Map,autoFallbacks=new Map,modeNotices=new Map,archived=new Set,lastPushedSeq=new Map,lastPushedHistory=new Map, lastPushedRevision=new Map, lastPushedTurnEnd=new Map,settledTurns=new Map,projections=new Map, projectionHandoffs=new Map, dirtyLiveSeqs=new Map ,appendRetries=new Set ,watchedPolls=new Map,rewinding=new Set,forking=new Set,nativeCuts=new Map,cutChecks=new Map,noCutChecks=new Map,cutRetryMs=options.cutRetryMs??3e4,cutRetryMaxMs=Math.max(cutRetryMs,options.cutRetryMaxMs??6e5),cutWaitMs=Number.isFinite(options.cutWaitMs)?Math.max(0,options.cutWaitMs):500,nativeTails=new Map,promptFailures=new Map,promptRetries=new Map,promptNotices=new Map,assistants=new Set,inboxSessions=new Map,guestSessions=new Map,activeInboxSettings=new Set,checkTurns=new Map,permissionAsks=new Map,cancelling=new Set,staleWorkingAt=new Map,interruptSettleMs=options.interruptSettleMs??1e4,assistantAcpIdleMs=boundedOption(options.assistantAcpIdleMs??process.env.PERSONA_AGY_ASSISTANT_IDLE_MS,25*60e3,24*60*60e3),assistantAcpMaxIdle=boundedOption(options.assistantAcpMaxIdle??process.env.PERSONA_AGY_ASSISTANT_MAX_IDLE,4,64),coldStartGateMs=boundedOption(options.coldStartGateMs??baseEnv.PERSONA_AGY_COLD_START_GATE_MS??process.env.PERSONA_AGY_COLD_START_GATE_MS,DEFAULT_COLD_START_GATE_MS,MAX_COLD_START_GATE_MS),sharedAcpIdleMs=boundedOption(options.sharedAcpIdleMs??process.env.PERSONA_AGY_SHARED_IDLE_MS,3e5,24*60*60e3),sharedAcpConfig=resolveSharedAcpMax({option:options.sharedAcpMax,env:baseEnv.PERSONA_AGY_SHARED_MAX??process.env.PERSONA_AGY_SHARED_MAX,availableBytes:options.availableMemoryBytes}),sharedAcpMax=sharedAcpConfig.limit,sharedAdmissionWaitMs=boundedOption(options.sharedAdmissionWaitMs??baseEnv.PERSONA_AGY_SHARED_ADMISSION_WAIT_MS??process.env.PERSONA_AGY_SHARED_ADMISSION_WAIT_MS,DEFAULT_SHARED_ADMISSION_WAIT_MS,MAX_SHARED_ADMISSION_WAIT_MS),updateDrainMaxMs=boundedOption(options.updateDrainMaxMs??baseEnv.PERSONA_AGY_UPDATE_DRAIN_MAX_MS??process.env.PERSONA_AGY_UPDATE_DRAIN_MAX_MS,10*60e3,24*60*60e3),signInGraceMs=boundedOption(options.signInGraceMs??baseEnv.PERSONA_AGY_SIGNIN_GRACE_MS??process.env.PERSONA_AGY_SIGNIN_GRACE_MS,5e3,6e4),reversionGuardMs=boundedOption(options.reversionGuardMs??baseEnv.PERSONA_AGY_SIGNIN_REVERSION_GUARD_MS??process.env.PERSONA_AGY_SIGNIN_REVERSION_GUARD_MS,6e4,15*6e4),coldStartGate=createColdStartGate({cooldownMs:options.coldStartCooldownMs}),assistantAcps=new Map,retiringAssistants=new Map,clients=new Set,pendingSharedStarts=new Set,compat=options.compatProbe?createCompatProbe({agyDir,log,portWaitMs:options.compatPortWaitMs,pollMs:options.compatPollMs}):void 0;let processSequence=0,currentBinaryGen=0,currentAuthGen=0,stopped=!1,stopping,assistantReaper,assistantReaperMs=0;const proxyFor = spec => spec.id === "native" && !spec.keyMode ? options.nativeProxy : undefined;
 const authRecoveryByPool=new Map,defaultChannel=normalizeChannel(void 0,providerEnv,agyDir),resolveChannel=raw=>{const spec=normalizeChannel(raw,providerEnv,agyDir);return spec.env?.GEMINI_API_KEY&&log.addSecret?.(spec.env.GEMINI_API_KEY),spec},acpPool=new AgyAcpPool({defaultSpec:defaultChannel,defaultCwd:home,make:(spec,key,gen=currentBinaryGen,authGen=currentAuthGen)=>makeAcp(!1,void 0,spec,key,{binaryGen:gen,authGen})}),defaultSharedAcp=()=>acpPool.defaultAcp,acpOf=rawId=>isAssistant(rawId)?assistantAcps.get(rawId):acpPool.forSession(rawId);
 function sharedResidentCount() {
@@ -1113,34 +1113,37 @@ function coldHistoryHit(rawId, key, context) {
   if (cached?.key === context.key && coldHistoryCanSkipNative(rawId, context.native, cached)) return cached;
 }
 
+function coldTipHit(rawId, context) {
+    if (!context) return;
+    const cached = coldHistory.tip(rawId);
+    touchTranscriptRevision(context.version.target, cached?.revision ?? listedTranscriptCache.get(rawId)?.revision);
+    if (cached?.key === context.key && coldHistoryCanSkipNative(rawId, context.native, cached)) return cached;
+  }
 function coldHistoryEvidence(rawId, initial, transcript) {
-  if (!initial || stopped || archived.has(rawId)) return;
-  const context = coldHistoryContext(rawId);
-  const source = preparedSources.get(transcript);
-  if (!context || context.key !== initial.key || transcript.synthetic || !source ||
-      transcript.steps !== source.raw.steps || nativeHistoryKey(source.native) !== nativeHistoryKey(context.native) ||
-      !verifiedTranscriptVersion(source.raw, context.version)) return;
-  const count = context.native?.step_count;
-  const missingTail = Number.isInteger(count) ? missingNativeTail(transcript.steps, count) : [];
-  const maxNumericStep = maxNumericStepIndex(source.raw.steps);
-  const evidence = {
-    key: context.key,
-    revision: touchTranscriptRevision(context.version.target),
-    sourceRevision: transcript.updateVersion || 0,
-    maxNumericStep,
-    cutKey: nativeCutTranscriptKey(source.raw, maxNumericStep),
-    missingTail,
-    tailKey: missingTail.length ? tailKey(source.exported, context.native) : "",
-  };
-  if (coldHistoryCanSkipNative(rawId, context.native, evidence)) return evidence;
-}
-
+    if (!initial || stopped || archived.has(rawId)) return;
+    const context = coldHistoryContext(rawId, { minBytes: 0 });
+    const source = preparedSources.get(transcript);
+    if (!context || context.key !== initial.key || transcript.synthetic || !source || transcript.steps !== source.raw.steps || nativeHistoryKey(source.native) !== nativeHistoryKey(context.native) || !verifiedTranscriptVersion(source.raw, context.version)) return;
+    const count = context.native?.step_count;
+    const missingTail = Number.isInteger(count) ? missingNativeTail(transcript.steps, count) : [];
+    const maxNumericStep = maxNumericStepIndex(source.raw.steps);
+    const evidence = {
+      key: context.key,
+      revision: touchTranscriptRevision(context.version.target),
+      sourceRevision: transcript.updateVersion || 0,
+      maxNumericStep,
+      cutKey: nativeCutTranscriptKey(source.raw, maxNumericStep),
+      missingTail,
+      tailKey: missingTail.length ? tailKey(source.exported, context.native) : ""
+    };
+    if (coldHistoryCanSkipNative(rawId, context.native, evidence)) return evidence;
+  }
 function prepareTranscript(rawId, { checkError = true, signal, priority = "normal", _parentCtrl } = {}) {
   const key = rawId + ":" + Number(checkError);
   return joinCoalescedFlight(prepareFlights, key, priority, signal, async (ctrl) => {
     const bDir = brainDirOf(rawId);
     let native = nativeStateOf(rawId);
-    const savedRevision = coldHistory.get(rawId)?.revision ?? listedTranscriptCache.get(rawId)?.revision;
+    const savedRevision = coldHistory.get(rawId)?.revision??coldHistory.tip(rawId)?.revision??listedTranscriptCache.get(rawId)?.revision;
     if (savedRevision) touchTranscriptRevision(savedRevision.target, savedRevision);
     const readOpts = () => ({
       signal: ctrl.signal,
@@ -1178,30 +1181,34 @@ function prepareTranscript(rawId, { checkError = true, signal, priority = "norma
 }
 
 function loadItemsSnapshot(rawId, { full = false, includeMedia = true, cold, signal, priority = "normal" } = {}) {
-  const key = [rawId, Number(full), Number(includeMedia)].join(":");
-  return joinCoalescedFlight(itemsFlights, key, priority, signal, async (ctrl) => {
-    const transcript = await prepareTranscript(rawId, {
-      signal: ctrl.signal,
-      priority: priorityName(ctrl.prio),
-      _parentCtrl: ctrl,
+    const key = [rawId, Number(full), Number(includeMedia)].join(":");
+    return joinCoalescedFlight(itemsFlights, key, priority, signal, async (ctrl) => {
+      const transcript = await prepareTranscript(rawId, {
+        signal: ctrl.signal,
+        priority: priorityName(ctrl.prio),
+        _parentCtrl: ctrl
+      });
+      const mapped = await mapTranscriptItemsAsync(rawId, transcript, {
+        full,
+        includeMedia,
+        signal: ctrl.signal,
+        priority: priorityName(ctrl.prio),
+        _ctrl: ctrl
+      });
+      const committedToSeq = transcript.synthetic && Number.isInteger(transcript.immutablePrefix) ? stepsMaxSeq(transcript.steps.slice(0, transcript.immutablePrefix)) : void 0;
+      const result = { ...mapped, history: transcript.history, committedToSeq };
+      const evidence = coldHistoryEvidence(rawId, cold, transcript);
+      if (evidence) {
+        coldHistory.saveTip(rawId, evidence, result);
+        if (cold.version.size >= MIN_COLD_HISTORY_BYTES && coldHistory.get(rawId)?.key !== evidence.key) {
+          coldHistory.saveTail(rawId, evidence, result);
+        }
+      }
+      return result;
     });
-    const mapped = await mapTranscriptItemsAsync(rawId, transcript, {
-      full,
-      includeMedia,
-      signal: ctrl.signal,
-      priority: priorityName(ctrl.prio),
-      _ctrl: ctrl,
-    });
-    const committedToSeq = transcript.synthetic && Number.isInteger(transcript.immutablePrefix)
-      ? stepsMaxSeq(transcript.steps.slice(0, transcript.immutablePrefix)) : undefined;
-    const result = { ...mapped, history: transcript.history, committedToSeq };
-    const evidence = coldHistoryEvidence(rawId, cold, transcript);
-    if (evidence && coldHistory.get(rawId)?.key !== evidence.key) coldHistory.saveTail(rawId, evidence, result);
-    return result;
-  });
-}
-
-const appendPollStamps=new Map,appendPollStats={checks:0,skips:0};function appendOverlayActive(rawId,pid){return!(!liveTurnOf(pid)&&!unexportedTurns.has(rawId)&&!forkSeeds.has(rawId)&&!nativeCuts.has(rawId)&&!nativeTails.has(rawId)&&!modeNotices.has(rawId)&&!promptNotices.has(rawId)&&!promptRetries.has(rawId)&&!staleWorkingAt.has(rawId)&&!activeTurns.has(pid)&&!queuedTurns.has(pid)&&!promptTurns.has(pid)&&!autonomousTurns.has(pid)&&!rewinding.has(pid)&&!forking.has(pid)&&!cancelling.has(rawId))}function nativeHistoryKey(native) {
+  }
+  const appendPollStamps = /* @__PURE__ */ new Map(), appendPollStats = { checks: 0, skips: 0 };
+function appendOverlayActive(rawId,pid){return!(!liveTurnOf(pid)&&!unexportedTurns.has(rawId)&&!forkSeeds.has(rawId)&&!nativeCuts.has(rawId)&&!nativeTails.has(rawId)&&!modeNotices.has(rawId)&&!promptNotices.has(rawId)&&!promptRetries.has(rawId)&&!staleWorkingAt.has(rawId)&&!activeTurns.has(pid)&&!queuedTurns.has(pid)&&!promptTurns.has(pid)&&!autonomousTurns.has(pid)&&!rewinding.has(pid)&&!forking.has(pid)&&!cancelling.has(rawId))}function nativeHistoryKey(native) {
   return [native?.status, native?.not_fully_idle, native?.killed, native?.step_count, native?.last_modified_time].join("|");
 }
 
@@ -1288,33 +1295,32 @@ function appendPollStamp(rawId,pid){const native=nativeStateOf(rawId);if(appendO
   }
 
 let unknownReport="";const seenUnknownSummaryStatuses=new Set,SUMMARY_STATUS_TOKEN_RE=/^(?:[A-Z][A-Z0-9_]{1,63}|\d{1,6})$/;function noteUnrecognizedSummaryStatus(raw){const token=SUMMARY_STATUS_TOKEN_RE.test(String(raw))?String(raw):"<other>";seenUnknownSummaryStatuses.has(token)||seenUnknownSummaryStatuses.size>=32||(seenUnknownSummaryStatuses.add(token),log(`agy unrecognized summary status: ${token}`))}function reportUnknown(unknown){const report=[...unknown].sort(([a],[b])=>a.localeCompare(b)).map(([reason,count])=>`${reason} ${count}`).join(", ");report!==unknownReport&&(log(`agy unknown status: ${report||"none"}`),unknownReport=report)}function ownedId(sessionId){const id=typeof sessionId=="string"?sessionId.trim():"",rawId=toAgyId(id);if(!id.startsWith(prefix)||!CONVERSATION_ID.test(rawId))throw new RpcError("Antigravity session not found","not_found");return restorePersonaSession(rawId),rawId}function statPresence(p){try{return statSync(p),1}catch(e){return e?.code==="ENOENT"||e?.code==="ENOTDIR"?0:-1}}function hasCacheConversation(rawId){try{const d=JSON.parse(readFileSync(join(agyDir,"cache","conversation_metadata.json"),"utf8"));if(!d||typeof d!="object"||Array.isArray(d))return!0;const c=d.conversations;return c===void 0?!1:!c||typeof c!="object"||Array.isArray(c)||Object.prototype.hasOwnProperty.call(c,rawId)}catch(e){return e?.code!=="ENOENT"&&e?.code!=="ENOTDIR"}}function conversationExists(rawId){const pid=toPersonaId(rawId);if(hasLiveWork(pid)||createdAt.has(rawId)||unexportedTurns.has(rawId)||settledTurns.has(rawId)||rt.touched(pid)||statPresence(brainDirOf(rawId))!==0||statPresence(join(agyDir,"conversations",`${rawId}.db`))!==0||statPresence(join(agyDir,"conversation_summaries.db"))<0)return!0;const states=readConversationStates();return summaryReadFailure.count>0||states.has(rawId)||hasCacheConversation(rawId)}async function items(params, ctx = {}) {
-  if (ctx?.signal?.aborted) throw abortErr(ctx.signal);
-  const rawId = ownedId(params.session_id);
-  if (!conversationExists(rawId)) throw new RpcError("Antigravity session not found", "not_found");
-  const lookupCold = coldHistoryContext(rawId, { allowWatched: true });
-  const tail = coldTailPage(coldHistoryHit(rawId, rawId, lookupCold), params);
-  if (tail) return tail;
-  maybePinPaging(rawId);
-  const cold = watchedRawIds.has(rawId) ? null : lookupCold;
-  const priority = itemsPriority(params, ctx);
-  const { items: allItems, toSeq, history, committedToSeq } = await loadItemsSnapshot(rawId, {
-    cold,
-    signal: ctx?.signal,
-    priority,
-  });
-  const out = page(allItems, params, { history, toSeq });
-  if (committedToSeq !== undefined && committedToSeq < toSeq && params.after_seq == null &&
-      !(params.before_seq > 0) && !(params.through_seq > 0)) out.committed_to_seq = committedToSeq;
-  return out;
-}
-
+    if (ctx?.signal?.aborted) throw abortErr(ctx.signal);
+    const rawId = ownedId(params.session_id);
+    if (!conversationExists(rawId)) throw new RpcError("Antigravity session not found", "not_found");
+    const lookupCold = coldHistoryContext(rawId, { allowWatched: true, minBytes: 0 });
+    const tailCold = lookupCold && lookupCold.version.size >= MIN_COLD_HISTORY_BYTES ? lookupCold : null;
+    const tail = coldTailPage(coldHistoryHit(rawId, rawId, tailCold), params) ?? coldTipPage(coldTipHit(rawId, lookupCold), params);
+    if (tail) return tail;
+    maybePinPaging(rawId);
+    const cold = watchedRawIds.has(rawId) ? null : lookupCold;
+    const priority = itemsPriority(params, ctx);
+    const { items: allItems, toSeq, history, committedToSeq } = await loadItemsSnapshot(rawId, {
+      cold,
+      signal: ctx?.signal,
+      priority
+    });
+    const out = page(allItems, params, { history, toSeq });
+    if (committedToSeq !== void 0 && committedToSeq < toSeq && params.after_seq == null && !(params.before_seq > 0) && !(params.through_seq > 0)) out.committed_to_seq = committedToSeq;
+    return out;
+  }
 async function cursor(sessionId, ctx = {}) {
   if (ctx?.signal?.aborted) throw abortErr(ctx.signal);
   const rawId = ownedId(sessionId);
   const pid = toPersonaId(rawId);
   const lookupCold = coldHistoryContext(rawId, { allowWatched: true, minBytes: 0 });
   if (lookupCold) {
-    const coldHit = coldHistoryHit(rawId, rawId, lookupCold);
+    const coldHit=coldHistoryHit(rawId,rawId,lookupCold)??coldTipHit(rawId,lookupCold);
     if (coldHit) {
       if (!lastPushedSeq.has(pid) && !lastPushedHistory.has(pid)) {
         lastPushedSeq.set(pid, coldHit.toSeq);
