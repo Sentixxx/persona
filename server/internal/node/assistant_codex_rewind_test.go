@@ -455,6 +455,70 @@ func TestRuntimeAssistantRewindRoutingAndUnsupportedRuntimeCaps(t *testing.T) {
 	}
 }
 
+func TestRuntimeAssistantOfflineRowCanRewindWhenConnected(t *testing.T) {
+	n := codexTestNode(t)
+	if n.runtimes == nil {
+		n.runtimes = newRuntimeRegistry()
+	}
+	asstDir := identity.AssistantDir(n.home)
+	if err := os.MkdirAll(asstDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const agySID = "agy-11111111-2222-4333-8444-555555555599"
+	var calls int
+	agyConn, closeAgy := fakeRuntimePeer(t, func(method string, _ json.RawMessage) (any, error) {
+		if method == "session.rewind" {
+			calls++
+			return map[string]any{
+				"prompt":        "edited prompt",
+				"restore":       "conversation",
+				"code_restored": false,
+				"input_cleared": true,
+				"history":       "new-hist",
+			}, nil
+		}
+		return map[string]any{}, nil
+	})
+	defer closeAgy()
+	hAgy := n.runtimes.add(agyConn)
+	var agyHello runtimeHello
+	agyHello.Runtime, agyHello.Agent, agyHello.Name = "agy", agyAgent, "Antigravity"
+	agyHello.Caps.Assistant, agyHello.Caps.Send, agyHello.Caps.Interrupt, agyHello.Caps.Rewind = true, true, true, true
+	hAgy.mu.Lock()
+	hAgy.hello = agyHello
+	hAgy.mu.Unlock()
+	n.state.put(agySID, sessionState{Cwd: asstDir, Launcher: "agy", RuntimeAssistant: true})
+
+	// An idle/offline-listed runtime assistant row can still rewind when its runtime is connected (#22457).
+	n.runtimes.setSessions(hAgy, normalizeRuntimeSessions(hAgy, []proto.Session{
+		{SessionID: agySID, Cwd: asstDir, Agent: agyAgent, Status: proto.StatusOffline},
+	}))
+	rawReq, _ := json.Marshal(map[string]any{
+		"session_id":     agySID,
+		"target_item_id": "2#0",
+		"restore":        "conversation",
+		"reason":         "edit",
+	})
+	out, err := n.handle(context.Background(), "session.rewind", rawReq)
+	if err != nil {
+		t.Fatalf("offline runtime assistant session.rewind failed: %v", err)
+	}
+	if calls != 1 || out.(map[string]any)["history"] != "new-hist" {
+		t.Fatalf("unexpected runtime assistant offline rewind result: calls=%d out=%+v", calls, out)
+	}
+
+	// Working and blocked runtime assistants remain refused with rewind_busy.
+	for _, st := range []string{proto.StatusWorking, proto.StatusBlocked} {
+		n.runtimes.setSessions(hAgy, normalizeRuntimeSessions(hAgy, []proto.Session{
+			{SessionID: agySID, Cwd: asstDir, Agent: agyAgent, Status: st},
+		}))
+		_, err := n.handle(context.Background(), "session.rewind", rawReq)
+		if code := rewindRPCErrorCode(t, err); code != rewindBusy {
+			t.Fatalf("status=%s: expected %s, got %q (%v)", st, rewindBusy, code, err)
+		}
+	}
+}
+
 func fakeRuntimePeer(t *testing.T, onCall func(method string, params json.RawMessage) (any, error)) (*rpc.Peer, func()) {
 	t.Helper()
 	aR, bW := io.Pipe()

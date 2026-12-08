@@ -294,6 +294,10 @@ func TestConversationBranchesPreRewindSnapshotOverlayOfflineAndFallbackPostgres(
 		t.Fatal(err)
 	}
 
+	resting := node.sessions["server/main-chat"]
+	resting.Status = proto.StatusOffline
+	node.sessions["server/main-chat"] = resting
+
 	// 1. Node failure rolls back the pending snapshot cleanly (zero rows in Postgres).
 	node.rewindErr = &rpc.Error{Code: "rewind_busy", Message: "busy"}
 	if _, err := busNodeCall(t, bh, "server", assistantwire.DeviceSessionRewind, map[string]any{

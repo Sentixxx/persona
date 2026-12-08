@@ -69,7 +69,9 @@ func (n *Node) rewindRuntimeAssistant(ctx context.Context, id string, o rewindOp
 		(s.Capabilities != nil && s.Capabilities.Rewind != nil && !*s.Capabilities.Rewind) {
 		return nil, rewindError(rewindUnsupported, "This assistant launcher does not support rewinding.")
 	}
-	if s.Status == proto.StatusWorking || s.Status == proto.StatusBlocked || s.Status == proto.StatusOffline {
+	// A connected runtime can load and rewind an at-rest (offline-listed) Assistant conversation on demand;
+	// disconnected runtimes already returned errRuntimeAway above (#22457).
+	if s.Status == proto.StatusWorking || s.Status == proto.StatusBlocked {
 		return nil, rewindError(rewindBusy, "Wait for the session to become idle before rewinding.")
 	}
 	if active := n.runtimes.activeCompaction(id); active != nil && !active.silent {

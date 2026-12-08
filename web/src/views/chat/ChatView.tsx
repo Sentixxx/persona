@@ -847,7 +847,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const title = isMain ? mainTitle : notFound ? t("chat-chatview.not_found_title") : named ? (directionName ?? (assistant ? conversationTitle(named) : sessionTitle(named))) : assistant ? t("chat-chatview.new_chat") : t("chat-chatview.session");
   const canFork = Boolean(session?.can_fork);
   const composerBox = useRef<HTMLDivElement>(null);
-  // "Rewind to here" and in-place bubble editing (#2436, #18238): capability-driven across Agent and Assistant chats.
+  // "Rewind to here" and in-place bubble editing (#2436, #18238, #22457): capability-driven across Agent and Assistant chats.
   // Live block code changes on every turn without re-rendering every message's actions; localized lazily off the first screen.
   const isAssistantChat = Boolean(assistant || session?.assistant);
   // the replies' shell code blocks offer Put in terminal on a hub that opens My terminals, never to a read-only link;
@@ -864,22 +864,26 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     !session?.guest &&
     !session?.is_subagent &&
     !sid.includes("@") &&
-    (assistant
+    (isAssistantChat
       ? session?.capabilities?.rewind === true
       : session?.capabilities?.rewind !== undefined
         ? Boolean(session.capabilities.rewind)
         : Boolean(session && !session.source_kind && (!session.agent || session.agent === "claude"))),
   );
-  const hasUserQueued = (session?.queued?.length ?? 0) > (session?.queued_relayed ?? 0) || Boolean(session?.pending_input);
+  const hasUserQueued =
+    (session?.queued?.length ?? 0) > (session?.queued_relayed ?? 0) ||
+    Boolean(session?.pending_input) ||
+    Boolean(session?.undelivered?.some((m) => m.state === "waiting")) ||
+    optimisticQueue.length > 0;
   const rewindOff = !canRewind
     ? "unsupported"
-    : state === "offline" || session?.starting
+    : !isAssistantChat && (state === "offline" || session?.starting)
       ? "offline"
       : session?.switching
         ? "switching"
         : state === "needs_you" || (session?.pending_interactions ?? 0) > 0
           ? "needs_you"
-          : working
+          : working || (isAssistantChat && session?.starting) || session?.compaction?.state === "running"
             ? "working"
             : hasUserQueued
               ? "queued"
@@ -887,7 +891,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const [rewindLive] = useState(() => liveValue(rewindOff));
   useLayoutEffect(() => rewindLive.set(rewindOff), [rewindLive, rewindOff]);
   // Legacy terminals retain both choices. Assistant conversations never rewind code files.
-  const rewindCode = assistant ? false : (session?.capabilities?.rewind_code ?? !session?.capabilities?.rewind);
+  const rewindCode = isAssistantChat ? false : (session?.capabilities?.rewind_code ?? !session?.capabilities?.rewind);
   const editInPlaceCap = Boolean(session?.capabilities?.edit_in_place);
 
   // Lazy controller bridge (#18238): keeps edit state machine + history branch viewer off the first screen.
@@ -959,7 +963,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
         block: rewindLive,
         code: rewindCode,
         editInPlace: editInPlaceCap,
-        assistant: Boolean(assistant),
+        assistant: isAssistantChat,
         run: (messageId, text, restore) => new Promise<void>((resolve, reject) => dispatchReIntent({ kind: "rewind_to", messageId, text, restore, resolve, reject })),
       } : undefined,
       inPlaceEdit: inPlaceEditActions,
@@ -967,7 +971,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
       branchSwitchers: reCtl?.branchSwitchers,
       retrySendLabel: reCtl?.retrySendLabel,
     }),
-    [draftKey, title, session?.manager, mainCache?.manager, canCompose, canFork, canRewind, detached, viewingHistory, rewindCode, editInPlaceCap, rewindLive, inPlaceEditActions, reCtl?.branchSwitchers, reCtl?.retrySendLabel, dispatchReIntent, mid, sid, assistant, persona.name, forwardFrom, picker],
+    [draftKey, title, session?.manager, mainCache?.manager, canCompose, canFork, canRewind, detached, viewingHistory, rewindCode, editInPlaceCap, rewindLive, inPlaceEditActions, reCtl?.branchSwitchers, reCtl?.retrySendLabel, dispatchReIntent, mid, sid, assistant, isAssistantChat, persona.name, forwardFrom, picker],
   );
   // the assistant works on any computer, so its @ menu offers workspaces too
   const skillLauncher = usePickedLauncher(conversationKey(mid, sid));
@@ -3163,7 +3167,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
             key={draftKey}
             mid={mid}
             sid={sid}
-            assistant={Boolean(assistant)}
+            assistant={isAssistantChat}
             session={session}
             manager={session?.manager ?? mainCache?.manager}
             canRewind={canRewind}
