@@ -202,20 +202,21 @@ func (n *Node) agyUsageRoots() []string {
 	n.agyRoots.mu.Lock()
 	extra := append([]string(nil), n.agyRoots.extra...)
 	n.agyRoots.mu.Unlock()
+	deadline := time.Now().Add(n.dirProbes.listBudget())
 	var out []string
 	seen := map[string]bool{}
 	for _, root := range append([]string{def}, extra...) {
 		if root == "" {
 			continue
 		}
-		key := root
-		if real, err := filepath.EvalSymlinks(root); err == nil {
-			key = real
-		}
-		if seen[key] {
+		real, ok := n.dirReadable(root, deadline)
+		if !ok {
 			continue
 		}
-		seen[key] = true
+		if seen[real] {
+			continue
+		}
+		seen[real] = true
 		out = append(out, root)
 	}
 	return out

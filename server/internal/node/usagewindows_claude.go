@@ -82,17 +82,17 @@ type claudeUsageProbe struct {
 
 // usageWindowClaudeDirs lists existing Claude Code config directories to poll, deduplicated by real path.
 func (n *Node) usageWindowClaudeDirs() []string {
+	deadline := time.Now().Add(n.dirProbes.listBudget())
 	seen := map[string]bool{}
 	var out []string
 	for _, dir := range n.claudeConfigDirs() {
 		if dir == "" {
 			continue
 		}
-		info, err := os.Stat(dir)
-		if err != nil || !info.IsDir() {
-			continue // starting Claude here would create an unused config directory
+		real, ok := n.dirReadable(dir, deadline)
+		if !ok {
+			continue // starting Claude here would create an unused config directory or stall on an unreadable mount
 		}
-		real := realPath(dir)
 		if seen[real] {
 			continue
 		}
@@ -260,6 +260,9 @@ func (n *Node) claudeDirActiveSince(dir, real string, since time.Time) bool {
 				return true
 			}
 		}
+	}
+	if _, ok := n.dirReadable(dir, time.Now().Add(n.dirProbes.listBudget())); !ok {
+		return false
 	}
 	if st, err := os.Stat(filepath.Join(dir, "history.jsonl")); err == nil && st.ModTime().After(since) {
 		return true

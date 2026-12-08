@@ -121,7 +121,10 @@ func (n *Node) claudeConfigDirs() []string {
 }
 
 func (n *Node) existingClaudeDirs() []string {
-	return n.discoverClaudeDirs(filepath.EvalSymlinks)
+	deadline := time.Now().Add(n.dirProbes.listBudget())
+	return n.discoverClaudeDirs(func(dir string) (string, error) {
+		return n.resolveReadableDir(dir, deadline)
+	})
 }
 
 type claudeDirCandidate struct {
@@ -359,7 +362,10 @@ func (n *Node) projectDirs() []string {
 // healthProjectDirs includes roots expiry removes from discovery. Expiry only affects session, usage and memory
 // discovery; it must not remove the health chat's transcript/memory deny rules from the main conversation.
 func (n *Node) healthProjectDirs() []string {
-	discovery := n.discoverClaudeDirState(filepath.EvalSymlinks)
+	deadline := time.Now().Add(n.dirProbes.listBudget())
+	discovery := n.discoverClaudeDirState(func(dir string) (string, error) {
+		return n.resolveReadableDir(dir, deadline)
+	})
 	roots := slices.Clone(discovery.roots)
 	expired := make([]string, 0, len(discovery.expired))
 	for real := range discovery.expired {
@@ -374,7 +380,7 @@ func (n *Node) healthProjectDirs() []string {
 	var out []string
 	for _, root := range roots {
 		projects := filepath.Join(root, "projects")
-		if _, err := os.Stat(projects); err != nil || slices.Contains(out, projects) {
+		if _, ok := n.dirReadable(projects, deadline); !ok || slices.Contains(out, projects) {
 			continue
 		}
 		out = append(out, projects)
@@ -383,10 +389,11 @@ func (n *Node) healthProjectDirs() []string {
 }
 
 func (n *Node) projectDirsFor(roots []string) []string {
+	deadline := time.Now().Add(n.dirProbes.listBudget())
 	var out, seen []string
 	for _, d := range roots {
 		p := filepath.Join(d, "projects")
-		real, err := filepath.EvalSymlinks(p)
+		real, err := n.resolveReadableDir(p, deadline)
 		if err != nil {
 			continue
 		}
@@ -1134,7 +1141,11 @@ func resolveSessionSettingsPath(path, cwd, home string) string {
 // listClaudeDirs: every config directory the node knows of (default, found in running claudes, from the hub),
 // existing, each once, blocked ones marked: what the settings page offers to block and unblock.
 func (n *Node) listClaudeDirs() []proto.ClaudeDir {
-	discovery := n.discoverClaudeDirState(filepath.EvalSymlinks)
+	deadline := time.Now().Add(n.dirProbes.listBudget())
+	resolve := func(dir string) (string, error) {
+		return n.resolveReadableDir(dir, deadline)
+	}
+	discovery := n.discoverClaudeDirState(resolve)
 	snapshot := discovery.snapshot
 	type cand struct{ dir, source string }
 	cands := []cand{{n.defaultClaudeDir(), "default"}}
@@ -1145,14 +1156,14 @@ func (n *Node) listClaudeDirs() []proto.ClaudeDir {
 		}
 	}
 	for _, dir := range snapshot.byPID {
-		if real, err := filepath.EvalSymlinks(n.expandClaudeDir(dir)); err == nil {
+		if real, err := resolve(n.expandClaudeDir(dir)); err == nil {
 			running[real]++
 		}
 	}
 	var out []proto.ClaudeDir
 	var seen []string
 	for i, c := range cands {
-		real, err := filepath.EvalSymlinks(n.expandClaudeDir(c.dir))
+		real, err := resolve(n.expandClaudeDir(c.dir))
 		if err != nil || slices.Contains(seen, real) {
 			continue
 		}
