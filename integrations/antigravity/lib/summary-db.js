@@ -7,7 +7,10 @@ export function isOrcaWorkerHead(steps) {
   for (const step of steps) {
     if (!step || typeof step !== "object") continue;
     if (String(step.type || "").trim().toUpperCase() !== "USER_INPUT") continue;
-    return typeof step.content === "string" && step.content.trimStart().startsWith(ORCA_WORKER_PREAMBLE);
+    if (typeof step.content !== "string") return false;
+    let text = step.content.trimStart();
+    if (text.startsWith("<USER_REQUEST>")) text = text.slice("<USER_REQUEST>".length).trimStart();
+    return text.startsWith(ORCA_WORKER_PREAMBLE);
   }
   return false;
 }
