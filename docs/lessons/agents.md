@@ -2302,3 +2302,17 @@ take the ACP read that returns both. Detect an older agy by its refusal (`unexpe
 remember it, or every round on an old agy runs two processes. A fake agy used in tests must handle the new
 subcommand before its ACP argument parsing: a fake that looks up `--log-file` blindly writes to `argv[0]` when
 the flag is absent.
+
+## An Orca worker's coordinator is usually a chat, and Orca forgets it (#25242)
+
+Orca workers lingered as Unread rows for days although #4575 folded them under their coordinator. Three things the
+fold had assumed did not hold on a real computer. The coordinator was an Orca chat far more often than a terminal: its
+`parentPaneKey` is `structured-agent-session-<id>:…`, which matches no host pane, so the worker linked nothing from its
+first second. Orca names the parent only while it presents the dispatch (30 minutes after it completed). And once a
+worker's terminal closes, its conversation is listed from its transcript or runtime, where nothing names a parent;
+the Antigravity runtime lists such a conversation `done` for good. What outlives all three is the worker's first
+prompt, Orca's dispatch preamble, which also names the coordinator's Orca session id. So the node tells a worker by
+`parentPaneKey` or by the preamble, maps a chat coordinator through the bridge's chat map, and lists the worker as
+a child (`is_subagent`): a child whose coordinator is gone is an orphan the Agents list leaves out, where a side
+session stayed a row with its own Unread. A fork the user branches off a worker copies the preamble too; its records
+name `forkedFrom`, which tells it apart (`server/internal/node/orcaworkers.go`).
