@@ -79,13 +79,15 @@ func (n *Node) assistantSessionsHistory(ctx context.Context, q sessionhistory.Qu
 // decides (the same identity the live list and assistant routing use). A host pane is stronger evidence of a
 // terminal Agent session and excludes the row.
 func (n *Node) assistantHistoryRuntimeKeep(s *proto.Session) bool {
-	if s.PaneID != "" || identity.InHealthSpace(s.Cwd) || !n.sessionScopeAllows(s.Cwd) || n.foreignAssistantRow(s.SessionID, s.PaneID, s.Cwd, n.lazyOwnPersona()) {
+	if s.PaneID != "" || identity.InHealthSpace(s.Cwd) || !n.sessionScopeAllows(s.Cwd) {
 		return false
 	}
+	// A runtime's explicit classification also covers historical sessions absent from its live list.
+	// Only unmarked rows need the local ownership inference for an assistant-shaped directory.
 	if s.Assistant {
 		return true
 	}
-	if s.PaneID != "" {
+	if n.foreignAssistantRow(s.SessionID, s.PaneID, s.Cwd, n.lazyOwnPersona()) {
 		return false
 	}
 	if identity.IsAssistantDir(s.Cwd) {

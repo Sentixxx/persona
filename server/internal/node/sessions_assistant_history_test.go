@@ -1,6 +1,8 @@
 package node
 
 import (
+	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -111,7 +113,8 @@ func TestAssistantHistoryListsClaudeAssistantTranscripts(t *testing.T) {
 // B4: a history-capable runtime's rows are filtered to assistant conversations only in the assistant window;
 // the runtime's own assistant marker is honored and ordinary Agent rows are dropped.
 func TestAssistantHistoryFiltersRuntimeRowsToAssistants(t *testing.T) {
-	n, _ := runtimeNode(t)
+	n := remoteAssistantTestNode(t)
+	n.runtimes = newRuntimeRegistry()
 	now := time.Now().UTC().Add(-time.Minute)
 	rows := []map[string]any{
 		{
@@ -123,15 +126,17 @@ func TestAssistantHistoryFiltersRuntimeRowsToAssistants(t *testing.T) {
 			"cwd": "/work/project", "updated_at": now.Add(-2 * 24 * time.Hour).Format(time.RFC3339Nano),
 		},
 	}
-	hello := dshHello()
-	hello["runtime"] = "agy"
-	hello["agent"] = "agy"
-	hello["caps"].(map[string]any)["history"] = true
-	host := dialRuntime(t, n, hello)
+	// Exercise the history RPC and normalization without an operating-system listener.
+	readHistory := historyRuntime(rows)
+	pipe := newPipeRuntimeConn(t, func(_ context.Context, method string, params json.RawMessage) (any, error) {
+		return readHistory(method, params)
+	})
+	host := n.runtimes.add(pipe.peer)
 	host.mu.Lock()
-	host.answer = historyRuntime(rows)
+	host.hello.Runtime, host.hello.Agent = "agy", "agy"
+	host.hello.Caps.History, host.hello.Caps.Send = true, true
+	host.ready = true
 	host.mu.Unlock()
-	waitFor(t, "runtime ready", func() bool { return len(n.runtimes.ready()) == 1 })
 
 	ans := historyCall(t, n, map[string]any{
 		"assistant": true,
@@ -155,11 +160,31 @@ func TestAssistantHistoryRetainsCoreIsolation(t *testing.T) {
 	n := remoteAssistantTestNode(t)
 	for _, row := range []proto.Session{
 		{SessionID: "health", Assistant: true, Cwd: identity.HealthDir(n.home)},
-		{SessionID: "foreign", Assistant: true, Cwd: filepath.Join(t.TempDir(), ".persona", "assistant")},
+		{SessionID: "foreign", Cwd: filepath.Join(t.TempDir(), ".persona", "assistant")},
 		{SessionID: "pane", Assistant: true, PaneID: "w1:p1", Cwd: identity.AssistantDir(n.home)},
 	} {
 		if n.assistantHistoryRuntimeKeep(&row) {
 			t.Errorf("history accepted isolated row: %+v", row)
 		}
+	}
+}
+
+func TestAssistantHistoryRuntimeMarkerKeepsUnlistedRows(t *testing.T) {
+	n := remoteAssistantTestNode(t)
+	row := proto.Session{SessionID: "agy-assistant-1", Assistant: true, Cwd: filepath.Join(t.TempDir(), ".persona", "assistant")}
+	if n.ownsSessionRecord(row.SessionID) {
+		t.Fatal("fixture must have no live or persisted ownership record")
+	}
+	if !n.assistantHistoryRuntimeKeep(&row) {
+		t.Fatal("runtime-marked historical assistant was excluded without a live ownership record")
+	}
+	unmarked := row
+	unmarked.Assistant = false
+	if n.assistantHistoryRuntimeKeep(&unmarked) {
+		t.Fatal("an unmarked foreign assistant directory supplied ownership evidence")
+	}
+	n.sessionScope = &nodeSessionScope{dir: t.TempDir()}
+	if n.assistantHistoryRuntimeKeep(&row) {
+		t.Fatal("runtime marker bypassed the node's configured session scope")
 	}
 }

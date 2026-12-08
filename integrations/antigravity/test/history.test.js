@@ -197,19 +197,25 @@ test('antigravity-desktop history includes hub-archived conversations with archi
   const call = async (hub, method) => method === 'GetAllCascadeTrajectories'
     ? { trajectorySummaries: { [id]: { lastModifiedTime: iso(NOW - 3 * DAY), createdTime: iso(NOW - 4 * DAY) } } }
     : {}
-  const { n } = await startDesktop(t, dir, {
+  const { n, runtime } = await startDesktop(t, dir, {
     discover: async () => ({ httpPort: 1, csrfToken: 'synthetic-token', dir }),
     conversationCall, call,
   })
+  await waitUntil('initial runtime.sessions push', () => n.last('runtime.sessions'), 3000)
+  listCalls.length = 0
   const page = await n.peer.call('sessions.history', { since: iso(NOW - 60 * DAY), until: iso(NOW + DAY) })
   const row = page.rows.find((r) => r.session_id === 'desktop-agy-' + id)
   assert.ok(row, 'the hub-archived conversation is listed by history')
   assert.equal(row.archived, true)
   assert.equal(row.title, 'Archived desktop chat')
   assert.equal(page.complete, true)
-  assert.ok(listCalls.at(-1) === true, 'the history enrichment asks ListConversations with includeArchived:true')
+  // A live refresh can finish after the history read; each request keeps its own archive option.
+  const pushes = n.all('runtime.sessions').length
+  runtime.sessionsChanged(0)
+  await waitUntil('live refresh after history', () => n.all('runtime.sessions').length > pushes, 3000)
+  assert.ok(listCalls.includes(true), 'the history enrichment asks ListConversations with includeArchived:true')
+  assert.equal(listCalls.at(-1), false, 'the subsequent live refresh still excludes archived conversations')
   // The live list still hides the archived conversation (its existing behavior is unchanged).
-  await waitUntil('initial runtime.sessions push', () => n.last('runtime.sessions'), 3000)
   const live = n.last('runtime.sessions')?.sessions ?? []
   assert.ok(!live.some((r) => r.session_id === 'desktop-agy-' + id), 'listSessions keeps excluding archived rows')
 })
