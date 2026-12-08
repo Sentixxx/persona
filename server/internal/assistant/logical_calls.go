@@ -464,6 +464,7 @@ func (s *Service) logicalCall(ctx context.Context, machine, method string, raw j
 func marshalLogicalInput(ctx context.Context, method string, p map[string]any) (json.RawMessage, error) {
 	params := maps.Clone(p)
 	delete(params, "supervision_instructions")
+	delete(params, "supervision_role")
 	queued := logicalInput{Method: method, Params: params}
 	if wake, ok := ctx.Value(routedWakeKey{}).(routedWake); ok {
 		queued.Wake = &wake

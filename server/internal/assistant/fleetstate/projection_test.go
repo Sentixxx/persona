@@ -1,0 +1,78 @@
+package fleetstate
+
+import (
+	"github.com/nwverse/persona/server/internal/proto"
+	"testing"
+)
+
+func TestBackgroundState(t *testing.T) {
+	shell := []proto.BackgroundTask{{ID: "b1", Kind: "shell"}}
+	running := []proto.Subagent{{ID: "a1", Running: true}}
+	cases := []struct {
+		name  string
+		state string
+		s     proto.Session
+		want  string
+	}{
+		{"unread with a background command", proto.StateUnread, proto.Session{Background: shell}, proto.StateWorking},
+		{"seen with a background command", proto.StateIdle, proto.Session{Background: shell}, proto.StateWorking},
+		{"unknown with a subagent running", proto.StateUnknown, proto.Session{Subagents: running}, proto.StateWorking},
+		{"a finished subagent", proto.StateIdle, proto.Session{Subagents: []proto.Subagent{{ID: "a1"}}}, proto.StateIdle},
+		{"nothing in the background", proto.StateUnread, proto.Session{}, proto.StateUnread},
+		{"needs you first", proto.StateNeedsYou, proto.Session{Background: shell}, proto.StateNeedsYou},
+		{"offline", proto.StateOffline, proto.Session{Background: shell}, proto.StateOffline},
+		{"the assistant's own tasks", proto.StateIdle, proto.Session{Assistant: true, Background: shell, Subagents: running}, proto.StateWorking},
+		// #2935: a turn that ended to wait for its workflow's notification is not done.
+		{"unread with a workflow running", proto.StateUnread, proto.Session{Workflows: []proto.Workflow{{TaskID: "w1",
+			Status: proto.WorkflowRunning, Running: true}}}, proto.StateWorking},
+		{"a workflow that ended", proto.StateUnread, proto.Session{Workflows: []proto.Workflow{{TaskID: "w1",
+			Status: proto.WorkflowCompleted}}}, proto.StateUnread},
+		{"a stalled workflow", proto.StateIdle, proto.Session{Workflows: []proto.Workflow{{TaskID: "w1",
+			Status: proto.WorkflowStalled}}}, proto.StateIdle},
+		{"a Monitor watching", proto.StateUnread, proto.Session{Background: []proto.BackgroundTask{{ID: "b2", Kind: "monitor"}}},
+			proto.StateWorking},
+	}
+	for _, c := range cases {
+		if got := BackgroundState(c.state, c.s); got != c.want {
+			t.Errorf("%s: %s, want %s", c.name, got, c.want)
+		}
+		// background_working: working only because of the background
+		if got, bg := StateWithBackground(c.state, c.s); bg != (got == proto.StateWorking && c.state != proto.StateWorking) {
+			t.Errorf("%s: background_working %v", c.name, bg)
+		}
+	}
+	if _, bg := StateWithBackground(proto.StateWorking, proto.Session{Background: shell}); bg {
+		t.Error("a turn still running with background work is plain working")
+	}
+	if st, bg := StateWithBackground(proto.StateUnread, proto.Session{Workflows: []proto.Workflow{{TaskID: "w", Running: true}}}); st != proto.StateWorking || !bg {
+		t.Errorf("a turn waiting for its workflow: %s %v", st, bg)
+	}
+}
+
+func TestBackgroundWaiting(t *testing.T) {
+	shell := []proto.BackgroundTask{{ID: "b1", Kind: "shell"}}
+	for _, c := range []struct {
+		name  string
+		state string // the agent's own state, before the background
+		s     proto.Session
+		want  bool
+	}{
+		{"its background commands only wait", proto.StateIdle, proto.Session{Background: shell, BackgroundWaiting: true}, true},
+		{"they work", proto.StateIdle, proto.Session{Background: shell}, false},
+		{"its turn goes on", proto.StateWorking, proto.Session{Background: shell, BackgroundWaiting: true}, false},
+		{"a subagent runs too", proto.StateUnread, proto.Session{Background: shell, BackgroundWaiting: true,
+			Subagents: []proto.Subagent{{ID: "a1", Running: true}}}, false},
+		{"a workflow runs too", proto.StateUnread, proto.Session{Background: shell, BackgroundWaiting: true,
+			Workflows: []proto.Workflow{{TaskID: "w", Running: true}}}, false},
+		{"needs you comes first", proto.StateNeedsYou, proto.Session{Background: shell, BackgroundWaiting: true}, false},
+	} {
+		s := c.s
+		s.State, s.BackgroundWorking = StateWithBackground(c.state, s)
+		if got := BackgroundWaiting(s); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+		if got := BackgroundWaiting(s); got && s.State != proto.StateWorking {
+			t.Errorf("%s: waiting in the background is a working state for older apps, got %s", c.name, s.State)
+		}
+	}
+}

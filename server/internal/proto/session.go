@@ -851,6 +851,7 @@ type UndeliveredMessage struct {
 	Attempts   int        `json:"attempts,omitempty"`
 	NextAt     *time.Time `json:"next_at,omitempty"`     // when the next try is due while waiting
 	Error      string     `json:"error,omitempty"`       // why the last try did not go in, in the owner's language
+	Queued     bool       `json:"queued,omitempty"`      // waiting on active work rather than a failed start or offline computer
 	DeleteOnly bool       `json:"delete_only,omitempty"` // a failure the owner can delete but cannot retry
 	// Computer is set on a message held for an Agent while its computer was away (#10661, internal/devices held.go):
 	// that computer's name. Error is then the whole line to show under the bubble ("Will send when … is back"), and
@@ -870,6 +871,33 @@ type UndeliveredMessage struct {
 	Behind int `json:"behind,omitempty"`
 	// BlockedBy is the client_msg_id of the input a queued one waits behind (the one awaiting its receipt).
 	BlockedBy wireids.ClientMsgID `json:"blocked_by,omitempty"`
+	// Blocker identifies a specific non-turn condition holding a queued kept message back (such as background_tasks).
+	// Kept separate from Reason, which is exclusively for logical conversation delivery queue entries.
+	Blocker UndeliveredBlocker `json:"blocker,omitempty"`
+	// BackgroundTasks lists the truncated descriptions and start times of running background tasks or monitors
+	// blocking this message while Blocker == UndeliveredBlockerBackgroundTasks.
+	BackgroundTasks []BlockingBackgroundTask `json:"background_tasks,omitempty"`
+	// BackgroundTasksCount is the total number of blocking background tasks/monitors when Blocker == UndeliveredBlockerBackgroundTasks.
+	BackgroundTasksCount int `json:"background_tasks_count,omitempty"`
+}
+
+// BlockingBackgroundTask describes one running background task or monitor holding a kept message back.
+type BlockingBackgroundTask struct {
+	Description string    `json:"description"`
+	StartedAt   time.Time `json:"started_at,omitzero"`
+}
+
+// UndeliveredBlocker names a specific non-turn condition holding a kept queued message back: a closed set.
+type UndeliveredBlocker string
+
+const (
+	// UndeliveredBlockerBackgroundTasks: the conversation's turn ended, and only running background tasks or monitors
+	// keep its process from restarting for this message (e.g. stricter PERSONA_CATEGORIES or a role change).
+	UndeliveredBlockerBackgroundTasks UndeliveredBlocker = "background_tasks"
+)
+
+func (b UndeliveredBlocker) Valid() bool {
+	return b == UndeliveredBlockerBackgroundTasks
 }
 
 // UndeliveredMessage states.

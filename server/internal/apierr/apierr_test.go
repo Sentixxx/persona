@@ -940,3 +940,16 @@ func TestUnresolvedModelRefusalSpeaksTheClientsLanguage(t *testing.T) {
 		}
 	}
 }
+
+func TestBackgroundTaskBusyRefusalPreservesDetails(t *testing.T) {
+	msg := "1 background task is still running (sleep 4200). Your message will be sent once it ends."
+	rec := httptest.NewRecorder()
+	Call(langWriter{rec, i18n.En}, &rpc.Error{Code: "conversation_busy", Message: msg, Data: json.RawMessage(`{"delivered":"none","reason":"background_tasks","background_tasks_count":1,"background_tasks":[{"description":"sleep 4200"}]}`)})
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Code != http.StatusConflict || body["error"] != msg || body["reason"] != "background_tasks" || body["background_tasks_count"] != float64(1) || body["delivered"] != "none" {
+		t.Fatalf("status=%d body=%v", rec.Code, body)
+	}
+}

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -12,6 +11,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/cardburst"
 	"github.com/nwverse/persona/server/internal/assistant/fleetcount/fleetcountadapt"
+	"github.com/nwverse/persona/server/internal/assistant/fleetstate"
 	"github.com/nwverse/persona/server/internal/assistant/mcpdedup"
 	"github.com/nwverse/persona/server/internal/assistant/spaceorder/spaceorderadapt"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -444,52 +444,28 @@ func agentState(sess proto.Session, seenAt time.Time) string {
 	return proto.StateUnknown
 }
 
-// backgroundState is an agent's state once its background work counts (#2228): a Claude whose turn ended while its
-// background commands, subagents, Monitors or workflows still run is working, not "Unread" or "Seen" — they wake it with their results, and it
-// goes on. Needs-you stays first; a stopped one (offline) has nothing running. Not the assistant's conversations:
-// their Monitors and background tasks stay on, and a conversation always "Working" would skip every scheduled run.
-// What waits for a turn to end (the finished push, scheduled runs, the hub's own update) reads the host's status.
-// Background commands the node found stalled, with nothing else running, do not make it working (#16418): they keep
-// their rows and background_stalled_since for a look, and the finished turn settles.
+// backgroundState projects live background work; foreground scheduling reads BackgroundWorking.
 func backgroundState(state string, sess proto.Session) string {
-	if sess.Assistant || !backgroundRunning(sess) {
-		return state
-	}
-	switch state {
-	case proto.StateUnread, proto.StateIdle, proto.StateUnknown:
-		if backgroundStalledShellOnly(sess) {
-			return state
-		}
-		return proto.StateWorking
-	}
-	return state
+	return fleetstate.BackgroundState(state, sess)
 }
 
 // stalledAfterTurn: an agent's finished turn that backgroundState left as it was for its stalled background commands
 // alone (backgroundStalledShellOnly): its row keeps background_stalled_since though it is not background_working.
 func stalledAfterTurn(sess proto.Session) bool {
-	switch sess.State {
-	case proto.StateUnread, proto.StateIdle, proto.StateUnknown:
-		return !sess.Assistant && sess.Status != proto.StatusWorking && backgroundStalledShellOnly(sess)
-	}
-	return false
+	return fleetstate.StalledAfterTurn(sess)
 }
 
 // backgroundStalledShellOnly (#16418): all the background work left is background commands, and the node found them
 // stalled (Session.BackgroundStalledSince: no CPU and no output past its grace, or their shells gone). No subagent,
 // workflow or Monitor runs: a Monitor wakes the agent by itself, and those are work whatever its shells do.
 func backgroundStalledShellOnly(sess proto.Session) bool {
-	if sess.BackgroundStalledSince == 0 || len(sess.Background) == 0 || backgroundIsWork(sess) {
-		return false
-	}
-	return !slices.ContainsFunc(sess.Background, func(t proto.BackgroundTask) bool { return t.Kind != proto.BackgroundTaskKindShell })
+	return fleetstate.BackgroundStalledShellOnly(sess)
 }
 
 // stateWithBackground is backgroundState, and whether the background work is all that makes it working
 // (Session.BackgroundWorking: "Working (background)").
 func stateWithBackground(host string, sess proto.Session) (string, bool) {
-	state := backgroundState(host, sess)
-	return state, state == proto.StateWorking && host != proto.StateWorking
+	return fleetstate.StateWithBackground(host, sess)
 }
 
 // turnError is the model API error that cut s's latest turn off, while it has stopped (unread or idle): not finished
@@ -665,39 +641,14 @@ func (s *Service) fillStateMarks(machine string, list []proto.Session, now time.
 // backgroundWaiting (Session.BackgroundWaiting, #6045): working only because of background work, and that work only
 // waits: the node found its background commands waiting, and no subagent or workflow runs (those are work).
 func backgroundWaiting(sess proto.Session) bool {
-	return sess.BackgroundWorking && sess.BackgroundWaiting && !backgroundIsWork(sess)
+	return fleetstate.BackgroundWaiting(sess)
 }
 
 // backgroundIsWork: a subagent or workflow runs, which is work whatever its background commands do.
 func backgroundIsWork(sess proto.Session) bool {
-	for _, a := range sess.Subagents {
-		if a.Running {
-			return true
-		}
-	}
-	for _, w := range sess.Workflows {
-		if w.Running {
-			return true
-		}
-	}
-	return slices.ContainsFunc(sess.Background, func(t proto.BackgroundTask) bool {
-		return t.Kind == proto.BackgroundTaskKindAgent || t.Kind == proto.BackgroundTaskKindWorkflow
-	})
+	return fleetstate.BackgroundIsWork(sess)
 }
 
 func backgroundRunning(sess proto.Session) bool {
-	if len(sess.Background) > 0 {
-		return true
-	}
-	for _, a := range sess.Subagents {
-		if a.Running {
-			return true
-		}
-	}
-	for _, w := range sess.Workflows { // a running one is in Background too; not from every source
-		if w.Running {
-			return true
-		}
-	}
-	return false
+	return fleetstate.BackgroundRunning(sess)
 }

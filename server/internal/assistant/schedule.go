@@ -2814,7 +2814,7 @@ func (s *Service) oneOffNotStarted(ctx context.Context, t Task, run ScheduleRun,
 // sessionBusy: the conversation is on a turn or waiting for the user (an approval, a question).
 func (s *Service) sessionBusy(ctx context.Context, machine, id string) bool {
 	c, ok := s.session(ctx, machine, id)
-	return ok && (c.Status == proto.StatusWorking || c.State == proto.StateWorking || c.State == proto.StateNeedsYou)
+	return ok && (c.Status == proto.StatusWorking || (c.State == proto.StateWorking && !c.BackgroundWorking) || c.State == proto.StateNeedsYou)
 }
 
 // tellWaitingSkip pushes that t's run was skipped because its last run waits on the user (an approval, a question):
@@ -3328,7 +3328,7 @@ func (s *Service) waitTurnEndOnReady(ctx context.Context, machine, sid string, o
 				continue
 			}
 		}
-		if c.Status == proto.StatusWorking || c.State == proto.StateWorking || c.State == proto.StateNeedsYou {
+		if c.Status == proto.StatusWorking || (c.State == proto.StateWorking && !c.BackgroundWorking) || c.State == proto.StateNeedsYou {
 			ran, idle = true, 0
 			if c.State == proto.StateNeedsYou {
 				return true, ran // waiting on the user counts as ended
@@ -3371,7 +3371,7 @@ func (s *Service) stillEnded(ctx context.Context, machine, sid string, items []p
 		return false
 	}
 	c, ok := s.session(ctx, machine, sid)
-	if !ok || c.Status == proto.StatusWorking || c.State == proto.StateWorking || c.Starting {
+	if !ok || c.Status == proto.StatusWorking || (c.State == proto.StateWorking && !c.BackgroundWorking) || c.Starting {
 		return false
 	}
 	id, ok := s.lastItemID(ctx, machine, sid)

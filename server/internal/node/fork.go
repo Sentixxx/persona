@@ -165,6 +165,7 @@ func (n *Node) fork(ctx context.Context, id, at string) (string, error) {
 	if identity.IsAssistantDir(st.Cwd) || n.isAssistantSession(id) {
 		next.Origin, next.OriginKnown = st.Origin, st.OriginKnown
 		next.SupervisionInstructions = st.SupervisionInstructions
+		next.SupervisionRole = st.SupervisionRole
 		next.FollowsSetting = st.FollowsSetting
 	} else if (!live || next.ConfigDir != "") && cwd != "" && profile != "" {
 		launcher, _ := n.resumeLauncher(st, id, sendOpts{})

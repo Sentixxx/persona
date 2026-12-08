@@ -296,7 +296,7 @@ func (s *Service) waitRunBackground(ctx context.Context, machine, sid, key strin
 		if c.State == proto.StateNeedsYou {
 			return nil, false
 		}
-		if c.Status == proto.StatusWorking || c.State == proto.StateWorking || c.Starting {
+		if c.Status == proto.StatusWorking || (c.State == proto.StateWorking && !c.BackgroundWorking) || c.Starting {
 			quiet = 0
 			continue
 		}

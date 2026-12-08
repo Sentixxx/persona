@@ -776,13 +776,16 @@ func (s *Service) advanceLogicalConversation(ctx context.Context, st logicalSwit
 			// first input carries the same policy, so the prepared process is kept. A Codex thread with no turn yet
 			// cannot be resumed, so a restart for a policy arriving only with that input started a new thread under
 			// another id and lost the segment (a direction supervisor switched to Codex, live 2026-11-22).
-			policy, err := s.supervisionInstructions(ctx, c.MachineID, c.SessionID)
+			policy, wireRole, err := s.supervisionInstructionsWithRole(ctx, c.MachineID, c.SessionID)
 			if err != nil {
 				_ = st.ResolveConversationPreparation(ctx, c.MachineID, c.SessionID, op.OperationID, "rejected", "preparation unavailable")
 				return err
 			}
 			if policy != "" {
 				params["supervision_instructions"] = policy
+			}
+			if wireRole != assistantwire.SupervisionRoleNone {
+				params["supervision_role"] = string(wireRole)
 			}
 		}
 		// The durable claim allows one start. A saved positive receipt survives
