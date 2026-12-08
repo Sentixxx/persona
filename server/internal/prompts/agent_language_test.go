@@ -60,9 +60,8 @@ func TestAgentLanguagePeerBodyAndConcurrency(t *testing.T) {
 			defer wg.Done()
 			for _, language := range []string{"", "English", "日本語"} {
 				text := RenderPeerMessage(PeerMessage{Language: language, Text: source})
-				body, ok := PeerMessageBody(text)
-				if !ok || body != source {
-					t.Errorf("%s: body %q ok %v", language, body, ok)
+				if text != source {
+					t.Errorf("%s: got %q, want %q", language, text, source)
 				}
 				if _, ok := PeerMessageBody("prefix\n" + text); ok {
 					t.Error("non-prefix wrapper was stripped")
