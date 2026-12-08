@@ -325,6 +325,7 @@ type TaskHandoff struct {
 	Language   string // the caller's reply language; empty keeps the existing default
 	MCP        bool   // the selected launcher has the existing scoped Persona MCP tools
 	Executable string // a verified node executable, encoded as a JSON string, never shell code
+	Readonly   bool   // omit PR delivery guidance for read-only work
 }
 
 // Terminal: the entry rendered is the terminal one (`personad tool` through the verified Executable), not the MCP

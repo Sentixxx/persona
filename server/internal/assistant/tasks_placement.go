@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/agentprompt"
+	"github.com/nwverse/persona/server/internal/assistant/workerprompt"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -618,11 +619,16 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 		prompt += "\n\n" + prompts.RenderPlanFirstTaskConstraint()
 	}
 	if len(t.DoneWhen) > 0 { // what the supervisor will check (supervise.go)
-		prompt += "\n\n" + prompts.RenderTaskDoneWhen(t.DoneWhen)
+		criteria := t.DoneWhen
+		if t.Role != roleLeader {
+			criteria = workerprompt.Criteria(t.Prompt, t.Context, criteria)
+		}
+		prompt += "\n\n" + prompts.RenderTaskDoneWhen(criteria)
 	}
 	var entry prompts.TaskHandoff // none verified: no to-do
 	if t.TodoID != "" {
 		entry = s.taskEntry(ctx, m.ID, fit)
+		entry.Readonly = t.Readonly
 		rules = append(rules, prompts.RenderTaskHandoff(entry))
 	}
 	switch {
