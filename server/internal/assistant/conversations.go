@@ -174,6 +174,7 @@ func (s *Service) setArchived(ctx context.Context, machine, id string, on bool, 
 		return false, err
 	}
 	if on {
+		recordSessionSeenAt(s, ctx, machine, id, time.Time{})
 		_ = s.call(ctx, machine, "assistant.cache_clear", map[string]any{"session_id": id}, nil)
 		s.handOverArchivedSide(ctx, id)
 	}

@@ -430,8 +430,9 @@ func agentState(sess proto.Session, seenAt time.Time) string {
 	case proto.StatusWorking:
 		return proto.StateWorking
 	case proto.StatusDone:
+		// Archived sessions are at least read: never surface an archived turn as unread.
 		// The transcript stops changing when the turn ends, so updated_at is when it finished.
-		if !seenAt.IsZero() && !seenAt.Before(sess.UpdatedAt.Add(-2*time.Second)) {
+		if sess.Archived || !seenAt.IsZero() && !seenAt.Before(sess.UpdatedAt.Add(-2*time.Second)) {
 			return proto.StateIdle
 		}
 		return proto.StateUnread
