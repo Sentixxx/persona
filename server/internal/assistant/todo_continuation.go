@@ -81,7 +81,7 @@ func (s *Service) prepareOwnerTodoHandoff(ctx context.Context, todo Todo, req to
 		"model":    req.Model,
 		"effort":   req.Effort,
 	}
-	own, err := s.resolveStart(ctx, fitParams, false)
+	own, err := s.resolveStart(withPoolMachine(ctx, m.ID), fitParams, false)
 	if err != nil {
 		return ownerTodoHandoffPlan{}, http.StatusBadRequest, "invalid_launcher", err
 	}

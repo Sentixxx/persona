@@ -213,3 +213,82 @@ func TestTriagePoolIsTheSingleControl(t *testing.T) {
 		t.Fatal("no fallback client")
 	}
 }
+
+func TestApplyTaskPoolInheritsRoutedAndTopologyPool(t *testing.T) {
+	s, _ := poolRoutingFleet(t)
+	ctx := context.Background()
+	savePoolForTest(t, s, "work-pool", `{"name":"Work Pool","member_mode":"explicit","machines":["m1"],"launcher":"gw-codex","spec":{"model":"m1","effort":"high"}}`)
+
+	// Topology project route default_pool must work even when session routing is disabled.
+	if code, raw := launcherCall(t, s, "PUT", "/api/v1/execution/topology", `{
+		"revision":0,
+		"project_routes":[{"id":"demo","name":"Demo","match":"/repo/demo","default_pool":"work-pool"}]
+	}`); code != 200 {
+		t.Fatalf("save topology: %d %s", code, raw)
+	}
+
+	// Omitting pool/launcher/model on a task with repo (workspace.new flow) inherits the topology pool.
+	task := PlanTask{Repo: "/repo/demo"}
+	if err := s.applyTaskPool(ctx, &task); err != nil {
+		t.Fatalf("applyTaskPool(repo): %v", err)
+	}
+	if task.Pool != "work-pool" || task.Machine != "m1" || task.Launcher != "gw-codex" || task.Model != "m1" || task.Effort != "high" {
+		t.Fatalf("routed task = pool:%q machine:%q launcher:%q model:%q effort:%q", task.Pool, task.Machine, task.Launcher, task.Model, task.Effort)
+	}
+
+	// Explicit tier suppresses implicit routed pool inheritance.
+	tiered := PlanTask{Repo: "/repo/demo", Tier: "dev"}
+	if err := s.applyTaskPool(ctx, &tiered); err != nil {
+		t.Fatalf("applyTaskPool(tier): %v", err)
+	}
+	if tiered.Pool != "" || tiered.Launcher != "" {
+		t.Fatalf("explicit tier should not inherit routed pool: %+v", tiered)
+	}
+
+	// Explicit machine outside an implicitly routed pool falls back cleanly instead of failing the plan.
+	otherMachine := PlanTask{Machine: "m2", Repo: "/repo/demo"}
+	if err := s.applyTaskPool(ctx, &otherMachine); err != nil {
+		t.Fatalf("implicit routed pool mismatch should fall back, got err: %v", err)
+	}
+	if otherMachine.Pool != "" || otherMachine.Machine != "m2" {
+		t.Fatalf("unexpected mutation on fallback: pool=%q machine=%q", otherMachine.Pool, otherMachine.Machine)
+	}
+
+	// Explicit pool on an incompatible machine still fails closed.
+	explicitBad := PlanTask{Pool: "work-pool", Machine: "m2", Cwd: "/repo/demo"}
+	if err := s.applyTaskPool(ctx, &explicitBad); err == nil {
+		t.Fatal("explicit pool on incompatible machine must fail")
+	}
+}
+
+func TestAgentNewPoolInheritanceSummaryAndHelpers(t *testing.T) {
+	s, _ := poolRoutingFleet(t)
+	ctx := context.Background()
+	savePoolForTest(t, s, "coding", `{"name":"Coding Pool","launcher":"gw-codex","spec":{"model":"m1","effort":"medium"}}`)
+	setModel(t, s, "agent.new", ModelBinding{Provider: "launcher.claude", Model: "claude-opus-5-5"})
+
+	rev := purposeOf(t, s, "agent.new").Revision
+	if r := modelRequest(s, "PATCH", "agent.new", fmt.Sprintf(`{"revision":%d,"pool":"coding"}`, rev)); r.Code != 200 {
+		t.Fatalf("set agent.new pool = %d %s", r.Code, r.Body)
+	}
+
+	// Child purposes without own overrides inherit agent.new's pool.
+	for _, child := range []string{"inbox.agent", purposeLarkAgent} {
+		if got := s.purposeLaunchPool(ctx, child); got != "coding" {
+			t.Fatalf("purposeLaunchPool(%s) = %q, want coding", child, got)
+		}
+	}
+	// An explicit override on a child purpose stops pool inheritance.
+	setModel(t, s, purposeLarkAgent, ModelBinding{Provider: "launcher.claude", Model: "claude-sonnet-4-5"})
+	if got := s.purposeLaunchPool(ctx, purposeLarkAgent); got != "" {
+		t.Fatalf("purposeLaunchPool(%s) with explicit override = %q, want empty", purposeLarkAgent, got)
+	}
+
+	// Snapshot summary and startLauncher reflect the bound pool rather than the stale fallback record.
+	if got := s.defaultCodingAgentSummary(ctx); got != "pool coding (Coding Pool)" {
+		t.Fatalf("defaultCodingAgentSummary = %q, want pool coding (Coding Pool)", got)
+	}
+	if got := s.startLauncher(withPoolMachine(ctx, "m1"), ""); got != "gw-codex" {
+		t.Fatalf("startLauncher = %q, want gw-codex", got)
+	}
+}

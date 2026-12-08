@@ -1120,9 +1120,6 @@ func (c *Component) ResolveSessionRoute(ctx context.Context, machine string, ses
 // routing is enabled.
 func (c *Component) routedPoolForWork(ctx context.Context, machine, cwd, supervisor string) string {
 	cfg, rules := c.projectRoutingView(ctx, c.sessionRoutingConfig(ctx))
-	if !cfg.Enabled {
-		return ""
-	}
 	canon := c.host.Canonical(strings.TrimSpace(machine))
 	cwd = strings.TrimSpace(cwd)
 	pickValidNodePool := func(id string) string {
@@ -1135,37 +1132,39 @@ func (c *Component) routedPoolForWork(ctx context.Context, machine, cwd, supervi
 		}
 		return ""
 	}
-	if cwd != "" && len(rules) > 0 {
-		home, homeReal := "", ""
-		if canon != "" {
-			home, homeReal = c.resolveMachineHomes(ctx, canon, "", "")
-		}
-		for _, r := range rules {
-			if r.PoolID == "" {
-				continue
+	if cfg.Enabled {
+		if cwd != "" && len(rules) > 0 {
+			home, homeReal := "", ""
+			if canon != "" {
+				home, homeReal = c.resolveMachineHomes(ctx, canon, "", "")
 			}
-			if canon != "" && r.MachineID != sessionRouteMachineAll && c.host.Canonical(r.MachineID) != canon {
-				continue
-			}
-			if proto.DirPatternMatchedOn(cwd, home, homeReal, []string{r.Pattern}) != "" {
-				if pool := pickValidNodePool(r.PoolID); pool != "" {
-					return pool
+			for _, r := range rules {
+				if r.PoolID == "" {
+					continue
+				}
+				if canon != "" && r.MachineID != sessionRouteMachineAll && c.host.Canonical(r.MachineID) != canon {
+					continue
+				}
+				if proto.DirPatternMatchedOn(cwd, home, homeReal, []string{r.Pattern}) != "" {
+					if pool := pickValidNodePool(r.PoolID); pool != "" {
+						return pool
+					}
 				}
 			}
 		}
-	}
-	if sup := strings.TrimSpace(supervisor); sup != "" {
-		for _, p := range cfg.Projects {
-			if p.Enabled && p.MasterID == sup && p.DefaultPoolID != "" {
-				if pool := pickValidNodePool(p.DefaultPoolID); pool != "" {
-					return pool
+		if sup := strings.TrimSpace(supervisor); sup != "" {
+			for _, p := range cfg.Projects {
+				if p.Enabled && p.MasterID == sup && p.DefaultPoolID != "" {
+					if pool := pickValidNodePool(p.DefaultPoolID); pool != "" {
+						return pool
+					}
 				}
 			}
-		}
-		for _, r := range rules {
-			if r.DirectionID == sup && r.PoolID != "" {
-				if pool := pickValidNodePool(r.PoolID); pool != "" {
-					return pool
+			for _, r := range rules {
+				if r.DirectionID == sup && r.PoolID != "" {
+					if pool := pickValidNodePool(r.PoolID); pool != "" {
+						return pool
+					}
 				}
 			}
 		}

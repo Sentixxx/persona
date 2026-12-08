@@ -609,7 +609,7 @@ func (s *Service) a2aLaunch(ctx context.Context, st a2aStore, t *a2aTask) error 
 		ctx, cancel := context.WithTimeout(s.runCtx(), agentStartTimeout)
 		defer cancel()
 		var out struct{ Session proto.Session }
-		err := s.applyModel(ctx, "agent.new", request)
+		err := s.applyModel(withPoolMachine(ctx, mid), "agent.new", request)
 		companion := false
 		if err == nil {
 			// Where it starts is decided as it goes out, with what the computer runs now (start_host.go): an agy
@@ -668,7 +668,7 @@ func (s *Service) a2aLaunchCheck(ctx context.Context, cfg assistantwire.A2AConfi
 	}
 	probe := map[string]any{"launcher": launch.Launcher, "permission_mode": cmp.Or(strings.TrimSpace(launch.PermissionMode), "plan")}
 	launch.Run.lay(probe) // the tier's launcher and model, as the start lays them on its own request
-	if s.applyModel(ctx, "agent.new", probe) != nil {
+	if s.applyModel(withPoolMachine(ctx, dev.ID), "agent.new", probe) != nil {
 		return nil
 	}
 	_, err := s.agentStartedHost(ctx, dev, probe)

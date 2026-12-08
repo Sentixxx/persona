@@ -237,7 +237,7 @@ func (s *Service) dispatchStart(ctx context.Context, machine, session string, ar
 	params := map[string]any{"cwd": a.Cwd, "launcher": strings.TrimSpace(a.Launcher), "model": "", "effort": "",
 		"tab_name": title, "title": title, "prompt": s.withCloseoutBrief(sctx, am.ID, prompts.RenderDispatchTask(from), false)}
 	launch.Run.lay(params) // a tier's launcher, model, effort and speed; never its permission mode (agent_presets.go)
-	if err := s.applyModel(sctx, "agent.new", params); err != nil {
+	if err := s.applyModel(withPoolMachine(sctx, am.ID), "agent.new", params); err != nil {
 		return "", fmt.Errorf("%w; nothing was started", err)
 	}
 	if tracker != nil {
@@ -539,7 +539,7 @@ func (s *Service) superviseDispatched(ctx context.Context, am Device, c proto.Se
 func (s *Service) dispatchStartRefusal(ctx context.Context, am Device, launch a2aLaunch) error {
 	probe := map[string]any{"launcher": launch.Launcher, "model": "", "effort": ""}
 	launch.Run.lay(probe) // the tier's launcher and model, as the start lays them on its own params
-	if s.applyModel(ctx, "agent.new", probe) != nil {
+	if s.applyModel(withPoolMachine(ctx, am.ID), "agent.new", probe) != nil {
 		return nil
 	}
 	dispatchAllowAll(ctx, s, am, launch.Launcher, probe)

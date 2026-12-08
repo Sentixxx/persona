@@ -1448,7 +1448,7 @@ func (s *Service) warm(launcher string) {
 	if picked {
 		err = s.applyPickFor(ctx, purposeMain, params, pick)
 	} else {
-		err = s.applyModel(ctx, purposeMain, params)
+		err = s.applyModel(withPoolMachine(ctx, machine), purposeMain, params)
 	}
 	if err != nil {
 		s.logf("warm model: %v", err)

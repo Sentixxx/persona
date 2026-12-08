@@ -74,7 +74,7 @@ func (s *Service) startTaskSuccessor(ctx context.Context, t Todo, last proto.Ses
 	if last.PermissionMode != "" {
 		params["permission_mode"] = last.PermissionMode
 	}
-	if err := s.applyModel(sctx, "agent.new", params); err != nil {
+	if err := s.applyModel(withPoolMachine(sctx, m.ID), "agent.new", params); err != nil {
 		return proto.Session{}, err
 	}
 	dispatchAllowAll(sctx, s, m, last.Launcher, params)

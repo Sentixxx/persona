@@ -101,12 +101,12 @@ func runtimeLauncher(l proto.Launcher) bool {
 // codexAppSource is the source of codex-app, a new chat in the Codex App (node/codexapp_new.go).
 const codexAppSource = "codex_app"
 
-// startLauncher is the launcher a start with launcher runs: itself, else model settings › Agents', else claude.
+// startLauncher is the launcher a start with launcher runs: itself, else model settings › Agents' (or its pool), else claude.
 func (s *Service) startLauncher(ctx context.Context, launcher string) string {
 	if launcher != "" {
 		return launcher
 	}
-	if b, err := s.resolveModel(ctx, "agent.new"); err == nil {
+	if b, err := s.resolveModelWithPool(ctx, "agent.new"); err == nil {
 		if name, ok := strings.CutPrefix(b.Provider, "launcher."); ok && name != "" {
 			return name
 		}

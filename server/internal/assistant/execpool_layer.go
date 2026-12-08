@@ -109,20 +109,28 @@ func (s *Service) handleExecPoolBus(ctx context.Context, method string, decode f
 
 // applyTaskPool resolves an optional PlanTask.Pool into machine and launch defaults.
 // Explicit task fields (model, effort, speed, permission, launcher) always win over pool defaults.
-// When PlanTask.Pool, Launcher, and Model are all omitted and Project Master session routing is
-// enabled, the task inherits the matched directory/master rule's default Node Execution Pool.
+// When PlanTask.Pool, Launcher, Model, and Tier are all omitted, the task inherits any matched
+// directory/master rule's or topology project route's default Node Execution Pool.
 func (s *Service) applyTaskPool(ctx context.Context, t *PlanTask) error {
+	return s.applyTaskPoolWithSupervisor(ctx, t, t.Supervisor)
+}
+
+func (s *Service) applyTaskPoolWithSupervisor(ctx context.Context, t *PlanTask, supervisor string) error {
 	poolID := strings.TrimSpace(t.Pool)
-	if poolID == "" && strings.TrimSpace(t.Launcher) == "" && strings.TrimSpace(t.Model) == "" {
-		poolID = s.routedPoolForWork(ctx, t.Machine, cmp.Or(strings.TrimSpace(t.Cwd), strings.TrimSpace(t.Project)), t.Supervisor)
+	explicitPool := poolID != ""
+	if !explicitPool && strings.TrimSpace(t.Launcher) == "" && strings.TrimSpace(t.Model) == "" && strings.TrimSpace(t.Tier) == "" {
+		pathHint := cmp.Or(strings.TrimSpace(t.Cwd), strings.TrimSpace(t.Repo), strings.TrimSpace(t.Project))
+		poolID = s.routedPoolForWork(ctx, t.Machine, pathHint, cmp.Or(strings.TrimSpace(t.Supervisor), strings.TrimSpace(supervisor)))
 	}
 	if poolID == "" {
 		return nil
 	}
 	if s.execPools == nil {
+		if !explicitPool {
+			return nil
+		}
 		return errPoolsOff
 	}
-	t.Pool = poolID
 	sticky := ""
 	if m := strings.TrimSpace(t.Machine); m == "" || m == "auto" {
 		if cont := strings.TrimSpace(t.Continues); cont != "" {
@@ -136,17 +144,23 @@ func (s *Service) applyTaskPool(ctx context.Context, t *PlanTask) error {
 			}
 		}
 	}
+	cwdHint := cmp.Or(strings.TrimSpace(t.Cwd), strings.TrimSpace(t.Repo))
 	machine, cwd, launcher, model, effort, speed, permMode, err := s.execPools.ResolveTask(
-		ctx, poolID, t.Project, t.Cwd, t.Machine, sticky, t.Model, t.Effort,
+		ctx, poolID, t.Project, cwdHint, t.Machine, sticky, t.Model, t.Effort,
 	)
 	if err != nil {
+		if !explicitPool {
+			s.logf("routed pool %s skipped for %q on %q (%v); falling back to purpose defaults", poolID, cmp.Or(cwdHint, t.Project), t.Machine, err)
+			return nil
+		}
 		return err
 	}
+	t.Pool = poolID
 	t.Machine = machine
 	// The pool chose the computer among its own; the load and health detours choose among every computer, so they
 	// leave a pool's task where it is (a full computer queues it, admission.go).
 	t.MachinePolicy = machineFixed
-	if cwd != "" {
+	if cwd != "" && strings.TrimSpace(t.Cwd) == "" {
 		t.Cwd = cwd
 	}
 	if t.Launcher == "" && launcher != "" {

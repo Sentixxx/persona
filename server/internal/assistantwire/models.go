@@ -1,6 +1,9 @@
 package assistantwire
 
 import (
+	"context"
+	"strings"
+
 	"github.com/nwverse/persona/server/internal/aiwire"
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/extwire"
@@ -242,3 +245,24 @@ var modelRoutes = []string{
 }
 
 func init() { Routes = append(Routes, modelRoutes...) }
+
+type poolTargetMachineKey struct{}
+
+// WithPoolMachine carries the target computer of a model/session launch into execution pool resolution,
+// so purpose-level pools resolve candidates on that computer rather than any machine in the pool.
+func WithPoolMachine(ctx context.Context, machine string) context.Context {
+	machine = strings.TrimSpace(machine)
+	if machine == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, poolTargetMachineKey{}, machine)
+}
+
+// PoolMachine returns the target computer attached by WithPoolMachine, or "".
+func PoolMachine(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	machine, _ := ctx.Value(poolTargetMachineKey{}).(string)
+	return strings.TrimSpace(machine)
+}

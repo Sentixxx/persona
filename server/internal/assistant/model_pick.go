@@ -286,7 +286,7 @@ func (s *Service) relayMainModel(ctx context.Context, machine, sid string, param
 	if !known {
 		return
 	}
-	resolved, err := s.resolveModel(ctx, purposeMain)
+	resolved, err := s.resolveModelWithPool(withPoolMachine(ctx, machine), purposeMain)
 	if err != nil {
 		s.logf("[%s] %s: main chat relay model: %v; it keeps what it ran last", machine, short(sid), err)
 		return
@@ -308,7 +308,7 @@ func (s *Service) relayMainModel(ctx context.Context, machine, sid string, param
 		}
 	}
 	p := maps.Clone(params)
-	if err := preservePermissionMode(p, func() error { return s.applyModel(ctx, purposeMain, p) }); err != nil {
+	if err := preservePermissionMode(p, func() error { return s.applyModel(withPoolMachine(ctx, machine), purposeMain, p) }); err != nil {
 		s.logf("[%s] %s: main chat relay model: %v; it keeps what it ran last", machine, short(sid), err)
 		return
 	}

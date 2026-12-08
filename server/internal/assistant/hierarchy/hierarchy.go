@@ -811,7 +811,7 @@ func (c *Component) StartParams(ctx context.Context, m assistantwire.Device, pla
 		params["launcher"] = l
 	}
 	if params["launcher"] == nil {
-		if err := c.host.ApplyModel(ctx, "agent.new", params); err != nil {
+		if err := c.host.ApplyModel(assistantwire.WithPoolMachine(ctx, m.ID), "agent.new", params); err != nil {
 			c.host.Logf("session_tree spawn %s: applyModel fallback: %v", planned.EntityRef(), err)
 		}
 	}

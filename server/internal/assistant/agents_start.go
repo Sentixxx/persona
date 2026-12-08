@@ -69,7 +69,7 @@ func (s *Service) AgentStartParams(ctx context.Context, p AgentStartParams) (map
 		if model, _ := params["model"].(string); model != "" {
 			params["explicit_model"] = model
 		}
-		tierCtx, _ := withTierStart(ctx, p.MachineID)
+		tierCtx, _ := withTierStart(withPoolMachine(ctx, p.MachineID), p.MachineID)
 		own, err := s.resolveStart(tierCtx, params, false)
 		if err != nil {
 			return nil, badRequest(err, s.appLang(ctx, p.Lang)) // a typed model that is no id among them
@@ -166,7 +166,7 @@ func (s *Service) AgentResumeParams(ctx context.Context, p AgentResumeParams) (m
 	}
 	clearStandardSpeed(params)
 	q := map[string]any{}
-	if err := s.applyModel(ctx, "agent.new", q); err != nil {
+	if err := s.applyModel(withPoolMachine(ctx, p.MachineID), "agent.new", q); err != nil {
 		s.logf("resume %s: 新建 Agent's launcher not applied: %v", p.SessionID, err)
 		return params, nil
 	}

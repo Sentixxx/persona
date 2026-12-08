@@ -163,7 +163,7 @@ func (s *Service) startRepairAgent(ctx context.Context, broken Device, left []La
 	params["permission_mode"] = cfg.repair.Permission // healthConfig's default when unset
 	sctx, cancel := context.WithTimeout(ctx, taskStartTimeout)
 	defer cancel()
-	if err := s.applyModel(sctx, "agent.new", params); err != nil {
+	if err := s.applyModel(withPoolMachine(sctx, am.ID), "agent.new", params); err != nil {
 		return err
 	}
 	var res struct {

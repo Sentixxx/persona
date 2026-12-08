@@ -677,7 +677,7 @@ func (s core) botStartAgent(machine, cwd, prompt, mode string) error {
 	if slices.Contains(proto.PermissionModes, mode) {
 		params["permission_mode"] = mode
 	}
-	if err := s.h.ApplyModel(ctx, "agent.new", params); err != nil {
+	if err := s.h.ApplyModel(assistantwire.WithPoolMachine(ctx, d.ID), "agent.new", params); err != nil {
 		s.botSay(ctx, i18n.T(l, "assistant-feishu_cards.cannot_start", i18n.Args{"error": err.Error()}))
 		return err
 	}

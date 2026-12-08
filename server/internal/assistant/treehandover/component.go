@@ -1091,7 +1091,7 @@ func (c *Component) continuationPool(ctx context.Context, n proto.SessionTreeNod
 	if err != nil {
 		return nil, err
 	}
-	if res.Kind == proto.ExecutionPoolNode && res.Machine == n.MachineID && !res.Saturated {
+	if res.Kind == proto.ExecutionPoolNode && res.Verdict.Level != proto.CombinationBlocked && res.Machine == n.MachineID && !res.Saturated {
 		return &res, nil
 	}
 	return nil, nil

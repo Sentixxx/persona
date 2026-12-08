@@ -29,7 +29,7 @@ func (s *Service) larkAgentFollowsCurrentModel(ctx context.Context, machine, sid
 	if !s.larkAgentConversation(ctx, machine, sid) {
 		return false, nil
 	}
-	binding, err := s.resolveModel(ctx, purposeLarkAgent)
+	binding, err := s.resolveModelWithPool(withPoolMachine(ctx, machine), purposeLarkAgent)
 	if err != nil {
 		return false, err
 	}
@@ -71,7 +71,7 @@ func (s *Service) larkAgentFollowsCurrentModel(ctx context.Context, machine, sid
 	// A model or effort change within one execution path needs no new segment.
 	// Apply the whole purpose binding, not just its launcher name.
 	params["launcher"] = launcher
-	if err := s.larkAgentApplyCurrentModel(ctx, params, binding, launcher, lang); err != nil {
+	if err := s.larkAgentApplyCurrentModel(withPoolMachine(ctx, executionMachine), params, binding, launcher, lang); err != nil {
 		return true, err
 	}
 	params[larkAgentInheritedModelKey] = true

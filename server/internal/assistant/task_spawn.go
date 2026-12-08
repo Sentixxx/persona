@@ -73,8 +73,12 @@ func (s *Service) taskSpawn(ctx context.Context, machine, session string, args j
 		}
 	}
 	assignmentLauncherDefault := assignment != nil && assignment.LauncherDefaultModel && s.startLauncher(ctx, assignment.Launcher) == parent.Launcher
+	inheritedPool := ""
+	if assignment != nil {
+		inheritedPool = strings.TrimSpace(assignment.Pool)
+	}
 	child := PlanTask{TodoID: t.ID, Project: project, Supervisor: t.Supervision.Supervisor,
-		Title: a.Title, Prompt: a.Prompt, Machine: machine, Cwd: parent.Cwd,
+		Title: a.Title, Prompt: a.Prompt, Machine: machine, Cwd: parent.Cwd, Pool: inheritedPool,
 		Launcher: parent.Launcher, Model: s.taskSpawnModel(ctx, machine, parent, assignment), Effort: parent.Effort,
 		Permission: mode, Readonly: mode == "plan", preservePermission: true,
 		LauncherDefaultModel: assignmentLauncherDefault || parent.RequestedModel != nil && *parent.RequestedModel == ""}

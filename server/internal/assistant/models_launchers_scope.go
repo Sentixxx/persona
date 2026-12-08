@@ -316,7 +316,7 @@ func (s *Service) usableOnAsking(ctx context.Context, l storedLauncher, machine 
 // that is a Persona-managed provider pi can use and machine (the connection's) is in its scope; empty otherwise, and
 // pi keeps its own choice. Names only: the key still goes through launchers.pull.
 func (s *Service) agentsDefault(ctx context.Context, machine string) map[string]any {
-	b, err := s.resolveModel(ctx, "agent.new")
+	b, err := s.resolveModelWithPool(withPoolMachine(ctx, machine), "agent.new")
 	if err != nil {
 		return map[string]any{}
 	}

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/ai"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -62,32 +63,39 @@ func (s *Service) patchPurposePool(ctx context.Context, id string, raw json.RawM
 }
 
 // purposeLaunchPool is the node pool a start of purpose id resolves, "" none.
+// Purposes that inherit their launcher record from assistant.main or agent.new also inherit its node pool
+// unless they carry an explicit model binding of their own.
 func (s *Service) purposeLaunchPool(ctx context.Context, id string) string {
-	if !poolPurpose(id) {
+	if poolPurpose(id) {
+		r, err := s.modelRecord(ctx, id)
+		if err != nil {
+			return ""
+		}
+		if r.Pool != "" || id != purposeSupervise {
+			return r.Pool.String()
+		}
+		if r.Binding != (ModelBinding{}) {
+			return "" // the supervisor's own model, set apart from the main chat's
+		}
+		return s.purposeLaunchPool(ctx, purposeMain)
+	}
+	parent := ""
+	switch id {
+	case "inbox.agent", purposeLarkAgent:
+		parent = "agent.new"
+	case "assistant":
+		parent = purposeMain
+	default:
 		return ""
 	}
-	r, err := s.modelRecord(ctx, id)
-	if err != nil {
+	if r, err := s.modelRecord(ctx, id); err == nil && r.Binding != (ModelBinding{}) {
 		return ""
 	}
-	if r.Pool != "" || id != purposeSupervise {
-		return r.Pool.String()
-	}
-	if r.Binding != (ModelBinding{}) {
-		return "" // the supervisor's own model, set apart from the main chat's
-	}
-	return s.purposeLaunchPool(ctx, purposeMain)
+	return s.purposeLaunchPool(ctx, parent)
 }
 
-// poolTargetMachine carries the computer a start is going to into applyModelBinding, so a purpose's pool is resolved
-// on that computer only (the pool chooses what runs there, never where).
-type poolTargetMachine struct{}
-
 func withPoolMachine(ctx context.Context, machine string) context.Context {
-	if machine == "" {
-		return ctx
-	}
-	return context.WithValue(ctx, poolTargetMachine{}, machine)
+	return assistantwire.WithPoolMachine(ctx, machine)
 }
 
 // poolEffort is the effort a resolved node pool option runs: a model the verdict rewrote for the wire takes the
@@ -108,8 +116,7 @@ func (s *Service) purposePoolBinding(ctx context.Context, p ModelPurpose) (Model
 	if poolID == "" {
 		return ModelBinding{}, false
 	}
-	machine, _ := ctx.Value(poolTargetMachine{}).(string)
-	machine = cmp.Or(machine, p.MachineID)
+	machine := cmp.Or(assistantwire.PoolMachine(ctx), p.MachineID)
 	req := proto.ExecutionPoolResolveRequest{Pool: poolID}
 	if machine != "" {
 		req.StickyMachine, req.AllowedMachines = machine, []string{machine}
@@ -128,6 +135,24 @@ func (s *Service) purposePoolBinding(ctx context.Context, p ModelPurpose) (Model
 	}
 	s.logf("purpose %s: pool %s runs nothing on %q (%v); using its model configuration", p.ID, poolID, machine, err)
 	return ModelBinding{}, false
+}
+
+// resolveModelWithPool returns the effective binding for purpose id, honoring any node execution pool
+// bound to (or inherited by) id on the target machine in ctx (withPoolMachine) before falling back
+// to resolveModel.
+func (s *Service) resolveModelWithPool(ctx context.Context, id string) (ModelBinding, error) {
+	b, err := s.resolveModel(ctx, id)
+	if err != nil {
+		return ModelBinding{}, err
+	}
+	if p, perr := s.modelPurposeDef(ctx, id); perr == nil {
+		if pooled, ok := s.purposePoolBinding(ctx, p); ok {
+			pooled.ConfigDir = b.ConfigDir
+			pooled.PermissionMode = cmp.Or(pooled.PermissionMode, b.PermissionMode)
+			return pooled, nil
+		}
+	}
+	return b, nil
 }
 
 // apiPoolClient resolves a saved API pool into a direct-API client for purpose, trying its candidates in order with the

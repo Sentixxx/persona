@@ -192,6 +192,12 @@ func waitingOnOwner(snap prompts.Snapshot) int {
 // defaultCodingAgentSummary describes the configured Coding (agent.new) default for the snapshot line using stored
 // bindings and managed metadata only (never RPCs), so main chat and orchestrators honor it instead of guessing.
 func (s *Service) defaultCodingAgentSummary(ctx context.Context) string {
+	if poolID := s.purposeLaunchPool(ctx, "agent.new"); poolID != "" {
+		if ep, ok := s.lookupEffectivePool(ctx, poolID); ok && ep.Name != "" && ep.Name != poolID {
+			return "pool " + poolID + " (" + ep.Name + ")"
+		}
+		return "pool " + poolID
+	}
 	b, err := s.resolveModel(ctx, "agent.new")
 	if err != nil || b.Provider == "" {
 		return ""

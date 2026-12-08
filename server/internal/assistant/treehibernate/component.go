@@ -1018,7 +1018,7 @@ func (c *Component) ResumeNode(ctx context.Context, key sessiontree.NodeKey) (pr
 			"tree_handover_release": sessiontree.HandoverFence(*node),
 			"tab_name":              cmp.Or(node.Title, node.SessionID),
 		}
-		if err := c.host.ApplyModel(ctx, "agent.new", params); err != nil {
+		if err := c.host.ApplyModel(assistantwire.WithPoolMachine(ctx, runtimeMachine), "agent.new", params); err != nil {
 			c.host.Logf("session_tree resume %s: applyModel fallback: %v", node.EntityRef(), err)
 		}
 		sessiontree.ApplyPermission(params, node.Policy.AllowWrite || node.Depth == 0)
@@ -1126,7 +1126,7 @@ func (c *Component) resumeNodeKernel(ctx context.Context, k nodegraph.Kernel, ke
 		"tree_handover_release": sessiontree.HandoverFence(*node),
 		"tab_name":              cmp.Or(node.Title, node.SessionID),
 	}
-	if err := c.host.ApplyModel(ctx, "agent.new", params); err != nil {
+	if err := c.host.ApplyModel(assistantwire.WithPoolMachine(ctx, runtimeMachine), "agent.new", params); err != nil {
 		c.host.Logf("session_tree resume %s: applyModel fallback: %v", node.EntityRef(), err)
 	}
 	sessiontree.ApplyPermission(params, node.Policy.AllowWrite || node.Depth == 0)

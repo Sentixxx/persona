@@ -901,9 +901,6 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			return "", fmt.Errorf("%w; no agent was started", checkStartHostName(a.Host))
 		}
 		a.Pool = strings.TrimSpace(a.Pool)
-		if a.Pool == "" && strings.TrimSpace(a.Machine) == "" {
-			return "", i18n.Err("assistant-execution.err_start_destination")
-		}
 		origin := s.callerOrigin(ctx, self)
 		intent := PlanTask{Prompt: a.Prompt, DistinctFrom: a.DistinctFrom}
 		if err := s.ensureTodosLoaded(ctx); err != nil {
@@ -915,26 +912,35 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		if err := s.checkDispatchReuse(ctx, self, intent, origin.Request); err != nil {
 			return "", err
 		}
-		if a.Pool != "" {
-			tmp := PlanTask{
-				Pool:       a.Pool,
-				Machine:    strings.TrimSpace(a.Machine),
-				Cwd:        strings.TrimSpace(a.Cwd), // a project route matches the directory (applyTaskPool)
-				Launcher:   strings.TrimSpace(a.Launcher),
-				Model:      strings.TrimSpace(a.Model),
-				Effort:     strings.TrimSpace(a.Effort),
-				Speed:      strings.TrimSpace(a.Speed),
-				Permission: a.PermissionMode,
-			}
-			if err := s.applyTaskPool(ctx, &tmp); err != nil {
-				return "", fmt.Errorf("%w; no agent was started", err)
-			}
+		tmp := PlanTask{
+			Pool:       a.Pool,
+			Machine:    strings.TrimSpace(a.Machine),
+			Cwd:        strings.TrimSpace(a.Cwd), // a project route matches the directory (applyTaskPool)
+			Launcher:   strings.TrimSpace(a.Launcher),
+			Model:      strings.TrimSpace(a.Model),
+			Effort:     strings.TrimSpace(a.Effort),
+			Speed:      strings.TrimSpace(a.Speed),
+			Tier:       strings.TrimSpace(a.Tier),
+			Permission: a.PermissionMode,
+			Supervisor: self,
+		}
+		if err := s.applyTaskPool(ctx, &tmp); err != nil {
+			return "", fmt.Errorf("%w; no agent was started", err)
+		}
+		if tmp.Pool != "" {
+			a.Pool = tmp.Pool
 			a.Machine = tmp.Machine
+			if tmp.Cwd != "" {
+				a.Cwd = tmp.Cwd
+			}
 			a.Launcher = tmp.Launcher
 			a.Model = tmp.Model
 			a.Effort = tmp.Effort
 			a.Speed = tmp.Speed
 			a.PermissionMode = tmp.Permission
+		}
+		if a.Pool == "" && strings.TrimSpace(a.Machine) == "" {
+			return "", i18n.Err("assistant-execution.err_start_destination")
 		}
 		am, ok := s.machineByName(ctx, a.Machine)
 		if !ok {
@@ -1001,7 +1007,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		if a.Pool != "" {
 			run["require_launcher"] = true // the pool's launcher, named or chosen by it, is never swapped for another
 		}
-		if err := s.applyModel(ctx, "agent.new", run); err != nil {
+		if err := s.applyModel(withPoolMachine(ctx, am.ID), "agent.new", run); err != nil {
 			return "", err
 		}
 		decision := newPlacement(am.ID, "enforce")
@@ -1114,7 +1120,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		if a.Ultracode {
 			params["ultracode"] = true
 		}
-		if err := s.applyModel(sctx, "agent.new", params); err != nil {
+		if err := s.applyModel(withPoolMachine(sctx, am.ID), "agent.new", params); err != nil {
 			return "", err
 		}
 		// A launcher that failed its health check here runs on a machine where it works (launcher_health_check.go).

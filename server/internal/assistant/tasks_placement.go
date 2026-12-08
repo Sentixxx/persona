@@ -397,7 +397,7 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 	if withDefaults {
 		presetNote = s.applyStartPreset(ctx, t, caller, defaults, params)
 	}
-	tierCtx, tierSlot := withTierStart(ctx, t.Machine)
+	tierCtx, tierSlot := withTierStart(withPoolMachine(ctx, t.Machine), t.Machine)
 	tierSlot.taskDispatch = true
 	// Another Agent of the same task (a retry, a continuation, a queued or restarted start read back) keeps the
 	// candidate its previous Agent ran on, unless this start names a launcher, a model or another tier of its own
