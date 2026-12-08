@@ -144,12 +144,32 @@ func (s *Service) launcherAlternatives(ctx context.Context, m Device, t PlanTask
 		seen[name] = true
 		candidates = append(candidates, altCandidate{name: name, agent: agent, source: source})
 	}
-	if m.ClaudeVersion != "" || slices.ContainsFunc(list, func(l proto.Launcher) bool { return l.Name == "claude" }) {
-		add("claude", "claude", "", false)
-	}
-	for _, l := range configured {
-		if startableLauncher(l.Launcher) && !l.RemoteAgent { // agy on remote agents runs only when someone picks it
-			add(l.Name, l.AgentType, l.Source, compat.Source(l.Source) == "persona")
+	if poolOpts, hasNodePools := s.nodePoolLaunchersOn(ctx, m.ID); hasNodePools {
+		byName := make(map[string]ConfiguredLauncher, len(configured))
+		for _, l := range configured {
+			byName[l.Name] = l
+		}
+		for _, opt := range poolOpts {
+			l, ok := byName[opt.name]
+			if ok && l.RemoteAgent {
+				continue
+			}
+			source := l.Source
+			if source == "" && opt.managed {
+				source = "persona"
+			}
+			agent := cmp.Or(l.AgentType, opt.agent)
+			managed := opt.managed || compat.Source(source) == "persona"
+			add(opt.name, agent, source, managed)
+		}
+	} else {
+		if m.ClaudeVersion != "" || slices.ContainsFunc(list, func(l proto.Launcher) bool { return l.Name == "claude" }) {
+			add("claude", "claude", "", false)
+		}
+		for _, l := range configured {
+			if startableLauncher(l.Launcher) && !l.RemoteAgent { // agy on remote agents runs only when someone picks it
+				add(l.Name, l.AgentType, l.Source, compat.Source(l.Source) == "persona")
+			}
 		}
 	}
 	ordered := selectReplacementCandidates(candidates, func(c altCandidate) (string, string) {

@@ -22,8 +22,8 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-const PoolUsage = `  personad pool list [--kind node|api] [--json]
-                           list saved execution pools (primary + fallback models, ready machines, slots)
+const PoolUsage = `  personad pool list [--kind node|api|all] [--json]
+                           list saved execution pools (defaults to node pools; pass --kind api or all to include API pools)
   personad pool show <id> [--json]
                            inspect one pool's ordered candidates, fallback models, and readiness
   personad pool resolve <id> [--model <m>] [--effort <e>] [--project <p>] [--machine <m>] [--json]
@@ -99,8 +99,8 @@ func Pool(ctx context.Context, args []string, stdout io.Writer) error {
 	if sub == "save" && strings.TrimSpace(fileFlag) == "" {
 		return clitext.UsageError("save requires --file <path|->")
 	}
-	if sub == "list" && kindFilter != "" && kindFilter != string(proto.ExecutionPoolNode) && kindFilter != string(proto.ExecutionPoolAPI) {
-		return clitext.UsageError("invalid --kind: expected node or api")
+	if sub == "list" && kindFilter != "" && kindFilter != "all" && kindFilter != string(proto.ExecutionPoolNode) && kindFilter != string(proto.ExecutionPoolAPI) {
+		return clitext.UsageError("invalid --kind: expected node, api, or all")
 	}
 
 	base, token, err := resolvePoolEndpoint(*hubFlag, *tokenFile)
@@ -115,13 +115,17 @@ func Pool(ctx context.Context, args []string, stdout io.Writer) error {
 		if _, err := client.JSON(ctx, http.MethodGet, "/api/v1/execution/pools", nil, poolMaxRespBytes, &cat); err != nil {
 			return err
 		}
+		effectiveKind := kindFilter
+		if effectiveKind == "" {
+			effectiveKind = string(proto.ExecutionPoolNode)
+		}
 		var filtered []proto.ExecutionPoolView
 		for _, p := range cat.Pools {
 			kind := p.Kind
 			if kind == "" {
 				kind = proto.ExecutionPoolNode
 			}
-			if kindFilter != "" && string(kind) != kindFilter {
+			if effectiveKind != "all" && string(kind) != effectiveKind {
 				continue
 			}
 			filtered = append(filtered, p)

@@ -84,6 +84,90 @@ func (s *Service) resolveExecutionPool(ctx context.Context, req proto.ExecutionP
 	return s.execPools.Resolve(ctx, req, lang)
 }
 
+type poolLauncherOption struct {
+	poolID  string
+	name    string
+	agent   string
+	managed bool
+}
+
+// nodePoolLaunchersOn reports whether any saved node execution pools exist and
+// returns the deduplicated launchers backed by node pools that are ready on
+// machine (never API pools), walking all ordered candidates of each pool so a
+// failed primary still exposes its pool's fallback candidates. When hasNodePools
+// is true, dispatch fallbacks and launcher suggestions scope to pool-backed
+// launchers instead of surfacing bare unmanaged machine launchers.
+func (s *Service) nodePoolLaunchersOn(ctx context.Context, machine string) (launchers []poolLauncherOption, hasNodePools bool) {
+	effective := s.effectiveExecutionPools(ctx)
+	if len(effective) == 0 {
+		return nil, false
+	}
+	decl := s.execDecl(ctx)
+	seen := map[string]bool{}
+	for _, ep := range effective {
+		if ep.Kind != proto.ExecutionPoolNode {
+			continue
+		}
+		hasNodePools = true
+		if ep.MemberMode == proto.PoolMembersExplicit && !slices.Contains(ep.Machines, machine) {
+			continue
+		}
+		cands := ep.Candidates
+		if len(cands) == 0 {
+			cands = []proto.ExecutionPoolCandidate{{Launcher: ep.Launcher, Spec: ep.Spec}}
+		}
+		for _, cand := range cands {
+			spec := cand.Spec.Trimmed()
+			launcher := strings.TrimSpace(cand.Launcher)
+			if launcher != "" {
+				alias, ok := decl.alias(launcher)
+				if !ok {
+					continue
+				}
+				if spec.Runtime != "" && alias.spec.Runtime != "" && spec.Runtime != alias.spec.Runtime {
+					continue
+				}
+				if spec.Channel != "" && alias.spec.Channel != "" && spec.Channel != alias.spec.Channel {
+					continue
+				}
+				spec.Runtime = cmp.Or(spec.Runtime, alias.spec.Runtime)
+				spec.Channel = cmp.Or(spec.Channel, alias.spec.Channel)
+			}
+			v := decl.resolve(spec, machine)
+			if v.blocked() {
+				continue
+			}
+			if launcher == "" {
+				launcher = v.launcher
+			}
+			if launcher == "" || seen[launcher] {
+				continue
+			}
+			seen[launcher] = true
+			resolvedSpec := v.spec
+			_, isNative := proto.NativeChannelRuntime(resolvedSpec.Channel)
+			isShell := strings.HasPrefix(resolvedSpec.Channel, "shell:")
+			launchers = append(launchers, poolLauncherOption{
+				poolID:  ep.ID.String(),
+				name:    launcher,
+				agent:   cmp.Or(resolvedSpec.Runtime, inferAgentFromLauncherName(launcher)),
+				managed: s.managedLauncher(ctx, launcher) || (resolvedSpec.Channel != "" && !isNative && !isShell),
+			})
+		}
+	}
+	return launchers, hasNodePools
+}
+
+func poolLauncherNames(opts []poolLauncherOption) []string {
+	names := make([]string, 0, len(opts))
+	for _, opt := range opts {
+		if opt.name != "" {
+			names = append(names, opt.name)
+		}
+	}
+	return names
+}
+
 // resolveProjectPlacement matches a project id, name, or directory path against saved topology project routes.
 func (s *Service) resolveProjectPlacement(ctx context.Context, projectOrPath string) (*proto.ProjectRoute, []string) {
 	if s.execPools == nil {

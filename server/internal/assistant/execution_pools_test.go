@@ -919,6 +919,142 @@ func TestCountPoolActiveTasksRespectsLauncherScope(t *testing.T) {
 	}
 }
 
+func TestPoolScopedLauncherAlternativesAndFitFallback(t *testing.T) {
+	needsPoolsModule(t)
+	svc, h := poolScopeTestService(t)
+	ctx := t.Context()
+	m := Device{ID: "m1", Name: "box-1", Online: true, Reachable: true, Home: "/home/me", ClaudeVersion: "2.1.336"}
+	h.devices = []Device{m}
+	h.sessions["m1"] = nil
+	h.launcherList = []proto.Launcher{
+		{Name: "claude", Agent: "claude"},
+		{Name: "codex", Agent: "codex", Source: "zshrc"},
+		{Name: "gw-claude", Agent: "claude", Source: "persona"},
+	}
+	putRcLaunchers(t, svc, map[string][]proto.Launcher{
+		"m1": {
+			{Name: "claude", Agent: "claude"},
+			{Name: "codex", Agent: "codex", Source: "zshrc"},
+		},
+	})
+	if code, body := launcherCall(t, svc, "PUT", "/api/v1/execution/channels/gw", testChannel); code != http.StatusOK {
+		t.Fatalf("seed gateway: %d %s", code, body)
+	}
+	// Configure node pools (gw-claude + codex) plus an API pool; bare local "claude" has no node pool.
+	testSavePoolHTTP(t, svc, proto.ExecutionPoolConfig{
+		ID:         "claude-api",
+		Kind:       proto.ExecutionPoolNode,
+		MemberMode: proto.PoolMembersAutoMatching,
+		Launcher:   "gw-claude",
+		Spec:       proto.ExecutionSpec{Runtime: "claude", Channel: "gw", Model: "m1"},
+	})
+	testSavePoolHTTP(t, svc, proto.ExecutionPoolConfig{
+		ID:         "mac-codex",
+		Kind:       proto.ExecutionPoolNode,
+		MemberMode: proto.PoolMembersExplicit,
+		Machines:   []string{"m1"},
+		Launcher:   "codex",
+		Spec:       proto.ExecutionSpec{Runtime: "codex", Channel: "native:codex"},
+	})
+	testSavePoolHTTP(t, svc, proto.ExecutionPoolConfig{
+		ID:   "triage-api",
+		Kind: proto.ExecutionPoolAPI,
+		Spec: proto.ExecutionSpec{Channel: "gw", Model: "m1"},
+	})
+
+	// When codex fails, launcherAlternatives must suggest gw-claude from the node pool and never bare "claude".
+	got := svc.launcherAlternatives(ctx, m, PlanTask{Machine: "m1", Launcher: "codex", Title: "Build feature"})
+	if !slices.Equal(got, []string{"gw-claude"}) {
+		t.Fatalf("launcherAlternatives = %v, want [gw-claude]", got)
+	}
+
+	// Strict fitLauncher refusal for an unknown launcher must list only ready node-pool launchers (never bare "claude").
+	_, _, err := svc.fitLauncher(ctx, m, startPick{launcher: "missing-launcher"}, map[string]any{"launcher": "missing-launcher"})
+	if err == nil {
+		t.Fatal("fitLauncher accepted missing-launcher")
+	}
+	if !strings.HasSuffix(err.Error(), "gw-claude, codex") {
+		t.Fatalf("fitLauncher refusal did not scope choices to ready node pools: %v", err)
+	}
+
+	// Non-strict fitLauncher fallback must pick gw-claude from the node pool instead of bare "claude".
+	params := map[string]any{"launcher": "missing-default"}
+	note, _, err := svc.fitLauncher(ctx, m, startPick{}, params)
+	if err != nil {
+		t.Fatalf("non-strict fitLauncher error: %v", err)
+	}
+	if params["launcher"] != "gw-claude" {
+		t.Fatalf("non-strict fitLauncher picked %v (note=%q), want gw-claude", params["launcher"], note)
+	}
+
+	// Fresh fixture for multi-candidate shell wrapper + remote-agent exclusion.
+	t.Run("multi_candidate_shell_wrapper_and_remote_agent_exclusion", func(t *testing.T) {
+		svc2, h2 := poolScopeTestService(t)
+		m2 := Device{ID: "m1", Name: "box-1", Online: true, Reachable: true, Home: "/home/me", ClaudeVersion: "2.1.336"}
+		h2.devices = []Device{m2}
+		h2.sessions["m1"] = nil
+		h2.launcherList = []proto.Launcher{
+			{Name: "claude", Agent: "claude"},
+			{Name: "gw-claude", Agent: "claude", Source: "persona"},
+			{Name: "work-shell", Agent: "claude", Source: "zshrc"},
+			{Name: "agy-remote-cli", Agent: "agy", Source: "zshrc", RemoteAgent: true},
+		}
+		putRcLaunchers(t, svc2, map[string][]proto.Launcher{
+			"m1": {
+				{Name: "claude", Agent: "claude"},
+				{Name: "work-shell", Agent: "claude", Source: "zshrc"},
+				{Name: "agy-remote-cli", Agent: "agy", Source: "zshrc", RemoteAgent: true},
+			},
+		})
+		if code, body := launcherCall(t, svc2, "PUT", "/api/v1/execution/channels/gw", testChannel); code != http.StatusOK {
+			t.Fatalf("seed gateway: %d %s", code, body)
+		}
+		if err := svc2.store().PutSetting(ctx, discoveredOptInKey, discoveredOptInStore{
+			Version:     discoveredOptInVersion,
+			Initialized: true,
+			Enabled: []discoveredOptInEntry{
+				{Machine: "m1", Source: "zshrc", Launcher: "work-shell", Enabled: true},
+				{Machine: "m1", Source: "zshrc", Launcher: "agy-remote-cli", Enabled: true},
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		testSavePoolHTTP(t, svc2, proto.ExecutionPoolConfig{
+			ID:         "multi-cand",
+			Kind:       proto.ExecutionPoolNode,
+			MemberMode: proto.PoolMembersAutoMatching,
+			Candidates: []proto.ExecutionPoolCandidate{
+				{Launcher: "gw-claude", Spec: proto.ExecutionSpec{Runtime: "claude", Channel: "gw", Model: "m1"}},
+				{Launcher: "work-shell", Spec: proto.ExecutionSpec{Runtime: "claude", Channel: "shell:work-shell"}},
+			},
+		})
+		testSavePoolHTTP(t, svc2, proto.ExecutionPoolConfig{
+			ID:         "remote-agy",
+			Kind:       proto.ExecutionPoolNode,
+			MemberMode: proto.PoolMembersAutoMatching,
+			Launcher:   "agy-remote-cli",
+			Spec:       proto.ExecutionSpec{Runtime: "agy", Channel: "shell:agy-remote-cli"},
+		})
+		failedManaged := PlanTask{
+			Machine: "m1", Launcher: "gw-claude", Title: "Build feature",
+			ErrorCode: proto.CodeLauncherMissing,
+			ErrorArgs: map[string]string{"where": "terminal", "kind": "no_such_file", "launcher": "gw-claude"},
+		}
+		gotMulti := svc2.launcherAlternatives(ctx, m2, failedManaged)
+		if !slices.Equal(gotMulti, []string{"work-shell"}) {
+			t.Fatalf("launcherAlternatives with multi-candidate + personadMissing = %v, want [work-shell]", gotMulti)
+		}
+		// Remote-agent pool must never be auto-selected by non-strict fitLauncher fallback.
+		params2 := map[string]any{"launcher": "missing-default"}
+		if _, _, err := svc2.fitLauncher(ctx, m2, startPick{}, params2); err != nil {
+			t.Fatalf("non-strict fitLauncher with remote-agy error: %v", err)
+		}
+		if params2["launcher"] == "agy-remote-cli" {
+			t.Fatalf("non-strict fitLauncher auto-selected remote agent: %v", params2["launcher"])
+		}
+	})
+}
+
 // Execution pools opt in with "default": "off"; switching the module off removes every pool surface while
 // leaving core entity links and saved pool records intact.
 func TestExecutionPoolsOffWithoutTheModule(t *testing.T) {

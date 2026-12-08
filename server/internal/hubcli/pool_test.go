@@ -80,11 +80,27 @@ func TestPoolCLIListShowResolve(t *testing.T) {
 	t.Setenv(poolTokenEnv, "test-secret")
 
 	var out bytes.Buffer
-	if err := Pool(context.Background(), []string{"list", "--hub", srv.URL, "--kind", "node"}, &out); err != nil {
-		t.Fatalf("pool list: %v", err)
+	if err := Pool(context.Background(), []string{"list", "--hub", srv.URL}, &out); err != nil {
+		t.Fatalf("pool list default: %v", err)
 	}
 	if !strings.Contains(out.String(), "coding (Coding Pool)") || !strings.Contains(out.String(), "+1 fallback: claude-sonnet-5") || strings.Contains(out.String(), "fast-api") {
-		t.Fatalf("unexpected pool list output:\n%s", out.String())
+		t.Fatalf("default pool list should hide api pools:\n%s", out.String())
+	}
+
+	out.Reset()
+	if err := Pool(context.Background(), []string{"list", "--hub", srv.URL, "--kind", "api"}, &out); err != nil {
+		t.Fatalf("pool list api: %v", err)
+	}
+	if !strings.Contains(out.String(), "fast-api") || strings.Contains(out.String(), "coding (Coding Pool)") {
+		t.Fatalf("pool list --kind api output:\n%s", out.String())
+	}
+
+	out.Reset()
+	if err := Pool(context.Background(), []string{"list", "--hub", srv.URL, "--kind", "all"}, &out); err != nil {
+		t.Fatalf("pool list all: %v", err)
+	}
+	if !strings.Contains(out.String(), "coding (Coding Pool)") || !strings.Contains(out.String(), "fast-api") {
+		t.Fatalf("pool list --kind all output:\n%s", out.String())
 	}
 
 	out.Reset()

@@ -312,12 +312,23 @@ func (s *Service) fitLauncher(ctx context.Context, m Device, own startPick, para
 	if known && !here {
 		placementOf(ctx).hit(m.ID, "launcher_missing", i18n.Args{"launcher": name})
 	}
+	poolOpts, hasNodePools := s.nodePoolLaunchersOn(ctx, m.ID)
 	if strict {
+		choices := launcherNamesOn(m, list)
+		if hasNodePools && len(poolOpts) > 0 {
+			choices = poolLauncherNames(poolOpts)
+		}
 		return "", startAgent{}, i18n.Err("assistant-tasks.launcher_not_on_machine", i18n.Args{
-			"machine": firstNonEmpty(m.Name, m.ID), "launcher": name, "launchers": strings.Join(launcherNamesOn(m, list), ", "),
+			"machine": firstNonEmpty(m.Name, m.ID), "launcher": name, "launchers": strings.Join(choices, ", "),
 		})
 	}
-	to := launcherInsteadForFamily(m, list, s.preferredReplacementKind(ctx, m.ID, name))
+	var to string
+	if hasNodePools {
+		to = launcherInsteadFromPool(poolOpts, list, s.preferredReplacementKind(ctx, m.ID, name))
+	}
+	if to == "" {
+		to = launcherInsteadForFamily(m, list, s.preferredReplacementKind(ctx, m.ID, name))
+	}
 	for _, k := range []string{"model", "effort", "model_fingerprint", "proc_fingerprint", "speed", "permission_mode"} {
 		delete(params, k)
 	}
@@ -489,6 +500,42 @@ func (s *Service) preferredReplacementKind(ctx context.Context, machine, name st
 // fallback, and plain claude when none is listed.
 func launcherInstead(m Device, list []proto.Launcher) string {
 	return launcherInsteadForFamily(m, list, "")
+}
+
+// launcherInsteadFromPool picks a replacement launcher strictly from the ready
+// startable non-remote node-pool launchers on the target machine, preferring
+// preferredKind when set and otherwise following selectReplacementCandidates
+// order (without injecting bare unmanaged claude).
+func launcherInsteadFromPool(poolOpts []poolLauncherOption, list []proto.Launcher, preferredKind string) string {
+	byName := make(map[string]proto.Launcher, len(list))
+	for _, l := range list {
+		byName[l.Name] = l
+	}
+	var eligible []poolLauncherOption
+	for _, opt := range poolOpts {
+		if l, ok := byName[opt.name]; ok {
+			if !startableLauncher(l) || l.RemoteAgent {
+				continue
+			}
+		} else if !opt.managed {
+			continue
+		}
+		eligible = append(eligible, opt)
+	}
+	if len(eligible) == 0 {
+		return ""
+	}
+	if preferredKind != "" {
+		for _, opt := range eligible {
+			if replacementAgentKind(opt.name, opt.agent) == preferredKind {
+				return opt.name
+			}
+		}
+	}
+	ordered := selectReplacementCandidates(eligible, func(opt poolLauncherOption) (string, string) {
+		return opt.name, opt.agent
+	}, false)
+	return ordered[0].name
 }
 
 // launcherInsteadForFamily prefers a startable launcher of preferredKind (when known and present on m) before falling
