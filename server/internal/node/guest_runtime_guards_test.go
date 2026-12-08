@@ -1924,6 +1924,27 @@ func TestGuestRuntimeGuardsRound11Regressions(t *testing.T) {
 	})
 }
 
+func TestUnsupportedScriptCallsCheckIdentityBeforeUnknownKind(t *testing.T) {
+	for _, method := range []string{"conversation.quiet_send", "direction.file"} {
+		for _, unavailable := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/state_unavailable=%t", method, unavailable), func(t *testing.T) {
+				n, _ := testNode(t)
+				want := "unknown kind"
+				if unavailable {
+					n.stateReady = make(chan struct{})
+					n.stateMissed = make(chan struct{})
+					close(n.stateMissed)
+					want = errGuestAgent.Error()
+				}
+				got := sendSockLine(t, func(c net.Conn) { n.serveSock(t.Context(), c) }, fmt.Sprintf(`{"kind":%q}`, method))
+				if got["error"] != want {
+					t.Fatalf("%s reply = %v, want error %q", method, got, want)
+				}
+			})
+		}
+	}
+}
+
 func TestGuestRuntimeGuardsRound12Regressions(t *testing.T) {
 	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 		t.Skip("POSIX worker PID ancestry test")

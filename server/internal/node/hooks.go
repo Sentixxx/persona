@@ -264,9 +264,14 @@ func (n *Node) serveSock(ctx context.Context, c net.Conn) {
 			break
 		}
 		resp = n.handleNotify(ctx, req)
-	case "direction.create", "direction.progress": // personad create-direction / write-progress / quiet-send
+	case "direction.create", "direction.progress", "conversation.quiet_send", "direction.file":
 		if err := n.awaitStateLoaded(ctx); err != nil || n.guestCaller(c) || n.closedRuntimeWorkerCaller(c) {
 			resp = map[string]any{"status": "unavailable", "error": errGuestAgent.Error()}
+			break
+		}
+		if req.Kind == "conversation.quiet_send" || req.Kind == "direction.file" {
+			// Core keeps these methods unsupported, after the shared identity fence.
+			resp = map[string]any{"error": "unknown kind"}
 			break
 		}
 		var out map[string]any
