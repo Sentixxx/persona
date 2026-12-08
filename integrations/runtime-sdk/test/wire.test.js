@@ -201,3 +201,59 @@ test('rpc.cancel aborts an in-flight request signal on the callee when caller ti
   assert.ok(abortedReason instanceof RpcError)
   assert.equal(abortedReason.code, 'cancelled')
 })
+
+test('call() clamps timeoutMs to 32-bit signed max without overflowing and still rejects if sendCancel throws', async () => {
+  const warnings = []
+  const onWarning = (w) => warnings.push(w)
+  process.on('warning', onWarning)
+  try {
+    // 1. Huge timeoutMs (> 2^31 - 1) must not overflow into a 1ms timeout or emit TimeoutOverflowWarning.
+    const sock1 = fakeSocket()
+    const peer1 = new Peer(sock1, { cancels: ['session.start'] })
+    const p1 = peer1.call('session.start', {}, { timeoutMs: 1e12 })
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    assert.equal(peer1.pending.size, 1)
+    const { id } = JSON.parse(sock1.written[0])
+    sock1.emit('data', JSON.stringify({ id, result: 'ok' }) + '\n')
+    assert.equal(await p1, 'ok')
+    assert.equal(warnings.filter((w) => w.name === 'TimeoutOverflowWarning').length, 0)
+
+    // 2. Pre-aborted signal must not emit an orphan rpc.cancel before the request was written.
+    const sockPre = fakeSocket()
+    const peerPre = new Peer(sockPre, { cancels: ['session.start'] })
+    const acPre = new AbortController()
+    acPre.abort(new Error('already-aborted'))
+    await assert.rejects(peerPre.call('session.start', {}, { signal: acPre.signal }), /already-aborted/)
+    assert.deepEqual(sockPre.written, [])
+
+    // 3. If socket.write throws synchronously during sendCancel on abort or timeout, the Promise still rejects cleanly.
+    for (const mode of ['abort', 'timeout']) {
+      const sock2 = fakeSocket()
+      let writes = 0
+      const origWrite = sock2.write.bind(sock2)
+      sock2.write = (line) => {
+        writes++
+        if (writes === 1) return origWrite(line)
+        throw new Error('EPIPE on rpc.cancel')
+      }
+      const peer2 = new Peer(sock2, { cancels: ['session.start'] })
+      if (mode === 'abort') {
+        const ac = new AbortController()
+        const p2 = peer2.call('session.start', {}, { timeoutMs: 5000, signal: ac.signal })
+        ac.abort(new Error('abort-with-broken-cancel'))
+        await assert.rejects(p2, /abort-with-broken-cancel/)
+      } else {
+        const keep = setInterval(() => {}, 100)
+        try {
+          const p2 = peer2.call('session.start', {}, { timeoutMs: 25 })
+          await assert.rejects(p2, (err) => err instanceof RpcError && err.code === 'timeout')
+        } finally {
+          clearInterval(keep)
+        }
+      }
+      assert.equal(peer2.pending.size, 0)
+    }
+  } finally {
+    process.off('warning', onWarning)
+  }
+})

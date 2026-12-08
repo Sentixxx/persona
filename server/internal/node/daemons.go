@@ -397,6 +397,7 @@ func (rh *RuntimeHost) dialDaemon(ctx context.Context, c daemonConfig) (connecte
 	stream := &wsStream{c: ws, ctx: lctx}
 	l := &daemonLink{cfg: c}
 	l.dp = rpc.New("n", stream)
+	l.dp.Cancels = map[string]bool{"session.start": true}
 	l.rp = rpc.New("d", linkEnd)
 	l.dp.OnRequest = l.fromDaemon
 	l.dp.OnEvent = l.fromDaemonEvent

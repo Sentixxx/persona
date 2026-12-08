@@ -62,6 +62,21 @@ func (n *Node) runtimeStart(ctx context.Context, p runtimeStartParams) (*proto.S
 	return s, instead, err, true
 }
 
+// runtimeStartTimeoutMS returns the remaining context deadline in milliseconds (>= 1)
+// so a runtime can bound pre-spawn waits and abort in-flight session creation before
+// the caller gives up.
+func runtimeStartTimeoutMS(ctx context.Context) int64 {
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return 0
+	}
+	ms := time.Until(deadline).Milliseconds()
+	if ms < 1 {
+		return 1
+	}
+	return ms
+}
+
 // runtimeStartOn starts a session in runtime h (session.start): the directory, the first message, the launcher picked
 // and what the form chose with it (model, permission mode, effort), the kind of agent a launcher it does not have
 // starts (agent_type, caps.same_kind), the session to continue. Fields are sent only when set: a runtime that knows
@@ -163,6 +178,9 @@ func (n *Node) runtimeStartOn(ctx context.Context, h *runtimeConn, p runtimeStar
 	sentAt := time.Now()
 	if p.SessionID != "" && p.Prompt != "" {
 		n.ttft.arm(p.SessionID, sentAt, "")
+	}
+	if ms := runtimeStartTimeoutMS(ctx); ms > 0 {
+		params["timeout_ms"] = ms
 	}
 	if err := h.peer.Call(ctx, "session.start", params, &res); err != nil {
 		if p.SessionID != "" && p.Prompt != "" && !maybeDelivered(err) {

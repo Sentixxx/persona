@@ -17,7 +17,17 @@ const requires=Array.isArray(options.requires)?options.requires:[];let warnedReq
     // The node registers the launcher before its hello reply reaches this socket.
     if (method === 'session.start' && (params?.input_binding || params?.origin === 'inbox' || params?.guest_policy)) {
       if (signal?.aborted) throw signal.reason ?? new RpcError('request cancelled', 'cancelled')
-      await handshake.promise
+      if (signal) {
+        let onAbort
+        const aborted = new Promise((_, reject) => {
+          onAbort = () => reject(signal.reason ?? new RpcError('request cancelled', 'cancelled'))
+          signal.addEventListener('abort', onAbort, { once: true })
+        })
+        try { await Promise.race([handshake.promise, aborted]) }
+        finally { signal.removeEventListener('abort', onAbort) }
+      } else {
+        await handshake.promise
+      }
       if (signal?.aborted) throw signal.reason ?? new RpcError('request cancelled', 'cancelled')
       if (p !== peer || p.closed) throw new RpcError('connection closed', 'closed')
     }
@@ -215,17 +225,46 @@ case"session.send":case"session.send_unseen":{need(driver.send,"send"),drivenBy(
   schedulePush()
   return { ok: true }
 }case"session.archive":case"session.unarchive":return typeof driver.archive=="function"&&typeof driver.unarchive=="function"||need(void 0,"archive"),await(method==="session.archive"?driver.archive:driver.unarchive)(params),schedulePush(),{ok:!0};case"launchers.check":return need(driver.check,"check")(params);case"launchers.models":return need(driver.models,"models")(params);case"runtime.binary_update":return need(driver.updateBinary,"binary_update")(params);case"session.modes":{const r=await need(driver.modes,"modes")(params);return schedulePush(),r?.permission_mode?{ok:!0,permission_mode:r.permission_mode}:{ok:!0}}case "session.start": {
+  let timeoutMs
+  if (Object.hasOwn(params, 'timeout_ms')) {
+    const { timeout_ms, ...driverParams } = params
+    params = driverParams
+    if (typeof timeout_ms === 'number' && Number.isFinite(timeout_ms) && timeout_ms > 0) {
+      timeoutMs = Math.min(2147483647, Math.max(1, Math.floor(timeout_ms)))
+    }
+  }
   const requested = params.session_id
   const bind = supportsInput(source) && typeof requested === 'string' && requested &&
     typeof binding === 'string' && binding.length > 0
   const early = new Set()
+  const startAc = new AbortController()
+  const onParentAbort = () => startAc.abort(signal.reason ?? new RpcError('request cancelled', 'cancelled'))
+  if (signal) {
+    if (signal.aborted) onParentAbort()
+    else signal.addEventListener('abort', onParentAbort, { once: true })
+  }
+  const deadlineAt = timeoutMs ? Date.now() + timeoutMs : 0
+  let timer
+  if (timeoutMs && !startAc.signal.aborted) {
+    timer = setTimeout(() => {
+      startAc.abort(new RpcError('session.start timed out', 'timeout'))
+    }, timeoutMs)
+    timer.unref?.()
+  }
+  const startCtx = {
+    signal: startAc.signal,
+    timeoutMs,
+    deadlineAt,
+    remainingMs: () => deadlineAt ? Math.max(0, deadlineAt - Date.now()) : undefined,
+  }
   try {
+    startAc.signal.throwIfAborted()
     const res = await need(driver.start, "start")(params, id => {
       if (typeof id === 'string' && id) {
         early.add(id)
         drivenBy(id)
       }
-    }, { signal })
+    }, startCtx)
     const reply = publicSessionResult(res)
     const id = reply?.session?.session_id
     if (id) drivenBy(id)
@@ -239,6 +278,9 @@ case"session.send":case"session.send_unseen":{need(driver.send,"send"),drivenBy(
   } catch (err) {
     for (const id of early) phoneDriven.delete(id)
     throw err
+  } finally {
+    clearTimeout(timer)
+    signal?.removeEventListener('abort', onParentAbort)
   }
 }case"workspace.prepare":return need(keepsWorkspaces&&driver.prepareWorkspace,"workspaces")(params);case"workspace.create":return need(keepsWorkspaces&&driver.createWorkspace,"workspaces")(params);case"workspace.rename":return need(keepsWorkspaces&&driver.createWorkspace,"workspaces"),need(driver.renameWorkspace,"workspace.rename")(params);case"workspace.archive":return need(keepsWorkspaces&&driver.createWorkspace,"workspaces"),need(driver.archiveWorkspace,"workspace.archive")(params)}throw new RpcError(`unknown method ${method}`,"unsupported")}return{start(){return stopped=!1,options.refreshMs!==0&&(refreshTimer=setInterval(()=>schedulePush(),options.refreshMs??3e4),refreshTimer.unref?.()),dialing?(open(),Promise.resolve(void 0)):typeof listen.port=="number"?serve():Promise.resolve(void 0)},accept,address:()=>server?.address()??void 0,stop(){stopped=!0,run++,assistantPids.clear(),readyPeer=inputPeer=void 0,server?.close(),server=void 0,clearTimeout(retryTimer),clearTimeout(pushTimer),pushTimer=void 0,pushDue=1/0,clearInterval(refreshTimer),unwatchAll();for(const s of streams.values())clearTimeout(s.timer);streams.clear(),peer?.close(new Error("runtime stopped")),peer=void 0},sessionsChanged:delayMs=>schedulePush(delayMs),launchersChanged(list){launchers=Array.isArray(list)?list:[],typeof driver.start=="function"&&peer?.notify("runtime.launchers",{launchers})},workspacesChanged(list){workspaces=Array.isArray(list)?list:[],keepsWorkspaces&&peer?.notify("runtime.workspaces",{workspaces})},append,stream,streamEnd,compactionSettled,usage,usageWindows,assistantPid,ask,phoneFirst,waitingOnUser,watching:sessionId=>watched.has(sessionId),touched(id){return[...phoneDriven.keys()].slice(-TOUCHED).includes(id)},history:(rows,params,o)=>historyPage(rows,params,o),recent(rows,o={}){const days=o.days??7,max=o.max??80,id=o.id??(r=>r.session_id),at=o.updatedAt??(r=>Date.parse(r.updated_at)||0),pinned=o.pinned??(()=>!1),touched=new Set([...phoneDriven.keys()].slice(-TOUCHED)),since=Date.now()-days*24*60*60*1e3,sorted=[...rows].sort((a,b)=>at(b)-at(a)),always=sorted.filter(r=>pinned(r)||touched.has(id(r))),rest=sorted.filter(r=>!pinned(r)&&!touched.has(id(r))&&at(r)>=since).slice(0,Math.max(0,max-always.length));return[...always,...rest].sort((a,b)=>at(b)-at(a))},get connected(){return peer!==void 0},get ready(){return readyPeer!==void 0},nodeHas:feature=>peer!==void 0&&nodeFeatures.includes(feature),get hubConnected(){return peer!==void 0&&hubConnected},
 async tools({ assistant = false, leaderOnly = false, sessionId, signal } = {}) {

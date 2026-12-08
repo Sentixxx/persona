@@ -1866,3 +1866,56 @@ test('session.start receives rpc.cancel signal and runtime.binary_update is adve
   await assert.rejects(n.peer.call('session.start', { cwd: '/tmp' }, { timeoutMs: 40 }), (err) => err.code === 'timeout')
   await until('driver.start signal aborted by rpc.cancel', () => startAborted)
 })
+
+test('session.start strips timeout_ms, clamps huge values, and fires deadline AbortSignal', async (t) => {
+  const n = await startFakeNode(t, { cancels: ['session.start'] })
+  const calls = []
+  const rt = createRuntime(minimal({
+    start: async (params, _onEarlyId, ctx) => {
+      const entry = { params, timeoutMs: ctx?.timeoutMs, remaining: ctx?.remainingMs?.(), aborted: false, reason: null }
+      calls.push(entry)
+      await new Promise((resolve) => {
+        ctx.signal.addEventListener('abort', () => {
+          entry.aborted = true
+          entry.reason = ctx.signal.reason
+          resolve()
+        }, { once: true })
+      })
+      throw ctx.signal.reason
+    },
+  }), { runtime: 'toy', socketPath: n.path, retryMs: 20, refreshMs: 0 })
+  t.after(() => rt.stop())
+  rt.start()
+  await n.ready
+
+  // 1. timeout_ms is stripped from driver params and aborts startCtx.signal with code 'timeout'.
+  await assert.rejects(
+    n.peer.call('session.start', { cwd: '/w/a', timeout_ms: 50 }, { timeoutMs: 5000 }),
+    (err) => err?.code === 'timeout',
+  )
+  assert.equal(calls.length, 1)
+  assert.equal(Object.hasOwn(calls[0].params, 'timeout_ms'), false)
+  assert.equal(calls[0].timeoutMs, 50)
+  assert.ok(calls[0].remaining > 0 && calls[0].remaining <= 50)
+  assert.equal(calls[0].aborted, true)
+  assert.equal(calls[0].reason?.code, 'timeout')
+
+  // 2. Huge timeout_ms (> 2^31 - 1) is clamped to 2147483647 without overflowing to immediate 1ms abort.
+  const warnings = []
+  const onWarning = (w) => warnings.push(w)
+  process.on('warning', onWarning)
+  try {
+    const ac = new AbortController()
+    const p = n.peer.call('session.start', { cwd: '/w/b', timeout_ms: 1e12 }, { timeoutMs: 5000, signal: ac.signal })
+    await until('second start reached driver', () => calls.length === 2)
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    assert.equal(calls[1].timeoutMs, 2147483647)
+    assert.equal(calls[1].aborted, false)
+    assert.equal(warnings.filter((w) => w.name === 'TimeoutOverflowWarning').length, 0)
+    ac.abort(new Error('cancel-huge'))
+    await assert.rejects(p, /cancel-huge/)
+    await until('second start cancelled by rpc.cancel', () => calls[1].aborted)
+  } finally {
+    process.off('warning', onWarning)
+  }
+})
