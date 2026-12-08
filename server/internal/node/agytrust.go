@@ -32,6 +32,11 @@ var (
 	agyTrustPoll = 300 * time.Millisecond
 )
 
+// agyWelcomeGrace is how long agy's first-run welcome screen may stay up before a start fails on it (#19638). With no
+// settings.json yet, agy also paints that screen for a moment while it loads its keyring sign-in, then draws its input
+// box by itself (about half a second on a slow CPU), so one look at it proves nothing. A variable for tests.
+var agyWelcomeGrace = 5 * time.Second
+
 // agyReadyHint is the default footer under agy's input box.
 const agyReadyHint = "? for shortcuts"
 
@@ -97,10 +102,11 @@ func (n *Node) agyTrustFolder(ctx context.Context, pane string, exit ...*paneSta
 	}
 	answered := "" // the dialog screen last answered: the same screen is not answered twice
 	dismissed := false
+	var welcome agyWelcomeWatch
 	for {
 		text, err := n.readPane(ctx, pane, "visible", 40)
 		if err == nil {
-			if err := n.agyStartupFailure(ctx, pane, text, exited); err != nil {
+			if err := n.agyStartupFailure(ctx, pane, text, exited, &welcome); err != nil {
 				return err
 			}
 			if keys := agyTrustKeys(text); keys != nil {
@@ -146,12 +152,31 @@ func (n *Node) agyTrustFolder(ctx context.Context, pane string, exit ...*paneSta
 	}
 }
 
-func (n *Node) agyStartupFailure(ctx context.Context, pane, text string, exited *paneStartExit) error {
+// agyWelcomeWatch is when a start's reads of the pane began showing agy's welcome screen in a row; the zero value has
+// not seen it. Each wait of a start keeps its own.
+type agyWelcomeWatch struct{ since time.Time }
+
+// stuck reports whether text shows agy's first-run welcome screen ("Welcome to Antigravity CLI", "Choose your color
+// scheme") and the reads before it have shown it for agyWelcomeGrace. A read without it starts the watch over.
+func (w *agyWelcomeWatch) stuck(text string) bool {
+	if !strings.Contains(text, "Welcome to Antigravity CLI") || !strings.Contains(text, "Choose your color scheme") {
+		w.since = time.Time{}
+		return false
+	}
+	if w.since.IsZero() {
+		w.since = time.Now()
+	}
+	return time.Since(w.since) >= agyWelcomeGrace
+}
+
+// agyStartupFailure is why agy's start failed, nil while it may still come up: an error line agy printed, its
+// welcome screen held past agyWelcomeGrace (welcome watches it across reads), or the start command gone from the pane.
+func (n *Node) agyStartupFailure(ctx context.Context, pane, text string, exited *paneStartExit, welcome *agyWelcomeWatch) error {
 	if reason := startupErrorLine(text, "CLI error:", "error: invalid model selection", "Error: invalid model selection",
 		"Error: Antigravity", "Invalid effort:", "Unknown model:"); reason != "" {
 		return errors.New(reason)
 	}
-	if strings.Contains(text, "Welcome to Antigravity CLI") && strings.Contains(text, "Choose your color scheme") {
+	if welcome.stuck(text) {
 		return errors.New("Antigravity CLI is waiting for first-run setup. Run agy in a terminal on this computer to finish setup.")
 	}
 	return exited.check(ctx, n, pane, "Antigravity")

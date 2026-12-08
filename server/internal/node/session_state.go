@@ -39,6 +39,7 @@ type stateFile struct {
 type sessionState struct {
 	AssistantStartID string           `json:"assistant_start_id,omitempty"` // Manager-reserved identity of a native conversation start.
 	ModelSource      modelhttp.Source `json:"model_source,omitzero"`
+	CodexGoalPause   *codexGoalPause  `json:"codex_goal_pause,omitempty"`
 
 	SegmentRetired bool `json:"segment_retired,omitempty"`
 	// RetiredAtEpoch and MinSegmentEpoch are the segment's optional monotonic fence (#18578): the logical epoch its
@@ -114,6 +115,8 @@ type sessionState struct {
 	AppModeAt       int64  `json:"app_mode_at,omitempty"`
 	AutoDegraded    bool   `json:"auto_degraded,omitempty"`
 	AppEffort       string `json:"app_effort,omitempty"`
+	// DesktopImportPlan requires a plan-mode transcript before a pending Claude Desktop import.
+	DesktopImportPlan bool `json:"desktop_import_plan,omitempty"`
 	// DesktopPendingModel / DesktopPendingEffort: requested initial Codex App settings still awaiting the owning
 	// window's readback. They survive partial creation/restarts and must be confirmed before its first message.
 	DesktopPendingModel  string `json:"desktop_pending_model,omitempty"`
@@ -242,6 +245,9 @@ func (s *stateFile) merge(m map[string]sessionState) {
 			s.Sessions[id] = v
 		} else {
 			cur.keepLaunchMetadata(v)
+			if cur.CodexGoalPause == nil {
+				cur.CodexGoalPause = v.CodexGoalPause
+			}
 			if len(v.SegmentInputs) > 0 {
 				cur.SegmentInputs = mergeSegmentInputs(v.SegmentInputs, cur.SegmentInputs)
 			}
@@ -429,13 +435,24 @@ func (s *stateFile) adoptSwitch(id string, v sessionState) {
 // update changes session id's record with change under the lock and writes it through when change says it changed;
 // false when the session has no record: nothing is written for it.
 func (s *stateFile) update(id string, change func(v *sessionState) bool) bool {
+	return s.change(id, nil, change)
+}
+
+func (s *stateFile) updateOrCreate(id string, initial sessionState, change func(v *sessionState) bool) {
+	s.change(id, &initial, change)
+}
+
+func (s *stateFile) change(id string, initial *sessionState, change func(v *sessionState) bool) bool {
 	s.persistMu.Lock()
 	defer s.persistMu.Unlock()
 	s.mu.Lock()
 	v, ok := s.Sessions[id]
 	if !ok {
-		s.mu.Unlock()
-		return false
+		if initial == nil {
+			s.mu.Unlock()
+			return false
+		}
+		v = *initial
 	}
 	if !change(&v) {
 		s.mu.Unlock()
@@ -714,6 +731,7 @@ func (s *stateFile) put(id string, v sessionState) bool {
 		// Owned by state.update: older process snapshots cannot replace the
 		// idle clock, the latest compaction result, or the compaction latches.
 		v.IdleCompaction, v.Compaction = old.IdleCompaction, old.Compaction
+		v.CodexGoalPause = old.CodexGoalPause
 		v.AgyIdleUncompactable = old.AgyIdleUncompactable
 		v.AgyIdleCompacted = old.AgyIdleCompacted
 		if old.IsSubagent && !v.IsSubagent {

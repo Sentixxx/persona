@@ -244,14 +244,19 @@ func TestDetachedCommandApprovalContinuesExactlyOnce(t *testing.T) {
 		// Replaying the original resumable request is not the requested retry and
 		// must leave the unused grant available for a new tool invocation.
 		replayed, err := ft.s.nodeInteraction(context.Background(), detachedTestCard("ix_detached_once"))
-		if err != nil || (replayed.Allow != nil && *replayed.Allow) || !replayed.Dismiss {
+		if err != nil || replayed.Allow != nil || !replayed.Dismiss || replayed.Reason != proto.ReasonDetachedApproved {
 			t.Fatalf("replaying the original resumable card consumed its own grant: %+v, %v", replayed, err)
 		}
 
 		retry := detachedTestCard("ix_retry_once")
+		retry.ContinueApprovalID = "ix_detached_once"
 		got, err := ft.s.nodeInteraction(context.Background(), retry)
 		if err != nil || got.Allow == nil || !*got.Allow || got.ApprovalID != "ix_detached_once" {
 			t.Fatalf("identical retry = %+v, %v; want the original one-time grant", got, err)
+		}
+		retry.ID = "ix_retry_consumed"
+		if got, err := ft.s.nodeInteraction(context.Background(), retry); err != nil || !got.Dismiss || got.Allow != nil {
+			t.Fatalf("consumed continuation = %+v, %v; want dismissal without a fresh card", got, err)
 		}
 
 		second := startDetachedTest(t, ft, detachedTestCard("ix_retry_second"))
@@ -1535,9 +1540,9 @@ func TestQueuedConsumedContinuationDoesNotAskForAnotherRetry(t *testing.T) {
 	if err := ft.s.putDetachedGrant(context.Background(), ix, proto.Resolution{Allow: &allow}); err != nil {
 		t.Fatal(err)
 	}
-	working := proto.Session{MachineID: "mac", SessionID: "s1", Assistant: true, Agent: "claude", Status: proto.StatusWorking, State: proto.StateWorking}
-	ft.f.setSessions("mac", working)
-	ft.d.setSessions("mac", []proto.Session{working})
+	blocked := proto.Session{MachineID: "mac", SessionID: "s1", Assistant: true, Agent: "antigravity", Status: proto.StatusBlocked, State: proto.StateNeedsYou}
+	ft.f.setSessions("mac", blocked)
+	ft.d.setSessions("mac", []proto.Session{blocked})
 	entry := approvalJournalEntry{ID: ix.ID, MachineID: ix.MachineID, SessionID: ix.SessionID, Status: "approved",
 		Result: approvalResultText(ix.ID, "approved", detachedContinuationText(ix, proto.Resolution{Allow: &allow})), Continuation: true}
 	if err := ft.s.deliverApprovalResult(entry); err != nil {
@@ -1549,7 +1554,7 @@ func TestQueuedConsumedContinuationDoesNotAskForAnotherRetry(t *testing.T) {
 	if err != nil || got.Allow == nil || !*got.Allow {
 		t.Fatalf("matching call did not consume the grant while the result queued: %+v, %v", got, err)
 	}
-	idle := working
+	idle := blocked
 	idle.Status, idle.State = proto.StatusIdle, proto.StateIdle
 	ft.f.setSessions("mac", idle)
 	ft.d.setSessions("mac", []proto.Session{idle})

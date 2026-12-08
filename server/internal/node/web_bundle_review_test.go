@@ -1,7 +1,6 @@
 package node
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -72,20 +71,15 @@ func TestWebBundleReviewNodeDoesNotExposeOrResumeItsSession(t *testing.T) {
 	}
 }
 
-func TestWebBundleReviewInputIsUntrustedAndUnsupportedLauncherFailsClosed(t *testing.T) {
+func TestWebBundleReviewFailsClosedWithoutAnIsolatedLauncherOrCompleteFiles(t *testing.T) {
 	req := webBundleReviewFixture()
-	s := req.Run.Snapshot
-	data, failure := extwire.WebBundleReviewData(s)
-	if failure != "" || !json.Valid(data) || !bytes.Contains(data, []byte(`"encoding":"utf-8","data":"hello"`)) || bytes.Contains(data, []byte(`<tag>`)) {
-		t.Fatalf("review data changed, escaped incorrectly or lost files: %s", data)
-	}
 	n := &Node{home: t.TempDir()}
 	req.Launcher = "unsupported-launcher"
 	got, err := n.webBundleReview(t.Context(), req)
 	if err != nil || got.Binding != req.Run.Job.Binding || got.Result.Verdict != extwire.WebBundleIncomplete || got.Result.Failure != extwire.ReviewIsolation {
 		t.Fatalf("unsupported runtime completion: %+v %v", got, err)
 	}
-	delete(req.Run.Snapshot.Contents, s.Entry)
+	delete(req.Run.Snapshot.Contents, req.Run.Snapshot.Entry)
 	got, err = n.webBundleReview(t.Context(), req)
 	if err != nil || got.Result.Verdict != extwire.WebBundleIncomplete || got.Result.Failure != extwire.ReviewMissing {
 		t.Fatalf("missing evidence completion: %+v %v", got, err)
@@ -149,7 +143,7 @@ fi
 cp models.json ` + settings
 			} else {
 				stream = agyReviewStream(verdict, "")
-				flags = []string{"--agent", agyModelRunAgentName, "--disable-slash-commands", "--settings", "stream-json"}
+				flags = []string{"--agent", agyModelRunAgentName, "--disable-slash-commands", "--settings", "--input-format", "stream-json"}
 				instrument = `test "$AGY_CLI_DISABLE_AUTO_UPDATE" = true
 cp settings.json ` + settings + `
 cat .agents/agents/persona-model-run/agent.md >> ` + settings + `
@@ -174,14 +168,23 @@ printf '%s' "$HOME" > ` + home
 					t.Errorf("missing argument %q in %q", flag, args)
 				}
 			}
-			if !strings.Contains(read("input"), "hello") || strings.Contains(read("args"), "hello") {
-				t.Fatal("sealed evidence must be sent only on stdin")
-			}
+			input := read("input")
 			cwd := strings.TrimSpace(read("cwd"))
 			if _, err := os.Stat(cwd); !os.IsNotExist(err) {
 				t.Fatalf("review directory still exists: %v", err)
 			}
 			if agent == "agy" {
+				// Antigravity's stdin transport wraps the evidence JSON in a user event.
+				var user struct {
+					Event   string `json:"event"`
+					Message struct {
+						Content string `json:"content"`
+					} `json:"message"`
+				}
+				if err := json.Unmarshal([]byte(input), &user); err != nil || user.Event != "user" {
+					t.Fatalf("decode Antigravity stdin user event: event=%q err=%v", user.Event, err)
+				}
+				input = user.Message.Content
 				for _, setting := range []string{"tools: []", "mcpServers: []", "commandExecutionPolicy: off", "plugins: []",
 					"inheritMcp: false", "inheritCustomizations: false", `"deny"`, `"command(*)"`, `"mcp(*)"`} {
 					if !strings.Contains(read("settings"), setting) {
@@ -195,6 +198,13 @@ printf '%s' "$HOME" > ` + home
 				!strings.Contains(catalog, `"apply_patch_tool_type":null`) || !strings.Contains(catalog, `"multi_agent_version":"disabled"`) ||
 				!strings.Contains(catalog, `"slug":"fixture-model"`) {
 				t.Fatalf("Codex model catalog still allows tools or lost the model: %s", catalog)
+			}
+			var evidence map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(input), &evidence); err != nil || len(evidence) != 2 ||
+				!strings.Contains(string(evidence["trusted_host_context"]), `"is_initial_install":true`) ||
+				!strings.Contains(string(evidence["untrusted_bundle_files"]), `"data":"hello"`) ||
+				strings.Contains(input, "<tag>") || strings.Contains(read("args"), "hello") {
+				t.Fatal("separated and escaped review evidence must be sent only on stdin")
 			}
 
 			if err := os.WriteFile(exe, []byte("#!/bin/sh\nprintf 'unknown option: isolation\\n' >&2\nexit 2\n"), 0o700); err != nil {

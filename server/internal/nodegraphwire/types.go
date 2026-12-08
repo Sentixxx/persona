@@ -1,11 +1,33 @@
 package nodegraphwire
 
 import (
-	"encoding/json"
+	"bytes"
 	"fmt"
 	"strings"
 	"time"
 )
+
+// OpaqueJSON carries an open-schema JSON value verbatim across the L0 kernel boundary.
+type OpaqueJSON []byte
+
+// MarshalJSON writes the stored JSON verbatim; an empty value marshals as null.
+func (j OpaqueJSON) MarshalJSON() ([]byte, error) {
+	if len(j) == 0 {
+		return []byte("null"), nil
+	}
+	return j, nil
+}
+
+// UnmarshalJSON keeps a JSON value verbatim; null clears it to nil.
+func (j *OpaqueJSON) UnmarshalJSON(b []byte) error {
+	b = bytes.TrimSpace(b)
+	if len(b) == 0 || bytes.Equal(b, []byte("null")) {
+		*j = nil
+		return nil
+	}
+	*j = append((*j)[:0], b...)
+	return nil
+}
 
 // maxNameLen bounds a name in one of the graph's open vocabularies.
 const maxNameLen = 64
@@ -164,7 +186,7 @@ type Node struct {
 	Kind      NodeKind          `json:"kind"`
 	State     NodeState         `json:"state"`
 	Labels    map[string]string `json:"labels,omitempty"`
-	Meta      json.RawMessage   `json:"meta,omitempty"`
+	Meta      OpaqueJSON        `json:"meta,omitempty"`
 	Revision  int64             `json:"revision,omitempty"`
 	CreatedAt time.Time         `json:"created_at"`
 	UpdatedAt time.Time         `json:"updated_at"`
@@ -173,19 +195,19 @@ type Node struct {
 // Connection is a directed edge in the L0 graph from Src to Dst: an open kind, the permissions it grants, and a
 // payload (Meta) that belongs to the edge's owner. There is at most one Connection of a kind between two Nodes.
 type Connection struct {
-	ID        ConnectionID    `json:"id"`
-	Src       NodeID          `json:"src"`
-	Dst       NodeID          `json:"dst"`
-	Kind      ConnectionKind  `json:"kind"`
-	Perms     []Perm          `json:"perms,omitempty"`
-	Source    EdgeSource      `json:"source"`
-	Locked    bool            `json:"locked,omitempty"`
-	Meta      json.RawMessage `json:"meta,omitempty"`
-	Revision  int64           `json:"revision"`
-	Epoch     int64           `json:"epoch,omitempty"`
-	ExpiresAt *time.Time      `json:"expires_at,omitempty"`
-	CreatedAt time.Time       `json:"created_at"`
-	UpdatedAt time.Time       `json:"updated_at"`
+	ID        ConnectionID   `json:"id"`
+	Src       NodeID         `json:"src"`
+	Dst       NodeID         `json:"dst"`
+	Kind      ConnectionKind `json:"kind"`
+	Perms     []Perm         `json:"perms,omitempty"`
+	Source    EdgeSource     `json:"source"`
+	Locked    bool           `json:"locked,omitempty"`
+	Meta      OpaqueJSON     `json:"meta,omitempty"`
+	Revision  int64          `json:"revision"`
+	Epoch     int64          `json:"epoch,omitempty"`
+	ExpiresAt time.Time      `json:"expires_at,omitzero"`
+	CreatedAt time.Time      `json:"created_at"`
+	UpdatedAt time.Time      `json:"updated_at"`
 }
 
 // Decision is the result of a graph Can(src, dst, action) or Verify(authority) evaluation.
@@ -199,13 +221,13 @@ type Decision struct {
 
 // Event is an immutable graph mutation or domain notification emitted by Writer.Emit or mutations.
 type Event struct {
-	ID        EventID         `json:"id"`
-	Kind      EventKind       `json:"kind"`
-	Seq       int64           `json:"seq"`
-	Timestamp time.Time       `json:"timestamp"`
-	NodeID    NodeID          `json:"node_id,omitempty"`
-	Conn      *Connection     `json:"conn,omitempty"`
-	Payload   json.RawMessage `json:"payload,omitempty"`
+	ID        EventID     `json:"id"`
+	Kind      EventKind   `json:"kind"`
+	Seq       int64       `json:"seq"`
+	Timestamp time.Time   `json:"timestamp"`
+	NodeID    NodeID      `json:"node_id,omitempty"`
+	Conn      *Connection `json:"conn,omitempty"`
+	Payload   OpaqueJSON  `json:"payload,omitempty"`
 }
 
 // NodeFilter selects nodes matching non-zero fields.
@@ -226,6 +248,6 @@ type ConnFilter struct {
 
 // NodeDecoration is a typed component-contributed annotation attached to a Node via NodeDecorator.
 type NodeDecoration struct {
-	Key     string          `json:"key"`
-	Payload json.RawMessage `json:"payload,omitempty"`
+	Key     string     `json:"key"`
+	Payload OpaqueJSON `json:"payload,omitempty"`
 }

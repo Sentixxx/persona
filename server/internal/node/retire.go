@@ -768,6 +768,9 @@ func (n *Node) resumeWith(id string, opts sendOpts) resumed {
 	}
 	r.launcher, r.execution = n.resumeLauncher(st, id, opts)
 	r.execution.Source = st.ModelSource
+	if filepath.IsAbs(st.ConfigDir) && !n.isAssistantSession(id) {
+		r.execution.ConfigDir = st.ConfigDir
+	}
 	if r.cwd == "" {
 		if p := n.transcriptPath(id); p != "" {
 			if fi, err := os.Stat(p); err == nil {
@@ -803,6 +806,9 @@ func (n *Node) fillResume(id string, asked resumed) resumed {
 	out.launcher = cmp.Or(asked.launcher, r.launcher)
 	if out.launcher == r.launcher && asked.execution.Model == "" && asked.execution.Fingerprint == "" {
 		out.execution.Model, out.execution.Fingerprint = r.execution.Model, r.execution.Fingerprint
+	}
+	if out.launcher == r.launcher {
+		out.execution.ConfigDir = r.execution.ConfigDir
 	}
 	out.cwd = cmp.Or(asked.cwd, r.cwd)
 	out.mode = cmp.Or(asked.mode, r.mode)

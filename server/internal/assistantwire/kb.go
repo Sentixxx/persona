@@ -152,6 +152,17 @@ var (
 	KBArchivedChatsMethod = buswire.Method[KBPosts, KBArchivedChatsResult]{Name: MethodKBArchivedChats}
 )
 
+// The knowledge base's bus methods and events are its kernel module's (module_methods.go; the assistant's
+// internal/assistant/knowledge registers them), in the order its own switches had them.
+func init() {
+	addModuleMethods(MethodKBProviderCheckpoint, MethodKBProviderSentMarkers, MethodKBList,
+		MethodKBRecent, MethodKBGet, MethodKBDay, MethodKBExtensionDay, MethodKBSearch, MethodKBUpdate,
+		MethodKBExtensionUpdate, MethodKBExtensionPutRecording, MethodKBPutRecording, MethodKBExtensionPutDoc,
+		MethodKBPutDoc, MethodKBOwner, MethodKBContext, MethodKBProjects, MethodKBForget, MethodKBPostsPut,
+		MethodKBPostsComments, MethodKBPostsPending, MethodKBArchivedChats)
+	addModuleEvents(EventKBKick, EventKBAgentTurn)
+}
+
 // KBKick is EventKBKick's params: the connector that has something new, and what (a connector scope: chats, items).
 type KBKick struct {
 	Connector string `json:"connector,omitempty"`
@@ -325,4 +336,40 @@ type KBAgentTurn struct {
 // KBItems is connectors.items' answer.
 type KBItems struct {
 	Items []kbwire.Item `json:"items"`
+}
+
+// KBChatInboxItem is an Inbox item as a knowledge base chat's page lists it (GET /api/v1/kb/chats/{id}, "inbox"):
+// what its row draws, and messages, the rows of the page's recent messages (detail.recent) it holds, each with its day
+// and its lines as written there.
+type KBChatInboxItem struct {
+	ID        KBChatInboxItemID `json:"id"`
+	Title     string            `json:"title"`
+	Tier      string            `json:"tier,omitempty"`
+	Status    KBChatInboxStatus `json:"status,omitempty"`
+	Summary   string            `json:"summary,omitempty"`
+	Preview   string            `json:"preview,omitempty"`
+	UpdatedAt time.Time         `json:"updated_at"`
+	DoneAt    time.Time         `json:"done_at,omitzero"` // zero (left out) while the item is open
+	Messages  []KBChatInboxLine `json:"messages,omitempty"`
+}
+
+// KBChatInboxItemID is an Inbox item's id as a knowledge base chat's page lists it.
+type KBChatInboxItemID string
+
+// KBChatInboxStatus is the Inbox section an open item is listed in; empty for a done item.
+type KBChatInboxStatus string
+
+// The sections an open item is listed in (the Inbox's item statuses).
+const (
+	KBChatInboxAction  KBChatInboxStatus = "action"
+	KBChatInboxWorking KBChatInboxStatus = "working"
+	KBChatInboxFYI     KBChatInboxStatus = "fyi"
+	KBChatInboxNoise   KBChatInboxStatus = "noise"
+)
+
+// KBChatInboxLine is one row of a chat's recent messages: its day ("2006-01-02") and its lines, "- 15:04 name: text"
+// and any indented ones after it, joined by "\n" as the text has them.
+type KBChatInboxLine struct {
+	Day  string `json:"day"`
+	Line string `json:"line"`
 }

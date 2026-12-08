@@ -196,7 +196,7 @@ func TestMemSignalRetryDiscardAndFilters(t *testing.T) {
 		t.Fatalf("early retry = %+v, %v", ds, err)
 	}
 	f := SignalFilter{Dst: &b, Kind: second.Kind, State: nodegraphwire.SignalPending,
-		IdempotencyKey: second.IdempotencyKey, DueBefore: &start, Limit: 1}
+		IdempotencyKey: second.IdempotencyKey, DueBefore: start, Limit: 1}
 	if ss, err := g.ListSignals(ctx, f); err != nil || len(ss) != 1 || ss[0].ID != second.ID {
 		t.Fatalf("filtered outbox = %+v, %v", ss, err)
 	}
@@ -209,7 +209,7 @@ func TestMemSignalRetryDiscardAndFilters(t *testing.T) {
 	}
 	clk.Advance(time.Minute)
 	d = mustKernelClaim(t, g)
-	if d.Signal.LastError != "busy" || d.Signal.Attempts != 2 || d.Signal.Generation != 2 {
+	if d.Signal.LastError.Message != "busy" || d.Signal.Attempts != 2 || d.Signal.Generation != 2 {
 		t.Fatalf("second attempt = %+v", d.Signal)
 	}
 	if err := g.RetryAfter(ctx, d.Claim, time.Second, "limit"); err != nil {
@@ -217,7 +217,7 @@ func TestMemSignalRetryDiscardAndFilters(t *testing.T) {
 	}
 	rows, err := g.ListSignals(ctx, SignalFilter{})
 	if err != nil || len(rows) != 2 || rows[0].State != nodegraphwire.SignalCancelled ||
-		rows[1].State != nodegraphwire.SignalDead || rows[1].LastError != "limit" || rows[1].LeaseUntil != nil {
+		rows[1].State != nodegraphwire.SignalDead || rows[1].LastError.Message != "limit" || !rows[1].LeaseUntil.IsZero() {
 		t.Fatalf("final outbox = %+v, %v", rows, err)
 	}
 }
@@ -226,14 +226,14 @@ func TestMemSignalSnapshotsOwnMutableFields(t *testing.T) {
 	start := time.Unix(1700000000, 0).UTC()
 	g := NewMemGraphWithClock(clocktest.Fixed(start))
 	expiry := start.Add(time.Hour)
-	req := Signal{Kind: nodegraphwire.SignalNodeWake, IdempotencyKey: "wake", Payload: json.RawMessage(`"ok"`),
-		Authority: Authority{ExpiresAt: &expiry, Chain: []GrantHop{{Edge: "grant"}}, Perms: []Perm{nodegraphwire.PermRead}}}
+	req := Signal{Kind: nodegraphwire.SignalNodeWake, Dst: nodegraphwire.TodoNodeID("wake"), IdempotencyKey: "wake", Payload: nodegraphwire.OpaqueJSON(`"ok"`),
+		Authority: Authority{ExpiresAt: expiry, Chain: []GrantHop{{Edge: "grant"}}, Perms: []Perm{nodegraphwire.PermRead}}}
 	mustKernelCommit(t, g, CommitRequest{Signals: []Signal{req}})
 	req.Authority.Chain[0].Edge = ""
 	req.Payload[1] = 'x'
 	d := mustKernelClaim(t, g)
-	*d.Signal.LeaseUntil = start
-	*d.Signal.Authority.ExpiresAt = start
+	d.Signal.LeaseUntil = start
+	d.Signal.Authority.ExpiresAt = start
 	d.Signal.Authority.Perms[0] = nodegraphwire.PermManage
 	rows, err := g.ListSignals(t.Context(), SignalFilter{})
 	if err != nil || len(rows) != 1 {

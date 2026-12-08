@@ -16,6 +16,7 @@ const PLACE_WORDS: Record<string, string> = {
   machines: "machines monitor computers cpu memory 电脑 监控 内存", // i18n-ignore
   terminal: "terminal shell 终端", // i18n-ignore
   terminals: "terminals terminal shell 终端", // i18n-ignore
+  shell: "terminal shell console command line 终端 命令行 ターミナル シェル", // i18n-ignore
   settings: "settings preferences 设置 偏好", // i18n-ignore
 };
 
@@ -34,6 +35,7 @@ export function placeWords(key: string): string {
     machines: t("palette.words_machines"),
     terminal: t("palette.words_terminal"),
     terminals: t("palette.words_terminal"),
+    shell: t("palette.words_terminal"),
     settings: t("palette.words_settings"),
   };
   return [PLACE_WORDS[key], own[key]].filter(Boolean).join(" ");

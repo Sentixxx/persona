@@ -72,3 +72,4 @@ Pitfalls hit while integrating DSH (`docs/integrations/dsh.md`) and node's runti
   opencode companion skipped `main()` and exited 0 without a word, and the node started it again every minute. Compare
   `realpathSync(process.argv[1])` with `realpathSync(fileURLToPath(import.meta.url))`, returning false when `argv[1]` has no file. A test that
   starts the script through a symlinked directory catches it; one that starts it from the checkout passes unless the checkout's own path has a symlink.
+- Built-in companion supervision must check external package hashes both before startup and during hello registration; otherwise a legacy LaunchAgent can permanently occupy the slot or reconnect after takeover. Persist stable Node.js symlink paths in hooks, never resolved Homebrew Cellar version paths.

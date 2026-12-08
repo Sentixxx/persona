@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 func TestTaskLinkCRUD(t *testing.T) {
@@ -200,6 +201,15 @@ func requireTaskLinkRow(t *testing.T, got TaskLinkRow, err error, want TaskLinkR
 		t.Fatal(err)
 	}
 	got.CreatedAt, got.UpdatedAt = got.CreatedAt.UTC(), got.UpdatedAt.UTC()
+	if want.State == "" {
+		want.State = "confirmed"
+	}
+	if want.SourceKind == "" {
+		want.SourceKind = "manual"
+		if want.Kind == sessionTreeTodoLinkKind {
+			want.SourceKind = "binding"
+		}
+	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("link = %+v, want %+v", got, want)
 	}
@@ -216,5 +226,297 @@ func requireTaskLinkIDs(t *testing.T, links []TaskLinkRow, err error, want ...st
 	}
 	if !slices.Equal(ids, want) {
 		t.Fatalf("link IDs = %v, want %v", ids, want)
+	}
+}
+
+func TestTaskLinkTombstoneSurvivesStoreRestart(t *testing.T) {
+	d := open(t)
+	ctx := t.Context()
+	createLinkTestTodos(t, d, "task")
+	at := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	link := TaskLinkRow{ID: "match", TaskID: "task", Kind: "inbox_item", ExternalRef: "inbox:item",
+		TaskLinkAttributes: TaskLinkAttributes{Role: TaskLinkReference(), SourceKind: "judge", Confidence: "high"},
+		CreatedAt:          at, UpdatedAt: at}
+	store := d.TaskLinks()
+	suggested, err := store.CreateLink(ctx, link)
+	if err != nil || suggested.State != "suggested" {
+		t.Fatalf("suggested link = %+v, err = %v", suggested, err)
+	}
+	if allowed, err := store.AllowsAutomation(ctx, link.TaskID, link.Kind, link.ExternalRef); err != nil || allowed {
+		t.Fatalf("suggested automation = %v, %v", allowed, err)
+	}
+	rejected, err := store.RejectLink(ctx, link.TaskID, link.ID, at.Add(time.Minute))
+	if err != nil || rejected.State != "rejected" || rejected.RejectedAt == nil {
+		t.Fatalf("rejected link = %+v, err = %v", rejected, err)
+	}
+	repeated, err := store.RejectLink(ctx, link.TaskID, link.ID, at.Add(2*time.Minute))
+	if err != nil || repeated.RejectedAt == nil || !repeated.RejectedAt.Equal(*rejected.RejectedAt) {
+		t.Fatalf("repeated rejection = %+v, err = %v", repeated, err)
+	}
+
+	// A new pool observes the persisted tombstone; no in-memory decision cache is involved.
+	other := connectTestDB(t)
+	store = other.TaskLinks()
+	for _, source := range []string{"judge", "url", "forward"} {
+		link.SourceKind, link.ID, link.UpdatedAt = source, "retry-"+source, at.Add(3*time.Minute)
+		if _, err := store.CreateLink(ctx, link); !errors.Is(err, ErrTaskLinkTombstone) {
+			t.Fatalf("%s re-link = %v, want tombstone refusal", source, err)
+		}
+	}
+	persisted, err := store.Lookup(ctx, link.TaskID, link.Kind, link.ExternalRef)
+	if err != nil || persisted.State != "rejected" || persisted.SourceKind != "manual" ||
+		persisted.RejectedAt == nil || !persisted.RejectedAt.Equal(*rejected.RejectedAt) || !persisted.UpdatedAt.Equal(rejected.UpdatedAt) {
+		t.Fatalf("automatic retry changed tombstone: %+v, err = %v", persisted, err)
+	}
+	if _, err := store.GetLink(ctx, rejected.ID); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("GetLink exposes tombstone: %v", err)
+	}
+	if _, err := store.UpdateLink(ctx, link.TaskID, rejected.ID, link.TaskLinkAttributes, at); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("UpdateLink exposes tombstone: %v", err)
+	}
+	rows, err := store.ListForTask(ctx, link.TaskID, nil)
+	requireTaskLinkIDs(t, rows, err)
+	rows, err = store.ListForExternalRef(ctx, link.Kind, link.ExternalRef, nil)
+	requireTaskLinkIDs(t, rows, err)
+	if allowed, err := store.AllowsAutomation(ctx, link.TaskID, link.Kind, link.ExternalRef); err != nil || allowed {
+		t.Fatalf("rejected automation = %v, %v", allowed, err)
+	}
+
+	link.ID, link.SourceKind = "owner-retry", "manual"
+	revived, err := store.CreateLink(ctx, link)
+	if err != nil || revived.ID != rejected.ID || revived.State != "confirmed" || revived.SourceKind != "manual" ||
+		revived.RejectedAt != nil || !revived.CreatedAt.Equal(suggested.CreatedAt) {
+		t.Fatalf("owner revival = %+v, err = %v", revived, err)
+	}
+	if allowed, err := store.AllowsAutomation(ctx, link.TaskID, link.Kind, link.ExternalRef); err != nil || !allowed {
+		t.Fatalf("confirmed automation = %v, %v", allowed, err)
+	}
+	for _, source := range []string{"judge", "url", "forward"} {
+		link.SourceKind, link.Label = source, "automatic overwrite"
+		preserved, err := store.UpsertLink(ctx, link)
+		if err != nil || preserved.State != "confirmed" || preserved.SourceKind != "manual" || preserved.Label != revived.Label {
+			t.Fatalf("%s changed confirmed link: %+v, err = %v", source, preserved, err)
+		}
+	}
+}
+
+func TestTaskLinkOwnerConfirmAndBinding(t *testing.T) {
+	d := open(t)
+	ctx := t.Context()
+	createLinkTestTodos(t, d, "task")
+	at := time.Now().UTC()
+	store := d.TaskLinks()
+	link, err := store.CreateLink(ctx, TaskLinkRow{ID: "binding", TaskID: "task", Kind: sessionTreeTodoLinkKind, ExternalRef: "computer/session",
+		TaskLinkAttributes: TaskLinkAttributes{Role: TaskLinkDelivery()}, CreatedAt: at, UpdatedAt: at})
+	if err != nil || link.State != "confirmed" || link.SourceKind != "binding" {
+		t.Fatalf("binding = %+v, err = %v", link, err)
+	}
+	if err := store.DeleteLink(ctx, link.TaskID, link.ID); err != nil {
+		t.Fatal(err)
+	}
+	confirmed, err := store.ConfirmLink(ctx, link.TaskID, link.ID, at.Add(time.Minute))
+	if err != nil || confirmed.State != "confirmed" || confirmed.SourceKind != "manual" || confirmed.RejectedAt != nil {
+		t.Fatalf("confirmed binding = %+v, err = %v", confirmed, err)
+	}
+}
+
+func TestTaskLinkGraphRejectionAndRevival(t *testing.T) {
+	for _, kind := range []string{"artifact", sessionTreeTodoLinkKind} {
+		t.Run(kind, func(t *testing.T) {
+			d := open(t)
+			ctx := t.Context()
+			createLinkTestTodos(t, d, "task")
+			at := time.Now().UTC()
+			store := d.TaskLinks()
+			link, err := store.CreateLink(ctx, TaskLinkRow{ID: "link", TaskID: "task", Kind: kind, ExternalRef: "computer/session",
+				TaskLinkAttributes: TaskLinkAttributes{Role: TaskLinkReference()}, CreatedAt: at, UpdatedAt: at})
+			if err != nil {
+				t.Fatal(err)
+			}
+			check := func(want int) {
+				t.Helper()
+				var count int
+				if err := d.pool.QueryRow(ctx, `SELECT count(*) FROM connections WHERE meta->>'link_id' = $1`, link.ID).Scan(&count); err != nil || count != want {
+					t.Fatalf("graph links = %d, want %d, err = %v", count, want, err)
+				}
+			}
+			check(1)
+			if _, err := store.RejectLink(ctx, link.TaskID, link.ID, at.Add(time.Minute)); err != nil {
+				t.Fatal(err)
+			}
+			check(0)
+			if _, err := store.ConfirmLink(ctx, link.TaskID, link.ID, at.Add(2*time.Minute)); err != nil {
+				t.Fatal(err)
+			}
+			check(1)
+			if err := store.DeleteLink(ctx, link.TaskID, link.ID); err != nil {
+				t.Fatal(err)
+			}
+			check(0)
+		})
+	}
+}
+
+func TestTaskLinkSessionTreeGraphWriterRespectsTombstone(t *testing.T) {
+	d := open(t)
+	ctx := t.Context()
+	createLinkTestTodos(t, d, "task")
+	if _, err := d.SessionTreeUpsertRoot(ctx, proto.SessionTreeRootRequest{
+		MachineID: "computer", SessionID: "session", TodoID: "task", Title: "Work",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	store := d.TaskLinks()
+	link, err := store.Lookup(ctx, "task", sessionTreeTodoLinkKind, SessionTreeTodoLinkRef("computer", "session"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.RejectLink(ctx, link.TaskID, link.ID, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.TransactionContext(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return syncSessionTreeTodoLinkGraphTx(ctx, tx, "computer", "session", "task", "Refresh")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := d.pool.QueryRow(ctx, `SELECT count(*) FROM connections WHERE kind = 'works_on'`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("session-tree writer recreated rejected edge: count=%d, err=%v", count, err)
+	}
+	// A root registration is also a refresh, not an explicit owner revival.
+	if _, err := d.SessionTreeUpsertRoot(ctx, proto.SessionTreeRootRequest{
+		MachineID: "computer", SessionID: "session", TodoID: "task", Title: "Refresh",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	link, err = store.GetLinkIncludingRejected(ctx, link.ID)
+	if err != nil || link.State != "rejected" {
+		t.Fatalf("root registration revived tombstone: %+v, err=%v", link, err)
+	}
+	if err := d.pool.QueryRow(ctx, `SELECT count(*) FROM connections WHERE kind = 'works_on'`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("root registration recreated rejected edge: count=%d, err=%v", count, err)
+	}
+}
+
+func TestTaskLinkGovernanceAndGraphRollbackTogether(t *testing.T) {
+	d := open(t)
+	ctx := t.Context()
+	createLinkTestTodos(t, d, "task")
+	at := time.Now().UTC()
+	store := d.TaskLinks()
+	link, err := store.CreateLink(ctx, TaskLinkRow{ID: "link", TaskID: "task", Kind: "artifact", ExternalRef: "report",
+		TaskLinkAttributes: TaskLinkAttributes{Role: TaskLinkReference()}, CreatedAt: at, UpdatedAt: at})
+	if err != nil {
+		t.Fatal(err)
+	}
+	abort := errors.New("abort governed link write")
+	for _, reject := range []bool{true, false} {
+		if !reject {
+			if _, err := store.RejectLink(ctx, link.TaskID, link.ID, at); err != nil {
+				t.Fatal(err)
+			}
+		}
+		err := d.TransactionContext(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			if reject {
+				_, err = TaskLinksTx(tx).RejectLink(ctx, link.TaskID, link.ID, at)
+			} else {
+				_, err = TaskLinksTx(tx).ConfirmLink(ctx, link.TaskID, link.ID, at)
+			}
+			if err != nil {
+				return err
+			}
+			var count int
+			if err := tx.QueryRow(ctx, `SELECT count(*) FROM connections WHERE meta->>'link_id' = $1`, link.ID).Scan(&count); err != nil {
+				return err
+			}
+			if (count == 0) != reject {
+				return fmt.Errorf("graph not updated inside transaction: count=%d, reject=%v", count, reject)
+			}
+			return abort
+		})
+		if !errors.Is(err, abort) {
+			t.Fatalf("rollback error = %v", err)
+		}
+		persisted, err := store.GetLinkIncludingRejected(ctx, link.ID)
+		if err != nil || (persisted.State == "confirmed") != reject {
+			t.Fatalf("governance escaped rollback: %+v, err=%v", persisted, err)
+		}
+		var count int
+		if err := d.pool.QueryRow(ctx, `SELECT count(*) FROM connections WHERE meta->>'link_id' = $1`, link.ID).Scan(&count); err != nil || (count == 1) != reject {
+			t.Fatalf("graph escaped rollback: count=%d, reject=%v, err=%v", count, reject, err)
+		}
+	}
+}
+
+func TestTaskLinkProjectInboxTodoHidesRejected(t *testing.T) {
+	for _, match := range []struct {
+		name, kind, ref, linkURL, lookupURL string
+	}{
+		{"item ID", "inbox_item", "item", "", ""},
+		{"external URL", "artifact", "https://example.org/items/1", "", "https://example.org/items/1"},
+		{"link URL", "artifact", "report", "https://example.org/items/1", "https://example.org/items/1"},
+	} {
+		for _, source := range []string{"manual", "judge"} {
+			t.Run(match.name+"/"+source, func(t *testing.T) {
+				d := open(t)
+				ctx := t.Context()
+				createLinkTestTodos(t, d, "a", "b")
+				at := time.Now().UTC()
+				store := d.TaskLinks()
+				link, err := store.CreateLink(ctx, TaskLinkRow{
+					ID: "first", TaskID: "a", Kind: match.kind, ExternalRef: match.ref,
+					TaskLinkAttributes: TaskLinkAttributes{Role: TaskLinkReference(), SourceKind: source, URL: match.linkURL},
+					CreatedAt:          at, UpdatedAt: at,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				check := func(want string) {
+					t.Helper()
+					if got, err := d.ProjectInboxTodo(ctx, "item", match.lookupURL); err != nil || got != want {
+						t.Fatalf("project to-do = %q, want %q, err = %v", got, want, err)
+					}
+				}
+				check("a")
+				if _, err := store.RejectLink(ctx, link.TaskID, link.ID, at.Add(time.Minute)); err != nil {
+					t.Fatal(err)
+				}
+				check("")
+				other := link
+				other.ID, other.TaskID = "second", "b"
+				if _, err := store.CreateLink(ctx, other); err != nil {
+					t.Fatal(err)
+				}
+				// A rejected earlier ID must not mask a later visible association.
+				check("b")
+				if _, err := store.ConfirmLink(ctx, link.TaskID, link.ID, at.Add(2*time.Minute)); err != nil {
+					t.Fatal(err)
+				}
+				check("a")
+			})
+		}
+	}
+}
+
+func TestTaskLinkProjectInboxTodoPreservesTodoSource(t *testing.T) {
+	d := open(t)
+	ctx := t.Context()
+	at := time.Now().UTC()
+	if err := d.CreateTodo(ctx, TodoRow{ID: "task", Title: "Task", InboxItem: "item", CreatedAt: at, UpdatedAt: at}); err != nil {
+		t.Fatal(err)
+	}
+	link, err := d.TaskLinks().CreateLink(ctx, TaskLinkRow{
+		ID: "link", TaskID: "task", Kind: "inbox_item", ExternalRef: "item",
+		TaskLinkAttributes: TaskLinkAttributes{Role: TaskLinkReference()}, CreatedAt: at, UpdatedAt: at,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.TaskLinks().RejectLink(ctx, link.TaskID, link.ID, at); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := d.ProjectInboxTodo(ctx, "item", ""); err != nil || got != "task" {
+		t.Fatalf("independent to-do source lost: got = %q, err = %v", got, err)
 	}
 }

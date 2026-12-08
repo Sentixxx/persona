@@ -4,7 +4,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -164,7 +163,7 @@ func TestLarkFileLoopAndVariableNoteOtherModes(t *testing.T) {
 			if err != nil || decision != tc.want || len(cards) != tc.cards {
 				t.Fatalf("decision=%q reason=%q err=%v cards=%d, want %q/%d", decision, reason, err, len(cards), tc.want, tc.cards)
 			}
-			if len(cards) > 0 && (cards[0].ToolName != tc.title || !strings.Contains(cards[0].Summary, "整条显示")) {
+			if len(cards) > 0 && (cards[0].ToolName != tc.title || cards[0].GatedCommand == nil || !cards[0].GatedCommand.Script) {
 				t.Fatalf("card %q %q, want the whole command on a %q card", cards[0].ToolName, cards[0].Summary, tc.title)
 			}
 		})

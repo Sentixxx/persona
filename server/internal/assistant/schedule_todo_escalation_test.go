@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/availability"
 	"github.com/nwverse/persona/server/internal/db"
 )
 
@@ -69,7 +70,7 @@ func TestScheduledTodoTaskLeaderEscalation(t *testing.T) {
 			}
 			reviews := 0
 			for _, event := range testEvents(s) {
-				if event.Kind == taskReviewedEvent && event.Detail["todo"] == worker.ID {
+				if event.Kind == availability.TaskReviewedEvent && event.Detail["todo"] == worker.ID {
 					reviews++
 					if event.Detail["conversation"] != supervisor {
 						t.Fatalf("the decision used an Agent reference instead of the conversation above it: %+v", event.Detail)

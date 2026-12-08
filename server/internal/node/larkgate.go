@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/shellcmd"
+	"mvdan.cc/sh/v3/syntax"
 )
 
 // The assistant's skills call HTTP APIs as the user through commands (`<command> METHOD PATH [BODY]`, the
@@ -52,23 +53,69 @@ type larkCall struct {
 	Risk string   // lark-cli's own risk level for a "CLI" call: read | write | high-risk-write ("" unknown, larkCLIMissing)
 	Args []string // lark-cli's arguments, for the phone card
 
-	fileBody     bool // an @file body input whose content can change between check time and send time (#8413)
-	relFile      bool // a relative @file body or query input, read from the conversation's directory (classifyLark, #8404)
-	queryUnknown bool // execution-time stdin, expansion, or -G data cannot be bound to a query-confirmed grant
-	dataInQuery  bool // -G moved the parsed data argument to the query, leaving the actual request body empty
+	downloadLocal     bool // the message resource shortcut and its inputs describe a local file save
+	fileBody          bool // an @file body input whose content can change between check time and send time (#8413)
+	fileBodyTruncated bool // true only when readBodyFileMeta actually clipped @file past 4000 runes
+	fileBodyAmbiguous bool // true when the full @file bytes failed decodeGateJSON as an ambiguous/non-canonical JSON payload
+	opaqueBody        bool // HTTP request body could not be inspected as an unambiguous bounded JSON object (gateproxy.go)
+	bodyLiteral       bool // the shell passes Body on as read: a $ in it is literal, not an expansion (#22201)
+	relFile           bool // a relative @file body or query input, read from the conversation's directory (classifyLark, #8404)
+	queryUnknown      bool // execution-time stdin, expansion, or -G data cannot be bound to a query-confirmed grant
+	dataInQuery       bool // -G moved the parsed data argument to the query, leaving the actual request body empty
+	unverified        bool // call carried dynamic flags/paths, unsafe argument substitutions, or unverified remote/relative-file context
 }
 
 // larkVerdict: what the gate makes of a whole Bash command.
 type larkVerdict struct {
-	calls    []larkCall
-	deny     string // why the command is refused
-	other    bool   // something besides gated calls and filters: the usual permission flow decides
-	unsure   bool   // a command-word substitution prevents bypass and requires whole-command confirmation
-	unparsed bool   // the command could not be split into its parts at all
-	unknown  bool   // a CLI call or indirect execution could not be classified
-	dynamic  bool   // an expansion supplies an executable name
-	cliWrite bool   // a lark-cli call that is not a known read, even in a command the gate cannot follow
-	unread   []int  // gates (indexes in the config's Gates) called in a way the gate could not read
+	calls                    []larkCall
+	deny                     string // why the command is refused
+	other                    bool   // something besides gated calls and filters: the usual permission flow decides
+	unsure                   bool   // a command-word substitution prevents bypass and requires whole-command confirmation
+	unparsed                 bool   // the command could not be split into its parts at all
+	unknown                  bool   // a CLI call or indirect execution could not be classified
+	dynamic                  bool   // an expansion supplies an executable name
+	cliWrite                 bool   // a lark-cli call that is not a known read, even in a command the gate cannot follow
+	unread                   []int  // gates (indexes in the config's Gates) called in a way the gate could not read
+	nonCallMentionsGateOrCLI bool   // any non-call segment, assignment, redirect or wrapper mentions lark-cli or a gate
+	executableEnv            bool   // an untrusted executable-loading environment assignment (PATH, LD_*, etc.) appeared
+}
+
+// larkCLICommandUsesShim proves that every CLI invocation uses the prepared PATH.
+// Paths, wrappers, assignments and opaque scripts must keep the static gate: a
+// prepared session alone does not make the real binary pass through the shim.
+func larkCLICommandUsesShim(command string) bool {
+	tree, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(command), "")
+	if err != nil {
+		return false
+	}
+	safe, cli := true, false
+	syntax.Walk(tree, func(node syntax.Node) bool {
+		if node == nil || !safe {
+			return false
+		}
+		switch x := node.(type) {
+		case *syntax.File:
+		case *syntax.Stmt:
+			safe = !x.Background && !x.Coprocess && !x.Negated && len(x.Redirs) == 0
+		case *syntax.BinaryCmd:
+			safe = x.Op == syntax.Pipe || x.Op == syntax.PipeAll || x.Op == syntax.AndStmt || x.Op == syntax.OrStmt
+		case *syntax.CallExpr:
+			words, ok := literalOnlyWords(x.Args)
+			if !ok || len(words) == 0 || len(x.Assigns) != 0 {
+				safe = false
+			} else if words[0] == "lark-cli" {
+				cli = true
+			} else {
+				// Shell builtins such as printf -v can replace PATH before a later call.
+				safe = words[0] != "cd" && words[0] != "printf" && isLarkFilter(words)
+			}
+			return false // literalOnlyWords already excluded executable argument expansions
+		default:
+			safe = false
+		}
+		return safe
+	})
+	return safe && cli
 }
 
 // larkGate decides an assistant Bash call (see the top of the file); nil leaves it to the usual permission flow.
@@ -96,6 +143,7 @@ type larkCheckOutcome struct {
 	pending    bool
 	dismiss    bool
 	approvalID string
+	reasonCode string
 	userDenied bool
 	userNote   string
 }
@@ -123,16 +171,94 @@ func (n *Node) larkCheckOutcome(ctx context.Context, session, cwd, command strin
 	remote := n.isRemoteRuntimeSession(session)
 	confirmWrites := inSpace || remote
 	mode, _ := n.modesOf(session)
-	bypass := !confirmWrites && mode == proto.ModeBypass && n.isAssistantSession(session) && n.guestOf(session) == nil
+	guest := n.guestOf(session) != nil
+	bypass := !confirmWrites && mode == proto.ModeBypass && n.isAssistantSession(session) && !guest
+	origin, launchCwd := n.assistantOriginCwd(session)
+	effectivePolicy := cfg.Policy
+	if n.assistantLarkInvalid() {
+		effectivePolicy = proto.CommandGatePolicy{}
+	}
+	// autoApprove: the opt-in full_access_auto_approve policy (#25228). In an owner's local, non-Inbox Full access
+	// Assistant conversation (bypass already excludes spaces, remote runtimes and guests) nothing asks: what would raise
+	// a card is let through, with bypass grants for parsed proxied calls. Refusals stay: deny rules, secret and
+	// credential denials, Inbox limits, and requests the gate cannot bind (proxied writes inside scripts, unknown queries).
+	autoApprove := bypass && origin != originInbox && effectivePolicy.FullAccessAutoApprove
+	downloadOpts := larkDownloadOpts{
+		remote:      remote,
+		relaxedPath: effectivePolicy.AllowLocalDownloadPaths && !remote && !inSpace && origin != originInbox && !guest,
+		cwd:         cwd,
+		home:        n.home,
+		stateDirs:   []string{n.dir, identity.DataDir(n.home)},
+		secretCheck: n.inboxSecretPathDeniedIn,
+	}
 	// Only bypass reads file-driven read loops and notes through path variables as what they are (#15860): every
 	// other mode keeps the usual reading and its cards.
-	analysisCommand := normalizeLarkCommandRelaxed(command, cwd, cfg.Gates, nil, bypass)
-	v := classifyLarkRelaxed(command, cfg.Gates, cwd, n.larkCLIRisk(cfg), n.larkLoginPATH, bypass)
+	analysisCommand := normalizeLarkCommandRelaxed(command, cwd, cfg.Gates, nil, nil, bypass)
+	v := classifyLarkRelaxedWithPolicy(command, cfg.Gates, cwd, n.larkCLIRisk(cfg), n.larkTrustedPATH(cfg), bypass, downloadOpts)
 	if n.assistantLarkInvalid() && (len(v.calls) > 0 || len(v.unread) > 0 || v.unknown || v.cliWrite) {
 		return larkCheckOutcome{decision: "deny", reason: i18n.T(i18n.From(ctx), "node-larkgate.refresh_unavailable")}, nil
 	}
-	origin, launchCwd := n.assistantOriginCwd(session)
-	if !remote && v.deny == "" && !v.unparsed && !v.unsure && len(v.calls) == 0 && len(v.unread) == 1 {
+	// Opt-in Legacy Adapter for permissionTierGateway (default false to keep 100% legacy compatibility).
+	var gatewayTier2 *gatewayVerdict
+	if n.RelaxCompoundReadOnlyGate() && !n.assistantLarkInvalid() {
+		gwLaunchCwd := launchCwd
+		if gwLaunchCwd == "" && bypass && n.state != nil {
+			st, _ := n.state.get(session)
+			gwLaunchCwd = st.Cwd
+		}
+		gw := newPermissionTierGateway(policyProfile{
+			name:                              "larkgate-legacy-adapter",
+			relaxCompoundReadOnlyGate:         true,
+			strictOutboundConfirm:             confirmWrites,
+			denyOutbound:                      origin == originInbox,
+			requireApprovalForWrites:          true,
+			honorExplicitStandaloneAllowRules: true,
+			enforceOpGate:                     opGateApplies(),
+		})
+		gv := gw.evaluate(gatewayRequest{
+			command:        command,
+			toolName:       "Bash",
+			permissionMode: mode,
+			inSpace:        inSpace,
+			remote:         remote,
+			guest:          guest,
+			origin:         origin,
+			cwd:            cwd,
+			config:         cfg,
+			risk:           n.larkCLIRisk(cfg),
+			enforceOpGate:  opGateApplies(),
+			hasManagedWrapper: func(g proto.CommandGate) bool {
+				return n.hasGateUsageWrapper(gwLaunchCwd, g)
+			},
+		})
+		switch {
+		case gv.tier == tierDeny:
+			return larkCheckOutcome{
+				decision:   "deny",
+				reason:     formatLocalizedGatewayDenyReason(i18n.From(ctx), gv),
+				reasonCode: gv.reasonCode,
+			}, nil
+		case gv.tier == tier0ReadOnly && gv.decision == "allow" &&
+			bypass && !confirmWrites && !guest && origin != originInbox &&
+			v.deny == "" && (len(v.unread) > 0 || len(v.calls) > 0):
+			return larkCheckOutcome{
+				decision:   "allow",
+				reason:     gv.humanReason,
+				reasonCode: gv.reasonCode,
+			}, nil
+		case gv.tier == tier1Reversible && gv.decision == "allow" &&
+			!confirmWrites && !guest && origin != originInbox &&
+			mode != proto.ModePlan && v.deny == "" && !v.other && len(v.calls) == 1:
+			return larkCheckOutcome{
+				decision:   "allow",
+				reason:     gv.humanReason,
+				reasonCode: gv.reasonCode,
+			}, nil
+		case gv.tier == tier2OwnerApproval && !autoApprove:
+			gatewayTier2 = &gv
+		}
+	}
+	if gatewayTier2 == nil && !remote && v.deny == "" && !v.unparsed && !v.unsure && len(v.calls) == 0 && len(v.unread) == 1 {
 		g := cfg.Gates[v.unread[0]]
 		if gateUsagePipeline(command, cfg.Gates, g.Command) {
 			if launchCwd == "" && bypass && n.state != nil {
@@ -150,6 +276,16 @@ func (n *Node) larkCheckOutcome(ctx context.Context, session, cwd, command strin
 	}
 	if v.deny != "" {
 		return larkCheckOutcome{decision: "deny", reason: v.deny}, nil
+	}
+	// Defer to actual argv checks only when the command invokes the PATH shim.
+	// Direct binary paths and opaque execution still need the static decision.
+	if n.larkCLIRuntimeSession(session) && larkCLIOnlyCommand(cfg, v, command) && larkCLICommandUsesShim(command) {
+		for _, c := range v.calls {
+			if larkDecision(cfg, c) == "deny" {
+				return larkCheckOutcome{decision: "deny", reason: i18n.T(i18n.From(ctx), "node-larkgate.runtime_denied")}, nil
+			}
+		}
+		return larkCheckOutcome{}, nil
 	}
 	// classified: every call read off the command and nothing else in it that the gate cannot follow.
 	classified := !v.unparsed && !v.unknown && !v.unsure
@@ -174,6 +310,9 @@ func (n *Node) larkCheckOutcome(ctx context.Context, session, cwd, command strin
 		needsConfirmation := decision != "allow" || (confirmWrites && !larkCallRead(cfg.Gates, c))
 		if c.queryUnknown && needsConfirmation {
 			return larkCheckOutcome{decision: "deny", reason: "查询要在执行时才能确定，无法绑定这次确认；请把查询直接写在路径或 --url-query 参数里。"}, nil
+		}
+		if reason := larkInvalidClientIDReason(c); reason != "" {
+			return larkCheckOutcome{decision: "deny", reason: reason}, nil
 		}
 		classified = classified && canBypass(c)
 	}
@@ -207,21 +346,29 @@ func (n *Node) larkCheckOutcome(ctx context.Context, session, cwd, command strin
 		// Unknown CLI-related execution or an expanded command name must ask; ordinary
 		// interpreter calls and argument substitutions without a CLI name stay outside this gate.
 		// Proxy-authenticated writes above must remain standalone so their one-use grants cannot be lost.
-		if bypass && safe {
+		if gatewayTier2 == nil && bypass && safe {
 			return larkCheckOutcome{decision: "allow", reason: "Conversation permission mode allows these classified calls."}, nil
 		}
 		g, write, knownGateWrite := gateWriteDepth(cfg.Gates, analysisCommand, 0)
 		// Text naming lark-cli in a command with no call is not one: classifyLark marks unknown what could run it
 		// (larkgate_text.go), so a grep pattern or a note written to a file is no card (#8119).
-		if write || boundary || v.cliWrite || v.unknown || larkCLIRe.MatchString(analysisCommand) && !classified {
+		needsCard := write || boundary || v.cliWrite || v.unknown || larkCLIRe.MatchString(analysisCommand) && !classified
+		if gatewayTier2 != nil && (len(v.calls) > 0 || len(v.unread) > 0 || textMentionsGateOrCLI(cfg.Gates, analysisCommand)) {
+			needsCard = true
+		}
+		if needsCard && autoApprove {
+			n.grantGateCalls(cfg, session, v.calls, proto.LarkLetThrough{Kind: proto.LarkThroughBypass})
+			return larkCheckOutcome{decision: "allow", reason: "Full access auto-approve policy allows this command."}, nil
+		}
+		if needsCard && gatewayTier2 == nil && canRelaxNonGatedBypassScript(effectivePolicy, cfg, v, command, analysisCommand, bypass, origin, write, boundary) {
+			return larkCheckOutcome{}, nil
+		}
+		if needsCard {
 			ix.Kind = proto.IxPermission
 			title := wholeCommandTitle(cfg.Gates, v, analysisCommand, g, write)
 			if title != "" {
-				what := "写"
-				if wholeCommandReads(cfg.Gates, v, write) {
-					what = "读"
-				}
-				ix.ToolName, ix.Summary = title, "以你的身份在"+title+"上"+what+"（命令较复杂，整条显示）\n"+prettyBody(command)
+				ix.GatedCommand = summarizeGatedCommand(cfg.Gates, v, command)
+				ix.ToolName, ix.Summary = title, gatedCommandFallback(i18n.From(ctx), ix.GatedCommand, command)
 			} else {
 				// Nothing in the command names a gate or lark-cli: an expansion names a command (`$A POST /api/…`),
 				// which could be anything, the CLI included. Still asked, as the ordinary Bash card it is (#4890).
@@ -229,7 +376,21 @@ func (n *Node) larkCheckOutcome(ctx context.Context, session, cwd, command strin
 			}
 			ix.WriteOperation = knownGateWrite || slices.ContainsFunc(v.calls, larkKnownWrite)
 			ix.OutwardWrite = wholeCommandOutwardWrite(cfg.Gates, v, write, title)
+			describeLarkDownloadApproval(&ix, cfg.Gates, v, command, write, i18n.From(ctx))
+			if gatewayTier2 != nil && strings.TrimSpace(ix.Summary) == "" {
+				ix.Summary = i18n.T(i18n.From(ctx), "node-larkgate.gateway_approval_needed")
+			}
 			return n.confirmLark(ctx, session, ix, nil, confirmWrites, title)
+		}
+		if effectivePolicy.AllowInboxLocalReadOnlyBash &&
+			origin == originInbox &&
+			mode == proto.ModeDefault &&
+			!inSpace && !remote && !guest &&
+			!n.assistantLarkInvalid() &&
+			cuaBashVerdict(ctx, command) == "" &&
+			opBashVerdict(command) == "" &&
+			n.inboxLocalReadOnlyBash(command, cwd, launchCwd, cfg, v) {
+			return larkCheckOutcome{decision: "allow", reason: "读操作"}, nil
 		}
 		return larkCheckOutcome{}, nil
 	}
@@ -243,7 +404,7 @@ func (n *Node) larkCheckOutcome(ctx context.Context, session, cwd, command strin
 	for _, c := range v.calls {
 		decision := larkDecision(cfg, c)
 		if bypass && decision != "allow" {
-			if canBypass(c) {
+			if canBypass(c) || autoApprove {
 				bypassed = append(bypassed, c)
 				continue
 			}
@@ -257,12 +418,17 @@ func (n *Node) larkCheckOutcome(ctx context.Context, session, cwd, command strin
 			return larkCheckOutcome{decision: "deny", reason: "这个操作按配置不允许（" + c.Method + " " + c.Path + "）。"}, nil
 		case "allow":
 		default:
-			if confirmWrites || n.isAssistantSession(session) || !n.larkAlways(session, larkPattern(c)) {
+			if confirmWrites || c.isCLIResourceDownload() || n.isAssistantSession(session) || !n.larkAlways(session, larkPattern(c)) {
 				ask = append(ask, c)
 			} else {
 				covered = append(covered, c)
 			}
 		}
+	}
+	if gatewayTier2 != nil && len(ask) == 0 && len(v.calls) > 0 {
+		ask = append(ask, v.calls...)
+		bypassed = nil
+		covered = nil
 	}
 	if len(ask) == 0 {
 		n.grantGateCalls(cfg, session, bypassed, proto.LarkLetThrough{Kind: proto.LarkThroughBypass})
@@ -276,21 +442,32 @@ func (n *Node) larkCheckOutcome(ctx context.Context, session, cwd, command strin
 		return larkCheckOutcome{decision: "allow", reason: "读操作"}, nil
 	}
 	title := callTitle(cfg.Gates, ask[0])
-	ix.Kind, ix.ToolName, ix.Summary = proto.IxPermission, cmp.Or(title, "Bash"),
-		larkSummaryWithContext(cfg.Gates, ask, n.larkCardContexts(ctx, cfg, ask), i18n.From(ctx))
+	ix.Kind, ix.ToolName = proto.IxPermission, cmp.Or(title, "Bash")
+	ix.GatedCommand = summarizeGatedCommand(cfg.Gates, v, command)
+	lang := i18n.From(ctx)
+	if ix.GatedCommand.Risk == proto.GatedCommandUnknown {
+		ix.Summary = gatedCommandFallback(lang, ix.GatedCommand, command)
+	} else {
+		ix.Summary = larkSummaryWithContext(cfg.Gates, ask, n.larkCardContexts(ctx, cfg, ask), lang)
+	}
 	ix.WriteOperation = slices.ContainsFunc(ask, larkKnownWrite)
+	remember := ask
+	if confirmWrites || bypass || slices.ContainsFunc(ask, larkCall.isCLIResourceDownload) {
+		// The download's destination is a flag, outside the route-based remembered scope.
+		remember = nil
+	}
 	// The hub remembers these routes for assistant conversations and checks them again on every call.
 	ix.AlwaysKeys = nil
-	for _, c := range ask {
-		if k := "lark:" + larkPattern(c); !confirmWrites && !bypass && !slices.Contains(ix.AlwaysKeys, k) {
+	for _, c := range remember {
+		if k := "lark:" + larkPattern(c); !slices.Contains(ix.AlwaysKeys, k) {
 			ix.AlwaysKeys = append(ix.AlwaysKeys, k)
 		}
 	}
-	remember := ask
-	if confirmWrites || bypass {
-		remember = nil // hard boundaries are confirmed each time
-	}
 	ix.OutwardWrite = slices.ContainsFunc(ask, func(c larkCall) bool { return larkCallOutwardWrite(cfg.Gates, c) })
+	describeLarkDownloadApproval(&ix, cfg.Gates, v, command, false, lang)
+	if gatewayTier2 != nil && strings.TrimSpace(ix.Summary) == "" {
+		ix.Summary = i18n.T(lang, "node-larkgate.gateway_approval_needed")
+	}
 	out, err := n.confirmLark(ctx, session, ix, remember, confirmWrites, ix.ToolName)
 	if out.decision == "allow" {
 		// When the owner changed editable_text, never mint an unedited grant for the original body: the edit path
@@ -307,6 +484,45 @@ func (n *Node) larkCheckOutcome(ctx context.Context, session, cwd, command strin
 // grantGateCalls lets calls larkCheck let through for session go once through the gate proxy: those of gates with
 // Auth (lark-cli and the others carry their own credentials). through is how they were let through, which the proxy
 // tells the manager once the API has taken one (the sent-as-user ledger).
+
+// canRelaxNonGatedBypassScript implements the opt-in file-only relax_non_gated_bypass_scripts policy.
+// It applies only to local, non-Inbox, non-space, non-remote, non-guest bypassPermissions assistant sessions
+// (and never while the node's gate cache is invalidated, where effectivePolicy is zeroed).
+// All four hard redlines remain strictly enforced: credential/config denials, outward writes and gate writes,
+// explicit deny/confirm rules, and origin:inbox boundaries are never relaxed.
+func canRelaxNonGatedBypassScript(
+	policy proto.CommandGatePolicy,
+	cfg proto.AssistantLark,
+	v larkVerdict,
+	rawCommand, analysisCommand string,
+	bypass bool,
+	origin string,
+	gateWriteFound, boundary bool,
+) bool {
+	if !policy.RelaxNonGatedBypassScripts || !bypass || origin == originInbox {
+		return false
+	}
+	if v.deny != "" || gateWriteFound || boundary || v.cliWrite || len(v.unread) > 0 {
+		return false
+	}
+	if len(v.calls) > 0 && v.executableEnv {
+		return false
+	}
+	for _, c := range v.calls {
+		if c.unverified || !larkCallRead(cfg.Gates, c) || larkDecision(cfg, c) != "allow" || !larkCallCanBypass(cfg.Gates, c) {
+			return false
+		}
+	}
+	if v.unparsed {
+		return !textMentionsGateOrCLI(cfg.Gates, rawCommand) &&
+			!textMentionsGateOrCLI(cfg.Gates, analysisCommand)
+	}
+	if len(v.calls) == 0 {
+		return !textMentionsGateOrCLI(cfg.Gates, rawCommand) &&
+			!textMentionsGateOrCLI(cfg.Gates, analysisCommand)
+	}
+	return !v.nonCallMentionsGateOrCLI && !strippedHeredocsMentionGateOrCLI(rawCommand, cfg.Gates)
+}
 func (n *Node) grantGateCalls(cfg proto.AssistantLark, session string, calls []larkCall, through proto.LarkLetThrough) {
 	for _, c := range calls {
 		if c.queryUnknown {
@@ -426,14 +642,15 @@ func callTitle(gates []proto.CommandGate, c larkCall) string {
 	return ""
 }
 
-// wholeCommandReads says whether every call the gate identified is an ordinary read. An opaque non-Lark part may
-// still need the whole-command card, but does not turn those identified reads into writes. Zero calls, an explicit
-// write, an outbound/delete action, an unknown CLI risk or an expanded command name keeps the existing wording.
+// wholeCommandReads checks the calls the gate identified for outward-write routing. The card's display risk
+// separately accounts for parts of the whole command the gate could not classify.
 func wholeCommandReads(gates []proto.CommandGate, v larkVerdict, write bool) bool {
 	if write || v.cliWrite || v.dynamic || len(v.calls) == 0 {
 		return false
 	}
-	return !slices.ContainsFunc(v.calls, func(c larkCall) bool { return !larkCallRead(gates, c) || !larkBypassSafe(c) })
+	// A call whose arguments the command cannot pin down (xargs input, positional parameters) may stop being a read
+	// at run time (--dry-run=false): its card stays an outward write, for the owner, not an Agent reviewer.
+	return !slices.ContainsFunc(v.calls, func(c larkCall) bool { return c.unverified || !larkCallRead(gates, c) || !larkBypassSafe(c) })
 }
 
 // wholeCommandTitle is what a whole-command card names as the place the command acts on, from what the command
@@ -469,6 +686,9 @@ func (n *Node) confirmLark(ctx context.Context, session string, ix proto.Interac
 	if err != nil {
 		return larkCheckOutcome{}, err
 	}
+	if ix.ContinueApprovalID != "" && res.ApprovalID != string(ix.ContinueApprovalID) {
+		return larkCheckOutcome{decision: "deny", dismiss: true}, nil
+	}
 	if !ok || res.Allow == nil || !*res.Allow {
 		dismissed := res.Dismiss || res.Cancel || res.Allow == nil || !ok
 		msg := strings.TrimSpace(res.Message)
@@ -490,6 +710,7 @@ func (n *Node) confirmLark(ctx context.Context, session string, ix proto.Interac
 			pending:    res.Pending,
 			dismiss:    dismissed,
 			approvalID: res.ApprovalID,
+			reasonCode: res.Reason,
 		}
 		if ok && res.UserDenied() && !res.Pending {
 			out.userDenied = true

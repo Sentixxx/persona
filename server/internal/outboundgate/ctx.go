@@ -39,5 +39,5 @@ func AuthorityOf(ctx context.Context) (nodegraphwire.Authority, bool) {
 
 func hasAuthority(auth nodegraphwire.Authority) bool {
 	return !auth.Principal.IsZero() || !auth.Target.IsZero() || auth.Action != "" ||
-		len(auth.Chain) > 0 || len(auth.Perms) > 0 || auth.ExpiresAt != nil
+		len(auth.Chain) > 0 || len(auth.Perms) > 0 || !auth.ExpiresAt.IsZero()
 }

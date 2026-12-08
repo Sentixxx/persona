@@ -135,7 +135,7 @@ const StackCount = createContext(0);
  *  which opens them all; opened, "Show first only" in the same place, which folds them back. */
 const QueueSlot = createContext<{ position: number; total: number; open: boolean; onToggle: () => void } | null>(null);
 
-export function Card({ title, titleContent, kicker, onDismiss, skip, busy, children, footer, looking = false, cardKeys, tapGuard }: { title: string; titleContent?: React.ReactNode; kicker: string; onDismiss?: () => void; skip?: { run: () => void; error?: string }; busy?: boolean; children: React.ReactNode; footer: React.ReactNode; looking?: boolean; cardKeys?: CardKeys; tapGuard?: { ref: RefObject<HTMLDivElement | null> } }) {
+export function Card({ title, titleContent, kicker, onDismiss, skip, busy, children, footer, looking = false, cardKeys, tapGuard, previewWhenTitleHidden }: { title: string; titleContent?: React.ReactNode; kicker: string; onDismiss?: () => void; skip?: { run: () => void; error?: string }; busy?: boolean; children: React.ReactNode; footer: React.ReactNode; looking?: boolean; cardKeys?: CardKeys; tapGuard?: { ref: RefObject<HTMLDivElement | null> }; previewWhenTitleHidden?: boolean }) {
   const marks = useContext(CardMarks);
   const sending = useContext(SendingAnswer);
   const from = useContext(AskedFrom);
@@ -153,10 +153,9 @@ export function Card({ title, titleContent, kicker, onDismiss, skip, busy, child
     report(cutKey, cut);
     return () => report(cutKey, false);
   }, [report, cutKey, cut]);
-  const answers = about && about !== title ? `${title} · ${about}` : title;
-  // said while what it answers is out of view: always for a card that asks more than its title (a command, a plan), for
-  // one that asks only its title (a question) while the title is out of view too, never a repeat of what is in view
-  const says = cut && (answers !== title || !titleShown);
+  const answers = about && about !== title ? (previewWhenTitleHidden ? about : `${title} · ${about}`) : title;
+  // A gated script already puts its summary near the title. Use the compact footer preview when that header scrolls away.
+  const says = cut && (!titleShown || (!previewWhenTitleHidden && answers !== title));
   // brings the whole card into view (its title and command over its answers) and the focus onto it, as the line goes
   const reveal = (e: React.MouseEvent<HTMLButtonElement>) => {
     const card = e.currentTarget.closest<HTMLElement>("[data-pending-card]");

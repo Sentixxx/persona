@@ -235,6 +235,7 @@ type Item struct {
 type Store struct {
 	readOnly bool
 	Dir      string
+	meta     metaCache // decoded chats' and projects' meta.json (meta_cache.go)
 	mu       sync.Mutex
 	metaMu   sync.Mutex // acquire before mu when both are needed (projectInput reads Log under metaMu)
 	applyMu  sync.Mutex
@@ -278,7 +279,9 @@ type Store struct {
 	// settled: the zone every file was last moved into without an error (Rezone skips the walk while it holds).
 	settled string
 	// ingestWrite is a per-store failure-injection seam; nil uses fsync and atomic replacement.
-	ingestWrite func(string, []byte) error
+	ingestWrite   func(string, []byte) error
+	ingestAppend  func(string, []byte) error // nil uses the durable log append
+	archiveClosed bool                       // under mu, after the manager starts releasing the data directory
 	// search is the search index over the files (search_index.go): its own locks, leaves.
 	search searchIndex
 }
@@ -391,7 +394,7 @@ func writeIfMissing(p string, content func() string) error {
 
 func (s *Store) Chat(id string) (*Chat, bool) {
 	var c Chat
-	ok, err := readJSON(s.path(KindChat, id, "meta.json"), &c)
+	ok, err := s.readMeta(s.path(KindChat, id, "meta.json"), &c)
 	if !ok || err != nil {
 		return nil, false
 	}
@@ -417,7 +420,7 @@ func (s *Store) PutPerson(p *Person) error {
 
 func (s *Store) Project(slug string) (*Project, bool) {
 	var p Project
-	ok, err := readJSON(s.path(KindProject, slug, "meta.json"), &p)
+	ok, err := s.readMeta(s.path(KindProject, slug, "meta.json"), &p)
 	if !ok || err != nil {
 		return nil, false
 	}
@@ -807,6 +810,7 @@ func (s *Store) PruneBySource(now time.Time, textDays int, attachmentDays func(s
 			}
 		}
 		_ = s.pruneReceipts(id, textCut, zone)
+		_ = s.compactLedgerDelta(id, true)
 		entries, _ := os.ReadDir(s.path(KindChat, id, "attachments"))
 		if len(entries) == 0 {
 			continue

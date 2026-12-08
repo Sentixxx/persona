@@ -17,12 +17,14 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
@@ -115,9 +117,8 @@ type gateKey struct {
 type gateGrant struct {
 	command, method, path, query string
 	account                      string
-	body                         any    // the JSON body confirmed, when bodyBound (nil there is JSON null)
-	bodyBound                    bool   // false: any body (not JSON, cut short, an upload, $… in it)
-	bodyUseNumber                bool   // an edited grant compares JSON numbers without float64 rounding
+	body                         any    // the JSON body confirmed, numbers as json.Number, when bodyBound (nil there is JSON null)
+	bodyBound                    bool   // false: any body (not JSON, cut short, an upload, a shell expansion in it)
 	rewriteBody                  []byte // when set, proxy forwards these JSON bytes instead of the matched original body
 	until                        time.Time
 	// session is the conversation larkCheck decided for, and through how it let the call through: what the ledger says
@@ -551,11 +552,19 @@ func gateAgentRequestAccount(g proto.CommandGate, r *http.Request) string {
 func (p *gateProxy) grant(command, session string, c larkCall, through proto.LarkLetThrough) {
 	g := gateGrant{command: command, method: strings.ToUpper(c.Method), path: c.Path, query: gateQueryKey(c.Query), account: c.Account, until: time.Now().Add(gateGrantFor),
 		session: session, through: through}
-	// $ in it: the shell fills it in when the command runs, so the body sent is not the one on the card.
-	if !strings.Contains(c.Body, "$") {
-		var v any
-		if json.Unmarshal([]byte(c.Body), &v) == nil {
+	// A $ the shell expands is filled in when the command runs, so the body sent is not the one on the card: it goes
+	// with any body. A $ the parser proved literal (single quotes, \$, a file's content: bodyLiteral) is part of the
+	// confirmed body like any other character (#22201).
+	if c.bodyLiteral || !strings.Contains(c.Body, "$") {
+		if c.fileBodyAmbiguous {
+			g.body, g.bodyBound = unmatchableGateBody{}, true
+		} else if v, ok := decodeGateJSON([]byte(c.Body)); ok {
 			g.body, g.bodyBound = v, true
+		} else if !c.fileBodyTruncated && isAmbiguousJSONPayload([]byte(c.Body)) {
+			// Ambiguous or non-canonical JSON (duplicate/case-folded keys, depth > gateJSONDepthMax, BOM/Cf prefix,
+			// invalid UTF-8, lone UTF-16 surrogates, or trailing JSON tokens) must fail closed rather than falling
+			// back to an unbound wildcard grant.
+			g.body, g.bodyBound = unmatchableGateBody{}, true
 		}
 	}
 	p.mu.Lock()
@@ -584,9 +593,10 @@ func gateQueryKey(raw string) string {
 // for no conversation, nor any when it has none. It returns the grant.
 func (p *gateProxy) take(k gateKey, method, path, query, account string, body []byte, isJSON bool) (gateGrant, bool) {
 	var sent any
-	parsed := isJSON && json.Unmarshal(body, &sent) == nil
-	var sentNumbers any
-	numbersParsed, numbersTried := false, false
+	parsed := false
+	if isJSON {
+		sent, parsed = decodeGateJSON(body)
+	}
 	query = gateQueryKey(query)
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -601,27 +611,314 @@ func (p *gateProxy) take(k gateKey, method, path, query, account string, body []
 		if g.session != "" && k.session != "" && g.session != k.session {
 			continue
 		}
-		candidate, candidateParsed := sent, parsed
-		if g.bodyUseNumber {
-			if !numbersTried {
-				numbersTried = true
-				dec := json.NewDecoder(bytes.NewReader(body))
-				dec.UseNumber()
-				numbersParsed = isJSON && dec.Decode(&sentNumbers) == nil
-				if numbersParsed {
-					var extra any
-					numbersParsed = dec.Decode(&extra) == io.EOF
-				}
-			}
-			candidate, candidateParsed = sentNumbers, numbersParsed
-		}
-		if g.bodyBound && (!candidateParsed || !reflect.DeepEqual(g.body, candidate)) {
+		if g.bodyBound && (!parsed || !gateJSONEqual(g.body, sent)) {
 			continue
 		}
 		p.grants = slices.Delete(p.grants, i, i+1)
 		return g, true
 	}
 	return gateGrant{}, false
+}
+
+// gateJSONExponentMax bounds the exponent a JSON number in a compared body may be written with. Past it a number
+// matches nothing, not even itself: no message the phone confirms needs one, and the bound keeps an exponent the
+// sender chose from deciding how much work a comparison is.
+const gateJSONExponentMax = 1000
+
+// unmatchableGateBody is a sentinel bound body that never matches any request body in gateJSONEqual.
+type unmatchableGateBody struct{}
+
+// gateJSONDepthMax bounds nesting while decoding JSON bodies for grant matching and rule inspection.
+const gateJSONDepthMax = 256
+
+// canonicalFoldKey maps s to a canonical string such that strings.EqualFold(a, b) iff
+// canonicalFoldKey(a) == canonicalFoldKey(b), including Unicode fold cycles (e.g. 's'/'S'/'ſ', 'k'/'K'/'K').
+func canonicalFoldKey(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		if r < utf8.RuneSelf {
+			if r >= 'a' && r <= 'z' {
+				r -= 'a' - 'A'
+			}
+			b.WriteByte(byte(r))
+			continue
+		}
+		min := r
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			if f < min {
+				min = f
+			}
+		}
+		b.WriteRune(min)
+	}
+	return b.String()
+}
+
+// isAmbiguousJSONPayload reports whether raw (which already failed decodeGateJSON) is an ambiguous or non-canonical
+// JSON payload rather than ordinary plain text: invalid UTF-8, valid JSON with BOM/format-char prefix, duplicate or
+// case-folded keys, depth > gateJSONDepthMax, lone surrogates, or a JSON value followed by trailing data/tokens.
+func isAmbiguousJSONPayload(raw []byte) bool {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return false
+	}
+	if !utf8.Valid(raw) {
+		return true
+	}
+	trimmed := bytes.TrimLeftFunc(raw, func(r rune) bool { return unicode.IsSpace(r) || unicode.Is(unicode.Cf, r) })
+	if len(trimmed) == 0 {
+		return false
+	}
+	if json.Valid(trimmed) {
+		return true
+	}
+	var first any
+	return json.NewDecoder(bytes.NewReader(trimmed)).Decode(&first) == nil
+}
+
+func parseHex4(data []byte, at int) (uint16, bool) {
+	if at+4 > len(data) {
+		return 0, false
+	}
+	var v uint16
+	for i := 0; i < 4; i++ {
+		c := data[at+i]
+		v <<= 4
+		switch {
+		case c >= '0' && c <= '9':
+			v |= uint16(c - '0')
+		case c >= 'a' && c <= 'f':
+			v |= uint16(c - 'a' + 10)
+		case c >= 'A' && c <= 'F':
+			v |= uint16(c - 'A' + 10)
+		default:
+			return 0, false
+		}
+	}
+	return v, true
+}
+
+// hasUnpairedJSONSurrogate reports whether data contains an unpaired UTF-16 surrogate escape (\uD800-\uDFFF)
+// inside a JSON string literal. Go's encoding/json silently maps lone surrogates to U+FFFD, masking payload
+// differences against non-Go upstreams.
+func hasUnpairedJSONSurrogate(data []byte) bool {
+	inStr := false
+	for i := 0; i < len(data); i++ {
+		c := data[i]
+		if !inStr {
+			if c == '"' {
+				inStr = true
+			}
+			continue
+		}
+		if c == '"' {
+			inStr = false
+			continue
+		}
+		if c != '\\' {
+			continue
+		}
+		i++
+		if i >= len(data) {
+			return false
+		}
+		if data[i] != 'u' {
+			continue
+		}
+		u1, ok := parseHex4(data, i+1)
+		if !ok {
+			continue
+		}
+		i += 4
+		if u1 >= 0xD800 && u1 <= 0xDBFF {
+			if i+6 >= len(data) || data[i+1] != '\\' || data[i+2] != 'u' {
+				return true
+			}
+			u2, ok := parseHex4(data, i+3)
+			if !ok || u2 < 0xDC00 || u2 > 0xDFFF {
+				return true
+			}
+			i += 6
+		} else if u1 >= 0xDC00 && u1 <= 0xDFFF {
+			return true
+		}
+	}
+	return false
+}
+
+// decodeGateJSON reads data as exactly one valid UTF-8 JSON value with nothing but whitespace after it, rejecting
+// duplicate or case-folded duplicate object keys at any nesting level, unpaired UTF-16 surrogates, and keeping
+// numbers as written (json.Number) so gateJSONEqual compares them exactly rather than as float64.
+func decodeGateJSON(data []byte) (any, bool) {
+	if !utf8.Valid(data) || hasUnpairedJSONSurrogate(data) {
+		return nil, false
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	v, ok := decodeGateJSONValue(dec, 0)
+	if !ok {
+		return nil, false
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, false
+	}
+	return v, true
+}
+
+func decodeGateJSONValue(dec *json.Decoder, depth int) (any, bool) {
+	if depth > gateJSONDepthMax {
+		return nil, false
+	}
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, false
+	}
+	switch d := tok.(type) {
+	case json.Delim:
+		switch d {
+		case '{':
+			obj := map[string]any{}
+			folded := map[string]struct{}{}
+			for dec.More() {
+				kt, err := dec.Token()
+				if err != nil {
+					return nil, false
+				}
+				key, ok := kt.(string)
+				if !ok {
+					return nil, false
+				}
+				fk := canonicalFoldKey(key)
+				if _, dup := folded[fk]; dup {
+					return nil, false
+				}
+				folded[fk] = struct{}{}
+				val, ok := decodeGateJSONValue(dec, depth+1)
+				if !ok {
+					return nil, false
+				}
+				obj[key] = val
+			}
+			end, err := dec.Token()
+			if err != nil || end != json.Delim('}') {
+				return nil, false
+			}
+			return obj, true
+		case '[':
+			arr := []any{}
+			for dec.More() {
+				val, ok := decodeGateJSONValue(dec, depth+1)
+				if !ok {
+					return nil, false
+				}
+				arr = append(arr, val)
+			}
+			end, err := dec.Token()
+			if err != nil || end != json.Delim(']') {
+				return nil, false
+			}
+			return arr, true
+		default:
+			return nil, false
+		}
+	default:
+		return tok, true
+	}
+}
+
+func inspectableJSONObject(data []byte) bool {
+	v, ok := decodeGateJSON(data)
+	if !ok {
+		return false
+	}
+	_, isObj := v.(map[string]any)
+	return isObj
+}
+
+// gateJSONEqual reports whether two values decodeGateJSON made are the same JSON: objects whatever their key order,
+// numbers by their exact decimal value (gateJSONNumbersEqual).
+func gateJSONEqual(a, b any) bool {
+	switch x := a.(type) {
+	case nil:
+		return b == nil
+	case bool:
+		y, ok := b.(bool)
+		return ok && x == y
+	case string:
+		y, ok := b.(string)
+		return ok && x == y
+	case json.Number:
+		y, ok := b.(json.Number)
+		return ok && gateJSONNumbersEqual(string(x), string(y))
+	case []any:
+		y, ok := b.([]any)
+		if !ok || len(x) != len(y) {
+			return false
+		}
+		for i := range x {
+			if !gateJSONEqual(x[i], y[i]) {
+				return false
+			}
+		}
+		return true
+	case map[string]any:
+		y, ok := b.(map[string]any)
+		if !ok || len(x) != len(y) {
+			return false
+		}
+		for k, xv := range x {
+			yv, ok := y[k]
+			if !ok || !gateJSONEqual(xv, yv) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+// gateJSONNumbersEqual compares two JSON numbers by exact decimal value: 1 and 1.0, 100 and 1e2, 0 and -0.0 are equal,
+// 9007199254740992 and 9007199254740993 are not. A number written with an exponent past gateJSONExponentMax, or one
+// that is not a JSON number, equals nothing.
+func gateJSONNumbersEqual(a, b string) bool {
+	x, ok := gateJSONDecimalOf(a)
+	if !ok {
+		return false
+	}
+	y, ok := gateJSONDecimalOf(b)
+	return ok && x == y
+}
+
+// gateJSONDecimal is a JSON number's exact value as digits × 10^exponent: no leading or trailing zeros in digits, and
+// the zero value for zero of either sign.
+type gateJSONDecimal struct {
+	negative bool
+	digits   string
+	exponent int64
+}
+
+func gateJSONDecimalOf(s string) (gateJSONDecimal, bool) {
+	negative := strings.HasPrefix(s, "-")
+	s = strings.TrimPrefix(s, "-")
+	var exponent int64
+	if i := strings.IndexAny(s, "eE"); i >= 0 {
+		e, err := strconv.ParseInt(s[i+1:], 10, 64)
+		if err != nil || e > gateJSONExponentMax || e < -gateJSONExponentMax {
+			return gateJSONDecimal{}, false
+		}
+		exponent, s = e, s[:i]
+	}
+	whole, fraction, _ := strings.Cut(s, ".")
+	if whole == "" || strings.Trim(whole+fraction, "0123456789") != "" {
+		return gateJSONDecimal{}, false
+	}
+	digits := strings.TrimLeft(whole+fraction, "0")
+	significant := strings.TrimRight(digits, "0")
+	if significant == "" {
+		return gateJSONDecimal{}, true
+	}
+	exponent += int64(len(digits)-len(significant)) - int64(len(fraction))
+	return gateJSONDecimal{negative: negative, digits: significant, exponent: exponent}, true
 }
 
 func (p *gateProxy) pruneLocked() {
@@ -639,6 +936,10 @@ func (p *gateProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	n := p.cur.Load()
 	if !ok || n == nil {
 		http.NotFound(w, r)
+		return
+	}
+	if command == "lark-cli" {
+		n.serveLarkCLIApproval(w, r, gk, rest)
 		return
 	}
 	cfg := n.assistantLarkForGate(r.Context(), command)
@@ -683,25 +984,60 @@ func (p *gateProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	var body []byte
 	isJSON := false
-	if mt, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mt == "application/json" || strings.HasSuffix(mt, "+json") {
+	hasEncoding := slices.ContainsFunc(r.Header.Values("Content-Encoding"), func(v string) bool { return strings.TrimSpace(v) != "" })
+	cts := r.Header.Values("Content-Type")
+	jsonCT := false
+	// Reject RFC 2231 '*' continuation parameters (charset*, charset*0) which mime.ParseMediaType silently lets
+	// overwrite params["charset"], as well as any extra parameters beyond optional charset=utf-8.
+	if !hasEncoding && len(cts) == 1 && !strings.Contains(cts[0], "*") {
+		if mt, params, perr := mime.ParseMediaType(cts[0]); perr == nil && (mt == "application/json" || strings.HasSuffix(mt, "+json")) {
+			cs, hasCS := params["charset"]
+			if (!hasCS || strings.EqualFold(cs, "utf-8")) && (len(params) == 0 || (len(params) == 1 && hasCS)) {
+				jsonCT = true
+			}
+		}
+	}
+	if jsonCT {
 		if body, err = io.ReadAll(io.LimitReader(r.Body, gateBodyMax+1)); err != nil {
 			gateRefuse(w, http.StatusBadRequest, "读不完请求："+err.Error())
 			return
 		}
 		isJSON = len(body) <= gateBodyMax // longer: no rule's body matches it, nor does a body confirmed
 		if isJSON {
-			c.Body = string(body)
+			if len(bytes.TrimSpace(body)) == 0 {
+				c.Body = ""
+			} else if inspectableJSONObject(body) {
+				c.Body = string(body)
+			} else {
+				c.opaqueBody = true
+			}
 			// All of the body is in hand, so it goes on from here and not from the server's: once the proxy begins to
 			// answer, net/http closes the server's body and a read of it fails, and the transport does read it, past the
 			// body's length, to see that there was no more. Where that read comes after the API's answer has begun, the
 			// failed read closes the connection to the API with the answer half read.
 			r.Body = io.NopCloser(bytes.NewReader(body))
 		} else {
+			c.opaqueBody = true
 			r.Body = io.NopCloser(io.MultiReader(bytes.NewReader(body), gateRest(r, len(body))))
 		}
-	} else if r.ContentLength > 0 {
-		// Not read here: it goes on from the server's, to the length it says and no further (see gateRest).
-		r.Body = gateBody{gateRest(r, 0), r.Body}
+	} else {
+		if r.ContentLength != 0 {
+			c.opaqueBody = true
+		} else if r.Body != nil && r.Body != http.NoBody {
+			var peek [1]byte
+			n, perr := io.ReadFull(r.Body, peek[:])
+			if n > 0 {
+				c.opaqueBody = true
+				r.Body = gateBody{io.MultiReader(bytes.NewReader(peek[:n]), r.Body), r.Body}
+			} else if perr != nil && perr != io.EOF {
+				gateRefuse(w, http.StatusBadRequest, "读不完请求："+perr.Error())
+				return
+			}
+		}
+		if r.ContentLength > 0 {
+			// Not read here: it goes on from the server's, to the length it says and no further (see gateRest).
+			r.Body = gateBody{gateRest(r, 0), r.Body}
+		}
 	}
 	// How the call was let through, for the ledger once the API has taken it.
 	session, through := gk.session, proto.LarkLetThrough{}
@@ -716,7 +1052,7 @@ func (p *gateProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		} else if (gk.space || gk.remote || n.isRemoteRuntimeSession(session)) && !larkGateRead(g, c) {
 			gateNeedsPhone(w, command, c)
 			return
-		} else if rule, ok := firstLark(g.Rules, c); ok {
+		} else if rule, ok := firstLarkForGate(g, c); ok {
 			through = proto.LarkLetThrough{Kind: proto.LarkThroughRule, Rule: &rule}
 		}
 	case "deny":
@@ -733,7 +1069,15 @@ func (p *gateProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if len(rewriteBody) > 0 {
 		body = rewriteBody
 		isJSON = true
-		c.Body = string(body)
+		c.Body = ""
+		c.opaqueBody = false
+		if len(bytes.TrimSpace(body)) > 0 {
+			if inspectableJSONObject(body) {
+				c.Body = string(body)
+			} else {
+				c.opaqueBody = true
+			}
+		}
 		if larkDecision(cfg, c) == "deny" {
 			gateRefuse(w, http.StatusForbidden, "这个操作按配置不允许（"+c.Method+" "+c.Path+"）。")
 			return
@@ -741,6 +1085,8 @@ func (p *gateProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		r.ContentLength = int64(len(body))
 		r.Header.Del("Content-Length")
+		r.Header.Del("Content-Encoding")
+		r.Header.Set("Content-Type", "application/json; charset=utf-8")
 		r.TransferEncoding = nil
 	}
 	sw := &statusWriter{ResponseWriter: w}
@@ -752,7 +1098,7 @@ func (p *gateProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// before the API answered leaves no 2xx, and whether the API executed the call is not known: nothing is told.
 	defer func() {
 		if sw.status/100 == 2 && !larkGateRead(g, c) {
-			p.reportSent(n, proto.LarkSent{Command: command, Method: c.Method, Path: c.Path, SessionID: session, LetThrough: through}, body, isJSON, sw.reply)
+			p.reportSent(n, proto.LarkSent{Command: command, Method: c.Method, Path: c.Path, SessionID: session, LetThrough: through}, body, isJSON && !c.opaqueBody, sw.reply)
 		}
 	}()
 	if g.Relay {

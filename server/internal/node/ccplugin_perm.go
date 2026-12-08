@@ -19,7 +19,7 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// Permission, plan, and question approval bridging for Persona's Claude Code plugin
+// Permission, plan, question, and elicitation bridging for Persona's Claude Code plugin
 // (integrations/claude-code-plugin, ccplugin.go).
 //
 // Outside Claude sessions (Claude Desktop, external terminals without a tmux pane, background sessions)
@@ -266,10 +266,9 @@ func (r *ccPluginRegistry) coversAsk(sessionID, toolUseID string) bool {
 }
 
 // ccPluginServesPermissions reports whether claude c should bridge interactive permissions through the
-// Persona plugin: it must be an outside session served by the plugin, not in an external tmux pane
-// (which uses screen cards), not an assistant session, and not managed by persona-hooks.
+// Persona plugin: it must be served by the plugin, not an assistant session, and not managed by persona-hooks.
 func (n *Node) ccPluginServesPermissions(c claudeProc) bool {
-	if !ccPluginServes(n, c) || outsidePane(c) != "" {
+	if !ccPluginServes(n, c) {
 		return false
 	}
 	if n.isAssistantSession(c.SessionID) || n.hasPersonaHooks(c) {
@@ -346,22 +345,9 @@ func (n *Node) claudeArgvHasPersonaHooks(pid int) bool {
 }
 
 type ccPluginPermRequest struct {
-	SessionID      string          `json:"session_id"`
-	ReqID          string          `json:"req_id"`
-	WaitMS         int64           `json:"wait_ms"`
-	ToolName       string          `json:"tool_name"`
-	ToolInput      json.RawMessage `json:"tool_input"`
-	ToolUseID      string          `json:"tool_use_id"`
-	Cwd            string          `json:"cwd"`
-	TranscriptPath string          `json:"transcript_path"`
-	PermissionMode string          `json:"permission_mode"`
-	PromptID       string          `json:"prompt_id"`
-	AgentID        string          `json:"agent_id"`
-	AgentType      string          `json:"agent_type"`
-	MCPServer      *struct {
-		Name   string `json:"name"`
-		Source string `json:"source"`
-	} `json:"mcp_server"`
+	hookInput
+	ReqID  string `json:"req_id"`
+	WaitMS int64  `json:"wait_ms"`
 }
 
 // validCCPluginReqID matches bridge.ts's ID format: 1..128 ASCII letters, digits, '_' or '-'.
@@ -378,11 +364,12 @@ func validCCPluginReqID(id string) bool {
 	return true
 }
 
-// ccPluginPermission handles POST /claude-plugin/v1/permission: idempotently starts one card ask per
+// ccPluginPermission handles /permission and /elicitation: idempotently starts one card ask per
 // (session_id, pid, req_id) and holds the HTTP request up to wait_ms (<= 25 s), returning decide, passthrough, or renew.
-func (n *Node) ccPluginPermission(ctx context.Context, pid int, claude claudeProc, body []byte) (int, any) {
+func (n *Node) ccPluginPermission(ctx context.Context, pid int, claude claudeProc, body []byte, event string) (int, any) {
 	var req ccPluginPermRequest
-	if json.Unmarshal(body, &req) != nil || !validID(req.SessionID) || !validCCPluginReqID(req.ReqID) || req.ToolName == "" {
+	if json.Unmarshal(body, &req) != nil || !validID(req.SessionID) || !validCCPluginReqID(req.ReqID) ||
+		(event == "PermissionRequest" && req.ToolName == "") {
 		return http.StatusBadRequest, map[string]any{"error": "invalid"}
 	}
 	if !n.ccPluginServesPermissions(claude) || n.peer == nil || n.ccPlugins.classicPassedOver(req.SessionID, pid) {
@@ -401,25 +388,15 @@ func (n *Node) ccPluginPermission(ctx context.Context, pid int, claude claudePro
 		wait = ccPluginPollMost
 	}
 
-	toolInput := req.ToolInput
-	if len(toolInput) == 0 {
-		toolInput = json.RawMessage("{}")
+	in := req.hookInput
+	in.HookEventName, in.Cwd = event, cwd
+	if len(in.ToolInput) == 0 {
+		in.ToolInput = json.RawMessage("{}")
 	}
-	in := hookInput{
-		HookEventName:  "PermissionRequest",
-		SessionID:      req.SessionID,
-		TranscriptPath: req.TranscriptPath,
-		Cwd:            cwd,
-		PermissionMode: req.PermissionMode,
-		ToolName:       req.ToolName,
-		ToolInput:      toolInput,
-		ToolUseID:      req.ToolUseID,
-		PromptID:       req.PromptID,
-		AgentID:        req.AgentID,
-		AgentType:      req.AgentType,
-		MCPServer:      req.MCPServer,
+	var permKey string
+	if event == "PermissionRequest" {
+		permKey = permissionKey(in)
 	}
-	permKey := permissionKey(in)
 
 	entry, isNew, alreadyDone := n.ccPlugins.getOrCreatePerm(req, pid, permKey)
 	if alreadyDone {
@@ -533,18 +510,20 @@ func (n *Node) runCCPluginPermission(entry *ccPluginPerm, claude claudeProc, in 
 	defer stopWatch()
 
 	ix := proto.Interaction{
-		ID:        interactionID(in, ccPluginPermAttempt(entry.pid, entry.reqID)),
-		SessionID: in.SessionID,
-		Agent:     "claude",
-		Cwd:       in.Cwd,
-		CreatedAt: time.Now().UTC(),
-		ExpiresAt: time.Now().Add(ccPluginPermTTL).UTC(),
-		ToolName:  in.ToolName,
-		ToolUseID: in.ToolUseID,
-		ToolInput: in.ToolInput,
-		Resumable: true,
-		AgentID:   in.AgentID,
-		AgentType: in.AgentType,
+		ID:              interactionID(in, ccPluginPermAttempt(entry.pid, entry.reqID)),
+		SessionID:       in.SessionID,
+		Agent:           "claude",
+		Cwd:             in.Cwd,
+		CreatedAt:       time.Now().UTC(),
+		ExpiresAt:       time.Now().Add(ccPluginPermTTL).UTC(),
+		ToolName:        in.ToolName,
+		ToolUseID:       in.ToolUseID,
+		ToolInput:       in.ToolInput,
+		Resumable:       true,
+		AgentID:         in.AgentID,
+		AgentType:       in.AgentType,
+		MCPServerName:   in.MCPServerName,
+		MCPConfigSource: in.MCPConfigSource,
 	}
 	if in.MCPServer != nil {
 		ix.MCPServerName, ix.MCPConfigSource = in.MCPServer.Name, in.MCPServer.Source
@@ -565,7 +544,7 @@ func (n *Node) runCCPluginPermission(entry *ccPluginPerm, claude claudeProc, in 
 		ix.SessionTitle = filepath.Base(ix.Cwd)
 	}
 
-	decision, retry := n.askCCPluginPermission(watchCtx, in, ix)
+	decision, retry := n.askCCPluginPermission(watchCtx, claude, in, ix)
 	if retry {
 		entry.finish("retry", nil)
 		return
@@ -577,7 +556,18 @@ func (n *Node) runCCPluginPermission(entry *ccPluginPerm, claude claudeProc, in 
 	entry.finish("passthrough", nil)
 }
 
-func (n *Node) askCCPluginPermission(ctx context.Context, in hookInput, ix proto.Interaction) (decision map[string]any, retry bool) {
+func (n *Node) askCCPluginPermission(ctx context.Context, claude claudeProc, in hookInput, ix proto.Interaction) (decision map[string]any, retry bool) {
+	if in.HookEventName == "Elicitation" {
+		if !elicitationInteraction(in, &ix) {
+			return nil, false
+		}
+		res, ok, err := n.ask(ctx, ix)
+		if err != nil || !ok {
+			return nil, errors.Is(err, errNodeGone)
+		}
+		output, _ := elicitationOutput(ix, res).(map[string]any)
+		return output, false
+	}
 	switch in.ToolName {
 	case "ExitPlanMode":
 		var p struct {
@@ -605,6 +595,9 @@ func (n *Node) askCCPluginPermission(ctx context.Context, in hookInput, ix proto
 			return map[string]any{"behavior": "deny", "message": msg}, false
 		}
 		mode := cmp.Or(proto.PlanAfterMode(ix.PlanThen), res.Mode, proto.ModeBypass)
+		if desktopEntrypoint(claude.Entrypoint) {
+			mode = desktopStartMode(mode) // Desktop drops bypassPermissions, including a saved plan_then choice.
+		}
 		if n.peer != nil && res.ModeActor != nil {
 			_ = n.peer.Notify(proto.EventModeSet, proto.ModeSetEvent{SessionID: in.SessionID, From: in.PermissionMode, To: mode, Actor: res.ModeActor})
 		}

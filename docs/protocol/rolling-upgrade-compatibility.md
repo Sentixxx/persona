@@ -23,7 +23,7 @@
 | mesh node Upgrade | `jarvis-node` | `persona-node` | 接受两者 | 未协商时使用旧 Upgrade |
 | 会话创建来源 | `started_by_jarvis` | `started_by_persona` | 双读并双输出 | 双读并双输出 |
 | node runtime WS subprotocol | `jarvis-runtime.v1` | `persona-runtime.v1` | 同时接受 | 提供两者，认可任一 |
-| MCP namespace / tools | `jarvis`, `plugin_jarvis`, `mcp__jarvis__*`, `jarvis_settings` | `persona`, `plugin_persona`, `mcp__persona__*`, `persona_settings` | Normalize names without changing permission semantics; always read both transcript namespaces | New assistant sessions register only `persona` after the hub announces `persona_contracts_v1`; old or unknown hubs and resumed sessions retain both namespaces (details below) |
+| MCP namespace / tools | `jarvis`, `plugin_jarvis`, `mcp__jarvis__*`, `jarvis_settings` | `persona`, `plugin_persona`, `mcp__persona__*`, `persona_settings` | Normalize names without changing permission semantics; always read both transcript namespaces | New assistant and Claude Code Agent sessions register only `persona` after the hub announces `persona_contracts_v1`; the shared Agent `mcp.json` and its `--allowedTools` use the same snapshot; old or unknown hubs and pre-negotiation starts retain both namespaces (details below) |
 | voice delegation | `ask_jarvis` | `ask_persona` | 双读 | 无协商时旧默认 |
 | context/file XML | `jarvis-context`, `jarvis-file` | `persona-context`, `persona-file` | 解析两种，不替换任意用户内容 | 无协商时旧默认，双读 |
 | launcher 来源 | `jarvis` | `persona` | managed launcher 的 typed DTO 双读来源枚举；不修改无关的 `herdr_focus.source` | managed launcher 输出稳定旧枚举；新 reader 精确归一 |
@@ -121,7 +121,7 @@ A manager downgrade while a role-filtered supervisor is working is a deliberate 
 
 The hub sends its feature list in `devices.connected`, matching the capabilities advertised in `hello.features`.
 The devices manager forwards it as `node.configure.hub_features`; the node snapshots that list when starting an
-assistant process to choose its MCP namespace. A new Claude, Codex app-server or guest assistant registers the built-in MCP
+assistant process or a Claude Code Agent to choose its MCP namespace. A new Claude, Codex app-server or guest assistant registers the built-in MCP
 handler only as `persona` when the hub announces
 `persona_contracts_v1`. Its automatic tool permissions use the same namespace selection, so each built-in tool is
 offered once and only one built-in MCP process is needed. An old hub, an absent feature list or a connection that has
@@ -152,10 +152,20 @@ server and `personad mcp` sends the hub bare tool names, so a second namespace w
 Only `persona_settings` is listed in the assistant's tool schemas. `jarvis_settings` remains accepted by the call path
 and normalized to `persona_settings`, so an old direct call still runs without publishing a second identical schema.
 
-The shared `mcp.json` generated at node startup and checked or repaired by doctor also retains both namespaces.
-It is created before the hub handshake, and ordinary Agent launches and resumes reuse it without a per-session
-namespace decision. Doctor cannot safely narrow that file from the connected hub's capabilities alone. This
-optimization therefore applies to the per-process Claude, Codex app-server and guest assistant configurations.
+The shared `mcp.json` at the node directory (`~/.persona/mcp.json`) is the `--mcp-config` every Claude Code Agent
+start and herdr resume carries (`Node.agentMCPConfig`); the Paseo bridge reads the same file beside the runtime
+socket. It now follows the same snapshot rule as the assistant's per-process configuration (ST3a, issue #23568):
+at every Claude Agent start the node rewrites just this file from `hubSupportsPersonaContracts()`, and the start's
+`--allowedTools` list (`agentAllowedToolsWith`) uses the identical selection, so the registered namespaces and the
+permission rules never diverge. With the announcement present the file contains only the `persona` server and the
+allow list names only `mcp__persona__<AgentOwnTools>`; without it (old hub, absent feature list, capabilities not
+yet arrived) the file keeps the identical built-in handler under both `persona` and `jarvis` and the allow list
+names both spellings. Node startup (`writeClaudeConfig`) still writes the dual file before the hub handshake, which
+is the safe default for the first connection; the in-node doctor check and `node.doctor.fix` use the live snapshot
+(`DoctorOptions.MCPContracts`, wired in `Node.doctorOptions`), while the standalone `personad node doctor` without a
+connected snapshot keeps the dual registration. The file path and the OffLauncher path matching
+(`mcpConfigsHold` against `agentMCPConfig`) are unchanged, so launcher detection and automatic resumes behave exactly
+as before in both policies.
 
 Registration and historical recognition are separate: transcript readers, task completion and supervision folding
 continue accepting `mcp__persona__*` and `mcp__jarvis__*` forever. Extension namespaces and their permission rules are
@@ -440,6 +450,22 @@ language. The node's own words are unchanged: what was Chinese is the catalog's 
 | New hub, older node | Codes the older node already sent (`orca_not_registered`, `runtime_session`, `codex_launch_preferences` without a reason…) are worded by their code; a refusal without the new data reason keeps its words. |
 | Older hub, new node | The node's words reach the client as before. Errors that had no code (a tab, pane or terminal the engine would not open, close or split; a tab name; Run Agent Here's checks; `unsupported`) now carry one, so an older hub answers them 409 with the node's words instead of 502 with its generic summary. |
 | Older clients | Fields are additive. iOS's rename alert, which looks for an English `unsupported` or `is not running` in the message, shows the hub's sentence after "Couldn't rename:" instead; the web's worktree dialog also reads the code (`unsupported`, reason `engine_unsupported`). |
+
+### A computer's home terminal space (`pane_home_space`, #24420)
+
+`panes.home` is a new node method (`func init(){ nodeRPC(...) }`, so an older node answers it as an unknown method), and
+`pane_home_space` is both a node capability and a hub feature. `POST /api/v1/machines/{mid}/panes` gains the optional
+`home` and `reuse`; the listing gains the optional `workspaces[].role` and `abilities.home_space`, and a session the
+optional `space_role`. The home space is the classic herdr workspace labelled `Persona ~/`, which herdr never gives on
+its own; herdr's own `~` workspace stays an ordinary one on every version (docs/integrations/terminal.md "Home space").
+
+| Pair | What happens |
+| --- | --- |
+| New client, new hub, new node | The client offers the home terminal on a computer whose listing says `home_space`; `{home: true, reuse}` opens or reuses a shell in the workspace marked `role: "home"`. |
+| New client, new hub, older node | The listing has no `role` and no `home_space`, so the client does not offer it there; a request that asks anyway is answered 409 `node_outdated` by the hub (the node never hears it). A node from before the handshake counts as lacking the capability (devices `nodeHas`, hub `hasCapability`); a node the hub has not heard from yet counts as able, and its "unknown method" answer is turned into the same 409. Its sessions carry no `space_role`, and it renames any workspace it is asked to. |
+| New client, older hub | No `pane_home_space` feature: the client must not ask, and gates every home request on the feature. An older hub ignores `home`: without `cwd` it answers 400 `workspace_id is required`, but with `cwd` it opens an ordinary shell (`panes.new`) in the first workspace, or a new one for the folder, not in the home space. A newer node's `role` and `home_space` still pass through the older hub's raw listing and mean nothing without the feature. An older hub or manager decodes sessions without `space_role` and drops it, so a client reads a session without it as in an ordinary space. A newer node's `home_space_rename` refusal reaches the client in the node's words, without the older hub's translation. |
+| Older client, new hub or node | The fields are optional and additive: an older client's terminal browser draws the home space as one more workspace (labelled `Persona ~/`), shows its sessions in a space of that name, ignores `space_role` and never sends `home`. A newer node leaves the home space out of its workspace catalog (`workspaces.list`), so no client's workspace tree, board or task picker lists it, and refuses to rename it (409 `home_space_rename`); herdr's own `~` workspace keeps its row and its renames on every version. |
+| Any manager | The route and the listing are the hub's relays, and the capability rides in `node.info` as every other one. Only a session's `space_role` needs a manager that knows it: an older one drops it (above). |
 
 ## Start-defaults field convergence (#11719)
 

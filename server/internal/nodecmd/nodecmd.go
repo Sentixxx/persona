@@ -98,8 +98,12 @@ func Run(ctx context.Context, stop func(), args []string, b Build) (handled bool
 		return true, runNode(ctx, rest, b)
 	case "net":
 		os.Exit(netCommand(ctx, rest, os.Stdin, os.Stdout, os.Stderr))
+	case "lark-cli-run":
+		os.Exit(nodeclient.RunLarkCLI(ctx, rest, os.Stdin, os.Stdout, os.Stderr))
 	case "hook":
 		nodeclient.RunHook(ctx, rest, os.Stdin, os.Stdout)
+	case node.CodexHookCommand:
+		node.RunCodexHook(ctx, rest, os.Stdin, os.Getenv)
 	case "launch": // a launcher kept in Settings › Models: its settings from the local node, then claude (docs/integrations/launchers.md)
 		ticket, rest, err := launchTicket(rest) // --ticket: a hand-off's values too (node/secretenv.go)
 		if err != nil || len(rest) < 1 {
@@ -143,6 +147,7 @@ func Run(ctx context.Context, stop func(), args []string, b Build) (handled bool
 		return true, json.NewEncoder(os.Stdout).Encode(nodeupdate.Check{
 			Version: b.Version, OS: runtime.GOOS, Arch: runtime.GOARCH, Program: b.Program,
 			ResidentHandover: node.ResidentHandoverSupported, SocketHandover: node.SocketHandoverSupported, AdoptionMarker: true,
+			PTYHandover: node.PTYHandoverSupported,
 		})
 	case "node-update-watch":
 		return true, runNodeUpdateWatch(ctx, rest)

@@ -482,7 +482,8 @@ func (s *Service) allOwnSettings() []ownSetting {
 				"of their model's whole window, when they run on a launcher Persona manages that declares a larger one; fewer " +
 				"tokens re-read every turn and rewritten after a long pause, while early details stay in the task ledger and the " +
 				"old conversation. 0: the launcher's window, as for every other conversation and Agent. Applies from each one's " +
-				"next message while it is idle",
+				"next message while it is idle. On Antigravity every Assistant conversation, not only these, also compacts " +
+				"silently between turns at this size",
 			Value: "0, or a whole number of tokens, 100000–10000000"},
 			get: func(ctx context.Context) (string, error) {
 				return fmt.Sprint(mainCompactWindowOf(s.settings(ctx))), nil
@@ -1622,7 +1623,7 @@ func (s *Service) setRecordingRetention(ctx context.Context, v json.RawMessage, 
 				return "", err
 			}
 			s.settingsChanged(ctx)
-			s.kbWake() // a shorter retention prunes now
+			s.knowledge.Wake() // a shorter retention prunes now
 			if days == 0 {
 				return key + " is forever: nothing is deleted for its age.", nil
 			}
@@ -1671,7 +1672,7 @@ func (s *Service) setMinutesDays(ctx context.Context, v json.RawMessage) (*ownCh
 				return "", err
 			}
 			s.settingsChanged(ctx)
-			s.kbWake() // a shorter retention prunes now
+			s.knowledge.Wake() // a shorter retention prunes now
 			return i18n.T(s.lang(ctx), "assistant-settings_tool.minutes_applied", args(s.lang(ctx))), nil
 		}}, nil
 }

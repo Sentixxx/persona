@@ -1226,6 +1226,7 @@ func TestHerdrRenames(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertTrace(t, squeeze(f.trace()), []string{
+		call("workspace.list", map[string]any{}), // the home space keeps its label (panes_home.go): checked before a rename
 		call("workspace.rename", map[string]any{"workspace_id": "w1", "label": "backend"}),
 		call("tab.rename", map[string]any{"tab_id": "w1:t1", "label": "review"}),
 		readANSI("w1:p1"), // the same box check as a message

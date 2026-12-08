@@ -216,6 +216,9 @@ func (n *Node) launcherProbe(ctx context.Context, name string, args ...string) (
 	if !shellcmd.NameRe.MatchString(name) {
 		return Probe{}, fmt.Errorf("invalid launcher %q", name)
 	}
+	if n.isAgyRemoteCLI(name, true) { // reads the list first on a cold node: a probe's answer is kept for minutes
+		name = agyAgent // the built-in remote row is agy itself, no command a probe could find (agyPaneLauncherQ)
+	}
 	if path := n.scriptLauncher(ctx, name); path != "" {
 		// A wrapper script on PATH is read, not run: the stubs below would not reach into it (pathlaunchers.go).
 		p, err := scriptProbe(path, args)

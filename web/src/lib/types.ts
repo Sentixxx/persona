@@ -175,6 +175,7 @@ export interface EngineLeg {
 
 export interface SessionCapabilities {
   takeover?: { running: boolean; can_resume: boolean; reason?: string };
+  claude_takeover?: { running: boolean; can_resume: boolean; reason?: string };
   read?: boolean;
   send?: boolean;
   interrupt?: boolean;
@@ -388,6 +389,10 @@ export interface Session {
   started_by_persona?: boolean;
   space_id?: string;
   space_name?: string;
+  /** What the node keeps the space for, when it is more than an ordinary one: "home" for the computer's home space, the
+   *  user's own shells (My terminals, docs/integrations/terminal.md §19). The web draws that space as My terminals, never
+   *  by `space_name` (lib/space-name.ts); left out for every other space and by an older hub. */
+  space_role?: string;
   space_index?: number;
   /** The space this one is nested under in its host, same machine and kind (Orca: a child worktree's parent, #2073). */
   parent_space_id?: string;
@@ -1122,6 +1127,16 @@ export interface SenderOption {
   hint?: string;
 }
 
+/** Static display facts from the node's examination of the submitted command. */
+export interface GatedCommandSummary {
+  risk: "read" | "write" | "unknown";
+  script?: boolean;
+  references?: string[];
+  interpreters?: string[];
+  line_count: number;
+  local_files?: boolean;
+}
+
 export interface Interaction {
   id: string;
   can_queue_answer?: boolean;
@@ -1152,6 +1167,7 @@ export interface Interaction {
   /** The permission mode a plan-mode session goes on in once this plan is approved (#3784). */
   plan_then?: string;
   tool_input?: Record<string, unknown>;
+  gated_command?: GatedCommandSummary;
   /** A trusted connector gate marked this as an outward write on behalf of the owner. */
   outward_write?: boolean;
   /** The outgoing text the server lets the user edit before Allow, only for an eligible outbound send/reply card. */
@@ -1313,6 +1329,9 @@ export interface AssistantInfo extends TodoReadMetadata {
   machine_handoffs?: boolean;
   /** The manager that answered, including the default whose request carried no manager header. */
   manager?: string;
+  dictation_transcription_mode?: "auto" | "hub" | "device";
+  dictation_transcription_extension?: string;
+  dictation_transcription_ready?: boolean;
   machine_id: string;
   main_machine_id?: string;
   launcher?: string;

@@ -49,7 +49,7 @@ func (s *Service) leaderBoundProject(ctx context.Context, session string) (slug,
 		return "", ""
 	}
 	slug, name = d.Project, d.Project
-	if e, err := s.kbGet(ctx); err == nil && e != nil {
+	if e, err := s.knowledge.Get(ctx); err == nil && e != nil {
 		for _, p := range e.Store.Projects() {
 			if p.Slug == slug && strings.TrimSpace(p.Name) != "" {
 				name = oneLine(p.Name)

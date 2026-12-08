@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/availability"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -1536,7 +1537,7 @@ func TestWithdrawnPlanIsNoOwnerAnswer(t *testing.T) {
 		t.Fatalf("dismissed by the owner: run %d, want 1", runs[k])
 	}
 	withdrawn := []db.WorkEvent{{Kind: taskPlanWithdrawnEvent, Detail: map[string]any{"plan": "plan_w"}},
-		{Kind: taskReviewedEvent, Detail: map[string]any{"plan": "plan_a"}}}
+		{Kind: availability.TaskReviewedEvent, Detail: map[string]any{"plan": "plan_a"}}}
 	if runs, _ := rulePlanRuns(withoutWithdrawn(plans, withdrawn)); runs[k] != 2 {
 		t.Fatalf("withdrawn by its conversation: run %d, want 2", runs[k])
 	}

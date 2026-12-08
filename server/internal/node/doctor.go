@@ -98,6 +98,14 @@ type DoctorOptions struct {
 	// SessionRoutes reports sessions reachable through more than one Persona-side route on this computer
 	// (session_routes.go, #12604); nil or returning ok=false leaves the session-routes check out.
 	SessionRoutes func(context.Context, i18n.Lang) (DoctorCheck, bool)
+	// CodexHooks checks async observation hooks in discovered homes and connected app-servers; nil omits it.
+	CodexHooks func(context.Context, i18n.Lang) (DoctorCheck, bool)
+	// MCPContracts says the connected hub announced persona_contracts_v1, so the shared Agent mcp.json the
+	// generated-files check and --fix write uses the single canonical persona namespace (legacy=false). The
+	// in-node doctor sets it from the live connection snapshot (Node.hubSupportsPersonaContracts); the standalone
+	// `personad node doctor` leaves it false, which keeps the dual persona+jarvis registration as the safe
+	// rolling-upgrade default when no negotiated snapshot is available.
+	MCPContracts bool
 	// Fix writes the generated files again when they are stale or missing, and (outside the node) writes
 	// ProcessType=Interactive into the LaunchAgent and loads it again.
 	Fix bool
@@ -122,6 +130,7 @@ func DefaultDoctorOptions() (DoctorOptions, error) {
 		ClaudeConfigDir: claudeDirOf(home), ClaudeVersion: claudeVersion, ClaudeProbe: claudeProbe,
 		Orca:          doctorOrca,
 		SessionRoutes: sessionRoutesCheckFromNode(nodeclient.SocketPath()),
+		CodexHooks:    codexHooksCheckFromNode(nodeclient.SocketPath(), home),
 	}
 	if an := (&Node{home: home, dir: dir, bin: bin}); an.agyInstalled() {
 		opts.AgyHooksFile = an.agyHooksFile()
@@ -191,7 +200,7 @@ func RunDoctor(ctx context.Context, opts DoctorOptions) DoctorReport {
 		}
 	}
 	if len(stale) > 0 {
-		if err := writeGeneratedConfig(opts.Dir, opts.Bin); err != nil {
+		if err := writeGeneratedConfig(opts.Dir, opts.Bin, !opts.MCPContracts); err != nil {
 			failed = append(failed, DoctorCheck{Name: "fix", Status: DoctorFail,
 				Detail: i18n.T(opts.Lang, "node-doctor.fix_regenerate_failed", i18n.Args{"error": err.Error()}),
 				Hint:   i18n.T(opts.Lang, "node-doctor.fix_regenerate_hint", i18n.Args{"dir": opts.Dir}), Items: []string{}})
@@ -261,6 +270,11 @@ func doctorChecks(ctx context.Context, opts DoctorOptions) DoctorReport {
 		add(checkAgyHooks(opts))
 	}
 	add(checkAgentSandboxIn(opts.Dir, opts.Lang))
+	if opts.CodexHooks != nil {
+		if c, ok := opts.CodexHooks(ctx, opts.Lang); ok {
+			add(c)
+		}
+	}
 	if opts.LaunchAgent != "" {
 		add(checkLaunchAgent(inspectLaunchAgent(ctx, opts), opts))
 	}

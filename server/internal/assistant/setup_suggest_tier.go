@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/availability"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -127,17 +128,17 @@ func (s *Service) setupTierOf(ctx context.Context) (supervisorTier, bool) {
 func setupTierCount(events []db.WorkEvent, model string, since, now time.Time) setupNumber {
 	var own []db.WorkEvent
 	for _, e := range events {
-		if e.Kind == taskReviewedEvent {
+		if e.Kind == availability.TaskReviewedEvent {
 			role, _ := e.Detail["role"].(string)
 			ran, _ := e.Detail["model"].(string)
-			if ran, _ = strip1M(ran); role != supervisorBackground || ran != model {
+			if ran, _ = strip1M(ran); role != availability.SupervisorBackground || ran != model {
 				continue
 			}
 		}
 		own = append(own, e)
 	}
 	c := setupNumber{model: model}
-	for _, m := range summarizeSupervision(since, now, own, time.UTC).ByModel {
+	for _, m := range availability.SummarizeSupervision(since, now, own, time.UTC).ByModel {
 		c.n += m.Settled
 		c.reopened += m.Reopened
 	}

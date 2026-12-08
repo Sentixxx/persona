@@ -9,6 +9,7 @@
   "state_completed": "完了",
   "state_failed": "失敗",
   "state_canceled": "キャンセル済み",
+  "state_archived": "アーカイブ済み",
   "column_active": "進行中",
   "column_waiting": "待機中",
   "column_in_review": "レビュー待ち",

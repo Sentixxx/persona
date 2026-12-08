@@ -1249,16 +1249,17 @@ func (b *runtimeRegistry) beginWatchLocked(h *runtimeConn, id string, since int)
 // yet (with the sequence and generation of each attempt), and the sessions it now runs that another runtime started
 // for the hub lately, which it has not been told of yet (runtime.driven).
 func (b *runtimeRegistry) setSessions(h *runtimeConn, list []proto.Session) (map[string]runtimeWatchAttempt, []string) {
-	return b.setSessionList(h, list, nil, nil)
+	return b.setSessionList(h, list, agyRowExtras{}, nil)
 }
 
-func (b *runtimeRegistry) setSessionList(h *runtimeConn, list []proto.Session, agyPaneBackground map[string][]proto.BackgroundTask, waits map[runtimeInputKey]runtimeInputReport) (map[string]runtimeWatchAttempt, []string) {
+func (b *runtimeRegistry) setSessionList(h *runtimeConn, list []proto.Session, agy agyRowExtras, waits map[runtimeInputKey]runtimeInputReport) (map[string]runtimeWatchAttempt, []string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	h.mu.Lock()
 	h.sessions = list
 	h.sessionsListed = true
-	h.agyPaneBackground = agyPaneBackground
+	h.agyPaneBackground = agy.background
+	h.agyNative = agy.native
 	h.inputWaits = b.reconcileInputs(h, list, waits)
 	if h.hello.Runtime == agyRuntimeID && h.daemon == "" {
 		h.agyPreviews = nextAgyPreviews(h.agyPreviews, list)
@@ -1365,6 +1366,33 @@ func (b *runtimeRegistry) ownerOf(id string) *runtimeConn {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.owner[id]
+}
+
+// agyNativeRows are the rows the Antigravity companion lists as conversations Persona neither started nor continued
+// (agy_native, agyexited.go), from the connections each such row is listed by now; nil when there are none.
+func (b *runtimeRegistry) agyNativeRows() map[string]bool {
+	if b == nil {
+		return nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var rows map[string]bool
+	for _, h := range b.conns {
+		h.mu.Lock()
+		if h.hello.Runtime == agyRuntimeID && h.daemon == "" {
+			for id := range h.agyNative {
+				if b.owner[id] != h {
+					continue
+				}
+				if rows == nil {
+					rows = make(map[string]bool, len(h.agyNative))
+				}
+				rows[id] = true
+			}
+		}
+		h.mu.Unlock()
+	}
+	return rows
 }
 
 // appendSessions appends every connected runtime's sessions to dst, each id once, in the order the runtimes connected:

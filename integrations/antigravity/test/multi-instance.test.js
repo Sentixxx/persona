@@ -62,6 +62,7 @@ test('custom runtime instance scopes hello, launcher, session prefix, history, a
     personadBin: wrapper,
     socketPath: node.path,
     runtime: 'agy-wrap',
+    companionSource: 'external', companionHash: 'test-hash', companionVersion: '0.2.0',
     launcher: 'agy-corp',
     displayName: 'Antigravity Wrapped',
     prefix: 'agywrap-',
@@ -77,6 +78,9 @@ test('custom runtime instance scopes hello, launcher, session prefix, history, a
   await node.ready
 
   assert.equal(node.hello.runtime, 'agy-wrap')
+  assert.equal(node.hello.companion_source, 'external')
+  assert.equal(node.hello.companion_hash, 'test-hash')
+  assert.equal(node.hello.companion_version, '0.2.0')
   assert.equal(node.hello.name, 'Antigravity Wrapped')
   assert.equal(node.hello.agent, 'agy')
   assert.equal(node.hello.launcher, 'agy-corp')
@@ -118,7 +122,7 @@ test('custom runtime instance scopes hello, launcher, session prefix, history, a
   assert.equal(acpCall?.extraEnv, 'from-node')
 })
 
-test('companion.mjs forwards multi-instance CLI flags', async (t) => {
+async function testCompanionFlags(t, flags, source) {
   const home = mkdtempSync(join(tmpdir(), 'agy-cli-multi-'))
   const agyDir = join(home, 'custom-dir')
   mkdirSync(agyDir, { recursive: true })
@@ -131,7 +135,7 @@ test('companion.mjs forwards multi-instance CLI flags', async (t) => {
   const node = await startFakeNode(t)
   const stderr = []
   const child = spawn(process.execPath, [
-    COMPANION,
+    COMPANION, ...flags,
     '--socket', node.path,
     '--agy-bin', wrapper,
     '--agy-dir', agyDir,
@@ -141,7 +145,7 @@ test('companion.mjs forwards multi-instance CLI flags', async (t) => {
     '--prefix', 'alt-',
     '--no-media-guard',
     '--no-update',
-  ], { env: { ...process.env, HOME: home }, stdio: ['ignore', 'pipe', 'pipe'] })
+  ], { env: { ...process.env, HOME: home }, stdio: ['pipe', 'pipe', 'pipe'] })
   child.stderr.on('data', (chunk) => stderr.push(String(chunk)))
   t.after(async () => {
     child.kill('SIGTERM')
@@ -150,9 +154,15 @@ test('companion.mjs forwards multi-instance CLI flags', async (t) => {
   })
 
   await node.ready
+  assert.equal(node.hello.companion_source, source)
+  assert.match(node.hello.companion_hash, /^[a-f0-9]{64}$/)
+  assert.equal(node.hello.companion_version, '0.1.0')
   assert.equal(node.hello.runtime, 'agy-alt')
   assert.equal(node.hello.name, 'Alt Agy')
   assert.equal(node.hello.agent, 'agy')
   assert.equal(node.hello.launcher, 'agy-alt')
   await until('startup log line', () => stderr.join('').includes('persona-agy-alt: started Alt Agy (agy-alt) runtime for Persona'))
-})
+}
+for (const [flags, source] of [[[], 'external'], [['--parent-stdin'], 'builtin'], [['--source', 'custom'], 'custom'], [['--parent-stdin', '--companion-source', 'external'], 'external']]) {
+  test('companion.mjs forwards CLI flags: ' + source + flags.join(' '), (t) => testCompanionFlags(t, flags, source))
+}

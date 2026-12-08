@@ -286,6 +286,18 @@ the first pages (`sessionSummaries`) is not a computer's count either while the 
 `MOCK_SESSIONS_LIST=1` and without it, with the default roster (several assistants) and `MOCK_MANAGERS=1`, and with
 `GET /api/v1/sessions` answering 500 in the browser.
 
+## A name the web gives a session row does not reach the paged list's groups (#24421)
+
+The web names a computer's home space My terminals from `space_role: "home"` on a session row (`lib/space-name.ts`),
+and every list built from rows followed it. The paged Agents list's By space is not built from rows: its groups are the
+hub's catalog, which the hub names from the first row's `space_name` and which carries no role, so on every current hub
+that group read the node's label (`Persona ~/`) while the tests, all on the complete list, passed. Wherever the web
+derives a name or a rule from a row's fields, check the paged path's groups too (`catalogGroups`, `countGroups`,
+`heldGroupForSession`) and test it with a hello that has `sessions_list`, `sessions_agents_only` and
+`sessions_catalog` (in the browser: the mock with `MOCK_SESSIONS_LIST=1 MOCK_SESSIONS_CATALOG=1 MOCK_MANAGERS=1` and
+its pins cleared, or the sidebar stays on the complete list). Where the catalog lacks the fact, learn it from the rows
+and listings the page reads (`noteHomeRows`, `noteHomeListing`) and say which group can still show the hub's name.
+
 ## A date field's change fires per typed segment; a list hidden under a narrow detail drops the focus (web audit, 2026-11-14)
 
 - `<input type="date">`, `time` and `datetime-local` fire `input` (React's `onChange`) whenever the typed segments make
@@ -767,6 +779,25 @@ The supervision feed's `body.evidence` is a separate array, not part of `body.te
 ## A cancelled frame must clear its pending marker (#2060)
 
 - An animation-frame ref used as a coalescing guard must be reset to zero whenever cleanup cancels it, including the final unmount cleanup. React StrictMode replays initial effects: a cancelled nonzero marker can then prevent every later scroll, resize and transcript change from scheduling another measurement. Test the empty-to-loaded transition under StrictMode, and exercise the actual browser; non-StrictMode component tests can miss a navigator that never appears.
+
+## A "still mounted" ref is set on mount, not only cleared (#24423)
+
+- `const alive = useRef(true)` with `useEffect(() => () => { alive.current = false }, [])` breaks under StrictMode in
+  development: React mounts, runs the cleanup, and mounts again, so the ref stays false and every `if (!alive.current)
+  return` after an `await` drops the work. Put in terminal's button spun forever in the dev server (and so in every
+  Playwright run against vite) while its component tests, rendered without StrictMode, passed. Set the ref in the same
+  effect (`alive.current = true; return () => { alive.current = false }`), and render the component under `<StrictMode>`
+  in at least one test that awaits something before it acts.
+
+## A hand-over to another page keeps its own deadline (#24423)
+
+- Put in terminal leaves a command in memory for the Terminal page and navigates there. Its first fallback ("copy it
+  after 15 s") ran in the receiving page and started only once that page showed the command's terminal; a page that
+  never got there (the shell closed on another device, so the page showed another; the computer offline; the user
+  leaving) dropped the command after a minute without a word. The sender now starts the deadline when it hands over
+  (`lib/pending-paste.ts`), so it fires wherever the user is, and the receiver gives up at once when what it shows for
+  the address is final and is not that terminal (`missedBecause`). Test the hand-over with the receiver never mounted and
+  with the address's target gone.
 
 ## Hover ownership is not an idle-fade timer (#2168)
 
@@ -1799,3 +1830,17 @@ and use the existing message outline when the passage cannot be matched in the d
 ## Keep active rolling text in flex flow inside `<button>`
 
 In Chromium, placing a child with `position: absolute` inside a shrink-to-fit (`w-fit`) `<button>` alongside `min-w-0 shrink` makes `border-box` width measurement subtract the button's horizontal padding and collapse the active label box down to ~18 px, prematurely ellipsizing short labels during blur-roll transitions. Keep the active label (`TurnStatusVerb` in `web/src/views/chat/TurnStatusCapsuleBody.tsx`) in normal flex flow so the button measures its natural width, and position only the transient outgoing ghost text (`verb.outgoing`) absolutely (`top-0 left-0 pointer-events-none`) with no inline `width` freeze.
+
+## A Playwright click on a touch page turns it into a mouse page (#24422)
+
+`locator.click()` in a context with `hasTouch` still sends mouse pointer events (`pointerType: "mouse"`). The page takes
+the first one as a mouse plugged in (`lib/viewport.ts` `useFinePointer`, its one-time mouse promotion) and switches to
+its fine-pointer layout halfway through the test: on the Terminal page the bar under the terminal moved into the header,
+the key bar stopped being the way to saved commands, and a tap on the open tab no longer opened its menu, so the phone
+run tested the desktop. A touch run uses `locator.tap()` for every press, and a long press goes through CDP
+(`Input.dispatchTouchEvent` `touchStart`, wait for the menu, `touchEnd`), since Playwright has no touch hold
+(`web/e2e/shell-tabs.mjs`). A failed hub request whose code is `internal` is shown with the hub's generic words, not the
+node's, so an e2e check on a refusal matches the action's prefix ("Couldn't rename"), not the node's text. A touch
+target checked right after its popover opens is measured by layout (`offsetHeight`), as a fading-in block is (#23000): its
+box on screen (`getBoundingClientRect`) still has the `pop-in` animation's 0.96 scale, which Playwright's
+`reducedMotion: "reduce"` does not stop for an inline animation, so a 44 px row read 42.24 px.

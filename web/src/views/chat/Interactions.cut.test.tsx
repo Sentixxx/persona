@@ -109,6 +109,25 @@ describe("a waiting card cut off below the dock's box", () => {
     expect(document.activeElement).toBe(whole);
   });
 
+  it("uses the gated risk and tool reference in the sticky footer", () => {
+    const command = "set -e\npython3 - <<'PY'\nprint('example')\nPY";
+    draw([{
+      ...permission,
+      summary: command,
+      tool_input: { command, description: "Just checking status" },
+      gated_command: { risk: "unknown", script: true, references: ["lark-cli auth status"], line_count: 4 },
+    }], true);
+    expect(card("p_1").querySelector("[data-card-answers]")).toBeNull();
+    say("p_1", true);
+    expect(card("p_1").querySelector("[data-card-answers]")).toBeNull();
+    say("p_1", true, false);
+    const line = card("p_1").querySelector<HTMLButtonElement>("[data-card-answers]")!;
+    expect(line.textContent).toBe(`${t("lib-inbox.gated_unknown")} · lark-cli auth status`);
+    expect(line.title).toBe(line.textContent);
+    expect(line.title).not.toContain("set -e");
+    expect(line.title).not.toContain("Just checking status");
+  });
+
   it("has the stack's first card say how many the stack holds while any is cut off once all are opened, and only then", () => {
     draw([question, permission]);
     // folded to the first card, it says where it stands instead; opened, the same chip folds them back

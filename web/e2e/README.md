@@ -698,3 +698,42 @@ phone widths, light and dark, and standard and large text. Save the output outsi
 ```sh
 node web/e2e/extension-web-bundle.mjs http://127.0.0.1:5173 /tmp/persona-web-bundle chromium
 ```
+
+## The Terminal page and My terminals (#24421)
+
+```sh
+MOCK_TERMINAL_STREAM=1 MOCK_TERMINAL_CONTROL=1 MOCK_TERMINAL_PANES=1 MOCK_HOME_TERMINAL=1 PORT=<hub port> python3 scripts/mock/mock_hub.py &
+(cd web && PERSONA_HUB_URL=http://127.0.0.1:<hub port> npx vite --port <web port> --strictPort &)
+node web/e2e/home-terminal.mjs http://127.0.0.1:<web port> --hub http://127.0.0.1:<hub port> --shots <out directory>
+```
+
+At 1280 × 800 and 390 × 844 (touch), light and dark, default and large text: the sidebar's Terminal row (the phone:
+Terminal in Agents +, with the Agents header's switch read in full) opens a shell in the home space with one
+`{home: true, reuse: true}` request, typing reaches it, **+** opens a second tab, the strip lists both, `/shell` after a
+reload opens the last one without asking again, the switcher says why the others cannot be picked, a computer without a
+terminal app and an offline one are said, never swapped; on the desktop also the shortcut, ⌘K (no row for a computer
+that cannot keep terminals) and the sidebar's My terminals group. At 844 × 390 (a phone on its side) the switcher, the
+strip and **+** are in the header. A failed **+** is said over its shell, goes with another tab, and its Retry asks for
+a new tab again; a failure where a closed terminal was is said there. With the mock restarted on
+`MOCK_HOME_TERMINAL=old` or `=node_old`, `--mode old` / `--mode node_old` check what an older hub or older nodes show.
+
+## Tabs and saved commands on the Terminal page (#24422)
+
+```sh
+MOCK_TERMINAL_STREAM=1 MOCK_TERMINAL_CONTROL=1 MOCK_TERMINAL_PANES=1 MOCK_HOME_TERMINAL=seeded PORT=<hub port> python3 scripts/mock/mock_hub.py &
+(cd web && PERSONA_HUB_URL=http://127.0.0.1:<hub port> npx vite --port <web port> --strictPort &)
+node web/e2e/shell-tabs.mjs http://127.0.0.1:<web port> --hub http://127.0.0.1:<hub port> --shots <out directory> [--only <run prefix>]
+```
+
+At 1280 × 800 and 390 × 844 (touch), light and dark, default and large text (`--only 390-dark` picks runs by name).
+Saved commands: the header's ⚡ (the key bar's on the phone) lists a shell's defaults under words for any pointer (on the
+phone its rows and **Edit** 44 px tall), a pick fills the prompt and the mock's `GET /mock/terminal_input` shows no
+Return reached the terminal with it; the user's Return (Enter, the key bar's Return) then runs it. Rename: the open tab's menu (a right click; on the phone a tap on the open tab), the rename
+dialog, the strip says the new name at once and after a reload, one `tabs/rename` reached the hub; a name the hub
+refuses (from the header's ⋯) goes back with its words. Close: **+** opens a tab, another tab closes at once from its ⋯
+(on the phone a long press), the open one from the header's ⋯ moves the page to the next tab, a tab with `npm` in front
+asks first (Cancel keeps it), and closing the last leaves **This terminal was closed** without asking the hub for a
+shell. Then a 360 × 740 window with a mouse (`360-light-mouse`: no key bar, the header's ⚡): its list stays 12 px
+inside the window. Screenshots: `<run>-saved-commands`, `-command-filled`, `-tab-menu`, `-rename-dialog`, `-renamed`,
+`-rename-refused`, `-other-tab-menu`, `-close-confirm`, `-all-closed`, `360-light-mouse-saved-commands`; a failing run
+leaves `<run>-FAILED.png`.

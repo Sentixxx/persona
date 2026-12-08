@@ -1,7 +1,6 @@
 package nodegraphwire
 
 import (
-	"encoding/json"
 	"time"
 )
 
@@ -34,6 +33,32 @@ const (
 	SignalCancelled SignalState = "cancelled"
 )
 
+// SignalFailureCode classifies the last delivery failure recorded on a Signal.
+type SignalFailureCode string
+
+const (
+	SignalFailureNone    SignalFailureCode = ""
+	SignalFailureRetry   SignalFailureCode = "retry"
+	SignalFailureDiscard SignalFailureCode = "discard"
+	SignalFailureHandler SignalFailureCode = "handler"
+)
+
+// Valid reports whether c is a known failure code.
+func (c SignalFailureCode) Valid() bool {
+	switch c {
+	case SignalFailureNone, SignalFailureRetry, SignalFailureDiscard, SignalFailureHandler:
+		return true
+	default:
+		return false
+	}
+}
+
+// SignalFailure records the last delivery failure on a Signal.
+type SignalFailure struct {
+	Code    SignalFailureCode `json:"code,omitzero"`
+	Message string            `json:"message,omitzero"`
+}
+
 // GrantHop identifies one directed Connection and its expected Epoch along an Authority chain.
 type GrantHop struct {
 	Edge  ConnectionID `json:"edge"`
@@ -47,7 +72,7 @@ type Authority struct {
 	Action    Action     `json:"action,omitempty"`
 	Chain     []GrantHop `json:"chain,omitempty"`
 	Perms     []Perm     `json:"perms,omitempty"`
-	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+	ExpiresAt time.Time  `json:"expires_at,omitzero"`
 }
 
 // Signal is the persistent, time-scheduled, idempotent delivery unit flowing along the Node & Connection graph: an
@@ -64,16 +89,16 @@ type Signal struct {
 	Epoch          Epoch           `json:"epoch,omitempty"`
 	LeaseEdge      ConnectionID    `json:"lease_edge,omitempty"`
 	State          SignalState     `json:"state"`
-	Payload        json.RawMessage `json:"payload,omitempty"`
+	Payload        OpaqueJSON      `json:"payload,omitempty"`
 	Attempts       int             `json:"attempts,omitempty"`
 	MaxAttempts    int             `json:"max_attempts,omitempty"`
 	Generation     ClaimGeneration `json:"generation,omitempty"`
 	LeaseOwner     LeaseOwner      `json:"lease_owner,omitempty"`
-	LeaseUntil     *time.Time      `json:"lease_until,omitempty"`
-	LastError      string          `json:"last_error,omitempty"`
+	LeaseUntil     time.Time       `json:"lease_until,omitzero"`
+	LastError      SignalFailure   `json:"last_error,omitzero"`
 	CreatedAt      time.Time       `json:"created_at"`
 	UpdatedAt      time.Time       `json:"updated_at"`
-	DeliveredAt    *time.Time      `json:"delivered_at,omitempty"`
+	DeliveredAt    time.Time       `json:"delivered_at,omitzero"`
 }
 
 // Claim identifies a leased Signal delivery attempt with its fencing generation.
@@ -95,6 +120,6 @@ type SignalFilter struct {
 	Kind           SignalKind     `json:"kind,omitempty"`
 	State          SignalState    `json:"state,omitempty"`
 	IdempotencyKey IdempotencyKey `json:"idempotency_key,omitempty"`
-	DueBefore      *time.Time     `json:"due_before,omitempty"`
+	DueBefore      time.Time      `json:"due_before,omitzero"`
 	Limit          int            `json:"limit,omitempty"`
 }

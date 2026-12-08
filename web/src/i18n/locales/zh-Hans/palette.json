@@ -48,5 +48,6 @@
   "saved_searches": "已保存的搜索",
   "save_search": "保存搜索",
   "saved_searches_failed": "无法加载搜索工具。",
-  "saved_searches_retry": "重试"
+  "saved_searches_retry": "重试",
+  "open_terminal_on": "在 {computer} 上打开终端"
 }

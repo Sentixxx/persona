@@ -16,7 +16,7 @@ func TestWholeCommandCardNamesOnlyWhatTheCommandShows(t *testing.T) {
 		`$ADMIN GET /api/rules | jq -r '.[].id' > /tmp/ids; for id in $(cat /tmp/ids); do $ADMIN DELETE /api/rules/$id; done`
 	for _, tc := range []struct {
 		name, command, tool string
-		lark                bool // the card says it writes as the user on a service
+		lark                bool // the card identifies a gated service
 		write               bool // the gate classified a known write for display routing
 	}{
 		{"scheduled report executable variable", `timeout 30 journalctl --list-boots; timeout 30 journalctl --user -b -1; O=/opt/tools/orca; [ -x "$O" ] && timeout 30 "$O" automations runs --id example --json | grep status`, "Bash", false, false},
@@ -68,14 +68,11 @@ func TestWholeCommandCardNamesOnlyWhatTheCommandShows(t *testing.T) {
 				if !strings.Contains(card.Summary, strings.TrimSpace(strings.SplitN(tc.command, ";", 2)[0])) {
 					t.Fatalf("card does not show the command: %q", card.Summary)
 				}
-				writeSummary := strings.HasPrefix(card.Summary, "以你的身份在"+tc.tool+"上写")
-				if tc.name == "unknown lark-cli shortcut with a write suffix" {
-					// The existing unknown-command summary names the service action
-					// specifically; it must not be mistaken for write routing metadata.
-					writeSummary = strings.HasPrefix(card.Summary, "以你的身份在"+tc.tool+"上改群 / 会话")
+				if got := card.GatedCommand != nil; got != tc.lark {
+					t.Fatalf("card summary %q: has gated command facts = %v, want %v", card.Summary, got, tc.lark)
 				}
-				if got := writeSummary; got != tc.lark {
-					t.Fatalf("card summary %q: says it writes on a service = %v, want %v", card.Summary, got, tc.lark)
+				if tc.lark && !tc.write && card.GatedCommand.Risk != proto.GatedCommandUnknown {
+					t.Fatalf("card labels an unverified command as %q: %q", card.GatedCommand.Risk, card.Summary)
 				}
 				if !tc.lark && (strings.Contains(card.Summary, "飞书") || strings.Contains(reason, "飞书")) {
 					t.Fatalf("a command that never names Lark is labeled Lark: summary %q, reason %q", card.Summary, reason)
@@ -112,5 +109,8 @@ func TestCommandGateReadConfirmationIsNotAWriteOperation(t *testing.T) {
 	card := cards[0]
 	if card.WriteOperation || len(card.AlwaysKeys) == 0 || !strings.HasPrefix(card.AlwaysKeys[0], "lark:GET") {
 		t.Fatalf("GET confirmation was marked as a write: %+v", card)
+	}
+	if s := card.GatedCommand; s == nil || s.Risk != proto.GatedCommandRead || len(s.References) != 1 || s.References[0] != "ex GET" {
+		t.Fatalf("GET confirmation should describe the command gate read: %+v", s)
 	}
 }

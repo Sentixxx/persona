@@ -826,28 +826,45 @@ func agyStopped(status string) bool {
 	return status == proto.StatusOffline || status == proto.StatusInterrupted
 }
 
-// agyPaneBackgroundFromRows reads the tasks the companion hides on ACP history rows.
-func agyPaneBackgroundFromRows(params json.RawMessage) map[string][]proto.BackgroundTask {
+// agyRowExtras is what the Antigravity companion says on its rows beyond what the apps see.
+type agyRowExtras struct {
+	// background: the tasks it hides on ACP history rows for a live pane (agy_pane_background).
+	background map[string][]proto.BackgroundTask
+	// native: the rows whose conversation Persona neither started nor continued (agy_native, agyexited.go).
+	native map[string]bool
+}
+
+// agyRowExtrasFrom reads both of a runtime.sessions push in one pass.
+func agyRowExtrasFrom(params json.RawMessage) agyRowExtras {
 	var push struct {
 		Sessions []struct {
-			ID    string                 `json:"session_id"`
-			Tasks []proto.BackgroundTask `json:"agy_pane_background"`
+			ID     string                 `json:"session_id"`
+			Tasks  []proto.BackgroundTask `json:"agy_pane_background"`
+			Native bool                   `json:"agy_native"`
 		} `json:"sessions"`
 	}
 	if json.Unmarshal(params, &push) != nil {
-		return nil
+		return agyRowExtras{}
 	}
-	var background map[string][]proto.BackgroundTask
+	var x agyRowExtras
 	for _, row := range push.Sessions {
-		if len(row.Tasks) == 0 || !runtimeIDRe.MatchString(row.ID) {
+		if !runtimeIDRe.MatchString(row.ID) {
 			continue
 		}
-		if background == nil {
-			background = make(map[string][]proto.BackgroundTask)
+		if len(row.Tasks) > 0 {
+			if x.background == nil {
+				x.background = make(map[string][]proto.BackgroundTask)
+			}
+			x.background[row.ID] = runtimeBackground(row.Tasks, maxRuntimeBackground, true)
 		}
-		background[row.ID] = runtimeBackground(row.Tasks, maxRuntimeBackground, true)
+		if row.Native {
+			if x.native == nil {
+				x.native = make(map[string]bool)
+			}
+			x.native[row.ID] = true
+		}
 	}
-	return background
+	return x
 }
 
 // agyPaneRuntimeRow reads the companion row and its pane inventory from the same list update.

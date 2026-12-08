@@ -116,7 +116,7 @@ func directionName(d *direction, title, projectName string) string {
 
 // projectNames are the knowledge base's project names by slug; false when it could not be read.
 func (s *Service) projectNames(ctx context.Context) (map[string]string, bool) {
-	e, err := s.kbGet(ctx)
+	e, err := s.knowledge.Get(ctx)
 	if err != nil || e == nil {
 		return nil, false
 	}

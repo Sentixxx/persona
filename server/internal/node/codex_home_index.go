@@ -34,6 +34,7 @@ type codexHomeScan struct {
 type codexHomeIndex struct {
 	mu       sync.Mutex
 	homes    map[string]*codexHomeScan
+	probes   map[string]*codexHomeRun
 	scanWait time.Duration // 0 uses codexHomeScanWait
 	listWait time.Duration // 0 uses codexHomeListWait
 }
@@ -216,6 +217,56 @@ func (i *codexHomeIndex) available(home string, deadline time.Time, scan func() 
 		return false
 	}
 	return run.ok
+}
+
+// probe runs one filesystem operation for home inside the shared bounded worker pool
+// without mutating the Codex thread registry. If a previous scan or probe for home is already
+// blocked, probe returns immediately so callers never accumulate stuck workers per home.
+func (i *codexHomeIndex) probe(home string, deadline time.Time, fn func() []string) ([]string, bool) {
+	i.mu.Lock()
+	scanWait := i.scanWait
+	if scanWait <= 0 {
+		scanWait = codexHomeScanWait
+	}
+	if s := i.homes[home]; s != nil && s.run != nil {
+		run := s.run
+		i.mu.Unlock()
+		if !waitCodexScanWithin(run.done, run.started, deadline, scanWait) || !run.ok {
+			return nil, false
+		}
+		i.mu.Lock()
+	}
+	if i.probes == nil {
+		i.probes = make(map[string]*codexHomeRun)
+	}
+	if p := i.probes[home]; p != nil {
+		i.mu.Unlock()
+		return nil, false
+	}
+	select {
+	case codexHomeScanSlots <- struct{}{}:
+	default:
+		i.mu.Unlock()
+		return nil, false
+	}
+	run := &codexHomeRun{done: make(chan struct{}), started: time.Now()}
+	i.probes[home] = run
+	i.mu.Unlock()
+	var out []string
+	go func() {
+		defer func() { <-codexHomeScanSlots }()
+		out = fn()
+		i.mu.Lock()
+		if i.probes[home] == run {
+			delete(i.probes, home)
+		}
+		close(run.done)
+		i.mu.Unlock()
+	}()
+	if !waitCodexScanWithin(run.done, run.started, deadline, scanWait) {
+		return nil, false
+	}
+	return out, true
 }
 
 func waitCodexScan(done <-chan struct{}, started, deadline time.Time) bool {

@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -10,8 +11,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/nwverse/persona/server/internal/nodegraph"
 	wire "github.com/nwverse/persona/server/internal/nodegraphwire"
+	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
@@ -61,7 +62,7 @@ func (s *NodeGraphStore) CommitGraph(ctx context.Context, req wire.CommitRequest
 				return err
 			}
 			if !ok {
-				return fmt.Errorf("%w: edge %s", nodegraph.ErrNotFound, id)
+				return fmt.Errorf("%w: edge %s", wire.ErrNotFound, id)
 			}
 			receipt.Edges = recordGraphVersion(receipt.Edges, edgePositions, saved.ID, graphEdgeVersion(saved))
 		}
@@ -85,9 +86,9 @@ func (s *NodeGraphStore) CommitGraph(ctx context.Context, req wire.CommitRequest
 		if errors.As(err, &pgErr) {
 			switch {
 			case pgErr.Code == "23505" && pgErr.ConstraintName == "nodegraph_signals_pkey":
-				err = fmt.Errorf("%w: %w", nodegraph.ErrDuplicateSignal, err)
+				err = fmt.Errorf("%w: %w", wire.ErrDuplicateSignal, err)
 			case pgErr.Code == "40001" || pgErr.Code == "40P01" || pgErr.Code == "23505":
-				err = fmt.Errorf("%w: %w", nodegraph.ErrConflict, err)
+				err = fmt.Errorf("%w: %w", wire.ErrConflict, err)
 			}
 		}
 		return wire.CommitReceipt{}, err
@@ -134,7 +135,7 @@ func checkGraphVersions(ctx context.Context, tx pgx.Tx, req wire.CommitRequest) 
 			return fmt.Errorf("edge %s: %w", check.ID, err)
 		}
 		if check.ExpectedEpoch != nil && epoch != *check.ExpectedEpoch {
-			return fmt.Errorf("%w: edge %s epoch %d", nodegraph.ErrFenced, check.ID, epoch)
+			return fmt.Errorf("%w: edge %s epoch %d", wire.ErrFenced, check.ID, epoch)
 		}
 	}
 	return nil
@@ -145,13 +146,13 @@ func checkGraphRevision(err error, revision int64, expected *int64, mustExist bo
 		if !mustExist && expected == nil {
 			return nil
 		}
-		return nodegraph.ErrConflict
+		return wire.ErrConflict
 	}
 	if err != nil {
 		return err
 	}
 	if (!mustExist && expected == nil) || (expected != nil && revision != *expected) {
-		return nodegraph.ErrConflict
+		return wire.ErrConflict
 	}
 	return nil
 }
@@ -159,7 +160,7 @@ func checkGraphRevision(err error, revision int64, expected *int64, mustExist bo
 // Indexed sessions hydrate their metadata from session_tree_nodes. Write that
 // source in this transaction so a committed lifecycle change survives the next read.
 func putCommitNode(ctx context.Context, tx pgx.Tx, n wire.Node, now time.Time) (wire.Node, error) {
-	next, isTree := nodegraph.SessionTreeNodeFromGraphNode(n)
+	next, isTree := sessionTreeNodeFromGraphNode(n)
 	if !isTree || n.ID.Kind != wire.KindSession {
 		return upsertGraphNodeAt(ctx, tx, n, now)
 	}
@@ -173,7 +174,7 @@ func putCommitNode(ctx context.Context, tx pgx.Tx, n wire.Node, now time.Time) (
 	if err != nil {
 		return wire.Node{}, err
 	}
-	patch := nodegraph.RuntimePatchFromSessionNode(next)
+	patch := runtimePatchFromSessionNode(next)
 	// RuntimeMachine is a private tree field and is omitted from graph JSON.
 	patch.RuntimeMachine = nil
 	next, err = sessiontree.ApplyRuntimePatch(cur, patch, now)
@@ -198,7 +199,7 @@ func putCommitNode(ctx context.Context, tx pgx.Tx, n wire.Node, now time.Time) (
 		return wire.Node{}, err
 	}
 	if tag.RowsAffected() != 1 {
-		return wire.Node{}, nodegraph.ErrConflict
+		return wire.Node{}, wire.ErrConflict
 	}
 	if err := moveSessionTreeBrief(ctx, tx, cur, next.ResumeHandle); err != nil {
 		return wire.Node{}, err
@@ -206,4 +207,34 @@ func putCommitNode(ctx context.Context, tx pgx.Tx, n wire.Node, now time.Time) (
 	// The session table remains authoritative. Other nodes keep their payload in nodes.meta.
 	n.Meta = nil
 	return upsertGraphNodeAt(ctx, tx, n, now)
+}
+
+// sessionTreeNodeFromGraphNode is nodegraph.SessionTreeNodeFromGraphNode: the session tree node a graph Node's Meta
+// carries. It is repeated here so internal/db, which the hub's program links, does not link the graph kernel
+// (cmd/persona-hub TestPersonaHubDoesNotLinkTheManager).
+func sessionTreeNodeFromGraphNode(n wire.Node) (proto.SessionTreeNode, bool) {
+	if len(n.Meta) == 0 {
+		return proto.SessionTreeNode{}, false
+	}
+	var out proto.SessionTreeNode
+	if err := json.Unmarshal(n.Meta, &out); err != nil || out.SessionID == "" {
+		return proto.SessionTreeNode{}, false
+	}
+	return out, true
+}
+
+// runtimePatchFromSessionNode is nodegraph.RuntimePatchFromSessionNode (repeated for the same reason): the lifecycle
+// fields a graph writer can update on a tree node.
+func runtimePatchFromSessionNode(node proto.SessionTreeNode) proto.SessionTreeRuntimePatch {
+	return proto.SessionTreeRuntimePatch{
+		Machine: node.MachineID, Session: node.SessionID, State: &node.State,
+		Dirty: &node.Workspace.Dirty, ArtifactSummary: &node.ArtifactSummary,
+		Hibernated: &node.Hibernated, Hibernating: &node.Hibernating, HibernatedAt: &node.HibernatedAt,
+		ResumeHandle: &node.ResumeHandle, RuntimeMachine: &node.RuntimeMachine,
+		RetryCount: &node.RetryCount, RetryAfter: &node.RetryAfter, RetryAnchor: &node.RetryAnchor,
+		LastError: &node.LastError, LastErrorKind: &node.LastErrorKind,
+		FinalFailureNotified: &node.FinalFailureNotified, HandoverArtifact: &node.HandoverArtifact,
+		HandoverPending: &node.HandoverPending, HandoverCount: &node.HandoverCount,
+		PredecessorRef: &node.PredecessorRef, SuccessorRef: &node.SuccessorRef,
+	}
 }

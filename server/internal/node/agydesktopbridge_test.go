@@ -145,6 +145,94 @@ func TestReadLiveAgyDesktopHub(t *testing.T) {
 	}
 }
 
+func writeAgyDesktopHubDescriptor(t *testing.T, dir string, port int, modified time.Time) {
+	t.Helper()
+	daemonDir := filepath.Join(dir, "daemon")
+	if err := os.MkdirAll(daemonDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(daemonDir, fmt.Sprintf("hub_%d.json", port))
+	body := fmt.Sprintf(`{"pid":%d,"httpPort":%d,"csrfToken":"test-token"}`, os.Getpid(), port)
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, modified, modified); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFindAgyDesktopHubDataDirs(t *testing.T) {
+	oldPlat, oldAlive := agyDesktopBridgePlatform, agyDesktopHubAlive
+	t.Cleanup(func() { agyDesktopBridgePlatform, agyDesktopHubAlive = oldPlat, oldAlive })
+	agyDesktopBridgePlatform = "darwin"
+	agyDesktopHubAlive = func(pid, port int) bool { return pid == os.Getpid() && port != 41003 }
+	for _, tt := range []struct {
+		name     string
+		primary  int
+		fallback int
+		override bool
+		explicit int
+		wantDir  string
+	}{
+		{name: "ide_fallback", fallback: 41002, wantDir: "antigravity-ide"},
+		{name: "dead_primary", primary: 41003, fallback: 41002, wantDir: "antigravity-ide"},
+		{name: "primary_first", primary: 41001, fallback: 41002, wantDir: "antigravity"},
+		{name: "explicit_only", primary: 41001, fallback: 41002, override: true, explicit: 41004, wantDir: "custom"},
+		{name: "missing_explicit", primary: 41001, fallback: 41002, override: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("USERPROFILE", home)
+			t.Setenv("ANTIGRAVITY_APP_DATA_DIR", "")
+			if tt.override {
+				t.Setenv("ANTIGRAVITY_APP_DATA_DIR", filepath.Join(home, ".gemini", "custom"))
+			}
+			for name, port := range map[string]int{"antigravity": tt.primary, "antigravity-ide": tt.fallback, "custom": tt.explicit} {
+				if port != 0 {
+					writeAgyDesktopHubDescriptor(t, filepath.Join(home, ".gemini", name), port, time.Unix(1700000000, 0))
+				}
+			}
+			got, ok := findAgyDesktopHub()
+			if tt.wantDir == "" {
+				if ok {
+					t.Fatalf("unexpected hub: %+v", got)
+				}
+			} else if want := filepath.Join(home, ".gemini", tt.wantDir); !ok || got.Dir != want {
+				t.Fatalf("got %+v, %v; want live hub in %q", got, ok, want)
+			}
+		})
+	}
+}
+
+func TestReadLiveAgyDesktopHubNewest(t *testing.T) {
+	oldAlive := agyDesktopHubAlive
+	t.Cleanup(func() { agyDesktopHubAlive = oldAlive })
+	agyDesktopHubAlive = func(pid, port int) bool { return pid == os.Getpid() && port != 41003 }
+	base := time.Unix(1700000000, 0)
+	for _, tt := range []struct {
+		name       string
+		firstTime  time.Time
+		secondTime time.Time
+		wantPort   int
+	}{
+		{"newer_higher_port", base, base.Add(time.Minute), 41002},
+		{"newer_lower_port", base.Add(time.Minute), base, 41001},
+		{"equal_mtime_higher_port", base, base, 41002},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeAgyDesktopHubDescriptor(t, dir, 41001, tt.firstTime)
+			writeAgyDesktopHubDescriptor(t, dir, 41002, tt.secondTime)
+			writeAgyDesktopHubDescriptor(t, dir, 41003, base.Add(time.Hour))
+			got, ok := readLiveAgyDesktopHub(dir)
+			if !ok || got.Dir != dir || got.PID != os.Getpid() || got.HTTPPort != tt.wantPort {
+				t.Fatalf("got %+v, %v; want live hub on port %d", got, ok, tt.wantPort)
+			}
+		})
+	}
+}
+
 func TestAgyDesktopBridgeDisabledOnNonMacOSAndWhenDesktopAbsent(t *testing.T) {
 	oldPlat, oldFind, oldCmd, oldProbe := agyDesktopBridgePlatform, findAgyDesktopHub, agyDesktopBridgeCommand, agyDesktopBridgeProbeEvery
 	t.Cleanup(func() {

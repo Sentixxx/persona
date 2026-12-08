@@ -844,7 +844,7 @@ func buildRetryDueSignal(n proto.SessionTreeNode, deliverAt time.Time, lease *no
 		Payload:        payload,
 		Attempts:       attempts,
 		MaxAttempts:    maxAttempts,
-		LastError:      lastErr,
+		LastError:      nodegraphwire.SignalFailure{Code: nodegraphwire.SignalFailureRetry, Message: lastErr},
 	}
 	if lease != nil {
 		sig.LeaseEdge = lease.ID

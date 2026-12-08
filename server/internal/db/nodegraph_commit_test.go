@@ -18,7 +18,7 @@ import (
 )
 
 func testGraphSignal(id wire.SignalID) wire.Signal {
-	return wire.Signal{ID: id, Kind: wire.SignalRetryDue, IdempotencyKey: wire.IdempotencyKey(id)}
+	return wire.Signal{ID: id, Kind: wire.SignalRetryDue, Dst: wire.TodoNodeID(string(id)), IdempotencyKey: wire.IdempotencyKey(id)}
 }
 
 func commitGraph(t *testing.T, k nodegraph.Kernel, req wire.CommitRequest) wire.CommitReceipt {
@@ -83,7 +83,7 @@ func TestNodeGraphSignalsMigration(t *testing.T) {
 					t.Fatalf("upgraded node = %+v, %v", n, err)
 				}
 				rows, err := k.ListConnections(ctx, wire.ConnFilter{})
-				if err != nil || len(rows) != 1 || rows[0].Epoch != 0 || rows[0].ExpiresAt != nil || rows[0].Revision != 7 {
+				if err != nil || len(rows) != 1 || rows[0].Epoch != 0 || !rows[0].ExpiresAt.IsZero() || rows[0].Revision != 7 {
 					t.Fatalf("upgraded edge = %+v, %v", rows, err)
 				}
 			}
@@ -428,7 +428,7 @@ func TestNodeGraphSignalRedeliveryAndAck(t *testing.T) {
 	req.Ack = &third
 	commitGraph(t, k, req)
 	rows, err := k.ListSignals(ctx, wire.SignalFilter{Dst: &s.Dst, State: wire.SignalDelivered, IdempotencyKey: s.IdempotencyKey})
-	if err != nil || len(rows) != 1 || rows[0].DeliveredAt == nil || rows[0].LeaseUntil != nil || rows[0].LeaseOwner != "" {
+	if err != nil || len(rows) != 1 || rows[0].DeliveredAt.IsZero() || !rows[0].LeaseUntil.IsZero() || rows[0].LeaseOwner != "" {
 		t.Fatalf("delivered signal = %+v, %v", rows, err)
 	}
 }
@@ -523,7 +523,7 @@ func TestNodeGraphSignalAttemptLimitAndFilters(t *testing.T) {
 	later.Kind = wire.SignalNodeWake
 	later.DeliverAt = now.Add(time.Hour)
 	commitGraph(t, k, wire.CommitRequest{Signals: []wire.Signal{first, later}})
-	rows, err := k.ListSignals(ctx, wire.SignalFilter{Dst: &first.Dst, Kind: first.Kind, DueBefore: &now, Limit: 1})
+	rows, err := k.ListSignals(ctx, wire.SignalFilter{Dst: &first.Dst, Kind: first.Kind, DueBefore: now, Limit: 1})
 	if err != nil || len(rows) != 1 || rows[0].ID != first.ID {
 		t.Fatalf("filtered signals = %+v, %v", rows, err)
 	}
@@ -539,7 +539,7 @@ func TestNodeGraphSignalAttemptLimitAndFilters(t *testing.T) {
 	}
 	c.Advance(time.Hour)
 	rows, err = k.ListSignals(ctx, wire.SignalFilter{State: wire.SignalDead})
-	if err != nil || len(rows) != 1 || rows[0].LastError != "delivery failed" || rows[0].LeaseUntil != nil {
+	if err != nil || len(rows) != 1 || rows[0].LastError.Message != "delivery failed" || !rows[0].LeaseUntil.IsZero() {
 		t.Fatalf("attempt limit = %+v, %v", rows, err)
 	}
 	got, err = k.ClaimDue(ctx, nil, "worker", 10, time.Minute)

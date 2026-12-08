@@ -6,12 +6,13 @@ import { t } from "../../i18n";
 import type { Session } from "../../lib/types";
 import { Button, Dialog, IconButton, Menu, toast, useMenu } from "../../ui/atoms";
 import { upsertSession } from "../../lib/store";
+import { ClaudeTakeoverAction, claudeForkLabel } from "./ClaudeTakeoverAction";
 
 /** Localized labels for the top-bar overflow menu entries, loaded lazily with this chunk to stay off the first screen. */
-export function takeoverMenuLabels(): { takeOver: string; continueNew: string } {
+export function takeoverMenuLabels(claude = false): { takeOver: string; continueNew: string } {
   return {
     takeOver: t("chat-takeover.takeover"),
-    continueNew: t("chat-takeover.takeover_new"),
+    continueNew: claude ? claudeForkLabel() : t("chat-takeover.takeover_new"),
   };
 }
 
@@ -19,15 +20,7 @@ export function takeoverContinueLabel(): string {
   return t("chat-takeover.takeover_new");
 }
 
-export default function TakeoverAction({
-  session,
-  variant = "default",
-  takeOverRequested = false,
-  onTakeOverConsumed,
-  continueRequested = false,
-  onContinueConsumed,
-  onPendingChange,
-}: {
+export interface TakeoverActionProps {
   session: Session;
   variant?: "default" | "compact";
   /** One-shot request from the top-bar overflow menu (e.g. Terminal view); consumed via [onTakeOverConsumed]. */
@@ -38,7 +31,21 @@ export default function TakeoverAction({
   onContinueConsumed?: () => void;
   /** True while a request or confirmation dialog is active, so hosts keep this mounted across SSE updates. */
   onPendingChange?: (pending: boolean) => void;
-}) {
+}
+
+export default function TakeoverAction(props: TakeoverActionProps) {
+  return props.session.agent === "claude" ? <ClaudeTakeoverAction {...props} /> : <CodexTakeoverAction {...props} />;
+}
+
+function CodexTakeoverAction({
+  session,
+  variant = "default",
+  takeOverRequested = false,
+  onTakeOverConsumed,
+  continueRequested = false,
+  onContinueConsumed,
+  onPendingChange,
+}: TakeoverActionProps) {
   const [plan, setPlan] = useState<CodexTakeoverPlan | null>(null);
   const [loading, setLoading] = useState(false);
   const [confirmStop, setConfirmStop] = useState(false);

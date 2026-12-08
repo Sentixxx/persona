@@ -34,6 +34,9 @@ var movedClusters = []struct {
 		"supervisorHeldCard", "supervisorHeldOnly"}},
 	{"assistant", "assistant/fleetcount/fleetcountadapt", nil, []string{"needItem", "linkItem"}},
 	{"assistant", "assistant/fleetview", nil, []string{"agentTitle", "agentPlace", "interactionDetail", "unixSeconds"}},
+	// The knowledge base as the first component on platform.Base (#22547): kb.go, kb_* and its two service files. Each
+	// name is a prefix, so kb.go and the service files are listed by their own names, not only by the kb_ prefix.
+	{"assistant", "assistant/knowledge", []string{"kb_", "kb.go", "kbhistory_service", "kbrecovery_service"}, nil},
 }
 
 const clusterHint = "put the code in the subpackage instead (docs/server/architecture.md, tracking issue #7891)"

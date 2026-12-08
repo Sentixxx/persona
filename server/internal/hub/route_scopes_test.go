@@ -154,15 +154,17 @@ func TestRouteScopes(t *testing.T) {
 	}
 }
 
-func TestCodexTakeoverRequiresFullCredentials(t *testing.T) {
+func TestTakeoverRequiresFullCredentials(t *testing.T) {
 	patterns := routePatterns(t)
-	for _, method := range []string{"GET", "POST"} {
-		pattern := method + " /api/v1/machines/{mid}/codex/{sid}/takeover"
-		if !slices.Contains(patterns, pattern) {
-			t.Fatalf("missing takeover route: %s", pattern)
-		}
-		if scope := extwire.RouteScopes[pattern]; scope != "" {
-			t.Fatalf("an extension token must not authorize takeover: %s has scope %s", pattern, scope)
+	for _, agent := range []string{"codex", "claude"} {
+		for _, method := range []string{"GET", "POST"} {
+			pattern := method + " /api/v1/machines/{mid}/" + agent + "/{sid}/takeover"
+			if !slices.Contains(patterns, pattern) {
+				t.Fatalf("missing takeover route: %s", pattern)
+			}
+			if scope := extwire.RouteScopes[pattern]; scope != "" {
+				t.Fatalf("an extension token must not authorize takeover: %s has scope %s", pattern, scope)
+			}
 		}
 	}
 }

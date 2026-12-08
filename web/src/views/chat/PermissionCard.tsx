@@ -1,13 +1,14 @@
 // Tool approval is not part of the chat's first screen: load the complete card with the first permission interaction,
 // as CommandScreenCard does. Its optional question editor is a further chunk loaded only when that action opens.
-import { Suspense, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
-import { t } from "../../i18n";
+import { Suspense, useEffect, useId, useMemo, useRef, useState, type MouseEvent } from "react";
+import { formatList, t } from "../../i18n";
 import { ApprovalImpactLine, useApprovalReview } from "./ApprovalReview";
 import { alwaysScope, offersAlways } from "../../lib/always-scope";
+import { gatedCommandRiskLabel } from "../../lib/inbox";
 import { lazyPage } from "../../lib/lazy-page";
 import { ownerApprovalAttempt, replyOwnerApproval } from "../../lib/owner-approval";
 import { cardToolName } from "../../lib/turns";
-import type { Interaction } from "../../lib/types";
+import type { GatedCommandSummary, Interaction } from "../../lib/types";
 import { Button, Kbd, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { Markdown } from "../../ui/Markdown";
@@ -41,6 +42,8 @@ function ToolPermissionCard({ ix, sourceLabel, sourceHref, onOpenSource }: { ix:
   const anyBusy = busy !== null || replyBusy;
   const sender = usePermissionSender(ix, { busy: anyBusy });
   const review = useApprovalReview(ix, sender.reviewToken);
+  // The gate's summary explains the risk. The review state still controls confirmation.
+  const impactLine = ix.gated_command && review.impact === "unknown" ? null : review.impact;
   const confirming = review.choice !== null;
   const go = async (body: Record<string, unknown>, kind: "allow" | "always" | "deny" | "deny-inline" | "dismiss") => {
     if (sending.current) return;
@@ -130,7 +133,8 @@ function ToolPermissionCard({ ix, sourceLabel, sourceHref, onOpenSource }: { ix:
   return (
     <Card
       kicker={t("chat-interactions.permission_kicker")}
-      title={t("chat-interactions.permission_title", { tool: cardToolName(ix) })}
+      title={ix.gated_command?.script ? t("chat-interactions.gated_script_title") : t("chat-interactions.permission_title", { tool: cardToolName(ix) })}
+      previewWhenTitleHidden={ix.gated_command?.script}
       cardKeys={keys}
       tapGuard={tapGuard}
       onDismiss={ix.no_hand_back ? undefined : () => void go({ dismiss: true }, "dismiss")}
@@ -177,7 +181,7 @@ function ToolPermissionCard({ ix, sourceLabel, sourceHref, onOpenSource }: { ix:
       {sender.picker}
       {editable.editor}
       {questionOpen && <Suspense fallback={null}><ApprovalQuestion ix={ix} busy={anyBusy} onClose={() => setQuestionOpen(false)} /></Suspense>}
-      <ApprovalImpactLine impact={review.impact} />
+      <ApprovalImpactLine impact={impactLine} />
       {!review.impact && !sender.hasOptions && alwaysScope(ix) && <p className="mt-2 text-label leading-relaxed text-ink-3">{alwaysScope(ix)}</p>}
     </Card>
   );
@@ -216,27 +220,8 @@ function settingsTextChange(ix: Interaction): SettingsTextChange | null {
   return { setting, before, after, note, truncated: input.truncated === true };
 }
 
-/** What the tool will do, field by field (Android PermissionRequestSummary): the agent's sentence, then the command,
- *  file or address under a small label, an edit's changes; a tool it does not know shows the hub's summary. The raw
- *  input stays one click away, open from the start only when nothing else says what the tool does. */
+/** The card's source and details. Gated commands have their own node-derived summary and command disclosure. */
 export function PermissionBody({ ix, sourceLabel, sourceHref, onOpenSource }: { ix: Interaction } & SourceLink) {
-  const input = ix.tool_input ?? {};
-  const hasInput = Object.keys(input).length > 0;
-  const detail = permissionDetail(ix.tool_name, input);
-  const settingsChange = settingsTextChange(ix);
-  const diffs = detail && DIFF_TOOLS.has(ix.tool_name ?? "") ? editDiffs({ id: ix.id, seq: 0, role: "assistant", kind: "tool_use", tool_name: ix.tool_name, tool_input: input }) : null;
-  const settingsDiffs = useMemo(
-    () => (settingsChange ? [lineDiff(settingsChange.before, settingsChange.after)] : null),
-    [settingsChange?.before, settingsChange?.after],
-  );
-  const settingsStats = useMemo(() => (settingsDiffs ? diffStats(settingsDiffs) : null), [settingsDiffs]);
-  const reason = permissionReason(ix.agent, ix.reason);
-  const extra = detail ? summaryExtra(ix.summary, detail.fields) : "";
-  const extraShown = extra && extra !== detail?.note && extra !== reason && !detail?.fields.some((f) => f.value === extra);
-  const lead = detail || settingsChange ? undefined : ix.summary?.trim();
-  const hasPreview = Boolean(detail || settingsChange || lead);
-  const [showFull, setShowFull] = useState(false);
-  const [showInput, setShowInput] = useState(!hasPreview);
   // a subagent's call (Claude Code sends its parent's session with agent_id and agent_type): say which one asks
   // (#4376); the main session's own cards (agent_type alone, as `claude --agent x` sets it, or "main") say nothing
   const from = sourceLabel ?? permissionFrom(ix);
@@ -263,6 +248,100 @@ export function PermissionBody({ ix, sourceLabel, sourceHref, onOpenSource }: { 
         ) : (
           <p data-permission-from title={from} className="truncate text-[12px] leading-snug text-ink-3">{from}</p>
         ))}
+      {ix.gated_command ? <GatedPermissionDetails ix={ix} summary={ix.gated_command} /> : <ToolPermissionDetails ix={ix} />}
+    </div>
+  );
+}
+
+function GatedPermissionDetails({ ix, summary }: { ix: Interaction; summary: GatedCommandSummary }) {
+  const [open, setOpen] = useState(false);
+  const detailsID = useId();
+  const disclosure = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (open) disclosure.current?.scrollIntoView?.({ block: "nearest" });
+  }, [open]);
+  const input = ix.tool_input ?? {};
+  const command = typeof input.command === "string" ? input.command : "";
+  const parameters = open && command ? Object.fromEntries(Object.entries(input).filter(([key]) => key !== "command")) : input;
+  const hasInput = Object.keys(input).length > 0;
+  const risk = summary.risk;
+  const tone = risk === "read" ? "bg-field text-ink-2" : risk === "write" ? "bg-danger-wash text-ink" : "bg-field text-attention";
+  const lead = summary.script
+    ? risk === "write" ? t("chat-interactions.gated_script_write") : t("chat-interactions.gated_script_unknown")
+    : risk === "read" || risk === "write" ? "" : t("chat-interactions.gated_command_unknown");
+  return (
+    <div className="flex min-w-0 flex-col gap-1">
+      <div>
+        <span className={`inline-flex rounded-full px-2 py-0.5 text-label font-semibold ${tone}`} data-gated-risk={risk}>
+          {gatedCommandRiskLabel(risk)}
+        </span>
+      </div>
+      {summary.references?.length ? (
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-label text-ink-2">
+          <span>{t("chat-interactions.gated_references")}</span>
+          {summary.references.map((ref) => <code key={ref} className="rounded-control bg-field px-1.5 py-0.5 [overflow-wrap:anywhere] text-ink">{ref}</code>)}
+        </div>
+      ) : null}
+      {lead ? (
+        <p className="text-meta leading-relaxed text-ink" data-gated-summary>{lead}</p>
+      ) : ix.summary && <pre className={CODE_BOX}>{ix.summary}</pre>}
+      {summary.script && (
+        <p className="text-label leading-relaxed text-ink-2">
+          {summary.interpreters?.length
+            ? t("chat-interactions.gated_script_with", { count: summary.line_count, interpreter: formatList(summary.interpreters) })
+            : t("chat-interactions.gated_script_lines", { count: summary.line_count })}
+          {summary.local_files && <> · {t("chat-interactions.gated_local_files")}</>}
+        </p>
+      )}
+      {hasInput && (
+        <div ref={disclosure} className="flex min-w-0 scroll-mb-12 flex-col gap-1">
+          <button type="button" aria-expanded={open} aria-controls={detailsID} onClick={() => setOpen((value) => !value)}
+            className="touch-hit flex items-center gap-1 self-start rounded-control text-label font-medium text-ink-2 hover:text-ink">
+            <Icon name="chevron" size={12} stroke={2.2} className={open ? "" : "-rotate-90"} />
+            {command
+              ? open ? t("chat-interactions.gated_hide_command") : t("chat-interactions.gated_show_command")
+              : open ? t("chat-interactions.hide_input") : t("chat-interactions.show_input")}
+          </button>
+          <div id={detailsID} hidden={!open}>
+            {open && (
+              <div className="flex min-w-0 flex-col gap-2">
+                {command && <pre className={CODE_BOX} data-gated-command>{command}</pre>}
+                {Object.keys(parameters).length > 0 && (
+                  <div>
+                    <p className="mb-1 text-label text-ink-2">{t("chat-interactions.gated_parameters")}</p>
+                    <pre className={CODE_BOX}>{JSON.stringify(parameters, null, 2)}</pre>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Regular tools keep their field-by-field preview and their raw parameter disclosure. */
+function ToolPermissionDetails({ ix }: { ix: Interaction }) {
+  const input = ix.tool_input ?? {};
+  const hasInput = Object.keys(input).length > 0;
+  const detail = permissionDetail(ix.tool_name, input);
+  const settingsChange = settingsTextChange(ix);
+  const diffs = detail && DIFF_TOOLS.has(ix.tool_name ?? "") ? editDiffs({ id: ix.id, seq: 0, role: "assistant", kind: "tool_use", tool_name: ix.tool_name, tool_input: input }) : null;
+  const settingsDiffs = useMemo(
+    () => (settingsChange ? [lineDiff(settingsChange.before, settingsChange.after)] : null),
+    [settingsChange?.before, settingsChange?.after],
+  );
+  const settingsStats = useMemo(() => (settingsDiffs ? diffStats(settingsDiffs) : null), [settingsDiffs]);
+  const reason = permissionReason(ix.agent, ix.reason);
+  const extra = detail ? summaryExtra(ix.summary, detail.fields) : "";
+  const extraShown = extra && extra !== detail?.note && extra !== reason && !detail?.fields.some((f) => f.value === extra);
+  const lead = detail || settingsChange ? undefined : ix.summary?.trim();
+  const hasPreview = Boolean(detail || settingsChange || lead);
+  const [showFull, setShowFull] = useState(false);
+  const [showInput, setShowInput] = useState(!hasPreview);
+  return (
+    <>
       {reason && <p className="text-[13px] leading-relaxed whitespace-pre-wrap text-ink-2">{reason}</p>}
       {detail?.note && <p className="text-[13px] leading-relaxed whitespace-pre-wrap text-ink">{detail.note}</p>}
       {detail?.fields.map((f) => (
@@ -333,6 +412,6 @@ export function PermissionBody({ ix, sourceLabel, sourceHref, onOpenSource }: { 
         </button>
       )}
       {showInput && <pre className={CODE_BOX}>{JSON.stringify(input, null, 2)}</pre>}
-    </div>
+    </>
   );
 }

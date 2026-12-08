@@ -47,7 +47,7 @@ func (k *fakeKernel) Verify(_ context.Context, auth nodegraphwire.Authority) (no
 		return k.verify(auth)
 	}
 	now := k.clk.Now().Stamp()
-	if auth.ExpiresAt != nil && !now.Before(instant.At(*auth.ExpiresAt)) {
+	if !auth.ExpiresAt.IsZero() && !now.Before(instant.At(auth.ExpiresAt)) {
 		return nodegraphwire.Decision{}, nodegraph.ErrExpired
 	}
 	src := auth.Principal
@@ -59,7 +59,7 @@ func (k *fakeKernel) Verify(_ context.Context, auth nodegraphwire.Authority) (no
 		if nodegraphwire.Epoch(edge.Epoch) != hop.Epoch {
 			return nodegraphwire.Decision{}, nodegraph.ErrFenced
 		}
-		if edge.ExpiresAt != nil && !now.Before(instant.At(*edge.ExpiresAt)) {
+		if !edge.ExpiresAt.IsZero() && !now.Before(instant.At(edge.ExpiresAt)) {
 			return nodegraphwire.Decision{}, nodegraph.ErrExpired
 		}
 		if edge.Src != src || !slices.Contains(edge.Perms, nodegraphwire.PermOutbound) {
@@ -147,7 +147,7 @@ func authorityFixture() (*fakeKernel, *clocktest.Fake, Caller, nodegraphwire.Aut
 	expires := now.Add(time.Minute)
 	auth := nodegraphwire.Authority{
 		Principal: principal, Target: external, Action: nodegraphwire.ActionOutboundWrite,
-		Perms: []nodegraphwire.Perm{nodegraphwire.PermOutbound}, ExpiresAt: &expires,
+		Perms: []nodegraphwire.Perm{nodegraphwire.PermOutbound}, ExpiresAt: expires,
 		Chain: []nodegraphwire.GrantHop{{Edge: "child-grant", Epoch: 1}, {Edge: "parent-grant", Epoch: 2}},
 	}
 	k := &fakeKernel{
@@ -185,7 +185,7 @@ func TestAuthorityContext(t *testing.T) {
 		"action":    {Action: nodegraphwire.ActionOutboundWrite},
 		"chain":     {Chain: []nodegraphwire.GrantHop{{Edge: "grant"}}},
 		"perms":     {Perms: []nodegraphwire.Perm{nodegraphwire.PermOutbound}},
-		"expiry":    {ExpiresAt: &now},
+		"expiry":    {ExpiresAt: now},
 	} {
 		t.Run(name, func(t *testing.T) {
 			with := WithAuthority(ctx, auth)
@@ -247,14 +247,14 @@ func TestAuthorityExpiry(t *testing.T) {
 		t.Run(expiry, func(t *testing.T) {
 			k, clk, caller, auth := authorityFixture()
 			if expiry != "authority" {
-				until := *auth.ExpiresAt
-				auth.ExpiresAt = nil
+				until := auth.ExpiresAt
+				auth.ExpiresAt = time.Time{}
 				edgeID := auth.Chain[0].Edge
 				if expiry == "last hop" {
 					edgeID = auth.Chain[1].Edge
 				}
 				edge := k.edges[edgeID]
-				edge.ExpiresAt = &until
+				edge.ExpiresAt = until
 				k.edges[edgeID] = edge
 			}
 			g := NewGraphGate(k, nil)
@@ -524,7 +524,7 @@ func TestAuthorityLegacyFallback(t *testing.T) {
 
 		// Chain alone (without expiry) also fails closed without AuthorityVerifier.
 		chainOnly := auth
-		chainOnly.ExpiresAt = nil
+		chainOnly.ExpiresAt = time.Time{}
 		d = requireAuthorityDenial(t, g.CheckPolicy(WithAuthority(t.Context(), chainOnly), caller, "post"))
 		if !d.Unverified() || k.canCalls != 0 {
 			t.Fatalf("port-only chain should fail closed: %+v, Can=%d", d, k.canCalls)

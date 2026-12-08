@@ -259,6 +259,9 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 				rolloutPath = p
 				textAt = m.lastTextAt
 				rollout = m
+				if a.Agent == "claude" {
+					rollout.turnOpen = m.claudeTurn // Claude stores its open turn separately from Codex.
+				}
 				if m.title != "" && a.Agent != "codex" && a.Agent != traexAgent {
 					s.Title = m.title
 				}
@@ -322,6 +325,11 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 			s.Status = proto.StatusWorking
 			s.AttentionReason = ""
 		}
+		if a.Agent == "claude" && host.ParsePane(a.PaneID).Kind != host.Botmux && s.Status == proto.StatusBlocked &&
+			n.claudeTranscriptWorkingOverBlocked(ctx, id, a.PaneID, rolloutPath, rollout, blockedSince, now) {
+			s.Status = proto.StatusWorking
+			s.AttentionReason = ""
+		}
 		// The host's record of the answer (botmux's reply in the topic), unless the transcript has words well after it:
 		// the session went on outside the host (a `claude --resume` in a terminal). Text written in the same turn
 		// right after the reply (the sentinel, a closing line) comes within minutes.
@@ -337,6 +345,11 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 			s.AsksRead = true
 		}
 		if a.Agent == "codex" {
+			if o := n.codexHook(id); o.pane == a.PaneID && pane.Kind != host.Botmux {
+				if _, _, err := n.codexOwner(id); err == errCodexNoOwner {
+					o.apply(&s, rollout)
+				}
+			}
 			n.codexPaneControls(&s, rollout)
 		} else if a.Agent == "claude" {
 			n.claudeTerminalSpeedRow(&s, rollout)
@@ -635,6 +648,9 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 		if s.Status == proto.StatusWorking && (s.Agent == "" || s.Agent == "claude" || s.Agent == "codex") {
 			s.ToolLoop = n.toolLoopOf(s.SessionID)
 		}
+		if s.Agent == "codex" && s.Goal != nil && s.PaneID != "" && s.Status != proto.StatusOffline && s.Status != proto.StatusInterrupted {
+			n.guardCodexGoal(s.SessionID, s.PaneID, s.Goal, pass) // codex_goal_guard.go
+		}
 		// The row leaves with a title it can show (#16343): whatever source named it (a Codex thread name, a runtime's
 		// own title, a terminal's) may hold a whole opening prompt, which the list would otherwise carry everywhere.
 		// Every lookup by title above has read the whole one already.
@@ -643,6 +659,7 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 			s.WorkspaceCwd = n.sessionWorkspaceCwd(s.Cwd)
 			fillGitPlace(s)            // project, worktree and branch for the apps' tree (gitplace.go)
 			s.CanFork = n.forkable(*s) // "Branch to New Chat" (fork.go)
+			n.claudeTakeoverRow(s)
 		}
 		if j != i {
 			out[j] = *s
@@ -658,6 +675,7 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 	out = out[:j]
 	n.nameAgyAliases(out, agyConversations) // the ids an agy conversation went by, on the row listing it (agyaliases.go)
 	n.markAgyStopped(out, agyRuntimeIDs)    // and one the user closed, stopped by them (agystopped.go)
+	n.markAgyExited(out)                    // and one whose agy CLI exited outside Persona, offline (agyexited.go)
 	// The desktop app's sessions once each: a transcript one went on from folds into its current row (#14394).
 	if folds := n.offlineFolds(); len(folds.earlier) > 0 {
 		if out = foldDesktopEarlier(out, folds, n.alwaysListed()); len(out) == 0 {
@@ -1094,10 +1112,22 @@ func (n *Node) listBlocked(sid, cwd string) bool {
 // Keep the start response and later inventory snapshots in step with the owning daemon.
 func (n *Node) codexPaneControls(s *proto.Session, rollout quickMeta) {
 	id := s.SessionID
-	if _, thread, err := n.codexOwner(id); err == nil && thread.model != "" {
-		s.Model = thread.model
+	owner, ownerThread, ownerErr := n.codexOwner(id)
+	if ownerErr == nil && ownerThread.model != "" {
+		s.Model = ownerThread.model
 	}
 	n.codexRewindRow(id, s)
+	// Send now reconciles through a ready app-server route (steer + queue removal, #21867).
+	// Rows without one leave the pointer nil so the Web agent fallback still offers the action
+	// and the node answers send_now_unsupported honestly.
+	if ownerErr == nil && owner != nil && owner.wire != nil && ownerThread.id != "" && s.Capabilities != nil {
+		s.Capabilities.QueueSendNow = proto.Bool(true)
+		// Project the app-server persistent queue (warmed by queue/add and thread/queue/changed)
+		// so Web renders queued rows and Send now on the default terminal route too (#21867).
+		if q := n.codexQueuedTexts(ownerThread.id); len(q) > 0 {
+			s.Queued = q
+		}
+	}
 	if c, thread, driven := n.codexEffortThread(id); driven {
 		s.Model = n.codexModelNow(id, c, thread, s.Model)
 		s.Capabilities.Model = proto.Bool(true)

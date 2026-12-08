@@ -1195,7 +1195,7 @@ func (s *Service) sendRelay(ctx context.Context, machine, to string, msg relayMs
 			return superviseRoundReply{}, false, err
 		}
 	}
-	s.availInput(machine, to, relayKind(msg), time.Now())
+	s.availability().AvailInput(machine, to, relayKind(msg), time.Now())
 	var res superviseRoundReply
 	if msg.Tool == superviseTool {
 		if hold {
@@ -1484,6 +1484,9 @@ func (s *Service) drainRelays(machine string, list []proto.Session) {
 		if i < 0 {
 			held[id] = wait
 			continue
+		}
+		if c.Status == proto.StatusBlocked && b.st.Queue[id][i].Continuation {
+			continue // The runtime may still be holding the original request.
 		}
 		last, stuck := b.stuck[id]
 		if waiting || (stuck && b.st.Queue[id][i] == last) {

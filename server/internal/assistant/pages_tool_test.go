@@ -17,6 +17,7 @@ import (
 
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/navprefs"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/extmgr"
 	"github.com/nwverse/persona/server/internal/extwire"
@@ -482,7 +483,7 @@ func TestPageOfferChoices(t *testing.T) {
 	if len(hub.sent("assistant_pages")) == 0 || len(hub.sent("navigation")) == 0 {
 		t.Fatal("the places and the sidebar's arrangement are told")
 	}
-	var n navigation
+	var n navprefs.Record
 	if _, err := database.Setting(ctx, navigationKey, &n); err != nil || n.Pages == nil ||
 		!slices.Contains(n.Pages.Shown, "p:-pages/index") || !slices.Contains(n.Pages.Shown, "p:-pages/"+pinned) {
 		t.Fatalf("shown: %+v %v", n.Pages, err)

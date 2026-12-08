@@ -797,7 +797,7 @@ func TestOrcaIsolatedAgy(t *testing.T) {
 		t.Logf("Orca's own reading: identity %q, terminal.agentStatus %s (%v)", term.AgentIdentity, st, err)
 	}
 	for _, pid := range pids {
-		if got := agyPresenceOf(pid); got != conv {
+		if got := agyPresenceOf(ctx, pid); got != conv {
 			t.Fatalf("pid %d's open presence lock reads %q, want %s", pid, got, conv)
 		}
 	}

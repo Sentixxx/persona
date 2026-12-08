@@ -113,6 +113,7 @@
   "scope_assistant_events": "観測した出来事を Persona のメイン会話に知らせる（伝えるかはアシスタントが判断。会話の作成や変更はできません）",
   "scope_lark_messages_read": "Lark 同期で取得した新着メッセージのメタデータ通知を受け取る（バインディング、チャット ID、メッセージ ID、送信者 open_id、時刻、種類。本文は含みません）",
   "scope_call": "拡張機能「{id}」の API を呼び出し",
+  "scope_device_relay": "ペアリング済みデバイスとチャンネル「{channel}」経由で通信",
   "slot_nav_page": "メインナビゲーションの項目",
   "slot_overview_card": "概要ページのカード",
   "slot_capsule_card": "Android のアプリ横断フローティングカプセルのカード（アプリ外）",
