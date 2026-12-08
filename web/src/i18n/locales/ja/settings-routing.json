@@ -67,6 +67,8 @@
   "kb_fallback_hint": "ルール未一致時にナレッジベース登録プロジェクトを参照します。",
   "triage_pool": "分類用 API プール",
   "triage_pool_default": "既定 (agent.triage)",
+  "naming_pool": "自動命名用 API プール",
+  "naming_pool_default": "分類プール / 既定に従う",
   "triage_prompt_label": "カスタム分類基準",
   "triage_prompt_placeholder": "例: 本番デプロイや承認が必要な変更は escalate_main にする。",
   "save_triage_prompt": "基準を保存",

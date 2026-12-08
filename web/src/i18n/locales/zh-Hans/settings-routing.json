@@ -67,6 +67,8 @@
   "kb_fallback_hint": "规则未命中时，尝试按知识库项目绑定反推唯一项目主管。",
   "triage_pool": "分拣 API 能力池",
   "triage_pool_default": "默认（agent.triage）",
+  "naming_pool": "自动命名 API 能力池",
+  "naming_pool_default": "跟随分拣能力池 / 默认",
   "triage_prompt_label": "自定义模型分拣判定标准",
   "triage_prompt_placeholder": "例如：涉及线上发布、跨项目架构决策或权限审批的一律 escalate_main；只读巡检与日常构建进度标为 silent。",
   "save_triage_prompt": "保存分拣标准",

@@ -86,6 +86,7 @@ export interface SessionRoutingConfig {
   auto_triage: boolean;
   kb_project_fallback: boolean;
   triage_pool_id?: string;
+  naming_pool_id?: string;
   project_model_sort?: ProjectModelSortSettings;
   triage_prompt?: string;
   general_master_id?: string;
@@ -234,6 +235,7 @@ const EMPTY_CONFIG: SessionRoutingConfig = {
   auto_triage: false,
   kb_project_fallback: false,
   triage_pool_id: "",
+  naming_pool_id: "",
   triage_prompt: "",
   general_master_id: "",
   general_escalations: [],
@@ -256,6 +258,7 @@ function routingPreferencesBody(config: SessionRoutingConfig): string {
     auto_triage: config.auto_triage,
     kb_project_fallback: config.kb_project_fallback,
     triage_pool_id: config.triage_pool_id,
+    naming_pool_id: config.naming_pool_id,
     triage_prompt: config.triage_prompt,
     general_master_id: config.general_master_id,
     general_escalations: config.general_escalations,
@@ -1202,6 +1205,23 @@ export function SessionRoutingSettings({
                 className={cx(settingsInputClass, "w-auto max-w-[260px]")}
               >
                 <option value="">{t("settings-routing.triage_pool_default")}</option>
+                {apiPools.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} ({p.id})
+                  </option>
+                ))}
+              </select>
+            </Row>
+            <Row label={t("settings-routing.naming_pool")}>
+              <select
+                value={config.naming_pool_id ?? ""}
+                disabled={!canWrite || saving}
+                onChange={(e) =>
+                  void saveConfig({ ...config, naming_pool_id: e.target.value }, t("settings-routing.toast_saved"))
+                }
+                className={cx(settingsInputClass, "w-auto max-w-[260px]")}
+              >
+                <option value="">{t("settings-routing.naming_pool_default")}</option>
                 {apiPools.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.name} ({p.id})
