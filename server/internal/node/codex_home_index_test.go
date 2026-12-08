@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
@@ -1021,6 +1022,25 @@ func TestCodexBlockedHomeDoesNotStallOldTranscriptAndHistory(t *testing.T) {
 	}
 }
 
+func TestCodexListKeepsJoinedPaneWithAbsentHome(t *testing.T) {
+	t.Setenv("CODEX_HOME", "")
+	n, _, _, _ := daemonPane(t)
+	joinPane(t, n)
+	home := n.codexHomeOf(remoteRaw)
+	if ok, absent := n.codexHomeStatus(home, time.Now().Add(n.codexHomeListBudget())); !ok || !absent {
+		t.Fatalf("home status = (%t, %t), want a confirmed absent home", ok, absent)
+	}
+	pass := newCodexListPass()
+	rows := n.sessionListIn(t.Context(), false, pass)
+	row := requireCodexSession(t, rows, remoteRaw)
+	if row.Status != proto.StatusIdle || row.CodexRoute != codexRouteAppServer || row.PaneID != "w1:p1" || !row.Capabilities.Terminal {
+		t.Fatalf("joined pane lost its live status or controls: %+v", row)
+	}
+	if pass.homeUnavailable(home) {
+		t.Fatal("the list marked a confirmed absent home unavailable")
+	}
+}
+
 func TestCodexAbsentNonDefaultHomeBacksOff(t *testing.T) {
 	n := boundedTestNode(t)
 	missing := filepath.Join(t.TempDir(), "vanished-codex-home")
@@ -1063,4 +1083,35 @@ func TestCodexAbsentNonDefaultHomeBacksOff(t *testing.T) {
 	if misses != 0 {
 		t.Fatalf("misses after directory appeared = %d, want 0", misses)
 	}
+}
+
+// blockCodexGlobsFor holds the given filesystem hooks for home inside a synctest bubble.
+func blockCodexGlobsFor(t *testing.T, n *Node, home string, globs ...*func(string) ([]string, error)) (<-chan struct{}, func()) {
+	t.Helper()
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	markEntered := sync.OnceFunc(func() { close(entered) })
+	closeRelease := sync.OnceFunc(func() { close(release) })
+	unblock := func() {
+		closeRelease()
+		waitCodexIndexIdle(n)
+		// The worker returns its slot after publishing the result.
+		synctest.Wait()
+	}
+	prefix := filepath.Clean(home) + string(filepath.Separator)
+	for _, glob := range globs {
+		old := *glob
+		*glob = func(pattern string) ([]string, error) {
+			if strings.HasPrefix(filepath.Clean(pattern), prefix) {
+				markEntered()
+				<-release
+			}
+			return old(pattern)
+		}
+		t.Cleanup(func() {
+			unblock()
+			*glob = old
+		})
+	}
+	return entered, unblock
 }
