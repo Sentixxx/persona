@@ -1030,13 +1030,9 @@ func (s *Service) bindNodeTodo(ctx context.Context, node proto.SessionTreeNode) 
 	if node.TodoID == "" {
 		return
 	}
-	if err := s.ensureTodosLoaded(ctx); err != nil {
+	if err := s.linkTodoAgentWithSourceAllowingDone(ctx, node.TodoID, node.MachineID, node.SessionID, node.Title, node.Workspace.Path, "", "", "manual", "", true); err != nil {
 		return
 	}
-	if _, ok := s.todoNow(node.TodoID); !ok {
-		return
-	}
-	_ = s.linkTodoAgentWithSourceAllowingDone(ctx, node.TodoID, node.MachineID, node.SessionID, node.Title, node.Workspace.Path, "", "", "manual", "", true)
 	s.superviseLinkedTodo(ctx, node.TodoID)
 }
 

@@ -109,6 +109,7 @@ type Host interface {
 	// Todos, supervision signals, feed, and relay wakeups
 	CreateTodoForNode(ctx context.Context, title, description, fallbackID string) (string, error)
 	BindNodeTodo(ctx context.Context, node proto.SessionTreeNode)
+	UpdateNodeTodo(context.Context, string, func() (proto.SessionTreeNode, error)) (proto.SessionTreeNode, error)
 	UnbindNodeTodo(ctx context.Context, todoID, mid, sid string)
 	SyncTodoFromNodeState(ctx context.Context, node proto.SessionTreeNode)
 	IsTodoActivelySupervised(todoID string) bool

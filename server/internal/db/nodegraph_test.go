@@ -25,6 +25,43 @@ func newDBNodeGraphAdapter(d *DB) *nodegraph.StoreAdapter {
 	))
 }
 
+func TestTaskLinkSessionNodeGraphRoles(t *testing.T) {
+	for _, tc := range []struct {
+		name, state string
+		role        TaskLinkRole
+		metadata    json.RawMessage
+		kind        nodegraphwire.ConnectionKind
+	}{
+		{"current delivery", "confirmed", TaskLinkDelivery(), nil, nodegraphwire.ConnWorksOn},
+		{"released delivery", "confirmed", TaskLinkDelivery(), json.RawMessage(`{"released_at":"2026-12-01T00:00:00Z"}`), ""},
+		{"suggested delivery", "suggested", TaskLinkDelivery(), nil, ""},
+		{"reference", "confirmed", TaskLinkReference(), nil, nodegraphwire.ConnAttachedTo},
+		{"context", "suggested", TaskLinkContext(), nil, nodegraphwire.ConnAttachedTo},
+		{"reference with execution history", "confirmed", TaskLinkReference(), json.RawMessage(`{"released_at":"2026-12-01T00:00:00Z"}`), nodegraphwire.ConnAttachedTo},
+		{"rejected reference", "rejected", TaskLinkReference(), nil, ""},
+		{"rejected delivery", "rejected", TaskLinkDelivery(), nil, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			link := TaskLinkRow{ID: "link", TaskID: "task", Kind: sessionTreeTodoLinkKind, ExternalRef: "computer/session", State: tc.state,
+				TaskLinkAttributes: TaskLinkAttributes{Role: tc.role, MetaJSON: tc.metadata}}
+			edge, ok := taskLinkGraphEdge(link)
+			if ok != (tc.kind != "") || edge.Kind != tc.kind {
+				t.Fatalf("graph role: edge=%+v, visible=%v, want=%s", edge, ok, tc.kind)
+			}
+			if !ok {
+				return
+			}
+			src, dst := nodegraphwire.TodoNodeID("task"), nodegraphwire.SessionNodeID("computer", "session")
+			if tc.kind == nodegraphwire.ConnWorksOn {
+				src, dst = dst, src
+			}
+			if edge.Src != src || edge.Dst != dst {
+				t.Fatalf("wrong edge direction: %+v", edge)
+			}
+		})
+	}
+}
+
 func TestNodeGraphBackfillParity(t *testing.T) {
 	ctx := t.Context()
 	url := freshDatabase(t)

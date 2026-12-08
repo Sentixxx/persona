@@ -15,7 +15,10 @@ import (
 type Policy struct{}
 
 // Install registers the same pure policy for pool-backed stores and caller-owned transactions.
-func Install() { db.RegisterTaskLinkGovernance(Policy{}) }
+func Install() {
+	db.RegisterTaskLinkGovernance(Policy{})
+	db.RegisterTodoNodeBindingWriter(Policy{})
+}
 
 func storeDecision(decision linksadapt.Record) db.TaskLinkDecision {
 	return db.TaskLinkDecision{Lifecycle: db.TaskLinkLifecycle{State: decision.State, SourceKind: decision.SourceKind, Confidence: decision.Confidence, RejectedAt: decision.RejectedAt}, ShouldWrite: decision.ShouldWrite, BlockedByTombstone: decision.BlockedByTombstone}

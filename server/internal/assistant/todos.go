@@ -2289,6 +2289,7 @@ func (s *Service) writeTodoAgentLink(ctx context.Context, todoID, mid, sid, titl
 		s.todos.mu.RUnlock()
 	}
 
+	var memberships map[string][]db.TodoAgentRow
 	if st := s.todoDB(); st != nil {
 		link := st.LinkTodoAgentWithSource
 		if allowDone {
@@ -2296,6 +2297,13 @@ func (s *Service) writeTodoAgentLink(ctx context.Context, todoID, mid, sid, titl
 		}
 		if _, err := link(ctx, todoID, mid, sid, title, cwd, agent, startError, source, via, now, runs...); err != nil {
 			return err
+		}
+		if bindings, ok := s.taskLinkStore(); ok {
+			var err error
+			memberships, err = bindings.NodeTodoMemberships(ctx, mid, sid, todoID)
+			if err != nil {
+				return err
+			}
 		}
 	} else {
 		t, ok := s.todoNow(todoID)
@@ -2321,33 +2329,35 @@ func (s *Service) writeTodoAgentLink(ctx context.Context, todoID, mid, sid, titl
 	}
 
 	if target, ok := s.todos.todos[todoID]; ok {
-		found := false
-		for i := range target.Agents {
-			if target.Agents[i].MachineID == mid && target.Agents[i].SessionID == sid {
-				target.Agents[i].ReleasedAt = nil
-				target.Agents[i].DismissedAt = nil
-				target.Agents[i].Source = source
-				target.Agents[i].Via = via
-				target.Agents[i].LinkedAt = now
-				if title != "" {
-					target.Agents[i].Title = title
+		if memberships == nil {
+			found := false
+			for i := range target.Agents {
+				if target.Agents[i].MachineID == mid && target.Agents[i].SessionID == sid {
+					target.Agents[i].ReleasedAt = nil
+					target.Agents[i].DismissedAt = nil
+					target.Agents[i].Source = source
+					target.Agents[i].Via = via
+					target.Agents[i].LinkedAt = now
+					if title != "" {
+						target.Agents[i].Title = title
+					}
+					if cwd != "" {
+						target.Agents[i].Cwd = cwd
+					}
+					if agent != "" {
+						target.Agents[i].Agent = agent
+					}
+					if startError != "" {
+						target.Agents[i].StartError = startError
+					}
+					found = true
+					break
 				}
-				if cwd != "" {
-					target.Agents[i].Cwd = cwd
-				}
-				if agent != "" {
-					target.Agents[i].Agent = agent
-				}
-				if startError != "" {
-					target.Agents[i].StartError = startError
-				}
-				found = true
-				break
 			}
-		}
-		if !found {
-			target.Agents = append(target.Agents, TodoAgent{MachineID: mid, SessionID: sid, LinkedAt: now, Title: title, Cwd: cwd,
-				Agent: agent, StartError: startError, Source: source, Via: via})
+			if !found {
+				target.Agents = append(target.Agents, TodoAgent{MachineID: mid, SessionID: sid, LinkedAt: now, Title: title, Cwd: cwd,
+					Agent: agent, StartError: startError, Source: source, Via: via})
+			}
 		}
 		if source == "assistant_start" || source == sourceSpawned || source == sourceReview || source == "dispatched" {
 			s.recordAgentIntroduced(mid, sid)
@@ -2362,6 +2372,9 @@ func (s *Service) writeTodoAgentLink(ctx context.Context, todoID, mid, sid, titl
 		if target.DoneAt == nil { // as loadTodosLocked has it: only an open todo's agents work for it
 			s.todos.activeBySession[[2]string{mid, sid}] = todoID
 		}
+	}
+	if memberships != nil {
+		s.applyTodoMembershipsLocked(memberships)
 	}
 	s.todos.mu.Unlock()
 

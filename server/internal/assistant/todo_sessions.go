@@ -194,34 +194,20 @@ func (s *Service) writeDelayedDoneCreation(ctx context.Context, todoID, machine 
 	if err != nil || !inserted {
 		return false, err
 	}
+	bindings, ok := s.taskLinkStore()
+	if !ok {
+		return false, fmt.Errorf("store lacks node membership snapshots")
+	}
+	snapshot, err := bindings.NodeTodoMemberships(ctx, machine, c.SessionID, append(released, todoID)...)
+	if err != nil {
+		return false, err
+	}
 	s.todos.mu.Lock()
-	defer s.todos.mu.Unlock()
-	for _, oid := range released {
-		other := s.todos.todos[oid]
-		if other == nil {
-			continue
-		}
-		for i := range other.Agents {
-			a := &other.Agents[i]
-			if a.MachineID == machine && a.SessionID == c.SessionID && a.ReleasedAt == nil {
-				a.ReleasedAt = &linkedAt
-				other.UpdatedAt = linkedAt
-			}
-		}
+	s.applyTodoMembershipsLocked(snapshot)
+	if target := s.todos.todos[todoID]; target != nil {
+		target.UpdatedAt = linkedAt
 	}
-	target := s.todos.todos[todoID]
-	if target != nil {
-		// The guarded insert proved no target row existed. Keep that rule in memory too: no dismissed row is revived.
-		found := false
-		for _, a := range target.Agents {
-			found = found || a.MachineID == machine && a.SessionID == c.SessionID
-		}
-		if !found {
-			target.Agents = append(target.Agents, TodoAgent{MachineID: machine, SessionID: c.SessionID, LinkedAt: linkedAt, Title: c.Title,
-				Cwd: c.Cwd, Agent: c.Agent, StartError: startError, Source: "assistant_start", Via: todoID})
-			target.UpdatedAt = linkedAt
-		}
-	}
+	s.todos.mu.Unlock()
 	return true, nil
 }
 
@@ -374,6 +360,15 @@ func (s *Service) autoLinkTodos(machine string, sessions []proto.Session) bool {
 					}
 					inserted, _, err := st.AutoLinkUnlinkedTodoAgent(ctx, item.todoID, item.machineID, item.sessionID, item.title, item.cwd,
 						item.agent, item.startError, item.source, item.via, item.linkedAt, item.run)
+					if err == nil && inserted {
+						if bindings, ok := s.taskLinkStore(); ok {
+							var snapshot map[string][]db.TodoAgentRow
+							snapshot, err = bindings.NodeTodoMemberships(ctx, item.machineID, item.sessionID, item.todoID)
+							if err == nil {
+								treeHost{Service: s}.ApplyTodoMemberships(snapshot)
+							}
+						}
+					}
 					if err == nil && inserted {
 						s.todos.writing.Unlock()
 						if item.source == "assistant_start" {

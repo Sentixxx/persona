@@ -175,7 +175,37 @@ Records project workspaces (herdr workspaces) linked as a whole to a to-do:
   - Unique index: `UNIQUE (machine_id, space)`, ensuring a project follows only one to-do at a time.
 
 ### 3. todo_agents table
-Records associations between to-dos and Agent sessions:
+
+This table remains the compatibility read model for `Todo.Agents`. Execution bindings are written through
+`bindTodoNode` / `unbindTodoNode` in `server/internal/assistant/task/links/linksstore/bindings.go`, using a
+transaction-bound `Host` supplied by `server/internal/db/todo_node_bindings.go`. Planned tasks, `agent_start`,
+`task_spawn`, A2A starts, tree and web spawns, manual links, automatic workspace links, and reviewer history all use
+that writer. Creating a missing observed node, recording its governed link, and updating this projection commit
+together. Runtime resume handles resolve to the node's persistent machine/session key.
+
+The binding is a `task_links` row with kind `session_tree_node`, role `delivery`, and `source_kind='binding'`.
+A partial unique index permits one unreleased delivery per node, excluding rejected links. A transfer releases the old association;
+release preserves its row and records `released_at`, `source`, `via`, `start_error`, and `dismissed_at` in `meta_json`.
+
+Generic task-link edits preserve the writer's runtime identity, binding generation, release timestamps, and
+provenance even when metadata is omitted. Changing a role back to delivery retains an existing release;
+explicit confirmation or rebinding restores execution. The command and its membership snapshot commit
+in one transaction, and the assistant updates its cached memberships under the to-do writing lock before
+publishing success. Tree configuration holds that same lock across its binding change and complete membership
+reconciliation, including runtime aliases. Ordinary and automatic bindings also replace complete committed
+membership snapshots for the node's tasks. Workspace changes lock affected to-dos before changing their agent
+projections. A transfer synchronizes only memberships it released, without locking unrelated historical tasks.
+
+An owner unlink also rejects the link, leaving a tombstone that automatic registration cannot revive. An explicit
+owner link can restore it. Workspace unlink and conflicting renames retain dismissed history too.
+
+Migration `20261208150000_todo_node_binding_writer.sql` backfills every existing Agent association, creates missing
+observed nodes using the default registration placement, and fills the reverse projection for old tree-only links.
+It resolves each identity once, giving exact node keys precedence over runtime handles and stored aliases.
+It preserves existing releases and rejected pairs and can be replayed without changing the resulting rows. Reads and supervisor routing
+continue to use their existing models during this migration.
+
+The projection records these fields:
 - `todo_id` (text, NOT NULL, FK → `todos(id)` ON DELETE CASCADE): linked to-do ID.
 - `machine_id` (text, NOT NULL): machine ID.
 - `session_id` (text, NOT NULL): session ID.
@@ -188,6 +218,7 @@ Records associations between to-dos and Agent sessions:
 - `source` (text, NOT NULL, DEFAULT 'manual'): association source:
   - `manual`: manually linked or handed to an existing Agent;
   - `space`: linked with the entire workspace project;
+  - `binding`: linked through the session tree;
   - `spawned`: spawned by a parent Agent linked to the to-do.
   - `leader`: the Agent of a task handed out with `task_plan` role `leader` (#3656, [unified-entry.md](unified-entry.md), "Task leaders");
   - `worker`: an Agent a task leader handed out with its own `task_plan`; `via` is the leader's to-do id (not a session): the worker's `supervision.supervisor` is that task's leader Agent session;
@@ -357,6 +388,9 @@ Ordinary link reads hide rejected rows; governance lookups can explicitly includ
 use the confirmed-state gate and fail closed when a link cannot be read or its state is unknown.
 Rejecting a link removes its graph connection in the same transaction; owner revival restores it. Session-tree
 refreshes must also respect the tombstone and cannot recreate that connection.
+Owner confirmation records `manual` provenance, including for a session link; the binding writer records `binding`.
+Session reference and context links remain `attached_to` graph associations. Only confirmed, unreleased delivery
+links project a current `works_on` edge from the session to the task.
 
 Generic links default to `reference`. Only links with role `delivery` can carry
 `delivery_state`. Reference and context links leave delivery review alone. The delegation

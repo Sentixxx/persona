@@ -110,6 +110,9 @@ func (stubHost) RecordSessionStarted(string, string, time.Time) {}
 func (stubHost) CreateTodoForNode(context.Context, string, string, string) (string, error) {
 	return "", nil
 }
+func (stubHost) UpdateNodeTodo(_ context.Context, _ string, write func() (proto.SessionTreeNode, error)) (proto.SessionTreeNode, error) {
+	return write()
+}
 func (stubHost) BindNodeTodo(context.Context, proto.SessionTreeNode)          {}
 func (stubHost) UnbindNodeTodo(context.Context, string, string, string)       {}
 func (stubHost) SyncTodoFromNodeState(context.Context, proto.SessionTreeNode) {}

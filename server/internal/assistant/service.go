@@ -29,6 +29,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/requestrole"
 	"github.com/nwverse/persona/server/internal/assistant/saved"
+	"github.com/nwverse/persona/server/internal/assistant/task/links/linksstore"
 	"github.com/nwverse/persona/server/internal/assistant/todo/statestore"
 	"github.com/nwverse/persona/server/internal/assistant/turnchanges"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -2100,7 +2101,8 @@ func (h treeHost) CreateTodoForNode(ctx context.Context, t, d, f string) (string
 }
 func (h treeHost) BindNodeTodo(ctx context.Context, n proto.SessionTreeNode) { h.bindNodeTodo(ctx, n) }
 func (h treeHost) UnbindNodeTodo(ctx context.Context, id, m, s string) {
-	h.unbindNodeTodo(ctx, id, m, s)
+	st, persisted := h.taskLinkStore()
+	linksstore.UnbindNodeTodo(ctx, h, st, persisted, id, m, s, h.unbindNodeTodo)
 }
 func (h treeHost) SyncTodoFromNodeState(ctx context.Context, n proto.SessionTreeNode) {
 	h.syncTodoFromNodeState(ctx, n)

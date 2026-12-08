@@ -365,17 +365,26 @@ func reviewDoneTodo(ctx context.Context, tx pgx.Tx, id, reason string, accepted 
 // "review", via the review run's id, released from the start, so it never counts as one of the task's working agents
 // (the judge, rework, closing). Written once; a link already there stays as it is.
 func (d *DB) LinkTodoReviewer(ctx context.Context, todoID, machineID, sessionID, title, cwd, agent, via string, at time.Time) error {
-	tag, err := d.pool.Exec(ctx, `INSERT INTO todo_agents (todo_id, machine_id, session_id, linked_at, released_at, title, cwd, agent, start_error, source, via)
+	return d.Transaction(ctx, func(tx pgx.Tx) error {
+		if _, err := lockTodoAgentMembership(ctx, tx, todoID, machineID, sessionID); err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `INSERT INTO todo_agents (todo_id, machine_id, session_id, linked_at, released_at, title, cwd, agent, start_error, source, via)
 		SELECT $1, $2, $3, $4, $4, $5, $6, $7, '', 'review', $8 WHERE EXISTS (SELECT 1 FROM todos WHERE id = $1)
 		ON CONFLICT (todo_id, machine_id, session_id) DO NOTHING`,
-		todoID, machineID, sessionID, at, title, cwd, agent, via)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
-		if _, gerr := d.GetTodo(ctx, todoID); gerr != nil {
-			return gerr
+			todoID, machineID, sessionID, at, title, cwd, agent, via)
+		if err != nil {
+			return err
 		}
-	}
-	return nil
+		if tag.RowsAffected() == 0 {
+			var exists bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM todos WHERE id=$1)`, todoID).Scan(&exists); err != nil {
+				return err
+			}
+			if !exists {
+				return ErrTodoNotFound
+			}
+		}
+		return syncTodoAgentBindingsTx(ctx, tx, `todo_id=$1 AND machine_id=$2 AND session_id=$3`, true, todoID, machineID, sessionID)
+	})
 }

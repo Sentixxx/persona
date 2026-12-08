@@ -282,17 +282,15 @@ func (c *Component) UpdateConfig(ctx context.Context, req proto.SessionTreeConfi
 		return proto.SessionTreeNode{}, fmt.Errorf("%w: %w", sessiontree.ErrInvalidState, i18n.Err("project.use_project_route"))
 	}
 	prevTodoID := existing.TodoID
-	node, err := c.Store().SessionTreeUpdateConfig(ctx, req)
+	write := func() (proto.SessionTreeNode, error) { return c.Store().SessionTreeUpdateConfig(ctx, req) }
+	var node proto.SessionTreeNode
+	if req.TodoID != nil {
+		node, err = c.host.UpdateNodeTodo(ctx, prevTodoID, write)
+	} else {
+		node, err = write()
+	}
 	if err != nil {
 		return proto.SessionTreeNode{}, err
-	}
-	if req.TodoID != nil && prevTodoID != node.TodoID {
-		if prevTodoID != "" {
-			c.host.UnbindNodeTodo(ctx, prevTodoID, node.MachineID, node.SessionID)
-		}
-		if node.TodoID != "" {
-			c.host.BindNodeTodo(ctx, node)
-		}
 	}
 	c.BroadcastChanged(ctx)
 	return node, nil

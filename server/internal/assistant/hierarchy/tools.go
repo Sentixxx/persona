@@ -62,6 +62,7 @@ func (c *Component) toolTreeSpawn(ctx context.Context, machine, session string, 
 		return "", err
 	}
 	var a struct {
+		TodoID            string                    `json:"todo_id,omitempty"`
 		ParentMachineID   string                    `json:"parent_machine_id"`
 		ParentSessionID   string                    `json:"parent_session_id"`
 		Title             string                    `json:"title"`
@@ -160,6 +161,7 @@ func (c *Component) toolTreeSpawn(ctx context.Context, machine, session string, 
 	intent, _ := json.Marshal(a)
 	opID := assistantwire.SessionTreeOperationID(sessiontree.OperationID(machine, session, string(intent)))
 	child, err := c.spawnChild(ctx, proto.SessionTreeSpawnRequest{
+		TodoID:          strings.TrimSpace(a.TodoID),
 		ParentMachineID: parent.MachineID,
 		ParentSessionID: parent.SessionID,
 		MachineID:       strings.TrimSpace(a.MachineID),

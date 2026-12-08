@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
 // TaskLinkRole describes why a task is associated with an external reference. Its zero value is invalid.
@@ -39,7 +41,8 @@ func (role TaskLinkRole) validate() error {
 	}
 }
 
-// TaskLinkAttributes holds the mutable fields. A nil MetaJSON stores an empty JSON object.
+// TaskLinkAttributes holds the mutable fields. Nil MetaJSON clears annotations;
+// execution identity and lifecycle metadata on session-tree links are preserved.
 type TaskLinkAttributes struct {
 	SourceExtension string
 	SourceKind      string // Empty preserves legacy explicit writes; session-tree links default to binding.
@@ -88,6 +91,27 @@ func (s TaskLinkStore) withWriteTx(ctx context.Context, fn func(dbExec) error) e
 		return fmt.Errorf("task links store cannot execute graph dual-write")
 	}
 	return fn(exec)
+}
+
+// WithTodoAgents commits a task-link command and its compatibility snapshot
+// together. The assistant publishes the snapshot while holding its writing lock.
+func (s TaskLinkStore) WithTodoAgents(ctx context.Context, taskID string, action func(TaskLinkStore) (TaskLinkRow, error)) (TaskLinkRow, []TodoAgentRow, error) {
+	var link TaskLinkRow
+	var agents []TodoAgentRow
+	err := s.withWriteTx(ctx, func(exec dbExec) error {
+		tx, ok := exec.(pgx.Tx)
+		if !ok {
+			return errors.New("task link snapshot requires a transaction")
+		}
+		var err error
+		link, err = action(TaskLinksTx(tx))
+		if err != nil {
+			return err
+		}
+		agents, err = todoAgentBindingsTx(ctx, tx, `todo_id=$1`, taskID)
+		return err
+	})
+	return link, agents, err
 }
 
 const taskLinkColumns = `id, task_id, kind, external_ref, source_extension, role, delivery_state,
@@ -179,6 +203,18 @@ func applyTaskLinkDecision(link TaskLinkRow, decision TaskLinkDecision) TaskLink
 func saveTaskLinkTx(ctx context.Context, exec dbExec, link TaskLinkRow, insert bool) (TaskLinkRow, error) {
 	var saved TaskLinkRow
 	var err error
+	var previous *TaskLinkRow
+	if !insert && link.Kind == sessionTreeTodoLinkKind {
+		prior, readErr := scanTaskLink(exec.QueryRow(ctx, `SELECT `+taskLinkColumns+` FROM task_links WHERE id=$1 AND task_id=$2 FOR UPDATE`, link.ID, link.TaskID))
+		if readErr != nil {
+			return TaskLinkRow{}, readErr
+		}
+		previous = &prior
+	}
+	link, err = normalizeTodoNodeLink(link)
+	if err != nil {
+		return TaskLinkRow{}, err
+	}
 	if insert {
 		saved, err = scanTaskLink(exec.QueryRow(ctx, `INSERT INTO task_links (`+taskLinkColumns+`)
             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, COALESCE($10, '{}'::jsonb), $11, $12, $13, $14, $15, $16)
@@ -194,6 +230,9 @@ func saveTaskLinkTx(ctx context.Context, exec dbExec, link TaskLinkRow, insert b
 			link.UpdatedAt, link.TaskID, link.State, link.SourceKind, link.Confidence, link.RejectedAt))
 	}
 	if err != nil {
+		return TaskLinkRow{}, err
+	}
+	if err := mirrorTodoNodeLinkTx(ctx, exec, saved, previous); err != nil {
 		return TaskLinkRow{}, err
 	}
 	return saved, syncTaskLinkGraphTx(ctx, exec, saved)
@@ -216,6 +255,29 @@ func (s TaskLinkStore) createLink(ctx context.Context, link TaskLinkRow, automat
 	}
 	var saved TaskLinkRow
 	err := s.withWriteTx(ctx, func(exec dbExec) error {
+		if link.Kind == sessionTreeTodoLinkKind {
+			// Generic callers can annotate a link, but cannot choose projection
+			// identity or workspace provenance through metadata.
+			base := link
+			base.State, base.RejectedAt = "confirmed", nil
+			base.MetaJSON = json.RawMessage(`{"source":"binding"}`)
+			var err error
+			link.TaskLinkAttributes, err = preserveTodoNodeBindingMetadata(base, link.TaskLinkAttributes)
+			if err != nil {
+				return err
+			}
+			machine, session, valid := strings.Cut(link.ExternalRef, "/")
+			if !valid || machine == "" || session == "" {
+				return sessiontree.ErrInvalidRef
+			}
+			if tx, ok := exec.(pgx.Tx); ok {
+				key, err := findTodoNodeKeyTx(ctx, tx, sessiontree.NodeKey{MachineID: machine, SessionID: session})
+				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+					return err
+				}
+				link.ExternalRef = SessionTreeTodoLinkRef(key.MachineID, key.SessionID)
+			}
+		}
 		if err := lockTaskLinkTask(ctx, exec, link.TaskID); err != nil {
 			return err
 		}
@@ -244,6 +306,24 @@ func (s TaskLinkStore) createLink(ctx context.Context, link TaskLinkRow, automat
 		if !decision.ShouldWrite {
 			saved = current
 			return nil
+		}
+		if !insert {
+			link.TaskLinkAttributes, err = preserveTodoNodeBindingMetadata(current, link.TaskLinkAttributes)
+			if err != nil {
+				return err
+			}
+			if current.State == "rejected" && decision.Lifecycle.State == "confirmed" && link.Kind == sessionTreeTodoLinkKind {
+				var meta map[string]json.RawMessage
+				if err := json.Unmarshal(link.MetaJSON, &meta); err != nil {
+					return err
+				}
+				delete(meta, "released_at")
+				delete(meta, "dismissed_at")
+				link.MetaJSON, err = json.Marshal(meta)
+				if err != nil {
+					return err
+				}
+			}
 		}
 		link = applyTaskLinkDecision(link, decision)
 		saved, err = saveTaskLinkTx(ctx, exec, link, insert)
@@ -299,6 +379,10 @@ func (s TaskLinkStore) UpdateLink(ctx context.Context, taskID, id string, attrib
 		if !decision.ShouldWrite {
 			return current, errTaskLinkUnchanged
 		}
+		attributes, err = preserveTodoNodeBindingMetadata(current, attributes)
+		if err != nil {
+			return TaskLinkRow{}, err
+		}
 		current.TaskLinkAttributes, current.UpdatedAt = attributes, at
 		return applyTaskLinkDecision(current, decision), nil
 	})
@@ -341,6 +425,18 @@ func (s TaskLinkStore) ConfirmLink(ctx context.Context, taskID, id string, at ti
 		decision, err := policy.Confirm(taskLinkLifecycle(current), at)
 		if err != nil {
 			return TaskLinkRow{}, err
+		}
+		if current.Kind == sessionTreeTodoLinkKind {
+			var meta map[string]json.RawMessage
+			if err := json.Unmarshal(current.MetaJSON, &meta); err != nil {
+				return TaskLinkRow{}, err
+			}
+			delete(meta, "released_at")
+			delete(meta, "dismissed_at")
+			current.MetaJSON, err = json.Marshal(meta)
+			if err != nil {
+				return TaskLinkRow{}, err
+			}
 		}
 		current.UpdatedAt = at
 		return applyTaskLinkDecision(current, decision), nil

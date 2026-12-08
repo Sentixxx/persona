@@ -670,7 +670,8 @@ func syncSessionTreeTodoLinkGraphTx(ctx context.Context, tx pgx.Tx, machine, ses
 		}
 		var active bool
 		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM task_links
-            WHERE task_id = $1 AND kind = $2 AND external_ref = $3 AND state <> 'rejected')`,
+            WHERE task_id = $1 AND kind = $2 AND external_ref = $3 AND state = 'confirmed' AND role='delivery'
+ AND NULLIF(meta_json->>'released_at', '') IS NULL)`,
 			todoID, sessionTreeTodoLinkKind, SessionTreeTodoLinkRef(machine, session)).Scan(&active); err != nil {
 			return err
 		}
@@ -824,15 +825,24 @@ func taskLinkGraphEdge(link TaskLinkRow) (nodegraphwire.Connection, bool) {
 		return nodegraphwire.Connection{}, false
 	}
 	if link.Kind == sessionTreeTodoLinkKind {
+		if link.Role == TaskLinkDelivery() && (link.State != "confirmed" || bindingReleased(link.MetaJSON)) {
+			return nodegraphwire.Connection{}, false
+		}
 		m, s, ok := strings.Cut(link.ExternalRef, "/")
 		if !ok || m == "" || s == "" {
 			return nodegraphwire.Connection{}, false
 		}
+		src, dst := nodegraphwire.TodoNodeID(link.TaskID), nodegraphwire.SessionNodeID(m, s)
+		kind := nodegraphwire.ConnAttachedTo
+		if link.Role == TaskLinkDelivery() {
+			src, dst = dst, src
+			kind = nodegraphwire.ConnWorksOn
+		}
 		meta, _ := json.Marshal(map[string]string{"link_id": link.ID, "role": link.Role.name, "label": link.Label})
 		return nodegraphwire.Connection{
-			Src:       nodegraphwire.SessionNodeID(m, s),
-			Dst:       nodegraphwire.TodoNodeID(link.TaskID),
-			Kind:      nodegraphwire.ConnWorksOn,
+			Src:       src,
+			Dst:       dst,
+			Kind:      kind,
 			Source:    nodegraphwire.SourceRuntime,
 			Meta:      meta,
 			CreatedAt: link.CreatedAt,
@@ -852,18 +862,25 @@ func taskLinkGraphEdge(link TaskLinkRow) (nodegraphwire.Connection, bool) {
 }
 
 func syncTaskLinkGraphTx(ctx context.Context, exec dbExec, link TaskLinkRow) error {
-	if link.State == "rejected" {
-		return deleteTaskLinkGraphTx(ctx, exec, link)
-	}
 	conn, ok := taskLinkGraphEdge(link)
 	if !ok {
-		return nil
+		return deleteTaskLinkGraphTx(ctx, exec, link)
+	}
+	if link.Kind == sessionTreeTodoLinkKind {
+		// Changing a role changes the edge's direction and kind. Retire the old
+		// shape while keeping an unchanged current edge's identity and revision.
+		if err := deleteSessionLinkGraphExceptTx(ctx, exec, link, conn.Kind); err != nil {
+			return err
+		}
 	}
 	_, err := putGraphConnectionTx(ctx, exec, conn)
 	return err
 }
 
 func deleteTaskLinkGraphTx(ctx context.Context, exec dbExec, link TaskLinkRow) error {
+	if link.Kind == sessionTreeTodoLinkKind {
+		return deleteSessionLinkGraphExceptTx(ctx, exec, link, "")
+	}
 	// Resolve the endpoints even when removing a rejected link's former connection.
 	link.State = "confirmed"
 	conn, ok := taskLinkGraphEdge(link)
@@ -875,6 +892,18 @@ func deleteTaskLinkGraphTx(ctx context.Context, exec dbExec, link TaskLinkRow) e
 		Dst:  &conn.Dst,
 		Kind: conn.Kind,
 	})
+}
+
+func deleteSessionLinkGraphExceptTx(ctx context.Context, exec dbExec, link TaskLinkRow, keep nodegraphwire.ConnectionKind) error {
+	machine, session, ok := strings.Cut(link.ExternalRef, "/")
+	if !ok || machine == "" || session == "" || link.TaskID == "" {
+		return nil
+	}
+	_, err := exec.Exec(ctx, `DELETE FROM connections WHERE kind <> $3 AND (
+        (kind = 'works_on' AND src_node_id = $1 AND dst_node_id = $2) OR
+        (kind = 'attached_to' AND src_node_id = $2 AND dst_node_id = $1))`,
+		nodegraphwire.SessionNodeID(machine, session).String(), nodegraphwire.TodoNodeID(link.TaskID).String(), string(keep))
+	return err
 }
 
 func syncProjectRootLabelTx(ctx context.Context, tx pgx.Tx, root sessiontree.NodeKey) error {

@@ -357,6 +357,49 @@ func TestTaskLinkGraphRejectionAndRevival(t *testing.T) {
 	}
 }
 
+func TestTaskLinkSessionNodeRoleChangeReplacesGraphEdge(t *testing.T) {
+	d := open(t)
+	ctx := t.Context()
+	createLinkTestTodos(t, d, "task")
+	at := time.Now().UTC()
+	store := d.TaskLinks()
+	link, err := store.CreateLink(ctx, TaskLinkRow{ID: "role-change", TaskID: "task", Kind: sessionTreeTodoLinkKind, ExternalRef: "computer/session",
+		TaskLinkAttributes: TaskLinkAttributes{Role: TaskLinkDelivery()}, CreatedAt: at, UpdatedAt: at})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		role       TaskLinkRole
+		kind, todo string
+	}{
+		{TaskLinkDelivery(), "works_on", "task"},
+		{TaskLinkReference(), "attached_to", ""},
+		{TaskLinkContext(), "attached_to", ""},
+		{TaskLinkDelivery(), "works_on", "task"},
+	} {
+		if _, err := store.UpdateLink(ctx, "task", link.ID, TaskLinkAttributes{Role: tc.role}, at); err != nil {
+			t.Fatal(err)
+		}
+		if tc.role == TaskLinkDelivery() {
+			// Restoring execution is an explicit lifecycle action; changing
+			// annotations or the role alone must preserve a recorded release.
+			if _, err := store.ConfirmLink(ctx, "task", link.ID, at); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var kinds []string
+		if err := d.pool.QueryRow(ctx, `SELECT coalesce(array_agg(kind ORDER BY kind), '{}') FROM connections
+			WHERE meta->>'link_id' = $1`, link.ID).Scan(&kinds); err != nil || !slices.Equal(kinds, []string{tc.kind}) {
+			t.Fatalf("role %s left stale graph edges: %v, err=%v", tc.role.String(), kinds, err)
+		}
+		node, err := d.SessionTreeGet(ctx, "computer", "session")
+		if err != nil || node == nil || node.TodoID != tc.todo {
+			t.Fatalf("role %s execution projection = %+v, err=%v", tc.role.String(), node, err)
+		}
+		assertTodoNodeBindings(t, d)
+	}
+}
+
 func TestTaskLinkSessionTreeGraphWriterRespectsTombstone(t *testing.T) {
 	d := open(t)
 	ctx := t.Context()

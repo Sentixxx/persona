@@ -34,37 +34,71 @@ const sessionTreeTodoLinkKind = "session_tree_node"
 
 // sessionTreeTodoCol reads a node's bound To-do from task_links in place of the former session_tree_nodes.todo_id.
 const sessionTreeTodoCol = `COALESCE((SELECT l.task_id FROM task_links l WHERE l.kind = '` + sessionTreeTodoLinkKind + `'
-		AND l.state <> 'rejected' AND l.external_ref = session_tree_nodes.machine_id || '/' || session_tree_nodes.session_id
+		AND l.state = 'confirmed' AND l.role = 'delivery' AND NULLIF(l.meta_json->>'released_at', '') IS NULL AND l.external_ref = session_tree_nodes.machine_id || '/' || session_tree_nodes.session_id
 		ORDER BY l.created_at, l.id LIMIT 1), '')`
 
 // SessionTreeTodoLinkRef is the task_links external_ref of the SessionTree node machine/session.
 func SessionTreeTodoLinkRef(machine, session string) string { return machine + "/" + session }
 
-// syncSessionTreeTodoLink makes todoID the node's only bound To-do (none when empty), in tx before the node's own write
-// so the write's RETURNING reads it. A To-do that does not exist binds nothing (task_links.task_id references todos).
-func syncSessionTreeTodoLink(ctx context.Context, tx pgx.Tx, machine, session, todoID, label string) error {
-	ref := SessionTreeTodoLinkRef(machine, session)
+// syncSessionTreeTodoLink delegates to the assistant's binding writer inside the
+// node transaction. History is released, never deleted; automatic registration
+// cannot revive a rejected pair or disturb another binding when it is blocked.
+func syncSessionTreeTodoLink(ctx context.Context, tx pgx.Tx, machine, session, todoID, label string, explicit ...bool) error {
 	todoID = strings.TrimSpace(todoID)
-	// Existing unbind/rebind behavior removes active bindings; owner rejections remain durable.
-	if _, err := tx.Exec(ctx, `DELETE FROM task_links WHERE kind = $1 AND external_ref = $2 AND task_id <> $3 AND state <> 'rejected'`,
-		sessionTreeTodoLinkKind, ref, todoID); err != nil {
+	automatic := len(explicit) == 0 || !explicit[0]
+	ref := SessionTreeTodoLinkRef(machine, session)
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended(
+  jsonb_build_array('todo-agent', $1::text, $2::text)::text, 0))`, machine, session); err != nil {
+		return err
+	}
+	if todoID != "" {
+		var exists bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM todos WHERE id=$1)`, todoID).Scan(&exists); err != nil {
+			return err
+		}
+		if !exists {
+			todoID = ""
+		}
+	}
+	if _, err := lockTodoAgentMembership(ctx, tx, todoID, machine, session); err != nil {
+		return err
+	}
+	if todoID != "" && automatic {
+
+		current, err := TaskLinksTx(tx).Lookup(ctx, todoID, sessionTreeTodoLinkKind, ref)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if err == nil && (current.State == "rejected" || bindingReleased(current.MetaJSON)) {
+			return nil
+		}
+	}
+	at := time.Now().UTC()
+	key := sessiontree.NodeKey{MachineID: machine, SessionID: session}
+	if err := releaseNodeDeliveriesTx(ctx, tx, key, todoID, at, !automatic); err != nil {
 		return err
 	}
 	if todoID == "" {
 		return syncSessionTreeTodoLinkGraphTx(ctx, tx, machine, session, "", label)
 	}
-	at := time.Now().UTC()
-	// Registration is an automatic refresh of an explicit binding, not an owner request to revive a rejection.
-	_, err := TaskLinksTx(tx).createLink(ctx, TaskLinkRow{
-		ID: "link_" + randomHex16(), TaskID: todoID, Kind: sessionTreeTodoLinkKind, ExternalRef: ref,
-		TaskLinkAttributes: TaskLinkAttributes{Role: TaskLinkDelivery(), SourceKind: "binding", Label: label},
-		CreatedAt:          at, UpdatedAt: at,
-	}, true)
-	if errors.Is(err, ErrTaskLinkTombstone) || errors.Is(err, pgx.ErrNoRows) {
-		return syncSessionTreeTodoLinkGraphTx(ctx, tx, machine, session, "", label)
-	}
+	// The projection and existing node share this transaction. Existing provenance
+	// survives automatic registration refreshes.
+	_, err := tx.Exec(ctx, `INSERT INTO todo_agents
+  (todo_id,machine_id,session_id,linked_at,title,source)
+  VALUES ($1,$2,$3,$4,$5,'binding')
+  ON CONFLICT (todo_id,machine_id,session_id) DO UPDATE SET
+   released_at=NULL,dismissed_at=NULL,linked_at=CASE WHEN $6 THEN todo_agents.linked_at ELSE $4 END,title=CASE WHEN $5<>'' THEN $5 ELSE todo_agents.title END`, todoID, machine, session, at, label, automatic)
 	if err != nil {
 		return err
+	}
+	sources, err := todoAgentBindingsTx(ctx, tx, `todo_id=$1 AND machine_id=$2 AND session_id=$3`, todoID, machine, session)
+	if err != nil {
+		return err
+	}
+	for _, a := range sources {
+		if err := syncTodoNodeBindingTx(ctx, tx, a, automatic, key); err != nil {
+			return err
+		}
 	}
 	return syncSessionTreeTodoLinkGraphTx(ctx, tx, machine, session, todoID, label)
 }
@@ -235,9 +269,6 @@ func (d *DB) sessionTreeUpsertRoot(ctx context.Context, req proto.SessionTreeRoo
 			out = updated
 			return nil
 		}
-		if err := syncSessionTreeTodoLink(ctx, tx, node.MachineID, node.SessionID, node.TodoID, node.Title); err != nil {
-			return err
-		}
 		inserted, _, err := scanSessionTreeNode(tx.QueryRow(ctx, `INSERT INTO session_tree_nodes (
 				machine_id, session_id, parent_machine, parent_session, root_machine, root_session,
 				depth, kind, title, description, repo, directories, default_pool, zone, instructions, state, profile_artifact,
@@ -253,6 +284,13 @@ func (d *DB) sessionTreeUpsertRoot(ctx context.Context, req proto.SessionTreeRoo
 			node.Workspace.EngineKind, node.Workspace.Dirty,
 			node.Policy.MaxDepth, node.Policy.MaxActiveChildren, node.Policy.MaxTreeActive,
 			node.Policy.AllowWrite, node.Policy.AllowOutbound, node.Policy.PolicyArtifact, resident))
+		if err != nil {
+			return err
+		}
+		if err := syncSessionTreeTodoLink(ctx, tx, node.MachineID, node.SessionID, node.TodoID, node.Title); err != nil {
+			return err
+		}
+		inserted, err = sessionTreeNodeTx(ctx, tx, sessiontree.NodeKey{MachineID: inserted.MachineID, SessionID: inserted.SessionID})
 		if err != nil {
 			return err
 		}
@@ -354,9 +392,6 @@ func (d *DB) SessionTreeSpawnChild(ctx context.Context, req proto.SessionTreeSpa
 		if existsElsewhere {
 			return fmt.Errorf("%w: %s/%s", sessiontree.ErrDuplicateNode, child.MachineID, child.SessionID)
 		}
-		if err := syncSessionTreeTodoLink(ctx, tx, child.MachineID, child.SessionID, child.TodoID, child.Title); err != nil {
-			return err
-		}
 		inserted, _, err := scanSessionTreeNode(tx.QueryRow(ctx, `INSERT INTO session_tree_nodes (
 				machine_id, session_id, parent_machine, parent_session, root_machine, root_session,
 				depth, kind, title, description, repo, directories, default_pool, zone, instructions, state, profile_artifact,
@@ -373,6 +408,13 @@ func (d *DB) SessionTreeSpawnChild(ctx context.Context, req proto.SessionTreeSpa
 			child.Workspace.EngineKind, child.Workspace.Dirty,
 			child.Policy.MaxDepth, child.Policy.MaxActiveChildren, child.Policy.MaxTreeActive,
 			child.Policy.AllowWrite, child.Policy.AllowOutbound, child.Policy.PolicyArtifact, reservation.Target))
+		if err != nil {
+			return err
+		}
+		if err := syncSessionTreeTodoLink(ctx, tx, child.MachineID, child.SessionID, child.TodoID, child.Title, true); err != nil {
+			return err
+		}
+		inserted, err = sessionTreeNodeTx(ctx, tx, sessiontree.NodeKey{MachineID: inserted.MachineID, SessionID: inserted.SessionID})
 		if err != nil {
 			return err
 		}
@@ -460,7 +502,7 @@ func (d *DB) SessionTreeListByTodo(ctx context.Context, todoID string) ([]proto.
 	}
 	rows, err := d.pool.Query(ctx, `SELECT `+sessionTreeCols+` FROM session_tree_nodes
 		WHERE EXISTS (SELECT 1 FROM task_links l WHERE l.task_id = $1 AND l.kind = $2
-			AND l.state <> 'rejected' AND l.external_ref = session_tree_nodes.machine_id || '/' || session_tree_nodes.session_id)
+			AND l.state = 'confirmed' AND l.role = 'delivery' AND NULLIF(l.meta_json->>'released_at', '') IS NULL AND l.external_ref = session_tree_nodes.machine_id || '/' || session_tree_nodes.session_id)
 		ORDER BY updated_at DESC`, tid, sessionTreeTodoLinkKind)
 	if err != nil {
 		return nil, err
@@ -598,7 +640,7 @@ func (d *DB) SessionTreeUpdateConfig(ctx context.Context, req proto.SessionTreeC
 			return err
 		}
 		if req.TodoID != nil {
-			if err := syncSessionTreeTodoLink(ctx, tx, mid, sid, cur.TodoID, cur.Title); err != nil {
+			if err := syncSessionTreeTodoLink(ctx, tx, mid, sid, cur.TodoID, cur.Title, true); err != nil {
 				return err
 			}
 		}
@@ -989,9 +1031,6 @@ func (d *DB) SessionTreeContinueNode(ctx context.Context, machine, oldSession st
 		oldRef := proto.SessionEntityRef(mid, oldSID)
 		newRef := proto.SessionEntityRef(mid, newSID)
 		artifact := cur.HandoverArtifact
-		if err := syncSessionTreeTodoLink(ctx, tx, mid, newSID, cur.TodoID, cur.Title); err != nil {
-			return err
-		}
 		// Insert continuation node first so children can point to it, carrying forward sibling allowlist.
 		inserted, _, err := scanSessionTreeNode(tx.QueryRow(ctx, `INSERT INTO session_tree_nodes (
 				machine_id, session_id, parent_machine, parent_session, root_machine, root_session,
@@ -1011,6 +1050,13 @@ func (d *DB) SessionTreeContinueNode(ctx context.Context, machine, oldSession st
 			cur.Policy.MaxDepth, cur.Policy.MaxActiveChildren, cur.Policy.MaxTreeActive,
 			cur.Policy.AllowWrite, cur.Policy.AllowOutbound, cur.Policy.PolicyArtifact,
 			cur.ArtifactSummary, newSID, artifact, cur.HandoverCount+1, string(oldRef), oldSID, cur.Resident))
+		if err != nil {
+			return err
+		}
+		if err := syncSessionTreeTodoLink(ctx, tx, mid, newSID, cur.TodoID, cur.Title); err != nil {
+			return err
+		}
+		inserted, err = sessionTreeNodeTx(ctx, tx, sessiontree.NodeKey{MachineID: inserted.MachineID, SessionID: inserted.SessionID})
 		if err != nil {
 			return err
 		}

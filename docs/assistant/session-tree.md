@@ -15,6 +15,27 @@ Execution pool resolution (`sessiontree.ResolveEffectivePool`) picks the node's 
 
 The manager saves the resolved launch request and startup brief before dispatch. A repeated `tree_spawn` with the same caller and arguments returns the existing launch result. The web spawn form stores the submitted draft and its idempotency key for retries after reload. The hub assigns the child session ID, and chat and sends follow the current runtime handle. If Codex replaces a waiting row with a thread, the manager updates the handle and any pending startup brief. After a missing reply or manager restart, the node reports whether the operation started, was refused, is absent, or still needs confirmation. The manager replays an absent start using the original request and operation ID. A pending receipt continues to hold capacity. Startup text stays in PostgreSQL until the node accepts it while the child is active and idle. Compatible nodes can deliver it without adding it to a runtime queue. On older nodes, ordinary Claude terminals can use the existing idle delivery method. Other startup briefs stay pending until the node supports idle delivery.
 
+### To-do execution bindings
+
+`tree_spawn` accepts an optional `todo_id`; the web spawn API uses the same request field. The manager creates the
+node, calls the shared assistant binding writer, and mirror-writes `todo_agents` inside the node transaction.
+Other dispatch and manual-link paths find the persistent node or create an observed node before binding it.
+The writer lives in `server/internal/assistant/task/links/linksstore/bindings.go` and takes a transaction-bound `Host`.
+
+Bindings use `task_links` kind `session_tree_node`, external reference `<machine>/<session>`, role `delivery`, and
+source kind `binding`. The key remains the durable node key when its runtime handle changes. A node can work on
+several to-dos over time, with at most one unreleased delivery at once, excluding rejected links. Releasing a binding keeps its
+history in `meta_json`; an owner unlink also records a rejected tombstone. Automatic registration cannot restore
+that pair. Current tree projections and graph edges omit released and rejected bindings. `Todo.Agents` continues
+to read the compatibility table; project and supervisor rules keep their existing behavior in this step.
+
+A binding also records the runtime projection identity and generation. Generic link edits retain that metadata,
+including existing releases; explicit confirmation or rebinding restores execution. Maintenance of an older
+runtime alias or workspace association cannot release or replace the current binding. Tree unlink and rebind
+reconcile every affected task's committed memberships, including aliases, under the to-do writing lock before
+publishing success; they do not issue a second binding write using only the durable node key. The backfill resolves
+identities once with exact node keys taking precedence and never clears an existing release.
+
 ### Trust model
 
 The trust boundary is the operating-system user, as for hooks, MCP and the node socket ([script-cli.md](../integrations/script-cli.md)). Every Agent of that user can read the others' environment, files and sockets, so the manager cannot prove which session made a call. Session-tree policies (`allow_write`, `allow_outbound`, depth and budgets) are guardrails against an Agent's mistakes, not protection against an Agent acting in bad faith. The node injects `PERSONA_TREE_SESSION_ID` when it launches a tree terminal; MCP uses the session ID it receives or finds in the pane, and the CLI uses its existing Codex thread or pane lookup with fallback to a `PERSONA_TREE_SESSION_ID` hint that resolves to a recorded tree child. A caller the manager cannot place in a tree is treated as outside any tree. The write policy selects a verified worktree and a runtime sandbox where available; Claude Code and other launchers without a compatible sandbox still start in the worktree with an advisory boundary reported in the tree UI and node log.

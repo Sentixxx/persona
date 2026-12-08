@@ -5,6 +5,7 @@ Spawn a child session beneath your current session or one of its descendants in 
   "type": "object",
   "required": ["title", "prompt"],
   "properties": {
+    "todo_id": {"type": "string"},
     "parent_machine_id": {"type": "string"},
     "parent_session_id": {"type": "string"},
     "title": {

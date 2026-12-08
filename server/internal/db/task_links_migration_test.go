@@ -174,16 +174,17 @@ func TestMigrateTaskLinksLifecycle(t *testing.T) {
 // Core can first see the upstream lifecycle migration after later manager migrations are already recorded.
 func TestMigrateTaskLinksCoreBackfill(t *testing.T) {
 	const lifecycle = "migrations/manager/20261205140000_task_links_lifecycle.sql"
-	const backfill = "migrations/manager/20261208140000_task_links_core_backfill.sql"
+	const backfillVersion = 20261208140000
 	ctx := t.Context()
 	d, err := Attach(ctx, freshDatabase(t), ManagerSet)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer d.Close()
-	oldBuild := buildOf(t, func(int64) bool { return true }, nil)
+	// Reproduce the release before governance arrived. Later feature migrations
+	// depend on lifecycle columns and were not part of that historical build.
+	oldBuild := buildOf(t, func(v int64) bool { return v < backfillVersion }, nil)
 	delete(oldBuild, lifecycle)
-	delete(oldBuild, backfill)
 	if err := d.migrateFrom(ctx, oldBuild); err != nil {
 		t.Fatal(err)
 	}
@@ -240,6 +241,10 @@ func TestMigrateTaskLinksBackfillHidesRejectedGraphConnections(t *testing.T) {
 	if err := d.pool.QueryRow(ctx, `SELECT coalesce(array_agg(meta->>'link_id' ORDER BY meta->>'link_id'), '{}')
 		FROM connections WHERE meta ? 'link_id'`).Scan(&links); err != nil || !slices.Equal(links, []string{"keep-artifact", "keep-binding"}) {
 		t.Fatalf("graph connections after backfill = %v, err = %v", links, err)
+	}
+	var referenceKind string
+	if err := d.pool.QueryRow(ctx, `SELECT kind FROM connections WHERE meta->>'link_id' = 'keep-binding'`).Scan(&referenceKind); err != nil || referenceKind != "attached_to" {
+		t.Fatalf("session reference became execution after backfill: kind=%q, err=%v", referenceKind, err)
 	}
 	var tombstones int
 	if err := d.pool.QueryRow(ctx, `SELECT count(*) FROM task_links WHERE state = 'rejected'`).Scan(&tombstones); err != nil || tombstones != 2 {

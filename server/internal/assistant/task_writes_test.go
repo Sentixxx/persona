@@ -1,7 +1,6 @@
 package assistant
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
+	"github.com/nwverse/persona/server/internal/assistant/task/links/linksstore/linkstest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -17,11 +17,7 @@ import (
 
 func decodeTaskReply[T any](t *testing.T, w *httptest.ResponseRecorder) T {
 	t.Helper()
-	var out T
-	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
-		t.Fatalf("decode Task reply: %d %s (%v)", w.Code, w.Body, err)
-	}
-	return out
+	return linkstest.Decode[T](t, w)
 }
 
 func TestCoreTaskWritesShareTheTodoLedger(t *testing.T) {
@@ -78,15 +74,7 @@ func TestCoreTaskWritesShareTheTodoLedger(t *testing.T) {
 
 func TestCoreTaskWriteRoutesRequireTheKernel(t *testing.T) {
 	e := newTodoEnv(t, nil)
-	for _, pattern := range assistantwire.TaskWriteRoutes {
-		method, path, _ := strings.Cut(pattern, " ")
-		path = strings.NewReplacer("{id}", "todo_example", "{ask}", "ask", "{did}", "dec_example",
-			"{mid}", "computer", "{sid}", "session", "{gid}", "blk_example").Replace(path)
-		w := e.do(method, path, "")
-		if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), assistantwire.CodeTaskContractsUnavailable) {
-			t.Errorf("%s %s with Tasks Kernel off: %d %s", method, path, w.Code, w.Body)
-		}
-	}
+	linkstest.WriteRoutesRequireKernel(t, e.do)
 }
 
 func TestCoreTaskCompletionUsesTheActiveWorkConfirmation(t *testing.T) {
@@ -119,38 +107,9 @@ func TestCoreTaskWritesRespectExtensionVisibility(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	core := "/api/v1/tasks/"
-	legacy := "/api/v1/todos/"
-	body := `{"title":"Extension edit"}`
-	for _, prefix := range []string{legacy, core} {
-		missing := e.doAs(roleExtension, http.MethodPatch, prefix+"missing", body)
-		private := e.doAs(roleExtension, http.MethodPatch, prefix+hidden.ID, body)
-		if private.Code != http.StatusNotFound || private.Code != missing.Code {
-			t.Fatalf("%s exposed private task: %d %s", prefix, private.Code, private.Body)
-		}
-		if prefix == core && private.Body.String() != missing.Body.String() {
-			t.Fatalf("Core write distinguishes a private task from a missing one: %s vs %s", private.Body, missing.Body)
-		}
-	}
-	if w := e.doAs(roleExtension, http.MethodPatch, core+visible.ID, body); w.Code != http.StatusOK {
-		t.Fatalf("extension could not edit a visible task: %d %s", w.Code, w.Body)
-	}
-	for _, route := range []struct{ method, suffix string }{
-		{http.MethodGet, "/decisions"}, {http.MethodPost, "/decisions"},
-		{http.MethodPut, "/agents/server/worker"}, {http.MethodDelete, "/agents/server/worker"},
-		{http.MethodPut, "/external-run"}, {http.MethodDelete, "/external-run"},
-	} {
-		missing := e.doAs(roleExtension, route.method, core+"missing"+route.suffix, "")
-		private := e.doAs(roleExtension, route.method, core+hidden.ID+route.suffix, "")
-		if private.Code != http.StatusNotFound || missing.Code != private.Code || private.Body.String() != missing.Body.String() {
-			t.Fatalf("%s %s distinguishes a private task from a missing one: %d %s vs %d %s", route.method, route.suffix, private.Code, private.Body, missing.Code, missing.Body)
-		}
-	}
-	for _, suffix := range []string{"/links", "/gates", "/handoffs"} {
-		if w := e.doAs(roleExtension, http.MethodGet, core+visible.ID+suffix, ""); w.Code != http.StatusForbidden {
-			t.Fatalf("extension could read private task records at %s: %d %s", suffix, w.Code, w.Body)
-		}
-	}
+	linkstest.ExtensionWriteVisibility(t, hidden.ID, visible.ID, func(method, path, body string) *httptest.ResponseRecorder {
+		return e.doAs(roleExtension, method, path, body)
+	})
 }
 
 func TestCoreTaskDecisionsAndExternalRunsShareLegacyState(t *testing.T) {
@@ -249,34 +208,57 @@ func TestCoreTaskLinkCommandsKeepReferencesOutOfAcceptance(t *testing.T) {
 	e, st := topologyPostgres(t)
 	enableCoreTaskReads(t, e.s)
 	td, other := e.create("Publish draft"), e.create("Other task")
-	core := "/api/v1/tasks/" + td.ID
-	path := core + "/links"
-	const body = `{"kind":"pull_request","external_ref":"example/project#3","url":"https://github.com/example/project/pull/3","meta":{"open":true}}`
-	link := decodeTaskReply[assistantwire.TaskLinkReply](t, e.must(http.MethodPost, path, body)).Link
-	if link.ID == "" || link.Role != assistantwire.TaskLinkRoleReference || !json.Valid(link.Meta) {
-		t.Fatalf("new link: %+v", link)
+	linkstest.ReferenceCommands(t, e.do, st.TaskLinks(), td.ID, other.ID, func() error {
+		prs, issues, _, _, err := e.s.todoLinkedDeliveryRefs(t.Context(), td.ID, "")
+		if err != nil || len(prs) != 0 || len(issues) != 0 {
+			return fmt.Errorf("delivery references: %v %v (%v)", prs, issues, err)
+		}
+		return nil
+	})
+}
+
+func TestCoreTaskLinkDeletionStopsCachedTaskCardRouting(t *testing.T) {
+	database := todoTestDB(t)
+	e := newRouteEnv(t, repositorystore.New(database), false)
+	enableCoreTaskReads(t, e.s)
+	cleared := func() bool {
+		e.s.todos.mu.RLock()
+		defer e.s.todos.mu.RUnlock()
+		for _, a := range e.s.todos.todos[e.todo.ID].Agents {
+			if a.ReleasedAt == nil || a.DismissedAt == nil || e.s.todos.activeBySession[[2]string{a.MachineID, a.SessionID}] == e.todo.ID {
+				return false
+			}
+		}
+		return true
 	}
-	if w := e.do(http.MethodPost, path, body); w.Code != http.StatusConflict {
-		t.Fatalf("duplicate association: %d %s", w.Code, w.Body)
-	}
-	if w := e.do(http.MethodDelete, "/api/v1/tasks/"+other.ID+"/links?id="+string(link.ID), ""); w.Code != http.StatusNotFound {
-		t.Fatalf("different task can remove this link: %d %s", w.Code, w.Body)
-	}
-	update := fmt.Sprintf(`{"id":%q,"role":"reference","delivery_state":"verified"}`, link.ID)
-	if w := e.do(http.MethodPut, path, update); w.Code != http.StatusBadRequest {
-		t.Fatalf("reference accepted delivery state: %d %s", w.Code, w.Body)
-	}
-	update = fmt.Sprintf(`{"id":%q,"role":"reference","label":"Background reading"}`, link.ID)
-	e.must(http.MethodPut, path, update)
-	got := decodeTaskReply[assistantwire.TaskLinksReply](t, e.must(http.MethodGet, path, "")).Links
-	detail := decodeTaskReply[taskDetails](t, e.must(http.MethodGet, core, ""))
-	prs, issues, _, _, err := e.s.todoLinkedDeliveryRefs(t.Context(), td.ID, "")
-	if len(got) != 1 || len(detail.Links) != 1 || got[0].Label != "Background reading" || detail.Links[0].Label != got[0].Label ||
-		len(prs) != 0 || len(issues) != 0 || err != nil {
-		t.Fatalf("reference leaked into acceptance or was not saved: %+v, %+v, %v, %v (%v)", got, detail.Links, prs, issues, err)
-	}
-	e.must(http.MethodDelete, path+"?id="+string(link.ID), "")
-	if rows, err := st.TaskLinks().ListForTask(t.Context(), td.ID, nil); err != nil || len(rows) != 0 {
-		t.Fatalf("removed link remained in PostgreSQL: %+v (%v)", rows, err)
-	}
+	linkstest.CachedDeliveryDeletion(t, e.s, database.TaskLinks(), e.todo.ID, cleared, func() error {
+		_, err := e.s.routeToTaskAs(t.Context(), e.todo.Origin, e.todo.ID, "Please continue", "", "", nil)
+		return err
+	}, func() int {
+		e.f.mu.Lock()
+		defer e.f.mu.Unlock()
+		return len(e.f.agentSent)
+	})
+}
+
+func TestNodeAliasBindingsReconcileRouting(t *testing.T) {
+	database := todoTestDB(t)
+	linkstest.PrepareNodeAliasBindings(t, database)
+	e := newTodoEnv(t, repositorystore.New(database))
+	e.f.setSessions("server", linkstest.NodeAliasSession())
+	e.f.mu.Lock()
+	e.f.known["h"] = true
+	e.f.mu.Unlock()
+	linkstest.NodeAliasBindings(t, database, e.s, func(mid, sid string) string {
+		e.s.todos.mu.RLock()
+		defer e.s.todos.mu.RUnlock()
+		return e.s.todos.activeBySession[[2]string{mid, sid}]
+	}, func(id string) error {
+		_, err := e.s.routeToTaskAs(t.Context(), "origin", id, "Please continue", "", "", nil)
+		return err
+	}, func() int {
+		e.f.mu.Lock()
+		defer e.f.mu.Unlock()
+		return len(e.f.agentSent)
+	})
 }

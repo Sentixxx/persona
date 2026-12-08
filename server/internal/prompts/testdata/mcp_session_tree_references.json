@@ -225,6 +225,9 @@
         "prompt"
       ],
       "properties": {
+        "todo_id": {
+          "type": "string"
+        },
         "parent_machine_id": {
           "type": "string"
         },
@@ -304,6 +307,9 @@
         "prompt"
       ],
       "properties": {
+        "todo_id": {
+          "type": "string"
+        },
         "parent_machine_id": {
           "type": "string"
         },
@@ -383,6 +389,9 @@
         "prompt"
       ],
       "properties": {
+        "todo_id": {
+          "type": "string"
+        },
         "parent_machine_id": {
           "type": "string"
         },
