@@ -92,10 +92,15 @@ func (c *codexConn) start(ctx context.Context, id, cwd string, resume bool, star
 	if res.Thread.ID == "" {
 		return errors.New("no thread id")
 	}
-	if c.p.agent == traexAgent {
-		if resume && res.Thread.ID != id {
+	if resume && res.Thread.ID != id {
+		if c.p.agent == traexAgent {
 			return errors.New("TRAE CLI returned a different thread on resume")
 		}
+		if st, ok := n.state.get(id); ok && st.SegmentOperation != "" && st.AwaitingFirstMessage {
+			return missingSegmentGeneration(ctx)
+		}
+	}
+	if c.p.agent == traexAgent {
 		wantApproval, _ := codexPolicy(mode)
 		wantSandbox := codexSandboxPolicy(mode, "")["type"]
 		var approval string
@@ -321,20 +326,15 @@ func (c *codexConn) compacted() {
 	}
 }
 
-// syncTasks reads the thread's background terminals (commands the model left running, Codex's background tasks) into
-// the process's task list: while there are some the process is not reaped, and a restart tells the conversation what
-// it lost (recoverAssistantTasks). Unlike Claude's, a finishing one does not start a turn by itself.
-func (c *codexConn) syncTasks(ctx context.Context) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
+// readBackgroundTasks requires the app-server to return an explicit terminal inventory.
+func (c *codexConn) readBackgroundTasks(ctx context.Context) ([]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	c.mu.Lock()
 	thread := c.threadID
 	c.mu.Unlock()
 	if thread == "" {
-		return
+		return nil, errors.New("no Codex thread for background inventory")
 	}
 	var res struct {
 		Data *[]struct {
@@ -342,19 +342,30 @@ func (c *codexConn) syncTasks(ctx context.Context) {
 		} `json:"data"`
 	}
 	if err := c.call(ctx, "thread/backgroundTerminals/list", map[string]any{"threadId": thread}, &res); err != nil {
+		return nil, err
+	}
+	if res.Data == nil {
+		return nil, errors.New("Codex background inventory is missing")
+	}
+	tasks := make([]string, 0, len(*res.Data))
+	for _, t := range *res.Data {
+		tasks = append(tasks, "后台命令："+unwrapShell(t.Command))
+	}
+	return tasks, nil
+}
+
+// syncTasks records the thread's background terminals so they keep it resident and a restart can report lost work.
+func (c *codexConn) syncTasks(ctx context.Context) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	tasks, err := c.readBackgroundTasks(ctx)
+	if err != nil {
 		if !errors.Is(err, context.Canceled) {
-			c.p.ownerOr(c.n).logger.Printf("assistant codex %s: list background terminals: %v", short(thread), err)
+			c.p.ownerOr(c.n).logger.Printf("assistant codex %s: list background terminals: %v", short(c.p.id), err)
 		}
 		c.p.invalidateUpdateTasks()
 		return
-	}
-	if res.Data == nil {
-		c.p.invalidateUpdateTasks() // an absent or null list is unknown, never proof that a restart kills no work
-		return
-	}
-	tasks := []string{}
-	for _, t := range *res.Data {
-		tasks = append(tasks, "后台命令："+unwrapShell(t.Command))
 	}
 	c.p.mu.Lock()
 	c.p.tasks, c.p.tasksObserved = tasks, true

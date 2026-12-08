@@ -19,25 +19,27 @@ import (
 	"github.com/nwverse/persona/server/internal/shellcmd"
 )
 
-// serve answers a request from the app-server. Approvals may wait for the phone, so each runs on its own.
+// serve registers a request before the reader advances, then answers it independently of the next frames.
 func (c *codexConn) serve(m codexMessage) {
 	ctx, cancel := context.WithCancel(context.Background())
 	key := string(m.ID)
 	c.mu.Lock()
 	c.asks[key] = cancel
 	c.mu.Unlock()
-	defer func() {
-		c.mu.Lock()
-		delete(c.asks, key)
-		c.mu.Unlock()
-		cancel()
+	go func() {
+		defer func() {
+			c.mu.Lock()
+			delete(c.asks, key)
+			c.mu.Unlock()
+			cancel()
+		}()
+		result, err := c.decide(ctx, m.Method, m.Params)
+		if err != nil {
+			c.replyError(m.ID, -32601, err.Error())
+			return
+		}
+		c.reply(m.ID, result)
 	}()
-	result, err := c.decide(ctx, m.Method, m.Params)
-	if err != nil {
-		c.replyError(m.ID, -32601, err.Error())
-		return
-	}
-	c.reply(m.ID, result)
 }
 
 // codexRequest is the union of the request params the node reads.

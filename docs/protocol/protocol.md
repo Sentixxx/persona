@@ -8239,6 +8239,12 @@ routing of existing segments. Queued inputs retain their original `client_msg_id
 later input until reconciled. Definitive first-turn refusal restores the source at a higher epoch. The source is
 closed only after first-turn acceptance. Full/image requests and scoped subscriptions always use public identity.
 
+`assistant.segment.prepare` reserves a new physical session with the target launcher, model, permission mode and
+manager role policy, without model input. `assistant.segment.receipt` identifies the allocation by operation ID. The
+node's existing state record carries the positive receipt across restarts. A reserved empty Claude session without a
+transcript can be opened under its original ID. A missing prepared Codex rollout refuses first input with
+`missing_generation` and leaves input unsent. The manager supplies current role policy again with the first input.
+
 Logical seq values remain signed-int32-safe integers. Each later segment starts at the previous segment's offset plus
 its frozen physical end. First-segment item IDs and history remain unchanged; later item IDs have a segment namespace.
 Frozen-range backfill and retired-tail appends do not rewrite logical history. A real source-generation rewrite does.

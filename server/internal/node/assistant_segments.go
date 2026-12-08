@@ -179,6 +179,9 @@ func (n *Node) assistantSegment(ctx context.Context, method string, raw json.Raw
 		defer life()
 		retired := method == "assistant.segment.retire"
 		if retired {
+			if n.segmentHasInteraction(id) || !n.typing.inputIdle(id, 0) || n.runtimes.activeCompaction(id) != nil {
+				return nil, refusal(assistantwire.CodeConversationBusy, i18n.T(i18n.From(ctx), "assistant-conversation_segments.busy"), nil)
+			}
 			n.mu.Lock()
 			process := n.procs[id]
 			n.mu.Unlock()
@@ -188,22 +191,25 @@ func (n *Node) assistantSegment(ctx context.Context, method string, raw json.Raw
 					return nil, err
 				}
 				process.mu.Lock()
-				busy := process.busy || process.compacting || len(process.tasks) > 0
+				busy := process.workingLocked()
 				process.mu.Unlock()
 				if busy {
 					return nil, refusal(assistantwire.CodeConversationBusy, i18n.T(i18n.From(ctx), "rpc-errors.assistant_supervision_busy"), nil)
 				}
 			}
 			if h, _, _ := n.runtimes.belongs(id); h != nil {
-				status := n.runtimeStatus(h, id)
-				if status == proto.StatusWorking || status == proto.StatusBlocked {
+				row, _ := h.row(id)
+				if row.Status == proto.StatusWorking || row.Status == proto.StatusBlocked || len(row.Queued) > 0 || len(row.Background) > 0 {
 					return nil, refusal(assistantwire.CodeConversationBusy, i18n.T(i18n.From(ctx), "rpc-errors.assistant_supervision_busy"), nil)
 				}
 			}
-			n.cancelAssistantRecovery(id)
 		}
 		if err := n.segmentEpochRefusal(ctx, id, epoch, !retired); err != nil {
 			return nil, err // re-checked under the locks: a seal may have landed meanwhile
+		}
+		// A card or input can arrive while the runtime is answering the background inventory probe.
+		if retired && (n.segmentHasInteraction(id) || !n.typing.inputIdle(id, 0)) {
+			return nil, refusal(assistantwire.CodeConversationBusy, i18n.T(i18n.From(ctx), "assistant-conversation_segments.busy"), nil)
 		}
 		n.state.update(id, func(st *sessionState) bool {
 			st.SegmentRetired = retired
@@ -212,6 +218,9 @@ func (n *Node) assistantSegment(ctx context.Context, method string, raw json.Raw
 			}
 			return true
 		})
+		if retired {
+			n.cancelAssistantRecovery(id)
+		}
 		return map[string]bool{"ok": true}, nil
 	}
 	if method == "assistant.segment.input" {
@@ -284,6 +293,9 @@ func (n *Node) assistantSegment(ctx context.Context, method string, raw json.Raw
 	if operation == "" || len(operation) > 128 {
 		return nil, errors.New("invalid segment operation")
 	}
+	if err := n.state.loaded(ctx); err != nil {
+		return nil, err
+	}
 	if id, ok := n.segmentReceipt(operation); ok {
 		return map[string]any{"session_id": id, "prepared": true}, nil
 	}
@@ -324,10 +336,17 @@ func (n *Node) assistantSegment(ctx context.Context, method string, raw json.Raw
 	if json.Unmarshal(out, &reply) != nil || strings.TrimSpace(reply.SessionID) == "" {
 		return nil, errors.New("segment start returned no identity")
 	}
-	state, _ := n.state.get(reply.SessionID)
-	state.SegmentOperation = operation
-	n.state.put(reply.SessionID, state)
+	if !n.state.update(reply.SessionID, func(st *sessionState) bool {
+		st.SegmentOperation = operation
+		return true
+	}) {
+		return nil, missingSegmentGeneration(ctx)
+	}
 	return map[string]any{"session_id": reply.SessionID, "prepared": true}, nil
+}
+
+func missingSegmentGeneration(ctx context.Context) error {
+	return refusal("missing_generation", i18n.T(i18n.From(ctx), "assistant-conversation_segments.missing_generation"), nil)
 }
 
 // segmentEpochParam reads an optional epoch parameter; anything but a positive whole number is none.
@@ -373,4 +392,8 @@ func (n *Node) segmentSendRefusal(ctx context.Context, params json.RawMessage) e
 		return nil
 	}
 	return n.segmentEpochRefusal(ctx, p.SessionID, segmentEpochParam(p.SegmentEpoch), false)
+}
+
+func (n *Node) segmentHasInteraction(id string) bool {
+	return n.hasPendingInteraction(id) || n.activeAsks.active(id)
 }

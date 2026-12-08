@@ -139,7 +139,8 @@ func withSupervisionDelivery(ctx context.Context, src *proto.MessageSource) cont
 // leave a supervisor unsupervised; anything else (a person's message the hub could not tell was for a runtime
 // conversation) goes through without the policy rather than shutting that conversation's owner out.
 func (n *Node) runtimePolicyDropped(ctx context.Context, id string) error {
-	if ctx.Value(supervisionDeliveryKey{}) == true {
+	_, preparing := ctx.Value(segmentTitleKey{}).(string)
+	if preparing || ctx.Value(supervisionDeliveryKey{}) == true {
 		return n.supervisionRuntimeRefusal(ctx)
 	}
 	n.logf("assistant %s: runs on a runtime, which has no channel for supervision policy: sending the message without it", short(id))

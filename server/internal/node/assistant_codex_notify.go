@@ -59,7 +59,7 @@ func (c *codexConn) receive(m codexMessage) {
 		return
 	}
 	if m.Method != "" && len(m.ID) > 0 {
-		go c.serve(m)
+		c.serve(m)
 	} else if m.Method != "" {
 		c.notification(m.Method, m.Params)
 	}
