@@ -105,6 +105,17 @@ func (s *Service) larkAgentApplyCurrentModel(ctx context.Context, params map[str
 	if b.Model != "" && strings.HasPrefix(b.Provider, "launcher.") && !proto.ValidModelID(b.Model) {
 		b.Model = ""
 	}
+	if rawOrch, hasOrch := params["orchestrator"]; hasOrch {
+		orch, err := parseOrchestratorParam(rawOrch)
+		if err != nil {
+			return err
+		}
+		if orch != nil {
+			b.Orchestrator = orch.Value()
+		} else {
+			b.Orchestrator = proto.OrchestratorConfig{}
+		}
+	}
 	if mode, _ := params["permission_mode"].(string); strings.TrimSpace(mode) != "" {
 		b.PermissionMode = strings.TrimSpace(mode)
 	}

@@ -9,7 +9,7 @@ func (s *Service) mainDefaultExecution(ctx context.Context, machine, session str
 	if err != nil {
 		return err
 	}
-	if record.Binding == (ModelBinding{}) {
+	if record.Binding == (ModelBinding{}) && record.Pool == "" {
 		return nil
 	}
 	launcher, _ := params["launcher"].(string)

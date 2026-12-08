@@ -359,18 +359,40 @@ func TestRuntimeMainConversationHonorsPoolOnlyConfig(t *testing.T) {
 	s.prefs.mu.Lock()
 	s.prefs.cached = nil
 	s.prefs.mu.Unlock()
+	// Same-launcher runtime main conversation updates to the pool's model/effort.
 	f.sessions["m1"] = append(f.sessions["m1"], proto.Session{
 		MachineID:  "m1",
 		SessionID:  "main-runtime",
 		Assistant:  true,
+		Agent:      "codex",
 		SourceKind: proto.SourceRuntime,
-		Launcher:   "claude",
+		Launcher:   "gw-codex",
 	})
 	params := map[string]any{"is_main": true}
 	if err := s.sendModel(ctx, "m1", "main-runtime", params, i18n.Lang("en")); err != nil {
-		t.Fatalf("sendModel: %v", err)
+		t.Fatalf("sendModel (same engine): %v", err)
 	}
 	if params["launcher"] != "gw-codex" || params["model"] != "m1" || params["effort"] != "high" {
 		t.Fatalf("runtime main conversation ignored pool-only config: %+v", params)
+	}
+
+	// Cross-engine runtime main conversation is still refused by mainDefaultExecution.
+	cfg.Main = "main-runtime-claude"
+	if err := s.store().PutSetting(ctx, settingsKey, cfg); err != nil {
+		t.Fatalf("PutSetting: %v", err)
+	}
+	s.prefs.mu.Lock()
+	s.prefs.cached = nil
+	s.prefs.mu.Unlock()
+	f.sessions["m1"] = append(f.sessions["m1"], proto.Session{
+		MachineID:  "m1",
+		SessionID:  "main-runtime-claude",
+		Assistant:  true,
+		Agent:      "claude",
+		SourceKind: proto.SourceRuntime,
+		Launcher:   "claude",
+	})
+	if err := s.sendModel(ctx, "m1", "main-runtime-claude", map[string]any{"is_main": true}, i18n.Lang("en")); err == nil {
+		t.Fatal("cross-engine pool-only main conversation must require an explicit switch")
 	}
 }
