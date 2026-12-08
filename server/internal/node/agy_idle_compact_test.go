@@ -1740,7 +1740,9 @@ func TestAgyIdleAutoCompactMaxAgeBoundsAndEdgeCases(t *testing.T) {
 		MainCompactWindow:      400_000,
 	})
 
-	recentID := runtimeCompactTestID
+	// The fixture has already observed runtimeCompactTestID using the real clock. Use a new session so switching
+	// to the earlier test clock does not exercise rollback protection instead of first-observation idle age.
+	recentID := "agy-00000000-1111-2222-3333-444444444444"
 	exactMaxID := "agy-10000000-1111-2222-3333-444444444444"
 	justOverID := "agy-20000000-1111-2222-3333-444444444444"
 	weekOldID := "agy-30000000-1111-2222-3333-444444444444"
