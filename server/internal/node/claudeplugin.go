@@ -79,6 +79,10 @@ func isTempClaudeDir(dir string) bool {
 	return false
 }
 
+// tempClaudeDir is isTempClaudeDir; tests whose config directory lives under t.TempDir() count it as a user's
+// (claudeDirsNotTemporary).
+var tempClaudeDir = isTempClaudeDir
+
 // claudePluginDirs manages user profiles only, deduplicated by real path.
 func claudePluginDirs(home, data, env string, extra ...string) []string {
 	var dirs []string
@@ -88,7 +92,7 @@ func claudePluginDirs(home, data, env string, extra ...string) []string {
 		}
 		dir = proto.ExpandHome(dir, home)
 		rel, err := filepath.Rel(realPath(data), realPath(dir))
-		if (err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)) || isTempClaudeDir(dir) {
+		if (err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)) || tempClaudeDir(dir) {
 			continue
 		}
 		if !slices.ContainsFunc(dirs, func(other string) bool { return claudeplugin.SameDir(other, dir) }) {
