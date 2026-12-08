@@ -31,7 +31,7 @@ func Locate(ctx context.Context, dataDir, conv string, pid int, start string) (r
 	if err != nil {
 		return m, err
 	}
-	if m.Conv != conv || m.Socket != socket || m.PID != pid || m.StartTime != start || !(osproc.ProcIdentity{Start: start}).StillIs(pid) {
+	if m.Conv != conv || m.Socket != socket || m.PID != pid || !(osproc.ProcIdentity{Start: m.StartTime}).Matches(osproc.ProcIdentity{Start: start}) || !(osproc.ProcIdentity{Start: start}).StillIs(pid) {
 		return m, ErrRunnerReplaced
 	}
 	if !answered(ctx, socket) {

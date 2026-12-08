@@ -186,7 +186,7 @@ func createdAt(pid int, start string) (time.Time, bool) {
 	}
 	defer windows.CloseHandle(h)
 	var created, exited, kernel, user windows.Filetime
-	if windows.GetProcessTimes(h, &created, &exited, &kernel, &user) != nil || osproc.Identify(pid).Start != start {
+	if windows.GetProcessTimes(h, &created, &exited, &kernel, &user) != nil || !osproc.Identify(pid).Matches(osproc.ProcIdentity{Start: start}) {
 		return time.Time{}, false
 	}
 	return time.Unix(0, created.Nanoseconds()), true
