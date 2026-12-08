@@ -224,7 +224,11 @@ func (n *Node) syncCodexCards(ctx context.Context) {
 		if list == nil {
 			list = []proto.Interaction{}
 		}
-		_ = n.peer.Notify("codex.interactions", map[string]any{"interactions": list})
+		if err := n.peer.Notify("codex.interactions", map[string]any{"interactions": list}); err != nil {
+			n.cx.mu.Lock()
+			n.cx.sentOccurrences = ""
+			n.cx.mu.Unlock()
+		}
 	}
 	if outsideAskRemoved {
 		// Clear removed sessions only after codex.interactions withdrew their cards, then flush Approve = false.

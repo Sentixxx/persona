@@ -691,7 +691,7 @@ func (n *Node) handleHook(ctx context.Context, req sockRequest) (any, error) {
 		}
 		return n.larkGateWithEdit(ctx, in, ix)
 
-	case in.HookEventName == "PostToolUse" && in.ToolName == "AskUserQuestion":
+	case (in.HookEventName == "PostToolUse" || in.HookEventName == "PostToolUseFailure") && in.ToolName == "AskUserQuestion":
 		n.questions.complete(in, time.Now())
 		return nil, nil
 
@@ -869,8 +869,10 @@ func (n *Node) recordHookTurn(req sockRequest, in hookInput, now time.Time) (sto
 	switch in.HookEventName {
 	case "UserPromptSubmit":
 		n.hooks.prompt(in.SessionID, now)
+		n.questions.cancelScope(permissionScope(in), now)
 	case "Stop":
 		n.hooks.stop(in.SessionID, now)
+		n.questions.cancelScope(permissionScope(in), now)
 		return stopSignature(in.LastAssistantMessage)
 	}
 	return ""

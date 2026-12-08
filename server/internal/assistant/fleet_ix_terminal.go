@@ -47,6 +47,8 @@ func terminalReconciled(p *pending) bool {
 		return p.ix.ToolName == "ExitPlanMode"
 	case proto.IxPermission:
 		return (p.ix.ToolUseID != "" || len(p.ix.ToolInput) > 0) && p.ix.Agent == "" && p.ix.Resumable
+	case proto.IxQuestion:
+		return p.ix.ToolName == "AskUserQuestion" && p.ix.Agent == "" && (p.ix.ToolUseID != "" || len(p.ix.Questions) > 0 || len(p.ix.ToolInput) > 0)
 	}
 	return false
 }
@@ -97,6 +99,24 @@ func planCallFinished(ix proto.Interaction, items []proto.Item) bool {
 		}
 		if ix.Kind == proto.IxPermission {
 			id, callSeq = permissionCall(ix, items)
+		} else if ix.Kind == proto.IxQuestion {
+			if len(ix.ToolInput) > 0 {
+				id, callSeq = permissionCall(ix, items)
+			}
+			if id == "" {
+				for _, it := range items {
+					if it.Role != "assistant" || it.Kind != proto.KindToolUse || it.ToolName != "AskUserQuestion" || it.ToolUseID == "" ||
+						it.TS.IsZero() || it.TS.After(ix.CreatedAt) || ix.CreatedAt.Sub(it.TS) > 30*time.Second {
+						continue
+					}
+					if id != "" && id != it.ToolUseID {
+						return false // two candidate questions: neither can be safely attributed to this hook
+					}
+					if id == "" || it.Seq > callSeq {
+						id, callSeq = it.ToolUseID, it.Seq
+					}
+				}
+			}
 		} else {
 			for _, it := range items {
 				if it.Role != "assistant" || it.Kind != proto.KindToolUse || it.ToolName != "ExitPlanMode" || it.ToolUseID == "" ||
@@ -107,6 +127,12 @@ func planCallFinished(ix proto.Interaction, items []proto.Item) bool {
 					return false // two candidate plans: neither can be safely attributed to this hook
 				}
 				id = it.ToolUseID
+			}
+		}
+	} else if ix.Kind == proto.IxQuestion {
+		for _, it := range items {
+			if it.Role == "assistant" && it.Kind == proto.KindToolUse && it.ToolUseID == id && it.Seq > callSeq {
+				callSeq = it.Seq
 			}
 		}
 	}
@@ -121,6 +147,33 @@ func planCallFinished(ix proto.Interaction, items []proto.Item) bool {
 			!it.TS.IsZero() && !it.TS.Before(ix.CreatedAt) {
 			return !nonFinalApprovalResult(it)
 		}
+	}
+	if ix.Kind == proto.IxQuestion {
+		if callSeq == 0 {
+			return false
+		}
+		for _, it := range items {
+			if it.Seq <= callSeq || !it.TS.After(ix.CreatedAt) {
+				continue
+			}
+			if it.Role == "user" && it.Kind == proto.KindText && strings.TrimSpace(it.Text) != "" {
+				return true
+			}
+			if it.Role != "assistant" {
+				continue
+			}
+			switch it.Kind {
+			case proto.KindText, proto.KindThinking:
+				if it.Text != "" {
+					return true
+				}
+			case proto.KindToolUse:
+				if it.ToolUseID != "" {
+					return true
+				}
+			}
+		}
+		return false
 	}
 	if ix.Kind != proto.IxPermission || ix.ToolUseID != "" {
 		return false

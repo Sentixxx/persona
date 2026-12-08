@@ -100,7 +100,13 @@ func (d *DB) UpdateInteractionDeadline(ctx context.Context, id string, created, 
 
 // SaveInteractionHandoff keeps the decision context on the exact pending interaction across manager restarts.
 func (d *DB) SaveInteractionHandoff(ctx context.Context, ix proto.Interaction) error {
-	patch, err := json.Marshal(map[string]any{"delegating": false, "delegate": ix.Delegate, "push_level": ix.PushLevel})
+	patch, err := json.Marshal(map[string]any{
+		"delegating":       false,
+		"delegate":         ix.Delegate,
+		"push_level":       ix.PushLevel,
+		"escalation_chain": ix.EscalationChain,
+		"escalated_to":     ix.EscalatedTo,
+	})
 	if err != nil {
 		return err
 	}

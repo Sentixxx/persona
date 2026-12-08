@@ -1240,6 +1240,10 @@ export interface Interaction {
   push_level?: "P0" | "P1" | "P2" | (string & {});
   /** What the assistant filled in when it left the question to the user. */
   delegate?: Delegate;
+  /** Ordered hops that escalated this card across tiers so every tier shares the same Ask state. */
+  escalation_chain?: EscalationHop[];
+  /** Conversation currently holding an escalated card while `delegating` is true. */
+  escalated_to?: string;
   /** An ask_user card's own deadline and whether going ahead can be undone, as the asker said them (proto.Interaction,
    *  docs/protocol/protocol.md "Decision fields"): reversible, the recommended options are taken at the deadline; not,
    *  the owner is reminded and it keeps waiting. Absent without one, and `reversible` absent when the asker did not say. */
@@ -1248,6 +1252,17 @@ export interface Interaction {
   /** A rule the hub suggests on a question a supervisor passed up, once the owner gave the same answer three times
    *  (#4929, lib/rule-suggestion.ts); the card comes again without it once it was answered. Absent otherwise. */
   suggestion?: RuleSuggestion;
+}
+
+/** One hop in a card's escalation chain (proto.EscalationHop). */
+export interface EscalationHop {
+  from: string;
+  to?: string;
+  machine_id?: string;
+  reason?: string;
+  recommend?: string;
+  why_owner?: string;
+  at?: string;
 }
 
 /** The assistant's context on a question it left to the user (Interaction.delegate). */

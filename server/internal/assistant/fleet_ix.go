@@ -2029,6 +2029,12 @@ func (s *Service) finished(p *pending) {
 	s.taskPlanApproval()
 	s.fleet.mu.Lock()
 	ix := p.ix
+	var routeSnap *askRoute
+	if p.route != nil {
+		cp := *p.route
+		cp.ladder = slices.Clone(p.route.ladder)
+		routeSnap = &cp
+	}
 	done := assistantwire.FleetResolved{ID: ix.ID, CreatedAt: ix.CreatedAt, AnsweredBy: p.answeredBy, AnswerDelivery: p.answerDelivery}
 	if done.AnswerDelivery == proto.AnswerQueued {
 		done.AnswerDelivery = proto.CodexAnswerGone
@@ -2043,6 +2049,19 @@ func (s *Service) finished(p *pending) {
 	resyncScreen := p.expired && p.local == nil && !ix.NoHandBack &&
 		(ix.Kind == proto.IxPermission || ix.Kind == proto.IxQuestion && ix.ToolName == "AskUserQuestion")
 	s.fleet.mu.Unlock()
+	if routeSnap != nil {
+		retireCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		if holder := routeSnap.at(); holder != "" {
+			s.retireRoutedCardWakes(retireCtx, holder, ix.ID, *routeSnap)
+		}
+		if routeSnap.todo != "" {
+			for i, rung := range routeSnap.ladder {
+				s.retractSuperviseSignal(superviseSignal{Todo: routeSnap.todo, Kind: sigAsk, To: rung, Key: fmt.Sprintf("%s@%d", ix.ID, i)})
+				s.retractSuperviseSignal(superviseSignal{Todo: routeSnap.todo, Kind: sigAsk, To: rung, Key: "escalate@" + ix.ID})
+			}
+		}
+		cancel()
+	}
 	go s.urgentCardDone(ix.ID) // a call about it stops ringing (urgent_call_loop.go)
 	if how != nil && s.askLaterSpokeOf(ix.ID) {
 		// Asked without waiting, and the owner wrote in the conversation meanwhile: it makes no to-do (ask_later.go).
@@ -2063,6 +2082,15 @@ func (s *Service) finished(p *pending) {
 	// the app marks a question the assistant answered, and why (docs/assistant/assistant.md)
 	s.tellResolved(done)
 	s.publishSessions(ix.MachineID)
+	if len(ix.EscalationChain) > 0 {
+		seenMachines := map[string]bool{ix.MachineID: true}
+		for _, hop := range ix.EscalationChain {
+			if hop.MachineID != "" && !seenMachines[hop.MachineID] {
+				seenMachines[hop.MachineID] = true
+				s.publishSessions(hop.MachineID)
+			}
+		}
+	}
 	s.cardStateChanged(ix)
 	if resyncScreen {
 		s.syncScreenAfterHookExpiry(ix.MachineID, ix.SessionID)

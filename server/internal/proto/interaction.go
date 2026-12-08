@@ -275,6 +275,11 @@ type Interaction struct {
 	PushLevel string `json:"push_level,omitempty"`
 	// Delegate is what the assistant found when it left the question to the user: the context it filled in.
 	Delegate *Delegate `json:"delegate,omitempty"`
+	// EscalationChain records the ordered hops that escalated this card across tiers (worker -> supervisor -> main/owner),
+	// preserving shared Ask context instead of overwriting prior tiers.
+	EscalationChain []EscalationHop `json:"escalation_chain,omitempty"`
+	// EscalatedTo names the conversation currently holding an escalated card while Delegating is true.
+	EscalatedTo string `json:"escalated_to,omitempty"`
 	// Suggestion: the owner answered this kind of card the same way three times; the card offers a standing rule
 	// (rule_suggestion.go). Set by the manager on a question a supervisor passed up; absent otherwise.
 	Suggestion *RuleSuggestion `json:"suggestion,omitempty"`
@@ -312,6 +317,17 @@ type Delegate struct {
 	Cost      string     `json:"cost,omitempty"`      // what not taking the recommendation costs
 	Reason    string     `json:"reason,omitempty"`    // why it is the user's to answer
 	Deadline  *time.Time `json:"deadline,omitempty"`  // by when: 24 hours, or the card's expiry when that is sooner
+}
+
+// EscalationHop records one hop in a card's escalation chain so every tier shares the same Ask state.
+type EscalationHop struct {
+	From      string    `json:"from"`
+	To        string    `json:"to,omitempty"`
+	MachineID string    `json:"machine_id,omitempty"`
+	Reason    string    `json:"reason,omitempty"`
+	Recommend string    `json:"recommend,omitempty"`
+	WhyOwner  string    `json:"why_owner,omitempty"`
+	At        time.Time `json:"at,omitempty"`
 }
 
 // Field is one input of a card (Interaction.Fields).

@@ -23,6 +23,7 @@ import { Icon, type IconName } from "../../ui/icons";
 import { Markdown } from "../../ui/Markdown";
 import { useChatContext } from "./chat-context";
 import { useExpanded } from "./expanded";
+import { InteractionCard } from "./Interactions";
 import { keepLineBreaks } from "./Messages";
 import { useReveal } from "./search-reveal";
 
@@ -291,21 +292,26 @@ function RoutedCardView({ card, msg, mid }: { card: RoutedCardData; msg: UserMes
     kindLabel && (card.cardKind === "screen" || !ROUTED_SOURCE_KEY[card.source]) ? kindLabel : undefined,
   ];
 
+  const liveInteractive = Boolean(liveIx && !liveIx.delegating);
+
   return (
-    <SourceCard
-      msg={msg}
-      mid={mid}
-      body={hasRichBody ? card.summary : undefined}
-      route={route}
-      navState={cardState(card.interactionId)}
-      icon={icon}
-      kicker={badge}
-      title={title}
-      line={!hasRichBody ? card.summary : undefined}
-      notes={notes}
-      status={liveIx ? t("chat-messages.routed_card_pending") : undefined}
-      statusTone="warn"
-    />
+    <div className={liveInteractive ? "space-y-2" : "contents"}>
+      <SourceCard
+        msg={msg}
+        mid={mid}
+        body={hasRichBody ? card.summary : undefined}
+        route={route}
+        navState={cardState(card.interactionId)}
+        icon={icon}
+        kicker={badge}
+        title={title}
+        line={!hasRichBody ? card.summary : undefined}
+        notes={notes}
+        status={liveIx ? t("chat-messages.routed_card_pending") : undefined}
+        statusTone="warn"
+      />
+      {liveInteractive && liveIx && <InteractionCard ix={liveIx} />}
+    </div>
   );
 }
 

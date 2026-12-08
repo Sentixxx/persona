@@ -343,11 +343,25 @@ func (q *questionCalls) complete(in hookInput, now time.Time) {
 
 // completeLocked records one exact completion and releases all of its overlapping waiters. q.mu is held.
 func (q *questionCalls) completeLocked(call questionCallID, now time.Time) {
+	matched := false
+	var unpaired []*questionWaiter
 	for _, w := range q.waiting[call.scope] {
-		if !w.answered && w.id == call.id {
+		if w.answered {
+			continue
+		}
+		if w.id == call.id {
 			w.answered = true
 			w.cancel()
+			matched = true
+		} else if w.id == "" {
+			unpaired = append(unpaired, w)
 		}
+	}
+	// If PreToolUse was missed so the waiter has no paired ToolUseID, a single unpaired waiter in the same
+	// scope is unambiguously this completed AskUserQuestion. Multiple unpaired waiters stay fail-closed.
+	if !matched && len(unpaired) == 1 {
+		unpaired[0].answered = true
+		unpaired[0].cancel()
 	}
 	if q.completed == nil {
 		q.completed = map[questionCallID]time.Time{}
@@ -356,4 +370,21 @@ func (q *questionCalls) completeLocked(call questionCallID, now time.Time) {
 		q.completed[call] = now
 	}
 	delete(q.handedBackIDs, call)
+}
+
+// cancelScope releases any AskUserQuestion waiters still open in scope when the session accepts a new
+// user prompt or finishes its turn locally (e.g., answered/cancelled in the terminal without PostToolUse).
+func (q *questionCalls) cancelScope(scope string, now time.Time) {
+	if scope == "" {
+		return
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.forget(now)
+	for _, w := range q.waiting[scope] {
+		if !w.answered {
+			w.answered = true
+			w.cancel()
+		}
+	}
 }

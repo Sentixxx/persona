@@ -774,14 +774,22 @@ func (s *Service) ringAsks(todo string, ids []string, d *proto.Delegate, esc esc
 		if p.route != nil && p.route.maybeTold {
 			maybeTold[id] = true
 		}
+		var from string
+		if p.route != nil {
+			from = p.route.at()
+		}
 		p.route = nil
 		p.ix.Delegating = false
+		p.ix.EscalatedTo = ""
 		if esc.level != "" {
 			p.ix.PushLevel = esc.level
 		}
 		if d != nil {
 			c := *d
 			p.ix.Delegate = &c
+			if from != "" {
+				appendEscalationHop(&p.ix, from, "owner", "", c, esc.whyOwner, time.Now())
+			}
 		}
 		list = append(list, p.ix)
 	}
@@ -1063,6 +1071,7 @@ func (s *Service) tryEscalateTodoToTier(ctx context.Context, self string, t Todo
 		p.route.parked, p.route.reminded, p.route.delivered = false, false, false
 		p.ix.Delegate = &d
 		p.ix.PushLevel = esc.level
+		appendEscalationHop(&p.ix, self, nextTo, nextMachine, d, esc.whyOwner, now)
 		moved = append(moved, movedCard{ix: p.ix, oldRoute: oldRoute})
 	}
 	s.fleet.mu.Unlock()
@@ -1072,6 +1081,11 @@ func (s *Service) tryEscalateTodoToTier(ctx context.Context, self string, t Todo
 	cards := make([]prompts.SuperviseAsk, 0, len(moved))
 	for _, m := range moved {
 		s.retireRoutedCardWakes(ctx, self, m.ix.ID, m.oldRoute)
+		s.show(m.ix)
+		s.publishSessions(m.ix.MachineID)
+		if nextMachine != "" && nextMachine != m.ix.MachineID {
+			s.publishSessions(nextMachine)
+		}
 		s.workEvent(m.ix.MachineID, m.ix.SessionID, "ask_escalated_tier", map[string]any{
 			"by": self, "to": nextTo, "todo": t.ID, "card": m.ix.ID, "kind": m.ix.Kind,
 			"reason": d.Reason, "recommend": d.Recommend, "why_owner": esc.whyOwner, "level": esc.level,
@@ -1082,6 +1096,25 @@ func (s *Service) tryEscalateTodoToTier(ctx context.Context, self string, t Todo
 	s.signal(superviseSignal{Todo: t.ID, Kind: sigAsk, To: nextTo, Key: "escalate@" + moved[0].ix.ID,
 		Detail: d.Reason, Ask: d.Recommend, Cards: cards})
 	return fmt.Sprintf("Escalated %d card(s) of task %s to %s for review, with your reason and recommendation.", len(moved), t.ID, nextTo), true, nil
+}
+
+func appendEscalationHop(ix *proto.Interaction, from, to, machine string, d proto.Delegate, whyOwner string, at time.Time) {
+	chain := slices.Clone(ix.EscalationChain)
+	chain = append(chain, proto.EscalationHop{
+		From:      from,
+		To:        to,
+		MachineID: machine,
+		Reason:    d.Reason,
+		Recommend: d.Recommend,
+		WhyOwner:  whyOwner,
+		At:        at.UTC(),
+	})
+	ix.EscalationChain = chain
+	if to == "owner" {
+		ix.EscalatedTo = ""
+	} else {
+		ix.EscalatedTo = to
+	}
 }
 
 func (s *Service) escalateStandaloneAsk(ctx context.Context, self, id string, d proto.Delegate, esc escalation) (string, error) {
@@ -1127,6 +1160,7 @@ func (s *Service) escalateStandaloneAsk(ctx context.Context, self, id string, d 
 		}
 		p.ix.Delegate = &d
 		p.ix.PushLevel = esc.level
+		appendEscalationHop(&p.ix, self, nextTo, nextMachine, d, esc.whyOwner, now)
 		updatedIx := p.ix
 		s.fleet.mu.Unlock()
 
@@ -1149,11 +1183,18 @@ func (s *Service) escalateStandaloneAsk(ctx context.Context, self, id string, d 
 				cur.route = &restored
 				cur.ix.Delegate = ix.Delegate
 				cur.ix.PushLevel = ix.PushLevel
+				cur.ix.EscalationChain = ix.EscalationChain
+				cur.ix.EscalatedTo = ix.EscalatedTo
 			}
 			s.fleet.mu.Unlock()
 			return "", fmt.Errorf("could not deliver escalated card to %s: %w", nextTo, err)
 		}
 		s.retireRoutedCardWakes(ctx, self, id, route)
+		s.show(updatedIx)
+		s.publishSessions(updatedIx.MachineID)
+		if nextMachine != "" && nextMachine != updatedIx.MachineID {
+			s.publishSessions(nextMachine)
+		}
 		s.drainAfter(nextMachine, nextTo, 0)
 		s.publish(ctx)
 		s.workEvent(ix.MachineID, ix.SessionID, "ask_escalated_tier", map[string]any{
@@ -1173,6 +1214,7 @@ func (s *Service) escalateStandaloneAsk(ctx context.Context, self, id string, d 
 	route = *p.route
 	ix = p.ix
 	ix.Delegating, ix.Delegate, ix.PushLevel = false, &d, esc.level
+	appendEscalationHop(&ix, self, "owner", "", d, esc.whyOwner, time.Now())
 	if ix.Resumable {
 		// Save before releasing authority. Restoration must see the same handoff.
 		if err := s.saveStandaloneHandoff(ctx, ix); err != nil {
@@ -1182,10 +1224,12 @@ func (s *Service) escalateStandaloneAsk(ctx context.Context, self, id string, d 
 	}
 	p.route, p.told, p.handedToOwner = nil, true, true
 	p.ix.Delegating, p.ix.Delegate, p.ix.PushLevel = ix.Delegating, ix.Delegate, ix.PushLevel
+	p.ix.EscalationChain, p.ix.EscalatedTo = ix.EscalationChain, ix.EscalatedTo
 	s.fleet.mu.Unlock()
 
 	s.retireRoutedCardWakes(ctx, self, id, route)
 	s.tellRungAsks([]proto.Interaction{ix}, true, nil, esc)
+	s.publishSessions(ix.MachineID)
 	s.recordAskEscalation(ix, self, "", d.Recommend, esc)
 	if esc.held {
 		return "The card is in the user's Needs you list and briefing without a push, with your reason and recommendation.", nil
