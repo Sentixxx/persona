@@ -591,6 +591,7 @@ func New(version string) (*Node, error) {
 		screens:  newScreenLogins(),
 	}
 	n.sessionScope = scope
+	n.codices.index.logf = n.logf
 	if n.external, err = loadExternalAdapterRegistry(); err != nil {
 		n.logger.Printf("external adapter: configuration unavailable")
 	}

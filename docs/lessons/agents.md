@@ -2191,6 +2191,11 @@ Always check `codexHomeStatus` / `codexHomeReadable` (or a bounded `probe` when 
 the thread registry) and read cached App thread rows (`cachedCodexAppThreads`) inside list passes instead of
 re-opening discovered homes on the caller goroutine.
 
+When a list pass marks a home unavailable, the node logs
+`codex home unavailable home="…" reason=… snapshot_rows=… scan_ms=… probe_ms=… refresh_ms=… suppressed=…`
+at most once per minute per home, with the last completed rollout count, elapsed milliseconds for active work, and the
+number of reports suppressed since the previous line.
+
 ## Active Antigravity turns can exhaust the transcript cache (#21350)
 
 An async prefix check is not a cache lease. If eviction wins while the check waits, return the validated snapshot to its
