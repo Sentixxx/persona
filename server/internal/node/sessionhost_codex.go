@@ -352,7 +352,7 @@ func (r codexRunner) restore(ctx context.Context, n *Node, entry sessionhost.Hos
 		cmd.Process, _ = os.FindProcess(meta.ChildPID)
 	}
 	p := &assistantProc{runner: runner, id: id, agent: r.agent, launcher: rec.Launcher, cwd: rec.Cwd, cmd: cmd, stdin: runner,
-		exited: make(chan struct{}), stderrDone: make(chan struct{}), born: rec.Born, lastActive: rec.LastActive,
+		exited: make(chan struct{}), exitDone: make(chan struct{}), stderrDone: make(chan struct{}), born: rec.Born, lastActive: rec.LastActive,
 		mode: rec.Mode, effort: rec.Effort, canBypass: rec.CanBypass, model: rec.Model, fingerprint: rec.Fingerprint, procKey: rec.ProcKey,
 		instructions: rec.Instructions, personaMCPOnly: rec.PersonaMCPOnly, categories: sessionCategoriesState{value: rec.Categories, known: rec.CategoriesSet},
 		guest: rec.Guest, origin: rec.Origin, compactIdleAt: rec.CompactIdleAt, declaredWindow: rec.DeclaredWindow, endpoint: rec.Endpoint,

@@ -293,10 +293,7 @@ func TestReportModulesFollowRegistry(t *testing.T) {
 	if err := h.store.(*marketTestStore).PutExtension(ctx, built.Record); err != nil {
 		t.Fatal(err)
 	}
-	h.extensions = newExtensionsWith(h.cfg.dir, nil, h.logf, h.modules())
-	h.extensions.sandboxes.noDefault = true
-	h.attachExtensions(ctx)
-	reg = h.extensions.reg
+	reg = restartExtensions(h)
 	mid := officialVolcPackage(t, h, phone, built)
 	modules("built-in, official package offered")
 
@@ -327,10 +324,7 @@ func TestReportModulesFollowRegistry(t *testing.T) {
 	h.opts.Modules = saved
 
 	// A restart: the registry and the markets are read from the store again.
-	h.extensions = newExtensionsWith(h.cfg.dir, nil, h.logf, h.modules())
-	h.extensions.sandboxes.noDefault = true
-	h.attachExtensions(ctx)
-	reg = h.extensions.reg
+	reg = restartExtensions(h)
 	reloadMarkets(h)
 	modules("after a restart", extwire.ModuleProvider{ID: "volc", On: true})
 	if err := reg.SetEnabled(ctx, v.ExtensionID, false, "test"); err != nil {

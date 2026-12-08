@@ -151,13 +151,23 @@ func runtimeNodeTapped(t *testing.T, shared *RuntimeHost, tap io.Writer) (*Node,
 	}
 	go func() { _ = hub.Serve(ctx, n2hR) }()
 	go func() { _ = peer.Serve(ctx, h2nR) }()
+	var ownRH *RuntimeHost
 	if shared != nil {
 		n.runtimeSock = shared.path
 		shared.attach(n)
-	} else if _, err := n.listenRuntimeSocket(ctx); err != nil {
-		t.Fatal(err)
+	} else {
+		rh, err := n.listenRuntimeSocket(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ownRH = rh
 	}
-	t.Cleanup(func() { cancel(); _ = n2hW.Close(); _ = h2nW.Close() })
+	t.Cleanup(func() {
+		cancel()
+		_ = n2hW.Close()
+		_ = h2nW.Close()
+		ownRH.waitDone()
+	})
 	// Runs first, while the hub still reads: an engine switch's list, still being built, goes to it and reads package
 	// state (botmuxBin) that later tests swap.
 	t.Cleanup(n.engLists.Wait)

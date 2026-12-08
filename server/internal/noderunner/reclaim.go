@@ -160,21 +160,54 @@ func stopRunner(ctx context.Context, m runnerproto.Metadata) {
 	cancel()
 	if err == nil {
 		// "close" stops a runner that keeps a cache proxy (requestStop: stdin, SIGTERM, SIGKILL after 5 s); the
-		// signal ends the CLI of one without, after which the runner exits by itself.
+		// signal ends the CLI of one without, after which the runner exits by itself. Follow with a heartbeat and
+		// drain until it answers (or exits) so closing the socket never races ahead of the runner's request reader.
 		_ = c.Send(runnerproto.Request{Type: runnerproto.RequestCache, Data: []byte(`{"action":"close"}`)})
 		_ = c.Send(runnerproto.Request{Type: runnerproto.RequestSignal, Signal: "term"})
-		// Close at once: the runner reads both requests before it sees the end, and waits for no reader of its
-		// final output before it removes its names.
+		if c.Send(runnerproto.Request{Type: runnerproto.RequestHeartbeat}) == nil {
+			ackWait := min(reclaimStopWait, 2*time.Second)
+			_ = c.conn.SetReadDeadline(time.Now().Add(ackWait))
+			for {
+				ev, err := c.Next()
+				if err != nil || ev.Type == runnerproto.EventHeartbeat || ev.Type == runnerproto.EventExit {
+					break
+				}
+			}
+		}
 		_ = c.Close()
 	}
 	if waitGone(ctx, identity, m.PID, reclaimStopWait) {
+		waitUnanswered(ctx, m.Socket, time.Second)
 		return
 	}
 	if m.ChildPID > 1 && (osproc.ProcIdentity{Start: m.ChildStartTime}).StillIs(m.ChildPID) {
 		_ = osproc.StopGroup(m.ChildPID, true)
 	}
 	_ = identity.KillIfStill(m.PID)
-	waitGone(ctx, identity, m.PID, time.Second)
+	if waitGone(ctx, identity, m.PID, time.Second) {
+		waitUnanswered(ctx, m.Socket, time.Second)
+	}
+}
+
+// waitUnanswered waits briefly after a runner exits for the kernel to finish releasing its listening Unix socket fd
+// (on Linux a multi-threaded process's thread leader can report zombie before sibling threads finish exit_files).
+func waitUnanswered(ctx context.Context, path string, within time.Duration) {
+	if !answered(ctx, path) {
+		return
+	}
+	timer := time.NewTimer(within)
+	defer timer.Stop()
+	tick := time.NewTicker(25 * time.Millisecond)
+	defer tick.Stop()
+	for answered(ctx, path) {
+		select {
+		case <-tick.C:
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+			return
+		}
+	}
 }
 
 // waitGone waits up to within for the exact process instance to end and says whether it has.

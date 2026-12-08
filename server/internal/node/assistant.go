@@ -84,6 +84,9 @@ type assistantProc struct {
 	cmd        *exec.Cmd
 	stdin      io.WriteCloser
 	exited     chan struct{}
+	// exitDone closes once the exit-watcher goroutine finishes post-exit notifications (recordAssistantExitError,
+	// emitDelta, notifySessions), after exited has already closed.
+	exitDone chan struct{}
 	// reaped is set as soon as Wait returns, before the process group is swept and exited closes: the system may give
 	// its pid to another process from then on, so it no longer names this conversation (attributable).
 	reaped atomic.Bool

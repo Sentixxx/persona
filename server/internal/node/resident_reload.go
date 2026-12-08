@@ -39,6 +39,7 @@ type ResidentReload struct {
 	bundleExit            func()
 	bundleParked          bool
 	bundleParkToken       string
+	bundleParkGen         uint64
 	bundleParkTimer       *time.Timer
 }
 

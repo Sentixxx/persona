@@ -299,7 +299,7 @@ func connectFixtureEndpoint(t *testing.T, n *Node, home, id, endpoint string) *c
 	n.codices.mu.Lock()
 	c := n.codices.remotes[id]
 	n.codices.mu.Unlock()
-	t.Cleanup(func() { cancel(); c.close() })
+	t.Cleanup(func() { cancel(); c.close(); c.refreshWG.Wait() })
 	return c
 }
 

@@ -144,6 +144,7 @@ type codexRemote struct {
 	joinQueue  []string
 	joinQueued map[string]bool
 	joinActive int
+	refreshWG  sync.WaitGroup
 }
 
 type codexLoadedFlight struct {
@@ -1767,7 +1768,9 @@ func (c *codexRemote) message(m codexMessage) {
 	c.threads[ev.ThreadID] = t
 	c.mu.Unlock()
 	if refresh {
+		c.refreshWG.Add(1)
 		go func() {
+			defer c.refreshWG.Done()
 			if m.Method == "thread/reverted" {
 				_ = c.refresh()
 			}

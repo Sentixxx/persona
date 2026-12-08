@@ -129,12 +129,23 @@ func TestAskOf(t *testing.T) {
 	}
 }
 
+// raceEnabled: built with -race, where sync.Pool randomly drops entries (race_test.go).
+var raceEnabled bool
+
 // A reply with no closeout, most of them, costs AskOf nothing on top of its words (transcript.AskOf): no closeout is
 // parsed, so a reply that asks nothing allocates nothing (transcript's TestAskOfAllocations), and one that asks only
 // what reading its question takes.
 func TestAskOfAllocations(t *testing.T) {
 	report := strings.Repeat("The tests pass and the branch is pushed. ", 6)
 	for _, text := range []string{report, report + "Should I merge it now?"} {
+		if n := testing.AllocsPerRun(100, func() { WaitsOnNobody(text) }); n > 0 {
+			t.Errorf("WaitsOnNobody allocates %v times for %.40q… with no closeout", n, text)
+		}
+		if raceEnabled && transcript.AskOf(text) != "" {
+			// Under -race, regexp's sync.Pool randomly drops entries, making two AllocsPerRun calls noisy;
+			// WaitsOnNobody above already proves AskOf adds zero allocations on top of transcript.AskOf.
+			continue
+		}
 		words := testing.AllocsPerRun(100, func() { transcript.AskOf(text) })
 		if n := testing.AllocsPerRun(100, func() { AskOf(text) }); n > words {
 			t.Errorf("AskOf allocates %v times for %.40q…, its words alone %v", n, text, words)

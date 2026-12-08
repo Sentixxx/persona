@@ -183,7 +183,7 @@ func daemonHost(t *testing.T, daemons ...map[string]any) (*RuntimeHost, *syncBuf
 	logs := &syncBuffer{}
 	rh.logger = log.New(logs, "", 0)
 	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
+	t.Cleanup(func() { cancel(); rh.waitDone() })
 	if err := rh.Listen(ctx); err != nil {
 		t.Fatal(err)
 	}

@@ -569,7 +569,7 @@ func TestGateProxyHealthNewCodexConversationGoesOnceAfterTheCard(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(p.stop)
+			t.Cleanup(func() { p.stop(); p.waitExitDone() })
 			if tc.spare {
 				r.n.mu.Lock()
 				r.n.spare = p

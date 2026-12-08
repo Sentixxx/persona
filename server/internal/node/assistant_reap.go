@@ -228,6 +228,19 @@ func (p *assistantProc) stop() {
 	}
 }
 
+func (p *assistantProc) waitExitDone() {
+	if p == nil {
+		return
+	}
+	if p.exitDone != nil {
+		<-p.exitDone
+		return
+	}
+	if p.exited != nil {
+		<-p.exited
+	}
+}
+
 // reapable: idle long enough to end, or no longer running; p.mu is held. Background tasks and monitors are children of the process
 // (killed with it) and wake it when they report, so a process waiting on them stays (2026-10-30: a 23-minute
 // background command was killed at minute 20 and the conversation never heard back).

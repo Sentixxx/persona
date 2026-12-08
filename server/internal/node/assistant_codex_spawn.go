@@ -227,7 +227,7 @@ func (n *Node) spawnAssistantAppServer(agent, id, cwd, launcher string, resume, 
 		}
 	}
 	started = true
-	p := &assistantProc{runner: runner, id: id, agent: agent, launcher: launcher, cwd: cwd, cmd: cmd, stdin: stdin, exited: make(chan struct{}),
+	p := &assistantProc{runner: runner, id: id, agent: agent, launcher: launcher, cwd: cwd, cmd: cmd, stdin: stdin, exited: make(chan struct{}), exitDone: make(chan struct{}),
 		stderrDone: make(chan struct{}),
 		born:       time.Now(), lastActive: time.Now(), model: execution, fingerprint: n.executionFingerprint(launcher, execution), procKey: n.processKey(launcher, execution),
 		instructions: instructions, personaMCPOnly: personaMCPOnly, categories: categories, origin: execution.Origin,
@@ -284,6 +284,7 @@ func (n *Node) watchCodexStderr(p *assistantProc, agent, key string, stderr io.R
 // started here or taken over from an earlier node process) to end, takes it out of the node's tables and releases
 // what its start held. A runner handed over to the next node process never ends here: its wait never returns.
 func (n *Node) watchCodexExit(p *assistantProc, c *codexConn, key string, wait func() error, releaseGates func()) {
+	defer close(p.exitDone)
 	waitErr := wait()
 	// Out of the tables before anything slower: the pid is free for the system to reuse from here on.
 	// A replaced process's late exit is not confused with the current one (detachReaped checks the table).

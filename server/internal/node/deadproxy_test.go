@@ -226,7 +226,7 @@ func TestManagedCodexAssistantProxyEnv(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(p.stop)
+	t.Cleanup(func() { p.stop(); p.waitExitDone() })
 	got, err := os.ReadFile(record)
 	if want := proxy + "|" + proxy + "||\n"; err != nil || string(got) != want {
 		t.Fatalf("Codex proxy environment = %q, %v, want %q", got, err, want)

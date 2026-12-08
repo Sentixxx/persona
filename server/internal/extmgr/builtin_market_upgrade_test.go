@@ -33,10 +33,7 @@ func TestVolcBuiltinMarketHandoff(t *testing.T) {
 	if err := h.store.(*marketTestStore).PutExtension(ctx, row); err != nil {
 		t.Fatal(err)
 	}
-	h.extensions = newExtensionsWith(h.cfg.dir, nil, h.logf, h.modules())
-	h.extensions.sandboxes.noDefault = true
-	h.attachExtensions(ctx)
-	reg = h.extensions.reg
+	reg = restartExtensions(h)
 	m := *built.Manifest
 	m.Version = "2.0.0"
 	rt := *m.Runtime
@@ -131,10 +128,7 @@ func TestVolcBuiltinMarketHandoff(t *testing.T) {
 	}
 	// A restarted host registers the built-in factory before the installed row is
 	// loaded, so rollback can return to the actual built-in executable.
-	h.extensions = newExtensionsWith(h.cfg.dir, nil, h.logf, h.modules())
-	h.extensions.sandboxes.noDefault = true
-	h.attachExtensions(ctx)
-	reg = h.extensions.reg
+	reg = restartExtensions(h)
 	reloaded := reg.SnapshotExact(v.ExtensionID)
 	if reloaded == nil || reloaded.Record.Source != extension.SourceInstalled || h.TranscriptionInstall(ref) != pinned {
 		t.Fatalf("reload selected %+v", reloaded)
@@ -144,7 +138,7 @@ func TestVolcBuiltinMarketHandoff(t *testing.T) {
 	}
 	waitLong(t, "installed speech process is active", func() bool {
 		hp := h.extensions.get(v.ExtensionID)
-		return hp != nil && hp.proc != nil && hp.healthy(ctx)
+		return hp != nil && hp.proc != nil && hp.proc.Ready() && hp.healthy(ctx)
 	})
 	packaged := h.extensions.get(v.ExtensionID)
 	if info, err := h.TranscriptionInfo(ctx, ref); err != nil || info.Protocol != 1 {
@@ -163,7 +157,7 @@ func TestVolcBuiltinMarketHandoff(t *testing.T) {
 	}
 	waitLong(t, "restored built-in speech process is active", func() bool {
 		hp := h.extensions.get(v.ExtensionID)
-		return hp != nil && hp != packaged && hp.proc != nil && hp.healthy(ctx)
+		return hp != nil && hp != packaged && hp.proc != nil && hp.proc.Ready() && hp.healthy(ctx)
 	})
 	current = reg.SnapshotExact(v.ExtensionID)
 	if current == nil || !isVolc(h.modules(), current) || h.TranscriptionInstall(ref) != pinned || !current.Record.Enabled || string(reg.SavedConfig(current)) != `{"read_answers":true}` {

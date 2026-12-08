@@ -82,7 +82,18 @@ func stageOfficialVolc(t *testing.T, h *Manager, phone, dir string) string {
 }
 
 // restartExtensions rebuilds the manager's registry from its store, as a restart (of this build, or another) does.
+// Running extension processes and in-flight operations on the replaced host are stopped and drained first.
 func restartExtensions(h *Manager) *extension.Registry {
+	if old := h.extensions; old != nil {
+		if old.reg != nil {
+			for _, p := range old.reg.List() {
+				if hp := old.get(p.Record.ID); hp != nil && hp.proc != nil {
+					hp.proc.Stop()
+				}
+			}
+		}
+		old.ops.wg.Wait()
+	}
 	h.extensions = newExtensionsWith(h.cfg.dir, nil, h.logf, h.modules())
 	h.extensions.sandboxes.noDefault = true
 	h.attachExtensions(context.Background())
