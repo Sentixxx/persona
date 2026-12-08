@@ -335,6 +335,43 @@ func TestCodexListDoesNotBlockWhenMutexTakenAfterFreshIndex(t *testing.T) {
 	}
 }
 
+func TestCodexListKeepsLiveHerdrControlsDuringRolloutCacheContention(t *testing.T) {
+	n := boundedTestNode(t)
+	const id = "f0000000-0000-4000-8000-000000000003"
+	writeThread(t, n.home, id, n.home, "live pane")
+	if rows := n.codexSessions(map[string]bool{}); len(rows) != 1 {
+		t.Fatalf("initial history list = %d rows, want 1", len(rows))
+	}
+	n.mu.Lock()
+	n.agents = map[string]host.Agent{
+		id: {Agent: "codex", PaneID: "w1:p1", Cwd: n.home, AgentStatus: proto.StatusIdle, Title: "live pane"},
+	}
+	n.mu.Unlock()
+	initial := n.sessionList(context.Background(), false)
+	if !slices.ContainsFunc(initial, func(s proto.Session) bool {
+		return s.SessionID == id && s.PaneID == "w1:p1" && s.Capabilities != nil && s.Capabilities.Send
+	}) {
+		t.Fatalf("initial live pane was not healthy: %+v", initial)
+	}
+
+	cache := rolloutCacheFor(n.codexHomeOf(id))
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	rows := n.sessionList(context.Background(), false)
+	var row proto.Session
+	found := false
+	for _, candidate := range rows {
+		if candidate.SessionID == id {
+			row, found = candidate, true
+			break
+		}
+	}
+	if !found || row.Status != proto.StatusIdle || row.PaneID != "w1:p1" || row.Capabilities == nil ||
+		!row.Capabilities.Read || !row.Capabilities.Send || !row.Capabilities.Terminal {
+		t.Fatalf("live Herdr pane lost its controls during rollout-cache contention: %+v", row)
+	}
+}
+
 // A configured home that does not exist yet uses a short retry interval so creating it after startup
 // makes its history visible promptly; non-directory or broken stat failures are not cached as healthy.
 func TestCodexIndexRecoversNewlyCreatedHomeAndPropagatesStatFailure(t *testing.T) {

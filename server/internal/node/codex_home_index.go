@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -403,6 +404,19 @@ func (n *Node) unavailableCodexRow(s proto.Session) proto.Session {
 		SourceKind: s.SourceKind, SourceInstanceID: s.SourceInstanceID, SourceThreadID: s.SourceThreadID,
 		ParentThreadID: s.ParentThreadID, ParentSessionID: s.ParentSessionID, RootSessionID: s.RootSessionID,
 		IsSubagent: s.IsSubagent, Status: proto.StatusUnknown, Capabilities: &proto.SessionCapabilities{},
+	}
+	// A history gap does not remove a live native pane. Only a healthy row for the
+	// same pane can retain its controls; a failed revalidation removes that evidence.
+	if agent, live := n.agent(s.SessionID); live && agent.Agent == "codex" && s.PaneID != "" && s.PaneID == agent.PaneID {
+		kind := host.ParsePane(agent.PaneID).Kind
+		if kind == host.Herdr || kind == host.HerdrCore {
+			row.PaneID, row.TabID, row.WorkspaceID = agent.PaneID, agent.TabID, agent.WorkspaceID
+			row.Status = s.Status
+			if agent.AgentStatus != "" {
+				row.Status = agent.AgentStatus
+			}
+			row.Capabilities = nativeCodexPaneCapabilities()
+		}
 	}
 	// History I/O and a live turn are separate sources. A unique connected owner
 	// still knows the current turn even when its rollout directory cannot be read.
