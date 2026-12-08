@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/nodeproto"
+	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/update/updatetest"
 )
 
@@ -248,4 +249,97 @@ func TestFileContainsAcrossChunks(t *testing.T) {
 	if ok, err := fileContains(path, []byte("0.9.1-202611190505")); err != nil || ok {
 		t.Fatalf("absent: %v %v", ok, err)
 	}
+}
+
+// A persona-node build bundled inside the hub image (PERSONA_NODE_BUNDLED) may ship without a .version sidecar,
+// matching bundled personad-* builds: lookupPackage accepts it when carriesVersion confirms the hub's version, while
+// still rejecting explicit sidecar mismatches, stale bundled builds, wrong editions, and unlabelled builds in the
+// mutable node binary dir.
+func TestBundledPersonaNodeInfersVersionWithoutSidecar(t *testing.T) {
+	const hub, old = "0.9.2-202612021500", "0.9.1-202611190505"
+	plat := otherOS + "-" + otherArch
+	name := "persona-node-" + plat
+	current := updatetest.VersionedProgram(t, nodeproto.ProgramPersonaNode, otherOS, otherArch, hub)
+	stale := updatetest.VersionedProgram(t, nodeproto.ProgramPersonaNode, otherOS, otherArch, old)
+	coreCurrent := updatetest.CoreProgram(t, nodeproto.ProgramPersonaNode, otherOS, otherArch, hub)
+	ctx := context.Background()
+
+	t.Run("bundled build without sidecar succeeds and skips stale data-dir sidecar", func(t *testing.T) {
+		d, dir, bundled := packageDevices(t, hub, "")
+		copyLocalNodeBuild(t, stale, filepath.Join(dir, name))
+		if err := os.WriteFile(filepath.Join(dir, name+".version"), []byte(old+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		wantPath := filepath.Join(bundled, name)
+		copyLocalNodeBuild(t, current, wantPath)
+		pkg, err := d.nodePackageFor(ctx, otherOS, otherArch, nodeproto.ProgramPersonaNode)
+		if err != nil || pkg.path != wantPath || pkg.Version != hub || pkg.Program != nodeproto.ProgramPersonaNode {
+			t.Fatalf("bundled persona-node without sidecar: %+v %v", pkg, err)
+		}
+	})
+
+	t.Run("bundled stale build without sidecar is skipped by carriesVersion", func(t *testing.T) {
+		d, _, bundled := packageDevices(t, hub, "")
+		copyLocalNodeBuild(t, stale, filepath.Join(bundled, name))
+		if pkg, err := d.nodePackageFor(ctx, otherOS, otherArch, nodeproto.ProgramPersonaNode); err == nil {
+			t.Fatalf("stale bundled persona-node was selected: %+v", pkg)
+		}
+	})
+
+	t.Run("bundled build with mismatched sidecar is rejected even if binary carries hub version", func(t *testing.T) {
+		d, _, bundled := packageDevices(t, hub, "")
+		p := filepath.Join(bundled, name)
+		copyLocalNodeBuild(t, current, p)
+		if err := os.WriteFile(p+".version", []byte(old+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if pkg, err := d.nodePackageFor(ctx, otherOS, otherArch, nodeproto.ProgramPersonaNode); err == nil {
+			t.Fatalf("mismatched bundled sidecar was accepted: %+v", pkg)
+		}
+	})
+
+	t.Run("bundled build with matching sidecar succeeds", func(t *testing.T) {
+		d, _, bundled := packageDevices(t, hub, "")
+		p := filepath.Join(bundled, name)
+		copyLocalNodeBuild(t, current, p)
+		if err := os.WriteFile(p+".version", []byte(hub+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		pkg, err := d.nodePackageFor(ctx, otherOS, otherArch, nodeproto.ProgramPersonaNode)
+		if err != nil || pkg.path != p || pkg.Version != hub || pkg.Program != nodeproto.ProgramPersonaNode {
+			t.Fatalf("bundled persona-node with sidecar: %+v %v", pkg, err)
+		}
+	})
+
+	t.Run("mutable node binary dir still requires sidecar", func(t *testing.T) {
+		d, dir, _ := packageDevices(t, hub, "")
+		copyLocalNodeBuild(t, current, filepath.Join(dir, name))
+		if pkg, err := d.nodePackageFor(ctx, otherOS, otherArch, nodeproto.ProgramPersonaNode); err == nil {
+			t.Fatalf("unlabelled persona-node in mutable dir was selected: %+v", pkg)
+		}
+	})
+
+	t.Run("empty hub version rejects unlabelled bundled build", func(t *testing.T) {
+		d, _, bundled := packageDevices(t, "", "")
+		copyLocalNodeBuild(t, current, filepath.Join(bundled, name))
+		if pkg, err := d.nodePackageFor(ctx, otherOS, otherArch, nodeproto.ProgramPersonaNode); err == nil {
+			t.Fatalf("empty hub version accepted unlabelled bundled persona-node: %+v", pkg)
+		}
+	})
+
+	t.Run("bundled build without sidecar enforces edition", func(t *testing.T) {
+		d, _, bundled := packageDevices(t, hub, "")
+		p := filepath.Join(bundled, name)
+		copyLocalNodeBuild(t, coreCurrent, p)
+		fullInfo := proto.NodeInfo{OS: otherOS, Arch: otherArch, Program: nodeproto.ProgramPersonaNode}
+		if pkg, err := d.nodePackageForInfo(ctx, fullInfo); err == nil {
+			t.Fatalf("core bundled persona-node was selected for full node: %+v", pkg)
+		}
+		coreInfo := fullInfo
+		coreInfo.Edition = nodeproto.EditionCore
+		pkg, err := d.nodePackageForInfo(ctx, coreInfo)
+		if err != nil || pkg.path != p || pkg.Version != hub {
+			t.Fatalf("core bundled persona-node for core node: %+v %v", pkg, err)
+		}
+	})
 }

@@ -95,17 +95,24 @@ RUN go generate ./internal/runtimepkg
 # hub runs it, and it is the node build of that platform too; other platforms' builds and persona-node (the device's
 # own program) come from the release (node_packages in hub.json can point elsewhere), or an air-gapped hub's owner puts
 # them in the data volume's bin/nodes (docs/operations/docker.md "Node builds"). Without one, nothing could be fetched: every
-# platform in NODE_PLATFORMS is built in, as before (it must include linux/<the image's architecture>, which the hub
-# itself runs; the PR smoke build passes linux/amd64 only).
+# platform in NODE_PLATFORMS is built in (both personad and persona-node with its .version sidecar), as before (it must
+# include linux/<the image's architecture>, which the hub itself runs; the PR smoke build passes linux/amd64 only).
 ARG TARGETARCH
 ARG NODE_PLATFORMS="linux/amd64 linux/arm64 darwin/arm64 darwin/amd64"
 # Every program is built with server/build-tags.txt, as the release is: it leaves out the tailscale.com features
 # persona never uses (server/internal/buildtags).
 RUN if [ -n "$UPDATE_URL" ]; then plats="linux/$TARGETARCH"; else plats="$NODE_PLATFORMS"; fi; \
     for t in $plats; do \
-      CGO_ENABLED=0 GOOS=${t%/*} GOARCH=${t#*/} go build -tags "$(cat build-tags.txt)" -trimpath \
+      os=${t%/*}; arch=${t#*/}; ext=""; [ "$os" = windows ] && ext=".exe"; \
+      CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -tags "$(cat build-tags.txt)" -trimpath \
         -ldflags "-s -w -X main.version=$VERSION -X main.channel=docker -X main.image=$IMAGE -X main.updateURL=$UPDATE_URL" \
-        -o /out/nodes/personad-${t%/*}-${t#*/} ./cmd/personad || exit 1; \
+        -o "/out/nodes/personad-${os}-${arch}${ext}" ./cmd/personad || exit 1; \
+      if [ -z "$UPDATE_URL" ]; then \
+        CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -tags "$(cat build-tags.txt)" -trimpath \
+          -ldflags "-s -w -X main.version=$VERSION -X main.channel=docker" \
+          -o "/out/nodes/persona-node-${os}-${arch}${ext}" ./cmd/persona-node || exit 1; \
+        printf '%s\n' "$VERSION" > "/out/nodes/persona-node-${os}-${arch}${ext}.version"; \
+      fi; \
     done
 # The hub's and the manager's own programs (docs/server/server.md "Programs"), the same build as personad.
 RUN for p in persona-hub persona-manager; do \
@@ -126,7 +133,11 @@ COPY --from=build /out/nodes/ /opt/persona/nodes/
 RUN ln -s /opt/persona/nodes/personad-linux-$TARGETARCH /opt/persona/personad && /opt/persona/personad version
 # Next to the binary personad runs as (the link resolves into nodes/), where the hub looks for it.
 COPY --from=build /out/persona-hub /out/persona-manager /opt/persona/nodes/
-RUN for p in persona-hub persona-manager; do [ "$(/opt/persona/nodes/$p version -v)" = "$(/opt/persona/personad version -v)" ] || exit 1; done
+RUN for p in persona-hub persona-manager; do [ "$(/opt/persona/nodes/$p version -v)" = "$(/opt/persona/personad version -v)" ] || exit 1; done \
+ && if [ -f "/opt/persona/nodes/persona-node-linux-$TARGETARCH" ]; then \
+      [ "$(/opt/persona/nodes/persona-node-linux-$TARGETARCH version -v)" = "$(/opt/persona/personad version -v)" ] || exit 1; \
+      [ "$(cat "/opt/persona/nodes/persona-node-linux-$TARGETARCH.version")" = "$(/opt/persona/personad version)" ] || exit 1; \
+    fi
 COPY deploy/docker/personad.sh /usr/local/bin/personad
 COPY deploy/docker/entrypoint.sh /usr/local/bin/persona-entrypoint
 # Command and artifact aliases share the exact binaries; never create another state store.

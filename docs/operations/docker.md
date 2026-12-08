@@ -78,7 +78,7 @@ Packages settings. Postgres uses `postgres:18-alpine` from Docker Hub: on networ
 
 The image contains:
 - `personad` for the image's own platform (`linux/<arch>`, in `/opt/persona/nodes`, `PERSONA_NODE_BUNDLED`): the hub runs it, and **Redeploy** sends it to computers of that platform.
-  An image built with a release to fetch from (the build argument `UPDATE_URL`) carries no node builds for the other platforms (macOS, the other Linux architecture) and no persona-node: they come from the release, see "Node builds" below. One built without it carries personad for all four platforms, as before;
+  An image built with a release to fetch from (the build argument `UPDATE_URL`) carries no node builds for the other platforms (macOS, the other Linux architecture) and no persona-node: they come from the release, see "Node builds" below. One built without it carries `personad` and `persona-node` (with `.version` sidecars) for all four platforms;
 - the web app embedded in the binary (`docs/web/web.md`): just open the hub's address;
 - `persona-hub` and `persona-manager`, the same version as personad; WeChat is installed independently from the extension marketplace (`docs/extensions/wechat.md`);
 - `openssh-client`, certificates, time zone data.
@@ -262,7 +262,7 @@ With them a crash can lose up to about 3 s of the hub's last writes, a stuck dat
 **Redeploy** (and the update of every computer after the hub's) sends each computer the node build for its OS and architecture, and persona-node to a device that runs it (`docs/operations/node-update.md` ("Node packages")):
 
 1. a build you put in the data volume's `data/bin/nodes/`. Unpack `personad-<os>-<arch>` for a node that runs `personad`. For a node that runs `persona-node`, unpack `persona-node-<os>-<arch>` and add a `.version` sidecar matching the hub's version;
-2. the image's own builds (its platform's, or all four in an image built without `UPDATE_URL`);
+2. the image's own builds (its platform's `personad`, or `personad` and `persona-node` with `.version` sidecars for all platforms in `NODE_PLATFORMS` in an image built without `UPDATE_URL`);
 3. the release of the hub's version from the publisher's site: the image knows where if it was built with one (the build argument `UPDATE_URL`, a release's `dl/`), or `node_packages.url` in hub.json (or `PERSONA_NODE_PACKAGES` in `.env`) says;
 4. when there is no release of the hub's version (an `edge` image, or one built with a version of your own; a build with the default `VERSION=dev` never fetches), the newest release whose node this hub drives (the node protocol, `docs/protocol/protocol.md` ("Node handshake")); the computer's card then shows the build it got, and no update is offered while it runs it. Such a build (another version than the hub's) is never sent by itself: a computer on another build is offered it, and gets it when you choose **Redeploy**;
 5. otherwise **Redeploy** is not offered, and the card says why.

@@ -150,6 +150,11 @@ func TestPersonaNodeCommandLine(t *testing.T) {
 		!strings.Contains(out, `"program":"persona-node"`) {
 		t.Fatalf("node-update-check: %d %q", code, out)
 	}
+	// Runner hosting spawns os.Executable() with "runner": persona-node must dispatch it through nodecmd.Run.
+	if out, code := run("runner"); code != 1 || !strings.Contains(out, "runner requires data-dir and log-dir") ||
+		strings.Contains(out, "has no") {
+		t.Fatalf("runner: %d %q", code, out)
+	}
 }
 
 // The resident node (node --attach, what the node service runs on every device) says it runs persona-node in

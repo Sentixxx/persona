@@ -21,7 +21,6 @@ import (
 	"github.com/nwverse/persona/server/internal/modelhttp"
 	"github.com/nwverse/persona/server/internal/nodecmd"
 	"github.com/nwverse/persona/server/internal/nodeproto"
-	"github.com/nwverse/persona/server/internal/noderunner"
 	"github.com/nwverse/persona/server/internal/operations/backup"
 	"github.com/nwverse/persona/server/internal/outboxcli"
 	"github.com/nwverse/persona/server/internal/recordingcli"
@@ -137,8 +136,6 @@ func main() {
 		return
 	}
 	switch os.Args[1] {
-	case "runner":
-		err = noderunner.Command(ctx, os.Args[2:], version)
 	case "version", "--version", "-v":
 		versionUsage := "usage: " + commandName() + " version [-v]"
 		if os.Args[1] == "version" && len(os.Args) == 3 && isHelpArg(os.Args[2]) {

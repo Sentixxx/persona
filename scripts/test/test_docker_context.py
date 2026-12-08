@@ -108,6 +108,15 @@ class DockerContextTests(unittest.TestCase):
                     self.assertRegex(text, r"(?m)^ENV .*\b" + name + r"=\$\{" + name + r"\}")
         self.assertRegex((ROOT / "Dockerfile").read_text(), r"(?m)^FROM go-toolchain AS build$")
 
+    def test_dockerfile_bundles_persona_node_with_version_sidecar(self):
+        """Images built without UPDATE_URL bundle persona-node alongside personad with matching .version sidecars."""
+        build = stage_text("build")
+        self.assertIn("./cmd/persona-node", build)
+        self.assertIn("persona-node-${os}-${arch}${ext}.version", build)
+        dockerfile = (ROOT / "Dockerfile").read_text()
+        self.assertIn("/opt/persona/nodes/persona-node-linux-$TARGETARCH", dockerfile)
+        self.assertIn("/opt/persona/nodes/persona-node-linux-$TARGETARCH.version", dockerfile)
+
 
 if __name__ == "__main__":
     unittest.main()
