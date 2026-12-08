@@ -283,6 +283,7 @@ func TestIPhoneApprovals(t *testing.T) {
 	h.refreshIPhoneMacs(ctx)
 	steps := json.RawMessage(`{"steps": [{"action": "tap", "target": {"n": 4}}, {"action": "type", "text": "secret words"}], "numbering": 7}`)
 
+	deskOf(h)
 	done := make(chan proto.ToolResult, 1)
 	go func() { done <- h.callIPhoneTool(ctx, "c", "iphone_do", steps) }()
 	card := answerCard(t, h, true, false)
@@ -909,6 +910,7 @@ func TestIPhoneTypedTextStaysOut(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.refreshIPhoneMacs(ctx)
+	deskOf(h)
 	done := make(chan proto.ToolResult, 1)
 	go func() {
 		done <- h.callIPhoneTool(ctx, "c", "iphone_do", json.RawMessage(`{"steps": [{"action": "type", "text": "`+message+`", "target": {"n": 4}},

@@ -200,13 +200,11 @@ func withProcesses(t *testing.T) (run func(pid int, on bool)) {
 	t.Helper()
 	var mu sync.Mutex
 	alive := map[int]bool{}
-	was := processAlive
-	processAlive = func(pid int, _ string) bool {
+	t.Cleanup(swapProcessAlive(func(pid int, _ string) bool {
 		mu.Lock()
 		defer mu.Unlock()
 		return alive[pid]
-	}
-	t.Cleanup(func() { processAlive = was })
+	}))
 	return func(pid int, on bool) {
 		mu.Lock()
 		alive[pid] = on

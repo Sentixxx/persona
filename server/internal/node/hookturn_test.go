@@ -279,8 +279,6 @@ func TestClaudeStatusFromHooks(t *testing.T) {
 		interrupt = `{"type":"user","message":{"role":"user","content":"[Request interrupted by user]"},"uuid":"u2","timestamp":"{{T}}"}`
 	)
 	now := time.Now()
-	oldAlive := processAlive
-	t.Cleanup(func() { processAlive = oldAlive })
 
 	for i, tc := range []struct {
 		name   string
@@ -331,7 +329,7 @@ func TestClaudeStatusFromHooks(t *testing.T) {
 			if tc.turn != nil {
 				n.hooks.m = map[string]*hookTurn{id: tc.turn}
 			}
-			processAlive = func(pid int, start string) bool { return !tc.dead }
+			t.Cleanup(swapProcessAlive(func(pid int, start string) bool { return !tc.dead }))
 			a := host.Agent{Agent: "claude", AgentStatus: tc.host, RawTitle: tc.title}
 			if got := n.claudeStatus(id, a, now); got != tc.wantSt {
 				t.Fatalf("%s, want %s", got, tc.wantSt)

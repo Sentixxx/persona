@@ -46,14 +46,12 @@ func TestOrcaAfterARebootAPersonaAgentIsShownAsItIs(t *testing.T) {
 			return maps.Clone(running)
 		}
 	}
-	was := processAlive
-	processAlive = func(pid int, _ string) bool {
+	t.Cleanup(swapProcessAlive(func(pid int, _ string) bool {
 		mu.Lock()
 		defer mu.Unlock()
 		_, ok := running[pid]
 		return ok
-	}
-	t.Cleanup(func() { processAlive = was })
+	}))
 	rescan()
 	// What the Orca host keeps from its last look goes, as it would in the time a reboot and reopening a tab take.
 	forget := func() {

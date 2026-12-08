@@ -98,7 +98,7 @@ func (ps *extensions) uiPlaces(placement, base, platform string) []UIPlace {
 			host = u.Hostname()
 		}
 	}
-	for _, p := range ps.reg.List() {
+	for _, p := range ps.reg.Snapshots() {
 		if !p.Record.Enabled || p.Problem != "" {
 			continue
 		}

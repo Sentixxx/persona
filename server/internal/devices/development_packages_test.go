@@ -294,6 +294,9 @@ func main() {
 	if err != nil || got != path || source != sourceBuild {
 		t.Fatalf("cached fallback: %q %v", source, err)
 	}
+	// Remove before writing so overwriting the freshly executed binary cannot hit Linux ETXTBSY
+	// when concurrent tests fork subprocesses.
+	_ = os.Remove(path)
 	if err := os.WriteFile(path, []byte("changed after build"), 0700); err != nil {
 		t.Fatal(err)
 	}
