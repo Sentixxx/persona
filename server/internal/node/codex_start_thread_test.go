@@ -212,6 +212,80 @@ func TestCodexStartThreadTracksImmediateFileChange(t *testing.T) {
 	}
 }
 
+func TestCodexStartPaginatedWithoutEffortMaterializesSettings(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		rejectUpdate   bool
+		expectFallback bool
+	}{
+		{name: "writes model settings before TUI resume"},
+		{name: "falls back to terminal when settings update fails", rejectUpdate: true, expectFallback: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n, f, cwd, rf, endpoint := codexStartSettingsFixture(t)
+			path := filepath.Join(n.codexHome(), "rollout-paginated.jsonl")
+			rf.mu.Lock()
+			rf.response = func(method string, p map[string]any) (any, bool) {
+				if method == "thread/read" && p["includeTurns"] == true {
+					if err := os.WriteFile(path, []byte("{\"type\":\"session_meta\"}\n"), 0o600); err != nil {
+						t.Error(err)
+					}
+					return &codexError{Code: -32601, Message: "list_turns is not supported yet"}, true
+				}
+				if method == "thread/settings/update" {
+					if !codexRolloutExists(path) {
+						t.Error("settings were applied before the rollout was materialized")
+					}
+					if tc.rejectUpdate {
+						return &codexError{Code: -32601, Message: "Method not found"}, true
+					}
+					return map[string]any{}, true
+				}
+				if method != "thread/start" {
+					return nil, false
+				}
+				return map[string]any{
+					"thread":         map[string]any{"id": remoteRaw, "path": path, "historyMode": "paginated"},
+					"model":          "example",
+					"sandbox":        map[string]string{"type": "dangerFullAccess"},
+					"approvalPolicy": "never",
+				}, true
+			}
+			rf.mu.Unlock()
+			if tc.expectFallback {
+				f.after(func(c herdrCall) {
+					if c.Method == "pane.send_input" && strings.Contains(str(c.Params["text"]), "codex-start") {
+						f.setScreen("w1:p2", cxReady)
+					}
+				})
+			}
+			s, err := n.startCodex(t.Context(), n.defaultHost().(host.Launcher), cwd, "codex", []string{"codex", "--yolo"}, modelExecution{}, "", "w1", "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			updates := rf.sent("thread/settings/update")
+			if len(updates) != 1 || updates[0]["threadId"] != remoteRaw || updates[0]["model"] != "example" {
+				t.Fatalf("thread/settings/update calls = %v, want one model-only update", updates)
+			}
+			if _, hasEffort := updates[0]["effort"]; hasEffort {
+				t.Fatalf("unexpected effort override in settings update: %v", updates[0])
+			}
+			if tc.expectFallback {
+				if rf.count("thread/unsubscribe") != 1 || rf.count("thread/archive") != 1 {
+					t.Fatalf("fallback did not discard prepared thread: unsub=%d archive=%d", rf.count("thread/unsubscribe"), rf.count("thread/archive"))
+				}
+				if !slices.Equal(ran, []string{"codex", "--yolo"}) {
+					t.Fatalf("fallback argv = %q, want [codex --yolo]", ran)
+				}
+				return
+			}
+			if s.SessionID != remoteRaw || s.CodexRoute != codexRouteAppServer || !slices.Equal(ran, []string{"codex", "--remote", endpoint, "resume", remoteRaw}) {
+				t.Fatalf("shared start: session=%+v argv=%q", s, ran)
+			}
+		})
+	}
+}
+
 func TestCodexStartSettingsFallbackWithoutEffort(t *testing.T) {
 	for _, unavailable := range []string{"no registry", "no server", "unsupported method", "ambiguous creation"} {
 		t.Run(unavailable, func(t *testing.T) {

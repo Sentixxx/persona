@@ -371,16 +371,22 @@ func (n *Node) prepareCodexEffort(ctx context.Context, launch host.Launcher, arg
 	if e.ServiceTier != "" && e.ServiceTier != tier {
 		return nil, nil
 	}
+	needsSettingsMaterialize := false
 	if reply.Thread.Path != "" && !codexRolloutExists(reply.Thread.Path) {
-		// Codex 0.169 defers the rollout until the first turn. A full read of a
+		// Codex 0.169+ defers the rollout until the first turn. A full read of a
 		// paginated thread writes its initial history before listing turns. On
-		// 0.169.1 that listing can still return -32601 until settings are written
-		// to the materialized thread. Confirm the file before applying effort.
+		// 0.169.1+ that listing returns -32601 (list_turns is not supported yet)
+		// until settings are written to the materialized thread. Confirm the file
+		// before applying settings.
 		if reply.Thread.HistoryMode == "paginated" {
 			err := c.wire.call(ctx, "thread/read", map[string]any{"threadId": t.raw, "includeTurns": true}, nil)
 			var readErr *codexError
-			if err != nil && !(errors.As(err, &readErr) && readErr.Code == -32601 && strings.Contains(readErr.Message, "list_turns")) {
-				return nil, err
+			if err != nil {
+				if errors.As(err, &readErr) && readErr.Code == -32601 && strings.Contains(readErr.Message, "list_turns") {
+					needsSettingsMaterialize = true
+				} else {
+					return nil, err
+				}
 			}
 		}
 		if !codexRolloutExists(reply.Thread.Path) {
@@ -395,7 +401,11 @@ func (n *Node) prepareCodexEffort(ctx context.Context, launch host.Launcher, arg
 		err = c.wire.call(ctx, "thread/settings/update", map[string]any{"threadId": t.raw, "effort": e.Effort}, nil)
 		switch {
 		case errors.As(err, &re) && re.Code == -32601:
-			// Older servers can confirm the start configuration in the creation reply.
+			// Older servers can confirm the start configuration in the creation reply,
+			// unless paginated bootstrap still requires a settings event before resume.
+			if needsSettingsMaterialize {
+				return nil, nil
+			}
 		case err == nil || (errors.As(err, &re) && re.Code == -32602):
 			// An acknowledgement has no settings. Read the live thread before opening
 			// the pane, including after a rejection that may have partially applied.
@@ -410,6 +420,24 @@ func (n *Node) prepareCodexEffort(ctx context.Context, launch host.Launcher, arg
 			return nil, nil
 		}
 		if effort != e.Effort {
+			return nil, nil
+		}
+	} else if needsSettingsMaterialize {
+		// When starting without an explicit effort on a paginated thread whose
+		// materialization hit -32601 (list_turns), TUI bootstrap thread/resume also
+		// fails with -32601 until a non-empty thread/settings/update writes a
+		// thread_settings_applied event. Re-apply the thread's active model (or
+		// effort) without overriding configured defaults.
+		update := map[string]any{"threadId": t.raw}
+		switch {
+		case reply.Model != "":
+			update["model"] = reply.Model
+		case reply.Effort != "":
+			update["effort"] = reply.Effort
+		default:
+			return nil, nil
+		}
+		if err := c.wire.call(ctx, "thread/settings/update", update, nil); err != nil {
 			return nil, nil
 		}
 	}
