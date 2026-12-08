@@ -490,18 +490,20 @@ export function SessionRoutingSettings({
     async (quiet = false) => {
       if (initialData) return;
       if (!quiet) setError(null);
+      const sessionsPromise = api<RoutingSessionsPayload>(routingPath("/assistant/routing/sessions", manager))
+        .then((sess) => {
+          if (sess) setSessions(sess.sessions ?? []);
+        })
+        .catch(() => null);
       try {
-        const [p, sess] = await Promise.all([
-          api<RoutingPayload>(routingPath("/assistant/routing", manager)),
-          api<RoutingSessionsPayload>(routingPath("/assistant/routing/sessions", manager)).catch(() => null),
-        ]);
+        const p = await api<RoutingPayload>(routingPath("/assistant/routing", manager));
         applyPayload(p);
-        if (sess) setSessions(sess.sessions ?? []);
       } catch (e) {
         if (!quiet) setError(errorText(e));
       } finally {
         setLoading(false);
       }
+      void sessionsPromise;
     },
     [applyPayload, initialData, manager],
   );

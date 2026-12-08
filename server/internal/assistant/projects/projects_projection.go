@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -119,20 +120,41 @@ func (r RoutingDeviceSessions) Sessions() []proto.Session { return r.sessions }
 // Muted returns the muted-session map for this device.
 func (r RoutingDeviceSessions) Muted() map[string]bool { return r.muted }
 
+const routingInventoryDeviceTimeout = 5 * time.Second
+
 func (c *Component) sessionRoutingInventory(ctx context.Context, snap *SessionRoutingSnapshot, devices []assistantwire.Device) []RoutingDeviceSessions {
-	inventory := make([]RoutingDeviceSessions, 0, len(devices))
+	inventory := make([]RoutingDeviceSessions, len(devices))
+	if len(devices) > 0 {
+		var wg sync.WaitGroup
+		wg.Add(len(devices))
+		for i, machine := range devices {
+			go func(idx int, dev assistantwire.Device) {
+				defer wg.Done()
+				devCtx, cancel := context.WithTimeout(ctx, routingInventoryDeviceTimeout)
+				defer cancel()
+				list, muted, err := c.host.SessionsMuted(devCtx, dev.ID)
+				if err != nil && len(list) == 0 {
+					if cached := c.host.FleetShownSessions(); cached != nil {
+						if rows, ok := cached[c.host.Canonical(dev.ID)]; ok {
+							list = rows
+						} else if rows, ok := cached[dev.ID]; ok {
+							list = rows
+						}
+					}
+				}
+				inventory[idx] = RoutingDeviceSessions{device: dev, sessions: list, muted: muted}
+			}(i, machine)
+		}
+		wg.Wait()
+	}
 	var live []proto.Session
-	for _, machine := range devices {
-		list, muted, _ := c.host.SessionsMuted(ctx, machine.ID)
-		inventory = append(inventory, RoutingDeviceSessions{device: machine, sessions: list, muted: muted})
-		if snap != nil {
-			for _, row := range list {
-				row.MachineID = machine.ID
+	if snap != nil {
+		for _, entry := range inventory {
+			for _, row := range entry.sessions {
+				row.MachineID = entry.device.ID
 				live = append(live, row)
 			}
 		}
-	}
-	if snap != nil {
 		c.loadSessionProjectRoutes(ctx, snap, live, true)
 	}
 	return inventory
