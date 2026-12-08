@@ -31,9 +31,9 @@ func TestCodexIndexListsHealthyHomeWhileAnotherScanIsBlocked(t *testing.T) {
 	writeThread(t, n.home, healthyID, n.home, "second")
 	n.configureCodex(proto.CodexConfig{Homes: []string{slowHome}})
 	slow := rolloutCacheFor(slowHome)
-	slow.mu.Lock() // simulate a filesystem read that never returns on its own
+	slow.lock("test-block") // simulate a filesystem read that never returns on its own
 	var release sync.Once
-	unblock := func() { release.Do(slow.mu.Unlock) }
+	unblock := func() { release.Do(slow.unlock) }
 	defer unblock()
 	go n.indexCodexHome(slowHome, time.Now().Add(codexHomeListWait)) // the background scan can be holding it before a list arrives
 	has := func(rows []proto.Session, id string) bool {
@@ -116,17 +116,17 @@ func TestCodexHomeUnavailableLogRateLimit(t *testing.T) {
 			logs.Reset()
 		}
 		list()
-		wantLog(fmt.Sprintf("codex home unavailable home=%q reason=probe_running snapshot_rows=1 scan_ms=0 probe_ms=0 refresh_ms=0 suppressed=0\n", home))
+		wantLog(fmt.Sprintf("codex home unavailable home=%q reason=probe_running snapshot_rows=1 scan_ms=0 probe_ms=0 refresh_ms=0 suppressed=0 holder=- held_ms=0\n", home))
 
 		synctest.Sleep(59 * time.Second)
 		index.probes[other] = &codexHomeRun{started: time.Now()}
 		n.configureCodex(proto.CodexConfig{Homes: []string{other}})
 		list()
-		wantLog(fmt.Sprintf("codex home unavailable home=%q reason=probe_running snapshot_rows=0 scan_ms=0 probe_ms=0 refresh_ms=0 suppressed=0\n", other))
+		wantLog(fmt.Sprintf("codex home unavailable home=%q reason=probe_running snapshot_rows=0 scan_ms=0 probe_ms=0 refresh_ms=0 suppressed=0 holder=- held_ms=0\n", other))
 
 		synctest.Sleep(2 * time.Second)
 		list()
-		wantLog(fmt.Sprintf("codex home unavailable home=%q reason=scan_or_probe_stalled snapshot_rows=1 scan_ms=0 probe_ms=61000 refresh_ms=0 suppressed=1\n", home))
+		wantLog(fmt.Sprintf("codex home unavailable home=%q reason=scan_or_probe_stalled snapshot_rows=1 scan_ms=0 probe_ms=61000 refresh_ms=0 suppressed=1 holder=- held_ms=0\n", home))
 	})
 }
 
@@ -255,7 +255,7 @@ func TestCodexFirstMessageFindsHealthyHomePastABlockedOne(t *testing.T) {
 			fastHome := canonicalCodexHome(filepath.Join(fastRoot, ".codex"), n.home)
 			n.configureCodex(proto.CodexConfig{Homes: []string{slowHome, fastHome}})
 			cache := rolloutCacheFor(slowHome)
-			cache.mu.Lock()
+			cache.lock("test-block")
 			ctx, cancel := context.WithCancel(t.Context())
 			result := make(chan string, 1)
 			done := make(chan struct{})
@@ -275,7 +275,7 @@ func TestCodexFirstMessageFindsHealthyHomePastABlockedOne(t *testing.T) {
 				id, _ := n.waitCodexThread(ctx, "pane", n.home, prompt, began)
 				result <- id
 			}()
-			defer func() { cancel(); cache.mu.Unlock(); <-done }()
+			defer func() { cancel(); cache.unlock(); <-done }()
 			want := codexSourceID(fastHome, newID, n.codexInventory().LegacyHome)
 			select {
 			case id := <-result:
@@ -289,9 +289,8 @@ func TestCodexFirstMessageFindsHealthyHomePastABlockedOne(t *testing.T) {
 	}
 }
 
-// Even when a home's index is still marked fresh (or liveCodexHomeReady would have seen it unlocked),
-// another reader acquiring the home's rollout cache mutex before decoration must not block codexSessions
-// or sessionList across homes: downstream reads use TryLock and emit unavailable snapshots instead.
+// A stalled rollout cache must not block other homes in codexSessions or sessionList,
+// even while the index still reports the home as fresh.
 func TestCodexListDoesNotBlockWhenMutexTakenAfterFreshIndex(t *testing.T) {
 	n := boundedTestNode(t)
 	slowRoot := t.TempDir()
@@ -309,10 +308,12 @@ func TestCodexListDoesNotBlockWhenMutexTakenAfterFreshIndex(t *testing.T) {
 	}
 	slowPublicID := codexSourceID(slowHome, slowID, n.codexInventory().LegacyHome)
 
-	// Keep the index explicitly fresh to verify freshness alone never authorizes a blocking c.mu.Lock().
+	// Keep the index fresh while the lock exceeds its own grace period.
+	const grace = time.Nanosecond
 	n.codices.index.mu.Lock()
 	n.codices.index.homes[slowHome].fresh = time.Now().Add(time.Minute)
 	n.codices.index.homes[slowHome].ok = true
+	n.codices.index.refreshGrace = grace
 	n.codices.index.mu.Unlock()
 
 	// Also place a live non-Herdr Codex pane on slowHome so sessionList exercises codexTitleIn/transcriptPathIn directly.
@@ -323,10 +324,14 @@ func TestCodexListDoesNotBlockWhenMutexTakenAfterFreshIndex(t *testing.T) {
 	n.mu.Unlock()
 
 	cache := rolloutCacheFor(slowHome)
-	cache.mu.Lock()
+	cache.lock("test-holder")
 	var once sync.Once
-	release := func() { once.Do(cache.mu.Unlock) }
+	release := func() { once.Do(cache.unlock) }
 	defer release()
+	waitFor(t, "rollout cache lock past grace", func() bool {
+		_, held := cache.lockHolder()
+		return held >= grace
+	})
 
 	// 1. codexSessionsIn must not block on threadTitle/listedCodexSource despite fresh index.
 	historyDone := make(chan []proto.Session, 1)
@@ -397,8 +402,8 @@ func TestCodexListKeepsLiveHerdrControlsDuringRolloutCacheContention(t *testing.
 	}
 
 	cache := rolloutCacheFor(n.codexHomeOf(id))
-	cache.mu.Lock()
-	defer cache.mu.Unlock()
+	cache.lock("test-hold-live-history")
+	defer cache.unlock()
 	rows := n.sessionList(context.Background(), false)
 	var row proto.Session
 	found := false
@@ -551,9 +556,9 @@ func TestCodexListPreservesSnapshotAcrossLiveOwnershipAndRuntimeClaims(t *testin
 		}
 		n.codices.index.mu.Unlock()
 		cache := rolloutCacheFor(slowHome)
-		cache.mu.Lock()
+		cache.lock("test-block")
 		var once sync.Once
-		release := func() { once.Do(cache.mu.Unlock) }
+		release := func() { once.Do(cache.unlock) }
 		defer release()
 
 		stalled := n.sessionList(context.Background(), false)
@@ -612,8 +617,8 @@ func TestCodexListPreservesSnapshotAcrossLiveOwnershipAndRuntimeClaims(t *testin
 		}
 		n.codices.index.mu.Unlock()
 		cache := rolloutCacheFor(slowHome)
-		cache.mu.Lock()
-		defer cache.mu.Unlock()
+		cache.lock("test-block")
+		defer cache.unlock()
 
 		stalled := n.codexSessions(map[string]bool{})
 		if len(stalled) != 1 || stalled[0].SessionID != slowPublicID || stalled[0].Status != proto.StatusUnknown ||
@@ -659,8 +664,8 @@ func TestCodexListPreservesSnapshotAcrossLiveOwnershipAndRuntimeClaims(t *testin
 		}
 		n.codices.index.mu.Unlock()
 		cache := rolloutCacheFor(slowHome)
-		cache.mu.Lock()
-		defer cache.mu.Unlock()
+		cache.lock("test-block")
+		defer cache.unlock()
 
 		stalled := n.sessionList(context.Background(), false)
 		if !slices.ContainsFunc(stalled, func(s proto.Session) bool {
@@ -685,9 +690,9 @@ func TestCodexIndexCustomWaitBudgetAllowsSlowHealthyScan(t *testing.T) {
 		writeThread(t, n.home, id, n.home, "slow healthy scan")
 		home := canonicalCodexHome(n.codexHome(), n.home)
 		cache := rolloutCacheFor(home)
-		cache.mu.Lock()
+		cache.lock("test-block")
 		var once sync.Once
-		release := func() { once.Do(cache.mu.Unlock) }
+		release := func() { once.Do(cache.unlock) }
 		timer := time.AfterFunc(delay, release)
 		defer func() { timer.Stop(); release() }()
 
@@ -703,12 +708,12 @@ func TestCodexIndexCustomWaitBudgetAllowsSlowHealthyScan(t *testing.T) {
 		writeThread(t, n.home, id, n.home, "stalled scan")
 		home := canonicalCodexHome(n.codexHome(), n.home)
 		cache := rolloutCacheFor(home)
-		cache.mu.Lock()
+		cache.lock("test-block")
 		released := make(chan struct{})
 		var once sync.Once
 		release := func() {
 			once.Do(func() {
-				cache.mu.Unlock()
+				cache.unlock()
 				close(released)
 			})
 		}
@@ -968,9 +973,9 @@ func TestCodexBlockedHomeDoesNotStallUsageWindows(t *testing.T) {
 	}
 	n.configureCodex(proto.CodexConfig{Homes: []string{slowHome}})
 	slow := rolloutCacheFor(slowHome)
-	slow.mu.Lock()
+	slow.lock("test-block")
 	var release sync.Once
-	unblock := func() { release.Do(slow.mu.Unlock) }
+	unblock := func() { release.Do(slow.unlock) }
 	defer unblock()
 
 	done := make(chan proto.UsageSnapshot, 1)
