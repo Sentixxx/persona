@@ -310,7 +310,7 @@ function TreeRow({
   depth: number;
   expanded: Record<string, boolean>;
   onToggleExpand: (key: string) => void;
-  onSpawnChild?: (parent: SessionTreeNode) => void;
+  onSpawnChild?: (parent: SessionTreeNode, meta?: { title?: string; path?: string }) => void;
   onMoveState?: (node: SessionTreeNode, state: SessionTreeState) => void;
 }) {
   const hasChildren = Boolean(item.children && item.children.length > 0);
@@ -438,7 +438,7 @@ function TreeRow({
           {node && onSpawnChild && item.active && (
             <button
               type="button"
-              onClick={() => onSpawnChild(node)}
+              onClick={() => onSpawnChild(node, { title: item.title, path: proj?.full_path || node.workspace.path })}
               title={t("projects.sessions_spawn_child")}
               aria-label={t("projects.sessions_spawn_child")}
               className="touch-hit inline-flex size-7 items-center justify-center rounded-control text-ink-3 transition-[opacity,background-color,color] hover:bg-hover hover:text-ink focus-visible:opacity-100 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100"
@@ -851,7 +851,7 @@ export function SessionWorkspaceView({
   onViewModeChange?: (mode: WorkspaceViewMode) => void;
   onLoadMore?: () => void;
   onMoveState?: (node: SessionTreeNode, nextState: SessionTreeState) => void;
-  onSpawnChild?: (parent: SessionTreeNode) => void;
+  onSpawnChild?: (parent: SessionTreeNode, meta?: { title?: string; path?: string }) => void;
   onNewSession?: () => void;
 }) {
   const [filterOverride, setFilterOverride] = useState<SessionFilter | null>(null);

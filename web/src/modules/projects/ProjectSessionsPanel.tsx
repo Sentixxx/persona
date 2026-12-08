@@ -184,7 +184,7 @@ export function ProjectSessionsPanel({
   onViewModeChange?: (mode: WorkspaceViewMode) => void;
 }) {
   const [triageOpen, setTriageOpen] = useState(true);
-  const [spawnParent, setSpawnParent] = useState<SessionTreeNode | null>(null);
+  const [spawnTarget, setSpawnTarget] = useState<{ node: SessionTreeNode; title: string; path?: string } | null>(null);
   const [spawning, setSpawning] = useState(false);
 
   const sessionsByMachine = useStore((s) => s.sessions);
@@ -400,23 +400,24 @@ export function ProjectSessionsPanel({
     createTodo: boolean;
     path?: string;
   }) => {
-    if (!spawnParent || spawning) return;
+    if (!spawnTarget || spawning) return;
     setSpawning(true);
     try {
+      const parent = spawnTarget.node;
       await api("/sessions/tree/spawn", {
         method: "POST",
         json: {
-          parent_machine_id: spawnParent.machine_id,
-          parent_session_id: spawnParent.session_id,
+          parent_machine_id: parent.machine_id,
+          parent_session_id: parent.session_id,
           title: opts.title,
-          kind: "issue",
+          kind: parent.kind === "project" ? "issue" : "session",
           workspace_mode: opts.mode,
-          work_path: opts.path || spawnParent.workspace.path || project.manager_settings?.cwd,
+          work_path: opts.path || spawnTarget.path || parent.workspace.path || project.manager_settings?.cwd,
           allow_write: opts.mode === "isolated_worktree",
           create_todo: opts.createTodo,
         },
       });
-      setSpawnParent(null);
+      setSpawnTarget(null);
       onRefresh?.();
     } catch (err) {
       toast(errorText(err), "error");
@@ -484,16 +485,31 @@ export function ProjectSessionsPanel({
         loadingMore={loadingMore}
         onLoadMore={onLoadMore}
         onMoveState={(node, nextState) => void handleMoveState(node, nextState)}
-        onSpawnChild={(parent) => setSpawnParent(parent)}
-        onNewSession={projectRoot ? () => setSpawnParent(projectRoot.node) : undefined}
+        onSpawnChild={(parent, meta) =>
+          setSpawnTarget({
+            node: parent,
+            title: meta?.title || parent.title || parent.session_id,
+            path: meta?.path || parent.workspace.path,
+          })
+        }
+        onNewSession={
+          projectRoot
+            ? () =>
+                setSpawnTarget({
+                  node: projectRoot.node,
+                  title: projectRoot.projection?.title || projectRoot.node.title || project.name,
+                  path: projectRoot.projection?.full_path || projectRoot.node.workspace.path || project.manager_settings?.cwd,
+                })
+            : undefined
+        }
       />
 
       <QuickSpawnSessionDialog
-        open={Boolean(spawnParent)}
-        parentTitle={spawnParent?.title || project.name}
-        defaultPath={spawnParent?.workspace.path || project.manager_settings?.cwd}
+        open={Boolean(spawnTarget)}
+        parentTitle={spawnTarget?.title || project.name}
+        defaultPath={spawnTarget?.path || project.manager_settings?.cwd}
         submitting={spawning}
-        onClose={() => setSpawnParent(null)}
+        onClose={() => setSpawnTarget(null)}
         onSubmit={(opts) => void handleSpawnSubmit(opts)}
       />
     </>
