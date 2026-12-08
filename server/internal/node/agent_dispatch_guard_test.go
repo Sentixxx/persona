@@ -10,8 +10,36 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/compat"
+	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/proto"
 )
+
+func TestAgentDirectoryGuardPreservesOwnerHealthProjects(t *testing.T) {
+	home := t.TempDir()
+	n := &Node{home: home, dir: filepath.Join(home, ".persona")}
+	for _, name := range []string{identity.SpaceHealth, identity.SpaceHealth + "-m-a1b2c3d"} {
+		root := filepath.Join(n.dir, name)
+		project := filepath.Join(root, "charts")
+		if err := os.MkdirAll(project, 0700); err != nil {
+			t.Fatal(err)
+		}
+		alias := filepath.Join(home, name+"-project")
+		if err := os.Symlink(project, alias); err != nil {
+			t.Fatal(err)
+		}
+		if err := n.guardAgentDirectory(t.Context(), root); rpcCode(err) != "agent_assistant_workspace" {
+			t.Fatalf("health root must remain guarded: %v", err)
+		}
+		for _, cwd := range []string{project, alias} {
+			if err := n.guardAgentDirectory(t.Context(), cwd); err != nil {
+				t.Errorf("owner's health project was refused: %v", err)
+			}
+			if err := n.checkGuestCwd(false, cwd); !errors.Is(err, errGuestAgent) {
+				t.Errorf("Guest health-project guard weakened: %v", err)
+			}
+		}
+	}
+}
 
 func TestAgentDirectoryGuardResolvesAliases(t *testing.T) {
 	home := t.TempDir()

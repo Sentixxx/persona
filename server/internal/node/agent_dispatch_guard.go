@@ -15,14 +15,14 @@ import (
 // The destination owns path resolution: the hub cannot resolve a remote symlink.
 func (n *Node) guardAgentDirectory(ctx context.Context, cwd string) error {
 	cwd = proto.ExpandHome(strings.TrimSpace(cwd), n.home)
-	blocked := n.isOwnerAssistantOrSpacePath(cwd) || n.guestExtensionCwd(cwd) || n.roomCwd(cwd)
+	blocked := identity.IsAssistantDir(cwd) || n.guestExtensionCwd(cwd) || n.roomCwd(cwd)
 	resolved, err := filepath.EvalSymlinks(cwd)
 	if err == nil {
 		cwd = resolved
 	} else {
 		cwd = filepath.Clean(cwd)
 	}
-	blocked = blocked || n.isOwnerAssistantOrSpacePath(cwd) || n.guestExtensionCwd(cwd) || n.roomCwd(cwd)
+	blocked = blocked || identity.IsAssistantDir(cwd) || n.guestExtensionCwd(cwd) || n.roomCwd(cwd)
 	candidate, statErr := os.Stat(cwd)
 	for _, state := range []string{n.dir, identity.DataDir(n.home)} {
 		dirs, _ := os.ReadDir(state)
@@ -55,7 +55,9 @@ func (n *Node) guardAgentDirectory(ctx context.Context, cwd string) error {
 				continue
 			}
 			expected := filepath.Join(state, dir.Name())
-			if foldGuestPath(cwd) == foldGuestPath(expected) || pathEqualOrUnder(cwd, expected) {
+			// Owner Agents can work in health projects; Guest starts keep the stronger checkGuestCwd fence.
+			if foldGuestPath(cwd) == foldGuestPath(expected) ||
+				!identity.IsManagerDirName(low, identity.SpaceHealth) && pathEqualOrUnder(cwd, expected) {
 				blocked = true
 			}
 			info, err := os.Stat(expected)
