@@ -711,6 +711,13 @@ later titled, for example one the user went on with in agy's terminal UI, is lis
 records no mode (an agy from before the field) is listed as before. The summary is read once per conversation and again
 only after agy updates it (`integrations/antigravity/lib/summary-db.js`, `printMode`).
 
+The manager resolves logical `keep_sessions` references to their active physical segments with
+`server/internal/assistant/logicalkeep/keep.go`. The node forwards its bounded set to local runtimes in the
+`runtime.hello` reply (`keep_sessions`, advertised by feature `keep_sessions`) and live `runtime.keep`
+notifications (`{"sessions": [...]}`). The runtime SDK's `rt.recent()` retains matching candidates beyond age
+and recent-row limits without consuming the recent quota. Missing, deleted and closed sessions stay excluded;
+retention never fabricates a row absent from disk.
+
 The web Agent session overview requests `session.info` while open for a terminal pane or a local Antigravity runtime session.
 For a runtime row without a transcript, the node adds the saved `stop_cause` to this answer, alongside the
 transcript-backed path. A runtime-owned session Persona did not start keeps that cause on its current runtime
