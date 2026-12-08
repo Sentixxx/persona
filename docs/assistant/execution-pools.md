@@ -59,8 +59,10 @@ options, its computers, concurrency and quota checks stay in effect.
 
 ## Pool slots
 
-Pools Studio (`/pools`) has a folding board, "Where pools are used", that lists every place a pool can be picked. Its
-contents come from a registry (`web/src/lib/pool-slots.ts`), so the pool page never names the parts that use pools:
+Pools Studio (`/pools`) opens a "Where pools are used" page from the top of its pool list: every place a pool can be
+picked, one settings card per group. Each pool in the list shows how many places use it, and the selected pool's
+header names them. The contents come from a registry (`web/src/lib/pool-slots.ts`), so the pool page never names the
+parts that use pools:
 
 - **Binding slots** hold one pool reference, with a read and a write adapter: a model-config purpose's `pool`
   (`purposePoolSlot`) or a session-routing field (`saveRoutingPool`). The five core slots above register from
@@ -74,8 +76,8 @@ contents come from a registry (`web/src/lib/pool-slots.ts`), so the pool page ne
 A module declares its slots in `web/src/modules/<id>/pool-slots.ts`; the module list (`web/src/modules/index.ts`)
 adds each file as a source that Studio loads when it opens, so the declarations cost the first screen nothing and the
 pool module imports no module. Slots of a module that is off are left out. Slots sit in groups (assistant, background
-work, projects and roles, connectors); each group, each panel and the board itself fold, and the folding is kept per
-browser. Only the assistant group is open at first.
+work, projects and roles, connectors); each group folds on its title and each panel on its row, and the folding is kept
+per browser. Groups start open and panels folded.
 
 ## Resolution and sticky affinity
 

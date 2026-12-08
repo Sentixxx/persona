@@ -236,5 +236,13 @@
   "pool_slot_lark_agent": "飞书 Agent",
   "pool_slot_lark_agent_hint": "在飞书里用 /agent 启动的 Agent 在哪里运行",
   "pool_slot_lark_agent_inherit": "跟随默认 Agent",
-  "pool_slot_follows": "{follows} · {pool}"
+  "pool_slot_follows": "{follows} · {pool}",
+  "pool_board_hint": "所有会用到能力池的地方，在这里改动会立即保存。",
+  "pool_kind_api_short": "API",
+  "pool_slot_new_api_short": "新建",
+  "pool_optgroup_api_pools": "纯 API 池",
+  "pool_optgroup_node_pools": "节点算力池",
+  "pool_optgroup_api_direct": "直连 API 通道",
+  "pool_optgroup_providers": "直连提供商 / CLI",
+  "pool_used_by_separator": "、"
 }

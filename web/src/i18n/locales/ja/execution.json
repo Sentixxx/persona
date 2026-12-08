@@ -236,5 +236,13 @@
   "pool_slot_lark_agent": "Lark Agent",
   "pool_slot_lark_agent_hint": "Lark の /agent で起動した Agent の実行先",
   "pool_slot_lark_agent_inherit": "デフォルト Agent に従う",
-  "pool_slot_follows": "{follows} · {pool}"
+  "pool_slot_follows": "{follows} · {pool}",
+  "pool_board_hint": "プールを使うすべての場所です。ここでの変更はすぐに保存されます。",
+  "pool_kind_api_short": "API",
+  "pool_slot_new_api_short": "新規作成",
+  "pool_optgroup_api_pools": "純 API プール",
+  "pool_optgroup_node_pools": "ノードプール",
+  "pool_optgroup_api_direct": "API 直接接続",
+  "pool_optgroup_providers": "直接接続のプロバイダー / CLI",
+  "pool_used_by_separator": "、"
 }

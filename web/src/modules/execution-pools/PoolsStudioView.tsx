@@ -31,7 +31,8 @@ import { Button, cx, Pill, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { ProviderMark } from "../../ui/model-panel/ProviderMark";
 import { effectiveSlotPool } from "../../lib/pool-slots";
-import { PoolSlotsBoard, PoolUsageBadge, usePoolSlots } from "./PoolSlotsBoard";
+import { poolSelectClass } from "../../ui/pool-panel";
+import { PoolSlotsBoard, poolSlotsSummary, PoolUsageBadge, PoolUsedByLine, SlotRow, usePoolSlots } from "./PoolSlotsBoard";
 import {
   ALL_MACHINES_SCOPE,
   availableCliTools,
@@ -120,6 +121,8 @@ export function PoolsStudioView({
 
   const [filter, setFilter] = useState<FilterKind>("all");
   const [selectedId, setSelectedId] = useState<string | null>(initialPoolId ?? null);
+  // The detail pane shows a pool's editor, or the "Where pools are used" page opened from the top of the list.
+  const [showUsage, setShowUsage] = useState(false);
   const [draft, setDraft] = useState<PoolDraft | null>(null);
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -181,6 +184,7 @@ export function PoolsStudioView({
   // Open pre-filled new pool when triggered from Providers view.
   useEffect(() => {
     if (!createPreset) return;
+    setShowUsage(false);
     setSelectedId(null);
     setDraft(emptyPoolDraft(createPreset));
     setDirty(true);
@@ -210,6 +214,7 @@ export function PoolsStudioView({
   }, [initialPoolId, pools, draft]);
 
   const selectPool = (pool: ExecutionPoolView) => {
+    setShowUsage(false);
     setSelectedId(pool.id);
     setDraft(poolToDraft(pool));
     setDirty(false);
@@ -219,6 +224,7 @@ export function PoolsStudioView({
   };
 
   const startNewPool = (preset?: Parameters<typeof emptyPoolDraft>[0]) => {
+    setShowUsage(false);
     setSelectedId(null);
     setDraft(emptyPoolDraft(preset));
     setDirty(true);
@@ -720,10 +726,11 @@ export function PoolsStudioView({
       const followed = effectiveSlotPool(slot, slotCtx).poolId;
       const followedName = followed ? pools.find((p) => p.id === followed)?.name || followed : t("execution.pool_slot_no_pool");
       return (
-        <div key={slot.id} className="flex items-center gap-1.5 text-[12px]" data-pool-slot-readonly={slot.id} title={t(slot.hintKey)}>
-          <span className="shrink-0 text-ink-3">{label}</span>
-          <span className="text-ink-2">{t("execution.pool_slot_follows", { follows: t(slot.inheritKey ?? "execution.pool_slot_no_pool"), pool: followedName })}</span>
-        </div>
+        <SlotRow key={slot.id} slotId={slot.id} label={label} hint={t(slot.hintKey)} readOnly>
+          <span className="text-[12.5px] text-ink-3">
+            {t("execution.pool_slot_follows", { follows: t(slot.inheritKey ?? "execution.pool_slot_no_pool"), pool: followedName })}
+          </span>
+        </SlotRow>
       );
     }
     const poolOnlyRoutingSlot = slot.purposeIds.length === 0;
@@ -743,109 +750,85 @@ export function PoolsStudioView({
         ? emptyText
         : formatReadablePurposeBinding(purpose, null, providers);
     const allowedPools = pools.filter((p) => isPoolCompatibleWithPurpose(p, purpose, slot.requiredKind));
+    const newApiPool = () => startNewPool({ kind: "api", source: "gateway" });
 
     return (
-      <div key={slot.id} className="flex items-center gap-1.5 text-[12px]">
-        <span className="shrink-0 text-ink-3">{label}</span>
-        {needKind === "api" && (
-          <span className="shrink-0 rounded bg-accent-tint px-1.5 py-0.5 text-[10px] font-medium text-accent-ink">
-            纯 API
-          </span>
-        )}
+      <SlotRow key={slot.id} slotId={slot.id} label={label} hint={t(slot.hintKey)} apiOnly={needKind === "api"}>
         {needKind === "api" && allowedPools.length === 0 && allowedProviders.length === 0 ? (
-          <button
-            type="button"
-            onClick={() => startNewPool({ kind: "api", source: "gateway" })}
-            className="h-7 rounded-control border border-dashed border-[var(--accent)] px-2 text-[11.5px] font-medium text-accent-ink hover:bg-accent-tint/50"
-          >
-            + 新建纯 API 池
-          </button>
+          <Button size="sm" tone="secondary" icon="plus" onClick={newApiPool}>
+            {t("execution.pool_slot_new_api")}
+          </Button>
         ) : (
-          <select
-            aria-label={label}
-            className={cx(selectCls, "h-7 max-w-[176px] text-[12px]")}
-            value={currentVal}
-            disabled={slotBusy === slot.id || (!purpose && !poolOnlyRoutingSlot)}
-            onChange={(e) => void handleSlotChange(slot, e.target.value)}
-            title={t("execution.pool_slot_hint_current", { hint: t(slot.hintKey), current: currentSummary })}
-          >
-            <option value="">{emptyText}</option>
-            {poolId && !currentPool && <option value={`pool:${poolId}`}>{poolId}</option>}
-            {allowedPools.length > 0 && (
-              <optgroup label={needKind === "api" ? "纯 API 池" : "节点算力池"}>
-                {allowedPools.map((p) => (
-                  <option key={p.id} value={`pool:${p.id}`}>
-                    {p.name || p.id}
-                  </option>
-                ))}
-              </optgroup>
+          <>
+            {needKind === "api" && allowedPools.length === 0 && (
+              <Button size="sm" tone="quiet" icon="plus" onClick={newApiPool}>
+                {t("execution.pool_slot_new_api_short")}
+              </Button>
             )}
-            {allowedProviders.length > 0 && (
-              <optgroup label={needKind === "api" ? "直连 API 通道" : "直连提供商 / CLI"}>
-                {allowedProviders.map((pr) => (
-                  <option key={pr.id} value={`provider:${pr.id}`}>
-                    {pr.name || pr.id}
-                  </option>
-                ))}
-              </optgroup>
-            )}
-          </select>
+            <select
+              aria-label={label}
+              className={poolSelectClass}
+              value={currentVal}
+              disabled={slotBusy === slot.id || (!purpose && !poolOnlyRoutingSlot)}
+              onChange={(e) => void handleSlotChange(slot, e.target.value)}
+              title={t("execution.pool_slot_hint_current", { hint: t(slot.hintKey), current: currentSummary })}
+            >
+              <option value="">{emptyText}</option>
+              {poolId && !currentPool && <option value={`pool:${poolId}`}>{poolId}</option>}
+              {allowedPools.length > 0 && (
+                <optgroup label={t(needKind === "api" ? "execution.pool_optgroup_api_pools" : "execution.pool_optgroup_node_pools")}>
+                  {allowedPools.map((p) => (
+                    <option key={p.id} value={`pool:${p.id}`}>
+                      {p.name || p.id}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              {allowedProviders.length > 0 && (
+                <optgroup label={t(needKind === "api" ? "execution.pool_optgroup_api_direct" : "execution.pool_optgroup_providers")}>
+                  {allowedProviders.map((pr) => (
+                    <option key={pr.id} value={`provider:${pr.id}`}>
+                      {pr.name || pr.id}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+            </select>
+          </>
         )}
-        {needKind === "api" && allowedPools.length === 0 && allowedProviders.length > 0 && (
-          <button
-            type="button"
-            onClick={() => startNewPool({ kind: "api", source: "gateway" })}
-            className="shrink-0 text-[11px] text-accent-ink hover:underline"
-            title="新建一个可复用的纯 API 算力池"
-          >
-            + 建池
-          </button>
-        )}
-      </div>
+      </SlotRow>
     );
   };
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      {/* Registered pool slots: core bindings and module panels, grouped and folded (lib/pool-slots.ts) */}
-      <PoolSlotsBoard slots={poolSlots} ctx={slotCtx} pools={pools} renderBinding={renderSlotControl}>
-        {pendingMainSwitch && (
-          <div
-            role="status"
-            data-testid="pool-main-switch-banner"
-            className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-control border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-[12px] text-ink"
-          >
-            <span>
-              主对话默认池已切换为「{pendingMainSwitch.poolLabel}」（{pendingMainSwitch.toEngine}），但当前运行中的主对话仍在{" "}
-              {pendingMainSwitch.fromEngine}。需确认切换连接后才能直接用新引擎继续发送。
-            </span>
-            <div className="flex shrink-0 items-center gap-2">
-              <Button
-                size="sm"
-                tone="primary"
-                busy={switchingMain}
-                testId="pool-main-switch-confirm"
-                onClick={() => void handleConfirmMainSwitch()}
-              >
-                立即切换当前主对话
-              </Button>
-              <Button
-                size="sm"
-                tone="quiet"
-                disabled={switchingMain}
-                onClick={() => setPendingMainSwitch(null)}
-              >
-                稍后再说
-              </Button>
-            </div>
-          </div>
-        )}
-      </PoolSlotsBoard>
-
       {/* Master-Detail Split Body */}
       <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
         {/* Left Pool List */}
         <aside className="flex w-full shrink-0 flex-col border-b border-hairline bg-surface/35 lg:w-[272px] lg:border-r lg:border-b-0">
+          <div className="border-b border-hairline p-2.5">
+            <button
+              type="button"
+              data-testid="pool-usage-entry"
+              aria-pressed={showUsage}
+              onClick={() => setShowUsage(true)}
+              className={cx(
+                "flex w-full items-center gap-2.5 rounded-card px-2.5 py-2 text-left transition-colors",
+                showUsage ? "bg-surface shadow-xs ring-1 ring-inset ring-[var(--hairline)]" : "hover:bg-hover/70",
+              )}
+            >
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-control bg-accent-tint text-accent-ink">
+                <Icon name="link" size={15} />
+              </span>
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-[13px] font-medium text-ink">{t("execution.pool_board_title")}</div>
+                <div className="truncate text-[11.5px] text-ink-3" data-testid="pool-usage-entry-summary">
+                  {t("execution.pool_board_summary", poolSlotsSummary(poolSlots, slotCtx))}
+                </div>
+              </div>
+              <Icon name="chevronRight" size={12} stroke={2} className="shrink-0 text-ink-3" />
+            </button>
+          </div>
           <div className="flex items-center justify-between px-4 pt-3.5 pb-2.5">
             <span className="text-[12.5px] font-medium text-ink-2">{pools.length} 个能力池</span>
             <Button size="sm" tone="primary" icon="plus" onClick={() => startNewPool()}>
@@ -892,7 +875,7 @@ export function PoolsStudioView({
               </div>
             ) : (
               filteredPools.map((pool) => {
-                const active = selectedId === pool.id && !draft?.isNew;
+                const active = !showUsage && selectedId === pool.id && !draft?.isNew;
                 const readyCount = pool.ready_machines?.length ?? 0;
                 const isApi = pool.kind === "api";
                 return (
@@ -912,12 +895,10 @@ export function PoolsStudioView({
                     </span>
                     <div className="min-w-0 flex-1">
                       <div className="truncate text-[13px] font-medium text-ink">{pool.name || pool.id}</div>
-                      <div className="flex min-w-0 items-center gap-1.5">
-                        <span className="truncate text-[11.5px] text-ink-3">{poolSubtitle(pool)}</span>
-                        <PoolUsageBadge users={poolSlots.references.get(pool.id)} />
-                      </div>
+                      <div className="truncate text-[11.5px] text-ink-3">{poolSubtitle(pool)}</div>
                     </div>
-                    <div className="flex shrink-0 items-center gap-1.5 text-[11px] text-ink-3">
+                    <div className="flex shrink-0 items-center gap-2 text-[11px] text-ink-3">
+                      <PoolUsageBadge users={poolSlots.references.get(pool.id)} />
                       {!isApi && <span>{readyCount}/{totalMachineCount}</span>}
                       <span
                         className={cx(
@@ -939,7 +920,41 @@ export function PoolsStudioView({
 
         {/* Right Detail Editor */}
         <section className="min-h-0 flex-1 overflow-y-auto px-5 py-5 lg:px-8">
-          {!draft ? (
+          {showUsage ? (
+            <PoolSlotsBoard slots={poolSlots} ctx={slotCtx} pools={pools} renderBinding={renderSlotControl}>
+              {pendingMainSwitch && (
+                <div
+                  role="status"
+                  data-testid="pool-main-switch-banner"
+                  className="mb-5 flex flex-wrap items-center justify-between gap-2 rounded-control border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-[12px] text-ink"
+                >
+                  <span>
+                    主对话默认池已切换为「{pendingMainSwitch.poolLabel}」（{pendingMainSwitch.toEngine}），但当前运行中的主对话仍在{" "}
+                    {pendingMainSwitch.fromEngine}。需确认切换连接后才能直接用新引擎继续发送。
+                  </span>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <Button
+                      size="sm"
+                      tone="primary"
+                      busy={switchingMain}
+                      testId="pool-main-switch-confirm"
+                      onClick={() => void handleConfirmMainSwitch()}
+                    >
+                      立即切换当前主对话
+                    </Button>
+                    <Button
+                      size="sm"
+                      tone="quiet"
+                      disabled={switchingMain}
+                      onClick={() => setPendingMainSwitch(null)}
+                    >
+                      稍后再说
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </PoolSlotsBoard>
+          ) : !draft ? (
             <div className="mx-auto flex max-w-2xl flex-col items-center justify-center rounded-card border border-dashed border-hairline bg-surface/40 px-6 py-14 text-center">
               <Icon name="layers" size={26} className="text-ink-3" />
               <h3 className="mt-3 text-[15px] font-semibold text-ink">选择一个能力池或新建能力池</h3>
@@ -991,6 +1006,7 @@ export function PoolsStudioView({
                           有未保存更改
                         </span>
                       )}
+                      {!draft.isNew && <PoolUsedByLine users={poolSlots.references.get(draft.id)} />}
                     </div>
                   </div>
                 </div>
