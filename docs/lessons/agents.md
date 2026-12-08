@@ -2290,3 +2290,15 @@ Keep the periodic prefix verification and recheck the export when the watchdog e
 - **A cache proxy trip is an event, not a field.** In a runner the proxy trips in another process: the node knows it once
   the trip event is read. The runner sends a trip before any output it read after it, so the failed turn's error result
   reaches the node after the trip and the result reader recycles the CLI; tests wait for the node to learn the trip.
+
+## A zero-token quota command that names no account must not replace a named reading
+
+`agy usage --json` (agy 1.5.22+) reads Antigravity quota without a language server or a model request, but it
+returns no email or plan. The account key is what merges a wrapper with the companion, two wrappers on one sign-in,
+and the same account across computers in the manager, so an anonymous reading published in place of a named one
+splits one account into several rows. Label it only with an account read from `GetUserStatus` that is still
+known to belong to the same sign-in (the companion's sign-in stamp; a TTL per wrapper on the node), and otherwise
+take the ACP read that returns both. Detect an older agy by its refusal (`unexpected argument "usage"`) and
+remember it, or every round on an old agy runs two processes. A fake agy used in tests must handle the new
+subcommand before its ACP argument parsing: a fake that looks up `--log-file` blindly writes to `argv[0]` when
+the flag is absent.

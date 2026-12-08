@@ -105,17 +105,49 @@ import{assistantSearchPaths}from"./compat.js";import{nativeMethodMissing,nativeP
   return joinFlight(state,caller);
 }
 
-async _start(startupSignal){if(startupSignal?.aborted)throw abortError(startupSignal);while(this.dying.size){await awaitSignal(Promise.all([...this.dying]),startupSignal);if(this.closed)throw this.closeError || stoppedError();if(startupSignal?.aborted)throw abortError(startupSignal)}  const home = process.env.HOME || "/root", parent = this.launchCwd;
-  const extraPath = assistantSearchPaths(home).join(delimiter);
-  const launchPATH = launchPath(this.env.PATH ?? `${extraPath}${delimiter}${process.env.PATH || ""}`, parent);
-  const childEnv = { ...process.env };
-  for (const k of this.unsetEnv) delete childEnv[k];
-  Object.assign(childEnv, this.env, { PATH: launchPATH });
-  if (childEnv.ANTIGRAVITY_CLI_CONFIG_DIR && !isAbsolute(childEnv.ANTIGRAVITY_CLI_CONFIG_DIR)) {
-    childEnv.ANTIGRAVITY_CLI_CONFIG_DIR = parent + sep + childEnv.ANTIGRAVITY_CLI_CONFIG_DIR;
+  _childEnv() {
+    const parent = this.launchCwd, env = { ...process.env };
+    for (const k of this.unsetEnv) delete env[k];
+    Object.assign(env, this.env, { PATH: launchPath(this.env.PATH ?? `${assistantSearchPaths(process.env.HOME || "/root").join(delimiter)}${delimiter}${process.env.PATH || ""}`, parent) });
+    env.ANTIGRAVITY_CLI_CONFIG_DIR && !isAbsolute(env.ANTIGRAVITY_CLI_CONFIG_DIR) && (env.ANTIGRAVITY_CLI_CONFIG_DIR = parent + sep + env.ANTIGRAVITY_CLI_CONFIG_DIR);
+    return Object.assign(env, fileSignInEnv(env));
   }
-  Object.assign(childEnv, fileSignInEnv(childEnv));
-
+  // `agy usage --json` with this worker's env and proxy, from a private dir; its process group dies with it.
+  async usageCli({ timeoutMs = 15e3, signal } = {}) {
+    this.proxy && await this.proxy.check();
+    const args = ["usage", "--json"], env = this._childEnv(), launch = this.proxy ? this.proxy.command(this.bin, args, env) : { bin: this.bin, args, env }, dir = mkdtempSync(join(tmpdir(), "persona-usage-agy-")), group = process.platform !== "win32";
+    try {
+      return await new Promise((resolve, reject) => {
+        let child, reason, settled = false;
+        const out = [[], []], size = [0, 0], killGroup = () => {
+          try {
+            group ? process.kill(-child.pid, "SIGKILL") : child.kill("SIGKILL");
+          } catch {
+          }
+        }, stop = (why) => {
+          reason ??= why, killGroup();
+        }, onAbort = () => stop(abortError(signal)), settle = (code) => {
+          settled || (settled = true, clearTimeout(timer), signal?.removeEventListener("abort", onAbort), reason ? reject(reason) : resolve({ code, stdout: Buffer.concat(out[0]).toString("utf8"), stderr: Buffer.concat(out[1]).toString("utf8") }));
+        }, timer = setTimeout(() => stop(new Error(`agy usage --json timed out after ${timeoutMs}ms`)), timeoutMs);
+        try {
+          child = spawn(launch.bin, launch.args, { cwd: dir, env: launch.env, stdio: ["ignore", "pipe", "pipe"], detached: group, windowsHide: true });
+        } catch (error) {
+          reason = error, settle(null);
+          return;
+        }
+        [child.stdout, child.stderr].forEach((stream, i) => stream.on("data", (chunk) => {
+          size[i] < 1 << 20 && (out[i].push(chunk), size[i] += chunk.length);
+        })), child.once("exit", () => {
+          group && child.pid && killGroup();
+        }), child.once("error", (error) => {
+          reason ??= error, child.pid || settle(null);
+        }), child.once("close", settle), signal?.aborted ? onAbort() : signal?.addEventListener("abort", onAbort, { once: true });
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+async _start(startupSignal){if(startupSignal?.aborted)throw abortError(startupSignal);while(this.dying.size){await awaitSignal(Promise.all([...this.dying]),startupSignal);if(this.closed)throw this.closeError || stoppedError();if(startupSignal?.aborted)throw abortError(startupSignal)}  const parent = this.launchCwd, childEnv = this._childEnv();
   const directory = mkdtempSync(join(tmpdir(),  LAUNCH_PREFIX ));
   const launchDirectory = isAbsolute(directory) ? directory : parent + sep + directory;
   const nativeLog = join(launchDirectory, "native.log");
