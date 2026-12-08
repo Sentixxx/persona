@@ -121,6 +121,12 @@ func (e *workspaceExecutor) startSession(ctx context.Context, req taskworkspace.
 		if p, ok := errors.AsType[*taskworkspace.Problem](err); ok {
 			return taskworkspace.Record{Error: p}, nil
 		}
+		if rpcCode(err) == proto.CodeAgyStartTimeout {
+			if j.Launch != nil {
+				return problem("operation_unknown", err) // The tab could not be confirmed closed; keep its receipt.
+			}
+			return nil, err
+		}
 		if rpcCode(err) == "backend_workspace_unsupported" {
 			return problem("unsupported")
 		}

@@ -646,6 +646,8 @@ const (
 	// (node/starthost.go). Nothing ran. A task start the hub sent there by default starts again in the computer's
 	// default host (assistant/tasks_placement.go, #13447); one that named the host is refused.
 	CodeAgyCompanionOffline = "agy_companion_offline"
+	// CodeAgyStartTimeout is a post-dispatch work-agent registration timeout; data may carry last_error.
+	CodeAgyStartTimeout = "agy_start_timeout"
 )
 
 // Codes session.modes refuses with (node/modes.go), the text in the request's language (apierr.Call). 409.

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/startfailure"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -58,14 +59,11 @@ func launcherSpecificFailure(err error) bool {
 		return true
 	}
 	kind := codedLauncherErrorKind(err)
+	coded := kind != ""
 	if kind == "" {
 		kind = classifyLauncherError(err.Error())
 	}
-	switch kind {
-	case errKindAuth, errKindModelRoute, errKindUsageLimit:
-		return true
-	}
-	return false
+	return startfailure.LauncherSpecific(kind, coded)
 }
 
 // personadMissing: t's start failed because the terminal could not run the file a Persona-managed launcher starts

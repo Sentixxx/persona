@@ -54,3 +54,14 @@ func WorkspaceRetryable(code, reason string) bool {
 		!strings.HasPrefix(r, proto.CodeShellWaiting+":") &&
 		!strings.HasPrefix(r, proto.CodeStartLineRejected+":")
 }
+
+// LauncherSpecific keeps guessed timeouts transient while a coded registration timeout may suggest another launcher.
+func LauncherSpecific(kind string, coded bool) bool {
+	switch kind {
+	case "auth", "model_route", "usage_limit":
+		return true
+	case "timeout":
+		return coded
+	}
+	return false
+}

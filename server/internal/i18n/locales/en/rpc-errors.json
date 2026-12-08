@@ -28,6 +28,8 @@
   "attach_busy": "This session is busy in another client. Wait until it is available.",
   "terminal_not_ready": "The computer’s terminal wasn’t ready to start the agent. Nothing was sent; try again.",
   "agy_companion_offline": "Antigravity isn’t connected to Persona on this computer, so nothing was started. Reconnect it, or start agy in a terminal instead.",
+  "agy_start_timeout": "Antigravity opened a terminal tab on this computer and the start command was typed, but its agent did not register in time, so the start failed. Check the Antigravity runtime in that terminal, then try again.",
+  "agy_start_timeout_reason": "Antigravity opened a terminal tab on this computer and the start command was typed, but its agent did not register in time, so the start failed. The Antigravity runtime reported: {last_error}",
   "node_outdated": "The computer’s Persona service is too old for this operation. Update it first.",
   "in_doubt": "Delivery cannot be confirmed. Check the result before sending again.",
   "guide_retry_refused": "Claude Code opened a guide dialog (“{dialog}”) while receiving this message. Persona dismissed it with Esc, but cannot confirm whether the first attempt arrived and the retry was refused ({retry_code}). Check the conversation or terminal before sending again.",

@@ -590,6 +590,7 @@ var rpcFailureKeys = map[string]string{
 	proto.CodeClaudeNotLoggedIn:       "rpc-errors.claude_not_logged_in",       // a terminal Claude start whose probe authoritatively reported signed-out (node/claude_start_signin.go, #22966)
 	// a start that named the Antigravity companion while it is not connected (node/starthost.go, #13447)
 	proto.CodeAgyCompanionOffline: "rpc-errors.agy_companion_offline",
+	proto.CodeAgyStartTimeout:     "rpc-errors.agy_start_timeout",
 	// a start's new tab stopped on its shell (node/shellsettle.go, #2570)
 	proto.CodeShellWaiting:      "rpc-errors.shell_waiting",
 	proto.CodeStartLineRejected: "rpc-errors.start_line_rejected",
@@ -1063,6 +1064,9 @@ var wordedWithoutAction = map[string]bool{
 	proto.CodeCodexNotLoggedIn:        true,
 	proto.CodeCodexInvalidConfigModel: true,
 	proto.CodeClaudeNotLoggedIn:       true,
+	// Post-dispatch agy registration timeout (#24107): the hub words the accurate sentence (with last_error when the
+	// bridge has a reason); the recovery is the task's retry / launcher switch, not a structured HTTP action.
+	proto.CodeAgyStartTimeout: true,
 }
 
 // hubWords is whether the hub writes code's words itself (codeActions, wordedWithoutAction) instead of passing on
@@ -1158,6 +1162,18 @@ func Sentence(l i18n.Lang, code string, data map[string]any) string {
 	switch code {
 	case "readonly_unsupported", proto.CodeDirectoryUntypable, "omp_options", proto.CodeAgyCompanionOffline: // refusal needs no request parameters
 		return i18n.T(l, rpcFailureKeys[code])
+	}
+	if code == proto.CodeAgyStartTimeout {
+		// A post-dispatch timeout (#24107): the sentence states that a tab was opened and the command typed, so it must
+		// not reuse agy_companion_offline's "nothing was started". When the agy bridge recorded a deterministic reason
+		// (e.g. the embedded runtime package is missing), the reason-bearing template renders that data instead of the
+		// node diagnostic being dropped by re-wording.
+		reason, _ := data["last_error"].(string)
+		key := rpcFailureKeys[code]
+		if reason != "" && i18n.Has(key+"_reason") {
+			return i18n.T(l, key+"_reason", i18n.Args{"last_error": reason})
+		}
+		return i18n.T(l, key)
 	}
 	if code == proto.CodeCodexInvalidConfigModel {
 		model, _ := data["model"].(string)

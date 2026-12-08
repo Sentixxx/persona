@@ -28,6 +28,8 @@
   "attach_busy": "另一客户端正在使用这段会话，请等待它可用。",
   "terminal_not_ready": "电脑上的终端还没准备好启动 Agent，这次什么都没发出去，请再试一次。",
   "agy_companion_offline": "这台电脑上的 Antigravity 没有连上 Persona，所以没有启动。请先让它重新连上，或改为在终端里启动 agy。",
+  "agy_start_timeout": "这台电脑上的 Antigravity 已经打开终端标签并输入了启动命令，但它的 Agent 在等待窗口内始终没有注册，这次启动失败。请检查该终端里的 Antigravity 运行时后重试。",
+  "agy_start_timeout_reason": "这台电脑上的 Antigravity 已经打开终端标签并输入了启动命令，但它的 Agent 在等待窗口内始终没有注册，这次启动失败。Antigravity 运行时报告：{last_error}",
   "node_outdated": "这台电脑上的 Persona 服务版本太旧，请先更新。",
   "in_doubt": "无法确认是否送达，请检查结果后再发送。",
   "guide_retry_refused": "电脑上的 Claude Code 在收这条消息时弹出了引导对话框（「{dialog}」），已按 Esc 关掉，但还不能确认首次发送是否已经送达；重试被终端拒绝（{retry_code}）。请先在对话或终端里确认消息是否已送达，再决定要不要重发。",

@@ -816,6 +816,7 @@ func isNativeNotLoggedIn(cleanErr, kind, code string, explicit bool) bool {
 var codedLauncherErrorKinds = map[string]string{
 	proto.CodeCodexNotLoggedIn:  errKindAuth, // Codex opened on its sign-in screen (node/codex_start.go)
 	proto.CodeClaudeNotLoggedIn: errKindAuth, // Claude's pre-start auth probe authoritatively reported signed out (node/claude_start_signin.go)
+	proto.CodeAgyStartTimeout:   errKindTimeout,
 }
 
 // codedLauncherErrorKind is the class err's code names (codedLauncherErrorKinds), "" when it names none: its words

@@ -23,3 +23,9 @@ func TestStartErrorTextWordsTheCode(t *testing.T) {
 		t.Errorf("an unknown code: %q", got)
 	}
 }
+
+func TestLauncherSpecificTimeout(t *testing.T) {
+	if LauncherSpecific("timeout", false) || !LauncherSpecific("timeout", true) {
+		t.Fatal("only a coded launcher timeout should suggest a switch")
+	}
+}
