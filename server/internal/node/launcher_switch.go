@@ -132,8 +132,11 @@ func (n *Node) launcherModes(ctx context.Context, id, launcher, from, model, mod
 		return true, false, fmt.Errorf("invalid session id %q", id)
 	}
 	// What the request changes must not be overwritten by the hub's copy of the record still on its way (#5510).
-	if err := n.state.loaded(ctx); err != nil {
+	if err := n.awaitStateLoaded(ctx); err != nil {
 		return true, false, err
+	}
+	if isGuest, _, _, _, _ := n.guestSessionInfo(id, ""); isGuest {
+		return true, false, switchUnsupported("a guest conversation cannot switch launchers or models")
 	}
 	ps := proto.PendingSwitch{Launcher: launcher, Model: strings.TrimSpace(model), Effort: effort}
 	// An agent whose claude Persona did not start with its command (herdr's bare resume, offlauncher.go) does not run
@@ -312,6 +315,8 @@ func (n *Node) switchSession(ctx context.Context, id string, engine bool) (host.
 	switch {
 	case n.isAssistantSession(id) || n.runtimeAssistant(id):
 		return a, nil, ref, unsupported("an assistant conversation switches in its own chip")
+	case func() bool { isGuest, _, _, _, _ := n.guestSessionInfo(id, ""); return isGuest }():
+		return a, nil, ref, unsupported("a guest conversation cannot switch launchers or models")
 	case !engine && (n.externalCodex(id) || n.codexPath(id) != "" || n.traexPath(id) != ""):
 		return a, nil, ref, unsupported("this is a Codex session")
 	case engine && (n.externalCodex(id) || n.traexPath(id) != ""):
@@ -654,6 +659,8 @@ func (n *Node) retargetStopped(ctx context.Context, id, launcher, from, model st
 	switch {
 	case n.isAssistantSession(id) || n.runtimeAssistant(id):
 		return switchUnsupported("an assistant conversation switches in its own chip")
+	case func() bool { isGuest, _, _, _, _ := n.guestSessionInfo(id, ""); return isGuest }():
+		return switchUnsupported("a guest conversation cannot switch launchers or models")
 	case n.codexPath(id) != "" || n.traexPath(id) != "":
 		return switchUnsupported("this is a Codex session")
 	}

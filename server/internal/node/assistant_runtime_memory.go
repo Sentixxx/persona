@@ -44,7 +44,10 @@ func (n *Node) recordedRuntimeSessionCwd(session string) string {
 }
 
 func (n *Node) sessionAllowsMemoryTools(session string) (string, bool) {
-	if n == nil || session == "" || n.guestOf(session) != nil {
+	if n == nil || session == "" {
+		return "", false
+	}
+	if isGuest, _, _, _, _ := n.guestSessionInfo(session, ""); isGuest {
 		return "", false
 	}
 	cwd := n.recordedRuntimeSessionCwd(session)
@@ -73,7 +76,7 @@ func (n *Node) assistantMemoryTool(_ context.Context, tool, session string, raw 
 	if n == nil || session == "" {
 		return proto.TextResult("Memory tools require an assistant session", true)
 	}
-	if n.guestOf(session) != nil {
+	if isGuest, _, _, _, _ := n.guestSessionInfo(session, ""); isGuest {
 		return proto.TextResult("Memory tools are not available in guest sessions", true)
 	}
 	cwd, ok := n.sessionAllowsMemoryTools(session)

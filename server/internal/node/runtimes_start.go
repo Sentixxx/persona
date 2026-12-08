@@ -91,6 +91,25 @@ func (n *Node) runtimeStartOn(ctx context.Context, h *runtimeConn, p runtimeStar
 	if h.agent() == agyAgent && n.runtimeHost != nil && n.runtimeHost.agyDraining(h.instance()) {
 		return nil, nil, refusal("agy_upgrading", "Antigravity is upgrading and waiting to restart.", map[string]any{"retryable": true})
 	}
+	if p.Resume != "" || p.SessionID != "" {
+		if err := n.awaitStateLoaded(ctx); err != nil {
+			return nil, nil, err
+		}
+	}
+	if isGuest, isRoom, _, _, _ := n.guestSessionInfo(p.Resume, p.Cwd); isGuest {
+		if isRoom {
+			return nil, nil, errRoomRecord
+		}
+		return nil, nil, errGuestAgent
+	}
+	if p.SessionID != "" {
+		if isGuest, isRoom, _, _, _ := n.guestSessionInfo(p.SessionID, p.Cwd); isGuest {
+			if isRoom {
+				return nil, nil, errRoomRecord
+			}
+			return nil, nil, errGuestAgent
+		}
+	}
 	if p.PermissionMode == "plan" {
 		// Only a runtime that promises read-only starts (caps.readonly) gets one: without that promise its provider
 		// may ignore the mode, or fall back to a writable one.

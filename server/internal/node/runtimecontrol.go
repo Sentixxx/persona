@@ -355,6 +355,15 @@ func (n *Node) watchTakenOver(h *runtimeConn, id string) {
 // continueInRuntime is a message to a Claude session not running anywhere on a machine whose engine is a runtime: the
 // runtime takes the session over, and the message goes to it there (the caller keeps the echo, as for any send).
 func (n *Node) continueInRuntime(ctx context.Context, id, text string, images []proto.Image, clientMsgID string) error {
+	if err := n.awaitStateLoaded(ctx); err != nil {
+		return err
+	}
+	if isGuest, isRoom, _, _, _ := n.guestSessionInfo(id, ""); isGuest {
+		if isRoom {
+			return errRoomRecord
+		}
+		return errGuestAgent
+	}
 	h := n.engineRuntime(ctx)
 	if h == nil {
 		return n.engineRuntimeAway(ctx)

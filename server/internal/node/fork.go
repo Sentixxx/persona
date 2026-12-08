@@ -32,11 +32,19 @@ func (n *Node) forkable(s proto.Session) bool {
 	if !forkTarget(s) {
 		return false
 	}
+	if isGuest, _, _, _, _ := n.guestSessionInfoFast(s.SessionID, s.Cwd); isGuest {
+		return false
+	}
 	if s.SourceKind == proto.SourceRuntime {
 		if s.Capabilities != nil && s.Capabilities.Fork {
 			return true
 		}
 		t := n.runtimes.transcriptOf(s.SessionID)
+		if t != "" {
+			if isGuest, _, _, _, _ := n.guestSessionInfoFast(t, s.Cwd); isGuest {
+				return false
+			}
+		}
 		return t != "" && (s.Agent == "" || s.Agent == "claude") &&
 			!n.runtimeAssistant(s.SessionID) && n.claudeTranscript(t, false) != ""
 	}
@@ -75,6 +83,12 @@ func (n *Node) claudeTranscript(id string, look bool) string {
 // fork copies session id's transcript up to the turn of item at (a transcript item id, "<uuid>#<n>"). An empty at
 // copies the latest persisted turn, excluding an open turn still being written by an external process.
 func (n *Node) fork(ctx context.Context, id, at string) (string, error) {
+	if err := n.awaitStateLoaded(ctx); err != nil {
+		return "", err
+	}
+	if isGuest, _, _, _, _ := n.guestSessionInfo(id, ""); isGuest {
+		return "", refusal("fork_unsupported", "Guest sessions cannot be forked", nil)
+	}
 	if h, _, _ := n.runtimes.belongs(id); h != nil {
 		s, ok := h.row(id)
 		if !ok {
@@ -88,7 +102,11 @@ func (n *Node) fork(ctx context.Context, id, at string) (string, error) {
 		return "", fmt.Errorf("invalid session id %q", id)
 	}
 	a, live := n.agent(id)
-	st, recorded := n.state.get(id)
+	var st sessionState
+	var recorded bool
+	if n.state != nil {
+		st, recorded = n.state.get(id)
+	}
 	src := n.claudeTranscript(id, true)
 	if src == "" || !n.forkable(proto.Session{SessionID: id, Agent: a.Agent, IsSubagent: st.IsSubagent}) {
 		return "", refusal("fork_unsupported", "这个会话不能分支：只支持 Claude Code 的会话", nil)
@@ -112,6 +130,9 @@ func (n *Node) fork(ctx context.Context, id, at string) (string, error) {
 		desktopCwd = readClaudeDesktopIndex(n.home).about[id].cwd
 	}
 	cwd := claudeTranscriptCwd(src, st.Cwd, outside.Cwd, m.start, m.cwd, desktopCwd)
+	if isGuest, _, _, _, _ := n.guestSessionInfo(id, cwd); isGuest || n.isGuestTranscriptPath(src) {
+		return "", refusal("fork_unsupported", "Guest sessions cannot be forked", nil)
+	}
 	knownProject := outside.pid != 0 || desktop
 	if !n.sessionScopeAllows(cwd) || n.listBlocked(id, firstNonEmpty(cwd, st.Cwd, m.cwd)) ||
 		knownProject && (profile == "" || cwd == "") {
@@ -148,7 +169,9 @@ func (n *Node) fork(ctx context.Context, id, at string) (string, error) {
 	} else if !recorded {
 		next.StartedAt = time.Now().UTC()
 	}
-	n.state.put(newID, next)
+	if n.state != nil {
+		n.state.put(newID, next)
+	}
 	n.forkMade(newID, dst)
 	return newID, nil
 }
@@ -169,6 +192,12 @@ func (n *Node) forkTerminal(ctx context.Context, id string) (context.Context, er
 // (claude_oneshot.go). The launcher is the one the session ran on (Paseo: its provider), which the takeover asks for:
 // without it Paseo went on with whichever Claude provider ran last, maybe another account's (#8130).
 func (n *Node) forkRuntime(ctx context.Context, s proto.Session, at string) (string, error) {
+	if err := n.awaitStateLoaded(ctx); err != nil {
+		return "", err
+	}
+	if isGuest, _, _, _, _ := n.guestSessionInfo(s.SessionID, s.Cwd); isGuest {
+		return "", refusal("fork_unsupported", "Guest sessions cannot be forked", nil)
+	}
 	if h, _, _ := n.runtimes.belongs(s.SessionID); h != nil {
 		h.mu.Lock()
 		caps := h.hello.Caps
@@ -184,6 +213,9 @@ func (n *Node) forkRuntime(ctx context.Context, s proto.Session, at string) (str
 	src := ""
 	if t != "" {
 		src = n.claudeTranscript(t, true)
+		if isGuest, _, _, _, _ := n.guestSessionInfo(t, s.Cwd); isGuest || n.isGuestTranscriptPath(src) {
+			return "", refusal("fork_unsupported", "Guest sessions cannot be forked", nil)
+		}
 	}
 	if src == "" || !n.forkable(s) {
 		return "", refusal("fork_unsupported", "这个会话不能分支：只支持 Claude Code 的会话", nil)
@@ -204,12 +236,20 @@ func (n *Node) forkRuntime(ctx context.Context, s proto.Session, at string) (str
 		_ = os.Remove(dst)
 		return "", refusal("fork_turn_running", "这一轮还没做完，等它停下再分支", nil)
 	}
-	n.state.put(newID, sessionState{Launcher: s.Launcher, Cwd: s.Cwd, Model: s.Model})
+	if n.state != nil {
+		n.state.put(newID, sessionState{Launcher: s.Launcher, Cwd: s.Cwd, Model: s.Model})
+	}
 	n.forkMade(newID, dst)
 	return newID, nil
 }
 
 func (n *Node) forkOnRuntime(ctx context.Context, h *runtimeConn, source proto.Session, at string) (string, error) {
+	if err := n.awaitStateLoaded(ctx); err != nil {
+		return "", err
+	}
+	if isGuest, _, _, _, _ := n.guestSessionInfo(source.SessionID, source.Cwd); isGuest {
+		return "", refusal("fork_unsupported", "Guest sessions cannot be forked", nil)
+	}
 	if n.assistantOrigin(source.SessionID) == originInbox {
 		return "", refusal("fork_unsupported", "Inbox sessions cannot be forked", nil)
 	}

@@ -248,10 +248,22 @@ func (n *Node) serveSock(ctx context.Context, c net.Conn) {
 			resp = map[string]any{}
 		}
 	case "ask": // personad ask (scriptcli.go)
+		if err := n.awaitStateLoaded(ctx); err != nil || n.guestCaller(c) || n.closedRuntimeWorkerCaller(c) { // a side chat, guest, or closed worker asks nobody (assistant_aside.go, assistant_guest.go)
+			resp = nodeclient.AskReply{Status: nodeclient.AskUnavailable, Error: errGuestAgent.Error()}
+			break
+		}
 		resp = n.handleAsk(ctx, req)
 	case "notify": // personad notify (scriptcli.go)
+		if err := n.awaitStateLoaded(ctx); err != nil || n.guestCaller(c) || n.closedRuntimeWorkerCaller(c) {
+			resp = nodeclient.NotifyReply{Error: errGuestAgent.Error()}
+			break
+		}
 		resp = n.handleNotify(ctx, req)
-	case "direction.create", "direction.progress": // personad create-direction / write-progress
+	case "direction.create", "direction.progress": // personad create-direction / write-progress / quiet-send
+		if err := n.awaitStateLoaded(ctx); err != nil || n.guestCaller(c) || n.closedRuntimeWorkerCaller(c) {
+			resp = map[string]any{"status": "unavailable", "error": errGuestAgent.Error()}
+			break
+		}
 		var out map[string]any
 		if err := n.peer.Call(ctx, req.Kind, req.Input, &out); err != nil {
 			resp = map[string]any{"status": "unavailable", "error": err.Error()}
@@ -261,12 +273,28 @@ func (n *Node) serveSock(ctx context.Context, c net.Conn) {
 			resp = out
 		}
 	case assistantwire.MethodDecisionRaise, assistantwire.MethodDecisionGet, assistantwire.MethodDecisionWithdraw:
+		if err := n.awaitStateLoaded(ctx); err != nil || n.guestCaller(c) || n.closedRuntimeWorkerCaller(c) {
+			resp = assistantwire.OutsideDecisionReply{Code: "unavailable", Error: errGuestAgent.Error()}
+			break
+		}
 		resp = n.handleDecision(ctx, req) // personad decision: non-blocking, never spooled
 	case "launcher.env": // personad launch <name>
+		if n.guestOrUnloadedAssistantSockCaller(ctx, c) {
+			resp = map[string]any{"error": errGuestAgent.Error()}
+			break
+		}
 		resp = n.launcherEnvFor(req)
 	case "launcher.pi": // pi's Persona extension: the providers pi can use here (pi_providers.go)
+		if n.guestOrUnloadedAssistantSockCaller(ctx, c) {
+			resp = map[string]any{"error": errGuestAgent.Error()}
+			break
+		}
 		resp = n.piProvidersFor(ctx, req)
 	case "secret.env": // personad launch --ticket (secretenv.go)
+		if n.guestOrUnloadedAssistantSockCaller(ctx, c) {
+			resp = map[string]any{"error": errGuestAgent.Error()}
+			break
+		}
 		resp = n.secretEnvFor(req)
 	case "mcp.tools":
 		if webBundleSessionReserved(req.SessionID) {
@@ -274,13 +302,29 @@ func (n *Node) serveSock(ctx context.Context, c net.Conn) {
 			break
 		}
 		if req.A2AToken != "" {
+			if err := n.awaitStateLoaded(ctx); err != nil || n.guestCaller(c) || n.closedRuntimeWorkerCaller(c) {
+				resp = map[string]any{"tools": []proto.Tool{}}
+				break
+			}
 			resp = n.scopedA2AMCP(ctx, req)
+			break
+		}
+		if err := n.awaitStateLoaded(ctx); err != nil {
+			resp = map[string]any{"tools": []proto.Tool{}, "error": "session state loading"}
+			break
+		}
+		if n.closedRuntimeWorkerCaller(c) {
+			resp = map[string]any{"tools": []proto.Tool{}}
 			break
 		}
 		// The assistant's only when the node says so too (clicall.go mcpSession).
 		session, assistant, rt := n.mcpSession(c, req)
 		if assistant {
 			session = n.canonicalAssistantSession(session)
+		}
+		if rt != nil && assistant && (n.runtimeCallerImpersonates(c, rt, session) || (req.SessionID != "" && n.runtimeCallerImpersonates(c, rt, req.SessionID))) {
+			resp = map[string]any{"tools": []proto.Tool{}}
+			break
 		}
 		if session == "" && !assistant {
 			if req.CodexThreadID != "" {
@@ -290,14 +334,23 @@ func (n *Node) serveSock(ctx context.Context, c net.Conn) {
 			}
 		}
 		// A guest's (its MCP server says so, or this node knows it is one): the hub gives it only its own tools.
-		guestTools := n.guestOf(session)
-		guest := req.Guest || guestTools != nil
+		callerCwd := n.mcpCallerCwd(c, session)
+		detectedGuest, _, _, guestTools, _ := n.guestSessionInfo(session, callerCwd)
+		guest := req.Guest || detectedGuest
+		if detectedGuest && (!assistant || checkGuestTools(guestTools) != nil || (rt != nil && (!runtimeSessionID(session) || !n.runtimeSupportsGuest(rt) || n.runtimes == nil || !n.runtimes.owns(rt, session)))) {
+			resp = map[string]any{"tools": []proto.Tool{}}
+			break
+		}
+		if !detectedGuest && n.guestCaller(c) {
+			resp = map[string]any{"tools": []proto.Tool{}}
+			break
+		}
 		mcpSID := session
-		if guestTools != nil {
+		if detectedGuest {
 			mcpSID = n.guestMCPSessionID(session)
 		}
 		params := mcpToolsParams(req.Input, mcpSID, assistant, guest)
-		params.CallerCwd = n.mcpCallerCwd(c, session)
+		params.CallerCwd = callerCwd
 		// A supervision round's process asks for its narrower set (assistant_round.go); a manager that does not know
 		// it gives the whole list.
 		params.ToolSet = req.ToolSet
@@ -313,10 +366,14 @@ func (n *Node) serveSock(ctx context.Context, c net.Conn) {
 			if res.Tools != nil && rt != nil && !guest && req.ToolSet == "" && res.Error == "" {
 				res.Tools = append(res.Tools, visibility.Filter(n.gateTools(), compat.MCPToolIdentity)...)
 			}
-			if res.Tools != nil && guestTools != nil {
-				res.Tools = slices.DeleteFunc(res.Tools, func(tool proto.Tool) bool {
-					return !slices.Contains(guestTools, compat.MCPToolIdentity(tool.Name))
-				})
+			if res.Tools != nil && detectedGuest {
+				if checkGuestTools(guestTools) != nil {
+					res.Tools = []proto.Tool{}
+				} else {
+					res.Tools = slices.DeleteFunc(res.Tools, func(tool proto.Tool) bool {
+						return !slices.Contains(guestTools, compat.MCPToolIdentity(tool.Name))
+					})
+				}
 			}
 			res.ToolVisibility = nil // decision metadata stays between the manager and node
 			resp = assistantwire.MCPLocalToolsReply{
@@ -332,7 +389,19 @@ func (n *Node) serveSock(ctx context.Context, c net.Conn) {
 		}
 		req.Name = compat.MCPToolIdentity(req.Name)
 		if req.A2AToken != "" {
+			if err := n.awaitStateLoaded(ctx); err != nil || n.guestCaller(c) || n.closedRuntimeWorkerCaller(c) {
+				resp = proto.TextResult("A2A requires the runtime to own this session", true)
+				break
+			}
 			resp = n.scopedA2AMCP(ctx, req)
+			break
+		}
+		if err := n.awaitStateLoaded(ctx); err != nil {
+			resp = toolVisibilityDenied()
+			break
+		}
+		if n.closedRuntimeWorkerCaller(c) {
+			resp = toolVisibilityDenied()
 			break
 		}
 		var res proto.ToolResult
@@ -385,9 +454,15 @@ func (n *Node) serveSock(ctx context.Context, c net.Conn) {
 				viewSession = paneSess
 			}
 		}
-		guestTools := n.guestOf(sid)
-		guest := req.Guest || guestTools != nil
-		if guestTools != nil && !slices.Contains(guestTools, req.Name) {
+		detectedGuest, _, _, guestTools, _ := n.guestSessionInfo(sid, n.mcpCallerCwd(c, sid))
+		guest := req.Guest || detectedGuest
+		paneGuestAgent := !assistant && req.SessionID == "" && req.Pane != "" && sid != "" &&
+			sid == n.paneCaller(req.Pane) && slices.Contains(callerTools, req.Name)
+		if detectedGuest && ((!assistant && !paneGuestAgent) || checkGuestTools(guestTools) != nil || !slices.Contains(guestTools, req.Name) || (rt != nil && (!runtimeSessionID(sid) || !n.runtimeSupportsGuest(rt) || n.runtimes == nil || !n.runtimes.owns(rt, sid)))) {
+			resp = toolVisibilityDenied()
+			break
+		}
+		if !detectedGuest && n.guestCaller(c) {
 			resp = toolVisibilityDenied()
 			break
 		}
@@ -408,7 +483,7 @@ func (n *Node) serveSock(ctx context.Context, c net.Conn) {
 			}
 		}
 		mcpSID := sid
-		if guestTools != nil {
+		if detectedGuest {
 			mcpSID = n.guestMCPSessionID(sid)
 		}
 		params := map[string]any{"name": req.Name, "args": req.Args, "session_id": mcpSID,
@@ -439,6 +514,10 @@ func (n *Node) serveSock(ctx context.Context, c net.Conn) {
 		n.toolViews.stripResult(viewSession, req.Name, &res)
 		resp = res
 	default:
+		if strings.HasPrefix(req.Kind, "bundle_update.") && (n.guestOrUnloadedAssistantSockCaller(ctx, c)) {
+			resp = map[string]any{"ok": false, "error": errGuestAgent.Error()}
+			break
+		}
 		if bundleResp, bundlePostWrite, handled := handleBundleSockRequest(ctx, n.reload, req); handled {
 			resp = bundleResp
 			postWrite = bundlePostWrite
@@ -606,8 +685,10 @@ func (n *Node) handleHook(ctx context.Context, req sockRequest) (any, error) {
 	}
 	// Every Bash call of every agent waits on this hook. Only the assistant's go to larkGate, and another agent's
 	// needs only the cua-driver and op checks below: one that names neither goes on here, before the card's title is
-	// looked up (a re-read of the transcript's tail) and its claude is watched (#2474).
-	if in.HookEventName == "PreToolUse" && in.ToolName == "Bash" && !bashNamesCua(in.ToolInput) && !bashNamesOp(in.ToolInput) && !n.isAssistantSession(in.SessionID) {
+	// looked up (a re-read of the transcript's tail) and its claude is watched (#2474). Never take this fast path
+	// before hub state finishes loading or for any guest/revoked-guest session.
+	isGuestEarly, _, _, _, _ := n.guestSessionInfoFast(in.SessionID, in.Cwd)
+	if in.HookEventName == "PreToolUse" && in.ToolName == "Bash" && !bashNamesCua(in.ToolInput) && !bashNamesOp(in.ToolInput) && n.recordsLoaded() && !isGuestEarly && !n.isAssistantSession(in.SessionID) {
 		return nil, nil
 	}
 
@@ -689,6 +770,12 @@ func (n *Node) handleHook(ctx context.Context, req sockRequest) (any, error) {
 				return preToolDecision("deny", why), nil
 			}
 		}
+		if err := n.awaitStateLoaded(ctx); err != nil {
+			return preToolDecision("deny", "Session state unavailable."), nil
+		}
+		if isGuest, _, _, _, _ := n.guestSessionInfo(in.SessionID, in.Cwd); isGuest {
+			return preToolDecision("deny", "Bash is not available in guest sessions."), nil
+		}
 		if !n.isAssistantSession(in.SessionID) {
 			return nil, nil
 		}
@@ -711,6 +798,12 @@ func (n *Node) handleHook(ctx context.Context, req sockRequest) (any, error) {
 		return nil, nil
 
 	case in.HookEventName == "PermissionRequest" && in.ToolName == "ExitPlanMode":
+		if err := n.awaitStateLoaded(ctx); err != nil {
+			return permissionDecision(map[string]any{"behavior": "deny", "message": "Session state unavailable."}), nil
+		}
+		if isGuest, _, _, _, _ := n.guestSessionInfo(in.SessionID, in.Cwd); isGuest {
+			return permissionDecision(map[string]any{"behavior": "deny", "message": "Guest sessions cannot change permission mode."}), nil
+		}
 		var p struct {
 			Plan string `json:"plan"`
 		}
@@ -794,6 +887,9 @@ func (n *Node) handleHook(ctx context.Context, req sockRequest) (any, error) {
 		ix.Kind, ix.Summary = proto.IxPermission, toolSummary(in.ToolName, in.ToolInput)
 		// Assistant grants live at the hub so revocation applies to the next request. File grants cover
 		// only the file's directory; terminal Agents retain Claude's own whole-tool session rules.
+		if err := n.awaitStateLoaded(ctx); err != nil {
+			return permissionDecision(map[string]any{"behavior": "deny", "message": "Session state unavailable."}), nil
+		}
 		assistant := n.isAssistantSession(in.SessionID)
 		if assistant && n.ownWorkspaceCall(in) { // its own directory, however the path spells it (assistant_workspace_allow.go)
 			n.logf("assistant %s: %s in its own directory allowed without a card", short(in.SessionID), in.ToolName)
@@ -808,9 +904,11 @@ func (n *Node) handleHook(ctx context.Context, req sockRequest) (any, error) {
 			return permissionDecision(map[string]any{"behavior": "allow", "updatedInput": input}), nil
 		}
 		rule := map[string]any{"toolName": in.ToolName}
+		isGuest, _, _, _, _ := n.guestSessionInfo(in.SessionID, in.Cwd)
 		// Inbox handling conversations process untrusted external input, so never offer a whole-tool
 		// Bash session grant that would auto-approve arbitrary later shell mutations (#15267).
-		if assistant && !(in.ToolName == "Bash" && n.assistantOrigin(in.SessionID) == originInbox) {
+		// Guests never receive hub-remembered Always allow grants.
+		if assistant && !isGuest && !(in.ToolName == "Bash" && n.assistantOrigin(in.SessionID) == originInbox) {
 			alwaysKey := "tool:" + in.ToolName
 			if scope := fileRuleScope(in.ToolName, in.ToolInput); scope != "" {
 				// Claude Code matches path rules on Read and Edit only; Edit(path) covers every file-editing tool,
@@ -847,7 +945,7 @@ func (n *Node) handleHook(ctx context.Context, req sockRequest) (any, error) {
 		var input map[string]any
 		_ = json.Unmarshal(in.ToolInput, &input)
 		d := map[string]any{"behavior": "allow", "updatedInput": input}
-		if res.Always && !assistant {
+		if res.Always && !assistant && !isGuest {
 			d["updatedPermissions"] = []any{map[string]any{
 				"type": "addRules", "rules": []any{rule},
 				"behavior": "allow", "destination": "session",

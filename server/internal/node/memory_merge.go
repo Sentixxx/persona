@@ -180,7 +180,8 @@ func (n *Node) mergedMemoryDir(cwd string) string {
 // conversationMemoryDir is the autoMemoryDirectory of conversation id's Claude start in cwd, "" when the start keeps
 // Claude Code's own: a guest or a meeting's room (auto memory is off there), and any directory but the assistant's own.
 func (n *Node) conversationMemoryDir(id, cwd string) string {
-	if !oneMemory(cwd) || n.guestOf(id) != nil || n.guestKindOf(id) != "" {
+	isGuest, _, _, _, _ := n.guestSessionInfo(id, cwd)
+	if !oneMemory(cwd) || isGuest {
 		return ""
 	}
 	return n.memoryForUse(cwd)
