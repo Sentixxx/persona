@@ -40,6 +40,7 @@ func (p codexProcess) hasTakeoverTerminal() bool {
 const (
 	tmuxPaneEnv           = "TMUX_PANE"
 	orcaTerminalHandleEnv = "ORCA_TERMINAL_HANDLE"
+	maxPSPathSegments     = 8
 )
 
 var (
@@ -75,23 +76,124 @@ func codexDesktopAppGUI(exe string) bool {
 		(strings.Contains(lower, "openai.codex") && (strings.HasSuffix(lower, "/codex.exe") || strings.HasSuffix(lower, "/chatgpt.exe")))
 }
 
-func codexProcessArgs(pid int, args []string, env string) (codexProcess, bool) {
-	at := -1
-	for i, a := range args {
-		if a == "app-server" {
-			at = i
-			break
+func isCodexBinary(arg string) bool {
+	if progName(arg) == "codex" { // progName: codex.exe on Windows
+		return true
+	}
+	return strings.EqualFold(crossBaseName(arg), "codex.exe")
+}
+
+func isCodexJSRuntime(arg string) bool {
+	base := strings.TrimSuffix(strings.ToLower(crossBaseName(arg)), ".exe")
+	return base == "node" || base == "nodejs" || base == "bun"
+}
+
+func isCodexScript(arg string) bool {
+	switch strings.ToLower(crossBaseName(arg)) {
+	case "codex", "codex.js", "codex.mjs", "codex.cjs":
+		return true
+	}
+	return false
+}
+
+func jsRuntimeFlagTakesValue(flag string) bool {
+	switch flag {
+	case "-r", "--require", "--import", "--loader", "--experimental-loader",
+		"-C", "--conditions", "--env-file", "--env-file-if-exists",
+		"--title", "--max-old-space-size", "--eval", "--print":
+		return true
+	}
+	return false
+}
+
+// jsRuntimeScriptIndex locates the script path argument of a node/bun command, returning -1 for inline eval/check modes.
+func jsRuntimeScriptIndex(args []string) int {
+	for i := 1; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			if i+1 < len(args) {
+				return i + 1
+			}
+			return -1
+		}
+		if strings.HasPrefix(a, "-") {
+			if a == "-e" || a == "--eval" || a == "-p" || a == "--print" || a == "-c" || a == "--check" ||
+				strings.HasPrefix(a, "--eval=") || strings.HasPrefix(a, "--print=") {
+				return -1
+			}
+			if !strings.Contains(a, "=") && jsRuntimeFlagTakesValue(a) {
+				i++
+			}
+			continue
+		}
+		return i
+	}
+	return -1
+}
+
+// codexCommand identifies a Codex process from argv and returns its executable/script path, trailing Codex arguments,
+// and whether it is the Codex Desktop GUI binary itself.
+func codexCommand(args []string) (execPath string, rest []string, gui bool, ok bool) {
+	if len(args) == 0 {
+		return "", nil, false, false
+	}
+	if codexDesktopAppGUI(args[0]) {
+		return args[0], args[1:], true, true
+	}
+	if isCodexBinary(args[0]) {
+		return args[0], args[1:], false, true
+	}
+	if isCodexJSRuntime(args[0]) {
+		if idx := jsRuntimeScriptIndex(args); idx > 0 && isCodexScript(args[idx]) {
+			return args[idx], args[idx+1:], false, true
 		}
 	}
-	if len(args) == 0 {
+	return "", nil, false, false
+}
+
+func codexGlobalFlagTakesValue(flag string) bool {
+	switch flag {
+	case "-c", "--config", "-p", "--profile", "-m", "--model", "-C", "--cd",
+		"-a", "--ask-for-approval", "-s", "--sandbox", "-i", "--image",
+		"--add-dir", "--enable", "--disable", "--local-provider", "--oss-provider",
+		"--remote", "--remote-auth-token-env":
+		return true
+	}
+	return false
+}
+
+// codexAppServerIndex returns the index of the "app-server" subcommand in rest (arguments after the Codex executable
+// or script), skipping Codex global flags and stopping at "--" or any other subcommand.
+func codexAppServerIndex(rest []string) int {
+	for i := 0; i < len(rest); i++ {
+		a := rest[i]
+		if a == "--" {
+			return -1
+		}
+		if a == "app-server" {
+			return i
+		}
+		if strings.HasPrefix(a, "-") {
+			if !strings.Contains(a, "=") && codexGlobalFlagTakesValue(a) {
+				i++
+			}
+			continue
+		}
+		return -1
+	}
+	return -1
+}
+
+func codexProcessArgs(pid int, args []string, env string) (codexProcess, bool) {
+	execPath, rest, gui, ok := codexCommand(args)
+	if !ok {
 		return codexProcess{}, false
 	}
-	gui := codexDesktopAppGUI(args[0])
-	if !gui && at < 1 && progName(args[0]) != "codex" { // progName: codex.exe on Windows
-		return codexProcess{}, false
-	}
+	// Run app-server detection even when gui is true: Windows packages bundle codex.exe under OpenAI.Codex, which
+	// matches codexDesktopAppGUI and can also be launched with `app-server [--listen ...]`.
+	at := codexAppServerIndex(rest)
 	p := codexProcess{pid: pid}
-	if at >= 1 {
+	if at >= 0 {
 		p.endpoint = "stdio://"
 	}
 	herdrEnv := map[string]string{}
@@ -163,19 +265,24 @@ func codexProcessArgs(pid int, args []string, env string) (codexProcess, bool) {
 	if p.pane != "" {
 		p.herdrSession = herdr.EnvSession(func(name string) string { return herdrEnv[name] })
 	}
-	for i := at + 1; i < len(args); i++ {
-		if args[i] == "--listen" && i+1 < len(args) {
-			p.endpoint = args[i+1]
-			break
-		}
-		if strings.HasPrefix(args[i], "--listen=") {
-			p.endpoint = strings.TrimPrefix(args[i], "--listen=")
-			break
+	if at >= 0 {
+		for i := at + 1; i < len(rest); i++ {
+			if rest[i] == "--" {
+				break
+			}
+			if rest[i] == "--listen" && i+1 < len(rest) {
+				p.endpoint = rest[i+1]
+				break
+			}
+			if strings.HasPrefix(rest[i], "--listen=") {
+				p.endpoint = strings.TrimPrefix(rest[i], "--listen=")
+				break
+			}
 		}
 	}
 	// The Codex desktop App itself or its bundled private stdio app-server (not a shared --listen daemon or an
 	// unrelated CLI/assistant app-server).
-	p.desktop = gui || (at >= 1 && p.endpoint == "stdio://" && codexDesktopAppBundle(args[0]))
+	p.desktop = gui || (at >= 0 && p.endpoint == "stdio://" && codexDesktopAppBundle(execPath))
 	return p, true
 }
 
@@ -219,6 +326,45 @@ func scanCodexProcessesChecked() ([]codexProcess, bool) {
 	return scanCodexProcessesPS()
 }
 
+func isRegularFile(path string) bool {
+	st, err := os.Stat(path)
+	return err == nil && st.Mode().IsRegular()
+}
+
+// reassembleAbsPathAt rejoins a space-containing absolute path that `ps` display output split across fields[start..],
+// only when the first segment does not itself exist as a regular file and a joined prefix does.
+func reassembleAbsPathAt(args []string, start int, isFile func(string) bool) []string {
+	if start < 0 || start+1 >= len(args) || !strings.HasPrefix(args[start], "/") || isFile(args[start]) {
+		return args
+	}
+	joined := args[start]
+	limit := min(len(args), start+1+maxPSPathSegments)
+	for k := start + 1; k < limit; k++ {
+		if strings.HasPrefix(args[k], "-") || strings.Contains(args[k], "=") {
+			break
+		}
+		joined += " " + args[k]
+		if isFile(joined) {
+			out := make([]string, 0, len(args)-(k-start))
+			out = append(out, args[:start]...)
+			out = append(out, joined)
+			out = append(out, args[k+1:]...)
+			return out
+		}
+	}
+	return args
+}
+
+func reassemblePSCommand(args []string, isFile func(string) bool) []string {
+	args = reassembleAbsPathAt(args, 0, isFile)
+	if len(args) > 1 && isCodexJSRuntime(args[0]) {
+		if idx := jsRuntimeScriptIndex(args); idx > 0 {
+			args = reassembleAbsPathAt(args, idx, isFile)
+		}
+	}
+	return args
+}
+
 // scanCodexProcessesPS is the scan from `ps -E`, which prints every process of the user with its environment: what
 // macOS runs when its process table cannot be listed in-process (userProcessArgv).
 func scanCodexProcessesPS() ([]codexProcess, bool) {
@@ -239,7 +385,7 @@ func scanCodexProcessesPS() ([]codexProcess, bool) {
 		if err != nil {
 			continue
 		}
-		if p, ok := codexProcessArgs(pid, fields[1:], line); ok {
+		if p, ok := codexProcessArgs(pid, reassemblePSCommand(fields[1:], isRegularFile), line); ok {
 			out = append(out, p)
 		}
 	}
