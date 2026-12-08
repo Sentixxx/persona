@@ -1,17 +1,105 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { EventEmitter } from 'node:events'
 import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { Duplex, PassThrough } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
+import { Peer } from '../../runtime-sdk/index.js'
 import { startFakeNode, until } from '../../runtime-sdk/testing/fake-node.js'
+import { AgyAcpClient } from '../lib/acp.js'
 import { createAgyRuntime } from '../lib/runtime.js'
 import { mapModels } from '../lib/models.js'
 
 const entries = ['medium', 'high', 'low', 'xhigh', 'max'].map((level) => ({ modelId: `gemini-future-${level}`, name: `Gemini Future (${level})` }))
 const AUTO_REFUSAL_NOTICE = 'agy 拒绝了 Auto 模式，已改由 Persona 自动批准权限请求'
+
+// Exercise the runtime wire protocol without an OS socket.
+function memoryNode(t) {
+  const toRuntime = new PassThrough()
+  const toNode = new PassThrough()
+  const client = Duplex.from({ readable: toRuntime, writable: toNode })
+  const server = Duplex.from({ readable: toNode, writable: toRuntime })
+  let connected
+  const events = []
+  const n = { ready: new Promise((resolve) => { connected = resolve }), asked: [], resolve: () => ({ dismiss: true }) }
+  n.peer = new Peer(server, {
+    onRequest(method, params) {
+      if (method === 'runtime.hello') {
+        setImmediate(connected)
+        return { protocol: 1, node_version: 'fake', hub: true, features: ['prefer_running', 'resume_argv', 'handover', 'input'] }
+      }
+      if (method === 'mcp.tools') return { tools: [] }
+      if (method === 'interaction.create') {
+        n.asked.push(params.interaction)
+        return n.resolve(params.interaction)
+      }
+      throw new Error(`unexpected ${method}`)
+    },
+    onEvent(event, params) { events.push({ event, params }) },
+  })
+  n.last = (event) => events.filter((entry) => entry.event === event).at(-1)?.params
+  n.connect = () => {
+    queueMicrotask(() => client.emit('connect'))
+    return client
+  }
+  t.after(() => n.peer.close())
+  return n
+}
+
+// Script the native ACP boundary when the test cannot launch subprocesses.
+function memoryAcp(t, home) {
+  const states = new WeakMap()
+  const controls = () => JSON.parse(readFileSync(join(home, 'catalog.json'), 'utf8'))
+  const record = (value) => appendFileSync(join(home, 'calls.jsonl'), `${JSON.stringify(value)}\n`)
+  const id = '11111111-2222-3333-4444-555555555555'
+  t.mock.method(AgyAcpClient.prototype, 'ensureStarted', async function () {
+    if (!this.proc) {
+      this.proc = Object.assign(new EventEmitter(), {
+        pid: process.pid, exitCode: null, signalCode: null, stdin: { writable: true, write() {} },
+        kill() { this.exitCode = 0; this.emit('exit', 0, null) },
+      })
+      this.emit('process', this.proc.pid)
+    }
+    this.ready = true
+  })
+  t.mock.method(AgyAcpClient.prototype, 'call', async function (method, params, timeoutMs, opts) {
+    await this.ensureStarted()
+    opts?.onSent?.()
+    record({ method, params })
+    let state = states.get(this)
+    if (!state) states.set(this, state = { mode: 'default' })
+    const configuration = () => [{ id: 'mode', currentValue: state.mode }]
+    if (method === 'session/new' || method === 'session/resume' || method === 'session/load') {
+      return { sessionId: id, models: { availableModels: entries, currentModelId: entries[1].modelId },
+        modes: { currentModeId: state.mode }, configOptions: configuration() }
+    }
+    if (method === 'session/set_mode') {
+      if (params.modeId === 'accept-edits' && controls().holdFallback) {
+        await until('the test releases the fallback', () => controls().releaseFallback)
+      }
+      state.mode = params.modeId === 'auto' && controls().refuseAuto ? 'default' : params.modeId
+      const configOptions = configuration()
+      const result = { modes: { currentModeId: state.mode }, configOptions }
+      queueMicrotask(() => this.emit('update', { sessionId: id, update: { sessionUpdate: 'config_option_update', configOptions } }))
+      return result
+    }
+    if (method === 'session/prompt') {
+      if (params.prompt.some((block) => block.text === 'ask-read-permission')) {
+        record({ method: 'fake/permission', id: 'read-permission-git-status' })
+        const result = await this.onPermissionRequest({ sessionId: id,
+          toolCall: { toolCallId: 'git-status', title: 'run_command', rawInput: { command: 'git status' } },
+          options: [{ optionId: 'always', kind: 'allow_always' }, { optionId: 'allow', kind: 'allow_once' }, { optionId: 'reject', kind: 'reject_once' }] })
+        record({ id: 'read-permission-git-status', result })
+      }
+      return { stopReason: 'end_turn' }
+    }
+    return {}
+  })
+}
 
 test('native catalog preserves new IDs, defaults and only advertised thinking variants', () => {
   const models = mapModels([...entries, entries[0], { modelId: 'single', name: 'Single' }], entries[1].name)
@@ -43,8 +131,9 @@ async function fixture(t, options = {}) {
   writeFileSync(bin, `#!/bin/sh\nexec '${process.execPath}' '${fake}' '${home}' "$@"\n`)
   chmodSync(bin, 0o755)
   if (options.modelsTimeoutMs) execFileSync(bin, ['--warm'])
-  const n = await startFakeNode(t)
-  const runtime = createAgyRuntime({ home, agyDir, agyBin: bin, checkTimeoutMs: options.checkTimeoutMs, personadBin: '/missing', socketPath: n.path, log: () => {},
+  const n = options.inMemory ? memoryNode(t) : await startFakeNode(t)
+  if (options.inMemory) memoryAcp(t, home)
+  const runtime = createAgyRuntime({ home, agyDir, agyBin: bin, checkTimeoutMs: options.checkTimeoutMs, personadBin: '/missing', socketPath: n.path, connect: n.connect, log: () => {},
     modelsTimeoutMs: options.modelsTimeoutMs, catalogEveryMs: options.catalogEveryMs, catalogTtlMs: options.catalogTtlMs, catalogMaxMs: options.catalogMaxMs,
     catalogIdleMs: options.catalogIdleMs })
   t.after(async () => { await runtime.stop(); rmSync(home, { recursive: true, force: true }) })
@@ -68,7 +157,7 @@ async function fixture(t, options = {}) {
 }
 
 async function modePermissionFixture(t, controls = {}, startParams = {}) {
-  const f = await fixture(t, { noStart: true })
+  const f = await fixture(t, { noStart: true, inMemory: controls.inMemory })
   f.catalog({ models: entries, refuseAuto: controls.refuseAuto, settingsModeUpdates: controls.settingsModeUpdates })
   f.settings({ model: entries[1].name, agentMode: controls.agentMode ?? 'default' })
   const { session } = await f.n.peer.call('session.start', { cwd: f.home, ...startParams })
@@ -436,8 +525,8 @@ test('accepted native auto remains auto and is not broadened to bypass', async (
   assert.equal((await f.items()).items.some((item) => item.kind === 'notice' && item.text === AUTO_REFUSAL_NOTICE), false)
 })
 
-test('a newer explicit asking mode wins over an in-flight auto fallback', async (t) => {
-  const f = await modePermissionFixture(t, { refuseAuto: false }, { permission_mode: 'auto' })
+async function explicitModeWins(t, inMemory = false) {
+  const f = await modePermissionFixture(t, { refuseAuto: false, inMemory }, { permission_mode: 'auto' })
   f.catalog({ models: entries, refuseAuto: true, holdFallback: true })
   const autoChange = f.n.peer.call('session.modes', { session_id: f.sessionId, permission_mode: 'auto' })
   await until('the refused-auto fallback starts', () => f.calls().some((call) => call.method === 'session/set_mode' && call.params?.modeId === 'accept-edits'))
@@ -454,6 +543,22 @@ test('a newer explicit asking mode wins over an in-flight auto fallback', async 
   assert.equal(f.n.asked.length, 1)
   assert.deepEqual(f.answers()[0].result, selected('allow'))
   assert.equal(f.calls().filter((call) => call.method === 'session/set_mode').at(-1)?.params?.modeId, 'plan')
+}
+
+test('a newer explicit asking mode wins over an in-flight auto fallback', explicitModeWins)
+test('a newer explicit asking mode wins over an in-flight auto fallback (in-memory)', (t) => explicitModeWins(t, true))
+
+test('explicit Auto reapplication reaches native ACP while unchanged prompt setup stays cached', async (t) => {
+  const f = await modePermissionFixture(t, { refuseAuto: false, inMemory: true }, { permission_mode: 'auto' })
+  const autoCalls = () => f.calls().filter((call) => call.method === 'session/set_mode' && call.params?.modeId === 'auto')
+  assert.equal(autoCalls().length, 1)
+  await f.n.peer.call('session.modes', { session_id: f.sessionId, permission_mode: 'auto' })
+  assert.equal(autoCalls().length, 2, 'an explicit request must recheck native Auto availability')
+  await f.n.peer.call('session.send', { session_id: f.sessionId, text: 'Hello' })
+  await until('the first setup turn ends', () => f.row()?.status === 'done')
+  await f.n.peer.call('session.send', { session_id: f.sessionId, text: 'Hello again' })
+  await until('the second setup turn ends', () => f.row()?.status === 'done')
+  assert.equal(autoCalls().length, 2, 'unchanged routine setup should still reuse the applied mode')
 })
 
 test('interrupt cancels a permission that is waiting for the auto fallback', async (t) => {
