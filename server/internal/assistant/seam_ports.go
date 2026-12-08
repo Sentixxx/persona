@@ -64,12 +64,18 @@ func (s *Service) newNodeGraph() *nodegraph.StoreAdapter {
 		},
 		func(ctx context.Context) []string { return s.settings(ctx).Leaders },
 		func() nodegraph.GraphIndexBacking {
-			if d, _ := s.store().(*db.DB); d != nil {
-				return d.NodeGraph()
-			}
-			return nil
+			return nodeGraphIndexBacking(s.store())
 		},
 	))
+}
+
+func nodeGraphIndexBacking(st Store) nodegraph.GraphIndexBacking {
+	if provider, ok := st.(interface{ NodeGraph() *db.NodeGraphStore }); ok {
+		if ng := provider.NodeGraph(); ng != nil {
+			return ng
+		}
+	}
+	return nil
 }
 
 // nodeGraph returns the Service's shared L0 graph port.
