@@ -1,7 +1,6 @@
 package assistant
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -61,80 +60,19 @@ type ContainerWorkspaceSelection struct {
 
 func (w *TaskWorkspace) UnmarshalJSON(raw []byte) error {
 	*w = TaskWorkspace{}
-	var mode string
-	if json.Unmarshal(raw, &mode) == nil {
-		if mode != workspaceNew && mode != workspaceNone && mode != workspaceScratch {
-			return fmt.Errorf("workspace must be new, scratch, {existing: cwd or workspace_id}, {new: {branch: name}}, or none")
-		}
-		w.Mode = mode
-		return nil
-	}
-	var in struct {
-		Backend   *BackendWorkspaceSelection   `json:"backend"`
-		Container *ContainerWorkspaceSelection `json:"container"`
-		Existing  string                       `json:"existing"`
-		Queue     bool                         `json:"queue"`
-		New       *struct {
-			Branch string `json:"branch"`
-		} `json:"new"`
-	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&in); err != nil {
-		return fmt.Errorf("invalid workspace: %w", err)
-	}
-	in.Existing = strings.TrimSpace(in.Existing)
-	if in.Backend != nil {
-		if in.Container != nil || in.New != nil || in.Existing != "" || in.Queue || !workspacenaming.ValidOperationID(in.Backend.OperationID) {
-			return fmt.Errorf("workspace.backend requires a single saved operation_id")
-		}
-		w.Mode, w.Backend = workspaceBackend, in.Backend
-		return nil
-	}
-	if in.Container != nil {
-		if in.New != nil || in.Existing != "" || in.Queue {
-			return fmt.Errorf("workspace must select exactly one of new, existing, none, backend, or container")
-		}
-		sel := &ContainerWorkspaceSelection{
-			OperationID: strings.TrimSpace(in.Container.OperationID),
-			Host:        strings.TrimSpace(in.Container.Host),
-		}
-		if sel.OperationID != "" && !workspacenaming.ValidOperationID(sel.OperationID) {
-			return fmt.Errorf("workspace.container.operation_id is invalid")
-		}
-		if len(in.Container.SelectedRepoIDs) > repository.MaxTaskRepositories {
-			return fmt.Errorf("workspace.container.selected_repo_ids exceeds maximum of %d repositories", repository.MaxTaskRepositories)
-		}
-		if len(in.Container.SelectedRepoIDs) > 0 {
-			seen := make(map[string]bool, len(in.Container.SelectedRepoIDs))
-			sel.SelectedRepoIDs = make([]string, 0, len(in.Container.SelectedRepoIDs))
-			for _, id := range in.Container.SelectedRepoIDs {
-				id = strings.TrimSpace(id)
-				if id == "" || len(id) > 80 {
-					return fmt.Errorf("workspace.container.selected_repo_ids contains an invalid repository id")
-				}
-				if seen[id] {
-					return fmt.Errorf("workspace.container.selected_repo_ids contains duplicate repository id %q", id)
-				}
-				seen[id] = true
-				sel.SelectedRepoIDs = append(sel.SelectedRepoIDs, id)
-			}
-		}
-		if len(sel.SelectedRepoIDs) == 0 && sel.OperationID == "" {
-			return fmt.Errorf("workspace.container requires selected_repo_ids or operation_id")
-		}
-		w.Mode, w.Container = workspaceContainer, sel
-		return nil
-	}
-	if in.Existing != "" && in.New == nil {
-		w.Mode, w.Existing, w.Queue = workspaceExisting, in.Existing, in.Queue
-		return nil
-	}
-	if in.New != nil && in.Existing == "" && !in.Queue {
-		w.Mode, w.Branch = workspaceNew, strings.TrimSpace(in.New.Branch)
-		return nil
-	}
-	return fmt.Errorf("workspace must select exactly one of new, existing, scratch, or none")
+	return taskworkspace.DecodeSelection(raw, w)
+}
+
+func (w *TaskWorkspace) VisitWorkspace(mode, existing, branch string, queue bool) {
+	w.Mode, w.Existing, w.Branch, w.Queue = mode, existing, branch, queue
+}
+
+func (w *TaskWorkspace) VisitBackend(operation, host string) {
+	w.Mode, w.Backend = workspaceBackend, &BackendWorkspaceSelection{OperationID: operation, Host: host}
+}
+
+func (w *TaskWorkspace) VisitContainer(repos []string, operation, host string) {
+	w.Mode, w.Container = workspaceContainer, &ContainerWorkspaceSelection{SelectedRepoIDs: repos, OperationID: operation, Host: host}
 }
 
 func (w TaskWorkspace) MarshalJSON() ([]byte, error) {

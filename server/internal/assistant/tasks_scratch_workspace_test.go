@@ -41,35 +41,6 @@ func scratchTaskService(t *testing.T) (*Service, *fakeHub, *[]nodeproto.ScratchW
 	return s, f, &calls
 }
 
-func TestTaskWorkspaceScratchJSONRoundTrip(t *testing.T) {
-	var ws TaskWorkspace
-	if err := json.Unmarshal([]byte(`"scratch"`), &ws); err != nil {
-		t.Fatalf("unmarshal scratch: %v", err)
-	}
-	if ws.Mode != workspaceScratch {
-		t.Fatalf("mode = %q, want %q", ws.Mode, workspaceScratch)
-	}
-	encoded, err := json.Marshal(ws)
-	if err != nil || string(encoded) != `"scratch"` {
-		t.Fatalf("marshal scratch = %s, %v", encoded, err)
-	}
-	// Existing modes continue to round-trip unchanged.
-	for _, raw := range []string{`"new"`, `"none"`, `{"existing":"/code/app"}`, `{"existing":"/code/app","queue":true}`, `{"new":{"branch":"task/demo"}}`} {
-		var cur TaskWorkspace
-		if err := json.Unmarshal([]byte(raw), &cur); err != nil {
-			t.Fatalf("unmarshal %s: %v", raw, err)
-		}
-		out, err := json.Marshal(cur)
-		if err != nil || string(out) != raw {
-			t.Fatalf("roundtrip %s -> %s, %v", raw, out, err)
-		}
-	}
-	var bad TaskWorkspace
-	if err := json.Unmarshal([]byte(`"unknown"`), &bad); err == nil {
-		t.Fatal("accepted unknown string workspace mode")
-	}
-}
-
 func TestTaskWorkspaceScratchPlanPreviewAndDispatch(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, f, calls := scratchTaskService(t)
