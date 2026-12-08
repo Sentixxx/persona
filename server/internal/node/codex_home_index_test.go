@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sessionhistory"
 )
 
 func TestCodexIndexListsHealthyHomeWhileAnotherScanIsBlocked(t *testing.T) {
@@ -746,4 +748,282 @@ fillSlots:
 		threads: map[string]remoteThread{id: {id: id, status: proto.StatusWorking}}}
 	n.codices.mu.Unlock()
 	check(proto.StatusUnknown) // ambiguous owners must not supply an asserted live status
+}
+
+func waitCodexIndexIdle(n *Node) {
+	for {
+		n.codices.index.mu.Lock()
+		var waits []chan struct{}
+		for _, s := range n.codices.index.homes {
+			if s != nil && s.run != nil {
+				waits = append(waits, s.run.done)
+			}
+		}
+		for _, p := range n.codices.index.probes {
+			if p != nil {
+				waits = append(waits, p.done)
+			}
+		}
+		n.codices.index.mu.Unlock()
+		if len(waits) == 0 {
+			return
+		}
+		for _, ch := range waits {
+			<-ch
+		}
+	}
+}
+
+// blockCodexAppGlobFor blocks codexAppDBGlob calls targeting slowHome until the returned release func runs.
+func blockCodexAppGlobFor(t *testing.T, n *Node, slowHome string) func() {
+	t.Helper()
+	release := make(chan struct{})
+	var once sync.Once
+	unblock := func() {
+		once.Do(func() { close(release) })
+		waitCodexIndexIdle(n)
+	}
+	old := codexAppDBGlob
+	prefix := filepath.Clean(slowHome) + string(filepath.Separator)
+	codexAppDBGlob = func(pattern string) ([]string, error) {
+		if strings.HasPrefix(filepath.Clean(pattern), prefix) {
+			<-release
+		}
+		return old(pattern)
+	}
+	t.Cleanup(func() {
+		unblock()
+		codexAppDBGlob = old
+	})
+	return unblock
+}
+
+func TestCodexBlockedHomeDoesNotStallSessionListLinkCodexSides(t *testing.T) {
+	n := boundedTestNode(t)
+	slowRoot := t.TempDir()
+	slowHome := canonicalCodexHome(filepath.Join(slowRoot, ".codex"), n.home)
+	const slowID = "f1000000-0000-4000-8000-000000000001"
+	const healthyID = "f1000000-0000-4000-8000-000000000002"
+	writeThread(t, slowRoot, slowID, n.home, "blocked home")
+	writeThread(t, n.home, healthyID, n.home, "healthy home")
+	n.configureCodex(proto.CodexConfig{Homes: []string{slowHome}})
+	// Simulate an OS folder-permission block on open(slowHome) inside codexAppDBPath.
+	_ = blockCodexAppGlobFor(t, n, slowHome)
+
+	done := make(chan []proto.Session, 1)
+	go func() { done <- n.sessionList(context.Background(), false) }()
+	select {
+	case rows := <-done:
+		if !slices.ContainsFunc(rows, func(s proto.Session) bool { return s.SourceThreadID == healthyID }) {
+			t.Fatalf("sessionList missed healthy thread while another home blocked App DB glob: %+v", rows)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("a blocked Codex home stalled sessionList / linkCodexSides")
+	}
+
+	// Subsequent sessionList passes must return promptly without waiting on the still-blocked home.
+	start := time.Now()
+	rows := n.sessionList(context.Background(), false)
+	if !slices.ContainsFunc(rows, func(s proto.Session) bool { return s.SourceThreadID == healthyID }) {
+		t.Fatalf("second sessionList missed healthy thread: %+v", rows)
+	}
+	if took := time.Since(start); took > time.Second {
+		t.Fatalf("second sessionList stalled on already-blocked home for %v", took)
+	}
+}
+
+func TestCodexBlockedHomeDoesNotStallDesktopWorkspaces(t *testing.T) {
+	n := boundedTestNode(t)
+	n.home = resolved(t, n.home)
+	n.dir = filepath.Join(n.home, ".persona")
+	projectRoot := filepath.Join(n.home, "proj")
+	if err := os.MkdirAll(projectRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	desktopCatalogJSON(t, filepath.Join(n.codexHome(), codexGlobalStateJSONName), map[string]any{
+		"local-projects": map[string]codexAppProject{"p1": {Name: "Healthy Project", RootPaths: []string{projectRoot}}},
+	})
+	slowRoot := t.TempDir()
+	slowHome := canonicalCodexHome(filepath.Join(slowRoot, ".codex"), n.home)
+	if err := os.MkdirAll(slowHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	n.configureCodex(proto.CodexConfig{Homes: []string{slowHome}})
+	_ = blockCodexAppGlobFor(t, n, slowHome)
+
+	type result struct {
+		rows    []proto.Workspace
+		sources int
+	}
+	done := make(chan result, 1)
+	go func() {
+		rows, sources, _ := n.desktopWorkspaces()
+		done <- result{rows, sources}
+	}()
+	select {
+	case got := <-done:
+		if got.sources != 1 || !slices.ContainsFunc(got.rows, func(w proto.Workspace) bool { return w.Title == "Healthy Project" }) {
+			t.Fatalf("desktopWorkspaces missed healthy project: sources=%d rows=%+v", got.sources, got.rows)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("a blocked Codex home stalled desktopWorkspaces")
+	}
+}
+
+func TestCodexBlockedHomeDoesNotStallUsageWindows(t *testing.T) {
+	n := boundedTestNode(t)
+	now := time.Now().UTC()
+	resetAt := now.Add(2 * time.Hour).Unix()
+	rolloutDir := filepath.Join(n.codexHome(), "sessions", now.Format("2006"), now.Format("01"), now.Format("02"))
+	if err := os.MkdirAll(rolloutDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	line := `{"timestamp":"` + now.Format(time.RFC3339) + `","type":"event_msg","payload":{"type":"token_count","rate_limits":{"plan_type":"plus","primary":{"used_percent":42,"window_minutes":300,"resets_at":` + strconv.FormatInt(resetAt, 10) + `}}}}` + "\n"
+	if err := os.WriteFile(filepath.Join(rolloutDir, "rollout-2026-12-03T00-00-00-f2000000-0000-4000-8000-000000000001.jsonl"), []byte(line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	slowRoot := t.TempDir()
+	slowHome := canonicalCodexHome(filepath.Join(slowRoot, ".codex"), n.home)
+	if err := os.MkdirAll(slowHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	n.configureCodex(proto.CodexConfig{Homes: []string{slowHome}})
+	slow := rolloutCacheFor(slowHome)
+	slow.mu.Lock()
+	var release sync.Once
+	unblock := func() { release.Do(slow.mu.Unlock) }
+	defer unblock()
+
+	done := make(chan proto.UsageSnapshot, 1)
+	go func() { done <- n.usageSnapshot() }()
+	select {
+	case snap := <-done:
+		if !slices.ContainsFunc(snap.Accounts, func(a proto.UsageNodeAccount) bool { return a.Provider == "codex" && len(a.Windows) == 1 }) {
+			t.Fatalf("usageSnapshot missed healthy Codex usage: %+v", snap)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("a blocked Codex home deadlocked usageSnapshot")
+	}
+}
+
+func TestCodexBlockedHomeDoesNotStallOldTranscriptAndHistory(t *testing.T) {
+	n := boundedTestNode(t)
+	slowRoot, fastRoot := t.TempDir(), t.TempDir()
+	slowHome := canonicalCodexHome(filepath.Join(slowRoot, ".codex"), n.home)
+	fastHome := canonicalCodexHome(filepath.Join(fastRoot, ".codex"), n.home)
+	const slowRaw = "f3000000-0000-4000-8000-000000000001"
+	const fastRaw = "f3000000-0000-4000-8000-000000000002"
+	oldTime := time.Now().AddDate(0, 0, -30)
+	writeRollout(t, slowRoot, slowRaw, n.home, oldTime, oldTime)
+	writeRollout(t, fastRoot, fastRaw, n.home, oldTime, oldTime)
+	writeThread(t, fastRoot, "f3000000-0000-4000-8000-000000000003", n.home, "recent history")
+	n.configureCodex(proto.CodexConfig{Homes: []string{slowHome, fastHome}})
+
+	legacy := n.codexInventory().LegacyHome
+	slowID := codexSourceID(slowHome, slowRaw, legacy)
+	fastID := codexSourceID(fastHome, fastRaw, legacy)
+	wantFast := rolloutPath(fastHome, fastRaw)
+	wantSlow := rolloutPath(slowHome, slowRaw)
+
+	release := make(chan struct{})
+	var once sync.Once
+	unblockGlob := func() {
+		once.Do(func() { close(release) })
+		waitCodexIndexIdle(n)
+	}
+	oldGlob := codexTranscriptGlob
+	prefix := filepath.Clean(slowHome) + string(filepath.Separator)
+	codexTranscriptGlob = func(pattern string) ([]string, error) {
+		if strings.HasPrefix(filepath.Clean(pattern), prefix) {
+			<-release
+		}
+		return oldGlob(pattern)
+	}
+	unblockApp := blockCodexAppGlobFor(t, n, slowHome)
+	t.Cleanup(func() {
+		unblockGlob()
+		unblockApp()
+		codexTranscriptGlob = oldGlob
+	})
+
+	pathCh := make(chan string, 1)
+	go func() { pathCh <- n.oldCodexTranscript(fastID) }()
+	select {
+	case got := <-pathCh:
+		if got != wantFast {
+			t.Fatalf("oldCodexTranscript(fast) = %q, want %q", got, wantFast)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("a blocked Codex home stalled oldCodexTranscript")
+	}
+
+	// A lookup that skipped the blocked home must not poison the negative cache for slowID.
+	if got := n.oldCodexTranscript(slowID); got != "" {
+		t.Fatalf("oldCodexTranscript(slow while blocked) = %q, want empty", got)
+	}
+
+	var query sessionhistory.Query
+	query.Since = time.Now().Add(-time.Hour)
+	query.Until = time.Now().Add(time.Hour)
+	histCh := make(chan []sessionhistory.Item[sessionhistory.Row], 1)
+	go func() { histCh <- n.codexHistory(query, false) }()
+	select {
+	case rows := <-histCh:
+		if len(rows) == 0 {
+			t.Fatal("codexHistory returned no healthy rows while another home was blocked")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("a blocked Codex home stalled codexHistory")
+	}
+
+	// Once unblocked, slowID resolves immediately without waiting for a negative cache TTL.
+	unblockGlob()
+	unblockApp()
+	if got := n.oldCodexTranscript(slowID); got != wantSlow {
+		t.Fatalf("oldCodexTranscript(slow after unblock) = %q, want %q", got, wantSlow)
+	}
+}
+
+func TestCodexAbsentNonDefaultHomeBacksOff(t *testing.T) {
+	n := boundedTestNode(t)
+	missing := filepath.Join(t.TempDir(), "vanished-codex-home")
+	if got := n.codexAbsentBackoff(n.codexHome(), 5); got != time.Second {
+		t.Fatalf("default home absent backoff = %v, want 1s", got)
+	}
+	if got := n.codexAbsentBackoff(missing, 1); got != time.Second {
+		t.Fatalf("miss 1 backoff = %v, want 1s", got)
+	}
+	if got := n.codexAbsentBackoff(missing, 2); got != 5*time.Second {
+		t.Fatalf("miss 2 backoff = %v, want 5s", got)
+	}
+	if got := n.codexAbsentBackoff(missing, 3); got != 15*time.Second {
+		t.Fatalf("miss 3 backoff = %v, want 15s", got)
+	}
+	if got := n.codexAbsentBackoff(missing, 4); got != 60*time.Second {
+		t.Fatalf("miss 4 backoff = %v, want 60s", got)
+	}
+
+	deadline := time.Now().Add(time.Second)
+	ok, absent := n.codexHomeStatus(missing, deadline)
+	if !ok || !absent {
+		t.Fatalf("first status of missing home = (ok=%v, absent=%v), want (true, true)", ok, absent)
+	}
+	if n.codexHomeReadable(missing, deadline) {
+		t.Fatal("codexHomeReadable returned true for an absent home")
+	}
+	if err := os.MkdirAll(missing, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	n.codices.index.mu.Lock()
+	n.codices.index.homes[missing].fresh = time.Time{}
+	n.codices.index.mu.Unlock()
+	if !n.codexHomeReadable(missing, time.Now().Add(time.Second)) {
+		t.Fatal("codexHomeReadable stayed false after directory appeared")
+	}
+	n.codices.index.mu.Lock()
+	misses := n.codices.index.homes[missing].misses
+	n.codices.index.mu.Unlock()
+	if misses != 0 {
+		t.Fatalf("misses after directory appeared = %d, want 0", misses)
+	}
 }

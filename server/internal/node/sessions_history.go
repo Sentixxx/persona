@@ -260,7 +260,11 @@ func (n *Node) codexHistory(q sessionhistory.Query, ownedOnly bool) []sessionhis
 		archived           bool
 	}
 	newest := map[string]cand{}
+	deadline := time.Now().Add(n.codexHomeListBudget())
 	for _, home := range n.codexInventory().Homes {
+		if !n.codexHomeReadable(home, deadline) {
+			continue
+		}
 		live, _ := filepath.Glob(filepath.Join(home, "sessions", "*", "*", "*", "rollout-*.jsonl"))
 		archived, _ := filepath.Glob(filepath.Join(home, "archived_sessions", "rollout-*.jsonl"))
 		for i, p := range append(live, archived...) {

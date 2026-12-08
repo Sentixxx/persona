@@ -86,7 +86,7 @@ import { COMPOSER_INPUT, lostWith } from "../../lib/dock-focus";
 import { showsFailureNote } from "./failure-note-state";
 import { LazyCloseoutCard } from "./closeout-chunks";
 import { shownCloseout } from "../../lib/closeout";
-import { AWAIT_MS, awaitingTurn, COMMAND_DOCK_MAX, DOCK_MAX, pickupStateForWait, RETRY_IDLE_GRACE_MS, turnStart } from "./dock";
+import { AWAIT_MS, awaitingTurn, COMMAND_DOCK_MAX, DOCK_MAX, isTaskNoticeStep, pickupStateForWait, RETRY_IDLE_GRACE_MS, turnStart } from "./dock";
 const ChatEmptyState = lazyPage(() => import("./ChatEmptyState").then((m) => m.ChatEmptyState));
 import { HEADER_SLOT, HEADER_SLOT_END, HEADER_SLOT_START } from "./header";
 import { AgentModelPill, AssistantModelPill, useAssistantTurnFix } from "./ModelPill";
@@ -662,8 +662,9 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
       status.updatedAt === previous.updatedAt));
   const outcomeSince = sameOutcome ? previous.outcomeSince : status.since;
   // The first exit belongs to the prior run unless this input already has transcript evidence of its own.
+  const hasAssistantSteps = Boolean(lastSeg?.steps.some((step) => !isTaskNoticeStep(step)));
   const priorExit = Boolean(status.idle && previous?.foreground && (newInput || previous.priorWorking) &&
-    !lastSeg?.answer && !lastSeg?.steps.length && !lastSeg?.blankReply) || Boolean(sameOutcome && previous.priorExit);
+    !lastSeg?.answer && !hasAssistantSteps && !lastSeg?.blankReply) || Boolean(sameOutcome && previous.priorExit);
   useLayoutEffect(() => {
     previousStatus.current = { ...status, priorWorking, priorExit, outcomeSince };
   });

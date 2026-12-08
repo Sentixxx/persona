@@ -869,6 +869,9 @@ func (p *codexListPass) appState(home string) *codexAppState {
 	if p == nil {
 		return loadCodexAppState(home)
 	}
+	if p.homeUnavailable(home) {
+		return nil
+	}
 	app, ok := p.apps[home]
 	if !ok {
 		app = loadCodexAppState(home)

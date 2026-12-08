@@ -120,7 +120,7 @@ func (n *Node) refreshUsageWindows(ctx context.Context) {
 	st.mu.Unlock()
 	defer cancel()
 
-	homes := n.usageWindowCodexHomes()
+	homes := n.readableUsageCodexHomes(n.usageWindowCodexHomes())
 	claudeDirs := n.usageWindowClaudeDirs()
 	found := n.collectUsageWindows(time.Now(), homes)
 	collectCodexAppUsage(ctx, homes, found)
@@ -301,11 +301,26 @@ func (n *Node) runtimeUsageWindows(h *runtimeConn, params json.RawMessage, now t
 	n.persistUsageWindows()
 }
 
+func (n *Node) readableUsageCodexHomes(homes []string) []string {
+	if n.codices == nil || len(homes) == 0 {
+		return homes
+	}
+	deadline := time.Now().Add(n.codexHomeListBudget())
+	out := make([]string, 0, len(homes))
+	for _, home := range homes {
+		if n.codexHomeReadable(home, deadline) {
+			out = append(out, home)
+		}
+	}
+	return out
+}
+
 // collectUsageWindows reads the local files of every source once.
 func (n *Node) collectUsageWindows(now time.Time, homes []string) map[string]proto.UsageNodeAccount {
 	out := map[string]proto.UsageNodeAccount{}
-	for _, home := range homes {
-		if a, ok := codexUsageAccount(home, now); ok {
+	pass := newCodexListPass()
+	for _, home := range n.readableUsageCodexHomes(homes) {
+		if a, ok := codexUsageAccountIn(home, now, pass); ok {
 			source := codexUsageKey(realPath(home))
 			out["codex:"+source] = proto.UsageNodeAccount{UsageAccount: a, SourceKey: source}
 		}
@@ -370,7 +385,15 @@ func containsString(list []string, s string) bool {
 
 // codexUsageAccount is the account a Codex home is signed in to, as its newest rollout last saw it.
 func codexUsageAccount(home string, now time.Time) (proto.UsageAccount, bool) {
-	for i, r := range rollouts(home) {
+	return codexUsageAccountIn(home, now, nil)
+}
+
+func codexUsageAccountIn(home string, now time.Time, pass *codexListPass) (proto.UsageAccount, bool) {
+	list, ok := rolloutsIn(home, pass)
+	if !ok {
+		return proto.UsageAccount{}, false
+	}
+	for i, r := range list {
 		if i >= usageWindowsScan || now.Sub(r.mtime) > usageWindowsMaxAge {
 			break
 		}

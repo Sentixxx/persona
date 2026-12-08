@@ -934,8 +934,28 @@ func (n *Node) botmuxThreads(agents []host.Agent) map[string]string {
 			at           time.Time
 		}
 		best := map[string]hit{} // botmux id → its newest rollout
+		var pass *codexListPass
+		var deadline time.Time
+		if kind == "codex" && n.codices != nil {
+			pass = newCodexListPass()
+			deadline = time.Now().Add(n.codexHomeListBudget())
+		}
 		for _, home := range homes {
-			for _, r := range rollouts(home) {
+			var list []codexRollout
+			if kind == "codex" && n.codices != nil {
+				if !n.codexHomeReadable(home, deadline) {
+					pass.markHomeUnavailable(home)
+					continue
+				}
+				var ok bool
+				list, ok = rolloutsIn(home, pass)
+				if !ok {
+					continue
+				}
+			} else {
+				list = rollouts(home)
+			}
+			for _, r := range list {
 				if r.sub || r.cwd == "" || !cwds[filepath.Clean(r.cwd)] {
 					continue
 				}

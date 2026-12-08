@@ -241,7 +241,7 @@ func (n *Node) findOwnTranscriptPath(id string, pass *codexListPass) string {
 		return n.codexAppHistoryPath(src, pass) // the App's chat with no rollout: its history as written (codex_apphistory.go)
 	}
 	if strings.HasPrefix(id, "c0de-") {
-		return n.oldCodexTranscript(id)
+		return n.oldCodexTranscriptIn(id, pass)
 	}
 	// A migrated compatible-CLI conversation may retain its old rollout. Its paginated history is authoritative,
 	// even when a reader cached the rollout before migration.

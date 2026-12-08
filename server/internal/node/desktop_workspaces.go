@@ -6,6 +6,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
@@ -22,12 +23,16 @@ func (n *Node) desktopWorkspaces() ([]proto.Workspace, int, []proto.WorkspaceSou
 	sources := 0
 	homes := append([]string{n.codexHome()}, n.codexInventory().Homes...)
 	seenHomes := map[string]bool{}
+	deadline := time.Now().Add(n.codexHomeListBudget())
 	for _, home := range homes {
 		home = canonicalCodexHome(home, n.home)
 		if home == "" || seenHomes[folderKey(home)] {
 			continue
 		}
 		seenHomes[folderKey(home)] = true
+		if n.codices != nil && !n.codexHomeReadable(home, deadline) {
+			continue
+		}
 		projects, order, err := codexDesktopProjects(home)
 		if err != nil {
 			failures = append(failures, proto.WorkspaceSourceError{Source: "codex_app", Error: err.Error()})
