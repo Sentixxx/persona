@@ -328,13 +328,19 @@ install_bin() {
       local previous
       previous=$(python3 ../scripts/persona_identity.py --service hub --shell) || return 1
       eval "$previous"
-      [ ! -f "$_PERSONA_HUB_BIN" ] || cp -p "$_PERSONA_HUB_BIN" "$root/bin/personad.prev" || return 1
     fi
     { cp "$bin" "$root/bin/personad.new"; } || return 1
+    if [[ "$plat" == darwin-* && "$(uname -s)" == Darwin ]]; then
+      python3 internal/update/macsign.py binary "$root/bin/personad.new" "$root/bin/personad" "$root" personad ||
+        { rm -f "$root/bin/personad.new"; return 1; }
+    fi
     if ! out=$(PERSONA_HOME="$root" "$root/bin/personad.new" version 2>&1); then
       rm -f "$root/bin/personad.new"
       echo "$id: the $plat build does not run there: $out" >&2
       return 1
+    fi
+    if [ "$role" = hub ] && [ -f "$_PERSONA_HUB_BIN" ]; then
+      cp -p "$_PERSONA_HUB_BIN" "$root/bin/personad.prev" || { rm -f "$root/bin/personad.new"; return 1; }
     fi
     mv "$root/bin/personad.new" "$root/bin/personad" || return 1
     python3 ../scripts/persona_identity.py --alias-binaries "$root/bin" || return 1
@@ -367,7 +373,7 @@ $command")
 # install_program <hub machine id> <os-arch> <program>: the hub and manager programs released with personad
 # (update.ProgramNames; docs/server/server.md). Keep a .prev for rollback after a failed switch.
 install_program() {
-  local id=$1 plat=$2 name=$3 bin keep=
+  local id=$1 plat=$2 name=$3 bin keep= out target
   bin="bin/$name-$plat"
   if [ "$name" != persona-manager ]; then
     if declare -F prepare_build_output >/dev/null 2>&1; then
@@ -382,14 +388,24 @@ install_program() {
     local root
     root=$(state_root)
     mkdir -p "$root/bin"
+    target="$root/bin/$name"
+    cp "$bin" "$target.new" && chmod 755 "$target.new" || return 1
+    if [[ "$plat" == darwin-* && "$(uname -s)" == Darwin ]]; then
+      python3 internal/update/macsign.py binary "$target.new" "$target" "$root" "$name" ||
+        { rm -f "$target.new"; return 1; }
+    fi
+    if ! out=$(PERSONA_HOME="$root" "$target.new" version 2>&1); then
+      rm -f "$target.new"
+      echo "$id: the $name $plat build does not run there: $out" >&2
+      return 1
+    fi
     if [ -n "$keep" ]; then
       PERSONA_HOME="$root" sh -c "${keep% && }" || return 1
     fi
-    local target="$root/bin/$name"
-    cp "$bin" "$target.new" && { [ ! -L "$target" ] || rm -f "$target"; } && mv "$target.new" "$target" || return 1
+    { [ ! -L "$target" ] || rm -f "$target"; } && mv "$target.new" "$target" || return 1
     python3 ../scripts/persona_identity.py --alias-binaries "$root/bin"
   else
-    remote_state "$PERSONA_HUB_SSH" "$keep""mkdir -p \"\$PERSONA_HOME/bin\" && cat > \"\$PERSONA_HOME/bin/$name.new\" && chmod 755 \"\$PERSONA_HOME/bin/$name.new\" && { [ ! -L \"\$PERSONA_HOME/bin/$name\" ] || rm -f \"\$PERSONA_HOME/bin/$name\"; } && mv \"\$PERSONA_HOME/bin/$name.new\" \"\$PERSONA_HOME/bin/$name\" && persona_alias_binaries \"\$PERSONA_HOME/bin\"" < "$bin"
+    remote_state "$PERSONA_HUB_SSH" "mkdir -p \"\$PERSONA_HOME/bin\" && cat > \"\$PERSONA_HOME/bin/$name.new\" && chmod 755 \"\$PERSONA_HOME/bin/$name.new\" && if \"\$PERSONA_HOME/bin/$name.new\" version; then $keep{ [ ! -L \"\$PERSONA_HOME/bin/$name\" ] || rm -f \"\$PERSONA_HOME/bin/$name\"; } && mv \"\$PERSONA_HOME/bin/$name.new\" \"\$PERSONA_HOME/bin/$name\" && persona_alias_binaries \"\$PERSONA_HOME/bin\"; else result=\$?; rm -f \"\$PERSONA_HOME/bin/$name.new\"; echo 'the $name $plat build does not run there' >&2; exit \$result; fi" < "$bin"
   fi
 }
 

@@ -40,6 +40,7 @@ export function TaskPanel({ todoId, onClose }: { todoId: string; onClose: () => 
   const st = useTaskState(todo);
   const sessions = useStore((s) => s.sessions);
   const [picked, setPicked] = useState<string | null>(null);
+  const [lastAgent, setLastAgent] = useState<string | null>(null);
   const retrying = useRetrying(todoId);
   const { task: failedTask, instead } = useFailedStart(todo);
   const plans = useFeed((s) => s.plans);
@@ -63,7 +64,12 @@ export function TaskPanel({ todoId, onClose }: { todoId: string; onClose: () => 
   }
   const agents = (todo.agents ?? []).filter((a) => !a.released_at);
   const lead = st.lead;
-  const chosen = agents.find((a) => `${a.machine_id}/${a.session_id}` === picked) ?? (lead ? agents.find((a) => a.session_id === lead.session_id) : agents[0]);
+  // Preserve the open chat and its draft when live status changes the default worker.
+  const previous = agents.find((a) => `${a.machine_id}/${a.session_id}` === lastAgent);
+  const chosen = agents.find((a) => `${a.machine_id}/${a.session_id}` === picked) ?? previous ?? (lead ? agents.find((a) => a.session_id === lead.session_id) : agents[0]);
+  if (chosen && `${chosen.machine_id}/${chosen.session_id}` !== lastAgent) {
+    setLastAgent(`${chosen.machine_id}/${chosen.session_id}`);
+  }
   const starting = st.status === "not_started" && startInFlight(todo, plans);
   // the header also stands for the agent shown: after ⌄ picks another, its machine and project, not the lead's
   const shown = chosen ? (sessions[chosen.machine_id] ?? []).find((x) => x.session_id === chosen.session_id) : undefined;
