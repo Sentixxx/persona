@@ -164,7 +164,15 @@ function rememberMissingTranscriptVersion(target, entry) {
   missingTranscriptVersions.delete(target);
   missingTranscriptVersions.set(target, entry);
   while (missingTranscriptVersions.size > MAX_TRANSCRIPT_REVISIONS) {
-    const oldest = missingTranscriptVersions.keys().next().value;
+    // An unobserved path must not evict the identity of a deleted transcript.
+    // Keep both kinds bounded, preferring a miss with no prior content as the victim.
+    let oldest = missingTranscriptVersions.keys().next().value;
+    for (const [candidate, version] of missingTranscriptVersions) {
+      if (!version.generation) {
+        oldest = candidate;
+        break;
+      }
+    }
     missingTranscriptVersions.delete(oldest);
     forgetUncachedTranscriptVersions(oldest);
   }

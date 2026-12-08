@@ -45,6 +45,23 @@ test('missing transcript versions stay bounded and retain recently read generati
   assert.equal((await readTranscriptAsync(f.brain('hot-missing'))).generation, deleted.generation)
 })
 
+for (const [name, read] of [['sync', readTranscript], ['async', readTranscriptAsync]]) {
+  test(`observed deletion identity survives unrelated missing-path pressure (${name})`, async (t) => {
+    const f = fixture(t)
+    f.write('deleted')
+    const content = await read(f.brain('deleted'))
+    rmSync(f.file('deleted'))
+    const deleted = await read(f.brain('deleted'))
+    assert.notEqual(deleted.generation, '')
+    assert.ok(deleted.updateVersion > content.updateVersion)
+    for (let i = 0; i < 600; i++) await read(f.brain(`unobserved-${i}`))
+    const repeated = await read(f.brain('deleted'))
+    assert.equal(repeated.generation, deleted.generation)
+    assert.equal(repeated.updateVersion, deleted.updateVersion)
+    assert.ok(transcriptCacheStats().missingVersions <= 256, 'deletion identities must share the bounded cache')
+  })
+}
+
 test('content versions follow both cache evictions without dropping a protected export guard', async (t) => {
   const f = fixture(t)
   f.write('protected')
