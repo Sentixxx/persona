@@ -241,21 +241,25 @@ func earliestWindowReset(wins []proto.UsageWindow) time.Time {
 	return earliest
 }
 
+var claudeActiveRealPath = realPath
+
 // claudeDirActiveSince reports whether Claude Code is currently running in real or modified its local activity files
 // (history.jsonl, sessions/, projects/) after since.
 func (n *Node) claudeDirActiveSince(dir, real string, since time.Time) bool {
 	if d := n.cdirs; d != nil {
 		d.mu.Lock()
+		var pidDirs []string
 		for _, pidDir := range d.byPID {
-			if pidDir == "" {
-				continue
-			}
-			if realPath(proto.ExpandHome(pidDir, n.home)) == real {
-				d.mu.Unlock()
-				return true
+			if pidDir != "" {
+				pidDirs = append(pidDirs, pidDir)
 			}
 		}
 		d.mu.Unlock()
+		for _, pidDir := range pidDirs {
+			if claudeActiveRealPath(proto.ExpandHome(pidDir, n.home)) == real {
+				return true
+			}
+		}
 	}
 	if st, err := os.Stat(filepath.Join(dir, "history.jsonl")); err == nil && st.ModTime().After(since) {
 		return true

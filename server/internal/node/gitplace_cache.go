@@ -69,13 +69,16 @@ func (c *gitPlaceCache) lookup(cwd string) gitPlace {
 	e.pending = make(chan struct{})
 	c.active++
 	go func() {
-		p := c.read(cwd)
-		c.mu.Lock()
-		e.place, e.at = p, time.Now()
-		close(e.pending)
-		e.pending = nil
-		c.active--
-		c.mu.Unlock()
+		var p gitPlace
+		defer func() {
+			c.mu.Lock()
+			e.place, e.at = p, time.Now()
+			close(e.pending)
+			e.pending = nil
+			c.active--
+			c.mu.Unlock()
+		}()
+		p = c.read(cwd)
 	}()
 	return e.place
 }

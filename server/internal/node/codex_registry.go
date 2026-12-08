@@ -550,7 +550,11 @@ func (n *Node) discoverCodex() {
 	r.mu.Unlock()
 	cfg := n.codexInventory()
 	// Existing official control sockets are discoverable without starting a daemon.
+	deadline := time.Now().Add(n.codexHomeListBudget())
 	for _, home := range cfg.Homes {
+		if !n.codexHomeReadable(home, deadline) {
+			continue
+		}
 		if codexDaemonSocketGone(home) != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			err := n.healCodexDaemonSocket(ctx, home)

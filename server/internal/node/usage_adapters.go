@@ -102,7 +102,11 @@ func (codexUsage) startDir(path string) string { return headCwd(path) }
 func (c codexUsage) paths(n *Node, since time.Time) []string {
 	var out []string
 	seen, homes := map[string]bool{}, map[string]bool{}
-	for _, home := range c.homes(n) {
+	homeDirs := c.homes(n)
+	if c.name == tokenuse.Codex && n.codices != nil {
+		homeDirs = n.readableUsageCodexHomes(homeDirs)
+	}
+	for _, home := range homeDirs {
 		key := home
 		if real, err := filepath.EvalSymlinks(home); err == nil {
 			key = real // a registered home that is another's under a link: read once
