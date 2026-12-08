@@ -76,6 +76,9 @@ func Snapshot(s proto.Session) proto.Session {
 		caps.Terminal = s.Capabilities.Terminal
 	}
 	reason := s.ReadOnlyReason
+	if reason == proto.ReadOnlyAgyTerminal {
+		reason = "" // A live terminal holding the conversation is temporary.
+	}
 
 	return proto.Session{
 		MachineID: s.MachineID, SessionID: s.SessionID, Title: transcript.ListTitle(s.Title),

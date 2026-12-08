@@ -92,7 +92,10 @@ func TestSnapshotKeepsStopCauseWithoutLiveControls(t *testing.T) {
 			}
 		})
 	}
-	c := proto.Session{MachineID: "box", SessionID: "stop0001", Capabilities: nil}
+	c := proto.Session{MachineID: "box", SessionID: "stop0001", ReadOnlyReason: proto.ReadOnlyAgyTerminal}
+	if got := Snapshot(c).ReadOnlyReason; got != "" {
+		t.Fatalf("snapshot retained a passing reason: %q", got)
+	}
 	if got := Snapshot(c).Capabilities; !reflect.DeepEqual(got, &proto.SessionCapabilities{Read: true}) {
 		t.Fatalf("snapshot inferred capabilities: %+v", got)
 	}

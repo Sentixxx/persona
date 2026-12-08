@@ -190,6 +190,7 @@ var claudeLiveTexts = map[string]string{
 	proto.ReadOnlyClaudeBg:                  "read_only_claude_bg",
 	proto.ReadOnlyClaudeNoInbox:             "read_only_claude_no_inbox",
 	proto.ReadOnlyClaudeInbox:               "read_only_claude_inbox",
+	proto.ReadOnlyAgyTerminal:               "read_only_agy_terminal",
 	proto.AttentionClaudeComputer:           "attention_claude_computer",
 	proto.AttentionClaudeComputerBefore5965: "attention_claude_computer",
 	proto.AttentionClaudeDesktopComputer:    "attention_claude_desktop_computer",

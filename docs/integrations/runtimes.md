@@ -669,7 +669,11 @@ writes the file again with the next message. The node lists an `agy_native` row 
 lock file, the conversation is in the node's agy data directory and its folder no longer exists
 (`server/internal/node/agyexited.go`). The node only reads the lock, through `/proc/locks` on Linux and `F_GETLK` on
 macOS, and never takes it (#14561); on other systems it cannot tell whether a lock is held, so only the missing-folder
-case applies. A held lock, or one the node cannot read, leaves the row as the companion lists it. An offline row keeps
+case applies. A lock the node cannot read leaves the row as the companion lists it. A held lock with no pane the node
+knows running the conversation (agy in Warp, Terminal or any terminal no engine runs) lists any of the companion's rows,
+whoever started it, view only: `send` and `interrupt` off and a `read_only_reason` the hub words in the app's language,
+so the app says it can only be answered in that terminal before a message is typed; those calls are refused
+(`agy_in_terminal`) anyway, and `session.seen` is not (#22517). Not while the companion itself runs a turn on it. An offline row keeps
 its history and search, a message to it goes to the companion as before, and its stop cause stays unknown, as for a
 Claude Code pane that was closed; By Project shows it with the sessions that are not running, not as a project of its
 own. A companion from before `agy_native` does not send it, and the node lists its rows unchanged. Only the local `agy`
