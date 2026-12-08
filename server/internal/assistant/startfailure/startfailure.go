@@ -8,6 +8,7 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
+	"strings"
 )
 
 // Text words a coded start failure in the user's language, preserving uncoded node text.
@@ -43,4 +44,13 @@ func ReadsPassing(text string) bool {
 		return false
 	}
 	return transientStartWords.MatchString(text)
+}
+
+// WorkspaceRetryable allows retry only when an uncertain workspace start carries a recoverable failure reason.
+func WorkspaceRetryable(code, reason string) bool {
+	r := strings.TrimSpace(reason)
+	return code == "operation_unknown" && r != "" &&
+		!strings.HasPrefix(r, proto.CodeAgentStartStalled+":") &&
+		!strings.HasPrefix(r, proto.CodeShellWaiting+":") &&
+		!strings.HasPrefix(r, proto.CodeStartLineRejected+":")
 }

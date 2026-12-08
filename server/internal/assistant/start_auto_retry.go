@@ -58,8 +58,8 @@ func autoRetryableStart(err error) bool {
 		errors.As(err, &reqBlocked) || isAdmissionDenied(err) || errors.Is(err, errGatewayTaskHandled) {
 		return false
 	}
-	if errors.As(err, &problem) && problem.Code != "operation_unknown" {
-		return false // the workspace's own failure: a checkout or directory problem, not a passing one
+	if errors.As(err, &problem) && !startfailure.WorkspaceRetryable(problem.Code, problem.Reason) {
+		return false // a definite workspace failure or an uncertain start cannot heal by blind retry
 	}
 	if startRefused(err) || startStalled(err) || launcherSpecificFailure(err) {
 		return false
