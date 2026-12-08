@@ -180,6 +180,16 @@ func (d *Devices) hubConnected(ctx context.Context, m *Machine, at time.Time) (r
 	return &out, false
 }
 
+func (m *Machine) configureConnectedNode(ctx context.Context, peer *rpc.Peer, at time.Time, initial bool) {
+	reply, theirs := m.d.hubConnected(ctx, m, at)
+	switch {
+	case theirs:
+		m.configureNode(ctx, peer, nil, false)
+	case initial || reply != nil:
+		m.configureNode(ctx, peer, m.d.withOwn(ctx, m.cfg.ID, reply), true)
+	}
+}
+
 // withOwn adds the manager's own part of a connection (Options.Own) to the hub's reply (nil: the hub is not there).
 func (d *Devices) withOwn(ctx context.Context, machine string, hub *devicewire.ConnectedReply) *devicewire.ConnectedReply {
 	if d.opts.Own == nil {
@@ -224,9 +234,7 @@ func (d *Devices) rehook(ctx context.Context) {
 					return
 				}
 			}
-			if reply, _ := d.hubConnected(ctx, m, at); reply != nil {
-				m.configureNode(ctx, peer, d.withOwn(ctx, m.cfg.ID, reply), true)
-			}
+			m.configureConnectedNode(ctx, peer, at, false)
 		}()
 	}
 }

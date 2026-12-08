@@ -143,6 +143,7 @@ type Node struct {
 	personaStartedSessionsOnly atomic.Bool
 	sessionListingPending      atomic.Bool
 	sessionConfigReady         chan struct{} // closed once this connection receives its initial session policy
+	assistantConfigReady       chan struct{} // closed by the first full node.configure
 	// Program is what bin is (nodeproto.ProgramPersonad / ProgramPersonaNode), for node.info; "" says nothing.
 	Program string
 	// Edition is the edition bin was built as (nodeproto.EditionFull when nothing says), for node.info.
@@ -280,6 +281,8 @@ type Node struct {
 
 	// Injectable daemon lifecycle command; nil uses the installed Codex CLI.
 	codexDaemonRestart func(context.Context, string) error
+
+	assistantManagerID atomic.Pointer[string] // nil: unknown; empty: explicitly unowned
 
 	oldCache        map[string]oldCodexLookup // opaque-id hits and misses, bounded by directory stamps and a one-minute TTL
 	takeovers       codexTakeovers
@@ -635,6 +638,7 @@ func (n *Node) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 	}
 	n.ensureAgyHooks() // agyhooks.go
 	n.sessionConfigReady = make(chan struct{})
+	n.assistantConfigReady = make(chan struct{})
 	n.sessionListingPending.Store(true)
 	n.peer = rpc.New("n", w)
 	n.peer.ReadLimit = nodeproto.RPCReadLimit
@@ -866,13 +870,13 @@ func (n *Node) fetchState(ctx context.Context) bool {
 	if n.peer == nil {
 		return false
 	}
-	ctx, cancel := context.WithTimeout(ctx, stateLoadTimeout)
+	loadCtx, cancel := context.WithTimeout(ctx, stateLoadTimeout)
 	defer cancel()
 	var res struct {
 		Sessions    map[string]sessionState `json:"sessions"`
 		OlderStarts []string                `json:"older_persona_starts"`
 	}
-	if err := n.peer.Call(ctx, "state.load", map[string]any{}, &res); err != nil {
+	if err := n.peer.Call(loadCtx, "state.load", map[string]any{}, &res); err != nil {
 		n.logger.Printf("load state from hub: %v", err)
 		return false
 	}
@@ -883,7 +887,9 @@ func (n *Node) fetchState(ctx context.Context) bool {
 	n.flushSegmentInputs()
 	// What a launcher switch that outlived the last connection wrote since, over what the hub had (switch_share.go).
 	n.switches().receive(n)
-	go n.recoverAssistantTasks(n.recoverAssistantSend)
+	go n.recoverAssistantTasksAfterConfig(ctx, func(id, text string) error {
+		return n.recoverAssistantSend(ctx, id, text)
+	})
 	panes := n.state.panes()
 	n.mu.Lock()
 	for pane, id := range panes {
@@ -895,11 +901,35 @@ func (n *Node) fetchState(ctx context.Context) bool {
 	return true
 }
 
+func (n *Node) recoverAssistantTasksAfterConfig(ctx context.Context, send func(id, text string) error) {
+	if n.assistantConfigReady == nil {
+		n.recoverAssistantTaskBatch(ctx, send, nil)
+		return
+	}
+	wait := time.NewTimer(configWait)
+	defer wait.Stop()
+	select {
+	case <-n.assistantConfigReady:
+		n.recoverAssistantTaskBatch(ctx, send, nil)
+		return
+	case <-ctx.Done():
+		return
+	case <-wait.C:
+	}
+	attempted := map[string]bool{}
+	n.recoverAssistantTaskBatch(ctx, send, attempted)
+	select {
+	case <-n.assistantConfigReady:
+		n.recoverAssistantTaskBatch(ctx, send, attempted)
+	case <-ctx.Done():
+	}
+}
+
 // recoverAssistantSend needs an explicit origin decision before it may resume a pre-upgrade record. Without one, an
 // Inbox session would be indistinguishable from an ordinary one and could recover with ordinary built-in tools.
 // Keep its lost tasks for the next connection instead. A known ordinary record retains the older-hub fallback.
-func (n *Node) recoverAssistantSend(id, text string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+func (n *Node) recoverAssistantSend(ctx context.Context, id, text string) error {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	launcher, execution, answered := n.assistantModelDecision(ctx, id)
 	if !answered || !execution.OriginKnown {
@@ -1724,6 +1754,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			HerdrSessionsBlocked *[]string          `json:"herdr_sessions_blocked"`
 			Codex                *proto.CodexConfig `json:"codex"`
 			MachineID            string             `json:"machine_id"`
+			ManagerID            json.RawMessage    `json:"manager_id"`
 			// Keep: sessions always listed, however old or crowded out (the assistant's main conversation).
 			Keep *[]string `json:"keep_sessions"`
 			// Botmux: list botmux's sessions (hub.json machines[].botmux); nil (a call that says nothing of it, an
@@ -1772,6 +1803,20 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		}
 		if err := json.Unmarshal(params, &c); err != nil {
 			return nil, err
+		}
+		var managerID *string
+		if len(c.ManagerID) > 0 {
+			if err := json.Unmarshal(c.ManagerID, &managerID); err != nil {
+				return nil, err
+			}
+			if managerID == nil {
+				managerID = new(string)
+			} else if *managerID == "" {
+				*managerID = assistantwire.AssistantID
+			}
+		}
+		if managerID != nil {
+			n.assistantManagerID.Store(managerID)
 		}
 		if c.PrivateNetwork != nil && *c.PrivateNetwork {
 			stopTailcat()
@@ -1867,6 +1912,15 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		}
 		if c.MachineID != "" {
 			n.sessionConfigReceived()
+			n.mu.Lock()
+			if n.assistantConfigReady != nil {
+				select {
+				case <-n.assistantConfigReady:
+				default:
+					close(n.assistantConfigReady)
+				}
+			}
+			n.mu.Unlock()
 		}
 		return map[string]any{"claude_dirs": n.claudeConfigDirs()}, nil
 	case "usage.windows": // subscription rate-limit windows collected on this computer (usagewindows.go, #2432)
@@ -2619,11 +2673,16 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 	case "session.send", proto.MethodSessionSendUnseen:
 		var opts sendOpts
 		_ = json.Unmarshal(params, &opts)
-		if p.ModelSource.Role != "" && !n.isAssistantSession(p.SessionID) {
-			n.state.update(p.SessionID, func(st *sessionState) bool {
-				st.ModelSource = p.ModelSource.Safe()
-				return true
-			})
+		var isAssistant bool
+		var assistantCwd string
+		if p.ModelSource.Role != "" {
+			isAssistant, assistantCwd = n.assistantSessionRoute(p.SessionID, nil)
+			if !isAssistant {
+				n.state.update(p.SessionID, func(st *sessionState) bool {
+					st.ModelSource = p.ModelSource.Safe()
+					return true
+				})
+			}
 		}
 		if cause := n.stopCause(p.SessionID); strings.HasPrefix(opts.ClientMsgID, "model-retry:") && cause != "" && !cause.AllowsSupervisorResume() {
 			return nil, n.stoppedRefusal(p.SessionID)
@@ -2657,13 +2716,16 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 				return n.sendUnseen(ctx, p.SessionID, p.Text, p.Images, opts, *retry)
 			}
 			sendFn := func() error {
-				if n.isAssistantSession(p.SessionID) {
+				if p.ModelSource.Role == "" {
+					isAssistant, assistantCwd = n.assistantSessionRoute(p.SessionID, nil)
+				}
+				if isAssistant {
 					n.setSessionCategories(p.SessionID, p.Categories, p.CategoriesUnknown)
 					msgCtx := ctx
 					if !syntheticSegment {
 						msgCtx = withClientMsgID(msgCtx, opts.ClientMsgID)
 					}
-					_, err := n.assistantSend(withSkillOwner(msgCtx, p.SkillOwner), p.SessionID, "", p.Launcher, p.Text, p.Images, "", "", (modelExecution{Source: p.ModelSource, PlanThen: p.PlanThen, Model: p.Model, Effort: p.Effort, UseEffort: p.ModelFingerprint != "", Fingerprint: p.ModelFingerprint, ProcFingerprint: p.ProcFingerprint, Runtime: n.externalRuntime(p.SessionID, p.Launcher, p.Runtime), External: p.External, IsMain: p.IsMain, MainCompactWindow: p.MainCompact, FollowsSetting: p.FollowsSetting, CacheKeepalive: p.CacheKeepalive, ConfigDir: p.ConfigDir, Origin: p.Origin, OriginKnown: p.OriginKnown, InboxPermissionMode: p.InboxPermissionMode, DefaultPermissionMode: p.DefaultPermissionMode, PermissionModeExplicit: p.PermissionModeExplicit, OriginDecisionRequired: true, Public: p.Public, Interject: p.Interject, Interactive: p.Interactive}).withExec(p.Exec).withSupervision(p.SupervisionInstructions))
+					_, err := n.assistantSend(withSkillOwner(msgCtx, p.SkillOwner), p.SessionID, assistantCwd, p.Launcher, p.Text, p.Images, "", "", (modelExecution{Source: p.ModelSource, PlanThen: p.PlanThen, Model: p.Model, Effort: p.Effort, UseEffort: p.ModelFingerprint != "", Fingerprint: p.ModelFingerprint, ProcFingerprint: p.ProcFingerprint, Runtime: n.externalRuntime(p.SessionID, p.Launcher, p.Runtime), External: p.External, IsMain: p.IsMain, MainCompactWindow: p.MainCompact, FollowsSetting: p.FollowsSetting, CacheKeepalive: p.CacheKeepalive, ConfigDir: p.ConfigDir, Origin: p.Origin, OriginKnown: p.OriginKnown, InboxPermissionMode: p.InboxPermissionMode, DefaultPermissionMode: p.DefaultPermissionMode, PermissionModeExplicit: p.PermissionModeExplicit, OriginDecisionRequired: true, Public: p.Public, Interject: p.Interject, Interactive: p.Interactive}).withExec(p.Exec).withSupervision(p.SupervisionInstructions))
 					return err
 				}
 				callOpts := opts

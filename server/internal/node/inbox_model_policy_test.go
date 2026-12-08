@@ -457,7 +457,8 @@ func TestInboxSessionSendUsesOnlyAttestedOwnPermissionMode(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := cliTestBash(t)
-			cwd := filepath.Join(t.TempDir(), ".persona", "assistant")
+			t.Setenv("PERSONA_HOME", f.n.dir)
+			cwd := filepath.Join(f.n.dir, "assistant")
 			if err := os.MkdirAll(cwd, 0o700); err != nil {
 				t.Fatal(err)
 			}
@@ -652,7 +653,7 @@ func TestRecoveryWithoutModelAnswerRequiresKnownOrigin(t *testing.T) {
 			f.fh.mu.Lock()
 			f.fh.model = tc.model
 			f.fh.mu.Unlock()
-			f.n.recoverAssistantTasks(f.n.recoverAssistantSend)
+			f.n.recoverAssistantTasks(func(id, text string) error { return f.n.recoverAssistantSend(t.Context(), id, text) })
 			st, _ := f.n.state.get(id)
 			if tc.wantRecovered {
 				f.idle(t, id)
@@ -689,7 +690,7 @@ func TestRecoveryWithoutModelAnswerPreservesStoredCwd(t *testing.T) {
 			f.n.state.put(id, sessionState{Launcher: "claude", Cwd: cwd, AppMode: "default", Origin: origin, OriginKnown: true,
 				Tasks: []string{"watch a background task"}})
 			inboxResumeTranscript(t, f.n, id)
-			f.n.recoverAssistantTasks(f.n.recoverAssistantSend)
+			f.n.recoverAssistantTasks(func(id, text string) error { return f.n.recoverAssistantSend(t.Context(), id, text) })
 			f.idle(t, id)
 			st, _ := f.n.state.get(id)
 			p := f.proc(id)

@@ -1,7 +1,6 @@
 package devices
 
 import (
-	"cmp"
 	"context"
 	"sync"
 	"time"
@@ -197,20 +196,7 @@ func (w *nodeStateWriter) flushed(ctx context.Context) bool {
 }
 
 func mergePendingNodeState(newer *db.NodeSession, older db.NodeSession) {
-	if len(newer.CodexGoalPause) == 0 {
-		newer.CodexGoalPause = older.CodexGoalPause
-	}
-	newer.Cwd = cmp.Or(newer.Cwd, older.Cwd)
-	newer.Launcher = cmp.Or(newer.Launcher, older.Launcher)
-	if newer.StartedAt.IsZero() {
-		newer.StartedAt = older.StartedAt
-	}
-	if newer.CreationID == "" && older.CreationID != "" {
-		newer.CreationID = older.CreationID
-	}
-	if newer.Incarnation == "" && older.Incarnation != "" {
-		newer.Incarnation = older.Incarnation
-	}
+	db.MergeNodeSession(newer, older)
 }
 
 func creationCommittedResult(state db.NodeSession) string {

@@ -168,10 +168,10 @@ func TestAssistantBypassPreservesRuntimeSelection(t *testing.T) {
 }
 
 func TestAssistantBypassResumePersistsDefault(t *testing.T) {
-	fakeCodexHome(t, testThread)
-	n := codexTestNode(t)
-	withFakeHub(t, n)
+	n, trace := offlineCodexProcessTest(t, testThread)
+	n.configureCodex(proto.CodexConfig{})
 	cwd := t.TempDir()
+	writeOfflineAssistantHeader(t, n.home, testThread, cwd, nil)
 	n.state.put(testThread, sessionState{Launcher: "codex", Cwd: cwd})
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -179,6 +179,7 @@ func TestAssistantBypassResumePersistsDefault(t *testing.T) {
 	if _, err := n.assistantSend(ctx, testThread, "", "", "next", nil, "", ""); err != nil {
 		t.Fatal(err)
 	}
+	requireOfflineCodexFrame(t, trace, "thread-resume", map[string]string{"threadId": testThread})
 	st, _ := n.state.get(testThread)
 	if st.AppMode != proto.ModeBypass {
 		t.Fatalf("resumed AppMode = %q, want bypassPermissions", st.AppMode)

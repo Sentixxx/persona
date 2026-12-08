@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/prompts"
+	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -522,6 +523,8 @@ func TestFakeSupervisionCodexServer(t *testing.T) {
 		_, _ = log.Write(append(append([]byte(nil), scan.Bytes()...), '\n'))
 		var result any = map[string]any{}
 		switch m.Method {
+		case "initialize":
+			result = map[string]any{"codexHome": os.Getenv("CODEX_HOME")}
 		case "thread/resume":
 			thread = m.Params.ThreadID
 			fallthrough
@@ -569,6 +572,10 @@ func TestAssistantSupervisionNativeCodexStartupResume(t *testing.T) {
 	}
 	n := codexTestNode(t)
 	n.dir = t.TempDir()
+	n.codices = newCodexRegistry()
+	fixtureCodexIndex(n.codices)
+	n.configureCodex(proto.CodexConfig{})
+	t.Setenv("CODEX_HOME", n.legacyCodexHome())
 	withFakeHub(t, n)
 	cwd, policy := t.TempDir(), prompts.RenderSupervisionInstructions()
 	proc := func(id string) *assistantProc {
@@ -614,14 +621,7 @@ func TestAssistantSupervisionNativeCodexStartupResume(t *testing.T) {
 	if side != otherID || proc(side).cwd != cwd || proc(side).model.SupervisionInstructions != "" {
 		t.Fatal("ordinary native Codex chat inherited its neighbor's role")
 	}
-	path := filepath.Join(t.TempDir(), "rollout-2026-11-15T00-00-00-"+id+".jsonl")
-	meta, _ := json.Marshal(map[string]any{"type": "session_meta", "payload": map[string]any{"id": id, "cwd": cwd}})
-	if err := os.WriteFile(path, append(meta, '\n'), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	n.mu.Lock()
-	n.paths[id] = path
-	n.mu.Unlock()
+	writeOfflineAssistantHeader(t, n.home, id, cwd, nil)
 	send(id, "")
 	demoted := proc(id)
 	if demoted == first || demoted.model.SupervisionInstructions != "" {
@@ -686,6 +686,10 @@ func TestAssistantSupervisionNativeCodexRoleChangeWithBackgroundTerminals(t *tes
 		}
 		node := codexTestNode(t)
 		node.dir = t.TempDir()
+		node.codices = newCodexRegistry()
+		fixtureCodexIndex(node.codices)
+		node.configureCodex(proto.CodexConfig{})
+		t.Setenv("CODEX_HOME", node.legacyCodexHome())
 		withFakeHub(t, node)
 		cwd := t.TempDir()
 		policy := prompts.RenderSupervisionInstructions()
@@ -696,18 +700,6 @@ func TestAssistantSupervisionNativeCodexRoleChangeWithBackgroundTerminals(t *tes
 		node.mu.Lock()
 		defer node.mu.Unlock()
 		return node.procs[id]
-	}
-
-	seedRollout := func(t *testing.T, node *Node, id, cwd string) {
-		t.Helper()
-		path := filepath.Join(t.TempDir(), "rollout-2026-11-30T00-00-00-"+id+".jsonl")
-		meta, _ := json.Marshal(map[string]any{"type": "session_meta", "payload": map[string]any{"id": id, "cwd": cwd}})
-		if err := os.WriteFile(path, append(meta, '\n'), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		node.mu.Lock()
-		node.paths[id] = path
-		node.mu.Unlock()
 	}
 
 	countMethod := func(t *testing.T, record, method string) int {
@@ -758,7 +750,7 @@ func TestAssistantSupervisionNativeCodexRoleChangeWithBackgroundTerminals(t *tes
 			return !proc.busy && len(proc.tasks) == 1
 		})
 		first := procOf(node, id)
-		seedRollout(t, node, id, cwd)
+		writeOfflineAssistantHeader(t, node.home, id, cwd, nil)
 
 		if _, err := nodeCall(t, node, "session.send", map[string]any{
 			"session_id": id, "launcher": "codex", "cwd": cwd,
@@ -814,7 +806,7 @@ func TestAssistantSupervisionNativeCodexRoleChangeWithBackgroundTerminals(t *tes
 			return !proc.busy && len(proc.tasks) == 1
 		})
 		first := procOf(node, id)
-		seedRollout(t, node, id, cwd)
+		writeOfflineAssistantHeader(t, node.home, id, cwd, nil)
 
 		// Background command exits while idle; Codex sends no push notification.
 		if err := os.WriteFile(tasksFile, []byte("[]"), 0o600); err != nil {
@@ -878,7 +870,7 @@ func TestAssistantSupervisionNativeCodexRoleChangeWithBackgroundTerminals(t *tes
 			return !proc.busy && len(proc.tasks) == 1
 		})
 		first := procOf(node, id)
-		seedRollout(t, node, id, cwd)
+		writeOfflineAssistantHeader(t, node.home, id, cwd, nil)
 
 		// Active turn must still return busy and keep the running process intact.
 		first.mu.Lock()
@@ -967,7 +959,7 @@ func TestAssistantSupervisionNativeCodexRoleChangeWithBackgroundTerminals(t *tes
 		if val, ok := envCategories(first.cmd.Env); !ok || val != "" {
 			t.Fatalf("initial Codex categories env: ok=%v val=%q, want general empty string", ok, val)
 		}
-		seedRollout(t, node, id, cwd)
+		writeOfflineAssistantHeader(t, node.home, id, cwd, nil)
 
 		cats := []string{"finance", "emotion"}
 		node.setSessionCategories(id, &cats, false)
@@ -1028,7 +1020,7 @@ func TestAssistantSupervisionNativeCodexRoleChangeWithBackgroundTerminals(t *tes
 			return !proc.busy && len(proc.tasks) == 1
 		})
 		first := procOf(node, id)
-		seedRollout(t, node, id, cwd)
+		writeOfflineAssistantHeader(t, node.home, id, cwd, nil)
 
 		cancelledCtx, cancel := context.WithCancel(context.Background())
 		cancel()

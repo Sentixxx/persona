@@ -37,6 +37,7 @@ type codexRegistry struct {
 	mu                sync.Mutex
 	index             codexHomeIndex
 	paneReads         codexPaneReads
+	assistantMisses   *lru[string, codexAssistantMiss]
 	lastRows          map[string]proto.Session // immutable last observations, reused when their home is inaccessible
 	listSeq, savedSeq uint64
 	config            proto.CodexConfig
@@ -80,13 +81,14 @@ type codexSource struct{ home, thread, path string }
 
 func newCodexRegistry() *codexRegistry {
 	return &codexRegistry{
-		threads:     map[string]codexSource{},
-		remotes:     map[string]*codexRemote{},
-		remoteDiags: map[string]codexRemoteDiag{},
-		scan:        scanCodexProcesses,
-		checked:     scanCodexProcessesChecked,
-		kick:        make(chan struct{}, 1),
-		reconnect:   make(chan struct{}, 1),
+		assistantMisses: newLRU[string, codexAssistantMiss](4096),
+		threads:         map[string]codexSource{},
+		remotes:         map[string]*codexRemote{},
+		remoteDiags:     map[string]codexRemoteDiag{},
+		scan:            scanCodexProcesses,
+		checked:         scanCodexProcessesChecked,
+		kick:            make(chan struct{}, 1),
+		reconnect:       make(chan struct{}, 1),
 	}
 }
 
@@ -281,6 +283,27 @@ func (n *Node) registerCodex(home, thread, path string) string {
 		return ""
 	}
 	return n.registerCanonicalCodex(canonicalCodexHome(home, n.home), thread, path)
+}
+
+func (n *Node) registerCodexAssistant(home, thread, path string) string {
+	if !rolloutUUID(thread) || path != "" && !codexAssistantRolloutIn(home, path) {
+		return ""
+	}
+	id := n.registerCanonicalCodex(home, thread, path)
+	if id == "" {
+		return ""
+	}
+	r := n.codices
+	r.mu.Lock()
+	discovered := !slices.Contains(r.config.Homes, home)
+	if discovered {
+		r.config.Homes = append(r.config.Homes, home)
+	}
+	r.mu.Unlock()
+	if discovered {
+		n.rememberCodex()
+	}
+	return id
 }
 
 // registerCanonicalCodex is registerCodex for a home canonicalCodexHome already resolved: the loops that register every

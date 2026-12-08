@@ -916,6 +916,10 @@ func (n *Node) codexOwner(id string) (*codexRemote, remoteThread, error) {
 	if !known {
 		return nil, remoteThread{}, errCodexNoOwner
 	}
+	return n.codexSourceOwner(src)
+}
+
+func (n *Node) codexSourceOwner(src codexSource) (*codexRemote, remoteThread, error) {
 	n.codices.mu.Lock()
 	var remotes []*codexRemote
 	for _, c := range n.codices.remotes {

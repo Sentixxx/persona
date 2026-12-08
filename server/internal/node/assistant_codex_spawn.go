@@ -152,6 +152,22 @@ func (n *Node) spawnAssistantAppServer(agent, id, cwd, launcher string, resume, 
 	if err := execution.check(agent); err != nil {
 		return nil, err
 	}
+	var source codexSource
+	if agent == "codex" && (resume || id != "") {
+		if !resume {
+			return nil, errCodexAssistantThreadUnresolved
+		}
+		st, _ := n.state.get(id)
+		var err error
+		if cwd, err = n.codexAssistantResumeDir(id, st); err != nil {
+			return nil, err
+		}
+		var ok bool
+		source, ok = n.codexAssistantResumeSource(id, nil)
+		if !ok {
+			return nil, errCodexAssistantThreadUnresolved
+		}
+	}
 	if err := n.prepareAssistantCwd(cwd, execution.Strict); err != nil {
 		return nil, err
 	}
@@ -172,6 +188,9 @@ func (n *Node) spawnAssistantAppServer(agent, id, cwd, launcher string, resume, 
 		cmd = n.traexAssistantCommand(shell, launcher, args)
 	} else {
 		cmd = n.codexAssistantCommand(shell, launcher, args)
+		if source.home != "" {
+			cmd.Env = identity.Environment(cmd.Env, "CODEX_HOME="+source.home)
+		}
 	}
 	cmd.Dir = root
 	gateEnv, releaseGates, nameGates := n.assistantLarkEnvNamed(cwd, id) // its addresses at the gate proxy go with the process
@@ -234,7 +253,7 @@ func (n *Node) spawnAssistantAppServer(agent, id, cwd, launcher string, resume, 
 		pidStart: assistantPIDStart(cmd)}
 	proc.Store(p)
 	c := &codexConn{n: n, p: p, key: key, memDir: memDir, pending: map[int64]chan codexReply{}, asks: map[string]context.CancelFunc{}, files: map[string][]string{},
-		nameGates: nameGates}
+		nameGates: nameGates, resumeSource: source}
 	p.cx = c
 	trackCodexProtocol(c)
 	n.mu.Lock()

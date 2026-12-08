@@ -1,6 +1,7 @@
 package node
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -17,6 +18,164 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
+
+func TestOfflineCodexAssistantRestartDiscoveryAndRecovery(t *testing.T) {
+	const id = "019a0000-2000-7000-8000-333333333302"
+	for _, first := range []string{"list", "recover"} {
+		t.Run(first, func(t *testing.T) {
+			n := remoteAssistantTestNode(t)
+			cwd := filepath.Join(n.dir, "tracks", "research")
+			path := writeOfflineAssistantHeader(t, n.home, id, cwd, nil)
+			st := sessionState{Launcher: "codex", Tasks: []string{"watch CI"}, AppMode: "plan",
+				SegmentOperation: "segment-receipt", SegmentInputs: []string{"client-input"}, OriginKnown: true}
+			saved, err := json.Marshal(map[string]sessionState{id: st})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var loaded map[string]sessionState
+			if err := json.Unmarshal(saved, &loaded); err != nil {
+				t.Fatal(err)
+			}
+			n.state.merge(loaded)
+			if first == "list" {
+				count := 0
+				for _, row := range n.sessionList(context.Background(), false) {
+					if row.SessionID == id {
+						count++
+						if row.Cwd != cwd || row.Status != proto.StatusOffline {
+							t.Fatalf("offline row = %+v", row)
+						}
+					}
+				}
+				if count != 1 {
+					t.Fatalf("assistant rows = %d, want 1", count)
+				}
+			} else {
+				old := time.Now().Add(-2 * offlineWindow)
+				if err := os.Chtimes(path, old, old); err != nil {
+					t.Fatal(err)
+				}
+			}
+			told := 0
+			n.recoverAssistantTasks(func(gotID, text string) error {
+				told++
+				if row, _ := n.state.get(gotID); gotID != id || row.Cwd != cwd || !strings.Contains(text, "watch CI") {
+					t.Fatalf("lost task routed to %s with state %+v and text %q", gotID, row, text)
+				}
+				return errors.New("keep the task receipt for retry")
+			})
+			got, _ := n.state.get(id)
+			if told != 1 || got.Cwd != cwd || !slices.Equal(got.Tasks, st.Tasks) || got.AppMode != st.AppMode ||
+				got.SegmentOperation != st.SegmentOperation || !slices.Equal(got.SegmentInputs, st.SegmentInputs) {
+				t.Fatalf("lost-task attempts = %d, state = %+v", told, got)
+			}
+		})
+	}
+}
+
+func TestRecoverAssistantTasksAfterConfigReady(t *testing.T) {
+	const id = "019a0000-2000-7000-8000-333333333313"
+	n := remoteTestNode(t)
+	n.sessionConfigReady, n.assistantConfigReady = make(chan struct{}), make(chan struct{})
+	n.sessionListingPending.Store(true)
+	cwd := identity.HealthDir(n.home)
+	writeOfflineAssistantHeader(t, n.home, id, cwd, nil)
+	n.state.put(id, sessionState{Launcher: "codex", Tasks: []string{"watch CI"}})
+	if _, err := request(t, n, "node.configure", map[string]any{"machine_id": "box", "manager_id": "assistant"}); err != nil {
+		t.Fatal(err)
+	}
+	told := 0
+	ctx, cancel := context.WithTimeout(t.Context(), configWait/2)
+	defer cancel()
+	n.recoverAssistantTasksAfterConfig(ctx, func(gotID, text string) error {
+		told++
+		if gotID != id || !strings.Contains(text, "watch CI") {
+			t.Errorf("sent to %s with %q", gotID, text)
+		}
+		return nil
+	})
+	if st, _ := n.state.get(id); told != 1 || st.Cwd != cwd || len(st.Tasks) != 0 {
+		t.Fatalf("told %d times, state = %+v", told, st)
+	}
+}
+
+func TestRecoverAssistantTasksAfterConfigTimeoutThenLate(t *testing.T) {
+	const deferred = "019a0000-2000-7000-8000-333333333314"
+	const early = "019a0000-2000-7000-8000-333333333315"
+	n := remoteTestNode(t)
+	n.sessionConfigReady, n.assistantConfigReady = make(chan struct{}), make(chan struct{})
+	n.sessionListingPending.Store(true)
+	cwd := identity.HealthDir(n.home)
+	writeOfflineAssistantHeader(t, n.home, deferred, cwd, nil)
+	n.state.put(deferred, sessionState{Launcher: "codex", Tasks: []string{"watch CI"}})
+	n.state.put(early, sessionState{Launcher: "claude", Cwd: identity.AssistantDir(n.home), Tasks: []string{"early task"}})
+	attempted := make(chan string, 4)
+	done := make(chan struct{})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go func() {
+		defer close(done)
+		n.recoverAssistantTasksAfterConfig(ctx, func(id, _ string) error {
+			attempted <- id
+			if id == early {
+				return errors.New("delivery unconfirmed")
+			}
+			return nil
+		})
+	}()
+	select {
+	case id := <-attempted:
+		if id != early {
+			t.Fatalf("before full configuration attempted %s, want %s", id, early)
+		}
+	case <-time.After(configWait + 5*time.Second):
+		t.Fatal("the timeout did not trigger a recovery scan")
+	}
+	n.sessionConfigReceived()
+	if _, err := request(t, n, "node.configure", map[string]any{"machine_id": "box", "manager_id": "assistant"}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("late configuration did not finish recovery")
+	}
+	close(attempted)
+	var ids []string
+	for id := range attempted {
+		ids = append(ids, id)
+	}
+	if !slices.Equal(ids, []string{deferred}) {
+		t.Fatalf("late attempts = %v, want only %s", ids, deferred)
+	}
+	if st, _ := n.state.get(deferred); st.Cwd != cwd || len(st.Tasks) != 0 {
+		t.Fatalf("deferred state = %+v", st)
+	}
+	if st, _ := n.state.get(early); len(st.Tasks) != 1 {
+		t.Fatalf("attempt with unconfirmed delivery was lost: %+v", st)
+	}
+}
+
+func TestRecoverAssistantTasksAfterConfigCanceled(t *testing.T) {
+	n := assistantNode(t)
+	n.assistantConfigReady = make(chan struct{})
+	n.state.put(testThread, sessionState{Cwd: "/home/u/.persona/assistant", Tasks: []string{"would be sent"}})
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		n.recoverAssistantTasksAfterConfig(ctx, func(id, _ string) error {
+			t.Errorf("canceled recovery attempted %s", id)
+			return nil
+		})
+	}()
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(configWait / 2):
+		t.Fatal("recovery kept waiting for configuration after cancellation")
+	}
+}
 
 func assistantNode(t *testing.T) *Node {
 	t.Helper()
@@ -128,9 +287,10 @@ func TestRememberTasksFillsMissingLaunchMetadataFromProcess(t *testing.T) {
 func TestRecoverAssistantTasksAfterRestart(t *testing.T) {
 	n := assistantNode(t)
 	const lost, alive, herdrOne = "11111111-2222-3333-4444-000000000001", "11111111-2222-3333-4444-000000000002", "11111111-2222-3333-4444-000000000003"
-	n.state.put(lost, sessionState{Cwd: "/home/u/.persona/assistant", Tasks: []string{"tail the deploy log", "Sleep 23 minutes"}})
-	n.state.put(alive, sessionState{Cwd: "/home/u/.persona/assistant", Tasks: []string{"still mine"}})
-	n.state.put(herdrOne, sessionState{Cwd: "/home/u/src", Tasks: []string{"not an assistant"}})
+	cwd := identity.AssistantDir(n.home)
+	n.state.put(lost, sessionState{Cwd: cwd, Tasks: []string{"tail the deploy log", "Sleep 23 minutes"}})
+	n.state.put(alive, sessionState{Cwd: cwd, Tasks: []string{"still mine"}})
+	n.state.put(herdrOne, sessionState{Cwd: filepath.Join(n.home, "src"), Tasks: []string{"not an assistant"}})
 	n.procs[alive] = &assistantProc{id: alive}
 	sent := map[string]string{}
 	n.recoverAssistantTasks(func(id, text string) error { sent[id] = text; return nil })
@@ -155,9 +315,8 @@ func tasksHub(t *testing.T, n *Node, hub map[string]sessionState) {
 // for a notification that cannot come (#6306).
 func TestRecoverAssistantTasksKeptWhenTheTellFails(t *testing.T) {
 	const lost = "11111111-2222-3333-4444-000000000001"
-	hub := map[string]sessionState{lost: {Cwd: "/home/u/.persona/assistant", Tasks: []string{"watch CI until it finishes"}}}
-
 	n := assistantNode(t)
+	hub := map[string]sessionState{lost: {Cwd: identity.AssistantDir(n.home), Tasks: []string{"watch CI until it finishes"}}}
 	tasksHub(t, n, hub)
 	n.state.merge(hub)
 	tries := 0
@@ -176,6 +335,7 @@ func TestRecoverAssistantTasksKeptWhenTheTellFails(t *testing.T) {
 	}
 
 	next := assistantNode(t) // the next connection loads what the hub kept
+	next.home = n.home
 	tasksHub(t, next, hub)
 	next.state.merge(hub)
 	told := map[string]int{}
@@ -198,11 +358,12 @@ func TestRecoverAssistantTasksKeptWhenTheTellFails(t *testing.T) {
 // re-armed while being told is its new list and stays.
 func TestRecoverAssistantTasksClearedOnceTold(t *testing.T) {
 	const lost, rearmed = "11111111-2222-3333-4444-000000000001", "11111111-2222-3333-4444-000000000002"
-	hub := map[string]sessionState{
-		lost:    {Cwd: "/home/u/.persona/assistant", Tasks: []string{"tail the deploy log"}},
-		rearmed: {Cwd: "/home/u/.persona/assistant", Tasks: []string{"watch CI until it finishes"}},
-	}
 	n := assistantNode(t)
+	cwd := identity.AssistantDir(n.home)
+	hub := map[string]sessionState{
+		lost:    {Cwd: cwd, Tasks: []string{"tail the deploy log"}},
+		rearmed: {Cwd: cwd, Tasks: []string{"watch CI until it finishes"}},
+	}
 	tasksHub(t, n, hub)
 	n.state.merge(hub)
 	told := map[string]int{}

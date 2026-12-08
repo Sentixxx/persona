@@ -35,6 +35,7 @@ type codexConn struct {
 	p            *assistantProc
 	key          string // what the persona MCP server reports as its session until the thread exists (resolveAssistantKey)
 	memDir       string // the assistant's memory, shared with Claude (codexMemoryPrompt)
+	resumeSource codexSource
 	nextID       int64
 	writeMessage func([]byte) error
 	ended        <-chan struct{}

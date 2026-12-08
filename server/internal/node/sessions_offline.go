@@ -301,27 +301,36 @@ func (n *Node) codexAssistantsAtRestIn(seen map[string]bool, pass *codexListPass
 	n.state.mu.Lock()
 	cwds := map[string]string{}
 	for id, st := range n.state.Sessions {
-		if !seen[id] && validID(id) && (identity.IsAssistantDir(st.Cwd) || st.AssistantStartID != "") {
+		if !seen[id] && validID(id) && (st.Cwd != "" || st.AssistantStartID != "" || canRestoreCodexAssistant(st)) {
 			cwds[id] = st.Cwd
 		}
 	}
 	n.state.mu.Unlock()
 	keep := n.keptSessions()
 	type cand struct {
-		id, path string
-		st       os.FileInfo
+		id, path, cwd string
+		st            os.FileInfo
 	}
 	var cands []cand
-	for id := range cwds {
-		path := n.codexPathIn(id, pass)
+	for id, stored := range cwds {
+		cwd := n.resolvedCodexAssistantDir(id, sessionState{Cwd: stored}, pass)
+		if cwd == "" {
+			continue
+		}
+		src, ok := n.codexAssistantResumeSource(id, pass)
+		if !ok {
+			continue
+		}
+		path := rolloutPathIn(src.home, src.thread, pass)
 		if path == "" {
 			continue
 		}
-		st, err := os.Stat(path)
-		if err != nil || !keep[id] && time.Since(st.ModTime()) > offlineWindow {
+		st, err := pass.stat(path)
+		if err != nil || filepath.Base(filepath.Dir(path)) == "archived_sessions" ||
+			!keep[id] && time.Since(st.ModTime()) > offlineWindow {
 			continue
 		}
-		cands = append(cands, cand{id, path, st})
+		cands = append(cands, cand{id, path, cwd, st})
 	}
 	sort.Slice(cands, func(i, j int) bool { return cands[i].st.ModTime().After(cands[j].st.ModTime()) })
 	var out []proto.Session
@@ -334,7 +343,7 @@ func (n *Node) codexAssistantsAtRestIn(seen map[string]bool, pass *codexListPass
 		}
 		m := n.meta(c.path, c.st)
 		s := proto.Session{
-			SessionID: c.id, Title: m.title, Cwd: cwds[c.id], Status: proto.StatusOffline, Model: m.model, Agent: "codex",
+			SessionID: c.id, Title: m.title, Cwd: c.cwd, Status: proto.StatusOffline, Model: m.model, Agent: "codex",
 			LastText: snippet(m.lastText), UpdatedAt: lastUsed(m, c.st), Rev: c.st.Size(),
 		}
 		s.Activity, s.ActivityAt = m.activityOf()
