@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"path"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
@@ -16,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/project/projectadapt"
+	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessiontree"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
@@ -275,9 +278,96 @@ func (c *Component) listProjectAssignments(w http.ResponseWriter, r *http.Reques
 			c.writeProjectStoreError(w, err)
 			return
 		}
+	} else if len(out.Assignments) > 0 {
+		c.enrichProjectMemberTitles(ctx, st, out.Assignments)
 	}
 	markProjectSuggestionActions(out.Assignments)
 	apierr.WriteJSON(w, out)
+}
+
+func (c *Component) enrichProjectMemberTitles(ctx context.Context, st ProjectStore, rows []assistantwire.ProjectAssignment) {
+	needSession := false
+	for i := range rows {
+		if rows[i].SubjectKind == "session" && (rows[i].Title == "" || rows[i].NodeKey == "") {
+			needSession = true
+			break
+		}
+	}
+
+	var live map[string]proto.Session
+	var nodesByKey map[string]proto.SessionTreeNode
+	if needSession {
+		live = make(map[string]proto.Session)
+		for _, s := range c.projectLiveSessions(nil, false) {
+			if s.SessionID == "" {
+				continue
+			}
+			live[db.ProjectSessionKey(s.MachineID, s.SessionID)] = s
+			if phys, _ := c.host.ResolvePhysicalMachine(s.MachineID); phys != "" {
+				live[db.ProjectSessionKey(phys, s.SessionID)] = s
+			}
+		}
+		if nodes, err := c.projectInventoryNodes(ctx, st); err == nil {
+			nodesByKey = make(map[string]proto.SessionTreeNode, len(nodes))
+			for _, n := range nodes {
+				if n.SessionID == "" {
+					continue
+				}
+				nodesByKey[db.ProjectSessionKey(n.MachineID, n.SessionID)] = n
+				if n.ResumeHandle != "" {
+					nodesByKey[db.ProjectSessionKey(sessiontree.RuntimeMachine(n), n.ResumeHandle)] = n
+				}
+			}
+		}
+	}
+
+	for i := range rows {
+		a := &rows[i]
+		switch a.SubjectKind {
+		case "session":
+			sid := string(a.SubjectID)
+			vis, hasVis := live[sid]
+			node, hasNode := nodesByKey[sid]
+			if !hasVis && hasNode && node.ResumeHandle != "" {
+				vis, hasVis = live[db.ProjectSessionKey(sessiontree.RuntimeMachine(node), node.ResumeHandle)]
+			}
+			if a.Title == "" {
+				a.Title = cmp.Or(
+					strings.TrimSpace(vis.Title),
+					strings.TrimSpace(node.Title),
+					baseDirTitle(vis.Cwd),
+					baseDirTitle(node.Workspace.Path),
+				)
+			}
+			if a.NodeKey == "" && hasNode {
+				a.NodeKey = string(node.EntityRef())
+			}
+		case "todo":
+			if a.Title == "" {
+				if todo, found, _ := c.host.TodoSummary(ctx, string(a.SubjectID), false); found {
+					a.Title = strings.TrimSpace(todo.title)
+				}
+			}
+		case "inbox_item":
+			if a.Title == "" {
+				if item, err := c.host.ProjectInboxItem(ctx, string(a.SubjectID)); err == nil && item != nil {
+					a.Title = strings.TrimSpace(item.title)
+				}
+			}
+		}
+	}
+}
+
+func baseDirTitle(p string) string {
+	clean := strings.TrimRight(strings.TrimSpace(strings.ReplaceAll(p, "\\", "/")), "/")
+	if clean == "" {
+		return ""
+	}
+	base := path.Base(clean)
+	if base == "." || base == "/" {
+		return ""
+	}
+	return base
 }
 
 // markProjectSuggestionActions flags model suggestions the owner can confirm

@@ -228,9 +228,8 @@ describe("Project detail page and Move-to assignment API", () => {
     act(() => root.render(<ProjectsPage id="persona-web" onToggleSidebar={() => {}} />));
     await flush();
 
-    // Header: name, status, scope, Project Master link.
+    // Header: name, status, Project Master link.
     expect(host.textContent).toContain("Persona Web");
-    expect(host.textContent).toContain("Belongs: web UI, sidebar, projects.");
     const masterLink = host.querySelector<HTMLAnchorElement>("[data-project-master-link]");
     expect(masterLink?.getAttribute("href")).toBe("/persona/dir-web");
 
@@ -332,11 +331,12 @@ describe("Project detail page and Move-to assignment API", () => {
       todoTab.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }));
     });
     await flush();
-    expect(inboxTab.getAttribute("aria-selected")).toBe("true");
-    expect(inboxTab.tabIndex).toBe(0);
+    const settingsTab = host.querySelector<HTMLButtonElement>("#project-tab-settings")!;
+    expect(settingsTab.getAttribute("aria-selected")).toBe("true");
+    expect(settingsTab.tabIndex).toBe(0);
 
     act(() => {
-      inboxTab.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true }));
+      settingsTab.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true }));
     });
     await flush();
     expect(sessionTab.getAttribute("aria-selected")).toBe("true");
@@ -757,6 +757,10 @@ describe("Project detail page and Move-to assignment API", () => {
     act(() => root.render(<ProjectsPage id="persona-web" onToggleSidebar={() => {}} />));
     await flush();
 
+    // Switch to Rules & settings tab to inspect project rules.
+    act(() => host.querySelector<HTMLButtonElement>("#project-tab-settings")!.click());
+    await flush();
+
     // Only rules targeting persona-web appear in the Rules section.
     const rulesSection = host.querySelector("[data-project-rules-section]");
     expect(rulesSection?.querySelector('[data-project-rule-row="rule-web"]')).not.toBeNull();
@@ -821,6 +825,10 @@ describe("Project detail page and Move-to assignment API", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     act(() => root.render(<ProjectsPage id="persona-web" onToggleSidebar={() => {}} />));
+    await flush();
+
+    // Switch to Rules & settings tab to inspect pool and escalation metadata.
+    act(() => host.querySelector<HTMLButtonElement>("#project-tab-settings")!.click());
     await flush();
 
     // Header shows pool and escalation metadata.
@@ -968,7 +976,13 @@ describe("Leader settings", () => {
     vi.stubGlobal("fetch", fetchMock);
     act(() => root.render(<ProjectsPage id={id} onToggleSidebar={() => {}} />));
     await flush();
-    const section = host.querySelector("[data-project-manager]");
+    const settingsTab = host.querySelector<HTMLButtonElement>("#project-tab-settings");
+    if (settingsTab) {
+      act(() => settingsTab.click());
+      await flush();
+    }
+    const sections = [...host.querySelectorAll("[data-project-manager]")];
+    const section = sections[sections.length - 1];
     expect(section?.textContent).toContain("~/source");
     expect(section?.textContent).toContain("example-model");
     expect(section?.querySelector("a")?.getAttribute("href")).toBe("/persona/manager-session?machine=computer");

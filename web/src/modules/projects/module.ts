@@ -7,6 +7,7 @@ const zh = () => currentLanguage() !== "en";
 
 export const projectsModule: ModuleDescriptor = {
   id: "projects",
+  needs: ["session-tree"],
   title: () => t("sidebar.nav_projects"),
   description: () =>
     zh()
