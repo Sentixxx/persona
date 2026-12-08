@@ -551,6 +551,8 @@ func TestCodexListPreservesSnapshotAcrossLiveOwnershipAndRuntimeClaims(t *testin
 		n.agents = map[string]host.Agent{}
 		n.mu.Unlock()
 		n.codices.index.mu.Lock()
+		// This fixture models a persistent stall, beyond the brief-contention snapshot grace.
+		n.codices.index.refreshGrace = time.Nanosecond
 		if s := n.codices.index.homes[slowHome]; s != nil {
 			s.fresh = time.Time{}
 		}
@@ -612,6 +614,8 @@ func TestCodexListPreservesSnapshotAcrossLiveOwnershipAndRuntimeClaims(t *testin
 
 		// 3. Home stalls and runtime claim is gone: cached unknown-status row must still appear.
 		n.codices.index.mu.Lock()
+		// This fixture models a persistent stall, beyond the brief-contention snapshot grace.
+		n.codices.index.refreshGrace = time.Nanosecond
 		if s := n.codices.index.homes[slowHome]; s != nil {
 			s.fresh = time.Time{}
 		}
@@ -659,6 +663,8 @@ func TestCodexListPreservesSnapshotAcrossLiveOwnershipAndRuntimeClaims(t *testin
 		n.agents = map[string]host.Agent{}
 		n.mu.Unlock()
 		n.codices.index.mu.Lock()
+		// This fixture models a persistent stall, beyond the brief-contention snapshot grace.
+		n.codices.index.refreshGrace = time.Nanosecond
 		if s := n.codices.index.homes[slowHome]; s != nil {
 			s.fresh = time.Time{}
 		}
