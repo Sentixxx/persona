@@ -31,13 +31,16 @@ import (
 	"github.com/nwverse/persona/server/internal/nodegraphwire"
 	"github.com/nwverse/persona/server/internal/project/projectadapt"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/roleswire"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
 type memProjectHost struct {
 	*platformtest.FakeBase
-	graph *nodegraph.MemGraph
+	graph       *nodegraph.MemGraph
+	roles       roleswire.ScopeClient
+	noAutoStart bool
 
 	mu             sync.Mutex
 	settings       SettingsView
@@ -98,9 +101,15 @@ func newTestProjectsComponent(t *testing.T, h *memProjectHost) (*Component, *htt
 	return c, sp.Mux
 }
 
-func (h *memProjectHost) HasHub() bool                            { return true }
-func (h *memProjectHost) RunningContext() (context.Context, bool) { return context.Background(), true }
-func (h *memProjectHost) Graph() nodegraph.Port                   { return h.graph }
+func (h *memProjectHost) HasHub() bool { return true }
+func (h *memProjectHost) RunningContext() (context.Context, bool) {
+	if h.noAutoStart {
+		return nil, false
+	}
+	return context.Background(), true
+}
+func (h *memProjectHost) Graph() nodegraph.Port        { return h.graph }
+func (h *memProjectHost) Roles() roleswire.ScopeClient { return h.roles }
 func (h *memProjectHost) Settings(context.Context) SettingsView {
 	h.mu.Lock()
 	defer h.mu.Unlock()

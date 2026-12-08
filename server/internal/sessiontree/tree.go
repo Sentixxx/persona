@@ -399,6 +399,25 @@ func normalizeRootPolicy(in proto.SessionTreePolicy) (proto.SessionTreePolicy, e
 	return out, nil
 }
 
+// ApplyPolicyUpdate updates a managed root's policy and residency independently of its runtime fields.
+// A nil policy changes residency alone, including when clearing an obsolete binding.
+func ApplyPolicyUpdate(node proto.SessionTreeNode, policy *proto.SessionTreePolicy, resident bool) (proto.SessionTreeNode, error) {
+	if policy != nil {
+		if node.Depth != 0 || node.Observed || node.Kind != proto.SessionTreeKindSession ||
+			node.Workspace.Mode != proto.WorkspaceModeSharedRO || node.HandoverPending || node.SuccessorRef != "" {
+			return proto.SessionTreeNode{}, fmt.Errorf("%w: the bound session is not a managed shared read-only root", ErrInvalidState)
+		}
+		normalized, err := normalizeRootPolicy(*policy)
+		if err != nil {
+			return proto.SessionTreeNode{}, err
+		}
+		normalized.PolicyArtifact = node.Policy.PolicyArtifact
+		node.Policy = normalized
+	}
+	node.Resident = resident
+	return node, nil
+}
+
 func normalizeWorkspace(in proto.SessionWorkspaceBinding, allowWrite bool, isRoot bool) (proto.SessionWorkspaceBinding, error) {
 	if in.AutoCommit {
 		return proto.SessionWorkspaceBinding{}, ErrAutoCommitForbidden

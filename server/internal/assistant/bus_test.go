@@ -19,6 +19,8 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/projectshost"
+	"github.com/nwverse/persona/server/internal/roleshost"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -46,10 +48,63 @@ func TestRoutesAreTheWireOnes(t *testing.T) {
 				path != "/api/v1/assistant/health/tell" && path != "/api/v1/assistant/health/workouts"
 		})
 	}
+	if !s.rolesOn() { // the Roles module's routes are served only when the roles module is loaded (roles_layer.go)
+		want = slices.DeleteFunc(want, func(r string) bool {
+			_, path, _ := strings.Cut(r, " ")
+			return path == "/api/v1/roles" || strings.HasPrefix(path, "/api/v1/roles/")
+		})
+	}
+	if !s.projectsOn {
+		want = slices.DeleteFunc(want, isProjectsRoute)
+	}
 	slices.Sort(got)
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
 		t.Fatalf("the assistant serves %v\nthe hub relays %v", got, want)
+	}
+}
+
+func isProjectsRoute(pattern string) bool {
+	_, path, _ := strings.Cut(pattern, " ")
+	for _, base := range []string{"/api/v1/projects", "/api/v1/project-rules", "/api/v1/assistant/routing"} {
+		if path == base || strings.HasPrefix(path, base+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func TestProjectsModuleSwitch(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		off  []string
+		want bool
+	}{
+		{name: "default", want: projectshost.InBuild()},
+		{name: "roles off", off: []string{roleshost.ModuleID}, want: projectshost.InBuild()},
+		{name: "projects off", off: []string{projectshost.ModuleID}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := New(Options{ModulesOff: tc.off})
+			routes := s.Routes()
+			for _, route := range assistantwire.Routes {
+				if isProjectsRoute(route) && slices.Contains(routes, route) != tc.want {
+					t.Errorf("route %q availability should be %v", route, tc.want)
+				}
+			}
+			if got := slices.Contains(s.moduleFeatures(), "module.projects"); got != tc.want {
+				t.Errorf("Projects feature = %v, want %v", got, tc.want)
+			}
+			if !tc.want {
+				w := httptest.NewRecorder()
+				r := httptest.NewRequest(http.MethodGet, "/api/v1/projects", nil)
+				r.Header.Set(RoleHeader, roleFull)
+				s.ServeHTTP(w, r)
+				if w.Code != http.StatusNotFound {
+					t.Errorf("GET /api/v1/projects = %d, want 404: %s", w.Code, w.Body)
+				}
+			}
+		})
 	}
 }
 

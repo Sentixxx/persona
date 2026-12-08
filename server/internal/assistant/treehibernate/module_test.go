@@ -11,6 +11,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/domainkit/defect"
 	"github.com/nwverse/persona/server/internal/nodegraph"
+	"github.com/nwverse/persona/server/internal/nodegraphwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessiontree"
 )
@@ -90,15 +91,21 @@ func TestModuleRegistrationAndIdleHibernatePass(t *testing.T) {
 	dev := assistantwire.Device{ID: "box", Reachable: true, SessionTreeLifecycle: true}
 	base.SetDevices(dev)
 	now := time.Now().UTC()
-	base.SetSessions("box", proto.Session{
-		MachineID: "box", SessionID: "child-idle", Status: proto.StatusIdle,
-		LastText: "done", Rev: 1, UpdatedAt: now.Add(-150 * time.Minute),
-	})
-	var stopped bool
+	base.SetSessions("box",
+		proto.Session{
+			MachineID: "box", SessionID: "child-idle", Status: proto.StatusIdle,
+			LastText: "done", Rev: 1, UpdatedAt: now.Add(-150 * time.Minute),
+		},
+		proto.Session{
+			MachineID: "box", SessionID: "resident-idle", Status: proto.StatusIdle,
+			LastText: "resident work", Rev: 1, UpdatedAt: now.Add(-150 * time.Minute),
+		},
+	)
+	stopCalls := 0
 	base.HandleCalls(func(_ context.Context, _, method string, _ any) (any, error) {
 		switch method {
 		case assistantwire.DeviceSessionTreeStop:
-			stopped = true
+			stopCalls++
 			tval := true
 			return map[string]any{"stopped": &tval}, nil
 		case "session.screen":
@@ -126,16 +133,40 @@ func TestModuleRegistrationAndIdleHibernatePass(t *testing.T) {
 		ParentMachineID: "box", ParentSessionID: "root-1", MachineID: "box", SessionID: "child-idle", Title: "Idle",
 	}, now.Add(-3*time.Hour))
 	child.ResumeHandle = "child-idle"
+	resident := proto.SessionTreeNode{
+		MachineID: "box", SessionID: "resident-idle", ParentMachineID: "box", ParentSessionID: "root-1",
+		RootMachineID: "box", RootSessionID: "root-1", Depth: 1, Kind: proto.SessionTreeKindSession,
+		State: proto.SessionTreeStateActive, CreatedAt: now.Add(-3 * time.Hour), UpdatedAt: now.Add(-150 * time.Minute),
+		ResumeHandle: "resident-idle",
+	}
 	_ = platformtest.PutTreeNode(ctx, g, root, false)
 	_ = platformtest.PutTreeNode(ctx, g, child, false)
+	_ = platformtest.PutTreeNode(ctx, g, resident, false)
+	residentGraphNode, err := g.GetNode(ctx, nodegraphwire.SessionNodeID("box", "resident-idle"))
+	if err != nil || residentGraphNode == nil {
+		t.Fatalf("load resident graph node: node=%+v err=%v", residentGraphNode, err)
+	}
+	residentGraphNode.Labels["resident"] = "true"
+	if _, err := g.UpsertNode(ctx, *residentGraphNode); err != nil {
+		t.Fatalf("label resident graph node: %v", err)
+	}
+	residentForSchedule := resident
+	residentForSchedule.Resident = true
+	if err := comp.ScheduleHibernateDue(ctx, residentForSchedule, now, proto.HibernateReasonIdleTimeout, 3*time.Hour); err != nil {
+		t.Fatalf("ScheduleHibernateDue(resident): %v", err)
+	}
 
 	decisions := comp.RunPass(ctx, now)
-	if len(decisions) != 1 || !stopped {
-		t.Fatalf("RunPass = %+v (stopped=%v), want 1 hibernation", decisions, stopped)
+	if len(decisions) != 1 || stopCalls != 1 {
+		t.Fatalf("RunPass = %+v (stopCalls=%d), want only the non-resident hibernated", decisions, stopCalls)
 	}
 	got, _ := platformtest.GetTreeNode(ctx, g, "box", "child-idle")
 	if !got.Hibernated || got.Hibernating {
 		t.Fatalf("after RunPass node = hibernated:%v hibernating:%v, want true/false", got.Hibernated, got.Hibernating)
+	}
+	residentAfter, _ := platformtest.GetTreeNode(ctx, g, "box", "resident-idle")
+	if residentAfter == nil || !residentAfter.Resident || residentAfter.Hibernated || residentAfter.Hibernating {
+		t.Fatalf("after RunPass resident node = %+v, want resident and live", residentAfter)
 	}
 }
 

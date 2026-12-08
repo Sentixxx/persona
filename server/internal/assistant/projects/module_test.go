@@ -19,6 +19,7 @@ import (
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/nodegraph"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/roleswire"
 	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
@@ -29,6 +30,7 @@ type stubHost struct {
 
 func (stubHost) HasHub() bool                            { return false }
 func (stubHost) RunningContext() (context.Context, bool) { return nil, false }
+func (stubHost) Roles() roleswire.ScopeClient            { return nil }
 func (h stubHost) Graph() nodegraph.Port {
 	if h.graph == nil {
 		return nil

@@ -43,9 +43,11 @@ import (
 	"github.com/nwverse/persona/server/internal/modelhttp"
 	"github.com/nwverse/persona/server/internal/moduleswitch"
 	"github.com/nwverse/persona/server/internal/nodegraphwire"
+	"github.com/nwverse/persona/server/internal/projectshost"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/remoteimage"
+	"github.com/nwverse/persona/server/internal/roleshost"
 	"github.com/nwverse/persona/server/internal/secretkey"
 	"github.com/nwverse/persona/server/internal/sessiontree"
 )
@@ -372,9 +374,11 @@ type Service struct {
 	// execution pools module layer, nil without it (execpool_layer.go); lastGood is the conversations' last known good execution (execution_lastgood.go).
 	execChannels execChannelBook
 	execPools    execpoolhost.Layer
+	roles        roleshost.Layer
 	// lastGood: see execChannels.
 	lastGood      lastGoodBook
 	projectsComp  atomic.Pointer[projects.Component] // projects/: project catalog, rules/sorting, manager lifecycle, session routing
+	projectsOn    bool                               // Projects provider linked and enabled at construction
 	treeComps     atomic.Pointer[sessionTreeBundle]  // hierarchy, references, treehibernate, treeretry, treehandover, worktreediff, observeddiscovery
 	contextFilter contextDirFilterBook               // context_dir_filter.go: path-level Assistant context & wakeup filter
 	// noBackground: there is no background supervisor whatever the setting says, so the main conversation gets its
@@ -571,6 +575,7 @@ func New(o Options) *Service {
 	sharedGraph := s.newNodeGraph()
 	s.initTreeComponents(sharedGraph)
 	s.projectsComp.Store(projects.New(projectsHost{Service: s, graph: sharedGraph}))
+	s.projectsOn = projectshost.Enabled(o.ModulesOff)
 	s.inbox.lang = func() i18n.Lang { return s.lang(context.Background()) }
 	s.remoteImages = remoteimage.New(remoteimage.Options{CacheDir: o.RemoteImageCache, Logf: o.Logf, DoH: s.remoteImageDoH})
 	if _, ok := s.store().(logicalConversationStore); ok && s.devs != nil {
@@ -654,7 +659,11 @@ func New(o Options) *Service {
 	reg.Register(externalSourceRoutes{service: s})
 	reg.Register(integrationRoutes{s: s})
 	reg.Register(turnchanges.NewModule(s)) // the Changed files card's switch (#23287)
-	reg.Register(projects.NewModule(s.projects()))
+	// The composition root omits this provider under persona_without_projects and persona_core_only.
+	// ModulesOff can also disable the component's routes and hooks. Core callers still use the project data.
+	if s.projectsOn {
+		reg.Register(projects.NewModule(s.projects()))
+	}
 	s.registerTreeModules(reg)
 	s.resourceRoutes()
 	s.repositoryRoutes()
@@ -683,6 +692,7 @@ func New(o Options) *Service {
 	s.searchRoutes()
 	s.historyRoutes()
 	reg.Register(newInboxModule(s)) // the Inbox's routes, bus methods, hooks and snapshot part (inbox_module.go)
+	s.loadRoles(sharedGraph, o.ModulesOff)
 	reg.BindGraph(sharedGraph)
 	s.modelConfigRoutes()
 	s.purposeHealthRoutes()

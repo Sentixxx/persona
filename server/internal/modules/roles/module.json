@@ -1,0 +1,9 @@
+{
+  "$schema": "../../../../schema/module.schema.json",
+  "id": "roles",
+  "api": 1,
+  "origin": "builtin",
+  "default": "on",
+  "title": "Roles",
+  "feature": "module.roles"
+}

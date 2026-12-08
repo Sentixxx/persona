@@ -22,6 +22,7 @@ import (
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/nodegraph"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/roleswire"
 	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
@@ -272,6 +273,7 @@ type Host interface {
 	HasHub() bool
 	RunningContext() (context.Context, bool)
 	Graph() nodegraph.Port
+	Roles() roleswire.ScopeClient
 
 	// Settings, machines, fleet, and conversations
 	Settings(ctx context.Context) SettingsView
@@ -365,6 +367,7 @@ type Component struct {
 	sorting   projectSortBook
 	routing   sessionRoutingBook
 	lifecycle sync.Mutex
+	rolesSync sync.Mutex
 }
 
 // New constructs a projects Component backed by host. A nil host is a defect.

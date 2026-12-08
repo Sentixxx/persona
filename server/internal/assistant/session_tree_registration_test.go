@@ -150,6 +150,9 @@ func TestSessionTreeRegistrationBackfillIsIdempotent(t *testing.T) {
 	ctx := t.Context()
 	store := &memStore{}
 	s := New(Options{Store: func() Store { return store }})
+	if err := s.projectStore().InitializeProjectTree(ctx, "box", "main"); err != nil {
+		t.Fatal(err)
+	}
 	if err := store.PutSetting(ctx, agentArchivesKey, map[string]agentArchive{
 		runtimeListID("box", "archive"): {Archived: true, Session: proto.Session{MachineID: "box", SessionID: "archive"}},
 	}); err != nil {
@@ -224,6 +227,7 @@ func TestSessionTreeRegistrationHasOneObservationWriter(t *testing.T) {
 }
 
 func TestProjectSortAllIsOwnerOnly(t *testing.T) {
+	requireProjects(t)
 	s := New(Options{})
 	for _, tc := range []struct {
 		role string

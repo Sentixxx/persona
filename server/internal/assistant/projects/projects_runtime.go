@@ -87,6 +87,7 @@ func (c *Component) openProjectManager(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, http.StatusConflict, i18n.Err("project.conflict"))
 		return
 	}
+	c.syncProjectRoles(ctx, p)
 	p = c.projectManagerRecord(ctx, p)
 	if p.Manager.State == assistantwire.ProjectManagerNeedsDevice {
 		writeProjectManagerState(w, http.StatusConflict, p.Manager.State, i18n.Err("project.manager_needs_device"))
@@ -158,6 +159,7 @@ func (c *Component) projectManagerHandback(ctx context.Context, p assistantwire.
 // A retired direction keeps its address and history. Only its open
 // supervision assignments and live routing role are handed back.
 func (c *Component) retireProjectManager(ctx context.Context, p assistantwire.ProjectRecord) {
+	c.syncProjectRoles(ctx, p)
 	if !c.host.HasHub() && c.host.Store() == nil {
 		return
 	}

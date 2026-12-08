@@ -80,6 +80,9 @@ func graphLabelsFromTree(n proto.SessionTreeNode, isProjectRoot bool) map[string
 	if n.Observed {
 		labels["observed"] = "true"
 	}
+	if n.Resident {
+		labels["resident"] = "true"
+	}
 	if isProjectRoot {
 		labels["role"] = "project_root"
 		labels["hidden_in_tree"] = "true"

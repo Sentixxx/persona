@@ -26,6 +26,7 @@ internal/proto
 internal/recordingwire
 internal/relayproto
 internal/repositorywire
+internal/roleswire
 internal/rpc
 internal/sessionhost
 internal/wireids

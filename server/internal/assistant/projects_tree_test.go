@@ -24,6 +24,9 @@ import (
 func projectTreeRequest(t *testing.T, s *Service, method, path, body string, status int, into any) {
 	t.Helper()
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	if isProjectsRoute(method + " " + req.URL.Path) {
+		requireProjects(t)
+	}
 	req.Header.Set(RoleHeader, roleFull)
 	w := httptest.NewRecorder()
 	s.ServeHTTP(w, req)
@@ -38,6 +41,7 @@ func projectTreeRequest(t *testing.T, s *Service, method, path, body string, sta
 }
 
 func TestProjectTreeFilesSessionsAndAttenuatesPolicy(t *testing.T) {
+	requireProjects(t)
 	ctx := t.Context()
 	s := New(Options{})
 	store := s.projectStore()
@@ -201,6 +205,7 @@ func TestProjectTreeRuleTargetByNodeKey(t *testing.T) {
 }
 
 func TestProjectTreeReportWakesManagerAndSiblingsStayHidden(t *testing.T) {
+	requireProjects(t)
 	ctx := t.Context()
 	f := newFakeHub().withMachine()
 	s := New(Options{Hub: f, Logf: testLogf(t)})

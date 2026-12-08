@@ -47,6 +47,7 @@ module briefing
 module session-tree
 module execution-pools
 module projects
+module roles
 
 # Module roots: each directory below them is the module of that name.
 go server/internal/modules/*/... *
@@ -306,6 +307,7 @@ go server/internal/procs core
 go server/internal/promptcontent core
 go server/internal/project core
 go server/internal/project/projectadapt core
+go server/internal/projectshost core
 go server/internal/prompts core
 go server/internal/proto core
 go server/internal/proxyproto core
@@ -321,6 +323,8 @@ go server/internal/relayproto core
 go server/internal/remoteimage core
 go server/internal/repositorywire core
 go server/internal/resourcequeue core
+go server/internal/roleshost core
+go server/internal/roleswire core
 go server/internal/rpc core
 go server/internal/runtimepkg core
 go server/internal/runtimepkg/gen core

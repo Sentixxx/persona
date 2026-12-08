@@ -602,3 +602,78 @@ func TestKernelReconcileProcessDoesNotOverwriteConcurrentUpdate(t *testing.T) {
 		t.Fatalf("concurrent update was clobbered: %+v", got)
 	}
 }
+
+func TestKernelResidentLabelFencesHibernateSignalAndPass(t *testing.T) {
+	ctx := context.Background()
+	t0 := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	k := newFakeKernel(t0)
+	base := platformtest.NewBase(t)
+	dev := assistantwire.Device{ID: "box", Reachable: true, SessionTreeLifecycle: true}
+	base.SetDevices(dev)
+	base.SetSessions("box", proto.Session{
+		MachineID: "box", SessionID: "resident-child", Status: proto.StatusIdle,
+		LastText: "finished", Rev: 1, UpdatedAt: t0.Add(-3 * time.Hour),
+	})
+
+	var stopCalls int
+	base.HandleCalls(func(_ context.Context, _, method string, _ any) (any, error) {
+		if method == assistantwire.DeviceSessionTreeStop {
+			stopCalls++
+			stopped := true
+			return map[string]any{"stopped": &stopped}, nil
+		}
+		return map[string]any{"text": "idle", "status": "idle", "to_seq": 1}, nil
+	})
+	host := &kernelStubHost{FakeBase: base, graph: k, devices: []assistantwire.Device{dev}}
+	comp := treehibernate.New(host)
+
+	root, err := sessiontree.ValidateRoot(proto.SessionTreeRootRequest{MachineID: "box", SessionID: "root-1"}, t0.Add(-3*time.Hour))
+	if err != nil {
+		t.Fatalf("ValidateRoot: %v", err)
+	}
+	child, err := sessiontree.ValidateSpawn([]proto.SessionTreeNode{root}, proto.SessionTreeSpawnRequest{
+		ParentMachineID: "box", ParentSessionID: "root-1", MachineID: "box", SessionID: "resident-child", Title: "Resident",
+	}, t0.Add(-3*time.Hour))
+	if err != nil {
+		t.Fatalf("ValidateSpawn: %v", err)
+	}
+	child.ResumeHandle = "resident-child"
+	if err := platformtest.PutTreeNode(ctx, k, root, false); err != nil {
+		t.Fatalf("PutTreeNode(root): %v", err)
+	}
+	if err := platformtest.PutTreeNode(ctx, k, child, false); err != nil {
+		t.Fatalf("PutTreeNode(child): %v", err)
+	}
+
+	// Queue while the metadata is non-resident, then mark the graph label to cover a delayed signal
+	// racing with a resident designation from an older metadata payload.
+	if err := comp.ScheduleHibernateDue(ctx, child, t0.Add(-time.Second), proto.HibernateReasonIdleTimeout, 3*time.Hour); err != nil {
+		t.Fatalf("ScheduleHibernateDue: %v", err)
+	}
+	residentNode := child
+	residentNode.Resident = true
+	if err := comp.ScheduleHibernateDue(ctx, residentNode, t0, proto.HibernateReasonIdleTimeout, 3*time.Hour); err != nil {
+		t.Fatalf("ScheduleHibernateDue(resident): %v", err)
+	}
+	graphNode, err := k.GetNode(ctx, nodegraphwire.SessionNodeID("box", "resident-child"))
+	if err != nil || graphNode == nil {
+		t.Fatalf("GetNode: node=%+v err=%v", graphNode, err)
+	}
+	graphNode.Labels["resident"] = "true"
+	if _, err := k.UpsertNode(ctx, *graphNode); err != nil {
+		t.Fatalf("mark graph node resident: %v", err)
+	}
+
+	decisions := comp.RunPass(ctx, t0)
+	if len(decisions) != 0 || stopCalls != 0 {
+		t.Fatalf("RunPass = %+v (stopCalls=%d), want no resident hibernation", decisions, stopCalls)
+	}
+	got, err := platformtest.GetTreeNode(ctx, k, "box", "resident-child")
+	if err != nil || got == nil || !got.Resident || got.Hibernated || got.Hibernating {
+		t.Fatalf("resident node after pass = %+v, err=%v", got, err)
+	}
+	cancelled, err := k.ListSignals(ctx, nodegraphwire.SignalFilter{Kind: nodegraphwire.SignalHibernateDue, State: nodegraphwire.SignalCancelled})
+	if err != nil || len(cancelled) != 1 {
+		t.Fatalf("cancelled resident hibernate signals = %+v, err=%v; want one cancelled", cancelled, err)
+	}
+}
