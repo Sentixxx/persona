@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"reflect"
@@ -314,7 +315,8 @@ func TestProjectStoreRejectsConcurrentProjectChanges(t *testing.T) {
 	}
 	for _, status := range []string{"paused", "archived", "merged", "active"} {
 		t.Run(status, func(t *testing.T) {
-			ctx := t.Context()
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
 			p, err := store.CreateProject(ctx, assistantwire.ProjectRecord{
 				ProjectSpec: assistantwire.ProjectSpec{ID: assistantwire.ProjectID("work-" + status), Status: "active"}, CreatedAt: at,
 			})
@@ -326,31 +328,50 @@ func TestProjectStoreRejectsConcurrentProjectChanges(t *testing.T) {
 				Source: "rule", UpdatedAt: at,
 			}
 			filing := projectTestFiling(proposed).AtProjectRevision(p.Revision)
-			deciding, updated := make(chan struct{}), make(chan struct{})
-			result := make(chan error, 1)
-			go func() {
-				_, err := store.AssignProject(ctx, filing, "sorter", func(old *assistantwire.ProjectAssignment, a assistantwire.ProjectAssignment) (assistantwire.ProjectAssignmentChange, error) {
-					close(deciding)
-					<-updated
-					return acceptProjectTestDecision(old, a)
-				})
-				result <- err
-			}()
-			select {
-			case <-deciding:
-			case err := <-result:
-				t.Fatalf("assignment did not reach the transaction decision: %v", err)
-			case <-time.After(3 * time.Second):
-				close(updated)
-				t.Fatal("assignment did not reach the transaction decision")
+			// Catalog writes serialize before the pure filing decision. Commit an
+			// edit while the stale filing waits for that lock, then check its fence.
+			tx, err := d.pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(context.Background())
+			if err := lockProjectsForWrite(ctx, tx); err != nil {
+				t.Fatal(err)
 			}
 			p.Status, p.Name = status, "Updated"
 			if status == "merged" {
 				p.MergedInto = other.ID
 			}
-			_, err = store.UpdateProject(ctx, p)
-			close(updated)
-			if err != nil {
+			if _, err := updateProjectTx(ctx, tx, p); err != nil {
+				t.Fatal(err)
+			}
+			var editorPID int
+			if err := tx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&editorPID); err != nil {
+				t.Fatal(err)
+			}
+			result := make(chan error, 1)
+			go func() {
+				_, err := store.AssignProject(ctx, filing, "sorter", acceptProjectTestDecision)
+				result <- err
+			}()
+			for {
+				var waiting bool
+				if err := d.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+					WHERE datname = current_database() AND $1::int = ANY(pg_blocking_pids(pid)))`, editorPID).Scan(&waiting); err != nil {
+					t.Fatal(err)
+				}
+				if waiting {
+					break
+				}
+				select {
+				case err := <-result:
+					t.Fatalf("filing did not wait for the catalog edit: %v", err)
+				case <-ctx.Done():
+					t.Fatal("filing did not reach the catalog lock")
+				case <-time.After(10 * time.Millisecond):
+				}
+			}
+			if err := tx.Commit(ctx); err != nil {
 				t.Fatal(err)
 			}
 			if err := <-result; !errors.Is(err, ErrProjectConflict) {
