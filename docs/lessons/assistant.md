@@ -1300,6 +1300,9 @@ managed name. For a managed Antigravity launcher, the node needs the companion's
 Antigravity's legacy MCP proxy answers an empty `persona_call` itself. Test that path with a large catalog, keep its
 reply within the runtime's limit, and keep deferred schemas discoverable through a narrower lookup.
 
+A smaller dispatcher also makes smaller tools eligible for eager loading. Keep command gates and essential
+Assistant tools ahead of optional helpers, and test the real catalog against the unchanged eager byte budget.
+
 ## A CLI that ends normally may have answered with its own error (#18444)
 
 Reply translation on an Antigravity launcher failed with a generic 502 while the connection test said the launcher

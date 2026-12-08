@@ -467,6 +467,33 @@ describe('MCP proxy assistant alwaysLoad filtering', { timeout: 15_000 }, () => 
     assert.deepEqual(JSON.parse(via.result.content[0].text), { name: 'kb_get', args: {} })
   })
 
+  it('prioritizes essential assistant tools when a smaller dispatcher admits optional helpers', async (t) => {
+    const sizedTool = (name, bytes) => {
+      const tool = { name, description: '', inputSchema: { type: 'object', properties: {} }, _meta: { 'anthropic/alwaysLoad': true } }
+      tool.description = 'x'.repeat(bytes - toolBytes(tool))
+      return tool
+    }
+    const essential = [
+      sizedTool('ask_user', 2000), sizedTool('notify_user', 2000), sizedTool('agents_list', 2000),
+      sizedTool('agent_read', 900), sizedTool('todo_list', 700), sizedTool('todo_get', 900),
+      sizedTool('kb_search', 1200), sizedTool('kb_get', 900), sizedTool('conversations_list', 900),
+    ]
+    // This helper was hidden by the old 439-byte dispatcher. The query-enabled dispatcher is smaller,
+    // making it eligible, but admitting it first would crowd kb_search out of the 16 KB budget.
+    const optional = sizedTool('conversation_read', 439)
+    const { call } = proxied(t, [optional, ...essential, sizedTool('chat_api', 1000), bigTool('mail_search', 'Search mail.')])
+    const declared = (await call('tools/list', {})).result.tools
+    assert.deepEqual(declared.map((tool) => tool.name), [...essential.map((tool) => tool.name), 'chat_api', 'persona_call'])
+    const dispatch = declared.find((tool) => tool.name === 'persona_call')
+    assert.ok(toolBytes(optional) > toolBytes(dispatch), 'optional helper is eligible for eager loading')
+    assert.ok(declared.reduce((sum, tool) => sum + toolBytes(tool) + 256, 0) <= 16_000)
+    assert.ok(declared.every((tool) => tool === dispatch || toolBytes(tool) > toolBytes(dispatch)), 'persona_call stays smallest')
+    const discovered = await call('tools/call', { name: 'persona_call', arguments: { query: 'conversation_read' } })
+    assert.match(discovered.result.content[0].text, /- conversation_read:/)
+    const forwarded = await call('tools/call', { name: 'persona_call', arguments: { name: 'conversation_read', arguments: { id: 'chat' } } })
+    assert.deepEqual(JSON.parse(forwarded.result.content[0].text), { name: 'conversation_read', args: { id: 'chat' } })
+  })
+
   it('caps assistant alwaysLoad declarations to stay within agy eager budget and keeps command gates + core tools eager', async (t) => {
     const goldenDir = fileURLToPath(new URL('../../../server/internal/hub/testdata/prompts/mcp_tools/assistant', import.meta.url))
     const coreNames = new Set([

@@ -60,6 +60,7 @@ const AGENT_BUDGET = 26e3;
 const ASST_GATE = /_api$/;
 const ASST_CORE = /^(?:ask_user|notify_user|agents_list)$/;
 const ASST_HOT = /^(?:agent_read|todo_list|todo_get|kb_search|kb_get|conversations_list|conversation_read|interaction_answer)$/;
+const ASST_HELPER = /^(?:conversation_read|interaction_answer)$/;
 const ASST_BUDGET = 16e3;
 
 const AGENT_MODE = process.argv[2] === "--agent";
@@ -234,7 +235,8 @@ createInterface({ input: child.stdout, crlfDelay: 1 / 0 }).on("line", (line) => 
               (ASST_GATE.test(t.name) ? gate : ASST_CORE.test(t.name) ? core : ASST_HOT.test(t.name) ? hot : rest).push(i);
             }
           });
-          hot.sort((x, y) => size(all[x]) - size(all[y]));
+          // Reserve essential tools before optional helpers, even when a smaller dispatcher admits more helpers.
+          hot.sort((x, y) => Number(ASST_HELPER.test(all[x].name)) - Number(ASST_HELPER.test(all[y].name)) || size(all[x]) - size(all[y]));
           for (const i of [...gate, ...core, ...hot, ...rest]) {
             const w = size(all[i]) + 256;
             if (budget + w <= cap) {
