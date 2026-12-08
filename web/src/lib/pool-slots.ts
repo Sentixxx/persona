@@ -89,7 +89,7 @@ export interface PoolSlotGroup {
   id: string;
   labelKey: string;
   order: number;
-  /** Open on first visit (the user's own folding is kept per browser). */
+  /** Open on first visit (default open; the user's own folding is kept per browser). */
   defaultOpen?: boolean;
 }
 

@@ -522,6 +522,8 @@ describe("PoolsStudioView local sign-in model alignment", () => {
     });
     await flush();
 
+    await act(async () => { host.querySelector<HTMLButtonElement>('[data-testid="pool-usage-entry"]')!.click(); });
+    await flush();
     const mainSlotSelect = host.querySelector('select[aria-label="主对话"]') as HTMLSelectElement;
     expect(mainSlotSelect).toBeTruthy();
     await act(async () => {
@@ -553,7 +555,7 @@ describe("PoolsStudioView local sign-in model alignment", () => {
     storeMocks.session = undefined;
   });
 
-  it("renders and saves the auto-naming API pool slot in the folded background group without dropping triage_pool_id", async () => {
+  it("renders and saves the auto-naming API pool slot on the usage page without dropping triage_pool_id", async () => {
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
       const method = (init?.method ?? "GET").toUpperCase();
@@ -631,13 +633,16 @@ describe("PoolsStudioView local sign-in model alignment", () => {
     });
     await flush();
 
-    // Background slots sit in their own group, folded by default; the folded header says how many are set.
+    // The slots live on the "Where pools are used" page, opened from the top of the pool list.
     expect(host.querySelector('select[aria-label="自动命名"]')).toBeNull();
-    expect(host.querySelector('[data-testid="pool-slot-group-summary-background"]')?.textContent).toContain("2/3");
-    const moreBtn = host.querySelector<HTMLButtonElement>('[data-testid="pool-slot-group-toggle-background"]');
-    expect(moreBtn?.getAttribute("aria-expanded")).toBe("false");
-    await act(async () => { moreBtn!.click(); });
+    const entry = host.querySelector<HTMLButtonElement>('[data-testid="pool-usage-entry"]');
+    expect(entry).toBeTruthy();
+    await act(async () => { entry!.click(); });
     await flush();
+    expect(entry!.getAttribute("aria-pressed")).toBe("true");
+    expect(host.querySelector('[data-testid="pool-slot-group-summary-background"]')?.textContent).toContain("2/3");
+    // The pools the slots name say so in the list.
+    expect(host.querySelectorAll('[data-testid="pool-usage-badge"]').length).toBe(1);
 
     const namingSelect = host.querySelector('select[aria-label="自动命名"]') as HTMLSelectElement;
     expect(namingSelect).toBeTruthy();

@@ -238,5 +238,13 @@
   "pool_slot_lark_agent": "Lark Agent",
   "pool_slot_lark_agent_hint": "Where Agents started from Lark with /agent run",
   "pool_slot_lark_agent_inherit": "Follows Default Agent",
-  "pool_slot_follows": "{follows} · {pool}"
+  "pool_slot_follows": "{follows} · {pool}",
+  "pool_board_hint": "Every place that runs on a pool. A change here saves right away.",
+  "pool_kind_api_short": "API",
+  "pool_slot_new_api_short": "New pool",
+  "pool_optgroup_api_pools": "Pure API pools",
+  "pool_optgroup_node_pools": "Node pools",
+  "pool_optgroup_api_direct": "Direct API channels",
+  "pool_optgroup_providers": "Direct providers / CLIs",
+  "pool_used_by_separator": ", "
 }

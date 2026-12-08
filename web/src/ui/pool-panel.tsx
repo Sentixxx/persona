@@ -5,6 +5,10 @@ import { t } from "../i18n";
 import type { PoolPanelPool, PoolSlotKind } from "../lib/pool-slots";
 import { cx } from "./atoms";
 
+/** The pool picker's look on Pools Studio's usage page and in its panels: a quiet field, not a bordered box. */
+export const poolSelectClass =
+  "h-8 w-full min-w-0 cursor-pointer rounded-control bg-field px-2.5 text-[12.5px] text-ink shadow-inset-field outline-none focus:shadow-[inset_0_0_0_1px_var(--accent)] disabled:cursor-default disabled:opacity-60 sm:w-[200px]";
+
 export interface PoolPanelRow {
   id: string;
   label: string;
@@ -14,14 +18,14 @@ export interface PoolPanelRow {
 }
 
 export function PoolPanelList({ rows, loading, empty }: { rows: readonly PoolPanelRow[]; loading: boolean; empty: string }) {
-  if (loading) return <p className="text-[12px] text-ink-3">{t("execution.pool_panel_loading")}</p>;
-  if (rows.length === 0) return <p className="text-[12px] text-ink-3">{empty}</p>;
+  if (loading) return <p className="px-4 py-3 text-[12px] text-ink-3">{t("execution.pool_panel_loading")}</p>;
+  if (rows.length === 0) return <p className="px-4 py-3 text-[12px] text-ink-3">{empty}</p>;
   return (
-    <ul className="max-h-64 divide-y divide-hairline/70 overflow-y-auto" data-testid="pool-panel-list">
+    <ul className="max-h-72 divide-y divide-line overflow-y-auto" data-testid="pool-panel-list">
       {rows.map((r) => (
-        <li key={r.id} className="flex items-center gap-3 py-1.5">
+        <li key={r.id} className="flex items-center gap-3 py-2 pr-4 pl-8">
           <div className="min-w-0 flex-1">
-            <div className="truncate text-[12.5px] text-ink">{r.label}</div>
+            <div className="truncate text-[12.5px] text-ink-2">{r.label}</div>
             {r.detail && <div className="truncate text-[11px] text-ink-3">{r.detail}</div>}
           </div>
           {r.control}
@@ -58,9 +62,7 @@ export function PoolPanelSelect({
       value={value}
       disabled={disabled}
       onChange={(e) => onChange(e.target.value)}
-      className={cx(
-        "h-7 max-w-[200px] shrink-0 rounded-control border border-hairline bg-surface px-2 text-[12px] text-ink outline-none focus:border-[var(--accent)] disabled:opacity-60",
-      )}
+      className={cx(poolSelectClass, "max-sm:max-w-[55%]")}
     >
       <option value="">{emptyText}</option>
       {value && !allowed.some((p) => p.id === value) && <option value={value}>{value}</option>}

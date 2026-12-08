@@ -4,8 +4,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { initI18n, t } from "../../i18n";
 import { EXECUTION_POOL_SLOTS } from "../../lib/execution-pools";
-import { registerPoolBindingSlot, registerPoolPanel, resetPoolSlotsForTest, purposePoolSlot, type PoolBindingContext, type PoolPanelProps } from "../../lib/pool-slots";
-import { POOL_SLOTS_FOLD_KEY, PoolSlotsBoard, PoolUsageBadge, usePoolSlots } from "./PoolSlotsBoard";
+import { poolBindingSlots, registerPoolBindingSlot, registerPoolPanel, resetPoolSlotsForTest, purposePoolSlot, type PoolBindingContext, type PoolPanelProps } from "../../lib/pool-slots";
+import { POOL_SLOTS_FOLD_KEY, PoolSlotsBoard, poolSlotsSummary, PoolUsageBadge, usePoolSlots } from "./PoolSlotsBoard";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -55,27 +55,22 @@ afterEach(() => {
 });
 
 describe("PoolSlotsBoard", () => {
-  it("keeps only the assistant group open at first and says what folded groups hold", async () => {
+  it("opens every group at first, says what each holds, and remembers a folded one", async () => {
     await act(async () => root.render(<Harness />));
     await flush();
     expect(q('[data-binding="chat"]')).not.toBeNull();
-    expect(q('[data-binding="triage"]')).toBeNull();
+    expect(q('[data-binding="naming"]')).not.toBeNull();
     expect(q('[data-testid="pool-slot-group-summary-background"]')?.textContent).toBe(t("execution.pool_group_bound", { bound: 1, total: 3 }));
     await click('[data-testid="pool-slot-group-toggle-background"]');
-    expect(q('[data-binding="naming"]')).not.toBeNull();
-    expect(JSON.parse(localStorage.getItem(POOL_SLOTS_FOLD_KEY)!)).toMatchObject({ "group:background": true });
-  });
-
-  it("folds the whole board and remembers it", async () => {
-    await act(async () => root.render(<Harness />));
-    await flush();
-    await click('[data-testid="pool-slots-board-toggle"]');
-    expect(q('[data-pool-slot-group]')).toBeNull();
+    expect(q('[data-binding="naming"]')).toBeNull();
+    expect(q('[data-testid="pool-slot-group-summary-background"]')).not.toBeNull();
+    expect(JSON.parse(localStorage.getItem(POOL_SLOTS_FOLD_KEY)!)).toMatchObject({ "group:background": false });
     act(() => root.unmount());
     root = createRoot(host);
     await act(async () => root.render(<Harness />));
     await flush();
-    expect(q('[data-pool-slot-group]')).toBeNull();
+    expect(q('[data-binding="naming"]')).toBeNull();
+    expect(q('[data-binding="chat"]')).not.toBeNull();
   });
 
   it("counts a panel's references folded and loads the panel only when opened", async () => {
@@ -93,14 +88,15 @@ describe("PoolSlotsBoard", () => {
     await act(async () => root.render(<Harness />));
     await flush();
     expect(q('[data-testid="pool-slot-group-summary-work"]')?.textContent).toBe(t("execution.pool_group_refs", { count: 2 }));
-    await click('[data-testid="pool-slot-group-toggle-work"]');
     expect(q('[data-testid="pool-panel-summary-demo.panel"]')?.textContent).toBe(t("execution.pool_panel_summary", { count: 2, pools: 1 }));
     expect(load).not.toHaveBeenCalled();
     await click('[data-testid="pool-panel-toggle-demo.panel"]');
     expect(load).toHaveBeenCalledTimes(1);
     expect(q('[data-testid="demo-panel"]')?.textContent).toBe("1");
     // The pool card mark counts the main chat slot and both projects.
-    expect(q('[data-testid="badge-node-a"] [data-testid="pool-usage-badge"]')?.textContent).toBe(t("execution.pool_used_by_count", { count: 3 }));
+    const badge = q('[data-testid="badge-node-a"] [data-testid="pool-usage-badge"]');
+    expect(badge?.textContent).toBe("3");
+    expect(badge?.getAttribute("aria-label")).toBe(t("execution.pool_used_by_count", { count: 3 }));
   });
 
   it("leaves out what a module registered while that module is not present", async () => {
@@ -114,9 +110,8 @@ describe("PoolSlotsBoard", () => {
     registerPoolBindingSlot({ id: "follow.slot", group: "connectors", labelKey: "x", hintKey: "y", inheritFrom: "agent", purposeIds: ["follow"], requiredKind: "node", read: () => "" });
     await act(async () => root.render(<Harness />));
     await flush();
-    expect(q('[data-testid="pool-slots-board-toggle"]')?.textContent).toContain(t("execution.pool_board_summary", { bound: 2, slots: 5, panels: 0 }));
     expect(q('[data-testid="pool-slot-group-summary-connectors"]')?.textContent).toBe("");
-    await click('[data-testid="pool-slot-group-toggle-connectors"]');
+    expect(poolSlotsSummary({ bindings: poolBindingSlots(), panels: [] } as never, ctx)).toEqual({ bound: 2, slots: 5, panels: 0 });
     expect(q('[data-binding="follow.slot"]')).not.toBeNull();
   });
 });
