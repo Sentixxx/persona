@@ -23,6 +23,21 @@ import (
 const agentArchivesKey = "sessions.archived"
 const agentArchiveTimeout = 3 * time.Second
 
+// Until the archive is first loaded there is no published snapshot to fall back on, and a list read that gives up
+// shows every archived row as live. The first load therefore gets a longer, still bounded budget, and a few quick
+// retries for a database blip (loadAgentArchivesCold); the manager also warms it in the background at startup
+// (warmAgentArchives), so a list request rarely meets a cold archive at all.
+const (
+	agentArchiveColdTimeout  = 10 * time.Second
+	agentArchiveColdAttempts = 3
+	agentArchiveColdBackoff  = 100 * time.Millisecond
+	agentArchiveWarmBackoff  = 500 * time.Millisecond
+	agentArchiveWarmMaxWait  = 30 * time.Second
+)
+
+// errNoArchiveStore is a manager without its database yet: retrying it within one request does not help.
+var errNoArchiveStore = errors.New("no database")
+
 type archiveSourceCtxKey struct{}
 
 func withArchiveSource(ctx context.Context, src *proto.ArchiveSource) context.Context {
@@ -186,7 +201,7 @@ func (svc *Service) loadAgentArchivesLocked(ctx context.Context) error {
 	}
 	store := svc.archiveStore()
 	if store == nil {
-		return errors.New("no database")
+		return errNoArchiveStore
 	}
 	records := map[string]agentArchive{}
 	if _, err := store.Setting(ctx, agentArchivesKey, &records); err != nil {
@@ -208,10 +223,71 @@ func (svc *Service) loadAgentArchivesLocked(ctx context.Context) error {
 	return nil
 }
 
+// loadAgentArchivesCold is loadAgentArchivesLocked with a few short, backed-off retries while nothing has been
+// published yet (agentArchiveColdTimeout). Once a snapshot exists a failure is returned at once: readers fall back on
+// it. The gate is held; ctx bounds every attempt and wait.
+func (svc *Service) loadAgentArchivesCold(ctx context.Context) error {
+	b := &svc.agentArchives
+	backoff := agentArchiveColdBackoff
+	for attempt := 1; ; attempt++ {
+		err := svc.loadAgentArchivesLocked(ctx)
+		if err == nil || b.snapshot.Load() != nil || errors.Is(err, errNoArchiveStore) ||
+			attempt >= agentArchiveColdAttempts || ctx.Err() != nil {
+			return err
+		}
+		t := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return err
+		case <-t.C:
+		}
+		backoff *= 2
+	}
+}
+
+// warmAgentArchives loads the archive in the background as the manager starts, retrying with a capped backoff until
+// it is loaded or ctx ends, so the first list reads find a published snapshot instead of a cold archive. It never
+// blocks startup.
+func (svc *Service) warmAgentArchives(ctx context.Context) {
+	svc.warmAgentArchivesEvery(ctx, agentArchiveWarmBackoff, agentArchiveWarmMaxWait)
+}
+
+func (svc *Service) warmAgentArchivesEvery(ctx context.Context, backoff, maxWait time.Duration) {
+	b := &svc.agentArchives
+	logged := false
+	for b.snapshot.Load() == nil {
+		err := func() error {
+			attempt, cancel := context.WithTimeout(ctx, agentArchiveColdTimeout)
+			defer cancel()
+			if err := b.lock(attempt); err != nil {
+				return err
+			}
+			defer b.unlock()
+			return svc.loadAgentArchivesLocked(attempt)
+		}()
+		if err == nil || ctx.Err() != nil {
+			return
+		}
+		if !logged {
+			svc.logf("warm agent archives: %v (retrying)", err)
+			logged = true
+		}
+		t := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return
+		case <-t.C:
+		}
+		backoff = min(backoff*2, maxWait)
+	}
+}
+
 func (svc *Service) saveAgentArchivesLocked(ctx context.Context, records map[string]agentArchive) error {
 	store := svc.archiveStore()
 	if store == nil {
-		return errors.New("no database")
+		return errNoArchiveStore
 	}
 	n := svc.agentArchives.writes.Add(1)
 	for key, rec := range records {
@@ -301,28 +377,20 @@ func (a archiveApplied) whole() []proto.Session {
 // applyArchives applies the archive to list (archivedSessions); rest: the keys of the archive's rows list does not
 // have are wanted too.
 func (svc *Service) applyArchives(ctx context.Context, machine string, list []proto.Session, mark uint64, rest bool) (archiveApplied, bool, error) {
-	ctx, cancel := context.WithTimeout(ctx, agentArchiveTimeout)
-	defer cancel()
 	b := &svc.agentArchives
-	// listed stays a variable of its own until the result is made: escape analysis follows a struct as one, and
-	// listed leaks (tailKeys keeps parts of it), which would take the caller's list to the heap with it.
+	timeout := agentArchiveTimeout
+	if b.snapshot.Load() == nil {
+		timeout = agentArchiveColdTimeout // nothing to fall back on yet (loadAgentArchivesCold)
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	if err := b.lock(ctx); err != nil {
-		records := b.snapshot.Load()
-		if records == nil {
-			return archiveApplied{list: list}, false, err
-		}
-		listed := markAgentArchives(machine, list, *records, nil, mark)
-		var t archiveTail
-		if rest {
-			t.keys = tailKeys(machine, *records, listed)
-			t.restored, t.archived = splitTail(*records, t.keys)
-		}
-		return archiveApplied{list: list, records: *records, of: records, listed: listed, tail: t.keys, restored: t.restored,
-			archived: t.archived}, false, err
+		return appliedFromSnapshot(machine, list, b.snapshot.Load(), mark, rest), false, err
 	}
 	defer b.unlock()
-	if err := svc.loadAgentArchivesLocked(ctx); err != nil {
-		return archiveApplied{list: list}, false, err
+	if err := svc.loadAgentArchivesCold(ctx); err != nil {
+		// As when the gate is busy: the records last published still hide what was archived.
+		return appliedFromSnapshot(machine, list, b.snapshot.Load(), mark, rest), false, err
 	}
 	if len(b.records) == 0 {
 		return archiveApplied{list: list, of: b.snapshot.Load()}, false, nil
@@ -401,6 +469,25 @@ func (svc *Service) applyArchives(ctx context.Context, machine string, list []pr
 	}
 	return archiveApplied{list: list, records: b.records, of: of, listed: listed, tail: t.keys, restored: t.restored,
 		archived: t.archived}, next != nil && saveErr == nil, saveErr
+}
+
+// appliedFromSnapshot is the archive applied to list from the records last published, when the records cannot be
+// read now (the gate is busy or the load failed): marks only, no restores written. Without a snapshot it is list as
+// it is.
+func appliedFromSnapshot(machine string, list []proto.Session, records *map[string]agentArchive, mark uint64, rest bool) archiveApplied {
+	if records == nil {
+		return archiveApplied{list: list}
+	}
+	// listed stays a variable of its own until the result is made: escape analysis follows a struct as one, and
+	// listed leaks (tailKeys keeps parts of it), which would take the caller's list to the heap with it.
+	listed := markAgentArchives(machine, list, *records, nil, mark)
+	var t archiveTail
+	if rest {
+		t.keys = tailKeys(machine, *records, listed)
+		t.restored, t.archived = splitTail(*records, t.keys)
+	}
+	return archiveApplied{list: list, records: *records, of: records, listed: listed, tail: t.keys, restored: t.restored,
+		archived: t.archived}
 }
 
 // archivedInventory is machine's whole list with the archive applied (archivedSessions), its children folded under
