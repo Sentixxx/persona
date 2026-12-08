@@ -111,6 +111,9 @@ func SessionTreeNodeFromGraphNode(n nodegraphwire.Node) (proto.SessionTreeNode, 
 	if n.Labels["resident"] == "true" {
 		out.Resident = true
 	}
+	if n.Labels["observed"] == "true" {
+		out.Observed = true
+	}
 	return out, true
 }
 

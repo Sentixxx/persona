@@ -97,6 +97,10 @@ func (b dbBacking) ListSessionTreeNodes(ctx context.Context, limit int) ([]proto
 	return st.SessionTreeListAll(ctx, limit)
 }
 
+type observedTreeBacking interface {
+	SessionTreeInsertObserved(context.Context, proto.SessionTreeNode) (proto.SessionTreeNode, error)
+}
+
 func (b dbBacking) UpsertSessionTreeNode(ctx context.Context, node proto.SessionTreeNode) (proto.SessionTreeNode, error) {
 	st := b.tree()
 	if st == nil {
@@ -107,6 +111,11 @@ func (b dbBacking) UpsertSessionTreeNode(ctx context.Context, node proto.Session
 		return proto.SessionTreeNode{}, err
 	}
 	if existing == nil {
+		if node.Observed {
+			if obs, ok := st.(observedTreeBacking); ok {
+				return obs.SessionTreeInsertObserved(ctx, node)
+			}
+		}
 		pol := node.Policy
 		if node.Depth == 0 {
 			return st.SessionTreeUpsertRoot(ctx, proto.SessionTreeRootRequest{

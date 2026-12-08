@@ -1,8 +1,10 @@
 package db
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -74,6 +76,74 @@ func insertObservedSession(ctx context.Context, tx pgx.Tx, n proto.SessionTreeNo
 		return false, nil
 	}
 	return true, syncSessionTreeGraphNodeTx(ctx, tx, n)
+}
+
+// SessionTreeInsertObserved persists an observed (externally discovered) session tree node
+// without treating it as a tree-spawned managed child. It preserves observed=true,
+// observed_activity_at, state, hibernated, and an empty resume_handle.
+func (d *DB) SessionTreeInsertObserved(ctx context.Context, n proto.SessionTreeNode) (proto.SessionTreeNode, error) {
+	mid := strings.TrimSpace(n.MachineID)
+	sid := strings.TrimSpace(n.SessionID)
+	if mid == "" || sid == "" {
+		return proto.SessionTreeNode{}, sessiontree.ErrInvalidRef
+	}
+	n.MachineID, n.SessionID = mid, sid
+	n.ParentMachineID = strings.TrimSpace(n.ParentMachineID)
+	n.ParentSessionID = strings.TrimSpace(n.ParentSessionID)
+	n.RootMachineID = cmp.Or(strings.TrimSpace(n.RootMachineID), mid)
+	n.RootSessionID = cmp.Or(strings.TrimSpace(n.RootSessionID), sid)
+	if n.Kind == "" {
+		n.Kind = proto.SessionTreeKindSession
+	}
+	if n.State == "" {
+		n.State = proto.SessionTreeStateActive
+	}
+	if n.Workspace.Mode == "" {
+		n.Workspace.Mode = proto.WorkspaceModeSharedRO
+	}
+	now := time.Now().UTC()
+	if n.CreatedAt.IsZero() {
+		n.CreatedAt = now
+	}
+	if n.UpdatedAt.IsZero() {
+		n.UpdatedAt = n.CreatedAt
+	}
+	n.Observed = true
+	n.ResumeHandle = ""
+
+	var saved proto.SessionTreeNode
+	err := pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+		inserted, ok, err := scanSessionTreeNode(tx.QueryRow(ctx, `INSERT INTO session_tree_nodes (
+				machine_id, session_id, parent_machine, parent_session, root_machine, root_session,
+				depth, kind, title, repo, workspace_mode, workspace_base_cwd,
+				max_depth, max_active_children, max_tree_active, allow_write, allow_outbound,
+				state, hibernated, observed, created_at, updated_at, observed_activity_at
+			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,true,$20,$21,$22)
+			ON CONFLICT (machine_id, session_id) DO NOTHING
+			RETURNING `+sessionTreeCols,
+			n.MachineID, n.SessionID, n.ParentMachineID, n.ParentSessionID, n.RootMachineID, n.RootSessionID,
+			n.Depth, string(n.Kind), n.Title, n.Repo, string(n.Workspace.Mode), n.Workspace.BaseCWD,
+			n.Policy.MaxDepth, n.Policy.MaxActiveChildren, n.Policy.MaxTreeActive,
+			n.Policy.AllowWrite, n.Policy.AllowOutbound,
+			string(n.State), n.Hibernated, n.CreatedAt, n.UpdatedAt, nullableTime(n.ObservedActivityAt)))
+		if err != nil {
+			return err
+		}
+		if !ok {
+			existing, err := sessionTreeNodeTx(ctx, tx, sessiontree.NodeKey{MachineID: mid, SessionID: sid})
+			if err != nil {
+				return err
+			}
+			saved = existing
+			return nil
+		}
+		if err := syncSessionTreeGraphNodeTx(ctx, tx, inserted); err != nil {
+			return err
+		}
+		saved = inserted
+		return nil
+	})
+	return saved, err
 }
 
 // KnownProjectSessions pages saved runtime rows, transcript identities, and
