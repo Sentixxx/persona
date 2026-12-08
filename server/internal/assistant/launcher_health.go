@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/turnfailure"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -751,45 +752,10 @@ func (s *Service) launcherUnusable(ctx context.Context, machine, launcher string
 
 // ---- classifying ----
 
-var launcherErrorKinds = []struct {
-	kind string
-	re   *lazyre.Regexp
-}{
-	// First: its markers are specific to the node's onboarding messages (node/claudeonboarding.go). Both the Chinese
-	// and the English message carry hasCompletedOnboarding, so no Chinese literal is needed here (i18n baseline).
-	{errKindOnboarding, lazyre.New(`hasCompletedOnboarding|first-run setup`)},
-	// Then the limit: its words name no other cause, and its line may carry a prefix ("Error: …"). Claude Code's own
-	// line ("You've hit your session limit · resets 4:20pm (…)", an older "Claude AI usage limit reached|…") and
-	// Codex's (its message, its error kinds in a rollout and the app-server). A gateway's 429, "rate limit" or "quota"
-	// is not a subscription's limit and stays in its class.
-	{errKindUsageLimit, lazyre.New(`(?i)\byou(?:'|’)ve hit your [^·\n.]{0,40}\blimit\b|usage limit reached|usage_limit_exceeded|usageLimitExceeded|\bindividual quota reached\b`)},
-	// Before model_route: an exhausted upstream pool message may also name the requested model ("no eligible upstream
-	// account for model …"), which is a pool outage rather than a bad model name (#13372).
-	{errKindUpstream, lazyre.New(`(?i)no other eligible account|no eligible upstream|upstream attempt budget`)},
-	{errKindModelRoute, lazyre.New(`(?i)bare claude model name|cannot be routed|no account match|model[^.\n]{0,60}(not found|not supported|not available|does not exist|unknown)|unknown model|invalid model`)},
-	{errKindAuth, lazyre.New(`(?i)\b40[13]\b|invalid (or missing )?(api[ _-]?key|x-api-key|token|bearer)|authentication_error|unauthori[sz]ed|not logged in|please run /login|token (has )?expired|permission_error|forbidden|requires \w+ auth|no \w+ auth token|auth login`)},
-	// A JSON-RPC "Method not found" is a CLI that predates a method its runtime calls (an Antigravity CLI without
-	// session/set_mode, #14533): updating the CLI is the fix.
-	{errKindCLIOutdated, lazyre.New(`(?i)unknown option|unrecognized option|unexpected argument|method not found|please (update|upgrade)|(update|upgrade) (claude|codex|your)|version[^.\n]{0,40}(too old|no longer supported|not supported|outdated)|minimum (required )?version|requires (a )?newer`)},
-	{errKindTimeout, lazyre.New(`(?i)context deadline exceeded|deadline exceeded|timed? ?out|秒内没有回答`)},
-}
-
 // classifyLauncherError names the class of a launcher's error, the first that matches. A CLI's own quota line (agy's
 // "⚠ RESOURCE_EXHAUSTED (code 429): …", proto.CLIErrorKind) is its account's limit, as the Antigravity runtime
 // classes the same error in a turn: nothing on the machine is broken, so no repair is tried (#18444).
-func classifyLauncherError(text string) string {
-	if kind, _ := proto.CLIErrorKind(text); kind == proto.CLIErrorQuota {
-		return errKindUsageLimit
-	} else if kind == proto.CLIErrorSignedOut {
-		return errKindAuth
-	}
-	for _, k := range launcherErrorKinds {
-		if k.re.MatchString(text) {
-			return k.kind
-		}
-	}
-	return errKindOther
-}
+func classifyLauncherError(text string) string { return turnfailure.ClassifyLauncherError(text) }
 
 var nativeNotLoggedInRe = lazyre.New(`(?i)not logged in|please run /login|missing bearer|401\s+unauthori[sz]ed|\bunauthori[sz]ed\b|unauthenticated|auth_required|no oauth token|no \w+ auth token|requires \w+ auth|auth login|codex_not_logged_in|sign in|please log in|authentication_error|invalid (or missing )?(api[ _-]?key|x-api-key|token|bearer)|token (has )?expired`)
 

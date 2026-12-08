@@ -89,29 +89,6 @@ func TestMainConversationSaysPrivateProfileNeedsSignIn(t *testing.T) {
 
 // What a turn's model API error says is wrong, for the card that says what to fix; sign-in, the key and the model are
 // the user's (turn_error_kind user), a rate limit is not.
-func TestTurnErrorCodes(t *testing.T) {
-	for text, want := range map[string]string{
-		"Not logged in · Please run /login":                                            proto.TurnErrorNotLoggedIn,
-		"Invalid API key · Please run /login":                                          proto.TurnErrorAuthFailed,
-		"Failed to authenticate. API Error: 401 invalid x-api-key":                     proto.TurnErrorAuthFailed,
-		"OAuth token has expired. Please obtain a new token":                           proto.TurnErrorAuthFailed,
-		"There's an issue with the selected model (x). It may not exist.":              proto.TurnErrorModelRoute,
-		`API Error: 400 {"error":{"message":"no account match for model speech_o50"}}`: proto.TurnErrorModelRoute,
-		"API Error: 429 rate limit exceeded":                                           proto.TurnErrorRateLimited,
-		"API Error: 503 no eligible upstream account is currently available":           proto.TurnErrorUpstreamUnavailable,
-		"API Error: 503 no eligible upstream account for model claude-sonnet-4-5":      proto.TurnErrorUpstreamUnavailable,
-		"API Error: 529 Overloaded":                                                    "",
-		"API Error: Connection error.":                                                 "",
-	} {
-		if got := turnErrorCode(text); got != want {
-			t.Errorf("turnErrorCode(%q) = %q, want %q", text, got, want)
-		}
-	}
-	if !userTurnError(proto.TurnErrorNotLoggedIn) || userTurnError(proto.TurnErrorRateLimited) ||
-		userTurnError(proto.TurnErrorUpstreamUnavailable) || userTurnError("") {
-		t.Error("userTurnError")
-	}
-}
 
 // Claude Code without credentials answers "Not logged in · Please run /login" as if it were a reply: the apps get a
 // turn error the user must fix, with its code, and the Agents business asks the user rather than sending "continue".

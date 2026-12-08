@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/ai"
+	"github.com/nwverse/persona/server/internal/assistant/turnfailure"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/modelretry"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -133,7 +134,7 @@ func outageCausedText(text string) bool {
 	if modelretry.AccountExhausted(text) || modelretry.UpstreamServerError(text) {
 		return true
 	}
-	return rateLimited.MatchString(text)
+	return turnfailure.RateLimited(text)
 }
 
 func sessionOutageCaused(c proto.Session) bool {

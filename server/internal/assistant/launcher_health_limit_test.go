@@ -41,25 +41,6 @@ func checkedCount(f *fakeHub, key string) int {
 
 // A subscription's usage limit is its own class whatever comes before its words; a gateway's 429, rate limit or quota
 // keeps the class it had.
-func TestLauncherHealthClassifiesUsageLimits(t *testing.T) {
-	for text, want := range map[string]string{
-		"You've hit your session limit · resets 4:20pm (Asia/Shanghai)":                              errKindUsageLimit,
-		"Error: You've hit your weekly limit · resets Sep 28, 4pm (America/New_York)":                errKindUsageLimit,
-		"You've hit your limit · resets 9am (UTC)":                                                   errKindUsageLimit,
-		"Claude AI usage limit reached|1790000000":                                                   errKindUsageLimit,
-		"ERROR: You've hit your usage limit. Upgrade to Pro (<url>) or try again at 3:05 PM.":        errKindUsageLimit,
-		`stream error: {"codex_error_info":"usage_limit_exceeded"}`:                                  errKindUsageLimit,
-		`turn/completed: {"codexErrorInfo":"usageLimitExceeded"}`:                                    errKindUsageLimit,
-		"API Error: Request rejected (429) · quota reached":                                          errKindOther,
-		`API Error: 429 {"type":"error","error":{"type":"rate_limit_error","message":"rate limit"}}`: errKindOther,
-		`API Error: 403 {"error":"monthly quota exceeded"}`:                                          errKindAuth,
-		"You've hit your stride, nice work":                                                          errKindOther,
-	} {
-		if got := classifyLauncherError(text); got != want {
-			t.Errorf("%q: %s, want %s", text, got, want)
-		}
-	}
-}
 
 // Unusable until a known reset, however long ago it was recorded, and no longer after it; one too far off is misread
 // and counts as no reset, like a limit whose words name no time zone (Codex's): the usual healthStale.

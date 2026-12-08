@@ -12,6 +12,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/turnfailure"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/devices"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -407,7 +408,7 @@ func modelRunRateLimitWords(words string) bool {
 	if modelRunClient4xx.MatchString(low) && !modelRunStatus429.MatchString(low) {
 		return false
 	}
-	if rateLimited.MatchString(words) {
+	if turnfailure.RateLimited(words) {
 		return true
 	}
 	return strings.Contains(low, "rate_limit") ||

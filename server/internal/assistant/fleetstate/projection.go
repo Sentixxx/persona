@@ -6,6 +6,7 @@ package fleetstate
 import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"slices"
+	"time"
 )
 
 func BackgroundState(state string, sess proto.Session) string {
@@ -77,4 +78,26 @@ func BackgroundRunning(sess proto.Session) bool {
 		}
 	}
 	return false
+}
+
+func AgentState(sess proto.Session, seenAt time.Time) string {
+	if sess.PendingInteractions > 0 || sess.Status == proto.StatusBlocked {
+		return proto.StateNeedsYou
+	}
+	switch sess.Status {
+	case proto.StatusWorking:
+		return proto.StateWorking
+	case proto.StatusDone:
+		// Archived sessions are at least read: never surface an archived turn as unread.
+		// The transcript stops changing when the turn ends, so updated_at is when it finished.
+		if sess.Archived || !seenAt.IsZero() && !seenAt.Before(sess.UpdatedAt.Add(-2*time.Second)) {
+			return proto.StateIdle
+		}
+		return proto.StateUnread
+	case proto.StatusIdle:
+		return proto.StateIdle
+	case proto.StatusOffline:
+		return proto.StateOffline
+	}
+	return proto.StateUnknown
 }

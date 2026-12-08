@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/fleetstate"
 	"github.com/nwverse/persona/server/internal/assistant/mcpdedup"
 	"github.com/nwverse/persona/server/internal/assistant/spaceorder/spaceorderadapt"
+	"github.com/nwverse/persona/server/internal/assistant/turnfailure"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/lazyre"
@@ -423,25 +424,7 @@ func (s *Service) fleetStart(ctx context.Context) {
 //	herdr done (finished, unseen in herdr) and not seen in the app since it finished → unread (green)
 //	herdr idle (seen in herdr), or done but seen in the app    → idle (gray)
 func agentState(sess proto.Session, seenAt time.Time) string {
-	if sess.PendingInteractions > 0 || sess.Status == proto.StatusBlocked {
-		return proto.StateNeedsYou
-	}
-	switch sess.Status {
-	case proto.StatusWorking:
-		return proto.StateWorking
-	case proto.StatusDone:
-		// Archived sessions are at least read: never surface an archived turn as unread.
-		// The transcript stops changing when the turn ends, so updated_at is when it finished.
-		if sess.Archived || !seenAt.IsZero() && !seenAt.Before(sess.UpdatedAt.Add(-2*time.Second)) {
-			return proto.StateIdle
-		}
-		return proto.StateUnread
-	case proto.StatusIdle:
-		return proto.StateIdle
-	case proto.StatusOffline:
-		return proto.StateOffline
-	}
-	return proto.StateUnknown
+	return fleetstate.AgentState(sess, seenAt)
 }
 
 // backgroundState projects live background work; foreground scheduling reads BackgroundWorking.
@@ -495,47 +478,9 @@ func latestTurnError(sess proto.Session) (text, kind string) {
 	return "", ""
 }
 
-// rateLimited: a turn error that says the requests came too fast or used up a limit.
-var rateLimited = lazyre.New(`(?i)\b429\b|rate[ _-]?limit|too many requests|usage limit`)
-
 // turnErrorCode is what a turn's model API error says is wrong, for a card that says what to fix (Session.TurnErrorCode,
 // docs/assistant/onboarding.md 5.2); "" when it does not say.
-func turnErrorCode(text string) string {
-	if code := proto.UnrecoverableTurnErrorCode(text); code != "" {
-		return code
-	}
-	t := strings.TrimSpace(text)
-	switch {
-	case strings.HasPrefix(strings.ToLower(t), "not logged in"):
-		return proto.TurnErrorNotLoggedIn
-	case strings.Contains(t, "There's an issue with the selected model"):
-		return proto.TurnErrorModelRoute
-	case assistantwire.ToolSearchRefused(t):
-		// Before the classes below: a gateway's words for it may say "not supported" next to "model". The node resent
-		// the turn once with every tool loaded and starts the conversation that way from now on (#10365).
-		return proto.TurnErrorToolSearchUnsupported
-	case assistantwire.ImageLimitErrorText(t):
-		// Accumulated pictures pushed the request past the model API's size or multi-image limit (#13045).
-		return proto.TurnErrorImagesTooLarge
-	case modelretry.AccountExhausted(t):
-		// Explicit upstream account-pool exhaustion (#13372): ahead of model_route in case the message also names the model.
-		return proto.TurnErrorUpstreamUnavailable
-	}
-	switch classifyLauncherError(t) { // the launcher health checks' classes (launcher_health.go)
-	case errKindUsageLimit:
-		return proto.TurnErrorRateLimited
-	case errKindUpstream:
-		return proto.TurnErrorUpstreamUnavailable
-	case errKindAuth:
-		return proto.TurnErrorAuthFailed
-	case errKindModelRoute:
-		return proto.TurnErrorModelRoute
-	}
-	if rateLimited.MatchString(t) {
-		return proto.TurnErrorRateLimited
-	}
-	return ""
-}
+func turnErrorCode(text string) string { return turnfailure.Code(text) }
 
 var fallbackModelMissing = lazyre.New(`(?i)\b404\b|\bmodel_not_found\b`)
 
@@ -584,13 +529,7 @@ func signedOut(c proto.Session) bool {
 
 // userTurnError: a turn error with code is the user's to fix; a rate limit passes (or is the user's when the
 // agent's record says so).
-func userTurnError(code string) bool {
-	switch code {
-	case proto.TurnErrorNotLoggedIn, proto.TurnErrorAuthFailed, proto.TurnErrorModelRoute, proto.TurnErrorModelFallbackUnavailable, proto.TurnErrorImagesTooLarge:
-		return true
-	}
-	return false
-}
+func userTurnError(code string) bool { return turnfailure.User(code) }
 
 type stateMark struct {
 	state string
