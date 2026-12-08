@@ -96,7 +96,7 @@ export function SessionTreeChatBar({ mid, sid, place }: ChatPageProps & { place:
       <Button
         tone="secondary"
         size="sm"
-        onClick={() => navigate({ name: "module", module: "session-tree", base: "session-tree", path: segments })}
+        onClick={() => navigate({ name: "session", mid, sid, view: "board" })}
       >
         {childCount > 0 ? t("session-tree.chatbar_board_count", { count: childCount }) : t("session-tree.chatbar_board")}
       </Button>

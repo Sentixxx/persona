@@ -21,6 +21,13 @@ describe("which view an agent's page draws", () => {
     expect(resolveView("term", "term", false)).toBe("term");
     expect(resolveView(undefined, "term", false)).toBe("chat");
   });
+  it("resolves board view when board is available, even without a terminal", () => {
+    expect(resolveView("board", "chat", false, true)).toBe("board");
+    expect(resolveView(undefined, "board", false, true)).toBe("board");
+    expect(resolveView("board", "chat", false, false)).toBe("chat");
+    expect(resolveView(undefined, "board", false, false)).toBe("chat");
+    expect(resolveView("chat", "board", false, true)).toBe("chat");
+  });
   it("flips", () => {
     expect(otherView("term")).toBe("chat");
     expect(otherView("chat")).toBe("term");
@@ -37,6 +44,8 @@ describe("the view remembered per agent", () => {
     expect(readView("m2", "a1", s)).toBeUndefined();
     rememberView("m1", "a1", "chat", s);
     expect(readView("m1", "a1", s)).toBe("chat");
+    rememberView("m1", "a1", "board", s);
+    expect(readView("m1", "a1", s)).toBe("board");
   });
   it("ignores a store that holds garbage", () => {
     const s = memory();

@@ -89,11 +89,11 @@ const SAMPLE_TREE: SessionTreeView = {
 };
 
 describe("session-tree module", () => {
-  it("registers as a zero-core-edit Persona module with route and chat.bar slot, outside primary sidebar nav", () => {
+  it("registers as a zero-core-edit Persona module with route, chat.bar, and chat.board slots, outside primary sidebar nav", () => {
     expect(sessionTree.id).toBe("session-tree");
     expect(sessionTree.routes?.[0]?.base).toBe("session-tree");
     expect(sessionTree.navItems ?? []).toEqual([]);
-    expect(sessionTree.chatSlots).toEqual(["chat.bar"]);
+    expect(sessionTree.chatSlots).toEqual(["chat.bar", "chat.board"]);
   });
 
   it("resolves multi-level nested routes and canonicalizes ancestor paths", () => {

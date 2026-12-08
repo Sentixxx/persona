@@ -37,6 +37,26 @@ function renderFillers<C>(fillers: { id: string; Component: C }[], draw: (Part: 
   return fillers.map(({ id, Component }) => <SlotBoundary key={id} id={id}>{draw(Component, id)}</SlotBoundary>);
 }
 
+/** Whether at least one enabled module declares `slot`, without eagerly loading its code chunk. */
+export function useHasChatSlot(slot: ChatSlot): boolean {
+  const states = useModuleStates();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  return useMemo(() => chatSlotFillers(slot).length > 0, [slot, states]);
+}
+
+/** `chat.board`: the module-contributed in-place board view for a native session page. */
+export function ChatBoardView(props: ChatPageProps & { onOpenChat: () => void }) {
+  const fillers = useChatSlot("chat.board");
+  const first = fillers[0];
+  if (!first) return null;
+  const Part = first.Component;
+  return (
+    <SlotBoundary id={first.id}>
+      <Part {...props} />
+    </SlotBoundary>
+  );
+}
+
 /** `chat.tail`: what the modules draw at the end of the thread. */
 export function ChatTail(props: ChatPageProps) {
   return <>{renderFillers(useChatSlot("chat.tail"), (Part) => <Part {...props} />)}</>;

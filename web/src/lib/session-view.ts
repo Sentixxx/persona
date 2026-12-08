@@ -57,8 +57,18 @@ export function viewOnlyRow(s: Session | undefined): boolean {
 }
 
 /** The view to draw: the address's, else the one remembered, else the conversation; an explicit terminal address stays on its unavailable surface when there is no terminal. */
-export function resolveView(url: SessionView | undefined, remembered: SessionView | undefined, canTerminal: boolean): SessionView {
-  return url === "term" ? "term" : canTerminal ? (url ?? remembered ?? "chat") : "chat";
+export function resolveView(
+  url: SessionView | undefined,
+  remembered: SessionView | undefined,
+  canTerminal: boolean,
+  canBoard = false,
+): SessionView {
+  if (url === "term") return "term";
+  if (url === "board") return canBoard ? "board" : "chat";
+  if (url === "chat") return "chat";
+  if (remembered === "term") return canTerminal ? "term" : "chat";
+  if (remembered === "board") return canBoard ? "board" : "chat";
+  return "chat";
 }
 
 const keyOf = (mid: string, sid: string) => `${mid}/${sid}`;
@@ -67,7 +77,7 @@ function readAll(store: Store): Record<string, SessionView> {
   try {
     const v: unknown = JSON.parse(store.getItem(KEY) ?? "null");
     if (!v || typeof v !== "object" || Array.isArray(v)) return {};
-    return Object.fromEntries(Object.entries(v).filter(([, x]) => x === "chat" || x === "term")) as Record<string, SessionView>;
+    return Object.fromEntries(Object.entries(v).filter(([, x]) => x === "chat" || x === "term" || x === "board")) as Record<string, SessionView>;
   } catch {
     return {};
   }
@@ -105,17 +115,19 @@ export function terminalTarget(mid: string, id: string, sessions: readonly Sessi
 }
 
 /** The agent page's own view: what shows, and how to switch it (the address changes, in place: Back leaves the page). */
-export function useSessionView(mid: string, sid: string, canTerminal: boolean): [SessionView, (v: SessionView) => void] {
+export function useSessionView(mid: string, sid: string, canTerminal: boolean, canBoard = false): [SessionView, (v: SessionView) => void] {
   const route = useRoute();
   const [remembered, setRemembered] = useState(() => readView(mid, sid));
   const onPage = route.name === "session" || route.name === "tab";
   const work = onPage && route.work === true;
-  const view = resolveView(onPage ? route.view : undefined, remembered, canTerminal);
+  const view = resolveView(onPage ? route.view : undefined, remembered, canTerminal, canBoard);
   useEffect(() => {
-    if (!canTerminal || work) return;
+    if ((!canTerminal && !canBoard) || work) return;
+    if (view === "term" && !canTerminal) return;
+    if (view === "board" && !canBoard) return;
     rememberView(mid, sid, view);
     setRemembered(view);
-  }, [mid, sid, view, canTerminal, work]);
+  }, [mid, sid, view, canTerminal, canBoard, work]);
   // one function for the page's life, reading the address when called: the chat's header is memoized on it
   const at = useRef(route);
   at.current = route;

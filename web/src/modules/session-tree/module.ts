@@ -9,7 +9,7 @@ export const sessionTree: ModuleDescriptor = {
   title: () => t("sidebar.module_session_tree"),
   description: () => t("sidebar.module_session_tree_hint"),
   routes: [{ base: "session-tree", title: () => t("sidebar.module_session_tree") }],
-  chatSlots: ["chat.bar"],
+  chatSlots: ["chat.bar", "chat.board"],
   i18nNamespaces: ["session-tree"],
   locales: byLanguage(import.meta.glob<CatalogModule>("../../i18n/locales/*/_meta.json", { query: "?catalog=module-session-tree" })),
   load: () => import("./session-tree-code").then((m) => m.code),

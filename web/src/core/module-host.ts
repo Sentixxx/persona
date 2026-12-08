@@ -57,8 +57,8 @@ export { MODULES_FEATURE, moduleFeature } from "./module-flags";
 
 /** The typed chat slots a module may fill (#13430 `composer_actions`, `chat_accessories`), each drawn by the chat page
  *  where the comment on ChatSlotComponents says. */
-export type ChatSlot = "composer.trailingAction" | "chat.tail" | "chat.bar" | "interaction.asked";
-export const CHAT_SLOTS: readonly ChatSlot[] = "composer.trailingAction chat.tail chat.bar interaction.asked".split(" ") as ChatSlot[];
+export type ChatSlot = "composer.trailingAction" | "chat.tail" | "chat.bar" | "interaction.asked" | "chat.board";
+export const CHAT_SLOTS: readonly ChatSlot[] = "composer.trailingAction chat.tail chat.bar interaction.asked chat.board".split(" ") as ChatSlot[];
 
 /** The typed shell slots a module may fill: what it keeps going outside the page that started it (a voice call, #20622),
  *  drawn by the shell on every page. A shell slot never loads a module: only code already in draws (a chat page loaded
@@ -146,6 +146,7 @@ export interface ChatSlotComponents {
   "composer.trailingAction"?: ComponentType<ChatPageProps & { offer: (action: ComposerAction | undefined) => void }>;
   "chat.tail"?: ComponentType<ChatPageProps>;
   "chat.bar"?: ComponentType<ChatPageProps & { place: ChatBarPlace; take: (taken: boolean) => void }>;
+  "chat.board"?: ComponentType<ChatPageProps & { onOpenChat: () => void }>;
   "interaction.asked"?: ComponentType<{ interaction: Interaction }>;
 }
 

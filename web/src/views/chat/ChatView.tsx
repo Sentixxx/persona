@@ -155,7 +155,7 @@ import { chatPlaceIn, dropChatPlace, firstLineInView, handoffFrom, leaveChat, op
 import { externalOpening, openerOf } from "../../lib/conversation-origins";
 import { usePersona } from "../assistant/Persona";
 import { agentLabel } from "../../lib/mentions";
-import { ChatTail, useChatBar, useComposerAction } from "../../core/ChatSlots";
+import { ChatBoardView, ChatTail, useChatBar, useComposerAction, useHasChatSlot } from "../../core/ChatSlots";
 import type { ChatPageProps } from "../../core/module-host";
 import { ChatOnlyNote, FailureCard, ReadinessCard, useReadinessGate, type ReadinessGate } from "../assistant/Readiness";
 import { codedFailure, knownAction, refreshReadiness, type CodedFailure } from "../../lib/readiness";
@@ -748,22 +748,26 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   // with ("Chat started", today) are there already and no loader goes above the message, so it doesn't move when they come
   const opening = Boolean(assistant) && !tr.items.length && outgoing > 0;
 
-  // ── the middle of an agent's page: its conversation, or its terminal in place (lib/session-view.ts) ──
+  // ── the middle of an agent's page: its conversation, its terminal, or its board in place (lib/session-view.ts) ──
   const [termKept, setTermKept] = useState(false);
   const hasCurrentTerminal = terminalAvailable !== false && !assistant && canShowTerminal(session);
   // Once opened, the terminal owns its connection state. Inventory errors and transient session projections must
   // not replace it with chat and rebuild xterm on the next update. Input remains authorized by the hub/node.
   const canKeepTerminal = Boolean(inPage && !assistant && (hasCurrentTerminal || termKept));
+  const hasBoardSlot = useHasChatSlot("chat.board");
+  const canShowBoard = Boolean(inPage && !assistant && hasBoardSlot);
   const openFiles = () => session && togglePanel({ kind: "files", mid, sid, cwd: session.cwd });
-  const [view, setView] = useSessionView(mid, sid, canKeepTerminal);
-  const switchable = Boolean(inPage && !assistant && (canKeepTerminal || view === "term"));
+  const [view, setView] = useSessionView(mid, sid, canKeepTerminal, canShowBoard);
+  const canSwitchTerminal = Boolean(inPage && !assistant && (canKeepTerminal || view === "term"));
+  const canSwitchBoard = Boolean(canShowBoard || (inPage && !assistant && view === "board"));
+  const switchable = canSwitchTerminal || canSwitchBoard;
   // The terminal connects when first shown and stays connected while the page is on screen (the chat is hidden under it,
   // not gone: coming back is instant). In the background while chat is shown, it lets the pane go.
   if (canKeepTerminal && view === "term" && !termKept) setTermKept(true);
   useEffect(() => {
     // a failed prefetch is not an error yet: the lazy load retries it on the switch, under PageBoundary
-    if (switchable) loadTerminal().catch(() => {});
-  }, [switchable]);
+    if (canSwitchTerminal) loadTerminal().catch(() => {});
+  }, [canSwitchTerminal]);
   const viewNow = useRef(view);
   viewNow.current = view;
   useEffect(() => {
@@ -812,8 +816,8 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const consumeContinueTakeover = useCallback(() => setContinueTakeoverRequested(false), []);
   // one function while this chat stays put: the header takes it, and must not draw again for every pushed item
   const openTerminal = useCallback(
-    () => (switchable ? setView("term") : navigate({ name: "session", mid, sid, view: "term" })),
-    [switchable, setView, mid, sid],
+    () => (canSwitchTerminal ? setView("term") : navigate({ name: "session", mid, sid, view: "term" })),
+    [canSwitchTerminal, setView, mid, sid],
   );
   // No row for this chat yet is not "you may not write": the box takes typing and says it is connecting, or, when the hub
   // answered that the session is gone, says that instead. Only the main conversation may already send; every other chat
@@ -2331,7 +2335,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const jumpToCall = useCallback(
     async (call: string) => {
       const current = beginNavigation();
-      if (viewNow.current === "term") setView("chat");
+      if (viewNow.current !== "chat") setView("chat");
       const scope = `${mid}/${sid}:`;
       const frame = () => new Promise<void>((r) => requestAnimationFrame(() => r()));
       const found = await seekCall(scope, call, items.current, expandFold, frame);
@@ -3108,6 +3112,8 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
         topCenter={topCenter}
         view={switchable ? view : undefined}
         onView={switchable ? setView : undefined}
+        canTerminal={canSwitchTerminal}
+        canBoard={canSwitchBoard}
         onTerminal={openTerminal}
         viewDot={view === "term" && (interactions.length > 0 || state === "needs_you")}
         termDot={terminalWaits(session, interactions, outbox)}
@@ -3587,7 +3593,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
         </div>
       </div>
       </ViewLayer>
-      {switchable && (termKept || view === "term") && (
+      {canSwitchTerminal && (termKept || view === "term") && (
         <ViewLayer on={view === "term"} from="end" enter layerRef={termLayer}>
           {/* Files opens beside it (the Files panel, as on the "Terminal" page); the page's header is the panel's, so the panel keeps a toolbar of its own controls ("Single pane" / "Full view"…) */}
           <PageBoundary page={`term:${mid}/${sid}`}>
@@ -3598,6 +3604,13 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
                 </div>
               )}
             </Suspense>
+          </PageBoundary>
+        </ViewLayer>
+      )}
+      {canSwitchBoard && view === "board" && (
+        <ViewLayer on={view === "board"} from="end" enter>
+          <PageBoundary page={`board:${mid}/${sid}`}>
+            <ChatBoardView {...slotPage} onOpenChat={() => setView("chat")} />
           </PageBoundary>
         </ViewLayer>
       )}
@@ -3787,6 +3800,8 @@ export const Header = memo(function Header({
   topCenter,
   view,
   onView,
+  canTerminal,
+  canBoard,
   onTerminal,
   viewDot,
   termDot,
@@ -3826,6 +3841,8 @@ export const Header = memo(function Header({
   /** On an agent's page with a terminal to show: the view in the middle, and how to change it (the terminal button). */
   view?: SessionView;
   onView?: (view: SessionView) => void;
+  canTerminal?: boolean;
+  canBoard?: boolean;
   /** Shows the agent's terminal as its stopped line's Terminal does (in place, or its page's terminal view). */
   onTerminal?: () => void;
   /** The conversation has something that wants an answer while the terminal is shown. */
@@ -3905,12 +3922,14 @@ export const Header = memo(function Header({
   // the page's other view, switched in place (view / onView)
   const ownPanel = session && panelBelongsToAgent(panel, session.machine_id, session.session_id);
   const here = (kind: Panel["kind"]) => Boolean(ownPanel && panel?.kind === kind);
-  const showTerminal = Boolean(view && onView);
+  const showTerminal = Boolean(view && onView && (canTerminal ?? true));
+  const showBoard = Boolean(view && onView && canBoard);
   const isAgentMenu = Boolean(session && !session.assistant && !assistant && !main && chrome?.kind !== "task");
   const panelVisible = ownPanel && (!layout.maximized || narrow);
   const terminalVisible = showTerminal && view === "term";
+  const boardVisible = showBoard && view === "board";
   const backToChat = () => {
-    if (terminalVisible) onView?.("chat");
+    if (terminalVisible || boardVisible) onView?.("chat");
     if (panelVisible) closePanel();
     if (overview?.open) overview.toggle();
   };
@@ -3930,6 +3949,7 @@ export const Header = memo(function Header({
   };
   const showFiles = Boolean(session && !assistant && session.cwd);
   const flipView = () => view && onView?.(otherView(view));
+  const flipBoard = () => view && onView?.(view === "board" ? "chat" : "board");
   const openFiles = () => session && togglePanel({ kind: "files", mid: session.machine_id, sid: session.session_id, cwd: session.cwd });
   const openGit = () => session && togglePanel({ kind: "git", mid: session.machine_id, sid: session.session_id, cwd: session.cwd });
   // the session's dev server, from a browser on its computer (docs/web/preview.md); a hub without previews offers none
@@ -4200,11 +4220,22 @@ export const Header = memo(function Header({
         </span>
       )}
       {showFiles && <IconButton icon="folder" label={t("chat-chatview.files")} onClick={openFiles} active={here("files") || here("git")} className="hidden sm:flex" />}
-      {/* the terminal: one button to the other view at every width (cindy's terminal is one of its right sidebar's tabs) */}
-      {view && onView && (
+      {showBoard && view && onView && (
         <span className="relative flex shrink-0">
-          <IconButton icon={view === "chat" ? "terminal" : "chat"} label={t(view === "chat" ? "lib-terminals.terminal" : "chat-chatview.chat")} onClick={flipView} />
-          {(view === "term" ? viewDot : termDot) && <span aria-hidden data-terminal-waits={view === "chat" || undefined} className="pointer-events-none absolute top-0.5 right-0.5 size-1.5 rounded-full bg-attention" />}
+          <IconButton
+            data-session-board-trigger
+            icon={view === "board" ? "chat" : "workflow"}
+            label={t(view === "board" ? "chat-chatview.chat" : "chat-chatview.board")}
+            active={view === "board"}
+            onClick={flipBoard}
+          />
+        </span>
+      )}
+      {/* the terminal: one button to the other view at every width (cindy's terminal is one of its right sidebar's tabs) */}
+      {showTerminal && view && onView && (
+        <span className="relative flex shrink-0">
+          <IconButton icon={view === "term" ? "chat" : "terminal"} label={t(view === "term" ? "chat-chatview.chat" : "lib-terminals.terminal")} onClick={flipView} />
+          {(view === "term" ? viewDot : termDot) && <span aria-hidden data-terminal-waits={view !== "term" || undefined} className="pointer-events-none absolute top-0.5 right-0.5 size-1.5 rounded-full bg-attention" />}
         </span>
       )}
       {jumpTerminal && (

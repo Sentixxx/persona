@@ -13,7 +13,7 @@ import { resetSeenVisitOnNavigation } from "./seen-rows";
 // one conversation, `/persona/new` starts a one-off one, and "Overview" lives at `/overview`. `/extension/<id>/<ui>` is an extension's page
 // (docs/extensions/extensions.md "UI slots" nav_page).
 /** What the middle of an agent's page shows (docs/web/web.md "Terminal ⇄ chat"): its conversation, or its terminal in place. */
-export type SessionView = "chat" | "term";
+export type SessionView = "chat" | "term" | "board";
 
 export type Route =
   | { name: "home" }
@@ -94,10 +94,10 @@ function conversationQuery(search: string): { mid?: string; manager?: string; at
   return { ...(mid ? { mid } : {}), ...(manager ? { manager } : {}), ...(at ? { at } : {}) };
 }
 
-/** `?view=term|chat` of an agent page's address; anything else is no choice. */
+/** `?view=term|chat|board` of an agent page's address; anything else is no choice. */
 export function parseView(search: string): SessionView | undefined {
   const v = new URLSearchParams(search).get("view");
-  return v === "term" || v === "chat" ? v : undefined;
+  return v === "term" || v === "chat" || v === "board" ? v : undefined;
 }
 
 export function parse(path: string, search = ""): Route {

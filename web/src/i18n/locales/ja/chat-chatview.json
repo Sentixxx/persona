@@ -65,6 +65,7 @@
   "sidebar": "サイドバー",
   "same_space_count": "同じスペース{count}",
   "space_header": "スペース「{name}」",
+  "board": "ボード",
   "chat": "チャット",
   "route_attachment_title": "「{title}」へ添付ファイルを送る",
   "route_attachment_body": "添付ファイルはまだタスクへ直接送れません。Persona 経由で転送するか、タスクのチャットを開いてそこで添付してください。",

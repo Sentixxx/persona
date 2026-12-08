@@ -58,6 +58,9 @@ describe("useRoute", () => {
     expect(location.pathname + location.search).toBe("/s/m1/a1?view=chat");
     expect(Object.is(snapshot!(), before)).toBe(false);
     expect(useRoute()).toEqual({ name: "session", mid: "m1", sid: "a1", view: "chat" });
+    navigate({ name: "session", mid: "m1", sid: "a1", view: "board" }, true);
+    expect(location.pathname + location.search).toBe("/s/m1/a1?view=board");
+    expect(useRoute()).toEqual({ name: "session", mid: "m1", sid: "a1", view: "board" });
   });
 
   it("leaves a view switch where it was when the address is already that", () => {

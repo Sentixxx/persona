@@ -14,7 +14,7 @@ export type DeepPage =
   | { page: "persona" }
   | { page: "persona-new" }
   | { page: "conversation"; id: string; machine?: string; manager?: string; at?: string }
-  | { page: "session"; machine: string; session: string; at?: string; view?: "chat" | "term" }
+  | { page: "session"; machine: string; session: string; at?: string; view?: "chat" | "term" | "board" }
   | { page: "agents" }
   | { page: "inbox" }
   | { page: "inbox-item"; id: string; manager?: string }
@@ -132,7 +132,7 @@ export function pageOfPath(path: string, search = ""): DeepPage | null {
   const q = new URLSearchParams(search);
   const v = (k: string) => q.get(k) || undefined;
   const view = v("view");
-  const sessionView = view === "chat" || view === "term" ? view : undefined;
+  const sessionView = view === "chat" || view === "term" || view === "board" ? view : undefined;
   switch (p[0]) {
     case undefined:
       return { page: "persona" };

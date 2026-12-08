@@ -65,6 +65,7 @@
   "sidebar": "Sidebar",
   "same_space_count": "Same space {count}",
   "space_header": "Space {name}",
+  "board": "Board",
   "chat": "Chat",
   "route_attachment_title": "Message “{title}” with attachments",
   "route_attachment_body": "Attachments can't be sent straight to this task yet. Send through Persona to forward, or open the task chat and attach them there.",

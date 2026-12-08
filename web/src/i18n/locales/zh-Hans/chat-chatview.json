@@ -65,6 +65,7 @@
   "sidebar": "侧边栏",
   "same_space_count": "同空间 {count}",
   "space_header": "空间 {name}",
+  "board": "看板",
   "chat": "对话",
   "route_attachment_title": "向「{title}」发送附件",
   "route_attachment_body": "暂时还不能把附件直接发给任务。可以发给 Persona 转发，或打开任务对话后在那里添加附件。",

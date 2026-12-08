@@ -537,11 +537,21 @@ function SessionCard({ view, todo, onDrillDown, onMoveState }: SessionCardProps)
   );
 }
 
+export interface EmbeddedSessionBoardTarget {
+  mid: string;
+  sid: string;
+  onOpenChat: () => void;
+}
+
 export function SessionTreeWorkspace({
   path,
   onToggleSidebar,
   adapter: customAdapter,
-}: ModulePageProps & { adapter?: AssistantSessionAdapter }) {
+  embeddedSession,
+}: ModulePageProps & {
+  adapter?: AssistantSessionAdapter;
+  embeddedSession?: EmbeddedSessionBoardTarget;
+}) {
   const adapter = useMemo(() => customAdapter ?? createHubSessionTreeAdapter(), [customAdapter]);
   const assistantState = useStore((s) => s.assistant);
   const machines = useStore((s) => s.machines);
@@ -556,6 +566,7 @@ export function SessionTreeWorkspace({
   );
 
   const [trees, setTrees] = useState<SessionTreeView[]>([]);
+  const [directView, setDirectView] = useState<SessionTreeView | null>(null);
   const [serverCounts, setServerCounts] = useState<SessionTreeListCounts | undefined>(undefined);
   const [pools, setPools] = useState<ExecutionPoolSummary[]>([]);
   const [loading, setLoading] = useState(true);
@@ -599,19 +610,26 @@ export function SessionTreeWorkspace({
 
   const [lastCancel, setLastCancel] = useState<SessionTreeCancelResult | null>(null);
 
+  const embeddedMid = embeddedSession?.mid;
+  const embeddedSid = embeddedSession?.sid;
+
   const refresh = useCallback(async (silent = false) => {
     if (!silent) {
       setLoading(true);
       setError(null);
     }
     try {
-      const [treeResp, poolList] = await Promise.all([
+      const [treeResp, poolList, fetchedDirect] = await Promise.all([
         adapter.listProjectedTrees
           ? adapter.listProjectedTrees({ scope: "all", limit: 500 })
           : adapter.listTrees().then((list) => ({ trees: list, counts: undefined })),
         adapter.listPools ? adapter.listPools() : Promise.resolve([]),
+        embeddedMid && embeddedSid
+          ? adapter.getTree(embeddedMid, embeddedSid).catch(() => null)
+          : Promise.resolve(null),
       ]);
       setTrees(treeResp.trees);
+      setDirectView(fetchedDirect);
       setServerCounts(treeResp.counts);
       setPools(poolList);
       return treeResp.trees;
@@ -621,7 +639,7 @@ export function SessionTreeWorkspace({
     } finally {
       if (!silent) setLoading(false);
     }
-  }, [adapter]);
+  }, [adapter, embeddedMid, embeddedSid]);
 
   useEffect(() => {
     void refresh(false);
@@ -697,7 +715,28 @@ export function SessionTreeWorkspace({
     [filteredRootItems, groupBy, viewFilter, searchQuery, machineLabel],
   );
 
-  const resolved = useMemo(() => resolveRoutePath(allTrees, path), [allTrees, path]);
+  const resolved = useMemo(() => {
+    if (embeddedMid && embeddedSid) {
+      const targetKey = `${embeddedMid}:${embeddedSid}`;
+      const foundPath = routePathForNode(allTrees, targetKey);
+      if (foundPath.length > 0) {
+        const hit = resolveRoutePath(allTrees, foundPath);
+        if (hit) return hit;
+      }
+      if (directView) {
+        const directAncestors =
+          directView.ancestors && directView.ancestors.length > 0 ? directView.ancestors : [directView.node];
+        return {
+          tree: directView,
+          view: directView,
+          ancestors: directAncestors,
+          canonicalPath: directAncestors.map(encodeNodeSegment),
+        };
+      }
+      return null;
+    }
+    return resolveRoutePath(allTrees, path);
+  }, [allTrees, path, embeddedMid, embeddedSid, directView]);
   const currentView = resolved?.view ?? null;
   const currentNode = currentView?.node ?? null;
   const currentRootTree = resolved?.tree ?? null;
@@ -706,11 +745,11 @@ export function SessionTreeWorkspace({
   const currentChildren: readonly SessionTreeView[] = currentView?.children ?? [];
 
   useEffect(() => {
-    if (!resolved) return;
+    if (embeddedSession || !resolved) return;
     if (path.join("/") !== resolved.canonicalPath.join("/")) {
       goTreeRoute(resolved.canonicalPath, true);
     }
-  }, [path, resolved]);
+  }, [path, resolved, embeddedSession]);
 
   const dirContext = useMemo(() => {
     const p = currentView?.projection;
@@ -728,7 +767,7 @@ export function SessionTreeWorkspace({
   useEffect(() => {
     if (!currentNode) return;
     const hasKids = currentChildren.length > 0;
-    setNodeTab(pendingTab ?? (hasKids ? "board" : "chat"));
+    setNodeTab(embeddedSession ? "board" : (pendingTab ?? (hasKids ? "board" : "chat")));
     setPendingTab(null);
     const draft = loadSessionTreeSpawn(currentNode);
     spawnIntent.current = draft;
@@ -775,6 +814,15 @@ export function SessionTreeWorkspace({
   }, [currentNode, currentRootTree, spawnAllowWrite, spawnAllowOutbound, spawnMode, spawnAutoCommit, spawnMaxDepth, spawnMaxChildren]);
 
   const drillInto = (target: SessionTreeView, preferTab?: NodeTabId) => {
+    if (embeddedSession) {
+      navigate({
+        name: "session",
+        mid: target.node.machine_id,
+        sid: sessionTreeRuntimeID(target.node),
+        view: preferTab === "chat" ? "chat" : (target.children?.length ?? 0) > 0 ? "board" : "chat",
+      });
+      return;
+    }
     setPendingTab(preferTab ?? null);
     const full = routePathForNode(allTrees, nodeKey(target.node));
     if (full.length > 0) {
@@ -997,7 +1045,7 @@ export function SessionTreeWorkspace({
   const canSpawnHere = Boolean(
     currentNode && !isTerminalState(currentNode.state) && currentNode.depth < currentNode.policy.max_depth,
   );
-  const missingRouteNode = !loading && !error && path.length > 0 && !currentNode;
+  const missingRouteNode = !loading && !error && (embeddedSession ? !currentNode : path.length > 0 && !currentNode);
 
   const isAssistantConversation = Boolean(
     currentNode &&
@@ -1009,26 +1057,28 @@ export function SessionTreeWorkspace({
   return (
     <div className="flex h-full flex-col bg-page">
       {/* Unified Top Bar with Interactive Multi-Level Breadcrumb */}
-      <header className="flex h-12 shrink-0 items-center gap-2 border-b border-line bg-surface px-3 sm:px-4">
-        {onToggleSidebar && <IconButton icon="sidebar" label={t("session-tree.toggle_sidebar")} onClick={onToggleSidebar} className="lg:hidden" />}
-        {currentNode && <IconButton icon="chevronLeft" label={t("session-tree.go_back")} onClick={goUp} />}
-        <Icon name="workflow" size={16} className="shrink-0 text-accent" />
+      <header className={cx("flex shrink-0 items-center gap-2 border-b border-line bg-surface px-3 sm:px-4", embeddedSession ? "h-10" : "h-12")}>
+        {!embeddedSession && onToggleSidebar && <IconButton icon="sidebar" label={t("session-tree.toggle_sidebar")} onClick={onToggleSidebar} className="lg:hidden" />}
+        {!embeddedSession && currentNode && <IconButton icon="chevronLeft" label={t("session-tree.go_back")} onClick={goUp} />}
+        <Icon name="workflow" size={embeddedSession ? 14 : 16} className="shrink-0 text-accent" />
 
         <nav aria-label={t("session-tree.breadcrumb_aria")} className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto text-sm">
-          <button
-            type="button"
-            onClick={() => {
-              setPendingTab(null);
-              goTreeRoute([]);
-            }}
-            className={cx(
-              "shrink-0 rounded-control px-1.5 py-0.5 transition-colors hover:bg-field",
-              !currentNode ? "font-semibold text-ink" : "text-ink-3 hover:text-ink",
-            )}
-          >
-            {t("session-tree.title_sessions")}
-          </button>
-          {!currentNode && (
+          {!embeddedSession && (
+            <button
+              type="button"
+              onClick={() => {
+                setPendingTab(null);
+                goTreeRoute([]);
+              }}
+              className={cx(
+                "shrink-0 rounded-control px-1.5 py-0.5 transition-colors hover:bg-field",
+                !currentNode ? "font-semibold text-ink" : "text-ink-3 hover:text-ink",
+              )}
+            >
+              {t("session-tree.title_sessions")}
+            </button>
+          )}
+          {!embeddedSession && !currentNode && (
             <div className="ml-1 hidden items-center gap-2 text-[11px] text-ink-3 sm:flex">
               {rootCounts.running > 0 && (
                 <span className="inline-flex items-center gap-1 text-green">
@@ -1048,10 +1098,21 @@ export function SessionTreeWorkspace({
             const isLast = idx === ancestors.length - 1;
             return (
               <span key={nodeKey(ancestor)} className="flex min-w-0 shrink-0 items-center gap-1">
-                <Icon name="chevronRight" size={12} className="shrink-0 text-ink-3" />
+                {(!embeddedSession || idx > 0) && <Icon name="chevronRight" size={12} className="shrink-0 text-ink-3" />}
                 <button
                   type="button"
                   onClick={() => {
+                    if (embeddedSession) {
+                      if (!isLast) {
+                        navigate({
+                          name: "session",
+                          mid: ancestor.machine_id,
+                          sid: sessionTreeRuntimeID(ancestor),
+                          view: "board",
+                        });
+                      }
+                      return;
+                    }
                     setPendingTab(null);
                     goTreeRoute(canonicalPath.slice(0, idx + 1));
                   }}
@@ -1092,16 +1153,18 @@ export function SessionTreeWorkspace({
                 >
                   {t("session-tree.tab_board", { count: currentChildren.length })}
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setNodeTab("chat")}
-                  className={cx(
-                    "rounded-control px-2 py-0.5 text-xs transition-colors",
-                    nodeTab === "chat" ? "bg-surface font-medium text-ink" : "text-ink-3 hover:text-ink",
-                  )}
-                >
-                  {t("session-tree.tab_chat")}
-                </button>
+                {!embeddedSession && (
+                  <button
+                    type="button"
+                    onClick={() => setNodeTab("chat")}
+                    className={cx(
+                      "rounded-control px-2 py-0.5 text-xs transition-colors",
+                      nodeTab === "chat" ? "bg-surface font-medium text-ink" : "text-ink-3 hover:text-ink",
+                    )}
+                  >
+                    {t("session-tree.tab_chat")}
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setNodeTab("config")}
@@ -1478,7 +1541,12 @@ export function SessionTreeWorkspace({
                       })}
               </p>
               <div className="flex gap-2">
-                <Button tone="secondary" size="sm" icon="chat" onClick={() => setNodeTab("chat")}>
+                <Button
+                  tone="secondary"
+                  size="sm"
+                  icon="chat"
+                  onClick={() => (embeddedSession ? embeddedSession.onOpenChat() : setNodeTab("chat"))}
+                >
                   {t("session-tree.action_open_chat")}
                 </Button>
                 {canSpawnHere && (
