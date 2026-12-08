@@ -109,14 +109,19 @@ func CopyTables(ctx context.Context, from, to *DB, logf func(string, ...any)) (C
 		if err := dumpFormats(ctx, tx); err != nil {
 			return err
 		}
-		// Nothing of the manager's there yet (a fresh database: no migration of the manager's set adds rows), and no
-		// earlier copy: one is never copied over.
+		// No earlier copy: one is never copied over.
 		var moved bool
 		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM manager_moved WHERE direction = 'in')`).Scan(&moved); err != nil {
 			return err
 		}
 		if moved {
 			return ErrNotEmpty
+		}
+		// Migrations seed the empty ruleset. Replace only that untouched seed;
+		// edited rules (including an empty ruleset at a later revision) are data.
+		// The deletion rolls back with the copy if any destination table is occupied.
+		if _, err := tx.Exec(ctx, `DELETE FROM project_ruleset WHERE singleton AND revision = 1 AND rules = '[]'::jsonb`); err != nil {
+			return err
 		}
 		for _, t := range tables {
 			var any bool
