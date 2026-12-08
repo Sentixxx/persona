@@ -107,6 +107,7 @@ func (n *Node) readDialog(pane string, p *paneDialog) {
 	cancel()
 	head := ""
 	if err == nil {
+		n.seePluginAsk(p.session, pane, text)
 		if p.report.State == host.OSC7501Blocked &&
 			(p.report.Kind == host.OSC7501Permission || p.report.Kind == host.OSC7501Question) {
 			if dialog := screen.ParseDialog(text); dialog != nil && len(dialog.Options) > 0 {
