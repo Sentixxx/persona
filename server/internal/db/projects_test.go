@@ -125,8 +125,12 @@ func TestProjectStoreReconcilesSessionAliases(t *testing.T) {
 					t.Fatalf("reconciled assignment: %+v, %v", got, err)
 				}
 			}
-			if _, err := store.GetProjectAssignment(ctx, aliasKey); !errors.Is(err, ErrProjectNotFound) {
-				t.Fatalf("alias row remained after reconciliation: %v", err)
+			// Reads resolve durable node identities too, so the old node may still
+			// reach the winner. Check removal of the stored alias key directly.
+			var aliasRemains bool
+			if err := d.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM session_tree_attachments
+				WHERE subject_kind = 'session' AND subject_id = $1)`, aliasID).Scan(&aliasRemains); err != nil || aliasRemains {
+				t.Fatalf("alias row remained after reconciliation: %t, %v", aliasRemains, err)
 			}
 			var raw []byte
 			var count int
@@ -138,9 +142,18 @@ func TestProjectStoreReconcilesSessionAliases(t *testing.T) {
 				!historical.UpdatedAt.Equal(loser.UpdatedAt) {
 				t.Fatalf("superseded history: %s, count %d, error %v", raw, count, err)
 			}
-			historical.UpdatedAt = loser.UpdatedAt
-			if !reflect.DeepEqual(historical, loser) {
-				t.Fatalf("superseded row: %+v, want %+v", historical, loser)
+			// History uses the wire encoding, which omits empty candidates.
+			expectedJSON, err := json.Marshal(loser)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var expected assistantwire.ProjectAssignment
+			if err := json.Unmarshal(expectedJSON, &expected); err != nil {
+				t.Fatal(err)
+			}
+			historical.UpdatedAt = expected.UpdatedAt
+			if !reflect.DeepEqual(historical, expected) {
+				t.Fatalf("superseded row: %+v, want %+v", historical, expected)
 			}
 		})
 	}
