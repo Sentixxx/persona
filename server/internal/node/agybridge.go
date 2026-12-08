@@ -559,6 +559,9 @@ func (rh *RuntimeHost) superviseAgyCompanion(ctx context.Context, c *agyCompanio
 				rh.logger.Printf("agy runtime: %s; restarting", change.describe(bin))
 				stopChild()
 				return true, nil
+			} else if change.seen == nil {
+				// The pending replacement disappeared; the running binary is current again.
+				rh.setAgyDraining(instance, false)
 			}
 			if hash := builtinAgyPackageHash(); c.pkgHash != "" && hash != "" && c.pkgHash != hash {
 				// Taken over from an image that carried another companion package: it runs on until it is idle, and

@@ -1086,6 +1086,67 @@ func TestAgyChangeSettlesOnTwoProbes(t *testing.T) {
 	}
 }
 
+func TestAgyBridgeRestoredBinaryReopensAdmissionWhileBusy(t *testing.T) {
+	dir := t.TempDir()
+	original, replacement := filepath.Join(dir, "agy-original"), filepath.Join(dir, "agy-replacement")
+	writeAgy(t, original, "v1")
+	writeAgy(t, replacement, "v2")
+	oldFind, oldProbe := findAgyExecutable, agyBridgeProbeEvery
+	t.Cleanup(func() { findAgyExecutable, agyBridgeProbeEvery = oldFind, oldProbe })
+	agyBridgeProbeEvery = 5 * time.Millisecond
+	var current atomic.Value
+	current.Store(replacement)
+	findAgyExecutable = func() string { return current.Load().(string) }
+
+	host := NewRuntimeHost("test", filepath.Join(dir, "runtime.sock"))
+	host.logger = log.New(io.Discard, "", 0)
+	server, client := net.Pipe()
+	peer := rpc.New("test", server)
+	t.Cleanup(func() { peer.Close(errors.New("test cleanup")); _ = client.Close() })
+	const instance = "builtin-admission-reversion"
+	builtin := &runtimeConn{peer: peer, ready: true,
+		hello:    runtimeHello{Runtime: agyRuntimeID, Instance: instance},
+		sessions: []proto.Session{{SessionID: "busy-session", Status: proto.StatusWorking}}}
+	host.reg.conns[1] = builtin
+	runner := &runnerProcess{conv: "admission-reversion", done: make(chan struct{}),
+		stdout: io.NopCloser(strings.NewReader("")), stderr: io.NopCloser(strings.NewReader(""))}
+	companion := &agyCompanion{runner: runner, instance: instance, bin: statAgy(original)}
+	ctx, cancel := context.WithCancel(t.Context())
+	finished := make(chan struct{})
+	var superviseErr error
+	go func() {
+		_, superviseErr = host.superviseAgyCompanion(ctx, companion, nil)
+		close(finished)
+	}()
+	t.Cleanup(func() {
+		// No process backs this fixture; leave its runner alone on supervisor cancellation.
+		runner.handedOff.Store(true)
+		cancel()
+		close(runner.done)
+		<-finished
+		if !errors.Is(superviseErr, context.Canceled) {
+			t.Errorf("supervisor exit: %v", superviseErr)
+		}
+		liveCompanions.Delete(runner.conv)
+	})
+
+	waitFor(t, "replacement binary blocks admission while the worker stays busy", func() bool {
+		return host.agyDraining(instance)
+	})
+	current.Store(original)
+	waitFor(t, "restoring the running binary reopens admission", func() bool {
+		return !host.agyDraining(instance)
+	})
+	if !builtin.agyBusy() {
+		t.Fatal("the fixture must stay busy through binary reversion")
+	}
+	select {
+	case <-finished:
+		t.Fatalf("restoring the original binary stopped the companion: %v", superviseErr)
+	default:
+	}
+}
+
 // The companion is told the node's own program, which serves its chats' Persona tools (`<program> mcp`): a Persona
 // Link install calls it persona-node, and the companion's lookup by name found only personad (#14582).
 func TestAgyBridgeCommandPassesTheNodeProgram(t *testing.T) {

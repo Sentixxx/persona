@@ -179,6 +179,22 @@ describe('agy acp MCP preload timeout detection and recovery', () => {
     assert.equal(client.loadedSessions.get('s-exhaust')?.mcpKey, JSON.stringify(MCP_SERVERS))
   })
 
+  it('leaves a new session MCP key unconfirmed after exhausted recovery and retries on the next load', TIMEOUT, async (t) => {
+    const { dir, client, calls, setCfg } = makeHarness(
+      t,
+      { warnOnNew: true, warnOnResumeCount: 5, sessionId: 'sess-unconfirmed' },
+      { mcpPreloadRetryLimit: 1 },
+    )
+    const created = await client.newSession({ cwd: dir, mcpServers: MCP_SERVERS })
+    assert.equal(created.sessionId, 'sess-unconfirmed')
+    assert.equal(calls().filter((call) => call.method === 'session/resume').length, 1)
+    assert.notEqual(client.loadedSessions.get(created.sessionId)?.mcpKey, JSON.stringify(MCP_SERVERS))
+    setCfg({ warnOnResumeCount: 0 })
+    await client.ensureSessionLoaded(created.sessionId, dir, MCP_SERVERS)
+    assert.equal(calls().filter((call) => call.method === 'session/resume').length, 2)
+    assert.equal(client.loadedSessions.get(created.sessionId)?.mcpKey, JSON.stringify(MCP_SERVERS))
+  })
+
   it('respects abort signal during preload timeout recovery and rolls back newSession on abort', TIMEOUT, async (t) => {
     const { dir, client, calls } = makeHarness(t, {
       warnOnNew: true,
