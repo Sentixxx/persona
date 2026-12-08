@@ -276,3 +276,30 @@ test('a natively running conversation starts no ACP worker for quota', async (t)
   assert.deepEqual(starts(), [])
   assert.deepEqual(calls(), [])
 })
+
+test('refreshUsageWindows never selects a guest worker after a guest turn or hub reconnect', async (t) => {
+  const { home, node, calls } = await fixture(t, ['usage_windows', 'guest_isolation', 'assistant_pids'], { usageWindowsEveryMs: 0 })
+  const guestDir = join(home, 'guest-room')
+  mkdirSync(guestDir, { recursive: true })
+  const policy = { kind: 'meeting_room', tools: ['meeting_say'], cwd: guestDir }
+
+  const started = await node.peer.call('session.start', {
+    cwd: guestDir,
+    assistant: true,
+    permission_mode: 'default',
+    guest_token: 'gtok-usage-isolation',
+    guest_policy: policy,
+  })
+  const sid = started.session.session_id
+  const guestPid = node.guestAttestations[0]?.worker_pid
+  assert.ok(guestPid > 0, 'guest worker was attested')
+
+  await node.peer.call('session.send', { session_id: sid, assistant: true, text: 'hello from guest' })
+  await until('guest turn completed', () => node.last('runtime.sessions')?.sessions?.some((s) => s.session_id === sid && s.status !== 'working'))
+  await refreshOnHubReconnect(node)
+  await new Promise((resolve) => setTimeout(resolve, 100))
+
+  const guestCalls = calls().filter((c) => c.worker === guestPid)
+  assert.deepEqual(guestCalls, [], 'guest worker must never be used for owner usage-window native calls')
+  assert.equal(node.last('usage.windows'), undefined)
+})
