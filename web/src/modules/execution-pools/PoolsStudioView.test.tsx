@@ -551,4 +551,107 @@ describe("PoolsStudioView local sign-in model alignment", () => {
     storeMocks.assistant = null;
     storeMocks.session = undefined;
   });
+
+  it("renders and saves the auto-naming API pool slot under secondary overrides without dropping triage_pool_id", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (init?.method ?? "GET").toUpperCase();
+      const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
+      calls.push({ url, method, body });
+      if (url.endsWith("/assistant/routing") && method === "GET") {
+        return json({ config: { enabled: true, triage_pool_id: "triage-api", naming_pool_id: "naming-old" } });
+      }
+      if (url.endsWith("/assistant/routing") && method === "PUT") {
+        return json({ ok: true });
+      }
+      return json({});
+    }));
+
+    const apiPools: ExecutionPoolCatalogView = {
+      revision: 3,
+      pools: [
+        {
+          id: "naming-old",
+          name: "旧命名池",
+          kind: "api",
+          member_mode: "auto_matching",
+          candidates: [{ spec: { channel: "gw-fast", model: "fast-1" } }],
+          ready_machines: [],
+          active_tasks: 0,
+          available_slots: -1,
+        },
+        {
+          id: "naming-new",
+          name: "新命名池",
+          kind: "api",
+          member_mode: "auto_matching",
+          candidates: [{ spec: { channel: "gw-fast", model: "fast-2" } }],
+          ready_machines: [],
+          active_tasks: 0,
+          available_slots: -1,
+        },
+        {
+          id: "node-only",
+          name: "节点池",
+          kind: "node",
+          member_mode: "auto_matching",
+          candidates: [{ spec: { runtime: "claude", channel: "native:claude", model: "sonnet" }, launcher: "claude" }],
+          ready_machines: ["local"],
+          active_tasks: 0,
+          available_slots: -1,
+        },
+      ],
+      rollbacks: [],
+    };
+
+    await act(async () => {
+      root.render(
+        <PoolsStudioView
+          poolCatalog={apiPools}
+          execCatalog={{ runtimes: [], channels: [], machines: [] }}
+          managedChannels={[]}
+          topology={null}
+          modelConfig={{
+            purposes: [
+              { id: "assistant.main", name: "主对话", group: "", kind: "launcher", override: {}, effective: {}, revision: 1 },
+              { id: "agent.new", name: "默认 Agent", group: "", kind: "launcher", override: {}, effective: {}, revision: 1 },
+              { id: "inbox.triage", name: "分拣", group: "", kind: "api", pool: "triage-api", override: {}, effective: {}, revision: 1 },
+              { id: "assistant.supervise", name: "后台督办", group: "", kind: "launcher", override: {}, effective: {}, revision: 1 },
+            ],
+            providers: [],
+          } as never}
+          routingPools={{ triagePoolId: "triage-api", namingPoolId: "naming-old" }}
+          machines={[]}
+          onReload={async () => undefined}
+          onOpenProviders={() => undefined}
+          onOpenTopology={() => undefined}
+        />,
+      );
+    });
+    await flush();
+
+    const moreBtn = Array.from(host.querySelectorAll("button")).find((b) => b.textContent?.includes("专项覆写"));
+    expect(moreBtn).toBeTruthy();
+    await act(async () => { moreBtn!.click(); });
+    await flush();
+
+    const namingSelect = host.querySelector('select[aria-label="自动命名"]') as HTMLSelectElement;
+    expect(namingSelect).toBeTruthy();
+    expect(namingSelect.value).toBe("pool:naming-old");
+    // Only pure API pools are listed for auto-naming.
+    expect(Array.from(namingSelect.options).map((o) => o.value)).toEqual(["", "pool:naming-old", "pool:naming-new"]);
+
+    await act(async () => {
+      namingSelect.value = "pool:naming-new";
+      namingSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await flush();
+
+    const putCall = calls.find((c) => c.url.endsWith("/assistant/routing") && c.method === "PUT");
+    expect(putCall).toBeTruthy();
+    expect(putCall?.body).toMatchObject({
+      triage_pool_id: "triage-api",
+      naming_pool_id: "naming-new",
+    });
+  });
 });

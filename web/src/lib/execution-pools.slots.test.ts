@@ -1,9 +1,14 @@
-import { describe, expect, it } from "vitest";
-import { EXECUTION_POOL_SLOTS, PRIMARY_POOL_SLOTS, slotPoolId } from "./execution-pools";
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { EXECUTION_POOL_SLOTS, NAMING_POOL_SLOT, PRIMARY_POOL_SLOTS, saveSlotPool, slotPoolId } from "./execution-pools";
 import type { ModelPurpose } from "./model-config";
 
 const purpose = (id: string, pool?: string): ModelPurpose => ({
   id, name: id, group: "", kind: id === "inbox.triage" ? "api" : "launcher", override: {}, effective: {}, revision: 1, ...(pool ? { pool } : {}),
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
 });
 
 describe("execution pool slots", () => {
@@ -26,6 +31,49 @@ describe("execution pool slots", () => {
     expect(triage.requiredKind).toBe("api");
     expect(slotPoolId(triage, [purpose("inbox.triage", "fast-api")])).toBe("fast-api");
     expect(slotPoolId(triage, [purpose("inbox.triage", "fast-api")], "other")).toBe("other");
+  });
+
+  it("exposes session routing's auto-naming API pool slot", () => {
+    expect(NAMING_POOL_SLOT.store).toBe("naming");
+    expect(NAMING_POOL_SLOT.requiredKind).toBe("api");
+    expect(EXECUTION_POOL_SLOTS.some((s) => s.key === "naming")).toBe(true);
+    expect(slotPoolId(NAMING_POOL_SLOT, [], "triage-api", "naming-api")).toBe("naming-api");
+    expect(slotPoolId(NAMING_POOL_SLOT, [], "triage-api", "")).toBe("");
+  });
+
+  it("preserves sibling routing pool fields when saving triage or naming slots", async () => {
+    const sent: Array<{ method: string; body?: Record<string, unknown> }> = [];
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, init?: RequestInit) => {
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (method === "GET") {
+        return new Response(JSON.stringify({
+          config: {
+            enabled: true,
+            triage_pool_id: "triage-api",
+            naming_pool_id: "naming-api",
+            project_model_sort: { suggest_threshold: 0.6, assign_threshold: 0.85, hourly_call_budget: 20 },
+          },
+        }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      sent.push({ method, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+      return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "content-type": "application/json" } });
+    }));
+
+    const triage = PRIMARY_POOL_SLOTS.find((s) => s.key === "triage")!;
+    await saveSlotPool(triage, "triage-v2", [purpose("inbox.triage")]);
+    await saveSlotPool(NAMING_POOL_SLOT, "naming-v2", []);
+
+    expect(sent).toHaveLength(2);
+    expect(sent[0]?.body).toMatchObject({
+      triage_pool_id: "triage-v2",
+      naming_pool_id: "naming-api",
+      project_model_sort: { suggest_threshold: 0.6, assign_threshold: 0.85, hourly_call_budget: 20 },
+    });
+    expect(sent[1]?.body).toMatchObject({
+      triage_pool_id: "triage-api",
+      naming_pool_id: "naming-v2",
+      project_model_sort: { suggest_threshold: 0.6, assign_threshold: 0.85, hourly_call_budget: 20 },
+    });
   });
 
   it("name every slot through the catalog", () => {

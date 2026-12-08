@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import type { ModulePageProps } from "../../core/module-host";
-import { errorText } from "../../lib/api";
+import { api, errorText } from "../../lib/api";
 import { executionCatalog, executionChannels, type ChannelCatalogView, type ExecutionCatalog } from "../../lib/execution";
 import {
   executionPools,
@@ -38,6 +38,7 @@ export function ExecutionStudioWorkspace({ path, onToggleSidebar }: ModulePagePr
   const [execCatalog, setExecCatalog] = useState<ExecutionCatalog | null>(null);
   const [topology, setTopology] = useState<ExecutionTopologyView | null>(null);
   const [modelConfig, setModelConfig] = useState<ModelConfigurationBody | null>(null);
+  const [routingPools, setRoutingPools] = useState<{ triagePoolId?: string; namingPoolId?: string } | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [jumpPoolId, setJumpPoolId] = useState<string | null>(path[0] || null);
@@ -52,18 +53,27 @@ export function ExecutionStudioWorkspace({ path, onToggleSidebar }: ModulePagePr
     if (quiet) setRefreshing(true);
     else setLoading(true);
     try {
-      const [pools, channels, catalog, topo, mc] = await Promise.all([
+      const [pools, channels, catalog, topo, mc, routing] = await Promise.all([
         executionPools().catch(() => null),
         executionChannels().catch(() => null),
         executionCatalog().catch(() => null),
         executionTopology().catch(() => null),
         modelConfiguration().catch(() => null),
+        api<{ config?: { triage_pool_id?: string; naming_pool_id?: string } }>("/assistant/routing").catch(() => null),
       ]);
       setPoolCatalog(pools);
       setChannelCatalog(channels);
       setExecCatalog(catalog);
       setTopology(topo);
       setModelConfig(mc);
+      setRoutingPools(
+        routing?.config
+          ? {
+              triagePoolId: routing.config.triage_pool_id || "",
+              namingPoolId: routing.config.naming_pool_id || "",
+            }
+          : null,
+      );
     } catch (e) {
       toast(errorText(e), "error");
     } finally {
@@ -187,6 +197,7 @@ export function ExecutionStudioWorkspace({ path, onToggleSidebar }: ModulePagePr
           managedChannels={channelCatalog?.channels ?? []}
           topology={topology}
           modelConfig={modelConfig}
+          routingPools={routingPools}
           machines={machines}
           initialPoolId={jumpPoolId}
           createPreset={createPreset}

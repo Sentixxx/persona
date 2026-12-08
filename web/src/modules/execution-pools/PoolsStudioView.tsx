@@ -9,6 +9,7 @@ import {
   eligibleProvidersForPurpose,
   formatReadablePurposeBinding,
   isPoolCompatibleWithPurpose,
+  NAMING_POOL_SLOT,
   PRIMARY_POOL_SLOTS,
   requiredPoolKindForPurpose,
   resolveExecutionPool,
@@ -86,6 +87,7 @@ interface Props {
   managedChannels: readonly ChannelConfig[];
   topology: ExecutionTopologyView | null;
   modelConfig: ModelConfigurationBody | null;
+  routingPools?: { triagePoolId?: string; namingPoolId?: string } | null;
   machines: readonly Machine[];
   initialPoolId?: string | null;
   createPreset?: (Parameters<typeof emptyPoolDraft>[0] & { nonce: number }) | null;
@@ -102,6 +104,7 @@ export function PoolsStudioView({
   managedChannels,
   topology,
   modelConfig,
+  routingPools,
   machines,
   initialPoolId,
   createPreset,
@@ -600,7 +603,8 @@ export function PoolsStudioView({
     const label = t(spec.labelKey);
     const targets = findTargetPurposes(spec);
     const primary = targets[0];
-    if (!primary) {
+    const poolOnlyRoutingSlot = spec.store === "naming";
+    if (!primary && !poolOnlyRoutingSlot) {
       toast(t("execution.pool_slot_unavailable"), "error");
       return;
     }
@@ -619,8 +623,10 @@ export function PoolsStudioView({
         await saveSlotPool(spec, poolId, purposes);
         appliedPool = pool;
       } else {
-        if (slotPoolId(spec, purposes)) await saveSlotPool(spec, "", purposes);
-        if (value.startsWith("provider:")) {
+        if (slotPoolId(spec, purposes, routingPools?.triagePoolId, routingPools?.namingPoolId)) {
+          await saveSlotPool(spec, "", purposes);
+        }
+        if (value.startsWith("provider:") && !poolOnlyRoutingSlot) {
           const providerId = value.slice("provider:".length);
           if (!eligibleProvidersForPurpose(primary, providers, spec.requiredKind).some((p) => p.id === providerId)) {
             toast(t("execution.pool_slot_provider_incompatible", { slot: label }), "error");
@@ -709,18 +715,23 @@ export function PoolsStudioView({
 
   const renderSlotControl = (slot: ExecutionPoolSlotSpec) => {
     const label = t(slot.labelKey);
+    const poolOnlyRoutingSlot = slot.store === "naming";
     const purpose = findPrimaryPurpose(slot);
     const needKind = purpose ? requiredPoolKindForPurpose(purpose) : slot.requiredKind;
-    const poolId = slotPoolId(slot, purposes);
+    const poolId = slotPoolId(slot, purposes, routingPools?.triagePoolId, routingPools?.namingPoolId);
     const currentPool = pools.find((p) => p.id === poolId) ?? null;
     const ownProvider = purpose?.override?.provider || "";
-    const allowedProviders = eligibleProvidersForPurpose(purpose, providers, slot.requiredKind);
+    const allowedProviders = poolOnlyRoutingSlot ? [] : eligibleProvidersForPurpose(purpose, providers, slot.requiredKind);
     const currentVal = poolId
       ? `pool:${poolId}`
       : ownProvider && allowedProviders.some((p) => p.id === ownProvider) ? `provider:${ownProvider}` : "";
-    const currentSummary = poolId ? currentPool?.name || poolId : formatReadablePurposeBinding(purpose, null, providers);
-    const allowedPools = pools.filter((p) => isPoolCompatibleWithPurpose(p, purpose, slot.requiredKind));
     const emptyText = t(slot.inheritKey ?? "execution.pool_slot_no_pool");
+    const currentSummary = poolId
+      ? currentPool?.name || poolId
+      : poolOnlyRoutingSlot
+        ? emptyText
+        : formatReadablePurposeBinding(purpose, null, providers);
+    const allowedPools = pools.filter((p) => isPoolCompatibleWithPurpose(p, purpose, slot.requiredKind));
 
     return (
       <div key={slot.key} className="flex items-center gap-1.5 text-[12px]">
@@ -743,7 +754,7 @@ export function PoolsStudioView({
             aria-label={label}
             className={cx(selectCls, "h-7 max-w-[176px] text-[12px]")}
             value={currentVal}
-            disabled={slotBusy === slot.key || !purpose}
+            disabled={slotBusy === slot.key || (!purpose && !poolOnlyRoutingSlot)}
             onChange={(e) => void handleSlotChange(slot, e.target.value)}
             title={t("execution.pool_slot_hint_current", { hint: t(slot.hintKey), current: currentSummary })}
           >
@@ -802,6 +813,7 @@ export function PoolsStudioView({
         {showMoreSlots && (
           <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-hairline/70 pt-2">
             {renderSlotControl(SUPERVISE_POOL_SLOT)}
+            {renderSlotControl(NAMING_POOL_SLOT)}
             <span className="text-[11px] text-ink-3">
               其余专项设置（如后台督办开关、会话分拣策略）可在「设置 › 助手资料」对应章节中按需调整。
             </span>

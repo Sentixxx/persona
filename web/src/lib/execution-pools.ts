@@ -257,7 +257,7 @@ export const deleteEntityLink = (id: string) =>
 // ── Purpose ↔ Pool Kind Compatibility & Binding Helpers ──────────────────
 
 export interface ExecutionPoolSlotSpec {
-  key: "chat" | "agent" | "triage" | "supervise";
+  key: "chat" | "agent" | "triage" | "supervise" | "naming";
   /** i18n keys of the slot's name, what it is for and (when it follows another slot) its unset option. */
   labelKey: string;
   hintKey: string;
@@ -265,8 +265,8 @@ export interface ExecutionPoolSlotSpec {
   /** The model-config purposes the slot covers; the first is the one whose record stores the slot's pool. */
   purposeIds: readonly string[];
   requiredKind: ExecutionPoolKind;
-  /** Where the pool reference lives: a purpose's model-config record, or session routing's triage pool. */
-  store: "purpose" | "triage";
+  /** Where the pool reference lives: a purpose's model-config record, or session routing's triage/naming pool. */
+  store: "purpose" | "triage" | "naming";
 }
 
 /** Core default capability bindings shown in compact top bars and L1 assistant settings. The slots store a pool
@@ -288,25 +288,56 @@ export const SUPERVISE_POOL_SLOT: ExecutionPoolSlotSpec = {
   store: "purpose",
 };
 
+/** Secondary slot for automatic session naming (pure API pool; unset follows triage). */
+export const NAMING_POOL_SLOT: ExecutionPoolSlotSpec = {
+  key: "naming",
+  labelKey: "execution.pool_slot_naming",
+  hintKey: "execution.pool_slot_naming_hint",
+  inheritKey: "execution.pool_slot_naming_inherit",
+  purposeIds: [],
+  requiredKind: "api",
+  store: "naming",
+};
+
 export const EXECUTION_POOL_SLOTS: readonly ExecutionPoolSlotSpec[] = [
   ...PRIMARY_POOL_SLOTS,
   SUPERVISE_POOL_SLOT,
+  NAMING_POOL_SLOT,
 ];
 
-/** The pool a slot names ("" none): the slot purpose's stored reference, or session routing's triage pool. */
-export function slotPoolId(slot: ExecutionPoolSlotSpec, purposes: readonly ModelPurpose[], triagePoolId?: string): string {
+/** The pool a slot names ("" none): the slot purpose's stored reference, or session routing's triage/naming pool. */
+export function slotPoolId(
+  slot: ExecutionPoolSlotSpec,
+  purposes: readonly ModelPurpose[],
+  triagePoolId?: string,
+  namingPoolId?: string,
+): string {
+  if (slot.store === "naming") return namingPoolId ?? "";
   if (slot.store === "triage") return triagePoolId ?? purposes.find((p) => p.id === slot.purposeIds[0])?.pool ?? "";
   return purposes.find((p) => p.id === slot.purposeIds[0])?.pool ?? "";
 }
 
-/** The session routing preferences body the routing PUT takes, with triage_pool_id set to poolId. */
-async function saveTriagePool(poolId: string, manager?: string): Promise<void> {
+/** The session routing preferences body the routing PUT takes, updating one routing pool field while preserving the rest. */
+async function saveRoutingPool(field: "triage_pool_id" | "naming_pool_id", poolId: string, manager?: string): Promise<void> {
   const path = manager ? `/assistant/routing?manager=${enc(manager)}` : "/assistant/routing";
   const { config } = await api<{ config: Record<string, unknown> }>(path);
-  const keep = ["enabled", "hide_routed_from_main", "auto_triage", "kb_project_fallback", "triage_prompt",
-    "general_master_id", "general_escalations", "task_assignments", "master_escalations"] as const;
-  const body: Record<string, unknown> = { triage_pool_id: poolId };
+  const keep = [
+    "enabled",
+    "hide_routed_from_main",
+    "auto_triage",
+    "kb_project_fallback",
+    "triage_pool_id",
+    "naming_pool_id",
+    "project_model_sort",
+    "triage_prompt",
+    "general_master_id",
+    "general_escalations",
+    "task_assignments",
+    "master_escalations",
+  ] as const;
+  const body: Record<string, unknown> = {};
   for (const k of keep) if (config[k] !== undefined) body[k] = config[k];
+  body[field] = poolId;
   await api(path, { method: "PUT", body: JSON.stringify(body) });
 }
 
@@ -318,7 +349,11 @@ export async function saveSlotPool(
   manager?: string,
 ): Promise<void> {
   if (slot.store === "triage") {
-    await saveTriagePool(poolId, manager);
+    await saveRoutingPool("triage_pool_id", poolId, manager);
+    return;
+  }
+  if (slot.store === "naming") {
+    await saveRoutingPool("naming_pool_id", poolId, manager);
     return;
   }
   const purpose = purposes.find((p) => p.id === slot.purposeIds[0]);
