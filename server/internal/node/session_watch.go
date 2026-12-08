@@ -101,12 +101,13 @@ func (n *Node) watchFor(parent context.Context, id string, since int) error {
 				n.mu.Unlock()
 			}()
 			for i := 0; i < 120 || pw.dbHistory; i++ {
+				delay := pendingWatchDelay(i)
 				select {
 				case <-wctx.Done(): // unwatched, or the connection ended, before the transcript appeared
 					return
-				case <-time.After(500 * time.Millisecond):
+				case <-time.After(delay):
 				}
-				if i%2 == 0 {
+				if i%2 == 0 || delay >= 2*time.Second {
 					n.pumpTools(pw)
 				}
 				f, err := n.file(id)
@@ -466,4 +467,20 @@ func (n *Node) watchEnded(w *watch) {
 	}
 	n.mu.Unlock()
 	n.endLive(w)
+}
+
+// pendingWatchDelay keeps 500 ms polling during the first minute of a new session,
+// then steps up for long-lived unmaterialized dbHistory watches so idle threads
+// do not spin at 2 Hz indefinitely.
+func pendingWatchDelay(attempt int) time.Duration {
+	switch {
+	case attempt < 120:
+		return 500 * time.Millisecond
+	case attempt < 150:
+		return 2 * time.Second
+	case attempt < 180:
+		return 5 * time.Second
+	default:
+		return 15 * time.Second
+	}
 }

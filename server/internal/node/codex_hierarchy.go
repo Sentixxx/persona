@@ -2,6 +2,7 @@ package node
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,25 +14,54 @@ import (
 	"github.com/nwverse/persona/server/internal/transcript"
 )
 
-const codexProjectCacheTTL = 30 * time.Second
-const codexProjectCacheLimit = 512
+const (
+	codexProjectCacheTTL   = 30 * time.Second
+	codexProjectCacheLimit = 512
+	codexProjectProbeWait  = 500 * time.Millisecond
+)
+
+var codexProjectSlots = make(chan struct{}, 8)
 
 type codexProjectCacheEntry struct {
 	root string
 	at   time.Time
 }
 
+type codexProjectRun struct {
+	done    chan struct{}
+	started time.Time
+	real    string
+	root    string
+	ok      bool
+}
+
 var codexProjectRoots = struct {
 	sync.Mutex
-	entries map[string]codexProjectCacheEntry
-}{entries: make(map[string]codexProjectCacheEntry)}
+	entries   map[string]codexProjectCacheEntry
+	rawToReal map[string]string
+	pending   map[string]*codexProjectRun
+	probeWait time.Duration // 0 uses codexProjectProbeWait
+}{
+	entries:   make(map[string]codexProjectCacheEntry),
+	rawToReal: make(map[string]string),
+	pending:   make(map[string]*codexProjectRun),
+}
 
-// codexRepositoryMarker says whether cwd or an ancestor has a .git entry. An uncertain read stays on the Git path.
-// Ordinary Codex App folders are not repositories: starting Git for each of them on every cache expiry turns an
-// unreadable working directory into a two-second stall without producing any useful project information.
+// codexRepositoryMarker reports whether cwd or an ancestor has a .git entry.
+// Unreadable or non-directory paths return false rather than spawning a two-second Git probe.
 func codexRepositoryMarker(cwd string) bool {
 	for {
-		if _, err := os.Stat(filepath.Join(cwd, ".git")); err == nil || !os.IsNotExist(err) {
+		_, err := os.Stat(filepath.Join(cwd, ".git"))
+		if err == nil {
+			return true
+		}
+		if errors.Is(err, os.ErrPermission) {
+			return false
+		}
+		if !os.IsNotExist(err) {
+			if st, serr := os.Stat(cwd); serr != nil || !st.IsDir() {
+				return false
+			}
 			return true
 		}
 		parent := filepath.Dir(cwd)
@@ -42,22 +72,10 @@ func codexRepositoryMarker(cwd string) bool {
 	}
 }
 
-// Resolve Git's shared metadata on the source machine, never by directory name.
-func codexProjectRoot(cwd string, cache map[string]string) string {
-	if cwd == "" || !filepath.IsAbs(cwd) {
-		return ""
-	}
-	cwd = realPath(filepath.Clean(cwd))
-	if root, ok := cache[cwd]; ok {
-		return root
-	}
-	codexProjectRoots.Lock()
-	entry, cached := codexProjectRoots.entries[cwd]
-	codexProjectRoots.Unlock()
-	if cached && time.Since(entry.at) < codexProjectCacheTTL {
-		cache[cwd] = entry.root
-		return entry.root
-	}
+var codexProjectResolve = resolveCodexProjectRoot
+
+func resolveCodexProjectRoot(clean string) (string, string) {
+	cwd := realPath(clean)
 	root := cwd
 	if codexRepositoryMarker(cwd) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -75,16 +93,108 @@ func codexProjectRoot(cwd string, cache map[string]string) string {
 			}
 		}
 	}
-	// Failures use the same short TTL: a later git init or restored directory
-	// must become visible without restarting the node.
-	codexProjectRoots.Lock()
-	if len(codexProjectRoots.entries) >= codexProjectCacheLimit {
-		clear(codexProjectRoots.entries)
+	return cwd, root
+}
+
+// Resolve Git's shared metadata on the source machine, never by directory name.
+// Slow or blocked working directories wait at most codexProjectProbeWait once so
+// offline mounts or permission prompts cannot stall sessionList or desktopWorkspaces.
+func codexProjectRoot(cwd string, cache map[string]string) string {
+	if cwd == "" || !filepath.IsAbs(cwd) {
+		return ""
 	}
-	codexProjectRoots.entries[cwd] = codexProjectCacheEntry{root: root, at: time.Now()}
+	clean := filepath.Clean(cwd)
+	if root, ok := cache[clean]; ok {
+		return root
+	}
+	codexProjectRoots.Lock()
+	if real, ok := codexProjectRoots.rawToReal[clean]; ok {
+		if entry, cached := codexProjectRoots.entries[real]; cached && time.Since(entry.at) < codexProjectCacheTTL {
+			codexProjectRoots.Unlock()
+			cache[clean] = entry.root
+			cache[real] = entry.root
+			return entry.root
+		}
+	}
+	if entry, cached := codexProjectRoots.entries[clean]; cached && time.Since(entry.at) < codexProjectCacheTTL {
+		codexProjectRoots.Unlock()
+		cache[clean] = entry.root
+		return entry.root
+	}
+	probeWait := codexProjectRoots.probeWait
+	if probeWait <= 0 {
+		probeWait = codexProjectProbeWait
+	}
+	run := codexProjectRoots.pending[clean]
+	if run != nil && time.Since(run.started) >= probeWait {
+		codexProjectRoots.Unlock()
+		return clean
+	}
+	if run == nil {
+		select {
+		case codexProjectSlots <- struct{}{}:
+		default:
+			codexProjectRoots.Unlock()
+			return clean
+		}
+		resolve := codexProjectResolve
+		run = &codexProjectRun{done: make(chan struct{}), started: time.Now()}
+		codexProjectRoots.pending[clean] = run
+		go func() {
+			var real, root string
+			var ok bool
+			defer func() {
+				<-codexProjectSlots
+				codexProjectRoots.Lock()
+				if ok {
+					// Failures use the same short TTL: a later git init or restored directory
+					// must become visible without restarting the node.
+					if len(codexProjectRoots.entries) >= codexProjectCacheLimit {
+						clear(codexProjectRoots.entries)
+						clear(codexProjectRoots.rawToReal)
+					}
+					codexProjectRoots.rawToReal[clean] = real
+					codexProjectRoots.entries[real] = codexProjectCacheEntry{root: root, at: time.Now()}
+					run.real, run.root, run.ok = real, root, true
+				}
+				if codexProjectRoots.pending[clean] == run {
+					delete(codexProjectRoots.pending, clean)
+				}
+				close(run.done)
+				codexProjectRoots.Unlock()
+			}()
+			real, root = resolve(clean)
+			ok = true
+		}()
+	}
 	codexProjectRoots.Unlock()
-	cache[cwd] = root
-	return root
+
+	remain := probeWait - time.Since(run.started)
+	if remain <= 0 {
+		select {
+		case <-run.done:
+			if run.ok {
+				cache[clean] = run.root
+				cache[run.real] = run.root
+				return run.root
+			}
+		default:
+		}
+		return clean
+	}
+	timer := time.NewTimer(remain)
+	defer timer.Stop()
+	select {
+	case <-run.done:
+		if run.ok {
+			cache[clean] = run.root
+			cache[run.real] = run.root
+			return run.root
+		}
+		return clean
+	case <-timer.C:
+		return clean
+	}
 }
 
 func (n *Node) decorateCodexSession(s *proto.Session, src codexSource, legacy string, projects map[string]string) {
