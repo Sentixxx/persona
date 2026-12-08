@@ -220,6 +220,9 @@ func TestOfflineCodexAssistantScopedManager(t *testing.T) {
 		n.codices.checked = func() ([]codexProcess, bool) { return nil, true }
 		fixtureCodexIndex(n.codices)
 		n.sessionScope.dir = filepath.Join(n.dir, ".persona", "assistant-m-abcdef")
+		if err := os.MkdirAll(n.sessionScope.dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
 		now := time.Now()
 		day := filepath.Join(n.sessionScope.codex, "sessions", filepath.FromSlash(now.Format("2006/01/02")))
 		if err := os.MkdirAll(day, 0o700); err != nil {
@@ -235,7 +238,7 @@ func TestOfflineCodexAssistantScopedManager(t *testing.T) {
 		if got := n.resolvedCodexAssistantDir(other, sessionState{}, pass); got != "" {
 			t.Fatalf("claimed another manager's directory %q with pass=%t", got, pass != nil)
 		}
-		if got := n.resolvedCodexAssistantDir(own, sessionState{}, pass); got != n.sessionScope.dir {
+		if got := n.resolvedCodexAssistantDir(own, sessionState{}, pass); got == "" || resolved(t, got) != resolved(t, n.sessionScope.dir) {
 			t.Fatalf("scoped directory = %q with pass=%t, want %q", got, pass != nil, n.sessionScope.dir)
 		}
 	}

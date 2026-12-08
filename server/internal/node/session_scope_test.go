@@ -172,7 +172,7 @@ func TestNodeSessionScopeRejectsExternalCodexDiscovery(t *testing.T) {
 	}
 	n.codices = newCodexRegistry()
 	n.configureCodex(proto.CodexConfig{})
-	if got := n.transcriptPath(remoteOther); got != destination {
+	if got := n.transcriptPath(remoteOther); got == "" || resolved(t, got) != resolved(t, destination) {
 		t.Fatalf("private Codex history lost: %q", got)
 	}
 }
