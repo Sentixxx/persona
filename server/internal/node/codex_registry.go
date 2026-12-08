@@ -999,7 +999,7 @@ func (n *Node) codexSessionsIn(seen map[string]bool, pass *codexListPass) []prot
 		if last, ok := previous[id]; ok && !seen[id] && !pass.runtimeOf(src.thread).live &&
 			(!n.agentFiltered("codex", src.path) || n.keptSessions()[id]) {
 			seen[id] = true
-			out = append(out, unavailableCodexRow(last))
+			out = append(out, n.unavailableCodexRow(last))
 			if pass.unavailable == nil {
 				pass.unavailable = make(map[string]bool)
 			}

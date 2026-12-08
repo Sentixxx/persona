@@ -295,14 +295,41 @@ func waitCodexScanWithin(done <-chan struct{}, started, deadline time.Time, scan
 }
 
 // A home which is slow to scan retains the identity and context the node last confirmed.
-// The current process, permissions and actions are unknown until the next successful read.
-func unavailableCodexRow(s proto.Session) proto.Session {
-	return proto.Session{
+// Historical display data stays separate from current ownership and operation authority.
+func (n *Node) unavailableCodexRow(s proto.Session) proto.Session {
+	row := proto.Session{
 		SessionID: s.SessionID, Agent: s.Agent, AgentName: s.AgentName, AgentSurface: s.AgentSurface,
 		Title: s.Title, Cwd: s.Cwd, WorkspaceCwd: s.WorkspaceCwd, RepoRoot: s.RepoRoot, Worktree: s.Worktree,
-		Branch: s.Branch, Model: s.Model, Effort: s.Effort, UpdatedAt: s.UpdatedAt,
+		Branch: s.Branch, Model: s.Model, Effort: s.Effort, UpdatedAt: s.UpdatedAt, Rev: s.Rev,
+		ContextTokens: s.ContextTokens, ContextWindow: s.ContextWindow,
 		SourceKind: s.SourceKind, SourceInstanceID: s.SourceInstanceID, SourceThreadID: s.SourceThreadID,
 		ParentThreadID: s.ParentThreadID, ParentSessionID: s.ParentSessionID, RootSessionID: s.RootSessionID,
 		IsSubagent: s.IsSubagent, Status: proto.StatusUnknown, Capabilities: &proto.SessionCapabilities{},
 	}
+	// History I/O and a live turn are separate sources. A unique connected owner
+	// still knows the current turn even when its rollout directory cannot be read.
+	// Operation authority comes from that owner, never from the cached capabilities.
+	if owner, thread, err := n.codexOwner(s.SessionID); err == nil {
+		row.SourceKind, row.SourceInstanceID, row.Status, row.Attached = "codex_app_server", owner.spec.ID, thread.status, thread.joined
+		row.Capabilities = &proto.SessionCapabilities{Read: true,
+			Send: thread.parent == "", Attach: thread.parent == "",
+			Approve: thread.joined, Interrupt: thread.turn != "" && thread.parent == ""}
+		if agent, pane := n.agent(s.SessionID); thread.parent == "" && (!pane || agent.Agent != "codex" || thread.joined) {
+			row.Capabilities.Model = proto.Bool(true)
+		}
+		if thread.title != "" {
+			row.Title = thread.title
+		}
+		if thread.cwd != "" {
+			row.Cwd = thread.cwd
+		}
+		if thread.model != "" {
+			row.Model = thread.model
+		}
+		if thread.effort != "" {
+			row.Effort = thread.effort
+		}
+		row.ParentThreadID = firstNonEmpty(thread.parent, row.ParentThreadID)
+	}
+	return row
 }

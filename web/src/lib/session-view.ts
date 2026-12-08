@@ -56,9 +56,9 @@ export function viewOnlyRow(s: Session | undefined): boolean {
   return Boolean(s && !sessionCan(s, "send") && (s.source_kind || s.capabilities));
 }
 
-/** The view to draw: the address's, else the one remembered, else the conversation; always the conversation when there is no terminal. */
+/** The view to draw: the address's, else the one remembered, else the conversation; an explicit terminal address stays on its unavailable surface when there is no terminal. */
 export function resolveView(url: SessionView | undefined, remembered: SessionView | undefined, canTerminal: boolean): SessionView {
-  return canTerminal ? (url ?? remembered ?? "chat") : "chat";
+  return url === "term" ? "term" : canTerminal ? (url ?? remembered ?? "chat") : "chat";
 }
 
 const keyOf = (mid: string, sid: string) => `${mid}/${sid}`;

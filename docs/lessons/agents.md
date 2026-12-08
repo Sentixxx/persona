@@ -1,5 +1,15 @@
 # Lessons: Claude Code, Codex, and herdr
 
+## A history scan gap is not a live turn transition (#19589)
+
+When the bounded Codex home scan cannot finish, keep known display metadata (including context and revision), but
+rebuild turn status and operations from the unique ready app-server owner using its current parent/join/turn policy.
+Replacing that owner with an unknown row made both the work indicator and composer controls oscillate. Never copy
+cached permissions: a disconnected, provisional or ambiguous owner still yields unknown with no controls, even when
+the cached row could send or open a terminal. Cover working, blocked, done, idle, ownership refusal, child/unjoined
+restrictions and the single-row invariant in the blocked-index regression.
+
+
 ## A conversation a terminal ran and left is not done, it is offline (#21257)
 
 The Antigravity companion lists every recent conversation in agy's data directory, also those an agy CLI in a terminal

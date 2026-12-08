@@ -645,3 +645,105 @@ func TestCodexIndexCustomWaitBudgetAllowsSlowHealthyScan(t *testing.T) {
 		})
 	})
 }
+
+// A bounded history scan may be unavailable while the connected app-server still
+// reports the current turn. History I/O must not turn that live state into unknown.
+func TestCodexUnavailableHomeUsesConnectedOwnerStatus(t *testing.T) {
+	n := boundedTestNode(t)
+	const id = "aabb0000-0000-4000-8000-000000000001"
+	writeThread(t, n.home, id, n.home, "Live thread")
+	initial := n.codexSessions(map[string]bool{})
+	if len(initial) != 1 {
+		t.Fatalf("initial rows = %d", len(initial))
+	}
+	home := canonicalCodexHome(n.codexHome(), n.home)
+	owner := &codexRemote{n: n, spec: proto.CodexServer{ID: "live", Home: home}, ready: true,
+		threads: map[string]remoteThread{id: {id: id, status: proto.StatusWorking, turn: "turn", joined: true}}}
+	n.codices.mu.Lock()
+	n.codices.remotes["live"] = owner
+	last := n.codices.lastRows[id]
+	last.Branch, last.ContextTokens, last.ContextWindow, last.Rev = "feature", 321, 1000, 7
+	last.Capabilities = &proto.SessionCapabilities{Read: true, Send: true, Terminal: true, Approve: true, Interrupt: true, Attach: true, Model: proto.Bool(true)}
+	n.codices.lastRows[id] = last
+	n.codices.mu.Unlock()
+	n.codices.index.mu.Lock()
+	n.codices.index.homes[home].fresh = time.Time{}
+	n.codices.index.mu.Unlock()
+	acquired := 0
+fillSlots:
+	for {
+		select {
+		case codexHomeScanSlots <- struct{}{}:
+			acquired++
+		default:
+			break fillSlots
+		}
+	}
+	defer func() {
+		for range acquired {
+			<-codexHomeScanSlots
+		}
+	}()
+	check := func(want string) {
+		t.Helper()
+		rows := n.codexSessions(map[string]bool{})
+		if len(rows) != 1 || rows[0].Status != want {
+			t.Fatalf("unavailable history with live owner: rows=%+v, want status %s", rows, want)
+		}
+		row := rows[0]
+		if row.Branch != "feature" || row.ContextTokens != 321 || row.ContextWindow != 1000 || row.Rev != 7 {
+			t.Fatal("a scan gap discarded the last observed display metadata")
+		}
+		if row.Capabilities == nil || row.Capabilities.Terminal {
+			t.Fatal("history unavailability must not restore a cached terminal capability")
+		}
+		owner.mu.Lock()
+		thread := owner.threads[id]
+		owner.mu.Unlock()
+		caps := row.Capabilities
+		if want == proto.StatusUnknown {
+			if caps.Read || caps.Send || caps.Approve || caps.Interrupt || caps.Attach || (caps.Model != nil && *caps.Model) {
+				t.Fatal("unconfirmed ownership restored cached controls")
+			}
+		} else if !caps.Read || caps.Send != (thread.parent == "") || caps.Attach != (thread.parent == "") ||
+			caps.Approve != thread.joined || caps.Interrupt != (thread.turn != "" && thread.parent == "") ||
+			row.SourceKind != "codex_app_server" || row.SourceInstanceID != "live" {
+			t.Fatal("a scan gap changed the connected owner's source or live operation policy")
+		}
+	}
+	for _, status := range []string{proto.StatusWorking, proto.StatusBlocked, proto.StatusDone, proto.StatusIdle} {
+		owner.mu.Lock()
+		thread := owner.threads[id]
+		thread.status = status
+		owner.threads[id] = thread
+		owner.mu.Unlock()
+		check(status)
+	}
+	owner.mu.Lock()
+	child := owner.threads[id]
+	child.parent = "parent"
+	child.joined = false
+	owner.threads[id] = child
+	owner.mu.Unlock()
+	check(proto.StatusIdle) // children and unjoined owners keep their actual restrictions
+	owner.mu.Lock()
+	owner.ready = false
+	owner.mu.Unlock()
+	check(proto.StatusUnknown) // a disconnected owner's last status is not current truth
+	owner.mu.Lock()
+	owner.ready = true
+	thread := owner.threads[id]
+	thread.provisional = true
+	owner.threads[id] = thread
+	owner.mu.Unlock()
+	check(proto.StatusUnknown) // an in-flight resume is not confirmed ownership
+	owner.mu.Lock()
+	thread.provisional = false
+	owner.threads[id] = thread
+	owner.mu.Unlock()
+	n.codices.mu.Lock()
+	n.codices.remotes["other"] = &codexRemote{n: n, spec: proto.CodexServer{ID: "other", Home: home}, ready: true,
+		threads: map[string]remoteThread{id: {id: id, status: proto.StatusWorking}}}
+	n.codices.mu.Unlock()
+	check(proto.StatusUnknown) // ambiguous owners must not supply an asserted live status
+}

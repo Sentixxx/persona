@@ -446,6 +446,7 @@
   "work-entry.all",
   "work-entry.pending",
   "work-entry.title",
+  "work-entry.terminal_unavailable",
   "workspace-tree",
   "worktree-actions.checking_access",
   "worktree-actions.worktree",

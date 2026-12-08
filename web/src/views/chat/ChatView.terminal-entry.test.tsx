@@ -22,6 +22,7 @@ vi.mock("../../lib/store", async (load) => ({
   listenSession: () => () => {},
 }));
 vi.mock("../../lib/panel", async (load) => ({ ...(await load<typeof import("../../lib/panel")>()), usePanel: () => null }));
+vi.mock("../session/TerminalPanel", () => ({ TerminalPanel: () => <div data-test-terminal /> }));
 vi.mock("../assistant/Persona", () => ({ usePersona: () => ({ name: "Persona" }) }));
 
 import { applyCompleteSessions, reset, setOutbox } from "../../lib/store";
@@ -148,4 +149,49 @@ it("a dialog refusal offers no current-session shortcut when the chat has no ter
 it("an offline agent, or a chat that cannot show a terminal, offers none in the panel", async () => {
   await open(<ChatView mid="mac" sid="s1" panel={{ kind: "agent", onClose: () => {}, items: [] }} />, row({ status: "offline", state: "offline", capabilities: { read: true, terminal: false } as Session["capabilities"] }));
   expect(terminalButton()).toBeNull();
+});
+
+it("keeps the chosen terminal mounted across a temporary inventory or session metadata gap", async () => {
+  const { navigate } = await import("../../lib/router");
+  act(() => navigate({ name: "session", mid: "mac", sid: "s1", view: "term" }, true));
+  localStorage.setItem("persona.sessionView", JSON.stringify({ "mac/s1": "term" }));
+  await open(<ChatView mid="mac" sid="s1" inPage terminalAvailable />);
+  const terminal = host.querySelector("[data-test-terminal]");
+  expect(terminal).not.toBeNull();
+  // A failed pane inventory read used to withdraw the terminal, show chat, and discard xterm.
+  act(() => root.render(<ChatView mid="mac" sid="s1" inPage terminalAvailable={false} />));
+  await settle();
+  expect(host.querySelector("[data-test-terminal]")).toBe(terminal);
+  expect(terminal!.closest("[inert]")).toBeNull();
+  // A transient history projection must not reset the view either.
+  act(() => applyCompleteSessions([row({ source_kind: "codex_history", capabilities: { read: true } })]));
+  await settle();
+  expect(host.querySelector("[data-test-terminal]")).toBe(terminal);
+  expect(terminal!.closest("[inert]")).toBeNull();
+  act(() => applyCompleteSessions([row()]));
+  act(() => root.render(<ChatView mid="mac" sid="s1" inPage terminalAvailable />));
+  await settle();
+  expect(host.querySelector("[data-test-terminal]")).toBe(terminal);
+  // Choosing chat still works and retains the terminal for a quick return.
+  const chat = host.querySelector<HTMLButtonElement>(`button[aria-label="${t("chat-chatview.chat")}"]`);
+  expect(chat).not.toBeNull();
+  act(() => chat!.click());
+  await settle();
+  expect(terminal!.closest("[inert]")).not.toBeNull();
+});
+
+it("keeps an explicit terminal URL on an unavailable surface for a history-only cold visit", async () => {
+  const { navigate } = await import("../../lib/router");
+  act(() => navigate({ name: "session", mid: "mac", sid: "s1", view: "term" }, true));
+  await open(<ChatView mid="mac" sid="s1" inPage terminalAvailable={false} />,
+    row({ source_kind: "codex_history", capabilities: { read: true } }));
+  expect(host.querySelector("[data-test-terminal]")).toBeNull();
+  expect(host.querySelector("[data-terminal-unavailable]")).not.toBeNull();
+  expect(host.querySelector("[data-terminal-unavailable]")!.closest("[inert]")).toBeNull();
+  act(() => applyCompleteSessions([row()]));
+  act(() => root.render(<ChatView mid="mac" sid="s1" inPage terminalAvailable />));
+  await settle();
+  expect(host.querySelector("[data-terminal-unavailable]")).toBeNull();
+  expect(host.querySelector("[data-test-terminal]")).not.toBeNull();
+  expect(host.querySelector("[data-test-terminal]")!.closest("[inert]")).toBeNull();
 });

@@ -14,7 +14,7 @@ describe("ChatView's terminal view", () => {
   it("loads TerminalPanel with a dynamic import, under Suspense and PageBoundary", () => {
     expect(source).toMatch(/import\(\s*["']\.\.\/session\/TerminalPanel["']\s*\)/);
     // the fallback holds JSX of its own, so match up to the Suspense line's end rather than its first ">"
-    expect(source).toMatch(/<PageBoundary [^\n]*>\s*<Suspense [^\n]*>\s*<TerminalPanel /);
+    expect(source).toMatch(/<PageBoundary [^\n]*>\s*<Suspense [^\n]*>\s*\{termKept \? <TerminalPanel /);
   });
 
   // the lazy() wrapper picks the named export: it must still be there

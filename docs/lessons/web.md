@@ -1,5 +1,15 @@
 # Lessons: web UI and interactions
 
+## A terminal already opened owns its connection state (#19589)
+
+A pane inventory read can fail while keeping its cached layout, and a session refresh can briefly project a live
+Agent as history. Recomputing the active view from either answer unmounted xterm, exposed Chat, then rebuilt the
+terminal when the metadata recovered. Keep the opened terminal mounted until the user leaves it; let its feed show
+a disconnect. Test the real ChatView across inventory loss, capability loss, recovery and an explicit switch to Chat,
+asserting the same terminal element survives. An explicit `view=term` cold visit stays on Terminal unavailable until
+capabilities arrive, rather than silently showing Chat. This preserves presentation, never grants input authority.
+
+
 ## Importing the store must not read storage (2026-12-01, #19641)
 
 `lib/store.ts` built its initial state with `isTemporaryViewSession()`, which read the persisted credentials first.
