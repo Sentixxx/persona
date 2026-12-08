@@ -4,32 +4,69 @@ import{resolve}from"node:path";import{nativeAuthError}from"./errors.js";import{A
     this.defaultCwd = defaultCwd || process.cwd()
     this.make = make
     this.binaryGen = 0
+    this.authGen = 0
     this.pools = new Map
     this.latestByChannel = new Map
     this.sessionPools = new Map
     this.defaultKey = this.keyFor(defaultSpec, this.defaultCwd)
-    this.defaultAcp = make(defaultSpec, this.defaultKey, this.binaryGen)
+    this.defaultAcp = make(defaultSpec, this.defaultKey, this.binaryGen, this.authGen)
     this.pools.set(this.defaultKey, this.defaultAcp)
     this.latestByChannel.set(defaultSpec.id, defaultSpec.key)
   }
-  keyFor(spec, cwd, gen = this.binaryGen) {
-    return `${spec.key}\0${resolve(cwd || this.defaultCwd)}\0g${gen}`
+  keyFor(spec, cwd, gen = this.binaryGen, authGen = this.authGen) {
+    const s = spec || this.defaultSpec
+    const authPart = isNativeOAuthChannel(s) && authGen > 0 ? `\0a${authGen}` : ''
+    return `${s.key}\0${resolve(cwd || this.defaultCwd)}\0g${gen}${authPart}`
+  }
+  rekeyAuth(key, authGen = this.authGen) {
+    const base = String(key).replace(/\0a\d+$/, '')
+    return authGen > 0 ? `${base}\0a${authGen}` : base
   }
   bumpBinaryGeneration() {
     this.binaryGen++
     this.defaultKey = this.keyFor(this.defaultSpec, this.defaultCwd)
-    this.defaultAcp = this.make(this.defaultSpec, this.defaultKey, this.binaryGen)
+    this.defaultAcp = this.make(this.defaultSpec, this.defaultKey, this.binaryGen, this.authGen)
     this.pools.set(this.defaultKey, this.defaultAcp)
     return this.binaryGen
   }
-  get(spec, cwd, opts) {
+  bumpAuthGeneration(shouldKeep = () => false) {
+    this.authGen++
+    const moves = []
+    for (const [oldKey, acp] of [...this.pools.entries()]) {
+      if (!isNativeOAuthChannel(acp?.channelSpec) || !shouldKeep(acp)) continue
+      const newKey = this.rekeyAuth(oldKey, this.authGen)
+      if (newKey && newKey !== oldKey) moves.push({ oldKey, newKey, acp })
+    }
+    for (const { oldKey, newKey, acp } of moves) {
+      if (this.pools.has(newKey)) continue
+      if (this.pools.get(oldKey) === acp) this.pools.delete(oldKey)
+      acp.authGen = this.authGen
+      acp.poolKey = newKey
+      this.pools.set(newKey, acp)
+      for (const [rawId, k] of this.sessionPools) {
+        if (k === oldKey) this.sessionPools.set(rawId, newKey)
+      }
+    }
+    if (isNativeOAuthChannel(this.defaultSpec)) {
+      this.defaultKey = this.keyFor(this.defaultSpec, this.defaultCwd)
+      const kept = this.pools.get(this.defaultKey)
+      if (kept) {
+        this.defaultAcp = kept
+      } else {
+        this.defaultAcp = this.make(this.defaultSpec, this.defaultKey, this.binaryGen, this.authGen)
+        this.pools.set(this.defaultKey, this.defaultAcp)
+      }
+    }
+    return this.authGen
+  }
+  get(spec, cwd, opts = {}) {
     const s = spec || this.defaultSpec, key = this.keyFor(s, cwd)
     let acp = this.pools.get(key)
     if (!acp) {
-      acp = this.make(s, key, this.binaryGen)
+      acp = this.make(s, key, this.binaryGen, this.authGen)
       this.pools.set(key, acp)
     }
-    if (s.id !== 'native' && (opts?.markLatest !== false || !this.latestByChannel.has(s.id))) this.latestByChannel.set(s.id, s.key)
+    if (s.id !== 'native' && opts.markLatest !== false) this.latestByChannel.set(s.id, s.key)
     return acp
   }
   bindSession(rawId, spec, cwd) {
@@ -42,8 +79,12 @@ import{resolve}from"node:path";import{nativeAuthError}from"./errors.js";import{A
     const key = this.sessionPools.get(rawId)
     return key && this.pools.get(key) || this.defaultAcp
   }
+  isAuthSuperseded(acp) {
+    return !!(isNativeOAuthChannel(acp?.channelSpec) && typeof acp?.authGen === 'number' && acp.authGen !== this.authGen)
+  }
   isSuperseded(key, acp) {
     if (typeof acp?.binaryGen === 'number' && acp.binaryGen !== this.binaryGen) return true
+    if (this.isAuthSuperseded(acp)) return true
     const spec = acp?.channelSpec, id = spec?.id
     return !!(id && id !== 'native' && this.latestByChannel.get(id) && this.latestByChannel.get(id) !== spec.key)
   }

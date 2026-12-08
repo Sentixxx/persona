@@ -93,17 +93,29 @@ input.on('line', (line) => {
   if (signedOut) return fail(id, 'Please sign in')
   switch (method) {
     case 'session/new':
-    case 'session/resume':
-      return answer(id, { sessionId: params.sessionId || randomUUID(), models: { availableModels: models, currentModelId: models[0]?.modelId } })
+    case 'session/resume': {
+      const holdFile = method === 'session/new' ? 'hold-new' : 'hold-setup'
+      const finish = () => answer(id, { sessionId: params.sessionId || randomUUID(), models: { availableModels: models, currentModelId: models[0]?.modelId } })
+      if (!existsSync(join(directory, holdFile))) return finish()
+      released(holdFile).then(finish)
+      return
+    }
     case 'session/set_model':
       if (!models.some((model) => model.modelId === params.modelId) || started.rejects?.includes(params.modelId)) {
         return send({ jsonrpc: '2.0', id, error: { code: -32602, message: `Unknown model ID: ${params.modelId}` } })
       }
       return answer(id, {})
-    case 'session/set_mode':
+    case 'session/set_mode': {
+      if (!existsSync(join(directory, 'hold-setup'))) return answer(id, {})
+      released('hold-setup').then(() => answer(id, {}))
+      return
+    }
     case 'session/set_config_option':
       return answer(id, {})
     case 'session/prompt': {
+      if (existsSync(join(directory, 'transient-401'))) {
+        return fail(id, '401 UNAUTHENTICATED: missing required authentication credentials')
+      }
       const text = started.quota === 'exhausted'
         ? '⚠ RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 118h.'
         : started.id ? `OK (${started.id})` : 'OK'
@@ -111,9 +123,11 @@ input.on('line', (line) => {
         send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } } })
         answer(id, { stopReason: 'end_turn' })
       }
-      if (!existsSync(join(directory, 'hold'))) return end()
+      const holdFiles = [join(directory, 'hold'), ...(started.id ? [join(directory, `hold-${started.id}`)] : [])]
+      const held = () => holdFiles.some((file) => existsSync(file))
+      if (!held()) return end()
       const wait = setInterval(() => {
-        if (existsSync(join(directory, 'hold'))) return
+        if (held()) return
         clearInterval(wait)
         end()
       }, 20)
