@@ -13,6 +13,7 @@ import type {
   WorkspaceMode,
 } from "../../lib/session-tree-wire";
 import { Button, cx, Dialog, type MenuItem } from "../../ui/atoms";
+import { CodingAgentAvatar } from "../../ui/CodingAgentAvatar";
 import { Icon } from "../../ui/icons";
 import { SegmentedTrack } from "../../ui/Segmented";
 
@@ -164,10 +165,10 @@ function kanbanColumnForItem(item: UnifiedSessionItem): KanbanColumnId {
       return "active";
     case "needs_you":
     case "error":
+    case "unread":
     case "idle":
       return "waiting";
     case "in_review":
-    case "unread":
       return "in_review";
     case "history":
       return "done";
@@ -318,14 +319,20 @@ function TreeRow({
   const node = item.treeView?.node;
   const guides = Math.min(depth, 4);
 
+  const proj = item.treeView?.projection;
+  const previewText = proj?.activity || proj?.preview || "";
+  const agentName = proj?.agent || "";
+  const modelName = proj?.raw_model || proj?.model || "";
+  const branchName = proj?.branch || node?.workspace.branch || "";
+
   return (
     <>
       <div
         data-member-row={item.key}
-        className="group relative flex items-stretch gap-1 pr-2.5 pl-2 transition-colors hover:bg-hover/50 focus-within:bg-hover/40"
+        className="group relative flex items-start gap-2 pr-3 pl-2.5 transition-colors hover:bg-hover/50 focus-within:bg-hover/40"
       >
         {guides > 0 && (
-          <span aria-hidden className="flex shrink-0">
+          <span aria-hidden className="flex shrink-0 self-stretch">
             {Array.from({ length: guides }, (_, i) => (
               <span key={i} className="relative" style={{ width: TREE_INDENT }}>
                 <span className="absolute inset-y-0 left-1/2 w-px bg-line" />
@@ -334,8 +341,8 @@ function TreeRow({
           </span>
         )}
 
-        <div className="flex w-5 shrink-0 justify-center pt-[11px]">
-          {hasChildren && (
+        <div className="flex w-5 shrink-0 justify-center pt-[13px]">
+          {hasChildren ? (
             <button
               type="button"
               onClick={() => onToggleExpand(item.key)}
@@ -349,27 +356,47 @@ function TreeRow({
                 className={cx("transition-transform duration-150 motion-reduce:transition-none", isExpanded && "rotate-90")}
               />
             </button>
+          ) : (
+            <span className="mt-1.5 inline-flex">
+              <StatusDot status={item.status} />
+            </span>
           )}
         </div>
 
+        {agentName && (
+          <div className="mt-2.5 shrink-0">
+            <CodingAgentAvatar
+              session={{ agent: agentName, model: modelName || undefined }}
+              size={22}
+              ring="surface"
+              decorative
+            />
+          </div>
+        )}
+
         <div className="min-w-0 flex-1 py-2.5">
           <div className="flex min-w-0 items-center gap-2">
-            <StatusDot status={item.status} />
+            {hasChildren && <StatusDot status={item.status} />}
             <SessionTitle
               item={item}
-              className="min-w-0 truncate text-[13px] font-medium tracking-[-0.005em] text-ink"
+              className="min-w-0 truncate text-[13.5px] font-medium tracking-[-0.01em] text-ink"
             />
             <StatusChip status={item.status} />
+            {branchName && (
+              <span className="hidden max-w-[180px] shrink-0 truncate rounded bg-field px-1.5 py-0.5 font-mono text-[10.5px] text-ink-3 sm:inline-block">
+                {branchName}
+              </span>
+            )}
           </div>
 
-          <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 pl-4 text-[11.5px] text-ink-3">
+          {previewText && (
+            <p className="mt-0.5 line-clamp-1 text-[12px] text-ink-2">
+              {previewText}
+            </p>
+          )}
+
+          <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-[11px] text-ink-3">
             {item.subtitle && <span className="min-w-0 max-w-full truncate">{item.subtitle}</span>}
-            {item.activityAt && (
-              <>
-                {item.subtitle && <span aria-hidden className="text-ink-3/60">·</span>}
-                <span className="whitespace-nowrap tabular-nums">{ago(item.activityAt)}</span>
-              </>
-            )}
             {(item.dirtyWorktree || item.linkedTodoId || descendantCount > 0 || item.locked || item.sourceLabel) && (
               <span className="ml-0.5 inline-flex min-w-0 flex-wrap items-center gap-1">
                 {item.dirtyWorktree && <Chip tone="orange">{t("projects.sessions_dirty_worktree")}</Chip>}
@@ -402,7 +429,12 @@ function TreeRow({
           </div>
         </div>
 
-        <div className="flex shrink-0 items-center gap-1 self-start pt-[7px]">
+        <div className="flex shrink-0 items-center gap-1.5 self-start pt-[9px]">
+          {item.activityAt && (
+            <span className="whitespace-nowrap text-[11px] tabular-nums text-ink-3">
+              {ago(item.activityAt)}
+            </span>
+          )}
           {node && onSpawnChild && item.active && (
             <button
               type="button"

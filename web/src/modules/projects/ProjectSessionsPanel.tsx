@@ -259,12 +259,14 @@ export function ProjectSessionsPanel({
       const linkedTodo = linkedTodoId ? todos.find((td) => td.id === linkedTodoId) : undefined;
       const linkedTodoTitle = linkedTodo?.title || liveSession?.todo?.title || "";
       const dirtyWorktree = Boolean(treeView?.node.workspace.dirty || (treeView?.rollup.dirty_worktrees ?? 0) > 0);
+      const noisySource =
+        syntheticAssignment.source === "rule" ||
+        syntheticAssignment.source === "model" ||
+        syntheticAssignment.source === "parent_inherit";
       const displaySource =
-        syntheticAssignment.source === "model" && syntheticAssignment.state === "assigned"
-          ? filingSourceLabel("rule")
-          : syntheticAssignment.source
-            ? filingSourceLabel(syntheticAssignment.source)
-            : "";
+        !noisySource && syntheticAssignment.source
+          ? filingSourceLabel(syntheticAssignment.source)
+          : "";
 
       const children: UnifiedSessionItem[] = (treeView?.children ?? []).map((childView) => {
         const cmid = childView.node.machine_id;
@@ -285,12 +287,20 @@ export function ProjectSessionsPanel({
         .join(" ")
         .toLowerCase();
 
+      const proj = treeView?.projection;
+      const folder = proj?.place_label || "";
+      const rawHost = proj?.host || "";
+      const compactSubtitle =
+        proj && (proj.agent || proj.branch)
+          ? [folder, rawHost].filter(Boolean).join(" · ") || display.subtitle
+          : display.subtitle;
+
       return {
         key: rowKey,
         machineId: mid,
         sessionId: sid,
         title: display.title,
-        subtitle: display.subtitle,
+        subtitle: compactSubtitle,
         route: subjectRoute("session", syntheticAssignment.subject_id, manager),
         status,
         active: isSessionActiveStatus(status),

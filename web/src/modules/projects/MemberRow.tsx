@@ -33,14 +33,21 @@ export function resolveSessionStatus(row?: Session, treeView?: SessionTreeView):
   const proj = treeView?.projection;
   const nodeState = treeView?.node.state;
   if (proj) {
+    if (
+      proj.bucket === "history" ||
+      proj.status === "offline" ||
+      proj.live === false ||
+      nodeState === "completed" ||
+      nodeState === "canceled" ||
+      nodeState === "archived"
+    ) {
+      return "history";
+    }
     if (proj.needs_you || proj.status === "needs_you" || nodeState === "needs_you") return "needs_you";
     if (proj.has_error || proj.status === "error" || nodeState === "error" || nodeState === "failed") return "error";
     if (nodeState === "in_review") return "in_review";
     if (proj.status === "working") return "working";
     if (proj.unread || proj.status === "unread") return "unread";
-    if (proj.bucket === "history" || proj.status === "offline" || nodeState === "completed" || nodeState === "canceled" || nodeState === "archived") {
-      return "history";
-    }
     return "idle";
   }
   if (row) {
