@@ -474,8 +474,12 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 					n.logRuntimeSendErr(h, method, p.SessionID, err)
 				}
 				said = out
-				if err == nil && h.agent() == agyAgent && n.clearAgyStopped(p.SessionID, sentAt) {
-					n.publishSessionsSoon()
+				if err == nil {
+					h.clearStopCause(p.SessionID)
+					h.clearClosed(p.SessionID)
+					if h.agent() == agyAgent && n.clearAgyStopped(p.SessionID, sentAt) {
+						n.publishSessionsSoon()
+					}
 				}
 				if (err != nil && !maybeDelivered(err)) || (err == nil && runtimeAnswerFlag(out, "queued")) {
 					n.ttft.disarm(p.SessionID, sentAt)
@@ -547,6 +551,11 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 			if gp := n.existingGates(); gp != nil {
 				gp.releaseSession(p.SessionID)
 			}
+			n.runtimes.markClosed(h, p.SessionID)
+			if ctx.Value(runtimeRetireCloseKey{}) == nil {
+				_ = n.runtimeStopCause(ctx, h, p.SessionID, proto.StopUser, false)
+			}
+			n.publishSessionsSoon()
 		}
 		return okResult(err), err, true
 	case "session.archive", "session.unarchive":

@@ -254,8 +254,47 @@ func (e *workspaceExecutor) launchStopped(ctx context.Context) bool {
 		if h == nil {
 			return false
 		}
-		row, ok := h.row(id)
-		return ok && row.Cwd == e.journal.Plan.RootPath && !row.Starting && row.Status == proto.StatusOffline && (row.Archived || row.StartError != "")
+		if row, ok := h.row(id); ok {
+			if row.Cwd != e.journal.Plan.RootPath || row.Starting || row.Status == proto.StatusWorking || row.Status == proto.StatusBlocked {
+				return false
+			}
+			if row.Status == proto.StatusOffline && (row.Archived || row.StartError != "") {
+				return true
+			}
+			if row.Status != proto.StatusIdle && row.Status != proto.StatusDone {
+				return false
+			}
+			return h.isClosed(id) && e.runtimeReleaseUnheld(ctx, id)
+		}
+		if !h.isClosed(id) && !h.listedSessions() || !e.runtimeReleaseUnheld(ctx, id) {
+			return false
+		}
+		cause, stopped := h.stopCause(id)
+		if h.isClosed(id) || stopped && cause != proto.StopUnknown || n.stopCause(id) != proto.StopUnknown {
+			return true
+		}
+		return e.runtimeConfirmsStopped(ctx, h, id) && !n.runtimeSessionLocallyHeld(id)
+	}
+	if runtimeSessionID(id) {
+		if _, starting := n.companionStarting(id); starting {
+			return false
+		}
+		if _, pending := n.runtimes.unlistedRuntimeByPrefix(id); pending {
+			return false
+		}
+		conns := n.runtimes.listedByPrefix(id)
+		if len(conns) == 0 || !e.runtimeReleaseUnheld(ctx, id) {
+			return false
+		}
+		if n.stopCause(id) != proto.StopUnknown {
+			return true
+		}
+		for _, h := range conns {
+			if _, listed := h.row(id); listed || !e.runtimeConfirmsStopped(ctx, h, id) {
+				return false
+			}
+		}
+		return !n.runtimeSessionLocallyHeld(id)
 	}
 	if err := n.refreshHostInventory(ctx, true); err != nil {
 		return false
@@ -272,4 +311,27 @@ func (e *workspaceExecutor) launchStopped(ctx context.Context) bool {
 		}
 	}
 	return false
+}
+
+// A runtime's close evidence cannot overrule a local pane, pending start or presence lock.
+func (e *workspaceExecutor) runtimeReleaseUnheld(ctx context.Context, id string) bool {
+	if err := e.n.refreshHostInventory(ctx, true); err != nil && !errors.Is(err, errNoHost) {
+		return false
+	}
+	_, live := e.n.agent(id)
+	return !live && !e.n.runtimeSessionLocallyHeld(id)
+}
+
+func (e *workspaceExecutor) runtimeConfirmsStopped(ctx context.Context, h *runtimeConn, id string) bool {
+	if h == nil || h.peer == nil {
+		return false
+	}
+	cctx, cancel := context.WithTimeout(ctx, runtimeClaimTimeout)
+	defer cancel()
+	var page struct {
+		Items  []json.RawMessage `json:"items"`
+		Closed bool              `json:"closed"`
+	}
+	err := h.peer.Call(cctx, "session.items", map[string]any{"session_id": id, "limit": 1}, &page)
+	return rpcCode(err) == codeNotFound || err == nil && page.Closed
 }

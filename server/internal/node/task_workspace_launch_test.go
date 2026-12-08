@@ -1,10 +1,12 @@
 package node
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/orcart/orcarttest"
 	"github.com/nwverse/persona/server/internal/proto"
 	repository "github.com/nwverse/persona/server/internal/repositorywire"
+	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
 	"github.com/nwverse/persona/server/internal/workspacenaming"
 )
@@ -565,4 +568,343 @@ func TestBackendWorkspaceCodexStartupFailureRecoveryAndFailClosed(t *testing.T) 
 			t.Fatalf("pinned resume cleared committed launch: %+v", e.journal.Launch)
 		}
 	})
+}
+
+func TestBackendWorkspaceClosedRuntimeLaunchRecovery(t *testing.T) {
+	setupWorkspace := func(t *testing.T, wsID, opID, useID string) (*Node, *fakeHerdr, *RuntimeHost, taskworkspace.Request) {
+		t.Helper()
+		n, f, home, rh := piHerdrNode(t)
+		home = resolved(t, home)
+		n.home, n.dir = home, filepath.Join(home, ".persona")
+		plan := workspacePlan(t, home, repository.LayoutContainer)
+		req := taskworkspace.Request{
+			WorkspaceID:  wsID,
+			OperationID:  opID,
+			UseID:        useID,
+			Plan:         plan,
+			TaskDispatch: true,
+		}
+		if ready := workspaceCall(t, n, "prepare", req); ready.State != "ready" {
+			t.Fatalf("prepare: %s %v", ready.State, ready.Error)
+		}
+		if acq := workspaceCall(t, n, "acquire", req); acq.Error != nil {
+			t.Fatalf("acquire: %v", acq.Error)
+		}
+		return n, f, rh, req
+	}
+
+	writeLaunch := func(t *testing.T, n *Node, req taskworkspace.Request, launch *taskworkspace.Launch) {
+		t.Helper()
+		path := filepath.Join(n.dir, "task-workspaces", taskworkspace.Hash(req.WorkspaceID), "receipt.json")
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var journal workspaceJournal
+		if err := json.Unmarshal(raw, &journal); err != nil {
+			t.Fatal(err)
+		}
+		journal.Launch = launch
+		if err := workspaceWrite(path, &journal); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("direct session.close on runtime releases launch lease immediately and across pre-close snapshot race", func(t *testing.T) {
+		n, f, rh, req := setupWorkspace(t, "ws_rt_close", "op_rt_close", "launch_rt_close")
+		f.reply("session.snapshot", snapshot(nil, nil, nil, nil))
+		const sid = "agy-c-c5265163-568d-43dc-8f57-820e6674f5fb"
+		writeLaunch(t, n, req, &taskworkspace.Launch{UseID: req.UseID, SessionID: sid, TaskDispatch: true})
+		n.state.put(sid, sessionState{Launcher: "agy-c", Cwd: req.Plan.RootPath, StartedAt: time.Now().Add(-10 * time.Minute).UTC()})
+
+		rt := dialRuntimeAt(t, rh.path, map[string]any{
+			"runtime": "agy-c",
+			"name":    "Antigravity C",
+			"agent":   "agy",
+			"version": "test",
+			"caps":    map[string]any{"start": true, "send": true, "interrupt": true, "close": true},
+		})
+		rt.mu.Lock()
+		rt.answer = func(method string, _ json.RawMessage) (any, error) {
+			if method == "session.items" {
+				// Simulate an older companion or preserved brain directory returning items without closed:true.
+				return map[string]any{"items": []any{}}, nil
+			}
+			return map[string]any{"ok": true}, nil
+		}
+		rt.mu.Unlock()
+		if err := rt.peer.Notify("runtime.sessions", map[string]any{
+			"sessions": []map[string]any{{
+				"session_id": sid,
+				"cwd":        req.Plan.RootPath,
+				"status":     proto.StatusDone,
+			}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "runtime lists done session", func() bool {
+			h, _, known := n.runtimes.belongs(sid)
+			if !known || h == nil {
+				return false
+			}
+			_, ok := h.row(sid)
+			return ok
+		})
+
+		// While the accepted task's runtime session is still open (Terminal cleanup: skipped), release must fail closed.
+		if r := workspaceCall(t, n, "release", req); r.Error == nil || r.Error.Code != "worktree_in_use" {
+			t.Fatalf("open done runtime session released checkout: %+v", r)
+		}
+
+		// Continuation handoff invokes direct session.close; runtime does not push an updated runtime.sessions yet.
+		if _, err := request(t, n, "session.close", map[string]any{"session_id": sid}); err != nil {
+			t.Fatalf("session.close failed: %v", err)
+		}
+		if got := n.stopCause(sid); got != proto.StopUser {
+			t.Fatalf("stopCause after direct session.close = %q, want %q", got, proto.StopUser)
+		}
+		h, _, known := n.runtimes.belongs(sid)
+		if !known || h == nil {
+			t.Fatal("runtime ownership lost after session.close")
+		}
+		if _, stillListed := h.row(sid); stillListed {
+			t.Fatal("stale row remained listed immediately after session.close")
+		}
+
+		// Even if an in-flight pre-close runtime.sessions snapshot arrives reporting StatusDone, release must still succeed.
+		if err := rt.peer.Notify("runtime.sessions", map[string]any{
+			"sessions": []map[string]any{{
+				"session_id": sid,
+				"cwd":        req.Plan.RootPath,
+				"status":     proto.StatusDone,
+			}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "pre-close snapshot re-inserted done row", func() bool {
+			_, ok := h.row(sid)
+			return ok
+		})
+		if r := workspaceCall(t, n, "release", req); r.Error != nil || r.Launch != nil || len(r.Uses) != 0 {
+			t.Fatalf("release after direct session.close with pre-close snapshot failed: %+v", r)
+		}
+
+		// Re-acquire and verify a later StatusWorking push clears closed/stop state and restores fail-closed protection.
+		if acq := workspaceCall(t, n, "acquire", req); acq.Error != nil {
+			t.Fatal(acq.Error)
+		}
+		writeLaunch(t, n, req, &taskworkspace.Launch{UseID: req.UseID, SessionID: sid, TaskDispatch: true})
+		if err := rt.peer.Notify("runtime.sessions", map[string]any{
+			"sessions": []map[string]any{{
+				"session_id": sid,
+				"cwd":        req.Plan.RootPath,
+				"status":     proto.StatusWorking,
+			}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "working row cleared closed state", func() bool {
+			row, ok := h.row(sid)
+			return ok && row.Status == proto.StatusWorking && !h.isClosed(sid)
+		})
+		if r := workspaceCall(t, n, "release", req); r.Error == nil || r.Error.Code != "worktree_in_use" {
+			t.Fatalf("resumed working runtime session released checkout: %+v", r)
+		}
+
+		// Close again and verify immediate release without waiting for runtime.sessions.
+		if _, err := request(t, n, "session.close", map[string]any{"session_id": sid}); err != nil {
+			t.Fatalf("second session.close failed: %v", err)
+		}
+		if r := workspaceCall(t, n, "release", req); r.Error != nil || r.Launch != nil || len(r.Uses) != 0 {
+			t.Fatalf("immediate release after direct session.close failed: %+v", r)
+		}
+		// A post-close empty list retires the transitional mark, but the successful
+		// close's stop provenance still releases an older companion's readable history.
+		if acq := workspaceCall(t, n, "acquire", req); acq.Error != nil {
+			t.Fatal(acq.Error)
+		}
+		writeLaunch(t, n, req, &taskworkspace.Launch{UseID: req.UseID, SessionID: sid, TaskDispatch: true})
+		if _, err := request(t, n, "session.close", map[string]any{"session_id": sid}); err != nil {
+			t.Fatal(err)
+		}
+		if err := rt.peer.Notify("runtime.sessions", map[string]any{"sessions": []any{}}); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "post-close empty snapshot", func() bool { return !h.isClosed(sid) })
+		if r := workspaceCall(t, n, "release", req); r.Error != nil || r.Launch != nil || len(r.Uses) != 0 {
+			t.Fatalf("post-close empty snapshot lost confirmed stop provenance: %+v", r)
+		}
+		if r := workspaceCall(t, n, "cleanup", req); r.Error != nil || r.State != "removed" {
+			t.Fatalf("cleanup after direct session.close failed: %+v", r)
+		}
+	})
+
+	t.Run("post-restart closed runtime session with preserved transcript releases via closed items flag", func(t *testing.T) {
+		n, f, rh, req := setupWorkspace(t, "ws_rt_closed_restart", "op_rt_closed_restart", "launch_rt_closed_restart")
+		f.reply("session.snapshot", snapshot(nil, nil, nil, nil))
+		const sid = "agy-c-11111111-2222-4333-8444-555555555555"
+		writeLaunch(t, n, req, &taskworkspace.Launch{UseID: req.UseID, SessionID: sid, TaskDispatch: true})
+
+		// Both agy (prefix of agy-c-) and agy-c connect after restart with empty listed sessions.
+		rtBase := dialRuntimeAt(t, rh.path, map[string]any{
+			"runtime": "agy",
+			"name":    "Antigravity",
+			"agent":   "agy",
+			"version": "test",
+			"caps":    map[string]any{"start": true, "send": true, "interrupt": true, "close": true},
+		})
+		rtBase.mu.Lock()
+		rtBase.answer = func(method string, _ json.RawMessage) (any, error) {
+			if method == "session.items" {
+				return nil, &rpc.Error{Code: codeNotFound, Message: "session not found"}
+			}
+			return map[string]any{"ok": true}, nil
+		}
+		rtBase.mu.Unlock()
+		if err := rtBase.peer.Notify("runtime.sessions", map[string]any{"sessions": []any{}}); err != nil {
+			t.Fatal(err)
+		}
+
+		rtC := dialRuntimeAt(t, rh.path, map[string]any{
+			"runtime": "agy-c",
+			"name":    "Antigravity C",
+			"agent":   "agy",
+			"version": "test",
+			"caps":    map[string]any{"start": true, "send": true, "interrupt": true, "close": true},
+		})
+		var itemsClosed atomic.Bool
+		rtC.mu.Lock()
+		rtC.answer = func(method string, _ json.RawMessage) (any, error) {
+			if method == "session.items" {
+				if itemsClosed.Load() {
+					return map[string]any{"items": []any{}, "closed": true}, nil
+				}
+				return map[string]any{"items": []any{}}, nil
+			}
+			return map[string]any{"ok": true}, nil
+		}
+		rtC.mu.Unlock()
+		if err := rtC.peer.Notify("runtime.sessions", map[string]any{"sessions": []any{}}); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "both prefix runtimes listed", func() bool { return len(n.runtimes.listedByPrefix(sid)) == 2 })
+
+		// Aged-out open session (items returned without closed:true) must stay fail-closed.
+		if r := workspaceCall(t, n, "release", req); r.Error == nil || r.Error.Code != "worktree_in_use" {
+			t.Fatalf("aged-out open agy-c session released checkout: %+v", r)
+		}
+
+		// Closed session with preserved transcript (items returned with closed:true) releases cleanly.
+		itemsClosed.Store(true)
+		if r := workspaceCall(t, n, "release", req); r.Error != nil || r.Launch != nil || len(r.Uses) != 0 {
+			t.Fatalf("post-restart closed agy-c session did not release: %+v", r)
+		}
+		if r := workspaceCall(t, n, "cleanup", req); r.Error != nil || r.State != "removed" {
+			t.Fatalf("cleanup after post-restart closed agy-c release failed: %+v", r)
+		}
+
+		// Local presence lock must still veto release even when session.items reports closed:true.
+		n2, f2, rh2, req2 := setupWorkspace(t, "ws_rt_closed_lock", "op_rt_closed_lock", "launch_rt_closed_lock")
+		f2.reply("session.snapshot", snapshot(nil, nil, nil, nil))
+		const agySID = "agy-22222222-3333-4444-8555-666666666666"
+		writeLaunch(t, n2, req2, &taskworkspace.Launch{UseID: req2.UseID, SessionID: agySID, TaskDispatch: true})
+		prevProbe := agyPresenceLockProbe
+		agyPresenceLockProbe = func(string) agyLockState { return agyLockHeld }
+		t.Cleanup(func() { agyPresenceLockProbe = prevProbe })
+		rtLock := dialRuntimeAt(t, rh2.path, map[string]any{
+			"runtime": "agy",
+			"name":    "Antigravity",
+			"agent":   "agy",
+			"version": "test",
+			"caps":    map[string]any{"start": true, "send": true, "interrupt": true, "close": true},
+		})
+		rtLock.mu.Lock()
+		rtLock.answer = func(method string, _ json.RawMessage) (any, error) {
+			if method == "session.items" {
+				return map[string]any{"items": []any{}, "closed": true}, nil
+			}
+			return map[string]any{"ok": true}, nil
+		}
+		rtLock.mu.Unlock()
+		if err := rtLock.peer.Notify("runtime.sessions", map[string]any{"sessions": []any{}}); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "agy listed sessions", func() bool { return n2.runtimes.hasListedRuntimePrefix(agySID) })
+		if r := workspaceCall(t, n2, "release", req2); r.Error == nil || r.Error.Code != "worktree_in_use" {
+			t.Fatalf("locally held presence lock released checkout on closed:true items: %+v", r)
+		}
+	})
+}
+
+// The close/list race is a registry invariant and needs no listening socket.
+func TestRuntimeCloseRegistryKeepsHistoryAndClearsOnWork(t *testing.T) {
+	const id = "toy-session"
+	b := newRuntimeRegistry()
+	h := &runtimeConn{serial: 1, ready: true, hello: runtimeHello{Runtime: "toy"}, stopCauses: map[string]proto.StopCause{id: proto.StopUser}}
+	b.conns[1] = h
+	b.known[id] = knownSession{runtime: "toy"}
+	received := []proto.Session{{SessionID: id, Status: proto.StatusDone}}
+	b.setSessions(h, received)
+	b.markClosed(h, id)
+	if received[0].SessionID != id || received[0].Status != proto.StatusDone {
+		t.Fatal("close mutated the runtime notification's input snapshot")
+	}
+	if _, listed := h.row(id); listed || !h.isClosed(id) {
+		t.Fatal("successful close retained its stale row or lost its close evidence")
+	}
+	if owner, _, known := b.belongs(id); !known || owner != h {
+		t.Fatal("successful close lost readable history routing")
+	}
+	b.setSessions(h, []proto.Session{{SessionID: id, Status: proto.StatusDone}})
+	if !h.isClosed(id) {
+		t.Fatal("an in-flight pre-close snapshot erased the close evidence")
+	}
+	b.setSessions(h, []proto.Session{{SessionID: id, Status: proto.StatusWorking}})
+	if h.isClosed(id) {
+		t.Fatal("new work retained stale close evidence")
+	}
+	if _, stopped := h.stopCause(id); stopped {
+		t.Fatal("new work retained a stale stop cause")
+	}
+	b.markClosed(h, id)
+	h.setStopCause(id, proto.StopUser)
+	b.setSessions(h, nil)
+	if h.isClosed(id) {
+		t.Fatal("a post-close removal retained the transitional close mark")
+	}
+	if cause, stopped := h.stopCause(id); !stopped || cause != proto.StopUser {
+		t.Fatal("a post-close removal erased the confirmed stop provenance")
+	}
+}
+
+func TestWorkspaceRuntimeStopProbeRequiresPositiveEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		reply   any
+		err     error
+		stopped bool
+	}{
+		{name: "closed", reply: map[string]any{"closed": true}, stopped: true},
+		{name: "open", reply: map[string]any{"items": []any{}}},
+		{name: "missing", err: &rpc.Error{Code: codeNotFound, Message: "session not found"}, stopped: true},
+		{name: "unavailable", err: &rpc.Error{Code: "unavailable", Message: "runtime unavailable"}},
+		{name: "malformed close flag", reply: map[string]any{"closed": "true"}},
+		{name: "malformed items with close flag", reply: map[string]any{"closed": true, "items": "not an array"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newPipeRuntimeConn(t, func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+				var args struct {
+					SessionID string `json:"session_id"`
+					Limit     int    `json:"limit"`
+				}
+				if json.Unmarshal(raw, &args) != nil || method != "session.items" || args.SessionID != "toy-session" || args.Limit != 1 {
+					t.Errorf("unexpected close probe: %s %s", method, raw)
+				}
+				return tc.reply, tc.err
+			})
+			if got := (&workspaceExecutor{}).runtimeConfirmsStopped(t.Context(), h, "toy-session"); got != tc.stopped {
+				t.Fatalf("stopped = %v, want %v", got, tc.stopped)
+			}
+		})
+	}
 }
