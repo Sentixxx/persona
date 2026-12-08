@@ -913,6 +913,12 @@ active concurrency. Operators can override `PERSONA_AGY_ASSISTANT_IDLE_MS` (0 di
 and `PERSONA_AGY_ASSISTANT_MAX_IDLE` (0 retains no eligible idle workers, maximum 64). The runtime API equivalents
 are `assistantAcpIdleMs` and `assistantAcpMaxIdle`; invalid values use the defaults.
 
+On Unix, a dedicated Assistant worker resuming a known conversation reserves an empty, private launch directory at
+a stable path. This keeps the process workspace entry in Antigravity's prompt stable across worker restarts. The ACP
+session still receives its own workspace directory, and a fresh `persona-agy-*/native.log` stays discoverable by the
+node's usage probe. The launch path is released with the worker. Session creation, shared Agent workers, Inbox and
+Guest workers, and launches that cannot safely reserve the stable path use a fresh temporary launch directory.
+
 Before any cold ACP start, or native CLI model discovery, the companion waits for other recently started active turns
 and native RUNNING conversations in its data directory to settle (idle pending permission prompts never block cold
 starts), polling every 250 ms for at most 3 seconds by default (`PERSONA_AGY_COLD_START_GATE_MS` / `coldStartGateMs`

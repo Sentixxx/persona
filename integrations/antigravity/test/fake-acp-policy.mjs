@@ -193,6 +193,8 @@ if (ignoreTerm) {
 }
 record({
   started: process.pid,
+  cwd: process.cwd(),
+  nativeLog: flagValue('--log-file'),
   fakeExtensionCredential: process.env.EXAMPLE_EXTENSION_CREDENTIAL ?? null,
   fakeExtensionAccount: process.env.EXAMPLE_EXTENSION_ACCOUNT ?? null,
   path: process.env.PATH ?? '',
