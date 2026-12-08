@@ -123,6 +123,7 @@ type SessionRoutingConfig struct {
 	AutoTriage          bool                      `json:"auto_triage"`
 	KBProjectFallback   bool                      `json:"kb_project_fallback"`
 	TriagePoolID        string                    `json:"triage_pool_id,omitempty"`
+	NamingPoolID        string                    `json:"naming_pool_id,omitempty"`
 	ProjectModelSort    *projectModelSortSettings `json:"project_model_sort,omitempty"`
 	TriagePrompt        string                    `json:"triage_prompt,omitempty"`
 	GeneralMasterID     string                    `json:"general_master_id,omitempty"`
@@ -478,6 +479,10 @@ func cleanSessionRoutingConfig(in SessionRoutingConfig) (SessionRoutingConfig, e
 	if triagePool != "" && !execpoolhost.ValidPoolID(triagePool) {
 		return SessionRoutingConfig{}, fmt.Errorf("invalid triage_pool_id %q", in.TriagePoolID)
 	}
+	namingPool := strings.TrimSpace(in.NamingPoolID)
+	if namingPool != "" && !execpoolhost.ValidPoolID(namingPool) {
+		return SessionRoutingConfig{}, fmt.Errorf("invalid naming_pool_id %q", in.NamingPoolID)
+	}
 	triagePrompt := textfmt.Clip(strings.TrimSpace(in.TriagePrompt), maxTriagePromptRunes)
 	generalMasterID := strings.TrimSpace(in.GeneralMasterID)
 	if strings.ContainsAny(generalMasterID, " \t\r\n") {
@@ -665,6 +670,7 @@ func cleanSessionRoutingConfig(in SessionRoutingConfig) (SessionRoutingConfig, e
 		AutoTriage:          in.AutoTriage,
 		KBProjectFallback:   in.KBProjectFallback,
 		TriagePoolID:        triagePool,
+		NamingPoolID:        namingPool,
 		ProjectModelSort:    in.ProjectModelSort,
 		TriagePrompt:        triagePrompt,
 		GeneralMasterID:     generalMasterID,

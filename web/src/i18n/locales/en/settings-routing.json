@@ -67,6 +67,8 @@
   "kb_fallback_hint": "Match directories against Knowledge Base projects when no rule matches.",
   "triage_pool": "Triage API Execution Pool",
   "triage_pool_default": "Default (agent.triage)",
+  "naming_pool": "Auto-Naming API Execution Pool",
+  "naming_pool_default": "Follow triage pool / default",
   "triage_prompt_label": "Custom model triage criteria",
   "triage_prompt_placeholder": "e.g. Always escalate production deploys or cross-project architecture changes; mark routine CI chatter silent.",
   "save_triage_prompt": "Save criteria",

@@ -187,6 +187,29 @@ func (s *Service) triagePoolClient(ctx context.Context, id, operation string) (*
 	return client, c, ok
 }
 
+// namingPoolClient resolves the dedicated automatic session-naming API pool (SessionRoutingConfig.NamingPoolID).
+// When unset or unavailable, callers fall back to purposeModel("inbox.triage") (which itself honors TriagePoolID).
+func (s *Service) namingPoolClient(ctx context.Context, operation string) (*ai.Client, ai.Config, bool) {
+	poolID := strings.TrimSpace(s.sessionRoutingConfig(ctx).NamingPoolID)
+	if poolID == "" {
+		return nil, ai.Config{}, false
+	}
+	client, c, _, ok := s.apiPoolClient(ctx, poolID, "session.naming", operation)
+	return client, c, ok
+}
+
+// namingModel resolves the AI client for automatic session naming: dedicated NamingPoolID first,
+// then inbox.triage (which honors TriagePoolID and configured direct-API fallbacks).
+func (s *Service) namingModel() *ai.Client {
+	return ai.NewResolved(func(ctx context.Context) (*ai.Client, error) {
+		if client, _, ok := s.namingPoolClient(ctx, ""); ok {
+			return client, nil
+		}
+		client, _, err := s.resolvePurposeClient(ctx, "inbox.triage", "")
+		return client, err
+	})
+}
+
 func purposePoolCandidates(p proto.ExecutionPoolConfig) []proto.ExecutionPoolCandidate {
 	if len(p.Candidates) > 0 {
 		return p.Candidates

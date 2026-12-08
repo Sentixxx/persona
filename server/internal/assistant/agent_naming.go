@@ -18,6 +18,8 @@ import (
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/nodegraph"
+	"github.com/nwverse/persona/server/internal/nodegraphwire"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -483,8 +485,35 @@ func (s *Service) tryAgentName(ctx context.Context, machine string, c proto.Sess
 	// Publishing takes the ledger lock to decorate, so release it before the asynchronous publication.
 	if changed && tab == "" {
 		go s.publishSessions(machine)
+		go s.syncNamedSessionTreeTitle(machine, c.SessionID, title)
 	}
 	return true
+}
+
+func (s *Service) syncNamedSessionTreeTitle(machine, sessionID, title string) {
+	title = strings.TrimSpace(title)
+	g := s.nodeGraph()
+	if title == "" || g == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	phys, _ := s.resolvePhysicalMachine(machine)
+	gn, err := g.GetNode(ctx, nodegraphwire.SessionNodeID(cmp.Or(phys, machine), sessionID))
+	if err != nil || gn == nil {
+		return
+	}
+	node, ok := nodegraph.SessionTreeNodeFromGraphNode(*gn)
+	if !ok || node.Kind == proto.SessionTreeKindProject {
+		return
+	}
+	if cur := strings.TrimSpace(node.Title); cur != "" && !proto.IsShellPromptTitle(cur) {
+		return
+	}
+	node.Title = title
+	if _, uerr := g.UpsertNode(ctx, nodegraph.GraphNodeFromSessionTreeNode(node, gn.Labels["role"] == "project_root")); uerr == nil {
+		g.Emit(ctx, nodegraphwire.Event{Kind: nodegraphwire.TreeChanged})
+	}
 }
 
 func (s *Service) namingTab(ctx context.Context, c proto.Session) string {
@@ -525,7 +554,7 @@ func (s *Service) agentNameFromModel(ctx context.Context, machine, id string) (t
 	}
 	if err == nil {
 		reason = "model_call_failed"
-		reply, err = s.purposeModel("inbox.triage").Chat(ctx, ai.Request{System: prompts.RenderAgentSessionName(), Messages: []ai.Message{{Role: ai.RoleUser, Content: prompts.RenderAgentSessionNameInput(prompts.AgentSessionNameInput{First: first, Recent: recent})}}, MaxTokens: 256, BoundOutput: true})
+		reply, err = s.namingModel().Chat(ctx, ai.Request{System: prompts.RenderAgentSessionName(), Messages: []ai.Message{{Role: ai.RoleUser, Content: prompts.RenderAgentSessionNameInput(prompts.AgentSessionNameInput{First: first, Recent: recent})}}, MaxTokens: 256, BoundOutput: true})
 		if ai.IsNotConfigured(err) {
 			reason = "model_not_configured"
 		}

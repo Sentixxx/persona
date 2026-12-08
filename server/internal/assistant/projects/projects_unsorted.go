@@ -61,27 +61,41 @@ func (c *Component) unsortedProjects(ctx context.Context, kind string, cursor [2
 	if err != nil {
 		return nil, err
 	}
+	canonMachine := func(m string) string {
+		m = strings.TrimSpace(m)
+		if m == "" {
+			return ""
+		}
+		if resolved, _ := c.host.ResolvePhysicalMachine(m); resolved != "" {
+			return resolved
+		}
+		return m
+	}
+	mainKey := unsortedSessionKey(canonMachine(main.MachineID), main.SessionID)
 	entries := make(map[projectSortKey]*unsortedProjectEntry)
 	live := make(map[projectSortKey]proto.Session)
 	for _, row := range c.projectLiveSessions(nil, false) {
-		machine, _ := c.host.ResolvePhysicalMachine(row.MachineID)
-		live[unsortedSessionKey(machine, row.SessionID)] = row
+		live[unsortedSessionKey(canonMachine(row.MachineID), row.SessionID)] = row
 	}
 	for _, node := range nodes {
-		key := unsortedSessionKey(node.MachineID, node.SessionID)
-		parent := unsortedSessionKey(node.ParentMachineID, node.ParentSessionID)
+		nodeMachine := canonMachine(node.MachineID)
+		key := unsortedSessionKey(nodeMachine, node.SessionID)
+		parent := unsortedSessionKey(canonMachine(node.ParentMachineID), node.ParentSessionID)
 		entry := &unsortedProjectEntry{parent: parent}
-		if sessiontree.KeyOf(node) == main || sessiontree.IsProjectSessionID(node.SessionID) {
+		if sessiontree.KeyOf(node) == main || key == mainKey || sessiontree.IsProjectSessionID(node.SessionID) {
 			entry.classified = true
 			entries[key] = entry
 			continue
 		}
-		if node.ParentSessionID == "" || parent == unsortedSessionKey(main.MachineID, main.SessionID) {
+		if node.ParentSessionID == "" || parent == mainKey || parent == key {
 			entry.parent = projectSortKey{}
 		}
 		row := filings[sessiontree.KeyOf(node)]
 		if row.State == "held_out" {
 			entry.parent = projectSortKey{}
+		}
+		if row.State == "assigned" || row.State == "held_out" {
+			entry.classified = true
 		}
 		if row.SubjectID == "" {
 			row = assistantwire.ProjectAssignment{SubjectKind: key.kind, SubjectID: assistantwire.ProjectSubjectID(key.id), State: "unassigned"}
@@ -89,7 +103,7 @@ func (c *Component) unsortedProjects(ctx context.Context, kind string, cursor [2
 		activity := cmp.Or(node.ObservedActivityAt, node.CreatedAt)
 		visible, found := live[key]
 		if !found && node.ResumeHandle != "" {
-			visible, found = live[unsortedSessionKey(sessiontree.RuntimeMachine(node), node.ResumeHandle)]
+			visible, found = live[unsortedSessionKey(canonMachine(sessiontree.RuntimeMachine(node)), node.ResumeHandle)]
 		}
 		if found {
 			entry.live = !visible.Archived && !stoppedAgent(visible) && visible.Status != proto.StatusOffline
@@ -97,10 +111,47 @@ func (c *Component) unsortedProjects(ctx context.Context, kind string, cursor [2
 				activity = visible.UpdatedAt
 			}
 		}
+		if node.State == proto.SessionTreeStateArchived && !entry.live {
+			entry.classified = true
+		}
 		row.Title = cmp.Or(visible.Title, node.Title)
 		row.NodeKey, row.UpdatedAt = string(node.EntityRef()), activity
 		entry.row = row
+		if prev := entries[key]; prev != nil {
+			entry.classified = entry.classified || prev.classified
+			entry.live = entry.live || prev.live
+			if entry.parent == (projectSortKey{}) {
+				entry.parent = prev.parent
+			}
+			if prev.row.UpdatedAt.After(entry.row.UpdatedAt) {
+				entry.row.UpdatedAt = prev.row.UpdatedAt
+			}
+			if entry.row.Title == "" {
+				entry.row.Title = prev.row.Title
+			}
+		}
 		entries[key] = entry
+	}
+	// Resolve live runtime parent edges (ParentAgentID / ParentSessionID / ParentThreadID / FoldedUnder)
+	// for sessions whose persisted tree node has no explicit parent edge.
+	for key, entry := range entries {
+		if key.kind != "session" || entry.parent != (projectSortKey{}) || entry.row.State == "held_out" {
+			continue
+		}
+		visible, found := live[key]
+		if !found {
+			continue
+		}
+		for _, cand := range sessiontree.LiveParentCandidates(visible) {
+			pk := unsortedSessionKey(canonMachine(cand.MachineID), cand.SessionID)
+			if pk == key || pk == mainKey {
+				continue
+			}
+			if entries[pk] != nil {
+				entry.parent = pk
+				break
+			}
+		}
 	}
 	if err := c.unsortedProjectItems(ctx, store, entries); err != nil {
 		return nil, err
@@ -191,13 +242,39 @@ func (c *Component) unsortedProjectItems(ctx context.Context, store ProjectStore
 }
 
 func unsortedProjectPage(entries map[projectSortKey]*unsortedProjectEntry, kind string, cursor [2]string, limit int, now time.Time) []assistantwire.ProjectAssignment {
+	classifiedMemo := make(map[projectSortKey]bool, len(entries))
+	inProgress := make(map[projectSortKey]bool)
+	var isClassified func(projectSortKey) bool
+	isClassified = func(k projectSortKey) bool {
+		if v, ok := classifiedMemo[k]; ok {
+			return v
+		}
+		entry := entries[k]
+		if entry == nil {
+			return false
+		}
+		if entry.classified {
+			classifiedMemo[k] = true
+			return true
+		}
+		if entry.parent == (projectSortKey{}) || entry.parent == k || inProgress[k] {
+			classifiedMemo[k] = false
+			return false
+		}
+		inProgress[k] = true
+		res := isClassified(entry.parent)
+		delete(inProgress, k)
+		classifiedMemo[k] = res
+		return res
+	}
+
 	children := make(map[projectSortKey][]projectSortKey)
 	var roots []projectSortKey
 	for key, entry := range entries {
-		if entry.classified {
+		if isClassified(key) {
 			continue
 		}
-		if entries[entry.parent] != nil {
+		if entry.parent != (projectSortKey{}) && entry.parent != key && entries[entry.parent] != nil && !isClassified(entry.parent) {
 			children[entry.parent] = append(children[entry.parent], key)
 		} else if kind == "" || key.kind == kind {
 			roots = append(roots, key)
