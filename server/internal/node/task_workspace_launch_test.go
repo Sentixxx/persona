@@ -6,13 +6,157 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/orcart/orcarttest"
 	"github.com/nwverse/persona/server/internal/proto"
 	repository "github.com/nwverse/persona/server/internal/repositorywire"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
 	"github.com/nwverse/persona/server/internal/workspacenaming"
 )
+
+func TestOrcaBackendWorkspaceLaunchCwd(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		mismatch      bool
+		confirmClose  bool
+		rootContainer bool
+	}{
+		{name: "foreground directory"},
+		{name: "confirmed close allows retry", mismatch: true, confirmClose: true},
+		{name: "unconfirmed close blocks retry", mismatch: true, rootContainer: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n, _, o, procs, home := orcaNode(t)
+			home = resolved(t, home)
+			n.home, n.dir = home, filepath.Join(home, ".persona")
+			n.shellSettled, n.readyPoll = true, time.Millisecond
+			n.claudeStart, n.claudeReady = 5*time.Second, 5*time.Second
+			h := n.hosts.Get(host.Orca).(*orcaHost)
+			req := taskworkspace.Request{WorkspaceID: "ws_orca", OperationID: "op_orca", UseID: "launch_orca",
+				Plan: workspacePlan(t, home, repository.LayoutContainer)}
+			root := req.Plan.RootPath
+			if ready := workspaceCall(t, n, "prepare", req); ready.State != "ready" {
+				t.Fatal(ready.Error, ready.State)
+			}
+			if record := workspaceCall(t, n, "acquire", req); record.Error != nil {
+				t.Fatal(record.Error)
+			}
+
+			container := mkdir(t, filepath.Join(home, "orca-container"))
+			if tc.rootContainer {
+				container = root
+			}
+			other := mkdir(t, filepath.Join(home, "other-directory"))
+			const tree, tab, leaf, handle = "wt-orca", "tab-orca", "leaf-orca", "handle-orca"
+			const pane = tab + ":" + leaf
+			const retryID = "0e000000-0000-4000-8000-000000000021"
+			o.SetWorktrees(orcarttest.Worktree(tree, container, "refs/heads/main", orcarttest.Agent(pane, "claude", "done")))
+			o.SetScreen(handle, screenFixture(t, "claude-2.1.312-empty-162.txt"))
+			writeClaudePID(t, home, 4242, startID)
+			writeClaudePID(t, home, 4343, retryID)
+			o.Handle("terminal.create", func(map[string]any) any {
+				term := orcarttest.Terminal(handle, tab, leaf, tree, container, "refs/heads/main", "Agent", "")
+				o.SetTerminals(term)
+				cwd, pid := root, 4242
+				if o.Count("terminal.create") > 1 {
+					pid = 4343
+				} else if tc.mismatch {
+					cwd = other
+				}
+				procs.set(pane, orcaProc{pid: pid, agent: "claude", cwd: cwd})
+				h.mu.Lock()
+				h.procsAt = time.Time{}
+				h.mu.Unlock()
+				return map[string]any{"terminal": term}
+			})
+			o.Handle("terminal.close", func(map[string]any) any {
+				if tc.confirmClose {
+					o.SetTerminals()
+					procs.set(pane)
+				}
+				return map[string]any{"close": map[string]any{"handle": handle, "ptyKilled": tc.confirmClose}}
+			})
+			start := func(id string) map[string]any {
+				t.Helper()
+				out, err := request(t, n, devicewire.MethodStartBackendSession, map[string]any{
+					"backend_workspace": req, "cwd": root, "session_id": id,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return out
+			}
+			assertSession := func(out map[string]any, id string) {
+				t.Helper()
+				session, _ := out["session"].(map[string]any)
+				if session["session_id"] != id || session["cwd"] != root || session["workspace_id"] != tree {
+					t.Fatalf("want session %s in checkout %q and Orca worktree %q, got %v", id, root, tree, out)
+				}
+			}
+			assertProblem := func(out map[string]any, code string) {
+				t.Helper()
+				problem, _ := out["error"].(map[string]any)
+				if problem["code"] != code {
+					t.Fatalf("want %s, got %v", code, out)
+				}
+			}
+			first := start(startID)
+			if !tc.mismatch {
+				assertSession(first, startID)
+				a, err := h.Agent(t.Context(), host.PaneRef{Kind: host.Orca, ID: pane})
+				if err != nil || a.Cwd != container || a.ForegroundCwd != root {
+					t.Fatalf("Orca attribution: %+v, %v", a, err)
+				}
+				if got := n.sessionFor(retryID, *a); got.Cwd != container {
+					t.Fatalf("ordinary Orca session reports %q, want %q", got.Cwd, container)
+				}
+				st, _ := n.state.get(startID)
+				st.OrcaBackendWorkspace = false // the hub carries no copy of the marker
+				restored := map[string]sessionState{startID: st, retryID: st}
+				n.restoreBackendOrcaStarts(restored)
+				if !restored[startID].OrcaBackendWorkspace || restored[retryID].OrcaBackendWorkspace {
+					t.Fatalf("restored Orca directory scope: %v", restored)
+				}
+				assertSession(start(retryID), startID)
+				if o.Count("terminal.create") != 1 || o.Count("terminal.close") != 0 {
+					t.Fatalf("live retry changed terminal: %v", o.Trace("terminal.create", "terminal.close"))
+				}
+				return
+			}
+			assertProblem(first, "result_mismatch")
+			if o.Count("terminal.close") != 1 {
+				t.Fatalf("expected one close attempt, got %v", o.Trace("terminal.close"))
+			}
+			receipt := workspaceCall(t, n, "inspect", req)
+			if tc.confirmClose {
+				if receipt.Launch != nil {
+					t.Fatalf("closed mismatch kept a launch receipt: %+v", receipt.Launch)
+				}
+				if _, lock, err := n.pinBackendSession(t.Context(), startID, root, true); err == nil {
+					if lock != nil {
+						lock.Close()
+					}
+					t.Fatal("old session can reopen the released launch")
+				}
+				assertSession(start(retryID), retryID)
+				if o.Count("terminal.create") != 2 {
+					t.Fatal("confirmed close did not allow a fresh start")
+				}
+			} else {
+				if receipt.Launch == nil || receipt.Launch.SessionID != startID {
+					t.Fatalf("unconfirmed close lost its session receipt: %+v", receipt.Launch)
+				}
+				assertProblem(start(retryID), "operation_unknown")
+				if o.Count("terminal.create") != 1 {
+					t.Fatal("unconfirmed close authorized a duplicate start")
+				}
+			}
+		})
+	}
+}
 
 func TestBackendWorkspaceLaunchAndRepositoryRouting(t *testing.T) {
 	for _, tc := range []struct {

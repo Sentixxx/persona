@@ -177,6 +177,7 @@ func codexSkipUpdateKeys(text string) []string {
 func (n *Node) openCodexWait(ctx context.Context, pane, cwd, launcher, mode string, execution modelExecution, began time.Time) *proto.Session {
 	w := &codexWait{id: codexWaitID(), pane: pane, cwd: cwd, began: began}
 	st := sessionState{Pane: pane, Launcher: launcher, Cwd: cwd, StartedAt: began.UTC(), Model: execution.Model, ModelEffort: execution.Effort, CodexStartTier: execution.ServiceTier}
+	st.OrcaBackendWorkspace = backendLaunchFrom(ctx) != nil && host.ParsePane(pane).Kind == host.Orca
 	if mode == "plan" { // as a start with a message keeps it (codex_start.go), for the thread to take
 		st.AppMode = mode
 	}
@@ -192,10 +193,7 @@ func (n *Node) openCodexWait(ctx context.Context, pane, cwd, launcher, mode stri
 	}
 	n.logf("codex %s: open with no first message, row %s", pane, w.id)
 	_ = n.refreshHosts(ctx)
-	a, ok := n.agent(w.id)
-	if !ok {
-		a = host.Agent{Agent: "codex", PaneID: pane, Cwd: cwd, AgentStatus: proto.StatusIdle}
-	}
+	a := n.codexStartAgent(ctx, w.id, pane, cwd, proto.StatusIdle)
 	s := n.sessionFor(w.id, a)
 	codexWaitRow(s, a)
 	s.UpdatedAt = began.UTC()
@@ -713,7 +711,7 @@ func (n *Node) attachCodexWait(ctx context.Context, w *codexWait, thread, how st
 			previous = w.id
 		}
 		n.state.put(thread, sessionState{TreeChildID: st.TreeChildID, TreePreviousID: previous, Pane: w.pane, Launcher: st.Launcher, Cwd: st.Cwd, Model: st.Model, ModelEffort: st.ModelEffort, CodexStartTier: st.CodexStartTier,
-			StartedAt: st.StartedAt, AppMode: st.AppMode, AppModeExplicit: st.AppModeExplicit, CreationID: st.CreationID, Incarnation: st.Incarnation, StartOpID: st.StartOpID, TreeWriter: st.TreeWriter})
+			StartedAt: st.StartedAt, AppMode: st.AppMode, AppModeExplicit: st.AppModeExplicit, CreationID: st.CreationID, Incarnation: st.Incarnation, StartOpID: st.StartOpID, TreeWriter: st.TreeWriter, OrcaBackendWorkspace: st.OrcaBackendWorkspace})
 	}
 	n.mu.Lock()
 	occupied := n.agents[thread].PaneID

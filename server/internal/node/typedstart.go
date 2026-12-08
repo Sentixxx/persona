@@ -251,16 +251,16 @@ func startRunError(err error) error {
 
 // closeNewTab closes the tab a start made (newTab) once the start has failed: left open it is an empty shell, and a
 // retry opens another. A pane the user picked ("Run Agent Here") stays.
-func (n *Node) closeNewTab(ctx context.Context, launch host.Launcher, created *host.Created, ws string) {
+func (n *Node) closeNewTab(ctx context.Context, launch host.Launcher, created *host.Created, ws string) bool {
 	org, ok := launch.(host.Organizer)
 	if !ok || adoptedPane(ctx) != nil {
-		return
+		return false
 	}
 	space := created.SpaceID
 	if space == "" {
 		space = ws
 	}
 	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-	_ = org.Close(cctx, created.Pane, space, created.SlotID)
-	cancel()
+	defer cancel()
+	return org.Close(cctx, created.Pane, space, created.SlotID) == nil
 }

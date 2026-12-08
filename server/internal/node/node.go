@@ -876,6 +876,7 @@ func (n *Node) fetchState(ctx context.Context) bool {
 		n.logger.Printf("load state from hub: %v", err)
 		return false
 	}
+	n.restoreBackendOrcaStarts(res.Sessions)
 	n.state.merge(res.Sessions)
 	n.state.rememberOlderStarts(res.OlderStarts)
 	forgetOfflineScan()

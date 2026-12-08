@@ -48,6 +48,7 @@ type orcaProc struct {
 	agent string // claude | codex | traex | omp | agy
 	cwd   string
 	start time.Time // when it started (to the second; zero when unknown)
+	birth string    // macOS process identity for a later directory lookup
 }
 
 var (
@@ -146,6 +147,9 @@ func scanOrcaProcs() (map[string][]orcaProc, error) {
 	owners := map[int]int{}
 	pids := make([]string, 0, 2*len(cands))
 	for pid := range cands {
+		p := cands[pid]
+		p.birth = procStartMark(pid)
+		cands[pid] = p
 		pids = append(pids, strconv.Itoa(pid))
 		if q := ptyOwner(tree, pid); q > 0 {
 			owners[pid] = q

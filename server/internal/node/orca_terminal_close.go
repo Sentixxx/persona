@@ -5,6 +5,7 @@ import (
 	"errors"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/host"
@@ -108,6 +109,27 @@ func (n *Node) orcaFinishedOwnerLocked(p host.Agent, id, fallback string) string
 }
 
 func orcaTerminalRefusal() error { return terminalChangedRefusal() }
+
+// closeRejectedBackendTab can release a launch receipt only after the new
+// terminal is confirmed closed. Orca's ordinary close ignores the kill receipt.
+func (n *Node) closeRejectedBackendTab(ctx context.Context, launch host.Launcher, created *host.Created, ws string) bool {
+	h, ok := launch.(*orcaHost)
+	if !ok {
+		return n.closeNewTab(ctx, launch, created, ws)
+	}
+	if adoptedPane(ctx) != nil {
+		return false
+	}
+	h.mu.Lock()
+	made := h.made[created.Pane.ID]
+	h.mu.Unlock()
+	pane := created.Pane.String()
+	owner := orcaTerminalOwner{Pane: pane, Workspace: made.WorktreeID, Handle: made.Handle, Incarnation: made.IncarnationID}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	t, err := h.orcaCloseTarget(ctx, pane, &owner, false)
+	return err == nil && t.Handle != "" && n.hosts.Get(host.Orca) == h && h.c.CloseVerified(ctx, t.Target()) == nil
+}
 
 // terminalChangedRefusal refuses a close of a stopped Agent whose terminal changed or is in use (Orca's or herdr's,
 // close_after_exit.go): agent_busy, which the hub words by its reason (apierr's reasonKeys, #17057); the words here stay

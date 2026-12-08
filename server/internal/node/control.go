@@ -18,7 +18,6 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/screen"
 	"github.com/nwverse/persona/server/internal/shellcmd"
-	"github.com/nwverse/persona/server/internal/taskworkspace"
 )
 
 func newUUID() string {
@@ -495,15 +494,14 @@ func (n *Node) startOnce(ctx context.Context, cwd, launcher, prompt, resume, wor
 	if err != nil {
 		return nil, n.startTabFailed(ctx, launch, created, ws, id, err)
 	}
-	if b := backendLaunchFrom(ctx); b != nil && a.Cwd != b.executor.journal.Plan.RootPath {
+	if b := backendLaunchFrom(ctx); b != nil && n.backendAgentCwd(ctx, *a, true) != b.executor.journal.Plan.RootPath {
 		if resume == "" {
-			err := b.executor.recordLaunchSession(id)
-			n.closeNewTab(ctx, launch, created, ws)
-			if err != nil {
+			closed := n.closeRejectedBackendTab(ctx, launch, created, ws)
+			if err := b.executor.rejectLaunch(id, closed); err != nil {
 				return nil, err
 			}
 		}
-		return nil, taskworkspace.Failure("result_mismatch", "start", b.executor.journal.OperationID, "", b.executor.journal.Plan.RootPath)
+		return nil, b.cwdMismatch()
 	}
 	n.bindPane(pane, id)
 	n.starts.recovered(id)
@@ -824,7 +822,7 @@ func (n *Node) sessionFor(id string, a host.Agent) *proto.Session {
 		title = ""
 	}
 	s := &proto.Session{
-		SessionID: id, Cwd: a.Cwd, Status: a.AgentStatus, PaneID: a.PaneID, TabID: a.TabID,
+		SessionID: id, Cwd: n.reportedAgentCwd(context.Background(), id, a), Status: a.AgentStatus, PaneID: a.PaneID, TabID: a.TabID,
 		WorkspaceID: a.WorkspaceID, AgentName: a.Name, Title: title, Agent: a.Agent, UpdatedAt: time.Now().UTC(), // just started
 	}
 	_ = n.refreshHosts(context.Background())

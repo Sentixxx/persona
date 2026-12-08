@@ -84,6 +84,8 @@ type sessionState struct {
 
 	// OrcaTerminal records the original terminal receipt for a Persona-opened Agent tab.
 	OrcaTerminal *orcaTerminalOwner `json:"orca_terminal,omitempty"`
+	// OrcaBackendWorkspace is restored from the node's durable backend session index.
+	OrcaBackendWorkspace bool `json:"-"`
 	// RanAt: when a node last saw the Agent run (unix seconds, written at most every ranAtEvery). A session whose agent
 	// ran until shortly before this node started and is gone now was stopped by the restart (interrupted.go, #11441).
 	RanAt int64 `json:"ran_at,omitempty"`
@@ -742,6 +744,9 @@ func (s *stateFile) put(id string, v sessionState) bool {
 		}
 		if v.OrcaTerminal == nil && v.Pane == old.Pane {
 			v.OrcaTerminal = old.OrcaTerminal
+		}
+		if v.Pane == old.Pane {
+			v.OrcaBackendWorkspace = v.OrcaBackendWorkspace || old.OrcaBackendWorkspace
 		}
 		if old.CreationID != "" {
 			v.CreationID, v.Incarnation = old.CreationID, old.Incarnation

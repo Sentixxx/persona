@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 
+	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/link"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
 	"github.com/nwverse/persona/server/internal/workspacenaming"
@@ -52,6 +53,24 @@ func (n *Node) backendSessionIndex(id string) (string, error) {
 	}
 	path := filepath.Join(control, "sessions", taskworkspace.Hash(id)+".json")
 	return path, workspaceNoLinks(path)
+}
+
+// Restore directory reporting from the node's existing index, independently
+// of the hub version. The index is only needed here, away from inventory polling.
+func (n *Node) restoreBackendOrcaStarts(sessions map[string]sessionState) {
+	for id, state := range sessions {
+		if host.ParsePane(state.Pane).Kind != host.Orca {
+			continue
+		}
+		index, err := n.backendSessionIndex(id)
+		if err != nil {
+			continue
+		}
+		if info, err := os.Lstat(index); err == nil && info.Mode().IsRegular() {
+			state.OrcaBackendWorkspace = true
+			sessions[id] = state
+		}
+	}
 }
 func (e *workspaceExecutor) rememberLaunch(id string) error {
 	path, err := e.n.backendSessionIndex(id)
