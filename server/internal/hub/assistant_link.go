@@ -375,6 +375,13 @@ func (l assistantLink) deviceCallFrom(ctx context.Context, from string, p assist
 			return nil, &rpc.Error{Code: "invalid_params", Message: "workspace routing identity mismatch"}
 		}
 	}
+	if p.Method == "session.items" && isBackfillItemsParams(p.Params) {
+		release, err := h.acquireBackfillRead(ctx, m)
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+	}
 	var out json.RawMessage
 	if err := m.call(ctx, p.Method, p.Params, &out); err != nil {
 		return nil, err

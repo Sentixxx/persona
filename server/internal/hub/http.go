@@ -666,6 +666,7 @@ func (h *Hub) sessionItems(w http.ResponseWriter, r *http.Request, m *Machine) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
+	defer h.enterForegroundRead(m)()
 	if userInputs {
 		var index proto.UserInputIndex
 		if err := m.call(ctx, "session.items", params, &index); err != nil {
@@ -754,6 +755,7 @@ func readSessionItem(w http.ResponseWriter, r *http.Request, m *Machine, method 
 }
 
 func (h *Hub) sessionItemFull(w http.ResponseWriter, r *http.Request, m *Machine) {
+	defer h.enterForegroundRead(m)()
 	strict := r.URL.Query().Get("strict") == "1"
 	var full struct {
 		proto.Item
@@ -779,6 +781,7 @@ func (h *Hub) sessionItemFull(w http.ResponseWriter, r *http.Request, m *Machine
 
 // sessionImage serves one item's image as raw bytes. An item's image never changes, so the app may cache it forever.
 func (h *Hub) sessionImage(w http.ResponseWriter, r *http.Request, m *Machine) {
+	defer h.enterForegroundRead(m)()
 	var img proto.Image
 	if !readSessionItem(w, r, m, "session.image", false, &img) {
 		return
@@ -2596,6 +2599,7 @@ const backlogPages = 8
 func (h *Hub) sendBacklog(ctx context.Context, c *client, m *Machine, sid string, since int) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
+	defer h.enterForegroundRead(m)()
 	c.mu.Lock()
 	lazy, fold := c.lazy, c.fold
 	c.mu.Unlock()

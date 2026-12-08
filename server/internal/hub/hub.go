@@ -95,8 +95,9 @@ type Hub struct {
 	terms terminals  // the terminal tab's live streams (terminal.go)
 	fulls fullRelays // the web's full herdr views (herdrclient.go)
 
-	devices devicesState // the manager's machines as it reports them (devices_link.go)
-	trust   machineTrust // the computers waiting to be confirmed (machine_trust.go)
+	devices      devicesState     // the manager's machines as it reports them (devices_link.go)
+	backfillGate readPriorityGate // yields bulk history backfills to foreground reads/watches (read_priority.go)
+	trust        machineTrust     // the computers waiting to be confirmed (machine_trust.go)
 	// machineAdd: one computer is added for a pairing code at a time (machines_add.go), so two get different ids.
 	machineAdd sync.Mutex
 	// linkSwitch: the switches of ssh computers to Persona Link under way (link_switch.go).

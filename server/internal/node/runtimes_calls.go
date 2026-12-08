@@ -274,6 +274,9 @@ type runtimeCallParams struct {
 	StarredItemIDs    []string                  `json:"starred_item_ids,omitempty"`
 	AfterSeq          *int                      `json:"after_seq"`
 	ThroughSeq        int                       `json:"through_seq"`
+	Limit             int                       `json:"limit"`
+	Turns             int                       `json:"turns"`
+	StrictRead        bool                      `json:"strict_read"`
 	Title             *string                   `json:"title"`
 	ItemID            string                    `json:"item_id"`
 	PermissionMode    string                    `json:"permission_mode"`
@@ -329,10 +332,12 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 	readItems := func(params any) (json.RawMessage, error) { return call("session.items", params) }
 	switch method {
 	case proto.MethodSessionInputPreviews, proto.MethodSessionItemsWindow:
+		defer n.enterRuntimeForeground(h)()
 		res, err := serveSessionNavigation(ctx, runtimeNavigation{node: n, read: readItems}, method, params)
 		return res, err, true
 	case "session.items":
 		if p.UserInputs {
+			defer n.enterRuntimeForeground(h)()
 			if p.Highlights {
 				index, err := n.runtimeUserInputsWithHighlights(ctx, p.SessionID, p.BeforeSeq, p.MetaOnly, p.PendingToolUseIDs, p.StarredItemIDs, readItems)
 				return index, err, true
@@ -346,12 +351,14 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 		}
 		return out, nil, true
 	case "session.image", "session.item", "session.visualization":
+		defer n.enterRuntimeForeground(h)()
 		out, err := call(method, params)
 		if method == "session.item" && err == nil {
 			out = n.toolViews.attachItemRaw(p.SessionID, out)
 		}
 		return out, err, true
 	case "session.watch":
+		defer n.enterRuntimeForeground(h)()
 		attempt := n.runtimes.watch(h, p.SessionID, p.SinceSeq, p.History, rpc.ConnContext(ctx))
 		params := map[string]any{"session_id": p.SessionID, "since_seq": p.SinceSeq}
 		if p.History != "" {
@@ -363,6 +370,7 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 		}
 		return okResult(err), err, true
 	case "session.unwatch":
+		defer n.enterRuntimeForeground(h)()
 		n.runtimes.unwatch(p.SessionID)
 		_, err := call("session.unwatch", map[string]any{"session_id": p.SessionID})
 		return okResult(err), err, true
@@ -1081,7 +1089,18 @@ func (g *runtimeItemsFlightGroup) do(ctx context.Context, key runtimeItemsFlight
 }
 
 func (n *Node) callRuntimeSessionItems(ctx context.Context, h *runtimeConn, label string, p runtimeCallParams, params json.RawMessage) (json.RawMessage, error) {
+	backfill := isRuntimeBackfillItems(p)
+	if !backfill && !isRuntimeGenerationProbe(p) {
+		defer n.enterRuntimeForeground(h)()
+	}
 	run := func(callCtx context.Context) (json.RawMessage, error) {
+		if backfill {
+			release, err := n.acquireRuntimeBackfill(callCtx, h)
+			if err != nil {
+				return nil, err
+			}
+			defer release()
+		}
 		var out json.RawMessage
 		err := h.peer.Call(callCtx, "session.items", params, &out)
 		if err != nil {

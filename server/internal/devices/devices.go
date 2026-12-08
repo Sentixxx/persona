@@ -221,8 +221,9 @@ type Devices struct {
 	usageBal    usageBalances   // the launchers' prepaid balances that add accounts to it (usagebalance.go, #11825)
 
 	// reqPrefix and reqSeq make the nodes' requests' keys for the hub (devices.request), unique across managers.
-	reqPrefix string
-	reqSeq    atomic.Uint64
+	reqPrefix    string
+	reqSeq       atomic.Uint64
+	backfillGate readPriorityGate // yields bulk history backfills to foreground reads/watches (read_priority.go)
 }
 
 // New makes the manager's devices; Run connects them once the hub handed over its config.
@@ -811,6 +812,15 @@ func (d *Devices) callNode(ctx context.Context, p devicewire.NodeCall) (json.Raw
 	var err error
 	var routeMeta routeWriteMeta
 	invoked := false
+	if p.Method == "session.items" && isBackfillItemsParams(params) {
+		release, acqErr := d.acquireBackfillRead(ctx, m)
+		if acqErr != nil {
+			return nil, acqErr
+		}
+		defer release()
+	} else if isForegroundRelayMethod(p.Method, params) {
+		defer d.enterForegroundRead(m)()
+	}
 	if p.Method == devicewire.MethodPortDial {
 		var dial devicewire.PortDial
 		if err := json.Unmarshal(params, &dial); err != nil {
@@ -1212,6 +1222,15 @@ func (d *Devices) CallNode(ctx context.Context, id, method string, params json.R
 	}
 	actor := devicewire.ModeActorOf(ctx)
 	sid, from, to, record := m.modeSetFrom(devicewire.NodeCall{Method: method, Actor: actor}, params)
+	if method == "session.items" && isBackfillItemsParams(params) {
+		release, err := d.acquireBackfillRead(ctx, m)
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+	} else if isForegroundCallNodeRead(method, params) {
+		defer d.enterForegroundRead(m)()
+	}
 	var out json.RawMessage
 	_, routeMeta, err := m.callWithSessionLane(ctx, method, params, func(callParams json.RawMessage) error {
 		out = nil

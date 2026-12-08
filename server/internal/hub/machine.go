@@ -105,6 +105,7 @@ type Machine struct {
 
 	lastSeq     map[string]int // session id -> latest cursor within its history
 	lastHistory map[string]string
+	readSched   readPriorityGate // per-machine foreground read/watch priority over bulk backfill
 	// derived: a computer only a member hub has in hub.json; the center reaches it through that hub.
 	derived bool
 
@@ -736,6 +737,7 @@ func (m *Machine) syncWatchOnce(ctx context.Context, id string) bool {
 	}
 	ctx, cancel := context.WithTimeout(ctx, watchCallTimeout)
 	defer cancel()
+	defer m.hub.enterForegroundRead(m)()
 	err := m.call(ctx, method, params, nil)
 	next := nodeUnwatched
 	switch {
