@@ -1354,6 +1354,215 @@
           "history": 0
         }
       }
+    },
+    {
+      "name": "archived_tree_with_stopped_and_awaiting_agents_is_history",
+      "input": {
+        "persisted": [
+          {
+            "machine_id": "local",
+            "session_id": "parent",
+            "root_machine_id": "local",
+            "root_session_id": "parent",
+            "depth": 0,
+            "kind": "session",
+            "title": "Parent",
+            "state": "archived",
+            "observed": true,
+            "workspace": {},
+            "policy": {},
+            "updated_at": "2026-12-07T17:00:00Z"
+          },
+          {
+            "machine_id": "local",
+            "session_id": "review",
+            "parent_machine_id": "local",
+            "parent_session_id": "parent",
+            "root_machine_id": "local",
+            "root_session_id": "parent",
+            "depth": 1,
+            "kind": "session",
+            "title": "Review",
+            "state": "archived",
+            "workspace": {},
+            "policy": {},
+            "updated_at": "2026-12-07T17:00:00Z"
+          }
+        ],
+        "sessions": [
+          {
+            "machine_id": "local",
+            "session_id": "parent",
+            "status": "interrupted",
+            "state": "unknown",
+            "turn_error": "model service unavailable",
+            "updated_at": "2026-12-07T17:00:00Z"
+          },
+          {
+            "machine_id": "local",
+            "session_id": "review",
+            "parent_session_id": "parent",
+            "status": "done",
+            "state": "unread",
+            "awaits_reply": true,
+            "asks": "Want me to fix the nits?",
+            "updated_at": "2026-12-07T17:00:00Z"
+          },
+          {
+            "machine_id": "local",
+            "session_id": "solo",
+            "status": "interrupted",
+            "state": "unknown",
+            "turn_error": "model service unavailable",
+            "updated_at": "2026-12-07T16:00:00Z"
+          }
+        ],
+        "query": {
+          "scope": "all"
+        }
+      },
+      "expected": {
+        "trees": [
+          {
+            "node": {
+              "machine_id": "local",
+              "session_id": "parent",
+              "root_machine_id": "local",
+              "root_session_id": "parent",
+              "depth": 0,
+              "kind": "session",
+              "title": "Parent",
+              "state": "archived",
+              "workspace": {
+                "mode": ""
+              },
+              "policy": {
+                "max_depth": 0,
+                "max_active_children": 0,
+                "max_tree_active": 0,
+                "allow_write": false
+              },
+              "observed": true,
+              "updated_at": "2026-12-07T17:00:00Z"
+            },
+            "rollup": {
+              "total": 2,
+              "offline": 2,
+              "max_depth": 1
+            },
+            "projection": {
+              "own_status": "offline",
+              "status": "offline",
+              "bucket": "history",
+              "kanban_column": "archived",
+              "sort_rank": 5,
+              "sort_at": "2026-12-07T17:00:00Z",
+              "persisted": true,
+              "views": [
+                "trees",
+                "all"
+              ],
+              "title": "Parent"
+            },
+            "children": [
+              {
+                "node": {
+                  "machine_id": "local",
+                  "session_id": "review",
+                  "parent_machine_id": "local",
+                  "parent_session_id": "parent",
+                  "root_machine_id": "local",
+                  "root_session_id": "parent",
+                  "depth": 1,
+                  "kind": "session",
+                  "title": "Review",
+                  "state": "archived",
+                  "workspace": {
+                    "mode": ""
+                  },
+                  "policy": {
+                    "max_depth": 0,
+                    "max_active_children": 0,
+                    "max_tree_active": 0,
+                    "allow_write": false
+                  },
+                  "updated_at": "2026-12-07T17:00:00Z"
+                },
+                "rollup": {
+                  "total": 1,
+                  "offline": 1,
+                  "max_depth": 1
+                },
+                "projection": {
+                  "own_status": "offline",
+                  "status": "offline",
+                  "bucket": "history",
+                  "kanban_column": "archived",
+                  "sort_rank": 5,
+                  "sort_at": "2026-12-07T17:00:00Z",
+                  "persisted": true,
+                  "views": [
+                    "trees",
+                    "all"
+                  ],
+                  "title": "Review",
+                  "preview": "Want me to fix the nits?"
+                }
+              }
+            ]
+          },
+          {
+            "node": {
+              "machine_id": "local",
+              "session_id": "solo",
+              "root_machine_id": "local",
+              "root_session_id": "solo",
+              "depth": 0,
+              "kind": "session",
+              "title": "solo",
+              "state": "failed",
+              "workspace": {
+                "mode": "shared_ro"
+              },
+              "policy": {
+                "max_depth": 3,
+                "max_active_children": 4,
+                "max_tree_active": 12,
+                "allow_write": true
+              },
+              "created_at": "2026-12-07T16:00:00Z",
+              "updated_at": "2026-12-07T16:00:00Z"
+            },
+            "rollup": {
+              "total": 1,
+              "failed": 1,
+              "offline": 1
+            },
+            "projection": {
+              "own_status": "offline",
+              "status": "offline",
+              "bucket": "history",
+              "kanban_column": "done",
+              "sort_rank": 5,
+              "sort_at": "2026-12-07T16:00:00Z",
+              "views": [
+                "all"
+              ],
+              "title": "solo"
+            }
+          }
+        ],
+        "counts": {
+          "total": 2,
+          "active": 0,
+          "running": 0,
+          "attention": 0,
+          "needs_you": 0,
+          "unread": 0,
+          "trees": 1,
+          "history": 2
+        }
+      }
     }
   ]
 }

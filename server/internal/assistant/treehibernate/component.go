@@ -1593,6 +1593,17 @@ func committedNodeRev(receipt nodegraphwire.CommitReceipt, id nodegraphwire.Node
 	return fallback
 }
 
+// liveBlocksAutoArchive: the live agent of a done node still has a say, so the node is not archived by itself. It is
+// working, starting, or a card waits on it; or it asked the user something and is still there to get the answer. A
+// stopped agent (offline, or interrupted by a node restart) asks nothing: its closing question does not keep it.
+func liveBlocksAutoArchive(ls proto.Session) bool {
+	if ls.Status == proto.StatusWorking || ls.Starting || ls.PendingInteractions > 0 {
+		return true
+	}
+	stopped := ls.Status == proto.StatusOffline || ls.Status == proto.StatusInterrupted
+	return ls.AwaitsReply && !stopped
+}
+
 // autoArchiveExpiredDone archives non-project child tasks that have remained in a done/terminal
 // awaiting-acceptance state (or offline observed state) longer than DefaultDoneArchiveTimeout.
 func (c *Component) autoArchiveExpiredDone(ctx context.Context, g nodegraph.Port, now time.Time) {
@@ -1616,7 +1627,7 @@ func (c *Component) autoArchiveExpiredDone(ctx context.Context, g nodegraph.Port
 			handle := cmp.Or(n.ResumeHandle, n.SessionID)
 			machine := sessiontree.RuntimeMachine(n)
 			ls, live := liveByKey[sessiontree.NodeKey{MachineID: machine, SessionID: handle}]
-			if live && (ls.Status == proto.StatusWorking || ls.Starting || ls.PendingInteractions > 0 || ls.AwaitsReply) {
+			if live && liveBlocksAutoArchive(ls) {
 				continue
 			}
 			refTime := n.UpdatedAt

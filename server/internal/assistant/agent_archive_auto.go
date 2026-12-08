@@ -133,8 +133,8 @@ func autoArchivable(c proto.Session, now time.Time, idle time.Duration, onOpenTo
 		return false // working, starting, a card waiting, queued input, background work
 	case wakePending(c):
 		return false
-	case !onTodo && c.AwaitsReply:
-		return false // nobody answered what it asked, and no to-do says the matter is over
+	case !onTodo && c.AwaitsReply && c.Status != proto.StatusOffline && c.Status != proto.StatusInterrupted:
+		return false // nobody answered what it asked, and no to-do says the matter is over (a stopped agent asks nothing)
 	}
 	last := c.UpdatedAt
 	if lastDone.After(last) {

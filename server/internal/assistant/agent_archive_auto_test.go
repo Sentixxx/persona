@@ -89,7 +89,13 @@ func TestAutoArchivable(t *testing.T) {
 		{"a wake is due", func(s *proto.Session) { s.Work = &proto.WorkState{Phase: proto.WorkDone, WakeAt: &wake} }, doneLong, idle, false},
 		{"waits on the user's decision", func(s *proto.Session) { s.Work = &proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitUser} }, doneLong, idle, false},
 		{"waits for CI", func(s *proto.Session) { s.Work = &proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitExternal} }, doneLong, idle, false},
-		{"asks something, on no to-do", func(s *proto.Session) { s.AwaitsReply = true }, none, idle, false},
+		{"asks something, on no to-do", func(s *proto.Session) {
+			s.AwaitsReply, s.Status, s.State = true, proto.StatusDone, proto.StateIdle
+		}, none, idle, false},
+		{"stopped, asked something, on no to-do", func(s *proto.Session) { s.AwaitsReply = true }, none, idle, true},
+		{"interrupted, asked something, on no to-do", func(s *proto.Session) {
+			s.AwaitsReply, s.Status = true, proto.StatusInterrupted
+		}, none, idle, true},
 	}
 	for _, c := range cases {
 		s := closedAgent(old)

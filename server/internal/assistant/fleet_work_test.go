@@ -510,3 +510,23 @@ func TestWorkProjectionRejectsStoredUnsupportedModelWait(t *testing.T) {
 		})
 	}
 }
+
+// A stopped agent (offline, or interrupted by a node restart) awaits no reply, whatever its closing words asked: it
+// is not there to get one, so it neither stays in Needs You nor holds off its auto-archive.
+func TestAwaitsReplyNotForStoppedAgents(t *testing.T) {
+	asking := proto.Session{Status: proto.StatusDone, State: proto.StateUnread, Asks: "Want me to fix the nits too?"}
+	if !awaitsReply(asking) {
+		t.Fatal("a live agent that asks must await a reply")
+	}
+	for _, status := range []string{proto.StatusOffline, proto.StatusInterrupted} {
+		s := asking
+		s.Status = status
+		if awaitsReply(s) {
+			t.Errorf("%s agent awaits a reply", status)
+		}
+		s.State = proto.StateIdle
+		if awaitsReply(s) {
+			t.Errorf("%s agent seen awaits a reply", status)
+		}
+	}
+}

@@ -244,8 +244,11 @@ func decorateAwaits(sess *proto.Session, asks askReader) {
 // when the triage has no word on the turn (off, not yet, unsure), its closing words ask — with nothing else to answer
 // it: no card (that is Needs You), no model error (the triage or Retry handles it), no background work or /loop (it wakes
 // itself). A turn the triage found done asks nothing: its"shall I also…"is an offer, not a wait; nor one whose card the
-// user answered "Skip for now".
+// user answered "Skip for now". A stopped agent (offline or interrupted) awaits nothing.
 func awaitsReply(sess proto.Session) bool {
+	if sess.Status == proto.StatusOffline || sess.Status == proto.StatusInterrupted {
+		return false // a stopped agent waits on nobody: its question went with it
+	}
 	if sess.Assistant || sess.State != proto.StateUnread && sess.State != proto.StateIdle || sess.PendingInteractions > 0 ||
 		sess.TurnError != "" || sess.Loop != nil || backgroundRunning(sess) {
 		return false

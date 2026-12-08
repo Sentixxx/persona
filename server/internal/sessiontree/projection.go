@@ -247,7 +247,11 @@ func classifyOwnStatus(n proto.SessionTreeNode, ls *proto.Session) (status proto
 	}
 	isOffline := false
 	if ls != nil {
-		isOffline = raw == "offline" || raw == "done" || raw == "completed"
+		// A stopped agent (offline, or interrupted by a node restart) and an archived node are history unless a card
+		// waits on them: a leftover TurnError or closing question does not put them back in front of the user.
+		stopped := ls.Status == proto.StatusOffline || ls.Status == proto.StatusInterrupted ||
+			n.State == proto.SessionTreeStateArchived
+		isOffline = raw == "offline" || raw == "done" || raw == "completed" || (stopped && ls.PendingInteractions == 0)
 	} else {
 		isOffline = n.Observed || n.State == proto.SessionTreeStateCompleted || n.State == proto.SessionTreeStateCanceled || n.State == proto.SessionTreeStateArchived
 	}
@@ -700,7 +704,10 @@ func buildProjectedSubtree(mf mergedForest, target NodeKey) (proto.SessionTreeVi
 
 		var ownStatus proto.SessionProjectionStatus
 		var unread, needsYou, hasError bool
-		if mf.archivedKeys[k] {
+		// EffectiveTreeState keeps an archived node archived unless its agent is working again; such a node is
+		// history unless a real card waits on it.
+		archivedNode := n.State == proto.SessionTreeStateArchived && (ls == nil || ls.PendingInteractions == 0)
+		if mf.archivedKeys[k] || archivedNode {
 			ownStatus = proto.SessionStatusOffline
 		} else {
 			ownStatus, unread, needsYou, hasError = classifyOwnStatus(n, ls)

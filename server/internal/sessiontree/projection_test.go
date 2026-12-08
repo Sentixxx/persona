@@ -493,3 +493,70 @@ func TestEffectiveTreeStateAndArchivedKanbanColumn(t *testing.T) {
 		t.Fatalf("unexpected counts for idle parent + unread child: %+v", f.Counts)
 	}
 }
+
+// An archived tree whose agents are still listed live (stopped, or idle on a closing question) is history: neither a
+// leftover TurnError on an interrupted parent nor a child's AwaitsReply puts it back in the live sidebar. A real card
+// waiting on the child still surfaces it.
+func TestProjectForestArchivedNodesAndStoppedAgentsStayOutOfAttention(t *testing.T) {
+	now := time.Date(2026, 12, 7, 17, 0, 0, 0, time.UTC)
+	persisted := []proto.SessionTreeNode{
+		{
+			MachineID: "local", SessionID: "parent", RootMachineID: "local", RootSessionID: "parent",
+			Kind: proto.SessionTreeKindSession, State: proto.SessionTreeStateArchived, Observed: true,
+			Title: "Parent", UpdatedAt: now,
+		},
+		{
+			MachineID: "local", SessionID: "review", ParentMachineID: "local", ParentSessionID: "parent",
+			RootMachineID: "local", RootSessionID: "parent", Depth: 1,
+			Kind: proto.SessionTreeKindSession, State: proto.SessionTreeStateArchived,
+			Title: "Review", UpdatedAt: now,
+		},
+	}
+	parentLive := proto.Session{MachineID: "local", SessionID: "parent", Status: proto.StatusInterrupted,
+		State: proto.StateOffline, TurnError: "model service unavailable", UpdatedAt: now}
+	reviewLive := proto.Session{MachineID: "local", SessionID: "review", ParentSessionID: "parent",
+		Status: proto.StatusDone, State: proto.StateUnread, AwaitsReply: true, Asks: "Want me to fix the nits?", UpdatedAt: now}
+
+	live := sessiontree.ProjectForest(persisted, []proto.Session{parentLive, reviewLive}, proto.SessionTreeQuery{Scope: sessiontree.ScopeLive})
+	if len(live.Trees) != 0 || live.Counts.Attention != 0 {
+		t.Fatalf("archived tree must leave ScopeLive: trees=%+v counts=%+v", live.Trees, live.Counts)
+	}
+	all := sessiontree.ProjectForest(persisted, []proto.Session{parentLive, reviewLive}, proto.SessionTreeQuery{Scope: sessiontree.ScopeAll})
+	if len(all.Trees) != 1 {
+		t.Fatalf("expected 1 root in ScopeAll, got %d", len(all.Trees))
+	}
+	root := all.Trees[0]
+	if p := root.Projection; p.OwnStatus != proto.SessionStatusOffline || p.Bucket != proto.SessionBucketHistory || p.NeedsYou || p.HasError {
+		t.Fatalf("archived interrupted parent = %+v, want offline history", p)
+	}
+	if len(root.Children) != 1 {
+		t.Fatalf("expected 1 child, got %d", len(root.Children))
+	}
+	if p := root.Children[0].Projection; p.OwnStatus != proto.SessionStatusOffline || p.NeedsYou {
+		t.Fatalf("archived awaiting child = %+v, want offline", p)
+	}
+
+	// A real card on the archived child still surfaces the tree.
+	carded := reviewLive
+	carded.PendingInteractions = 1
+	carded.State = proto.StateNeedsYou
+	f := sessiontree.ProjectForest(persisted, []proto.Session{parentLive, carded}, proto.SessionTreeQuery{Scope: sessiontree.ScopeLive})
+	if len(f.Trees) != 1 || f.Trees[0].Projection.Bucket != proto.SessionBucketAttention {
+		t.Fatalf("archived tree with a pending card must surface in attention: %+v", f.Trees)
+	}
+	if len(f.Trees[0].Children) != 1 || f.Trees[0].Children[0].Projection.OwnStatus != proto.SessionStatusNeedsYou {
+		t.Fatalf("carded child must be needs_you: %+v", f.Trees[0].Children)
+	}
+
+	// A live-only agent interrupted by a node restart, even with its state still unknown and a leftover TurnError, is
+	// stopped, not an error.
+	interrupted := proto.Session{MachineID: "local", SessionID: "solo", Status: proto.StatusInterrupted,
+		State: proto.StateUnknown, TurnError: "model service unavailable", UpdatedAt: now}
+	g := sessiontree.ProjectForest(nil, []proto.Session{interrupted}, proto.SessionTreeQuery{Scope: sessiontree.ScopeAll})
+	if len(g.Trees) != 1 {
+		t.Fatalf("expected 1 root, got %d", len(g.Trees))
+	}
+	if p := g.Trees[0].Projection; p.OwnStatus != proto.SessionStatusOffline || p.HasError || p.Bucket != proto.SessionBucketHistory {
+		t.Fatalf("interrupted agent with TurnError = %+v, want offline history", p)
+	}
+}
