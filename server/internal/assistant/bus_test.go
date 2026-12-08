@@ -95,6 +95,15 @@ func TestProjectsModuleSwitch(t *testing.T) {
 			if got := slices.Contains(s.moduleFeatures(), "module.projects"); got != tc.want {
 				t.Errorf("Projects feature = %v, want %v", got, tc.want)
 			}
+			if !tc.want {
+				w := httptest.NewRecorder()
+				r := httptest.NewRequest(http.MethodGet, "/api/v1/projects", nil)
+				r.Header.Set(RoleHeader, roleFull)
+				s.ServeHTTP(w, r)
+				if w.Code != http.StatusNotFound {
+					t.Errorf("GET /api/v1/projects = %d, want 404: %s", w.Code, w.Body)
+				}
+			}
 		})
 	}
 }

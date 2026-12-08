@@ -371,6 +371,7 @@ func TestNonOwnerCardTargetRoutesStandaloneToProjectMaster(t *testing.T) {
 }
 
 func TestSessionRoutingHTTPRoutesAndConcurrency(t *testing.T) {
+	requireProjects(t)
 	f := newFakeHub()
 	st := &memStore{}
 	s := New(Options{Hub: f, Store: func() Store { return st }, Logf: testLogf(t)})
@@ -446,6 +447,7 @@ func TestSessionRoutingHTTPRoutesAndConcurrency(t *testing.T) {
 }
 
 func TestSessionRoutingExecutionPoolIntegration(t *testing.T) {
+	requireProjects(t)
 	s, f := newTaskService(t)
 	st := &memStore{}
 	s.setStore(func() Store { return st })
@@ -543,6 +545,7 @@ func TestSessionRoutingExecutionPoolIntegration(t *testing.T) {
 }
 
 func TestSessionRoutingMultiAssistantObservabilityAndMasterPromote(t *testing.T) {
+	requireProjects(t)
 	s, f := newTaskService(t)
 	ctx := context.Background()
 	now := time.Now().UTC()
@@ -630,6 +633,7 @@ func TestSessionRoutingMultiAssistantObservabilityAndMasterPromote(t *testing.T)
 }
 
 func TestSessionRoutingProjectsGeneralMasterRoutinesAndNonBlockingCreate(t *testing.T) {
+	requireProjects(t)
 	s, f := newTaskService(t)
 	ctx := context.Background()
 	now := time.Now().UTC()

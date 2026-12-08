@@ -70,14 +70,8 @@ func (h rolesHost) Graph() roleshost.GraphPort { return h.graph }
 func (h rolesHost) Full(r *http.Request) bool  { return fullRole(r) }
 
 func (h rolesHost) StartRoleConversation(ctx context.Context, spec roleswire.RoleSpec) (string, string, error) {
-	mode := proto.WorkspaceMode(strings.TrimSpace(spec.WorkspaceMode))
-	switch mode {
-	case "", proto.WorkspaceModeSharedRO:
-		// The headless Assistant can start a Claude conversation with plan permissions.
-	case proto.WorkspaceModeIsolatedWorktree:
-		return "", "", fmt.Errorf("role %q needs an isolated worktree, which Assistant launches cannot enforce", spec.Slug)
-	default:
-		return "", "", fmt.Errorf("unsupported workspace mode %q for role %q", mode, spec.Slug)
+	if err := roleswire.ValidateRoleWorkspace(spec); err != nil {
+		return "", "", err
 	}
 	p := StartParams{Untitled: true, NewSessionID: newGuestSessionID(), PermissionMode: proto.ModePlan}
 	if launch := spec.LaunchSettings; launch != nil {
@@ -120,6 +114,19 @@ func (s *Service) registerRoleStart(ctx context.Context, machine, launcher, cwd,
 		!s.startPermissionModeSupported(ctx, machine, launcher, proto.ModePlan) {
 		return fmt.Errorf("launcher %q cannot start role %q with verified read-only permissions", launcher, spec.Slug)
 	}
+	policy := roleSessionPolicy(spec)
+	_, err := s.hierarchy().Store().SessionTreeCreateRoot(ctx, proto.SessionTreeRootRequest{
+		MachineID: machine, SessionID: session, Title: spec.Name, Policy: &policy,
+		Workspace: proto.SessionWorkspaceBinding{Mode: proto.WorkspaceModeSharedRO, Path: cwd},
+	}, spec.Residency == roleswire.RoleResidencyResident)
+	if err != nil {
+		return fmt.Errorf("register session policy for role %q: %w", spec.Slug, err)
+	}
+	return nil
+}
+
+func roleSessionPolicy(spec roleswire.RoleSpec) proto.SessionTreePolicy {
+	// Role conversations launch in plan mode. Their tree policy also caps descendants at read-only.
 	policy := proto.SessionTreePolicy{
 		AllowOutbound: spec.Capabilities.AllowOutbound, MaxActiveChildren: spec.Capabilities.MaxActiveChildren,
 	}
@@ -138,15 +145,7 @@ func (s *Service) registerRoleStart(ctx context.Context, machine, launcher, cwd,
 		// The active root occupies the sole slot, so the tree cannot admit a child.
 		policy.MaxTreeActive = 1
 	}
-	resident := spec.Residency == roleswire.RoleResidencyResident
-	_, err := s.hierarchy().Store().SessionTreeUpsertRoot(ctx, proto.SessionTreeRootRequest{
-		MachineID: machine, SessionID: session, Title: spec.Name, Resident: &resident, Policy: &policy,
-		Workspace: proto.SessionWorkspaceBinding{Mode: proto.WorkspaceModeSharedRO, Path: cwd},
-	})
-	if err != nil {
-		return fmt.Errorf("register session policy for role %q: %w", spec.Slug, err)
-	}
-	return nil
+	return policy
 }
 
 func (h rolesHost) LiveSessionState(ctx context.Context, machine, session string) (roleswire.RuntimeState, roleswire.SessionAvailability) {
@@ -205,8 +204,8 @@ func (h rolesHost) SyncRoleSessionResidency(ctx context.Context, machine, sessio
 		}
 		if node == nil && resident {
 			// Older role bindings may predate session-tree registration. Keep their identity and register residency.
-			registered, err := st.SessionTreeUpsertRoot(ctx, proto.SessionTreeRootRequest{
-				MachineID: machine, SessionID: session, Resident: &resident, Policy: &proto.SessionTreePolicy{MaxTreeActive: 1},
+			registered, err := st.SessionTreeCreateRoot(ctx, proto.SessionTreeRootRequest{
+				MachineID: machine, SessionID: session, Policy: &proto.SessionTreePolicy{MaxTreeActive: 1},
 				Workspace: proto.SessionWorkspaceBinding{Mode: proto.WorkspaceModeSharedRO},
 			}, true)
 			if err != nil {
@@ -218,14 +217,50 @@ func (h rolesHost) SyncRoleSessionResidency(ctx context.Context, machine, sessio
 		if node == nil || node.Resident == resident {
 			return nil
 		}
-		_, err = st.SessionTreePatchRuntime(ctx, proto.SessionTreeRuntimePatch{
-			Machine: node.MachineID, Session: node.SessionID, Resident: &resident,
-		}, node.UpdatedAt)
+		_, err = st.SessionTreeUpdatePolicy(ctx, sessiontree.KeyOf(*node), nil, resident, node.UpdatedAt)
 		if err == nil {
 			tree.BroadcastChanged(ctx)
 		}
 		return err
 	})
+}
+
+func (h rolesHost) UpdateRoleSessionPolicy(ctx context.Context, machine, session string, spec roleswire.RoleSpec, resident bool) (func(context.Context) error, error) {
+	tree := h.s.hierarchy()
+	var undo func(context.Context) error
+	err := tree.WithLifecycle(func() error {
+		st := tree.Store()
+		node, err := st.SessionTreeGet(ctx, machine, session)
+		if err != nil {
+			return err
+		}
+		if node == nil {
+			return fmt.Errorf("the bound session %s/%s has no registered session tree policy", machine, session)
+		}
+		key := sessiontree.KeyOf(*node)
+		policy := roleSessionPolicy(spec)
+		updated, err := st.SessionTreeUpdatePolicy(ctx, key, &policy, resident, node.UpdatedAt)
+		if err != nil {
+			return err
+		}
+		if updated.Policy == node.Policy && updated.Resident == node.Resident {
+			return nil
+		}
+		tree.BroadcastChanged(ctx)
+		undo = func(ctx context.Context) error {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			return tree.WithLifecycle(func() error {
+				_, err := st.SessionTreeUpdatePolicy(ctx, key, &node.Policy, node.Resident, updated.UpdatedAt)
+				if err == nil {
+					tree.BroadcastChanged(ctx)
+				}
+				return err
+			})
+		}
+		return nil
+	})
+	return undo, err
 }
 
 func (h rolesHost) RulebooksForRole(ctx context.Context, roleSlugs []string, project string) (string, error) {

@@ -169,6 +169,15 @@ func listTreeNodesTx(ctx context.Context, tx pgx.Tx, rootMachine, rootSession st
 
 // SessionTreeUpsertRoot registers or updates a depth-0 root Session node atomically.
 func (d *DB) SessionTreeUpsertRoot(ctx context.Context, req proto.SessionTreeRootRequest, createOnly ...bool) (proto.SessionTreeNode, error) {
+	return d.sessionTreeUpsertRoot(ctx, req, len(createOnly) != 0 && createOnly[0], false)
+}
+
+// SessionTreeCreateRoot registers a root with explicit residency and leaves an existing node intact.
+func (d *DB) SessionTreeCreateRoot(ctx context.Context, req proto.SessionTreeRootRequest, resident bool) (proto.SessionTreeNode, error) {
+	return d.sessionTreeUpsertRoot(ctx, req, true, resident)
+}
+
+func (d *DB) sessionTreeUpsertRoot(ctx context.Context, req proto.SessionTreeRootRequest, createOnly, resident bool) (proto.SessionTreeNode, error) {
 	node, err := sessiontree.ValidateRoot(req, time.Now().UTC())
 	if err != nil {
 		return proto.SessionTreeNode{}, err
@@ -189,7 +198,7 @@ func (d *DB) SessionTreeUpsertRoot(ctx context.Context, req proto.SessionTreeRoo
 			return err
 		}
 		if ok {
-			if len(createOnly) != 0 && createOnly[0] {
+			if createOnly {
 				out = existing
 				return nil
 			}
@@ -204,7 +213,7 @@ func (d *DB) SessionTreeUpsertRoot(ctx context.Context, req proto.SessionTreeRoo
 				    profile_artifact=$11, workspace_mode=$12, workspace_path=$13,
 				    workspace_base_cwd=$14, workspace_branch=$15, workspace_engine=$16, workspace_dirty=$17,
 				    max_depth=$18, max_active_children=$19, max_tree_active=$20, allow_write=$21,
-				    allow_outbound=$22, policy_artifact=$23, resident=COALESCE($24, resident), updated_at=now()
+				    allow_outbound=$22, policy_artifact=$23, updated_at=now()
 				WHERE machine_id=$1 AND session_id=$2 RETURNING `+sessionTreeCols,
 				node.MachineID, node.SessionID, string(node.Kind), node.Title,
 				node.Description, node.Repo, dirsJSON, node.DefaultPool, node.Zone, node.Instructions,
@@ -212,7 +221,7 @@ func (d *DB) SessionTreeUpsertRoot(ctx context.Context, req proto.SessionTreeRoo
 				string(node.Workspace.Mode), node.Workspace.Path, node.Workspace.BaseCWD, node.Workspace.Branch,
 				node.Workspace.EngineKind, node.Workspace.Dirty,
 				node.Policy.MaxDepth, node.Policy.MaxActiveChildren, node.Policy.MaxTreeActive,
-				node.Policy.AllowWrite, node.Policy.AllowOutbound, node.Policy.PolicyArtifact, req.Resident))
+				node.Policy.AllowWrite, node.Policy.AllowOutbound, node.Policy.PolicyArtifact))
 			if err != nil {
 				return err
 			}
@@ -239,7 +248,7 @@ func (d *DB) SessionTreeUpsertRoot(ctx context.Context, req proto.SessionTreeRoo
 			string(node.Workspace.Mode), node.Workspace.Path, node.Workspace.BaseCWD, node.Workspace.Branch,
 			node.Workspace.EngineKind, node.Workspace.Dirty,
 			node.Policy.MaxDepth, node.Policy.MaxActiveChildren, node.Policy.MaxTreeActive,
-			node.Policy.AllowWrite, node.Policy.AllowOutbound, node.Policy.PolicyArtifact, node.Resident))
+			node.Policy.AllowWrite, node.Policy.AllowOutbound, node.Policy.PolicyArtifact, resident))
 		if err != nil {
 			return err
 		}
@@ -248,6 +257,43 @@ func (d *DB) SessionTreeUpsertRoot(ctx context.Context, req proto.SessionTreeRoo
 		}
 		out = inserted
 		return nil
+	})
+	return out, err
+}
+
+// SessionTreeUpdatePolicy commits policy and residency together under the tree's mutation lock.
+func (d *DB) SessionTreeUpdatePolicy(ctx context.Context, key sessiontree.NodeKey, policy *proto.SessionTreePolicy, resident bool, expected time.Time) (proto.SessionTreeNode, error) {
+	var out proto.SessionTreeNode
+	err := pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+		cur, err := lockSessionTreeNode(ctx, tx, key.MachineID, key.SessionID)
+		if err != nil {
+			return err
+		}
+		if err := sessiontree.CheckRuntimeVersion(cur, expected); err != nil {
+			return err
+		}
+		next, err := sessiontree.ApplyPolicyUpdate(cur, policy, resident)
+		if err != nil {
+			return err
+		}
+		if next.Policy == cur.Policy && next.Resident == cur.Resident {
+			out = cur
+			return nil
+		}
+		var updated bool
+		out, updated, err = scanSessionTreeNode(tx.QueryRow(ctx, `UPDATE session_tree_nodes
+			SET max_depth=$3, max_active_children=$4, max_tree_active=$5, allow_write=$6,
+			    allow_outbound=$7, resident=$8, updated_at=clock_timestamp()
+			WHERE machine_id=$1 AND session_id=$2 AND updated_at=$9 RETURNING `+sessionTreeCols,
+			key.MachineID, key.SessionID, next.Policy.MaxDepth, next.Policy.MaxActiveChildren,
+			next.Policy.MaxTreeActive, next.Policy.AllowWrite, next.Policy.AllowOutbound, next.Resident, expected))
+		if err != nil {
+			return err
+		}
+		if !updated {
+			return fmt.Errorf("%w: session tree node changed", sessiontree.ErrInvalidState)
+		}
+		return syncSessionTreeGraphNodeTx(ctx, tx, out)
 	})
 	return out, err
 }
@@ -847,14 +893,14 @@ func (d *DB) SessionTreePatchRuntime(ctx context.Context, patch proto.SessionTre
 			    retry_count=$10, retry_after=$11, retry_anchor=$12,
 			    last_error=$13, last_error_kind=$14, final_failure_notified=$15,
 			    handover_artifact=$16, handover_pending=$17, handover_count=$18,
-			    predecessor_ref=$19, successor_ref=$20, runtime_machine=$21, resident=$22, updated_at=now()
+			    predecessor_ref=$19, successor_ref=$20, runtime_machine=$21, updated_at=now()
 			WHERE machine_id=$1 AND session_id=$2 RETURNING `+sessionTreeCols,
 			mid, sid, string(next.State), next.Workspace.Dirty, next.ArtifactSummary,
 			next.Hibernated, next.Hibernating, nullableTime(next.HibernatedAt), next.ResumeHandle,
 			next.RetryCount, nullableTime(next.RetryAfter), next.RetryAnchor,
 			next.LastError, next.LastErrorKind, next.FinalFailureNotified,
 			next.HandoverArtifact, next.HandoverPending, next.HandoverCount,
-			string(next.PredecessorRef), string(next.SuccessorRef), next.RuntimeMachine, next.Resident))
+			string(next.PredecessorRef), string(next.SuccessorRef), next.RuntimeMachine))
 		if err != nil {
 			return err
 		}

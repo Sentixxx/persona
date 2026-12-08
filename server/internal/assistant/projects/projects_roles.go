@@ -8,10 +8,7 @@ import (
 	"github.com/nwverse/persona/server/internal/roleswire"
 )
 
-const (
-	projectRoleScope       = roleswire.ScopeKindProject
-	projectManagerRoleSlug = "project-manager"
-)
+const projectRoleScope = roleswire.ScopeKindProject
 
 // syncProjectRoles reconciles the optional Roles projection after the project is saved or opened.
 // A graph error leaves the project operation successful and can be retried by the next sync.
@@ -53,7 +50,7 @@ func (c *Component) ensureProjectRootRole(ctx context.Context, roles roleswire.S
 		ScopeID:           scopeID,
 		Name:              p.Name,
 		Topology:          roleswire.TopologyHierarchy,
-		CoordinatorRoleID: roleswire.RoleID(roleswire.RoleNodeID(string(p.ID), projectManagerRoleSlug).String()),
+		CoordinatorRoleID: roleswire.RoleID(roleswire.RoleNodeID(string(p.ID), roleswire.ProjectManagerRoleSlug).String()),
 		ExternalScopeRef:  anchor,
 	}); err != nil {
 		c.host.Logf("project %s: ensure organization space: %v", p.ID, err)
@@ -62,7 +59,7 @@ func (c *Component) ensureProjectRootRole(ctx context.Context, roles roleswire.S
 	if err := roles.EnsureRootRole(ctx, roleswire.RoleSpec{
 		ScopeKind:      projectRoleScope,
 		ScopeID:        scopeID,
-		Slug:           projectManagerRoleSlug,
+		Slug:           roleswire.ProjectManagerRoleSlug,
 		Name:           p.Name + " Manager",
 		Archetype:      "manager",
 		Residency:      roleswire.RoleResidencyResident,

@@ -127,7 +127,7 @@ export function RoleFormDialog({
         capabilities: caps,
         reports_to: lockedTarget ? spec?.reports_to : reportsTo || undefined,
       };
-      const record = editing ? await updateRole(scopeID, effectiveSlug, next, manager) : await createRole(next, manager);
+      const record = editing ? await updateRole(scopeID, effectiveSlug, next, manager, existing?.revision) : await createRole(next, manager);
       toast(t(editing ? "roles.form_saved_toast" : "roles.form_created_toast", { name: record.spec.name }), "ok");
       onSaved(record);
       onClose();

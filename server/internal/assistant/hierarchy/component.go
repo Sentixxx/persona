@@ -22,6 +22,8 @@ type Store interface {
 	SessionTreeSetReferenceAllowlist(context.Context, sessiontree.NodeKey, sessiontree.NodeKey, []sessiontree.NodeKey) (sessiontree.ReferenceDecision, error)
 	SessionTreeRecordUserReferences(context.Context, sessiontree.NodeKey, string, []sessiontree.NodeKey) error
 	SessionTreeUpsertRoot(context.Context, proto.SessionTreeRootRequest, ...bool) (proto.SessionTreeNode, error)
+	SessionTreeCreateRoot(context.Context, proto.SessionTreeRootRequest, bool) (proto.SessionTreeNode, error)
+	SessionTreeUpdatePolicy(context.Context, sessiontree.NodeKey, *proto.SessionTreePolicy, bool, time.Time) (proto.SessionTreeNode, error)
 	SessionTreeSpawnChild(context.Context, proto.SessionTreeSpawnRequest, ...assistantwire.SessionTreeLaunchReservation) (proto.SessionTreeNode, error)
 	SessionTreeClaimResume(context.Context, proto.SessionTreeNode, int, ...assistantwire.SessionTreeLaunchReservation) (proto.SessionTreeNode, error)
 	SessionTreeLaunches(context.Context, assistantwire.SessionTreeOperationID) ([]assistantwire.SessionTreeLaunchOperation, error)

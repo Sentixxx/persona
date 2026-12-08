@@ -18,8 +18,11 @@ var (
 	errRoleMissing        = errors.New("role not found")
 	errRoleClosed         = errors.New("role is not active")
 	errRoleExists         = errors.New("a role with this scope and slug already exists")
+	errStaleRevision      = errors.New("stale role revision")
+	errReservedRole       = errors.New("project-manager is reserved for the managed project coordinator")
 	errLockedRoot         = errors.New("the scope owner controls this root role")
 	errSessionUnavailable = errors.New("the role's bound session is currently unavailable")
+	errSessionPolicy      = errors.New("cannot update the bound session policy")
 )
 
 type roleMetadata struct {
@@ -70,6 +73,10 @@ func roleNode(id nodegraphwire.NodeID, meta roleMetadata) (nodegraphwire.Node, e
 
 func roleResident(spec roleswire.RoleSpec) bool {
 	return spec.Status != roleswire.RoleStatusArchived && spec.Residency == roleswire.RoleResidencyResident
+}
+
+func isProjectCoordinator(spec roleswire.RoleSpec) bool {
+	return spec.ScopeKind == roleswire.ScopeKindProject && spec.Slug == roleswire.ProjectManagerRoleSlug
 }
 
 func scopeLabels(kind roleswire.ScopeKind, id roleswire.ScopeID) map[string]string {

@@ -192,6 +192,85 @@ func TestRoleLaunchRegistersPolicyBeforeNodeStart(t *testing.T) {
 	}
 }
 
+func TestRolePUTUpdatesLiveSessionPolicy(t *testing.T) {
+	if !roleshost.InBuild() {
+		t.Skip("Roles is absent from this build")
+	}
+	f := newFakeHub().withMachine()
+	f.assistantAnswer = func(params map[string]any) map[string]any {
+		return map[string]any{"permission_mode": params["permission_mode"]}
+	}
+	s := New(Options{Hub: f, Logf: testLogf(t)})
+	ctx := t.Context()
+	call := func(method, path string, body any, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		data, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := httptest.NewRequestWithContext(ctx, method, path, strings.NewReader(string(data)))
+		r.Header.Set(RoleHeader, roleFull)
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		if w.Code != status {
+			t.Fatalf("%s %s = %d, want %d: %s", method, path, w.Code, status, w.Body)
+		}
+		return w
+	}
+	spec := roleswire.RoleSpec{
+		ScopeKind: roleswire.ScopeKindProject, ScopeID: "alpha", Slug: "reviewer", Name: "Reviewer",
+		Residency: roleswire.RoleResidencyResident, Status: roleswire.RoleStatusActive,
+		LaunchSettings: &assistantwire.LeaderSettings{MachineID: "server", Cwd: "/shared"},
+		Capabilities:   roleswire.RoleCapabilities{CanSpawn: true, AllowOutbound: true, MaxActiveChildren: 3},
+	}
+	const path = "/api/v1/roles/alpha/reviewer"
+	call(http.MethodPost, "/api/v1/roles", spec, http.StatusCreated)
+	var opened roleswire.RoleRecord
+	if err := json.Unmarshal(call(http.MethodPost, path+"/open", nil, http.StatusOK).Body.Bytes(), &opened); err != nil {
+		t.Fatal(err)
+	}
+	machine, session := string(opened.BoundMachineID), string(opened.BoundSessionID)
+	f.setSessions(machine, proto.Session{SessionID: session, State: proto.StateWorking})
+	caller := outboundgate.NewCaller(machine, session)
+	if err := s.outboundGate().CheckPolicy(ctx, caller, "send"); err != nil {
+		t.Fatalf("initial policy denied outbound: %v", err)
+	}
+
+	spec.Residency = roleswire.RoleResidencyOnDemand
+	spec.Capabilities.AllowOutbound = false
+	spec.PolicyCeiling = &roleswire.RolePolicyCeiling{AllowOutbound: true, MaxDepth: 2, MaxActiveChildren: 1, MaxTreeActive: 4}
+	var updated roleswire.RoleRecord
+	if err := json.Unmarshal(call(http.MethodPut, path, spec, http.StatusOK).Body.Bytes(), &updated); err != nil {
+		t.Fatal(err)
+	}
+	if updated.BoundSessionID != opened.BoundSessionID || updated.RuntimeState != roleswire.RuntimeState(proto.StateWorking) {
+		t.Fatalf("PUT changed the running session binding: %+v", updated)
+	}
+	want := proto.SessionTreePolicy{MaxDepth: 2, MaxActiveChildren: 1, MaxTreeActive: 4}
+	if node, err := s.sessionTreeStore().SessionTreeGet(ctx, machine, session); err != nil || node == nil || node.Resident || node.Policy != want || node.Workspace.Path != "/shared" {
+		t.Fatalf("bound session after PUT = %+v, %v", node, err)
+	}
+	if err := s.outboundGate().CheckPolicy(ctx, caller, "send"); !errors.Is(err, outboundgate.ErrDenied) {
+		t.Fatalf("updated policy permitted outbound: %v", err)
+	}
+
+	spec.WorkspaceMode = string(proto.WorkspaceModeIsolatedWorktree)
+	w := call(http.MethodPut, path, spec, http.StatusBadRequest)
+	if !strings.Contains(w.Body.String(), "isolated worktree") {
+		t.Fatalf("unsupported workspace error = %s", w.Body)
+	}
+	spec.WorkspaceMode = ""
+	spec.PolicyCeiling.MaxDepth = -1
+	w = call(http.MethodPut, path, spec, http.StatusConflict)
+	if !strings.Contains(w.Body.String(), "cannot update the bound session policy") {
+		t.Fatalf("bound policy error = %s", w.Body)
+	}
+	var after roleswire.RoleRecord
+	if err := json.Unmarshal(call(http.MethodGet, path, nil, http.StatusOK).Body.Bytes(), &after); err != nil || after.Revision != updated.Revision {
+		t.Fatalf("rejected updates changed role: %+v, %v", after, err)
+	}
+}
+
 func TestRoleSessionResidencyRegistersLegacyBinding(t *testing.T) {
 	s := New(Options{Hub: newFakeHub(), Logf: testLogf(t)})
 	ctx := t.Context()

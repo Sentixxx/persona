@@ -72,6 +72,9 @@ type ScopeKind string
 
 const ScopeKindProject ScopeKind = "project"
 
+// ProjectManagerRoleSlug is reserved for the coordinator managed by Projects.
+const ProjectManagerRoleSlug = "project-manager"
+
 // RuntimeState is the reported state of a role's bound session.
 type RuntimeState string
 
@@ -250,6 +253,18 @@ func ValidateScopeID(raw string) (ScopeID, error) {
 		return "", fmt.Errorf("invalid scope id %q", raw)
 	}
 	return ScopeID(scopeID), nil
+}
+
+// ValidateRoleWorkspace checks the workspace modes supported by role conversations.
+func ValidateRoleWorkspace(spec RoleSpec) error {
+	switch mode := strings.TrimSpace(spec.WorkspaceMode); mode {
+	case "", "shared_ro":
+		return nil
+	case "isolated_worktree":
+		return fmt.Errorf("role %q needs an isolated worktree, which Assistant launches cannot enforce", spec.Slug)
+	default:
+		return fmt.Errorf("unsupported workspace mode %q for role %q", mode, spec.Slug)
+	}
 }
 
 // ValidateRoleSpec validates the identifying and required lifecycle fields of a role definition.

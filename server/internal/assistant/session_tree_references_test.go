@@ -445,10 +445,10 @@ func TestSessionReferenceQuestionRouteWriters(t *testing.T) {
 		check  string
 		writes int
 	}{
-		"routeAsk":            {"askLadder", 2},
-		"restoreRoute":        {"askLadder", 2},
-		"handNonOwnerCard":    {"checkCardReviewerReference", 2},
-		"transferPendingAsks": {"transferableAskIDs", 3},
+		"routeAsk":              {"askLadder", 2},
+		"restoreRoute":          {"askLadder", 2},
+		"handNonOwnerCard":      {"checkCardReviewerReference", 2},
+		"transferPendingAsks":   {"transferableAskIDs", 3},
 		"askTick":               {"questionRungAccess", 1},
 		"escalateCardWake":      {"questionRungAccess", 1},
 		"tryEscalateTodoToTier": {"nextEscalationTarget", 2},
@@ -1036,6 +1036,7 @@ func TestSessionReferenceAllowlistAPIRole(t *testing.T) {
 }
 
 func TestSessionReferenceProjectTreeAndMainRoot(t *testing.T) {
+	requireProjects(t)
 	f := newFakeHub().withMachine()
 	f.setSessions("server",
 		proto.Session{MachineID: "server", SessionID: "main-chat", Assistant: true, Status: proto.StatusIdle},

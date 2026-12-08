@@ -18,11 +18,20 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/project/projectadapt"
+	"github.com/nwverse/persona/server/internal/projectshost"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
+func requireProjects(t *testing.T) {
+	t.Helper()
+	if !projectshost.InBuild() {
+		t.Skip("Projects is absent from this build")
+	}
+}
+
 func TestProjectsHTTP(t *testing.T) {
+	requireProjects(t)
 	s := New(Options{})
 	request := func(method, path, role, body string, status int, into any) {
 		t.Helper()
@@ -141,6 +150,7 @@ func TestProjectsHTTP(t *testing.T) {
 }
 
 func TestProjectsHTTPValidatesLinks(t *testing.T) {
+	requireProjects(t)
 	s := New(Options{})
 	request := func(method, path, body string, status int, code string) {
 		t.Helper()
@@ -298,6 +308,7 @@ func TestProjectSessionProjectionAndRouting(t *testing.T) {
 }
 
 func TestProjectHeldOutStopsEffectiveInheritance(t *testing.T) {
+	requireProjects(t)
 	ctx := t.Context()
 	settings := &memStore{}
 	s := New(Options{Hub: newFakeHub(), Store: func() Store { return settings }})
@@ -476,6 +487,7 @@ func TestProjectSorterQueuesInboxRowsBeyondNotificationCap(t *testing.T) {
 }
 
 func TestProjectRulesHTTP(t *testing.T) {
+	requireProjects(t)
 	s := New(Options{})
 	ctx := t.Context()
 	st := s.projectStore()

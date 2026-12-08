@@ -2,6 +2,7 @@ package roles
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -43,9 +44,9 @@ func writeRoleError(w http.ResponseWriter, err error) {
 		status = http.StatusBadRequest
 	case errors.Is(err, errRoleMissing):
 		status = http.StatusNotFound
-	case errors.Is(err, errRoleClosed), errors.Is(err, errRoleExists):
+	case errors.Is(err, errRoleClosed), errors.Is(err, errRoleExists), errors.Is(err, errStaleRevision), errors.Is(err, errSessionPolicy):
 		status = http.StatusConflict
-	case errors.Is(err, errLockedRoot):
+	case errors.Is(err, errLockedRoot), errors.Is(err, errReservedRole):
 		status = http.StatusForbidden
 	case errors.Is(err, errSessionUnavailable):
 		status = http.StatusServiceUnavailable
@@ -133,6 +134,10 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request) {
 		writeRoleError(w, errors.Join(errInvalidRole, err))
 		return
 	}
+	if isProjectCoordinator(spec) {
+		writeRoleError(w, errReservedRole)
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -147,7 +152,7 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	spec.LockedRoot = false
-	node, err := saveRole(ctx, g, spec, nil)
+	node, err := saveRole(ctx, g, spec, nil, nil)
 	s.writeRecord(w, r, node, http.StatusCreated, err)
 }
 
@@ -169,11 +174,14 @@ func (s *Service) update(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	body, ok := readRoleJSON[roleswire.RoleSpec](w, r)
+	body, ok := readRoleJSON[struct {
+		roleswire.RoleSpec
+		ExpectedRevision int64 `json:"expected_revision"`
+	}](w, r)
 	if !ok {
 		return
 	}
-	spec := normalizeRoleSpec(*body)
+	spec := normalizeRoleSpec(body.RoleSpec)
 	if (spec.ScopeID != "" && string(spec.ScopeID) != string(id.Scope)) ||
 		(spec.Slug != "" && spec.Slug != string(id.Entity)) {
 		writeRoleError(w, errInvalidRole)
@@ -188,6 +196,10 @@ func (s *Service) update(w http.ResponseWriter, r *http.Request) {
 		writeRoleError(w, err)
 		return
 	}
+	if body.ExpectedRevision > 0 && prev.Revision != body.ExpectedRevision {
+		writeRoleError(w, fmt.Errorf("%w: expected %d, current revision is %d", errStaleRevision, body.ExpectedRevision, prev.Revision))
+		return
+	}
 	current, err := decodeRole(*prev)
 	if err != nil {
 		writeRoleError(w, err)
@@ -196,7 +208,7 @@ func (s *Service) update(w http.ResponseWriter, r *http.Request) {
 	spec.ScopeKind = cmp.Or(spec.ScopeKind, current.ScopeKind)
 	spec.ScopeID, spec.Slug = roleswire.ScopeID(id.Scope), string(id.Entity)
 	spec.LockedRoot = current.LockedRoot
-	if spec.LockedRoot {
+	if spec.LockedRoot || isProjectCoordinator(current.RoleSpec) {
 		if spec.Status == roleswire.RoleStatusArchived || current.Status == roleswire.RoleStatusArchived {
 			writeRoleError(w, fmt.Errorf("%w: only the scope owner can retire this role", errLockedRoot))
 			return
@@ -207,9 +219,20 @@ func (s *Service) update(w http.ResponseWriter, r *http.Request) {
 		}
 		spec.ReportsTo = current.ReportsTo
 	}
-	node, err := saveRole(ctx, g, spec, prev)
-	if err == nil {
-		err = s.syncBindingResidency(ctx, g, id, roleResident(spec))
+	if err := roleswire.ValidateRoleWorkspace(spec); err != nil {
+		writeRoleError(w, fmt.Errorf("%w: %s", errInvalidRole, err))
+		return
+	}
+	var undo func(context.Context) error
+	node, err := saveRole(ctx, g, spec, prev, func() error {
+		var syncErr error
+		undo, syncErr = s.syncBindingPolicy(ctx, g, id, spec)
+		return syncErr
+	})
+	if err != nil && node.ID.IsZero() && undo != nil {
+		if undoErr := undo(ctx); undoErr != nil {
+			err = errors.Join(err, fmt.Errorf("restore the previous bound session policy: %w", undoErr))
+		}
 	}
 	s.writeRecord(w, r, node, http.StatusOK, err)
 }
@@ -233,7 +256,7 @@ func (s *Service) archive(w http.ResponseWriter, r *http.Request) {
 		writeRoleError(w, err)
 		return
 	}
-	if current.LockedRoot {
+	if current.LockedRoot || isProjectCoordinator(current.RoleSpec) {
 		writeRoleError(w, fmt.Errorf("%w: only the scope owner can retire this role", errLockedRoot))
 		return
 	}

@@ -112,8 +112,10 @@ export function createRole(spec: RoleSpec, manager?: string): Promise<RoleRecord
   return api<RoleRecord>("/roles", { method: "POST", json: spec, ...managerInit(manager) });
 }
 
-export function updateRole(scopeID: string, slug: string, spec: RoleSpec, manager?: string): Promise<RoleRecord> {
-  return api<RoleRecord>(rolePath(scopeID, slug), { method: "PUT", json: spec, ...managerInit(manager) });
+/** Saves an edit; `expectedRevision` is the revision the editor loaded, so the hub refuses (409) a stale write. */
+export function updateRole(scopeID: string, slug: string, spec: RoleSpec, manager?: string, expectedRevision?: number): Promise<RoleRecord> {
+  const json = expectedRevision === undefined ? spec : { ...spec, expected_revision: expectedRevision };
+  return api<RoleRecord>(rolePath(scopeID, slug), { method: "PUT", json, ...managerInit(manager) });
 }
 
 /** Archives the role (DELETE keeps its history; the hub refuses a locked root). */

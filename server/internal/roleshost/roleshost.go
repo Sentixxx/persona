@@ -62,6 +62,7 @@ type Host interface {
 	StartRoleConversation(ctx context.Context, spec roleswire.RoleSpec) (machineID, sessionID string, err error)
 	SendRoleMessage(ctx context.Context, machineID, sessionID, text string) error
 	LiveSessionState(ctx context.Context, machineID, sessionID string) (roleswire.RuntimeState, roleswire.SessionAvailability)
+	UpdateRoleSessionPolicy(ctx context.Context, machineID, sessionID string, spec roleswire.RoleSpec, resident bool) (undo func(context.Context) error, err error)
 	SyncRoleSessionResidency(ctx context.Context, machineID, sessionID string, resident bool) error
 	RulebooksForRole(ctx context.Context, roleSlugs []string, project string) (string, error)
 }

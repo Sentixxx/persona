@@ -52,6 +52,13 @@ func (s *Service) EnsureRootRole(ctx context.Context, spec roleswire.RoleSpec) e
 	if err := roleswire.ValidateRoleSpec(spec); err != nil {
 		return fmt.Errorf("%w: %s", errInvalidRole, err)
 	}
+	target, err := reportsToID(spec.ReportsTo, spec.ScopeID)
+	if err != nil {
+		return err
+	}
+	if target.Kind == roleswire.NodeKindRole {
+		return fmt.Errorf("%w: a root role can only report to an anchor", errInvalidRole)
+	}
 	g := s.host.Graph()
 	id := roleswire.RoleNodeID(string(spec.ScopeID), spec.Slug)
 	node, err := g.GetNode(ctx, id)
@@ -66,6 +73,24 @@ func (s *Service) EnsureRootRole(ctx context.Context, spec roleswire.RoleSpec) e
 		if meta.ScopeKind != spec.ScopeKind {
 			return fmt.Errorf("%w: scope kind differs from the existing role", errInvalidRole)
 		}
+		next := meta.RoleSpec
+		next.LockedRoot = true
+		if !meta.LockedRoot {
+			next.ReportsTo = spec.ReportsTo
+		}
+		if meta.Status == roleswire.RoleStatusArchived || spec.Status == roleswire.RoleStatusArchived {
+			next.Status = spec.Status
+		}
+		if !meta.LockedRoot || next.Status != meta.Status {
+			_, err := saveRole(ctx, g, next, node, func() error {
+				return s.syncBindingResidency(ctx, g, id, roleResident(next))
+			})
+			return err
+		}
+		if meta.Status == roleswire.RoleStatusArchived {
+			_, err := s.archiveRole(ctx, g, *node)
+			return err
+		}
 		// The node can exist before all its links if a prior create was interrupted.
 		space, err := ensureRoleSpace(ctx, g, meta.RoleSpec)
 		if err != nil {
@@ -74,7 +99,7 @@ func (s *Service) EnsureRootRole(ctx context.Context, spec roleswire.RoleSpec) e
 		if err := setLink(ctx, g, id, roleswire.ConnRoleInSpace, space.ID, nodegraphwire.SourceRuntime); err != nil {
 			return err
 		}
-		if meta.LockedRoot && meta.Status != roleswire.RoleStatusArchived && meta.ReportsTo != "" {
+		if meta.ReportsTo != "" {
 			target, err := reportsToID(meta.ReportsTo, meta.ScopeID)
 			if err != nil {
 				return err
@@ -83,14 +108,7 @@ func (s *Service) EnsureRootRole(ctx context.Context, spec roleswire.RoleSpec) e
 		}
 		return nil
 	}
-	target, err := reportsToID(spec.ReportsTo, spec.ScopeID)
-	if err != nil {
-		return err
-	}
-	if target.Kind == roleswire.NodeKindRole {
-		return fmt.Errorf("%w: a root role can only report to an anchor", errInvalidRole)
-	}
-	_, err = saveRole(ctx, g, spec, nil)
+	_, err = saveRole(ctx, g, spec, nil, nil)
 	return err
 }
 
@@ -173,7 +191,7 @@ func ensureRoleSpace(ctx context.Context, g GraphPort, spec roleswire.RoleSpec) 
 	return *space, nil
 }
 
-func saveRole(ctx context.Context, g GraphPort, spec roleswire.RoleSpec, prev *nodegraphwire.Node) (nodegraphwire.Node, error) {
+func saveRole(ctx context.Context, g GraphPort, spec roleswire.RoleSpec, prev *nodegraphwire.Node, beforeWrite func() error) (nodegraphwire.Node, error) {
 	if err := roleswire.ValidateRoleSpec(spec); err != nil {
 		return nodegraphwire.Node{}, fmt.Errorf("%w: %s", errInvalidRole, err)
 	}
@@ -202,6 +220,11 @@ func saveRole(ctx context.Context, g GraphPort, spec roleswire.RoleSpec, prev *n
 	if err != nil {
 		return nodegraphwire.Node{}, err
 	}
+	if beforeWrite != nil {
+		if err := beforeWrite(); err != nil {
+			return nodegraphwire.Node{}, err
+		}
+	}
 
 	if prev == nil {
 		// Graph implementations may require the source node to exist before adding an edge.
@@ -229,13 +252,41 @@ func saveRole(ctx context.Context, g GraphPort, spec roleswire.RoleSpec, prev *n
 	return node, err
 }
 
-func (s *Service) archiveRole(ctx context.Context, g GraphPort, node nodegraphwire.Node) (nodegraphwire.Node, error) {
-	if roleStatus(node) != roleswire.RoleStatusArchived {
-		meta, err := decodeRole(node)
-		if err != nil {
-			return nodegraphwire.Node{}, err
+func (s *Service) syncBindingPolicy(ctx context.Context, g GraphReader, role nodegraphwire.NodeID, spec roleswire.RoleSpec) (func(context.Context) error, error) {
+	links, err := linksFrom(ctx, g, role, roleswire.ConnRoleBindsSession)
+	if err != nil {
+		return nil, err
+	}
+	current := newestLink(links)
+	if current.IsZero() {
+		return nil, nil
+	}
+	for _, link := range links {
+		if link.Dst != current {
+			if err := s.syncSessionResidency(ctx, link.Dst, false); err != nil {
+				return nil, fmt.Errorf("%w: %v", errSessionPolicy, err)
+			}
 		}
+	}
+	undo, err := s.host.UpdateRoleSessionPolicy(ctx, string(current.Scope), string(current.Entity), spec, roleResident(spec))
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", errSessionPolicy, err)
+	}
+	return undo, nil
+}
+
+func (s *Service) archiveRole(ctx context.Context, g GraphPort, node nodegraphwire.Node) (nodegraphwire.Node, error) {
+	meta, err := decodeRole(node)
+	if err != nil {
+		return nodegraphwire.Node{}, err
+	}
+	lockCoordinator := isProjectCoordinator(meta.RoleSpec) && !meta.LockedRoot
+	if meta.Status != roleswire.RoleStatusArchived || lockCoordinator {
 		meta.Status = roleswire.RoleStatusArchived
+		if lockCoordinator {
+			meta.LockedRoot = true
+			meta.ReportsTo = ""
+		}
 		next, err := roleNode(node.ID, meta)
 		if err != nil {
 			return nodegraphwire.Node{}, err

@@ -180,7 +180,20 @@ describe("ScopeRolesPanel", () => {
     await click(document.body.querySelector("[data-testid='role-form-submit']"));
     expect(api.updateRole).toHaveBeenCalledWith("web", "reviewer", expect.objectContaining({
       slug: "reviewer", name: "Lead reviewer", reports_to: PM.id, rulebook_slugs: ["house-style"],
-    }), undefined);
+    }), undefined, 1);
+  });
+
+  it("keeps the form open and shows the error when the hub rejects a stale revision", async () => {
+    const reviewer = role("reviewer", { name: "Reviewer", reports_to: PM.id });
+    await mount([PM, reviewer]);
+    api.updateRole.mockRejectedValue(new Error("role was changed by someone else; reload and retry"));
+    await click(q("[data-testid='role-edit-reviewer']"));
+    await act(async () => { type(dialog()!.querySelector<HTMLInputElement>("[data-role-field='name']")!, "Draft name"); });
+    await click(document.body.querySelector("[data-testid='role-form-submit']"));
+    expect(api.updateRole).toHaveBeenCalledWith("web", "reviewer", expect.anything(), undefined, 1);
+    expect(dialog()).not.toBeNull();
+    expect(dialog()!.querySelector("[role='alert']")?.textContent).toContain("changed by someone else");
+    expect(dialog()!.querySelector<HTMLInputElement>("[data-role-field='name']")!.value).toBe("Draft name");
   });
 
   it("forwards the manager when editing and archiving", async () => {
@@ -189,7 +202,7 @@ describe("ScopeRolesPanel", () => {
     api.updateRole.mockResolvedValue(reviewer);
     await click(q("[data-testid='role-edit-reviewer']"));
     await click(document.body.querySelector("[data-testid='role-form-submit']"));
-    expect(api.updateRole).toHaveBeenCalledWith("web", "reviewer", expect.anything(), "m2");
+    expect(api.updateRole).toHaveBeenCalledWith("web", "reviewer", expect.anything(), "m2", 1);
     api.deleteRole.mockResolvedValue(reviewer);
     await click(q("[data-testid='role-archive-reviewer']"));
     await click(document.body.querySelector("[data-testid='role-archive-confirm']"));

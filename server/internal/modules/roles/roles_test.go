@@ -135,6 +135,65 @@ func TestLockedRootHTTPProtection(t *testing.T) {
 	}
 }
 
+func TestRoleUpdateExpectedRevision(t *testing.T) {
+	f := newFixture(t)
+	spec := exampleRole("builder")
+	created := decodeResponse[roleswire.RoleRecord](t, f.call(http.MethodPost, rolesURL, spec, http.StatusCreated))
+	path := roleURL(spec.Slug)
+	update := struct {
+		roleswire.RoleSpec
+		ExpectedRevision int64 `json:"expected_revision"`
+	}{RoleSpec: spec, ExpectedRevision: created.Revision}
+	update.Name = "First edit"
+	updated := decodeResponse[roleswire.RoleRecord](t, f.call(http.MethodPut, path, update, http.StatusOK))
+	if updated.Revision != created.Revision+1 || updated.Spec.Name != update.Name {
+		t.Fatalf("updated role = %+v", updated)
+	}
+	update.Name = "Stale edit"
+	conflict := decodeResponse[map[string]string](t, f.call(http.MethodPut, path, update, http.StatusConflict))
+	if !strings.Contains(conflict["detail"], "stale role revision") {
+		t.Fatalf("stale revision error = %v", conflict)
+	}
+	got := decodeResponse[roleswire.RoleRecord](t, f.call(http.MethodGet, path, nil, http.StatusOK))
+	if got.Revision != updated.Revision || got.Spec.Name != updated.Spec.Name {
+		t.Fatalf("stale revision changed the role: %+v", got)
+	}
+}
+
+func TestProjectCoordinatorSlugIsReservedAndLegacyRootReconciles(t *testing.T) {
+	f := newFixture(t)
+	ctx := t.Context()
+	spec := exampleRole(roleswire.ProjectManagerRoleSlug)
+	path := roleURL(spec.Slug)
+	f.call(http.MethodPost, rolesURL, spec, http.StatusForbidden)
+	f.call(http.MethodGet, path, nil, http.StatusNotFound)
+	team := spec
+	team.ScopeKind, team.ScopeID = "team", "other"
+	f.call(http.MethodPost, rolesURL, team, http.StatusCreated)
+
+	// Older managers allowed a public caller to claim this identity.
+	legacy := spec
+	legacy.Name, legacy.Charter, legacy.Status = "Custom manager", "Coordinate releases", roleswire.RoleStatusArchived
+	if _, err := saveRole(ctx, f.graph, legacy, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.service.EnsureRootRole(ctx, spec); err != nil {
+		t.Fatal(err)
+	}
+	got := decodeResponse[roleswire.RoleRecord](t, f.call(http.MethodGet, path, nil, http.StatusOK))
+	if got.Spec.Name != legacy.Name || got.Spec.Charter != legacy.Charter || !got.Spec.LockedRoot || got.Spec.Status != roleswire.RoleStatusActive {
+		t.Fatalf("reconciled legacy root = %+v", got.Spec)
+	}
+	f.call(http.MethodDelete, path, nil, http.StatusForbidden)
+	if err := f.service.RetireScopeRoles(ctx, spec.ScopeKind, spec.ScopeID); err != nil {
+		t.Fatal(err)
+	}
+	got = decodeResponse[roleswire.RoleRecord](t, f.call(http.MethodGet, path, nil, http.StatusOK))
+	if !got.Spec.LockedRoot || got.Spec.Status != roleswire.RoleStatusArchived || got.Spec.Charter != legacy.Charter {
+		t.Fatalf("retired root = %+v", got.Spec)
+	}
+}
+
 func TestRoleValidation(t *testing.T) {
 	f := newFixture(t)
 	for _, tc := range []struct {
@@ -314,6 +373,12 @@ func TestBoundSessionResidencyFollowsRoleLifecycle(t *testing.T) {
 		t.Fatal("the first binding should be resident")
 	}
 	spec.Residency = roleswire.RoleResidencyOnDemand
+	f.graph.failUpsert = roleID(spec.Slug)
+	f.call(http.MethodPut, path, spec, http.StatusInternalServerError)
+	if !f.host.resident[first] {
+		t.Fatal("a failed role write left the original session on demand")
+	}
+	f.graph.failUpsert = nodegraphwire.NodeID{}
 	f.call(http.MethodPut, path, spec, http.StatusOK)
 	if f.host.resident[first] {
 		t.Fatal("an on-demand binding is still resident")
@@ -651,6 +716,7 @@ type fakeGraph struct {
 	constraints      []GraphConstraint
 	subscribers      []GraphSubscriber
 	upsertEventsOnly bool
+	failUpsert       nodegraphwire.NodeID
 	failRemove       nodegraphwire.ConnectionID
 	tick             int64
 }
@@ -701,6 +767,9 @@ func (g *fakeGraph) ListConnections(_ context.Context, filter nodegraphwire.Conn
 }
 
 func (g *fakeGraph) UpsertNode(ctx context.Context, node nodegraphwire.Node) (nodegraphwire.Node, error) {
+	if node.ID == g.failUpsert {
+		return nodegraphwire.Node{}, errors.New("failed to store node")
+	}
 	prev, existed := g.nodes[node.ID]
 	node.Kind, node.Revision, node.UpdatedAt = node.ID.Kind, prev.Revision+1, g.now()
 	node.CreatedAt = node.UpdatedAt
@@ -806,6 +875,13 @@ func (h *fakeHost) LiveSessionState(_ context.Context, machine, session string) 
 func (h *fakeHost) SyncRoleSessionResidency(_ context.Context, machine, session string, resident bool) error {
 	h.resident[nodegraphwire.SessionNodeID(machine, session)] = resident
 	return nil
+}
+
+func (h *fakeHost) UpdateRoleSessionPolicy(ctx context.Context, machine, session string, _ roleswire.RoleSpec, resident bool) (func(context.Context) error, error) {
+	prev := h.resident[nodegraphwire.SessionNodeID(machine, session)]
+	return func(ctx context.Context) error {
+		return h.SyncRoleSessionResidency(ctx, machine, session, prev)
+	}, h.SyncRoleSessionResidency(ctx, machine, session, resident)
 }
 
 func (h *fakeHost) RulebooksForRole(_ context.Context, slugs []string, project string) (string, error) {

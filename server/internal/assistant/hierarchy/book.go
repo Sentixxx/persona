@@ -232,10 +232,19 @@ func (b *sessionTreeBook) SessionTreeRecordUserReferences(ctx context.Context, t
 }
 
 func (b *sessionTreeBook) SessionTreeUpsertRoot(ctx context.Context, req proto.SessionTreeRootRequest, createOnly ...bool) (proto.SessionTreeNode, error) {
+	return b.sessionTreeUpsertRoot(ctx, req, len(createOnly) != 0 && createOnly[0], false)
+}
+
+func (b *sessionTreeBook) SessionTreeCreateRoot(ctx context.Context, req proto.SessionTreeRootRequest, resident bool) (proto.SessionTreeNode, error) {
+	return b.sessionTreeUpsertRoot(ctx, req, true, resident)
+}
+
+func (b *sessionTreeBook) sessionTreeUpsertRoot(ctx context.Context, req proto.SessionTreeRootRequest, createOnly, resident bool) (proto.SessionTreeNode, error) {
 	node, err := sessiontree.ValidateRoot(req, time.Now().UTC())
 	if err != nil {
 		return proto.SessionTreeNode{}, err
 	}
+	node.Resident = resident
 	b.opMu.Lock()
 	defer b.opMu.Unlock()
 	g := b.nodeGraph()
@@ -247,7 +256,7 @@ func (b *sessionTreeBook) SessionTreeUpsertRoot(ctx context.Context, req proto.S
 	if gn != nil {
 		isRoot = gn.Labels["role"] == "project_root"
 		if prev, ok := nodegraph.SessionTreeNodeFromGraphNode(*gn); ok {
-			if len(createOnly) != 0 && createOnly[0] {
+			if createOnly {
 				return prev, nil
 			}
 			if prev.Depth != 0 {
@@ -258,9 +267,6 @@ func (b *sessionTreeBook) SessionTreeUpsertRoot(ctx context.Context, req proto.S
 			prev.Repo, prev.Directories, prev.DefaultPool = node.Repo, node.Directories, node.DefaultPool
 			prev.Zone, prev.Instructions, prev.TodoID = node.Zone, node.Instructions, node.TodoID
 			prev.ProfileArtifact, prev.Workspace, prev.Policy = node.ProfileArtifact, node.Workspace, node.Policy
-			if req.Resident != nil {
-				prev.Resident = node.Resident
-			}
 			prev.UpdatedAt = node.UpdatedAt
 			node = prev
 		}
@@ -272,6 +278,36 @@ func (b *sessionTreeBook) SessionTreeUpsertRoot(ctx context.Context, req proto.S
 		return proto.SessionTreeNode{}, err
 	}
 	return node, nil
+}
+
+func (b *sessionTreeBook) SessionTreeUpdatePolicy(ctx context.Context, key sessiontree.NodeKey, policy *proto.SessionTreePolicy, resident bool, expected time.Time) (proto.SessionTreeNode, error) {
+	b.opMu.Lock()
+	defer b.opMu.Unlock()
+	g := b.nodeGraph()
+	gn, err := g.GetNode(ctx, nodegraphwire.SessionNodeID(key.MachineID, key.SessionID))
+	if err != nil {
+		return proto.SessionTreeNode{}, err
+	}
+	if gn == nil {
+		return proto.SessionTreeNode{}, sessiontree.ErrNodeNotFound
+	}
+	cur, ok := nodegraph.SessionTreeNodeFromGraphNode(*gn)
+	if !ok {
+		return proto.SessionTreeNode{}, sessiontree.ErrNodeNotFound
+	}
+	if err := sessiontree.CheckRuntimeVersion(cur, expected); err != nil {
+		return proto.SessionTreeNode{}, err
+	}
+	next, err := sessiontree.ApplyPolicyUpdate(cur, policy, resident)
+	if err != nil {
+		return proto.SessionTreeNode{}, err
+	}
+	if next.Policy == cur.Policy && next.Resident == cur.Resident {
+		return cur, nil
+	}
+	next.UpdatedAt = time.Now().UTC()
+	_, err = g.UpsertNode(ctx, nodegraph.GraphNodeFromSessionTreeNode(next, gn.Labels["role"] == "project_root"))
+	return next, err
 }
 
 func (b *sessionTreeBook) SessionTreeSpawnChild(ctx context.Context, req proto.SessionTreeSpawnRequest, reservations ...assistantwire.SessionTreeLaunchReservation) (proto.SessionTreeNode, error) {
