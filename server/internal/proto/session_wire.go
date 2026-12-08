@@ -44,7 +44,7 @@ const (
 
 // hierarchyWireLayout is the layout hash of SessionHierarchy and SessionChildren, whose members appendSession writes
 // on the row: while either differs, appendSession leaves every session to the reflect encoder, as for sessionWireLayout.
-const hierarchyWireLayout = 0xce5d1d3bbca3daf1
+const hierarchyWireLayout = 0x9ba1966d8d836a00
 
 // hierarchyLayout hashes SessionHierarchy's fields, then SessionChildren's.
 func hierarchyLayout() uint64 {
@@ -347,6 +347,9 @@ func appendSession(b []byte, s *Session) ([]byte, bool) {
 		w.str(`"botmux_external_trigger_reason":`, string(h.BotmuxExternalTriggerReason), true)
 		if h.PromptCache != nil {
 			w.value(`"prompt_cache":`, h.PromptCache)
+		}
+		if !h.ContextSampleAt.IsZero() {
+			w.time(`"context_sample_at":`, h.ContextSampleAt)
 		}
 		if len(h.Routes) > 0 {
 			w.value(`"routes":`, &h.Routes)

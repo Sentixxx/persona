@@ -1174,6 +1174,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		TaskInput        bool                          `json:"task_input"`
 		TaskExecution    bool                          `json:"task_execution"`
 		ResumeOnly       bool                          `json:"resume_only"`
+		CompactOrigin    string                        `json:"compact_origin,omitempty"`
 		OnlyRunning      bool                          `json:"only_running"` // assistant.compact: refuse not_running rather than start the process
 		IsMain           bool                          `json:"is_main"`
 		MainCompact      int                           `json:"main_compact_window"` // assistant.send, session.send, assistant.warm: the main or a leader conversation's (model_config.go)
@@ -2696,7 +2697,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		}
 		return answer, nil
 	case "assistant.compact": // the user compacting an assistant conversation, or the hub a meeting's room (assistant_compact.go)
-		return ok(n.assistantCompact(i18n.With(ctx, i18n.Lang(p.Lang)), p.SessionID, p.OnlyRunning))
+		return ok(n.assistantCompact(i18n.With(ctx, i18n.Lang(p.Lang)), p.SessionID, p.OnlyRunning, p.CompactOrigin))
 	case "assistant.handoff": // what a new main conversation is told about the old one
 		return n.assistantHandoff(ctx, p.SessionID)
 	case "assistant.warm":

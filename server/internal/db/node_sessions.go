@@ -93,6 +93,8 @@ type NodeSession struct {
 	ModelRecovery json.RawMessage `json:"model_recovery,omitempty"`
 	// IdleCompaction is the main chat's user-idle clock, actual context and attempt latch, owned by the node.
 	IdleCompaction json.RawMessage `json:"idle_compaction,omitempty"`
+	// AutomaticCompacts is node-owned request/boundary provenance, opaque across state.put and state.load.
+	AutomaticCompacts json.RawMessage `json:"automatic_compacts,omitempty"`
 	// AgyIdleUncompactable marks an Antigravity session whose idle auto-compaction hit a permanent unreadable/missing
 	// session error, owned by the node so restarts do not re-trigger fruitless compactions until activity or reset.
 	AgyIdleUncompactable json.RawMessage `json:"agy_idle_uncompactable,omitempty"`
@@ -198,7 +200,7 @@ func (d *DB) PutNodeSession(ctx context.Context, machine, id string, s NodeSessi
 				THEN '' ELSE $51::text END,
 			'revoked_guest_room_id', CASE WHEN jsonb_typeof($17::jsonb) = 'array' AND jsonb_array_length($17::jsonb) = 0
 				THEN COALESCE(NULLIF($55::text, ''), NULLIF($51::text, ''), '') ELSE $55::text END,
-			'assistant_start_id', $52::text, 'codex_goal_pause', $53::jsonb, 'segment_operation', $54::text), now() FROM saved
+			'assistant_start_id', $52::text, 'codex_goal_pause', $53::jsonb, 'segment_operation', $54::text, 'automatic_compacts', $56::jsonb), now() FROM saved
 		ON CONFLICT (key) DO UPDATE SET value = (CASE
 			WHEN COALESCE((settings.value->>'stop_cause_at')::bigint, 0) > $26
 				OR (COALESCE((settings.value->>'stop_cause_at')::bigint, 0) = $26
@@ -207,6 +209,7 @@ func (d *DB) PutNodeSession(ctx context.Context, machine, id string, s NodeSessi
 				'stop_cause_at', settings.value->'stop_cause_at')
 			ELSE EXCLUDED.value END)
 			-- ran_at only moves forward; an older node omitting a role cannot clear it.
+			-- automatic_compacts preserves an older node's omission, but accepts explicit JSON null or [].
 			|| jsonb_build_object('ran_at', GREATEST(COALESCE((settings.value->>'ran_at')::bigint, 0), $36::bigint),
 				'started_at_unknown', CASE WHEN $6::timestamptz IS NULL
 					THEN COALESCE(settings.value->'started_at_unknown', 'false'::jsonb) ELSE 'false'::jsonb END,
@@ -242,7 +245,8 @@ func (d *DB) PutNodeSession(ctx context.Context, machine, id string, s NodeSessi
 				'parent_machine_id', COALESCE(NULLIF(settings.value->>'parent_machine_id', ''), $49::text),
 				'subagent_origin', COALESCE(NULLIF(settings.value->>'subagent_origin', ''), $50::text),
 				'codex_goal_pause', COALESCE($53::jsonb, settings.value->'codex_goal_pause'),
-				'segment_operation', COALESCE(NULLIF(settings.value->>'segment_operation', ''), $54::text))
+				'segment_operation', COALESCE(NULLIF(settings.value->>'segment_operation', ''), $54::text),
+				'automatic_compacts', COALESCE($56::jsonb, settings.value->'automatic_compacts'))
 			-- start_op_id is immutable once recorded: any later update keeps the original op id.
 			|| CASE WHEN COALESCE(settings.value->>'start_op_id', '') <> ''
 				THEN jsonb_build_object('start_op_id', settings.value->'start_op_id')
@@ -281,7 +285,7 @@ func (d *DB) PutNodeSession(ctx context.Context, machine, id string, s NodeSessi
 		modelRecovery, s.FollowsSetting, string(s.StopCause), s.StopCauseAt, s.AwaitingFirstMessage, jsonOrNil(s.IdleCompaction), s.Origin, s.OriginKnown,
 		s.EngineRuntime, jsonOrNil(s.ModelSource), s.DesktopPendingModel, s.DesktopPendingEffort, s.AppModeExplicit, s.RanAt, s.StartOpID, s.RemoteAgent,
 		jsonOrNil(segmentInputs), jsonOrNil(s.OrcaTerminal), s.RuntimeAssistant, jsonOrNil(s.AgyIdleUncompactable), s.ExternalResume, s.LaunchTranscript, s.AppModeAt,
-		jsonOrNil(s.AgyIdleCompacted), s.IsSubagent, s.ParentSessionID, s.ParentMachineID, s.SubagentOrigin, s.GuestRoomID, s.AssistantStartID, jsonOrNil(s.CodexGoalPause), s.SegmentOperation, s.RevokedGuestRoomID)
+		jsonOrNil(s.AgyIdleCompacted), s.IsSubagent, s.ParentSessionID, s.ParentMachineID, s.SubagentOrigin, s.GuestRoomID, s.AssistantStartID, jsonOrNil(s.CodexGoalPause), s.SegmentOperation, s.RevokedGuestRoomID, s.AutomaticCompacts)
 	return err
 }
 
@@ -326,6 +330,7 @@ type nodeModel struct {
 	PendingHandoff       json.RawMessage `json:"pending_handoff"`
 	ModelRecovery        json.RawMessage `json:"model_recovery"`
 	IdleCompaction       json.RawMessage `json:"idle_compaction"`
+	AutomaticCompacts    json.RawMessage `json:"automatic_compacts"`
 	AgyIdleUncompactable json.RawMessage `json:"agy_idle_uncompactable"`
 	AgyIdleCompacted     json.RawMessage `json:"agy_idle_compacted"`
 	IsSubagent           bool            `json:"is_subagent"`
@@ -390,6 +395,7 @@ func (d *DB) NodeSessions(ctx context.Context, machine string) (map[string]NodeS
 		s.ModelRecovery = jsonOrNil(m.ModelRecovery)
 		s.IdleCompaction = jsonOrNil(m.IdleCompaction)
 		s.CodexGoalPause = jsonOrNil(m.CodexGoalPause)
+		s.AutomaticCompacts = jsonOrNil(m.AutomaticCompacts)
 		s.AgyIdleUncompactable = jsonOrNil(m.AgyIdleUncompactable)
 		s.AgyIdleCompacted = jsonOrNil(m.AgyIdleCompacted)
 		s.IsSubagent = m.IsSubagent

@@ -2,6 +2,7 @@ package node
 
 import (
 	"strings"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
@@ -206,7 +207,9 @@ func setContext(s *proto.Session, m quickMeta) {
 		// once the complete scan proves that no custom/AI title exists.
 		s.TitleSource = proto.ParseTitleSource(m.titleSource)
 	}
+	s.SetContextSampleTime(m.contextAt)
 	if m.contextTokens <= 0 {
+		s.SetContextSampleTime(time.Time{})
 		s.SetContextBreakdown(nil)
 		s.SetPromptCache(nil)
 		return

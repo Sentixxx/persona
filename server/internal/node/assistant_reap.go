@@ -377,6 +377,7 @@ func (n *Node) compactIdle(p *assistantProc) {
 	p.lastActive = startedAt
 	p.mu.Unlock()
 	if state.IsMain {
+		n.beginAutomaticCompact(p.id)
 		n.state.update(p.id, func(st *sessionState) bool {
 			st.Compaction = &proto.Compaction{State: proto.CompactionRunning, StartedAt: startedAt}
 			if st.IdleCompaction != nil && !st.IdleCompaction.Attempted {

@@ -157,13 +157,14 @@ type Meta struct {
 	// ContextCompacted: a compaction came after the latest reply, so the context is not known (ContextTokens 0) until
 	// the next one; the size before it no longer stands (#9207).
 	ContextCompacted bool
-	// ContextAt is when the Claude reply that set ContextTokens was written: its request last read or wrote the prompt
-	// cache, whose lifetime runs from then (#18249). CacheTTL is that lifetime as the latest main-thread reply that wrote
-	// to the cache reports it (cacheTTLOf); "" while no reply read wrote to it.
-	ContextAt      time.Time
-	CacheTTL       proto.PromptCacheTTL
-	restartContext contextRestart
-	restartCodex   tokenuse.CodexTotal
+	// ContextAt dates the native request usage behind ContextTokens: a Claude reply or a new Codex token_count.
+	// CacheTTL is the lifetime of the latest Claude prompt-cache write (#18249); Codex reports none.
+	ContextAt time.Time
+	// CodexContextTotal identifies the measured request, not repeated quota updates with identical counts.
+	CodexContextTotal int64
+	CacheTTL          proto.PromptCacheTTL
+	restartContext    contextRestart
+	restartCodex      tokenuse.CodexTotal
 	// ContextWindow is the model's context window when the transcript says it (a Codex rollout's token_count carries
 	// model_context_window); 0 for Claude Code, whose transcripts do not (node/contextwindow.go knows by model id).
 	ContextWindow int

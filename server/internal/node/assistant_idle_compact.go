@@ -165,7 +165,7 @@ func (n *Node) idleCompactBeforeInput(ctx context.Context, p *assistantProc) err
 		if !start {
 			return nil
 		}
-		if err := n.compactAssistantProc(ctx, p, now); err != nil {
+		if err := n.compactAssistantProc(ctx, p, now, "auto"); err != nil {
 			return err
 		}
 		n.logf("assistant %s: compacting before unattended delivery", short(p.id))

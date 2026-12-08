@@ -1273,9 +1273,19 @@ transcript/usage updates arrive shortly after turn end while the conversation st
 - **Thresholds**: when `context_tokens` is reported and plausible, the trigger is 75% of the effective compaction
   window — the smaller positive of `context_window` and `assistant.main_compact_window` (`400,000` by default; `0`
   follows `context_window`) — or an explicitly saved `assistant.idle_auto_compact_tokens`. When `context_tokens` is
-  unreported or remains unchanged across turns, the fallback checks incremental steps (`160`), uncompacted item byte
+  unreported, implausible, or sampled before accepted input or a known compaction, the fallback checks incremental steps (`160`), uncompacted item byte
   volume (`512 KiB` after the latest compaction notice via `session.items`), or cumulative output token growth
-  (`80,000`) since the last compaction.
+  (`80,000`) since the last compaction. A valid below-threshold context suppresses all fallbacks; a changed opaque
+  session revision or an unchanged token count alone does not make the request sample stale.
+  Native Codex samples use the `token_count` timestamp only when cumulative request usage grows; repeated quota
+  events do not refresh it. Equal-size new requests still refresh the time, and compaction invalidates the old sample.
+- **Attribution**: the manager sends optional `compact_origin: "auto"` with its `assistant.compact` request.
+  Node-initiated main-chat compaction before unattended delivery or idle release records the same origin.
+  The native node persists the resulting boundary's exact history/ID and projects its existing `auto` trigger to
+  transcript readers, so clients reuse their localized Automatic label. This includes Codex `ContextCompaction`
+  notices without native compact metadata; only a recorded automatic request adds the `auto` projection, without
+  inventing token counts. User commands and old manual boundaries
+  keep their original attribution; failed automatic requests cannot claim a later manual boundary.
 - **Safety and silence**: the manager triggers `assistant.compact` only for the active main conversation while it is
   confirmed idle (no running turn, background work, queued or undelivered messages, queued relays, pending interactions,
   usage-limit/unrecoverable turn errors, or post-turn input within the quiet window). An in-flight latch prevents

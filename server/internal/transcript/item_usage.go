@@ -33,9 +33,10 @@ func (m *Meta) replyUsage(e *entry, first *proto.Item) {
 
 // codexRequest counts a rollout's token_count in the turn's usage the way the usage meter does (tokenuse.CodexParser):
 // only a grown running total is a new request (rate-limit updates repeat the last one), its counts in the four kinds.
-func (m *Meta) codexRequest(total int64, last tokenuse.CodexCounts) {
+// It reports whether the native event measured a new request.
+func (m *Meta) codexRequest(total int64, last tokenuse.CodexCounts) bool {
 	if !m.codexTotal.Grew(total) {
-		return
+		return false
 	}
 	t := last.Tokens()
 	u := &m.codexUsage
@@ -43,6 +44,7 @@ func (m *Meta) codexRequest(total int64, last tokenuse.CodexCounts) {
 	u.CacheRead += t.CacheRead
 	u.CacheWrite += t.CacheWrite
 	u.Output += t.Output
+	return true
 }
 
 // codexTurnUsage takes the usage of the turn that just ended (Item.Usage of the item that ends it): nil when it used

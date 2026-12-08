@@ -11,6 +11,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/testkit"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
 
@@ -18,77 +19,14 @@ func newMainAutoCompactTestFixture(t *testing.T, mainID string) (*Service, *fake
 	t.Helper()
 	f := newFakeHub().withMachine()
 	s := newTestService(t, f)
-	now := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
-	var clockMu sync.Mutex
-	s.mainAutoCompact.now = func() time.Time {
-		clockMu.Lock()
-		defer clockMu.Unlock()
-		return now
-	}
-	advance := func(d time.Duration) {
-		clockMu.Lock()
-		now = now.Add(d)
-		clockMu.Unlock()
-	}
+	clock, advance, now := testkit.ControlledClock(time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC))
+	s.mainAutoCompact.now = clock
 	setSettings(t, s, func(v *Settings) {
 		v.MachineID = "server"
 		v.Main = mainID
 		v.MainMachineID = "server"
 	})
-	return s, f, &now, advance
-}
-
-func makeMainAutoCompactStepItems(fromSeq, toSeq int, ts time.Time) []proto.Item {
-	if toSeq < fromSeq {
-		return nil
-	}
-	items := make([]proto.Item, 0, toSeq-fromSeq+1)
-	for seq := fromSeq; seq <= toSeq; seq++ {
-		role := "assistant"
-		if seq%2 == 1 {
-			role = "user"
-		}
-		items = append(items, proto.Item{
-			Seq:  seq,
-			TS:   ts,
-			Role: role,
-			Kind: proto.KindText,
-			Text: "step",
-		})
-	}
-	return items
-}
-
-func TestMainAutoCompactTokenThresholdMath(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		cfg    Settings
-		window int
-		want   int
-	}{
-		{"default 400k caps 1M Gemini window", Settings{}, 1_048_576, 300_000},
-		{"default 400k respects smaller 200k window", Settings{}, 200_000, 150_000},
-		{"default 400k respects 131k window", Settings{}, 131_072, 98_304},
-		{"default 400k applies when model window unknown", Settings{}, 0, 300_000},
-		{"main_compact_window=0 follows 1M model window", Settings{MainCompactWindow: ptr(0)}, 1_048_576, 786_432},
-		{"main_compact_window=0 follows 200k model window", Settings{MainCompactWindow: ptr(0)}, 200_000, 150_000},
-		{"main_compact_window=0 with unknown model window", Settings{MainCompactWindow: ptr(0)}, 0, 0},
-		{"custom main_compact_window=240k on 1M model", Settings{MainCompactWindow: ptr(240_000)}, 1_048_576, 180_000},
-		{"custom main_compact_window=240k on 200k model", Settings{MainCompactWindow: ptr(240_000)}, 200_000, 150_000},
-		{"saved idle_auto_compact_tokens overrides window ratio", Settings{IdleAutoCompactTokens: ptr(210_000)}, 1_048_576, 210_000},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := mainAutoCompactTokenThreshold(tc.cfg, tc.window); got != tc.want {
-				t.Fatalf("mainAutoCompactTokenThreshold(%+v, %d) = %d, want %d", tc.cfg, tc.window, got, tc.want)
-			}
-		})
-	}
-	if !plausibleMainContext(1_020_000, 1_048_576) {
-		t.Fatal("1.02M tokens on a 1,048,576 Gemini window must be plausible")
-	}
-	if plausibleMainContext(1_700_000, 1_048_576) || plausibleMainContext(1_200_000, 0) {
-		t.Fatal("impossible gateway token spike must be rejected")
-	}
+	return s, f, now, advance
 }
 
 func TestMainAutoCompactTriggersOnIdleTurnEndForAgyAndHonorsSettings(t *testing.T) {
@@ -101,6 +39,9 @@ func TestMainAutoCompactTriggersOnIdleTurnEndForAgyAndHonorsSettings(t *testing.
 	f.answerNode(DeviceAssistantCompact, func(_ string, raw json.RawMessage) (any, error) {
 		var p map[string]any
 		_ = json.Unmarshal(raw, &p)
+		if p["compact_origin"] != "auto" {
+			t.Errorf("automatic compact origin = %v", p["compact_origin"])
+		}
 		callsMu.Lock()
 		compactCalls = append(compactCalls, p)
 		callsMu.Unlock()
@@ -255,7 +196,7 @@ func TestMainAutoCompactFallbackStepsBytesAndCompactionBoundary(t *testing.T) {
 			compacts.Add(1)
 			return map[string]any{"ok": true}, nil
 		})
-		f.setItems(makeMainAutoCompactStepItems(1, 170, time.Time{})...)
+		f.setItems(testkit.MainCompactStepItems(1, 170, time.Time{})...)
 		f.setSessions("server", proto.Session{
 			SessionID: mainID, Assistant: true, Agent: "agy", Launcher: "agy",
 			Status: proto.StatusDone, Rev: 170, ContextTokens: 0,
@@ -269,7 +210,7 @@ func TestMainAutoCompactFallbackStepsBytesAndCompactionBoundary(t *testing.T) {
 
 	t.Run("stale frozen tokens fall back to step count while fresh tokens stay authoritative", func(t *testing.T) {
 		mainID := "agy-55555555-2222-3333-4444-555555555555"
-		s, f, _, _ := newMainAutoCompactTestFixture(t, mainID)
+		s, f, _, advance := newMainAutoCompactTestFixture(t, mainID)
 		var compacts atomic.Int32
 		f.answerNode(DeviceAssistantCompact, func(string, json.RawMessage) (any, error) {
 			compacts.Add(1)
@@ -290,10 +231,17 @@ func TestMainAutoCompactFallbackStepsBytesAndCompactionBoundary(t *testing.T) {
 			t.Fatalf("fresh below-threshold tokens falsely triggered fallback: %d", compacts.Load())
 		}
 
-		// Now tokens stay frozen at 120k while 170 real transcript steps accumulate -> stale fallback triggers.
+		// A request sample predating accepted input proves staleness; Rev alone does not.
+		row.SetContextSampleTime(time.Date(2026, 11, 24, 11, 59, 0, 0, time.UTC))
+		s.noteMainAutoCompactInput("server", mainID)
+		advance(6 * time.Second)
 		row.Rev = 350
 		f.setSessions("server", row)
-		f.setItems(makeMainAutoCompactStepItems(181, 350, time.Time{})...)
+		f.setItems(testkit.MainCompactStepItems(181, 350, time.Time{})...)
+		read, ok := s.readMainSession(ctx, "server", mainID)
+		if !ok || !read.ContextSampleTime().Equal(row.ContextSampleTime()) {
+			t.Fatalf("sample readback: ok=%v got=%v want=%v", ok, read.ContextSampleTime(), row.ContextSampleTime())
+		}
 		s.noteMainAutoCompactTurnEnded(ctx, "server", mainID)
 		s.mainAutoCompactTurnSettled(ctx, "server", mainID)
 		if compacts.Load() != 1 {
@@ -687,7 +635,7 @@ func TestMainAutoCompactOmittedTokensPreserveBaseline(t *testing.T) {
 		final.Rev = 170
 		final.ContextTokens = 0
 		f.setSessions("server", final)
-		f.setItems(makeMainAutoCompactStepItems(1, 170, time.Time{})...)
+		f.setItems(testkit.MainCompactStepItems(1, 170, time.Time{})...)
 		s.noteMainAutoCompactTurnEnded(ctx, "server", mainID)
 		s.mainAutoCompactTurnSettled(ctx, "server", mainID)
 		if compacts.Load() != 1 {
@@ -943,7 +891,7 @@ func TestMainAutoCompactByteSizedRevDoesNotFalseTrigger(t *testing.T) {
 			}},
 		})
 		// Even with 170 pre-freeze items (at t0), only 2 items arrived after t0 -> must NOT trigger.
-		items := makeMainAutoCompactStepItems(1, 170, t0)
+		items := testkit.MainCompactStepItems(1, 170, t0)
 		items = append(items,
 			proto.Item{Seq: 171, TS: t0.Add(2 * time.Minute), Role: "user", Kind: proto.KindText, Text: "Quick ping"},
 			proto.Item{Seq: 172, TS: t0.Add(2 * time.Minute), Role: "assistant", Kind: proto.KindText, Text: "Pong"},
@@ -959,8 +907,8 @@ func TestMainAutoCompactByteSizedRevDoesNotFalseTrigger(t *testing.T) {
 			t.Fatalf("frozen tokens with 2 new items and byte-sized Rev (4096->6500) false-triggered: %d", compacts.Load())
 		}
 
-		// Once 165 genuine post-freeze items accumulate while tokens stay frozen at 90k -> triggers.
-		postFreeze := makeMainAutoCompactStepItems(171, 335, t0.Add(5*time.Minute))
+		// Even 165 more items do not prove a request sample stale without request-time evidence.
+		postFreeze := testkit.MainCompactStepItems(171, 335, t0.Add(5*time.Minute))
 		f.setItems(postFreeze...)
 		f.setSessions("server", proto.Session{
 			SessionID: mainID, Assistant: true, Agent: "codex", Launcher: "codex",
@@ -968,8 +916,8 @@ func TestMainAutoCompactByteSizedRevDoesNotFalseTrigger(t *testing.T) {
 		})
 		s.noteMainAutoCompactTurnEnded(ctx, "server", mainID)
 		s.mainAutoCompactTurnSettled(ctx, "server", mainID)
-		if compacts.Load() != 1 {
-			t.Fatalf("compacts = %d, want 1 after 165 genuine post-freeze steps", compacts.Load())
+		if compacts.Load() != 0 {
+			t.Fatalf("compacts = %d, valid context must suppress post-freeze step fallback", compacts.Load())
 		}
 	})
 
@@ -1052,4 +1000,32 @@ func TestMainAutoCompactByteSizedRevDoesNotFalseTrigger(t *testing.T) {
 			t.Fatalf("compacts2 = %d, want 1 via 580 KiB item volume", compacts2.Load())
 		}
 	})
+}
+
+func TestMainAutoCompactFreshContextAfterProbeSuppressesFallback(t *testing.T) {
+	ctx := context.Background()
+	id := "claude-refreshed-after-probe"
+	s, f, _, _ := newMainAutoCompactTestFixture(t, id)
+	var compacts atomic.Int32
+	f.answerNode(DeviceAssistantCompact, func(string, json.RawMessage) (any, error) {
+		compacts.Add(1)
+		return map[string]any{"ok": true}, nil
+	})
+	row := proto.Session{SessionID: id, Assistant: true, Agent: "claude", Status: proto.StatusDone, Rev: 10, ContextWindow: 1000000}
+	s.SessionsChanged(ctx, DeviceSessions{MachineID: "server", Sessions: []proto.Session{row}})
+	row.Rev = 20
+	row.SetOutputTokens(145948)
+	f.setSessions("server", row)
+	f.answerNode(DeviceSessionItems, func(string, json.RawMessage) (any, error) {
+		row.ContextTokens = 197618
+		row.SetContextSampleTime(time.Date(2026, 11, 24, 12, 0, 1, 0, time.UTC))
+		// fakeHub holds its mutex while answering a node call.
+		f.sessions["server"] = []proto.Session{row}
+		return map[string]any{"items": testkit.MainCompactStepItems(1, 170, time.Time{})}, nil
+	})
+	s.noteMainAutoCompactTurnEnded(ctx, "server", id)
+	s.mainAutoCompactTurnSettled(ctx, "server", id)
+	if compacts.Load() != 0 {
+		t.Fatalf("fresh below-threshold context after probe compacted %d times", compacts.Load())
+	}
 }

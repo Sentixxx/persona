@@ -790,6 +790,15 @@ request at or below that threshold or at the next compaction. Later growth after
 clear. Evidence comes from Claude Code reply usage or Codex rollout token counts. The web composer offers a fresh
 chat and remembers dismissal in that browser. The main chat uses the existing summary carry confirmation.
 
+`context_sample_at` is an optional timestamp on a session (a zero Go value is omitted with `omitzero`; missing or null
+from older peers means no evidence): the runtime request/reply sample behind
+`context_tokens`, copied from the native transcript. It is not the session update time or an opaque revision.
+Older peers omit it. Main-conversation automatic compaction treats a plausible context as authoritative unless
+this sample predates accepted input or a known compaction; only missing, implausible, or proven stale context
+allows output/step/byte fallbacks. Repeated equal-sized requests still refresh the sample. Native Codex uses
+a token-count event only when cumulative request usage grows; quota replays do not refresh the time, and
+compaction clears it until the next measured request.
+
 `prompt_cache` (#18249, `schema/wire/prompt-cache.schema.json`) is an optional object on a Claude Code session whose
 context is at least 100,000 tokens (`proto.PromptCacheMinTokens`): `expires_at`, when its prompt cache most likely
 expires (the latest main-thread reply plus `ttl`); `ttl`, `five_minutes`, `one_hour` or `unreported` (the reply's usage

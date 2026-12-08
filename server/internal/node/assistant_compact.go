@@ -26,7 +26,7 @@ const assistantCompactTimeout = 10 * time.Minute
 // assistantCompact starts compacting conversation id, resuming its process when it is not running; with onlyRunning
 // (the hub compacting a meeting's room, #8253) it refuses not_running instead: a process that exited since the hub saw it
 // running is never started only to be compacted.
-func (n *Node) assistantCompact(ctx context.Context, id string, onlyRunning bool) (compactErr error) {
+func (n *Node) assistantCompact(ctx context.Context, id string, onlyRunning bool, origin ...string) (compactErr error) {
 	if n.runtimeAssistant(id) {
 		return n.assistantCompactRuntime(ctx, id, onlyRunning)
 	}
@@ -202,7 +202,7 @@ func (n *Node) assistantCompact(ctx context.Context, id string, onlyRunning bool
 	if err := n.checkLiveAssistantDir(p); err != nil {
 		return err
 	}
-	if err := n.compactAssistantProc(ctx, p, time.Now().UTC()); err != nil {
+	if err := n.compactAssistantProc(ctx, p, time.Now().UTC(), origin...); err != nil {
 		return err
 	}
 	return finishExternalStartup(ctx)
@@ -210,8 +210,11 @@ func (n *Node) assistantCompact(ctx context.Context, id string, onlyRunning bool
 
 // compactAssistantProc starts an in-place compaction while assistantLife is held.
 // Both the user's request and idle-aware delivery use the same completion reporting.
-func (n *Node) compactAssistantProc(ctx context.Context, p *assistantProc, startedAt time.Time) error {
+func (n *Node) compactAssistantProc(ctx context.Context, p *assistantProc, startedAt time.Time, origin ...string) error {
 	id := p.id
+	if len(origin) > 0 && origin[0] == "auto" {
+		n.beginAutomaticCompact(id)
+	}
 	n.forgetCacheWarm(id)
 	p.mu.Lock()
 	p.compacting, p.compacted, p.manual = true, true, true
@@ -249,6 +252,7 @@ func (n *Node) setCompaction(id, cwd string, c *proto.Compaction) {
 
 // compactionEnded ends a running compaction: done with no failure, else failed with it.
 func (n *Node) compactionEnded(id, failure string) {
+	n.finishAutomaticCompact(id, failure == "")
 	ended := false
 	n.state.update(id, func(st *sessionState) bool {
 		if st.Compaction == nil || st.Compaction.State != proto.CompactionRunning {
