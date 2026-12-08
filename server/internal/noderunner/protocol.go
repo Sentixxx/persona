@@ -22,6 +22,6 @@ func paths(dir, conv string) (string, string, error) {
 	if !validID.MatchString(conv) {
 		return "", "", errors.New("invalid runner conversation id")
 	}
-	root := filepath.Join(dir, "run", "runners")
+	root := runnerRoot(dir, conv)
 	return filepath.Join(root, conv+".sock"), filepath.Join(root, conv+".json"), nil
 }

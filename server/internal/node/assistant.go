@@ -1462,6 +1462,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 				p.cx.cleanBackgroundTerminals(context.WithoutCancel(ctx))
 			}
 			n.stopAssistantProcess(id) // model switch, dead process, bypassPermissions (start-only), new instructions or tools: resume in a fresh one
+			waitRunnerRetiredForRestart(p)
 			n.rememberTasks(id, nil)
 			p = nil
 			if proto.IsExternalLauncher(launcher) {

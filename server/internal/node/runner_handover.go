@@ -1154,7 +1154,11 @@ func (n *Node) installRunnerAdoptions() {
 	snap := pending.snap
 	report := sessionhost.Report{Update: snap.Update, Generation: snap.Generation, Outcome: sessionhost.OutcomeRefused}
 	var attached []sessionhost.Attached
-	c, err := handover.New(store, handoverReadHosts(host, snap, n), hooks, hooks, handover.WithInstance(n.Version))
+	opts := []handover.Option{handover.WithInstance(n.Version)}
+	if verify := handoverVerifyFaultHook(); verify != nil {
+		opts = append(opts, handover.WithVerify(verify))
+	}
+	c, err := handover.New(store, handoverReadHosts(host, snap, n), hooks, hooks, opts...)
 	if err == nil {
 		if pending.resume {
 			report, attached, err = c.Resume(ctx, snap.Generation)

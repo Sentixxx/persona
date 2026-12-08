@@ -2232,3 +2232,17 @@ Measure transcript bytes read as well as disk I/O. Repeated reads from the page 
 hashing. Share one export snapshot within a poll, and reuse wake detection while its steps are unchanged. Give active
 exports priority within the parsed-history weight limit so the session inventory cannot evict them on each refresh.
 Keep the periodic prefix verification and recheck the export when the watchdog expires.
+
+## Runner launch scopes, child sessions and cache-trip ordering (#23868)
+
+- **A runner's systemd scope is per launch, not per conversation.** `systemd-run --user --scope --unit=<name>` refuses a
+  name that is still loaded: the previous runner of the same conversation leaving its scope, or a scope left failed by a
+  forced stop. The new runner then exits before its bootstrap handshake, which the node only saw as `accept …
+  sock.boot: use of closed network connection`. `osproc.RunnerCommand` names each launch's scope with a random suffix
+  and passes `--collect`, and `noderunner.Prepare` says the runner exited, and how, instead of only that Accept failed.
+- **A hosted child starts the way a node starts its own.** The runner used `HiddenGroupAttr` (a group, no session), so
+  a Codex app-server stayed in the runner's session; `osproc.HostedChildAttr` gives it a session of its own on Unix and
+  keeps the windowless console on Windows.
+- **A cache proxy trip is an event, not a field.** In a runner the proxy trips in another process: the node knows it once
+  the trip event is read. The runner sends a trip before any output it read after it, so the failed turn's error result
+  reaches the node after the trip and the result reader recycles the CLI; tests wait for the node to learn the trip.

@@ -478,3 +478,24 @@ func (n *Node) hibernateAssistant(ctx context.Context, id string) (map[string]bo
 	n.notifySessions()
 	return map[string]bool{"stopped": true}, nil
 }
+
+// waitRunnerRetiredForRestart waits for a runner-hosted process replaced in-process to finish reaping so its
+// ownedRunners slot — released by the runner event loop's cleanup — is free before the replacement spawns for the
+// same conversation id. Direct child processes have no per-id launch guard; runner hosting does (prepareRunnerProcess),
+// and p.stop is asynchronous. The stop path's own SIGKILL fallback bounds how long the old runner can linger.
+func waitRunnerRetiredForRestart(p *assistantProc) {
+	if p == nil || p.runner == nil {
+		return
+	}
+	done := p.exitDone
+	if done == nil {
+		done = p.exited
+	}
+	if done == nil {
+		return
+	}
+	select {
+	case <-done:
+	case <-time.After(15 * time.Second):
+	}
+}
