@@ -472,8 +472,8 @@ func (s *Service) noteCardOwnerResult(ctx context.Context, source, owner string,
 // session it opens, else that session. It reads the to-dos: not for a caller that may hold their lock.
 func (s *Service) supervisingOwner(ctx context.Context, n Notification) string {
 	if n.DeviceID != "" && n.SessionID != "" {
-		if t, ok := s.todoOfSession(ctx, n.DeviceID, n.SessionID); ok && t.Supervision != nil && t.Supervision.Supervisor != "" {
-			return t.Supervision.Supervisor
+		if t, ok := s.todoOfSession(ctx, n.DeviceID, n.SessionID); ok && t.Supervision != nil && s.shadowSupervisor(ctx, t.ID, t.Supervision) != "" {
+			return s.shadowSupervisor(ctx, t.ID, t.Supervision)
 		}
 	}
 	return n.SessionID

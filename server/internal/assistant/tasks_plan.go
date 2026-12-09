@@ -736,7 +736,7 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 				fmt.Fprintf(&b, "- %s: automatic start initiated (%s) → todo %s on %s (dispatching)\n", t.Title, reason, t.TodoID, t.Machine)
 			}
 			if todo, ok := s.todoNow(t.TodoID); ok && todo.Supervision != nil {
-				supervisor = todo.Supervision.Supervisor
+				supervisor = s.shadowSupervisor(ctx, todo.ID, todo.Supervision)
 			}
 		}
 	}

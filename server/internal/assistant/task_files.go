@@ -161,8 +161,8 @@ func taskFilePrompts(files []taskFile) []prompts.TaskFile {
 // it, the main conversation for a quiet one, else the one that opened it. It is the one whose computer the files are
 // copied to.
 func (s *Service) taskReceiver(ctx context.Context, t Todo) string {
-	if t.Supervision != nil && t.Supervision.Supervisor != "" {
-		return t.Supervision.Supervisor
+	if t.Supervision != nil && s.shadowSupervisor(ctx, t.ID, t.Supervision) != "" {
+		return s.shadowSupervisor(ctx, t.ID, t.Supervision)
 	}
 	if _, ok := s.reporterOf(ctx, t.Origin); ok {
 		return t.Origin

@@ -257,7 +257,7 @@ func (s *Service) supervisionTarget(ctx context.Context, cfg Settings, subject d
 	}
 	to := target.SessionID
 	if t, ok := s.todoNow(g.Todo); ok && t.Supervision != nil {
-		sup := t.Supervision.Supervisor
+		sup := s.shadowSupervisor(ctx, t.ID, t.Supervision)
 		if t.Supervision.assigned() && (to == sup || to == "") || to == "" && s.sideDigestWaits(ctx, cfg, sup) {
 			return target
 		}

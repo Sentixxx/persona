@@ -2640,7 +2640,7 @@ func (s *Service) TodoHandoff(ctx context.Context, h TodoHandoff) (TodoHandoffRe
 		if h.New {
 			lead := ""
 			if t.Supervision != nil {
-				lead = t.Supervision.Supervisor
+				lead = s.shadowSupervisor(ctx, t.ID, t.Supervision)
 			}
 			if background := s.projectBackgroundForTodo(ctx, h.MachineID, h.Cwd, lead, t, text); background != "" {
 				context = append(context, background)

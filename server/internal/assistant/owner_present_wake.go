@@ -78,7 +78,7 @@ func (s *Service) noteOwnerActionCardExpired(ix proto.Interaction) {
 	supervisor := ix.SessionID
 	if todo, ok := s.taskOf(context.Background(), ix.MachineID, ix.SessionID); ok && todo.DoneAt == nil && todo.Supervision != nil {
 		todoID = todo.ID
-		if sup := cmp.Or(todo.Supervision.Supervisor, todo.Origin); sup != "" {
+		if sup := cmp.Or(s.shadowSupervisor(s.runCtx(), todo.ID, todo.Supervision), todo.Origin); sup != "" {
 			supervisor = sup
 		}
 	}
@@ -216,7 +216,7 @@ func (s *Service) ownerAppeared(ctx context.Context, source, excludeConv string)
 	})
 
 	for _, t := range todos {
-		sup := cmp.Or(t.Supervision.Supervisor, t.Origin)
+		sup := cmp.Or(s.shadowSupervisor(ctx, t.ID, t.Supervision), t.Origin)
 		if excludeConv != "" && sup == excludeConv {
 			continue
 		}
@@ -224,7 +224,7 @@ func (s *Service) ownerAppeared(ctx context.Context, source, excludeConv string)
 		if !ok || recentOwnerInput(t, now) {
 			continue
 		}
-		if s.hasPendingOwnerOnlyCard(&t, t.Supervision.Supervisor) {
+		if s.hasPendingOwnerOnlyCard(&t, s.shadowSupervisor(ctx, t.ID, t.Supervision)) {
 			continue
 		}
 		if !s.ownerWaits.claimNotify(key, now) {
@@ -276,7 +276,7 @@ func (s *Service) ownerPresentStillHolds(t Todo, g superviseSignal) bool {
 	if t.DoneAt != nil || t.Supervision == nil {
 		return false
 	}
-	if s.hasPendingOwnerOnlyCard(&t, t.Supervision.Supervisor) {
+	if s.hasPendingOwnerOnlyCard(&t, s.shadowSupervisor(s.runCtx(), t.ID, t.Supervision)) {
 		return false
 	}
 	if strings.Contains(g.Key, ":card:") {

@@ -468,7 +468,7 @@ func (s *Service) signalSupervisorDecisionReply(ctx context.Context, id string, 
 	g := superviseSignal{Todo: id, Kind: sigDecisionReply, Key: agentDecisionReplyKey(a),
 		At: r.At, Machine: r.MachineID, Session: r.SessionID}
 	if t, ok := s.todoNow(id); ok && t.Supervision != nil {
-		lead := t.Supervision.Supervisor
+		lead := s.shadowSupervisor(ctx, t.ID, t.Supervision)
 		if lead != "" && lead != s.settings(ctx).Main {
 			g.To = lead
 		}

@@ -77,7 +77,7 @@ func (s *Service) taskSpawn(ctx context.Context, machine, session string, args j
 	if assignment != nil {
 		inheritedPool = strings.TrimSpace(assignment.Pool)
 	}
-	child := PlanTask{TodoID: t.ID, Project: project, Supervisor: t.Supervision.Supervisor,
+	child := PlanTask{TodoID: t.ID, Project: project, Supervisor: s.shadowSupervisor(ctx, t.ID, t.Supervision),
 		Title: a.Title, Prompt: a.Prompt, Machine: machine, Cwd: parent.Cwd, Pool: inheritedPool,
 		Launcher: parent.Launcher, Model: s.taskSpawnModel(ctx, machine, parent, assignment), Effort: parent.Effort,
 		Permission: mode, Readonly: mode == "plan", preservePermission: true,
@@ -115,7 +115,7 @@ func (s *Service) taskSpawn(ctx context.Context, machine, session string, args j
 		return "", fmt.Errorf("child %s/%s was linked, but the task closed or lost its supervisor; tell your supervisor", mid, sid)
 	}
 	out, _ := json.Marshal(map[string]string{"machine_id": mid, "session_id": sid, "todo_id": t.ID,
-		"supervisor": t.Supervision.Supervisor, "parent": machine + "/" + session})
+		"supervisor": s.shadowSupervisor(ctx, t.ID, t.Supervision), "parent": machine + "/" + session})
 	return string(out), nil
 }
 

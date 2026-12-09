@@ -1155,7 +1155,7 @@ func (s *Service) queueSignalReplacing(old *superviseSignal, g superviseSignal) 
 	currentSupervisor := ""
 	if g.Kind == sigReview && g.Recipient == "" {
 		if t, ok := s.todoNow(g.Todo); ok && t.Supervision != nil {
-			currentSupervisor = t.Supervision.Supervisor
+			currentSupervisor = s.shadowSupervisor(s.runCtx(), t.ID, t.Supervision)
 		}
 	}
 	if g.At.IsZero() {

@@ -54,8 +54,8 @@ func (s *Service) toolTaskDecided(ctx context.Context, machine, self string, arg
 		return "", fmt.Errorf("no task %q", a.TodoID)
 	}
 	supervisor := t.Origin
-	if t.Supervision != nil && t.Supervision.Supervisor != "" {
-		supervisor = t.Supervision.Supervisor
+	if t.Supervision != nil && s.shadowSupervisor(ctx, t.ID, t.Supervision) != "" {
+		supervisor = s.shadowSupervisor(ctx, t.ID, t.Supervision)
 	}
 	// The main conversation (where the owner talks), or the task's supervisor, as for task_scope.
 	if !s.sameSupervisor(supervisor, self) && !s.isMain(ctx, self) && !s.backgroundSupervises(ctx, self, t) {

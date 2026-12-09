@@ -10,6 +10,7 @@ import (
 	"time"
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/assistant/task/supervision/supervisionshadow"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 )
@@ -71,7 +72,7 @@ func (s *Service) planTaskSupervisor(ctx context.Context, conversation string, t
 	supervisor := ""
 	for _, id := range []string{task.TodoID, task.ReuseTodo} {
 		if t, ok := s.todoNow(id); ok && t.Supervision.assigned() {
-			supervisor = t.Supervision.Supervisor
+			supervisor = s.shadowSupervisor(ctx, t.ID, t.Supervision)
 			break
 		}
 	}
@@ -112,14 +113,20 @@ func (s *Service) planTaskSupervisor(ctx context.Context, conversation string, t
 	return "", planInvalid{i18n.Err("assistant-conversations.supervision_reviewer_required")}
 }
 
-// effectiveSupervisor is the conversation that owns t: its recorded supervisor, main when it has none. Whoever handed a
-// task out keeps it; tasks planned before the supervisor source existed get theirs once, on load
-// (backfillPlanSupervisors), instead of a read-time legacy guess.
+// effectiveSupervisor retains the existing legacy assignment and Main fallback.
 func (s *Service) effectiveSupervisor(ctx context.Context, cfg Settings, t Todo) string {
-	if t.Supervision == nil || t.Supervision.Supervisor == "" {
+	stored := s.shadowSupervisor(ctx, t.ID, t.Supervision)
+	if stored == "" {
 		return cfg.Main
 	}
-	return s.supervisorID(t.Supervision.Supervisor)
+	return s.supervisorID(stored)
+}
+
+func (s *Service) shadowSupervisor(ctx context.Context, id string, v *Supervision) string {
+	if v == nil {
+		return supervisionshadow.Stored(ctx, s, id, "", "")
+	}
+	return supervisionshadow.Stored(ctx, s, id, v.Supervisor, v.SupervisorSource)
 }
 
 // plannedLead is the direction lead that handed out t with task_plan before the supervisor source was recorded: the
@@ -355,7 +362,7 @@ func (s *Service) digestConversation(ctx context.Context, cfg Settings, g superv
 		return to
 	}
 	if t, ok := s.todoNow(g.Todo); ok && t.Supervision != nil && !t.Supervision.assigned() &&
-		s.sideDigestWaits(ctx, cfg, t.Supervision.Supervisor) {
+		s.sideDigestWaits(ctx, cfg, s.shadowSupervisor(ctx, t.ID, t.Supervision)) {
 		return "" // an unmarked legacy side ledger hands over before any of its signals wake main
 	}
 	if s.sideDigestWaits(ctx, cfg, to) {
@@ -370,7 +377,7 @@ func (s *Service) digestConversation(ctx context.Context, cfg Settings, g superv
 			return cfg.Main
 		}
 	}
-	if t, ok := s.todoNow(g.Todo); ok && t.Supervision.assigned() && to == t.Supervision.Supervisor && to != cfg.Main && s.runtimeWithoutSupervisionPolicy(ctx, cfg.MachineID, to) {
+	if t, ok := s.todoNow(g.Todo); ok && t.Supervision.assigned() && to == s.shadowSupervisor(ctx, t.ID, t.Supervision) && to != cfg.Main && s.runtimeWithoutSupervisionPolicy(ctx, cfg.MachineID, to) {
 		return "" // retain the assigned lead's work until it can receive policy; never route it to main
 	}
 	runtimeOrigin := false

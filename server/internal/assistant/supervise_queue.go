@@ -221,7 +221,7 @@ func (s *Service) recheckDigestTo(ctx context.Context, cfg Settings, g supervise
 	if !ok || t.Supervision == nil {
 		return cfg.Main
 	}
-	lead := t.Supervision.Supervisor
+	lead := s.shadowSupervisor(ctx, t.ID, t.Supervision)
 	if lead == "" || lead == cfg.Main {
 		return cfg.Main
 	}

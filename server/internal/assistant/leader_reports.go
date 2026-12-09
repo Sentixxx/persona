@@ -148,7 +148,7 @@ func (s *Service) leaderReportsSync(ctx context.Context, now time.Time, stuckToo
 	s.todos.mu.RLock()
 	var tasks []Todo
 	for _, t := range s.todos.todos {
-		if t.Supervision != nil && slices.Contains(leads, t.Supervision.Supervisor) {
+		if t.Supervision != nil && slices.Contains(leads, s.shadowSupervisor(ctx, t.ID, t.Supervision)) {
 			tasks = append(tasks, copyTodoLocked(t))
 		}
 	}
@@ -245,7 +245,7 @@ func (s *Service) leaderReportsSync(ctx context.Context, now time.Time, stuckToo
 	var out []assistantwire.LeaderReportEvent
 	var stuckSigs []superviseSignal // the main conversation's one line for each (sigLeaderStuck)
 	for _, t := range tasks {
-		lead := t.Supervision.Supervisor
+		lead := s.shadowSupervisor(ctx, t.ID, t.Supervision)
 		if r := triageLatestReview(t.Supervision); r != nil && !r.At.Before(told.Since) && now.Sub(r.At) < leaderReportsKeep {
 			kind := ""
 			switch {

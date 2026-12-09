@@ -357,8 +357,8 @@ func (s *Service) toolTaskScope(ctx context.Context, machine, self string, args 
 		return "", fmt.Errorf("%s is the user's own to-do, not a task that was handed out", t.ID)
 	}
 	supervisor := t.Origin
-	if t.Supervision != nil && t.Supervision.Supervisor != "" {
-		supervisor = t.Supervision.Supervisor
+	if t.Supervision != nil && s.shadowSupervisor(ctx, t.ID, t.Supervision) != "" {
+		supervisor = s.shadowSupervisor(ctx, t.ID, t.Supervision)
 	}
 	// Its supervisor only; the main conversation also for a task an earlier main conversation supervised (as task_review),
 	// and the background supervisor for the tasks no leader supervises (supervise_background.go).

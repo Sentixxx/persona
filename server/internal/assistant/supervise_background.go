@@ -72,7 +72,7 @@ func (s *Service) backgroundSupervises(ctx context.Context, self string, t Todo)
 	if t.Origin == "" || t.Supervision == nil || !s.isBackground(ctx, self) {
 		return false
 	}
-	sup := t.Supervision.Supervisor
+	sup := s.shadowSupervisor(ctx, t.ID, t.Supervision)
 	if s.isLeaderRef(sup) {
 		return false
 	}

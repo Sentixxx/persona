@@ -316,7 +316,7 @@ func (s *Service) issueCompositeOneShot(ctx context.Context, t Todo, a *acceptAs
 	originSession := strings.TrimSpace(t.Origin)
 	supervisorSession := ""
 	if t.Supervision != nil {
-		supervisorSession = strings.TrimSpace(t.Supervision.Supervisor)
+		supervisorSession = strings.TrimSpace(s.shadowSupervisor(ctx, t.ID, t.Supervision))
 	}
 	now := s.oneShotNow()
 	grant := &compositeOneShotGrant{

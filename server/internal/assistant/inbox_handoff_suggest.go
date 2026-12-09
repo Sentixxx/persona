@@ -91,9 +91,9 @@ func (s *Service) handoffCandidates(ctx context.Context, cfg Settings, todoID st
 	if todoID != "" {
 		if t, ok := s.todoNow(todoID); ok && t.DoneAt == nil && !t.Cancelled() {
 			var taskSessions []string
-			if t.Supervision != nil && t.Supervision.Supervisor != "" {
-				if _, _, isAgentLeader := parseLeaderRef(t.Supervision.Supervisor); !isAgentLeader {
-					taskSessions = append(taskSessions, t.Supervision.Supervisor)
+			if t.Supervision != nil && s.shadowSupervisor(ctx, t.ID, t.Supervision) != "" {
+				if _, _, isAgentLeader := parseLeaderRef(s.shadowSupervisor(ctx, t.ID, t.Supervision)); !isAgentLeader {
+					taskSessions = append(taskSessions, s.shadowSupervisor(ctx, t.ID, t.Supervision))
 				}
 			}
 			if t.Origin != "" && !slices.Contains(taskSessions, t.Origin) {

@@ -178,6 +178,13 @@ Records project workspaces (herdr workspaces) linked as a whole to a to-do:
 
 `Todo.Agents` is projected from governed `session_tree_node` delivery links and session-tree node information.
 The HTTP list/detail routes, to-do tools, task snapshots, reports and routing caches use that same projection.
+Supervisor derivation currently runs in shadow only: routing still reads its existing ledger/default. The pure
+`supervision.TreeSupervisor` chooses the nearest common assistant ancestor strictly above all current delivery nodes;
+unbound or disjoint ancestry returns none. Hibernation retains eligibility; archived ancestors are skipped. A bounded
+background observer uses nonblocking admission and contains diagnostic panics. It compares that identity with
+recorded supervision, counts sampled disagreements by source class,
+and logs a task at most once. No default assignment, explicit transfer, registration parent or wire field changes.
+See the [writer/read inventory and read-only database report](../archive/assistant/todo-supervisor-shadow-inventory.md).
 Display snapshots and retired runtime aliases live in link metadata so history, provenance and wire fields remain
 unchanged when a node resumes. Workspace transfer, unlink and a conflicting rename retain their removed rows in
 link snapshots with `projection_removed`; those rows stay out of `Todo.Agents`, while released rows retained by the

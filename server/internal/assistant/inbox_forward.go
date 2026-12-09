@@ -1484,7 +1484,7 @@ func (s *Service) resolveFallbackSupervisorConversation(ctx context.Context, t T
 	}
 
 	if t.Supervision != nil {
-		sup := t.Supervision.Supervisor
+		sup := s.shadowSupervisor(ctx, t.ID, t.Supervision)
 		if _, _, isLeaderAgent := parseLeaderRef(sup); isLeaderAgent {
 			if up, _ := s.supervisorAboveTask(ctx, t); up != "" {
 				add(up)

@@ -39,6 +39,14 @@ execution binding quarantines its task from automatic sends until repaired. Heal
 resolution and keep the compatibility query's observed order for tied agent timestamps.
 Runtime resume handles do not rewrite a saved agent identity. Project and supervisor rules keep their existing behavior.
 
+The supervisor migration's first phase is a shadow comparison. Its pure tree resolver selects the nearest assistant
+ancestor shared by every currently bound node, with no Main fallback when topology cannot establish an owner.
+Hibernated ancestors remain eligible; archived ones are traversed but skipped. Unique runtime/resume aliases resolve
+to durable keys; scoped and full shadow snapshots use the same complete alias evidence, including competitors
+outside the sampled ancestry. Routing still returns the recorded supervisor, and registration still uses its existing parent
+evidence. The [shadow inventory](../archive/assistant/todo-supervisor-shadow-inventory.md) documents every field reader/writer,
+the reverse registration dependency, bounded telemetry and an explicitly enabled read-only database audit.
+
 A binding also records the runtime projection identity and generation. Generic link edits retain that metadata,
 including existing releases; explicit confirmation or rebinding restores execution. Maintenance of an older
 runtime alias or workspace association cannot release or replace the current binding. Tree unlink and rebind

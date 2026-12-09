@@ -179,7 +179,7 @@ func (s *Service) heldEscalates(ctx context.Context, t Todo, a *acceptAsk) bool 
 	if a.RaisedBy != "" {
 		return !s.isMain(ctx, a.RaisedBy)
 	}
-	return s.isLeader(ctx, t.Supervision.Supervisor)
+	return s.isLeader(ctx, s.shadowSupervisor(ctx, t.ID, t.Supervision))
 }
 
 // heldForBriefing: a is a decision that waits for a briefing to bring it to the owner.

@@ -192,7 +192,7 @@ func (s *Service) createPRFollowups(ctx context.Context, t Todo) {
 	supervisor := ""
 	origin := t.Origin
 	if t.Supervision != nil {
-		supervisor = t.Supervision.Supervisor
+		supervisor = s.shadowSupervisor(ctx, t.ID, t.Supervision)
 	}
 	if supervisor == "" {
 		supervisor = origin // no recorded supervisor: fall back to the to-do's own conversation rather than dropping it

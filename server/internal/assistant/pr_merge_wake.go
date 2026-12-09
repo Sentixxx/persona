@@ -408,7 +408,7 @@ func (s *Service) prMergedDigestEntry(ctx context.Context, g superviseSignal, we
 		return prompts.SuperviseEntry{}, false, false
 	}
 	lang := answerLanguage(string(s.botLang(ctx)))
-	if g.To == "" && t.Supervision != nil && s.isLeaderRef(t.Supervision.Supervisor) {
+	if g.To == "" && t.Supervision != nil && s.isLeaderRef(s.shadowSupervisor(ctx, t.ID, t.Supervision)) {
 		lang = "English"
 	}
 	v := t.Supervision

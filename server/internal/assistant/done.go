@@ -1537,11 +1537,11 @@ func (s *Service) applyTaskDone(ctx context.Context, t Todo, work time.Time, wor
 		work = t.CreatedAt
 	}
 	if err == nil && c.Verdict == verdictDone && t.Supervision.state(t) != reviewUserCheck &&
-		t.Supervision.Supervisor != "" && t.Origin != "" && !s.agentSupervised(t) &&
+		s.shadowSupervisor(ctx, t.ID, t.Supervision) != "" && t.Origin != "" && !s.agentSupervised(t) &&
 		s.supervisionAllowed(ctx, superviseSignal{Kind: sigReview}) {
 		if until := s.taskInputDeadline(ctx, t); s.taskActivityNow().Before(until) &&
 			s.saveDeferredTaskAction(ctx, t.ID, work, c, deferredTaskAction{
-				DeferUntil: until, Parent: t.Supervision.Supervisor, ResultID: randomHex(12), Round: t.Supervision.Round,
+				DeferUntil: until, Parent: s.shadowSupervisor(ctx, t.ID, t.Supervision), ResultID: randomHex(12), Round: t.Supervision.Round,
 			}) {
 			s.todosChanged(ctx)
 			return

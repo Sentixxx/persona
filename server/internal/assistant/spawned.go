@@ -204,7 +204,7 @@ func (s *Service) relayOrQueue(ctx context.Context, to string, msg relayMsg) {
 // conversation reviewed it; this is the planning conversation's record, so it is no hop and is not pushed.
 func (s *Service) taskEndedNotice(ctx context.Context, t Todo, accepted bool, note string) {
 	v := t.Supervision
-	if t.Origin == "" || v == nil || v.Supervisor == "" || s.sameSupervisor(v.Supervisor, t.Origin) || s.isMain(ctx, t.Origin) {
+	if t.Origin == "" || v == nil || s.shadowSupervisor(ctx, t.ID, v) == "" || s.sameSupervisor(s.shadowSupervisor(ctx, t.ID, v), t.Origin) || s.isMain(ctx, t.Origin) {
 		return
 	}
 	verdict := reviewCancelled

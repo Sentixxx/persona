@@ -62,8 +62,8 @@ func (s *Service) conclusionQuestion(ctx context.Context, ev *botcard.MessageEve
 	cfg := s.settings(ctx)
 	target := botTarget{Kind: targetMain, TodoID: id}
 	supervisor := cfg.Main
-	if todo.Supervision != nil && todo.Supervision.Supervisor != "" {
-		supervisor = todo.Supervision.Supervisor
+	if todo.Supervision != nil && s.shadowSupervisor(ctx, todo.ID, todo.Supervision) != "" {
+		supervisor = s.shadowSupervisor(ctx, todo.ID, todo.Supervision)
 	}
 	if supervisor == cfg.Main {
 		supervisor = s.ownSupervisor(cfg)
@@ -514,7 +514,7 @@ func (s *Service) acceptTryAsDismissalLocked(ctx context.Context, id, card strin
 				return acceptResult{}, fmt.Errorf("%w: %w", errAcceptStore, err)
 			}
 			if closed || changed {
-				s.taskReviewed(ctx, v.Supervisor, id, reviewAccepted, v)
+				s.taskReviewed(ctx, s.shadowSupervisor(ctx, id, &v), id, reviewAccepted, v)
 				// The owner's Pass is the acceptance task_review(user_check) deferred: the terminal cleanup the owner
 				// opted into at Start follows it, under the same checks as a direct acceptance (#16948).
 				s.goFinishTaskTerminal(ctx, t)

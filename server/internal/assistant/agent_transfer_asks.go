@@ -55,7 +55,7 @@ func (s *Service) transferPendingAsks(ctx context.Context, t Todo) error {
 	b.dedupMu.Lock()
 	defer b.dedupMu.Unlock()
 	cfg := s.settings(ctx)
-	target := t.Supervision.Supervisor
+	target := s.shadowSupervisor(ctx, t.ID, t.Supervision)
 	allowed, err := s.transferableAskIDs(ctx, t.ID, target, false)
 	if err != nil {
 		return err
@@ -274,7 +274,7 @@ func (s *Service) currentSupervisorSignal(g superviseSignal) superviseSignal {
 	}
 	if g.Kind != sigAsk {
 		if t, ok := s.todoNow(g.Todo); ok && t.Supervision.assigned() && g.Kind != sigEscalated && g.Kind != sigStuckEscalated {
-			to := t.Supervision.Supervisor
+			to := s.shadowSupervisor(s.runCtx(), t.ID, t.Supervision)
 			if g.todoV2Wake() && s.agentSupervised(t) {
 				to = "" // the worker signal goes through leaderRoute to the assigned Agent session
 			}
@@ -294,7 +294,7 @@ func (s *Service) currentSupervisorSignal(g superviseSignal) superviseSignal {
 		g.batchTo, g.batchUntil = "", time.Time{}
 	} else if s.fleet.interactions[id] == nil && step == "0" {
 		if t, ok := s.todoNow(g.Todo); ok && t.Supervision != nil && t.Supervision.assigned() {
-			g.To = t.Supervision.Supervisor
+			g.To = s.shadowSupervisor(s.runCtx(), t.ID, t.Supervision)
 		}
 	}
 	return g

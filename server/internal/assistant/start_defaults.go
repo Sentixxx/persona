@@ -463,8 +463,8 @@ func (s *Service) taskSupervisorOf(t *PlanTask) string {
 		todoID, sup = t.Parent, "" // the leader's own task
 	}
 	if todoID != "" {
-		if todo, ok := s.todoNow(todoID); ok && todo.Supervision != nil && todo.Supervision.Supervisor != "" {
-			sup = todo.Supervision.Supervisor
+		if todo, ok := s.todoNow(todoID); ok && todo.Supervision != nil && s.shadowSupervisor(s.runCtx(), todo.ID, todo.Supervision) != "" {
+			sup = s.shadowSupervisor(s.runCtx(), todo.ID, todo.Supervision)
 		}
 	}
 	return sup

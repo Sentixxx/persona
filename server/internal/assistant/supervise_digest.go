@@ -444,7 +444,7 @@ func (s *Service) dispatcherOf(id string, there func(string) bool) string {
 	}
 	var sup string
 	if t.Supervision != nil {
-		sup = t.Supervision.Supervisor
+		sup = s.shadowSupervisor(s.runCtx(), t.ID, t.Supervision)
 	}
 	for _, c := range []string{sup, t.Origin} {
 		if _, _, ref := parseLeaderRef(c); c != "" && !ref && there(c) {
@@ -1200,7 +1200,7 @@ func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web
 			return prompts.SuperviseEntry{}, false
 		}
 	case sigReview:
-		if st != reviewPending || v.handoffResult() != nil || g.Recipient != "" && g.Recipient != v.Supervisor {
+		if st != reviewPending || v.handoffResult() != nil || g.Recipient != "" && g.Recipient != s.shadowSupervisor(ctx, g.Todo, v) {
 			return prompts.SuperviseEntry{}, false
 		}
 		if detail := v.parkDeploymentDetail(); detail != "" {
@@ -1465,7 +1465,7 @@ func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web
 	if g.Kind == sigEscalated {
 		e.Recommend = g.Ask // the leader's recommendation (escalate)
 		e.Asks = g.Cards
-		e.Background = !s.isLeader(ctx, v.Supervisor) && !s.sideSupervisor(ctx, s.settings(ctx), v.Supervisor) // only the background supervisor escalates a task neither a leader nor a side conversation supervises
+		e.Background = !s.isLeader(ctx, s.shadowSupervisor(ctx, g.Todo, v)) && !s.sideSupervisor(ctx, s.settings(ctx), s.shadowSupervisor(ctx, g.Todo, v)) // only the background supervisor escalates a task neither a leader nor a side conversation supervises
 	}
 	if g.Kind == sigDecide {
 		e.Recommend = g.Ask // the task leader's recommendation

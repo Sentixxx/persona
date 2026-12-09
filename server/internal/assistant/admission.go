@@ -806,8 +806,8 @@ func (s *Service) groupViolationLocked(lim admissionLimits) *i18n.Message {
 // direction cap is not evaluated for this start.
 func (s *Service) taskDirection(ctx context.Context, t *PlanTask) string {
 	if t.TodoID != "" {
-		if todo, ok := s.todoNow(t.TodoID); ok && todo.Supervision != nil && todo.Supervision.Supervisor != "" {
-			return todo.Supervision.Supervisor
+		if todo, ok := s.todoNow(t.TodoID); ok && todo.Supervision != nil && s.shadowSupervisor(ctx, todo.ID, todo.Supervision) != "" {
+			return s.shadowSupervisor(ctx, todo.ID, todo.Supervision)
 		}
 	}
 	return t.Supervisor

@@ -453,7 +453,7 @@ func (s *Service) deliverPREventToAgent(ctx context.Context, t Todo, ev prRouted
 	}
 	self := cur.Origin
 	if self == "" && cur.Supervision != nil {
-		self = cur.Supervision.Supervisor
+		self = s.shadowSupervisor(ctx, cur.ID, cur.Supervision)
 	}
 	if err := eventMayResume(lastStopped); err != nil {
 		return todoNodeReceipt{}, err

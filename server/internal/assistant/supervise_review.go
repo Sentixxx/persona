@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/task/links/linksstore"
+	"github.com/nwverse/persona/server/internal/assistant/task/supervision/supervisionshadow"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -21,15 +22,7 @@ import (
 // ---- the assistant's task_review tool ----
 
 func isFormerMain(cfg Settings, id string) bool {
-	if id == "" {
-		return false
-	}
-	for _, f := range cfg.Former {
-		if f.SessionID == id {
-			return true
-		}
-	}
-	return false
+	return supervisionshadow.IsFormerMain(cfg.Former, id, func(f FormerMain) string { return f.SessionID })
 }
 
 // canReviewLedger reports whether conversation self is the single conversation currently allowed to review task t
@@ -47,13 +40,13 @@ func (s *Service) canReviewLedger(ctx context.Context, self string, t Todo, v *S
 	if s.mayReviewForLeader(ctx, self, t) {
 		return true
 	}
-	if v == nil || v.Supervisor == "" {
+	if v == nil || s.shadowSupervisor(ctx, t.ID, v) == "" {
 		if t.Origin != cfg.Main && s.liveSideSupervisor(ctx, t.Origin) {
 			return self == t.Origin
 		}
 		return isMain
 	}
-	sup := v.Supervisor
+	sup := s.shadowSupervisor(ctx, t.ID, v)
 	if s.isLeader(ctx, sup) {
 		if d, _, loaded := s.directionSnapshot(ctx, s.supervisorID(sup)); loaded && d.Outside != nil {
 			// Legacy reporting-only assignments have no reviewer conversation; their reminders already go to main.
@@ -422,7 +415,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 	mayRaiseDecision := verdict == reviewNeedsUser || verdict == reviewRework && decided && reworkOverPre
 	var escalationReference sessiontree.ReferenceDecision
 	if references.InTree() && !isMain && t.Supervision != nil &&
-		(background || s.isLeader(ctx, t.Supervision.Supervisor) || s.sideSupervisor(ctx, s.settings(ctx), t.Supervision.Supervisor)) {
+		(background || s.isLeader(ctx, s.shadowSupervisor(ctx, t.ID, t.Supervision)) || s.sideSupervisor(ctx, s.settings(ctx), s.shadowSupervisor(ctx, t.ID, t.Supervision))) {
 		mainRecipient := s.supervisionRecipientKey(ctx, s.settings(ctx).Main)
 		escalationReference = references.Check(mainRecipient, sessiontree.ReferenceMessage)
 		if mayRaiseDecision && escalationReference != sessiontree.ReferenceAllowed {
@@ -825,7 +818,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 			completed = committedCompletion(t.ID, *closing.row)
 		}
 		s.autoSeeAcceptedTodo(ctx, completed, conclusion.Outcome, a.UserCheck)
-		authorized := isMain || background || t.Supervision != nil && s.sameSupervisor(t.Supervision.Supervisor, self) ||
+		authorized := isMain || background || t.Supervision != nil && s.sameSupervisor(s.shadowSupervisor(ctx, t.ID, t.Supervision), self) ||
 			t.Supervision == nil && t.Origin == self
 		cleanup := s.finishTaskTerminal(ctx, t, acceptedHere && authorized && a.Outcome != outcomeCannot && !a.UserCheck)
 		against := terminalCleanupWords(cleanup) + result.words() + deliveryNote + deferredScopeAdvisory
@@ -879,7 +872,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 			conclusion.Note = ""
 		}
 		// One that can wait is held for the next briefing: no card and no push now (#4930, decision_wait.go).
-		escalates := !isMain && (background || s.isLeader(ctx, v.Supervisor) || s.sideSupervisor(ctx, s.settings(ctx), v.Supervisor)) // the main conversation hears of it too
+		escalates := !isMain && (background || s.isLeader(ctx, s.shadowSupervisor(ctx, t.ID, &v)) || s.sideSupervisor(ctx, s.settings(ctx), s.shadowSupervisor(ctx, t.ID, &v))) // the main conversation hears of it too
 		conclusion.ForBriefing = held
 		if held && escalates {
 			conclusion.RaisedBy = self // told when it is pushed, whoever the task's ledger names by then

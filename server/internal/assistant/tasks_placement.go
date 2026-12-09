@@ -1075,8 +1075,8 @@ func (s *Service) startWithCodexRouteNotice(ctx context.Context, todoID, agent s
 	if _, err := s.appendFeed(ctx, task.Origin, feedNotice, todoID, notice); err != nil {
 		return err
 	}
-	if v := task.Supervision; v != nil && v.Supervisor != "" && v.Supervisor != task.Origin {
-		if _, err := s.appendFeed(ctx, v.Supervisor, feedNotice, todoID, notice); err != nil {
+	if v := task.Supervision; v != nil && s.shadowSupervisor(ctx, todoID, v) != "" && s.shadowSupervisor(ctx, todoID, v) != task.Origin {
+		if _, err := s.appendFeed(ctx, s.shadowSupervisor(ctx, todoID, v), feedNotice, todoID, notice); err != nil {
 			return err
 		}
 	}

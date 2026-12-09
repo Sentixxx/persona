@@ -319,15 +319,15 @@ func (s *Service) toolAgentSupervise(ctx context.Context, self string, args json
 		if err := s.call(ctx, am.ID, DeviceSessionSendOnce, params, nil); err != nil {
 			return "", fmt.Errorf("task %s has its leader, but delivery of the leader instructions was not confirmed: %w. Retry agent_supervise with the same role", todo.ID, err)
 		}
-		return fmt.Sprintf("%s leads task %s (%q), supervised by %s. Its leader instructions were sent. done_when %s.", agentLabel(c), todo.ID, todo.Title, s.conversationWords(ctx, todo.Supervision.Supervisor), criteriaWords(nil, todo.Supervision)), nil
+		return fmt.Sprintf("%s leads task %s (%q), supervised by %s. Its leader instructions were sent. done_when %s.", agentLabel(c), todo.ID, todo.Title, s.conversationWords(ctx, s.shadowSupervisor(ctx, todo.ID, todo.Supervision)), criteriaWords(nil, todo.Supervision)), nil
 	}
 	if !made {
 		return fmt.Sprintf("%s already works for your task %s (%q): you supervise it, done_when %s.", agentLabel(c), todo.ID, todo.Title,
 			criteriaWords(nil, todo.Supervision)), nil
 	}
 	sup := self
-	if todo.Supervision != nil && todo.Supervision.Supervisor != "" {
-		sup = todo.Supervision.Supervisor
+	if todo.Supervision != nil && s.shadowSupervisor(ctx, todo.ID, todo.Supervision) != "" {
+		sup = s.shadowSupervisor(ctx, todo.ID, todo.Supervision)
 	}
 	return fmt.Sprintf("%s on %s is now your task %s (%q, its card is in the conversation): %s. done_when %s. The agent was not told: "+
 		"if it should work to these criteria or report to its supervisor (report_to_supervisor), tell it with agent_send.",
@@ -741,8 +741,8 @@ func (h *handedTask) sent(ctx context.Context, s *Service, text string) string {
 	refused := ""
 	if h.made {
 		s.taskCard(ctx, h.self, h.todo.ID, h.wake)
-		if h.todo.Supervision != nil && h.todo.Supervision.Supervisor != "" && !s.sameSupervisor(h.todo.Supervision.Supervisor, h.self) {
-			s.taskCard(ctx, h.todo.Supervision.Supervisor, h.todo.ID, h.wake)
+		if h.todo.Supervision != nil && s.shadowSupervisor(ctx, h.todo.ID, h.todo.Supervision) != "" && !s.sameSupervisor(s.shadowSupervisor(ctx, h.todo.ID, h.todo.Supervision), h.self) {
+			s.taskCard(ctx, s.shadowSupervisor(ctx, h.todo.ID, h.todo.Supervision), h.todo.ID, h.wake)
 		}
 	} else {
 		doneWhen, expect := cleanDoneWhen(h.task.DoneWhen), max(0, min(h.task.ExpectMinutes, 24*60))
@@ -764,8 +764,8 @@ func (h *handedTask) sent(ctx context.Context, s *Service, text string) string {
 			criteriaWords(nil, h.todo.Supervision)) + refused + h.otherWorkNote
 	}
 	sup := h.supervisor
-	if h.todo.Supervision != nil && h.todo.Supervision.Supervisor != "" {
-		sup = h.todo.Supervision.Supervisor
+	if h.todo.Supervision != nil && s.shadowSupervisor(ctx, h.todo.ID, h.todo.Supervision) != "" {
+		sup = s.shadowSupervisor(ctx, h.todo.ID, h.todo.Supervision)
 	}
 	return fmt.Sprintf(" It is now your task %s (%q, its card is in the conversation): %s. done_when %s.", h.todo.ID, h.todo.Title,
 		s.followUpWords(ctx, h.self, sup), criteriaWords(nil, h.todo.Supervision))
@@ -1162,7 +1162,7 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 		return "", err
 	}
 	t, ok := s.taskOf(ctx, machine, session)
-	if !ok || t.Supervision == nil || t.Supervision.Supervisor == "" {
+	if !ok || t.Supervision == nil || s.shadowSupervisor(ctx, t.ID, t.Supervision) == "" {
 		// Any open todo's agent has a receiver while agent tasks are on (#3617, agent_tasks.go).
 		t, ok = s.superviseOpenTodoOf(ctx, machine, session)
 	}
@@ -1350,7 +1350,7 @@ func (s *Service) reportLater(ctx context.Context, t Todo, machine, session, tex
 	if byMode {
 		retry = "The user is in a focus block on other work. If you cannot go on without the answer, ask it again with urgent:true."
 	}
-	if t.Supervision != nil && t.Supervision.Supervisor == t.Origin {
+	if t.Supervision != nil && s.shadowSupervisor(ctx, t.ID, t.Supervision) == t.Origin {
 		if _, reporting := s.reporterOf(ctx, t.Origin); reporting {
 			if s.reporterStopped(ctx, t.Origin) {
 				return "Nobody receives this: your reporting conversation was stopped. Ask the user what you need the usual way.", true
@@ -1376,7 +1376,7 @@ func (s *Service) reportLater(ctx context.Context, t Todo, machine, session, tex
 		return "Already queued: the owner sees this question in the next morning or evening briefing. Go on with other work.", true
 	}
 	body := reportBody{Kind: upReportQuestion, Text: text, Evidence: evidence, Later: true}
-	if _, err := s.appendFeed(ctx, t.Supervision.Supervisor, feedReport, t.ID, body); err != nil {
+	if _, err := s.appendFeed(ctx, s.shadowSupervisor(ctx, t.ID, t.Supervision), feedReport, t.ID, body); err != nil {
 		s.logf("task %s: report feed: %v", t.ID, err)
 	}
 	s.logf("task %s: %s reports a question that can wait", t.ID, short(session))
@@ -1415,7 +1415,7 @@ func (s *Service) reportNow(ctx context.Context, t Todo, machine, session, kind,
 	// the handoff; progress reports only update the card (the stream stays quiet).
 	if kind != upReportProgress {
 		body := reportBody{Kind: kind, Text: text, Evidence: evidence, Step: step, Steps: steps}
-		if _, err := s.appendFeed(ctx, t.Supervision.Supervisor, feedReport, t.ID, body); err != nil {
+		if _, err := s.appendFeed(ctx, s.shadowSupervisor(ctx, t.ID, t.Supervision), feedReport, t.ID, body); err != nil {
 			s.logf("task %s: report feed: %v", t.ID, err)
 		}
 	}
@@ -1446,7 +1446,7 @@ func (s *Service) reportsMidTurn(ctx context.Context, machine, session string) b
 // when this is not a reporting report or its relay cannot be saved.
 func (s *Service) deliverReportingReport(ctx context.Context, t Todo, g superviseSignal) bool {
 	machine, reporting := s.reporterOf(ctx, t.Origin)
-	if !reporting || t.Supervision == nil || t.Supervision.Supervisor != t.Origin {
+	if !reporting || t.Supervision == nil || s.shadowSupervisor(ctx, t.ID, t.Supervision) != t.Origin {
 		return false
 	}
 	if s.reporterStopped(ctx, t.Origin) {

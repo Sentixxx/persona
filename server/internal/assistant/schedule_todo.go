@@ -551,7 +551,7 @@ func (s *Service) escalateScheduledTodo(ctx context.Context, task Task, run Sche
 			// Revisit the decision, never silently change the owner's approved strategy.
 			"deadline": time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339), "reversible": false,
 		})
-		supervisor := t.Supervision.Supervisor
+		supervisor := s.shadowSupervisor(ctx, t.ID, t.Supervision)
 		if s.agentSupervised(t) {
 			// A worker's Agent reference is not a conversation; use the authority above its leader.
 			supervisor, _ = s.supervisorAboveTask(ctx, t)

@@ -5,6 +5,8 @@
 # protocol's schema, another module) are named by their full import path.
 internal/agentviewwire
 internal/aiwire
+# Internal read-only supervisor shadow audit records; no client protocol additions.
+internal/assistant/task/supervision/supervisionwire
 internal/assistantwire
 internal/buswire
 internal/cliwire

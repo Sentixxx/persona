@@ -133,10 +133,10 @@ func (s *Service) isLeaderSession(machine, sid string) bool {
 
 // agentSupervised: task t's supervisor is a task leader's agent, not a conversation.
 func (s *Service) agentSupervised(t Todo) bool {
-	if t.Supervision == nil || t.Supervision.Supervisor == "" {
+	if t.Supervision == nil || s.shadowSupervisor(s.runCtx(), t.ID, t.Supervision) == "" {
 		return false
 	}
-	return s.isLeaderRef(t.Supervision.Supervisor)
+	return s.isLeaderRef(s.shadowSupervisor(s.runCtx(), t.ID, t.Supervision))
 }
 
 // leaderRef names a task leader's agent as a worker's ledger supervisor and to-do origin: machine and session together,
@@ -165,7 +165,7 @@ func (s *Service) leaderSupervisor(t Todo) (lead TodoAgent, supervised, ok bool)
 	s.todos.mu.RLock()
 	defer s.todos.mu.RUnlock()
 	open := func(l *Todo) bool { return l != nil && l.DoneAt == nil && !l.Cancelled() }
-	machine, supSession, _ := parseLeaderRef(t.Supervision.Supervisor)
+	machine, supSession, _ := parseLeaderRef(s.shadowSupervisor(s.runCtx(), t.ID, t.Supervision))
 	machine = s.canonical(machine)
 	// anyMachine: the fallback by the leader task's link takes its current agent wherever it runs now (a flexible leader
 	// started again on another computer); the ledger's own session is matched on its computer.
@@ -360,8 +360,8 @@ func (s *Service) checkLeaderRoom(ctx context.Context, scope *leaderScope, addin
 // supervisor), and the main conversation if that is gone. A leader whose own task is closed has nobody above it (""):
 // its workers were closed with it.
 func (s *Service) leaderConversation(ctx context.Context, lead TodoAgent) string {
-	if t, ok := s.taskOfAny(ctx, lead.MachineID, lead.SessionID); ok && t.Supervision != nil && t.Supervision.Supervisor != "" && !s.isLeaderRef(t.Supervision.Supervisor) {
-		return t.Supervision.Supervisor
+	if t, ok := s.taskOfAny(ctx, lead.MachineID, lead.SessionID); ok && t.Supervision != nil && s.shadowSupervisor(ctx, t.ID, t.Supervision) != "" && !s.isLeaderRef(s.shadowSupervisor(ctx, t.ID, t.Supervision)) {
+		return s.shadowSupervisor(ctx, t.ID, t.Supervision)
 	}
 	return s.settings(ctx).Main
 }
@@ -373,7 +373,7 @@ func (s *Service) leaderAbove(t Todo) (lead Todo, session string, ok bool) {
 	if !s.agentSupervised(t) {
 		return Todo{}, "", false
 	}
-	machine, sid, _ := parseLeaderRef(t.Supervision.Supervisor)
+	machine, sid, _ := parseLeaderRef(s.shadowSupervisor(s.runCtx(), t.ID, t.Supervision))
 	machine = s.canonical(machine)
 	s.todos.mu.RLock()
 	defer s.todos.mu.RUnlock()
@@ -404,8 +404,8 @@ func (s *Service) supervisorAboveTask(ctx context.Context, t Todo) (up, leaderSe
 	if !ok {
 		return "", ""
 	}
-	if lead.Supervision != nil && lead.Supervision.Supervisor != "" && !s.isLeaderRef(lead.Supervision.Supervisor) {
-		return lead.Supervision.Supervisor, sid
+	if lead.Supervision != nil && s.shadowSupervisor(ctx, lead.ID, lead.Supervision) != "" && !s.isLeaderRef(s.shadowSupervisor(ctx, lead.ID, lead.Supervision)) {
+		return s.shadowSupervisor(ctx, lead.ID, lead.Supervision), sid
 	}
 	return s.settings(ctx).Main, sid
 }
@@ -870,7 +870,7 @@ func (s *Service) leaderReview(ctx context.Context, lead TodoAgent, args json.Ra
 	}
 	var up string // the conversation a needs_user goes to: whoever handed the leader its task
 	if lt, ok := s.leaderTaskOf(ctx, lead); ok && lt.Supervision != nil {
-		up = lt.Supervision.Supervisor
+		up = s.shadowSupervisor(ctx, lt.ID, lt.Supervision)
 	}
 	if a.Verdict == reviewNeedsUser && up == "" {
 		return "", errors.New("your own task has nobody to hand a decision to: decide it yourself, or review the worker with the other verdicts")
