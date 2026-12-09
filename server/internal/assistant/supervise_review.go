@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/task/links/linksstore"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -1381,6 +1382,9 @@ func (s *Service) sendToTaskAs(ctx context.Context, t Todo, text string, wait bo
 }
 
 func (s *Service) sendTaskInput(ctx context.Context, t Todo, text string, wait bool, event *taskInboxEvent, rework bool, beforeSend func(context.Context) error) (string, error) {
+	if err := linksstore.AutomaticTaskGuard(ctx, s.taskLinkStore, t.ID); err != nil {
+		return "", err
+	}
 	agents := s.taskAgents(ctx, t)
 	if len(agents) == 0 {
 		return "", errors.New("the task has no agent")
@@ -1430,6 +1434,9 @@ func (s *Service) sendTaskInput(ctx context.Context, t Todo, text string, wait b
 		}
 		if cur.DoneAt != nil || cur.ReopenedAt != nil && (t.ReopenedAt == nil || !cur.ReopenedAt.Equal(*t.ReopenedAt)) {
 			return db.ErrTodoCompleted
+		}
+		if err := linksstore.AutomaticTaskGuard(ctx, s.taskLinkStore, cur.ID); err != nil {
+			return err
 		}
 		if beforeSend != nil {
 			if err := beforeSend(ctx); err != nil {

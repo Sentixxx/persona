@@ -1,6 +1,7 @@
 package assistant
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
+	"github.com/nwverse/persona/server/internal/assistant/task/links/linksstore"
 	"github.com/nwverse/persona/server/internal/assistant/task/links/linksstore/linkstest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -22,53 +24,42 @@ func decodeTaskReply[T any](t *testing.T, w *httptest.ResponseRecorder) T {
 
 func TestCoreTaskWritesShareTheTodoLedger(t *testing.T) {
 	e, st := topologyPostgres(t)
-	const tasks = "/api/v1/tasks"
-	if w := e.do(http.MethodPost, tasks, `{"title":"Disabled task"}`); w.Code != http.StatusConflict {
-		t.Fatalf("disabled create: %d %s", w.Code, w.Body)
-	}
-	enableCoreTaskReads(t, e.s)
-	created := decodeTaskReply[assistantwire.TaskWriteReply](t, e.must(http.MethodPost, tasks, `{"title":"Review the schedule","notes":"Initial draft"}`)).Task
-	if created.ID == "" || created.Manager != assistantwire.AssistantID {
-		t.Fatalf("create receipt: %+v", created)
-	}
-	id := created.ID.String()
-	old, core := "/api/v1/todos/"+id, tasks+"/"+id
-	edit := `{"notes":"Revised draft"}`
-	for range 2 { // Replay the same queued legacy edit.
-		legacy := decodeTaskReply[todoWriteResponse](t, e.must(http.MethodPatch, old, edit))
-		if legacy.Todo == nil || legacy.Todo.ID != id || legacy.Todo.Notes != "Revised draft" {
-			t.Fatalf("legacy edit receipt: %+v", legacy.Todo)
-		}
-	}
-	quiet := decodeTaskReply[assistantwire.TaskWriteReply](t, e.must(http.MethodPut, core+"/quiet", `{"quiet":true}`)).Task
-	if !quiet.Quiet {
-		t.Fatalf("quiet receipt: %+v", quiet)
-	}
-	done := decodeTaskReply[assistantwire.TaskWriteReply](t, e.must(http.MethodPatch, core, `{"done":true}`)).Task
-	state := decodeTaskReply[taskDetails](t, e.must(http.MethodGet, core, "")).Task
-	if state.Phase != assistantwire.CoreTaskPhaseDone || state.Notes != "Revised draft" || !state.Quiet ||
-		done.DoneAt.IsZero() || state.DoneAt == nil || !state.DoneAt.Equal(done.DoneAt) {
-		t.Fatalf("Core detail after alternating writes: %+v, receipt %+v", state, done)
-	}
-	row, err := st.GetTodo(t.Context(), id)
-	if err != nil || row.DoneAt == nil || !row.DoneAt.Equal(state.DoneAt.Truncate(time.Microsecond)) ||
-		row.Notes != state.Notes || !row.Quiet || row.ItemType != db.ItemTypeTask {
-		t.Fatalf("persisted row: %+v (%v)", row, err)
-	}
-	seen := decodeTaskReply[assistantwire.TaskWriteReply](t, e.must(http.MethodPut, core+"/seen", "")).Task
-	unseen := decodeTaskReply[todoWriteResponse](t, e.must(http.MethodDelete, old+"/seen", "")).Todo
-	if seen.SeenAt.IsZero() || unseen == nil || unseen.SeenAt != nil || !unseen.UpdatedAt.Equal(seen.UpdatedAt) ||
-		!seen.UpdatedAt.Equal(row.UpdatedAt) {
-		t.Fatalf("seen and undo changed update time or failed to persist: %+v, %+v, %v", seen, unseen, row.UpdatedAt)
-	}
-	e.must(http.MethodPatch, old, `{"done":false}`)
-	restored := decodeTaskReply[assistantwire.TaskWriteReply](t, e.must(http.MethodPut, core+"/quiet", `{"quiet":false}`)).Task
-	if restored.Quiet || !restored.DoneAt.IsZero() || restored.ReopenedAt.IsZero() {
-		t.Fatalf("reopen and quiet undo: %+v", restored)
-	}
-	e.must(http.MethodDelete, core, "")
-	if w := e.do(http.MethodGet, old, ""); w.Code != http.StatusNotFound {
-		t.Fatalf("deleted Task survived on the legacy route: %d %s", w.Code, w.Body)
+	linkstest.CoreTaskLedger(t, e.do, func() { enableCoreTaskReads(t, e.s) }, st)
+}
+
+func TestMalformedAgentMetadataStopsAutomaticWakes(t *testing.T) {
+	for _, mode := range linkstest.MalformedWakeCases() {
+		t.Run(mode, func(t *testing.T) {
+			d := todoTestDB(t)
+			entry, why := linkstest.PrepareMalformedWake(t, d, mode, turnEnd)
+			e := newTodoEnv(t, repositorystore.New(d))
+			e.s.work.switches = &TriageSwitches{Enabled: true, AutoContinue: true, Wake: true, Decide: true}
+			e.f.setSessions("server", apiErrorTurn("active", "API Error: 529 overloaded"), stopped("z-tied", "Ready"))
+			if _, err := e.s.loadTodoInventory(t.Context()); err != nil || !e.s.loadWork(t.Context()) {
+				t.Fatalf("startup: %v", err)
+			}
+			if err := (treeHost{Service: e.s}).WithTodoMemberships(t.Context(), func() error {
+				return linksstore.RefreshMemberships(t.Context(), treeHost{Service: e.s}, e.s.taskLinkStore, linkstest.AgentReadTask)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, got := e.s.workGuard(e.s.newWorkView(t.Context()), entry, false); got != why {
+				t.Fatalf("guard = %q, want %q", got, why)
+			}
+			e.s.workWake(t.Context(), e.s.newWorkView(t.Context()), [2]string{"server", "active"}, time.Now())
+			want := 0
+			if mode == "open" {
+				want = 1
+			}
+			if got := e.f.sentToAgents(); len(got) != want {
+				t.Fatalf("restored wake sent %v, want %d", got, want)
+			}
+			if mode == "quarantined" {
+				if _, err := e.s.sendTaskInput(t.Context(), todoNow(e.s, linkstest.AgentReadTask), "Continue", true, nil, false, nil); !errors.Is(err, db.ErrTodoAgentIdentityQuarantined) || len(e.f.sentToAgents()) != 0 {
+					t.Fatalf("quarantined task sent to a healthy peer: %v", err)
+				}
+			}
+		})
 	}
 }
 
@@ -224,12 +215,7 @@ func TestCoreTaskLinkDeletionStopsCachedTaskCardRouting(t *testing.T) {
 	cleared := func() bool {
 		e.s.todos.mu.RLock()
 		defer e.s.todos.mu.RUnlock()
-		for _, a := range e.s.todos.todos[e.todo.ID].Agents {
-			if a.ReleasedAt == nil || a.DismissedAt == nil || e.s.todos.activeBySession[[2]string{a.MachineID, a.SessionID}] == e.todo.ID {
-				return false
-			}
-		}
-		return true
+		return linkstest.NoActiveAgents(t, e.s.todos.todos[e.todo.ID].Agents, e.s.todos.activeBySession, e.todo.ID)
 	}
 	linkstest.CachedDeliveryDeletion(t, e.s, database.TaskLinks(), e.todo.ID, cleared, func() error {
 		_, err := e.s.routeToTaskAs(t.Context(), e.todo.Origin, e.todo.ID, "Please continue", "", "", nil)
@@ -244,17 +230,20 @@ func TestCoreTaskLinkDeletionStopsCachedTaskCardRouting(t *testing.T) {
 func TestNodeAliasBindingsReconcileRouting(t *testing.T) {
 	database := todoTestDB(t)
 	linkstest.PrepareNodeAliasBindings(t, database)
+	linkstest.PrepareAgentReads(t, database)
 	e := newTodoEnv(t, repositorystore.New(database))
 	e.f.setSessions("server", linkstest.NodeAliasSession())
 	e.f.mu.Lock()
 	e.f.known["h"] = true
 	e.f.mu.Unlock()
-	linkstest.NodeAliasBindings(t, database, e.s, func(mid, sid string) string {
+	indexed := func(mid, sid string) string {
 		e.s.todos.mu.RLock()
 		defer e.s.todos.mu.RUnlock()
 		return e.s.todos.activeBySession[[2]string{mid, sid}]
-	}, func(id string) error {
-		_, err := e.s.routeToTaskAs(t.Context(), "origin", id, "Please continue", "", "", nil)
+	}
+	linkstest.AgentReadContract(t, database, e.do, e.tool, (treeHost{Service: e.s}).ApplyTodoMemberships, indexed, func() any { return []any{e.s.todoReport(t.Context()), e.s.snapshotTasks(t.Context(), "")} })
+	linkstest.NodeAliasBindings(t, database, e.s, func() { enableCoreTaskReads(t, e.s) }, indexed, func(id string) error {
+		_, err := e.s.sendTaskInput(t.Context(), todoNow(e.s, id), "Please continue", false, nil, false, nil)
 		return err
 	}, func() int {
 		e.f.mu.Lock()

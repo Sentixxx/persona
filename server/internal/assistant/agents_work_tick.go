@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/task/links/linksstore"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -138,6 +139,9 @@ func (s *Service) workGuard(v *workView, e db.SessionWork, ownCard bool) (proto.
 	c, ok := v.session(e.MachineID, e.SessionID)
 	if v.failed[e.MachineID] {
 		return c, "offline" // the hub could not say: nothing is decided on it now
+	}
+	if err := linksstore.AutomaticSessionGuard(v.ctx, s.taskLinkStore, e.MachineID, e.SessionID, c.Aliases()...); err != nil {
+		return c, "todo state unavailable"
 	}
 	closed, err := s.completedTodo(v.ctx, e.MachineID, e.SessionID)
 	if err != nil {

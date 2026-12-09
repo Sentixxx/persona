@@ -301,24 +301,6 @@ func (d *DB) ListAllTodoSpaces(ctx context.Context) ([]TodoSpaceRow, error) {
 	return out, rows.Err()
 }
 
-// ListAllTodoAgents returns all agent links.
-func (d *DB) ListAllTodoAgents(ctx context.Context) ([]TodoAgentRow, error) {
-	rows, err := d.pool.Query(ctx, `SELECT todo_id, machine_id, session_id, linked_at, released_at, title, cwd, agent, start_error, source, via, dismissed_at FROM todo_agents`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []TodoAgentRow
-	for rows.Next() {
-		var r TodoAgentRow
-		if err := rows.Scan(&r.TodoID, &r.MachineID, &r.SessionID, &r.LinkedAt, &r.ReleasedAt, &r.Title, &r.Cwd, &r.Agent, &r.StartError, &r.Source, &r.Via, &r.DismissedAt); err != nil {
-			return nil, err
-		}
-		out = append(out, r)
-	}
-	return out, rows.Err()
-}
-
 // GetTodo returns one todo by id, or ErrTodoNotFound.
 func (d *DB) GetTodo(ctx context.Context, id string) (*TodoRow, error) {
 	return getTodo(ctx, d.pool, id, false)

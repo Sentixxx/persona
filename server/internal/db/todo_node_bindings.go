@@ -18,6 +18,8 @@ import (
 // call it inside their existing transaction; database code owns no binding policy.
 type TodoNodeBindingWriter interface {
 	SyncTodoNodeBinding(context.Context, TodoNodeBindingStore, sessiontree.NodeKey, TodoAgentRow, bool) error
+	ProjectTodoAgents(TodoAgentProjection) TodoAgentProjectionResult
+	DecodeTodoNodeExecution(TaskLinkRow) TodoNodeExecution
 }
 
 var todoNodeBindingOnce sync.Once
@@ -49,24 +51,7 @@ func (s TodoNodeBindingStore) Lookup(ctx context.Context, todoID, kind, ref stri
 
 func findTodoNodeKeyTx(ctx context.Context, tx pgx.Tx, key sessiontree.NodeKey) (sessiontree.NodeKey, error) {
 	var resolved sessiontree.NodeKey
-	err := tx.QueryRow(ctx, `SELECT machine_id, session_id FROM session_tree_nodes
-  WHERE (machine_id=$1 AND session_id=$2) OR
-   (resume_handle=$2 AND (machine_id=$1 OR runtime_machine=$1))
-  ORDER BY (machine_id=$1 AND session_id=$2) DESC, (successor_ref='') DESC, updated_at DESC LIMIT 1`, key.MachineID, key.SessionID).Scan(&resolved.MachineID, &resolved.SessionID)
-	if err == nil {
-		return resolved, nil
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return key, err
-	}
-	// Compatibility rows may still name an earlier runtime handle. Its stored
-	// provenance remains a durable alias after resume_handle changes again.
-	err = tx.QueryRow(ctx, `SELECT n.machine_id,n.session_id FROM task_links l
-      JOIN session_tree_nodes n ON n.machine_id=split_part(l.external_ref,'/',1)
-       AND n.session_id=substr(l.external_ref,strpos(l.external_ref,'/')+1)
-      WHERE l.kind='session_tree_node' AND l.meta_json->>'agent_machine_id'=$1 AND l.meta_json->>'agent_session_id'=$2
-      ORDER BY (l.state='confirmed' AND NULLIF(l.meta_json->>'released_at','') IS NULL) DESC,l.updated_at DESC,l.id LIMIT 1`,
-		key.MachineID, key.SessionID).Scan(&resolved.MachineID, &resolved.SessionID)
+	err := tx.QueryRow(ctx, strings.NewReplacer("a.machine_id", "$1", "a.session_id", "$2").Replace(todoNodeResolutionQuery), key.MachineID, key.SessionID).Scan(&resolved.MachineID, &resolved.SessionID)
 	if err != nil {
 		return key, err
 	}
@@ -156,7 +141,22 @@ func (s TodoNodeBindingStore) SaveBinding(ctx context.Context, link TaskLinkRow,
 			(owner.LinkedAt != nil && meta.LinkedAt != nil && meta.LinkedAt.Truncate(time.Microsecond).Before(owner.LinkedAt.Truncate(time.Microsecond))) {
 			// This is a historical projection, not the link's current owner.
 			// Its snapshot may change, but it has no authority over execution.
-			return nil
+			// A previous generation of the same identity has no separate legacy row.
+			if owner.MachineID == meta.MachineID && owner.SessionID == meta.SessionID {
+				return nil
+			}
+			rows, err := todoAgentBindingsTx(ctx, s.tx, `todo_id=$1 AND machine_id=$2 AND session_id=$3`, link.TaskID, meta.MachineID, meta.SessionID)
+			if err != nil {
+				return err
+			}
+			for _, a := range rows {
+				current, err = retainTodoAgentSnapshot(current, a, false, false)
+				if err != nil {
+					return err
+				}
+			}
+			_, err = s.tx.Exec(ctx, `UPDATE task_links SET meta_json=$2 WHERE id=$1`, current.ID, current.MetaJSON)
+			return err
 		}
 	}
 	if meta.ReleasedAt != nil && !insert && current.State == "rejected" {
@@ -280,6 +280,9 @@ func releaseSpaceBindingsTx(ctx context.Context, tx pgx.Tx, predicate string, ar
 			return err
 		}
 		if err := syncTodoNodeBindingTx(ctx, tx, a, true); err != nil {
+			return err
+		}
+		if err := removeTodoAgentSnapshotTx(ctx, tx, a); err != nil {
 			return err
 		}
 	}
@@ -506,7 +509,7 @@ func preserveTodoNodeBindingMetadata(current TaskLinkRow, attributes TaskLinkAtt
 	if next == nil {
 		next = make(map[string]json.RawMessage)
 	}
-	for _, key := range []string{"agent_machine_id", "agent_session_id", "linked_at", "released_at", "dismissed_at", "source", "via", "start_error"} {
+	for _, key := range []string{"agent_machine_id", "agent_session_id", "linked_at", "released_at", "dismissed_at", "source", "via", "start_error", "agent_snapshot", "agent_history", "agent_projection_prior_annotations"} {
 		delete(next, key)
 		if value, ok := prior[key]; ok {
 			next[key] = value
@@ -534,7 +537,7 @@ func (s TaskLinkStore) NodeTodoMemberships(ctx context.Context, machine, session
 			SessionTreeTodoLinkRef(key.MachineID, key.SessionID), machine, session).Scan(&ids); err != nil {
 			return err
 		}
-		rows, err := todoAgentBindingsTx(ctx, tx, `todo_id=ANY($1::text[])`, ids)
+		rows, err := projectedTodoAgentsTx(ctx, tx, ids)
 		if err != nil {
 			return err
 		}

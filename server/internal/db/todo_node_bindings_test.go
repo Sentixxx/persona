@@ -405,7 +405,7 @@ func TestTodoNodeHistoricalAliasWorkspaceRenamePreservesLiveBinding(t *testing.T
 		t.Fatal(err)
 	}
 	after, err := d.TaskLinks().Lookup(ctx, "task", sessionTreeTodoLinkKind, "m/d")
-	if err != nil || string(before.MetaJSON) != string(after.MetaJSON) || after.State != "confirmed" || bindingReleased(after.MetaJSON) {
+	if err != nil || currentAgentBindingMetadata(t, before.MetaJSON) != currentAgentBindingMetadata(t, after.MetaJSON) || after.State != "confirmed" || bindingReleased(after.MetaJSON) {
 		t.Fatalf("historical rename changed current binding: before=%+v after=%+v err=%v", before, after, err)
 	}
 	var live, history bool
@@ -413,6 +413,17 @@ func TestTodoNodeHistoricalAliasWorkspaceRenamePreservesLiveBinding(t *testing.T
 	EXISTS(SELECT 1 FROM todo_agents WHERE todo_id='task' AND session_id='h' AND released_at IS NULL AND dismissed_at IS NULL AND source='manual'),
 	EXISTS(SELECT 1 FROM todo_agents WHERE todo_id='task' AND session_id='d' AND released_at IS NOT NULL AND via='m/new')`).Scan(&live, &history); err != nil || !live || !history {
 		t.Fatalf("live=%v history=%v err=%v", live, history, err)
+	}
+	// History display provenance follows the workspace rename while current
+	// identity, generation, lifecycle and display snapshot remain untouched.
+	projected, err := d.ListAllTodoAgents(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range projected {
+		if a.SessionID == "d" && a.Via != "m/new" {
+			t.Fatalf("historical read provenance not refreshed: %+v", a)
+		}
 	}
 	// An older generation of the current identity is history too.
 	released := at.Add(2 * time.Second)
@@ -422,7 +433,7 @@ func TestTodoNodeHistoricalAliasWorkspaceRenamePreservesLiveBinding(t *testing.T
 		t.Fatal(err)
 	}
 	after, err = d.TaskLinks().Lookup(ctx, "task", sessionTreeTodoLinkKind, "m/d")
-	if err != nil || string(before.MetaJSON) != string(after.MetaJSON) {
+	if err != nil || currentAgentBindingMetadata(t, before.MetaJSON) != currentAgentBindingMetadata(t, after.MetaJSON) {
 		t.Fatalf("historical generation changed current binding: %+v %v", after, err)
 	}
 	assertTodoNodeBindings(t, d)
@@ -606,4 +617,20 @@ func TestNodeTodoMembershipSnapshotKeepsOtherAgents(t *testing.T) {
 		t.Fatalf("incomplete task membership snapshot: %+v", snapshot)
 	}
 	assertTodoNodeBindings(t, d)
+}
+
+// Historical display snapshots are now maintained on the link, so comparisons
+// of the execution owner's metadata exclude only that historical collection.
+func currentAgentBindingMetadata(t *testing.T, raw json.RawMessage) string {
+	t.Helper()
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		t.Fatal(err)
+	}
+	delete(fields, "agent_history")
+	out, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(out)
 }

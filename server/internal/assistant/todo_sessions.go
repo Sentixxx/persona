@@ -7,8 +7,8 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 
+	"github.com/nwverse/persona/server/internal/assistant/task/links/linksstore"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -417,18 +417,7 @@ func (s *Service) creationLinkRun(id string) (*db.TodoRun, bool) {
 	return b.stages[id].CreationRun, true
 }
 
-// todoAgentTitle is a session's title as a to-do's agent snapshot keeps it: without the status mark a terminal
-// title starts with while the agent works or waits (Claude Code's turning quarter circle or braille dot, ✳). Nodes
-// strip it from the panes they list (stripSpinner in internal/node), but an older node or another engine may not:
-// compared as sent, every frame of the animation was a new title, so a working agent rewrote its todo_agents row
-// and pushed {"type":"todos"} on every session list, and every app read the whole list again each time.
-func todoAgentTitle(title string) string {
-	r := []rune(strings.TrimSpace(title))
-	if len(r) >= 2 && r[1] == ' ' && r[0] > unicode.MaxASCII && !unicode.IsLetter(r[0]) && !unicode.IsDigit(r[0]) {
-		return strings.TrimSpace(string(r[2:]))
-	}
-	return string(r)
-}
+func todoAgentTitle(title string) string { return linksstore.AgentTitle(title) }
 
 // updateTodoAgentSnapshots keeps the title and start error of the agents that work for todos as their sessions now
 // say (written in the background, once per agent at a time).
@@ -473,9 +462,13 @@ func (s *Service) updateTodoAgentSnapshots(ctx context.Context, machine string, 
 		changed := false
 		for _, item := range needUpdate {
 			key := [2]string{machine, item.sessionID}
+			s.todos.writing.Lock()
 			var err error
 			if st != nil {
 				err = st.UpdateTodoAgentSnapshot(ctx, machine, item.sessionID, item.title, item.startError)
+				if err == nil {
+					err = linksstore.RefreshNodeMemberships(ctx, treeHost{Service: s}, s.taskLinkStore, machine, item.sessionID)
+				}
 			}
 			s.todos.mu.Lock()
 			delete(s.todos.snapshotSyncing, key)
@@ -497,6 +490,7 @@ func (s *Service) updateTodoAgentSnapshots(ctx context.Context, machine string, 
 				s.logf("todos: snapshot update %s/%s failed: %v", machine, item.sessionID, err)
 			}
 			s.todos.mu.Unlock()
+			s.todos.writing.Unlock()
 		}
 		if changed {
 			s.todosChanged(ctx)

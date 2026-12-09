@@ -176,7 +176,34 @@ Records project workspaces (herdr workspaces) linked as a whole to a to-do:
 
 ### 3. todo_agents table
 
-This table remains the compatibility read model for `Todo.Agents`. Execution bindings are written through
+`Todo.Agents` is projected from governed `session_tree_node` delivery links and session-tree node information.
+The HTTP list/detail routes, to-do tools, task snapshots, reports and routing caches use that same projection.
+Display snapshots and retired runtime aliases live in link metadata so history, provenance and wire fields remain
+unchanged when a node resumes. Workspace transfer, unlink and a conflicting rename retain their removed rows in
+link snapshots with `projection_removed`; those rows stay out of `Todo.Agents`, while released rows retained by the
+compatibility table remain visible to the projection. Recreating a row clears its omission marker.
+Rejected or released links cannot be overridden by a stale compatibility row.
+`todo_agents` remains a written mirror and supplies a fallback only when the task/node link is missing.
+`db.TodoAgentProjectionFallbacks()` counts fallback rows read; exponentially spaced log messages expose drift.
+Scoped refreshes project only the requested tasks, checking competing execution owners of their node references
+across all tasks before returning memberships. An unrelated edit cannot
+activate a legacy alias of a node governed by another task. The original unordered compatibility query supplies
+row sequence for agent timestamp ties; compatibility values participate only when their binding is missing.
+Healthy global reads use three batched queries and no per-row alias resolution. Scoped reads add a targeted
+competing-owner query. Only unresolved fallback candidates use
+the canonical resolver; `db.TodoAgentProjectionAliasResolutions()` counts those candidates.
+The migration initializes newly reserved snapshot/history fields from legacy rows, archiving old annotations under
+`agent_projection_prior_annotations`. A database-owned `agent_projection_version` column makes initialization
+idempotent without trusting a user annotation as a schema marker. Execution identity and lifecycle decode
+independently from optional snapshots/history. Malformed display degrades only display; decodable memberships
+continue protecting held, parked and completed tasks. An undecodable execution record quarantines its task and
+blocks automatic session wakes and task sends until repaired, including sends to its other healthy Agents.
+`db.TodoAgentProjectionMalformedLinks()` counts degraded/quarantined records with bounded logging; one malformed
+annotation cannot fail startup.
+`TestTodoAgentProjection1000TodosExplain` logs actual `EXPLAIN (ANALYZE, BUFFERS)` plans for the three reads on
+1,000 tasks, checks scan-order parity and zero healthy alias lookups, and verifies that a one-task refresh
+materializes only that task's full link metadata.
+Execution bindings are written through
 `bindTodoNode` / `unbindTodoNode` in `server/internal/assistant/task/links/linksstore/bindings.go`, using a
 transaction-bound `Host` supplied by `server/internal/db/todo_node_bindings.go`. Planned tasks, `agent_start`,
 `task_spawn`, A2A starts, tree and web spawns, manual links, automatic workspace links, and reviewer history all use

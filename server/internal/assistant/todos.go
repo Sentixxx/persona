@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/agentprompt"
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
+	"github.com/nwverse/persona/server/internal/assistant/task/links/linksstore"
 	"github.com/nwverse/persona/server/internal/assistant/todo/topology"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
@@ -396,7 +397,6 @@ func (s *Service) loadTodosLocked(ctx context.Context) error {
 	}
 
 	tmap := make(map[string]*Todo, len(tlist))
-	active := make(map[[2]string]string)
 	spaces := make(map[string]string)
 
 	for _, tr := range tlist {
@@ -431,29 +431,6 @@ func (s *Service) loadTodosLocked(ctx context.Context) error {
 				LinkedAt:  sr.LinkedAt,
 			})
 			spaces[spaceKey(sr.MachineID, sr.Space)] = sr.TodoID
-		}
-	}
-
-	for _, ar := range alist {
-		t, ok := tmap[ar.TodoID]
-		if !ok {
-			continue
-		}
-		t.Agents = append(t.Agents, TodoAgent{
-			MachineID:   ar.MachineID,
-			SessionID:   ar.SessionID,
-			LinkedAt:    ar.LinkedAt,
-			ReleasedAt:  ar.ReleasedAt,
-			Title:       ar.Title,
-			Cwd:         ar.Cwd,
-			Agent:       ar.Agent,
-			StartError:  ar.StartError,
-			Source:      ar.Source,
-			Via:         ar.Via,
-			DismissedAt: ar.DismissedAt,
-		})
-		if ar.ReleasedAt == nil && ar.DismissedAt == nil && t.DoneAt == nil {
-			active[[2]string{ar.MachineID, ar.SessionID}] = t.ID
 		}
 	}
 
@@ -503,7 +480,8 @@ func (s *Service) loadTodosLocked(ctx context.Context) error {
 	for _, todo := range tmap {
 		b.indexTodoLocked(todo, true)
 	}
-	b.activeBySession = active
+	b.activeBySession = make(map[[2]string]string)
+	s.applyTodoMembershipsLocked(linksstore.GroupTodoAgents(alist))
 	b.spacesByKey = spaces
 	b.loaded = true
 	s.todoMarksBaseline(b.todos)
@@ -1779,6 +1757,11 @@ func (s *Service) todoRoutes() {
 		}
 		_, stillAttached := s.todos.activeBySession[key]
 		s.todos.mu.Unlock()
+		if err := linksstore.RefreshMemberships(r.Context(), treeHost{Service: s}, s.taskLinkStore, todoID); err != nil {
+			s.todos.writing.Unlock()
+			todoErr(w, err)
+			return
+		}
 		var retired *db.SessionWork
 		var hiddenCard string
 		if detached && !stillAttached {
@@ -1905,6 +1888,10 @@ func (s *Service) linkTodoSpace(ctx context.Context, todoID, mid, space string) 
 		target.UpdatedAt = now
 	}
 	s.todos.mu.Unlock()
+	if err := linksstore.RefreshMemberships(ctx, treeHost{Service: s}, s.taskLinkStore, todoID, oldTodoID); err != nil {
+		s.todos.writing.Unlock()
+		return 0, err
+	}
 	s.todos.writing.Unlock()
 
 	// Link all online agents currently in this space
@@ -2086,6 +2073,10 @@ func (s *Service) unlinkTodoSpace(ctx context.Context, todoID, mid, space string
 		cur.UpdatedAt = now
 	}
 	s.todos.mu.Unlock()
+	if err := linksstore.RefreshMemberships(ctx, treeHost{Service: s}, s.taskLinkStore, todoID); err != nil {
+		s.todos.writing.Unlock()
+		return err
+	}
 	s.todos.writing.Unlock()
 
 	s.linksChanged(ctx)
@@ -2133,6 +2124,11 @@ func (s *Service) TodoSpaceRenamed(ctx context.Context, r TodoSpaceRenamed) {
 		s.voidTodoSpaceInMemory(r.MachineID, r.Old)
 	} else {
 		s.renameTodoSpaceInMemory(r.MachineID, r.Old, r.New)
+	}
+	if err := linksstore.RefreshMemberships(ctx, treeHost{Service: s}, s.taskLinkStore, holder); err != nil {
+		s.todos.writing.Unlock()
+		s.logf("rename space: read memberships: %v", err)
+		return
 	}
 	s.todos.writing.Unlock()
 	if voided {

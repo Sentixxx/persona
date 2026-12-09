@@ -18,6 +18,8 @@ import (
 )
 
 // PersonalTodoLinkKind is owned by personal delegation, rather than generic edits.
+// The optional personal to-do module writes it for delegated tasks. The module
+// is not built here; the kind stays known so links written elsewhere still read.
 const PersonalTodoLinkKind = "personal_todo"
 const personalTodoLinkKind = PersonalTodoLinkKind
 

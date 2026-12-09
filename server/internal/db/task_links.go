@@ -108,7 +108,7 @@ func (s TaskLinkStore) WithTodoAgents(ctx context.Context, taskID string, action
 		if err != nil {
 			return err
 		}
-		agents, err = todoAgentBindingsTx(ctx, tx, `todo_id=$1`, taskID)
+		agents, err = projectedTodoAgentsTx(ctx, tx, []string{taskID})
 		return err
 	})
 	return link, agents, err
@@ -233,6 +233,10 @@ func saveTaskLinkTx(ctx context.Context, exec dbExec, link TaskLinkRow, insert b
 		return TaskLinkRow{}, err
 	}
 	if err := mirrorTodoNodeLinkTx(ctx, exec, saved, previous); err != nil {
+		return TaskLinkRow{}, err
+	}
+	saved, err = captureTodoAgentSnapshotsTx(ctx, exec, saved, previous)
+	if err != nil {
 		return TaskLinkRow{}, err
 	}
 	return saved, syncTaskLinkGraphTx(ctx, exec, saved)

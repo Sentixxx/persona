@@ -14,8 +14,6 @@ import (
 // Register the manager policy before pool-backed or caller-owned task-link writes can run.
 func init() { linksstore.Install() }
 
-// personalTodoLinkKind is the task link kind upstream's opt-in Personal To-dos module writes for an Agent task delegated
-// from a personal item. The module is not built here; the kind stays known so links written elsewhere still read.
 const personalTodoLinkKind = linksstore.PersonalTodoLinkKind
 
 func (s *Service) taskLinkRoutes() {

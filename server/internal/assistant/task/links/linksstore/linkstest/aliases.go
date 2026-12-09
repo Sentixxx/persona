@@ -3,6 +3,7 @@ package linkstest
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/jackc/pgx/v5"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -25,15 +26,27 @@ func NodeAliasSession() proto.Session {
 func PrepareNodeAliasBindings(t *testing.T, d *db.DB) {
 	t.Helper()
 	ctx := t.Context()
-	modes := []string{"tree_unlink", "tree_rebind", "manual_rebind", "manual_same_task"}
+	modes := []string{"tree_unlink", "tree_rebind", "manual_rebind", "manual_same_task", "fallback_cannot_steal"}
 	at := time.Now().UTC()
-	for _, mode := range modes {
-		for _, suffix := range []string{"A", "B"} {
+	for i, mode := range modes {
+		for j, suffix := range []string{"A", "B"} {
 			id := mode + suffix
-			if err := d.CreateTodo(ctx, db.TodoRow{ID: id, Title: id, Origin: "origin", CreatedAt: at, UpdatedAt: at}); err != nil {
+			// The tool preserves input order for equal sort keys; give contract tasks
+			// distinct database-precision times instead of depending on map iteration.
+			created := at.Add(time.Duration(i*2+j) * time.Microsecond)
+			if err := d.CreateTodo(ctx, db.TodoRow{ID: id, Title: id, Origin: "origin", CreatedAt: created, UpdatedAt: created}); err != nil {
 				t.Fatal(err)
 			}
 		}
+	}
+	// A valid old reference annotation under a newly managed key must not make
+	// startup loading fail. This fixture deliberately bypasses current writers.
+	if err := d.Transaction(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `INSERT INTO task_links (id,task_id,kind,external_ref,role,state,source_kind,meta_json,created_at,updated_at)
+  VALUES ('old-reference-annotation','fallback_cannot_stealA','session_tree_node','server/old-annotation','reference','confirmed','manual','{"agent_history":"annotation"}',$1,$1)`, at)
+		return err
+	}); err != nil {
+		t.Fatal(err)
 	}
 	node, err := d.SessionTreeUpsertRoot(ctx, proto.SessionTreeRootRequest{MachineID: "server", SessionID: "d", Title: "Work"})
 	if err != nil {
@@ -47,7 +60,7 @@ func PrepareNodeAliasBindings(t *testing.T, d *db.DB) {
 
 // NodeAliasBindings exercises tree unlink/rebind and ordinary alias handoffs
 // through their HTTP endpoints, then sends a task-card message through routing.
-func NodeAliasBindings(t *testing.T, d *db.DB, handler http.Handler, indexed func(string, string) string, route func(string) error, sent func() int) {
+func NodeAliasBindings(t *testing.T, d *db.DB, handler http.Handler, ready func(), indexed func(string, string) string, route func(string) error, sent func() int) {
 	modes := []string{"tree_unlink", "tree_rebind", "manual_rebind", "manual_same_task"}
 	for _, mode := range modes {
 		t.Run(mode, func(t *testing.T) {
@@ -143,6 +156,47 @@ func NodeAliasBindings(t *testing.T, d *db.DB, handler http.Handler, indexed fun
 			}
 		})
 	}
+	t.Run("fallback_cannot_steal", func(t *testing.T) {
+		ready()
+		const a, b = "fallback_cannot_stealA", "fallback_cannot_stealB"
+		request := func(method, path, body string, before func()) {
+			t.Helper()
+			r := httptest.NewRequestWithContext(t.Context(), method, path, strings.NewReader(body))
+			w := httptest.NewRecorder()
+			var out http.ResponseWriter = w
+			if before != nil {
+				out = responseProbe{ResponseRecorder: w, before: before}
+			}
+			handler.ServeHTTP(out, r)
+			if w.Code != http.StatusOK {
+				t.Fatalf("%s %s: %d %s", method, path, w.Code, w.Body)
+			}
+		}
+		request(http.MethodPut, "/api/v1/todos/"+b+"/agents/server/h", "", nil)
+		before := sent()
+		if err := route(b); err != nil || sent() != before+1 {
+			t.Fatalf("fixture's governed owner cannot reach its live Agent: %v", err)
+		}
+		if err := d.Transaction(t.Context(), func(tx pgx.Tx) error {
+			_, err := tx.Exec(t.Context(), `INSERT INTO todo_agents (todo_id,machine_id,session_id,linked_at,source)
+   VALUES ($1,'server','d',now(),'manual')`, a)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		check := func() {
+			t.Helper()
+			if indexed("server", "d") == a || indexed("server", "h") != b {
+				t.Error("scoped edit installed a competing routing membership")
+			}
+		}
+		request(http.MethodPost, "/api/v1/tasks/"+a+"/links", `{"kind":"artifact","external_ref":"unrelated-context","role":"reference"}`, check)
+		before = sent()
+		if err := route(a); err == nil || sent() != before {
+			t.Fatalf("sendTaskInput reached another task's Agent: sends %d -> %d, err=%v", before, sent(), err)
+		}
+	})
+
 }
 
 // WriteRoutesRequireKernel preserves the HTTP feature gate matrix.

@@ -26,8 +26,18 @@ Bindings use `task_links` kind `session_tree_node`, external reference `<machine
 source kind `binding`. The key remains the durable node key when its runtime handle changes. A node can work on
 several to-dos over time, with at most one unreleased delivery at once, excluding rejected links. Releasing a binding keeps its
 history in `meta_json`; an owner unlink also records a rejected tombstone. Automatic registration cannot restore
-that pair. Current tree projections and graph edges omit released and rejected bindings. `Todo.Agents` continues
-to read the compatibility table; project and supervisor rules keep their existing behavior in this step.
+that pair. Current tree projections and graph edges omit released and rejected bindings. `Todo.Agents` reads
+governed delivery links, their display/history snapshots and node information. All cache reconciliation uses the
+same projection; `todo_agents` remains a written mirror with a counted, logged fallback for missing links.
+Workspace removal retains its audit snapshots with `projection_removed` and omits those identities from the agent
+list. A release alone keeps the historical row visible, matching the compatibility reader.
+Scoped reads fetch full projections only for the requested tasks and check competing owners of their node
+references across all tasks. Old annotations using the newly reserved projection fields are archived during import.
+Malformed display/history degrades only display and increments a logged counter; execution identity and lifecycle
+are decoded independently so owner holds, parking and completion still protect automatic wakes. An undecodable
+execution binding quarantines its task from automatic sends until repaired. Healthy reads avoid per-row alias
+resolution and keep the compatibility query's observed order for tied agent timestamps.
+Runtime resume handles do not rewrite a saved agent identity. Project and supervisor rules keep their existing behavior.
 
 A binding also records the runtime projection identity and generation. Generic link edits retain that metadata,
 including existing releases; explicit confirmation or rebinding restores execution. Maintenance of an older

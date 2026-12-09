@@ -79,3 +79,50 @@ func UnbindNodeTodo(ctx context.Context, host MembershipHost, st db.TaskLinkStor
 		return proto.SessionTreeNode{MachineID: machine, SessionID: session}, nil
 	})
 }
+
+// RefreshMemberships replaces the compatibility cache after an ordinary write.
+// The caller already holds its writing lock; this helper acquires no new DB locks.
+func RefreshMemberships(ctx context.Context, host MembershipHost, store func() (db.TaskLinkStore, bool), ids ...string) error {
+	st, ok := store()
+	if !ok {
+		return nil
+	}
+	snapshot, err := st.TodoMemberships(ctx, ids...)
+	if err == nil {
+		host.ApplyTodoMemberships(snapshot)
+	}
+	return err
+}
+
+// RefreshNodeMemberships reads every affected task, including retired aliases.
+func RefreshNodeMemberships(ctx context.Context, host MembershipHost, store func() (db.TaskLinkStore, bool), machine, session string) error {
+	st, ok := store()
+	if !ok {
+		return nil
+	}
+	snapshot, err := st.NodeTodoMemberships(ctx, machine, session)
+	if err == nil {
+		host.ApplyTodoMemberships(snapshot)
+	}
+	return err
+}
+
+// AutomaticSessionGuard fails closed on quarantined execution identities and
+// unreadable guard state. Storeless hosts keep their existing in-memory rules.
+func AutomaticSessionGuard(ctx context.Context, store func() (db.TaskLinkStore, bool), machine, session string, aliases ...string) error {
+	st, ok := store()
+	if !ok {
+		return nil
+	}
+	return st.TodoAgentAutomaticGuard(ctx, "", machine, session, aliases...)
+}
+
+// AutomaticTaskGuard covers other healthy Agents of a task whose malformed
+// execution binding could not be represented in its public agent list.
+func AutomaticTaskGuard(ctx context.Context, store func() (db.TaskLinkStore, bool), id string) error {
+	st, ok := store()
+	if !ok {
+		return nil
+	}
+	return st.TodoAgentAutomaticGuard(ctx, id, "", "")
+}
