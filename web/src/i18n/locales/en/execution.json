@@ -210,7 +210,6 @@
   "pool_slot_unavailable": "This hub does not offer the model settings for this slot",
   "pool_slot_api_only": "“{slot}” takes pure API pools only",
   "pool_slot_node_only": "“{slot}” takes node pools only",
-  "pool_slot_provider_incompatible": "That provider can’t run “{slot}”",
   "pool_slot_saved": "Updated the pool for “{slot}”",
   "pool_board_title": "Where pools are used",
   "pool_board_summary": "{bound} of {slots} slots set · {panels} lists",
@@ -241,10 +240,5 @@
   "pool_slot_follows": "{follows} · {pool}",
   "pool_board_hint": "Every place that runs on a pool. A change here saves right away.",
   "pool_kind_api_short": "API",
-  "pool_slot_new_api_short": "New pool",
-  "pool_optgroup_api_pools": "Pure API pools",
-  "pool_optgroup_node_pools": "Node pools",
-  "pool_optgroup_api_direct": "Direct API channels",
-  "pool_optgroup_providers": "Direct providers / CLIs",
   "pool_used_by_separator": ", "
 }

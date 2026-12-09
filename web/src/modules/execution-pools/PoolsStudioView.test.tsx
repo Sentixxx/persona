@@ -621,7 +621,11 @@ describe("PoolsStudioView local sign-in model alignment", () => {
               { id: "inbox.triage", name: "分拣", group: "", kind: "api", pool: "triage-api", override: {}, effective: {}, revision: 1 },
               { id: "assistant.supervise", name: "后台督办", group: "", kind: "launcher", override: {}, effective: {}, revision: 1 },
             ],
-            providers: [],
+            providers: [
+              { id: "launcher.relay-claude", name: "relay", kind: "launcher" },
+              { id: "launcher.relay-api-messages", name: "relay", kind: "api" },
+              { id: "launcher.codex", name: "Codex", kind: "launcher" },
+            ],
           } as never}
           routingPools={{ triagePoolId: "triage-api", namingPoolId: "naming-old" }}
           machines={[]}
@@ -647,8 +651,13 @@ describe("PoolsStudioView local sign-in model alignment", () => {
     const namingSelect = host.querySelector('select[aria-label="自动命名"]') as HTMLSelectElement;
     expect(namingSelect).toBeTruthy();
     expect(namingSelect.value).toBe("pool:naming-old");
-    // Only pure API pools are listed for auto-naming.
+    // Only pure API pools are listed for auto-naming, and only node pools for supervision (never direct providers/CLIs).
     expect(Array.from(namingSelect.options).map((o) => o.value)).toEqual(["", "pool:naming-old", "pool:naming-new"]);
+    expect(namingSelect.querySelectorAll("optgroup")).toHaveLength(0);
+    const superviseSelect = host.querySelector('[data-pool-slot="supervise"] select') as HTMLSelectElement;
+    expect(superviseSelect).toBeTruthy();
+    expect(Array.from(superviseSelect.options).map((o) => o.value)).toEqual(["", "pool:node-only"]);
+    expect(superviseSelect.querySelectorAll("optgroup")).toHaveLength(0);
 
     await act(async () => {
       namingSelect.value = "pool:naming-new";

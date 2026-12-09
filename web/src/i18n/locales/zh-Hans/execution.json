@@ -208,7 +208,6 @@
   "pool_slot_unavailable": "当前后端未暴露该用途的模型配置",
   "pool_slot_api_only": "「{slot}」仅支持纯 API 池",
   "pool_slot_node_only": "「{slot}」仅支持节点池",
-  "pool_slot_provider_incompatible": "所选提供商与「{slot}」不兼容",
   "pool_slot_saved": "已更新「{slot}」能力池",
   "pool_board_title": "能力池用在哪里",
   "pool_board_summary": "已设置 {bound}/{slots} 个位置 · {panels} 个列表",
@@ -239,10 +238,5 @@
   "pool_slot_follows": "{follows} · {pool}",
   "pool_board_hint": "所有会用到能力池的地方，在这里改动会立即保存。",
   "pool_kind_api_short": "API",
-  "pool_slot_new_api_short": "新建",
-  "pool_optgroup_api_pools": "纯 API 池",
-  "pool_optgroup_node_pools": "节点算力池",
-  "pool_optgroup_api_direct": "直连 API 通道",
-  "pool_optgroup_providers": "直连提供商 / CLI",
   "pool_used_by_separator": "、"
 }

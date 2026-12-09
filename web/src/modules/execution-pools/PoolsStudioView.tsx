@@ -1,12 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { agentId, agentName } from "../../lib/agent-kind";
 import { t } from "../../i18n";
-import { api, ApiError, errorText } from "../../lib/api";
+import { ApiError, errorText } from "../../lib/api";
 import { prepareConversationSwitch, submitConversationSwitch } from "../../lib/conversation-switch";
 import { isRevisionConflict, type ChannelConfig, type ExecutionCatalog } from "../../lib/execution";
 import {
   deleteExecutionPool,
-  eligibleProvidersForPurpose,
   formatReadablePurposeBinding,
   isPoolCompatibleWithPurpose,
   requiredPoolKindForPurpose,
@@ -23,7 +22,6 @@ import {
 } from "../../lib/execution-pools";
 import { ago } from "../../lib/format";
 import type { ModelConfigurationBody, ModelPurpose } from "../../lib/model-config";
-import { saveModelPurpose } from "../../lib/model-config-execution";
 import { typedModelProblem } from "../../lib/model-id-input";
 import { getSession, refreshAssistant, useStore } from "../../lib/store";
 import type { Machine, ModelPick, Session } from "../../lib/types";
@@ -36,7 +34,6 @@ import { PoolSlotsBoard, poolSlotsSummary, PoolUsageBadge, PoolUsedByLine, SlotR
 import {
   ALL_MACHINES_SCOPE,
   availableCliTools,
-  buildPurposePatch,
   clampPullMachineScope,
   classifyPool,
   classifyPoolModelFetchError,
@@ -603,8 +600,7 @@ export function PoolsStudioView({
 
   const findPrimaryPurpose = (spec: ExecutionPoolSlotSpec): ModelPurpose | undefined => findTargetPurposes(spec)[0];
 
-  // A slot stores a pool reference the server resolves at every start; a provider picked directly clears it and sets
-  // the purposes' own model settings, which are what runs with no pool.
+  // A slot stores a pool reference the server resolves at every start; clearing it falls back to the slot's default.
   const handleSlotChange = async (spec: ExecutionPoolSlotSpec, value: string) => {
     const label = t(spec.labelKey);
     const targets = findTargetPurposes(spec);
@@ -617,7 +613,6 @@ export function PoolsStudioView({
     setSlotBusy(spec.id);
     try {
       let appliedPool: ExecutionPoolView | undefined;
-      let appliedProvider = "";
       if (value.startsWith("pool:")) {
         const poolId = value.slice("pool:".length);
         const pool = pools.find((p) => p.id === poolId);
@@ -628,23 +623,8 @@ export function PoolsStudioView({
         }
         await saveSlotPool(spec, poolId, purposes);
         appliedPool = pool;
-      } else {
-        if (slotPoolId(spec, purposes, routingPools?.triagePoolId, routingPools?.namingPoolId)) {
-          await saveSlotPool(spec, "", purposes);
-        }
-        if (value.startsWith("provider:") && !poolOnlyRoutingSlot) {
-          const providerId = value.slice("provider:".length);
-          if (!eligibleProvidersForPurpose(primary, providers, spec.requiredKind).some((p) => p.id === providerId)) {
-            toast(t("execution.pool_slot_provider_incompatible", { slot: label }), "error");
-            return;
-          }
-          // The pool write moved the record's revision: patch from the purposes as they are now.
-          const fresh = new Map(((await api<ModelConfigurationBody>("/model-config")).purposes ?? []).map((p) => [p.id, p]));
-          for (const purpose of targets) {
-            await saveModelPurpose(fresh.get(purpose.id) ?? purpose, buildPurposePatch(fresh.get(purpose.id) ?? purpose, { providerId, model: "", effort: "", permissionMode: "" }));
-          }
-          appliedProvider = providerId;
-        }
+      } else if (slotPoolId(spec, purposes, routingPools?.triagePoolId, routingPools?.namingPoolId)) {
+        await saveSlotPool(spec, "", purposes);
       }
       toast(t("execution.pool_slot_saved", { slot: label }), "ok");
 
@@ -652,14 +632,12 @@ export function PoolsStudioView({
       // offer an immediate one-click connection switch instead of leaving the next chat send to fail with 400.
       const poolLauncher = appliedPool ? appliedPool.candidates?.[0]?.launcher || appliedPool.launcher || "" : "";
       const firstSpec = appliedPool ? appliedPool.candidates?.[0]?.spec ?? appliedPool.spec : undefined;
-      const targetLauncher = (appliedProvider || (poolLauncher ? `launcher.${poolLauncher}` : "")).replace(/^launcher\./, "");
-      if (spec.id === "chat" && targetLauncher) {
+      const targetLauncher = poolLauncher.replace(/^launcher\./, "");
+      if (spec.id === "chat" && appliedPool && targetLauncher) {
         const assistant = assistantInfo;
         const mainSession =
           assistant?.machine_id && assistant?.main ? getSession(assistant.machine_id, assistant.main) : undefined;
-        const targetEngine = agentId(
-          appliedPool ? poolPrimaryEngine(appliedPool) : providers.find((p) => p.id === appliedProvider)?.agent || targetLauncher,
-        );
+        const targetEngine = agentId(poolPrimaryEngine(appliedPool));
         const currentEngine = mainSession?.agent ? agentId(mainSession.agent) : "";
         if (mainSession && currentEngine && targetEngine && currentEngine !== targetEngine) {
           setPendingMainSwitch({
@@ -672,7 +650,7 @@ export function PoolsStudioView({
               ...(firstSpec?.model ? { model: firstSpec.model } : {}),
               ...(firstSpec?.effort ? { effort: firstSpec.effort } : {}),
             },
-            poolLabel: appliedPool?.name || appliedPool?.id || targetLauncher,
+            poolLabel: appliedPool.name || appliedPool.id || targetLauncher,
             fromEngine: agentName(currentEngine),
             toEngine: agentName(targetEngine),
           });
@@ -738,11 +716,7 @@ export function PoolsStudioView({
     const needKind = purpose ? requiredPoolKindForPurpose(purpose) : slot.requiredKind;
     const poolId = slotPoolId(slot, purposes, routingPools?.triagePoolId, routingPools?.namingPoolId);
     const currentPool = pools.find((p) => p.id === poolId) ?? null;
-    const ownProvider = purpose?.override?.provider || "";
-    const allowedProviders = poolOnlyRoutingSlot ? [] : eligibleProvidersForPurpose(purpose, providers, slot.requiredKind);
-    const currentVal = poolId
-      ? `pool:${poolId}`
-      : ownProvider && allowedProviders.some((p) => p.id === ownProvider) ? `provider:${ownProvider}` : "";
+    const currentVal = poolId ? `pool:${poolId}` : "";
     const emptyText = t(slot.inheritKey ?? "execution.pool_slot_no_pool");
     const currentSummary = poolId
       ? currentPool?.name || poolId
@@ -754,47 +728,27 @@ export function PoolsStudioView({
 
     return (
       <SlotRow key={slot.id} slotId={slot.id} label={label} hint={t(slot.hintKey)} apiOnly={needKind === "api"}>
-        {needKind === "api" && allowedPools.length === 0 && allowedProviders.length === 0 ? (
+        {needKind === "api" && allowedPools.length === 0 && !poolId ? (
           <Button size="sm" tone="secondary" icon="plus" onClick={newApiPool}>
             {t("execution.pool_slot_new_api")}
           </Button>
         ) : (
-          <>
-            {needKind === "api" && allowedPools.length === 0 && (
-              <Button size="sm" tone="quiet" icon="plus" onClick={newApiPool}>
-                {t("execution.pool_slot_new_api_short")}
-              </Button>
-            )}
-            <select
-              aria-label={label}
-              className={poolSelectClass}
-              value={currentVal}
-              disabled={slotBusy === slot.id || (!purpose && !poolOnlyRoutingSlot)}
-              onChange={(e) => void handleSlotChange(slot, e.target.value)}
-              title={t("execution.pool_slot_hint_current", { hint: t(slot.hintKey), current: currentSummary })}
-            >
-              <option value="">{emptyText}</option>
-              {poolId && !currentPool && <option value={`pool:${poolId}`}>{poolId}</option>}
-              {allowedPools.length > 0 && (
-                <optgroup label={t(needKind === "api" ? "execution.pool_optgroup_api_pools" : "execution.pool_optgroup_node_pools")}>
-                  {allowedPools.map((p) => (
-                    <option key={p.id} value={`pool:${p.id}`}>
-                      {p.name || p.id}
-                    </option>
-                  ))}
-                </optgroup>
-              )}
-              {allowedProviders.length > 0 && (
-                <optgroup label={t(needKind === "api" ? "execution.pool_optgroup_api_direct" : "execution.pool_optgroup_providers")}>
-                  {allowedProviders.map((pr) => (
-                    <option key={pr.id} value={`provider:${pr.id}`}>
-                      {pr.name || pr.id}
-                    </option>
-                  ))}
-                </optgroup>
-              )}
-            </select>
-          </>
+          <select
+            aria-label={label}
+            className={poolSelectClass}
+            value={currentVal}
+            disabled={slotBusy === slot.id || (!purpose && !poolOnlyRoutingSlot)}
+            onChange={(e) => void handleSlotChange(slot, e.target.value)}
+            title={t("execution.pool_slot_hint_current", { hint: t(slot.hintKey), current: currentSummary })}
+          >
+            <option value="">{emptyText}</option>
+            {poolId && !currentPool && <option value={`pool:${poolId}`}>{poolId}</option>}
+            {allowedPools.map((p) => (
+              <option key={p.id} value={`pool:${p.id}`}>
+                {p.name || p.id}
+              </option>
+            ))}
+          </select>
         )}
       </SlotRow>
     );

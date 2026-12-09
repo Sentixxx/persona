@@ -208,7 +208,6 @@
   "pool_slot_unavailable": "このハブはこのスロットのモデル設定を提供していません",
   "pool_slot_api_only": "「{slot}」は純 API プールのみ使えます",
   "pool_slot_node_only": "「{slot}」はノードプールのみ使えます",
-  "pool_slot_provider_incompatible": "そのプロバイダーでは「{slot}」を実行できません",
   "pool_slot_saved": "「{slot}」のプールを更新しました",
   "pool_board_title": "プールの使用先",
   "pool_board_summary": "{slots} 件中 {bound} 件を設定済み · リスト {panels} 件",
@@ -239,10 +238,5 @@
   "pool_slot_follows": "{follows} · {pool}",
   "pool_board_hint": "プールを使うすべての場所です。ここでの変更はすぐに保存されます。",
   "pool_kind_api_short": "API",
-  "pool_slot_new_api_short": "新規作成",
-  "pool_optgroup_api_pools": "純 API プール",
-  "pool_optgroup_node_pools": "ノードプール",
-  "pool_optgroup_api_direct": "API 直接接続",
-  "pool_optgroup_providers": "直接接続のプロバイダー / CLI",
   "pool_used_by_separator": "、"
 }

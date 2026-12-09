@@ -90,7 +90,7 @@ interface BoardProps {
   slots: ReturnType<typeof usePoolSlots>;
   ctx: PoolBindingContext;
   pools: readonly PoolPanelPool[];
-  /** Draws one binding slot's row (Studio's own control, which knows pools, providers and the main-chat switch);
+  /** Draws one binding slot's row (Studio's own control, which knows pools and the main-chat switch);
    *  SlotRow gives it the page's row layout. */
   renderBinding: (slot: PoolBindingSlot) => ReactNode;
   /** Drawn under the page's heading (Studio's main-chat switch banner). */
