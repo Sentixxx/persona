@@ -261,11 +261,14 @@ func (n *Node) orcaDispatchedRow(s *proto.Session, agyRuntime map[string]string)
 	if s.Agent != agyAgent {
 		return "", false
 	}
+	if s.ParentSessionID != "" || s.AskingParentSessionID() != "" {
+		return "", false
+	}
 	if s.IsSubagent && s.SourceInstanceID == agyRuntimeID {
 		return "", true
 	}
 	if id := agyRuntime[s.SessionID]; id != "" {
-		if row, _, ok := n.runtimes.agyPaneRuntimeRow(id); ok && row.IsSubagent {
+		if row, _, ok := n.runtimes.agyPaneRuntimeRow(id); ok && row.IsSubagent && row.ParentSessionID == "" && row.AskingParentSessionID() == "" {
 			return "", true
 		}
 	}

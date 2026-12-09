@@ -215,3 +215,61 @@ func TestAgyGonePanePlaceholderResolvesToCompanion(t *testing.T) {
 		t.Fatalf("session.close on gone placeholder closed companion session: %v", got)
 	}
 }
+
+func TestRewriteAgySubagentParentsAndOrcaIsolation(t *testing.T) {
+	parentConv := agyAgent + "-11111111-1111-4111-8111-111111111111"
+	parentPane := agyAgent + "-herdr-core-t1s6"
+	childConv := agyAgent + "-22222222-2222-4222-8222-222222222222"
+	blockedChildConv := agyAgent + "-33333333-3333-4333-8333-333333333333"
+	orcaWorkerConv := agyAgent + "-44444444-4444-4444-8444-444444444444"
+
+	blockedChild := proto.Session{
+		SessionID:        blockedChildConv,
+		Agent:            agyAgent,
+		SourceInstanceID: agyRuntimeID,
+		Status:           proto.StatusBlocked,
+	}
+	blockedChild.SetAskingParentSessionID(parentConv)
+
+	list := []proto.Session{
+		{SessionID: parentPane, Agent: agyAgent},
+		{
+			SessionID:        childConv,
+			Agent:            agyAgent,
+			SourceInstanceID: agyRuntimeID,
+			IsSubagent:       true,
+			ParentSessionID:  parentConv,
+			RootSessionID:    parentConv,
+		},
+		blockedChild,
+		{
+			SessionID:        orcaWorkerConv,
+			Agent:            agyAgent,
+			SourceInstanceID: agyRuntimeID,
+			IsSubagent:       true,
+		},
+	}
+
+	agyRuntimeIDs := map[string]string{
+		parentPane: parentConv,
+	}
+	rewriteAgySubagentParents(list, agyRuntimeIDs)
+
+	if list[1].ParentSessionID != parentPane || list[1].RootSessionID != parentPane {
+		t.Fatalf("child parent/root = %q/%q, want %q/%q", list[1].ParentSessionID, list[1].RootSessionID, parentPane, parentPane)
+	}
+	if got := list[2].AskingParentSessionID(); got != parentPane {
+		t.Fatalf("blocked child asking_parent_session_id = %q, want %q", got, parentPane)
+	}
+
+	n := &Node{}
+	if _, ok := n.orcaDispatchedRow(&list[1], agyRuntimeIDs); ok {
+		t.Fatalf("native agy subagent with parent_session_id should not be classified as Orca worker")
+	}
+	if _, ok := n.orcaDispatchedRow(&list[2], agyRuntimeIDs); ok {
+		t.Fatalf("blocked native agy subagent with asking_parent_session_id should not be classified as Orca worker")
+	}
+	if _, ok := n.orcaDispatchedRow(&list[3], agyRuntimeIDs); !ok {
+		t.Fatalf("Orca worker without parent_session_id should still be classified as Orca worker")
+	}
+}

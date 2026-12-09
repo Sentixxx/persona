@@ -713,7 +713,8 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 	}
 	out = out[:j]
 	n.nameAgyAliases(out, agyConversations) // the ids an agy conversation went by, on the row listing it (agyaliases.go)
-	n.markAgyStopped(out, agyRuntimeIDs)    // and one the user closed, stopped by them (agystopped.go)
+	rewriteAgySubagentParents(out, agyRuntimeIDs)
+	n.markAgyStopped(out, agyRuntimeIDs) // and one the user closed, stopped by them (agystopped.go)
 	n.markAgyExited(out)                    // and one whose agy CLI exited outside Persona, offline (agyexited.go)
 	// The desktop app's sessions once each: a transcript one went on from folds into its current row (#14394).
 	if folds := n.offlineFolds(); len(folds.earlier) > 0 {

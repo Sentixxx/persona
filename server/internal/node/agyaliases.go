@@ -124,3 +124,44 @@ func (n *Node) rememberAgyPanes(panes map[string]string, now time.Time) map[stri
 	}
 	return earlier
 }
+
+// rewriteAgySubagentParents rewrites agy subagent parent references (parent_session_id,
+// root_session_id, asking_parent_session_id) from the Antigravity companion's agy-<uuid> id
+// to the active pane session id (agy-<workspace>-<pane>) when that pane owns and lists the
+// parent conversation in this pass.
+func rewriteAgySubagentParents(list []proto.Session, agyRuntimeIDs map[string]string) {
+	if len(list) == 0 || len(agyRuntimeIDs) == 0 {
+		return
+	}
+	listed := make(map[string]bool, len(list))
+	for i := range list {
+		if id := list[i].SessionID; strings.HasPrefix(id, agyAgent+"-") {
+			listed[id] = true
+		}
+	}
+	paneByRuntime := make(map[string]string, len(agyRuntimeIDs))
+	for paneID, runtimeID := range agyRuntimeIDs {
+		if runtimeID == "" || !listed[paneID] {
+			continue
+		}
+		if prev, exists := paneByRuntime[runtimeID]; exists && prev != paneID {
+			paneByRuntime[runtimeID] = ""
+			continue
+		}
+		paneByRuntime[runtimeID] = paneID
+	}
+	for i := range list {
+		s := &list[i]
+		if target := paneByRuntime[s.ParentSessionID]; target != "" && target != s.SessionID {
+			s.ParentSessionID = target
+		}
+		if target := paneByRuntime[s.RootSessionID]; target != "" && target != s.SessionID {
+			s.RootSessionID = target
+		}
+		if asking := s.AskingParentSessionID(); asking != "" {
+			if target := paneByRuntime[asking]; target != "" && target != s.SessionID {
+				s.SetAskingParentSessionID(target)
+			}
+		}
+	}
+}

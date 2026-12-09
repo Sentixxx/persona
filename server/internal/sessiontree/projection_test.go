@@ -492,4 +492,12 @@ func TestEffectiveTreeStateAndArchivedKanbanColumn(t *testing.T) {
 	if f.Counts.Attention != 0 || f.Counts.Unread != 1 {
 		t.Fatalf("unexpected counts for idle parent + unread child: %+v", f.Counts)
 	}
+
+	// Blocked subagent whose parent moved to asking_parent_session_id stays attached under its parent.
+	blockedChild := proto.Session{MachineID: "local", SessionID: "c-blocked", Status: proto.StatusBlocked, State: "needs_you", UpdatedAt: now}
+	blockedChild.SetAskingParentSessionID("p-1")
+	fb := sessiontree.ProjectForest(nil, []proto.Session{idleParent, blockedChild}, proto.SessionTreeQuery{Scope: sessiontree.ScopeLive})
+	if len(fb.Trees) != 1 || len(fb.Trees[0].Children) != 1 || fb.Trees[0].Children[0].Node.SessionID != "c-blocked" {
+		t.Fatalf("blocked subagent with asking_parent_session_id should attach under parent: %+v", fb.Trees)
+	}
 }

@@ -2,6 +2,21 @@ import{statSync}from"node:fs";import{DatabaseSync}from"node:sqlite";const BASE_C
 
 // Orca dispatches workers with this first-prompt preamble; their results belong to the coordinator.
 export const ORCA_WORKER_PREAMBLE = "You are working inside Orca, a multi-agent IDE. You are a dispatched worker.";
+const SUBAGENT_SENDER_RE = /\bsender=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b/i;
+export function subagentParentOf(steps) {
+  if (!Array.isArray(steps)) return "";
+  for (const step of steps) {
+    if (!step || typeof step !== "object") continue;
+    const t = String(step.type || "").trim().toUpperCase();
+    const s = String(step.source || "").trim().toUpperCase();
+    if (!t && !s) continue;
+    if (!isAgentIntroducedHead([step])) return "";
+    if (typeof step.content !== "string") return "";
+    const m = SUBAGENT_SENDER_RE.exec(step.content);
+    return m ? m[1].toLowerCase() : "";
+  }
+  return "";
+}
 export function isOrcaWorkerHead(steps) {
   if (!Array.isArray(steps)) return false;
   for (const step of steps) {

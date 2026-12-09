@@ -318,6 +318,7 @@ func LiveParentCandidates(ls proto.Session) []NodeKey {
 	// multi-level herdr dispatch trees (Lead -> Worker -> Reviewer) preserve true depth.
 	add(ls.MachineID, ls.ParentAgentID())
 	add(cmp.Or(ls.ParentMachineID(), ls.MachineID), ls.ParentSessionID)
+	add(cmp.Or(ls.ParentMachineID(), ls.MachineID), ls.AskingParentSessionID())
 	add(ls.MachineID, ls.ParentThreadID)
 	add(cmp.Or(ls.FoldedUnderMachineID(), ls.MachineID), ls.FoldedUnder())
 	return keys
