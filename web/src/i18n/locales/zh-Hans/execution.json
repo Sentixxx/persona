@@ -200,7 +200,7 @@
   "pool_slot_naming": "自动命名",
   "pool_slot_naming_hint": "会话自动命名所用纯 API 能力池（无状态）",
   "pool_slot_naming_inherit": "跟随分拣池",
-  "pool_slot_no_pool": "不使用能力池（按模型设置）",
+  "pool_slot_unset": "未选择",
   "pool_slot_hint_current": "{hint} · 当前：{current}",
   "pool_slot_kind_api": "仅限纯 API 池",
   "pool_slot_kind_node": "节点池",

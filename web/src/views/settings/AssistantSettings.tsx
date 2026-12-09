@@ -81,6 +81,7 @@ function useAssistantPoolBindingData(manager?: string) {
       toast(t("execution.pool_slot_unavailable"), "error");
       return;
     }
+    if (!poolId && !slot.inheritKey) return;
     const pool = poolId ? pools.find((p) => p.id === poolId) : undefined;
     if (poolId && (!pool || (pool.kind === "api" ? "api" : "node") !== slot.requiredKind)) {
       toast(t(slot.requiredKind === "api" ? "execution.pool_slot_api_only" : "execution.pool_slot_node_only", { slot: label }), "error");
@@ -118,7 +119,7 @@ function PoolBindingRow({
   const summary = currentValue
     ? currentPool?.name || currentValue
     : formatReadablePurposeBinding(purpose, null, binding.providers);
-  const emptyOption = t(slot.inheritKey ?? "execution.pool_slot_no_pool");
+  const emptyOption = t(slot.inheritKey ?? "execution.pool_slot_unset");
 
   return (
     <Row
@@ -146,7 +147,11 @@ function PoolBindingRow({
           onChange={(e) => void binding.handleBind(slot, e.target.value)}
           className="w-full min-w-0 max-w-[240px] rounded-control bg-field px-3 py-2 text-[13px] text-ink shadow-inset-field sm:w-auto [@media(pointer:coarse)]:min-h-11"
         >
-          <option value="">{emptyOption}</option>
+          {slot.inheritKey ? (
+            <option value="">{emptyOption}</option>
+          ) : (
+            !currentValue && <option value="" disabled>{emptyOption}</option>
+          )}
           {currentValue && !currentPool && <option value={currentValue}>{currentValue}</option>}
           {allowedPools.map((p) => {
             const specModel = poolCandidatesOf(p)[0]?.spec?.model;

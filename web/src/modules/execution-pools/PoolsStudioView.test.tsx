@@ -658,6 +658,14 @@ describe("PoolsStudioView local sign-in model alignment", () => {
     expect(superviseSelect).toBeTruthy();
     expect(Array.from(superviseSelect.options).map((o) => o.value)).toEqual(["", "pool:node-only"]);
     expect(superviseSelect.querySelectorAll("optgroup")).toHaveLength(0);
+    // Required slots without inheritance never offer an enabled "no pool" option: unset has a disabled placeholder, bound has pools only.
+    const chatSelect = host.querySelector('[data-pool-slot="chat"] select') as HTMLSelectElement;
+    expect(Array.from(chatSelect.options).map((o) => [o.value, o.disabled])).toEqual([
+      ["", true],
+      ["pool:node-only", false],
+    ]);
+    const triageSelect = host.querySelector('[data-pool-slot="triage"] select') as HTMLSelectElement;
+    expect(Array.from(triageSelect.options).map((o) => o.value)).toEqual(["pool:triage-api", "pool:naming-old", "pool:naming-new"]);
 
     await act(async () => {
       namingSelect.value = "pool:naming-new";

@@ -623,8 +623,10 @@ export function PoolsStudioView({
         }
         await saveSlotPool(spec, poolId, purposes);
         appliedPool = pool;
-      } else if (slotPoolId(spec, purposes, routingPools?.triagePoolId, routingPools?.namingPoolId)) {
+      } else if (spec.inheritKey && slotPoolId(spec, purposes, routingPools?.triagePoolId, routingPools?.namingPoolId)) {
         await saveSlotPool(spec, "", purposes);
+      } else {
+        return;
       }
       toast(t("execution.pool_slot_saved", { slot: label }), "ok");
 
@@ -702,11 +704,11 @@ export function PoolsStudioView({
     if (!slot.write) {
       // A slot the hub keeps no pool for: it runs where the slot it follows runs.
       const followed = effectiveSlotPool(slot, slotCtx).poolId;
-      const followedName = followed ? pools.find((p) => p.id === followed)?.name || followed : t("execution.pool_slot_no_pool");
+      const followedName = followed ? pools.find((p) => p.id === followed)?.name || followed : t("execution.pool_slot_unset");
       return (
         <SlotRow key={slot.id} slotId={slot.id} label={label} hint={t(slot.hintKey)} readOnly>
           <span className="text-[12.5px] text-ink-3">
-            {t("execution.pool_slot_follows", { follows: t(slot.inheritKey ?? "execution.pool_slot_no_pool"), pool: followedName })}
+            {t("execution.pool_slot_follows", { follows: t(slot.inheritKey ?? "execution.pool_slot_unset"), pool: followedName })}
           </span>
         </SlotRow>
       );
@@ -717,7 +719,7 @@ export function PoolsStudioView({
     const poolId = slotPoolId(slot, purposes, routingPools?.triagePoolId, routingPools?.namingPoolId);
     const currentPool = pools.find((p) => p.id === poolId) ?? null;
     const currentVal = poolId ? `pool:${poolId}` : "";
-    const emptyText = t(slot.inheritKey ?? "execution.pool_slot_no_pool");
+    const emptyText = t(slot.inheritKey ?? "execution.pool_slot_unset");
     const currentSummary = poolId
       ? currentPool?.name || poolId
       : poolOnlyRoutingSlot
@@ -741,7 +743,11 @@ export function PoolsStudioView({
             onChange={(e) => void handleSlotChange(slot, e.target.value)}
             title={t("execution.pool_slot_hint_current", { hint: t(slot.hintKey), current: currentSummary })}
           >
-            <option value="">{emptyText}</option>
+            {slot.inheritKey ? (
+              <option value="">{emptyText}</option>
+            ) : (
+              !poolId && <option value="" disabled>{emptyText}</option>
+            )}
             {poolId && !currentPool && <option value={`pool:${poolId}`}>{poolId}</option>}
             {allowedPools.map((p) => (
               <option key={p.id} value={`pool:${p.id}`}>

@@ -202,7 +202,7 @@
   "pool_slot_naming": "Auto-naming",
   "pool_slot_naming_hint": "Pure API pool for automatic session naming (stateless)",
   "pool_slot_naming_inherit": "Follow sorting pool",
-  "pool_slot_no_pool": "No pool (model settings)",
+  "pool_slot_unset": "Not set",
   "pool_slot_hint_current": "{hint} · Now: {current}",
   "pool_slot_kind_api": "Pure API pools only",
   "pool_slot_kind_node": "Node pools",
