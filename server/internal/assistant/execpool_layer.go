@@ -205,6 +205,9 @@ func (s *Service) applyTaskPoolWithSupervisor(ctx context.Context, t *PlanTask, 
 	if !explicitPool && strings.TrimSpace(t.Launcher) == "" && strings.TrimSpace(t.Model) == "" && strings.TrimSpace(t.Tier) == "" {
 		pathHint := cmp.Or(strings.TrimSpace(t.Cwd), strings.TrimSpace(t.Repo), strings.TrimSpace(t.Project))
 		poolID = s.routedPoolForWork(ctx, t.Machine, pathHint, cmp.Or(strings.TrimSpace(t.Supervisor), strings.TrimSpace(supervisor)))
+		if poolID == "" {
+			poolID = s.purposeLaunchPool(ctx, "agent.new")
+		}
 	}
 	if poolID == "" {
 		return nil
@@ -233,11 +236,16 @@ func (s *Service) applyTaskPoolWithSupervisor(ctx context.Context, t *PlanTask, 
 		ctx, poolID, t.Project, cwdHint, t.Machine, sticky, t.Model, t.Effort,
 	)
 	if err != nil {
-		if !explicitPool {
-			s.logf("routed pool %s skipped for %q on %q (%v); falling back to purpose defaults", poolID, cmp.Or(cwdHint, t.Project), t.Machine, err)
-			return nil
+		// When the pool conflicts with the task's project/machine placement, prefer cloning the task's repository onto
+		// a pool machine that supports node-prepared workspaces; otherwise fail the dispatch.
+		if clonedMachine, clonedCwd, clonedLauncher, clonedModel, clonedEffort, clonedSpeed, clonedPerm, ok := s.tryResolvePoolViaClone(ctx, t, poolID, sticky); ok {
+			machine, cwd, launcher, model, effort, speed, permMode = clonedMachine, clonedCwd, clonedLauncher, clonedModel, clonedEffort, clonedSpeed, clonedPerm
+			if t.Workspace == nil || t.Workspace.Mode == workspaceNone {
+				t.Workspace = &TaskWorkspace{Mode: workspaceNew}
+			}
+		} else {
+			return err
 		}
-		return err
 	}
 	t.Pool = poolID
 	t.Machine = machine
@@ -266,6 +274,57 @@ func (s *Service) applyTaskPoolWithSupervisor(ctx context.Context, t *PlanTask, 
 		t.Permission, t.CallerPermission = mode, &mode
 	}
 	return nil
+}
+
+// taskHasCloneableRepository reports whether the task carries a linked repository with a clone URL that a node can
+// clone automatically into a new task workspace.
+func (s *Service) taskHasCloneableRepository(ctx context.Context, t PlanTask) bool {
+	if t.Workspace != nil && t.Workspace.Mode != workspaceNone && t.Workspace.Mode != workspaceNew {
+		return false
+	}
+	todoID := firstNonEmpty(t.TodoID, t.ReuseTodo, t.ReservedTodoID)
+	if todoID == "" {
+		return false
+	}
+	set, err := s.savedTodoRepositories(ctx, todoID)
+	if err != nil {
+		return false
+	}
+	for _, row := range set.Repositories {
+		if row.SourceSnapshot.CloneURL != "" && automaticWorkspaceRepository(row) {
+			return true
+		}
+	}
+	return false
+}
+
+// taskCanCloneOnMachine reports whether the task has a cloneable repository and machine can prepare a cloned workspace.
+func (s *Service) taskCanCloneOnMachine(ctx context.Context, t PlanTask, machine string) bool {
+	if strings.TrimSpace(machine) == "" || !s.taskHasCloneableRepository(ctx, t) {
+		return false
+	}
+	support, err := s.backendWorkspaceCapabilities(ctx, machine, "", "")
+	return err == nil && nodePreparesTaskWorkspaces(support)
+}
+
+// tryResolvePoolViaClone resolves poolID without conflicting project/machine placement constraints when the task can
+// clone its repository onto a pool machine that supports node-prepared workspaces.
+func (s *Service) tryResolvePoolViaClone(ctx context.Context, t *PlanTask, poolID, sticky string) (
+	machine, cwd, launcher, model, effort, speed, permMode string, ok bool,
+) {
+	if !s.taskHasCloneableRepository(ctx, *t) {
+		return "", "", "", "", "", "", "", false
+	}
+	machine, cwd, launcher, model, effort, speed, permMode, err := s.execPools.ResolveTask(
+		ctx, poolID, "", "", "", sticky, t.Model, t.Effort,
+	)
+	if err != nil || strings.TrimSpace(machine) == "" {
+		return "", "", "", "", "", "", "", false
+	}
+	if !s.taskCanCloneOnMachine(ctx, *t, machine) {
+		return "", "", "", "", "", "", "", false
+	}
+	return machine, cwd, launcher, model, effort, speed, permMode, true
 }
 
 // withPoolLimit applies an execution pool's max_concurrent_tasks cap as a synthetic launcher group when no explicit

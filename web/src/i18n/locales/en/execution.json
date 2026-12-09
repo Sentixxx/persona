@@ -194,6 +194,7 @@
   "pool_slot_chat_hint": "Everyday conversations with the assistant and its main conversation",
   "pool_slot_agent": "Default Agent",
   "pool_slot_agent_hint": "Where new coding or research Agents run by default",
+  "pool_slot_agent_inherit": "Follow main chat",
   "pool_slot_triage": "Sorting and light calls",
   "pool_slot_triage_hint": "Inbox sorting, session triage, and quick decisions (stateless)",
   "pool_slot_supervise": "Background supervision",

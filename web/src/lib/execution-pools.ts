@@ -282,7 +282,7 @@ const triagePool = (ctx: PoolBindingContext) =>
  *  reference the server resolves at every start (docs/assistant/execution-pools.md "Assistant purposes"). */
 export const PRIMARY_POOL_SLOTS: readonly ExecutionPoolSlotSpec[] = [
   purposePoolSlot({ id: "chat", group: "assistant", order: 10, labelKey: "execution.pool_slot_chat", hintKey: "execution.pool_slot_chat_hint", purposeIds: ["assistant.main", "assistant"], requiredKind: "node" }),
-  purposePoolSlot({ id: "agent", group: "assistant", order: 20, labelKey: "execution.pool_slot_agent", hintKey: "execution.pool_slot_agent_hint", purposeIds: ["agent.new"], requiredKind: "node" }),
+  purposePoolSlot({ id: "agent", group: "assistant", order: 20, labelKey: "execution.pool_slot_agent", hintKey: "execution.pool_slot_agent_hint", inheritKey: "execution.pool_slot_agent_inherit", inheritFrom: "chat", purposeIds: ["agent.new"], requiredKind: "node" }),
   {
     id: "triage",
     group: "background",

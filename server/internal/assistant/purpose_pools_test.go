@@ -169,6 +169,12 @@ func TestPurposePoolResolvesAtStart(t *testing.T) {
 	if pool := s.purposeLaunchPool(ctx, purposeSupervise); pool != "chat" {
 		t.Fatalf("the supervisor follows the main chat's pool: %q", pool)
 	}
+	if pool := s.purposeLaunchPool(ctx, "agent.new"); pool != "chat" {
+		t.Fatalf("default agent follows the main chat's pool: %q", pool)
+	}
+	if pool := s.purposeLaunchPool(ctx, purposeLarkAgent); pool != "chat" {
+		t.Fatalf("lark agent follows default agent -> main chat's pool: %q", pool)
+	}
 	if pool, own := s.leaderPool(ctx, assistantwire.LeaderSettings{}); pool != "chat" || own {
 		t.Fatalf("a leader with no pool follows the assistant's: %q %v", pool, own)
 	}
@@ -247,19 +253,29 @@ func TestApplyTaskPoolInheritsRoutedAndTopologyPool(t *testing.T) {
 		t.Fatalf("explicit tier should not inherit routed pool: %+v", tiered)
 	}
 
-	// Explicit machine outside an implicitly routed pool falls back cleanly instead of failing the plan.
+	// Explicit machine outside an implicitly routed pool with no cloneable repository fails closed.
 	otherMachine := PlanTask{Machine: "m2", Repo: "/repo/demo"}
-	if err := s.applyTaskPool(ctx, &otherMachine); err != nil {
-		t.Fatalf("implicit routed pool mismatch should fall back, got err: %v", err)
-	}
-	if otherMachine.Pool != "" || otherMachine.Machine != "m2" {
-		t.Fatalf("unexpected mutation on fallback: pool=%q machine=%q", otherMachine.Pool, otherMachine.Machine)
+	if err := s.applyTaskPool(ctx, &otherMachine); err == nil {
+		t.Fatal("implicit routed pool mismatch without cloneable repo must fail")
 	}
 
 	// Explicit pool on an incompatible machine still fails closed.
 	explicitBad := PlanTask{Pool: "work-pool", Machine: "m2", Cwd: "/repo/demo"}
 	if err := s.applyTaskPool(ctx, &explicitBad); err == nil {
 		t.Fatal("explicit pool on incompatible machine must fail")
+	}
+
+	// When no project route matches, a task without pool/launcher/model/tier inherits the main chat's pool via agent.new.
+	rev := purposeOf(t, s, purposeMain).Revision
+	if r := modelRequest(s, "PATCH", purposeMain, fmt.Sprintf(`{"revision":%d,"pool":"work-pool"}`, rev)); r.Code != 200 {
+		t.Fatalf("set main pool = %d %s", r.Code, r.Body)
+	}
+	unrouted := PlanTask{Cwd: "/repo/other"}
+	if err := s.applyTaskPool(ctx, &unrouted); err != nil {
+		t.Fatalf("applyTaskPool(main fallback): %v", err)
+	}
+	if unrouted.Pool != "work-pool" || unrouted.Machine != "m1" {
+		t.Fatalf("unrouted task = pool:%q machine:%q, want work-pool on m1", unrouted.Pool, unrouted.Machine)
 	}
 }
 

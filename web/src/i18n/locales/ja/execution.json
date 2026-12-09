@@ -192,6 +192,7 @@
   "pool_slot_chat_hint": "アシスタントとの日常の会話とメインの会話",
   "pool_slot_agent": "既定のエージェント",
   "pool_slot_agent_hint": "新しいコーディング・調査エージェントの既定の実行先",
+  "pool_slot_agent_inherit": "メインチャットに従う",
   "pool_slot_triage": "仕分けと軽い処理",
   "pool_slot_triage_hint": "受信箱の仕分け、会話の振り分け、簡単な判断（ステートレス）",
   "pool_slot_supervise": "バックグラウンド監督",

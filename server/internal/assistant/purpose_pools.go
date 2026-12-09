@@ -17,7 +17,7 @@ import (
 // the pool's options: every start resolves it, so the pool's other options, computers and checks stay in effect.
 //
 //   - assistant.main, agent.new and assistant.supervise keep a node pool on their model record (modelRecord.Pool);
-//     assistant.supervise without one of its own and without a model of its own follows assistant.main's.
+//     agent.new and assistant.supervise without one of their own and without a model of their own follow assistant.main's.
 //   - Sorting and light calls (inbox.triage and its uses, agent.delegate) run on the one API pool session routing
 //     names (SessionRoutingConfig.TriagePoolID).
 //
@@ -71,11 +71,11 @@ func (s *Service) purposeLaunchPool(ctx context.Context, id string) string {
 		if err != nil {
 			return ""
 		}
-		if r.Pool != "" || id != purposeSupervise {
+		if r.Pool != "" || id == purposeMain {
 			return r.Pool.String()
 		}
 		if r.Binding != (ModelBinding{}) {
-			return "" // the supervisor's own model, set apart from the main chat's
+			return "" // the purpose's own model, set apart from the main chat's
 		}
 		return s.purposeLaunchPool(ctx, purposeMain)
 	}

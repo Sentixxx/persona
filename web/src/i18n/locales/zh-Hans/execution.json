@@ -192,6 +192,7 @@
   "pool_slot_chat_hint": "与助理日常对话及主会话执行",
   "pool_slot_agent": "默认 Agent",
   "pool_slot_agent_hint": "派发编码或研发 Agent 时的默认执行池",
+  "pool_slot_agent_inherit": "跟随主对话",
   "pool_slot_triage": "分拣与轻任务",
   "pool_slot_triage_hint": "收件箱分类、会话分拣与轻决策（无状态）",
   "pool_slot_supervise": "后台督办",
