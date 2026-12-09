@@ -184,7 +184,7 @@ export function selectBranchVersion(group: BranchGroup, targetIndex: number): Br
 
 const KNOWN_FEED_KINDS = new Set<string>([
   "plan", "task", "answered", "receipt", "routed", "today", "message", "view",
-  "review", "report", "notice", "brief", "inbox_suggestion", "urgent_call", "machine_handoff",
+  "review", "report", "notice", "brief", "inbox_suggestion", "urgent_call", "machine_handoff", "escalated_ask",
 ]);
 
 /** Converts BranchPayload.feed entries into renderable FeedItem entries for ChatView's displayLines(). */

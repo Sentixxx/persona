@@ -250,5 +250,12 @@
   "time_hours": "{count} 時間",
   "time_days": "{count} 日",
   "time_left_under_minute": "残り 1 分未満",
-  "time_just_overdue": "期限を過ぎたところです"
+  "time_just_overdue": "期限を過ぎたところです",
+  "escalated_chosen": "選択済み: {answer}",
+  "escalated_withdrawn": "元のセッションで続行されたため取り下げられました",
+  "escalated_session_working": "元のセッションで処理中",
+  "escalated_session_done": "元のセッションで完了: {line}",
+  "escalated_session_done_short": "元のセッションで完了",
+  "escalated_expired": "カードの有効期限が切れました",
+  "escalated_cancelled": "カードはキャンセルされました"
 }

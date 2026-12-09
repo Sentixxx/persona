@@ -268,5 +268,12 @@
   "time_days_one": "{count} day",
   "time_days_other": "{count} days",
   "time_left_under_minute": "under a minute left",
-  "time_just_overdue": "just past due"
+  "time_just_overdue": "just past due",
+  "escalated_chosen": "Chosen: {answer}",
+  "escalated_withdrawn": "Continued in session; card withdrawn",
+  "escalated_session_working": "Continuing in session",
+  "escalated_session_done": "Completed in session: {line}",
+  "escalated_session_done_short": "Completed in session",
+  "escalated_expired": "Card expired",
+  "escalated_cancelled": "Card cancelled"
 }

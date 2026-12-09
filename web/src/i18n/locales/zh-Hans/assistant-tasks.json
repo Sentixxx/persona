@@ -250,5 +250,12 @@
   "time_hours": "{count} 小时",
   "time_days": "{count} 天",
   "time_left_under_minute": "不到 1 分钟",
-  "time_just_overdue": "刚过截止"
+  "time_just_overdue": "刚过截止",
+  "escalated_chosen": "已选择：{answer}",
+  "escalated_withdrawn": "已在原会话继续，卡片已撤回",
+  "escalated_session_working": "已在原会话继续处理中",
+  "escalated_session_done": "已在原会话完成：{line}",
+  "escalated_session_done_short": "已在原会话完成",
+  "escalated_expired": "卡片已过期",
+  "escalated_cancelled": "卡片已取消"
 }

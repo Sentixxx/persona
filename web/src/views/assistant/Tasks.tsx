@@ -325,6 +325,8 @@ export const FeedLineView = memo(function FeedLineView({ item, simplified = fals
     case "urgent_call":
       // an urgent call (docs/assistant/urgent-call.md): its row, loaded with the first one
       return <Suspense fallback={null}><LazyUrgentCallLine item={item} /></Suspense>;
+    case "escalated_ask":
+      return <Suspense fallback={null}><LazyEscalatedAskLine item={item} /></Suspense>;
     case "notice": {
       // a line the hub wrote (#4305): small and centered, as the chat's own notices
       const text = feedNotice(item);
@@ -463,6 +465,7 @@ const LazyMessageDraft = lazy(() => import("./MessageDraft"));
 // a hand-off conversation's write-back (#5932): loaded with the first such card
 const LazyHandoffCard = lazy(() => import("./HandoffCard").then((m) => ({ default: m.HandoffCard })));
 const LazyMachineHandoffLine = lazy(() => import("./MachineHandoffLine"));
+const LazyEscalatedAskLine = lazy(() => import("./EscalatedAskLine"));
 const LazyUrgentCallLine = lazy(() => import("./UrgentCallLine").then((m) => ({ default: m.UrgentCallLine })));
 export const draftTasks = { useTodo, useTaskNow, progressOf, TaskMark, openTask };
 

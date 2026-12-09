@@ -260,6 +260,17 @@ type SnapshotAsked struct {
 	At       time.Time
 }
 
+// SnapshotEscalatedOutcome is a recent terminal outcome of an ask_escalate card (answered, withdrawn, or expired)
+// surfaced passively in the next live snapshot without proactively waking the assistant.
+type SnapshotEscalatedOutcome struct {
+	InteractionID string
+	SessionTitle  string
+	TodoID        string
+	State         string
+	Answer        string
+	At            time.Time
+}
+
 // SnapshotRoutine is a daily scheduled task (morning brief, evening brief…): its rule, and how its last run went (LastAt zero: it never
 // ran). LastStatus is the run's status (ok / failed / skipped), LastWhy why it failed or was skipped, in short.
 type SnapshotRoutine struct {
@@ -426,6 +437,8 @@ type Snapshot struct {
 	// Asked: the assistant's ask_user questions nobody answered in time, now to-dos waiting for the user's call (#1617),
 	// oldest first.
 	Asked []SnapshotAsked
+	// EscalatedOutcomes: recent terminal outcomes of ask_escalate cards, passively surfaced on the next turn.
+	EscalatedOutcomes []SnapshotEscalatedOutcome
 	// Unaccepted: deployed tasks the user has not passed yet (their "Please verify" ask, with a Lark card or without) (#2768), and
 	// supervised tasks' conclusions the user has not answered (#1226), oldest first; the morning briefing brings them up again.
 	Unaccepted      []SnapshotAccept

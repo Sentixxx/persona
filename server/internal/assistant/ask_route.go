@@ -107,11 +107,16 @@ func (r *askRoute) nextStep(start int, eligible []bool) int {
 // escalationBook keeps which cards the user got through an escalation, so their answers become the task's decisions.
 type escalationBook struct {
 	escalated map[string]escalatedCard // by interaction id
+	outcomes  []escalatedOutcome       // recent terminal outcomes for passive snapshot context
 }
 
 type escalatedCard struct {
-	todo string
-	at   time.Time
+	todo         string
+	conversation string
+	machineID    string
+	sessionID    string
+	sessionTitle string
+	at           time.Time
 }
 
 // maxDialogChoices is how many of a terminal dialog's choices its text names (the bot's card shows as many buttons).
@@ -803,7 +808,13 @@ func (s *Service) ringAsks(todo string, ids []string, d *proto.Delegate, esc esc
 		}
 	}
 	for _, ix := range list {
-		s.askUp.escalated[ix.ID] = escalatedCard{todo: todo, at: now}
+		s.askUp.escalated[ix.ID] = escalatedCard{
+			todo:         todo,
+			machineID:    ix.MachineID,
+			sessionID:    ix.SessionID,
+			sessionTitle: strings.TrimSpace(ix.SessionTitle),
+			at:           now,
+		}
 	}
 	s.fleet.mu.Unlock()
 	sort.Slice(list, func(i, j int) bool { return list[i].CreatedAt.Before(list[j].CreatedAt) })
@@ -965,7 +976,14 @@ func (s *Service) toolAskEscalate(ctx context.Context, self string, args json.Ra
 			Session: short(ix.SessionID), Text: noticeAsk(ix)})
 	}
 	for _, ix := range rung {
+		s.fleet.mu.Lock()
+		if c, ok := s.askUp.escalated[ix.ID]; ok {
+			c.conversation = self
+			s.askUp.escalated[ix.ID] = c
+		}
+		s.fleet.mu.Unlock()
 		s.recordAskEscalation(ix, self, t.ID, recommend, esc)
+		s.appendEscalatedAskFeed(ctx, self, t.ID, ix, d)
 	}
 	if !main {
 		// The main conversation knows the user was asked, and what this leader recommends: it does not ask again.
@@ -1225,12 +1243,29 @@ func (s *Service) escalateStandaloneAsk(ctx context.Context, self, id string, d 
 	p.route, p.told, p.handedToOwner = nil, true, true
 	p.ix.Delegating, p.ix.Delegate, p.ix.PushLevel = ix.Delegating, ix.Delegate, ix.PushLevel
 	p.ix.EscalationChain, p.ix.EscalatedTo = ix.EscalationChain, ix.EscalatedTo
+	if s.askUp.escalated == nil {
+		s.askUp.escalated = map[string]escalatedCard{}
+	}
+	now := time.Now()
+	for eid, c := range s.askUp.escalated {
+		if now.Sub(c.at) > escalatedKeep {
+			delete(s.askUp.escalated, eid)
+		}
+	}
+	s.askUp.escalated[ix.ID] = escalatedCard{
+		conversation: self,
+		machineID:    ix.MachineID,
+		sessionID:    ix.SessionID,
+		sessionTitle: strings.TrimSpace(ix.SessionTitle),
+		at:           now,
+	}
 	s.fleet.mu.Unlock()
 
 	s.retireRoutedCardWakes(ctx, self, id, route)
 	s.tellRungAsks([]proto.Interaction{ix}, true, nil, esc)
 	s.publishSessions(ix.MachineID)
 	s.recordAskEscalation(ix, self, "", d.Recommend, esc)
+	s.appendEscalatedAskFeed(ctx, self, "", ix, d)
 	if esc.held {
 		return "The card is in the user's Needs you list and briefing without a push, with your reason and recommendation.", nil
 	}
@@ -1467,13 +1502,14 @@ func (s *Service) escalatedResolved(ctx context.Context, ix proto.Interaction, r
 	if status == "failed" {
 		return // a Codex card the node could not answer is open again: its next answer counts
 	}
+	s.settleEscalatedAskFeed(ctx, ix.ID, status, endedByOf(status, &r), &ix, &r)
 	s.fleet.mu.Lock()
 	card, ok := s.askUp.escalated[ix.ID]
 	delete(s.askUp.escalated, ix.ID)
 	s.fleet.mu.Unlock()
 	todo := card.todo
 	st := s.todoDB()
-	if !ok || st == nil || status != "resolved" || r.Dismiss || ix.Kind == proto.IxQuestion {
+	if !ok || todo == "" || st == nil || status != "resolved" || r.Dismiss || ix.Kind == proto.IxQuestion {
 		return
 	}
 	if r.AnsweredBy != "" || r.Late {

@@ -1340,11 +1340,18 @@ func (s *Service) recordEndStrict(id, status string, r *proto.Resolution) error 
 func (s *Service) recordEndStrictBy(id, status, by string, r *proto.Resolution) error {
 	st := s.fleetStore()
 	if st == nil {
+		if status != "resolved" && status != "failed" {
+			s.settleEscalatedAskFeed(context.Background(), id, status, by, nil, r)
+		}
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(db.WithEndedBy(context.Background(), by), historyTimeout)
 	defer cancel()
-	return st.FinishInteraction(ctx, id, status, r)
+	err := st.FinishInteraction(ctx, id, status, r)
+	if err == nil && status != "resolved" && status != "failed" {
+		s.settleEscalatedAskFeed(ctx, id, status, by, nil, r)
+	}
+	return err
 }
 
 // recordEndOccurrenceStrict requires a durable terminal record for this exact
@@ -1358,6 +1365,9 @@ func (s *Service) recordEndOccurrenceStrict(ix proto.Interaction, status string,
 func (s *Service) recordEndOccurrenceStrictBy(ix proto.Interaction, status, by string, r *proto.Resolution) error {
 	st := s.fleetStore()
 	if st == nil {
+		if status != "resolved" && status != "failed" {
+			s.settleEscalatedAskFeed(context.Background(), ix.ID, status, by, &ix, r)
+		}
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(db.WithEndedBy(context.Background(), by), historyTimeout)
@@ -1368,6 +1378,9 @@ func (s *Service) recordEndOccurrenceStrictBy(ix proto.Interaction, status, by s
 	}
 	if !matched && !currentTerminal {
 		return fmt.Errorf("interaction %s now belongs to a different pending occurrence", ix.ID)
+	}
+	if matched && status != "resolved" && status != "failed" {
+		s.settleEscalatedAskFeed(ctx, ix.ID, status, by, &ix, r)
 	}
 	return nil
 }
