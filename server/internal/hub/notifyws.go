@@ -385,7 +385,7 @@ func notifyMessage(kind string, payload map[string]any) map[string]any {
 		"machine_id": payload["machine_id"], "session_id": payload["session_id"],
 		"title": alert["title"], "subtitle": alert["subtitle"], "body": alert["body"],
 	}
-	for _, key := range [...]string{"interaction_id", "interaction_created_at", "id", "extension_notification", "todo", "todo_id", "health", "recording_id", "link"} {
+	for _, key := range [...]string{"interaction_id", "interaction_created_at", "id", "extension_notification", "todo", "todo_id", "health", "recording_id", "link", "route"} {
 		if value, ok := payload[key]; ok {
 			msg[key] = value
 		}

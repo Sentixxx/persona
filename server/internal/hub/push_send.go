@@ -313,8 +313,9 @@ func (p *Pusher) sendBuiltWith(build localized, collapseID, pushType, priority s
 		return 0, len(reachable)
 	}
 	type built struct {
-		payload map[string]any
-		body    []byte
+		payload    map[string]any
+		body       []byte
+		directBody []byte
 		// unfit: the direct body is over APNs' limit even shortened, so it is not sent (APNs would refuse it with 413).
 		unfit error
 	}
@@ -346,16 +347,6 @@ func (p *Pusher) sendBuiltWith(build localized, collapseID, pushType, priority s
 				b.payload["hub_id"] = p.hubID()
 			}
 			b.body, _ = json.Marshal(b.payload)
-			if p.direct != nil && len(b.body) > apnsMaxAlert {
-				// A long card summary or answer would be refused whole (413): sent shortened, as the relay's are (#3809).
-				fitted := maps.Clone(b.payload)
-				if body, err := fitAlert(fitted, apnsMaxAlert); err == nil {
-					b.body = body
-				} else {
-					b.unfit = fmt.Errorf("push of %d bytes is over APNs' %d-byte limit", len(b.body), apnsMaxAlert)
-					p.logf("apns: %s push of %d bytes does not fit even shortened, not sent: %v", pushType, len(b.body), err)
-				}
-			}
 			byLang[key] = b
 		}
 		payload, body := b.payload, b.body
@@ -392,9 +383,22 @@ func (p *Pusher) sendBuiltWith(build localized, collapseID, pushType, priority s
 				continue
 			}
 			body, directCollapse = sealed, relayCollapseID(collapseID)
-		} else if b.unfit != nil {
-			p.pushed(d, b.unfit)
-			continue
+		} else if len(body) > apnsMaxAlert {
+			if b.directBody == nil && b.unfit == nil {
+				// A long card summary or answer would be refused whole (413). Shorten once for direct APNs (#3809).
+				var err error
+				b.directBody, err = fitAlert(maps.Clone(payload), apnsMaxAlert)
+				if err != nil {
+					b.unfit = fmt.Errorf("push of %d bytes is over APNs' %d-byte limit", len(body), apnsMaxAlert)
+					p.logf("apns: %s push of %d bytes does not fit even shortened, not sent: %v", pushType, len(body), err)
+				}
+				byLang[key] = b
+			}
+			if b.unfit != nil {
+				p.pushed(d, b.unfit)
+				continue
+			}
+			body = b.directBody
 		}
 		p.notePush(d, nil, event, "apns", "attempt", 0, int64(len(body)), 0)
 		p.sends.Add(1)

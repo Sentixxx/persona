@@ -400,7 +400,7 @@ pathlib.Path({str(resumed)!r}).touch()
             "extensions/cache/packages/cached", "extensions/run/worker/state", "data/.search/index",
             "managers/assistant/cache/remote-images/image", "managers/assistant/manager.log",
             "managers/assistant/.manager-update.lock", "data/.lock",
-            "uploads/terminal/expired", "uploads/snapshots/earlier-backup", "net-expose.json",
+            "uploads/terminal/expired", "uploads/snapshots/earlier-backup", "net-expose.json", "shells/example/index.html",
         )
         for name in excluded:
             path = runtime / name
@@ -427,6 +427,7 @@ pathlib.Path({str(resumed)!r}).touch()
         self.assertEqual(manifest["backup_policy_version"], webdev.BACKUP_POLICY_VERSION)
         self.assertIn("web/", manifest["backup_scope"]["runtime_paths"])
         self.assertIn("task-workspaces/", manifest["backup_scope"]["runtime_exclusions"])
+        self.assertIn("shells/", manifest["backup_scope"]["runtime_exclusions"])
         self.assertIn(".search/", manifest["backup_scope"]["knowledge_exclusions"])
         with tarfile.open(snapshot / "files.tar.gz") as archive:
             names = set(archive.getnames())

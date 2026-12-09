@@ -109,11 +109,12 @@ var errBusOffline = errors.New("not connected to the bus")
 var errBusDropped = fmt.Errorf("dropped while the call was out: %w", errBusOffline)
 
 type busState struct {
-	audience socketAudience // app-side recipients, guarded by Hub.mu
-	mu       sync.Mutex
-	live     map[*busConn]struct{} // every open connection, handshake or not
-	current  map[string]*busConn   // the roster: identity id -> the connection whose handshake went through last
-	stopping bool
+	audience          socketAudience // app-side recipients, guarded by Hub.mu
+	mu                sync.Mutex
+	live              map[*busConn]struct{} // every open connection, handshake or not
+	current           map[string]*busConn   // the roster: identity id -> the connection whose handshake went through last
+	componentPrefixes map[string]string     // prefix -> owning component identity id, sticky across reconnects until revoked
+	stopping          bool
 	// Tests shorten these; zero is the protocol's (internal/bus).
 	pingEvery, pingTimeout, helloTimeout time.Duration
 	maxMessage                           int
@@ -201,6 +202,8 @@ type busPresence struct {
 	// Features are the loaded built-in modules' flags to expose through the hub hello.
 	Features []string  `json:"features,omitempty"`
 	Since    time.Time `json:"since"`
+	// component is the immutable declaration from a component's latest hello.
+	component *componentInfo
 	// tasksKernel is the opt-in from the latest accepted snapshot on this connection.
 	tasksKernel bool
 }
@@ -245,7 +248,7 @@ func (h *Hub) busRoutes(mux *http.ServeMux) {
 }
 
 // busCaller authenticates the header token and applies the public-ingress failure budget.
-func (h *Hub) busCaller(w http.ResponseWriter, r *http.Request) (db.BusIdentity, bool) {
+func (h *Hub) busCaller(w http.ResponseWriter, r *http.Request, roles ...string) (db.BusIdentity, bool) {
 	public := h.sourceOf(r) == sourcePublic
 	if public && r.TLS == nil && !h.cfg.Security.AllowPublicPlaintext {
 		h.securityError(w, r, http.StatusForbidden, "tls_required", 0)
@@ -275,7 +278,7 @@ func (h *Hub) busCaller(w http.ResponseWriter, r *http.Request) (db.BusIdentity,
 		writeErrCode(w, http.StatusServiceUnavailable, bus.CodeStoreUnavailable, errors.New("the hub cannot check tokens right now"))
 		return db.BusIdentity{}, false
 	}
-	if ok && ident.Role == bus.RoleManager { // the only role so far
+	if ok && slices.Contains(roles, ident.Role) {
 		return ident, true
 	}
 	failures := 0
@@ -291,7 +294,7 @@ func (h *Hub) busCaller(w http.ResponseWriter, r *http.Request) (db.BusIdentity,
 }
 
 func (h *Hub) serveBus(w http.ResponseWriter, r *http.Request) {
-	ident, ok := h.busCaller(w, r)
+	ident, ok := h.busCaller(w, r, bus.RoleManager, bus.RoleComponent)
 	if !ok {
 		return
 	}
@@ -371,6 +374,9 @@ func (h *Hub) busRequest(ctx context.Context, c *busConn, method string, params 
 		params = json.RawMessage(`{}`)
 	}
 	if method == busHello {
+		if c.ident.Role == bus.RoleComponent {
+			return h.componentHello(ctx, c, params)
+		}
 		return h.managerHello(ctx, c, params)
 	}
 	if !h.busCurrent(c) {
@@ -378,7 +384,7 @@ func (h *Hub) busRequest(ctx context.Context, c *busConn, method string, params 
 	}
 	h.settleBus(c)
 	fn, ok := busMethods[method]
-	if !ok {
+	if !ok || c.ident.Role == bus.RoleComponent && method != "ping" {
 		return nil, &rpc.Error{Code: bus.CodeUnknownMethod, Message: "unknown method " + clip(method, 80)}
 	}
 	return fn(h, ctx, c, params)
@@ -393,6 +399,9 @@ func (h *Hub) settleBus(c *busConn) {
 func (h *Hub) busEvent(c *busConn, event string, params json.RawMessage) {
 	if !h.busCurrent(c) {
 		return // before the handshake, or replaced: not heard
+	}
+	if c.ident.Role == bus.RoleComponent && event != assistantwire.EventBroadcast {
+		return
 	}
 	h.settleBus(c)
 	if f := busEvents[event]; f != nil {
@@ -523,6 +532,17 @@ func (h *Hub) busAccept(ctx context.Context, c *busConn, p busPresence) error {
 		h.bus.mu.Unlock()
 		return &rpc.Error{Code: bus.CodeStaleConnection, Message: "a newer connection took over"}
 	}
+	if p.component != nil {
+		for _, prefix := range p.component.Prefixes {
+			if owner := h.componentPrefixClaimedLocked(prefix); owner != "" && owner != c.ident.ID {
+				h.bus.mu.Unlock()
+				return &rpc.Error{Code: bus.CodeInvalidParams, Message: fmt.Sprintf("component prefix %q is already claimed", prefix)}
+			}
+		}
+		for _, prefix := range p.component.Prefixes {
+			putEntry(&h.bus.componentPrefixes, prefix, c.ident.ID)
+		}
+	}
 	old := h.bus.current[c.ident.ID]
 	var prevPresence busPresence
 	if old == c {
@@ -537,6 +557,15 @@ func (h *Hub) busAccept(ctx context.Context, c *busConn, p busPresence) error {
 	}
 	h.bus.mu.Unlock()
 	c.once.Do(func() { close(c.helloed) })
+	if old != nil && old != c {
+		old.close(bus.CloseReplaced, "replaced by a newer connection")
+	}
+	if p.component != nil {
+		if old != c {
+			h.busSeen(ctx, c.ident.ID, p.where())
+		}
+		return nil
+	}
 	if old == c {
 		if prevPresence.Host != p.Host || prevPresence.MachineUID != p.MachineUID || prevPresence.OS != p.OS ||
 			prevPresence.Arch != p.Arch || prevPresence.Deploy != p.Deploy || prevPresence.Version != p.Version {
@@ -545,9 +574,6 @@ func (h *Hub) busAccept(ctx context.Context, c *busConn, p busPresence) error {
 			h.tellManagers()
 		}
 		return nil // a second handshake on the same connection
-	}
-	if old != nil {
-		old.close(bus.CloseReplaced, "replaced by a newer connection")
 	}
 	h.logf("bus: [%s] connected: host %q %s/%s, version %q", p.ID, p.Host, p.OS, p.Arch, p.Version)
 	h.busSeen(ctx, c.ident.ID, p.where())
@@ -589,17 +615,23 @@ func (h *Hub) busEnded(c *busConn) {
 	}
 	h.bus.mu.Unlock()
 	// Each of its connections, a replaced one too: a token its manager dropped while this one went could not be told.
-	h.dropLeftManager(c.ident.ID)
+	if c.ident.Role != bus.RoleComponent {
+		h.dropLeftManager(c.ident.ID)
+	}
 	h.retireRelays(c.ident.ID, c) // its idle relay streams (extensions_relays.go)
 	if current {
-		h.extLost.lost(c.ident.ID, time.Now()) // its extensions may still call for a while (extensions_proof.go)
 		h.logf("bus: [%s] disconnected", c.ident.ID)
-		h.countsViewEnded(c) // the apps hear that its view stopped (counts_view.go); they keep the one they have
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if c.ident.Role == bus.RoleComponent {
+			h.busSeen(ctx, c.ident.ID, nil)
+			return
+		}
+		h.extLost.lost(c.ident.ID, time.Now()) // its extensions may still call for a while (extensions_proof.go)
+		h.countsViewEnded(c)                   // the apps hear that its view stopped (counts_view.go); they keep the one they have
 		if c.ident.Role == bus.RoleManager {
 			go h.devicesGone(c.ident.ID) // its machines (devices_reports.go)
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
 		h.busSeen(ctx, c.ident.ID, nil)
 		h.busRosterChanged(ctx, nil)
 	}
@@ -642,6 +674,9 @@ func (h *Hub) busManagers(ctx context.Context) []busManagerBrief {
 	h.bus.mu.Lock()
 	defer h.bus.mu.Unlock()
 	for _, b := range list {
+		if b.Role != bus.RoleManager {
+			continue
+		}
 		out = append(out, busManagerBrief{ID: b.ID, Name: b.Name, Role: b.Role, Online: h.bus.current[b.ID] != nil})
 	}
 	return out
@@ -655,7 +690,7 @@ func (h *Hub) busRosterChanged(ctx context.Context, except *busConn) {
 	h.bus.mu.Lock()
 	var to []*busConn
 	for _, c := range h.bus.current {
-		if c != except {
+		if c != except && c.ident.Role != bus.RoleComponent {
 			to = append(to, c)
 		}
 	}
@@ -925,6 +960,7 @@ func (h *Hub) revokeBusToken(ctx context.Context, id string) (bool, error) {
 	}
 	h.ownersChanged()      // the roster kept (ownership.go) no longer has it
 	h.extRoster.forget(id) // not in the roster any more, from now on (extensions_proof.go)
+	h.releaseComponentPrefixes(id)
 	h.busHangUp(id, bus.CloseRevoked, "its token was revoked")
 	return ok, nil
 }
