@@ -176,13 +176,12 @@ func TestSupervisionRuntimeRefusalStopsRelay(t *testing.T) {
 					t.Fatal("the immediate refusal was not handled")
 				}
 			}
-			waitFor(t, "the delivery failure to reach the owner", func() bool {
-				f.mu.Lock()
-				defer f.mu.Unlock()
-				return slices.ContainsFunc(f.pushes, func(p Notification) bool {
-					return p.SessionID == "conv1" && strings.Contains(p.Body, "Open the task")
-				})
-			})
+			// conv1 is the main conversation and no background supervisor is set: nobody else can take the notice,
+			// so the refusal is only recorded, never pushed (a relay refusal is not one of the six card kinds).
+			waitFor(t, "the untold refusal to be recorded", func() bool { return len(workEventsOf(s, "relay_refused_untold")) == 1 })
+			if pushes := f.pushList(); len(pushes) != 0 {
+				t.Fatalf("pushed the owner %+v", pushes)
+			}
 			for range 3 {
 				s.drainRelays("server", []proto.Session{idle})
 				if s.queuedFor("conv1") != 0 || drainingNow(s, "conv1") {
@@ -561,8 +560,8 @@ func TestCapableRuntimeLeaderAndBackgroundSupervisor(t *testing.T) {
 }
 
 // When a capable runtime fails closed at delivery time (e.g. older agy CLI lacking additionalDirectories or disk write
-// failure returning assistant_supervision_runtime), the hub stops retrying and notifies the owner while leaving the
-// task open for review.
+// failure returning assistant_supervision_runtime), the hub stops retrying and records the refusal, without a push to
+// the owner, while leaving the task open for review.
 func TestCapableRuntimeFailClosedRefusalStopsRelay(t *testing.T) {
 	ctx := context.Background()
 	s, f, task := newSupervisedService(t)
@@ -593,13 +592,10 @@ func TestCapableRuntimeFailClosedRefusalStopsRelay(t *testing.T) {
 	if !s.deliverDigest(ctx, s.settings(ctx), "conv1", watchSignals(task, nil, now), "", now, time.Time{}) {
 		t.Fatal("the capable runtime fail-closed refusal was not handled")
 	}
-	waitFor(t, "the delivery failure notice", func() bool {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		return slices.ContainsFunc(f.pushes, func(p Notification) bool {
-			return p.SessionID == "conv1" && strings.Contains(p.Body, "Open the task")
-		})
-	})
+	waitFor(t, "the untold refusal to be recorded", func() bool { return len(workEventsOf(s, "relay_refused_untold")) == 1 })
+	if pushes := f.pushList(); len(pushes) != 0 {
+		t.Fatalf("pushed the owner %+v", pushes)
+	}
 	if got := triesOf(f, tries); len(got) != 1 {
 		t.Fatalf("attempts = %v, want one", got)
 	}

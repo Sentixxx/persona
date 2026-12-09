@@ -611,8 +611,8 @@ func TestDirectSupervisionConfirmationPreservesNonSupervisionAndRefusalBehavior(
 		reads := f.itemReads
 		pushes := len(f.pushes)
 		f.mu.Unlock()
-		if reads != 0 || s.queuedFor("conv2") != 0 || pushes != 1 {
-			t.Fatalf("refused direct supervision: reads=%d queued=%d pushes=%d", reads, s.queuedFor("conv2"), pushes)
+		if reads != 0 || s.queuedFor("conv2") != 0 || pushes != 0 || allRefusalNotices(s)+len(workEventsOf(s, "relay_refused_untold")) != 1 {
+			t.Fatalf("refused direct supervision: reads=%d queued=%d pushes=%d notices=%d", reads, s.queuedFor("conv2"), pushes, allRefusalNotices(s))
 		}
 	})
 }

@@ -196,23 +196,30 @@ const approvalResultFrom = "approval-result-"
 // kind: the one place that knows (#11393; a queue_refused work event would be written here). stays: msg waits in to's
 // queue for a later try, as an approval result does; otherwise it leaves delivery and is not tried again. then, when
 // not nil, is what follows: the caller runs it once the queue no longer holds msg, outside the relay lock, so the
-// owner's push comes after the message left. Each refusal is asked about once, so each is told once: moved, a line to
-// its sender, or a push.
+// notice comes after the message left. Each refusal is asked about once, so each is told once: moved, a line to its
+// sender, or a notice kept for a conversation that can act (reportRelayRefused). None of them reaches the owner's
+// phone: a relay refused between conversations is not one of the six card kinds (card_layers.go, cardRelayRefusal).
 func (s *Service) relayRefused(machine, to string, msg relayMsg, err error) (stays bool, then func(context.Context)) {
 	code, _ := relayErrCode(err)
 	ctx := context.Background()
-	what := "it leaves the queue; the owner is told"
+	what := "it leaves the queue; a conversation that can act is told"
 	defer func() { s.logf("relay %s to %s: refused for good (%s): %s", msg.Tool, short(to), code, what) }()
 	push := func(ctx context.Context) { s.reportRelayRefused(ctx, machine, to, msg.Tool, code) }
 	switch {
+	case msg.Tool == cardRelayRefusal || msg.Tool == relayRefusedTool:
+		// A refusal notice, or the line to a sender, refused in turn: it ends here, so a refusal never tells another.
+		what = "a refusal notice leaves; nothing more is told"
+		return false, nil
 	case msg.standalonePermission():
 		s.workEvent(machine, to, "ask_internal_delivery_failed", map[string]any{"id": msg.Card, "to": to, "code": code})
 		what = "the card can return to the app when its hold ends"
 		return false, nil
 	case msg.Tool == superviseTool:
-		// One try and the owner's push; the task stays open for review. Whether it should move to the main
-		// conversation's supervision route instead waits on #11393's decision 2.
-		what = "delivery stopped; the owner is told"
+		// One try; the task's result is marked and the task stays open for review. The notice goes to a conversation
+		// that can act (the task's supervisor, the background supervisor, or the main conversation), never the
+		// owner's phone. Whether the message itself should move to the main conversation's supervision route
+		// instead waits on #11393's decision 2.
+		what = "delivery stopped; its supervisor is told"
 		return false, func(ctx context.Context) {
 			outcome := taskResultRetryable
 			if !msg.TriedAt.IsZero() || !msg.DoubtedAt.IsZero() {
@@ -223,7 +230,8 @@ func (s *Service) relayRefused(machine, to string, msg relayMsg, err error) (sta
 		}
 	case msg.Tool == askAnswerTool && strings.HasPrefix(msg.From, approvalResultFrom):
 		// It waits for the conversation the approval came from: it has no fallback (deliverApprovalResults). A
-		// runtime conversation that cannot take it at all ends it with the owner's push, as it always did (#10338).
+		// runtime conversation that cannot take it at all ends it with a notice to a conversation that can act; the
+		// owner was pushed the approval itself already (#10338).
 		if supervisionRefusalCode(code) {
 			return false, push
 		}
@@ -256,15 +264,15 @@ func (s *Service) relayRefused(machine, to string, msg relayMsg, err error) (sta
 		what = "the push it stood for goes out"
 		return false, func(ctx context.Context) { s.quietNoticeRefused(ctx, msg) }
 	case msg.Tool == chatReplyTool:
-		// The chat's later batches wait the gap as after one that went in, and the owner is pushed once for this
+		// The chat's later batches wait the gap as after one that went in, and a notice is kept once for this
 		// conversation until a chat reply goes into it again (chatReplyRefused).
 		if !s.chatReplyRefused(to, msg) {
-			what = "it leaves the queue; the owner was told of an earlier chat reply"
+			what = "it leaves the queue; an earlier chat reply's refusal was told"
 			return false, nil
 		}
 	}
 	// Persona's own notices: a quiet task's other notices, a task's end, a spawned conversation's notice, a chat's
-	// reply, the line to a sender. Nothing else records the refusal yet, so the owner is pushed once.
+	// reply. Nothing else records the refusal yet, so a conversation that can act is told once.
 	return false, push
 }
 
@@ -297,10 +305,13 @@ func (s *Service) moveRelay(to string, msg relayMsg) bool {
 	return true
 }
 
-// reportRelayRefused pushes the owner that conversation to refused a message of kind tool for good (code): it was not
-// delivered and will not be sent again. A supervision message's push says the task is still there to open, and with
-// assistant_supervision_runtime that the follow-up needs a compatible launcher on this computer; any other message's
-// says that this runtime cannot take Persona's separate instructions, or else that an update was refused.
+// reportRelayRefused tells a conversation that can act (supervisionUnconfirmedTarget) that conversation to refused a
+// message of kind tool for good (code): it was not delivered and will not be sent again. A supervision message's
+// notice says the task is still there to open, and with assistant_supervision_runtime that the follow-up needs a
+// compatible launcher on this computer; any other message's says that this runtime cannot take Persona's separate
+// instructions, or else that an update was refused. The notice is kept quietly (keepRelayLater) and never pushed: a
+// relay refused between conversations is not one of the six card kinds. With no other conversation to take it, the
+// refusal is only logged and recorded as a relay_refused_untold work event.
 func (s *Service) reportRelayRefused(ctx context.Context, machine, to, tool, code string) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
@@ -309,14 +320,40 @@ func (s *Service) reportRelayRefused(ctx context.Context, machine, to, tool, cod
 	if supervisionRefusalCode(code) {
 		args = s.supervisionLauncherArgs(ctx, machine, lang)
 	}
-	s.push(withCard(ctx, cardRelayRefusal), Notification{DeviceID: machine, SessionID: to,
-		Title: i18n.T(lang, "assistant-conversations.relay_delivery_failed"), Body: i18n.T(lang, relayRefusedBody(tool, code), args)})
+	title := i18n.T(lang, "assistant-conversations.relay_delivery_failed")
+	body := i18n.T(lang, relayRefusedBody(tool, code), args)
+	target := s.supervisionUnconfirmedTarget(ctx, machine, to)
+	if target == "" || target == to {
+		s.workEvent(machine, to, "relay_refused_untold", map[string]any{"tool": tool, "code": code})
+		s.logf("relay %s to %s: refused for good (%s); no other conversation takes the notice", tool, short(to), code)
+		return
+	}
+	if !s.keepRelayNotice(ctx, target, to, title, body) {
+		s.logf("relay %s to %s: refused for good (%s); the notice for %s could not be kept", tool, short(to), code, short(target))
+	}
 }
 
-// supervisionUnconfirmedTarget is who hears that a supervision send could not be confirmed. It reuses
-// nonOwnerCardTarget: the open task's supervisor when that is a different conversation, the background
-// supervisor when the recipient is the main conversation, otherwise the main conversation. Empty means
-// none is configured. The owner's phone is never a target; this notice is not one of the six card kinds.
+// keepRelayNotice keeps a delivery notice (title, body) about conversation from for conversation target, quietly: it
+// waits for target's next delivery (keepRelayLater) and wakes nobody. False when it could not be kept; the caller
+// logs that and never falls back to a push.
+func (s *Service) keepRelayNotice(ctx context.Context, target, from, title, body string) bool {
+	if _, ok := s.keepRelayLater(target, relayMsg{
+		From:      from,
+		FromTitle: title,
+		Tool:      cardRelayRefusal,
+		Text:      title + "\n" + body,
+		At:        time.Now().UTC(),
+	}); !ok {
+		return false
+	}
+	s.publish(ctx)
+	return true
+}
+
+// supervisionUnconfirmedTarget is who hears that a supervision send could not be confirmed, or that a message was
+// refused for good. It reuses nonOwnerCardTarget: the open task's supervisor when that is a different conversation,
+// the background supervisor when the recipient is the main conversation, otherwise the main conversation. Empty
+// means none is configured. The owner's phone is never a target; these notices are not one of the six card kinds.
 func (s *Service) supervisionUnconfirmedTarget(ctx context.Context, machine, to string) string {
 	target, _ := s.nonOwnerCardTarget(ctx, machine, to)
 	return target
@@ -324,7 +361,7 @@ func (s *Service) supervisionUnconfirmedTarget(ctx context.Context, machine, to 
 
 // reportSupervisionUnconfirmed tells a conversation that can act when an unconfirmed supervision relay
 // exhausts its confirmation retries and is retired, so newer supervision digests can deliver. The notice
-// is kept quietly (keepRelayLater), the same hand-off a failed scheduled run uses. It is not pushed: an
+// is kept quietly (keepRelayNotice), the same hand-off a failed scheduled run uses. It is not pushed: an
 // unconfirmed delivery is not one of the six kinds, and a failed keep does not fall through to a push.
 func (s *Service) reportSupervisionUnconfirmed(ctx context.Context, machine, to string) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
@@ -337,20 +374,12 @@ func (s *Service) reportSupervisionUnconfirmed(ctx context.Context, machine, to 
 		s.logf("relay to %s: supervision send unconfirmed; no conversation is configured to take the notice", short(to))
 		return
 	}
-	if _, ok := s.keepRelayLater(target, relayMsg{
-		From:      to,
-		FromTitle: title,
-		Tool:      cardRelayRefusal,
-		Text:      title + "\n" + body,
-		At:        time.Now().UTC(),
-	}); !ok {
+	if !s.keepRelayNotice(ctx, target, to, title, body) {
 		s.logf("relay to %s: supervision send unconfirmed; the notice for %s could not be kept", short(to), short(target))
-		return
 	}
-	s.publish(ctx)
 }
 
-// relayRefusedBody is the key of the push's text when a message of kind tool is refused for good with code.
+// relayRefusedBody is the key of the notice's text when a message of kind tool is refused for good with code.
 func relayRefusedBody(tool, code string) string {
 	runtime := supervisionRefusalCode(code)
 	switch {
