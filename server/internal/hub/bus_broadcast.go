@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -108,6 +109,12 @@ func (h *Hub) managerMaySend(from, typ string) bool {
 	if hubMessageTypes[typ] {
 		return false
 	}
+	h.bus.mu.Lock()
+	c := h.bus.current[from]
+	h.bus.mu.Unlock()
+	if c != nil && c.ident.Role == bus.RoleComponent {
+		return h.componentMaySend(c, typ)
+	}
 	if managerMessageTypes[typ] {
 		return true
 	}
@@ -124,6 +131,16 @@ func (h *Hub) managerMaySend(from, typ string) bool {
 	return false
 }
 
+func (h *Hub) componentMaySend(c *busConn, typ string) bool {
+	if c == nil || hubMessageTypes[typ] || managerMessageTypes[typ] {
+		return false
+	}
+	h.bus.mu.Lock()
+	info := c.presence.component
+	h.bus.mu.Unlock()
+	return info != nil && slices.Contains(info.WSEvents, typ)
+}
+
 type managerMessageDecoder struct {
 	refs      [][3]string
 	refErr    error
@@ -133,6 +150,18 @@ type managerMessageDecoder struct {
 }
 
 func (h *Hub) rewriteManagerMessage(from string, raw []byte) (string, []byte, error) {
+	return h.rewriteMessageWith(from, raw, func(typ string) bool { return h.managerMaySend(from, typ) })
+}
+
+func (h *Hub) rewriteBusMessage(c *busConn, raw []byte) (string, []byte, error) {
+	from := c.managerID()
+	if c.ident.Role == bus.RoleComponent {
+		return h.rewriteMessageWith(from, raw, func(typ string) bool { return h.componentMaySend(c, typ) })
+	}
+	return h.rewriteMessageWith(from, raw, func(typ string) bool { return h.managerMaySend(from, typ) })
+}
+
+func (h *Hub) rewriteMessageWith(from string, raw []byte, allow func(string) bool) (string, []byte, error) {
 	var buf bytes.Buffer
 	buf.Grow(len(raw))
 	// Match the previous Go decoder's replacement of invalid Unicode.
@@ -155,7 +184,7 @@ func (h *Hub) rewriteManagerMessage(from string, raw []byte) (string, []byte, er
 	if d.typ == "" {
 		return "", nil, invalidType
 	}
-	if !h.managerMaySend(from, d.typ) {
+	if !allow(d.typ) {
 		return "", nil, fmt.Errorf("%q is not a manager's message: dropped", clip(d.typ, 64))
 	}
 	for _, ref := range d.refs {
