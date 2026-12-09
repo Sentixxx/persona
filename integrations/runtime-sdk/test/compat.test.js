@@ -3,11 +3,10 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { EventEmitter } from 'node:events'
 import { envValue, stateDir, prepareStateDir, isAssistantDir } from '../lib/identity.js'
 import { LEGACY_LISTEN_PATH, defaultListenPathMatches, runtimeStorePath, wirePackageName, SNAPSHOT_RE, stripSnapshotBlocks } from '../lib/compat.js'
-import { PACKAGES, packageHash, readShipped, verifyPackage, selfPackage } from '../lib/package.js'
+import { PACKAGES, packageHash, verifyPackage, selfPackage } from '../lib/package.js'
 import { upgrade } from '../lib/listen.js'
 import { alwaysAllowed, lastHost } from '../../pi/lib/map.js'
 import { LEGACY_RELOAD, piConfigPath, piHostKind, sharedPiGlobals } from '../../pi/lib/compat.js'
@@ -69,13 +68,12 @@ test('compat websocket selects only a protocol actually offered and still checks
   assert.equal(defaultListenPathMatches(LEGACY_LISTEN_PATH, '/custom', '/persona/runtime'), false)
 })
 
-test('compat package names use identical files and hashes and keep exact name verification', () => {
-  const root = join(dirname(fileURLToPath(import.meta.url)), '../..')
+test('compat names do not restore omitted packages and keep exact name verification', () => {
   for (const canonical of ['persona-dsh-runtime', 'persona-pi-runtime', 'persona-paseo-runtime']) {
     const legacy = wirePackageName(canonical)
     assert.equal(legacy, canonical.replace('persona-', 'jarvis-'))
-    assert.deepEqual(PACKAGES[legacy], PACKAGES[canonical])
-    assert.equal(packageHash(readShipped(root, PACKAGES[legacy])), packageHash(readShipped(root, PACKAGES[canonical])))
+    assert.equal(PACKAGES[legacy], undefined)
+    assert.equal(PACKAGES[canonical], undefined)
   }
   assert.equal(selfPackage(new URL('../../pi/index.js', import.meta.url).href, 'persona-pi-runtime').name, 'jarvis-pi-runtime')
   assert.equal(wirePackageName('persona-antigravity-runtime'), 'persona-antigravity-runtime')

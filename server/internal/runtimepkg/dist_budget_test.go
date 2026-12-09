@@ -160,6 +160,8 @@ import (
 // Claiming Antigravity detached grants, applying the selected post-plan mode and validating elicitation URLs add 371 B (355,443 B -> 355,814 B).
 // Runtime `session.live` push support in runtime-sdk and pure-local Antigravity streaming TPS estimation, tool-phase pause, and transcript step-end calibration (`antigravity/lib/live-tps.js`) add 1,992 B (354,605 B -> 356,597 B).
 // The merged changes measure 358,285 B (3,680 B over the 354,605 B shared baseline).
+// Omitting the unused Paseo, opencode, pi and DSH packages from Core measures 249,944 B,
+// retaining Antigravity, the shared runtime SDK and the Claude Code plugin under the unchanged 392,331 B budget.
 // Raise the budget only for code a runtime needs, never to embed the packages raw again.
 func TestDistBudget(t *testing.T) {
 	// Upstream measured 175 B for agy_native and .persona-driven (#21257).

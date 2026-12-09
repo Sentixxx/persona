@@ -1,5 +1,8 @@
 # DSH (DeepSeek Harness)
 
+Persona Core does not embed the DSH runtime package or provide its automatic package updates. Its source remains in
+`integrations/dsh/` for future builds; independently installed plugins and companions can still connect to Core.
+
 DSH sessions appear in "Agents": list and state, chat content (text, reasoning, tool calls and results, images), streaming output, sending messages, interruption, session creation,
 closing (archiving) from the phone, and answering DSH tool authorizations, questions, and plan approvals on phone / Watch. DSH Agents can use phone (`phone_*`) and mail tools.
 When DSH is not running, a companion process lists its sessions from disk; sending a message to one wakes DSH to continue. Back at the computer, the user continues the same session in DSH's Web GUI.

@@ -1,5 +1,9 @@
 # opencode
 
+Persona Core does not embed the opencode companion or plugin package and does not provide its automatic package updates.
+Its source remains in `integrations/opencode/` for future builds. The built-in companion is unavailable in Core;
+independently installed companions and plugins can still connect over the runtime protocol.
+
 [opencode](https://opencode.ai) integrates with Persona in two complementary ways:
 
 - **Starting new Agent sessions and Persona Assistant conversations** from Persona (Web / iOS / Android): `integrations/opencode` advertises the `opencode` launcher, its configured models (`launchers.models`, including `provider/model` IDs such as `opencode-go/...`), `session.start`, `session.modes`, and `assistant: true`.

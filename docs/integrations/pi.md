@@ -1,5 +1,8 @@
 # pi and pi-web
 
+Persona Core does not embed the pi runtime package or provide its automatic package updates. Its source remains in
+`integrations/pi/` for future builds; independently installed extensions and companions can still connect to Core.
+
 Sessions from [pi](https://pi.dev) (`@earendil-works/pi-coding-agent`) and its web client pi-web (`@agegr/pi-web`) appear in “Agents”:
 lists and status, chat content (text, thinking, tool calls and results, images), token-by-token output, sending messages from the phone, interrupting, renaming, creating sessions in pi-web,
 and answering pi questions (`ask_user`) and approving tools you specify from the phone.

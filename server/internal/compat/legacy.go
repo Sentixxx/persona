@@ -95,6 +95,8 @@ func LegacyTool(name string) string {
 }
 func Source(name string) string { return proto.CanonicalLauncherSource(name) }
 
+// runtimePackages preserves historical names, including optional packages no longer embedded in Core.
+// A rename grants no package: runtimepkg.Load still returns nil when this build does not carry it.
 var runtimePackages = [][2]string{{"jarvis-dsh-runtime", "persona-dsh-runtime"}, {"jarvis-pi-runtime", "persona-pi-runtime"}, {"jarvis-paseo-runtime", "persona-paseo-runtime"}}
 
 func RuntimePackage(name string) string {

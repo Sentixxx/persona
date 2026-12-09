@@ -29,12 +29,11 @@ import (
 
 // The Paseo engine (docs/integrations/paseo.md). Paseo is a daemon running coding agents through their SDKs, with no terminal:
 // the node reaches it through the Paseo bridge (integrations/paseo), a runtime (runtimes.go) that speaks Paseo's
-// WebSocket protocol on one side and the runtime protocol on the other. The node carries the bridge (runtimepkg) and
-// runs it itself while the machine's engine is Paseo — nothing to install: it writes the bridge out beside the
-// runtime socket and runs it with a JavaScript runtime found on the machine (Paseo's own when it can), again when it
-// exits, until the engine changes. The bridge dials the runtime socket like any runtime.
+// WebSocket protocol on one side and the runtime protocol on the other. When a build supplies the optional bridge
+// package, the node writes it out and supervises it while the machine uses Paseo. Core does not embed it.
+// The bridge dials the runtime socket like any runtime.
 
-// paseoPackage is the bridge's package (runtimepkg.Packages).
+// paseoPackage is the optional bridge package.
 const paseoPackage = "persona-paseo-runtime"
 
 // paseoRuntimeID is the runtime id the bridge says hello with (the engine's sessions' space kind).
@@ -652,6 +651,10 @@ func (rh *RuntimeHost) paseoBridgeLoop(ctx context.Context, done chan struct{}) 
 		}
 		if err != nil {
 			rh.setPaseoStatus(paseoFailure(err))
+			if errors.Is(err, errRuntimePackageUnavailable) {
+				rh.logger.Printf("paseo bridge: %v", err)
+				return
+			}
 			rh.logger.Printf("paseo bridge: %v (again in %s)", err, wait)
 		}
 		select {
@@ -670,7 +673,7 @@ var paseoBridgeCommand = func(ctx context.Context, rh *RuntimeHost) (*exec.Cmd, 
 		return nil, err
 	}
 	if pkg == nil {
-		return nil, errors.New("this personad carries no Paseo bridge (built without go generate ./internal/runtimepkg)")
+		return nil, fmt.Errorf("Paseo bridge: %w", errRuntimePackageUnavailable)
 	}
 	dir, err := writePackage(filepath.Join(filepath.Dir(rh.path), "runtime-packages", paseoPackage), pkg)
 	if err != nil {

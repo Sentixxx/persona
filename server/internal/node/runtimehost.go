@@ -86,9 +86,10 @@ type RuntimeHost struct {
 	// agyDesktop runs the Antigravity Desktop companion on macOS while Antigravity Desktop is running and autoCompanions is enabled (agydesktopbridge.go).
 	agyDesktop agyDesktopBridge
 	// opencode runs the opencode ACP companion when opencode is installed and autoCompanions is enabled (opencodebridge.go).
-	opencode       opencodeBridge
-	autoCompanions bool
-	bgWG           sync.WaitGroup
+	opencode            opencodeBridge
+	unavailablePackages map[string]bool // missing package notices, once per host and canonical name
+	autoCompanions      bool
+	bgWG                sync.WaitGroup
 }
 
 func (rh *RuntimeHost) waitDone() {
@@ -1393,6 +1394,24 @@ func resumable(id string, argv []string) bool {
 	return size <= 4096
 }
 
+// A missing package is a build choice, so supervisors must stop instead of retrying.
+var errRuntimePackageUnavailable = errors.New("runtime package is unavailable in this build")
+
+// noteUnavailablePackage avoids repeating missing-package notices on runtime reconnects and fetches.
+func (rh *RuntimeHost) noteUnavailablePackage(name string) {
+	name = compat.RuntimePackage(name)
+	rh.mu.Lock()
+	if rh.unavailablePackages == nil {
+		rh.unavailablePackages = make(map[string]bool)
+	}
+	logged := rh.unavailablePackages[name]
+	rh.unavailablePackages[name] = true
+	rh.mu.Unlock()
+	if !logged {
+		rh.logger.Printf("runtime package %s: unavailable in this build; automatic updates are disabled", name)
+	}
+}
+
 // packageOffer is the update a runtime gets in its hello reply (docs/integrations/runtimes.md "Auto-update"): this node's package of
 // the name the runtime runs, when the hashes differ. A daemon gets none: its code is not this machine's to replace
 // (its link does not pass the package on either).
@@ -1405,7 +1424,11 @@ func (rh *RuntimeHost) packageOffer(h *runtimeConn, hello runtimeHello) map[stri
 		rh.logger.Printf("runtime %s: package %s: %v", hello.Runtime, hello.Package.Name, err)
 		return nil
 	}
-	if pkg == nil || pkg.Hash == hello.Package.Hash {
+	if pkg == nil {
+		rh.noteUnavailablePackage(hello.Package.Name)
+		return nil
+	}
+	if pkg.Hash == hello.Package.Hash {
 		return nil
 	}
 	rh.logger.Printf("runtime %s #%d: offering package %s %s (it runs %s)", hello.Runtime, h.serial, pkg.Name, pkgHash(pkg.Hash), pkgHash(hello.Package.Hash))
@@ -1436,7 +1459,8 @@ func (rh *RuntimeHost) servePackage(h *runtimeConn, params json.RawMessage) (any
 		return nil, err
 	}
 	if pkg == nil {
-		return nil, &rpc.Error{Message: "this personad carries no package " + p.Name, Code: "not_found"}
+		rh.noteUnavailablePackage(p.Name)
+		return nil, &rpc.Error{Message: "runtime package " + p.Name + " is unavailable in this build", Code: "not_found"}
 	}
 	files := make([]map[string]string, len(pkg.Files))
 	for i, f := range pkg.Files {

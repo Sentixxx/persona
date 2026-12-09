@@ -51,14 +51,10 @@ const (
 // Packages are the packages and the files of integrations/ each is made of (path patterns, `*` only in the last
 // segment). The generator packs exactly these; a runtime's loader hashes its own copy by the same list
 // (integrations/runtime-sdk/lib/package.js PACKAGES). Keep the two in step: a file one side counts and the other does
-// not makes every hello look like another version.
+// not makes every hello look like another version. Core embeds only Antigravity; the optional Paseo, opencode, pi
+// and DSH sources remain in integrations/ for builds that add them back to both registries.
 var Packages = map[string][]string{
-	"persona-dsh-runtime":         {"dsh/package.json", "dsh/lib/*.js", "runtime-sdk/package.json", "runtime-sdk/index.js", "runtime-sdk/lib/*.js"},
-	"persona-pi-runtime":          {"pi/package.json", "pi/index.js", "pi/companion.mjs", "pi/lib/*.js", "runtime-sdk/package.json", "runtime-sdk/index.js", "runtime-sdk/lib/*.js"},
 	"persona-antigravity-runtime": {"antigravity/package.json", "antigravity/companion.mjs", "antigravity/desktop.mjs", "antigravity/mcp-proxy.mjs", "antigravity/media-guard.mjs", "antigravity/lib/*.js", "runtime-sdk/package.json", "runtime-sdk/index.js", "runtime-sdk/lib/*.js"},
-	"persona-opencode-runtime":    {"opencode/package.json", "opencode/index.js", "opencode/companion.mjs", "opencode/lib/*.js", "runtime-sdk/package.json", "runtime-sdk/index.js", "runtime-sdk/lib/*.js"},
-	// The Paseo bridge is not loaded by another program: the node writes it out and runs it (node/paseobridge.go).
-	"persona-paseo-runtime": {"paseo/package.json", "paseo/bridge.mjs", "paseo/lib/*.js", "runtime-sdk/package.json", "runtime-sdk/index.js", "runtime-sdk/lib/*.js"},
 }
 
 // ClaudeCodePlugin is the Persona plugin for Claude Code (integrations/claude-code-plugin): no runtime loads it, the
@@ -123,7 +119,7 @@ func ValidPath(p string) bool {
 }
 
 // Load is the package this personad offers under name: the override directory's when OverrideEnv is set, else the
-// embedded one. nil without an error: this build carries no such package (built without go generate).
+// embedded one. nil without an error: this build carries no such package (omitted from Packages or not generated).
 func Load(name string) (*Package, error) {
 	requested := name
 	name = compat.RuntimePackage(name)
@@ -482,7 +478,10 @@ func clean(out string) error {
 	}
 	for _, e := range entries {
 		n := e.Name()
-		_, tree := allPackages()[compat.RuntimePackage(n)]
+		canonical := compat.RuntimePackage(n)
+		_, tree := allPackages()[canonical]
+		// Older generators wrote whole runtime trees, including packages this build now omits.
+		tree = tree || (strings.HasPrefix(canonical, "persona-") && strings.HasSuffix(canonical, "-runtime"))
 		if n == indexFile || strings.HasSuffix(n, partSuffix) || (tree && e.IsDir()) {
 			if err := os.RemoveAll(filepath.Join(out, n)); err != nil {
 				return err

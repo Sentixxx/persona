@@ -20,8 +20,8 @@ import (
 
 // The opencode ACP companion runtime (docs/integrations/opencode.md). When the machine has `opencode` installed and no
 // external `opencode` companion or active `opencode serve` plugin is connected on runtime.sock, a production
-// RuntimeHost writes out the embedded persona-opencode-runtime package and supervises `opencode/companion.mjs` itself
-// so opencode Agent and Assistant sessions work out of the box without a manual companion or daemon setup.
+// RuntimeHost can write out the optional persona-opencode-runtime package and supervise `opencode/companion.mjs`.
+// Core does not embed this package; external companions and plugins can still connect.
 
 const (
 	opencodePackage    = "persona-opencode-runtime"
@@ -174,7 +174,7 @@ var opencodeBridgeCommand = func(ctx context.Context, rh *RuntimeHost, opencodeB
 		return nil, err
 	}
 	if pkg == nil {
-		return nil, errors.New("this personad carries no opencode runtime package (built without go generate ./internal/runtimepkg)")
+		return nil, fmt.Errorf("opencode companion: %w", errRuntimePackageUnavailable)
 	}
 	dir, err := writePackage(filepath.Join(filepath.Dir(rh.path), "runtime-packages", opencodePackage), pkg)
 	if err != nil {
@@ -241,6 +241,10 @@ func (rh *RuntimeHost) opencodeBridgeLoop(ctx context.Context, done chan struct{
 		started := opencodeBridgeNow()
 		run, err := rh.runOpencodeBridge(ctx, opencodeBin, wake)
 		if ctx.Err() != nil {
+			return
+		}
+		if errors.Is(err, errRuntimePackageUnavailable) {
+			rh.logger.Printf("opencode runtime: %v", err)
 			return
 		}
 		if run.yielded {

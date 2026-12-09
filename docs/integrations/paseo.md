@@ -1,5 +1,9 @@
 # Paseo engine
 
+Persona Core does not embed the Paseo bridge. Its source remains in `integrations/paseo/` for future builds.
+The automatic startup described below applies to builds that supply the bridge package; Core reports it as unavailable
+without retrying. An independently installed bridge can still connect over the runtime protocol.
+
 [Paseo](https://paseo.sh) is a multi-Agent manager: a persistent daemon plus desktop, phone, and web apps. It runs Claude Code, Codex, and various ACP Agents
 through their SDKs, without terminals, and has its own workspaces (projects and worktrees). In Persona, Paseo sits alongside herdr, Herdr App, and Orca
 as a computer's **engine** (`docs/integrations/engines.md`). When a computer uses Paseo, Agents shows that computer's Paseo Agents; creating chats from the phone,

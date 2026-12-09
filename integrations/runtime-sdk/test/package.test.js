@@ -141,17 +141,17 @@ test('selfPackage: a module run from a store version (through current) knows its
     rmSync(store, { recursive: true, force: true })
     rmSync(checkout, { recursive: true, force: true })
   })
-  for (const f of ['pi/package.json', 'pi/index.js', 'pi/companion.mjs', 'pi/lib/pi.js', 'runtime-sdk/package.json', 'runtime-sdk/index.js', 'runtime-sdk/lib/runtime.js']) {
+  for (const f of ['antigravity/package.json', 'antigravity/companion.mjs', 'antigravity/lib/runtime.js', 'runtime-sdk/package.json', 'runtime-sdk/index.js', 'runtime-sdk/lib/runtime.js']) {
     mkdirSync(join(checkout, f, '..'), { recursive: true })
     writeFileSync(join(checkout, f), f)
   }
-  const files = readShipped(checkout, PACKAGES['persona-pi-runtime'])
+  const files = readShipped(checkout, PACKAGES['persona-antigravity-runtime'])
   const hash = packageHash(files)
-  const fromCheckout = selfPackage(pathToFileURL(join(checkout, 'pi', 'index.js')).href, 'persona-pi-runtime')
+  const fromCheckout = selfPackage(pathToFileURL(join(checkout, 'antigravity', 'companion.mjs')).href, 'persona-antigravity-runtime')
   assert.equal(fromCheckout.hash, hash)
   assert.equal(fromCheckout.store, undefined)
   installCurrent(store, hash, files)
-  const fromStore = selfPackage(pathToFileURL(join(store, 'current', 'pi', 'index.js')).href, 'persona-pi-runtime')
+  const fromStore = selfPackage(pathToFileURL(join(store, 'current', 'antigravity', 'companion.mjs')).href, 'persona-antigravity-runtime')
   assert.equal(fromStore.hash, hash)
   assert.equal(fromStore.store, realpathSync(store)) // through current, to the version's real directory
 })
@@ -216,44 +216,10 @@ test('persona-antigravity-runtime hashes companion, mcp-proxy, lib and runtime-s
   assert.equal(fromStore.store, realpathSync(store))
 })
 
-test('persona-opencode-runtime hashes index, companion, lib and runtime-sdk identically across checkout and store', (t) => {
-  const store = mkdtempSync(join(tmpdir(), 'jrt-pkg-'))
-  const checkout = mkdtempSync(join(tmpdir(), 'jrt-co-'))
-  t.after(() => {
-    rmSync(store, { recursive: true, force: true })
-    rmSync(checkout, { recursive: true, force: true })
-  })
-  for (const f of [
-    'opencode/package.json',
-    'opencode/index.js',
-    'opencode/companion.mjs',
-    'opencode/lib/companion.js',
-    'opencode/install.mjs',
-    'runtime-sdk/package.json',
-    'runtime-sdk/index.js',
-    'runtime-sdk/lib/runtime.js',
-  ]) {
-    mkdirSync(join(checkout, f, '..'), { recursive: true })
-    writeFileSync(join(checkout, f), f)
+test('Core omits optional runtime packages from the loader registry, including historical aliases', () => {
+  assert.deepEqual(Object.keys(PACKAGES), ['persona-antigravity-runtime'])
+  for (const name of ['dsh', 'pi', 'opencode', 'paseo']) {
+    assert.equal(PACKAGES[`persona-${name}-runtime`], undefined)
+    assert.equal(PACKAGES[`jarvis-${name}-runtime`], undefined)
   }
-  const files = readShipped(checkout, PACKAGES['persona-opencode-runtime'])
-  assert.deepEqual(files.map((f) => f.path), [
-    'opencode/package.json',
-    'opencode/index.js',
-    'opencode/companion.mjs',
-    'opencode/lib/companion.js',
-    'runtime-sdk/package.json',
-    'runtime-sdk/index.js',
-    'runtime-sdk/lib/runtime.js',
-  ])
-  const hash = packageHash(files)
-  const fromCheckout = selfPackage(pathToFileURL(join(checkout, 'opencode', 'companion.mjs')).href, 'persona-opencode-runtime')
-  assert.equal(fromCheckout.name, 'persona-opencode-runtime')
-  assert.equal(fromCheckout.hash, hash)
-  assert.equal(fromCheckout.store, undefined)
-  installCurrent(store, hash, files)
-  const fromStore = selfPackage(pathToFileURL(join(store, 'current', 'opencode', 'companion.mjs')).href, 'persona-opencode-runtime')
-  assert.equal(fromStore.name, 'persona-opencode-runtime')
-  assert.equal(fromStore.hash, hash)
-  assert.equal(fromStore.store, realpathSync(store))
 })

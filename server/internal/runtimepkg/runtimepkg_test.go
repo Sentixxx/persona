@@ -57,6 +57,25 @@ func TestLoadOverride(t *testing.T) {
 	}
 }
 
+// Legacy aliases do not resurrect packages omitted from a build; retained packages still load.
+func TestCoreEmbeddedPackages(t *testing.T) {
+	t.Setenv(OverrideEnv, "")
+	for _, name := range []string{"persona-dsh-runtime", "persona-pi-runtime", "persona-opencode-runtime", "persona-paseo-runtime", "jarvis-dsh-runtime", "jarvis-pi-runtime", "jarvis-paseo-runtime"} {
+		if p, err := Load(name); p != nil || err != nil {
+			t.Errorf("omitted package %s: %v %v", name, p, err)
+		}
+	}
+	for _, name := range []string{"persona-antigravity-runtime", ClaudeCodePlugin} {
+		p, err := Load(name)
+		if err != nil {
+			t.Fatalf("retained package %s: %v", name, err)
+		}
+		if p == nil {
+			t.Skip("built without go generate ./internal/runtimepkg")
+		}
+	}
+}
+
 // The generator copies what the patterns say, and fails when one matches nothing.
 func TestGenerate(t *testing.T) {
 	src, out := t.TempDir(), t.TempDir()
@@ -77,7 +96,7 @@ func TestGenerate(t *testing.T) {
 		}
 	}
 	// What an earlier run left: a tree of the layout before parts and a part no package takes now. README.md stays.
-	for _, stale := range []string{"persona-dsh-runtime/dsh/lib/a.js", "dsh-0000000000000000.tar.gz", "README.md"} {
+	for _, stale := range []string{"persona-dsh-runtime/dsh/lib/a.js", "persona-pi-runtime/pi/index.js", "persona-opencode-runtime/opencode/index.js", "persona-paseo-runtime/paseo/bridge.mjs", "jarvis-pi-runtime/pi/index.js", "dsh-0000000000000000.tar.gz", "README.md"} {
 		_ = os.MkdirAll(filepath.Join(out, filepath.Dir(stale)), 0o755)
 		if err := os.WriteFile(filepath.Join(out, stale), []byte("old"), 0o644); err != nil {
 			t.Fatal(err)
@@ -88,16 +107,24 @@ func TestGenerate(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := []string{}
-	for _, f := range files["persona-dsh-runtime"] {
+	for _, f := range files["persona-antigravity-runtime"] {
 		got = append(got, f.Path)
 	}
-	want := []string{"dsh/package.json", "dsh/lib/a.js", "runtime-sdk/package.json", "runtime-sdk/index.js", "runtime-sdk/lib/r.js"}
+	want := []string{"antigravity/package.json", "antigravity/companion.mjs", "antigravity/desktop.mjs", "antigravity/mcp-proxy.mjs", "antigravity/media-guard.mjs", "antigravity/lib/runtime.js", "runtime-sdk/package.json", "runtime-sdk/index.js", "runtime-sdk/lib/r.js"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("copied %v, want %v", got, want)
 	}
-	// One part per directory: the five packages that take runtime-sdk share one blob. The stale files are gone.
+	if len(files) != 2 {
+		t.Fatalf("generated %d packages, want Antigravity and the Claude Code plugin", len(files))
+	}
+	for _, name := range []string{"persona-dsh-runtime", "persona-pi-runtime", "persona-opencode-runtime", "persona-paseo-runtime"} {
+		if _, ok := files[name]; ok {
+			t.Errorf("generated omitted package %s", name)
+		}
+	}
+	// One part per directory: Antigravity, runtime-sdk and the Claude Code plugin. Stale packages are gone.
 	parts, _ := filepath.Glob(filepath.Join(out, "*"+partSuffix))
-	if entries, _ := os.ReadDir(out); len(parts) != 7 || len(entries) != 9 || string(mustRead(t, filepath.Join(out, "README.md"))) != "old" {
+	if entries, _ := os.ReadDir(out); len(parts) != 3 || len(entries) != 5 || string(mustRead(t, filepath.Join(out, "README.md"))) != "old" {
 		t.Fatalf("wrote %d parts, %d entries", len(parts), len(entries))
 	}
 	for _, part := range parts {
@@ -118,46 +145,14 @@ func TestGenerate(t *testing.T) {
 	}
 	// Loading one package unpacks its own parts only.
 	d := &dist{fsys: os.DirFS(out), root: "."}
-	p, err := d.load("persona-dsh-runtime")
-	if err != nil || p == nil || p.Hash != Hash(files["persona-dsh-runtime"]) || len(p.Files) != 5 {
+	p, err := d.load("persona-antigravity-runtime")
+	if err != nil || p == nil || p.Hash != Hash(files["persona-antigravity-runtime"]) || len(p.Files) != 9 {
 		t.Fatalf("load: %+v %v", p, err)
 	}
 	for part, dp := range d.parts {
-		if unpacked := dp.files != nil; unpacked != (strings.HasPrefix(part, "dsh-") || strings.HasPrefix(part, "runtime-sdk-")) {
+		if unpacked := dp.files != nil; unpacked != (strings.HasPrefix(part, "antigravity-") || strings.HasPrefix(part, "runtime-sdk-")) {
 			t.Fatalf("%s unpacked: %v", part, unpacked)
 		}
-	}
-	got = got[:0]
-	for _, f := range files["persona-pi-runtime"] {
-		got = append(got, f.Path)
-	}
-	want = []string{"pi/package.json", "pi/index.js", "pi/companion.mjs", "pi/lib/pi.js", "runtime-sdk/package.json", "runtime-sdk/index.js", "runtime-sdk/lib/r.js"}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("pi copied %v, want %v", got, want)
-	}
-	got = got[:0]
-	for _, f := range files["persona-antigravity-runtime"] {
-		got = append(got, f.Path)
-	}
-	want = []string{"antigravity/package.json", "antigravity/companion.mjs", "antigravity/desktop.mjs", "antigravity/mcp-proxy.mjs", "antigravity/media-guard.mjs", "antigravity/lib/runtime.js", "runtime-sdk/package.json", "runtime-sdk/index.js", "runtime-sdk/lib/r.js"}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("antigravity copied %v, want %v", got, want)
-	}
-	got = got[:0]
-	for _, f := range files["persona-opencode-runtime"] {
-		got = append(got, f.Path)
-	}
-	want = []string{"opencode/package.json", "opencode/index.js", "opencode/companion.mjs", "opencode/lib/companion.js", "runtime-sdk/package.json", "runtime-sdk/index.js", "runtime-sdk/lib/r.js"}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("opencode copied %v, want %v", got, want)
-	}
-	got = got[:0]
-	for _, f := range files["persona-paseo-runtime"] {
-		got = append(got, f.Path)
-	}
-	want = []string{"paseo/package.json", "paseo/bridge.mjs", "paseo/lib/bridge.js", "runtime-sdk/package.json", "runtime-sdk/index.js", "runtime-sdk/lib/r.js"}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("paseo copied %v, want %v", got, want)
 	}
 	// An asset's "/**" takes the directory's files, without tests, dependencies and hidden files.
 	got = got[:0]

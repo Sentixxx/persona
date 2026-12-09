@@ -433,6 +433,14 @@ and calls `rt.workspacesChanged(list)` with the whole list whenever it changes (
 
 ## Auto-update (optional)
 
+Persona Core embeds only the Antigravity runtime package and the Claude Code plugin asset. Paseo, opencode, pi and
+DSH are not embedded: their sources remain under `integrations/` so a future build can add them back to both package
+registries. Core does not start their built-in bridge or companion or offer package updates for them. A missing
+bridge package stops its supervisor with an unavailable-in-this-build notice; external runtimes can still connect
+and run their independently installed code. A hello for a missing package gets no update offer, and an explicit
+`runtime.package` fetch returns `not_found` with a clear unavailable message. Missing-package notices are logged once
+per node host and canonical package name, including historical aliases.
+
 When a runtime is **a plugin installed inside another program** (the DSH plugin), that program loads it once and keeps it; replacing the files has no effect until someone reloads it inside that program.
 To avoid going to the computer and clicking every time, the plugin is split into two layers, and node brings the code over (#619):
 
