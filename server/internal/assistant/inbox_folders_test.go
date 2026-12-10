@@ -68,7 +68,7 @@ func TestFileFoldersInBatches(t *testing.T) {
 	delete(answer, "f3") // not answered: asked, left unfiled
 	raw, _ := json.Marshal(map[string]any{"folders": answer})
 	model, calls := captureModel(t, string(raw))
-	h.in.model = model
+	h.in.setModel(model)
 	// one item the user filed by hand: never asked about, shown as an example
 	h.inbox.items["mine"] = &InboxItem{ID: "mine", Kind: KindDM, Title: "Release plan", Sender: "Example Person", Last: "1",
 		Folder: "projects/example/releases", FolderBy: FolderByUser, UpdatedAt: time.Now()}
@@ -125,7 +125,7 @@ func TestFileFoldersOffAsksNothing(t *testing.T) {
 	h := folderHub(t, 3)
 	h.inbox.folderCfg.Enabled = false
 	model, calls := captureModel(t, `{"folders":{}}`)
-	h.in.model = model
+	h.in.setModel(model)
 	h.fileFolders(context.Background())
 	h.fileFoldersSoon(context.Background())
 	if n := len(calls()); n != 0 {
@@ -137,7 +137,7 @@ func TestFileFoldersModelFails(t *testing.T) {
 	h := folderHub(t, 3)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "down", http.StatusBadRequest) }))
 	t.Cleanup(srv.Close)
-	h.in.model = modelAt(t, srv.URL)
+	h.in.setModel(modelAt(t, srv.URL))
 	h.fileFolders(context.Background())
 	for id, it := range h.inbox.items {
 		if it.Folder != "" || it.FolderOf != "" {
@@ -273,7 +273,7 @@ func TestInboxFolderRoutes(t *testing.T) {
 		t.Fatalf("rules: %d %v", code, out)
 	}
 	model, calls := captureModel(t, `{"folders":{"f1":"work/builds"}}`)
-	h.in.model = model
+	h.in.setModel(model)
 	if code, out = inboxCall(t, r, "PUT", "/api/v1/inbox/folders", `{"enabled":true}`); code != 200 || out["enabled"] != true || out["rules"] == "" {
 		t.Fatalf("enable: %d %v", code, out)
 	}

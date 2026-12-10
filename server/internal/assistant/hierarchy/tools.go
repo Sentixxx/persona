@@ -288,6 +288,9 @@ func (c *Component) toolTreeReport(ctx context.Context, machine, session string,
 		Kind: proto.SessionTreeEventReport, RootRef: node.RootEntityRef(), ParentRef: node.ParentEntityRef(), NodeRef: node.EntityRef(),
 		ReportKind: a.Kind, Text: text, Evidence: evidence, Diff: diffSummary, CreatedAt: now.UTC(),
 	})
+	if a.Kind == upReportDone {
+		c.waitForInFlightRetry(ctx, node.MachineID, node.SessionID)
+	}
 	c.lifecycle.Lock()
 	if a.Kind == upReportDone {
 		current, err := c.Store().SessionTreeGet(ctx, node.MachineID, node.SessionID)
@@ -405,4 +408,25 @@ func (c *Component) toolTreeManage(ctx context.Context, callerMachine, callerSes
 		"updated_at": updated.UpdatedAt,
 	})
 	return string(raw), nil
+}
+
+// inFlightRetryWait bounds how long a completion waits for a retry that has claimed the node.
+const inFlightRetryWait = 20 * time.Second
+
+// waitForInFlightRetry holds a completion back while a retry has claimed the node and is still sending its message
+// (the node is retrying with no retry time left: the claim cleared it). The retry settles the node itself; a
+// completion computed from the claimed row would otherwise be overwritten by it, or overwrite it.
+func (c *Component) waitForInFlightRetry(ctx context.Context, machine, session string) {
+	deadline := time.Now().Add(inFlightRetryWait)
+	for time.Now().Before(deadline) {
+		cur, err := c.Store().SessionTreeGet(ctx, machine, session)
+		if err != nil || cur == nil || cur.State != proto.SessionTreeStateRetrying || !cur.RetryAfter.IsZero() {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
 }

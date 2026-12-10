@@ -26,7 +26,7 @@ func TestInboxTriageRulesPerSource(t *testing.T) {
 	h := newInboxHub(t)
 	h.setConfig(func(c *assistantwire.InboxConfig) { c.Rules = "全局规则：老板找我的都需要我" })
 	model, calls := captureModel(t, `{"tier":"fyi","summary":"示例摘要","reason":"示例"}`)
-	h.in.model = model
+	h.in.setModel(model)
 	now := time.Now()
 	own, plain := thing("a", now), thing("a", now)
 	own.Thread, own.Tier, own.Context, own.Rules = "example-org/example-repo#1", "", "示例：甲来源的一件", "  示例来源的规则：机器人发的都算噪音  "

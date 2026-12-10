@@ -57,7 +57,7 @@ func TestLarkCLIDMTriageSeparatesLatestMessageFromResolvedHistory(t *testing.T) 
 				}
 
 				model, calls := captureModel(t, tc.answer)
-				h.in.model = model
+				h.in.setModel(model)
 				if !h.triageOne(context.Background(), it) {
 					t.Fatal("the new message was not triaged")
 				}
@@ -145,7 +145,7 @@ func TestLarkDMLatestPreviewDoesNotChangeNonTriageInputs(t *testing.T) {
 				Described: h.inbox.kindWords(it.Source, it.Kind)}
 
 			model, calls := captureModel(t, "I will check.")
-			h.in.models[purposeDraft] = model
+			h.in.setPurposeModel(purposeDraft, model)
 			if _, err := h.draftReply(ctx, it.ID, "Keep it short"); err != nil {
 				t.Fatal(err)
 			}
@@ -179,7 +179,7 @@ func TestLarkDMLatestPreviewDoesNotChangeNonTriageInputs(t *testing.T) {
 func TestLarkDMTriagePreviewKeepsLatestMessageBoundary(t *testing.T) {
 	h := newInboxHub(t)
 	model, calls := captureModel(t, `{"tier":"action","summary":"Check the screenshot","reason":"A new screenshot"}`)
-	h.in.model = model
+	h.in.setModel(model)
 	thing := connector.InboxThing{Thread: "larkcli:chat:oc_example", Kind: KindDM,
 		Preview: "[Image: img_example_new_screenshot]", Last: "om_new", At: time.Now(),
 		Context: "Example peer: Thanks, I can see it.\nExample peer: [Image: img_example_new_screenshot]"}

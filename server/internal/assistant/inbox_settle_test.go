@@ -494,7 +494,7 @@ func TestInboxRetriageSkipsAndRetries(t *testing.T) {
 	}
 	back, client2 := newTriageModel(t, "ok", `{"tier":"fyi","summary":"示例","reason":"示例"}`)
 	h.in.mu.Lock()
-	h.in.model = client2 // the model is back (a fresh connection: the busy one stays held a while)
+	h.in.model = client2 // the model is back (a fresh connection: the busy one stays held a while
 	h.in.mu.Unlock()
 	pass()
 	if stale.Tier != TierFYI || len(back.asked()) != 1 {

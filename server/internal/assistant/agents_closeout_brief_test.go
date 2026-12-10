@@ -32,9 +32,9 @@ func closeoutOn(t *testing.T, s *Service) {
 	}
 }
 
-// A task's agent is told the closeout's form with its prompt only while the switches are on; with the delivery
-// standard on too, the one block also carries delivery disposition and responsibility.
-func TestTaskPromptCarriesTheCloseoutForm(t *testing.T) {
+// The closeout form is no longer handed to a task's agent with its prompt, whatever the switches say (d55fad9250
+// emptied agents/closeout_brief); the stop hook's check still asks for it (closeoutCheck).
+func TestTaskPromptCarriesNoCloseoutForm(t *testing.T) {
 	s, f := newTaskService(t)
 	ctx := context.Background()
 	start := func(task PlanTask) string {
@@ -47,40 +47,21 @@ func TestTaskPromptCarriesTheCloseoutForm(t *testing.T) {
 		return p
 	}
 	edit := PlanTask{Title: "修", Prompt: "修好登录", Machine: "box", Cwd: "/code/app"}
-	read := PlanTask{Title: "查", Prompt: "查一下", Machine: "box", Cwd: "/code/app", Readonly: true}
-
-	if err := s.putTriageSwitches(ctx, TriageSwitches{Enabled: true}); err != nil {
-		t.Fatal(err)
-	}
-	if p := start(edit); !strings.HasPrefix(p, "修好登录") || !strings.Contains(p, "file: <这台电脑上的绝对路径>") || strings.Contains(p, "收尾记录") {
-		t.Fatalf("the closeout switch is off, yet the prompt is %q", p)
-	}
-	if err := s.putTriageSwitches(ctx, TriageSwitches{Closeout: true}); err != nil {
-		t.Fatal(err)
-	}
-	if p := start(edit); !strings.HasPrefix(p, "修好登录") || !strings.Contains(p, "file: <这台电脑上的绝对路径>") || strings.Contains(p, "收尾记录") {
-		t.Fatalf("the triage is off, yet the prompt is %q", p)
-	}
-
-	closeoutOn(t, s)
-	p := start(edit)
-	if !strings.HasPrefix(p, "修好登录") || !strings.Contains(p, "file: <这台电脑上的绝对路径>") || !strings.Contains(p, "收尾记录") || !strings.Contains(p, `<closeout status="done|not_done|blocked"`) ||
-		strings.Contains(p, "交付：") {
-		t.Fatalf("closeout only:\n%s", p)
-	}
-
-	deliveryOn(t, s)
-	p = start(edit)
-	if strings.Contains(p, "交付：<已上线并实测") || strings.Count(p, "<closeout status=") != 1 || !strings.Contains(p, "delivery:") || !strings.Contains(p, "unblock:") || !strings.Contains(p, "delivery_pr") {
-		t.Fatalf("both switches must request one structured record:\n%s", p)
-	}
-	if p := start(read); strings.Contains(p, "交付：") || !strings.Contains(p, "收尾记录") || strings.Contains(p, "那一行的后面") {
-		t.Fatalf("a read-only task has no delivery line to put the block after:\n%s", p)
+	for name, sw := range map[string]TriageSwitches{"off": {Enabled: true}, "closeout only": {Enabled: true, Closeout: true}, "delivery too": {Enabled: true, Closeout: true}} {
+		if err := s.putTriageSwitches(ctx, sw); err != nil {
+			t.Fatal(err)
+		}
+		if name == "delivery too" {
+			deliveryOn(t, s)
+		}
+		if p := start(edit); !strings.HasPrefix(p, "修好登录") || !strings.Contains(p, "file: <这台电脑上的绝对路径>") || strings.Contains(p, "收尾记录") || strings.Contains(p, "<closeout") {
+			t.Fatalf("%s: the prompt carries the closeout form: %q", name, p)
+		}
 	}
 }
 
-// agent_start and dispatch_start hand the form over too, once, after the prompt as written.
-func TestStartedAgentsCarryTheCloseoutForm(t *testing.T) {
+// agent_start and dispatch_start hand over the prompt as written, with no closeout form after it.
+func TestStartedAgentsCarryNoCloseoutForm(t *testing.T) {
 	s, f := newTaskService(t)
 	closeoutOn(t, s)
 	if _, err := s.runTool(context.Background(), "server", "conv9", "agent_start",
@@ -90,7 +71,7 @@ func TestStartedAgentsCarryTheCloseoutForm(t *testing.T) {
 	if len(f.starts) != 1 {
 		t.Fatalf("starts %v", f.starts)
 	}
-	if p, _ := f.starts[0]["prompt"].(string); !strings.Contains(p, "修登录\n\n收尾记录") || strings.Count(p, "<closeout status=") != 1 {
+	if p, _ := f.starts[0]["prompt"].(string); !strings.Contains(p, "修登录") || strings.Contains(p, "收尾记录") || strings.Contains(p, "<closeout") {
 		t.Fatalf("agent_start:\n%s", p)
 	}
 
@@ -99,13 +80,13 @@ func TestStartedAgentsCarryTheCloseoutForm(t *testing.T) {
 	if r := dispatchCall(d, "mac", "caller-0001", "dispatch_start", `{"machine":"box","cwd":"/code/app","prompt":"run the Linux tests"}`); r.IsError {
 		t.Fatalf("dispatch: %q", resultText(r))
 	}
-	if p, _ := df.starts[0]["prompt"].(string); !strings.Contains(p, "run the Linux tests\n\n收尾记录") || strings.Count(p, "<closeout status=") != 1 {
+	if p, _ := df.starts[0]["prompt"].(string); !strings.Contains(p, "run the Linux tests") || strings.Contains(p, "收尾记录") || strings.Contains(p, "<closeout") {
 		t.Fatalf("dispatch_start:\n%s", p)
 	}
 }
 
-// A starting session is told the form only under both switches, and never a review's reviewer: by its worktree
-// while its start has not answered yet, by its session after.
+// A starting session is told no form any more, under any switches (d55fad9250 emptied agents/closeout_brief); the
+// request still decodes and answers with an empty context.
 func TestCloseoutStart(t *testing.T) {
 	s, _ := workService(t)
 	ctx := context.Background()
@@ -116,34 +97,9 @@ func TestCloseoutStart(t *testing.T) {
 	if c := ask("s1", "/code/app"); c != "" {
 		t.Fatalf("told with the switch off: %q", c)
 	}
-	if err := s.putTriageSwitches(ctx, TriageSwitches{Closeout: true}); err != nil {
-		t.Fatal(err)
-	}
-	if c := ask("s1", "/code/app"); c != "" {
-		t.Fatalf("told with the triage off: %q", c)
-	}
 	closeoutOn(t, s)
-	c := ask("s1", "/code/app")
-	if !strings.Contains(c, `<closeout status="done|not_done|blocked"`) || !strings.HasPrefix(c, "（Persona 给这个会话的约定") {
-		t.Fatalf("context: %q", c)
-	}
-	if c := ask("", "/code/app"); c != "" {
-		t.Fatalf("told a session with no id: %q", c)
-	}
-
-	s.todos.mu.Lock()
-	s.todos.todos["todo_r"] = &Todo{ID: "todo_r", Title: "x", Supervision: &Supervision{AutoReview: &AutoReview{ID: "rv_1",
-		State: autoRunning, MachineID: "box", Worktree: "/tmp/review-1"}},
-		Agents: []TodoAgent{{MachineID: "box", SessionID: "rev1", Source: sourceReview}}}
-	s.todos.mu.Unlock()
-	if c := ask("new", "/tmp/review-1"); c != "" {
-		t.Fatalf("a reviewer was told, by its worktree: %q", c)
-	}
-	if c := ask("rev1", "/elsewhere"); c != "" {
-		t.Fatalf("a reviewer was told, by its session: %q", c)
-	}
-	if c := s.closeoutStart(ctx, "other", assistantwire.CloseoutBriefRequest{SessionID: "s3", Cwd: "/tmp/review-1"}).Context; c == "" {
-		t.Fatal("another machine's directory of the same name was taken for the review's")
+	if c := ask("s1", "/code/app"); c != "" {
+		t.Fatalf("told with the switches on: %q", c)
 	}
 }
 

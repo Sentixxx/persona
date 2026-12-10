@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
@@ -60,6 +61,9 @@ type Host interface {
 // Component owns handover prompt dispatch, snapshot assembly, and continuation transitions.
 type Component struct {
 	host Host
+	// completing serializes CompleteHandover per node: a second caller for the same node waits for the first, then
+	// finds its successor through the launch result instead of racing it for the claim.
+	completing sync.Map // node entity ref -> *sync.Mutex
 }
 
 // New constructs a treehandover Component backed by host. A nil host is a defect.
@@ -465,6 +469,9 @@ func (c *Component) CompleteHandover(ctx context.Context, req proto.SessionTreeH
 	if sessiontree.IsProjectSessionID(req.Session) {
 		return proto.SessionTreeNode{}, sessiontree.ErrInvalidState
 	}
+	lock, _ := c.completing.LoadOrStore(strings.TrimSpace(req.Machine)+"/"+strings.TrimSpace(req.Session), new(sync.Mutex))
+	lock.(*sync.Mutex).Lock()
+	defer lock.(*sync.Mutex).Unlock()
 	if g := c.host.Graph(); g != nil {
 		if k, ok := nodegraph.AsKernel(g); ok {
 			return c.completeHandoverKernel(ctx, k, req, expected)

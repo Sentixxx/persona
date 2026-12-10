@@ -92,7 +92,7 @@ func TestInboxAssociationJudgeOnlyWakesEvidencedHighConfidence(t *testing.T) {
 				t.Fatal(err)
 			}
 			model, calls := captureModel(t, string(raw))
-			in.model = model
+			in.setModel(model)
 			it := &InboxItem{ID: "event:test", Kind: KindMention, Source: "example", Last: "reply-2",
 				Preview: "The rollout completed and needs confirmation.", UpdatedAt: time.Now(), Agent: &InboxAgent{State: AgentQueued}}
 			s.inbox.mu.Lock()

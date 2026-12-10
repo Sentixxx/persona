@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"github.com/nwverse/persona/server/internal/wireids"
 	"maps"
 	"strconv"
 	"strings"
@@ -83,6 +84,10 @@ func GraphNodeFromSessionTreeNode(n proto.SessionTreeNode, isProjectRoot bool) n
 	if n.Resident {
 		labels["resident"] = "true"
 	}
+	if n.RuntimeMachine != "" {
+		// The node's JSON leaves RuntimeMachine out (it has a column of its own); the label keeps it through the graph.
+		labels["runtime_machine"] = n.RuntimeMachine.String()
+	}
 	if isProjectRoot {
 		labels["role"] = "project_root"
 		labels["hidden_in_tree"] = "true"
@@ -113,6 +118,9 @@ func SessionTreeNodeFromGraphNode(n nodegraphwire.Node) (proto.SessionTreeNode, 
 	}
 	if n.Labels["observed"] == "true" {
 		out.Observed = true
+	}
+	if rm := n.Labels["runtime_machine"]; rm != "" && out.RuntimeMachine == "" {
+		out.RuntimeMachine = wireids.MachineID(rm)
 	}
 	return out, true
 }

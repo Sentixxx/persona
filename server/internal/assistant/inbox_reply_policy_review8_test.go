@@ -239,7 +239,7 @@ func TestInboxReplyPolicyFailedPublicationMarkerSurvivesConcurrentMetadataReload
 	h.in.conns[0] = c
 	h.in.mu.Unlock()
 	replyPolicyReview8OrdinaryItemLegacy(h, it)
-	h.in.model = fakeModel(t, "Synthetic draft whose failed-publication marker must persist")
+	h.in.setModel(fakeModel(t, "Synthetic draft whose failed-publication marker must persist"))
 	st := &replyPolicyDraftOneShotFailStore{inboxMemStore: h.st, fail: true}
 	st.before = func() {
 		h.inbox.mu.Lock()

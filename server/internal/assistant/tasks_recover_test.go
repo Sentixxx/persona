@@ -135,19 +135,6 @@ func TestRecoverTaskStartsAfterRestart(t *testing.T) {
 	}
 }
 
-// stopOnRecoveryPush ends Run after the durable failure and receipt have reached the ordinary notification path,
-// before the other service loops have work to do.
-type stopOnRecoveryPush struct {
-	*fakeHub
-	cancel context.CancelFunc
-}
-
-func (h stopOnRecoveryPush) NotifyRequest(ctx context.Context, p NotifyRequest) (NotifyResult, error) {
-	res, err := h.fakeHub.NotifyRequest(ctx, p)
-	h.cancel()
-	return res, err
-}
-
 func TestRunRecoversTaskStarts(t *testing.T) {
 	database := taskRecoveryDatabase(t)
 	old, _ := newTaskServiceOn(t, database)
@@ -157,10 +144,14 @@ func TestRunRecoversTaskStarts(t *testing.T) {
 	if err := old.savePlan(context.Background(), p); err != nil {
 		t.Fatal(err)
 	}
-	restarted, hub := newTaskServiceOn(t, database)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	setHub(restarted, stopOnRecoveryPush{fakeHub: hub, cancel: cancel})
+	// The service is built on the stopping hub: swapping it afterwards races the loops the service has started.
+	hub := newFakeHub()
+	hub.sessions["box"] = nil
+	hub.settings = &Settings{Timezone: "Asia/Shanghai"}
+	hub.afterNotify = cancel
+	restarted := newServiceOn(t, hub, database)
 	restarted.Run(ctx)
 	if ctx.Err() != context.Canceled {
 		t.Fatalf("Run did not report the interrupted start before its deadline: %v", ctx.Err())

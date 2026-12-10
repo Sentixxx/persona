@@ -89,8 +89,8 @@ func TestInboxNoOutputEscalationReplayAfterRestartDoesNotNotifyTwice(t *testing.
 	}
 
 	restarted, again := newQuietServiceOn(t, st)
+	restarted.superviseTimes.gather = time.Hour // before the signals start the digest timer that reads it
 	turnInboxSignalsOn(t, restarted)
-	restarted.superviseTimes.gather = time.Hour
 	if err := restarted.ensureTodosLoaded(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -216,8 +216,8 @@ func TestInboxNoOutputEscalationRechecksSourceInsteadOfQueuingStaleNotice(t *tes
 	s.drainRelays("server", []proto.Session{idle})
 	waitFor(t, "the ordinary notice to drain", func() bool { return s.queuedFor("conv1") == 0 })
 	restarted, again := newQuietServiceOn(t, st)
+	restarted.superviseTimes.gather = time.Hour // before the signals start the digest timer that reads it
 	turnInboxSignalsOn(t, restarted)
-	restarted.superviseTimes.gather = time.Hour
 	// Match sendDigest's serialization while this test forces an immediate delivery. A restart timer may win the race,
 	// but it cannot run beside the explicit call and produce a second notice.
 	restarted.supervise.digestMu.Lock()

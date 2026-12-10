@@ -244,7 +244,7 @@ func (s *Service) dispatchStart(ctx context.Context, machine, session string, ar
 		task := tracker.task
 		first := task.Events[0]
 		first.Text = params["prompt"].(string)
-		params["prompt"] = a2aPrompt(task, &first, source, string(s.lang(sctx)), s.a2aLaunchExecutable(sctx, am, params))
+		params["prompt"] = a2aPrompt(task, &first, source, string(s.lang(sctx)))
 		params["session_id"] = task.TargetSession
 		params["client_msg_id"] = a2aDeliveryID(task.ID, 1)
 		params["message_source"] = a2aMessageSource(source)

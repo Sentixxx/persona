@@ -28,7 +28,7 @@ internal/ai app-exported-record 6
 internal/ai app-named-primitive 1
 internal/apns app-exported-record 4
 internal/approval app-exported-record 2
-internal/assistant app-exported-record 159
+internal/assistant app-exported-record 163
 internal/assistant app-exported-record ConcernDirection #15068
 internal/assistant app-exported-record ConcernView #15068
 internal/assistant app-exported-record ConcernWord #15068
@@ -157,7 +157,8 @@ internal/extmgr/storage app-exported-record 21
 internal/feishubot app-exported-record BotMenu #12964
 internal/herdr app-exported-record 20
 internal/herdrcore app-exported-record 7
-internal/host app-exported-record 12
+internal/host app-exported-record 13
+internal/host app-named-primitive 2
 internal/hub app-exported-record 28
 internal/hub app-exported-record PartnersConfig #13379
 internal/hub app-named-primitive 9
@@ -212,7 +213,7 @@ internal/netproxy app-exported-record 1
 internal/netshape app-exported-record 1
 internal/netshape app-named-primitive 1
 internal/node app-exported-record 25
-internal/node app-named-primitive 14
+internal/node app-named-primitive 15
 internal/node/diskmap app-exported-record 1
 internal/nodeclient app-exported-record 13
 internal/nodecmd app-exported-record 1
@@ -264,6 +265,7 @@ internal/sessionhistory core-zero-doc 8
 internal/sessionhistory out-literal 30
 internal/sessionhistory out-parse-call 2
 internal/sessionlist app-exported-record 14
+internal/sessiontree app-exported-record 1
 internal/shareproxy app-exported-record 1
 internal/shellcmd app-exported-record 4
 internal/streams app-named-primitive 1

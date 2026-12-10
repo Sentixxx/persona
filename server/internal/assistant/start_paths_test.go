@@ -75,6 +75,7 @@ var startOptOuts = map[string]string{
 	"a2aLaunch":                 "the persisted A2A task follows its Agent and returns questions, failures and results to the session that started it",
 	"StartHandoffGuest":         "a proxy reply's one-tool guest: the lark module's handoff book follows it and ends it on post, decline or expiry (modules/lark/handoff.go)",
 	"StartGroupGuest":           "a group teammate's isolated guest: the lark module's guest book follows it, ends an unanswered turn and starts the next question in a fresh session (modules/lark/guest.go)",
+	"startLeaderConversation":   "a routing leader's own conversation: the leader supervises the tasks routed to it (the conversation is the supervisor, as startBackground's is), and its callers record it through recordLeaderSession",
 	"startBackground":           "the background supervisor's own conversation: it is the supervisor of the tasks no leader supervises (supervise_background.go)",
 }
 

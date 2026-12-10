@@ -53,7 +53,7 @@ func replyPolicyReview9PolicyMarkerModel(t *testing.T, h *inboxHub, marker strin
 		replyPolicyReview9PolicyModelReply(w, `{"category":"`+category+`"}`)
 	}))
 	t.Cleanup(srv.Close)
-	h.in.model = modelAt(t, srv.URL)
+	h.in.setModel(modelAt(t, srv.URL))
 	return func() []capturedCall {
 		mu.Lock()
 		defer mu.Unlock()
@@ -86,7 +86,7 @@ func TestInboxReplyPolicyConcurrentClassificationCannotOverwriteDenialLegacySche
 		replyPolicyReview9PolicyModelReply(w, `{"category":"approval_permission"}`)
 	}))
 	t.Cleanup(srv.Close)
-	h.in.model = modelAt(t, srv.URL)
+	h.in.setModel(modelAt(t, srv.URL))
 
 	firstDone := make(chan error, 1)
 	go func() { firstDone <- h.classifyInboxReplyPolicyItem(t.Context(), cfg, it) }()
@@ -308,7 +308,7 @@ func TestInboxReplyPolicyIncompleteMailFailsClosedLegacySchema(t *testing.T) {
 			cfg.Sources = []string{"mail"}
 			h.setConfig(func(c *assistantwire.InboxConfig) { c.ReplyPolicy = cfg })
 			model, calls := captureModel(t, `{"category":"ordinary_coordination"}`)
-			h.in.model = model
+			h.in.setModel(model)
 			now := time.Now().UTC()
 			account := assistantwire.InboxMailAccount{ID: "review9-mail", Email: "me@example.com"}
 			summary := assistantwire.InboxMailSummary{Mailbox: "INBOX", UID: 9, Subject: "Synthetic incomplete authorization input",
@@ -465,7 +465,7 @@ func TestInboxReplyPolicyEditedAgentInstructionRequiresTextReviewLegacySchema(t 
 	it.Suggestion = g
 	h.originSet(t.Context(), "server", "parent-session", OriginInbox, it.ID, "")
 	model, calls := captureModel(t, `{"category":"approval_permission"}`)
-	h.in.model = model
+	h.in.setModel(model)
 	edited := "I approve the synthetic restricted Agent instruction"
 	_, err := h.actOnSuggestion(t.Context(), it.ID, suggestionReq{Version: 1, Action: suggestConfirm, Text: &edited}, true)
 	h.f.mu.Lock()
@@ -496,7 +496,7 @@ func TestInboxReplyPolicyInstructedHandbackRequiresTextReviewLegacySchema(t *tes
 	}
 	toldConv(t, h, instruction)
 	model, calls := captureModel(t, `{"category":"approval_permission"}`)
-	h.in.model = model
+	h.in.setModel(model)
 	const restricted = "Restricted generated handback requiring its own review"
 	_, err := suggestTool(t, h, `{"kind":"reply","handback":true,"text":"`+restricted+`"}`)
 	got := calls()
@@ -557,7 +557,7 @@ func TestInboxReplyPolicyAmbiguousClassifierJSONFailsClosedLegacySchema(t *testi
 			it.Source = "lark"
 			it.Agent = &InboxAgent{State: AgentQueued}
 			h.inbox.items[it.ID] = it
-			h.in.model = fakeModel(t, tc.payload)
+			h.in.setModel(fakeModel(t, tc.payload))
 			h.classifyInboxReplyPolicies(t.Context(), cfg)
 			before := len(conversationStarts(h.f))
 			h.startInboxAgents(t.Context(), InboxAgentConfig{Enabled: true})
@@ -595,7 +595,7 @@ func TestInboxReplyPolicyConcurrentClassificationCannotOverwriteDenial(t *testin
 		replyPolicyReview9PolicyModelReply(w, `{"category":"approval_permission"}`)
 	}))
 	t.Cleanup(srv.Close)
-	h.in.model = modelAt(t, srv.URL)
+	h.in.setModel(modelAt(t, srv.URL))
 
 	firstDone := make(chan error, 1)
 	go func() { firstDone <- h.classifyInboxReplyPolicyItem(t.Context(), cfg, it) }()
@@ -794,7 +794,7 @@ func TestInboxReplyPolicyIncompleteMailFailsClosed(t *testing.T) {
 			cfg.Sources = []string{"mail"}
 			h.setConfig(func(c *assistantwire.InboxConfig) { c.ReplyPolicy = cfg })
 			model, calls := captureModel(t, `{"category":"ordinary_coordination"}`)
-			h.in.model = model
+			h.in.setModel(model)
 			now := time.Now().UTC()
 			account := assistantwire.InboxMailAccount{ID: "review9-mail", Email: "me@example.com"}
 			summary := assistantwire.InboxMailSummary{Mailbox: "INBOX", UID: 9, Subject: "Synthetic incomplete authorization input",
@@ -980,7 +980,7 @@ func TestInboxReplyPolicyEditedAgentInstructionRequiresTextReview(t *testing.T) 
 	it.Suggestion = g
 	h.originSet(t.Context(), "server", "parent-session", OriginInbox, it.ID, "")
 	model, calls := captureModel(t, `{"category":"approval_permission"}`)
-	h.in.model = model
+	h.in.setModel(model)
 	edited := "I approve the synthetic restricted Agent instruction"
 	_, err := h.actOnSuggestion(t.Context(), it.ID, suggestionReq{Version: 1, Action: suggestConfirm, Text: &edited}, true)
 	h.f.mu.Lock()
@@ -1011,7 +1011,7 @@ func TestInboxReplyPolicyInstructedHandbackRequiresTextReview(t *testing.T) {
 	}
 	toldConv(t, h, instruction)
 	model, calls := captureModel(t, `{"category":"approval_permission"}`)
-	h.in.model = model
+	h.in.setModel(model)
 	const restricted = "Restricted generated handback requiring its own review"
 	_, err := suggestTool(t, h, `{"kind":"reply","handback":true,"text":"`+restricted+`"}`)
 	got := calls()
@@ -1072,7 +1072,7 @@ func TestInboxReplyPolicyAmbiguousClassifierJSONFailsClosed(t *testing.T) {
 			it.Source = "lark"
 			it.Agent = &InboxAgent{State: AgentQueued}
 			h.inbox.items[it.ID] = it
-			h.in.model = fakeModel(t, tc.payload)
+			h.in.setModel(fakeModel(t, tc.payload))
 			h.classifyInboxReplyPolicies(t.Context(), cfg)
 			before := len(conversationStarts(h.f))
 			h.startInboxAgents(t.Context(), InboxAgentConfig{Enabled: true})

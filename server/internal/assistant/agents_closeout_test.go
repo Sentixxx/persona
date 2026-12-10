@@ -106,7 +106,7 @@ func TestCloseoutNodeRequestDecode(t *testing.T) {
 	ctx := t.Context()
 	params := json.RawMessage(`{"session_id":"s1","cwd":"/code/app","future_field":true}`)
 	out, handled, err := s.NodeRequest(ctx, "mac", assistantwire.MethodCloseoutBrief, params)
-	if brief, ok := out.(assistantwire.CloseoutBriefResponse); !handled || err != nil || !ok || brief.Context == "" {
+	if brief, ok := out.(assistantwire.CloseoutBriefResponse); !handled || err != nil || !ok || brief.Context != "" { // the brief is empty since d55fad9250
 		t.Fatalf("closeout brief: reply %#v, handled %v, err %v", out, handled, err)
 	}
 	out, handled, err = s.NodeRequest(ctx, "mac", assistantwire.MethodCloseoutCheck, params)

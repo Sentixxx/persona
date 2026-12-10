@@ -233,7 +233,7 @@ func TestInboxReplyPolicyFailedDraftCannotSendAfterStoreRecoveryLegacySchema(t *
 		it.ReplyCategory, it.ReplyMode = "ordinary_coordination", "owner_draft"
 		it.ReplyClassifiedOf, it.ReplyPolicyRev = replyPolicyContentVersion(it), "test-v1"
 		const generated = "Draft whose only publication write fails once"
-		h.in.model = fakeModel(t, generated)
+		h.in.setModel(fakeModel(t, generated))
 		st := &replyPolicyDraftOneShotFailStore{inboxMemStore: h.st, fail: true}
 		st.before = func() {
 			h.inbox.mu.Lock()
@@ -303,7 +303,7 @@ func TestInboxReplyPolicyFailedDraftReplacementIsFreshAuthorizationLegacySchema(
 	it.ReplyCategory, it.ReplyMode = "ordinary_coordination", "owner_draft"
 	it.ReplyClassifiedOf, it.ReplyPolicyRev = replyPolicyContentVersion(it), "test-v1"
 	const generated = "Republished draft whose first publication failed"
-	h.in.model = fakeModel(t, generated)
+	h.in.setModel(fakeModel(t, generated))
 	st := &replyPolicyDraftOneShotFailStore{inboxMemStore: h.st, fail: true}
 	st.before = func() {
 		h.inbox.mu.Lock()

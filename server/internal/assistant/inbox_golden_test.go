@@ -99,7 +99,7 @@ func TestGoldenInboxTriage(t *testing.T) {
 	for name, it := range goldenItems(t) {
 		h := goldenInbox(t)
 		model, calls := captureModel(t, `{"tier":"action","summary":"s","reason":"r"}`)
-		h.in.model = model
+		h.in.setModel(model)
 		if name == "dm" {
 			h.f.hello.Owner = "示例用户"
 			h.setConfig(func(c *assistantwire.InboxConfig) { c.Rules = strings.TrimSpace("  老板的消息一律需要我  ") }) // the hub trims them
@@ -121,7 +121,7 @@ func TestGoldenInboxDraft(t *testing.T) {
 	} {
 		h := goldenInbox(t)
 		model, calls := captureModel(t, "好的")
-		h.in.models[purposeDraft] = model
+		h.in.setPurposeModel(purposeDraft, model)
 		h.f.hello.Owner, h.f.hello.OwnerNotes = c.owner, c.notes
 		it := items[c.item]
 		h.inbox.items[it.ID] = it
@@ -137,7 +137,7 @@ func TestInboxDraftUsesEditedAboutMe(t *testing.T) {
 	ctx := context.Background()
 	h := goldenInbox(t)
 	model, calls := captureModel(t, "好的")
-	h.in.models[purposeDraft] = model
+	h.in.setPurposeModel(purposeDraft, model)
 	h.f.hello.OwnerNotes = "config file notes"
 	edited := "  notes edited in the app  "
 	setSettings(t, h.Service, func(v *Settings) { v.Notes = &edited })
@@ -161,7 +161,7 @@ func TestGoldenInboxJudge(t *testing.T) {
 	} {
 		h := goldenInbox(t)
 		model, calls := captureModel(t, `{"handle":false,"reason":"r"}`)
-		h.in.model = model
+		h.in.setModel(model)
 		h.f.hello.Owner = c.owner
 		h.setConfig(func(cfg *assistantwire.InboxConfig) { cfg.AgentRules = strings.TrimSpace(c.rules) }) // the hub trims them
 		it := *items[c.item]
@@ -256,7 +256,7 @@ func TestGoldenInboxFolders(t *testing.T) {
 	for _, name := range []string{"first", "tree"} {
 		h := goldenInbox(t)
 		model, calls := captureModel(t, `{"folders":{}}`)
-		h.in.model = model
+		h.in.setModel(model)
 		h.inbox.folderCfg = InboxFolderConfig{Enabled: true}
 		at := time.Date(2026, 10, 31, 9, 0, 0, 0, time.UTC)
 		h.inbox.items["mail:1"] = &InboxItem{ID: "mail:1", Kind: KindMail, Title: "示例服务告警：5xx 升高", Sender: "alerts@example.com",
@@ -280,7 +280,7 @@ func TestGoldenExternalInboxRouting(t *testing.T) {
 		t.Run(locale, func(t *testing.T) {
 			h := goldenInbox(t)
 			model, calls := captureModel(t, `{"results":[{"disposition":"ignore"}]}`)
-			h.in.model = model
+			h.in.setModel(model)
 			h.f.hello.Locale = locale
 			target := externalTarget{ID: "todo_sample", Kind: "todo"}
 			input := externalTriageInput{Candidates: []externalCandidateBrief{{

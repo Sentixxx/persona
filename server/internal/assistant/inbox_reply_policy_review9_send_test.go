@@ -55,7 +55,7 @@ func TestInboxReplyPolicyRejectedOnDemandDraftCannotBecomeDirectReplyLegacySchem
 		t.Helper()
 		h, lark, it := handledHub(t)
 		replyPolicyReview8OrdinaryItemLegacy(h, it)
-		h.in.model = fakeModel(t, generated)
+		h.in.setModel(fakeModel(t, generated))
 		code, out := inboxCall(t, h.routes(), http.MethodPost, "/api/v1/inbox/"+it.ID+"/draft", `{}`)
 		if code != http.StatusOK || out["text"] != generated {
 			t.Fatalf("on-demand draft failed: code=%d out=%+v", code, out)
@@ -127,7 +127,7 @@ func TestInboxReplyPolicyFailedPublicationUnmarkedRowCannotSendAfterReloadLegacy
 		h.in.conns[0] = c
 		h.in.mu.Unlock()
 		replyPolicyReview8OrdinaryItemLegacy(h, it)
-		h.in.model = fakeModel(t, generated)
+		h.in.setModel(fakeModel(t, generated))
 		st := &replyPolicyDraftOneShotFailStore{inboxMemStore: h.st, fail: true}
 		st.before = func() {
 			h.inbox.mu.Lock()

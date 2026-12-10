@@ -32,7 +32,7 @@ func TestGoldenInboxExtensionContext(t *testing.T) {
 	h := goldenInbox(t)
 	asked := answerInboxContext(h)
 	model, calls := captureModel(t, `{"tier":"action","summary":"s","reason":"r"}`)
-	h.in.model = model
+	h.in.setModel(model)
 	items := goldenItems(t)
 	it := items["dm"]
 	h.inbox.items[it.ID] = it
@@ -40,7 +40,7 @@ func TestGoldenInboxExtensionContext(t *testing.T) {
 	goldenCall(t, "inbox_triage.extension_context", onlyCall(t, calls()))
 
 	draft, drafts := captureModel(t, "好的")
-	h.in.models[purposeDraft] = draft
+	h.in.setPurposeModel(purposeDraft, draft)
 	if _, err := h.draftReply(ctx, it.ID, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +97,7 @@ func TestInboxDraftNeverQuote(t *testing.T) {
 			h.f.hello.Locale = locale
 			answerInboxContext(h, never...)
 			calls, stop := sequenceModel(t, c.replies...)
-			h.in.models[purposeDraft] = modelAt(t, calls.url)
+			h.in.setPurposeModel(purposeDraft, modelAt(t, calls.url))
 			it := goldenItems(t)["dm"]
 			h.inbox.items[it.ID] = it
 			got, err := h.draftReply(ctx, it.ID, "")

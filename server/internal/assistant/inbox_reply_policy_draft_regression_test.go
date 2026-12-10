@@ -59,7 +59,7 @@ func replyPolicyDraftSequenceModel(t *testing.T, h *inboxHub, onCall func(int), 
 		_ = json.NewEncoder(w).Encode(map[string]any{"content": []any{map[string]any{"type": "text", "text": replies[n]}}})
 	}))
 	t.Cleanup(srv.Close)
-	h.in.model = modelAt(t, srv.URL)
+	h.in.setModel(modelAt(t, srv.URL))
 	return func() []replyPolicyDraftModelCall {
 		mu.Lock()
 		defer mu.Unlock()
@@ -132,7 +132,7 @@ func TestInboxReplyPolicyDraftRejectsStateChangeAfterPersistenceLegacySchema(t *
 			it.Context = "Synthetic coordination request before post-save mutation"
 			it.ReplyCategory, it.ReplyMode = "ordinary_coordination", "owner_draft"
 			it.ReplyClassifiedOf, it.ReplyPolicyRev = replyPolicyContentVersion(it), "test-v1"
-			h.in.model = fakeModel(t, "Synthetic draft whose state changes after its successful write")
+			h.in.setModel(fakeModel(t, "Synthetic draft whose state changes after its successful write"))
 			st := &replyPolicyDraftAfterWriteStore{inboxMemStore: h.st}
 			afterCalls := 0
 			st.after = func() {

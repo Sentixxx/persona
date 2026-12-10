@@ -11,7 +11,7 @@ func TestInboxReplyPolicyOrdinaryAgentCreateConfirm(t *testing.T) {
 	h, _, it := handledHub(t)
 	h.setConfig(func(c *assistantwire.InboxConfig) { c.ReplyPolicy = replyPolicyTestConfig() })
 	model, calls := captureModel(t, `{"category":"ordinary_coordination"}`)
-	h.in.model = model
+	h.in.setModel(model)
 	const instruction = "Synthetic ordinary Agent instruction requiring owner-draft authorization"
 	if _, err := suggestTool(t, h, `{"kind":"agent","text":"`+instruction+`"}`); err != nil {
 		t.Fatalf("ordinary Agent publication failed: %v", err)
@@ -45,7 +45,7 @@ func TestInboxReplyPolicyOrdinaryHandbackCreateConfirm(t *testing.T) {
 	h, lark, it := handledHub(t)
 	h.setConfig(func(c *assistantwire.InboxConfig) { c.ReplyPolicy = replyPolicyTestConfig() })
 	model, calls := captureModel(t, `{"category":"ordinary_coordination"}`)
-	h.in.model = model
+	h.in.setModel(model)
 	const instruction = "Synthetic ordinary handback requiring owner-draft authorization"
 	if _, err := suggestTool(t, h, `{"kind":"reply","handback":true,"text":"`+instruction+`"}`); err != nil {
 		t.Fatalf("ordinary handback publication failed: %v", err)

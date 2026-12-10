@@ -111,7 +111,7 @@ func (m *triageModelStub) asked() []capturedCall {
 func admitHub(t *testing.T, model *ai.Client, cs ...connector.Connector) (*inboxHub, *inboxMemStore) {
 	t.Helper()
 	h := newInboxHub(t)
-	h.in.model = model
+	h.in.setModel(model)
 	for _, c := range cs {
 		h.addConnector(c, true)
 	}

@@ -24,7 +24,8 @@ func TestGoldenInboxMigrationModelRoutes(t *testing.T) {
 				h := goldenInbox(t)
 				h.f.hello.Locale, h.f.hello.Owner = locale, "Example owner"
 				model, calls := captureModel(t, reply)
-				h.in.model, h.in.models[purposeDraft] = model, model
+				h.in.setModel(model)
+				h.in.setPurposeModel(purposeDraft, model)
 				return h, calls
 			}
 			save := func(route string, c capturedCall) {
@@ -193,7 +194,7 @@ func TestInboxMigrationSourceDescriptionsAndRules(t *testing.T) {
 	h.f.hello.Locale = "ja"
 	h.setConfig(func(c *assistantwire.InboxConfig) { c.Rules = "OWNER RULE #42" })
 	model, calls := captureModel(t, `{"tier":"fyi","summary":"result"}`)
-	h.in.model = model
+	h.in.setModel(model)
 	it := goldenItems(t)["telegram_dm"]
 	h.inbox.items[it.ID] = it
 	h.triageOne(context.Background(), it)
@@ -229,7 +230,7 @@ func TestInboxMigrationTaskEvidenceCannotBeTranslated(t *testing.T) {
 			h := goldenInbox(t)
 			h.f.hello.Locale = locale
 			model, _ := captureModel(t, `{"task_id":"todo_1","evidence":"Translated topic"}`)
-			h.in.model = model
+			h.in.setModel(model)
 			it := goldenItems(t)["dm"]
 			h.inbox.items[it.ID] = it
 			id, err := h.judgeInboxTask(t.Context(), it, []prompts.InboxTask{{ID: "todo_1", Title: "原文の問題 #42", Notes: "原文のタスク説明"}})

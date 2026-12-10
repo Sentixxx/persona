@@ -114,10 +114,11 @@ func (c *Component) ReferenceRules(ctx context.Context, machine, session string)
 		}
 		seen[key] = true
 	}
-	// Observed nodes record topology only; folder reference guardrails apply to sessions the tree governs.
+	// Observed nodes record topology only; folder reference guardrails apply to sessions the tree governs. A session
+	// filed under a project is governed: its project manager reaches it, and its siblings stay hidden from it.
 	// A project manager is an Assistant conversation that acts with the Assistant's reach.
 	for _, node := range nodes {
-		if node.Observed && sessiontree.KeyOf(node) == from || c.leadsProjectNode(ctx, original, node) {
+		if node.Observed && sessiontree.KeyOf(node) == from && !sessiontree.IsProjectSessionID(node.ParentSessionID) || c.leadsProjectNode(ctx, original, node) {
 			return ReferenceRules{original: original, from: original}, nil
 		}
 	}

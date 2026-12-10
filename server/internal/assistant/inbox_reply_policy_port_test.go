@@ -62,8 +62,8 @@ func suggestOrdinaryReplyForFixture(t *testing.T, h *inboxHub, args string) (str
 // The operation under test still performs both; only the fixture responses are purpose-specific.
 func replyPolicyOrdinaryDraftModel(t *testing.T, h *inboxHub, text string) {
 	t.Helper()
-	h.in.model = fakeModel(t, `{"category":"ordinary_coordination"}`)
-	h.in.models[purposeDraft] = fakeModel(t, text)
+	h.in.setModel(fakeModel(t, `{"category":"ordinary_coordination"}`))
+	h.in.setPurposeModel(purposeDraft, fakeModel(t, text))
 }
 
 func replyPolicyTestSnapshot(v any) *InboxReplyPolicySnapshot {

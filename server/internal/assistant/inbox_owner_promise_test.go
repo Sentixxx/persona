@@ -190,7 +190,7 @@ func TestOwnerPromiseBorderlineClassificationUsesBoundedInput(t *testing.T) {
 	s := New(Options{Hub: h.f, Store: func() Store { return st }, Logf: testLogf(t)})
 	h.in.svc = s
 	model, calls := captureModel(t, `{"status":"none"}`)
-	h.in.model = model
+	h.in.setModel(model)
 	p := &connectorwire.OwnerPromise{ChatID: "oc_example_group", TopicID: "omt_example_topic", RequestID: "om_example_request", Model: true}
 	thing := connector.InboxThing{Thread: "owner-promise:example", Kind: connectorwire.OwnerPromiseKind,
 		Last: "om_example_promise", OwnerPromise: p, Preview: "I've asked my AI to check.", Context: "Could you check this?",

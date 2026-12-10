@@ -395,15 +395,19 @@ func TestInboxVisibilityQuarantineRetainsAuditAcrossReload(t *testing.T) {
 	if len(lark.got) != 1 {
 		t.Fatalf("test setup sent %d replies", len(lark.got))
 	}
+	h.inbox.mu.Lock() // the service's goroutines read the items and the map meanwhile
 	sent.Source = "lark"
 	sent.Lark.FeedID = "synthetic-private"
 	sent.Context = "SECRET-SENT-BODY-RETAINED"
+	h.inbox.mu.Unlock()
 	unsent := actionItem("lark:synthetic-private:unsent-retained", time.Now())
 	unsent.Source = "lark"
 	unsent.Lark.FeedID = "synthetic-private"
 	unsent.Context = "SECRET-UNSENT-BODY-RETAINED"
 	unsent.Suggestion = &InboxSuggestion{Version: 1, Kind: SuggestReply, Text: "Synthetic unsent suggestion retained"}
+	h.inbox.mu.Lock()
 	h.inbox.items[unsent.ID] = unsent
+	h.inbox.mu.Unlock()
 	if failed := h.saveInbox(t.Context(), []*InboxItem{sent, unsent}); len(failed) != 0 {
 		t.Fatalf("test setup could not save retained rows: %+v", failed)
 	}
