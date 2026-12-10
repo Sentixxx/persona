@@ -206,10 +206,14 @@ func moveProjectTreeRoot(ctx context.Context, tx pgx.Tx, old, next sessiontree.N
 
 func registerProjectTreeSession(ctx context.Context, tx pgx.Tx, key sessiontree.NodeKey, dormant bool) (proto.SessionTreeNode, error) {
 	p := sessiontree.DefaultRootPolicy()
+	state := proto.SessionTreeStateActive
+	if dormant {
+		state = proto.SessionTreeStateArchived
+	}
 	if _, err := tx.Exec(ctx, `INSERT INTO session_tree_nodes
-		(machine_id, session_id, root_machine, root_session, depth, max_depth, max_active_children, max_tree_active, hibernated)
-		VALUES ($1,$2,$1,$2,0,$3,$4,$5,$6) ON CONFLICT DO NOTHING`, key.MachineID, key.SessionID,
-		p.MaxDepth, p.MaxActiveChildren, p.MaxTreeActive, dormant); err != nil {
+		(machine_id, session_id, root_machine, root_session, depth, state, max_depth, max_active_children, max_tree_active, hibernated, observed)
+		VALUES ($1,$2,$1,$2,0,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING`, key.MachineID, key.SessionID,
+		string(state), p.MaxDepth, p.MaxActiveChildren, p.MaxTreeActive, dormant, dormant); err != nil {
 		return proto.SessionTreeNode{}, err
 	}
 	n, err := sessionTreeNodeTx(ctx, tx, key)

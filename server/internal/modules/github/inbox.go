@@ -483,10 +483,13 @@ func (c *Connector) describe(ctx context.Context, n notification, me string) (co
 		HTMLURL        string `json:"html_url"`
 		Comments       int    `json:"comments"`
 		ReviewComments int    `json:"review_comments"`
-		Merged         bool   `json:"merged"`
-		Locked         bool   `json:"locked"`
-		Reviewers      []user `json:"requested_reviewers"`
-		Teams          []struct {
+		Head           struct {
+			SHA string `json:"sha"`
+		} `json:"head"`
+		Merged    bool   `json:"merged"`
+		Locked    bool   `json:"locked"`
+		Reviewers []user `json:"requested_reviewers"`
+		Teams     []struct {
 			Slug string `json:"slug"`
 		} `json:"requested_teams"`
 	}
@@ -498,7 +501,8 @@ func (c *Connector) describe(ctx context.Context, n notification, me string) (co
 	if _, err := c.Get(ctx, path, &it); err != nil {
 		return t, err
 	}
-	if pr { // a PR's conversation comments are counted on its issue
+	observedAt := time.Now().UTC() // the PR fetch completed; not the newest comment time
+	if pr {                        // a PR's conversation comments are counted on its issue
 		var iss struct {
 			Comments int `json:"comments"`
 		}
@@ -613,7 +617,7 @@ func (c *Connector) describe(ctx context.Context, n notification, me string) (co
 		state = "merged"
 	}
 	if pr {
-		t.ThreadState = state
+		t.ThreadState, t.PRHeadOID, t.PRObservedAt = state, connectorwire.GitCommitID(it.Head.SHA), &observedAt
 	}
 	fmt.Fprintf(&b, "GitHub %s %s：%s\n状态：%s · 作者 %s", what, ref, it.Title, state, it.User)
 	if rv := logins(it.Reviewers); rv != "" {

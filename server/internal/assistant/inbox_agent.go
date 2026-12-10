@@ -230,8 +230,8 @@ func (s *Service) handPass(ctx context.Context) {
 		s.classifyInboxReplyPolicies(ctx, fullCfg.ReplyPolicy)
 	}
 	b := &s.inbox
-	s.forwardInboxToTodos(ctx)
 	s.linkInboxTaskURLs(ctx)
+	s.forwardInboxToTodos(ctx)
 	s.checkInboxFollowUps(ctx, cfg, time.Now())
 	if !cfg.Enabled {
 		s.releaseInboxAgents(ctx)

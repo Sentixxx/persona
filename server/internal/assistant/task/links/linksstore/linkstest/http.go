@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -17,6 +18,7 @@ import (
 // ReferenceCommands checks CRUD, task ownership, and exclusion from acceptance.
 func ReferenceCommands(t *testing.T, request func(string, string, string) *httptest.ResponseRecorder, st db.TaskLinkStore, taskID, otherID string, checkAcceptance func() error) {
 	t.Helper()
+	URLCommands(t, request, st, taskID, otherID)
 	must := func(method, path, body string) *httptest.ResponseRecorder {
 		t.Helper()
 		w := request(method, path, body)
@@ -152,6 +154,91 @@ func ExtensionWriteVisibility(t *testing.T, hidden, visible string, request func
 	for _, suffix := range []string{"/links", "/gates", "/handoffs"} {
 		if w := request(http.MethodGet, core+visible+suffix, ""); w.Code != http.StatusForbidden {
 			t.Fatalf("extension could read private task records at %s: %d %s", suffix, w.Code, w.Body)
+		}
+	}
+}
+
+// URLCommands proves new URL suggestions are visible and owner decisions use the
+// public API, including task ownership checks and repeat rejection.
+func URLCommands(t *testing.T, request func(string, string, string) *httptest.ResponseRecorder, st db.TaskLinkStore, taskID, otherID string) {
+	t.Helper()
+	at := time.Now().UTC()
+	l, err := st.CreateLink(t.Context(), db.TaskLinkRow{ID: "url-command", TaskID: taskID, Kind: "inbox_item", ExternalRef: "example:url-item", CreatedAt: at, UpdatedAt: at, TaskLinkAttributes: db.TaskLinkAttributes{Role: db.TaskLinkReference(), SourceKind: "url"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/v1/tasks/" + taskID + "/links"
+	w := request(http.MethodGet, path, "")
+	if w.Code != 200 {
+		t.Fatal(w.Code, w.Body)
+	}
+	listed := Decode[assistantwire.TaskLinksReply](t, w)
+	found := false
+	for _, row := range listed.Links {
+		if string(row.ID) == l.ID {
+			found = row.State == assistantwire.TaskLinkStateSuggested && row.SourceKind == "url"
+		}
+	}
+	if !found {
+		t.Fatalf("suggestion omitted or missing governance: %+v", listed)
+	}
+	if w := request(http.MethodPost, "/api/v1/tasks/"+otherID+"/links/"+l.ID+"/confirm", ""); w.Code != 404 {
+		t.Fatalf("foreign confirm: %d %s", w.Code, w.Body)
+	}
+	for _, action := range []string{"confirm", "reject", "reject"} {
+		w := request(http.MethodPost, path+"/"+l.ID+"/"+action, "")
+		if w.Code != 200 {
+			t.Fatalf("%s: %d %s", action, w.Code, w.Body)
+		}
+		got := Decode[assistantwire.TaskLinkReply](t, w).Link
+		want := assistantwire.TaskLinkStateRejected
+		if action == "confirm" {
+			want = assistantwire.TaskLinkStateConfirmed
+		}
+		if got.State != want {
+			t.Fatalf("%s state=%q", action, got.State)
+		}
+		if ok, err := st.AllowsAutomation(t.Context(), taskID, "inbox_item", l.ExternalRef); err != nil || ok != (action == "confirm") {
+			t.Fatalf("%s gate=%v %v", action, ok, err)
+		}
+	}
+}
+
+// URLSuggestionGate exercises the manager pass, including its legacy pointer:
+// unconfirmed matches cannot route, confirmation can, and rejection clears it.
+func URLSuggestionGate(t *testing.T, pass func(), st db.TaskLinkStore, task, item string, routes func() bool) {
+	t.Helper()
+	pass()
+	l, err := st.Lookup(t.Context(), task, "inbox_item", item)
+	if err != nil || l.State != "suggested" || routes() {
+		t.Fatalf("suggestion routed: %+v %v", l, err)
+	}
+	if _, err := st.ConfirmLink(t.Context(), task, l.ID, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	pass()
+	if !routes() {
+		t.Fatal("confirmed match did not route")
+	}
+	if _, err := st.RejectLink(t.Context(), task, l.ID, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	pass()
+	if routes() {
+		t.Fatal("rejected association kept its cached pointer")
+	}
+}
+
+// SuggestedURLs checks the additive read result without weakening the no-route guard.
+func SuggestedURLs(t *testing.T, st db.TaskLinkStore, item string, count int, routed bool) {
+	t.Helper()
+	rows, err := st.ListForExternalRef(t.Context(), "inbox_item", item, nil)
+	if err != nil || len(rows) != count || routed {
+		t.Fatalf("URL suggestions=%+v err=%v routed=%v", rows, err, routed)
+	}
+	for _, l := range rows {
+		if l.State != "suggested" || l.SourceKind != "url" {
+			t.Fatalf("automatic URL link has authority: %+v", l)
 		}
 	}
 }

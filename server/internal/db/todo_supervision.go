@@ -66,34 +66,22 @@ type TodoSupervisionRow struct {
 // TodoCriterion is the latest report or check of one done_when entry. At and By
 // are absent for an entry nobody has checked; a report never accepts the task.
 type TodoCriterion struct {
-	Criterion string     `json:"criterion"`
-	State     string     `json:"state"` // pending, met, not_met
-	Evidence  string     `json:"evidence,omitempty"`
-	At        *time.Time `json:"at,omitempty"`
-	By        string     `json:"by,omitempty"` // agent:<machine>/<session>, supervisor:<conversation>, judge
+	ID             string              `json:"id,omitempty"`
+	Artifacts      []CriterionArtifact `json:"artifacts,omitempty"`
+	EffectiveState string              `json:"effective_state,omitempty"`
+	ProofStatus    string              `json:"proof_status,omitempty"`
+	Criterion      string              `json:"criterion"`
+	State          string              `json:"state"` // pending, met, not_met
+	Evidence       string              `json:"evidence,omitempty"`
+	At             *time.Time          `json:"at,omitempty"`
+	By             string              `json:"by,omitempty"` // agent:<machine>/<session>, supervisor:<conversation>, judge
 }
 
 // AlignTodoCriteria keeps the text and order of done_when authoritative. Reordered
-// entries keep their evidence; new or edited entries start pending. The result
+// entries keep identity and evidence; text edits retain identity and reset proof. The result
 // owns its slice and timestamps, as callers use it for snapshots too.
 func AlignTodoCriteria(doneWhen []string, criteria []TodoCriterion) []TodoCriterion {
-	byText := make(map[string]TodoCriterion, len(criteria))
-	for _, c := range criteria {
-		byText[c.Criterion] = c
-	}
-	out := make([]TodoCriterion, 0, len(doneWhen))
-	for _, text := range doneWhen {
-		c, ok := byText[text]
-		if !ok || c.State != "pending" && c.State != "met" && c.State != "not_met" {
-			c = TodoCriterion{Criterion: text, State: "pending"}
-		}
-		if c.At != nil {
-			at := *c.At
-			c.At = &at
-		}
-		out = append(out, c)
-	}
-	return out
+	return alignCriteria(doneWhen, criteria)
 }
 
 // ListTodoSupervision returns every supervised task's ledger.
@@ -157,6 +145,11 @@ func (d *DB) PutTodoSupervision(ctx context.Context, r TodoSupervisionRow) error
 		}
 		if err := edit.checkSupervision(r.StateGuard.PriorAt); err != nil {
 			return err
+		}
+		if r.State == "accepted" {
+			if err := checkCriterionAcceptanceTx(ctx, tx, r.TodoID, &r); err != nil {
+				return err
+			}
 		}
 		var change TodoStateRecord
 		answer := r.StateGuard.AnswerAskID
@@ -350,6 +343,11 @@ func reviewDoneTodo(ctx context.Context, tx pgx.Tx, id, reason string, accepted 
 		}
 		seen := at.Truncate(time.Microsecond)
 		cur.SeenAt = &seen
+	}
+	if accepted {
+		if err := checkCriterionAcceptanceTx(ctx, tx, id, ledger); err != nil {
+			return nil, false, err
+		}
 	}
 	by := DoneByCancelled
 	if accepted {

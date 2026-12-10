@@ -43,7 +43,10 @@ type InboxThing struct {
 	Last string    `json:"last,omitempty"`
 	URL  string    `json:"url,omitempty"` // the thread on the web, opened in the app
 	// ThreadState is the observed lifecycle of a GitHub pull request: open, closed or merged.
-	ThreadState string `json:"thread_state,omitempty"`
+	// PRHeadOID and PRObservedAt are provider facts from the existing PR fetch.
+	PRHeadOID    GitCommitID `json:"pr_head_oid,omitempty"`
+	PRObservedAt *time.Time  `json:"pr_observed_at,omitempty"`
+	ThreadState  string      `json:"thread_state,omitempty"`
 	// OpenURL is a link the system opens instead (sms:…: "Reply in Messages"), kept apart from URL.
 	OpenURL string `json:"open_url,omitempty"`
 	// ReplyTo says where a reply goes and who sees it ("Comment on example-org/example-repo#12 (anyone who can see the repo)");
@@ -259,3 +262,6 @@ type StatusChange struct {
 	Field string `json:"field"`
 	Value string `json:"value"`
 }
+
+// GitCommitID is the opaque object ID returned by a forge for a commit.
+type GitCommitID string

@@ -145,6 +145,9 @@ go server/internal/assistant/supervisionrole/supervisionroleadapt core
 go server/internal/assistant/task core
 go server/internal/assistant/task/events core
 go server/internal/assistant/task/events/eventsadapt core
+go server/internal/assistant/task/evidence core
+go server/internal/assistant/task/evidence/evidenceadapt core
+go server/internal/assistant/task/evidence/evidencestore core
 go server/internal/assistant/task/links core
 go server/internal/assistant/task/links/linksadapt core
 go server/internal/assistant/task/links/linksstore core

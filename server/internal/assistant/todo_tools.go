@@ -177,6 +177,9 @@ func (s *Service) toolTodoGet(ctx context.Context, machine, self string, args js
 		return "", err
 	}
 	t.Agents = s.visibleTodoAgents(rules, t.Agents)
+	if t, err = s.criterionView(ctx, t); err != nil {
+		return "", err
+	}
 	now, loc := time.Now(), s.location(ctx)
 	var b strings.Builder
 	b.WriteString(todoLine(t, now, loc) + "\n")
@@ -272,6 +275,10 @@ func (s *Service) toolTodoGet(ctx context.Context, machine, self string, args js
 		}
 		b.WriteString("done_when (current reports, not a task acceptance):\n")
 		for i, c := range t.Supervision.Criteria {
+			if c.ID != "" {
+				meta, _ := json.Marshal(c)
+				fmt.Fprintf(&b, "criterion: %s\n", meta)
+			}
 			fmt.Fprintf(&b, "%d. [%s] %s", i+1, c.State, c.Criterion)
 			if c.By != "" {
 				fmt.Fprintf(&b, " — %s", c.By)

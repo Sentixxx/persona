@@ -452,3 +452,51 @@ func TestProjectLeaderRegistrationPersistsBindingAndHistory(t *testing.T) {
 		t.Fatalf("expected one preserved runtime address: %+v, %v", events, err)
 	}
 }
+
+func TestProjectFilingCreatesObservedArchivedStub(t *testing.T) {
+	d := open(t)
+	ctx := t.Context()
+	store := d.Projects()
+	if err := store.InitializeProjectTree(ctx, "box", "main"); err != nil {
+		t.Fatal(err)
+	}
+	p, err := store.CreateProject(ctx, assistantwire.ProjectRecord{
+		ProjectSpec: assistantwire.ProjectSpec{ID: "alpha", Name: "Alpha", Status: "active"},
+		CreatedAt:   time.Now().UTC(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := assistantwire.ProjectAssignment{
+		SubjectKind: "session",
+		SubjectID:   assistantwire.ProjectSubjectID(ProjectSessionKey("box", "agy-herdr-core-t99")),
+		ProjectID:   p.ID,
+		State:       "assigned",
+		Source:      "rule",
+		Confidence:  1,
+		Reason:      "rule: folders",
+		UpdatedAt:   time.Now().UTC(),
+	}
+	if _, err := store.AssignProject(ctx, projectTestFiling(a), "sorter", acceptProjectTestDecision); err != nil {
+		t.Fatal(err)
+	}
+	n, err := d.SessionTreeGet(ctx, "box", "agy-herdr-core-t99")
+	if err != nil || n == nil {
+		t.Fatalf("filed session node: %+v, %v", n, err)
+	}
+	if !n.Observed || n.State != proto.SessionTreeStateArchived || !n.Hibernated || n.ResumeHandle != "" {
+		t.Fatalf("expected observed archived dormant stub, got observed=%v state=%s hibernated=%v resume_handle=%q",
+			n.Observed, n.State, n.Hibernated, n.ResumeHandle)
+	}
+	if err := d.SessionTreeObserveRegisteredSessions(ctx, "box", []string{"agy-herdr-core-t99"}); err != nil {
+		t.Fatal(err)
+	}
+	after, err := d.SessionTreeGet(ctx, "box", "agy-herdr-core-t99")
+	if err != nil || after == nil {
+		t.Fatalf("filed session node after observe: %+v, %v", after, err)
+	}
+	if !after.Observed || after.ResumeHandle != "" || !after.Hibernated {
+		t.Fatalf("expected observed stub to remain unmanaged after live observation, got observed=%v resume_handle=%q hibernated=%v",
+			after.Observed, after.ResumeHandle, after.Hibernated)
+	}
+}

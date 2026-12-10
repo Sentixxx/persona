@@ -58,7 +58,7 @@ Non-main reviewers of another supervisor's task may only accept/cancel; send gap
         "type": "object",
         "required": ["criterion", "met"],
         "properties": {
-          "criterion": {"type": "string", "description": "done_when criterion (or goal if none)"},
+          "criterion": {"type": "string", "description": "criterion text/ID/prefix/#index/goal"},
           "met": {"type": "boolean"},
           "evidence": {"type": "string", "description": "proof met (link, output) or gap"}
         }

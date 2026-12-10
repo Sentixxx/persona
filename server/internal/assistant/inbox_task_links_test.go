@@ -8,6 +8,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
+	"github.com/nwverse/persona/server/internal/assistant/task/links/linksstore/linkstest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
@@ -401,4 +402,22 @@ func TestInboxTaskURLRoutingRestoresOnlyPendingLinks(t *testing.T) {
 		t.Fatalf("repeated pass duplicated new content: %+v, %v", g.Inbox, ok)
 	}
 	checkNoTwinWork(t, h)
+}
+
+// A PR merely mentioned in task notes is new URL evidence, unlike its own
+// recorded delivery PR. Only the former needs the additional suggestion gate.
+func TestInboxNewURLMatchStillRequiresConfirmation(t *testing.T) {
+	ctx := t.Context()
+	st := repositorystore.New(todoTestDB(t))
+	s, f := newQuietServiceOn(t, st)
+	in := newFakeInbox()
+	f.inbox, in.svc = in, s
+	if err := s.inboxReady(ctx); err != nil {
+		t.Fatal(err)
+	}
+	task := supervisedTodo(t, s, "Review a reference")
+	setNotes(s, task.ID, "See https://github.com/example/project/pull/731")
+	item := githubItem("github:new-url-reference", "pull", "731")
+	putItems(s, item)
+	linkstest.URLSuggestionGate(t, func() { s.linkInboxTaskURLs(ctx) }, st.TaskLinks(), task.ID, item.ID, func() bool { return linkedTo(s, item) != "" })
 }

@@ -282,6 +282,8 @@ Ledger for tasks supervised by the main chat (#3124, `docs/assistant/unified-ent
 - `todo_id` (text, PK, FK → `todos(id)` ON DELETE CASCADE).
 - `supervisor` (text, NOT NULL): normally the main chat for every assistant-dispatched task, whatever conversation created it (#5732); `origin` separately preserves that dispatch conversation. Two topology exceptions remain: a manually opened Agent explicitly assigned to a leader, and a task leader's own workers. Existing legacy leaders may finish their old work; the legacy background supervisor is never stored here and receives no new work.
 - `done_when` (jsonb, NOT NULL, DEFAULT '[]'): acceptance criteria (string array); `expect_minutes` (integer, NOT NULL, DEFAULT 0): expected minutes.
+- Criteria add a stable `id` and optional `artifacts` (`pr`, `commit`, `run`, `file`, `url`); the existing criterion/state/evidence/at/by fields retain their bytes. Exact-text reorders keep identity and evidence; an in-place text edit keeps identity and resets proof. For simultaneous moves and edits, change one at a time. Review checks accept a stable ID or unique prefix, a unique text prefix, or `#1`-style index.
+- Typed proof claims are separate from `criterion_observations`, populated from existing built-in GitHub Inbox fetches without new polling. PR claims pin `head_oid`; a head change after proof makes it stale, including A→B→A changes. Observations advance monotonically, and a confirmed merge is terminal. Additive `proof_status` and `effective_state` show stale met proof as effectively pending without rewriting legacy `state`. Acceptance checks typed proof again under the to-do write lock and names any criterion with missing/stale proof. Legacy written evidence keeps its existing review contract.
 - `state` (text, NOT NULL, DEFAULT ''): `''` in progress, `pending_review`, `rework`, `needs_user`, `accepted`, `cancelled`; `round` (integer): rework round.
 - `reviews` (jsonb, NOT NULL, DEFAULT '[]'): each review (`verdict`, per-item `checks`, `note`), at most 20 kept; `updated_at` (timestamptz).
 - `owner_work` (jsonb, NOT NULL, DEFAULT '[]'): per linked Agent session, its latest authenticated owner instruction (time, `app` / `terminal` source, 200-character excerpt) and the latest Persona assignment sent to that session. The ledger keeps instruction excerpts private. An accepted review can record the count of unconfirmed instructions.
@@ -402,6 +404,7 @@ carry their round and outcome information.
 | `GET` or `POST /api/v1/tasks/{id}/gates` | Read `{"gates":[...]}` or bind a gate using `kind` and `target`. Kinds are `todo_done`, `pr_merged` and `manual_wait`. |
 | `POST /api/v1/tasks/{id}/gates/{gid}/satisfy`, `DELETE /api/v1/tasks/{id}/gates/{gid}` | Satisfy a manual gate or remove a gate. Prerequisites on tasks or PRs are settled by their existing observers. A deleted prerequisite leaves the dependent blocked until the gate is explicitly removed. |
 | `GET`, `POST`, `PUT` or `DELETE /api/v1/tasks/{id}/links` | List `{"links":[...]}`. POST uses `kind` and `external_ref` to create one link. PUT uses the link's `id` in its body and replaces its attributes. DELETE takes `?id=<link id>`. POST and PUT return `{"link": {...}}`. |
+| `POST /api/v1/tasks/{id}/links/{lid}/confirm` or `/reject` | Record an explicit owner decision and return `{"link": {...}}`. Rejection retains a tombstone; repeated rejection preserves its time. Confirmation may revive it. |
 | `PUT` or `DELETE /api/v1/tasks/{id}/external-run` | Bind, update or remove the run using the typed Core Task external-run fields. The reply includes the committed task and `changed`. |
 
 Task links have a governed lifecycle, separate from their role or delivery review:
@@ -440,6 +443,25 @@ original result. The receipt identifies the action URL, payload and resolved Man
 using the original action URL when retrying. Legacy creates keep the existing receipt behavior
 for requests that carry images. Legacy clients continue to use their existing pagination and
 write envelopes.
+
+New URL-only matches from open Inbox items to URLs recorded on open to-dos create `inbox_item` links with
+`source_kind=url` and `state=suggested`. The link list includes `state`, `source_kind`, optional `confidence`
+and `rejected_at`. A suggestion does not set the Inbox task pointer, forward input, wake a supervisor or file an
+item. Only a confirmed, unambiguous match enters the existing URL routing path. Rejection also prevents a model
+recheck from reusing that pair, and survives restart; another URL for the same task/item cannot bypass it.
+
+The existing repository-reference path retains its authority: scoped bare issue numbers, a task's recorded
+current/earlier delivery PRs and issues reached through their closing delivery PR still link automatically.
+These references use the existing automatic `forward` source (confirmed, subject to rejection tombstones),
+while additional URL-only matches use `url` (suggested). This adds discovery without downgrading existing references.
+
+Matching is offline and recognizes GitHub/GitLab issue, pull/merge request, commit and compare URLs. Hosts and
+repository paths ignore case; compare refs retain case. Fragments and tracking queries are discarded; GitLab
+compare operands and cross-project/straight comparison options remain meaningful. Entity kinds and commit
+abbreviations remain distinct. Unknown hosts do not match. Enterprise hosts use the manager setting
+`assistant.url_match_hosts`, for example `{"code.example.com":"github","git.example.com:8443":"gitlab"}`.
+Enterprise HTTP/HTTPS and non-default ports remain distinct. Missing configuration enables only public hosts;
+unreadable or invalid configuration authorizes no URL routing. No provider API or new UI is involved.
 
 ## API overview
 

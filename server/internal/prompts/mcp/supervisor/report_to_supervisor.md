@@ -82,6 +82,7 @@ Use phase when the task changes state. For a wait, supply wait_state with its sp
         "type": "object",
         "required": ["number", "state"],
         "properties": {
+          "artifacts": {"type":"array","maxItems":12,"items":{"type":"object","required":["kind","url"],"additionalProperties":false,"properties":{"kind":{"type":"string","enum":["pr","commit","run","file","url"]},"url":{"type":"string","maxLength":2048},"head_oid":{"type":"string","maxLength":128}}},"description":"Optional typed proof claims; PRs pin head_oid. Provider observations are server-owned."},
           "number": { "type": "integer", "minimum": 1, "description": "one-based position in the task's done_when" },
           "state": { "type": "string", "enum": ["pending", "met", "not_met"] },
           "evidence": { "type": "string", "maxLength": 600, "description": "required for met/not_met; command + output, link, or what is missing" }
