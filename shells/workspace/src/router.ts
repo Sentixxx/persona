@@ -19,3 +19,12 @@ export function formatNav(n: Nav): string {
 export function routeForTab(tabs: { id: string; route: string }[], nav: Nav): string | undefined {
   return tabs.find((t) => t.route === nav.route)?.id;
 }
+
+/**
+ * The current location as a Nav. A direct /w/... visit is the initial route; once the shell
+ * navigates it writes the hash, and a non-empty hash always wins over the (static) pathname.
+ */
+export function currentNav(loc: { pathname: string; hash: string } = location): Nav {
+  if (loc.hash && loc.hash !== "#") return parseNav(loc.hash);
+  return loc.pathname.includes("/w/") ? parseNav(loc.pathname) : { route: "home" };
+}

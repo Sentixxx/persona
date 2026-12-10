@@ -7,6 +7,8 @@ export interface Ctx {
   onAction: (a: Action, form?: Record<string, unknown>) => void;
   state: Record<string, unknown>; // local picker/toggle/chip state
   setState: (key: string, v: unknown) => void;
+  /** Reload the enclosing block from another source (filter chips that carry a `source`). */
+  reloadFrom?: (source: string) => void;
 }
 
 const toneCls = (t?: Tone) => (t ? ` tone-${t}` : "");
@@ -71,15 +73,15 @@ export function ItemView({ item, ctx }: { item: Item; ctx: Ctx }): ReactNode {
       return <div className="inline-sheet">{item.title && <h4>{item.title}</h4>}{item.sections.map((s) => <SectionView key={s.key} section={s} ctx={ctx} />)}</div>;
     case "picker": {
       const v = (ctx.state[item.key] as string) ?? item.value ?? "";
-      return <label className="field"><span>{item.label}</span><select value={v} onChange={(e) => { ctx.setState(item.key, e.target.value); if (item.action) ctx.onAction(item.action, { [item.key]: e.target.value }); }}>{item.options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}</select></label>;
+      return <label className="field"><span>{item.label}</span><select value={v} onChange={(e) => { ctx.setState(item.key, e.target.value); if (item.action) ctx.onAction(item.action, { [item.value_key ?? item.key]: e.target.value }); }}>{item.options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}</select></label>;
     }
     case "toggle": {
       const v = (ctx.state[item.key] as boolean) ?? item.value;
-      return <label className="switch"><span>{item.label}</span><input type="checkbox" role="switch" checked={v} onChange={(e) => { ctx.setState(item.key, e.target.checked); if (item.action) ctx.onAction(item.action, { [item.key]: e.target.checked }); }} /></label>;
+      return <label className="switch"><span>{item.label}</span><input type="checkbox" role="switch" checked={v} disabled={item.disabled} onChange={(e) => { ctx.setState(item.key, e.target.checked); if (item.action) ctx.onAction(item.action, { [item.value_key ?? item.key]: e.target.checked }); }} /></label>;
     }
     case "filterChips": {
       const v = (ctx.state[item.key] as string) ?? item.value ?? item.options[0]?.value;
-      return <div className="chips">{item.options.map((o) => <button key={o.value} className={`chip${v === o.value ? " on" : ""}`} onClick={() => ctx.setState(item.key, o.value)}>{o.label}</button>)}</div>;
+      return <div className="chips">{item.options.map((o) => <button key={o.value} className={`chip${v === o.value ? " on" : ""}`} onClick={() => { ctx.setState(item.key, o.value); if (o.source) ctx.reloadFrom?.(o.source); }}>{o.label}</button>)}</div>;
     }
     case "form":
       return <FormView item={item} ctx={ctx} />;

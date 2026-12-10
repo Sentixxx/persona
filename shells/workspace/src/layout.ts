@@ -1,12 +1,13 @@
 import type { BlockRef, Layout, Manifest, TabRef } from "./types";
 
 export const LAYOUT_KEY = "persona.workspace.layout";
+export const DEMO_LAYOUT_KEY = "persona.workspace.layout.demo";
 
 export function emptyLayout(): Layout { return { tabs: {}, blocks: {} }; }
 
 /** Visible tabs: manifest default (enabled !== false) overridden by layout. Never returns zero tabs if the manifest has any. */
 export function visibleTabs(m: Manifest, l: Layout): TabRef[] {
-  const tabs = m.tabs.filter((t) => l.tabs[t.id] ?? t.enabled !== false);
+  const tabs = m.tabs.filter((t) => t.id === m.default_tab || (l.tabs[t.id] ?? t.enabled !== false));
   return tabs.length || !m.tabs.length ? tabs : [m.tabs[0]];
 }
 
@@ -26,7 +27,32 @@ export function resolveBlocks(m: Manifest, l: Layout, routeId: string): (BlockRe
 
 export const enabledBlocks = (m: Manifest, l: Layout, r: string) => resolveBlocks(m, l, r).filter((b) => b.enabled);
 
+/** The Hub rejects layouts that disable `default_tab`, so it is never togglable. */
+export const isLockedTab = (m: Manifest, id: string) => m.default_tab === id;
+
+/** Drop local overrides the Hub would reject (unknown tab/route/block IDs or disabling default_tab). */
+export function normalizeLayout(m: Manifest, l: Layout): Layout {
+  const tabIds = new Set(m.tabs.map((t) => t.id));
+  const tabs: Record<string, boolean> = {};
+  for (const [id, enabled] of Object.entries(l.tabs)) {
+    if (!tabIds.has(id)) continue;
+    if (id === m.default_tab && !enabled) continue;
+    tabs[id] = enabled;
+  }
+  const blocks: Layout["blocks"] = {};
+  for (const [routeId, list] of Object.entries(l.blocks)) {
+    const route = m.routes[routeId];
+    if (!route) continue;
+    const valid = new Set(route.blocks.map((b) => b.id));
+    const seen = new Set<string>();
+    const kept = list.filter((b) => valid.has(b.id) && !seen.has(b.id) && (seen.add(b.id), true));
+    if (kept.length) blocks[routeId] = kept;
+  }
+  return { tabs, blocks };
+}
+
 export function toggleTab(m: Manifest, l: Layout, id: string): Layout {
+  if (isLockedTab(m, id)) return l;
   const cur = visibleTabs(m, l).some((t) => t.id === id);
   if (cur && visibleTabs(m, l).length <= 1) return l; // keep at least one tab
   return { ...l, tabs: { ...l.tabs, [id]: !cur } };

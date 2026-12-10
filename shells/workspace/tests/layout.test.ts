@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { DEMO_MANIFEST as M } from "../src/demo";
-import { emptyLayout, enabledBlocks, moveBlock, parseLayout, resolveBlocks, toggleBlock, toggleTab, visibleTabs } from "../src/layout";
+import { isLockedTab, normalizeLayout, emptyLayout, enabledBlocks, moveBlock, parseLayout, resolveBlocks, toggleBlock, toggleTab, visibleTabs } from "../src/layout";
 
 describe("layout composer", () => {
   it("defaults to manifest order and tabs", () => {
@@ -27,5 +27,16 @@ describe("layout composer", () => {
   it("parseLayout tolerates garbage", () => {
     expect(parseLayout("x")).toEqual(emptyLayout());
     expect(parseLayout({ tabs: { a: 1, b: false }, blocks: { r: "no" } })).toEqual({ tabs: { b: false }, blocks: {} });
+  });
+});
+
+describe("default tab and revision", () => {
+  const M2 = { ...M, default_tab: "home", revision: 7 };
+  it("never lets the default tab be disabled", () => {
+    const l = emptyLayout();
+    expect(isLockedTab(M2, "home")).toBe(true);
+    expect(toggleTab(M2, l, "home")).toBe(l);
+    expect(visibleTabs(M2, { tabs: { home: false }, blocks: {} }).map((t) => t.id)).toContain("home");
+    expect(normalizeLayout(M2, { tabs: { home: false, pools: false }, blocks: {} }).tabs).toEqual({ pools: false });
   });
 });

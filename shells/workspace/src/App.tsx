@@ -1,22 +1,22 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AuthError, clearToken, connectLive, getToken, loadBlock, loadWorkspace, PREFIX, runAction, saveLayout, setToken, type Loaded } from "./api";
-import { enabledBlocks, moveBlock, resolveBlocks, toggleBlock, toggleTab, visibleTabs } from "./layout";
-import { formatNav, parseNav, type Nav } from "./router";
+import { AuthError, clearToken, connectLive, getToken, loadBlock, loadOptions, loadWorkspace, PREFIX, runAction, safeWebUrl, saveLayout, setToken, type Loaded } from "./api";
+import { emptyLayout, enabledBlocks, isLockedTab, moveBlock, resolveBlocks, toggleBlock, toggleTab, visibleTabs } from "./layout";
+import { currentNav, formatNav, parseNav, type Nav } from "./router";
 import { BlockRenderer, type Ctx } from "./sdui/Renderer";
-import type { Action, BlockRef, BlockView, Layout } from "./types";
+import type { Action, ActionInput, BlockRef, BlockView, Layout } from "./types";
 
 const BUILTIN = "/?shell=builtin";
-const currentNav = (): Nav => (location.pathname.includes("/w/") ? parseNav(location.pathname) : location.hash ? parseNav(location.hash) : { route: "home" });
 
 export function App() {
   const [authed, setAuthed] = useState(!!getToken());
   const [data, setData] = useState<Loaded | null>(null);
   const [layout, setLayout] = useState<Layout | null>(null);
   const [err, setErr] = useState("");
-  const [nav, setNav] = useState<Nav>(currentNav);
+  const [nav, setNav] = useState<Nav>(() => currentNav());
   const [composer, setComposer] = useState(false);
   const [sheet, setSheet] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<{ msg: string; run: () => void } | null>(null);
+  const [ask, setAsk] = useState<{ a: Extract<Action, { kind: "http" }>; inputs: ActionInput[] } | null>(null);
   const [toast, setToast] = useState("");
   const [versions, setVersions] = useState<Record<string, number>>({});
   const [local, setLocal] = useState<Record<string, unknown>>({});
@@ -67,10 +67,11 @@ export function App() {
     switch (a.kind) {
       case "open_route": go(parseNav(a.route)); setSheet(null); break;
       case "open_session": location.href = `/?shell=builtin&session=${encodeURIComponent(a.session_id)}`; break;
-      case "open_web": if (/^(https?:)?\/\//.test(a.url) || a.url.startsWith("/")) window.open(a.url, "_blank", "noopener,noreferrer"); break;
+      case "open_web": { const u = safeWebUrl(a.url); if (u) window.open(u, "_blank", "noopener,noreferrer"); break; }
       case "open_sheet": setSheet(a.source); break;
       case "http":
-        if (a.confirm || a.destructive) setConfirm({ msg: a.confirm || "Are you sure?", run: () => { setConfirm(null); void execute(a, form); } });
+        if (a.inputs?.length && !form) setAsk({ a, inputs: a.inputs });
+        else if (a.confirm || a.destructive) setConfirm({ msg: a.confirm || "Are you sure?", run: () => { setConfirm(null); void execute(a, form); } });
         else void execute(a, form);
     }
   }, [go, execute]);
@@ -79,7 +80,26 @@ export function App() {
   if (!authed) return <SignIn onDone={() => setAuthed(true)} />;
   if (!data || !layout) return <div className="center">{err ? <><p>{err}</p><a className="btn" href={BUILTIN}>Builtin UI</a></> : <p className="muted">Loading…</p>}</div>;
 
-  const save = async (l: Layout) => { setLayout(l); if (!(await saveLayout(l, data.demo))) say("Saved locally; server unavailable"); };
+  // Optimistic update; on a Hub rejection (400/409) or failure roll back and, on conflict, adopt the Hub's manifest.
+  const save = async (l: Layout) => {
+    const prev = layout;
+    setLayout(l);
+    try {
+      const res = await saveLayout(data.manifest, l, data.demo);
+      if (res.ok) {
+        if (res.manifest) { setData({ ...data, manifest: res.manifest }); setLayout(emptyLayout()); }
+        return;
+      }
+      setLayout(prev);
+      if (res.reason === "conflict") {
+        say("Layout changed elsewhere; reloaded");
+        loadWorkspace().then((d) => { setData(d); setLayout(d.layout); }).catch(() => undefined);
+      } else say(res.reason === "invalid" ? "That layout isn't allowed" : "Couldn't save layout; server unavailable");
+    } catch (e) {
+      setLayout(prev);
+      if (e instanceof AuthError) { clearToken(); setAuthed(false); }
+    }
+  };
   const title = data.manifest.routes[routeId]?.title ?? routeId;
 
   return (
@@ -108,7 +128,30 @@ export function App() {
       {composer && <Composer data={data} layout={layout} routeId={routeId} onChange={save} onClose={() => setComposer(false)} />}
       {sheet && <Sheet source={sheet} demo={data.demo} ctx={ctx} onClose={() => { setSheet(null); if (nav.param) go({ route: nav.route }); }} />}
       {confirm && <div className="modal-bg" role="dialog" aria-modal="true"><div className="dialog"><p>{confirm.msg}</p><div className="row-line"><button className="btn" onClick={() => setConfirm(null)}>Cancel</button><button className="btn primary" onClick={confirm.run}>Confirm</button></div></div></div>}
+      {ask && <InputDialog ask={ask} demo={data.demo} onCancel={() => setAsk(null)} onSubmit={(vals) => { const a = ask.a; setAsk(null); if (a.confirm || a.destructive) setConfirm({ msg: a.confirm || "Are you sure?", run: () => { setConfirm(null); void execute(a, vals); } }); else void execute(a, vals); }} />}
       {toast && <div className="toast" role="status">{toast}</div>}
+    </div>
+  );
+}
+
+function InputDialog({ ask, demo, onCancel, onSubmit }: { ask: { a: Extract<Action, { kind: "http" }>; inputs: ActionInput[] }; demo: boolean; onCancel: () => void; onSubmit: (v: Record<string, unknown>) => void }) {
+  const [vals, setVals] = useState<Record<string, string>>({});
+  const [opts, setOpts] = useState<Record<string, { value: string; label: string }[]>>({});
+  useEffect(() => {
+    for (const i of ask.inputs) if (i.type === "picker" && i.source) loadOptions(i.source, demo).then((o) => setOpts((x) => ({ ...x, [i.key]: o }))).catch(() => undefined);
+  }, [ask, demo]);
+  return (
+    <div className="modal-bg" role="dialog" aria-modal="true" onClick={onCancel}>
+      <form className="dialog" onClick={(e) => e.stopPropagation()} onSubmit={(e) => { e.preventDefault(); onSubmit(vals); }}>
+        {ask.inputs.map((i) => (
+          <label key={i.key} className="field"><span>{i.label}</span>
+            {i.type === "picker"
+              ? <select value={vals[i.key] ?? ""} onChange={(e) => setVals({ ...vals, [i.key]: e.target.value })}>{(opts[i.key] ?? [{ value: "", label: "…" }]).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}</select>
+              : <input value={vals[i.key] ?? ""} onChange={(e) => setVals({ ...vals, [i.key]: e.target.value })} />}
+          </label>
+        ))}
+        <div className="row-line"><button type="button" className="btn" onClick={onCancel}>Cancel</button><button className="btn primary" type="submit">Continue</button></div>
+      </form>
     </div>
   );
 }
@@ -117,14 +160,17 @@ function TabBtn({ t, on, go }: { t: { title: string; icon?: string }; on: boolea
   return <button className={`tab${on ? " on" : ""}`} aria-current={on ? "page" : undefined} onClick={go}><i>{t.icon || "•"}</i><span>{t.title}</span></button>;
 }
 
-function Block({ b, v, demo, ctx }: { b: BlockRef; v: number; demo: boolean; ctx: Ctx }) {
+function Block({ b, v, demo, ctx: shared }: { b: BlockRef; v: number; demo: boolean; ctx: Ctx }) {
   const [view, setView] = useState<BlockView | null>(null);
   const [err, setErr] = useState("");
+  const [source, setSource] = useState(b.source);
+  useEffect(() => setSource(b.source), [b.source]);
+  const ctx = useMemo<Ctx>(() => ({ ...shared, reloadFrom: setSource }), [shared]);
   useEffect(() => {
     let live = true;
-    loadBlock(b.source, demo).then((x) => { if (live) { setView(x); setErr(""); } }).catch((e) => { if (live) setErr(String(e.message || e)); });
+    loadBlock(source, demo).then((x) => { if (live) { setView(x); setErr(""); } }).catch((e) => { if (live) setErr(String(e.message || e)); });
     return () => { live = false; };
-  }, [b.source, demo, v]);
+  }, [source, demo, v]);
   return (
     <article className="card">
       <header className="card-h"><h3>{view?.title || b.title || b.id}</h3></header>
@@ -161,7 +207,7 @@ function Composer({ data, layout, routeId, onChange, onClose }: { data: Loaded; 
       <div className="sheet" role="dialog" aria-modal="true" aria-label="Customize" onClick={(e) => e.stopPropagation()}>
         <header className="card-h"><h3>Customize</h3><button className="btn sm primary" onClick={onClose}>Done</button></header>
         <h4 className="sec-title">Tabs</h4>
-        {tabs.map((t) => <label key={t.id} className="switch"><span>{t.title}</span><input type="checkbox" role="switch" checked={shown.has(t.id)} onChange={() => onChange(toggleTab(m, layout, t.id))} /></label>)}
+        {tabs.map((t) => <label key={t.id} className="switch"><span>{t.title}</span><input type="checkbox" role="switch" checked={shown.has(t.id)} disabled={isLockedTab(m, t.id)} onChange={() => onChange(toggleTab(m, layout, t.id))} /></label>)}
         <h4 className="sec-title">Blocks on “{m.routes[routeId]?.title ?? routeId}”</h4>
         {list.map((b, i) => (
           <div key={b.id} className="row">
