@@ -36,6 +36,8 @@ import (
 // that was cleaned up), a model (a Messages API the hello's "ai" points at, fakeModel), and what the assistant pushed
 // and reported. settings are the assistant's own a test service starts with (newTestService…).
 type fakeHub struct {
+	// afterNotify, set before the service starts, runs after each NotifyRequest has been recorded (outside f.mu).
+	afterNotify        func()
 	mu                 sync.Mutex
 	revokedDevices     map[string]bool
 	credentialCheckErr error
@@ -983,7 +985,15 @@ func (f *fakeHub) AppCall(ctx context.Context, p AppCall) (json.RawMessage, erro
 	return nil, fmt.Errorf("unexpected %s %s", p.AppID, p.Method)
 }
 
-func (f *fakeHub) NotifyRequest(_ context.Context, p NotifyRequest) (NotifyResult, error) {
+func (f *fakeHub) NotifyRequest(ctx context.Context, p NotifyRequest) (NotifyResult, error) {
+	res, err := f.notifyRequest(ctx, p)
+	if f.afterNotify != nil {
+		f.afterNotify()
+	}
+	return res, err
+}
+
+func (f *fakeHub) notifyRequest(_ context.Context, p NotifyRequest) (NotifyResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	switch p.Notification.Kind {
