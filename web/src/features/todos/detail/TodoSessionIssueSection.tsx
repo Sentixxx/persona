@@ -2,8 +2,12 @@
 // Talks directly to /api/v1/sessions/tree* without importing any feature module (respects Core boundary).
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, errorText } from "../../../lib/api";
-import { baseName } from "../../../lib/format";
 import { navigate } from "../../../lib/router";
+import {
+  resolveNodeDisplayTitle,
+  resolveRootOption,
+  type SessionLabelLookupContext,
+} from "../../../lib/session-tree-labels";
 import type {
   SessionTreeNode,
   SessionTreeTodoResponse,
@@ -12,9 +16,10 @@ import type {
 import { onHubEvent, refreshTodos, useStore } from "../../../lib/store";
 import { byTime } from "../../../lib/times";
 import type { Todo } from "../../../lib/todos";
-import type { Machine, Session } from "../../../lib/types";
 import { Button, cx, toast } from "../../../ui/atoms";
 import { Icon } from "../../../ui/icons";
+
+export { resolveNodeDisplayTitle, resolveRootOption };
 
 interface BoundMatch {
   node: SessionTreeNode;
@@ -32,135 +37,15 @@ const STATE_TEXT: Record<string, string> = {
   canceled: "已取消",
 };
 
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const HEX_ID_RE = /^[0-9a-f]{24,}$/i;
-
-interface LookupContext {
-  sessions?: Record<string, Session[]>;
-  sessionSummaries?: Session[];
-  machines?: Machine[];
-}
-
 function encodeSeg(n: Pick<SessionTreeNode, "machine_id" | "session_id">): string {
   return `${n.machine_id}~${n.session_id}`;
-}
-
-function shortSessionId(sessionId: string): string {
-  const trimmed = sessionId.trim();
-  return trimmed.length > 8 ? trimmed.slice(0, 8) : trimmed;
-}
-
-function isOpaqueSessionTitle(candidate: string | undefined, sessionId: string): boolean {
-  const value = candidate?.trim() ?? "";
-  if (!value) return true;
-  if (value === sessionId.trim()) return true;
-  return UUID_RE.test(value) || HEX_ID_RE.test(value);
-}
-
-function findLiveSession(
-  node: Pick<SessionTreeNode, "machine_id" | "session_id" | "resume_handle">,
-  ctx?: LookupContext,
-): Session | undefined {
-  if (!ctx) return undefined;
-  const sid = node.resume_handle || node.session_id;
-  const byMachine = ctx.sessions?.[node.machine_id];
-  if (byMachine) {
-    const hit = byMachine.find((s) => s.session_id === sid || s.session_id === node.session_id);
-    if (hit) return hit;
-  }
-  return ctx.sessionSummaries?.find(
-    (s) => s.machine_id === node.machine_id && (s.session_id === sid || s.session_id === node.session_id),
-  );
-}
-
-function machineDisplayName(machineId: string, ctx?: LookupContext): string {
-  const found = ctx?.machines?.find((m) => m.id === machineId);
-  return found?.name?.trim() || machineId;
-}
-
-function truncateText(text: string, maxLen: number): string {
-  const single = text.replace(/\s+/g, " ").trim();
-  if (single.length <= maxLen) return single;
-  return `${single.slice(0, maxLen - 1)}…`;
-}
-
-export function resolveNodeDisplayTitle(
-  node: Pick<SessionTreeNode, "machine_id" | "session_id" | "resume_handle" | "title" | "workspace">,
-  ctx?: LookupContext,
-): string {
-  const live = findLiveSession(node, ctx);
-  if (!isOpaqueSessionTitle(live?.title, node.session_id)) {
-    return truncateText(live!.title!, 72);
-  }
-  if (!isOpaqueSessionTitle(node.title, node.session_id)) {
-    return truncateText(node.title!, 72);
-  }
-  const folder = baseName(live?.workspace_cwd || live?.cwd || node.workspace?.path || node.workspace?.base_cwd || "");
-  if (folder) {
-    return `${folder} (${shortSessionId(node.session_id)})`;
-  }
-  return `未命名会话 (${shortSessionId(node.session_id)})`;
-}
-
-export function resolveRootOption(
-  tv: SessionTreeView,
-  ctx?: LookupContext,
-): { title: string; hasReadableTitle: boolean; optionLabel: string } {
-  const n = tv.node;
-  const p = tv.projection;
-  const live = findLiveSession(n, ctx);
-
-  const rawTitle =
-    (!isOpaqueSessionTitle(live?.title, n.session_id) ? live?.title : undefined) ||
-    (!isOpaqueSessionTitle(p?.title, n.session_id) ? p?.title : undefined) ||
-    (!isOpaqueSessionTitle(n.title, n.session_id) ? n.title : undefined);
-
-  const place =
-    p?.project_name?.trim() ||
-    p?.place_label?.trim() ||
-    p?.project_label?.trim() ||
-    baseName(p?.full_path || live?.workspace_cwd || live?.cwd || n.workspace?.path || n.workspace?.base_cwd || "");
-
-  const preview = p?.preview?.trim() || n.description?.trim() || "";
-
-  let title = "";
-  let hasReadableTitle = false;
-  if (rawTitle) {
-    title = truncateText(rawTitle, 64);
-    hasReadableTitle = true;
-  } else if (place) {
-    title = `${truncateText(place, 48)} (${shortSessionId(n.session_id)})`;
-    hasReadableTitle = true;
-  } else if (preview) {
-    title = truncateText(preview, 48);
-    hasReadableTitle = true;
-  } else {
-    title = `未命名会话 (${shortSessionId(n.session_id)})`;
-  }
-
-  const prefix = n.kind === "project" ? "[项目] " : "";
-  const parts: string[] = [`${prefix}${title}`];
-  if (place && place !== title && !title.includes(place)) {
-    parts.push(truncateText(place, 32));
-  }
-  const machineLabel = machineDisplayName(n.machine_id, ctx);
-  if (machineLabel) {
-    parts.push(machineLabel);
-  }
-  const dirCount = n.directories?.length ?? 0;
-  const suffix = dirCount > 0 ? ` [${dirCount} 目录]` : "";
-  return {
-    title,
-    hasReadableTitle,
-    optionLabel: `${parts.join(" · ")}${suffix}`,
-  };
 }
 
 export function TodoSessionIssueSection({ todo, open }: { todo: Todo; open: boolean }) {
   const sessions = useStore((s) => s.sessions);
   const sessionSummaries = useStore((s) => s.sessionSummaries);
   const machines = useStore((s) => s.machines);
-  const lookupCtx = useMemo<LookupContext>(
+  const lookupCtx = useMemo<SessionLabelLookupContext>(
     () => ({ sessions, sessionSummaries, machines }),
     [sessions, sessionSummaries, machines],
   );

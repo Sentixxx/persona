@@ -1033,7 +1033,9 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
         desktopProjectId: projectForDirectory(dir),
         ...target,
         ...launchDisplay,
-        ...newAgentSlots.patch,
+        ...(newAgentSlots.hasSlot
+          ? { launcher: "", model: undefined, effort: undefined, displayLauncher: undefined, displayEngine: undefined, displayModel: undefined, ...newAgentSlots.patch }
+          : newAgentSlots.patch),
         text: snapshot.text,
         attachments: sent,
       });
@@ -1531,7 +1533,7 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
                         </span>
                       )}
                     </span>
-                  ) : (
+                  ) : newAgentSlots.hasSlot ? null : (
                     <NewAgentModel
                       mid={mid}
                       host={opensIn}
@@ -1633,18 +1635,20 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
                 </Note>
               )}
             </ModelNotes>
-            <div data-testid="new-agent-execution" className="mt-1.5 empty:hidden">
-              <ExecutionCheck
-                machine={mid}
-                launcher={runs}
-                runtime={explicitRoute ? executionRoute.runtime : undefined}
-                channel={explicitRoute ? executionRoute.channel : undefined}
-                model={model}
-                effort={startIsOrchestrator ? "" : effort}
-                onBlocked={setExecBlocked}
-                onPick={(p) => pickModel({ ...p, model: p.model ?? "", effort: p.effort ?? "" })}
-              />
-            </div>
+            {!newAgentSlots.hasSlot && (
+              <div data-testid="new-agent-execution" className="mt-1.5 empty:hidden">
+                <ExecutionCheck
+                  machine={mid}
+                  launcher={runs}
+                  runtime={explicitRoute ? executionRoute.runtime : undefined}
+                  channel={explicitRoute ? executionRoute.channel : undefined}
+                  model={model}
+                  effort={startIsOrchestrator ? "" : effort}
+                  onBlocked={setExecBlocked}
+                  onPick={(p) => pickModel({ ...p, model: p.model ?? "", effort: p.effort ?? "" })}
+                />
+              </div>
+            )}
             {helpLauncher && helpBlock && (
               <LauncherBlockedHelp
                 launcher={helpLauncher}
