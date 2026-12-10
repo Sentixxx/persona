@@ -191,7 +191,7 @@ func (*projectAliasGuardDevices) ResolvePhysicalMachine(string) (string, []strin
 func TestProjectAndLogicalUseSamePhysicalMachineResolver(t *testing.T) {
 	d := &projectAliasGuardDevices{&logicalAbsorbedDevices{&aliasDevs{fleetDevs: newFleetDevs()}}}
 	s := New(Options{Devices: d})
-	key, err := s.projectSubject("session", runtimeListID("former-entry", "session"))
+	key, err := s.projects().ProjectSubject("session", runtimeListID("former-entry", "session"))
 	if err != nil {
 		t.Fatal(err)
 	}

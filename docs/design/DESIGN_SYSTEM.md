@@ -3024,6 +3024,12 @@ Web: `web/src/sharing/`, `web/public-share/`; Android: `AgentShareSheet`; server
 
 **Close Space** serves people managing their Agents and terminal workspaces. Use the same space action in the heading's More and context menus and in the menu for a single workspace. Use the shared `Dialog` (a sheet at phone widths), `Button` and action toast. Start with a loading state, keep the confirmation in the footer, and disable it when the hub blocks the preview. Name each session by its title and list what will happen to open shells and uncommitted files. Show the actual result and any partial failure. Undo restores the sessions to the list. The closed workspace and terminals stay closed. See `docs/web/web.md`.
 
+The web Sessions workspace offers a Projects view for people coordinating coding Agents. Inside a project, the Issues
+list and Board use the same server-computed state. The Board columns are Backlog, In progress, Needs you, In review,
+and Done. Cards open the Issue detail. Completing or reopening an Issue is an explicit action there. Assignment can
+hand the work to the Project Master, an execution pool, a project Role, or an available Agent from that project.
+The folder summary counts open Issues and the list keeps completed Issues folded.
+
 In Agents' repository tree, the workspace title and its leading disclosure button toggle the same remembered fold at every depth. A title also selects the exact workspace, including an empty one; opening an Agent uses that Agent’s own row, never the workspace title or a descendant chosen by proximity. A visible overflow button offers the same actions as the context menu, including on touch devices. The desktop sidebar and phone Agents page share these rows and actions rather than adding a management destination.
 
 The existing `Dialog`, `Button`, `Menu`, `Collapse` and status components carry workspace management. Creation shows its source and starting branch, keeps additional choices in the advanced group, and starts no Agent automatically. An optional Agent start names the exact existing workspace. Creation acknowledgment shows the actual resulting path and branch; an interrupted request offers reconciliation of that same intent.

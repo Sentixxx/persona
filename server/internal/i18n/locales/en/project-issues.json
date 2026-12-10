@@ -1,0 +1,7 @@
+{
+  "unfiled": "Unfiled",
+  "invalid_input": "Check the Issue details and try again.",
+  "not_found": "The Issue or project could not be found.",
+  "conflict": "This Issue already has a hand-off or a linked session that prevents this change.",
+  "unavailable": "The Issue workspace or assignment target is unavailable. Try again."
+}

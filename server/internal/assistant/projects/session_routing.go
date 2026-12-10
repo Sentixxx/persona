@@ -804,7 +804,11 @@ func sortSessionRouteRules(rules []SessionRouteRule) []SessionRouteRule {
 }
 
 func (c *Component) newSessionRoutingSnapshot(ctx context.Context) *SessionRoutingSnapshot {
-	cfg, rules := c.projectRoutingView(ctx, c.sessionRoutingConfig(ctx))
+	return c.routingSnapshot(ctx, c.sessionRoutingConfig(ctx))
+}
+
+func (c *Component) routingSnapshot(ctx context.Context, cfg SessionRoutingConfig) *SessionRoutingSnapshot {
+	cfg, rules := c.projectRoutingView(ctx, cfg)
 	settings := c.host.Settings(ctx)
 	active := make(map[string]bool, len(settings.leaders))
 	for _, id := range settings.leaders {
@@ -1563,7 +1567,10 @@ type routedSessionRow struct {
 }
 
 func (c *Component) listRoutedSessions(ctx context.Context) []routedSessionRow {
-	snap := c.newSessionRoutingSnapshot(ctx)
+	return c.routedSessions(ctx, c.newSessionRoutingSnapshot(ctx))
+}
+
+func (c *Component) routedSessions(ctx context.Context, snap *SessionRoutingSnapshot) []routedSessionRow {
 	rows := make([]routedSessionRow, 0)
 	for _, m := range c.sessionRoutingInventory(ctx, snap, c.host.Devices(ctx)) {
 		for _, sess := range m.sessions {
@@ -1655,8 +1662,11 @@ func (c *Component) setMasterStartState(key string, st *routingMasterStartState)
 }
 
 func (c *Component) routingResponsePayload(ctx context.Context, cfg SessionRoutingConfig, canWrite bool) map[string]any {
-	snap := c.newSessionRoutingSnapshot(ctx)
-	cfg = snap.cfg
+	return c.routingPayload(ctx, c.routingSnapshot(ctx, cfg), canWrite)
+}
+
+func (c *Component) routingPayload(ctx context.Context, snap *SessionRoutingSnapshot, canWrite bool) map[string]any {
+	cfg := snap.cfg
 	apiPools, nodePools := c.routingPoolSummaries(ctx)
 	leaders := c.activeRoutedLeaders(ctx)
 	leaderByID := make(map[string]routedLeaderSummary, len(leaders))

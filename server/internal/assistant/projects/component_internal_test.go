@@ -38,6 +38,7 @@ import (
 
 type memProjectHost struct {
 	*platformtest.FakeBase
+	IssueHost
 	graph       *nodegraph.MemGraph
 	roles       roleswire.ScopeClient
 	noAutoStart bool

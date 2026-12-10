@@ -238,6 +238,11 @@ type ScopeClient interface {
 	RetireScopeRoles(ctx context.Context, scopeKind ScopeKind, scopeID ScopeID) error
 }
 
+// ScopeOpener opens a registered role through the Roles module's normal lifecycle.
+type ScopeOpener interface {
+	OpenRole(context.Context, RoleID) (RoleRecord, error)
+}
+
 // ValidateRoleSlug validates a role slug using the node graph name grammar.
 func ValidateRoleSlug(raw string) (string, error) {
 	slug := strings.TrimSpace(raw)

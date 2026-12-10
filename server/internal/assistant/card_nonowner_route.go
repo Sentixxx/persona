@@ -56,7 +56,7 @@ func (s *Service) cardSupervisor(ctx context.Context, cfg Settings, t Todo) stri
 		return cfg.Main
 	}
 	if projects.RetiredProject(p) {
-		return s.projectManagerHandback(ctx, p, cfg)
+		return s.projects().ProjectManagerHandback(ctx, p, settingsViewOf(cfg))
 	}
 	return id
 }

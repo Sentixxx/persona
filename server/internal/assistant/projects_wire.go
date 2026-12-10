@@ -483,6 +483,44 @@ func (h projectsHost) SendUnknown(err error) bool        { return sendUnknown(er
 
 // --- Todos, tasks, inbox, and delivery ---
 
+func (h projectsHost) IssueTodos(ctx context.Context) ([]projects.IssueTodo, error) {
+	snapshot, err := h.readTodoList(ctx, true)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]projects.IssueTodo, 0, len(snapshot.rows))
+	for _, t := range snapshot.rows {
+		section, _ := classifyBoardSection(t)
+		row := db.TodoRow{ID: t.ID, Title: t.Title, Notes: t.Notes, ItemType: t.Todo.ItemType,
+			Quiet: t.Quiet, DoneAt: t.DoneAt, CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt}
+		var criteria []string
+		if t.Brief != nil {
+			criteria = t.Brief.DoneWhen
+		}
+		runs := make([]db.TodoAgentRow, 0, len(t.Agents))
+		for _, a := range t.Agents {
+			runs = append(runs, db.TodoAgentRow{MachineID: a.MachineID, SessionID: a.SessionID, Title: a.Title,
+				Cwd: a.Cwd, Agent: a.Agent, StartError: a.StartError, LinkedAt: a.LinkedAt, ReleasedAt: a.ReleasedAt, DismissedAt: a.DismissedAt})
+		}
+		out = append(out, projects.NewIssueTodo(row, t.EffectiveProjectID, section, t.Stage, t.PRURL, runs, criteria))
+	}
+	return out, nil
+}
+func (h projectsHost) CreateIssueTodo(ctx context.Context, row db.TodoRow) error {
+	_, err := h.insertTodo(ctx, row)
+	return err
+}
+func (h projectsHost) EditIssueTodo(ctx context.Context, id string, edit db.TodoEdit) error {
+	_, err := h.editTodo(ctx, id, edit)
+	return err
+}
+func (h projectsHost) RemoveIssueTodo(ctx context.Context, id string) error {
+	return h.removeTodo(ctx, id)
+}
+func (h projectsHost) BindIssueTodo(ctx context.Context, id string, run db.TodoAgentRow) error {
+	return h.linkTodoAgent(ctx, id, run.MachineID, run.SessionID, run.Title, run.Cwd, run.Agent)
+}
+
 func (h projectsHost) TodosLoaded() bool { return h.todosLoaded() }
 
 func (h projectsHost) ProjectSessionTodos(ctx context.Context, candidates map[[2]string][]string) (map[sessiontree.NodeKey]string, error) {
@@ -746,38 +784,14 @@ func (s *Service) SetSessionRoutingConfig(ctx context.Context, in projects.Sessi
 	return s.projects().SetSessionRoutingConfig(ctx, in)
 }
 
-func (s *Service) resolveSessionRouteWith(ctx context.Context, snap *projects.SessionRoutingSnapshot, machine, hintHome, hintHomeReal string, sess proto.Session) projects.SessionRouteResolution {
-	return s.projects().ResolveSessionRouteWith(ctx, snap, machine, hintHome, hintHomeReal, sess)
-}
-
-func (s *Service) newSessionRoutingSnapshot(ctx context.Context) *projects.SessionRoutingSnapshot {
-	return s.projects().NewSessionRoutingSnapshot(ctx)
-}
-
-func (s *Service) sessionRoutingInventory(ctx context.Context, snap *projects.SessionRoutingSnapshot, devices []Device) []projects.RoutingDeviceSessions {
-	return s.projects().SessionRoutingInventory(ctx, snap, devices)
-}
-
 func (s *Service) invalidateSessionRouting() { s.projects().InvalidateSessionRouting() }
 
 func (s *Service) routedPoolForWork(ctx context.Context, machine, cwd, explicitPool string) string {
 	return s.projects().RoutedPoolForWork(ctx, machine, cwd, explicitPool)
 }
 
-func (s *Service) scheduleSessionRoutingTriage(machine string, sess proto.Session) {
-	s.projects().ScheduleSessionRoutingTriage(machine, sess)
-}
-
 func (s *Service) initializeProjectTree(ctx context.Context) error {
 	return s.projects().InitializeProjectTree(ctx)
-}
-
-func (s *Service) activateProject(ctx context.Context, p assistantwire.ProjectRecord) (proto.SessionTreeNode, error) {
-	return s.projects().ActivateProject(ctx, p)
-}
-
-func (s *Service) deliverProjectReport(ctx context.Context, child proto.SessionTreeNode, ev proto.SessionTreeEvent, text string) bool {
-	return s.projects().DeliverProjectReport(ctx, child, ev, text)
 }
 
 func (s *Service) effectiveProject(ctx context.Context, store projects.ProjectStore, subject db.ProjectSubject, own assistantwire.ProjectAssignment) (*assistantwire.ProjectEffective, error) {
@@ -788,28 +802,8 @@ func (s *Service) importProjects(ctx context.Context) error {
 	return s.projects().ImportProjects(ctx)
 }
 
-func (s *Service) projectEventRuntime(ctx context.Context, machine, session string) (string, string, error) {
-	return s.projects().ProjectEventRuntime(ctx, machine, session)
-}
-
-func (s *Service) projectLiveSessions(sessions []proto.Session, complete bool) []proto.Session {
-	return s.projects().ProjectLiveSessions(sessions, complete)
-}
-
 func (s *Service) projectManagerBinding(ctx context.Context, id string) (assistantwire.ProjectRecord, error) {
 	return s.projects().ProjectManagerBinding(ctx, id)
-}
-
-func (s *Service) projectManagerHandback(ctx context.Context, p assistantwire.ProjectRecord, cfg Settings) string {
-	return s.projects().ProjectManagerHandback(ctx, p, settingsViewOf(cfg))
-}
-
-func (s *Service) projectManagerReachable(ctx context.Context, machine string) bool {
-	return s.projects().ProjectManagerReachable(ctx, machine)
-}
-
-func (s *Service) projectManagerRecord(ctx context.Context, p assistantwire.ProjectRecord) assistantwire.ProjectRecord {
-	return s.projects().ProjectManagerRecord(ctx, p)
 }
 
 func (s *Service) projectReportDestination(ctx context.Context, child proto.SessionTreeNode) (assistantwire.ProjectEffective, error) {
@@ -820,19 +814,9 @@ func (s *Service) projectSendRefusal(ctx context.Context, machine, session strin
 	return s.checkToolSessionReference(ctx, machine, session, sessiontree.ReferenceMessage)
 }
 
-func (s *Service) projectSessionNode(ctx context.Context, machine, session string) (*proto.SessionTreeNode, error) {
-	return s.projects().ProjectSessionNode(ctx, machine, session)
-}
-
-func (s *Service) projectSubject(kind, id string) (db.ProjectSubject, error) {
-	return s.projects().ProjectSubject(kind, id)
-}
-
 func (s *Service) projectToolRefusal(ctx context.Context, machine, session, tool string) error {
 	return s.projects().ProjectToolRefusal(ctx, machine, session, tool)
 }
-
-func (s *Service) queueProjectSessions(d DeviceSessions) { s.projects().QueueProjectSessions(d) }
 
 func (s *Service) queueProjectSort(subjects map[projects.ProjectSortKey]proto.Session, projs, rules bool) {
 	s.projects().QueueProjectSort(subjects, projs, rules)
@@ -842,10 +826,6 @@ func (s *Service) queueProjectTodo(id string) { s.projects().QueueProjectTodo(id
 
 func (s *Service) reconcileProjectManagers(ctx context.Context) error {
 	return s.projects().ReconcileProjectManagers(ctx)
-}
-
-func (s *Service) reconcileRetiredProjectManagers(ctx context.Context) {
-	s.projects().ReconcileRetiredProjectManagers(ctx)
 }
 
 func (s *Service) recordProjectSupervisorReport(ctx context.Context, node proto.SessionTreeNode, project assistantwire.ProjectEffective,
@@ -858,24 +838,8 @@ func (s *Service) refuseBoundProjectManager(ctx context.Context, id string) erro
 	return s.projects().RefuseBoundProjectManager(ctx, id)
 }
 
-func (s *Service) repairProjectRouting(ctx context.Context) error {
-	return s.projects().RepairProjectRouting(ctx)
-}
-
-func (s *Service) resumeProjectManager(ctx context.Context, node proto.SessionTreeNode) (proto.SessionTreeNode, error) {
-	return s.projects().ResumeProjectManager(ctx, node)
-}
-
 func (s *Service) sessionTreeProjects(ctx context.Context, nodes []proto.SessionTreeNode, live []proto.Session) map[sessiontree.NodeKey]proto.SessionTreeProject {
 	return s.projects().SessionTreeProjects(ctx, nodes, live)
-}
-
-func (s *Service) writeLeaderOpenError(w http.ResponseWriter, err error) bool {
-	return s.projects().WriteLeaderOpenError(w, err)
-}
-
-func (s *Service) writeProjectStoreError(w http.ResponseWriter, err error) {
-	s.projects().WriteProjectStoreError(w, err)
 }
 
 func (s *Service) knownRecordedSessions(ctx context.Context) ([]proto.Session, error) {

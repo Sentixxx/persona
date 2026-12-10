@@ -1011,7 +1011,7 @@ func (s *Service) nextEscalationTarget(ctx context.Context, self string, ix prot
 	if dirID == "" {
 		return "", ""
 	}
-	snap := s.newSessionRoutingSnapshot(ctx)
+	snap := s.projects().NewSessionRoutingSnapshot(ctx)
 	var targets []string
 	if explicitOnly {
 		targets = snap.ExplicitEscalationsForMaster(dirID)

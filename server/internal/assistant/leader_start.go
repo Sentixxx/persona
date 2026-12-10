@@ -135,7 +135,7 @@ func (s *Service) startLeaderConversation(ctx context.Context, lead string, sett
 	if machine == "" {
 		return proto.Session{}, nil, s.missingAssistantMachine(ctx)
 	}
-	if !s.projectManagerReachable(ctx, machine) {
+	if !s.projects().ProjectManagerReachable(ctx, machine) {
 		return proto.Session{}, nil, apierr.ErrOffline
 	}
 	p, pin, err := s.leaderStartParams(ctx, settings, machine, cwd, s.leaderPin(ctx, lead, resumeID))

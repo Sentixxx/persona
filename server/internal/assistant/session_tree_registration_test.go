@@ -67,13 +67,13 @@ func TestSessionTreeRegistrationUsesRecordedRelationships(t *testing.T) {
 		if parent.SessionID == "" {
 			parent = lead
 		}
-		node, err := s.projectSessionNode(ctx, row.MachineID, row.SessionID)
+		node, err := s.projects().ProjectSessionNode(ctx, row.MachineID, row.SessionID)
 		if err != nil || node == nil || !node.Observed || node.ResumeHandle != "" ||
 			node.ParentMachineID != parent.MachineID || node.ParentSessionID != parent.SessionID {
 			t.Fatalf("%s: want passive node under %+v, got %+v (%v)", row.SessionID, parent, node, err)
 		}
 	}
-	if node, err := s.projectSessionNode(ctx, "box", "missing"); err != nil || node != nil {
+	if node, err := s.projects().ProjectSessionNode(ctx, "box", "missing"); err != nil || node != nil {
 		t.Fatalf("registered an unseen parent: %+v, %v", node, err)
 	}
 }
@@ -161,7 +161,7 @@ func TestSessionTreeRegistrationBackfillIsIdempotent(t *testing.T) {
 	if err := s.observedDiscovery().Backfill(ctx); err != nil {
 		t.Fatal(err)
 	}
-	before, err := s.projectSessionNode(ctx, "box", "archive")
+	before, err := s.projects().ProjectSessionNode(ctx, "box", "archive")
 	if err != nil || before == nil || !before.Observed {
 		t.Fatalf("archived node = %+v, %v", before, err)
 	}
@@ -172,7 +172,7 @@ func TestSessionTreeRegistrationBackfillIsIdempotent(t *testing.T) {
 	if err := s.observedDiscovery().Backfill(ctx); err != nil {
 		t.Fatal(err)
 	}
-	after, err := s.projectSessionNode(ctx, "box", "archive")
+	after, err := s.projects().ProjectSessionNode(ctx, "box", "archive")
 	if err != nil || !reflect.DeepEqual(before, after) {
 		t.Fatalf("backfill rewrote node: %+v, %v", after, err)
 	}

@@ -23,10 +23,23 @@ const (
 	RouteProjectSuggestionDismiss = "POST /api/v1/projects/suggestions/{subject_kind}/{subject_id}/dismiss"
 	RouteProjectAssign            = "PUT /api/v1/projects/assignments"
 
+	RouteProjectWorkspaces     = "GET /api/v1/projects/workspaces/list"
+	RouteProjectWorkspace      = "GET /api/v1/projects/{id}/workspace"
+	RouteProjectIssueCreate    = "POST /api/v1/projects/{id}/issues"
+	RouteProjectIssueUpdate    = "PATCH /api/v1/projects/{id}/issues/{issue_id}"
+	RouteProjectIssueDelete    = "DELETE /api/v1/projects/{id}/issues/{issue_id}"
+	RouteProjectIssueAssign    = "POST /api/v1/projects/{id}/issues/{issue_id}/assign"
+	RouteProjectIssueComment   = "POST /api/v1/projects/{id}/issues/{issue_id}/comment"
+	RouteProjectSessionMove    = "POST /api/v1/projects/{id}/sessions/{mid}/{sid}/move"
+	RouteProjectSessionPromote = "POST /api/v1/projects/{id}/sessions/{mid}/{sid}/promote"
+
 	ProjectLimit = 128
 )
 
 func init() {
+	Routes = append(Routes, RouteProjectWorkspaces, RouteProjectWorkspace, RouteProjectIssueCreate,
+		RouteProjectIssueUpdate, RouteProjectIssueDelete, RouteProjectIssueAssign, RouteProjectIssueComment,
+		RouteProjectSessionMove, RouteProjectSessionPromote)
 	Routes = append(Routes, RouteProjectList, RouteProjectCreate, RouteProjectGet, RouteProjectUpdate, RouteProjectMessage, RouteProjectManagerOpen,
 		RouteProjectArchive, RouteProjectMembers, RouteProjectUnsorted, RouteProjectAssignmentGet, RouteProjectAssign, RouteProjectSortAll,
 		RouteProjectSuggestionConfirm, RouteProjectSuggestionDismiss)

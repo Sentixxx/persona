@@ -1,4 +1,7 @@
+-                    DELETE /api/v1/projects/{id}/issues/{issue_id}
 # Every route of the hub (as registered) and the scope an extension's token needs for it; - is full credentials only.
+-                    GET /api/v1/projects/workspaces/list
+-                    GET /api/v1/projects/{id}/workspace
 # Kept by TestRouteScopes (hub/route_scopes_test.go); PERSONA_UPDATE_ROUTE_SCOPES=1 rewrites it.
 -                    /
 -                    /api/
@@ -582,6 +585,7 @@ inbox.write          PATCH /api/v1/inbox/policies/{id}
 -                    PATCH /api/v1/machines/{mid}/files/entry
 -                    PATCH /api/v1/managers/{id}
 -                    PATCH /api/v1/model-config/purposes/{id}
+-                    PATCH /api/v1/projects/{id}/issues/{issue_id}
 todos.write          PATCH /api/v1/tasks/{id}
 -                    PATCH /api/v1/tasks/{id}/decisions/{did}
 todos.write          PATCH /api/v1/todos/{id}
@@ -886,8 +890,13 @@ notify               POST /api/v1/notify
 -                    POST /api/v1/projects/suggestions/{subject_kind}/{subject_id}/confirm
 -                    POST /api/v1/projects/suggestions/{subject_kind}/{subject_id}/dismiss
 -                    POST /api/v1/projects/{id}/archive
+-                    POST /api/v1/projects/{id}/issues
+-                    POST /api/v1/projects/{id}/issues/{issue_id}/assign
+-                    POST /api/v1/projects/{id}/issues/{issue_id}/comment
 -                    POST /api/v1/projects/{id}/manager/open
 -                    POST /api/v1/projects/{id}/messages
+-                    POST /api/v1/projects/{id}/sessions/{mid}/{sid}/move
+-                    POST /api/v1/projects/{id}/sessions/{mid}/{sid}/promote
 push.grading         POST /api/v1/push/grading/preview
 -                    POST /api/v1/push/web/{device}/test
 -                    POST /api/v1/recordings/{id}/ask

@@ -1625,7 +1625,7 @@ func (s *Service) SessionsChanged(ctx context.Context, d DeviceSessions) {
 	s.followStarts(ctx, d)               // the app's starts, for launcher health (launcher_health_starts.go)
 	s.directionTreeSessions(d)           // an Agent of the direction tree may have moved (direction_tree.go)
 	s.sessionTreeSessionsChanged(ctx, d) // deliver queued child briefs once startup settles (session_tree_runtime.go)
-	s.queueProjectSessions(d)
+	s.projects().QueueProjectSessions(d)
 	s.agentNamesChanged(d)
 	s.mainAutoCompactSessions(ctx, d.MachineID, d.Sessions)
 }
@@ -1945,7 +1945,7 @@ func (h treeHost) TodoWorkerSupervisors(ctx context.Context, keys []sessiontree.
 	return h.todoWorkerSupervisors(ctx, keys)
 }
 func (h treeHost) ProjectLiveSessions(sessions []proto.Session, complete bool) []proto.Session {
-	return h.projectLiveSessions(sessions, complete)
+	return h.projects().ProjectLiveSessions(sessions, complete)
 }
 func (h treeHost) LookupEffectivePool(ctx context.Context, idOrAlias string) (proto.ExecutionPoolConfig, bool) {
 	return h.lookupEffectivePool(ctx, idOrAlias)

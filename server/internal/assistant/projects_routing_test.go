@@ -33,15 +33,15 @@ func TestProjectRoutingRepairProjectsAndPreservesLegacyLead(t *testing.T) {
 	}
 	s := New(Options{Hub: newFakeHub(), Store: func() Store { return st }})
 	route := func(session string) projectscomp.SessionRouteResolution {
-		snap := s.newSessionRoutingSnapshot(ctx)
-		return s.resolveSessionRouteWith(ctx, snap, "box", "/work", "/work", proto.Session{SessionID: session, Cwd: "/work/work/src"})
+		snap := s.projects().NewSessionRoutingSnapshot(ctx)
+		return s.projects().ResolveSessionRouteWith(ctx, snap, "box", "/work", "/work", proto.Session{SessionID: session, Cwd: "/work/work/src"})
 	}
 	before := route("worker")
 	if before.DirectionID != "lead-folder" {
 		t.Fatalf("legacy rule lead = %+v", before)
 	}
 	for range 2 {
-		if err := s.repairProjectRouting(ctx); err != nil {
+		if err := s.projects().RepairProjectRouting(ctx); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -198,7 +198,7 @@ func TestProjectRoutingRepairKeepsSharedFolderOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := New(Options{Hub: newFakeHub(), Store: func() Store { return st }})
-	if err := s.repairProjectRouting(ctx); err != nil {
+	if err := s.projects().RepairProjectRouting(ctx); err != nil {
 		t.Fatal(err)
 	}
 	subject := testProjectSubject(t, "session", runtimeListID("box", "worker"))

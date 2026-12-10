@@ -401,7 +401,7 @@ func TestProjectDispatchedStartRetiresGenericOperation(t *testing.T) {
 	if err := tree.SessionTreeDispatchLaunch(ctx, op, claimed.UpdatedAt, claimed.Workspace); err != nil {
 		t.Fatal(err)
 	}
-	started, err := s.activateProject(ctx, p)
+	started, err := s.projects().ActivateProject(ctx, p)
 	if err != nil || started.ResumeHandle == "" || started.ResumeHandle == op.Target.String() || len(f.started()) != 0 || f.sent() != 1 {
 		t.Fatalf("obsolete project start was reused: %+v, %v", started, err)
 	}
@@ -714,7 +714,7 @@ func TestProjectArchiveHandsBackOpenSupervision(t *testing.T) {
 			if to, _ := s.nonOwnerCardTarget(ctx, "mac", "worker"); to != target {
 				t.Fatalf("stale supervision routed a card to %q, want %q", to, target)
 			}
-			s.reconcileRetiredProjectManagers(ctx)
+			s.projects().ReconcileRetiredProjectManagers(ctx)
 			if got := todoNow(s, task.ID); got.Supervision.Supervisor != target {
 				t.Fatalf("startup handback missed %q", got.Supervision.Supervisor)
 			}

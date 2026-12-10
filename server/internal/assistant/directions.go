@@ -463,7 +463,7 @@ func (s *Service) directionRoutes() {
 		b.mu.Unlock()
 		if projects, err := s.projectStore().ListProjects(r.Context()); err == nil {
 			for _, p := range projects {
-				p = s.projectManagerRecord(r.Context(), p)
+				p = s.projects().ProjectManagerRecord(r.Context(), p)
 				id := p.MasterDirectionID.String()
 				index := slices.IndexFunc(list, func(l leaderView) bool { return l.ID == id })
 				view := leaderView{}

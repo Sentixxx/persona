@@ -1140,7 +1140,7 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 		}
 		return res, err
 	}
-	node, err := s.projectSessionNode(ctx, machine, session)
+	node, err := s.projects().ProjectSessionNode(ctx, machine, session)
 	if err != nil {
 		return "", err
 	}

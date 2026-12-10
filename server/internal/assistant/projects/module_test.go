@@ -25,6 +25,7 @@ import (
 
 type stubHost struct {
 	*platformtest.FakeBase
+	projects.IssueHost
 	graph *nodegraph.MemGraph
 }
 
@@ -195,6 +196,15 @@ func TestModuleRegistrationAndRoutes(t *testing.T) {
 	reg.BindGraph(g)
 
 	wantRoutes := []string{
+		assistantwire.RouteProjectWorkspaces,
+		assistantwire.RouteProjectWorkspace,
+		assistantwire.RouteProjectIssueCreate,
+		assistantwire.RouteProjectIssueUpdate,
+		assistantwire.RouteProjectIssueDelete,
+		assistantwire.RouteProjectIssueAssign,
+		assistantwire.RouteProjectIssueComment,
+		assistantwire.RouteProjectSessionMove,
+		assistantwire.RouteProjectSessionPromote,
 		assistantwire.RouteProjectList,
 		assistantwire.RouteProjectCreate,
 		assistantwire.RouteProjectGet,

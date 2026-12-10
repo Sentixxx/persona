@@ -31,7 +31,7 @@ func (s *Service) unsortedLeader(ctx context.Context) (*assistantwire.ProjectMan
 	switch {
 	case machine == "":
 		state = assistantwire.ProjectManagerNeedsDevice
-	case !s.projectManagerReachable(ctx, machine):
+	case !s.projects().ProjectManagerReachable(ctx, machine):
 		state = assistantwire.ProjectManagerOffline
 	case exists && live.Assistant && !live.IsDeleted() && !live.Archived && live.Status != proto.StatusOffline && !stoppedAgent(live) &&
 		s.leaderSessionBacked(ctx, machine, session):
@@ -68,7 +68,7 @@ func (s *Service) updateUnsortedLeader(w http.ResponseWriter, r *http.Request, s
 		return err
 	})
 	if err != nil {
-		s.writeProjectStoreError(w, err)
+		s.projects().WriteProjectStoreError(w, err)
 		return
 	}
 	apierr.WriteJSON(w, map[string]any{"manager": manager, "manager_settings": settings})
@@ -97,11 +97,11 @@ func (s *Service) saveLeaderSettings(ctx context.Context, id string, settings *a
 
 func (s *Service) openUnsortedLeader(w http.ResponseWriter, r *http.Request) {
 	manager, err := s.wakeUnsortedLeader(r.Context())
-	if err != nil && s.writeLeaderOpenError(w, err) {
+	if err != nil && s.projects().WriteLeaderOpenError(w, err) {
 		return
 	}
 	if err != nil {
-		s.writeProjectStoreError(w, err)
+		s.projects().WriteProjectStoreError(w, err)
 		return
 	}
 	apierr.WriteJSON(w, manager)

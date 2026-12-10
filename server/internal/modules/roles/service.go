@@ -311,6 +311,15 @@ func (s *Service) record(ctx context.Context, node nodegraphwire.Node) (roleswir
 	return record, err
 }
 
+// OpenRole opens the registered role and returns its admitted session binding.
+func (s *Service) OpenRole(ctx context.Context, id roleswire.RoleID) (roleswire.RoleRecord, error) {
+	key, err := nodegraphwire.ParseNodeID(string(id))
+	if err != nil {
+		return roleswire.RoleRecord{}, err
+	}
+	return s.open(ctx, key)
+}
+
 func (s *Service) open(ctx context.Context, id nodegraphwire.NodeID) (roleswire.RoleRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

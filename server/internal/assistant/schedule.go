@@ -1822,13 +1822,13 @@ func (s *Service) Run(ctx context.Context) {
 	if err := s.importProjects(importCtx); err != nil {
 		s.logf("assistant: import projects: %v", err)
 	}
-	if err := s.repairProjectRouting(importCtx); err != nil {
+	if err := s.projects().RepairProjectRouting(importCtx); err != nil {
 		s.logf("assistant: import project routing: %v", err)
 	}
 	if err := s.reconcileProjectManagers(importCtx); err != nil {
 		s.logf("assistant: bind project managers: %v", err)
 	}
-	s.reconcileRetiredProjectManagers(importCtx)
+	s.projects().ReconcileRetiredProjectManagers(importCtx)
 	cancelImport()
 	go s.observedDiscovery().BackfillOnStartup(ctx)
 	go s.sessionTreeRuntimeLoop(ctx)       // session tree hibernation, retries, brief delivery, and parent handover

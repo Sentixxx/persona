@@ -411,7 +411,7 @@ func (s *Service) flushAgentEventBatch(ctx context.Context, st agentEventStore, 
 	}
 	var runtimeMachine, runtime string
 	if len(rows) != 0 {
-		runtimeMachine, runtime, err = s.projectEventRuntime(ctx, machine, session)
+		runtimeMachine, runtime, err = s.projects().ProjectEventRuntime(ctx, machine, session)
 		if err != nil {
 			return false, err
 		}
@@ -550,7 +550,7 @@ func (s *Service) toolShowEvent(ctx context.Context, machine, session string, ar
 	}
 	e, err := st.AgentEventByID(ctx, id)
 	if err == nil && sessiontree.IsProjectSessionID(e.Session) && !agentEventReadableBy(e, machine, session) {
-		node, resolveErr := s.projectSessionNode(ctx, machine, session)
+		node, resolveErr := s.projects().ProjectSessionNode(ctx, machine, session)
 		if resolveErr != nil {
 			return "", resolveErr
 		}

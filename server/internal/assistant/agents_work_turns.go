@@ -481,7 +481,7 @@ func (s *Service) triageTurn(ctx context.Context, v *workView, machine string, c
 	if answersAsk {
 		s.workEvent(machine, c.SessionID, closeoutAskOutcome(e.Work), map[string]any{"phase": e.Work.Phase})
 	}
-	s.scheduleSessionRoutingTriage(machine, c)
+	s.projects().ScheduleSessionRoutingTriage(machine, c)
 }
 
 func unsupportedUserWait(w *proto.WorkState) bool {

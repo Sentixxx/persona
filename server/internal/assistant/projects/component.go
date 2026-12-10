@@ -269,6 +269,7 @@ func NewReportTargetView(machineID, sessionID string, routed bool, project assis
 // inbox, models, and delivery.
 type Host interface {
 	platform.Base
+	IssueHost
 
 	HasHub() bool
 	RunningContext() (context.Context, bool)
@@ -368,6 +369,7 @@ type Component struct {
 	routing   sessionRoutingBook
 	lifecycle sync.Mutex
 	rolesSync sync.Mutex
+	issues    issueBook
 }
 
 // New constructs a projects Component backed by host. A nil host is a defect.
@@ -419,6 +421,7 @@ func (m Module) Register(k seam.Kernel) {
 		defect.Raise("projects.Module.Register", "a Module comes from NewModule")
 	}
 	m.comp.registerProjectRoutes(k)
+	m.comp.registerIssueRoutes(k)
 	m.comp.registerSessionRoutingRoutes(k)
 	k.GraphConstraint(projectOwnerLockConstraint{comp: m.comp})
 	k.NodeDecorator(projectNodeDecorator{comp: m.comp})

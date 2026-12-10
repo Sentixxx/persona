@@ -353,7 +353,7 @@ func (s *Service) scopeSnapshotAgents(ctx context.Context, snap prompts.Snapshot
 	settings := s.settings(ctx)
 	if scope != "" && !background {
 		isLead := s.isLeader(ctx, scope)
-		routingSnap := s.newSessionRoutingSnapshot(ctx)
+		routingSnap := s.projects().NewSessionRoutingSnapshot(ctx)
 		keep := func(list []prompts.SnapshotAgent) []prompts.SnapshotAgent {
 			var out []prompts.SnapshotAgent
 			for _, a := range list {
@@ -682,9 +682,9 @@ func (s *Service) snapshotAgents(ctx context.Context, devices []Device, web stri
 	loc := s.location(ctx)
 	var routingSnap *projects.SessionRoutingSnapshot
 	if s.sessionRoutingConfig(ctx).Enabled {
-		routingSnap = s.newSessionRoutingSnapshot(ctx)
+		routingSnap = s.projects().NewSessionRoutingSnapshot(ctx)
 	}
-	for _, m := range s.sessionRoutingInventory(ctx, routingSnap, devices) {
+	for _, m := range s.projects().SessionRoutingInventory(ctx, routingSnap, devices) {
 		dev := m.Device()
 		off := m.Muted()
 		for _, c := range m.Sessions() {
@@ -698,7 +698,7 @@ func (s *Service) snapshotAgents(ctx context.Context, devices []Device, web stri
 			a := prompts.SnapshotAgent{Label: agentLabel(c), Machine: dev.ID, Session: short(c.SessionID),
 				Link: sessionLink(web, dev.ID, c.SessionID, false), Ultracode: ultracodeState(c.Ultracode), Plan: snapshotPlan(c)}
 			if routingSnap != nil {
-				res := s.resolveSessionRouteWith(ctx, routingSnap, dev.ID, dev.Home, dev.HomeReal, c)
+				res := s.projects().ResolveSessionRouteWith(ctx, routingSnap, dev.ID, dev.Home, dev.HomeReal, c)
 				a.RouteDirection = res.DirectionID
 				a.ReportTo = res.ReportTo
 				if res.Classification != nil {

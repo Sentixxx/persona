@@ -1,3 +1,4 @@
+import { moduleOn } from "../../core/module-host";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { type ModulePageProps } from "../../core/module-host";
 import { t } from "../../i18n";
@@ -10,6 +11,7 @@ import type { StatusMarkState } from "../../lib/types";
 import { Button, cx, Dialog, IconButton, Loading, StatePill, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { ChatView } from "../../views/chat/ChatView";
+import { ProjectFoldersPanel } from "./ProjectFoldersPanel";
 import { SessionConfigTab } from "./SessionConfigTab";
 import {
   collectPersistedKeys,
@@ -584,6 +586,8 @@ export function SessionTreeWorkspace({
   const [nodeTab, setNodeTab] = useState<NodeTabId>("board");
   const [pendingTab, setPendingTab] = useState<NodeTabId | null>(null);
   const [boardLayout, setBoardLayout] = useState<"board" | "list">("board");
+  const projectsOn = useStore((state) => moduleOn("projects", state));
+  const folderMode = !embeddedSession && projectsOn && path[0] === "projects";
 
   // Native Persona Dialogs
   const [rootOpen, setRootOpen] = useState(false);
@@ -1055,6 +1059,15 @@ export function SessionTreeWorkspace({
         assistantState.conversations.some((c) => c.session_id === currentNode.session_id)),
   );
 
+  if (folderMode && !currentNode) {
+    return (
+      <ProjectFoldersPanel
+        onToggleSidebar={onToggleSidebar}
+        onSwitchToSessionTree={() => goTreeRoute([])}
+      />
+    );
+  }
+
   return (
     <div className="flex h-full flex-col bg-page">
       {/* Unified Top Bar with Interactive Multi-Level Breadcrumb */}
@@ -1193,9 +1206,16 @@ export function SessionTreeWorkspace({
               </Button>
             </>
           ) : (
-            <Button tone="primary" size="sm" icon="plus" onClick={() => setRootOpen(true)}>
-              {t("session-tree.action_new_session")}
-            </Button>
+            <>
+              {!embeddedSession && projectsOn && (
+                <Button tone="secondary" size="sm" onClick={() => goTreeRoute(["projects"])}>
+                  {t("session-tree.project_projects")}
+                </Button>
+              )}
+              <Button tone="primary" size="sm" icon="plus" onClick={() => setRootOpen(true)}>
+                {t("session-tree.action_new_session")}
+              </Button>
+            </>
           )}
         </div>
       </header>

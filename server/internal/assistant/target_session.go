@@ -150,7 +150,7 @@ func (s *Service) resolveTargetSession(ctx context.Context, subject deliverySubj
 					return target, nil
 				}
 			}
-			node, err := s.activateProject(ctx, p)
+			node, err := s.projects().ActivateProject(ctx, p)
 			if err != nil {
 				return target, err
 			}
@@ -282,7 +282,7 @@ func (s *Service) deliveryProject(ctx context.Context, store projects.ProjectSto
 		if key[1] == "" {
 			continue
 		}
-		id, err := s.projectSubject(key[0], key[1])
+		id, err := s.projects().ProjectSubject(key[0], key[1])
 		if err != nil {
 			return assistantwire.ProjectEffective{}, err
 		}

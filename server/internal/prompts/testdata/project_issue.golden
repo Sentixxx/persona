@@ -1,0 +1,84 @@
+[en]
+[Issue todo_1 · Project Alpha]
+Title: Restore reminders
+
+Description:
+A reminder must survive a restart.
+
+Acceptance criteria:
+- The restart test passes
+
+Additional instructions:
+Check the first reminder after startup.
+
+Coordinate this Issue. Report when it is ready for review or when a user decision is needed.
+[en]
+[Issue todo_1 · Project Alpha]
+Title: Restore reminders
+
+Description:
+A reminder must survive a restart.
+
+Acceptance criteria:
+- The restart test passes
+
+Additional instructions:
+Check the first reminder after startup.
+
+Work on this Issue and summarize the changes and verification when it is ready for review.
+[zh-Hans]
+[事项 todo_1 · 项目 Alpha]
+标题：Restore reminders
+
+说明：
+A reminder must survive a restart.
+
+验收条件：
+- The restart test passes
+
+补充说明：
+Check the first reminder after startup.
+
+请协调处理此事项。需要用户决定时请说明问题，准备就绪后请提交审核。
+[zh-Hans]
+[事项 todo_1 · 项目 Alpha]
+标题：Restore reminders
+
+说明：
+A reminder must survive a restart.
+
+验收条件：
+- The restart test passes
+
+补充说明：
+Check the first reminder after startup.
+
+请处理此事项，准备就绪后总结改动和验证结果。
+[ja]
+[課題 todo_1 · プロジェクト Alpha]
+件名：Restore reminders
+
+説明：
+A reminder must survive a restart.
+
+受け入れ条件：
+- The restart test passes
+
+追加の指示：
+Check the first reminder after startup.
+
+この課題の進行を調整してください。判断が必要なときはユーザーに伝え、準備ができたらレビューを依頼してください。
+[ja]
+[課題 todo_1 · プロジェクト Alpha]
+件名：Restore reminders
+
+説明：
+A reminder must survive a restart.
+
+受け入れ条件：
+- The restart test passes
+
+追加の指示：
+Check the first reminder after startup.
+
+この課題に取り組み、準備ができたら変更点と確認結果をまとめてください。
