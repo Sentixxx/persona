@@ -1082,6 +1082,10 @@ func TestSessionReferenceProjectTreeAndMainRoot(t *testing.T) {
 	}
 	fileSession := func(id string, pid assistantwire.ProjectID) {
 		t.Helper()
+		// A session filed before any node has seen it is a dormant placeholder since 3d94814233; these are running.
+		if err := s.registerSessionTreeRows(ctx, []proto.Session{{MachineID: "server", SessionID: id}}); err != nil {
+			t.Fatal(err)
+		}
 		subject := testProjectSubject(t, "session", runtimeListID("server", id))
 		if _, err := pstore.AssignProject(ctx, subject.Filing(assistantwire.ProjectAssignment{
 			ProjectID: pid, State: "assigned", Source: "user", UpdatedAt: time.Now(),
@@ -1209,8 +1213,10 @@ func TestSessionReferenceProjectTreeAndMainRoot(t *testing.T) {
 		{"w2", "gc", true},
 		{"main-chat", "gc", true},
 		{mgrAlpha, "gc", true}, // the manager keeps the Assistant's reach after the subtree leaves its project
-		{"w2", mgrAlpha, false},
-		{"w2", "main-chat", false},
+		// w2 is an observed session below Main now: observed nodes record topology only and are not governed
+		// (ab9d0a8983), so it keeps the reach any unfiled session has; only its project filing is gone.
+		{"w2", mgrAlpha, true},
+		{"w2", "main-chat", true},
 	} {
 		if err := s.checkSessionReference(ctx, "server", tc.from, "server", tc.to, sessiontree.ReferenceMessage); (err == nil) != tc.allowed {
 			t.Errorf("message %s to %s, allowed=%v: %v", tc.from, tc.to, tc.allowed, err)
@@ -1379,6 +1385,9 @@ func TestSessionReferenceQueuedProjectReportRetiresAfterRefiling(t *testing.T) {
 	}
 	fileTo := func(pid assistantwire.ProjectID) {
 		t.Helper()
+		if err := s.registerSessionTreeRows(ctx, []proto.Session{{MachineID: "server", SessionID: "worker-c"}}); err != nil { // see fileSession above
+			t.Fatal(err)
+		}
 		subject := testProjectSubject(t, "session", runtimeListID("server", "worker-c"))
 		if _, err := pstore.AssignProject(ctx, subject.Filing(assistantwire.ProjectAssignment{
 			ProjectID: pid, State: "assigned", Source: "user", UpdatedAt: time.Now(),
