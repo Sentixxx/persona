@@ -384,6 +384,9 @@ func hydrateGraphSessionTreeMeta(ctx context.Context, q dbExec, nodes []nodegrap
 	for rows.Next() {
 		tn, ok, err := scanSessionTreeNode(rows)
 		if err != nil {
+			if full { // a filtered query might never have read this row: let the cache fall back per filter
+				return fmt.Errorf("%w: session tree row: %w", errGraphNodeDecode, err)
+			}
 			return err
 		}
 		if !ok {
@@ -395,6 +398,9 @@ func hydrateGraphSessionTreeMeta(ctx context.Context, q dbExec, nodes []nodegrap
 		}
 		raw, err := json.Marshal(tn)
 		if err != nil {
+			if full {
+				return fmt.Errorf("%w: session tree meta: %w", errGraphNodeDecode, err)
+			}
 			return err
 		}
 		for _, idx := range indices {

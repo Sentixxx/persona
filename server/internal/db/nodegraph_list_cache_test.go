@@ -236,3 +236,30 @@ func TestGraphListCacheLockHonoursContext(t *testing.T) {
 	}
 	c.unlock()
 }
+
+// One session whose stored payload does not decode must not break listings of other scopes, which the old
+// per-filter hydration never read it for.
+func TestGraphListCacheFallsBackOnUndecodableSession(t *testing.T) {
+	d := open(t)
+	id := putGraphListTestSession(t, d)
+	ctx := t.Context()
+	if _, err := d.SessionTreeUpsertRoot(ctx, proto.SessionTreeRootRequest{
+		MachineID: "other", SessionID: "bad", Title: "Bad",
+		Workspace: proto.SessionWorkspaceBinding{Mode: proto.WorkspaceModeSharedRO, Path: "/repo", BaseCWD: "/repo"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.pool.Exec(ctx, `UPDATE session_tree_nodes SET directories = '{}'::jsonb
+		WHERE machine_id = 'other' AND session_id = 'bad'`); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		nodes, err := d.NodeGraph().ListGraphNodes(ctx, nodegraphwire.NodeFilter{Scope: "box"})
+		if err != nil || !slices.ContainsFunc(nodes, func(n nodegraphwire.Node) bool { return n.ID == id }) {
+			t.Fatalf("box listing = %v, err = %v", nodes, err)
+		}
+		if _, err := d.NodeGraph().ListGraphNodes(ctx, nodegraphwire.NodeFilter{}); err == nil {
+			t.Fatal("unfiltered listing decoded the bad session payload")
+		}
+	}
+}

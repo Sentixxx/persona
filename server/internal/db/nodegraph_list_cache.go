@@ -106,7 +106,12 @@ func (c *graphListCache) load(ctx context.Context, pool *guardedPool) (*graphLis
 		if err != nil {
 			return err
 		}
-		return hydrateGraphSessionTreeMeta(ctx, tx, next.nodes, true)
+		err = hydrateGraphSessionTreeMeta(ctx, tx, next.nodes, true)
+		if errors.Is(err, errGraphNodeDecode) {
+			next.nodes, next.fields, next.uncacheable = nil, nil, true
+			return nil
+		}
+		return err
 	})
 	if err != nil {
 		return nil, err
