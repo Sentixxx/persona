@@ -182,6 +182,9 @@ func (g *MemGraph) GetNode(_ context.Context, id nodegraphwire.NodeID) (*nodegra
 }
 
 // ListNodes returns all nodes matching filter in deterministic ID order.
+// CompleteNodeListing reports that ListNodes returns every node: the graph is all in memory.
+func (g *MemGraph) CompleteNodeListing() bool { return true }
+
 func (g *MemGraph) ListNodes(_ context.Context, filter nodegraphwire.NodeFilter) ([]nodegraphwire.Node, error) {
 	g.mu.RLock()
 	out := listNodes(g.st, filter)

@@ -1,6 +1,7 @@
 package projects
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -19,6 +20,12 @@ type countingProjectGraph struct {
 	nodegraph.Port
 	lists, fullLists, gets int
 	afterFullList          func(context.Context)
+	incomplete             bool // report a capped listing, as a session-tree backing without the nodes index does
+}
+
+func (g *countingProjectGraph) CompleteNodeListing() bool {
+	c, ok := g.Port.(interface{ CompleteNodeListing() bool })
+	return ok && c.CompleteNodeListing() && !g.incomplete
 }
 
 func (g *countingProjectGraph) GetNode(ctx context.Context, id nodegraphwire.NodeID) (*nodegraphwire.Node, error) {
@@ -277,6 +284,17 @@ func TestDecorateNodesListsSessionGraphOnce(t *testing.T) {
 	}
 	if g.lists != 1 || g.gets != 0 {
 		t.Fatalf("graph reads: %d ListNodes and %d GetNode, want one listing answering every lookup", g.lists, g.gets)
+	}
+
+	// A listing that may be capped cannot prove a node absent: exact lookups read the node.
+	g.incomplete = true
+	g.lists, g.gets = 0, 0
+	again, err := (projectNodeDecorator{comp: c}).DecorateNodes(ctx, []nodegraphwire.NodeID{id})
+	if err != nil || !bytes.Equal(again[id], badges[id]) {
+		t.Fatalf("badge over an incomplete listing = %s, %v; want %s", again[id], err, badges[id])
+	}
+	if g.lists != 1 || g.gets == 0 {
+		t.Fatalf("incomplete listing: %d ListNodes and %d GetNode, want exact lookups on GetNode", g.lists, g.gets)
 	}
 }
 

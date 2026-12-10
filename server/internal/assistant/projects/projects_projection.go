@@ -201,13 +201,13 @@ func (c *Component) loadSessionProjectRoutes(ctx context.Context, snap *SessionR
 			keys = append(keys, sessiontree.NodeKey{MachineID: session.MachineID, SessionID: session.SessionID})
 		}
 	}
-	listing, err := listGraphTreeListing(ctx, c.host.Graph())
+	nodes, err := listGraphTreeNodes(ctx, c.host.Graph())
 	if err != nil {
 		c.host.Logf("session routing project tree: %v", err)
 		return
 	}
 	live := c.projectLiveSessions(sessions, complete)
-	memberships, err := c.effectiveSessionProjectsOf(ctx, store, keys, listing, true, live, nil)
+	memberships, err := c.effectiveSessionProjects(ctx, store, keys, nodes, true, live, nil)
 	if err != nil {
 		c.host.Logf("session routing project memberships: %v", err)
 		return

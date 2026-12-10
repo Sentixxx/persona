@@ -262,6 +262,12 @@ func (s *StoreAdapter) GetNodeByHandle(ctx context.Context, machine, handle stri
 }
 
 // ListNodes returns all matching nodes from GraphIndexBacking / BackingStore and MemGraph.
+// CompleteNodeListing reports whether ListNodes returns every node GetNode can find: true over the nodes index or
+// memory alone; false over a session-tree backing, whose listing is capped.
+func (s *StoreAdapter) CompleteNodeListing() bool {
+	return s.indexBacking() != nil || !s.useBacking()
+}
+
 func (s *StoreAdapter) ListNodes(ctx context.Context, filter nodegraphwire.NodeFilter) ([]nodegraphwire.Node, error) {
 	if idx := s.indexBacking(); idx != nil {
 		rows, err := idx.ListGraphNodes(ctx, filter)

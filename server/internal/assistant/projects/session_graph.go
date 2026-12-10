@@ -2,6 +2,7 @@ package projects
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/nodegraph"
@@ -25,8 +26,8 @@ type graphSessionSnapshot struct {
 	loadedAt time.Time
 	byKey    map[sessiontree.NodeKey]proto.SessionTreeNode
 	byHandle map[sessiontree.NodeKey]*proto.SessionTreeNode
-	// byID answers exact lookups when the snapshot was seeded with a complete listing by a read-only projection
-	// (graphTreeListing); nil keeps them on GetNode.
+	// byID answers exact lookups when the snapshot was seeded with a complete listing by the display-only project
+	// decorator (graphTreeListing); nil keeps them on GetNode.
 	byID map[sessiontree.NodeKey]proto.SessionTreeNode
 }
 
@@ -35,11 +36,12 @@ func (s *graphSessionSnapshot) invalidate() {
 }
 
 func (s *graphSessionSnapshot) lookup(ctx context.Context, key sessiontree.NodeKey, byHandle bool) (*proto.SessionTreeNode, error) {
-	// Exact lookups stay on GetNode, which reads by graph node ID and sees rows written during this call, unless a
-	// read-only projection seeded a complete listing indexed by that same ID. Handle lookups use the snapshot.
+	// Exact lookups stay on GetNode, which reads by graph node ID and sees rows written during this call, unless the
+	// display-only decorator seeded a complete listing indexed by that same ID. Handle lookups use the snapshot.
 	if !byHandle {
 		if s.byID != nil {
-			if n, ok := s.byID[key]; ok {
+			id := sessiontree.NodeKey{MachineID: strings.TrimSpace(key.MachineID), SessionID: strings.TrimSpace(key.SessionID)}
+			if n, ok := s.byID[id]; ok {
 				return &n, nil
 			}
 			return nil, nil
