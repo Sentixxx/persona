@@ -176,6 +176,7 @@ func TestTodoEffectiveProjectWireGolden(t *testing.T) {
 	})
 	t.Run("legacy", func(t *testing.T) {
 		raw := bytes.ReplaceAll(rows[0], additive, nil)
+		raw = bytes.ReplaceAll(raw, []byte(`,"due_group":"later"`), nil)
 		got := strings.NewReplacer(todo.ID, "todo_contract", todo.CreatedAt.Format(time.RFC3339Nano), "2026-01-02T03:04:05Z", todo.UpdatedAt.Format(time.RFC3339Nano), "2026-01-02T03:04:05Z").Replace(string(raw)) + "\n"
 		path := "testdata/todo_effective_project_legacy.golden"
 		if os.Getenv("UPDATE_GOLDEN") == "1" {

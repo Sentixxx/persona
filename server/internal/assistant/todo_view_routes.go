@@ -12,6 +12,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/projects"
+	"github.com/nwverse/persona/server/internal/assistant/todo/duegroups/duegroupsadapt"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -29,6 +30,7 @@ import (
 // blockers and board projection, and the cursor for closed rows beyond the bounded default window. Each row also
 // carries its effective project. The project query narrows rows before pagination while counts and board stay global.
 type todosList struct {
+	NextBoundary *time.Time `json:"next_boundary,omitempty"`
 	assistantwire.TodoReadMetadata
 	assistantwire.TodoBoardRead
 	assistantwire.TodoClosedWindow
@@ -78,7 +80,10 @@ func (s *Service) collectTodoReadRows(ctx context.Context, briefs, resultReports
 	}
 	s.todos.mu.RUnlock()
 	effective := projects.ReadTodoProjects(ctx, s.projects(), list, func(t listedTodo) (string, string, string) { return t.ID, t.Project, t.DirectionID })
+	now := s.todoViewNow()
 	for i := range list {
+		due := duegroupsadapt.Read(duegroupsadapt.Record{DueAt: list[i].DueAt, DueDate: list[i].DueDate, Now: now, Zone: loc})
+		list[i].DueGroup, list[i].dueBoundary = due.Group, due.NextBoundary
 		list[i].EffectiveProjectID = effective[list[i].ID]
 	}
 	if err := s.listDecisionReviews(ctx, list); err != nil {
@@ -346,4 +351,13 @@ func (s *Service) todoViewRoutes() {
 		}
 		apierr.WriteJSON(w, s.todoPlaces(r.Context(), p))
 	})
+}
+
+// nextDueBoundary combines only the rows returned by this list or page.
+func nextDueBoundary(rows []listedTodo) *time.Time {
+	var timing assistantwire.TodoDueRead
+	for _, row := range rows {
+		timing = duegroupsadapt.Earliest(timing, assistantwire.TodoDueRead{NextBoundary: row.dueBoundary})
+	}
+	return timing.NextBoundary
 }

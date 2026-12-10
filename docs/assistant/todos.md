@@ -1782,6 +1782,19 @@ them.
 
 ## Due date, reminder, priority
 
+List rows add `due_group`: `overdue`, `today`, `tomorrow`, `this_week`, `later`, or `none`, calculated once with the
+owner's time zone and the read's clock. `due_at` takes precedence over `due_date`. A timed deadline becomes overdue
+at that instant; an all-day date lasts through its full local day and becomes overdue at the next local midnight.
+Today and tomorrow take priority over week grouping; weeks start Monday. Missing or invalid deadlines use `none`.
+These fields describe the deadline independently of task lifecycle and do not change existing status, reminder or
+client grouping behavior.
+
+Full, bounded and paged lists add `next_boundary` when a returned row will change bucket as time passes. It is the
+earliest such instant among the returned rows, in RFC3339 UTC; it is omitted when no row has a future transition.
+Calendar boundaries use local dates rather than fixed 24-hour intervals, including DST days. A distant deadline
+schedules its first real grouping change rather than a daily refresh. The pure `todo/duegroups` component owns the
+closed vocabulary, and its adapter performs calendar/wire conversion; the caller supplies the clock and zone.
+
 #1683. A to-do can be due at a moment (`due_at`) or on a day (`due_date`, read in the user's time zone: due by the end of it), have a reminder (`remind_at`) and a priority. The assistant's `remindLoop` (`todo_plan.go`) sleeps until the next reminder (at most a minute, woken when the to-dos change) and pushes each one once when it is due:
 
 - It claims the reminder in the store first (`reminded_at` set only while `remind_at` is still that moment, not yet pushed and the to-do not done), then pushes it like `notify_user`: to every device (opening the main conversation) and to the Feishu bot and the channels with pushes on. The phone and other-channel sends keep their once-per-claim behavior; later scans, a restart or a second manager do not reopen that claim.

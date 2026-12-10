@@ -1244,6 +1244,7 @@ func (s *Service) todoRoutes() {
 			return
 		}
 		apierr.WriteJSON(w, todosList{
+			NextBoundary:     nextDueBoundary(list),
 			TodoReadMetadata: metadata,
 			TodoBoardRead: assistantwire.TodoBoardRead{
 				CountRevision: countRevision, SharedBlockers: sharedBlockers, Board: board,

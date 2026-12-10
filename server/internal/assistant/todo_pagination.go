@@ -50,6 +50,7 @@ type todoPageCursor struct {
 // HasMore is always present in this mode; NextCursor only while HasMore. Oversized marks a page holding one row that
 // alone is larger than todoPageBudgetBytes: it is complete, never truncated.
 type todoPage struct {
+	NextBoundary   *time.Time                        `json:"next_boundary,omitempty"`
 	Todos          []listedTodo                      `json:"todos"`
 	Counts         assistantwire.TodoCounts          `json:"counts"`
 	SharedBlockers []assistantwire.TodoSharedBlocker `json:"shared_blockers,omitempty"`
@@ -217,6 +218,7 @@ func boundedTodoList(list []listedTodo, closedLimit int) (rows []listedTodo, nex
 func writeTodoPage(w http.ResponseWriter, list []listedTodo, p todoProjection, sharedBlockers []assistantwire.TodoSharedBlocker, limit int, after *todoPageCursor) {
 	page, next, hasMore, oversized := todoPageOf(list, limit, after)
 	apierr.WriteJSON(w, todoPage{
+		NextBoundary:     nextDueBoundary(page),
 		Todos:            page,
 		Counts:           p.counts(),
 		SharedBlockers:   sharedBlockers,
