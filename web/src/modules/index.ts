@@ -39,5 +39,6 @@ export const POOL_SLOT_SOURCES: readonly (() => Promise<unknown>)[] = [
   () => import("./lark/pool-slots"),
   () => import("./projects/pool-slots"),
   () => import("./roles/pool-slots"),
+  () => import("./session-tree/pool-slots"),
 ];
 for (const source of POOL_SLOT_SOURCES) addPoolSlotSource(source);

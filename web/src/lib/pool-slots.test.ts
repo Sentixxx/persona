@@ -32,8 +32,9 @@ afterEach(() => {
 describe("pool slot registry", () => {
   it("holds the core slots in their groups, ordered", () => {
     const inGroup = (g: string) => poolBindingSlots().filter((s) => s.group === g).map((s) => s.id);
-    expect(inGroup("assistant")).toEqual(["chat", "agent"]);
-    expect(inGroup("background")).toEqual(["triage", "supervise", "naming"]);
+    expect(inGroup("assistant")).toEqual(["chat", "agent", "schedule", "meeting.room"]);
+    expect(inGroup("background")).toEqual(["triage", "supervise", "naming", "kb", "translate"]);
+    expect(inGroup("connectors")).toEqual(["inbox.agent"]);
     expect(poolBindingSlot("naming")?.group).toBe("background");
     expect(poolSlotGroups().map((g) => g.id)).toEqual(["assistant", "background", "work", "connectors"]);
   });

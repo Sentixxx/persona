@@ -60,7 +60,7 @@ describe("PoolSlotsBoard", () => {
     await flush();
     expect(q('[data-binding="chat"]')).not.toBeNull();
     expect(q('[data-binding="naming"]')).not.toBeNull();
-    expect(q('[data-testid="pool-slot-group-summary-background"]')?.textContent).toBe(t("execution.pool_group_bound", { bound: 1, total: 3 }));
+    expect(q('[data-testid="pool-slot-group-summary-background"]')?.textContent).toBe(t("execution.pool_group_bound", { bound: 1, total: 5 }));
     await click('[data-testid="pool-slot-group-toggle-background"]');
     expect(q('[data-binding="naming"]')).toBeNull();
     expect(q('[data-testid="pool-slot-group-summary-background"]')).not.toBeNull();
@@ -100,10 +100,11 @@ describe("PoolSlotsBoard", () => {
   });
 
   it("leaves out what a module registered while that module is not present", async () => {
-    registerPoolBindingSlot(purposePoolSlot({ id: "absent.slot", ownerModule: "no-such-module", group: "connectors", labelKey: "x", hintKey: "y", purposeIds: ["absent"], requiredKind: "node" }));
+    registerPoolBindingSlot(purposePoolSlot({ id: "absent.slot", ownerModule: "no-such-module", group: "work", labelKey: "x", hintKey: "y", purposeIds: ["absent"], requiredKind: "node" }));
     await act(async () => root.render(<Harness />));
     await flush();
-    expect(q('[data-pool-slot-group="connectors"]')).toBeNull();
+    expect(q('[data-pool-slot-group="work"]')).toBeNull();
+    expect(q('[data-binding="absent.slot"]')).toBeNull();
   });
 
   it("shows a slot that only follows another without counting it as set or unset", async () => {
@@ -111,7 +112,7 @@ describe("PoolSlotsBoard", () => {
     await act(async () => root.render(<Harness />));
     await flush();
     expect(q('[data-testid="pool-slot-group-summary-connectors"]')?.textContent).toBe("");
-    expect(poolSlotsSummary({ bindings: poolBindingSlots(), panels: [] } as never, ctx)).toEqual({ bound: 2, slots: 5, panels: 0 });
+    expect(poolSlotsSummary({ bindings: poolBindingSlots(), panels: [] } as never, ctx)).toEqual({ bound: 2, slots: 9, panels: 0 });
     expect(q('[data-binding="follow.slot"]')).not.toBeNull();
   });
 });

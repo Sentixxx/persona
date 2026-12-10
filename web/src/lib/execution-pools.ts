@@ -325,10 +325,77 @@ export const NAMING_POOL_SLOT: ExecutionPoolSlotSpec = {
   write: (poolId, ctx) => saveRoutingPool("naming_pool_id", poolId, ctx.manager),
 };
 
+/** Secondary slot for scheduled tasks (node pool; unset follows main chat). */
+export const SCHEDULE_POOL_SLOT: ExecutionPoolSlotSpec = purposePoolSlot({
+  id: "schedule",
+  group: "assistant",
+  order: 30,
+  labelKey: "execution.pool_slot_schedule",
+  hintKey: "execution.pool_slot_schedule_hint",
+  inheritKey: "execution.pool_slot_schedule_inherit",
+  inheritFrom: "chat",
+  purposeIds: ["schedule"],
+  requiredKind: "node",
+});
+
+/** Secondary slot for in-meeting room conversations (node pool; unset follows main chat). */
+export const MEETING_ROOM_POOL_SLOT: ExecutionPoolSlotSpec = purposePoolSlot({
+  id: "meeting.room",
+  group: "assistant",
+  order: 40,
+  labelKey: "execution.pool_slot_meeting_room",
+  hintKey: "execution.pool_slot_meeting_room_hint",
+  inheritKey: "execution.pool_slot_meeting_room_inherit",
+  inheritFrom: "chat",
+  purposeIds: ["meeting.room"],
+  requiredKind: "node",
+});
+
+/** Secondary slot for knowledge and information processing (pure API pool). */
+export const KB_POOL_SLOT: ExecutionPoolSlotSpec = purposePoolSlot({
+  id: "kb",
+  group: "background",
+  order: 40,
+  labelKey: "execution.pool_slot_kb",
+  hintKey: "execution.pool_slot_kb_hint",
+  purposeIds: ["kb"],
+  requiredKind: "api",
+});
+
+/** Secondary slot for translation calls (pure API pool). */
+export const TRANSLATE_POOL_SLOT: ExecutionPoolSlotSpec = purposePoolSlot({
+  id: "translate",
+  group: "background",
+  order: 50,
+  labelKey: "execution.pool_slot_translate",
+  hintKey: "execution.pool_slot_translate_hint",
+  purposeIds: ["translate"],
+  requiredKind: "api",
+});
+
+/** Read-only connector slot for inbox AI twin conversations (follows Default Agent). */
+export const INBOX_AGENT_POOL_SLOT: ExecutionPoolSlotSpec = {
+  id: "inbox.agent",
+  group: "connectors",
+  order: 20,
+  labelKey: "execution.pool_slot_inbox_agent",
+  hintKey: "execution.pool_slot_inbox_agent_hint",
+  inheritKey: "execution.pool_slot_inbox_agent_inherit",
+  inheritFrom: "agent",
+  purposeIds: ["inbox.agent"],
+  requiredKind: "node",
+  read: () => "",
+};
+
 export const EXECUTION_POOL_SLOTS: readonly ExecutionPoolSlotSpec[] = [
   ...PRIMARY_POOL_SLOTS,
+  SCHEDULE_POOL_SLOT,
+  MEETING_ROOM_POOL_SLOT,
   SUPERVISE_POOL_SLOT,
   NAMING_POOL_SLOT,
+  KB_POOL_SLOT,
+  TRANSLATE_POOL_SLOT,
+  INBOX_AGENT_POOL_SLOT,
 ];
 
 for (const g of [ASSISTANT_SLOT_GROUP, BACKGROUND_SLOT_GROUP, WORK_SLOT_GROUP, CONNECTORS_SLOT_GROUP]) registerPoolSlotGroup(g);
