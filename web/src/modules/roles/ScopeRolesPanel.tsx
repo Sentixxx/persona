@@ -9,7 +9,7 @@ import { ListError } from "../../ui/ListError";
 import { Empty, Tag } from "../../views/assistant/parts";
 import { deleteRole, listRoles, openRole, roleErrorText, type RoleRecord } from "./api";
 import { layoutRoles } from "./hierarchy";
-import { archetypeLabel, RoleFormDialog } from "./RoleFormDialog";
+import { RoleFormDialog } from "./RoleFormDialog";
 
 function stateTone(state: string): "green" | "orange" | undefined {
   switch (state) {
@@ -55,7 +55,6 @@ function RoleRowView({
         <div className="flex flex-wrap items-center gap-2">
           <span className="break-words text-meta font-medium text-ink" data-role-name>{spec.name}</span>
           <span className="text-submeta text-ink-3" data-role-slug>{spec.slug}</span>
-          {spec.archetype && <Tag tone="accent">{archetypeLabel(spec.archetype)}</Tag>}
           <Pill>{spec.residency === "resident" ? t("roles.residency_resident") : t("roles.residency_on_demand")}</Pill>
           <Pill tone={stateTone(state)}>{stateLabel(state)}</Pill>
           {spec.locked_root && <Tag>{t("roles.locked_root")}</Tag>}

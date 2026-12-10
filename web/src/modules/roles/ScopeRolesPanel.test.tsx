@@ -155,7 +155,7 @@ describe("ScopeRolesPanel", () => {
     const form = dialog()!;
     expect(form).not.toBeNull();
     await act(async () => { type(form.querySelector<HTMLInputElement>("[data-role-field='name']")!, "QA"); });
-    expect(form.querySelector<HTMLInputElement>("[data-role-field='slug']")!.value).toBe("qa");
+    expect(form.querySelector("[data-role-field='slug']")).toBeNull();
     await act(async () => { type(form.querySelector<HTMLTextAreaElement>("[data-role-field='charter']")!, "Test everything"); });
     await click(form.querySelector("[data-role-cap='allow_write']"));
     await click(document.body.querySelector("[data-testid='role-form-submit']"));

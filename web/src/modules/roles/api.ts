@@ -45,6 +45,8 @@ export interface RoleSpec {
   capabilities: RoleCapabilities;
   /** The id of the role this one reports to, or the anchor a root role hangs from. */
   reports_to?: string;
+  /** Optional list of role IDs visible to this role (empty = default visibility). */
+  visible_roles?: string[];
   space_id?: string;
   locked_root?: boolean;
 }

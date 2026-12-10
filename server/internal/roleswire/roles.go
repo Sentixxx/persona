@@ -178,6 +178,7 @@ type RoleSpec struct {
 	PolicyCeiling  *RolePolicyCeiling            `json:"policy_ceiling,omitempty"`
 	Capabilities   RoleCapabilities              `json:"capabilities"`
 	ReportsTo      RoleID                        `json:"reports_to,omitempty"`
+	VisibleRoles   []RoleID                      `json:"visible_roles,omitempty"`
 	SpaceID        SpaceID                       `json:"space_id,omitempty"`
 	LockedRoot     bool                          `json:"locked_root,omitempty"`
 }
