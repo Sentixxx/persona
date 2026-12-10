@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
+	"strings"
 
 	"github.com/nwverse/persona/server/internal/nodegraphwire"
 	"github.com/nwverse/persona/server/internal/roleswire"
@@ -132,6 +133,42 @@ func (*Service) Decorators() []NodeDecorator { return []NodeDecorator{sessionRol
 type sessionRoleDecorator struct{}
 
 func (sessionRoleDecorator) Key() string { return "role" }
+
+// DecorateCandidates reads every role-to-session binding once and keeps the sessions among ids that have one.
+// Decorate finds no role for a session without such a binding, so the others need no per-node reads. IDs are
+// compared trimmed, as node reads resolve them, and returned as requested.
+func (sessionRoleDecorator) DecorateCandidates(ctx context.Context, g GraphReader, ids []nodegraphwire.NodeID) (map[nodegraphwire.NodeID]bool, error) {
+	want := make(map[nodegraphwire.NodeID][]nodegraphwire.NodeID, len(ids))
+	for _, id := range ids {
+		if id.Kind == nodegraphwire.KindSession {
+			key := trimmedNodeID(id)
+			want[key] = append(want[key], id)
+		}
+	}
+	out := make(map[nodegraphwire.NodeID]bool)
+	if len(want) == 0 {
+		return out, nil
+	}
+	links, err := g.ListConnections(ctx, nodegraphwire.ConnFilter{Kind: roleswire.ConnRoleBindsSession})
+	if err != nil {
+		return nil, err
+	}
+	for _, link := range links {
+		if link.Src.Kind != roleswire.NodeKindRole {
+			continue
+		}
+		for _, id := range want[trimmedNodeID(link.Dst)] {
+			out[id] = true
+		}
+	}
+	return out, nil
+}
+
+func trimmedNodeID(id nodegraphwire.NodeID) nodegraphwire.NodeID {
+	id.Scope = nodegraphwire.ScopeID(strings.TrimSpace(string(id.Scope)))
+	id.Entity = nodegraphwire.EntityID(strings.TrimSpace(string(id.Entity)))
+	return id
+}
 
 func (sessionRoleDecorator) Decorate(ctx context.Context, g GraphReader, node nodegraphwire.Node) (any, bool) {
 	if node.ID.Kind != nodegraphwire.KindSession {

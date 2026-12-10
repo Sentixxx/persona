@@ -50,6 +50,12 @@ type NodeDecorator = interface {
 	Decorate(ctx context.Context, g GraphReader, node nodegraphwire.Node) (any, bool)
 }
 
+// NodeCandidateFilter is optionally implemented by a NodeDecorator that can tell, with one read, which of many nodes it
+// may decorate. Decorate is then called only for the returned nodes, so a node left out must never be decorated.
+type NodeCandidateFilter = interface {
+	DecorateCandidates(ctx context.Context, g GraphReader, ids []nodegraphwire.NodeID) (map[nodegraphwire.NodeID]bool, error)
+}
+
 // Host is what the roles module asks of the core.
 type Host interface {
 	Graph() GraphPort

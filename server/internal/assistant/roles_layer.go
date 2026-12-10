@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -318,6 +319,13 @@ type rolesDecorator struct {
 
 func (d rolesDecorator) DecorateNodes(ctx context.Context, ids []nodegraphwire.NodeID) (map[nodegraphwire.NodeID]json.RawMessage, error) {
 	out := make(map[nodegraphwire.NodeID]json.RawMessage)
+	// A projection decorates thousands of nodes at once; read only the ones the decorator can annotate.
+	if filter, ok := d.NodeDecorator.(roleshost.NodeCandidateFilter); ok && len(ids) > 1 {
+		// On a failed read keep the per-node path, which only omits the annotations it cannot resolve.
+		if candidates, err := filter.DecorateCandidates(ctx, d.graph, ids); err == nil {
+			ids = slices.DeleteFunc(slices.Clone(ids), func(id nodegraphwire.NodeID) bool { return !candidates[id] })
+		}
+	}
 	for _, id := range ids {
 		node, err := d.graph.GetNode(ctx, id)
 		if err != nil {

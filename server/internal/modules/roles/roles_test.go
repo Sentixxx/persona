@@ -487,6 +487,38 @@ func TestBoundSessionContextAndDecoration(t *testing.T) {
 		t.Fatalf("role decorators = %v", decorators)
 	}
 	decorator := decorators[0]
+	// Candidate filtering must keep every node Decorate annotates, across bound, unbound and archived-role sessions.
+	filter, ok := decorator.(NodeCandidateFilter)
+	if !ok {
+		t.Fatal("role decorator has no candidate filter")
+	}
+	padded := nodegraphwire.NodeID{Kind: nodegraphwire.KindSession, Scope: " machine ", Entity: " session-1 "}
+	ids := []nodegraphwire.NodeID{nodegraphwire.SessionNodeID("machine", "unbound"), padded}
+	for id := range f.graph.nodes {
+		ids = append(ids, id)
+	}
+	candidates, err := filter.DecorateCandidates(ctx, f.graph, ids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decorated := 0
+	for _, id := range ids {
+		node, found := f.graph.nodes[id]
+		_, annotated := decorator.Decorate(ctx, f.graph, node)
+		annotated = annotated && found
+		if annotated {
+			decorated++
+		}
+		if annotated && !candidates[id] {
+			t.Fatalf("candidate filter drops annotated node %v", id)
+		}
+	}
+	if !candidates[padded] {
+		t.Fatal("candidate filter drops a padded ID that node reads resolve")
+	}
+	if decorated == 0 || len(candidates) > decorated+2 {
+		t.Fatalf("candidates = %v for %d annotated nodes", candidates, decorated)
+	}
 	session := f.graph.nodes[nodegraphwire.SessionNodeID("machine", "session-1")]
 	value, ok := decorator.Decorate(ctx, f.graph, session)
 	if !ok {
