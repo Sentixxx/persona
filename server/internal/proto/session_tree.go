@@ -517,6 +517,7 @@ type SessionTreeStateRequest struct {
 	State           SessionTreeState `json:"state"`
 	Dirty           *bool            `json:"dirty,omitempty"`
 	ArtifactSummary *string          `json:"artifact_summary,omitempty"`
+	ExpectedState   SessionTreeState `json:"expected_state,omitempty"`
 }
 
 // SessionTreeCancelRequest cancels a node and all non-terminal descendants without deleting uncommitted worktrees.

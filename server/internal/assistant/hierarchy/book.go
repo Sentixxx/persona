@@ -506,14 +506,20 @@ func (b *sessionTreeBook) SessionTreeUpdateState(ctx context.Context, req proto.
 		return proto.SessionTreeNode{}, err
 	}
 	k := sessiontree.NodeKey{MachineID: mid, SessionID: sid}
-	cur, err := getGraphTreeNode(ctx, g, mid, sid)
+	cur, err := g.GetNode(ctx, nodegraphwire.SessionNodeID(mid, sid))
 	if err != nil {
 		return proto.SessionTreeNode{}, err
 	}
 	if cur == nil {
 		return proto.SessionTreeNode{}, fmt.Errorf("%w: %s/%s", sessiontree.ErrNodeNotFound, mid, sid)
 	}
-	n := *cur
+	n, ok := nodegraph.SessionTreeNodeFromGraphNode(*cur)
+	if !ok {
+		return proto.SessionTreeNode{}, sessiontree.ErrNodeNotFound
+	}
+	if req.ExpectedState != "" && n.State != req.ExpectedState {
+		return proto.SessionTreeNode{}, sessiontree.ErrInvalidState
+	}
 	if (k == rootKey || sessiontree.IsProjectSessionID(sid)) && req.State.Terminal() {
 		return proto.SessionTreeNode{}, sessiontree.ErrInvalidState
 	}
@@ -525,7 +531,20 @@ func (b *sessionTreeBook) SessionTreeUpdateState(ctx context.Context, req proto.
 		n.ArtifactSummary = strings.TrimSpace(*req.ArtifactSummary)
 	}
 	n.UpdatedAt = time.Now().UTC()
-	if _, err := g.UpsertNode(ctx, nodegraph.GraphNodeFromSessionTreeNode(n, k == rootKey)); err != nil {
+	next := nodegraph.GraphNodeFromSessionTreeNode(n, k == rootKey)
+	if req.ExpectedState != "" {
+		commit, ok := g.(nodegraph.Committer)
+		if !ok {
+			return proto.SessionTreeNode{}, nodegraph.ErrUnsupported
+		}
+		_, err = commit.Commit(ctx, nodegraph.CommitRequest{
+			CheckNodes: []nodegraph.NodeCheck{{ID: cur.ID, MustExist: true, ExpectedRevision: &cur.Revision}},
+			PutNodes:   []nodegraph.Node{next},
+		})
+	} else {
+		_, err = g.UpsertNode(ctx, next)
+	}
+	if err != nil {
 		return proto.SessionTreeNode{}, err
 	}
 	return n, nil

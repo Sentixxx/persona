@@ -6,6 +6,7 @@ func init() {
 		"POST /api/v1/sessions/tree/roots":    ScopeAgentsControl,
 		"POST /api/v1/sessions/tree/spawn":    ScopeAgentsControl,
 		"POST /api/v1/sessions/tree/state":    ScopeAgentsControl,
+		"POST /api/v1/sessions/tree/approve":  ScopeAgentsControl,
 		"PUT /api/v1/sessions/tree/config":    ScopeAgentsControl,
 		"POST /api/v1/sessions/tree/reparent": ScopeAgentsControl,
 		"POST /api/v1/sessions/tree/cancel":   ScopeAgentsControl,

@@ -143,8 +143,19 @@ func (c *Carrier) Run(ctx context.Context) error {
 	}
 	httpHandler := devs.Handler(http.NotFoundHandler())
 	client.OnRequest = func(ctx context.Context, method string, params json.RawMessage) (any, error) {
-		if method == assistantwire.MethodHTTP {
+		switch method {
+		case assistantwire.MethodHTTP:
 			return serveCarrierHTTP(ctx, httpHandler, params)
+		case assistantwire.MethodAgentStartParams:
+			// The request already carries the desired launcher and model. Let the node apply
+			// its own defaults for fields the caller left empty.
+			var start assistantwire.AgentStartParams
+			if err := json.Unmarshal(params, &start); err != nil {
+				return nil, &rpc.Error{Code: bus.CodeInvalidParams, Message: err.Error()}
+			}
+			return struct {
+				Params map[string]any `json:"params"`
+			}{Params: start.Params}, nil
 		}
 		if result, handled, err := devs.Request(ctx, method, params); handled {
 			return result, err

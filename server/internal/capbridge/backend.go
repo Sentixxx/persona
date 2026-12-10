@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -15,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -26,10 +28,16 @@ var ErrUnavailable = errors.New("workspace capability unavailable")
 // Backend reads projections and delegates workspace mutations to the source of truth.
 type Backend interface {
 	Pools(context.Context) (proto.ExecutionPoolCatalogView, error)
+	SavePool(context.Context, proto.ExecutionPoolConfig) error
+	DeletePool(context.Context, proto.ExecutionPoolID) error
 	Slots(context.Context) ([]Slot, error)
 	SetSlot(ctx context.Context, id string, pool *proto.ExecutionPoolID, enabled *bool) error
 	Tree(context.Context) (proto.SessionTreeListResponse, error)
 	Node(context.Context, proto.SessionTreeResumeRequest) (proto.SessionTreeView, error)
+	Root(context.Context, proto.SessionTreeRootRequest) (json.RawMessage, error)
+	ConfigureNode(context.Context, proto.SessionTreeConfigRequest) (json.RawMessage, error)
+	SetNodeState(context.Context, NodeStateUpdate) (json.RawMessage, error)
+	DeleteNode(context.Context, proto.SessionTreeResumeRequest) error
 	Events(context.Context, proto.EntityRef) ([]proto.SessionTreeEvent, error)
 	Worktree(context.Context, proto.SessionTreeNode) ([]proto.SessionTreeDiffFile, error)
 	Spawn(context.Context, proto.SessionTreeSpawnRequest) (json.RawMessage, error)
@@ -77,6 +85,7 @@ func NewHTTPBackend(hub, token string, client *http.Client) (*HTTPBackend, error
 
 const (
 	poolsPath       = "/api/v1/execution-pools"
+	legacyPoolsPath = "/api/v1/execution/pools"
 	slotsPath       = poolsPath + "/slots"
 	treePath        = "/api/v1/sessions/tree"
 	sessionsPath    = "/api/v1/sessions"
@@ -85,6 +94,7 @@ const (
 
 type upstreamError struct {
 	status int
+	code   string
 }
 
 func (e *upstreamError) Error() string { return fmt.Sprintf("Hub returned HTTP %d", e.status) }
@@ -96,6 +106,13 @@ func statusIs(err error, status int) bool {
 
 func unavailable(err error) bool {
 	return errors.Is(err, ErrUnavailable) || statusIs(err, http.StatusNotFound) || statusIs(err, http.StatusServiceUnavailable)
+}
+
+func canSelectLocal(err error) bool {
+	e, ok := errors.AsType[*upstreamError](err)
+	return errors.Is(err, ErrUnavailable) ||
+		ok && (e.status == http.StatusNotImplemented ||
+			e.status == http.StatusServiceUnavailable && e.code == assistantwire.CodeAssistantOffline)
 }
 
 func (b *HTTPBackend) call(ctx context.Context, method, path string, query url.Values, body, out any) error {
@@ -131,12 +148,22 @@ func (b *HTTPBackend) call(ctx context.Context, method, path string, query url.V
 	}
 	resp, err := b.client.Do(req)
 	if err != nil {
+		e, network := errors.AsType[*net.OpError](err)
+		// Probe reads can fall back on transport failures. A failed write can
+		// only be known undelivered if the connection could not be opened.
+		if ctx.Err() == nil && (network && e.Op == "dial" ||
+			method == http.MethodGet && (network || errors.Is(err, io.EOF) || errors.Is(err, context.DeadlineExceeded))) {
+			return errors.Join(ErrUnavailable, err)
+		}
 		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 16<<10))
-		return &upstreamError{status: resp.StatusCode}
+		var problem struct {
+			Code string `json:"code"`
+		}
+		_ = json.NewDecoder(io.LimitReader(resp.Body, 16<<10)).Decode(&problem)
+		return &upstreamError{status: resp.StatusCode, code: problem.Code}
 	}
 	const limit = 16 << 20
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
@@ -156,9 +183,33 @@ func (b *HTTPBackend) Pools(ctx context.Context) (proto.ExecutionPoolCatalogView
 	var out proto.ExecutionPoolCatalogView
 	err := b.call(ctx, http.MethodGet, poolsPath, nil, nil, &out)
 	if statusIs(err, http.StatusNotFound) {
-		err = b.call(ctx, http.MethodGet, "/api/v1/execution/pools", nil, nil, &out)
+		err = b.call(ctx, http.MethodGet, legacyPoolsPath, nil, nil, &out)
 	}
 	return out, err
+}
+
+func (b *HTTPBackend) writePool(ctx context.Context, method string, id proto.ExecutionPoolID, body any) error {
+	// Select the collection first. A missing pool on a live collection is a
+	// normal resource error and should not select another upstream endpoint.
+	var catalog proto.ExecutionPoolCatalogView
+	path := poolsPath
+	err := b.call(ctx, http.MethodGet, path, nil, nil, &catalog)
+	if statusIs(err, http.StatusNotFound) {
+		path = legacyPoolsPath
+		err = b.call(ctx, http.MethodGet, path, nil, nil, &catalog)
+	}
+	if err != nil {
+		return err
+	}
+	return b.call(ctx, method, path+"/"+url.PathEscape(string(id)), nil, body, nil)
+}
+
+func (b *HTTPBackend) SavePool(ctx context.Context, pool proto.ExecutionPoolConfig) error {
+	return b.writePool(ctx, http.MethodPut, pool.ID, pool)
+}
+
+func (b *HTTPBackend) DeletePool(ctx context.Context, id proto.ExecutionPoolID) error {
+	return b.writePool(ctx, http.MethodDelete, id, nil)
 }
 
 type purposeBinding struct {
@@ -218,7 +269,12 @@ func (b *HTTPBackend) SetSlot(ctx context.Context, id string, pool *proto.Execut
 		Pool    *proto.ExecutionPoolID `json:"pool_id,omitempty"`
 		Enabled *bool                  `json:"enabled,omitempty"`
 	}{id, pool, enabled}
-	err := b.call(ctx, http.MethodPut, slotsPath, nil, input, nil)
+	// Probe the collection for legacy compatibility before sending a mutation.
+	// A 404 from PUT can mean the requested slot does not exist.
+	err := b.call(ctx, http.MethodGet, slotsPath, nil, nil, nil)
+	if err == nil {
+		return b.call(ctx, http.MethodPut, slotsPath, nil, input, nil)
+	}
 	if !statusIs(err, http.StatusNotFound) {
 		return err
 	}
@@ -306,6 +362,31 @@ func (b *HTTPBackend) mutate(ctx context.Context, path string, body any) (json.R
 	return out, err
 }
 
+func (b *HTTPBackend) Root(ctx context.Context, req proto.SessionTreeRootRequest) (json.RawMessage, error) {
+	return b.mutate(ctx, treePath+"/roots", req)
+}
+
+func (b *HTTPBackend) ConfigureNode(ctx context.Context, req proto.SessionTreeConfigRequest) (json.RawMessage, error) {
+	var out json.RawMessage
+	err := b.call(ctx, http.MethodPut, treePath+"/config", nil, req, &out)
+	return out, err
+}
+
+func (b *HTTPBackend) SetNodeState(ctx context.Context, req NodeStateUpdate) (json.RawMessage, error) {
+	if req.Hibernated != nil {
+		return nil, ErrUnavailable
+	}
+	return b.mutate(ctx, treePath+"/state", req.SessionTreeStateRequest)
+}
+
+func (b *HTTPBackend) DeleteNode(ctx context.Context, ref proto.SessionTreeResumeRequest) error {
+	err := b.call(ctx, http.MethodDelete, treePath, url.Values{"machine_id": {ref.Machine}, "session_id": {ref.Session}}, nil, nil)
+	if statusIs(err, http.StatusMethodNotAllowed) {
+		return ErrUnavailable
+	}
+	return err
+}
+
 func (b *HTTPBackend) Spawn(ctx context.Context, input proto.SessionTreeSpawnRequest) (json.RawMessage, error) {
 	input.LaunchRequired = true
 	return b.mutate(ctx, treePath+"/spawn", input)
@@ -316,26 +397,31 @@ func (b *HTTPBackend) Resume(ctx context.Context, ref proto.SessionTreeResumeReq
 }
 
 func (b *HTTPBackend) Approve(ctx context.Context, ref proto.SessionTreeResumeRequest) (json.RawMessage, error) {
-	view, err := b.Node(ctx, ref)
-	if err != nil {
-		return nil, err
-	}
-	if view.Node.State != proto.SessionTreeStateInReview {
-		return nil, &upstreamError{status: http.StatusConflict}
-	}
-	return b.mutate(ctx, treePath+"/state", proto.SessionTreeStateRequest{
-		MachineID: ref.Machine, SessionID: ref.Session, State: proto.SessionTreeStateCompleted,
-	})
+	return b.mutate(ctx, assistantwire.SessionTreeApprovePath, ref)
 }
 
 type sessionStart struct {
-	Machine       string                `json:"machine_id,omitempty"`
-	Cwd           string                `json:"cwd,omitempty"`
-	Pool          proto.ExecutionPoolID `json:"pool,omitempty"`
-	StickyMachine string                `json:"sticky_machine,omitempty"`
-	MachineDirs   map[string]string     `json:"machine_dirs,omitempty"`
-	Prompt        string                `json:"prompt,omitempty"`
-	ClientMsgID   string                `json:"client_msg_id,omitempty"`
+	Machine        string                `json:"machine_id,omitempty"`
+	Cwd            string                `json:"cwd,omitempty"`
+	Pool           proto.ExecutionPoolID `json:"pool,omitempty"`
+	StickyMachine  string                `json:"sticky_machine,omitempty"`
+	MachineDirs    map[string]string     `json:"machine_dirs,omitempty"`
+	Prompt         string                `json:"prompt,omitempty"`
+	ClientMsgID    string                `json:"client_msg_id,omitempty"`
+	ResumeID       string                `json:"resume_session_id,omitempty"`
+	WorkspaceID    string                `json:"workspace_id,omitempty"`
+	Launcher       string                `json:"launcher,omitempty"`
+	Runtime        string                `json:"runtime,omitempty"`
+	Channel        string                `json:"channel,omitempty"`
+	Model          string                `json:"model,omitempty"`
+	Effort         string                `json:"effort,omitempty"`
+	Speed          string                `json:"speed,omitempty"`
+	Permission     string                `json:"permission_mode,omitempty"`
+	TabName        string                `json:"tab_name,omitempty"`
+	Host           string                `json:"host,omitempty"`
+	ParentMachine  string                `json:"parent_machine_id,omitempty"`
+	ParentSession  string                `json:"parent_session_id,omitempty"`
+	SubagentOrigin string                `json:"subagent_origin,omitempty"`
 }
 
 func (b *HTTPBackend) Retry(ctx context.Context, ref proto.SessionTreeResumeRequest, pool proto.ExecutionPoolID, prompt, key string) (json.RawMessage, error) {

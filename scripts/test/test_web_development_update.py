@@ -401,6 +401,7 @@ pathlib.Path({str(resumed)!r}).touch()
             "managers/assistant/cache/remote-images/image", "managers/assistant/manager.log",
             "managers/assistant/.manager-update.lock", "data/.lock",
             "uploads/terminal/expired", "uploads/snapshots/earlier-backup", "net-expose.json", "shells/example/index.html",
+            "cap-workspace/state.json", "cap-workspace/component.token",
         )
         for name in excluded:
             path = runtime / name
@@ -417,7 +418,7 @@ pathlib.Path({str(resumed)!r}).touch()
         list_children = Path.iterdir
 
         def checked_children(path):
-            self.assertNotIn(path.name, {"task-workspaces", "future-feature", "repos", "runtime-packages"})
+            self.assertNotIn(path.name, {"task-workspaces", "future-feature", "repos", "runtime-packages", "cap-workspace"})
             return list_children(path)
 
         with patch.object(Path, "iterdir", checked_children):
@@ -428,6 +429,7 @@ pathlib.Path({str(resumed)!r}).touch()
         self.assertIn("web/", manifest["backup_scope"]["runtime_paths"])
         self.assertIn("task-workspaces/", manifest["backup_scope"]["runtime_exclusions"])
         self.assertIn("shells/", manifest["backup_scope"]["runtime_exclusions"])
+        self.assertIn("cap-workspace/", manifest["backup_scope"]["runtime_exclusions"])
         self.assertIn(".search/", manifest["backup_scope"]["knowledge_exclusions"])
         with tarfile.open(snapshot / "files.tar.gz") as archive:
             names = set(archive.getnames())

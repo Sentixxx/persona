@@ -1483,7 +1483,7 @@ func HTTPStatus(err error) int {
 		return http.StatusNotFound
 	case errors.Is(err, db.ErrProjectConflict), errors.Is(err, sessiontree.ErrDuplicateNode), errors.Is(err, sessiontree.ErrParentTerminal),
 		errors.Is(err, sessiontree.ErrConcurrencyExceeded), errors.Is(err, sessiontree.ErrMachineLiveCapExceeded),
-		errors.Is(err, sessiontree.ErrCycleDetected), errors.Is(err, sessiontree.ErrInvalidState):
+		errors.Is(err, sessiontree.ErrCycleDetected), errors.Is(err, sessiontree.ErrInvalidState), errors.Is(err, nodegraph.ErrConflict):
 		return http.StatusConflict
 	case errors.Is(err, sessiontree.ErrPolicyEscalation), errors.Is(err, sessiontree.ErrMaxDepthExceeded),
 		errors.Is(err, sessiontree.ErrWorkspaceViolation), errors.Is(err, sessiontree.ErrAutoCommitForbidden):
@@ -1624,6 +1624,23 @@ func (c *Component) registerRoutes(k seam.Kernel) {
 			return
 		}
 		node, err := c.UpdateState(r.Context(), req)
+		if err != nil {
+			apierr.Write(w, HTTPStatus(err), err)
+			return
+		}
+		apierr.WriteJSON(w, map[string]any{"node": node})
+	}))
+
+	k.Route(seam.NewRoute("POST "+assistantwire.SessionTreeApprovePath, func(w http.ResponseWriter, r *http.Request) {
+		var ref proto.SessionTreeResumeRequest
+		if err := decodeBody(w, r, &ref, 1<<16); err != nil {
+			writeBodyErr(w, err, err)
+			return
+		}
+		node, err := c.UpdateState(r.Context(), proto.SessionTreeStateRequest{
+			MachineID: ref.Machine, SessionID: ref.Session,
+			ExpectedState: proto.SessionTreeStateInReview, State: proto.SessionTreeStateCompleted,
+		})
 		if err != nil {
 			apierr.Write(w, HTTPStatus(err), err)
 			return

@@ -209,6 +209,9 @@ func TestUIViewContracts(t *testing.T) {
 func TestActionsDispatch(t *testing.T) {
 	seen := make([]string, 0)
 	backend := newTestBackend(t, func(r *http.Request) (int, string) {
+		if r.Method == "GET" && r.URL.Path == slotsPath {
+			return 200, `{"slots":[]}`
+		}
 		if r.Method == "GET" && r.URL.Path == treePath {
 			if r.URL.Query().Get("session_id") == "failed" {
 				return 200, `{"node":{"machine_id":"desk","session_id":"failed","state":"error","workspace":{"base_cwd":"/work/example"}}}`
@@ -239,8 +242,8 @@ func TestActionsDispatch(t *testing.T) {
 				r.Header.Get("X-Persona-Op-Id") != "test-operation" {
 				t.Errorf("retry request: %#v", body)
 			}
-		case treePath + "/state":
-			if body["state"] != "completed" {
+		case treePath + "/approve":
+			if body["machine_id"] != "desk" || body["session_id"] != "review" {
 				t.Errorf("approval request: %#v", body)
 			}
 		default:
@@ -266,20 +269,22 @@ func TestActionsDispatch(t *testing.T) {
 		{"tree/retry", `{"machine_id":"desk","session_id":"failed","pool_id":"main","idempotency_key":"test-operation"}`},
 		{"tree/approve", `{"machine_id":"desk","session_id":"review"}`},
 		{"tree/notify-test", `{"route":"/w/home"}`},
+		{"tree/notify-test", `{"route":"/w/session_trees/session:desk%2Freview"}`},
 	} {
 		request(t, h, "POST", "/actions/"+tc.action, tc.body, 200)
 	}
 	request(t, h, "POST", "/actions/tree/notify-test", `{"route":"/w/%2e%2e/home"}`, 400)
+	request(t, h, "POST", "/actions/tree/notify-test", `{"route":"/w/session_trees/session:desk%2F.."}`, 400)
 	request(t, h, "POST", "/actions/pools/toggle", `{"slot_id":"agent"}`, 400)
 	request(t, h, "POST", "/actions/tree/unknown", `{}`, 404)
 	want := []string{"PUT " + slotsPath, "PUT " + slotsPath, "POST " + treePath + "/spawn",
-		"POST " + treePath + "/resume", "POST " + sessionsPath, "POST " + treePath + "/state"}
+		"POST " + treePath + "/resume", "POST " + sessionsPath, "POST " + treePath + "/approve"}
 	if !slices.Equal(seen, want) {
 		t.Fatalf("upstream mutations %v, want %v", seen, want)
 	}
 	want = []string{poolsChanged + "/slot", poolsChanged + "/toggle", treeChanged + "/spawn", treeChanged + "/resume",
-		treeChanged + "/retry", treeChanged + "/approve", treeChanged + "/notify-test"}
-	if !slices.Equal(broadcasts, want) || !slices.Equal(notifications, []string{"/w/session_trees", "/w/home"}) {
+		treeChanged + "/retry", treeChanged + "/approve", treeChanged + "/notify-test", treeChanged + "/notify-test"}
+	if !slices.Equal(broadcasts, want) || !slices.Equal(notifications, []string{"/w/session_trees/session:desk%2Freview", "/w/home", "/w/session_trees/session:desk%2Freview"}) {
 		t.Fatalf("broadcasts %v, notifications %v", broadcasts, notifications)
 	}
 }

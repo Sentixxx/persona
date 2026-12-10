@@ -533,15 +533,7 @@ func (d *DB) SessionTreeUpdateState(ctx context.Context, req proto.SessionTreeSt
 	}
 	var out proto.SessionTreeNode
 	err := pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
-		cur, ok, err := scanSessionTreeNode(tx.QueryRow(ctx,
-			`SELECT `+sessionTreeCols+` FROM session_tree_nodes WHERE machine_id=$1 AND session_id=$2`, mid, sid))
-		if err != nil {
-			return err
-		}
-		if !ok {
-			return fmt.Errorf("%w: %s/%s", sessiontree.ErrNodeNotFound, mid, sid)
-		}
-		if err := lockSessionTreeRoot(ctx, tx, cur.RootMachineID, cur.RootSessionID); err != nil {
+		if _, err := lockSessionTreeNode(ctx, tx, mid, sid); err != nil {
 			return err
 		}
 		if req.State.Terminal() {
@@ -553,20 +545,21 @@ func (d *DB) SessionTreeUpdateState(ctx context.Context, req proto.SessionTreeSt
 				return sessiontree.ErrInvalidState
 			}
 		}
-		dirty := cur.Workspace.Dirty
-		if req.Dirty != nil {
-			dirty = *req.Dirty
-		}
-		summary := cur.ArtifactSummary
+		summary := req.ArtifactSummary
 		if req.ArtifactSummary != nil {
-			summary = strings.TrimSpace(*req.ArtifactSummary)
+			summary = new(strings.TrimSpace(*req.ArtifactSummary))
 		}
-		updated, _, err := scanSessionTreeNode(tx.QueryRow(ctx, `UPDATE session_tree_nodes
-			SET state=$3, workspace_dirty=$4, artifact_summary=$5, updated_at=now()
-			WHERE machine_id=$1 AND session_id=$2 RETURNING `+sessionTreeCols,
-			mid, sid, string(req.State), dirty, summary))
+		updated, ok, err := scanSessionTreeNode(tx.QueryRow(ctx, `UPDATE session_tree_nodes
+			SET state=$3, workspace_dirty=COALESCE($4, workspace_dirty),
+			    artifact_summary=COALESCE($5, artifact_summary), updated_at=now()
+			WHERE machine_id=$1 AND session_id=$2 AND ($6 = '' OR state=$6)
+			RETURNING `+sessionTreeCols,
+			mid, sid, string(req.State), req.Dirty, summary, string(req.ExpectedState)))
 		if err != nil {
 			return err
+		}
+		if !ok {
+			return ErrProjectConflict
 		}
 		if err := syncSessionTreeGraphNodeTx(ctx, tx, updated); err != nil {
 			return err
