@@ -676,3 +676,23 @@ func TestProjectModelTextRereadsFirstMessageOfNewHistory(t *testing.T) {
 		t.Fatalf("new history first = %q after %d reads, want the new prompt", got, hs.reads)
 	}
 }
+
+// A pass that answers from its own per-pass value after the history moved on (a rewind while the model ran) must not
+// store that old prompt under the new history for later passes.
+func TestProjectModelTextPassValueDoesNotPoisonMemo(t *testing.T) {
+	c, h, store, _ := projectModelTestComp(t)
+	hs := &historyStore{Store: h.Store(), history: "gen-1", first: "Water the ferns"}
+	h.SetStore(hs)
+	model := func(context.Context, string, string, int) (string, error) { return "", nil }
+	p := testProjectModelPass(t, c, store, 10, model)
+	ref := [2]string{"box", "talked"}
+	if first, _ := p.sessionModelText(t.Context(), ref, ""); first != "Water the ferns" {
+		t.Fatalf("first = %q", first)
+	}
+	hs.history, hs.first = "gen-2", "Repot the cactus"
+	p.sessionModelText(t.Context(), ref, "") // the same pass, as revalidation after the model answers
+	next := testProjectModelPass(t, c, store, 10, model)
+	if first, _ := next.sessionModelText(t.Context(), ref, ""); first != "Repot the cactus" {
+		t.Fatalf("next pass first = %q, want the new history's prompt", first)
+	}
+}

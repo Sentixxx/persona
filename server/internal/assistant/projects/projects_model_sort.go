@@ -300,11 +300,10 @@ func (p *projectSortPass) sessionModelText(ctx context.Context, ref [2]string, s
 		}
 	}
 	now := firstMessageNow()
-	remembered := false
 	if !cached {
-		first, remembered = c.sorting.firstMessages.get(key, history, now)
-		cached = remembered
+		first, cached = c.sorting.firstMessages.get(key, history, now)
 	}
+	read := !cached // only a fresh read of the source is remembered across passes
 	if !cached && h != nil && h.History != "" && conversationlog.Covers(h.Coverage, 0, 1) {
 		rows, _ := st.ConversationItems(ctx, ref[0], ref[1], h.History, 0, 500, 500, false)
 		for _, row := range rows {
@@ -321,7 +320,7 @@ func (p *projectSortPass) sessionModelText(ctx context.Context, ref [2]string, s
 	}
 	first = clipRunesTo(first, 300)
 	p.model.first[key] = first
-	if !remembered {
+	if read {
 		c.sorting.firstMessages.put(key, history, first, now)
 	}
 	return first, summary
