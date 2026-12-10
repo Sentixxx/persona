@@ -37,38 +37,55 @@ type projectSortBook struct {
 	rescan   bool
 	pending  map[projectSortKey]proto.Session
 	todoText map[string][2]string // owned by the sorter
-	// firstMessages keeps sessions' first user messages across passes: every session list a machine sends queues
-	// all its sessions, and each unfiled one otherwise had its transcript read again to find a message that never
-	// changes once it exists. Only found messages are kept, so a session without one yet is asked again.
+	// firstMessages keeps sessions' first user messages across passes for a short while: every session list a
+	// machine sends queues all its sessions, and each unfiled one otherwise had its transcript read again on every
+	// push. Only found messages are kept, so a session without one yet is asked again.
 	firstMessages firstMessageMemo
 }
 
-// firstMessageMemoLimit bounds firstMessageMemo; entries are clipped messages (300 runes), so a full memo is a few
-// megabytes. Reaching it starts over, which costs one transcript read per session again.
-const firstMessageMemoLimit = 8192
+const (
+	// firstMessageMemoTTL bounds how long a remembered first message is used. A rewind to the first turn can
+	// replace it under the same session; a stored history's token changing drops it at once, and for a session
+	// read from its node this bounds how long the old text can be used.
+	firstMessageMemoTTL = 2 * time.Minute
+	// firstMessageMemoLimit bounds the memo (entries are clipped to 300 runes); reaching it starts over.
+	firstMessageMemoLimit = 8192
+)
+
+var firstMessageNow = time.Now
 
 type firstMessageMemo struct {
 	mu   sync.Mutex
-	byID map[string]string
+	byID map[string]firstMessageEntry
 }
 
-func (m *firstMessageMemo) get(id string) (string, bool) {
+type firstMessageEntry struct {
+	first   string
+	history string // the stored history token the message was read under ("" when none)
+	at      time.Time
+}
+
+func (m *firstMessageMemo) get(id, history string, now time.Time) (string, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	first, ok := m.byID[id]
-	return first, ok
+	e, ok := m.byID[id]
+	if !ok || e.history != history || now.Sub(e.at) >= firstMessageMemoTTL || now.Before(e.at) {
+		return "", false
+	}
+	return e.first, true
 }
 
-func (m *firstMessageMemo) put(id, first string) {
+func (m *firstMessageMemo) put(id, history, first string, now time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if first == "" {
+		delete(m.byID, id)
 		return
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	if m.byID == nil || len(m.byID) >= firstMessageMemoLimit {
-		m.byID = make(map[string]string)
+		m.byID = make(map[string]firstMessageEntry)
 	}
-	m.byID[id] = first
+	m.byID[id] = firstMessageEntry{first: first, history: history, at: now}
 }
 
 func (c *Component) queueProjectSessions(d assistantwire.DeviceSessions) {

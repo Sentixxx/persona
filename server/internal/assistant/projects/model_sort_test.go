@@ -14,8 +14,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/conversationlog"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/project/projectadapt"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -594,30 +596,83 @@ func TestProjectModelSorterFallbackForRoutingUsesReserveAndContext(t *testing.T)
 }
 
 // Every session list a machine sends queues all its sessions, so an unfiled session is evaluated on many passes: its
-// first message, which never changes once it exists, is read from the node once, and a session without one yet is
-// asked again.
-func TestProjectModelTextReadsFirstMessageOncePerSession(t *testing.T) {
+// first message is read from the node once for a while, and a session without one yet is asked again. A rewind can
+// replace the first message under the same session, so the memo only lasts firstMessageMemoTTL.
+func TestProjectModelTextRemembersFirstMessageBriefly(t *testing.T) {
 	c, h, store, _ := projectModelTestComp(t)
 	h.SetDevices(assistantwire.Device{ID: "box", Online: true, Reachable: true})
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	restore := firstMessageNow
+	firstMessageNow = func() time.Time { return now }
+	t.Cleanup(func() { firstMessageNow = restore })
 	calls := map[string]int{}
+	prompt := "Water the ferns"
 	h.firstMessage = func(_, id string) (string, bool) {
 		calls[id]++
 		if id == "talked" {
-			return "Water the ferns", true
+			return prompt, true
 		}
 		return "", true
 	}
 	model := func(context.Context, string, string, int) (string, error) { return "", nil }
-	for range 3 {
+	firstOf := func(id string) string {
+		t.Helper()
 		p := testProjectModelPass(t, c, store, 10, model)
-		if first, _ := p.sessionModelText(t.Context(), [2]string{"box", "talked"}, ""); first != "Water the ferns" {
-			t.Fatalf("first message = %q", first)
+		first, _ := p.sessionModelText(t.Context(), [2]string{"box", id}, "")
+		return first
+	}
+	for range 3 {
+		if got := firstOf("talked"); got != "Water the ferns" {
+			t.Fatalf("first message = %q", got)
 		}
-		if first, _ := p.sessionModelText(t.Context(), [2]string{"box", "silent"}, ""); first != "" {
-			t.Fatalf("silent first message = %q", first)
+		if got := firstOf("silent"); got != "" {
+			t.Fatalf("silent first message = %q", got)
 		}
 	}
 	if calls["talked"] != 1 || calls["silent"] != 3 {
 		t.Fatalf("FirstMessage calls = %v, want talked once and silent every pass", calls)
+	}
+	prompt = "Repot the cactus" // rewound to its first turn and started over
+	now = now.Add(firstMessageMemoTTL)
+	if got := firstOf("talked"); got != "Repot the cactus" || calls["talked"] != 2 {
+		t.Fatalf("after the memo lapsed first = %q (calls %d), want the new prompt read again", got, calls["talked"])
+	}
+}
+
+// historyStore adds a stored conversation history to the test store, as the database has.
+type historyStore struct {
+	platform.Store
+	history string
+	first   string
+	reads   int
+}
+
+func (s *historyStore) ConversationHistory(context.Context, string, string) (*db.ConversationHistory, error) {
+	return &db.ConversationHistory{History: s.history, Coverage: []conversationlog.Range{{From: 0, Through: 10}}}, nil
+}
+
+func (s *historyStore) ConversationItems(context.Context, string, string, string, int, int, int, bool) ([]conversationlog.Item, error) {
+	s.reads++
+	return []conversationlog.Item{{Item: proto.Item{Role: "user", Kind: proto.KindText, Text: s.first}}}, nil
+}
+
+// A stored history replaced under the same session (a rewind starts a new generation) is read again at once.
+func TestProjectModelTextRereadsFirstMessageOfNewHistory(t *testing.T) {
+	c, h, store, _ := projectModelTestComp(t)
+	hs := &historyStore{Store: h.Store(), history: "gen-1", first: "Water the ferns"}
+	h.SetStore(hs)
+	model := func(context.Context, string, string, int) (string, error) { return "", nil }
+	firstOf := func() string {
+		t.Helper()
+		p := testProjectModelPass(t, c, store, 10, model)
+		first, _ := p.sessionModelText(t.Context(), [2]string{"box", "talked"}, "")
+		return first
+	}
+	if firstOf() != "Water the ferns" || firstOf() != "Water the ferns" || hs.reads != 1 {
+		t.Fatalf("same history read %d times, want once", hs.reads)
+	}
+	hs.history, hs.first = "gen-2", "Repot the cactus"
+	if got := firstOf(); got != "Repot the cactus" || hs.reads != 2 {
+		t.Fatalf("new history first = %q after %d reads, want the new prompt", got, hs.reads)
 	}
 }

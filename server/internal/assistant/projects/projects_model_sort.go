@@ -282,25 +282,35 @@ func (p *projectSortPass) sessionModelText(ctx context.Context, ref [2]string, s
 	c := p.service
 	key := runtimeListID(ref[0], ref[1])
 	first, cached := p.model.first[key]
-	if !cached {
-		first, cached = c.sorting.firstMessages.get(key)
-	}
-	if st, ok := c.host.Store().(interface {
+	st, hasStore := c.host.Store().(interface {
 		ConversationHistory(context.Context, string, string) (*db.ConversationHistory, error)
 		ConversationItems(context.Context, string, string, string, int, int, int, bool) ([]conversationlog.Item, error)
-	}); ok {
-		if h, err := st.ConversationHistory(ctx, ref[0], ref[1]); err == nil && h != nil {
-			if h.SummaryKnown && h.Summary != "" {
-				summary = clipRunesTo(h.Summary, 1500)
-			}
-			if !cached && h.History != "" && conversationlog.Covers(h.Coverage, 0, 1) {
-				rows, _ := st.ConversationItems(ctx, ref[0], ref[1], h.History, 0, 500, 500, false)
-				for _, row := range rows {
-					if it := row.Item; it.Role == "user" && it.Kind == proto.KindText && strings.TrimSpace(it.Text) != "" {
-						first = it.Text
-						break
-					}
-				}
+	})
+	var h *db.ConversationHistory
+	if hasStore {
+		if got, err := st.ConversationHistory(ctx, ref[0], ref[1]); err == nil {
+			h = got
+		}
+	}
+	history := ""
+	if h != nil {
+		history = h.History
+		if h.SummaryKnown && h.Summary != "" {
+			summary = clipRunesTo(h.Summary, 1500)
+		}
+	}
+	now := firstMessageNow()
+	remembered := false
+	if !cached {
+		first, remembered = c.sorting.firstMessages.get(key, history, now)
+		cached = remembered
+	}
+	if !cached && h != nil && h.History != "" && conversationlog.Covers(h.Coverage, 0, 1) {
+		rows, _ := st.ConversationItems(ctx, ref[0], ref[1], h.History, 0, 500, 500, false)
+		for _, row := range rows {
+			if it := row.Item; it.Role == "user" && it.Kind == proto.KindText && strings.TrimSpace(it.Text) != "" {
+				first = it.Text
+				break
 			}
 		}
 	}
@@ -311,7 +321,9 @@ func (p *projectSortPass) sessionModelText(ctx context.Context, ref [2]string, s
 	}
 	first = clipRunesTo(first, 300)
 	p.model.first[key] = first
-	c.sorting.firstMessages.put(key, first)
+	if !remembered {
+		c.sorting.firstMessages.put(key, history, first, now)
+	}
 	return first, summary
 }
 
