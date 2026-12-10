@@ -378,7 +378,7 @@ func (c *Component) runPassKernel(ctx context.Context, k nodegraph.Kernel, now t
 		if n.RetryAfter.IsZero() && now.Sub(n.UpdatedAt) <= 30*time.Second {
 			continue
 		}
-		if hasActiveRetrySignal(ctx, k, gn.ID) {
+		if hasActiveRetrySignal(ctx, k, gn.ID, now) {
 			continue
 		}
 		if c.dispatchRetryKernel(ctx, k, gn.ID, cfg.MaxRetries, nil, &n.UpdatedAt) {
@@ -805,7 +805,9 @@ func newLeaseEdge(nodeID nodegraphwire.NodeID, runtimeMachine string) nodegraphw
 	}
 }
 
-func hasActiveRetrySignal(ctx context.Context, k nodegraph.Kernel, nodeID nodegraphwire.NodeID) bool {
+// hasActiveRetrySignal reports a retry signal that will still deliver: leased, or pending and not yet due at now. A
+// pending signal already due at now is the pass's own to act on, as the pass's now says it is time.
+func hasActiveRetrySignal(ctx context.Context, k nodegraph.Kernel, nodeID nodegraphwire.NodeID, now time.Time) bool {
 	sigs, err := k.ListSignals(ctx, nodegraphwire.SignalFilter{
 		Dst:  &nodeID,
 		Kind: nodegraphwire.SignalRetryDue,
@@ -814,7 +816,7 @@ func hasActiveRetrySignal(ctx context.Context, k nodegraph.Kernel, nodeID nodegr
 		return false
 	}
 	for _, s := range sigs {
-		if s.State == nodegraphwire.SignalPending || s.State == nodegraphwire.SignalLeased {
+		if s.State == nodegraphwire.SignalLeased || s.State == nodegraphwire.SignalPending && s.DeliverAt.After(now) {
 			return true
 		}
 	}
