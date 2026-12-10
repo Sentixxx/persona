@@ -531,6 +531,8 @@ final class LiveConnection {
     /// iOS/Mac list clients opt in; watch/extension consumers retain their existing full-list contract.
     @ObservationIgnored var usesSessionList = false
     @ObservationIgnored var onEvent: ((ServerEvent) -> Void)?
+    /// Peer component broadcasts that have no built-in ServerEvent. Payloads stay on the socket.
+    @ObservationIgnored var onUnhandledTopic: ((String) -> Void)?
     /// The state or `stalled` changed.
     @ObservationIgnored var onChange: (() -> Void)?
     @ObservationIgnored var prepareEvent: (@Sendable (ServerEvent) -> Void)?
@@ -828,6 +830,7 @@ final class LiveConnection {
 
     private func receive(_ t: URLSessionWebSocketTask, _ gen: Int) {
         let prepare = prepareEvent
+        let readsUnhandledTopics = onUnhandledTopic != nil
         t.receive { [weak self, prepare] result in
             // Decode here, off the main thread: session lists are large and arrive every second while agents
             // work (decoding them on the main thread showed up in scrolling profiles).
@@ -838,6 +841,7 @@ final class LiveConnection {
             }
             let event = data.flatMap(ServerEvent.decode)
             let meta = data.map(FrameMeta.read) ?? FrameMeta()
+            let topic = event == nil && readsUnhandledTopics && meta.type.isEmpty ? data.map(FrameMeta.decode)?.type : meta.type
             if let data { DevProbe.frame(type: meta.type, bytes: data.count) }
             if let event { prepare?(event) }
             Task { @MainActor in
@@ -861,6 +865,7 @@ final class LiveConnection {
                     }
                     self.extensionStreamFrame(data, event: event)
                     if let event, self.passes(event) { self.onEvent?(event) }
+                    if event == nil, let topic, !topic.isEmpty { self.onUnhandledTopic?(topic) }
                     self.receive(t, gen)
                 case .failure(let err):
                     DevProbe.socket(.dropped)
@@ -920,6 +925,10 @@ final class LiveConnection {
             self.lastHeard = .now
             self.extensionStreamFrame(data, event: event)
             if let event, self.passes(event) { self.onEvent?(event) }
+            if event == nil, let onUnhandledTopic = self.onUnhandledTopic {
+                let topic = meta.type.isEmpty ? FrameMeta.decode(data).type : meta.type
+                if !topic.isEmpty { onUnhandledTopic(topic) }
+            }
         }, dropped: { [weak self] in
             guard let self, gen == self.generation else { return }
             self.personaContracts = false

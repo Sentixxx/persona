@@ -35,6 +35,9 @@ struct PersonaApp: App {
                     return .handled
                 })
                 .rootHubLinkSheet($model.linkSheet)
+                #if os(iOS)
+                .modifier(WorkspacePresenter())
+                #endif
                 // A pairing link from outside the app asks before it pairs (#9929).
                 .pairConfirmation($model.pairToConfirm) { model.pairFromLink($0.config) }
                 #if os(iOS)
@@ -607,6 +610,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         let decision = NotificationActions.decision(action: action, info: info) // Take Recommendation on a decision's push
         #if os(iOS)
         let pushedRecording = MeetingTalk.recordingID(info) // a meeting's minutes (#3862 phase 6)
+        let workspaceRoute = action == UNNotificationDefaultActionIdentifier && ref == nil && !extensionNotice
+            ? WorkspaceRoute.notification(info) : nil
         #endif
         let noteID = response.notification.request.identifier
         let event = ExtensionNotificationEvent(id: response.notification.request.identifier, info: info,
@@ -682,6 +687,11 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
                     let model = AppModel.shared
                     model.openExternal(machineID: ref.machine, sessionID: ref.session, group: ref.sourceGroup(model), latestAnswer: ixID == nil)
                 }
+                #if os(iOS)
+                if let workspaceRoute {
+                    WorkspaceStore.shared.openNotification(workspaceRoute, origin: waterOrigin, model: AppModel.shared)
+                }
+                #endif
                 done()
             }
         }
