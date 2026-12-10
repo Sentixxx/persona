@@ -1533,20 +1533,7 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
                         </span>
                       )}
                     </span>
-                  ) : newAgentSlots.hasSlot ? (
-                    <button
-                      type="button"
-                      data-testid="new-agent-pool-default-badge"
-                      onClick={() => {
-                        dismiss();
-                        navigate("/pools");
-                      }}
-                      className="inline-flex max-w-full items-center gap-1.5 rounded-pill bg-surface px-2.5 py-1 text-[11.5px] font-medium text-ink-2 shadow-hairline hover:text-ink"
-                    >
-                      <Icon name="layers" size={12} className="shrink-0 text-accent" />
-                      <span className="truncate">{t("execution.pool_new_agent_label")}</span>
-                    </button>
-                  ) : (
+                  ) : newAgentSlots.hasSlot ? null : (
                     <NewAgentModel
                       mid={mid}
                       host={opensIn}

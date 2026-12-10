@@ -142,6 +142,8 @@ export interface PoolModelChoice {
   /** All concrete model IDs represented by this choice (including sibling effort variants). */
   concreteIds: string[];
   primary: boolean;
+  /** Where this choice came from: explicit primary/fallback candidate or expanded from the candidate's channel catalog. */
+  source?: "primary" | "fallback" | "channel";
   unavailable?: string;
 }
 
@@ -357,6 +359,8 @@ export function buildPoolOptions(
     providers?: readonly PanelProvider[];
     launchers?: readonly Launcher[];
     listOf?: (launcher: string) => ModelList;
+    /** Also expand additional models exposed by each candidate's channel/launcher catalog (for multi-model pools). */
+    expandChannelModels?: boolean;
   } = {},
 ): ResolvedPoolOption[] {
   const providers = opts.providers ?? [];
@@ -368,6 +372,18 @@ export function buildPoolOptions(
     const models: PoolModelChoice[] = [];
     const seenKeys = new Set<string>();
 
+    const expandedInputs: Array<{
+      index: number;
+      cand: ExecutionPoolCandidate;
+      launcher: string;
+      runtime: string;
+      engine: string;
+      channel: string;
+      catalogRows: ReturnType<typeof collectCatalogModelsForCandidate>;
+      unavailableReason?: string;
+    }> = [];
+
+    // Pass 1: register explicit pool candidates (Primary / Fallback) first so fallback labels stay intact.
     for (let i = 0; i < candidates.length; i++) {
       const cand = candidates[i]!;
       const launcher = resolveCandidateLauncher(cand, opts.execCatalog, providers, opts.launchers);
@@ -378,29 +394,68 @@ export function buildPoolOptions(
       const catalogRows = collectCatalogModelsForCandidate(launcher, channel, opts.execCatalog, providers, opts.listOf);
       const resolved = resolveModelVariants(cand.spec?.model ?? "", cand.spec?.effort ?? "", catalogRows, engine);
       const dedupKey = `${launcher}::${resolved.baseModel.toLowerCase()}`;
-      if (seenKeys.has(dedupKey)) continue;
-      seenKeys.add(dedupKey);
 
       const unavailableReason =
         prov?.unavailable ||
         (providers.length > 0 && launcher && !prov ? "当前会话暂不支持切换到该能力池" : undefined);
 
-      models.push({
-        key: `${pool.id}:${i}:${dedupKey}`,
-        model: resolved.model,
-        baseModel: resolved.baseModel,
-        label: resolved.label,
-        launcher,
-        runtime,
-        channel,
-        engine,
-        effort: resolved.effort,
-        efforts: resolved.efforts,
-        variants: resolved.variants,
-        concreteIds: resolved.concreteIds,
-        primary: models.length === 0,
-        unavailable: unavailableReason,
-      });
+      // When expandChannelModels is enabled and a candidate has no pinned model (""),
+      // defer to Pass 2 so its channel models are expanded instead of a generic "默认模型" stub.
+      const expandOpenCandidate = Boolean(opts.expandChannelModels && !cand.spec?.model?.trim() && catalogRows.length > 0);
+      if (!expandOpenCandidate && !seenKeys.has(dedupKey)) {
+        seenKeys.add(dedupKey);
+        const isPrimary = models.length === 0;
+        models.push({
+          key: `${pool.id}:${i}:${dedupKey}`,
+          model: resolved.model,
+          baseModel: resolved.baseModel,
+          label: resolved.label,
+          launcher,
+          runtime,
+          channel,
+          engine,
+          effort: resolved.effort,
+          efforts: resolved.efforts,
+          variants: resolved.variants,
+          concreteIds: resolved.concreteIds,
+          primary: isPrimary,
+          source: isPrimary ? "primary" : "fallback",
+          unavailable: unavailableReason,
+        });
+      }
+
+      if (opts.expandChannelModels && catalogRows.length > 0) {
+        expandedInputs.push({ index: i, cand, launcher, runtime, engine, channel, catalogRows, unavailableReason });
+      }
+    }
+
+    // Pass 2: append remaining multi-model channel entries exposed by the pool's candidates.
+    for (const item of expandedInputs) {
+      const expandOpenCandidate = !item.cand.spec?.model?.trim();
+      for (const row of item.catalogRows) {
+        const catResolved = resolveModelVariants(row.id, item.cand.spec?.effort ?? "", item.catalogRows, item.engine);
+        const catKey = `${item.launcher}::${catResolved.baseModel.toLowerCase()}`;
+        if (seenKeys.has(catKey)) continue;
+        seenKeys.add(catKey);
+        const isPrimary = models.length === 0;
+        models.push({
+          key: `${pool.id}:${item.index}:ch:${catKey}`,
+          model: catResolved.model,
+          baseModel: catResolved.baseModel,
+          label: catResolved.label,
+          launcher: item.launcher,
+          runtime: item.runtime,
+          channel: item.channel,
+          engine: item.engine,
+          effort: catResolved.effort,
+          efforts: catResolved.efforts,
+          variants: catResolved.variants,
+          concreteIds: catResolved.concreteIds,
+          primary: isPrimary,
+          source: isPrimary && expandOpenCandidate ? "primary" : "channel",
+          unavailable: item.unavailableReason,
+        });
+      }
     }
 
     const firstAvailable = models.find((m) => !m.unavailable && m.launcher);
