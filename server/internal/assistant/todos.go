@@ -1231,6 +1231,9 @@ func (s *Service) todoRoutes() {
 				s.tagTodoRevision(w, writes, p, prefs, directions)
 			}
 		}
+		if project := strings.TrimSpace(r.URL.Query().Get("project")); project != "" {
+			list = slices.DeleteFunc(list, func(t listedTodo) bool { return string(t.EffectiveProjectID) != project })
+		}
 		var closedNext string
 		var closedHasMore bool
 		if boundedClosed {

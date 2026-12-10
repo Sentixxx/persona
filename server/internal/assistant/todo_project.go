@@ -9,13 +9,8 @@ import (
 	"github.com/nwverse/persona/server/internal/kb"
 )
 
-// A todo's project (#2581, docs/assistant/todos.md "Project"): the knowledge-base project it belongs to, usually a
-// long-term one standing for an area of the user's work. The apps group open todos by it, and a finished task's outcome
-// goes to its timeline (outcomeLog). It is kept as the project's slug. A project merged away later still takes the
-// outcomes (ownProject follows the merge); the lists and the apps keep showing the old slug until it is set again.
-
-// todoProject is the slug of the live knowledge-base project name names (its slug, name or an alias); "" for "". An
-// error when the knowledge base can't be read or has no such project.
+// Stored projects remain KB slugs; outcomes follow merges. Effective tree placement never rewrites the attachment.
+// todoProject resolves a live KB project slug/name/alias, retaining the existing validation and empty value.
 func (s *Service) todoProject(ctx context.Context, name string) (string, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {

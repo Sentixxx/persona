@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/projects"
 	"github.com/nwverse/persona/server/internal/assistant/references"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -103,15 +104,6 @@ func (s *Service) toolTodoList(ctx context.Context, args json.RawMessage) (strin
 		return "", fmt.Errorf("kind must be todo or concern, not %q", a.Kind)
 	}
 	q := strings.ToLower(strings.TrimSpace(a.Query))
-	project := ""
-	if p := strings.TrimSpace(a.Project); p != "" {
-		slug, err := s.todoProject(ctx, p)
-		if err != nil {
-			return "", err
-		}
-		project = slug
-	}
-
 	rules, err := s.toolSessionReferenceRules(ctx)
 	if err != nil {
 		return "", err
@@ -122,6 +114,14 @@ func (s *Service) toolTodoList(ctx context.Context, args json.RawMessage) (strin
 		list = append(list, formatTodo(copyTodoLocked(t)))
 	}
 	s.todos.mu.RUnlock()
+	effective, err := projects.TodoProjects(ctx, s.projects(), list, func(t Todo) (string, string, string) { return t.ID, t.Project, t.DirectionID })
+	if err != nil {
+		return "", err
+	}
+	project, err := s.projects().TodoProjectFilter(ctx, a.Project, effective, s.todoProject)
+	if err != nil {
+		return "", err
+	}
 	if rules.InTree() {
 		for i := range list {
 			list[i].Agents = s.visibleTodoAgents(rules, list[i].Agents)
@@ -142,7 +142,7 @@ func (s *Service) toolTodoList(ctx context.Context, args json.RawMessage) (strin
 		if a.WithAgents != nil && *a.WithAgents != todoHasAgents(t) {
 			return true
 		}
-		if project != "" && t.Project != project {
+		if project != "" && string(effective[t.ID]) != project {
 			return true
 		}
 		if kind == db.KindConcern && !t.isConcern() || kind == "todo" && t.isConcern() {

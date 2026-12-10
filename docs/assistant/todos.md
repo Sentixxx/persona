@@ -1061,13 +1061,18 @@ Never archived by this pass: a session still in a host (a pane or an engine host
 
 #3618 (`assistant/tasks_orphan.go`). An open task can lose its Agent without anyone noticing: the Agent ended on a model error nothing retries and its tab was closed, the user closed the tab, or the computer went offline. The task then still reads as in progress. Once a minute the manager looks at every open to-do that has Agents; the to-do is **orphaned** when every active Agent on it is gone and nothing pending brings one back.
 
+The manager resolves confirmed, unreleased delivery bindings from `task_links` to their durable session-tree nodes,
+then checks the node's current runtime computer and resume handle. A nonterminal hibernated or hibernating node is
+resumable and is never orphaned, even when its computer is offline. Archived and completed nodes remain terminal
+regardless of a stale live-session listing. Pending tree retries and review/owner waits are not orphaned.
+
 An Agent is gone when its computer is not connected, the computer no longer lists the session, or the session is closed in the sense of "Closed sessions archive themselves" (no pane and no host, not working or starting, whatever its status reads: `offline`, `interrupted`, `idle` or `unknown`). For 2 minutes after its computer's node connects again, none of that computer's Agents is gone: a node that started over (an ssh node whose link dropped) lists its Agents again only once it has found them. It is not gone, whatever its status, when it is an assistant conversation, is starting, has a card waiting or queued input, has a wake or continuation pending or waits on something the manager follows (`work.phase` `blocked`, or `work.wake_at` set), or waits out a subscription usage limit.
 
 `GET /api/v1/todos` then carries `orphaned: {"reason", "since"}` on the to-do, and the apps are told to read the to-dos again (`{"type":"todos"}`) when it appears, changes reason or goes. For a queued task, `since` is the durable time that wait began. For the other reasons, it is when the manager first saw the condition.
 
 | `reason` | Meaning |
 | --- | --- |
-| `error` | An Agent is closed and its last turn ended on a model error (`turn_error`) that nothing is set to retry |
+| `error` | A bound node could not start, or an Agent is closed and its last turn ended on a model error (`turn_error`) that nothing is set to retry |
 | `offline` | An Agent's computer is not connected. Reported only after the computer has been away for 10 minutes, so a dropped link or a node restart flags nothing |
 | `closed` | The Agents are not running: stopped by the finished-task or idle rule ("Stop Agents of completed tasks"; their terminals stay) or closed by the user, and nothing is set to wake them |
 | `queued` | No Agent or start is active, and the plan has waited at least 10 minutes for a computer or workspace. The supervisor hears the queue's reason once for that stretch |
@@ -1877,6 +1882,20 @@ several requests, in a stable order, and counts the set as sent only once every 
 - **Code**: web `web/src/lib/todo-list-filter.ts` (pure: `matchesListFilter`, `listFilterCounts`, `sortTriageGroups`, `hiddenWaiting`; `todo-list-filter.test.ts`), the button, chip and line in `web/src/views/Todos.tsx` (`Todos.filter.test.tsx`), kept in `localStorage` (`persona.todos.filter`, `persona.todos.sort`). The filter also narrows the grouping by folder; the order applies to the status sections. The header's counts follow the filter, not a search.
 
 ## Project
+
+To-do list and detail reads add `effective_project_id` for grouping without changing the stored `project` or
+`direction_id`. The read follows confirmed, unreleased delivery bindings in `task_links` to their session-tree
+nodes. It chooses the nearest catalog project common to all bound nodes' ancestry, including a bound project
+node itself. One worker under a nested project inherits that project; workers in sibling projects inherit their
+nearest shared project ancestor. Bindings in unrelated projects, or a path with no project, use the to-do's own
+stored `project`, then its `direction_id` (mapped to the catalog project when available), then no project. Released
+or rejected bindings do not contribute. The field is omitted when there is no effective project.
+
+`GET /api/v1/todos?project=<id>` and the `todo_list` tool's `project` filter match this effective value, so tree-bound
+work is included even when its stored attachment is empty. The tool also keeps knowledge-base name/alias lookup
+and accepts a catalog manager direction ID. GET narrows rows before pagination; existing counts, board and revision
+metadata still describe the full list. These are read projections only: dispatch, routing and attachment writes
+keep their existing behavior.
 
 #2581. A to-do can belong to one knowledge-base project (`todos.project`, its slug; `todo_project.go`), usually a long-term one standing for an area of the user's work. The knowledge base already keeps these areas with a summary and a timeline; the to-do only points at one.
 

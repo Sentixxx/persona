@@ -11,21 +11,16 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/projects"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// The To-dos view on the wire (#10226, docs/assistant/todo-status-sop.md "The hub's view"): every row of
-// GET /api/v1/todos carries its view and the list its counts, GET /api/v1/todos/{id} answers one row the same way, and
-// GET /api/v1/todos/places the sidebar's places. Each read works the view out once, over the whole list, through the
-// adapter (todo_projection.go). A single item's read uses the same placement and its indexed neighborhood.
-// Rank orders rows within a list. Every time in a view is absolute, so the same state gives
-// the same bytes and the list's ETag (#9590) holds while nothing changes. The manager names CapabilityTodoView and
-// CapabilityTodoPlaces in its hello; the hub adds the counts and places of several managers up.
-
-// todosList is GET /api/v1/todos's answer: the rows, each with its view, the list's counts, optional todos_v2 shared
-// blockers and board projection, and the cursor for closed rows beyond the bounded default window.
+// To-do read rows retain their existing fields and add effective project placement.
+// Views, permissions and global counts use the canonical projection. The project
+// query narrows rows before pagination, like the existing closed-row window.
+// Derived placement is read only and never stored back on the task.
 type todosList struct {
 	assistantwire.TodoReadMetadata
 	assistantwire.TodoBoardRead
@@ -37,10 +32,7 @@ type todosList struct {
 	Partial bool `json:"partial,omitempty"`
 }
 
-// listedTodos are the to-dos as GET /api/v1/todos lists them, newest created first: each formatted, with its decision
-// review, its ask while one waits (todo_ask.go) and, while open and nobody works on it, why (tasks_orphan.go); with
-// briefs also what was asked and who carried it (task_brief.go), which the view does not read. Without views: viewed
-// adds them. An error when the to-dos or their decision reviews cannot be read.
+// listedTodos collects formatted rows with decisions, briefs and effective placement; viewed adds canonical views.
 func (s *Service) listedTodos(ctx context.Context, briefs bool) ([]listedTodo, error) {
 	return s.listedTodosOf(ctx, briefs, nil)
 }
@@ -74,6 +66,13 @@ func (s *Service) collectTodoReadRows(ctx context.Context, briefs, resultReports
 		}
 	}
 	s.todos.mu.RUnlock()
+	effective, err := projects.TodoProjects(ctx, s.projects(), list, func(t listedTodo) (string, string, string) { return t.ID, t.Project, t.DirectionID })
+	if err != nil {
+		return nil, err
+	}
+	for i := range list {
+		list[i].EffectiveProjectID = effective[list[i].ID]
+	}
 	if err := s.listDecisionReviews(ctx, list); err != nil {
 		return nil, err
 	}
@@ -168,8 +167,7 @@ type todoListSnapshot struct {
 	settings   Settings
 }
 
-// readTodoList collects and projects every to-do with one settings snapshot. Keep those settings with the rows for
-// the board and revision. What each row is filed under is held against what the apps were told (todoViewsSeen).
+// readTodoList keeps one settings snapshot with the rows, board and global revision/counts.
 func (s *Service) readTodoList(ctx context.Context, briefs bool) (todoListSnapshot, error) {
 	gen := s.todoViewGen() // before the to-dos are read: a push from then on makes these views old
 	cfg, _ := s.settingsLastGood(ctx)
