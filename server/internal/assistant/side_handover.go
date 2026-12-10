@@ -79,7 +79,7 @@ func (s *Service) handOverArchivedSide(ctx context.Context, id string) {
 		if t.closedForGood() || t.Supervision == nil || t.Supervision.Supervisor != id {
 			continue
 		}
-		s.handOverSideTask(ctx, t, id, cfg.Main, "archived")
+		s.handOverSideTask(ctx, t, id, cfg.Main, "archived", true)
 	}
 }
 
@@ -221,7 +221,7 @@ func sideRuntimeInventoryReady(id string, list []proto.Session) bool {
 
 // handOverSideTask atomically moves an open task supervised by a gone or archived side conversation to main chat's
 // follow-up, transfers any pending signals/asks, posts a one-time notice explaining why, and re-signals review if needed.
-func (s *Service) handOverSideTask(ctx context.Context, t Todo, side, to, reason string) {
+func (s *Service) handOverSideTask(ctx context.Context, t Todo, side, to, reason string, ownerArchive ...bool) {
 	s.reviewDismissals.actions.acquire(t.ID)
 	v, changed, err := s.updateSupervisionGuarded(ctx, t.ID, func(cur Todo) bool {
 		return !cur.closedForGood()
@@ -229,8 +229,10 @@ func (s *Service) handOverSideTask(ctx context.Context, t Todo, side, to, reason
 		if v.Supervisor != side {
 			return false
 		}
-		v.Supervisor = to
-		v.SupervisorSource = "explicit"
+		v.Supervisor, v.SupervisorSource = to, "explicit"
+		if len(ownerArchive) > 0 && ownerArchive[0] {
+			v.SupervisorSource = "explicit_transfer"
+		}
 		return true
 	})
 	s.reviewDismissals.actions.release(t.ID)

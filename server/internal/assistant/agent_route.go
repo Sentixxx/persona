@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/task/supervision/supervisionshadow"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -181,11 +182,8 @@ func (s *Service) transferTarget(ctx context.Context, cfg Settings, lead string)
 	return nil
 }
 
-// transferTaskLocked is the move itself, the same for Move to, agent_transfer and an ended direction's hand-back
-// (handBackDirectionTasks): open task t becomes an explicit assignment of lead (supervisor_source "explicit", kept
-// across restarts), its card follows it (the old conversation keeps its history), and its supervisor-held cards,
-// untried queued signals and pending outbox go with it (transferPendingAsks). With requireSupervisor set, t moves only
-// while that conversation supervises it; blockedBy then names the one that does. routingMu is held by the caller.
+// transferTaskLocked records an explicit_transfer assignment and moves its card, pending asks, signals and outbox.
+// requireSupervisor guards the current owner; blockedBy identifies it on refusal. The caller holds routingMu.
 func (s *Service) transferTaskLocked(ctx context.Context, t Todo, lead, requireSupervisor string) (
 	moved Todo, blockedBy string, err error) {
 	lead = s.supervisorID(lead)
@@ -212,10 +210,10 @@ func (s *Service) transferTaskLocked(ctx context.Context, t Todo, lead, requireS
 				return false
 			}
 		}
-		if v.Supervisor == lead && v.SupervisorSource == "explicit" && t.directionStored && t.DirectionID == direction {
+		if v.Supervisor == lead && supervisionshadow.IsExplicitTransfer(v.SupervisorSource) && t.directionStored && t.DirectionID == direction {
 			return false
 		}
-		v.Supervisor, v.SupervisorSource = lead, "explicit"
+		v.Supervisor, v.SupervisorSource = lead, "explicit_transfer"
 		return true
 	}, db.TodoSupervisionGuard{DirectionID: &direction})
 	if err != nil {

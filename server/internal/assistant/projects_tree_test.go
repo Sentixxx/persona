@@ -690,7 +690,7 @@ func TestProjectArchiveHandsBackOpenSupervision(t *testing.T) {
 			}
 			projectTreeRequest(t, s, http.MethodPost, "/api/v1/projects/archived/archive", "", 200, nil)
 			got := todoNow(s, task.ID)
-			if got.Supervision == nil || got.Supervision.Supervisor != target || got.Supervision.SupervisorSource != "explicit" {
+			if got.Supervision == nil || got.Supervision.Supervisor != target || got.Supervision.SupervisorSource != "explicit_transfer" {
 				t.Fatalf("supervision was not handed back to %s: %+v", target, got.Supervision)
 			}
 			if slices.Contains(s.settings(ctx).Leaders, "lead1") {
