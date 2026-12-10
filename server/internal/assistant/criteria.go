@@ -2,11 +2,12 @@ package assistant
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/projects"
 	"github.com/nwverse/persona/server/internal/assistant/task/evidence/evidencestore"
 	"github.com/nwverse/persona/server/internal/db"
 )
@@ -32,32 +33,11 @@ func modelLedReviewCriteriaError(doneWhen []string, note string, checks []Review
 
 // criterionReport uses the one-based position the agent saw in done_when. Text
 // positions are checked against the observed contract; stable IDs retain identity.
-type criterionReport struct {
-	Number    int                    `json:"number"`
-	State     string                 `json:"state"`
-	Evidence  string                 `json:"evidence"`
-	Artifacts []db.CriterionArtifact `json:"artifacts,omitempty"`
-}
+type criterionReport db.CriterionReport
 
 func cleanCriterionReports(reports []criterionReport, doneWhen []string) ([]criterionReport, error) {
-	out := make([]criterionReport, 0, len(reports))
-	seen := map[int]bool{}
-	for _, r := range reports {
-		if err := evidencestore.ReportError(r.Number, len(doneWhen), r.State, r.Evidence); err != nil {
-			return nil, err
-		}
-		if seen[r.Number] {
-			return nil, fmt.Errorf("criteria: number %d appears twice", r.Number)
-		}
-		seen[r.Number] = true
-		r.Evidence = clip(strings.TrimSpace(r.Evidence), 600)
-		var err error
-		if r.Artifacts, err = evidencestore.CleanArtifacts(r.Artifacts); err != nil {
-			return nil, err
-		}
-		out = append(out, r)
-	}
-	return out, nil
+	out, err := evidencestore.CleanReports(evidencestore.Convert(reports, func(r criterionReport) db.CriterionReport { return db.CriterionReport(r) }), doneWhen)
+	return evidencestore.Convert(out, func(r db.CriterionReport) criterionReport { return criterionReport(r) }), err
 }
 
 func (s *Service) recordCriterionReports(ctx context.Context, t Todo, machine, session string, reports []criterionReport, at time.Time) error {
@@ -72,17 +52,7 @@ func (s *Service) recordCriterionReports(ctx context.Context, t Todo, machine, s
 		if !ok || cur.ID != t.ID || cur.DoneAt != nil || !slices.Equal(v.DoneWhen, t.Supervision.DoneWhen) {
 			return false
 		}
-		v.Criteria = db.AlignTodoCriteria(v.DoneWhen, v.Criteria)
-		for _, r := range reports {
-			if old := v.Criteria[r.Number-1]; old.State != r.State || old.Evidence != r.Evidence {
-				moved = true
-			}
-			c := &v.Criteria[r.Number-1]
-			c.State, c.Evidence, c.At, c.By = r.State, r.Evidence, &at, "agent:"+machine+"/"+session
-			if r.Artifacts != nil {
-				c.Artifacts = r.Artifacts
-			}
-		}
+		v.Criteria, moved = evidencestore.ApplyReports(v.DoneWhen, v.Criteria, evidencestore.Convert(reports, func(r criterionReport) db.CriterionReport { return db.CriterionReport(r) }), at, "agent:"+machine+"/"+session)
 		return true
 	})
 	if err == nil && !changed {
@@ -96,15 +66,13 @@ func (s *Service) recordCriterionReports(ctx context.Context, t Todo, machine, s
 
 // criterionView adds freshness without changing legacy state/evidence bytes.
 func (s *Service) criterionView(ctx context.Context, t Todo) (Todo, error) {
-	observations, err := evidencestore.Observations(ctx, s.store(), []string{t.ID})
-	if err != nil {
-		return t, err
+	if t.Supervision == nil {
+		return t, nil
 	}
-	if t.Supervision != nil {
-		t.Supervision = t.Supervision.clone()
-		t.Supervision.Criteria = evidencestore.ProjectTask(t.ID, t.Supervision.Criteria, observations)
-	}
-	return t, nil
+	t.Supervision = t.Supervision.clone()
+	var err error
+	t.Supervision.Criteria, err = evidencestore.ReadCriteria(ctx, s.store(), t.ID, t.Supervision.Criteria)
+	return t, err
 }
 
 // checkCriterionProof is a fast refusal; the database repeats it under the task
@@ -116,11 +84,7 @@ func (s *Service) checkCriterionProof(ctx context.Context, t Todo, checks []Revi
 	return evidencestore.CheckReview(ctx, s.store(), t.ID, t.Supervision.DoneWhen, t.Supervision.Criteria, criterionChecks(checks), time.Now())
 }
 func criterionChecks(checks []ReviewCheck) []db.CriterionCheck {
-	out := make([]db.CriterionCheck, 0, len(checks))
-	for _, c := range checks {
-		out = append(out, db.CriterionCheck{Criterion: c.Criterion, Met: c.Met, Evidence: c.Evidence, Artifacts: c.Artifacts})
-	}
-	return out
+	return evidencestore.Convert(checks, func(c ReviewCheck) db.CriterionCheck { return db.CriterionCheck(c) })
 }
 
 func normalizeReviewChecks(v *Supervision, checks []ReviewCheck) ([]ReviewCheck, error) {
@@ -129,12 +93,35 @@ func normalizeReviewChecks(v *Supervision, checks []ReviewCheck) ([]ReviewCheck,
 		criteria = v.Criteria
 	}
 	records, err := evidencestore.NormalizeChecks(criteria, criterionChecks(checks))
+	return evidencestore.Convert(records, func(c db.CriterionCheck) ReviewCheck { return ReviewCheck(c) }), err
+}
+
+// Proposal ports keep all placement decisions and completion effects on the existing paths.
+func (h treeHost) ProposalProjects() *projects.Component { return h.projects() }
+func (h treeHost) ProposalTarget(ctx context.Context, task, conversation string) (string, string, error) {
+	if conversation == "" {
+		if err := h.ensureTodosLoaded(ctx); err != nil {
+			return "", "", err
+		}
+		t, ok := h.todoNow(task)
+		if !ok {
+			return "", "", db.ErrTodoNotFound
+		}
+		conversation = h.effectiveSupervisor(ctx, h.settings(ctx), t)
+	}
+	target := h.targetConversation(ctx, h.settings(ctx), conversation)
+	return target.MachineID, target.SessionID, nil
+}
+func (h treeHost) ReviewCloseProposal(ctx context.Context, p db.TodoProposalRow, args json.RawMessage) (string, error) {
+	_, reviewer, err := h.ProposalTarget(ctx, p.TodoID, "")
 	if err != nil {
-		return nil, err
+		return "", err
 	}
-	out := make([]ReviewCheck, 0, len(records))
-	for _, c := range records {
-		out = append(out, ReviewCheck{Criterion: c.Criterion, Met: c.Met, Evidence: c.Evidence, Artifacts: c.Artifacts})
-	}
-	return out, nil
+	return h.toolTaskReview(ctx, reviewer, args)
+}
+func (h treeHost) UndoCloseProposal(ctx context.Context, id string) error {
+	return h.reopenTodo(ctx, id)
+}
+func (h treeHost) ProposalPublished(ctx context.Context, f db.FeedRow) {
+	h.broadcastFeedItem(ctx, f.Conversation, FeedItem(f))
 }

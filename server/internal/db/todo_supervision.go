@@ -325,6 +325,9 @@ func reviewDoneTodo(ctx context.Context, tx pgx.Tx, id, reason string, accepted 
 	if err := expected.checkDelivery(ctx, tx, id); err != nil {
 		return nil, false, err
 	}
+	if err := fenceProposalAcceptance(ctx, tx, cur, accepted); err != nil {
+		return nil, false, err
+	}
 	if edit.completed() || cur.Kind == KindConcern {
 		if ledger != nil {
 			err = edit.write(ctx, tx, TodoStateRecord{}, "", TodoStateProjection{Todo: legacyTodo(cur), Supervision: ledger})
@@ -354,6 +357,9 @@ func reviewDoneTodo(ctx context.Context, tx pgx.Tx, id, reason string, accepted 
 		by = DoneByReview
 	}
 	if err := writeTodoCompletion(ctx, tx, cur, edit, by, reason, at, ledger); err != nil {
+		return nil, false, err
+	}
+	if err := finishProposalAcceptance(ctx, tx, id, at); err != nil {
 		return nil, false, err
 	}
 	return cur, true, nil

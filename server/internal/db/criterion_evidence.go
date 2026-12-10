@@ -30,6 +30,7 @@ type CriterionObservation struct {
 	HeadOID          string
 	ObservedAt       time.Time
 	VersionChangedAt time.Time
+	StateChangedAt   time.Time
 }
 
 // CriterionEvidencePolicy is the manager's pure evidence policy. Persistence
@@ -114,7 +115,7 @@ func (d *DB) CriterionObservations(ctx context.Context, ids []string) ([]Criteri
 func criterionObservations(ctx context.Context, q interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
 }, ids []string) ([]CriterionObservation, error) {
-	rows, err := q.Query(ctx, `SELECT todo_id,criterion_id,artifact_key,observed_state,head_oid,observed_at,version_changed_at FROM criterion_observations WHERE todo_id=ANY($1)`, ids)
+	rows, err := q.Query(ctx, `SELECT todo_id,criterion_id,artifact_key,observed_state,head_oid,observed_at,version_changed_at,state_changed_at FROM criterion_observations WHERE todo_id=ANY($1)`, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -122,7 +123,7 @@ func criterionObservations(ctx context.Context, q interface {
 	var out []CriterionObservation
 	for rows.Next() {
 		var r CriterionObservation
-		if err := rows.Scan(&r.TodoID, &r.CriterionID, &r.ArtifactKey, &r.State, &r.HeadOID, &r.ObservedAt, &r.VersionChangedAt); err != nil {
+		if err := rows.Scan(&r.TodoID, &r.CriterionID, &r.ArtifactKey, &r.State, &r.HeadOID, &r.ObservedAt, &r.VersionChangedAt, &r.StateChangedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -238,8 +239,16 @@ func checkCriterionAcceptanceTx(ctx context.Context, tx pgx.Tx, id string, ledge
 
 // CriterionCheck is a reviewer's written proof plus optional typed claims.
 type CriterionCheck struct {
+	Artifacts []CriterionArtifact `json:"artifacts,omitempty"`
 	Criterion string              `json:"criterion"`
 	Met       bool                `json:"met"`
 	Evidence  string              `json:"evidence,omitempty"`
+}
+
+// CriterionReport addresses one current criterion by the position seen by an Agent.
+type CriterionReport struct {
+	Number    int                 `json:"number"`
+	State     string              `json:"state"`
+	Evidence  string              `json:"evidence"`
 	Artifacts []CriterionArtifact `json:"artifacts,omitempty"`
 }

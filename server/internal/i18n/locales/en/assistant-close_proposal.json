@@ -1,0 +1,15 @@
+{
+  "title": "Ready for review",
+  "advisory": "The recorded proof may support completing this task. Review it before closing.",
+  "pending": "Suggested only. The task is still open.",
+  "dismissed": "Dismissed. This evidence will not suggest closing again.",
+  "accepted": "Accepted through task review.",
+  "undone": "Undone. The task is open again.",
+  "review": "Review task",
+  "reason": "Reviewed the proposal’s current evidence.",
+  "accept": "Accept and complete",
+  "accept_confirm": "Review the current evidence and complete this task?",
+  "dismiss": "Dismiss suggestion",
+  "undo": "Undo completion",
+  "undo_confirm": "Reopen the task completed by this proposal?"
+}

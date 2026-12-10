@@ -30,6 +30,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/requestrole"
 	"github.com/nwverse/persona/server/internal/assistant/saved"
 	"github.com/nwverse/persona/server/internal/assistant/task/links/linksstore"
+	"github.com/nwverse/persona/server/internal/assistant/todo/proposal/proposalstore"
 	"github.com/nwverse/persona/server/internal/assistant/todo/statestore"
 	"github.com/nwverse/persona/server/internal/assistant/turnchanges"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -654,7 +655,8 @@ func New(o Options) *Service {
 	s.scheduleGrantRoutes()
 	s.placeRoutes()
 	reg := s.newRegistry() // the typed seam the modules register through (seam_ports.go)
-	defer reg.Seal()       // New returns it sealed: registering later is a defect
+	reg.Register(proposalstore.NewModule(treeHost{Service: s}))
+	defer reg.Seal() // New returns it sealed: registering later is a defect
 	// saved's legacy untyped ports, until #15222 types them; a new module takes typed ports through its NewModule.
 	reg.Register(saved.NewModule(func() any { return s.store() }, s.event))
 	reg.Register(externalSourceRoutes{service: s})
