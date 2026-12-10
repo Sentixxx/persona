@@ -507,8 +507,11 @@ func TestA2AIsDefaultForTrustedSessionsAndDispatch(t *testing.T) {
 		t.Fatalf("unexpected start or legacy record: %+v", h.starts)
 	}
 	prompt := h.starts[0]["prompt"].(string)
-	if prompts.RelayMessageID(prompt) != a2aDeliveryID(task.ID, 1) || !strings.Contains(prompt, fullPrompt) {
-		t.Fatal("dispatch prompt lost its A2A identity or original content")
+	// A prompt this long reaches the Agent as a preview ending on a show_event pointer, the full text behind it
+	// (agent_events.go).
+	if prompts.RelayMessageID(prompt) != a2aDeliveryID(task.ID, 1) || !strings.HasPrefix(strings.SplitN(prompt, "</persona-context>\n", 2)[1], "(Persona: this task was handed to you") ||
+		!strings.Contains(prompt, "Run the integration checks.") || !strings.Contains(prompt, "show_event") {
+		t.Fatalf("dispatch prompt lost its A2A identity or the start of the original content: %q", prompt[:min(len(prompt), 300)])
 	}
 	again := dispatchCall(s, parent.Ref.Machine, parent.Ref.Session, "dispatch_start", string(args))
 	if again.IsError || !strings.Contains(resultText(again), task.ID) || len(h.starts) != 1 {

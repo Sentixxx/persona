@@ -389,8 +389,7 @@ func (s *Service) a2aDeliver(ctx context.Context, st a2aStore, t *a2aTask, i int
 	if err := s.a2aSave(ctx, st, t); err != nil {
 		return false, err
 	}
-	execMachine := s.logicalExecutionMachine(ctx, to.Machine, to.Session)
-	text := a2aPrompt(t, e, from, string(s.lang(ctx)), s.a2aSessionExecutable(ctx, execMachine, sess))
+	text := a2aPrompt(t, e, from, string(s.lang(ctx)))
 	params := map[string]any{
 		"session_id": to.Session, "text": text, "client_msg_id": id, "message_source": a2aMessageSource(from),
 	}
@@ -463,60 +462,15 @@ func a2aMessageSource(from a2aRef) *proto.MessageSource {
 	return &proto.MessageSource{Kind: proto.SourceConversation, ConversationID: from.Session, Title: fromName}
 }
 
-func a2aPrompt(t *a2aTask, e *a2aEvent, from a2aRef, language, executable string) string {
+func a2aPrompt(t *a2aTask, e *a2aEvent, from a2aRef, language string) string {
 	source := a2aMessageSource(from)
 	state := e.State
 	if state == "" {
 		state = t.State
 	}
 	text := prompts.RenderA2AMessage(prompts.A2AMessage{ID: t.ID, Sender: source.Title, State: state,
-		Request: e.Kind == "message", Text: e.Text, Language: language, Executable: executable})
+		Request: e.Kind == "message", Text: e.Text, Language: language})
 	return prompts.RelayMessageText(text, source, a2aDeliveryID(t.ID, e.Seq))
-}
-
-// a2aSessionExecutable returns the recipient node's JSON-encoded executable when sess calls Persona's tools from a
-// terminal the node can verify (a pane or a Codex thread) and has no Persona MCP tools, using task handoff's
-// classification (#9846, #13893). Assistant sessions, Persona MCP integrations, and runtimes stay empty.
-func (s *Service) a2aSessionExecutable(ctx context.Context, machine string, sess proto.Session) string {
-	if sess.Assistant {
-		return ""
-	}
-	entry := s.adoptedTaskEntry(ctx, machine, sess)
-	if !entry.Terminal() {
-		return ""
-	}
-	return entry.Executable
-}
-
-// a2aLaunchExecutable returns the target node's JSON-encoded executable for the first prompt of an Agent launched by
-// A2A or dispatch_start, unless the launch runs on a runtime or its launcher is known to run Claude Code (which Persona
-// starts with its MCP tools) (#13893).
-func (s *Service) a2aLaunchExecutable(ctx context.Context, dev Device, params map[string]any) string {
-	asked, _ := params["host"].(string)
-	if agentStartHost(dev, asked) != "" {
-		return ""
-	}
-	launcher, _ := params["launcher"].(string)
-	launcher = strings.TrimSpace(launcher)
-	if launcher == "" || launcher == "claude" || proto.IsExternalLauncher(launcher) {
-		return ""
-	}
-	if m, ok := s.managedNamed(ctx, launcher); ok {
-		if m.AgentType() == "claude" || m.AgentType() == "agy" {
-			return ""
-		}
-		return s.nodeExecutable(ctx, dev.ID)
-	}
-	if fit, ok := s.a2aLaunchAgent(ctx, dev.ID, launcher); ok {
-		if !isTerminalLauncherSource(fit.source, fit.agent) || fit.agent == "claude" {
-			return ""
-		}
-		return s.nodeExecutable(ctx, dev.ID)
-	}
-	if a2aKnownRuntimeLauncher(launcher) {
-		return ""
-	}
-	return s.nodeExecutable(ctx, dev.ID)
 }
 
 func (s *Service) a2aLaunchAgent(ctx context.Context, machine, launcher string) (startAgent, bool) {
@@ -618,7 +572,7 @@ func (s *Service) a2aLaunch(ctx context.Context, st a2aStore, t *a2aTask) error 
 		}
 		definite := err != nil
 		if err == nil {
-			request["prompt"] = a2aPrompt(&taskSnap, &first, from, lang, s.a2aLaunchExecutable(ctx, dev, request))
+			request["prompt"] = a2aPrompt(&taskSnap, &first, from, lang)
 			start := func() error {
 				return s.call(context.WithValue(ctx, placementTaskKey{}, taskID), mid, DeviceSessionStart, request, &out)
 			}
@@ -628,7 +582,7 @@ func (s *Service) a2aLaunch(ctx context.Context, st a2aStore, t *a2aTask) error 
 				// default host. A read-only one fails with the node's reason: no pane holds it read-only. The first
 				// prompt may name the terminal executable, which depends on the host, so it is written again.
 				delete(request, "host")
-				request["prompt"] = a2aPrompt(&taskSnap, &first, from, lang, s.a2aLaunchExecutable(ctx, dev, request))
+				request["prompt"] = a2aPrompt(&taskSnap, &first, from, lang)
 				s.logf("A2A launch %s: the Antigravity companion is not connected on %s; starting in its default host", taskID, mid)
 				err = start()
 			}
