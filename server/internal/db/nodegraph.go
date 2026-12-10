@@ -28,7 +28,8 @@ type dbExec interface {
 
 // NodeGraphStore reads and writes the unified nodes and connections index tables.
 type NodeGraphStore struct {
-	pool *guardedPool
+	pool      *guardedPool
+	graphList *graphListCache
 }
 
 // NodeGraph returns a store backed by the unified nodes and connections index tables.
@@ -36,7 +37,7 @@ func (d *DB) NodeGraph() *NodeGraphStore {
 	if d == nil {
 		return nil
 	}
-	return &NodeGraphStore{pool: d.pool}
+	return &NodeGraphStore{pool: d.pool, graphList: d.graphList}
 }
 
 func defaultGraphConnID(src nodegraphwire.NodeID, kind nodegraphwire.ConnectionKind, dst nodegraphwire.NodeID) nodegraphwire.ConnectionID {
@@ -115,6 +116,10 @@ const graphEdgeColumns = "id, src_node_id, dst_node_id, kind, perms, source, loc
 func graphSystemTime() time.Time { return time.Now().UTC() }
 
 func scanGraphNodeRow(row pgx.Row) (nodegraphwire.Node, bool, error) {
+	return scanGraphNode(row, nil)
+}
+
+func scanGraphNode(row pgx.Row, fields *graphListFilterFields) (nodegraphwire.Node, bool, error) {
 	var nodeIDRaw, kindRaw, scopeRaw, entityRaw, stateRaw string
 	var revision int64
 	var labelsJSON []byte
@@ -134,6 +139,14 @@ func scanGraphNodeRow(row pgx.Row) (nodegraphwire.Node, bool, error) {
 	labels := map[string]string{}
 	if len(labelsJSON) > 0 {
 		if err := json.Unmarshal(labelsJSON, &labels); err != nil {
+			return nodegraphwire.Node{}, false, fmt.Errorf("decode node labels: %w", err)
+		}
+	}
+	if fields != nil {
+		fields.scope = nodegraphwire.ScopeID(scopeRaw)
+		var err error
+		fields.nullLabels, err = graphListNullLabels(labelsJSON)
+		if err != nil {
 			return nodegraphwire.Node{}, false, fmt.Errorf("decode node labels: %w", err)
 		}
 	}
@@ -334,24 +347,33 @@ func deleteGraphConnectionsTx(ctx context.Context, exec dbExec, filter nodegraph
 }
 
 func hydrateSessionTreeMeta(ctx context.Context, q dbExec, nodes []nodegraphwire.Node) error {
-	var machines, sessions []string
+	return hydrateGraphSessionTreeMeta(ctx, q, nodes, false)
+}
+
+func hydrateGraphSessionTreeMeta(ctx context.Context, q dbExec, nodes []nodegraphwire.Node, full bool) error {
 	idxByKey := make(map[sessiontree.NodeKey][]int)
 	for i, n := range nodes {
 		if n.ID.Kind == nodegraphwire.KindSession && n.ID.Scope != "" && n.ID.Entity != "" {
 			key := sessiontree.NodeKey{MachineID: string(n.ID.Scope), SessionID: string(n.ID.Entity)}
-			if _, seen := idxByKey[key]; !seen {
-				machines = append(machines, key.MachineID)
-				sessions = append(sessions, key.SessionID)
-			}
 			idxByKey[key] = append(idxByKey[key], i)
 		}
 	}
-	if len(machines) == 0 {
+	if len(idxByKey) == 0 {
 		return nil
 	}
-	rows, err := q.Query(ctx, `WITH keys(machine_id, session_id) AS (SELECT * FROM unnest($1::text[], $2::text[]))
-		SELECT `+sessionTreeCols+` FROM session_tree_nodes
-		JOIN keys USING (machine_id, session_id)`, machines, sessions)
+	query := `SELECT ` + sessionTreeCols + ` FROM session_tree_nodes`
+	var args []any
+	if !full {
+		machines, sessions := make([]string, 0, len(idxByKey)), make([]string, 0, len(idxByKey))
+		for key := range idxByKey {
+			machines = append(machines, key.MachineID)
+			sessions = append(sessions, key.SessionID)
+		}
+		query = `WITH keys(machine_id, session_id) AS (SELECT * FROM unnest($1::text[], $2::text[]))
+			` + query + ` JOIN keys USING (machine_id, session_id)`
+		args = []any{machines, sessions}
+	}
+	rows, err := q.Query(ctx, query, args...)
 	if err != nil {
 		return err
 	}
@@ -364,11 +386,15 @@ func hydrateSessionTreeMeta(ctx context.Context, q dbExec, nodes []nodegraphwire
 		if !ok {
 			continue
 		}
+		indices := idxByKey[sessiontree.KeyOf(tn)]
+		if len(indices) == 0 {
+			continue
+		}
 		raw, err := json.Marshal(tn)
 		if err != nil {
 			return err
 		}
-		for _, idx := range idxByKey[sessiontree.KeyOf(tn)] {
+		for _, idx := range indices {
 			nodes[idx].Meta = raw
 		}
 	}
@@ -434,6 +460,24 @@ func (s *NodeGraphStore) GetGraphNodeByHandle(ctx context.Context, machine, hand
 
 // ListGraphNodes queries nodes matching filter from the nodes index.
 func (s *NodeGraphStore) ListGraphNodes(ctx context.Context, filter nodegraphwire.NodeFilter) ([]nodegraphwire.Node, error) {
+	if s.graphList != nil {
+		entry, err := s.graphList.load(ctx, s.pool)
+		if err != nil {
+			return nil, err
+		}
+		return entry.list(filter), nil
+	}
+	nodes, err := queryGraphNodes(ctx, s.pool, filter, nil)
+	if err != nil {
+		return nil, err
+	}
+	if err := hydrateSessionTreeMeta(ctx, s.pool, nodes); err != nil {
+		return nil, err
+	}
+	return nodes, nil
+}
+
+func queryGraphNodes(ctx context.Context, q dbExec, filter nodegraphwire.NodeFilter, filterFields *[]graphListFilterFields) ([]nodegraphwire.Node, error) {
 	var labelsFilter []byte
 	if len(filter.Labels) > 0 {
 		var err error
@@ -442,7 +486,7 @@ func (s *NodeGraphStore) ListGraphNodes(ctx context.Context, filter nodegraphwir
 			return nil, err
 		}
 	}
-	rows, err := s.pool.Query(ctx, `SELECT `+graphNodeColumns+`
+	rows, err := q.Query(ctx, `SELECT `+graphNodeColumns+`
 		FROM nodes
 		WHERE ($1 = '' OR kind = $1)
 		  AND ($2 = '' OR scope = $2)
@@ -455,21 +499,22 @@ func (s *NodeGraphStore) ListGraphNodes(ctx context.Context, filter nodegraphwir
 	defer rows.Close()
 	var out []nodegraphwire.Node
 	for rows.Next() {
-		n, ok, err := scanGraphNodeRow(rows)
+		var fields *graphListFilterFields
+		if filterFields != nil {
+			fields = new(graphListFilterFields)
+		}
+		n, ok, err := scanGraphNode(rows, fields)
 		if err != nil {
 			return nil, err
 		}
 		if ok {
 			out = append(out, n)
+			if fields != nil {
+				*filterFields = append(*filterFields, *fields)
+			}
 		}
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	if err := hydrateSessionTreeMeta(ctx, s.pool, out); err != nil {
-		return nil, err
-	}
-	return out, nil
+	return out, rows.Err()
 }
 
 // ListGraphConnections queries connections matching filter from the connections index.

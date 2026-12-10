@@ -49,6 +49,7 @@ var setDirs = []struct {
 
 type DB struct {
 	pool          *guardedPool // the pools and their guards (guardedpool.go)
+	graphList     *graphListCache
 	sets          Sets
 	compatibility CompatibilityPolicy
 	todoStateOnce sync.Once
@@ -160,7 +161,7 @@ func attach(ctx context.Context, url string, sets Sets, opts []OpenOption) (*DB,
 	if err != nil {
 		return nil, err
 	}
-	return &DB{pool: pool, sets: sets, pids: pids, compatibility: cfg.compatibility}, nil
+	return &DB{pool: pool, graphList: &graphListCache{}, sets: sets, pids: pids, compatibility: cfg.compatibility}, nil
 }
 
 // Check connects the way Open does and lets go again, migrating nothing: a new hub binary waiting to take over

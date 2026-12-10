@@ -56,7 +56,7 @@ func TestInboxItemsStopsOnError(t *testing.T) {
 		t.Fatal(err)
 	}
 	stop, calls := errors.New("stop"), 0
-	err = (&DB{pool: wrapPool(one)}).InboxItems(ctx, time.Now().Add(-time.Hour), func([]byte) error { calls++; return stop })
+	err = (&DB{pool: wrapPool(one), graphList: &graphListCache{}}).InboxItems(ctx, time.Now().Add(-time.Hour), func([]byte) error { calls++; return stop })
 	if st := one.Stat(); st.AcquiredConns() != 0 || st.IdleConns() != 1 {
 		// one is left open: Close would wait for the connection still held.
 		t.Fatalf("after the read stopped: %d connections held, %d idle; want it back in the pool", st.AcquiredConns(), st.IdleConns())
