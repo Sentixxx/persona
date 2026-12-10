@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"slices"
 	"sync"
@@ -14,23 +15,46 @@ import (
 )
 
 type graphListCache struct {
-	mu    sync.Mutex
-	entry *graphListEntry
+	// sem is a one-slot lock that waiters can abandon when their context ends; a validation or reload holds it
+	// across SQL, so a plain mutex would let one slow reader pin every caller past its deadline.
+	semOnce sync.Once
+	sem     chan struct{}
+	entry   *graphListEntry
 }
+
+func (c *graphListCache) lock(ctx context.Context) error {
+	c.semOnce.Do(func() { c.sem = make(chan struct{}, 1) })
+	select {
+	case c.sem <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (c *graphListCache) unlock() { <-c.sem }
+
+// errGraphListUncacheable reports that some row of the full listing does not decode (for example labels holding a
+// non-string value). A filtered SQL query can still exclude such a row before decoding it, so the caller falls back
+// to the uncached query, which keeps the old per-filter behaviour exactly.
+var errGraphListUncacheable = errors.New("node graph listing has rows that only filtered queries can skip")
 
 // A published entry is immutable, so readers can copy results outside the lock.
 type graphListEntry struct {
 	fingerprint graphListFingerprint
 	nodes       []nodegraphwire.Node
 	fields      []graphListFilterFields
+	uncacheable bool // the full listing failed to decode under this fingerprint; serve every call uncached
 }
 
-// graphListFingerprint changes whenever any row version of either table changes: every insert or update writes a
-// tuple with a new (ctid, xmin), and deletes change the count. Summing 64-bit hashes of those pairs, rather than the
-// raw xmin values, keeps two concurrent updates from cancelling out (versions 100+103 replaced by 101+102).
+// graphListFingerprint changes whenever any row version of a table the listing reads changes: every insert or update
+// writes a tuple with a new (ctid, xmin), and deletes change the count. Summing 64-bit hashes of those pairs, rather
+// than the raw xmin values, keeps two concurrent updates from cancelling out (versions 100+103 replaced by 101+102).
+// The tables are nodes, session_tree_nodes and the task_links rows sessionTreeTodoCol reads a node's TodoID from.
 type graphListFingerprint struct {
 	nodes, nodeHash         string
 	treeNodes, treeNodeHash string
+	todoLinks, todoLinkHash string
 }
 
 func readGraphListFingerprint(ctx context.Context, q dbExec) (graphListFingerprint, error) {
@@ -39,20 +63,28 @@ func readGraphListFingerprint(ctx context.Context, q dbExec) (graphListFingerpri
 		(SELECT count(*)::text FROM nodes),
 		(SELECT coalesce(sum(hashtextextended(ctid::text || ':' || xmin::text, 0)), 0)::text FROM nodes),
 		(SELECT count(*)::text FROM session_tree_nodes),
-		(SELECT coalesce(sum(hashtextextended(ctid::text || ':' || xmin::text, 0)), 0)::text FROM session_tree_nodes)`).
-		Scan(&f.nodes, &f.nodeHash, &f.treeNodes, &f.treeNodeHash)
+		(SELECT coalesce(sum(hashtextextended(ctid::text || ':' || xmin::text, 0)), 0)::text FROM session_tree_nodes),
+		(SELECT count(*)::text FROM task_links WHERE kind = '`+sessionTreeTodoLinkKind+`'),
+		(SELECT coalesce(sum(hashtextextended(ctid::text || ':' || xmin::text, 0)), 0)::text
+			FROM task_links WHERE kind = '`+sessionTreeTodoLinkKind+`')`).
+		Scan(&f.nodes, &f.nodeHash, &f.treeNodes, &f.treeNodeHash, &f.todoLinks, &f.todoLinkHash)
 	return f, err
 }
 
 func (c *graphListCache) load(ctx context.Context, pool *guardedPool) (*graphListEntry, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	if err := c.lock(ctx); err != nil {
+		return nil, err
+	}
+	defer c.unlock()
 	if c.entry != nil {
 		f, err := readGraphListFingerprint(ctx, pool)
 		if err != nil {
 			return nil, err
 		}
 		if f == c.entry.fingerprint {
+			if c.entry.uncacheable {
+				return nil, errGraphListUncacheable
+			}
 			return c.entry, nil
 		}
 	}
@@ -67,6 +99,10 @@ func (c *graphListCache) load(ctx context.Context, pool *guardedPool) (*graphLis
 			return err
 		}
 		next.nodes, err = queryGraphNodes(ctx, tx, nodegraphwire.NodeFilter{}, &next.fields)
+		if errors.Is(err, errGraphNodeDecode) {
+			next.nodes, next.fields, next.uncacheable = nil, nil, true
+			return nil
+		}
 		if err != nil {
 			return err
 		}
@@ -76,6 +112,9 @@ func (c *graphListCache) load(ctx context.Context, pool *guardedPool) (*graphLis
 		return nil, err
 	}
 	c.entry = next
+	if next.uncacheable {
+		return nil, errGraphListUncacheable
+	}
 	return next, nil
 }
 

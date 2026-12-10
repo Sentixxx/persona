@@ -1,12 +1,15 @@
 package db
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"os"
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/nodegraphwire"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -145,4 +148,91 @@ func TestGraphListCacheFiltersMatchSQL(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A To-do binding lives in task_links, not in the graph tables; releasing it must still refresh the cached TodoID.
+func TestGraphListCacheSeesTodoBindingRelease(t *testing.T) {
+	d := open(t)
+	id := putGraphListTestSession(t, d)
+	ctx := t.Context()
+	now := time.Now().Truncate(time.Millisecond)
+	if err := d.CreateTodo(ctx, TodoRow{ID: "cache-todo", Title: "Todo", CreatedAt: now, UpdatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	todoOf := func() string {
+		t.Helper()
+		nodes, err := d.NodeGraph().ListGraphNodes(ctx, nodegraphwire.NodeFilter{Kind: nodegraphwire.KindSession})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, n := range nodes {
+			if n.ID == id {
+				var tn proto.SessionTreeNode
+				if err := json.Unmarshal(n.Meta, &tn); err != nil {
+					t.Fatal(err)
+				}
+				return tn.TodoID
+			}
+		}
+		t.Fatal("session missing from listing")
+		return ""
+	}
+	if got := todoOf(); got != "" {
+		t.Fatalf("unbound TodoID = %q", got)
+	}
+	if _, err := d.LinkTodoAgent(ctx, "cache-todo", "box", "root", "Agent", "/repo", "claude", "", now); err != nil {
+		t.Fatal(err)
+	}
+	if got := todoOf(); got != "cache-todo" {
+		t.Fatalf("bound TodoID = %q, want cache-todo", got)
+	}
+	if err := d.ReleaseTodoAgent(ctx, "cache-todo", "box", "root", now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if got := todoOf(); got != "" {
+		t.Fatalf("released TodoID = %q, want none (stale cache)", got)
+	}
+}
+
+// A row whose labels only a filtered query can skip must not break filtered listings, as it did not before caching.
+func TestGraphListCacheFallsBackOnUndecodableRow(t *testing.T) {
+	d := open(t)
+	id := putGraphListTestSession(t, d)
+	ctx := t.Context()
+	if _, err := d.pool.Exec(ctx, `INSERT INTO nodes (node_id, kind, entity_id, labels)
+		VALUES ('todo::odd', 'todo', 'odd', '{"count":1}')`); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 { // the second call takes the remembered-uncacheable path
+		nodes, err := d.NodeGraph().ListGraphNodes(ctx, nodegraphwire.NodeFilter{Kind: nodegraphwire.KindSession})
+		if err != nil || len(nodes) != 1 || nodes[0].ID != id {
+			t.Fatalf("session listing = %v, err = %v", nodes, err)
+		}
+		if _, err := d.NodeGraph().ListGraphNodes(ctx, nodegraphwire.NodeFilter{}); err == nil {
+			t.Fatal("unfiltered listing decoded a non-string label")
+		}
+	}
+	if _, err := d.pool.Exec(ctx, `DELETE FROM nodes WHERE node_id = 'todo::odd'`); err != nil {
+		t.Fatal(err)
+	}
+	if nodes, err := d.NodeGraph().ListGraphNodes(ctx, nodegraphwire.NodeFilter{}); err != nil || len(nodes) == 0 {
+		t.Fatalf("listing after removing the row = %v, err = %v", nodes, err)
+	}
+}
+
+func TestGraphListCacheLockHonoursContext(t *testing.T) {
+	c := &graphListCache{}
+	if err := c.lock(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	if err := c.lock(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("waiting on a held cache lock = %v, want deadline exceeded", err)
+	}
+	c.unlock()
+	if err := c.lock(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	c.unlock()
 }

@@ -115,6 +115,9 @@ const graphEdgeColumns = "id, src_node_id, dst_node_id, kind, perms, source, loc
 
 func graphSystemTime() time.Time { return time.Now().UTC() }
 
+// errGraphNodeDecode marks a nodes row whose stored columns do not decode into a Node.
+var errGraphNodeDecode = errors.New("decode node")
+
 func scanGraphNodeRow(row pgx.Row) (nodegraphwire.Node, bool, error) {
 	return scanGraphNode(row, nil)
 }
@@ -139,7 +142,7 @@ func scanGraphNode(row pgx.Row, fields *graphListFilterFields) (nodegraphwire.No
 	labels := map[string]string{}
 	if len(labelsJSON) > 0 {
 		if err := json.Unmarshal(labelsJSON, &labels); err != nil {
-			return nodegraphwire.Node{}, false, fmt.Errorf("decode node labels: %w", err)
+			return nodegraphwire.Node{}, false, fmt.Errorf("%w: labels: %w", errGraphNodeDecode, err)
 		}
 	}
 	if fields != nil {
@@ -147,7 +150,7 @@ func scanGraphNode(row pgx.Row, fields *graphListFilterFields) (nodegraphwire.No
 		var err error
 		fields.nullLabels, err = graphListNullLabels(labelsJSON)
 		if err != nil {
-			return nodegraphwire.Node{}, false, fmt.Errorf("decode node labels: %w", err)
+			return nodegraphwire.Node{}, false, fmt.Errorf("%w: labels: %w", errGraphNodeDecode, err)
 		}
 	}
 	return nodegraphwire.Node{
@@ -462,10 +465,12 @@ func (s *NodeGraphStore) GetGraphNodeByHandle(ctx context.Context, machine, hand
 func (s *NodeGraphStore) ListGraphNodes(ctx context.Context, filter nodegraphwire.NodeFilter) ([]nodegraphwire.Node, error) {
 	if s.graphList != nil {
 		entry, err := s.graphList.load(ctx, s.pool)
-		if err != nil {
+		if err == nil {
+			return entry.list(filter), nil
+		}
+		if !errors.Is(err, errGraphListUncacheable) {
 			return nil, err
 		}
-		return entry.list(filter), nil
 	}
 	nodes, err := queryGraphNodes(ctx, s.pool, filter, nil)
 	if err != nil {

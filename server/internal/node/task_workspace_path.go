@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // workspaceDiskCase spells each existing component of an absolute, clean path
@@ -41,15 +42,19 @@ func workspaceDiskCase(path string) string {
 // workspaceStoredName is the entry of dir that is the same file as name. A
 // case-sensitive volume has no such entry under a different spelling.
 func workspaceStoredName(dir, name string, st os.FileInfo) string {
-	// name already resolved to st. If the same name with every letter's case
-	// flipped is not that file, dir is case-sensitive and name is stored as
-	// typed, so the directory listing (hot on agent polls) can be skipped.
-	flipped := flipLetterCase(name)
-	if flipped == name {
-		return name
-	}
-	if other, err := os.Lstat(filepath.Join(dir, flipped)); err != nil || !os.SameFile(st, other) {
-		return name
+	// name already resolved to st. For an ASCII name, if the same name with
+	// every letter's case flipped is not that file, dir is case-sensitive and
+	// name is stored as typed, so the directory listing (hot on agent polls)
+	// can be skipped. Non-ASCII names keep the listing: volumes fold some
+	// letters (dotless i, sharp s) differently from Go's simple case mapping.
+	if isASCII(name) {
+		flipped := flipLetterCase(name)
+		if flipped == name {
+			return name
+		}
+		if other, err := os.Lstat(filepath.Join(dir, flipped)); err != nil || !os.SameFile(st, other) {
+			return name
+		}
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -101,4 +106,13 @@ func flipLetterCase(s string) string {
 		}
 		return unicode.ToLower(r)
 	}, s)
+}
+
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
 }
