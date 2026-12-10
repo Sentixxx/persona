@@ -479,11 +479,6 @@ func TestCLICallAgentToolsGoAsThePaneAgent(t *testing.T) {
 			t.Fatalf("%s: the arguments did not reach the hub: %v", name, got)
 		}
 	}
-	// A guest conversation's session is said to be one, so the hub gives it only its own tools.
-	n.state.put("sess-bound", sessionState{Launcher: "claude", Guest: []string{"lark_send"}})
-	if got := ask(map[string]any{"kind": "cli.call", "name": "todo_decisions", "args": map[string]any{}, "pane": "w2:p2"}); got["guest"] != true {
-		t.Fatalf("a guest's call: %v", got)
-	}
 	// The same caller as its MCP server's call from that pane: the live Agent there, else the hooks' binding.
 	for pane, want := range map[string]string{"w1:p1": "sess-live", "w2:p2": "sess-bound"} {
 		for _, name := range []string{"task_plan", "todo_decisions"} {
@@ -493,6 +488,12 @@ func TestCLICallAgentToolsGoAsThePaneAgent(t *testing.T) {
 				t.Fatalf("%s in %s: terminal %v, MCP %v: want both as %s", name, pane, viaCLI, viaMCP, want)
 			}
 		}
+	}
+	// A guest conversation's session is said to be one, so the hub gives it only its own tools. The node asks the hub
+	// only for tools on the guest's own list (c29d9792ee).
+	n.state.put("sess-bound", sessionState{Launcher: "claude", Guest: []string{"todo_decisions"}})
+	if got := ask(map[string]any{"kind": "cli.call", "name": "todo_decisions", "args": map[string]any{}, "pane": "w2:p2"}); got["guest"] != true {
+		t.Fatalf("a guest's call: %v", got)
 	}
 }
 
