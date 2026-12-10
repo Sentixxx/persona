@@ -169,7 +169,7 @@ func TestInboxReplyPolicyDisabledDraftIgnoresUnrelatedItemUpdate(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"content": []any{map[string]any{"type": "text", "text": generated}}})
 	}))
 	t.Cleanup(srv.Close)
-	h.in.model = modelAt(t, srv.URL)
+	h.in.setModel(modelAt(t, srv.URL))
 	text, err := h.draftReply(t.Context(), it.ID, "")
 	if err != nil || text != generated {
 		t.Fatalf("policy-disabled transient draft failed on an unrelated item update: text=%q err=%v", text, err)
@@ -238,7 +238,7 @@ func TestInboxReplyPolicyFollowMergedTruncationInvalidatesDraftLegacySchema(t *t
 		t.Fatalf("followMerged retained the pre-update authorization snapshot: %+v", it)
 	}
 	model, calls := captureModel(t, `{"category":"ordinary_coordination"}`)
-	h.in.model = model
+	h.in.setModel(model)
 	h.classifyInboxReplyPolicies(t.Context(), legacyReplyPolicyTestConfig())
 	if got := len(calls()); got != 0 {
 		t.Fatalf("truncated followMerged context made %d model calls, want fail-closed classification without one", got)
@@ -497,7 +497,7 @@ func TestInboxReplyPolicyFollowMergedTruncationInvalidatesDraft(t *testing.T) {
 		t.Fatalf("followMerged retained the pre-update authorization snapshot: %+v", it)
 	}
 	model, calls := captureModel(t, `{"category":"ordinary_coordination"}`)
-	h.in.model = model
+	h.in.setModel(model)
 	h.classifyInboxReplyPolicies(t.Context(), replyPolicyTestConfig())
 	if got := len(calls()); got != 0 {
 		t.Fatalf("truncated followMerged context made %d model calls, want fail-closed classification without one", got)

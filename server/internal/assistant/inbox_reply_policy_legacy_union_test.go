@@ -134,7 +134,7 @@ func TestInboxReplyPolicyFreshAdmissionAndHandback(t *testing.T) {
 		h.inbox.cfgMu.Unlock()
 		// A restricted response makes the fresh policy observable: a stale disabled cache would publish this reply,
 		// while a live policy must reject it rather than merely failing because no classifier was configured.
-		h.in.model = fakeModel(t, `{"category":"approval_permission"}`)
+		h.in.setModel(fakeModel(t, `{"category":"approval_permission"}`))
 		if _, err := suggestTool(t, h, `{"kind":"reply","text":"Freshly forbidden synthetic draft"}`); !replyPolicyDenied(err) {
 			t.Fatalf("stale disabled cache published a newly forbidden reply: %v", err)
 		}
@@ -154,7 +154,7 @@ func TestInboxReplyPolicyFreshAdmissionAndHandback(t *testing.T) {
 		h.in.mu.Lock()
 		h.in.configQueue = []assistantwire.InboxConfig{{}, {ReplyPolicy: replyPolicyTestConfig()}}
 		h.in.mu.Unlock()
-		h.in.model = fakeModel(t, `{"category":"approval_permission"}`)
+		h.in.setModel(fakeModel(t, `{"category":"approval_permission"}`))
 		it := actionItem("lark:association-policy-race", time.Now())
 		it.Source = "lark"
 		it.Agent = &InboxAgent{State: AgentRunning, Task: "synthetic-task"}
@@ -252,7 +252,7 @@ func TestInboxReplyPolicyFreshAdmissionAndHandback(t *testing.T) {
 		g := &InboxSuggestion{Version: 1, Kind: SuggestReply, Text: "Synthetic handback", Handback: true, At: time.Now(), Conversation: &SessionRef{MachineID: "server", SessionID: "handoff-session"}}
 		snapshotReplyPolicy(g, it, replyPolicyTestConfig())
 		it.Suggestion = g
-		h.in.model = fakeModel(t, `{"category":"approval_permission"}`)
+		h.in.setModel(fakeModel(t, `{"category":"approval_permission"}`))
 		edited := "I approve the synthetic restricted handback"
 		if _, err := h.actOnSuggestion(context.Background(), it.ID, suggestionReq{Version: 1, Action: suggestConfirm, Text: &edited}, true); !replyPolicyDenied(err) {
 			t.Fatalf("stale-cache edited handback error = %v", err)
@@ -279,7 +279,7 @@ func TestInboxReplyPolicyFreshAdmissionAndHandback(t *testing.T) {
 		g := &InboxSuggestion{Version: 1, Kind: SuggestReply, Text: "Synthetic handback", Handback: true, At: time.Now(), Conversation: &SessionRef{MachineID: "server", SessionID: "handoff-session"}}
 		snapshotReplyPolicy(g, it, replyPolicyTestConfig())
 		it.Suggestion = g
-		h.in.model = fakeModel(t, `{"category":"ordinary_coordination"}`)
+		h.in.setModel(fakeModel(t, `{"category":"ordinary_coordination"}`))
 		edited := "An ordinary synthetic handback edit"
 		if _, err := h.actOnSuggestion(context.Background(), it.ID, suggestionReq{Version: 1, Action: suggestConfirm, Text: &edited}, true); !replyPolicyDenied(err) {
 			t.Fatalf("policy revision changed during handback veto, error = %v", err)
@@ -302,7 +302,7 @@ func TestInboxReplyPolicyRefreshesUnattemptedCardSnapshot(t *testing.T) {
 		c.ReplyPolicy = replyPolicyTestConfig()
 		c.ReplyPolicy.Revision = "test-v2"
 	})
-	h.in.model = fakeModel(t, `{"category":"ordinary_coordination"}`)
+	h.in.setModel(fakeModel(t, `{"category":"ordinary_coordination"}`))
 	if _, err := suggestTool(t, h, `{"kind":"reply","text":"Same synthetic coordination reply"}`); err != nil {
 		t.Fatal(err)
 	}
@@ -461,7 +461,7 @@ func TestInboxReplyPolicyClassificationRejectsContextChangeDuringModelCall(t *te
 		_ = json.NewEncoder(w).Encode(map[string]any{"content": []any{map[string]any{"type": "text", "text": `{"category":"ordinary_coordination"}`}}})
 	}))
 	t.Cleanup(srv.Close)
-	h.in.model = modelAt(t, srv.URL)
+	h.in.setModel(modelAt(t, srv.URL))
 	cfg := replyPolicyTestConfig()
 	h.setConfig(func(c *assistantwire.InboxConfig) { c.ReplyPolicy = cfg })
 	h.classifyInboxReplyPolicies(context.Background(), cfg)
@@ -529,7 +529,7 @@ func TestInboxReplyPolicyLegacyMirroredDraftGate(t *testing.T) {
 	}
 	t.Run("edited approval is vetoed", func(t *testing.T) {
 		h, lark, it := newDraft(t, true)
-		h.in.model = fakeModel(t, `{"category":"approval_permission"}`)
+		h.in.setModel(fakeModel(t, `{"category":"approval_permission"}`))
 		if _, err := h.replyInboxChecked(context.Background(), it.ID, "I approve the synthetic restricted request", "", false, nil, nil); !replyPolicyDenied(err) {
 			t.Fatalf("old-client edited approval error = %v", err)
 		}
@@ -539,7 +539,7 @@ func TestInboxReplyPolicyLegacyMirroredDraftGate(t *testing.T) {
 	})
 	t.Run("authorized owner draft sends", func(t *testing.T) {
 		h, lark, it := newDraft(t, true)
-		h.in.model = fakeModel(t, `{"category":"ordinary_coordination"}`)
+		h.in.setModel(fakeModel(t, `{"category":"ordinary_coordination"}`))
 		if _, err := h.replyInboxChecked(context.Background(), it.ID, currentSuggestion(it).Text, "", false, nil, nil); err != nil {
 			t.Fatalf("authorized old-client owner draft failed: %v", err)
 		}
@@ -626,7 +626,7 @@ func TestInboxReplyPolicyClassificationFailClosed(t *testing.T) {
 					_ = json.NewEncoder(w).Encode(map[string]any{"content": []any{map[string]any{"type": "text", "text": reply}}})
 				}))
 				t.Cleanup(srv.Close)
-				h.in.model = modelAt(t, srv.URL)
+				h.in.setModel(modelAt(t, srv.URL))
 			} else {
 				// Use an actual model failure rather than caller cancellation: upstream intentionally does not persist a new
 				// decision after its caller is canceled, while a failed classification must still become durably owner-only.
@@ -634,7 +634,7 @@ func TestInboxReplyPolicyClassificationFailClosed(t *testing.T) {
 					w.WriteHeader(http.StatusBadGateway)
 				}))
 				t.Cleanup(srv.Close)
-				h.in.model = modelAt(t, srv.URL)
+				h.in.setModel(modelAt(t, srv.URL))
 			}
 			h.classifyInboxReplyPolicies(context.Background(), cfg)
 			if replyPolicyTestCategory(it) != "unknown" || replyPolicyTestRoute(it) != ReplyRouteOwnerOnly || replyPolicyTestContentVersion(it) != replyPolicyContentVersion(it) || replyPolicyTestPolicyRevision(it) != "test-v1" || replyPolicyTestReviewed(it) {
@@ -656,7 +656,7 @@ func TestInboxReplyPolicyClassificationFailClosed(t *testing.T) {
 func TestInboxReplyPolicyReviewRequirementChangeReclassifies(t *testing.T) {
 	h := agentHub(t)
 	model, calls := captureModel(t, `{"category":"ordinary_coordination"}`)
-	h.in.model = model
+	h.in.setModel(model)
 	cfg := replyPolicyTestConfig()
 	cfg.RequireIndependentReview = true
 	h.setConfig(func(c *assistantwire.InboxConfig) { c.ReplyPolicy = cfg })
@@ -686,7 +686,7 @@ func TestInboxReplyPolicyIndependentReviewDisagreementFailsClosed(t *testing.T) 
 		_ = json.NewEncoder(w).Encode(map[string]any{"content": []any{map[string]any{"type": "text", "text": `{"category":"` + category + `"}`}}})
 	}))
 	t.Cleanup(srv.Close)
-	h.in.model = modelAt(t, srv.URL)
+	h.in.setModel(modelAt(t, srv.URL))
 	cfg := replyPolicyTestConfig()
 	cfg.RequireIndependentReview = true
 	h.setConfig(func(c *assistantwire.InboxConfig) { c.ReplyPolicy = cfg })

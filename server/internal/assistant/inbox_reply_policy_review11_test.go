@@ -44,7 +44,7 @@ func TestInboxReplyPolicyIndependentReviewReceivesClassificationInstructions(t *
 		}
 		return http.StatusOK, `{"category":"custom_owner_action","reason":"independent agreement"}`
 	})
-	h.in.model = model
+	h.in.setModel(model)
 	it := actionItem("lark:independent-review-instructions", time.Now())
 	it.Source = "lark"
 	it.Agent = &InboxAgent{State: AgentQueued}

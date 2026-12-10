@@ -387,8 +387,10 @@ func TestInboxVisibilityQuarantineKeepsSentAuditWithoutResending(t *testing.T) {
 func TestInboxVisibilityHandedSuggestionUsesFreshConfig(t *testing.T) {
 	h, _, it := handoffHub(t)
 	handOff(t, h, it)
+	h.inbox.mu.Lock() // the hand-off's goroutines read the item meanwhile
 	it.Source = "lark"
 	it.Lark.FeedID = "synthetic-private"
+	h.inbox.mu.Unlock()
 	h.setConfig(func(c *assistantwire.InboxConfig) { c.Visibility = visibilityTestConfig() })
 	h.inbox.cfgMu.Lock()
 	h.inbox.cfg = assistantwire.InboxConfig{}

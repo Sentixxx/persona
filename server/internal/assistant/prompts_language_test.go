@@ -17,7 +17,7 @@ func TestGoldenInboxTriageLanguage(t *testing.T) {
 	for _, locale := range append([]string{"zh-Hans"}, promptLocales...) {
 		h := goldenInbox(t)
 		model, calls := captureModel(t, `{"tier":"action","summary":"s","reason":"r"}`)
-		h.in.model = model
+		h.in.setModel(model)
 		h.f.hello.Locale = locale
 		it := goldenItems(t)["group"]
 		h.inbox.items[it.ID] = it
@@ -36,7 +36,7 @@ func TestGoldenInboxDraftLanguage(t *testing.T) {
 	for _, locale := range append([]string{"zh-Hans"}, promptLocales...) {
 		h := goldenInbox(t)
 		model, calls := captureModel(t, "好的")
-		h.in.models[purposeDraft] = model
+		h.in.setPurposeModel(purposeDraft, model)
 		h.f.hello.Locale = locale
 		it := goldenItems(t)["dm"]
 		h.inbox.items[it.ID] = it

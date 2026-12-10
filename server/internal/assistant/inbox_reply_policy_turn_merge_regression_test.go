@@ -15,7 +15,7 @@ import (
 func TestInboxReplyPolicyOldTurnCannotPublishAfterNewContentClassificationLegacySchema(t *testing.T) {
 	h, _, it := handledHub(t)
 	h.setConfig(func(c *assistantwire.InboxConfig) { c.ReplyPolicy = legacyReplyPolicyTestConfig() })
-	h.in.model = fakeModel(t, `{"category":"ordinary_coordination"}`)
+	h.in.setModel(fakeModel(t, `{"category":"ordinary_coordination"}`))
 	h.inbox.mu.Lock()
 	oldTurn := it.Agent.ProcessingTurn
 	if oldTurn == "" {
@@ -155,7 +155,7 @@ func TestInboxReplyPolicyCollectionFollowMergedAppliesBothMembersNewestFirst(t *
 func TestInboxReplyPolicyOldTurnCannotPublishAfterNewContentClassification(t *testing.T) {
 	h, _, it := handledHub(t)
 	h.setConfig(func(c *assistantwire.InboxConfig) { c.ReplyPolicy = replyPolicyTestConfig() })
-	h.in.model = fakeModel(t, `{"category":"ordinary_coordination"}`)
+	h.in.setModel(fakeModel(t, `{"category":"ordinary_coordination"}`))
 	h.inbox.mu.Lock()
 	oldTurn := it.Agent.ProcessingTurn
 	if oldTurn == "" {

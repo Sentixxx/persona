@@ -43,7 +43,7 @@ func TestLarkCLIFYIItemIsAskedAgainWhenTheOwnerIsMentioned(t *testing.T) {
 	}
 
 	model, calls := captureModel(t, `{"tier":"action","summary":"Approve the budget today","reason":"Asked to approve","urgent":true}`)
-	h.in.model = model
+	h.in.setModel(model)
 	if !h.triageOne(context.Background(), it) {
 		t.Fatal("the new content was not triaged")
 	}

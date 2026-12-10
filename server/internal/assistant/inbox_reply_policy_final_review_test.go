@@ -133,7 +133,7 @@ func TestInboxReplyPolicyWorkbenchOldCardCannotConfirmReplacementLegacySchema(t 
 	it.ReplyClassifiedOf = replyPolicyContentVersion(it)
 	h.inbox.mu.Unlock()
 	finalReviewInstallMirror(h, it, "Replacement draft from another device")
-	h.in.model = fakeModel(t, `{"category":"ordinary_coordination"}`)
+	h.in.setModel(fakeModel(t, `{"category":"ordinary_coordination"}`))
 	action := &botcard.CardAction{}
 	action.Action.Value = actionValue
 	action.Action.FormValue = map[string]any{"text": oldText}
@@ -207,7 +207,7 @@ func TestInboxReplyPolicyOnDemandDraftInheritsHandoffUncertaintyLegacySchema(t *
 		t.Fatalf("first handed-off send error = %v, want uncertain", err)
 	}
 	c.answer(nil)
-	h.in.model = fakeModel(t, text)
+	h.in.setModel(fakeModel(t, text))
 	returned, err := h.draftReply(context.Background(), it.ID, "")
 	if !errors.Is(err, errSuggestionStale) || returned != "" {
 		t.Fatalf("on-demand draft created another authorization for an uncertain physical send: text=%q err=%v", returned, err)
@@ -331,7 +331,7 @@ func TestInboxReplyPolicyWorkbenchOldCardCannotConfirmReplacement(t *testing.T) 
 	}
 	h.inbox.mu.Unlock()
 	finalReviewInstallMirror(h, it, "Replacement draft from another device")
-	h.in.model = fakeModel(t, `{"category":"ordinary_coordination"}`)
+	h.in.setModel(fakeModel(t, `{"category":"ordinary_coordination"}`))
 	action := &botcard.CardAction{}
 	action.Action.Value = actionValue
 	action.Action.FormValue = map[string]any{"text": oldText}

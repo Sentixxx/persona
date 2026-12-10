@@ -31,7 +31,7 @@ func replyPolicyTestConfig() *assistantwire.InboxReplyPolicyConfig {
 
 func TestInboxReplyPolicyClassifiesTwinFirstFYIBeforeQueue(t *testing.T) {
 	h := agentHub(t)
-	h.in.model = fakeModel(t, `{"category":"no_reply"}`)
+	h.in.setModel(fakeModel(t, `{"category":"no_reply"}`))
 	h.setConfig(func(c *assistantwire.InboxConfig) {
 		c.Agent.Enabled = true
 		c.ReplyPolicy = replyPolicyTestConfig()
@@ -59,7 +59,7 @@ func TestInboxReplyPolicyClassifiesTwinFirstFYIBeforeQueue(t *testing.T) {
 func TestInboxReplySuggestionSendGate(t *testing.T) {
 	newDraft := func(t *testing.T) (*inboxHub, *extensionLark, *InboxItem) {
 		h, lark, it := handledHub(t)
-		h.in.model = fakeModel(t, `{"category":"ordinary_coordination"}`)
+		h.in.setModel(fakeModel(t, `{"category":"ordinary_coordination"}`))
 		h.setConfig(func(c *assistantwire.InboxConfig) { c.ReplyPolicy = replyPolicyTestConfig() })
 		{
 			replyPolicyTestSetCategory(it, "ordinary_coordination")
@@ -265,7 +265,7 @@ func TestInboxReplySuggestionSendGate(t *testing.T) {
 		h.in.mu.Lock()
 		h.in.cfg.ReplyPolicy = &assistantwire.InboxReplyPolicyConfig{}
 		h.in.mu.Unlock()
-		h.in.model = fakeModel(t, `{"category":"approval_permission"}`)
+		h.in.setModel(fakeModel(t, `{"category":"approval_permission"}`))
 		edited := "I approve the synthetic legacy request"
 		if _, err := h.actOnSuggestion(context.Background(), it.ID, suggestionReq{Version: 1, Action: suggestConfirm, Text: &edited}, true); err != nil {
 			t.Fatalf("stale cached veto rejected a newly disabled policy: %v", err)
@@ -305,7 +305,7 @@ func TestInboxReplySuggestionSendGate(t *testing.T) {
 		h, lark, it := newDraft(t)
 		it.Context = "Synthetic scheduling context with a conditional request for access: ORIGINAL-AUTHORITY-MARKER"
 		model, calls := captureModel(t, `{"category":"approval_permission"}`)
-		h.in.model = model
+		h.in.setModel(model)
 		edited := "Yes, go ahead: EDIT-ASSENT-MARKER"
 		_, err := h.actOnSuggestion(context.Background(), it.ID, suggestionReq{Version: 1, Action: suggestConfirm, Text: &edited}, true)
 		if !replyPolicyDenied(err) {
@@ -321,7 +321,7 @@ func TestInboxReplySuggestionSendGate(t *testing.T) {
 	})
 	t.Run("owner edit introduces approval", func(t *testing.T) {
 		h, lark, it := newDraft(t)
-		h.in.model = fakeModel(t, `{"category":"approval_permission"}`)
+		h.in.setModel(fakeModel(t, `{"category":"approval_permission"}`))
 		edited := "I approve access and authorize the synthetic request"
 		_, err := h.actOnSuggestion(context.Background(), it.ID, suggestionReq{Version: 1, Action: suggestConfirm, Text: &edited}, true)
 		if err == nil || !replyPolicyDenied(err) {
@@ -336,7 +336,7 @@ func TestInboxReplySuggestionSendGate(t *testing.T) {
 func TestInboxReplyPolicyOnDemandDraftGate(t *testing.T) {
 	t.Run("nil policy keeps the draft transient", func(t *testing.T) {
 		h, _, it := handledHub(t)
-		h.in.model = fakeModel(t, "Legacy transient on-demand draft")
+		h.in.setModel(fakeModel(t, "Legacy transient on-demand draft"))
 		if _, err := h.draftReply(t.Context(), it.ID, ""); err != nil {
 			t.Fatalf("legacy on-demand draft failed: %v", err)
 		}
@@ -356,7 +356,7 @@ func TestInboxReplyPolicyOnDemandDraftGate(t *testing.T) {
 			replyPolicyTestSetPolicyRevision(it, "test-v1")
 		}
 		model, calls := captureModel(t, "Synthetic owner-voice approval")
-		h.in.model = model
+		h.in.setModel(model)
 		// Upstream's /draft contract reports a policy veto as a coded 422 rather than the legacy bare 403.
 		// Keep the pre-model denial assertion and pin the complete coded response instead of accepting either status.
 		code, out := inboxCall(t, h.routes(), "POST", "/api/v1/inbox/"+it.ID+"/draft", `{}`)
@@ -384,8 +384,8 @@ func TestInboxReplyPolicyOnDemandDraftGate(t *testing.T) {
 			replyPolicyTestSetPolicyRevision(it, "test-v1")
 		}
 		model, calls := captureModel(t, "Synthetic draft from the revoked policy revision")
-		h.in.model = fakeModel(t, `{"category":"ordinary_coordination"}`)
-		h.in.models[purposeDraft] = model
+		h.in.setModel(fakeModel(t, `{"category":"ordinary_coordination"}`))
+		h.in.setPurposeModel(purposeDraft, model)
 		next := replyPolicyTestConfig()
 		next.Revision = "test-v2"
 		h.in.mu.Lock()
@@ -429,8 +429,8 @@ func TestInboxReplyPolicyOnDemandDraftGate(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"content": []any{map[string]any{"type": "text", "text": "Stale on-demand draft"}}})
 		}))
 		t.Cleanup(srv.Close)
-		h.in.model = fakeModel(t, `{"category":"ordinary_coordination"}`)
-		h.in.models[purposeDraft] = modelAt(t, srv.URL)
+		h.in.setModel(fakeModel(t, `{"category":"ordinary_coordination"}`))
+		h.in.setPurposeModel(purposeDraft, modelAt(t, srv.URL))
 		if _, err := h.draftReply(t.Context(), it.ID, ""); !errors.Is(err, errSuggestionStale) {
 			t.Fatalf("on-demand draft replaced a newer device draft: %v", err)
 		}
@@ -471,7 +471,7 @@ func TestInboxReplyPolicyOnDemandDraftGate(t *testing.T) {
 			if g == nil || g.Text != text || !replyPolicySnapshotCurrent(it, replyPolicyTestConfig()) {
 				t.Fatalf("on-demand draft has no current policy-bound mirror: agent=%+v suggestion=%+v", it.Agent, currentSuggestion(it))
 			}
-			h.in.model = fakeModel(t, `{"category":"approval_permission"}`)
+			h.in.setModel(fakeModel(t, `{"category":"approval_permission"}`))
 			edited := "I approve the synthetic on-demand permission request"
 			if tc.fromCard {
 				_, err = h.replyInboxFromVersion(t.Context(), it.ID, edited, "feishu-workbench-synthetic-send", true, 1)
@@ -701,7 +701,7 @@ func TestInboxReplyPolicyInstructedDraftClassifiesGeneratedText(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(map[string]any{"content": []any{map[string]any{"type": "text", "text": reply}}})
 			}))
 			t.Cleanup(srv.Close)
-			h.in.model = modelAt(t, srv.URL)
+			h.in.setModel(modelAt(t, srv.URL))
 			text, err := h.draftReply(t.Context(), it.ID, instruction)
 			if tc.denied {
 				if !replyPolicyDenied(err) || text != "" {
@@ -859,7 +859,7 @@ func TestInboxReplyPolicyMergedContextInvalidatesDraft(t *testing.T) {
 		t.Fatalf("merged restricted context called sender: %+v", lark.got)
 	}
 	model, calls := captureModel(t, `{"category":"ordinary_coordination"}`)
-	h.in.model = model
+	h.in.setModel(model)
 	cfg := replyPolicyTestConfig()
 	for _, revision := range []string{"test-v1", "test-v2"} {
 		cfg.Revision = revision
@@ -889,7 +889,7 @@ func TestInboxReplyPolicyMergePropagatesTruncation(t *testing.T) {
 			t.Error("merging an already-truncated member with identical context dropped its truncation boundary")
 		}
 		model, calls := captureModel(t, `{"category":"ordinary_coordination"}`)
-		h.in.model = model
+		h.in.setModel(model)
 		h.classifyInboxReplyPolicies(t.Context(), replyPolicyTestConfig())
 		if replyPolicyTestCategory(it) != "unknown" || replyPolicyTestRoute(it) != "owner_only" || len(calls()) != 0 {
 			t.Fatalf("incomplete member text regained owner-draft authorization: category=%q mode=%q calls=%d", replyPolicyTestCategory(it), replyPolicyTestRoute(it), len(calls()))
@@ -908,7 +908,7 @@ func TestInboxReplyPolicyMergePropagatesTruncation(t *testing.T) {
 		h.inbox.items[member.ID] = member
 		h.inbox.mu.Unlock()
 		model, calls := captureModel(t, `{"category":"ordinary_coordination"}`)
-		h.in.model = model
+		h.in.setModel(model)
 		h.classifyInboxReplyPolicies(t.Context(), replyPolicyTestConfig())
 		if replyPolicyTestCategory(it) != "unknown" || replyPolicyTestRoute(it) != "owner_only" || len(calls()) != 0 {
 			t.Fatalf("pre-upgrade clipped row was authorized from its retained prefix: category=%q mode=%q calls=%d", replyPolicyTestCategory(it), replyPolicyTestRoute(it), len(calls()))
@@ -1062,7 +1062,7 @@ func TestInboxReplyPolicyLegacyDraftRejectedWhileSendWaits(t *testing.T) {
 
 func TestInboxReplyPolicyDeniedEditSurvivesConcurrentDisable(t *testing.T) {
 	h, lark, it := handledHub(t)
-	h.in.model = fakeModel(t, `{"category":"approval_permission"}`)
+	h.in.setModel(fakeModel(t, `{"category":"approval_permission"}`))
 	h.setConfig(func(c *assistantwire.InboxConfig) { c.ReplyPolicy = replyPolicyTestConfig() })
 	{
 		replyPolicyTestSetCategory(it, "ordinary_coordination")

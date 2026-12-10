@@ -80,7 +80,7 @@ func TestInboxReplyPolicyEveryRejectedOnDemandDraftStaysRejectedLegacySchema(t *
 		// draft stale. Disable that unrelated delivery so this regression exercises two completed draft/reject cycles.
 		h.setConfig(func(c *assistantwire.InboxConfig) { c.Agent.Enabled = false })
 		for version, generated := range []string{first, second} {
-			h.in.model = fakeModel(t, generated)
+			h.in.setModel(fakeModel(t, generated))
 			saveCalls := 0
 			h.inbox.onDemandDraftSaveHook = func() { saveCalls++ }
 			code, out := inboxCall(t, h.routes(), http.MethodPost, "/api/v1/inbox/"+it.ID+"/draft", `{}`)
@@ -124,7 +124,7 @@ func TestInboxReplyPolicyPublicationCommitCannotReturnReplacedDraftLegacySchema(
 	h, _, it := handledHub(t)
 	replyPolicyReview8OrdinaryItemLegacy(h, it)
 	const generated = "Synthetic on-demand draft replaced during its commit"
-	h.in.model = fakeModel(t, generated)
+	h.in.setModel(fakeModel(t, generated))
 	rejected := make(chan error, 1)
 	h.inbox.onDemandDraftSaveHook = func() {
 		h.inbox.onDemandDraftSaveHook = nil
@@ -190,7 +190,7 @@ func TestInboxReplyPolicyUnexpectedClassifierKeyFailsClosedLegacySchema(t *testi
 	it.Source = "lark"
 	it.Agent = &InboxAgent{State: AgentQueued}
 	h.inbox.items[it.ID] = it
-	h.in.model = fakeModel(t, `{"category":"ordinary_coordination","review":{"category":"approval_permission"}}`)
+	h.in.setModel(fakeModel(t, `{"category":"ordinary_coordination","review":{"category":"approval_permission"}}`))
 	h.classifyInboxReplyPolicies(t.Context(), cfg)
 	before := len(conversationStarts(h.f))
 	h.startInboxAgents(t.Context(), InboxAgentConfig{Enabled: true})
@@ -400,7 +400,7 @@ func TestInboxReplyPolicyInstructedAgentReplacementRequiresTextReviewLegacySchem
 	}
 	toldConv(t, h, instruction)
 	model, calls := captureModel(t, `{"category":"approval_permission"}`)
-	h.in.model = model
+	h.in.setModel(model)
 	const restricted = "Restricted generated Agent replacement requiring text review"
 	_, err := suggestTool(t, h, `{"kind":"agent","text":"`+restricted+`"}`)
 	got := calls()
@@ -635,7 +635,7 @@ func TestInboxReplyPolicyUnexpectedClassifierKeyFailsClosed(t *testing.T) {
 	it.Source = "lark"
 	it.Agent = &InboxAgent{State: AgentQueued}
 	h.inbox.items[it.ID] = it
-	h.in.model = fakeModel(t, `{"category":"ordinary_coordination","review":{"category":"approval_permission"}}`)
+	h.in.setModel(fakeModel(t, `{"category":"ordinary_coordination","review":{"category":"approval_permission"}}`))
 	h.classifyInboxReplyPolicies(t.Context(), cfg)
 	before := len(conversationStarts(h.f))
 	h.startInboxAgents(t.Context(), InboxAgentConfig{Enabled: true})
@@ -817,7 +817,7 @@ func TestInboxReplyPolicyInstructedAgentReplacementRequiresTextReview(t *testing
 	}
 	toldConv(t, h, instruction)
 	model, calls := captureModel(t, `{"category":"approval_permission"}`)
-	h.in.model = model
+	h.in.setModel(model)
 	const restricted = "Restricted generated Agent replacement requiring text review"
 	_, err := suggestTool(t, h, `{"kind":"agent","text":"`+restricted+`"}`)
 	got := calls()

@@ -66,7 +66,7 @@ func TestInboxTriageWaitsOutAnExhaustedQuota(t *testing.T) {
 	waitNeedsYouIdle(t, h.Service)
 	var logs logBuffer
 	h.logf = logs.logf
-	h.in.model = ai.New(ai.Config{BaseURL: srv.URL, APIKey: "k", Model: "m"})
+	h.in.setModel(ai.New(ai.Config{BaseURL: srv.URL, APIKey: "k", Model: "m"}))
 	const items = 20
 	for i := range items {
 		id := fmt.Sprintf("lark:g%d:1", i)
@@ -130,7 +130,7 @@ func TestInboxJudgePutOffQuietly(t *testing.T) {
 	h := agentHub(t)
 	var logs logBuffer
 	h.logf = logs.logf
-	h.in.model = ai.New(ai.Config{BaseURL: srv.URL, APIKey: "k", Model: "m"})
+	h.in.setModel(ai.New(ai.Config{BaseURL: srv.URL, APIKey: "k", Model: "m"}))
 	for _, id := range []string{"x", "y"} {
 		it := actionItem(id, time.Now())
 		h.inbox.mu.Lock()

@@ -78,7 +78,7 @@ func TestInboxLinkTaskModelFailure(t *testing.T) {
 	it := actionItem("x", time.Now())
 	it.Agent = &InboxAgent{State: AgentQueued}
 	h.inbox.items[it.ID] = it
-	h.in.model = fakeModel(t, "no json here")
+	h.in.setModel(fakeModel(t, "no json here"))
 	if h.linkTask(context.Background(), it, []prompts.InboxTask{{ID: "todo_1"}}) || it.Agent.TodoID != "" {
 		t.Fatalf("linked on a failed call: %+v", it.Agent)
 	}
@@ -457,7 +457,7 @@ func TestInboxModelsLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := agentHub(t)
-	h.in.model = ai.New(cfg)
+	h.in.setModel(ai.New(cfg))
 	it := &InboxItem{ID: "x", Kind: KindDM, Last: "12", UpdatedAt: time.Now(), Lark: &InboxLark{FeedID: "f1"},
 		Context: "张三（10:02）：你那边 codex 的改动合进 1013 分支了吗？今天下午要封版，合了的话把 MR 发我一下"}
 	h.inbox.items[it.ID] = it
