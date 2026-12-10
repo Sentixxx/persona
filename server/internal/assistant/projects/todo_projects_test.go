@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -189,4 +191,37 @@ func TestTodoEffectiveProjectWireGolden(t *testing.T) {
 			t.Fatalf("existing todo wire changed:\n%s\nwant:\n%s", got, want)
 		}
 	})
+}
+
+func TestTodoProjectFailureKeepsAPIAndToolAvailable(t *testing.T) {
+	dir := t.TempDir()
+	st, err := kb.NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutProject(&kb.Project{Slug: "contract", Name: "Contract", Status: "active"}); err != nil {
+		t.Fatal(err)
+	}
+	store := governedProjectStore{MemStore: &platformtest.MemStore{}, failure: errors.New("binding read unavailable")}
+	var logged atomic.Bool
+	s := assistant.New(assistant.Options{Hub: projectHub{}, Store: func() assistant.Store { return store }, KB: &knowledge.Options{Dir: dir}, Logf: func(format string, _ ...any) {
+		if strings.Contains(format, "using stored attachments") {
+			logged.Store(true)
+		}
+	}})
+	todo := createProjectTodo(t, s, `{"title":"Fallback","project":"contract"}`)
+	before := projects.TodoProjectFallbacks()
+	rows := todoReadRows(t, todoRequest(t, s, "GET", "/api/v1/todos?project=contract", ""))
+	if len(rows) != 1 || !bytes.Contains(rows[0], []byte(`"effective_project_id":"contract"`)) {
+		t.Fatalf("fallback GET=%s", rows)
+	}
+	for _, args := range []string{`{}`, `{"project":"contract"}`} {
+		out := s.Tool(t.Context(), assistant.ToolCall{Name: "todo_list", Arguments: json.RawMessage(args)})
+		if out.IsError || len(out.Content) == 0 || !strings.Contains(out.Content[0].Text, todo.ID) {
+			t.Fatalf("fallback todo_list=%+v", out)
+		}
+	}
+	if projects.TodoProjectFallbacks() <= before || !logged.Load() {
+		t.Fatal("fallback was not counted and logged")
+	}
 }

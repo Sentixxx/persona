@@ -114,10 +114,7 @@ func (s *Service) toolTodoList(ctx context.Context, args json.RawMessage) (strin
 		list = append(list, formatTodo(copyTodoLocked(t)))
 	}
 	s.todos.mu.RUnlock()
-	effective, err := projects.TodoProjects(ctx, s.projects(), list, func(t Todo) (string, string, string) { return t.ID, t.Project, t.DirectionID })
-	if err != nil {
-		return "", err
-	}
+	effective := projects.ReadTodoProjects(ctx, s.projects(), list, func(t Todo) (string, string, string) { return t.ID, t.Project, t.DirectionID })
 	project, err := s.projects().TodoProjectFilter(ctx, a.Project, effective, s.todoProject)
 	if err != nil {
 		return "", err

@@ -13,11 +13,12 @@ import (
 
 type governedProjectStore struct {
 	*platformtest.MemStore
-	bound []proto.SessionTreeNode
+	bound   []proto.SessionTreeNode
+	failure error
 }
 
 func (s governedProjectStore) SessionTreeListByTodo(context.Context, string) ([]proto.SessionTreeNode, error) {
-	return s.bound, nil
+	return s.bound, s.failure
 }
 
 func TestTodoProjectReadsGovernedBindingAndLegacyFilter(t *testing.T) {

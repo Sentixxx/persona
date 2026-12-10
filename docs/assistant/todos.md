@@ -1884,7 +1884,8 @@ several requests, in a stable order, and counts the set as sent only once every 
 ## Project
 
 To-do list and detail reads add `effective_project_id` for grouping without changing the stored `project` or
-`direction_id`. The read follows confirmed, unreleased delivery bindings in `task_links` to their session-tree
+`direction_id`. If project topology or binding reads fail, the read uses each to-do's stored attachment and logs
+and counts the fallback; unrelated to-do read errors keep their existing behavior. The read follows confirmed, unreleased delivery bindings in `task_links` to their session-tree
 nodes. It chooses the nearest catalog project common to all bound nodes' ancestry, including a bound project
 node itself. One worker under a nested project inherits that project; workers in sibling projects inherit their
 nearest shared project ancestor. Bindings in unrelated projects, or a path with no project, use the to-do's own

@@ -66,10 +66,7 @@ func (s *Service) collectTodoReadRows(ctx context.Context, briefs, resultReports
 		}
 	}
 	s.todos.mu.RUnlock()
-	effective, err := projects.TodoProjects(ctx, s.projects(), list, func(t listedTodo) (string, string, string) { return t.ID, t.Project, t.DirectionID })
-	if err != nil {
-		return nil, err
-	}
+	effective := projects.ReadTodoProjects(ctx, s.projects(), list, func(t listedTodo) (string, string, string) { return t.ID, t.Project, t.DirectionID })
 	for i := range list {
 		list[i].EffectiveProjectID = effective[list[i].ID]
 	}
