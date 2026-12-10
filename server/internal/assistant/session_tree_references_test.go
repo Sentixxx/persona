@@ -549,6 +549,14 @@ func questionRouteWrite(lhs, rhs ast.Expr, fn string) bool {
 		value, _ := rhs.(*ast.Ident)
 		return value == nil || value.Name != "nil"
 	case "ladder":
+		// Copying a route for a read-only snapshot (finished, 73d16be691) clones the same ladder: not a route write.
+		if call, ok := rhs.(*ast.CallExpr); ok && len(call.Args) == 1 {
+			if clone, ok := call.Fun.(*ast.SelectorExpr); ok && clone.Sel.Name == "Clone" {
+				if from, ok := call.Args[0].(*ast.SelectorExpr); ok && from.Sel.Name == "ladder" {
+					return false
+				}
+			}
+		}
 		return true
 	case "step":
 		// The progress tracker also has a step field for its plan checklist.
