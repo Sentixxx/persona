@@ -1,7 +1,4 @@
--                    DELETE /api/v1/projects/{id}/issues/{issue_id}
 # Every route of the hub (as registered) and the scope an extension's token needs for it; - is full credentials only.
--                    GET /api/v1/projects/workspaces/list
--                    GET /api/v1/projects/{id}/workspace
 # Kept by TestRouteScopes (hub/route_scopes_test.go); PERSONA_UPDATE_ROUTE_SCOPES=1 rewrites it.
 -                    /
 -                    /api/
@@ -115,6 +112,7 @@ inbox.write          DELETE /api/v1/inbox/policies/{id}
 -                    DELETE /api/v1/model-profiles
 -                    DELETE /api/v1/model-profiles/{id}
 -                    DELETE /api/v1/project-rules/{id}
+-                    DELETE /api/v1/projects/{id}/issues/{issue_id}
 push.grading         DELETE /api/v1/push/grading/layer
 -                    DELETE /api/v1/push/web/{device}
 -                    DELETE /api/v1/recordings/{id}
@@ -473,8 +471,10 @@ machines.read        GET /api/v1/machines/{mid}/stat
 -                    GET /api/v1/projects
 -                    GET /api/v1/projects/assignments
 -                    GET /api/v1/projects/unsorted
+-                    GET /api/v1/projects/workspaces/list
 -                    GET /api/v1/projects/{id}
 -                    GET /api/v1/projects/{id}/members
+-                    GET /api/v1/projects/{id}/workspace
 notify               GET /api/v1/push/grading
 push.grading         GET /api/v1/push/grading/layer
 notify               GET /api/v1/push/intercepts

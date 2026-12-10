@@ -133,11 +133,11 @@ export interface ProjectWorkspaceResponse {
 }
 
 export function listProjectFolders(): Promise<ProjectsListResponse> {
-  return api<ProjectsListResponse>("/api/v1/projects/workspaces/list");
+  return api<ProjectsListResponse>("/projects/workspaces/list");
 }
 
 export function getProjectFolderWorkspace(projectId: string): Promise<ProjectWorkspaceResponse> {
-  return api<ProjectWorkspaceResponse>(`/api/v1/projects/${encodeURIComponent(projectId)}/workspace`);
+  return api<ProjectWorkspaceResponse>(`/projects/${encodeURIComponent(projectId)}/workspace`);
 }
 
 export function createProjectIssue(
@@ -148,9 +148,9 @@ export function createProjectIssue(
     done_when?: string[];
   } & Partial<IssueAssignment>,
 ): Promise<{ issue: ProjectIssue; dispatch: string }> {
-  return api(`/api/v1/projects/${encodeURIComponent(projectId)}/issues`, {
+  return api(`/projects/${encodeURIComponent(projectId)}/issues`, {
     method: "POST",
-    body: JSON.stringify(payload),
+    json: payload,
   });
 }
 
@@ -159,14 +159,14 @@ export function updateProjectIssue(
   issueId: string,
   payload: { done?: boolean; title?: string; notes?: string; project_id?: string; done_when?: string[] },
 ): Promise<{ issue: ProjectIssue }> {
-  return api(`/api/v1/projects/${encodeURIComponent(projectId)}/issues/${encodeURIComponent(issueId)}`, {
+  return api(`/projects/${encodeURIComponent(projectId)}/issues/${encodeURIComponent(issueId)}`, {
     method: "PATCH",
-    body: JSON.stringify(payload),
+    json: payload,
   });
 }
 
 export function deleteProjectIssue(projectId: string, issueId: string): Promise<{ deleted: boolean }> {
-  return api(`/api/v1/projects/${encodeURIComponent(projectId)}/issues/${encodeURIComponent(issueId)}`, {
+  return api(`/projects/${encodeURIComponent(projectId)}/issues/${encodeURIComponent(issueId)}`, {
     method: "DELETE",
   });
 }
@@ -176,9 +176,9 @@ export function assignProjectIssue(
   issueId: string,
   payload: IssueAssignment,
 ): Promise<{ issue: ProjectIssue; dispatch: string }> {
-  return api(`/api/v1/projects/${encodeURIComponent(projectId)}/issues/${encodeURIComponent(issueId)}/assign`, {
+  return api(`/projects/${encodeURIComponent(projectId)}/issues/${encodeURIComponent(issueId)}/assign`, {
     method: "POST",
-    body: JSON.stringify(payload),
+    json: payload,
   });
 }
 
@@ -187,9 +187,9 @@ export function commentProjectIssue(
   issueId: string,
   body: string,
 ): Promise<{ issue: ProjectIssue; delivered: string }> {
-  return api(`/api/v1/projects/${encodeURIComponent(projectId)}/issues/${encodeURIComponent(issueId)}/comment`, {
+  return api(`/projects/${encodeURIComponent(projectId)}/issues/${encodeURIComponent(issueId)}/comment`, {
     method: "POST",
-    body: JSON.stringify({ body }),
+    json: { body },
   });
 }
 
@@ -200,10 +200,10 @@ export function moveProjectSession(
   payload: { target_project_id: string; remember_folder: boolean },
 ): Promise<{ moved: boolean; project_id: string; rule_added: boolean; rule_failed?: boolean }> {
   return api(
-    `/api/v1/projects/${encodeURIComponent(projectId)}/sessions/${encodeURIComponent(machineId)}/${encodeURIComponent(sessionId)}/move`,
+    `/projects/${encodeURIComponent(projectId)}/sessions/${encodeURIComponent(machineId)}/${encodeURIComponent(sessionId)}/move`,
     {
       method: "POST",
-      body: JSON.stringify(payload),
+      json: payload,
     },
   );
 }
@@ -215,10 +215,10 @@ export function promoteProjectSession(
   payload: { title?: string; notes?: string } = {},
 ): Promise<{ issue: ProjectIssue }> {
   return api(
-    `/api/v1/projects/${encodeURIComponent(projectId)}/sessions/${encodeURIComponent(machineId)}/${encodeURIComponent(sessionId)}/promote`,
+    `/projects/${encodeURIComponent(projectId)}/sessions/${encodeURIComponent(machineId)}/${encodeURIComponent(sessionId)}/promote`,
     {
       method: "POST",
-      body: JSON.stringify(payload),
+      json: payload,
     },
   );
 }
