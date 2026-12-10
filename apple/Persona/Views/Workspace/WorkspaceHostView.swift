@@ -212,7 +212,7 @@ private struct WorkspaceLayoutSheet: View {
                 }
             }
             .themedGroupedPage()
-            .disabled(store.isWriting)
+            .disabled(store.isWriting || lockedAttempt)
             .navigationTitle(Text("Customize Layout"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -410,6 +410,8 @@ private struct WorkspaceActionForm: View {
     @State private var optionsError: String?
     @State private var isLoadingOptions = false
     @State private var error: String?
+    @State private var idempotencyKey = UUID().uuidString
+    @State private var lockedAttempt = false
 
     var body: some View {
         NavigationStack {
@@ -435,7 +437,7 @@ private struct WorkspaceActionForm: View {
                 }
             }
             .themedGroupedPage()
-            .disabled(store.isWriting)
+            .disabled(store.isWriting || lockedAttempt)
             .navigationTitle(Text(prompt.label))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -482,11 +484,15 @@ private struct WorkspaceActionForm: View {
 
     private func submit() {
         guard store.presentation?.id == prompt.presentationID else { return }
-        let inputs = prompt.values.merging(values.mapValues(JSONValue.string)) { _, input in input }
+        var inputs = prompt.values.merging(values.mapValues(JSONValue.string)) { _, input in input }
+        if inputs["idempotency_key"] == nil {
+            inputs["idempotency_key"] = .string(idempotencyKey)
+        }
         guard let confirmed = store.prepare(prompt.action, values: inputs) else {
             error = WorkspaceStore.Failure.action.localizedDescription
             return
         }
+        lockedAttempt = true
         Task {
             do {
                 try await store.performConfirmed(confirmed)

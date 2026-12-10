@@ -26,6 +26,9 @@ struct PersonaApp: App {
                 .overlay { HomeGalleryOverlay() } // `-showHomeWidgets YES`: every widget, every size (docs/apple/home-widgets.md)
                 .overlay { ButtonContrastOverlay() } // `-showButtonContrast YES`: secondary buttons on every surface (#6157)
                 #endif
+                #if os(iOS)
+                .modifier(WorkspacePresenter())
+                #endif
                 .environment(model)
                 // A link to one of Persona's pages opens in the app on every screen that has no link handling of its own
                 // (#9926, docs/protocol/deep-links.md); any other link opens as it did.
@@ -35,9 +38,6 @@ struct PersonaApp: App {
                     return .handled
                 })
                 .rootHubLinkSheet($model.linkSheet)
-                #if os(iOS)
-                .modifier(WorkspacePresenter())
-                #endif
                 // A pairing link from outside the app asks before it pairs (#9929).
                 .pairConfirmation($model.pairToConfirm) { model.pairFromLink($0.config) }
                 #if os(iOS)
