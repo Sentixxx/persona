@@ -1033,7 +1033,9 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
         desktopProjectId: projectForDirectory(dir),
         ...target,
         ...launchDisplay,
-        ...newAgentSlots.patch,
+        ...(newAgentSlots.hasSlot
+          ? { launcher: "", model: undefined, effort: undefined, displayLauncher: undefined, displayEngine: undefined, displayModel: undefined, ...newAgentSlots.patch }
+          : newAgentSlots.patch),
         text: snapshot.text,
         attachments: sent,
       });
@@ -1531,6 +1533,19 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
                         </span>
                       )}
                     </span>
+                  ) : newAgentSlots.hasSlot ? (
+                    <button
+                      type="button"
+                      data-testid="new-agent-pool-default-badge"
+                      onClick={() => {
+                        dismiss();
+                        navigate("/pools");
+                      }}
+                      className="inline-flex max-w-full items-center gap-1.5 rounded-pill bg-surface px-2.5 py-1 text-[11.5px] font-medium text-ink-2 shadow-hairline hover:text-ink"
+                    >
+                      <Icon name="layers" size={12} className="shrink-0 text-accent" />
+                      <span className="truncate">{t("execution.pool_new_agent_label")}</span>
+                    </button>
                   ) : (
                     <NewAgentModel
                       mid={mid}
@@ -1633,18 +1648,20 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
                 </Note>
               )}
             </ModelNotes>
-            <div data-testid="new-agent-execution" className="mt-1.5 empty:hidden">
-              <ExecutionCheck
-                machine={mid}
-                launcher={runs}
-                runtime={explicitRoute ? executionRoute.runtime : undefined}
-                channel={explicitRoute ? executionRoute.channel : undefined}
-                model={model}
-                effort={startIsOrchestrator ? "" : effort}
-                onBlocked={setExecBlocked}
-                onPick={(p) => pickModel({ ...p, model: p.model ?? "", effort: p.effort ?? "" })}
-              />
-            </div>
+            {!newAgentSlots.hasSlot && (
+              <div data-testid="new-agent-execution" className="mt-1.5 empty:hidden">
+                <ExecutionCheck
+                  machine={mid}
+                  launcher={runs}
+                  runtime={explicitRoute ? executionRoute.runtime : undefined}
+                  channel={explicitRoute ? executionRoute.channel : undefined}
+                  model={model}
+                  effort={startIsOrchestrator ? "" : effort}
+                  onBlocked={setExecBlocked}
+                  onPick={(p) => pickModel({ ...p, model: p.model ?? "", effort: p.effort ?? "" })}
+                />
+              </div>
+            )}
             {helpLauncher && helpBlock && (
               <LauncherBlockedHelp
                 launcher={helpLauncher}

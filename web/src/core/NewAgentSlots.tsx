@@ -53,7 +53,7 @@ function PatchReporter({ report, children }: { report: (patch: NewAgentLaunchPat
 }
 
 /** `advanced.options`: fields modules add inside New Agent's Advanced options, and their merged launch patch. */
-export function useNewAgentSlots(open: boolean, machineId: string): { patch: NewAgentLaunchPatch; slot: ReactNode } {
+export function useNewAgentSlots(open: boolean, machineId: string): { patch: NewAgentLaunchPatch; slot: ReactNode; hasSlot: boolean } {
   const fillers = useNewAgentSlot("advanced.options", open);
   const [values, setValues] = useState<Record<string, NewAgentLaunchPatch | undefined>>({});
   const fns = useRef(new Map<string, (patch: NewAgentLaunchPatch | undefined) => void>());
@@ -81,5 +81,5 @@ export function useNewAgentSlots(open: boolean, machineId: string): { patch: New
       </PatchReporter>
     </SlotBoundary>
   ));
-  return { patch, slot };
+  return { patch, slot, hasSlot: fillers.length > 0 };
 }

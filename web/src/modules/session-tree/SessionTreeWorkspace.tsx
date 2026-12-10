@@ -3,7 +3,8 @@ import { type ModulePageProps } from "../../core/module-host";
 import { t } from "../../i18n";
 import { exactTime, relativeTime } from "../../lib/relative-time";
 import { navigate } from "../../lib/router";
-import { onHubEvent, refreshTodos, useStore } from "../../lib/store";
+import { resolveNodeDisplayTitle } from "../../lib/session-tree-labels";
+import { getState, onHubEvent, refreshTodos, useStore } from "../../lib/store";
 import type { Todo } from "../../lib/todos";
 import type { StatusMarkState } from "../../lib/types";
 import { Button, cx, Dialog, IconButton, Loading, StatePill, toast } from "../../ui/atoms";
@@ -901,7 +902,7 @@ export function SessionTreeWorkspace({
       setRootOpen(false);
       setRootTitle("");
       setRootPath("");
-      toast(t("session-tree.toast_root_created", { title: created.title || created.session_id }));
+      toast(t("session-tree.toast_root_created", { title: resolveNodeDisplayTitle(created, getState()) }));
       await refresh();
       goTreeRoute([encodeNodeSegment(created)]);
     } catch (err) {
@@ -954,7 +955,7 @@ export function SessionTreeWorkspace({
       setSpawnPath("");
       setSpawnTodoMode("none");
       setSpawnTodoId("");
-      const spawnedTitle = created.title || created.session_id;
+      const spawnedTitle = resolveNodeDisplayTitle(created, getState());
       toast(
         created.todo_id
           ? t("session-tree.toast_spawned_with_todo", { title: spawnedTitle })
@@ -1007,7 +1008,7 @@ export function SessionTreeWorkspace({
         dirty,
         artifact_summary: summary,
       });
-      toast(t("session-tree.toast_state_updated", { title: node.title || node.session_id, state: stateLabel(state) }));
+      toast(t("session-tree.toast_state_updated", { title: resolveNodeDisplayTitle(node, getState()), state: stateLabel(state) }));
       await Promise.all([refresh(), refreshTodos()]);
     } catch (err) {
       toast(err instanceof Error ? err.message : String(err));
@@ -1121,7 +1122,7 @@ export function SessionTreeWorkspace({
                     isLast ? "font-semibold text-ink" : "text-ink-3 hover:text-ink",
                   )}
                 >
-                  {ancestor.title || ancestor.session_id}
+                  {resolveNodeDisplayTitle(ancestor, getState())}
                 </button>
               </span>
             );
@@ -1758,7 +1759,7 @@ export function SessionTreeWorkspace({
         onClose={() => setSpawnOpen(false)}
         title={
           currentNode
-            ? t("session-tree.dialog_spawn_title_under", { title: currentNode.title || currentNode.session_id })
+            ? t("session-tree.dialog_spawn_title_under", { title: resolveNodeDisplayTitle(currentNode, getState()) })
             : t("session-tree.dialog_spawn_title")
         }
         footer={
@@ -1838,7 +1839,7 @@ export function SessionTreeWorkspace({
               <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                 <span className="text-ink-3">
                   {dirContext.owner && nodeKey(dirContext.owner) !== nodeKey(currentNode)
-                    ? t("session-tree.quick_pick_dir_owner", { owner: dirContext.owner.title || dirContext.owner.session_id })
+                    ? t("session-tree.quick_pick_dir_owner", { owner: resolveNodeDisplayTitle(dirContext.owner, getState()) })
                     : t("session-tree.quick_pick_dir")}
                 </span>
                 <button

@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import type { ChatBarPlace, ChatPageProps } from "../../core/module-host";
 import { t } from "../../i18n";
 import { navigate } from "../../lib/router";
+import { resolveNodeDisplayTitle } from "../../lib/session-tree-labels";
+import { getState } from "../../lib/store";
 import { onHubEvent } from "../../lib/store";
 import { Button } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
@@ -75,7 +77,7 @@ export function SessionTreeChatBar({ mid, sid, place }: ChatPageProps & { place:
               }
               className="max-w-[140px] truncate hover:text-ink"
             >
-              {a.title || a.session_id}
+              {resolveNodeDisplayTitle(a, getState())}
             </button>
           </span>
         ))}

@@ -7,13 +7,18 @@ import {
   type ExecutionTopologyView,
 } from "../../lib/execution-pools";
 import { navigate } from "../../lib/router";
+import {
+  resolveNodeDisplayTitle,
+  resolveRootOption,
+  type SessionLabelLookupContext,
+} from "../../lib/session-tree-labels";
 import { refreshTodos, useStore } from "../../lib/store";
+import { byTime } from "../../lib/times";
 import { createTodo } from "../../lib/todos";
 import { useWorkspaceCatalog } from "../../lib/workspace-catalog";
 import { Button, cx, Pill, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import {
-  flattenTree,
   isTerminalState,
   nodeKey,
   nodeMachineDirs,
@@ -52,6 +57,12 @@ export function SessionConfigTab({
   onCancelSubtree,
 }: Props) {
   const machines = useStore((s) => s.machines);
+  const sessions = useStore((s) => s.sessions);
+  const sessionSummaries = useStore((s) => s.sessionSummaries);
+  const lookupCtx = useMemo<SessionLabelLookupContext>(
+    () => ({ sessions, sessionSummaries, machines }),
+    [sessions, sessionSummaries, machines],
+  );
   const todos = useStore((s) => s.todos);
   const { workspaces } = useWorkspaceCatalog(true);
 
@@ -129,7 +140,7 @@ export function SessionConfigTab({
   const handleCreateAndBindTodo = async () => {
     setTodoBusy(true);
     try {
-      const created = await createTodo(node.title || node.session_id, node.description || undefined, undefined, {
+      const created = await createTodo(resolveNodeDisplayTitle(node, lookupCtx), node.description || undefined, undefined, {
         plan: { item_type: "task" },
       });
       await onSaveConfig({
@@ -261,22 +272,40 @@ export function SessionConfigTab({
     }
   };
 
-  // Candidate parents for reparenting (exclude self and current parent).
+  // Candidate parents for reparenting (exclude self and current parent), preserving projections for readable labels.
   const candidateParents = useMemo(() => {
     const selfKey = nodeKey(node);
     const curParentKey = node.parent_machine_id && node.parent_session_id ? `${node.parent_machine_id}/${node.parent_session_id}` : "";
-    const out: SessionTreeNode[] = [];
+    const out: { tv: SessionTreeView; resolved: ReturnType<typeof resolveRootOption>; isProject: boolean; sortTime: string }[] = [];
     const seen = new Set<string>();
-    for (const tree of allTrees) {
-      for (const n of flattenTree(tree)) {
-        const k = nodeKey(n);
-        if (k === selfKey || k === curParentKey || seen.has(k)) continue;
+    const walk = (tv: SessionTreeView) => {
+      const k = nodeKey(tv.node);
+      if (k !== selfKey && k !== curParentKey && !seen.has(k)) {
         seen.add(k);
-        out.push(n);
+        out.push({
+          tv,
+          resolved: resolveRootOption(tv, lookupCtx),
+          isProject: tv.node.kind === "project" || (tv.node.directories?.length ?? 0) > 0,
+          sortTime: tv.projection?.sort_at || tv.node.updated_at || tv.node.created_at || "",
+        });
       }
+      for (const child of tv.children ?? []) {
+        walk(child);
+      }
+    };
+    for (const tree of allTrees) {
+      walk(tree);
     }
-    return out;
-  }, [allTrees, node]);
+    return out.sort((a, b) => {
+      if (a.isProject !== b.isProject) return a.isProject ? -1 : 1;
+      if (a.resolved.hasReadableTitle !== b.resolved.hasReadableTitle) {
+        return a.resolved.hasReadableTitle ? -1 : 1;
+      }
+      const timeCmp = byTime(b.sortTime, a.sortTime);
+      if (timeCmp !== 0) return timeCmp;
+      return a.resolved.title.localeCompare(b.resolved.title);
+    });
+  }, [allTrees, node, lookupCtx]);
 
   const handleAttachParent = async () => {
     if (!reparentTarget) return;
@@ -666,10 +695,9 @@ export function SessionConfigTab({
                 onChange={(e) => setReparentTarget(e.target.value)}
               >
                 <option value="">选择目标父会话…</option>
-                {candidateParents.map((p) => (
-                  <option key={nodeKey(p)} value={`${p.machine_id}::${p.session_id}`}>
-                    {p.title || p.session_id}
-                    {p.directories && p.directories.length > 0 ? ` [项目 · ${p.directories.length} 目录]` : ""}
+                {candidateParents.map(({ tv, resolved }) => (
+                  <option key={nodeKey(tv.node)} value={`${tv.node.machine_id}::${tv.node.session_id}`}>
+                    {resolved.optionLabel}
                   </option>
                 ))}
               </select>

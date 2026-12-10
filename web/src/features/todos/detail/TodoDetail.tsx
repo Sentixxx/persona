@@ -11,6 +11,7 @@ import { defaultManager, MANAGER_HEADER, sameManager } from "../../../lib/manage
 import { plainMarkdown } from "../../../lib/plain-markdown";
 import { composing } from "../../../lib/send-history";
 import { useAgentSessions } from "../../../lib/sessions";
+import { resolveAgentLinkTitle } from "../../../lib/session-tree-labels";
 import { planTaskOf, retryLauncher, retryOnLauncher } from "../../../lib/start-retry";
 import { getState, putTodo, refresh, refreshTodos, useStore } from "../../../lib/store";
 import { reviewState } from "../../../lib/supervision";
@@ -1361,7 +1362,7 @@ export function TodoDetail({
                         className="flex items-center justify-between rounded-control border border-line/60 bg-hover/40 px-3 py-2 text-[12px] text-ink-3"
                       >
                         <div className="min-w-0 flex-1">
-                          <span className="truncate font-medium text-ink-2">{agent.title || agent.session_id}</span>
+                          <span className="truncate font-medium text-ink-2">{resolveAgentLinkTitle(agent, getState())}</span>
                           <div className="text-[11px] text-ink-3">{displaySub}</div>
                         </div>
                         <span className="shrink-0 text-[11px]">{t("todos.left_at", { time: ago(agent.released_at ?? undefined) })}</span>
@@ -1405,7 +1406,7 @@ export function TodoDetail({
                       className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-control border border-line/60 bg-hover/40 px-3 py-2 text-left text-label text-ink-3 transition-colors hover:bg-hover focus-visible:outline-2 focus-visible:outline-accent"
                     >
                       <div className="min-w-0 flex-1">
-                        <span className="block truncate font-medium text-ink-2">{agent.title || agent.session_id}</span>
+                        <span className="block truncate font-medium text-ink-2">{resolveAgentLinkTitle(agent, getState())}</span>
                         <div className="truncate text-submeta text-ink-3">{displaySub}</div>
                       </div>
                       <span className="shrink-0 text-submeta whitespace-nowrap">{t("todos.left_at", { time: ago(agent.released_at ?? undefined) })}</span>
@@ -1417,7 +1418,7 @@ export function TodoDetail({
                       className="flex items-center justify-between rounded-control border border-line/60 bg-hover/40 px-3 py-2 text-label text-ink-3"
                     >
                       <div className="min-w-0 flex-1">
-                        <span className="block truncate font-medium text-ink-2">{agent.title || agent.session_id}</span>
+                        <span className="block truncate font-medium text-ink-2">{resolveAgentLinkTitle(agent, getState())}</span>
                         <div className="truncate text-submeta text-ink-3">{displaySub}</div>
                       </div>
                       <span className="shrink-0 text-submeta whitespace-nowrap">{t("todos.left_at", { time: ago(agent.released_at ?? undefined) })}</span>

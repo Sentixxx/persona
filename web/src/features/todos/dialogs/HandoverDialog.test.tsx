@@ -12,7 +12,7 @@ const machineLaunchersMock = vi.fn(async (..._args: unknown[]) => ({
   default: { provider: "claude", model: "claude-opus-4" },
 }));
 
-let slotState: { patch: NewAgentLaunchPatch; slot: ReactNode } = { patch: {}, slot: null };
+let slotState: { patch: NewAgentLaunchPatch; slot: ReactNode; hasSlot: boolean } = { patch: {}, slot: null, hasSlot: false };
 
 vi.mock("../../../core/NewAgentSlots", () => ({
   useNewAgentSlots: () => slotState,
@@ -65,7 +65,7 @@ describe("HandoverDialog execution pool alignment", () => {
     await initI18n("en");
     launchAgentMock.mockReset();
     machineLaunchersMock.mockClear();
-    slotState = { patch: {}, slot: null };
+    slotState = { patch: {}, slot: null, hasSlot: false };
     host = document.createElement("div");
     document.body.append(host);
     root = createRoot(host);
@@ -90,6 +90,7 @@ describe("HandoverDialog execution pool alignment", () => {
         displayModel: "claude-opus-5",
       },
       slot: <div data-testid="mock-pool-slot">Execution Pool Picker</div>,
+      hasSlot: true,
     };
 
     await act(async () => {
@@ -133,10 +134,11 @@ describe("HandoverDialog execution pool alignment", () => {
     );
   });
 
-  it("keeps manual launcher picker when no pool is selected", async () => {
+  it("hides legacy launcher picker whenever execution pools slot is active", async () => {
     slotState = {
       patch: {},
-      slot: <div data-testid="mock-pool-slot">Manual mode</div>,
+      slot: <div data-testid="mock-pool-slot">Default pool</div>,
+      hasSlot: true,
     };
 
     await act(async () => {
@@ -153,6 +155,30 @@ describe("HandoverDialog execution pool alignment", () => {
     await flush();
 
     expect(document.body.querySelector('[data-testid="mock-pool-slot"]')).not.toBeNull();
+    expect(document.body.querySelector('[data-testid="todo-handoff-launcher"]')).toBeNull();
+    expect(machineLaunchersMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps manual launcher fallback only when no pool slot is registered (core-only)", async () => {
+    slotState = {
+      patch: {},
+      slot: null,
+      hasSlot: false,
+    };
+
+    await act(async () => {
+      root.render(
+        <HandoverDialog
+          open={true}
+          todo={todo}
+          machines={machines}
+          initialMachine="local"
+          onClose={vi.fn()}
+        />,
+      );
+    });
+    await flush();
+
     expect(document.body.querySelector('[data-testid="todo-handoff-launcher"]')).not.toBeNull();
   });
 });

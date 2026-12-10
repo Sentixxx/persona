@@ -55,13 +55,17 @@ export function requestedModelsPage(search: string, hash: string, purpose: strin
 }
 
 /** The pages a hub has, in order: core pages (no Computers before the execution catalog), with each enabled module's
- *  Models page inserted before its `before` core page (or appended when omitted), excluding pages reported missing. */
+ *  Models page inserted before its `before` core page (or appended when omitted), excluding pages reported missing.
+ *  When Execution Pools (`pools`) is active, the legacy `uses` (ModelConfiguration) page is retired in favor of pools & slots. */
 export function availableModelsPages(
   has: { catalog: boolean; missing?: ReadonlySet<string> },
   extras: readonly ModuleModelsPage[] = enabledModelsPages(),
 ): ModelsPage[] {
-  const core: CoreModelsPage[] = has.catalog ? ["connections", "computers", "uses"] : ["connections", "uses"];
   const visible = extras.filter((p) => !has.missing?.has(p.key));
+  const hasPools = visible.some((p) => p.key === "pools");
+  const core: CoreModelsPage[] = has.catalog
+    ? (hasPools ? ["connections", "computers"] : ["connections", "computers", "uses"])
+    : (hasPools ? ["connections"] : ["connections", "uses"]);
   const out: ModelsPage[] = [];
   for (const c of core) {
     for (const e of visible) {

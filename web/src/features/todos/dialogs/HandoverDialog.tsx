@@ -73,7 +73,7 @@ export function HandoverDialog({
   const [launcher, setLauncher] = useState("");
   // Execution Pool slot contributed by enabled modules (same seam as New Agent).
   const newAgentSlots = useNewAgentSlots(open && tab === "new", mid);
-  const usingPool = Boolean(newAgentSlots.patch.pool);
+  const poolManaged = newAgentSlots.hasSlot || Boolean(newAgentSlots.patch.pool);
 
   // For "existing":
   const { sessions: allSessions } = useFullAgentSessions(open);
@@ -105,7 +105,7 @@ export function HandoverDialog({
   }, [open, onlineMachines, eligibleSessions]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || poolManaged) return;
     // another computer's list is not this one's; an empty computer selection clears it
     setLaunchers([]);
     setLaunchersOf("");
@@ -127,7 +127,7 @@ export function HandoverDialog({
       })
       .catch((e) => { if (!controller.signal.aborted) toast(errorText(e), "error"); });
     return () => controller.abort();
-  }, [open, mid]);
+  }, [open, mid, poolManaged]);
 
   const previewCard = useMemo(() => {
     return formatTodoContext(todo.title, todo.notes);
@@ -154,13 +154,13 @@ export function HandoverDialog({
       const fullText = [previewCard, prompt.trim()].filter(Boolean).join("\n\n");
       // It only queues the start and opens the new agent's page, which says how it went: no success toast before the hub
       // has answered (#1856).
-      const inline = !usingPool && launchersOf === JSON.stringify([mid, credentialOwner()])
+      const inline = !poolManaged && launchersOf === JSON.stringify([mid, credentialOwner()])
         ? inlineTextStart(launchers.find((l) => l.name === (launcher || hubDefault?.provider)), currentHosts(machine).default, fullText, 0)
         : undefined;
       launchAgent({
         machineId: mid,
         cwd: cwd.trim(),
-        launcher,
+        launcher: poolManaged ? "" : launcher,
         text: fullText,
         attachments: [],
         todoId: todo.id,
@@ -309,7 +309,7 @@ export function HandoverDialog({
 
             {newAgentSlots.slot}
 
-            {!usingPool && (launchers.length > 0 || hubDefault !== undefined) && (
+            {!poolManaged && (launchers.length > 0 || hubDefault !== undefined) && (
               <div>
                 <label className="mb-1.5 block text-[12px] font-medium text-ink-2">{t("todos.launcher")}</label>
                 <select

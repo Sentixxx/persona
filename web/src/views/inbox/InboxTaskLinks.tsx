@@ -2,7 +2,8 @@ import type { MouseEvent as ReactMouseEvent } from "react";
 import { t } from "../../i18n";
 import { useKnownDefault } from "../../lib/manager-choice";
 import { href, onLinkClick, type Route } from "../../lib/router";
-import { useStore } from "../../lib/store";
+import { resolveAgentLinkTitle } from "../../lib/session-tree-labels";
+import { getState, useStore } from "../../lib/store";
 import type { InboxItem, InboxTodoForward } from "../../lib/inbox";
 import type { Todo } from "../../lib/todos";
 import { cx } from "../../ui/atoms";
@@ -93,10 +94,19 @@ function InboxTaskLinksView({ item, todos, defaultManager, resolveHref, onRouteC
       {tasks.map(({ id: taskID, todo }) => {
         const current = todo?.lineage?.filter((x) => x.current);
         // A current lineage supersedes previous workers, even while the next Agent is starting.
+        const st = getState();
         const agents = current?.length ? current.flatMap((x) => x.machine && x.session_id ? [{
           machine: x.machine, session: x.session_id,
-          title: todo?.agents?.find((a) => a.session_id === x.session_id && a.machine_id === x.machine)?.title || x.agent || x.session_id,
-        }] : []) : (todo?.agents ?? []).filter((x) => !x.released_at && !x.start_error).map((x) => ({ machine: x.machine_id, session: x.session_id, title: x.title || x.session_id }));
+          title: resolveAgentLinkTitle({
+            machine_id: x.machine,
+            session_id: x.session_id,
+            title: todo?.agents?.find((a) => a.session_id === x.session_id && a.machine_id === x.machine)?.title || x.agent,
+          }, st),
+        }] : []) : (todo?.agents ?? []).filter((x) => !x.released_at && !x.start_error).map((x) => ({
+          machine: x.machine_id,
+          session: x.session_id,
+          title: resolveAgentLinkTitle(x, st),
+        }));
         const taskRoute: Route = { name: "todos", id: taskID };
         const title = todo?.title || (fwd?.todo_id === taskID ? fwd.todo_title : undefined) || taskID;
         return <div key={taskID} className="contents">
