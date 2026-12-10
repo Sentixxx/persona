@@ -203,6 +203,11 @@ func TestGraphListCacheFallsBackOnUndecodableRow(t *testing.T) {
 		VALUES ('todo::odd', 'todo', 'odd', '{"count":1}')`); err != nil {
 		t.Fatal(err)
 	}
+	// Any column a filtered query never scanned, not only labels: pgx cannot scan infinity into time.Time.
+	if _, err := d.pool.Exec(ctx, `INSERT INTO nodes (node_id, kind, entity_id, created_at)
+		VALUES ('todo::forever', 'todo', 'forever', 'infinity'::timestamptz)`); err != nil {
+		t.Fatal(err)
+	}
 	for range 2 { // the second call takes the remembered-uncacheable path
 		nodes, err := d.NodeGraph().ListGraphNodes(ctx, nodegraphwire.NodeFilter{Kind: nodegraphwire.KindSession})
 		if err != nil || len(nodes) != 1 || nodes[0].ID != id {
@@ -212,7 +217,7 @@ func TestGraphListCacheFallsBackOnUndecodableRow(t *testing.T) {
 			t.Fatal("unfiltered listing decoded a non-string label")
 		}
 	}
-	if _, err := d.pool.Exec(ctx, `DELETE FROM nodes WHERE node_id = 'todo::odd'`); err != nil {
+	if _, err := d.pool.Exec(ctx, `DELETE FROM nodes WHERE node_id IN ('todo::odd', 'todo::forever')`); err != nil {
 		t.Fatal(err)
 	}
 	if nodes, err := d.NodeGraph().ListGraphNodes(ctx, nodegraphwire.NodeFilter{}); err != nil || len(nodes) == 0 {

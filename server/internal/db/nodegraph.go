@@ -516,6 +516,11 @@ func queryGraphNodes(ctx context.Context, q dbExec, filter nodegraphwire.NodeFil
 		}
 		n, ok, err := scanGraphNode(rows, fields)
 		if err != nil {
+			// A full-listing reload (filterFields set) reads rows a filtered query may never have: any per-row decode
+			// failure, not just labels, lets the cache fall back per filter. Transport errors surface via rows.Err.
+			if filterFields != nil && !errors.Is(err, errGraphNodeDecode) {
+				err = fmt.Errorf("%w: row: %w", errGraphNodeDecode, err)
+			}
 			return nil, err
 		}
 		if ok {
