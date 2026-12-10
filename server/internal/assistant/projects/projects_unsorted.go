@@ -94,7 +94,7 @@ func (c *Component) unsortedProjects(ctx context.Context, kind string, cursor [2
 		if row.State == "held_out" {
 			entry.parent = projectSortKey{}
 		}
-		if row.State == "assigned" || row.State == "held_out" {
+		if row.State == "assigned" { // a held-out session stays in Unsorted: the user kept it there
 			entry.classified = true
 		}
 		if row.SubjectID == "" {
