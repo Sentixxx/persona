@@ -220,6 +220,10 @@ func TestProjectTreeReportWakesManagerAndSiblingsStayHidden(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"worker", "sibling"} {
+		// A session filed before it is seen gets a dormant placeholder node (3d94814233); these two are running.
+		if err := s.registerSessionTreeRows(ctx, []proto.Session{{MachineID: "server", SessionID: id}}); err != nil {
+			t.Fatal(err)
+		}
 		subject := testProjectSubject(t, "session", runtimeListID("server", id))
 		if _, err := store.AssignProject(ctx, subject.Filing(assistantwire.ProjectAssignment{
 			ProjectID: p.ID, State: "assigned", Source: "user", UpdatedAt: time.Now(),
@@ -450,6 +454,9 @@ func TestProjectSupervisorReportPersistsTaskBeforeProjectDelivery(t *testing.T) 
 	}
 	s.superviseTodo(ctx, todo.ID, "main-chat", []string{"Verify"}, 0)
 	if err := s.linkTodoAgent(ctx, todo.ID, "server", "worker", "Worker", "", "claude"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.registerSessionTreeRows(ctx, []proto.Session{{MachineID: "server", SessionID: "worker"}}); err != nil { // a seen session; a filing alone leaves a dormant placeholder (3d94814233)
 		t.Fatal(err)
 	}
 	subject := testProjectSubject(t, "session", runtimeListID("server", "worker"))
