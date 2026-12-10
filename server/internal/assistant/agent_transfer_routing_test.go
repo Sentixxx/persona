@@ -70,7 +70,7 @@ func TestAgentTransferPlanSignalsAndReload(t *testing.T) {
 	if err := again.ensureTodosLoaded(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if got := todoNow(again, task.ID).Supervision; got.Supervisor != "lead1" || got.SupervisorSource != "explicit" {
+	if got := todoNow(again, task.ID).Supervision; got.Supervisor != "lead1" || got.SupervisorSource != "explicit_transfer" {
 		t.Fatalf("reload overwrote explicit assignment: %+v", got)
 	}
 	check(again)
@@ -244,10 +244,10 @@ func TestAgentTransferQueuedOrdinarySignalOnlyReachesNewSupervisor(t *testing.T)
 
 // Persisted provenance has a stable JSON name and is carried by the database row, not a process-local flag.
 func TestAgentTransferAssignmentRowRoundTrip(t *testing.T) {
-	v := &Supervision{Supervisor: "lead1", SupervisorSource: "explicit", UpdatedAt: time.Now()}
+	v := &Supervision{Supervisor: "lead1", SupervisorSource: "explicit_transfer", UpdatedAt: time.Now()}
 	back := supervisionFromRow(v.row("task"))
 	raw, err := json.Marshal(back)
-	if err != nil || back.SupervisorSource != "explicit" || !strings.Contains(string(raw), `"supervisor_source":"explicit"`) {
+	if err != nil || back.SupervisorSource != "explicit_transfer" || !strings.Contains(string(raw), `"supervisor_source":"explicit_transfer"`) {
 		t.Fatalf("assignment lost: %s %v", raw, err)
 	}
 }

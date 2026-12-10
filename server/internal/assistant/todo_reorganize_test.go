@@ -312,7 +312,7 @@ func TestTodoReorganizeIncludeChildrenSubtreeAndTransferSupervision(t *testing.T
 		if got.DirectionID != "lead0002" {
 			t.Fatalf("todo %s direction_id=%q, want lead0002", id, got.DirectionID)
 		}
-		if got.Supervision == nil || got.Supervision.Supervisor != "lead0002" || got.Supervision.SupervisorSource != "explicit" {
+		if got.Supervision == nil || got.Supervision.Supervisor != "lead0002" || got.Supervision.SupervisorSource != "explicit_transfer" {
 			t.Fatalf("todo %s supervision not transferred: %+v", id, got.Supervision)
 		}
 	}

@@ -13,3 +13,9 @@ func IsFormerMain[T any](former []T, id string, session func(T) string) bool {
 	}
 	return false
 }
+
+// IsExplicitTransfer recognizes both persisted spellings of an explicit move.
+// Blank and planning sources retain their existing meanings.
+func IsExplicitTransfer(source string) bool {
+	return source == "explicit" || source == "explicit_transfer"
+}

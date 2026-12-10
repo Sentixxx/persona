@@ -200,10 +200,10 @@ func measure(snapshot db.SupervisorShadowSnapshot, id, stored, source string) (s
 }
 
 func assignmentClass(source string) string {
-	switch source {
-	case "plan":
+	switch {
+	case source == "plan":
 		return "a_dispatch_default"
-	case "explicit":
+	case IsExplicitTransfer(source):
 		return "b_explicit_override"
 	default:
 		return "c_other"

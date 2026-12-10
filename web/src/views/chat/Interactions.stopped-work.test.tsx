@@ -13,7 +13,8 @@ vi.mock("../../lib/ops", () => ({
     return { ok: true };
   }),
 }));
-import { PendingCards } from "./Interactions";
+import { InteractionCard, PendingCards } from "./Interactions";
+import { DecisionCardContext } from "./decision-card";
 import { getState, reset, upsertSession, useStore } from "../../lib/store";
 import { t } from "../../i18n";
 import type { Interaction, Session } from "../../lib/types";
@@ -85,6 +86,32 @@ describe("a stopped Agent's manager work card", () => {
     act(() => button(t("chat-interactions.hand_back")).click());
     await flush();
     expect(calls).toEqual([{ path: "/interactions/work_1/resolve", body: { dismiss: true } }]);
+  });
+
+  it("allows skipping a cancellable work card on a stopped session both inline and in a decision pager", async () => {
+    const cancellable = { ...work, id: "work_skip", can_cancel: true } as Interaction;
+    Object.assign(getState(), { interactions: [cancellable], answered: {} });
+    act(() => root.render(<Dock />));
+    const inlineSkip = button(t("chat-interactions.decision_skip_label"));
+    expect(inlineSkip).toBeDefined();
+    expect(locked(inlineSkip)).toBe(false);
+    act(() => inlineSkip.click());
+    await flush();
+    expect(calls).toEqual([{ path: "/interactions/work_skip/resolve", body: { cancel: true } }]);
+
+    calls.length = 0;
+    Object.assign(getState(), { interactions: [cancellable], answered: {} });
+    act(() => root.render(
+      <DecisionCardContext.Provider value={{ interaction: cancellable, task: false, drafts: new Map(), navigation: null }}>
+        <InteractionCard ix={cancellable} />
+      </DecisionCardContext.Provider>,
+    ));
+    const decisionSkip = host.querySelector<HTMLButtonElement>("[data-decision-actions] button[data-card-answer]")!;
+    expect(decisionSkip?.textContent?.trim()).toBe(t("chat-interactions.decision_skip_label"));
+    expect(locked(decisionSkip)).toBe(false);
+    act(() => decisionSkip.click());
+    await flush();
+    expect(calls).toEqual([{ path: "/interactions/work_skip/resolve", body: { cancel: true } }]);
   });
 
   it("does not enable a permission card on the same stopped session", () => {

@@ -38,7 +38,7 @@ const answer = async (call: Call, body: unknown, status = 200) => act(async () =
 const row = (identifier: string) => [...host.querySelectorAll<HTMLElement>("[data-task-trust-rule]")].find((element) => element.textContent?.includes(identifier))!;
 const clickRow = async (identifier: string) => act(async () => { const node = row(identifier); expect(node).toBeTruthy(); node.querySelector("button")!.click(); });
 const dialog = () => document.querySelector<HTMLElement>('[role="dialog"][aria-modal="true"]')!;
-const render = async () => act(async () => root.render(<AssistantSettings />));
+const render = async () => act(async () => root.render(<AssistantSettings requested="runtime" />));
 const open = async () => click("Manage");
 const load = async (rules: unknown[] = [first, second]) => { await render(); await open(); await answer(reads().at(-1)!, { kinds: rules }); };
 const confirm = async (identifier = first.cwd) => { await clickRow(identifier); await click("Remove rule"); };
@@ -62,7 +62,7 @@ beforeEach(async () => {
 afterEach(async () => { act(() => root.unmount()); host.remove(); document.body.innerHTML = ""; handleUnauthorized(() => {}); vi.unstubAllGlobals(); setToken(""); resetManagerChoice(); await initI18n("zh-Hans"); });
 
 it("offers remembered task rules from the actual assistant settings without changing the default", async () => {
-  await act(async () => root.render(<AssistantSettings />));
+  await act(async () => root.render(<AssistantSettings requested="runtime" />));
   expect(host.textContent).toContain("Remembered auto-start rules");
   expect(trustCalls).toHaveLength(0);
 });
@@ -398,7 +398,7 @@ it("does not transfer an old write failure to a new generation of the same crede
 });
 
 it("survives StrictMode effect replay without admitting duplicate removals", async () => {
-  await act(async () => root.render(<StrictMode><AssistantSettings /></StrictMode>)); await open();
+  await act(async () => root.render(<StrictMode><AssistantSettings requested="runtime" /></StrictMode>)); await open();
   const old = reads()[0]; const latest = reads().at(-1)!;
   if (old !== latest) expect(old.init.signal?.aborted).toBe(true);
   await answer(latest, { kinds: [first] });
@@ -411,7 +411,7 @@ it("survives StrictMode effect replay without admitting duplicate removals", asy
 
 it("does not sign out for an obsolete StrictMode read when the replacement is current", async () => {
   const unauthorized = vi.fn(); handleUnauthorized(unauthorized);
-  await act(async () => root.render(<StrictMode><AssistantSettings /></StrictMode>)); await open();
+  await act(async () => root.render(<StrictMode><AssistantSettings requested="runtime" /></StrictMode>)); await open();
   expect(reads().length).toBeGreaterThan(1);
   await answer(reads()[0], {}, 401); expect(unauthorized).not.toHaveBeenCalled();
   await answer(reads().at(-1)!, {}, 401); expect(unauthorized).toHaveBeenCalledOnce();

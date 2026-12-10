@@ -44,7 +44,7 @@ beforeEach(async () => {
   }));
 });
 afterEach(() => { act(() => root.unmount()); host.remove(); vi.unstubAllGlobals(); });
-async function render() { await act(async () => root.render(<AssistantSettings />)); await flush(); }
+async function render() { await act(async () => root.render(<AssistantSettings requested="runtime" />)); await flush(); }
 
 describe("Settings › Assistant › Runs on (audit item 80)", () => {
   it("says where and with what the main chat runs when the hub reports it", async () => {

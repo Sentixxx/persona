@@ -56,7 +56,7 @@ beforeEach(async () => {
   }));
 });
 afterEach(async () => { act(() => root.unmount()); host.remove(); vi.unstubAllGlobals(); resetManagerChoice(); });
-async function render() { await act(async () => root.render(<AssistantSettings />)); await flush(); }
+async function render() { await act(async () => root.render(<AssistantSettings requested="security" />)); await flush(); }
 
 it("defaults a missing value to runtime protection and saves the selected mode for the current manager", async () => {
   await render();

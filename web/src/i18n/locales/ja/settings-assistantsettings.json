@@ -235,5 +235,14 @@
   "cache_keepalive_current": "{state}・{minutes} 分ごと・最大 {max} 回の更新",
   "work_guide": "仕事用スキルとMCPツールのオンデマンド読込",
   "restore_default": "既定値に戻す",
-  "restore_unconfirmed": "アシスタントの既定設定を確認できませんでした。再読み込みしてからもう一度お試しください。"
+  "restore_unconfirmed": "アシスタントの既定設定を確認できませんでした。再読み込みしてからもう一度お試しください。",
+  "pages_label": "アシスタント設定ページ",
+  "page_memory": "人格と記憶",
+  "page_memory_hint": "あなたに関する情報、記憶ファイル、記憶の調整、スキル。",
+  "page_supervision": "進行管理と会話",
+  "page_supervision_hint": "自律的な進行管理、会話の振る舞い、セッション仕分け、コンテキストディレクトリ絞り込み。",
+  "page_security": "権限とセキュリティ",
+  "page_security_hint": "既定の権限モード、外部送信ルール、常時許可、オーナー承認。",
+  "page_runtime": "ワークスペースと実行",
+  "page_runtime_hint": "ワークスペースと信頼フォルダ、エージェント管理、実行環境、キャッシュ維持。"
 }

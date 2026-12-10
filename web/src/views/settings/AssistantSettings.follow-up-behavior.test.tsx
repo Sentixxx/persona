@@ -77,7 +77,7 @@ afterEach(async () => {
 });
 
 async function render() {
-  await act(async () => root.render(<AssistantSettings />));
+  await act(async () => root.render(<AssistantSettings requested="supervision" />));
   await flush();
 }
 

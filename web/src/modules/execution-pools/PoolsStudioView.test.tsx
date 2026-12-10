@@ -644,7 +644,7 @@ describe("PoolsStudioView local sign-in model alignment", () => {
     await act(async () => { entry!.click(); });
     await flush();
     expect(entry!.getAttribute("aria-pressed")).toBe("true");
-    expect(host.querySelector('[data-testid="pool-slot-group-summary-background"]')?.textContent).toContain("2/3");
+    expect(host.querySelector('[data-testid="pool-slot-group-summary-background"]')?.textContent).toContain("2/5");
     // The pools the slots name say so in the list.
     expect(host.querySelectorAll('[data-testid="pool-usage-badge"]').length).toBe(1);
 

@@ -163,3 +163,47 @@ func TestALaterTurnOfTheSameSessionReplacesItsCard(t *testing.T) {
 		t.Fatalf("withdrawn events %v", got)
 	}
 }
+
+func TestCardOfAHibernatedSessionIsWithdrawn(t *testing.T) {
+	s, f := workService(t)
+	modelErrorCard(t, s, f, "s1")
+	putTestTreeNode(s, proto.SessionTreeNode{MachineID: "box", SessionID: "s1", Hibernated: true})
+	ctx := context.Background()
+	k := [2]string{"box", "s1"}
+	s.cardTick(ctx, s.newWorkView(ctx), k, turnEnd.Add(time.Minute))
+	if cards := s.workCards(); len(cards) != 0 {
+		t.Fatalf("still up for hibernated session: %+v", cards)
+	}
+	if e := entryOf(t, s, "s1"); e.InteractionID != "" || e.Work.InteractionID != "" {
+		t.Fatalf("entry still names the card: %+v", e)
+	}
+	if got := workEventsOf(s, "withdrawn"); len(got) != 1 || got[0]["by"] != "hibernated" {
+		t.Fatalf("withdrawn events %v", got)
+	}
+}
+
+func TestCardOfAReadOnlySessionIsWithdrawnAfterGrace(t *testing.T) {
+	s, f := workService(t)
+	modelErrorCard(t, s, f, "s1")
+	ro := apiErrorTurn("s1", "API Error: 499 status code (no body)")
+	ro.ReadOnlyReason = "history only"
+	f.setSessions("box", ro)
+	ctx := context.Background()
+	k := [2]string{"box", "s1"}
+	now := turnEnd.Add(time.Minute)
+	s.cardTick(ctx, s.newWorkView(ctx), k, now)
+	s.cardTick(ctx, s.newWorkView(ctx), k, now.Add(workCardGoneAfter/2))
+	if len(s.workCards()) != 1 {
+		t.Fatal("withdrawn before read-only grace elapsed")
+	}
+	s.cardTick(ctx, s.newWorkView(ctx), k, now.Add(workCardGoneAfter+time.Second))
+	if cards := s.workCards(); len(cards) != 0 {
+		t.Fatalf("still up for read-only session: %+v", cards)
+	}
+	if e := entryOf(t, s, "s1"); e.InteractionID != "" || e.Work.InteractionID != "" {
+		t.Fatalf("entry still names the card: %+v", e)
+	}
+	if got := workEventsOf(s, "withdrawn"); len(got) != 1 || got[0]["by"] != "gone" {
+		t.Fatalf("withdrawn events %v", got)
+	}
+}

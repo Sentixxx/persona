@@ -237,5 +237,14 @@
   "cache_keepalive_current": "{state} · every {minutes} min · at most {max} refreshes",
   "work_guide": "On-demand work skill and MCP tools",
   "restore_default": "Restore default",
-  "restore_unconfirmed": "The default assistant setting was not confirmed. Reload before trying again."
+  "restore_unconfirmed": "The default assistant setting was not confirmed. Reload before trying again.",
+  "pages_label": "Assistant profile pages",
+  "page_memory": "Persona & Memory",
+  "page_memory_hint": "What the assistant knows about you, memory files, memory tuning, and skills.",
+  "page_supervision": "Supervision & Chat",
+  "page_supervision_hint": "Proactive supervision, conversation flow, session triage, and context directory filtering.",
+  "page_security": "Permissions & Security",
+  "page_security_hint": "Default permission mode, outbound message rules, standing authorizations, and owner approval.",
+  "page_runtime": "Workspace & Runtime",
+  "page_runtime_hint": "Workspace preferences, trusted folders, agent lifecycle, runtime host, and cache keepalive."
 }

@@ -42,6 +42,7 @@ export interface AnswerFrom {
 export function workCardLocalResolution(ix: Interaction, body: Resolution): boolean {
   if (ix.kind !== "question" || ix.tool_name !== "persona_triage") return false;
   if (body.dismiss === true) return Object.keys(body).length === 1;
+  if (body.cancel === true && ix.can_cancel) return Object.keys(body).length === 1;
   const entries = Object.entries(body.answers ?? {}).filter(([, answer]) => answer.trim());
   return Object.keys(body).length === 1 && entries.length > 0 && entries.every(([question, answer]) => {
     const q = ix.questions?.find((candidate) => candidate.question === question);

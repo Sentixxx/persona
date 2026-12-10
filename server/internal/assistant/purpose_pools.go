@@ -24,9 +24,19 @@ import (
 // With no pool, or a pool that runs nothing where the start is going, the purpose's model record is what it runs on,
 // as before pools: a fresh install has none.
 
-// poolPurpose: a purpose whose own model record may name a node execution pool.
+// nodePoolPurpose: a purpose whose own model record may name a node execution pool.
+func nodePoolPurpose(id string) bool {
+	return id == purposeMain || id == "agent.new" || id == purposeSupervise || id == "schedule" || id == purposeMeetingRoom
+}
+
+// apiPoolPurpose: a purpose whose own model record may name an API execution pool.
+func apiPoolPurpose(id string) bool {
+	return id == "kb" || id == "translate"
+}
+
+// poolPurpose: a purpose whose own model record may name an execution pool.
 func poolPurpose(id string) bool {
-	return id == purposeMain || id == "agent.new" || id == purposeSupervise
+	return nodePoolPurpose(id) || apiPoolPurpose(id)
 }
 
 // triagePoolPurpose: an API purpose that runs on SessionRoutingConfig.TriagePoolID while one is set.
@@ -35,7 +45,7 @@ func triagePoolPurpose(id string) bool {
 }
 
 // patchPurposePool reads a model-config patch's pool for purpose id: nil JSON or "" clears it; otherwise it must name
-// a saved node pool, stored by its id.
+// a saved pool matching the purpose's kind (node or API), stored by its id.
 func (s *Service) patchPurposePool(ctx context.Context, id string, raw json.RawMessage) (*proto.ExecutionPoolID, error) {
 	if !poolPurpose(id) {
 		return nil, i18n.Err("assistant-models.err_field_invalid")
@@ -55,7 +65,11 @@ func (s *Service) patchPurposePool(ctx context.Context, id string, raw json.RawM
 	if !ok {
 		return nil, i18n.Err("assistant-execution.err_pool_not_found")
 	}
-	if ep.Kind == proto.ExecutionPoolAPI {
+	if apiPoolPurpose(id) {
+		if ep.Kind != proto.ExecutionPoolAPI {
+			return nil, i18n.Err("assistant-execution.err_pool_not_api", i18n.Args{"pool": v})
+		}
+	} else if ep.Kind == proto.ExecutionPoolAPI {
 		return nil, i18n.Err("assistant-execution.err_pool_not_node", i18n.Args{"pool": v})
 	}
 	id2 := ep.ID
@@ -63,10 +77,10 @@ func (s *Service) patchPurposePool(ctx context.Context, id string, raw json.RawM
 }
 
 // purposeLaunchPool is the node pool a start of purpose id resolves, "" none.
-// Purposes that inherit their launcher record from assistant.main or agent.new also inherit its node pool
+// Purposes that inherit their launcher record from assistant.main, schedule, or agent.new also inherit its node pool
 // unless they carry an explicit model binding of their own.
 func (s *Service) purposeLaunchPool(ctx context.Context, id string) string {
-	if poolPurpose(id) {
+	if nodePoolPurpose(id) {
 		r, err := s.modelRecord(ctx, id)
 		if err != nil {
 			return ""
@@ -80,8 +94,10 @@ func (s *Service) purposeLaunchPool(ctx context.Context, id string) string {
 		return s.purposeLaunchPool(ctx, purposeMain)
 	}
 	parent := ""
-	switch id {
-	case "inbox.agent", purposeLarkAgent:
+	switch {
+	case isTaskPurpose(id):
+		parent = "schedule"
+	case id == "inbox.agent" || id == purposeLarkAgent:
 		parent = "agent.new"
 	default:
 		return ""
@@ -207,6 +223,30 @@ func (s *Service) triagePoolClient(ctx context.Context, id, operation string) (*
 		return nil, ai.Config{}, false
 	}
 	client, c, _, ok := s.apiPoolClient(ctx, poolID, id, operation)
+	return client, c, ok
+}
+
+// purposeAPIPoolClient resolves the API execution pool for purpose id: triagePoolPurpose uses
+// SessionRoutingConfig.TriagePoolID, while apiPoolPurpose categories (kb and its children, translate) use the
+// category's saved modelRecord.Pool unless a child purpose carries its own explicit model override.
+func (s *Service) purposeAPIPoolClient(ctx context.Context, id, operation string) (*ai.Client, ai.Config, bool) {
+	if client, c, ok := s.triagePoolClient(ctx, id, operation); ok {
+		return client, c, true
+	}
+	cat := modelCategoryID(id)
+	if !apiPoolPurpose(cat) {
+		return nil, ai.Config{}, false
+	}
+	if id != cat && ownModelRecord(id) {
+		if r, err := s.modelRecord(ctx, id); err == nil && r.Binding != (ModelBinding{}) {
+			return nil, ai.Config{}, false
+		}
+	}
+	r, err := s.modelRecord(ctx, cat)
+	if err != nil || r.Pool == "" {
+		return nil, ai.Config{}, false
+	}
+	client, c, _, ok := s.apiPoolClient(ctx, r.Pool.String(), id, operation)
 	return client, c, ok
 }
 

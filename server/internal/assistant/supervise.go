@@ -73,7 +73,7 @@ func isStalledReworkKind(kind string) bool {
 // Supervision is a supervised task's ledger, as the apps get it on the todo (supervision).
 type Supervision struct {
 	Supervisor       string             `json:"supervisor"`                  // the conversation currently supervising it
-	SupervisorSource string             `json:"supervisor_source,omitempty"` // "plan" for a planned leader assignment; "explicit" after a move
+	SupervisorSource string             `json:"supervisor_source,omitempty"` // "plan" for a planned leader assignment; "explicit_transfer" after a move (legacy "explicit" stays readable)
 	DoneWhen         []string           `json:"done_when"`
 	Criteria         []db.TodoCriterion `json:"criteria"`
 	ExpectMinutes    int                `json:"expect_minutes,omitempty"`

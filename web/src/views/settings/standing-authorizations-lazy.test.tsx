@@ -21,12 +21,12 @@ import { reportBoundary } from "../../lib/error-hook";
 import { PageBoundary } from "../PageBoundary";
 import { AssistantSettings } from "./AssistantSettings";
 
-const source = readFileSync("src/views/settings/AssistantSettings.tsx", "utf8");
+const source = readFileSync("src/views/settings/persona/SecurityPage.tsx", "utf8");
 
 it("loads standing authorizations only through a dynamic import under PageBoundary and Suspense", () => {
   const imports = [...source.matchAll(/^import[^;]*from\s+["']([^"']+)["']/gm)].map((m) => m[1]);
-  expect(imports).not.toContain("./StandingAuthorizations");
-  expect(source).toMatch(/import\(\s*["']\.\/StandingAuthorizations["']\s*\)/);
+  expect(imports).not.toContain("../StandingAuthorizations");
+  expect(source).toMatch(/import\(\s*["']\.\.\/StandingAuthorizations["']\s*\)/);
   expect(source).toMatch(/<PageBoundary [^\n]*>\s*<Suspense [^\n]*>\s*<StandingAuthorizations /);
 });
 
@@ -49,13 +49,11 @@ it("keeps the other settings groups when the standing authorizations import fail
   const host = document.createElement("div"); document.body.append(host);
   const root = createRoot(host);
   try {
-    await act(async () => root.render(<PageBoundary page="settings"><AssistantSettings /></PageBoundary>));
+    await act(async () => root.render(<PageBoundary page="settings"><AssistantSettings requested="security" /></PageBoundary>));
     await vi.waitFor(() => {
       expect(host.querySelector('[role="alert"]')).not.toBeNull();
       expect(host.querySelectorAll('[role="alert"]')).toHaveLength(1);
-      expect(host.textContent).toContain(t("settings-nav.tab_model_config"));
       expect(host.querySelector(`select[aria-label="${t("settings-assistantsettings.default_permissions")}"]`)).not.toBeNull();
-      expect(host.querySelector("textarea")).not.toBeNull();
       expect(host.querySelector<HTMLSelectElement>(`select[aria-label="${t("settings-outbound.identity")}"]`)?.value).toBe("bot");
       expect(reportBoundary).toHaveBeenCalledWith(expect.objectContaining({ cause: expect.any(TypeError) }), "page_boundary", false, expect.any(String));
     }, { timeout: 20_000 });

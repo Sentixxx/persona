@@ -19,7 +19,7 @@ vi.mock("../../lib/store", () => ({
 }));
 vi.mock("../../ui/atoms", async (original) => ({ ...await original<typeof import("../../ui/atoms")>(), toast: vi.fn() }));
 import { initI18n, t } from "../../i18n";
-import { chooseManager, resetManagerChoice, setRosterDefault } from "../../lib/manager-choice";
+import { resetManagerChoice, setRosterDefault } from "../../lib/manager-choice";
 import { toast } from "../../ui/atoms";
 import { AssistantSettings } from "./AssistantSettings";
 
@@ -60,7 +60,7 @@ beforeEach(async () => {
   }));
 });
 afterEach(async () => { act(() => root.unmount()); host.remove(); vi.unstubAllGlobals(); });
-async function render() { await act(async () => root.render(<AssistantSettings />)); await flush(); }
+async function render() { await act(async () => root.render(<AssistantSettings requested="runtime" />)); await flush(); }
 async function click(node: HTMLElement) { await act(async () => { node.click(); }); await flush(); }
 
 it("shows the hub's value, off by default, beside the other follow-up switches", async () => {
@@ -97,47 +97,25 @@ it("has no row on a hub before it", async () => {
   expect(host.textContent).toContain("Agent follow-up"); // the group's other rows stay
 });
 
-it("deduplicates inbox_todo_forward into a status link to Integrations Data flow under integrations_v2 + inbox_sources", async () => {
+it("hides duplicate inbox_todo_forward control under integrations_v2 + inbox_sources", async () => {
   mockStore.features = ["inbox_sources"];
   stored = { ...stored, integrations_v2: true, inbox_todo_forward: true };
-  await render();
+  await act(async () => root.render(<AssistantSettings requested="supervision" />));
+  await flush();
 
-  const row = host.querySelector<HTMLAnchorElement>('a[data-settings-row="inbox-todo-forward"]');
-  expect(row).not.toBeNull();
+  expect(host.querySelector('[data-settings-row="inbox-todo-forward"]')).toBeNull();
   expect(host.querySelector(`[role="switch"][aria-label="${t("settings-assistantsettings.inbox_todo_forward")}"]`)).toBeNull();
-  expect(row!.textContent).toContain(t("settings-assistantsettings.inbox_todo_forward"));
-  expect(row!.textContent).toContain(t("settings-assistantsettings.inbox_todo_forward_on"));
-  expect(row!.getAttribute("href")).toBe("/settings?tab=integrations&manager=assistant&integration=-sources%40assistant&flow=rules#inbox-todo-forward");
-
-  await click(row!);
-  expect(location.pathname + location.search + location.hash).toBe("/settings?tab=integrations&manager=assistant&integration=-sources%40assistant&flow=rules#inbox-todo-forward");
-
-  // Off state reflects accurately too.
-  stored = { ...stored, inbox_todo_forward: false };
-  act(() => root.render(null));
-  await render();
-  const offRow = host.querySelector<HTMLAnchorElement>('a[data-settings-row="inbox-todo-forward"]')!;
-  expect(offRow.textContent).toContain(t("settings-assistantsettings.inbox_todo_forward_off"));
-});
-
-it("carries the manager parameter and legacy owner on a non-default assistant's Data flow link", async () => {
-  mockStore.features = ["inbox_sources"];
-  chooseManager("work");
-  stored = { ...stored, manager: "work", integrations_v2: true, inbox_todo_forward: false };
-  await render();
-
-  const row = host.querySelector<HTMLAnchorElement>('a[data-settings-row="inbox-todo-forward"]');
-  expect(row).not.toBeNull();
-  expect(row!.getAttribute("href")).toBe("/settings?tab=integrations&manager=work&integration=-sources%40work&flow=rules#inbox-todo-forward");
-  await click(row!);
-  expect(location.pathname + location.search + location.hash).toBe("/settings?tab=integrations&manager=work&integration=-sources%40work&flow=rules#inbox-todo-forward");
 });
 
 it("keeps the original inbox_todo_forward switch when integrations_v2 is off or hub lacks inbox_sources", async () => {
+  const renderSupervision = async () => {
+    await act(async () => root.render(<AssistantSettings requested="supervision" />));
+    await flush();
+  };
   // 1. integrations_v2 is false even when hub supports inbox_sources.
   mockStore.features = ["inbox_sources"];
   stored = { ...stored, integrations_v2: false, inbox_todo_forward: false };
-  await render();
+  await renderSupervision();
   expect(host.querySelector('a[data-settings-row="inbox-todo-forward"]')).toBeNull();
   const sw1 = host.querySelector<HTMLButtonElement>(`[role="switch"][aria-label="${t("settings-assistantsettings.inbox_todo_forward")}"]`);
   expect(sw1).not.toBeNull();
@@ -149,7 +127,7 @@ it("keeps the original inbox_todo_forward switch when integrations_v2 is off or 
   mockStore.features = [];
   stored = { ...stored, integrations_v2: true, inbox_todo_forward: true };
   act(() => root.render(null));
-  await render();
+  await renderSupervision();
   expect(host.querySelector('a[data-settings-row="inbox-todo-forward"]')).toBeNull();
   const sw2 = host.querySelector<HTMLButtonElement>(`[role="switch"][aria-label="${t("settings-assistantsettings.inbox_todo_forward")}"]`);
   expect(sw2).not.toBeNull();

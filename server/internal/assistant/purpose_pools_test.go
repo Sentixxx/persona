@@ -412,3 +412,56 @@ func TestRuntimeMainConversationHonorsPoolOnlyConfig(t *testing.T) {
 		t.Fatal("cross-engine pool-only main conversation must require an explicit switch")
 	}
 }
+
+func TestScheduleMeetingRoomAndAPIPurposePools(t *testing.T) {
+	s, _ := poolRoutingFleet(t)
+	ctx := context.Background()
+
+	savePoolForTest(t, s, "main-pool", `{"launcher":"gw-codex","spec":{"model":"m1","effort":"high"}}`)
+	savePoolForTest(t, s, "sched-pool", `{"launcher":"gw-claude","spec":{"model":"m1","effort":"low"}}`)
+	savePoolForTest(t, s, "api-pool", `{"kind":"api","candidates":[{"spec":{"channel":"legacy.openai","model":"gpt-4o-mini"}}]}`)
+
+	// Main pool is inherited by schedule, task.<id>, and meeting.room when unset.
+	mainRev := purposeOf(t, s, purposeMain).Revision
+	if r := modelRequest(s, "PATCH", purposeMain, fmt.Sprintf(`{"revision":%d,"pool":"main-pool"}`, mainRev)); r.Code != 200 {
+		t.Fatalf("set assistant.main pool = %d %s", r.Code, r.Body)
+	}
+	if got := s.purposeLaunchPool(ctx, "schedule"); got != "main-pool" {
+		t.Fatalf("schedule inherited pool = %q, want main-pool", got)
+	}
+	if got := s.purposeLaunchPool(ctx, "task.morning"); got != "main-pool" {
+		t.Fatalf("task.morning inherited pool = %q, want main-pool", got)
+	}
+	if got := s.purposeLaunchPool(ctx, purposeMeetingRoom); got != "main-pool" {
+		t.Fatalf("meeting.room inherited pool = %q, want main-pool", got)
+	}
+
+	// Setting schedule's own node pool overrides main-pool for schedule and task.<id>, while rejecting API pools.
+	schedRev := purposeOf(t, s, "schedule").Revision
+	if r := modelRequest(s, "PATCH", "schedule", fmt.Sprintf(`{"revision":%d,"pool":"api-pool"}`, schedRev)); r.Code != 400 {
+		t.Fatalf("schedule accepted API pool = %d %s", r.Code, r.Body)
+	}
+	if r := modelRequest(s, "PATCH", "schedule", fmt.Sprintf(`{"revision":%d,"pool":"sched-pool"}`, schedRev)); r.Code != 200 {
+		t.Fatalf("set schedule pool = %d %s", r.Code, r.Body)
+	}
+	if got := s.purposeLaunchPool(ctx, "schedule"); got != "sched-pool" {
+		t.Fatalf("schedule pool = %q, want sched-pool", got)
+	}
+	if got := s.purposeLaunchPool(ctx, "task.morning"); got != "sched-pool" {
+		t.Fatalf("task.morning inherited schedule pool = %q, want sched-pool", got)
+	}
+
+	// kb and translate accept API pools and reject node pools.
+	for _, pid := range []string{"kb", "translate"} {
+		rev := purposeOf(t, s, pid).Revision
+		if r := modelRequest(s, "PATCH", pid, fmt.Sprintf(`{"revision":%d,"pool":"main-pool"}`, rev)); r.Code != 400 {
+			t.Fatalf("%s accepted node pool = %d %s", pid, r.Code, r.Body)
+		}
+		if r := modelRequest(s, "PATCH", pid, fmt.Sprintf(`{"revision":%d,"pool":"api-pool"}`, rev)); r.Code != 200 {
+			t.Fatalf("set %s pool = %d %s", pid, r.Code, r.Body)
+		}
+		if got := purposeOf(t, s, pid).Pool; got != "api-pool" {
+			t.Fatalf("%s GET pool = %q, want api-pool", pid, got)
+		}
+	}
+}

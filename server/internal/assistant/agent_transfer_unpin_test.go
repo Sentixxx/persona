@@ -146,7 +146,7 @@ func (e *unpinEnv) handedBack(s *Service) {
 	cfg := s.settings(e.t.Context())
 	for _, task := range []Todo{e.planned, e.transferred, e.failed} {
 		v := todoNow(s, task.ID).Supervision
-		if v == nil || v.Supervisor != "conv1" || v.SupervisorSource != "explicit" {
+		if v == nil || v.Supervisor != "conv1" || v.SupervisorSource != "explicit_transfer" {
 			e.t.Errorf("%q was not handed to main: %+v", task.Title, v)
 		}
 		for _, kind := range []string{sigReport, sigIdle, sigReview, sigFailed, sigStarted, sigAllStopped} {

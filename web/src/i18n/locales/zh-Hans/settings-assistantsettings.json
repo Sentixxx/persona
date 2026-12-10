@@ -235,5 +235,14 @@
   "cache_keepalive_current": "{state} · 每 {minutes} 分钟 · 最多刷新 {max} 次",
   "work_guide": "按需加载工作技能与 MCP 工具",
   "restore_default": "恢复默认",
-  "restore_unconfirmed": "助手的默认设置未能确认，请重新加载后再试。"
+  "restore_unconfirmed": "助手的默认设置未能确认，请重新加载后再试。",
+  "pages_label": "助手资料分页",
+  "page_memory": "人格与记忆",
+  "page_memory_hint": "助手对你的了解、记忆文件、记忆微调与已启用技能。",
+  "page_supervision": "督办与对话",
+  "page_supervision_hint": "主动督办、对话流行为、会话分拣与上下文目录过滤。",
+  "page_security": "权限与安全",
+  "page_security_hint": "默认权限模式、对外消息规则、常驻授权与口令审批。",
+  "page_runtime": "工作区与运行",
+  "page_runtime_hint": "工作区与可信目录、Agent 生命周期、运行环境与缓存保活。"
 }

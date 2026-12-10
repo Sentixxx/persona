@@ -63,6 +63,7 @@ func TestShadowReportClassesAndAliases(t *testing.T) {
 	}{
 		{"plan", "main", "a_dispatch_default", true},
 		{"explicit", "elsewhere", "b_explicit_override", true},
+		{"explicit_transfer", "elsewhere", "b_explicit_override", true},
 		{"future_source", "main", "c_other", true},
 		{"", "main", "c_other", true},
 		{"plan", "computer/manager-handle", "a_dispatch_default", false},
@@ -85,6 +86,20 @@ func TestShadowReportClassesAndAliases(t *testing.T) {
 				t.Fatal("report mutated its snapshot")
 			}
 		})
+	}
+}
+
+func TestExplicitTransferAndLegacyExplicitKeepTheSameStoredRead(t *testing.T) {
+	host := platformtest.NewBase(t)
+	o := supervisionshadow.NewObserver(time.Now)
+	o.Stop()
+	<-o.Done()
+	for _, source := range []string{"explicit", "explicit_transfer"} {
+		for _, supervisor := range []string{"lead", "box/task-leader", ""} {
+			if got := o.Stored(t.Context(), host, "task", supervisor, source); got != supervisor {
+				t.Fatalf("source %q changed routing identity %q to %q", source, supervisor, got)
+			}
+		}
 	}
 }
 
@@ -190,6 +205,19 @@ func TestFormerMainCompatibility(t *testing.T) {
 		got := supervisionshadow.IsFormerMain(rows, id, func(v former) string { return v.session })
 		if !reflect.DeepEqual(got, id == "old") {
 			t.Fatal("legacy former-Main membership changed")
+		}
+	}
+}
+
+func TestExplicitTransferSourceCompatibility(t *testing.T) {
+	for _, tc := range []struct {
+		source   string
+		explicit bool
+	}{
+		{"explicit", true}, {"explicit_transfer", true}, {"", false}, {"plan", false}, {"future_source", false},
+	} {
+		if got := supervisionshadow.IsExplicitTransfer(tc.source); got != tc.explicit {
+			t.Errorf("source %q: explicit transfer = %v, want %v", tc.source, got, tc.explicit)
 		}
 	}
 }

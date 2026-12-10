@@ -43,6 +43,7 @@
   "err_pool_alias_taken": "别名「{alias}」已被执行能力池「{pool}」占用，请换一个别名。",
   "err_pool_no_ready_machine": "执行能力池「{pool}」里目前没有可用的电脑能运行该任务。",
   "err_pool_not_node": "执行能力池「{pool}」是 API 池，不能用于启动电脑上的 Agent 会话。",
+  "err_pool_not_api": "执行能力池「{pool}」是节点池，不能用于纯 API 调用。",
   "err_pool_saturated": "{pool} 正在运行的任务数已达上限。请等一个任务完成后再试。",
   "err_pools_off": "执行能力池已关闭。要使用能力池，请开启 execution-pools 模块。",
   "err_start_manager_outdated": "请更新管理器，以便使用执行池或实体关联启动会话。",
