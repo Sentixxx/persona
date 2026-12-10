@@ -84,6 +84,14 @@ func (b *bridge) routes() http.Handler {
 	mux.HandleFunc("GET "+api+"/ui/tree-page", b.treePage)
 	mux.HandleFunc("GET "+api+"/ui/tree-node/{id}", b.treeNode)
 	mux.HandleFunc("POST "+api+"/actions/{domain}/{action}", b.action)
+	mux.HandleFunc("GET "+api+"/pools", b.poolCatalog)
+	mux.HandleFunc("PUT "+api+"/pools/{id}", b.writePool)
+	mux.HandleFunc("DELETE "+api+"/pools/{id}", b.writePool)
+	mux.HandleFunc("GET "+api+"/tree", b.readTree)
+	mux.HandleFunc("POST "+api+"/tree/roots", b.writeTree)
+	mux.HandleFunc("PUT "+api+"/tree/config", b.writeTree)
+	mux.HandleFunc("PUT "+api+"/tree/state", b.writeTree)
+	mux.HandleFunc("DELETE "+api+"/tree", b.writeTree)
 	return mux
 }
 

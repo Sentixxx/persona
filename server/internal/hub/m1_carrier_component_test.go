@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/buswire"
+	"github.com/nwverse/persona/server/internal/capbridge"
 	"github.com/nwverse/persona/server/internal/carrier"
 	"github.com/nwverse/persona/server/internal/component"
 	"github.com/nwverse/persona/server/internal/db"
@@ -27,6 +29,19 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
+
+type carrierStartStore struct {
+	*pairStore
+	ops *clientOpsStore
+}
+
+func (s *carrierStartStore) BeginClientOp(ctx context.Context, op db.ClientOp) (*db.ClientOp, bool, error) {
+	return s.ops.BeginClientOp(ctx, op)
+}
+
+func (s *carrierStartStore) FinishClientOp(ctx context.Context, id, state string, result json.RawMessage) error {
+	return s.ops.FinishClientOp(ctx, id, state, result)
+}
 
 func TestConfiguredDevicesOwnerRole(t *testing.T) {
 	h := newTestHub(t)
@@ -63,7 +78,8 @@ func TestM1CarrierAndComponentWithoutAssistant(t *testing.T) {
 	h.cfg.Assistant.External = true
 	h.cfg.DevicesOwner = carrierID
 	h.cfg.Machines = []MachineConfig{{ID: machine, Kind: "link"}}
-	h.store = newPairStore()
+	h.store = &carrierStartStore{pairStore: newPairStore(), ops: &clientOpsStore{ops: make(map[string]db.ClientOp)}}
+	h.listedWait = time.Millisecond
 	store := newMemManagerStore()
 	h.bus.idents = store
 	carrierToken, err := h.createBusToken(ctx, carrierID, "Carrier")
@@ -231,12 +247,26 @@ func TestM1CarrierAndComponentWithoutAssistant(t *testing.T) {
 	stream := dial(link.StreamPath+"?"+url.Values{"id": {open.ID}}.Encode(), nodeToken)
 	line := websocket.NetConn(ctx, stream, websocket.MessageBinary)
 	node := rpc.New("n", line)
-	node.OnRequest = func(_ context.Context, method string, _ json.RawMessage) (any, error) {
+	node.OnRequest = func(_ context.Context, method string, raw json.RawMessage) (any, error) {
 		switch method {
 		case "node.info":
 			return proto.NodeInfo{Hostname: "test-node", OS: "linux", Arch: "amd64"}, nil
 		case "sessions.list":
 			return map[string]any{"sessions": []proto.Session{}}, nil
+		case "session.start":
+			var start struct {
+				Cwd      string `json:"cwd"`
+				Launcher string `json:"launcher"`
+				Parent   string `json:"parent_session_id"`
+				Resume   string `json:"resume_session_id"`
+			}
+			if err := json.Unmarshal(raw, &start); err != nil {
+				return nil, err
+			}
+			if start.Cwd != "/work" || start.Resume == "" && (start.Launcher != "codex" || start.Parent != "root") {
+				t.Errorf("unexpected carrier start: %+v", start)
+			}
+			return map[string]any{"session": proto.Session{SessionID: "started", Cwd: start.Cwd}}, nil
 		default:
 			return map[string]string{"method": method}, nil
 		}
@@ -252,6 +282,30 @@ func TestM1CarrierAndComponentWithoutAssistant(t *testing.T) {
 	var info proto.NodeInfo
 	requireNoError(t, m.call(ctx, "node.info", nil, &info))
 	requireEqual(t, info.Hostname, "test-node", "read RPC through carrier")
+
+	backend, err := capbridge.NewHTTPBackend(base, h.cfg.Token, client)
+	requireNoError(t, err)
+	workspace, err := capbridge.NewLocalBackend(filepath.Join(t.TempDir(), "state.json"), backend)
+	requireNoError(t, err)
+	_, err = workspace.Root(ctx, proto.SessionTreeRootRequest{
+		MachineID: machine, SessionID: "root", Workspace: proto.SessionWorkspaceBinding{Path: "/work"},
+	})
+	requireNoError(t, err)
+	_, err = workspace.Spawn(ctx, proto.SessionTreeSpawnRequest{ParentMachineID: machine, ParentSessionID: "root", Launcher: "codex"})
+	requireNoError(t, err)
+	ref := proto.SessionTreeResumeRequest{Machine: machine, Session: "started"}
+	_, err = workspace.SetNodeState(ctx, capbridge.NodeStateUpdate{
+		SessionTreeStateRequest: proto.SessionTreeStateRequest{MachineID: machine, SessionID: ref.Session, State: proto.SessionTreeStateWaiting},
+		Hibernated: new(true),
+	})
+	requireNoError(t, err)
+	_, err = workspace.Resume(ctx, ref)
+	requireNoError(t, err)
+	placed, err := workspace.Node(ctx, ref)
+	requireNoError(t, err)
+	requireEqual(t, placed.Node.ParentSessionID, "root", "workspace session started through carrier")
+	requireEqual(t, placed.Node.Hibernated, false, "workspace session resumed through carrier")
+
 	requireNoError(t, node.Notify("sessions.revs", map[string]any{"revs": map[string]int{"test-session": 7}}))
 	nextAppEvent("revs")
 
