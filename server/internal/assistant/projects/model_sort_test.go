@@ -592,3 +592,32 @@ func TestProjectModelSorterFallbackForRoutingUsesReserveAndContext(t *testing.T)
 		t.Fatal("SortSessionForRouting must not refile a held_out session")
 	}
 }
+
+// Every session list a machine sends queues all its sessions, so an unfiled session is evaluated on many passes: its
+// first message, which never changes once it exists, is read from the node once, and a session without one yet is
+// asked again.
+func TestProjectModelTextReadsFirstMessageOncePerSession(t *testing.T) {
+	c, h, store, _ := projectModelTestComp(t)
+	h.SetDevices(assistantwire.Device{ID: "box", Online: true, Reachable: true})
+	calls := map[string]int{}
+	h.firstMessage = func(_, id string) (string, bool) {
+		calls[id]++
+		if id == "talked" {
+			return "Water the ferns", true
+		}
+		return "", true
+	}
+	model := func(context.Context, string, string, int) (string, error) { return "", nil }
+	for range 3 {
+		p := testProjectModelPass(t, c, store, 10, model)
+		if first, _ := p.sessionModelText(t.Context(), [2]string{"box", "talked"}, ""); first != "Water the ferns" {
+			t.Fatalf("first message = %q", first)
+		}
+		if first, _ := p.sessionModelText(t.Context(), [2]string{"box", "silent"}, ""); first != "" {
+			t.Fatalf("silent first message = %q", first)
+		}
+	}
+	if calls["talked"] != 1 || calls["silent"] != 3 {
+		t.Fatalf("FirstMessage calls = %v, want talked once and silent every pass", calls)
+	}
+}

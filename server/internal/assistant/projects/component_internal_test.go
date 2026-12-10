@@ -42,6 +42,8 @@ type memProjectHost struct {
 	graph       *nodegraph.MemGraph
 	roles       roleswire.ScopeClient
 	noAutoStart bool
+	// firstMessage answers FirstMessage when set (none otherwise).
+	firstMessage func(machine, id string) (string, bool)
 
 	mu             sync.Mutex
 	settings       SettingsView
@@ -183,7 +185,10 @@ func (h *memProjectHost) DecoratedSession(string, string) (proto.Session, bool) 
 func (h *memProjectHost) SessionsMuted(context.Context, string) ([]proto.Session, map[string]bool, error) {
 	return nil, nil, nil
 }
-func (h *memProjectHost) FirstMessage(context.Context, string, string) (string, bool) {
+func (h *memProjectHost) FirstMessage(_ context.Context, machine, id string) (string, bool) {
+	if h.firstMessage != nil {
+		return h.firstMessage(machine, id)
+	}
 	return "", false
 }
 func (h *memProjectHost) ConversationTitles() map[string]string { return nil }

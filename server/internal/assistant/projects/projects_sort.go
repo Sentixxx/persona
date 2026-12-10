@@ -37,6 +37,38 @@ type projectSortBook struct {
 	rescan   bool
 	pending  map[projectSortKey]proto.Session
 	todoText map[string][2]string // owned by the sorter
+	// firstMessages keeps sessions' first user messages across passes: every session list a machine sends queues
+	// all its sessions, and each unfiled one otherwise had its transcript read again to find a message that never
+	// changes once it exists. Only found messages are kept, so a session without one yet is asked again.
+	firstMessages firstMessageMemo
+}
+
+// firstMessageMemoLimit bounds firstMessageMemo; entries are clipped messages (300 runes), so a full memo is a few
+// megabytes. Reaching it starts over, which costs one transcript read per session again.
+const firstMessageMemoLimit = 8192
+
+type firstMessageMemo struct {
+	mu   sync.Mutex
+	byID map[string]string
+}
+
+func (m *firstMessageMemo) get(id string) (string, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	first, ok := m.byID[id]
+	return first, ok
+}
+
+func (m *firstMessageMemo) put(id, first string) {
+	if first == "" {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.byID == nil || len(m.byID) >= firstMessageMemoLimit {
+		m.byID = make(map[string]string)
+	}
+	m.byID[id] = first
 }
 
 func (c *Component) queueProjectSessions(d assistantwire.DeviceSessions) {

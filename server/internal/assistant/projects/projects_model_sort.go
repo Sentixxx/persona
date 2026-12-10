@@ -282,6 +282,9 @@ func (p *projectSortPass) sessionModelText(ctx context.Context, ref [2]string, s
 	c := p.service
 	key := runtimeListID(ref[0], ref[1])
 	first, cached := p.model.first[key]
+	if !cached {
+		first, cached = c.sorting.firstMessages.get(key)
+	}
 	if st, ok := c.host.Store().(interface {
 		ConversationHistory(context.Context, string, string) (*db.ConversationHistory, error)
 		ConversationItems(context.Context, string, string, string, int, int, int, bool) ([]conversationlog.Item, error)
@@ -308,6 +311,7 @@ func (p *projectSortPass) sessionModelText(ctx context.Context, ref [2]string, s
 	}
 	first = clipRunesTo(first, 300)
 	p.model.first[key] = first
+	c.sorting.firstMessages.put(key, first)
 	return first, summary
 }
 
