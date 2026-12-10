@@ -260,17 +260,6 @@ type SnapshotAsked struct {
 	At       time.Time
 }
 
-// SnapshotEscalatedOutcome is a recent terminal outcome of an ask_escalate card (answered, withdrawn, or expired)
-// surfaced passively in the next live snapshot without proactively waking the assistant.
-type SnapshotEscalatedOutcome struct {
-	InteractionID string
-	SessionTitle  string
-	TodoID        string
-	State         string
-	Answer        string
-	At            time.Time
-}
-
 // SnapshotRoutine is a daily scheduled task (morning brief, evening brief…): its rule, and how its last run went (LastAt zero: it never
 // ran). LastStatus is the run's status (ok / failed / skipped), LastWhy why it failed or was skipped, in short.
 type SnapshotRoutine struct {
@@ -381,10 +370,6 @@ type SnapshotTier struct {
 	Name, Launcher, Model, Effort, Speed, PermissionMode, Description string
 	More                                                              int
 	Aliases                                                           []string
-}
-
-type SnapshotExecutionPool struct {
-	ID, Name string
 }
 
 // Snapshot is the live context a starting assistant gets in its system prompt.
