@@ -13,7 +13,7 @@ func TestTaskAssignmentAndFrameworkInstructions(t *testing.T) {
 	closeoutOn(t, s)
 	prompt := taskHandoffTestStart(t, s, f, "task_plan")
 	instructions, _ := startsOf(f)[0]["task_instructions"].(string)
-	if !strings.HasPrefix(prompt, "Inspect the regression") || strings.Contains(prompt, "<closeout") || instructions == "" || strings.Count(instructions, "<closeout status=") != 1 {
+	if !strings.HasPrefix(prompt, "Inspect the regression") || strings.Contains(prompt, "<closeout") || instructions == "" || strings.Contains(instructions, "<closeout status=") {
 		t.Fatalf("assignment=%q instructions=%q", prompt, instructions)
 	}
 	t.Logf("assignment_bytes=%d framework_bytes=%d", len(prompt), len(instructions))
@@ -38,10 +38,13 @@ func TestTaskAssignmentHasProjectOnceAndKeepsCriteria(t *testing.T) {
 			if !strings.HasPrefix(prompt, task.Prompt) || strings.Count(prompt, "<persona-context") != 1 || strings.Count(prompt, task.Context) != 1 || !strings.Contains(prompt, task.DoneWhen[0]) {
 				t.Fatalf("assignment=%s", prompt)
 			}
-			if modern && (strings.Contains(prompt, "<closeout") || rules == "" || !strings.HasSuffix(attachments, "</attached_images>")) {
+			if strings.Contains(prompt, "<closeout") || strings.Contains(rules, "<closeout status=") { // no closeout form since d55fad9250
+				t.Fatalf("a closeout form is carried: prompt=%s rules=%s", prompt, rules)
+			}
+			if modern && (rules == "" || !strings.HasSuffix(attachments, "</attached_images>")) {
 				t.Fatalf("rules=%s attachments=%s", rules, attachments)
 			}
-			if !modern && (!strings.Contains(prompt, "<closeout") || !strings.HasSuffix(prompt, "</attached_images>")) {
+			if !modern && !strings.HasSuffix(prompt, "</attached_images>") {
 				t.Fatal(prompt)
 			}
 			t.Logf("modern=%v assignment_bytes=%d framework_bytes=%d attachment_bytes=%d", modern, len(prompt), len(rules), len(attachments))

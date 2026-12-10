@@ -21,42 +21,45 @@ func TestWorkReportNegotiatedForEachRecipient(t *testing.T) {
 	s, f := newTaskService(t)
 	s.devs = closeoutDevices{newFleetDevs()}
 	closeoutOn(t, s)
+	// The start prompts carry no form of either kind since d55fad9250; the stop hook's check still asks in the
+	// recipient's own form.
+	none := func(name, prompt string) {
+		t.Helper()
+		if strings.Contains(prompt, "### Persona ") || strings.Contains(prompt, "<closeout status=") {
+			t.Errorf("%s: a closeout form in %q", name, prompt)
+		}
+	}
 	check := func(name, prompt string, markdown bool) {
 		t.Helper()
 		if strings.Contains(prompt, "### Persona ") != markdown || strings.Contains(prompt, "<closeout status=") == markdown {
 			t.Errorf("%s: inconsistent form in %q", name, prompt)
 		}
 	}
-	for _, tc := range []struct{ locale, heading, instruction string }{
-		{"en", "Persona work report", "first three required fields"},
-		{"ja", "Persona 作業報告", "最初の3つの必須項目"},
-		{"zh-Hans", "Persona 工作报告", "前三个必填字段"},
-	} {
-		setAgentLanguage(f, tc.locale)
-		prompt := s.closeoutStart(t.Context(), "box", assistantwire.CloseoutBriefRequest{SessionID: "sample", Cwd: "/work"}).Context
-		if !strings.Contains(prompt, "### "+tc.heading) || !strings.Contains(prompt, tc.instruction) || !strings.Contains(prompt, "- Next:") {
-			t.Errorf("%s instructions: %q", tc.locale, prompt)
+	for _, locale := range []string{"en", "ja", "zh-Hans"} {
+		setAgentLanguage(f, locale)
+		if prompt := s.closeoutStart(t.Context(), "box", assistantwire.CloseoutBriefRequest{SessionID: "sample", Cwd: "/work"}).Context; prompt != "" {
+			t.Errorf("%s: the start hook told %q", locale, prompt)
 		}
 	}
 	for _, id := range []string{"box", "other"} {
-		check("start hook "+id, s.closeoutStart(t.Context(), id, assistantwire.CloseoutBriefRequest{SessionID: "sample", Cwd: "/work"}).Context, id == "box")
+		none("start hook "+id, s.closeoutStart(t.Context(), id, assistantwire.CloseoutBriefRequest{SessionID: "sample", Cwd: "/work"}).Context)
 		check("stop hook "+id, s.closeoutCheck(t.Context(), id, assistantwire.CloseoutCheckRequest{SessionID: "sample"}).Reason, id == "box")
 	}
 	if _, _, err := s.startTaskAgent(t.Context(), &PlanTask{Title: "Sample", Prompt: "Review four examples.", Machine: "box", Cwd: "/code/app"}, false); err != nil {
 		t.Fatal(err)
 	}
-	check("to-do dispatch", f.starts[0]["prompt"].(string), true)
+	none("to-do dispatch", f.starts[0]["prompt"].(string))
 	if _, err := s.runTool(t.Context(), "server", "conv9", "agent_start", json.RawMessage(`{"machine":"box","cwd":"/code/app","prompt":"Review the example."}`)); err != nil {
 		t.Fatal(err)
 	}
-	check("agent_start", f.starts[len(f.starts)-1]["prompt"].(string), true)
+	none("agent_start", f.starts[len(f.starts)-1]["prompt"].(string))
 	d, df, _ := newDispatchService(t, true)
 	d.devs = closeoutDevices{newFleetDevs()}
 	closeoutOn(t, d)
 	if r := dispatchCall(d, "mac", "caller-0001", "dispatch_start", `{"machine":"box","cwd":"/code/app","prompt":"Review the example."}`); r.IsError {
 		t.Fatal(resultText(r))
 	}
-	check("dispatch_start", df.starts[0]["prompt"].(string), true)
+	none("dispatch_start", df.starts[0]["prompt"].(string))
 
 	ask, af := askService(t)
 	askingDevices := newFleetDevs()
