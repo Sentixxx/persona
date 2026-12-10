@@ -217,7 +217,7 @@ func (e *unpinEnv) restartAndRepin() {
 
 func TestUnpinHandsTheDirectionsOpenTasksToMain(t *testing.T) {
 	e := newUnpinEnv(t)
-	e.conversations(proto.StatusIdle) // main and lead1 can take messages: nothing waits for a turn
+	e.conversations(proto.StatusWorking) // lead1 is still at work: its queue holds the moved task's report, and idling it would deliver that to lead1 before the direction ends
 	if w := serve(e.s, "POST", "/api/v1/assistant/directions/lead1/end", ""); w.Code != 200 || !strings.Contains(w.Body.String(), `"ended":true`) {
 		t.Fatalf("unpin: %d %s", w.Code, w.Body)
 	}
@@ -231,7 +231,7 @@ func TestUnpinHandsTheDirectionsOpenTasksToMain(t *testing.T) {
 
 func TestApprovedLeadersChangeHandsTheRemovedDirectionsOpenTasksToMain(t *testing.T) {
 	e := newUnpinEnv(t)
-	e.conversations(proto.StatusIdle)
+	e.conversations(proto.StatusWorking) // see TestUnpinHandsTheDirectionsOpenTasksToMain
 	ctx := t.Context()
 	raw, _ := json.Marshal(map[string]any{"action": "set", "key": "assistant.leaders", "value": []string{"lead2"}})
 	out := make(chan string, 1)
