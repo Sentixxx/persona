@@ -21,6 +21,8 @@ func (s *Service) taskLinkRoutes() {
 	s.handleTask(assistantwire.RouteTaskAddLink, s.writeTaskLink)
 	s.handleTask(assistantwire.RouteTaskUpdateLink, s.writeTaskLink)
 	s.handleTask(assistantwire.RouteTaskRemoveLink, s.removeTaskLink)
+	s.handleTask(assistantwire.RouteTaskConfirmLink, s.writeTaskLink)
+	s.handleTask(assistantwire.RouteTaskRejectLink, s.writeTaskLink)
 }
 
 func (s *Service) taskLinkStore() (db.TaskLinkStore, bool) {
@@ -51,6 +53,12 @@ func (s *Service) getTaskLinks(w http.ResponseWriter, r *http.Request) {
 func (s *Service) writeTaskLink(w http.ResponseWriter, r *http.Request) {
 	st, id, ok := s.taskLinksForRequest(w, r)
 	if !ok {
+		return
+	}
+	if r.PathValue("lid") != "" {
+		linksstore.WriteGovernance(w, r, func(change func(db.TaskLinkStore) (db.TaskLinkRow, error)) (db.TaskLinkRow, error) {
+			return s.changeTaskLink(r.Context(), st, id, change)
+		}, id)
 		return
 	}
 	linksstore.WriteCommand(w, r, func(in assistantwire.TaskLinkInput, create bool) (db.TaskLinkRow, error) {

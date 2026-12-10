@@ -402,6 +402,7 @@ carry their round and outcome information.
 | `GET` or `POST /api/v1/tasks/{id}/gates` | Read `{"gates":[...]}` or bind a gate using `kind` and `target`. Kinds are `todo_done`, `pr_merged` and `manual_wait`. |
 | `POST /api/v1/tasks/{id}/gates/{gid}/satisfy`, `DELETE /api/v1/tasks/{id}/gates/{gid}` | Satisfy a manual gate or remove a gate. Prerequisites on tasks or PRs are settled by their existing observers. A deleted prerequisite leaves the dependent blocked until the gate is explicitly removed. |
 | `GET`, `POST`, `PUT` or `DELETE /api/v1/tasks/{id}/links` | List `{"links":[...]}`. POST uses `kind` and `external_ref` to create one link. PUT uses the link's `id` in its body and replaces its attributes. DELETE takes `?id=<link id>`. POST and PUT return `{"link": {...}}`. |
+| `POST /api/v1/tasks/{id}/links/{lid}/confirm` or `/reject` | Record an explicit owner decision and return `{"link": {...}}`. Rejection retains a tombstone; repeated rejection preserves its time. Confirmation may revive it. |
 | `PUT` or `DELETE /api/v1/tasks/{id}/external-run` | Bind, update or remove the run using the typed Core Task external-run fields. The reply includes the committed task and `changed`. |
 
 Task links have a governed lifecycle, separate from their role or delivery review:
@@ -440,6 +441,25 @@ original result. The receipt identifies the action URL, payload and resolved Man
 using the original action URL when retrying. Legacy creates keep the existing receipt behavior
 for requests that carry images. Legacy clients continue to use their existing pagination and
 write envelopes.
+
+New URL-only matches from open Inbox items to URLs recorded on open to-dos create `inbox_item` links with
+`source_kind=url` and `state=suggested`. The link list includes `state`, `source_kind`, optional `confidence`
+and `rejected_at`. A suggestion does not set the Inbox task pointer, forward input, wake a supervisor or file an
+item. Only a confirmed, unambiguous match enters the existing URL routing path. Rejection also prevents a model
+recheck from reusing that pair, and survives restart; another URL for the same task/item cannot bypass it.
+
+The existing repository-reference path retains its authority: scoped bare issue numbers, a task's recorded
+current/earlier delivery PRs and issues reached through their closing delivery PR still link automatically.
+These references use the existing automatic `forward` source (confirmed, subject to rejection tombstones),
+while additional URL-only matches use `url` (suggested). This adds discovery without downgrading existing references.
+
+Matching is offline and recognizes GitHub/GitLab issue, pull/merge request, commit and compare URLs. Hosts and
+repository paths ignore case; compare refs retain case. Fragments and tracking queries are discarded; GitLab
+compare operands and cross-project/straight comparison options remain meaningful. Entity kinds and commit
+abbreviations remain distinct. Unknown hosts do not match. Enterprise hosts use the manager setting
+`assistant.url_match_hosts`, for example `{"code.example.com":"github","git.example.com:8443":"gitlab"}`.
+Enterprise HTTP/HTTPS and non-default ports remain distinct. Missing configuration enables only public hosts;
+unreadable or invalid configuration authorizes no URL routing. No provider API or new UI is involved.
 
 ## API overview
 

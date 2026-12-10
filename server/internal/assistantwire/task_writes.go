@@ -39,6 +39,8 @@ const (
 	RouteTaskUpdateLink       = "PUT /api/v1/tasks/{id}/links"
 	RouteTaskAddLink          = "POST /api/v1/tasks/{id}/links"
 	RouteTaskRemoveLink       = "DELETE /api/v1/tasks/{id}/links"
+	RouteTaskConfirmLink      = "POST /api/v1/tasks/{id}/links/{lid}/confirm"
+	RouteTaskRejectLink       = "POST /api/v1/tasks/{id}/links/{lid}/reject"
 	RouteTaskPutExternalRun   = "PUT /api/v1/tasks/{id}/external-run"
 	RouteTaskClearExternalRun = "DELETE /api/v1/tasks/{id}/external-run"
 )
@@ -51,6 +53,7 @@ var TaskWriteRoutes = []string{
 	RouteTaskBindAgent, RouteTaskUnbindAgent, RouteTaskListHandoffs, RouteTaskHandoff,
 	RouteTaskListGates, RouteTaskAddGate, RouteTaskSatisfyGate, RouteTaskRemoveGate,
 	RouteTaskListLinks, RouteTaskUpdateLink, RouteTaskAddLink, RouteTaskRemoveLink, RouteTaskPutExternalRun, RouteTaskClearExternalRun,
+	RouteTaskConfirmLink, RouteTaskRejectLink,
 }
 
 func init() {
@@ -138,6 +141,10 @@ func (v *TaskLinkMetadata) UnmarshalJSON(raw []byte) error {
 }
 
 type TaskLinkRecord struct {
+	State           TaskLinkState         `json:"state,omitempty"`
+	SourceKind      TaskLinkSourceKind    `json:"source_kind,omitempty"`
+	Confidence      TaskLinkConfidence    `json:"confidence,omitempty"`
+	RejectedAt      *time.Time            `json:"rejected_at,omitempty"`
 	ID              TaskLinkID            `json:"id"`
 	Kind            TaskLinkKind          `json:"kind"` // Open to providers and modules.
 	ExternalRef     string                `json:"external_ref"`

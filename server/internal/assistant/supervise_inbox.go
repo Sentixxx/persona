@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 
+	"github.com/nwverse/persona/server/internal/assistant/task/links/linksstore"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/prompts"
 )
@@ -85,7 +86,12 @@ func (s *Service) superviseInbox(ctx context.Context, items []*InboxItem, linked
 		active, accepted, needsUser bool
 	}
 	tasks := map[string]recipient{}
-	for _, id := range todos {
+	for i, id := range todos {
+		if st, ok := s.taskLinkStore(); ok && id != "" && !linksstore.InboxAutomation(ctx, st, id, items[i].ID) {
+			todos[i] = ""
+			continue
+		}
+
 		if _, seen := tasks[id]; !seen && id != "" {
 			t, _ := s.todoNow(id)
 			tasks[id] = recipient{

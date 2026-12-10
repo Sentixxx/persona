@@ -8,6 +8,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/inboxterminal"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
+	"github.com/nwverse/persona/server/internal/assistant/task/links/linksstore"
 	"github.com/nwverse/persona/server/internal/assistant/task/projection"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -201,27 +202,16 @@ func (x *inboxTaskIndex) match(it *InboxItem, closes map[string][]uint64) string
 // inboxClosesIndex reads, off the GitHub pull request items the Inbox holds (open or done), which issues of their
 // repository each says it closes: issue ref → pull request numbers. Under b.mu.
 func inboxClosesIndex(items map[string]*InboxItem, excluded func(*InboxItem) bool) map[string][]uint64 {
-	out := map[string][]uint64{}
-	for _, it := range items {
-		if excluded != nil && excluded(it) {
-			continue
+	return projection.InboxClosingPRIndex(items, func(it *InboxItem) (string, string, uint64, bool) {
+		if excluded != nil && excluded(it) || it.Connector == nil || !strings.Contains(it.Connector.URL, "/pull/") {
+			return "", "", 0, false
 		}
-		pr := inboxItemNumber(it)
-		if pr == 0 || it.Connector == nil || !strings.Contains(it.Connector.URL, "/pull/") {
-			continue
-		}
-		repo := inboxScopeOf(it).repo
-		for _, ref := range projection.InboxClosesRefs(it.Title+"\n"+it.Preview+"\n"+it.Context, repo, pr) {
-			if !slices.Contains(out[ref], pr) {
-				out[ref] = append(out[ref], pr)
-			}
-		}
-	}
-	return out
+		return it.Title + "\n" + it.Preview + "\n" + it.Context, inboxScopeOf(it).repo, inboxItemNumber(it), true
+	})
 }
 
-// linkInboxTaskURLs runs before the AI twin's switch: exact task links need neither triage nor a model. Keep
-// existing links, leave ambiguous matches to the judge, and persist new links before notifying their supervisors. An
+// linkInboxTaskURLs runs before the AI twin's switch: URL matches need neither triage nor a model, but remain
+// governed suggestions until explicitly confirmed. Existing repository references keep their confirmed authority. An
 // existing automatic link to an open task is cleared when the item is a reference or no longer fits the task's
 // repository scope (inbox_task_scope.go, #6424).
 func (s *Service) linkInboxTaskURLs(ctx context.Context) {
@@ -251,6 +241,7 @@ func (s *Service) linkInboxTaskURLs(ctx context.Context) {
 		bound: map[string][]string{}, stagePRs: map[string][]string{}, byRef: map[string][]string{}, bare: map[uint64][]Todo{},
 		references: map[string]map[string]bool{},
 	}
+	taskURLs := map[string][]string{}
 	acceptedPRs := map[string]Todo{}
 	followAcceptedPRs := s.inboxSignalsOn(ctx)
 	var tasks []Todo
@@ -308,6 +299,7 @@ func (s *Service) linkInboxTaskURLs(ctx context.Context) {
 			}
 			continue
 		}
+		taskURLs[t.ID] = projection.RecordedTaskURLs(taskText(t), rows)
 		idx.add(t, rows)
 	}
 	b := &s.inbox
@@ -315,13 +307,34 @@ func (s *Service) linkInboxTaskURLs(ctx context.Context) {
 	var writes []*inboxWrite
 	var items []*InboxItem
 	var unlinked []string
-	var closes map[string][]uint64
 	var done []*InboxItem
 	itemVisibilityExcludedLocked := func(it *InboxItem) bool {
 		if providerAllowed != nil && !providerAllowed[it.Source] {
 			return true
 		}
 		return inboxVisibilityWithMembersExcludedLocked(b, it, visCfg)
+	}
+	itemURLs := map[string][]string{}
+	legacyRefs := map[string]string{}
+	b.mu.Lock()
+	closes := inboxClosesIndex(b.items, itemVisibilityExcludedLocked)
+	for _, it := range b.items {
+		if it.open() && !itemVisibilityExcludedLocked(it) && !it.externallyRouted() && inboxTaskLinkEligible(it) {
+			legacyRefs[it.ID] = idx.match(it, closes)
+			itemURLs[it.ID] = []string{it.Title, it.Preview, it.Context}
+			if it.Connector != nil {
+				itemURLs[it.ID] = append(itemURLs[it.ID], it.Connector.URL)
+			}
+		}
+	}
+	b.mu.Unlock()
+	approved := linksstore.LegacyReferences(legacyRefs)
+	if st, ok := s.taskLinkStore(); ok {
+		approved, err = linksstore.SuggestURLs(ctx, s.store(), st, taskURLs, itemURLs, legacyRefs)
+		if err != nil {
+			s.logf("inbox: URL suggestions: %v", err)
+			return // a failed governance read never authorizes a wake
+		}
 	}
 	b.mu.Lock()
 	for _, it := range b.items {
@@ -335,7 +348,14 @@ func (s *Service) linkInboxTaskURLs(ctx context.Context) {
 			continue
 		}
 		if a := it.Agent; a != nil && a.TodoID != "" {
-			if t, ok := indexed[a.TodoID]; ok && t.InboxItem != it.ID && (it.TodoForward == nil || it.TodoForward.TodoID != a.TodoID) {
+			if approved.Blocks(a.TodoID, it.ID) {
+				w := beginWrite(it)
+				a.TodoID = ""
+				b.settle(w)
+				writes = append(writes, w)
+				continue
+			}
+			if t, ok := indexed[a.TodoID]; ok && approved.ForItem(it.ID) != a.TodoID && t.InboxItem != it.ID && (it.TodoForward == nil || it.TodoForward.TodoID != a.TodoID) {
 				repo := inboxScopeOf(it).repo
 				link, thread := inboxItemRefs(it, repo, inboxItemNumber(it))
 				inRepo := t.DoneAt != nil || repo == "" || slices.Contains(idx.bound[link], t.ID) ||
@@ -354,10 +374,7 @@ func (s *Service) linkInboxTaskURLs(ctx context.Context) {
 			}
 		}
 		if it.Agent == nil || it.Agent.TodoID == "" {
-			if closes == nil {
-				closes = inboxClosesIndex(b.items, itemVisibilityExcludedLocked)
-			}
-			id := idx.match(it, closes)
+			id := approved.ForItem(it.ID)
 			if id == "" {
 				if u := inboxOpenPR(it); u != "" {
 					repo, n := inboxScopeOf(it).repo, inboxItemNumber(it)
@@ -365,6 +382,9 @@ func (s *Service) linkInboxTaskURLs(ctx context.Context) {
 					if n != 0 && len(idx.bound[ref]) == 0 && len(idx.stagePRs[ref]) == 0 {
 						id = acceptedPRs[u].ID
 					}
+				}
+				if st, ok := s.taskLinkStore(); ok && id != "" && !linksstore.InboxAutomation(ctx, st, id, it.ID) {
+					id = ""
 				}
 			}
 			if id != "" {
@@ -399,7 +419,7 @@ func (s *Service) linkInboxTaskURLs(ctx context.Context) {
 }
 
 // fileTaskDone replays governed terminal links after the normal Inbox pass. The
-// component also runs at startup and retries deferred/missed transitions. Legacy
+// component also runs at startup and retries deferred/missed transitions.
 // Legacy Agent.TodoID pointers count as confirmed only where no governed pair exists; failed saves retain no receipt.
 func (s *Service) fileTaskDone(ctx context.Context, _ []*InboxItem) {
 	if err := inboxterminal.Replay(ctx, s); err != nil {

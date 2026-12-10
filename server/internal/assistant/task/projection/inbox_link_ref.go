@@ -144,3 +144,21 @@ func InboxPRRef(raw string) string {
 	}
 	return ""
 }
+
+// InboxClosingPRIndex indexes only admitted PR facts, including handled Inbox
+// items. The caller supplies its existing visibility and source projection.
+func InboxClosingPRIndex[T any](items map[string]T, read func(T) (text, repo string, pr uint64, allowed bool)) map[string][]uint64 {
+	out := map[string][]uint64{}
+	for _, item := range items {
+		text, repo, pr, allowed := read(item)
+		if !allowed || pr == 0 {
+			continue
+		}
+		for _, ref := range InboxClosesRefs(text, repo, pr) {
+			if !slices.Contains(out[ref], pr) {
+				out[ref] = append(out[ref], pr)
+			}
+		}
+	}
+	return out
+}

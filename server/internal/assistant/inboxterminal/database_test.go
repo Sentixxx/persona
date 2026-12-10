@@ -13,6 +13,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant"
 	"github.com/nwverse/persona/server/internal/assistant/inboxterminal"
+	"github.com/nwverse/persona/server/internal/assistant/task/links/linksstore"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 )
@@ -86,8 +87,11 @@ func seed(t *testing.T, d *db.DB, mode string) {
 	ctx := t.Context()
 	at := time.Now().Add(-time.Minute).UTC()
 	row := db.TodoRow{ID: "task", Title: "Terminal task", CreatedAt: at, UpdatedAt: at, DoneAt: &at}
-	if mode == "reopened" {
+	if mode == "reopened" || mode == "url-suggested" {
 		row.DoneAt = nil
+	}
+	if mode == "url-suggested" {
+		row.Notes = "https://github.com/example/project/issues/7"
 	}
 	switch mode {
 	case "cancelled":
@@ -99,8 +103,11 @@ func seed(t *testing.T, d *db.DB, mode string) {
 		t.Fatal(err)
 	}
 	it := assistant.InboxItem{ID: "example:terminal", Source: "example", Kind: "dm", Title: "Work", Last: "1", UpdatedAt: at, SettledOf: "inbox-progress:v1:task"}
-	if mode == "legacy" || mode == "suggested" || mode == "rejected" {
+	if mode == "legacy" || mode == "suggested" || mode == "rejected" || mode == "url-suggested" {
 		it.Agent = &assistant.InboxAgent{TodoID: "task"}
+	}
+	if mode == "url-suggested" {
+		it.Connector = &assistant.InboxConnector{URL: row.Notes + "#comment-1"}
 	}
 	if mode == "draft" {
 		it.Agent = &assistant.InboxAgent{Draft: "Reply still owed"}
@@ -119,7 +126,7 @@ func seed(t *testing.T, d *db.DB, mode string) {
 	if err := d.PutInboxItem(ctx, it.ID, raw, at, it.DoneAt); err != nil {
 		t.Fatal(err)
 	}
-	if mode == "legacy" {
+	if mode == "legacy" || mode == "url-suggested" {
 		return
 	} // old binding has no governed row
 	source := "manual"
@@ -278,5 +285,58 @@ func TestReplyHoldDefersWithoutTerminalReceiptPostgres(t *testing.T) {
 	}
 	if storedItem(t, d).DoneAt == nil {
 		t.Fatal("released reply hold did not retry on restart")
+	}
+}
+
+// URL suggestions must never gain terminal authority from an old cached pointer.
+// Owner confirmation and owner unarchive still work through the public APIs.
+func TestURLSuggestionsAndTerminalReplayPostgres(t *testing.T) {
+	d := terminalDB(t)
+	seed(t, d, "url-suggested")
+	if err := d.PutSetting(t.Context(), "assistant", map[string]bool{"tasks_kernel": true}); err != nil {
+		t.Fatal(err)
+	}
+	s := manager(d)
+	row, err := d.GetTodo(t.Context(), "task")
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := storedItem(t, d)
+	approved, err := linksstore.SuggestURLs(t.Context(), d, d.TaskLinks(), map[string][]string{"task": {row.Notes}}, map[string][]string{item.ID: {item.Connector.URL}})
+	if err != nil || approved.ForItem(item.ID) != "" || !approved.Blocks("task", item.ID) {
+		t.Fatalf("suggestion acquired authority: %+v %v", approved, err)
+	}
+	request(t, s, "PATCH", "/api/v1/todos/task", `{"done":true}`)
+	if err := inboxterminal.Replay(t.Context(), manager(d)); err != nil {
+		t.Fatal(err)
+	}
+	if storedItem(t, d).DoneAt != nil {
+		t.Fatal("URL suggestion filed through its legacy pointer")
+	}
+	link, err := d.TaskLinks().Lookup(t.Context(), "task", "inbox_item", item.ID)
+	if err != nil || link.SourceKind != "url" || link.State != "suggested" {
+		t.Fatalf("suggestion=%+v %v", link, err)
+	}
+	path := "/api/v1/tasks/task/links/" + link.ID
+	request(t, s, "POST", path+"/reject", "")
+	if err := inboxterminal.Replay(t.Context(), manager(d)); err != nil {
+		t.Fatal(err)
+	}
+	if storedItem(t, d).DoneAt != nil {
+		t.Fatal("rejected pair filed after restart")
+	}
+	request(t, s, "POST", path+"/confirm", "")
+	if err := inboxterminal.Replay(t.Context(), manager(d)); err != nil {
+		t.Fatal(err)
+	}
+	if storedItem(t, d).DoneAt == nil {
+		t.Fatal("confirmed URL link did not permit filing")
+	}
+	request(t, s, "POST", "/api/v1/inbox/"+item.ID+"/done", `{"done":false}`)
+	if err := inboxterminal.Replay(t.Context(), manager(d)); err != nil {
+		t.Fatal(err)
+	}
+	if it := storedItem(t, d); it.DoneAt != nil || !it.TaskTerminal.OwnerUnarchived {
+		t.Fatal("URL replay overwrote owner unarchive")
 	}
 }

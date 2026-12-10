@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/repository"
+	"github.com/nwverse/persona/server/internal/assistant/task/links/linksstore"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/db"
@@ -1041,6 +1042,9 @@ type todoForwardDelivery struct {
 }
 
 func (s *Service) forwardOneInboxItemToTodo(ctx context.Context, it *InboxItem, snap InboxItem, m todoForwardMatch) {
+	if st, ok := s.taskLinkStore(); ok && !linksstore.InboxAutomation(ctx, st, m.todo.ID, snap.ID) {
+		return
+	}
 	b := &s.inbox
 	b.mu.Lock()
 	stillLegacy := b.items[snap.ID] == it && it.Last == snap.Last && !it.externallyRouted()

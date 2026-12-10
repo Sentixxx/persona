@@ -3,6 +3,7 @@ package assistant
 import (
 	"context"
 	"crypto/rand"
+	"github.com/nwverse/persona/server/internal/assistant/task/links/linksstore"
 	"slices"
 	"strings"
 	"sync"
@@ -662,6 +663,9 @@ func (s *Service) judgeInboxAssociation(ctx context.Context, it *InboxItem, task
 				return "", false, nil
 			}
 			if pr != "" && !s.inboxTaskDeliversPR(ctx, t.ID, pr) {
+				return "", false, nil
+			}
+			if st, ok := s.taskLinkStore(); ok && !linksstore.InboxAutomation(ctx, st, t.ID, it.ID) {
 				return "", false, nil
 			}
 			eventQuote := foldSpace(out.EventEvidence)
