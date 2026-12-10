@@ -55,6 +55,10 @@ const usage = `usage:
   persona-hub manager-code  a one-time code that binds the built-in manager's own service (service mode)
   persona-hub assistant-token
                            print a new bus token for an assistant run elsewhere (hub.json assistant.external)
+  persona-hub component-token <id> [name]
+                           issue or rotate a component bus token and print it
+  persona-hub carrier-token [id] [name]
+                           issue or rotate a carrier bus token and print it (default ID: carrier)
   persona-hub pool|provider|machine|binding|tree|todo …
                            control-plane CLI (run with -h on any subcommand for details)
   persona-hub version [-v]  the version; -v adds the channel and build number`
