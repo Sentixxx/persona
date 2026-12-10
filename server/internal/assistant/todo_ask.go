@@ -69,6 +69,7 @@ type listedTodo struct {
 	ParentTitle            string                            `json:"parent_title,omitempty"`
 	EffectiveDirectionID   string                            `json:"effective_direction_id,omitempty"`
 	EffectiveDirectionName string                            `json:"effective_direction_name,omitempty"`
+	EffectiveProjectID     assistantwire.ProjectID           `json:"effective_project_id,omitempty"`
 }
 
 // askEvidenceLink returns raw when it is a valid http(s) URL and not merely the to-do's own /todos/<id> page.

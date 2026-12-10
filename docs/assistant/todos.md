@@ -1883,6 +1883,20 @@ several requests, in a stable order, and counts the set as sent only once every 
 
 ## Project
 
+To-do list and detail reads add `effective_project_id` for grouping without changing the stored `project` or
+`direction_id`. The read follows confirmed, unreleased delivery bindings in `task_links` to their session-tree
+nodes. It chooses the nearest catalog project common to all bound nodes' ancestry, including a bound project
+node itself. One worker under a nested project inherits that project; workers in sibling projects inherit their
+nearest shared project ancestor. Bindings in unrelated projects, or a path with no project, use the to-do's own
+stored `project`, then its `direction_id` (mapped to the catalog project when available), then no project. Released
+or rejected bindings do not contribute. The field is omitted when there is no effective project.
+
+`GET /api/v1/todos?project=<id>` and the `todo_list` tool's `project` filter match this effective value, so tree-bound
+work is included even when its stored attachment is empty. The tool also keeps knowledge-base name/alias lookup
+and accepts a catalog manager direction ID. GET narrows rows before pagination; existing counts, board and revision
+metadata still describe the full list. These are read projections only: dispatch, routing and attachment writes
+keep their existing behavior.
+
 #2581. A to-do can belong to one knowledge-base project (`todos.project`, its slug; `todo_project.go`), usually a long-term one standing for an area of the user's work. The knowledge base already keeps these areas with a summary and a timeline; the to-do only points at one.
 
 - **Setting it**: the apps through `POST` / `PATCH /api/v1/todos` (`project`), the assistant through `todo_create` / `todo_update` and each `task_plan` task's `project`. A slug, a name or an alias is accepted (`kb.Engine.FindProject`; a merged project's name leads to the one it went into) and stored as the slug; no live project of that name, or the knowledge base off or not open, is refused. The assistant's CLAUDE.md tells it to set one when the area is clear, reusing an existing project (long-term first) and never making a near-duplicate.
