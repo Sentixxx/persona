@@ -9,8 +9,13 @@ import (
 	"testing"
 	"time"
 
+	"errors"
+	"github.com/nwverse/persona/sdk/go/wire"
+	"github.com/nwverse/persona/server/internal/assistant/task/evidence/evidencestore"
+	"github.com/nwverse/persona/server/internal/assistant/todo/proposal/proposalstore"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
+	"net/http/httptest"
 )
 
 func completeReviewChecks(todo Todo) []ReviewCheck {
@@ -304,5 +309,233 @@ func TestAcceptedReviewUsesCurrentCriteriaAfterScopeChange(t *testing.T) {
 	if res, err := reviewErr(s, todo.ID, map[string]any{"verdict": "accepted", "checks": completeReviewChecks(current)}); err != nil ||
 		!strings.Contains(res, "accepted and closed") {
 		t.Fatalf("accepted the current criteria: %s, %v", res, err)
+	}
+}
+
+// The proposal fixture has no worker to stop and uses the real review, task-state
+// installer and governed observation writer. Its one claim has terminal proof.
+func closeProposalFixture(t *testing.T) (*Service, *db.DB, Todo) {
+	t.Helper()
+	d := todoTestDB(t)
+	s, _ := newQuietServiceOn(t, d)
+	ctx := t.Context()
+	task := supervisedTodo(t, s, "Review the report")
+	proofAt := time.Now().UTC().Add(-2 * time.Second).Truncate(time.Microsecond)
+	_, _, err := s.updateSupervision(ctx, task.ID, func(v *Supervision) bool {
+		v.DoneWhen = []string{"The report is complete"}
+		v.Criteria = db.AlignTodoCriteria(v.DoneWhen, nil)
+		c := &v.Criteria[0]
+		c.State, c.Evidence, c.At = "met", "Reviewed the merged report", &proofAt
+		c.Artifacts = []db.CriterionArtifact{{Kind: "pr", URL: "https://github.com/example/repo/pull/73", HeadOID: "a"}}
+		return true
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	evidencestore.Install()
+	if err := d.ObserveCriterionPR(ctx, "https://github.com/example/repo/pull/73", "merged", "a", proofAt.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	return s, d, todoNow(s, task.ID)
+}
+func proposalSweep(t *testing.T, s *Service, d *db.DB, id string) db.TodoProposalRow {
+	t.Helper()
+	if err := proposalstore.Sweep(t.Context(), treeHost{Service: s}, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := d.TodoProposals(t.Context(), id)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("proposals=%+v %v", rows, err)
+	}
+	return rows[0]
+}
+func proposalAction(t *testing.T, s *Service, task, proposal, action string, in db.TodoProposalAction) *httptest.ResponseRecorder {
+	t.Helper()
+	raw, _ := json.Marshal(in)
+	r := httptest.NewRequest(http.MethodPost, "/api/v1/todos/"+task+"/proposals/"+proposal+"/"+action, strings.NewReader(string(raw)))
+	r.Header.Set(RoleHeader, "full")
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, r)
+	return w
+}
+func TestCloseProposalSweepAndNormalReviewAcceptance(t *testing.T) {
+	s, d, task := closeProposalFixture(t)
+	p := proposalSweep(t, s, d, task.ID)
+	if p.Recipient != "conv1" || p.Status != "pending" || todoNow(s, task.ID).DoneAt != nil {
+		t.Fatalf("sweep closed or misrouted task: %+v", p)
+	}
+	view, err := d.AssistantView(t.Context(), p.Recipient, p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		again := proposalSweep(t, s, d, task.ID)
+		if !reflect.DeepEqual(again, p) {
+			t.Fatal("unchanged sweep wrote proposal")
+		}
+	}
+	currentView, _ := d.AssistantView(t.Context(), p.Recipient, p.ID)
+	if !reflect.DeepEqual(currentView, view) {
+		t.Fatal("unchanged sweep rewrote the card")
+	}
+	action := db.TodoProposalAction{ID: p.ID, Version: p.Version, ResolvedAt: time.Now().UTC()}
+	wrong := action
+	wrong.Version++
+	if got := proposalAction(t, s, task.ID, p.ID, "accept", wrong); got.Code != http.StatusConflict {
+		t.Fatalf("version: %d %s", got.Code, got.Body)
+	}
+	wrong = action
+	wrong.ResolvedAt = p.Watermark.Add(-time.Second)
+	if got := proposalAction(t, s, task.ID, p.ID, "accept", wrong); got.Code != http.StatusConflict {
+		t.Fatalf("watermark: %d %s", got.Code, got.Body)
+	}
+	// An explicit accept still runs the ordinary complete-criteria review gate.
+	wrong = action
+	wrong.Review = json.RawMessage(`{"checks":[]}`)
+	got := proposalAction(t, s, task.ID, p.ID, "accept", wrong)
+	if got.Code != http.StatusConflict || !strings.Contains(got.Body.String(), "has no check") || todoNow(s, task.ID).DoneAt != nil {
+		t.Fatalf("normal review bypassed: %d %s", got.Code, got.Body)
+	}
+	got = proposalAction(t, s, task.ID, p.ID, "accept", action)
+	if got.Code != http.StatusOK {
+		t.Fatalf("accept: %d %s", got.Code, got.Body)
+	}
+	accepted, err := d.TodoProposal(t.Context(), task.ID, p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := todoNow(s, task.ID)
+	if accepted.Status != "accepted" || closed.DoneAt == nil || closed.DoneBy != db.DoneByReview || closed.Supervision.State != reviewAccepted || accepted.ClosedAt == nil || !accepted.ClosedAt.Equal(*closed.DoneAt) {
+		t.Fatalf("normal review receipt missing: %+v %+v", accepted, closed)
+	}
+	undo := db.TodoProposalAction{ID: accepted.ID, Version: accepted.Version, ResolvedAt: time.Now().UTC()}
+	wrong = undo
+	wrong.ID = "proposal_other"
+	if got := proposalAction(t, s, task.ID, p.ID, "undo", wrong); got.Code != http.StatusConflict {
+		t.Fatal("undo accepted another receipt")
+	}
+	if got := proposalAction(t, s, task.ID, p.ID, "undo", undo); got.Code != http.StatusOK {
+		t.Fatalf("undo: %d %s", got.Code, got.Body)
+	}
+	if todoNow(s, task.ID).DoneAt != nil {
+		t.Fatal("guarded undo did not reopen")
+	}
+	if p = proposalSweep(t, s, d, task.ID); p.Status != "undone" || p.Version != 3 {
+		t.Fatalf("undone evidence returned: %+v", p)
+	}
+}
+func TestDismissedCloseProposalNeverReturnsAfterReopen(t *testing.T) {
+	s, d, task := closeProposalFixture(t)
+	p := proposalSweep(t, s, d, task.ID)
+	a := db.TodoProposalAction{ID: p.ID, Version: p.Version, ResolvedAt: time.Now().UTC()}
+	if got := proposalAction(t, s, task.ID, p.ID, "dismiss", a); got.Code != http.StatusOK {
+		t.Fatalf("dismiss: %d %s", got.Code, got.Body)
+	}
+	// An independent normal review closes the task, followed by the owner's reopen.
+	if _, err := reviewErr(s, task.ID, map[string]any{"verdict": "accepted", "checks": completeReviewChecks(todoNow(s, task.ID)), "reason": "The report was reviewed"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.reopenTodo(t.Context(), task.ID); err != nil {
+		t.Fatal(err)
+	}
+	// Re-reading the same merged PR after the reopen must not freshen its evidence.
+	if err := d.ObserveCriterionPR(t.Context(), "https://github.com/example/repo/pull/73", "merged", "a", time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	again := proposalSweep(t, s, d, task.ID)
+	if again.Status != "dismissed" || again.Version != 2 || again.Fingerprint != p.Fingerprint {
+		t.Fatalf("dismissed proposal returned: %+v", again)
+	}
+}
+func TestOldRoundCloseProposalRefusesBothEndpointAndCommit(t *testing.T) {
+	s, d, task := closeProposalFixture(t)
+	p := proposalSweep(t, s, d, task.ID)
+	if _, err := reviewErr(s, task.ID, map[string]any{"verdict": "accepted", "checks": completeReviewChecks(todoNow(s, task.ID)), "reason": "The report was reviewed"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.reopenTodo(t.Context(), task.ID); err != nil {
+		t.Fatal(err)
+	}
+	action := db.TodoProposalAction{ID: p.ID, Version: p.Version, ResolvedAt: time.Now().UTC()}
+	if got := proposalAction(t, s, task.ID, p.ID, "accept", action); got.Code != http.StatusConflict || !strings.Contains(got.Body.String(), "proposal") {
+		t.Fatalf("old round endpoint: %d %s", got.Code, got.Body)
+	}
+	// Bypassing the preflight cannot bypass the database's final task-row fence.
+	ctx := db.WithTodoProposal(t.Context(), action, false)
+	if _, closed, err := d.ReviewDoneTodo(ctx, task.ID, "Old proposal", true, time.Now().UTC()); closed || !errors.Is(err, db.ErrTodoProposalChanged) {
+		t.Fatalf("old round commit: %v %v", closed, err)
+	}
+	if todoNow(s, task.ID).DoneAt != nil {
+		t.Fatal("old proposal closed reopened task")
+	}
+}
+
+// Exercise the existing native card endpoint, not only the proposal API.
+func TestCloseProposalNativeCardActions(t *testing.T) {
+	s, d, task := closeProposalFixture(t)
+	p := proposalSweep(t, s, d, task.ID)
+	submit := func(conversation, action string, version int64, confirmed bool) *httptest.ResponseRecorder {
+		t.Helper()
+		body, _ := json.Marshal(wire.ViewActionInput{Action: action, ClientMsgID: "owner-choice", ExpectedVersion: version, Confirmed: confirmed})
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/assistant/conversations/"+conversation+"/views/"+p.ID+"/actions", strings.NewReader(string(body)))
+		r.Header.Set(RoleHeader, "full")
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		return w
+	}
+	for _, action := range []string{"accept", "undo"} {
+		if got := submit(p.Recipient, action, p.Version, false); got.Code != http.StatusBadRequest {
+			t.Fatalf("missing native confirmation: %d %s", got.Code, got.Body)
+		}
+	}
+	if got := submit("other-conversation", "dismiss", p.Version, false); got.Code != http.StatusNotFound {
+		t.Fatalf("cross-conversation action: %d %s", got.Code, got.Body)
+	}
+	if got := submit(p.Recipient, "accept", p.Version+1, true); got.Code != http.StatusConflict {
+		t.Fatalf("wrong version: %d %s", got.Code, got.Body)
+	}
+	if got := submit(p.Recipient, "accept", p.Version, true); got.Code != http.StatusOK {
+		t.Fatalf("native acceptance: %d %s", got.Code, got.Body)
+	}
+	if task = todoNow(s, task.ID); task.DoneAt == nil || task.DoneBy != db.DoneByReview {
+		t.Fatal("native acceptance did not use normal review")
+	}
+	if got := submit(p.Recipient, "dismiss", p.Version, false); got.Code != http.StatusConflict {
+		t.Fatal("stale native action accepted")
+	}
+	p, _ = d.TodoProposal(t.Context(), task.ID, p.ID)
+	if got := submit(p.Recipient, "undo", p.Version, true); got.Code != http.StatusOK {
+		t.Fatalf("native undo: %d %s", got.Code, got.Body)
+	}
+	if todoNow(s, task.ID).DoneAt != nil {
+		t.Fatal("native undo did not reopen")
+	}
+	if a, err := d.AssistantViewAction(t.Context(), p.Recipient, p.ID); err != nil || a != nil {
+		t.Fatal("proposal entered generic model-turn outbox")
+	}
+}
+
+func TestCloseProposalNativeDismiss(t *testing.T) {
+	s, d, task := closeProposalFixture(t)
+	p := proposalSweep(t, s, d, task.ID)
+	body, _ := json.Marshal(wire.ViewActionInput{Action: "dismiss", ClientMsgID: "owner-choice", ExpectedVersion: p.Version})
+	r := httptest.NewRequest(http.MethodPost, "/api/v1/assistant/conversations/"+p.Recipient+"/views/"+p.ID+"/actions", strings.NewReader(string(body)))
+	r.Header.Set(RoleHeader, "full")
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("native dismiss: %d %s", w.Code, w.Body)
+	}
+	settled, err := d.TodoProposal(t.Context(), task.ID, p.ID)
+	if err != nil || settled.Status != "dismissed" || todoNow(s, task.ID).DoneAt != nil {
+		t.Fatalf("dismiss: %+v %v", settled, err)
+	}
+}
+
+func TestReviewCheckWireUnchanged(t *testing.T) {
+	raw, err := json.Marshal(ReviewCheck{Artifacts: []db.CriterionArtifact{{Kind: "pr", URL: "https://github.com/example/repo/pull/73"}}, Criterion: "Ship", Met: true, Evidence: "merged"})
+	const want = `{"artifacts":[{"kind":"pr","url":"https://github.com/example/repo/pull/73"}],"criterion":"Ship","met":true,"evidence":"merged"}`
+	if err != nil || string(raw) != want {
+		t.Fatalf("review wire changed: %s %v", raw, err)
 	}
 }

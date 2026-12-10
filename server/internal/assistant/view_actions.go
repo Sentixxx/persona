@@ -19,6 +19,7 @@ import (
 
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/todo/proposal/proposalstore"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/healthhost"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -140,6 +141,9 @@ func (s *Service) postViewAction(w http.ResponseWriter, r *http.Request) {
 	}
 	var in viewActionInput
 	if !decodeViewBody(w, r, "ViewActionInput", &in) {
+		return
+	}
+	if proposalstore.HandleViewAction(w, r, treeHost{Service: s}, in) {
 		return
 	}
 	conversation, key := r.PathValue("id"), r.PathValue("key")

@@ -163,6 +163,9 @@ go server/internal/assistant/todo/duegroups core
 go server/internal/assistant/todo/duegroups/duegroupsadapt core
 go server/internal/assistant/todo/mergetrain core
 go server/internal/assistant/todo/projection core
+go server/internal/assistant/todo/proposal core
+go server/internal/assistant/todo/proposal/proposaladapt core
+go server/internal/assistant/todo/proposal/proposalstore core
 go server/internal/assistant/todo/runtime core
 go server/internal/assistant/todo/state core
 go server/internal/assistant/todo/state/stateadapt core
