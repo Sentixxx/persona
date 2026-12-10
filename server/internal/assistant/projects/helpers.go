@@ -248,6 +248,33 @@ func listGraphTreeNodes(ctx context.Context, g nodegraph.Reader) ([]proto.Sessio
 	return out, nil
 }
 
+// graphTreeListing is one complete listing of the graph's tree nodes, with the nodes also indexed by graph node ID:
+// what GetNode would return for each session node ID at the time of the listing. A read-only projection answers
+// exact lookups from it instead of one GetNode (two queries) per key.
+type graphTreeListing struct {
+	nodes []proto.SessionTreeNode
+	byID  map[sessiontree.NodeKey]proto.SessionTreeNode // nil: not a complete listing; exact lookups use GetNode
+}
+
+func listGraphTreeListing(ctx context.Context, g nodegraph.Reader) (graphTreeListing, error) {
+	gnodes, err := g.ListNodes(ctx, nodegraphwire.NodeFilter{})
+	if err != nil {
+		return graphTreeListing{}, err
+	}
+	out := graphTreeListing{nodes: make([]proto.SessionTreeNode, 0, len(gnodes)), byID: make(map[sessiontree.NodeKey]proto.SessionTreeNode, len(gnodes))}
+	for _, gn := range gnodes {
+		n, ok := nodegraph.SessionTreeNodeFromGraphNode(gn)
+		if !ok {
+			continue
+		}
+		out.nodes = append(out.nodes, n)
+		if gn.ID.Kind == nodegraphwire.KindSession {
+			out.byID[sessiontree.NodeKey{MachineID: string(gn.ID.Scope), SessionID: string(gn.ID.Entity)}] = n
+		}
+	}
+	return out, nil
+}
+
 func graphTreeNodesMap(ctx context.Context, g nodegraph.Reader) (map[sessiontree.NodeKey]proto.SessionTreeNode, error) {
 	list, err := listGraphTreeNodes(ctx, g)
 	if err != nil {

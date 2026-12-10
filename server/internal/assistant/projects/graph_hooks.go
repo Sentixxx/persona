@@ -131,12 +131,12 @@ func (d projectNodeDecorator) DecorateNodes(ctx context.Context, ids []nodegraph
 		return nil, nil
 	}
 	c := d.comp
-	nodes, err := listGraphTreeNodes(ctx, c.host.Graph())
+	listing, err := listGraphTreeListing(ctx, c.host.Graph())
 	if err != nil {
 		return nil, err
 	}
 	live := c.projectLiveSessions(nil, false)
-	memberships := c.sessionTreeProjects(ctx, nodes, true, live)
+	memberships := c.sessionTreeProjectsOf(ctx, listing, true, live)
 	out := make(map[nodegraphwire.NodeID]json.RawMessage, len(ids))
 	for _, id := range ids {
 		if id.Kind != nodegraphwire.KindSession {

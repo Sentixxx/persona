@@ -25,6 +25,9 @@ type graphSessionSnapshot struct {
 	loadedAt time.Time
 	byKey    map[sessiontree.NodeKey]proto.SessionTreeNode
 	byHandle map[sessiontree.NodeKey]*proto.SessionTreeNode
+	// byID answers exact lookups when the snapshot was seeded with a complete listing by a read-only projection
+	// (graphTreeListing); nil keeps them on GetNode.
+	byID map[sessiontree.NodeKey]proto.SessionTreeNode
 }
 
 func (s *graphSessionSnapshot) invalidate() {
@@ -32,9 +35,15 @@ func (s *graphSessionSnapshot) invalidate() {
 }
 
 func (s *graphSessionSnapshot) lookup(ctx context.Context, key sessiontree.NodeKey, byHandle bool) (*proto.SessionTreeNode, error) {
-	// Exact lookups stay on GetNode: it reads by graph node ID, sees rows written during this call, and is not bound by
-	// any listing cap. Only handle lookups, which otherwise list the whole graph per call, use the snapshot.
+	// Exact lookups stay on GetNode, which reads by graph node ID and sees rows written during this call, unless a
+	// read-only projection seeded a complete listing indexed by that same ID. Handle lookups use the snapshot.
 	if !byHandle {
+		if s.byID != nil {
+			if n, ok := s.byID[key]; ok {
+				return &n, nil
+			}
+			return nil, nil
+		}
 		return getGraphTreeNode(ctx, s.graph, key.MachineID, key.SessionID)
 	}
 	if key.SessionID == "" {

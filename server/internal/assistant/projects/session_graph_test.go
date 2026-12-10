@@ -275,8 +275,8 @@ func TestDecorateNodesListsSessionGraphOnce(t *testing.T) {
 	if want := (proto.SessionTreeProject{ID: "work", Name: "Work", Path: "own", NodeKey: p.NodeKey}); badge.SessionTreeProject != want {
 		t.Fatalf("project badge = %+v, want %+v", badge.SessionTreeProject, want)
 	}
-	if g.lists != 1 {
-		t.Fatalf("graph reads: %d ListNodes, want 1 (exact lookups use GetNode, handle lookups share one listing)", g.lists)
+	if g.lists != 1 || g.gets != 0 {
+		t.Fatalf("graph reads: %d ListNodes and %d GetNode, want one listing answering every lookup", g.lists, g.gets)
 	}
 }
 

@@ -18,6 +18,11 @@ import (
 type hideSessionTreeProjects struct{}
 
 func (c *Component) sessionTreeProjects(ctx context.Context, nodes []proto.SessionTreeNode, fullGraph bool, live []proto.Session) map[sessiontree.NodeKey]proto.SessionTreeProject {
+	return c.sessionTreeProjectsOf(ctx, graphTreeListing{nodes: nodes}, fullGraph, live)
+}
+
+func (c *Component) sessionTreeProjectsOf(ctx context.Context, listing graphTreeListing, fullGraph bool, live []proto.Session) map[sessiontree.NodeKey]proto.SessionTreeProject {
+	nodes := listing.nodes
 	if ctx.Value(hideSessionTreeProjects{}) != nil {
 		return nil
 	}
@@ -38,7 +43,7 @@ func (c *Component) sessionTreeProjects(ctx context.Context, nodes []proto.Sessi
 	for _, ls := range live {
 		keys = append(keys, sessiontree.NodeKey{MachineID: ls.MachineID, SessionID: ls.SessionID})
 	}
-	memberships, err := c.effectiveSessionProjects(ctx, store, keys, nodes, fullGraph, live, nil)
+	memberships, err := c.effectiveSessionProjectsOf(ctx, store, keys, listing, fullGraph, live, nil)
 	if err != nil {
 		c.host.Logf("project session tree memberships: %v", err)
 		return nil
@@ -196,13 +201,13 @@ func (c *Component) loadSessionProjectRoutes(ctx context.Context, snap *SessionR
 			keys = append(keys, sessiontree.NodeKey{MachineID: session.MachineID, SessionID: session.SessionID})
 		}
 	}
-	nodes, err := listGraphTreeNodes(ctx, c.host.Graph())
+	listing, err := listGraphTreeListing(ctx, c.host.Graph())
 	if err != nil {
 		c.host.Logf("session routing project tree: %v", err)
 		return
 	}
 	live := c.projectLiveSessions(sessions, complete)
-	memberships, err := c.effectiveSessionProjects(ctx, store, keys, nodes, true, live, nil)
+	memberships, err := c.effectiveSessionProjectsOf(ctx, store, keys, listing, true, live, nil)
 	if err != nil {
 		c.host.Logf("session routing project memberships: %v", err)
 		return
@@ -256,11 +261,17 @@ func (c *Component) projectSessionNode(ctx context.Context, machine, session str
 func (c *Component) effectiveSessionProjects(ctx context.Context, store ProjectStore, keys []sessiontree.NodeKey,
 	nodes []proto.SessionTreeNode, fullGraph bool, live []proto.Session, override *assistantwire.ProjectAssignment,
 ) (map[sessiontree.NodeKey]assistantwire.ProjectEffective, error) {
+	return c.effectiveSessionProjectsOf(ctx, store, keys, graphTreeListing{nodes: nodes}, fullGraph, live, override)
+}
+
+func (c *Component) effectiveSessionProjectsOf(ctx context.Context, store ProjectStore, keys []sessiontree.NodeKey,
+	listing graphTreeListing, fullGraph bool, live []proto.Session, override *assistantwire.ProjectAssignment,
+) (map[sessiontree.NodeKey]assistantwire.ProjectEffective, error) {
 	var snapshot *graphSessionSnapshot
 	if fullGraph {
-		snapshot = &graphSessionSnapshot{graph: c.host.Graph(), nodes: nodes}
+		snapshot = &graphSessionSnapshot{graph: c.host.Graph(), nodes: listing.nodes, byID: listing.byID}
 	}
-	return c.effectiveSessionProjectsWithSnapshot(ctx, store, keys, nodes, live, override, snapshot)
+	return c.effectiveSessionProjectsWithSnapshot(ctx, store, keys, listing.nodes, live, override, snapshot)
 }
 
 func (c *Component) effectiveSessionProjectsWithSnapshot(ctx context.Context, store ProjectStore, keys []sessiontree.NodeKey,
