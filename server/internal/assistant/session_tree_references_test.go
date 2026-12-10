@@ -1221,10 +1221,8 @@ func TestSessionReferenceProjectTreeAndMainRoot(t *testing.T) {
 		{"w2", "gc", true},
 		{"main-chat", "gc", true},
 		{mgrAlpha, "gc", true}, // the manager keeps the Assistant's reach after the subtree leaves its project
-		// w2 is an observed session below Main now: observed nodes record topology only and are not governed
-		// (ab9d0a8983), so it keeps the reach any unfiled session has; only its project filing is gone.
-		{"w2", mgrAlpha, true},
-		{"w2", "main-chat", true},
+		{"w2", mgrAlpha, false},
+		{"w2", "main-chat", false},
 	} {
 		if err := s.checkSessionReference(ctx, "server", tc.from, "server", tc.to, sessiontree.ReferenceMessage); (err == nil) != tc.allowed {
 			t.Errorf("message %s to %s, allowed=%v: %v", tc.from, tc.to, tc.allowed, err)

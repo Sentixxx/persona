@@ -118,7 +118,7 @@ func (c *Component) ReferenceRules(ctx context.Context, machine, session string)
 	// filed under a project is governed: its project manager reaches it, and its siblings stay hidden from it.
 	// A project manager is an Assistant conversation that acts with the Assistant's reach.
 	for _, node := range nodes {
-		if node.Observed && sessiontree.KeyOf(node) == from && !sessiontree.IsProjectSessionID(node.ParentSessionID) || c.leadsProjectNode(ctx, original, node) {
+		if node.Observed && sessiontree.KeyOf(node) == from && !sessiontree.IsProjectSessionID(node.ParentSessionID) && !c.heldOutOfProjects(ctx, node) || c.leadsProjectNode(ctx, original, node) {
 			return ReferenceRules{original: original, from: original}, nil
 		}
 	}
@@ -641,6 +641,22 @@ func (c *Component) graphSessionNode(ctx context.Context, allNodes map[sessiontr
 		}
 	}
 	return nil, nil
+}
+
+// heldOutOfProjects reports whether the user kept node in Unsorted: such a session stays governed, so it loses
+// the project manager's reach it had while filed.
+func (c *Component) heldOutOfProjects(ctx context.Context, node proto.SessionTreeNode) bool {
+	src := nodegraphwire.SessionNodeID(node.MachineID, node.SessionID)
+	conns, err := c.nodeGraph().ListConnections(ctx, nodegraphwire.ConnFilter{Src: &src, Kind: nodegraphwire.ConnBelongsTo})
+	if err != nil {
+		return false
+	}
+	for _, conn := range conns {
+		if a, ok := nodegraph.UnmarshalProjectFilingMeta(conn.Meta); ok && a.State == "held_out" {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *Component) leadsProjectNode(ctx context.Context, caller sessiontree.NodeKey, node proto.SessionTreeNode) bool {
