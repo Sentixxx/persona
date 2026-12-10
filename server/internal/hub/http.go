@@ -175,6 +175,16 @@ func (h *Hub) authRateLimited(w http.ResponseWriter, r *http.Request, extension 
 
 func (h *Hub) auth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == extwire.ComponentNotifyPath &&
+			strings.HasPrefix(r.Header.Get("Authorization"), "Bearer "+busTokenPrefix) {
+			ident, ok := h.busCaller(w, r, bus.RoleComponent)
+			if ok {
+				w.Header().Set("Cache-Control", "no-store")
+				p := principal{ID: ident.ID, Name: ident.Name, Role: ident.Role}
+				next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), principalKey{}, p)))
+			}
+			return
+		}
 		public := h.sourceOf(r) == sourcePublic
 		_, forwarded := forwardedOf(r)
 		limited := public && !forwarded

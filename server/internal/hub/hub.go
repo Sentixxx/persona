@@ -341,6 +341,9 @@ func runHub(ctx context.Context, b update.Build, cfg *Config, budget *shutdownBu
 	}
 	defer h.closeDatabaseAfterWorkers(cancel, database.CloseContext)
 	h.store = database
+	if err := h.validateDevicesOwner(ctx); err != nil {
+		return err
+	}
 	h.startHelloWriters()
 	go func() {
 		select {
