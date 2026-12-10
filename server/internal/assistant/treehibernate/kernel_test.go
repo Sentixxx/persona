@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -758,5 +759,82 @@ func TestKernelPassBacksOffAfterStopRefusal(t *testing.T) {
 	got, err = platformtest.GetTreeNode(ctx, k, "box", "done-child")
 	if err != nil || got == nil || !got.Hibernated {
 		t.Fatalf("node after accepted stop = %+v, err = %v; want hibernated", got, err)
+	}
+}
+
+// Live idle children whose stop keeps being refused must not hold the per-pass reclaim slots (two by default) that
+// another idle child needs; a refused child that now runs another process is asked again at once.
+func TestKernelRefusedChildrenDoNotStarveReclaim(t *testing.T) {
+	ctx := context.Background()
+	t0 := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	k := newFakeKernel(t0)
+	base := platformtest.NewBase(t)
+	dev := assistantwire.Device{ID: "box", Reachable: true, SessionTreeLifecycle: true}
+	base.SetDevices(dev)
+	live := func(id string, idle time.Duration) proto.Session {
+		return proto.Session{MachineID: "box", SessionID: id, Status: proto.StatusIdle, LastText: "done", Rev: 1, UpdatedAt: t0.Add(-idle)}
+	}
+	base.SetSessions("box", live("refuse-1", 5*time.Hour), live("refuse-2", 4*time.Hour), live("accept", 3*time.Hour),
+		live("refuse-1b", 5*time.Hour))
+	stops := map[string]int{}
+	base.HandleCalls(func(_ context.Context, _, method string, params any) (any, error) {
+		if method == assistantwire.DeviceSessionTreeStop {
+			id, _ := params.(map[string]any)["session_id"].(string)
+			stops[id]++
+			if strings.HasPrefix(id, "refuse") {
+				return nil, &rpc.Error{Code: "not_retirable", Message: "cannot confirm the terminal is safe to stop"}
+			}
+			stopped := true
+			return map[string]any{"stopped": &stopped}, nil
+		}
+		return map[string]any{"text": "idle", "status": "idle", "to_seq": 1}, nil
+	})
+	host := &kernelStubHost{FakeBase: base, graph: k, devices: []assistantwire.Device{dev}}
+	comp := treehibernate.New(host)
+
+	root, err := sessiontree.ValidateRoot(proto.SessionTreeRootRequest{MachineID: "box", SessionID: "root-1"}, t0.Add(-6*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	nodes := []proto.SessionTreeNode{root}
+	for _, id := range []string{"refuse-1", "refuse-2", "accept"} {
+		child, err := sessiontree.ValidateSpawn(nodes, proto.SessionTreeSpawnRequest{
+			ParentMachineID: "box", ParentSessionID: "root-1", MachineID: "box", SessionID: id, Title: id,
+		}, t0.Add(-6*time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		child.ResumeHandle = id
+		nodes = append(nodes, child)
+	}
+	for _, n := range nodes {
+		if err := platformtest.PutTreeNode(ctx, k, n, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	comp.RunPass(ctx, t0)
+	if stops["refuse-1"] != 1 || stops["refuse-2"] != 1 || stops["accept"] != 0 {
+		t.Fatalf("first pass stops = %v, want the two longest idle tried", stops)
+	}
+	comp.RunPass(ctx, t0.Add(30*time.Second))
+	if stops["refuse-1"] != 1 || stops["refuse-2"] != 1 || stops["accept"] != 1 {
+		t.Fatalf("second pass stops = %v, want only the child that was starved", stops)
+	}
+	if got, err := platformtest.GetTreeNode(ctx, k, "box", "accept"); err != nil || got == nil || !got.Hibernated {
+		t.Fatalf("accepting child = %+v, err = %v; want hibernated", got, err)
+	}
+
+	moved, err := platformtest.GetTreeNode(ctx, k, "box", "refuse-1")
+	if err != nil || moved == nil {
+		t.Fatal(err)
+	}
+	moved.ResumeHandle = "refuse-1b"
+	if err := platformtest.PutTreeNode(ctx, k, *moved, false); err != nil {
+		t.Fatal(err)
+	}
+	comp.RunPass(ctx, t0.Add(time.Minute))
+	if stops["refuse-1b"] != 1 || stops["refuse-2"] != 1 {
+		t.Fatalf("after a new runtime handle stops = %v, want the new process asked once and the other still backed off", stops)
 	}
 }

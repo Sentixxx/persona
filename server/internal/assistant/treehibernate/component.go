@@ -72,36 +72,62 @@ type Component struct {
 	// refusedAt is when a node last refused to stop a session the pass tried to hibernate (not_retirable, or no
 	// terminal to stop). The pass leaves such a node alone for hibernateRefusalRetry: each attempt writes the node
 	// twice (claim, then revert), which wakes every graph reader and client tree for nothing.
-	refusedAt map[sessiontree.NodeKey]time.Time
+	refusedAt map[sessiontree.NodeKey]hibernateRefusal
+}
+
+// hibernateRefusal is one remembered refusal: when, and of which runtime process (machine and handle), so a node
+// that now runs another process is asked again.
+type hibernateRefusal struct {
+	at     time.Time
+	target string
+}
+
+func hibernateTarget(n proto.SessionTreeNode) string {
+	return sessiontree.RuntimeMachine(n) + "/" + cmp.Or(n.ResumeHandle, n.SessionID)
 }
 
 // hibernateRefusalRetry is how long a node's refusal stands before the pass asks it again (as taskCloseRetry does
 // for task agents).
 const hibernateRefusalRetry = 10 * time.Minute
 
-// hibernateRefusedRecently reports whether key's node refused a stop within hibernateRefusalRetry of now.
-func (c *Component) hibernateRefusedRecently(key sessiontree.NodeKey, now time.Time) bool {
+// hibernateRefusedRecently reports whether n's node refused to stop its current runtime process within
+// hibernateRefusalRetry of now.
+func (c *Component) hibernateRefusedRecently(n proto.SessionTreeNode, now time.Time) bool {
+	key := sessiontree.KeyOf(n)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	at, ok := c.refusedAt[key]
-	if ok && now.Sub(at) >= hibernateRefusalRetry {
+	r, ok := c.refusedAt[key]
+	if ok && (now.Sub(r.at) >= hibernateRefusalRetry || r.target != hibernateTarget(n)) {
 		delete(c.refusedAt, key)
 		return false
 	}
 	return ok
 }
 
-// noteHibernateAttempt remembers a refusal of key's stop, and forgets one once a hibernation went through.
-func (c *Component) noteHibernateAttempt(key sessiontree.NodeKey, err error, now time.Time) {
+// sweepHibernateRefusals drops refusals past hibernateRefusalRetry, so nodes deleted or no longer eligible since do
+// not keep entries.
+func (c *Component) sweepHibernateRefusals(now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for key, r := range c.refusedAt {
+		if now.Sub(r.at) >= hibernateRefusalRetry {
+			delete(c.refusedAt, key)
+		}
+	}
+}
+
+// noteHibernateAttempt remembers a refusal to stop n's process, and forgets one once a hibernation went through.
+func (c *Component) noteHibernateAttempt(n proto.SessionTreeNode, err error, now time.Time) {
 	refused := err != nil && (c.host.RefusedWith(err, "not_retirable") || c.host.IsNoTerminalStopError(err))
+	key := sessiontree.KeyOf(n)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	switch {
 	case refused:
 		if c.refusedAt == nil {
-			c.refusedAt = make(map[sessiontree.NodeKey]time.Time)
+			c.refusedAt = make(map[sessiontree.NodeKey]hibernateRefusal)
 		}
-		c.refusedAt[key] = now
+		c.refusedAt[key] = hibernateRefusal{at: now, target: hibernateTarget(n)}
 	case err == nil:
 		delete(c.refusedAt, key)
 	}
@@ -438,6 +464,7 @@ func (c *Component) ScheduleHibernateDue(ctx context.Context, node proto.Session
 func (c *Component) runPassKernel(ctx context.Context, k nodegraph.Kernel, now time.Time) []proto.SessionTreeHibernateDecision {
 	var reclaimed []proto.SessionTreeHibernateDecision
 	handled := make(map[nodegraphwire.NodeID]bool)
+	c.sweepHibernateRefusals(now)
 
 	// Step 1: Drain due SignalHibernateDue deliveries one at a time so leases never expire across serial RPCs.
 	for range hibernateSignalBatch {
@@ -495,11 +522,11 @@ func (c *Component) runPassKernel(ctx context.Context, k nodegraph.Kernel, now t
 		}
 		ls, ok := liveByKey[sessiontree.NodeKey{MachineID: machine, SessionID: handle}]
 		if !ok || ls.Status == proto.StatusOffline || sessiontree.StoppedAgent(ls) {
-			if n.ResumeHandle != "" && (ok || n.State.Terminal()) && !c.hibernateRefusedRecently(key, now) {
+			if n.ResumeHandle != "" && (ok || n.State.Terminal()) && !c.hibernateRefusedRecently(n, now) {
 				if m, reachable := c.host.DeviceInfo(ctx, machine); reachable && m.Reachable {
 					lease, _ := findLeaseEdge(ctx, k, gn.ID)
 					_, err := c.hibernateNodeKernel(ctx, k, gn, n, lease, now, nil)
-					c.noteHibernateAttempt(key, err, now)
+					c.noteHibernateAttempt(n, err, now)
 				}
 			}
 			continue
@@ -522,9 +549,12 @@ func (c *Component) runPassKernel(ctx context.Context, k nodegraph.Kernel, now t
 		}
 		hasOutput := strings.TrimSpace(ls.LastText) != "" || ls.Rev > 0 || ls.ContextTokens > 0
 		byMachine[machine] = append(byMachine[machine], proto.SessionTreeHibernateCandidate{
-			Node:           n,
-			Live:           true,
-			Busy:           c.nodeBusy(ls, !hasOutput) || ls.SourceKind == proto.SourceRuntime && ls.PaneID == "" && !ls.Assistant,
+			Node: n,
+			Live: true,
+			// A node that recently refused the stop counts as live but is not picked, so it neither takes a reclaim
+			// slot from another session nor lowers the live count the reclaim pressure is judged by.
+			Busy: c.nodeBusy(ls, !hasOutput) || ls.SourceKind == proto.SourceRuntime && ls.PaneID == "" && !ls.Assistant ||
+				c.hibernateRefusedRecently(n, now),
 			HasOutput:      hasOutput,
 			StartedAt:      started,
 			LastActivityAt: lastAct,
@@ -545,16 +575,13 @@ func (c *Component) runPassKernel(ctx context.Context, k nodegraph.Kernel, now t
 				continue
 			}
 			gn := gnByKey[key]
-			if c.hibernateRefusedRecently(key, now) {
-				continue
-			}
 			handle := cmp.Or(node.ResumeHandle, node.SessionID)
 			if c.resampleActive(ctx, sessiontree.RuntimeMachine(node), handle, dec.Reason == proto.HibernateReasonStartupNoOutput) {
 				continue
 			}
 			lease, _ := findLeaseEdge(ctx, k, gn.ID)
 			updated, err := c.hibernateNodeKernel(ctx, k, gn, node, lease, now, nil)
-			c.noteHibernateAttempt(key, err, now)
+			c.noteHibernateAttempt(node, err, now)
 			if err != nil {
 				continue
 			}
