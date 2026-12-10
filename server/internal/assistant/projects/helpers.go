@@ -250,20 +250,20 @@ func listGraphTreeNodes(ctx context.Context, g nodegraph.Reader) ([]proto.Sessio
 
 // graphTreeListing is one listing of the graph's tree nodes. When the graph guarantees the listing is complete
 // (CompleteNodeListing), the nodes are also indexed by graph node ID: what GetNode would return for each session node
-// ID at the time of the listing, so a display-only projection answers exact lookups from it instead of one GetNode
-// (two queries) per key.
+// ID at the time of the listing, so a display read (nodegraph.DisplayRead) answers exact lookups from it instead of
+// one GetNode (two queries) per key.
 type graphTreeListing struct {
 	nodes []proto.SessionTreeNode
 	byID  map[sessiontree.NodeKey]proto.SessionTreeNode // nil: not a complete listing; exact lookups use GetNode
 }
 
-func listGraphTreeListing(ctx context.Context, g nodegraph.Reader) (graphTreeListing, error) {
+func listGraphTreeListing(ctx context.Context, g nodegraph.Reader, index bool) (graphTreeListing, error) {
 	gnodes, err := g.ListNodes(ctx, nodegraphwire.NodeFilter{})
 	if err != nil {
 		return graphTreeListing{}, err
 	}
 	out := graphTreeListing{nodes: make([]proto.SessionTreeNode, 0, len(gnodes))}
-	if complete, ok := g.(interface{ CompleteNodeListing() bool }); ok && complete.CompleteNodeListing() {
+	if complete, ok := g.(interface{ CompleteNodeListing() bool }); index && ok && complete.CompleteNodeListing() {
 		out.byID = make(map[sessiontree.NodeKey]proto.SessionTreeNode, len(gnodes))
 	}
 	for _, gn := range gnodes {

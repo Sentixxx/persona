@@ -28,6 +28,19 @@ func ProjectsHidden(ctx context.Context) bool {
 	return ctx != nil && ctx.Value(hideProjectsKey{}) != nil
 }
 
+type displayReadKey struct{}
+
+// WithDisplayRead marks a read whose decorations are only shown (the session tree an app lists), never acted on: a
+// decorator may answer it from one consistent listing taken at the start of the call instead of point reads.
+func WithDisplayRead(ctx context.Context) context.Context {
+	return context.WithValue(ctx, displayReadKey{}, true)
+}
+
+// DisplayRead reports whether ctx was marked by WithDisplayRead.
+func DisplayRead(ctx context.Context) bool {
+	return ctx != nil && ctx.Value(displayReadKey{}) != nil
+}
+
 // WithReportRouteCheck asks project decorators to also report whether a node has a routed report target.
 func WithReportRouteCheck(ctx context.Context) context.Context {
 	return context.WithValue(ctx, reportRouteCheckKey{}, true)

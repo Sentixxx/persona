@@ -269,33 +269,42 @@ func TestDecorateNodesListsSessionGraphOnce(t *testing.T) {
 	if _, err := h.graph.UpsertNode(ctx, nodegraph.GraphNodeFromSessionTreeNode(node, false)); err != nil {
 		t.Fatal(err)
 	}
-	g.lists, g.gets = 0, 0
 	id := nodegraphwire.SessionNodeID(node.MachineID, node.SessionID)
-	badges, err := (projectNodeDecorator{comp: c}).DecorateNodes(ctx, []nodegraphwire.NodeID{id})
-	if err != nil {
-		t.Fatal(err)
+	decorate := func(ctx context.Context) []byte {
+		t.Helper()
+		g.lists, g.gets = 0, 0
+		badges, err := (projectNodeDecorator{comp: c}).DecorateNodes(ctx, []nodegraphwire.NodeID{id})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return badges[id]
 	}
+	shown := decorate(nodegraph.WithDisplayRead(ctx))
 	var badge decoratedProjectBadge
-	if err := json.Unmarshal(badges[id], &badge); err != nil {
+	if err := json.Unmarshal(shown, &badge); err != nil {
 		t.Fatal(err)
 	}
 	if want := (proto.SessionTreeProject{ID: "work", Name: "Work", Path: "own", NodeKey: p.NodeKey}); badge.SessionTreeProject != want {
 		t.Fatalf("project badge = %+v, want %+v", badge.SessionTreeProject, want)
 	}
 	if g.lists != 1 || g.gets != 0 {
-		t.Fatalf("graph reads: %d ListNodes and %d GetNode, want one listing answering every lookup", g.lists, g.gets)
+		t.Fatalf("display read: %d ListNodes and %d GetNode, want one listing answering every lookup", g.lists, g.gets)
+	}
+	// Reads acted on (no display mark, or report routing), and a listing that may be capped, keep point reads.
+	for name, ctx := range map[string]context.Context{
+		"unmarked":      ctx,
+		"report route":  nodegraph.WithReportRouteCheck(nodegraph.WithDisplayRead(ctx)),
+		"capped (mark)": nodegraph.WithDisplayRead(ctx),
+	} {
+		g.incomplete = name == "capped (mark)"
+		if got := decorate(ctx); !bytes.Equal(got, shown) && name != "report route" {
+			t.Fatalf("%s: badge = %s, want %s", name, got, shown)
+		}
+		if g.lists != 1 || g.gets == 0 {
+			t.Fatalf("%s: %d ListNodes and %d GetNode, want exact lookups on GetNode", name, g.lists, g.gets)
+		}
 	}
 
-	// A listing that may be capped cannot prove a node absent: exact lookups read the node.
-	g.incomplete = true
-	g.lists, g.gets = 0, 0
-	again, err := (projectNodeDecorator{comp: c}).DecorateNodes(ctx, []nodegraphwire.NodeID{id})
-	if err != nil || !bytes.Equal(again[id], badges[id]) {
-		t.Fatalf("badge over an incomplete listing = %s, %v; want %s", again[id], err, badges[id])
-	}
-	if g.lists != 1 || g.gets == 0 {
-		t.Fatalf("incomplete listing: %d ListNodes and %d GetNode, want exact lookups on GetNode", g.lists, g.gets)
-	}
 }
 
 func TestSessionTreeProjectsResolvesPartialListing(t *testing.T) {

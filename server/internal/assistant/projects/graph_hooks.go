@@ -131,7 +131,9 @@ func (d projectNodeDecorator) DecorateNodes(ctx context.Context, ids []nodegraph
 		return nil, nil
 	}
 	c := d.comp
-	listing, err := listGraphTreeListing(ctx, c.host.Graph())
+	// A read that is only shown answers exact lookups from its listing; any other caller (report routing acts on
+	// the badge) keeps point reads.
+	listing, err := listGraphTreeListing(ctx, c.host.Graph(), nodegraph.DisplayRead(ctx) && !nodegraph.ReportRouteChecked(ctx))
 	if err != nil {
 		return nil, err
 	}

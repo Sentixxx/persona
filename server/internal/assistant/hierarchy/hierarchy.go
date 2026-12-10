@@ -1546,7 +1546,8 @@ func (c *Component) registerRoutes(k seam.Kernel) {
 			}
 			limit = n
 		}
-		forest, err := c.Project(r.Context(), proto.SessionTreeQuery{
+		// Only shown to the app: decorators may answer from one listing (nodegraph.WithDisplayRead).
+		forest, err := c.Project(nodegraph.WithDisplayRead(r.Context()), proto.SessionTreeQuery{
 			Scope:          scope,
 			View:           strings.TrimSpace(q.Get("view")),
 			Machine:        strings.TrimSpace(q.Get("machine")),
