@@ -240,6 +240,7 @@
   "pool_group_bound": "已设置 {bound}/{total}",
   "pool_group_refs_one": "{count} 处引用",
   "pool_group_refs_other": "{count} 处引用",
+  "pool_panel_summary_none": "全部继承默认",
   "pool_panel_summary_one": "{count} 项指定了能力池",
   "pool_panel_summary_other": "{count} 项指定了 {pools} 个能力池",
   "pool_panel_loading": "正在加载…",

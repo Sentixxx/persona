@@ -231,7 +231,9 @@ function PanelRow({
         </div>
         {refs && (
           <span className="shrink-0 text-[12px] text-ink-3" data-testid={`pool-panel-summary-${panel.id}`}>
-            {t("execution.pool_panel_summary", { count: refs.length, pools: distinct })}
+            {refs.length === 0
+              ? t("execution.pool_panel_summary_none")
+              : t("execution.pool_panel_summary", { count: refs.length, pools: distinct })}
           </span>
         )}
         <Icon name="chevronRight" size={12} stroke={2} className={cx("shrink-0 text-ink-3 transition-transform duration-150 motion-reduce:transition-none", open && "rotate-90")} />

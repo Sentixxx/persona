@@ -240,6 +240,7 @@
   "pool_group_bound": "{total} 件中 {bound} 件を設定済み",
   "pool_group_refs_one": "参照 {count} 件",
   "pool_group_refs_other": "参照 {count} 件",
+  "pool_panel_summary_none": "すべて既定を継承",
   "pool_panel_summary_one": "{count} 件がプールを指定",
   "pool_panel_summary_other": "{count} 件が {pools} 個のプールを指定",
   "pool_panel_loading": "読み込み中…",

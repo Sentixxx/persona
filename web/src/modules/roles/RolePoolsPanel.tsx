@@ -44,23 +44,31 @@ export function RolePoolsPanel({ pools, onChanged }: PoolPanelProps) {
     <PoolPanelList
       loading={roles === null}
       empty={t("execution.pool_panel_roles_empty")}
-      rows={(roles ?? []).map((r) => ({
-        id: r.id,
-        label: r.spec.name || r.spec.slug,
-        detail: r.spec.scope_id,
-        control: (
-          <PoolPanelSelect
-            label={r.spec.name || r.spec.slug}
-            value={r.spec.launch_settings?.pool_id ?? ""}
-            pools={pools}
-            kind="node"
-            emptyText={t("execution.pool_panel_inherit")}
-            disabled={busy === r.id}
-            onChange={(v) => void save(r, v)}
-            testId={`role-pool-${r.spec.slug}`}
-          />
-        ),
-      }))}
+      rows={(roles ?? []).map((r) => {
+        const rawScope = r.spec.scope_id?.trim() ?? "";
+        const hideOpaqueScope =
+          !rawScope ||
+          rawScope === "global" ||
+          /^lead_/i.test(rawScope) ||
+          /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i.test(rawScope);
+        return {
+          id: r.id,
+          label: r.spec.name || r.spec.slug,
+          detail: hideOpaqueScope ? undefined : rawScope,
+          control: (
+            <PoolPanelSelect
+              label={r.spec.name || r.spec.slug}
+              value={r.spec.launch_settings?.pool_id ?? ""}
+              pools={pools}
+              kind="node"
+              emptyText={t("execution.pool_panel_inherit")}
+              disabled={busy === r.id}
+              onChange={(v) => void save(r, v)}
+              testId={`role-pool-${r.spec.slug}`}
+            />
+          ),
+        };
+      })}
     />
   );
 }

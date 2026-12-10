@@ -2,8 +2,13 @@
 import type { PoolSlotReference } from "../../lib/pool-slots";
 import type { RoleRecord, RoleSpec } from "./api";
 
-/** Roles that can still start: archived ones never do. */
-export const liveRoles = (roles: readonly RoleRecord[]) => roles.filter((r) => r.spec.status !== "archived");
+/** Project manager coordinator roles are owned by the Leaders panel and excluded here to prevent overlap. */
+export const isProjectManagerRole = (r: RoleRecord): boolean =>
+  Boolean(r.spec.locked_root || (r.spec.scope_kind === "project" && r.spec.slug === "manager"));
+
+/** Roles that can still start as standalone roles (excludes archived roles and project manager coordinators). */
+export const liveRoles = (roles: readonly RoleRecord[]) =>
+  roles.filter((r) => r.spec.status !== "archived" && !isProjectManagerRole(r));
 
 export function rolePoolReferences(roles: readonly RoleRecord[]): PoolSlotReference[] {
   return liveRoles(roles)

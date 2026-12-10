@@ -12,8 +12,16 @@ describe("roles pool slots", () => {
     expect(ROLE_POOLS_PANEL).toMatchObject({ id: "roles.launch_pool", ownerModule: "roles", group: "work" });
   });
 
-  it("refer to each live role's launch pool", () => {
-    expect(rolePoolReferences([role(spec("a", "active", "p1")), role(spec("b", "archived", "p2")), role(spec("c", "paused"))])).toEqual([{ poolId: "p1", label: "a" }]);
+  it("refer to each live standalone role's launch pool and exclude project manager coordinators", () => {
+    expect(
+      rolePoolReferences([
+        role(spec("a", "active", "p1")),
+        role(spec("b", "archived", "p2")),
+        role(spec("c", "paused")),
+        role(spec("manager", "active", "p3", { scope_kind: "project" })),
+        role(spec("lead-x", "active", "p4", { locked_root: true })),
+      ]),
+    ).toEqual([{ poolId: "p1", label: "a" }]);
   });
 
   it("change only the pool and keep the rest of the launch settings", () => {
