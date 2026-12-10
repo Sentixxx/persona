@@ -102,7 +102,7 @@
           "properties": {
             "criterion": {
               "type": "string",
-              "description": "done_when criterion (or goal if none)"
+              "description": "criterion text/ID/prefix/#index/goal"
             },
             "met": {
               "type": "boolean"

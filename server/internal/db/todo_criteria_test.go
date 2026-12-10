@@ -34,11 +34,11 @@ func TestTodoCriteriaMigrationAndRoundTrip(t *testing.T) {
 	r := rows[0]
 	if string(r.Reviews) != `[{"note": "keep history", "verdict": "rework"}]` ||
 		!reflect.DeepEqual(r.DoneWhen, []string{"build", "test"}) ||
-		!reflect.DeepEqual(r.Criteria, []TodoCriterion{{Criterion: "build", State: "pending"}, {Criterion: "test", State: "pending"}}) {
+		!reflect.DeepEqual(r.Criteria, AlignTodoCriteria([]string{"build", "test"}, nil)) {
 		t.Fatalf("legacy data lost: %+v, reviews %s", r, r.Reviews)
 	}
 	at := time.Now().UTC().Truncate(time.Microsecond)
-	r.Criteria[1] = TodoCriterion{Criterion: "test", State: "met", Evidence: "go test: PASS", At: &at, By: "agent:box/s1"}
+	r.Criteria[1] = TodoCriterion{ID: r.Criteria[1].ID, Criterion: "test", State: "met", Evidence: "go test: PASS", At: &at, By: "agent:box/s1"}
 	r.UpdatedAt = at
 	if err := d.PutTodoSupervision(ctx, r); err != nil {
 		t.Fatal(err)
@@ -53,7 +53,7 @@ func TestTodoCriteriaMigrationAndRoundTrip(t *testing.T) {
 	}
 	rows, err = d.ListTodoSupervision(ctx)
 	if err != nil || len(rows) != 1 || !reflect.DeepEqual(rows[0].Criteria,
-		[]TodoCriterion{r.Criteria[1], {Criterion: "deploy", State: "pending"}}) {
+		AlignTodoCriteria(r.DoneWhen, r.Criteria)) {
 		t.Fatalf("reordered/new criteria: %+v %v", rows, err)
 	}
 }

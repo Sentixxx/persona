@@ -293,6 +293,9 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 			return "", reworkCapError(t.ID, safetyCap, count, reworkCap)
 		}
 	}
+	if a.Checks, err = normalizeReviewChecks(t.Supervision, a.Checks); err != nil {
+		return "", err
+	}
 	checks := make([]ReviewCheck, 0, len(a.Checks))
 	for _, c := range a.Checks {
 		c.Criterion, c.Evidence = clip(oneLine(c.Criterion), 200), clip(strings.TrimSpace(c.Evidence), 600)
@@ -328,7 +331,11 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 	var ownerDelivery *ownerResultDelivery
 	deliveryNote := ""
 	var delivery *reviewDelivery
-	if verdict == reviewAccepted { // delivery_gate: owner wait & criteria first, then PR/issue/deploy gate (supervise_review_delivery.go)
+	if verdict == reviewAccepted {
+		if err := s.checkCriterionProof(ctx, t, checks); err != nil {
+			return "", err
+		}
+		// delivery_gate: owner wait & criteria first, then PR/issue/deploy gate (supervise_review_delivery.go)
 		ctx = withFollowupWatchHints(ctx)
 		if t.DoneAt == nil && t.Supervision != nil && t.Supervision.Waits != nil && !withdraw {
 			w := *t.Supervision.Waits

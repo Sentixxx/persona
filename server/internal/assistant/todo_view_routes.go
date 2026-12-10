@@ -12,6 +12,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/projects"
+	"github.com/nwverse/persona/server/internal/assistant/task/evidence/evidencestore"
 	"github.com/nwverse/persona/server/internal/assistant/todo/duegroups/duegroupsadapt"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -79,6 +80,19 @@ func (s *Service) collectTodoReadRows(ctx context.Context, briefs, resultReports
 		}
 	}
 	s.todos.mu.RUnlock()
+	proofIDs := make([]string, 0, len(list))
+	for _, t := range list {
+		proofIDs = append(proofIDs, t.ID)
+	}
+	observations, err := evidencestore.Observations(ctx, s.store(), proofIDs)
+	if err != nil {
+		return nil, err
+	}
+	for i := range list {
+		if list[i].Supervision != nil {
+			list[i].Supervision.Criteria = evidencestore.ProjectTask(list[i].ID, list[i].Supervision.Criteria, observations)
+		}
+	}
 	effective := projects.ReadTodoProjects(ctx, s.projects(), list, func(t listedTodo) (string, string, string) { return t.ID, t.Project, t.DirectionID })
 	now := s.todoViewNow()
 	for i := range list {

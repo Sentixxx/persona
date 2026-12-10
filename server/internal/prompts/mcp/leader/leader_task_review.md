@@ -58,7 +58,7 @@ Close, send back or hand up one of the worker tasks you handed out with task_pla
         "required": ["criterion", "met"],
         "additionalProperties": false,
         "properties": {
-          "criterion": {"type": "string", "description": "one of the task's done_when"},
+          "criterion": {"type": "string", "description": "done_when text/ID/prefix/#index"},
           "met": {"type": "boolean"},
           "evidence": {"type": "string", "description": "what shows it, or what is missing"}
         }

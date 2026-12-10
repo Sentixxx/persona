@@ -239,9 +239,10 @@ type OwnerWait struct {
 }
 
 type ReviewCheck struct {
-	Criterion string `json:"criterion"`
-	Met       bool   `json:"met"`
-	Evidence  string `json:"evidence,omitempty"`
+	Artifacts []db.CriterionArtifact `json:"artifacts,omitempty"`
+	Criterion string                 `json:"criterion"`
+	Met       bool                   `json:"met"`
+	Evidence  string                 `json:"evidence,omitempty"`
 }
 
 func (v *Supervision) clone() *Supervision {
@@ -259,6 +260,9 @@ func (v *Supervision) clone() *Supervision {
 			out.Reviews[i].Handoff = &handoff
 		}
 		out.Reviews[i].Checks = slices.Clone(r.Checks)
+		for j := range out.Reviews[i].Checks {
+			out.Reviews[i].Checks[j].Artifacts = slices.Clone(r.Checks[j].Artifacts)
+		}
 		out.Reviews[i].Options = slices.Clone(r.Options)
 		out.Reviews[i].Evidence = r.Evidence.clone()
 		if r.Automatic != nil {

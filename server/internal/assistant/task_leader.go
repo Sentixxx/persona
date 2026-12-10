@@ -846,6 +846,14 @@ func (s *Service) leaderReview(ctx context.Context, lead TodoAgent, args json.Ra
 	if err := s.checkReviewWorkers(ctx, references, t); err != nil {
 		return "", err
 	}
+	if a.Checks, err = normalizeReviewChecks(t.Supervision, a.Checks); err != nil {
+		return "", err
+	}
+	if a.Verdict == reviewAccepted {
+		if err := s.checkCriterionProof(ctx, t, a.Checks); err != nil {
+			return "", err
+		}
+	}
 	if a.Verdict == reviewFindings {
 		return s.reviewInvestigationFindings(ctx, t, a.Findings, a.Checks, lead.SessionID, func(cur Todo) bool {
 			supervisor, supervised, reachable := s.leaderSupervisor(cur)

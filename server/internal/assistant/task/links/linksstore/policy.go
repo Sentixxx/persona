@@ -4,6 +4,7 @@
 package linksstore
 
 import (
+	"github.com/nwverse/persona/server/internal/assistant/task/evidence/evidencestore"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/task/links/linksadapt"
@@ -16,6 +17,7 @@ type Policy struct{}
 
 // Install registers the same pure policy for pool-backed stores and caller-owned transactions.
 func Install() {
+	evidencestore.Install()
 	db.RegisterTaskLinkGovernance(Policy{})
 	db.RegisterTodoNodeBindingWriter(Policy{})
 }

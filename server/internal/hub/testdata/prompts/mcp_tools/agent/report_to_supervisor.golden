@@ -162,6 +162,39 @@
             "state"
           ],
           "properties": {
+            "artifacts": {
+              "type": "array",
+              "maxItems": 12,
+              "items": {
+                "type": "object",
+                "required": [
+                  "kind",
+                  "url"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "pr",
+                      "commit",
+                      "run",
+                      "file",
+                      "url"
+                    ]
+                  },
+                  "url": {
+                    "type": "string",
+                    "maxLength": 2048
+                  },
+                  "head_oid": {
+                    "type": "string",
+                    "maxLength": 128
+                  }
+                }
+              },
+              "description": "Optional typed proof claims; PRs pin head_oid. Provider observations are server-owned."
+            },
             "number": {
               "type": "integer",
               "minimum": 1,

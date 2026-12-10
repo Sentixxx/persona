@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/task/evidence/evidencestore"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
 )
@@ -36,6 +37,9 @@ func larkItemAccount(it *InboxItem) int {
 // way); while what the inbox keeps can't be read the round is refused (errInboxUnavailable: the hub hands it again).
 func (s *Service) InboxCollected(ctx context.Context, r assistantwire.InboxRound) error {
 	if err := s.inboxReady(ctx); err != nil {
+		return err
+	}
+	if err := evidencestore.Observe(ctx, s.store(), r); err != nil {
 		return err
 	}
 	b := &s.inbox
