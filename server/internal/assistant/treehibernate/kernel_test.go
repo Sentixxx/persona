@@ -2,6 +2,7 @@ package treehibernate_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -19,6 +20,7 @@ import (
 	"github.com/nwverse/persona/server/internal/nodegraph"
 	"github.com/nwverse/persona/server/internal/nodegraphwire"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
@@ -343,7 +345,10 @@ func (h *kernelStubHost) LifecycleCapable(ctx context.Context, m string) bool {
 func (*kernelStubHost) RuntimeSessionBusy(s proto.Session) bool {
 	return s.Status == proto.StatusWorking
 }
-func (*kernelStubHost) RefusedWith(error, string) bool   { return false }
+func (*kernelStubHost) RefusedWith(err error, code string) bool {
+	var re *rpc.Error
+	return errors.As(err, &re) && re.Code == code
+}
 func (*kernelStubHost) IsNoTerminalStopError(error) bool { return false }
 func (*kernelStubHost) RuntimeConfig(context.Context) proto.SessionTreeRuntimeConfig {
 	return sessiontree.DefaultRuntimeConfig()
@@ -675,5 +680,83 @@ func TestKernelResidentLabelFencesHibernateSignalAndPass(t *testing.T) {
 	cancelled, err := k.ListSignals(ctx, nodegraphwire.SignalFilter{Kind: nodegraphwire.SignalHibernateDue, State: nodegraphwire.SignalCancelled})
 	if err != nil || len(cancelled) != 1 {
 		t.Fatalf("cancelled resident hibernate signals = %+v, err=%v; want one cancelled", cancelled, err)
+	}
+}
+
+// A node that refuses to stop a session (here a finished one the manager does not run) is left alone for a while:
+// each attempt claims and reverts the node, two graph writes that wake every reader, every 30s pass.
+func TestKernelPassBacksOffAfterStopRefusal(t *testing.T) {
+	ctx := context.Background()
+	t0 := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	k := newFakeKernel(t0)
+	base := platformtest.NewBase(t)
+	dev := assistantwire.Device{ID: "box", Reachable: true, SessionTreeLifecycle: true}
+	base.SetDevices(dev)
+	var stopCalls int
+	refuse := true
+	base.HandleCalls(func(_ context.Context, _, method string, _ any) (any, error) {
+		if method == assistantwire.DeviceSessionTreeStop {
+			stopCalls++
+			if refuse {
+				return nil, &rpc.Error{Code: "not_retirable", Message: "cannot confirm the terminal is safe to stop"}
+			}
+			stopped := true
+			return map[string]any{"stopped": &stopped}, nil
+		}
+		return map[string]any{}, nil
+	})
+	host := &kernelStubHost{FakeBase: base, graph: k, devices: []assistantwire.Device{dev}}
+	comp := treehibernate.New(host)
+
+	root, err := sessiontree.ValidateRoot(proto.SessionTreeRootRequest{MachineID: "box", SessionID: "root-1"}, t0.Add(-3*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := sessiontree.ValidateSpawn([]proto.SessionTreeNode{root}, proto.SessionTreeSpawnRequest{
+		ParentMachineID: "box", ParentSessionID: "root-1", MachineID: "box", SessionID: "done-child", Title: "Done",
+	}, t0.Add(-3*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	child.ResumeHandle = "done-child"
+	child.State = proto.SessionTreeStateCompleted
+	for _, n := range []proto.SessionTreeNode{root, child} {
+		if err := platformtest.PutTreeNode(ctx, k, n, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	revision := func() int64 {
+		t.Helper()
+		gn, err := k.GetNode(ctx, nodegraphwire.SessionNodeID("box", "done-child"))
+		if err != nil || gn == nil {
+			t.Fatalf("GetNode: %+v, %v", gn, err)
+		}
+		return gn.Revision
+	}
+
+	comp.RunPass(ctx, t0)
+	if stopCalls != 1 {
+		t.Fatalf("first pass stop calls = %d, want 1", stopCalls)
+	}
+	got, err := platformtest.GetTreeNode(ctx, k, "box", "done-child")
+	if err != nil || got == nil || got.Hibernated || got.Hibernating {
+		t.Fatalf("refused node = %+v, err = %v; want reverted", got, err)
+	}
+	rev := revision()
+
+	comp.RunPass(ctx, t0.Add(30*time.Second))
+	comp.RunPass(ctx, t0.Add(9*time.Minute))
+	if stopCalls != 1 || revision() != rev {
+		t.Fatalf("within the retry window: stop calls = %d, revision %d -> %d; want no new attempt or write", stopCalls, rev, revision())
+	}
+
+	refuse = false
+	comp.RunPass(ctx, t0.Add(11*time.Minute))
+	if stopCalls != 2 {
+		t.Fatalf("after the retry window stop calls = %d, want 2", stopCalls)
+	}
+	got, err = platformtest.GetTreeNode(ctx, k, "box", "done-child")
+	if err != nil || got == nil || !got.Hibernated {
+		t.Fatalf("node after accepted stop = %+v, err = %v; want hibernated", got, err)
 	}
 }

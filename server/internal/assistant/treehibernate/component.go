@@ -69,6 +69,42 @@ type Component struct {
 	screenBaseline map[sessiontree.NodeKey]string
 	itemsBaseline  map[sessiontree.NodeKey]int64
 	sessionStarted map[sessiontree.NodeKey]time.Time
+	// refusedAt is when a node last refused to stop a session the pass tried to hibernate (not_retirable, or no
+	// terminal to stop). The pass leaves such a node alone for hibernateRefusalRetry: each attempt writes the node
+	// twice (claim, then revert), which wakes every graph reader and client tree for nothing.
+	refusedAt map[sessiontree.NodeKey]time.Time
+}
+
+// hibernateRefusalRetry is how long a node's refusal stands before the pass asks it again (as taskCloseRetry does
+// for task agents).
+const hibernateRefusalRetry = 10 * time.Minute
+
+// hibernateRefusedRecently reports whether key's node refused a stop within hibernateRefusalRetry of now.
+func (c *Component) hibernateRefusedRecently(key sessiontree.NodeKey, now time.Time) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	at, ok := c.refusedAt[key]
+	if ok && now.Sub(at) >= hibernateRefusalRetry {
+		delete(c.refusedAt, key)
+		return false
+	}
+	return ok
+}
+
+// noteHibernateAttempt remembers a refusal of key's stop, and forgets one once a hibernation went through.
+func (c *Component) noteHibernateAttempt(key sessiontree.NodeKey, err error, now time.Time) {
+	refused := err != nil && (c.host.RefusedWith(err, "not_retirable") || c.host.IsNoTerminalStopError(err))
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	switch {
+	case refused:
+		if c.refusedAt == nil {
+			c.refusedAt = make(map[sessiontree.NodeKey]time.Time)
+		}
+		c.refusedAt[key] = now
+	case err == nil:
+		delete(c.refusedAt, key)
+	}
 }
 
 // New constructs a treehibernate Component backed by host. A nil host is a defect.
@@ -459,10 +495,11 @@ func (c *Component) runPassKernel(ctx context.Context, k nodegraph.Kernel, now t
 		}
 		ls, ok := liveByKey[sessiontree.NodeKey{MachineID: machine, SessionID: handle}]
 		if !ok || ls.Status == proto.StatusOffline || sessiontree.StoppedAgent(ls) {
-			if n.ResumeHandle != "" && (ok || n.State.Terminal()) {
+			if n.ResumeHandle != "" && (ok || n.State.Terminal()) && !c.hibernateRefusedRecently(key, now) {
 				if m, reachable := c.host.DeviceInfo(ctx, machine); reachable && m.Reachable {
 					lease, _ := findLeaseEdge(ctx, k, gn.ID)
-					_, _ = c.hibernateNodeKernel(ctx, k, gn, n, lease, now, nil)
+					_, err := c.hibernateNodeKernel(ctx, k, gn, n, lease, now, nil)
+					c.noteHibernateAttempt(key, err, now)
 				}
 			}
 			continue
@@ -508,12 +545,16 @@ func (c *Component) runPassKernel(ctx context.Context, k nodegraph.Kernel, now t
 				continue
 			}
 			gn := gnByKey[key]
+			if c.hibernateRefusedRecently(key, now) {
+				continue
+			}
 			handle := cmp.Or(node.ResumeHandle, node.SessionID)
 			if c.resampleActive(ctx, sessiontree.RuntimeMachine(node), handle, dec.Reason == proto.HibernateReasonStartupNoOutput) {
 				continue
 			}
 			lease, _ := findLeaseEdge(ctx, k, gn.ID)
 			updated, err := c.hibernateNodeKernel(ctx, k, gn, node, lease, now, nil)
+			c.noteHibernateAttempt(key, err, now)
 			if err != nil {
 				continue
 			}
