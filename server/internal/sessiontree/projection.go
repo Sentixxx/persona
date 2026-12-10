@@ -680,7 +680,9 @@ func buildProjectedSubtree(mf mergedForest, target NodeKey) (proto.SessionTreeVi
 	if _, ok := mf.byKey[target]; !ok {
 		return proto.SessionTreeView{}, false
 	}
-	visited := make(map[NodeKey]bool, len(mf.byKey))
+	// Sized on demand: a subtree is usually a few nodes, and presizing to the whole forest per root made every
+	// projection O(roots x forest) in allocations.
+	visited := make(map[NodeKey]bool)
 
 	var build func(k NodeKey, inh inheritedDirCtx) proto.SessionTreeView
 	build = func(k NodeKey, inh inheritedDirCtx) proto.SessionTreeView {

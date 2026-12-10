@@ -339,3 +339,11 @@ func TestBackendWorkspaceCorrectedBranchReplacesOnlyUntouchedCheckout(t *testing
 		})
 	}
 }
+
+func TestFlipLetterCase(t *testing.T) {
+	for in, want := range map[string]string{"Workspace": "wORKSPACE", "a1-B_c": "A1-b_C", "123": "123", "": "", "Éa": "éA"} {
+		if got := flipLetterCase(in); got != want {
+			t.Fatalf("flipLetterCase(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

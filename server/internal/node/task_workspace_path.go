@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode"
 )
 
 // workspaceDiskCase spells each existing component of an absolute, clean path
@@ -40,6 +41,16 @@ func workspaceDiskCase(path string) string {
 // workspaceStoredName is the entry of dir that is the same file as name. A
 // case-sensitive volume has no such entry under a different spelling.
 func workspaceStoredName(dir, name string, st os.FileInfo) string {
+	// name already resolved to st. If the same name with every letter's case
+	// flipped is not that file, dir is case-sensitive and name is stored as
+	// typed, so the directory listing (hot on agent polls) can be skipped.
+	flipped := flipLetterCase(name)
+	if flipped == name {
+		return name
+	}
+	if other, err := os.Lstat(filepath.Join(dir, flipped)); err != nil || !os.SameFile(st, other) {
+		return name
+	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return name
@@ -79,4 +90,15 @@ func workspaceSamePath(a, b string) bool {
 	}
 	sb, err := os.Lstat(b)
 	return err == nil && os.SameFile(sa, sb)
+}
+
+// flipLetterCase swaps upper and lower case of every letter that has a
+// single-rune counterpart; other runes are kept.
+func flipLetterCase(s string) string {
+	return strings.Map(func(r rune) rune {
+		if u := unicode.ToUpper(r); u != r {
+			return u
+		}
+		return unicode.ToLower(r)
+	}, s)
 }
