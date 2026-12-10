@@ -189,7 +189,8 @@ type InboxItem struct {
 	// SettledOf is the evidence the manager filed the item on as handled elsewhere (inbox_settle.go): the newest source
 	// position it read for a conversation, "mail:<uid>" for an answered mail, "todo:<id>" for a finished to-do. Reopened
 	// by hand, the same evidence never files it again.
-	SettledOf string `json:"settled_of,omitempty"`
+	SettledOf    string                            `json:"settled_of,omitempty"`
+	TaskTerminal *assistantwire.InboxTerminalState `json:"task_terminal,omitempty"`
 	// RepliedOf is Last when a connector's state report recorded the owner's reply in the source (inbox_group_state.go).
 	// The report repeats until new messages come, and the self_replied entry that says so can fall out of the newest
 	// chainMax kept: this is what keeps the same report from counting as another reply (#8424).
@@ -308,6 +309,7 @@ func (it *InboxItem) listed() InboxItem {
 	c.SuggestionAttempts = listedSuggestionAttempts(it.SuggestionAttempts)
 	c.Context, c.Last, c.TriagedAt, c.BodyOf, c.JudgedAt, c.Rules, c.ArrivedOf, c.FolderOf = "", "", "", "", "", "", "", ""
 	c.TriageRev, c.SettledOf, c.RuleOf, c.RepliedOf = 0, "", "", ""
+	c.TaskTerminal = nil
 	c.ReplyContentSources, c.ReplyContextTruncated = nil, false
 	c.VisibilityContentRefs = nil
 	c.ReplyInstruction, c.RejectedReplyDraft = nil, ""

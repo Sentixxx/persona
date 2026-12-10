@@ -6,6 +6,9 @@ import (
 	"encoding/json"
 	"slices"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/assistant/inboxterminal"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
 // Filing exposes its done marker while saves queue, so concurrent filing/reopening requests retain their order.
@@ -34,14 +37,16 @@ type inboxFiling struct {
 }
 
 type doneState struct {
-	DoneAt   *time.Time
-	DoneBy   string
-	chain    []InboxChainEntry
-	chainSeq int
+	terminal  *assistantwire.InboxTerminalState
+	settledOf string
+	DoneAt    *time.Time
+	DoneBy    string
+	chain     []InboxChainEntry
+	chainSeq  int
 }
 
 func doneStateOf(it *InboxItem) doneState {
-	return doneState{it.DoneAt, it.DoneBy, slices.Clone(it.Chain), it.ChainSeq}
+	return doneState{DoneAt: it.DoneAt, DoneBy: it.DoneBy, chain: slices.Clone(it.Chain), chainSeq: it.ChainSeq, terminal: it.TaskTerminal, settledOf: it.SettledOf}
 }
 
 func (b *inboxBook) beginFiling(it *InboxItem, now time.Time, why string) *inboxFiling {
@@ -161,11 +166,16 @@ func restoreFiling(it *InboxItem, w *inboxFiling, owned bool) {
 	for p := prior.previousWrite; p != nil; p = p.previousWrite {
 		if p.failed {
 			restoreFilingChain(&chain, p, p.previous)
+			prev.terminal = inboxterminal.Restore(prev.terminal, p.previous.terminal, p.applied.terminal)
 		}
 	}
 	prev.chain, prev.chainSeq = chain.Chain, chain.ChainSeq
 	if owned {
 		it.DoneAt, it.DoneBy = prev.DoneAt, prev.DoneBy
+	}
+	it.TaskTerminal = inboxterminal.Restore(it.TaskTerminal, prev.terminal, w.applied.terminal)
+	if it.SettledOf == w.applied.settledOf {
+		it.SettledOf = prev.settledOf
 	}
 	restoreFilingChain(it, w, prev)
 }

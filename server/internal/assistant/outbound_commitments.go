@@ -740,6 +740,13 @@ func (s *Service) outboundCompletionError(ctx context.Context, todo string) erro
 	b := &s.commitments
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	return s.outboundCompletionErrorLocked(ctx, todo)
+}
+
+// outboundCompletionErrorLocked also lets terminal Inbox filing hold obligations
+// stable through its commit. The caller holds commitments.mu before todos.writing.
+func (s *Service) outboundCompletionErrorLocked(ctx context.Context, todo string) error {
+	b := &s.commitments
 	if err := s.loadOutboundLocked(ctx); err != nil {
 		return fmt.Errorf("cannot verify outward commitments: %w", err)
 	}

@@ -5,6 +5,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/agentref"
 	"github.com/nwverse/persona/server/internal/agentref/agentrefadapt"
+	"github.com/nwverse/persona/server/internal/assistant/inboxterminal"
 	"github.com/nwverse/persona/server/internal/assistant/kernel/seam"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/domainkit/defect"
@@ -48,6 +49,7 @@ func (m inboxModule) Register(k seam.Kernel) {
 	k.TurnSettled(s.inboxTurnSettled)
 	k.Connected(s.inboxConnected)
 	k.Snapshot(s.inboxSnapshot)
+	k.Loop(seam.NewLoopName("inbox-terminal"), func(ctx context.Context) { inboxterminal.Run(ctx, s) })
 }
 
 // inboxCollectedCall is inbox.collected: what one collection read of the sources (inbox_collect.go).

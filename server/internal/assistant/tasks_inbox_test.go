@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/inboxterminal/terminaltest"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -472,7 +473,11 @@ func TestTaskPlanInboxExplicitLinkSurvivesURLRecheck(t *testing.T) {
 
 func TestTaskPlanInboxOneFinishedTaskDoesNotFileOtherWork(t *testing.T) {
 	ctx := context.Background()
-	s, _ := newTaskService(t)
+	store := terminaltest.NewStore()
+	s, f := newTaskServiceOn(t, store)
+	f.mu.Lock()
+	f.inbox = newFakeInbox()
+	f.mu.Unlock()
 	it := taskInboxItem(t, s, "example:source", "box", "c1x1x1")
 	first, _ := s.createTodo(ctx, "First task", "", "c1x1x1", "")
 	last, _ := s.createTodo(ctx, "Second task", "", "c1x1x1", "")
@@ -488,6 +493,8 @@ func TestTaskPlanInboxOneFinishedTaskDoesNotFileOtherWork(t *testing.T) {
 	if _, err := s.editTodo(ctx, last.ID, db.TodoEdit{Done: &done}); err != nil {
 		t.Fatal(err)
 	}
+	store.Bind(first.ID, it.ID)
+	store.Bind(last.ID, it.ID)
 	s.fileTaskDone(ctx, []*InboxItem{it})
 	s.inbox.mu.Lock()
 	open := it.open()

@@ -1022,11 +1022,18 @@ Code: `assistant/inbox_settle.go`.
 - **Mail answered from another client**: the mail page carries IMAP `\Answered` (`InboxMailSummary.answered`); an open mail
   item with an answered mail on the page is `done_by=replied` with a `self_replied` entry, whatever its tier, unless a
   conversation handles it, a suggestion waits, or an unread mail of the thread came after the answered one.
-- **Its to-do finished**: an open item linked to a to-do (`agent.todo_id`, `inbox_task_links.go`) whose to-do is done (not
-  cancelled), after a closed task's continuation was followed, is filed `done_by=manager` with a `done` entry ("Its task is
-  done") linking the to-do. An item with the AI twin's processing conversation is left to it (its judge links the item to the
-  task carrying the work on). Reopened, it is not filed again for the same to-do (`settled_of` is `todo:<id>`; an answered mail's
-  is `mail:<uid>`). A to-do continued by a task planned after the item was filed does not reopen it.
+- **Its to-do finished**: governed `task_links` must have kind `inbox_item` and state `confirmed` to authorize terminal
+  filing. A pre-governance `agent.todo_id` binding is treated as confirmed only when the pair has no governed row. An existing suggested or rejected row always takes precedence, and read errors prevent filing. A completed task files its open item `done_by=manager`, with
+  the existing "Its task is done" chain entry, only when no reply, processing operation or other confirmed-linked open
+  task remains. Cancellation and failed starts never file the item. A task with an owner reopen remains excluded even
+  if it is completed again. A deferred action records no terminal receipt and can be retried.
+  `server/internal/assistant/inboxterminal/` replays immediately at startup, on the existing Inbox pass, and once a minute for missed or
+  deferred transitions, in task/item order. The filing and its `inbox-terminal:v1:<todo>` receipt commit in the same
+  Inbox row; failure rolls both back. Terminal receipts are separate from source/progress evidence. Single and bulk
+  owner unarchive record a sticky internal marker, so restarting or replaying cannot undo that intent. Both the marker
+  and receipts are omitted from listed/shown app responses. Existing `settled_of=todo:<id>` evidence also stays respected for older
+  rows and rolling downgrades. This path adds no new notice route: Inbox reply reminders retain their current behavior,
+  and outbound-commitment supervisor notices continue through the existing core recipient resolver.
 - Not covered: emoji reactions. The Lark plugin's group tool doesn't say who reacted; reading them needs the plugin.
 
 ## Mark All as Done (2026-11-04, #1105)

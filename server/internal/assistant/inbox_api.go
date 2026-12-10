@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/inboxterminal"
 	"github.com/nwverse/persona/server/internal/assistant/inboxview"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -450,6 +451,7 @@ func (s *Service) setInboxDone(ctx context.Context, id string, done, dismiss boo
 		}
 	} else {
 		it.DoneAt, it.DoneBy = nil, ""
+		it.TaskTerminal = inboxterminal.Unarchived(it.TaskTerminal)
 	}
 	b.settleFiling(w)
 	b.mu.Unlock()
