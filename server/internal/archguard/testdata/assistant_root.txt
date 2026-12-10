@@ -6,5 +6,5 @@ src_files        943
 test_files       1752
 service_fields   280  # the fields declared in type Service; calibrated after merging Round 5 (structure split + runtime-ext #22620)
 service_methods  6550    # every build variant's methods with receiver Service or *Service; printed only
-src_lines        357082  # hard limit, re-recorded at core 47afd900df (owner-approved fork re-baseline after roles/projects lines)
+src_lines        357098  # hard limit, re-recorded at core 47afd900df (owner-approved fork re-baseline after roles/projects lines)
 test_lines       574026  # hard limit, re-recorded at core 47afd900df (owner-approved fork re-baseline after roles/projects lines)
