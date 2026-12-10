@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Run the carrier and workspace bridge against an already running development Hub.
+set +x
 set -euo pipefail
 umask 077
 
@@ -10,8 +11,41 @@ CARRIER_ID=${CARRIER_ID:-carrier}
 COMPONENT_ID=${COMPONENT_ID:-cap-workspace}
 workspace=$HUB_DIR/cap-workspace
 bin=$workspace/bin
-carrier_file=$workspace/carrier.token
-component_file=$workspace/component.token
+carrier_file=$HUB_DIR/.carrier.token
+if [[ $CARRIER_ID != carrier ]]; then carrier_file=$HUB_DIR/.carrier-$CARRIER_ID.token; fi
+component_file=$HUB_DIR/.component-$COMPONENT_ID.token
+
+for id in "$CARRIER_ID" "$COMPONENT_ID"; do
+    if [[ ! $id =~ ^[a-z][a-z0-9-]{0,31}$ || $id == assistant ]]; then
+        echo 'Invalid carrier or component ID.' >&2
+        exit 1
+    fi
+done
+
+if ! python3 - "$HUB_URL" <<'PY'
+import ipaddress
+import sys
+from urllib.parse import urlsplit
+
+raw = sys.argv[1]
+try:
+    url = urlsplit(raw)
+    valid = (url.hostname and url.username is None and not url.query and not url.fragment
+             and not any(c.isspace() or ord(c) < 32 or c == "\\" for c in raw)
+             and (url.port is None or url.port > 0))
+    if valid and url.scheme == "https":
+        sys.exit(0)
+    if valid and url.scheme == "http":
+        if url.hostname == "localhost" or ipaddress.ip_address(url.hostname).is_loopback:
+            sys.exit(0)
+except ValueError:
+    pass
+sys.exit(1)
+PY
+then
+    echo 'Use an HTTPS Hub URL or an HTTP URL with a loopback address.' >&2
+    exit 1
+fi
 
 if [[ -n ${HUB_API_TOKEN_FILE:-} ]]; then
     hub_api_token=$(cat "$HUB_API_TOKEN_FILE")
@@ -32,7 +66,7 @@ fi
 
 hub_get() {
     printf 'Authorization: Bearer %s\n' "$hub_api_token" |
-        curl --noproxy '*' --fail --silent --show-error --max-time 2 --header @- "${HUB_URL%/}$1"
+        curl --disable --noproxy '*' --fail --silent --show-error --max-time 2 --header @- "${HUB_URL%/}$1"
 }
 
 if ! hub_get /api/v1/components >/dev/null; then
@@ -41,6 +75,24 @@ if ! hub_get /api/v1/components >/dev/null; then
 fi
 
 mkdir -p "$bin"
+
+# Retain credentials issued by the previous runner while moving them under the
+# Hub's top-level token protection.
+for kind in carrier component; do
+    file=$carrier_file
+    if [[ $kind == component ]]; then file=$component_file; fi
+    legacy=$workspace/$kind.token
+    if [[ -L $file || -L $legacy ]]; then
+        echo 'Peer token files must be regular files.' >&2
+        exit 1
+    fi
+    if [[ -f $legacy ]]; then
+        chmod 600 "$legacy"
+        if [[ ! -e $file ]]; then mv "$legacy" "$file"; fi
+        if [[ -e $legacy ]]; then rm -f "$legacy"; fi
+    fi
+done
+
 (
     cd "$repo/server"
     go build -o "$bin/persona-carrier" ./cmd/persona-carrier
@@ -55,10 +107,12 @@ mkdir -p "$bin"
 issue_token() {
     local command=$1 id=$2 file=$3 temporary
     if [[ -s $file ]]; then
+        chmod 600 "$file"
         printf 'Using %s from %s\n' "$command" "$file"
         return
     fi
-    temporary=$(mktemp "$file.XXXXXX")
+    temporary=$(mktemp "$HUB_DIR/.peer.XXXXXXXX.token")
+    chmod 600 "$temporary"
     if [[ -n ${PERSONAD:-} ]]; then
         PERSONA_HOME=$HUB_DIR "$PERSONAD" hub "$command" "$id" >"$temporary" || { rm -f "$temporary"; return 1; }
     else

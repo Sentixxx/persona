@@ -137,6 +137,9 @@ func (b *LocalBackend) SetNodeState(ctx context.Context, req NodeStateUpdate) (j
 	}
 	return b.changeNode(ctx, ref, proto.SessionTreeEventReport, string(req.State),
 		func(_ *localState, n proto.SessionTreeNode) (proto.SessionTreeNode, error) {
+			if req.ExpectedState != "" && n.State != req.ExpectedState {
+				return n, localStatus(http.StatusConflict)
+			}
 			updated, err := sessiontree.ApplyRuntimePatch(n, proto.SessionTreeRuntimePatch{
 				State: &req.State, Dirty: req.Dirty, ArtifactSummary: req.ArtifactSummary, Hibernated: req.Hibernated,
 			}, time.Now())
@@ -214,6 +217,15 @@ func (b *LocalBackend) resume(ctx context.Context, s *localState, n proto.Sessio
 	if sessiontree.CheckResume(n, n.UpdatedAt) != nil || sessiontree.CheckResumeBudget(sessiontree.FilterNodesByRoot(nodes, n.RootMachineID, n.RootSessionID), n) != nil {
 		return n, localStatus(http.StatusConflict)
 	}
+	isolated := n.Workspace.Mode == proto.WorkspaceModeIsolatedWorktree || s.hasLaunchCheckout(n.EntityRef())
+	if isolated {
+		if err := b.verifyCheckout(ctx, n.MachineID, n.Workspace.EngineKind, n.Workspace.Path); err != nil {
+			return n, err
+		}
+	}
+	if n.Policy.AllowWrite && (n.Depth > 0 || isolated) {
+		return n, errStandaloneWriter
+	}
 	if b.hub != nil {
 		permission := "plan"
 		if n.Policy.AllowWrite {
@@ -232,6 +244,15 @@ func (b *LocalBackend) resume(ctx context.Context, s *localState, n proto.Sessio
 	}
 	n.Hibernated, n.HibernatedAt, n.State = false, time.Time{}, proto.SessionTreeStateActive
 	return n, nil
+}
+
+func (s *localState) hasLaunchCheckout(ref proto.EntityRef) bool {
+	for _, receipt := range s.Launches {
+		if receipt.Node == ref && receipt.Checkout != nil {
+			return true
+		}
+	}
+	return false
 }
 
 func (b *LocalBackend) Spawn(ctx context.Context, req proto.SessionTreeSpawnRequest) (json.RawMessage, error) {
@@ -290,13 +311,26 @@ func (b *LocalBackend) spawn(ctx context.Context, s *localState, req proto.Sessi
 	}
 	fingerprint := sessiontree.OperationID(string(raw))
 	parentRef := proto.SessionEntityRef(req.ParentMachineID, req.ParentSessionID)
-	key := cmp.Or(strings.TrimSpace(req.IdempotencyKey), req.SessionID, rand.Text())
-	op := sessiontree.SpawnID(sessiontree.OperationID("cap-spawn", string(parentRef), string(predecessor.EntityRef()), key))
-	if receipt, exists := s.Launches[op]; exists {
+	key := cmp.Or(strings.TrimSpace(req.IdempotencyKey), req.SessionID)
+	op := sessiontree.SpawnID(sessiontree.OperationID("cap-spawn", string(parentRef), string(predecessor.EntityRef()), cmp.Or(key, rand.Text())))
+	if key == "" && req.CreateWorktree {
+		// A caller without a key can retry an unfinished allocation. Once a
+		// launch completes, an identical request can start a fresh session.
+		for id, pending := range s.Launches {
+			if pending.Node == "" && pending.Checkout != nil && pending.Request == fingerprint {
+				op = id
+				break
+			}
+		}
+	}
+	receipt, exists := s.Launches[op]
+	if exists {
 		if receipt.Request != fingerprint {
 			return n, localStatus(http.StatusConflict)
 		}
-		return s.Nodes[receipt.Node], nil
+		if receipt.Node != "" {
+			return s.Nodes[receipt.Node], nil
+		}
 	}
 
 	parent, hasParent := s.Nodes[parentRef]
@@ -342,9 +376,21 @@ func (b *LocalBackend) spawn(ctx context.Context, s *localState, req proto.Sessi
 		return n, localStatus(http.StatusConflict)
 	}
 
+	// The Hub's ordinary session-start API cannot require the node to enforce
+	// a strict writer sandbox. A linked worktree alone provides no such guarantee.
+	if n.Policy.AllowWrite {
+		return n, errStandaloneWriter
+	}
+	if req.CreateWorktree && b.hub == nil {
+		return n, ErrUnavailable
+	}
+	receipt.Request = fingerprint
 	if b.hub != nil {
-		if err := b.launchChild(ctx, &n, req, candidate, op); err != nil {
+		if err := b.launchChild(ctx, &n, req, candidate, op, &receipt); err != nil {
 			return n, err
+		}
+		if _, exists := s.Nodes[n.EntityRef()]; exists {
+			return n, localStatus(http.StatusConflict)
 		}
 	}
 	if retry {
@@ -353,9 +399,12 @@ func (b *LocalBackend) spawn(ctx context.Context, s *localState, req proto.Sessi
 		s.remember(predecessor, "", "")
 	}
 	s.remember(n, proto.SessionTreeEventSpawned, "")
-	s.Launches[op] = launchReceipt{Request: fingerprint, Node: n.EntityRef()}
+	receipt.Node = n.EntityRef()
+	s.Launches[op] = receipt
 	return n, nil
 }
+
+var errStandaloneWriter = fmt.Errorf("%w: standalone launches require a strict node sandbox for write access", ErrUnavailable)
 
 func (s *localState) target(req *proto.SessionTreeSpawnRequest, parent proto.SessionTreeNode, dispatch bool) (proto.ExecutionPoolCandidate, error) {
 	var candidate proto.ExecutionPoolCandidate
@@ -403,7 +452,7 @@ func (s *localState) target(req *proto.SessionTreeSpawnRequest, parent proto.Ses
 }
 
 func (b *LocalBackend) launchChild(ctx context.Context, n *proto.SessionTreeNode, req proto.SessionTreeSpawnRequest,
-	candidate proto.ExecutionPoolCandidate, op string) error {
+	candidate proto.ExecutionPoolCandidate, op string, receipt *launchReceipt) error {
 	if req.ParentMachineID != "" && n.MachineID != req.ParentMachineID &&
 		req.Workspace.Path == "" && req.Workspace.BaseCWD == "" {
 		return localStatus(http.StatusBadRequest)
@@ -418,32 +467,38 @@ func (b *LocalBackend) launchChild(ctx context.Context, n *proto.SessionTreeNode
 	if n.ParentSessionID != "" {
 		start.ParentMachine, start.ParentSession, start.SubagentOrigin = n.ParentMachineID, n.ParentSessionID, proto.SubagentOriginSpawned
 	}
-	if n.Policy.AllowWrite {
-		start.Permission = "default"
-	}
-	if req.CreateWorktree || n.Depth > 0 && n.Policy.AllowWrite && n.Workspace.Path == "" {
-		if n.Workspace.Mode != proto.WorkspaceModeIsolatedWorktree || start.Cwd == "" {
+	if req.CreateWorktree {
+		base := cmp.Or(n.Workspace.BaseCWD, start.Cwd)
+		if base == "" {
 			return localStatus(http.StatusBadRequest)
 		}
-		var checkout proto.WorktreeAdded
-		if err := b.hub.call(ctx, http.MethodPost, machinePath(n.MachineID)+"/worktree/add", nil,
-			map[string]string{"cwd": start.Cwd, "kind": start.Host, "name_hint": n.Title}, &checkout); err != nil {
-			return err
-		}
-		if checkout.Path == "" {
-			return errors.New("Hub did not return a worktree path")
-		}
-		n.Workspace.BaseCWD, n.Workspace.Path, n.Workspace.Branch = start.Cwd, checkout.Path, checkout.Branch
-		start.Cwd, start.WorkspaceID = checkout.Path, checkout.WorkspaceID
-	} else if n.Depth > 0 && n.Policy.AllowWrite {
-		var checkout proto.WorktreeStatus
-		if err := b.hub.call(ctx, http.MethodPost, machinePath(n.MachineID)+"/worktree/status", nil,
-			map[string]string{"cwd": start.Cwd, "kind": start.Host}, &checkout); err != nil {
-			return err
-		}
-		if !checkout.Worktree || !checkout.Ours {
+		if receipt.Checkout == nil {
+			var checkout proto.WorktreeAdded
+			if err := b.hub.call(ctx, http.MethodPost, machinePath(n.MachineID)+"/worktree/add", nil,
+				map[string]string{"cwd": base, "kind": start.Host, "name_hint": n.Title}, &checkout); err != nil {
+				return err
+			}
+			if checkout.Path == "" {
+				return errors.New("Hub did not return a worktree path")
+			}
+			receipt.Checkout, receipt.Machine, receipt.BaseCWD = &checkout, n.MachineID, base
+			// The writer lock is held. Publish only the allocation so readers
+			// cannot see a child or its events before the start succeeds.
+			checkpoint := *b.state.Load()
+			checkpoint.Launches = maps.Clone(checkpoint.Launches)
+			checkpoint.Launches[op] = *receipt
+			if err := b.commit(&checkpoint); err != nil {
+				return err
+			}
+		} else if receipt.Machine != n.MachineID || receipt.BaseCWD != base {
 			return localStatus(http.StatusConflict)
 		}
+		checkout := receipt.Checkout
+		if err := b.verifyCheckout(ctx, n.MachineID, start.Host, checkout.Path); err != nil {
+			return err
+		}
+		n.Workspace.BaseCWD, n.Workspace.Path, n.Workspace.Branch = base, checkout.Path, checkout.Branch
+		start.Cwd, start.WorkspaceID = checkout.Path, checkout.WorkspaceID
 	}
 
 	row, err := b.start(ctx, start)
@@ -454,7 +509,28 @@ func (b *LocalBackend) launchChild(ctx context.Context, n *proto.SessionTreeNode
 		n.RootSessionID = row.SessionID
 	}
 	n.SessionID = row.SessionID
-	n.Workspace.Path = cmp.Or(row.Cwd, n.Workspace.Path)
+	if receipt.Checkout == nil {
+		n.Workspace.Path = cmp.Or(row.Cwd, n.Workspace.Path)
+	}
+	return nil
+}
+
+func (b *LocalBackend) verifyCheckout(ctx context.Context, machine, engine, path string) error {
+	if !proto.NodeAbs(path) {
+		return localStatus(http.StatusConflict)
+	}
+	if b.hub == nil {
+		return ErrUnavailable
+	}
+	var status proto.WorktreeStatus
+	if err := b.hub.call(ctx, http.MethodPost, machinePath(machine)+"/worktree/status", nil,
+		map[string]string{"cwd": path, "kind": engine}, &status); err != nil {
+		return err
+	}
+	if !status.Worktree || !status.Ours || !proto.NodeAbs(status.Path) || !proto.NodeAbs(status.Root) ||
+		proto.NodeKey(status.Path) == proto.NodeKey(status.Root) || proto.NodeKey(status.Path) != proto.NodeKey(path) {
+		return localStatus(http.StatusConflict)
+	}
 	return nil
 }
 

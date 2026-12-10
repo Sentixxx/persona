@@ -73,8 +73,11 @@ func workspaceBackend(mode, path, hub, token string) (capbridge.Backend, error) 
 		if err != nil {
 			return nil, err
 		}
-		if mode == "standalone" || sessions == nil {
+		if mode == "standalone" {
 			return local, nil
+		}
+		if sessions == nil {
+			return capbridge.NewHybridBackend(nil, local), nil
 		}
 		upstream, err := capbridge.NewHTTPBackend(hub, token, nil)
 		if err != nil {

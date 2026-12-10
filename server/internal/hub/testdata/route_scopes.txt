@@ -588,6 +588,7 @@ todos.write          PATCH /api/v1/tasks/{id}
 todos.write          PATCH /api/v1/todos/{id}
 -                    PATCH /api/v1/todos/{id}/decisions/{did}
 -                    POST /api/v1/a2a/{mid}/{sid}/rpc
+-                    POST /api/v1/admin/cli/bus-token
 -                    POST /api/v1/admin/devices/pair
 -                    POST /api/v1/admin/doctor
 -                    POST /api/v1/admin/extensions/install
@@ -907,6 +908,7 @@ push.grading         POST /api/v1/push/grading/preview
 -                    POST /api/v1/roles/{scope}/{slug}/open
 -                    POST /api/v1/saved-agent-searches
 agents.control       POST /api/v1/sessions
+agents.control       POST /api/v1/sessions/tree/approve
 agents.control       POST /api/v1/sessions/tree/cancel
 agents.control       POST /api/v1/sessions/tree/handover
 agents.control       POST /api/v1/sessions/tree/reparent

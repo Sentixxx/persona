@@ -149,6 +149,96 @@ func TestLocalSessionTreeLifecycle(t *testing.T) {
 	request(t, handler, "GET", "/tree?machine_id=desk&session_id="+retry.SessionID, "", 404)
 }
 
+func TestLocalWorktreeAllocationSurvivesFailedStart(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "state.json")
+	var allocations, starts int
+	var op string
+	savedCheckout := "/work/checkouts/review"
+	statusPath := savedCheckout
+	hub := newTestBackend(t, func(r *http.Request) (int, string) {
+		switch r.URL.Path {
+		case machinePath("desk") + "/worktree/add":
+			allocations++
+			return 200, `{"path":"/work/checkouts/review","branch":"review","workspace_id":"checkout"}`
+		case machinePath("desk") + "/worktree/status":
+			var in map[string]string
+			mustLocal(t, json.NewDecoder(r.Body).Decode(&in))
+			if in["cwd"] != savedCheckout {
+				t.Errorf("checking wrong checkout: %q", in["cwd"])
+			}
+			body, err := json.Marshal(proto.WorktreeStatus{Worktree: true, Ours: true, Path: statusPath, Root: "/work/repo"})
+			mustLocal(t, err)
+			return 200, string(body)
+		case sessionsPath:
+			starts++
+			var start sessionStart
+			mustLocal(t, json.NewDecoder(r.Body).Decode(&start))
+			if starts == 1 {
+				op = start.ClientMsgID
+				stored := openTestLocal(t, path, nil).state.Load()
+				if receipt := stored.Launches[op]; receipt.Checkout == nil || receipt.Checkout.Path != savedCheckout ||
+					receipt.Node != "" || len(stored.Nodes) != 1 {
+					t.Fatalf("checkout was not saved before dispatch: %+v", receipt)
+				}
+				return 502, `{}`
+			}
+			if start.ClientMsgID != op || start.Cwd != savedCheckout || start.WorkspaceID != "checkout" || start.Permission != "plan" {
+				t.Fatalf("retry did not reuse the launch: %+v", start)
+			}
+			return 200, `{"session":{"machine_id":"desk","session_id":"child","cwd":"/work/checkouts/review"}}`
+		default:
+			t.Fatalf("unexpected request %s", r.URL)
+			return 404, ""
+		}
+	})
+
+	b := openTestLocal(t, path, hub)
+	_, err := b.Root(ctx, proto.SessionTreeRootRequest{MachineID: "desk", SessionID: "root", Workspace: proto.SessionWorkspaceBinding{Path: "/work/repo"}})
+	mustLocal(t, err)
+	req := proto.SessionTreeSpawnRequest{ParentMachineID: "desk", ParentSessionID: "root", CreateWorktree: true}
+	_, err = b.Spawn(ctx, req)
+	if !statusIs(err, http.StatusBadGateway) {
+		t.Fatalf("first start: %v", err)
+	}
+	b = openTestLocal(t, path, hub)
+	raw, err := b.Spawn(ctx, req)
+	child := nodeResult(t, raw, err)
+	if allocations != 1 || starts != 2 || child.Workspace.Path != savedCheckout {
+		t.Fatalf("allocations=%d starts=%d child=%+v", allocations, starts, child)
+	}
+	ref := proto.SessionTreeResumeRequest{Machine: "desk", Session: child.SessionID}
+	_, err = b.SetNodeState(ctx, NodeStateUpdate{
+		SessionTreeStateRequest: proto.SessionTreeStateRequest{MachineID: ref.Machine, SessionID: ref.Session, State: proto.SessionTreeStateWaiting},
+		Hibernated:              new(true),
+	})
+	mustLocal(t, err)
+	statusPath = "/work/checkouts/different"
+	_, err = b.Resume(ctx, ref)
+	if !statusIs(err, http.StatusConflict) || starts != 2 {
+		t.Fatalf("resumed with an invalid saved checkout: %v, starts=%d", err, starts)
+	}
+}
+
+func TestLocalWriterRequiresStrictStart(t *testing.T) {
+	ctx := t.Context()
+	hub := newTestBackend(t, func(r *http.Request) (int, string) {
+		t.Fatalf("writer reached ordinary Hub endpoint %s", r.URL)
+		return 500, ""
+	})
+	b := openTestLocal(t, filepath.Join(t.TempDir(), "state.json"), hub)
+	_, err := b.Root(ctx, proto.SessionTreeRootRequest{MachineID: "desk", SessionID: "root"})
+	mustLocal(t, err)
+	_, err = b.Spawn(ctx, proto.SessionTreeSpawnRequest{
+		ParentMachineID: "desk", ParentSessionID: "root", CreateWorktree: true,
+		Policy:    &proto.SessionTreePolicy{AllowWrite: true},
+		Workspace: proto.SessionWorkspaceBinding{BaseCWD: "/work/repo"},
+	})
+	if !errors.Is(err, errStandaloneWriter) {
+		t.Fatalf("spawn writer: %v", err)
+	}
+}
+
 func TestHybridLocalLaunchAndRecovery(t *testing.T) {
 	var mode atomic.Int32
 	mode.Store(http.StatusServiceUnavailable)
@@ -168,6 +258,9 @@ func TestHybridLocalLaunchAndRecovery(t *testing.T) {
 		}
 		if mode.Load() == 200 {
 			return 200, `{"trees":[]}`
+		}
+		if mode.Load() == http.StatusServiceUnavailable {
+			return 503, `{"code":"assistant_offline"}`
 		}
 		return int(mode.Load()), ""
 	})
@@ -205,12 +298,40 @@ func TestHybridLocalLaunchAndRecovery(t *testing.T) {
 	mode.Store(http.StatusOK)
 	catalog, err = b.Pools(ctx)
 	mustLocal(t, err)
-	if len(catalog.Pools) != 1 || catalog.Pools[0].ID != "upstream" {
-		t.Fatalf("recovered upstream catalog: %+v", catalog)
+	if len(catalog.Pools) != 1 || catalog.Pools[0].ID != "coding" {
+		t.Fatalf("upstream recovery hid persisted local state: %+v", catalog)
 	}
-	mode.Store(http.StatusForbidden)
-	if err := b.SavePool(ctx, proto.ExecutionPoolConfig{ID: "refused"}); !statusIs(err, http.StatusForbidden) {
-		t.Fatalf("authorization failure fell back: %v", err)
+}
+
+func TestHybridKeepsUpstreamAuthorityThroughErrors(t *testing.T) {
+	ctx := t.Context()
+	var code int
+	hub := newTestBackend(t, func(r *http.Request) (int, string) {
+		switch {
+		case r.Method == http.MethodGet && (r.URL.Path == poolsPath || r.URL.Path == treePath) &&
+			r.URL.Query().Get("session_id") == "":
+			return 200, `{}`
+		case code == http.StatusServiceUnavailable:
+			return code, `{"code":"assistant_offline"}`
+		default:
+			return code, `{}`
+		}
+	})
+	path := filepath.Join(t.TempDir(), "state.json")
+	local := openTestLocal(t, path, nil)
+	b := NewHybridBackend(hub, local)
+	for _, failure := range []int{http.StatusNotFound, http.StatusForbidden, http.StatusServiceUnavailable} {
+		code = failure
+		_, err := b.Root(ctx, proto.SessionTreeRootRequest{MachineID: "desk", SessionID: "root"})
+		if !statusIs(err, failure) {
+			t.Fatalf("root after HTTP %d: %v", failure, err)
+		}
+	}
+	b = NewHybridBackend(hub, openTestLocal(t, path, nil))
+	code = http.StatusNotFound
+	_, err := b.Node(ctx, proto.SessionTreeResumeRequest{Machine: "desk", Session: "root"})
+	if !statusIs(err, http.StatusNotFound) || len(b.local.state.Load().Nodes) != 0 {
+		t.Fatalf("upstream pin lost after restart: %v", err)
 	}
 }
 

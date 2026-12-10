@@ -209,6 +209,9 @@ func TestUIViewContracts(t *testing.T) {
 func TestActionsDispatch(t *testing.T) {
 	seen := make([]string, 0)
 	backend := newTestBackend(t, func(r *http.Request) (int, string) {
+		if r.Method == "GET" && r.URL.Path == slotsPath {
+			return 200, `{"slots":[]}`
+		}
 		if r.Method == "GET" && r.URL.Path == treePath {
 			if r.URL.Query().Get("session_id") == "failed" {
 				return 200, `{"node":{"machine_id":"desk","session_id":"failed","state":"error","workspace":{"base_cwd":"/work/example"}}}`
@@ -239,8 +242,8 @@ func TestActionsDispatch(t *testing.T) {
 				r.Header.Get("X-Persona-Op-Id") != "test-operation" {
 				t.Errorf("retry request: %#v", body)
 			}
-		case treePath + "/state":
-			if body["state"] != "completed" {
+		case treePath + "/approve":
+			if body["machine_id"] != "desk" || body["session_id"] != "review" {
 				t.Errorf("approval request: %#v", body)
 			}
 		default:
@@ -273,7 +276,7 @@ func TestActionsDispatch(t *testing.T) {
 	request(t, h, "POST", "/actions/pools/toggle", `{"slot_id":"agent"}`, 400)
 	request(t, h, "POST", "/actions/tree/unknown", `{}`, 404)
 	want := []string{"PUT " + slotsPath, "PUT " + slotsPath, "POST " + treePath + "/spawn",
-		"POST " + treePath + "/resume", "POST " + sessionsPath, "POST " + treePath + "/state"}
+		"POST " + treePath + "/resume", "POST " + sessionsPath, "POST " + treePath + "/approve"}
 	if !slices.Equal(seen, want) {
 		t.Fatalf("upstream mutations %v, want %v", seen, want)
 	}

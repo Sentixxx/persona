@@ -31,13 +31,14 @@ type LocalBackend struct {
 }
 
 type localState struct {
-	Version  int                                                 `json:"version"`
-	Revision int64                                               `json:"pool_revision"`
-	Pools    map[proto.ExecutionPoolID]proto.ExecutionPoolConfig `json:"pools"`
-	Slots    map[string]localSlot                                `json:"slots"`
-	Nodes    map[proto.EntityRef]proto.SessionTreeNode           `json:"nodes"`
-	Events   map[proto.EntityRef][]proto.SessionTreeEvent        `json:"events"`
-	Launches map[string]launchReceipt                            `json:"launches"`
+	Version      int                                                 `json:"version"`
+	HybridSource string                                              `json:"hybrid_source,omitempty"`
+	Revision     int64                                               `json:"pool_revision"`
+	Pools        map[proto.ExecutionPoolID]proto.ExecutionPoolConfig `json:"pools"`
+	Slots        map[string]localSlot                                `json:"slots"`
+	Nodes        map[proto.EntityRef]proto.SessionTreeNode           `json:"nodes"`
+	Events       map[proto.EntityRef][]proto.SessionTreeEvent        `json:"events"`
+	Launches     map[string]launchReceipt                            `json:"launches"`
 }
 
 type localSlot struct {

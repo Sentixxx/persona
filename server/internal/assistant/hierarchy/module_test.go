@@ -142,6 +142,7 @@ func TestModuleRegistrationRoutesAndConstraint(t *testing.T) {
 		"POST /api/v1/sessions/tree/roots",
 		"POST /api/v1/sessions/tree/spawn",
 		"POST /api/v1/sessions/tree/state",
+		"POST /api/v1/sessions/tree/approve",
 		"POST /api/v1/sessions/tree/cancel",
 		"GET /api/v1/sessions/tree/events",
 		"GET /api/v1/sessions/tree/settings",
@@ -188,6 +189,23 @@ func TestModuleRegistrationRoutesAndConstraint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	approve := func(want int) {
+		t.Helper()
+		body, _ := json.Marshal(proto.SessionTreeResumeRequest{Machine: child.MachineID, Session: child.SessionID})
+		rec := httptest.NewRecorder()
+		p.Mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, assistantwire.SessionTreeApprovePath, bytes.NewReader(body)))
+		if rec.Code != want {
+			t.Fatalf("approve: got HTTP %d, want %d: %s", rec.Code, want, rec.Body)
+		}
+	}
+	approve(http.StatusConflict)
+	if _, err := comp.UpdateState(ctx, proto.SessionTreeStateRequest{
+		MachineID: child.MachineID, SessionID: child.SessionID, State: proto.SessionTreeStateInReview,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	approve(http.StatusOK)
+	approve(http.StatusConflict)
 	_, err = g.PutConnection(ctx, nodegraphwire.Connection{
 		Src:    nodegraphwire.SessionNodeID("box", "root-1"),
 		Dst:    nodegraphwire.SessionNodeID("box", child.SessionID),

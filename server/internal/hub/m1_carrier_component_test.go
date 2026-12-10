@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -29,6 +30,81 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
+
+type rotatingPeerTestStore struct{ *memIdents }
+
+func (s rotatingPeerTestStore) RotateBusIdentity(ctx context.Context, identity db.BusIdentity, hash string) (bool, error) {
+	err := s.SaveBusIdentity(ctx, identity, hash)
+	return err == nil, err
+}
+
+func TestPeerTokenRotationClosesLiveConnections(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	h := newTestHub(t)
+	store := rotatingPeerTestStore{&memIdents{}}
+	h.bus.idents = store
+	mux := h.routes()
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.RemoteAddr = "127.0.0.1:12345"
+		mux.ServeHTTP(w, r)
+	})}
+	transport := &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) {
+		out, in := net.Pipe()
+		go func() { _ = server.Serve(newOneConnListener(in)) }()
+		return out, nil
+	}}
+	defer server.Close()
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport}
+	const base = "http://hub.example"
+
+	for _, role := range []string{bus.RoleManager, bus.RoleComponent} {
+		t.Run(role, func(t *testing.T) {
+			id := "test-" + role
+			in := peerTokenRequest{Role: role, ID: id}
+			old, err := rotatePeerToken(ctx, store, in)
+			requireNoError(t, err)
+			live, err := bus.Dial(ctx, base, old, client)
+			requireNoError(t, err)
+			defer live.CloseNow()
+			conn := bus.NewConn(ctx, live)
+			peer := rpc.New("peer", conn)
+			ended := make(chan error, 1)
+			go func() { ended <- peer.Serve(ctx, conn) }()
+			requireNoError(t, peer.Call(ctx, "manager.hello", map[string]string{"id": id}, nil))
+
+			body, err := json.Marshal(in)
+			requireNoError(t, err)
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+peerTokenPath, strings.NewReader(string(body)))
+			requireNoError(t, err)
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+			resp, err := client.Do(req)
+			requireNoError(t, err)
+			defer resp.Body.Close()
+			requireEqual(t, resp.StatusCode, http.StatusOK, "token rotation")
+			var result peerTokenResult
+			requireNoError(t, json.NewDecoder(resp.Body).Decode(&result))
+
+			select {
+			case err := <-ended:
+				requireEqual(t, websocket.CloseStatus(err), bus.CloseRevoked, "rotated token close code")
+			case <-ctx.Done():
+				t.Fatal("old connection stayed open after rotation")
+			}
+			if stale, err := bus.Dial(ctx, base, old, client); stale != nil || !errors.Is(err, bus.ErrRevoked) {
+				if stale != nil {
+					defer stale.CloseNow()
+				}
+				t.Fatalf("old token accepted: %v", err)
+			}
+			fresh, err := bus.Dial(ctx, base, result.Token, client)
+			requireNoError(t, err)
+			defer fresh.CloseNow()
+		})
+	}
+}
 
 type carrierStartStore struct {
 	*pairStore
@@ -296,7 +372,7 @@ func TestM1CarrierAndComponentWithoutAssistant(t *testing.T) {
 	ref := proto.SessionTreeResumeRequest{Machine: machine, Session: "started"}
 	_, err = workspace.SetNodeState(ctx, capbridge.NodeStateUpdate{
 		SessionTreeStateRequest: proto.SessionTreeStateRequest{MachineID: machine, SessionID: ref.Session, State: proto.SessionTreeStateWaiting},
-		Hibernated: new(true),
+		Hibernated:              new(true),
 	})
 	requireNoError(t, err)
 	_, err = workspace.Resume(ctx, ref)

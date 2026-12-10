@@ -642,6 +642,7 @@ func TestEveryExtensionRouteIsBounded(t *testing.T) {
 		"POST /api/v1/sessions/tree/roots":    "manager",
 		"POST /api/v1/sessions/tree/spawn":    "manager",
 		"POST /api/v1/sessions/tree/state":    "manager",
+		"POST /api/v1/sessions/tree/approve":  "manager",
 		"POST /api/v1/sessions/tree/reparent": "manager",
 		"POST /api/v1/sessions/tree/cancel":   "manager",
 		"POST /api/v1/sessions/tree/resume":   "manager",
