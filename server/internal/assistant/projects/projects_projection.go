@@ -256,12 +256,21 @@ func (c *Component) projectSessionNode(ctx context.Context, machine, session str
 func (c *Component) effectiveSessionProjects(ctx context.Context, store ProjectStore, keys []sessiontree.NodeKey,
 	nodes []proto.SessionTreeNode, fullGraph bool, live []proto.Session, override *assistantwire.ProjectAssignment,
 ) (map[sessiontree.NodeKey]assistantwire.ProjectEffective, error) {
+	var snapshot *graphSessionSnapshot
+	if fullGraph {
+		snapshot = &graphSessionSnapshot{graph: c.host.Graph(), nodes: nodes}
+	}
+	return c.effectiveSessionProjectsWithSnapshot(ctx, store, keys, nodes, live, override, snapshot)
+}
+
+func (c *Component) effectiveSessionProjectsWithSnapshot(ctx context.Context, store ProjectStore, keys []sessiontree.NodeKey,
+	nodes []proto.SessionTreeNode, live []proto.Session, override *assistantwire.ProjectAssignment, snapshot *graphSessionSnapshot,
+) (map[sessiontree.NodeKey]assistantwire.ProjectEffective, error) {
 	if len(keys) == 0 {
 		return nil, nil
 	}
-	snapshot := graphSessionSnapshot{graph: c.host.Graph()}
-	if fullGraph {
-		snapshot.nodes = nodes
+	if snapshot == nil {
+		snapshot = &graphSessionSnapshot{graph: c.host.Graph()}
 	}
 	lookup := func(key sessiontree.NodeKey, byHandle bool) (*proto.SessionTreeNode, error) {
 		return snapshot.lookup(ctx, key, byHandle)
@@ -375,7 +384,7 @@ func (c *Component) effectiveSessionProjects(ctx context.Context, store ProjectS
 			all[k] = true
 		}
 	}
-	filings, err := c.sessionProjectFilings(ctx, store, slices.Collect(maps.Keys(all)), &snapshot)
+	filings, err := c.sessionProjectFilings(ctx, store, slices.Collect(maps.Keys(all)), snapshot)
 	if err != nil {
 		return nil, err
 	}
@@ -484,6 +493,12 @@ func (c *Component) effectiveSessionProjects(ctx context.Context, store ProjectS
 func (c *Component) effectiveProject(ctx context.Context, store ProjectStore, subject db.ProjectSubject,
 	own assistantwire.ProjectAssignment,
 ) (*assistantwire.ProjectEffective, error) {
+	return c.effectiveProjectWithSnapshot(ctx, store, subject, own, nil)
+}
+
+func (c *Component) effectiveProjectWithSnapshot(ctx context.Context, store ProjectStore, subject db.ProjectSubject,
+	own assistantwire.ProjectAssignment, snapshot *graphSessionSnapshot,
+) (*assistantwire.ProjectEffective, error) {
 	kind, id := subject.Canonical()
 	if db.IsDerivedProjectSource(own.Source) {
 		own = assistantwire.ProjectAssignment{}
@@ -521,7 +536,7 @@ func (c *Component) effectiveProject(ctx context.Context, store ProjectStore, su
 			return nil, nil
 		}
 		key := projectNodeKey(own.NodeKey)
-		projects, err := c.effectiveSessionProjects(ctx, store, []sessiontree.NodeKey{key}, nil, false, nil, nil)
+		projects, err := c.effectiveSessionProjectsWithSnapshot(ctx, store, []sessiontree.NodeKey{key}, nil, nil, nil, snapshot)
 		if project, found := projects[key]; found {
 			project.Path = path
 			return &project, err
@@ -538,7 +553,7 @@ func (c *Component) effectiveProject(ctx context.Context, store ProjectStore, su
 		own = subject.Bind(own)
 		preview = &own
 	}
-	projects, err := c.effectiveSessionProjects(ctx, store, []sessiontree.NodeKey{key}, nil, false, c.projectLiveSessions(nil, false), preview)
+	projects, err := c.effectiveSessionProjectsWithSnapshot(ctx, store, []sessiontree.NodeKey{key}, nil, c.projectLiveSessions(nil, false), preview, snapshot)
 	if p, found := projects[key]; found {
 		return &p, err
 	}

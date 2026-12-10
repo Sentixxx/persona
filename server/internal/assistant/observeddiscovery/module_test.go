@@ -2,6 +2,7 @@ package observeddiscovery_test
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -17,7 +18,7 @@ import (
 
 type stubHost struct {
 	*platformtest.FakeBase
-	graph    *nodegraph.MemGraph
+	graph    nodegraph.Port
 	archived []proto.Session
 	links    map[sessiontree.NodeKey]sessiontree.NodeKey
 }
@@ -43,6 +44,83 @@ func (stubHost) TodoWorkerSupervisors(context.Context, []sessiontree.NodeKey) (m
 }
 func (stubHost) ProjectLiveSessions(s []proto.Session, _ bool) []proto.Session { return s }
 func (stubHost) BroadcastChanged(context.Context)                              {}
+
+type countingDiscoveryGraph struct {
+	nodegraph.Port
+	fullLists          int
+	afterFirstFullList func(context.Context)
+}
+
+func (g *countingDiscoveryGraph) ListNodes(ctx context.Context, filter nodegraphwire.NodeFilter) ([]nodegraphwire.Node, error) {
+	nodes, err := g.Port.ListNodes(ctx, filter)
+	if filter.Kind == "" && filter.Scope == "" && len(filter.Labels) == 0 {
+		g.fullLists++
+		if err == nil && g.fullLists == 1 && g.afterFirstFullList != nil {
+			g.afterFirstFullList(ctx)
+		}
+	}
+	return nodes, err
+}
+
+func TestRegisterRowsFindsParentRegisteredAfterLookupListing(t *testing.T) {
+	ctx := t.Context()
+	g := &countingDiscoveryGraph{Port: nodegraph.NewMemGraph()}
+	root, err := sessiontree.ValidateRoot(proto.SessionTreeRootRequest{MachineID: "box", SessionID: "main"}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := platformtest.PutTreeNode(ctx, g, root, true); err != nil {
+		t.Fatal(err)
+	}
+	parent := proto.Session{MachineID: "box", SessionID: "parent"}
+	g.afterFirstFullList = func(ctx context.Context) {
+		node, err := sessiontree.PlanObservedSession(root, parent, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := platformtest.PutTreeNode(ctx, g.Port, node, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c := observeddiscovery.New(&stubHost{FakeBase: platformtest.NewBase(t), graph: g})
+	if err := c.RegisterRows(ctx, []proto.Session{
+		{MachineID: "box", SessionID: "child", ParentSessionID: parent.SessionID}, parent,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	child, err := platformtest.GetTreeNode(ctx, g, "box", "child")
+	if err != nil || child == nil || child.ParentSessionID != parent.SessionID {
+		t.Fatalf("registered child = %+v, %v, want parent %q", child, err, parent.SessionID)
+	}
+}
+
+func TestRegisterRowsSharesLookupListingForKnownSessions(t *testing.T) {
+	ctx := t.Context()
+	g := &countingDiscoveryGraph{Port: nodegraph.NewMemGraph()}
+	root, err := sessiontree.ValidateRoot(proto.SessionTreeRootRequest{MachineID: "box", SessionID: "main"}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := platformtest.PutTreeNode(ctx, g, root, true); err != nil {
+		t.Fatal(err)
+	}
+	var rows []proto.Session
+	for i := range 24 {
+		id := fmt.Sprintf("session-%d", i)
+		n := proto.SessionTreeNode{MachineID: "box", SessionID: id, ParentMachineID: root.MachineID, ParentSessionID: root.SessionID, Observed: true}
+		if err := platformtest.PutTreeNode(ctx, g, n, false); err != nil {
+			t.Fatal(err)
+		}
+		rows = append(rows, proto.Session{MachineID: "box", SessionID: id})
+	}
+	c := observeddiscovery.New(&stubHost{FakeBase: platformtest.NewBase(t), graph: g})
+	if err := c.RegisterRows(ctx, rows); err != nil {
+		t.Fatal(err)
+	}
+	if g.fullLists != 1 {
+		t.Fatalf("registration listed the full graph %d times for %d known sessions, want 1", g.fullLists, len(rows))
+	}
+}
 
 func TestBackfillAndObservedDiscoveryEvent(t *testing.T) {
 	ctx := context.Background()

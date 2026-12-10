@@ -120,10 +120,13 @@ func TestProjectStoreReconcilesSessionAliases(t *testing.T) {
 			if got, err := store.GetProjectAssignment(ctx, aliasKey); err != nil || !reflect.DeepEqual(got, alias) {
 				t.Fatalf("failed assignment changed the alias row: %+v, %v", got, err)
 			}
-			for range 2 {
-				got, err := store.GetProjectAssignment(ctx, key)
+			for read := range 2 {
+				got, graphChanged, err := store.GetProjectAssignmentWithGraphChange(ctx, key)
 				if err != nil || got.ProjectID != tc.want || string(got.SubjectID) != canonicalID || !got.Locked {
 					t.Fatalf("reconciled assignment: %+v, %v", got, err)
+				}
+				if graphChanged != (read == 0) {
+					t.Fatalf("read %d reported graph change %v", read+1, graphChanged)
 				}
 			}
 			// Reads resolve durable node identities too, so the old node may still

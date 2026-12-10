@@ -142,7 +142,7 @@ func (c *Component) sortProjectBatch(ctx context.Context, pending map[projectSor
 				return rootErr
 			}
 			var record *projectAttributeRecord
-			record, err = c.projectAttributes(ctx, store, subject)
+			record, err = p.projectAttributes(ctx, subject)
 			if err == nil && record != nil {
 				err = p.sort(ctx, *record)
 			}
@@ -286,6 +286,7 @@ func (c *Component) queueChangedProjectTodos(pending map[projectSortKey]proto.Se
 type projectSortPass struct {
 	service    *Component
 	store      ProjectStore
+	snapshot   graphSessionSnapshot
 	set        assistantwire.ProjectRuleset
 	projects   []assistantwire.ProjectRecord
 	homes      map[string][2]string
@@ -297,6 +298,16 @@ type projectSortPass struct {
 	nodes      map[sessiontree.NodeKey]proto.SessionTreeNode
 	trees      map[sessiontree.NodeKey][]proto.SessionTreeNode
 	model      *projectModelPass
+}
+
+func (p *projectSortPass) projectSessionNode(ctx context.Context, machine, session string) (*proto.SessionTreeNode, error) {
+	return p.service.resolveGraphSessionNodeWithLookup(ctx, machine, session, func(key sessiontree.NodeKey, byHandle bool) (*proto.SessionTreeNode, error) {
+		return p.snapshot.lookup(ctx, key, byHandle)
+	})
+}
+
+func (p *projectSortPass) projectAttributes(ctx context.Context, subject db.ProjectSubject) (*projectAttributeRecord, error) {
+	return p.service.projectAttributesWithLookup(ctx, p.store, subject, p.projectSessionNode)
 }
 
 // projectAttributeRecord is the evidence loaded from the subject's own saved record.
@@ -338,7 +349,7 @@ func (p *projectSortPass) sortSubject(ctx context.Context, record projectAttribu
 	if id == "" || record.attrs.Kind != kind || !record.hasEvidence() {
 		return nil, db.ErrProjectSubject
 	}
-	old, err := projectAssignmentOrEmpty(ctx, p.store, subject)
+	old, err := p.projectAssignmentOrEmpty(ctx, subject)
 	if err != nil || old.Locked || old.State == "held_out" || !record.canEvaluate(old) {
 		return nil, err
 	}
@@ -358,7 +369,7 @@ func (p *projectSortPass) sortSubject(ctx context.Context, record projectAttribu
 		if err != nil || dryRun {
 			return move, err
 		}
-		old, err = projectAssignmentOrEmpty(ctx, p.store, subject)
+		old, err = p.projectAssignmentOrEmpty(ctx, subject)
 		if err != nil {
 			return nil, err
 		}
@@ -417,19 +428,24 @@ func (p *projectSortPass) apply(ctx context.Context, record projectAttributeReco
 	if old.State == "assigned" {
 		from = old.ProjectID
 	}
-	if p.movesOnly {
-		if from == proposed.ProjectID {
-			return nil, nil
+	if p.movesOnly && from == proposed.ProjectID {
+		return nil, nil
+	}
+	if kind == "session" && (p.movesOnly || !dryRun) {
+		ok, err := p.canFileSession(ctx, subject, proposed.ProjectID, dryRun)
+		if err != nil || !ok {
+			return nil, err
 		}
-		if kind == "session" {
-			fits, err := p.canMoveSession(ctx, subject, proposed.ProjectID)
-			if err != nil || !fits {
+		if model && !dryRun {
+			if ok, err := p.modelEligible(ctx, record, old); err != nil || !ok {
 				return nil, err
 			}
 		}
 	}
 	if !dryRun {
 		change, err := p.store.AssignProject(ctx, filing, "sorter", apply)
+		// Filing can create nodes or reparent existing ones, including when reconciling aliases.
+		p.snapshot.invalidate()
 		if err != nil || !change.Changed {
 			return nil, err
 		}
@@ -489,12 +505,24 @@ func (c *Component) projectRulePass(ctx context.Context, store ProjectStore) (pr
 		return projectSortPass{}, err
 	}
 	root, err := store.ProjectTreeRoot(ctx)
-	return projectSortPass{service: c, store: store, set: set, projects: projects, homes: make(map[string][2]string),
+	return projectSortPass{service: c, store: store, snapshot: graphSessionSnapshot{graph: c.host.Graph()},
+		set: set, projects: projects, homes: make(map[string][2]string),
 		hasFolders: hasFolders, root: root, compiled: compiled}, err
 }
 
 func projectAssignmentOrEmpty(ctx context.Context, store ProjectStore, subject db.ProjectSubject) (assistantwire.ProjectAssignment, error) {
 	a, err := store.GetProjectAssignment(ctx, subject)
+	if errors.Is(err, db.ErrProjectNotFound) {
+		err = nil
+	}
+	return a, err
+}
+
+func (p *projectSortPass) projectAssignmentOrEmpty(ctx context.Context, subject db.ProjectSubject) (assistantwire.ProjectAssignment, error) {
+	a, graphChanged, err := p.store.GetProjectAssignmentWithGraphChange(ctx, subject)
+	if graphChanged {
+		p.snapshot.invalidate()
+	}
 	if errors.Is(err, db.ErrProjectNotFound) {
 		err = nil
 	}
@@ -571,6 +599,12 @@ func (c *Component) projectCheckoutRemote(ctx context.Context, store ProjectStor
 }
 
 func (c *Component) projectAttributes(ctx context.Context, store ProjectStore, subject db.ProjectSubject) (*projectAttributeRecord, error) {
+	return c.projectAttributesWithLookup(ctx, store, subject, c.projectSessionNode)
+}
+
+func (c *Component) projectAttributesWithLookup(ctx context.Context, store ProjectStore, subject db.ProjectSubject,
+	lookup func(context.Context, string, string) (*proto.SessionTreeNode, error),
+) (*projectAttributeRecord, error) {
 	kind, id := subject.Canonical()
 	a := assistantwire.ProjectRuleAttributes{Kind: kind}
 	complete := true
@@ -586,7 +620,7 @@ func (c *Component) projectAttributes(ctx context.Context, store ProjectStore, s
 		if err := json.Unmarshal([]byte(id), &ref); err != nil {
 			return nil, err
 		}
-		node, err := c.projectSessionNode(ctx, ref[0], ref[1])
+		node, err := lookup(ctx, ref[0], ref[1])
 		if err != nil {
 			return nil, err
 		}

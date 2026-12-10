@@ -1,6 +1,7 @@
 package projects
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -77,12 +78,7 @@ func (c *Component) sortAllProjects(ctx context.Context, dryRun bool) (assistant
 			return err
 		}
 		if key.kind == "session" {
-			var ref [2]string
-			_, id := subject.Canonical()
-			if err := json.Unmarshal([]byte(id), &ref); err != nil {
-				return err
-			}
-			node, err := c.projectSessionNode(ctx, ref[0], ref[1])
+			node, err := pass.sessionSubjectNode(ctx, subject)
 			if err != nil {
 				return err
 			}
@@ -99,7 +95,7 @@ func (c *Component) sortAllProjects(ctx context.Context, dryRun bool) (assistant
 			return err
 		}
 		out.Scanned++
-		record, err := c.projectAttributes(ctx, store, subject)
+		record, err := pass.projectAttributes(ctx, subject)
 		if err != nil || record == nil {
 			return err
 		}
@@ -117,22 +113,8 @@ func (p *projectSortPass) isRoot(ctx context.Context, subject db.ProjectSubject)
 	kind, id := subject.Canonical()
 	switch kind {
 	case "session":
-		var ref [2]string
-		if err := json.Unmarshal([]byte(id), &ref); err != nil {
-			return false, err
-		}
-		node, err := p.service.projectSessionNode(ctx, ref[0], ref[1])
-		if node == nil || err != nil {
-			return node == nil, err
-		}
-		key := sessiontree.KeyOf(*node)
-		if key == p.root || sessiontree.IsProjectSessionID(key.SessionID) {
-			return false, nil
-		}
-		parent := sessiontree.NodeKey{MachineID: node.ParentMachineID, SessionID: node.ParentSessionID}
-		return parent.SessionID == "" || parent == p.root || slices.ContainsFunc(p.projects, func(project assistantwire.ProjectRecord) bool {
-			return projectNodeKey(project.NodeKey) == parent
-		}), nil
+		node, err := p.sessionSubjectNode(ctx, subject)
+		return err == nil && p.isSessionRoot(node), err
 	case "inbox_item":
 		item, err := p.service.host.ProjectInboxItem(ctx, string(id))
 		return item != nil && item.parentKind == "", err
@@ -141,17 +123,62 @@ func (p *projectSortPass) isRoot(ctx context.Context, subject db.ProjectSubject)
 	}
 }
 
-// canMoveSession uses the same planner as the committing store. In particular,
-// preview and apply both skip a subtree that cannot fit under its destination.
-func (p *projectSortPass) canMoveSession(ctx context.Context, subject db.ProjectSubject, destination assistantwire.ProjectID) (bool, error) {
+func (p *projectSortPass) sessionSubjectNode(ctx context.Context, subject db.ProjectSubject) (*proto.SessionTreeNode, error) {
 	var ref [2]string
 	_, id := subject.Canonical()
 	if err := json.Unmarshal([]byte(id), &ref); err != nil {
+		return nil, err
+	}
+	return p.projectSessionNode(ctx, ref[0], ref[1])
+}
+
+func (p *projectSortPass) isSessionRoot(node *proto.SessionTreeNode) bool {
+	if node == nil {
+		return true
+	}
+	key := sessiontree.KeyOf(*node)
+	if key == p.root || sessiontree.IsProjectSessionID(key.SessionID) {
+		return false
+	}
+	parent := sessiontree.NodeKey{MachineID: node.ParentMachineID, SessionID: node.ParentSessionID}
+	return parent.SessionID == "" || parent == p.root || slices.ContainsFunc(p.projects, func(project assistantwire.ProjectRecord) bool {
+		return projectNodeKey(project.NodeKey) == parent
+	})
+}
+
+func (p *projectSortPass) canFileSession(ctx context.Context, subject db.ProjectSubject, destination assistantwire.ProjectID, dryRun bool) (bool, error) {
+	node, err := p.sessionSubjectNode(ctx, subject)
+	if err != nil || !p.isSessionRoot(node) {
 		return false, err
 	}
-	node, err := p.service.projectSessionNode(ctx, ref[0], ref[1])
-	if node == nil || err != nil {
-		return err == nil, err
+	if p.movesOnly {
+		fits, err := p.canMoveSession(ctx, node, destination, false)
+		if err != nil || !fits {
+			return false, err
+		}
+	}
+	if dryRun {
+		return true, nil
+	}
+	// A missing handle can acquire a durable node while the sorter is deciding where to file it. Re-resolve before
+	// writing; the snapshot reloads once it is older than graphSnapshotMaxAge, which bounds how stale this check can be.
+	fresh, err := p.sessionSubjectNode(ctx, subject)
+	if err != nil || !p.isSessionRoot(fresh) || (fresh == nil) != (node == nil) {
+		return false, err
+	}
+	if fresh != nil && sessiontree.KeyOf(*fresh) != sessiontree.KeyOf(*node) {
+		return false, nil
+	}
+	if p.movesOnly {
+		return p.canMoveSession(ctx, fresh, destination, true)
+	}
+	return true, nil
+}
+
+// canMoveSession uses the same planner as the committing store.
+func (p *projectSortPass) canMoveSession(ctx context.Context, node *proto.SessionTreeNode, destination assistantwire.ProjectID, fresh bool) (bool, error) {
+	if node == nil {
+		return true, nil
 	}
 	parent := p.root
 	if destination != "" {
@@ -162,14 +189,38 @@ func (p *projectSortPass) canMoveSession(ctx context.Context, subject db.Project
 			}
 		}
 	}
+	root := sessiontree.NodeKey{MachineID: node.RootMachineID, SessionID: node.RootSessionID}
 	next, found := p.nodes[parent]
-	if !found {
+	tree := p.trees[root]
+	if fresh {
+		var err error
+		next, tree, err = p.loadMoveTree(ctx, root, parent)
+		if err != nil {
+			return false, err
+		}
+	} else if !found {
 		return false, db.ErrProjectConflict
 	}
-	root := sessiontree.NodeKey{MachineID: node.RootMachineID, SessionID: node.RootSessionID}
-	_, err = sessiontree.ReparentSubtree(p.trees[root], sessiontree.KeyOf(*node), &next, time.Now())
+	_, err := sessiontree.ReparentSubtree(tree, sessiontree.KeyOf(*node), &next, time.Now())
 	if errors.Is(err, sessiontree.ErrMaxDepthExceeded) || errors.Is(err, sessiontree.ErrCycleDetected) {
 		return false, nil
 	}
 	return err == nil, err
+}
+
+func (p *projectSortPass) loadMoveTree(ctx context.Context, root, parent sessiontree.NodeKey) (proto.SessionTreeNode, []proto.SessionTreeNode, error) {
+	next, err := p.snapshot.lookup(ctx, parent, false)
+	if err != nil || next == nil {
+		return proto.SessionTreeNode{}, nil, cmp.Or(err, db.ErrProjectConflict)
+	}
+	if store, ok := p.service.host.Store().(interface {
+		SessionTreeListByRoot(context.Context, string, string) ([]proto.SessionTreeNode, error)
+	}); ok {
+		tree, err := store.SessionTreeListByRoot(ctx, root.MachineID, root.SessionID)
+		return *next, tree, err
+	}
+	if err := p.snapshot.load(ctx); err != nil {
+		return proto.SessionTreeNode{}, nil, err
+	}
+	return *next, sessiontree.FilterNodesByRoot(p.snapshot.nodes, root.MachineID, root.SessionID), nil
 }

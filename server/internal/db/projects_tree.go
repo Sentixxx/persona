@@ -594,16 +594,16 @@ func updateDescendantFilingsTx(ctx context.Context, tx pgx.Tx, root sessiontree.
 	return nil
 }
 
-func unfileProjectAliasTx(ctx context.Context, tx pgx.Tx, a assistantwire.ProjectAssignment, keep string) error {
+func unfileProjectAliasTx(ctx context.Context, tx pgx.Tx, a assistantwire.ProjectAssignment, keep string) (bool, error) {
 	if a.State != "assigned" || a.PendingMove || a.NodeKey == "" || a.NodeKey == keep {
-		return nil
+		return false, nil
 	}
 	root, err := projectParentTx(ctx, tx, "")
 	if err != nil {
-		return err
+		return false, err
 	}
 	_, err = reparentSessionTreeTx(ctx, tx, projectNodeKey(a.NodeKey), root)
-	return err
+	return err == nil, err
 }
 
 // legacyProjectOrder visits a project's legacy parent before the project itself.

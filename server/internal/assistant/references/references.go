@@ -294,11 +294,19 @@ func (c *Component) setReferenceAllowlist(ctx context.Context, actor sessiontree
 	for _, ref := range req.Siblings {
 		keys = append(keys, c.ReferenceKey(ref.MachineID, ref.SessionID))
 	}
+	var nodes map[sessiontree.NodeKey]proto.SessionTreeNode
 	for i, key := range keys {
 		if key.MachineID == "" || key.SessionID == "" {
 			continue
 		}
-		node, err := c.graphSessionNode(ctx, key.MachineID, key.SessionID)
+		if nodes == nil {
+			var err error
+			nodes, err = c.graphTreeNodesMap(ctx)
+			if err != nil {
+				return err
+			}
+		}
+		node, err := c.graphSessionNode(ctx, nodes, key.MachineID, key.SessionID)
 		if err != nil {
 			return err
 		}
@@ -589,16 +597,12 @@ func (c *Component) graphProjectRoot(ctx context.Context) (sessiontree.NodeKey, 
 	return sessiontree.NodeKey{}, nil
 }
 
-func (c *Component) graphSessionNode(ctx context.Context, machine, session string) (*proto.SessionTreeNode, error) {
+func (c *Component) graphSessionNode(ctx context.Context, allNodes map[sessiontree.NodeKey]proto.SessionTreeNode, machine, session string) (*proto.SessionTreeNode, error) {
 	canon, aliases := c.host.ResolvePhysicalMachine(strings.TrimSpace(machine))
 	machines := append([]string{canon}, aliases...)
 	keys := make([]sessiontree.NodeKey, 0, len(machines))
 	for _, m := range machines {
 		keys = append(keys, sessiontree.NodeKey{MachineID: strings.TrimSpace(m), SessionID: strings.TrimSpace(session)})
-	}
-	allNodes, err := c.graphTreeNodesMap(ctx)
-	if err != nil {
-		return nil, err
 	}
 	n, err := sessiontree.ResolveNode(keys, func(key sessiontree.NodeKey, byHandle bool) (*proto.SessionTreeNode, error) {
 		if !byHandle {

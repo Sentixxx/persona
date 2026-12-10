@@ -40,6 +40,7 @@ type ProjectStore interface {
 	CreateProject(context.Context, assistantwire.ProjectRecord) (assistantwire.ProjectRecord, error)
 	UpdateProject(context.Context, assistantwire.ProjectRecord) (assistantwire.ProjectRecord, error)
 	GetProjectAssignment(context.Context, db.ProjectSubject) (assistantwire.ProjectAssignment, error)
+	GetProjectAssignmentWithGraphChange(context.Context, db.ProjectSubject) (assistantwire.ProjectAssignment, bool, error)
 	SessionProjectAssignments(context.Context, []string) (map[string]assistantwire.ProjectAssignment, map[string]time.Time, error)
 	TodoProjectAssignments(context.Context, []string) (map[string]assistantwire.ProjectAssignment, error)
 	ListProjectAssignments(context.Context, assistantwire.ProjectID, string, string, assistantwire.ProjectSubjectID, int) ([]assistantwire.ProjectAssignment, error)
@@ -275,17 +276,23 @@ func cloneProject(p assistantwire.ProjectRecord) assistantwire.ProjectRecord {
 }
 
 func (b *ProjectBook) GetProjectAssignment(ctx context.Context, subject db.ProjectSubject) (assistantwire.ProjectAssignment, error) {
+	a, _, err := b.GetProjectAssignmentWithGraphChange(ctx, subject)
+	return a, err
+}
+
+// GetProjectAssignmentWithGraphChange also reports whether alias repair could have changed the session tree.
+func (b *ProjectBook) GetProjectAssignmentWithGraphChange(ctx context.Context, subject db.ProjectSubject) (assistantwire.ProjectAssignment, bool, error) {
 	if _, id := subject.Canonical(); id == "" {
-		return assistantwire.ProjectAssignment{}, db.ErrProjectSubject
+		return assistantwire.ProjectAssignment{}, false, db.ErrProjectSubject
 	}
 	g := b.nodeGraph()
 	nodes, err := graphTreeNodesMap(ctx, g)
 	if err != nil {
-		return assistantwire.ProjectAssignment{}, err
+		return assistantwire.ProjectAssignment{}, false, err
 	}
 	subject, err = resolveGraphFilingSubject(nodes, subject)
 	if err != nil {
-		return assistantwire.ProjectAssignment{}, err
+		return assistantwire.ProjectAssignment{}, false, err
 	}
 	b.mu.Lock()
 	winner, losers := b.projectSubjectRows(subject)
@@ -294,11 +301,11 @@ func (b *ProjectBook) GetProjectAssignment(ctx context.Context, subject db.Proje
 	rootKey := b.root
 	b.mu.Unlock()
 
-	b.unfileAliasesInGraph(ctx, g, unfileTargets, rootKey)
+	graphChanged := b.unfileAliasesInGraph(ctx, g, unfileTargets, rootKey)
 	if current.SubjectID == "" {
-		return current, db.ErrProjectNotFound
+		return current, graphChanged, db.ErrProjectNotFound
 	}
-	return current, nil
+	return current, graphChanged, nil
 }
 
 func (b *ProjectBook) ListProjectAssignments(_ context.Context, projectID assistantwire.ProjectID, kind, afterKind string, afterID assistantwire.ProjectSubjectID, limit int) ([]assistantwire.ProjectAssignment, error) {
@@ -477,14 +484,15 @@ func collectLoserUnfileKeys(losers []assistantwire.ProjectAssignment, keep strin
 	return out
 }
 
-func (b *ProjectBook) unfileAliasesInGraph(ctx context.Context, g nodegraph.Port, keys []sessiontree.NodeKey, rootKey sessiontree.NodeKey) {
+func (b *ProjectBook) unfileAliasesInGraph(ctx context.Context, g nodegraph.Port, keys []sessiontree.NodeKey, rootKey sessiontree.NodeKey) bool {
 	if len(keys) == 0 || rootKey.SessionID == "" {
-		return
+		return false
 	}
 	fctx := withOwnerFiling(ctx)
 	for _, k := range keys {
 		_, _ = reparentGraphSubtree(fctx, g, k, rootKey, rootKey, nodegraphwire.SourceOwnerLock)
 	}
+	return true
 }
 
 func (b *ProjectBook) reconcileProjectSubjectLocked(subject db.ProjectSubject, winner assistantwire.ProjectAssignment, losers []assistantwire.ProjectAssignment) assistantwire.ProjectAssignment {

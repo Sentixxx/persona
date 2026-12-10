@@ -159,6 +159,9 @@ func (c *Component) Backfill(ctx context.Context) error {
 }
 
 // RegisterRows registers observed session rows into nodegraph, parents before children.
+// graphSnapshotMaxAge bounds how long RegisterRows trusts one graph listing before reloading it.
+const graphSnapshotMaxAge = 2 * time.Second
+
 func (c *Component) RegisterRows(ctx context.Context, rows []proto.Session) error {
 	if len(rows) == 0 {
 		return nil
@@ -196,6 +199,21 @@ func (c *Component) RegisterRows(ctx context.Context, rows []proto.Session) erro
 
 	visiting := make(map[sessiontree.NodeKey]bool)
 	resolved := make(map[sessiontree.NodeKey]*proto.SessionTreeNode)
+	var nodes map[sessiontree.NodeKey]proto.SessionTreeNode
+	var nodesAt time.Time
+	find := func(key sessiontree.NodeKey) (*proto.SessionTreeNode, error) {
+		// Reload past the age bound so a parent published by another writer during a long batch is seen.
+		if nodes == nil || time.Since(nodesAt) >= graphSnapshotMaxAge {
+			var err error
+			started := time.Now() // age the listing from when it started
+			nodes, err = graphTreeNodesMap(ctx, g)
+			if err != nil {
+				return nil, err
+			}
+			nodesAt = started
+		}
+		return c.findNodeInMap(ctx, nodes, key.MachineID, key.SessionID)
+	}
 	changed := false
 	defer func() {
 		if changed {
@@ -210,7 +228,7 @@ func (c *Component) RegisterRows(ctx context.Context, rows []proto.Session) erro
 		if node, known := resolved[key]; known {
 			return node, nil
 		}
-		node, err := c.findNode(ctx, g, key.MachineID, key.SessionID)
+		node, err := find(key)
 		if err != nil {
 			return nil, err
 		}
@@ -245,8 +263,10 @@ func (c *Component) RegisterRows(ctx context.Context, rows []proto.Session) erro
 			if err != nil {
 				return nil, err
 			}
+			// The registration read may have found a node published since the last listing.
+			nodes = nil
 			changed = changed || wrote
-			node, err = c.findNode(ctx, g, key.MachineID, key.SessionID)
+			node, err = find(key)
 			if err != nil {
 				return nil, err
 			}
@@ -466,15 +486,19 @@ func (c *Component) knownProjectSessions(ctx context.Context) ([]proto.Session, 
 }
 
 func (c *Component) findNode(ctx context.Context, g nodegraph.Reader, machine, session string) (*proto.SessionTreeNode, error) {
+	allNodes, err := graphTreeNodesMap(ctx, g)
+	if err != nil {
+		return nil, err
+	}
+	return c.findNodeInMap(ctx, allNodes, machine, session)
+}
+
+func (c *Component) findNodeInMap(ctx context.Context, allNodes map[sessiontree.NodeKey]proto.SessionTreeNode, machine, session string) (*proto.SessionTreeNode, error) {
 	canon, aliases := c.host.ResolvePhysicalMachine(strings.TrimSpace(machine))
 	machines := append([]string{canon}, aliases...)
 	keys := make([]sessiontree.NodeKey, 0, len(machines))
 	for _, m := range machines {
 		keys = append(keys, sessiontree.NodeKey{MachineID: strings.TrimSpace(m), SessionID: strings.TrimSpace(session)})
-	}
-	allNodes, err := graphTreeNodesMap(ctx, g)
-	if err != nil {
-		return nil, err
 	}
 	n, err := sessiontree.ResolveNode(keys, func(key sessiontree.NodeKey, byHandle bool) (*proto.SessionTreeNode, error) {
 		if !byHandle {

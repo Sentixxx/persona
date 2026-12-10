@@ -23,7 +23,7 @@ import (
 
 type stubHost struct {
 	*platformtest.FakeBase
-	graph        *nodegraph.MemGraph
+	graph        nodegraph.Port
 	agentSurface bool
 	caller       sessiontree.NodeKey
 }
@@ -48,10 +48,21 @@ func (stubHost) NodeSession(string, string) (proto.Session, bool)              {
 func (stubHost) ResolveA2ARef(_ context.Context, m, s string) (string, string) { return m, s }
 func (stubHost) RecheckRoutedQuestions(context.Context, time.Time)             {}
 
+type countingReferenceGraph struct {
+	nodegraph.Port
+	lists int
+}
+
+func (g *countingReferenceGraph) ListNodes(ctx context.Context, filter nodegraphwire.NodeFilter) ([]nodegraphwire.Node, error) {
+	g.lists++
+	return g.Port.ListNodes(ctx, filter)
+}
+
 func TestModuleRegistrationPolicyAndAllowlist(t *testing.T) {
 	ctx := context.Background()
 	g := nodegraph.NewMemGraph()
-	host := &stubHost{FakeBase: platformtest.NewBase(t), graph: g}
+	counted := &countingReferenceGraph{Port: g}
+	host := &stubHost{FakeBase: platformtest.NewBase(t), graph: counted}
 	comp := references.New(host)
 	p := platformtest.NewSeamPorts(true)
 	reg := seam.NewRegistry(p, p, p, p)
@@ -96,8 +107,13 @@ func TestModuleRegistrationPolicyAndAllowlist(t *testing.T) {
 	// Parent grants sibling access via tree_allow_siblings.
 	host.agentSurface = true
 	host.caller = sessiontree.NodeKey{MachineID: "box", SessionID: "root"}
+	counted.lists = 0
 	if _, ok, err := reg.RunTool(ctx, "tree_allow_siblings", json.RawMessage(`{"machine_id":"box","session_id":"a","siblings":[{"machine_id":"box","session_id":"b"}]}`)); !ok || err != nil {
 		t.Fatalf("tree_allow_siblings = (%v, %v)", ok, err)
+	}
+	// The request resolves actor, child and siblings together, then validates against a fresh listing before writing.
+	if counted.lists != 2 {
+		t.Fatalf("tree_allow_siblings made %d graph listings, want 2", counted.lists)
 	}
 	if dec, err := g.Can(ctx, nodegraphwire.SessionNodeID("box", "a"), nodegraphwire.SessionNodeID("box", "b"), nodegraphwire.ActionRead); err != nil || !dec.Allowed {
 		t.Fatalf("Can(ActionRead) after allowlist = (%+v, %v), want Allowed=true", dec, err)

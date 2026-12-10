@@ -829,30 +829,40 @@ func (c *Component) ReconcilePublications(ctx context.Context, d assistantwire.D
 	if g == nil {
 		return
 	}
+	snapshot := graphHandleSnapshot{graph: g}
+	lookup := func(key sessiontree.NodeKey, byHandle bool) (*proto.SessionTreeNode, error) {
+		if byHandle {
+			return snapshot.lookup(ctx, key.MachineID, key.SessionID)
+		}
+		return getGraphTreeNode(ctx, g, key.MachineID, key.SessionID)
+	}
 	changed := false
 	for _, live := range d.Sessions {
 		if live.Status == proto.StatusOffline || sessiontree.StoppedAgent(live) {
 			continue
 		}
-		n, err := c.findNode(ctx, g, d.MachineID, live.SessionID)
+		n, err := c.findNodeWithLookup(ctx, d.MachineID, live.SessionID, lookup)
 		for _, alias := range live.Aliases() {
 			if n != nil || err != nil {
 				break
 			}
-			n, err = c.findNodeByHandle(ctx, g, d.MachineID, alias)
+			n, err = snapshot.lookup(ctx, d.MachineID, alias)
 		}
 		if err != nil || n == nil {
 			continue
 		}
 		if n.ResumeHandle != live.SessionID && slices.Contains(live.Aliases(), n.ResumeHandle) {
 			if updated, uerr := c.host.AttachHandle(ctx, *n, live.SessionID); uerr == nil {
+				snapshot.byHandle = nil
 				c.host.SyncFoldLink(updated)
 				n = &updated
 				changed = true
 			}
 		}
-		if n != nil && n.Hibernated && !n.Hibernating && !n.HandoverPending {
-			changed = c.ReconcileProcess(ctx, *n) || changed
+		if n.Hibernated && !n.Hibernating && !n.HandoverPending && c.ReconcileProcess(ctx, *n) {
+			// Handle ordering uses the timestamp persisted by the graph commit.
+			snapshot.byHandle = nil
+			changed = true
 		}
 	}
 	if changed {
@@ -1381,18 +1391,24 @@ func (c *Component) requestNode(ctx context.Context, g nodegraph.Reader, machine
 }
 
 func (c *Component) findNode(ctx context.Context, g nodegraph.Reader, machine, session string) (*proto.SessionTreeNode, error) {
+	return c.findNodeWithLookup(ctx, machine, session, func(key sessiontree.NodeKey, byHandle bool) (*proto.SessionTreeNode, error) {
+		if byHandle {
+			return c.findNodeByHandle(ctx, g, key.MachineID, key.SessionID)
+		}
+		return getGraphTreeNode(ctx, g, key.MachineID, key.SessionID)
+	})
+}
+
+func (c *Component) findNodeWithLookup(ctx context.Context, machine, session string,
+	lookup func(sessiontree.NodeKey, bool) (*proto.SessionTreeNode, error),
+) (*proto.SessionTreeNode, error) {
 	canon, aliases := c.host.ResolvePhysicalMachine(strings.TrimSpace(machine))
 	machines := append([]string{canon}, aliases...)
 	keys := make([]sessiontree.NodeKey, 0, len(machines))
 	for _, m := range machines {
 		keys = append(keys, sessiontree.NodeKey{MachineID: strings.TrimSpace(m), SessionID: strings.TrimSpace(session)})
 	}
-	n, err := sessiontree.ResolveNode(keys, func(key sessiontree.NodeKey, byHandle bool) (*proto.SessionTreeNode, error) {
-		if byHandle {
-			return c.findNodeByHandle(ctx, g, key.MachineID, key.SessionID)
-		}
-		return getGraphTreeNode(ctx, g, key.MachineID, key.SessionID)
-	})
+	n, err := sessiontree.ResolveNode(keys, lookup)
 	if err != nil || n != nil {
 		return n, err
 	}
@@ -1401,7 +1417,7 @@ func (c *Component) findNode(ctx context.Context, g nodegraph.Reader, machine, s
 		m = strings.TrimSpace(m)
 		if live, ok := c.host.LiveSession(ctx, m, trimmed); ok && live.SessionID == trimmed {
 			for _, alias := range live.Aliases() {
-				if n, err := c.findNodeByHandle(ctx, g, m, alias); err != nil || n != nil {
+				if n, err := lookup(sessiontree.NodeKey{MachineID: m, SessionID: alias}, true); err != nil || n != nil {
 					return n, err
 				}
 			}
@@ -1418,15 +1434,7 @@ func (c *Component) findNodeByHandle(ctx context.Context, g nodegraph.Reader, ma
 	if err != nil {
 		return nil, err
 	}
-	var latest *proto.SessionTreeNode
-	for _, n := range nodes {
-		if (machine == "" || n.MachineID == machine || sessiontree.RuntimeMachine(n) == machine) && n.ResumeHandle == handle &&
-			(latest == nil || n.UpdatedAt.After(latest.UpdatedAt) || n.UpdatedAt.Equal(latest.UpdatedAt) && n.SessionID < latest.SessionID) {
-			cp := n
-			latest = &cp
-		}
-	}
-	return latest, nil
+	return graphHandleMatch(nodes, machine, handle), nil
 }
 
 func (c *Component) registerRoutes(k seam.Kernel) {

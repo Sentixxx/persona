@@ -271,15 +271,21 @@ func scanProjectAssignment(row interface{ Scan(...any) error }) (assistantwire.P
 
 // GetProjectAssignment retrieves the one recorded decision for a subject.
 func (s ProjectStore) GetProjectAssignment(ctx context.Context, subject ProjectSubject) (a assistantwire.ProjectAssignment, err error) {
+	a, _, err = s.GetProjectAssignmentWithGraphChange(ctx, subject)
+	return a, err
+}
+
+// GetProjectAssignmentWithGraphChange also reports whether committed alias repair could have changed the session tree.
+func (s ProjectStore) GetProjectAssignmentWithGraphChange(ctx context.Context, subject ProjectSubject) (a assistantwire.ProjectAssignment, graphChanged bool, err error) {
 	if subject.id == "" {
-		return a, ErrProjectSubject
+		return a, false, ErrProjectSubject
 	}
 	if subject.kind != "session" {
 		a, err = scanProjectAssignment(s.pool.QueryRow(ctx, selectProjectAssignment, subject.kind, subject.id))
 		if errors.Is(err, pgx.ErrNoRows) {
 			err = ErrProjectNotFound
 		}
-		return a, err
+		return a, false, err
 	}
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		if err := lockProjectsForWrite(ctx, tx); err != nil {
@@ -292,16 +298,17 @@ func (s ProjectStore) GetProjectAssignment(ctx context.Context, subject ProjectS
 		if err := lockProjectSubjects(ctx, tx, subject); err != nil {
 			return err
 		}
-		a, err = reconcileProjectSubject(ctx, tx, subject)
+		a, graphChanged, err = reconcileProjectSubjectWithGraphChange(ctx, tx, subject)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
 		return err
 	})
+	graphChanged = graphChanged && err == nil
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && a.SubjectID == "" {
 		err = ErrProjectNotFound
 	}
-	return a, err
+	return a, graphChanged, err
 }
 
 // ListProjectAssignments pages assigned members of a project, or suggested and unassigned records when projectID is empty.
@@ -440,30 +447,37 @@ func lockProjectSubjects(ctx context.Context, tx pgx.Tx, subject ProjectSubject)
 }
 
 func reconcileProjectSubject(ctx context.Context, tx pgx.Tx, subject ProjectSubject) (assistantwire.ProjectAssignment, error) {
+	a, _, err := reconcileProjectSubjectWithGraphChange(ctx, tx, subject)
+	return a, err
+}
+
+func reconcileProjectSubjectWithGraphChange(ctx context.Context, tx pgx.Tx, subject ProjectSubject) (assistantwire.ProjectAssignment, bool, error) {
 	if subject.kind != "session" {
-		return scanProjectAssignment(tx.QueryRow(ctx, selectProjectAssignment, subject.kind, subject.id))
+		a, err := scanProjectAssignment(tx.QueryRow(ctx, selectProjectAssignment, subject.kind, subject.id))
+		return a, false, err
 	}
 	if !subject.resolved {
-		return assistantwire.ProjectAssignment{}, ErrProjectSubject
+		return assistantwire.ProjectAssignment{}, false, ErrProjectSubject
 	}
 	rows, err := tx.Query(ctx, `SELECT `+projectAssignmentColumns+` FROM session_tree_attachments
 		WHERE subject_kind = $1 AND (subject_id = ANY($2) OR (node_machine, node_session) = ($3, $4))
 		ORDER BY subject_id COLLATE "C"`, subject.kind, subject.ids, subject.node.MachineID, subject.node.SessionID)
 	if err != nil {
-		return assistantwire.ProjectAssignment{}, err
+		return assistantwire.ProjectAssignment{}, false, err
 	}
 	assignments, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (assistantwire.ProjectAssignment, error) {
 		return scanProjectAssignment(row)
 	})
 	if err != nil {
-		return assistantwire.ProjectAssignment{}, err
+		return assistantwire.ProjectAssignment{}, false, err
 	}
+	graphChanged := false
 	if slices.ContainsFunc(assignments, func(a assistantwire.ProjectAssignment) bool { return a.Source == "import" }) {
 		var removal time.Time
 		err := tx.QueryRow(ctx, `SELECT removed_at FROM project_import_removals
 			WHERE session_key = ANY($1) ORDER BY removed_at DESC LIMIT 1`, subject.ids).Scan(&removal)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return assistantwire.ProjectAssignment{}, err
+			return assistantwire.ProjectAssignment{}, false, err
 		}
 		kept := assignments[:0]
 		for _, a := range assignments {
@@ -472,45 +486,49 @@ func reconcileProjectSubject(ctx context.Context, tx pgx.Tx, subject ProjectSubj
 				continue
 			}
 			if _, err := tx.Exec(ctx, `DELETE FROM session_tree_attachments WHERE subject_kind = $1 AND subject_id = $2`, a.SubjectKind, a.SubjectID); err != nil {
-				return assistantwire.ProjectAssignment{}, err
+				return assistantwire.ProjectAssignment{}, false, err
 			}
 			removed := subject.Bind(assistantwire.ProjectAssignment{State: "unassigned", Source: "import", Reason: "newer legacy removal", UpdatedAt: removal})
 			if err := syncProjectAttachmentGraphTx(ctx, tx, removed, subject.node); err != nil {
-				return assistantwire.ProjectAssignment{}, err
+				return assistantwire.ProjectAssignment{}, false, err
 			}
-			if err := unfileProjectAliasTx(ctx, tx, a, ""); err != nil {
-				return assistantwire.ProjectAssignment{}, err
+			unfiled, err := unfileProjectAliasTx(ctx, tx, a, "")
+			if err != nil {
+				return assistantwire.ProjectAssignment{}, false, err
 			}
+			graphChanged = graphChanged || unfiled
 			if err := recordProjectAssignmentEvent(ctx, tx, removed, a.ProjectID, ProjectAliasReconciliationActor, &a); err != nil {
-				return assistantwire.ProjectAssignment{}, err
+				return assistantwire.ProjectAssignment{}, false, err
 			}
 		}
 		assignments = kept
 	}
 	if len(assignments) == 0 {
-		return assistantwire.ProjectAssignment{}, pgx.ErrNoRows
+		return assistantwire.ProjectAssignment{}, graphChanged, pgx.ErrNoRows
 	}
 	winner, losers := subject.Reconcile(assignments)
 	canonical := subject.Bind(winner)
 	for _, loser := range losers {
 		if _, err := tx.Exec(ctx, `DELETE FROM session_tree_attachments WHERE subject_kind = $1 AND subject_id = $2`,
 			loser.SubjectKind, loser.SubjectID); err != nil {
-			return assistantwire.ProjectAssignment{}, err
+			return assistantwire.ProjectAssignment{}, false, err
 		}
-		if err := unfileProjectAliasTx(ctx, tx, loser, winner.NodeKey); err != nil {
-			return assistantwire.ProjectAssignment{}, err
+		unfiled, err := unfileProjectAliasTx(ctx, tx, loser, winner.NodeKey)
+		if err != nil {
+			return assistantwire.ProjectAssignment{}, false, err
 		}
+		graphChanged = graphChanged || unfiled
 		if err := recordProjectAssignmentEvent(ctx, tx, canonical, loser.ProjectID, ProjectAliasReconciliationActor, &loser); err != nil {
-			return assistantwire.ProjectAssignment{}, err
+			return assistantwire.ProjectAssignment{}, false, err
 		}
 	}
 	if winner.SubjectID != canonical.SubjectID {
 		if _, err := tx.Exec(ctx, `UPDATE session_tree_attachments SET subject_id = $3 WHERE subject_kind = $1 AND subject_id = $2`,
 			canonical.SubjectKind, winner.SubjectID, canonical.SubjectID); err != nil {
-			return assistantwire.ProjectAssignment{}, err
+			return assistantwire.ProjectAssignment{}, false, err
 		}
 	}
-	return canonical, nil
+	return canonical, graphChanged, nil
 }
 
 // AssignedProjectID returns the previous direct attachment, excluding a suggestion.

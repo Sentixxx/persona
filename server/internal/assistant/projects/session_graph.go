@@ -2,18 +2,33 @@ package projects
 
 import (
 	"context"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/nodegraph"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
-// graphSessionSnapshot resolves sessions for one membership projection. A nil nodes slice means the full graph has not been loaded.
+// graphSnapshotMaxAge bounds how stale a loaded handle snapshot may be. Writers outside the pass are not seen until
+// the next reload, so a long pass reloads at this interval instead of trusting one listing for its whole run.
+var graphSnapshotMaxAge = 2 * time.Second
+
+// graphSnapshotNow is the snapshot clock; tests replace it.
+var graphSnapshotNow = time.Now
+
+// graphSessionSnapshot shares handle lookups within one projection or sort pass.
+// A nil nodes slice means the full graph has not been loaded. A zero loadedAt marks a listing seeded by the caller
+// for a single projection call, which is never reloaded.
 type graphSessionSnapshot struct {
 	graph    nodegraph.Reader
 	nodes    []proto.SessionTreeNode
+	loadedAt time.Time
 	byKey    map[sessiontree.NodeKey]proto.SessionTreeNode
 	byHandle map[sessiontree.NodeKey]*proto.SessionTreeNode
+}
+
+func (s *graphSessionSnapshot) invalidate() {
+	*s = graphSessionSnapshot{graph: s.graph}
 }
 
 func (s *graphSessionSnapshot) lookup(ctx context.Context, key sessiontree.NodeKey, byHandle bool) (*proto.SessionTreeNode, error) {
@@ -25,15 +40,25 @@ func (s *graphSessionSnapshot) lookup(ctx context.Context, key sessiontree.NodeK
 	if key.SessionID == "" {
 		return nil, nil
 	}
-	if s.nodes == nil {
-		nodes, err := listGraphTreeNodes(ctx, s.graph)
-		if err != nil {
-			return nil, err
-		}
-		s.nodes = nodes
+	if err := s.load(ctx); err != nil {
+		return nil, err
 	}
 	s.indexNodes()
 	return s.byHandle[key], nil
+}
+
+func (s *graphSessionSnapshot) load(ctx context.Context) error {
+	if s.nodes != nil && (s.loadedAt.IsZero() || graphSnapshotNow().Sub(s.loadedAt) < graphSnapshotMaxAge) {
+		return nil
+	}
+	// Age the listing from when it started: rows written while it ran may be missing from it.
+	started := graphSnapshotNow()
+	nodes, err := listGraphTreeNodes(ctx, s.graph)
+	if err != nil {
+		return err
+	}
+	*s = graphSessionSnapshot{graph: s.graph, nodes: nodes, loadedAt: started}
+	return nil
 }
 
 func (s *graphSessionSnapshot) indexNodes() {

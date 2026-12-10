@@ -182,7 +182,7 @@ func (p *projectSortPass) modelEligible(ctx context.Context, record projectAttri
 		// The assistant's own conversations (main, leaders, its scheduled runs) are not work to file.
 		return false, nil
 	}
-	effective, err := p.service.effectiveProject(ctx, p.store, record.subject, old)
+	effective, err := p.service.effectiveProjectWithSnapshot(ctx, p.store, record.subject, old, &p.snapshot)
 	return err == nil && (effective == nil || effective.Path == "own" && old.Source == "model"), err
 }
 
@@ -333,7 +333,7 @@ func (p *projectSortPass) loadModelCorrections(ctx context.Context) {
 		if err != nil {
 			continue
 		}
-		record, err := p.service.projectAttributes(ctx, p.store, subject)
+		record, err := p.projectAttributes(ctx, subject)
 		if err == nil && record != nil {
 			m.input.Corrections = append(m.input.Corrections, projectModelCorrection{
 				Item: p.modelText(ctx, *record), ProjectID: event.ProjectID,
@@ -389,9 +389,11 @@ func (p *projectSortPass) runModelSortWithOptions(ctx context.Context, subjects 
 		// A provider response can contain the owner's text. Keep it out of the log.
 		p.service.host.Logf("project model sorter: no usable verdict")
 	}
+	// Revalidate the evidence against graph changes made while waiting for the provider.
+	p.snapshot.invalidate()
 	for index, i := range claimed {
 		subject := subjects[i]
-		fresh, err := p.service.projectAttributes(ctx, p.store, subject.record.subject)
+		fresh, err := p.projectAttributes(ctx, subject.record.subject)
 		if err != nil {
 			return err
 		}
@@ -537,14 +539,14 @@ func (c *Component) sortSessionForRouting(ctx context.Context, machine, sessionI
 	if err != nil || !root {
 		return false
 	}
-	old, err := projectAssignmentOrEmpty(ctx, store, subject)
+	old, err := p.projectAssignmentOrEmpty(ctx, subject)
 	if err != nil || old.Locked || old.State == "held_out" {
 		return false
 	}
 	if old.State == "assigned" && old.ProjectID != "" && p.activeModelProject(old.ProjectID) != nil {
 		return true
 	}
-	record, err := c.projectAttributes(ctx, store, subject)
+	record, err := p.projectAttributes(ctx, subject)
 	if err != nil {
 		return false
 	}
@@ -576,7 +578,7 @@ func (c *Component) sortSessionForRouting(ctx context.Context, machine, sessionI
 			if _, err := p.apply(ctx, *record, old, projectadapt.ProposeRuleFiling(result), false, false, result.MatchedRule); err != nil {
 				return false
 			}
-			after, err := projectAssignmentOrEmpty(ctx, store, subject)
+			after, err := p.projectAssignmentOrEmpty(ctx, subject)
 			return err == nil && after.State == "assigned" && after.ProjectID != ""
 		}
 	}
@@ -596,6 +598,6 @@ func (c *Component) sortSessionForRouting(ctx context.Context, machine, sessionI
 	if err := p.runModelSortWithOptions(ctx, []projectModelSubject{item}, p.model.budget+projectModelFallbackReserve, projectModelFallbackTimeout, extra); err != nil {
 		return false
 	}
-	after, err := projectAssignmentOrEmpty(ctx, store, subject)
+	after, err := p.projectAssignmentOrEmpty(ctx, subject)
 	return err == nil && after.State == "assigned" && after.ProjectID != ""
 }

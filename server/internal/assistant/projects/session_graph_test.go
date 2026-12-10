@@ -17,7 +17,8 @@ import (
 
 type countingProjectGraph struct {
 	nodegraph.Port
-	lists, gets int
+	lists, fullLists, gets int
+	afterFullList          func(context.Context)
 }
 
 func (g *countingProjectGraph) GetNode(ctx context.Context, id nodegraphwire.NodeID) (*nodegraphwire.Node, error) {
@@ -26,8 +27,15 @@ func (g *countingProjectGraph) GetNode(ctx context.Context, id nodegraphwire.Nod
 }
 
 func (g *countingProjectGraph) ListNodes(ctx context.Context, filter nodegraphwire.NodeFilter) ([]nodegraphwire.Node, error) {
+	nodes, err := g.Port.ListNodes(ctx, filter)
 	g.lists++
-	return g.Port.ListNodes(ctx, filter)
+	if filter.Kind == "" && filter.Scope == "" && len(filter.Labels) == 0 {
+		g.fullLists++
+		if err == nil && g.afterFullList != nil {
+			g.afterFullList(ctx)
+		}
+	}
+	return nodes, err
 }
 
 type countingProjectGraphHost struct {
@@ -36,6 +44,199 @@ type countingProjectGraphHost struct {
 }
 
 func (h countingProjectGraphHost) Graph() nodegraph.Port { return h.counted }
+
+func TestSortProjectBatchSharesHandleListing(t *testing.T) {
+	ctx := t.Context()
+	h := newMemProjectHost(t)
+	h.reverseAliases["computer"] = []string{"former-computer", "older-computer"}
+	g := &countingProjectGraph{Port: h.graph}
+	c := New(countingProjectGraphHost{h, g})
+	// Count sorter lookups separately from the in-memory filing store's graph reads.
+	c.projects.graph = h.graph
+	if _, err := c.projectStore().CreateProject(ctx, assistantwire.ProjectRecord{ProjectSpec: assistantwire.ProjectSpec{
+		ID: "work", Name: "Work", Status: "active",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	pending := make(map[projectSortKey]proto.Session)
+	for i := range 96 {
+		live := proto.Session{MachineID: "computer", SessionID: fmt.Sprintf("missing-%d", i), Title: "Unfiled work"}
+		live.SetAliases([]string{fmt.Sprintf("missing-alias-%d", i)})
+		h.fleetShown[live.MachineID] = append(h.fleetShown[live.MachineID], live)
+		pending[projectSortKey{"session", runtimeListID(live.MachineID, live.SessionID)}] = live
+	}
+	g.fullLists, g.gets = 0, 0
+	if err := c.sortProjectBatch(ctx, pending, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if g.fullLists != 1 || g.gets < 2*len(pending) {
+		t.Fatalf("sort pass made %d full listings and %d exact reads for %d sessions", g.fullLists, g.gets, len(pending))
+	}
+}
+
+type projectFoldSubscriber func(context.Context, nodegraphwire.NodeID)
+
+func (projectFoldSubscriber) Name() string { return "test-fold-link" }
+
+func (f projectFoldSubscriber) OnGraphEvent(ctx context.Context, event nodegraphwire.Event) {
+	if event.Kind == nodegraphwire.FoldLinkSyncRequested {
+		f(ctx, event.NodeID)
+	}
+}
+
+func TestSortProjectBatchSeesHandleAttachedDuringFiling(t *testing.T) {
+	// An outside writer's change becomes visible once the snapshot is older than graphSnapshotMaxAge.
+	now := time.Unix(1000, 0)
+	restoreClock := graphSnapshotNow
+	graphSnapshotNow = func() time.Time { return now }
+	t.Cleanup(func() { graphSnapshotNow = restoreClock })
+	ctx := t.Context()
+	h := newMemProjectHost(t)
+	g := &countingProjectGraph{Port: h.graph}
+	c := New(countingProjectGraphHost{h, g})
+	// Count sorter lookups separately from the in-memory filing store's graph reads.
+	c.projects.graph = h.graph
+	store := c.projectStore()
+	if _, err := store.CreateProject(ctx, assistantwire.ProjectRecord{ProjectSpec: assistantwire.ProjectSpec{
+		ID: "work", Name: "Work", Status: "active",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	installRule(t, store, "work", "session", assistantwire.ProjectRuleConditions{Keywords: []string{"release"}})
+	root, err := store.ProjectTreeRoot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := proto.SessionTreeNode{
+		MachineID: "computer", SessionID: "parent", ResumeHandle: "parent-live",
+		RootMachineID: root.MachineID, RootSessionID: root.SessionID,
+		ParentMachineID: root.MachineID, ParentSessionID: root.SessionID, Depth: 1, State: proto.SessionTreeStateActive,
+	}
+	container := proto.SessionTreeNode{
+		MachineID: "computer", SessionID: "container", RootMachineID: "computer", RootSessionID: "container", State: proto.SessionTreeStateActive,
+	}
+	child := proto.SessionTreeNode{
+		MachineID: "computer", SessionID: "child", RootMachineID: container.MachineID, RootSessionID: container.SessionID,
+		ParentMachineID: container.MachineID, ParentSessionID: container.SessionID, Depth: 1, State: proto.SessionTreeStateActive,
+	}
+	for _, n := range []proto.SessionTreeNode{parent, container, child} {
+		if _, err := h.graph.UpsertNode(ctx, nodegraph.GraphNodeFromSessionTreeNode(n, false)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	attached := false
+	h.graph.RegisterSubscriber(projectFoldSubscriber(func(ctx context.Context, id nodegraphwire.NodeID) {
+		if id != nodegraphwire.SessionNodeID(parent.MachineID, parent.SessionID) {
+			return
+		}
+		n, err := getGraphTreeNode(ctx, h.graph, child.MachineID, child.SessionID)
+		if err != nil || n == nil {
+			t.Fatalf("load child during filing: %v, %v", n, err)
+		}
+		n.ResumeHandle = "child-live"
+		if _, err := h.graph.UpsertNode(ctx, nodegraph.GraphNodeFromSessionTreeNode(*n, false)); err != nil {
+			t.Fatal(err)
+		}
+		attached = true
+		now = now.Add(graphSnapshotMaxAge)
+	}))
+	parentID, childID := runtimeListID(parent.MachineID, parent.ResumeHandle), runtimeListID(child.MachineID, "child-live")
+	pending := map[projectSortKey]proto.Session{
+		{"session", parentID}: {MachineID: parent.MachineID, SessionID: parent.ResumeHandle, Title: "Release", UpdatedAt: time.Unix(2, 0)},
+		{"session", childID}:  {MachineID: child.MachineID, SessionID: "child-live", Title: "Release", UpdatedAt: time.Unix(1, 0)},
+	}
+	if err := c.sortProjectBatch(ctx, pending, false, false); err != nil {
+		t.Fatal(err)
+	}
+	// The parent's filing invalidates the snapshot, so the child's lookup reloads it; no forced pre-write reload.
+	if !attached || g.fullLists != 2 {
+		t.Fatalf("attached child handle: %v, sorter full listings: %d, want 2", attached, g.fullLists)
+	}
+	assignment, err := projectAssignmentOrEmpty(ctx, store, testProjectSubject(t, "session", childID))
+	if err != nil || assignment.SubjectID != "" {
+		t.Fatalf("child filed as a root: %+v, %v", assignment, err)
+	}
+}
+
+func TestSortAllProjectsRechecksHandleMissBeforeFiling(t *testing.T) {
+	// An outside writer's change becomes visible once the snapshot is older than graphSnapshotMaxAge.
+	now := time.Unix(1000, 0)
+	restoreClock := graphSnapshotNow
+	graphSnapshotNow = func() time.Time { return now }
+	t.Cleanup(func() { graphSnapshotNow = restoreClock })
+	ctx := t.Context()
+	h := newMemProjectHost(t)
+	g := &countingProjectGraph{Port: h.graph}
+	c := New(countingProjectGraphHost{h, g})
+	c.projects.graph = h.graph
+	store := c.projectStore()
+	if _, err := store.CreateProject(ctx, assistantwire.ProjectRecord{ProjectSpec: assistantwire.ProjectSpec{
+		ID: "work", Name: "Work", Status: "active",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	installRule(t, store, "work", "session", assistantwire.ProjectRuleConditions{Keywords: []string{"release"}})
+	parent := proto.SessionTreeNode{
+		MachineID: "computer", SessionID: "parent", RootMachineID: "computer", RootSessionID: "parent", State: proto.SessionTreeStateActive,
+	}
+	child := proto.SessionTreeNode{
+		MachineID: "computer", SessionID: "child", RootMachineID: parent.MachineID, RootSessionID: parent.SessionID,
+		ParentMachineID: parent.MachineID, ParentSessionID: parent.SessionID, Depth: 1, State: proto.SessionTreeStateActive,
+	}
+	for _, node := range []proto.SessionTreeNode{parent, child} {
+		if _, err := h.graph.UpsertNode(ctx, nodegraph.GraphNodeFromSessionTreeNode(node, false)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.RecordProjectSessions(ctx, map[string]assistantwire.ProjectRuleAttributes{
+		runtimeListID(child.MachineID, "child-live"): {Kind: "session", Machine: child.MachineID, Title: "Release"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	g.fullLists = 0
+	g.afterFullList = func(ctx context.Context) {
+		// The inventory and subject enumeration precede the first handle lookup.
+		if g.fullLists == 3 {
+			child.ResumeHandle = "child-live"
+			if _, err := h.graph.UpsertNode(ctx, nodegraph.GraphNodeFromSessionTreeNode(child, false)); err != nil {
+				t.Fatal(err)
+			}
+			now = now.Add(graphSnapshotMaxAge)
+		}
+	}
+	result, err := c.sortAllProjects(ctx, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := getGraphTreeNode(ctx, h.graph, child.MachineID, child.SessionID)
+	if err != nil || got == nil || got.ResumeHandle != "child-live" || got.ParentSessionID != parent.SessionID || result.Moved != 0 {
+		t.Fatalf("sort result = %+v, child = %+v, error = %v", result, got, err)
+	}
+	if g.fullLists != 4 {
+		t.Fatalf("full listings = %d, want inventory, enumeration, handle lookup and pre-write recheck", g.fullLists)
+	}
+}
+
+func TestModelEligibilitySharesSortSnapshot(t *testing.T) {
+	ctx := t.Context()
+	h := newMemProjectHost(t)
+	g := &countingProjectGraph{Port: h.graph}
+	c := New(countingProjectGraphHost{h, g})
+	pass, err := c.projectRulePass(ctx, c.projectStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 24 {
+		id := runtimeListID("computer", fmt.Sprintf("missing-%d", i))
+		record := projectAttributeRecord{subject: testProjectSubject(t, "session", id)}
+		if ok, err := pass.modelEligible(ctx, record, assistantwire.ProjectAssignment{}); err != nil || !ok {
+			t.Fatalf("model eligibility for %s = %v, %v", id, ok, err)
+		}
+	}
+	if g.fullLists != 1 {
+		t.Fatalf("model eligibility made %d full listings, want 1", g.fullLists)
+	}
+}
 
 func TestDecorateNodesListsSessionGraphOnce(t *testing.T) {
 	ctx := t.Context()
