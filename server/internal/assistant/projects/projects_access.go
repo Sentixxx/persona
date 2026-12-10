@@ -55,7 +55,7 @@ func (c *Component) projectToolRefusal(ctx context.Context, machine, session, to
 		return nil // a project's manager starts and sends as the Assistant does
 	}
 	key := sessiontree.KeyOf(*node)
-	projects, err := c.effectiveSessionProjects(ctx, c.projectStore(), []sessiontree.NodeKey{key}, []proto.SessionTreeNode{*node}, nil, nil)
+	projects, err := c.effectiveSessionProjects(ctx, c.projectStore(), []sessiontree.NodeKey{key}, []proto.SessionTreeNode{*node}, false, nil, nil)
 	if err != nil || projects[key].ProjectID == "" {
 		return err
 	}

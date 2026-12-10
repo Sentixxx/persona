@@ -17,7 +17,7 @@ import (
 
 type hideSessionTreeProjects struct{}
 
-func (c *Component) sessionTreeProjects(ctx context.Context, nodes []proto.SessionTreeNode, live []proto.Session) map[sessiontree.NodeKey]proto.SessionTreeProject {
+func (c *Component) sessionTreeProjects(ctx context.Context, nodes []proto.SessionTreeNode, fullGraph bool, live []proto.Session) map[sessiontree.NodeKey]proto.SessionTreeProject {
 	if ctx.Value(hideSessionTreeProjects{}) != nil {
 		return nil
 	}
@@ -38,7 +38,7 @@ func (c *Component) sessionTreeProjects(ctx context.Context, nodes []proto.Sessi
 	for _, ls := range live {
 		keys = append(keys, sessiontree.NodeKey{MachineID: ls.MachineID, SessionID: ls.SessionID})
 	}
-	memberships, err := c.effectiveSessionProjects(ctx, store, keys, nodes, live, nil)
+	memberships, err := c.effectiveSessionProjects(ctx, store, keys, nodes, fullGraph, live, nil)
 	if err != nil {
 		c.host.Logf("project session tree memberships: %v", err)
 		return nil
@@ -54,7 +54,7 @@ func (c *Component) sessionTreeProjects(ctx context.Context, nodes []proto.Sessi
 	return out
 }
 
-func (c *Component) sessionProjectFilings(ctx context.Context, store ProjectStore, keys []sessiontree.NodeKey) (map[sessiontree.NodeKey]assistantwire.ProjectAssignment, error) {
+func (c *Component) sessionProjectFilings(ctx context.Context, store ProjectStore, keys []sessiontree.NodeKey, snapshot *graphSessionSnapshot) (map[sessiontree.NodeKey]assistantwire.ProjectAssignment, error) {
 	subjects := make(map[sessiontree.NodeKey]db.ProjectSubject, len(keys))
 	allIDs := make(map[string]bool)
 	for _, key := range keys {
@@ -73,8 +73,16 @@ func (c *Component) sessionProjectFilings(ctx context.Context, store ProjectStor
 	}
 	assignments := make(map[string]assistantwire.ProjectAssignment)
 	removals := make(map[string]time.Time)
+	readAssignments := store.SessionProjectAssignments
+	if book, ok := store.(*ProjectBook); ok && snapshot != nil && snapshot.nodes != nil {
+		// The in-memory store can resolve filing subjects from the same graph listing.
+		snapshot.indexNodes()
+		readAssignments = func(_ context.Context, ids []string) (map[string]assistantwire.ProjectAssignment, map[string]time.Time, error) {
+			return book.sessionProjectAssignments(ids, snapshot.byKey)
+		}
+	}
 	for ids := range slices.Chunk(slices.Collect(maps.Keys(allIDs)), 512) {
-		rows, removed, err := store.SessionProjectAssignments(ctx, ids)
+		rows, removed, err := readAssignments(ctx, ids)
 		if err != nil {
 			return nil, err
 		}
@@ -194,7 +202,7 @@ func (c *Component) loadSessionProjectRoutes(ctx context.Context, snap *SessionR
 		return
 	}
 	live := c.projectLiveSessions(sessions, complete)
-	memberships, err := c.effectiveSessionProjects(ctx, store, keys, nodes, live, nil)
+	memberships, err := c.effectiveSessionProjects(ctx, store, keys, nodes, true, live, nil)
 	if err != nil {
 		c.host.Logf("session routing project memberships: %v", err)
 		return
@@ -244,11 +252,19 @@ func (c *Component) projectSessionNode(ctx context.Context, machine, session str
 	return c.resolveGraphSessionNode(ctx, machine, session)
 }
 
+// A full graph listing can seed the lookup before projection normalizes machine aliases.
 func (c *Component) effectiveSessionProjects(ctx context.Context, store ProjectStore, keys []sessiontree.NodeKey,
-	nodes []proto.SessionTreeNode, live []proto.Session, override *assistantwire.ProjectAssignment,
+	nodes []proto.SessionTreeNode, fullGraph bool, live []proto.Session, override *assistantwire.ProjectAssignment,
 ) (map[sessiontree.NodeKey]assistantwire.ProjectEffective, error) {
 	if len(keys) == 0 {
 		return nil, nil
+	}
+	snapshot := graphSessionSnapshot{graph: c.host.Graph()}
+	if fullGraph {
+		snapshot.nodes = nodes
+	}
+	lookup := func(key sessiontree.NodeKey, byHandle bool) (*proto.SessionTreeNode, error) {
+		return snapshot.lookup(ctx, key, byHandle)
 	}
 	canonical := make(map[string]string)
 	canon := func(machine string) string {
@@ -322,7 +338,7 @@ func (c *Component) effectiveSessionProjects(ctx context.Context, store ProjectS
 			continue
 		}
 		known[k] = true
-		node, err := c.projectSessionNode(ctx, k.MachineID, k.SessionID)
+		node, err := c.resolveGraphSessionNodeWithLookup(ctx, k.MachineID, k.SessionID, lookup)
 		if err != nil {
 			return nil, err
 		}
@@ -359,7 +375,7 @@ func (c *Component) effectiveSessionProjects(ctx context.Context, store ProjectS
 			all[k] = true
 		}
 	}
-	filings, err := c.sessionProjectFilings(ctx, store, slices.Collect(maps.Keys(all)))
+	filings, err := c.sessionProjectFilings(ctx, store, slices.Collect(maps.Keys(all)), &snapshot)
 	if err != nil {
 		return nil, err
 	}
@@ -370,8 +386,7 @@ func (c *Component) effectiveSessionProjects(ctx context.Context, store ProjectS
 		if parent, found := physicalParents[filing.NodeKey]; found {
 			parents[key] = parent
 		} else if filing.NodeKey != "" {
-			alias := projectNodeKey(filing.NodeKey)
-			n, err := getGraphTreeNode(ctx, c.host.Graph(), alias.MachineID, alias.SessionID)
+			n, err := lookup(projectNodeKey(filing.NodeKey), false)
 			if err != nil {
 				return nil, err
 			}
@@ -506,7 +521,7 @@ func (c *Component) effectiveProject(ctx context.Context, store ProjectStore, su
 			return nil, nil
 		}
 		key := projectNodeKey(own.NodeKey)
-		projects, err := c.effectiveSessionProjects(ctx, store, []sessiontree.NodeKey{key}, nil, nil, nil)
+		projects, err := c.effectiveSessionProjects(ctx, store, []sessiontree.NodeKey{key}, nil, false, nil, nil)
 		if project, found := projects[key]; found {
 			project.Path = path
 			return &project, err
@@ -523,7 +538,7 @@ func (c *Component) effectiveProject(ctx context.Context, store ProjectStore, su
 		own = subject.Bind(own)
 		preview = &own
 	}
-	projects, err := c.effectiveSessionProjects(ctx, store, []sessiontree.NodeKey{key}, nil, c.projectLiveSessions(nil, false), preview)
+	projects, err := c.effectiveSessionProjects(ctx, store, []sessiontree.NodeKey{key}, nil, false, c.projectLiveSessions(nil, false), preview)
 	if p, found := projects[key]; found {
 		return &p, err
 	}

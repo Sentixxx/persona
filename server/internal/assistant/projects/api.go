@@ -210,7 +210,7 @@ func (c *Component) ResumeProjectManager(ctx context.Context, node proto.Session
 
 // SessionTreeProjects computes the project membership map for session tree nodes and live sessions.
 func (c *Component) SessionTreeProjects(ctx context.Context, nodes []proto.SessionTreeNode, live []proto.Session) map[sessiontree.NodeKey]proto.SessionTreeProject {
-	return c.sessionTreeProjects(ctx, nodes, live)
+	return c.sessionTreeProjects(ctx, nodes, false, live)
 }
 
 // WriteLeaderOpenError writes a structured manager-state HTTP error when err is a known leader open failure.

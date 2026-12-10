@@ -1350,7 +1350,7 @@ func TestProjectFleetRoutingBatchesLinkedTodoFilings(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	got, err := c.effectiveSessionProjects(ctx, st, keys, nil, nil, nil)
+	got, err := c.effectiveSessionProjects(ctx, st, keys, nil, false, nil, nil)
 	if err != nil || len(got) != len(keys) || !slices.Equal(st.todoBatches, []int{2}) {
 		t.Fatalf("fleet to-do filings: %+v, %v, batches %v", got, err, st.todoBatches)
 	}
@@ -1380,7 +1380,7 @@ func TestProjectFleetRoutingReadsMembershipsInBatches(t *testing.T) {
 	for i := range keys {
 		keys[i] = sessiontree.NodeKey{MachineID: "computer", SessionID: fmt.Sprintf("session-%d", i)}
 	}
-	got, err := c.effectiveSessionProjects(ctx, st, keys, nil, nil, nil)
+	got, err := c.effectiveSessionProjects(ctx, st, keys, nil, false, nil, nil)
 	// 300 sessions * 2 physical aliases + 2 ancestor nodes (project root + assistant root) = 602 IDs -> [512, 90].
 	if err != nil || len(got) != 1 || got[keys[0]].ProjectID != "work" || !slices.Equal(st.batches, []int{512, 90}) {
 		t.Fatalf("fleet project memberships: %v, %v, batch sizes %v", got, err, st.batches)

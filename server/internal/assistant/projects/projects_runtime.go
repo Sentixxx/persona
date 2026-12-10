@@ -320,7 +320,7 @@ func (c *Component) deliverProjectReport(ctx context.Context, child proto.Sessio
 
 func (c *Component) projectReportDestination(ctx context.Context, child proto.SessionTreeNode) (assistantwire.ProjectEffective, error) {
 	key := sessiontree.KeyOf(child)
-	projects, err := c.effectiveSessionProjects(ctx, c.projectStore(), []sessiontree.NodeKey{key}, []proto.SessionTreeNode{child}, nil, nil)
+	projects, err := c.effectiveSessionProjects(ctx, c.projectStore(), []sessiontree.NodeKey{key}, []proto.SessionTreeNode{child}, false, nil, nil)
 	if err != nil {
 		return assistantwire.ProjectEffective{}, err
 	}
@@ -334,7 +334,7 @@ func (c *Component) projectReportDestination(ctx context.Context, child proto.Se
 			return assistantwire.ProjectEffective{}, nil
 		}
 		parentKey := sessiontree.KeyOf(*parent)
-		resolved, err := c.effectiveSessionProjects(ctx, c.projectStore(), []sessiontree.NodeKey{parentKey}, []proto.SessionTreeNode{*parent}, nil, nil)
+		resolved, err := c.effectiveSessionProjects(ctx, c.projectStore(), []sessiontree.NodeKey{parentKey}, []proto.SessionTreeNode{*parent}, false, nil, nil)
 		if err != nil {
 			return assistantwire.ProjectEffective{}, err
 		}

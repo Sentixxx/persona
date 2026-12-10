@@ -57,7 +57,7 @@ func (c *Component) unsortedProjects(ctx context.Context, kind string, cursor [2
 	for _, n := range nodes {
 		keys = append(keys, sessiontree.KeyOf(n))
 	}
-	filings, err := c.sessionProjectFilings(ctx, store, keys)
+	filings, err := c.sessionProjectFilings(ctx, store, keys, nil)
 	if err != nil {
 		return nil, err
 	}

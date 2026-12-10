@@ -743,6 +743,10 @@ func (b *ProjectBook) SessionProjectAssignments(ctx context.Context, ids []strin
 	if err != nil {
 		return nil, nil, err
 	}
+	return b.sessionProjectAssignments(ids, nodes)
+}
+
+func (b *ProjectBook) sessionProjectAssignments(ids []string, nodes map[sessiontree.NodeKey]proto.SessionTreeNode) (map[string]assistantwire.ProjectAssignment, map[string]time.Time, error) {
 	resolved := make(map[string]db.ProjectSubject, len(ids))
 	for _, id := range ids {
 		subject, err := db.ResolveProjectSubject("session", id, nil)

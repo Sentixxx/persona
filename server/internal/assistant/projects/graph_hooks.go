@@ -136,7 +136,7 @@ func (d projectNodeDecorator) DecorateNodes(ctx context.Context, ids []nodegraph
 		return nil, err
 	}
 	live := c.projectLiveSessions(nil, false)
-	memberships := c.sessionTreeProjects(ctx, nodes, live)
+	memberships := c.sessionTreeProjects(ctx, nodes, true, live)
 	out := make(map[nodegraphwire.NodeID]json.RawMessage, len(ids))
 	for _, id := range ids {
 		if id.Kind != nodegraphwire.KindSession {
@@ -292,28 +292,34 @@ func (c *Component) syncRunsOnConnections(ctx context.Context) {
 }
 
 func (c *Component) resolveGraphSessionNode(ctx context.Context, machine, session string) (*proto.SessionTreeNode, error) {
-	canon, aliases := c.host.ResolvePhysicalMachine(strings.TrimSpace(machine))
-	machines := append([]string{canon}, aliases...)
 	g := c.host.Graph()
-	keys := make([]sessiontree.NodeKey, 0, len(machines))
-	for _, m := range machines {
-		keys = append(keys, sessiontree.NodeKey{MachineID: strings.TrimSpace(m), SessionID: strings.TrimSpace(session)})
-	}
-	n, err := sessiontree.ResolveNode(keys, func(key sessiontree.NodeKey, byHandle bool) (*proto.SessionTreeNode, error) {
+	return c.resolveGraphSessionNodeWithLookup(ctx, machine, session, func(key sessiontree.NodeKey, byHandle bool) (*proto.SessionTreeNode, error) {
 		if byHandle {
 			return getGraphTreeNodeByHandle(ctx, g, key.MachineID, key.SessionID)
 		}
 		return getGraphTreeNode(ctx, g, key.MachineID, key.SessionID)
 	})
+}
+
+func (c *Component) resolveGraphSessionNodeWithLookup(ctx context.Context, machine, session string,
+	lookup func(sessiontree.NodeKey, bool) (*proto.SessionTreeNode, error),
+) (*proto.SessionTreeNode, error) {
+	canon, aliases := c.host.ResolvePhysicalMachine(strings.TrimSpace(machine))
+	machines := append([]string{canon}, aliases...)
+	trimmed := strings.TrimSpace(session)
+	keys := make([]sessiontree.NodeKey, 0, len(machines))
+	for _, m := range machines {
+		keys = append(keys, sessiontree.NodeKey{MachineID: strings.TrimSpace(m), SessionID: trimmed})
+	}
+	n, err := sessiontree.ResolveNode(keys, lookup)
 	if err != nil || n != nil {
 		return n, err
 	}
-	trimmed := strings.TrimSpace(session)
 	for _, m := range machines {
 		m = strings.TrimSpace(m)
 		if live, ok := c.sessionTreeLiveSession(ctx, m, trimmed); ok && live.SessionID == trimmed {
 			for _, alias := range live.Aliases() {
-				if n, err := getGraphTreeNodeByHandle(ctx, g, m, alias); err != nil || n != nil {
+				if n, err := lookup(sessiontree.NodeKey{MachineID: m, SessionID: alias}, true); err != nil || n != nil {
 					return n, err
 				}
 			}

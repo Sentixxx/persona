@@ -283,12 +283,17 @@ func getGraphTreeNodeByHandle(ctx context.Context, g nodegraph.Reader, machine, 
 	var latest *proto.SessionTreeNode
 	for _, n := range nodes {
 		if (machine == "" || n.MachineID == machine || sessiontree.RuntimeMachine(n) == machine) && n.ResumeHandle == handle &&
-			(latest == nil || n.UpdatedAt.After(latest.UpdatedAt) || n.UpdatedAt.Equal(latest.UpdatedAt) && n.SessionID < latest.SessionID) {
+			preferGraphHandleMatch(&n, latest) {
 			cp := n
 			latest = &cp
 		}
 	}
 	return latest, nil
+}
+
+func preferGraphHandleMatch(candidate, latest *proto.SessionTreeNode) bool {
+	return latest == nil || candidate.UpdatedAt.After(latest.UpdatedAt) ||
+		candidate.UpdatedAt.Equal(latest.UpdatedAt) && candidate.SessionID < latest.SessionID
 }
 
 func getGraphProjectRoot(ctx context.Context, g nodegraph.Reader) (sessiontree.NodeKey, error) {
