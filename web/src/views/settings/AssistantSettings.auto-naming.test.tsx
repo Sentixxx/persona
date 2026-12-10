@@ -40,7 +40,7 @@ async function commit(name: string, value: string) {
   act(() => control<HTMLInputElement>(name).dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
   await flush();
 }
-async function render() { await act(async () => root.render(<StrictMode><AssistantSettings bare /></StrictMode>)); await flush(); }
+async function render() { await act(async () => root.render(<StrictMode><AssistantSettings bare requested="runtime" /></StrictMode>)); await flush(); }
 beforeEach(async () => {
   await initI18n("en"); history.replaceState(null, "", "/settings?tab=assistant");
   resetManagerChoice(); setRosterDefault("assistant"); setToken("fixture-token-a");

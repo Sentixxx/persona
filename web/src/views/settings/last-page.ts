@@ -1,6 +1,7 @@
 import { BASE } from "../../lib/base";
 import { integrationQuery, readIntegrationsAddress } from "./integrations-route";
 import { MODELS_VIEW_PARAM, requestedModelsPage } from "./models-pages";
+import { PERSONA_VIEW_PARAM, requestedPersonaPage } from "./persona-pages";
 import { ASSISTANT_TABS, itemIsPage, settingsAt, settingsHref, type Tab } from "./nav";
 
 // Separate hubs served under different proxy prefixes on the same origin.
@@ -46,6 +47,8 @@ export function sanitizeSettingsDestination(path: string, search: string, hash =
   // so its dialog does not reopen) or a section's anchor (not stored) said which it was.
   const modelsPage = tab === "models" ? requestedModelsPage(search, hash, sub) : null;
   if (modelsPage) extras.set(MODELS_VIEW_PARAM, modelsPage);
+  const personaPage = tab === "persona" ? requestedPersonaPage(search, hash) : null;
+  if (personaPage) extras.set(PERSONA_VIEW_PARAM, personaPage);
   if (integration) {
     if (query.has("filter")) extras.set("filter", integration.filter);
     if (view?.kind === "data-flow" && view.tab && query.has("flow")) extras.set("flow", view.tab);

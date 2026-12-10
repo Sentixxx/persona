@@ -53,7 +53,7 @@ beforeEach(async () => {
   }));
 });
 afterEach(async () => { act(() => root.unmount()); host.remove(); vi.unstubAllGlobals(); });
-async function render() { await act(async () => root.render(<AssistantSettings />)); await flush(); }
+async function render() { await act(async () => root.render(<AssistantSettings requested="runtime" />)); await flush(); }
 async function click(node: HTMLElement) { await act(async () => { node.click(); }); await flush(); }
 
 it("shows the hub's value, off by default, with the follow-up switches", async () => {

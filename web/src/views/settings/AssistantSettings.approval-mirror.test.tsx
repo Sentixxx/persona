@@ -50,7 +50,7 @@ beforeEach(async () => {
   }));
 });
 afterEach(() => { act(() => root.unmount()); host.remove(); vi.unstubAllGlobals(); });
-async function render() { await act(async () => root.render(<AssistantSettings />)); await flush(); }
+async function render() { await act(async () => root.render(<AssistantSettings requested="security" />)); await flush(); }
 const toggle = () => [...host.querySelectorAll<HTMLElement>("[role='switch']")].find((s) => s.getAttribute("aria-label") === "Show approvals in the main chat");
 
 describe("Settings › Assistant › approval mirroring", () => {

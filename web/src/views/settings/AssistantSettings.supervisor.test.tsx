@@ -55,7 +55,7 @@ beforeEach(async () => {
   }));
 });
 afterEach(async () => { act(() => root.unmount()); host.remove(); vi.unstubAllGlobals(); });
-async function render() { await act(async () => root.render(<AssistantSettings />)); await flush(); }
+async function render() { await act(async () => root.render(<AssistantSettings requested="supervision" />)); await flush(); }
 async function click(node: HTMLElement) { await act(async () => { node.click(); }); await flush(); }
 
 it("shows the hub's value, off by default, with the sentence saying what it does", async () => {
@@ -63,7 +63,6 @@ it("shows the hub's value, off by default, with the sentence saying what it does
   expect(row()!.getAttribute("aria-checked")).toBe("false");
   expect(host.textContent).toContain("Off by default: a built-in background supervisor follows up and reviews the tasks Persona hands out");
   expect(host.textContent).toContain("turn this on and the main chat does that itself");
-  expect(modelLink()?.getAttribute("href")).toContain("assistant.supervise");
 });
 
 it("saves only its own field, both ways, and shows what the hub saved", async () => {
@@ -91,7 +90,7 @@ it("has neither the row nor the model link on a hub before it", async () => {
   await render();
   expect(row()).toBeNull();
   expect(modelLink()).toBeUndefined();
-  expect(host.textContent).toContain("Agent follow-up"); // the group's other rows stay
+  expect(host.textContent).toContain(t("settings-assistantsettings.proactive_title")); // the group's other rows stay
 });
 
 it("toggles inbox_todo_forward off by default and persists only its own field", async () => {

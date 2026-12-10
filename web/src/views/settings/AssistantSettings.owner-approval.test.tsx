@@ -48,7 +48,7 @@ beforeEach(async () => {
   }));
 });
 afterEach(() => { act(() => root.unmount()); host.remove(); vi.unstubAllGlobals(); });
-async function render() { await act(async () => root.render(<AssistantSettings />)); await flush(); }
+async function render() { await act(async () => root.render(<AssistantSettings requested="security" />)); await flush(); }
 const toggle = (label: string) => [...host.querySelectorAll<HTMLElement>("[role='switch']")].find((s) => s.getAttribute("aria-label") === label);
 const phrases = () => host.querySelector<HTMLTextAreaElement>("#owner-approval-phrases")!;
 const savePhrases = () => [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Save phrases")!;

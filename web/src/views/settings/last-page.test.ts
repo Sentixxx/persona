@@ -134,4 +134,22 @@ describe("remembered Settings destinations", () => {
     expect(() => writeLastSettingsPage("/settings", "?tab=hub", null)).not.toThrow();
     expect(() => clearLastSettingsPage()).not.toThrow();
   });
+
+  it("remembers the active Assistant Profile domain page via view param or anchor", () => {
+    expect(sanitizeSettingsDestination("/settings", "?tab=persona&view=security")).toEqual({
+      href: "/settings?tab=persona&view=security",
+      tab: "persona",
+      followsAssistant: false,
+    });
+    expect(sanitizeSettingsDestination("/settings", "?tab=persona", "#default-permissions")).toEqual({
+      href: "/settings?tab=persona&view=security",
+      tab: "persona",
+      followsAssistant: false,
+    });
+    expect(sanitizeSettingsDestination("/settings", "?tab=persona&view=bogus")).toEqual({
+      href: "/settings?tab=persona",
+      tab: "persona",
+      followsAssistant: false,
+    });
+  });
 });

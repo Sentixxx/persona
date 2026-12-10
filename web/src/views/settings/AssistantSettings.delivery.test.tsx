@@ -51,7 +51,7 @@ beforeEach(async () => {
   }));
 });
 afterEach(async () => { act(() => root.unmount()); host.remove(); vi.unstubAllGlobals(); });
-async function render() { await act(async () => root.render(<AssistantSettings />)); await flush(); }
+async function render() { await act(async () => root.render(<AssistantSettings requested="supervision" />)); await flush(); }
 async function pick(value: string) {
   const el = select()!;
   await act(async () => {

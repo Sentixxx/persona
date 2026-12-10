@@ -34,6 +34,7 @@ import { useDisconnect } from "./DisconnectBrowser";
 import { useInboxSourcesShown } from "../lib/subscriptions";
 import { ASSISTANT_PREFIXES } from "./settings/assistant-prefixes";
 import { MODELS_VIEW_PARAM, requestedModelsPage, type ModelsPage } from "./settings/models-pages";
+import { PERSONA_VIEW_PARAM, personaPageOfAnchor, requestedPersonaPage, type PersonaPage } from "./settings/persona-pages";
 import { ChannelAliasNote, launcherWriteFailed } from "./settings/ChannelAliasNote";
 import { SidebarPagesGroup } from "./settings/SidebarPages";
 import { StartPageGroup } from "./settings/StartPage";
@@ -260,10 +261,11 @@ export function Settings({ onToggleSidebar }: { onToggleSidebar: () => void }) {
   // opening and closing it leave the page where it was (#4282).
   const scroller = useRef<HTMLDivElement>(null);
   const { sub } = at;
-  // Settings › Models is pages (settings/models-pages.ts): the one this address asks for, each with its own spot.
+  // Settings › Models and Assistant Profile are sub-paged: each page keeps its own scroll position.
   const modelsPage = tab === "models" ? requestedModelsPage(canonical.search, canonical.hash, sub) : null;
+  const personaPage = tab === "persona" ? requestedPersonaPage(canonical.search, canonical.hash) : null;
   const flowScrollKey = integration?.view.kind === "data-flow" && integration.view.tab ? `:${integration.view.tab}` : "";
-  useScrollMemory(scroller, listed ? "settings" : `settings/${tab}/${namedManager ? `${namedManager}/` : ""}${itemIsPage(tab) ? `${at.sub ?? ""}${flowScrollKey}` : (modelsPage ?? "")}`);
+  useScrollMemory(scroller, listed ? "settings" : `settings/${tab}/${namedManager ? `${namedManager}/` : ""}${itemIsPage(tab) ? `${at.sub ?? ""}${flowScrollKey}` : (modelsPage ?? personaPage ?? "")}`);
   const view = integration?.view;
   const legacyChannel = view?.kind === "channel" || view?.kind === "builtin"
     ? view.id === "feishu-bot" ? "feishu" : view.id
@@ -309,7 +311,7 @@ export function Settings({ onToggleSidebar }: { onToggleSidebar: () => void }) {
   }, [address, at.tab, listed, picked, settled]);
   const rawHashAnchor = canonical.hash.startsWith("#") ? canonical.hash.slice(1) : "";
   useEffect(() => {
-    const targetAnchor = at.section ?? (tab === "integrations" && rawHashAnchor ? rawHashAnchor : null);
+    const targetAnchor = at.section ?? ((tab === "integrations" || tab === "persona") && rawHashAnchor ? rawHashAnchor : null);
     if (!targetAnchor || listed) return;
     const section = at.section ? document.getElementById(`settings-${at.section}`) : null;
     if (!section) {
@@ -349,7 +351,7 @@ export function Settings({ onToggleSidebar }: { onToggleSidebar: () => void }) {
     }
     setAddress(readSettingsLocation());
   };
-  const pick = (k: Tab, id: string | null = null, section?: SettingsSection, options?: { anchor?: string; manager?: string; view?: ModelsPage }) => {
+  const pick = (k: Tab, id: string | null = null, section?: SettingsSection, options?: { anchor?: string; manager?: string; view?: ModelsPage | PersonaPage }) => {
     configurationOwner.current = new URLSearchParams(location.search).get("manager") ?? configurationOwner.current;
     if (isIntegrationTab(k)) {
       if (k === tab && !id && parent?.view.kind === "list" && parent.scope.kind === "current") return popSettingsItem();
@@ -368,6 +370,7 @@ export function Settings({ onToggleSidebar }: { onToggleSidebar: () => void }) {
     let to = settingsHref(k, id, phone, k === "hub" ? configurationOwner.current : options?.manager, section);
     // a section's fragment names its own page, so the page is named only without one
     if (k === "models" && options?.view && !section) to += `&${MODELS_VIEW_PARAM}=${options.view}`;
+    if (k === "persona" && options?.view && !section) to += `&${PERSONA_VIEW_PARAM}=${options.view}`;
     if (options?.anchor) to += `#${options.anchor}`;
     // from the phone's list the category goes on top of it, and an item's page on top of its category's page, so Back
     // returns to each; another item of the category keeps the entry's way back, another category only the way to the list
@@ -511,6 +514,12 @@ export function Settings({ onToggleSidebar }: { onToggleSidebar: () => void }) {
       navigate("/topology");
       return;
     }
+    if (g.tab === "persona") {
+      const view = personaPageOfAnchor(g.anchor) ?? undefined;
+      pick("persona", g.sub ?? null, undefined, { view });
+      setScrollAnchor(g.anchor);
+      return;
+    }
     pick(g.tab, g.sub ?? null);
     setScrollAnchor(g.anchor);
   };
@@ -575,7 +584,13 @@ export function Settings({ onToggleSidebar }: { onToggleSidebar: () => void }) {
               {advancedChild && !phone && (
                 <Button tone="quiet" icon="chevronLeft" aria-label={backLabel} onClick={goBack} className="-ml-2 mb-3">{TAB_INFO.advanced.label}</Button>
               )}
-              {tab === "persona" && <AssistantProfile manager={linkedManager} />}
+              {tab === "persona" && (
+                <AssistantProfile
+                  manager={linkedManager}
+                  requested={personaPage}
+                  onPage={(next) => pick("persona", null, undefined, { view: next })}
+                />
+              )}
               {tab === "routing" && <SessionRoutingSettings manager={manager} section={scrollAnchor} />}
               {tab === "avatar" && (
                 <Group title={t("settings.avatar")} footer={t("settings.avatar_footer")} anchor="avatar">
@@ -1077,9 +1092,9 @@ function Advanced({ onPick }: { onPick: (k: Tab) => void }) {
   );
 }
 
-/** The assistant's profile (tiered settings: pools, memory/skills, supervision, permissions, advanced). */
-function AssistantProfile({ manager }: { manager?: string }) {
-  return <AssistantSettings bare manager={manager} />;
+/** The assistant's profile (domain-paged settings: memory, supervision, security, runtime). */
+function AssistantProfile({ manager, requested, onPage }: { manager?: string; requested?: PersonaPage | null; onPage?: (page: PersonaPage) => void }) {
+  return <AssistantSettings bare manager={manager} requested={requested} onPage={onPage} />;
 }
 
 /** Settings › General's line under "Runs on": the computer by name; none yet ("" from the hub) says so; nothing before it is read. */
