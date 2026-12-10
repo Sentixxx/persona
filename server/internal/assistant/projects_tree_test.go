@@ -111,7 +111,7 @@ func TestProjectTreeFilesSessionsAndAttenuatesPolicy(t *testing.T) {
 	}
 }
 
-func TestProjectTreeManagerStartsOnDemandAndHibernates(t *testing.T) {
+func TestProjectTreeManagerStartsOnDemandAndStaysResident(t *testing.T) {
 	ctx := t.Context()
 	f := newFakeHub().withMachine()
 	f.treeLifecycle = true
@@ -166,21 +166,22 @@ func TestProjectTreeManagerStartsOnDemandAndHibernates(t *testing.T) {
 	f.answerNode(assistantwire.DeviceSessionTreeStop, func(string, json.RawMessage) (any, error) {
 		return map[string]bool{"stopped": true}, nil
 	})
-	if decisions := s.RunSessionTreeHibernatePass(ctx, time.Now()); len(decisions) != 1 {
-		t.Fatalf("idle manager was not hibernated: %+v", decisions)
+	// Project managers stay resident since f6922b2f54: an idle one is never hibernated, however long it has been idle.
+	if decisions := s.RunSessionTreeHibernatePass(ctx, time.Now()); len(decisions) != 0 {
+		t.Fatalf("a resident manager was hibernated: %+v", decisions)
 	}
 	n, err = s.sessionTreeStore().SessionTreeGet(ctx, key.MachineID, key.SessionID)
-	if err != nil || n == nil || !n.Hibernated || n.Hibernating || n.ResumeHandle == "" {
-		t.Fatalf("hibernation lost the stable node: %+v, %v", n, err)
+	if err != nil || n == nil || n.Hibernated || n.Hibernating || n.ResumeHandle == "" {
+		t.Fatalf("the resident manager lost its running node: %+v, %v", n, err)
 	}
 	projectTreeRequest(t, s, http.MethodGet, "/api/v1/projects/work", "", 200, &p)
-	if p.NodeKey != string(n.EntityRef()) || p.Manager.State != assistantwire.ProjectManagerHibernated || f.sent() != 1 {
-		t.Fatalf("a detail read woke the manager: %+v, %v", p, f.started())
+	if p.NodeKey != string(n.EntityRef()) || p.Manager.State == assistantwire.ProjectManagerHibernated || f.sent() != 1 {
+		t.Fatalf("a detail read changed the manager: %+v, %v", p, f.started())
 	}
 	var opened assistantwire.ProjectManager
 	projectTreeRequest(t, s, http.MethodPost, "/api/v1/projects/work/manager/open", "", 200, &opened)
-	if opened.SessionID == "" || opened.DirectionID != p.MasterDirectionID || f.sent() != 2 {
-		t.Fatalf("opening did not resume the existing manager: %+v, %v", opened, f.started())
+	if opened.SessionID.String() != n.ResumeHandle || opened.DirectionID != p.MasterDirectionID || f.sent() != 1 {
+		t.Fatalf("opening did not reuse the running manager: %+v, %v", opened, f.started())
 	}
 }
 
