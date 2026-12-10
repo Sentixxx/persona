@@ -488,6 +488,7 @@ func (h projectsHost) IssueTodos(ctx context.Context) ([]projects.IssueTodo, err
 	if err != nil {
 		return nil, err
 	}
+	h.populateWorkspaceItemTypes(ctx, snapshot.rows, snapshot.projection, snapshot.settings.todosV2On())
 	out := make([]projects.IssueTodo, 0, len(snapshot.rows))
 	for _, t := range snapshot.rows {
 		section, _ := classifyBoardSection(t)
@@ -502,7 +503,7 @@ func (h projectsHost) IssueTodos(ctx context.Context) ([]projects.IssueTodo, err
 			runs = append(runs, db.TodoAgentRow{MachineID: a.MachineID, SessionID: a.SessionID, Title: a.Title,
 				Cwd: a.Cwd, Agent: a.Agent, StartError: a.StartError, LinkedAt: a.LinkedAt, ReleasedAt: a.ReleasedAt, DismissedAt: a.DismissedAt})
 		}
-		out = append(out, projects.NewIssueTodo(row, t.EffectiveProjectID, section, t.Stage, t.PRURL, runs, criteria))
+		out = append(out, projects.NewIssueTodo(row, t.EffectiveProjectID, section, t.Stage, t.PRURL, runs, criteria, t.ItemType))
 	}
 	return out, nil
 }
@@ -806,10 +807,6 @@ func (s *Service) projectManagerBinding(ctx context.Context, id string) (assista
 	return s.projects().ProjectManagerBinding(ctx, id)
 }
 
-func (s *Service) projectReportDestination(ctx context.Context, child proto.SessionTreeNode) (assistantwire.ProjectEffective, error) {
-	return s.projects().ProjectReportDestination(ctx, child)
-}
-
 func (s *Service) projectSendRefusal(ctx context.Context, machine, session string) error {
 	return s.checkToolSessionReference(ctx, machine, session, sessiontree.ReferenceMessage)
 }
@@ -826,12 +823,6 @@ func (s *Service) queueProjectTodo(id string) { s.projects().QueueProjectTodo(id
 
 func (s *Service) reconcileProjectManagers(ctx context.Context) error {
 	return s.projects().ReconcileProjectManagers(ctx)
-}
-
-func (s *Service) recordProjectSupervisorReport(ctx context.Context, node proto.SessionTreeNode, project assistantwire.ProjectEffective,
-	kind, text string, evidence []string, now time.Time,
-) (proto.SessionTreeEvent, error) {
-	return s.projects().RecordProjectSupervisorReport(ctx, node, project, kind, text, evidence, now)
 }
 
 func (s *Service) refuseBoundProjectManager(ctx context.Context, id string) error {

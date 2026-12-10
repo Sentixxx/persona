@@ -1,3 +1,4 @@
+import { PersonalChecklist } from "../features/todos/PersonalChecklist";
 import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { pref, setPref } from "../features/todos/preferences";
 import { t } from "../i18n";
@@ -47,7 +48,7 @@ function boardRoute(id?: string, manager?: string): Route {
 type TodosViewProps = {
   selectedId?: string;
   /** The calendar (#2029) or read-only progress board (#12713) rather than the list; calendar mode/day from the address. */
-  view?: "list" | "calendar" | "board";
+  view?: "list" | "calendar" | "board" | "personal";
   mode?: CalendarMode;
   date?: string;
   onToggleSidebar?: () => void;
@@ -57,6 +58,9 @@ type TodosViewProps = {
 const DirectionDetail = lazyPage(() => import("../features/external-sources/DirectionDetail").then((m) => m.DirectionDetail), { listed: false });
 
 export function TodosView({ directionId, ...props }: TodosViewProps & { directionId?: string }) {
+  if (!directionId && !props.selectedId && props.view === "personal") {
+    return <PersonalChecklist onToggleSidebar={props.onToggleSidebar} />;
+  }
   return directionId
     ? <PageBoundary page="direction-detail">
         <Suspense fallback={<Loading />}>

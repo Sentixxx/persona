@@ -38,6 +38,7 @@ const (
 // IssueTodo is the project's read adapter for core's canonical to-do projection.
 type IssueTodo struct {
 	id, title, notes, stage, prURL, itemType string
+	personalExplicit                         bool
 	effectiveProject                         assistantwire.ProjectID
 	section                                  assistantwire.TodoBoardSectionKey
 	quiet                                    bool
@@ -49,8 +50,9 @@ type IssueTodo struct {
 
 // NewIssueTodo adapts the existing read fields and governed runs for the workspace.
 func NewIssueTodo(row db.TodoRow, effective assistantwire.ProjectID, section assistantwire.TodoBoardSectionKey,
-	stage, prURL string, runs []db.TodoAgentRow, doneWhen []string) IssueTodo {
-	t := IssueTodo{id: row.ID, title: row.Title, notes: row.Notes, itemType: row.ItemType, effectiveProject: effective,
+	stage, prURL string, runs []db.TodoAgentRow, doneWhen []string, itemType string) IssueTodo {
+	t := IssueTodo{id: row.ID, title: row.Title, notes: row.Notes, itemType: itemType,
+		personalExplicit: row.ItemType == db.ItemTypePersonal, effectiveProject: effective,
 		section: section, quiet: row.Quiet, doneAt: row.DoneAt, createdAt: row.CreatedAt, updatedAt: row.UpdatedAt,
 		stage: stage, prURL: prURL, doneWhen: doneWhen}
 	for _, run := range runs {
@@ -126,6 +128,19 @@ func (c *Component) readIssueRecords(ctx context.Context) (map[string]projectIss
 	defer c.issues.memory.RUnlock()
 	out := make(map[string]projectIssueRecord, len(c.issues.records))
 	maps.Copy(out, c.issues.records)
+	return out, nil
+}
+
+// LegacyIssueOverlays lists existing overlays that predate explicit task classification.
+func (c *Component) LegacyIssueOverlays(ctx context.Context) (map[string]bool, error) {
+	records, err := c.readIssueRecords(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]bool, len(records))
+	for id := range records {
+		out[id] = true
+	}
 	return out, nil
 }
 
@@ -240,7 +255,7 @@ func issueState(t IssueTodo) string {
 
 func issuePlacement(t IssueTodo, record projectIssueRecord, known map[string]int) (string, bool) {
 	// An explicit personal classification wins even if a legacy attachment or overlay exists.
-	if t.itemType == db.ItemTypePersonal {
+	if t.personalExplicit || t.itemType == db.ItemTypePersonal && record.TodoID == "" {
 		return "", false
 	}
 	pid := string(t.effectiveProject)

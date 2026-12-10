@@ -3030,6 +3030,11 @@ and Done. Cards open the Issue detail. Completing or reopening an Issue is an ex
 hand the work to the Project Master, an execution pool, a project Role, or an available Agent from that project.
 The folder summary counts open Issues and the list keeps completed Issues folded.
 
+Personal is a web checklist for everyday work, reached from To-dos and from the Projects workspace. Enter adds an
+item to the checklist, a checkbox completes it, and completed items fold under Completed. Due dates show the hub's
+calendar groups. Filing an item in a project moves the same to-do into that project's Issues and removes it from
+Personal.
+
 In Agents' repository tree, the workspace title and its leading disclosure button toggle the same remembered fold at every depth. A title also selects the exact workspace, including an empty one; opening an Agent uses that Agent’s own row, never the workspace title or a descendant chosen by proximity. A visible overflow button offers the same actions as the context menu, including on touch devices. The desktop sidebar and phone Agents page share these rows and actions rather than adding a management destination.
 
 The existing `Dialog`, `Button`, `Menu`, `Collapse` and status components carry workspace management. Creation shows its source and starting branch, keeps additional choices in the advanced group, and starts no Agent automatically. An optional Agent start names the exact existing workspace. Creation acknowledgment shows the actual resulting path and branch; an interrupted request offers reconciliation of that same intent.

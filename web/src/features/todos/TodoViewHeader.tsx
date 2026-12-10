@@ -103,6 +103,10 @@ export function TodoViewHeader({
             <span>{t("todos.v2_labs_badge")}</span>
           </a>
         )}
+        <IconButton icon="todo" label={t("todos.personal_title")} onClick={() => navigate({ name: "todos", view: "personal" })} className="sm:hidden" />
+        <Button tone="secondary" className="max-sm:hidden" onClick={() => navigate({ name: "todos", view: "personal" })}>
+          {t("todos.personal_title")}
+        </Button>
         <Segmented
           label={t("todos.view_label")}
           value={boardOn ? "board" : calendarOn ? "calendar" : "list"}

@@ -74,7 +74,7 @@ export type Route =
   | { name: "compare"; id: string }
   // view=calendar: the to-dos' calendar (#2029), its mode and the day it shows ("YYYY-MM-DD"); view=board: the read-only
   // progress board (#12713). Either view keeps the open to-do beside it.
-  | { name: "todos"; id?: string; direction?: string; manager?: string; view?: "list" | "calendar" | "board"; mode?: "day" | "week" | "month" | "year"; date?: string }
+  | { name: "todos"; id?: string; direction?: string; manager?: string; view?: "list" | "calendar" | "board" | "personal"; mode?: "day" | "week" | "month" | "year"; date?: string }
   | { name: "extension"; extension: string; ui: string; state?: string }
   // the source subscription pages (#2041), their first state in ?state=
   | { name: "subscriptions" }
@@ -184,6 +184,7 @@ export function parse(path: string, search = ""): Route {
     if (!id && direction) return { name: "todos", direction, ...(manager && { manager }) };
     const r: Route = { name: "todos", id, ...(id && manager && { manager }) };
     const view = q.get("view");
+    if (!id && view === "personal") return { name: "todos", view };
     if (view === "board" || view === "list") return { ...r, view };
     if (view === "calendar") {
       const mode = q.get("mode");

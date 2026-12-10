@@ -273,7 +273,7 @@ func (s *Service) supervisionTarget(ctx context.Context, cfg Settings, subject d
 
 func (s *Service) deliveryProject(ctx context.Context, store projects.ProjectStore, subject deliverySubject) (assistantwire.ProjectEffective, error) {
 	if subject.Tree != nil {
-		return s.projectReportDestination(ctx, *subject.Tree)
+		return s.projects().ProjectReportDestination(ctx, *subject.Tree)
 	}
 	for _, key := range [][2]string{
 		{"inbox_item", subject.InboxID}, {"todo", subject.TodoID},

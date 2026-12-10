@@ -623,5 +623,17 @@
   "bulk_deleted_other": "已删除 {count} 项待办",
   "bulk_delete_title_other": "删除 {count} 项待办？",
   "bulk_delete_body_other": "删除后无法恢复，已关联的 Agent 不受影响。",
-  "bulk_concern": "关注点要打开后汇报"
+  "bulk_concern": "关注点要打开后汇报",
+  "personal_title": "个人清单",
+  "personal_add": "添加",
+  "personal_add_hint": "添加清单事项",
+  "personal_empty": "没有待办的清单事项",
+  "personal_done": "已完成",
+  "personal_file": "归入项目",
+  "personal_no_projects": "没有进行中的项目",
+  "personal_due_overdue": "已逾期",
+  "personal_due_today": "今天",
+  "personal_due_tomorrow": "明天",
+  "personal_due_this_week": "本周",
+  "personal_due_later": "稍后"
 }

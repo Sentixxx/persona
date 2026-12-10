@@ -181,6 +181,9 @@ export function ProjectFoldersPanel({ onToggleSidebar, onSwitchToSessionTree }: 
                 </Button>
               ))}
             </section>}
+            <Button tone="secondary" icon="todo" onClick={() => navigate({ name: "todos", view: "personal" })}>
+              {t("todos.personal_title")}
+            </Button>
             <div className="grid gap-3 sm:grid-cols-2">
               {root.projects.map((project) => (
                 <Button key={project.id} tone="secondary" className="min-w-0 justify-start" onClick={() => visit(project.id)}>

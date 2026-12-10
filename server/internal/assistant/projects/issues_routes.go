@@ -95,6 +95,7 @@ func (c *Component) getIssueWorkspace(w http.ResponseWriter, r *http.Request) {
 func (c *Component) createIssue(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		issueAssignment
+		TodoID   string   `json:"todo_id"`
 		Title    string   `json:"title"`
 		Notes    string   `json:"notes"`
 		DoneWhen []string `json:"done_when"`
@@ -104,7 +105,7 @@ func (c *Component) createIssue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	title := strings.TrimSpace(in.Title)
-	if title == "" || !in.valid() {
+	if (title == "" && in.TodoID == "") || !in.valid() {
 		c.writeIssueError(w, errIssueInput)
 		return
 	}
@@ -126,6 +127,18 @@ func (c *Component) createIssue(w http.ResponseWriter, r *http.Request) {
 		c.writeIssueError(w, err)
 		return
 	}
+	if in.TodoID != "" {
+		if folder.IsGeneral || in.Kind != "" && in.Kind != noAssignee {
+			c.writeIssueError(w, errIssueInput)
+			return
+		}
+		if err := c.filePersonalIssue(ctx, in.TodoID, pid, records); err != nil {
+			c.writeIssueError(w, err)
+			return
+		}
+		c.writeIssue(w, ctx, in.TodoID, "dispatch", "filed")
+		return
+	}
 	row := issueTodoRow(pid, title, strings.TrimSpace(in.Notes))
 	rec := projectIssueRecord{TodoID: row.ID, ProjectID: pid, AssigneeKind: noAssignee, Origin: "manual",
 		DoneWhen: cleanIssueCriteria(in.DoneWhen), UpdatedAt: row.UpdatedAt}
@@ -143,6 +156,45 @@ func (c *Component) createIssue(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	c.writeIssue(w, ctx, row.ID, "dispatch", dispatch)
+}
+
+func (c *Component) filePersonalIssue(ctx context.Context, id, projectID string, records map[string]projectIssueRecord) error {
+	todos, err := c.host.IssueTodos(ctx)
+	if err != nil {
+		return err
+	}
+	idx := slices.IndexFunc(todos, func(t IssueTodo) bool { return t.id == id })
+	if idx < 0 {
+		return errIssueNotFound
+	}
+	todo := todos[idx]
+	original, existed := records[id]
+	if todo.itemType != db.ItemTypePersonal || existed && !todo.personalExplicit {
+		if string(todo.effectiveProject) == projectID && original.ProjectID == projectID {
+			return nil // This filing already committed.
+		}
+		return errIssueConflict
+	}
+	if err := c.checkIssueMove(ctx, todo, projectID); err != nil {
+		return err
+	}
+	rec := original
+	rec.TodoID, rec.ProjectID, rec.UpdatedAt = id, projectID, time.Now().UTC()
+	rec.Origin = cmp.Or(rec.Origin, "manual")
+	records[id] = rec
+	if err := c.saveIssueRecords(ctx, records); err != nil {
+		return err
+	}
+	kind := db.ItemTypeTask
+	if err := c.host.EditIssueTodo(ctx, id, db.TodoEdit{Project: &projectID, ItemType: &kind}); err != nil {
+		if existed {
+			records[id] = original
+		} else {
+			delete(records, id)
+		}
+		return errors.Join(err, c.saveIssueRecords(ctx, records))
+	}
+	return nil
 }
 
 func issueTodoRow(projectID, title, notes string) db.TodoRow {

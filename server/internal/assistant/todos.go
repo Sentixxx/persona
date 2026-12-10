@@ -1231,6 +1231,24 @@ func (s *Service) todoRoutes() {
 				s.tagTodoRevision(w, writes, p, prefs, directions)
 			}
 		}
+		if kind := strings.TrimSpace(r.URL.Query().Get("item_type")); kind != "" {
+			if _, err := todoItemType(kind); err != nil {
+				apierr.Write(w, http.StatusBadRequest, i18n.Err("http-status.bad_request"))
+				return
+			}
+			s.populateWorkspaceItemTypes(ctx, list, p, cfg.todosV2On())
+			var legacyIssues map[string]bool
+			if kind == db.ItemTypePersonal {
+				legacyIssues, err = s.projects().LegacyIssueOverlays(ctx)
+				if err != nil {
+					apierr.Write(w, http.StatusServiceUnavailable, errTodosUnavailable)
+					return
+				}
+			}
+			list = slices.DeleteFunc(list, func(t listedTodo) bool {
+				return t.ItemType != kind || t.Todo.ItemType == "" && legacyIssues[t.ID]
+			})
+		}
 		if project := strings.TrimSpace(r.URL.Query().Get("project")); project != "" {
 			list = slices.DeleteFunc(list, func(t listedTodo) bool { return string(t.EffectiveProjectID) != project })
 		}
@@ -1326,7 +1344,7 @@ func (s *Service) todoRoutes() {
 			itemType := db.ItemTypeTask
 			plan.ItemType = &itemType
 		}
-		if in.ItemType != nil && (core || s.settings(r.Context()).todosV2On()) {
+		if in.ItemType != nil && (core || s.settings(r.Context()).todosV2On() || fullRole(r) && *in.ItemType == db.ItemTypePersonal) {
 			it, err := todoItemType(*in.ItemType)
 			if err != nil {
 				apierr.Write(w, http.StatusBadRequest, err)

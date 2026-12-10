@@ -520,6 +520,15 @@ export async function listProjects(opts?: ProjectApiOptions): Promise<ProjectRec
   return res.projects ?? [];
 }
 
+/** Files a personal to-do into the project workspace without creating another item. */
+export async function filePersonalTodoInProject(projectId: string, todoId: string, opts?: ProjectApiOptions): Promise<void> {
+  await api(`/api/v1/projects/${encodeURIComponent(projectId)}/issues`, {
+    ...withProjectManager(opts),
+    method: "POST",
+    json: { todo_id: todoId },
+  });
+}
+
 export async function getProject(id: string, opts?: ProjectApiOptions): Promise<ProjectRecord> {
   return api<ProjectRecord>(`/projects/${enc(id)}`, withProjectManager(opts));
 }

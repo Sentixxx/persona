@@ -30,6 +30,8 @@ export function sidebarActiveKey(route: Route, main?: string, from?: string): st
       return spaceNavKey(r.slug);
     case "history":
       return r.origin ? `auto:${r.origin}` : "history";
+    case "todos":
+      return r.view === "personal" ? "todos:personal" : "todos";
     case "machine":
       return "machines";
     case "agents":

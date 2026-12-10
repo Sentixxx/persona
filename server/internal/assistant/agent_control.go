@@ -1233,7 +1233,7 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 			evidence := []string{clip(a.PR, 2048)}
 			var signalErr error
 			if project.ProjectID != "" {
-				_, signalErr = s.recordProjectSupervisorReport(ctx, *node, project, upReportBlocked, detail, evidence, now)
+				_, signalErr = s.projects().RecordProjectSupervisorReport(ctx, *node, project, upReportBlocked, detail, evidence, now)
 			} else {
 				_, signalErr = s.reportNow(ctx, t, machine, session, upReportBlocked, detail, evidence, 0, 0, now, true)
 			}
@@ -1283,7 +1283,7 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 		if !current.hasTaskRuntime() {
 			s.advanceTaskReply(ctx, t, machine, session, strings.Join(append([]string{text}, evidence...), "\n"))
 		}
-		ev, err := s.recordProjectSupervisorReport(ctx, *node, project, a.Kind, text, evidence, now)
+		ev, err := s.projects().RecordProjectSupervisorReport(ctx, *node, project, a.Kind, text, evidence, now)
 		if err != nil {
 			return "", err
 		}

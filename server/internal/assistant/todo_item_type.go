@@ -44,11 +44,24 @@ func effectiveTodoItemType(t Todo, hasRepoLinks bool) string {
 }
 
 // populateTodoItemTypes fills listedTodo.ItemType for every row in list using the preloaded repository map.
-// Callers must invoke this only when todos_v2 is enabled so todos_v2=false omits item_type on the wire.
+// Unfiltered reads use it only when todos_v2 is enabled, so legacy responses keep their existing shape.
 func populateTodoItemTypes(list []listedTodo, reposByTodo map[string][]repository.TaskRepository) {
 	for i := range list {
 		list[i].ItemType = effectiveTodoItemType(list[i].Todo, len(reposByTodo[list[i].ID]) > 0)
 	}
+}
+
+// populateWorkspaceItemTypes also supports the checklist when the v2 board is disabled.
+func (s *Service) populateWorkspaceItemTypes(ctx context.Context, list []listedTodo, p todoProjection, v2 bool) {
+	repos := p.repos
+	if !v2 {
+		ids := make([]string, 0, len(list))
+		for _, todo := range list {
+			ids = append(ids, todo.ID)
+		}
+		repos = s.loadOpenTodoRepositories(ctx, ids)
+	}
+	populateTodoItemTypes(list, repos)
 }
 
 // todoSessionActive reports whether session c is currently running/live (not offline, interrupted, or stopped).

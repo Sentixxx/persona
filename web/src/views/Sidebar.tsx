@@ -691,15 +691,27 @@ export function AgentsList({ route, onNewAgent, workspaceActions }: { route: Rou
   );
 }
 
+function PageNavigationRow({ page, reg, hover, activeKey, go }: {
+  page: NavPage; reg: RegFn; hover: (key: string | null) => void; activeKey: string; go: GoFn;
+}) {
+  return <>
+    <NavRow {...page} reg={reg} hover={hover} active={activeKey === page.k} go={go} />
+    {page.k === "todos" && <div className="sidebar-indent">
+      <NavRow k="todos:personal" reg={reg} hover={hover} active={activeKey === "todos:personal"}
+        to={{ name: "todos", view: "personal" }} go={go} icon="check" label={t("todos.personal_title")} />
+    </div>}
+  </>;
+}
+
 /** A group of the sidebar's pages (Pages, or a group #9071 brought: an extension's or the user's own), folding under
  *  its own title (#2524), each fold kept apart; Pages ends with More. */
 function PageGroup({ showHubNotice, group, more, first, reg, hover, activeKey, go }: { showHubNotice: boolean; group: PageSection<NavPage>; more: NavPage[]; first: boolean; reg: RegFn; hover: (k: string | null) => void; activeKey: string; go: GoFn }) {
-  const [folded, toggle] = useFolded(group.id ? `pages:${group.id}` : "pages", false, { all: false, holds: more.some((p) => p.k === activeKey) });
+  const [folded, toggle] = useFolded(group.id ? `pages:${group.id}` : "pages", false, { all: false, holds: more.some((p) => p.k === activeKey || p.k === "todos" && activeKey === "todos:personal") });
   return (
     <Section top title={group.title ?? t("sidebar.pages")} folded={folded} onToggle={toggle} right={folded ? <PagesTally pages={[...group.pages, ...more]} /> : undefined} first={first}>
       {group.pages.map((p) => (
         <Fragment key={p.k}>
-          <NavRow {...p} reg={reg} hover={hover} active={activeKey === p.k} go={go} />
+          <PageNavigationRow page={p} reg={reg} hover={hover} activeKey={activeKey} go={go} />
           {showHubNotice && p.k === "settings" && <HubNoticeLine />}
         </Fragment>
       ))}
@@ -776,7 +788,7 @@ export function NavGrid({ showHubNotice, pages, more = [], activeKey, go, onNavi
  * of them shows as a dot on the row, so nothing waiting there goes unseen.
  */
 function MorePages({ more, reg, hover, activeKey, go }: { more: NavPage[]; reg: RegFn; hover: (k: string | null) => void; activeKey: string; go: GoFn }) {
-  const [folded, toggle] = useFolded("pages-more", true, { all: false, holds: more.some((p) => p.k === activeKey) });
+  const [folded, toggle] = useFolded("pages-more", true, { all: false, holds: more.some((p) => p.k === activeKey || p.k === "todos" && activeKey === "todos:personal") });
   const counted = more.filter((p) => p.badge !== undefined);
   const moreLabel = t("sidebar.more_pages_count", { count: more.length });
   const countedTitle = counted.map(pageLabel).join(t("sidebar.list_separator"));
@@ -797,7 +809,7 @@ function MorePages({ more, reg, hover, activeKey, go }: { more: NavPage[]; reg: 
       </button>
       <Collapse open={!folded} sidebarFold>
         <div className="flex flex-col gap-px sidebar-indent" inert={folded || undefined}>
-          {more.map((p) => <NavRow key={p.k} {...p} reg={reg} hover={hover} active={activeKey === p.k} go={go} />)}
+          {more.map((p) => <PageNavigationRow key={p.k} page={p} reg={reg} hover={hover} activeKey={activeKey} go={go} />)}
         </div>
       </Collapse>
     </>

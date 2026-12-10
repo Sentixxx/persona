@@ -71,6 +71,41 @@ func TestProjectIssueWorkspaceLifecycle(t *testing.T) {
 	}
 }
 
+func TestPersonalTodoFilesIntoProjectInPlace(t *testing.T) {
+	s := assistant.New(assistant.Options{Hub: projectHub{}})
+	todoRequest(t, s, "POST", "/api/v1/projects", `{"id":"planning","name":"Planning"}`)
+	personal := createProjectTodo(t, s, `{"title":"Renew registration","item_type":"personal","due_date":"2099-01-01"}`)
+	other := createProjectTodo(t, s, `{"title":"Pick up mail","item_type":"personal"}`)
+	get := func() []json.RawMessage {
+		return todoReadRows(t, todoRequest(t, s, "GET", "/api/v1/todos?item_type=personal", ""))
+	}
+	if list := get(); len(list) != 2 || !slices.ContainsFunc(list, func(row json.RawMessage) bool {
+		var member struct {
+			ID   string
+			Type string `json:"item_type"`
+			Due  string `json:"due_group"`
+		}
+		return json.Unmarshal(row, &member) == nil && member.ID == personal.ID && member.Type == "personal" && member.Due == "later"
+	}) {
+		t.Fatalf("personal list with due group = %s", list)
+	}
+	body, err := json.Marshal(map[string]string{"todo_id": personal.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	issue := readIssue(t, todoRequest(t, s, "POST", "/api/v1/projects/planning/issues", string(body)))
+	if issue.ID != personal.ID || issue.Title != personal.Title || issue.ProjectID != "planning" {
+		t.Fatalf("filed Issue = %+v", issue)
+	}
+	if list := get(); len(list) != 1 {
+		t.Fatalf("filed row still in Personal = %s", list)
+	}
+	todoRequest(t, s, "PATCH", "/api/v1/todos/"+other.ID, `{"done":true}`)
+	if list := get(); len(list) != 1 {
+		t.Fatalf("completed personal item disappeared = %s", list)
+	}
+}
+
 // The lead can run this fixture against Postgres to exercise the attachment,
 // the governed writer, and inherited Issue placement through actual API reads.
 func TestProjectIssueGovernedMembership(t *testing.T) {
