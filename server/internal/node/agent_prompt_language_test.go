@@ -34,9 +34,10 @@ func TestGoldenAgentLanguagePeerDelivery(t *testing.T) {
 			if !ok {
 				t.Fatal(content)
 			}
-			original, ok := prompts.PeerMessageBody(strings.TrimSpace(body))
-			if !ok || original != source {
-				t.Fatalf("lost source: %q %v", original, ok)
+			// The wrapper is gone (d55fad9250): the body is the words as sent, and PeerMessageBody hands them back whole.
+			original, _ := prompts.PeerMessageBody(strings.TrimSpace(body))
+			if original != source {
+				t.Fatalf("lost source: %q", original)
 			}
 			goldenNode(t, "agent_language.peer."+tc.suffix, strings.TrimSpace(body))
 			if got := envelopeHead(t, inbox, 0); got != `<cross-session-message from-name="Persona">` {
@@ -75,8 +76,8 @@ func TestGoldenAgentLanguageOutsideAnswer(t *testing.T) {
 			if !ok {
 				t.Fatal(content)
 			}
-			answer, ok := prompts.PeerMessageBody(strings.TrimSpace(body))
-			if !ok || !strings.Contains(answer, "Which setting wins? → Account") {
+			answer, _ := prompts.PeerMessageBody(strings.TrimSpace(body))
+			if !strings.Contains(answer, "Which setting wins? → Account") {
 				t.Fatalf("answer: %q", answer)
 			}
 			goldenNode(t, "agent_language.outside_answer."+tc.suffix, answer)
