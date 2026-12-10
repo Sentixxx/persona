@@ -67,16 +67,9 @@ func TestSessionMentionsNoteOnlyLeadingSessionQuotes(t *testing.T) {
 	text := skill + quoteMessage("persona-context", url) + "\n"
 	text = strings.Replace(text, "\n\nWhat did it change?\n", "\n"+quoteMessage("jarvis-context", "persona://session/mac/runtime.worker-0001"), 1)
 	got := notes.apply(text)
-	if !strings.HasPrefix(got, skill) {
-		t.Fatalf("the skill selection in front changed:\n%s", got)
-	}
-	first, second := notes.note("English", "box", quotedSession), notes.note("English", "mac", "runtime.worker-0001")
-	if strings.Count(got, first) != 1 || strings.Count(got, second) != 1 {
-		t.Fatalf("want each quote noted once, got:\n%s", got)
-	}
-	if !strings.Contains(got, "It last said: The test now waits for the server.\n\n"+first+"\n</persona-context>") ||
-		!strings.HasSuffix(got, second+"\n</jarvis-context>\n\nWhat did it change?") {
-		t.Fatalf("each note ends its own quote, the user's words stay last:\n%s", got)
+	// d55fad9250 emptied agents/session_mention: a quote carries no note now, so the leading blocks pass through whole.
+	if got != text {
+		t.Fatalf("an emptied note changed the message:\n%s", got)
 	}
 	// Sent again (an edited or compacted resend), in another language: the note is not added twice.
 	if again := newSessionNotes("日本語", exampleProgram).apply(got); again != got {
@@ -89,8 +82,8 @@ func TestOnlyAgentsGetTheSessionMentionNote(t *testing.T) {
 	n, _, _, _ := guideNode(t, false)
 	ctx := context.Background()
 	text := quoteMessage("persona-context", "persona://session/box/"+quotedSession)
-	if got := n.withSessionMentions(ctx, sidA, text); got == text || !strings.Contains(got, "a2a_read") {
-		t.Fatalf("the Agent's message was not noted:\n%s", got)
+	if got := n.withSessionMentions(ctx, sidA, text); got != text { // the note is empty since d55fad9250
+		t.Fatalf("the Agent's message changed:\n%s", got)
 	}
 	const assistant, guest = "11111111-2222-3333-4444-000000000021", "11111111-2222-3333-4444-000000000022"
 	n.mu.Lock()
@@ -131,11 +124,7 @@ func TestSendNotesASessionQuoteBeforeItsEcho(t *testing.T) {
 	mu.Lock()
 	got := typed
 	mu.Unlock()
-	program, _ := json.Marshal(n.bin)
-	if !strings.Contains(got, "This quote shows only part of another Persona conversation") ||
-		!strings.Contains(got, `{"machine_id":"box","session_id":"`+quotedSession+`"}`) ||
-		!strings.Contains(got, "Executable (JSON string, decode as a path and quote for your terminal's shell): "+string(program)) ||
-		!strings.HasSuffix(got, "</persona-context>\n\nWhat did it change?") {
+	if got != text { // the note is empty since d55fad9250: the quote is typed as sent
 		t.Fatalf("typed:\n%s", got)
 	}
 	if check := n.checkEcho(context.Background(), sidA, "msg-quote"); check.state != proto.EchoSeen {
@@ -149,8 +138,8 @@ func notedQuote(t *testing.T, n *Node) (text, noted string) {
 	t.Helper()
 	text = quoteMessage("persona-context", "persona://session/box/"+quotedSession)
 	noted = newSessionNotes("English", cmp.Or(n.bin, n.exe)).apply(text)
-	if noted == text || !strings.Contains(noted, "a2a_read") {
-		t.Fatalf("no note to expect:\n%s", noted)
+	if noted != text { // agents/session_mention is empty since d55fad9250; the paths below still must deliver apply's text
+		t.Fatalf("an emptied note changed the message:\n%s", noted)
 	}
 	return text, noted
 }
