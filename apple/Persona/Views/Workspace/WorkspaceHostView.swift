@@ -221,7 +221,7 @@ private struct WorkspaceLayoutSheet: View {
                 }
             }
             .themedGroupedPage()
-            .disabled(store.isWriting || lockedAttempt)
+            .disabled(store.isWriting)
             .navigationTitle(Text("Customize Layout"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -277,7 +277,7 @@ private struct WorkspaceActionSurface<Content: View>: View {
     @Environment(AppModel.self) private var model
     let store: WorkspaceStore
     let presentation: WorkspaceStore.Presentation
-    @ViewBuilder var content: (Handler) -> Content
+    @ViewBuilder var content: (@escaping Handler) -> Content
     @State private var pending: WorkspaceActionPrompt?
     @State private var form: WorkspaceActionPrompt?
     @State private var browser: WorkspaceBrowserPage?
