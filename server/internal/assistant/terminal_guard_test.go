@@ -24,6 +24,7 @@ var terminalClosers = map[string][]string{
 		"retireArchived",             // the user's "Archive and close" for a runtime whose declared close needs no terminal
 		"logicalSweep",               // only recorded assistant segment identities, never ordinary coding Agents
 		"advanceLogicalConversation", // retired assistant source, after the target accepted its first input
+		"startOn",                    // a role start whose assistant session the node did not confirm (098fa2a263): its own headless process, never a pane
 		"closeMain",                  // the user's Clear context (#5095): the main chat's own headless process, never a pane (session.stop refuses assistant conversations)
 	},
 	"session.retire": {
