@@ -269,10 +269,12 @@ func TestActionsDispatch(t *testing.T) {
 		{"tree/retry", `{"machine_id":"desk","session_id":"failed","pool_id":"main","idempotency_key":"test-operation"}`},
 		{"tree/approve", `{"machine_id":"desk","session_id":"review"}`},
 		{"tree/notify-test", `{"route":"/w/home"}`},
+		{"tree/notify-test", `{"route":"/w/session_trees/session:desk%2Freview"}`},
 	} {
 		request(t, h, "POST", "/actions/"+tc.action, tc.body, 200)
 	}
 	request(t, h, "POST", "/actions/tree/notify-test", `{"route":"/w/%2e%2e/home"}`, 400)
+	request(t, h, "POST", "/actions/tree/notify-test", `{"route":"/w/session_trees/session:desk%2F.."}`, 400)
 	request(t, h, "POST", "/actions/pools/toggle", `{"slot_id":"agent"}`, 400)
 	request(t, h, "POST", "/actions/tree/unknown", `{}`, 404)
 	want := []string{"PUT " + slotsPath, "PUT " + slotsPath, "POST " + treePath + "/spawn",
@@ -281,8 +283,8 @@ func TestActionsDispatch(t *testing.T) {
 		t.Fatalf("upstream mutations %v, want %v", seen, want)
 	}
 	want = []string{poolsChanged + "/slot", poolsChanged + "/toggle", treeChanged + "/spawn", treeChanged + "/resume",
-		treeChanged + "/retry", treeChanged + "/approve", treeChanged + "/notify-test"}
-	if !slices.Equal(broadcasts, want) || !slices.Equal(notifications, []string{"/w/session_trees", "/w/home"}) {
+		treeChanged + "/retry", treeChanged + "/approve", treeChanged + "/notify-test", treeChanged + "/notify-test"}
+	if !slices.Equal(broadcasts, want) || !slices.Equal(notifications, []string{"/w/session_trees/session:desk%2Freview", "/w/home", "/w/session_trees/session:desk%2Freview"}) {
 		t.Fatalf("broadcasts %v, notifications %v", broadcasts, notifications)
 	}
 }

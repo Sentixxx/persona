@@ -130,17 +130,29 @@ func writeActionError(w http.ResponseWriter, err error) {
 }
 
 func validNotifyRoute(route string) bool {
-	if len(route) > 256 || strings.Contains(route, "#") {
+	if len(route) > 256 || strings.Contains(route, "#") || strings.Contains(route, "?") {
 		return false
 	}
-	u, err := url.ParseRequestURI(route)
-	if err != nil || u.IsAbs() || u.Host != "" || u.EscapedPath() != u.Path {
+	if !strings.HasPrefix(route, "/") || strings.Contains(route, "//") || strings.Contains(route, "..") ||
+		strings.ContainsFunc(route, func(r rune) bool { return r == '\\' || unicode.IsControl(r) || unicode.IsSpace(r) }) {
 		return false
 	}
 	decoded, err := url.PathUnescape(route)
-	return err == nil && utf8.ValidString(decoded) && !strings.Contains(decoded, "//") && !strings.Contains(decoded, "..") &&
-		!strings.ContainsFunc(decoded, func(r rune) bool { return r == '\\' || unicode.IsControl(r) || unicode.IsSpace(r) }) &&
-		slices.ContainsFunc(workspaceTabs, func(tab workspaceTab) bool { return tab.Path == u.Path })
+	if err != nil || !utf8.ValidString(decoded) || strings.Contains(decoded, "//") || strings.Contains(decoded, "..") ||
+		strings.ContainsFunc(decoded, func(r rune) bool { return r == '\\' || unicode.IsControl(r) || unicode.IsSpace(r) }) {
+		return false
+	}
+	if slices.ContainsFunc(workspaceTabs, func(tab workspaceTab) bool { return tab.Path == route }) {
+		return true
+	}
+	// Allow node-level deep links (/w/session_trees/<entity-ref> or /w/tree/<entity-ref>).
+	for _, p := range []string{"/w/session_trees/", "/w/tree/"} {
+		if rest, ok := strings.CutPrefix(decoded, p); ok {
+			address, sessionID, _ := strings.Cut(strings.TrimPrefix(rest, "session:"), "/")
+			return strings.HasPrefix(rest, "session:") && validSlotID(address) && validID(sessionID)
+		}
+	}
+	return false
 }
 
 func (b *bridge) notifyTest(w http.ResponseWriter, r *http.Request) {
@@ -187,8 +199,12 @@ func (b *bridge) maybeNotify(r *http.Request, result json.RawMessage) {
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 		defer cancel()
 		title := []rune(treeTitle(lang, out.Node, nil))
+		route := "/w/session_trees"
+		if nodeRoute := "/w/session_trees/" + url.PathEscape(string(out.Node.EntityRef())); validNotifyRoute(nodeRoute) {
+			route = nodeRoute
+		}
 		_, _ = b.notify(ctx, component.NotifyRequest{
-			Title: string(title[:min(len(title), 120)]), Body: label(lang, status), Route: "/w/session_trees",
+			Title: string(title[:min(len(title), 120)]), Body: label(lang, status), Route: route,
 		})
 	}
 }
