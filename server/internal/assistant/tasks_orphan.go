@@ -15,11 +15,22 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// Open tasks nobody works on (docs/assistant/todos.md "Nobody is working on this").
-// Governed bindings and tree state supply runtimes; projection.IdleOf decides liveness.
-// The watch retains offline/activity grace, first-seen time and one signal per stretch.
-// Done and intentionally waiting tasks are excluded; hibernated nodes remain resumable.
-// TodoOrphan's wire shape and the supervisor's orphaned signal remain unchanged.
+// Open tasks nobody works on (docs/assistant/todos.md "Nobody is working on this", #3618). An open to-do keeps
+// reading as in progress after its agents are gone: one ended on a model error nothing retries and its tab was closed,
+// the user closed the tab, or its computer went offline. When every bound node of an open to-do is closed or offline and
+// the manager has nothing pending that brings one back (a wake, a "Continue", a card, queued input: session_work), the
+// to-do is orphaned, with why. GET /api/v1/todos carries it (`orphaned`), the snapshot's task line says it, and a
+// supervised task's supervisor is told once (the signal `orphaned`, supervise_signals.go).
+//
+// A start still waiting for a computer or workspace can also be orphaned after a grace period.
+// Not orphaned: a done to-do; one with no agent or queued start; a
+// supervised task waiting for its review or for the user's decision (it waits on them, not on an agent); one with an
+// agent that is an assistant conversation (a message always reaches it); a nonterminal hibernated or hibernating
+// node, which remains resumable even when its computer is offline.
+//
+// The pass reads governed delivery bindings and durable tree state, then resolves each current runtime machine and
+// resume handle. projection.IdleOf supplies the pure decision; the watch retains activity/offline grace and the
+// first-seen timestamp, and sends one existing orphaned signal per uninterrupted stretch.
 
 // Why an open to-do has nobody working on it (TodoOrphan.Reason; stable: clients branch on them).
 const (
@@ -31,10 +42,12 @@ const (
 
 const orphanQueuedAfter = 10 * time.Minute
 
-// orphanOfflineAfter allows a dropped link or node restart to recover before flagging a task.
+// orphanOfflineAfter is how long a computer must have been away before its tasks count as orphaned: a dropped link or
+// a restart of its node comes back within minutes.
 var orphanOfflineAfter = 10 * time.Minute
 
-// orphanReconnectWait lets a reconnected node restore its session inventory before agents count as gone.
+// orphanReconnectWait is how long after its node connected again a computer's agents are not taken as gone: a node
+// that started over (an ssh node whose link dropped) lists its agents again only once it has found them.
 var orphanReconnectWait = 2 * time.Minute
 
 // TodoOrphan says an open to-do has nobody working on it: why, and since when the manager has seen it so.
@@ -48,7 +61,9 @@ type TodoOrphan struct {
 	workerSet        string
 }
 
-// orphanAgent joins a governed durable node with its current runtime observation.
+// orphanAgent is one agent of a to-do as the pass found it: whether its computer answers, whether that computer lists
+// the session, the session, and when its computer's node connected (zero: not known).
+// Its governed durable node supplies lifecycle state and the current runtime identity.
 type orphanAgent struct {
 	node              *proto.SessionTreeNode
 	machine, session  string
@@ -68,6 +83,7 @@ func orphanObservation(a orphanAgent) projection.Bound {
 	return projection.Observe(a.node, c, a.listed, a.connected)
 }
 
+// agentGone says why a is not working and will not by itself ("": it works, or something pending brings it back).
 func agentGone(a orphanAgent, now time.Time) string {
 	reason, _, idle := projection.IdleOf(projection.Bindings([]projection.Bound{orphanObservation(a)}, time.Time{}), map[string]bool{a.machine: a.reachable}, now)
 	if !idle {
@@ -140,7 +156,9 @@ func (s *Service) orphanOf(id string) (TodoOrphan, bool) {
 }
 
 // orphanAgents are open to-do t's active agents as their computers show them now; known is false when a computer that
-// is connected could not be asked, so nothing can be said of t this time.
+// is connected could not be asked, so nothing can be said of t this time. Confirmed unreleased delivery links
+// supply the durable nodes; hibernation can establish resumability without querying the runtime. A failed link or
+// runtime read preserves the watch's previous result rather than declaring the task idle.
 func (s *Service) orphanAgents(ctx context.Context, t Todo, reachable map[string]bool, lists map[string]map[string]proto.Session, failed map[string]bool) (agents []orphanAgent, known bool) {
 	nodes, err := s.sessionTreeStore().SessionTreeListByTodo(ctx, t.ID)
 	if err != nil {
