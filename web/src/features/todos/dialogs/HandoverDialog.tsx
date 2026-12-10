@@ -1,4 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useNewAgentSlots } from "../../../core/NewAgentSlots";
 import { t } from "../../../i18n";
 import { api, credentialOwner, enc, errorText } from "../../../lib/api";
 import { currentHosts } from "../../../lib/engines";
@@ -70,6 +71,9 @@ export function HandoverDialog({
   const [hubDefault, setHubDefault] = useState<LauncherDefault | null | undefined>(undefined);
   // "": the default (the hub resolves it at the start, as New Agent's "Default: …")
   const [launcher, setLauncher] = useState("");
+  // Execution Pool slot contributed by enabled modules (same seam as New Agent).
+  const newAgentSlots = useNewAgentSlots(open && tab === "new", mid);
+  const usingPool = Boolean(newAgentSlots.patch.pool);
 
   // For "existing":
   const { sessions: allSessions } = useFullAgentSessions(open);
@@ -150,7 +154,7 @@ export function HandoverDialog({
       const fullText = [previewCard, prompt.trim()].filter(Boolean).join("\n\n");
       // It only queues the start and opens the new agent's page, which says how it went: no success toast before the hub
       // has answered (#1856).
-      const inline = launchersOf === JSON.stringify([mid, credentialOwner()])
+      const inline = !usingPool && launchersOf === JSON.stringify([mid, credentialOwner()])
         ? inlineTextStart(launchers.find((l) => l.name === (launcher || hubDefault?.provider)), currentHosts(machine).default, fullText, 0)
         : undefined;
       launchAgent({
@@ -161,6 +165,7 @@ export function HandoverDialog({
         attachments: [],
         todoId: todo.id,
         ...inline,
+        ...newAgentSlots.patch,
       });
       succeeded = true;
       onClose();
@@ -277,11 +282,11 @@ export function HandoverDialog({
         {tab === "new" && (
           <div className="flex flex-col gap-3">
             <div>
-              <label className="mb-1 block text-[12px] font-medium text-ink-2">{t("todos.computer")}</label>
+              <label className="mb-1.5 block text-[12px] font-medium text-ink-2">{t("todos.computer")}</label>
               <select
                 value={mid}
                 onChange={(e) => setMid(e.target.value)}
-                className="w-full rounded-control border border-line bg-canvas px-2.5 py-1.5 text-[13px] text-ink outline-none"
+                className="h-9 w-full rounded-control bg-field px-3 text-[13px] text-ink shadow-inset-field outline-none focus:shadow-[inset_0_0_0_1px_var(--accent)]"
               >
                 {onlineMachines.map((m) => (
                   <option key={m.id} value={m.id}>
@@ -292,24 +297,26 @@ export function HandoverDialog({
             </div>
 
             <div>
-              <label className="mb-1 block text-[12px] font-medium text-ink-2">{t("todos.cwd_optional")}</label>
+              <label className="mb-1.5 block text-[12px] font-medium text-ink-2">{t("todos.cwd_optional")}</label>
               <input
                 type="text"
                 placeholder={t("todos.cwd_placeholder")}
                 value={cwd}
                 onChange={(e) => setCwd(e.target.value)}
-                className="w-full rounded-control border border-line bg-canvas px-2.5 py-1.5 text-[13px] text-ink outline-none focus:border-accent"
+                className="h-9 w-full rounded-control bg-field px-3 text-[13px] text-ink shadow-inset-field outline-none focus:shadow-[inset_0_0_0_1px_var(--accent)]"
               />
             </div>
 
-            {(launchers.length > 0 || hubDefault !== undefined) && (
+            {newAgentSlots.slot}
+
+            {!usingPool && (launchers.length > 0 || hubDefault !== undefined) && (
               <div>
-                <label className="mb-1 block text-[12px] font-medium text-ink-2">{t("todos.launcher")}</label>
+                <label className="mb-1.5 block text-[12px] font-medium text-ink-2">{t("todos.launcher")}</label>
                 <select
                   data-testid="todo-handoff-launcher"
                   value={launcher}
                   onChange={(e) => setLauncher(e.target.value)}
-                  className="w-full rounded-control border border-line bg-canvas px-2.5 py-1.5 text-[13px] text-ink outline-none"
+                  className="h-9 w-full rounded-control bg-field px-3 text-[13px] text-ink shadow-inset-field outline-none focus:shadow-[inset_0_0_0_1px_var(--accent)]"
                 >
                   {hubDefault !== undefined && <option value="">{defaultChoice}</option>}
                   {usableFirst(launchers).map((l) => {
@@ -415,7 +422,7 @@ export function HandoverDialog({
               else void submitExisting();
             }}
             placeholder={t("todos.prompt_placeholder")}
-            className="w-full resize-none rounded-control border border-line bg-canvas px-3 py-1.5 text-[13px] text-ink outline-none focus:border-accent"
+            className="w-full resize-none rounded-control bg-field px-3 py-2 text-[13px] text-ink shadow-inset-field outline-none focus:shadow-[inset_0_0_0_1px_var(--accent)]"
           />
         </div>
 
