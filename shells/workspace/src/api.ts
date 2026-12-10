@@ -21,15 +21,53 @@ export async function hubFetch(url: string, init: RequestInit = {}): Promise<Res
   return res;
 }
 
-const UI_PREFIX = `${PREFIX}/ui/`;
-const ACTION_PREFIX = `${PREFIX}/actions/`;
+const DEFAULT_PREFIX = "cap-workspace";
+const VALID_COMPONENT_PREFIX = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+let allowedPrefixes: string[] = [DEFAULT_PREFIX];
+let primaryPrefix: string = DEFAULT_PREFIX;
+let extraManifests: { prefix: string; manifest: Manifest }[] = [];
+let primaryManifest: Manifest | null = null;
 const pageOrigin = () => (typeof location !== "undefined" ? location.origin : "http://localhost");
+
+export interface DiscoveredComponent {
+  id: string;
+  prefixes: string[];
+  capabilities: string[];
+  ws_events?: string[];
+}
+
+/** Extract valid prefixes of peer components declaring `workspace_sdui_v1`, keeping `cap-workspace` first if present. */
+export function workspacePrefixesFromComponents(raw: unknown): string[] {
+  if (!raw || typeof raw !== "object") return [DEFAULT_PREFIX];
+  const list = (raw as Record<string, unknown>).components;
+  if (!Array.isArray(list)) return [DEFAULT_PREFIX];
+  const found: string[] = [];
+  for (const item of list) {
+    if (!item || typeof item !== "object") continue;
+    const c = item as Record<string, unknown>;
+    const caps = Array.isArray(c.capabilities) ? c.capabilities : [];
+    if (!caps.includes("workspace_sdui_v1")) continue;
+    const prefixes = Array.isArray(c.prefixes) ? c.prefixes : [];
+    for (const p of prefixes) {
+      if (typeof p === "string" && VALID_COMPONENT_PREFIX.test(p) && !found.includes(p)) found.push(p);
+    }
+  }
+  if (!found.length) return [DEFAULT_PREFIX];
+  found.sort((a, b) => (a === DEFAULT_PREFIX ? -1 : b === DEFAULT_PREFIX ? 1 : a.localeCompare(b)));
+  return found;
+}
+
+export function setWorkspacePrefixes(prefixes: string[]) {
+  const clean = prefixes.filter((p) => VALID_COMPONENT_PREFIX.test(p));
+  allowedPrefixes = clean.length ? [...new Set(clean)] : [DEFAULT_PREFIX];
+  primaryPrefix = allowedPrefixes[0];
+}
 
 /**
  * Validate a Hub-provided URL before fetching it. Returns the canonical same-origin `path?query`
  * (fragment dropped) or null. Rejects other origins, protocol-relative URLs, backslashes, and any
  * dot-segment or empty segment, including percent-encoded ones, then requires the canonical
- * path to sit under the block (`ui`) or action (`actions`) prefix.
+ * path to sit under a discovered `workspace_sdui_v1` component's `ui/` or `actions/` prefix.
  */
 export function safeSource(src: string, kind: "ui" | "actions" = "ui", origin: string = pageOrigin()): string | null {
   if (typeof src !== "string" || !src.startsWith("/") || src.startsWith("//") || src.includes("\\")) return null;
@@ -39,7 +77,8 @@ export function safeSource(src: string, kind: "ui" | "actions" = "ui", origin: s
   let decoded: string;
   try { decoded = decodeURIComponent(u.pathname); } catch { return null; }
   if (decoded.includes("..") || decoded.includes("//") || decoded.includes("\\") || u.pathname.includes("//")) return null;
-  if (!u.pathname.startsWith(kind === "ui" ? UI_PREFIX : ACTION_PREFIX)) return null;
+  const ok = allowedPrefixes.some((p) => u.pathname.startsWith(`/api/v1/${p}/${kind}/`));
+  if (!ok) return null;
   return u.pathname + u.search;
 }
 
@@ -102,16 +141,57 @@ export function normalizeManifest(raw: unknown): Manifest | null {
   };
 }
 
+/** Merge manifests from multiple discovered `workspace_sdui_v1` components. Primary manifest owns revision & default_tab. */
+export function mergeManifests(entries: { prefix: string; manifest: Manifest }[]): Manifest | null {
+  if (!entries.length) return null;
+  const first = entries[0].manifest;
+  if (entries.length === 1) return first;
+  const tabs = [...first.tabs];
+  const routes: Manifest["routes"] = { ...first.routes };
+  const tabIds = new Set(tabs.map((t) => t.id));
+  for (const { prefix, manifest } of entries.slice(1)) {
+    for (const tab of manifest.tabs) {
+      const id = tabIds.has(tab.id) ? `${prefix}:${tab.id}` : tab.id;
+      const route = routes[tab.route] ? `${prefix}:${tab.route}` : tab.route;
+      tabIds.add(id);
+      tabs.push({ ...tab, id, route });
+      const r = manifest.routes[tab.route];
+      if (r) routes[route] = r;
+    }
+  }
+  return { version: first.version, revision: first.revision, default_tab: first.default_tab, tabs, routes };
+}
+
 export interface Loaded { manifest: Manifest; demo: boolean; layout: Layout; components: unknown }
 
 export async function loadWorkspace(): Promise<Loaded> {
   let components: unknown = null;
   try { const r = await hubFetch("/api/v1/components"); if (r.ok) components = await r.json(); } catch (e) { if (e instanceof AuthError) throw e; }
+  const prefixes = workspacePrefixesFromComponents(components);
+  setWorkspacePrefixes(prefixes);
   let manifest: Manifest = DEMO_MANIFEST, demo = true, layout = parseLayout(null);
-  try {
-    const r = await hubFetch(`${PREFIX}/manifest`);
-    if (r.ok) { const m = normalizeManifest(await r.json()); if (m && m.tabs.length > 0) { manifest = m; demo = false; } }
-  } catch (e) { if (e instanceof AuthError) throw e; }
+  const fetched: { prefix: string; manifest: Manifest }[] = [];
+  await Promise.all(prefixes.map(async (prefix) => {
+    try {
+      const r = await hubFetch(`/api/v1/${prefix}/manifest`);
+      if (r.ok) {
+        const m = normalizeManifest(await r.json());
+        if (m && m.tabs.length > 0) fetched.push({ prefix, manifest: m });
+      }
+    } catch (e) { if (e instanceof AuthError) throw e; }
+  }));
+  fetched.sort((a, b) => prefixes.indexOf(a.prefix) - prefixes.indexOf(b.prefix));
+  const merged = mergeManifests(fetched);
+  if (merged) {
+    manifest = merged;
+    demo = false;
+    primaryPrefix = fetched[0].prefix;
+    primaryManifest = fetched[0].manifest;
+    extraManifests = fetched.slice(1);
+  } else {
+    primaryManifest = null;
+    extraManifests = [];
+  }
   try { layout = parseLayout(JSON.parse(localStorage.getItem(demo ? DEMO_LAYOUT_KEY : LAYOUT_KEY) || "null")); } catch { /* ignore */ }
   layout = normalizeLayout(manifest, layout);
   return { manifest, demo, layout, components };
@@ -150,10 +230,16 @@ export async function saveLayout(manifest: Manifest, layout: Layout, demo: boole
   const clean = normalizeLayout(manifest, layout);
   if (demo) { storeLayout(clean, true); return { ok: true }; }
   try {
-    const res = await hubFetch(`${PREFIX}/layout`, { method: "PUT", body: JSON.stringify(layoutWireBody(manifest, clean)) });
+    const target = primaryManifest ?? manifest;
+    const res = await hubFetch(`/api/v1/${primaryPrefix}/layout`, { method: "PUT", body: JSON.stringify(layoutWireBody(target, clean)) });
     if (res.status === 200) {
       const canonical = normalizeManifest(await res.json());
-      if (canonical) { clearLayout(false); return { ok: true, manifest: canonical }; }
+      if (canonical) {
+        primaryManifest = canonical;
+        const combined = mergeManifests([{ prefix: primaryPrefix, manifest: canonical }, ...extraManifests]) ?? canonical;
+        clearLayout(false);
+        return { ok: true, manifest: combined };
+      }
       storeLayout(clean, false);
       return { ok: true };
     }

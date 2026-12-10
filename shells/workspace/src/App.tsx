@@ -39,8 +39,12 @@ export function App() {
   const routeId = data?.manifest.routes[nav.route] ? nav.route : activeTab?.route ?? "home";
   const blocks = useMemo(() => (data && layout ? enabledBlocks(data.manifest, layout, routeId) : []), [data, layout, routeId]);
 
-  // Deep link /w/tree/<nodeId> opens that node's detail sheet.
-  useEffect(() => { if (nav.route === "tree" && nav.param) setSheet(`${PREFIX}/ui/node/${encodeURIComponent(nav.param)}`); }, [nav]);
+  // Deep link /w/tree/<nodeId> or /w/session_trees/<nodeId> opens that node's detail sheet.
+  useEffect(() => {
+    if ((nav.route === "tree" || nav.route === "session_trees") && nav.param) {
+      setSheet(`${PREFIX}/ui/tree-node/${encodeURIComponent(nav.param)}`);
+    }
+  }, [nav]);
 
   const bump = useCallback((ids: string[]) => setVersions((v) => { const n = { ...v }; for (const i of ids) n[i] = (n[i] || 0) + 1; return n; }), []);
   const blocksRef = useRef(blocks); blocksRef.current = blocks;
@@ -48,6 +52,9 @@ export function App() {
     if (!authed) return;
     let timer: number | undefined; const pending = new Set<string>();
     const close = connectLive((topic) => {
+      if (topic === "cap.workspace.changed") {
+        loadWorkspace().then((d) => { setData(d); setLayout(d.layout); }).catch(() => undefined);
+      }
       for (const b of blocksRef.current) if (b.topics?.includes(topic)) pending.add(b.id);
       if (pending.size) { clearTimeout(timer); timer = window.setTimeout(() => { bump([...pending]); pending.clear(); }, 300); }
     });

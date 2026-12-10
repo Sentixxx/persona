@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { layoutWireBody, normalizeManifest, saveLayout } from "../src/api";
+import { layoutWireBody, mergeManifests, normalizeManifest, safeSource, saveLayout, setWorkspacePrefixes, workspacePrefixesFromComponents } from "../src/api";
 import { currentNav } from "../src/router";
 import { normalizeBlockView } from "../src/sdui/normalize";
 import { BlockRenderer, type Ctx } from "../src/sdui/Renderer";
@@ -148,5 +148,38 @@ describe("direct /w/ links", () => {
     expect(currentNav({ pathname: "/w/tree/node-1", hash: "" })).toEqual({ route: "tree", param: "node-1" });
     expect(currentNav({ pathname: "/w/pools", hash: "#/w/home" })).toEqual({ route: "home" });
     expect(currentNav({ pathname: "/", hash: "" })).toEqual({ route: "home" });
+  });
+});
+
+describe("multi-component workspace discovery", () => {
+  afterEach(() => setWorkspacePrefixes(["cap-workspace"]));
+
+  it("extracts workspace_sdui_v1 prefixes with cap-workspace first and ignores non-sdui or invalid prefixes", () => {
+    const prefixes = workspacePrefixesFromComponents({
+      components: [
+        { id: "gpu", prefixes: ["gpu-pool", "../evil"], capabilities: ["workspace_sdui_v1"] },
+        { id: "other", prefixes: ["metrics"], capabilities: ["prometheus"] },
+        { id: "cap", prefixes: ["cap-workspace"], capabilities: ["workspace_sdui_v1", "session_tree"] },
+      ],
+    });
+    expect(prefixes).toEqual(["cap-workspace", "gpu-pool"]);
+  });
+
+  it("allows safeSource only under discovered workspace_sdui_v1 prefixes", () => {
+    setWorkspacePrefixes(["cap-workspace", "gpu-pool"]);
+    expect(safeSource("/api/v1/gpu-pool/ui/overview", "ui")).toBe("/api/v1/gpu-pool/ui/overview");
+    expect(safeSource("/api/v1/gpu-pool/actions/scale", "actions")).toBe("/api/v1/gpu-pool/actions/scale");
+    expect(safeSource("/api/v1/metrics/ui/overview", "ui")).toBeNull();
+    expect(safeSource("/api/v1/gpu-pool/ui/%2e%2e/%2e%2e/auth/tokens", "ui")).toBeNull();
+  });
+
+  it("merges manifests from multiple components and namespaces colliding tab/route IDs", () => {
+    const m1 = normalizeManifest({ version: 1, revision: 2, default_tab: "home", tabs: [{ key: "home", title: "Home", path: "/w/home", enabled: true }], routes: { home: [] } })!;
+    const m2 = normalizeManifest({ version: 1, revision: 1, default_tab: "home", tabs: [{ key: "home", title: "GPU Home", path: "/w/home", enabled: true }, { key: "gpus", title: "GPUs", path: "/w/gpus", enabled: true }], routes: { home: [], gpus: [] } })!;
+    const merged = mergeManifests([{ prefix: "cap-workspace", manifest: m1 }, { prefix: "gpu-pool", manifest: m2 }])!;
+    expect(merged.default_tab).toBe("home");
+    expect(merged.revision).toBe(2);
+    expect(merged.tabs.map((t) => t.id)).toEqual(["home", "gpu-pool:home", "gpus"]);
+    expect(Object.keys(merged.routes)).toEqual(["home", "gpu-pool:home", "gpus"]);
   });
 });
