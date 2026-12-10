@@ -1,11 +1,14 @@
 package assistant
 
 import (
+	"cmp"
 	"context"
 	"net/url"
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/nodegraph"
+	"github.com/nwverse/persona/server/internal/nodegraphwire"
 	"github.com/nwverse/persona/server/internal/assistant/task/links/linksstore"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -449,7 +452,7 @@ func (s *Service) cardsUp(ctx context.Context) map[string]proto.Interaction {
 // and report their sessions over the next seconds, a node that restarted too before it has read the transcripts —
 // unless the session stays missing from its machine's list (cardSessionGone).
 func (s *Service) cardBack(v *workView, e db.SessionWork, now time.Time) (*proto.Interaction, bool) {
-	if now.After(e.TurnAt.Add(workCardTTL)) || len(e.Work.Questions) == 0 {
+	if now.After(e.TurnAt.Add(workCardTTL)) || len(e.Work.Questions) == 0 || s.workSessionHibernated(v.ctx, e.MachineID, e.SessionID) {
 		return nil, false
 	}
 	c, why := s.workGuard(v, e, true)
@@ -480,16 +483,36 @@ func wentOn(c proto.Session, e db.SessionWork) bool {
 // before the card goes: longer than a node, its engine's bridge or the engine itself takes to come back and list it.
 var workCardGoneAfter = 10 * time.Minute
 
-// cardSessionGone: e's session has been missing from its machine's list (why "gone": the machine is up and said what
-// it lists) for workCardGoneAfter (#6709). A card nobody can answer there any more (deleted, or listed under another
-// id: a Paseo fork before #6709) does not stay among what needs the user for a day. Listed again, or the machine away
-// (it says nothing then), the wait starts over.
+func (s *Service) workSessionHibernated(ctx context.Context, machine, session string) bool {
+	if machine == "" || session == "" {
+		return false
+	}
+	g := s.nodeGraph()
+	if g == nil {
+		return false
+	}
+	phys, _ := s.resolvePhysicalMachine(machine)
+	gn, err := g.GetNode(ctx, nodegraphwire.SessionNodeID(cmp.Or(phys, machine), session))
+	if err != nil || gn == nil {
+		return false
+	}
+	node, ok := nodegraph.SessionTreeNodeFromGraphNode(*gn)
+	return ok && node.Hibernated
+}
+
+func cardSessionUnanswerable(why string) bool {
+	return why == "gone" || why == "read-only" || why == "conversation invalid"
+}
+
+// cardSessionGone: e's session has been missing from its machine's list or stayed unanswerable (read-only / invalid)
+// for workCardGoneAfter (#6709). A card nobody can answer there any more does not stay among what needs the user for a
+// day. Listed as answerable again, or the machine away (it says nothing then), the wait starts over.
 func (s *Service) cardSessionGone(e db.SessionWork, why string, now time.Time) bool {
 	id := e.InteractionID
 	s.work.mu.Lock()
 	defer s.work.mu.Unlock()
 	s.work.init()
-	if why != "gone" || id == "" {
+	if !cardSessionUnanswerable(why) || id == "" {
 		delete(s.work.gone, id)
 		return false
 	}
@@ -521,8 +544,10 @@ func (s *Service) cardTick(ctx context.Context, v *workView, k [2]string, now ti
 	s.work.mu.Lock()
 	_, out := s.work.cards[e.InteractionID]
 	s.work.mu.Unlock()
-	var drop, gone bool
-	if out {
+	var drop, gone, hibernated bool
+	if s.workSessionHibernated(ctx, k[0], k[1]) {
+		drop, hibernated = true, true
+	} else if out {
 		c, why := s.workGuard(v, e, true)
 		gone = s.cardSessionGone(e, why, now)
 		drop = now.After(e.TurnAt.Add(workCardTTL)) || why == "task done" || why == "moved on" && wentOn(c, e) || gone
@@ -545,15 +570,20 @@ func (s *Service) cardTick(ctx context.Context, v *workView, k [2]string, now ti
 	}
 	s.work.mu.Lock()
 	delete(s.work.cards, e.InteractionID)
-	if since := s.work.gone[e.InteractionID]; !since.IsZero() && now.Sub(since) >= workCardGoneAfter {
-		gone = true // cardBack's reason for one not out
+	if !hibernated {
+		if since := s.work.gone[e.InteractionID]; !since.IsZero() && now.Sub(since) >= workCardGoneAfter {
+			gone = true // cardBack's reason for one not out
+		}
 	}
 	delete(s.work.gone, e.InteractionID)
 	s.work.mu.Unlock()
 	if !out {
 		s.recordEnd(e.InteractionID, "cancelled", nil) // never put back up: nothing else ends it in the history
 	}
-	if gone {
+	if hibernated {
+		s.logf("work %s/%s: card %s withdrawn: the session is hibernated", k[0], short(k[1]), e.InteractionID)
+		s.workEvent(k[0], k[1], "withdrawn", map[string]any{"by": "hibernated"})
+	} else if gone {
 		s.logf("work %s/%s: card %s withdrawn: the session is no longer on its computer", k[0], short(k[1]), e.InteractionID)
 		s.workEvent(k[0], k[1], "withdrawn", map[string]any{"by": "gone"})
 	}

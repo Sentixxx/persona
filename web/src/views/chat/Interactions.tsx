@@ -178,6 +178,19 @@ export function Card({ title, titleContent, kicker, onDismiss, skip, busy, child
       {t("chat-interactions.hand_back")}
     </button>
   );
+  const skipButton = skip && (
+    <button
+      type="button"
+      data-card-answer=""
+      disabled={busy}
+      onClick={skip.run}
+      className={decision
+        ? "touch-hit enabled:hover:text-ink disabled:opacity-45"
+        : "touch-hit -ml-1.5 rounded-[6px] px-1.5 py-0.5 text-[12px] font-medium whitespace-nowrap text-ink-3 transition-colors enabled:hover:bg-hover enabled:hover:text-ink disabled:opacity-40"}
+    >
+      {t(skip.error ? "assistant-tasks.retry" : "chat-interactions.decision_skip_label")}
+    </button>
+  );
   const bottomHandBack = !decision || (decision.task && decision.interaction.kind === "question");
   const decisionHandBack = Boolean(decision) && !skip && !bottomHandBack;
   return (
@@ -218,8 +231,7 @@ export function Card({ title, titleContent, kicker, onDismiss, skip, busy, child
           <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-label text-ink-2" data-decision-actions>
             {decision.navigation}
             {decisionHandBack && handBack}
-            {skip && <button type="button" data-card-answer="" disabled={busy}
-              onClick={skip.run} className="touch-hit enabled:hover:text-ink disabled:opacity-45">{t(skip.error ? "assistant-tasks.retry" : "chat-interactions.decision_skip_label")}</button>}
+            {skipButton}
             {noSkip && <span className="basis-full text-ink-3">{noSkip}</span>}
             {skip?.error && <span role="alert" className="basis-full text-attention">{skip.error}</span>}
           </div>
@@ -228,8 +240,12 @@ export function Card({ title, titleContent, kicker, onDismiss, skip, busy, child
           {from && <p data-permission-from title={from} className="mb-2 truncate text-[12px] leading-snug text-ink-3">{from}</p>}
           {children}
         </div>
-        {handBack && bottomHandBack && (
-          <div className="mt-2 flex">{handBack}</div>
+        {((handBack && bottomHandBack) || (!decision && skipButton)) && (
+          <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
+            {!decision && skipButton}
+            {handBack && bottomHandBack && handBack}
+            {!decision && skip?.error && <span role="alert" className="basis-full text-[12px] text-attention">{skip.error}</span>}
+          </div>
         )}
         <div ref={end} aria-hidden className="h-0" />
       </div>
@@ -437,7 +453,8 @@ export function QuestionCard({ ix, canApprove, onAnswer }: { ix: Interaction; ca
     }
   };
 
-  const canSkip = Boolean(decision && ix.can_cancel && canApprove && !onAnswer);
+  const localCancel = ix.tool_name === "persona_triage";
+  const canSkip = Boolean(ix.can_cancel && !onAnswer && (decision ? (canApprove || localCancel) : localCancel));
   const skip = async () => {
     if (!canSkip || submitting.current) return;
     submitting.current = true;
