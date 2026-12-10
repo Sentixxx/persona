@@ -401,7 +401,8 @@ func TestOwnerActionConcurrentConnectorCallsExecuteOnce(t *testing.T) {
 	}
 	// Every caller uses the exact approved bytes. Only one may pass the durable
 	// consumption gate; all the others must wait on fresh ordinary cards.
-	const callers = 12
+	// Few enough that the card burst breaker (acbd5e6a2e: 6 similar requests trip it) leaves every fresh card pending.
+	const callers = 4
 	var wg sync.WaitGroup
 	for range callers {
 		wg.Add(1)
