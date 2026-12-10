@@ -2,18 +2,62 @@ import Foundation
 import Observation
 import PersonaWire
 
+nonisolated struct WorkspaceComponentList: Codable, Sendable {
+    struct Entry: Codable, Sendable {
+        let id: String
+        let prefixes: [String]?
+        let capabilities: [String]?
+    }
+    let components: [Entry]
+}
+
 nonisolated struct WorkspaceEndpoint: Sendable {
+    static let defaultPrefix = "cap-workspace"
     static let prefix = "/api/v1/cap-workspace/"
     let path: String
     let query: [URLQueryItem]
 
-    init?(_ source: String) {
+    init?(_ source: String, allowedPrefixes: [String] = [Self.defaultPrefix]) {
         let path = String(source.prefix { $0 != "?" && $0 != "#" })
-        guard path.hasPrefix(Self.prefix), path.count > Self.prefix.count, !source.contains("#"), !source.contains(".."),
+        let validPrefixes = allowedPrefixes.filter(Self.isValidComponentPrefix)
+        let matched = validPrefixes.contains { p in
+            let base = "/api/v1/\(p)/"
+            return path.hasPrefix(base) && path.count > base.count
+        }
+        guard matched, !source.contains("#"), !source.contains(".."),
               let parts = URLComponents(string: source), parts.scheme == nil, parts.host == nil,
               Self.safePath(path), Self.safePath(parts.percentEncodedPath) else { return nil }
         self.path = parts.percentEncodedPath
         query = parts.queryItems ?? []
+    }
+
+    static func isValidComponentPrefix(_ prefix: String) -> Bool {
+        guard !prefix.isEmpty, prefix.count <= 64 else { return false }
+        return prefix.unicodeScalars.allSatisfy { s in
+            (s.value >= 0x61 && s.value <= 0x7a) || (s.value >= 0x30 && s.value <= 0x39) || s == "-" || s == "_"
+        }
+    }
+
+    static func discoverPrefixes(api: APIClient) async -> [String] {
+        do {
+            let data = try await api.request("GET", "/api/v1/components", followRedirects: false)
+            let list = try await decode(WorkspaceComponentList.self, data: data)
+            var found: [String] = []
+            for c in list.components where c.capabilities?.contains("workspace_sdui_v1") == true {
+                for p in c.prefixes ?? [] where isValidComponentPrefix(p) && !found.contains(p) {
+                    found.append(p)
+                }
+            }
+            guard !found.isEmpty else { return [defaultPrefix] }
+            found.sort { a, b in
+                if a == defaultPrefix { return true }
+                if b == defaultPrefix { return false }
+                return a < b
+            }
+            return found
+        } catch {
+            return [defaultPrefix]
+        }
     }
 
     private static func safePath(_ path: String) -> Bool {
@@ -105,9 +149,13 @@ nonisolated struct WorkspaceEndpoint: Sendable {
     @ObservationIgnored private var loads: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var dirtySources: Set<String> = []
     @ObservationIgnored private var deferredPush: (WorkspaceRoute, WaterReminderOrigin)?
+    @ObservationIgnored private var allowedPrefixes: [String] = [WorkspaceEndpoint.defaultPrefix]
+    @ObservationIgnored private var primaryPrefix: String = WorkspaceEndpoint.defaultPrefix
+    @ObservationIgnored private var primaryManifest: WorkspaceManifest?
+    @ObservationIgnored private var extraManifests: [(prefix: String, manifest: WorkspaceManifest)] = []
 
-    nonisolated static func safeSource(_ source: String) -> String? {
-        WorkspaceEndpoint(source) == nil ? nil : source
+    nonisolated static func safeSource(_ source: String, allowedPrefixes: [String] = [WorkspaceEndpoint.defaultPrefix]) -> String? {
+        WorkspaceEndpoint(source, allowedPrefixes: allowedPrefixes) == nil ? nil : source
     }
 
     func open(_ group: String) {
@@ -179,11 +227,15 @@ nonisolated struct WorkspaceEndpoint: Sendable {
         isWriting = false
         manifestError = nil
         actionError = nil
+        allowedPrefixes = [WorkspaceEndpoint.defaultPrefix]
+        primaryPrefix = WorkspaceEndpoint.defaultPrefix
+        primaryManifest = nil
+        extraManifests = []
     }
 
     @discardableResult
     func refresh() -> Task<Void, Never>? {
-        guard let id = presentation?.id, let api = api?(), let endpoint = WorkspaceEndpoint(Self.manifestSource) else { return nil }
+        guard let id = presentation?.id, let api = api?() else { return nil }
         if let manifestTask { return manifestTask }
         let task = Task {
             defer {
@@ -192,11 +244,31 @@ nonisolated struct WorkspaceEndpoint: Sendable {
                 }
             }
             do {
-                let manifest = try await endpoint.fetch(WorkspaceManifest.self, api: api)
+                let prefixes = await WorkspaceEndpoint.discoverPrefixes(api: api)
                 try Task.checkCancellation()
                 guard presentation?.id == id else { return }
+                var fetched: [(prefix: String, manifest: WorkspaceManifest)] = []
+                var firstError: Error?
+                for prefix in prefixes {
+                    guard let endpoint = WorkspaceEndpoint("/api/v1/\(prefix)/manifest", allowedPrefixes: prefixes) else { continue }
+                    do {
+                        let m = try await endpoint.fetch(WorkspaceManifest.self, api: api)
+                        if m.version == 1, !m.tabs.isEmpty { fetched.append((prefix, m)) }
+                    } catch {
+                        if firstError == nil { firstError = error }
+                    }
+                }
+                try Task.checkCancellation()
+                guard presentation?.id == id else { return }
+                guard let merged = WorkspaceManifest.merge(fetched), let first = fetched.first else {
+                    throw firstError ?? Failure.unavailable
+                }
+                allowedPrefixes = prefixes
+                primaryPrefix = first.prefix
+                primaryManifest = first.manifest
+                extraManifests = Array(fetched.dropFirst())
                 let existing = visibleSources
-                try apply(manifest)
+                try apply(merged)
                 for source in visibleSources.intersection(existing) { load(source, refresh: true) }
             } catch {
                 guard !Task.isCancelled, presentation?.id == id else { return }
@@ -259,13 +331,14 @@ nonisolated struct WorkspaceEndpoint: Sendable {
     func source(for block: WorkspaceBlock) -> String { filters[block.source] ?? block.source }
 
     func selectFilter(_ source: String, for blockSource: String) {
-        guard blocks.contains(where: { $0.source == blockSource }), Self.safeSource(source) != nil else { return }
+        guard blocks.contains(where: { $0.source == blockSource }),
+              Self.safeSource(source, allowedPrefixes: allowedPrefixes) != nil else { return }
         filters[blockSource] = source == blockSource ? nil : source
         reconcile()
     }
 
     func showDetail(_ source: String) {
-        guard Self.safeSource(source) != nil else {
+        guard Self.safeSource(source, allowedPrefixes: allowedPrefixes) != nil else {
             actionError = Failure.invalidSource.localizedDescription
             return
         }
@@ -301,7 +374,7 @@ nonisolated struct WorkspaceEndpoint: Sendable {
             return
         }
         guard refresh || contents[source] == nil else { return }
-        guard let endpoint = WorkspaceEndpoint(source) else {
+        guard let endpoint = WorkspaceEndpoint(source, allowedPrefixes: allowedPrefixes) else {
             contents[source] = SourceContent(error: Failure.invalidSource.localizedDescription)
             return
         }
@@ -334,11 +407,19 @@ nonisolated struct WorkspaceEndpoint: Sendable {
         guard presentation?.id == id, let api = api?(), !isWriting else { throw Failure.unavailable }
         isWriting = true
         defer { if presentation?.id == id { isWriting = false } }
+        var scoped = update
+        if let primary = primaryManifest {
+            let validTabs = Set(primary.tabs.map(\.key))
+            scoped.tabs = scoped.tabs.filter { validTabs.contains($0.key) }
+            scoped.routes = scoped.routes.filter { primary.routes[$0.key] != nil }
+        }
         do {
-            let data = try await api.request("PUT", Self.layoutSource, body: update, followRedirects: false)
-            let manifest = try await WorkspaceEndpoint.decode(WorkspaceManifest.self, data: data)
+            let data = try await api.request("PUT", "/api/v1/\(primaryPrefix)/layout", body: scoped, followRedirects: false)
+            let canonical = try await WorkspaceEndpoint.decode(WorkspaceManifest.self, data: data)
             guard presentation?.id == id else { return }
-            try apply(manifest)
+            primaryManifest = canonical
+            let combined = WorkspaceManifest.merge([(primaryPrefix, canonical)] + extraManifests) ?? canonical
+            try apply(combined)
         } catch let error as APIError where error.status == 409 {
             _ = await manifestTask?.value
             if presentation?.id == id { _ = await refresh()?.value }
@@ -351,7 +432,7 @@ nonisolated struct WorkspaceEndpoint: Sendable {
         if let options = input.options { return options }
         guard let source = input.source, let api = api?() else { throw Failure.invalidSource }
         let parts = source.split(separator: "#", maxSplits: 1).map(String.init)
-        guard parts.count == 2, let endpoint = WorkspaceEndpoint(parts[0]) else { throw Failure.invalidSource }
+        guard parts.count == 2, let endpoint = WorkspaceEndpoint(parts[0], allowedPrefixes: allowedPrefixes) else { throw Failure.invalidSource }
         let view = try await endpoint.fetch(WorkspaceBlockView.self, api: api)
         try Task.checkCancellation()
         guard presentation?.id == presentationID else { throw Failure.unavailable }
@@ -362,7 +443,8 @@ nonisolated struct WorkspaceEndpoint: Sendable {
     func prepare(_ action: WorkspaceAction, values: [String: JSONValue]) -> ActionRequest? {
         guard let id = presentation?.id,
               action.destination == .post || action.destination == .http,
-              let source = action.url ?? action.path, let endpoint = WorkspaceEndpoint(source) else { return nil }
+              let source = action.url ?? action.path,
+              let endpoint = WorkspaceEndpoint(source, allowedPrefixes: allowedPrefixes) else { return nil }
         let method = action.destination == .post ? "POST" : (action.method ?? "POST").uppercased()
         guard ["GET", "POST", "PUT", "PATCH", "DELETE"].contains(method) else { return nil }
         var body = action.body ?? action.payload

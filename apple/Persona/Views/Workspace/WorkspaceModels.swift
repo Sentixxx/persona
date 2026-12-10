@@ -26,6 +26,29 @@ nonisolated struct WorkspaceManifest: Codable, Sendable {
             ($0.order, $0.key) < ($1.order, $1.key)
         }
     }
+
+    static func merge(_ entries: [(prefix: String, manifest: WorkspaceManifest)]) -> WorkspaceManifest? {
+        guard let first = entries.first?.manifest else { return nil }
+        guard entries.count > 1 else { return first }
+        var tabs = first.tabs
+        var routes = first.routes
+        var tabKeys = Set(tabs.map(\.key))
+        var nextOrder = (tabs.map(\.order).max() ?? 0) + 10
+        for (prefix, extra) in entries.dropFirst() {
+            for tab in extra.orderedTabs {
+                let key = tabKeys.contains(tab.key) ? "\(prefix):\(tab.key)" : tab.key
+                let routeKey = routes[key] != nil ? "\(prefix):\(tab.key)" : key
+                tabKeys.insert(key)
+                let path = key == tab.key ? tab.path : "/w/\(routeKey)"
+                tabs.append(WorkspaceTab(key: key, title: tab.title, path: path, enabled: tab.enabled, order: nextOrder))
+                nextOrder += 10
+                if let blocks = extra.routes[tab.key] {
+                    routes[routeKey] = blocks
+                }
+            }
+        }
+        return WorkspaceManifest(version: first.version, revision: first.revision, defaultTab: first.defaultTab, tabs: tabs, routes: routes)
+    }
 }
 
 nonisolated struct WorkspaceTab: Codable, Sendable, Identifiable {

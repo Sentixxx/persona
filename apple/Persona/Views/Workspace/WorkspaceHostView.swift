@@ -32,16 +32,25 @@ struct WorkspaceAvailability<Entry: View>: View {
             if let group = link?.group, availableGroup == group { entry(group) }
         }
         .task(id: probeID) {
-            guard let group = probeID, let api = link?.api,
-                  let endpoint = WorkspaceEndpoint(WorkspaceStore.manifestSource) else { return }
-            do {
-                let manifest = try await endpoint.fetch(WorkspaceManifest.self, api: api)
-                try Task.checkCancellation()
-                availableGroup = manifest.version == 1 ? group : nil
-            } catch let error as APIError where error.status == 404 || error.status == 403 {
-                if !Task.isCancelled, availableGroup == group { availableGroup = nil }
-            } catch {
-                // Keep the last known place through a temporary connection failure.
+            guard let group = probeID, let api = link?.api else { return }
+            let prefixes = await WorkspaceEndpoint.discoverPrefixes(api: api)
+            var found = false
+            var sawNotFound = false
+            for prefix in prefixes {
+                guard let endpoint = WorkspaceEndpoint("/api/v1/\(prefix)/manifest", allowedPrefixes: prefixes) else { continue }
+                do {
+                    let manifest = try await endpoint.fetch(WorkspaceManifest.self, api: api)
+                    try Task.checkCancellation()
+                    if manifest.version == 1 { found = true; break }
+                } catch let error as APIError where error.status == 404 || error.status == 403 {
+                    sawNotFound = true
+                } catch {
+                    // Keep the last known place through a temporary connection failure.
+                }
+            }
+            if !Task.isCancelled {
+                if found { availableGroup = group }
+                else if sawNotFound, availableGroup == group { availableGroup = nil }
             }
         }
     }
