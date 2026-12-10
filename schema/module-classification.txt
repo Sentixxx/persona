@@ -117,6 +117,8 @@ go server/internal/assistant/hierarchy core
 go server/internal/assistant/inboxoffer core
 go server/internal/assistant/inboxoffer/inboxofferadapt core
 go server/internal/assistant/inboxoffer/inboxoffertest core
+go server/internal/assistant/inboxterminal core
+go server/internal/assistant/inboxterminal/terminaltest core
 go server/internal/assistant/inboxview core
 go server/internal/assistant/kblark core
 go server/internal/assistant/kernel core

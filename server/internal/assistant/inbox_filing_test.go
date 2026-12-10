@@ -471,8 +471,12 @@ func TestInboxFilingConcurrentOutcomes(t *testing.T) {
 							if it.Suggestion != nil || it.Agent.Wake || it.Agent.Draft != "" || it.Handling.State != HandlingDone {
 								t.Fatalf("a committed filing lost its closure: %s", stateOf(h, it))
 							}
-						} else if got := stateOf(h, it); got != before {
-							t.Fatalf("uncommitted filings changed handling or chain:\nbefore %s\nafter %s", before, got)
+						} else {
+							c := *it
+							c.TaskTerminal = nil // A successful owner reopen adds separate internal terminal evidence.
+							if got := stateOf(h, &c); got != before {
+								t.Fatalf("uncommitted filings changed handling or chain:\nbefore %s\nafter %s", before, got)
+							}
 						}
 						wantDeliveries := 0
 						if closed {

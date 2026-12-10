@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"github.com/nwverse/persona/server/internal/assistant/inboxterminal"
 	"net/http"
 	"slices"
 	"strings"
@@ -216,6 +217,7 @@ func (s *Service) setInboxBulkTodos(ctx context.Context, action string, targets 
 				w.close = true
 			} else {
 				it.DoneAt, it.DoneBy = nil, ""
+				it.TaskTerminal = inboxterminal.Unarchived(it.TaskTerminal)
 			}
 			b.settleFiling(w)
 			writes = append(writes, w)
