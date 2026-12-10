@@ -1,6 +1,7 @@
 package assistant
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"fmt"
@@ -9,21 +10,16 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/task/projection"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// Open tasks nobody works on (docs/assistant/todos.md "Nobody is working on this", #3618). An open to-do keeps
-// reading as in progress after its agents are gone: one ended on a model error nothing retries and its tab was closed,
-// the user closed the tab, or its computer went offline. When every agent of an open to-do is closed or offline and
-// the manager has nothing pending that brings one back (a wake, a "Continue", a card, queued input: session_work), the
-// to-do is orphaned, with why. GET /api/v1/todos carries it (`orphaned`), the snapshot's task line says it, and a
-// supervised task's supervisor is told once (the signal `orphaned`, supervise_signals.go).
-//
-// A start still waiting for a computer or workspace can also be orphaned after a grace period.
-// Not orphaned: a done to-do; one with no agent or queued start; a
-// supervised task waiting for its review or for the user's decision (it waits on them, not on an agent); one with an
-// agent that is an assistant conversation (a message always reaches it).
+// Open tasks nobody works on (docs/assistant/todos.md "Nobody is working on this").
+// Governed bindings and tree state supply runtimes; projection.IdleOf decides liveness.
+// The watch retains offline/activity grace, first-seen time and one signal per stretch.
+// Done and intentionally waiting tasks are excluded; hibernated nodes remain resumable.
+// TodoOrphan's wire shape and the supervisor's orphaned signal remain unchanged.
 
 // Why an open to-do has nobody working on it (TodoOrphan.Reason; stable: clients branch on them).
 const (
@@ -35,12 +31,10 @@ const (
 
 const orphanQueuedAfter = 10 * time.Minute
 
-// orphanOfflineAfter is how long a computer must have been away before its tasks count as orphaned: a dropped link or
-// a restart of its node comes back within minutes.
+// orphanOfflineAfter allows a dropped link or node restart to recover before flagging a task.
 var orphanOfflineAfter = 10 * time.Minute
 
-// orphanReconnectWait is how long after its node connected again a computer's agents are not taken as gone: a node
-// that started over (an ssh node whose link dropped) lists its agents again only once it has found them.
+// orphanReconnectWait lets a reconnected node restore its session inventory before agents count as gone.
 var orphanReconnectWait = 2 * time.Minute
 
 // TodoOrphan says an open to-do has nobody working on it: why, and since when the manager has seen it so.
@@ -54,9 +48,9 @@ type TodoOrphan struct {
 	workerSet        string
 }
 
-// orphanAgent is one agent of a to-do as the pass found it: whether its computer answers, whether that computer lists
-// the session, the session, and when its computer's node connected (zero: not known).
+// orphanAgent joins a governed durable node with its current runtime observation.
 type orphanAgent struct {
+	node              *proto.SessionTreeNode
 	machine, session  string
 	reachable, listed bool
 	c                 proto.Session
@@ -66,37 +60,20 @@ type orphanAgent struct {
 // A stopped read-only node session may retain the name of its host after its
 // foreground Agent disappears. A live pane or an unsupported status is not
 // evidence that the Agent stopped.
-func orphanSessionClosed(c proto.Session) bool {
-	return sessionClosed(c) || c.PaneID == "" && !c.Starting &&
-		(c.Status == proto.StatusInterrupted || c.Status == proto.StatusOffline) &&
-		c.Capabilities != nil && c.Capabilities.Read && c.Capabilities.Terminal && !c.Capabilities.Send
+func orphanSessionClosed(c proto.Session) bool { return projection.Closed(c) }
+
+func orphanObservation(a orphanAgent) projection.Bound {
+	c := a.c
+	c.MachineID, c.SessionID = a.machine, a.session
+	return projection.Observe(a.node, c, a.listed, a.connected)
 }
 
-// agentGone says why a is not working and will not by itself ("": it works, or something pending brings it back).
 func agentGone(a orphanAgent, now time.Time) string {
-	if !a.reachable {
-		return orphanOffline
-	}
-	if !a.connected.IsZero() && now.Sub(a.connected) < orphanReconnectWait {
-		return "" // its node connected again a moment ago: it may not list the agent as it is yet
-	}
-	if !a.listed {
-		return orphanClosed // its computer no longer lists it: nothing runs it
-	}
-	c := a.c
-	switch {
-	case c.Assistant || c.Starting:
+	reason, _, idle := projection.IdleOf(projection.Bindings([]projection.Bound{orphanObservation(a)}, time.Time{}), map[string]bool{a.machine: a.reachable}, now)
+	if !idle {
 		return ""
-	case !orphanSessionClosed(c):
-		return "" // in a host (stopped or working, the task's other states say which), or working
-	case c.State == proto.StateNeedsYou || c.PendingInteractions > 0 || len(c.Queued) > 0:
-		return "" // a card waits for the user, or input waits to go in
-	case wakePending(c) || usageLimitWaiting(c, now):
-		return "" // the manager wakes or continues it
-	case c.TurnError != "" && !proto.SilentTurnKind(c.TurnErrorKind):
-		return orphanError // not the hub's word on a turn with no output, which no error ended (silent_turns.go)
 	}
-	return orphanClosed
+	return projection.OrphanReason(reason)
 }
 
 // taskOrphan says whether open to-do t, with its active agents as found, has nobody working on it, and why: the
@@ -108,30 +85,28 @@ func taskOrphan(t Todo, agents []orphanAgent, now time.Time) (TodoOrphan, bool) 
 	if orphanWaitsOnDecision(t) {
 		return TodoOrphan{}, false // a parked or timed-out task waits on purpose: nobody is meant to work on it
 	}
-	rank := map[string]int{orphanError: 3, orphanOffline: 2, orphanClosed: 1}
-	var o TodoOrphan
-	var ids []string
-	var moved time.Time
+	observations := make([]projection.Bound, 0, len(agents))
+	machines := map[string]bool{}
 	for _, a := range agents {
-		why := agentGone(a, now)
-		if why == "" {
-			return TodoOrphan{}, false
-		}
-		ids = append(ids, a.machine+"/"+a.session)
-		if a.listed && a.c.UpdatedAt.After(moved) {
-			moved = a.c.UpdatedAt
-		}
-		if rank[why] > rank[o.Reason] {
-			o.Reason, o.machine, o.session, o.detail = why, a.machine, a.session, ""
-			if why == orphanError {
-				o.detail = clip(oneLine(a.c.TurnError), 160)
+		observations = append(observations, orphanObservation(a))
+		machines[a.machine] = a.reachable
+	}
+	reason, _, idle := projection.IdleOf(projection.Bindings(observations, t.UpdatedAt).WithLaunch(t.SomedayUntil, t.StartError, time.Time{}), machines, now)
+	if !idle {
+		return TodoOrphan{}, false
+	}
+	o := TodoOrphan{Reason: projection.OrphanReason(reason), detail: clip(oneLine(t.StartError), 160)}
+	for _, a := range agents {
+		if o.machine == "" && agentGone(a, now) == o.Reason {
+			o.machine, o.session = a.machine, a.session
+			if o.Reason == orphanError {
+				o.detail = clip(oneLine(cmp.Or(projection.Failure(orphanObservation(a)), t.StartError)), 160)
 			}
 		}
 	}
 	// One stretch: the same agents, none of which moved since. Why they are gone may change within it (a closed
 	// agent's computer going to sleep), which is not news to the supervisor.
-	slices.Sort(ids)
-	o.key = "orphaned:" + strings.Join(ids, ",") + "@" + moved.UTC().Format(time.RFC3339)
+	o.key = projection.IdleStretch(projection.Bindings(observations, t.UpdatedAt))
 	return o, true
 }
 
@@ -167,11 +142,38 @@ func (s *Service) orphanOf(id string) (TodoOrphan, bool) {
 // orphanAgents are open to-do t's active agents as their computers show them now; known is false when a computer that
 // is connected could not be asked, so nothing can be said of t this time.
 func (s *Service) orphanAgents(ctx context.Context, t Todo, reachable map[string]bool, lists map[string]map[string]proto.Session, failed map[string]bool) (agents []orphanAgent, known bool) {
-	for _, a := range t.Agents {
+	nodes, err := s.sessionTreeStore().SessionTreeListByTodo(ctx, t.ID)
+	if err != nil {
+		return nil, false
+	}
+	for i := range nodes {
+		if projection.Resumable(nodes[i]) {
+			return []orphanAgent{{node: &nodes[i]}}, true
+		}
+	}
+	active := t.Agents
+	_, persisted := s.taskLinkStore()
+	if persisted || len(nodes) > 0 {
+		active = nil
+		for _, n := range nodes {
+			active = append(active, TodoAgent{MachineID: cmp.Or(n.RuntimeMachine.String(), n.MachineID), SessionID: cmp.Or(n.ResumeHandle, n.SessionID)})
+		}
+	}
+	for i, a := range active {
 		if a.ReleasedAt != nil || a.DismissedAt != nil {
 			continue
 		}
 		oa := orphanAgent{machine: a.MachineID, session: a.SessionID, reachable: reachable[a.MachineID]}
+		if i < len(nodes) {
+			oa.node = &nodes[i]
+		}
+		if oa.node != nil && oa.node.State.Terminal() {
+			agents = append(agents, oa)
+			continue
+		}
+		if len(reachable) == 0 {
+			return nil, false
+		}
 		if oa.reachable {
 			if s.devs != nil {
 				oa.connected = s.devs.ConnectedAt(a.MachineID)
@@ -281,10 +283,6 @@ func (s *Service) orphanWatch(ctx context.Context, now time.Time) {
 	found, unknown := map[string]TodoOrphan{}, map[string]bool{}
 	listed := map[string][]orphanAgent{}
 	for _, t := range open {
-		if len(reachable) == 0 && slices.ContainsFunc(t.Agents, func(a TodoAgent) bool { return a.active() }) {
-			unknown[t.ID] = true // an unavailable inventory says nothing about linked agents
-			continue
-		}
 		agents, known := s.orphanAgents(ctx, t, reachable, lists, failed)
 		if !known {
 			unknown[t.ID] = true
@@ -293,7 +291,7 @@ func (s *Service) orphanWatch(ctx context.Context, now time.Time) {
 		listed[t.ID] = agents
 		o, orphaned := taskOrphan(t, agents, now)
 		if q, ok := queued[t.ID]; ok && len(agents) == 0 &&
-			!queuedStartWaits(t) && !s.taskStartOnWay(t.ID) {
+			!queuedStartWaits(t) && (t.SomedayUntil == nil || !t.SomedayUntil.After(now)) && !s.taskStartOnWay(t.ID) {
 			found[t.ID] = q
 		} else if orphaned {
 			if group := workers[t.ID]; !group.incomplete && len(group.accepted) > 0 && slices.ContainsFunc(t.Agents, func(a TodoAgent) bool {
@@ -410,9 +408,10 @@ func queuedTaskOrphan(planID string, t PlanTask, now time.Time) (TodoOrphan, boo
 		q.Key != pendingPlacementQueueKey && q.Key != workspaceQueueKey || now.Sub(q.QueuedAt) < orphanQueuedAfter {
 		return TodoOrphan{}, false
 	}
-	return TodoOrphan{Reason: orphanQueued, Since: q.QueuedAt,
+	reason, since, idle := projection.IdleOf(projection.Bindings(nil, q.QueuedAt).WithLaunch(nil, "", q.QueuedAt), nil, now)
+	return TodoOrphan{Reason: projection.OrphanReason(reason), Since: since,
 		key:     "orphaned:queued:" + planID + "@" + q.QueuedAt.UTC().Format(time.RFC3339Nano),
-		machine: t.Machine, detail: clip(oneLine(t.queueReason()), 160)}, true
+		machine: t.Machine, detail: clip(oneLine(t.queueReason()), 160)}, idle
 }
 
 // orphanSignal is the supervisor's signal for supervised task t while nobody works on it: one per stretch (its key).
