@@ -177,7 +177,7 @@ func (m *Machine) hadList() bool {
 func (m *Machine) ownerOrCarrier() string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return cmp.Or(m.owner, devicesOwner)
+	return cmp.Or(m.owner, m.hub.devicesOwner())
 }
 
 func newMachine(h *Hub, cfg MachineConfig) *Machine {
@@ -341,7 +341,7 @@ func (m *Machine) reachable() bool {
 	m.mu.Lock()
 	p := m.peer
 	managed, connected := m.managed, m.connected
-	owner := cmp.Or(m.owner, devicesOwner)
+	owner := cmp.Or(m.owner, m.hub.devicesOwner())
 	m.mu.Unlock()
 	if managed {
 		return connected && m.hub.devicesUpFor(owner) // its own manager's state (devices_reports.go)
