@@ -210,6 +210,10 @@ func (c *Component) requeueProjectSessions() {
 	defer b.mu.Unlock()
 	for machine, list := range b.sessionLists {
 		if canonical, _ := c.host.ResolvePhysicalMachine(machine); canonical != machine || now.Sub(list.pushedAt) >= projectSortListIdle {
+			for key := range list.rows {
+				delete(b.pending, key)
+				delete(b.discovery, key)
+			}
 			delete(b.sessionLists, machine)
 			continue
 		}

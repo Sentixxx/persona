@@ -103,6 +103,13 @@ func TestRequeueProjectSessionsQueuesRememberedRows(t *testing.T) {
 			t.Fatalf("list of %s kept", machine)
 		}
 	}
+	// Rows of a dropped list still waiting from before are dropped with it.
+	c.sorting.pending[projectSortKey{"session", runtimeListID("gone-box", "one")}] = proto.Session{SessionID: "one"}
+	c.sorting.sessionLists["gone-box"] = projectSortSessionList{rows: map[projectSortKey]proto.Session{{"session", runtimeListID("gone-box", "one")}: {}}}
+	c.requeueProjectSessions()
+	if _, waiting := c.sorting.pending[projectSortKey{"session", runtimeListID("gone-box", "one")}]; waiting {
+		t.Fatal("row of an evicted list still waits")
+	}
 	c.sorting.pending, c.sorting.discovery = nil, nil
 	checkProjectSortPush(t, c, "box", rows)
 }
