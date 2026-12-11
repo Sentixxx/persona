@@ -1,0 +1,186 @@
+package projects
+
+import (
+	"context"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/nwverse/persona/server/internal/assistant/kernel/seam"
+	"github.com/nwverse/persona/server/internal/assistant/observeddiscovery"
+	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sessiontree"
+)
+
+// Hold the sorter at the queue so each push can be checked before it is drained.
+func projectSortQueueForTest(h *memProjectHost) *Component {
+	c := New(h)
+	c.sorting.running = true
+	return c
+}
+
+func checkProjectSortPush(t *testing.T, c *Component, machine string, rows []proto.Session, want ...string) {
+	t.Helper()
+	c.QueueProjectSessions(assistantwire.DeviceSessions{MachineID: machine, Sessions: rows})
+	resolved, _ := c.host.ResolvePhysicalMachine(machine)
+	var got []string
+	for key, row := range c.sorting.pending {
+		if row.MachineID != resolved || key != (projectSortKey{"session", runtimeListID(resolved, row.SessionID)}) {
+			t.Fatalf("queued %v for %s/%s, want resolved machine %s", key, row.MachineID, row.SessionID, resolved)
+		}
+		got = append(got, row.SessionID)
+	}
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
+		t.Fatalf("queued sessions = %v, want %v", got, want)
+	}
+	c.sorting.pending, c.sorting.discovery = nil, nil
+}
+
+func TestQueueProjectSessionsChanges(t *testing.T) {
+	c := projectSortQueueForTest(newMemProjectHost(t))
+	rows := []proto.Session{{SessionID: "one"}, {SessionID: "two"}}
+	checkProjectSortPush(t, c, "box", rows, "one", "two")
+	checkProjectSortPush(t, c, "box", rows)
+	for _, change := range []struct {
+		field string
+		apply func(*proto.Session)
+	}{
+		{"Title", func(row *proto.Session) { row.Title = "Release notes" }},
+		{"Cwd", func(row *proto.Session) { row.Cwd = "/checkout" }},
+		{"WorkspaceCwd", func(row *proto.Session) { row.WorkspaceCwd = "/workspace" }},
+		{"Branch", func(row *proto.Session) { row.Branch = "release" }},
+		{"RepoRoot", func(row *proto.Session) { row.RepoRoot = "/repo" }},
+	} {
+		t.Run(change.field, func(t *testing.T) {
+			change.apply(&rows[0])
+			checkProjectSortPush(t, c, "box", rows, "one")
+			checkProjectSortPush(t, c, "box", rows)
+		})
+	}
+	rows[0].UpdatedAt = time.Unix(100, 0)
+	rows[1].ActivityAt = new(time.Unix(200, 0))
+	checkProjectSortPush(t, c, "box", rows)
+}
+
+func TestQueueProjectSessionsPeriodicRequeue(t *testing.T) {
+	now := time.Unix(100, 0)
+	saved := projectSortNow
+	projectSortNow = func() time.Time { return now }
+	t.Cleanup(func() { projectSortNow = saved })
+	c := projectSortQueueForTest(newMemProjectHost(t))
+	rows := []proto.Session{{SessionID: "one"}, {SessionID: "two"}}
+	checkProjectSortPush(t, c, "box", rows, "one", "two")
+	now = now.Add(projectSortRequeueEvery - time.Second)
+	rows[0].Title = "Release notes"
+	checkProjectSortPush(t, c, "box", rows, "one")
+	checkProjectSortPush(t, c, "box", rows)
+	now = now.Add(time.Second)
+	checkProjectSortPush(t, c, "box", rows, "one", "two")
+	checkProjectSortPush(t, c, "box", rows)
+}
+
+func TestQueueProjectSessionsForgetsMissingAndDeletedRows(t *testing.T) {
+	h := newMemProjectHost(t)
+	h.aliases["alias"] = "box"
+	c := projectSortQueueForTest(h)
+	rows := []proto.Session{{SessionID: "one"}, {SessionID: "two"}}
+	checkProjectSortPush(t, c, "alias", rows, "one", "two")
+	checkProjectSortPush(t, c, "box", rows)
+	checkProjectSortPush(t, c, "other-box", rows, "one", "two")
+	checkProjectSortPush(t, c, "alias", rows[1:])
+	checkProjectSortPush(t, c, "other-box", rows)
+	checkProjectSortPush(t, c, "box", rows, "one")
+	rows[0].SetDeleted(true)
+	checkProjectSortPush(t, c, "box", rows)
+	rows[0].SetDeleted(false)
+	checkProjectSortPush(t, c, "box", rows, "one")
+	checkProjectSortPush(t, c, "alias", nil)
+	checkProjectSortPush(t, c, "box", rows, "one", "two")
+}
+
+func TestQueueProjectSessionsKeepsRuleRescans(t *testing.T) {
+	ctx := t.Context()
+	c, _, store, _ := projectModelTestComp(t)
+	d := assistantwire.DeviceSessions{MachineID: "box", Sessions: []proto.Session{{SessionID: "release", Title: "Release notes"}}}
+	c.QueueProjectSessions(d)
+	waitCompSorterIdle(t, c)
+	installRule(t, store, "home", "session", assistantwire.ProjectRuleConditions{Keywords: []string{"Release"}})
+	c.QueueProjectSort(nil, false, true)
+	waitCompSorterIdle(t, c)
+	subject := testProjectSubject(t, "session", runtimeListID(d.MachineID, "release"))
+	assignment, err := store.GetProjectAssignment(ctx, subject)
+	if err != nil || assignment.ProjectID != "home" || assignment.Source != "rule" {
+		t.Fatalf("assignment after rule rescan = %+v, %v, want home by rule", assignment, err)
+	}
+}
+
+type projectSortDiscoveryHost struct {
+	*memProjectHost
+	links map[sessiontree.NodeKey]sessiontree.NodeKey
+}
+
+func (*projectSortDiscoveryHost) FleetMachineIDs() []string                                { return nil }
+func (*projectSortDiscoveryHost) EnsureSubagentsChecked(context.Context, string, []string) {}
+func (h *projectSortDiscoveryHost) SubagentParentLinks([]sessiontree.NodeKey) map[sessiontree.NodeKey]sessiontree.NodeKey {
+	return h.links
+}
+func (*projectSortDiscoveryHost) ArchiveSessions(context.Context) ([]proto.Session, error) {
+	return nil, nil
+}
+func (*projectSortDiscoveryHost) DirectionMachines(context.Context) map[string]string { return nil }
+func (*projectSortDiscoveryHost) KnownRecordedSessions(context.Context) ([]proto.Session, error) {
+	return nil, nil
+}
+func (*projectSortDiscoveryHost) TodoWorkerSupervisors(context.Context, []sessiontree.NodeKey) (map[sessiontree.NodeKey]string, error) {
+	return nil, nil
+}
+func (*projectSortDiscoveryHost) ProjectLiveSessions(rows []proto.Session, _ bool) []proto.Session {
+	return rows
+}
+func (*projectSortDiscoveryHost) BroadcastChanged(context.Context) {}
+
+func TestQueueProjectSessionsDiscoveryRechecksUnchangedRows(t *testing.T) {
+	ctx := t.Context()
+	h := &projectSortDiscoveryHost{memProjectHost: newMemProjectHost(t)}
+	c := New(h)
+	ports := platformtest.NewSeamPorts(true)
+	reg := seam.NewRegistry(ports, ports, ports, ports)
+	reg.Register(NewModule(c))
+	reg.Register(observeddiscovery.NewModule(observeddiscovery.New(h)))
+	reg.Seal()
+	reg.BindGraph(h.graph)
+	if err := c.InitializeProjectTree(ctx); err != nil {
+		t.Fatal(err)
+	}
+	root, err := c.projectStore().ProjectTreeRoot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := proto.Session{SessionID: "child", UpdatedAt: time.Unix(100, 0)}
+	d := assistantwire.DeviceSessions{MachineID: "box", Sessions: []proto.Session{child, {SessionID: "parent"}}}
+	checkParent := func(want string) {
+		t.Helper()
+		node, err := getGraphTreeNode(ctx, h.graph, "box", child.SessionID)
+		if err != nil || node == nil {
+			t.Fatalf("get discovered child = %v, %v", node, err)
+		}
+		if node.ParentSessionID != want || !node.ObservedActivityAt.Equal(child.UpdatedAt) {
+			t.Fatalf("discovered child parent and activity = %q, %v, want %q, %v",
+				node.ParentSessionID, node.ObservedActivityAt, want, child.UpdatedAt)
+		}
+	}
+	c.QueueProjectSessions(d)
+	waitCompSorterIdle(t, c)
+	checkParent(root.SessionID)
+
+	// Launch provenance can become available between identical pushes.
+	h.links = map[sessiontree.NodeKey]sessiontree.NodeKey{
+		{MachineID: "box", SessionID: "child"}: {MachineID: "box", SessionID: "parent"},
+	}
+	c.QueueProjectSessions(d)
+	waitCompSorterIdle(t, c)
+	checkParent("parent")
+}

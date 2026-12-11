@@ -26,21 +26,42 @@ import (
 )
 
 const projectSortBatch = 64
+const projectSortRequeueEvery = 10 * time.Minute
+
+var projectSortNow = time.Now
 
 type projectSortKey struct{ kind, id string }
 
 type projectSortBook struct {
-	mu       sync.Mutex
-	pass     sync.Mutex
-	running  bool
-	todos    bool
-	rescan   bool
-	pending  map[projectSortKey]proto.Session
-	todoText map[string][2]string // owned by the sorter
-	// firstMessages keeps sessions' first user messages across passes for a short while: every session list a
-	// machine sends queues all its sessions, and each unfiled one otherwise had its transcript read again on every
-	// push. Only found messages are kept, so a session without one yet is asked again.
+	mu           sync.Mutex
+	pass         sync.Mutex
+	running      bool
+	todos        bool
+	rescan       bool
+	pending      map[projectSortKey]proto.Session
+	discovery    map[projectSortKey]proto.Session
+	sessionLists map[string]projectSortSessionList // latest list per resolved machine
+	todoText     map[string][2]string              // owned by the sorter
+	// firstMessages keeps found first user messages across passes for a short while.
 	firstMessages firstMessageMemo
+}
+
+type projectSortSessionList struct {
+	signatures map[string]projectSortSessionSignature
+	requeuedAt time.Time
+}
+
+type projectSortSessionSignature struct {
+	cwd, workspaceCwd, title, branch, repoRoot string
+}
+
+// projectSessionSignature tracks Cwd and WorkspaceCwd for the folder, Title and Branch for rule and
+// model evidence, and RepoRoot for checkout identity and remote lookup. The resolved machine and session
+// ID key the signature. UpdatedAt and ActivityAt order queued rows. Discovery receives the full live list.
+func projectSessionSignature(row proto.Session) projectSortSessionSignature {
+	return projectSortSessionSignature{
+		cwd: row.Cwd, workspaceCwd: row.WorkspaceCwd, title: row.Title, branch: row.Branch, repoRoot: row.RepoRoot,
+	}
 }
 
 const (
@@ -89,15 +110,55 @@ func (m *firstMessageMemo) put(id, history, first string, now time.Time) {
 }
 
 func (c *Component) queueProjectSessions(d assistantwire.DeviceSessions) {
-	items := make(map[projectSortKey]proto.Session, len(d.Sessions))
+	rows := make(map[projectSortKey]proto.Session, len(d.Sessions))
 	machine, _ := c.host.ResolvePhysicalMachine(d.MachineID)
 	for _, session := range d.Sessions {
 		if session.SessionID != "" && !session.IsDeleted() {
 			session.MachineID = machine
-			items[projectSortKey{"session", runtimeListID(machine, session.SessionID)}] = session
+			rows[projectSortKey{"session", runtimeListID(machine, session.SessionID)}] = session
 		}
 	}
-	c.queueProjectSort(items, false, false)
+	b := &c.sorting
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(rows) == 0 {
+		delete(b.sessionLists, machine)
+		return
+	}
+	now := projectSortNow()
+	previous := b.sessionLists[machine]
+	next := projectSortSessionList{
+		signatures: make(map[string]projectSortSessionSignature, len(rows)),
+		requeuedAt: previous.requeuedAt,
+	}
+	// Unchanged sessions still need another pass after budget exhaustion or transient failures.
+	requeue := previous.signatures == nil || now.Sub(previous.requeuedAt) >= projectSortRequeueEvery
+	if requeue {
+		next.requeuedAt = now
+	}
+	for key, row := range rows {
+		sig := projectSessionSignature(row)
+		next.signatures[row.SessionID] = sig
+		old, seen := previous.signatures[row.SessionID]
+		// Refresh rows already waiting so they are ordered by their latest activity.
+		if _, waiting := b.pending[key]; requeue || !seen || sig != old || waiting {
+			if b.pending == nil {
+				b.pending = make(map[projectSortKey]proto.Session)
+			}
+			b.pending[key] = row
+		}
+	}
+	if b.sessionLists == nil {
+		b.sessionLists = make(map[string]projectSortSessionList)
+	}
+	b.sessionLists[machine] = next
+	// Discovery retries registration and checks for new parent links even when the row is unchanged.
+	if b.discovery == nil {
+		b.discovery = rows
+	} else {
+		maps.Copy(b.discovery, rows)
+	}
+	c.startProjectSorterLocked()
 }
 
 func (c *Component) queueProjectTodo(id string) {
@@ -110,6 +171,7 @@ func (c *Component) queueProjectSort(items map[projectSortKey]proto.Session, tod
 	}
 	b := &c.sorting
 	b.mu.Lock()
+	defer b.mu.Unlock()
 	if b.pending == nil {
 		b.pending = items
 	} else {
@@ -119,11 +181,21 @@ func (c *Component) queueProjectSort(items map[projectSortKey]proto.Session, tod
 			}
 		}
 	}
+	for key, row := range items {
+		if row.SessionID != "" {
+			if b.discovery == nil {
+				b.discovery = make(map[projectSortKey]proto.Session)
+			}
+			b.discovery[key] = row
+		}
+	}
 	b.todos, b.rescan = b.todos || todos, b.rescan || rescan
-	start := !b.running
-	b.running = true
-	b.mu.Unlock()
-	if start {
+	c.startProjectSorterLocked()
+}
+
+func (c *Component) startProjectSorterLocked() {
+	if !c.sorting.running {
+		c.sorting.running = true
 		go c.runProjectSorter()
 	}
 }
@@ -132,16 +204,16 @@ func (c *Component) runProjectSorter() {
 	b := &c.sorting
 	for {
 		b.mu.Lock()
-		pending, todos, rescan := b.pending, b.todos, b.rescan
-		b.pending, b.todos, b.rescan = nil, false, false
-		if len(pending) == 0 && !todos && !rescan {
+		pending, discovery, todos, rescan := b.pending, b.discovery, b.todos, b.rescan
+		b.pending, b.discovery, b.todos, b.rescan = nil, nil, false, false
+		if len(pending) == 0 && len(discovery) == 0 && !todos && !rescan {
 			b.running = false
 			b.mu.Unlock()
 			return
 		}
 		b.mu.Unlock()
 		ctx := db.Background(c.host.RunCtx())
-		if err := c.sortProjectBatch(ctx, pending, todos, rescan); err != nil && ctx.Err() == nil {
+		if err := c.runProjectSortBatch(ctx, pending, discovery, todos, rescan); err != nil && ctx.Err() == nil {
 			if errors.Is(err, db.ErrProjectConflict) {
 				c.queueProjectSort(nil, false, true)
 			} else {
@@ -151,14 +223,23 @@ func (c *Component) runProjectSorter() {
 	}
 }
 
-func (c *Component) sortProjectBatch(ctx context.Context, pending map[projectSortKey]proto.Session, todos, rescan bool) error {
+func (c *Component) runProjectSortBatch(ctx context.Context, pending, discovery map[projectSortKey]proto.Session, todos, rescan bool) error {
 	c.sorting.pass.Lock()
 	defer c.sorting.pass.Unlock()
+	if len(discovery) > 0 {
+		c.host.Graph().Emit(ctx, nodegraphwire.Event{
+			Kind:    nodegraphwire.ObservedDiscoveryRequested,
+			Payload: nodegraph.MarshalSessionRowsPayload(slices.Collect(maps.Values(discovery))),
+		})
+	}
+	if len(pending) == 0 && !todos && !rescan {
+		return nil
+	}
+	return c.sortProjectBatch(ctx, pending, todos, rescan)
+}
+
+func (c *Component) sortProjectBatch(ctx context.Context, pending map[projectSortKey]proto.Session, todos, rescan bool) error {
 	store := c.projectStore()
-	c.host.Graph().Emit(ctx, nodegraphwire.Event{
-		Kind:    nodegraphwire.ObservedDiscoveryRequested,
-		Payload: nodegraph.MarshalSessionRowsPayload(slices.Collect(maps.Values(pending))),
-	})
 	for keys := range slices.Chunk(slices.Collect(maps.Keys(pending)), projectSortBatch) {
 		if err := c.recordProjectSessions(ctx, store, pending, keys); err != nil {
 			return err
