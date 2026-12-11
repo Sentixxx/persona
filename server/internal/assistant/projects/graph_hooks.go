@@ -133,12 +133,20 @@ func (d projectNodeDecorator) DecorateNodes(ctx context.Context, ids []nodegraph
 	c := d.comp
 	// A read that is only shown answers exact lookups from its listing; any other caller (report routing acts on
 	// the badge) keeps point reads.
-	listing, err := listGraphTreeListing(ctx, c.host.Graph(), nodegraph.DisplayRead(ctx) && !nodegraph.ReportRouteChecked(ctx))
-	if err != nil {
-		return nil, err
-	}
 	live := c.projectLiveSessions(nil, false)
-	memberships := c.sessionTreeProjectsOf(ctx, listing, true, live)
+	var memberships map[sessiontree.NodeKey]proto.SessionTreeProject
+	if nodegraph.DisplayRead(ctx) && !nodegraph.ReportRouteChecked(ctx) {
+		var err error
+		if memberships, err = c.displaySessionTreeProjects(ctx, live); err != nil {
+			return nil, err
+		}
+	} else {
+		listing, err := listGraphTreeListing(ctx, c.host.Graph(), false)
+		if err != nil {
+			return nil, err
+		}
+		memberships = c.sessionTreeProjectsOf(ctx, listing, true, live)
+	}
 	out := make(map[nodegraphwire.NodeID]json.RawMessage, len(ids))
 	for _, id := range ids {
 		if id.Kind != nodegraphwire.KindSession {

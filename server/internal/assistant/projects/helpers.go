@@ -262,6 +262,11 @@ func listGraphTreeListing(ctx context.Context, g nodegraph.Reader, index bool) (
 	if err != nil {
 		return graphTreeListing{}, err
 	}
+	return graphTreeListingOf(g, gnodes, index), nil
+}
+
+// graphTreeListingOf decodes a complete ListNodes answer of g.
+func graphTreeListingOf(g nodegraph.Reader, gnodes []nodegraphwire.Node, index bool) graphTreeListing {
 	out := graphTreeListing{nodes: make([]proto.SessionTreeNode, 0, len(gnodes))}
 	if complete, ok := g.(interface{ CompleteNodeListing() bool }); index && ok && complete.CompleteNodeListing() {
 		out.byID = make(map[sessiontree.NodeKey]proto.SessionTreeNode, len(gnodes))
@@ -276,7 +281,7 @@ func listGraphTreeListing(ctx context.Context, g nodegraph.Reader, index bool) (
 			out.byID[sessiontree.NodeKey{MachineID: string(gn.ID.Scope), SessionID: string(gn.ID.Entity)}] = n
 		}
 	}
-	return out, nil
+	return out
 }
 
 func graphTreeNodesMap(ctx context.Context, g nodegraph.Reader) (map[sessiontree.NodeKey]proto.SessionTreeNode, error) {

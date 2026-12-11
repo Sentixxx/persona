@@ -370,6 +370,8 @@ type Component struct {
 	lifecycle sync.Mutex
 	rolesSync sync.Mutex
 	issues    issueBook
+	// displayProjects reuses the session tree display's project memberships (display_cache.go).
+	displayProjects displayProjectsCache
 }
 
 // New constructs a projects Component backed by host. A nil host is a defect.

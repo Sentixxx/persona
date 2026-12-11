@@ -60,6 +60,20 @@ func scanProject(row interface{ Scan(...any) error }) (assistantwire.ProjectReco
 }
 
 // ListProjects returns every project in ID order, including archived projects.
+// DisplayVersion fingerprints the tables a session tree's project memberships read besides the graph listing:
+// filings, import removals, To-do links and To-dos, and the tree rows. Any insert, update or delete changes a
+// table's row count or the sum of its tuples' (ctid, xmin) hashes.
+func (s ProjectStore) DisplayVersion(ctx context.Context) (string, error) {
+	fingerprint := func(table string) string {
+		return `(SELECT count(*)::text || '/' || coalesce(sum(hashtextextended(ctid::text || ':' || xmin::text, 0)), 0)::text FROM ` + table + `)`
+	}
+	var v string
+	err := s.pool.QueryRow(ctx, `SELECT concat_ws(':', `+fingerprint("session_tree_attachments")+`, `+
+		fingerprint("project_import_removals")+`, `+fingerprint("task_links")+`, `+fingerprint("todos")+`, `+
+		fingerprint("session_tree_nodes")+`)`).Scan(&v)
+	return v, err
+}
+
 func (s ProjectStore) ListProjects(ctx context.Context) ([]assistantwire.ProjectRecord, error) {
 	return listProjects(ctx, s.pool)
 }
