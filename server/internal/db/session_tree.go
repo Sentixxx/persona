@@ -446,6 +446,42 @@ func (d *DB) SessionTreeGet(ctx context.Context, machine, session string) (*prot
 }
 
 // SessionTreeListByRoot lists all nodes sharing (rootMachine, rootSession).
+// SessionTreeListByRoots is SessionTreeListByRoot for many roots in one query: each root's nodes, in the same order
+// SessionTreeListByRoot gives them (depth, then creation), keyed by the trimmed root key. A root without nodes is absent.
+func (d *DB) SessionTreeListByRoots(ctx context.Context, roots []sessiontree.NodeKey) (map[sessiontree.NodeKey][]proto.SessionTreeNode, error) {
+	out := make(map[sessiontree.NodeKey][]proto.SessionTreeNode, len(roots))
+	if len(roots) == 0 {
+		return out, nil
+	}
+	machines, sessions := make([]string, 0, len(roots)), make([]string, 0, len(roots))
+	seen := make(map[sessiontree.NodeKey]bool, len(roots))
+	for _, r := range roots {
+		k := sessiontree.NodeKey{MachineID: strings.TrimSpace(r.MachineID), SessionID: strings.TrimSpace(r.SessionID)}
+		if !seen[k] {
+			seen[k] = true
+			machines, sessions = append(machines, k.MachineID), append(sessions, k.SessionID)
+		}
+	}
+	rows, err := d.pool.Query(ctx, `SELECT `+sessionTreeCols+` FROM session_tree_nodes
+		WHERE (root_machine, root_session) IN (SELECT * FROM unnest($1::text[], $2::text[]))
+		ORDER BY root_machine, root_session, depth ASC, created_at ASC`, machines, sessions)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		n, ok, err := scanSessionTreeNode(rows)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			k := sessiontree.NodeKey{MachineID: n.RootMachineID, SessionID: n.RootSessionID}
+			out[k] = append(out[k], n)
+		}
+	}
+	return out, rows.Err()
+}
+
 func (d *DB) SessionTreeListByRoot(ctx context.Context, rootMachine, rootSession string) ([]proto.SessionTreeNode, error) {
 	rows, err := d.pool.Query(ctx, `SELECT `+sessionTreeCols+` FROM session_tree_nodes
 		WHERE root_machine=$1 AND root_session=$2 ORDER BY depth ASC, created_at ASC`,

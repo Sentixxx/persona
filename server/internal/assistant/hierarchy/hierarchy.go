@@ -165,6 +165,34 @@ func (c *Component) Get(ctx context.Context, machine, session string) (proto.Ses
 	return view, err
 }
 
+// rootsLister lists many roots' nodes in one read (db.DB); stores without it are read root by root.
+type rootsLister interface {
+	SessionTreeListByRoots(context.Context, []sessiontree.NodeKey) (map[sessiontree.NodeKey][]proto.SessionTreeNode, error)
+}
+
+// listByRoots is the nodes of each root in roots, in that order, as SessionTreeListByRoot per root would give them.
+func listByRoots(ctx context.Context, st Store, roots []sessiontree.NodeKey) ([]proto.SessionTreeNode, error) {
+	var out []proto.SessionTreeNode
+	if batch, ok := st.(rootsLister); ok {
+		byRoot, err := batch.SessionTreeListByRoots(ctx, roots)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range roots {
+			out = append(out, byRoot[sessiontree.NodeKey{MachineID: strings.TrimSpace(r.MachineID), SessionID: strings.TrimSpace(r.SessionID)}]...)
+		}
+		return out, nil
+	}
+	for _, r := range roots {
+		nodes, err := st.SessionTreeListByRoot(ctx, r.MachineID, r.SessionID)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, nodes...)
+	}
+	return out, nil
+}
+
 // Project returns the server-projected forest for the given query options.
 func (c *Component) Project(ctx context.Context, opts proto.SessionTreeQuery) (proto.SessionTreeListResponse, error) {
 	st := c.Store()
@@ -180,19 +208,16 @@ func (c *Component) Project(ctx context.Context, opts proto.SessionTreeQuery) (p
 	if err != nil {
 		return proto.SessionTreeListResponse{}, err
 	}
-	var persisted []proto.SessionTreeNode
+	keys := make([]sessiontree.NodeKey, 0, len(roots)+1)
 	if root.SessionID != "" {
-		persisted, err = st.SessionTreeListByRoot(ctx, root.MachineID, root.SessionID)
-		if err != nil {
-			return proto.SessionTreeListResponse{}, err
-		}
+		keys = append(keys, root)
 	}
 	for _, r := range roots {
-		nodes, err := st.SessionTreeListByRoot(ctx, r.RootMachineID, r.RootSessionID)
-		if err != nil {
-			return proto.SessionTreeListResponse{}, err
-		}
-		persisted = append(persisted, nodes...)
+		keys = append(keys, sessiontree.NodeKey{MachineID: r.RootMachineID, SessionID: r.RootSessionID})
+	}
+	persisted, err := listByRoots(ctx, st, keys)
+	if err != nil {
+		return proto.SessionTreeListResponse{}, err
 	}
 	live := c.liveFleetSessions()
 	memberships := c.projectDecorations(ctx, persisted)
@@ -224,18 +249,18 @@ func (c *Component) ListByTodoProjected(ctx context.Context, todoID string) (pro
 		return proto.SessionTreeTodoResponse{}, err
 	}
 	seenRoot := make(map[sessiontree.NodeKey]bool, len(bound))
-	var persisted []proto.SessionTreeNode
+	var rootKeys []sessiontree.NodeKey
 	for _, n := range bound {
 		rk := sessiontree.NodeKey{MachineID: n.RootMachineID, SessionID: n.RootSessionID}
 		if seenRoot[rk] {
 			continue
 		}
 		seenRoot[rk] = true
-		nodes, err := st.SessionTreeListByRoot(ctx, rk.MachineID, rk.SessionID)
-		if err != nil {
-			return proto.SessionTreeTodoResponse{}, err
-		}
-		persisted = append(persisted, nodes...)
+		rootKeys = append(rootKeys, rk)
+	}
+	persisted, err := listByRoots(ctx, st, rootKeys)
+	if err != nil {
+		return proto.SessionTreeTodoResponse{}, err
 	}
 	live := c.liveFleetSessions()
 	memberships := c.projectDecorations(ctx, persisted)
