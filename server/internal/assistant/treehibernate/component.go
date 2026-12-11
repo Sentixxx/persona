@@ -1567,10 +1567,25 @@ func listGraphTreeNodes(ctx context.Context, g nodegraph.Reader) ([]proto.Sessio
 }
 
 // hibernationReconcileCandidate reports whether a stored tree payload may be hibernating or have a pending handover:
-// it names either key at all (true values are always written; JSON escapes quotes inside strings, and a key that
-// is present but false is decoded and filtered as before).
+// a superset of the payloads that decode with either flag set. The JSON decoder matches keys case-insensitively and
+// reads \u escapes, so any payload with an escape is kept, and the words are searched ignoring ASCII case (neither
+// word has a letter with a non-ASCII case fold). A payload that names a key holding false is decoded and filtered
+// as before.
 func hibernationReconcileCandidate(meta []byte) bool {
-	return bytes.Contains(meta, []byte(`"hibernating"`)) || bytes.Contains(meta, []byte(`"handover_pending"`))
+	if bytes.Contains(meta, []byte(`\u`)) {
+		return true
+	}
+	// Both words start with h: compare only where an h or H stands (c|0x20 is 'h' for those two bytes alone).
+	for i, c := range meta {
+		if c|0x20 == 'h' && (hasPrefixFoldASCII(meta[i:], "hibernating") || hasPrefixFoldASCII(meta[i:], "handover_pending")) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasPrefixFoldASCII(s []byte, word string) bool {
+	return len(s) >= len(word) && bytes.EqualFold(s[:len(word)], []byte(word))
 }
 
 // listGraphTreeNodesWhere decodes only the nodes whose raw payload keep accepts (all when keep is nil).
