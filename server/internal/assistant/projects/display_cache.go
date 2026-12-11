@@ -1,6 +1,7 @@
 package projects
 
 import (
+	"cmp"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -41,6 +42,12 @@ type displayProjectsCache struct {
 // the live rows apart from fields that change on every push, the project records, and the store's fingerprint of
 // the filing, removal, To-do link, To-do and tree tables. A store without that fingerprint is never cached.
 func (c *Component) displaySessionTreeProjects(ctx context.Context, live []proto.Session) (map[sessiontree.NodeKey]proto.SessionTreeProject, error) {
+	// The live list comes from a map: give it one order for both the key and the projection, so equal rows key
+	// equal and the cached result is one the same input could have produced.
+	live = slices.Clone(live)
+	slices.SortStableFunc(live, func(a, b proto.Session) int {
+		return cmp.Or(cmp.Compare(a.MachineID, b.MachineID), cmp.Compare(a.SessionID, b.SessionID))
+	})
 	g := c.host.Graph()
 	store := displayProjectsStore(c)
 	// The fingerprint is read before the data the memberships are computed from: a write in between is computed

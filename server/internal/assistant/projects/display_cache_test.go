@@ -70,6 +70,13 @@ func TestDisplaySessionTreeProjectsReusesWhileInputsUnchanged(t *testing.T) {
 	if !same(first, get()) {
 		t.Fatal("a live status change recomputed")
 	}
+	// The same rows in another order (the live list is built from a map) key the same.
+	live = append(live, proto.Session{MachineID: "a-box", SessionID: "other", LastText: "x"})
+	before := get()
+	live[0], live[1] = live[1], live[0]
+	if !same(before, get()) {
+		t.Fatal("reordered live rows recomputed")
+	}
 	step := func(name string, change func()) {
 		t.Helper()
 		before := get()
