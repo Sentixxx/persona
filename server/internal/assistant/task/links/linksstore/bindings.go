@@ -12,17 +12,16 @@ import (
 )
 
 // Host is the transaction-bound persistence port for execution bindings. The caller
-// owns the transaction, including node creation and the compatibility projection.
+// owns the transaction, including node creation and the agent snapshot.
 type Host interface {
 	ResolveNode(context.Context, sessiontree.NodeKey, db.TodoAgentRow) (sessiontree.NodeKey, error)
 	Lookup(context.Context, string, string, string) (db.TaskLinkRow, error)
-	SaveBinding(context.Context, db.TaskLinkRow, bool) error
+	SaveBinding(context.Context, db.TaskLinkRow, db.TodoAgentRow, bool) error
 	NewLinkID() string
 	BindingTime() time.Time
 }
 
-// SyncTodoNodeBinding is the database callback shared by all dispatch and legacy
-// projection writes. Registration is automatic even though its provenance is binding.
+// SyncTodoNodeBinding is the database callback shared by dispatch and membership changes. Registration is automatic even though its provenance is binding.
 func (Policy) SyncTodoNodeBinding(ctx context.Context, host db.TodoNodeBindingStore, key sessiontree.NodeKey, source db.TodoAgentRow, automatic bool) error {
 	if source.ReleasedAt != nil || source.DismissedAt != nil {
 		return unbindTodoNode(ctx, host, source.TodoID, key, db.TaskLinkDelivery(), source)
@@ -97,5 +96,5 @@ func writeTodoNode(ctx context.Context, host Host, todoID string, key sessiontre
 	if source.Title != "" {
 		link.Label = source.Title
 	}
-	return host.SaveBinding(ctx, link, automatic)
+	return host.SaveBinding(ctx, link, source, automatic)
 }

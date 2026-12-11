@@ -85,7 +85,7 @@ func TestTodoDirectionID(t *testing.T) {
 		}
 	}
 
-	// Attach an active agent to verify EditTodo on DirectionID never touches todo_agents or origin.
+	// Attach an active agent to verify EditTodo on DirectionID never touches agent bindings or origin.
 	if _, err := d.LinkTodoAgentWithSource(ctx, "todo_dir_explicit", "m1", "sess_running", "Worker", "/repo", "claude", "", "manual", "", base.Add(10*time.Second)); err != nil {
 		t.Fatalf("LinkTodoAgentWithSource: %v", err)
 	}
@@ -122,7 +122,7 @@ func TestTodoDirectionID(t *testing.T) {
 		t.Fatalf("ListAllTodoAgents: %v", err)
 	}
 	if len(agents) != 1 || agents[0].TodoID != "todo_dir_explicit" || agents[0].SessionID != "sess_running" || agents[0].ReleasedAt != nil {
-		t.Fatalf("EditTodo direction_id mutated todo_agents: %+v", agents)
+		t.Fatalf("EditTodo direction_id mutated agent bindings: %+v", agents)
 	}
 }
 

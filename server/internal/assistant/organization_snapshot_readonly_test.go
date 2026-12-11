@@ -15,7 +15,7 @@ import (
 func orgDatabaseRows(t *testing.T, database *db.DB) map[string]string {
 	t.Helper()
 	out := map[string]string{}
-	for _, table := range []string{"todos", "todo_agents", "todo_supervision", "settings", "task_plans", "task_briefs", "task_brief_todos", "assistant_feed"} {
+	for _, table := range []string{"todos", "task_links", "todo_supervision", "settings", "task_plans", "task_briefs", "task_brief_todos", "assistant_feed"} {
 		var rows string
 		query := `SELECT coalesce(jsonb_agg(to_jsonb(entry) ORDER BY to_jsonb(entry)), '[]'::jsonb)::text FROM ` + table + ` AS entry`
 		if err := database.QueryRow(context.Background(), query).Scan(&rows); err != nil {

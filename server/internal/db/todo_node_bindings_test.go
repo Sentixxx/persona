@@ -14,32 +14,49 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// assertTodoNodeBindings checks both directions, including persistent keys whose
-// current runtime handle differs from the key used by compatibility readers.
+// assertTodoNodeBindings compares the open governed links with the active
+// public projection and checks that retired links leave no execution edges.
 func assertTodoNodeBindings(t *testing.T, d *DB) {
 	t.Helper()
-	var missingAgents, missingLinks int
-	err := d.pool.QueryRow(t.Context(), `WITH pairs AS (
-  SELECT a.todo_id,a.machine_id,a.session_id,
-   COALESCE(n.machine_id,a.machine_id)||'/'||COALESCE(n.session_id,a.session_id) AS ref
-  FROM todo_agents a LEFT JOIN LATERAL (
-   SELECT machine_id,session_id FROM session_tree_nodes n
-   WHERE (n.machine_id=a.machine_id AND n.session_id=a.session_id)
-    OR (n.resume_handle=a.session_id AND (n.machine_id=a.machine_id OR n.runtime_machine=a.machine_id))
-    OR EXISTS (SELECT 1 FROM task_links l WHERE l.kind='session_tree_node'
-        AND l.external_ref=n.machine_id||'/'||n.session_id
-        AND l.meta_json->>'agent_machine_id'=a.machine_id AND l.meta_json->>'agent_session_id'=a.session_id)
-   ORDER BY (n.machine_id=a.machine_id AND n.session_id=a.session_id) DESC,
-    (n.resume_handle=a.session_id AND (n.machine_id=a.machine_id OR n.runtime_machine=a.machine_id)) DESC,(successor_ref='') DESC,updated_at DESC LIMIT 1
-  ) n ON true WHERE a.released_at IS NULL
- ), active AS (
-  SELECT task_id,external_ref FROM task_links WHERE kind='session_tree_node'
-   AND role='delivery' AND state='confirmed' AND NULLIF(meta_json->>'released_at','') IS NULL
- )
- SELECT (SELECT count(*) FROM pairs a WHERE NOT EXISTS (SELECT 1 FROM active l WHERE l.task_id=a.todo_id AND l.external_ref=a.ref)),
-  (SELECT count(*) FROM active l WHERE NOT EXISTS (SELECT 1 FROM pairs a WHERE l.task_id=a.todo_id AND l.external_ref=a.ref))`).Scan(&missingAgents, &missingLinks)
-	if err != nil || missingAgents != 0 || missingLinks != 0 {
-		t.Fatalf("binding invariant: agents missing links=%d, links missing agents=%d, err=%v", missingAgents, missingLinks, err)
+	ctx := t.Context()
+	rows, err := d.pool.Query(ctx, `SELECT l.task_id,`+todoAgentMachineSQL+`,`+todoAgentSessionSQL+`
+ FROM task_links l WHERE l.kind='session_tree_node' AND l.role='delivery' AND l.state='confirmed'
+ AND NULLIF(l.meta_json->>'released_at','') IS NULL AND NULLIF(l.meta_json->>'dismissed_at','') IS NULL`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	open := map[[3]string]bool{}
+	for rows.Next() {
+		var key [3]string
+		if err := rows.Scan(&key[0], &key[1], &key[2]); err != nil {
+			rows.Close()
+			t.Fatal(err)
+		}
+		if open[key] {
+			rows.Close()
+			t.Fatalf("duplicate open runtime membership: %v", key)
+		}
+		open[key] = true
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	projected, err := d.ListAllTodoAgents(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range projected {
+		if a.ReleasedAt != nil || a.DismissedAt != nil {
+			continue
+		}
+		key := [3]string{a.TodoID, a.MachineID, a.SessionID}
+		if !open[key] {
+			t.Fatalf("projected member has no open governed delivery: %+v", a)
+		}
+		delete(open, key)
+	}
+	if len(open) != 0 {
+		t.Fatalf("open governed deliveries missing from the projection: %v", open)
 	}
 	var staleEdges int
 	if err := d.pool.QueryRow(t.Context(), `SELECT count(*) FROM connections c JOIN task_links l
@@ -146,9 +163,10 @@ func TestTodoNodeOwnerTombstoneBlocksRegistration(t *testing.T) {
 	if err != nil || before.State != "rejected" || before.RejectedAt == nil || !bindingReleased(before.MetaJSON) {
 		t.Fatalf("tombstone=%+v, err=%v", before, err)
 	}
-	// Workspace fanout may remove its compatibility row. The durable tombstone,
-	// rather than the presence of that row, must still block registration.
-	if _, err := d.pool.Exec(ctx, `DELETE FROM todo_agents WHERE todo_id='first' AND machine_id='computer' AND session_id='worker'`); err != nil {
+	// A durable tombstone still blocks registration if workspace maintenance
+	// has hidden its projected membership.
+	if _, err := d.pool.Exec(ctx, `UPDATE task_links SET meta_json=jsonb_set(meta_json,'{agent_snapshot,projection_removed}','true')
+ WHERE task_id='first' AND kind='session_tree_node' AND external_ref='computer/worker'`); err != nil {
 		t.Fatal(err)
 	}
 	if err := d.Transaction(ctx, func(tx pgx.Tx) error {
@@ -301,10 +319,10 @@ func TestTodoNodeBindingRollsBackWithNodeCreation(t *testing.T) {
 	if _, err := d.SessionTreeSpawnChild(ctx, proto.SessionTreeSpawnRequest{ParentMachineID: "computer", ParentSessionID: "parent", MachineID: "computer", SessionID: "child", Title: "Child", TodoID: "task"}); err == nil || !strings.Contains(err.Error(), "binding write refused") {
 		t.Fatalf("expected injected binding failure, got %v", err)
 	}
-	var nodes, agents, links int
+	var nodes, links int
 	if err := d.pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM session_tree_nodes WHERE session_id='child'),
-  (SELECT count(*) FROM todo_agents),(SELECT count(*) FROM task_links)`).Scan(&nodes, &agents, &links); err != nil || nodes != 0 || agents != 0 || links != 0 {
-		t.Fatalf("non-atomic binding: nodes=%d agents=%d links=%d, err=%v", nodes, agents, links, err)
+  (SELECT count(*) FROM task_links)`).Scan(&nodes, &links); err != nil || nodes != 0 || links != 0 {
+		t.Fatalf("non-atomic binding: nodes=%d links=%d, err=%v", nodes, links, err)
 	}
 }
 
@@ -410,8 +428,10 @@ func TestTodoNodeHistoricalAliasWorkspaceRenamePreservesLiveBinding(t *testing.T
 	}
 	var live, history bool
 	if err := d.pool.QueryRow(ctx, `SELECT
-	EXISTS(SELECT 1 FROM todo_agents WHERE todo_id='task' AND session_id='h' AND released_at IS NULL AND dismissed_at IS NULL AND source='manual'),
-	EXISTS(SELECT 1 FROM todo_agents WHERE todo_id='task' AND session_id='d' AND released_at IS NOT NULL AND via='m/new')`).Scan(&live, &history); err != nil || !live || !history {
+	meta_json @> '{"agent_session_id":"h","source":"manual"}' AND state='confirmed'
+	  AND meta_json->>'released_at' IS NULL AND meta_json->>'dismissed_at' IS NULL,
+	meta_json->'agent_history' @> '[{"session_id":"d","via":"m/new"}]'
+	FROM task_links WHERE task_id='task' AND kind='session_tree_node' AND external_ref='m/d'`).Scan(&live, &history); err != nil || !live || !history {
 		t.Fatalf("live=%v history=%v err=%v", live, history, err)
 	}
 	// History display provenance follows the workspace rename while current
@@ -454,8 +474,9 @@ func TestTodoNodeGenericEditsPreserveHandleIdentityThroughRejection(t *testing.T
 		}
 		var previousReleased, nextActive bool
 		if err := tx.QueryRow(ctx, `SELECT
-          EXISTS(SELECT 1 FROM todo_agents WHERE todo_id='task' AND session_id='d' AND released_at IS NOT NULL),
-          EXISTS(SELECT 1 FROM todo_agents WHERE todo_id='task' AND session_id='h' AND released_at IS NULL)`).Scan(&previousReleased, &nextActive); err != nil {
+          EXISTS(SELECT 1 FROM jsonb_array_elements(meta_json->'agent_history') a WHERE a->>'session_id'='d' AND a->>'released_at' IS NOT NULL),
+          meta_json->>'agent_session_id'='h' AND state='confirmed' AND meta_json->>'released_at' IS NULL
+          FROM task_links WHERE task_id='task' AND kind='session_tree_node' AND external_ref='m/d'`).Scan(&previousReleased, &nextActive); err != nil {
 			return err
 		}
 		if !previousReleased || !nextActive {
@@ -468,8 +489,9 @@ func TestTodoNodeGenericEditsPreserveHandleIdentityThroughRejection(t *testing.T
 	}
 	var originalActive, rollbackClean bool
 	if err := d.pool.QueryRow(ctx, `SELECT
-      EXISTS(SELECT 1 FROM todo_agents WHERE todo_id='task' AND session_id='d' AND released_at IS NULL),
-      NOT EXISTS(SELECT 1 FROM todo_agents WHERE todo_id='task' AND session_id='h')`).Scan(&originalActive, &rollbackClean); err != nil || !originalActive || !rollbackClean {
+      meta_json->>'agent_session_id'='d' AND state='confirmed' AND meta_json->>'released_at' IS NULL,
+      NOT COALESCE(meta_json->'agent_history' @> '[{"session_id":"h"}]',false)
+      FROM task_links WHERE task_id='task' AND kind='session_tree_node' AND external_ref='m/d'`).Scan(&originalActive, &rollbackClean); err != nil || !originalActive || !rollbackClean {
 		t.Fatalf("projection handoff escaped rollback: original=%v clean=%v err=%v", originalActive, rollbackClean, err)
 	}
 	if _, err := d.LinkTodoAgent(ctx, "task", "m", "h", "Work", "/work", "codex", "", at.Add(time.Second)); err != nil {
@@ -481,7 +503,9 @@ func TestTodoNodeGenericEditsPreserveHandleIdentityThroughRejection(t *testing.T
 		t.Fatal(err)
 	}
 	var history bool
-	if err := d.pool.QueryRow(ctx, `SELECT released_at IS NOT NULL FROM todo_agents WHERE todo_id='task' AND session_id='d'`).Scan(&history); err != nil || !history {
+	if err := d.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM jsonb_array_elements(meta_json->'agent_history') a
+ WHERE a->>'session_id'='d' AND a->>'released_at' IS NOT NULL)
+ FROM task_links WHERE task_id='task' AND kind='session_tree_node' AND external_ref='m/d'`).Scan(&history); err != nil || !history {
 		t.Fatalf("previous projection was not retired: %v %v", history, err)
 	}
 	for _, meta := range []json.RawMessage{nil, json.RawMessage(`{"agent_machine_id":"spoof","agent_session_id":"spoof","linked_at":"2000-01-01T00:00:00Z","source":"space","via":"m/old","start_error":"spoof","annotation":true}`)} {
@@ -534,11 +558,13 @@ func TestTodoNodeGenericEditsPreserveHandleIdentityThroughRejection(t *testing.T
 	}
 	reopened := connectTestDB(t)
 	var active int
-	if err := reopened.pool.QueryRow(ctx, `SELECT count(*) FROM todo_agents WHERE todo_id='task' AND released_at IS NULL`).Scan(&active); err != nil || active != 0 {
+	if err := reopened.pool.QueryRow(ctx, `SELECT count(*) FROM task_links WHERE task_id='task' AND kind='session_tree_node'
+ AND state='confirmed' AND role='delivery' AND meta_json->>'released_at' IS NULL`).Scan(&active); err != nil || active != 0 {
 		t.Fatalf("tombstone left active projection after reopen: %d %v", active, err)
 	}
 	var dismissed bool
-	if err := reopened.pool.QueryRow(ctx, `SELECT dismissed_at IS NOT NULL FROM todo_agents WHERE todo_id='task' AND session_id='h'`).Scan(&dismissed); err != nil || !dismissed {
+	if err := reopened.pool.QueryRow(ctx, `SELECT state='rejected' AND meta_json->>'agent_session_id'='h' AND meta_json->>'dismissed_at' IS NOT NULL
+ FROM task_links WHERE task_id='task' AND kind='session_tree_node' AND external_ref='m/d'`).Scan(&dismissed); err != nil || !dismissed {
 		t.Fatalf("live handle escaped dismissal: %v %v", dismissed, err)
 	}
 	assertTodoNodeBindings(t, reopened)

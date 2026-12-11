@@ -12,19 +12,10 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// TodoAgentSource is a compatibility row with its canonical durable node reference.
-// It is consulted only if that task/node has no governed link.
-type TodoAgentSource struct {
-	TodoAgentRow
-	NodeRef string
-}
-
 // TodoAgentProjection is the consistent input to the manager's agent read model.
 type TodoAgentProjection struct {
-	Links  []TaskLinkRow
-	Nodes  []proto.SessionTreeNode
-	Legacy []TodoAgentSource
-	Owners []TodoNodeExecution
+	Links []TaskLinkRow
+	Nodes []proto.SessionTreeNode
 }
 
 // TodoNodeExecution is the guard-bearing portion of a governed binding. Display
@@ -36,36 +27,22 @@ type TodoNodeExecution struct {
 	Valid, Active, Quarantined            bool
 }
 
-// TodoAgentProjectionResult separates unresolved compatibility candidates from
-// projected rows so healthy reads never resolve aliases one legacy row at a time.
+// TodoAgentProjectionResult reports the projected membership and degraded records.
 type TodoAgentProjectionResult struct {
 	Agents           []TodoAgentRow
-	Unresolved       []TodoAgentSource
-	Fallbacks        int
 	MalformedLinks   int
 	QuarantinedTasks []string
 }
 
-var todoAgentFallbacks atomic.Uint64
 var todoAgentMalformedLinks atomic.Uint64
-var todoAgentAliasResolutions atomic.Uint64
 var todoAgentProjectionLinksRead atomic.Uint64
 
-// TodoAgentProjectionLinksRead counts full projection records materialized,
-// excluding skinny competing-owner records used by scoped refreshes.
+// TodoAgentProjectionLinksRead counts full projection records materialized.
 func TodoAgentProjectionLinksRead() uint64 { return todoAgentProjectionLinksRead.Load() }
 
 // TodoAgentProjectionMalformedLinks counts records with degraded display or
 // quarantined execution metadata, without failing the task list.
 func TodoAgentProjectionMalformedLinks() uint64 { return todoAgentMalformedLinks.Load() }
-
-// TodoAgentProjectionAliasResolutions counts only missing-link candidates whose
-// canonical runtime identity needed a database lookup.
-func TodoAgentProjectionAliasResolutions() uint64 { return todoAgentAliasResolutions.Load() }
-
-// TodoAgentProjectionFallbacks counts compatibility rows used because a governed
-// link was missing. Repeated reads count again; this is a drift signal, not a gauge.
-func TodoAgentProjectionFallbacks() uint64 { return todoAgentFallbacks.Load() }
 
 // ListAllTodoAgents reads the governed agent projection, including retained history.
 // Every cache, report and tool using this port sees the same membership rules.
@@ -79,211 +56,114 @@ func (d *DB) ListAllTodoAgents(ctx context.Context) ([]TodoAgentRow, error) {
 	return agents, err
 }
 
-const todoAgentProjectionLinksQuery = `SELECT ` + taskLinkColumns + ` FROM task_links
- WHERE kind='session_tree_node' ORDER BY task_id,external_ref,id`
+const todoAgentProjectionLinksQuery = `SELECT ` + taskLinkColumns + ` FROM task_links l
+ WHERE kind='session_tree_node'`
 
-// Resolve node references through the composite primary key, not a concatenated
-// expression on every node. EXISTS also avoids duplicating historical nodes.
+const todoAgentProjectionOrder = ` ORDER BY task_id,created_at,external_ref,id`
+
+// The composite primary key bounds node metadata reads to the selected links.
 const todoAgentProjectionNodesQuery = `SELECT machine_id,session_id,title,workspace_path,workspace_base_cwd,workspace_engine,resume_handle,runtime_machine
- FROM session_tree_nodes n WHERE EXISTS (SELECT 1 FROM task_links l
-  WHERE l.kind='session_tree_node' AND n.machine_id=split_part(l.external_ref,'/',1)
-   AND n.session_id=substr(l.external_ref,strpos(l.external_ref,'/')+1))`
-
-const todoAgentProjectionScopedLinksQuery = `SELECT ` + taskLinkColumns + ` FROM task_links
- WHERE kind='session_tree_node' AND task_id=ANY($1::text[]) ORDER BY task_id,external_ref,id`
-
-const todoAgentProjectionScopedNodesQuery = `SELECT machine_id,session_id,title,workspace_path,workspace_base_cwd,workspace_engine,resume_handle,runtime_machine
- FROM session_tree_nodes n WHERE EXISTS (SELECT 1 FROM task_links l
-  WHERE l.kind='session_tree_node' AND l.task_id=ANY($1::text[])
-   AND n.machine_id=split_part(l.external_ref,'/',1) AND n.session_id=substr(l.external_ref,strpos(l.external_ref,'/')+1))`
+ FROM session_tree_nodes JOIN (
+  SELECT DISTINCT split_part(ref,'/',1) AS machine_id,substr(ref,strpos(ref,'/')+1) AS session_id
+  FROM unnest($1::text[]) AS refs(ref)
+ ) selected USING (machine_id,session_id)`
 
 const todoAgentExecutionJSON = `CASE WHEN jsonb_typeof(meta_json)='object'
  THEN meta_json-ARRAY['agent_snapshot','agent_history','agent_projection_prior_annotations'] ELSE meta_json END`
 
-const todoAgentProjectionOwnersQuery = `SELECT id,task_id,external_ref,created_at,updated_at,` + todoAgentExecutionJSON + ` FROM task_links
- WHERE kind='session_tree_node' AND role='delivery' AND state='confirmed'
- AND external_ref=ANY($1::text[]) AND NOT(task_id=ANY($2::text[]))`
+// Runtime identity defaults to the durable key when the writer metadata omits it.
+const todoAgentMachineSQL = `COALESCE(NULLIF(l.meta_json->>'agent_machine_id',''),split_part(l.external_ref,'/',1))`
+const todoAgentSessionSQL = `COALESCE(NULLIF(l.meta_json->>'agent_session_id',''),substr(l.external_ref,strpos(l.external_ref,'/')+1))`
 
-// Keep this identical to the original reader. It had no ORDER BY: its observed
-// row sequence breaks agent timestamp ties in the unchanged wire formatter.
-const todoAgentProjectionLegacyQuery = `SELECT todo_id, machine_id, session_id, linked_at, released_at, title, cwd, agent, start_error, source, via, dismissed_at FROM todo_agents`
+// A pair can also appear as a retired runtime identity. The projection still
+// decides visibility, validation, deduplication and lifecycle.
+const todoAgentIdentityMatchSQL = `((` + todoAgentMachineSQL + `,` + todoAgentSessionSQL + `)=(k.machine,k.session)
+ OR l.meta_json->'agent_history' @> jsonb_build_array(jsonb_build_object('machine_id',k.machine,'session_id',k.session)))`
+
+// Visible history includes ordinary releases and tombstones as well as retired
+// aliases. Workspace removals retain a governed record while hiding its row.
+const todoAgentHistorySQL = `jsonb_array_elements(CASE WHEN jsonb_typeof(l.meta_json->'agent_history')='array'
+ THEN l.meta_json->'agent_history' ELSE '[]'::jsonb END)`
+
+const todoAgentHasProjectionSQL = `(l.role='delivery' OR (jsonb_typeof(l.meta_json->'agent_snapshot')='object'
+ AND (l.meta_json#>>'{agent_snapshot,projection_removed}'='true'
+   OR (l.meta_json#>>'{agent_snapshot,machine_id}'<>'' AND l.meta_json#>>'{agent_snapshot,session_id}'<>''))))`
+
+const todoAgentVisibleSQL = todoAgentHasProjectionSQL + `
+ AND (l.meta_json#>>'{agent_snapshot,projection_removed}' IS DISTINCT FROM 'true'
+   OR (l.role='delivery' AND l.state='confirmed' AND NULLIF(l.meta_json->>'released_at','') IS NULL
+       AND NULLIF(l.meta_json->>'dismissed_at','') IS NULL))`
+
+const todoAgentVisibleHistorySQL = todoAgentHasProjectionSQL + ` AND a->>'projection_removed' IS DISTINCT FROM 'true'
+ AND a->>'machine_id' <> '' AND a->>'session_id' <> ''
+ AND (a->>'machine_id',a->>'session_id')<>(` + todoAgentMachineSQL + `,` + todoAgentSessionSQL + `)`
+
+// SQL consumers use the projection's rows for ranking and joining with their
+// own data. Marshal an empty recordset as an array as well.
+func todoAgentRecordset(rows []TodoAgentRow) ([]byte, error) {
+	if rows == nil {
+		rows = []TodoAgentRow{}
+	}
+	return json.Marshal(rows)
+}
 
 func projectedTodoAgentsTx(ctx context.Context, tx pgx.Tx, ids []string) ([]TodoAgentRow, error) {
+	if ids == nil {
+		return projectTodoAgentLinksTx(ctx, tx, "")
+	}
+	return projectTodoAgentLinksTx(ctx, tx, ` AND task_id=ANY($1::text[])`, ids)
+}
+
+func projectedTodoAgentsForSessionsTx(ctx context.Context, tx pgx.Tx, machines, sessions []string) ([]TodoAgentRow, error) {
+	if len(machines) == 0 {
+		return nil, nil
+	}
+	return projectTodoAgentLinksTx(ctx, tx, ` AND EXISTS (
+  SELECT 1 FROM unnest($1::text[],$2::text[]) AS k(machine,session) WHERE `+todoAgentIdentityMatchSQL+`)`, machines, sessions)
+}
+
+func projectTodoAgentLinksTx(ctx context.Context, tx pgx.Tx, filter string, args ...any) ([]TodoAgentRow, error) {
 	writer := todoNodeBindingWriter.Load()
 	if writer == nil {
 		return nil, errors.New("todo node binding projection is not installed")
 	}
-	var input TodoAgentProjection
-	// Ownership is global even for a scoped cache refresh: another task's binding
-	// must prevent this task's legacy-only alias from becoming an execution owner.
-	linksQuery, args := todoAgentProjectionLinksQuery, []any{}
-	if ids != nil {
-		linksQuery = todoAgentProjectionScopedLinksQuery
-		args = []any{ids}
-	}
-	rows, err := tx.Query(ctx, linksQuery, args...)
+	rows, err := tx.Query(ctx, todoAgentProjectionLinksQuery+filter+todoAgentProjectionOrder, args...)
 	if err != nil {
 		return nil, err
 	}
-	input.Links, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (TaskLinkRow, error) { return scanTaskLink(row) })
+	links, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (TaskLinkRow, error) { return scanTaskLink(row) })
 	if err != nil {
 		return nil, err
 	}
-	nodesQuery := todoAgentProjectionNodesQuery
-	if ids != nil {
-		nodesQuery = todoAgentProjectionScopedNodesQuery
+	refs := make([]string, 0, len(links))
+	for _, link := range links {
+		refs = append(refs, link.ExternalRef)
 	}
-	rows, err = tx.Query(ctx, nodesQuery, args...)
-	if err != nil {
-		return nil, err
-	}
-	input.Nodes, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (proto.SessionTreeNode, error) {
-		var n proto.SessionTreeNode
-		err := row.Scan(&n.MachineID, &n.SessionID, &n.Title, &n.Workspace.Path, &n.Workspace.BaseCWD, &n.Workspace.EngineKind, &n.ResumeHandle, &n.RuntimeMachine)
-		return n, err
-	})
-	if err != nil {
-		return nil, err
-	}
-	rows, err = tx.Query(ctx, todoAgentProjectionLegacyQuery)
-	if err != nil {
-		return nil, err
-	}
-	input.Legacy, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (TodoAgentSource, error) {
-		var a TodoAgentSource
-		err := row.Scan(&a.TodoID, &a.MachineID, &a.SessionID, &a.LinkedAt, &a.ReleasedAt, &a.Title, &a.Cwd, &a.Agent, &a.StartError, &a.Source, &a.Via, &a.DismissedAt)
-		return a, err
-	})
-	if err != nil {
-		return nil, err
-	}
-	if ids != nil {
-		wanted := map[string]bool{}
-		for _, id := range ids {
-			wanted[id] = true
+	input := TodoAgentProjection{Links: links}
+	if len(refs) > 0 {
+		rows, err = tx.Query(ctx, todoAgentProjectionNodesQuery, refs)
+		if err != nil {
+			return nil, err
 		}
-		scoped := make([]TodoAgentSource, 0)
-		for _, a := range input.Legacy {
-			if wanted[a.TodoID] {
-				scoped = append(scoped, a)
-			}
+		input.Nodes, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (proto.SessionTreeNode, error) {
+			var n proto.SessionTreeNode
+			err := row.Scan(&n.MachineID, &n.SessionID, &n.Title, &n.Workspace.Path, &n.Workspace.BaseCWD, &n.Workspace.EngineKind, &n.ResumeHandle, &n.RuntimeMachine)
+			return n, err
+		})
+		if err != nil {
+			return nil, err
 		}
-		input.Legacy = scoped
 	}
-	todoAgentProjectionLinksRead.Add(uint64(len(input.Links)))
+	todoAgentProjectionLinksRead.Add(uint64(len(links)))
 	result := (*writer).ProjectTodoAgents(input)
-	if len(result.Unresolved) > 0 {
-		// Only unknown identities reach the lateral resolver. The healthy case does
-		// three batched reads and zero per-row node/alias probes.
-		candidates, err := json.Marshal(result.Unresolved)
-		if err != nil {
-			return nil, err
-		}
-		rows, err = tx.Query(ctx, `SELECT a.todo_id,a.machine_id,a.session_id,
-   COALESCE(n.machine_id,a.machine_id)||'/'||COALESCE(n.session_id,a.session_id)
-   FROM jsonb_to_recordset($1::jsonb) AS a(todo_id text,machine_id text,session_id text)
-   LEFT JOIN LATERAL (`+todoNodeResolutionQuery+`) n ON true`, candidates)
-		if err != nil {
-			return nil, err
-		}
-		type identity struct{ task, machine, session string }
-		refs := map[identity]string{}
-		for rows.Next() {
-			var key identity
-			var ref string
-			if err := rows.Scan(&key.task, &key.machine, &key.session, &ref); err != nil {
-				rows.Close()
-				return nil, err
-			}
-			refs[key] = ref
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return nil, err
-		}
-		for i, a := range input.Legacy {
-			input.Legacy[i].NodeRef = refs[identity{a.TodoID, a.MachineID, a.SessionID}]
-		}
-		todoAgentAliasResolutions.Add(uint64(len(result.Unresolved)))
-		result = (*writer).ProjectTodoAgents(input)
-	}
-	if ids != nil {
-		// Resolve only owners of this refresh's node references, across all tasks.
-		// Other tasks' display/history JSON is never materialized or projected.
-		refs := map[string]bool{}
-		for _, l := range input.Links {
-			refs[l.ExternalRef] = true
-		}
-		for _, a := range input.Legacy {
-			if a.NodeRef != "" {
-				refs[a.NodeRef] = true
-			}
-		}
-		list := make([]string, 0, len(refs))
-		for ref := range refs {
-			list = append(list, ref)
-		}
-		if len(list) > 0 {
-			owners, err := tx.Query(ctx, todoAgentProjectionOwnersQuery, list, ids)
-			if err != nil {
-				return nil, err
-			}
-			for owners.Next() {
-				var l TaskLinkRow
-				if err := owners.Scan(&l.ID, &l.TaskID, &l.ExternalRef, &l.CreatedAt, &l.UpdatedAt, &l.MetaJSON); err != nil {
-					owners.Close()
-					return nil, err
-				}
-				l.Kind, l.State, l.Role = sessionTreeTodoLinkKind, "confirmed", TaskLinkDelivery()
-				input.Owners = append(input.Owners, (*writer).DecodeTodoNodeExecution(l))
-			}
-			owners.Close()
-			if err := owners.Err(); err != nil {
-				return nil, err
-			}
-			result = (*writer).ProjectTodoAgents(input)
-		}
-	}
-	if result.Fallbacks > 0 {
-		count := todoAgentFallbacks.Add(uint64(result.Fallbacks))
-		if count == uint64(result.Fallbacks) || count&(count-1) == 0 {
-			log.Printf("todos: governed agent projection used %d missing-link fallback rows (cumulative=%d)", result.Fallbacks, count)
-		}
-	}
 	if result.MalformedLinks > 0 {
 		count := todoAgentMalformedLinks.Add(uint64(result.MalformedLinks))
 		if count == uint64(result.MalformedLinks) || count&(count-1) == 0 {
 			log.Printf("todos: degraded %d malformed governed agent records (cumulative=%d, quarantined_tasks=%d)", result.MalformedLinks, count, len(result.QuarantinedTasks))
 		}
 	}
-	if ids == nil {
-		return result.Agents, nil
-	}
-	wanted := make(map[string]bool, len(ids))
-	for _, id := range ids {
-		wanted[id] = true
-	}
-	out := make([]TodoAgentRow, 0)
-	for _, a := range result.Agents {
-		if wanted[a.TodoID] {
-			out = append(out, a)
-		}
-	}
-	return out, nil
+	return result.Agents, nil
 }
-
-// Keep canonical alias resolution identical in the writer and read fallback.
-// The lateral form uses a.machine_id/a.session_id; the writer substitutes parameters.
-const todoNodeResolutionQuery = `SELECT machine_id,session_id FROM (
- SELECT machine_id,session_id,0 AS priority,(machine_id=a.machine_id AND session_id=a.session_id) AS exact,
-  (successor_ref='') AS current,updated_at,'' AS id FROM session_tree_nodes
- WHERE (machine_id=a.machine_id AND session_id=a.session_id) OR
-  (resume_handle=a.session_id AND (machine_id=a.machine_id OR runtime_machine=a.machine_id))
- UNION ALL
- SELECT n.machine_id,n.session_id,1,false,(l.state='confirmed' AND NULLIF(l.meta_json->>'released_at','') IS NULL),l.updated_at,l.id
- FROM task_links l JOIN session_tree_nodes n ON n.machine_id=split_part(l.external_ref,'/',1) AND n.session_id=substr(l.external_ref,strpos(l.external_ref,'/')+1)
- WHERE l.kind='session_tree_node' AND l.meta_json->>'agent_machine_id'=a.machine_id AND l.meta_json->>'agent_session_id'=a.session_id
- ) candidates ORDER BY priority,exact DESC,current DESC,updated_at DESC,id LIMIT 1`
 
 // TodoMemberships reads complete memberships for the named tasks, or all tasks
 // when none are named. A single repeatable-read snapshot feeds both cache indexes.

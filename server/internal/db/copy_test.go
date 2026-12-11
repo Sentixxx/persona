@@ -28,7 +28,9 @@ func TestCopyTables(t *testing.T) {
 	for _, q := range []string{
 		`INSERT INTO todos (id, title, notes) VALUES ('t1', '早报', 'a line
 and a tab	and a \ backslash')`,
-		`INSERT INTO todo_agents (todo_id, machine_id, session_id) VALUES ('t1', 'm', 's')`,
+		`INSERT INTO task_links (id,task_id,kind,external_ref,role,state,source_kind,created_at,updated_at)
+ VALUES ('binding','t1','session_tree_node','m/s','delivery','confirmed','binding',now(),now())`,
+		`INSERT INTO todo_agents (todo_id,machine_id,session_id) VALUES ('t1','m','retired')`,
 		`INSERT INTO settings (key, value) VALUES ('assistant', '{"main":"m-1","list":[1,2]}')`,
 		`UPDATE project_ruleset SET revision = 7, rules = '[{"id":"kept"}]'`,
 	} {
@@ -43,8 +45,18 @@ and a tab	and a \ backslash')`,
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rep.Rows["todos"] != 1 || rep.Rows["todo_agents"] != 1 || rep.Rows["settings"] != 1 || rep.Rows["manager_outbox"] != 1 || rep.Rows["project_ruleset"] != 1 {
+	if rep.Rows["todos"] != 1 || rep.Rows["task_links"] != 1 || rep.Rows["settings"] != 1 || rep.Rows["manager_outbox"] != 1 || rep.Rows["project_ruleset"] != 1 {
 		t.Fatalf("copied %v", rep.Rows)
+	}
+	var sourceMirror, destinationMirror int
+	if err := from.pool.QueryRow(ctx, `SELECT count(*) FROM todo_agents`).Scan(&sourceMirror); err != nil {
+		t.Fatal(err)
+	}
+	if err := to.pool.QueryRow(ctx, `SELECT count(*) FROM todo_agents`).Scan(&destinationMirror); err != nil {
+		t.Fatal(err)
+	}
+	if _, copied := rep.Rows["todo_agents"]; copied || sourceMirror != 1 || destinationMirror != 0 {
+		t.Fatalf("database move copied retired rows: source=%d destination=%d", sourceMirror, destinationMirror)
 	}
 	if _, ok, err := to.MovedIn(ctx); err != nil || !ok {
 		t.Fatalf("the copy is not recorded with the data: %v %v", ok, err)

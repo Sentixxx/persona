@@ -742,9 +742,9 @@ func (b *organizationBuild) finishWorkNodes() {
 		if len(work.todoIDs) == 1 {
 			node.Todo = b.link(deeplink.Todo(work.todoIDs[0]))
 		} else if len(work.todoIDs) > 1 {
-			node.Todo = orgNoValue[orgLink](orgUnknown, "multiple_active_task_links", "todo_agents")
-			node.CurrentGoal = orgNoValue[string](orgUnknown, "multiple_active_task_links", "todo_agents")
-			node.OrganizationDirection = orgNoValue[string](orgUnknown, "multiple_active_task_links", "todo_agents")
+			node.Todo = orgNoValue[orgLink](orgUnknown, "multiple_active_task_links", "task_links")
+			node.CurrentGoal = orgNoValue[string](orgUnknown, "multiple_active_task_links", "task_links")
+			node.OrganizationDirection = orgNoValue[string](orgUnknown, "multiple_active_task_links", "task_links")
 		}
 		var updated time.Time
 		source := "todo_agent_link"

@@ -3,7 +3,10 @@ package db
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // TaskEstimateCohort is the authority's classification of a new plan at
@@ -59,17 +62,34 @@ const currentTaskEstimateDispatch = `(
 // cohort. A start rerouted to another machine or repository cannot train that
 // cohort. A failed start, missing link or superseded dispatch supplies no row.
 func (d *DB) AdmitTaskEstimateRound(ctx context.Context, round, plan, todo, session string, c TaskEstimateCohort) error {
-	_, err := d.pool.Exec(ctx, `
-		UPDATE task_estimate_rounds r SET admitted_at = a.linked_at, session_id = a.session_id
-		FROM todo_agents a, task_briefs b
-		WHERE r.round_id = $1 AND r.plan_id = $2 AND r.todo_id = $3
-		  AND r.machine_id = $4 AND r.repository = $6 AND r.admitted_at IS NULL
-		  AND r.kind = $7 AND r.read_only = $8 AND r.role = $9 AND r.tier = $10
-		  AND a.todo_id = r.todo_id AND a.machine_id = $4 AND a.session_id = $5
-		  AND a.linked_at >= r.dispatched_at AND a.source <> 'review'
-		  AND b.id = r.brief_id AND `+currentTaskEstimateDispatch,
-		round, plan, todo, c.Machine, session, c.Repository, c.Kind, c.Readonly, c.Role, c.Tier)
-	return err
+	return d.Transaction(ctx, func(tx pgx.Tx) error {
+		// Serialize the proof with binding writers. A recorded attachment can
+		// still admit its round after release, just as an active one can.
+		if err := lockTaskLinkTask(ctx, tx, todo); errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		agents, err := projectedTodoAgentsTx(ctx, tx, []string{todo})
+		if err != nil {
+			return err
+		}
+		for _, a := range agents {
+			if a.MachineID != c.Machine || a.SessionID != session || a.Source == "review" {
+				continue
+			}
+			_, err := tx.Exec(ctx, `
+				UPDATE task_estimate_rounds r SET admitted_at = $11, session_id = $5
+				FROM task_briefs b
+				WHERE r.round_id = $1 AND r.plan_id = $2 AND r.todo_id = $3
+				  AND r.machine_id = $4 AND r.repository = $6 AND r.admitted_at IS NULL
+				  AND r.kind = $7 AND r.read_only = $8 AND r.role = $9 AND r.tier = $10
+				  AND $11 >= r.dispatched_at AND b.id = r.brief_id AND `+currentTaskEstimateDispatch,
+				round, plan, todo, c.Machine, a.SessionID, c.Repository, c.Kind, c.Readonly, c.Role, c.Tier, a.LinkedAt)
+			return err
+		}
+		return nil
+	})
 }
 
 // AcceptTaskEstimateRound learns the first recorded duration exactly once,

@@ -141,7 +141,7 @@ func leaderToolNames(tools []proto.Tool) []string {
 	return out
 }
 
-// The main conversation's task_plan marks a task's agent as a task leader (role leader): the agent's todo_agents row
+// The main conversation's task_plan marks a task's agent as a task leader (role leader): the agent's binding snapshot
 // says so, and only that agent's tool list has the restricted task_plan; any other agent, a worker included, has none.
 func TestTaskLeaderGetsRestrictedTaskPlanAndWorkersDoNot(t *testing.T) {
 	s, f := newQuietService(t)
@@ -704,7 +704,7 @@ func TestTaskLeaderSurvivesARestart(t *testing.T) {
 		kinds[r.SessionID] = r.Source + "/" + r.Via
 	}
 	if kinds["s1"] != "leader/" || kinds[worker] != "worker/"+todo.ID {
-		t.Fatalf("todo_agents: %v", kinds)
+		t.Fatalf("agent kinds: %v", kinds)
 	}
 }
 

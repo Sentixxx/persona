@@ -49,7 +49,7 @@ func TestMigrateTodoAgentReadSnapshotsPreservesAliasesAndLifecycle(t *testing.T)
 		t.Fatal(err)
 	}
 	var legacy []TodoAgentRow
-	if err := d.Transaction(ctx, func(tx pgx.Tx) error { var err error; legacy, err = todoAgentBindingsTx(ctx, tx, `true`); return err }); err != nil {
+	if err := d.pool.QueryRow(ctx, `SELECT jsonb_agg(to_jsonb(a)) FROM todo_agents a`).Scan(&legacy); err != nil {
 		t.Fatal(err)
 	}
 	projected, err := d.ListAllTodoAgents(ctx)
@@ -60,6 +60,15 @@ func TestMigrateTodoAgentReadSnapshotsPreservesAliasesAndLifecycle(t *testing.T)
 	byIdentity := func(rows []TodoAgentRow) map[[3]string]TodoAgentRow {
 		out := map[[3]string]TodoAgentRow{}
 		for _, a := range rows {
+			a.LinkedAt = a.LinkedAt.UTC()
+			if a.ReleasedAt != nil {
+				at := a.ReleasedAt.UTC()
+				a.ReleasedAt = &at
+			}
+			if a.DismissedAt != nil {
+				at := a.DismissedAt.UTC()
+				a.DismissedAt = &at
+			}
 			out[[3]string{a.TodoID, a.MachineID, a.SessionID}] = a
 		}
 		return out

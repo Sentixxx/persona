@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"reflect"
 	"testing"
 	"time"
 
@@ -14,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/todo/statestore"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
 func agentProjectionDB(t *testing.T) *db.DB {
@@ -35,43 +35,24 @@ func agentProjectionDB(t *testing.T) *db.DB {
 	return d
 }
 
-func TestTodoAgentProjectionParity(t *testing.T) {
+func TestTodoAgentProjectionContract(t *testing.T) {
 	d := agentProjectionDB(t)
-	before := db.TodoAgentProjectionFallbacks()
-	old, err := linkstest.LegacyAgents(t.Context(), d)
-	if err != nil {
-		t.Fatal(err)
-	}
+	want := linkstest.ExpectedAgentReads(t, d)
 	current, err := d.ListAllTodoAgents(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	a, _ := json.Marshal(old)
+	a, _ := json.Marshal(want)
 	b, _ := json.Marshal(current)
 	if !bytes.Equal(a, b) {
-		t.Fatalf("projection parity\nlegacy: %s\nlinks:  %s", a, b)
+		t.Fatalf("projection contract\nwant: %s\ngot:  %s", a, b)
 	}
-	if db.TodoAgentProjectionFallbacks() != before {
-		t.Fatal("complete governed fixtures used legacy fallback")
-	}
-	// Removing the mirror must leave membership values and both snapshot ports
-	// unchanged. There is no legacy scan position for a row once its mirror is gone.
-	if err := d.Transaction(t.Context(), func(tx pgx.Tx) error { _, err := tx.Exec(t.Context(), `DELETE FROM todo_agents`); return err }); err != nil {
-		t.Fatal(err)
-	}
-	current, err = d.ListAllTodoAgents(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	byIdentity := func(rows []db.TodoAgentRow) map[[3]string]db.TodoAgentRow {
-		out := map[[3]string]db.TodoAgentRow{}
-		for _, a := range rows {
-			out[[3]string{a.TodoID, a.MachineID, a.SessionID}] = a
-		}
-		return out
-	}
-	if !reflect.DeepEqual(byIdentity(old), byIdentity(current)) {
-		t.Fatalf("mirror influenced governed membership values: %+v", current)
+	// Fresh writes exercise every lifecycle in the fixture without populating the old table.
+	var legacyRows int
+	if err := d.Transaction(t.Context(), func(tx pgx.Tx) error {
+		return tx.QueryRow(t.Context(), `SELECT count(*) FROM todo_agents`).Scan(&legacyRows)
+	}); err != nil || legacyRows != 0 {
+		t.Fatalf("binding writes reached the retired table: %d, %v", legacyRows, err)
 	}
 	snapshot, err := d.TaskLinks().NodeTodoMemberships(t.Context(), "server", "current-handle", linkstest.AgentReadTask)
 	if err != nil {
@@ -88,71 +69,52 @@ func TestTodoAgentProjectionParity(t *testing.T) {
 	}
 }
 
-func TestTodoAgentProjectionMissingLinkFallbackIsObservable(t *testing.T) {
+func TestTodoAgentProjectionIgnoresRetiredTable(t *testing.T) {
 	d := agentProjectionDB(t)
+	want := linkstest.ExpectedAgentReads(t, d)
+	// Unmigrated rows cannot create a member, compete with an owner, or revive a tombstone.
 	if err := d.Transaction(t.Context(), func(tx pgx.Tx) error {
-		_, err := tx.Exec(t.Context(), `INSERT INTO todo_agents (todo_id,machine_id,session_id,linked_at,source,via)
-  VALUES ($1,'legacy-computer','legacy-only','2020-01-02','space','legacy-computer/work')`, linkstest.AgentReadTask)
+		_, err := tx.Exec(t.Context(), `INSERT INTO todo_agents (todo_id,machine_id,session_id,linked_at,source,title)
+ VALUES ('todo_agent_read_other','server','durable-read','2020-01-02','manual','Competing owner'),
+  ($1,'legacy-computer','legacy-only','2020-01-02','space','Unmigrated row'),
+  ($1,'server','dismissed','2020-01-02','manual','Stale active title')`, linkstest.AgentReadTask)
 		return err
 	}); err != nil {
 		t.Fatal(err)
 	}
-	before := db.TodoAgentProjectionFallbacks()
-	rows, err := d.ListAllTodoAgents(t.Context())
+	got, err := d.ListAllTodoAgents(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	found := false
-	for _, a := range rows {
-		if a.SessionID == "legacy-only" {
-			found = true
-		}
-	}
-	if !found || db.TodoAgentProjectionFallbacks() != before+1 {
-		t.Fatal("missing-link fallback was lost or not counted")
-	}
-	// Stale mirror lifecycle and display fields must not influence an existing link.
-	if err := d.Transaction(t.Context(), func(tx pgx.Tx) error {
-		_, err := tx.Exec(t.Context(), `UPDATE todo_agents SET released_at=NULL,dismissed_at=NULL,title='Wrong',source='Wrong',via='Wrong',start_error='Wrong' WHERE session_id='dismissed'`)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	rows, err = d.ListAllTodoAgents(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, a := range rows {
-		if a.SessionID == "dismissed" && (a.ReleasedAt == nil || a.DismissedAt == nil || a.Title == "Wrong") {
-			t.Fatalf("stale mirror revived tombstone: %+v", a)
-		}
+	a, _ := json.Marshal(want)
+	b, _ := json.Marshal(got)
+	if !bytes.Equal(a, b) {
+		t.Fatalf("retired table influenced projection: %s / %s", a, b)
 	}
 }
 
-func TestTodoAgentProjectionFallbackCannotStealGovernedNode(t *testing.T) {
+func TestProjectReadersUseGovernedRuntimeIdentityAndHistory(t *testing.T) {
 	d := agentProjectionDB(t)
-	if err := d.Transaction(t.Context(), func(tx pgx.Tx) error {
-		_, err := tx.Exec(t.Context(), `INSERT INTO todo_agents (todo_id,machine_id,session_id,linked_at,source)
-  VALUES ('todo_agent_read_other','server','durable-read','2020-01-02','manual')`)
+	ctx := t.Context()
+	if err := d.Transaction(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `INSERT INTO todo_supervision (todo_id,supervisor) VALUES ($1,'server/supervisor')`, linkstest.AgentReadTask)
 		return err
 	}); err != nil {
 		t.Fatal(err)
 	}
-	rows, err := d.ListAllTodoAgents(t.Context())
-	if err != nil {
-		t.Fatal(err)
+	active, retired := [2]string{"server", "current-handle"}, [2]string{"server", "retired-handle"}
+	found, err := d.ProjectSessionTodos(ctx, map[[2]string][]string{active: {"other-machine", "server"}, retired: {"server"}})
+	if err != nil || len(found) != 1 || found[active] != linkstest.AgentReadTask {
+		t.Fatalf("project filing did not isolate the active runtime identity: %v, %v", found, err)
 	}
-	found := false
-	for _, a := range rows {
-		if a.TodoID == "todo_agent_read_other" && a.SessionID == "durable-read" {
-			found = true
-			if a.ReleasedAt == nil {
-				t.Fatal("stale missing-link fallback stole governed node")
-			}
-		}
+	historicalKey := sessiontree.NodeKey{MachineID: retired[0], SessionID: retired[1]}
+	supervisors, err := d.Projects().ProjectWorkerSupervisors(ctx, []sessiontree.NodeKey{historicalKey})
+	if err != nil || len(supervisors) != 1 || supervisors[historicalKey] != "server/supervisor" {
+		t.Fatalf("historical runtime identity lost its supervisor: %v, %v", supervisors, err)
 	}
-	if !found {
-		t.Fatal("fallback lost historical membership")
+	page, err := d.Projects().KnownProjectSessions(ctx, [2]string{"server", "released"}, 1)
+	if err != nil || len(page) != 1 || page[0].SessionID != retired[1] || page[0].Cwd != "/work" || page[0].Title != "Agent retired-handle" {
+		t.Fatalf("observed history lost its keyset order or display: %+v, %v", page, err)
 	}
 }
 
@@ -188,18 +150,14 @@ func TestTodoAgentProjectionGenericEditRetainsDisplayHistory(t *testing.T) {
 	if !current || !historical {
 		t.Fatal("generic write snapshot lost current or retired runtime identity")
 	}
-	legacy, err := linkstest.LegacyAgents(t.Context(), d)
-	if err != nil {
-		t.Fatal(err)
-	}
 	projected, err := d.ListAllTodoAgents(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	a, _ := json.Marshal(legacy)
+	a, _ := json.Marshal(rows)
 	b, _ := json.Marshal(projected)
 	if !bytes.Equal(a, b) {
-		t.Fatalf("generic write projection parity: %s / %s", a, b)
+		t.Fatalf("generic write result differs from a fresh read: %s / %s", a, b)
 	}
 }
 
@@ -251,26 +209,32 @@ func TestTodoAgentProjectionSpaceRemovalParity(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			assertParity := func() {
+			bySession := func() map[string]db.TodoAgentRow {
 				t.Helper()
-				legacy, err := linkstest.LegacyAgents(ctx, d)
-				if err != nil {
-					t.Fatal(err)
-				}
 				projected, err := d.ListAllTodoAgents(ctx)
 				if err != nil {
 					t.Fatal(err)
 				}
-				a, _ := json.Marshal(legacy)
-				b, _ := json.Marshal(projected)
-				if !bytes.Equal(a, b) {
-					t.Fatalf("%s changed legacy row visibility\nlegacy: %s\nlinks: %s", mode, a, b)
+				got := map[string]db.TodoAgentRow{}
+				for _, a := range projected {
+					got[a.SessionID] = a
+				}
+				return got
+			}
+			got := bySession()
+			for _, sid := range []string{"removed", "fanout"} {
+				if _, ok := got[sid]; ok {
+					t.Fatalf("%s: removed session %s is still visible", mode, sid)
 				}
 			}
-			before := db.TodoAgentProjectionFallbacks()
-			assertParity()
-			if db.TodoAgentProjectionFallbacks() != before {
-				t.Fatal("governed removal used legacy fallback")
+			for _, sid := range []string{"kept", "released"} {
+				a := got[sid]
+				if a.Source != "manual" || a.Via != "" || a.DismissedAt == nil || a.ReleasedAt == nil || !a.DismissedAt.Equal(keep.At) {
+					t.Fatalf("%s: kept session %s lost detached history: %+v", mode, sid, a)
+				}
+			}
+			if !got["released"].ReleasedAt.Equal(at.Add(time.Second)) {
+				t.Fatal("workspace edit reset an existing release time")
 			}
 			link, err := d.TaskLinks().Lookup(ctx, task, "session_tree_node", "server/removed")
 			if err != nil {
@@ -316,28 +280,28 @@ func TestTodoAgentProjectionSpaceRemovalParity(t *testing.T) {
 				if _, err := d.LinkTodoAgentWithSource(ctx, task, "server", nextHandle, "Next alias", "/work", "codex", "", "manual", "", at.Add(3*time.Second)); err != nil {
 					t.Fatal(err)
 				}
-				assertParity()
+				got := bySession()
+				if _, exists := got["durable-read"]; exists || got[nextHandle].ReleasedAt != nil || got[nextHandle].SessionID == "" {
+					t.Fatalf("alias handoff lost the history omission or active membership: %+v", got)
+				}
 			}
 			// Explicit binding recreates the row and clears its old omission marker.
 			if _, err := d.LinkTodoAgentWithSource(ctx, task, "server", "removed", "Restored", "/work", "codex", "", "manual", "", at.Add(4*time.Second)); err != nil {
 				t.Fatal(err)
 			}
-			assertParity()
+			if a := bySession()["removed"]; a.Title != "Restored" || a.ReleasedAt != nil || a.DismissedAt != nil {
+				t.Fatalf("explicit rebind did not restore member: %+v", a)
+			}
 		})
 	}
 }
 
-// This is the same competing-alias fixture as FallbackCannotStealGovernedNode,
-// exercised through every scoped snapshot port instead of just global loading.
+// Retired bindings on a shared node stay historical through every scoped read.
 func TestTodoAgentProjectionGlobalAndScopedParity(t *testing.T) {
 	d := agentProjectionDB(t)
 	ctx := t.Context()
 	const other = "todo_agent_read_other"
-	if err := d.Transaction(ctx, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `INSERT INTO todo_agents (todo_id,machine_id,session_id,linked_at,source)
-  VALUES ('todo_agent_read_other','server','durable-read','2020-01-02','manual')`)
-		return err
-	}); err != nil {
+	if err := d.LinkTodoReviewer(ctx, other, "server", "durable-read", "Other review", "/review", "codex", "round-2", time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
 	global, err := d.ListAllTodoAgents(ctx)
@@ -441,7 +405,7 @@ func TestTodoAgentProjectionExecutionQuarantineBlocksSends(t *testing.T) {
 	}
 	for _, a := range rows {
 		if a.SessionID == "active" {
-			t.Fatal("quarantined identity was restored through legacy fallback")
+			t.Fatal("quarantined identity appeared in the projection")
 		}
 	}
 	if err := d.TaskLinks().TodoAgentAutomaticGuard(ctx, linkstest.AgentReadTask, "", ""); !errors.Is(err, db.ErrTodoAgentIdentityQuarantined) {

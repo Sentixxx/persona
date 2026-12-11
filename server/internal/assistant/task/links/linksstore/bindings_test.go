@@ -29,7 +29,7 @@ func (h *bindingHost) Lookup(_ context.Context, taskID, kind, ref string) (db.Ta
 	}
 	return h.existing, nil
 }
-func (h *bindingHost) SaveBinding(_ context.Context, link db.TaskLinkRow, automatic bool) error {
+func (h *bindingHost) SaveBinding(_ context.Context, link db.TaskLinkRow, _ db.TodoAgentRow, automatic bool) error {
 	h.saved, h.automatic = link, automatic
 	return nil
 }

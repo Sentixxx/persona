@@ -60,7 +60,7 @@ func TestNorthStarWeeklyMissingSchemaIsUnknown(t *testing.T) {
 		{name: "continuations", sql: `DROP TABLE task_brief_todos`, config: `{}`, row: "continuations"},
 		{name: "review", sql: `ALTER TABLE todo_supervision DROP COLUMN auto_review`, config: `{"agents":{"review":{"launcher":"fixture"}}}`, row: "independent_review"},
 		{name: "finished", sql: `ALTER TABLE todos DROP COLUMN start_error`, config: `{}`, row: "interruptions_per_finished_todo"},
-		{name: "agents", sql: `ALTER TABLE todo_agents DROP COLUMN source`, config: `{"agents":{"review":{"launcher":"fixture"}}}`, row: "workers_agent_difference"},
+		{name: "agents", sql: `ALTER TABLE task_links DROP COLUMN meta_json CASCADE`, config: `{"agents":{"review":{"launcher":"fixture"}}}`, row: "workers_agent_difference"},
 	} {
 		t.Run(fixture.name, func(t *testing.T) {
 			ctx := context.Background()

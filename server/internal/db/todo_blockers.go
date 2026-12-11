@@ -281,7 +281,10 @@ func reactivateSatisfiedTodoDoneDependentsTx(ctx context.Context, tx pgx.Tx, pre
 		  AND ($5::text[] IS NULL OR b.todo_id = ANY($5))
 		  AND (t.done_at IS NULL OR t.start_error <> '') AND t.done_by <> 'cancelled'
 		  AND COALESCE(t.execution_state, 'idle') IN ('idle', 'queued', 'start_failed')
-		  AND NOT EXISTS (SELECT 1 FROM todo_agents a WHERE a.todo_id = t.id AND a.start_error = '')
+		  AND NOT EXISTS (SELECT 1 FROM task_links l WHERE l.task_id=t.id AND l.kind='session_tree_node'
+		    AND ((`+todoAgentVisibleSQL+` AND COALESCE(l.meta_json->>'start_error','')='')
+		      OR EXISTS (SELECT 1 FROM `+todoAgentHistorySQL+` a
+		        WHERE `+todoAgentVisibleHistorySQL+` AND COALESCE(a->>'start_error','')='')))
 		RETURNING b.todo_id`, prerequisiteID, at, TodoBlockerStateSatisfied, TodoBlockerStateActive, dependents)
 	if err != nil {
 		return nil, err

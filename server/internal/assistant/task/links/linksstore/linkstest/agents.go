@@ -2,14 +2,12 @@ package linkstest
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/nwverse/persona/server/internal/assistant/task/links/linksstore"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -17,12 +15,14 @@ import (
 
 const AgentReadTask = "todo_agent_read_contract"
 
+var agentReadAt = time.Date(2020, 1, 2, 3, 4, 5, 123456000, time.UTC)
+
 // PrepareAgentReads exercises lifecycle, provenance, workspace fanout and a
 // durable node with both a retired and a current runtime alias.
 func PrepareAgentReads(t *testing.T, d *db.DB) {
 	t.Helper()
 	ctx := t.Context()
-	at := time.Date(2020, 1, 2, 3, 4, 5, 123456000, time.UTC)
+	at := agentReadAt
 	for i, id := range []string{AgentReadTask, "todo_agent_read_other"} {
 		created := at.Add(time.Duration(i) * time.Microsecond)
 		if err := d.CreateTodo(ctx, db.TodoRow{ID: id, Title: id, Origin: "conv1", CreatedAt: created, UpdatedAt: created}); err != nil {
@@ -85,30 +85,44 @@ func PrepareAgentReads(t *testing.T, d *db.DB) {
 	}
 }
 
-// LegacyAgents is the pre-switch reader used only as a parity oracle.
-func LegacyAgents(ctx context.Context, d *db.DB) ([]db.TodoAgentRow, error) {
-	var out []db.TodoAgentRow
-	err := d.Transaction(ctx, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT todo_id, machine_id, session_id, linked_at, released_at, title, cwd, agent, start_error, source, via, dismissed_at FROM todo_agents`)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var a db.TodoAgentRow
-			if err := rows.Scan(&a.TodoID, &a.MachineID, &a.SessionID, &a.LinkedAt, &a.ReleasedAt, &a.Title, &a.Cwd, &a.Agent, &a.StartError, &a.Source, &a.Via, &a.DismissedAt); err != nil {
-				return err
-			}
-			out = append(out, a)
-		}
-		return rows.Err()
-	})
-	return out, err
+// ExpectedAgentReads describes the wire fixture independently of the projection.
+func ExpectedAgentReads(t *testing.T, d *db.DB) []db.TodoAgentRow {
+	t.Helper()
+	row := func(sid, source, via string, minutes int) db.TodoAgentRow {
+		return db.TodoAgentRow{TodoID: AgentReadTask, MachineID: "server", SessionID: sid, LinkedAt: agentReadAt.Add(time.Duration(minutes) * time.Minute),
+			Title: "Agent " + sid, Cwd: "/work", Agent: "codex", Source: source, Via: via}
+	}
+	at := func(minutes int) *time.Time {
+		stamp := agentReadAt.Add(time.Duration(minutes) * time.Minute)
+		return &stamp
+	}
+	active := row("active", "assistant_start", AgentReadTask, 1)
+	active.Title, active.StartError = "Start failed", "launcher refused"
+	released := row("released", "worker", "server/leader", 2)
+	released.ReleasedAt = at(3)
+	dismissed := row("dismissed", "manual", "", 4)
+	dismissed.ReleasedAt, dismissed.DismissedAt = at(5), at(5)
+	fanout := row("fanout", "space", "server/work", 6)
+	fanout.Title, fanout.Agent = "Space work", "claude"
+	current := row("current-handle", "spawned", "server/parent", 8)
+	retired := row("retired-handle", "spawned", "server/parent", 7)
+	link, err := d.TaskLinks().Lookup(t.Context(), AgentReadTask, "session_tree_node", "server/durable-read")
+	if err != nil {
+		t.Fatal(err)
+	}
+	releasedAt := link.UpdatedAt.UTC()
+	retired.ReleasedAt = &releasedAt
+	reviewer := row("reviewer", "review", "round-1", 9)
+	reviewer.Title, reviewer.Cwd, reviewer.ReleasedAt = "Review", "/review", at(9)
+	return []db.TodoAgentRow{
+		reviewer,
+		row("z-tied", "manual", "", 10), row("a-tied", "manual", "", 10),
+		active, released, dismissed, fanout, current, retired,
+	}
 }
 
-// AgentReadContract compares actual HTTP, tools and hub reports with identical
-// caches populated by the old reader and the governed reader. Agent JSON is
-// compared as raw bytes, including ordering and optional-field omission.
+// AgentReadContract compares HTTP, tools and hub reports against the expected
+// cache values, including display fields, history and tied active timestamps.
 func AgentReadContract(t *testing.T, d *db.DB, request func(string, string, string) *httptest.ResponseRecorder, tool func(string, map[string]any) (string, error), apply func(map[string][]db.TodoAgentRow), indexed func(string, string) string, report func() any) {
 	t.Helper()
 	// Whole-tool byte comparisons require distinct fixture sort keys. The
@@ -125,18 +139,15 @@ func AgentReadContract(t *testing.T, d *db.DB, request func(string, string, stri
 		}
 		times[key] = todo.ID
 	}
-	old, err := LegacyAgents(t.Context(), d)
-	if err != nil {
-		t.Fatal(err)
-	}
+	want := ExpectedAgentReads(t, d)
 	governed, err := d.ListAllTodoAgents(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	before, _ := json.Marshal(old)
+	before, _ := json.Marshal(want)
 	after, _ := json.Marshal(governed)
 	if !bytes.Equal(before, after) {
-		t.Fatalf("DB projection parity\nlegacy: %s\nlinks:  %s", before, after)
+		t.Fatalf("DB projection contract\nwant: %s\ngot:  %s", before, after)
 	}
 	read := func() [][]byte {
 		t.Helper()
@@ -178,13 +189,13 @@ func AgentReadContract(t *testing.T, d *db.DB, request func(string, string, stri
 	}
 	// First assert startup loaded the governed projection, before replacing it.
 	startup := read()
-	apply(linksstore.GroupTodoAgents(old))
-	legacy := read()
+	apply(linksstore.GroupTodoAgents(want))
+	expected := read()
 	apply(linksstore.GroupTodoAgents(governed))
 	current := read()
 	for i, name := range []string{"GET /api/v1/todos agents", "todo_get", "todo_list", "hub task report"} {
-		if !bytes.Equal(legacy[i], current[i]) || !bytes.Equal(startup[i], current[i]) {
-			t.Fatalf("%s changed\nlegacy: %s\nlinks:  %s\nstartup: %s", name, legacy[i], current[i], startup[i])
+		if !bytes.Equal(expected[i], current[i]) || !bytes.Equal(startup[i], current[i]) {
+			t.Fatalf("%s changed\nwant: %s\nlinks:  %s\nstartup: %s", name, expected[i], current[i], startup[i])
 		}
 	}
 	for _, a := range governed {

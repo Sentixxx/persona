@@ -290,24 +290,36 @@ func (d *DB) ProjectSessionTodos(ctx context.Context, keys map[[2]string][]strin
 			canonical, machines, sessions = append(canonical, key[0]), append(machines, machine), append(sessions, key[1])
 		}
 	}
-	rows, err := d.pool.Query(ctx, `SELECT DISTINCT ON (m.canonical, m.session_id) m.canonical, m.session_id, a.todo_id
-    FROM unnest($1::text[], $2::text[], $3::text[]) WITH ORDINALITY AS m(canonical, machine, session_id, position)
-    JOIN todo_agents a ON a.machine_id = m.machine
-    JOIN todos t ON t.id = a.todo_id
-    WHERE a.session_id = m.session_id AND a.released_at IS NULL AND a.dismissed_at IS NULL AND t.done_at IS NULL
-    ORDER BY m.canonical, m.session_id, m.position, a.todo_id`, canonical, machines, sessions)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
 	out := make(map[[2]string]string)
-	for rows.Next() {
-		var key [2]string
-		var todo string
-		if err := rows.Scan(&key[0], &key[1], &todo); err != nil {
-			return nil, err
+	err := pgx.BeginTxFunc(ctx, d.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		agents, err := projectedTodoAgentsForSessionsTx(ctx, tx, machines, sessions)
+		if err != nil {
+			return err
 		}
-		out[key] = todo
-	}
-	return out, rows.Err()
+		data, err := todoAgentRecordset(agents)
+		if err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, `SELECT DISTINCT ON (m.canonical, m.session_id) m.canonical, m.session_id, a.todo_id
+    FROM unnest($1::text[], $2::text[], $3::text[]) WITH ORDINALITY AS m(canonical, machine, session_id, position)
+    JOIN jsonb_to_recordset($4::jsonb) AS a(todo_id text,machine_id text,session_id text,released_at timestamptz,dismissed_at timestamptz)
+      ON (a.machine_id,a.session_id)=(m.machine,m.session_id)
+    JOIN todos t ON t.id = a.todo_id
+    WHERE a.released_at IS NULL AND a.dismissed_at IS NULL AND t.done_at IS NULL
+    ORDER BY m.canonical, m.session_id, m.position, a.todo_id`, canonical, machines, sessions, data)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var key [2]string
+			var todo string
+			if err := rows.Scan(&key[0], &key[1], &todo); err != nil {
+				return err
+			}
+			out[key] = todo
+		}
+		return rows.Err()
+	})
+	return out, err
 }

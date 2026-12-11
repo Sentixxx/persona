@@ -93,7 +93,7 @@ func (s TaskLinkStore) withWriteTx(ctx context.Context, fn func(dbExec) error) e
 	return fn(exec)
 }
 
-// WithTodoAgents commits a task-link command and its compatibility snapshot
+// WithTodoAgents commits a task-link command and its agent projection
 // together. The assistant publishes the snapshot while holding its writing lock.
 func (s TaskLinkStore) WithTodoAgents(ctx context.Context, taskID string, action func(TaskLinkStore) (TaskLinkRow, error)) (TaskLinkRow, []TodoAgentRow, error) {
 	var link TaskLinkRow
@@ -215,6 +215,10 @@ func saveTaskLinkTx(ctx context.Context, exec dbExec, link TaskLinkRow, insert b
 	if err != nil {
 		return TaskLinkRow{}, err
 	}
+	link, err = prepareTodoAgentSnapshots(link, previous)
+	if err != nil {
+		return TaskLinkRow{}, err
+	}
 	if insert {
 		saved, err = scanTaskLink(exec.QueryRow(ctx, `INSERT INTO task_links (`+taskLinkColumns+`)
             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, COALESCE($10, '{}'::jsonb), $11, $12, $13, $14, $15, $16)
@@ -232,11 +236,7 @@ func saveTaskLinkTx(ctx context.Context, exec dbExec, link TaskLinkRow, insert b
 	if err != nil {
 		return TaskLinkRow{}, err
 	}
-	if err := mirrorTodoNodeLinkTx(ctx, exec, saved, previous); err != nil {
-		return TaskLinkRow{}, err
-	}
-	saved, err = captureTodoAgentSnapshotsTx(ctx, exec, saved, previous)
-	if err != nil {
+	if err := ensureTodoLinkNodeTx(ctx, exec, saved); err != nil {
 		return TaskLinkRow{}, err
 	}
 	return saved, syncTaskLinkGraphTx(ctx, exec, saved)

@@ -1,17 +1,18 @@
 package db
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"sort"
+	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
-// TodoAgentSnapshot retains binding history independently of legacy list visibility.
-// ProjectionRemoved records a workspace operation that physically removed its
-// compatibility row. Ordinary release and dismissal do not set it.
+// TodoAgentSnapshot retains binding display and history.
+// ProjectionRemoved records a workspace removal that hides the membership from
+// the task list. Ordinary release and dismissal keep the history visible.
 type TodoAgentSnapshot struct {
 	TodoAgentRow
 	ProjectionRemoved bool `json:"projection_removed,omitempty"`
@@ -62,14 +63,10 @@ func retainTodoAgentSnapshot(link TaskLinkRow, agent TodoAgentRow, current, remo
 	return link, err
 }
 
-// captureTodoAgentSnapshotsTx reads only the identities this command changed.
-// No parent or agent locks are added after the writer's ordered lock set.
-func captureTodoAgentSnapshotsTx(ctx context.Context, exec dbExec, link TaskLinkRow, previous *TaskLinkRow) (TaskLinkRow, error) {
+// prepareTodoAgentSnapshots retains the prior runtime generation on alias
+// changes and keeps generic link actions on the same snapshot contract.
+func prepareTodoAgentSnapshots(link TaskLinkRow, previous *TaskLinkRow) (TaskLinkRow, error) {
 	if link.Kind != sessionTreeTodoLinkKind {
-		return link, nil
-	}
-	tx, ok := exec.(pgx.Tx)
-	if !ok {
 		return link, nil
 	}
 	identity, err := todoNodeProjectionIdentity(link)
@@ -82,11 +79,14 @@ func captureTodoAgentSnapshotsTx(ctx context.Context, exec dbExec, link TaskLink
 			return link, err
 		}
 		if old != identity {
-			rows, err := todoAgentBindingsTx(ctx, tx, `todo_id=$1 AND machine_id=$2 AND session_id=$3`, link.TaskID, old.MachineID, old.SessionID)
+			a, exists, err := bindingAgentRow(*previous, old.MachineID, old.SessionID)
 			if err != nil {
 				return link, err
 			}
-			for _, a := range rows {
+			if exists {
+				if a.ReleasedAt == nil {
+					a.ReleasedAt = &link.UpdatedAt
+				}
 				link, err = retainTodoAgentSnapshot(link, a, false, false)
 				if err != nil {
 					return link, err
@@ -94,41 +94,58 @@ func captureTodoAgentSnapshotsTx(ctx context.Context, exec dbExec, link TaskLink
 			}
 		}
 	}
-	rows, err := todoAgentBindingsTx(ctx, tx, `todo_id=$1 AND machine_id=$2 AND session_id=$3`, link.TaskID, identity.MachineID, identity.SessionID)
-	if err != nil {
+	var meta struct {
+		Snapshot *TodoAgentSnapshot `json:"agent_snapshot"`
+		LinkedAt *time.Time         `json:"linked_at"`
+	}
+	// Optional display corruption should not prevent a generic lifecycle action.
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(link.MetaJSON, &fields); err != nil {
 		return link, err
 	}
-	for _, a := range rows {
-		link, err = retainTodoAgentSnapshot(link, a, true, false)
-		if err != nil {
-			return link, err
-		}
+	_ = json.Unmarshal(fields["agent_snapshot"], &meta.Snapshot)
+	if err := json.Unmarshal(fields["linked_at"], &meta.LinkedAt); err != nil {
+		return link, err
 	}
-	_, err = exec.Exec(ctx, `UPDATE task_links SET meta_json=$2 WHERE id=$1`, link.ID, link.MetaJSON)
+	snapshot := TodoAgentSnapshot{}
+	if meta.Snapshot != nil {
+		snapshot = *meta.Snapshot
+	}
+	snapshot.TodoID, snapshot.MachineID, snapshot.SessionID = link.TaskID, identity.MachineID, identity.SessionID
+	snapshot.LinkedAt = link.CreatedAt
+	if meta.LinkedAt != nil {
+		snapshot.LinkedAt = *meta.LinkedAt
+	}
+	if link.Label != "" {
+		snapshot.Title = link.Label
+	}
+	if link.State == "confirmed" && link.Role == TaskLinkDelivery() && !bindingReleased(link.MetaJSON) {
+		snapshot.ProjectionRemoved = false
+	}
+	encoded, err := json.Marshal(snapshot)
+	if err != nil || bytes.Equal(fields["agent_snapshot"], encoded) {
+		return link, err
+	}
+	fields["agent_snapshot"] = encoded
+	link.MetaJSON, err = json.Marshal(fields)
 	return link, err
 }
 
-// removeTodoAgentSnapshotTx hides exactly the compatibility identity removed by
-// workspace maintenance, retaining its snapshot and the binding's lifecycle.
-// Its parent/link locks were already acquired by the binding writer.
-func removeTodoAgentSnapshotTx(ctx context.Context, tx pgx.Tx, agent TodoAgentRow) error {
-	key, err := findTodoNodeKeyTx(ctx, tx, sessiontree.NodeKey{MachineID: agent.MachineID, SessionID: agent.SessionID})
+// removeTodoAgentSnapshotTx hides exactly the identity removed by workspace
+// maintenance. The binding and history remain as governed records.
+func removeTodoAgentSnapshotTx(ctx context.Context, tx pgx.Tx, link TaskLinkRow, agent TodoAgentRow) error {
+	current, err := TaskLinksTx(tx).Lookup(ctx, link.TaskID, link.Kind, link.ExternalRef)
 	if err != nil {
 		return err
 	}
-	link, err := TaskLinksTx(tx).Lookup(ctx, agent.TodoID, sessionTreeTodoLinkKind, SessionTreeTodoLinkRef(key.MachineID, key.SessionID))
+	identity, err := todoNodeProjectionIdentity(current)
 	if err != nil {
 		return err
 	}
-	identity, err := todoNodeProjectionIdentity(link)
+	current, err = retainTodoAgentSnapshot(current, agent, identity.MachineID == agent.MachineID && identity.SessionID == agent.SessionID, true)
 	if err != nil {
 		return err
 	}
-	current := identity.MachineID == agent.MachineID && identity.SessionID == agent.SessionID
-	link, err = retainTodoAgentSnapshot(link, agent, current, true)
-	if err != nil {
-		return err
-	}
-	_, err = tx.Exec(ctx, `UPDATE task_links SET meta_json=$2 WHERE id=$1`, link.ID, link.MetaJSON)
+	_, err = tx.Exec(ctx, `UPDATE task_links SET meta_json=$2 WHERE id=$1`, current.ID, current.MetaJSON)
 	return err
 }

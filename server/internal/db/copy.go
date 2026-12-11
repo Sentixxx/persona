@@ -61,7 +61,9 @@ func CopyTables(ctx context.Context, from, to *DB, logf func(string, ...any)) (C
 	for _, t := range order {
 		// Each database's own records: of the copy, and of the key its secrets are sealed with (sealed.go; the
 		// copied ones are sealed with the hub's, which the key rotation re-seals after the move).
-		if slices.Contains(mine, t) && t != "manager_moved" && t != "sealing_key" {
+		// The retired mirror stays in the original database. The copy uses
+		// the governed bindings and their migrated snapshots.
+		if slices.Contains(mine, t) && t != "manager_moved" && t != "sealing_key" && t != "todo_agents" {
 			tables = append(tables, t)
 		}
 	}
@@ -425,7 +427,7 @@ func (d *DB) DataDirectory(ctx context.Context) (string, bool) {
 // shared with the default manager keeps of its own once the manager's tables are dropped there.
 func HubTables() []string { return tablesOfSet("hub") }
 
-// ManagerTables are the tables the manager's set makes: what CopyTables copies.
+// ManagerTables are the tables the manager's set makes.
 func ManagerTables() []string { return tablesOfSet("manager") }
 
 func tablesOfSet(set string) []string {

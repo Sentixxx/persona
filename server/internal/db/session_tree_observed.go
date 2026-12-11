@@ -149,25 +149,79 @@ func (d *DB) SessionTreeInsertObserved(ctx context.Context, n proto.SessionTreeN
 // KnownProjectSessions pages saved runtime rows, transcript identities, and
 // historical to-do workers. Node metadata includes persisted launch provenance.
 func (s ProjectStore) KnownProjectSessions(ctx context.Context, after [2]string, limit int) ([]proto.Session, error) {
-	rows, err := s.pool.Query(ctx, `WITH identities AS (
+	var out []proto.Session
+	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		for {
+			remaining := limit - len(out)
+			keys, err := knownProjectSessionKeysTx(ctx, tx, after, remaining)
+			if err != nil || len(keys) == 0 {
+				return err
+			}
+			page, err := knownProjectSessionRowsTx(ctx, tx, keys)
+			if err != nil {
+				return err
+			}
+			out = append(out, page...)
+			if len(out) == limit || len(keys) < remaining {
+				return nil
+			}
+			// Candidates whose only binding is hidden or malformed do not
+			// consume a result slot. Continue from the last examined key.
+			after = keys[len(keys)-1]
+		}
+	})
+	return out, err
+}
+
+func knownProjectSessionKeysTx(ctx context.Context, tx pgx.Tx, after [2]string, limit int) ([][2]string, error) {
+	rows, err := tx.Query(ctx, `SELECT machine_id,session_id FROM (
 		SELECT machine_id, session_id FROM node_sessions WHERE (machine_id, session_id) > ($1,$2)
 		UNION SELECT machine_id, session_id FROM conversation_histories WHERE (machine_id, session_id) > ($1,$2)
-		UNION SELECT machine_id, session_id FROM todo_agents WHERE (machine_id, session_id) > ($1,$2)
-		ORDER BY machine_id, session_id LIMIT $3
+		UNION SELECT `+todoAgentMachineSQL+`,`+todoAgentSessionSQL+` FROM task_links l
+		  WHERE kind='session_tree_node'
+		    AND (`+todoAgentMachineSQL+`,`+todoAgentSessionSQL+`) > ($1,$2)
+		UNION SELECT a->>'machine_id',a->>'session_id' FROM task_links l CROSS JOIN LATERAL `+todoAgentHistorySQL+` a
+		  WHERE kind='session_tree_node'
+		    AND (a->>'machine_id',a->>'session_id') > ($1,$2)
+	) identities ORDER BY machine_id,session_id LIMIT $3`, after[0], after[1], limit)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (key [2]string, err error) {
+		err = row.Scan(&key[0], &key[1])
+		return key, err
+	})
+}
+
+func knownProjectSessionRowsTx(ctx context.Context, tx pgx.Tx, keys [][2]string) ([]proto.Session, error) {
+	machines, sessions := make([]string, 0, len(keys)), make([]string, 0, len(keys))
+	for _, key := range keys {
+		machines, sessions = append(machines, key[0]), append(sessions, key[1])
+	}
+	agents, err := projectedTodoAgentsForSessionsTx(ctx, tx, machines, sessions)
+	if err != nil {
+		return nil, err
+	}
+	data, err := todoAgentRecordset(agents)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(ctx, `WITH latest AS (
+		SELECT DISTINCT ON (machine_id,session_id) machine_id,session_id,cwd,title,linked_at
+		FROM jsonb_to_recordset($3::jsonb) AS a(todo_id text,machine_id text,session_id text,cwd text,title text,linked_at timestamptz)
+		ORDER BY machine_id,session_id,linked_at DESC,todo_id
 	)
 	SELECT i.machine_id, i.session_id, COALESCE(NULLIF(n.cwd,''), a.cwd, ''), COALESCE(a.title,''),
 		COALESCE(m.value->>'parent_machine_id',''), COALESCE(m.value->>'parent_session_id',''),
 		COALESCE(m.value->>'subagent_origin',''), COALESCE(n.started_at,a.linked_at,h.updated_at),
 		GREATEST(n.updated_at,h.updated_at,a.linked_at)
-	FROM identities i
+	FROM unnest($1::text[],$2::text[]) AS i(machine_id,session_id)
 	LEFT JOIN node_sessions n USING (machine_id, session_id)
 	LEFT JOIN conversation_histories h USING (machine_id, session_id)
 	LEFT JOIN settings m ON m.key='node_model.' || i.machine_id || '.' || i.session_id
-	LEFT JOIN LATERAL (
-		SELECT cwd, title, linked_at FROM todo_agents
-		WHERE machine_id=i.machine_id AND session_id=i.session_id ORDER BY linked_at DESC, todo_id LIMIT 1
-	) a ON true
-	ORDER BY i.machine_id, i.session_id`, after[0], after[1], limit)
+	LEFT JOIN latest a USING (machine_id, session_id)
+	WHERE n.session_id IS NOT NULL OR h.session_id IS NOT NULL OR a.session_id IS NOT NULL
+	ORDER BY i.machine_id, i.session_id`, machines, sessions, data)
 	if err != nil {
 		return nil, err
 	}
@@ -193,26 +247,38 @@ func (s ProjectStore) ProjectWorkerSupervisors(ctx context.Context, keys []sessi
 	for _, key := range keys {
 		machines, sessions = append(machines, key.MachineID), append(sessions, key.SessionID)
 	}
-	rows, err := s.pool.Query(ctx, `SELECT DISTINCT ON (a.machine_id,a.session_id) a.machine_id,a.session_id,t.supervisor
+	out := make(map[sessiontree.NodeKey]string)
+	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		agents, err := projectedTodoAgentsForSessionsTx(ctx, tx, machines, sessions)
+		if err != nil {
+			return err
+		}
+		data, err := todoAgentRecordset(agents)
+		if err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, `SELECT DISTINCT ON (a.machine_id,a.session_id) a.machine_id,a.session_id,t.supervisor
 		FROM unnest($1::text[], $2::text[]) AS k(machine_id, session_id)
-		JOIN todo_agents a USING (machine_id, session_id)
+		JOIN jsonb_to_recordset($3::jsonb) AS a(todo_id text,machine_id text,session_id text,linked_at timestamptz,released_at timestamptz)
+		  USING (machine_id, session_id)
 		JOIN todo_supervision t USING (todo_id)
 		WHERE t.supervisor <> ''
-		ORDER BY a.machine_id,a.session_id,(a.released_at IS NULL) DESC,a.linked_at DESC,a.todo_id`, machines, sessions)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := make(map[sessiontree.NodeKey]string)
-	for rows.Next() {
-		var key sessiontree.NodeKey
-		var supervisor string
-		if err := rows.Scan(&key.MachineID, &key.SessionID, &supervisor); err != nil {
-			return nil, err
+		ORDER BY a.machine_id,a.session_id,(a.released_at IS NULL) DESC,a.linked_at DESC,a.todo_id`, machines, sessions, data)
+		if err != nil {
+			return err
 		}
-		out[key] = supervisor
-	}
-	return out, rows.Err()
+		defer rows.Close()
+		for rows.Next() {
+			var key sessiontree.NodeKey
+			var supervisor string
+			if err := rows.Scan(&key.MachineID, &key.SessionID, &supervisor); err != nil {
+				return err
+			}
+			out[key] = supervisor
+		}
+		return rows.Err()
+	})
+	return out, err
 }
 
 // ProjectInventoryNodes pages all topology, including offline and detached roots.

@@ -60,7 +60,7 @@ func syncSessionTreeTodoLink(ctx context.Context, tx pgx.Tx, machine, session, t
 			todoID = ""
 		}
 	}
-	if _, err := lockTodoAgentMembership(ctx, tx, todoID, machine, session); err != nil {
+	if _, _, err := lockTodoAgentMembership(ctx, tx, todoID, machine, session); err != nil {
 		return err
 	}
 	if todoID != "" && automatic {
@@ -75,30 +75,32 @@ func syncSessionTreeTodoLink(ctx context.Context, tx pgx.Tx, machine, session, t
 	}
 	at := time.Now().UTC()
 	key := sessiontree.NodeKey{MachineID: machine, SessionID: session}
-	if err := releaseNodeDeliveriesTx(ctx, tx, key, todoID, at, !automatic); err != nil {
+	open, err := openNodeDeliveriesTx(ctx, tx, key, todoID)
+	if err != nil {
+		return err
+	}
+	if err := releaseNodeDeliveriesTx(ctx, tx, key, open, at, !automatic); err != nil {
 		return err
 	}
 	if todoID == "" {
 		return syncSessionTreeTodoLinkGraphTx(ctx, tx, machine, session, "", label)
 	}
-	// The projection and existing node share this transaction. Existing provenance
-	// survives automatic registration refreshes.
-	_, err := tx.Exec(ctx, `INSERT INTO todo_agents
-  (todo_id,machine_id,session_id,linked_at,title,source)
-  VALUES ($1,$2,$3,$4,$5,'binding')
-  ON CONFLICT (todo_id,machine_id,session_id) DO UPDATE SET
-   released_at=NULL,dismissed_at=NULL,linked_at=CASE WHEN $6 THEN todo_agents.linked_at ELSE $4 END,title=CASE WHEN $5<>'' THEN $5 ELSE todo_agents.title END`, todoID, machine, session, at, label, automatic)
+	a, exists, err := lookupBindingAgentTx(ctx, tx, todoID, key, machine, session)
 	if err != nil {
 		return err
 	}
-	sources, err := todoAgentBindingsTx(ctx, tx, `todo_id=$1 AND machine_id=$2 AND session_id=$3`, todoID, machine, session)
-	if err != nil {
-		return err
+	if !exists {
+		a = TodoAgentRow{TodoID: todoID, MachineID: machine, SessionID: session, Source: "binding"}
 	}
-	for _, a := range sources {
-		if err := syncTodoNodeBindingTx(ctx, tx, a, automatic, key); err != nil {
-			return err
-		}
+	if !exists || !automatic {
+		a.LinkedAt = at
+	}
+	if label != "" {
+		a.Title = label
+	}
+	a.ReleasedAt, a.DismissedAt = nil, nil
+	if err := syncTodoNodeBindingTx(ctx, tx, a, automatic, key); err != nil {
+		return err
 	}
 	return syncSessionTreeTodoLinkGraphTx(ctx, tx, machine, session, todoID, label)
 }
