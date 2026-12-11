@@ -50,7 +50,14 @@ type projectSortBook struct {
 type projectSortSessionList struct {
 	rows       map[projectSortKey]proto.Session
 	signatures map[projectSortKey]uint64
+	pushedAt   time.Time
 }
+
+// projectSortListIdle is how long a machine's kept rows are replayed without a new push. Sorting used to run only on
+// pushes, so a machine that stays silent this long (removed, or idle) is left alone, as it was before.
+const projectSortListIdle = time.Hour
+
+var projectSortNow = time.Now
 
 var projectSortSeed = maphash.MakeSeed()
 
@@ -130,12 +137,19 @@ func (c *Component) queueProjectSessions(d assistantwire.DeviceSessions) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	c.startProjectRequeueLocked()
+	previous := b.sessionLists[machine]
+	// A full list replaces the last one: rows it no longer has are not sorted or registered from an older queueing.
+	for key := range previous.rows {
+		if _, still := rows[key]; !still {
+			delete(b.pending, key)
+			delete(b.discovery, key)
+		}
+	}
 	if len(rows) == 0 {
 		delete(b.sessionLists, machine)
 		return
 	}
-	previous := b.sessionLists[machine]
-	next := projectSortSessionList{rows: rows, signatures: make(map[projectSortKey]uint64, len(rows))}
+	next := projectSortSessionList{rows: rows, signatures: make(map[projectSortKey]uint64, len(rows)), pushedAt: projectSortNow()}
 	for key, row := range rows {
 		sig := projectSessionSignature(row)
 		next.signatures[key] = sig
@@ -187,19 +201,15 @@ func (c *Component) startProjectRequeueLocked() {
 }
 
 // requeueProjectSessions queues every remembered row for sorting and discovery (a push would have given both), and
-// drops lists of machines no longer in the fleet or kept under a machine ID that now resolves to another (an
-// absorbed alias, whose rows the canonical machine's pushes carry).
+// drops lists of machines silent for projectSortListIdle or kept under a machine ID that now resolves to another
+// (an absorbed alias, whose rows the canonical machine's pushes carry).
 func (c *Component) requeueProjectSessions() {
-	fleet := make(map[string]bool)
-	for _, d := range c.host.Devices(c.host.RunCtx()) {
-		machine, _ := c.host.ResolvePhysicalMachine(d.ID)
-		fleet[machine] = true
-	}
+	now := projectSortNow()
 	b := &c.sorting
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for machine, list := range b.sessionLists {
-		if canonical, _ := c.host.ResolvePhysicalMachine(machine); canonical != machine || !fleet[machine] {
+		if canonical, _ := c.host.ResolvePhysicalMachine(machine); canonical != machine || now.Sub(list.pushedAt) >= projectSortListIdle {
 			delete(b.sessionLists, machine)
 			continue
 		}

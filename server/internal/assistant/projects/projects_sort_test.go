@@ -71,17 +71,22 @@ func TestQueueProjectSessionsChanges(t *testing.T) {
 }
 
 func TestRequeueProjectSessionsQueuesRememberedRows(t *testing.T) {
+	now := time.Unix(1000, 0)
+	saved := projectSortNow
+	projectSortNow = func() time.Time { return now }
+	t.Cleanup(func() { projectSortNow = saved })
 	h := newMemProjectHost(t)
-	h.SetDevices(assistantwire.Device{ID: "box"}, assistantwire.Device{ID: "old-box"})
 	c := projectSortQueueForTest(h)
 	rows := []proto.Session{{SessionID: "one"}, {SessionID: "two"}}
+	checkProjectSortPush(t, c, "gone-box", rows[:1], "one")
+	now = now.Add(projectSortListIdle / 2)
 	checkProjectSortPush(t, c, "box", rows, "one", "two")
 	checkProjectSortPush(t, c, "old-box", rows[:1], "one")
-	checkProjectSortPush(t, c, "gone-box", rows[:1], "one")
 	checkProjectSortPush(t, c, "box", rows)
 	// The timer queues every remembered row for sorting and discovery, pushes or not, and drops lists kept under an
-	// absorbed alias or a machine no longer in the fleet.
+	// absorbed alias or of a machine silent for projectSortListIdle.
 	h.aliases["old-box"] = "box"
+	now = now.Add(projectSortListIdle / 2)
 	c.requeueProjectSessions()
 	for name, queue := range map[string]map[projectSortKey]proto.Session{"pending": c.sorting.pending, "discovery": c.sorting.discovery} {
 		var got []string
@@ -104,9 +109,7 @@ func TestRequeueProjectSessionsQueuesRememberedRows(t *testing.T) {
 
 // Two pushes before the sorter drains its queues must not write one machine's rows into another's kept snapshot.
 func TestQueueProjectSessionsKeepsSnapshotsApart(t *testing.T) {
-	h := newMemProjectHost(t)
-	h.SetDevices(assistantwire.Device{ID: "a"}, assistantwire.Device{ID: "b"})
-	c := projectSortQueueForTest(h)
+	c := projectSortQueueForTest(newMemProjectHost(t))
 	c.QueueProjectSessions(assistantwire.DeviceSessions{MachineID: "a", Sessions: []proto.Session{{SessionID: "x"}}})
 	c.QueueProjectSessions(assistantwire.DeviceSessions{MachineID: "b", Sessions: []proto.Session{{SessionID: "y"}}})
 	if got := len(c.sorting.sessionLists["a"].rows); got != 1 {
@@ -235,4 +238,23 @@ func TestQueueProjectSessionsDiscoveryRechecksUnchangedRows(t *testing.T) {
 	c.QueueProjectSessions(d)
 	waitCompSorterIdle(t, c)
 	checkParent("parent")
+}
+
+// A full list that drops a row, or an empty one, takes it out of rows still waiting from an earlier queueing.
+func TestQueueProjectSessionsDropsWaitingRowsGoneFromList(t *testing.T) {
+	c := projectSortQueueForTest(newMemProjectHost(t))
+	rows := []proto.Session{{SessionID: "one"}, {SessionID: "two"}}
+	c.QueueProjectSessions(assistantwire.DeviceSessions{MachineID: "box", Sessions: rows})
+	c.QueueProjectSessions(assistantwire.DeviceSessions{MachineID: "box", Sessions: rows[1:]})
+	one := projectSortKey{"session", runtimeListID("box", "one")}
+	if _, ok := c.sorting.pending[one]; ok {
+		t.Fatal("row gone from the list still waits to be sorted")
+	}
+	if _, ok := c.sorting.discovery[one]; ok {
+		t.Fatal("row gone from the list still waits for discovery")
+	}
+	c.QueueProjectSessions(assistantwire.DeviceSessions{MachineID: "box"})
+	if len(c.sorting.pending) != 0 || len(c.sorting.discovery) != 0 {
+		t.Fatalf("empty list left waiting rows: %v, %v", c.sorting.pending, c.sorting.discovery)
+	}
 }
