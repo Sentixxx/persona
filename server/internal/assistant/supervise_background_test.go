@@ -1144,8 +1144,8 @@ func TestBackgroundSupervisorModelPurpose(t *testing.T) {
 	if again, _ := s.resolveModel(ctx, "assistant"); again != main {
 		t.Fatalf("the main chat's model moved with it: %+v", again)
 	}
-	// The catalog lists it once, after the other built-in uses but the two meeting purposes (#5806, #7980), as the one
-	// read by its own id: an app that still asks for it apart finds it listed and draws one row.
+	// The catalog lists it once, immediately before the In-meeting conversation (#5806, #7980).
+	// An app that asks for it by id receives the same row.
 	var catalog struct {
 		Purposes []ModelPurpose `json:"purposes"`
 	}
@@ -1153,8 +1153,11 @@ func TestBackgroundSupervisorModelPurpose(t *testing.T) {
 		t.Fatalf("catalog: %d %s", r.Code, r.Body.String())
 	}
 	listed := slices.DeleteFunc(slices.Clone(catalog.Purposes), func(p ModelPurpose) bool { return p.ID != purposeSupervise })
-	if len(listed) != 1 || catalog.Purposes[len(catalog.Purposes)-4].ID != purposeSupervise || catalog.Purposes[len(catalog.Purposes)-3].ID != purposeMeetingRoom {
-		t.Fatalf("the catalog's rows for it: %+v", listed)
+	tail := []string{purposeSupervise, purposeMeetingRoom, purposeMeetingMinutes, purposeMain, "schedule"}
+	n := len(catalog.Purposes)
+	if len(listed) != 1 || n < len(tail) ||
+		!slices.EqualFunc(catalog.Purposes[n-len(tail):], tail, func(p ModelPurpose, id string) bool { return p.ID == id }) {
+		t.Fatalf("catalog should end with %v and list the background supervisor once, got %+v", tail, catalog.Purposes)
 	}
 	if own := purposeOf(t, s, purposeSupervise); !reflect.DeepEqual(listed[0], own) || own.Description == "" || own.Launch != "headless" {
 		t.Fatalf("listed %+v, by its id %+v", listed[0], own)
@@ -1221,6 +1224,7 @@ func TestProviderUsesNameTheBackgroundSupervisor(t *testing.T) {
 	putLaunchers(t, s, storedLauncher{ManagedLauncher: proto.ManagedLauncher{Name: "shared"}}, storedLauncher{ManagedLauncher: proto.ManagedLauncher{Name: "supervise-only"}})
 	l := s.requestCtxLang(context.Background())
 	main, own, room, mainOnly := purposeName(l, "assistant"), purposeName(l, purposeSupervise), purposeName(l, purposeMeetingRoom), purposeName(l, purposeMain)
+	schedule := purposeName(l, "schedule")
 	uses := func(name string) []string {
 		t.Helper()
 		r := request(s, "GET", "/api/v1/launchers/"+name+"/uses", "")
@@ -1239,13 +1243,14 @@ func TestProviderUsesNameTheBackgroundSupervisor(t *testing.T) {
 	if p := purposeOf(t, s, purposeSupervise); p.Override.Provider != "" || p.Effective.Provider != "launcher.shared" {
 		t.Fatalf("it does not follow the main chat: %+v", p)
 	}
-	// The In-meeting conversation follows the main chat as well (#7980).
-	if got := uses("shared"); !reflect.DeepEqual(got, []string{main, own, room, mainOnly}) || main == own {
-		t.Fatalf("uses while it follows the main chat: %v; want %q, %q, %q and %q", got, main, own, room, mainOnly)
+	// The In-meeting conversation and Scheduled tasks follow the main chat as well.
+	sharedUses := []string{main, own, room, mainOnly, schedule}
+	if got := uses("shared"); !slices.Equal(got, sharedUses) || main == own {
+		t.Fatalf("uses while it follows the main chat: %v, want %v", got, sharedUses)
 	}
 	r := request(s, "DELETE", "/api/v1/launchers/shared", "")
 	sep := i18n.T(l, "assistant-models_launchers.list_sep")
-	want := i18n.T(l, "assistant-models_launchers.err_in_use", i18n.Args{"uses": main + sep + own + sep + room + sep + mainOnly})
+	want := i18n.T(l, "assistant-models_launchers.err_in_use", i18n.Args{"uses": strings.Join(sharedUses, sep)})
 	var refused struct {
 		Error string `json:"error"`
 	}
@@ -1262,8 +1267,9 @@ func TestProviderUsesNameTheBackgroundSupervisor(t *testing.T) {
 	if got := uses("supervise-only"); !reflect.DeepEqual(got, []string{own}) {
 		t.Fatalf("uses of its own provider: %v; want %q", got, own)
 	}
-	if got := uses("shared"); !reflect.DeepEqual(got, []string{main, room, mainOnly}) {
-		t.Fatalf("uses of the main chat's provider once it has its own: %v; want %q, %q and %q", got, main, room, mainOnly)
+	sharedUses = []string{main, room, mainOnly, schedule}
+	if got := uses("shared"); !slices.Equal(got, sharedUses) {
+		t.Fatalf("uses of the main chat's provider once the supervisor has its own: %v, want %v", got, sharedUses)
 	}
 }
 

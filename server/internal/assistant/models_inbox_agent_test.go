@@ -232,7 +232,7 @@ func TestInboxAgentModelValidationAndProviderUse(t *testing.T) {
 		t.Fatalf("provider in use deleted: %s", w.Body.String())
 	}
 	// The other uses of Agents' siblings stay read-only.
-	for _, id := range []string{"inbox.judge", "translate", "schedule"} {
+	for _, id := range []string{"inbox.judge", "translate"} {
 		p := purposeOf(t, s, id)
 		w := modelRequest(s, http.MethodPut, id, fmt.Sprintf(`{"revision":%d,"model":"other"}`, p.Revision))
 		if w.Code != http.StatusBadRequest {
