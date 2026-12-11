@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"hash/maphash"
 	"maps"
 	"slices"
 	"strings"
@@ -28,40 +29,47 @@ import (
 const projectSortBatch = 64
 const projectSortRequeueEvery = 10 * time.Minute
 
-var projectSortNow = time.Now
-
 type projectSortKey struct{ kind, id string }
 
 type projectSortBook struct {
-	mu           sync.Mutex
-	pass         sync.Mutex
-	running      bool
-	todos        bool
-	rescan       bool
-	pending      map[projectSortKey]proto.Session
-	discovery    map[projectSortKey]proto.Session
-	sessionLists map[string]projectSortSessionList // latest list per resolved machine
-	todoText     map[string][2]string              // owned by the sorter
+	mu             sync.Mutex
+	pass           sync.Mutex
+	running        bool
+	todos          bool
+	rescan         bool
+	pending        map[projectSortKey]proto.Session
+	discovery      map[projectSortKey]proto.Session
+	sessionLists   map[string]projectSortSessionList // latest list per resolved machine
+	requeueStarted bool
+	todoText       map[string][2]string // owned by the sorter
 	// firstMessages keeps found first user messages across passes for a short while.
 	firstMessages firstMessageMemo
 }
 
+// projectSortSessionList is a machine's latest pushed rows and the signature each was last queued with.
 type projectSortSessionList struct {
-	signatures map[string]projectSortSessionSignature
-	requeuedAt time.Time
+	rows       map[projectSortKey]proto.Session
+	signatures map[projectSortKey]uint64
 }
 
-type projectSortSessionSignature struct {
-	cwd, workspaceCwd, title, branch, repoRoot string
-}
+var projectSortSeed = maphash.MakeSeed()
 
-// projectSessionSignature tracks Cwd and WorkspaceCwd for the folder, Title and Branch for rule and
-// model evidence, and RepoRoot for checkout identity and remote lookup. The resolved machine and session
-// ID key the signature. UpdatedAt and ActivityAt order queued rows. Discovery receives the full live list.
-func projectSessionSignature(row proto.Session) projectSortSessionSignature {
-	return projectSortSessionSignature{
-		cwd: row.Cwd, workspaceCwd: row.WorkspaceCwd, title: row.Title, branch: row.Branch, repoRoot: row.RepoRoot,
+// projectSessionSignature hashes the whole row except fields that change on most pushes without bearing on filing
+// (status, activity, context use, last text, live work). Anything not cleared here requeues the row when it changes,
+// so a field missed here only costs a redundant sort, never a skipped one.
+func projectSessionSignature(row proto.Session) uint64 {
+	row.Status, row.State, row.StateSince, row.SeenAt, row.UpdatedAt = "", "", time.Time{}, time.Time{}, time.Time{}
+	row.Activity, row.ActivityAt, row.LastText, row.Asks, row.AsksRead, row.Rev = "", nil, "", "", false, 0
+	row.ContextTokens, row.ContextWindow, row.PendingInteractions, row.Suggestion, row.SuggestionRisky = 0, 0, 0, "", false
+	row.Work, row.Background, row.BackgroundWorking, row.BackgroundWaiting, row.BackgroundStalledSince = nil, nil, false, false, 0
+	row.Subagents, row.Workflows, row.Loop, row.Goal, row.Plan, row.Ports = nil, nil, nil, nil, nil, nil
+	row.Queued, row.QueuedRelayed, row.Undelivered, row.WokeByTask, row.Starting, row.Quiet = nil, 0, nil, false, false, false
+	row.ToolLoop, row.Compaction = nil, nil
+	raw, err := json.Marshal(row)
+	if err != nil {
+		return 0 // never equal to a real hash in practice; the row is simply queued
 	}
+	return maphash.Bytes(projectSortSeed, raw)
 }
 
 const (
@@ -121,27 +129,19 @@ func (c *Component) queueProjectSessions(d assistantwire.DeviceSessions) {
 	b := &c.sorting
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	c.startProjectRequeueLocked()
 	if len(rows) == 0 {
 		delete(b.sessionLists, machine)
 		return
 	}
-	now := projectSortNow()
 	previous := b.sessionLists[machine]
-	next := projectSortSessionList{
-		signatures: make(map[string]projectSortSessionSignature, len(rows)),
-		requeuedAt: previous.requeuedAt,
-	}
-	// Unchanged sessions still need another pass after budget exhaustion or transient failures.
-	requeue := previous.signatures == nil || now.Sub(previous.requeuedAt) >= projectSortRequeueEvery
-	if requeue {
-		next.requeuedAt = now
-	}
+	next := projectSortSessionList{rows: rows, signatures: make(map[projectSortKey]uint64, len(rows))}
 	for key, row := range rows {
 		sig := projectSessionSignature(row)
-		next.signatures[row.SessionID] = sig
-		old, seen := previous.signatures[row.SessionID]
+		next.signatures[key] = sig
+		old, seen := previous.signatures[key]
 		// Refresh rows already waiting so they are ordered by their latest activity.
-		if _, waiting := b.pending[key]; requeue || !seen || sig != old || waiting {
+		if _, waiting := b.pending[key]; !seen || sig != old || waiting {
 			if b.pending == nil {
 				b.pending = make(map[projectSortKey]proto.Session)
 			}
@@ -159,6 +159,66 @@ func (c *Component) queueProjectSessions(d assistantwire.DeviceSessions) {
 		maps.Copy(b.discovery, rows)
 	}
 	c.startProjectSorterLocked()
+}
+
+// startProjectRequeueLocked starts, once, the timer that queues every machine's latest rows each
+// projectSortRequeueEvery. Unchanged rows are otherwise not sorted again, and a machine whose list does not change
+// sends no pushes at all: the timer retries model sorting after a budget refill, per-subject failures, and evidence
+// that comes from outside the row (a checkout's Git origin, eligibility read from the live inventory).
+func (c *Component) startProjectRequeueLocked() {
+	b := &c.sorting
+	if b.requeueStarted {
+		return
+	}
+	b.requeueStarted = true
+	ctx := c.host.RunCtx()
+	go func() {
+		t := time.NewTicker(projectSortRequeueEvery)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				c.requeueProjectSessions()
+			}
+		}
+	}()
+}
+
+// requeueProjectSessions queues every remembered row and drops lists kept under a machine ID that now resolves to
+// another (an absorbed alias), whose rows the canonical machine's pushes carry.
+func (c *Component) requeueProjectSessions() {
+	b := &c.sorting
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for machine, list := range b.sessionLists {
+		if canonical, _ := c.host.ResolvePhysicalMachine(machine); canonical != machine {
+			delete(b.sessionLists, machine)
+			continue
+		}
+		for key, row := range list.rows {
+			if b.pending == nil {
+				b.pending = make(map[projectSortKey]proto.Session)
+			}
+			b.pending[key] = row
+		}
+	}
+	if len(b.pending) > 0 {
+		c.startProjectSorterLocked()
+	}
+}
+
+// forgetProjectSignatures makes the next push queue keys whose batch failed, so their evidence is recorded again.
+func (c *Component) forgetProjectSignatures(keys map[projectSortKey]proto.Session) {
+	b := &c.sorting
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, list := range b.sessionLists {
+		for key := range keys {
+			delete(list.signatures, key)
+		}
+	}
 }
 
 func (c *Component) queueProjectTodo(id string) {
@@ -214,6 +274,9 @@ func (c *Component) runProjectSorter() {
 		b.mu.Unlock()
 		ctx := db.Background(c.host.RunCtx())
 		if err := c.runProjectSortBatch(ctx, pending, discovery, todos, rescan); err != nil && ctx.Err() == nil {
+			if !errors.Is(err, db.ErrProjectConflict) {
+				c.forgetProjectSignatures(pending)
+			}
 			if errors.Is(err, db.ErrProjectConflict) {
 				c.queueProjectSort(nil, false, true)
 			} else {

@@ -53,6 +53,9 @@ func TestQueueProjectSessionsChanges(t *testing.T) {
 		{"WorkspaceCwd", func(row *proto.Session) { row.WorkspaceCwd = "/workspace" }},
 		{"Branch", func(row *proto.Session) { row.Branch = "release" }},
 		{"RepoRoot", func(row *proto.Session) { row.RepoRoot = "/repo" }},
+		{"Assistant", func(row *proto.Session) { row.Assistant = true }},
+		{"ParentSessionID", func(row *proto.Session) { row.ParentSessionID = "lead" }},
+		{"Archived", func(row *proto.Session) { row.Archived = true }},
 	} {
 		t.Run(change.field, func(t *testing.T) {
 			change.apply(&rows[0])
@@ -60,25 +63,44 @@ func TestQueueProjectSessionsChanges(t *testing.T) {
 			checkProjectSortPush(t, c, "box", rows)
 		})
 	}
+	// Fields that change on most pushes without bearing on filing do not requeue a row.
 	rows[0].UpdatedAt = time.Unix(100, 0)
 	rows[1].ActivityAt = new(time.Unix(200, 0))
+	rows[0].Status, rows[0].LastText, rows[0].ContextTokens, rows[0].Rev = proto.StatusWorking, "thinking", 1200, 7
 	checkProjectSortPush(t, c, "box", rows)
 }
 
-func TestQueueProjectSessionsPeriodicRequeue(t *testing.T) {
-	now := time.Unix(100, 0)
-	saved := projectSortNow
-	projectSortNow = func() time.Time { return now }
-	t.Cleanup(func() { projectSortNow = saved })
+func TestRequeueProjectSessionsQueuesRememberedRows(t *testing.T) {
+	h := newMemProjectHost(t)
+	c := projectSortQueueForTest(h)
+	rows := []proto.Session{{SessionID: "one"}, {SessionID: "two"}}
+	checkProjectSortPush(t, c, "box", rows, "one", "two")
+	checkProjectSortPush(t, c, "old-box", rows[:1], "one")
+	checkProjectSortPush(t, c, "box", rows)
+	// The timer queues every remembered row, pushes or not, and drops a list kept under an absorbed alias.
+	h.aliases["old-box"] = "box"
+	c.requeueProjectSessions()
+	var got []string
+	for _, row := range c.sorting.pending {
+		got = append(got, row.MachineID+"/"+row.SessionID)
+	}
+	slices.Sort(got)
+	if !slices.Equal(got, []string{"box/one", "box/two"}) {
+		t.Fatalf("requeued %v, want the canonical machine's rows only", got)
+	}
+	if _, kept := c.sorting.sessionLists["old-box"]; kept {
+		t.Fatal("absorbed alias list kept")
+	}
+	c.sorting.pending = nil
+	checkProjectSortPush(t, c, "box", rows)
+}
+
+func TestQueueProjectSessionsRequeuesAfterFailedBatch(t *testing.T) {
 	c := projectSortQueueForTest(newMemProjectHost(t))
 	rows := []proto.Session{{SessionID: "one"}, {SessionID: "two"}}
 	checkProjectSortPush(t, c, "box", rows, "one", "two")
-	now = now.Add(projectSortRequeueEvery - time.Second)
-	rows[0].Title = "Release notes"
+	c.forgetProjectSignatures(map[projectSortKey]proto.Session{{"session", runtimeListID("box", "one")}: {}})
 	checkProjectSortPush(t, c, "box", rows, "one")
-	checkProjectSortPush(t, c, "box", rows)
-	now = now.Add(time.Second)
-	checkProjectSortPush(t, c, "box", rows, "one", "two")
 	checkProjectSortPush(t, c, "box", rows)
 }
 
