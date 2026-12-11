@@ -15,10 +15,17 @@ import (
 
 type versionedProjectStore struct {
 	ProjectStore
-	version string
+	version    string
+	moveOnRead int // the read with this number (counted from the next) sees a new version, as after a write
 }
 
 func (s *versionedProjectStore) DisplayVersion(context.Context) (string, error) {
+	if s.moveOnRead > 0 {
+		s.moveOnRead--
+		if s.moveOnRead == 0 {
+			s.version += "+"
+		}
+	}
 	return s.version, nil
 }
 
@@ -42,7 +49,7 @@ func TestDisplaySessionTreeProjectsReusesWhileInputsUnchanged(t *testing.T) {
 	if _, err := h.graph.UpsertNode(ctx, nodegraph.GraphNodeFromSessionTreeNode(node, false)); err != nil {
 		t.Fatal(err)
 	}
-	live := []proto.Session{{MachineID: "box", SessionID: "live", Status: proto.StatusIdle}}
+	live := []proto.Session{{MachineID: "box", SessionID: "live", Status: proto.StatusIdle, LastText: "done"}}
 	get := func() map[string]any {
 		t.Helper()
 		m, err := c.displaySessionTreeProjects(ctx, live)
@@ -78,6 +85,7 @@ func TestDisplaySessionTreeProjectsReusesWhileInputsUnchanged(t *testing.T) {
 		}
 	})
 	step("live parent", func() { live[0].ParentSessionID = "child" })
+	step("live text present", func() { live[0].LastText = "" })
 	step("project record", func() {
 		p.Name = "Work 2"
 		if _, err := c.projectStore().UpdateProject(ctx, p); err != nil {
@@ -85,6 +93,14 @@ func TestDisplaySessionTreeProjectsReusesWhileInputsUnchanged(t *testing.T) {
 		}
 	})
 	step("store fingerprint", func() { store.version = "v2" })
+	// A filing inserted while the memberships are computed and deleted before the next read leaves the
+	// fingerprint where it was: what was computed in between must not be reused under it.
+	store.version, store.moveOnRead = "v3", 2
+	moved := get()
+	store.version = "v3"
+	if same(moved, get()) {
+		t.Fatal("memberships computed while the tables moved were reused")
+	}
 	step("max age", func() { now = now.Add(displayProjectsMaxAge) })
 
 	// Without a fingerprint nothing is reused.

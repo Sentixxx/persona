@@ -16,7 +16,8 @@ import (
 )
 
 // displayProjectsMaxAge bounds how long the session tree display reuses project memberships whose inputs look
-// unchanged: a safety net for inputs the key does not cover (machine aliases resolved by the host).
+// unchanged: a safety net for inputs the key does not cover (machine aliases resolved by the host, and session
+// aliases read from the decorated list or a node when a handle is not in the graph).
 const displayProjectsMaxAge = 30 * time.Second
 
 var displayProjectsNow = time.Now
@@ -79,6 +80,11 @@ func (c *Component) displaySessionTreeProjects(ctx context.Context, live []proto
 		cache.mu.Unlock()
 	}
 	memberships := c.sessionTreeProjectsOf(ctx, graphTreeListingOf(g, gnodes, true), true, live)
+	// A write during the computation may have been read: keep the result only if the tables did not move.
+	if cacheable {
+		after, err := versioned.DisplayVersion(ctx)
+		cacheable = err == nil && after == dbVersion
+	}
 	if cacheable && memberships != nil {
 		cache.mu.Lock()
 		cache.key, cache.at, cache.memberships = key, now, memberships
@@ -123,6 +129,12 @@ func displayProjectsKey(gnodes []nodegraphwire.Node, live []proto.Session, recor
 		writeString(row.MachineID)
 		writeString(row.SessionID)
 		writeUint(projectSessionSignature(row))
+		// The signature drops LastText, but whether a row has any picks between rows that name the same session.
+		if row.LastText != "" {
+			writeUint(1)
+		} else {
+			writeUint(0)
+		}
 	}
 	raw, _ := json.Marshal(records)
 	writeString(string(raw))
