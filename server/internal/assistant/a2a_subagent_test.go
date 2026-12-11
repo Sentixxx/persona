@@ -699,7 +699,7 @@ func (st *legacySpawnTodoStore) ListAllTodoAgents(context.Context) ([]db.TodoAge
 	return slices.Clone(st.agents), nil
 }
 
-// Legacy task_spawn subagent provenance restores directly from todo_agents (or already-loaded
+// Legacy task_spawn subagent provenance restores directly from governed memberships (or already-loaded
 // in-memory todos) without invoking ensureTodosLoaded, keeping decorateInventory free of todo
 // startup side effects and call-graph cycles (#14377).
 func TestLegacySpawnedSubagentLoadsWithoutInitializingTodos(t *testing.T) {
@@ -713,7 +713,7 @@ func TestLegacySpawnedSubagentLoadsWithoutInitializingTodos(t *testing.T) {
 			{TodoID: "t1", MachineID: "box", SessionID: "manual-peer", Source: "manual", Via: "mac/lead"},
 			{TodoID: "t1", MachineID: "box", SessionID: "bad-via", Source: sourceSpawned, Via: "no-slash"},
 		},
-		agentsErr: errors.New("transient todo_agents read error"),
+		agentsErr: errors.New("transient agent membership read error"),
 	}
 	s := New(Options{Hub: newFakeHub(), Store: func() Store { return st }, Logf: testLogf(t)})
 

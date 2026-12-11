@@ -25,7 +25,7 @@ func activeTodosOf(t *testing.T, d *DB, machine, session string) []string {
 }
 
 // An automatic link of an unlinked agent still in flight when the user links it to another todo (#2704): the user's
-// link waits for it instead of hitting todo_agents_active, and stays; an automatic link arriving after it does not move
+// link waits for it instead of hitting the open-delivery unique index, and stays; an automatic link arriving after it does not move
 // it.
 func TestTodoLinkRacesAutoLink(t *testing.T) {
 	d, ctx := open(t), context.Background()

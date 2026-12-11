@@ -87,8 +87,13 @@ func (d *DB) NorthStarWeeklyAutoReviews(ctx context.Context) ([]json.RawMessage,
 
 // NorthStarWeeklyTodoAgents returns links for in-memory review, session-age and worker/leader aggregation.
 func (d *DB) NorthStarWeeklyTodoAgents(ctx context.Context) ([]TodoAgentRow, bool, error) {
-	ready, err := northStarWeeklySchema(ctx, d, "todo_agents", "todo_id", "machine_id", "session_id", "linked_at", "released_at",
-		"title", "cwd", "agent", "start_error", "source", "via", "dismissed_at")
+	ready, err := northStarWeeklySchema(ctx, d, "task_links", "id", "task_id", "kind", "external_ref", "source_extension", "role",
+		"delivery_state", "label", "url", "meta_json", "created_at", "updated_at", "state", "source_kind", "confidence", "rejected_at")
+	if err != nil || !ready {
+		return nil, ready, err
+	}
+	ready, err = northStarWeeklySchema(ctx, d, "session_tree_nodes", "machine_id", "session_id", "title",
+		"workspace_path", "workspace_base_cwd", "workspace_engine", "resume_handle", "runtime_machine")
 	if err != nil || !ready {
 		return nil, ready, err
 	}

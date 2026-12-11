@@ -23,7 +23,7 @@ import (
 // of its own and hands workers to its task, and what the workers report goes to it. Depth stops there: dot (a leader
 // conversation) → task leader → worker; a worker hands out nothing (workerRefusal).
 //
-// What is kept, with no new column or table: the leader's todo_agents row has source "leader" (set when its agent is
+// What is kept, with no new column or table: the leader's binding snapshot has source "leader" (set when its agent is
 // linked from the plan task's Role, which the saved plan keeps), and each worker's row has source "worker" and via the
 // leader's task id. A worker's todo is a supervised task like any other, with the leader's agent session as the
 // ledger's supervisor (so the API shows it, and a restart keeps it) and the task's done_when. Where a supervisor is a
@@ -35,7 +35,7 @@ import (
 
 const (
 	roleLeader = "leader"
-	// sourceLeader and sourceWorker are todo_agents.source of a task leader's agent and of its workers' (via: the
+	// sourceLeader and sourceWorker are the binding sources of a task leader's agent and of its workers' (via: the
 	// leader's task id), as sourceReview marks a reviewer.
 	sourceLeader = "leader"
 	sourceWorker = "worker"
@@ -49,7 +49,7 @@ var leaderListWait = 8 * time.Second
 
 func (a TodoAgent) active() bool { return a.ReleasedAt == nil && a.DismissedAt == nil }
 
-// linkSource is the todo_agents source and via the agent of plan task t is linked with.
+// linkSource is the binding source and via the agent of plan task t is linked with.
 func (t PlanTask) linkSource() (source, via string) {
 	switch {
 	case t.Role == roleLeader:

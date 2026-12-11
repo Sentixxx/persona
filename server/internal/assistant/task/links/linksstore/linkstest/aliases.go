@@ -3,13 +3,13 @@ package linkstest
 import (
 	"encoding/json"
 	"fmt"
-	"github.com/jackc/pgx/v5"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -26,7 +26,7 @@ func NodeAliasSession() proto.Session {
 func PrepareNodeAliasBindings(t *testing.T, d *db.DB) {
 	t.Helper()
 	ctx := t.Context()
-	modes := []string{"tree_unlink", "tree_rebind", "manual_rebind", "manual_same_task", "fallback_cannot_steal"}
+	modes := []string{"tree_unlink", "tree_rebind", "manual_rebind", "manual_same_task", "history_cannot_steal"}
 	at := time.Now().UTC()
 	for i, mode := range modes {
 		for j, suffix := range []string{"A", "B"} {
@@ -43,7 +43,7 @@ func PrepareNodeAliasBindings(t *testing.T, d *db.DB) {
 	// startup loading fail. This fixture deliberately bypasses current writers.
 	if err := d.Transaction(ctx, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `INSERT INTO task_links (id,task_id,kind,external_ref,role,state,source_kind,meta_json,created_at,updated_at)
-  VALUES ('old-reference-annotation','fallback_cannot_stealA','session_tree_node','server/old-annotation','reference','confirmed','manual','{"agent_history":"annotation"}',$1,$1)`, at)
+  VALUES ('old-reference-annotation','history_cannot_stealA','session_tree_node','server/old-annotation','reference','confirmed','manual','{"agent_history":"annotation"}',$1,$1)`, at)
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -156,9 +156,9 @@ func NodeAliasBindings(t *testing.T, d *db.DB, handler http.Handler, ready func(
 			}
 		})
 	}
-	t.Run("fallback_cannot_steal", func(t *testing.T) {
+	t.Run("history_cannot_steal", func(t *testing.T) {
 		ready()
-		const a, b = "fallback_cannot_stealA", "fallback_cannot_stealB"
+		const a, b = "history_cannot_stealA", "history_cannot_stealB"
 		request := func(method, path, body string, before func()) {
 			t.Helper()
 			r := httptest.NewRequestWithContext(t.Context(), method, path, strings.NewReader(body))
@@ -177,11 +177,10 @@ func NodeAliasBindings(t *testing.T, d *db.DB, handler http.Handler, ready func(
 		if err := route(b); err != nil || sent() != before+1 {
 			t.Fatalf("fixture's governed owner cannot reach its live Agent: %v", err)
 		}
-		if err := d.Transaction(t.Context(), func(tx pgx.Tx) error {
-			_, err := tx.Exec(t.Context(), `INSERT INTO todo_agents (todo_id,machine_id,session_id,linked_at,source)
-   VALUES ($1,'server','d',now(),'manual')`, a)
-			return err
-		}); err != nil {
+		// A historical delivery on the same node must stay out of routing
+		// when an unrelated generic link refreshes the task's memberships.
+		at := time.Now().UTC()
+		if err := d.LinkTodoReviewer(t.Context(), a, "server", "d", "Review", "", "", "review", at); err != nil {
 			t.Fatal(err)
 		}
 		check := func() {

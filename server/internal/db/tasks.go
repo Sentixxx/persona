@@ -252,12 +252,17 @@ const unstartedQueueTodo = `SELECT 1 FROM todos WHERE id = $1 AND plan_id = $2 A
 	AND done_at IS NULL AND done_by <> 'cancelled' AND start_error = ''
 	AND (reopened_at IS NULL OR reopened_at <= $3)`
 
+// Any visible membership, including history, shows the queued task has already
+// had a binding. The check shares the task lock on the dispatch claim path.
+const queuedTodoHasBinding = `SELECT 1 FROM task_links l WHERE l.task_id=$1 AND l.kind='session_tree_node'
+ AND (` + todoAgentVisibleSQL + ` OR EXISTS (SELECT 1 FROM ` + todoAgentHistorySQL + ` a WHERE ` + todoAgentVisibleHistorySQL + `))`
+
 // UnstartedQueuedTodo reads durable eligibility immediately before dispatch.
 // A manager's already-loaded to-do book cannot attest to another writer's changes.
 func (d *DB) UnstartedQueuedTodo(ctx context.Context, todoID, planID string, since time.Time) (bool, error) {
 	var eligible bool
 	err := d.pool.QueryRow(ctx, `SELECT EXISTS (`+unstartedQueueTodo+`)
-		AND NOT EXISTS (SELECT 1 FROM todo_agents WHERE todo_id = $1)`, todoID, planID, since).Scan(&eligible)
+		AND NOT EXISTS (`+queuedTodoHasBinding+`)`, todoID, planID, since).Scan(&eligible)
 	return eligible, err
 }
 
@@ -282,7 +287,7 @@ func (d *DB) ClaimUnstartedTaskQueue(ctx context.Context, planID string, index i
 			return err
 		}
 		var linked bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM todo_agents WHERE todo_id = $1)`, todoID).Scan(&linked); err != nil || linked {
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (`+queuedTodoHasBinding+`)`, todoID).Scan(&linked); err != nil || linked {
 			return err
 		}
 		tag, err := tx.Exec(ctx, compareTaskQueueSQL, planID, index, todoID, []byte(before), []byte(after), at, []byte(placement))

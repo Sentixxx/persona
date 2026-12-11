@@ -447,7 +447,7 @@ type TodoEdit struct {
 	// Audience updates Audience ("" clears it); validated against "", AudienceHuman, AudienceAutonomous (#14619).
 	Audience *string
 	// DirectionID updates organizational direction membership ("" clears it, trimmed of surrounding whitespace)
-	// without touching origin, supervision, or todo_agents (#14660).
+	// without touching origin, supervision, or agent bindings (#14660).
 	DirectionID *string
 	// ItemType updates explicit item_type ("" clears it to SQL NULL); validated against "", ItemTypePersonal, ItemTypeTask (#15758).
 	ItemType *string
@@ -951,21 +951,62 @@ type KeptLinks struct {
 	At       time.Time
 }
 
-// keepTodoAgentsTx keeps todoID's links through via (machineID's space) that keep names, before the remaining links through it
-// are released.
-func keepTodoAgentsTx(ctx context.Context, tx pgx.Tx, todoID, machineID, via string, keep KeptLinks) error {
-	if len(keep.Sessions) == 0 {
-		return nil
-	}
-	_, err := tx.Exec(ctx, `UPDATE todo_agents SET source = 'manual', via = '',
-			released_at = COALESCE(released_at, $5), dismissed_at = COALESCE(dismissed_at, $5)
-		WHERE todo_id = $1 AND machine_id = $2 AND source = 'space' AND via = $3 AND session_id = ANY($4)`,
-		todoID, machineID, via, keep.Sessions, keep.At.UTC())
+// editSpaceBindingsTx changes just the workspace fanout named by via. The
+// workspace and its affected parents are already locked in membership order.
+func editSpaceBindingsTx(ctx context.Context, tx pgx.Tx, todoID, via, newVia string, keep KeptLinks) error {
+	rows, err := tx.Query(ctx, todoAgentProjectionLinksQuery+` AND ($1='' OR task_id=$1) AND `+todoSpaceBindingSQL+todoAgentProjectionOrder, todoID, []string{via})
 	if err != nil {
 		return err
 	}
-	return syncTodoAgentBindingsTx(ctx, tx, `todo_id=$1 AND machine_id=$2 AND session_id=ANY($3)`, true, todoID, machineID, keep.Sessions)
+	links, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (TaskLinkRow, error) { return scanTaskLink(row) })
+	if err != nil {
+		return err
+	}
+	at := time.Now().UTC()
+	machine, _, _ := strings.Cut(via, "/")
+	for _, link := range links {
+		agents, err := bindingAgentRows(link)
+		if err != nil {
+			return err
+		}
+		key := todoLinkNodeKey(link)
+		for _, a := range agents {
+			if a.Source != "space" || a.Via != via {
+				continue
+			}
+			kept := a.MachineID == machine && slices.Contains(keep.Sessions, a.SessionID)
+			removed := newVia == "" && !kept
+			if newVia != "" {
+				a.Via = newVia
+			} else {
+				retiredAt := at
+				if kept {
+					a.Source, a.Via = "manual", ""
+					retiredAt = keep.At.UTC()
+				}
+				if a.ReleasedAt == nil {
+					a.ReleasedAt = &retiredAt
+				}
+				if a.DismissedAt == nil {
+					a.DismissedAt = &retiredAt
+				}
+			}
+			if err := syncTodoNodeBindingTx(ctx, tx, a, true, key); err != nil {
+				return err
+			}
+			if removed {
+				if err := removeTodoAgentSnapshotTx(ctx, tx, link, a); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
 }
+
+const todoSpaceBindingSQL = `EXISTS (SELECT 1 FROM unnest($2::text[]) AS spaces(via)
+ WHERE (l.meta_json->>'source'='space' AND l.meta_json->>'via'=spaces.via)
+ OR l.meta_json->'agent_history' @> jsonb_build_array(jsonb_build_object('source','space','via',spaces.via)))`
 
 // lockTodoSpaces serializes workspace membership changes before any parent or
 // projection locks. Space-source registration uses the same key before binding.
@@ -990,9 +1031,7 @@ func lockTodoSpaceParents(ctx context.Context, tx pgx.Tx, target string, vias ..
 	}
 	rows, err := tx.Query(ctx, `SELECT id FROM todos WHERE id=$1
       OR id IN (SELECT todo_id FROM todo_spaces WHERE machine_id||'/'||space=ANY($2::text[]))
-      OR id IN (SELECT todo_id FROM todo_agents WHERE source='space' AND via=ANY($2::text[]))
-      OR id IN (SELECT task_id FROM task_links WHERE kind='session_tree_node'
-        AND meta_json->>'source'='space' AND meta_json->>'via'=ANY($2::text[]))
+      OR id IN (SELECT task_id FROM task_links l WHERE kind='session_tree_node' AND `+todoSpaceBindingSQL+`)
       ORDER BY id FOR UPDATE`, target, vias)
 	if err != nil {
 		return err
@@ -1008,8 +1047,8 @@ func lockTodoSpaceParents(ctx context.Context, tx pgx.Tx, target string, vias ..
 }
 
 // LinkTodoSpace links a project space to a todo.
-// Moving a space retires its fanout bindings and removes their compatibility rows.
-// KeptLinks retain their rows with detached workspace provenance.
+// Moving a space retires and hides fanout bindings.
+// KeptLinks remain visible with detached workspace provenance.
 // Returns the old todo ID if one was unlinked.
 func (d *DB) LinkTodoSpace(ctx context.Context, todoID, machineID, space string, linkedAt time.Time, keep KeptLinks) (string, error) {
 	conn, err := d.pool.Acquire(ctx)
@@ -1045,10 +1084,7 @@ func (d *DB) LinkTodoSpace(ctx context.Context, todoID, machineID, space string,
 					return err
 				}
 				viaKey := machineID + "/" + space
-				if err := keepTodoAgentsTx(ctx, tx, oldTodoID, machineID, viaKey, keep); err != nil {
-					return err
-				}
-				if err := releaseSpaceBindingsTx(ctx, tx, `todo_id = $1 AND source = 'space' AND via = $2`, oldTodoID, viaKey); err != nil {
+				if err := editSpaceBindingsTx(ctx, tx, oldTodoID, viaKey, "", keep); err != nil {
 					return err
 				}
 				if _, err := tx.Exec(ctx, `UPDATE todos SET updated_at = $2 WHERE id = $1`, oldTodoID, linkedAt); err != nil {
@@ -1080,7 +1116,7 @@ func (d *DB) LinkTodoSpace(ctx context.Context, todoID, machineID, space string,
 }
 
 // UnlinkTodoSpace removes the space and its fanout projection, retaining governed binding history.
-// KeptLinks also retain their compatibility rows with detached workspace provenance.
+// KeptLinks stay visible with detached workspace provenance.
 func (d *DB) UnlinkTodoSpace(ctx context.Context, todoID, machineID, space string, keep KeptLinks) error {
 	conn, err := d.pool.Acquire(ctx)
 	if err != nil {
@@ -1110,10 +1146,7 @@ func (d *DB) UnlinkTodoSpace(ctx context.Context, todoID, machineID, space strin
 		}
 
 		viaKey := machineID + "/" + space
-		if err := keepTodoAgentsTx(ctx, tx, todoID, machineID, viaKey, keep); err != nil {
-			return err
-		}
-		if err := releaseSpaceBindingsTx(ctx, tx, `todo_id = $1 AND source = 'space' AND via = $2`, todoID, viaKey); err != nil {
+		if err := editSpaceBindingsTx(ctx, tx, todoID, viaKey, "", keep); err != nil {
 			return err
 		}
 
@@ -1122,7 +1155,7 @@ func (d *DB) UnlinkTodoSpace(ctx context.Context, todoID, machineID, space strin
 	})
 }
 
-// RenameTodoSpace migrates todo_spaces and todo_agents via when a space is renamed via hub.
+// RenameTodoSpace updates the space and its binding provenance when the hub renames it.
 // If newSpace is already linked to another todo (unique constraint conflict), the old space's
 // link is voided (deleted) rather than migrating, returning (voided: true, err: nil); its holder's links keep names
 // stay (KeptLinks).
@@ -1147,22 +1180,16 @@ func (d *DB) RenameTodoSpace(ctx context.Context, machineID, oldSpace, newSpace 
 			voided = true
 			oldVia := machineID + "/" + oldSpace
 			var holder string
-			err := tx.QueryRow(ctx, `SELECT todo_id FROM todo_spaces WHERE machine_id = $1 AND space = $2 FOR UPDATE`, machineID, oldSpace).Scan(&holder)
+			err := tx.QueryRow(ctx, `DELETE FROM todo_spaces WHERE machine_id = $1 AND space = $2 RETURNING todo_id`, machineID, oldSpace).Scan(&holder)
 			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}
 			if holder != "" {
-				if err := keepTodoAgentsTx(ctx, tx, holder, machineID, oldVia, keep); err != nil {
+				if err := editSpaceBindingsTx(ctx, tx, holder, oldVia, "", keep); err != nil {
 					return err
 				}
 			}
-			if _, err := tx.Exec(ctx, `DELETE FROM todo_spaces WHERE machine_id = $1 AND space = $2`, machineID, oldSpace); err != nil {
-				return err
-			}
-			if err := releaseSpaceBindingsTx(ctx, tx, `source = 'space' AND via = $1`, oldVia); err != nil {
-				return err
-			}
-			return nil
+			return editSpaceBindingsTx(ctx, tx, "", oldVia, "", KeptLinks{})
 		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
@@ -1172,10 +1199,7 @@ func (d *DB) RenameTodoSpace(ctx context.Context, machineID, oldSpace, newSpace 
 		}
 		oldVia := machineID + "/" + oldSpace
 		newVia := machineID + "/" + newSpace
-		if _, err := tx.Exec(ctx, `UPDATE todo_agents SET via = $2 WHERE source = 'space' AND via = $1`, oldVia, newVia); err != nil {
-			return err
-		}
-		return syncTodoAgentBindingsTx(ctx, tx, `source='space' AND via=$1`, true, newVia)
+		return editSpaceBindingsTx(ctx, tx, "", oldVia, newVia, KeptLinks{})
 	})
 	if err != nil {
 		return false, err
@@ -1184,23 +1208,21 @@ func (d *DB) RenameTodoSpace(ctx context.Context, machineID, oldSpace, newSpace 
 }
 
 // lockTodoAgentMembership serializes one session's membership, then locks every affected parent in ID order.
-func lockTodoAgentMembership(ctx context.Context, tx pgx.Tx, todoID, machineID, sessionID string) (*time.Time, error) {
+func lockTodoAgentMembership(ctx context.Context, tx pgx.Tx, todoID, machineID, sessionID string) (sessiontree.NodeKey, *time.Time, error) {
 	key, err := findTodoNodeKeyTx(ctx, tx, sessiontree.NodeKey{MachineID: machineID, SessionID: sessionID})
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return nil, err
+		return key, nil, err
 	}
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended(
 		jsonb_build_array('todo-agent', $1::text, $2::text)::text, 0))`, key.MachineID, key.SessionID); err != nil {
-		return nil, err
+		return key, nil, err
 	}
 	rows, err := tx.Query(ctx, `SELECT id, done_at FROM todos
-		WHERE id = $1 OR id IN (SELECT todo_id FROM todo_agents
-			WHERE machine_id = $2 AND session_id = $3 AND released_at IS NULL)
-          OR id IN (SELECT task_id FROM task_links WHERE kind='session_tree_node'
-           AND external_ref=$4 AND role='delivery' AND state<>'rejected' AND NULLIF(meta_json->>'released_at','') IS NULL)
-        ORDER BY id FOR UPDATE`, todoID, machineID, sessionID, SessionTreeTodoLinkRef(key.MachineID, key.SessionID))
+		WHERE id = $1 OR id IN (SELECT task_id FROM task_links WHERE kind='session_tree_node'
+           AND external_ref=$2 AND role='delivery' AND state<>'rejected' AND NULLIF(meta_json->>'released_at','') IS NULL)
+        ORDER BY id FOR UPDATE`, todoID, SessionTreeTodoLinkRef(key.MachineID, key.SessionID))
 	if err != nil {
-		return nil, err
+		return key, nil, err
 	}
 	defer rows.Close()
 	found := todoID == ""
@@ -1209,24 +1231,23 @@ func lockTodoAgentMembership(ctx context.Context, tx pgx.Tx, todoID, machineID, 
 		var id string
 		var doneAt *time.Time
 		if err := rows.Scan(&id, &doneAt); err != nil {
-			return nil, err
+			return key, nil, err
 		}
 		if id == todoID {
 			found, targetDoneAt = true, doneAt
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return key, nil, err
 	}
 	if !found {
-		return nil, ErrTodoNotFound
+		return key, nil, ErrTodoNotFound
 	}
-	return targetDoneAt, nil
+	return key, targetDoneAt, nil
 }
 
 // AutoLinkTodoAgent links an agent automatically if not already present.
-// Unlike LinkTodoAgentWithSource, it uses INSERT ... ON CONFLICT DO NOTHING so that
-// any existing row (such as a dismissed link from an immediate unlink) is NOT overwritten.
+// An existing runtime membership or owner tombstone blocks automatic attachment.
 // Returns (inserted bool, releasedTodoIDs []string, err error).
 func (d *DB) AutoLinkTodoAgent(ctx context.Context, todoID, machineID, sessionID, title, cwd, agent, startError, source, via string, linkedAt time.Time) (bool, []string, error) {
 	return d.autoLinkTodoAgent(ctx, todoID, machineID, sessionID, title, cwd, agent, startError, source, via, linkedAt, nil, false, false)
@@ -1242,7 +1263,7 @@ func (d *DB) AutoLinkUnlinkedTodoAgent(ctx context.Context, todoID, machineID, s
 
 // AutoLinkUnlinkedTodoAgentOfDoneTask is the delayed creation-id variant for a card closed after an unknown start.
 // It permits that done target while retaining every automatic-link guard: the membership lock, linkedAt decision time,
-// no release of a newer manual membership, and INSERT ... ON CONFLICT DO NOTHING on the target.
+// no release of a newer manual membership, and no overwrite of the target.
 func (d *DB) AutoLinkUnlinkedTodoAgentOfDoneTask(ctx context.Context, todoID, machineID, sessionID, title, cwd, agent, startError, source, via string, linkedAt time.Time, run *TodoRun) (bool, []string, error) {
 	return d.autoLinkTodoAgent(ctx, todoID, machineID, sessionID, title, cwd, agent, startError, source, via, linkedAt, run, true, true)
 }
@@ -1256,14 +1277,13 @@ func (d *DB) autoLinkTodoAgent(ctx context.Context, todoID, machineID, sessionID
 
 	var inserted bool
 	var releasedTodoIDs []string
-	alreadyLinked := errors.New("todo agent link already exists")
 	err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
 		if source == "space" {
 			if err := lockTodoSpaces(ctx, tx, via); err != nil {
 				return err
 			}
 		}
-		targetDoneAt, err := lockTodoAgentMembership(ctx, tx, todoID, machineID, sessionID)
+		key, targetDoneAt, err := lockTodoAgentMembership(ctx, tx, todoID, machineID, sessionID)
 		if err != nil {
 			return err
 		}
@@ -1271,95 +1291,39 @@ func (d *DB) autoLinkTodoAgent(ctx context.Context, todoID, machineID, sessionID
 			return ErrTodoCompleted
 		}
 
-		// An existing or dismissed target must not release another active membership.
-		var exists bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM todo_agents
-			WHERE todo_id = $1 AND machine_id = $2 AND session_id = $3)`, todoID, machineID, sessionID).Scan(&exists); err != nil {
+		// Existing runtime membership (including retained history) makes this
+		// operation idempotent. The writer still checks durable tombstones.
+		_, exists, err := lookupBindingAgentTx(ctx, tx, todoID, key, machineID, sessionID)
+		if err != nil || exists {
 			return err
 		}
-		if exists {
-			return nil
-		}
-
-		if onlyUnlinked {
-			key, err := findTodoNodeKeyTx(ctx, tx, sessiontree.NodeKey{MachineID: machineID, SessionID: sessionID})
-			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-				return err
-			}
-			var held bool
-			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM task_links l JOIN todos t ON t.id=l.task_id
-              WHERE l.kind='session_tree_node' AND l.external_ref=$1 AND l.task_id<>$2
-                AND l.role='delivery' AND l.state='confirmed' AND NULLIF(l.meta_json->>'released_at','') IS NULL
-                AND (t.done_at IS NULL OR COALESCE((l.meta_json->>'linked_at')::timestamptz,l.created_at)>$3))`,
-				SessionTreeTodoLinkRef(key.MachineID, key.SessionID), todoID, linkedAt).Scan(&held); err != nil {
-				return err
-			}
-			if held {
-				return nil
-			}
-		}
-
-		// Find other active links for this agent and release them. held: one on an open todo, or made after linkedAt.
-		rows, err := tx.Query(ctx, `SELECT a.todo_id, t.done_at IS NULL OR a.linked_at > $4 FROM todo_agents a JOIN todos t ON t.id = a.todo_id
-			WHERE a.machine_id = $1 AND a.session_id = $2 AND a.released_at IS NULL AND a.todo_id != $3`,
-			machineID, sessionID, todoID, linkedAt)
+		open, err := openNodeDeliveriesTx(ctx, tx, key, todoID)
 		if err != nil {
 			return err
 		}
-		heldElsewhere := false
-		for rows.Next() {
-			var oid string
-			var held bool
-			if err := rows.Scan(&oid, &held); err != nil {
-				rows.Close()
-				return err
-			}
-			releasedTodoIDs = append(releasedTodoIDs, oid)
-			heldElsewhere = heldElsewhere || held
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		if onlyUnlinked && heldElsewhere {
-			releasedTodoIDs = nil // it works for another todo now (under the membership lock): leave it there
-			return nil
-		}
-
-		if len(releasedTodoIDs) > 0 {
-			_, err = tx.Exec(ctx, `UPDATE todo_agents SET released_at = $3 WHERE machine_id = $1 AND session_id = $2 AND released_at IS NULL AND todo_id != $4`,
-				machineID, sessionID, linkedAt, todoID)
-			if err != nil {
-				return err
-			}
-			if err := syncTodoAgentBindingsTx(ctx, tx, `machine_id=$1 AND session_id=$2 AND todo_id=ANY($3::text[])`, true, machineID, sessionID, releasedTodoIDs); err != nil {
-				return err
-			}
-			for _, oid := range releasedTodoIDs {
-				if _, err = tx.Exec(ctx, `UPDATE todos SET updated_at = $2 WHERE id = $1`, oid, linkedAt); err != nil {
+		if onlyUnlinked {
+			for _, a := range open {
+				var doneAt *time.Time
+				if err := tx.QueryRow(ctx, `SELECT done_at FROM todos WHERE id=$1`, a.TodoID).Scan(&doneAt); err != nil {
 					return err
+				}
+				if doneAt == nil || a.LinkedAt.After(linkedAt) {
+					return nil
 				}
 			}
 		}
 
-		// Release the old active row before inserting: the partial unique index is immediate.
-		tag, err := tx.Exec(ctx, `INSERT INTO todo_agents (todo_id, machine_id, session_id, linked_at, released_at, title, cwd, agent, start_error, source, via, dismissed_at)
-			VALUES ($1, $2, $3, $4, NULL, $5, $6, $7, $8, $9, $10, NULL)
-			ON CONFLICT (todo_id, machine_id, session_id) DO NOTHING`,
-			todoID, machineID, sessionID, linkedAt, title, cwd, agent, startError, source, via)
+		releasedTodoIDs, err = moveTodoNodeBindingTx(ctx, tx, key, open, TodoAgentRow{
+			TodoID: todoID, MachineID: machineID, SessionID: sessionID, Title: title, Cwd: cwd, Agent: agent,
+			StartError: startError, Source: source, Via: via, LinkedAt: linkedAt,
+		}, true)
 		if err != nil {
-			return err
-		}
-		if tag.RowsAffected() == 0 {
-			return alreadyLinked // Roll back any releases if an unexpected target appeared.
-		}
-		if err := syncTodoAgentBindingsTx(ctx, tx, `todo_id=$1 AND machine_id=$2 AND session_id=$3`, true, todoID, machineID, sessionID); err != nil {
 			return err
 		}
 		inserted = true
 		return d.linkTodoRunTx(ctx, tx, todoID, startError, linkedAt, run, source == "assistant_start")
 	})
-	if errors.Is(err, alreadyLinked) || errors.Is(err, ErrTaskLinkTombstone) {
+	if errors.Is(err, ErrTaskLinkTombstone) {
 		return false, nil, nil
 	}
 	if err != nil {
@@ -1400,7 +1364,7 @@ func (d *DB) linkTodoAgentWithSource(ctx context.Context, todoID, machineID, ses
 				return err
 			}
 		}
-		targetDoneAt, err := lockTodoAgentMembership(ctx, tx, todoID, machineID, sessionID)
+		key, targetDoneAt, err := lockTodoAgentMembership(ctx, tx, todoID, machineID, sessionID)
 		if err != nil {
 			return err
 		}
@@ -1408,60 +1372,28 @@ func (d *DB) linkTodoAgentWithSource(ctx context.Context, todoID, machineID, ses
 			return ErrTodoCompleted
 		}
 
-		// Find other active links for this agent and release them.
-		rows, err := tx.Query(ctx, `SELECT todo_id FROM todo_agents WHERE machine_id = $1 AND session_id = $2 AND released_at IS NULL AND todo_id != $3`,
-			machineID, sessionID, todoID)
+		open, err := openNodeDeliveriesTx(ctx, tx, key, todoID)
 		if err != nil {
 			return err
 		}
-		for rows.Next() {
-			var oid string
-			if err := rows.Scan(&oid); err != nil {
-				rows.Close()
-				return err
-			}
-			releasedTodoIDs = append(releasedTodoIDs, oid)
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return err
-		}
-
-		if len(releasedTodoIDs) > 0 {
-			_, err = tx.Exec(ctx, `UPDATE todo_agents SET released_at = $3 WHERE machine_id = $1 AND session_id = $2 AND released_at IS NULL AND todo_id != $4`,
-				machineID, sessionID, linkedAt, todoID)
-			if err != nil {
-				return err
-			}
-			if err := syncTodoAgentBindingsTx(ctx, tx, `machine_id=$1 AND session_id=$2 AND todo_id=ANY($3::text[])`, true, machineID, sessionID, releasedTodoIDs); err != nil {
-				return err
-			}
-			for _, oid := range releasedTodoIDs {
-				if _, err = tx.Exec(ctx, `UPDATE todos SET updated_at = $2 WHERE id = $1`, oid, linkedAt); err != nil {
-					return err
-				}
-			}
-		}
-
-		// Upsert link on target todo. Clears dismissed_at and sets source/via.
-		_, err = tx.Exec(ctx, `INSERT INTO todo_agents (todo_id, machine_id, session_id, linked_at, released_at, title, cwd, agent, start_error, source, via, dismissed_at)
-			VALUES ($1, $2, $3, $4, NULL, $5, $6, $7, $8, $9, $10, NULL)
-			ON CONFLICT (todo_id, machine_id, session_id) DO UPDATE SET
-				linked_at = $4,
-				released_at = NULL,
-				dismissed_at = NULL,
-				source = $9,
-				via = $10,
-				title = CASE WHEN $5 != '' THEN $5 ELSE todo_agents.title END,
-				cwd = CASE WHEN $6 != '' THEN $6 ELSE todo_agents.cwd END,
-				agent = CASE WHEN $7 != '' THEN $7 ELSE todo_agents.agent END,
-				start_error = $8`,
-			todoID, machineID, sessionID, linkedAt, title, cwd, agent, startError, source, via)
+		a, _, err := lookupBindingAgentTx(ctx, tx, todoID, key, machineID, sessionID)
 		if err != nil {
 			return err
 		}
-
-		if err := syncTodoAgentBindingsTx(ctx, tx, `todo_id=$1 AND machine_id=$2 AND session_id=$3`, false, todoID, machineID, sessionID); err != nil {
+		a.TodoID, a.MachineID, a.SessionID = todoID, machineID, sessionID
+		a.LinkedAt, a.ReleasedAt, a.DismissedAt = linkedAt, nil, nil
+		a.Source, a.Via, a.StartError = source, via, startError
+		if title != "" {
+			a.Title = title
+		}
+		if cwd != "" {
+			a.Cwd = cwd
+		}
+		if agent != "" {
+			a.Agent = agent
+		}
+		releasedTodoIDs, err = moveTodoNodeBindingTx(ctx, tx, key, open, a, false)
+		if err != nil {
 			return err
 		}
 		var expected *TodoRun
@@ -1476,6 +1408,25 @@ func (d *DB) linkTodoAgentWithSource(ctx context.Context, todoID, machineID, ses
 	return releasedTodoIDs, nil
 }
 
+// Transfer a node and touch the displaced to-dos in the same transaction as
+// the target bind and its task-run update.
+func moveTodoNodeBindingTx(ctx context.Context, tx pgx.Tx, key sessiontree.NodeKey, open []TodoAgentRow, target TodoAgentRow, automatic bool) ([]string, error) {
+	if err := releaseNodeDeliveriesTx(ctx, tx, key, open, target.LinkedAt, false); err != nil {
+		return nil, err
+	}
+	if err := syncTodoNodeBindingTx(ctx, tx, target, automatic, key); err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, a := range open {
+		if _, err := tx.Exec(ctx, `UPDATE todos SET updated_at=$2 WHERE id=$1`, a.TodoID, target.LinkedAt); err != nil {
+			return nil, err
+		}
+		ids = append(ids, a.TodoID)
+	}
+	return ids, nil
+}
+
 // ReleaseTodoAgent lets go of an agent still linked to a todo (released_at only: it stays in the todo's history, unlike
 // UnlinkTodoAgent's dismissal). A link already let go is left as it is. A new agent taking over the todo after this one
 // stopped does it (#6427).
@@ -1486,16 +1437,17 @@ func (d *DB) ReleaseTodoAgent(ctx context.Context, todoID, machineID, sessionID 
 	}
 	defer conn.Release()
 	return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-		if _, err := lockTodoAgentMembership(ctx, tx, todoID, machineID, sessionID); err != nil {
+		key, _, err := lockTodoAgentMembership(ctx, tx, todoID, machineID, sessionID)
+		if err != nil {
 			return err
 		}
-		tag, err := tx.Exec(ctx, `UPDATE todo_agents SET released_at = $4
-			WHERE todo_id = $1 AND machine_id = $2 AND session_id = $3 AND released_at IS NULL`,
-			todoID, machineID, sessionID, at.UTC())
-		if err != nil || tag.RowsAffected() == 0 {
+		a, exists, err := lookupBindingAgentTx(ctx, tx, todoID, key, machineID, sessionID)
+		if err != nil || !exists || a.ReleasedAt != nil {
 			return err
 		}
-		if err := syncTodoAgentBindingsTx(ctx, tx, `todo_id=$1 AND machine_id=$2 AND session_id=$3`, true, todoID, machineID, sessionID); err != nil {
+		at = at.UTC()
+		a.ReleasedAt = &at
+		if err := syncTodoNodeBindingTx(ctx, tx, a, true, key); err != nil {
 			return err
 		}
 		_, err = tx.Exec(ctx, `UPDATE todos SET updated_at = $2 WHERE id = $1`, todoID, at.UTC())
@@ -1512,21 +1464,20 @@ func (d *DB) UnlinkTodoAgent(ctx context.Context, todoID, machineID, sessionID s
 	defer conn.Release()
 
 	return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-		if _, err := lockTodoAgentMembership(ctx, tx, todoID, machineID, sessionID); err != nil {
-			return err
-		}
-
-		now := time.Now().UTC()
-		_, err := tx.Exec(ctx, `INSERT INTO todo_agents (todo_id, machine_id, session_id, linked_at, released_at, dismissed_at)
-			VALUES ($1, $2, $3, $4, $4, $4)
-			ON CONFLICT (todo_id, machine_id, session_id) DO UPDATE SET
-				released_at = $4,
-				dismissed_at = $4`,
-			todoID, machineID, sessionID, now)
+		key, _, err := lockTodoAgentMembership(ctx, tx, todoID, machineID, sessionID)
 		if err != nil {
 			return err
 		}
-		if err := syncTodoAgentBindingsTx(ctx, tx, `todo_id=$1 AND machine_id=$2 AND session_id=$3`, true, todoID, machineID, sessionID); err != nil {
+		now := time.Now().UTC()
+		a, exists, err := lookupBindingAgentTx(ctx, tx, todoID, key, machineID, sessionID)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			a = TodoAgentRow{TodoID: todoID, MachineID: machineID, SessionID: sessionID, LinkedAt: now, Source: "manual"}
+		}
+		a.ReleasedAt, a.DismissedAt = &now, &now
+		if err := syncTodoNodeBindingTx(ctx, tx, a, true, key); err != nil {
 			return err
 		}
 		_, err = tx.Exec(ctx, `UPDATE todos SET updated_at = $2 WHERE id = $1`, todoID, now)
@@ -1538,18 +1489,29 @@ func (d *DB) UnlinkTodoAgent(ctx context.Context, todoID, machineID, sessionID s
 // them is not rewritten (no dead tuple, no WAL).
 func (d *DB) UpdateTodoAgentSnapshot(ctx context.Context, machineID, sessionID, title, startError string) error {
 	return d.Transaction(ctx, func(tx pgx.Tx) error {
-		if _, err := lockTodoAgentMembership(ctx, tx, "", machineID, sessionID); err != nil {
+		key, _, err := lockTodoAgentMembership(ctx, tx, "", machineID, sessionID)
+		if err != nil {
 			return err
 		}
-		tag, err := tx.Exec(ctx, `UPDATE todo_agents SET
-		title = CASE WHEN $3 != '' THEN $3 ELSE title END,
-		start_error = $4
-		WHERE machine_id = $1 AND session_id = $2 AND released_at IS NULL
-		AND (title, start_error) IS DISTINCT FROM (CASE WHEN $3 != '' THEN $3 ELSE title END, $4)`,
-			machineID, sessionID, title, startError)
-		if err != nil || tag.RowsAffected() == 0 {
+		open, err := openNodeDeliveriesTx(ctx, tx, key, "")
+		if err != nil {
 			return err
 		}
-		return syncTodoAgentBindingsTx(ctx, tx, `machine_id=$1 AND session_id=$2 AND released_at IS NULL`, true, machineID, sessionID)
+		for _, a := range open {
+			if a.MachineID != machineID || a.SessionID != sessionID {
+				continue
+			}
+			if title == "" {
+				title = a.Title
+			}
+			if a.Title == title && a.StartError == startError {
+				continue
+			}
+			a.Title, a.StartError = title, startError
+			if err := syncTodoNodeBindingTx(ctx, tx, a, true, key); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }

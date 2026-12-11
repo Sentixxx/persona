@@ -29,7 +29,7 @@ import (
 
 // The todos (docs/assistant/todos.md): something to do, handed to one or more agents; a task the assistant hands out is a todo
 // whose origin is the conversation (tasks.go). They are the assistant's: it keeps them (the hub's Postgres tables
-// todos, todo_spaces, todo_agents, todo_decisions, as they were) and answers the apps' /api/v1/todos… routes, which the
+// todos, todo_spaces, governed agent bindings, todo_decisions, as they were) and answers the apps' /api/v1/todos… routes, which the
 // hub relays. The hub shows what the assistant reports of them (TodoReport, in the snapshot: the todo each agent works
 // for, the quiet agents). What follows from the machines' session lists — agents joining the todo of their workspace or
 // of the agent that spawned them, the herdr marks, the agents' titles — is todo_sessions.go's, on sessions.changed.

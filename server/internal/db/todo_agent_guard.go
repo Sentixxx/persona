@@ -13,8 +13,8 @@ import (
 var ErrTodoAgentIdentityQuarantined = errors.New("task execution identity is unavailable")
 
 // TodoAgentAutomaticGuard reads execution records only. Identity hints from the
-// node, compatibility mirror and optional snapshot can restrict a send, but never
-// authorize one. An explicit task guard checks every execution binding of it.
+// node and link snapshots can restrict a send. An explicit task guard checks
+// every execution binding of that task.
 func (s TaskLinkStore) TodoAgentAutomaticGuard(ctx context.Context, taskID, machine, session string, aliases ...string) error {
 	read := func(tx pgx.Tx) error {
 		ids := []string{taskID}
@@ -31,8 +31,9 @@ func (s TaskLinkStore) TodoAgentAutomaticGuard(ctx context.Context, taskID, mach
 			if err := tx.QueryRow(ctx, `SELECT COALESCE(array_agg(DISTINCT task_id),'{}'::text[]) FROM (
     SELECT task_id FROM task_links WHERE kind='session_tree_node' AND
      (external_ref=ANY($1::text[]) OR (meta_json->>'agent_machine_id'=$2 AND meta_json->>'agent_session_id'=ANY($3::text[]))
-      OR (meta_json#>>'{agent_snapshot,machine_id}'=$2 AND meta_json#>>'{agent_snapshot,session_id}'=ANY($3::text[])))
-    UNION SELECT todo_id FROM todo_agents WHERE machine_id=$2 AND session_id=ANY($3::text[])
+      OR (meta_json#>>'{agent_snapshot,machine_id}'=$2 AND meta_json#>>'{agent_snapshot,session_id}'=ANY($3::text[]))
+      OR EXISTS (SELECT 1 FROM unnest($3::text[]) AS names(session)
+       WHERE meta_json->'agent_history' @> jsonb_build_array(jsonb_build_object('machine_id',$2::text,'session_id',names.session))))
    ) candidates`, refs, machine, names).Scan(&ids); err != nil {
 				return err
 			}

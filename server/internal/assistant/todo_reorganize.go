@@ -19,7 +19,7 @@ const maxReorganizeIDs = 100
 
 // todoReorganizeRequest is the body of POST /api/v1/todos/reorganize (#14704).
 // It allows reorganizing any to-do (or parent/child subtree) in any state without interrupting running Agents
-// or mutating origin / todo_agents.
+// or mutating origin or agent bindings.
 type todoReorganizeRequest struct {
 	IDs                 []string `json:"ids"`
 	PartOf              *string  `json:"part_of"`

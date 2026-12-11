@@ -250,7 +250,7 @@ func TestAutoReviewAgentKindInMemory(t *testing.T) {
 	t.Fatalf("reviewer %s has no in-memory link", run.SessionID)
 }
 
-// The same value reaches the persistent todo_agents row rather than only the manager's transient copy.
+// The same value reaches the persistent binding snapshot rather than only the manager's transient copy.
 func TestAutoReviewAgentKindPersisted(t *testing.T) {
 	database, err := db.Open(context.Background(), newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
 	if err != nil {

@@ -14,7 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
-// TodoNodeBindingWriter is installed by the assistant. All compatibility writes
+// TodoNodeBindingWriter is installed by the assistant. All execution binding writes
 // call it inside their existing transaction; database code owns no binding policy.
 type TodoNodeBindingWriter interface {
 	SyncTodoNodeBinding(context.Context, TodoNodeBindingStore, sessiontree.NodeKey, TodoAgentRow, bool) error
@@ -51,7 +51,7 @@ func (s TodoNodeBindingStore) Lookup(ctx context.Context, todoID, kind, ref stri
 
 func findTodoNodeKeyTx(ctx context.Context, tx pgx.Tx, key sessiontree.NodeKey) (sessiontree.NodeKey, error) {
 	var resolved sessiontree.NodeKey
-	err := tx.QueryRow(ctx, strings.NewReplacer("a.machine_id", "$1", "a.session_id", "$2").Replace(todoNodeResolutionQuery), key.MachineID, key.SessionID).Scan(&resolved.MachineID, &resolved.SessionID)
+	err := tx.QueryRow(ctx, todoNodeResolutionQuery, key.MachineID, key.SessionID).Scan(&resolved.MachineID, &resolved.SessionID)
 	if err != nil {
 		return key, err
 	}
@@ -97,7 +97,7 @@ func (s TodoNodeBindingStore) ResolveNode(ctx context.Context, key sessiontree.N
 
 // SaveBinding applies governance and updates the graph in the caller's transaction.
 // A released tombstone retains its state; an explicit active bind may revive it.
-func (s TodoNodeBindingStore) SaveBinding(ctx context.Context, link TaskLinkRow, automatic bool) error {
+func (s TodoNodeBindingStore) SaveBinding(ctx context.Context, link TaskLinkRow, source TodoAgentRow, automatic bool) error {
 	if err := link.Role.validate(); err != nil {
 		return err
 	}
@@ -145,15 +145,9 @@ func (s TodoNodeBindingStore) SaveBinding(ctx context.Context, link TaskLinkRow,
 			if owner.MachineID == meta.MachineID && owner.SessionID == meta.SessionID {
 				return nil
 			}
-			rows, err := todoAgentBindingsTx(ctx, s.tx, `todo_id=$1 AND machine_id=$2 AND session_id=$3`, link.TaskID, meta.MachineID, meta.SessionID)
+			current, err := retainTodoAgentSnapshot(current, source, false, false)
 			if err != nil {
 				return err
-			}
-			for _, a := range rows {
-				current, err = retainTodoAgentSnapshot(current, a, false, false)
-				if err != nil {
-					return err
-				}
 			}
 			_, err = s.tx.Exec(ctx, `UPDATE task_links SET meta_json=$2 WHERE id=$1`, current.ID, current.MetaJSON)
 			return err
@@ -210,6 +204,10 @@ func (s TodoNodeBindingStore) SaveBinding(ctx context.Context, link TaskLinkRow,
 			}
 		}
 	}
+	link, err := retainTodoAgentSnapshot(link, source, true, false)
+	if err != nil {
+		return err
+	}
 	saved, err := saveTaskLinkTx(ctx, s.tx, link, insert)
 	if err != nil {
 		return err
@@ -232,62 +230,55 @@ func syncTodoNodeBindingTx(ctx context.Context, tx pgx.Tx, source TodoAgentRow, 
 	return (*writer).SyncTodoNodeBinding(ctx, TodoNodeBindingStore{tx: tx}, key, source, automatic)
 }
 
-const todoAgentBindingColumns = `todo_id, machine_id, session_id, linked_at, released_at, title, cwd, agent, start_error, source, via, dismissed_at`
+// todoNodeResolutionQuery picks the durable node for a current or retired handle.
+const todoNodeResolutionQuery = `SELECT machine_id,session_id FROM (
+ SELECT machine_id,session_id,0 AS priority,(machine_id=$1 AND session_id=$2) AS exact,
+  (successor_ref='') AS current,updated_at,'' AS id FROM session_tree_nodes
+ WHERE (machine_id=$1 AND session_id=$2) OR
+  (resume_handle=$2 AND (machine_id=$1 OR runtime_machine=$1))
+ UNION ALL
+ SELECT n.machine_id,n.session_id,1,false,(l.state='confirmed' AND NULLIF(l.meta_json->>'released_at','') IS NULL),l.updated_at,l.id
+ FROM task_links l JOIN session_tree_nodes n ON n.machine_id=split_part(l.external_ref,'/',1) AND n.session_id=substr(l.external_ref,strpos(l.external_ref,'/')+1)
+ WHERE l.kind='session_tree_node' AND l.meta_json->>'agent_machine_id'=$1 AND l.meta_json->>'agent_session_id'=$2
+ UNION ALL
+ SELECT n.machine_id,n.session_id,2,false,false,l.updated_at,l.id
+ FROM task_links l JOIN session_tree_nodes n ON n.machine_id=split_part(l.external_ref,'/',1) AND n.session_id=substr(l.external_ref,strpos(l.external_ref,'/')+1)
+ WHERE l.kind='session_tree_node' AND l.meta_json->'agent_history' @> jsonb_build_array(jsonb_build_object('machine_id',$1::text,'session_id',$2::text))
+ ) candidates ORDER BY priority,exact DESC,current DESC,updated_at DESC,id LIMIT 1`
 
-func todoAgentBindingsTx(ctx context.Context, tx pgx.Tx, predicate string, args ...any) ([]TodoAgentRow, error) {
-	rows, err := tx.Query(ctx, `SELECT `+todoAgentBindingColumns+` FROM todo_agents WHERE `+predicate+` ORDER BY (released_at IS NULL), todo_id, machine_id, session_id`, args...)
-	if err != nil {
-		return nil, err
+// bindingAgentRows uses the same projection for commands that edit stored display
+// or history. Writers keep the link alongside the rows to address the durable node.
+func bindingAgentRows(link TaskLinkRow) ([]TodoAgentRow, error) {
+	writer := todoNodeBindingWriter.Load()
+	if writer == nil {
+		return nil, errors.New("todo node binding projection is not installed")
 	}
-	defer rows.Close()
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (TodoAgentRow, error) {
-		var a TodoAgentRow
-		err := row.Scan(&a.TodoID, &a.MachineID, &a.SessionID, &a.LinkedAt, &a.ReleasedAt, &a.Title, &a.Cwd, &a.Agent, &a.StartError, &a.Source, &a.Via, &a.DismissedAt)
-		return a, err
-	})
+	result := (*writer).ProjectTodoAgents(TodoAgentProjection{Links: []TaskLinkRow{link}})
+	if len(result.QuarantinedTasks) != 0 {
+		return nil, ErrTodoAgentIdentityQuarantined
+	}
+	return result.Agents, nil
 }
 
-func syncTodoAgentBindingsTx(ctx context.Context, tx pgx.Tx, predicate string, automatic bool, args ...any) error {
-	rows, err := todoAgentBindingsTx(ctx, tx, predicate, args...)
-	if err != nil {
-		return err
-	}
+func bindingAgentRow(link TaskLinkRow, machine, session string) (TodoAgentRow, bool, error) {
+	rows, err := bindingAgentRows(link)
 	for _, a := range rows {
-		if err := syncTodoNodeBindingTx(ctx, tx, a, automatic); err != nil {
-			return err
+		if a.MachineID == machine && a.SessionID == session {
+			return a, true, nil
 		}
 	}
-	return nil
+	return TodoAgentRow{}, false, err
 }
 
-// releaseSpaceBindingsTx retains governed history before removing workspace fanout
-// from the compatibility projection, preserving the existing workspace read behavior.
-func releaseSpaceBindingsTx(ctx context.Context, tx pgx.Tx, predicate string, args ...any) error {
-	rows, err := todoAgentBindingsTx(ctx, tx, predicate, args...)
+func lookupBindingAgentTx(ctx context.Context, tx pgx.Tx, todoID string, key sessiontree.NodeKey, machine, session string) (TodoAgentRow, bool, error) {
+	link, err := TaskLinksTx(tx).Lookup(ctx, todoID, sessionTreeTodoLinkKind, SessionTreeTodoLinkRef(key.MachineID, key.SessionID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return TodoAgentRow{}, false, nil
+	}
 	if err != nil {
-		return err
+		return TodoAgentRow{}, false, err
 	}
-	for _, a := range rows {
-		at := time.Now().UTC()
-		if a.ReleasedAt == nil {
-			a.ReleasedAt = &at
-		}
-		if a.DismissedAt == nil {
-			a.DismissedAt = &at
-		}
-		if _, err := tx.Exec(ctx, `UPDATE todo_agents SET released_at=$4, dismissed_at=$5 WHERE todo_id=$1 AND machine_id=$2 AND session_id=$3`,
-			a.TodoID, a.MachineID, a.SessionID, a.ReleasedAt, a.DismissedAt); err != nil {
-			return err
-		}
-		if err := syncTodoNodeBindingTx(ctx, tx, a, true); err != nil {
-			return err
-		}
-		if err := removeTodoAgentSnapshotTx(ctx, tx, a); err != nil {
-			return err
-		}
-	}
-	_, err = tx.Exec(ctx, `DELETE FROM todo_agents WHERE `+predicate, args...)
-	return err
+	return bindingAgentRow(link, machine, session)
 }
 
 func bindingReleased(meta json.RawMessage) bool {
@@ -342,120 +333,55 @@ func normalizeTodoNodeLink(link TaskLinkRow) (TaskLinkRow, error) {
 	return link, err
 }
 
-// mirrorTodoNodeLinkTx is the persistence projection, also covering generic link
-// create/update/confirm/reject routes. It never makes a governance decision.
-func mirrorTodoNodeLinkTx(ctx context.Context, exec dbExec, link TaskLinkRow, previous *TaskLinkRow) error {
-	if link.Kind != sessionTreeTodoLinkKind {
+// ensureTodoLinkNodeTx also covers generic link creation, which can introduce
+// a node without going through the dispatch writer.
+func ensureTodoLinkNodeTx(ctx context.Context, exec dbExec, link TaskLinkRow) error {
+	tx, ok := exec.(pgx.Tx)
+	if !ok || link.Kind != sessionTreeTodoLinkKind {
 		return nil
 	}
-	machine, session, ok := strings.Cut(link.ExternalRef, "/")
-	if !ok || machine == "" || session == "" {
-		return sessiontree.ErrInvalidRef
-	}
-	key := sessiontree.NodeKey{MachineID: machine, SessionID: session}
-	var meta struct {
-		MachineID   string     `json:"agent_machine_id"`
-		SessionID   string     `json:"agent_session_id"`
-		LinkedAt    *time.Time `json:"linked_at"`
-		ReleasedAt  *time.Time `json:"released_at"`
-		DismissedAt *time.Time `json:"dismissed_at"`
-		Source      *string    `json:"source"`
-		Via         string     `json:"via"`
-		StartError  string     `json:"start_error"`
-	}
-	if err := json.Unmarshal(link.MetaJSON, &meta); err != nil {
-		return err
-	}
-	if meta.MachineID != "" {
-		machine = meta.MachineID
-	}
-	if meta.SessionID != "" {
-		session = meta.SessionID
-	}
-	if meta.LinkedAt == nil {
-		meta.LinkedAt = &link.CreatedAt
-	}
-	if previous != nil {
-		old, err := todoNodeProjectionIdentity(*previous)
-		if err != nil {
-			return err
-		}
-		if old.MachineID != machine || old.SessionID != session {
-			if _, err := exec.Exec(ctx, `UPDATE todo_agents SET released_at=COALESCE(released_at,$4),
-                dismissed_at=COALESCE(dismissed_at,$5) WHERE todo_id=$1 AND machine_id=$2 AND session_id=$3`,
-				previous.TaskID, old.MachineID, old.SessionID, link.UpdatedAt, meta.DismissedAt); err != nil {
-				return err
-			}
-		}
-	}
-	source := "binding"
-	if meta.Source != nil {
-		source = *meta.Source
-	}
-	if link.State != "confirmed" && meta.ReleasedAt == nil {
-		meta.ReleasedAt = &link.UpdatedAt
-	}
-	if tx, ok := exec.(pgx.Tx); ok {
-		if _, err := (TodoNodeBindingStore{tx: tx}).ResolveNode(ctx, key,
-			TodoAgentRow{Title: link.Label, LinkedAt: *meta.LinkedAt}); err != nil {
-			return err
-		}
-	}
-	_, err := exec.Exec(ctx, `INSERT INTO todo_agents
-  (todo_id,machine_id,session_id,linked_at,released_at,title,start_error,source,via,dismissed_at)
-  VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
-  ON CONFLICT (todo_id,machine_id,session_id) DO UPDATE SET
-   linked_at=$4,released_at=$5,dismissed_at=$10,source=$8,via=$9,start_error=$7,
-   title=CASE WHEN $6<>'' THEN $6 ELSE todo_agents.title END`,
-		link.TaskID, machine, session, *meta.LinkedAt, meta.ReleasedAt, link.Label, meta.StartError, source, meta.Via, meta.DismissedAt)
+	key := todoLinkNodeKey(link)
+	_, err := (TodoNodeBindingStore{tx: tx}).ResolveNode(ctx, key,
+		TodoAgentRow{Title: link.Label, LinkedAt: link.CreatedAt})
 	return err
 }
 
-// releaseNodeDeliveriesTx finds the projection identity from the durable link,
-// so a tree unlink also works after the runtime handle has changed.
-func releaseNodeDeliveriesTx(ctx context.Context, tx pgx.Tx, key sessiontree.NodeKey, exceptTodo string, at time.Time, owner bool) error {
+func todoLinkNodeKey(link TaskLinkRow) sessiontree.NodeKey {
+	machine, session, _ := strings.Cut(link.ExternalRef, "/")
+	return sessiontree.NodeKey{MachineID: machine, SessionID: session}
+}
+
+func openNodeDeliveriesTx(ctx context.Context, tx pgx.Tx, key sessiontree.NodeKey, exceptTodo string) ([]TodoAgentRow, error) {
 	role := TaskLinkDelivery()
 	links, err := TaskLinksTx(tx).ListForExternalRef(ctx, sessionTreeTodoLinkKind, SessionTreeTodoLinkRef(key.MachineID, key.SessionID), &role)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	var open []TodoAgentRow
 	for _, link := range links {
-		if link.TaskID == exceptTodo || link.State != "confirmed" || bindingReleased(link.MetaJSON) {
+		if link.TaskID == exceptTodo || link.State != "confirmed" {
 			continue
 		}
-		var meta struct {
-			MachineID  string `json:"agent_machine_id"`
-			SessionID  string `json:"agent_session_id"`
-			Source     string `json:"source"`
-			Via        string `json:"via"`
-			StartError string `json:"start_error"`
-		}
-		if err := json.Unmarshal(link.MetaJSON, &meta); err != nil {
-			return err
-		}
-		if meta.MachineID == "" {
-			meta.MachineID = key.MachineID
-		}
-		if meta.SessionID == "" {
-			meta.SessionID = key.SessionID
-		}
-		sources, err := todoAgentBindingsTx(ctx, tx, `todo_id=$1 AND machine_id=$2 AND session_id=$3`, link.TaskID, meta.MachineID, meta.SessionID)
+		rows, err := bindingAgentRows(link)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		source := TodoAgentRow{TodoID: link.TaskID, MachineID: meta.MachineID, SessionID: meta.SessionID, LinkedAt: link.CreatedAt, Title: link.Label, Source: meta.Source, Via: meta.Via, StartError: meta.StartError}
-		if len(sources) > 0 {
-			source = sources[0]
+		for _, a := range rows {
+			if a.ReleasedAt == nil && a.DismissedAt == nil {
+				open = append(open, a)
+			}
 		}
-		source.ReleasedAt = &at
+	}
+	return open, nil
+}
+
+func releaseNodeDeliveriesTx(ctx context.Context, tx pgx.Tx, key sessiontree.NodeKey, rows []TodoAgentRow, at time.Time, owner bool) error {
+	for _, a := range rows {
+		a.ReleasedAt = &at
 		if owner {
-			source.DismissedAt = &at
+			a.DismissedAt = &at
 		}
-		if _, err := tx.Exec(ctx, `UPDATE todo_agents SET released_at=$4,dismissed_at=$5 WHERE todo_id=$1 AND machine_id=$2 AND session_id=$3`,
-			source.TodoID, source.MachineID, source.SessionID, at, source.DismissedAt); err != nil {
-			return err
-		}
-		if err := syncTodoNodeBindingTx(ctx, tx, source, true, key); err != nil {
+		if err := syncTodoNodeBindingTx(ctx, tx, a, true, key); err != nil {
 			return err
 		}
 	}
@@ -532,8 +458,8 @@ func (s TaskLinkStore) NodeTodoMemberships(ctx context.Context, machine, session
 		var ids []string
 		if err := tx.QueryRow(ctx, `SELECT COALESCE(array_agg(id ORDER BY id),'{}'::text[]) FROM todos
           WHERE id=ANY($1::text[]) OR id IN (SELECT task_id FROM task_links
-            WHERE kind='session_tree_node' AND external_ref=$2)
-          OR id IN (SELECT todo_id FROM todo_agents WHERE machine_id=$3 AND session_id=$4)`, taskIDs,
+            l WHERE kind='session_tree_node' AND (external_ref=$2 OR EXISTS (
+              SELECT 1 FROM (VALUES ($3::text,$4::text)) AS k(machine,session) WHERE `+todoAgentIdentityMatchSQL+`)))`, taskIDs,
 			SessionTreeTodoLinkRef(key.MachineID, key.SessionID), machine, session).Scan(&ids); err != nil {
 			return err
 		}

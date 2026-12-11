@@ -47,7 +47,7 @@ const (
 	autoCancelled = "cancelled"
 )
 
-// sourceReview is the todo_agents source of a reviewer.
+// sourceReview is the binding source of a reviewer.
 const sourceReview = "review"
 
 // reviewerBy is TaskReview.By for a rework the reviewer's findings started.
@@ -55,7 +55,7 @@ const reviewerBy = "reviewer"
 
 // AutoReview is one independent review run, as the ledger keeps it and the apps get it.
 type AutoReview struct {
-	ID    string `json:"id"` // rv_<hex>: the reviewer's todo_agents via
+	ID    string `json:"id"` // rv_<hex>: the reviewer's binding via
 	State string `json:"state"`
 	// Work names the stretch of work it reviews (superviseJudged's: when it began), Round the ledger's round then,
 	// Judged the judge's reason (for the supervisor's message once it is done).

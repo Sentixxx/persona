@@ -174,7 +174,7 @@ Records project workspaces (herdr workspaces) linked as a whole to a to-do:
   - Primary key: `(todo_id, machine_id, space)`.
   - Unique index: `UNIQUE (machine_id, space)`, ensuring a project follows only one to-do at a time.
 
-### 3. todo_agents table
+### 3. Agent bindings
 
 `Todo.Agents` is projected from governed `session_tree_node` delivery links and session-tree node information.
 The HTTP list/detail routes, to-do tools, task snapshots, reports and routing caches use that same projection.
@@ -186,19 +186,12 @@ recorded supervision, counts sampled disagreements by source class,
 and logs a task at most once. No default assignment, explicit transfer, registration parent or wire field changes.
 See the [writer/read inventory and read-only database report](../archive/assistant/todo-supervisor-shadow-inventory.md).
 Display snapshots and retired runtime aliases live in link metadata so history, provenance and wire fields remain
-unchanged when a node resumes. Workspace transfer, unlink and a conflicting rename retain their removed rows in
-link snapshots with `projection_removed`; those rows stay out of `Todo.Agents`, while released rows retained by the
-compatibility table remain visible to the projection. Recreating a row clears its omission marker.
-Rejected or released links cannot be overridden by a stale compatibility row.
-`todo_agents` remains a written mirror and supplies a fallback only when the task/node link is missing.
-`db.TodoAgentProjectionFallbacks()` counts fallback rows read; exponentially spaced log messages expose drift.
-Scoped refreshes project only the requested tasks, checking competing execution owners of their node references
-across all tasks before returning memberships. An unrelated edit cannot
-activate a legacy alias of a node governed by another task. The original unordered compatibility query supplies
-row sequence for agent timestamp ties; compatibility values participate only when their binding is missing.
-Healthy global reads use three batched queries and no per-row alias resolution. Scoped reads add a targeted
-competing-owner query. Only unresolved fallback candidates use
-the canonical resolver; `db.TodoAgentProjectionAliasResolutions()` counts those candidates.
+unchanged when a node resumes. Workspace transfer, unlink and a conflicting rename keep audit snapshots with
+`projection_removed` and hide those memberships from `Todo.Agents`. An ordinary release keeps the row visible.
+An explicit rebind clears the omission marker. The runtime reads and writes only the governed links.
+The retired `todo_agents` table stays in the schema for the observation period.
+Reads order links by task and binding creation time, then by durable reference and link ID for timestamp ties.
+Scoped refreshes load only the requested tasks. The projection fetches their links and associated nodes in batches.
 The migration initializes newly reserved snapshot/history fields from legacy rows, archiving old annotations under
 `agent_projection_prior_annotations`. A database-owned `agent_projection_version` column makes initialization
 idempotent without trusting a user annotation as a schema marker. Execution identity and lifecycle decode
@@ -207,9 +200,8 @@ continue protecting held, parked and completed tasks. An undecodable execution r
 blocks automatic session wakes and task sends until repaired, including sends to its other healthy Agents.
 `db.TodoAgentProjectionMalformedLinks()` counts degraded/quarantined records with bounded logging; one malformed
 annotation cannot fail startup.
-`TestTodoAgentProjection1000TodosExplain` logs actual `EXPLAIN (ANALYZE, BUFFERS)` plans for the three reads on
-1,000 tasks, checks scan-order parity and zero healthy alias lookups, and verifies that a one-task refresh
-materializes only that task's full link metadata.
+`TestTodoAgentProjection1000TodosExplain` logs `EXPLAIN (ANALYZE, BUFFERS)` plans for link and node reads on
+1,000 tasks and verifies that a one-task refresh materializes only that task's full link metadata.
 Execution bindings are written through
 `bindTodoNode` / `unbindTodoNode` in `server/internal/assistant/task/links/linksstore/bindings.go`, using a
 transaction-bound `Host` supplied by `server/internal/db/todo_node_bindings.go`. Planned tasks, `agent_start`,
@@ -616,7 +608,7 @@ Automatic linking first updates assistant memory and reports to hub immediately 
 Previously hub linked it itself and included the association in that same session-list push; now it waits for the next push after assistant reports back (one bus round trip).
 Automatic linking stops when a to-do is completed and resumes when reopened.
 
-For renames through hub (shared with pin/mute's rename API), hub tells assistant (`todos.space_renamed`), migrating the space name in `todo_spaces` and corresponding `via` in `todo_agents` together. Assistant writes database first, then memory and broadcasts `{"type":"todos"}`. If the new name is already linked to another to-do (unique-index conflict), this project's old to-do link is invalidated and cleaned up, with a log entry. No migration if assistant is disconnected (same as "Known limitations", item 1).
+For renames through hub (shared with pin/mute's rename API), hub tells assistant (`todos.space_renamed`), migrating the space name in `todo_spaces` and the corresponding binding provenance together. Assistant writes database first, then memory and broadcasts `{"type":"todos"}`. If the new name is already linked to another to-do (unique-index conflict), this project's old to-do link is invalidated and cleaned up, with a log entry. No migration if assistant is disconnected (same as "Known limitations", item 1).
 
 ## Following spawned Agents
 

@@ -18,7 +18,7 @@ The manager saves the resolved launch request and startup brief before dispatch.
 ### To-do execution bindings
 
 `tree_spawn` accepts an optional `todo_id`; the web spawn API uses the same request field. The manager creates the
-node, calls the shared assistant binding writer, and mirror-writes `todo_agents` inside the node transaction.
+node and calls the shared assistant binding writer inside the node transaction.
 Other dispatch and manual-link paths find the persistent node or create an observed node before binding it.
 The writer lives in `server/internal/assistant/task/links/linksstore/bindings.go` and takes a transaction-bound `Host`.
 
@@ -28,15 +28,15 @@ several to-dos over time, with at most one unreleased delivery at once, excludin
 history in `meta_json`; an owner unlink also records a rejected tombstone. Automatic registration cannot restore
 that pair. Current tree projections and graph edges omit released and rejected bindings. `Todo.Agents` reads
 governed delivery links, their display/history snapshots and node information. All cache reconciliation uses the
-same projection; `todo_agents` remains a written mirror with a counted, logged fallback for missing links.
+same projection. The retired `todo_agents` table stays in the schema for the observation period.
 Workspace removal retains its audit snapshots with `projection_removed` and omits those identities from the agent
-list. A release alone keeps the historical row visible, matching the compatibility reader.
-Scoped reads fetch full projections only for the requested tasks and check competing owners of their node
-references across all tasks. Old annotations using the newly reserved projection fields are archived during import.
+list. A release alone keeps the historical row visible. Scoped reads fetch the requested tasks only.
+The original snapshot migration archived annotations that used projection field names.
 Malformed display/history degrades only display and increments a logged counter; execution identity and lifecycle
 are decoded independently so owner holds, parking and completion still protect automatic wakes. An undecodable
-execution binding quarantines its task from automatic sends until repaired. Healthy reads avoid per-row alias
-resolution and keep the compatibility query's observed order for tied agent timestamps.
+execution binding quarantines its task from automatic sends until repaired. Reads batch the governed links and
+their nodes. Tied agent timestamps follow binding creation order, with the durable reference and link ID as
+tie-breakers.
 Runtime resume handles do not rewrite a saved agent identity. Project and supervisor rules keep their existing behavior.
 
 The supervisor migration's first phase is a shadow comparison. Its pure tree resolver selects the nearest assistant

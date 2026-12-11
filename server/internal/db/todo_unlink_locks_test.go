@@ -212,11 +212,11 @@ func TestUnlinkTodoAgentLocksTodoBeforeAgent(t *testing.T) {
 		}
 	}
 
-	// A blocked unlink must not hold the row the parent owner needs next.
+	// A blocked unlink must leave the governed link available to the parent owner.
 	var row int
-	if err := tx.QueryRow(ctx, `SELECT 1 FROM todo_agents
-		WHERE todo_id = $1 AND machine_id = $2 AND session_id = $3 FOR UPDATE NOWAIT`,
-		"lock-order", "machine-1", "session-1").Scan(&row); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT 1 FROM task_links
+		WHERE task_id=$1 AND kind='session_tree_node' AND external_ref=$2 FOR UPDATE NOWAIT`,
+		"lock-order", "machine-1/session-1").Scan(&row); err != nil {
 		t.Fatalf("unlink locked the agent before acquiring its parent: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -307,9 +307,8 @@ func TestRenameTodoSpaceAndLinkRejectionLockParentsBeforeAgents(t *testing.T) {
 				waitTodoParentLockQueue(t, ctx, d, parentPID, i+1)
 			}
 			// While both operations wait for the parent, neither may own the
-			// agent, link, or workspace row the parent owner needs next.
+			// link or workspace row the parent owner needs next.
 			for _, query := range []string{
-				`SELECT 1 FROM todo_agents WHERE todo_id='task' AND machine_id='m' AND session_id='s' FOR UPDATE NOWAIT`,
 				`SELECT 1 FROM task_links WHERE task_id='task' AND kind='session_tree_node' AND external_ref='m/s' FOR UPDATE NOWAIT`,
 				`SELECT 1 FROM todo_spaces WHERE todo_id='task' AND machine_id='m' AND space='old' FOR UPDATE NOWAIT`,
 			} {
@@ -367,7 +366,7 @@ func waitTodoParentLockQueue(t *testing.T, ctx context.Context, d *DB, parentPID
           'relation',l.relation::regclass::text,'transactionid',l.transactionid::text,'page',l.page,'tuple',l.tuple)
           ORDER BY l.locktype,l.relation,l.mode,l.granted)
           FROM pg_locks l WHERE l.pid=a.pid AND (l.locktype IN ('tuple','transactionid')
-            OR l.relation IN ('todos'::regclass,'todo_agents'::regclass,'task_links'::regclass,'todo_spaces'::regclass))))
+            OR l.relation IN ('todos'::regclass,'task_links'::regclass,'todo_spaces'::regclass))))
         ORDER BY a.pid),'[]'::jsonb)::text
     FROM blocked b JOIN pg_stat_activity a USING (pid) WHERE b.pid<>$1`
 	var waiting, parents, direct int
