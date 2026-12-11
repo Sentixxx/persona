@@ -199,7 +199,7 @@ func (c *Component) RegisterRows(ctx context.Context, rows []proto.Session) erro
 
 	visiting := make(map[sessiontree.NodeKey]bool)
 	resolved := make(map[sessiontree.NodeKey]*proto.SessionTreeNode)
-	var nodes map[sessiontree.NodeKey]proto.SessionTreeNode
+	var nodes *graphNodes
 	var nodesAt time.Time
 	find := func(key sessiontree.NodeKey) (*proto.SessionTreeNode, error) {
 		// Reload past the age bound so a parent published by another writer during a long batch is seen.
@@ -322,7 +322,7 @@ func (c *Component) registerObservedSession(ctx context.Context, g nodegraph.Por
 		return false, err
 	}
 	key := sessiontree.NodeKey{MachineID: row.MachineID, SessionID: row.SessionID}
-	if existing, found := nodes[key]; found {
+	if existing, found := nodes.byKey[key]; found {
 		if !existing.Observed || parentKey == rootKey || existing.ParentMachineID != rootKey.MachineID || existing.ParentSessionID != rootKey.SessionID {
 			return false, nil
 		}
@@ -339,8 +339,8 @@ func (c *Component) registerObservedSession(ctx context.Context, g nodegraph.Por
 				return false, nil
 			}
 		}
-		byRoot := sessiontree.FilterNodesByRoot(slices.Collect(maps.Values(nodes)), existing.RootMachineID, existing.RootSessionID)
-		parent, ok := nodes[parentKey]
+		byRoot := sessiontree.FilterNodesByRoot(slices.Collect(maps.Values(nodes.byKey)), existing.RootMachineID, existing.RootSessionID)
+		parent, ok := nodes.byKey[parentKey]
 		if !ok {
 			return false, sessiontree.ErrParentNotFound
 		}
@@ -364,7 +364,7 @@ func (c *Component) registerObservedSession(ctx context.Context, g nodegraph.Por
 		}
 		return true, nil
 	}
-	parent, found := nodes[parentKey]
+	parent, found := nodes.byKey[parentKey]
 	if !found {
 		return false, sessiontree.ErrParentNotFound
 	}
@@ -493,7 +493,7 @@ func (c *Component) findNode(ctx context.Context, g nodegraph.Reader, machine, s
 	return c.findNodeInMap(ctx, allNodes, machine, session)
 }
 
-func (c *Component) findNodeInMap(ctx context.Context, allNodes map[sessiontree.NodeKey]proto.SessionTreeNode, machine, session string) (*proto.SessionTreeNode, error) {
+func (c *Component) findNodeInMap(ctx context.Context, allNodes *graphNodes, machine, session string) (*proto.SessionTreeNode, error) {
 	canon, aliases := c.host.ResolvePhysicalMachine(strings.TrimSpace(machine))
 	machines := append([]string{canon}, aliases...)
 	keys := make([]sessiontree.NodeKey, 0, len(machines))
@@ -502,7 +502,7 @@ func (c *Component) findNodeInMap(ctx context.Context, allNodes map[sessiontree.
 	}
 	n, err := sessiontree.ResolveNode(keys, func(key sessiontree.NodeKey, byHandle bool) (*proto.SessionTreeNode, error) {
 		if !byHandle {
-			if row, ok := allNodes[key]; ok {
+			if row, ok := allNodes.byKey[key]; ok {
 				cp := row
 				return &cp, nil
 			}
@@ -527,12 +527,32 @@ func (c *Component) findNodeInMap(ctx context.Context, allNodes map[sessiontree.
 	return nil, nil
 }
 
-func findByHandleInMap(allNodes map[sessiontree.NodeKey]proto.SessionTreeNode, machine, handle string) *proto.SessionTreeNode {
+// graphNodes is one listing of the graph's tree nodes by key, with a resume-handle index built on first use: a
+// discovery batch looks up handles for every pushed row, and scanning the whole listing per lookup made it
+// O(rows x nodes). The listing is never changed in place; a new listing gets a new graphNodes.
+type graphNodes struct {
+	byKey    map[sessiontree.NodeKey]proto.SessionTreeNode
+	byHandle map[string][]proto.SessionTreeNode
+}
+
+func newGraphNodes(byKey map[sessiontree.NodeKey]proto.SessionTreeNode) *graphNodes {
+	return &graphNodes{byKey: byKey}
+}
+
+func findByHandleInMap(all *graphNodes, machine, handle string) *proto.SessionTreeNode {
 	if handle == "" {
 		return nil
 	}
+	if all.byHandle == nil {
+		all.byHandle = make(map[string][]proto.SessionTreeNode)
+		for _, n := range all.byKey {
+			if n.ResumeHandle != "" {
+				all.byHandle[n.ResumeHandle] = append(all.byHandle[n.ResumeHandle], n)
+			}
+		}
+	}
 	var latest *proto.SessionTreeNode
-	for _, n := range allNodes {
+	for _, n := range all.byHandle[handle] {
 		if (machine == "" || n.MachineID == machine || sessiontree.RuntimeMachine(n) == machine) && n.ResumeHandle == handle &&
 			(latest == nil || n.UpdatedAt.After(latest.UpdatedAt) || n.UpdatedAt.Equal(latest.UpdatedAt) && n.SessionID < latest.SessionID) {
 			cp := n
@@ -542,7 +562,7 @@ func findByHandleInMap(allNodes map[sessiontree.NodeKey]proto.SessionTreeNode, m
 	return latest
 }
 
-func graphTreeNodesMap(ctx context.Context, g nodegraph.Reader) (map[sessiontree.NodeKey]proto.SessionTreeNode, error) {
+func graphTreeNodesMap(ctx context.Context, g nodegraph.Reader) (*graphNodes, error) {
 	gnodes, err := g.ListNodes(ctx, nodegraphwire.NodeFilter{})
 	if err != nil {
 		return nil, err
@@ -553,7 +573,7 @@ func graphTreeNodesMap(ctx context.Context, g nodegraph.Reader) (map[sessiontree
 			out[sessiontree.KeyOf(n)] = n
 		}
 	}
-	return out, nil
+	return newGraphNodes(out), nil
 }
 
 func getGraphProjectRoot(ctx context.Context, g nodegraph.Reader) (sessiontree.NodeKey, error) {
