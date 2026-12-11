@@ -277,8 +277,6 @@ assistant.start_defaults GET /api/v1/assistant/worker-presets
 bots.feishu.identity GET /api/v1/bots/feishu/identity
 -                    GET /api/v1/channels
 -                    GET /api/v1/channels/{id}
--                    GET /api/v1/collab/groups
--                    GET /api/v1/collab/groups/{id}
 -                    GET /api/v1/components
 -                    GET /api/v1/connectors
 -                    GET /api/v1/connectors/github/auth
@@ -548,6 +546,7 @@ todos.read           GET /api/v1/todos/{id}
 todos.read           GET /api/v1/todos/{id}/decisions
 -                    GET /api/v1/todos/{id}/handoffs
 -                    GET /api/v1/todos/{id}/images/{image}
+-                    GET /api/v1/todos/{id}/proposals
 todos.read           GET /api/v1/todos/{id}/repositories
 todos.read           GET /api/v1/todos/{id}/timeline
 -                    GET /api/v1/todos/{id}/trace
@@ -594,8 +593,6 @@ todos.write          PATCH /api/v1/tasks/{id}
 todos.write          PATCH /api/v1/todos/{id}
 -                    PATCH /api/v1/todos/{id}/decisions/{did}
 -                    POST /api/v1/a2a/{mid}/{sid}/rpc
--                    POST /api/v1/admin/artifacts/{id}/permanent-delete
--                    POST /api/v1/admin/artifacts/{id}/revoke
 -                    POST /api/v1/admin/cli/bus-token
 -                    POST /api/v1/admin/devices/pair
 -                    POST /api/v1/admin/doctor
@@ -975,6 +972,8 @@ todos.write          POST /api/v1/tasks/{id}/decisions
 -                    POST /api/v1/tasks/{id}/gates/{gid}/satisfy
 -                    POST /api/v1/tasks/{id}/handoffs
 -                    POST /api/v1/tasks/{id}/links
+-                    POST /api/v1/tasks/{id}/links/{lid}/confirm
+-                    POST /api/v1/tasks/{id}/links/{lid}/reject
 -                    POST /api/v1/tasks/{id}/retry
 -                    POST /api/v1/tasks/{id}/start/answer
 -                    POST /api/v1/text-lookup/lookup
@@ -998,6 +997,7 @@ todos.write          POST /api/v1/todos/{id}/decisions
 -                    POST /api/v1/todos/{id}/done-check
 -                    POST /api/v1/todos/{id}/handoff
 -                    POST /api/v1/todos/{id}/merge
+-                    POST /api/v1/todos/{id}/proposals/{pid}/{action}
 -                    POST /api/v1/todos/{id}/retry
 -                    POST /api/v1/todos/{id}/send-result
 -                    POST /api/v1/todos/{id}/split

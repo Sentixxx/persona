@@ -79,7 +79,6 @@ func TestNotifyRoutePayloadAndBudget(t *testing.T) {
 	h := newTestHub(t)
 	api := http.NewServeMux()
 	h.notifyRoutes(api)
-	disablePushGradingForTest(t, h.push)
 	c := &client{role: roleFull, out: make(chan []byte, 4), meta: clientMeta{features: map[string]bool{"ws_notify": true}}}
 	addTestClient(h, c)
 	defer removeTestClient(h, c)

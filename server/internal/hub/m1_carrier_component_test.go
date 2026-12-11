@@ -75,7 +75,6 @@ func TestM1CarrierAndComponentWithoutAssistant(t *testing.T) {
 
 	// Run the Hub's real HTTP server and WebSocket endpoints over in-memory connections.
 	const base = "http://hub.example"
-	disablePushGradingForTest(t, h.push)
 	mux := h.routes()
 	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.RemoteAddr = "127.0.0.1:12345"

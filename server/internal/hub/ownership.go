@@ -539,7 +539,7 @@ func (h *Hub) ownsRef(owner, mid, sid string) bool {
 	if mid != "" {
 		return h.machineOwner(mid) == owner
 	}
-	if sid == "" || owner == devicesOwner && !h.anyMoved() { // nothing moved: every machine is the carrier's
+	if sid == "" || owner == h.devicesOwner() && !h.anyMoved() { // nothing moved: every machine is the carrier's
 		return true
 	}
 	if id, _ := h.conversation(sid); id != "" && id != owner {
