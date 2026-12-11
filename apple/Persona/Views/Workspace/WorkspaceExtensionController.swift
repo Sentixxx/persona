@@ -178,24 +178,34 @@ nonisolated struct WorkspaceExtensionActionRequest: Encodable, Sendable {
         return ExtensionViewModel.Outcome(error: WorkspaceStore.Failure.invalidSource.localizedDescription)
     }
 
+    nonisolated static func detailSource(for push: ExtensionPush, prefix: String) -> String? {
+        guard let ui = push.ui, !ui.isEmpty else { return nil }
+        let base = ui.hasPrefix("/api/v1/") ? ui : "/api/v1/\(prefix)/ui/\(ui.hasPrefix("/") ? String(ui.dropFirst()) : ui)"
+        guard var components = URLComponents(string: base) else { return nil }
+        if let state = push.state, !state.isEmpty {
+            // Percent-encode RFC 3986 delimiters (&, =, +, #) and "." so opaque state containing ".."
+            // passes WorkspaceEndpoint's path-traversal guard and round-trips losslessly via queryItems.
+            let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_~"))
+            guard let encoded = state.addingPercentEncoding(withAllowedCharacters: allowed) else { return nil }
+            var items = components.percentEncodedQueryItems ?? []
+            items.removeAll { $0.name == "state" }
+            items.append(URLQueryItem(name: "state", value: encoded))
+            components.percentEncodedQueryItems = items
+        }
+        return components.string
+    }
+
     private func handlePush(_ push: ExtensionPush) -> ExtensionViewModel.Outcome {
         guard let ui = push.ui, !ui.isEmpty else { return ExtensionViewModel.Outcome() }
         if let route = WorkspaceRoute(ui), let group = store?.presentation?.group {
             store?.openRoute(route, group: group)
             return ExtensionViewModel.Outcome()
         }
-        if ui.hasPrefix("/api/v1/") {
-            store?.showDetail(ui)
-            return ExtensionViewModel.Outcome()
-        }
-        if let prefix = Self.componentPrefix(of: activeSource) {
-            let trimmed = ui.hasPrefix("/") ? String(ui.dropFirst()) : ui
-            var detailSource = "/api/v1/\(prefix)/ui/\(trimmed)"
-            if let state = push.state, !state.isEmpty,
-               let encoded = state.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
-                detailSource += (detailSource.contains("?") ? "&" : "?") + "state=\(encoded)"
-            }
+        if let prefix = Self.componentPrefix(of: activeSource),
+           let detailSource = Self.detailSource(for: push, prefix: prefix) {
             store?.showDetail(detailSource)
+        } else if ui.hasPrefix("/api/v1/") {
+            store?.showDetail(ui)
         }
         return ExtensionViewModel.Outcome()
     }

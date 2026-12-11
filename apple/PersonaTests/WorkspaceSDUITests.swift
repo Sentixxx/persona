@@ -194,9 +194,9 @@ import Testing
         let legacyPayload = """
         {
           "version": 1,
-          "block": "pools-strip",
+          "key": "pools-strip",
           "title": "Pools",
-          "primitives": [{"type": "statGrid", "items": [{"label": "Ready", "value": "2"}]}]
+          "primitives": [{"type": "statGrid", "stats": [{"label": "Ready", "value": 2}]}]
         }
         """
         switch try WorkspaceBlockPayload.decode(from: Data(legacyPayload.utf8)) {
@@ -208,7 +208,7 @@ import Testing
         }
     }
 
-    @Test @MainActor func extensionControllerRoutesPrefixesAndOpenActions() async {
+    @Test @MainActor func extensionControllerRoutesPrefixesAndOpenActions() async throws {
         #expect(WorkspaceExtensionBlockController.componentPrefix(of: "/api/v1/cap-workspace/ui/pools-page?ui=wire") == "cap-workspace")
         #expect(WorkspaceExtensionBlockController.actionPath(for: "/api/v1/custom_comp/ui/overview") == "/api/v1/custom_comp/ui-action")
         #expect(WorkspaceExtensionBlockController.actionPath(for: "/not-api/foo") == nil)
@@ -223,5 +223,13 @@ import Testing
 
         let webOutcome = await controller.perform(ExtensionAction(id: "docs", open: "https://example.com/pools"))
         #expect(webOutcome.url == URL(string: "https://example.com/pools"))
+
+        let opaqueState = #"{"q":"a&b=1+2#frag","path":"../nested"}"#
+        let push = ExtensionPush(ui: "tree-node/node-1?tab=logs", state: opaqueState)
+        let detail = try #require(WorkspaceExtensionBlockController.detailSource(for: push, prefix: "cap-workspace"))
+        let endpoint = try #require(WorkspaceEndpoint(detail))
+        #expect(endpoint.path == "/api/v1/cap-workspace/ui/tree-node/node-1")
+        #expect(endpoint.query.first(where: { $0.name == "tab" })?.value == "logs")
+        #expect(endpoint.query.first(where: { $0.name == "state" })?.value == opaqueState)
     }
 }
