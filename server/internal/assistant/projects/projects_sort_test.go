@@ -72,27 +72,57 @@ func TestQueueProjectSessionsChanges(t *testing.T) {
 
 func TestRequeueProjectSessionsQueuesRememberedRows(t *testing.T) {
 	h := newMemProjectHost(t)
+	h.SetDevices(assistantwire.Device{ID: "box"}, assistantwire.Device{ID: "old-box"})
 	c := projectSortQueueForTest(h)
 	rows := []proto.Session{{SessionID: "one"}, {SessionID: "two"}}
 	checkProjectSortPush(t, c, "box", rows, "one", "two")
 	checkProjectSortPush(t, c, "old-box", rows[:1], "one")
+	checkProjectSortPush(t, c, "gone-box", rows[:1], "one")
 	checkProjectSortPush(t, c, "box", rows)
-	// The timer queues every remembered row, pushes or not, and drops a list kept under an absorbed alias.
+	// The timer queues every remembered row for sorting and discovery, pushes or not, and drops lists kept under an
+	// absorbed alias or a machine no longer in the fleet.
 	h.aliases["old-box"] = "box"
+	c.requeueProjectSessions()
+	for name, queue := range map[string]map[projectSortKey]proto.Session{"pending": c.sorting.pending, "discovery": c.sorting.discovery} {
+		var got []string
+		for _, row := range queue {
+			got = append(got, row.MachineID+"/"+row.SessionID)
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, []string{"box/one", "box/two"}) {
+			t.Fatalf("requeued %s %v, want the fleet's canonical rows only", name, got)
+		}
+	}
+	for _, machine := range []string{"old-box", "gone-box"} {
+		if _, kept := c.sorting.sessionLists[machine]; kept {
+			t.Fatalf("list of %s kept", machine)
+		}
+	}
+	c.sorting.pending, c.sorting.discovery = nil, nil
+	checkProjectSortPush(t, c, "box", rows)
+}
+
+// Two pushes before the sorter drains its queues must not write one machine's rows into another's kept snapshot.
+func TestQueueProjectSessionsKeepsSnapshotsApart(t *testing.T) {
+	h := newMemProjectHost(t)
+	h.SetDevices(assistantwire.Device{ID: "a"}, assistantwire.Device{ID: "b"})
+	c := projectSortQueueForTest(h)
+	c.QueueProjectSessions(assistantwire.DeviceSessions{MachineID: "a", Sessions: []proto.Session{{SessionID: "x"}}})
+	c.QueueProjectSessions(assistantwire.DeviceSessions{MachineID: "b", Sessions: []proto.Session{{SessionID: "y"}}})
+	if got := len(c.sorting.sessionLists["a"].rows); got != 1 {
+		t.Fatalf("machine a snapshot has %d rows, want only its own", got)
+	}
+	c.sorting.pending, c.sorting.discovery = nil, nil
+	c.QueueProjectSessions(assistantwire.DeviceSessions{MachineID: "b", Sessions: []proto.Session{{SessionID: "z"}}})
 	c.requeueProjectSessions()
 	var got []string
 	for _, row := range c.sorting.pending {
 		got = append(got, row.MachineID+"/"+row.SessionID)
 	}
 	slices.Sort(got)
-	if !slices.Equal(got, []string{"box/one", "box/two"}) {
-		t.Fatalf("requeued %v, want the canonical machine's rows only", got)
+	if !slices.Equal(got, []string{"a/x", "b/z"}) {
+		t.Fatalf("requeued %v, want each machine's latest rows", got)
 	}
-	if _, kept := c.sorting.sessionLists["old-box"]; kept {
-		t.Fatal("absorbed alias list kept")
-	}
-	c.sorting.pending = nil
-	checkProjectSortPush(t, c, "box", rows)
 }
 
 func TestQueueProjectSessionsRequeuesAfterFailedBatch(t *testing.T) {

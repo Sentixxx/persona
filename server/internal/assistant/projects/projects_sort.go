@@ -152,12 +152,12 @@ func (c *Component) queueProjectSessions(d assistantwire.DeviceSessions) {
 		b.sessionLists = make(map[string]projectSortSessionList)
 	}
 	b.sessionLists[machine] = next
-	// Discovery retries registration and checks for new parent links even when the row is unchanged.
+	// Discovery retries registration and checks for new parent links even when the row is unchanged. It gets its
+	// own map: rows is kept as the machine's snapshot for the requeue timer.
 	if b.discovery == nil {
-		b.discovery = rows
-	} else {
-		maps.Copy(b.discovery, rows)
+		b.discovery = make(map[projectSortKey]proto.Session, len(rows))
 	}
+	maps.Copy(b.discovery, rows)
 	c.startProjectSorterLocked()
 }
 
@@ -186,23 +186,31 @@ func (c *Component) startProjectRequeueLocked() {
 	}()
 }
 
-// requeueProjectSessions queues every remembered row and drops lists kept under a machine ID that now resolves to
-// another (an absorbed alias), whose rows the canonical machine's pushes carry.
+// requeueProjectSessions queues every remembered row for sorting and discovery (a push would have given both), and
+// drops lists of machines no longer in the fleet or kept under a machine ID that now resolves to another (an
+// absorbed alias, whose rows the canonical machine's pushes carry).
 func (c *Component) requeueProjectSessions() {
+	fleet := make(map[string]bool)
+	for _, d := range c.host.Devices(c.host.RunCtx()) {
+		machine, _ := c.host.ResolvePhysicalMachine(d.ID)
+		fleet[machine] = true
+	}
 	b := &c.sorting
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for machine, list := range b.sessionLists {
-		if canonical, _ := c.host.ResolvePhysicalMachine(machine); canonical != machine {
+		if canonical, _ := c.host.ResolvePhysicalMachine(machine); canonical != machine || !fleet[machine] {
 			delete(b.sessionLists, machine)
 			continue
 		}
-		for key, row := range list.rows {
-			if b.pending == nil {
-				b.pending = make(map[projectSortKey]proto.Session)
-			}
-			b.pending[key] = row
+		if b.pending == nil {
+			b.pending = make(map[projectSortKey]proto.Session)
 		}
+		if b.discovery == nil {
+			b.discovery = make(map[projectSortKey]proto.Session)
+		}
+		maps.Copy(b.pending, list.rows)
+		maps.Copy(b.discovery, list.rows)
 	}
 	if len(b.pending) > 0 {
 		c.startProjectSorterLocked()
