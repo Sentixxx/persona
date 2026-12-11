@@ -291,9 +291,7 @@ func (s *StoreAdapter) ListNodes(ctx context.Context, filter nodegraphwire.NodeF
 		for _, n := range byID {
 			out = append(out, n)
 		}
-		slices.SortFunc(out, func(a, b nodegraphwire.Node) int {
-			return cmp.Compare(a.ID.String(), b.ID.String())
-		})
+		sortNodesByID(out)
 		return out, nil
 	}
 	if !s.useBacking() {
@@ -333,9 +331,7 @@ func (s *StoreAdapter) ListNodes(ctx context.Context, filter nodegraphwire.NodeF
 	for _, n := range byID {
 		out = append(out, n)
 	}
-	slices.SortFunc(out, func(a, b nodegraphwire.Node) int {
-		return cmp.Compare(a.ID.String(), b.ID.String())
-	})
+	sortNodesByID(out)
 	return out, nil
 }
 
@@ -1002,4 +998,20 @@ func grantActionPermission(action Action) Perm {
 		return nodegraphwire.PermManage
 	}
 	return ""
+}
+
+// sortNodesByID orders nodes by ID.String() as a plain comparison sort would, building each ID string once instead
+// of twice per comparison (listings hold thousands of nodes and are sorted on every call).
+func sortNodesByID(nodes []nodegraphwire.Node) {
+	keys := make([]string, len(nodes))
+	order := make([]int, len(nodes))
+	for i := range nodes {
+		keys[i], order[i] = nodes[i].ID.String(), i
+	}
+	slices.SortFunc(order, func(a, b int) int { return cmp.Compare(keys[a], keys[b]) })
+	sorted := make([]nodegraphwire.Node, len(nodes))
+	for i, j := range order {
+		sorted[i] = nodes[j]
+	}
+	copy(nodes, sorted)
 }

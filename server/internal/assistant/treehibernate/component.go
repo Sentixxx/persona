@@ -1,6 +1,7 @@
 package treehibernate
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -844,7 +845,9 @@ func (c *Component) ReconcileHibernationsOnMachine(ctx context.Context, machine 
 	if g == nil {
 		return 0
 	}
-	all, err := listGraphTreeNodes(ctx, g)
+	// Only hibernating nodes and hibernated ones with a pending handover are reconciled below: decode just the
+	// nodes whose stored payload names either flag at all, a superset of those (this runs on every session push).
+	all, err := listGraphTreeNodesWhere(ctx, g, hibernationReconcileCandidate)
 	if err != nil {
 		return 0
 	}
@@ -1560,12 +1563,27 @@ func httpStatus(err error) int {
 }
 
 func listGraphTreeNodes(ctx context.Context, g nodegraph.Reader) ([]proto.SessionTreeNode, error) {
+	return listGraphTreeNodesWhere(ctx, g, nil)
+}
+
+// hibernationReconcileCandidate reports whether a stored tree payload may be hibernating or have a pending handover:
+// it names either key at all (true values are always written; JSON escapes quotes inside strings, and a key that
+// is present but false is decoded and filtered as before).
+func hibernationReconcileCandidate(meta []byte) bool {
+	return bytes.Contains(meta, []byte(`"hibernating"`)) || bytes.Contains(meta, []byte(`"handover_pending"`))
+}
+
+// listGraphTreeNodesWhere decodes only the nodes whose raw payload keep accepts (all when keep is nil).
+func listGraphTreeNodesWhere(ctx context.Context, g nodegraph.Reader, keep func(meta []byte) bool) ([]proto.SessionTreeNode, error) {
 	gnodes, err := g.ListNodes(ctx, nodegraphwire.NodeFilter{})
 	if err != nil {
 		return nil, err
 	}
 	out := make([]proto.SessionTreeNode, 0, len(gnodes))
 	for _, gn := range gnodes {
+		if keep != nil && !keep(gn.Meta) {
+			continue
+		}
 		if n, ok := nodegraph.SessionTreeNodeFromGraphNode(gn); ok {
 			out = append(out, n)
 		}
