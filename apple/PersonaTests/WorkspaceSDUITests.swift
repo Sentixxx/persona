@@ -1,4 +1,5 @@
 import Foundation
+import PersonaWire
 import Testing
 @testable import Persona
 
@@ -147,5 +148,80 @@ import Testing
         #expect(filtered.path == "/api/v1/cap-workspace/ui/tree-page")
         #expect(filtered.query.first?.name == "filter")
         #expect(filtered.query.first?.value == "in_review")
+    }
+
+    @Test func decodesUnifiedExtensionViewAndLegacyWorkspacePayloads() throws {
+        let directWire = """
+        {
+          "title": "Execution Pools",
+          "sections": [
+            {
+              "title": "Summary",
+              "items": [
+                {"type": "stat", "label": "Active Pools", "value": "3"}
+              ]
+            }
+          ]
+        }
+        """
+        switch try WorkspaceBlockPayload.decode(from: Data(directWire.utf8)) {
+        case .extensionView(let view):
+            #expect(view.title == "Execution Pools")
+            #expect(view.sections.count == 1)
+            #expect(view.sections.first?.title == "Summary")
+        case .legacy:
+            Issue.record("Expected direct wire JSON to decode as .extensionView")
+        }
+
+        let envelopedWire = """
+        {
+          "version": 1,
+          "format": "extension_view",
+          "view": {
+            "title": "Session Trees",
+            "sections": [{"title": "Active", "items": []}]
+          }
+        }
+        """
+        switch try WorkspaceBlockPayload.decode(from: Data(envelopedWire.utf8)) {
+        case .extensionView(let view):
+            #expect(view.title == "Session Trees")
+            #expect(view.sections.count == 1)
+        case .legacy:
+            Issue.record("Expected enveloped extension_view JSON to decode as .extensionView")
+        }
+
+        let legacyPayload = """
+        {
+          "version": 1,
+          "block": "pools-strip",
+          "title": "Pools",
+          "primitives": [{"type": "statGrid", "items": [{"label": "Ready", "value": "2"}]}]
+        }
+        """
+        switch try WorkspaceBlockPayload.decode(from: Data(legacyPayload.utf8)) {
+        case .legacy(let block):
+            #expect(block.title == "Pools")
+            #expect(block.sections.count == 1)
+        case .extensionView:
+            Issue.record("Expected legacy primitives JSON to decode as .legacy")
+        }
+    }
+
+    @Test @MainActor func extensionControllerRoutesPrefixesAndOpenActions() async {
+        #expect(WorkspaceExtensionBlockController.componentPrefix(of: "/api/v1/cap-workspace/ui/pools-page?ui=wire") == "cap-workspace")
+        #expect(WorkspaceExtensionBlockController.actionPath(for: "/api/v1/custom_comp/ui/overview") == "/api/v1/custom_comp/ui-action")
+        #expect(WorkspaceExtensionBlockController.actionPath(for: "/not-api/foo") == nil)
+
+        let controller = WorkspaceExtensionBlockController(
+            baseSource: "/api/v1/cap-workspace/ui/pools-page",
+            activeSource: "/api/v1/cap-workspace/ui/pools-page",
+            store: nil
+        )
+        let sessionOutcome = await controller.perform(ExtensionAction(id: "open", open: "persona://session/mac-1/sess-9"))
+        #expect(sessionOutcome.openTarget == .session(machine: "mac-1", session: "sess-9"))
+
+        let webOutcome = await controller.perform(ExtensionAction(id: "docs", open: "https://example.com/pools"))
+        #expect(webOutcome.url == URL(string: "https://example.com/pools"))
     }
 }

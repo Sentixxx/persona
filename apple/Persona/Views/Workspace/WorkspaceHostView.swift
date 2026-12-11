@@ -61,6 +61,7 @@ struct WorkspaceHostView: View {
     let presentation: WorkspaceStore.Presentation
     let store: WorkspaceStore
     @State private var layout: WorkspaceLayoutUpdate?
+    @State private var linkTarget: LinkTarget?
 
     private var link: HubLink? { model.link(presentation.group) }
 
@@ -81,9 +82,10 @@ struct WorkspaceHostView: View {
                     }
                     ForEach(store.blocks) { block in
                         let source = store.source(for: block)
-                        WorkspaceBlockContent(source: source, title: block.title, store: store,
+                        WorkspaceBlockContent(source: source, baseSource: block.source, title: block.title, store: store,
                                               interactions: WorkspaceInteractions(invoke: run, filter: { store.selectFilter($0, for: block.source) },
-                                                                                  isWriting: store.isWriting))
+                                                                                  isWriting: store.isWriting),
+                                              link: $linkTarget)
                     }
                 }
                 .listStyle(.insetGrouped)
@@ -120,6 +122,7 @@ struct WorkspaceHostView: View {
         .sheet(item: Binding(get: { store.detail }, set: { if $0 == nil { store.dismissDetail() } })) { _ in
             WorkspaceDetailView(store: store, presentation: presentation)
         }
+        .pluginLinks($linkTarget)
     }
 
     private var tabPicker: some View {
@@ -136,16 +139,25 @@ struct WorkspaceHostView: View {
 
 private struct WorkspaceBlockContent: View {
     let source: String
+    let baseSource: String
     let title: String
     let store: WorkspaceStore
     let interactions: WorkspaceInteractions
+    @Binding var link: LinkTarget?
 
     var body: some View {
         let content = store.contents[source]
         if let error = content?.error {
             WorkspaceLoadError(message: error) { store.load(source, refresh: true) }
         }
-        if let view = content?.view {
+        if let extView = content?.extensionView {
+            ExtensionViewRenderer(
+                view: extView,
+                model: store.extensionController(for: source, baseSource: baseSource),
+                heading: title,
+                link: $link
+            )
+        } else if let view = content?.view {
             WorkspaceRendererView(view: view, interactions: interactions)
         } else if content?.error == nil {
             Section {
@@ -160,6 +172,7 @@ private struct WorkspaceBlockContent: View {
 private struct WorkspaceDetailView: View {
     let store: WorkspaceStore
     let presentation: WorkspaceStore.Presentation
+    @State private var linkTarget: LinkTarget?
 
     var body: some View {
         NavigationStack {
@@ -167,8 +180,9 @@ private struct WorkspaceDetailView: View {
                 List {
                     WorkspaceActionFeedback(store: store)
                     if let detail = store.detail {
-                        WorkspaceBlockContent(source: detail.source, title: String(localized: "Details"), store: store,
-                                              interactions: WorkspaceInteractions(invoke: run, filter: store.showDetail, isWriting: store.isWriting))
+                        WorkspaceBlockContent(source: detail.source, baseSource: detail.source, title: String(localized: "Details"), store: store,
+                                              interactions: WorkspaceInteractions(invoke: run, filter: store.showDetail, isWriting: store.isWriting),
+                                              link: $linkTarget)
                         .id(detail.source)
                     }
                 }
@@ -178,6 +192,7 @@ private struct WorkspaceDetailView: View {
             .navigationTitle(Text("Details"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { SheetClose { store.dismissDetail() } }
+            .pluginLinks($linkTarget)
         }
     }
 }

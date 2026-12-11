@@ -77,6 +77,17 @@ nonisolated struct WorkspaceEndpoint: Sendable {
         return id.addingPercentEncoding(withAllowedCharacters: unreserved).map { prefix + "ui/tree-node/" + $0 }
     }
 
+    func fetchBlock(api: APIClient) async throws -> WorkspaceBlockPayload {
+        var params = query
+        if !params.contains(where: { $0.name == "ui" }) {
+            params.append(URLQueryItem(name: "ui", value: "wire"))
+        }
+        let data = try await api.request("GET", path, repeated: params, followRedirects: false)
+        return try await Task.detached(priority: .userInitiated) {
+            try WorkspaceBlockPayload.decode(from: data)
+        }.value
+    }
+
     func fetch<T: Decodable & Sendable>(_ type: T.Type, api: APIClient) async throws -> T {
         let data = try await api.request("GET", path, repeated: query, followRedirects: false)
         return try await Self.decode(type, data: data)
@@ -102,6 +113,7 @@ nonisolated struct WorkspaceEndpoint: Sendable {
 
     struct SourceContent {
         var view: WorkspaceBlockView? = nil
+        var extensionView: ExtensionView? = nil
         var error: String? = nil
     }
 
@@ -153,6 +165,7 @@ nonisolated struct WorkspaceEndpoint: Sendable {
     @ObservationIgnored private var primaryPrefix: String = WorkspaceEndpoint.defaultPrefix
     @ObservationIgnored private var primaryManifest: WorkspaceManifest?
     @ObservationIgnored private var extraManifests: [(prefix: String, manifest: WorkspaceManifest)] = []
+    @ObservationIgnored private var extensionControllers: [String: WorkspaceExtensionBlockController] = [:]
 
     nonisolated static func safeSource(_ source: String, allowedPrefixes: [String] = [WorkspaceEndpoint.defaultPrefix]) -> String? {
         WorkspaceEndpoint(source, allowedPrefixes: allowedPrefixes) == nil ? nil : source
@@ -231,6 +244,7 @@ nonisolated struct WorkspaceEndpoint: Sendable {
         primaryPrefix = WorkspaceEndpoint.defaultPrefix
         primaryManifest = nil
         extraManifests = []
+        extensionControllers = [:]
     }
 
     @discardableResult
@@ -364,7 +378,52 @@ nonisolated struct WorkspaceEndpoint: Sendable {
         }
         dirtySources.formIntersection(visible)
         contents = contents.filter { visible.contains($0.key) }
+        extensionControllers = extensionControllers.filter { entry in
+            visible.contains(entry.key) || blocks.contains(where: { $0.source == entry.key })
+        }
         for source in visible { load(source) }
+    }
+
+    func extensionController(for source: String, baseSource: String? = nil) -> WorkspaceExtensionBlockController {
+        let key = baseSource ?? source
+        if let existing = extensionControllers[key] {
+            existing.activeSource = source
+            return existing
+        }
+        let controller = WorkspaceExtensionBlockController(baseSource: key, activeSource: source, store: self)
+        extensionControllers[key] = controller
+        return controller
+    }
+
+    func selectExtensionQuery(name: String, value: String, for baseSource: String) {
+        guard var parts = URLComponents(string: baseSource) else { return }
+        var items = (parts.queryItems ?? []).filter { $0.name != name }
+        if !value.isEmpty {
+            items.append(URLQueryItem(name: name, value: value))
+        }
+        parts.queryItems = items.isEmpty ? nil : items
+        guard let next = parts.string else { return }
+        if blocks.contains(where: { $0.source == baseSource }) {
+            selectFilter(next, for: baseSource)
+        } else if detail?.source == baseSource || detail != nil {
+            showDetail(next)
+        }
+    }
+
+    func applyExtensionView(_ view: ExtensionView, for source: String) {
+        contents[source] = SourceContent(extensionView: view)
+    }
+
+    func performExtensionAction(_ payload: WorkspaceExtensionActionRequest, for source: String) async throws -> ExtensionActionResult {
+        guard let api = api?(), let id = presentation?.id, !isWriting else { throw Failure.unavailable }
+        guard let path = WorkspaceExtensionBlockController.actionPath(for: source),
+              let endpoint = WorkspaceEndpoint(path, allowedPrefixes: allowedPrefixes) else {
+            throw Failure.invalidSource
+        }
+        isWriting = true
+        defer { if presentation?.id == id { isWriting = false } }
+        let data = try await api.request("POST", endpoint.path, body: payload, followRedirects: false)
+        return try await WorkspaceEndpoint.decode(ExtensionActionResult.self, data: data)
     }
 
     func load(_ source: String, refresh: Bool = false) {
@@ -380,14 +439,22 @@ nonisolated struct WorkspaceEndpoint: Sendable {
         }
         loads[source] = Task {
             do {
-                let view = try await endpoint.fetch(WorkspaceBlockView.self, api: api)
-                guard view.version == 1 else { throw Failure.unsupported }
+                let payload = try await endpoint.fetchBlock(api: api)
                 try Task.checkCancellation()
                 guard presentation?.id == id else { return }
-                contents[source] = SourceContent(view: view)
+                switch payload {
+                case .extensionView(let extView):
+                    contents[source] = SourceContent(extensionView: extView)
+                case .legacy(let view):
+                    contents[source] = SourceContent(view: view)
+                }
             } catch {
                 guard !Task.isCancelled, presentation?.id == id else { return }
-                contents[source] = SourceContent(view: contents[source]?.view, error: error.localizedDescription)
+                contents[source] = SourceContent(
+                    view: contents[source]?.view,
+                    extensionView: contents[source]?.extensionView,
+                    error: error.localizedDescription
+                )
             }
             loads[source] = nil
             if dirtySources.remove(source) != nil { load(source, refresh: true) }
