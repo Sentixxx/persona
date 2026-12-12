@@ -120,22 +120,77 @@ function readCommandSub(command, start) {
 // Parse shell words/operators and retain nested command substitutions.
 function tokenizeShell(command) {
   const tokens = []
+  const commands = []
   const embedded = []
+  let args = []
   let cur = ''
   let hasToken = false
+  let quoted = false
+  let redirTarget = false
+  let redirWord = false
   let i = 0
   const n = command.length
-  const flush = () => {
+  const endCommand = () => {
+    if (args.length) {
+      commands.push(args)
+      args = []
+    }
+  }
+  const flush = (asRedir = false) => {
     if (hasToken) {
       tokens.push(cur)
+      if (!asRedir && !redirTarget) args.push(cur)
+      redirTarget = false
       cur = ''
       hasToken = false
+      quoted = false
+      redirWord = false
+    } else if (redirTarget && redirWord) {
+      redirTarget = false
+      redirWord = false
     }
   }
   while (i < n) {
     const ch = command[i]
-    // Token boundary.
-    if (/[\s;&|()<>]/.test(ch)) {
+    if ((ch === '<' || ch === '>') && command[i + 1] === '(') {
+      const sub = readCommandSub(command, i + 2)
+      embedded.push(sub.body)
+      hasToken = true
+      cur += `${ch}()`
+      i = sub.end
+      continue
+    }
+    if (ch === '<' || ch === '>') {
+      const isFd = hasToken && !quoted && (/^\d+$/.test(cur) || /^\{[A-Za-z_][A-Za-z0-9_]*\}$/.test(cur))
+      flush(isFd)
+      if (ch === '<') {
+        if (command.startsWith('<<<', i) || command.startsWith('<<-', i)) i += 3
+        else if (command[i + 1] === '<' || command[i + 1] === '&' || command[i + 1] === '>') i += 2
+        else i++
+      } else {
+        if (command[i + 1] === '>' || command[i + 1] === '&' || command[i + 1] === '|') i += 2
+        else i++
+      }
+      redirTarget = true
+      redirWord = false
+      continue
+    }
+    if (ch === '&' && command[i + 1] === '>') {
+      flush()
+      i += command[i + 2] === '>' ? 3 : 2
+      redirTarget = true
+      redirWord = false
+      continue
+    }
+    if (/[;|&()\n]/.test(ch)) {
+      flush()
+      redirTarget = false
+      redirWord = false
+      endCommand()
+      i++
+      continue
+    }
+    if (/\s/.test(ch)) {
       flush()
       i++
       continue
@@ -148,6 +203,7 @@ function tokenizeShell(command) {
         else i++
       }
       embedded.push(command.slice(start, i))
+      if (redirTarget) redirWord = true
       if (i < n) i++
       continue
     }
@@ -156,11 +212,13 @@ function tokenizeShell(command) {
       if (command[next] === '(') {
         const sub = readCommandSub(command, next + 1)
         embedded.push(sub.body)
+        if (redirTarget) redirWord = true
         i = sub.end
         continue
       }
       if (command[next] === "'") {
         hasToken = true
+        quoted = true
         const ansi = readAnsiC(command, next + 1)
         cur += ansi.text
         i = ansi.end
@@ -169,6 +227,7 @@ function tokenizeShell(command) {
     }
     if (ch === "'") {
       hasToken = true
+      quoted = true
       i++
       while (i < n && command[i] !== "'") {
         cur += command[i++]
@@ -178,6 +237,7 @@ function tokenizeShell(command) {
     }
     if (ch === '"') {
       hasToken = true
+      quoted = true
       i++
       while (i < n && command[i] !== '"') {
         if (command[i] === '\\' && i + 1 < n) {
@@ -221,6 +281,7 @@ function tokenizeShell(command) {
         continue
       }
       hasToken = true
+      quoted = true
       cur += command[i + 1]
       i += 2
       continue
@@ -230,7 +291,8 @@ function tokenizeShell(command) {
     i++
   }
   flush()
-  return { tokens, embedded }
+  endCommand()
+  return { tokens, commands, embedded }
 }
 
 function tokenMatchesWord(token, word) {
@@ -357,7 +419,7 @@ export function matchShellGate(command, gates, depth = 0) {
   if (depth > 4 || typeof command !== 'string' || !command.trim() || !Array.isArray(gates) || gates.length === 0) {
     return undefined
   }
-  const { tokens, embedded } = tokenizeShell(command)
+  const { tokens, commands, embedded } = tokenizeShell(command)
   for (const tok of tokens) {
     for (const g of gates) {
       const words = Array.isArray(g.words) ? g.words : (g.command ? [g.command] : [])
@@ -365,15 +427,17 @@ export function matchShellGate(command, gates, depth = 0) {
     }
   }
   // Check eval, nested shells and substitutions.
-  for (let i = 0; i < tokens.length; i++) {
-    const base = basenameOf(tokens[i])
-    if (base === 'eval' && i + 1 < tokens.length) {
-      const sub = matchShellGate(tokens.slice(i + 1).join(' '), gates, depth + 1)
-      if (sub) return sub
-    } else if (SHELL_BINARIES.has(base)) {
-      for (const inner of shellCommandArgs(tokens, i + 1, base)) {
-        const sub = matchShellGate(inner, gates, depth + 1)
+  for (const cmdArgs of commands) {
+    for (let index = 0; index < cmdArgs.length; index++) {
+      const base = basenameOf(cmdArgs[index])
+      if (base === 'eval' && index + 1 < cmdArgs.length) {
+        const sub = matchShellGate(cmdArgs.slice(index + 1).join(' '), gates, depth + 1)
         if (sub) return sub
+      } else if (SHELL_BINARIES.has(base)) {
+        for (const inner of shellCommandArgs(cmdArgs, index + 1, base)) {
+          const sub = matchShellGate(inner, gates, depth + 1)
+          if (sub) return sub
+        }
       }
     }
   }
