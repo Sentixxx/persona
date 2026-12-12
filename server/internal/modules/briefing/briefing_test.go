@@ -502,3 +502,61 @@ func TestFoldBriefDirectionKeepsEveryOwnerWait(t *testing.T) {
 		})
 	}
 }
+
+func TestFollowingMidnightDST(t *testing.T) {
+	ptr := func(ts time.Time) *time.Time { return &ts }
+	for _, tc := range []struct {
+		zone          string
+		prevDayStart  time.Time
+		dstDayStart   time.Time
+		afterDSTStart time.Time
+	}{
+		{
+			zone:          "America/Havana",
+			prevDayStart:  time.Date(2026, 3, 7, 5, 0, 0, 0, time.UTC),
+			dstDayStart:   time.Date(2026, 3, 8, 5, 0, 0, 0, time.UTC),
+			afterDSTStart: time.Date(2026, 3, 9, 4, 0, 0, 0, time.UTC),
+		},
+		{
+			zone:          "America/Santiago",
+			prevDayStart:  time.Date(2026, 9, 5, 4, 0, 0, 0, time.UTC),
+			dstDayStart:   time.Date(2026, 9, 6, 4, 0, 0, 0, time.UTC),
+			afterDSTStart: time.Date(2026, 9, 7, 3, 0, 0, 0, time.UTC),
+		},
+	} {
+		t.Run(tc.zone, func(t *testing.T) {
+			loc, err := time.LoadLocation(tc.zone)
+			if err != nil {
+				t.Skipf("timezone %s unavailable: %v", tc.zone, err)
+			}
+			signals := []modapi.BriefInboxSignal{
+				{ID: "before-prev", Open: true, Title: "before-prev", Now: inboxNowWaiting, CheckAt: ptr(tc.prevDayStart.Add(-time.Nanosecond))},
+				{ID: "prev-start", Open: true, Title: "prev-start", Now: inboxNowWaiting, CheckAt: ptr(tc.prevDayStart)},
+				{ID: "prev-noon", Open: true, Title: "prev-noon", Now: inboxNowWaiting, CheckAt: ptr(tc.prevDayStart.Add(12 * time.Hour))},
+				{ID: "prev-end", Open: true, Title: "prev-end", Now: inboxNowWaiting, CheckAt: ptr(tc.dstDayStart.Add(-time.Nanosecond))},
+				{ID: "dst-start", Open: true, Title: "dst-start", Now: inboxNowWaiting, CheckAt: ptr(tc.dstDayStart)},
+				{ID: "dst-late", Open: true, Title: "dst-late", Now: inboxNowWaiting, CheckAt: ptr(tc.afterDSTStart.Add(-30 * time.Minute))},
+				{ID: "after-dst", Open: true, Title: "after-dst", Now: inboxNowWaiting, CheckAt: ptr(tc.afterDSTStart)},
+			}
+			_, dueBefore := Following(signals, tc.prevDayStart.Add(9*time.Hour), loc)
+			var gotBefore []string
+			for _, item := range dueBefore {
+				gotBefore = append(gotBefore, item.Title)
+			}
+			wantBefore := []string{"prev-start", "prev-noon", "prev-end"}
+			if !slices.Equal(gotBefore, wantBefore) {
+				t.Fatalf("day before DST due = %v, want %v", gotBefore, wantBefore)
+			}
+
+			_, dueOn := Following(signals, tc.dstDayStart.Add(9*time.Hour), loc)
+			var gotOn []string
+			for _, item := range dueOn {
+				gotOn = append(gotOn, item.Title)
+			}
+			wantOn := []string{"dst-start", "dst-late"}
+			if !slices.Equal(gotOn, wantOn) {
+				t.Fatalf("on DST day due = %v, want %v", gotOn, wantOn)
+			}
+		})
+	}
+}
