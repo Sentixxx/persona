@@ -3,7 +3,7 @@
 // time-limited trials with a tracking issue and an exit plan. A module the hub does not offer is shown read-only.
 import { t } from "../i18n";
 import { checkUpdate, CONFIGURATION_VERSION, ConfigurationError, type ConfigurationDocument, type ConfigurationField, type ConfigurationSource, type ConfigurationUpdate } from "../lib/configuration/contract";
-import { showTurnedOnPage } from "../lib/sidebar-pages";
+import { showTurnedOnPage } from "../lib/sidebar-layout";
 import { getState } from "../lib/store";
 import { hubServes, moduleState, registeredModules, subscribeModules } from "./module-host";
 import { MODULE_SWITCH_KEY, moduleSwitchedOff } from "./module-switch";

@@ -18,7 +18,11 @@ import { scrollBehavior } from "../../../ui/stream/motion";
 import { RowCheck, rowClick, RowEnd, rowFrameProps, type OpTarget, type RowOps } from "./FileOps";
 import { Empty, FileGlyph, GitBadge, GitDot } from "./parts";
 
-export function FilesTree({
+export function FilesTree(props: Parameters<typeof ScopedFilesTree>[0]) {
+  return <ScopedFilesTree key={JSON.stringify([props.mid, props.sid, props.cwd, props.root])} {...props} />;
+}
+
+function ScopedFilesTree({
   mid,
   sid,
   cwd,
@@ -67,31 +71,42 @@ export function FilesTree({
     return seed;
   });
   const asked = useRef(new Set<string>());
-  const aborts = useRef(new Set<AbortController>());
-  const generation = useRef(new Map<string, number>());
+  const aborts = useRef(new Map<string, AbortController>());
   useEffect(() => {
     const live = aborts.current;
-    return () => live.forEach((a) => a.abort());
+    const requested = asked.current;
+    return () => {
+      live.forEach((controller) => controller.abort());
+      live.clear();
+      requested.clear();
+    };
   }, []);
 
   const fetchDir = useCallback(
     (dir: string) => {
       asked.current.add(dir);
-      const n = (generation.current.get(dir) ?? 0) + 1;
-      generation.current.set(dir, n);
+      aborts.current.get(dir)?.abort();
       const ac = new AbortController();
-      aborts.current.add(ac);
+      aborts.current.set(dir, ac);
+      setLists((current) => {
+        if (!current[dir]?.error || current[dir]?.listing) return current;
+        const next = { ...current };
+        delete next[dir];
+        return next;
+      });
       api<FsListing>(`/machines/${enc(mid)}/fs?path=${enc(dir)}&cwd=${enc(cwd)}`, { signal: ac.signal })
         .then((l) => {
-          if (generation.current.get(dir) !== n) return;
+          if (ac.signal.aborted) return;
           cache.set(dir, l);
           setLists((m) => ({ ...m, [dir]: { listing: l } }));
         })
         .catch((e) => {
-          if (isAbort(e) || generation.current.get(dir) !== n) return;
+          if (isAbort(e) || ac.signal.aborted) return;
           setLists((m) => ({ ...m, [dir]: { listing: m[dir]?.listing, error: errorText(e) } }));
         })
-        .finally(() => aborts.current.delete(ac));
+        .finally(() => {
+          if (aborts.current.get(dir) === ac) aborts.current.delete(dir);
+        });
     },
     [mid, cwd, cache],
   );

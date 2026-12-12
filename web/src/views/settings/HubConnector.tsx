@@ -122,7 +122,7 @@ export function ConnectorList({ onOpen, onLarkCli, openBeside, manager }: { onOp
   }, []);
   // the current assistant's connectors only (each assistant has its own built-ins, docs/assistant/managers.md "The current
   // assistant"); a row opens that assistant's copy. With one assistant, the list as it is.
-  const scope = useScope();
+  const scope = useScope("installed");
   const own = useMemo(() => all && (manager ? all.filter((c) => sameManager(c.manager, manager)) : scoped(all, scope)), [all, manager, scope]);
   const list = useMemo(() => own && otherConnectors(own, lark), [own, lark]);
   // the chat connector's command-line sign-in the Feishu bot's dialog offers is the current assistant's copy

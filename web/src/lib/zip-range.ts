@@ -94,11 +94,14 @@ async function inflate(data: Uint8Array, maxSize: number): Promise<Uint8Array | 
  * its central directory (when not in the tail), and the entry. null when it has none of them or is no zip.
  */
 export async function readZipEntry(read: ReadRange, fileSize: number, wanted: string[], maxSize = 64 << 20): Promise<{ name: string; data: Uint8Array } | null> {
+  if (!Number.isSafeInteger(fileSize) || fileSize < 22) return null;
   const tailStart = Math.max(0, fileSize - TAIL);
   const tail = await read(tailStart, fileSize);
   const where = findDirectory(tail);
   if (!where || where.size > MAX_DIRECTORY || where.offset + where.size > fileSize) return null;
-  const dir = where.offset >= tailStart ? tail.subarray(where.offset - tailStart, where.offset - tailStart + where.size) : await read(where.offset, where.offset + where.size);
+  const dirInTail = tail.length === fileSize - tailStart && where.offset >= tailStart;
+  const dir = dirInTail ? tail.subarray(where.offset - tailStart, where.offset - tailStart + where.size) : await read(where.offset, where.offset + where.size);
+  if (dir.length !== where.size) return null;
   const entries = readDirectory(dir, where.count);
   const lower = entries.map((e) => e.name.toLowerCase());
   for (const name of wanted) {
@@ -106,16 +109,18 @@ export async function readZipEntry(read: ReadRange, fileSize: number, wanted: st
     if (i < 0) continue;
     const e = entries[i];
     if (e.encrypted || e.compSize > maxSize || e.size > maxSize || (e.method !== 0 && e.method !== 8)) continue;
+    if (e.method === 0 && e.compSize !== e.size) continue;
+    if (e.offset + 30 + e.compSize > where.offset) continue;
     // the local header's name and extra field may differ in length from the directory's: read some room for them
-    const chunk = await read(e.offset, Math.min(fileSize, e.offset + 30 + 1024 + e.compSize));
-    if (chunk.length < 30 || u32(chunk, 0) !== 0x04034b50 || (u16(chunk, 6) & 1) !== 0) continue;
+    const chunk = await read(e.offset, Math.min(where.offset, e.offset + 30 + 1024 + e.compSize));
+    if (chunk.length < 30 || u32(chunk, 0) !== 0x04034b50 || (u16(chunk, 6) & 1) !== 0 || u16(chunk, 8) !== e.method) continue;
     const start = 30 + u16(chunk, 26) + u16(chunk, 28);
     const dataEnd = e.offset + start + e.compSize;
-    if (dataEnd > fileSize) continue;
+    if (dataEnd > where.offset) continue;
     const raw = start + e.compSize <= chunk.length ? chunk.subarray(start, start + e.compSize) : await read(e.offset + start, dataEnd);
     if (raw.length !== e.compSize) continue;
-    const data = e.method === 8 ? await inflate(raw, maxSize) : raw;
-    if (data) return { name: e.name, data };
+    const data = e.method === 8 ? await inflate(raw, e.size) : raw;
+    if (data?.length === e.size) return { name: e.name, data };
   }
   return null;
 }

@@ -7,6 +7,7 @@ import type { ExecutionCatalog } from "../../lib/execution";
 import type { ExecutionPoolCatalogView } from "../../lib/execution-pools";
 import type { Session } from "../../lib/types";
 import { PoolsStudioView } from "./PoolsStudioView";
+import { ExecutionStudioWorkspace } from "./ExecutionStudioWorkspace";
 
 const toast = vi.hoisted(() => vi.fn());
 const storeMocks = vi.hoisted(() => ({
@@ -17,7 +18,8 @@ const storeMocks = vi.hoisted(() => ({
 vi.mock("../../ui/atoms", async (orig) => ({ ...(await orig<typeof import("../../ui/atoms")>()), toast }));
 vi.mock("../../lib/store", async (orig) => ({
   ...(await orig<typeof import("../../lib/store")>()),
-  useStore: (sel: (s: { assistant: unknown }) => unknown) => sel({ assistant: storeMocks.assistant }),
+  useStore: (sel: (s: { assistant: unknown; machines: never[] }) => unknown) => sel({ assistant: storeMocks.assistant, machines: [] }),
+  refresh: vi.fn(),
   getSession: () => storeMocks.session,
   refreshAssistant: (...args: unknown[]) => storeMocks.refreshAssistant(...args),
 }));
@@ -82,6 +84,77 @@ describe("PoolsStudioView local sign-in model alignment", () => {
     ],
     aliases: [],
   };
+
+  it("ignores an older catalog read and drops the deleted pool even before the next catalog arrives", async () => {
+    const reads: Array<(response: Response) => void> = [];
+    const deletes: Array<(response: Response) => void> = [];
+    const first = poolCatalog.pools[0]!;
+    const second = { ...first, id: "other", name: "Other pool" };
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/execution/pools")) return new Promise<Response>((resolve) => reads.push(resolve));
+      if (init?.method === "DELETE") return new Promise<Response>((resolve) => deletes.push(resolve));
+      if (url.endsWith("/execution/catalog")) return json(execCatalog);
+      return json({});
+    }));
+    const button = (text: string) => [...host.querySelectorAll("button")].find((item) => item.textContent?.trim() === text)!;
+    const name = () => host.querySelector<HTMLInputElement>("input[placeholder*='能力池名称']")?.value;
+    await act(async () => root.render(<ExecutionStudioWorkspace path={[first.id]} />));
+    await act(async () => button("刷新").click());
+    expect(reads).toHaveLength(2);
+    await act(async () => reads[1](json({ ...poolCatalog, pools: [second, first] })));
+    await flush();
+    expect(name()).toBe(first.name);
+    await act(async () => reads[0](json({ ...poolCatalog, pools: [] })));
+    await flush();
+    expect(name()).toBe(first.name);
+    await act(async () => button("删除").click());
+    await act(async () => { button("确认删除").click(); button("确认删除").click(); });
+    expect(deletes).toHaveLength(1);
+    await act(async () => deletes[0](json({ ok: true, revision: 3 })));
+    await flush();
+    expect(name()).toBe(second.name);
+    expect(host.textContent).not.toContain(first.name);
+    await act(async () => reads[2](json({ revision: 3, pools: [second] })));
+    await flush();
+    expect(name()).toBe(second.name);
+    await act(async () => button("刷新").click());
+    await act(async () => reads[3](json({ revision: 4, pools: [] })));
+    await flush();
+    expect(name()).toBeUndefined();
+  });
+
+  it("serializes slot writes and suppresses toast and reload after unmount", async () => {
+    const writes: Array<(response: Response) => void> = [];
+    const reload = vi.fn(async () => {});
+    const pool = { ...poolCatalog.pools[0]!, kind: "api" as const, id: "shared", candidates: [] };
+    vi.stubGlobal("fetch", vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === "PUT") return new Promise<Response>((resolve) => writes.push(resolve));
+      return json({ config: { enabled: true } });
+    }));
+    await act(async () => root.render(
+      <PoolsStudioView
+        poolCatalog={{ ...poolCatalog, pools: [pool] }} execCatalog={execCatalog}
+        managedChannels={[]} topology={null} modelConfig={null} machines={[]}
+        onReload={reload} onOpenProviders={vi.fn()} onOpenTopology={vi.fn()}
+      />,
+    ));
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="pool-usage-entry"]')!.click());
+    const select = host.querySelector<HTMLSelectElement>('select[aria-label="自动命名"]')!;
+    const change = () => {
+      select.value = "pool:shared";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    };
+    await act(async () => { change(); change(); });
+    await flush();
+    expect(writes).toHaveLength(1);
+    expect([...host.querySelectorAll<HTMLSelectElement>("[data-pool-slot] select")].every((item) => item.disabled)).toBe(true);
+    act(() => root.unmount());
+    await act(async () => writes[0](json({ ok: true })));
+    await flush();
+    expect(toast).not.toHaveBeenCalled();
+    expect(reload).not.toHaveBeenCalled();
+  });
 
   it("auto-fetches native models when catalog cache is empty and supports manual refresh", async () => {
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {

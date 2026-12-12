@@ -1,6 +1,7 @@
 package assistant
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -15,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/screen"
@@ -1365,6 +1367,58 @@ func localFileEditPermission(ix proto.Interaction) bool {
 	return false
 }
 
+var localTerminalInputPrompt = lazyre.New(`(?i)^(?:would you like to )?send input to (?:an existing )?terminal\b(?:[ \t]+[0-9]+\b)?\??`)
+
+func stripLocalTerminalInputPrompt(text string) string {
+	return localTerminalInputPrompt.ReplaceAllString(text, "")
+}
+
+func terminalInputRiskText(raw json.RawMessage) string {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || raw[0] != '{' || !json.Valid(raw) {
+		return string(raw)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	if _, err := decoder.Token(); err != nil {
+		return string(raw)
+	}
+	var parts []string
+	for decoder.More() {
+		key, err := decoder.Token()
+		var value json.RawMessage
+		if err != nil || decoder.Decode(&value) != nil {
+			return string(raw)
+		}
+		var text string
+		if json.Unmarshal(value, &text) != nil {
+			text = string(value)
+		} else if key == "title" || key == "detail" {
+			text = stripLocalTerminalInputPrompt(text)
+		}
+		parts = append(parts, key.(string), text)
+	}
+	return strings.Join(parts, "\n")
+}
+
+func permissionRiskContext(ix proto.Interaction) (string, string) {
+	tool, input := ix.ToolName, string(ix.ToolInput)
+	if ix.Kind == proto.IxPermission && !ix.OutwardWrite && ix.DecisionClass == "" && ix.GatedCommand == nil &&
+		ix.EditableText == "" && len(ix.SenderOptions) == 0 && ix.MCPServerName == "" && ix.MCPConfigSource == "" {
+		name := strings.ToLower(strings.TrimSpace(tool))
+		bare := name == "send_command_input" || name == "send_input"
+		if bare || tool == "Codex" {
+			if bare {
+				tool = ""
+			}
+			ix.ToolTitle = stripLocalTerminalInputPrompt(ix.ToolTitle)
+			ix.Summary = stripLocalTerminalInputPrompt(ix.Summary)
+			ix.Reason = stripLocalTerminalInputPrompt(ix.Reason)
+			input = terminalInputRiskText(ix.ToolInput)
+		}
+	}
+	return tool, strings.ToLower(strings.Join([]string{tool, ix.ToolTitle, ix.Summary, ix.Reason, ix.Plan, ix.EditableText, input}, "\n"))
+}
+
 // userApproval says why permission or plan card ix is the user's to allow, not its supervisor's ("" when the
 // supervisor may allow it; either may always deny it): it asks for a form or a secret, it is an owner-action proposal
 // or a secret hand-off, or its actual action goes out in the user's name, spends money or deletes. A local file edit's
@@ -1381,11 +1435,10 @@ func userApproval(ix proto.Interaction) string {
 		// Skill only loads instructions; later tool calls are classified on their own.
 		return ""
 	}
-	if verb := connector.WriteVerb(ix.ToolName); slices.Contains(outboundVerbs, verb) || slices.Contains(userApprovalActionVerbs, verb) {
+	tool, text := permissionRiskContext(ix)
+	if verb := connector.WriteVerb(tool); slices.Contains(outboundVerbs, verb) || slices.Contains(userApprovalActionVerbs, verb) {
 		return fmt.Sprintf("would send, reply or comment in the user's name, spend money or delete (tool action %s)", verb)
 	}
-	text := strings.ToLower(strings.Join([]string{ix.ToolName, ix.ToolTitle, ix.Summary, ix.Reason, ix.Plan, ix.EditableText,
-		string(ix.ToolInput)}, "\n"))
 	var hit []string
 	for _, w := range userApprovalWords {
 		if strings.Contains(text, w) {
@@ -1410,13 +1463,12 @@ func permissionDecisionClass(ix proto.Interaction) proto.DecisionClass {
 	if ix.ToolName == "Skill" || localFileEditPermission(ix) {
 		return ""
 	}
-	if verb := connector.WriteVerb(ix.ToolName); slices.Contains(outboundVerbs, verb) || slices.Contains(userApprovalActionVerbs, verb) {
+	tool, text := permissionRiskContext(ix)
+	if verb := connector.WriteVerb(tool); slices.Contains(outboundVerbs, verb) || slices.Contains(userApprovalActionVerbs, verb) {
 		if class := proto.ConnectorVerbDecisionClass(verb); class.Valid() {
 			return class
 		}
 	}
-	text := strings.ToLower(strings.Join([]string{ix.ToolName, ix.ToolTitle, ix.Summary, ix.Reason, ix.Plan, ix.EditableText,
-		string(ix.ToolInput)}, "\n"))
 	return approvalWordsDecisionClass(text)
 }
 

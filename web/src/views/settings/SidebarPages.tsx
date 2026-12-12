@@ -6,7 +6,7 @@
 import { useState } from "react";
 import { t } from "../../i18n";
 import {
-  addPageGroup, arrangeSections, EXTENSION_CAP, getSidebarPrefs, inList, movePageGroup, ordered, pageGroups, removePageGroup, renamePageGroup,
+  addPageGroup, arrangeSections, EXTENSION_CAP, getSidebarPrefs, inList, movePageGroup, movePageNextTo, ordered, pageGroups, removePageGroup, renamePageGroup,
   resetSidebarPrefs, restoreSidebarPrefs, setPageGroup, setPageOrder, setPageShown, useSidebarPrefs, chosen,
 } from "../../lib/sidebar-pages";
 import { useStartPageSynced } from "../../lib/start-page";
@@ -56,9 +56,7 @@ export function SidebarPagesGroup() {
 
   const drop = (target: string) => {
     if (!dragging || dragging === target) return;
-    const next = keys.filter((k) => k !== dragging);
-    next.splice(next.indexOf(target), 0, dragging);
-    setPageOrder(next);
+    movePageNextTo(keys, dragging, target);
     // dropped on a page of another group: it goes there too
     const to = groupOf.get(target) ?? "";
     if (to !== (groupOf.get(dragging) ?? "")) setPageGroup(dragging, to);

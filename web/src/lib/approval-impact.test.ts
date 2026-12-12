@@ -87,4 +87,29 @@ describe("the effect of a tool approval", () => {
     expect(approvalImpact(card("Write", { file_path: "/project/draft.txt", content: "git push" }))).toBeNull();
     expect(approvalImpact(card("mcp__custom__Read"))).toBe("unknown");
   });
+
+  it.each([
+    ["send_command_input", "unknown"],
+    ["send_input", "unknown"],
+    ["  SEND_COMMAND_INPUT\t", "unknown"],
+    ["\tSend_Input ", "unknown"],
+    ["mcp__mail__send_input", "send"],
+    ["mcp__slack__send_message", "send"],
+    ["mcp__terminal__send_command_input", "send"],
+    ["__send_input", "send"],
+    ["mail__send_input", "send"],
+    ["send_message", "send"],
+    ["send_input_extra", "send"],
+  ] as const)("distinguishes the exact bare terminal input tool %s", (tool, expected) => {
+    expect(approvalImpact(card(tool))).toBe(expected);
+  });
+
+  it("preserves trusted risk and outward fields on bare terminal input tools", () => {
+    for (const tool of ["send_command_input", "send_input"]) {
+      expect(approvalImpact({ ...card(tool), outward_write: true })).toBe("external");
+      expect(approvalImpact({ ...card(tool), editable_text: "Hello" })).toBe("send");
+      expect(approvalImpact({ ...card(tool), mcp_server_name: "mail" })).toBe("send");
+      expect(approvalImpact({ ...card(tool), gated_command: { risk: "unknown", script: true, line_count: 1 } })).toBe("unknown");
+    }
+  });
 });

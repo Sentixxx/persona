@@ -45,6 +45,31 @@ async function deck() {
 }
 
 describe("readPptx", () => {
+  it("ignores malformed and external relationships without losing valid slides", async () => {
+    const archive = await deck();
+    archive.file("ppt/_rels/presentation.xml.rels", `<Relationships>
+      <Relationship Id="broken" Target="http://[::1"/>
+      <Relationship Id="rId2" Target="slides/slide1.xml" TargetMode=" ExTeRnAl "/>
+      <Relationship Id="rId3" Target="slides/slide2.xml"/>
+    </Relationships>`);
+    const result = await readPptx(archive, parse);
+    expect(result.slides).toHaveLength(1);
+    expect(result.slides[0].hidden).toBe(true);
+    for (const target of ["http://[::1", "https://example.com/a", "//example.com/a", "../../a", "a%2Fb", "a%5Cb", "a%00b"]) {
+      expect(resolvePart("ppt/presentation.xml", target)).toBe("");
+    }
+  });
+
+  it("resolves media with literal percent signs, escaped spaces and malformed escapes", async () => {
+    const archive = await deck();
+    archive.file("ppt/slides/_rels/slide1.xml.rels", rels([["rId5", "image", "../media/100%%20chart%ZZ.png"]]));
+    archive.file("ppt/media/100% chart%ZZ.png", PNG, { base64: true });
+    const result = await readPptx(archive, parse);
+    expect(result.slides[0].shapes.find((shape) => shape.image)?.image).toBe(`data:image/png;base64,${PNG}`);
+    expect(resolvePart("ppt/slides/slide1.xml", "../media/100% chart.png")).toBe("ppt/media/100% chart.png");
+    expect(resolvePart("ppt/slides/slide1.xml", "../media/%FF.png")).toBe("ppt/media/%FF.png");
+  });
+
   it("reads slides with placeholders, theme colors, groups, pictures, tables and notes", async () => {
     const d = await readPptx(await deck(), parse);
     expect([d.width, d.height]).toEqual([1280, 720]);

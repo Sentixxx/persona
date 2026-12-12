@@ -17,6 +17,8 @@ import { onRuntimeChanges, runtimeAgents, runtimeIdentity, runtimeRemoval, runti
 import { isHeldLevel } from "./attention";
 import { sameValue } from "./stable-lines";
 import { SESSIONS_LIST_CHANGES_FEATURE, SESSIONS_LIST_FEATURE, type ListCounts } from "./session-list";
+import { acceptCountsView, type KeptCountsViews } from "./counts-view";
+import type { ManagerList } from "./managers";
 import { SESSIONS_CROSS_MACHINE_HIERARCHY_FEATURE, SESSIONS_HIERARCHY_FEATURE } from "./child-sessions";
 import { SESSIONS_SIDE_FOLD_FEATURE, setSideFold } from "./side-fold";
 import { applySessionDelta, SESSIONS_DELTA_FEATURE, sessionRefreshed, sessionSnapshot } from "./sessions-delta";
@@ -89,6 +91,7 @@ export interface State {
   /** Compact list rows never overwrite a chat's complete details in sessions. */
   sessionSummaries: Session[];
   sessionCounts: ListCounts | null;
+  countsViews: KeptCountsViews;
   /** List rows of open tasks' agents the Agents window does not hold, by runtimeIdentity (#3274): the list's deltas
    *  for them and an exact lookup for one no list has, so a task's state never reads a missing agent as stopped. */
   taskRows: Record<string, Session>;
@@ -184,6 +187,7 @@ let state: State = {
   sessions: {},
   sessionSummaries: [],
   sessionCounts: null,
+  countsViews: new Map(),
   taskRows: {},
   seen: {},
   interactions: [],
@@ -1166,6 +1170,16 @@ export function onHello(f: () => void): () => void {
 // The assistant's live updates about the page itself rather than one conversation: only the shown manager's count.
 const PAGE_EVENTS = new Set(["assistant_schedule", "assistant_saved_prompts", "assistant_starred"]);
 
+export function syncCountsRoster(roster: ManagerList) {
+  if (!state.countsViews.size) return;
+  const countsViews = new Map(state.countsViews);
+  for (const id of countsViews.keys()) {
+    const manager = roster.managers.find((entry) => entry.id === id && !entry.installing);
+    if (!manager || (manager.online && !manager.counts_view)) countsViews.delete(id);
+  }
+  if (countsViews.size !== state.countsViews.size) set({ countsViews });
+}
+
 function onMessage(msg: Record<string, unknown>, refreshOnHello: () => Promise<void>) {
   cursor = msg.type === "hello" ? afterHello(cursor, msg) : afterEvent(cursor, msg);
   switch (msg.type) {
@@ -1182,6 +1196,7 @@ function onMessage(msg: Record<string, unknown>, refreshOnHello: () => Promise<v
         link: { ...state.link, nextTry: 0, restarting: false, networkUp: true, lastError: undefined },
         version: String(msg.server_version ?? ""),
         features: Array.isArray(msg.features) ? (msg.features as string[]) : [],
+        countsViews: Array.isArray(msg.features) && msg.features.includes("counts_view") && !msg.read_only && !isTemporaryViewSession() ? state.countsViews : new Map(),
         pushGrading: msg.push_grading === true,
         readOnlySession: msg.read_only === true || isTemporaryViewSession(),
         readOnlyExpiresAt: typeof msg.expires_at === "string" ? msg.expires_at : "",
@@ -1267,6 +1282,12 @@ function onMessage(msg: Record<string, unknown>, refreshOnHello: () => Promise<v
       machinesRev++;
       set({ machines: stableMachines(state.machines, (msg.machines as Machine[] | null) ?? []) });
       break;
+    case "counts": {
+      if (state.readOnlySession || !state.features.includes("counts_view") || typeof msg.manager !== "string" || !msg.manager) break;
+      const countsViews = acceptCountsView(state.countsViews, msg.manager, msg.view);
+      if (countsViews !== state.countsViews) set({ countsViews });
+      break;
+    }
     case "sessions_list":
       // A hint is not a checkpoint. Even resumed connections must check the HTTP epoch.
       runtimeSessions.invalidate(msg);
@@ -1947,6 +1968,9 @@ function clearAssistantReads() {
   shownAssistantRead = undefined;
 }
 onCredentialChange(clearAssistantReads);
+onCredentialChange(() => {
+  if (state.countsViews.size) set({ countsViews: new Map() });
+});
 
 // refresh() calls, numbered the same way: one that started before the last one applied, or before reset(), is older
 // than what the page shows and is dropped whole.
@@ -2594,6 +2618,7 @@ export function reset() {
     sessions: {},
   sessionSummaries: [],
   sessionCounts: null,
+    countsViews: new Map(),
     taskRows: {},
     seen: {},
     interactions: [],

@@ -11,7 +11,7 @@ import { agentKey } from "../lib/pins";
 import { enabledNavItems, useModuleStates } from "../core/module-host";
 import { NAV_PAGES, extensionNavKey, sidebarActiveKey, sidebarRoute } from "../lib/persona-nav";
 import { handoffFrom, sidebarPageOf } from "../lib/handoff";
-import { arrangeSections, useSidebarPrefs } from "../lib/sidebar-pages";
+import { arrangeSections, useSidebarPrefs } from "../lib/sidebar-layout";
 import { useStartPageCheck } from "../lib/start-page";
 import { useExtensionSlot } from "../lib/extension-slots";
 import { toneOf } from "../lib/extension-ui-presentation";
@@ -117,7 +117,7 @@ export function useNavPages() {
   const total = useStore((s) => scoped(s.machines, scope).length);
   const assistant = useStore((s) => s.assistant);
   const todosSupported = useStore((s) => s.todosSupported);
-  const { layout, board: todoBoard } = useTodoRead(scope);
+  const { layout, board: todoBoard } = useTodoRead(useScope("installed"));
   const legacyNeeds = useOwnerNeeds(layout !== null && !todoBoard);
   const todosBadge = todoBoard?.counts.needs_you ?? legacyNeeds.size;
   const todosBadgeLabel = todosBadge ? t("sidebar.todos_badge_title", { count: todosBadge }) : undefined;

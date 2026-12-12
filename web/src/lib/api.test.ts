@@ -60,6 +60,7 @@ describe("readable hub errors", () => {
 
   it("declares client features including tool_views on REST requests unless overridden", async () => {
     expect(CLIENT_FEATURES).toContain("tool_views");
+    expect(CLIENT_FEATURES).toContain("counts_view");
     expect(CLIENT_FEATURES).toContain("feed_full"); // this page clips the feed to its loaded history, so a cold read gets all of it (#23048)
     const fetch = vi.fn().mockImplementation(() => Promise.resolve(new Response("{}", { status: 200 })));
     vi.stubGlobal("fetch", fetch);

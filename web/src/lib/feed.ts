@@ -18,6 +18,7 @@ import { getInbox, itemPath } from "./inbox";
 import { closePanel, getPanel } from "./panel";
 import { BUILTIN_MANAGER, conversationManager, defaultManager, itemHeaders, MANAGER_HEADER, managerHeaderFor, noteConversation, routedConversationManager, sameManager, stampedHeaders } from "./manager-choice";
 import { canonicalMcpToolName, stripToolResultTimestampHeaders, type ChatLine } from "./turns";
+import { sameValue } from "./stable-lines";
 import type { Item } from "./types";
 import { upsertTaskCards, type TaskCardMetadata } from "./task-cards";
 import { askConfirm } from "../ui/confirm";
@@ -459,7 +460,7 @@ export function getFeedState() {
  *  card sent) takes the new body. */
 export function mergeInto(list: FeedItem[], items: FeedItem[]): FeedItem[] {
   const have = new Map(list.map((i) => [i.id, i]));
-  const changed = new Map(items.filter((i) => have.has(i.id) && JSON.stringify(i.body) !== JSON.stringify(have.get(i.id)!.body)).map((i) => [i.id, i]));
+  const changed = new Map(items.filter((i) => have.has(i.id) && !sameValue(i.body, have.get(i.id)!.body)).map((i) => [i.id, i]));
   const fresh = items.filter((i) => !have.has(i.id));
   if (!fresh.length && !changed.size) return list;
   const kept = changed.size ? list.map((i) => changed.get(i.id) ?? i) : list;
@@ -517,7 +518,7 @@ function received(items: FeedItem[], plans?: Record<string, TaskPlan>) {
       const before = feeds[it.conversation]?.find((old) => old.id === it.id);
       const owner = draftOwners.get(it);
       if (before && owner) draftOwners.set(before, owner);
-      if (!before || JSON.stringify(before.body) !== JSON.stringify(it.body)) itemRevisions.set(feedKey(it), ++feedRevision);
+      if (!before || !sameValue(before.body, it.body)) itemRevisions.set(feedKey(it), ++feedRevision);
     }
     const group = byConversation.get(it.conversation) ?? new Map<string, FeedItem>();
     group.set(it.id, it); // a later copy of an id wins, as merging one by one did
@@ -908,8 +909,8 @@ export function draftHeaders(card: FeedItem, fallback?: string): Record<string, 
   return { [MANAGER_HEADER]: draftManager(card, fallback) };
 }
 
-function applyDraftReceipt(card: FeedItem, beforeBody: string | undefined, item: FeedItem, owner: string) {
-  if (JSON.stringify(currentCard(card).body) !== beforeBody) return;
+function applyDraftReceipt(card: FeedItem, beforeBody: FeedItem["body"], item: FeedItem, owner: string) {
+  if (!sameValue(currentCard(card).body, beforeBody)) return;
   draftOwners.set(item, owner);
   received([item]);
 }
@@ -919,7 +920,7 @@ export async function dismissMessage(card: FeedItem): Promise<string | undefined
   const latest = st.feeds[card.conversation]?.find((it) => it.id === card.id) ?? card;
   if (card.kind !== "message" || st.busy[card.id] || cardSent(latest) || cardFiled(latest) || cardDismissed(latest)) return;
   const headers = draftHeaders(card);
-  const beforeBody = JSON.stringify(currentCard(card).body);
+  const beforeBody = currentCard(card).body;
   set({ busy: { ...st.busy, [card.id]: true } });
   try {
     const result = await api<{ item: FeedItem; dismissal_id: string }>(`/assistant/feed/${enc(card.id)}/dismiss`, {
@@ -936,7 +937,7 @@ export async function dismissMessage(card: FeedItem): Promise<string | undefined
 export async function undoDismissMessage(card: FeedItem, dismissalId: string): Promise<boolean> {
   if (!dismissalId || st.busy[card.id]) return false;
   const headers = draftHeaders(card);
-  const beforeBody = JSON.stringify(currentCard(card).body);
+  const beforeBody = currentCard(card).body;
   set({ busy: { ...st.busy, [card.id]: true } });
   try {
     const result = await api<{ item: FeedItem }>(`/assistant/feed/${enc(card.id)}/undo-dismiss`, {

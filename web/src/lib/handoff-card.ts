@@ -98,12 +98,17 @@ export function wrapUpWait(it: InboxItem): WrapUpWait {
  *  An item whose handling is done with no suggestion waiting has nothing left to wrap up: it stays in the Inbox,
  *  the one home of the request, and gets no chip. The items themselves, so the list compares equal while they do. */
 export function wrapUpItems(items: InboxItem[], sid: string): InboxItem[] {
-  const at = (it: InboxItem) => {
-    const h = [...(it.handoffs ?? [])].reverse().find((x) => x.session_id === sid);
-    return h ? Date.parse(h.at ?? "") || 0 : -1;
-  };
-  return items
-    .filter((it) => !isDone(it) && at(it) >= 0 && !(it.handling?.state === "done" && !it.suggestion))
-    .sort((a, b) => at(b) - at(a))
-    .slice(0, WRAP_UP_MAX);
+  const newest: { item: InboxItem; at: number }[] = [];
+  for (const item of items) {
+    if (isDone(item) || (item.handling?.state === "done" && !item.suggestion)) continue;
+    const handoff = item.handoffs?.findLast((entry) => entry.session_id === sid);
+    if (!handoff) continue;
+    const at = Date.parse(handoff.at ?? "") || 0;
+    if (at < 0) continue;
+    const before = newest.findIndex((entry) => at > entry.at);
+    if (before < 0 && newest.length === WRAP_UP_MAX) continue;
+    newest.splice(before < 0 ? newest.length : before, 0, { item, at });
+    if (newest.length > WRAP_UP_MAX) newest.pop();
+  }
+  return newest.map(({ item }) => item);
 }
