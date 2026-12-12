@@ -64,6 +64,36 @@ describe("Wrap up chips", () => {
     expect(wrapUpItems(items, "m3")).toEqual([]);
   });
 
+  it("uses the last matching hand-off and keeps list order on ties across managers", () => {
+    const handed = (manager: string, at: string) =>
+      item({ id: "shared", manager, handoffs: [{ machine_id: "server", session_id: "m1", at }] });
+    const first = handed("first", "2026-11-13T09:00:00Z");
+    const tied = handed("second", "2026-11-13T09:00:00Z");
+    const newest = handed("third", "2026-11-13T12:00:00Z");
+    const repeated = item({ handoffs: [
+      { machine_id: "server", session_id: "m1", at: "2026-11-13T11:00:00Z" },
+      { machine_id: "server", session_id: "m1", at: "2026-11-13T08:00:00Z" },
+      { machine_id: "server", session_id: "m2", at: "2026-11-13T13:00:00Z" },
+    ] });
+    expect(wrapUpItems([first, repeated, tied], "m1")).toEqual([first, tied]);
+    expect(wrapUpItems([first, repeated, tied, newest], "m1")).toEqual([newest, first]);
+  });
+
+  it("reads each hand-off list once across 5,000 matching items", () => {
+    let reads = 0;
+    const items = Array.from({ length: 5_000 }, (_, index) => ({
+      ...item({ id: String(index) }),
+      get handoffs() {
+        reads++;
+        return [{ machine_id: "server", session_id: "m1", at: new Date(index).toISOString() }];
+      },
+    }));
+    const result = wrapUpItems(items, "m1");
+    expect(reads).toBe(items.length);
+    expect(result[0]).toBe(items[4999]);
+    expect(result[1]).toBe(items[4998]);
+  });
+
   it("leave out an item handled with nothing waiting, and keep one whose suggestion waits or that is still worked on", () => {
     const handed = (id: string, patch: Partial<InboxItem>) => item({ id, title: id, ...patch });
     const items = [
