@@ -1,4 +1,4 @@
-package assistant
+package readonly
 
 import (
 	"encoding/json"
@@ -95,7 +95,7 @@ func TestReadonlyTaskSafeBashHardeningBypasses(t *testing.T) {
 	for _, tc := range blocked {
 		t.Run("block/"+tc.name, func(t *testing.T) {
 			raw, _ := json.Marshal(map[string]string{"command": tc.cmd})
-			if readonlyTaskSafeBash(raw, tc.cwd) {
+			if SafeBash(raw, tc.cwd) {
 				t.Fatalf("expected unsafe readonly bash to be blocked (cwd=%q): %q", tc.cwd, tc.cmd)
 			}
 		})
@@ -120,7 +120,7 @@ func TestReadonlyTaskSafeBashHardeningBypasses(t *testing.T) {
 	for _, tc := range allowed {
 		t.Run("allow/"+tc.name, func(t *testing.T) {
 			raw, _ := json.Marshal(map[string]string{"command": tc.cmd})
-			if !readonlyTaskSafeBash(raw, tc.cwd) {
+			if !SafeBash(raw, tc.cwd) {
 				t.Fatalf("expected safe readonly bash to be allowed (cwd=%q): %q", tc.cwd, tc.cmd)
 			}
 		})

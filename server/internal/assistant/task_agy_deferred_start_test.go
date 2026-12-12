@@ -275,6 +275,13 @@ func planAgyLeaderWith(t *testing.T, s *Service, mutate func(map[string]any)) {
 	}
 	raw, _ := json.Marshal(input)
 	res, err := s.toolTaskPlan(context.Background(), "conv1", raw)
+	if input.Tasks[0]["readonly"] == true {
+		var refusal *rpc.Error
+		if !errors.As(err, &refusal) || refusal.Code != "readonly_unsupported" {
+			t.Fatalf("read-only leader should be refused: %v", err)
+		}
+		return
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -326,6 +333,12 @@ func TestAgyDeferredStartReadonlyAndExplicitHostLeadersKeepRoleAndBoundaries(t *
 			})
 
 			planAgyLeaderWith(t, s, tc.mutate)
+			if tc.name == "readonly leader" {
+				if len(f.started()) != 0 {
+					t.Fatal("a refused leader started")
+				}
+				return
+			}
 			waitFor(t, "the Companion leader's link", func() bool { return len(onlyTodo(s).Agents) == 1 })
 			waitFor(t, "the Companion leader's first prompt", func() bool { return len(deliveredTo(f, "s1")) == 1 })
 
@@ -354,17 +367,21 @@ func TestAgyDeferredStartReadonlyAndExplicitHostLeadersKeepRoleAndBoundaries(t *
 			}
 
 			f.setSessions("box", proto.Session{SessionID: "s1", MachineID: "box", Cwd: "/code/app", Agent: "agy", Launcher: "agy", Status: proto.StatusIdle})
-			worker := planWorker(t, s, f, map[string]any{
+			refused := s.mcpCall(context.Background(), "box", "s1", "task_plan", workerArgs(map[string]any{
 				"launcher": "agy",
 				"readonly": true,
 				"goal":     "Inspect the layout without editing files.",
-			})
+			}), false)
+			if !refused.IsError || len(f.started()) != 1 {
+				t.Fatalf("a read-only worker must be refused: %+v", refused)
+			}
+			worker := planWorker(t, s, f, map[string]any{"launcher": "agy"})
 			workerSession := worker.Agents[0].SessionID
 			waitFor(t, "the worker's first prompt", func() bool { return len(deliveredTo(f, workerSession)) == 1 })
 
 			starts = f.started()
 			if len(starts) != 2 || starts[1]["host"] != proto.HostAgy || starts[1]["defer_mcp"] != true {
-				t.Fatalf("read-only agy worker did not use deferred Companion start: %+v", starts)
+				t.Fatalf("agy worker did not use deferred Companion start: %+v", starts)
 			}
 			workerTools := leaderToolNames(s.sessionMCPTools(context.Background(), "box", workerSession, false, false))
 			if !slices.Contains(workerTools, "report_to_supervisor") || !slices.Contains(workerTools, "task_spawn") {

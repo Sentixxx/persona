@@ -3,9 +3,6 @@ package assistant
 import (
 	"slices"
 	"strings"
-
-	"github.com/nwverse/persona/server/internal/compat"
-	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // Default automatic launcher replacement and fallback priority:
@@ -154,15 +151,9 @@ func containsAnySubstring(text string, subs ...string) bool {
 	return false
 }
 
-// replacementReadonlyCompatible reports whether a launcher with the given agent and
-// source can run a read-only task (Claude Code, Antigravity companion, or Codex).
-func replacementReadonlyCompatible(name, agent, source string) bool {
+func replacementReadonlyCompatible(name, agent string) bool {
 	switch replacementAgentKind(name, agent) {
-	case "claude", "":
-		return true
-	case "agy":
-		return compat.Source(source) == proto.HostAgy
-	case "codex":
+	case "claude", "", "codex":
 		return true
 	default:
 		return false

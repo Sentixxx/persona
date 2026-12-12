@@ -29,6 +29,7 @@ func (s *Service) startDefaultsPreviewRoutes() {
 				Machine    string `json:"machine"`
 				Role       string `json:"role,omitempty"`
 				Readonly   bool   `json:"readonly,omitempty"`
+				Permission string `json:"permission,omitempty"`
 				Supervisor string `json:"supervisor,omitempty"`
 				DoneWhen   int    `json:"done_when,omitempty"`
 			} `json:"task"`
@@ -91,7 +92,7 @@ func (s *Service) startDefaultsPreviewRoutes() {
 			// roleOf: an ordinary task is a worker; only a task leader is a leader. An omitted role is a worker, exactly
 			// as a real start reads it, so an empty role cannot silently dodge a worker-scoped rule.
 			Machine: m.ID, Role: in.Task.Role, Readonly: in.Task.Readonly,
-			Supervisor: in.Task.Supervisor, DoneWhen: in.Task.DoneWhen,
+			Supervisor: in.Task.Supervisor, DoneWhen: in.Task.DoneWhen, Permission: strings.TrimSpace(in.Task.Permission),
 		}
 		if facts.Role == "" {
 			facts.Role = "worker"
@@ -175,7 +176,7 @@ func (s *Service) previewStartDefaults(ctx context.Context, policy *StartDefault
 
 	// Mirror applyStartPreset before the real resolve: a matched rule clears blank caller launch fields even when it
 	// offers only extras. With no matching rule the raw caller fields stay, exactly as startTaskAgent leaves them.
-	previewTask := PlanTask{Machine: facts.Machine, Launcher: launcher, Model: model, Tier: tier, Effort: effort, Readonly: facts.Readonly}
+	previewTask := PlanTask{Machine: facts.Machine, Launcher: launcher, Model: model, Tier: tier, Effort: effort, Readonly: facts.Readonly, Permission: facts.Permission}
 	if matched && !callerNamedLaunch {
 		previewTask.Launcher, previewTask.Model, previewTask.Tier = "", "", ""
 		previewTask.Effort = strings.TrimSpace(effort)

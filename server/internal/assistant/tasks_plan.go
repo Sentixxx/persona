@@ -412,20 +412,7 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 			}
 		}
 		if fitOK {
-			if !t.preservePermission {
-				switch {
-				case t.Readonly:
-					if fit.allowAll() {
-						t.Permission = "bypassPermissions"
-					}
-				case configuredMode != "" && fit.supportsPermissionMode(configuredMode):
-					if t.Permission == "" {
-						t.Permission = configuredMode
-					}
-				case fit.allowAllOver(t.Permission):
-					t.Permission = "bypassPermissions"
-				}
-			}
+			t.settleLauncherPermission(fit, configuredMode)
 			// Check the caller's choices before saving a plan for a launcher with limited start options.
 			if takesModes = startTakesModes(fit.agent); !takesModes {
 				if err := startModesRefused(cmp.Or(t.Launcher, resolvedLauncher), fit.agent, asked, own.effort); err != nil {

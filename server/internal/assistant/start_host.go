@@ -100,9 +100,7 @@ func (s *Service) agentStartedHost(ctx context.Context, m Device, params map[str
 		return false, nil
 	}
 	companion := s.companionStartHost(ctx, m, fit, params)
-	// Only a start that would run the work agent in a terminal needs refusing: a launcher kept in Persona (a managed
-	// agy launcher, isTerminalLauncherSource) starts on its runtime, which holds plan itself.
-	if mode, _ := params["permission_mode"].(string); mode == "plan" && isTerminalLauncherSource(fit.source, fit.agent) {
+	if params["permission_mode"] == "plan" {
 		if err := s.readonlyLauncherRefusal(ctx, m, params, fit); err != nil {
 			return false, err
 		}

@@ -3,6 +3,7 @@ package assistant
 import (
 	"context"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -36,6 +37,32 @@ func (s *Service) taskPermission(ctx context.Context, machine string, modes map[
 		return "default"
 	}
 	return mode
+}
+
+func (task *PlanTask) explicitPermission() string {
+	if task.CallerPermission != nil && !task.Readonly {
+		return strings.TrimSpace(*task.CallerPermission)
+	}
+	return ""
+}
+
+func (task *PlanTask) settleLauncherPermission(fit startAgent, configured string) {
+	switch {
+	case task.preservePermission:
+		return
+	case task.explicitPermission() != "":
+		task.Permission = task.explicitPermission()
+	case task.Readonly:
+		if fit.allowAll() {
+			task.Permission = "bypassPermissions"
+		}
+	case configured != "" && fit.supportsPermissionMode(configured):
+		if task.Permission == "" {
+			task.Permission = configured
+		}
+	case fit.allowAllOver(task.Permission):
+		task.Permission = "bypassPermissions"
+	}
 }
 
 // claudeDefaultMode is permissions.defaultMode in Claude Code's settings on machine when it is a mode Persona knows;

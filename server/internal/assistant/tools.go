@@ -1154,6 +1154,11 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		// An agy Agent that names no host starts on the computer's Antigravity companion where that runs its launcher
 		// (start_host.go, #13447), on the computer it really starts on.
 		companion := s.companionStartHost(sctx, am, fit, params)
+		if own.permission == "plan" || params["permission_mode"] == "plan" {
+			if err := s.readonlyLauncherRefusal(sctx, am, params, fit); err != nil {
+				return "", err
+			}
+		}
 		if err := s.applyOmpStartDefaults(sctx, am, own, fit, params); err != nil {
 			return "", err
 		}

@@ -135,7 +135,7 @@ func (s *Service) launcherAlternatives(ctx context.Context, m Device, t PlanTask
 		if name == "" || name == failed || slices.Contains(except, name) || seen[name] || managed && noManaged {
 			return
 		}
-		if t.Readonly && !replacementReadonlyCompatible(name, agent, source) {
+		if (t.Readonly || t.explicitPermission() == "plan") && !replacementReadonlyCompatible(name, agent) {
 			return
 		}
 		if _, bad := s.launcherUnusable(ctx, m.ID, name); bad {
@@ -240,8 +240,7 @@ func (s *Service) retryOn(ctx context.Context, t *PlanTask, m Device, with retry
 		return retryRefused{i18n.Err("assistant-tasks.retry_launcher_unusable", i18n.Args{
 			"launcher": name, "machine": machine, "reason": r.Error, "launchers": alternatives()})}
 	}
-	if t.Readonly {
-		s.companionStartHost(ctx, m, agent, params)
+	if t.Readonly || t.explicitPermission() == "plan" || t.preservePermission && t.Permission == "plan" {
 		if err := s.readonlyLauncherRefusal(ctx, m, params, agent); err != nil {
 			return retryRefused{err}
 		}
@@ -253,7 +252,9 @@ func (s *Service) retryOn(ctx context.Context, t *PlanTask, m Device, with retry
 		t.Effort = ""
 	}
 	if !t.preservePermission {
-		if agent.allowAll() {
+		if explicit := t.explicitPermission(); explicit != "" {
+			t.Permission = explicit
+		} else if agent.allowAll() {
 			t.Permission = "bypassPermissions"
 		} else {
 			// Settled again, as task_plan settles it, only for another agent than the one that failed, or when the

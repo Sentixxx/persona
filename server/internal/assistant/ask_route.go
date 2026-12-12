@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/cardreceipt"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/db"
@@ -1490,6 +1491,15 @@ func (s *Service) answeredApproval(ctx context.Context, todo, self string, ix pr
 		if !allow {
 			r.Message = reason
 		}
+	}
+	if !allow {
+		s.fleet.mu.Lock()
+		upper := false
+		if pending := s.fleet.interactions[ix.ID]; pending != nil && pending.route != nil && len(pending.route.ladder) > 0 {
+			upper = !s.sameSupervisor(self, pending.route.ladder[0])
+		}
+		s.fleet.mu.Unlock()
+		r.ReceiptMessage = cardreceipt.Deny(s.lang(ctx), ix.Kind, cardreceipt.ActorFromAnsweredBy(r.AnsweredBy, !upper, upper), reason)
 	}
 	if err := s.resolveRemembered(ix.ID, r, false); err != nil {
 		return err

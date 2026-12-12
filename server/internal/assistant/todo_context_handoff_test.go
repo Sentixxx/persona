@@ -1963,6 +1963,13 @@ func TestTodoContextHandoffAuthorizedLauncherSwitches(t *testing.T) {
 						t.Fatal(err)
 					}
 					res, err := e.s.toolTaskPlan(ctx, "m1", raw)
+					if tc.readonly && tc.target == "agy" {
+						var refusal *rpc.Error
+						if !errors.As(err, &refusal) || refusal.Code != "readonly_unsupported" || len(e.f.started()) != 0 {
+							t.Fatalf("read-only switch to agy: %v, starts %v", err, e.f.started())
+						}
+						return
+					}
 					if err != nil || !strings.Contains(res, "without asking") {
 						t.Fatalf("authorized switch did not auto-start: %s %v", res, err)
 					}

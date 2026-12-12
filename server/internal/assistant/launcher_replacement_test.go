@@ -493,8 +493,9 @@ func TestMachineFallbackLauncherOrder(t *testing.T) {
 	}
 }
 
-func TestReadonlyLaunchersOnIncludesAgyCompanionAndOrdersPriority(t *testing.T) {
+func TestReadonlyLaunchersOnExcludesAgyCompanionAndOrdersPriority(t *testing.T) {
 	f := newFakeHub().withMachine()
+	f.ownModels = true
 	f.sessions["box"] = nil
 	f.devices = []Device{
 		{ID: "server", Name: "server", Home: "/home/me", Online: true, Reachable: true},
@@ -509,7 +510,7 @@ func TestReadonlyLaunchersOnIncludesAgyCompanionAndOrdersPriority(t *testing.T) 
 	}
 	s := newStorelessService(t, f)
 	got := s.readonlyLaunchersOn(context.Background(), f.devices[1])
-	want := []string{"agy", "work", "claude", "codex"}
+	want := []string{"work", "claude", "codex"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("readonlyLaunchersOn = %v, want %v", got, want)
 	}

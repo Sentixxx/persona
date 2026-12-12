@@ -61,6 +61,20 @@ func readonlyFeedPlan(t *testing.T, s *Service, conversation string) *TaskPlan {
 	return nil
 }
 
+func TestExplicitTaskPermissionPrecedesAllowAll(t *testing.T) {
+	for _, mode := range []string{"plan", "default", "acceptEdits", "  ", ""} {
+		task := PlanTask{CallerPermission: &mode}
+		task.settleLauncherPermission(startAgent{agent: "claude"}, "")
+		want := strings.TrimSpace(mode)
+		if want == "" {
+			want = "bypassPermissions"
+		}
+		if task.Permission != want {
+			t.Fatalf("caller %q settled as %q, want %q", mode, task.Permission, want)
+		}
+	}
+}
+
 func TestReadonlyTaskPlanLaunchPermissions(t *testing.T) {
 	for _, permission := range []string{"", "default", "plan", "acceptEdits", "bypassPermissions"} {
 		name := permission
@@ -326,6 +340,96 @@ func TestReadonlyTaskPlanPersistsAcrossRestart(t *testing.T) {
 	}
 }
 
+func TestReadonlyTaskSafeBashNoCard(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		readonly, inbox, safe bool
+		commands              []string
+	}{
+		{"inspection", true, false, true, []string{"git show HEAD", "git diff origin/main...HEAD", "git log -n 5 --oneline", "gh pr view 123 --json title,body", "rg -n readonly server/internal/assistant", "git diff | head -n 40"}},
+		{"git commit", true, false, false, []string{`git commit -m "x"`}},
+		{"gh pr merge", true, false, false, []string{`gh pr merge 123 --squash`}},
+		{"redirect write", true, false, false, []string{`git show HEAD > /tmp/out`}},
+		{"credential cat", true, false, false, []string{"cat .env"}},
+		{"empty command", true, false, false, []string{""}},
+		{"writable task git diff", false, false, false, []string{"git diff"}},
+		{"inbox origin git diff", true, true, false, []string{"git diff"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				service, hub := readonlyTaskService(t)
+				hub.launcherList = companionLaunchers()
+				setSettings(t, service, func(settings *Settings) { settings.Main = "readonly-chat" })
+				task := readonlyTestTask("")
+				task.Launcher, task.Readonly = "claude", tc.readonly
+				ctx := t.Context()
+				if _, err := service.toolTaskPlan(ctx, "readonly-chat", readonlyTaskArgs(t, task)); err != nil {
+					t.Fatal(err)
+				}
+				synctest.Wait()
+				if !tc.readonly {
+					plan := readonlyFeedPlan(t, service, "readonly-chat")
+					if _, err := service.startPlan(ctx, plan.ID, nil, false); err != nil {
+						t.Fatal(err)
+					}
+					synctest.Wait()
+				}
+				todo := onlyTodo(service)
+				if len(todo.Agents) != 1 {
+					t.Fatalf("expected dispatched agent: %+v", todo)
+				}
+				agent := todo.Agents[0]
+				for _, command := range tc.commands {
+					ix := proto.Interaction{ID: "ro-bash-" + command, MachineID: agent.MachineID, SessionID: agent.SessionID,
+						Cwd: "/code/app", Kind: proto.IxPermission, ToolName: "Bash"}
+					if command != "" {
+						ix.ToolInput, _ = json.Marshal(map[string]string{"command": command})
+					}
+					if tc.safe {
+						callCtx, cancel := context.WithTimeout(ctx, time.Second)
+						answer, err := service.nodeInteraction(callCtx, ix)
+						cancel()
+						got, _ := json.Marshal(answer)
+						if err != nil || string(got) != `{"allow":true}` || len(service.workCards()) != 0 {
+							t.Fatalf("cmd %q: got %s, err=%v, want single-call allow without a card", command, got, err)
+						}
+						hub.mu.Lock()
+						for _, event := range hub.told {
+							if event.event == assistantwire.EventFleetInteraction {
+								t.Error("safe inspection emitted a user permission card")
+							}
+						}
+						hub.mu.Unlock()
+						continue
+					}
+					callCtx, cancel := context.WithCancel(ctx)
+					defer cancel()
+					if tc.inbox {
+						callCtx = withInteractionOrigin(callCtx, OriginInbox)
+					}
+					done := make(chan proto.Resolution, 1)
+					go func() {
+						answer, _ := service.nodeInteraction(callCtx, ix)
+						done <- answer
+					}()
+					synctest.Wait()
+					service.fleet.mu.Lock()
+					pending := service.fleet.interactions[ix.ID] != nil
+					service.fleet.mu.Unlock()
+					if !pending || len(done) != 0 {
+						t.Fatalf("guarded bash %q did not wait for approval", command)
+					}
+					cancel()
+					synctest.Wait()
+					if answer := <-done; answer.Allow != nil || answer.Approve != nil {
+						t.Fatalf("cancellation granted permissions: %+v", answer)
+					}
+				}
+			})
+		})
+	}
+}
+
 func TestReadonlyTaskExitPlanModeDoesNotAskUser(t *testing.T) {
 	for _, reuse := range []bool{false, true} {
 		t.Run(fmt.Sprintf("reuse=%v", reuse), func(t *testing.T) {
@@ -359,7 +463,7 @@ func TestReadonlyTaskExitPlanModeDoesNotAskUser(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					if r.Approve == nil || *r.Approve || r.Dismiss || r.Mode != "" || !strings.Contains(r.Feedback, "read-only") {
+					if r.Approve == nil || *r.Approve || r.Dismiss || r.Mode != "" || !strings.Contains(r.Feedback, "read-only") || !strings.Contains(r.ReceiptMessage, r.Feedback) {
 						t.Fatalf("read-only plan exit must be denied with completion guidance, got %+v", r)
 					}
 				}
@@ -823,19 +927,14 @@ func TestReadonlyTaskPlanUnknownLauncherGoesToNode(t *testing.T) {
 	})
 }
 
-// A start an engine runtime runs is the runtime's to refuse (Paseo holds a read-only start to its Claude Code providers,
-// caps.readonly): a read-only task on its pi provider is not refused when it is planned, and goes to the engine.
-func TestReadonlyTaskPlanOnEngineRuntimeGoesToEngine(t *testing.T) {
+func TestReadonlyTaskPlanRefusesUnsupportedEngineProvider(t *testing.T) {
 	s, f := paseoFitHub(t)
 	f.hostLaunchers["pbox"] = append(f.hostLaunchers["pbox"], proto.Launcher{Name: "pi-paseo", Source: "paseo", Agent: "pi"})
 	task := readonlyTestTask("")
 	task.Machine, task.Cwd, task.Launcher = "pbox", "~/code/app", "pi-paseo"
-	if _, err := s.toolTaskPlan(context.Background(), "readonly-chat", readonlyTaskArgs(t, task)); err != nil {
-		t.Fatalf("a read-only task on an engine's provider was refused before the engine: %v", err)
+	_, err := s.toolTaskPlan(t.Context(), "readonly-chat", readonlyTaskArgs(t, task))
+	var refusal *rpc.Error
+	if !errors.As(err, &refusal) || refusal.Code != "readonly_unsupported" || len(f.started()) != 0 {
+		t.Fatalf("read-only pi on Paseo: %v, starts %v", err, f.started())
 	}
-	waitFor(t, "read-only start on Paseo", func() bool {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		return len(f.starts) == 1 && f.starts[0]["launcher"] == "pi-paseo"
-	})
 }

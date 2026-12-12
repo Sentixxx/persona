@@ -1,14 +1,8 @@
-package assistant
+package readonly
 
 import (
-	"context"
 	"encoding/json"
 	"testing"
-	"testing/synctest"
-	"time"
-
-	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/proto"
 )
 
 func TestReadonlyTaskSafeBashClassifier(t *testing.T) {
@@ -64,7 +58,7 @@ func TestReadonlyTaskSafeBashClassifier(t *testing.T) {
 	for _, tc := range allowed {
 		t.Run("allow/"+tc.name, func(t *testing.T) {
 			raw, _ := json.Marshal(map[string]string{"command": tc.cmd})
-			if !readonlyTaskSafeBash(raw, cwd) {
+			if !SafeBash(raw, cwd) {
 				t.Fatalf("expected safe read-only bash to be allowed: %q", tc.cmd)
 			}
 		})
@@ -201,143 +195,16 @@ func TestReadonlyTaskSafeBashClassifier(t *testing.T) {
 	for _, tc := range blocked {
 		t.Run("block/"+tc.name, func(t *testing.T) {
 			raw, _ := json.Marshal(map[string]string{"command": tc.cmd})
-			if readonlyTaskSafeBash(raw, cwd) {
+			if SafeBash(raw, cwd) {
 				t.Fatalf("expected unsafe bash to be blocked: %q", tc.cmd)
 			}
 		})
 	}
 
-	if readonlyTaskSafeBash(nil, cwd) {
+	if SafeBash(nil, cwd) {
 		t.Fatal("nil ToolInput must not be allowed")
 	}
-	if readonlyTaskSafeBash(json.RawMessage(`{"command":"git status"}`), "/home/user/.persona") {
+	if SafeBash(json.RawMessage(`{"command":"git status"}`), "/home/user/.persona") {
 		t.Fatal("guarded cwd must not be allowed")
 	}
-}
-
-func TestReadonlyTaskSafeBashNoCard(t *testing.T) {
-	t.Run("safe readonly bash on agy readonly task needs no card", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			s, f := readonlyTaskService(t)
-			f.launcherList = companionLaunchers()
-			setSettings(t, s, func(v *Settings) { v.Main = "readonly-chat" })
-			task := readonlyTestTask("")
-			task.Launcher = "agy"
-			if _, err := s.toolTaskPlan(context.Background(), "readonly-chat", readonlyTaskArgs(t, task)); err != nil {
-				t.Fatal(err)
-			}
-			synctest.Wait()
-			todo := onlyTodo(s)
-			if len(todo.Agents) != 1 {
-				t.Fatalf("expected dispatched agy agent: %+v", todo)
-			}
-			agent := todo.Agents[0]
-			for _, cmd := range []string{
-				"git show HEAD",
-				"git diff origin/main...HEAD",
-				"git log -n 5 --oneline",
-				"gh pr view 123 --json title,body",
-				"rg -n readonly server/internal/assistant",
-				"git diff | head -n 40",
-			} {
-				raw, _ := json.Marshal(map[string]string{"command": cmd})
-				ix := proto.Interaction{
-					ID: "ro-bash-" + cmd, MachineID: agent.MachineID, SessionID: agent.SessionID,
-					Cwd: "/code/app", Kind: proto.IxPermission, ToolName: "Bash", ToolInput: raw,
-				}
-				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-				r, err := s.nodeInteraction(ctx, ix)
-				cancel()
-				got, _ := json.Marshal(r)
-				if err != nil || string(got) != `{"allow":true}` {
-					t.Fatalf("cmd %q: got %s, err=%v, want single-call allow", cmd, got, err)
-				}
-			}
-			if cards := s.workCards(); len(cards) != 0 {
-				t.Fatalf("safe readonly bash created cards: %+v", cards)
-			}
-			f.mu.Lock()
-			defer f.mu.Unlock()
-			for _, ev := range f.told {
-				if ev.event == assistantwire.EventFleetInteraction {
-					t.Fatal("safe readonly bash emitted a user permission card")
-				}
-			}
-		})
-	})
-
-	t.Run("unsafe bash, writable tasks and inbox origin still ask", func(t *testing.T) {
-		for _, tc := range []struct {
-			name     string
-			readonly bool
-			inbox    bool
-			cmd      string
-		}{
-			{"git commit", true, false, `git commit -m "x"`},
-			{"gh pr merge", true, false, `gh pr merge 123 --squash`},
-			{"redirect write", true, false, `git show HEAD > /tmp/out`},
-			{"credential cat", true, false, `cat .env`},
-			{"empty command", true, false, ``},
-			{"writable task git diff", false, false, `git diff`},
-			{"inbox origin git diff", true, true, `git diff`},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				synctest.Test(t, func(t *testing.T) {
-					s, f := readonlyTaskService(t)
-					f.launcherList = companionLaunchers()
-					setSettings(t, s, func(v *Settings) { v.Main = "readonly-chat" })
-					task := readonlyTestTask("")
-					task.Launcher, task.Readonly = "agy", tc.readonly
-					ctx := context.Background()
-					if _, err := s.toolTaskPlan(ctx, "readonly-chat", readonlyTaskArgs(t, task)); err != nil {
-						t.Fatal(err)
-					}
-					synctest.Wait()
-					if !tc.readonly {
-						plan := readonlyFeedPlan(t, s, "readonly-chat")
-						if _, err := s.startPlan(ctx, plan.ID, nil, false); err != nil {
-							t.Fatal(err)
-						}
-						synctest.Wait()
-					}
-					agent := onlyTodo(s).Agents[0]
-					var raw json.RawMessage
-					if tc.cmd != "" {
-						raw, _ = json.Marshal(map[string]string{"command": tc.cmd})
-					}
-					ix := proto.Interaction{
-						ID: "guarded-bash", MachineID: agent.MachineID, SessionID: agent.SessionID,
-						Cwd: "/code/app", Kind: proto.IxPermission, ToolName: "Bash", ToolInput: raw,
-					}
-					callCtx, cancel := context.WithCancel(ctx)
-					defer cancel()
-					if tc.inbox {
-						callCtx = withInteractionOrigin(callCtx, OriginInbox)
-					}
-					done := make(chan proto.Resolution, 1)
-					go func() {
-						r, _ := s.nodeInteraction(callCtx, ix)
-						done <- r
-					}()
-					synctest.Wait()
-					select {
-					case r := <-done:
-						t.Fatalf("guarded bash %q returned directly: %+v", tc.cmd, r)
-					default:
-					}
-					s.fleet.mu.Lock()
-					pending := s.fleet.interactions[ix.ID] != nil
-					s.fleet.mu.Unlock()
-					if !pending {
-						t.Fatalf("guarded bash %q did not register an approval card", tc.cmd)
-					}
-					cancel()
-					synctest.Wait()
-					if r := <-done; r.Allow != nil || r.Approve != nil {
-						t.Fatalf("cancellation granted permissions: %+v", r)
-					}
-				})
-			})
-		}
-	})
 }

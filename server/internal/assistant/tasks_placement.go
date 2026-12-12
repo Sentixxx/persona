@@ -12,7 +12,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/agentprompt"
 	"github.com/nwverse/persona/server/internal/assistant/workerprompt"
-	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -139,10 +138,7 @@ func (s *Service) fitTaskLauncher(ctx context.Context, t *PlanTask, m Device, ow
 	if err := checkAliasAgent(t.ModelAliases, agent); err != nil {
 		return agent, err
 	}
-	if t.Readonly {
-		// The Antigravity companion runs read-only agy tasks with bypassPermissions and the first-message
-		// constraint, matching Claude Code; terminal agy without the companion stays refused (start_host.go, #13464).
-		s.companionStartHost(ctx, m, agent, params)
+	if t.Readonly || t.Permission == "plan" || t.explicitPermission() == "plan" || t.Permission == "" && params["permission_mode"] == "plan" {
 		if err := s.readonlyLauncherRefusal(ctx, m, params, agent); err != nil {
 			return startAgent{}, err
 		}
@@ -160,23 +156,8 @@ func (s *Service) fitTaskLauncher(ctx context.Context, t *PlanTask, m Device, ow
 	return agent, nil
 }
 
-// readonlyLauncherRefusal refuses a read-only task on m whose launcher (params', as fitLauncher left it) starts a work
-// agent (proto.WorkAgentTypes: pi, the Cursor CLI, the Antigravity CLI) in a terminal, before anything reaches the node:
-// readonly_unsupported, naming the launchers of m that take a read-only task (Claude Code's and Codex's), so the plan
-// can be made writable or with one of them (#8316). These agents have no flag that holds them read-only, and a line in
-// the prompt does not (pi's tools write files), so Persona does not start one for a task the owner marked read-only;
-// the node refuses their plan-mode start too (node/control.go). No other launcher is put in its place: the plan named
-// that agent. Anything else goes on as before: a launcher whose agent the computer's list does not say goes to the node
-// with plan, which refuses what it cannot hold read-only (nothing is refused here on a guess), and a start an engine
-// runtime runs is the runtime's to refuse (Paseo holds only its Claude Code providers read-only, caps.readonly). An
-// agy start on the Antigravity companion (host agy, fitTaskLauncher) is allowed and runs with bypassPermissions and the
-// first-message read-only constraint like Claude Code (#13464).
 func (s *Service) readonlyLauncherRefusal(ctx context.Context, m Device, params map[string]any, agent startAgent) error {
 	if !proto.IsWorkAgentType(agent.agent) {
-		return nil
-	}
-	host, _ := params["host"].(string)
-	if agentStartHost(m, host) != "" || agent.agent == "agy" && host == proto.HostAgy {
 		return nil
 	}
 	launcher, _ := params["launcher"].(string)
@@ -186,9 +167,6 @@ func (s *Service) readonlyLauncherRefusal(ctx context.Context, m Device, params 
 		i18n.Args{"machine": firstNonEmpty(m.Name, m.ID), "launcher": launcher, "agent": kindName(agent.agent), "launchers": cmp.Or(launchers, "—")})}
 }
 
-// readonlyLaunchersOn are the launchers of m a read-only task can start on, as its picker lists them (plain claude
-// when m has Claude Code, its own, hub.json's and the managed ones): Antigravity companion, Claude Code, or Codex,
-// ordered agy > Claude > Codex. Only plain claude when the list can't be read and m has Claude Code; none otherwise.
 func (s *Service) readonlyLaunchersOn(ctx context.Context, m Device) []string {
 	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -202,8 +180,7 @@ func (s *Service) readonlyLaunchersOn(ctx context.Context, m Device) []string {
 		if l.Name == "" || seen[l.Name] {
 			continue
 		}
-		if replacementReadonlyCompatible(l.Name, l.AgentType, l.Source) &&
-			(l.AgentType == "claude" || l.AgentType == "codex" || (l.AgentType == "agy" && compat.Source(l.Source) == proto.HostAgy)) {
+		if l.AgentType == "claude" || l.AgentType == "codex" {
 			seen[l.Name] = true
 			matched = append(matched, l)
 		}
@@ -506,22 +483,7 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 	}
 	configuredMode, _ := params["permission_mode"].(string)
 	delete(params, "permission_mode")
-	if !t.preservePermission {
-		switch {
-		case t.Readonly:
-			// Allow all and the first message's constraint, as for Claude Code: agy's ACP plan mode prompts on every
-			// Bash call (including read-only inspection commands), stalling autonomous tasks. Codex keeps plan.
-			if fit.allowAll() {
-				t.Permission = "bypassPermissions"
-			}
-		case configuredMode != "" && fit.supportsPermissionMode(configuredMode):
-			if t.Permission == "" {
-				t.Permission = configuredMode
-			}
-		case fit.allowAllOver(t.Permission):
-			t.Permission = "bypassPermissions"
-		}
-	}
+	t.settleLauncherPermission(fit, configuredMode)
 	modes := startTakesModes(fit.agent)
 	if !t.preservePermission && t.CallerPermission != nil && t.Permission == "" && modes {
 		t.Permission = s.taskPermission(ctx, t.Machine, nil)

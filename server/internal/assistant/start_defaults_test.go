@@ -918,9 +918,6 @@ func TestStartDefaultsStoredTaskKeepsItsOwnValues(t *testing.T) {
 	}
 }
 
-// A policy's preset can change which agent runs, and with it the permission mode its launcher sets (Claude Code runs
-// with bypassPermissions): through a real plan, the stored task keeps its own mode, and the task read back from the
-// store after the policy expired runs its own agent with it, not with the mode the policy's agent set.
 func TestStartDefaultsPermissionOfThePolicysAgentNotStored(t *testing.T) {
 	s, f := defaultsHub(t)
 	ctx := context.Background()
@@ -944,8 +941,8 @@ func TestStartDefaultsPermissionOfThePolicysAgentNotStored(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, "the start", func() bool { return len(startsOf(f)) == 1 })
-	if st := startsOf(f)[0]; st["launcher"] != "claude" || st["permission_mode"] != "bypassPermissions" {
-		t.Fatalf("the policy's Claude Code preset did not run: %v", st)
+	if st := startsOf(f)[0]; st["launcher"] != "claude" || st["model"] != "claude-plain" || st["permission_mode"] != "acceptEdits" {
+		t.Fatalf("the policy's Claude Code preset did not run with the caller's explicit mode: %v", st)
 	}
 	todoID := todoIDOfPlan(t, s, id)
 	waitFor(t, "the agent linked", func() bool { return len(todoNow(s, todoID).Agents) == 1 })

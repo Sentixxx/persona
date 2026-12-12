@@ -15,6 +15,8 @@ import (
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/assistant/cardburst"
+	"github.com/nwverse/persona/server/internal/assistant/cardreceipt"
+	"github.com/nwverse/persona/server/internal/assistant/readonly"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/db"
@@ -544,8 +546,8 @@ func (s *Service) nodeInteraction(ctx context.Context, ix proto.Interaction) (pr
 	report := ix.Kind == proto.IxPermission && slices.Contains(compat.MCPToolNames([]string{"report_to_supervisor"}), ix.ToolName)
 	safeReadonlyBash := ix.Kind == proto.IxPermission && ix.ToolName == "Bash" &&
 		!s.isInboxOrigin(ctx, ix.MachineID, ix.SessionID, false) &&
-		readonlyTaskSafeBash(ix.ToolInput, ix.Cwd)
-	if ix.Kind == proto.IxPlan && ix.ToolName == "ExitPlanMode" || report || safeReadonlyBash {
+		readonly.SafeBash(ix.ToolInput, ix.Cwd)
+	if (ix.Kind == proto.IxPlan || ix.Kind == proto.IxPermission) && ix.ToolName == "ExitPlanMode" || report || safeReadonlyBash {
 		if todo, ok := s.taskOf(ctx, ix.MachineID, ix.SessionID); ok {
 			plans, err := s.conversationPlans(ctx, todo.Origin)
 			if err != nil {
@@ -568,8 +570,7 @@ func (s *Service) nodeInteraction(ctx context.Context, ix proto.Interaction) (pr
 							allow := true
 							return proto.Resolution{Allow: &allow}, nil
 						}
-						approve := false
-						return proto.Resolution{Approve: &approve, Feedback: prompts.RenderReadonlyTaskPlanExit()}, nil
+						return cardreceipt.PolicyDenyResolution(s.lang(ctx), ix.Kind, prompts.RenderReadonlyTaskPlanExit()), nil
 					}
 				}
 			}

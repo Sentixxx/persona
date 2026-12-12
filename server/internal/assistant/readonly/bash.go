@@ -1,4 +1,5 @@
-package assistant
+//persona:layer library
+package readonly
 
 import (
 	"encoding/json"
@@ -10,11 +11,11 @@ import (
 	"github.com/nwverse/persona/server/internal/shellcmd"
 )
 
-// readonlyTaskSafeBash reports whether a Bash permission request from an active read-only task is a
+// SafeBash reports whether a Bash permission request from an active read-only task is a
 // strictly read-only inspection command (for example git show/diff/log, gh pr view/diff, rg/grep/cat
 // within the task workspace). It fails closed on any unparseable syntax, command substitution,
 // output redirection, inline environment override, mutating subcommand, dangerous flag, or credential path.
-func readonlyTaskSafeBash(raw json.RawMessage, cwd string) bool {
+func SafeBash(raw json.RawMessage, cwd string) bool {
 	if len(raw) == 0 {
 		return false
 	}

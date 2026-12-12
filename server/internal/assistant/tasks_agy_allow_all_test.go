@@ -3,6 +3,7 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // agy workers run in Allow all, as Claude Code's do: in a terminal pane nobody answers agy's own approval prompt, and
@@ -28,7 +30,15 @@ func TestPlannedAgyTaskAllowsAll(t *testing.T) {
 				f.launcherList = []proto.Launcher{{Name: "claude", Agent: "claude"}, {Name: "agy", Agent: "agy", Source: "agy"}}
 				setSettings(t, s, func(v *Settings) { v.DefaultPermissionMode = "auto" })
 				task := PlanTask{Title: "Fix login", Prompt: "Fix the login flow and add tests.", Machine: "box", Cwd: "/code/app", Launcher: "agy", Permission: tc.permission}
-				if _, err := s.toolTaskPlan(context.Background(), "agy-chat", readonlyTaskArgs(t, task)); err != nil {
+				_, err := s.toolTaskPlan(context.Background(), "agy-chat", readonlyTaskArgs(t, task))
+				if tc.permission == "plan" {
+					var refusal *rpc.Error
+					if !errors.As(err, &refusal) || refusal.Code != "readonly_unsupported" || len(startHosts(f)) != 0 {
+						t.Fatalf("plan must be refused before start: %v", err)
+					}
+					return
+				}
+				if err != nil {
 					t.Fatal(err)
 				}
 				synctest.Wait()
@@ -135,7 +145,7 @@ func TestAgyAllowsAllWhenLauncherDiscoveryUnavailable(t *testing.T) {
 		}
 	})
 
-	t.Run("writable default vs readonly agy companion keeps readonly constraint only on readonly", func(t *testing.T) {
+	t.Run("companion launches writable tasks only", func(t *testing.T) {
 		for _, readonly := range []bool{false, true} {
 			name := "writable"
 			if readonly {
@@ -149,7 +159,15 @@ func TestAgyAllowsAllWhenLauncherDiscoveryUnavailable(t *testing.T) {
 						Title: "Inspect or edit", Prompt: "Check status and proceed.",
 						Machine: "box", Cwd: "/code/app", Tier: "simple", Readonly: readonly,
 					}
-					if _, err := s.toolTaskPlan(context.Background(), "agy-mode-chat", readonlyTaskArgs(t, task)); err != nil {
+					_, err := s.toolTaskPlan(context.Background(), "agy-mode-chat", readonlyTaskArgs(t, task))
+					if readonly {
+						var refusal *rpc.Error
+						if !errors.As(err, &refusal) || refusal.Code != "readonly_unsupported" || len(startHosts(f)) != 0 {
+							t.Fatalf("readonly tier must be refused before start: %v", err)
+						}
+						return
+					}
+					if err != nil {
 						t.Fatal(err)
 					}
 					synctest.Wait()

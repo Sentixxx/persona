@@ -70,6 +70,7 @@ type PresetChoice struct {
 type StartFacts struct {
 	Machine, Role string
 	Readonly      bool
+	Permission    string
 	// Supervisor: the class of the conversation that follows the task up, as the dispatch policy names classes (main,
 	// leader, background_supervisor, scheduled, other); "" when no conversation does.
 	Supervisor string

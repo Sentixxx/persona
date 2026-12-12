@@ -1077,18 +1077,7 @@ func (s *Service) assignPendingPlacementWith(
 				candidate.Permission = *candidate.CallerPermission
 				candidate.normalizeReadonlyPermission(readonlyModeOf(s.settings(ctx)))
 			}
-			switch {
-			case candidate.Readonly:
-				if fit.allowAll() {
-					candidate.Permission = "bypassPermissions"
-				}
-			case configuredMode != "" && fit.supportsPermissionMode(configuredMode):
-				if candidate.Permission == "" {
-					candidate.Permission = configuredMode
-				}
-			case fit.allowAllOver(candidate.Permission):
-				candidate.Permission = "bypassPermissions"
-			}
+			candidate.settleLauncherPermission(fit, configuredMode)
 		}
 		if takesModes = startTakesModes(fit.agent); !takesModes {
 			if err := startModesRefused(cmp.Or(candidate.Launcher, resolvedLauncher), fit.agent, asked, own.effort); err != nil {
