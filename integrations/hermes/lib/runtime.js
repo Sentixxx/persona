@@ -89,7 +89,7 @@ export function createHermesRuntime({
   function state(raw, cwd, info = {}) {
     return {
       raw, cwd, title: info.title || basename(cwd) || LABEL,
-      updated: timestamp(info.updatedAt) ?? now(), status: 'idle', history: randomUUID(), rev: 0,
+      updated: timestamp(info.updatedAt), status: 'idle', history: randomUUID(), rev: 0,
       seen: new Set(), failures: [], startedHere: false, persisted: false, model: '',
     }
   }
@@ -97,7 +97,7 @@ export function createHermesRuntime({
   function row(s) {
     return {
       session_id: s.id, cwd: s.cwd, title: s.title, status: s.turn ? 'working' : s.status,
-      updated_at: s.updated, history: s.history, rev: s.rev, last_text: s.content?.lastText,
+      ...(s.updated ? { updated_at: s.updated } : {}), history: s.history, rev: s.rev, last_text: s.content?.lastText,
       model: s.model, started_by_persona: s.startedHere, turn_error: s.turnError,
     }
   }
@@ -161,7 +161,7 @@ export function createHermesRuntime({
             if (!s.turn) {
               s.title = info.title || s.title
               const updated = timestamp(info.updatedAt)
-              if (updated && updated > s.updated) s.updated = updated
+              if (updated && (!s.updated || updated > s.updated)) s.updated = updated
               scheduleIdle(s)
             }
           }
@@ -331,7 +331,7 @@ export function createHermesRuntime({
     const cwd = resolve(params.cwd)
     if (stopped) throw new Error('Hermes runtime has stopped')
     // Bind handlers when session/new gives us the worker's native session ID.
-    const s = state('', cwd)
+    const s = state('', cwd, { updatedAt: now() })
     const acp = worker(cwd, s)
     s.acp = acp
     try {
