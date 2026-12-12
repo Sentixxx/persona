@@ -14,6 +14,7 @@ import { EvidenceLink } from "./EvidenceLink";
 import { DecisionReply, decisionReplyTarget } from "./DecisionReply";
 import { acceptBrief, type AskAnswer } from "../../lib/feed";
 import { clock } from "../../lib/format";
+import { sameManager } from "../../lib/manager-choice";
 import { navigate } from "../../lib/router";
 import { hubHas, refreshTodos, useStore } from "../../lib/store";
 import { askOptions, type AskResponse, type Todo, type TodoAsk } from "../../lib/todos";
@@ -23,6 +24,7 @@ import { useClamped } from "../../ui/use-clamped";
 import type { MenuItem } from "../../ui/menu-model";
 import { RecommendedTag } from "../../ui/RecommendedTag";
 import { BriefingMark } from "./BriefingMark";
+import { DecisionContent, decisionMachine } from "./DecisionContent";
 
 /** Where answering the round stands: not yet, being sent, or answered (with what the row then says). */
 type Answering = { state: "idle" } | { state: "busy"; key: string } | { state: "done"; text: string };
@@ -105,7 +107,7 @@ function useFitting(count: number, round: string) {
   return { row, fit: Math.min(fit, count) };
 }
 
-export function DecisionRow({ todo, ask, rowKey, admission, onBusyChange, onAnswered, blocked = false, footer, hideTitle = false, hideBriefingMark = false }: { todo: Pick<Todo, "id" | "title" | "origin" | "manager" | "view">; ask: TodoAsk; rowKey?: string; admission?: { current: boolean }; onBusyChange?: (busy: boolean) => void; onAnswered?: () => void; blocked?: boolean; footer?: ReactNode; hideTitle?: boolean; hideBriefingMark?: boolean }) {
+export function DecisionRow({ todo, ask, rowKey, admission, onBusyChange, onAnswered, blocked = false, footer, hideTitle = false, hideBriefingMark = false }: { todo: Pick<Todo, "id" | "title" | "origin" | "manager" | "view" | "agents">; ask: TodoAsk; rowKey?: string; admission?: { current: boolean }; onBusyChange?: (busy: boolean) => void; onAnswered?: () => void; blocked?: boolean; footer?: ReactNode; hideTitle?: boolean; hideBriefingMark?: boolean }) {
   const options = askOptions(ask);
   const responses = askResponses(ask);
   const [answering, setAnswering] = useState<Answering>({ state: "idle" });
@@ -218,12 +220,21 @@ export function DecisionRow({ todo, ask, rowKey, admission, onBusyChange, onAnsw
     ...responses.map((r, i): MenuItem => ({ key: `response:${r}`, label: t(RESPONSE_LABEL[r]), detail: t(RESPONSE_DETAIL[r]), divider: i === 0 && fit < options.length, onSelect: () => respond(r) })),
   ];
   const fallback = defaultLine(ask);
-  const question = ask.question || ask.verdict;
+  const question = ask.headline || ask.question || ask.verdict;
+  const detail = ask.headline && ask.detail;
+  const mediaMachine = decisionMachine(todo.agents, ask.asked_at);
+  const sourceMachine = useStore(({ assistant }) => {
+    const conversation = ask.from?.conversation;
+    if (!conversation || !assistant || !sameManager(assistant.manager, todo.manager)) return;
+    if (conversation === assistant.main) return assistant.main_machine_id || assistant.machine_id;
+    return assistant.conversations.find((row) => row.session_id === conversation)?.machine_id;
+  });
   const [expanded, setExpanded] = useState(false);
   useLayoutEffect(() => {
     setExpanded(false);
   }, [todo.id, ask.asked_at]);
   const questionClamp = useClamped<HTMLParagraphElement>(expanded, "y", question);
+  const detailClamp = useClamped<HTMLParagraphElement>(expanded, "y", detail);
   const backgroundClamp = useClamped<HTMLParagraphElement>(expanded, "y", ask.background);
   const leadsListRef = useRef<HTMLUListElement>(null);
   const [leadsCut, setLeadsCut] = useState(false);
@@ -247,7 +258,9 @@ export function DecisionRow({ todo, ask, rowKey, admission, onBusyChange, onAnsw
     ro?.observe(ul);
     return () => ro?.disconnect();
   }, [expanded, leadsSignature]);
-  const canExpand = expanded || questionClamp.cut || backgroundClamp.cut || leadsCut;
+  const long = (text?: string) => (text?.length ?? 0) > 2000;
+  const canExpand = expanded || (long(question) && questionClamp.cut) || (long(detail) && detailClamp.cut) ||
+    (long(ask.background) && backgroundClamp.cut) || leadsCut;
 
   return (
     <div data-needs-row={rowKey} data-decision-row={ask.why_owner || ""} className="flex min-w-0 flex-col gap-1.5 rounded-control bg-field px-3 py-2.5">
@@ -259,13 +272,17 @@ export function DecisionRow({ todo, ask, rowKey, admission, onBusyChange, onAnsw
           <span className="shrink-0 text-xs text-ink-2">{t("assistant-tasks.review_needs_user")}</span>
         </div>
       )}
-      <p ref={questionClamp.ref} data-decision-question className={`text-[13.5px] font-medium select-text whitespace-pre-wrap [overflow-wrap:anywhere]${expanded ? "" : " line-clamp-5"}`}>
-        {question}
+      <p ref={questionClamp.ref} data-decision-question className={cx("text-[13.5px] font-medium select-text whitespace-pre-wrap [overflow-wrap:anywhere]", !expanded && long(question) && "line-clamp-[30]")}>
+        <DecisionContent text={question} mid={mediaMachine} />
       </p>
+      {detail && <p ref={detailClamp.ref} data-decision-detail className={cx("text-label whitespace-pre-wrap text-ink-2 [overflow-wrap:anywhere]", !expanded && long(detail) && "line-clamp-[30]")}>
+        <DecisionContent text={detail} mid={mediaMachine} />
+      </p>}
+      {ask.headline && ask.follow_up_preview && <p data-decision-follow-up className="text-label whitespace-pre-wrap text-ink-2 [overflow-wrap:anywhere]">{ask.follow_up_preview}</p>}
       <EvidenceLink link={ask.link} todoId={todo.id} />
       {ask.background && (
-        <p ref={backgroundClamp.ref} data-decision-background className={`text-[12px] text-ink-2 [overflow-wrap:anywhere]${expanded ? "" : " line-clamp-2"}`} title={ask.background}>
-          {ask.background}
+        <p ref={backgroundClamp.ref} data-decision-background className={cx("text-[12px] whitespace-pre-wrap text-ink-2 [overflow-wrap:anywhere]", !expanded && long(ask.background) && "line-clamp-[30]")}>
+          <DecisionContent text={ask.background} sourceText={ask.from?.message} mid={ask.from ? sourceMachine : mediaMachine} />
         </p>
       )}
       {options.length > 0 && (

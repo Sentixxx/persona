@@ -72,6 +72,15 @@ function drawDecision(row: BriefRow) {
 const rows = (kind: string) => [...host.querySelectorAll(`[data-brief-row=${kind}]`)];
 
 describe("a brief item", () => {
+  it("keeps multiline decision details readable and shows original screenshots on the named machine", () => {
+    const detail = "Preserve the current actions.\n\nReview the screenshot. ".repeat(12);
+    drawDecision({ id: "long-detail", title: "Release", detail: detail + "/evidence/report.png", machine_id: "demo", waited_s: 0, asked_at: ASKED });
+    expect(host.textContent).toContain(detail);
+    expect(host.querySelector(".line-clamp-4")).toBeNull();
+    expect(host.querySelector("img")?.src).toContain("/machines/demo/file/download");
+    expect(host.querySelector("img")?.closest(".whitespace-pre-wrap")).not.toBeNull();
+  });
+
   it("shows the provider's facts and report as text and skips unreadable contributions", () => {
     const provider = { extension_id: "example", contribution_id: "library", title: "Library" };
     draw(item(body({ contributions: [

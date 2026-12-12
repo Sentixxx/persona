@@ -4,6 +4,8 @@
 // (docs/extensions/bots.md "Morning and evening briefings").
 import { VerificationFollowUp } from "./VerificationFollowUp";
 import { EvidenceLink } from "./EvidenceLink";
+import { DecisionContent, decisionMachine } from "./DecisionContent";
+import { useClamped } from "../../ui/use-clamped";
 import { leaveChat, openAgent, openTask } from "../../lib/handoff";
 import { conversationRoute } from "../../lib/conversation-page";
 import { type ReactNode, Suspense, useRef, useState } from "react";
@@ -164,7 +166,7 @@ export function AcceptRow({ row, verification, stacked = false, admission, onBus
             {row.verdict}
           </div>
         )}
-        {row.detail && <div className={cx("text-label text-ink-2 [overflow-wrap:anywhere]", !row.outcome && "line-clamp-4 leading-relaxed")} title={row.detail}>{row.detail}</div>}
+        {row.detail && <BriefDetail row={row} verification={verification} />}
         {!row.outcome && <EvidenceLink verification link={row.evidence_link} todoId={row.id} />}
         {row.recommend && <div className="text-label text-ink-2 [overflow-wrap:anywhere]" data-brief-recommend>{t("assistant-brief.recommend", { option: row.recommend })}</div>}
         <div className={cx("text-label", stacked ? "text-ink-3" : "text-ink-2")} data-brief-meta>{meta(row)}</div>
@@ -198,6 +200,21 @@ export function AcceptRow({ row, verification, stacked = false, admission, onBus
 
 /** What the Handled button of a question that can wait says: idle, the hub took it, or it was not in the queue any more. */
 type Marking = "idle" | "busy" | "marked" | "handled";
+
+function BriefDetail({ row, verification }: { row: BriefRow; verification?: Todo }) {
+  const [expanded, setExpanded] = useState(false);
+  const clamp = useClamped<HTMLDivElement>(expanded, "y", row.detail);
+  const long = !row.outcome && (row.detail?.length ?? 0) > 2000;
+  const mid = row.machine_id || decisionMachine(verification?.agents, row.asked_at);
+  return <div>
+    <div ref={clamp.ref} className={cx("whitespace-pre-wrap text-label text-ink-2 [overflow-wrap:anywhere]", !row.outcome && "leading-relaxed", long && !expanded && "line-clamp-[30]")}>
+      <DecisionContent text={row.detail ?? ""} mid={mid} />
+    </div>
+    {long && (expanded || clamp.cut) && <button type="button" className="touch-hit text-label text-accent-ink" aria-expanded={expanded} onClick={() => setExpanded((value) => !value)}>
+      {t(expanded ? "assistant-decisionrow.show_less" : "assistant-decisionrow.show_more")}
+    </button>}
+  </div>;
+}
 
 function LaterRow({ row, conversation }: { row: BriefRow; conversation: string }) {
   const [state, setState] = useState<Marking>("idle");

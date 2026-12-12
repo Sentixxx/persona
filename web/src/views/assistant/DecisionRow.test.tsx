@@ -18,7 +18,8 @@ import type { Todo, TodoAsk } from "../../lib/todos";
 import { DecisionRow } from "./DecisionRow";
 import { AssistantActionBar } from "./Tasks";
 import * as atoms from "../../ui/atoms";
-import { machineID, sessionID } from "../../lib/ids-wire";
+import { conversationID, machineID, sessionID } from "../../lib/ids-wire";
+import { decisionMachine } from "./DecisionContent";
 
 // where a click went as a page (set to Full page, #5096); the side panel says where it went otherwise (getPanel)
 const opened = () => location.pathname + location.search;
@@ -856,12 +857,92 @@ describe("a decision in the Needs you tray", () => {
     expect(row().querySelector("[data-decision-link]")).toBeNull();
   });
 
+  it("keeps a multiline explanation and provenance readable without an expand step", async () => {
+    ask = { ...decision, headline: "Proceed?", detail: "Review the screenshot.\n\nKeep all actions. ".repeat(12), follow_up_preview: "Send to the group", background: "Requested by the owner. ".repeat(12) };
+    await mount();
+    expect(row().querySelector("[data-decision-question]")!.textContent).toBe(ask.headline);
+    expect(row().querySelector("[data-decision-detail]")!.textContent).toBe(ask.detail);
+    expect(row().querySelector("[data-decision-follow-up]")!.textContent).toBe(ask.follow_up_preview);
+    expect(row().textContent).not.toContain(decision.question);
+    expect(row().querySelector("[data-decision-background]")!.className).not.toContain("line-clamp");
+    expect(row().querySelector("[data-decision-expand]")).toBeNull();
+  });
+
+  it("opens original-resolution previews without answering", async () => {
+    vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+    ask = { ...decision, question: "Review /evidence/release.png（then choose an option）." };
+    await mount();
+    const image = row().querySelector<HTMLImageElement>("[data-decision-question] img")!;
+    expect(image.getAttribute("loading")).toBe("eager");
+    const url = new URL(image.src);
+    expect(url.pathname).toBe("/api/v1/machines/demo/file/download");
+    expect(url.searchParams.get("path")).toBe("/evidence/release.png");
+    expect(url.searchParams.get("inline")).toBe("1");
+    expect(row().textContent).not.toContain("/evidence/");
+    expect(row().textContent).toContain("release.png");
+    await act(async () => image.closest("button")!.click());
+    await act(async () => vi.dynamicImportSettled());
+    expect(document.querySelector<HTMLImageElement>('[role="dialog"] img')?.src).toBe(image.src);
+    expect(posts).toHaveLength(0);
+  });
+
+  it("uses the source conversation for an attached image and preserves the quoted comparison", async () => {
+    const message = "[Image attached: /evidence/source.png]\n> Comment 1\n> Selected text:\n> > Keep x > 2.\n\nPlease check the caption.";
+    ask = { ...decision, from: { conversation: conversationID("main-chat"), at, message }, background: `From the main conversation: “${message}”` };
+    await mount();
+    const background = row().querySelector("[data-decision-background]")!;
+    expect(background.textContent).toContain("Keep x > 2.");
+    expect(background.textContent).toContain("Please check the caption.");
+    expect(background.textContent).not.toMatch(/Image attached|Comment 1|Selected text|\/evidence\//);
+    expect(background.querySelector("img")?.src).toContain("/machines/main-node/file/download");
+    expect(posts).toHaveLength(0);
+  });
+
+  it("never loads an unknown source image from the executor", async () => {
+    const message = "[Image attached: /evidence/source.png]";
+    ask = { ...decision, from: { conversation: conversationID("unknown-source"), at, message }, background: message };
+    await mount();
+    expect(row().querySelector("[data-decision-background] img")).toBeNull();
+    expect(row().textContent).toContain("source.png");
+    expect(posts).toHaveLength(0);
+  });
+
+  it("only associates screenshots with a single machine at the time of the review", async () => {
+    await mount();
+    const agent = todo.agents![0];
+    expect(decisionMachine([agent, { ...agent, machine_id: "another" }], at)).toBeUndefined();
+    expect(decisionMachine([{ ...agent, released_at: "2026-11-10T07:59:59Z" }], at)).toBeUndefined();
+    expect(decisionMachine([{ ...agent, linked_at: "2026-11-10T08:00:00.000000001Z" }], at)).toBeUndefined();
+    expect(decisionMachine([agent], "unknown")).toBeUndefined();
+  });
+
+  it("allows a failed image to retry without answering", async () => {
+    ask = { ...decision, question: "Review /evidence/release.png." };
+    await mount();
+    const question = row().querySelector("[data-decision-question]")!;
+    await act(async () => question.querySelector("img")!.dispatchEvent(new Event("error")));
+    const retry = question.querySelector("button")!;
+    expect(retry.textContent).toContain(t("ui-replyimages.retry"));
+    await act(async () => retry.click());
+    expect(question.querySelector("img")!.src).toContain("retry=1");
+    expect(posts).toHaveLength(0);
+  });
+
+  it("preserves literal examples and dollar replacement sequences when unpacking comments", async () => {
+    const message = "> Comment 1 > Selected text: > > Keep $& and $` as written.";
+    const question = "Explain why Comment 1 and Selected text: are literal examples here.";
+    ask = { ...decision, question, from: { at, message }, background: `Source: “${message}”` };
+    await mount();
+    expect(row().querySelector("[data-decision-background]")!.textContent).toContain("Keep $& and $` as written.");
+    expect(row().querySelector("[data-decision-question]")!.textContent).toBe(question);
+  });
+
   it("shows an expand/collapse toggle when question, background, or option text overflows and removes clamping when expanded", async () => {
-    const longQuestion = "Line 1: " + "a".repeat(160) + "\n\nLine 2: " + "b".repeat(160);
+    const longQuestion = "Line 1: " + "a".repeat(1200) + "\n\nLine 2: " + "b".repeat(1200);
     ask = {
       ...decision,
       question: longQuestion,
-      background: "Long background ".repeat(20),
+      background: "Long background ".repeat(150),
       options: [
         { label: "Ship now", leads_to: "Detailed consequence ".repeat(20) },
         { label: "Hold", leads_to: "Waits for another review cycle." },
@@ -890,20 +971,20 @@ describe("a decision in the Needs you tray", () => {
       expect(toggle).not.toBeNull();
       expect(toggle.getAttribute("aria-expanded")).toBe("false");
       expect(toggle.textContent).toBe(t("assistant-decisionrow.show_more"));
-      expect(questionEl.className).toContain("line-clamp-5");
-      expect(bgEl.className).toContain("line-clamp-2");
+      expect(questionEl.className).toContain("line-clamp-[30]");
+      expect(bgEl.className).toContain("line-clamp-[30]");
       expect(leadsEl.className).toContain("line-clamp-2");
 
       act(() => toggle.click());
       expect(toggle.getAttribute("aria-expanded")).toBe("true");
       expect(toggle.textContent).toBe(t("assistant-decisionrow.show_less"));
-      expect(questionEl.className).not.toContain("line-clamp-5");
-      expect(bgEl.className).not.toContain("line-clamp-2");
+      expect(questionEl.className).not.toContain("line-clamp");
+      expect(bgEl.className).not.toContain("line-clamp");
       expect(leadsEl.className).not.toContain("line-clamp-2");
 
       act(() => toggle.click());
       expect(toggle.getAttribute("aria-expanded")).toBe("false");
-      expect(questionEl.className).toContain("line-clamp-5");
+      expect(questionEl.className).toContain("line-clamp-[30]");
       expect(posts).toHaveLength(0);
     } finally {
       if (origScrollHeight) Object.defineProperty(HTMLElement.prototype, "scrollHeight", origScrollHeight);

@@ -85,8 +85,8 @@ describe("To verify (user_check) visual layering and one-click Pass", () => {
         origin: conversation,
         created_at: at,
         updated_at: at,
-        agents: [{ machine_id: "m", session_id: "s1", linked_at: at }],
-        supervision: { supervisor: "lead-a", state: "user_check", reviews: [{ at, verdict: "accepted", note: "Summary verified" }] },
+        agents: [{ machine_id: "m", session_id: "s1", linked_at: at }, { machine_id: "later", session_id: "s2", linked_at: new Date(Date.parse(at) + 1000).toISOString() }],
+        supervision: { supervisor: "lead-a", state: "user_check", reviews: [{ at, verdict: "accepted", note: "Summary verified\n/evidence/report.png" }] },
         view: { phase: "ready", section: "just_finished", reason: "finished_unseen", rank: 0 },
       },
       {
@@ -139,6 +139,7 @@ describe("To verify (user_check) visual layering and one-click Pass", () => {
 
     // Expand uc-no-ask -> VerifyPassRow one-click Pass button
     await act(async () => { rows[1].click(); });
+    expect(tray.querySelector<HTMLImageElement>('[data-verify-pass-row="uc-no-ask"] img')?.src).toContain("/machines/m/file/download");
     const passBtn = [...tray.querySelectorAll<HTMLButtonElement>('[data-verify-pass-row="uc-no-ask"] [data-verify-pass-actions] button')].find((b) => b.textContent === t("assistant-tasks.verify_pass"));
     expect(passBtn).toBeTruthy();
     await act(async () => passBtn!.click());
