@@ -139,7 +139,8 @@ export function approvalImpact(ix: Interaction): Impact {
   if (/(^|_)(push|push_files)($|_)/.test(name)) return "push";
   if (/(^|_)deploy($|_)/.test(name)) return "deploy";
   if (/(^|_)publish($|_)/.test(name)) return "publish";
-  if (/(^|_)(send|reply|forward|comment|post_message)($|_)/.test(name)) return "send";
+  const localTerminalInput = !ix.mcp_server_name && !ix.mcp_config_source && /^(send_command_input|send_input)$/i.test(tool.trim());
+  if (!localTerminalInput && /(^|_)(send|reply|forward|comment|post_message)($|_)/.test(name)) return "send";
   return "unknown";
 }
 

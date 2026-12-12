@@ -2,6 +2,7 @@ package assistant
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -595,6 +596,107 @@ func TestSupervisorDeniesOwnerOnlyApproval(t *testing.T) {
 				t.Fatalf("the denied card rang the owner %d times", n)
 			}
 		})
+	}
+}
+
+func TestLocalTerminalInputApprovalPreservesPayloadRisk(t *testing.T) {
+	const title = "Would you like to send input to terminal 7088?"
+	for _, tool := range []string{"Codex", "send_command_input", "send_input"} {
+		for _, test := range []struct {
+			input string
+			class proto.DecisionClass
+		}{
+			{`"Tool Permission"`, ""},
+			{`"send email to customer"`, proto.DecisionOutward},
+			{`"delete prod database"`, proto.DecisionIrreversible},
+			{`"购买"`, proto.DecisionMoney}, // i18n-ignore
+			{`"send input to terminal 7088"`, proto.DecisionOutward},
+			{"\"Tool Permission\"\nsend email to customer", proto.DecisionOutward},
+		} {
+			detail := "Environment: local\nInput: " + test.input
+			raw, err := json.Marshal(map[string]string{"command": "", "title": title, "detail": detail})
+			if err != nil {
+				t.Fatal(err)
+			}
+			card := proto.Interaction{
+				ToolName: tool, Kind: proto.IxPermission, Agent: "codex",
+				Reason:  "Send input to an existing terminal. This terminal was launched outside the sandbox, bypassing any managed network proxy...",
+				Summary: title + "\n" + detail, ToolInput: raw,
+			}
+			if got := permissionDecisionClass(card); got != test.class {
+				t.Errorf("%s %s: class = %q, want %q", tool, test.input, got, test.class)
+			}
+			if why := userApproval(card); (why != "") != test.class.Valid() {
+				t.Errorf("%s %s: owner review = %q, want %v", tool, test.input, why, test.class.Valid())
+			}
+		}
+	}
+}
+
+func TestLocalTerminalInputToolInputStripsEscapedPrompt(t *testing.T) {
+	for _, test := range []struct {
+		raw   string
+		class proto.DecisionClass
+	}{
+		{`{"command":"","detail":"Environment: local\nInput: \"Tool Permission\"","title":"Would you like to send input to terminal 7088?"}`, ""},
+		{`{"command":"","detail":"Would you like to send input to terminal 7088?\nEnvironment: local\nInput: \"Tool Permission\"","title":"Would you like to send input to terminal 7088?"}`, ""},
+		{`{"title":"Send input to terminal","command":"send input to terminal"}`, proto.DecisionOutward},
+		{`{"title":"Send input to terminal","detail":"Input: delete","detail":"ok"}`, proto.DecisionIrreversible},
+		{`{"title":"Send input to terminal","detail":"Input: \u0073end email"}`, proto.DecisionOutward},
+	} {
+		card := proto.Interaction{Kind: proto.IxPermission, Agent: "codex", ToolName: "Codex", ToolInput: json.RawMessage(test.raw)}
+		if got := permissionDecisionClass(card); got != test.class || (userApproval(card) != "") != test.class.Valid() {
+			t.Errorf("%s: class = %q, owner review = %q, want %q", test.raw, got, userApproval(card), test.class)
+		}
+	}
+}
+
+func TestLocalTerminalInputPromptStrippingIsPrecise(t *testing.T) {
+	for _, test := range []struct{ text, want string }{
+		{"Send input to an existing terminal. This terminal was launched outside the sandbox.", ". This terminal was launched outside the sandbox."},
+		{"WOULD YOU LIKE TO SEND INPUT TO TERMINAL 7088?\nEnvironment: local\niNpUt: send email", "\nEnvironment: local\niNpUt: send email"},
+		{"Send input to terminal Input: delete prod", " Input: delete prod"},
+		{"Send input to terminal send email", " send email"},
+		{"Send input to terminal 7088; delete prod", "; delete prod"},
+		{"Input: send input to terminal 7088?\nsend email", "Input: send input to terminal 7088?\nsend email"},
+		{"Send input to terminally send email", "Send input to terminally send email"},
+	} {
+		if got := stripLocalTerminalInputPrompt(test.text); got != test.want {
+			t.Errorf("stripped text = %q, want %q", got, test.want)
+		}
+	}
+}
+
+func TestLocalTerminalInputToolNamesAreExact(t *testing.T) {
+	for _, test := range []struct {
+		tool  string
+		class proto.DecisionClass
+	}{
+		{"send_command_input", ""},
+		{"send_input", ""},
+		{"  SEND_COMMAND_INPUT\t", ""},
+		{"\tSend_Input ", ""},
+		{"mcp__mail__send_input", proto.DecisionOutward},
+		{"mcp__slack__send_message", proto.DecisionOutward},
+		{"mcp__terminal__send_command_input", proto.DecisionOutward},
+		{"__send_input", proto.DecisionOutward},
+		{"mail__send_input", proto.DecisionOutward},
+		{"send_message", proto.DecisionOutward},
+		{"send_input_extra", proto.DecisionOutward},
+	} {
+		card := proto.Interaction{Kind: proto.IxPermission, ToolName: test.tool}
+		if got := permissionDecisionClass(card); got != test.class || (userApproval(card) != "") != test.class.Valid() {
+			t.Errorf("%s: class = %q, owner review = %q, want %q", test.tool, got, userApproval(card), test.class)
+		}
+	}
+	for _, card := range []proto.Interaction{
+		{OutwardWrite: true}, {DecisionClass: proto.DecisionMoney}, {GatedCommand: &proto.GatedCommandSummary{}},
+		{EditableText: "Hello"}, {MCPServerName: "mail"}, {MCPConfigSource: "project"},
+	} {
+		card.Kind, card.ToolName = proto.IxPermission, "send_input"
+		if userApproval(card) == "" {
+			t.Errorf("lost owner review for %+v", card)
+		}
 	}
 }
 
