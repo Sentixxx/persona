@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // msgRow is one message as the queries select it.
@@ -164,7 +165,11 @@ WHERE j.chat_id = %d AND m.associated_message_type = 0%s ORDER BY j.message_date
 	if err != nil {
 		return imMessagesPage{}, err
 	}
-	replied, err := r.replied(ctx, threads)
+	var mask func(string) string
+	if keep == KeepContacts {
+		mask = maskTruncatedReply
+	}
+	replied, err := r.replied(ctx, threads, mask)
 	if err != nil {
 		return imMessagesPage{}, err
 	}
@@ -303,8 +308,17 @@ func guidLike(s string) bool {
 	return true
 }
 
+const replyPreviewRunes = 40
+
+func maskTruncatedReply(text string) string {
+	if utf8.RuneCountInString(text) > replyPreviewRunes {
+		return MaskCodes(text)
+	}
+	return text
+}
+
 // replied are the starts of the messages that others answer in a thread, by guid.
-func (r *imReader) replied(ctx context.Context, guids []string) (map[string]string, error) {
+func (r *imReader) replied(ctx context.Context, guids []string, mask func(string) string) (map[string]string, error) {
 	out := map[string]string{}
 	var quoted []string
 	for _, g := range guids {
@@ -324,8 +338,11 @@ func (r *imReader) replied(ctx context.Context, guids []string) (map[string]stri
 		if !ok || text == "" {
 			continue
 		}
-		if r := []rune(text); len(r) > 40 {
-			text = string(r[:40]) + "…"
+		if mask != nil {
+			text = mask(text)
+		}
+		if r := []rune(text); len(r) > replyPreviewRunes {
+			text = string(r[:replyPreviewRunes]) + "…"
 		}
 		out[m.GUID] = text
 	}

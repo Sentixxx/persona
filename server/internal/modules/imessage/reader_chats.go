@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // chatRow is one row of Messages' chat table with its newest message's date.
@@ -153,7 +154,7 @@ func (r *imReader) Chats(ctx context.Context, limit int, before, keep string) (i
 		}
 		if p, ok := previews[i]; ok {
 			c.FromMe = p.FromMe == 1
-			c.Preview = preview(p, names, handles, files[p.RowID], c.Group)
+			c.Preview = preview(p, names, handles, files[p.RowID], c.Group, keep == KeepContacts)
 		}
 		c.Unread = unread[i]
 		out.Chats = append(out.Chats, c)
@@ -301,7 +302,7 @@ func previewHandles(rows map[int]msgRow) []int64 {
 }
 
 // preview is one line for the list: the text, or what the message is.
-func preview(m msgRow, names *contacts, handles map[int64]string, files []imAttachment, group bool) string {
+func preview(m msgRow, names *contacts, handles map[int64]string, files []imAttachment, group, maskTruncated bool) string {
 	msg := message(m, names, handles, files)
 	text := msg.Text
 	switch {
@@ -312,13 +313,19 @@ func preview(m msgRow, names *contacts, handles map[int64]string, files []imAtta
 	case text == "" && len(msg.Attachments) > 0:
 		text = msg.Attachments[0].placeholder()
 	}
+	prefix := ""
 	if group && msg.Kind == "message" && !msg.FromMe && msg.Sender != nil {
-		text = msg.Sender.shown() + "：" + text
+		prefix = msg.Sender.shown() + "："
 	}
-	if r := []rune(text); len(r) > 80 {
-		text = string(r[:80]) + "…"
+	if utf8.RuneCountInString(prefix)+utf8.RuneCountInString(text) > 80 {
+		if maskTruncated {
+			text = MaskCodes(text)
+		}
+		if r := []rune(prefix + text); len(r) > 80 {
+			return string(r[:80]) + "…"
+		}
 	}
-	return text
+	return prefix + text
 }
 
 func (a imAttachment) placeholder() string {

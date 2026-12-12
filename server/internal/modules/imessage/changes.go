@@ -164,7 +164,7 @@ ORDER BY m.ROWID, j.chat_id LIMIT %d`, start, limit+1, limit, msgColumns, limit,
 	if err != nil {
 		return imChangesPage{}, err
 	}
-	replied, err := r.replied(ctx, threads)
+	replied, err := r.replied(ctx, threads, MaskCodes)
 	if err != nil {
 		return imChangesPage{}, err
 	}
@@ -177,7 +177,7 @@ ORDER BY m.ROWID, j.chat_id LIMIT %d`, start, limit+1, limit, msgColumns, limit,
 		for _, m := range grouped[cv.id] {
 			msg := message(m, names, handles, files[m.RowID])
 			if t := str(m.Thread); t != "" {
-				msg.ReplyTo = MaskCodes(replied[t])
+				msg.ReplyTo = replied[t]
 			}
 			msg.Text = MaskCodes(msg.Text)
 			b.Messages = append(b.Messages, msg)
