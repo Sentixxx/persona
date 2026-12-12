@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/url"
 	"slices"
 	"sort"
 	"strings"
@@ -202,7 +203,9 @@ type healthRecheck struct {
 func healthKey(machine, launcher string) string { return machine + "/" + launcher }
 
 // channelHealthKey is the canonical primary key for health records: (machine, channel).
-func channelHealthKey(machine, channel string) string { return machine + "\x00" + channel }
+func channelHealthKey(machine, channel string) string {
+	return url.PathEscape(machine) + "|" + url.PathEscape(channel)
+}
 
 // healthTarget resolves a launcher name or canonical channel ID to its channel identity and protocol metadata.
 type healthTarget struct {
@@ -370,8 +373,10 @@ func normalizeNativeAuthRecord(r *LauncherHealth) bool {
 	return true
 }
 
-func healthRecordSortKey(r LauncherHealth) string {
-	return channelHealthKey(r.Machine, cmp.Or(r.Channel, r.Launcher)) + "\x00" + r.Launcher
+func compareHealthRecords(left, right LauncherHealth) int {
+	return cmp.Or(cmp.Compare(left.Machine, right.Machine),
+		cmp.Compare(cmp.Or(left.Channel, left.Launcher), cmp.Or(right.Channel, right.Launcher)),
+		cmp.Compare(left.Launcher, right.Launcher))
 }
 
 func findEndpointIndex(eps []assistantwire.EndpointHealth, p proto.WireProtocol) int {
@@ -452,7 +457,7 @@ func (s *Service) healthLoadLocked(ctx context.Context) {
 			return // read again next time
 		}
 	}
-	migrated := false
+	migrated := stored.sanitize()
 	for i := range stored.Records {
 		r := stored.Records[i]
 		hadChannel := r.Channel != "" && r.ChannelKind != ""
@@ -510,9 +515,7 @@ func (s *Service) healthSaveLocked(ctx context.Context) {
 	for _, r := range b.recs {
 		out.Records = append(out.Records, *r)
 	}
-	sort.Slice(out.Records, func(i, j int) bool {
-		return healthRecordSortKey(out.Records[i]) < healthRecordSortKey(out.Records[j])
-	})
+	slices.SortFunc(out.Records, compareHealthRecords)
 	for _, limit := range b.quotaLimits {
 		if limit.Reset.After(time.Now()) {
 			out.QuotaLimits = append(out.QuotaLimits, limit)
@@ -537,6 +540,7 @@ func (s *Service) healthSaveLocked(ctx context.Context) {
 	// Bounded: b.mu is held, and every start waits for it; the records stay in memory either way (#5467).
 	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), historyTimeout)
 	defer cancel()
+	out.sanitize()
 	if err := st.PutSetting(wctx, launchersHealthKey, out); err != nil {
 		s.logf("launcher health: save: %v", err)
 	}
@@ -576,9 +580,7 @@ func (s *Service) healthRecordsFor(ctx context.Context, state, machine, channel 
 		out = append(out, cleanHealth(rec))
 	}
 	b.mu.Unlock()
-	sort.Slice(out, func(i, j int) bool {
-		return healthRecordSortKey(out[i]) < healthRecordSortKey(out[j])
-	})
+	slices.SortFunc(out, compareHealthRecords)
 	return out
 }
 

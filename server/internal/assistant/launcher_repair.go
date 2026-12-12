@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/textfmt"
 )
 
 // Repairing launchers (docs/server/launcher-health.md "Automatic repair"): one round at a time per machine, since its launchers
@@ -63,9 +64,9 @@ func (s *Service) repairMachine(ctx context.Context, d Device, cfg healthConfig,
 		rctx, cancel := context.WithTimeout(ctx, 6*time.Minute)
 		err := s.call(rctx, d.ID, assistantwire.DeviceLaunchersRepair, map[string]any{"name": outdated[0], "action": launcherRepairUpgrade}, &res)
 		cancel()
-		fixed := LauncherFixed{Action: launcherRepairUpgrade, At: time.Now().UTC(), OK: err == nil && res.OK, Output: res.Output}
+		fixed := LauncherFixed{Action: launcherRepairUpgrade, At: time.Now().UTC(), OK: err == nil && res.OK, Output: textfmt.StripTerminalEscapes(res.Output)}
 		if err != nil {
-			fixed.Output = clip(oneLine(err.Error()), 400) // an older node has no launchers.repair
+			fixed.Output = clip(oneLine(textfmt.StripTerminalEscapes(err.Error())), 400)
 		}
 		s.logf("launcher health: %s: updated the CLI: ok=%v %s", d.ID, fixed.OK, clip(fixed.Output, 160))
 		for _, name := range outdated {
@@ -220,7 +221,7 @@ func (s *Service) followRepairs(ctx context.Context, cfg healthConfig) {
 		}
 		said := ""
 		if found && strings.TrimSpace(c.LastText) != "" {
-			said = "; the repair agent said: " + clip(oneLine(c.LastText), 300)
+			said = "; the repair agent said: " + clip(oneLine(textfmt.StripTerminalEscapes(c.LastText)), 300)
 		}
 		d, ok := s.device(ctx, rep.Machine)
 		if !ok || !d.Reachable {
