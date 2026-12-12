@@ -320,7 +320,7 @@ func extractTodoHandoffTranscript(items []proto.Item) (files, commands, failed [
 			speaker := "user"
 			if it.From != "" {
 				speaker = "agent:" + clip(oneLine(it.From), 40)
-			} else if prompts.ParseInjected(it.Text) != nil {
+			} else if prompts.ItemSource(it) != nil || prompts.ParseInjected(it.Text) != nil {
 				speaker = "persona"
 			}
 			turns = append(turns, prompts.TodoContextTurn{Speaker: speaker, Text: txt})

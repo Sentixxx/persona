@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/transcript"
@@ -459,7 +460,7 @@ func isRewindSnapshotUserItem(it proto.Item) bool {
 	if it.Queued || it.Wake || it.From != "" || it.Injected != nil || it.Task != nil {
 		return false
 	}
-	if it.Source != nil {
+	if it.Source != nil || prompts.ItemSource(it) != nil {
 		return false
 	}
 	return true

@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -43,7 +44,7 @@ func nativeLoopStart(items []proto.Item) proto.Item {
 			sawEnd = true
 		case it.NativeLoopID != "":
 			return it
-		case it.Wake, it.Kind == proto.KindText && it.Role == "user":
+		case it.Wake, it.Kind == proto.KindText && it.Role == "user" && prompts.ItemSource(it) == nil:
 			return proto.Item{} // a different wake or input superseded the scheduled check
 		}
 	}

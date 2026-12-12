@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/extmgr"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/nodeproto"
+	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/transcript"
@@ -281,7 +282,7 @@ func (s *Service) handoffUserTurn(ctx context.Context, machine, self string) boo
 		if it.Role != "user" || it.Kind == proto.KindToolResult || it.ToolUseID != "" { // a tool's result (its pictures too)
 			continue
 		}
-		if it.Source != nil || it.Injected != nil || it.From != "" || it.Task != nil || it.Wake {
+		if externalHandoffItem(it) {
 			return false
 		}
 		words := it.Text
@@ -293,6 +294,14 @@ func (s *Service) handoffUserTurn(ctx context.Context, machine, self string) boo
 		}
 	}
 	return true
+}
+
+func externalHandoffItem(item proto.Item) bool {
+	if item.Source != nil || item.Injected != nil || item.From != "" || item.Task != nil || item.Wake || prompts.ItemSource(item) != nil {
+		return true
+	}
+	item.ClientMsgID = ""
+	return prompts.ItemSource(item) != nil
 }
 
 // handoffTurnMost is the most items the node gives for one turn (node.go's page cap): a turn that long is not read.
