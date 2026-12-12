@@ -261,7 +261,7 @@ export function BriefCard({ item }: { item: FeedItem }) {
         {past === 0 && <div className="py-1 text-meta text-ink-2">{t("assistant-brief.none")}</div>}
         {body.failed.map((x) => (
           <div key={`${x.kind}-${x.id}-${x.at}`} className="flex items-start gap-2 py-1 text-meta" data-brief-row="failed">
-            <Icon name="stop" size={11} className="mt-1.5 shrink-0 text-attention" />
+            <Icon name="warning" size={11} className="mt-1.5 shrink-0 text-red" />
             <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
               <span className="font-medium">{x.title}</span> · {t(failedKey(x), { time: clock(x.at) })}
               {x.why && <span className="text-ink-2"> — {x.why}</span>}
@@ -269,12 +269,13 @@ export function BriefCard({ item }: { item: FeedItem }) {
           </div>
         ))}
         {body.done.map((x) => (
-          <div key={x.id} className="flex items-start gap-2 py-1 text-meta" data-brief-row="done">
+          <button key={x.id} type="button" className="flex w-full items-start gap-2 py-1 text-left text-meta hover:text-accent" data-brief-row="done" title={t("assistant-brief.open_row", { title: x.title })} onClick={() => openTask(x.id)}>
             <Icon name="check" size={12} className="mt-1 shrink-0 text-green" />
-            <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+            <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
               <span className="font-medium">{x.title}</span> · {clock(x.at)}
-            </div>
-          </div>
+            </span>
+            <Icon name="chevronRight" size={12} className="mt-1 shrink-0 text-ink-3" />
+          </button>
         ))}
         <More n={body.done_total + body.failed_total - past} />
       </Section>

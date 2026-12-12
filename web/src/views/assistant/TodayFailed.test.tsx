@@ -34,6 +34,8 @@ describe("the 今天 card's row for what did not go through", () => {
     const html = card({ date: now, failed: [task], failed_total: 1 });
     expect(html).toContain("未成功：设置页按钮对齐");
     expect(html).toContain(`未能启动 · ${time} — rpc: connection closed`);
+    expect(html).toContain("text-red");
+    expect(html).not.toContain("text-attention");
     expect(html).toContain("查看");
   });
 
