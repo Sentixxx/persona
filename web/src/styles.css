@@ -341,6 +341,7 @@
   --radius-control: 8px;
   --radius-card: 14px;
   --radius-nav-preview: 16px;
+  --radius-row: 7px;
 
   --ease-out-strong: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-spring: cubic-bezier(0.22, 1.16, 0.36, 1);

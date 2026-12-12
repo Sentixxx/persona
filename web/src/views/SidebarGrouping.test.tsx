@@ -2,6 +2,7 @@
 // The Agents block's grouping (#2812) against the store: By to-do waits for the first GET /todos instead of drawing every
 // agent under No to-do and moving it, and a hub without todos hides To-dos and shows By machine while keeping the choice.
 import { act } from "react";
+import { SidebarSegments } from "./SidebarSegments";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -101,6 +102,27 @@ afterEach(() => {
   resetAgentListFilters();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+});
+
+describe("sidebar segments", () => {
+  it("moves focus and selection together for grouping and quick filters", () => {
+    const options = [{ key: "all", label: "All" }, { key: "working", label: "Running", count: 3 }];
+    for (const filters of [false, true]) {
+      const draw = (selection: string) => root.render(<SidebarSegments options={options} selection={selection} onChoose={draw} filters={filters} compact={filters} />);
+      act(() => draw("all"));
+      const buttons = [...host.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
+      expect(buttons[1].getAttribute("aria-label")).toBe("Running 3");
+      expect(buttons.map((button) => button.tabIndex)).toEqual([0, -1]);
+      buttons[0].focus();
+      for (const [key, index] of [["ArrowLeft", 1], ["ArrowRight", 0], ["End", 1], ["Home", 0]] as const) {
+        act(() => { document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true })); });
+        expect(document.activeElement).toBe(buttons[index]);
+        expect(buttons[index].dataset.selected).toBe("true");
+        expect(buttons[index].getAttribute("aria-checked")).toBe("true");
+        expect(buttons[index].tabIndex).toBe(0);
+      }
+    }
+  });
 });
 
 describe("按待办 before the todos have loaded", () => {

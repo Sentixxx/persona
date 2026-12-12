@@ -49,6 +49,7 @@ import { AgentRowMenu, MarkSeenDialog as MarkSeenDialogContent } from "./AgentMe
 import { DeleteSessionDialog, RenameDialog } from "./chat/SessionDialogs";
 import { lazyDialog } from "./LazyOverlay";
 import { CURRENT_ROW, GroupCount, Section, SidebarGroup, type GoFn, type RegFn } from "./SidebarParts";
+import { SidebarSegments } from "./SidebarSegments";
 import { sidebarRowHover } from "./SidebarRowHover";
 import { NavRow } from "./SidebarRows";
 import { ShowMoreRow } from "./SidebarSection";
@@ -522,7 +523,7 @@ const LiveTreeNode = memo(function LiveTreeNode({
         onMouseEnter={() => hover(rowK)}
         onMouseLeave={() => hover(null)}
         className={cx(
-          "group/row relative z-10 flex min-w-0 items-start rounded-[7px] transition-colors",
+          "group/row relative z-10 flex min-w-0 items-start rounded-row transition-colors",
           isActive && CURRENT_ROW,
         )}
       >
@@ -534,7 +535,7 @@ const LiveTreeNode = memo(function LiveTreeNode({
           onFocus={() => hover(rowK)}
           onBlur={() => hover(null)}
           aria-current={isActive ? "page" : undefined}
-          className="relative flex min-w-0 flex-1 items-start gap-2 rounded-[7px] py-1.5 pl-2 pr-1 sidebar-row transition-transform duration-150 active:scale-[0.98] [@media(pointer:coarse)]:min-h-11"
+          className="relative flex min-w-0 flex-1 items-start gap-2 rounded-row py-1.5 pl-2 pr-1 sidebar-row transition-transform duration-150 active:scale-[0.98] [@media(pointer:coarse)]:min-h-11"
         >
           <span className="mt-[1px] flex shrink-0 items-center gap-1.5">
             <CodingAgentAvatar session={avatarSession} size={16} markSize={15} ring="canvas" machine={machineObj} decorative />
@@ -1307,62 +1308,9 @@ export const SidebarLiveSessions = memo(function SidebarLiveSessions({
 
             <Collapse open={!blockFolded} sidebarFold>
               <div inert={blockFolded || undefined}>
-                <div
-                  role="radiogroup"
-                  aria-label={t("sidebar.grouping_header")}
-                  className="mt-1 mx-0.5 flex gap-0.5 rounded-full bg-inset p-0.5 shadow-hairline"
-                >
-                  {groupings.map((g) => {
-                    const on = g.key === grouping;
-                    return (
-                      <button
-                        key={g.key}
-                        type="button"
-                        role="radio"
-                        aria-checked={on}
-                        onClick={() => chooseGrouping(g.key)}
-                        className={cx(
-                          "touch-hit relative z-10 flex h-5.5 min-w-0 flex-auto items-center justify-center whitespace-nowrap rounded-full px-1.5 text-[11px] transition-[background-color,color,box-shadow] duration-150",
-                          on ? "bg-surface font-medium text-ink shadow-btn" : "text-ink-2 hover:bg-hover hover:text-ink",
-                        )}
-                      >
-                        <span className="truncate">{g.label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-
+                <SidebarSegments compact options={groupings} selection={grouping} onChoose={chooseGrouping} />
                 {visibleFilterChips.length > 1 && (
-                  <div
-                    role="radiogroup"
-                    aria-label={t("sidebar.quick_filters")}
-                    className="mt-1 flex flex-wrap gap-0.5 px-0.5"
-                  >
-                    {visibleFilterChips.map((chip) => {
-                      const on = chip.key === filter;
-                      return (
-                        <button
-                          key={chip.key}
-                          type="button"
-                          role="radio"
-                          aria-checked={on}
-                          aria-label={chip.count === undefined ? chip.label : `${chip.label} ${chip.count}`}
-                          onClick={() => chooseFilter(chip.key)}
-                          className={cx(
-                            "touch-hit relative z-10 flex h-5.5 items-center gap-1 whitespace-nowrap rounded-full px-1.5 text-[11px] transition-[background-color,color,box-shadow] duration-150",
-                            on ? "bg-surface font-medium text-ink shadow-btn" : "text-ink-2 hover:bg-hover hover:text-ink",
-                          )}
-                        >
-                          {chip.state && <StatusMark state={chip.state} size="sm" label={false} />}
-                          {chip.icon && <Icon name={chip.icon} size={10} stroke={2} className="shrink-0 text-ink-3" />}
-                          <span>{chip.label}</span>
-                          {chip.count !== undefined && (
-                            <span className={cx("tabular-nums", on ? "text-ink-2" : "text-ink-3")}>{chip.count}</span>
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
+                  <SidebarSegments compact filters options={visibleFilterChips} selection={filter} onChoose={chooseFilter} />
                 )}
               </div>
             </Collapse>
@@ -1379,7 +1327,7 @@ export const SidebarLiveSessions = memo(function SidebarLiveSessions({
                 <button
                   type="button"
                   onClick={() => setConfirmSeen(unreadSessions)}
-                  className="relative z-10 mt-1 flex w-full items-center gap-2 rounded-[7px] px-2 sidebar-row text-left transition-[background-color,transform] duration-100 hover:bg-hover active:scale-[0.98] [@media(pointer:coarse)]:min-h-11"
+                  className="relative z-10 mt-1 flex w-full items-center gap-2 rounded-row px-2 sidebar-row text-left transition-[background-color,transform] duration-100 hover:bg-hover active:scale-[0.98] [@media(pointer:coarse)]:min-h-11"
                 >
                   <span className="flex size-3.5 shrink-0 items-center justify-center text-green">
                     <Icon name="check" size={13} stroke={2.4} />
@@ -1577,7 +1525,7 @@ export const SidebarLiveSessions = memo(function SidebarLiveSessions({
                 <button
                   type="button"
                   onClick={openWorkbench}
-                  className="relative z-10 mt-0.5 flex w-full items-center justify-between rounded-[7px] px-2 py-1 text-[11px] text-ink-3 transition-colors hover:bg-hover hover:text-ink [@media(pointer:coarse)]:min-h-11"
+                  className="relative z-10 mt-0.5 flex w-full items-center justify-between rounded-row px-2 py-1 text-[11px] text-ink-3 transition-colors hover:bg-hover hover:text-ink [@media(pointer:coarse)]:min-h-11"
                 >
                   <span>{t("sidebar.live_open_workbench")}</span>
                   <span className="font-mono text-[10px] tabular-nums">{totalCount} →</span>

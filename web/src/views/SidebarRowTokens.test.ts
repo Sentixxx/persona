@@ -9,9 +9,15 @@ const sidebar = ["./Sidebar.tsx", "./SidebarParts.tsx", "./SidebarRows.tsx", "./
 const css = source("../styles.css");
 
 // A sidebar row: a full-width rounded row with the sidebar's horizontal inset.
-const rowClasses = [...sidebar.matchAll(/"([^"]*\brounded-\[7px\] px-2\b[^"]*)"/g)].map((m) => m[1]);
+const rowClasses = [...sidebar.matchAll(/"([^"]*\brounded-row px-2\b[^"]*)"/g)].map((match) => match[1]);
 
 describe("sidebar row tokens", () => {
+  it("shares the named row corner with highlights and live session rows", () => {
+    expect(css).toContain("--radius-row: 7px;");
+    expect(sidebar).toMatch(/data-glide className="[^"]*rounded-row\b/);
+    expect(sidebar + source("./SidebarLiveSessions.tsx") + source("./SidebarSection.tsx")).not.toContain("rounded-[7px]");
+  });
+
   it("the row height token is the desktop sidebar's 32px", () => {
     expect(css).toMatch(/:root \{ --sidebar-row: 32px;/);
     expect(css).toMatch(/@utility sidebar-row \{[^}]*min-height: var\(--sidebar-row\)/);
