@@ -265,14 +265,20 @@ func projectShareBytes(ctx context.Context, data []byte, source, incarnation str
 			continue
 		}
 		e := r.entry
-		if r.human {
-			var texts []string
-			for _, b := range r.blocks {
-				if b.Type == "text" {
-					texts = append(texts, b.Text)
+		var input string
+		if r.human || e.Type == "user" {
+			var relay bool
+			input, relay = sharePersonaInput(r)
+			if relay {
+				if !finish() {
+					return deny("source_limit")
 				}
+				omission("relayed_turn")
+				continue
 			}
-			text, err := SanitizeShareText(strings.Join(texts, "\n"))
+		}
+		if r.human {
+			text, err := SanitizeShareText(input)
 			if err != nil {
 				omission("component_limit")
 			} else if text != "" {
