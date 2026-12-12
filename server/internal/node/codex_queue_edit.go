@@ -39,7 +39,7 @@ func (n *Node) editCodexQueue(ctx context.Context, id string, keep []int, expect
 		return nil, routeUnavailable(route)
 	}
 	source, known := n.codexSource(id)
-	if !known || c.wire == nil || thread.id == "" || thread.id != source.thread || thread.parent != "" || thread.archived {
+	if !known || !ownerCanEditQueue(c, thread, source.thread) {
 		return nil, refusal("queue_edit_unsupported", "This Codex conversation has no writable app-server queue.", nil)
 	}
 	_, entries, err := codexQueueListAll(ctx, c, thread.id)
@@ -62,7 +62,7 @@ func (n *Node) editCodexQueue(ctx context.Context, id string, keep []int, expect
 		return nil, refusal("queue_edit_unsupported", "This Codex queue entry cannot be safely withdrawn as text.", nil)
 	}
 	owner, current, err := n.codexOwner(id)
-	if err != nil || owner != c || current.id != thread.id || current.parent != "" || current.archived {
+	if err != nil || owner != c || !ownerCanEditQueue(owner, current, thread.id) {
 		return nil, routeUnavailable(route)
 	}
 

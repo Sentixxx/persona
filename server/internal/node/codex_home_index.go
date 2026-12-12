@@ -722,6 +722,7 @@ func (n *Node) unavailableCodexRow(s proto.Session) proto.Session {
 		row.Capabilities = &proto.SessionCapabilities{Read: true,
 			Send: thread.parent == "", Attach: thread.parent == "",
 			Approve: thread.joined, Interrupt: thread.turn != "" && thread.parent == ""}
+		row.Capabilities.QueueEdit, row.Capabilities.QueueSendNow = ownerQueueControls(owner, thread, s.SourceThreadID)
 		if agent, pane := n.agent(s.SessionID); thread.parent == "" && (!pane || agent.Agent != "codex" || thread.joined) {
 			row.Capabilities.Model = proto.Bool(true)
 		}
@@ -738,6 +739,8 @@ func (n *Node) unavailableCodexRow(s proto.Session) proto.Session {
 			row.Effort = thread.effort
 		}
 		row.ParentThreadID = firstNonEmpty(thread.parent, row.ParentThreadID)
+	} else if s.SourceKind == "codex_app_server" {
+		row.Capabilities.QueueEdit, row.Capabilities.QueueSendNow = proto.Bool(false), proto.Bool(false)
 	}
 	// Preserve explicit queue denials without restoring cached operation authority.
 	// A missing flag enables legacy client defaults; current owner flags take precedence.
