@@ -248,6 +248,12 @@ func TestDirectUserInteraction(t *testing.T) {
 		{name: "question", ix: proto.Interaction{Kind: proto.IxQuestion}, want: true},
 		{name: "elicitation", ix: proto.Interaction{Kind: proto.IxElicitation}, want: true},
 		{name: "owner proposal", ix: proto.Interaction{Kind: proto.IxPermission, OwnerProposal: true}, want: true},
+		{name: "detachable", ix: proto.Interaction{Kind: proto.IxPermission, Detachable: true}, want: true},
+		{name: "in person", ix: proto.Interaction{Kind: proto.IxPermission, DecisionClass: proto.DecisionInPerson}, want: true},
+		{name: "outward write", ix: proto.Interaction{Kind: proto.IxPermission, OutwardWrite: true}, want: true},
+		{name: "secret", ix: proto.Interaction{Kind: proto.IxPermission, Secret: true}, want: true},
+		{name: "fields", ix: proto.Interaction{Kind: proto.IxPermission, Fields: []proto.Field{{Key: "code", Label: "Code"}}}, want: true},
+		{name: "delegating in person", ix: proto.Interaction{Kind: proto.IxPermission, DecisionClass: proto.DecisionInPerson, Delegating: true}},
 		{name: "agent permission", ix: proto.Interaction{Kind: proto.IxPermission}},
 		{name: "plan", ix: proto.Interaction{Kind: proto.IxPlan}},
 		{name: "terminal dialog", ix: proto.Interaction{Kind: proto.IxScreen}},
@@ -258,6 +264,16 @@ func TestDirectUserInteraction(t *testing.T) {
 				t.Fatalf("directUserInteraction=%v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestInteractiveComputerPermissionsRemainOwnerOnly(t *testing.T) {
+	service := newFleetTestNoStore(t).s
+	for _, class := range []proto.DecisionClass{"", proto.DecisionInPerson} {
+		card := proto.Interaction{Kind: proto.IxPermission, SessionTitle: "Persona", ToolName: "computer_run", DecisionClass: class}
+		if service.activeInternalCard(card) || service.internalCard(card) {
+			t.Fatalf("computer control reached an internal reviewer: %+v", card)
+		}
 	}
 }
 

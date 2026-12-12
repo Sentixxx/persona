@@ -1194,6 +1194,8 @@ export interface Interaction {
   approval_batch_id?: string;
   approval_item_id?: string;
   owner_proposal?: boolean;
+  detachable?: boolean;
+  decision_class?: string;
   no_expiry?: boolean;
   owner_approval_phrases?: string[];
   /** What "always allow" allows here; another agent's card offers it only with this. */

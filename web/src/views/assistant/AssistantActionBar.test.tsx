@@ -103,6 +103,24 @@ const opened = () => location.pathname + location.search;
 const trays = () => host.querySelector("[data-assistant-actionbar]")!.textContent;
 
 describe("Assistant Needs you / In progress trays", () => {
+  it.each([undefined, "in_person"])("keeps interactive computer approval available in main chat (%s)", async (decisionClass) => {
+    const card = {
+      id: interactionID("ix-computer-run"), machine_id: "demo", session_id: conversation, kind: "permission",
+      tool_name: "computer_run", decision_class: decisionClass, summary: "Allow controlling the browser?", created_at: at,
+    } as Interaction;
+    mainChat = conversation;
+    moreInteractions = [card];
+    await act(async () => { await refresh(); await refreshTodos(); });
+    act(() => root.render(<StrictMode><AssistantActionBar conversation={conversation} ownAsks={[card]} turnAsks={[card]} /></StrictMode>));
+    await act(async () => { await import("./DecisionPager"); await import("../chat/PermissionCard"); });
+    const buttons = [...host.querySelectorAll<HTMLButtonElement>("[data-card] button")].map((button) => button.textContent?.trim());
+    expect(buttons).toContain(t("chat-interactions.allow"));
+    expect(buttons).toContain(t("chat-interactions.deny"));
+    expect(host.querySelector("[data-supervisor-held]")).toBeNull();
+    expect(host.querySelector("[data-decision-entry]")).not.toBeNull();
+    if (decisionClass) expect(entry("needs").textContent).toContain("1");
+  });
+
   it("shows the same held result and send outcome on the task card and In Progress row", async () => {
     const report = { id: "report-1", state: "waiting", can_send: true } as const;
     await act(async () => {

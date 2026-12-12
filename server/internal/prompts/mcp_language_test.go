@@ -46,6 +46,15 @@ func TestMCPLegacyBytes(t *testing.T) {
 	}
 }
 
+func TestMCPComputerRunDocumentsLCUTopLevelJS(t *testing.T) {
+	for _, lang := range []string{"", "en", "zh-Hans", "ja"} {
+		description := Tool("computer_run", lang).Description
+		if !strings.Contains(description, "Illegal return statement") || !strings.Contains(description, "top-level `return`") {
+			t.Errorf("computer_run/%s missing LCU return guidance", lang)
+		}
+	}
+}
+
 func TestMCPAgentKnowledgeGoldens(t *testing.T) {
 	checkMCPLanguageGolden(t, "testdata/mcp_agent_knowledge.json", "kb_agent_search", "kb_agent_read")
 }
