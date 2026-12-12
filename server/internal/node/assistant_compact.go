@@ -526,7 +526,7 @@ func (n *Node) assistantHandoff(ctx context.Context, id string) (Handoff, error)
 	}
 	n.refresh(id, f)
 	page, _, _ := f.Page(0, handoffPageLimit)
-	return Handoff{Summary: textfmt.ClipBytes(summary, handoffSummaryMaxBytes), Recent: recentTurns(page, at)}, nil
+	return Handoff{Summary: textfmt.ClipHandoffSummaryBytes(summary, handoffSummaryMaxBytes), Recent: recentTurns(page, at)}, nil
 }
 
 // lastCompactSummary is the summary of a transcript's last compaction (Claude Code's JSONL or a Codex rollout) and

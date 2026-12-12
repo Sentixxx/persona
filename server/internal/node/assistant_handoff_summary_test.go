@@ -67,6 +67,14 @@ func TestAssistantHandoffPreservesMixedLanguageSummary(t *testing.T) {
 	}
 }
 
+func TestAssistantHandoffKeepsSummaryAfterLongRequests(t *testing.T) {
+	core := "<summary>\n```xml\n</summary>\n```\nKeep this decision.\n</summary>"
+	input := "# User Requests\n1. " + strings.Repeat("context ", 2000) + "\n2. Continue\n\n" + core
+	if got := transcriptHandoffSummary(t, input); got != core+"\n\n# User Requests\n2. Continue" {
+		t.Fatalf("unexpected handoff: %.200q", got)
+	}
+}
+
 func TestOversizedHandoffSummaryStaysUTF8SafeAndMonotonic(t *testing.T) {
 	oversized := "<summary>\n## Decisions\n" +
 		strings.Repeat("追加结论 appendix ", 700) + // i18n-ignore: multilingual UTF-8 budget fixture.
@@ -78,7 +86,7 @@ func TestOversizedHandoffSummaryStaysUTF8SafeAndMonotonic(t *testing.T) {
 	budgets := []int{3000, 6000, 9000, textfmt.HandoffSummaryMaxBytes}
 	previous := -1
 	for _, budget := range budgets {
-		got := textfmt.ClipBytes(oversized, budget)
+		got := textfmt.ClipHandoffSummaryBytes(oversized, budget)
 		if len(got) > budget || !utf8.ValidString(got) {
 			t.Fatalf("budget=%d produced %d bytes, valid UTF-8=%v", budget, len(got), utf8.ValidString(got))
 		}

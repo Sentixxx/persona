@@ -398,7 +398,7 @@ func (n *Node) agyRuntimeHandoffSummary(host *runtimeConn, id string, items []pr
 			}
 		}
 	}
-	return textfmt.ClipBytes(strings.TrimSpace(h.checkpointSummary), handoffSummaryMaxBytes), after
+	return textfmt.ClipHandoffSummaryBytes(h.checkpointSummary, handoffSummaryMaxBytes), after
 }
 
 func (n *Node) assistantHandoffRuntime(ctx context.Context, id string) (Handoff, error) {

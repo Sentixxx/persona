@@ -1393,7 +1393,7 @@ func (s *Service) logicalSwitchHandoff(ctx context.Context, st logicalSwitchStor
 
 func boundLogicalHandoffSummary(h mainHandoff) mainHandoff {
 	if len(h.Summary) > textfmt.HandoffSummaryMaxBytes {
-		h.Summary = textfmt.ClipBytes(h.Summary, textfmt.HandoffSummaryMaxBytes)
+		h.Summary = textfmt.ClipHandoffSummaryBytes(h.Summary, textfmt.HandoffSummaryMaxBytes)
 		h.Partial = true
 	}
 	return h

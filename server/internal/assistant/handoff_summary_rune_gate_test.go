@@ -26,6 +26,15 @@ func TestBoundAndRenderPreserveMixedLanguageSummary(t *testing.T) {
 	}
 }
 
+func TestBoundLogicalHandoffPrioritizesStructuredSummary(t *testing.T) {
+	core := "# Previous Session Summary:\nKeep the current task."
+	input := "# User Requests\n1. " + strings.Repeat("context ", 2000) + "\n2. Continue\n\n" + core
+	handoff := boundLogicalHandoffSummary(mainHandoff{Summary: input})
+	if !handoff.Partial || handoff.Summary != core+"\n\n# User Requests\n2. Continue" {
+		t.Fatalf("partial=%v summary=%.200q", handoff.Partial, handoff.Summary)
+	}
+}
+
 func TestHistorySyncBoundsMultibyteHandoffSummary(t *testing.T) {
 	store := newMemHistoryStore()
 	hub := newFakeHub().withMachine()
