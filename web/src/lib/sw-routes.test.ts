@@ -34,6 +34,10 @@ describe("service worker routes", () => {
     expect(at("/settings?tab=advanced&shell=builtin", "navigate")).toBe("pass");
   });
 
+  it("keeps the diagram renderer from replacing or falling back to the app shell", () => {
+    expect(at("/mermaid-frame.js", "cors")).toBe("pass");
+  });
+
   it("keeps hashed assets and the root's icons and manifest", () => {
     expect(at("/assets/main-NaR2WL1g.js", "cors")).toBe("asset");
     expect(at("/assets/KaTeX_Main-Regular-B22Nviop.woff2", "cors")).toBe("asset");

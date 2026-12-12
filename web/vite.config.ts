@@ -12,6 +12,7 @@ import { thirdPartyLicenses } from "./third-party-licenses";
 import { compatBootstrap } from "./compat-bootstrap";
 import { testWorkerLimit } from "./test-scheduling";
 import { CORE_ONLY, coreOnly } from "./core-only";
+import { chunkGroups } from "./src/chunk-groups";
 import { configDefaults } from "vitest/config";
 
 // `npm run dev` talks to a hub through Vite's proxy: PERSONA_HUB_URL (eval "$(python3 ../scripts/persona_config.py env)").
@@ -271,6 +272,8 @@ const STANDALONE_CHUNK: ReadonlySet<string> = new Set(CORE_ONLY ? [] : [
   src("modules/standalone.ts"), src("core/module-switch.ts"), src("core/module-flags.ts"),
   ...[...new Set(standalonePages().map((p) => p.module))].map((id) => src(`modules/${id}/module.ts`)),
 ]);
+const mermaidEntry = normalizePath(fileURLToPath(import.meta.resolve("mermaid")));
+const groupsByGraph = new WeakMap<object, Map<string, string>>();
 
 export default defineConfig({
   plugins: [coreOnly(), testWorkerLimit(), katexFonts, i18nCatalogs, pageTokensPlugin, react(), tailwindcss(), adminFallback, showcaseImages, startupPreload(), holdLazyImports, classicWorker, buildStamp, thirdPartyLicenses,
@@ -309,15 +312,26 @@ export default defineConfig({
     chunkSizeWarningLimit: 900,
     rollupOptions: {
       // The service worker (src/sw.ts) is its own entry at a fixed /sw.js: its scope is the folder it's served from.
-      input: { main: "index.html", admin: "admin/index.html", sw: "src/sw.ts", fonts: "src/ui/font-startup.ts" },
+      input: { main: "index.html", admin: "admin/index.html", sw: "src/sw.ts", fonts: "src/ui/font-startup.ts", "mermaid-frame": "src/lib/mermaid-render-frame.ts" },
       output: {
-        entryFileNames: (chunk) => (chunk.name === "sw" ? "sw.js" : chunk.name === "admin" ? "admin/assets/[name]-[hash].js" : "assets/[name]-[hash].js"),
+        entryFileNames: (chunk) => {
+          if (chunk.name === "sw" || chunk.name === "mermaid-frame") return "[name].js";
+          return chunk.name === "admin" ? "admin/assets/[name]-[hash].js" : "assets/[name]-[hash].js";
+        },
         chunkFileNames: (chunk) => (adminOnly(chunk.moduleIds) ? "admin/assets/[name]-[hash].js" : "assets/[name]-[hash].js"),
         // What main.tsx reads before App of the modules with a page of their own (src/modules/standalone.ts, the
         // descriptors it lists, this browser's switch, the flag names) goes in one chunk: App shares all of it, and
         // main.tsx's top-level await keeps shared code out of main's own chunk, so it would be four chunks under 1 KB,
         // which the first screen counts uncompressed (src/startup-preload.ts firstScreenBytes).
-        manualChunks: (id) => (STANDALONE_CHUNK.has(id) ? "modules-standalone" : undefined),
+        onlyExplicitManualChunks: true,
+        manualChunks(id, graph) {
+          let groups = groupsByGraph.get(graph);
+          if (!groups) {
+            groups = chunkGroups(STANDALONE_CHUNK, mermaidEntry, graph);
+            groupsByGraph.set(graph, groups);
+          }
+          return groups.get(id);
+        },
         assetFileNames: (asset) => ((asset.names ?? []).some((n) => n.startsWith("admin")) ? "admin/assets/[name]-[hash][extname]" : "assets/[name]-[hash][extname]"),
       },
     },

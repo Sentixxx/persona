@@ -47,6 +47,7 @@ describe("the Mermaid block's chunk", () => {
     const root = createRoot(host);
     act(() => root.render(<Markdown text={text} />));
     expect(host.querySelector("[data-mermaid] pre.opacity-60")?.textContent).toBe("graph TD; A-->B");
+    expect(host.querySelector("[data-mermaid] [role=status]")?.textContent).toBe(t("common.loading"));
     expect(host.querySelector(`button[aria-label="${t("ui-mermaid.zoom")}"]`)).toBeNull();
     await vi.waitFor(async () => {
       await act(async () => {});

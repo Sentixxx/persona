@@ -402,6 +402,7 @@ function MermaidPending({ code }: { code: string }) {
       <pre className="opacity-60">
         <code>{code}</code>
       </pre>
+      <p className="mt-1 text-label text-ink-2" role="status">{t("common.loading")}</p>
     </div>
   );
 }
