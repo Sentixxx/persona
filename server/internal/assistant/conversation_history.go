@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/textfmt"
 	"github.com/nwverse/persona/server/internal/transcript"
 	"golang.org/x/sync/singleflight"
 )
@@ -1346,7 +1347,7 @@ func (s *Service) historySync(ctx context.Context, st conversationHistoryStore, 
 					if verified.History != fresh.History {
 						return db.ErrConversationHistoryChanged
 					}
-					if err := st.PutConversationSummary(ctx, machine, c.SessionID, fresh.History, fresh.Revision, clip(handoff.Summary, 12000)); err != nil {
+					if err := st.PutConversationSummary(ctx, machine, c.SessionID, fresh.History, fresh.Revision, textfmt.ClipBytes(handoff.Summary, textfmt.HandoffSummaryMaxBytes)); err != nil {
 						return err
 					}
 				}

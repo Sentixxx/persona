@@ -21,6 +21,7 @@ import (
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/textfmt"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
 
@@ -1390,13 +1391,9 @@ func (s *Service) logicalSwitchHandoff(ctx context.Context, st logicalSwitchStor
 	return h, nil
 }
 
-// logicalHandoffSummaryMaxBytes keeps the generated continuation summary to one bounded page even if a model
-// ignores its output-token budget. Recent turns retain their own existing collection bounds.
-const logicalHandoffSummaryMaxBytes = 12000
-
 func boundLogicalHandoffSummary(h mainHandoff) mainHandoff {
-	if len(h.Summary) > logicalHandoffSummaryMaxBytes {
-		h.Summary = clipUTF8Bytes(h.Summary, logicalHandoffSummaryMaxBytes)
+	if len(h.Summary) > textfmt.HandoffSummaryMaxBytes {
+		h.Summary = textfmt.ClipBytes(h.Summary, textfmt.HandoffSummaryMaxBytes)
 		h.Partial = true
 	}
 	return h
