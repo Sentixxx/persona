@@ -15,7 +15,6 @@ import {
   cardSent,
   dayLabel,
   field,
-  feedNotice,
   getFeedState,
   itemPlan,
   relayedAnswer,
@@ -49,6 +48,7 @@ import { Icon } from "../../ui/icons";
 // A morning/evening briefing card (views/assistant/Brief.tsx) loads with the first `brief` item, not with the first
 // screen; a task's open acceptance ask loads its AcceptRow through NeedsYouPart (TaskDecision.tsx already imports it).
 const BriefCard = lazyPage(() => import("./Brief").then((m) => m.BriefCard));
+const FeedNotice = lazyPage(() => import("./FeedNotice").then((module) => module.FeedNotice));
 // A plan task's brief (#3822) comes with the first plan card that has one, as the decision row does.
 
 // A decision's row comes with the tray's first decision, not with the first screen (startup-preload's budget); the
@@ -327,15 +327,8 @@ export const FeedLineView = memo(function FeedLineView({ item, simplified = fals
       return <Suspense fallback={null}><LazyUrgentCallLine item={item} /></Suspense>;
     case "escalated_ask":
       return <Suspense fallback={null}><LazyEscalatedAskLine item={item} /></Suspense>;
-    case "notice": {
-      // a line the hub wrote (#4305): small and centered, as the chat's own notices
-      const text = feedNotice(item);
-      return text ? (
-        <p data-testid="feed-notice" className="px-6 text-center text-label text-ink-2 [overflow-wrap:anywhere]">
-          {text}
-        </p>
-      ) : null;
-    }
+    case "notice":
+      return <Suspense fallback={null}><FeedNotice item={item} title={known ? title : undefined} /></Suspense>;
     case "view":
       // a live card: drawn where it was first shown, again at each version (ui/AssistantCard.tsx)
       return item.ref ? <LiveCard conversation={item.conversation} id={item.ref} first={(item.body as { view?: AssistantView } | undefined)?.view} /> : null;
