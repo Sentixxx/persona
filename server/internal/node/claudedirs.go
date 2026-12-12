@@ -265,10 +265,10 @@ func (n *Node) discoverClaudeDirState(resolve func(string) (string, error)) clau
 		n.refreshClaudeDirsForExpiration(snapshot.generation)
 		snapshot = n.claudeDirCandidates()
 	}
-	return n.filterClaudeDirs(snapshot, resolve, snapshot.fresh)
+	return n.filterClaudeDirs(snapshot, resolve, false)
 }
 
-func (n *Node) filterClaudeDirs(snapshot claudeDirsSnapshot, resolve func(string) (string, error), checkExpiry bool) claudeDirDiscovery {
+func (n *Node) filterClaudeDirs(snapshot claudeDirsSnapshot, resolve func(string) (string, error), sessionFiles bool) claudeDirDiscovery {
 	var out []string
 	var defaultReal string
 	seen := make(map[string]bool)
@@ -287,14 +287,14 @@ func (n *Node) filterClaudeDirs(snapshot claudeDirsSnapshot, resolve func(string
 		} else if !candidate.sources["profile"] && (otherPersonaProfile(dir, own) || otherPersonaProfile(real, own)) {
 			continue // another Persona's private profile, found through its claudes or remembered by the hub (#22961)
 		}
-		if checkExpiry && n.expiredTemporaryClaudeDir(candidate.dir, real, candidate.sources, snapshot.explicit,
+		if (sessionFiles || snapshot.fresh) && n.expiredTemporaryClaudeDir(candidate.dir, real, candidate.sources, snapshot.explicit,
 			snapshot.explicitKnown, snapshot.byPID, snapshot.scanComplete) {
 			expired[real] = append(expired[real], candidate.dir)
 			continue
 		}
 		delete(expired, real)
 		seen[real] = true
-		if claudeDirHasParent(dir) {
+		if sessionFiles || claudeDirHasParent(dir) {
 			dir = real
 		}
 		out = append(out, dir)
