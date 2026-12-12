@@ -265,7 +265,10 @@ func (n *Node) discoverClaudeDirState(resolve func(string) (string, error)) clau
 		n.refreshClaudeDirsForExpiration(snapshot.generation)
 		snapshot = n.claudeDirCandidates()
 	}
+	return n.filterClaudeDirs(snapshot, resolve, snapshot.fresh)
+}
 
+func (n *Node) filterClaudeDirs(snapshot claudeDirsSnapshot, resolve func(string) (string, error), checkExpiry bool) claudeDirDiscovery {
 	var out []string
 	var defaultReal string
 	seen := make(map[string]bool)
@@ -284,7 +287,7 @@ func (n *Node) discoverClaudeDirState(resolve func(string) (string, error)) clau
 		} else if !candidate.sources["profile"] && (otherPersonaProfile(dir, own) || otherPersonaProfile(real, own)) {
 			continue // another Persona's private profile, found through its claudes or remembered by the hub (#22961)
 		}
-		if snapshot.fresh && n.expiredTemporaryClaudeDir(candidate.dir, real, candidate.sources, snapshot.explicit,
+		if checkExpiry && n.expiredTemporaryClaudeDir(candidate.dir, real, candidate.sources, snapshot.explicit,
 			snapshot.explicitKnown, snapshot.byPID, snapshot.scanComplete) {
 			expired[real] = append(expired[real], candidate.dir)
 			continue
@@ -499,7 +502,7 @@ func (n *Node) claudeSessionFile(pid int) string {
 	}
 	var best string
 	var bestT time.Time
-	for _, dir := range n.existingClaudeDirs() {
+	for _, dir := range n.claudeSessionSearchDirs() {
 		p := filepath.Join(dir, name)
 		if st, err := os.Stat(p); err == nil && st.ModTime().After(bestT) {
 			best, bestT = p, st.ModTime()
@@ -509,6 +512,19 @@ func (n *Node) claudeSessionFile(pid int) string {
 		return n.claudeSessionFileIn(n.defaultClaudeDir(), name)
 	}
 	return best
+}
+
+// claudeSessionSearchDirs returns the config-root spellings to fan out a
+// sessions/<pid>.json lookup across using the last scan's liveness evidence.
+func (n *Node) claudeSessionSearchDirs() []string {
+	if n.sessionScope != nil {
+		return []string{n.sessionScope.claude}
+	}
+	snapshot := n.claudeDirCandidates()
+	deadline := time.Now().Add(n.dirProbes.listBudget())
+	return n.filterClaudeDirs(snapshot, func(dir string) (string, error) {
+		return n.resolveReadableDir(dir, deadline)
+	}, true).roots
 }
 
 func (n *Node) claudeSessionFileIn(dir, name string) string {
