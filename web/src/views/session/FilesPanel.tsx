@@ -144,10 +144,10 @@ export function FilesPanel({
   const setOpen = useCallback(
     (next: OpenFile[] | ((files: OpenFile[]) => OpenFile[])) =>
       setOpenState((cur) => {
-        const base = cur.scope === sessionScope ? cur.files : [];
+        const base = cur.scope === sessionScope ? cur.files : initialOpen;
         return { scope: sessionScope, files: typeof next === "function" ? next(base) : next };
       }),
-    [sessionScope],
+    [sessionScope, initialOpen],
   );
   const [treePref, setTreePref] = useState<boolean | null>(null);
   // Opening a picture starts with the tree hidden. Expanding it for that picture leaves the regular file preference intact.
@@ -315,7 +315,7 @@ export function FilesPanel({
       setOpen([{ path: p }]);
       if (compact && !isImagePath(p)) setTreePref(false);
     },
-    [compact],
+    [compact, setOpen],
   );
 
   // A path the viewer links to: a folder already listed opens in the list, anything else in the viewer.
