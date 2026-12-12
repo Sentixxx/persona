@@ -202,7 +202,18 @@ func (s *Service) recordHealth(ctx context.Context, machine, launcher string, r 
 		delete(b.recs, oldKey)
 		b.recs[key] = rec
 	}
-	limited := rec != nil && rec.Kind == errKindUsageLimit && rec.failing() && rec.QuotaScope == r.scope
+	multiProtoEndpoints := target.multiProto && target.protocol != "" && rec != nil && len(rec.Endpoints) > 0
+	limited := false
+	if rec != nil && rec.QuotaScope == r.scope {
+		if multiProtoEndpoints {
+			if idx := findEndpointIndex(rec.Endpoints, target.protocol); idx >= 0 {
+				ep := rec.Endpoints[idx]
+				limited = ep.Kind == assistantwire.LauncherErrorKind(errKindUsageLimit) && ep.State == assistantwire.LauncherHealthFailing
+			}
+		} else {
+			limited = rec.Kind == errKindUsageLimit && rec.failing()
+		}
+	}
 	// The raw error is what the terminal or the CLI printed, colour, prompt marks and shell startup noise included:
 	// clean it once, before anything reads its words (the classification among them).
 	cleanErr := r.err
@@ -240,7 +251,7 @@ func (s *Service) recordHealth(ctx context.Context, machine, launcher string, r 
 	}
 	if o := r.observed; o != nil {
 		stale := false
-		if target.multiProto && target.protocol != "" && rec != nil {
+		if multiProtoEndpoints {
 			if idx := findEndpointIndex(rec.Endpoints, target.protocol); idx >= 0 {
 				stale = !rec.Endpoints[idx].CheckedAt.Equal(o.CheckedAt)
 			} else {
@@ -286,7 +297,13 @@ func (s *Service) recordHealth(ctx context.Context, machine, launcher string, r 
 		// start says otherwise (#1642): a session already running says nothing of a new terminal tab.
 		return keep(false)
 	}
+	otherUsageLimited := multiProtoEndpoints && slices.ContainsFunc(old.Endpoints, func(existing assistantwire.EndpointHealth) bool {
+		return existing.Protocol != target.protocol && existing.Kind == assistantwire.LauncherErrorKind(errKindUsageLimit) && existing.State == assistantwire.LauncherHealthFailing
+	})
 	rec.CheckedAt, rec.Source, rec.Millis, rec.QuotaScope = at, r.source, r.millis, r.scope
+	if otherUsageLimited && r.scope == "" {
+		rec.QuotaScope = old.QuotaScope
+	}
 	if limited && old.CheckedAt.After(at) {
 		rec.CheckedAt = old.CheckedAt // folded into a limit with newer evidence: its evidence is still that new
 	}
@@ -325,12 +342,15 @@ func (s *Service) recordHealth(ctx context.Context, machine, launcher string, r 
 			if kind == errKindUsageLimit {
 				rec.BlockedReason = ""
 				merged := LauncherHealth{}
-				if limited {
+				if limited || otherUsageLimited {
 					merged = old
 				}
 				foldLimit(&merged, limitFamilies(cleanErr), limitResetOf(r, at))
 				rec.LimitModels, rec.LimitResets, rec.ResetsAt = merged.LimitModels, merged.LimitResets, merged.ResetsAt
 			}
+		}
+		if (r.ok || kind != errKindUsageLimit) && otherUsageLimited {
+			rec.LimitModels, rec.LimitResets, rec.ResetsAt = old.LimitModels, old.LimitResets, old.ResetsAt
 		}
 		rec.Endpoints = upsertEndpointHealth(rec.Endpoints, ep)
 		aggregateEndpoints(rec, launcher)

@@ -178,6 +178,63 @@ func TestHealthLoadLockedMigratesLegacyNativeAuthIdempotently(t *testing.T) {
 	}
 }
 
+func multiProtocolHealthService(t *testing.T, seed ...LauncherHealth) *Service {
+	t.Helper()
+	store := &memStore{}
+	service := New(Options{Hub: newFakeHub().withMachine(), Store: func() Store { return store }, Logf: testLogf(t)})
+	if err := store.PutSetting(t.Context(), launchersManagedKey, []storedLauncher{
+		{ManagedLauncher: proto.ManagedLauncher{Name: "relay-claude", Agent: "claude", Channel: "relay-mp", BaseURL: "https://gw.example"}, Share: "all"},
+		{ManagedLauncher: proto.ManagedLauncher{Name: "relay-codex", Agent: "codex", Channel: "relay-mp", BaseURL: "https://gw.example/v1"}, Share: "all"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PutSetting(t.Context(), launchersHealthKey, healthStore{Records: seed}); err != nil {
+		t.Fatal(err)
+	}
+	return service
+}
+
+func TestMultiProtocolRecordHealthEmptyEndpointsAndUsageLimitIsolation(t *testing.T) {
+	ctx := t.Context()
+	service := multiProtocolHealthService(t, LauncherHealth{Machine: "box", Launcher: "relay-claude", Channel: "relay-mp", ChannelKind: proto.ChannelManaged, Agent: "claude", State: healthFailing, Kind: errKindTimeout, CheckedAt: time.Now().Add(-5 * time.Minute)})
+	observed, ok := service.launcherHealth(ctx, "box", "relay-claude")
+	if !ok || observed.State != healthFailing {
+		t.Fatalf("legacy health missing: %+v", observed)
+	}
+	stale := observed
+	stale.CheckedAt = stale.CheckedAt.Add(-time.Minute)
+	if got := service.recordHealth(ctx, "box", "relay-claude", healthResult{ok: true, observed: &stale}); got.State != healthFailing {
+		t.Fatalf("accepted stale observation: %+v", got)
+	}
+	if got := service.recordHealth(ctx, "box", "relay-claude", healthResult{ok: true, observed: &observed}); got.State != healthOK || len(got.Endpoints) != 1 {
+		t.Fatalf("rejected matching observation: %+v", got)
+	}
+	for _, test := range []struct {
+		limit            string
+		failure, recover bool
+	}{
+		{"usage limit reached", false, false}, {"usage limit reached", true, false}, {"Opus limit reached", true, true},
+	} {
+		service := multiProtocolHealthService(t)
+		reset := time.Now().UTC().Add(2 * time.Hour).Truncate(time.Second)
+		service.recordHealth(ctx, "box", "relay-claude", healthResult{agent: "claude", kind: errKindUsageLimit, err: test.limit, resetsAt: &reset, source: healthSourceSession})
+		if test.failure {
+			service.recordHealth(ctx, "box", "relay-codex", healthResult{agent: "codex", kind: errKindAuth, err: "401 invalid api key", source: healthSourceCheck})
+		}
+		if !test.failure || test.recover {
+			service.recordHealth(ctx, "box", "relay-codex", healthResult{agent: "codex", ok: true, model: "gpt-5.4", source: healthSourceCheck})
+		}
+		codex, ok := service.launcherHealth(ctx, "box", "relay-codex")
+		if !ok || codex.ResetsAt != nil || (test.failure && !test.recover && codex.Kind != errKindAuth) || ((!test.failure || test.recover) && codex.State != healthOK) {
+			t.Fatalf("unexpected sibling state: %+v", codex)
+		}
+		claude, ok := service.launcherHealth(ctx, "box", "relay-claude")
+		if !ok || claude.State != healthFailing || claude.Kind != errKindUsageLimit || claude.ResetsAt == nil || !claude.ResetsAt.Equal(reset) || test.recover && !slices.Equal(claude.limitModels(), []string{"opus"}) {
+			t.Fatalf("lost quota: %+v", claude)
+		}
+	}
+}
+
 func TestMultiProtocolChannelEndpointsAndInstalledRuntimeFiltering(t *testing.T) {
 	s, f := launcherHealthHub(t)
 	ctx := context.Background()

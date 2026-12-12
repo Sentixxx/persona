@@ -392,8 +392,12 @@ func projectEndpointHealth(r LauncherHealth, target healthTarget) (LauncherHealt
 		return LauncherHealth{}, false
 	}
 	ep := r.Endpoints[i]
+	return r.withEndpoint(ep, target.launcher), true
+}
+
+func (r LauncherHealth) withEndpoint(ep assistantwire.EndpointHealth, fallbackLauncher string) LauncherHealth {
 	out := r
-	out.Launcher = cmp.Or(ep.Launcher, target.launcher, r.Launcher)
+	out.Launcher = cmp.Or(ep.Launcher, fallbackLauncher, r.Launcher)
 	if ep.Runtime != "" {
 		out.Agent = ep.Runtime
 	}
@@ -408,7 +412,10 @@ func projectEndpointHealth(r LauncherHealth, target healthTarget) (LauncherHealt
 	if out.State == healthOK {
 		out.Fails, out.Repairs, out.BlockedReason = 0, 0, ""
 	}
-	return out, true
+	if out.Kind != errKindUsageLimit {
+		out.ResetsAt, out.LimitModels, out.LimitResets = nil, nil, nil
+	}
+	return out
 }
 
 // healthConfig is manager.json agents.launcher_health with its defaults.
