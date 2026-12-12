@@ -24,10 +24,10 @@ type ImportView = {
   error?: string;
 };
 
-export function SkillsGroup({ manager }: { manager?: string } = {}) {
+export function SkillsGroup({ manager, machineId }: { manager?: string; machineId?: string } = {}) {
   const shown = useShownManager();
   const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner);
-  return <SkillsForManager key={JSON.stringify([manager ?? shown, owner])} manager={manager ?? shown} owner={owner} />;
+  return <SkillsForManager key={JSON.stringify([manager ?? shown, owner, machineId])} manager={manager ?? shown} owner={owner} />;
 }
 
 function SkillsForManager({ manager, owner }: { manager: string; owner: string }) {
@@ -49,10 +49,13 @@ function SkillsForManager({ manager, owner }: { manager: string; owner: string }
     reading.current?.abort();
     const controller = new AbortController();
     reading.current = controller;
+    setList(null);
+    setMachine(undefined);
+    setError("");
     try {
       const r = await skillImportList(manager, controller.signal, current);
       if (!current() || controller.signal.aborted) return;
-      setList(r.skills ?? []); setMachine(r.machine || r.machine_id); setError("");
+      setList(r.skills ?? []); setMachine(r.machine || r.machine_id);
     } catch (e) {
       if (!current() || controller.signal.aborted) return;
       setError(errorText(e)); setList([]);

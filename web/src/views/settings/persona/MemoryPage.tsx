@@ -165,7 +165,7 @@ export function MemoryPage({ manager, owner, info, scopedApi, setInfo }: MemoryP
         </Group>
       )}
 
-      <SkillsGroup manager={manager} />
+      <SkillsGroup manager={manager} machineId={info?.machine_id} />
 
       {openEntry && (
         <MemoryDialog

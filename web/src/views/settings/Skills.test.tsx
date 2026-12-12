@@ -99,6 +99,53 @@ it("says where the skills live in one footer line, not as rows of the list", asy
   expect(host.querySelectorAll(".divide-y > *")).toHaveLength(1);
 });
 
+it("clears the inventory and ignores an old computer's reply while a new computer loads", async () => {
+  const requests: { signal: AbortSignal; resolve: (response: Response) => void }[] = [];
+  vi.stubGlobal("fetch", vi.fn((_input: RequestInfo | URL, init: RequestInit) =>
+    new Promise<Response>((resolve) => requests.push({ signal: init.signal!, resolve }))));
+  const switchMachine = async (machineId: string) => {
+    await act(async () => root.render(<SkillsGroup manager="example-manager" machineId={machineId} />));
+    await flush();
+  };
+  await switchMachine("first");
+  await act(async () => requests[0].resolve(json({ machine: "First computer", skills: [{ name: "first-skill", source: "user" }] })));
+  expect(host.textContent).toContain("first-skill");
+  await switchMachine("second");
+  expect(host.textContent).not.toContain("First computer");
+  expect(host.textContent).not.toContain("first-skill");
+  expect(host.textContent).not.toContain(t("settings-skills.empty"));
+  expect(host.querySelector('[role="status"]')).not.toBeNull();
+  await switchMachine("third");
+  expect(requests[1].signal.aborted).toBe(true);
+  await act(async () => requests[2].resolve(json({ machine: "Third computer", skills: [{ name: "third-skill", source: "user" }] })));
+  await act(async () => requests[1].resolve(json({ machine: "Second computer", skills: [] })));
+  expect(host.textContent).toContain("Third computer");
+  expect(host.textContent).toContain("third-skill");
+  expect(host.textContent).not.toContain("Second computer");
+});
+
+it("shows loading during a retry and replaces the old computer footer after a failed refresh", async () => {
+  await click("settings-skills.upload");
+  await upload();
+  const original = globalThis.fetch;
+  let finishRetry!: (response: Response) => void;
+  const retry = new Promise<Response>((resolve) => { finishRetry = resolve; });
+  const read = vi.fn().mockResolvedValueOnce(json({ error: "Computer offline" }, 409)).mockReturnValueOnce(retry);
+  vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) =>
+    String(input).endsWith("/skills") ? read() : original(input, init));
+  await click("settings-skills.install");
+  await click("settings-skills.close");
+  expect(host.textContent).not.toContain("Example computer");
+  await click("settings-skills.retry");
+  expect(host.querySelector('[role="status"]')).not.toBeNull();
+  expect(host.textContent).not.toContain(t("settings-skills.retry"));
+  expect(host.textContent).not.toContain(t("settings-skills.empty"));
+  await act(async () => finishRetry(json({ machine: "Updated computer", skills: [] })));
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(host.textContent).toContain("Updated computer");
+  expect(host.textContent).toContain(t("settings-skills.empty"));
+});
+
 it("checks a ZIP dropped on the drop zone like a chosen one", async () => {
   await click("settings-skills.upload");
   const zone = document.querySelector<HTMLElement>('[data-testid="skill-zip-drop"]');
