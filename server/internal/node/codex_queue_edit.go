@@ -1,0 +1,83 @@
+package node
+
+import (
+	"context"
+
+	"github.com/nwverse/persona/server/internal/proto"
+)
+
+// Edit and Delete both withdraw one entry. Edit uses the returned pre-edit queue
+// to restore that entry to the composer's original index.
+func (n *Node) editCodexQueue(ctx context.Context, id string, keep []int, expected []string) ([]string, error) {
+	if keep == nil || len(expected) == 0 || len(keep) != len(expected)-1 {
+		return nil, refusal("queue_edit_unsupported", "Codex queue edits require a current queue and one selected message.", nil)
+	}
+	target := len(keep)
+	for i, index := range keep {
+		if index == i+1 && target == len(keep) {
+			target = i
+		}
+		if (i < target && index != i) || (i >= target && index != i+1) {
+			return nil, refusal("queue_edit_unsupported", "Codex queue edits cannot reorder messages.", nil)
+		}
+	}
+
+	unlock, err := n.inputTurn(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	route, routed := sessionRouteFrom(ctx)
+	if !routed || route.Kind != proto.SessionRouteAppServer || route.ID == "" {
+		return nil, refusal("codex_read_only", "This Codex queue requires an app-server route.", nil)
+	}
+	c, thread, err := n.codexOwner(id)
+	if err != nil {
+		return nil, err
+	}
+	if remoteRouteID(c) != route.ID {
+		return nil, routeUnavailable(route)
+	}
+	source, known := n.codexSource(id)
+	if !known || c.wire == nil || thread.id == "" || thread.id != source.thread || thread.parent != "" || thread.archived {
+		return nil, refusal("queue_edit_unsupported", "This Codex conversation has no writable app-server queue.", nil)
+	}
+	_, entries, err := codexQueueListAll(ctx, c, thread.id)
+	if err != nil {
+		return nil, err
+	}
+	changed := func() error {
+		return refusal("queue_changed", "The Codex queue changed. Refresh it and try again.", nil)
+	}
+	if len(entries) != len(expected) {
+		return nil, changed()
+	}
+	entry := entries[target]
+	for i, queued := range entries {
+		if queued.text() != expected[i] || (i != target && (queued.text() == entry.text() || queued.ID == entry.ID)) {
+			return nil, changed()
+		}
+	}
+	if entry.ID == "" || entry.text() == "" || !entry.textOnly() {
+		return nil, refusal("queue_edit_unsupported", "This Codex queue entry cannot be safely withdrawn as text.", nil)
+	}
+	owner, current, err := n.codexOwner(id)
+	if err != nil || owner != c || current.id != thread.id || current.parent != "" || current.archived {
+		return nil, routeUnavailable(route)
+	}
+
+	var result struct {
+		Deleted bool `json:"deleted"`
+	}
+	err = c.wire.call(ctx, "thread/queue/delete", map[string]any{
+		"threadId": thread.id, "queuedSubmissionId": entry.ID,
+	}, &result)
+	n.refreshCodexQueueFromWire(c, thread.id)
+	if err != nil {
+		return nil, err
+	}
+	if !result.Deleted {
+		return nil, changed()
+	}
+	return expected, nil
+}
