@@ -27,7 +27,7 @@ import { acceptanceStands, latestReview, parkedLine, progressLine, reviewState }
 import { isLegacyCodexRouteNotice } from "../../lib/compatibility";
 import { sameManager, useShownManager } from "../../lib/manager-choice";
 import { AnsweredSummary, InteractionCard } from "../chat/Interactions";
-import { sessionTitle } from "../../lib/format";
+import { safeWebURL, sessionTitle } from "../../lib/format";
 import { answeredLookup, answeredSessions } from "./answered-lookup";
 import { lazyPage } from "../../lib/lazy-page";
 import { byTime } from "../../lib/times";
@@ -71,6 +71,28 @@ export function useRetrying(todoId: string | undefined): boolean {
 // ── the trays' rows ──
 
 const EMPTY_FEED: FeedItem[] = [];
+
+function pullRequestPath(url: string): string | undefined {
+  const safe = safeWebURL(url.replace(/[.,;:!；：》」』]+$/, ""));
+  if (!safe) return undefined;
+  const { host, protocol, pathname } = new URL(safe);
+  const forge = host === "www.github.com" ? "github.com" : host;
+  const publicForge = forge === "github.com" || forge === "gitlab.com";
+  const gitLabMergeRequest = /\/-\/merge_requests\/\d+(?:\/|$)/i.test(pathname);
+  const path = (publicForge || gitLabMergeRequest ? pathname.toLowerCase() : pathname).replace(/\/$/, "");
+  const route = forge === "gitlab.com" ? path.replace(/(?:\/-)?\/merge_requests\/(?=\d+(?:\/|$))/, "/-/merge_requests/") : path;
+  return (publicForge ? "https:" : protocol) + "//" + forge + route;
+}
+
+function lineNamesPullRequest(line: string, pr: string, number: string): boolean {
+  if (Array.from(line.matchAll(/\bPR\s*#(\d+)\b/gi)).some(([, mentioned]) => mentioned === number)) return true;
+  const prPath = pullRequestPath(pr);
+  if (!prPath) return false;
+  return line.match(/https?:\/\/[^\s<>()[\]{}"'、，。！？（）]+/gi)?.some((link) => {
+    const path = pullRequestPath(link);
+    return path === prPath || path?.startsWith(prPath + "/");
+  }) ?? false;
+}
 
 /** One slot, one row: live task/session state wins over historical feed metadata. `fresh`: a Finished row the owner has
  *  not opened since it finished (#10922), drawn as new with Just finished's mark and word, as the To-dos page names it. */
@@ -152,8 +174,10 @@ export function ProgressTaskRow({ card, conversation, activity, countsOpen, supe
   const detail = state === "cancelled" ? review?.note ?? todo?.done_reason ?? (receipt && field(receipt, "summary"))
     : todoFinished ? finishedDetail
     : conclusion ?? limit ?? liveLine ?? parked ?? waits ?? nobody ?? stopped ?? progressText ?? ask ?? task?.lead?.plan?.current ?? progressOf(task?.lead)?.text ?? (report && field(report, "text"));
+  const lineNamesPR = inFinished && pr && prNumber && detail && lineNamesPullRequest(detail, pr, prNumber);
+  const prLabel = prNumber && !lineNamesPR ? t("assistant-tasks.progress_pr", { number: prNumber }) : undefined;
   const sourceTodo = todo && taskSourceId(todo, conversation) ? todo : undefined;
-  const subtitle = !reporting && (todo?.wait == null || liveWork) && <Suspense fallback={null}><TaskActivityDetail activity={liveWork} detail={detail} pr={prNumber ? t("assistant-tasks.progress_pr", { number: prNumber }) : undefined} todo={todo?.wait == null && active && todo?.supervision?.parked?.waiting_on === "date" ? todo : undefined} /></Suspense>;
+  const subtitle = !reporting && (todo?.wait == null || liveWork) && <Suspense fallback={null}><TaskActivityDetail activity={liveWork} detail={detail} pr={prLabel} todo={todo?.wait == null && active && todo?.supervision?.parked?.waiting_on === "date" ? todo : undefined} /></Suspense>;
   const row = (
     <button type="button" data-task-slot={card.id} data-counts-open={countsOpen ? "true" : "false"} disabled={!todo && !card.plan_id} onClick={() => {
       onOpen?.();
