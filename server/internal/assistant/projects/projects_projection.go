@@ -216,6 +216,51 @@ func (c *Component) loadSessionProjectRoutes(ctx context.Context, snap *SessionR
 		key.MachineID = c.host.Canonical(key.MachineID)
 		snap.sessionProjects[key] = effective
 	}
+	c.loadSessionProjectSuggestions(ctx, snap, store, keys)
+}
+
+// loadSessionProjectSuggestions records confident suggested attachments for
+// sessions that have no effective project, so routing can honour them.
+func (c *Component) loadSessionProjectSuggestions(ctx context.Context, snap *SessionRoutingSnapshot, store ProjectStore, keys []sessiontree.NodeKey) {
+	snap.sessionSuggestions = make(map[sessiontree.NodeKey]assistantwire.ProjectAssignment)
+	settings := defaultProjectModelSortSettings()
+	if snap.cfg.ProjectModelSort != nil {
+		settings = *snap.cfg.ProjectModelSort
+	}
+	ids := make([]string, 0, len(keys))
+	owners := make(map[string]sessiontree.NodeKey, len(keys))
+	for _, k := range keys {
+		canon := sessiontree.NodeKey{MachineID: c.host.Canonical(k.MachineID), SessionID: k.SessionID}
+		if snap.sessionProjects[canon].ProjectID != "" {
+			continue
+		}
+		for _, machine := range []string{k.MachineID, canon.MachineID} {
+			if id := db.ProjectSessionKey(machine, k.SessionID); machine != "" && owners[id] == (sessiontree.NodeKey{}) {
+				owners[id] = canon
+				ids = append(ids, id)
+			}
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	assignments, _, err := store.SessionProjectAssignments(ctx, ids)
+	if err != nil {
+		c.host.Logf("session routing project suggestions: %v", err)
+		return
+	}
+	for id, a := range assignments {
+		key, ok := owners[id]
+		if !ok || !suggestionRoutes(a, settings.SuggestThreshold) {
+			continue
+		}
+		if _, active := snap.routingProjects[a.ProjectID]; !active {
+			continue
+		}
+		if prev, seen := snap.sessionSuggestions[key]; !seen || a.Confidence > prev.Confidence {
+			snap.sessionSuggestions[key] = a
+		}
+	}
 }
 
 // projectLiveSessions fills gaps in a request's inventory from published or local rows.

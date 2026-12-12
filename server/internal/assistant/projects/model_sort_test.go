@@ -321,6 +321,9 @@ func TestProjectModelSuggestionsOwnerActionsAndSessionTree(t *testing.T) {
 		if !strings.Contains(user, "Seedlings") && !strings.Contains(user, "seedlings") {
 			t.Fatalf("subject input = %s", user)
 		}
+		if strings.Contains(user, "Seedlings") && !strings.Contains(user, `"machine_id":"computer"`) {
+			t.Fatalf("session item lacks its machine: %s", user)
+		}
 		return `{"project_id":"garden","confidence":0.60,"reason":"Plants"}`, nil
 	})
 	sessionSubject := testProjectSubject(t, "session", id)
@@ -378,7 +381,8 @@ func TestProjectModelSuggestionsOwnerActionsAndSessionTree(t *testing.T) {
 	p = testProjectModelPass(t, c, store, 60, func(_ context.Context, _, user string, _ int) (string, error) {
 		var in projectModelInput
 		if err := json.Unmarshal([]byte(user), &in); err != nil || len(in.Corrections) != 1 ||
-			in.Corrections[0].ProjectID != "garden" || in.Corrections[0].Item.Branch != "spring" {
+			in.Corrections[0].ProjectID != "garden" || in.Corrections[0].Item.Branch != "spring" ||
+			in.Corrections[0].Item.MachineID != "computer" {
 			t.Fatalf("missing owner correction: %s (%v)", user, err)
 		}
 		return `{"project_id":"","confidence":0,"reason":""}`, nil

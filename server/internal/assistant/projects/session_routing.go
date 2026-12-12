@@ -61,6 +61,7 @@ const (
 	RouteSourceOwnerFiling       = "owner_filing"
 	RouteSourceOwnerStandalone   = "owner_standalone"
 	RouteSourceProjectAssignment = "project_assignment"
+	RouteSourceProjectSuggested  = "project_suggested"
 	RouteSourceLeaderSpawned     = "leader_spawned"
 	RouteSourceProject           = "project"
 	RouteSourceRule              = "rule"
@@ -151,6 +152,9 @@ type SessionTriageClassification struct {
 	Source      string    `json:"source"`
 	TurnAt      time.Time `json:"turn_at"`
 	At          time.Time `json:"at"`
+	// RouteContext fingerprints the machine and cwd the verdict was made for; a
+	// cached routing verdict is reused only while it still matches.
+	RouteContext string `json:"route_context,omitempty"`
 }
 
 // SessionRouteResolution is the resolved Project Master ownership, multi-assistant targets,
@@ -182,17 +186,20 @@ type routedPoolSummary struct {
 // routedLeaderSummary describes one active Project Master (Direction Lead) for topology view,
 // rule targeting, and stateless triage prompts.
 type routedLeaderSummary struct {
-	ID                string   `json:"id"`
-	Name              string   `json:"name"`
-	MachineID         string   `json:"machine_id,omitempty"`
-	Project           string   `json:"project,omitempty"`
-	ProjectID         string   `json:"project_id,omitempty"`
-	ProjectName       string   `json:"project_name,omitempty"`
-	Folders           []string `json:"folders,omitempty"`
-	Notes             string   `json:"notes,omitempty"`
-	EscalationTargets []string `json:"escalation_targets,omitempty"`
-	IsGeneral         bool     `json:"is_general,omitempty"`
-	Ended             bool     `json:"ended,omitempty"`
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	MachineID   string   `json:"machine_id,omitempty"`
+	Project     string   `json:"project,omitempty"`
+	ProjectID   string   `json:"project_id,omitempty"`
+	ProjectName string   `json:"project_name,omitempty"`
+	Folders     []string `json:"folders,omitempty"`
+	// FolderScopes keeps the machine of every folder; triage matches folders only
+	// on the session's own machine.
+	FolderScopes      []RoutingFolder `json:"folder_scopes,omitempty"`
+	Notes             string          `json:"notes,omitempty"`
+	EscalationTargets []string        `json:"escalation_targets,omitempty"`
+	IsGeneral         bool            `json:"is_general,omitempty"`
+	Ended             bool            `json:"ended,omitempty"`
 }
 
 // routedProjectView enriches RoutingProject with live Master status, counts, and effective escalations.
@@ -765,6 +772,49 @@ type SessionRoutingSnapshot struct {
 	sortedRules     []SessionRouteRule
 	routingProjects map[assistantwire.ProjectID]assistantwire.ProjectRecord
 	sessionProjects map[sessiontree.NodeKey]assistantwire.ProjectEffective
+	// sessionSuggestions holds confident suggested project attachments for
+	// sessions without an effective project; they protect routing from triage.
+	sessionSuggestions map[sessiontree.NodeKey]assistantwire.ProjectAssignment
+}
+
+// suggestedSessionProject returns the active project a confident suggested
+// attachment points at, when the session has no effective project and was not
+// held out by the owner.
+func (snap *SessionRoutingSnapshot) suggestedSessionProject(key sessiontree.NodeKey, effective assistantwire.ProjectEffective) (assistantwire.ProjectRecord, string, bool) {
+	if effective.ProjectID != "" || effective.Path == "held_out" || snap.sessionSuggestions == nil {
+		return assistantwire.ProjectRecord{}, "", false
+	}
+	a, ok := snap.sessionSuggestions[key]
+	if !ok {
+		return assistantwire.ProjectRecord{}, "", false
+	}
+	p, ok := snap.routingProjects[a.ProjectID]
+	if !ok {
+		return assistantwire.ProjectRecord{}, "", false
+	}
+	return p, string(p.MasterDirectionID), true
+}
+
+// otherProjectMaster reports whether dirID is a specific project's master other
+// than want. The general master and unknown leaders are not project masters.
+func (snap *SessionRoutingSnapshot) otherProjectMaster(dirID, want string) bool {
+	if dirID == "" || dirID == want || dirID == snap.cfg.GeneralMasterID {
+		return false
+	}
+	if _, ok := snap.projectByLead[dirID]; ok {
+		return true
+	}
+	for _, p := range snap.routingProjects {
+		if string(p.MasterDirectionID) == dirID {
+			return true
+		}
+	}
+	return false
+}
+
+// suggestionRoutes reports whether a suggested attachment is confident enough to route.
+func suggestionRoutes(a assistantwire.ProjectAssignment, threshold float64) bool {
+	return a.State == "suggested" && a.ProjectID != "" && !a.Locked && a.Confidence >= threshold
 }
 
 func sortSessionRouteRules(rules []SessionRouteRule) []SessionRouteRule {
@@ -1083,8 +1133,23 @@ func (c *Component) resolveSessionRouteWith(ctx context.Context, snap *SessionRo
 		}
 	}
 
-	// 6. Level-1.5 Cached Stateless Triage Fallback.
-	if snap.cfg.AutoTriage && cls != nil && cls.DirectionID != "" && snap.activeLeaders[cls.DirectionID] {
+	// 5b. A confident suggested project attachment routes to its project master
+	// before triage, so the model never re-decides a session that is already sorted.
+	suggested, suggestedDir, hasSuggestion := snap.suggestedSessionProject(key, effective)
+	if hasSuggestion && snap.activeLeaders[suggestedDir] {
+		res := finish(string(suggested.ID), suggested.Name, suggestedDir, RouteSourceProjectSuggested, "", "",
+			cmp.Or(suggested.DefaultPool, rulePool),
+			fmt.Sprintf("suggested for project %q (confidence %.2f)", suggested.Name, snap.sessionSuggestions[key].Confidence), suggested.ReportTo)
+		if len(suggested.EscalationTargets) != 0 {
+			res.EscalationTargets = slices.Clone(suggested.EscalationTargets)
+		}
+		return res
+	}
+
+	// 6. Level-1.5 Cached Stateless Triage Fallback. A triage verdict never moves a
+	// session with a suggested project to a different project's master.
+	if snap.cfg.AutoTriage && cls != nil && cls.DirectionID != "" && snap.activeLeaders[cls.DirectionID] &&
+		!(hasSuggestion && snap.otherProjectMaster(cls.DirectionID, suggestedDir)) {
 		reason := "classified by stateless model triage"
 		if cls.Reason != "" {
 			reason = cls.Reason
@@ -1245,6 +1310,7 @@ func (c *Component) activeRoutedLeaders(ctx context.Context) []routedLeaderSumma
 			item.ProjectID = proj.ID
 			item.ProjectName = proj.Name
 			item.Folders = slices.Clone(proj.Folders)
+			item.FolderScopes = routingProjectFolderScopes(proj)
 			if proj.Description != "" {
 				item.Notes = proj.Description
 			}

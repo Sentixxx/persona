@@ -403,14 +403,53 @@ func planTreeRouting(cfg SessionRoutingConfig, current []assistantwire.ProjectRe
 	return updates, kept, nil
 }
 
+// RoutingFolder is one project folder together with the machine it is scoped to.
+// MachineID "*" means the folder applies on every machine.
+type RoutingFolder struct {
+	MachineID string `json:"machine_id"`
+	Pattern   string `json:"pattern"`
+}
+
+// routingFolderScopes keeps every enabled folder rule's (machine_id, pattern)
+// pair. Dropping the machine would let a folder bound to one machine appear to
+// own the same path on every other machine.
+func routingFolderScopes(rules []SessionRouteRule) []RoutingFolder {
+	var scopes []RoutingFolder
+	for _, r := range rules {
+		f := RoutingFolder{MachineID: cmp.Or(strings.TrimSpace(r.MachineID), sessionRouteMachineAll), Pattern: r.Pattern}
+		if r.Enabled && f.Pattern != "" && !slices.Contains(scopes, f) {
+			scopes = append(scopes, f)
+		}
+	}
+	return scopes
+}
+
+// routingFolderPatterns is the pattern-only list kept for the settings wire shape.
+// Anything that reasons about ownership must use routingFolderScopes instead.
 func routingFolderPatterns(rules []SessionRouteRule) []string {
 	var patterns []string
-	for _, r := range rules {
-		if r.Enabled && !slices.Contains(patterns, r.Pattern) {
-			patterns = append(patterns, r.Pattern)
+	for _, f := range routingFolderScopes(rules) {
+		if !slices.Contains(patterns, f.Pattern) {
+			patterns = append(patterns, f.Pattern)
 		}
 	}
 	return patterns
+}
+
+// routingProjectFolderScopes returns a project's machine-scoped folders. Tree
+// projects carry their folder rules; legacy projects share one machine id.
+func routingProjectFolderScopes(p RoutingProject) []RoutingFolder {
+	if len(p.FolderRules) != 0 {
+		return routingFolderScopes(p.FolderRules)
+	}
+	machine := cmp.Or(strings.TrimSpace(p.MachineID), sessionRouteMachineAll)
+	var scopes []RoutingFolder
+	for _, pattern := range p.Folders {
+		if f := (RoutingFolder{MachineID: machine, Pattern: pattern}); pattern != "" && !slices.Contains(scopes, f) {
+			scopes = append(scopes, f)
+		}
+	}
+	return scopes
 }
 
 func folderOnlySessionRule(r assistantwire.ProjectRule) bool {

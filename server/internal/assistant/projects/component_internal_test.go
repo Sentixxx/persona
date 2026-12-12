@@ -1541,7 +1541,7 @@ func TestSessionRoutingTriagePoolFallbackAndDetailedModel(t *testing.T) {
 	}
 	cls, err := classifySessionRoutingDetailed(ctx, fm, "Chinese", "Escalate prod deploys", "codex", "seed-lite", "box",
 		proto.Session{SessionID: "s-core", Title: "Deploy", Cwd: "/home/dev/persona-core", UpdatedAt: now},
-		"lead-core", nil, now)
+		"lead-core", nil, nil, now)
 	if err != nil {
 		t.Fatalf("classifySessionRoutingDetailed: %v", err)
 	}

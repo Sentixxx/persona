@@ -25,6 +25,7 @@ import (
 
 const (
 	projectModelBatchSize       = 20
+	projectModelMaxFolders      = 32
 	projectModelDefaultBudget   = 300
 	projectModelMaxBudget       = 5000
 	projectModelFallbackReserve = 60
@@ -71,10 +72,19 @@ type projectModelCandidate struct {
 	Aliases     []string                `json:"aliases,omitempty"`
 	Description string                  `json:"description,omitempty"`
 	Scope       string                  `json:"scope,omitempty"`
+	// Folders keep each directory's machine so the model never generalizes a
+	// folder from one machine to another.
+	Folders []projectModelFolder `json:"folders,omitempty"`
+}
+
+type projectModelFolder struct {
+	MachineID string `json:"machine_id"`
+	Pattern   string `json:"pattern"`
 }
 
 type projectModelText struct {
 	Kind        string   `json:"kind"`
+	MachineID   string   `json:"machine_id,omitempty"`
 	Title       string   `json:"title,omitempty"`
 	Notes       string   `json:"notes,omitempty"`
 	FirstPrompt string   `json:"first_user_prompt,omitempty"`
@@ -143,6 +153,7 @@ func (p *projectSortPass) useProjectModel(settings projectModelSortSettings, cal
 			m.input.Projects = append(m.input.Projects, projectModelCandidate{
 				ProjectID: candidate.ID, Name: candidate.Name, Aliases: candidate.Aliases,
 				Description: candidate.Description, Scope: candidate.Scope,
+				Folders: p.projectModelFolders(candidate),
 			})
 		}
 	}
@@ -152,6 +163,45 @@ func (p *projectSortPass) useProjectModel(settings projectModelSortSettings, cal
 	m.catalog = db.ProjectCatalogRevision(revisions)
 	m.revision = projectModelHash([]byte(strconv.FormatInt(p.set.Revision, 10) + "/" + m.catalog))
 	p.model = m
+}
+
+// projectModelFolders lists a project's folder signals and enabled folder rules
+// together with the machine each one is scoped to.
+func (p *projectSortPass) projectModelFolders(project assistantwire.ProjectRecord) []projectModelFolder {
+	var out []projectModelFolder
+	add := func(f assistantwire.ProjectFolder) {
+		item := projectModelFolder{MachineID: p.modelMachine(f.MachineID.String()), Pattern: strings.TrimSpace(f.Pattern)}
+		if item.Pattern != "" && len(out) < projectModelMaxFolders && !slices.Contains(out, item) {
+			out = append(out, item)
+		}
+	}
+	for _, f := range project.Signals.Folders {
+		add(f)
+	}
+	for _, rule := range p.set.Rules {
+		if rule.Enabled && rule.ProjectID == project.ID {
+			for _, f := range rule.Conditions.Folders {
+				add(f)
+			}
+		}
+	}
+	return out
+}
+
+// modelMachine resolves a machine id to its physical id so items, folders and
+// owner corrections name the same machine the same way.
+func (p *projectSortPass) modelMachine(machine string) string {
+	machine = strings.TrimSpace(machine)
+	if machine == "" || machine == sessionRouteMachineAll {
+		return machine
+	}
+	if p.service == nil || p.service.host == nil {
+		return machine
+	}
+	if physical, _ := p.service.host.ResolvePhysicalMachine(machine); physical != "" {
+		return physical
+	}
+	return machine
 }
 
 func (p *projectSortPass) activeModelProject(id assistantwire.ProjectID) *assistantwire.ProjectRecord {
@@ -256,6 +306,7 @@ func (p *projectSortPass) modelText(ctx context.Context, r projectAttributeRecor
 	switch a.Kind {
 	case "session":
 		t.CWD, t.Branch = a.Folder, a.Branch
+		t.MachineID = p.modelMachine(a.Machine)
 		for _, repo := range a.Repos {
 			if repo != "" && !slices.Contains(t.Repos, repo) {
 				t.Repos = append(t.Repos, repo)

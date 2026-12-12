@@ -71,7 +71,100 @@ type sessionRoutingTriageInput struct {
 		AssignedMaster  string `json:"assigned_master,omitempty"`
 		AssignmentLevel string `json:"assignment_level"`
 	} `json:"session"`
-	Masters []routedLeaderSummary `json:"masters,omitempty"`
+	Masters []sessionTriageMaster `json:"masters,omitempty"`
+}
+
+// sessionTriageMaster is one candidate master as the triage model sees it. Its
+// folder ownership is decided here, not by the model: FolderMatch says whether
+// one of the master's folders scoped to the session's machine contains the
+// session's cwd, and folders on other machines are left out entirely.
+type sessionTriageMaster struct {
+	ID                      string   `json:"id"`
+	Name                    string   `json:"name"`
+	ProjectName             string   `json:"project_name,omitempty"`
+	Notes                   string   `json:"notes,omitempty"`
+	FoldersOnSessionMachine []string `json:"folders_on_session_machine,omitempty"`
+	FolderMatch             bool     `json:"folder_match"`
+	IsGeneral               bool     `json:"is_general,omitempty"`
+}
+
+// triageFolderMatcher reports whether a folder applies to the session's machine
+// and, if so, whether it contains the session's cwd.
+type triageFolderMatcher func(RoutingFolder) (applies, matched bool)
+
+// triageMasters builds the model's candidate list with deterministic folder matches.
+// A nil matcher treats every folder as belonging to another machine.
+func triageMasters(masters []routedLeaderSummary, match triageFolderMatcher) []sessionTriageMaster {
+	out := make([]sessionTriageMaster, 0, len(masters))
+	for _, ms := range masters {
+		if ms.Ended || ms.ID == "" {
+			continue
+		}
+		item := sessionTriageMaster{ID: ms.ID, Name: ms.Name, ProjectName: ms.ProjectName, Notes: ms.Notes, IsGeneral: ms.IsGeneral}
+		scopes := ms.FolderScopes
+		if len(scopes) == 0 {
+			for _, pattern := range ms.Folders {
+				scopes = append(scopes, RoutingFolder{MachineID: sessionRouteMachineAll, Pattern: pattern})
+			}
+		}
+		for _, f := range scopes {
+			if match == nil {
+				break
+			}
+			applies, matched := match(f)
+			if !applies {
+				continue
+			}
+			if !slices.Contains(item.FoldersOnSessionMachine, f.Pattern) {
+				item.FoldersOnSessionMachine = append(item.FoldersOnSessionMachine, f.Pattern)
+			}
+			item.FolderMatch = item.FolderMatch || matched
+		}
+		out = append(out, item)
+	}
+	return out
+}
+
+// triageFolderMatcherFor matches folders on the session's canonical machine only.
+func (c *Component) triageFolderMatcherFor(ctx context.Context, canon, hintHome, hintHomeReal, cwd string) triageFolderMatcher {
+	cwd = strings.TrimSpace(cwd)
+	var home, homeReal string
+	resolved := false
+	return func(f RoutingFolder) (bool, bool) {
+		if f.MachineID != sessionRouteMachineAll && c.host.Canonical(f.MachineID) != canon {
+			return false, false
+		}
+		if cwd == "" || strings.TrimSpace(f.Pattern) == "" {
+			return true, false
+		}
+		if !resolved {
+			home, homeReal = c.resolveMachineHomes(ctx, canon, hintHome, hintHomeReal)
+			resolved = true
+		}
+		return true, proto.DirPatternMatchedOn(cwd, home, homeReal, []string{f.Pattern}) != ""
+	}
+}
+
+// triageRouteContext fingerprints what a triage routing verdict depended on. A
+// cached verdict is reused only while the session's machine and cwd are unchanged.
+func triageRouteContext(machine, cwd string) string {
+	return "v1\x00" + strings.TrimSpace(machine) + "\x00" + strings.TrimSpace(cwd)
+}
+
+// triagePreAssigned returns the master a new triage call must echo instead of
+// choosing one again. A session that is already routed (deterministically, by a
+// suggested project, or by a still-valid cached triage verdict for a specific
+// project master) is never handed back to the model for a routing decision.
+func triagePreAssigned(res SessionRouteResolution, canon string, sess proto.Session) string {
+	if res.Source != RouteSourceTriage {
+		return res.DirectionID
+	}
+	cls := res.Classification
+	if cls == nil || res.IsGeneralMaster || cls.DirectionID != res.DirectionID ||
+		cls.RouteContext == "" || cls.RouteContext != triageRouteContext(canon, sess.Cwd) {
+		return "" // fresh Level-1.5 decision: no verdict yet, a fallback, or the context changed
+	}
+	return res.DirectionID
 }
 
 type sessionRoutingTriageModelOutput struct {
@@ -91,7 +184,9 @@ func sessionRoutingTriageSystemPrompt(lang, extraRules string) string {
 	base := `You are a stateless session triage router for Persona. Classify a single coding-agent session into JSON with no extra text.
 
 Responsibilities:
-1. Level-1.5 fallback routing: ONLY when session.assigned_master is empty and masters is non-empty, choose the single best matching master id for direction_id (using each master's project_name, folders, and notes/description). Prefer a matching specific project master first; if the session does not belong to any specific project, choose the master with is_general=true when present, or "" to fall back to the main assistant. Never invent an id not in masters. If session.assigned_master is already set, echo it as direction_id.
+1. Level-1.5 fallback routing: ONLY when session.assigned_master is empty and masters is non-empty, choose the single best matching master id for direction_id (using each master's project_name, folder_match, and notes). Prefer a matching specific project master first; if the session does not belong to any specific project, choose the master with is_general=true when present, or "" to fall back to the main assistant. Never invent an id not in masters. If session.assigned_master is already set, echo it as direction_id.
+   - folder_match is the only evidence of folder ownership. It was computed for the session's own machine: true means one of that master's folders on this machine contains session.cwd. If folder_match is false, never claim the session is in that master's folder, even when a path looks similar; folders_on_session_machine is context only, and folders on other machines are deliberately omitted. Never infer folder ownership across machines.
+   - session.machine_id is an opaque machine identifier. Never infer a project, owner, or folder from words or substrings inside it.
 2. Level-2 secondary classification:
    - category: one of "feature", "bugfix", "review_ci", "ops", "research", "question", "noise".
    - topic: concise sub-topic tag inside the project (max 32 chars, e.g. "sidebar-ui", "ci-flaky", "pr-review").
@@ -120,7 +215,7 @@ func classifySessionRoutingWith(
 	masters []routedLeaderSummary,
 	now time.Time,
 ) (SessionTriageClassification, error) {
-	return classifySessionRoutingDetailed(ctx, m, lang, "", "", "", machine, sess, preAssigned, masters, now)
+	return classifySessionRoutingDetailed(ctx, m, lang, "", "", "", machine, sess, preAssigned, masters, nil, now)
 }
 
 func classifySessionRoutingDetailed(
@@ -134,6 +229,7 @@ func classifySessionRoutingDetailed(
 	sess proto.Session,
 	preAssigned string,
 	masters []routedLeaderSummary,
+	folders triageFolderMatcher,
 	now time.Time,
 ) (SessionTriageClassification, error) {
 	var in sessionRoutingTriageInput
@@ -151,7 +247,7 @@ func classifySessionRoutingDetailed(
 		in.Session.AssignmentLevel = "level1_deterministic"
 	} else {
 		in.Session.AssignmentLevel = "unassigned"
-		in.Masters = masters
+		in.Masters = triageMasters(masters, folders)
 	}
 	payload, _ := json.Marshal(in)
 	var raw sessionRoutingTriageModelOutput
@@ -191,20 +287,21 @@ func classifySessionRoutingDetailed(
 	}
 
 	return SessionTriageClassification{
-		MachineID:   machine,
-		SessionID:   sess.SessionID,
-		DirectionID: dirID,
-		Category:    category,
-		Topic:       textfmt.Clip(textfmt.OneLine(raw.Topic), 32),
-		Urgency:     urgency,
-		Action:      action,
-		Summary:     textfmt.Clip(textfmt.OneLine(raw.Summary), 100),
-		Reason:      textfmt.Clip(textfmt.OneLine(raw.Reason), 140),
-		PoolUsed:    poolUsed,
-		ModelUsed:   modelUsed,
-		Source:      RouteSourceTriage,
-		TurnAt:      sess.UpdatedAt.UTC(),
-		At:          now.UTC(),
+		MachineID:    machine,
+		SessionID:    sess.SessionID,
+		DirectionID:  dirID,
+		Category:     category,
+		Topic:        textfmt.Clip(textfmt.OneLine(raw.Topic), 32),
+		Urgency:      urgency,
+		Action:       action,
+		Summary:      textfmt.Clip(textfmt.OneLine(raw.Summary), 100),
+		Reason:       textfmt.Clip(textfmt.OneLine(raw.Reason), 140),
+		PoolUsed:     poolUsed,
+		ModelUsed:    modelUsed,
+		Source:       RouteSourceTriage,
+		TurnAt:       sess.UpdatedAt.UTC(),
+		At:           now.UTC(),
+		RouteContext: triageRouteContext(machine, sess.Cwd),
 	}, nil
 }
 
@@ -357,13 +454,11 @@ func (c *Component) scheduleSessionRoutingTriage(machine string, sess proto.Sess
 		if res.Source == RouteSourceExempt || res.Source == RouteSourceOwnerStandalone {
 			return
 		}
-		preAssigned := res.DirectionID
-		if res.Source == RouteSourceTriage {
-			preAssigned = "" // allow fresh Level-1.5 reclassification on new turn
-		}
+		preAssigned := triagePreAssigned(res, canon, sess)
 		lang := answerLanguage(string(i18n.Resolve(c.host.Hello(tctx).Locale)))
 		model, poolUsed, modelUsed := c.sessionRoutingTriageModelWithInfo(tctx)
-		rec, err := classifySessionRoutingDetailed(tctx, model, lang, snap.cfg.TriagePrompt, poolUsed, modelUsed, canon, sess, preAssigned, c.activeRoutedLeaders(tctx), time.Now())
+		folders := c.triageFolderMatcherFor(tctx, canon, "", "", sess.Cwd)
+		rec, err := classifySessionRoutingDetailed(tctx, model, lang, snap.cfg.TriagePrompt, poolUsed, modelUsed, canon, sess, preAssigned, c.activeRoutedLeaders(tctx), folders, time.Now())
 		if err != nil {
 			c.host.Logf("session routing triage %s/%s: %v", canon, textfmt.Short(sess.SessionID), err)
 			return
@@ -430,13 +525,12 @@ func (c *Component) runSessionRoutingTriagePass(ctx context.Context, dryRun bool
 				out.Items = append(out.Items, prev)
 				continue
 			}
-			preAssigned := res.DirectionID
-			if res.Source == RouteSourceTriage {
-				preAssigned = ""
-			}
+			canon := c.host.Canonical(m.device.ID)
+			preAssigned := triagePreAssigned(res, canon, sess)
 			out.Evaluated++
 			tctx, cancel := context.WithTimeout(ctx, sessionRoutingTriageTimeout)
-			rec, err := classifySessionRoutingDetailed(tctx, model, lang, snap.cfg.TriagePrompt, poolUsed, modelUsed, c.host.Canonical(m.device.ID), sess, preAssigned, masters, time.Now())
+			folders := c.triageFolderMatcherFor(tctx, canon, m.device.Home, m.device.HomeReal, sess.Cwd)
+			rec, err := classifySessionRoutingDetailed(tctx, model, lang, snap.cfg.TriagePrompt, poolUsed, modelUsed, canon, sess, preAssigned, masters, folders, time.Now())
 			cancel()
 			if err != nil {
 				out.Failed++
