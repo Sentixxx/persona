@@ -7,7 +7,7 @@ import { api, enc, errorText, sessionPath } from "../lib/api";
 import { COMPACT_REQUESTED_EVENT, compactBody, compactPath } from "../lib/compaction";
 import { sessionTitle } from "../lib/format";
 import { clearMainContext } from "../lib/main-clear";
-import { refreshAssistant } from "../lib/store";
+import { refreshAssistant, setConversationArchived } from "../lib/store";
 import type { Session } from "../lib/types";
 import { copyText, toast, type MenuItem, type ToastAction } from "../ui/atoms";
 import { t } from "../i18n";
@@ -27,6 +27,9 @@ export interface ConversationMenuDeps {
   clearMain?: (s: Session) => Promise<unknown>;
   copy: (text: string) => unknown;
   notify: (text: string, tone: "ok" | "error", action?: ToastAction) => void;
+  /** Optimistically marks the live session row archived/restored so the sidebar
+   *  drops it before the WS sessions push arrives (#26006). */
+  setArchived?: (s: Session, archived: boolean) => void;
 }
 
 export const conversationMenuDeps: ConversationMenuDeps = {
@@ -45,6 +48,7 @@ export const conversationMenuDeps: ConversationMenuDeps = {
   clearMain: (s) => clearMainContext(s.session_id),
   copy: copyText,
   notify: (...args) => toast(...args),
+  setArchived: (s, archived) => setConversationArchived(s.machine_id, s.session_id, archived),
 };
 
 const reread = (deps: ConversationMenuDeps) => void deps.refresh().catch(() => {});
@@ -52,6 +56,7 @@ const reread = (deps: ConversationMenuDeps) => void deps.refresh().catch(() => {
 async function undoArchive(s: Session, title: string, deps: ConversationMenuDeps) {
   try {
     await deps.unarchive(s);
+    deps.setArchived?.(s, false);
     deps.notify(t("conversation-menu.unarchived", { title }), "ok");
   } catch (e) {
     deps.notify(t("conversation-menu.undo_failed", { error: errorText(e) }), "error");
@@ -69,6 +74,10 @@ export function conversationArchiveItem(s: Session, deps: ConversationMenuDeps =
     onSelect: async () => {
       try {
         await deps.archive(s);
+        // Mark the live row immediately: refreshAssistant() drops the archived
+        // conversation from the assistant snapshot, but the WS sessions list can
+        // lag and would otherwise re-inject the stale row into Recent (#26006).
+        deps.setArchived?.(s, true);
         // Undo puts it back as it was (an open conversation stays open: its page reads the machine's sessions)
         deps.notify(t("conversation-menu.archived", { title }), "ok", { label: t("conversation-menu.undo"), run: () => void undoArchive(s, title, deps) });
       } catch (e) {
