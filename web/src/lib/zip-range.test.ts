@@ -20,6 +20,16 @@ function reader(bytes: Uint8Array) {
 }
 
 describe("readZipEntry", () => {
+  it("keeps the full preview budget for a valid entry after a rejected local header", async () => {
+    for (const [offset, value] of [[6, 1], [8, 8], [28, 65535]]) {
+      const bytes = await pages({ "bad.txt": "12345678", "good.txt": "abcdefgh" });
+      new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).setUint16(offset, value, true);
+      const result = await readZipEntry(reader(bytes).read, bytes.length, ["bad.txt", "good.txt"], 8);
+      expect(result?.name).toBe("good.txt");
+      expect(new TextDecoder().decode(result?.data)).toBe("abcdefgh");
+    }
+  });
+
   it("reads the best preview with a few ranges, not the whole file", async () => {
     const big = new Uint8Array(400_000).map((_, i) => (i * 7) & 255); // the document's own data, not read
     const jpg = new Uint8Array([0xff, 0xd8, 0xff, 1, 2, 3]);

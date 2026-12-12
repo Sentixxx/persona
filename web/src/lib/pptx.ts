@@ -114,23 +114,27 @@ const bool = (el: Element | null | undefined, name: string): boolean | undefined
   return v === null ? undefined : v === "1" || v === "true";
 };
 
-const decodeSeg = (s: string): string => {
+const decodeSeg = (segment: string) => segment.replace(/(?:%[0-9a-f]{2})+/gi, (sequence) => {
   try {
-    return decodeURIComponent(s);
+    return decodeURIComponent(sequence);
   } catch {
-    return s;
+    return sequence;
   }
-};
+});
 
 /** Resolves a relationship target against the part that names it: ("ppt/slides/slide1.xml", "../media/a.png"). */
 export function resolvePart(from: string, target: string): string {
-  const clean = target.replace(/#.*$/, "");
+  const clean = target.trim().split(/[?#]/, 1)[0];
+  if (!clean || clean.startsWith("//") || /^[a-z][a-z0-9+.-]*:/i.test(clean) || /[\0\r\n\t\\]/.test(clean)) return "";
   const parts = clean.startsWith("/") ? [] : from.split("/").slice(0, -1);
   for (const raw of clean.split("/")) {
     const seg = decodeSeg(raw);
+    if (/[\0/\\]/.test(seg)) return "";
     if (!seg || seg === ".") continue;
-    if (seg === "..") parts.pop();
-    else parts.push(seg);
+    if (seg === "..") {
+      if (!parts.length) return "";
+      parts.pop();
+    } else parts.push(seg);
   }
   return parts.join("/");
 }
@@ -207,7 +211,7 @@ function readScheme(theme: Document | null): Scheme {
 interface Part {
   name: string;
   doc: Document;
-  rels: Record<string, { target: string; type: string; external: boolean }>;
+  rels: Record<string, { target: string; type: string }>;
 }
 
 interface Layered {
@@ -238,15 +242,14 @@ class Reader {
   async part(name: string): Promise<Part | null> {
     const doc = await this.xml(name);
     if (!doc) return null;
-    const rels: Part["rels"] = {};
+    const rels: Part["rels"] = Object.create(null);
     const r = await this.xml(relsPath(name));
     for (const rel of kids(r?.documentElement, "Relationship")) {
       const id = attr(rel, "Id");
       const target = attr(rel, "Target");
-      if (id && target) {
-        const external = attr(rel, "TargetMode") === "External";
-        rels[id] = { target: external ? target : resolvePart(name, target), type: attr(rel, "Type") ?? "", external };
-      }
+      if (!id || !target || attr(rel, "TargetMode")?.trim().toLowerCase() === "external") continue;
+      const resolved = resolvePart(name, target);
+      if (resolved) rels[id] = { target: resolved, type: attr(rel, "Type") ?? "" };
     }
     return { name, doc, rels };
   }
@@ -254,7 +257,7 @@ class Reader {
   /** A picture a relationship points at, as a data: URL; null for what a browser cannot show (EMF / WMF) or links. */
   async image(p: Part, rid: string | null): Promise<string | null> {
     const rel = rid ? p.rels[rid] : undefined;
-    if (!rel || rel.external) return null;
+    if (!rel) return null;
     if (this.images.has(rel.target)) return this.images.get(rel.target)!;
     const ext = rel.target.split(".").pop()!.toLowerCase();
     const mime = MIME[ext];
@@ -580,7 +583,7 @@ async function readFrame(rd: Reader, p: Part, frame: Element): Promise<Shape | n
   }
   if (uri.endsWith("/chart")) {
     const rel = p.rels[attr(kid(data, "chart"), "r:id") ?? ""];
-    const doc = rel && !rel.external ? await rd.xml(rel.target) : null;
+    const doc = rel ? await rd.xml(rel.target) : null;
     const chart = doc ? readChart(doc, rd.scheme) : null;
     return chart ? { ...box, chart } : { ...box, placeholder: CHART_UNSUPPORTED };
   }
