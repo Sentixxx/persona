@@ -67,7 +67,10 @@ export function localTime(ts: string): string {
 
 /** A fenced block of `text` whose fence no run of backticks inside can close. */
 export function fenced(text: string, lang = ""): string {
-  const longest = Math.max(0, ...[...text.matchAll(/`+/g)].map((m) => m[0].length));
+  let longest = 0;
+  for (const m of text.matchAll(/`+/g)) {
+    if (m[0].length > longest) longest = m[0].length;
+  }
   const fence = "`".repeat(Math.max(3, longest + 1));
   return `${fence}${lang}\n${text.replace(/\n+$/, "")}\n${fence}`;
 }
@@ -173,7 +176,10 @@ export function transcriptMarkdown(items: readonly Item[], meta: ExportMeta, o: 
       block(`_[${w.image}]_`);
     } else if (it.kind === "visualization") {
       agentHeading(it);
-      const name = it.visualization?.title?.trim() || it.visualization?.path.split("/").pop() || "";
+      const name =
+        it.visualization?.title?.trim() ||
+        it.visualization?.path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() ||
+        "";
       block(name ? `_[${w.visualization}: ${name}]_` : `_[${w.visualization}]_`);
     } else if (!o.work) {
       continue;
@@ -284,6 +290,10 @@ export async function readConversation(o: ReadOptions): Promise<{ items: Item[];
     const bySeq = new Map<string, Item>();
     const add = (items: readonly Item[] | undefined) => items?.forEach((i) => bySeq.set(i.id, i));
     add(first.items);
+    let oldest = Infinity;
+    for (const item of bySeq.values()) {
+      if (item.seq < oldest) oldest = item.seq;
+    }
     let more = Boolean(first.has_more) && (first.items?.length ?? 0) > 0;
     let pages = 1;
     let partial = Boolean(first.has_more) && !first.items?.length;
@@ -295,7 +305,6 @@ export async function readConversation(o: ReadOptions): Promise<{ items: Item[];
         partial = true;
         break;
       }
-      const oldest = Math.min(...[...bySeq.values()].map((i) => i.seq));
       const p = await o.page(`${base}&before_seq=${oldest}`);
       if (p.history && history && p.history !== history) {
         changed = true;
@@ -312,6 +321,9 @@ export async function readConversation(o: ReadOptions): Promise<{ items: Item[];
         }
       }
       add(older);
+      for (const item of older) {
+        if (item.seq < oldest) oldest = item.seq;
+      }
       pages++;
       // A promised older page must actually move the cursor, even if it says there is no more history or returns
       // different IDs at the same/newer sequence. Otherwise the exported document would silently claim completeness.
@@ -327,6 +339,7 @@ export async function readConversation(o: ReadOptions): Promise<{ items: Item[];
       throw new ExportStopped("changed");
     }
     const items = [...bySeq.values()].sort((a, b) => a.seq - b.seq);
+    check();
     await wholeTexts(items, o);
     return { items, partial };
   }
@@ -344,8 +357,11 @@ async function wholeTexts(items: Item[], o: ReadOptions): Promise<void> {
       if (o.stopped?.()) throw new ExportStopped("cancelled");
       try {
         const whole = await o.full(next.it.id);
+        if (o.stopped?.()) throw new ExportStopped("cancelled");
         if (typeof whole.text === "string") items[next.i] = { ...next.it, text: whole.text, full_size: whole.full_size };
-      } catch {
+      } catch (err) {
+        if (err instanceof ExportStopped) throw err;
+        if (o.stopped?.()) throw new ExportStopped("cancelled");
         // stays cut
       }
     }
