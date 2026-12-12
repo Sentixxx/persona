@@ -3,10 +3,13 @@ package db
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func TestCompareSettingRejectsStaleAndConcurrentWrites(t *testing.T) {
@@ -108,16 +111,19 @@ func TestPutSettingsIsAllOrNothing(t *testing.T) {
 	if _, err := d.Setting(ctx, "model_config.a", &r); err != nil || r.Revision != 1 {
 		t.Fatalf("half written: %+v %v", r, err)
 	}
-	// A failing statement rolls the earlier ones back: "\u0000" is valid JSON Postgres' jsonb refuses.
-	err = d.PutSettings(ctx, map[string]any{"model_config.a": map[string]int{"revision": 3}, "model_config.z": "\u0000"})
-	if err == nil {
-		t.Fatal("jsonb took a NUL")
+	err = d.PutSettings(ctx, map[string]any{
+		"model_config.a": map[string]int{"revision": 3},
+		"model_config.z": json.RawMessage(`"\ud800"`),
+	})
+	if _, ok := errors.AsType[*pgconn.PgError](err); !ok {
+		t.Fatalf("expected PostgreSQL to reject the lone surrogate in the second statement, got %v", err)
 	}
-	if _, err := d.Setting(ctx, "model_config.a", &r); err != nil || r.Revision != 1 {
-		t.Fatalf("not rolled back: %+v %v", r, err)
+	var restored struct{ Revision int64 }
+	if ok, err := d.Setting(ctx, "model_config.a", &restored); err != nil || !ok || restored.Revision != 1 {
+		t.Fatalf("not rolled back: %+v %v", restored, err)
 	}
-	if ok, _ := d.Setting(ctx, "model_config.z", &r); ok {
-		t.Fatal("the failing key was written")
+	if ok, err := d.Setting(ctx, "model_config.z", &restored); err != nil || ok {
+		t.Fatalf("expected the failing key to be absent, found=%v err=%v", ok, err)
 	}
 }
 

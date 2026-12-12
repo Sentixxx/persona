@@ -22,6 +22,10 @@ func conversationDeletionKey(machine, session string) string {
 // never an instance's cached whole map. The row lock also orders search commits
 // from overlapping manager processes before deletion and index cleanup.
 func (d *DB) PutConversationDeletion(ctx context.Context, machine, session string, row json.RawMessage) error {
+	row, err := sanitizeSettingJSONB(ConversationDeletionsKey, row)
+	if err != nil {
+		return err
+	}
 	return pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
 		// The pages it kept for the owner go to Recently removed, and its drafts go, in the same transaction
 		// (Dashboards, #15017). First: the pages' lock comes before any setting row's (assistant_pages.go).
