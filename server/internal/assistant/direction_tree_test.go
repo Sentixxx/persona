@@ -3,6 +3,7 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"github.com/nwverse/persona/server/internal/assistant/fleetinventory"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -934,7 +935,7 @@ func TestDirectionTreeSupervisorHeldDirectAndFoldedSubagentCards(t *testing.T) {
 	if e.s.fleet.folds == nil {
 		e.s.fleet.folds = map[string]sessionFold{}
 	}
-	e.s.fleet.folds["mac"] = sessionFold{under: map[string]string{"s-alpha-sub": "s-alpha-parent"}}
+	e.s.fleet.folds["mac"] = fleetinventory.FoldSessions([]proto.Session{{SessionID: "s-alpha-parent"}, {SessionID: "s-alpha-sub", ParentSessionID: "s-alpha-parent", IsSubagent: true}}, nil)
 	e.s.fleet.foldMu.Unlock()
 
 	e.s.fleet.mu.Lock()
@@ -1119,10 +1120,9 @@ func TestCardStateChangedRefreshesTodoViewsAndDirectionTree(t *testing.T) {
 	if e.s.fleet.folds == nil {
 		e.s.fleet.folds = map[string]sessionFold{}
 	}
-	e.s.fleet.folds["worker-box"] = sessionFold{
-		under:        map[string]string{"s-child": "s-parent"},
-		underMachine: map[string]string{"s-child": "mac"},
-	}
+	child := proto.Session{MachineID: "worker-box", SessionID: "s-child", ParentSessionID: "s-parent", IsSubagent: true}
+	child.SetParentMachineID("mac")
+	e.s.fleet.folds["worker-box"] = fleetinventory.FoldFleet(map[string][]proto.Session{"mac": {{MachineID: "mac", SessionID: "s-parent"}}, "worker-box": {child}}, nil)["worker-box"]
 	e.s.fleet.foldMu.Unlock()
 
 	e.f.setSessions("mac", proto.Session{MachineID: "mac", SessionID: "s-parent", State: proto.StateNeedsYou, PendingInteractions: 1})

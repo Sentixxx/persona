@@ -8,12 +8,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/fleetcount"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/domainkit/opt"
-	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/link"
-	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -25,16 +21,6 @@ import (
 // and held reasons. This file adds the view's place in this run: its epoch, rev, as_of and
 // build, and when it is told. The view's to-dos count is the to-do list's own (countsTodos): the counts
 // GET /api/v1/todos answers, kept from the last whole-list read.
-
-// linkAndCounts is linkAttention and the counts view of the same agents and cards, decided on one fill of the fleet:
-// liveLoop's round. The view carries the Agents badge and Persona cards (which also take quiet agents), and todos
-// as the manager last worked them out (countsTodos.kept). tellCounts adds the epoch, rev, as_of and build.
-func (r *fleetRound) linkAndCounts(l i18n.Lang, agents []fleetInput, ixs []proto.Interaction, told map[string]bool, quiet []fleetInput, todos opt.Option[assistantwire.TodoCounts]) (link.Attention, assistantwire.CountsView) {
-	r.fillLink(agents, ixs, told, quiet)
-	defer r.letLinkGo()
-	needsYou := fleetcount.AgentsNeedsYou(fleetcount.SurfaceBadge(), r.link.Agents(), r.link.Cards())
-	return r.link.Link(string(l), sessionTitle), r.link.View(needsYou, todos)
-}
 
 // countsTeller is what liveLoop keeps of the counts view between rounds: this run's epoch, the rev of the last view
 // made, its counts and totals as JSON (to tell a new view from a repeat) and the view as told. A view goes up a rev

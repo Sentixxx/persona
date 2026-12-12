@@ -2,6 +2,7 @@ package assistant
 
 import (
 	"context"
+	"github.com/nwverse/persona/server/internal/assistant/fleetinventory"
 	"strings"
 	"testing"
 	"time"
@@ -104,9 +105,9 @@ func TestAgentsListKeepsCrossMachineFoldedApprovalOnParent(t *testing.T) {
 		IsSubagent: true, ParentSessionID: "parent"}
 	child.SetSubagentProvenance("mac", "task-1", proto.SubagentOriginA2A)
 	lists := map[string][]proto.Session{"mac": {parent}, "box": {child}}
-	folds := foldFleet(lists, nil)
-	folds["mac"].apply(lists["mac"])
-	folds["box"].apply(lists["box"])
+	folds := fleetinventory.FoldFleet(lists, nil)
+	folds["mac"].Apply(lists["mac"])
+	folds["box"].Apply(lists["box"])
 	f.setSessions("mac", lists["mac"]...)
 	f.setSessions("box", lists["box"]...)
 	f.hubCards = []proto.Interaction{{

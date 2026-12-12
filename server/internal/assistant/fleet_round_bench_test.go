@@ -8,6 +8,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/fleetcount"
 	"github.com/nwverse/persona/server/internal/assistant/fleetcount/fleetcountadapt"
+	"github.com/nwverse/persona/server/internal/assistant/fleetlive"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/domainkit/opt"
 	kitoutcome "github.com/nwverse/persona/server/internal/domainkit/outcome" // the package's tests have an outcome helper
@@ -32,14 +33,14 @@ func roundFleet() ([]fleetInput, []proto.Interaction, map[string]bool) {
 		s := &proto.Session{MachineID: machine, SessionID: fmt.Sprintf("s%02d", i), Agent: "claude", Cwd: "/code/app",
 			SpaceName: "app", Title: fmt.Sprintf("Task %d", i), LastText: "All tests pass.", State: states[i%3],
 			UpdatedAt: base.Add(time.Duration(i) * time.Minute), StateSince: base.Add(time.Duration(i) * time.Minute)}
-		agents = append(agents, fleetInput{Machine: "Computer " + machine, Session: s, Muted: i%17 == 0,
-			TurnStart: base.Add(time.Duration(i) * time.Minute)})
+		agents = append(agents, fleetlive.NewInput("Computer "+machine, s, i%17 == 0,
+			base.Add(time.Duration(i)*time.Minute)))
 	}
 	kinds := []string{proto.IxPermission, proto.IxQuestion, proto.IxPlan, proto.IxScreen}
 	ixs := make([]proto.Interaction, 0, 12)
 	told := map[string]bool{}
 	for i := range 12 {
-		a := agents[(i%10)*3].Session // the waiting ones; the first two get a second card
+		a := agents[(i%10)*3].Session() // the waiting ones; the first two get a second card
 		ix := proto.Interaction{ID: fmt.Sprintf("ix%02d", i), MachineID: a.MachineID, SessionID: a.SessionID,
 			Kind: kinds[i%len(kinds)], CreatedAt: base.Add(time.Duration(i) * time.Minute), Summary: "Run the tests",
 			ToolName: "Bash"}
@@ -68,23 +69,23 @@ func BenchmarkRound(b *testing.B) {
 	todos := roundTodos()
 	b.Run("round", func(b *testing.B) {
 		var r fleetRound
-		if st := r.buildFleet("en", agents, ixs); st.NeedsYou == 0 || st.Working == 0 || st.Unread == 0 {
+		if st := r.BuildFleet("en", agents, ixs); st.NeedsYou == 0 || st.Working == 0 || st.Unread == 0 {
 			b.Fatalf("the fleet: %+v", st)
 		}
-		if a, v := r.linkAndCounts("en", agents, ixs, told, nil, todos); a.NeedsYou == 0 || v.Counts.AgentsNeedsYou.N == 0 ||
+		if a, v := r.LinkAndCounts("en", agents, ixs, told, nil, todos); a.NeedsYou == 0 || v.Counts.AgentsNeedsYou.N == 0 ||
 			v.Counts.TodosNeedsYou == nil || v.Counts.PersonaCards == nil {
 			b.Fatalf("the summary: %+v; the view: %+v", a, v.Counts)
 		}
 		b.ReportAllocs()
 		for b.Loop() {
-			r.buildFleet("en", agents, ixs)
-			r.linkAndCounts("en", agents, ixs, told, nil, todos)
+			r.BuildFleet("en", agents, ixs)
+			r.LinkAndCounts("en", agents, ixs, told, nil, todos)
 		}
 	})
 	b.Run("counts-tell", func(b *testing.B) {
 		s := New(Options{Hub: newFakeHub(), Logf: func(string, ...any) {}, Devices: newFleetDevs()})
 		var r fleetRound
-		_, v := r.linkAndCounts("en", agents, ixs, told, nil, todos)
+		_, v := r.LinkAndCounts("en", agents, ixs, told, nil, todos)
 		s.tellCounts(v)
 		b.ReportAllocs()
 		for b.Loop() {
@@ -113,7 +114,7 @@ func coreValues(tb testing.TB, agents []fleetInput, ixs []proto.Interaction) ([]
 	tb.Helper()
 	list := make([]fleetcount.Agent, 0, len(agents))
 	for i := range agents {
-		a, failed := kitoutcome.Unpack(fleetcountadapt.Agent(agents[i].Session, agents[i].Muted, i))
+		a, failed := kitoutcome.Unpack(fleetcountadapt.Agent(agents[i].Session(), agents[i].Muted(), i))
 		if failed != nil {
 			tb.Logf("agent %d: %s", i, fleetcountadapt.Log(failed))
 			tb.FailNow()

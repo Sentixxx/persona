@@ -33,7 +33,7 @@ func roundOf(t *testing.T, agents []fleetInput, ixs []proto.Interaction, told ma
 	t.Helper()
 	r := liveRound{ixs: ixs, told: told, state: buildFleetIn("en", agents, ixs), attention: linkAttention("en", agents, ixs, told)}
 	for _, a := range agents {
-		r.rows, r.machines, r.muted, r.started = append(r.rows, *a.Session), append(r.machines, a.Machine), append(r.muted, a.Muted), append(r.started, a.TurnStart)
+		r.rows, r.machines, r.muted, r.started = append(r.rows, *a.Session()), append(r.machines, a.Machine()), append(r.muted, a.Muted()), append(r.started, a.TurnStart())
 	}
 	r.json = roundJSON(t, r)
 	return r
@@ -179,7 +179,7 @@ func TestLiveRoundWithAMachineListedTwice(t *testing.T) {
 		if got, want := roundOf(t, agents, ixs, told), roundOf(t, fresh, fixs, ftold); !reflect.DeepEqual(got, want) || len(agents) != 6 {
 			t.Fatalf("over the kept list\n%+v\nover new copies\n%+v", got, want)
 		}
-		if agents[0].Session == agents[3].Session || agents[0].Session != &kept["mac"][0] {
+		if agents[0].Session() == agents[3].Session() || agents[0].Session() != &kept["mac"][0] {
 			t.Fatal("the machine's two lists share an array, or the first is not the kept one")
 		}
 	}
@@ -210,8 +210,8 @@ func liveFleet(tb testing.TB, machines, rows int) *Service {
 func liveRoundOnce(s *Service, kept map[string][]proto.Session, r *fleetRound) (assistantwire.FleetState, link.Attention) {
 	var quiet []fleetInput
 	agents, ixs, told := s.fleetInputsForRound(kept, &quiet)
-	st := r.buildFleet("en", agents, ixs)
-	attention, _ := r.linkAndCounts("en", agents, ixs, told, quiet, s.fleet.live.counts.todos.kept())
+	st := r.BuildFleet("en", agents, ixs)
+	attention, _ := r.LinkAndCounts("en", agents, ixs, told, quiet, s.fleet.live.counts.todos.kept())
 	return st, attention
 }
 

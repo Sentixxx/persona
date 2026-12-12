@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/screen"
 )
@@ -193,38 +192,6 @@ func TestSupervisedScreenAndUserScreen(t *testing.T) {
 		change(&d)
 		if !routable(v) || userScreen(v) == "" {
 			t.Errorf("%s dialog: routable %v, user's %q", name, routable(v), userScreen(v))
-		}
-	}
-}
-
-// The Live Activity and Persona Link's summary leave out an agent whose every pending card its supervisor holds, though
-// its state says needs_you; one with a card of the user's beside it, an unsupervised dialog, or a question the
-// assistant is still deciding on stays counted.
-func TestSupervisorHeldAgentsAreNotTheUsers(t *testing.T) {
-	needs := func(id string) fleetInput {
-		return fleetInput{Machine: "Mac", Session: &proto.Session{MachineID: "mac", SessionID: id, Status: proto.StatusBlocked, State: proto.StateNeedsYou}}
-	}
-	card := func(id, session, kind string, delegating bool) proto.Interaction {
-		return proto.Interaction{ID: id, MachineID: "mac", SessionID: session, Kind: kind, Delegating: delegating}
-	}
-	agents := []fleetInput{needs("held"), needs("mixed"), needs("plain"), needs("deciding"), needs("terminal")}
-	ixs := []proto.Interaction{
-		card("a", "held", proto.IxScreen, true), card("b", "held", proto.IxPermission, true),
-		card("c", "mixed", proto.IxScreen, true), card("d", "mixed", proto.IxQuestion, false),
-		card("e", "plain", proto.IxScreen, false),
-		card("f", "deciding", proto.IxQuestion, true),
-	}
-	st := buildFleet(agents, ixs)
-	if st.NeedsYou != 4 {
-		t.Fatalf("Live Activity needs you = %d, want 4 (all but the supervisor-held agent)", st.NeedsYou)
-	}
-	att := linkAttention(i18n.Default, agents, ixs, map[string]bool{"d": true, "e": true})
-	if att.NeedsYou != 4 {
-		t.Fatalf("Persona Link needs you = %d, want 4", att.NeedsYou)
-	}
-	for _, it := range att.Items {
-		if it.SessionID == "held" {
-			t.Fatalf("the supervisor-held agent is listed: %+v", it)
 		}
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/archiveread"
+	"github.com/nwverse/persona/server/internal/assistant/fleetinventory"
 	"github.com/nwverse/persona/server/internal/assistant/spaceorder/spaceorderadapt"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/identity"
@@ -663,9 +664,9 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 		if ch := via[[2]string{machine, list[i].SessionID}]; len(ch) > 0 {
 			list[i].Channels = ch // where its messages came from (docs/extensions/channels.md "Source markers")
 		}
+		list[i].Origin, list[i].OriginRef, list[i].OpenedBy = view.Origin, view.OriginRef, view.OpenedBy
 		if list[i].Assistant {
 			list[i].Archived, list[i].Tags = view.Archived, rowTagsOf(view.Tags)
-			list[i].Origin, list[i].OriginRef, list[i].OpenedBy = view.Origin, view.OriginRef, view.OpenedBy
 			list[i].ModelPick = view.ModelPick
 			reconcileFoldedEffort(&list[i])
 			// Messages from other conversations wait in the assistant while it runs: shown like typed-ahead input, after
@@ -726,6 +727,7 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 		decorateSuggestion(&list[i], suggested)
 	}
 	s.decorateSubagents(context.Background(), machine, list)
+	fleetinventory.BackfillSpawnParents(machine, list, s.sameMachine, s.canonical)
 	s.decorateTodos(machine, list)
 	s.applySupervisedQuietUnread(machine, list)
 	for i := range list {
