@@ -284,6 +284,8 @@ describe("ConversationTopicsBar", () => {
       host.querySelector<HTMLButtonElement>('[data-testid="topic-resolve-t-need"]')?.click();
     });
     await flush();
+    // the note dialog is a chunk of its own (ConversationTopicsResolveDialog.tsx)
+    await act(async () => { await vi.dynamicImportSettled(); });
     const resolveDialog = () => document.querySelector('[data-testid="topics-resolve-dialog"]');
     expect(resolveDialog()).not.toBeNull();
     const noteInput = document.querySelector<HTMLTextAreaElement>('[data-testid="topics-resolve-note"]')!;
@@ -467,6 +469,8 @@ describe("ConversationTopicsBar", () => {
       host.querySelector<HTMLButtonElement>('[data-testid="topic-resolve-t-bare"]')?.click();
     });
     await flush();
+    // the note dialog is a chunk of its own (ConversationTopicsResolveDialog.tsx)
+    await act(async () => { await vi.dynamicImportSettled(); });
     const dialog = document.querySelector('[data-testid="topics-resolve-dialog"]');
     expect(dialog).not.toBeNull();
     const confirm = document.querySelector<HTMLButtonElement>('[data-testid="topics-resolve-confirm"]')!;
@@ -544,6 +548,8 @@ describe("ConversationTopicsBar", () => {
       host.querySelector<HTMLButtonElement>('[data-testid="topic-resolve-t-bare"]')?.click();
     });
     await flush();
+    // the note dialog is a chunk of its own (ConversationTopicsResolveDialog.tsx)
+    await act(async () => { await vi.dynamicImportSettled(); });
     const dialog = document.querySelector('[data-testid="topics-resolve-dialog"]');
     expect(dialog).not.toBeNull();
 
@@ -590,6 +596,8 @@ describe("ConversationTopicsBar", () => {
       host.querySelector<HTMLButtonElement>('[data-testid="topic-resolve-t-queued"]')?.click();
     });
     await flush();
+    // the note dialog is a chunk of its own (ConversationTopicsResolveDialog.tsx)
+    await act(async () => { await vi.dynamicImportSettled(); });
     const conflictNote = document.querySelector<HTMLTextAreaElement>('[data-testid="topics-resolve-note"]')!;
     const conflictSetter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
     await act(async () => {
