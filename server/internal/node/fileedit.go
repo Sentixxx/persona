@@ -136,6 +136,59 @@ func (n *Node) renameFile(path, cwd, name string) (map[string]any, error) {
 	return map[string]any{"path": shown}, nil
 }
 
+// isSameOrSubdir reports whether dir is parent or a descendant of parent under separator sep.
+func isSameOrSubdir(dir, parent string, sep byte) bool {
+	if parent == "" {
+		return false
+	}
+	if dir == parent {
+		return true
+	}
+	if parent[len(parent)-1] == sep {
+		return strings.HasPrefix(dir, parent)
+	}
+	return strings.HasPrefix(dir, parent+string(sep))
+}
+
+// sameRealDir reports whether two existing directory paths refer to the same directory (including
+// case-mismatched paths on case-insensitive filesystems, Windows long paths, and mount/symlink aliases).
+func sameRealDir(a, b string) bool {
+	if a == b {
+		return true
+	}
+	ai, err := os.Stat(longPath(a))
+	if err != nil {
+		return false
+	}
+	bi, err := os.Stat(longPath(b))
+	if err != nil {
+		return false
+	}
+	return os.SameFile(ai, bi)
+}
+
+// dirIsSameOrSubdir reports whether dir is parent or a descendant of parent, combining lexical
+// containment with an ancestor walk using os.SameFile so case-mismatched paths on case-insensitive
+// filesystems (and mount aliases) cannot bypass self-move or self-copy guards.
+func dirIsSameOrSubdir(dir, parent string, parentInfo os.FileInfo) bool {
+	if isSameOrSubdir(dir, parent, filepath.Separator) {
+		return true
+	}
+	if parentInfo == nil || dir == "" {
+		return false
+	}
+	for cur := filepath.Clean(dir); ; {
+		if st, err := os.Stat(longPath(cur)); err == nil && os.SameFile(parentInfo, st) {
+			return true
+		}
+		next := filepath.Dir(cur)
+		if next == cur {
+			return false
+		}
+		cur = next
+	}
+}
+
 // moveFiles moves paths into dir. Without a conflict policy a taken name refuses the whole move before anything
 // moves; keep puts it beside as "name 2.ext"; replace moves the one that was there to the trash first (nothing is
 // deleted for good) and never replaces a folder.
@@ -163,11 +216,11 @@ func (n *Node) moveFiles(paths []string, cwd, dir, conflict string) (map[string]
 		if err != nil {
 			return nil, err
 		}
-		if e.info.IsDir() && (realDir == e.real || strings.HasPrefix(realDir, e.real+"/")) {
+		if e.info.IsDir() && dirIsSameOrSubdir(realDir, e.real, e.info) {
 			return nil, fmt.Errorf("%s can't be moved into itself", e.shown)
 		}
 		name := filepath.Base(e.real)
-		if filepath.Dir(e.real) != realDir {
+		if !sameRealDir(filepath.Dir(e.real), realDir) {
 			if names[fold(name)] && conflict != proto.UploadConflictKeep {
 				return nil, errExists(name)
 			}
@@ -181,7 +234,7 @@ func (n *Node) moveFiles(paths []string, cwd, dir, conflict string) (map[string]
 	moved := make([]map[string]string, 0, len(entries))
 	for _, e := range entries {
 		name := filepath.Base(e.real)
-		if filepath.Dir(e.real) == realDir { // already there
+		if sameRealDir(filepath.Dir(e.real), realDir) { // already there
 			moved = append(moved, map[string]string{"from": e.shown, "to": inFolder(shownDir, name)})
 			continue
 		}
@@ -204,7 +257,7 @@ func (n *Node) moveOne(e editEntry, realDir, name, conflict string) (string, err
 	var replaced string // the trash id of the destination a replace moved aside
 	if conflict == proto.UploadConflictReplace {
 		if st, err := os.Lstat(to); err == nil {
-			if st.IsDir() || e.info.IsDir() {
+			if st.IsDir() || e.info.IsDir() || (sameRealDir(filepath.Dir(e.real), realDir) && os.SameFile(st, e.info)) {
 				return "", errExists(name)
 			}
 			if replaced, err = n.toTrash(to, to); err != nil {
