@@ -96,7 +96,7 @@ export function useFileDoc(mid: string, path: string, cwd?: string): FileDoc {
   // Each identity/reload owns its pages and callbacks. An old all()/more() must never borrow a new document.
   const s = useMemo(() => ({
     mid, path, cwd, reloads,
-    gen: 0, active: true, file: null as FileContent | null, pages: [] as string[], next: 0,
+    gen: 0, active: true, ac: null as AbortController | null, file: null as FileContent | null, pages: [] as string[], next: 0,
     pending: null as Promise<boolean> | null, complete: false, revision: "", changed: false, error: "", missing: false, pageError: "",
   }), [mid, path, cwd, reloads]);
 
@@ -104,6 +104,7 @@ export function useFileDoc(mid: string, path: string, cwd?: string): FileDoc {
     const gen = ++s.gen;
     s.active = true;
     const ac = new AbortController();
+    s.ac = ac;
     api<FileContent>(fileURL(s.mid, s.path, s.cwd), { signal: ac.signal })
       .then((f) => {
         if (!s.active || gen !== s.gen) return;
@@ -124,17 +125,23 @@ export function useFileDoc(mid: string, path: string, cwd?: string): FileDoc {
           bump();
         }
       });
-    return () => { s.active = false; ++s.gen; ac.abort(); };
+    return () => {
+      s.active = false;
+      ++s.gen;
+      ac.abort();
+      if (s.ac === ac) s.ac = null;
+    };
   }, [s]);
 
   const more = useCallback(async () => {
     if (!s.active || !s.file || s.changed || s.next <= 0 || s.pending) return false;
     const gen = s.gen;
     const offset = s.next;
+    const signal = s.ac?.signal;
     s.pageError = "";
     s.pending = (async () => {
       try {
-        const f = await api<FileContent>(fileURL(s.mid, s.path, s.cwd, offset));
+        const f = await api<FileContent>(fileURL(s.mid, s.path, s.cwd, offset), signal ? { signal } : undefined);
         if (!s.active || gen !== s.gen) return false;
         // Compare every known revision, including across legacy pages without one. Missing metadata is not proof
         // of equality: accept it for compatibility, but do not label the combined text with a verified revision.
@@ -153,7 +160,7 @@ export function useFileDoc(mid: string, path: string, cwd?: string): FileDoc {
         s.complete = next <= 0;
         return true;
       } catch (e) {
-        if (s.active && gen === s.gen) s.pageError = errorText(e);
+        if (!isAbort(e) && s.active && gen === s.gen) s.pageError = errorText(e);
         return false;
       } finally {
         if (s.active && gen === s.gen) {
@@ -195,6 +202,8 @@ export function useFileDoc(mid: string, path: string, cwd?: string): FileDoc {
   const reload = useCallback(() => {
     s.active = false; // retire even a response delivered before React commits the reload
     ++s.gen;
+    s.ac?.abort();
+    s.ac = null;
     setReloads((n) => n + 1);
   }, [s]);
   const text = useMemo(() => s.pages.join(""), [s.pages]);
@@ -244,11 +253,21 @@ export function FileView({
   const doc = useFileDoc(mid, path, cwd);
   const f = doc.file;
   const kind = f ? viewKind(f) : null;
-  const [mode, setMode] = useState<Mode>(line ? "source" : "rendered");
-  const [saving, setSaving] = useState(false);
+  const fileScope = JSON.stringify([mid, cwd, path]);
+  const modeTarget = JSON.stringify([fileScope, line, lineTo]);
+  const [modeState, setModeState] = useState<{ target: string; mode: Mode } | null>(null);
+  const mode: Mode = modeState?.target === modeTarget ? modeState.mode : line ? "source" : "rendered";
+  const setMode = (value: Mode) => setModeState({ target: modeTarget, mode: value });
+  const [savingScope, setSavingScope] = useState<string | null>(null);
+  const saving = savingScope === fileScope;
+  const downloadGen = useRef(0);
+  useLayoutEffect(() => () => { downloadGen.current += 1; }, [fileScope]);
   // Edit (#5829): text files up to 1 MB read whole, where the hub writes files
-  const canWrite = !readOnly && hubHas(useStore((s) => s.features), FILE_WRITE_FEATURE);
-  const [editing, setEditing] = useState(false);
+  const features = useStore((state) => state.features);
+  const canWrite = !readOnly && hubHas(features, FILE_WRITE_FEATURE);
+  const [editingScope, setEditingScope] = useState<string | null>(null);
+  const editing = canWrite && editingScope === fileScope;
+  const setEditing = (open: boolean) => setEditingScope(open ? fileScope : null);
   const machineName = useStore((s) => s.machines.find((m) => m.id === mid)?.name);
 
   // JSON is indented from the whole text: read the rest first (as the app does), up to a cap.
@@ -280,7 +299,7 @@ export function FileView({
   }, [kind, doc.next, doc.text]);
 
   const download = async () => {
-    if (!f || doc.changed) return;
+    if (!f || doc.changed || saving) return;
     // A paged text file goes through file/download too: the pages read here may stop at a cap or a failed page, which
     // would save a truncated copy. Only a node that sends `revision` with stream=1 is known to serve file.chunk (both
     // are newer than paging); an older one would answer 409 node_outdated, so it keeps the Blob of the pages read.
@@ -295,12 +314,15 @@ export function FileView({
       a.remove();
       return;
     }
-    setSaving(true);
+    const gen = ++downloadGen.current;
+    const scope = fileScope;
+    setSavingScope(scope);
     try {
       const blob =
         typeof f.data === "string"
           ? new Blob([base64Bytes(f.data)], { type: f.mime || "application/octet-stream" })
           : new Blob([await doc.all()], { type: `${f.mime || "text/plain"};charset=utf-8` });
+      if (downloadGen.current !== gen) return;
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
@@ -310,9 +332,9 @@ export function FileView({
       a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 30_000);
     } catch (e) {
-      if (!isAbort(e)) toast(t("session-files-fileview.download_failed", { error: errorText(e) }), "error");
+      if (downloadGen.current === gen && !isAbort(e)) toast(t("session-files-fileview.download_failed", { error: errorText(e) }), "error");
     } finally {
-      setSaving(false);
+      if (downloadGen.current === gen) setSavingScope((cur) => (cur === scope ? null : cur));
     }
   };
 
@@ -457,7 +479,7 @@ export function FileView({
       ) : (
         <PanelHeader icon={kind === "directory" ? "folder" : kind === "image" ? "image" : "read"} title={name} subtitle={where} leading={leading} actions={actions} onClose={onClose} />
       )}
-      <div className="flex min-h-0 flex-1 flex-col" key={path}>
+      <div className="flex min-h-0 flex-1 flex-col" key={fileScope}>
         {doc.pageError && !doc.changed && (kind !== "sheet" || mode === "source") && <div role="alert" className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line px-3 py-2 text-xs text-ink-2">
           <span className="min-w-0 flex-1">{t("session-files-fileview.more_failed", { error: doc.pageError })}</span>
           <Button icon="retry" busy={doc.loadingMore} onClick={() => { if (wantAll) void all(cap).catch(() => {}); else void doc.more(); }}>{t("session-files-fileview.retry")}</Button>
