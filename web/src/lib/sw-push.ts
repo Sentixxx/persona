@@ -74,13 +74,21 @@ export function pushTag(m: PushMessage): string | undefined {
   return undefined;
 }
 
+const PUSH_LINK_MAX = 200;
+
+function validPushLink(link: string): boolean {
+  if (link.length < 2 || link.length > PUSH_LINK_MAX || !/^\/(?!\/)[\w/.~-]+$/.test(link)) return false;
+  if (link.includes("//")) return false;
+  return !link.split("/").slice(1).some((seg) => seg === "." || seg === "..");
+}
+
 /** Where a click opens, under the worker's scope (the app's root): the agent's conversation, the card of no session,
  *  the to-do, or the app. The paths are lib/router.ts routePath's. */
 export function pushUrl(m: PushMessage, scope: string): string {
   const enc = encodeURIComponent;
   const root = scope.endsWith("/") ? scope : `${scope}/`;
   const link = m.link ?? "";
-  if (/^\/(?!\/)[\w/.~-]+$/.test(link) && !link.includes("/../")) return root + link.slice(1); // the page it names
+  if (validPushLink(link)) return root + link.slice(1);
   if (m.session_id && m.machine_id) return `${root}s/${enc(m.machine_id)}/${enc(m.session_id)}`;
   if (m.interaction_id) return `${root}requests/${enc(m.interaction_id)}`;
   if (m.todo_id) return `${root}todos/${enc(m.todo_id)}`;
