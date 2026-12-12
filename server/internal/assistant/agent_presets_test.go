@@ -262,6 +262,10 @@ func TestAgentsSeeThePresetsEachComputerCanStart(t *testing.T) {
 		t.Fatalf("the overview lists a preset no computer a task can go to has:\n%s", out)
 	}
 	s.recordHealth(ctx, "box", "gateway", healthResult{err: "authentication failed", source: healthSourceStart, kind: errKindAuth})
+	catalog := presetsCall(ctx, s, parent, "a2a_sessions", `{"machine_id":"box","presets":true}`)
+	if text := resultText(catalog); catalog.IsError || !strings.Contains(text, `"machine_id":"box"`) || strings.Contains(text, `"launcher":"gateway"`) {
+		t.Fatalf("unhealthy launcher in the A2A catalog: %s", text)
+	}
 	if out = resultText(presetsCall(ctx, s, parent, "dispatch_read", `{}`)); !strings.Contains(out,
 		"  - tier review: gateway · gw-big · max · fast (Reviews a change before merge); unavailable now: its launcher's latest check failed\n") {
 		t.Fatalf("a preset whose launcher fails is not marked:\n%s", out)

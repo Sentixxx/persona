@@ -333,8 +333,20 @@ func (s *Service) a2aObserveAnswer(ctx context.Context, st a2aStore, t *a2aTask)
 	return s.a2aSave(ctx, st, t)
 }
 
+func a2aEarlierDeliveryPending(task *a2aTask, index int) bool {
+	for _, event := range task.Events[:index] {
+		if event.Delivery == a2aQueued || event.Delivery == a2aSending {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Service) a2aDeliver(ctx context.Context, st a2aStore, t *a2aTask, i int, to, from a2aRef) (bool, error) {
 	e := &t.Events[i]
+	if e.Delivery == a2aQueued && a2aEarlierDeliveryPending(t, i) {
+		return false, nil
+	}
 	id := a2aDeliveryID(t.ID, e.Seq)
 	if e.Delivery != a2aQueued {
 		if items, err := s.a2aItems(ctx, to); err == nil && a2aTurn(items, id).echo {

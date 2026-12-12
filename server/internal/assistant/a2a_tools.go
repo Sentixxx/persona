@@ -112,6 +112,10 @@ func (s *Service) a2aToolCall(ctx context.Context, st a2aStore, cfg assistantwir
 	var err error
 	switch name {
 	case "a2a_sessions":
+		caller, known := s.callerSpaceSession(ctx, c.Ref.Machine, c.Ref.Session)
+		if !known || runSpace(caller) != "" || runSpace(proto.Session{Cwd: s.callerCwd(ctx, c.Ref.Machine, c.Ref.Session)}) != "" {
+			return nil, errA2AUnavailable
+		}
 		if a.Presets { // and where a2a_send can start an Agent, with the Agent presets each computer can start
 			return map[string]any{"sessions": s.a2aDiscover(ctx, cfg, c.Ref, a.Machine), "computers": s.a2aComputers(ctx, cfg, a.Machine)}, nil
 		}
@@ -346,7 +350,7 @@ func (s *Service) a2aDiscover(ctx context.Context, cfg assistantwire.A2AConfig, 
 		}
 	}
 	for _, mid := range machines {
-		if machine != "" && mid != machine {
+		if machine != "" && mid != machine || !s.a2aMachineAllowed(ctx, cfg, mid) {
 			continue
 		}
 		for _, sess := range s.a2aSessionsOn(ctx, mid) {

@@ -180,6 +180,36 @@ func (m *memA2AStore) A2ALaunchesForTargets(_ context.Context, machine string, s
 	return out, nil
 }
 
+func TestA2ADeliverySequenceGate(t *testing.T) {
+	task := &a2aTask{}
+	task.append(a2aEvent{ID: "e0", Kind: "message", State: a2aSubmitted, Delivery: a2aDelivered})
+	task.append(a2aEvent{ID: "auth", Kind: "status", State: a2aAuth, Delivery: a2aSending})
+	task.append(a2aEvent{ID: "resumed", Kind: "status", State: a2aWorking, Delivery: a2aQueued})
+	service := newFleetTestNoStore(t).s
+	for _, state := range []string{a2aQueued, a2aSending} {
+		task.Events[1].Delivery = state
+		changed, err := service.a2aDeliver(t.Context(), nil, task, 2, a2aRef{Machine: "mac", Session: "parent"}, a2aRef{Machine: "box", Session: "child"})
+		if err != nil || changed || task.Events[2].Delivery != a2aQueued || a2aEarlierDeliveryPending(task, 1) {
+			t.Fatalf("earlier %s did not defer the later event: changed=%v err=%v", state, changed, err)
+		}
+	}
+	task.Events[1].Delivery = a2aDelivered
+	if a2aEarlierDeliveryPending(task, 2) {
+		t.Fatal("delivered earlier event must open the gate")
+	}
+}
+
+func TestA2ASessionsDefaultSpaceScope(t *testing.T) {
+	service, hub, store, parent, _ := memA2AFixture(t)
+	hub.sessions[parent.Ref.Machine][0].Space = "qa-notes"
+	for _, args := range []string{`{}`, `{"presets":true,"scope":"all"}`} {
+		out, err := service.a2aToolCall(t.Context(), store, service.a2aConfig(t.Context()), parent, "a2a_sessions", json.RawMessage(args))
+		if !errors.Is(err, errA2AUnavailable) || out != nil {
+			t.Fatalf("space caller received a directory: %v, %v", out, err)
+		}
+	}
+}
+
 func memA2AFixture(t *testing.T) (*Service, *a2aTestHub, *memA2AStore, a2aCaller, a2aRef) {
 	t.Helper()
 	st := newMemA2AStore()

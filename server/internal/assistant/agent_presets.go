@@ -3,6 +3,7 @@ package assistant
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -189,7 +190,8 @@ func (s *Service) a2aComputers(ctx context.Context, cfg assistantwire.A2AConfig,
 	for _, d := range listed {
 		c := a2aComputer{Machine: d.ID, Name: d.Name, Online: d.Online || d.Reachable}
 		if r, ok := read[d.ID]; ok {
-			c.Presets, c.Unread = r.presets, r.err != nil
+			c.Presets = slices.DeleteFunc(r.presets, func(preset workerPreset) bool { return preset.Unavailable })
+			c.Unread = r.err != nil
 		}
 		out = append(out, c)
 	}
