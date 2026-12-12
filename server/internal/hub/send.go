@@ -271,6 +271,17 @@ func (h *Hub) messageSendState(mid, sid, id string, status int, body []byte) pro
 	return state
 }
 
+func stripReservedSendFields(params map[string]any) {
+	for key := range params {
+		for _, reserved := range []string{"creation_id", "incarnation", "caller", "submission", "share_authority", "skill_owner", "relay_from"} {
+			if strings.EqualFold(key, reserved) {
+				delete(params, key)
+				break
+			}
+		}
+	}
+}
+
 func (h *Hub) sendMessageOnce(w http.ResponseWriter, r *http.Request, m *Machine, p map[string]any) {
 	sid := r.PathValue("sid")
 	terminal := terminalAgentSend(r.Context())
@@ -298,9 +309,7 @@ func (h *Hub) sendMessageOnce(w http.ResponseWriter, r *http.Request, m *Machine
 		r = h.captureHumanSubmission(r, text)
 	}
 	indirect := viaMarked(p["via"]) // Siri or the share sheet: delivered, but not the owner's own input for project review
-	for _, reserved := range []string{"creation_id", "incarnation", "caller", "submission", "share_authority", "skill_owner"} {
-		delete(p, reserved)
-	}
+	stripReservedSendFields(p)
 	var start freshStart
 	fresh := false
 	if isText && strings.TrimSpace(text) != "" && !answerOnly(r) {

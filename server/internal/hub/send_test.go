@@ -19,6 +19,14 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
+func TestStripReservedSendFields(t *testing.T) {
+	params := map[string]any{"relay_from": "owner", "ReLaY_FrOm": "manager", "CALLER": "agent", "submission": "input", "text": "hello"}
+	stripReservedSendFields(params)
+	if len(params) != 1 || params["text"] != "hello" {
+		t.Fatalf("unexpected send fields: %v", params)
+	}
+}
+
 // sentStore keeps sent_messages like the table does.
 type sentStore struct {
 	*memStore
