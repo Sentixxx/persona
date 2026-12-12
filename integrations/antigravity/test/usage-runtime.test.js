@@ -392,3 +392,29 @@ test('an agy without usage --json falls back to ACP and is not asked again', asy
   assert.equal(cliCalls().length, 1, 'the refusal is remembered')
   assert.equal(starts().length, 3)
 })
+
+test('refreshUsageWindows never polls non-native OAuth wrapper channels for runtime:agy quota', async (t) => {
+  const { home, node, calls, starts } = await fixture(t, ['usage_windows'], { usageWindowsEveryMs: 0 })
+  const workDir = join(home, 'work-repo')
+  mkdirSync(workDir, { recursive: true })
+  const channel = { id: 'agy-work', auth_mode: 'oauth', rev: 'rev-work-1', env: { AGY_ACCOUNT: 'work' } }
+  const started = await node.peer.call('session.start', { cwd: workDir, assistant: true, channel })
+  const sid = started.session.session_id
+  await node.peer.call('session.send', { session_id: sid, assistant: true, channel, text: 'hello from wrapper account' })
+  await until('wrapper turn completed', () => node.last('runtime.sessions')?.sessions?.some((session) => session.session_id === sid && session.status !== 'working'))
+  await refreshOnHubReconnect(node)
+  const wrapperCheck = await node.peer.call('launchers.check', { cwd: workDir, prompt: 'Reply with OK', channel })
+  assert.equal(wrapperCheck.ok, true)
+  const wrapperPids = new Set(starts())
+  assert.ok(wrapperPids.size > 0, 'wrapper workers started')
+  assert.deepEqual(calls(), [], 'wrapper workers must never be queried for native quota')
+  assert.equal(node.last('usage.windows'), undefined)
+
+  await node.peer.call('session.start', { cwd: home, assistant: true })
+  const report = await until('quota from native worker', () => node.last('usage.windows'))
+  assert.equal(report.windows[0].used_percent, 25)
+  assert.ok(calls().length > 0)
+  for (const call of calls()) {
+    assert.equal(wrapperPids.has(call.worker), false, `native quota call unexpectedly hit wrapper worker ${call.worker}`)
+  }
+})

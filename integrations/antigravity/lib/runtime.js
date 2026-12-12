@@ -2289,7 +2289,7 @@ async function modes({session_id,model,permission_mode,effort,orchestrator,assis
       usageWindowsNoted || log("agy usage windows: not available with a Gemini API key provider"), usageWindowsNoted = true;
       return;
     }
-    const defShared = defaultSharedAcp(), live = [acp, defShared, ...assistantAcps.values()].find((worker) => worker?.proc && !worker.recycling && !isSignInStale(worker) && !worker.inbox && !worker.guest && !worker.channelSpec?.keyMode), target = live ?? (allowSpawn && !defShared.channelSpec?.keyMode ? defShared : void 0), failed = (error) => {
+    const defShared = defaultSharedAcp(), live = [acp, defShared, ...assistantAcps.values()].find((worker) => worker?.proc && !worker.recycling && !isSignInStale(worker) && !worker.inbox && !worker.guest && isNativeOAuthChannel(worker.channelSpec)), target = live ?? (allowSpawn && isNativeOAuthChannel(defShared.channelSpec) ? defShared : void 0), failed = (error) => {
       stopped || error?.signInReplaced || target?.closed || (usageWindowsRetryAt = Date.now() + usageWindowsTtlMs, usageWindowsError !== error.message && log(`agy usage windows: ${error.message}`), usageWindowsError = error.message);
     }, viaAcp = () => withAcp(target, async () => {
       if (!allowSpawn && (!target.proc || target.recycling)) return;
@@ -2323,7 +2323,7 @@ async function modes({session_id,model,permission_mode,effort,orchestrator,assis
         failed(error);
       }
     };
-    return !live && allowCli && !defShared.channelSpec?.keyMode && Date.now() >= usageCliRetryAt ? usageWindowsFlight = viaCli().finally(() => {
+    return !live && allowCli && isNativeOAuthChannel(defShared.channelSpec) && Date.now() >= usageCliRetryAt ? usageWindowsFlight = viaCli().finally(() => {
       usageWindowsFlight = void 0;
     }) : target && (usageWindowsFlight = viaAcp().finally(() => {
       usageWindowsFlight = void 0;
