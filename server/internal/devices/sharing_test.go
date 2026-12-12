@@ -371,3 +371,166 @@ func TestShareSelectionAndExpiryUnions(t *testing.T) {
 		t.Fatal("creation cap not enforced")
 	}
 }
+
+func TestShareProjectionContentHashIgnoresOnlyPreviewIDs(t *testing.T) {
+	projection := devicewire.ShareProjection{Messages: make([]devicewire.ShareProjectionMessage, 2)}
+	before := shareProjectionContentHash(projection)
+	assignShareMessageIDs(projection.Messages)
+	first, second := projection.Messages[0].Message.ID, projection.Messages[1].Message.ID
+	if first == "" || second == "" || first == second {
+		t.Fatal("missing or duplicate preview IDs")
+	}
+	if shareProjectionContentHash(projection) != before || projection.Messages[0].Message.ID != first || projection.Messages[1].Message.ID != second {
+		t.Fatal("comparison changed the snapshot or included preview IDs")
+	}
+	projection.Messages[1].Message.Text = "Changed reply"
+	if shareProjectionContentHash(projection) == before {
+		t.Fatal("comparison missed changed content")
+	}
+}
+
+func TestShareInspectPreviewUniqueMessageIDsAndAttribute(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	dsn := os.Getenv(dbtest.Env)
+	if dsn == "" {
+		t.Skip("test database is required")
+	}
+	store, err := db.Open(ctx, dsn, db.AllSets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	suffix := rand.Text()
+	issuer := "issuer-insp-" + suffix
+	machine := "m-insp-" + suffix
+	adminSID := "sess-admin-" + suffix
+	gen := "gen-insp-" + suffix
+	subject := "10000000-0000-4000-8000-000000000401"
+	a := devicewire.ShareAuthority{Issuer: issuer, Machine: machine, Generation: gen}
+	admin := devicewire.Caller{Kind: "admin", Issuer: issuer, OwnerSubject: subject, CredentialID: "admin-insp-" + suffix, AdmissionID: "adm-insp-" + suffix}
+
+	var mu sync.Mutex
+	transcriptData := []byte(`{"type":"user","origin":{"kind":"human"},"uuid":"u1","timestamp":"2026-02-01T00:00:00Z","message":{"role":"user","content":"First question"}}
+{"type":"assistant","uuid":"a1","parentUuid":"u1","timestamp":"2026-02-01T00:00:01Z","message":{"role":"assistant","content":"First answer"}}
+{"type":"system","subtype":"turn_duration","uuid":"a1-end","parentUuid":"a1","timestamp":"2026-02-01T00:00:02Z"}
+{"type":"user","origin":{"kind":"human"},"uuid":"u2","parentUuid":"a1-end","timestamp":"2026-02-01T00:00:03Z","message":{"role":"user","content":"Follow-up question"}}
+{"type":"assistant","uuid":"a2","parentUuid":"u2","timestamp":"2026-02-01T00:00:04Z","message":{"role":"assistant","content":"Follow-up answer"}}
+{"type":"system","subtype":"turn_duration","uuid":"a2-end","parentUuid":"a2","timestamp":"2026-02-01T00:00:05Z"}
+`)
+	nodeIncarnation := "inc-insp-" + suffix
+
+	mgrConn, nodeConn := net.Pipe()
+	node := rpc.New("node-insp", nodeConn)
+	manager := rpc.New("mgr-insp", mgrConn)
+	node.OnRequest = func(ctx context.Context, method string, params json.RawMessage) (any, error) {
+		var req devicewire.ShareProjectionRequest
+		if err := json.Unmarshal(params, &req); err != nil {
+			return nil, err
+		}
+		mu.Lock()
+		captured := append([]byte(nil), transcriptData...)
+		inc := nodeIncarnation
+		mu.Unlock()
+		return transcript.ProjectShareBytes(ctx, captured, "src-"+req.SessionID, inc, req.Previous)
+	}
+	go node.Serve(ctx, nodeConn)
+	go manager.Serve(ctx, mgrConn)
+	t.Cleanup(func() {
+		node.Close(nil)
+		manager.Close(nil)
+		_ = nodeConn.Close()
+		_ = mgrConn.Close()
+	})
+
+	d := New(Options{Store: store})
+	d.cfg = devicewire.Config{ShareAuthorities: map[string]devicewire.ShareAuthority{machine: a}}
+	d.byID[machine] = &Machine{
+		cfg:  MachineConfig{ID: machine},
+		d:    d,
+		peer: manager,
+		info: proto.NodeInfo{Capabilities: []string{devicewire.ProjectionCapability}},
+	}
+
+	mux := d.Handler(http.NotFoundHandler())
+	call := func(c devicewire.Caller, method, path string, body any) (int, map[string]any) {
+		t.Helper()
+		var raw []byte
+		if body != nil {
+			raw, _ = json.Marshal(body)
+		}
+		r := httptest.NewRequest(method, path, bytes.NewReader(raw))
+		r.Header.Set("Content-Type", "application/json")
+		rCtx := devicewire.WithCaller(r.Context(), c)
+		rCtx = devicewire.WithShareAuthority(rCtx, a)
+		r = r.WithContext(rCtx)
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		var out map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+			t.Fatalf("%s %s invalid JSON (%d): %q", method, path, w.Code, w.Body.String())
+		}
+		return w.Code, out
+	}
+
+	assertUniquePreviewIDs := func(label string, preview []any, wantCount int) {
+		t.Helper()
+		if len(preview) != wantCount {
+			t.Fatalf("%s preview len = %d, want %d: %+v", label, len(preview), wantCount, preview)
+		}
+		seen := make(map[string]int, len(preview))
+		for i, item := range preview {
+			m := item.(map[string]any)
+			mid, _ := m["message_id"].(string)
+			if mid == "" {
+				t.Fatalf("%s preview[%d] has empty message_id: %+v", label, i, m)
+			}
+			if prevIdx, dup := seen[mid]; dup {
+				t.Fatalf("%s preview[%d] duplicated message_id %q from preview[%d]: %+v", label, i, mid, prevIdx, preview)
+			}
+			seen[mid] = i
+		}
+	}
+
+	code, insp := call(admin, http.MethodGet, "/api/v1/admin/sessions/"+machine+"/"+adminSID+"/ownership-inspection", nil)
+	if code != http.StatusOK {
+		t.Fatalf("admin ownership-inspection = %d %+v", code, insp)
+	}
+	if int(insp["message_count"].(float64)) != 4 {
+		t.Fatalf("admin message_count = %v, want 4", insp["message_count"])
+	}
+	assertUniquePreviewIDs("admin ownership-inspection", insp["preview"].([]any), 4)
+
+	mu.Lock()
+	origData := append([]byte(nil), transcriptData...)
+	transcriptData = append(transcriptData, []byte(`{"type":"user","uuid":"u3","parentUuid":"a2-end","timestamp":"2026-02-01T00:00:06Z","message":{"role":"user","content":"Late message"}}
+`)...)
+	mu.Unlock()
+	code, out := call(admin, http.MethodPost, "/api/v1/admin/sessions/"+machine+"/"+adminSID+"/owner", map[string]any{
+		"verification_id":         insp["verification_id"],
+		"verification_version":    insp["verification_version"],
+		"owner_subject":           subject,
+		"expected_owner_revision": 0,
+		"confirmed":               true,
+		"reason":                  "Verify drift rejection",
+	})
+	if code != http.StatusConflict || out["code"] != "inspection_changed" {
+		t.Fatalf("admin attribute after drift = %d %+v, want 409 inspection_changed", code, out)
+	}
+	mu.Lock()
+	transcriptData = origData
+	mu.Unlock()
+
+	code, out = call(admin, http.MethodPost, "/api/v1/admin/sessions/"+machine+"/"+adminSID+"/owner", map[string]any{
+		"verification_id":         insp["verification_id"],
+		"verification_version":    insp["verification_version"],
+		"owner_subject":           subject,
+		"expected_owner_revision": 0,
+		"confirmed":               true,
+		"reason":                  "Verify attribution succeeds",
+	})
+	if code != http.StatusOK || out["owner_subject"] != subject {
+		t.Fatalf("admin attribute unchanged = %d %+v, want 200", code, out)
+	}
+}

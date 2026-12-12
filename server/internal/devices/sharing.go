@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -251,6 +252,21 @@ func (d *Devices) projectShare(ctx context.Context, o db.SessionShareOwnership, 
 	}
 	return p, nil
 }
+
+func assignShareMessageIDs(messages []devicewire.ShareProjectionMessage) {
+	for index := range messages {
+		messages[index].Message.ID = devicewire.PublicShareMessageID(rand.Text())
+	}
+}
+
+func shareProjectionContentHash(projection devicewire.ShareProjection) string {
+	projection.Messages = slices.Clone(projection.Messages)
+	for index := range projection.Messages {
+		projection.Messages[index].Message.ID = ""
+	}
+	return shareValueHash(projection)
+}
+
 func (d *Devices) newSnapshot(ctx context.Context, machine, session string) (shareSnapshot, error) {
 	o, err := d.owned(ctx, machine, session)
 	if err != nil {
@@ -264,9 +280,7 @@ func (d *Devices) newSnapshot(ctx context.Context, machine, session string) (sha
 	if err != nil {
 		return shareSnapshot{}, err
 	}
-	for i := range p.Messages {
-		p.Messages[i].Message.ID = devicewire.PublicShareMessageID(rand.Text())
-	}
+	assignShareMessageIDs(p.Messages)
 	s := shareSnapshot{Machine: machine, Session: session, Owner: o, Authority: a, Projection: p, Expires: time.Now().UTC().Add(5 * time.Minute)}
 	s.Version = shareValueHash(s)
 	return s, nil

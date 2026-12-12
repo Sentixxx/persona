@@ -841,6 +841,7 @@ func (d *Devices) shareInspect(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	o.Incarnation = p.Frontier.Incarnation
+	assignShareMessageIDs(p.Messages)
 	id := rand.Text()
 	snap := shareSnapshot{Machine: machine, Session: session, Owner: o, Authority: a, Projection: p, Expires: time.Now().UTC().Add(5 * time.Minute)}
 	snap.Version = shareValueHash(snap)
@@ -893,7 +894,7 @@ func (d *Devices) shareAttribute(w http.ResponseWriter, r *http.Request) error {
 		return shareFail("inspection_changed")
 	}
 	p, err := d.projectShare(r.Context(), snap.Owner, &snap.Projection.Frontier)
-	if err != nil || shareValueHash(p) != shareValueHash(snap.Projection) {
+	if err != nil || shareProjectionContentHash(p) != shareProjectionContentHash(snap.Projection) {
 		return shareFail("inspection_changed")
 	}
 	o := snap.Owner
