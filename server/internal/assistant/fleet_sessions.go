@@ -647,28 +647,30 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 				list[i].Space = identity.SpaceOf(list[i].Cwd)
 			}
 		}
-		if t := shown[list[i].SessionID].Title; t != "" && list[i].Assistant {
-			list[i].Title = t // "MMDD | type | topic", the user's own, "Persona" for the main one (titles.go)
+		view := shown[list[i].SessionID]
+		if view.MachineID != "" && !s.sameMachine(machine, view.MachineID) {
+			view = SessionView{}
+		}
+		if view.Title != "" && list[i].Assistant {
+			list[i].Title = view.Title
 		}
 		s.nameAgentRow(machine, &list[i])
 		if ch := via[[2]string{machine, list[i].SessionID}]; len(ch) > 0 {
 			list[i].Channels = ch // where its messages came from (docs/extensions/channels.md "Source markers")
 		}
 		if list[i].Assistant {
-			list[i].Archived = shown[list[i].SessionID].Archived
-			list[i].Tags = rowTagsOf(shown[list[i].SessionID].Tags)
-			v := shown[list[i].SessionID]
-			list[i].Origin, list[i].OriginRef, list[i].OpenedBy = v.Origin, v.OriginRef, v.OpenedBy // origins.go
-			list[i].ModelPick = v.ModelPick                                                         // what its next messages run on (model_pick.go)
+			list[i].Archived, list[i].Tags = view.Archived, rowTagsOf(view.Tags)
+			list[i].Origin, list[i].OriginRef, list[i].OpenedBy = view.Origin, view.OriginRef, view.OpenedBy
+			list[i].ModelPick = view.ModelPick
 			reconcileFoldedEffort(&list[i])
 			// Messages from other conversations wait in the assistant while it runs: shown like typed-ahead input, after
 			// the user's own (the node's), and counted so the apps leave them alone: the assistant delivers them when the
 			// turn ends, and the queue's actions are claude's (#4342).
-			if q := shown[list[i].SessionID].Queued; len(q) > 0 {
+			if q := view.Queued; len(q) > 0 {
 				list[i].Queued = append(slices.Clip(list[i].Queued), q...) // the node's slice is shared: never write into it
 				list[i].QueuedRelayed = uint16(min(len(q), math.MaxUint16))
 			}
-			if u := shown[list[i].SessionID].Undelivered; len(u) > 0 {
+			if u := view.Undelivered; len(u) > 0 {
 				kept := slices.Clone(u) // the owner's messages that could not go in (undelivered.go, #10194)
 				list[i].Undelivered = &kept
 			}

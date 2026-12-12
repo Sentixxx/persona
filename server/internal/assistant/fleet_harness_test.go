@@ -710,6 +710,31 @@ func newFleetTest(t *testing.T) *fleetTest {
 	return &fleetTest{t: t, s: s, d: d, f: f, st: st}
 }
 
+func TestDecorateInventorySameHostView(t *testing.T) {
+	service := newFleetTestNoStore(t).s
+	view := SessionView{MachineID: "m1", SessionID: "shared", Title: "Private title", Archived: true,
+		Tags: []string{"tag"}, Origin: OriginInbox, OriginRef: "mail:1", OpenedBy: "example",
+		ModelPick: &proto.ModelPick{Launcher: "test"}, Queued: []string{"queued"}, Undelivered: []proto.UndeliveredMessage{{ID: "pending"}}}
+	service.fleet.rep.sessions = map[string]SessionView{"shared": view}
+	row := proto.Session{SessionID: "shared", Title: "Local", Assistant: true, LogicalPlaceholder: true}
+	decorate := func(machine string, session proto.Session) proto.Session {
+		return service.decorateInventory(machine, []proto.Session{session}, true)[0]
+	}
+	local := decorate("m1", row)
+	if local.Title != view.Title || !local.Archived || local.Tags == nil || len(*local.Tags) != 1 || local.Origin != view.Origin ||
+		local.OriginRef != view.OriginRef || local.OpenedBy != view.OpenedBy || local.ModelPick == nil || len(local.Queued) != 1 || local.Undelivered == nil {
+		t.Fatalf("local view did not apply: %+v", local)
+	}
+	if got := decorate("m4", row); got.Title != "Local" || got.Archived || got.Tags != nil || got.Origin != "" ||
+		got.OriginRef != "" || got.OpenedBy != "" || got.ModelPick != nil || len(got.Queued) != 0 || got.Undelivered != nil {
+		t.Fatalf("metadata leaked across machines: %+v", got)
+	}
+	delete(service.fleet.rep.sessions, "shared")
+	if got := decorate("m1", local); got.Archived || got.Tags != nil || got.Origin != "" || got.ModelPick != nil {
+		t.Fatalf("removed view still applied: %+v", got)
+	}
+}
+
 // newFleetTestNoStore is newFleetTest without a database.
 func newFleetTestNoStore(t *testing.T) *fleetTest {
 	t.Helper()
