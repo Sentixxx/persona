@@ -367,7 +367,7 @@ export function AssistantTrayContents({ tray, id, label, expanded, toggleExpande
           />
         )}
         {tray === "running" && runningMode === "details" && <div className="divide-y divide-line">
-          {(runningDetails?.working ?? entries.running).map((item) => item.kind === "task" ? <ProgressTaskRow key={item.key} card={item.card} conversation={conversation} activity={item.activity} countsOpen={item.countsOpen} /> : <RunningAgentRow key={item.key} session={item.session} activity={item.activity} />)}
+          {(runningDetails?.working ?? entries.running).map((item) => item.kind === "task" ? <ProgressTaskRow key={item.key} card={item.card} conversation={conversation} activity={item.activity} countsOpen={item.countsOpen} inProgress /> : <RunningAgentRow key={item.key} session={item.session} activity={item.activity} />)}
           {runningDetails && runningDetails.queued.length > 0 && (
             <div data-details-queued className="divide-y divide-line">
               <div data-details-queued-header className="px-3 py-1.5 text-submeta font-medium text-ink-3">

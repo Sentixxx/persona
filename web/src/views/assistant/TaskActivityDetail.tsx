@@ -4,9 +4,9 @@ import { reviewState } from "../../lib/supervision";
 import type { Todo } from "../../lib/todos";
 import { workflowCounts } from "../../lib/workflows";
 
-export function TaskActivityDetail({ activity, detail, pr, todo }: { activity?: BackgroundWork; detail?: string; pr?: string; todo?: Todo }) {
+export function TaskActivityDetail({ activity, detail, pr, original, todo }: { activity?: BackgroundWork; detail?: string; pr?: string; original?: React.ReactNode; todo?: Todo }) {
   return <>
-    <BackgroundWorkDetail activity={activity} detail={detail} pr={pr} />
+    {original || <BackgroundWorkDetail activity={activity} detail={detail} pr={pr} />}
     {todo && <NextCheck todo={todo} />}
   </>;
 }

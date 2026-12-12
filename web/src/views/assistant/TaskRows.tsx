@@ -3,7 +3,7 @@
 // chat no longer draws (their tests still do). The chat reaches views/assistant/Tasks.tsx from the first screen, so
 // these live here and load with the trays, the side panel and the board instead (startup-preload's budget). Only lazy
 // modules and tests import this file: Tasks.tsx must not, or all of it comes back to the first screen.
-import { memo, Suspense, useRef, useState } from "react";
+import { memo, Suspense, useId, useLayoutEffect, useRef, useState } from "react";
 import { t } from "../../i18n";
 import { taskMeter, type TaskCardMetadata } from "../../lib/task-cards";
 import { agentRowKey, agentRowLabel, agentRowMark, agentRowTone, todoChipLabel, todoChipState } from "../../lib/task-row-status";
@@ -23,6 +23,7 @@ import type { Interaction, Session } from "../../lib/types";
 import { Button, cx, Menu, toast, useNow } from "../../ui/atoms";
 import { StatusMark } from "../../ui/StatusMark";
 import { Icon } from "../../ui/icons";
+import { useClamped } from "../../ui/use-clamped";
 import { acceptanceStands, latestReview, parkedLine, progressLine, reviewState } from "../../lib/supervision";
 import { isLegacyCodexRouteNotice } from "../../lib/compatibility";
 import { sameManager, useShownManager } from "../../lib/manager-choice";
@@ -94,9 +95,41 @@ function lineNamesPullRequest(line: string, pr: string, number: string): boolean
   }) ?? false;
 }
 
+function useRowOriginal(text?: string) {
+  const [expanded, setExpanded] = useState(false);
+  const textId = useId();
+  const clamp = useClamped<HTMLParagraphElement>(expanded, "y", text);
+  useLayoutEffect(() => { setExpanded(false); }, [text]);
+  return {
+    words: text && (
+      <p
+        id={textId}
+        ref={clamp.ref}
+        data-row-original-text={expanded ? "open" : ""}
+        className={cx("min-w-0 whitespace-pre-wrap select-text text-xs leading-snug text-ink-2 [overflow-wrap:anywhere]", !expanded && "line-clamp-3")}
+        title={expanded ? undefined : text}
+      >
+        {text}
+      </p>
+    ),
+    toggle: text && (clamp.cut || expanded) && (
+      <button
+        type="button"
+        aria-controls={textId}
+        aria-expanded={expanded}
+        onClick={() => setExpanded((open) => !open)}
+        data-row-original-toggle=""
+        className="touch-hit ml-10 mb-2 text-label font-medium text-accent hover:underline"
+      >
+        {expanded ? t("assistant-decisionrow.show_less") : t("assistant-decisionrow.show_more")}
+      </button>
+    ),
+  };
+}
+
 /** One slot, one row: live task/session state wins over historical feed metadata. `fresh`: a Finished row the owner has
  *  not opened since it finished (#10922), drawn as new with Just finished's mark and word, as the To-dos page names it. */
-export function ProgressTaskRow({ card, conversation, activity, countsOpen, supervisorReview, inFinished, fresh = false, onOpen }: { card: TaskCardMetadata; conversation: string; activity?: BackgroundWork; countsOpen: boolean; supervisorReview?: boolean; inFinished?: boolean; fresh?: boolean; onOpen?: () => void }) {
+export function ProgressTaskRow({ card, conversation, activity, countsOpen, supervisorReview, inProgress, inFinished, fresh = false, onOpen }: { card: TaskCardMetadata; conversation: string; activity?: BackgroundWork; countsOpen: boolean; supervisorReview?: boolean; inProgress?: boolean; inFinished?: boolean; fresh?: boolean; onOpen?: () => void }) {
   const todo = useTodo(card.todo_id);
   const task = useTaskNow(todo);
   const plans = useFeed((s) => s.plans);
@@ -171,15 +204,20 @@ export function ProgressTaskRow({ card, conversation, activity, countsOpen, supe
   const conclusion = explicitConclusion || (!reportBeatsReply ? lastReply : undefined);
   const finishedDetail = explicitConclusion || lastReply;
   const todoFinished = Boolean((inFinished || finished) && (!todo || todo.done_at || accepted));
+  const statusDetail = conclusion ?? limit ?? liveLine ?? parked ?? waits ?? nobody ?? stopped;
   const detail = state === "cancelled" ? review?.note ?? todo?.done_reason ?? (receipt && field(receipt, "summary"))
     : todoFinished ? finishedDetail
-    : conclusion ?? limit ?? liveLine ?? parked ?? waits ?? nobody ?? stopped ?? progressText ?? ask ?? task?.lead?.plan?.current ?? progressOf(task?.lead)?.text ?? (report && field(report, "text"));
+    : statusDetail ?? progressText ?? ask ?? task?.lead?.plan?.current ?? progressOf(task?.lead)?.text ?? (report && field(report, "text"));
+  const showOriginal = inProgress && !finished && state !== "cancelled" && !reporting && todo?.wait == null && !liveWork
+    && statusDetail == null && (progressText != null ? !progress?.line?.trim() : ask == null);
   const lineNamesPR = inFinished && pr && prNumber && detail && lineNamesPullRequest(detail, pr, prNumber);
   const prLabel = prNumber && !lineNamesPR ? t("assistant-tasks.progress_pr", { number: prNumber }) : undefined;
+  const original = useRowOriginal(showOriginal && detail ? [detail, prLabel].filter(Boolean).join(" · ") : undefined);
   const sourceTodo = todo && taskSourceId(todo, conversation) ? todo : undefined;
-  const subtitle = !reporting && (todo?.wait == null || liveWork) && <Suspense fallback={null}><TaskActivityDetail activity={liveWork} detail={detail} pr={prLabel} todo={todo?.wait == null && active && todo?.supervision?.parked?.waiting_on === "date" ? todo : undefined} /></Suspense>;
+  const subtitle = !reporting && (todo?.wait == null || liveWork) && <Suspense fallback={null}><TaskActivityDetail activity={liveWork} detail={detail} pr={prLabel} original={original.words} todo={todo?.wait == null && active && todo?.supervision?.parked?.waiting_on === "date" ? todo : undefined} /></Suspense>;
   const row = (
-    <button type="button" data-task-slot={card.id} data-counts-open={countsOpen ? "true" : "false"} disabled={!todo && !card.plan_id} onClick={() => {
+    <button type="button" data-task-slot={card.id} data-counts-open={countsOpen ? "true" : "false"} disabled={!todo && !card.plan_id} onClick={(event) => {
+      if (original.words && (event.target as HTMLElement).closest("[data-row-original-text]") && window.getSelection()?.toString()) return;
       onOpen?.();
       if (card.todo_id) openTask(card.todo_id);
       else window.dispatchEvent(new CustomEvent("persona:task-start", { detail: conversation }));
@@ -210,14 +248,15 @@ export function ProgressTaskRow({ card, conversation, activity, countsOpen, supe
       </span>
     </button>
   );
-  if (todo?.wait == null && !todo?.result_report) return row;
+  if (!inProgress && todo?.wait == null && !todo?.result_report) return row;
   return (
     <div>
       {row}
-      <div className="px-3 pb-2.5">
+      {original.toggle}
+      {todo && (todo.result_report || todo.wait != null) && <div className="px-3 pb-2.5">
         {todo.result_report && <div className="pl-7"><TaskResultStatus todo={todo} /></div>}
         {!reporting && todo.wait != null && <Suspense fallback={null}><TaskWaitInfo todo={todo} /></Suspense>}
-      </div>
+      </div>}
     </div>
   );
 }

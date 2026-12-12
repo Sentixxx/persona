@@ -625,6 +625,57 @@ describe("Assistant Needs you / In progress trays", () => {
     expect(trays()).not.toContain("Demo agent");
   });
 
+  it("wraps the Agent's words in In progress details without opening the task (#25011)", () => {
+    const text = "Checking packages\nComparing the generated snapshots against the release baseline";
+    const update = (words: string) => act(() => putTodo({
+      ...todo, supervision: { supervisor: conversation, progress: { kind: "progress", text: words, at } },
+    }));
+    const original = () => host.querySelector<HTMLElement>("[data-row-original-text]")!;
+    const toggle = () => host.querySelector<HTMLButtonElement>("[data-row-original-toggle]");
+    update(text);
+    act(() => entry("running").click());
+    expect(original().textContent).toBe(`${text} · PR #42`);
+    expect(original().className).toContain("line-clamp-3");
+    expect(original().className).toContain("[overflow-wrap:anywhere]");
+    expect(original().className).toContain("whitespace-pre-wrap");
+    expect(original().className).not.toContain("truncate");
+    expect(original().closest("[data-task-slot]")).not.toBeNull();
+    expect(toggle()).toBeNull();
+    const selection = window.getSelection()!;
+    selection.selectAllChildren(original());
+    try {
+      act(() => original().click());
+      expect(getPanel()).toBeNull();
+    } finally {
+      selection.removeAllRanges();
+    }
+    const height = vi.spyOn(Element.prototype, "scrollHeight", "get").mockImplementation(function (this: Element) {
+      return this.matches("[data-row-original-text]") && this.textContent?.includes("snapshots") ? 120 : 0;
+    });
+    try {
+      update(`${text}\nCollecting the results`);
+      expect(toggle()?.getAttribute("aria-controls")).toBe(original().id);
+      expect(toggle()?.closest("[data-task-slot]")).toBeNull();
+      expect(toggle()?.getAttribute("aria-expanded")).toBe("false");
+      expect(toggle()?.textContent).toBe(t("assistant-decisionrow.show_more"));
+      act(() => toggle()!.click());
+      expect(toggle()?.getAttribute("aria-expanded")).toBe("true");
+      expect(toggle()?.textContent).toBe(t("assistant-decisionrow.show_less"));
+      expect(original().className).not.toContain("line-clamp-3");
+      act(() => toggle()!.click());
+      expect(original().className).toContain("line-clamp-3");
+      act(() => toggle()!.click());
+      update("Ready");
+      expect(original().textContent).toBe("Ready · PR #42");
+      expect(original().className).toContain("line-clamp-3");
+      expect(toggle()).toBeNull();
+      expect(getPanel()).toBeNull();
+      expect(host.querySelector("button button")).toBeNull();
+    } finally {
+      height.mockRestore();
+    }
+  });
+
   it("draws the dispatched Agent as a hand-off card that opens it in the side panel, or its page set to Full page, not the In progress tray (#3700, #5096, #5424)", () => {
     const card = host.querySelector<HTMLButtonElement>('[data-handoff-card="demo/worker"]')!;
     expect(card.tagName).toBe("BUTTON");
