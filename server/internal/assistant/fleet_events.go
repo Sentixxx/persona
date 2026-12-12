@@ -328,6 +328,7 @@ func (s *Service) nodeRequest(ctx context.Context, machine, method string, param
 		var p struct {
 			Interaction proto.Interaction `json:"interaction"`
 			Origin      string            `json:"origin"`
+			CodexParent string            `json:"codex_parent_session_id"`
 		}
 		if err := json.Unmarshal(params, &p); err != nil {
 			return nil, true, err
@@ -342,8 +343,20 @@ func (s *Service) nodeRequest(ctx context.Context, machine, method string, param
 		if p.Origin != "" {
 			ctx = withInteractionOrigin(ctx, p.Origin)
 		}
+		var native *nativeCodexCard
+		if p.CodexParent != "" && p.CodexParent != p.Interaction.SessionID && p.Interaction.Agent == "codex" &&
+			nativeLocalApproval(p.Interaction) && strings.HasPrefix(p.Interaction.ID, "codex-") {
+			native = &nativeCodexCard{parent: p.CodexParent}
+			ctx = context.WithValue(ctx, nativeCodexCardKey{}, native)
+		}
 		r, err := s.nodeInteraction(ctx, p.Interaction)
 		cardreceipt.StampDenyResolution(s.lang(ctx), p.Interaction.Kind, &r, err)
+		if native != nil && native.supervised.Load() {
+			return struct {
+				proto.Resolution
+				SupervisorDecision bool `json:"supervisor_decision"`
+			}{r, true}, true, err
+		}
 		return r, true, err
 	case assistantwire.MethodCloseoutCheck: // a turn that did work ends without a closeout (agents_closeout.go)
 		return handleAssistantRequest(ctx, assistantwire.CloseoutCheckMethod, decode, func(ctx context.Context, p assistantwire.CloseoutCheckRequest) (assistantwire.CloseoutCheckResponse, error) {

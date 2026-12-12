@@ -11,8 +11,10 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/assistant/cardreceipt"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
@@ -73,6 +75,7 @@ var askRemindMax = 3
 // task's leader, then the main conversation), the one it is with (step; past the last: the user's), and since when.
 type askRoute struct {
 	todo     string
+	worker   string
 	machine  string // where its rungs are: the assistant's conversations, on the assistant's machine
 	ladder   []string
 	step     int
@@ -394,8 +397,75 @@ func (s *Service) noLeaderAskRoutable(ix proto.Interaction) bool {
 	}
 }
 
+type nativeCodexCardKey struct{}
+
+type nativeCodexCard struct {
+	parent     string
+	supervised atomic.Bool
+}
+
+func nativeLocalApproval(ix proto.Interaction) bool {
+	return ix.Agent == "codex" && ix.Kind == proto.IxPermission && (ix.ToolName == "Bash" || ix.ToolName == "Edit")
+}
+
+func (s *Service) nativeCodexParent(ctx context.Context, ix proto.Interaction) string {
+	if card, _ := ctx.Value(nativeCodexCardKey{}).(*nativeCodexCard); card != nil {
+		return card.parent
+	}
+	s.fleet.mu.Lock()
+	defer s.fleet.mu.Unlock()
+	if pending := s.fleet.interactions[ix.ID]; pending != nil && pending.nativeCodex != nil && sameApprovalOccurrence(ix, pending.ix) {
+		return pending.nativeCodex.parent
+	}
+	return ""
+}
+
+func (s *Service) nativeDispatchAncestor(ctx context.Context, ix proto.Interaction) string {
+	machine := s.canonical(ix.MachineID)
+	parent := s.nativeCodexParent(ctx, ix)
+	if parent == "" && ix.Kind == proto.IxPermission && strings.HasPrefix(ix.ID, "codex-") {
+		return ""
+	}
+	return cardpolicy.CodexDispatchAncestor(ix.SessionID, parent, 8, func(id string) (proto.Session, bool) {
+		return s.nodeSession(machine, id)
+	}, func(id string) bool {
+		task, linked := s.taskOf(ctx, machine, id)
+		return linked && !task.AgentAborted(machine, id)
+	})
+}
+
+func (s *Service) cardDispatch(ctx context.Context, ix proto.Interaction) string {
+	if !nativeLocalApproval(ix) || ix.CreatedAt.IsZero() || ix.SessionID == "" || ix.MachineID == "" ||
+		!s.internalCard(ix) || s.inputCardSource(ix, false) != cardAgentPermission || s.ixInAssistant(ctx, ix) ||
+		s.settings(ctx).supervisorConversation(ix.SessionID) || s.ixPolicy(ctx, ix).ConfirmOutbound {
+		return ""
+	}
+	machine := s.canonical(ix.MachineID)
+	if _, linked := s.todoOfSession(ctx, machine, ix.SessionID); linked {
+		return ""
+	}
+	parent := s.nativeDispatchAncestor(ctx, ix)
+	if parent == "" {
+		return ""
+	}
+	for _, id := range []string{ix.SessionID, parent} {
+		if _, guest, err := s.guestOf(ctx, machine, id); guest || err != nil || s.isInboxOrigin(ctx, machine, id, true) ||
+			s.directoryHiddenSession(machine, id) || s.conversationAvailable(ctx, machine, id) != nil {
+			return ""
+		}
+	}
+	if restricted, err := s.isReadonlyTaskSession(ctx, machine, parent); err != nil || restricted {
+		return ""
+	}
+	return parent
+}
+
+type askDispatch struct {
+	todo, worker string
+}
+
 // askLadder is where a card of machine/sid's goes first: the conversations supervising its task, nearest first, the
-// task, and the machine those conversations are on (the assistant's: its leaders and its main conversation). None when
+// task and dispatch worker, and the machine those conversations are on. None when
 // the agent is no supervised task's, the task already waits for the user, or the agent is a supervising conversation
 // (supervisorConversation). Without configured leaders, parsed terminal dialogs and non-six-class agent permissions and
 // questions still route to the task's supervisor (noLeaderAskRoutable), while six-class owner cards and plans stay with
@@ -403,7 +473,13 @@ func (s *Service) noLeaderAskRoutable(ix proto.Interaction) bool {
 //
 // A task no leader supervises has one rung: the task's own supervisor (ownSupervisor, supervise_background.go — the
 // main conversation).
-func (s *Service) askLadder(ctx context.Context, ix proto.Interaction) (ladder []string, todo, home string, ok bool) {
+func (s *Service) askLadder(ctx context.Context, ix proto.Interaction) (ladder []string, dispatch askDispatch, home string, ok bool) {
+	worker := s.cardDispatch(ctx, ix)
+	ladder, todo, home, ok := s.askLadderFor(ctx, ix, worker)
+	return ladder, askDispatch{todo: todo, worker: worker}, home, ok
+}
+
+func (s *Service) askLadderFor(ctx context.Context, ix proto.Interaction, worker string) (ladder []string, todo, home string, ok bool) {
 	machine, sid := ix.MachineID, ix.SessionID
 	cfg := s.settings(ctx)
 	if cfg.Main == "" || sid == "" {
@@ -413,7 +489,7 @@ func (s *Service) askLadder(ctx context.Context, ix proto.Interaction) (ladder [
 	// own task, or its chain comes back to it) is the user's (#18719).
 	defer func() {
 		if ok {
-			ladder = slices.DeleteFunc(ladder, func(rung string) bool { return rung == "" || rung == sid })
+			ladder = slices.DeleteFunc(ladder, func(rung string) bool { return rung == "" || rung == sid || rung == worker })
 			if eligible := s.questionRungAccess(ctx, ix, home, ladder); eligible != nil {
 				var allowed []string
 				for i, rung := range ladder {
@@ -444,7 +520,8 @@ func (s *Service) askLadder(ctx context.Context, ix proto.Interaction) (ladder [
 		machine = s.devs.Canonical(machine) // as the task's agents are kept
 		home = s.devs.Canonical(home)       // and as the session lists the apps see are (busyLocked reads stateSince)
 	}
-	t, found := s.taskOf(ctx, machine, sid)
+	source := cmp.Or(worker, sid)
+	t, found := s.taskOf(ctx, machine, source)
 	if !found || t.Supervision == nil {
 		return nil, "", "", false
 	}
@@ -461,7 +538,7 @@ func (s *Service) askLadder(ctx context.Context, ix proto.Interaction) (ladder [
 	if ix.Kind == proto.IxScreen && (s.ixPolicy(ctx, ix).ConfirmOutbound || s.todoPolicy(ctx, t).ConfirmOutbound) {
 		return nil, "", "", false
 	}
-	target, err := s.resolveTargetSession(ctx, deliverySubject{Kind: deliveryCard, Source: SessionRef{MachineID: machine, SessionID: sid},
+	target, err := s.resolveTargetSession(ctx, deliverySubject{Kind: deliveryCard, Source: SessionRef{MachineID: machine, SessionID: source},
 		TodoID: t.ID, Review: true, Ladder: true, Screen: ix.Kind == proto.IxScreen, ContextText: interactionRoutingContext(ix)}, true)
 	if err != nil || target.SessionID == "" {
 		return nil, "", "", false
@@ -495,7 +572,7 @@ func (s *Service) routeAsk(ix proto.Interaction) bool {
 	defer s.supervise.routingMu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	ladder, todo, home, ok := s.askLadder(ctx, ix)
+	ladder, dispatch, home, ok := s.askLadder(ctx, ix)
 	if !ok {
 		return false
 	}
@@ -506,17 +583,17 @@ func (s *Service) routeAsk(ix proto.Interaction) bool {
 		return false
 	}
 	now := time.Now()
-	p.route = &askRoute{todo: todo, machine: home, ladder: ladder, routedAt: now, since: now, held: now}
+	p.route = &askRoute{todo: dispatch.todo, worker: dispatch.worker, machine: home, ladder: ladder, routedAt: now, since: now, held: now}
 	p.ix.Delegating = true
 	s.fleet.mu.Unlock()
 	shown := ix
 	shown.Delegating = true
 	s.show(shown)
-	s.workEvent(ix.MachineID, ix.SessionID, "ask_routed", map[string]any{"to": ladder[0], "kind": ix.Kind, "todo": todo, "id": ix.ID})
+	s.workEvent(ix.MachineID, ix.SessionID, "ask_routed", map[string]any{"to": ladder[0], "kind": ix.Kind, "todo": dispatch.todo, "id": ix.ID})
 	if v, suppressed := s.cardBurstTracker().ShouldSuppressNotification(ix.ID); suppressed {
 		s.noteCardBurstCoalesced(ix, v, "supervisor_route")
 	} else {
-		s.signalAsk(todo, ladder[0], ix, 0)
+		s.signalAsk(dispatch.todo, ladder[0], ix, 0)
 	}
 	return true
 }
@@ -577,8 +654,12 @@ func (s *Service) heldAsksFor(ctx context.Context, todo, to string, recipient se
 			s.cardReviewerReference(rules, h.ix) != sessiontree.ReferenceAllowed {
 			continue
 		}
-		out = append(out, prompts.SuperviseAsk{ID: h.ix.ID, Kind: h.ix.Kind, Machine: s.machineName(h.ix.MachineID),
-			Session: short(h.ix.SessionID), Text: noticeAsk(h.ix), Raised: h.step > 0, Reminded: h.reminded})
+		machine, session := s.machineName(h.ix.MachineID), short(h.ix.SessionID)
+		if h.ix.Agent == "codex" {
+			machine, session = h.ix.MachineID, h.ix.SessionID
+		}
+		out = append(out, prompts.SuperviseAsk{ID: h.ix.ID, Kind: h.ix.Kind, Machine: machine,
+			Session: session, Text: noticeAsk(h.ix), Raised: h.step > 0, Reminded: h.reminded})
 	}
 	return out
 }
@@ -1501,7 +1582,25 @@ func (s *Service) answeredApproval(ctx context.Context, todo, self string, ix pr
 		s.fleet.mu.Unlock()
 		r.ReceiptMessage = cardreceipt.Deny(s.lang(ctx), ix.Kind, cardreceipt.ActorFromAnsweredBy(r.AnsweredBy, !upper, upper), reason)
 	}
-	if err := s.resolveRemembered(ix.ID, r, false); err != nil {
+	expected := &interactionExpectation{occurrence: &ix}
+	if nativeLocalApproval(ix) {
+		s.fleet.mu.Lock()
+		pending := s.fleet.interactions[ix.ID]
+		if pending == nil || pending.route == nil || !sameApprovalOccurrence(ix, pending.ix) || pending.route.todo != todo {
+			s.fleet.mu.Unlock()
+			return errNotPending
+		}
+		held, worker := pending.route.held, pending.route.worker
+		s.fleet.mu.Unlock()
+		if worker != "" {
+			task, linked := s.taskOf(ctx, s.canonical(ix.MachineID), worker)
+			if !linked || task.ID != todo || s.cardDispatch(ctx, ix) != worker {
+				return errNotPending
+			}
+			expected.routeHeldAt, expected.supervisorDecision = &held, true
+		}
+	}
+	if err := s.resolveAnswerAt(context.Background(), ix.ID, r, false, nil, nil, expected); err != nil {
 		return err
 	}
 	s.workEvent(ix.MachineID, ix.SessionID, "ask_supervisor_answered", map[string]any{"by": self, "todo": todo, "card": ix.ID, "kind": ix.Kind, "allow": allow})

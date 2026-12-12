@@ -1256,7 +1256,12 @@ func (n *Node) codexSessionsIn(seen map[string]bool, pass *codexListPass) []prot
 			if c.spec.Name != "" {
 				s.AgentName = c.spec.Name
 			}
-			s.ParentThreadID = firstNonEmpty(t.parent, readCodexOriginIn(src.path, pass).parent)
+			s.IsSubagent = t.parent != ""
+			if rolloutUUID(t.parent) {
+				s.ParentThreadID = t.parent
+			} else {
+				s.ParentThreadID = readCodexOriginIn(src.path, pass).parent
+			}
 			if t.title != "" {
 				s.Title = t.title
 			}
@@ -1301,7 +1306,8 @@ func (n *Node) codexSessionsIn(seen map[string]bool, pass *codexListPass) []prot
 					if summary.model != "" {
 						s.Model = summary.model
 					}
-					if summary.parent != "" && s.ParentThreadID == "" {
+					s.IsSubagent = summary.parent != ""
+					if rolloutUUID(summary.parent) && s.ParentThreadID == "" {
 						s.ParentThreadID = summary.parent
 					}
 					if (summary.status == proto.StatusWorking || summary.status == proto.StatusBlocked) && summary.externalTurn {

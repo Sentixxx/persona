@@ -37,8 +37,9 @@ import (
 // relayed route (fleet_routes.go).
 
 type pending struct {
-	ix   proto.Interaction
-	done chan proto.Resolution
+	ix          proto.Interaction
+	done        chan proto.Resolution
+	nativeCodex *nativeCodexCard // authenticated node request, available before the session inventory catches up
 	// prepared is the authoritative process-local operation behind an assistant-owned approvalops.
 	// Clarification releases only its original caller; the card and this operation stay pending.
 	prepared *preparedApproval
@@ -936,7 +937,8 @@ func (s *Service) waitRegisteredInteraction(ctx context.Context, ix proto.Intera
 			ix.Reason = strings.TrimSpace(ix.Reason + " " + note)
 		}
 	}
-	p := &pending{ix: ix, done: make(chan proto.Resolution, 1), prepared: prepared, seenTTL: seenTTL, deadlineChanged: make(chan struct{}, 1)}
+	nativeCodex, _ := ctx.Value(nativeCodexCardKey{}).(*nativeCodexCard)
+	p := &pending{ix: ix, done: make(chan proto.Resolution, 1), prepared: prepared, seenTTL: seenTTL, deadlineChanged: make(chan struct{}, 1), nativeCodex: nativeCodex}
 	if restoredHandoff != nil {
 		p.restoreStandaloneHandoff(*restoredHandoff)
 		ix = p.ix
@@ -1548,9 +1550,10 @@ func (s *Service) resolve(id string, r proto.Resolution) error {
 // call can be replaced even when its timestamp changes; legacy zero-time
 // non-detachable requests retain their old ID-only behavior.
 type interactionExpectation struct {
-	createdAt   *time.Time
-	occurrence  *proto.Interaction
-	routeHeldAt *time.Time // a revocation applies to the reviewer whose access was checked
+	createdAt          *time.Time
+	occurrence         *proto.Interaction
+	routeHeldAt        *time.Time // a revocation applies to the reviewer whose access was checked
+	supervisorDecision bool
 }
 
 func (e *interactionExpectation) matches(ix proto.Interaction) bool {
@@ -1558,7 +1561,7 @@ func (e *interactionExpectation) matches(ix proto.Interaction) bool {
 		return true
 	}
 	if e.occurrence != nil {
-		if !e.occurrence.Detachable && e.occurrence.CreatedAt.IsZero() {
+		if !e.supervisorDecision && !e.occurrence.Detachable && e.occurrence.CreatedAt.IsZero() {
 			return true
 		}
 		return sameApprovalOccurrence(*e.occurrence, ix)
@@ -1800,6 +1803,9 @@ func (s *Service) resolveActiveAnswer(ctx context.Context, id string, r proto.Re
 		p.claimed = true
 		p.resolution = &r
 		p.endedBy = by
+		if p.nativeCodex != nil && expected != nil && expected.supervisorDecision {
+			p.nativeCodex.supervised.Store(true)
+		}
 		if durableQuestion(p.ix) || authorization != nil {
 			p.persisting = &questionPersistence{done: make(chan struct{})}
 			p.persistenceErr = nil
@@ -3112,7 +3118,7 @@ func (s *Service) restoreRoute(ctx context.Context, ix proto.Interaction) bool {
 	}
 	s.supervise.routingMu.Lock()
 	defer s.supervise.routingMu.Unlock()
-	ladder, todo, home, ok := s.askLadder(ctx, ix)
+	ladder, dispatch, home, ok := s.askLadder(ctx, ix)
 	if !ok {
 		return s.handNonOwnerCard(ix)
 	}
@@ -3126,7 +3132,7 @@ func (s *Service) restoreRoute(ctx context.Context, ix proto.Interaction) bool {
 	// A question may have rung the user before the restart: its timeout only puts it back on the apps. An approval is
 	// not quiet: only the user can answer it, so its timeout rings (ringAsks) instead of leaving the agent blocked
 	// with nobody told.
-	p.route = &askRoute{todo: todo, machine: home, ladder: ladder, routedAt: now, since: now, held: now, maybeTold: ix.Kind == proto.IxQuestion}
+	p.route = &askRoute{todo: dispatch.todo, worker: dispatch.worker, machine: home, ladder: ladder, routedAt: now, since: now, held: now, maybeTold: ix.Kind == proto.IxQuestion}
 	p.ix.Delegating = true
 	shown := p.ix
 	s.fleet.mu.Unlock()
@@ -3145,6 +3151,6 @@ func (s *Service) restoreRoute(ctx context.Context, ix proto.Interaction) bool {
 		s.chans.mu.Unlock()
 	}
 	s.show(shown)
-	s.signalAsk(todo, ladder[0], ix, 0)
+	s.signalAsk(dispatch.todo, ladder[0], ix, 0)
 	return true
 }
