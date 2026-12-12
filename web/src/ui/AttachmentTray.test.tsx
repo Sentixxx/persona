@@ -40,6 +40,17 @@ function cornerReach(css: string, inX?: number, inY?: number) {
 }
 
 describe("AttachmentTray", () => {
+  it("uses the chip radius only while a queued image is being prepared", () => {
+    const image = { id: "pending", name: "report.png" };
+    act(() => root.render(<AttachmentTray attachments={[{ ...image, preparing: true }, { id: "file", name: "report.txt" }]} />));
+    const tile = () => host.querySelector("[data-attachment-id=pending]")!;
+    expect(tile().classList.contains("rounded-chip")).toBe(true);
+    expect(host.querySelector("[data-attachment-id=file]")?.classList.contains("rounded-card")).toBe(true);
+    act(() => root.render(<AttachmentTray attachments={[{ ...image, url: "blob:ready" }]} />));
+    expect(tile().classList.contains("rounded-card")).toBe(true);
+    expect(tile().classList.contains("rounded-chip")).toBe(false);
+  });
+
   it("opens a picture from its middle and removes it only from its ✕", () => {
     const onOpen = vi.fn();
     const onRemove = vi.fn();

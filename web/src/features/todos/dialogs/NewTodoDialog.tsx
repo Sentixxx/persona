@@ -26,7 +26,7 @@ import { TODO_IMAGE_LIMIT } from "../image-limits";
 import { submitOnModEnter } from "./submit-on-mod-enter";
 
 /** A picture picked for a new to-do and still being made ready to go with it (NewTodoDialog). */
-type PreparingImage = { id: string; name: string; file: File };
+type PreparingImage = { id: string; name: string; file: File; preparing: true };
 
 export function NewTodoDialog({
   open,
@@ -138,7 +138,7 @@ export function NewTodoDialog({
         problem = t("todos.image_type", { name: file.name });
         continue;
       }
-      picked.push({ id: uuid(), name: file.name || "image.png", file });
+      picked.push({ id: uuid(), name: file.name || "image.png", file, preparing: true });
     }
     setFailure(problem);
     if (!picked.length) return;

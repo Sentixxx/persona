@@ -3,7 +3,7 @@ import { Icon } from "./icons";
 import { t } from "../i18n";
 
 type AttachmentTrayProps = {
-  attachments: { id: string; name: string; url?: string }[];
+  attachments: { id: string; name: string; url?: string; preparing?: boolean }[];
   onRemove?: (id: string) => void;
   /** Click a picture to open it (the composer expands it above the input and offers markup). */
   onOpen?: (id: string) => void;
@@ -36,7 +36,8 @@ export function AttachmentTiles({ attachments, onRemove, onOpen, openLabel, acti
         data-attachment-id={a.id}
         title={a.name}
         className={cx(
-          "group/att relative rounded-card bg-field transition-shadow duration-150",
+          "group/att relative bg-field transition-shadow duration-150",
+          a.preparing ? "rounded-chip" : "rounded-card",
           active ? "ring-2 ring-accent" : "ring-1 ring-inset ring-line",
           a.url ? "size-[52px] shrink-0 p-px" : "flex h-[52px] max-w-full items-center gap-2 px-3 pr-7",
         )}
