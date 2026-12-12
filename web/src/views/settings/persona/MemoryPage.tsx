@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { t } from "../../../i18n";
-import { errorText } from "../../../lib/api";
+import { errorText, isAbort } from "../../../lib/api";
 import { memoryEntries, type MemoryEntry, type MemoryFile } from "../../../lib/memory";
 import { refreshAssistant } from "../../../lib/store";
 import { Button, cx, Loading, toast } from "../../../ui/atoms";
 import { textareaClass } from "../../assistant/parts";
 import { aboutMeSaves } from "../about-me-saves";
 import { MemoryDialog, MemoryRow } from "../AssistantMemory";
-import { Group, Row, Switch } from "../SettingsParts";
+import { Group, Row, RowFailed, Switch } from "../SettingsParts";
 import { SkillsGroup } from "../Skills";
 import { STANDING_MEMORY_BYTES, type AssistantState, type ScopedApi } from "./types";
 
@@ -26,52 +26,78 @@ export function MemoryPage({ manager, owner, info, scopedApi, setInfo }: MemoryP
   const [open, setOpen] = useState<MemoryEntry | null>(null);
   const [dreamingBusy, setDreamingBusy] = useState(false);
   const [standingBusy, setStandingBusy] = useState(false);
+  const mountedRef = useRef(true);
+  const memoryAbort = useRef<AbortController | null>(null);
+  const dreamingBusyRef = useRef(false);
+  const standingBusyRef = useRef(false);
 
   const loadMemory = useCallback(async () => {
+    if (!mountedRef.current) return;
+    memoryAbort.current?.abort();
+    const controller = new AbortController();
+    memoryAbort.current = controller;
+    setMemoryError("");
     try {
-      const r = await scopedApi<{ files: MemoryFile[] }>("/assistant/memory?view=cards");
+      const r = await scopedApi<{ files: MemoryFile[] }>("/assistant/memory?view=cards", { signal: controller.signal });
+      if (controller.signal.aborted) return;
       setFiles(r.files ?? []);
-      setMemoryError("");
     } catch (e) {
+      if (controller.signal.aborted || isAbort(e)) return;
       setMemoryError(errorText(e));
       setFiles((f) => f ?? []);
     }
   }, [scopedApi]);
 
   useEffect(() => {
+    mountedRef.current = true;
     void loadMemory();
+    return () => {
+      mountedRef.current = false;
+      memoryAbort.current?.abort();
+    };
   }, [loadMemory]);
 
   const setMemoryDreaming = async (on: boolean) => {
+    if (dreamingBusyRef.current || !mountedRef.current || info?.manager !== manager) return;
+    dreamingBusyRef.current = true;
     const before = info?.memory_dreaming;
     setDreamingBusy(true);
     setInfo((i) => (i ? { ...i, memory_dreaming: on } : i));
     try {
       const r = await scopedApi<AssistantState>("/assistant", { method: "PUT", json: { memory_dreaming: on } });
+      if (!mountedRef.current) return;
       if (r.manager !== manager || r.memory_dreaming !== on) throw new Error(t("settings-assistantsettings.memory_dreaming_unconfirmed"));
       setInfo((i) => (i ? { ...i, memory_dreaming: r.memory_dreaming } : i));
     } catch (e) {
+      if (!mountedRef.current) return;
       setInfo((i) => (i && typeof before === "boolean" ? { ...i, memory_dreaming: before } : i));
       toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
     } finally {
-      setDreamingBusy(false);
+      dreamingBusyRef.current = false;
+      if (mountedRef.current) setDreamingBusy(false);
     }
   };
 
   const setStandingBytes = async (bytes: number) => {
+    if (standingBusyRef.current || !mountedRef.current || info?.manager !== manager) return;
+    standingBusyRef.current = true;
     setStandingBusy(true);
     try {
       const r = await scopedApi<AssistantState>("/assistant", { method: "PUT", json: { memory_extension_standing_bytes: bytes } });
+      if (!mountedRef.current) return;
       if (r.manager !== manager || r.memory_extension_standing_bytes !== bytes) throw new Error(t("settings-assistantsettings.standing_memory_unconfirmed"));
       setInfo((i) => (i ? { ...i, memory_extension_standing_bytes: r.memory_extension_standing_bytes } : i));
     } catch (e) {
+      if (!mountedRef.current) return;
       toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
     } finally {
-      setStandingBusy(false);
+      standingBusyRef.current = false;
+      if (mountedRef.current) setStandingBusy(false);
     }
   };
 
   const entries = useMemo(() => memoryEntries(files ?? []), [files]);
+  const openEntry = open && (entries.find((entry) => entry.file.name === open.file.name) ?? open);
 
   return (
     <>
@@ -91,11 +117,14 @@ export function MemoryPage({ manager, owner, info, scopedApi, setInfo }: MemoryP
             </span>
           )}
         </div>
+        {memoryError && (
+          <RowFailed text={t("settings-assistantsettings.memory_load_failed", { error: memoryError })} retry={t("settings-assistantsettings.retry")} onRetry={() => void loadMemory()} />
+        )}
         {files === null ? (
           <div className="px-4 py-4"><Loading /></div>
-        ) : entries.length === 0 ? (
+        ) : entries.length === 0 && !memoryError ? (
           <p className="px-4 py-4 text-[12.5px] leading-relaxed text-ink-3">
-            {memoryError ? t("settings-assistantsettings.memory_load_failed", { error: memoryError }) : t("settings-assistantsettings.memory_empty")}
+            {t("settings-assistantsettings.memory_empty")}
           </p>
         ) : (
           entries.map((e) => <MemoryRow key={e.file.name} e={e} onOpen={() => setOpen(e)} />)
@@ -138,11 +167,11 @@ export function MemoryPage({ manager, owner, info, scopedApi, setInfo }: MemoryP
 
       <SkillsGroup manager={manager} />
 
-      {open && (
+      {openEntry && (
         <MemoryDialog
           scopedApi={scopedApi}
-          key={open.file.name}
-          entry={open}
+          key={openEntry.file.name}
+          entry={openEntry}
           onClose={() => setOpen(null)}
           onChanged={() => void loadMemory()}
         />
