@@ -235,6 +235,22 @@ func TestMultiProtocolRecordHealthEmptyEndpointsAndUsageLimitIsolation(t *testin
 	}
 }
 
+func expiredProtocolHealth(t *testing.T) *Service {
+	t.Helper()
+	service := multiProtocolHealthService(t)
+	expired := time.Now().UTC().Add(-time.Minute)
+	service.recordHealth(t.Context(), "box", "relay-claude", healthResult{agent: "claude", kind: errKindUsageLimit, err: "usage limit reached", resetsAt: &expired, at: expired.Add(-4 * time.Minute), source: healthSourceSession})
+	return service
+}
+
+func TestMultiProtocolExpiredUsageLimitAcceptsAuthFailure(t *testing.T) {
+	service := expiredProtocolHealth(t)
+	service.recordHealth(t.Context(), "box", "relay-claude", healthResult{agent: "claude", kind: errKindAuth, err: "401 invalid api key", source: healthSourceCheck})
+	if got, ok := service.launcherHealth(t.Context(), "box", "relay-claude"); !ok || got.State != healthFailing || got.Kind != errKindAuth {
+		t.Fatalf("expired quota obscured auth failure: %+v", got)
+	}
+}
+
 func TestMultiProtocolChannelEndpointsAndInstalledRuntimeFiltering(t *testing.T) {
 	s, f := launcherHealthHub(t)
 	ctx := context.Background()

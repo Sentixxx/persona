@@ -208,7 +208,7 @@ func (s *Service) recordHealth(ctx context.Context, machine, launcher string, r 
 		if multiProtoEndpoints {
 			if idx := findEndpointIndex(rec.Endpoints, target.protocol); idx >= 0 {
 				ep := rec.Endpoints[idx]
-				limited = ep.Kind == assistantwire.LauncherErrorKind(errKindUsageLimit) && ep.State == assistantwire.LauncherHealthFailing
+				limited = ep.Kind == assistantwire.LauncherErrorKind(errKindUsageLimit) && rec.withEndpoint(ep, target.launcher).failing()
 			}
 		} else {
 			limited = rec.Kind == errKindUsageLimit && rec.failing()
@@ -298,7 +298,7 @@ func (s *Service) recordHealth(ctx context.Context, machine, launcher string, r 
 		return keep(false)
 	}
 	otherUsageLimited := multiProtoEndpoints && slices.ContainsFunc(old.Endpoints, func(existing assistantwire.EndpointHealth) bool {
-		return existing.Protocol != target.protocol && existing.Kind == assistantwire.LauncherErrorKind(errKindUsageLimit) && existing.State == assistantwire.LauncherHealthFailing
+		return existing.Protocol != target.protocol && existing.Kind == assistantwire.LauncherErrorKind(errKindUsageLimit) && old.withEndpoint(existing, "").failing()
 	})
 	rec.CheckedAt, rec.Source, rec.Millis, rec.QuotaScope = at, r.source, r.millis, r.scope
 	if otherUsageLimited && r.scope == "" {
