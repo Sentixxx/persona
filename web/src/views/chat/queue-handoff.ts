@@ -115,10 +115,13 @@ export function partitionPendingForRender<T extends HandoffTrackable>(
   optimisticQueue: T[];
   shownPending: T[];
   inQueueIds: Set<string>;
+  expiringPending: T[];
 } {
   const claimed = claimedInOwnQueue(pending, ownQueued);
   const optimisticQueue: T[] = [];
+  const expiringPending: T[] = [];
   const inQueueIds = new Set<string>();
+  const working = state === "working";
   for (const p of pending) {
     if (p.removing) {
       inQueueIds.add(p.id);
@@ -128,11 +131,14 @@ export function partitionPendingForRender<T extends HandoffTrackable>(
       if (claimed.has(p.id)) inQueueIds.add(p.id);
       continue;
     }
-    if (p.queueing && !p.waits && (p.posting || state === "working" || p.queued)) {
+    // An HTTP queue receipt keeps the row visible through the normal grace. Only queue ownership
+    // confirmed by QueuePanel can keep it past that deadline in a quiet session.
+    if (!working && !p.posting && !p.waits) expiringPending.push(p);
+    if (p.queueing && !p.waits && (p.posting || working || p.queued)) {
       optimisticQueue.push(p);
       inQueueIds.add(p.id);
     }
   }
   const shownPending = inQueueIds.size ? pending.filter((p) => !inQueueIds.has(p.id)) : [...pending];
-  return { optimisticQueue, shownPending, inQueueIds };
+  return { optimisticQueue, shownPending, inQueueIds, expiringPending };
 }

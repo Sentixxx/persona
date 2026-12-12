@@ -65,7 +65,7 @@ const { ChatView } = await import("./ChatView");
 const { QueuePanel } = await import("./QueuePanel");
 const { preloadQueuePanel } = await import("./QueueStrip");
 const { configureMessageFeedback, resetMessageFeedback } = await import("../../lib/message-send");
-const { resetOutboxClaimsForTests } = await import("../../lib/outbox");
+const { resetOutboxClaimsForTests, SENT_GRACE_MS } = await import("../../lib/outbox");
 await preloadQueuePanel();
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -108,6 +108,20 @@ describe("queue-handoff pure transitions", () => {
     expect(withdrawn.map((p) => p.id)).toEqual(["m1"]);
   });
 
+  it("makes an unconfirmed queue receipt eligible to expire while keeping one visible owner", () => {
+    const unconfirmed = entry("unconfirmed", "Missing from queue", { queued: true });
+    const posting = entry("posting", "Still posting", { posting: true });
+    const accepted = entry("accepted", "On the server", { queued: true, queueAccepted: true });
+    const pending = [unconfirmed, posting, accepted];
+    const ownQueued = [accepted.raw];
+    const idle = partitionPendingForRender(pending, ownQueued, "idle");
+    expect(idle.expiringPending).toEqual([unconfirmed]);
+    expect(idle.optimisticQueue).toEqual([unconfirmed, posting]);
+    expect(idle.shownPending).toEqual([]);
+    expect(partitionPendingForRender(pending, ownQueued, "idle")).toEqual(idle);
+    expect(partitionPendingForRender(pending, ownQueued, "working").expiringPending).toEqual([]);
+  });
+
   it("excludes relayed rows when computing own queued slice", () => {
     expect(ownQueuedSlice({ queued: ["mine", "relay"], queued_relayed: 1 })).toEqual(["mine"]);
     expect(ownQueuedSlice(undefined)).toEqual([]);
@@ -136,6 +150,34 @@ describe("ChatView queue-to-turn handoff continuity", () => {
     await act(async () => root.unmount());
     host.remove();
     vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  it("expires an unconfirmed queue receipt in an idle chat with an empty queue and no transcript echo", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    vi.stubGlobal("fetch", vi.fn(async (url: string | URL | Request) => Response.json(
+      String(url).endsWith("/messages") ? { queued: true } : {},
+    )));
+    captured.session = {
+      ...captured.session,
+      state: "working", status: "working", failure_reason: undefined, queued: [],
+    };
+    const render = () => root.render(<ChatView mid="hub" sid="c1" assistant />);
+    await act(async () => render());
+    await act(async () => { await vi.dynamicImportSettled(); });
+
+    const text = "Queued without a matching echo";
+    await act(async () => { expect(await captured.send!({ text, images: [] })).toBe(true); });
+    expect(host.querySelector("[data-queue-row]")?.textContent).toContain(text);
+
+    captured.session = { ...captured.session, state: "idle", status: "idle" };
+    await act(async () => render());
+    await act(async () => { await vi.advanceTimersByTimeAsync(SENT_GRACE_MS - 1); });
+    expect(host.querySelector("[data-queue-row]")?.textContent).toContain(text);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(host.querySelector("[data-queue-panel]")).toBeNull();
+    expect(host.querySelector("[data-user-bubble]")).toBeNull();
   });
 
   it("promotes dequeued queued sends back to UserBubble with Processing before late transcript echo", async () => {
@@ -151,21 +193,26 @@ describe("ChatView queue-to-turn handoff continuity", () => {
     await act(async () => render());
     await act(async () => { await vi.dynamicImportSettled(); });
 
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     const text = "Check my queued comments";
     await act(async () => { expect(await captured.send!({ text, images: [] })).toBe(true); });
     const req = fetchMock.mock.calls.find(([url]) => String(url).endsWith("/messages"))!;
     const msgId = JSON.parse(String(req[1]?.body)).client_msg_id as string;
 
-    // Server publishes queued row: shown once in QueuePanel, not duplicated in UserBubble.
+    captured.session = { ...captured.session, state: "idle", status: "idle" };
+    await act(async () => render());
+    await act(async () => { await vi.advanceTimersByTimeAsync(SENT_GRACE_MS - 1); });
+
+    // Queue ownership confirmed just before the deadline keeps the pending send available for handoff.
     captured.session = { ...captured.session, queued: [text] };
     await act(async () => render());
-    await act(async () => { await vi.dynamicImportSettled(); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(2); });
     expect(host.querySelectorAll("[data-queue-row]")).toHaveLength(1);
     expect(host.querySelectorAll("[data-user-bubble]")).toHaveLength(0);
 
     // Server shifts queue and spends seconds preparing turn before USER_INPUT echoes:
     // UserBubble + Processing feedback must appear immediately with zero blackout frame.
-    captured.session = { ...captured.session, queued: [] };
+    captured.session = { ...captured.session, state: "working", status: "working", queued: [] };
     await act(async () => render());
     expect(host.querySelectorAll("[data-queue-row]")).toHaveLength(0);
     expect(host.querySelectorAll("[data-user-bubble]")).toHaveLength(1);

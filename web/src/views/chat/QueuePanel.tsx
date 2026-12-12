@@ -12,8 +12,9 @@
 // reorder keeps its new order on screen until then. Its own chunk: drawn only while something is queued
 // (QueueStrip.tsx loads it).
 import { COMPOSER_INPUT } from "../../lib/dock-focus";
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { api, errorText, fileDownloadURL, fileThumbURL, sessionPath } from "../../lib/api";
+import { activityOf } from "../../lib/format";
 import { agentLabel } from "../../lib/mentions";
 import { useMessageFeedback, type SendFeedback } from "../../lib/message-send";
 import { inSendOrder, outboxKey } from "../../lib/outbox";
@@ -40,7 +41,7 @@ export interface QueuePanelProps {
   /** The persona's name in a Persona chat (#4342). */
   persona?: string;
   pending?: QueueCandidate[];
-  optimistic?: QueueEntry[];
+  optimistic?: (QueueEntry & { posting?: boolean })[];
   memory?: RefObject<QueueSnapshot | undefined>;
   onAccepted?: (ids: string[]) => void;
   onQueueRemoving?: (id: string, active: boolean) => void;
@@ -334,13 +335,8 @@ function QueuePanelBody({
     if (targetEdit) return execute();
     return inSendOrder(outboxKey(targetMid, targetSid), execute);
   };
-  const act = (row: Row, del: boolean) => {
+  const remove = (row: Row, del: boolean) => {
     const local = row.i < 0;
-    if (local && !cancelQueued?.(row.id)) {
-      // The POST has started. Wait for the authoritative row and use the normal queue edit.
-      setWithdraw({ id: row.id, del });
-      return;
-    }
     if (!local && inFlight.current !== null) return;
     // Snapshot the target session, draft key, row, and handlers when the action starts so pull-back
     // restoration still writes back to the originating draft after queue-clear unmount and never writes to a newer session.
@@ -399,12 +395,30 @@ function QueuePanelBody({
       if (!removed && !local && keep) targetQueueRemoving?.(row.id, false);
     });
   };
-  useEffect(() => {
-    if (!withdraw || optimistic.length > 0) return;
+  const act = (row: Row, del: boolean) => {
+    if (row.i < 0 && !cancelQueued?.(row.id)) setWithdraw({ id: row.id, del });
+    else remove(row, del);
+  };
+  const localWithdraw = withdraw && optimistic.find((p) => p.id === withdraw.id);
+  const confirmedWithdraw = withdraw && ownRows.find((row) => row.id === withdraw.id);
+  // A confirmed edit still needs a stable server queue for its keep indexes.
+  const withdrawBlocked = Boolean(localWithdraw?.posting || (confirmedWithdraw && optimistic.length > 0));
+  const waitForProjection = Boolean(localWithdraw && activityOf(session) === "working");
+  const finishWithdraw = useEffectEvent(() => {
+    if (!withdraw || withdrawBlocked) return;
     setWithdraw(null);
-    const row = ownRows.find((r) => r.id === withdraw.id);
-    if (row && editable) act(row, withdraw.del);
+    const row = confirmedWithdraw ?? (localWithdraw && { ...localWithdraw, i: -1, own: true });
+    if (row && editable) remove(row, withdraw.del);
   });
+  useEffect(() => {
+    if (!withdraw || withdrawBlocked) return;
+    // The queue push can follow the HTTP reply. Use the normal edit if it arrives during the settle window.
+    if (waitForProjection) {
+      const timer = setTimeout(() => finishWithdraw(), HOLD_MS);
+      return () => clearTimeout(timer);
+    }
+    finishWithdraw();
+  }, [withdraw, withdrawBlocked, waitForProjection]);
   const reorder = (keep: number[] | null, id: string) => {
     if (!keep) return;
     const mine = { order: keep, queue: queueKey };
