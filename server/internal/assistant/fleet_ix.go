@@ -182,7 +182,7 @@ func (s *Service) announce(ix proto.Interaction) {
 	}
 	// The owner is in this turn and no task supervises the agent. Do not relay the question, and do not let a
 	// word list call it an outward send. The source stamped here is what the ledger records.
-	if s.claimOwnerTurnQuestion(ix) {
+	if s.sharedCodexOwnerCard(ix) || s.claimOwnerTurnQuestion(ix) {
 		s.tell(ix)
 		return
 	}
@@ -547,6 +547,17 @@ func (s *Service) nodeInteraction(ctx context.Context, ix proto.Interaction) (pr
 	// Defense behind the node hook: question-text-keyed answers could not be kept apart on a duplicate card.
 	if ix.Kind == proto.IxQuestion && proto.HasDuplicateQuestionText(ix.Questions) {
 		return proto.Resolution{}, i18n.Err("hub-hub.duplicate_question")
+	}
+	if ix.Agent == "codex" && ix.ToolName == "ExitPlanMode" && (ix.Kind == proto.IxPlan || ix.Kind == proto.IxPermission) {
+		if parent := s.nativeDispatchAncestor(ctx, ix); parent != "" {
+			restricted, err := s.isReadonlyTaskSession(ctx, s.canonical(ix.MachineID), parent)
+			if err != nil {
+				return proto.Resolution{}, err
+			}
+			if restricted {
+				return cardreceipt.PolicyDenyResolution(s.lang(ctx), ix.Kind, prompts.RenderReadonlyTaskPlanExit()), nil
+			}
+		}
 	}
 	// Plan mode enforces a read-only task's launch constraint. Its supervisor report and strictly read-only
 	// inspection Bash commands may run once without a card, while exiting plan mode stays denied and any write,
@@ -3110,6 +3121,9 @@ var errCardHandedToOwner = errors.New("this interaction was handed to the user")
 // restart is not kept: a question that may have rung then only goes back on the apps when its time is up, while an
 // approval rings (ringAsks). True when it was routed.
 func (s *Service) restoreRoute(ctx context.Context, ix proto.Interaction) bool {
+	if s.sharedCodexOwnerCard(ix) {
+		return false
+	}
 	if s.activeInternalCard(ix) {
 		return s.handNonOwnerCard(ix)
 	}

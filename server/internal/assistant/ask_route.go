@@ -408,6 +408,17 @@ func nativeLocalApproval(ix proto.Interaction) bool {
 	return ix.Agent == "codex" && ix.Kind == proto.IxPermission && (ix.ToolName == "Bash" || ix.ToolName == "Edit")
 }
 
+func (s *Service) sharedCodexOwnerCard(ix proto.Interaction) bool {
+	if ix.Agent != "codex" || (ix.Kind != proto.IxQuestion && ix.Kind != proto.IxPlan) {
+		return false
+	}
+	if !strings.HasPrefix(ix.ID, "codex-") && !(ix.Kind == proto.IxPlan && ix.ToolName == "ExitPlanMode" && strings.HasPrefix(ix.ID, "ix_")) {
+		return false
+	}
+	row, listed := s.nodeSession(s.canonical(ix.MachineID), ix.SessionID)
+	return !listed || row.IsSubagent || row.IsCodexSubagent() || row.ParentThreadID != "" || row.SourceKind == "identity_conflict"
+}
+
 func (s *Service) nativeCodexParent(ctx context.Context, ix proto.Interaction) string {
 	if card, _ := ctx.Value(nativeCodexCardKey{}).(*nativeCodexCard); card != nil {
 		return card.parent
@@ -482,7 +493,7 @@ func (s *Service) askLadder(ctx context.Context, ix proto.Interaction) (ladder [
 func (s *Service) askLadderFor(ctx context.Context, ix proto.Interaction, worker string) (ladder []string, todo, home string, ok bool) {
 	machine, sid := ix.MachineID, ix.SessionID
 	cfg := s.settings(ctx)
-	if cfg.Main == "" || sid == "" {
+	if cfg.Main == "" || sid == "" || s.sharedCodexOwnerCard(ix) {
 		return nil, "", "", false
 	}
 	// The asker is never a rung of its own card: a card that would wait on its own conversation (it supervises its

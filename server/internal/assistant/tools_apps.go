@@ -372,6 +372,9 @@ func (s *Service) toolInteractionAnswer(ctx context.Context, self string, args j
 		return "", err
 	}
 	if ix, ok := s.pendingIx(strings.TrimSpace(a.InteractionID)); ok {
+		if s.sharedCodexOwnerCard(ix) {
+			return "", errors.New("only the owner can answer this shared Codex interaction")
+		}
 		todo, routed := s.routedTo(ix.ID, self, s.isMain(ctx, self))
 		cfg := s.settings(ctx)
 		// The durable route is the reviewer's authority. activeInternalCard is the
@@ -490,6 +493,9 @@ func (s *Service) toolInteractionAnswer(ctx context.Context, self string, args j
 		return "", interactionEnded(id, got.Status)
 	}
 	ix := got.Interaction
+	if s.sharedCodexOwnerCard(ix) {
+		return "", errors.New("only the owner can answer this shared Codex interaction")
+	}
 	approval := ix.Kind == proto.IxPermission || ix.Kind == proto.IxPlan
 	if ix.Kind != proto.IxQuestion && ix.Kind != proto.IxScreen && !approval {
 		return "", fmt.Errorf("interaction %s is a %s, only the user can answer it in the app", ix.ID, ix.Kind)

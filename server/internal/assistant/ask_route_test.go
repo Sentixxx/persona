@@ -1447,4 +1447,35 @@ func TestNativeCodexChildCardFollowsDirectionTask(t *testing.T) {
 		owner.Agent, owner.DecisionClass = "codex", class
 		assertOwner(owner)
 	}
+	choice := askQuestion("codex-child-choice", child.SessionID)
+	choice.Agent, choice.ToolName, choice.CanCancel, choice.Cwd = "codex", "request_user_input", true, child.Cwd
+	plan := proto.Interaction{ID: "ix_eee38421e86f011b", MachineID: child.MachineID, SessionID: child.SessionID, Cwd: child.Cwd,
+		Kind: proto.IxPlan, Agent: "codex", ToolName: "ExitPlanMode", ToolUseID: "plan-1", Plan: "Run the routing tests.",
+		CreatedAt: choice.CreatedAt, ExpiresAt: choice.ExpiresAt}
+	assertOwner(choice)
+	assertOwner(plan)
+	child.ParentSessionID = child.ParentThreadID
+	e.sessions(parent.MachineID, append(slices.Clone(e.agents), child, manual)...)
+	choice.ID = "codex-child-choice-unmapped-parent"
+	plan.ID, plan.ToolUseID = "ix_cb386a613077a2c8", "plan-2"
+	assertOwner(choice)
+	assertOwner(plan)
+}
+
+func TestSharedCodexChildInheritsReadonlyPlan(t *testing.T) {
+	store := &planMemStore{memStore: &memStore{}, plans: map[string]db.TaskPlanRow{}}
+	env := newRouteEnv(t, store, true)
+	parent := env.agents[0]
+	child := proto.Session{SessionID: "child-1", MachineID: parent.MachineID, Agent: "codex", SourceKind: "codex_app_server",
+		IsSubagent: true, ParentThreadID: "raw-parent", ParentSessionID: parent.SessionID}
+	env.sessions(parent.MachineID, parent, child)
+	if err := env.s.savePlan(t.Context(), &TaskPlan{ID: "plan-shared", State: planStarted, Conversation: env.todo.Origin,
+		Tasks: []PlanTask{{TodoID: env.todo.ID, Machine: parent.MachineID, Readonly: true}}}); err != nil {
+		t.Fatal(err)
+	}
+	card := proto.Interaction{ID: "ix_shared", Agent: "codex", MachineID: child.MachineID, SessionID: child.SessionID,
+		Kind: proto.IxPlan, ToolName: "ExitPlanMode", CreatedAt: time.Now(), ExpiresAt: time.Now().Add(time.Second)}
+	if res, err := env.s.nodeInteraction(t.Context(), card); err != nil || res.Approve == nil || *res.Approve {
+		t.Fatalf("expected read-only parent to prevent plan exit: %+v, %v", res, err)
+	}
 }
