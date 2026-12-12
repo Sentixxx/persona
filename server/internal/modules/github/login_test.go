@@ -6,8 +6,10 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -37,6 +39,167 @@ func (m *memSecrets) Delete(context.Context) error {
 	defer m.mu.Unlock()
 	m.data = nil
 	return nil
+}
+
+type pollSecrets struct {
+	memSecrets
+	saves atomic.Int32
+	block func()
+}
+
+func (store *pollSecrets) Save(ctx context.Context, data []byte) error {
+	if store.saves.Add(1) == 1 && store.block != nil {
+		store.block()
+	}
+	return store.memSecrets.Save(ctx, data)
+}
+
+func TestPollDeviceIgnoresSupersededFlow(t *testing.T) {
+	const grant = `{"access_token":"gho_abandoned","token_type":"bearer"}`
+	for _, test := range []struct {
+		name, action, response string
+		duringSave             bool
+	}{
+		{"machine during token poll", "machine", grant, false},
+		{"logout during token poll", "logout", grant, false},
+		{"logout during token save", "logout", grant, true},
+		{"machine during rejected poll", "machine", `{"error":"access_denied"}`, false},
+		{"restart during expired poll", "restart", `{"error":"expired_token"}`, false},
+		{"restart during token poll", "restart", grant, false},
+		{"restart during token save", "restart", grant, true},
+		{"restart during slow poll", "restart", `{"error":"slow_down","interval":30}`, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := t.Context()
+			started, release := make(chan struct{}), make(chan struct{})
+			resume := sync.OnceFunc(func() { close(release) })
+			t.Cleanup(resume)
+			block := func() {
+				close(started)
+				<-release
+			}
+			store := &pollSecrets{}
+			if test.duringSave {
+				store.block = block
+			}
+			client := New(Config{}, "", nil)
+			client.UseSecrets(store)
+			var codes atomic.Int32
+			client.client = &http.Client{Transport: responseTransport(func(req *http.Request) (*http.Response, error) {
+				reply := httptest.NewRecorder()
+				switch req.URL.Path {
+				case "/login/device/code":
+					if codes.Add(1) == 1 {
+						reply.WriteString(`{"device_code":"dc1","user_code":"FIRST-1111","expires_in":900,"interval":5}`)
+					} else {
+						reply.WriteString(`{"device_code":"dc2","user_code":"SECOND-2222","expires_in":900,"interval":5}`)
+					}
+				case "/login/oauth/access_token":
+					if !test.duringSave {
+						block()
+					}
+					reply.WriteString(test.response)
+				case "/user":
+					if req.Header.Get("Authorization") != "Bearer gho_machine" {
+						t.Error("unexpected device credential used for an account check")
+						reply.WriteHeader(http.StatusUnauthorized)
+					} else {
+						reply.WriteString(`{"login":"mac-user"}`)
+					}
+				default:
+					t.Errorf("unexpected request path %q", req.URL.Path)
+					reply.WriteHeader(http.StatusNotFound)
+				}
+				return reply.Result(), nil
+			})}
+			if prompt, err := client.LoginStep(ctx, "", nil); err != nil || prompt.UserCode != "FIRST-1111" {
+				t.Fatalf("first device code: %+v, %v", prompt, err)
+			}
+			type result struct {
+				prompt connectorwire.Prompt
+				err    error
+			}
+			done := make(chan result, 1)
+			go func() {
+				prompt, err := client.LoginStep(ctx, "device", nil)
+				done <- result{prompt, err}
+			}()
+			select {
+			case <-started:
+			case early := <-done:
+				t.Fatalf("poll returned before reaching the barrier: %+v", early)
+			case <-time.After(5 * time.Second):
+				t.Fatal("poll did not reach the barrier")
+			}
+			switch test.action {
+			case "machine":
+				client.UseMachine(ctx, "mac", "Mac", func(context.Context, string) (string, error) {
+					return "gho_machine", nil
+				})
+			case "logout":
+				loggedOut := make(chan error, 1)
+				go func() { loggedOut <- client.Logout(ctx) }()
+				deadline := time.Now().Add(5 * time.Second)
+				for {
+					client.mu.Lock()
+					cleared := client.pending == nil
+					client.mu.Unlock()
+					if cleared {
+						break
+					}
+					if time.Now().After(deadline) {
+						t.Fatal("logout did not cancel the pending login")
+					}
+					runtime.Gosched()
+				}
+				resume()
+				if err := <-loggedOut; err != nil {
+					t.Fatal(err)
+				}
+			case "restart":
+				if prompt, err := client.LoginStep(ctx, "", nil); err != nil || prompt.UserCode != "SECOND-2222" {
+					t.Fatalf("replacement code: %+v, %v", prompt, err)
+				}
+			}
+			resume()
+			got := <-done
+			if got.err != nil || got.prompt.Done {
+				t.Fatalf("stale poll: %+v", got)
+			}
+			if client.deviceState(ctx).Token != "" {
+				t.Fatal("stale poll restored the token in memory")
+			}
+			raw, err := store.Load(ctx)
+			var kept deviceLogin
+			if err != nil || len(raw) > 0 && json.Unmarshal(raw, &kept) != nil || kept.Token != "" {
+				t.Fatal("expected a readable store without a token")
+			}
+			if !test.duringSave && store.saves.Load() != 0 {
+				t.Fatal("stale poll wrote to the secrets store")
+			}
+			client.mu.Lock()
+			pending := client.pending
+			client.mu.Unlock()
+			if test.action == "restart" {
+				if codes.Load() != 2 || pending == nil || pending.code != "dc2" || got.prompt.UserCode != "SECOND-2222" || got.prompt.Interval != 5 {
+					t.Fatalf("stale poll replaced or changed the active code: %+v", got.prompt)
+				}
+				return
+			}
+			if codes.Load() != 1 || pending != nil {
+				t.Fatal("stale poll restarted the device flow")
+			}
+			client.check(ctx)
+			status := client.Status(ctx)
+			if test.action == "machine" {
+				if client.Source() != SourceMachine || status.State != connectorwire.StateOK || status.Account != "mac-user" {
+					t.Fatalf("machine status: %+v", status)
+				}
+			} else if status.State != connectorwire.StateNotSignedIn {
+				t.Fatalf("status after logout: %+v", status)
+			}
+		})
+	}
 }
 
 // The device flow against a made-up GitHub: straight to the code with the GitHub CLI's client ID (no step asks for
