@@ -1,0 +1,11 @@
+[data-chat-dock-above]:has(.assistant-action-tray) { overflow: clip; }
+
+[data-assistant-tray="needs"] [data-decision-options] { flex-wrap: wrap; }
+[data-assistant-tray="needs"] [data-decision-options] > button { max-width: 100%; }
+
+.assistant-action-tray :is([data-tray-accept-actions], [data-verify-pass-actions]) {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  background: var(--field);
+}

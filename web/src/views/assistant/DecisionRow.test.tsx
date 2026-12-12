@@ -153,6 +153,22 @@ const openMenu = () => act(() => row().querySelector<HTMLButtonElement>(`button[
 const flush = () => act(async () => { await Promise.resolve(); await Promise.resolve(); });
 
 describe("a decision in the Needs you tray", () => {
+  it("keeps every option on the card when the tray fits only one button across", async () => {
+    vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} unobserve() {} });
+    const width = vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(120);
+    const buttonWidth = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(100);
+    const labelWidth = vi.spyOn(Element.prototype, "scrollWidth", "get").mockReturnValue(120);
+    try {
+      await mount();
+      expect(optionButtons().map((button) => button.textContent)).toEqual(decision.options!.map((option) => option.label));
+      expect(optionButtons()[0].closest('[data-assistant-tray="needs"]')).not.toBeNull();
+    } finally {
+      width.mockRestore();
+      buttonWidth.mockRestore();
+      labelWidth.mockRestore();
+    }
+  });
+
   it("opens the existing main composer with a decision quote and clears an earlier task reply route", async () => {
     await mount();
     const key = "main-node/main-chat";

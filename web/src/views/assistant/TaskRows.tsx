@@ -325,8 +325,10 @@ function VerifyPassRow({ todo, rowKey, countsOpenAttr }: { todo: Todo; rowKey?: 
   return (
     <div data-needs-row={rowKey} data-verify-pass-row={todo.id} {...countsOpenAttr} className="flex flex-wrap items-center gap-2 rounded-control bg-field px-3 py-2.5 text-sm">
       {note && <div className="w-full text-sm leading-relaxed text-ink-2 [overflow-wrap:anywhere]">{note}</div>}
-      <Button onClick={() => openTask(todo.id)}>{t("assistant-brief.open")}</Button>
-      <Button tone="primary" busy={busy} disabled={busy} onClick={pass}>{t("assistant-tasks.verify_pass")}</Button>
+      <div data-verify-pass-actions className="flex w-full flex-wrap items-center gap-2 py-2">
+        <Button onClick={() => openTask(todo.id)}>{t("assistant-brief.open")}</Button>
+        <Button tone="primary" busy={busy} disabled={busy} onClick={pass}>{t("assistant-tasks.verify_pass")}</Button>
+      </div>
     </div>
   );
 }

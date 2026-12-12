@@ -76,7 +76,7 @@ function useFitting(count: number, round: string) {
   }, [count, round]);
   useLayoutEffect(() => {
     const el = row.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
+    if (!el || el.closest('[data-assistant-tray="needs"]') || typeof ResizeObserver === "undefined") return;
     const measure = () => {
       const options = [...el.querySelectorAll<HTMLElement>("[data-decision-option]")];
       // a label's own width, also while its button is cut short: the button less what the label shows, plus all of it
@@ -332,7 +332,7 @@ export function DecisionRow({ todo, ask, rowKey, admission, onBusyChange, onAnsw
         <>
           {!replyDone && (options.length > 0 || items.length > 0) && (
             // the padding keeps the buttons' rings and shadows inside what the row clips
-            <div ref={row} className="-m-1 flex min-w-0 items-center gap-2 overflow-hidden p-1">
+            <div ref={row} data-decision-options className="-m-1 flex min-w-0 items-center gap-2 overflow-hidden p-1">
               {options.slice(0, fit).map((o, i) => (
                 <Button
                   key={i}

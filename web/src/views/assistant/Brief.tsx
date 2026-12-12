@@ -110,6 +110,7 @@ export function AcceptRow({ row, verification, stacked = false, admission, onBus
   const full = stacked ? "w-full" : "@max-md:w-full";
   const deciding = row.outcome === "decide";
   const settled = state === "accepted" || state === "recorded" || state === "handled" || state === "finished";
+  const trayActions = stacked && !!verification && !settled;
   // A decision with nothing recommended can still be finished, but has nothing to take.
   const takes = !deciding || !!row.recommend;
   const accept = () => {
@@ -168,6 +169,7 @@ export function AcceptRow({ row, verification, stacked = false, admission, onBus
         {row.recommend && <div className="text-label text-ink-2 [overflow-wrap:anywhere]" data-brief-recommend>{t("assistant-brief.recommend", { option: row.recommend })}</div>}
         <div className={cx("text-label", stacked ? "text-ink-3" : "text-ink-2")} data-brief-meta>{meta(row)}</div>
       </div>
+      <div data-tray-accept-actions={trayActions || undefined} className={trayActions ? "flex w-full flex-wrap items-center gap-2 py-2" : "contents"}>
       <Button title={t("assistant-brief.open_row", { title: row.title })} onClick={() => openTask(row.id)}>
         {t("assistant-brief.open")}
       </Button>
@@ -188,6 +190,7 @@ export function AcceptRow({ row, verification, stacked = false, admission, onBus
           {button.label}
         </Button>
       ) : null}
+      </div>
     </div>
     </div>
   );
