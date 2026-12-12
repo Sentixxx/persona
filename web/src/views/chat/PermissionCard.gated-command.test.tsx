@@ -43,8 +43,10 @@ describe("gated command permission card", () => {
       gated_command: { risk, references: [command], line_count: 1 },
     }} />));
     expect(host.querySelector("[data-gated-risk]")?.textContent).toBe(t(label));
-    expect(host.textContent).toContain(command);
+    expect(host.querySelector("[data-approval-command-preview]")?.textContent).toBe(command);
     expect(host.textContent).not.toContain(claim);
+    act(() => host.querySelector<HTMLButtonElement>("button[aria-controls]")!.click());
+    expect(host.querySelector("[data-gated-command]")?.textContent).toBe(command);
   });
 
   it("opens the exact script and raw parameters on request without promoting the Agent's description", () => {
@@ -63,7 +65,10 @@ describe("gated command permission card", () => {
     expect(host.textContent).toContain(t("chat-interactions.gated_script_with", { count: 5, interpreter: "python3" }));
     expect(host.textContent).toContain(t("chat-interactions.gated_local_files"));
     expect(host.textContent).toContain("lark-cli auth status");
-    expect(host.textContent).not.toContain("set -e");
+    const preview = host.querySelector("[data-approval-command-preview]");
+    expect(preview?.textContent).toBe(script);
+    expect(preview?.classList.contains("line-clamp-4")).toBe(true);
+    expect(host.querySelector("[data-gated-command]")).toBeNull();
     expect(host.textContent).not.toContain(claim);
 
     const toggle = host.querySelector<HTMLButtonElement>("button[aria-controls]")!;
@@ -80,6 +85,43 @@ describe("gated command permission card", () => {
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     expect(host.querySelector("[data-gated-command]")).toBeNull();
     expect(host.textContent).not.toContain(claim);
+  });
+
+  it("keeps trailing newlines in the full command and leaves the disclosure open when the summary arrives", () => {
+    const command = "git status\n";
+    const request: Interaction = { ...base, tool_input: { command }, gated_command: { risk: "read", references: [], line_count: 1 } };
+    act(() => root.render(<PermissionBody ix={request} />));
+    const toggle = host.querySelector<HTMLButtonElement>("button[aria-controls]")!;
+    expect(host.querySelector("[data-approval-command-preview]")?.textContent).toBe(command.trimEnd());
+    expect(host.querySelector("[data-gated-command]")).toBeNull();
+    act(() => toggle.click());
+    expect(host.querySelector("[data-gated-command]")?.textContent).toBe(command);
+    expect(toggle.textContent).toBe(t("chat-interactions.gated_hide_command"));
+    expect(host.textContent).not.toContain(t("chat-interactions.gated_parameters"));
+    act(() => root.render(<PermissionBody ix={{ ...request, summary: "Check repository status" }} />));
+    expect(host.textContent).toContain("Check repository status");
+    expect(host.querySelector("button[aria-controls]")).toBe(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(host.querySelector("[data-gated-command]")?.textContent).toBe(command);
+  });
+
+  it.each(["command", "cmd"])("preserves argument boundaries and raw parameters for %s arrays", (key) => {
+    const args = ["git", "log", "--grep", "release notes"];
+    const input = { [key]: args, timeout: 60 };
+    act(() => root.render(<PermissionBody ix={{ ...base, tool_input: input }} />));
+    expect(host.querySelector("[data-approval-command-preview]")?.textContent).toBe(JSON.stringify(args));
+    expect(host.querySelector("[data-approval-parameters]")).toBeNull();
+    act(() => host.querySelector<HTMLButtonElement>("button[aria-expanded]")!.click());
+    expect(host.querySelector("[data-approval-command]")?.textContent).toBe(JSON.stringify(args));
+    expect(host.querySelector("[data-approval-parameters]")?.textContent).toBe(JSON.stringify(input, null, 2));
+  });
+
+  it("does not guess a command from conflicting inputs or a description", () => {
+    for (const input of [{ command: "git log", cmd: "git status" }, { description: claim }]) {
+      act(() => root.render(<PermissionBody ix={{ ...base, tool_input: input, gated_command: { risk: "unknown", references: [], line_count: 1 } }} />));
+      expect(host.querySelector("[data-approval-command-preview]")).toBeNull();
+      expect(host.textContent).not.toContain(claim);
+    }
   });
 
   it("keeps the extra approval step for a script routed to the owner with unverified effects", () => {

@@ -253,6 +253,19 @@ export function PermissionBody({ ix, sourceLabel, sourceHref, onOpenSource }: { 
   );
 }
 
+function approvalCommand(ix: Interaction): string | undefined {
+  if (!ix.gated_command && !["Bash", "exec_command", "shell"].includes(ix.tool_name ?? "")) return;
+  const input = ix.tool_input;
+  if (input?.command !== undefined && input.cmd !== undefined) return;
+  const value = input?.command ?? input?.cmd;
+  if (typeof value === "string") return value;
+  if (Array.isArray(value) && value.length && value.every((arg) => typeof arg === "string")) return JSON.stringify(value);
+}
+
+function CommandPreview({ command }: { command: string }) {
+  return <pre data-approval-command-preview className="line-clamp-4 rounded-control bg-inset px-2.5 py-2 font-mono text-submeta whitespace-pre-wrap text-ink-2 [overflow-wrap:anywhere]">{command.trimEnd()}</pre>;
+}
+
 function GatedPermissionDetails({ ix, summary }: { ix: Interaction; summary: GatedCommandSummary }) {
   const [open, setOpen] = useState(false);
   const detailsID = useId();
@@ -261,8 +274,9 @@ function GatedPermissionDetails({ ix, summary }: { ix: Interaction; summary: Gat
     if (open) disclosure.current?.scrollIntoView?.({ block: "nearest" });
   }, [open]);
   const input = ix.tool_input ?? {};
-  const command = typeof input.command === "string" ? input.command : "";
-  const parameters = open && command ? Object.fromEntries(Object.entries(input).filter(([key]) => key !== "command")) : input;
+  const command = approvalCommand(ix);
+  const commandKey = command && (command === input.command ? "command" : command === input.cmd ? "cmd" : undefined);
+  const parameters = open && commandKey ? Object.fromEntries(Object.entries(input).filter(([key]) => key !== commandKey)) : input;
   const hasInput = Object.keys(input).length > 0;
   const risk = summary.risk;
   const tone = risk === "read" ? "bg-field text-ink-2" : risk === "write" ? "bg-danger-wash text-ink" : "bg-field text-attention";
@@ -284,7 +298,7 @@ function GatedPermissionDetails({ ix, summary }: { ix: Interaction; summary: Gat
       ) : null}
       {lead ? (
         <p className="text-meta leading-relaxed text-ink" data-gated-summary>{lead}</p>
-      ) : ix.summary && <pre className={CODE_BOX}>{ix.summary}</pre>}
+      ) : ix.summary && ix.summary !== command && <pre className={CODE_BOX}>{ix.summary}</pre>}
       {summary.script && (
         <p className="text-label leading-relaxed text-ink-2">
           {summary.interpreters?.length
@@ -293,6 +307,7 @@ function GatedPermissionDetails({ ix, summary }: { ix: Interaction; summary: Gat
           {summary.local_files && <> · {t("chat-interactions.gated_local_files")}</>}
         </p>
       )}
+      {command && !ix.secret && <CommandPreview command={command} />}
       {hasInput && (
         <div ref={disclosure} className="flex min-w-0 scroll-mb-12 flex-col gap-1">
           <button type="button" aria-expanded={open} aria-controls={detailsID} onClick={() => setOpen((value) => !value)}
@@ -305,7 +320,7 @@ function GatedPermissionDetails({ ix, summary }: { ix: Interaction; summary: Gat
           <div id={detailsID} hidden={!open}>
             {open && (
               <div className="flex min-w-0 flex-col gap-2">
-                {command && <pre className={CODE_BOX} data-gated-command>{command}</pre>}
+                {command && <pre className={CODE_BOX} data-gated-command data-approval-command>{command}</pre>}
                 {Object.keys(parameters).length > 0 && (
                   <div>
                     <p className="mb-1 text-label text-ink-2">{t("chat-interactions.gated_parameters")}</p>
@@ -326,6 +341,7 @@ function ToolPermissionDetails({ ix }: { ix: Interaction }) {
   const input = ix.tool_input ?? {};
   const hasInput = Object.keys(input).length > 0;
   const detail = permissionDetail(ix.tool_name, input);
+  const command = !ix.secret && approvalCommand(ix);
   const settingsChange = settingsTextChange(ix);
   const diffs = detail && DIFF_TOOLS.has(ix.tool_name ?? "") ? editDiffs({ id: ix.id, seq: 0, role: "assistant", kind: "tool_use", tool_name: ix.tool_name, tool_input: input }) : null;
   const settingsDiffs = useMemo(
@@ -336,15 +352,21 @@ function ToolPermissionDetails({ ix }: { ix: Interaction }) {
   const reason = permissionReason(ix.agent, ix.reason);
   const extra = detail ? summaryExtra(ix.summary, detail.fields) : "";
   const extraShown = extra && extra !== detail?.note && extra !== reason && !detail?.fields.some((f) => f.value === extra);
-  const lead = detail || settingsChange ? undefined : ix.summary?.trim();
-  const hasPreview = Boolean(detail || settingsChange || lead);
+  const lead = detail || settingsChange || ix.summary === command ? undefined : ix.summary?.trim();
+  const hasPreview = Boolean(command || detail || settingsChange || lead);
   const [showFull, setShowFull] = useState(false);
   const [showInput, setShowInput] = useState(!hasPreview);
   return (
     <>
       {reason && <p className="text-[13px] leading-relaxed whitespace-pre-wrap text-ink-2">{reason}</p>}
       {detail?.note && <p className="text-[13px] leading-relaxed whitespace-pre-wrap text-ink">{detail.note}</p>}
-      {detail?.fields.map((f) => (
+      {command && (
+        <div>
+          <div className="mb-1 text-[11px] font-medium text-ink-3">{t("chat-interactions.field_command")}</div>
+          <CommandPreview command={command} />
+        </div>
+      )}
+      {!command && detail?.fields.map((f) => (
         <div key={f.label}>
           <div className="mb-1 text-[11px] font-medium text-ink-3">{t(`chat-interactions.field_${f.label}`)}</div>
           <pre className={CODE_BOX}>{f.value}</pre>
@@ -411,7 +433,8 @@ function ToolPermissionDetails({ ix }: { ix: Interaction }) {
           {t(showInput ? "chat-interactions.hide_input" : "chat-interactions.show_input")}
         </button>
       )}
-      {showInput && <pre className={CODE_BOX}>{JSON.stringify(input, null, 2)}</pre>}
+      {showInput && command && <pre className={CODE_BOX} data-approval-command>{command}</pre>}
+      {showInput && <pre className={CODE_BOX} data-approval-parameters>{JSON.stringify(input, null, 2)}</pre>}
     </>
   );
 }
