@@ -92,6 +92,22 @@ afterEach(async () => {
 });
 
 describe("the classic to-do page", () => {
+  it("keeps a missing session with an open task but moves it to history on completion", async () => {
+    const agent = { machine_id: "computer", session_id: "worker", title: "Report review", linked_at: iso(3600000) };
+    hub[0].agents = [agent];
+    hub[1].agents = [agent];
+    hub[1].done_at = iso(60000);
+    await open("t1");
+    expect($("[data-testid=todo-agent-title]")?.textContent).toBe(agent.title);
+    expect($("[data-testid=todo-current-agents]")?.textContent).not.toContain(t("todos.ended"));
+    await open("t2");
+    expect($("[data-testid=todo-agent-card]")).toBeNull();
+    await click($("[data-testid=todo-current-agents] button[aria-expanded]"));
+    expect($("[data-testid=todo-current-agents]")?.textContent).toContain(agent.title);
+    expect($("[data-testid=todo-current-agents]")?.textContent).toContain(t("todos.ended"));
+    expect(writes()).toEqual([]);
+  });
+
   it("completes it from the ring left of its title through the list's request, with Undo, and reopens it the same way", async () => {
     await open("t1");
     const ring = () => $<HTMLButtonElement>("[data-testid=todo-detail-done]");

@@ -6,6 +6,45 @@ import type { Todo } from "../../../lib/todos";
 import { api, flush, host, HOUR, iso, kbProjects, patchAssistant, render, remountRoot, root, sampleTodos, seed, t, TodosView, view } from "../testdata/render-todos-v2";
 
 describe("TodosView TodoPlanEditor, ARIA/keyboard a11y, and ja localization polish (#17696)", () => {
+  it("keeps running and waiting sessions active and folds finished sessions into history without releasing them", async () => {
+    const linked = (session_id: string, title: string) => ({ machine_id: "m1", session_id, title, linked_at: iso(HOUR) });
+    const agents = [
+      linked("running", "Running worker"),
+      linked("asking", "Asking worker"),
+      linked("finished", "Finished worker"),
+      { ...linked("released", "Released worker"), released_at: iso(HOUR / 2) },
+    ];
+    const todo = { id: "linked_sessions", title: "Check the report", agents, created_at: iso(2 * HOUR), updated_at: iso(HOUR), view: view("working", "agent_running", "working") };
+    await render({
+      todos: [todo],
+      sessions: { m1: [
+        { ...agents[0], status: "working", state: "working" },
+        { ...agents[1], status: "blocked", state: "needs_you" },
+        { ...agents[2], status: "done", state: "idle" },
+      ] },
+      todosV2: true,
+      selectedId: todo.id,
+    });
+    const active = host.querySelector("[data-testid=todo-current-agents]")!;
+    expect([...active.querySelectorAll("[data-testid=todo-agent-title]")].map((row) => row.textContent)).toEqual(["Running worker", "Asking worker"]);
+    expect(active.textContent).toContain(t("todos.agents_section", { count: 2 }));
+    const toggle = host.querySelector<HTMLButtonElement>("[data-testid=todo-released-agents-toggle]")!;
+    expect(toggle.textContent).toContain("2");
+    expect(host.querySelector("[data-testid=todo-released-agent-open]")).toBeNull();
+    await act(async () => toggle.click());
+    await flush();
+    const history = host.querySelector("[data-testid=todo-released-agents]")!;
+    const rows = history.querySelectorAll("[data-testid=todo-released-agent-open]");
+    expect(rows).toHaveLength(2);
+    expect(rows[0].textContent).toContain("Finished worker");
+    expect(rows[0].textContent).toContain(t("todos.ended"));
+    expect(rows[1].textContent).toContain("Released worker");
+    expect(rows[1].textContent).not.toContain(t("todos.ended"));
+    expect(history.querySelector("button button")).toBeNull();
+    expect(history.querySelector(`[aria-label="${t("todos.unlink_agent", { name: "Finished worker" })}"]`)).not.toBeNull();
+    expect(history.querySelector(`[aria-label="${t("todos.unlink_agent", { name: "Released worker" })}"]`)).toBeNull();
+  });
+
   it("renders a non-empty None project option under todos_v2=true with zero React key warnings", async () => {
     const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     try {

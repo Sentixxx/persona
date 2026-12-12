@@ -91,8 +91,8 @@ const ShellQuestion = lazy(() => import("../../../views/ShellQuestionCard"));
 export function TodoDetail({
   todo,
   owner,
-  activeAgents,
-  releasedAgents,
+  activeAgents: linked,
+  releasedAgents: released,
   lookup,
   machines,
   interactions,
@@ -465,7 +465,19 @@ export function TodoDetail({
     () => new Map(allTodos.map((td) => [td.id, td] as const)),
     [allTodos],
   );
-  const hasLinkedAgents = activeAgents.length > 0 || releasedAgents.length > 0;
+  const { activeAgents, historyAgents } = useMemo(() => {
+    const activeAgents: TodoAgent[] = [];
+    const historyAgents: TodoAgent[] = [];
+    for (const agent of linked) {
+      const session = lookup(agent.machine_id, agent.session_id);
+      const state = todoAgentState(agent, session, lookup);
+      const current = agent.start_error || (session ? state === "working" || state === "needs_you" : !todo.done_at);
+      if (!agent.dismissed_at && current) activeAgents.push(agent);
+      else historyAgents.push(agent);
+    }
+    return { activeAgents, historyAgents: historyAgents.concat(released) };
+  }, [linked, released, lookup, todo.done_at]);
+  const hasLinkedAgents = activeAgents.length > 0 || historyAgents.length > 0;
   // Agents: on v1 a chip while none was ever linked (D-6): Hand to agent while it is open, else the section that says why not
   const agentsShown = todosV2 === true ? !isPersonalV2 || activeAgents.length > 0 : hasLinkedAgents || agentsOpen;
   const completeLabel = todo.kind === "concern" ? t("todos.report_concern_action") : t("todos.complete");
@@ -753,7 +765,38 @@ export function TodoDetail({
   );
   const hasAuditGroupV2 =
     todosV2 === true &&
-    (isWorkGoalV2 || releasedAgents.length > 0 || Boolean(responsible) || Boolean(boundThread(todo)));
+    (isWorkGoalV2 || historyAgents.length > 0 || Boolean(responsible) || Boolean(boundThread(todo)));
+
+  const historyRows = releasedVisible && historyAgents.map((agent) => {
+    const left = agent.released_at || agent.dismissed_at;
+    const title = resolveAgentLinkTitle(agent, getState());
+    const machine = machines.find((item) => item.id === agent.machine_id)?.name || agent.machine_id;
+    const session = lookup(agent.machine_id, agent.session_id);
+    const inspect = agent.machine_id && agent.session_id && (todosV2 || (!left && session));
+    const content = <>
+      <span className="min-w-0 flex-1">
+        <span className="block truncate font-medium text-ink-2">{title}</span>
+        <span className="block truncate text-submeta">{machine} · {shortPath(agent.cwd || session?.cwd)}</span>
+      </span>
+      <span className="shrink-0 whitespace-nowrap text-submeta">{left ? t("todos.left_at", { time: ago(left) }) : t("todos.ended")}</span>
+    </>;
+    return (
+      <div key={`${agent.machine_id}/${agent.session_id}`} className="flex items-center gap-2 rounded-control border border-line/60 bg-hover/40 text-label text-ink-3">
+        {inspect ? (
+          <button
+            type="button"
+            data-testid="todo-released-agent-open"
+            onClick={() => openFromPage({ name: "session", mid: agent.machine_id, sid: agent.session_id })}
+            className="flex min-w-0 flex-1 cursor-pointer items-center justify-between gap-2 rounded-control px-3 py-2 text-left transition-colors hover:bg-hover focus-visible:outline-2 focus-visible:outline-accent"
+          >
+            {content}
+            <Icon name="chevronRight" size={12} stroke={2} className="shrink-0" />
+          </button>
+        ) : <div className="flex min-w-0 flex-1 items-center justify-between gap-2 px-3 py-2">{content}</div>}
+        {!left && <IconButton icon="x" label={t("todos.unlink_agent", { name: title })} size={24} iconSize={12} onClick={() => void unlinkAgent(agent)} />}
+      </div>
+    );
+  });
 
   const detailBody = (
     <>
@@ -1215,7 +1258,6 @@ export function TodoDetail({
                 const session = lookup(agent.machine_id, agent.session_id);
                 const st = todoAgentState(agent, session, lookup);
                 const now = taskNow(session, st === "working");
-                const isExpired = !session && !agent.start_error;
                 const displayTitle = session?.title || agent.title || t("lib-format.untitled_session");
 
                 // computer · space › tab (the computer's name is its display name in machines)
@@ -1238,7 +1280,7 @@ export function TodoDetail({
                 const cardBody = (
                   <>
                     <div className="mt-1">
-                      <StatusMark state={agent.start_error ? "offline" : isExpired ? "offline" : st} />
+                      <StatusMark state={agent.start_error ? "offline" : st} />
                     </div>
                     <div className="min-w-0 flex-1">
                       {/* The source tag leads the title line (as on iOS, #3150) and is never squeezed; a long one
@@ -1256,9 +1298,6 @@ export function TodoDetail({
                         <span data-testid="todo-agent-title" title={displayTitle} className="min-w-0 flex-1 truncate text-[13.5px] font-semibold text-ink">
                           {displayTitle}
                         </span>
-                        {isExpired && (
-                          <span className="shrink-0 whitespace-nowrap rounded bg-hover px-1.5 py-0.5 text-[10.5px] text-ink-3">{t("todos.ended")}</span>
-                        )}
                       </div>
                       <div className="mt-0.5 truncate text-[12px] text-ink-3">{displaySub}</div>
 
@@ -1336,7 +1375,7 @@ export function TodoDetail({
           )}
 
           {/* Legacy Released Agents (Participated) when todos_v2 is off */}
-          {todosV2 !== true && releasedAgents.length > 0 && (
+          {todosV2 !== true && historyAgents.length > 0 && (
             <div className="mt-4">
               <button
                 type="button"
@@ -1349,26 +1388,11 @@ export function TodoDetail({
                   size={11}
                   className={cx("transition-transform duration-200", releasedVisible ? "rotate-180" : "")}
                 />
-                <span>{t("todos.released_section", { count: releasedAgents.length })}</span>
+                <span>{t("todos.released_section", { count: historyAgents.length })}</span>
               </button>
               {releasedVisible && (
                 <div className="mt-2 flex flex-col gap-1.5">
-                  {releasedAgents.map((agent) => {
-                    const mName = machines.find((m) => m.id === agent.machine_id)?.name || agent.machine_id;
-                    const displaySub = `${mName} · ${shortPath(agent.cwd)}`;
-                    return (
-                      <div
-                        key={`${agent.machine_id}/${agent.session_id}`}
-                        className="flex items-center justify-between rounded-control border border-line/60 bg-hover/40 px-3 py-2 text-[12px] text-ink-3"
-                      >
-                        <div className="min-w-0 flex-1">
-                          <span className="truncate font-medium text-ink-2">{resolveAgentLinkTitle(agent, getState())}</span>
-                          <div className="text-[11px] text-ink-3">{displaySub}</div>
-                        </div>
-                        <span className="shrink-0 text-[11px]">{t("todos.left_at", { time: ago(agent.released_at ?? undefined) })}</span>
-                      </div>
-                    );
-                  })}
+                  {historyRows}
                 </div>
               )}
             </div>
@@ -1383,48 +1407,17 @@ export function TodoDetail({
           aria-label={t("todos.detail_audit_group")}
           className="mt-6 flex flex-col gap-2"
         >
-          {releasedAgents.length > 0 && (
+          {historyAgents.length > 0 && (
             <DetailAuditDisclosure
               testId="todo-released-agents"
               toggleTestId="todo-released-agents-toggle"
               title={t("todos.released_title")}
-              count={releasedAgents.length}
+              count={historyAgents.length}
               expanded={releasedOpenV2}
               onToggle={() => setReleasedOpenV2((v) => !v)}
             >
               <div className="flex flex-col gap-1.5">
-                {releasedAgents.map((agent) => {
-                  const mName = machines.find((m) => m.id === agent.machine_id)?.name || agent.machine_id;
-                  const displaySub = `${mName} · ${shortPath(agent.cwd)}`;
-                  const canInspect = Boolean(agent.machine_id && agent.session_id);
-                  return canInspect ? (
-                    <button
-                      key={`${agent.machine_id}/${agent.session_id}`}
-                      type="button"
-                      data-testid="todo-released-agent-open"
-                      onClick={() => openFromPage({ name: "session", mid: agent.machine_id, sid: agent.session_id })}
-                      className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-control border border-line/60 bg-hover/40 px-3 py-2 text-left text-label text-ink-3 transition-colors hover:bg-hover focus-visible:outline-2 focus-visible:outline-accent"
-                    >
-                      <div className="min-w-0 flex-1">
-                        <span className="block truncate font-medium text-ink-2">{resolveAgentLinkTitle(agent, getState())}</span>
-                        <div className="truncate text-submeta text-ink-3">{displaySub}</div>
-                      </div>
-                      <span className="shrink-0 text-submeta whitespace-nowrap">{t("todos.left_at", { time: ago(agent.released_at ?? undefined) })}</span>
-                      <Icon name="chevronRight" size={12} stroke={2} className="shrink-0 text-ink-3" />
-                    </button>
-                  ) : (
-                    <div
-                      key={`${agent.machine_id}/${agent.session_id}`}
-                      className="flex items-center justify-between rounded-control border border-line/60 bg-hover/40 px-3 py-2 text-label text-ink-3"
-                    >
-                      <div className="min-w-0 flex-1">
-                        <span className="block truncate font-medium text-ink-2">{resolveAgentLinkTitle(agent, getState())}</span>
-                        <div className="truncate text-submeta text-ink-3">{displaySub}</div>
-                      </div>
-                      <span className="shrink-0 text-submeta whitespace-nowrap">{t("todos.left_at", { time: ago(agent.released_at ?? undefined) })}</span>
-                    </div>
-                  );
-                })}
+                {historyRows}
               </div>
             </DetailAuditDisclosure>
           )}
