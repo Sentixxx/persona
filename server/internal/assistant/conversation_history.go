@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/histguard"
 	"github.com/nwverse/persona/server/internal/conversationlog"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -1291,18 +1292,29 @@ func (s *Service) historySync(ctx context.Context, st conversationHistoryStore, 
 		if err := s.historyRemember(ctx, st, machine, c.SessionID, h, p, page, revision); err != nil {
 			return err
 		}
+		advanced := intValue(page.ToSeq)
+		for _, it := range page.Items {
+			advanced = max(advanced, it.Seq)
+		}
 		if logical, ok := s.store().(logicalConversationStore); ok {
-			if err := logical.ObserveConversationSource(ctx, machine, c.SessionID, page.History); err != nil {
+			prevHistory := ""
+			if h != nil {
+				prevHistory = h.History
+			}
+			if err := histguard.ObserveLogicalSource(ctx, prevHistory, page.History, advanced,
+				func(cctx context.Context) (histguard.ActiveLogicalState, bool) {
+					return s.activeLogicalState(cctx, logical, machine, c.SessionID)
+				},
+				func(cctx context.Context) error {
+					return logical.ObserveConversationSource(cctx, machine, c.SessionID, page.History)
+				},
+				s.logicalChanged, func(m string, payload map[string]any) { s.logicalEmit(m, "session.items", payload) }); err != nil {
 				return err
 			}
 			if err := logical.ObserveConversationRevision(ctx, machine, c.SessionID, c.Rev); err != nil {
 				return err
 			}
 			s.logicalChanged()
-		}
-		advanced := intValue(page.ToSeq)
-		for _, it := range page.Items {
-			advanced = max(advanced, it.Seq)
 		}
 		if page.MoreAfter && advanced <= after {
 			return errors.New("runtime history cursor did not advance")
