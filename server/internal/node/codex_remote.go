@@ -1416,6 +1416,9 @@ func (n *Node) sendCodex(ctx context.Context, id, text string, images []proto.Im
 					return errors.New("Codex did not report the plan's model")
 				}
 			}
+			if levels := c.efforts(model); len(levels) == 0 || (effort != "" && !slices.Contains(levels, effort)) {
+				effort = ""
+			}
 			settings := map[string]string{"model": model}
 			if effort != "" {
 				settings["reasoning_effort"] = effort
