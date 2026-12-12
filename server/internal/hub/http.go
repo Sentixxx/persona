@@ -56,8 +56,10 @@ func (h *Hub) routes() http.Handler {
 	mux.HandleFunc("GET /api/v1/health", h.health)
 	mux.HandleFunc("GET /api/v1/ready", h.ready)
 	mux.HandleFunc("GET /api/v1/health/deep", h.healthDeep)
-	h.passwordLoginRoutes(mux)
-	h.browserLoginRoutes(mux)
+	passwordAPI := h.passwordLoginHandler()
+	browserAPI := h.browserLoginHandler()
+	h.registerPasswordLoginRoutes(mux, passwordAPI)
+	h.registerBrowserLoginRoutes(mux, browserAPI)
 	h.extensionLoopbackAuthRoutes(mux)
 	api := http.NewServeMux()
 	h.apiMux = api
@@ -103,6 +105,7 @@ func (h *Hub) routes() http.Handler {
 	register(h.componentRoutes)
 	// Members check ingress before forwarding to the center's shared API.
 	centerAPI := h.centerSharing(h.auth(h.quiesceGate(h.extensionAPIs(jsonRouteErrors(api), api))))
+	centerAPI = h.centerBrowserLogin(browserAPI, h.centerPasswordLogin(passwordAPI, centerAPI))
 	h.mesh.centerAPI.Store(centerAPI)
 	appAPI := h.gate(h.memberForward(centerAPI))
 	h.busRoutes(mux)

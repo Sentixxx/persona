@@ -226,9 +226,10 @@ describe("Login", () => {
 
     const title = host.querySelector("#login-title")!;
     const identity = title.nextElementSibling!;
-    expect(identity.textContent).toContain(longName);
+    expect(title.textContent).toBe(t("login.title"));
+    const [hubLine, addressEl] = [...identity.querySelectorAll("p")];
+    expect(hubLine.textContent?.trim()).toBe(longName);
     // the authoritative address is rendered whole, in its own element, without truncation classes
-    const addressEl = [...identity.querySelectorAll("p")].find((p) => p.textContent?.includes("hub.example.com.attacker.test"))!;
     expect(addressEl).toBeTruthy();
     expect(addressEl.textContent).toBe(longAddress);
     expect(addressEl.className).not.toContain("truncate");
@@ -246,9 +247,11 @@ describe("Login", () => {
 
     // the shared Login header (single title) and D3 identity are present above the embedded password form
     expect(host.querySelectorAll("#login-title")).toHaveLength(1);
+    expect([...host.querySelectorAll("h1")].map((heading) => heading.textContent)).toEqual([t("login.title")]);
     const identity = host.querySelector("#login-title")!.nextElementSibling!;
-    expect(identity.textContent).toContain("Home Hub");
-    expect(identity.textContent).toContain("http://localhost/");
+    const [hubLine, addressEl] = [...identity.querySelectorAll("p")];
+    expect(hubLine.textContent?.trim()).toBe("Home Hub");
+    expect(addressEl.textContent).toBe("http://localhost/");
     // the way back to the link/QR/Key methods is offered
     expect(host.textContent).toContain(t("login.password_pairing"));
     // the embedded password field is masked

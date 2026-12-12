@@ -3,6 +3,7 @@ package hub
 import (
 	"crypto/rand"
 	"crypto/subtle"
+	"errors"
 	"fmt"
 	"math/big"
 	"net/http"
@@ -188,6 +189,20 @@ func (h *Hub) browserIssue(w http.ResponseWriter, r *http.Request, f *browserLog
 }
 
 func (h *Hub) browserLoginRoutes(mux *http.ServeMux) {
+	h.registerBrowserLoginRoutes(mux, h.browserLoginHandler())
+}
+
+func adminForwardedWriteCheck(r *http.Request) (string, error) {
+	if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type"))), "application/json") {
+		return "csrf", errors.New("writes must be application/json")
+	}
+	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" && site != "none" {
+		return "csrf", errors.New("cross-site request")
+	}
+	return "", nil
+}
+
+func (h *Hub) browserLoginHandler() http.Handler {
 	routes := http.NewServeMux()
 	routes.HandleFunc("POST /api/v1/auth/browser-login/start", func(w http.ResponseWriter, r *http.Request) {
 		if h.browserLimited(w, r, true) {
@@ -363,15 +378,14 @@ func (h *Hub) browserLoginRoutes(mux *http.ServeMux) {
 		writeJSON(w, resp)
 	})
 	routes.Handle("POST /api/v1/auth/browser-login/approve", h.auth(approval))
-	// Transport as link sign-in has it (gate): plaintext is refused only from the internet, so a hub on plain LAN HTTP
-	// and one behind an HTTPS proxy both work. The credential this hands out is the same kind POST /auth/tokens does.
-	mux.Handle("/api/v1/auth/browser-login/", h.gate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		if h.memberRefuses(w) {
-			return
+		check := adminWriteCheck
+		if _, forwarded := forwardedOf(r); forwarded {
+			check = adminForwardedWriteCheck
 		}
-		if code, err := adminWriteCheck(r); err != nil {
+		if code, err := check(r); err != nil {
 			writeErrCode(w, http.StatusForbidden, code, err)
 			return
 		}
@@ -389,5 +403,28 @@ func (h *Hub) browserLoginRoutes(mux *http.ServeMux) {
 			return
 		}
 		routes.ServeHTTP(w, r)
+	})
+}
+
+func (h *Hub) centerBrowserLogin(handler, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/v1/auth/browser-login/") {
+			handler.ServeHTTP(w, r)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (h *Hub) registerBrowserLoginRoutes(mux *http.ServeMux, handler http.Handler) {
+	forward := h.memberForward(handler)
+	mux.Handle("/api/v1/auth/browser-login/", h.gate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if code, err := adminWriteCheck(r); err != nil {
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("Referrer-Policy", "no-referrer")
+			writeErrCode(w, http.StatusForbidden, code, err)
+			return
+		}
+		forward.ServeHTTP(w, r)
 	})))
 }
