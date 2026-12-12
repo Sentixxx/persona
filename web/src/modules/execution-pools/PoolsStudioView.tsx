@@ -109,7 +109,8 @@ export function PoolsStudioView({
   onOpenProviders,
   onOpenTopology,
 }: Props) {
-  const pools = useMemo(() => poolCatalog?.pools ?? [], [poolCatalog]);
+  const [deletedId, setDeletedId] = useState<string | null>(null);
+  const pools = useMemo(() => (poolCatalog?.pools ?? []).filter((pool) => pool.id !== deletedId), [poolCatalog, deletedId]);
   const rollbacks = useMemo(() => poolCatalog?.rollbacks ?? [], [poolCatalog]);
   const providers = useMemo(() => modelConfig?.providers ?? [], [modelConfig]);
   const purposes = useMemo(() => modelConfig?.purposes ?? [], [modelConfig]);
@@ -147,6 +148,18 @@ export function PoolsStudioView({
   const [switchingMain, setSwitchingMain] = useState(false);
   const assistantInfo = useStore((s) => s.assistant);
   const autoFetchedKeysRef = useRef<Set<string>>(new Set());
+  const mounted = useRef(true);
+  const writing = useRef(false);
+  const writingSlot = useRef(false);
+  const switching = useRef(false);
+  const openedPool = useRef<string | null>(null);
+  const currentDraft = useRef(draft);
+  currentDraft.current = draft;
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   const cliTools = useMemo(() => availableCliTools(execCatalog), [execCatalog]);
 
@@ -181,6 +194,7 @@ export function PoolsStudioView({
   // Open pre-filled new pool when triggered from Providers view.
   useEffect(() => {
     if (!createPreset) return;
+    openedPool.current = initialPoolId ?? null;
     setShowUsage(false);
     setSelectedId(null);
     setDraft(emptyPoolDraft(createPreset));
@@ -188,27 +202,25 @@ export function PoolsStudioView({
     setConfirmDelete(false);
     setResolveResult(null);
     setRouteMachineScope({});
-  }, [createPreset]);
+  }, [createPreset, initialPoolId]);
 
   // Sync initial selection when pools load or initialPoolId changes.
   useEffect(() => {
-    if (initialPoolId && pools.some((p) => p.id === initialPoolId)) {
-      const target = pools.find((p) => p.id === initialPoolId)!;
-      setSelectedId(target.id);
-      setDraft(poolToDraft(target));
-      setDirty(false);
-      setResolveResult(null);
-      setConfirmDelete(false);
-      setRouteMachineScope({});
-      return;
-    }
-    if (!draft && pools.length > 0) {
-      const first = pools[0]!;
-      setSelectedId(first.id);
-      setDraft(poolToDraft(first));
-      setDirty(false);
-    }
-  }, [initialPoolId, pools, draft]);
+    if (!poolCatalog) return;
+    if (deletedId && !poolCatalog.pools.some((pool) => pool.id === deletedId)) setDeletedId(null);
+    const requested = initialPoolId && initialPoolId !== openedPool.current
+      ? pools.find((pool) => pool.id === initialPoolId) : undefined;
+    if (!requested && (draft?.isNew || (busy && selectedId !== deletedId) || (draft && selectedPool) || (!draft && createPreset && !deletedId))) return;
+    const target = requested ?? pools[0];
+    if (!target && !draft && !selectedId) return;
+    openedPool.current = initialPoolId ?? null;
+    setSelectedId(target?.id ?? null);
+    setDraft(target ? poolToDraft(target) : null);
+    setDirty(false);
+    setResolveResult(null);
+    setConfirmDelete(false);
+    setRouteMachineScope({});
+  }, [initialPoolId, pools, poolCatalog, draft, selectedPool, selectedId, busy, deletedId, createPreset]);
 
   const selectPool = (pool: ExecutionPoolView) => {
     setShowUsage(false);
@@ -312,6 +324,7 @@ export function PoolsStudioView({
           machines: reqMachines,
           refresh: opts.refresh ?? true,
         });
+        if (!mounted.current) return;
         if (res.models.length > 0 || res.gatewayModels.length > 0) {
           setLiveLocalModels((prev) => {
             const next: Record<string, LiveNativeModelsEntry> = {
@@ -367,13 +380,14 @@ export function PoolsStudioView({
           }
         }
       } catch (e) {
+        if (!mounted.current) return;
         const issue = classifyPoolModelFetchError(e);
         setFetchIssues((prev) => ({ ...prev, [issueKey]: issue }));
         if (!opts.auto) {
           toast(formatPoolModelFetchIssue(issue), "error");
         }
       } finally {
-        setFetchingLocal((prev) => ({ ...prev, [cacheKey]: false }));
+        if (mounted.current) setFetchingLocal((prev) => ({ ...prev, [cacheKey]: false }));
       }
     },
     [onlineMachines],
@@ -395,6 +409,7 @@ export function PoolsStudioView({
           storedAlias: alias,
           endpoints: ch.endpoints,
         });
+        if (!mounted.current) return;
         if (res.error) {
           const errObj = res.code
             ? new ApiError(res.code === "quota_exhausted" ? 429 : 400, res.error, { code: res.code, error: res.error })
@@ -424,13 +439,14 @@ export function PoolsStudioView({
           }
         }
       } catch (e) {
+        if (!mounted.current) return;
         const issue = classifyPoolModelFetchError(e);
         setFetchIssues((prev) => ({ ...prev, [issueKey]: issue }));
         if (!opts.auto) {
           toast(formatPoolModelFetchIssue(issue), "error");
         }
       } finally {
-        setFetchingGateway(null);
+        if (mounted.current) setFetchingGateway((current) => current === channelName ? null : current);
       }
     },
     [managedChannels, execCatalog],
@@ -493,7 +509,7 @@ export function PoolsStudioView({
   }, [routeTargetsKey, explicitMachinesKey, execCatalog, managedChannels]);
 
   const handleSave = async () => {
-    if (!draft) return;
+    if (!draft || writing.current) return;
     if (!draft.name.trim() && !draft.id.trim()) {
       toast("请填写能力池名称", "error");
       return;
@@ -511,17 +527,23 @@ export function PoolsStudioView({
         }
       }
     }
+    writing.current = true;
     setBusy(true);
     try {
       const existingIds = new Set(pools.map((p) => p.id));
       const cfg = draftToPoolConfig(draft, existingIds);
       const res = await saveExecutionPool(cfg, poolCatalog?.revision);
+      if (!mounted.current) return;
+      if (currentDraft.current !== draft) {
+        await onReload();
+        return;
+      }
       toast(`已保存能力池「${cfg.name || cfg.id}」`, "ok");
       setSelectedId(res.pool?.id || cfg.id);
       setDirty(false);
       await onReload();
       // Re-hydrate draft from fresh server view if returned
-      if (res.pool) {
+      if (mounted.current && currentDraft.current === draft && res.pool) {
         setDraft(
           poolToDraft({
             ...res.pool,
@@ -532,6 +554,7 @@ export function PoolsStudioView({
         );
       }
     } catch (e) {
+      if (!mounted.current || currentDraft.current !== draft) return;
       if (isRevisionConflict(e)) {
         toast("能力池配置已被其他操作更新，已刷新最新状态", "error");
         await onReload();
@@ -539,26 +562,26 @@ export function PoolsStudioView({
         toast(errorText(e), "error");
       }
     } finally {
-      setBusy(false);
+      writing.current = false;
+      if (mounted.current) setBusy(false);
     }
   };
 
   const handleDelete = async () => {
-    if (!selectedPool || poolCatalog == null) return;
+    if (!selectedPool || poolCatalog == null || writing.current) return;
+    writing.current = true;
     setBusy(true);
     try {
       await deleteExecutionPool(selectedPool.id, poolCatalog.revision);
+      if (!mounted.current) return;
+      setDeletedId(selectedPool.id);
       toast(`已删除能力池「${selectedPool.name || selectedPool.id}」`, "ok");
-      setSelectedId(null);
-      setDraft(null);
-      setDirty(false);
-      setConfirmDelete(false);
-      setResolveResult(null);
       await onReload();
     } catch (e) {
-      toast(errorText(e), "error");
+      if (mounted.current) toast(errorText(e), "error");
     } finally {
-      setBusy(false);
+      writing.current = false;
+      if (mounted.current) setBusy(false);
     }
   };
 
@@ -570,26 +593,32 @@ export function PoolsStudioView({
     setResolveBusy(true);
     try {
       const res = await resolveExecutionPool({ pool: selectedPool.id });
-      setResolveResult(res);
+      if (mounted.current && currentDraft.current === draft) setResolveResult(res);
     } catch (e) {
-      toast(errorText(e), "error");
+      if (mounted.current && currentDraft.current === draft) toast(errorText(e), "error");
     } finally {
-      setResolveBusy(false);
+      if (mounted.current) setResolveBusy(false);
     }
   };
 
   const handleRollback = async (rev?: number) => {
+    if (writing.current) return;
+    writing.current = true;
     setBusy(true);
     try {
       await rollbackExecutionPools(rev);
+      if (!mounted.current) return;
       toast("已回滚能力池配置", "ok");
-      setDraft(null);
-      setDirty(false);
       await onReload();
+      if (mounted.current && currentDraft.current === draft) {
+        setDraft(null);
+        setDirty(false);
+      }
     } catch (e) {
-      toast(errorText(e), "error");
+      if (mounted.current) toast(errorText(e), "error");
     } finally {
-      setBusy(false);
+      writing.current = false;
+      if (mounted.current) setBusy(false);
     }
   };
 
@@ -602,6 +631,7 @@ export function PoolsStudioView({
 
   // A slot stores a pool reference the server resolves at every start; clearing it falls back to the slot's default.
   const handleSlotChange = async (spec: ExecutionPoolSlotSpec, value: string) => {
+    if (writingSlot.current || !spec.write) return;
     const label = t(spec.labelKey);
     const targets = findTargetPurposes(spec);
     const primary = targets[0];
@@ -610,6 +640,7 @@ export function PoolsStudioView({
       toast(t("execution.pool_slot_unavailable"), "error");
       return;
     }
+    writingSlot.current = true;
     setSlotBusy(spec.id);
     try {
       let appliedPool: ExecutionPoolView | undefined;
@@ -628,6 +659,7 @@ export function PoolsStudioView({
       } else {
         return;
       }
+      if (!mounted.current) return;
       toast(t("execution.pool_slot_saved", { slot: label }), "ok");
 
       // If the Main Chat slot switched to a different engine than the currently running main conversation,
@@ -663,25 +695,31 @@ export function PoolsStudioView({
 
       await onReload();
     } catch (e) {
-      toast(errorText(e), "error");
+      if (mounted.current) toast(errorText(e), "error");
     } finally {
-      setSlotBusy(null);
+      writingSlot.current = false;
+      if (mounted.current) setSlotBusy(null);
     }
   };
 
   const handleConfirmMainSwitch = async () => {
-    if (!pendingMainSwitch || switchingMain) return;
+    if (!pendingMainSwitch || switching.current) return;
+    switching.current = true;
     setSwitchingMain(true);
     try {
       const req = await prepareConversationSwitch(pendingMainSwitch.session, pendingMainSwitch.pick);
+      if (!mounted.current) return;
       await submitConversationSwitch(pendingMainSwitch.session, req);
+      if (!mounted.current) return;
       toast(`已发起主对话切换至「${pendingMainSwitch.poolLabel}」`, "ok");
       setPendingMainSwitch(null);
       void refreshAssistant().catch(() => {});
     } catch (e) {
+      if (!mounted.current) return;
       toast(`切换当前主对话失败：${errorText(e)}`, "error");
     } finally {
-      setSwitchingMain(false);
+      switching.current = false;
+      if (mounted.current) setSwitchingMain(false);
     }
   };
 
@@ -739,7 +777,7 @@ export function PoolsStudioView({
             aria-label={label}
             className={poolSelectClass}
             value={currentVal}
-            disabled={slotBusy === slot.id || (!purpose && !poolOnlyRoutingSlot)}
+            disabled={slotBusy !== null || (!purpose && !poolOnlyRoutingSlot)}
             onChange={(e) => void handleSlotChange(slot, e.target.value)}
             title={t("execution.pool_slot_hint_current", { hint: t(slot.hintKey), current: currentSummary })}
           >

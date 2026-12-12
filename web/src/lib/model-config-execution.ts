@@ -268,7 +268,7 @@ export function permissionModesForProvider(p: ModelPurpose, chosen: ModelProvide
   return permissionModesForLauncher(chosen, agent);
 }
 
-export const modelConfiguration = (manager?: string) => api<ModelConfigurationBody>("/model-config", { headers: manager ? { [MANAGER_HEADER]: manager } : undefined });
+export const modelConfiguration = (manager?: string, options?: { dedupe?: boolean }) => api<ModelConfigurationBody>("/model-config", { dedupe: options?.dedupe, headers: manager ? { [MANAGER_HEADER]: manager } : undefined });
 export function draftFor(p: ModelPurpose): ModelDraft {
   const runtime = runtimeChoices(p).length ? p.override?.runtime || p.effective?.runtime || "cli" : "";
   const draft: ModelDraft = {

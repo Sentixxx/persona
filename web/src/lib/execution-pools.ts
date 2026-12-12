@@ -181,7 +181,7 @@ const notifyPoolsChanged = () => {
   }
 };
 
-export const executionPools = () => api<ExecutionPoolCatalogView>("/execution/pools");
+export const executionPools = (options?: { dedupe?: boolean }) => api<ExecutionPoolCatalogView>("/execution/pools", options);
 
 export const saveExecutionPool = (pool: ExecutionPoolConfig, revision?: number) =>
   api<{ ok: boolean; pool: ExecutionPoolConfig; revision: number }>(`/execution/pools/${enc(pool.id)}`, {
@@ -215,7 +215,7 @@ export const resolveExecutionPool = (req: ExecutionPoolResolveRequest) =>
     json: req,
   });
 
-export const executionTopology = () => api<ExecutionTopologyView>("/execution/topology");
+export const executionTopology = (options?: { dedupe?: boolean }) => api<ExecutionTopologyView>("/execution/topology", options);
 
 export const saveExecutionTopology = (
   payload: { zones: TopologyZone[]; project_routes?: ProjectRoute[] },

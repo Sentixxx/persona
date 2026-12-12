@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { ModulePageProps } from "../../core/module-host";
 import { api, errorText } from "../../lib/api";
 import { executionCatalog, executionChannels, type ChannelCatalogView, type ExecutionCatalog } from "../../lib/execution";
@@ -49,23 +49,27 @@ export function ExecutionStudioWorkspace({ path, onToggleSidebar }: ModulePagePr
     return null;
   });
 
+  const loadSequence = useRef(0);
   const loadAll = useCallback(async (quiet = false) => {
+    const sequence = ++loadSequence.current;
+    const options = quiet ? { dedupe: false } : undefined;
     if (quiet) setRefreshing(true);
     else setLoading(true);
     try {
       const [pools, channels, catalog, topo, mc, routing] = await Promise.all([
-        executionPools().catch(() => null),
+        executionPools(options).catch(() => null),
         executionChannels().catch(() => null),
         executionCatalog().catch(() => null),
-        executionTopology().catch(() => null),
-        modelConfiguration().catch(() => null),
-        api<{ config?: { triage_pool_id?: string; naming_pool_id?: string } }>("/assistant/routing").catch(() => null),
+        executionTopology(options).catch(() => null),
+        modelConfiguration(undefined, options).catch(() => null),
+        api<{ config?: { triage_pool_id?: string; naming_pool_id?: string } }>("/assistant/routing", options).catch(() => null),
       ]);
-      setPoolCatalog(pools);
+      if (sequence !== loadSequence.current) return;
+      if (pools) setPoolCatalog(pools);
       setChannelCatalog(channels);
       setExecCatalog(catalog);
       setTopology(topo);
-      setModelConfig(mc);
+      if (mc) setModelConfig(mc);
       setRoutingPools(
         routing?.config
           ? {
@@ -75,15 +79,18 @@ export function ExecutionStudioWorkspace({ path, onToggleSidebar }: ModulePagePr
           : null,
       );
     } catch (e) {
-      toast(errorText(e), "error");
+      if (sequence === loadSequence.current) toast(errorText(e), "error");
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (sequence === loadSequence.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, []);
 
   useEffect(() => {
     void loadAll(false);
+    return () => { loadSequence.current++; };
   }, [loadAll]);
 
   const handleRefresh = async () => {
