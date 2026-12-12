@@ -717,3 +717,69 @@ test('concurrent session.start calls persist all started sessions without .tmp r
   assert.deepEqual(await readdir(dir), ['state.json'])
 })
 
+test('profile reload drops cached rows and loaded events when the endpoint changes', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'ma-reload-'))
+  const configPath = join(dir, 'managed-agents.json')
+  const configure = (base, prefix) => writeFile(configPath, JSON.stringify({
+    profiles: [{ id: 'cloud', mode: 'self', base_url: base, api_prefix: prefix, api_key: 'env:MA_KEY' }],
+  }), { mode: 0o600 })
+  const runtime = createManagedAgentsRuntime({
+    configPath, env: { MA_KEY: MODEL_KEY },
+    fetch: async (url) => {
+      const { hostname, pathname } = new URL(url)
+      if (pathname.endsWith('/events')) return Response.json({ data: [] })
+      return Response.json({ data: [{ id: 'shared', title: hostname, updated_at: new Date().toISOString() }] })
+    },
+  })
+  t.after(() => runtime.stop())
+  await configure('https://first.example.com', '/v1')
+  await runtime.reload()
+  await runtime.refresh()
+  await runtime.poll()
+  const rows = () => runtime.profiles.get('cloud').rows
+  assert.equal(rows().get('shared').title, 'first.example.com')
+  assert.ok(runtime.sessions.get('cloud.shared').loaded)
+
+  await configure('https://second.example.com', '/v1')
+  await runtime.reload()
+  assert.equal(rows().size, 0)
+  assert.equal(runtime.sessions.size, 0)
+  await runtime.refresh()
+  assert.equal(rows().get('shared').title, 'second.example.com')
+  await configure('https://second.example.com', '/api/v3')
+  await runtime.reload()
+  assert.equal(rows().size, 0)
+})
+
+test('list refresh deduplicates extra sessions and only falls back on transient errors', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'ma-dedupe-'))
+  const configPath = join(dir, 'managed-agents.json')
+  await writeFile(configPath, JSON.stringify({
+    profiles: [{ id: 'cloud', mode: 'self', base_url: 'https://example.com', api_key: 'env:MA_KEY',
+      sessions: ['extra', 'extra', 'listed'] }],
+  }), { mode: 0o600 })
+  let status = 200
+  const requests = []
+  const runtime = createManagedAgentsRuntime({
+    configPath, env: { MA_KEY: MODEL_KEY },
+    fetch: async (url) => {
+      const { pathname } = new URL(url)
+      if (pathname.endsWith('/sessions')) return Response.json({ data: [{ id: 'listed' }] })
+      requests.push(pathname)
+      return Response.json({ id: 'extra' }, { status })
+    },
+  })
+  t.after(() => runtime.stop())
+  await runtime.reload()
+  await runtime.refresh()
+  assert.deepEqual(requests, ['/api/v3/sessions/extra'])
+  const ids = () => [...runtime.profiles.get('cloud').rows.keys()]
+  assert.deepEqual(ids(), ['listed', 'extra'])
+  status = 500
+  await runtime.refresh()
+  assert.deepEqual(ids(), ['listed', 'extra'])
+  status = 404
+  await runtime.refresh()
+  assert.deepEqual(ids(), ['listed'])
+})
+

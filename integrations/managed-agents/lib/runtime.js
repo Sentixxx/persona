@@ -117,8 +117,14 @@ export function createManagedAgentsRuntime(o = {}) {
     for (const p of config.profiles) {
       const had = profiles.get(p.id)
       if (had && JSON.stringify(had.profile) === JSON.stringify(p)) continue
-      profiles.set(p.id, { profile: p, client: createClient(p, secrets, { fetch: o.fetch }), listUnsupported: false, rows: had?.rows ?? new Map(), polling: false })
-      for (const s of sessions.values()) if (s.pid === p.id) s.client = profiles.get(p.id).client
+      const sameEndpoint = had && had.profile.base === p.base && had.profile.prefix === p.prefix
+      const client = createClient(p, secrets, { fetch: o.fetch })
+      profiles.set(p.id, { profile: p, client, listUnsupported: false, rows: sameEndpoint ? had.rows : new Map(), polling: false })
+      for (const session of sessions.values()) {
+        if (session.pid !== p.id) continue
+        if (sameEndpoint) session.client = client
+        else dropSession(session.key)
+      }
     }
     const nextRuntime = o.runtimeOptions?.runtime ?? config.runtime
     const nextName = o.runtimeOptions?.name ?? config.name
@@ -232,7 +238,7 @@ export function createManagedAgentsRuntime(o = {}) {
   }
 
   async function syncNow(s) {
-    if (stopped) return
+    if (stopped || sessions.get(s.key) !== s) return
     const after = s.events.at(-1)?.id
     let res
     try {
@@ -240,11 +246,12 @@ export function createManagedAgentsRuntime(o = {}) {
     } catch (err) {
       s.failed = err.message
       if (err instanceof ApiError && err.status === 404) {
-        if (!s.loaded) sessions.delete(s.key) // asked about a session that is not ours (the node asks every runtime)
+        if (!s.loaded && sessions.get(s.key) === s) sessions.delete(s.key)
         throw new RpcError(err.message, 'not_found')
       }
       throw err
     }
+    if (sessions.get(s.key) !== s) return
     s.failed = ''
     const fresh = res.events.filter((e) => e && typeof e.id === 'string' && !s.ids.has(e.id) && typeof e.type === 'string')
     const from = s.events.length
@@ -365,13 +372,15 @@ export function createManagedAgentsRuntime(o = {}) {
           }
         }
       }
-      const extra = [...p.sessions, ...started.filter((x) => x.profile === p.id).map((x) => x.id)].filter((id) => !rows.has(id))
+      const extra = new Set([...p.sessions, ...started.filter((x) => x.profile === p.id).map((x) => x.id)])
       for (const id of extra) {
+        if (rows.has(id)) continue
         try {
           const meta = await pr.client.getSession(id)
-          if (meta) rows.set(meta.id, meta)
+          if (meta && !rows.has(meta.id)) rows.set(meta.id, meta)
         } catch (err) {
           warnOnce(`get:${p.id}:${id}:${err.code}`, `${p.id}: session ${id}: ${err.message}`)
+          if (err instanceof ApiError && err.status === 404) continue
           const had = pr.rows.get(id)
           if (had) rows.set(id, had)
         }
@@ -509,6 +518,7 @@ export function createManagedAgentsRuntime(o = {}) {
   }
 
   function onFrame(s, frame) {
+    if (sessions.get(s.key) !== s) return
     if (frame?.type === 'event_start') return
     if (frame?.type === 'event_delta') {
       const id = frame.event_id ?? frame.id
@@ -575,7 +585,7 @@ export function createManagedAgentsRuntime(o = {}) {
       try {
         await s.client.sendEvents(s.maId, [{ type: 'user.message', content }])
       } catch (err) {
-        if (err.status === 404 && !s.loaded) dropSession(s.key)
+        if (err.status === 404 && !s.loaded && sessions.get(s.key) === s) dropSession(s.key)
         throw new RpcError(err.message, err.status === 404 ? 'not_found' : 'send_failed', { delivered: err.status >= 400 && err.status < 500 ? 'none' : 'unknown' })
       }
       s.active = Date.now()
@@ -588,7 +598,7 @@ export function createManagedAgentsRuntime(o = {}) {
         await s.client.sendEvents(s.maId, [{ type: 'user.interrupt' }])
       } catch (err) {
         if (err instanceof ApiError && err.status === 404) {
-          if (!s.loaded) dropSession(s.key)
+          if (!s.loaded && sessions.get(s.key) === s) dropSession(s.key)
           throw new RpcError(err.message, 'not_found')
         }
         throw err
@@ -615,6 +625,7 @@ export function createManagedAgentsRuntime(o = {}) {
       const title = params.prompt ? params.prompt.split('\n')[0].slice(0, 60) : undefined
       const meta = await pr.client.createSession({ agent: st.agent, environmentId: st.environmentId, title, body: st.body })
       if (!meta) throw new RpcError('the server did not answer with a session', 'start_failed')
+      if (profiles.get(pr.profile.id) !== pr) throw new RpcError('the Managed Agents profile changed during start', 'start_failed')
       started = [...started.filter((x) => !(x.profile === pr.profile.id && x.id === meta.id)), { profile: pr.profile.id, id: meta.id }].slice(-KEEP_STARTED)
       void saveState()
       pr.rows.set(meta.id, meta)
