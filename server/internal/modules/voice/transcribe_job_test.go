@@ -828,6 +828,74 @@ func windowList(ws []extwire.TranscriptionFrame) string {
 
 func ftoa(f float64) string { b, _ := json.Marshal(f); return string(b) }
 
+func TestReplayCutsAtFirstKnownHole(t *testing.T) {
+	trFast(t)
+	capAt := trSamples(trReplayWindow)
+	for _, holeAt := range []int64{capAt, capAt + trSamples(200*time.Millisecond)} {
+		job := trJob{holes: [][2]int64{{holeAt, holeAt + trRate}}, edge: holeAt + trRate}
+		limit, atEdge := job.replayCap(0, true, nil)
+		if limit != capAt || atEdge != (holeAt == capAt) {
+			t.Fatalf("hole at %d: cap %d, edge cut %t", holeAt, limit, atEdge)
+		}
+		window := trReplayWin{cap: limit, edgeCut: atEdge, to: -1}
+		job.replayCut(&window)
+		if window.to != holeAt {
+			t.Fatalf("cut at %d, want first hole at %d", window.to, holeAt)
+		}
+	}
+}
+
+func TestReplayHoleAtOrAfterCapDoesNotDeadlock(t *testing.T) {
+	cases := []struct {
+		name     string
+		holeFrom float64
+		holeTo   float64
+		endAt    float64
+	}{
+		{name: "long hole in overrun window", holeFrom: 2.6, holeTo: 10.0, endAt: 11.5},
+		{name: "hole exactly at rw.cap", holeFrom: 2.0, holeTo: 10.0, endAt: 11.5},
+		{name: "short hole shorter than window gap", holeFrom: 2.5, holeTo: 2.7, endAt: 4.5},
+	}
+	for _, example := range cases {
+		t.Run(example.name, func(t *testing.T) {
+			trFast(t)
+			setVar(t, &trReplayWindow, 2*time.Second)
+			setVar(t, &trReplayWindowMost, 5*time.Second)
+			setVar(t, &trReplayOver, 2*time.Second)
+			setVar(t, &trWindowGap, 500*time.Millisecond)
+
+			lines := []voicetest.Line{
+				{Start: 0.0, End: example.holeFrom, Text: "First continuous stretch before the gap."},
+				{Start: example.holeTo, End: example.endAt - 0.2, Text: "Second stretch after the gap."},
+			}
+			script := voicetest.Script{Sentences: lines}
+			_, srv, logs, _ := trLive(t, script)
+			client := replayStart(t, srv, 40, lines)
+			fullPCM := voicetest.PCM(script, example.endAt)
+			client.stream(fullPCM[:trAt(example.holeFrom)*2], 1000)
+			client.send(extwire.TranscriptionFrame{Type: extwire.TFSeek, At: extwire.F(example.holeTo)})
+			client.stream(fullPCM[trAt(example.holeTo)*2:], 1000)
+			client.send(extwire.TranscriptionFrame{Type: extwire.TFEnd})
+
+			select {
+			case <-client.closed:
+			case <-time.After(5 * time.Second):
+				t.Fatalf("replay job deadlocked with hole [%.1f, %.1f)\nlogs:\n%s", example.holeFrom, example.holeTo, logs.String())
+			}
+			client.mu.Lock()
+			frames := append([]extwire.TranscriptionFrame(nil), client.got...)
+			client.mu.Unlock()
+			if len(trOfType(frames, extwire.TFDone)) != 1 {
+				t.Fatalf("expected done frame, got frames=%+v\nlogs:\n%s", frames, logs.String())
+			}
+			windows := windowsCover(t, frames, example.endAt)
+			if len(windows) < 2 || *windows[0].To != example.holeFrom {
+				t.Fatalf("want first window to end at %.2f, got %s", example.holeFrom, windowList(windows))
+			}
+		})
+	}
+}
+
 // The final pass goes through the audio at the job's speed in recording time, in fresh sessions per window (two with
 // a reference), each told the window before's last sentences; its sentences are the script's and its windows cover
 // the recording.
