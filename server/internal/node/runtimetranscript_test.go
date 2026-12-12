@@ -726,8 +726,8 @@ func TestRuntimeNativeForkListsAgentAndAssistantBranches(t *testing.T) {
 		t.Fatalf("continue assistant branch before origin backfill: %v", err)
 	}
 	for _, id := range []string{"agy-starting", "agy-child", "agy-codex"} {
-		if rows[id].CanFork {
-			t.Fatalf("%s is forkable", id)
+		if rows[id].CanFork || (rows[id].Capabilities != nil && rows[id].Capabilities.Fork) {
+			t.Fatalf("%s is forkable: can_fork=%v caps=%+v", id, rows[id].CanFork, rows[id].Capabilities)
 		}
 		if _, err := nodeCall(t, n, "session.fork", map[string]string{"session_id": id}); rpcCode(err) != "fork_unsupported" {
 			t.Fatalf("fork %s: %v", id, err)
@@ -736,6 +736,108 @@ func TestRuntimeNativeForkListsAgentAndAssistantBranches(t *testing.T) {
 	for id, code := range map[string]string{agent: "fork_mismatch", "agy-missing": "not_found"} {
 		if _, err := nodeCall(t, n, "session.fork", map[string]string{"session_id": id, "at_item_id": "stale"}); rpcCode(err) != code {
 			t.Fatalf("fork %s: %v, want %s", id, err, code)
+		}
+	}
+}
+
+func TestRuntimeForkDenialWithLocalTranscript(t *testing.T) {
+	node, _, transcriptID := forkFixture(t)
+	node.transcriptPath(transcriptID)
+	node.runtimes = newRuntimeRegistry()
+	host := node.runtimes.add(nil)
+	host.hello.Runtime, host.hello.Agent = "example", "claude"
+	host.ready = true
+	host.hello.Caps.Fork = true
+	const sessionID = "example-session"
+	host.setTranscripts(map[string]string{sessionID: transcriptID})
+	raw := json.RawMessage(`{"sessions":[{"session_id":"example-session","capabilities":{"fork":false}},{"session_id":"example-other"}]}`)
+	var snapshot struct {
+		Sessions []proto.Session `json:"sessions"`
+	}
+	if err := json.Unmarshal(raw, &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	denied := runtimeForkDenied(raw)
+	rows := normalizeRuntimeSessionsWithForkDenied(host, snapshot.Sessions, denied)
+	node.runtimes.setSessionListWithForkDenied(host, rows, agyRowExtras{}, nil, denied)
+	if node.forkable(rows[0]) || !node.forkable(rows[1]) {
+		t.Fatal("unexpected fork permissions for denied and ordinary sessions")
+	}
+	if _, err := node.fork(t.Context(), sessionID, ""); refusalCode(err) != "fork_unsupported" {
+		t.Fatalf("explicit fork refusal with a local transcript: %v", err)
+	}
+	host.hello.Caps.Fork = false
+	if node.forkable(rows[0]) {
+		t.Fatal("a transcript copy would bypass the runtime's explicit refusal")
+	}
+	node.runtimes.setSessions(host, rows)
+	if !node.forkable(rows[0]) {
+		t.Fatal("a runtime without native fork support lost the local transcript fallback")
+	}
+	node.state.put(transcriptID, sessionState{SegmentRetired: true})
+	if node.forkable(rows[0]) {
+		t.Fatal("a retired transcript may not be copied")
+	}
+}
+
+func TestRuntimeForkCapabilitiesHideNonForkableGuestAndInboxRows(t *testing.T) {
+	n, _ := runtimeNode(t)
+	n.state = newState()
+	work := t.TempDir()
+	assistantDir := filepath.Join(t.TempDir(), "persona-assistant")
+	guestDir := filepath.Join(t.TempDir(), "persona-guest")
+	for _, dir := range []string{assistantDir, guestDir} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const (
+		normalID   = "agy-normal-fork"
+		deniedID   = "agy-denied-fork"
+		guestID    = "agy-guest-fork"
+		inboxID    = "agy-inbox-fork"
+		retiredID  = "agy-retired-fork"
+		archivedID = "agy-archived-fork"
+	)
+	n.state.put(guestID, sessionState{Cwd: guestDir, Launcher: agyAgent, RuntimeAssistant: true, GuestKind: "guest"})
+	n.state.put(inboxID, sessionState{Cwd: assistantDir, Launcher: agyAgent, RuntimeAssistant: true, Origin: originInbox, OriginKnown: true})
+	n.state.put(retiredID, sessionState{Cwd: assistantDir, Launcher: agyAgent, RuntimeAssistant: true, SegmentRetired: true})
+
+	hello := dshHello()
+	hello["runtime"], hello["agent"], hello["name"] = agyRuntimeID, agyAgent, "Antigravity"
+	hello["caps"].(map[string]any)["fork"] = true
+	hello["caps"].(map[string]any)["assistant"] = true
+	rt := dialRuntime(t, n, hello)
+	rt.mu.Lock()
+	rt.answer = func(method string, _ json.RawMessage) (any, error) {
+		return nil, fmt.Errorf("unexpected runtime RPC %s", method)
+	}
+	rt.mu.Unlock()
+
+	if err := rt.peer.Notify("runtime.sessions", map[string]any{"sessions": []map[string]any{
+		{"session_id": normalID, "cwd": work, "status": "idle"},
+		{"session_id": deniedID, "cwd": work, "status": "idle", "capabilities": map[string]any{"fork": false}},
+		{"session_id": guestID, "cwd": guestDir, "status": "idle"},
+		{"session_id": inboxID, "cwd": assistantDir, "status": "idle"},
+		{"session_id": retiredID, "cwd": assistantDir, "status": "idle"},
+		{"session_id": archivedID, "cwd": work, "status": "idle", "archived": true},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "runtime rows listed", func() bool { return listed(t, n)[inboxID].SessionID != "" })
+	rows := listed(t, n)
+
+	// Sibling forkable row must stay forkable (shared Capabilities pointers must not be mutated).
+	if normal := rows[normalID]; !normal.CanFork || normal.Capabilities == nil || !normal.Capabilities.Fork {
+		t.Fatalf("normal row lost fork capability: can_fork=%v caps=%+v", normal.CanFork, normal.Capabilities)
+	}
+	for _, id := range []string{deniedID, guestID, inboxID, retiredID, archivedID} {
+		row := rows[id]
+		if row.CanFork || (row.Capabilities != nil && row.Capabilities.Fork) {
+			t.Fatalf("%s unexpectedly advertises fork: can_fork=%v caps=%+v", id, row.CanFork, row.Capabilities)
+		}
+		if _, err := nodeCall(t, n, "session.fork", map[string]string{"session_id": id}); rpcCode(err) != "fork_unsupported" {
+			t.Fatalf("fork %s: %v, want fork_unsupported", id, err)
 		}
 	}
 }

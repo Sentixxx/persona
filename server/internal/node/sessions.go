@@ -701,6 +701,9 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 			s.CanFork = n.forkable(*s) // "Branch to New Chat" (fork.go)
 			n.claudeTakeoverRow(s)
 		}
+		if !s.CanFork && s.SourceKind == proto.SourceRuntime {
+			clearForkCap(s)
+		}
 		if j != i {
 			out[j] = *s
 		}
@@ -716,7 +719,7 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 	n.nameAgyAliases(out, agyConversations) // the ids an agy conversation went by, on the row listing it (agyaliases.go)
 	rewriteAgySubagentParents(out, agyRuntimeIDs)
 	n.markAgyStopped(out, agyRuntimeIDs) // and one the user closed, stopped by them (agystopped.go)
-	n.markAgyExited(out)                    // and one whose agy CLI exited outside Persona, offline (agyexited.go)
+	n.markAgyExited(out)                 // and one whose agy CLI exited outside Persona, offline (agyexited.go)
 	// The desktop app's sessions once each: a transcript one went on from folds into its current row (#14394).
 	if folds := n.offlineFolds(); len(folds.earlier) > 0 {
 		if out = foldDesktopEarlier(out, folds, n.alwaysListed()); len(out) == 0 {
@@ -758,6 +761,7 @@ func settleDownstreamArchived(s *proto.Session) {
 	s.Archived = true
 	s.Asks, s.AsksRead = "", true
 	s.CanFork = false
+	clearForkCap(s)
 }
 
 // sortNewestFirst sorts list by UpdatedAt, newest first, rows that tie in the order they came (a stable sort): it sorts

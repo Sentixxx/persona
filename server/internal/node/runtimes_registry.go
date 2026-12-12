@@ -2194,10 +2194,15 @@ func (b *runtimeRegistry) setSessions(h *runtimeConn, list []proto.Session) (map
 }
 
 func (b *runtimeRegistry) setSessionList(h *runtimeConn, list []proto.Session, agy agyRowExtras, waits map[runtimeInputKey]runtimeInputReport) (map[string]runtimeWatchAttempt, []string) {
+	return b.setSessionListWithForkDenied(h, list, agy, waits, nil)
+}
+
+func (b *runtimeRegistry) setSessionListWithForkDenied(h *runtimeConn, list []proto.Session, agy agyRowExtras, waits map[runtimeInputKey]runtimeInputReport, forkDenied map[string]bool) (map[string]runtimeWatchAttempt, []string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	h.mu.Lock()
 	h.sessions = list
+	h.forkDenied = forkDenied
 	h.sessionsListed = true
 	if len(h.closed) > 0 {
 		keepClosed := make(map[string]bool, len(h.closed))

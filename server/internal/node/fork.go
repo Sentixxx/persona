@@ -40,6 +40,14 @@ func (n *Node) forkable(s proto.Session) bool {
 				n.runtimeAssistant(s.SessionID) || n.claudeTranscript(transcriptID, false) == "" {
 				return false
 			}
+			if host, _, _ := n.runtimes.belongs(s.SessionID); host != nil {
+				host.mu.Lock()
+				denied := host.hello.Caps.Fork || host.forkDenied[s.SessionID]
+				host.mu.Unlock()
+				if denied {
+					return false
+				}
+			}
 		}
 	} else {
 		switch s.SourceKind {
@@ -55,19 +63,39 @@ func (n *Node) forkable(s proto.Session) bool {
 		}
 	}
 	// Resolve Guest identity only for a supported fork; every admitted fork still passes both identity fences.
-	if isGuest, _, _, _, _ := n.guestSessionInfoFast(s.SessionID, s.Cwd); isGuest {
+	if isGuest, _, _, _, _ := n.guestSessionInfoFast(s.SessionID, s.Cwd); isGuest || n.forkOriginForbidden(s.SessionID) {
 		return false
 	}
 	if transcriptID != "" {
-		if isGuest, _, _, _, _ := n.guestSessionInfoFast(transcriptID, s.Cwd); isGuest {
+		if isGuest, _, _, _, _ := n.guestSessionInfoFast(transcriptID, s.Cwd); isGuest || n.forkOriginForbidden(transcriptID) {
 			return false
 		}
 	}
 	return true
 }
 
+func (n *Node) forkOriginForbidden(id string) bool {
+	if n.state != nil {
+		if st, ok := n.state.get(id); ok && st.SegmentRetired {
+			return true
+		}
+	}
+	return n.assistantOrigin(id) == originInbox
+}
+
 func forkTarget(s proto.Session) bool {
 	return !s.Starting && !s.Archived && !s.IsSubagent && !strings.Contains(s.SessionID, subagentSep) && s.Agent != "codex"
+}
+
+// clearForkCap clears Capabilities.Fork on s copy-on-write so shared capability pointers from normalizeRuntimeRows
+// are never mutated.
+func clearForkCap(s *proto.Session) {
+	if s == nil || s.Capabilities == nil || !s.Capabilities.Fork {
+		return
+	}
+	cp := *s.Capabilities
+	cp.Fork = false
+	s.Capabilities = &cp
 }
 
 // claudeTranscript is session id's own Claude transcript (<id>.jsonl), or "". look: find it when it is not known yet;
@@ -209,9 +237,13 @@ func (n *Node) forkRuntime(ctx context.Context, s proto.Session, at string) (str
 	if h, _, _ := n.runtimes.belongs(s.SessionID); h != nil {
 		h.mu.Lock()
 		caps := h.hello.Caps
+		denied := h.forkDenied[s.SessionID]
 		h.mu.Unlock()
+		if denied {
+			return "", refusal("fork_unsupported", "This session cannot be forked", nil)
+		}
 		if caps.Fork {
-			if !forkTarget(s) {
+			if !forkTarget(s) || (s.Capabilities != nil && !s.Capabilities.Fork) {
 				return "", refusal("fork_unsupported", "This session cannot be forked", nil)
 			}
 			return n.forkOnRuntime(ctx, h, s, at)
@@ -258,8 +290,8 @@ func (n *Node) forkOnRuntime(ctx context.Context, h *runtimeConn, source proto.S
 	if isGuest, _, _, _, _ := n.guestSessionInfo(source.SessionID, source.Cwd); isGuest {
 		return "", refusal("fork_unsupported", "Guest sessions cannot be forked", nil)
 	}
-	if n.assistantOrigin(source.SessionID) == originInbox {
-		return "", refusal("fork_unsupported", "Inbox sessions cannot be forked", nil)
+	if n.forkOriginForbidden(source.SessionID) {
+		return "", refusal("fork_unsupported", "This session cannot be forked", nil)
 	}
 	ctx, cancel := context.WithTimeout(ctx, runtimeCallTimeout)
 	defer cancel()
