@@ -1394,6 +1394,8 @@ async function listSessions(){const{convs,cwdByConv}=readCacheMetadata(),states=
     try {
       const { convs, cwdByConv } = readCacheMetadata();
       const states = readConversationStatesChecked();
+      const statesFailed = summaryReadFailure.count > 0;
+      if (statesFailed) complete = false;
       const stateOf = (rawId) => states instanceof Map ? states.get(rawId) : states?.[rawId];
       let brainIds = [];
       try {
@@ -1413,12 +1415,16 @@ async function listSessions(){const{convs,cwdByConv}=readCacheMetadata(),states=
         const meta = convs?.[rawId];
         const summary = meta?.summary;
         const native = stateOf(rawId);
+        const pid = toPersonaId(rawId);
+        const running = hasLiveWork(pid) || nativeWorking(withoutStaleWorking(rawId, native));
+        if (meta?.is_internal && !summary && !personaSessions.has(rawId) && !rt.touched(pid) && !rt.kept(pid) && !running) continue;
         const logsDir = join(agyDir, "brain", rawId, ".system_generated", "logs");
         const activeMs = Math.max(fileMtimeMs(join(logsDir, "transcript_full.jsonl")), fileMtimeMs(join(logsDir, "transcript.jsonl")));
         const ms = agyDiskMs(agyDir, rawId, [historyMs(summary?.UpdatedAt || meta?.last_modified_time), historyMs(native?.last_modified_time), createdAt.get(rawId)]);
         const cwd = sessionCwds.get(rawId) || workspacePathOf(native, workspacePathOf(summary, cwdByConv?.[rawId] || home, skipPolicyDir), skipPolicyDir) || home;
+        if (basename(cwd).startsWith("persona-check-") && !existsSync(cwd)) continue;
+        if (!statesFailed && native && !native.title && nativeConversation(rawId, cwd) && !rt.touched(pid) && !rt.kept(pid) && !hasLiveWork(pid) && summaryDb().printMode(rawId, native.last_modified_time)) continue;
         const title = sessionTitles.get(rawId) || native?.title || summary?.Title || previewTitle(summary?.Preview) || (cwd ? basename(cwd) : displayName);
-        const pid = toPersonaId(rawId);
         const isAssistant2 = assistants.has(pid) || isAssistantDir(cwd, home, baseEnv);
         const lineage = resolveSubagentLineage(rawId, native, "", states);
         put(pid, {
@@ -1449,6 +1455,7 @@ async function listSessions(){const{convs,cwdByConv}=readCacheMetadata(),states=
       if (rowsById.has(pid)) continue;
       const ms = historyMs(saved?.created_at) || createdAt.get(rawId) || 0;
       const cwd = saved?.cwd || sessionCwds.get(rawId) || home;
+      if (basename(cwd).startsWith("persona-check-") && !existsSync(cwd)) continue;
       rowsById.set(pid, {
         session_id: pid,
         title: sessionTitles.get(rawId) || (cwd ? basename(cwd) : displayName),
