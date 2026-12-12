@@ -270,6 +270,9 @@ describe("FileCards with controlled opener and download URLs", () => {
     expect(host.querySelectorAll("button[title]")).toHaveLength(3);
     const toggle = host.querySelector<HTMLButtonElement>('[data-testid="file-cards-more"]')!;
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    const body = document.getElementById(toggle.getAttribute("aria-controls")!)!;
+    expect(body.querySelector("button[title]")).toBeNull();
+    expect(toggle.querySelector('[data-icon="chevronRight"]')).not.toBeNull();
     expect(toggle.textContent).toContain(t("chat-attachedphotos.files_more", { count: 2 }));
 
     act(() => toggle.click());
@@ -277,8 +280,13 @@ describe("FileCards with controlled opener and download URLs", () => {
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
 
     const fifth = host.querySelector<HTMLButtonElement>('button[title="/workspace/file-5.txt"]')!;
+    expect(body.contains(fifth)).toBe(true);
+    expect(body.querySelectorAll("button[title]")).toHaveLength(2);
     act(() => fifth.click());
     expect(onOpenFile).toHaveBeenCalledWith(files[4]);
+    act(() => toggle.click());
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(toggle.getAttribute("aria-controls")).toBe(body.id);
     expect(mocks.openPanel).not.toHaveBeenCalled();
     expect(mocks.fileDownloadURL).not.toHaveBeenCalled();
   });

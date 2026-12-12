@@ -1,7 +1,7 @@
 // Files a message carries as <persona-file> tags (docs/protocol/protocol.md "Sending videos"; iOS draws the same cards), and files an
 // answer names by path that exist on the machine: videos and audio play in place, documents are cards with their first
 // page (iOS DocumentCards), other files open in the file viewer.
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { fileThumbURL } from "../../lib/api";
 import { documentKind, isDarkPage, isDocument, MAX_DOCUMENT_CARDS } from "../../lib/documents";
 import { usePathLinks, type PathStat } from "../../lib/path-presence";
@@ -9,7 +9,7 @@ import { bytes } from "../../lib/format";
 import { isImagePath } from "../../lib/files";
 import { openPanel, useReadOnlyFile } from "../../lib/panel";
 import { formatDuration, mediaKindOf, replyPaths, type AttachedFile } from "../../lib/turns";
-import { cx } from "../../ui/atoms";
+import { Collapse, cx } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { MediaPlayer } from "../../ui/Media";
 import { FileGlyph } from "../session/files/parts";
@@ -38,26 +38,38 @@ export interface FileCardsProps {
 
 export function FileCards({ files, mid, align = "end", cwd, onOpenFile, resolveDownloadURL }: FileCardsProps) {
   const [all, setAll] = useState(false);
+  const bodyId = useId();
   if (!files.length) return null;
   // the files sent with your message (#8361): past four, three and "N more files", opened and folded in place
   const folds = align === "end" && files.length > FOLD_AT;
-  const shown = folds && !all ? files.slice(0, FOLDED) : files;
+  const card = (file: AttachedFile) => (
+    <FileCard key={`${mid}\0${cwd ?? ""}\0${file.path}`} f={file} mid={mid} cwd={cwd} onOpenFile={onOpenFile} resolveDownloadURL={resolveDownloadURL} />
+  );
   return (
     <div className={align === "end" ? "flex max-w-full flex-col items-end gap-1.5" : "flex max-w-full flex-col items-start gap-1.5"}>
-      {shown.map((f) => (
-        <FileCard key={`${mid}\0${cwd ?? ""}\0${f.path}`} f={f} mid={mid} cwd={cwd} onOpenFile={onOpenFile} resolveDownloadURL={resolveDownloadURL} />
-      ))}
+      {(folds ? files.slice(0, FOLDED) : files).map(card)}
       {folds && (
-        <button
-          type="button"
-          aria-expanded={all}
-          onClick={() => setAll((v) => !v)}
-          className="flex max-w-[360px] min-w-0 items-center gap-1.5 rounded-[12px] bg-inset px-3 py-2 text-meta text-accent shadow-hairline hover:bg-hover"
-          data-testid="file-cards-more"
-        >
-          {all ? t("chat-attachedphotos.files_less") : t("chat-attachedphotos.files_more", { count: files.length - FOLDED })}
-          <Icon name="chevron" size={12} className={cx(all && "rotate-180")} />
-        </button>
+        <div className="flex max-w-full flex-col items-end">
+          <button
+            type="button"
+            aria-expanded={all}
+            aria-controls={bodyId}
+            onClick={() => setAll((open) => !open)}
+            className="flex max-w-full min-w-0 items-center gap-2 rounded-[12px] bg-inset px-3 py-2 text-left shadow-hairline hover:bg-hover"
+            data-testid="file-cards-more"
+          >
+            <Icon name="file" size={16} className="shrink-0 text-ink-3" />
+            <span className="min-w-0 truncate text-meta text-accent">
+              {all ? t("chat-attachedphotos.files_less") : t("chat-attachedphotos.files_more", { count: files.length - FOLDED })}
+            </span>
+            <Icon name="chevronRight" size={12} className={cx("shrink-0 text-ink-3 transition-transform duration-150 motion-reduce:transition-none", all && "rotate-90")} />
+          </button>
+          <div id={bodyId} className="max-w-full">
+            <Collapse open={all} lazy unclipped>
+              <div className="flex max-w-full flex-col items-end gap-1.5 pt-1.5">{files.slice(FOLDED).map(card)}</div>
+            </Collapse>
+          </div>
+        </div>
       )}
     </div>
   );
