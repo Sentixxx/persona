@@ -261,6 +261,47 @@ func TestDecodeGIFWithDisposal(t *testing.T) {
 	}
 }
 
+func TestDecodeWebPRefusesDuplicateAndMisplacedVP8X(t *testing.T) {
+	appendHeader := func(raw []byte, flags byte, side int) []byte {
+		var header [10]byte
+		header[0] = flags
+		dimension := side - 1
+		header[4], header[5], header[6] = byte(dimension), byte(dimension>>8), byte(dimension>>16)
+		copy(header[7:10], header[4:7])
+		return makeRIFFChunk("RIFF", append(raw[8:], makeRIFFChunk("VP8X", header[:])...))
+	}
+	for _, test := range []struct {
+		name                       string
+		canvas, replacement, count int
+		offset, frame, delay       int
+	}{
+		{"duplicate_vp8x_expands_canvas_past_source_pixel_budget", 64, 4500, 10, 0, 2, 100},
+		{"duplicate_vp8x_changes_canvas_dimensions", 64, 128, 2, 0, 16, 120},
+		{"duplicate_vp8x_shrinks_canvas_below_frame_bounds", 128, 64, 1, 64, 64, 120},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			frames := make([]testWebPFrame, test.count)
+			for index := range frames {
+				frames[index] = testWebPFrame{
+					x: test.offset, y: test.offset, w: test.frame, h: test.frame,
+					delayMS: test.delay, col: color.NRGBA{20, 40, 200, 255},
+				}
+			}
+			raw := makeAnimatedWebP(test.canvas, test.canvas, color.NRGBA{}, frames)
+			if _, err := lookmedia.Decode(appendHeader(raw, 0x12, test.replacement)); !errors.Is(err, lookmedia.ErrNotImage) {
+				t.Fatalf("duplicate VP8X: got %v, want ErrNotImage", err)
+			}
+		})
+	}
+	t.Run("misplaced_vp8x_after_image_chunk", func(t *testing.T) {
+		imageChunk := makeRIFFChunk("VP8L", encodeSolidVP8L(64, 64, color.NRGBA{30, 90, 210, 255}))
+		raw := makeRIFFChunk("RIFF", append([]byte("WEBP"), imageChunk...))
+		if _, err := lookmedia.Decode(appendHeader(raw, 0x10, 64)); !errors.Is(err, lookmedia.ErrNotImage) {
+			t.Fatalf("misplaced VP8X after VP8L: got %v, want ErrNotImage", err)
+		}
+	})
+}
+
 func TestDecodeAnimatedWebPBlendingAndDisposal(t *testing.T) {
 	raw := makeAnimatedWebP(80, 80, color.NRGBA{0, 0, 0, 0}, []testWebPFrame{
 		{x: 0, y: 0, w: 80, h: 80, delayMS: 120, dispose: false, noBlend: true, col: color.NRGBA{30, 80, 220, 255}},
