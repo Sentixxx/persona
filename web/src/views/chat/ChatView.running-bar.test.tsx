@@ -7,15 +7,19 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Item, Session } from "../../lib/types";
+import { restoreFiles, takeReadyFiles } from "../../lib/composer-files";
+import { NARROW, SHORT } from "../../lib/viewport";
 import { initI18n, t } from "../../i18n";
 
 await initI18n("zh-Hans");
 
-vi.hoisted(() => {
+const media = vi.hoisted(() => {
+  const queries = new Set<string>();
   const g = globalThis as Record<string, unknown>;
-  g.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+  g.matchMedia = (query: string) => ({ get matches() { return queries.has(query); }, addEventListener() {}, removeEventListener() {} });
   g.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
   g.IntersectionObserver = class { observe() {} unobserve() {} disconnect() {} takeRecords() { return []; } };
+  return queries;
 });
 
 const captured = vi.hoisted(() => ({
@@ -38,6 +42,8 @@ vi.mock("../../lib/router", async (importOriginal) => ({ ...await importOriginal
 vi.mock("../assistant/Persona", () => ({ usePersona: () => ({ name: "Persona" }) }));
 
 const { ChatView } = await import("./ChatView");
+const { preloadQueuePanel } = await import("./QueueStrip");
+await preloadQueuePanel();
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 let host: HTMLDivElement;
@@ -67,8 +73,82 @@ beforeEach(async () => {
 });
 afterEach(() => {
   act(() => root.unmount());
+  media.clear();
   host.remove();
   vi.unstubAllGlobals();
+});
+
+describe("queued messages around the composer", () => {
+  const working: Session = {
+    machine_id: "hub", session_id: "c1", title: "Conversation", cwd: "/code", agent: "claude",
+    status: "working", state: "working", capabilities: { send: true, queue_edit: true },
+  };
+  const draw = async (patch: Partial<Session>) => {
+    captured.session = { ...working, ...patch };
+    await act(async () => root.render(<ChatView mid="hub" sid="c1" assistant={captured.session.assistant} />));
+    await flush();
+  };
+  const panel = () => host.querySelector<HTMLElement>("[data-queue-panel]");
+
+  afterEach(() => {
+    act(() => { takeReadyFiles("hub/c1"); });
+  });
+
+  it.each(["wide", "narrow", "short"])("keeps just one queue in a %s viewport", async (size) => {
+    if (size !== "wide") media.add(NARROW);
+    if (size === "short") media.add(SHORT);
+    await draw({ queued: ["Queued follow-up"] });
+    expect(host.querySelectorAll("[data-queue-panel]")).toHaveLength(1);
+    expect(panel()?.closest("[hidden], [aria-hidden=true]")).toBeNull();
+    expect(panel()?.matches("[data-queue-strip]")).toBe(size === "short");
+    if (size === "short") {
+      expect(panel()?.closest("[data-chat-dock-above]")).not.toBeNull();
+      expect(host.querySelector("[data-composer-top]")).toBeNull();
+    } else {
+      expect(panel()?.closest("[data-composer-top]")).not.toBeNull();
+      expect(panel()?.textContent).toContain("Queued follow-up");
+    }
+  });
+
+  it("keeps relayed messages accessible in a narrow Assistant chat", async () => {
+    media.add(NARROW);
+    await draw({ assistant: true, queued: ["Relayed follow-up"], queued_relayed: 1 });
+    act(() => panel()!.querySelector<HTMLButtonElement>("[data-queue-relayed-summary]")!.click());
+    expect(panel()?.querySelector("[data-queue-relayed]")?.textContent).toContain("Relayed follow-up");
+  });
+
+  it("keeps the empty editor free of a queue surface", async () => {
+    await draw({});
+    expect(host.querySelector("[data-composer-top]")).toBeNull();
+  });
+
+  it("restores a file-only message and focuses the existing draft on a fine pointer", async () => {
+    media.add("(any-pointer: fine)");
+    const queued = '<persona-file kind="file" path="/demo/queued.txt" name="queued.txt" />';
+    const fetchMock = vi.fn(async (url: string) => new Response(JSON.stringify(url.endsWith("/queue") ? { queue: [queued] } : {})));
+    vi.stubGlobal("fetch", fetchMock);
+    await draw({ queued: [queued] });
+    const editor = host.querySelector<HTMLTextAreaElement>("textarea")!;
+    const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+    act(() => {
+      setValue.call(editor, "Keep these words");
+      editor.dispatchEvent(new Event("input", { bubbles: true }));
+      restoreFiles("hub/c1", [{ kind: "file", path: "/demo/draft.txt", name: "draft.txt" }]);
+    });
+    const edit = panel()!.querySelector<HTMLButtonElement>("[data-queue-edit]")!;
+    act(() => edit.focus());
+    await act(async () => edit.click());
+    await flush();
+    expect(fetchMock).toHaveBeenCalledWith(expect.stringMatching(/\/queue$/), expect.objectContaining({ body: JSON.stringify({ keep: [] }) }));
+    expect(document.activeElement).toBe(editor);
+    expect(editor.value).toBe("Keep these words");
+    await vi.waitFor(async () => {
+      await flush();
+      expect(host.querySelectorAll("[data-composer-attachments] > [data-state=ready]")).toHaveLength(2);
+    });
+    expect(host.querySelector("[data-composer-attachments]")?.textContent).toContain("draft.txt");
+    expect(host.querySelector("[data-composer-attachments]")?.textContent).toContain("queued.txt");
+  });
 });
 
 describe("the Persona conversation says its foreground turn exactly once (#6230)", () => {
