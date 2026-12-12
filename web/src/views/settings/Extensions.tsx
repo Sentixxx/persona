@@ -261,7 +261,7 @@ function ScopedExtensionList({ viewKey, onOpen, onMarket, onMarkets, openBeside,
   // a reconnect the hub could not resume: the extension_auth pushes missed meanwhile are not replayed (#4954)
   useEffect(() => onHubEvent("hello", (m) => !isResumed(m) && load()), [load]);
   // the current assistant's extensions only (docs/assistant/managers.md "The current assistant"); one assistant: all
-  const scope = useScope();
+  const scope = useScope("installed");
   const own = useMemo(() => (extensions ? manager
     ? extensions.filter((extension) => (extension.manager || defaultManager()) === manager)
     : scoped(extensions, scope) : null), [extensions, manager, scope]);

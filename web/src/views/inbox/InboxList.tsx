@@ -101,8 +101,8 @@ const alwaysBeside = () => true;
 export function InboxList({ selected, routed, picked = null, onPicked, listBeside = alwaysBeside }: { selected?: { id: string; manager?: string }; routed?: InboxItem; picked?: Picked; onPicked?: Dispatch<SetStateAction<Picked>>; listBeside?: () => boolean }) {
   const view = useInboxView();
   // with several assistants the list is the current one's (docs/assistant/managers.md "Clients"); one: every item
-  const mine = useScope();
-  const items = useScoped(useInbox((s) => s.items));
+  const mine = useScope("installed");
+  const items = useScoped(useInbox((s) => s.items), "installed");
   const loaded = useInbox((s) => s.loaded);
   const loading = useInbox((s) => s.loading);
   const error = useInbox((s) => s.error);
@@ -166,7 +166,7 @@ export function InboxList({ selected, routed, picked = null, onPicked, listBesid
   // The agents waiting, picked in the store: the list holds the store's own interaction objects, so a sessions or
   // machines push that leaves them as they were keeps the same array (useStore compares it item by item) and the list,
   // with every row in it, does not render again.
-  const agents = useScoped(useStore((st) => waitingAgents(directoryVisibleCards(st.interactions), st.sessions, st.mutes, { source, kind, query, folder })));
+  const agents = useScoped(useStore((st) => waitingAgents(directoryVisibleCards(st.interactions), st.sessions, st.mutes, { source, kind, query, folder })), "installed");
   // the sections opened or closed by hand, by "<manager group>:<section>" (each manager's group keeps its own; one
   // manager: the group ""), the others as they are at first
   const [toggled, setToggled] = useState<Set<string>>(() => view.listToggled());
@@ -1116,7 +1116,7 @@ async function mutesByManager(managers: Manager[]): Promise<MuteGroup[]> {
  *  with "Unmute". Only what comes in later comes back. With several assistants, the current one's. */
 function MutesDialog({ onClose }: { onClose: () => void }) {
   // several assistants: the current one's mutes, asked of it by name
-  const mine = useScope().manager;
+  const mine = useScope("installed").manager;
   const managers = useMemo(() => (mine ? [mine] : null), [mine]);
   const [list, setList] = useState<InboxMute[] | null>(null);
   const [groups, setGroups] = useState<MuteGroup[] | null>(null);

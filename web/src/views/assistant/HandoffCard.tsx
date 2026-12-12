@@ -21,7 +21,7 @@ import { BoundMentions, ReplyRichText } from "../inbox/ReplyBody";
 
 /** The item the card is about: the list's, else the history's, asked for once when neither has it. */
 function useCardItem(id: string): { item?: InboxItem; asking: boolean } {
-  const scope = useScope();
+  const scope = useScope("installed");
   const item = useInbox((s) => s.items.find((x) => x.id === id && scope.has(x.manager)) ?? s.history.find((x) => x.id === id && scope.has(x.manager)));
   const loaded = useInbox((s) => s.loaded);
   const asking = useInbox((s) => s.routing.some((k) => k.endsWith(`\u0000${id}`)));
@@ -236,7 +236,7 @@ export const HandoffCard = memo(function HandoffCard({ item: feed }: { item: Fee
  *  item has a suggestion waiting for the owner says so ("To send" / "To confirm"); one handled with nothing waiting is
  *  gone (wrapUpItems). */
 export const WrapUpChips = memo(function WrapUpChips({ conversation }: { conversation: string }) {
-  const scope = useScope();
+  const scope = useScope("installed");
   const items = useInbox((s) => wrapUpItems(scoped(s.items, scope), conversation));
   const [busy, setBusy] = useState<string | null>(null);
   if (!items.length) return null;

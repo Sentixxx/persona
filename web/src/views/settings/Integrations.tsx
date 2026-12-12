@@ -412,7 +412,7 @@ function IntegrationsForManager({
 }: IntegrationsProps & { owner?: string; current: string }) {
   const { view, filter } = route;
   const roster = useRoster();
-  const scope = useScope();
+  const scope = useScope("installed");
   const shownOffline = useShownOffline();
   const offline = shownOffline?.manager.id === (owner ?? current) ? shownOffline : null;
   const named = integrationManager(route.scope);

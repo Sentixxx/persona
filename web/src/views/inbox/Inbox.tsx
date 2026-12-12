@@ -47,7 +47,7 @@ export function Inbox({ id, manager, onToggleSidebar }: { id?: string; manager?:
     if (id && loaded && !item) loadRoutedItem(id, manager);
   }, [id, manager, loaded, item]);
   // a new mail is the current assistant's (docs/assistant/managers.md "Clients"): its own mail accounts, sent through it
-  const scope = useScope();
+  const scope = useScope("installed");
   const composer = scope.several ? otherManager(scope.id) : undefined;
   const { mailbox } = useMailbox();
   const accounts = useMailAccounts({ manager: composer });

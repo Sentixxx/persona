@@ -122,7 +122,7 @@ async function rulesByManager(managers: Manager[]): Promise<RuleGroup[]> {
  *  the current one's. */
 export function RulesDialog({ onClose }: { onClose: () => void }) {
   // several assistants: the current one's rules, asked of it by name
-  const mine = useScope().manager;
+  const mine = useScope("installed").manager;
   const managers = mine ? [mine] : null;
   const several = managers?.map((m) => m.id).join(",") ?? "";
   const [list, setList] = useState<InboxPolicy[] | null>(null);
