@@ -189,6 +189,66 @@ func TestAgentTransferLeadHandsOffOwnTask(t *testing.T) {
 	assertNoAgentControlCalls(t, f, callsBefore)
 }
 
+func TestTaskPlanAndTransferSupervisionTaskReviewAuth(t *testing.T) {
+	ctx := t.Context()
+	service, _ := transferEnv(t)
+	t.Run("plan reuses a supervised task without an origin", func(t *testing.T) {
+		planner, _ := transferEnv(t)
+		task, err := planner.createTodo(t.Context(), "Fix queue stall", "", "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := planner.superviseTodo(t.Context(), task.ID, "lead0001", []string{"Checks pass"}, 30, "plan"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := planner.toolTaskPlan(t.Context(), "lead0001", reuseArgs(true, task.ID)); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "plan to bind the worker", func() bool { return len(todoNow(planner, task.ID).Agents) == 1 })
+		current := todoNow(planner, task.ID)
+		if current.Origin != "lead0001" || !planner.canReviewLedger(t.Context(), "lead0001", current, current.Supervision) ||
+			planner.canReviewLedger(t.Context(), "lead0002", current, current.Supervision) {
+			t.Fatalf("unexpected plan ownership: %+v", current)
+		}
+	})
+	legacy := func(session string) Todo {
+		task := onBoxTask(t, service, session, "", false)
+		if err := service.superviseTodo(ctx, task.ID, "lead0001", []string{"Checks pass"}, 30, "plan"); err != nil {
+			t.Fatal(err)
+		}
+		return todoNow(service, task.ID)
+	}
+	check := func(task Todo, lead string) {
+		t.Helper()
+		current := todoNow(service, task.ID)
+		if current.Origin != lead || supervisorOf(current) != lead || !reflect.DeepEqual(current.Agents, task.Agents) {
+			t.Fatalf("origin or assignment mismatch: %+v", current)
+		}
+		for _, caller := range []string{"conv1", "lead0001", "lead0002", "side0001"} {
+			if service.canReviewLedger(ctx, caller, current, current.Supervision) != (caller == lead) {
+				t.Fatalf("unexpected reviewer %q for %q", caller, lead)
+			}
+		}
+	}
+	task := legacy("leadw001")
+	if _, err := service.runTool(ctx, "server", "lead0002", "agent_transfer", transferArgs("box", "leadw001", "lead0002")); err == nil {
+		t.Fatal("another leader transferred an unowned task")
+	}
+	if _, err := service.runTool(ctx, "server", "lead0001", "agent_transfer", transferArgs("box", "leadw001", "lead0002")); err != nil {
+		t.Fatal(err)
+	}
+	check(task, "lead0002")
+	self := legacy("lead2001")
+	manual := onBoxTask(t, service, "ownr0001", "", false)
+	manual = todoNow(service, manual.ID)
+	lead := "lead0001"
+	if _, err := service.reorganizeTodos(ctx, todoReorganizeRequest{IDs: []string{self.ID, manual.ID}, DirectionID: &lead, TransferSupervision: true}); err != nil {
+		t.Fatal(err)
+	}
+	check(self, lead)
+	check(manual, "")
+}
+
 func TestAgentTransferRefusesWithoutChangingTheLedger(t *testing.T) {
 	for _, tc := range []struct {
 		name, self, machine, session, supervisor string

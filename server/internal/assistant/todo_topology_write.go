@@ -63,6 +63,9 @@ func (s *Service) writeTodoTopology(ctx context.Context, prepare func() error, w
 				t := s.todos.todos[row.ID]
 				ledger.Progress = t.Supervision.Progress
 				t.Supervision = ledger
+				if t.Origin == "" {
+					t.Origin = row.Origin
+				}
 			}
 			out, keys, effect, ok := s.setTodoRowLocked(row.ID, row, nil)
 			if ok {

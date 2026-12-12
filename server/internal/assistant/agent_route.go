@@ -139,7 +139,7 @@ func (s *Service) assignAgentUnder(ctx context.Context, mid, sid, lead, title st
 	s.supervise.routingMu.Lock()
 	defer s.supervise.routingMu.Unlock()
 	if t, ok := s.openTodoOfAgent(am.ID, c.SessionID); ok {
-		if t.Origin == "" {
+		if t.Origin == "" && supervisorOf(t) == "" {
 			return Todo{}, false, fmt.Errorf("%s is on the owner's own to-do %q: it stays theirs", agentLabel(c), t.Title)
 		}
 		moved, blockedBy, err := s.transferTaskLocked(ctx, t, lead, requireSupervisor)
@@ -225,6 +225,13 @@ func (s *Service) transferTaskLocked(ctx context.Context, t Todo, lead, requireS
 	if changed {
 		t.DirectionID, t.directionStored = direction, true
 		s.taskCard(ctx, lead, t.ID, wakeActive)
+	}
+	if t.Origin == "" && !t.closedForGood() && lead != "" {
+		updated, err := s.editTodo(ctx, t.ID, db.TodoEdit{Origin: &lead})
+		if err != nil {
+			return Todo{}, "", err
+		}
+		t.Origin = updated.Origin
 	}
 	t.Supervision = &v
 	if err := s.transferPendingAsks(ctx, t); err != nil {

@@ -19,7 +19,7 @@ const maxReorganizeIDs = 100
 
 // todoReorganizeRequest is the body of POST /api/v1/todos/reorganize (#14704).
 // It allows reorganizing any to-do (or parent/child subtree) in any state without interrupting running Agents
-// or mutating origin or agent bindings.
+// or replacing a recorded origin or agent bindings.
 type todoReorganizeRequest struct {
 	IDs                 []string `json:"ids"`
 	PartOf              *string  `json:"part_of"`
@@ -145,8 +145,13 @@ func (s *Service) reorganizeTodos(ctx context.Context, in todoReorganizeRequest)
 			if targetPartOf != nil && idSet[tid] {
 				edit.PartOf = targetPartOf
 			}
+			move := lead != "" && !cur.closedForGood() && cur.Supervision != nil &&
+				(cur.Origin != "" || supervisorOf(cur) != "") && (cur.Origin == "" || supervisorOf(cur) != lead)
+			if move && cur.Origin == "" {
+				edit.Origin = &lead
+			}
 			command.Edit(todoRowOf(cur), edit)
-			if lead == "" || cur.closedForGood() || cur.Origin == "" || cur.Supervision == nil || cur.Supervision.Supervisor == lead {
+			if !move {
 				continue
 			}
 			if w.pg != nil {
