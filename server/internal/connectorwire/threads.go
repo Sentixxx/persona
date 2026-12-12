@@ -80,6 +80,12 @@ type ThreadMessage struct {
 	Check  *ThreadCheck `json:"check,omitempty"`
 }
 
+const ThreadEventRecalled = "recalled"
+
+func (message ThreadMessage) IsRecalled() bool {
+	return message.Event && message.Kind == ThreadEventRecalled
+}
+
 // ThreadPerson is who wrote a message.
 type ThreadPerson struct {
 	ID     string `json:"id,omitempty"`

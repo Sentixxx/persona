@@ -81,6 +81,7 @@ func (c *Connector) Thread(ctx context.Context, thread, before string, limit int
 		if m.Deleted {
 			out.Text = ""
 			out.Format = ""
+			out.Kind = connectorwire.ThreadEventRecalled
 			out.Event = true
 		}
 		if m.ParentID != "" {

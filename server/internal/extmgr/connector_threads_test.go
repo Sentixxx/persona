@@ -126,6 +126,34 @@ func (c *avatarPageConnector) Thread(context.Context, string, string, int) (conn
 	return c.page, nil
 }
 
+func TestThreadPageForAppsIncludesRecalledMessages(t *testing.T) {
+	page := connector.ThreadPage{Messages: []connector.ThreadMessage{
+		{ID: "m1", Event: true, Kind: "recalled", Text: "withdrawn body"},
+		{ID: "m2", Text: "still here"},
+	}}
+	raw, err := json.Marshal(page)
+	if err != nil || !bytes.Contains(raw, []byte(`"kind":"recalled"`)) || bytes.Contains(raw, []byte(`"recalled":`)) {
+		t.Fatalf("unexpected plugin page: %s, %v", raw, err)
+	}
+	raw, err = json.Marshal(threadPageForApps("example", page))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var response struct {
+		Messages []map[string]any `json:"messages"`
+	}
+	if err := json.Unmarshal(raw, &response); err != nil || len(response.Messages) != 2 {
+		t.Fatalf("unexpected app page: %s, %v", raw, err)
+	}
+	recalled, live := response.Messages[0], response.Messages[1]
+	if recalled["id"] != "m1" || recalled["event"] != true || recalled["recalled"] != true || recalled["text"] != nil || recalled["kind"] != nil {
+		t.Fatalf("recalled message: %v", recalled)
+	}
+	if live["id"] != "m2" || live["text"] != "still here" || live["recalled"] != nil {
+		t.Fatalf("live message: %v", live)
+	}
+}
+
 func TestConnectorThreadAvatarURLs(t *testing.T) {
 	for _, source := range []string{"telegram", "github"} {
 		t.Run(source, func(t *testing.T) {

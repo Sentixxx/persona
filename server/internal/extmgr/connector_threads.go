@@ -264,7 +264,8 @@ type appThreadChat struct {
 
 type appThreadMessage struct {
 	connector.ThreadMessage
-	Sender appThreadPerson `json:"sender"`
+	Sender   appThreadPerson `json:"sender"`
+	Recalled bool            `json:"recalled,omitempty"`
 }
 
 type appThreadPage struct {
@@ -284,7 +285,11 @@ func threadPageForApps(source string, page connector.ThreadPage) appThreadPage {
 	}
 	messages := make([]appThreadMessage, len(page.Messages))
 	for i, m := range page.Messages {
-		messages[i] = appThreadMessage{ThreadMessage: m, Sender: person(m.Sender)}
+		recalled := m.IsRecalled()
+		if recalled {
+			m.Kind, m.Text, m.Format, m.Media = "", "", "", nil
+		}
+		messages[i] = appThreadMessage{ThreadMessage: m, Sender: person(m.Sender), Recalled: recalled}
 	}
 	return appThreadPage{ThreadPage: page, Chat: chat, Messages: messages}
 }
