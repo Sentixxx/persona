@@ -104,10 +104,11 @@ func (s *Service) toolHealthStrength(ctx context.Context, call assistantwire.Hea
 			}
 			var last any
 			if len(rows) > 0 {
-				day := rows[0].At.In(s.h.Location(ctx)).Format("2006-01-02")
+				loc := strengthLocation(s.h.Location(ctx))
+				day := rows[0].At.In(loc).Format("2006-01-02")
 				var sets []assistantwire.StrengthSet
 				for _, r := range rows {
-					if r.At.In(s.h.Location(ctx)).Format("2006-01-02") == day {
+					if r.At.In(loc).Format("2006-01-02") == day {
 						sets = append(sets, r)
 					}
 				}
@@ -214,8 +215,8 @@ func (s *Service) toolHealthStrength(ctx context.Context, call assistantwire.Hea
 		if days < 1 || days > 366 {
 			return "", errors.New("days must be 1 to 366")
 		}
-		now := time.Now().In(s.h.Location(ctx))
-		start := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location()).AddDate(0, 0, 1-days)
+		now := time.Now().In(strengthLocation(s.h.Location(ctx)))
+		start := strengthDayOffset(now, now.Location(), 1-days)
 		limit := 0
 		if a.ID == "" {
 			limit = 500
