@@ -27,6 +27,7 @@ vi.mock("../../lib/extension-slots", () => ({ useInboxItemPlace: () => undefined
 vi.mock("../../lib/translate", () => ({ useTranslatePrefs: () => ({ enabled: false }), hubTranslation: () => undefined, translatesChat: () => false, translatesMail: () => false, languageName: () => "" }));
 
 import type { InboxItem } from "../../lib/inbox";
+import { fileDownloadURL } from "../../lib/api";
 import { resetInboxForTests } from "../../lib/inbox";
 import { canExpand, type ChainEntry } from "../../lib/inbox-events";
 import { resetMailForTests } from "../../lib/mail";
@@ -67,6 +68,25 @@ afterEach(() => {
 
 const row = (id = "r1") => host.querySelector(`[data-chain-id="${id}"]`) as HTMLElement;
 const rowText = (id = "r1") => row(id).querySelector("button span.truncate")?.textContent;
+
+it("opens assistant report links on the source machine from the Inbox item", async () => {
+  const post: InboxItem = {
+    ...item([]), id: "assistant:report", source: "assistant", kind: "assistant_post",
+    summary: "Daily report", body: "[Daily report](/tmp/daily.html)", connector: { thread: "m1/report-session" },
+  };
+  const reportHref = async (patch: Partial<InboxItem>) => {
+    await act(async () => root.render(<EventBody item={{ ...post, ...patch }} onSource={() => {}} />));
+    return host.querySelector("[data-event-text] a")?.getAttribute("href");
+  };
+  const report = (machine: string) => fileDownloadURL(machine, "/tmp/daily.html", undefined, { inline: true });
+  expect(await reportHref({})).toBe(report("m1"));
+  const agent = { machine_id: "m3", session_id: "s3", state: "idle" };
+  expect(await reportHref({ agent, handling: { owner: "manager", state: "looking", machine_id: "m2", session_id: "s2" } })).toBe(report("m2"));
+  expect(await reportHref({ agent })).toBe(report("m3"));
+  expect(await reportHref({ connector: undefined, chain: [
+    { id: "link", kind: "session", text: "Conversation", link: { type: "session", machine_id: "m4", session_id: "s4" } },
+  ] })).toBe(report("m4"));
+});
 
 describe("收件箱事件：助手说的步骤", () => {
   it("a new hub's reported step draws the tag and its own words, not the text written for older apps", () => {
