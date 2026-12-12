@@ -192,6 +192,9 @@ func (h *Hub) startConversationOnce() http.HandlerFunc {
 		if !h.checkAssistantStartServiceTier(w, r, id) {
 			return
 		}
+		if h.archiveManagerHas(id, assistantwire.CapabilityAssistantStartOpID) == http.StatusOK {
+			r = withAssistantStartOpID(r)
+		}
 		receipt(w, r)
 	}
 }
