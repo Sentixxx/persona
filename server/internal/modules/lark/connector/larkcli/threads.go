@@ -27,6 +27,9 @@ func (c *Connector) Thread(ctx context.Context, thread, before string, limit int
 	if limit <= 0 || limit > connectorwire.ThreadMost {
 		limit = connectorwire.ThreadMost
 	}
+	if _, err := c.threadVisibility(chatID); err != nil {
+		return connectorwire.ThreadPage{}, err
+	}
 	auth, err := c.runner.AuthStatus(ctx)
 	if err != nil {
 		return connectorwire.ThreadPage{}, conversationError(err)
@@ -34,16 +37,60 @@ func (c *Connector) Thread(ctx context.Context, thread, before string, limit int
 	if !auth.LoggedIn || auth.Expired {
 		return connectorwire.ThreadPage{}, conversationError(&adapter.Error{Kind: adapter.KindNotLoggedIn})
 	}
-	// The chat's own record is read beside the messages: a first open waits for one of the two reads, not both.
-	record := make(chan chatRecord, 1)
-	go func() { record <- c.conversationChat(ctx, chatID) }()
+	policy, err := c.threadVisibility(chatID)
+	if err != nil {
+		return connectorwire.ThreadPage{}, err
+	}
+	var (
+		record       chan chatRecord
+		preflightRec chatRecord
+	)
+	if policy.direct {
+		rec, ok := c.preflightThreadGroupChat(ctx, chatID)
+		if !ok {
+			return connectorwire.ThreadPage{}, threadVisibilityDeniedError()
+		}
+		preflightRec = rec
+	} else {
+		// The chat's own record is read beside the messages: a first open waits for one of the two reads, not both.
+		record = make(chan chatRecord, 1)
+		go func() { record <- c.conversationChat(ctx, chatID) }()
+	}
 	source, err := c.runner.ListMessages(ctx, chatID, topic, before, limit)
 	if err != nil {
 		return connectorwire.ThreadPage{}, conversationError(err)
 	}
+	r := preflightRec
+	if record != nil {
+		r = <-record
+	}
+	// Re-read visibility controls after ListMessages and GetChat complete so a
+	// concurrent exclusion or direct-chat update closes the TOCTOU window.
+	policy, err = c.threadVisibility(chatID)
+	if err != nil {
+		return connectorwire.ThreadPage{}, err
+	}
+	if policy.direct && r.kind != "group" {
+		return connectorwire.ThreadPage{}, threadVisibilityDeniedError()
+	}
+	if policy.enabled && topic != "" && len(source.Messages) == 0 && source.HasMore {
+		return connectorwire.ThreadPage{}, threadVisibilityDeniedError()
+	}
 	page := connectorwire.ThreadPage{Chat: connectorwire.ThreadChat{ID: thread, Kind: ""}, Messages: []connectorwire.ThreadMessage{}}
 	seen := make(map[string]bool, len(source.Messages))
 	for _, m := range source.Messages {
+		if policy.enabled {
+			if topic != "" && threadMessageChatID(m) != chatID {
+				return connectorwire.ThreadPage{}, threadVisibilityDeniedError()
+			}
+			if (m.ChatID == "" || m.ChatID == chatID) &&
+				(m.ChatType != "" || m.ChatMode != "" || m.IsGroup != adapter.ChatGroupUnspecified) {
+				direct, known, consistent := replyDirectChatType(m.ChatType, m.ChatMode, m.IsGroup)
+				if !consistent || (policy.direct && (!known || direct)) {
+					return connectorwire.ThreadPage{}, threadVisibilityDeniedError()
+				}
+			}
+		}
 		if m.MessageID == "" || seen[m.MessageID] {
 			continue
 		}
@@ -92,9 +139,11 @@ func (c *Connector) Thread(ctx context.Context, thread, before string, limit int
 	if source.HasMore {
 		page.Before = source.PageToken
 	}
-	r := <-record
 	page.Chat.Kind = cmp.Or(page.Chat.Kind, r.kind)
 	page.Chat.Name = cmp.Or(page.Chat.Name, r.name)
+	if policy.direct && page.Chat.Kind != "group" {
+		return connectorwire.ThreadPage{}, threadVisibilityDeniedError()
+	}
 	if page.Chat.Kind == "dm" && page.Chat.Name == "" {
 		// A direct chat's record has no name: it is the other person's, as the item's title is.
 		for _, m := range page.Messages {
@@ -105,6 +154,89 @@ func (c *Connector) Thread(ctx context.Context, thread, before string, limit int
 		}
 	}
 	return page, nil
+}
+
+func threadVisibilityDeniedError() error {
+	return &rpc.Error{Code: "no_permission", Message: errReplyVisibilityDenied.Error()}
+}
+
+type threadPolicy struct {
+	enabled bool
+	direct  bool
+}
+
+func (c *Connector) threadVisibility(chatID string) (threadPolicy, error) {
+	chatID = strings.TrimSpace(chatID)
+	c.inboxMu.Lock()
+	defer c.inboxMu.Unlock()
+	direct := c.inboxExcludeDirectChats || c.managedInboxExcludeDirectChats
+	enabled := direct || len(c.inboxExcludeChats) > 0 || len(c.managedInboxExcludeChats) > 0
+	_, listed := c.inboxExcludeChats[chatID]
+	_, managed := c.managedInboxExcludeChats[chatID]
+	if c.managedInboxVisibilityInvalid || listed || managed || (enabled && chatID == "") {
+		return threadPolicy{}, threadVisibilityDeniedError()
+	}
+	return threadPolicy{enabled: enabled, direct: direct}, nil
+}
+
+func replyDirectChatType(chatType, chatMode string, isGroup adapter.ChatGroupFlag) (direct, known, consistent bool) {
+	direct, known = directChatType(chatType, chatMode)
+	if isGroup == adapter.ChatGroupUnspecified {
+		return direct, known, true
+	}
+	group, specified := isGroup.Bool()
+	if !specified || (known && direct == group) {
+		return false, false, false
+	}
+	return !group, true, true
+}
+
+func threadMessageChatID(m adapter.Message) string {
+	id := strings.TrimSpace(m.ChatID)
+	linkChat := ""
+	if link, err := url.Parse(m.MessageAppLink); err == nil && link.Scheme == "https" && link.User == nil &&
+		(link.Host == "applink.feishu.cn" || link.Host == "applink.larksuite.com") &&
+		isSourceAppLinkPath(link.Path) {
+		linkChat = strings.TrimSpace(link.Query().Get("open_chat_id"))
+	}
+	if id != "" && linkChat != "" && id != linkChat {
+		return ""
+	}
+	return cmp.Or(id, linkChat)
+}
+
+func (c *Connector) preflightThreadGroupChat(ctx context.Context, chatID string) (chatRecord, bool) {
+	now := c.currentTime()
+	c.recordsMu.Lock()
+	r, ok := c.chatRecords[chatID]
+	c.recordsMu.Unlock()
+	if ok && now.Before(r.until) && r.kind != "" {
+		return r, r.kind == "group"
+	}
+	chat, err := c.runner.GetChat(ctx, chatID)
+	if err != nil {
+		return chatRecord{}, false
+	}
+	direct, known, consistent := replyDirectChatType(chat.ChatType, chat.ChatMode, chat.IsGroup)
+	if !consistent || !known {
+		return chatRecord{}, false
+	}
+	kind := "group"
+	if direct {
+		kind = "dm"
+	}
+	rec := chatRecord{
+		kind:  kind,
+		name:  strings.TrimSpace(chat.Name),
+		until: now.Add(chatRecordKeep),
+	}
+	c.recordsMu.Lock()
+	if c.chatRecords == nil {
+		c.chatRecords = map[string]chatRecord{}
+	}
+	c.chatRecords[chatID] = rec
+	c.recordsMu.Unlock()
+	return rec, !direct
 }
 
 // chatRecord is what a chat's own record says of it: its kind as a conversation page has it ("dm", "group"; "" when
@@ -134,7 +266,7 @@ func (c *Connector) conversationChat(ctx context.Context, chatID string) chatRec
 	}
 	r = chatRecord{until: now.Add(chatRecordRetry)}
 	if chat, err := c.runner.GetChat(ctx, chatID); err == nil {
-		if direct, known := directChatType(chat.ChatType, chat.ChatMode); known {
+		if direct, known, consistent := replyDirectChatType(chat.ChatType, chat.ChatMode, chat.IsGroup); consistent && known {
 			if direct {
 				r.kind = "dm"
 			} else {
