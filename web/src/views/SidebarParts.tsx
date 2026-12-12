@@ -11,7 +11,7 @@ import { agentKey } from "../lib/pins";
 import { enabledNavItems, useModuleStates } from "../core/module-host";
 import { NAV_PAGES, extensionNavKey, sidebarActiveKey, sidebarRoute } from "../lib/persona-nav";
 import { handoffFrom, sidebarPageOf } from "../lib/handoff";
-import { arrangeSections, useSidebarPrefs } from "../lib/sidebar-pages";
+import { arrangeSections, useSidebarPrefs } from "../lib/sidebar-layout";
 import { useStartPageCheck } from "../lib/start-page";
 import { useExtensionSlot } from "../lib/extension-slots";
 import { toneOf } from "../lib/extension-ui-presentation";
