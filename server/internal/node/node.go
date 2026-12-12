@@ -2986,12 +2986,13 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			ID            string           `json:"id"`
 			CreatedAt     time.Time        `json:"created_at"`
 			WaitUntilIdle bool             `json:"wait_until_idle"`
+			AllowNative   bool             `json:"allow_native_question"`
 			Resolution    proto.Resolution `json:"resolution"`
 		}
 		if err := json.Unmarshal(params, &a); err != nil {
 			return nil, err
 		}
-		return ok(n.codexAnswerAtMode(ctx, p.SessionID, a.ID, a.CreatedAt, a.Resolution, a.WaitUntilIdle))
+		return ok(n.codexAnswerAtDelivery(ctx, p.SessionID, a.ID, a.CreatedAt, a.Resolution, a.WaitUntilIdle, a.AllowNative))
 	case "assistant.permissions.reset":
 		restart, err := n.resetAssistantPermissions(ctx, p.SessionID)
 		return map[string]any{"ok": err == nil, "restart_required": restart}, err

@@ -391,10 +391,27 @@ func (d *DB) LateAnswer(ctx context.Context, id string, answers map[string]strin
 
 // InteractionRecord is a past interaction with its outcome.
 type InteractionRecord struct {
-	Interaction proto.Interaction `json:"interaction"`
-	Status      string            `json:"status"`
-	Resolution  *proto.Resolution `json:"resolution,omitempty"`
-	ResolvedAt  *time.Time        `json:"resolved_at,omitempty"`
+	CodexIntent *CodexQuestionIntent `json:"-"`
+	Interaction proto.Interaction    `json:"interaction"`
+	Status      string               `json:"status"`
+	Resolution  *proto.Resolution    `json:"resolution,omitempty"`
+	ResolvedAt  *time.Time           `json:"resolved_at,omitempty"`
+}
+
+func (rec *InteractionRecord) decodePayload(payload []byte) error {
+	if err := json.Unmarshal(payload, &rec.Interaction); err != nil {
+		return err
+	}
+	if rec.Interaction.IsNativeCodexQuestion() {
+		var metadata struct {
+			Intent *CodexQuestionIntent `json:"codex_question_intent"`
+		}
+		if err := json.Unmarshal(payload, &metadata); err != nil {
+			return err
+		}
+		rec.CodexIntent = metadata.Intent
+	}
+	return nil
 }
 
 // The statements of Interactions, one per combination of filters. The single statement they replace matched an
@@ -442,7 +459,7 @@ func (d *DB) Interactions(ctx context.Context, machine, session string, limit in
 		if err := r.Scan(&payload, &rec.Status, &res, &rec.ResolvedAt); err != nil {
 			return rec, err
 		}
-		if err := json.Unmarshal(payload, &rec.Interaction); err != nil {
+		if err := rec.decodePayload(payload); err != nil {
 			return rec, err
 		}
 		if len(res) > 0 {
@@ -525,7 +542,7 @@ func (d *DB) InteractionsPage(ctx context.Context, q InteractionQuery) (Interact
 		if err := r.Scan(&payload, &rec.Status, &res, &rec.ResolvedAt, &lastAt, &lastID); err != nil {
 			return rec, err
 		}
-		if err := json.Unmarshal(payload, &rec.Interaction); err != nil {
+		if err := rec.decodePayload(payload); err != nil {
 			return rec, err
 		}
 		if len(res) > 0 {
@@ -557,7 +574,7 @@ func (d *DB) InteractionRecord(ctx context.Context, id string) (*InteractionReco
 	if err != nil {
 		return nil, err
 	}
-	if err := json.Unmarshal(payload, &rec.Interaction); err != nil {
+	if err := rec.decodePayload(payload); err != nil {
 		return nil, err
 	}
 	if len(res) > 0 {
@@ -572,7 +589,8 @@ func (d *DB) InteractionRecord(ctx context.Context, id string) (*InteractionReco
 // The startup statements of ExpireStaleInteractions. Both must stay answerable from the interactions_pending
 // partial index (migration 0393); TestPendingInteractionsIndexed checks the plans of these exact constants.
 const (
-	resumableAtStartupSQL = `(payload->>'resumable')::boolean IS TRUE
+	resumableAtStartupSQL = `((payload->>'resumable')::boolean IS TRUE OR
+        (kind='question' AND payload->>'agent'='codex' AND payload->>'tool_name'='request_user_input_async' AND payload ? 'native_question_indices'))
 		AND ((payload->>'expires_at')::timestamptz > now()
 			OR ((payload->>'owner_proposal')::boolean IS TRUE AND (payload->>'no_expiry')::boolean IS TRUE))`
 	resumablePendingSQL = `SELECT payload FROM interactions WHERE status = 'pending' AND ` + resumableAtStartupSQL

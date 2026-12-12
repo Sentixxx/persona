@@ -184,6 +184,13 @@ describe("startupMatcher", () => {
     expect(configured("lib-new-agent.start_refused")).toBe(false);
     expect(configured("terminal-full.cmd_terminal_mode")).toBe(false);
     for (const key of [
+      "chat-cardblocked.question_submitted",
+      "chat-cardblocked.question_awaiting_receipt",
+      "chat-interactions.always_scope_commands",
+      "chat-interactions.always_scope_directory",
+      "chat-interactions.always_scope_named",
+      "chat-interactions.always_scope_saved",
+      "chat-interactions.always_scope_tool",
       "chat-interactions.reason_deny_submit",
       "chat-interactions.reason_blocks_allow",
       "chat-interactions.clear_deny_note",

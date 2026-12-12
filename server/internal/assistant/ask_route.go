@@ -1141,7 +1141,7 @@ func appendEscalationHop(ix *proto.Interaction, from, to, machine string, d prot
 func (s *Service) escalateStandaloneAsk(ctx context.Context, self, id string, d proto.Delegate, esc escalation) (string, error) {
 	s.fleet.mu.Lock()
 	p := s.fleet.interactions[id]
-	if self == "" || p == nil || p.claimed || p.told || p.answerDelivery != "" || p.route == nil || !time.Now().Before(p.ix.ExpiresAt) ||
+	if self == "" || p == nil || p.claimed || p.told || !p.answerDelivery.IsOpen() || p.route == nil || !time.Now().Before(p.ix.ExpiresAt) ||
 		s.sameSupervisor(p.ix.SessionID, self) || !s.sameSupervisor(p.route.at(), self) {
 		s.fleet.mu.Unlock()
 		return "", fmt.Errorf("interaction %s is not a pending card held by you", id)
@@ -1159,7 +1159,7 @@ func (s *Service) escalateStandaloneAsk(ctx context.Context, self, id string, d 
 		now := time.Now()
 		s.fleet.mu.Lock()
 		p = s.fleet.interactions[id]
-		if p == nil || p.claimed || p.told || p.answerDelivery != "" || p.route == nil || !now.Before(p.ix.ExpiresAt) ||
+		if p == nil || p.claimed || p.told || !p.answerDelivery.IsOpen() || p.route == nil || !now.Before(p.ix.ExpiresAt) ||
 			!p.route.held.Equal(heldAt) || !s.sameSupervisor(p.route.at(), self) {
 			s.fleet.mu.Unlock()
 			return "", fmt.Errorf("interaction %s is not a pending card held by you", id)
@@ -1227,7 +1227,7 @@ func (s *Service) escalateStandaloneAsk(ctx context.Context, self, id string, d 
 
 	s.fleet.mu.Lock()
 	p = s.fleet.interactions[id]
-	if p == nil || p.claimed || p.told || p.answerDelivery != "" || p.route == nil || !time.Now().Before(p.ix.ExpiresAt) ||
+	if p == nil || p.claimed || p.told || !p.answerDelivery.IsOpen() || p.route == nil || !time.Now().Before(p.ix.ExpiresAt) ||
 		!p.route.held.Equal(heldAt) || !s.sameSupervisor(p.route.at(), self) {
 		s.fleet.mu.Unlock()
 		return "", fmt.Errorf("interaction %s is not a pending card held by you", id)

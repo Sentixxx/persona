@@ -226,6 +226,14 @@ func ReadCodex(screen string) CodexScreen {
 	return CodexScreen{}
 }
 
+func CodexHooksReview(text string) bool {
+	if !strings.Contains(text, "Hooks need review") || ReadCodex(text).View != CodexDialog {
+		return false
+	}
+	dialog := ParseDialog(text)
+	return dialog != nil && len(dialog.Options) == 3 && dialog.Options[0].Label == "Review hooks" && dialog.Options[1].Label == "Trust all and continue" && strings.HasPrefix(dialog.Options[2].Label, "Continue without trusting")
+}
+
 // lastText is the last n non-blank lines, joined in order.
 func lastText(lines []string, n int) string {
 	var out []string

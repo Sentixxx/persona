@@ -99,7 +99,7 @@ func (s *Service) openForAnswer(id string) (proto.Interaction, bool) {
 	s.fleet.mu.Lock()
 	defer s.fleet.mu.Unlock()
 	p := s.fleet.interactions[id]
-	if p == nil || p.claimed || p.persisting != nil || p.answerDelivery != "" {
+	if p == nil || p.claimed || p.persisting != nil || !p.answerDelivery.IsOpen() {
 		return proto.Interaction{}, false
 	}
 	return p.displayInteraction(), true

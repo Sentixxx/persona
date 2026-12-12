@@ -362,6 +362,18 @@ func TestChannelAnswerDeletedOnResolveOK(t *testing.T) {
 	}
 }
 
+func TestChannelAnswerWaitsForCodexReceipt(t *testing.T) {
+	ix := proto.Interaction{ID: "codex-queued", Kind: proto.IxQuestion, Questions: []proto.Question{{Question: "Which city?"}}}
+	service, hub, notes, resolves := newTextAskServiceWithResolve(t, func(json.RawMessage) (any, error) {
+		return map[string]any{"ok": true, "status": "queued"}, nil
+	}, ix)
+	service.channelReceive("examplechat", channel.Message{ID: "msg", Text: "Osaka"}, "")
+	waiting := i18n.T(i18n.Lang("zh-Hans"), "assistant-codex_delivery.awaiting_receipt")
+	if len(*resolves) != 1 || !strings.Contains(noteTexts(notes), waiting) || sendOnceText(hub) != "" || askInState(service, ix.ID) != nil {
+		t.Fatalf("queued resolution: %v, notes: %v, forwarded: %q", *resolves, *notes, sendOnceText(hub))
+	}
+}
+
 func TestChannelAnswerStaleOccurrenceCannotResolveReplacement(t *testing.T) {
 	firstAt := time.Date(2026, 11, 24, 10, 0, 0, 123456789, time.UTC)
 	replacementAt := firstAt.Add(time.Second)

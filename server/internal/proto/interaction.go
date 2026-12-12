@@ -118,6 +118,13 @@ type GatedCommandSummary struct {
 }
 
 type Interaction struct {
+	TerminalOnly              bool            `json:"terminal_only,omitempty"`
+	NodeQuestionID            CodexQuestionID `json:"node_question_id,omitempty"` // hub-assigned original id when two machines report the same native card
+	NativeQuestionIndices     []int           `json:"native_question_indices,omitempty"`
+	QuestionSourceUnavailable bool            `json:"question_source_unavailable,omitempty"`
+	CanAnswerWorking          bool            `json:"can_answer_working,omitempty"`
+	CanInterruptAnswer        bool            `json:"-"`
+	AnswerWaitReason          string          `json:"answer_wait_reason,omitempty"`
 	// CanQueueAnswer is advertised by a node that can defer a terminal question without typing.
 	CanQueueAnswer bool `json:"can_queue_answer,omitempty"`
 	// NoWait: no call waits on this card's answer, so its agent is not blocked on it (an ask_user asked with wait false,

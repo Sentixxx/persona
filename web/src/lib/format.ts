@@ -40,31 +40,41 @@ export function isStoppedAgent(s: Session | undefined): boolean {
   return Boolean(c && c.read === true && c.terminal === true && !c.send);
 }
 
-/** Question cards delivered via session.send rather than an approval hook can be answered whenever the session allows
- *  sending messages (e.g. claude_cli / claude_bg / codex_history with send: true, approve: false). */
-function isMessageAnsweredQuestion(ix: Partial<Pick<Interaction, "kind" | "tool_name">>): boolean {
-  return ix.kind === "question" && (ix.tool_name === "persona_triage" || ix.tool_name === "request_user_input_async");
+export function answerSubmitted(ix: Pick<Interaction, "answer_delivery">): boolean {
+  return ix.answer_delivery === "queued" || ix.answer_delivery === "unconfirmed";
 }
 
-/** A script request explicitly outside a session has no session-source approval
- *  policy. A nonempty session id still requires its real session metadata. */
-export function interactionCanAnswer(
-  ix: Pick<Interaction, "session_id"> & Partial<Pick<Interaction, "kind" | "tool_name">>,
-  session: Session | undefined,
-): boolean {
-  if (ix.session_id === "") return true;
-  if (sessionCan(session, "approve")) return true;
-  return isMessageAnsweredQuestion(ix) && sessionCan(session, "send");
+export function needsAnswer(ix: Pick<Interaction, "answer_delivery" | "question_source_unavailable">): boolean {
+  return !ix.question_source_unavailable && !answerSubmitted(ix);
+}
+
+type AnswerTarget = Pick<Interaction, "session_id"> & Partial<Pick<Interaction,
+  "machine_id" | "kind" | "agent" | "tool_name" | "questions" | "terminal_only" | "question_source_unavailable">>;
+
+export function isNativeCodexQuestion(ix: AnswerTarget): boolean {
+  return ix.kind === "question" && ix.agent === "codex" && ix.tool_name === "request_user_input_async";
+}
+
+/** Desktop Codex can receive an async answer through its message route even when it has no approval channel. */
+export function interactionCanAnswer(ix: AnswerTarget, session: Session | undefined): boolean {
+  if (ix.terminal_only || ix.question_source_unavailable) return false;
+  if (isNativeCodexQuestion(ix)) {
+    if (!session || !ix.session_id || ix.machine_id !== session.machine_id || ix.session_id !== session.session_id) return false;
+    if (session.is_subagent || session.parent_thread_id || session.source_kind === "identity_conflict") return false;
+    return sessionCan(session, "approve") || Boolean(ix.questions?.length && session.capabilities?.answer_questions && sessionCan(session, "send"));
+  }
+  if (ix.session_id === "" || sessionCan(session, "approve")) return true;
+  if (ix.kind !== "question" || !sessionCan(session, "send")) return false;
+  return ix.tool_name === "persona_triage" || (ix.tool_name === "request_user_input_async" &&
+    session?.source_kind !== "codex_history" && session?.source_kind !== "codex_app_server");
 }
 
 /** Why this page can't answer a card (#7497), as iOS (#6868) and Android (`approvalBlockedReason`) say it: null when it
  *  can; "attach" when linking the session live would let it (a Codex thread Persona hasn't joined yet); else "computer",
  *  an unknown session included. */
-export function answerBlock(
-  ix: Pick<Interaction, "session_id"> & Partial<Pick<Interaction, "kind" | "tool_name">>,
-  session: Session | undefined,
-): "attach" | "computer" | null {
+export function answerBlock(ix: AnswerTarget, session: Session | undefined): "attach" | "computer" | null {
   if (interactionCanAnswer(ix, session)) return null;
+  if (ix.terminal_only || ix.question_source_unavailable) return "computer";
   return sessionCan(session, "attach") ? "attach" : "computer";
 }
 

@@ -19,7 +19,7 @@ import type { Interaction } from "../../lib/types";
 import type { TurnAsk } from "../../lib/turn-asks";
 import { defaults, elicitationDraft, elicitationResolution, elicitationSource, fields, numberInputMode, saveElicitationDraft, urlHost, urlTarget, validate, type ElicitationAction, type Field, type Values } from "../../lib/elicitation";
 import { answerLines } from "../../lib/answered";
-import { answerBlock, interactionCanAnswer, sessionTitle } from "../../lib/format";
+import { answerBlock, answerSubmitted, interactionCanAnswer, isNativeCodexQuestion, sessionTitle } from "../../lib/format";
 import { modeTitle, PERMISSION_MODE_IDS } from "../../lib/session-actions";
 import { interactionAsk } from "../../lib/inbox";
 import { plainMarkdown } from "../../lib/plain-markdown";
@@ -1622,7 +1622,10 @@ export function InteractionCard({ ix }: { ix: Interaction }) {
   useOwnerCardSeen(ix, !held);
   const renderer = useCardRenderer(ix.kind);
   const decision = useContext(DecisionCardContext);
-  const card = held ? <SupervisorHeldCard key={ix.id} ix={ix} />
+  const submittedQuestion = isNativeCodexQuestion(ix) && answerSubmitted(ix);
+  const card = submittedQuestion ? (
+    <Suspense fallback={ix.questions?.[0]?.question}><CardBlockedLine ix={ix} line={line} /></Suspense>
+  ) : held ? <SupervisorHeldCard key={ix.id} ix={ix} />
     : isSessionReview(ix) ? <SessionReviewCard key={ix.id} ix={ix} />
     : ix.kind === "question" && ix.tool_name === "persona_tool_loop" ? <ToolLoopCard key={ix.id} ix={ix} />
     : ix.kind === "question" ? <QuestionCard key={decision ? JSON.stringify(ix.questions ?? []) : undefined} ix={ix} canApprove={canApprove} />
@@ -1657,8 +1660,8 @@ export function InteractionCard({ ix }: { ix: Interaction }) {
               <fieldset disabled={disabled} className={canApprove ? "contents" : undefined}>{card}</fieldset>
             </DecisionCardContext.Provider>
             {/* a manager work card still takes its local defer and dismiss here: no "can't answer here" line */}
-            {block && !managerWork && !held && <Suspense fallback={null}><CardBlockedLine ix={ix} block={block} /></Suspense>}
-            {!held && underCard.line?.(canApprove ? ix : { ...ix, disabled: true })}
+            {block && !pending && !managerWork && !held && <Suspense fallback={null}><CardBlockedLine ix={ix} block={block} /></Suspense>}
+            {!held && !submittedQuestion && underCard.line?.(canApprove ? ix : { ...ix, disabled: true })}
             </CardAbout.Provider>
           </AskedFrom.Provider>
         </SendingAnswer.Provider>

@@ -67,6 +67,10 @@ func (n *Node) deliverCodexQuestion(ctx context.Context, session string, card *c
 		tail.asks.ExpectReply("")
 		tail.mu.Unlock()
 	}()
+	row, known := n.nativeQuestionRow(ctx, session)
+	if !known || row.PaneID != card.pane || !n.nativeQuestionVisible(row, n.ownPersonaOf) {
+		return refusal(proto.CodexAnswerGone, "This session is no longer available.", nil)
+	}
 	if joined {
 		err = n.sendCodex(ctx, session, msg, nil)
 	} else {
@@ -101,6 +105,10 @@ func (n *Node) deliverCodexQuestion(ctx context.Context, session string, card *c
 		case <-tick.C:
 		}
 	}
+}
+
+func codexAnswerWaiting(message, reason string) error {
+	return refusal(proto.CodexAnswerBusy, message, map[string]any{"reason": reason})
 }
 
 func hasCodexQuestion(open []transcript.CodexAsk, card *codexCard) bool {

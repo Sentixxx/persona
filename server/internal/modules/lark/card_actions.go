@@ -470,6 +470,9 @@ func (s core) answerFromCard(ctx context.Context, a *botcard.CardAction, action 
 	default:
 		return toast("error", i18n.T(l, "assistant-feishu_cards.unknown_action"))
 	}
+	if ix.CanQueueAnswer && ix.Kind == proto.IxQuestion && !r.Dismiss {
+		return s.submitQuestionFromCard(ctx, ix, r, action, feishuTarget{ChatID: strings.TrimSpace(a.Context.ChatID)}, a.Context.MessageID)
+	}
 	// This card is closed by the answer below, not again when the interaction ends.
 	// The occurrence check makes the optimistic removal a compare-and-swap: a
 	// replacement announced after the lookup must stay answerable.
@@ -489,8 +492,8 @@ func (s core) answerFromCard(ctx context.Context, a *botcard.CardAction, action 
 	go func() {
 		rctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
-		ok, err := s.h.ResolveInteractionAt(rctx, id, r, action, expected)
-		done <- outcome{ok, err}
+		receipt, err := s.h.ResolveInteractionAt(rctx, id, r, action, expected)
+		done <- outcome{receipt.OK, err}
 	}()
 	select {
 	case o := <-done:
@@ -545,6 +548,57 @@ func (s core) answerFromCard(ctx context.Context, a *botcard.CardAction, action 
 // differentBotCardOccurrence distinguishes two occurrence-bearing cards under
 // one runtime ID. A zero timestamp is the legacy ID-only form and retains its
 // old behavior; newly written ledger entries always carry the timestamp.
+func (s core) submitQuestionFromCard(ctx context.Context, ix proto.Interaction, resolution proto.Resolution, action string, target feishuTarget, messageID string) *botcard.CardResponse {
+	base := context.WithoutCancel(ctx)
+	done := make(chan *botcard.CardResponse)
+	returned := make(chan struct{})
+	defer close(returned)
+	s.t.workers.Add(1)
+	go func() {
+		defer s.t.workers.Done()
+		call, cancel := context.WithTimeout(base, 2*time.Minute)
+		defer cancel()
+		response := s.submitQueueableQuestion(call, ix, resolution, action)
+		select {
+		case done <- response:
+		case <-returned:
+			if response != nil && response.Toast != nil && response.Toast.Type == "error" && messageID != "" {
+				note, stop := context.WithTimeout(base, 15*time.Second)
+				defer stop()
+				s.botNoteTo(note, target, messageID, response.Toast.Content)
+			}
+		}
+	}()
+	timer := time.NewTimer(s.timing("card_answer_wait"))
+	defer timer.Stop()
+	select {
+	case response := <-done:
+		return response
+	case <-ctx.Done():
+	case <-timer.C:
+	}
+	return toast("info", i18n.T(s.botLang(ctx), "assistant-feishu_cards.working_on_it"))
+}
+
+func (s core) submitQueueableQuestion(ctx context.Context, ix proto.Interaction, resolution proto.Resolution, action string) *botcard.CardResponse {
+	lang := s.botLang(ctx)
+	var occurrence *time.Time
+	if !ix.CreatedAt.IsZero() {
+		occurrence = &ix.CreatedAt
+	}
+	receipt, err := s.h.ResolveInteractionAt(ctx, ix.ID, resolution, action, occurrence)
+	switch {
+	case err != nil:
+		return toast("error", i18n.T(lang, "assistant-channels_plugin.answer_not_sent", i18n.Args{"error": clip(oneLine(err.Error()), 120)}))
+	case !receipt.OK:
+		return toast("info", s.h.EndedText(lang, string(receipt.Status), "assistant-feishu_cards.already_handled"))
+	case receipt.Status == assistantwire.InteractionResolveStatusQueued:
+		return toast("info", i18n.T(lang, "assistant-codex_delivery.awaiting_receipt"))
+	default:
+		return toast("success", s.h.ResolutionText(lang, ix, resolution))
+	}
+}
+
 func differentBotCardOccurrence(a, b proto.Interaction) bool {
 	return !a.CreatedAt.IsZero() && !b.CreatedAt.IsZero() &&
 		(!a.CreatedAt.Equal(b.CreatedAt) || a.MachineID != b.MachineID || a.SessionID != b.SessionID)

@@ -108,6 +108,19 @@ describe("an answer on its way", () => {
     expect(host.querySelector("fieldset[disabled]")).toBeTruthy();
   });
 
+  it.each(["queued", "unconfirmed"] as const)("shows the submitted Codex question without proposing another answer (%s)", async (delivery) => {
+    const ix: Interaction = { ...permission, kind: "question", agent: "codex", tool_name: "request_user_input_async",
+      questions: [{ question: "Which color?", multi_select: false, options: [{ label: "Green" }] }],
+      native_question_indices: [0], answer_delivery: delivery, delegating: true };
+    await act(async () => root.render(<InteractionCard ix={ix} />));
+    expect(host.textContent).toContain("Which color?");
+    expect(host.textContent).toContain(t("chat-cardblocked.question_submitted"));
+    expect(host.querySelector("[data-card-pending]")?.textContent).toBe(t(delivery === "queued" ? "chat-interactions.answer_queued" : "chat-cardblocked.question_awaiting_receipt"));
+    expect(host.textContent).not.toContain(t("chat-interactions.single_choice_hint"));
+    expect(host.textContent).not.toContain(t("chat-delegate.looking_hint"));
+    expect(host.querySelector("input, button[aria-pressed], [data-card-answer]")).toBeNull();
+  });
+
   it("blocks QuestionCard global digit shortcuts across a remount while an offline answer is pending", async () => {
     const question = {
       id: "q_pending", machine_id: "m", session_id: "s", kind: "question", tool_name: "AskUserQuestion",
