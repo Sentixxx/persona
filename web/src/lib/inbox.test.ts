@@ -293,6 +293,9 @@ describe("小工具", () => {
     expect(shortTime(new Date(2026, 6, 1, 12, 0).toISOString(), now)).toBe("7月1日");
     expect(shortTime(new Date(2025, 0, 2, 12, 0).toISOString(), now)).toBe("2025-01-02");
     expect(shortTime("0001-01-01T00:00:00Z", now)).toBe("");
+    expect(shortTime("2001-01-01T00:00:00Z", now)).toBe("");
+    expect(shortTime("2019-12-31T23:59:59Z", now)).toBe("");
+    expect(shortTime("2099-01-01T00:00:00Z", now)).toBe("");
     expect(shortTime(undefined, now)).toBe("");
   });
 });

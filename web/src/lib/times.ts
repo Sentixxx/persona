@@ -3,6 +3,10 @@ export function timeOrNaN(at?: string | null): number {
   return at ? Date.parse(at) : NaN;
 }
 
+export function isMeaningfulTime(ms: number, now: number): boolean {
+  return ms >= Date.UTC(2020, 0, 1) && ms <= now + 86_400_000;
+}
+
 /** The same time with 0 for none or one that does not parse. The hub's times are not fixed-width (Go
  * drops a fraction's trailing zeros: `…:05.12Z` and `…:05.123Z`) and may carry an offset (`+08:00`), so they are
  * compared as times, never as strings. */

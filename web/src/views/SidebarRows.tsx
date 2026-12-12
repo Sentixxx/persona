@@ -506,11 +506,12 @@ export const SessionRow = memo(function SessionRow({ s: row, k, reg, hover, acti
     go(to)(e);
   }, [row, go, to]);
   // what sits at the row's end steps aside for the hover ⋯; the open row leaves room for its ⋯ instead
-  const aside = active ? undefined : "group-hover/row:invisible";
+  const onHover = active ? undefined : "group-hover/row:invisible";
+  const aside = cx(onHover, "@max-[264px]:hidden");
   // A 常驻 row's counts stay on screen while the ⋯ fades in beside them (#6214).
-  const hintAside = keepTrailing ? undefined : aside;
+  const hintAside = keepTrailing ? "@max-[264px]:hidden" : aside;
   // Behind a prefix or beside a lead's full hint, the title keeps room for a few characters: secondary text gives way first.
-  const titleMin = prefix || (hintFull && tail) ? ROW_TITLE_MIN : "min-w-0";
+  const titleMin = ROW_TITLE_MIN;
   // The tab's name gives way before the session title does.
   const titleFirst = tail ? "basis-auto" : undefined;
   // one ref per key, so letting go takes out only this row's entry (keyedRefs)
@@ -679,7 +680,7 @@ export const SessionRow = memo(function SessionRow({ s: row, k, reg, hover, acti
       {/* the row's ⋯ takes the end on hover: what is there steps aside instead of showing half under it */}
       {tail && <span className={cx(hintFull ? "min-w-0 shrink-[20] truncate tabular-nums" : "max-w-[72px] min-w-6 shrink-[20] truncate", "text-[11px] text-ink-3", hintAside)}>{tail}</span>}
       {source && <SourceTag s={s} className={aside} />}
-      {pendingCount > 0 && <span className={cx("flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-field px-1 text-[10px] font-semibold text-attention tabular-nums", aside)}>{pendingCount}</span>}
+      {pendingCount > 0 && <span className={cx("flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-field px-1 text-[10px] font-semibold text-attention tabular-nums", onHover)}>{pendingCount}</span>}
     </RowTag>
   );
   if (!onMenu) return link;

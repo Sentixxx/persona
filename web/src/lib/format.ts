@@ -6,6 +6,7 @@ import { normalizeTraeCliName, sessionAgentName } from "./agent-kind";
 import { usageLimitLabel } from "./usage-limit";
 import { workLine } from "./work";
 import { closeoutLine, closeoutSuffix, shownCloseout } from "./closeout";
+import { isMeaningfulTime, timeOrNaN } from "./times";
 
 // Missing session metadata is not permission to write. A native row (no source_kind) that carries capabilities is held
 // to them, as every other source is: a stopped Agent's row says read and terminal only (#4754). A native row without
@@ -301,9 +302,8 @@ export function shortPath(p?: string): string {
 
 /** `style` "narrow" is for a crowded row's end ("13m ago" in English; Chinese reads the same in every style). */
 export function ago(iso?: string, now = Date.now(), style: Intl.RelativeTimeFormatStyle = "long"): string {
-  if (!iso) return "";
-  const ts = Date.parse(iso);
-  if (!Number.isFinite(ts) || ts < 86400_000) return "";
+  const ts = timeOrNaN(iso);
+  if (!isMeaningfulTime(ts, now)) return "";
   const s = Math.round((now - ts) / 1000);
   const opts: Intl.RelativeTimeFormatOptions = { numeric: "auto", style };
   // "Just now" rather than Intl's "now" for under a minute
@@ -362,7 +362,7 @@ export function clock(iso?: string): string {
 export function shortTime(iso?: string, now = new Date()): string {
   if (!iso) return "";
   const d = new Date(iso);
-  if (Number.isNaN(d.getTime()) || d.getFullYear() < 2000) return "";
+  if (!isMeaningfulTime(d.getTime(), now.getTime())) return "";
   const day = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
   const days = Math.round((day(now) - day(d)) / 86400_000);
   if (days <= 0) return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;

@@ -130,7 +130,8 @@ describe("where an agent was opened, as a mark at its row's end (#2526)", () => 
   });
   it("gives the title the text column instead of reserving room for source words", () => {
     const html = render({ space_kind: "codex_app", source_kind: "codex_history", agent_name: "Codex App" });
-    expect(html).toMatch(/<span class="[^"]*flex-1 truncate[^"]*min-w-0[^"]*">整理文档<\/span>/);
+    // the title is what a row is read by: it keeps its minimum width (never squeezed to nothing by the source mark)
+    expect(html).toMatch(/<span class="[^"]*flex-1 truncate[^"]*min-w-\(--row-title-min\)[^"]*">整理文档<\/span>/);
     expect(html).not.toMatch(/>[^<]*Codex App[^<]*</);
     expect(html).not.toContain("basis-auto");
     expect(link(html)).not.toContain(" title=");
@@ -141,6 +142,25 @@ describe("where an agent was opened, as a mark at its row's end (#2526)", () => 
     expect(html).toMatch(/class="[^"]*font-medium text-ink[^"]*">1125 \| Design \| Sidebar review<\/span>/);
     expect(html).not.toMatch(/>[^<]*Antigravity[^<]*</);
     expect(html).not.toContain("data-row-age");
+  });
+});
+
+describe("a row's title keeps its room beside end metadata", () => {
+  const render = (extra = {}) => renderToStaticMarkup(<SessionRow {...rowProps} s={{ ...session, updated_at: "2026-12-07T11:06:00Z" }} active={false} onMenu={() => {}} {...extra} />);
+  const titleSpan = (html: string) => html.match(/<span class="([^"]*)">整理文档<\/span>/)?.[1] ?? "";
+  it("always keeps the named minimum width on the title, never min-w-0", () => {
+    const html = render({ hint: "2 need you", hintFull: true, keepTrailing: true });
+    expect(titleSpan(html)).toContain("min-w-(--row-title-min)");
+    expect(titleSpan(html)).not.toContain("min-w-0");
+  });
+  it("lets secondary text give way while keeping the pending count visible", () => {
+    const html = render({ s: { ...session, pending_interactions: 3 }, hint: "Long tab name", hintFull: true, keepTrailing: true });
+    expect(html).toMatch(/class="[^"]*@max-\[264px\]:hidden[^"]*">Long tab name<\/span>/);
+    expect(html.match(/class="([^"]*)">3<\/span>/)?.[1]).not.toContain("hidden");
+  });
+  it("lets a source mark give way at the least widths", () => {
+    const html = renderToStaticMarkup(<SessionRow {...rowProps} s={{ ...session, space_kind: "codex_app", source_kind: "codex_history" }} active={false} />);
+    expect(html).toMatch(/data-source="desktop"[^>]*class="[^"]*@max-\[264px\]:hidden/);
   });
 });
 

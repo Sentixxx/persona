@@ -57,6 +57,12 @@ describe("modelShort", () => {
 
 describe("rowDetail", () => {
   const now = Date.parse("2026-11-05T12:00:00Z");
+  it("omits placeholder dates from the sidebar but tolerates clock skew", () => {
+    for (const updated_at of ["0001-01-01T00:00:00Z", "1970-01-01T00:00:00Z", "2001-01-01T00:00:00Z", "2019-12-31T23:59:59Z", "2099-01-01T00:00:00Z"]) {
+      expect(rowDetail({ ...base, updated_at }, now)).toEqual(rowDetail(base, now));
+    }
+    expect(rowDetail({ ...base, updated_at: "2026-11-05T12:05:00Z" }, now)).toHaveLength(2);
+  });
   it("lists folder, model, context and age, leaving out what is unknown", () => {
     const s = { ...base, model: "claude-opus-5-5", context_tokens: 78000, context_window: 200000, updated_at: "2026-11-05T11:55:00Z" };
     expect(rowDetail(s, now).map((p) => p.text)).toEqual(["上下文 39%", "opus 5.5", "5分钟前", "weather"]);
