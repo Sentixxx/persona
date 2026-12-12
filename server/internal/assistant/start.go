@@ -564,6 +564,7 @@ func (s *Service) startOn(ctx context.Context, machine string, p StartParams, ma
 	var res struct {
 		SessionID      string `json:"session_id"`
 		PermissionMode string `json:"permission_mode"`
+		GuestRuntime   bool   `json:"guest_runtime"`
 	}
 	if p.GuestTools == nil {
 		s.putCacheKeepalive(ctx, machine, "", main, params)
@@ -600,6 +601,14 @@ func (s *Service) startOn(ctx context.Context, machine string, p StartParams, ma
 			}
 		}
 		return proto.Session{}, fmt.Errorf("the node did not confirm the session identity and read-only permissions for role %q", role.Slug)
+	}
+	if p.GuestTools != nil && p.NewSessionID != "" && res.SessionID != p.NewSessionID {
+		if !res.GuestRuntime || res.SessionID == "" {
+			return proto.Session{}, errors.New("the node did not start the guest under its registered session id")
+		}
+		if err := s.guestAdoptRuntime(ctx, machine, p.NewSessionID, res.SessionID); err != nil {
+			return proto.Session{}, err
+		}
 	}
 	requestedMode, _ := params["permission_mode"].(string)
 	finalMode := cmp.Or(res.PermissionMode, requestedMode)
@@ -743,7 +752,7 @@ func (s *Service) startConversationOn(ctx context.Context, p StartParams, main b
 			return proto.Session{}, err
 		}
 		defer func() {
-			if sess.SessionID != guestID {
+			if sess.SessionID == "" {
 				if err := s.guestDrop(context.WithoutCancel(ctx), guestID); err != nil {
 					s.logf("assistant: forget an unstarted guest conversation %s: %v", short(guestID), err)
 				}
@@ -764,9 +773,6 @@ func (s *Service) startConversationOn(ctx context.Context, p StartParams, main b
 	}
 	if err != nil {
 		return sess, err
-	}
-	if guestID != "" && sess.SessionID != guestID {
-		return sess, errors.New("the node did not start the guest under its registered session id")
 	}
 	sess.Origin, sess.OriginRef, sess.OpenedBy = firstNonEmpty(p.Origin, OriginUser), p.OriginRef, p.OpenedBy
 	s.originSet(ctx, sess.MachineID, sess.SessionID, sess.Origin, sess.OriginRef, sess.OpenedBy)

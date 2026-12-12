@@ -482,18 +482,20 @@ func (s *Service) nodeRequest(ctx context.Context, machine, method string, param
 			// A group guest's reply tool is answered here; its other tools run with a sanitized step (bot_guest.go).
 			if key, group, err := s.groupGuestOf(ctx, machine, p.SessionID()); err == nil && group {
 				lark := s.larkModule()
-				if res, own := lark.GuestToolCall(ctx, key, p.SessionID(), p.Name(), p.Args()); own {
+				session := s.guestEffectiveSession(ctx, machine, p.SessionID())
+				if res, own := lark.GuestToolCall(ctx, key, session, p.Name(), p.Args()); own {
 					return mcpdedup.ClassifyResult(res)
 				}
 				done := lark.GuestToolStep(ctx, key, p.Name())
-				res := s.mcpCallWithOrigin(ctx, machine, p.SessionID(), p.Name(), p.Args(), false, p.Origin())
+				res := s.mcpCallWithOrigin(ctx, machine, session, p.Name(), p.Args(), false, p.Origin())
 				done(res.IsError)
 				return mcpdedup.ClassifyResult(res)
 			}
 			if rec, room, err := s.roomOf(ctx, machine, p.SessionID()); err == nil && room {
 				return mcpdedup.ClassifyResult(s.roomToolCall(ctx, rec, p.Name(), p.Args())) // bound to its own recording
 			}
-			return mcpdedup.ClassifyResult(s.mcpCallWithOrigin(ctx, machine, p.SessionID(), p.Name(), p.Args(), p.Assistant(), p.Origin()))
+			session := s.guestEffectiveSession(ctx, machine, p.SessionID())
+			return mcpdedup.ClassifyResult(s.mcpCallWithOrigin(ctx, machine, session, p.Name(), p.Args(), p.Assistant(), p.Origin()))
 		})
 		return res, true, err
 	}
