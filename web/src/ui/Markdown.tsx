@@ -9,7 +9,7 @@ import { useLinkManager } from "../lib/manager-choice";
 import { useReadOnlyFile } from "../lib/panel";
 import remarkMath from "remark-math";
 import { copyText, toast } from "./atoms";
-import { tableHtml, tableToTsv, writeTableClipboard } from "./tableCopy";
+import { onDemand } from "../lib/on-demand";
 import { t } from "../i18n";
 import { Icon } from "./icons";
 import { lazyPage } from "../lib/lazy-page";
@@ -345,6 +345,8 @@ export function markdownUrl(url: string): string {
 }
 
 export const MarkdownFileLinks = createContext<((ref: string) => void) | null>(null);
+const replyLinks = onDemand(() => import("./MarkdownLink"));
+const tableCopy = onDemand(() => import("./tableCopy"));
 
 // A web link opens where it belongs (lib/links.ts): Feishu documents in the side panel (read as the chat's manager),
 // conversations in place, pages in a new tab. ⌘ / Ctrl / middle click is always the browser's new tab.
@@ -352,6 +354,7 @@ export const MarkdownFileLinks = createContext<((ref: string) => void) | null>(n
 function Link({ href, children, mid, cwd, line, title: hover, readOnly }: { href?: string; children?: React.ReactNode; mid?: string; cwd?: string; line?: number; title?: string; readOnly?: boolean }) {
   const openFile = useContext(MarkdownFileLinks);
   const manager = useLinkManager();
+  const links = replyLinks.useModule(!readOnly && !!href && !isMachineRef(href));
   if (!mid && openFile && href && isMachineRef(href)) {
     // Machine paths have no browser destination. Keep the link focusable and activate it in the viewer.
     return (
@@ -372,11 +375,11 @@ function Link({ href, children, mid, cwd, line, title: hover, readOnly }: { href
       </a>
     );
   }
-  const title = textOf(children).trim();
   if (mid && href && resolveRef(cwd ?? "", href)) {
     return <MachinePathLink mid={mid} cwd={cwd} path={href} line={line ?? linkLine(href)} title={hover} readOnly={readOnly}>{children}</MachinePathLink>;
   }
-  return (
+  const title = textOf(children).trim();
+  const link = (
     <a
       href={href ? linkHref(href) : undefined}
       title={hover}
@@ -388,6 +391,7 @@ function Link({ href, children, mid, cwd, line, title: hover, readOnly }: { href
       {children}
     </a>
   );
+  return links && href && !readOnly ? links.decorate(link, href, manager) : link;
 }
 
 // A ```mermaid block's component (Mermaid.tsx, with lib/mermaid.ts and the words only they read) loads with the first
@@ -626,6 +630,7 @@ function TableBlock({ children, ref: _ref, ...rest }: React.ComponentProps<"tabl
   const tableRef = useRef<HTMLTableElement>(null);
   const capRef = useRef<HTMLSpanElement>(null);
   useEffect(() => {
+    void tableCopy.load().catch(() => {});
     const table = tableRef.current;
     const cap = capRef.current;
     if (!table || !cap) return;
@@ -662,18 +667,12 @@ function TableBlock({ children, ref: _ref, ...rest }: React.ComponentProps<"tabl
           type="button"
           aria-label={t("ui-markdown.copy_table")}
           title={t("ui-markdown.copy_table")}
-          onClick={() => {
+          onClick={async () => {
             const table = tableRef.current;
             if (!table) return;
-            const tsv = tableToTsv(table);
-            if (tsv === undefined) {
-              toast(t("ui-atoms.copy_failed"), "error");
-              return;
-            }
-            const html = tableHtml(table);
-            void writeTableClipboard(tsv, html).then((ok) => {
-              toast(ok ? t("ui-atoms.copied") : t("ui-atoms.copy_failed"), ok ? "ok" : "error");
-            });
+            const copy = tableCopy.now() ?? await tableCopy.load().catch(() => undefined);
+            const ok = copy && await copy.copyTable(table);
+            toast(ok ? t("ui-atoms.copied") : t("ui-atoms.copy_failed"), ok ? "ok" : "error");
           }}
           className="flex size-6 shrink-0 items-center justify-center rounded-chip bg-surface text-ink-3 shadow-btn pointer-events-none group-hover/table:pointer-events-auto hover:text-ink focus-visible:pointer-events-auto [@media(hover:none)]:pointer-events-auto"
         >
@@ -702,7 +701,7 @@ function componentsFor(mid: string, cwd: string | undefined, readOnly = false): 
       },
       img: (props) => {
         const src = typeof props.src === "string" ? props.src : "";
-        if (isMachineRef(src)) {
+        if (mid && isMachineRef(src)) {
           return (
             <Suspense fallback={null}>
               <LocalImageRun mid={mid} cwd={cwd} src={src} alt={typeof props.alt === "string" ? props.alt : ""} />
@@ -731,7 +730,7 @@ function componentsFor(mid: string, cwd: string | undefined, readOnly = false): 
 export const Markdown = memo(function Markdown({ text: raw, small, compact, mid, cwd, streaming, fade, lineBreaks, askImages, readOnly, replyItem }: { text: string; small?: boolean; compact?: boolean; mid?: string; cwd?: string; streaming?: boolean; fade?: boolean; lineBreaks?: boolean; askImages?: boolean; readOnly?: boolean; replyItem?: string }) {
   const inheritedReadOnly = useReadOnlyFile();
   const ro = Boolean(readOnly || inheritedReadOnly);
-  const components = useMemo<Components>(() => (mid ? componentsFor(mid, cwd, ro) : markdownComponents), [mid, cwd, ro]);
+  const components = useMemo<Components>(() => (mid || ro ? componentsFor(mid ?? "", cwd, ro) : markdownComponents), [mid, cwd, ro]);
   const text = useThrottledText(raw, Boolean(streaming));
   const motion = useReplyMotion();
   const wordFade = useWordFade(Boolean(streaming) && motion, Boolean(fade && !streaming) && motion, text);
@@ -770,7 +769,7 @@ export const Markdown = memo(function Markdown({ text: raw, small, compact, mid,
     () =>
       chunks || !markdownCache.on
         ? null
-        : cachedMarkdown(markdownKey(md, `${katex ? "katex" : ""}|${highlight ? "highlight" : ""}|${images ? (mid ? "images:local" : "images") : ""}|${mid && ro ? "ro" : ""}|${key}`, mid, cwd), { children: md, remarkPlugins, rehypePlugins, components, urlTransform: markdownUrl }),
+        : cachedMarkdown(markdownKey(md, `${katex ? "katex" : ""}|${highlight ? "highlight" : ""}|${images ? (mid ? "images:local" : "images") : ""}|${ro ? "ro" : ""}|${key}`, mid, cwd), { children: md, remarkPlugins, rehypePlugins, components, urlTransform: markdownUrl }),
     [chunks, md, katex, highlight, images, ro, key, mid, cwd, remarkPlugins, rehypePlugins, components],
   );
   return (

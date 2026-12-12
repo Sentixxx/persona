@@ -39,7 +39,7 @@ export type LinkRoute =
   | { kind: "moments"; id: string } // a Moments post: the panel
   | { kind: "session"; mid: string; sid: string } // persona://session/<machine>/<session>: that conversation
   | { kind: "agent"; mid: string; sid: string } // this hub's /s/<machine>/<session>: that agent's page
-  | { kind: "task"; id: string } // this hub's /todos?id=<todo>: that task's Agent's page, or its to-do's while it has none
+  | { kind: "task"; id: string; manager?: string } // this hub's /todos?id=<todo>: that task's Agent's page, or its to-do's while it has none
   | { kind: "conversation"; sid: string; mid?: string; manager?: string } // this hub's /persona/<id>: that assistant conversation, in place (with the computer and manager its address names)
   | { kind: "page"; path: string } // any other page of this hub's app (the Inbox, settings…, or one message: ?at=): in place (docs/protocol/deep-links.md)
   | { kind: "app"; url: string } // an app link to a page (persona://open<path>, persona://task|kb|settings|extension/…): read when opened (lib/deep-links.ts)
@@ -143,7 +143,8 @@ function hubPage(u: URL, origin: string | string[], base: string): LinkRoute | n
   }
   if (p[0] === "todos" && p.length <= 2) {
     const id = p[1] || u.searchParams.get("id");
-    if (id) return { kind: "task", id };
+    const manager = u.searchParams.get("manager");
+    if (id) return { kind: "task", id, ...(manager ? { manager } : {}) };
   }
   return parseRoute(path, u.search).name === "not-found" ? null : { kind: "page", path: path + u.search + u.hash };
 }

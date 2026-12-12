@@ -101,6 +101,11 @@ export function withoutToken(url: string): string {
   return tail;
 }
 
+export function copyTable(table: HTMLTableElement) {
+  const text = tableToTsv(table);
+  return text !== undefined && writeTableClipboard(text, tableHtml(table));
+}
+
 /** Puts both formats on the clipboard. The two-format write first; if this browser refuses it, the plain TSV
  *  (what a spreadsheet needs) still goes through writeText. A plain http page has neither, so the copy event
  *  carries both formats and the textarea selection is the TSV. */
