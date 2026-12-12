@@ -297,9 +297,20 @@ func (s *Service) recordHealth(ctx context.Context, machine, launcher string, r 
 		// start says otherwise (#1642): a session already running says nothing of a new terminal tab.
 		return keep(false)
 	}
-	otherUsageLimited := multiProtoEndpoints && slices.ContainsFunc(old.Endpoints, func(existing assistantwire.EndpointHealth) bool {
-		return existing.Protocol != target.protocol && existing.Kind == assistantwire.LauncherErrorKind(errKindUsageLimit) && old.withEndpoint(existing, "").failing()
-	})
+	otherUsageLimited := false
+	var keepEndpoints []assistantwire.EndpointHealth
+	if multiProtoEndpoints {
+		keepEndpoints = make([]assistantwire.EndpointHealth, 0, len(old.Endpoints))
+		for _, existing := range old.Endpoints {
+			if existing.Protocol != target.protocol && existing.Kind == assistantwire.LauncherErrorKind(errKindUsageLimit) {
+				if !old.withEndpoint(existing, "").failing() {
+					continue
+				}
+				otherUsageLimited = true
+			}
+			keepEndpoints = append(keepEndpoints, existing)
+		}
+	}
 	rec.CheckedAt, rec.Source, rec.Millis, rec.QuotaScope = at, r.source, r.millis, r.scope
 	if otherUsageLimited && r.scope == "" {
 		rec.QuotaScope = old.QuotaScope
@@ -352,7 +363,7 @@ func (s *Service) recordHealth(ctx context.Context, machine, launcher string, r 
 		if (r.ok || kind != errKindUsageLimit) && otherUsageLimited {
 			rec.LimitModels, rec.LimitResets, rec.ResetsAt = old.LimitModels, old.LimitResets, old.ResetsAt
 		}
-		rec.Endpoints = upsertEndpointHealth(rec.Endpoints, ep)
+		rec.Endpoints = upsertEndpointHealth(keepEndpoints, ep)
 		aggregateEndpoints(rec, launcher)
 	} else if r.ok {
 		rec.State, rec.Kind, rec.Error, rec.Fails, rec.Repairs, rec.BlockedReason = healthOK, "", "", 0, 0, ""

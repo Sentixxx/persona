@@ -251,6 +251,24 @@ func TestMultiProtocolExpiredUsageLimitAcceptsAuthFailure(t *testing.T) {
 	}
 }
 
+func TestMultiProtocolPrunesExpiredSiblingLimit(t *testing.T) {
+	reset := time.Now().UTC().Add(time.Hour).Truncate(time.Second)
+	for _, result := range []healthResult{
+		{agent: "codex", ok: true},
+		{agent: "codex", kind: errKindAuth, err: "401 invalid api key"},
+		{agent: "codex", kind: errKindUsageLimit, err: "usage limit reached", resetsAt: &reset},
+	} {
+		service := expiredProtocolHealth(t)
+		record := service.recordHealth(t.Context(), "box", "relay-codex", result)
+		if len(record.Endpoints) != 1 || record.Endpoints[0].Protocol != proto.ProtocolOpenAIResponses || record.Kind != result.kind || record.failing() == result.ok {
+			t.Fatalf("expired sibling survived: %+v", record)
+		}
+		if result.resetsAt != nil && (record.ResetsAt == nil || !record.ResetsAt.Equal(reset)) {
+			t.Fatalf("lost new reset: %+v", record)
+		}
+	}
+}
+
 func TestMultiProtocolChannelEndpointsAndInstalledRuntimeFiltering(t *testing.T) {
 	s, f := launcherHealthHub(t)
 	ctx := context.Background()
