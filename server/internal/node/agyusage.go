@@ -479,21 +479,31 @@ func (n *Node) agyTranscriptMetaIn(dir, conversation string, now time.Time) (agy
 	if n == nil || dir == "" || conversation == "" || !uuidRe.MatchString(conversation) {
 		return agySessionMeta{}, false
 	}
+	base := filepath.Join(dir, conversation)
 	root, err := agyBrain(dir, conversation)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			n.mu.Lock()
+			if n.agyMetas != nil {
+				n.agyMetas.delete(base)
+				n.agyMetas.delete(filepath.Join(base, agyFullTranscriptPath))
+			}
+			n.mu.Unlock()
+		}
 		return agySessionMeta{}, false
 	}
 	defer root.Close()
 	rel := agyTranscriptPath
+	key := base
 	info, err := root.Stat(rel)
 	if errors.Is(err, os.ErrNotExist) {
 		rel = agyFullTranscriptPath
+		key = filepath.Join(base, rel)
 		info, err = root.Stat(rel)
-		if err != nil || !info.Mode().IsRegular() {
-			return agySessionMeta{}, false
-		}
 	}
-	key := filepath.Join(dir, conversation)
+	if err != nil || !info.Mode().IsRegular() {
+		return agySessionMeta{}, false
+	}
 	n.mu.Lock()
 	if n.agyMetas != nil {
 		if cached, ok := n.agyMetas.get(key); ok && cached.path == rel && sameAgyFile(info, cached.file) && now.Sub(info.ModTime()) > time.Second {

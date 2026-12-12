@@ -26,6 +26,74 @@ func resetAgyModelWindowCache(t *testing.T) {
 	})
 }
 
+func TestAgyMetaCacheSeparatesCompactAndFullTranscripts(t *testing.T) {
+	var node Node
+	dir := t.TempDir()
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	const first = `{"step_index":0,"type":"USER_INPUT","source":"USER_EXPLICIT","content":"Check"}` + "\n" +
+		`{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","model":"gemini-3-pro","input_tokens":100,"output_tokens":10,"content":"First"}` + "\n"
+	const second = `{"step_index":2,"type":"PLANNER_RESPONSE","status":"DONE","model":"gemini-3-pro","input_tokens":200,"output_tokens":20,"content":"Second"}` + "\n"
+	compact := agyTestFile(t, dir, agyTestID, first)
+	full := filepath.Join(dir, "brain", agyTestID, agyFullTranscriptPath)
+	agyTestWrite(t, full, first+second)
+	for _, file := range []string{compact, full} {
+		at := now.Add(-10 * time.Minute)
+		if err := os.Chtimes(file, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	compactKey := filepath.Join(dir, agyTestID)
+	fullKey := filepath.Join(compactKey, agyFullTranscriptPath)
+	check := func(key, path string, tokens int) os.FileInfo {
+		t.Helper()
+		meta, ok := node.agyTranscriptMetaIn(dir, agyTestID, now)
+		if !ok || meta.outputTokens != tokens {
+			t.Fatalf("%s read = (%d, %t), want (%d, true)", path, meta.outputTokens, ok, tokens)
+		}
+		entry, cached := node.agyMetas.peek(key)
+		if !cached || entry.path != path {
+			t.Fatalf("missing cache entry for %s", path)
+		}
+		return entry.file
+	}
+	compactInfo := check(compactKey, agyTranscriptPath, 10)
+	hide := func() {
+		t.Helper()
+		if err := os.Rename(compact, compact+".off"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	restore := func() {
+		t.Helper()
+		if err := os.Rename(compact+".off", compact); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hide()
+	fullInfo := check(fullKey, agyFullTranscriptPath, 30)
+	restore()
+	if check(compactKey, agyTranscriptPath, 10) != compactInfo {
+		t.Fatal("full export displaced the compact cache entry")
+	}
+	hide()
+	if check(fullKey, agyFullTranscriptPath, 30) != fullInfo {
+		t.Fatal("compact export displaced the full cache entry")
+	}
+	restore()
+	if err := os.Remove(full); err != nil {
+		t.Fatal(err)
+	}
+	if check(compactKey, agyTranscriptPath, 10) != compactInfo {
+		t.Fatal("removing the full export displaced the compact cache entry")
+	}
+	if err := os.RemoveAll(filepath.Join(dir, "brain", agyTestID)); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := node.agyTranscriptMetaIn(dir, agyTestID, now); ok || node.agyMetas.len() != 0 {
+		t.Fatal("removed conversation still cached")
+	}
+}
+
 func TestAgyModelWindowParsingAndDiscovery(t *testing.T) {
 	for _, tc := range []struct {
 		raw  string
