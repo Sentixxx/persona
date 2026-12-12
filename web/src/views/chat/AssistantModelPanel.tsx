@@ -7,6 +7,7 @@ import { t } from "../../i18n";
 import { api, ApiError, errorText, sessionPath } from "../../lib/api";
 import { assistantModelHost, assistantPickKey, assistantSetup, ASSISTANT_START_SERVICE_TIER_FEATURE, canonicalLauncher, findAssistantLauncher, type AssistantChat, type AssistantSetup } from "../../lib/assistant-models";
 import { assistantPanel, assistantPickOf } from "../../lib/assistant-panel";
+import { routeSupervisionPolicy } from "../../lib/launcher-supervision";
 import { pickExecutionRoute, pickEffort, pickLauncher, pickModel, pickServiceTier } from "../../lib/assistant-chat";
 import { conversationModelBody, conversationModelPath, dropConversationPick } from "../../lib/assistant-pick";
 import { useChosenManager } from "../../lib/manager-choice";
@@ -324,7 +325,8 @@ function AssistantModelPanelView({
       projection.providers = projection.providers.filter((p) => !routeProviders.some((route) => route.id === p.id));
       projection.providers.push(...routeProviders.map((p) => ({
         ...p,
-        ...(supervisionRequired ? { unavailable: t("chat-modelpanel.supervision_unavailable") }
+        ...(p.id === setup.provider ? {}
+          : supervisionRequired && !routeSupervisionPolicy(p.runtime) ? { unavailable: t("chat-modelpanel.supervision_unavailable") }
           : running && !switchingMode && p.engine !== engine ? { unavailable: t("chat-modelpanel.other_engine", { from: engine, to: p.engine }) } : {}),
       })));
       return projection;
