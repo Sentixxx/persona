@@ -538,7 +538,7 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 		if seen[s.SessionID] {
 			continue
 		}
-		n.decorateState(s, false)
+		st, _ := n.decorateState(s, false)
 		isAssistant := n.runtimeAssistant(s.SessionID)
 		if isAssistant { // the assistant keeps its mode (assistant_runtime.go)
 			if m := n.assistantModeOf(s.SessionID); m != "" {
@@ -587,6 +587,7 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 				}
 			}
 		}
+		n.runtimeRewindCaps(s, st, isAssistant)
 		seen[s.SessionID] = true
 		if j != i {
 			out[j] = *s

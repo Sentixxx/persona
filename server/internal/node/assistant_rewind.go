@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
@@ -365,10 +366,25 @@ func (n *Node) applyPersistedRewind(id string, f *transcript.File) {
 	}
 }
 
+func (n *Node) guestRewindForbidden(id, cwd string, st sessionState) bool {
+	if st.Guest != nil || st.GuestKind != "" || n.roomState(st) {
+		return true
+	}
+	isGuest, _, _, _, _ := n.guestSessionInfoFast(id, cmp.Or(cwd, st.Cwd))
+	return isGuest
+}
+
+func (n *Node) assistantRewindForbidden(id, cwd string, st sessionState) bool {
+	if st.SegmentRetired || st.Origin == originInbox || n.assistantOrigin(id) == originInbox {
+		return true
+	}
+	return n.guestRewindForbidden(id, cwd, st)
+}
+
 // claudeAssistantRewindSupported reports whether a Claude assistant session row can advertise capabilities.rewind=true.
 // Non-blocking: uses live process version, cached claudeV, or cached quickMeta version (never shells out during listing).
-func (n *Node) claudeAssistantRewindSupported(id string, st sessionState, pass *codexListPass) bool {
-	if isGuest, _, _, _, _ := n.guestSessionInfoFast(id, st.Cwd); isGuest || st.Guest != nil || st.GuestKind != "" || n.roomState(st) || st.SegmentRetired {
+func (n *Node) claudeAssistantRewindSupported(id, cwd string, st sessionState, pass *codexListPass) bool {
+	if n.assistantRewindForbidden(id, cwd, st) {
 		return false
 	}
 	version := ""
@@ -412,14 +428,43 @@ func (n *Node) assistantRewindCaps(s *proto.Session, st sessionState, pass *code
 	var supported bool
 	switch agent {
 	case "claude":
-		supported = n.claudeAssistantRewindSupported(s.SessionID, st, pass)
+		supported = n.claudeAssistantRewindSupported(s.SessionID, s.Cwd, st, pass)
 	case "codex":
-		supported = n.codexAssistantRewindSupported(s.SessionID, st)
+		supported = n.codexAssistantRewindSupported(s.SessionID, s.Cwd, st)
 	default:
 		supported = false
 	}
 	s.Capabilities.Rewind = proto.Bool(supported)
 	s.Capabilities.EditInPlace = supported
+}
+
+// runtimeRewindCaps narrows rewind capabilities on runtime rows in sessions.go so listed capabilities
+// match rewind/rewindAssistant rules without mutating shared capabilities pointers from normalizeRuntimeSessions.
+func (n *Node) runtimeRewindCaps(s *proto.Session, st sessionState, isAssistant bool) {
+	if s == nil || s.Capabilities == nil {
+		return
+	}
+	assistantRow := isAssistant || (st.RuntimeAssistant && st.Pane == "") || (identity.IsAssistantDir(s.Cwd) && !s.IsSubagent)
+	disableRewind := false
+	if assistantRow {
+		disableRewind = s.IsSubagent || s.Archived || n.assistantRewindForbidden(s.SessionID, s.Cwd, st)
+	} else {
+		disableRewind = n.guestRewindForbidden(s.SessionID, s.Cwd, st)
+	}
+	needClearRewind := disableRewind && (s.Capabilities.Rewind == nil || *s.Capabilities.Rewind || s.Capabilities.EditInPlace)
+	needClearCode := (disableRewind || assistantRow) && (s.Capabilities.RewindCode == nil || *s.Capabilities.RewindCode)
+	if !needClearRewind && !needClearCode {
+		return
+	}
+	cp := *s.Capabilities
+	if disableRewind {
+		cp.Rewind = proto.Bool(false)
+		cp.EditInPlace = false
+	}
+	if disableRewind || assistantRow {
+		cp.RewindCode = proto.Bool(false)
+	}
+	s.Capabilities = &cp
 }
 
 // sessionBranches returns read-only Claude JSONL branch summaries for session id (session.branches RPC).
