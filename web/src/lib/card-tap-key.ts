@@ -1,7 +1,7 @@
 // Identity of the answers a card offers, for the mis-tap guard (lib/tap-guard.ts, #8161). The key covers the question
 // and the option set, not the output streamed above the card: a new key restarts the guard window, while redrawing the
 // same answers (an unrelated re-render) keeps the window that was already running.
-import { offersAlways } from "./always-scope";
+import { offersAlways } from "./offers-always";
 import type { Interaction } from "./types";
 
 export function cardTapKey(ix: Interaction): string {

@@ -43,8 +43,10 @@ function RelayedSourceMessage({ msg, mid, sid, continued }: SourceProps & { cont
   const rawSupervision = msg.injected?.state === "supervise"
     ? (full.text ? parseUserText(full.text).text : msg.rawInput?.find((item) => item.kind === "text")?.text ?? msg.text)
     : null;
+  const promoted = msg.promotedRelay === true;
+  const conversationCard = !promoted && msg.source?.kind === "conversation" && Boolean(msg.source.conversation_id);
   const maybeCard = Boolean(rawSupervision)
-    || (!msg.injected && ((msg.source?.kind === "conversation" && Boolean(msg.source.conversation_id)) || MAYBE_SOURCE_CARD.test(text.trimStart())));
+    || (!msg.injected && (conversationCard || MAYBE_SOURCE_CARD.test(text.trimStart())));
   const long = !maybeCard && (measuredLong || text.length > 180 || text.split("\n").length > 3);
   useReveal(scope, [msg.id], () => {
     if (maybeCard || open) return;
@@ -62,7 +64,6 @@ function RelayedSourceMessage({ msg, mid, sid, continued }: SourceProps & { cont
       {!msg.injected && full.more}
     </>
   );
-  const promoted = msg.promotedRelay === true;
   const collapsed = promoted && !open;
   const plain = (
     <div className="chat-source" data-message-source={msg.source!.kind} data-source-conversation={msg.source!.conversation_id} data-items={[msg.id, ...msg.images.map((item) => item.id)].join(" ")}>
