@@ -218,7 +218,7 @@ describe("an extension's conversation is marked with the extension that opened i
       <aside data-sidebar-root><SessionRow {...props} s={session} /></aside>
       <SidebarRowHoverHost />
     </>));
-    const media = vi.spyOn(window, "matchMedia").mockReturnValue({ matches: true, addEventListener() {} } as unknown as MediaQueryList);
+    const media = vi.spyOn(window, "matchMedia").mockReturnValue({ matches: true, addEventListener() {}, removeEventListener() {} } as unknown as MediaQueryList);
     const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({ height: 32, top: 80, right: 280 } as DOMRect);
     async function source() {
       vi.useFakeTimers();

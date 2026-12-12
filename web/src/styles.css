@@ -4,6 +4,7 @@
    screen about 0.2 KB (#7418). The admin UI and the showcase import this file too, so their sources stay in. */
 @source not "../**/*.test.{ts,tsx}";
 @source not "../e2e";
+@source not "../public";
 
 @custom-variant dark (&:where(.dark, .dark *));
 

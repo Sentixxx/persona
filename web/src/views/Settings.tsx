@@ -38,20 +38,12 @@ import { PERSONA_VIEW_PARAM, personaPageOfAnchor, requestedPersonaPage, type Per
 import { ChannelAliasNote, launcherWriteFailed } from "./settings/ChannelAliasNote";
 import { SidebarPagesGroup } from "./settings/SidebarPages";
 import { StartPageGroup } from "./settings/StartPage";
-import { AssistantSettings } from "./settings/AssistantSettings";
-import { SessionRoutingSettings } from "./settings/SessionRoutingSettings";
-import { PersonaPicker } from "./assistant/PersonaPicker";
-import { ShortcutSettings } from "./settings/ShortcutSettings";
-import { NotificationSettings } from "./settings/NotificationSettings";
+import type { AssistantSettingsProps } from "./settings/AssistantSettings";
 import { DevModeRows } from "./settings/DevModeSettings";
-import { ChannelList, ChannelPage } from "./settings/Channels";
-import { ConnectDevice } from "./settings/ConnectDevice";
+import { lazyDialog } from "./LazyOverlay";
 import { settingsTarget } from "../lib/channels";
 import { routeSub } from "../lib/extension-market";
 import { otherManager, pinManagerAt, sameManager, useChosenManager, useShownManager } from "../lib/manager-choice";
-import { HubSettings } from "./settings/HubSettings";
-import { RecoverySettings } from "./settings/RecoverySettings";
-import { ManagersSettings } from "./settings/ManagersSettings";
 import { LauncherQuota } from "./settings/LauncherQuota";
 import { LauncherExtensionSections } from "./settings/ExtensionView";
 import { hubHasExt } from "../lib/extension-api";
@@ -142,10 +134,17 @@ const enLauncher = (n: string) => `/launchers/${enc(n)}`;
 
 // ── page ────────────────────────────────────────────────
 
-// The Extensions and Connectors pages, with what only they draw (the market, an extension's own settings and sign-in, the
-// hub's connectors, the Lark bot, the sent-message rules), are about 44% of what the Settings chunk renders (#8897):
-// chunks of their own, loaded when one of them is opened, or ahead of it when the pointer or the focus reaches its row in
-// the sidebar (NavRow). Every other category draws with the Settings chunk as before.
+const AssistantSettings = lazyPage<AssistantSettingsProps>(() => import("./settings/AssistantSettings").then((m) => m.AssistantSettings));
+const SessionRoutingSettings = lazyPage(() => import("./settings/SessionRoutingSettings").then((m) => m.SessionRoutingSettings));
+const PersonaPicker = lazyPage<{ onExtensions?: () => void }>(() => import("./assistant/PersonaPicker").then((m) => m.PersonaPicker));
+const ShortcutSettings = lazyPage(() => import("./settings/ShortcutSettings").then((m) => m.ShortcutSettings));
+const NotificationSettings = lazyPage(() => import("./settings/NotificationSettings").then((m) => m.NotificationSettings));
+const ChannelList = lazyPage(() => import("./settings/Channels").then((m) => m.ChannelList));
+const ChannelPage = lazyPage(() => import("./settings/Channels").then((m) => m.ChannelPage));
+const ConnectDevice = lazyDialog(() => import("./settings/ConnectDevice").then((m) => m.ConnectDevice));
+const HubSettings = lazyPage(() => import("./settings/HubSettings").then((m) => m.HubSettings));
+const RecoverySettings = lazyPage(() => import("./settings/RecoverySettings").then((m) => m.RecoverySettings));
+const ManagersSettings = lazyPage(() => import("./settings/ManagersSettings").then((m) => m.ManagersSettings));
 const Extensions = lazyPage(() => import("./settings/Extensions").then((m) => m.Extensions));
 const Connectors = lazyPage(() => import("./settings/Connectors").then((m) => m.Connectors));
 const Integrations = lazyPage(() => import("./settings/Integrations").then((m) => m.Integrations));
@@ -154,9 +153,16 @@ const SourcesUI = lazyPage(() => import("./subscriptions/SourcesUI").then((m) =>
 const LabsSettings = lazyPage(() => import("./settings/Labs").then((m) => m.LabsSettings));
 const MessagesSettings = lazyPage(() => import("./settings/MessagesSettings").then((m) => m.MessagesSettings));
 const ModuleFeaturesForm = lazyPage(() => import("./settings/configuration/ConfigurationForm").then((m) => m.ConfigurationForm));
-const TAB_PAGES: Partial<Record<Tab, { preload: () => Promise<unknown> }>> = { extensions: Extensions, connectors: Connectors, integrations: Integrations, sources: SourcesUI, messaging: MessagesSettings };
+const TAB_PAGES: Partial<Record<Tab, { preload: () => Promise<unknown> }>> = {
+  extensions: Extensions, connectors: Connectors, integrations: Integrations, sources: SourcesUI, messaging: MessagesSettings,
+  persona: AssistantSettings, routing: SessionRoutingSettings, avatar: PersonaPicker, notifications: NotificationSettings,
+  shortcuts: ShortcutSettings, channels: ChannelList, hub: HubSettings, managers: ManagersSettings, labs: LabsSettings,
+};
 // a failed load is not kept (lazyPage): opening the page asks again, and PageBoundary shows the failure then
-const preloadTab = (k: Tab) => void TAB_PAGES[k]?.preload().catch(() => {});
+const preloadTab = (tab: Tab, sub?: string | null) => {
+  const page = tab === "hub" && sub === "recovery" ? RecoverySettings : tab === "channels" && sub ? ChannelPage : TAB_PAGES[tab];
+  void page?.preload().catch(() => {});
+};
 
 function isBareSettingsLocation({ path, search, hash }: { path: string; search: string; hash: string }): boolean {
   return (path === "/settings" || path === "/settings/") && search === "" && hash === "";
@@ -261,6 +267,7 @@ export function Settings({ onToggleSidebar }: { onToggleSidebar: () => void }) {
   // opening and closing it leave the page where it was (#4282).
   const scroller = useRef<HTMLDivElement>(null);
   const { sub } = at;
+  if (!listed && !modePending && !unavailable) preloadTab(tab, sub);
   // Settings › Models and Assistant Profile are sub-paged: each page keeps its own scroll position.
   const modelsPage = tab === "models" ? requestedModelsPage(canonical.search, canonical.hash, sub) : null;
   const personaPage = tab === "persona" ? requestedPersonaPage(canonical.search, canonical.hash) : null;
@@ -576,7 +583,7 @@ export function Settings({ onToggleSidebar }: { onToggleSidebar: () => void }) {
   }, [tab, modelsPage, at.section, canonical.search, canonical.hash]);
 
   const tabBody = restoreHref ? <Loading /> : (
-    <>
+    <Suspense fallback={<Loading />}>
               {tab === "general" && <General />}
               {tab === "appearance" && <Appearance />}
               {tab === "messaging" && <Suspense fallback={<Loading />}><MessagesSettings /></Suspense>}
@@ -684,7 +691,7 @@ export function Settings({ onToggleSidebar }: { onToggleSidebar: () => void }) {
               ))}
               {tab === "managers" && <ManagersSettings />}
               {!isCoreTab(tab) && <ModuleSettingsPage tab={tab} />}
-    </>
+    </Suspense>
   );
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden">

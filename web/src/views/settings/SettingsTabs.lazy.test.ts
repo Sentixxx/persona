@@ -61,6 +61,16 @@ describe("the Extensions and Connectors pages boundary", () => {
     // the pages render through these in Settings.navigation / Settings.groups tests (loadPages)
   });
 
+  it("defers category pages and device pairing until their first use", () => {
+    const settings = readFileSync(new URL("../Settings.tsx", import.meta.url), "utf8");
+    for (const name of ["AssistantSettings", "SessionRoutingSettings", "ShortcutSettings", "NotificationSettings", "Channels", "HubSettings", "RecoverySettings", "ManagersSettings"]) {
+      expect(settings).not.toMatch(new RegExp(`^import (?!type )[^;]*from "\\./settings/${name}"`, "m"));
+      expect(settings).toContain(`() => import("./settings/${name}")`);
+    }
+    expect(settings).toContain('lazyDialog(() => import("./settings/ConnectDevice")');
+    expect(settings).toContain('() => import("./assistant/PersonaPicker")');
+  });
+
   it("lazily loads SourcesUI in Settings and Integrations without statically importing SourcesUI or SourcesGraph", () => {
     const settings = readFileSync(new URL("../Settings.tsx", import.meta.url), "utf8");
     const integrations = readFileSync(new URL("./Integrations.tsx", import.meta.url), "utf8");

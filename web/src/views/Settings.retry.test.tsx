@@ -2,7 +2,7 @@
 // A failed settings read can be retried in place, including a second failure and a slow response (#4493).
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.hoisted(() => {
   window.matchMedia ??= ((query: string) => ({ matches: false, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
@@ -27,7 +27,10 @@ import { resetManagerChoice } from "../lib/manager-choice";
 import { resetRoster } from "../lib/managers";
 import { settleRosterDefault } from "../lib/manager-choice";
 import { t } from "../i18n";
+import { loadPages } from "../lib/lazy-page";
 import { Settings } from "./Settings";
+
+beforeAll(() => loadPages());
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
