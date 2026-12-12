@@ -175,26 +175,48 @@ const updateConversation=(rawId,annotations)=>withHub(hub=>callConv(hub,"UpdateC
         complete = false;
       }
       const hubById = /* @__PURE__ */ new Map();
+      const excludedIds = new Set();
       try {
         const hub = await getHub(false);
         if (hub && convFn) {
           const convs = await listAllConversations(hub, { includeArchived: true, pages: 10 });
           const trajs = await loadTrajs(hub).catch(() => ({}));
+          const trajectories = new Map(Object.entries(trajs || {}).map(([id, traj]) => [id.toLowerCase(), traj]));
           for (const conv of convs || []) {
             const id = conv?.id;
-            if (typeof id === "string" && uuid.test(id)) hubById.set(id, { conv, traj: trajs?.[id] });
+            if (typeof id !== "string" || !uuid.test(id)) continue;
+            const key = id.toLowerCase();
+            const tags = conv.metadata?.tags;
+            if (conv.deleted === true || conv.state?.deleted === true || (Array.isArray(tags) && tags.includes(PROBE_TAG))) {
+              excludedIds.add(key);
+            } else {
+              hubById.set(key, { conv, traj: trajs?.[id] ?? trajectories.get(key) });
+            }
           }
         }
       } catch (err) {
         log?.(`persona: desktop history hub enrichment: ${err.message}`);
       }
-      const ids = new Set(brainIds);
-      for (const id of hubById.keys()) ids.add(id);
-      for (const rawId of ids) {
-        const { conv, traj } = hubById.get(rawId) || {};
-        const meta = sessionMeta.get(rawId) || {};
+      const ids = new Map();
+      for (const id of brainIds) {
+        const key = id.toLowerCase();
+        if (!ids.has(key)) ids.set(key, id);
+      }
+      for (const [key, { conv }] of hubById) if (!ids.has(key)) ids.set(key, conv.id);
+      const metadata = new Map([...sessionMeta].map(([id, meta]) => [id.toLowerCase(), meta]));
+      const archivedKeys = new Set();
+      for (const id of archivedIds) {
+        const key = id.toLowerCase();
+        const entry = hubById.get(key);
+        if (entry && !entry.conv.annotations?.archived) archivedIds.delete(id);
+        else archivedKeys.add(key);
+      }
+      for (const [key, rawId] of ids) {
+        if (excludedIds.has(key)) continue;
+        const { conv, traj } = hubById.get(key) || {};
+        const meta = sessionMeta.get(rawId) || metadata.get(key) || {};
         const ms = desktopDiskMs(base, rawId, [conv?.state?.updateTime, traj?.lastModifiedTime, traj?.createdTime, conv?.metadata?.createTime, meta.createdAt ? new Date(meta.createdAt).toISOString() : void 0]);
-        const archived = conv?.annotations?.archived === true || archivedIds.has(rawId);
+        const archived = conv ? conv.annotations?.archived === true : archivedKeys.has(key);
         const rawCwd = meta.cwd || workspacePathOf({ WorkspaceURIs: traj?.workspaces?.map((w) => w.workspaceFolderAbsoluteUri) }) || "";
         const cwd = rawCwd || home || "";
         const given = trim(conv?.annotations?.title) || trim(meta.title) || trim(conv?.state?.summary) || trim(traj?.summary);
@@ -203,10 +225,13 @@ const updateConversation=(rawId,annotations)=>withHub(hub=>callConv(hub,"UpdateC
         rowsById.set(sessionId, { session_id: sessionId, title, cwd, launcher: launcherName, agent_label: displayName, space_id: cwd, space_name: cwd ? basename(cwd) : "", status: "offline", ...ms > 0 ? { updated_at: new Date(ms).toISOString() } : {}, rev: Math.max(1, Number(traj?.stepCount) || 0) || Math.round(ms) || 1, ...archived ? { archived: true } : {}, ...meta.startedByPersona ? { started_by_persona: true } : {}, _ms: ms });
       }
       for (const [rawId, info] of recentlyCreated) {
+        const key = rawId.toLowerCase();
+        if (ids.has(key) || excludedIds.has(key)) continue;
+        ids.set(key, rawId);
         const sessionId = prefix + rawId;
-        if (rowsById.has(sessionId)) continue;
+        const cwd = (sessionMeta.get(rawId) || metadata.get(key))?.cwd || home || "";
         const ms = historyMs(info.createdAt ? new Date(info.createdAt).toISOString() : void 0);
-        rowsById.set(sessionId, { session_id: sessionId, title: info.title || displayName, cwd: home, launcher: launcherName, agent_label: displayName, space_id: home, space_name: basename(home), status: info.working ? "working" : "offline", ...ms > 0 ? { updated_at: new Date(ms).toISOString() } : {}, rev: 1, ...archivedIds.has(rawId) ? { archived: true } : {}, started_by_persona: true, _ms: ms });
+        rowsById.set(sessionId, { session_id: sessionId, title: info.title || displayName, cwd, launcher: launcherName, agent_label: displayName, space_id: cwd, space_name: cwd ? basename(cwd) : "", status: info.working ? "working" : "offline", ...ms > 0 ? { updated_at: new Date(ms).toISOString() } : {}, rev: 1, ...archivedKeys.has(key) ? { archived: true } : {}, started_by_persona: true, _ms: ms });
       }
       const rows = [...rowsById.values()].map(({ _ms, ...row }) => row);
       return rt.history(rows, params, { complete });
