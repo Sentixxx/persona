@@ -1224,6 +1224,9 @@ func (s *Service) finishRun(ctx context.Context, key, mode string, res larksyncw
 			} else {
 				b.NextRunAt = now.Add(partialNext)
 				b.NextIMRunAt = b.NextRunAt
+				if progress && health == larksyncwire.HealthOK {
+					b.NextIMRunAt = now.Add(imEvery)
+				}
 			}
 		default:
 			b.Failures = 0
