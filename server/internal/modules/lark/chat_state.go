@@ -116,7 +116,8 @@ type feishuBook struct {
 	pressAt  map[string]time.Time // recent one-shot card presses (the /start card and the start form), for one press one thing (card_actions.go)
 	// line is closed when the last message taken is through (FeishuMessage): the chat's messages are handled one at
 	// a time, in the order they came.
-	line chan struct{}
+	line       chan struct{}
+	extraLines map[string]chan struct{}
 	// forwardNotes are the private forwards waiting for the note sent with them (forward_note.go), carried the ones
 	// whose history went in with their note lately, leftForwards the ones the last stop left waiting (resumeForwards).
 	forwardNotes map[string]*forwardNote
@@ -333,6 +334,10 @@ func (s core) keepBotCardLocked(id string, card *botCard) {
 // saveBotStateLocked writes the chat's state, once it was read: what is in memory after a failed read would be
 // written over the stored target, threads and pairing.
 func (s core) saveBotStateLocked() {
+	s.writeBotStateLocked(true)
+}
+
+func (s core) writeBotStateLocked(prune bool) {
 	b := s.fbot()
 	if !b.loaded {
 		return
@@ -340,10 +345,12 @@ func (s core) saveBotStateLocked() {
 	if len(b.st.Seen) > botSeenKeep {
 		b.st.Seen = b.st.Seen[len(b.st.Seen)-botSeenKeep:]
 	}
-	pruneBotThreads(b.st.Threads, b.clock())
-	pruneBotThreads(b.st.TopicSessions, b.clock())
-	pruneTopicAnchors(b.st.Topics, b.clock())
-	s.trimBotCardsLocked()
+	if prune {
+		pruneBotThreads(b.st.Threads, b.clock())
+		pruneBotThreads(b.st.TopicSessions, b.clock())
+		pruneTopicAnchors(b.st.Topics, b.clock())
+		s.trimBotCardsLocked()
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := s.h.PutSetting(ctx, botStateKey, b.st); err != nil {
@@ -440,6 +447,9 @@ func (s core) feishuForgetStatus() {
 }
 
 func (s core) feishuFeatures(ctx context.Context) (FeishuFeatures, bool) {
+	if s.extra.Bot != "" {
+		return FeishuFeatures{Main: true, TopicCot: true}, true
+	}
 	st, err := s.feishuStatus(ctx)
 	ready := err == nil && st.Ready
 	s.workbenchOn(st.Features, ready) // what the posts' workbench button follows (workbench_pin.go)
@@ -458,6 +468,9 @@ func (s core) claimBotMessage(id string, forward *botcard.MessageEvent) (bool, e
 	if !b.loaded {
 		return false, errBotUnread
 	}
+	if s.extra.Bot != "" && id != "" {
+		id = s.extra.Bot + ":" + id
+	}
 	if id == "" || slices.Contains(b.st.Seen, id) {
 		return false, nil
 	}
@@ -465,7 +478,7 @@ func (s core) claimBotMessage(id string, forward *botcard.MessageEvent) (bool, e
 	if forward != nil {
 		b.st.Forwards = append(b.st.Forwards, *forward)
 	}
-	s.saveBotStateLocked()
+	s.writeBotStateLocked(s.extra.Bot == "")
 	return true, nil
 }
 

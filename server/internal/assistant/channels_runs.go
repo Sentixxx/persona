@@ -267,7 +267,7 @@ func (c *channelsBook) foldChannelRun(r *channel.Run) ([]*channel.Run, []*channe
 		// One answer covers both only when both go to the same place: a topic's reply never turns up in the private chat
 		// (or another topic), nor the other way round.
 		if o.Channel == r.Channel && o.MachineID == r.MachineID && o.SessionID == r.SessionID && !c.answering[o.ID] && !o.Recalled &&
-			o.Ext["chat"] == r.Ext["chat"] && o.Ext["thread"] == r.Ext["thread"] && o.Ext["clarify"] == "" && r.Ext["clarify"] == "" &&
+			o.Ext["bot"] == r.Ext["bot"] && o.Ext["chat"] == r.Ext["chat"] && o.Ext["thread"] == r.Ext["thread"] && o.Ext["clarify"] == "" && r.Ext["clarify"] == "" &&
 			o.Ext[assistantwire.FeishuReadChatKey] == "" && r.Ext[assistantwire.FeishuReadChatKey] == "" { // a /read is answered under its own message, alone
 			folded = append(folded, o)
 			r.Fold(o)
@@ -370,7 +370,7 @@ func (s *Service) sweepChannelRuns() {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	for _, r := range lost {
-		if s.sinkReady(ctx, r.Channel) {
+		if r.Channel == channel.Feishu && s.runExt(r, "bot") != "" || s.sinkReady(ctx, r.Channel) {
 			go s.watchChannelRun(r)
 		}
 	}
@@ -396,7 +396,9 @@ func (s *Service) forgetChannelTurns(id string) error {
 		return errChannelsUnread
 	}
 	state := c.st
-	state.Runs = slices.DeleteFunc(slices.Clone(state.Runs), func(r *channel.Run) bool { return r.Channel == id })
+	state.Runs = slices.DeleteFunc(slices.Clone(state.Runs), func(r *channel.Run) bool {
+		return r.Channel == id && (id != channel.Feishu || r.Ext["bot"] == "")
+	})
 	state.Asks = slices.DeleteFunc(slices.Clone(state.Asks), func(a *channel.Ask) bool { return a.Channel == id })
 	if st := s.store(); st != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

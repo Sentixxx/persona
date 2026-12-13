@@ -1,4 +1,11 @@
 {
+  "extra_conflict": "Another bot already uses this App ID.",
+  "extra_limit": "You can add up to 10 extra bots.",
+  "extra_invalid": "Check the bot name (1–40 characters), App ID, region and project ID.",
+  "extra_missing": "This bot no longer exists.",
+  "extra_connect": "Could not connect to this bot. Check the app credentials, region and bot permissions.",
+  "extra_denied": "This bot cannot send to that chat or use that message.",
+  "extra_request_failed": "The bot could not complete the request. Try again.",
   "settings_unavailable": "Lark bot settings could not be read. Try again shortly.",
   "no_credentials": "App credentials not entered yet",
   "bot_off": "The bot is off or not paired yet",

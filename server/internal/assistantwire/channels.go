@@ -297,8 +297,10 @@ type ChannelUnbound struct {
 // FeishuMessage is feishu.message's params: im.message.receive_v1's event as Feishu sent it (the owner's, in the
 // bot's private chat), and the owner's action for what this message answers (InteractionsResolve).
 type FeishuMessage struct {
-	Event  json.RawMessage `json:"event"`
-	Action string          `json:"action,omitempty"`
+	Event   json.RawMessage `json:"event"`
+	Action  string          `json:"action,omitempty"`
+	Bot     string          `json:"bot,omitempty"`
+	Project string          `json:"project,omitempty"`
 	// From says where the hub took the message from when it is not the owner's private chat or a topic of a group the
 	// owner opted in: FeishuFromElsewhere is the owner's "@bot /ai …" in a group that is not opted in (#6146), the only
 	// thing the hub lets through from one; FeishuFromRead is the owner's "@bot /read …" from any group (#11803). "" for

@@ -195,6 +195,7 @@ type botHub struct {
 	api           botport.Client
 	conn          botport.Conn
 	stop          context.CancelFunc
+	done          chan struct{}
 	info          botcard.BotInfo
 	base          context.Context
 	told          map[string]time.Time // sender -> when the bot last refused them (10-minute window)
@@ -286,6 +287,7 @@ func (h *Manager) loadBotsLocked(ctx context.Context) error {
 	b.set, b.loaded, b.loadErr = next, true, nil
 	if b.base != nil {
 		h.restartBotLocked()
+		h.reconcileExtraBotsLocked()
 		if h.cfg.Lark.CLI != nil {
 			// CLI synchronization and registry replacement must run outside bots.mu.
 			h.larkCLIRecovery.needed.Store(true)
@@ -347,6 +349,8 @@ func (h *Manager) startBots(ctx context.Context) {
 	h.loadBotsLocked(ctx)
 	h.bots.base = ctx
 	h.restartBotLocked()
+	h.loadExtraBotsLocked(ctx)
+	h.reconcileExtraBotsLocked()
 	h.bots.mu.Unlock()
 }
 
@@ -357,6 +361,7 @@ func (h *Manager) restartBot() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	h.restartBotLocked()
+	h.reconcileExtraBotsLocked()
 }
 
 // restartBotLocked uses only the successfully loaded settings; b.mu is held.
@@ -365,6 +370,10 @@ func (h *Manager) restartBotLocked() {
 	b.info = botcard.BotInfo{} // the bot may be another app now: its own id is read again
 	if b.stop != nil {
 		b.stop()
+		if b.done != nil {
+			<-b.done
+			b.done = nil
+		}
 		b.stop, b.conn = nil, nil
 	}
 	if !b.loaded || !b.set.Enabled || b.base == nil || b.base.Err() != nil || h.isMember() {
@@ -394,7 +403,8 @@ func (h *Manager) restartBotLocked() {
 	ctx, cancel := context.WithCancel(b.base)
 	b.stop = cancel
 	conn, api := b.conn, b.api
-	go conn.Run(ctx)
+	b.done = make(chan struct{})
+	go runBotConn(ctx, conn, b.done)
 	go func() {
 		ictx, icancel := context.WithTimeout(ctx, 15*time.Second)
 		defer icancel()
@@ -597,6 +607,7 @@ func (h *Manager) setSourceReportSettings(ctx context.Context, delay *int, fullR
 
 func (h *Manager) botRoutes(api *http.ServeMux) {
 	h.channelBindRoute(api) // binding a channel carries its secrets: the hub's, never relayed
+	h.extraBotRoutes(api)
 	api.HandleFunc("GET /api/v1/bots/feishu", func(w http.ResponseWriter, r *http.Request) {
 		if err := h.loadBotSettings(r.Context()); err != nil {
 			writeErr(w, http.StatusServiceUnavailable, err)
@@ -717,7 +728,11 @@ func (h *Manager) botRoutes(api *http.ServeMux) {
 			}
 		}
 		if err := h.updateBot(r.Context(), in.Enabled, in.AppID, in.AppSecret, in.Domain, fs); err != nil {
-			writeErr(w, http.StatusBadRequest, err)
+			status := http.StatusBadRequest
+			if errors.Is(err, errBotAppConflict) {
+				status = http.StatusConflict
+			}
+			writeErr(w, status, err)
 			return
 		}
 		if topics != nil {
@@ -864,6 +879,20 @@ func (h *Manager) testFeishuBot(ctx context.Context) error {
 	return err
 }
 
+func (h *Manager) verifyBotApp(ctx context.Context, client botport.Client, secretToSeal string) (botcard.BotInfo, string, error) {
+	check, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	info, err := client.BotInfo(check)
+	if err != nil {
+		return botcard.BotInfo{}, "", errors.New(i18n.T(h.botLang(ctx), "hub-bots.cannot_reach_app", i18n.Args{"error": err.Error()}))
+	}
+	if secretToSeal == "" {
+		return info, "", nil
+	}
+	sealed, err := h.sealKey(secretToSeal)
+	return info, sealed, err
+}
+
 // updateBot applies the app's changes; new credentials are tried (the bot's info) before they are saved.
 func (h *Manager) updateBot(ctx context.Context, enabled *bool, appID, secret, domain *string, features *botFeatureUpdate) error {
 	if appID != nil || secret != nil || domain != nil {
@@ -899,6 +928,9 @@ func (h *Manager) applyBotUpdateWithReceipt(ctx context.Context, enabled *bool, 
 		id, dom := next.AppID, next.Domain
 		if appID != nil {
 			id = strings.TrimSpace(*appID)
+			if err := h.checkPrimaryApp(ctx, id); err != nil {
+				return botConfigureReceipt{}, err
+			}
 		}
 		if domain != nil {
 			dom = strings.TrimSpace(*domain)
@@ -927,13 +959,7 @@ func (h *Manager) applyBotUpdateWithReceipt(ctx context.Context, enabled *bool, 
 			if !botport.Available(h.modules()) {
 				return botConfigureReceipt{}, botport.ErrUnavailable
 			}
-			vctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-			_, err := botport.New(id, plain, dom).BotInfo(vctx)
-			cancel()
-			if err != nil {
-				return botConfigureReceipt{}, errors.New(i18n.T(h.botLang(ctx), "hub-bots.cannot_reach_app", i18n.Args{"error": err.Error()}))
-			}
-			sealed, err := h.sealKey(plain)
+			_, sealed, err := h.verifyBotApp(ctx, botport.New(id, plain, dom), plain)
 			if err != nil {
 				return botConfigureReceipt{}, err
 			}

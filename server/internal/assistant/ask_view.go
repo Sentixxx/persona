@@ -87,7 +87,7 @@ func (s *Service) interactionRuns(ix proto.Interaction) (private, topic *channel
 		if r.MachineID != ix.MachineID || r.SessionID != ix.SessionID {
 			continue
 		}
-		if s.runExt(&r, assistantwire.FeishuReadChatKey) != "" {
+		if s.runExt(&r, assistantwire.FeishuReadChatKey) != "" || s.runExt(&r, "bot") != "" {
 			read = true
 			continue
 		}

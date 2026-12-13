@@ -269,6 +269,9 @@ func threadPostText(l i18n.Lang, events []threadEvent, link string) string {
 
 // targetParams adds t's fields to p as the hub's feishu.* calls take them (the core's botPostTo does the same).
 func targetParams(t feishuTarget, p map[string]any) map[string]any {
+	if t.Bot != "" {
+		p["bot"] = t.Bot
+	}
 	if t.ChatID != "" {
 		p["chat_id"] = t.ChatID
 	}

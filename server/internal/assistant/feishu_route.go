@@ -21,6 +21,11 @@ func (s *Service) startBotRun(ctx context.Context, rt resolvedTarget, t botTarge
 	if run.Ext == nil {
 		run.Ext = map[string]string{}
 	}
+	source := messageID
+	if bot := run.Ext["bot"]; bot != "" {
+		source = bot + ":" + messageID
+		run.ID = "fb_" + source
+	}
 	if reaction != "" {
 		run.Ext["reaction"] = reaction
 	}
@@ -57,10 +62,10 @@ func (s *Service) startBotRun(ctx context.Context, rt resolvedTarget, t botTarge
 	} else {
 		sid := rt.session.SessionID
 		run.MachineID, run.SessionID, run.TargetKind = rt.machine, sid, t.Kind
-		if run.TargetKind == targetMain {
+		if run.TargetKind == targetMain || run.TargetKind == assistantwire.ChatLeader {
 			run.TargetKind = targetPersona
 		}
-		id := channel.ClientMsgID(channel.Feishu, messageID)
+		id := channel.ClientMsgID(channel.Feishu, source)
 		run.MsgIDs = []string{id}
 		applySessionBase(run, s.lastBase(ctx, rt.machine, sid))
 		p := map[string]any{"session_id": sid, "text": text, "client_msg_id": id}

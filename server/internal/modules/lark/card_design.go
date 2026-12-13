@@ -414,6 +414,9 @@ func sensitiveFallbackCard(l i18n.Lang, deepLink string) (*botcard.Card, string)
 // configured WebBase first, then the paired bot status's PublicURL (the test host leaves WebBase
 // empty and serves PublicURL through FeishuStatusGet).
 func (s core) sensitiveAppLink(ctx context.Context) string {
+	if s.extra.Bot != "" {
+		return ""
+	}
 	if u := strings.TrimRight(strings.TrimSpace(s.h.WebBase(ctx)), "/"); u != "" {
 		return u
 	}

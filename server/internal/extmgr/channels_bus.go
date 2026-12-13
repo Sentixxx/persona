@@ -109,51 +109,57 @@ func (h *Manager) channelsAppCall(ctx context.Context, p assistantwire.AppCall) 
 	return raw, true, err
 }
 
+type feishuCallParams struct {
+	Bot        string             `json:"bot"`
+	ReplyTo    string             `json:"reply_to"`
+	Card       string             `json:"card"`
+	Fallback   string             `json:"fallback"`
+	FullAnswer bool               `json:"full_answer"`
+	UUID       string             `json:"uuid"`
+	NoDetour   bool               `json:"no_detour"` // feishu.post / feishu.text: a reply to a parent that is gone fails, it is not sent into the chat
+	Text       string             `json:"text"`
+	MessageID  string             `json:"message_id"`
+	Emoji      string             `json:"emoji"`
+	ReactionID string             `json:"reaction_id"`
+	Key        string             `json:"key"`
+	Kind       string             `json:"kind"`
+	Name       string             `json:"name"`
+	Data       []byte             `json:"data"`
+	MachineID  string             `json:"machine_id"`
+	AsFile     bool               `json:"as_file"` // feishu.resource: the message's inline image slots are full
+	OpenID     string             `json:"open_id"`
+	Enabled    *bool              `json:"enabled"`
+	Features   map[string]bool    `json:"features"`
+	CotID      string             `json:"cot_id"`
+	Events     []botcard.CotEvent `json:"events"`
+	Reason     string             `json:"reason"`
+	ChatID     string             `json:"chat_id"`   // feishu.post / feishu.text: the chat to send into (default: the owner's)
+	Handoff    string             `json:"handoff"`   // feishu.text: a proxy reply (bots_handoff.go)
+	Guest      string             `json:"guest"`     // feishu.text / feishu.cot_create / feishu.guest_end: a guest turn (bots_guest.go)
+	Confirmed  bool               `json:"confirmed"` // feishu.text: the owner approved the draft
+	Outcome    string             `json:"outcome"`   // feishu.handoff_end
+	InThread   bool               `json:"in_thread"` // feishu.post / feishu.text: a reply goes into the parent's thread
+	Exclusive  bool               `json:"exclusive"` // feishu.pin: the bot's other pins in the chat come off
+	CardID     string             `json:"card_id"`   // feishu.card_*: the card entity
+	Element    string             `json:"element"`   // feishu.card_stream: the element streamed into
+	Sequence   int64              `json:"sequence"`  // feishu.card_*: the write's place, larger than the last
+	Streaming  bool               `json:"streaming"` // feishu.card_settings
+	// This optional constraint can only narrow a reminder post to its original private-chat pairing.
+	TodoReminderPairing *struct {
+		Owner    string    `json:"owner"`
+		PairedAt time.Time `json:"paired_at"`
+	} `json:"todo_reminder_pairing"`
+}
+
 func (h *Manager) feishuCall(ctx context.Context, method string, params json.RawMessage) (any, error) {
-	var a struct {
-		ReplyTo    string             `json:"reply_to"`
-		Card       string             `json:"card"`
-		Fallback   string             `json:"fallback"`
-		FullAnswer bool               `json:"full_answer"`
-		UUID       string             `json:"uuid"`
-		NoDetour   bool               `json:"no_detour"` // feishu.post / feishu.text: a reply to a parent that is gone fails, it is not sent into the chat
-		Text       string             `json:"text"`
-		MessageID  string             `json:"message_id"`
-		Emoji      string             `json:"emoji"`
-		ReactionID string             `json:"reaction_id"`
-		Key        string             `json:"key"`
-		Kind       string             `json:"kind"`
-		Name       string             `json:"name"`
-		Data       []byte             `json:"data"`
-		MachineID  string             `json:"machine_id"`
-		AsFile     bool               `json:"as_file"` // feishu.resource: the message's inline image slots are full
-		OpenID     string             `json:"open_id"`
-		Enabled    *bool              `json:"enabled"`
-		Features   map[string]bool    `json:"features"`
-		CotID      string             `json:"cot_id"`
-		Events     []botcard.CotEvent `json:"events"`
-		Reason     string             `json:"reason"`
-		ChatID     string             `json:"chat_id"`   // feishu.post / feishu.text: the chat to send into (default: the owner's)
-		Handoff    string             `json:"handoff"`   // feishu.text: a proxy reply (bots_handoff.go)
-		Guest      string             `json:"guest"`     // feishu.text / feishu.cot_create / feishu.guest_end: a guest turn (bots_guest.go)
-		Confirmed  bool               `json:"confirmed"` // feishu.text: the owner approved the draft
-		Outcome    string             `json:"outcome"`   // feishu.handoff_end
-		InThread   bool               `json:"in_thread"` // feishu.post / feishu.text: a reply goes into the parent's thread
-		Exclusive  bool               `json:"exclusive"` // feishu.pin: the bot's other pins in the chat come off
-		CardID     string             `json:"card_id"`   // feishu.card_*: the card entity
-		Element    string             `json:"element"`   // feishu.card_stream: the element streamed into
-		Sequence   int64              `json:"sequence"`  // feishu.card_*: the write's place, larger than the last
-		Streaming  bool               `json:"streaming"` // feishu.card_settings
-		// This optional constraint can only narrow a reminder post to its original private-chat pairing.
-		TodoReminderPairing *struct {
-			Owner    string    `json:"owner"`
-			PairedAt time.Time `json:"paired_at"`
-		} `json:"todo_reminder_pairing"`
-	}
+	var a feishuCallParams
 	if len(params) > 0 {
 		if err := json.Unmarshal(params, &a); err != nil {
 			return nil, err
 		}
+	}
+	if a.Bot != "" {
+		return h.extraFeishuCall(ctx, method, a)
 	}
 	switch method {
 	case assistantwire.FeishuStatusGet:
@@ -396,7 +402,18 @@ func (h *Manager) feishuCall(ctx context.Context, method string, params json.Raw
 		return map[string]any{"items": items}, err
 	case assistantwire.FeishuUserName:
 		return map[string]any{"name": h.botName(ctx, api, a.OpenID)}, nil
-	case assistantwire.FeishuResource:
+	case assistantwire.FeishuResource, assistantwire.FeishuSave:
+		return h.feishuResource(ctx, method, a, api, func() bool {
+			current, latest := h.botAPI()
+			return current != nil && current == api && latest.Owner.OpenID == set.Owner.OpenID &&
+				latest.Owner.ChatID == set.Owner.ChatID && latest.Owner.At.Equal(set.Owner.At)
+		})
+	}
+	return nil, fmt.Errorf("app %s has no method %s", assistantwire.AppFeishu, method)
+}
+
+func (h *Manager) feishuResource(ctx context.Context, method string, a feishuCallParams, api botport.Client, current func() bool) (any, error) {
+	if method == assistantwire.FeishuResource {
 		data, mime, err := api.Resource(ctx, a.MessageID, a.Key, a.Kind, botFileMax)
 		if errors.Is(err, botcard.ErrTooLarge) {
 			return map[string]any{"too_large": true, "name": a.Key}, nil
@@ -409,9 +426,7 @@ func (h *Manager) feishuCall(ctx context.Context, method string, params json.Raw
 		}
 		// The inline check already has the bytes: save those, rather than asking Feishu for the resource again.
 		// The former save call checked the bot again. Keep that gate if it was switched off or paired anew while reading.
-		current, latest := h.botAPI()
-		if current == nil || current != api || latest.Owner.OpenID != set.Owner.OpenID ||
-			latest.Owner.ChatID != set.Owner.ChatID || !latest.Owner.At.Equal(set.Owner.At) {
+		if !current() {
 			return nil, &rpc.Error{Code: assistantwire.CodeFeishuSave, Message: errBotOff.Error()}
 		}
 		m := h.localMachine(a.MachineID)
@@ -435,6 +450,9 @@ func (h *Manager) feishuCall(ctx context.Context, method string, params json.Raw
 		}
 		if err != nil {
 			return nil, err
+		}
+		if a.Bot != "" && !current() {
+			return nil, errBotOff
 		}
 		path, err := h.uploadBytes(ctx, m, firstNonEmpty(a.Name, a.Key), data)
 		return map[string]any{"path": path}, err

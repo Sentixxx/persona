@@ -3,6 +3,7 @@ package lark
 import (
 	"context"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -23,7 +24,8 @@ type turns struct {
 	h  Host
 	mu sync.Mutex
 	// kitDown: CardKit would not make a progress card (stream.go); until then they are sent as messages.
-	kitDown time.Time
+	kitDown      time.Time
+	extraKitDown map[string]time.Time
 	// workers are the agent messages' workers, the chat's messages being handled (message.go) and the agents and
 	// start forms a card's press starts (card_actions.go), still running (Layer.Wait).
 	workers sync.WaitGroup
@@ -77,11 +79,17 @@ func (t *turns) sink() feishuSink { return feishuSink{s: core{h: t.h, t: t}} }
 
 // core is the assistant as the turn code calls it: the host's methods under the names the code has always used.
 type core struct {
-	h Host
-	t *turns
+	h     Host
+	t     *turns
+	extra feishuTarget
 }
 
-func (s core) logf(format string, args ...any)       { s.h.Logf(format, args...) }
+func (s core) logf(format string, args ...any) {
+	if s.extra.Bot != "" {
+		format = "bots[" + s.extra.Bot + "]: " + strings.TrimPrefix(format, "bots: ")
+	}
+	s.h.Logf(format, args...)
+}
 func (s core) runCtx() context.Context               { return s.h.RunCtx() }
 func (s core) botLang(ctx context.Context) i18n.Lang { return s.h.Lang(ctx) }
 func (s core) chansNow() time.Time                   { return s.h.Now() }
@@ -97,7 +105,10 @@ func (s core) sendAs(ctx context.Context, kind, machine, session string) context
 	return s.h.SendAs(ctx, kind, machine, session)
 }
 
-func (s core) appCall(ctx context.Context, method string, params, out any) error {
+func (s core) appCall(ctx context.Context, method string, params map[string]any, out any) error {
+	if s.extra.Bot != "" {
+		targetParams(s.extra, params)
+	}
 	return s.h.Call(ctx, method, params, out)
 }
 
@@ -134,6 +145,9 @@ func (s core) botNoteTo(ctx context.Context, to feishuTarget, messageID, text st
 }
 
 func (s core) botUpdateCard(ctx context.Context, messageID string, card *botcard.Card) error {
+	if s.extra.Bot != "" {
+		return s.appCall(ctx, assistantwire.FeishuUpdateCard, map[string]any{"message_id": messageID, "card": card.JSON()}, nil)
+	}
 	return s.h.UpdateCard(ctx, messageID, card)
 }
 
@@ -177,7 +191,12 @@ func (s core) unreachable(err error) bool { return s.h.Unreachable(err) }
 
 func (s core) botStepParts(l i18n.Lang, it proto.Item) (string, string) { return s.h.StepParts(l, it) }
 
-func (s core) linkNamer(ctx context.Context) func(*url.URL) string { return s.h.LinkNamer(ctx) }
+func (s core) linkNamer(ctx context.Context) func(*url.URL) string {
+	if s.extra.Bot != "" {
+		return nil
+	}
+	return s.h.LinkNamer(ctx)
+}
 
 func (s core) openButton(ctx context.Context, machine, session string) botcard.Button {
 	return s.h.OpenButton(ctx, machine, session)

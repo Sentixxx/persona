@@ -27,6 +27,9 @@ func (t *feishuTopic) target() feishuTarget {
 // runTo is where a run's messages go, from its channel values (Ext): under the owner's "/read" in its group
 // (the lark module's read.go), the topic it was asked in, else the private chat.
 func runTo(ext map[string]string) feishuTarget {
+	if ext["bot"] != "" {
+		return feishuTarget{Bot: ext["bot"], ChatID: ext["chat"], NoDetour: true}
+	}
 	if readRun(ext) {
 		return feishuTarget{ChatID: ext[readChatKey], InThread: ext[readThreadKey] != "", NoDetour: true, Read: true}
 	}

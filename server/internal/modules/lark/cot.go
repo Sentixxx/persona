@@ -60,6 +60,9 @@ type cotOutcome struct {
 
 // cotScope: where r's agent message would live. A /read never has one.
 func (s core) cotScope(r *channel.Run) int {
+	if s.extra.Bot != "" && s.runExt(r, "group") == "" {
+		return cotScopeDM
+	}
 	if s.runExt(r, readChatKey) != "" {
 		return cotScopeNone
 	}
@@ -172,10 +175,8 @@ func (p *cotProgress) owned() bool { return p.persist != nil }
 func (f feishuSink) cotStart(ctx context.Context, r *channel.Run, p *cotProgress) bool {
 	s := f.s
 	params := map[string]any{"reply_to": r.ReplyTo}
-	to := runTo(s.runExts(r, "chat", "thread"))
-	if to.ChatID != "" {
-		params["chat_id"], params["in_thread"] = to.ChatID, true
-	}
+	to := runTo(s.runExts(r, "bot", "chat", "thread"))
+	targetParams(to, params)
 	var res struct {
 		CotID     string `json:"cot_id"`
 		MessageID string `json:"message_id"`

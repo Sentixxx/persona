@@ -33,6 +33,9 @@ func (s core) FeishuMessage(ctx context.Context, p FeishuMessage) error {
 	if err := json.Unmarshal(p.Event, &ev); err != nil {
 		return badRequest(err)
 	}
+	if p.Bot != "" {
+		return s.leaderMessage(ev, p.Bot, p.Project)
+	}
 	// It takes its place as it comes, before the bot's status is read (a call to the hub). One that is not handled
 	// (refused, redelivered) still passes the turn on.
 	turn := s.takeFeishuTurn()
@@ -106,6 +109,54 @@ func (s core) handleInTurn(turn *feishuTurn, handle func()) {
 		turn.waitTurn()
 		handle()
 	}()
+}
+
+func (s core) leaderMessage(ev botcard.MessageEvent, bot, project string) error {
+	msg := ev.Message
+	if msg.ChatID == "" || msg.MessageID == "" || project == "" || ev.Sender.SenderType != "user" {
+		return badRequest(errors.New("missing leader message details"))
+	}
+	s.extra = feishuTarget{Bot: bot, ChatID: msg.ChatID, NoDetour: true}
+	first, err := s.claimBotMessage(msg.MessageID, nil)
+	if err != nil {
+		return &rpc.Error{Code: CodeTryAgain, Message: err.Error()}
+	}
+	if !first {
+		return nil
+	}
+	book := s.fbot()
+	book.mu.Lock()
+	if book.extraLines == nil {
+		book.extraLines = make(map[string]chan struct{})
+	}
+	prev, done := book.extraLines[bot], make(chan struct{})
+	book.extraLines[bot] = done
+	book.mu.Unlock()
+	s.t.workers.Go(func() {
+		defer func() {
+			book.mu.Lock()
+			if book.extraLines[bot] == done {
+				delete(book.extraLines, bot)
+			}
+			close(done)
+			book.mu.Unlock()
+		}()
+		if prev != nil {
+			<-prev
+		}
+		content := botcard.ParseContent(msg.MessageType, msg.Content, msg.Mentions)
+		if content.Sticker {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		defer cancel()
+		target := botTarget{Kind: assistantwire.ChatLeader, Project: project}
+		if err := s.botSend(ctx, &ev, content, target); err != nil {
+			s.botNoteTo(ctx, s.extra, msg.MessageID, i18n.T(s.botLang(ctx), "assistant-feishu.not_sent",
+				i18n.Args{"error": clip(oneLine(err.Error()), 200)}))
+		}
+	})
+	return nil
 }
 
 func (s core) feishuMessage(ev botcard.MessageEvent, st FeishuStatus, action string) {
@@ -212,6 +263,11 @@ func (s core) botSendIn(ctx context.Context, ev *botcard.MessageEvent, content b
 		in.Todo = s.h.ReminderTodo(ctx, t.TodoID)
 	}
 	to := topic.target()
+	if s.extra.Bot != "" {
+		to = s.extra
+		in.Topic = msg.ChatType == "group"
+	}
+	private := topic == nil && (to.Bot == "" || msg.ChatType == "p2p")
 	// The media to pass on: this message's own, then the pictures and files of the message it quotes (the owner
 	// replies to a picture to ask about it), each downloaded with the message it is in.
 	type botMedia struct {
@@ -224,7 +280,7 @@ func (s core) botSendIn(ctx context.Context, ev *botcard.MessageEvent, content b
 		media = append(media, botMedia{of: msg.MessageID, Media: md})
 	}
 	carries := "" // the forward whose history this message goes in with
-	if msg.ParentID != "" && topic == nil {
+	if msg.ParentID != "" && private {
 		items, err := s.botMessages(ctx, msg.ParentID)
 		if err != nil && s.forwardCarried(msg.ParentID) {
 			in.Forward = forwardError(lang, err) // as for a forward on its own: the note does not go in as if it were all
@@ -244,7 +300,7 @@ func (s core) botSendIn(ctx context.Context, ev *botcard.MessageEvent, content b
 			}
 		}
 	}
-	if content.Forward && topic == nil {
+	if content.Forward && private {
 		in.Forward = s.botForward(ctx, msg.MessageID, lang)
 	}
 	var images []proto.Image
@@ -304,7 +360,7 @@ func (s core) botSendIn(ctx context.Context, ev *botcard.MessageEvent, content b
 		}
 		in.Files = append(in.Files, saved.Path)
 	}
-	if s.botRecalled(msg.MessageID) { // recalled while its pictures and files came down
+	if to.Bot == "" && s.botRecalled(msg.MessageID) { // recalled while its pictures and files came down
 		s.logf("bots: a message recalled before it went in: not sent")
 		return nil
 	}
@@ -324,6 +380,12 @@ func (s core) botSendIn(ctx context.Context, ev *botcard.MessageEvent, content b
 	}
 
 	ext := map[string]string{}
+	if to.Bot != "" {
+		ext["bot"], ext["chat"], ext["reply_to"] = to.Bot, msg.ChatID, msg.MessageID
+		if msg.ChatType == "group" {
+			ext["group"] = "1"
+		}
+	}
 	if topic != nil {
 		ext["chat"], ext["thread"] = topic.Chat, topic.Thread
 		if in.TopicMessageID != "" {

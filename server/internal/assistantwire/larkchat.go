@@ -15,7 +15,8 @@ import (
 // ChatTarget is where a message of the chat goes: the main conversation (whichever it is when the message is sent),
 // another Persona conversation, or a coding agent.
 type ChatTarget struct {
-	Kind      string `json:"kind"` // ChatMain | ChatPersona | ChatAgent
+	Kind      string `json:"kind"` // ChatMain | ChatPersona | ChatAgent | ChatLeader
+	Project   string `json:"project,omitempty"`
 	MachineID string `json:"machine_id,omitempty"`
 	SessionID string `json:"session_id,omitempty"`
 	// TodoID is set only on a to-do reminder's cards: a reply still goes to the conversation, with that to-do as data.
@@ -29,6 +30,7 @@ const (
 	ChatMain    = "main"
 	ChatPersona = "persona"
 	ChatAgent   = "agent"
+	ChatLeader  = "leader"
 )
 
 // Agent says whether t is a coding agent.

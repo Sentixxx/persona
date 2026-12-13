@@ -8,10 +8,13 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/channel"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
 // Which conversation a chat message resolves to (moved out of feishu_route.go, #13404).
@@ -19,6 +22,8 @@ import (
 // botAllowed says, in l, why the chat may not send to t now (nil: it may).
 func botAllowed(l i18n.Lang, f FeishuFeatures, t botTarget) error {
 	switch {
+	case t.Kind == assistantwire.ChatLeader:
+		return nil
 	case t.Agent() && !f.Agents:
 		return errors.New(i18n.T(l, "assistant-feishu.agents_off"))
 	case !t.Agent() && !f.Main:
@@ -206,6 +211,8 @@ func (s *Service) checkChannelPlacement(ctx context.Context, device Device, pool
 func (s *Service) resolveBotTarget(ctx context.Context, t botTarget) (resolvedTarget, error) {
 	l := s.botLang(ctx)
 	switch t.Kind {
+	case assistantwire.ChatLeader:
+		return s.resolveBotLeader(ctx, t.Project)
 	case targetAgent:
 		d, sess, err := s.findAgent(ctx, t.MachineID, t.SessionID)
 		if err != nil {
@@ -248,6 +255,40 @@ func (s *Service) resolveBotTarget(ctx context.Context, t botTarget) (resolvedTa
 		r.label = conversationName(sess, cfg.Main)
 		return r, nil
 	}
+}
+
+func (s *Service) resolveBotLeader(ctx context.Context, project string) (resolvedTarget, error) {
+	lang := s.botLang(ctx)
+	var machine, session, label string
+	if project == "unsorted" {
+		leader, err := s.wakeUnsortedLeader(ctx)
+		if err != nil {
+			return resolvedTarget{}, errors.New(i18n.T(lang, "assistant-feishu.general_unavailable"))
+		}
+		machine, session, label = leader.MachineID.String(), leader.SessionID.String(), leader.Name
+	} else {
+		record, err := s.projectStore().GetProject(ctx, assistantwire.ProjectID(project))
+		if errors.Is(err, db.ErrProjectNotFound) || project == "" {
+			return resolvedTarget{}, errors.New(i18n.T(lang, "assistant-feishu.project_missing"))
+		}
+		if err != nil {
+			return resolvedTarget{}, errors.New(i18n.T(lang, "assistant-feishu.leader_unavailable"))
+		}
+		if record.Status != "active" || record.MergedInto != "" {
+			return resolvedTarget{}, errors.New(i18n.T(lang, "assistant-feishu.project_inactive"))
+		}
+		node, err := s.projects().ActivateProject(ctx, record)
+		if err != nil {
+			return resolvedTarget{}, errors.New(i18n.T(lang, "assistant-feishu.leader_unavailable"))
+		}
+		machine, session, label = sessiontree.RuntimeMachine(node), node.ResumeHandle, record.Name
+	}
+	if machine == "" || session == "" {
+		return resolvedTarget{}, errors.New(i18n.T(lang, "assistant-feishu.leader_unavailable"))
+	}
+	device, _ := s.device(ctx, machine)
+	return resolvedTarget{machine: machine, machineName: device.Name, label: label,
+		session: proto.Session{MachineID: machine, SessionID: session, Assistant: true}}, nil
 }
 
 func (s *Service) targetLabel(ctx context.Context, t botTarget) string {

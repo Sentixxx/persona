@@ -87,6 +87,9 @@ func (h *Manager) Run(ctx context.Context) error {
 	h.sendReport()
 	go h.inboxManagerConnected() // the assistant is here: its inbox gets a full round now, as when it connected to the hub
 	<-ctx.Done()
+	h.bots.mu.Lock()
+	h.reconcileExtraBotsLocked()
+	h.bots.mu.Unlock()
 	// Stop the scheduler admitting new claims at once; the canceled ctx also ends in-flight
 	// schedule.run calls. The loop and every dispatch are joined below after the programs are
 	// stopped, so each run's fenced finish (which releases the lease and writes the record on a

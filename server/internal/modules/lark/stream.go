@@ -97,6 +97,9 @@ func (f feishuSink) kitPost(ctx context.Context, r *channel.Run, prog *runLive, 
 	now := s.chansNow()
 	s.t.mu.Lock()
 	down := now.Before(s.t.kitDown)
+	if to.Bot != "" {
+		down = now.Before(s.t.extraKitDown[to.Bot])
+	}
 	s.t.mu.Unlock()
 	if down {
 		return "", nil, false
@@ -108,7 +111,14 @@ func (f feishuSink) kitPost(ctx context.Context, r *channel.Run, prog *runLive, 
 	if err := s.appCall(ctx, assistantwire.FeishuCardCreate, map[string]any{"card": c.JSON()}, &made); err != nil || made.CardID == "" {
 		s.logf("bots: progress card as a card entity: %v; sending it as a message for %s", err, kitDownFor)
 		s.t.mu.Lock()
-		s.t.kitDown = now.Add(kitDownFor)
+		if to.Bot == "" {
+			s.t.kitDown = now.Add(kitDownFor)
+		} else {
+			if s.t.extraKitDown == nil {
+				s.t.extraKitDown = map[string]time.Time{}
+			}
+			s.t.extraKitDown[to.Bot] = now.Add(kitDownFor)
+		}
 		s.t.mu.Unlock()
 		return "", nil, false
 	}

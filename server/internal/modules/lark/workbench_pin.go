@@ -69,7 +69,7 @@ func (s core) standingCard(ctx context.Context) (card *botcard.Card, fallback, s
 // end, never beside its actions (#5317); not on a card that has a way back already (the workbench's own cards) or is
 // near its size.
 func (s core) workbenchStamp(ctx context.Context, c *botcard.Card) *botcard.Card {
-	if c == nil || !s.t.wb.on.Load() {
+	if s.extra.Bot != "" || c == nil || !s.t.wb.on.Load() {
 		return c
 	}
 	js := c.JSON()

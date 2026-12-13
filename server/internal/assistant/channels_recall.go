@@ -26,6 +26,9 @@ func (s *Service) recallChannelRun(ch, ref, msgID string) {
 	s.loadChannelStateLocked(context.Background())
 	var r *channel.Run
 	for _, o := range c.st.Runs {
+		if ch == channel.Feishu && o.Ext["bot"] != "" {
+			continue
+		}
 		if o.Channel == ch && (o.ReplyTo == ref || slices.ContainsFunc(o.Folded, func(f channel.Folded) bool { return f.ReplyTo == ref })) {
 			r = o
 			break

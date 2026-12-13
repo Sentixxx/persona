@@ -79,6 +79,10 @@ const (
 )
 
 func (f feishuSink) progress(ctx context.Context, r *channel.Run, took time.Duration, steps []string, live string) {
+	to := runTo(f.s.runExts(r, "bot", "chat", "thread"))
+	if to.Bot != "" {
+		f.s.extra = to
+	}
 	s := f.s
 	ctx = s.sendAs(ctx, "progress", r.MachineID, r.SessionID)
 	if s.runExt(r, readChatKey) != "" {
@@ -140,7 +144,6 @@ func (f feishuSink) progress(ctx context.Context, r *channel.Run, took time.Dura
 		}
 		return
 	}
-	to := runTo(s.runExts(r, "chat", "thread"))
 	mid, err, kit := f.kitPost(ctx, r, prog, c, to)
 	if !kit {
 		// A card sent as a message has no entity, even one an earlier card of the run had (forgetProgressCard).
@@ -160,6 +163,9 @@ func (f feishuSink) progress(ctx context.Context, r *channel.Run, took time.Dura
 }
 
 func (f feishuSink) folded(ctx context.Context, o *channel.Run, owner *runLive) {
+	if o.Ext["bot"] != "" {
+		f.s.extra = runTo(o.Ext)
+	}
 	var native *cotWorker
 	if owner != nil {
 		owner.mu.Lock()
@@ -182,6 +188,9 @@ func (f feishuSink) folded(ctx context.Context, o *channel.Run, owner *runLive) 
 // and its own progress card (which said it is answered with the next message) says it was recalled.
 func (f feishuSink) recalled(ctx context.Context, m channel.Folded) {
 	s := f.s
+	if m.Ext["bot"] != "" {
+		s.extra = runTo(m.Ext)
+	}
 	if rx := m.Ext["reaction"]; rx != "" && m.ReplyTo != "" {
 		s.botUnreact(ctx, m.ReplyTo, rx)
 	}
@@ -203,6 +212,10 @@ func (f feishuSink) recalled(ctx context.Context, m channel.Folded) {
 // wait, posts it as a card of its own under a key (so a retry lands once) — so the chat never stays on "Working" and
 // is never left silent.
 func (f feishuSink) answer(ctx context.Context, r *channel.Run, answer, note string, took time.Duration, final, quiet bool, end channel.End, strictTopic bool, delivery *assistantwire.FeishuAnswerDelivery) (answerErr error) {
+	to := runTo(r.Ext)
+	if to.Bot != "" {
+		f.s.extra = to
+	}
 	s := f.s
 	ctx = s.sendAs(ctx, "answer", r.MachineID, r.SessionID)
 	l := s.botLang(ctx)
@@ -301,7 +314,6 @@ func (f feishuSink) answer(ctx context.Context, r *channel.Run, answer, note str
 		f.markDone(ctx, r, final, end)
 		return nil
 	}
-	to := runTo(r.Ext)
 	if strictTopic {
 		to.NoDetour = true
 	}
@@ -317,7 +329,7 @@ func (f feishuSink) answer(ctx context.Context, r *channel.Run, answer, note str
 		if i == 0 && len(fallbackCards) > 0 {
 			fallback = fallbackCards[0].card
 		}
-		if i == len(cards)-1 && r.SessionID != "" && !read {
+		if i == len(cards)-1 && r.SessionID != "" && !read && to.Bot == "" {
 			// The conversation's web link goes under the last piece only, as on pushed and mirrored turns, in the row of
 			// the answer's own links.
 			c.AppendToLinks(s.openButton(ctx, r.MachineID, r.SessionID))

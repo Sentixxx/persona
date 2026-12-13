@@ -181,13 +181,47 @@ type that skips the tenant's rules). In a company tenant:
 
 ### Several accounts and several bots
 
-Bindings are (account × bot) pairs. The bot in `bots.feishu` stays the **primary** bot (`bot_id` `primary`): the only one
-that chats, configured exactly as before, so older settings need no migration and keep working unchanged. Every other bot
-is **sync-only** (`bots.feishu.sync.bots`) and holds no long connection. An account is whoever authorized
+Sync bindings pair an account with a bot. The **primary** bot (`bot_id` `primary`) keeps its existing chat settings in
+`bots.feishu` without a migration. The **sync-only** bots in `bots.feishu.sync.bots` hold no long connection.
+Extra chat bots have their own settings and do not create sync bindings. An account is whoever authorized
 (`<brand>:<tenant_key>:<open_id>`); a work account and a personal account, each with its own tenant's app, are two
 bindings. Each binding has its own token refresh (one at a time: the platform rotates the refresh token, so two
 concurrent refreshes would lose it), cursors, rate limits and failure backoff: one binding being refused, rate-limited or
 missing a scope marks only that binding, and the others and the chat bot carry on.
+
+### Extra bots for project leaders
+
+To reach a project leader directly, add a separate Feishu or Lark app and bind it to the project's stable ID.
+Use `unsorted` for the general manager. Each message opens or resumes that leader's conversation. A missing,
+archived or merged project produces an error in the original chat. Slash commands go to the leader as ordinary text.
+The primary bot's current conversation, thread bindings and feature switches are independent.
+
+The hub supports up to ten extra bots in `bots.feishu.extra`. Each has its own sealed secret, connection and owner.
+App IDs must be unique across all chat bots, including disabled ones. Enable the bot, request a pairing code and
+send it to that bot in a private chat. The code expires after ten minutes or five wrong guesses. To change owners,
+remove the current owner first. Changing the app ID or domain also clears the owner and any pending code.
+
+Only the owner can talk to the leader. In a group, the owner must mention **that bot**. The bot ignores other
+messages and skips group history. Everyone in the group can see the progress and answer under the owner's message.
+Replies use the same app and chat. The transport accepts the owner's private chat by default and checks explicit
+chat IDs and reply parents against that bot's recent messages. If the parent is unknown, the reply fails.
+Questions, approvals, pushes, workbench cards and boards stay with the primary bot. Extra bots cannot answer
+cards, run `/read`, act for guests or perform handoffs.
+
+These endpoints require the same access as the primary bot settings. Paths are relative to `/api/v1/bots/feishu/extra`.
+
+| Method and path | Result |
+| --- | --- |
+| `GET` | `{"bots":[...]}` with settings, owner, active code, bot identity and connection status |
+| `POST` | Create with `name` (up to 40 characters), `app_id`, `app_secret`, `project`, optional `domain` (`feishu` by default or `lark`) and `enabled` (default `false`). Returns the bot with HTTP 201. |
+| `PUT /{id}` | Update selected fields. Omit `app_secret` to keep the saved secret. |
+| `DELETE /{id}` | Stop and remove the bot (204). |
+| `POST /{id}/test` | Check saved credentials or supplied overrides without saving. Returns `ok` and `bot_name`. |
+| `POST /{id}/pair` | Issue a new `code` with an RFC 3339 `expires` timestamp. |
+| `DELETE /{id}/owner` | Remove the owner and cancel pairing (204). |
+
+Responses expose only `has_secret` for credentials. Connection states are `off`, `connecting`, `connected` and
+`error`. Invalid input or exceeding the limit returns 400, an unknown bot returns 404 and a duplicate app ID returns 409.
 
 ### The daily run
 

@@ -8,6 +8,7 @@ package assistantwire
 // and whether it answers the owner's "/read" in a group (Read: its cards carry no workbench button, which would only
 // be refused there). The zero value is the owner's private chat.
 type ChannelTarget struct {
+	Bot      string `json:"bot,omitempty"`
 	ChatID   string
 	InThread bool
 	NoDetour bool

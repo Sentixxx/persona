@@ -1,4 +1,11 @@
 {
+  "extra_conflict": "此应用 ID 已被其他机器人使用。",
+  "extra_limit": "最多可添加 10 个附加机器人。",
+  "extra_invalid": "请检查机器人名称（1 到 40 个字符）、应用 ID、区域和项目 ID。",
+  "extra_missing": "该机器人已不存在。",
+  "extra_connect": "无法连接该机器人，请检查应用凭证、区域和机器人权限。",
+  "extra_denied": "该机器人无法向此聊天发送消息或使用这条消息。",
+  "extra_request_failed": "机器人未能完成请求，请重试。",
   "settings_unavailable": "暂时无法读取飞书机器人设置，请稍后重试。",
   "no_credentials": "还没填应用凭证",
   "bot_off": "机器人没打开或还没配对",

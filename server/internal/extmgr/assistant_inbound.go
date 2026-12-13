@@ -148,13 +148,17 @@ func (h *Manager) toAssistant(method string, params any) error {
 // toAssistantSince is toAssistant for a message that came at since: it waits for the assistant until inboundWait
 // after that (a message that waited its turn behind others does not wait the whole time again).
 func (h *Manager) toAssistantSince(method string, params any, since time.Time) error {
+	return h.toAssistantSinceContext(context.Background(), method, params, since)
+}
+
+func (h *Manager) toAssistantSinceContext(ctx context.Context, method string, params any, since time.Time) error {
 	in := &h.chans.in
 	wait := inboundWait
 	if in.waiting.Add(1) > inboundMost {
 		wait = 0 // too many waiting already: say so at once
 	}
 	defer in.waiting.Add(-1)
-	return h.callAssistantWaiting(method, params, nil, since.Add(wait), 20*time.Second)
+	return h.callAssistantWaitingCtx(ctx, method, params, nil, since.Add(wait), 20*time.Second)
 }
 
 var (

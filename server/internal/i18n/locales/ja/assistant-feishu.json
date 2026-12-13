@@ -1,4 +1,8 @@
 {
+  "project_missing": "このボットに紐付けられたプロジェクトが見つかりません。",
+  "project_inactive": "このボットに紐付けられたプロジェクトはアーカイブまたは統合されています。",
+  "leader_unavailable": "プロジェクト責任者の会話を開けません。プロジェクトの設定を確認してください。",
+  "general_unavailable": "総括責任者の会話を開けません。設定を確認してください。",
   "forward_error": "（転送内容を読み込めませんでした：{error}）",
   "forward_image": "[画像]",
   "unknown_sender": "不明な送信者",

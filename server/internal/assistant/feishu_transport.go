@@ -27,6 +27,9 @@ type feishuTarget = larkhost.Target
 
 // targetParams adds t's fields to p; the zero target adds none, so the call is the same as before.
 func targetParams(t feishuTarget, p map[string]any) map[string]any {
+	if t.Bot != "" {
+		p["bot"] = t.Bot
+	}
 	if t.ChatID != "" {
 		p["chat_id"] = t.ChatID
 	}
@@ -43,7 +46,7 @@ func targetParams(t feishuTarget, p map[string]any) map[string]any {
 // with what it was (feishuSendAs): how many went out, of which kind and for which conversation, can be counted from
 // the log (#8270).
 func (s *Service) botPostTo(ctx context.Context, to feishuTarget, replyTo string, card *botcard.Card, fallback, key string) (string, error) {
-	if to.Read {
+	if to.Read || to.Bot != "" {
 		return s.botPostContent(ctx, to, replyTo, card.JSON(), fallback, key)
 	}
 	return s.botPostContent(ctx, to, replyTo, s.workbenchStamp(ctx, card).JSON(), fallback, key)
@@ -70,10 +73,17 @@ func (s *Service) botPostContent(ctx context.Context, to feishuTarget, replyTo, 
 	}
 	if err == nil {
 		l, _ := ctx.Value(feishuSendKey{}).(feishuSend)
-		s.logf("bots: card sent: kind=%s machine=%s session=%s message=%s", cmp.Or(l.kind, "other"), cmp.Or(l.machine, "-"),
+		s.logf("%s: card sent: kind=%s machine=%s session=%s message=%s", feishuLogPrefix(to), cmp.Or(l.kind, "other"), cmp.Or(l.machine, "-"),
 			cmp.Or(l.session, "-"), res.MessageID)
 	}
 	return res.MessageID, err
+}
+
+func feishuLogPrefix(to feishuTarget) string {
+	if to.Bot != "" {
+		return "bots[" + to.Bot + "]"
+	}
+	return "bots"
 }
 
 // feishuSend is what a card is, for the line botPostTo logs when it lands: its kind (agent_done, push, sync, task,
@@ -95,7 +105,7 @@ func (s *Service) botNote(ctx context.Context, messageID, text string) {
 // botNoteTo is botNote to a target. Operational notes never create or fulfill outward promises.
 func (s *Service) botNoteTo(ctx context.Context, to feishuTarget, messageID, text string) {
 	if err := s.appCall(ctx, AppFeishu, FeishuText, targetParams(to, map[string]any{"reply_to": messageID, "text": text}), nil); err != nil {
-		s.logf("bots: note: %v", err)
+		s.logf("%s: note: %v", feishuLogPrefix(to), err)
 	}
 }
 

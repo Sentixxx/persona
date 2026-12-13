@@ -1,4 +1,8 @@
 {
+  "project_missing": "The project linked to this bot was not found.",
+  "project_inactive": "The project linked to this bot has been archived or merged.",
+  "leader_unavailable": "Could not open the project manager’s conversation. Check the project settings.",
+  "general_unavailable": "Could not open the general manager’s conversation. Check its settings.",
   "forward_error": "(Could not read the forward: {error})",
   "forward_image": "[image]",
   "unknown_sender": "Someone",
