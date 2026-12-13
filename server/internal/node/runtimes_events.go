@@ -142,6 +142,9 @@ func (n *Node) runtimeEvent(h *runtimeConn, event string, params json.RawMessage
 		}
 		if p.Text != "" {
 			n.ttft.firstToken(p.SessionID, time.Now(), "")
+			if h.agent() == agyAgent && !n.runtimes.watchedOn(h, p.SessionID) {
+				return
+			}
 		}
 		n.deltaMu.Lock()
 		_ = n.peer.Notify("session.delta", params)

@@ -394,7 +394,25 @@ function publishSessionModels(acp,entries){!keyMode()&&acp.channelSpec.key===def
       default:
         break;
     }
-  }function commitLiveText(pid,turn){!turn.streamingText.trim()||turn.liveTextCommitted||(turn.liveSteps.push({step_index:turn.nextStepIndex++,type:"PLANNER_RESPONSE",source:"MODEL",status:"DONE",created_at:new Date().toISOString(),content:turn.streamingText}),turn.liveTextCommitted=!0,turn.newMessage=!0,rt.streamEnd(pid))}function finishLiveTool(pid,turn,existing,upd){const isError=upd.status==="failed",output=Array.isArray(upd.content)?upd.content.map(b=>b?.type==="content"?b.content?.text||"":b?.text||"").filter(Boolean).join(`
+  }
+function appendLiveText(turn) {
+  if (!turn.streamingText.trim() || turn.liveTextCommitted) return false;
+  turn.liveSteps.push({
+    step_index: turn.nextStepIndex++,
+    type: "PLANNER_RESPONSE",
+    source: "MODEL",
+    status: "DONE",
+    created_at: new Date().toISOString(),
+    content: turn.streamingText,
+  });
+  turn.liveTextCommitted = true;
+  turn.newMessage = true;
+  return true;
+}
+function commitLiveText(pid, turn) {
+  if (appendLiveText(turn)) rt.streamEnd(pid);
+}
+function finishLiveTool(pid,turn,existing,upd){const isError=upd.status==="failed",output=Array.isArray(upd.content)?upd.content.map(b=>b?.type==="content"?b.content?.text||"":b?.text||"").filter(Boolean).join(`
 `):typeof upd.rawOutput=="string"?upd.rawOutput:upd.rawOutput&&typeof upd.rawOutput=="object"?JSON.stringify(upd.rawOutput):"";if(existing.step.status="DONE",existing.resultStep)existing.resultStep.status=isError?"ERROR":"DONE",existing.resultStep.content=output,isError?existing.resultStep.error=output||"Tool failed":delete existing.resultStep.error,markDirtySeq(pid,existing.resultStep.step_index+1);else{const resultStep={[LIVE_TOOL_USE_ID]:existing.callId,step_index:turn.nextStepIndex++,type:"GENERIC",source:"MODEL",status:isError?"ERROR":"DONE",created_at:new Date().toISOString(),content:output,...isError?{error:output||"Tool failed"}:{}};turn.liveSteps.push(resultStep),existing.resultStep=resultStep}!isError&&isUpdateStepsTool(existing.step.tool_calls?.[0]?.name)&&rt.sessionsChanged()}function recordLiveTool(pid,turn,upd){turn.toolActivity=!0,commitLiveText(pid,turn),turn.streamingText="",turn.liveTextCommitted=!1,turn.newMessage=!0,turn.activeThoughtStep=null,turn.pendingThought="";const id=upd.toolCallId||`live-${turn.nextToolNum}`,existing=turn.liveToolsById.get(id),name=upd._meta?.toolName||upd.name||upd.title||existing?.step.tool_calls[0].name||"tool",args=upd.rawInput||upd.input||existing?.step.tool_calls[0].args||{};if(existing)return existing.step.tool_calls=[{[LIVE_TOOL_USE_ID]:existing.callId,name,args}],markDirtySeq(pid,existing.step.step_index+1),existing;const callId=`live_call_${turn.seq}_${turn.nextToolNum++}`,step={step_index:turn.nextStepIndex++,type:"PLANNER_RESPONSE",source:"MODEL",status:"RUNNING",created_at:new Date().toISOString(),tool_calls:[{[LIVE_TOOL_USE_ID]:callId,name,args}]},tool={callId,step,resultStep:null};return turn.liveSteps.push(step),turn.liveToolsById.set(id,tool),tool}function readAgySettings(){return fileVersions.text(join(agyDir,"settings.json"),text=>{try{return JSON.parse(text)||{}}catch{return{}}})}function readStoredModel(rawId){const cur=explicitModels.get(rawId);if(cur)return cur;try{const saved=readFileSync(join(brainDirOf(rawId),SESSION_MODEL),"utf8").trim();if(saved)return explicitModels.set(rawId,saved),saved}catch{}}function persistSessionModel(rawId){const cur=explicitModels.get(rawId);cur&&writePrivate(brainDirOf(rawId),SESSION_MODEL,cur)}function readStoredMode(rawId){const cur=sessionModes.get(rawId);if(cur?.mode||cur?.modeSource)return cur;let saved;try{saved=fileVersions.text(join(brainDirOf(rawId),SESSION_MODE),text=>text?.trim())}catch{}if(VALID_MODES.has(saved)){const entry={...cur,mode:saved,requestedMode:saved,modeSource:"explicit"};return sessionModes.set(rawId,entry),entry}return cur}function persistSessionMode(rawId){const cur=sessionModes.get(rawId);cur?.modeSource==="explicit"&&VALID_MODES.has(cur.requestedMode)&&writePrivate(brainDirOf(rawId),SESSION_MODE,cur.requestedMode)}function effectiveModeOf(rawId){const cur=readStoredMode(rawId);if(isGuestSession(rawId))return"default";if(isInboxSession(rawId)){const mode=cur?.requestedMode||cur?.mode||"default";return mode==="auto"||mode==="plan"?"default":mode}if(cur?.modeSource==="settings"){const configured=configuredMode();return configured==="auto"&&cur.autoRefused?cur.mode||"default":configured}return cur?.requestedMode||cur?.mode||configuredMode()}function configuredModel(value=readAgySettings().model){if(typeof value!="string"||!value.trim())return;const model=value.trim();return catalog.find(entry=>entry.id===model||entry.name===model)?.id||model}function configuredMode(){const cfg=readAgySettings();return cfg.toolPermission==="always-proceed"||cfg.agentMode==="bypassPermissions"?"bypassPermissions":cfg.agentMode==="auto"?"auto":cfg.agentMode==="accept-edits"?"acceptEdits":cfg.agentMode==="plan"?"plan":"default"}function shouldBypassPermission(rawId){return effectiveModeOf(rawId)==="bypassPermissions"}function permissionCommandCwd(tc,baseCwd){for(const raw of[tc?.rawInput?.Cwd,tc?.rawInput?.cwd,tc?.input?.Cwd,tc?.input?.cwd]){if(typeof raw!="string")continue;const s=raw.trim();if(s)return s.startsWith("~")?s==="~"?home:s.startsWith("~/")||s.startsWith("~\\")?resolve(home,s.slice(2)):"":resolve(baseCwd,s)}return""}function rawPermissionCommand(tc,fallback){for(const raw of[tc?.rawInput?.CommandLine,tc?.rawInput?.command,tc?.input?.CommandLine,tc?.input?.command,fallback])if(typeof raw=="string"&&raw)return raw;return""}
 async function askPermissionAnswer(acp, rawId, live, interaction, signal) {
   let paused = false;
@@ -2068,8 +2086,16 @@ function send(params){return sendTurn(params,!1)}async function sendTurn(params,
             if (recorded || keepPartial || !wasCancelled && !turn.failed) {
               const exported = exportedTranscriptOf(rawId), curMax = maxStepIndex(exported.steps), exportedReply = expectReply && exportedHasReply(exported.steps, turn.exportedBaseMax, turn.streamingText, turn.inputCount, true) ? exported.steps.findLast((step) => ["USER_INPUT", "PLANNER_RESPONSE", "GENERIC", "ERROR_MESSAGE"].includes(step?.type))?.step_index : void 0;
               let replyIndex;
-              if ((!(recorded || missingSteers) || explicitInputs(exported.steps) >= turn.inputCount) && curMax > turn.exportedBaseMax && (!expectReply || exportedHasReply(exported.steps, turn.exportedBaseMax, turn.streamingText, turn.inputCount))) unexportedTurns.delete(rawId), replyIndex = exported.steps.findLast((step) => ["USER_INPUT", "PLANNER_RESPONSE", "GENERIC", "ERROR_MESSAGE"].includes(step?.type))?.step_index;
-              else {
+              if ((!(recorded || missingSteers) || explicitInputs(exported.steps) >= turn.inputCount) && curMax > turn.exportedBaseMax && (!expectReply || exportedHasReply(exported.steps, turn.exportedBaseMax, turn.streamingText, turn.inputCount))) {
+                unexportedTurns.delete(rawId);
+                // A native export can renumber the live items. Deliver the reply under
+                // the current watch history before the export replaces that projection.
+                if (expectReply && !recorded && !wasCancelled && !turn.failed && !turn.pendingDetach &&
+                    promptTurns.get(pid) === turn && rt.watching(pid) && appendLiveText(turn)) {
+                  syncTranscriptAppend(rawId);
+                }
+                replyIndex = exported.steps.findLast(step => ["USER_INPUT", "PLANNER_RESPONSE", "GENERIC", "ERROR_MESSAGE"].includes(step?.type))?.step_index;
+              } else {
                 const settled = [...turn.priorPending, ...turn.liveSteps];
                 expectReply && (turn.liveTextCommitted ? replyIndex = settled.findLast((step) => step?.type === "PLANNER_RESPONSE")?.step_index : (settled.push({ step_index: Math.max(curMax, settled.length ? maxStepIndex(settled) : turn.baseMaxIndex) + 1, type: "PLANNER_RESPONSE", source: "MODEL", status: "DONE", created_at: (/* @__PURE__ */ new Date()).toISOString(), content: turn.streamingText.trim() }), replyIndex = settled.at(-1)?.step_index)), settled.length && (unexportedTurns.set(rawId, { base: turn.base, baseMaxIndex: turn.exportedBaseMax, seq: turn.historySeq ?? turn.seq, steps: settled, hasReply: expectReply, replyText: turn.streamingText, inputCount: turn.inputCount, waitForInput: recorded || missingSteers, expiresAt: Date.now() + exportSettleTimeoutMs }), awaitExport = true);
               }
