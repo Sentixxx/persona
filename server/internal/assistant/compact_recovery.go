@@ -38,11 +38,12 @@ func assembleCompactRecovery(language, id string, data compactRecoveryData, budg
 	add := func(entries []prompts.RecoveryEntry, target *[]prompts.RecoveryEntry, capBytes int, truncate bool) {
 		used := 0
 		for _, e := range entries {
-			e.Source = html.EscapeString(e.Source)
-			e.Text = html.EscapeString(e.Text)
 			if strings.TrimSpace(e.Text) == "" {
 				continue
 			}
+			rawText := e.Text
+			e.Source = html.EscapeString(e.Source)
+			e.Text = html.EscapeString(rawText)
 			before := len(render())
 			*target = append(*target, e)
 			cost := len(render()) - before
@@ -52,17 +53,14 @@ func assembleCompactRecovery(language, id string, data compactRecoveryData, budg
 			}
 			if truncate && cost > entryLimit {
 				excess := cost - entryLimit
-				n := len(e.Text) - excess - 4
-				if n > 0 {
-					for n > 0 && !utf8.ValidString(e.Text[:n]) {
-						n--
-					}
-					e.Text = e.Text[:n] + " …"
+				maxEscaped := len(e.Text) - excess - len(" …")
+				if prefix := clipRawForHTMLEscape(rawText, maxEscaped); strings.TrimSpace(prefix) != "" {
+					e.Text = html.EscapeString(prefix) + " …"
 					(*target)[len(*target)-1] = e
 				}
 			}
 			cost = len(render()) - before
-			if cost > capBytes-used || len(render()) > budget {
+			if cost > entryLimit || len(render()) > budget {
 				*target = (*target)[:len(*target)-1]
 				continue
 			}
@@ -75,6 +73,34 @@ func assembleCompactRecovery(language, id string, data compactRecoveryData, budg
 	add(data.Decisions, &d.Decisions, available*45/100, false)
 	add(data.Pins, &d.Pins, available*18/100, false)
 	return render()
+}
+
+// clipRawForHTMLEscape returns the largest valid UTF-8 prefix of raw whose html.EscapeString
+// representation fits within maxEscaped bytes without splitting a rune or an HTML entity.
+func clipRawForHTMLEscape(raw string, maxEscaped int) string {
+	if maxEscaped <= 0 {
+		return ""
+	}
+	escaped, end := 0, 0
+	for end < len(raw) {
+		r, w := utf8.DecodeRuneInString(raw[end:])
+		if r == utf8.RuneError && w == 1 {
+			break
+		}
+		eLen := w
+		switch r {
+		case '&', '"', '\'':
+			eLen = 5
+		case '<', '>':
+			eLen = 4
+		}
+		if escaped+eLen > maxEscaped {
+			break
+		}
+		escaped += eLen
+		end += w
+	}
+	return raw[:end]
 }
 
 func compactRecoveryNotes(notes string) string {
