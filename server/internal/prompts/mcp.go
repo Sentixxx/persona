@@ -26,6 +26,11 @@ var mcpJapanese = sync.OnceValue(func() map[string]MCPTool { return loadMCP("ja"
 // MCPData carries the owner language, never request text or source content.
 type MCPData struct{ Lang string }
 
+// MCPLanguageGuidance is the shared suffix used by localized tool descriptions.
+func MCPLanguageGuidance(lang string) string {
+	return render("shared/mcp_language", MCPData{Lang: lang})
+}
+
 func mcpForLanguage(lang string) map[string]MCPTool {
 	switch lang {
 	case "", "zh-Hans":

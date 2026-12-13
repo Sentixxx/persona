@@ -32,13 +32,17 @@ func TestGoldenMCPDiscoveryLanguages(t *testing.T) {
 			}
 			raw, _ := json.Marshal(out)
 			var received struct {
-				Tools []proto.Tool `json:"tools"`
+				Tools        []proto.Tool `json:"tools"`
+				ToolLanguage string       `json:"tool_language"`
 			}
 			if err := json.Unmarshal(raw, &received); err != nil {
 				t.Fatal(err)
 			}
 			if len(received.Tools) == 0 {
 				t.Fatal("discovery returned no tools")
+			}
+			if received.ToolLanguage != lang {
+				t.Fatalf("discovery language = %q, want %q", received.ToolLanguage, lang)
 			}
 			if assistant {
 				var names []string

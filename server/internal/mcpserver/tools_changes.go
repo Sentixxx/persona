@@ -11,11 +11,12 @@ import (
 type toolsListedKey struct{}
 
 type toolSnapshot struct {
-	Tools     []map[string]any
-	WorkGuide map[string]bool
-	Revision  string
-	Session   string
-	OpIDDedup bool
+	Tools        []map[string]any
+	WorkGuide    map[string]bool
+	Revision     string
+	Session      string
+	OpIDDedup    bool
+	ToolLanguage string
 }
 
 // Ignore ordering, but not schema/description changes. A task update that did not
