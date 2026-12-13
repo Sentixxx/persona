@@ -1,7 +1,7 @@
-import { agyDiskMs, fileMtimeMs, historyMs, scanBrainIds } from "./history.js";
+import { fileMtimeMs, historyMs, scanBrainIds } from "./history.js";
 import { createFileVersions } from "./file-versions.js";
  import { coldTailPage, coldTipPage, createColdHistoryCache } from "./cold-history.js"; import { boundedOption, createColdStartGate, DEFAULT_COLD_START_GATE_MS, DEFAULT_SHARED_ADMISSION_WAIT_MS, MAX_COLD_START_GATE_MS, MAX_SHARED_ADMISSION_WAIT_MS, resolveSharedAcpMax } from "./start-gate.js";
-import{createSessionStateStore}from"./session-state.js";import{createSummaryStateStore,isAgentIntroducedHead,isOrcaWorkerHead,subagentParentOf}from"./summary-db.js";import{backgroundRow,extractBackground ,isBackgroundReport }from"./background.js";import{daemonBinary,mcpServers,contextOpening}from"./compat.js";import{contextWrapped,wirePackageName}from"../../runtime-sdk/lib/compat.js";import{createHash,randomBytes}from"node:crypto";import{constants,existsSync,lstatSync,mkdirSync,readFileSync,statSync,writeFileSync}from"node:fs";import{homedir}from"node:os";import{basename,join,resolve}from"node:path";import"node:sqlite";import{setTimeout as delay}from"node:timers/promises";import{pathToFileURL}from"node:url";import{createRuntime,installCurrent,interactionId,page,RpcError,snippet,summaryOf,verifyPackage}from"../../runtime-sdk/index.js";import{isAssistantDir}from"../../runtime-sdk/lib/identity.js";import{AgyAcpClient ,sweepOrphanLaunchDirs }from"./acp.js";import{createCompatProbe,incompatibleError}from"./probe.js";import{inspectImage}from"./media-guard.js";import{readMediaImage}from"./media.js";import{discoverModels,EFFORT_SUFFIX,isOrchestratorModel,mapModels,SIGNIN_TIMEOUT}from"./models.js";import{isAuthenticationRequired,isInterruptedErrorText,nativeErrorStep,streamedErrorInfo}from"./errors.js";import{credentialStampReader}from"./sign-in.js";import{quotaFromUsageCli,usageAccountFromQuota}from"./usage.js";import{API_KEY_METHOD,discoverProviderModels,geminiKeyMode,redactLog}from"./provider.js";import{AgyAcpPool,isNativeOAuthChannel,NativeOAuthRecovery,NATIVE_UNSET,normalizeChannel}from"./pool.js";import{isPolicyDir,POLICY_DIR_NAME,policyDirOf,readPolicy,removePolicy,splitPolicy,SUPERVISION_ERROR_CODE,syncPolicy}from"./policy.js";import{buildInboxAgyArgs,GUEST_POLICY_ERROR_CODE,INBOX_ORIGIN,INBOX_PERMISSION_MODES,INBOX_POLICY_ERROR_CODE,isGuestToolAllowed,isInboxPersonaMcpAllowed,isInboxPersonaMcpEnvelope,isInboxToolPermissionDenied,isIsolatedPersonaMcpSchemaReadAllowed,normalizeGuestPolicy,normalizeInboxPolicy,removeInboxSettings,SAFE_TOKEN_RE,writeGuestSettings,writeInboxSettings}from"./inbox-policy.js";import{MAX_TRANSCRIPT_CACHE_BYTES,abortErr,beginHighWork,clearPagingBrain,makeWorkCtrl,normalizePriority,pinPagingBrain,promoteWorkCtrl,agyModeToPersona,cleanAssistantText,cleanUserText,completedReply,forkReplyPosition,forkStepIndex,isCompactCommand,isUpdateStepsTool,LABEL,LIVE_TOOL_USE_ID,mapElicitationAnswer,mapElicitationRequest,mapPermissionToolCall,hasExternalOutput,modelWork,nativeWorking,personaModeToAgy,lookupCachedItem,PREFIX,protectActiveTranscript,protectBrainDir,readTranscript,readTranscriptAsync,rememberObservedWake,RUNTIME,captureStepIds,stepsMaxSeq,stepsPrefixMatchesIds,stepsToItems,stepsToItemsAsync,transcriptState,transcriptStateEvidence,transcriptStateFromEvidence,transcriptVersion,touchTranscriptRevision,verifiedTranscriptVersion,workspacePathOf}from"./map.js";const UNKNOWN_MODEL=/\bunknown model\b|\bmodel_not_found\b/i,ACCOUNT_TROUBLE=/\b(?:quota|RESOURCE_EXHAUSTED)\b/i,SIGNED_IN_AGAIN="the Antigravity CLI signed in again",ACCOUNT_TROUBLE_REASON="agy reported a quota or sign-in error",SIGNED_OUT=/\b(?:signed out|logged out|not signed in|not logged in|(?:log|sign)[ -]?in required|please (?:sign|log)[ -]?in|invalid_grant|re-?authenticat\w*|refresh[ _-]?token\b.*\b(?:expired|revoked|invalid)|(?:expired|revoked|invalid) refresh[ _-]?token|revoked\b.*\b(?:log[ -]?in|credentials?))\b/i,AUTO_REFUSAL_NOTICE="agy \u62D2\u7EDD\u4E86 Auto \u6A21\u5F0F\uFF0C\u5DF2\u6539\u7531 Persona \u81EA\u52A8\u6279\u51C6\u6743\u9650\u8BF7\u6C42",AUTO_MODE_REFUSAL=/\bauto(?:\s+mode)?\b.*\b(?:not available|unavailable|unsupported|disabled|not rolled out|sandbox)\b|\b(?:invalid|unknown|unsupported)\s+mode(?:\s*id)?\b/i,AGY_NO_AUTO_MODES=["default","acceptEdits","plan","bypassPermissions"],MODE_NOTICE_STEP="PERSONA_MODE_NOTICE",CONVERSATION_ID=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i,HISTORY_EPOCH=".persona-history-epoch",TURN_COMPLETION=".persona-turn-completion" ,STEERED_INPUTS=".persona-steered-inputs" ,SESSION_MODE=".persona-permission-mode",SESSION_MODEL=".persona-model",PERSONA_DRIVEN=".persona-driven",VALID_MODES=new Set(["default","acceptEdits","plan","auto","bypassPermissions"]),RUNTIME_ID_RE=/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/,LAUNCHER_RE=/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/,PREFIX_RE=/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/,ASSISTANT_FOR_RE=/^[A-Za-z_][A-Za-z0-9_-]*$/,newToken=()=>randomBytes(4).toString("hex");function previewTitle(preview){const line=cleanUserText(preview).split(/\s*\n/)[0];if(/^Content of \S+:$/.test(line)||contextOpening(line))return"";const chars=[...line];return chars.length>60?chars.slice(0,60).join("").trimEnd()+"\u2026":chars.join("")}const BG_WAIT_GRACE_MS=5e3;function bgLastRelevantStep(steps){for(let i=steps.length-1;i>=0;i--){const s=steps[i];if(s&&["USER_INPUT","PLANNER_RESPONSE","GENERIC","ERROR_MESSAGE"].includes(s.type))return s}}function bgReplyMatchesStep(step,reply){const content=String(step?.content??"").trim();if(content===reply)return!0;if(!step?.truncated_fields?.includes?.("content"))return!1;const parts=content.split(/<truncated \d+ bytes>/);if(parts.length!==2)return!1;const[head,tail]=parts,omitted=/<truncated (\d+) bytes>/.exec(content)?.[1];return!omitted||head.trimEnd().length<8||tail.trimStart().length<8?!1:Buffer.byteLength(head)+Number(omitted)+Buffer.byteLength(tail)===Buffer.byteLength(reply)&&reply.startsWith(head.trimEnd().slice(0,8))&&reply.endsWith(tail.trimStart().slice(-8))}function backgroundWaitTurnIdle(turn,options={}){if(!turn)return!1;const now=Number.isFinite(options.now)?options.now:Date.now(),grace=Number.isFinite(options.graceMs)?options.graceMs:BG_WAIT_GRACE_MS;if(!(typeof turn.streamingText=="string"?turn.streamingText.trim():""))return!1;const lastUpdate=Number.isFinite(turn.lastSessionUpdateAt)?turn.lastSessionUpdateAt:Number.isFinite(turn.startedAt)?turn.startedAt:NaN;return!(!Number.isFinite(lastUpdate)||now-lastUpdate<grace||turn.activeThoughtStep!=null||typeof turn.pendingThought=="string"&&turn.pendingThought.trim()||Array.isArray(turn.liveSteps)&&turn.liveSteps.some(s=>s&&s.status==="RUNNING"&&Array.isArray(s.tool_calls)&&s.tool_calls.length>0))}function isWaitingOnlyOnBackground(rawId,turn,exported,options={}){if(!rawId||!exported||!Array.isArray(exported.steps)||!backgroundWaitTurnIdle(turn,options))return!1;const reply=turn.streamingText.trim(),last=bgLastRelevantStep(exported.steps);if(!last||!completedReply(last)||!(Number.isInteger(last.step_index)&&Number.isInteger(turn.exportedBaseMax)&&last.step_index>turn.exportedBaseMax)||!(options.replyMatches||bgReplyMatchesStep)(last,reply))return!1;const tasks=options.tasks||extractBackground(exported.steps,rawId),since=Number.isFinite(options.since)?options.since:Number.isFinite(turn.startedAt)?turn.startedAt:0;return!(!tasks||!Array.isArray(tasks.running)||!tasks.running.some(t=>{const at=Date.parse(t?.started_at);return Number.isFinite(at)&&at>=since})||options.blocked===!0)}function settleBackgroundWaitOnce(turn,index,effects={}){return!turn||turn.bgSettledIndex===index?!1:(turn.bgSettledIndex=index,effects.endStream?.(),effects.remember?.(index),effects.flush?.(),effects.notify?.(),!0)}function createAgyRuntime(options={}){const fileVersions=createFileVersions(),runtimeId=typeof options.runtime=="string"&&options.runtime.trim()?options.runtime.trim():RUNTIME;if(!RUNTIME_ID_RE.test(runtimeId))throw new Error("Unsupported Antigravity runtime id");if(options.remoteAgent===!0&&runtimeId===RUNTIME)throw new Error("An Antigravity remote agent needs its own runtime id, never the shared agy one");const launcherName=typeof options.launcher=="string"&&options.launcher.trim()?options.launcher.trim():runtimeId;if(!LAUNCHER_RE.test(launcherName))throw new Error("Unsupported Antigravity launcher name");const displayName=typeof options.displayName=="string"&&options.displayName.trim()?options.displayName.trim():LABEL,prefix=typeof options.prefix=="string"&&options.prefix.trim()?options.prefix.trim():runtimeId===RUNTIME?PREFIX:`${runtimeId}-`;if(!PREFIX_RE.test(prefix))throw new Error("Unsupported Antigravity session prefix");if(options.remoteAgent===!0&&(launcherName===RUNTIME||prefix.startsWith(PREFIX)||PREFIX.startsWith(prefix)))throw new Error("An Antigravity remote agent needs its own launcher and session prefix, never the shared agy ones");const assistantFor=typeof options.assistantFor=="string"?options.assistantFor.trim():"";if(assistantFor&&(!ASSISTANT_FOR_RE.test(assistantFor)||assistantFor===launcherName))throw new Error("Unsupported Antigravity assistant-for launcher");const toPersonaId=rawId=>{const s=String(rawId??"").trim();return s?s.startsWith(prefix)?s:`${prefix}${s}`:""},toAgyId=personaId=>{const s=String(personaId??"").trim();return s.startsWith(prefix)?s.slice(prefix.length):s},home=options.home||homedir(),baseEnv=options.env||process.env,agyDir=options.agyDir||baseEnv.ANTIGRAVITY_CLI_CONFIG_DIR||join(home,".gemini","antigravity-cli"),providerEnv=options.agyDir?{...baseEnv,ANTIGRAVITY_CLI_CONFIG_DIR:agyDir}:baseEnv,acpBaseEnv=options.agyDir?{ANTIGRAVITY_CLI_CONFIG_DIR:agyDir}:void 0,mergeAcpEnv=env=>acpBaseEnv?{...acpBaseEnv,...env||{}}:env,policyRoot=options.policyRoot||join(agyDir,POLICY_DIR_NAME),skipPolicyDir=p=>isPolicyDir(policyRoot,p),personadBin=daemonBinary(home,options);let agyBin=options.agyBin||join(home,".local","bin","agy");const log=redactLog(options.log||(m=>console.error(m)),providerEnv),keyMode=()=>geminiKeyMode({env:providerEnv,agyDir}),listDays=options.listDays??14,maxSessions=options.maxSessions??80,exportPollMs=options.exportPollMs??400,bgWaitGraceMs=Number.isFinite(options.bgWaitGraceMs)?options.bgWaitGraceMs:BG_WAIT_GRACE_MS,watchPollMs=options.watchPollMs??400,watchIdleMaxMs=Math.max(watchPollMs,options.watchIdleMaxMs??2e3),maxListSummaryBytes=options.maxListSummaryBytes??16*1024*1024,maxListSummaryEntries=options.maxListSummaryEntries??32,scheduleWatch=options.watchTimer?.set??((fn,ms)=>{const t=setTimeout(fn,ms);return t.unref?.(),t}),clearWatch=options.watchTimer?.clear??clearTimeout,exportSettleTimeoutMs=options.exportSettleTimeoutMs??15e3,nativeErrorRetryMs=options.nativeErrorRetryMs??3e4,autonomousIdleMs=options.autonomousIdleMs??3e4,promptRetryDelayMs=options.transient401RetryDelayMs??1500,activeTurns=new Map,selfCancels=new Map,promptTurns=new Map,queuedTurns=new Map,autonomousTurns=new Map,missedWakes=new Map,unexportedTurns=new Map,exportPolls=new Map,sentMsgIds=new Map,sentMsgVersions =new Map,steeredInputs =new Map;let nextTurnSeq=1,listSummaryBytes=0;function sentMsgVersionOf(rawId){return sentMsgVersions.get(rawId)||0}function bumpSentMsgVersion(rawId){const next=sentMsgVersionOf(rawId)+1;for(sentMsgVersions.delete(rawId),sentMsgVersions.set(rawId,next);sentMsgVersions.size>512;)sentMsgVersions.delete(sentMsgVersions.keys().next().value)}const itemsFlights=new Map,cursorFlights=new Map,prepareFlights=new Map,watchedRawIds=new Set,modeNoticeCache=new WeakMap,listSummaryCache=new WeakMap,listSummaryBySession=new Map,backgroundCache=new WeakMap,createdAt=new Map,deferredStarts=new Map,forkSeeds=new Map,forkOptions=new Map,completedTurns=new Set,sessionTitles=new Map,sessionCwds=new Map,sessionModels=new Map,explicitModels=new Map,sessionConfigOptions=new Map,sessionWindows=new Map,sessionModes=new Map,sessionAvailableModes=new Map,autoFallbacks=new Map,modeNotices=new Map,archived=new Set,lastPushedSeq=new Map,lastPushedHistory=new Map, lastPushedRevision=new Map, lastPushedTurnEnd=new Map,settledTurns=new Map,projections=new Map, projectionHandoffs=new Map, dirtyLiveSeqs=new Map ,appendRetries=new Set ,watchedPolls=new Map,rewinding=new Set,forking=new Set,nativeCuts=new Map,cutChecks=new Map,noCutChecks=new Map,cutRetryMs=options.cutRetryMs??3e4,cutRetryMaxMs=Math.max(cutRetryMs,options.cutRetryMaxMs??6e5),cutWaitMs=Number.isFinite(options.cutWaitMs)?Math.max(0,options.cutWaitMs):500,nativeTails=new Map,promptFailures=new Map,promptRetries=new Map,promptNotices=new Map,assistants=new Set,inboxSessions=new Map,guestSessions=new Map,activeInboxSettings=new Set,checkTurns=new Map,permissionAsks=new Map,cancelling=new Set,staleWorkingAt=new Map,interruptSettleMs=options.interruptSettleMs??1e4,assistantAcpIdleMs=boundedOption(options.assistantAcpIdleMs??process.env.PERSONA_AGY_ASSISTANT_IDLE_MS,25*60e3,24*60*60e3),assistantAcpMaxIdle=boundedOption(options.assistantAcpMaxIdle??process.env.PERSONA_AGY_ASSISTANT_MAX_IDLE,4,64),coldStartGateMs=boundedOption(options.coldStartGateMs??baseEnv.PERSONA_AGY_COLD_START_GATE_MS??process.env.PERSONA_AGY_COLD_START_GATE_MS,DEFAULT_COLD_START_GATE_MS,MAX_COLD_START_GATE_MS),sharedAcpIdleMs=boundedOption(options.sharedAcpIdleMs??process.env.PERSONA_AGY_SHARED_IDLE_MS,3e5,24*60*60e3),sharedAcpConfig=resolveSharedAcpMax({option:options.sharedAcpMax,env:baseEnv.PERSONA_AGY_SHARED_MAX??process.env.PERSONA_AGY_SHARED_MAX,availableBytes:options.availableMemoryBytes}),sharedAcpMax=sharedAcpConfig.limit,sharedAdmissionWaitMs=boundedOption(options.sharedAdmissionWaitMs??baseEnv.PERSONA_AGY_SHARED_ADMISSION_WAIT_MS??process.env.PERSONA_AGY_SHARED_ADMISSION_WAIT_MS,DEFAULT_SHARED_ADMISSION_WAIT_MS,MAX_SHARED_ADMISSION_WAIT_MS),updateDrainMaxMs=boundedOption(options.updateDrainMaxMs??baseEnv.PERSONA_AGY_UPDATE_DRAIN_MAX_MS??process.env.PERSONA_AGY_UPDATE_DRAIN_MAX_MS,10*60e3,24*60*60e3),signInGraceMs=boundedOption(options.signInGraceMs??baseEnv.PERSONA_AGY_SIGNIN_GRACE_MS??process.env.PERSONA_AGY_SIGNIN_GRACE_MS,5e3,6e4),reversionGuardMs=boundedOption(options.reversionGuardMs??baseEnv.PERSONA_AGY_SIGNIN_REVERSION_GUARD_MS??process.env.PERSONA_AGY_SIGNIN_REVERSION_GUARD_MS,6e4,15*6e4),coldStartGate=createColdStartGate({cooldownMs:options.coldStartCooldownMs}),assistantAcps=new Map,retiringAssistants=new Map,clients=new Set,pendingSharedStarts=new Set,compat=options.compatProbe?createCompatProbe({agyDir,log,portWaitMs:options.compatPortWaitMs,pollMs:options.compatPollMs}):void 0;let processSequence=0,currentBinaryGen=0,currentAuthGen=0,stopped=!1,stopping,assistantReaper,assistantReaperMs=0;const proxyFor = spec => spec.id === "native" && !spec.keyMode ? options.nativeProxy : undefined;
+import{createSessionStateStore}from"./session-state.js";import{createSummaryStateStore,isAgentIntroducedHead,isOrcaWorkerHead,subagentParentOf}from"./summary-db.js";import{backgroundRow,backgroundStart,extractBackground ,isBackgroundReport }from"./background.js";import{daemonBinary,mcpServers,contextOpening}from"./compat.js";import{contextWrapped,wirePackageName}from"../../runtime-sdk/lib/compat.js";import{createHash,randomBytes}from"node:crypto";import{constants,existsSync,lstatSync,mkdirSync,readFileSync,statSync,writeFileSync}from"node:fs";import{homedir}from"node:os";import{basename,join,resolve}from"node:path";import"node:sqlite";import{setTimeout as delay}from"node:timers/promises";import{pathToFileURL}from"node:url";import{createRuntime,installCurrent,interactionId,page,RpcError,snippet,summaryOf,verifyPackage}from"../../runtime-sdk/index.js";import{isAssistantDir}from"../../runtime-sdk/lib/identity.js";import{AgyAcpClient ,sweepOrphanLaunchDirs }from"./acp.js";import{createCompatProbe,incompatibleError}from"./probe.js";import{inspectImage}from"./media-guard.js";import{readMediaImage}from"./media.js";import{discoverModels,EFFORT_SUFFIX,isOrchestratorModel,mapModels,SIGNIN_TIMEOUT}from"./models.js";import{isAuthenticationRequired,isInterruptedErrorText,nativeErrorStep,streamedErrorInfo}from"./errors.js";import{credentialStampReader}from"./sign-in.js";import{quotaFromUsageCli,usageAccountFromQuota}from"./usage.js";import{API_KEY_METHOD,discoverProviderModels,geminiKeyMode,redactLog}from"./provider.js";import{AgyAcpPool,isNativeOAuthChannel,NativeOAuthRecovery,NATIVE_UNSET,normalizeChannel}from"./pool.js";import{isPolicyDir,POLICY_DIR_NAME,policyDirOf,readPolicy,removePolicy,splitPolicy,SUPERVISION_ERROR_CODE,syncPolicy}from"./policy.js";import{buildInboxAgyArgs,GUEST_POLICY_ERROR_CODE,INBOX_ORIGIN,INBOX_PERMISSION_MODES,INBOX_POLICY_ERROR_CODE,isGuestToolAllowed,isInboxPersonaMcpAllowed,isInboxPersonaMcpEnvelope,isInboxToolPermissionDenied,isIsolatedPersonaMcpSchemaReadAllowed,normalizeGuestPolicy,normalizeInboxPolicy,removeInboxSettings,SAFE_TOKEN_RE,writeGuestSettings,writeInboxSettings}from"./inbox-policy.js";import{MAX_TRANSCRIPT_CACHE_BYTES,abortErr,beginHighWork,clearPagingBrain,makeWorkCtrl,normalizePriority,pinPagingBrain,promoteWorkCtrl,agyModeToPersona,captureTranscriptCursor,cleanAssistantText,cleanUserText,clearExtOutputSizeCache,completedReply,externalOutputMetaOf,finishTurnDuration,forkReplyPosition,forkStepIndex,hasCachedTranscript,hydrateExternalSizesAsync,hydrateExternalSizesSync,isCompactCommand,isObservedWake,isUpdateStepsTool,itemWeight,LABEL,LIVE_TOOL_USE_ID,mapElicitationAnswer,mapElicitationRequest,mapPermissionToolCall,hasExternalOutput,modelWork,nativeWorking,personaModeToAgy,lookupCachedItem,PREFIX,protectActiveTranscript,protectBrainDir,readTranscript,readTranscriptAsync,readTranscriptDeltaAsync,readTranscriptDeltaSync,rememberObservedWake,RUNTIME,captureStepIds,stepWeight,stepsMaxSeq,stepsPrefixMatchesIds,stepsToItems,stepsToItemsAsync,stepsWeightRange,transcriptState,transcriptStateEvidence,transcriptStateFromEvidence,transcriptVersion,touchTranscriptRevision,verifiedTranscriptVersion,workspacePathOf}from"./map.js";const UNKNOWN_MODEL=/\bunknown model\b|\bmodel_not_found\b/i,ACCOUNT_TROUBLE=/\b(?:quota|RESOURCE_EXHAUSTED)\b/i,SIGNED_IN_AGAIN="the Antigravity CLI signed in again",ACCOUNT_TROUBLE_REASON="agy reported a quota or sign-in error",SIGNED_OUT=/\b(?:signed out|logged out|not signed in|not logged in|(?:log|sign)[ -]?in required|please (?:sign|log)[ -]?in|invalid_grant|re-?authenticat\w*|refresh[ _-]?token\b.*\b(?:expired|revoked|invalid)|(?:expired|revoked|invalid) refresh[ _-]?token|revoked\b.*\b(?:log[ -]?in|credentials?))\b/i,AUTO_REFUSAL_NOTICE="agy \u62D2\u7EDD\u4E86 Auto \u6A21\u5F0F\uFF0C\u5DF2\u6539\u7531 Persona \u81EA\u52A8\u6279\u51C6\u6743\u9650\u8BF7\u6C42",AUTO_MODE_REFUSAL=/\bauto(?:\s+mode)?\b.*\b(?:not available|unavailable|unsupported|disabled|not rolled out|sandbox)\b|\b(?:invalid|unknown|unsupported)\s+mode(?:\s*id)?\b/i,AGY_NO_AUTO_MODES=["default","acceptEdits","plan","bypassPermissions"],MODE_NOTICE_STEP="PERSONA_MODE_NOTICE",CONVERSATION_ID=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i,HISTORY_EPOCH=".persona-history-epoch",TURN_COMPLETION=".persona-turn-completion" ,STEERED_INPUTS=".persona-steered-inputs" ,SESSION_MODE=".persona-permission-mode",SESSION_MODEL=".persona-model",PERSONA_DRIVEN=".persona-driven",VALID_MODES=new Set(["default","acceptEdits","plan","auto","bypassPermissions"]),RUNTIME_ID_RE=/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/,LAUNCHER_RE=/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/,PREFIX_RE=/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/,ASSISTANT_FOR_RE=/^[A-Za-z_][A-Za-z0-9_-]*$/,newToken=()=>randomBytes(4).toString("hex");function previewTitle(preview){const line=cleanUserText(preview).split(/\s*\n/)[0];if(/^Content of \S+:$/.test(line)||contextOpening(line))return"";const chars=[...line];return chars.length>60?chars.slice(0,60).join("").trimEnd()+"\u2026":chars.join("")}const BG_WAIT_GRACE_MS=5e3;function bgLastRelevantStep(steps){for(let i=steps.length-1;i>=0;i--){const s=steps[i];if(s&&["USER_INPUT","PLANNER_RESPONSE","GENERIC","ERROR_MESSAGE"].includes(s.type))return s}}function bgReplyMatchesStep(step,reply){const content=String(step?.content??"").trim();if(content===reply)return!0;if(!step?.truncated_fields?.includes?.("content"))return!1;const parts=content.split(/<truncated \d+ bytes>/);if(parts.length!==2)return!1;const[head,tail]=parts,omitted=/<truncated (\d+) bytes>/.exec(content)?.[1];return!omitted||head.trimEnd().length<8||tail.trimStart().length<8?!1:Buffer.byteLength(head)+Number(omitted)+Buffer.byteLength(tail)===Buffer.byteLength(reply)&&reply.startsWith(head.trimEnd().slice(0,8))&&reply.endsWith(tail.trimStart().slice(-8))}function backgroundWaitTurnIdle(turn,options={}){if(!turn)return!1;const now=Number.isFinite(options.now)?options.now:Date.now(),grace=Number.isFinite(options.graceMs)?options.graceMs:BG_WAIT_GRACE_MS;if(!(typeof turn.streamingText=="string"?turn.streamingText.trim():""))return!1;const lastUpdate=Number.isFinite(turn.lastSessionUpdateAt)?turn.lastSessionUpdateAt:Number.isFinite(turn.startedAt)?turn.startedAt:NaN;return!(!Number.isFinite(lastUpdate)||now-lastUpdate<grace||turn.activeThoughtStep!=null||typeof turn.pendingThought=="string"&&turn.pendingThought.trim()||Array.isArray(turn.liveSteps)&&turn.liveSteps.some(s=>s&&s.status==="RUNNING"&&Array.isArray(s.tool_calls)&&s.tool_calls.length>0))}function isWaitingOnlyOnBackground(rawId,turn,exported,options={}){if(!rawId||!exported||!Array.isArray(exported.steps)||!backgroundWaitTurnIdle(turn,options))return!1;const reply=turn.streamingText.trim(),last=bgLastRelevantStep(exported.steps);if(!last||!completedReply(last)||!(Number.isInteger(last.step_index)&&Number.isInteger(turn.exportedBaseMax)&&last.step_index>turn.exportedBaseMax)||!(options.replyMatches||bgReplyMatchesStep)(last,reply))return!1;const tasks=options.tasks||extractBackground(exported.steps,rawId),since=Number.isFinite(options.since)?options.since:Number.isFinite(turn.startedAt)?turn.startedAt:0;return!(!tasks||!Array.isArray(tasks.running)||!tasks.running.some(t=>{const at=Date.parse(t?.started_at);return Number.isFinite(at)&&at>=since})||options.blocked===!0)}function settleBackgroundWaitOnce(turn,index,effects={}){return!turn||turn.bgSettledIndex===index?!1:(turn.bgSettledIndex=index,effects.endStream?.(),effects.remember?.(index),effects.flush?.(),effects.notify?.(),!0)}function createAgyRuntime(options={}){const fileVersions=createFileVersions(),runtimeId=typeof options.runtime=="string"&&options.runtime.trim()?options.runtime.trim():RUNTIME;if(!RUNTIME_ID_RE.test(runtimeId))throw new Error("Unsupported Antigravity runtime id");if(options.remoteAgent===!0&&runtimeId===RUNTIME)throw new Error("An Antigravity remote agent needs its own runtime id, never the shared agy one");const launcherName=typeof options.launcher=="string"&&options.launcher.trim()?options.launcher.trim():runtimeId;if(!LAUNCHER_RE.test(launcherName))throw new Error("Unsupported Antigravity launcher name");const displayName=typeof options.displayName=="string"&&options.displayName.trim()?options.displayName.trim():LABEL,prefix=typeof options.prefix=="string"&&options.prefix.trim()?options.prefix.trim():runtimeId===RUNTIME?PREFIX:`${runtimeId}-`;if(!PREFIX_RE.test(prefix))throw new Error("Unsupported Antigravity session prefix");if(options.remoteAgent===!0&&(launcherName===RUNTIME||prefix.startsWith(PREFIX)||PREFIX.startsWith(prefix)))throw new Error("An Antigravity remote agent needs its own launcher and session prefix, never the shared agy ones");const assistantFor=typeof options.assistantFor=="string"?options.assistantFor.trim():"";if(assistantFor&&(!ASSISTANT_FOR_RE.test(assistantFor)||assistantFor===launcherName))throw new Error("Unsupported Antigravity assistant-for launcher");const toPersonaId=rawId=>{const s=String(rawId??"").trim();return s?s.startsWith(prefix)?s:`${prefix}${s}`:""},toAgyId=personaId=>{const s=String(personaId??"").trim();return s.startsWith(prefix)?s.slice(prefix.length):s},home=options.home||homedir(),baseEnv=options.env||process.env,agyDir=options.agyDir||baseEnv.ANTIGRAVITY_CLI_CONFIG_DIR||join(home,".gemini","antigravity-cli"),providerEnv=options.agyDir?{...baseEnv,ANTIGRAVITY_CLI_CONFIG_DIR:agyDir}:baseEnv,acpBaseEnv=options.agyDir?{ANTIGRAVITY_CLI_CONFIG_DIR:agyDir}:void 0,mergeAcpEnv=env=>acpBaseEnv?{...acpBaseEnv,...env||{}}:env,policyRoot=options.policyRoot||join(agyDir,POLICY_DIR_NAME),skipPolicyDir=p=>isPolicyDir(policyRoot,p),personadBin=daemonBinary(home,options);let agyBin=options.agyBin||join(home,".local","bin","agy");const log=redactLog(options.log||(m=>console.error(m)),providerEnv),keyMode=()=>geminiKeyMode({env:providerEnv,agyDir}),listDays=options.listDays??14,maxSessions=options.maxSessions??80,exportPollMs=options.exportPollMs??400,bgWaitGraceMs=Number.isFinite(options.bgWaitGraceMs)?options.bgWaitGraceMs:BG_WAIT_GRACE_MS,watchPollMs=options.watchPollMs??400,watchIdleMaxMs=Math.max(watchPollMs,options.watchIdleMaxMs??2e3),maxListSummaryBytes=options.maxListSummaryBytes??16*1024*1024,maxListSummaryEntries=options.maxListSummaryEntries??32,scheduleWatch=options.watchTimer?.set??((fn,ms)=>{const t=setTimeout(fn,ms);return t.unref?.(),t}),clearWatch=options.watchTimer?.clear??clearTimeout,exportSettleTimeoutMs=options.exportSettleTimeoutMs??15e3,nativeErrorRetryMs=options.nativeErrorRetryMs??3e4,autonomousIdleMs=options.autonomousIdleMs??3e4,promptRetryDelayMs=options.transient401RetryDelayMs??1500,activeTurns=new Map,selfCancels=new Map,promptTurns=new Map,queuedTurns=new Map,autonomousTurns=new Map,missedWakes=new Map,unexportedTurns=new Map,exportPolls=new Map,sentMsgIds=new Map,sentMsgVersions =new Map,steeredInputs =new Map;let nextTurnSeq=1,listSummaryBytes=0;function sentMsgVersionOf(rawId){return sentMsgVersions.get(rawId)||0}function bumpSentMsgVersion(rawId){const next=sentMsgVersionOf(rawId)+1;for(sentMsgVersions.delete(rawId),sentMsgVersions.set(rawId,next);sentMsgVersions.size>512;)sentMsgVersions.delete(sentMsgVersions.keys().next().value);deleteRollingTail(rawId),deleteListedIncState(rawId)}const itemsFlights=new Map,cursorFlights=new Map,prepareFlights=new Map,watchedRawIds=new Set,modeNoticeCache=new WeakMap,listSummaryCache=new WeakMap,listSummaryBySession=new Map,backgroundCache=new WeakMap,createdAt=new Map,deferredStarts=new Map,forkSeeds=new Map,forkOptions=new Map,completedTurns=new Set,sessionTitles=new Map,sessionCwds=new Map,sessionModels=new Map,explicitModels=new Map,sessionConfigOptions=new Map,sessionWindows=new Map,sessionModes=new Map,sessionAvailableModes=new Map,autoFallbacks=new Map,modeNotices=new Map,archived=new Set,lastPushedSeq=new Map,lastPushedHistory=new Map, lastPushedRevision=new Map, lastPushedTurnEnd=new Map,settledTurns=new Map,projections=new Map, projectionHandoffs=new Map, dirtyLiveSeqs=new Map ,appendRetries=new Set ,watchedPolls=new Map,rewinding=new Set,forking=new Set,nativeCuts=new Map,cutChecks=new Map,noCutChecks=new Map,cutRetryMs=options.cutRetryMs??3e4,cutRetryMaxMs=Math.max(cutRetryMs,options.cutRetryMaxMs??6e5),cutWaitMs=Number.isFinite(options.cutWaitMs)?Math.max(0,options.cutWaitMs):500,nativeTails=new Map,promptFailures=new Map,promptRetries=new Map,promptNotices=new Map,assistants=new Set,inboxSessions=new Map,guestSessions=new Map,activeInboxSettings=new Set,checkTurns=new Map,permissionAsks=new Map,cancelling=new Set,staleWorkingAt=new Map,interruptSettleMs=options.interruptSettleMs??1e4,assistantAcpIdleMs=boundedOption(options.assistantAcpIdleMs??process.env.PERSONA_AGY_ASSISTANT_IDLE_MS,25*60e3,24*60*60e3),assistantAcpMaxIdle=boundedOption(options.assistantAcpMaxIdle??process.env.PERSONA_AGY_ASSISTANT_MAX_IDLE,4,64),coldStartGateMs=boundedOption(options.coldStartGateMs??baseEnv.PERSONA_AGY_COLD_START_GATE_MS??process.env.PERSONA_AGY_COLD_START_GATE_MS,DEFAULT_COLD_START_GATE_MS,MAX_COLD_START_GATE_MS),sharedAcpIdleMs=boundedOption(options.sharedAcpIdleMs??process.env.PERSONA_AGY_SHARED_IDLE_MS,3e5,24*60*60e3),sharedAcpConfig=resolveSharedAcpMax({option:options.sharedAcpMax,env:baseEnv.PERSONA_AGY_SHARED_MAX??process.env.PERSONA_AGY_SHARED_MAX,availableBytes:options.availableMemoryBytes}),sharedAcpMax=sharedAcpConfig.limit,sharedAdmissionWaitMs=boundedOption(options.sharedAdmissionWaitMs??baseEnv.PERSONA_AGY_SHARED_ADMISSION_WAIT_MS??process.env.PERSONA_AGY_SHARED_ADMISSION_WAIT_MS,DEFAULT_SHARED_ADMISSION_WAIT_MS,MAX_SHARED_ADMISSION_WAIT_MS),updateDrainMaxMs=boundedOption(options.updateDrainMaxMs??baseEnv.PERSONA_AGY_UPDATE_DRAIN_MAX_MS??process.env.PERSONA_AGY_UPDATE_DRAIN_MAX_MS,10*60e3,24*60*60e3),signInGraceMs=boundedOption(options.signInGraceMs??baseEnv.PERSONA_AGY_SIGNIN_GRACE_MS??process.env.PERSONA_AGY_SIGNIN_GRACE_MS,5e3,6e4),reversionGuardMs=boundedOption(options.reversionGuardMs??baseEnv.PERSONA_AGY_SIGNIN_REVERSION_GUARD_MS??process.env.PERSONA_AGY_SIGNIN_REVERSION_GUARD_MS,6e4,15*6e4),coldStartGate=createColdStartGate({cooldownMs:options.coldStartCooldownMs}),assistantAcps=new Map,retiringAssistants=new Map,clients=new Set,pendingSharedStarts=new Set,compat=options.compatProbe?createCompatProbe({agyDir,log,portWaitMs:options.compatPortWaitMs,pollMs:options.compatPollMs}):void 0;let processSequence=0,currentBinaryGen=0,currentAuthGen=0,stopped=!1,stopping,assistantReaper,assistantReaperMs=0;const proxyFor = spec => spec.id === "native" && !spec.keyMode ? options.nativeProxy : undefined;
 const authRecoveryByPool=new Map,defaultChannel=normalizeChannel(void 0,providerEnv,agyDir),resolveChannel=raw=>{const spec=normalizeChannel(raw,providerEnv,agyDir);return spec.env?.GEMINI_API_KEY&&log.addSecret?.(spec.env.GEMINI_API_KEY),spec},acpPool=new AgyAcpPool({defaultSpec:defaultChannel,defaultCwd:home,make:(spec,key,gen=currentBinaryGen,authGen=currentAuthGen)=>makeAcp(!1,void 0,spec,key,{binaryGen:gen,authGen})}),defaultSharedAcp=()=>acpPool.defaultAcp,acpOf=rawId=>isAssistant(rawId)?assistantAcps.get(rawId):acpPool.forSession(rawId);
 function sharedResidentCount() {
   let count = 0
@@ -123,7 +123,7 @@ function syncReaper(){const def=defaultSharedAcp(),hasWatched=[...clients].some(
     const key = JSON.stringify([process.geteuid(), runtimeId, launcherName, resolve(agyDir), rawId]);
     acp.assistantCwd = `persona-acp-${createHash("sha256").update(key).digest("hex")}`;
   }
-  acp.assistantId=rawId,acp.bound=!0,assistants.add(toPersonaId(rawId)),assistantAcps.set(rawId,acp),syncReaper(),acp.proc?.pid&&(!acp.inbox||isAttestedInboxAcp(acp))&&(!acp.guest||isAttestedGuestAcp(acp))&&rt.assistantPid(toPersonaId(rawId),acp.proc.pid)}function acpFor(rawId,isAsst=isAssistant(rawId),env,channel,cwd=sessionCwds.get(rawId)||home,opts={}){const wantGuest=wantGuestOf(rawId,opts.guestPolicy,opts.origin);if(!isAsst&&wantGuest)throw new RpcError("Guest session requires assistant mode",GUEST_POLICY_ERROR_CODE);if(!isAsst&&(opts.origin===INBOX_ORIGIN||isInboxSession(rawId)))throw new RpcError("Inbox session requires assistant mode",INBOX_POLICY_ERROR_CODE);const saved=personaSessions.get(rawId)?.channel;if(saved&&!channel&&!assistantAcps.has(rawId)&&!acpPool.sessionPools.has(rawId)&&(saved.id!==defaultChannel.id||saved.auth_mode!==defaultChannel.authMode||saved.rev!==defaultChannel.rev))throw new RpcError("The node must supply the session channel to resume this conversation","channel_required");const spec=channel?resolveChannel(channel):null;if(!isAsst){if(!spec&&acpPool.sessionPools.has(rawId)){const existing=acpPool.forSession(rawId),pid=toPersonaId(rawId),signInStale=isSignInStale(existing)||acpPool.isAuthSuperseded(existing),liveOnExisting=activeTurns.get(pid)?.acp===existing||autonomousTurns.get(pid)?.acp===existing;if(signInStale?liveOnExisting:!acpPool.isSuperseded(existing.poolKey,existing)||acpBusy(existing,0))return existing}const target=spec||defaultChannel,pooled=acpPool.get(target,cwd,opts.markLatest===!1?{markLatest:!1}:void 0);return acpPool.bindSession(rawId,target,cwd),syncReaper(),pooled}const wantInbox=!wantGuest&&(opts.origin!==void 0?opts.origin===INBOX_ORIGIN:isInboxSession(rawId)),rawPolicy=opts.inboxPolicy??inboxSessions.get(rawId)?.rawPolicy??personaSessions.get(rawId)?.inbox_policy,nextInboxPolicy=wantInbox?normalizeInboxPolicy(rawPolicy,agyDir,home):null,nextPolicyKey=nextInboxPolicy?JSON.stringify(nextInboxPolicy):"",rawGuestPolicy=opts.guestPolicy??guestSessions.get(rawId)?.rawPolicy??personaSessions.get(rawId)?.guest_policy,nextGuestPolicy=wantGuest?normalizeGuestPolicy(rawGuestPolicy):null,nextGuestKey=nextGuestPolicy?JSON.stringify(nextGuestPolicy):"";let acp=assistantAcps.get(rawId),target=spec||defaultChannel;if(acp){const policyChanged=wantInbox&&opts.inboxPolicy!==void 0&&acp.inboxPolicyKey!==nextPolicyKey,guestChanged=wantGuest&&opts.guestPolicy!==void 0&&acp.guestPolicyKey!==nextGuestKey,originMismatch=!!acp.inbox!==wantInbox||!!acp.guest!==wantGuest||opts.restartWorker===!0||policyChanged||guestChanged;if(originMismatch){if(acp.proc&&(acpBusy(acp,0)||promptTurns.has(toPersonaId(rawId))))throw new RpcError("Antigravity session is busy","busy");const nextEnv=env?stripNativeEnv(env):acp.assistantEnv;retireAssistantAcp(acp),acp=void 0,env=nextEnv}else if((spec&&acp.poolKey!==target.key||isSignInStale(acp)||acp.binaryGen!==currentBinaryGen&&(!acp.proc||!acp.inbox&&!acp.guest))&&(!acp.proc||!acpBusy(acp,0)&&!promptTurns.has(toPersonaId(rawId)))){const nextEnv=env?stripNativeEnv(env):acp.assistantEnv;!spec&&acp.channelSpec&&(target=acp.channelSpec),retireAssistantAcp(acp),acp=void 0,env=nextEnv}else{if(!acp.proc&&(env||spec)){spec&&(acp.channelSpec=spec,acp.unsetEnv=[...!spec.keyMode||spec.env||spec.key!==defaultChannel.key?NATIVE_UNSET:[],...acp.inbox||acp.guest?["ANTIGRAVITY_GEMINI_DIR","ANTIGRAVITY_PERM_GRANTS"]:[]]),env&&(acp.assistantEnv=stripNativeEnv(env));const ch=acp.channelSpec||defaultChannel,inboxEnv=(acp.inbox||acp.guest)&&acp.inboxPolicyDir?{ANTIGRAVITY_CLI_CONFIG_DIR:join(acp.inboxPolicyDir,"gemini","antigravity-cli")}:null;acp.env=mergeAcpEnv({...acp.assistantEnv||{},...ch.env||{},...inboxEnv||{}})}return acp}}if(wantGuest){const written=writeGuestSettings(agyDir,`guest-${rawId}-${newToken()}`,{channelSpec:target,guestPolicy:rawGuestPolicy,home});activeInboxSettings.add(written.policyDir),guestSessions.set(rawId,{policy:written.policy,rawPolicy:rawGuestPolicy,settingsPath:written.filePath});try{acp=makeAcp(!0,env,target,target.key,{guest:!0,inboxPolicyDir:written.policyDir,inboxSettingsPath:written.filePath,inboxGeminiDir:written.geminiDir,inboxAgyConfigDir:written.agyConfigDir,guestPolicyKey:JSON.stringify(written.policy),guestTools:written.policy.tools})}catch(err){activeInboxSettings.delete(written.policyDir),removeInboxSettings(agyDir,written.policyDir);throw err}return bindAssistant(acp,rawId),acp}if(wantInbox){const written=writeInboxSettings(agyDir,`inbox-${rawId}-${newToken()}`,{channelSpec:target,inboxPolicy:rawPolicy,home});activeInboxSettings.add(written.policyDir),inboxSessions.set(rawId,{policy:written.policy,rawPolicy,settingsPath:written.filePath});try{acp=makeAcp(!0,env,target,target.key,{inbox:!0,inboxPolicyDir:written.policyDir,inboxSettingsPath:written.filePath,inboxGeminiDir:written.geminiDir,inboxAgyConfigDir:written.agyConfigDir,inboxPolicyKey:JSON.stringify(written.policy),inboxDenyPatterns:written.policy.denyPaths})}catch(err){activeInboxSettings.delete(written.policyDir),removeInboxSettings(agyDir,written.policyDir);throw err}return bindAssistant(acp,rawId),acp}return inboxSessions.delete(rawId),guestSessions.delete(rawId), a2aTokens.delete(toPersonaId(rawId)), acp=makeAcp(!0,env,target),bindAssistant(acp,rawId),acp}function retireAssistantAcp(acp,stopErr){const rawId=acp.assistantId,bound=assistantAcps.get(rawId)===acp;bound&&assistantAcps.delete(rawId),syncReaper();const retiring=Promise.all([acp.stop(stopErr),retiringAssistants.get(rawId)]).then(()=>{cleanupAcpInboxSettings(acp),clients.delete(acp),retiringAssistants.get(rawId)===retiring&&retiringAssistants.delete(rawId)});return bound&&retiringAssistants.set(rawId,retiring),retiring}function reapAssistants(){maybeSweepOrphans(!1),checkCredentials();const now=Date.now(),hold=(a,work)=>work?(a.lastUsed=now,!0):a.recycling||acpBusy(a,0)?(a.idleLeases>0&&a.leases===a.idleLeases&&!(a.waitingLeases>0)&&!a.permissionRequests&&!autoFallbacks.size||(a.lastUsed=now),!0):!1;let states;function working(id,acp){const native=withoutStaleWorking(id,(states??=readConversationStates()).get(id));return nativeWorking(native)||!native?.killed&&acp.loadedSessions.has(id)&&backgroundTasks(id,exportedTranscriptOf(id).steps).running.length>0}let idleCount=0;
+  acp.assistantId=rawId,acp.bound=!0,assistants.add(toPersonaId(rawId)),assistantAcps.set(rawId,acp),syncReaper(),acp.proc?.pid&&(!acp.inbox||isAttestedInboxAcp(acp))&&(!acp.guest||isAttestedGuestAcp(acp))&&rt.assistantPid(toPersonaId(rawId),acp.proc.pid)}function acpFor(rawId,isAsst=isAssistant(rawId),env,channel,cwd=sessionCwds.get(rawId)||home,opts={}){const wantGuest=wantGuestOf(rawId,opts.guestPolicy,opts.origin);if(!isAsst&&wantGuest)throw new RpcError("Guest session requires assistant mode",GUEST_POLICY_ERROR_CODE);if(!isAsst&&(opts.origin===INBOX_ORIGIN||isInboxSession(rawId)))throw new RpcError("Inbox session requires assistant mode",INBOX_POLICY_ERROR_CODE);const saved=personaSessions.get(rawId)?.channel;if(saved&&!channel&&!assistantAcps.has(rawId)&&!acpPool.sessionPools.has(rawId)&&(saved.id!==defaultChannel.id||saved.auth_mode!==defaultChannel.authMode||saved.rev!==defaultChannel.rev))throw new RpcError("The node must supply the session channel to resume this conversation","channel_required");const spec=channel?resolveChannel(channel):null;if(!isAsst){if(!spec&&acpPool.sessionPools.has(rawId)){const existing=acpPool.forSession(rawId),pid=toPersonaId(rawId),signInStale=isSignInStale(existing)||acpPool.isAuthSuperseded(existing),liveOnExisting=activeTurns.get(pid)?.acp===existing||autonomousTurns.get(pid)?.acp===existing;if(signInStale?liveOnExisting:!acpPool.isSuperseded(existing.poolKey,existing)||acpBusy(existing,0))return existing}const target=spec||defaultChannel,pooled=acpPool.get(target,cwd,opts.markLatest===!1?{markLatest:!1}:void 0);return acpPool.bindSession(rawId,target,cwd),syncReaper(),pooled}const wantInbox=!wantGuest&&(opts.origin!==void 0?opts.origin===INBOX_ORIGIN:isInboxSession(rawId)),rawPolicy=opts.inboxPolicy??inboxSessions.get(rawId)?.rawPolicy??personaSessions.get(rawId)?.inbox_policy,nextInboxPolicy=wantInbox?normalizeInboxPolicy(rawPolicy,agyDir,home):null,nextPolicyKey=nextInboxPolicy?JSON.stringify(nextInboxPolicy):"",rawGuestPolicy=opts.guestPolicy??guestSessions.get(rawId)?.rawPolicy??personaSessions.get(rawId)?.guest_policy,nextGuestPolicy=wantGuest?normalizeGuestPolicy(rawGuestPolicy):null,nextGuestKey=nextGuestPolicy?JSON.stringify(nextGuestPolicy):"";let acp=assistantAcps.get(rawId),target=spec||defaultChannel;if(acp){const policyChanged=wantInbox&&opts.inboxPolicy!==void 0&&acp.inboxPolicyKey!==nextPolicyKey,guestChanged=wantGuest&&opts.guestPolicy!==void 0&&acp.guestPolicyKey!==nextGuestKey,originMismatch=!!acp.inbox!==wantInbox||!!acp.guest!==wantGuest||opts.restartWorker===!0||policyChanged||guestChanged;if(originMismatch){if(acp.proc&&(acpBusy(acp,0)||promptTurns.has(toPersonaId(rawId))))throw new RpcError("Antigravity session is busy","busy");const nextEnv=env?stripNativeEnv(env):acp.assistantEnv;retireAssistantAcp(acp),acp=void 0,env=nextEnv}else if((spec&&acp.poolKey!==target.key||isSignInStale(acp)||acp.binaryGen!==currentBinaryGen&&(!acp.proc||!acp.inbox&&!acp.guest))&&(!acp.proc||!acpBusy(acp,0)&&!promptTurns.has(toPersonaId(rawId)))){const nextEnv=env?stripNativeEnv(env):acp.assistantEnv;!spec&&acp.channelSpec&&(target=acp.channelSpec),retireAssistantAcp(acp),acp=void 0,env=nextEnv}else{if(!acp.proc&&(env||spec)){spec&&(acp.channelSpec=spec,acp.unsetEnv=[...!spec.keyMode||spec.env||spec.key!==defaultChannel.key?NATIVE_UNSET:[],...acp.inbox||acp.guest?["ANTIGRAVITY_GEMINI_DIR","ANTIGRAVITY_PERM_GRANTS"]:[]]),env&&(acp.assistantEnv=stripNativeEnv(env));const ch=acp.channelSpec||defaultChannel,inboxEnv=(acp.inbox||acp.guest)&&acp.inboxPolicyDir?{ANTIGRAVITY_CLI_CONFIG_DIR:join(acp.inboxPolicyDir,"gemini","antigravity-cli")}:null;acp.env=mergeAcpEnv({...acp.assistantEnv||{},...ch.env||{},...inboxEnv||{}})}return acp}}if(wantGuest){const written=writeGuestSettings(agyDir,`guest-${rawId}-${newToken()}`,{channelSpec:target,guestPolicy:rawGuestPolicy,home});activeInboxSettings.add(written.policyDir),guestSessions.set(rawId,{policy:written.policy,rawPolicy:rawGuestPolicy,settingsPath:written.filePath});try{acp=makeAcp(!0,env,target,target.key,{guest:!0,inboxPolicyDir:written.policyDir,inboxSettingsPath:written.filePath,inboxGeminiDir:written.geminiDir,inboxAgyConfigDir:written.agyConfigDir,guestPolicyKey:JSON.stringify(written.policy),guestTools:written.policy.tools})}catch(err){activeInboxSettings.delete(written.policyDir),removeInboxSettings(agyDir,written.policyDir);throw err}return bindAssistant(acp,rawId),acp}if(wantInbox){const written=writeInboxSettings(agyDir,`inbox-${rawId}-${newToken()}`,{channelSpec:target,inboxPolicy:rawPolicy,home});activeInboxSettings.add(written.policyDir),inboxSessions.set(rawId,{policy:written.policy,rawPolicy,settingsPath:written.filePath});try{acp=makeAcp(!0,env,target,target.key,{inbox:!0,inboxPolicyDir:written.policyDir,inboxSettingsPath:written.filePath,inboxGeminiDir:written.geminiDir,inboxAgyConfigDir:written.agyConfigDir,inboxPolicyKey:JSON.stringify(written.policy),inboxDenyPatterns:written.policy.denyPaths})}catch(err){activeInboxSettings.delete(written.policyDir),removeInboxSettings(agyDir,written.policyDir);throw err}return bindAssistant(acp,rawId),acp}return inboxSessions.delete(rawId),guestSessions.delete(rawId), a2aTokens.delete(toPersonaId(rawId)), acp=makeAcp(!0,env,target),bindAssistant(acp,rawId),acp}function retireAssistantAcp(acp,stopErr){const rawId=acp.assistantId,bound=assistantAcps.get(rawId)===acp;bound&&assistantAcps.delete(rawId),syncReaper();const retiring=Promise.all([acp.stop(stopErr),retiringAssistants.get(rawId)]).then(()=>{cleanupAcpInboxSettings(acp),clients.delete(acp),retiringAssistants.get(rawId)===retiring&&retiringAssistants.delete(rawId)});return bound&&retiringAssistants.set(rawId,retiring),retiring}function reapAssistants(){maybeSweepOrphans(!1),checkCredentials();const now=Date.now(),hold=(a,work)=>work?(a.lastUsed=now,!0):a.recycling||acpBusy(a,0)?(a.idleLeases>0&&a.leases===a.idleLeases&&!(a.waitingLeases>0)&&!a.permissionRequests&&!autoFallbacks.size||(a.lastUsed=now),!0):!1;let states;function working(id,acp){const native=withoutStaleWorking(id,(states??=readConversationStates()).get(id));if(nativeWorking(native))return!0;if(native?.killed||!acp.loadedSessions.has(id))return!1;const ver=transcriptVersion(brainDirOf(id),!0),listed=listedTranscriptCache.get(id);if(ver?.settled&&listed?.version===ver.key&&listed.bg&&(!Number.isFinite(listed.bg.nextExpiry)||now<listed.bg.nextExpiry)&&sameListProjection(listed.projection,listProjection(id,toPersonaId(id))))return listed.bg.running.length>0;return backgroundTasks(id,exportedTranscriptOf(id).steps).running.length>0}let idleCount=0;
 for(const [rawId,acp] of [...assistantAcps].sort((a,b)=>b[1].lastUsed-a[1].lastUsed)){
   const pid=toPersonaId(rawId),stale=staleReason(acp);
   if(hold(acp,hasLiveWork(pid)||forking.has(pid)||rewinding.has(pid)))continue;
@@ -526,7 +526,7 @@ function markPersonaDriven(rawId) {
 function nativeConversation(rawId, cwd) {
   return !personaSessions.has(rawId) && !drivenSessions.has(rawId) && !createdAt.has(rawId) && !isAssistant(rawId, void 0, cwd)
 }
-function brainDirOf(rawId){return join(agyDir,"brain",rawId)}function historyOf(rawId){return`${runtimeId}:${rawId}:full:api-errors:content-v3:step-ids-v2:mcp-tools:lazy-media:checkpoints:wakes:file-links:interrupts:system-messages:tool-headers:turn-end`} function projectedHandoff(rawId,p,steps,history){const before=mapTranscriptItems(rawId,{steps:p.fullSteps,history:p.baseHistory,immutablePrefix:p.immutablePrefix,turnEnded:false},{full:!1,includeMedia:!0}).items,after=mapTranscriptItems(rawId,{steps,history,immutablePrefix:steps.length,turnEnded:false},{full:!1,includeMedia:!0}).items,byId=new Map(after.map(item=>[item.id,item])),updates=[];for(const item of before){const next=byId.get(item.id);if(!next||next!==item&&JSON.stringify(next)!==JSON.stringify(item))return null;updates.push(item.seq)}return updates} function projectedHistory(rawId,history,steps,synthetic,fullSteps=steps,immutablePrefix=0){let p=projections.get(rawId);if(!p){let file="",unreadable=!1;try{file=readFileSync(join(brainDirOf(rawId),HISTORY_EPOCH),"utf8").trim()}catch(err){unreadable=err?.code!=="ENOENT"}const valid=/^[\da-f]{8}$/.test(file);projections.set(rawId,p={token:valid||!file&&!unreadable?file:newToken(),file:valid?file:"",shown:new Set,fullSteps:[],immutablePrefix:0,synthetic:!1})}const rotate=()=>{p.token=p.next??newToken(),p.next=void 0,projectionHandoffs.delete(rawId)};if(synthetic){const shown=new Set(steps);p.synthetic&&[...p.shown].some(step=>!shown.has(step))&&rotate(),p.shown=shown,p.fullSteps=fullSteps,p.immutablePrefix=immutablePrefix,p.baseHistory=history;if(shown.size&&p.next===void 0&&p.token===p.file){const next=newToken();writePrivate(brainDirOf(rawId),HISTORY_EPOCH,next)?p.file=p.next=next:p.token=next}}else{if(p.synthetic&&p.shown.size){const updates=projectedHandoff(rawId,p,steps,history);if(updates&&writePrivate(brainDirOf(rawId),HISTORY_EPOCH,p.token)){p.file=p.token,p.next=void 0;const pending=projectionHandoffs.get(rawId)||new Set;for(const seq of updates)pending.add(seq);projectionHandoffs.set(rawId,pending)}else rotate()}p.shown=new Set,p.fullSteps=[]}return p.synthetic=synthetic,p.token?`${history}:projected:${p.token}`:history}function writePrivate(dir,name,value){try{if(!lstatSync(dir).isDirectory())return!1;const flag=constants.O_WRONLY|constants.O_CREAT|constants.O_TRUNC|constants.O_NOFOLLOW;return writeFileSync(join(dir,name),`${value}
+function brainDirOf(rawId){return join(agyDir,"brain",rawId)}function historyOf(rawId){return`${runtimeId}:${rawId}:full:api-errors:content-v3:step-ids-v2:mcp-tools:lazy-media:checkpoints:wakes:file-links:interrupts:system-messages:tool-headers:turn-end`} function projectedHandoff(rawId,p,steps,history){const before=mapTranscriptItems(rawId,{steps:p.fullSteps,history:p.baseHistory,immutablePrefix:p.immutablePrefix,turnEnded:false},{full:!1,includeMedia:!0}).items,after=mapTranscriptItems(rawId,{steps,history,immutablePrefix:steps.length,turnEnded:false},{full:!1,includeMedia:!0}).items,byId=new Map(after.map(item=>[item.id,item])),updates=[];for(const item of before){const next=byId.get(item.id);if(!next||!!externalOutputMetaOf(item)!==!!externalOutputMetaOf(next)||next!==item&&JSON.stringify(next)!==JSON.stringify(item))return null;updates.push(item.seq)}return updates} function projectedHistory(rawId,history,steps,synthetic,fullSteps=steps,immutablePrefix=0){let p=projections.get(rawId);if(!p){let file="",unreadable=!1;try{file=readFileSync(join(brainDirOf(rawId),HISTORY_EPOCH),"utf8").trim()}catch(err){unreadable=err?.code!=="ENOENT"}const valid=/^[\da-f]{8}$/.test(file);projections.set(rawId,p={token:valid||!file&&!unreadable?file:newToken(),file:valid?file:"",shown:new Set,fullSteps:[],immutablePrefix:0,synthetic:!1})}const rotate=()=>{p.token=p.next??newToken(),p.next=void 0,projectionHandoffs.delete(rawId)};if(synthetic){const shown=new Set(steps);p.synthetic&&[...p.shown].some(step=>!shown.has(step))&&rotate(),p.shown=shown,p.fullSteps=fullSteps,p.immutablePrefix=immutablePrefix,p.baseHistory=history;if(shown.size&&p.next===void 0&&p.token===p.file){const next=newToken();writePrivate(brainDirOf(rawId),HISTORY_EPOCH,next)?p.file=p.next=next:p.token=next}}else{if(p.synthetic&&p.shown.size){const updates=projectedHandoff(rawId,p,steps,history);if(updates&&writePrivate(brainDirOf(rawId),HISTORY_EPOCH,p.token)){p.file=p.token,p.next=void 0;const pending=projectionHandoffs.get(rawId)||new Set;for(const seq of updates)pending.add(seq);projectionHandoffs.set(rawId,pending)}else rotate()}p.shown=new Set,p.fullSteps=[]}return p.synthetic=synthetic,p.token?`${history}:projected:${p.token}`:history}function writePrivate(dir,name,value){try{if(!lstatSync(dir).isDirectory())return!1;const flag=constants.O_WRONLY|constants.O_CREAT|constants.O_TRUNC|constants.O_NOFOLLOW;return writeFileSync(join(dir,name),`${value}
 `,{flag,mode:384}),!0}catch{return!1}}function cutMatches(cut,transcript){return cut?.branch===transcript.branch&&cut.next===JSON.stringify(transcript.steps.find(step=>step.step_index>=cut.skip[0]))}function nativeCutState(native){return Number.isInteger(native?.step_count)&&native.step_count>=0?`${native.step_count}|${native.last_modified_time||""}`:""}function cutNeedsCheck(cut,native){const state=nativeCutState(native);return!!(cut&&state&&cut.state!==state)}function keptSteps(steps,skip){return steps.filter((step,index)=>skip.findLastIndex(bound=>bound<=(step.step_index??index))%2)}function cutFrom(skip,from){return skip=skip.filter(bound=>bound<from),skip.length%2?skip:[...skip,from]}function sparseToDense(stepIndex, skip) {
     if (!skip?.length) return stepIndex;
     let offset = 0;
@@ -729,7 +729,7 @@ function readTurnCompletion(rawId, evidence) {
         current && (!matched || current.limit !== actual && exportMatches) && (nativeCuts.delete(rawId), changed = true), exportMatches && maxStep >= actual && (matched || actual === count) && ((!current || !matched) && (changed = true), rememberCut(rawId, transcript, actual, native), installedCut = true), kept && nativeSteps.every((step, index) => nativeStepMatchesExport(step, kept[index])) && (changed ||= bounds !== skip || kept[actual], rememberCut(rawId, transcript, actual, native, kept[actual] ? cutFrom(bounds, kept[actual].step_index) : bounds), installedCut = true);
         const verifiedIdle = !installedCut && !nativeCuts.has(rawId) && snapshot.status === "CASCADE_RUN_STATUS_IDLE" && exportMatches && actual > maxStep ? actual : 0;
         if (installedCut || changed) {
-          const exportedAfter = exportedTranscriptOf(rawId).steps, maxAfter = maxStepIndex(exportedAfter), notice = modeNotices.get(rawId);
+          clearExtOutputSizeCache(brainDirOf(rawId));const exportedAfter = exportedTranscriptOf(rawId).steps, maxAfter = maxStepIndex(exportedAfter), notice = modeNotices.get(rawId);
           notice && maxAfter < maxBefore && maxAfter < notice.at && (modeNotices.delete(rawId), changed = true), readSteeredInputs(rawId).length && pruneSteeredInputs(rawId, explicitInputs(exportedAfter)) && (changed = true);
         }
         installedCut || markNoCut(nativeCuts.get(rawId), 0, verifiedIdle), verifiedIdle > 0 && cached?.verifiedSteps !== verifiedIdle && (changed = true), changed && clearSessionReadFlights(rawId), cutChecks.get(rawId) === check2 && cutChecks.delete(rawId), changed && (syncTranscriptAppendAsync(rawId).catch(() => {
@@ -775,10 +775,10 @@ function readTurnCompletion(rawId, evidence) {
       return noteSummaryRead(error), /* @__PURE__ */ new Map();
     }
   }
-  function mapTranscriptItemsOpts(rawId, transcript, { full = false, includeMedia = true } = {}) {
+  function mapTranscriptItemsOpts(rawId, transcript, { full = false, includeMedia = true, captureStateAt, captureEndState } = {}) {
     const bDir = brainDirOf(rawId), cacheSlot = `${bDir}|${full ? 1 : 0}|${includeMedia ? 1 : 0}`, cacheKey = `${cacheSlot}|${transcript.history}|m${sentMsgVersionOf(rawId)}`;
     const isSteeredInput = steeredInputFor(rawId);
-    return { brainDir: bDir, full, includeMedia, clientMsgIdFor: clientMsgIdFor(rawId), ...isSteeredInput ? { isSteeredInput } : {}, cacheSlot, cacheKey, immutablePrefix: transcript.immutablePrefix, turnEnded: !!transcript.turnEnded };
+    return { brainDir: bDir, full, includeMedia, deferExternalSize: !full, clientMsgIdFor: clientMsgIdFor(rawId), ...isSteeredInput ? { isSteeredInput } : {}, cacheSlot, cacheKey, immutablePrefix: transcript.immutablePrefix, turnEnded: !!transcript.turnEnded, captureStateAt, captureEndState };
   }
   function mapTranscriptItems(rawId, transcript, o) {
     return stepsToItems(transcript.steps, mapTranscriptItemsOpts(rawId, transcript, o));
@@ -824,7 +824,7 @@ function acpBackgroundSince(acp) {
       return true;
     }
     return false;
-  }function maybePollBackgroundWait(rawId,turn,snapshot,acp=acpOf(rawId)){try{syncTranscriptAppend(rawId,undefined,snapshot);if(turn.failed||turn.cancelled||turn.inactive||!Number.isInteger(turn.exportedBaseMax))return;const {exported}=snapshot;if(observePromptReport(rawId,exported.steps)&&!turn.pendingDetach)acp?.setPromptPaused?.(rawId,false);if(!backgroundWaitTurnIdle(turn,{graceMs:bgWaitGraceMs}))return;const pid=toPersonaId(rawId),blocked=(permissionAsks.get(rawId)?.size??0)>0||rewinding.has(pid)||cancelling.has(rawId);if(!isWaitingOnlyOnBackground(rawId,turn,exported,{graceMs:bgWaitGraceMs,tasks:backgroundTasks(rawId,exported.steps),blocked,replyMatches:replyMatchesStep}))return;const last=lastRelevantStep(exported.steps);if(explicitInputs(exported.steps)!==turn.inputCount)return;settleBackgroundWaitOnce(turn,last.step_index,{endStream:()=>{turn.live?.end();rt.streamEnd(pid)},remember:index=>rememberSettledTurn(rawId,turn,exported,index),flush:()=>syncTranscriptAppend(rawId,undefined,snapshot),notify:()=>rt.sessionsChanged(0)})}catch(error){log?.(`agy background-wait poll error: ${error?.message||error}`)}}function sessionBackground(rawId,steps,native,status){const tasks=Array.isArray(steps)?backgroundTasks(rawId,steps):steps,acp=acpOf(rawId),live=status!=="offline"&&!native?.killed&&acp?.loadedSessions.has(rawId);return tasks.running.length&&scheduleBackgroundExpiry(tasks.nextExpiry),{...backgroundRow(tasks,live),...!live&&tasks.running.length?{agy_pane_background:tasks.running}:{}}}function deleteListSummary(rawId){const existing=listSummaryBySession.get(rawId);existing&&(listSummaryBySession.delete(rawId),listSummaryBytes-=existing.bytes)}function saveListSummary(rawId,steps,count,summary){deleteListSummary(rawId);const bytes=512+count*8+2*((summary?.lastText?.length||0)+(summary?.turnError?.turn_error?.length||0)+(summary?.usage?.model?.length||0)+(summary?.plan?.current?.length||0)+(summary?.plan?.items?.reduce((n,x)=>n+(x.text?.length||0)+16,0)||0));if(maxListSummaryEntries<=0||bytes>maxListSummaryBytes)return;for(;listSummaryBySession.size>=maxListSummaryEntries||listSummaryBytes+bytes>maxListSummaryBytes;){const oldest=listSummaryBySession.keys().next().value;if(oldest===void 0)break;deleteListSummary(oldest)}listSummaryBySession.set(rawId,{stepIds:captureStepIds(steps,count),stepsRef:new WeakRef(steps),count,summary,bytes}),listSummaryBytes+=bytes}function listSummaryPrefix(rawId,steps,prefixLimit){const prev=prefixLimit>0?listSummaryBySession.get(rawId):void 0;return prev&&prev.count>0&&prev.count<=prefixLimit&&stepsPrefixMatchesIds(steps,prev.stepIds,prev.count,prev.stepsRef)?(listSummaryBySession.delete(rawId),listSummaryBySession.set(rawId,prev),prev):void 0}function summarizeTranscript(rawId,transcript){const{steps}=transcript,ver=sentMsgVersionOf(rawId),cached=listSummaryCache.get(steps);if(cached&&cached.ver===ver)return cached.summary;const isSteeredInput=steeredInputFor(rawId),run=(arr,s=0,st)=>stepsToItems(arr,{full:!1,summaryOnly:!0,startIndex:s,summaryState:st,...isSteeredInput?{isSteeredInput}:{},clientMsgIdFor:clientMsgIdFor(rawId)}),prefixLimit=Number.isInteger(transcript.immutablePrefix)?Math.max(0,Math.min(transcript.immutablePrefix,steps.length)):steps.length,prev=listSummaryPrefix(rawId,transcript.baseSteps??steps,prefixLimit);let startIndex=0,summaryState;if(prev){if(prev.count===prefixLimit&&prefixLimit===steps.length)return listSummaryCache.set(steps,{ver,summary:prev.summary}),prev.summary;startIndex=prev.count,summaryState=prev.summary.summaryState}if(prefixLimit>startIndex&&prefixLimit<steps.length){const prefixSteps=transcript.baseSteps??steps.slice(0,prefixLimit),prefixSummary=run(prefixSteps,startIndex,summaryState);saveListSummary(rawId,prefixSteps,prefixLimit,prefixSummary),startIndex=prefixLimit,summaryState=prefixSummary.summaryState}const summary=run(steps,startIndex,summaryState);return prefixLimit===steps.length&&(listSummaryCache.set(steps,{ver,summary}),saveListSummary(rawId,steps,steps.length,summary)),summary}async function summarizeTranscriptAsync(rawId,transcript,o){const{steps}=transcript, ver=sentMsgVersionOf(rawId), cached=listSummaryCache.get(steps);if(cached &&cached.ver===ver )return cached .summary ;const  isSteeredInput=steeredInputFor(rawId), run=(arr,s=0,st)=>stepsToItemsAsync(arr,{full:!1,summaryOnly:!0,startIndex:s,summaryState:st,...o?.priority?{priority:o.priority}:{},...isSteeredInput?{isSteeredInput}:{},clientMsgIdFor:clientMsgIdFor(rawId)}),prefixLimit=Number.isInteger(transcript.immutablePrefix)?Math.max(0,Math.min(transcript.immutablePrefix,steps.length)):steps.length,prev=listSummaryPrefix(rawId,transcript.baseSteps??steps,prefixLimit);let startIndex=0,summaryState;if(prev){if(prev.count===prefixLimit&&prefixLimit===steps.length)return listSummaryCache.set(steps, {ver,summary:prev.summary} ),prev.summary;startIndex=prev.count,summaryState=prev.summary.summaryState}if(prefixLimit>startIndex&&prefixLimit<steps.length){const prefixSteps=transcript.baseSteps??steps.slice(0,prefixLimit),prefixSummary=await run(prefixSteps,startIndex,summaryState);saveListSummary(rawId,prefixSteps,prefixLimit,prefixSummary),startIndex=prefixLimit,summaryState=prefixSummary.summaryState}const summary=await run(steps,startIndex,summaryState);return prefixLimit===steps.length&&(listSummaryCache.set(steps, {ver,summary} ),saveListSummary(rawId,steps,steps.length,summary)),summary}function turnCompletionKey(rawId) {
+  }function maybePollBackgroundWait(rawId,turn,snapshot,acp=acpOf(rawId)){try{syncTranscriptAppend(rawId,undefined,snapshot);if(turn.failed||turn.cancelled||turn.inactive||!Number.isInteger(turn.exportedBaseMax))return;const {exported}=snapshot;if(observePromptReport(rawId,exported.steps)&&!turn.pendingDetach)acp?.setPromptPaused?.(rawId,false);if(!backgroundWaitTurnIdle(turn,{graceMs:bgWaitGraceMs}))return;const pid=toPersonaId(rawId),blocked=(permissionAsks.get(rawId)?.size??0)>0||rewinding.has(pid)||cancelling.has(rawId);if(!isWaitingOnlyOnBackground(rawId,turn,exported,{graceMs:bgWaitGraceMs,tasks:backgroundTasks(rawId,exported.steps),blocked,replyMatches:replyMatchesStep}))return;const last=lastRelevantStep(exported.steps);if(explicitInputs(exported.steps)!==turn.inputCount)return;settleBackgroundWaitOnce(turn,last.step_index,{endStream:()=>{turn.live?.end();rt.streamEnd(pid)},remember:index=>rememberSettledTurn(rawId,turn,exported,index),flush:()=>syncTranscriptAppend(rawId,undefined,snapshot),notify:()=>rt.sessionsChanged(0)})}catch(error){log?.(`agy background-wait poll error: ${error?.message||error}`)}}function sessionBackground(rawId,steps,native,status){const tasks=Array.isArray(steps)?backgroundTasks(rawId,steps):steps,acp=acpOf(rawId),live=status!=="offline"&&!native?.killed&&acp?.loadedSessions.has(rawId);return tasks.running.length&&scheduleBackgroundExpiry(tasks.nextExpiry),{...backgroundRow(tasks,live),...!live&&tasks.running.length?{agy_pane_background:tasks.running}:{}}}function deleteListSummary(rawId){const existing=listSummaryBySession.get(rawId);existing&&(listSummaryBySession.delete(rawId),listSummaryBytes-=existing.bytes)}function saveListSummary(rawId,steps,count,summary){deleteListSummary(rawId);const bytes=512+count*8+2*((summary?.lastText?.length||0)+(summary?.turnError?.turn_error?.length||0)+(summary?.usage?.model?.length||0)+(summary?.plan?.current?.length||0)+(summary?.plan?.items?.reduce((n,x)=>n+(x.text?.length||0)+16,0)||0));if(maxListSummaryEntries<=0||bytes>maxListSummaryBytes)return;for(;listSummaryBySession.size>=maxListSummaryEntries||listSummaryBytes+bytes>maxListSummaryBytes;){const oldest=listSummaryBySession.keys().next().value;if(oldest===void 0)break;deleteListSummary(oldest)}listSummaryBySession.set(rawId,{stepIds:captureStepIds(steps,count),stepsRef:new WeakRef(steps),count,summary,bytes}),listSummaryBytes+=bytes}function listSummaryPrefix(rawId,steps,prefixLimit){const prev=prefixLimit>0?listSummaryBySession.get(rawId):void 0;return prev&&prev.count>0&&prev.count<=prefixLimit&&stepsPrefixMatchesIds(steps,prev.stepIds,prev.count,prev.stepsRef)?(listSummaryBySession.delete(rawId),listSummaryBySession.set(rawId,prev),prev):void 0}function summarizeTranscript(rawId,transcript){const{steps}=transcript,ver=sentMsgVersionOf(rawId),cached=listSummaryCache.get(steps);if(cached&&cached.ver===ver)return cached.summary;const isSteeredInput=steeredInputFor(rawId),run=(arr,s=0,st)=>stepsToItems(arr,{full:!1,summaryOnly:!0,startIndex:s,summaryState:st,...isSteeredInput?{isSteeredInput}:{},clientMsgIdFor:clientMsgIdFor(rawId)}),prefixLimit=Number.isInteger(transcript.immutablePrefix)?Math.max(0,Math.min(transcript.immutablePrefix,steps.length)):steps.length,prev=listSummaryPrefix(rawId,transcript.baseSteps??steps,prefixLimit);let startIndex=0,summaryState;if(prev){if(prev.count===prefixLimit&&prefixLimit===steps.length)return listSummaryCache.set(steps,{ver,summary:prev.summary}),prev.summary;startIndex=prev.count,summaryState=prev.summary.summaryState}if(prefixLimit>startIndex&&prefixLimit<steps.length){const prefixSteps=transcript.baseSteps??steps.slice(0,prefixLimit),prefixSummary=run(prefixSteps,startIndex,summaryState);saveListSummary(rawId,prefixSteps,prefixLimit,prefixSummary),startIndex=prefixLimit,summaryState=prefixSummary.summaryState}const summary=run(steps,startIndex,summaryState);return prefixLimit===steps.length&&(listSummaryCache.set(steps,{ver,summary}),saveListSummary(rawId,steps,steps.length,summary)),summary}async function summarizeTranscriptAsync(rawId,transcript,o){const{steps}=transcript, ver=sentMsgVersionOf(rawId), captureAt=Number.isInteger(o?.captureStateAt)?o.captureStateAt:-1,cached=listSummaryCache.get(steps);if(cached &&cached.ver===ver )return cached .summary ;const  isSteeredInput=steeredInputFor(rawId), run=(arr,s=0,st,cap=-1)=>stepsToItemsAsync(arr,{full:!1,summaryOnly:!0,startIndex:s,summaryState:st,...cap>=0?{captureStateAt:cap}:{},...o?.priority?{priority:o.priority}:{},...isSteeredInput?{isSteeredInput}:{},clientMsgIdFor:clientMsgIdFor(rawId)}),prefixLimit=Number.isInteger(transcript.immutablePrefix)?Math.max(0,Math.min(transcript.immutablePrefix,steps.length)):steps.length,prev=listSummaryPrefix(rawId,transcript.baseSteps??steps,prefixLimit);let startIndex=0,summaryState;if(prev){if(prev.count===prefixLimit&&prefixLimit===steps.length)return listSummaryCache.set(steps, {ver,summary:prev.summary} ),prev.summary;startIndex=prev.count,summaryState=prev.summary.summaryState}if(prefixLimit>startIndex&&prefixLimit<steps.length){const prefixSteps=transcript.baseSteps??steps.slice(0,prefixLimit),prefixSummary=await run(prefixSteps,startIndex,summaryState);saveListSummary(rawId,prefixSteps,prefixLimit,prefixSummary),startIndex=prefixLimit,summaryState=prefixSummary.summaryState}const summary=await run(steps,startIndex,summaryState,captureAt>=startIndex?captureAt:-1);return prefixLimit===steps.length&&(listSummaryCache.set(steps, {ver,summary} ),saveListSummary(rawId,steps,steps.length,summary)),summary}function turnCompletionKey(rawId) {
   try {
     const st = statSync(join(brainDirOf(rawId), TURN_COMPLETION), { bigint: true });
     return [st.dev, st.ino, st.size, st.mtimeNs, st.ctimeNs].join(":");
@@ -886,11 +886,698 @@ function rememberListProjection(projection) {
     .map(([name, value]) => [name, new WeakRef(value)]));
 }
 
+const rollingTails = new Map();
+const rollingAdvanceFlights = new Map();
+const MAX_ROLLING_TAILS = 32;
+const MAX_ROLLING_TAIL_ITEMS = 4000;
+const MAX_ROLLING_TAIL_ENTRY_BYTES = 4 * 1024 * 1024;
+const MAX_ROLLING_TAIL_TOTAL_BYTES = 64 * 1024 * 1024;
+const ROLLING_SLIDE_STEPS = 64;
+const ROLLING_SLIDE_BYTES = 512 * 1024;
+let rollingTailBytes = 0;
+
+const listedIncStates = new Map();
+const listedAdvanceFlights = new Map();
+const MAX_LISTED_INC_STATES = 256;
+const MAX_LISTED_INC_BYTES = 16 * 1024 * 1024;
+let listedIncBytes = 0;
+
+const BG_TOOL_NAMES = new Set(["manage_task", "manage_subagents", "schedule", "run_workflow", "invoke_subagent"]);
+const BG_PENDING_TOOL_NAMES = new Set(["manage_task", "manage_subagents", "invoke_subagent"]);
+
+function incTierOf(rawId) {
+  return watchedRawIds.has(rawId) || hasLiveWork(toPersonaId(rawId)) ? 2 : 0;
+}
+
+function deleteRollingTail(rawId) {
+  const old = rollingTails.get(rawId);
+  if (old) rollingTailBytes -= old.bytes;
+  rollingTails.delete(rawId);
+  rollingAdvanceFlights.delete(rawId);
+}
+
+function saveRollingTail(rawId, entry) {
+  deleteRollingTail(rawId);
+  if (stopped || archived.has(rawId) || !entry || entry.bytes > MAX_ROLLING_TAIL_ENTRY_BYTES) return;
+  const tier = incTierOf(rawId);
+  for (let pass = 0; pass <= tier && (rollingTails.size >= MAX_ROLLING_TAILS || rollingTailBytes + entry.bytes > MAX_ROLLING_TAIL_TOTAL_BYTES); pass++) {
+    for (const [k] of rollingTails) {
+      if (rollingTails.size < MAX_ROLLING_TAILS && rollingTailBytes + entry.bytes <= MAX_ROLLING_TAIL_TOTAL_BYTES) break;
+      if (incTierOf(k) <= pass) deleteRollingTail(k);
+    }
+  }
+  if (rollingTails.size < MAX_ROLLING_TAILS && rollingTailBytes + entry.bytes <= MAX_ROLLING_TAIL_TOTAL_BYTES) {
+    rollingTails.set(rawId, entry);
+    rollingTailBytes += entry.bytes;
+  }
+}
+
+function deleteListedIncState(rawId) {
+  const old = listedIncStates.get(rawId);
+  if (old) listedIncBytes -= old.bytes;
+  listedIncStates.delete(rawId);
+  listedAdvanceFlights.delete(rawId);
+}
+
+function saveListedIncState(rawId, entry) {
+  deleteListedIncState(rawId);
+  if (stopped || archived.has(rawId) || !entry || entry.bytes > MAX_LISTED_INC_BYTES) return;
+  const tier = incTierOf(rawId);
+  for (let pass = 0; pass <= tier && (listedIncStates.size >= MAX_LISTED_INC_STATES || listedIncBytes + entry.bytes > MAX_LISTED_INC_BYTES); pass++) {
+    for (const [k] of listedIncStates) {
+      if (listedIncStates.size < MAX_LISTED_INC_STATES && listedIncBytes + entry.bytes <= MAX_LISTED_INC_BYTES) break;
+      if (incTierOf(k) <= pass) deleteListedIncState(k);
+    }
+  }
+  if (listedIncStates.size < MAX_LISTED_INC_STATES && listedIncBytes + entry.bytes <= MAX_LISTED_INC_BYTES) {
+    listedIncStates.set(rawId, entry);
+    listedIncBytes += entry.bytes;
+  }
+}
+
+function stepMayAffectBackground(step, isBgSlot) {
+  if (!step || typeof step !== "object") return false;
+  if (step.type === "SYSTEM_MESSAGE") return true;
+  if (step.type === "PLANNER_RESPONSE" && Array.isArray(step.tool_calls)) {
+    for (const tc of step.tool_calls) if (BG_TOOL_NAMES.has(tc?.name)) return true;
+    return false;
+  }
+  if (step.type === "GENERIC") {
+    if (isBgSlot || step[backgroundStart]) return true;
+    const c = step.content;
+    return typeof c === "string" && (
+      c.includes("Tool is running as a background task with task id:") ||
+      c.includes("Created the following subagent:") ||
+      c.includes("No background tasks are currently running.") ||
+      c.includes("background task(s)") ||
+      c.includes("active subagent(s)") ||
+      c.includes("Task:")
+    );
+  }
+  return false;
+}
+
+function computeStepMeta(prev, steps, start, end, stepOffset = 0) {
+  let count = prev?.count ?? 0;
+  let maxStep = prev?.maxStep ?? -1;
+  let maxNumericStep = prev?.maxNumericStep ?? -1;
+  let lastStep = prev?.lastStep ?? null;
+  let lastRelevant = prev?.lastRelevant ?? null;
+  let lastExplicitInput = prev?.lastExplicitInput ?? null;
+  let curTurnFailed = prev?.curTurnFailed ?? false;
+  let lastTurnFailed = prev?.lastTurnFailed ?? false;
+  let lastStateStep = prev?.lastStateStep ?? null;
+  let headDecided = prev?.headDecided ?? false;
+  let subHead = prev?.subHead ?? false;
+  let orcaDecided = prev?.orcaDecided ?? false;
+  let orcaWorker = prev?.orcaWorker ?? false;
+  let bgIndex = prev?.bgIndex ?? -1;
+  const pendingBgSlots = new Set(prev?.pendingBgSlots || []);
+  const recentIndices = prev?.recentIndices ? prev.recentIndices.slice() : [];
+  for (let i = start; i < end; i++) {
+    const step = steps[i];
+    const absIdx = stepOffset + i;
+    const idx = typeof step?.step_index === "number" ? step.step_index : absIdx;
+    bgIndex = Number.isInteger(step?.step_index) && step.step_index >= 0 ? step.step_index : bgIndex + 1;
+    pendingBgSlots.delete(bgIndex);
+    count++;
+    if (idx > maxStep) maxStep = idx;
+    if (typeof step?.step_index === "number" && step.step_index > maxNumericStep) maxNumericStep = step.step_index;
+    recentIndices.push(idx);
+    if (recentIndices.length > 32) recentIndices.shift();
+    lastStep = step ? { step_index: step.step_index, created_at: step.created_at } : null;
+    if (!step || typeof step !== "object") continue;
+    if (!headDecided) {
+      const t = String(step.type || "").trim().toUpperCase();
+      const s = String(step.source || "").trim().toUpperCase();
+      if (t || s) {
+        headDecided = true;
+        subHead = t === "SYSTEM_MESSAGE" || t === "CORTEX_STEP_TYPE_SYSTEM_MESSAGE" ||
+          (t === "USER_INPUT" && !!s && s !== "USER_EXPLICIT" && s !== "SYSTEM");
+      }
+    }
+    if (!orcaDecided && String(step.type || "").trim().toUpperCase() === "USER_INPUT") {
+      orcaDecided = true;
+      orcaWorker = isOrcaWorkerHead([step]);
+    }
+    if (step.type === "USER_INPUT" || step.type === "PLANNER_RESPONSE" || step.type === "GENERIC" || step.type === "ERROR_MESSAGE") {
+      lastRelevant = step;
+    }
+    if (explicitInput(step)) {
+      lastExplicitInput = { step_index: step.step_index, created_at: step.created_at };
+    }
+    const observedWake = isObservedWake(step);
+    if (observedWake) curTurnFailed = false;
+    if (step.type === "PLANNER_RESPONSE") {
+      if (Array.isArray(step.tool_calls)) {
+        for (let off = 0; off < step.tool_calls.length; off++) {
+          if (BG_PENDING_TOOL_NAMES.has(step.tool_calls[off]?.name)) pendingBgSlots.add(bgIndex + 1 + off);
+        }
+        if (pendingBgSlots.size > 64) {
+          for (const slot of pendingBgSlots) if (slot <= bgIndex) pendingBgSlots.delete(slot);
+        }
+      }
+      lastStateStep = {
+        index: step.step_index,
+        type: step.type,
+        statusFailed: ["ERROR", "CANCELLED", "CANCELED"].includes(step.status),
+        completed: completedReply(step),
+      };
+      lastTurnFailed = curTurnFailed;
+    } else if (step.type === "GENERIC") {
+      lastStateStep = {
+        index: step.step_index,
+        type: step.type,
+        statusFailed: ["ERROR", "CANCELLED", "CANCELED"].includes(step.status),
+        completed: false,
+      };
+      lastTurnFailed = curTurnFailed;
+    } else if (step.type === "USER_INPUT") {
+      if (!isCompactCommand(cleanUserText(step.content))) {
+        if (!observedWake) {
+          const turnStart = !step.steered && (!step.source || step.source === "USER_EXPLICIT");
+          if (turnStart) curTurnFailed = !!step.prompt_notice?.error;
+          else if (step.prompt_notice?.error) curTurnFailed = true;
+        }
+        lastStateStep = {
+          index: step.step_index,
+          type: step.type,
+          statusFailed: ["ERROR", "CANCELLED", "CANCELED"].includes(step.status),
+          completed: false,
+        };
+        lastTurnFailed = curTurnFailed;
+      }
+    } else if (step.type === "ERROR_MESSAGE") {
+      if (!observedWake) curTurnFailed = true;
+      lastStateStep = {
+        index: step.step_index,
+        type: step.type,
+        statusFailed: ["ERROR", "CANCELLED", "CANCELED"].includes(step.status),
+        completed: false,
+      };
+      lastTurnFailed = curTurnFailed;
+    } else if (step.type === "PERSONA_AUTONOMOUS_WAKE") {
+      curTurnFailed = false;
+    }
+  }
+  return {
+    count, maxStep, maxNumericStep, lastStep, lastRelevant, lastExplicitInput,
+    curTurnFailed, lastTurnFailed, lastStateStep, headDecided, subHead, orcaDecided, orcaWorker,
+    bgIndex, pendingBgSlots: [...pendingBgSlots], recentIndices,
+  };
+}
+
+function stepEvidenceToTranscriptEvidence(meta) {
+  return {
+    empty: meta.count === 0,
+    last: meta.lastStateStep && {
+      index: meta.lastStateStep.index,
+      type: meta.lastStateStep.type,
+      failed: meta.lastTurnFailed || meta.lastStateStep.statusFailed,
+      completed: meta.lastStateStep.completed,
+    },
+  };
+}
+
+function missingNativeTailFromMeta(meta, count) {
+  if (!Number.isInteger(count) || count <= 0) return [];
+  const first = Math.max(0, count - 8);
+  if (meta.count > meta.recentIndices.length && meta.recentIndices[0] > first) return [first];
+  const have = new Set(meta.recentIndices);
+  const out = [];
+  for (let idx = first; idx < count; idx++) if (!have.has(idx)) out.push(idx);
+  return out;
+}
+
+function trimTailItems(items, maxItems, maxBytes, prevPrefixMaxSeq = 0, prevMinSeq = Infinity, prevComplete = true) {
+  let first = items.length;
+  let count = 0;
+  let totalBytes = 0;
+  while (first > 0 && count < maxItems) {
+    const seq = items[first - 1]?.seq;
+    let start = first;
+    let groupBytes = 0;
+    while (start > 0 && items[start - 1]?.seq === seq) {
+      start--;
+      groupBytes += itemWeight(items[start]);
+    }
+    const groupLen = first - start;
+    if (count > 0 && (count + groupLen > maxItems || totalBytes + groupBytes > maxBytes)) break;
+    if (count === 0 && totalBytes + groupBytes > maxBytes) break;
+    first = start;
+    count += groupLen;
+    totalBytes += groupBytes;
+  }
+  const tail = first === 0 ? items : items.slice(first);
+  const complete = prevComplete && first === 0;
+  let prefixMaxSeq = prevPrefixMaxSeq;
+  let minSeq = prevMinSeq;
+  for (let i = 0; i < first; i++) {
+    const s = items[i]?.seq;
+    if (typeof s === "number") {
+      if (s > prefixMaxSeq) prefixMaxSeq = s;
+      if (s < minSeq) minSeq = s;
+    }
+  }
+  for (let i = 0; i < tail.length; i++) {
+    const s = tail[i]?.seq;
+    if (typeof s === "number" && s < minSeq) minSeq = s;
+  }
+  return { items: tail, complete, prefixMaxSeq, minSeq, bytes: totalBytes };
+}
+
+function collectTailExtFiles(allItems, tailItems) {
+  if (!Array.isArray(allItems) || !Array.isArray(tailItems) || !tailItems.length) return null;
+  let map = null;
+  const offset = allItems.length - tailItems.length;
+  if (offset >= 0 && allItems[offset]?.id === tailItems[0]?.id &&
+      allItems[allItems.length - 1]?.id === tailItems[tailItems.length - 1]?.id) {
+    for (let i = offset; i < allItems.length; i++) {
+      const it = allItems[i];
+      const meta = externalOutputMetaOf(it);
+      if (meta) (map ??= {})[it.id] = meta;
+    }
+    return map;
+  }
+  const ids = new Set();
+  for (let i = 0; i < tailItems.length; i++) if (tailItems[i]?.id) ids.add(tailItems[i].id);
+  for (let i = 0; i < allItems.length; i++) {
+    const it = allItems[i];
+    if (!ids.has(it?.id)) continue;
+    const meta = externalOutputMetaOf(it);
+    if (meta) (map ??= {})[it.id] = meta;
+  }
+  return map;
+}
+
+function tailWindowSlideOffset(committed, maxSteps = 32, maxBytes = 256 * 1024) {
+  if (committed.length <= ROLLING_SLIDE_STEPS && stepsWeightRange(committed) <= ROLLING_SLIDE_BYTES) return 0;
+  let keepStart = committed.length;
+  let keepBytes = 0;
+  while (keepStart > 0 && committed.length - keepStart < maxSteps) {
+    const step = committed[keepStart - 1];
+    if (!step || typeof step !== "object" || !Number.isInteger(step.step_index)) break;
+    const w = stepWeight(step);
+    if (keepBytes + w > maxBytes && committed.length - keepStart > 0) break;
+    keepBytes += w;
+    keepStart--;
+  }
+  while (keepStart > 0 && !Number.isInteger(committed[keepStart - 1]?.step_index)) keepStart--;
+  if (keepStart <= 0) return 0;
+  const baseIdx = committed[keepStart - 1]?.step_index;
+  if (!Number.isInteger(baseIdx)) return 0;
+  for (let i = keepStart; i < committed.length; i++) {
+    if (Number.isInteger(committed[i]?.step_index) && !(baseIdx < committed[i].step_index)) return 0;
+  }
+  return keepStart;
+}
+
+function incExportedHistory(rawId, compact, branch, generation) {
+  return historyOf(rawId) + (compact ? ":compact" : "") +
+    (branch ? ":branch:" + branch : "") + (generation ? ":revision:" + generation : "");
+}
+
+function incCutKey(entry) {
+  return [entry.branch, entry.revision, entry.compact ? 1 : 0, entry.meta.count, entry.meta.maxNumericStep].join("\0");
+}
+
+function incTailKey(entry, native) {
+  const last = entry.meta.lastStep;
+  return [entry.exportedHistory, last?.step_index, last?.created_at, native?.step_count, native?.last_modified_time].join("|");
+}
+
+function rollingEligible(rawId, pid = toPersonaId(rawId)) {
+  if (stopped || archived.has(rawId) || rewinding.has(pid) || forking.has(pid) ||
+      hasLiveWork(pid) || forkSeeds.has(rawId) || unexportedTurns.has(rawId) ||
+      cutChecks.has(rawId) || projections.get(rawId)?.synthetic || !listedNativeTailStatic(rawId)) return false;
+  return !nativeCuts.has(rawId) && !promptRetries.has(rawId) && !promptNotices.has(rawId) && !modeNotices.has(rawId);
+}
+
+function rollingTailCanSkipNative(rawId, native, entry) {
+  if (nativeWorking(native)) return true;
+  const count = native?.step_count;
+  if (!Number.isInteger(count)) return true;
+  const missingTail = missingNativeTailFromMeta(entry.meta, count);
+  return coldHistoryCanSkipNative(rawId, native, {
+    maxNumericStep: entry.meta.maxNumericStep,
+    cutKey: incCutKey(entry),
+    missingTail,
+    tailKey: missingTail.length ? incTailKey(entry, native) : "",
+  });
+}
+
+function rollingTailTurnEnded(rawId, native, entry) {
+  const pid = toPersonaId(rawId);
+  const running = hasLiveWork(pid) || nativeWorking(native);
+  const statesFailed = summaryReadFailure.count > 0;
+  const state = running ? { status: "working" } : transcriptStateFromEvidence(stepEvidenceToTranscriptEvidence(entry.meta), native, {
+    quietUnspecified: quietUnspecified(rawId, native, running, statesFailed),
+  });
+  if (state.status === "unknown" && !statesFailed && settledTurns.has(rawId)) return null;
+  const status = resolvedSessionStatus(rawId, native, state, statesFailed, {
+    maxStep: () => entry.meta.maxStep,
+    settled: () => readTurnCompletion(rawId, () => turnCompletionEvidence(entry.exportedHistory, entry.meta.lastRelevant)),
+    cutKey: () => incCutKey(entry),
+    last: () => relevantStepEvidence(entry.meta.lastRelevant),
+  });
+  return { running, turnEnded: status === "done" };
+}
+
+function seedRollingTail(rawId, raw, fullCursor, mapped, exported, revisionRecord) {
+  if (stopped || archived.has(rawId) || !mapped || !Array.isArray(mapped.rawItems)) return;
+  let cursor = fullCursor;
+  let windowBaseState = mapped.capturedState;
+  let windowBaseRawItems;
+  if (cursor && windowBaseState) {
+    windowBaseRawItems = mapped.rawItems.slice(0, mapped.capturedItemCount);
+  } else if (mapped.endState) {
+    cursor = captureTranscriptCursor(raw, 0, 0);
+    if (!cursor || cursor.trailingSteps.length > 0) return;
+    windowBaseState = mapped.endState;
+    windowBaseRawItems = mapped.rawItems;
+  } else {
+    return;
+  }
+  const winBytes = stepsWeightRange(cursor.windowSteps) + stepsWeightRange(cursor.trailingSteps);
+  const itemBudget = MAX_ROLLING_TAIL_ENTRY_BYTES - 4096 - winBytes;
+  if (itemBudget < 64 * 1024) return;
+  const baseTrim = trimTailItems(windowBaseRawItems, MAX_ROLLING_TAIL_ITEMS, itemBudget);
+  const fullTrim = windowBaseRawItems === mapped.rawItems
+    ? baseTrim : trimTailItems(mapped.rawItems, MAX_ROLLING_TAIL_ITEMS, itemBudget);
+  const windowBaseMeta = computeStepMeta(null, raw.steps, 0, cursor.windowStartIndex, 0);
+  const meta = cursor.windowStartIndex < raw.steps.length
+    ? computeStepMeta(windowBaseMeta, raw.steps, cursor.windowStartIndex, raw.steps.length, 0) : windowBaseMeta;
+  const bytes = 4096 + fullTrim.bytes + winBytes;
+  saveRollingTail(rawId, {
+    cursor,
+    verified: cursor.unverifiedAppends === 0,
+    revisionRecord: revisionRecord || touchTranscriptRevision(cursor.target),
+    sentMsgVersion: sentMsgVersionOf(rawId),
+    windowBaseState,
+    windowBaseItems: baseTrim.items,
+    windowBasePrefixMaxSeq: baseTrim.prefixMaxSeq,
+    windowBaseMinSeq: baseTrim.minSeq,
+    windowBaseComplete: baseTrim.complete,
+    windowBaseMeta,
+    items: fullTrim.items,
+    pendingReply: mapped.pendingReply ?? null,
+    toSeq: mapped.toSeq,
+    prefixMaxSeq: fullTrim.prefixMaxSeq,
+    minSeq: fullTrim.minSeq,
+    complete: fullTrim.complete,
+    meta,
+    branch: raw.branch || "",
+    revision: raw.revision || "",
+    compact: !!raw.compact,
+    exportedHistory: exported.history,
+    updates: raw.updates || {},
+    sourceRevision: raw.updateVersion || 0,
+    bytes,
+  });
+}
+
+async function advanceRollingTailAsync(rawId, opts = {}) {
+  const initial = rollingTails.get(rawId);
+  if (stopped || archived.has(rawId) || !initial || initial.sentMsgVersion !== sentMsgVersionOf(rawId) || !rollingEligible(rawId)) return null;
+  return joinCoalescedFlight(rollingAdvanceFlights, rawId, opts.priority || "normal", opts.signal, async (ctrl) => {
+    const entry = rollingTails.get(rawId);
+    if (stopped || archived.has(rawId) || !entry || entry.sentMsgVersion !== sentMsgVersionOf(rawId) || !rollingEligible(rawId)) return null;
+    const stillValid = () => !stopped && !archived.has(rawId) &&
+      rollingTails.get(rawId) === entry && entry.sentMsgVersion === sentMsgVersionOf(rawId) && rollingEligible(rawId);
+    if (entry.revisionRecord) touchTranscriptRevision(entry.cursor.target, entry.revisionRecord);
+    const bDir = brainDirOf(rawId);
+    const res = await readTranscriptDeltaAsync(bDir, true, entry.cursor, {
+      signal: ctrl.signal,
+      priority: priorityName(ctrl.prio),
+      _parentCtrl: ctrl,
+    });
+    if (res.kind === "fallback") {
+      if (rollingTails.get(rawId) === entry) deleteRollingTail(rawId);
+      return null;
+    }
+    if (!stillValid()) return null;
+    if (res.kind === "unchanged") {
+      entry.cursor = res.cursor;
+      entry.verified = res.verified;
+      entry.revisionRecord = touchTranscriptRevision(res.cursor.target) || entry.revisionRecord;
+      rollingTails.delete(rawId);
+      rollingTails.set(rawId, entry);
+      return entry;
+    }
+    const isSteeredInput = steeredInputFor(rawId);
+    const msgIdFor = clientMsgIdFor(rawId);
+    const mapped = await stepsToItemsAsync(res.allWindowSteps, {
+      brainDir: bDir,
+      full: false,
+      includeMedia: true,
+      deferExternalSize: true,
+      clientMsgIdFor: msgIdFor,
+      ...(isSteeredInput ? { isSteeredInput } : {}),
+      stepOffset: entry.cursor.windowStartIndex,
+      resumeState: entry.windowBaseState,
+      resumeItems: entry.windowBaseItems,
+      turnEnded: false,
+      captureEndState: true,
+      signal: ctrl.signal,
+      priority: priorityName(ctrl.prio),
+      _ctrl: ctrl,
+    });
+    if (!stillValid()) return null;
+    const meta = computeStepMeta(entry.windowBaseMeta, res.allWindowSteps, 0, res.allWindowSteps.length, entry.cursor.windowStartIndex);
+    let nextCursor = res.cursor;
+    let nextBaseState = entry.windowBaseState;
+    let nextBaseItems = entry.windowBaseItems;
+    let nextBasePrefixMaxSeq = entry.windowBasePrefixMaxSeq;
+    let nextBaseMinSeq = entry.windowBaseMinSeq;
+    let nextBaseComplete = entry.windowBaseComplete;
+    let nextBaseMeta = entry.windowBaseMeta;
+    const slideBy = tailWindowSlideOffset(nextCursor.windowSteps);
+    if (slideBy > 0) {
+      const evicted = nextCursor.windowSteps.slice(0, slideBy);
+      const slid = stepsToItems(evicted, {
+        brainDir: bDir,
+        full: false,
+        includeMedia: true,
+        deferExternalSize: true,
+        clientMsgIdFor: msgIdFor,
+        ...(isSteeredInput ? { isSteeredInput } : {}),
+        stepOffset: nextCursor.windowStartIndex,
+        resumeState: nextBaseState,
+        resumeItems: nextBaseItems,
+        turnEnded: false,
+        captureEndState: true,
+      });
+      const nextWinSteps = nextCursor.windowSteps.slice(slideBy);
+      const nextWinBytes = stepsWeightRange(nextWinSteps) + stepsWeightRange(nextCursor.trailingSteps);
+      const baseBudget = Math.max(64 * 1024, MAX_ROLLING_TAIL_ENTRY_BYTES - 4096 - nextWinBytes);
+      const baseTrim = trimTailItems(slid.rawItems, MAX_ROLLING_TAIL_ITEMS, baseBudget,
+        nextBasePrefixMaxSeq, nextBaseMinSeq, nextBaseComplete);
+      nextBaseState = slid.endState;
+      nextBaseItems = baseTrim.items;
+      nextBasePrefixMaxSeq = baseTrim.prefixMaxSeq;
+      nextBaseMinSeq = baseTrim.minSeq;
+      nextBaseComplete = baseTrim.complete;
+      nextBaseMeta = computeStepMeta(nextBaseMeta, evicted, 0, evicted.length, nextCursor.windowStartIndex);
+      nextCursor = {
+        ...nextCursor,
+        windowStartIndex: nextCursor.windowStartIndex + slideBy,
+        windowBaseStepIndex: evicted[evicted.length - 1].step_index,
+        windowSteps: nextWinSteps,
+      };
+    }
+    const winBytes = stepsWeightRange(nextCursor.windowSteps) + stepsWeightRange(nextCursor.trailingSteps);
+    const fullBudget = Math.max(64 * 1024, MAX_ROLLING_TAIL_ENTRY_BYTES - 4096 - winBytes);
+    const fullTrim = trimTailItems(mapped.rawItems, MAX_ROLLING_TAIL_ITEMS, fullBudget,
+      entry.windowBasePrefixMaxSeq, entry.windowBaseMinSeq, entry.windowBaseComplete);
+    const bytes = 4096 + fullTrim.bytes + winBytes;
+    const updated = {
+      cursor: nextCursor,
+      verified: res.verified,
+      revisionRecord: touchTranscriptRevision(nextCursor.target) || entry.revisionRecord,
+      sentMsgVersion: entry.sentMsgVersion,
+      windowBaseState: nextBaseState,
+      windowBaseItems: nextBaseItems,
+      windowBasePrefixMaxSeq: nextBasePrefixMaxSeq,
+      windowBaseMinSeq: nextBaseMinSeq,
+      windowBaseComplete: nextBaseComplete,
+      windowBaseMeta: nextBaseMeta,
+      items: fullTrim.items,
+      pendingReply: mapped.pendingReply ?? null,
+      toSeq: mapped.toSeq,
+      prefixMaxSeq: fullTrim.prefixMaxSeq,
+      minSeq: fullTrim.minSeq,
+      complete: fullTrim.complete,
+      meta,
+      branch: res.branch || "",
+      revision: res.revision || "",
+      compact: !!res.compact,
+      exportedHistory: incExportedHistory(rawId, res.compact, res.branch, res.generation),
+      updates: res.updates || {},
+      sourceRevision: res.updateVersion || 0,
+      bytes,
+    };
+    saveRollingTail(rawId, updated);
+    return updated;
+  });
+}
+
+function seedListedIncState(rawId, raw, fullCursor, parsed, bg, exported, revisionRecord) {
+  if (stopped || archived.has(rawId) || !parsed) return;
+  let cursor = fullCursor;
+  let windowBaseState = parsed.capturedState;
+  if (!cursor || !windowBaseState) {
+    if (!parsed.summaryState) return;
+    cursor = captureTranscriptCursor(raw, 0, 0);
+    if (!cursor || cursor.trailingSteps.length > 0) return;
+    windowBaseState = parsed.summaryState;
+  }
+  const windowBaseMeta = computeStepMeta(null, raw.steps, 0, cursor.windowStartIndex, 0);
+  const meta = cursor.windowStartIndex < raw.steps.length
+    ? computeStepMeta(windowBaseMeta, raw.steps, cursor.windowStartIndex, raw.steps.length, 0) : windowBaseMeta;
+  const allWindowSteps = cursor.trailingSteps.length ? [...cursor.windowSteps, ...cursor.trailingSteps] : cursor.windowSteps;
+  const bytes = 4096 + stepsWeightRange(allWindowSteps) + 2 * ((parsed.lastText?.length || 0) + (parsed.turnError?.turn_error?.length || 0));
+  saveListedIncState(rawId, {
+    cursor,
+    verified: cursor.unverifiedAppends === 0,
+    revisionRecord: revisionRecord || touchTranscriptRevision(cursor.target),
+    sentMsgVersion: sentMsgVersionOf(rawId),
+    windowBaseState,
+    windowBaseMeta,
+    allWindowSteps,
+    meta,
+    bg: { running: bg.running, ended: bg.ended, nextExpiry: bg.nextExpiry },
+    parsed: { toSeq: parsed.toSeq, lastText: parsed.lastText, usage: parsed.usage, compacted: parsed.compacted, plan: parsed.plan, turnError: parsed.turnError },
+    branch: raw.branch || "",
+    revision: raw.revision || "",
+    compact: !!raw.compact,
+    exportedHistory: exported.history,
+    sourceRevision: raw.updateVersion || 0,
+    bytes,
+  });
+}
+
+async function advanceListedIncAsync(rawId, priority) {
+  const initial = listedIncStates.get(rawId);
+  if (stopped || archived.has(rawId) || !initial || initial.sentMsgVersion !== sentMsgVersionOf(rawId)) return null;
+  if (Number.isFinite(initial.bg.nextExpiry) && Date.now() >= initial.bg.nextExpiry) {
+    deleteListedIncState(rawId);
+    return null;
+  }
+  return joinCoalescedFlight(listedAdvanceFlights, rawId, priority, undefined, async (ctrl) => {
+    const entry = listedIncStates.get(rawId);
+    if (stopped || archived.has(rawId) || !entry || entry.sentMsgVersion !== sentMsgVersionOf(rawId)) return null;
+    const stillValid = () => !stopped && !archived.has(rawId) &&
+      listedIncStates.get(rawId) === entry && entry.sentMsgVersion === sentMsgVersionOf(rawId);
+    if (Number.isFinite(entry.bg.nextExpiry) && Date.now() >= entry.bg.nextExpiry) {
+      deleteListedIncState(rawId);
+      return null;
+    }
+    if (entry.revisionRecord) touchTranscriptRevision(entry.cursor.target, entry.revisionRecord);
+    const res = await readTranscriptDeltaAsync(brainDirOf(rawId), true, entry.cursor, {
+      signal: ctrl.signal,
+      priority: priorityName(ctrl.prio),
+      _parentCtrl: ctrl,
+    });
+    if (res.kind === "fallback") {
+      if (listedIncStates.get(rawId) === entry) deleteListedIncState(rawId);
+      return null;
+    }
+    if (!stillValid()) return null;
+    if (res.kind === "unchanged") {
+      entry.cursor = res.cursor;
+      entry.verified = res.verified;
+      entry.revisionRecord = touchTranscriptRevision(res.cursor.target) || entry.revisionRecord;
+      listedIncStates.delete(rawId);
+      listedIncStates.set(rawId, entry);
+      return entry;
+    }
+    const prevWin = entry.allWindowSteps || [];
+    let bgIdx = entry.windowBaseMeta?.bgIndex ?? -1;
+    const bgSlots = new Set(entry.windowBaseMeta?.pendingBgSlots || []);
+    for (let i = 0; i < res.allWindowSteps.length; i++) {
+      const step = res.allWindowSteps[i];
+      bgIdx = Number.isInteger(step?.step_index) && step.step_index >= 0 ? step.step_index : bgIdx + 1;
+      const isBgSlot = bgSlots.delete(bgIdx);
+      if (step !== prevWin[i] && stepMayAffectBackground(step, isBgSlot)) {
+        if (listedIncStates.get(rawId) === entry) deleteListedIncState(rawId);
+        return null;
+      }
+      if (step?.type === "PLANNER_RESPONSE" && Array.isArray(step.tool_calls)) {
+        for (let off = 0; off < step.tool_calls.length; off++) {
+          if (BG_PENDING_TOOL_NAMES.has(step.tool_calls[off]?.name)) bgSlots.add(bgIdx + 1 + off);
+        }
+      }
+    }
+    const isSteeredInput = steeredInputFor(rawId);
+    const msgIdFor = clientMsgIdFor(rawId);
+    const parsed = await stepsToItemsAsync(res.allWindowSteps, {
+      full: false,
+      summaryOnly: true,
+      stepOffset: entry.cursor.windowStartIndex,
+      summaryState: entry.windowBaseState,
+      clientMsgIdFor: msgIdFor,
+      ...(isSteeredInput ? { isSteeredInput } : {}),
+      signal: ctrl.signal,
+      priority: priorityName(ctrl.prio),
+      _ctrl: ctrl,
+    });
+    if (!stillValid()) return null;
+    const meta = computeStepMeta(entry.windowBaseMeta, res.allWindowSteps, 0, res.allWindowSteps.length, entry.cursor.windowStartIndex);
+    let nextCursor = res.cursor;
+    let nextBaseState = entry.windowBaseState;
+    let nextBaseMeta = entry.windowBaseMeta;
+    let nextAllWindow = res.allWindowSteps;
+    const slideBy = tailWindowSlideOffset(nextCursor.windowSteps);
+    if (slideBy > 0) {
+      const evicted = nextCursor.windowSteps.slice(0, slideBy);
+      const slid = stepsToItems(evicted, {
+        full: false,
+        summaryOnly: true,
+        stepOffset: nextCursor.windowStartIndex,
+        summaryState: nextBaseState,
+        clientMsgIdFor: msgIdFor,
+        ...(isSteeredInput ? { isSteeredInput } : {}),
+      });
+      nextBaseState = slid.summaryState;
+      nextBaseMeta = computeStepMeta(nextBaseMeta, evicted, 0, evicted.length, nextCursor.windowStartIndex);
+      nextCursor = {
+        ...nextCursor,
+        windowStartIndex: nextCursor.windowStartIndex + slideBy,
+        windowBaseStepIndex: evicted[evicted.length - 1].step_index,
+        windowSteps: nextCursor.windowSteps.slice(slideBy),
+      };
+      nextAllWindow = nextCursor.trailingSteps.length ? [...nextCursor.windowSteps, ...nextCursor.trailingSteps] : nextCursor.windowSteps;
+    }
+    const bytes = 4096 + stepsWeightRange(nextAllWindow) + 2 * ((parsed.lastText?.length || 0) + (parsed.turnError?.turn_error?.length || 0));
+    const updated = {
+      cursor: nextCursor,
+      verified: res.verified,
+      revisionRecord: touchTranscriptRevision(nextCursor.target) || entry.revisionRecord,
+      sentMsgVersion: entry.sentMsgVersion,
+      windowBaseState: nextBaseState,
+      windowBaseMeta: nextBaseMeta,
+      allWindowSteps: nextAllWindow,
+      meta,
+      bg: entry.bg,
+      parsed: { toSeq: parsed.toSeq, lastText: parsed.lastText, usage: parsed.usage, compacted: parsed.compacted, plan: parsed.plan, turnError: parsed.turnError },
+      branch: res.branch || "",
+      revision: res.revision || "",
+      compact: !!res.compact,
+      exportedHistory: incExportedHistory(rawId, res.compact, res.branch, res.generation),
+      sourceRevision: res.updateVersion || 0,
+      bytes,
+    };
+    saveListedIncState(rawId, updated);
+    return updated;
+  });
+}
+
 async function readListedTranscript(rawId, pid, native, running, cacheLimit, statesFailed) {
   const bDir = brainDirOf(rawId);
   const version = transcriptVersion(bDir, true);
   const cached = listedTranscriptCache.get(rawId);
-  const revision = touchTranscriptRevision(version?.target, cached?.revision);
+  const incExisting = listedIncStates.get(rawId);
+  const revision = touchTranscriptRevision(version?.target, cached?.revision?? incExisting?.revisionRecord);
   const settledTurn = settledTurns.get(rawId);
   const projection = listProjection(rawId, pid);
   if (version?.settled && cached?.version === version.key && sameListProjection(cached.projection, projection) &&
@@ -916,6 +1603,82 @@ async function readListedTranscript(rawId, pid, native, running, cacheLimit, sta
   }
   const coldRead = !watchedRawIds.has(rawId) && !running;
   const readPriority = coldRead ? "low" : "normal";
+  const incEligible = !!(version && incExisting && projection && !projection.cut && !projection.retries &&
+    !projection.notices && !projection.mode && !settledTurn &&
+    (!hasCachedTranscript(version.target) || (incExisting.cursor.fileMeta === version.fileMeta &&
+      incExisting.cursor.receiptVersion === version.receiptVersion && incExisting.cursor.metaStable)));
+  if (incEligible) {
+    const inc = await advanceListedIncAsync(rawId, readPriority);
+    if (inc) {
+      const stateEvidence = stepEvidenceToTranscriptEvidence(inc.meta);
+      const state = running ? { status: "working" } : transcriptStateFromEvidence(stateEvidence, native, {
+        quietUnspecified: quietUnspecified(rawId, native, running, statesFailed),
+      });
+      const cutKey = incCutKey(inc);
+      const lastRel = inc.meta.lastRelevant;
+      const completion = turnCompletionEvidence(inc.exportedHistory, lastRel);
+      const lastEv = relevantStepEvidence(lastRel);
+      const status = resolvedSessionStatus(rawId, native, state, statesFailed, {
+        maxStep: () => inc.meta.maxStep,
+        settled: () => readTurnCompletion(rawId, () => completion),
+        cutKey: () => cutKey,
+        last: () => lastEv,
+      });
+      const history = projectedHistory(rawId, inc.exportedHistory, [], !1);
+      const lastInput = inc.meta.lastExplicitInput;
+      const res = {
+        bg: inc.bg,
+        history,
+        sourceRevision: inc.sourceRevision,
+        inputKey: [inc.exportedHistory, lastInput?.step_index, lastInput?.created_at].join("|"),
+        hasSteps: inc.meta.count > 0,
+        subHead: inc.meta.subHead,
+        orcaWorker: inc.meta.orcaWorker,
+        parsed: inc.parsed,
+        stateEvidence,
+        state,
+        status,
+        synthetic: false,
+      };
+      if (!stopped && !archived.has(rawId) && inc.verified && version.settled &&
+          inc.cursor.target === version.target && inc.cursor.fileMeta === version.fileMeta &&
+          inc.cursor.receiptVersion === version.receiptVersion && inc.compact !== version.sourceFull &&
+          sameListProjection(rememberListProjection(projection), listProjection(rawId, pid)) && !settledTurns.get(rawId)) {
+        const count = native?.step_count;
+        const missingTail = Number.isInteger(count) ? missingNativeTailFromMeta(inc.meta, count) : [];
+        saveListedTranscript(rawId, {
+          version: version.key,
+          revision: inc.revisionRecord,
+          projection: rememberListProjection(projection),
+          historySuffix: "",
+          exportedHistory: inc.exportedHistory,
+          sourceRevision: res.sourceRevision,
+          bg: inc.bg,
+          inputKey: res.inputKey,
+          hasSteps: res.hasSteps,
+          subHead: res.subHead,
+          orcaWorker: res.orcaWorker,
+          parsed: inc.parsed,
+          stateEvidence,
+          maxStep: inc.meta.maxStep,
+          maxNumericStep: inc.meta.maxNumericStep,
+          missingTail,
+          tailKey: missingTail.length ? incTailKey(inc, native) : "",
+          nativeKey: nativeHistoryKey(native),
+          last: lastEv,
+          cutKey,
+          completion,
+          settledTurn: undefined,
+          settledStatus: "",
+          completionKey: undefined,
+        }, Math.max(MAX_LISTED_TRANSCRIPTS, cacheLimit));
+      } else if (inc.revisionRecord && !stopped && !archived.has(rawId)) {
+        if (cached) cached.revision = inc.revisionRecord;
+        else saveListedTranscript(rawId, { revision: inc.revisionRecord }, Math.max(MAX_LISTED_TRANSCRIPTS, cacheLimit));
+      }
+      return res;
+    }
+  }
   const previousCut = version?.settled && cutNeedsCheck(projection?.cut, native) && cached?.version === version.key
     ? cached.raw?.deref() : undefined;
   const raw = previousCut || await readTranscriptAsync(bDir, true, { cold: coldRead, priority: readPriority });
@@ -931,7 +1694,13 @@ async function readListedTranscript(rawId, pid, native, running, cacheLimit, sta
   const exported = exportedTranscriptOf(rawId, raw);
   const nativeTranscript = transcriptOf(rawId, native || null, exported, raw);
   const transcript = withModeNotice(rawId, nativeTranscript);
-  const parsed = await summarizeTranscriptAsync(rawId, transcript, { priority: readPriority });
+  const canSeedInc = !stopped && !archived.has(rawId) && !transcript.synthetic && !!projection &&
+    !projection.cut && !projection.retries && !projection.notices && !projection.mode && !settledTurn &&
+    transcript.steps === raw.steps;
+  const incCursor = canSeedInc ? captureTranscriptCursor(raw, 32, 256 * 1024) : null;
+  const parsed = await summarizeTranscriptAsync(rawId, transcript, { priority: readPriority ,
+    ...(incCursor ? { captureStateAt: incCursor.windowStartIndex } : {}),
+  });
   const stateEvidence = transcriptStateEvidence(nativeTranscript.steps);
   const { state, status } = sessionTurnState(rawId, native, exported, nativeTranscript, running, statesFailed, raw);
   const result = {
@@ -945,6 +1714,9 @@ async function readListedTranscript(rawId, pid, native, running, cacheLimit, sta
     orcaWorker: isOrcaWorkerHead(raw.steps),
     parsed, stateEvidence, state, status, synthetic: nativeTranscript.synthetic,
   };
+  if (canSeedInc && sameListProjection(rememberListProjection(projection), listProjection(rawId, pid)) && !settledTurns.get(rawId)) {
+    seedListedIncState(rawId, raw, incCursor, parsed, result.bg, exported, observedRevision);
+  }
   if (!stopped && !archived.has(rawId) && verifiedTranscriptVersion(raw, version) &&
       sameListProjection(rememberListProjection(projection), listProjection(rawId, pid)) && !transcript.synthetic && settledTurns.get(rawId) === settledTurn) {
     const last = lastRelevantStep(exported.steps);
@@ -1305,7 +2077,8 @@ function prepareTranscript(rawId, { checkError = true, signal, priority = "norma
   return joinCoalescedFlight(prepareFlights, key, priority, signal, async (ctrl) => {
     const bDir = brainDirOf(rawId);
     let native = nativeStateOf(rawId);
-    const savedRevision = coldHistory.get(rawId)?.revision??coldHistory.tip(rawId)?.revision??listedTranscriptCache.get(rawId)?.revision;
+    const savedRevision = coldHistory.get(rawId)?.revision??coldHistory.tip(rawId)?.revision??rollingTails.get(rawId)?.revisionRecord ?? listedIncStates.get(rawId)?.revisionRecord ??
+      listedTranscriptCache.get(rawId)?.revision;
     if (savedRevision) touchTranscriptRevision(savedRevision.target, savedRevision);
     const readOpts = () => ({
       signal: ctrl.signal,
@@ -1350,13 +2123,23 @@ function loadItemsSnapshot(rawId, { full = false, includeMedia = true, cold, sig
         priority: priorityName(ctrl.prio),
         _parentCtrl: ctrl
       });
+      const source = preparedSources.get(transcript);
+      const canSeedTail = !full && includeMedia && !transcript.synthetic && !!source &&
+        transcript.steps === source.raw.steps && rollingEligible(rawId, toPersonaId(rawId));
+      const incCursor = canSeedTail ? captureTranscriptCursor(source.raw, 32, 256 * 1024) : null;
       const mapped = await mapTranscriptItemsAsync(rawId, transcript, {
         full,
         includeMedia,
         signal: ctrl.signal,
         priority: priorityName(ctrl.prio),
-        _ctrl: ctrl
+        _ctrl: ctrl,
+        captureStateAt: incCursor?.windowStartIndex,
+        captureEndState: canSeedTail,
       });
+      if (canSeedTail && rollingEligible(rawId, toPersonaId(rawId))) {
+        seedRollingTail(rawId, source.raw, incCursor, mapped, source.exported,
+          incCursor ? touchTranscriptRevision(incCursor.target) : undefined);
+      }
       const committedToSeq = transcript.synthetic && Number.isInteger(transcript.immutablePrefix) ? stepsMaxSeq(transcript.steps.slice(0, transcript.immutablePrefix)) : void 0;
       const result = { ...mapped, history: transcript.history, committedToSeq };
       const evidence = coldHistoryEvidence(rawId, cold, transcript);
@@ -1364,6 +2147,11 @@ function loadItemsSnapshot(rawId, { full = false, includeMedia = true, cold, sig
         coldHistory.saveTip(rawId, evidence, result);
         if (cold.version.size >= MIN_COLD_HISTORY_BYTES && coldHistory.get(rawId)?.key !== evidence.key) {
           coldHistory.saveTail(rawId, evidence, result);
+          const saved = coldHistory.get(rawId);
+          if (saved?.key === evidence.key && Array.isArray(saved.tail) && saved.tail.length) {
+            const extFiles = collectTailExtFiles(result.items, saved.tail);
+            if (extFiles) saved.extFiles = extFiles;
+          }
         }
       }
       return result;
@@ -1374,7 +2162,7 @@ function appendOverlayActive(rawId,pid){return!(!liveTurnOf(pid)&&!unexportedTur
   return [native?.status, native?.not_fully_idle, native?.killed, native?.step_count, native?.last_modified_time].join("|");
 }
 
-function appendPollStamp(rawId,pid){const native=nativeStateOf(rawId);if(appendOverlayActive(rawId,pid)||nativeWorking(native))return null;let fileVersion;try{fileVersion=transcriptVersion(brainDirOf(rawId),!0)?.key??"missing"}catch{return null}return`${fileVersion}|${nativeHistoryKey(native)}|${turnCompletionKey(rawId)}|f${summaryReadFailure.count}|m${sentMsgVersionOf(rawId)}|r${appendRetries.has(pid)?1:0}d${dirtyLiveSeqs.get(pid)?.size??0}`}function rememberAppendPollStamp(rawId){const stamp=appendPollStamp(rawId,toPersonaId(rawId));stamp?appendPollStamps.set(rawId,stamp):appendPollStamps.delete(rawId)}function pollStampSkip(rawId,pid,o){if(!o?.poll)return!1;appendPollStats.checks++;const s=appendPollStamp(rawId,pid);return!!(s&&appendPollStamps.get(rawId)===s&&(appendPollStats.skips++,1))}function syncTranscriptAppend(rawId,options2,snapshot){if(pollStampSkip(rawId,toPersonaId(rawId),options2))return;const result=syncTranscriptAppendEval(rawId,snapshot);return rememberAppendPollStamp(rawId),result} function renderedSeqMap(steps){const out=new Map;for(let i=0;i<steps.length;i++){const step=steps[i];out.set((step?.native_step_index??step?.step_index??i)+1,(step?.step_index??i)+1)}return out}function syncAppendNeed(pid,transcript){const{steps,history,synthetic,turnEnded,active}=transcript,toSeq=stepsMaxSeq(steps),prevSeq=lastPushedSeq.get(pid)??0,sourceRevision=synthetic?lastPushedRevision.get(pid)??0:transcript.updateVersion||0;const prevVersion=lastPushedRevision.get(pid)??sourceRevision,stale=!synthetic&&sourceRevision<prevVersion,sourceAdvanced=!synthetic&&sourceRevision>prevVersion,handoffNative=projectionHandoffs.get(toAgyId(pid))||new Set,seqByNative=renderedSeqMap(steps),handoff=new Set;let missingHandoff=!1,missingUpdate=!1;for(const seq of handoffNative){const rendered=seqByNative.get(seq);rendered===void 0?missingHandoff=!0:handoff.add(rendered)}const dirty=new Set(handoff);if(synthetic)for(const seq of dirtyLiveSeqs.get(pid)||[]){const rendered=seqByNative.get(seq);rendered===void 0?missingUpdate=!0:dirty.add(rendered)}else if(sourceAdvanced)for(const[seq,version]of Object.entries(transcript.updates||{}))if(version>prevVersion){const rendered=seqByNative.get(Number(seq));rendered===void 0?missingUpdate=!0:dirty.add(rendered)}const revised=sourceAdvanced||handoffNative.size>0,rewritten=!stale&&((lastPushedHistory.has(pid)&&lastPushedHistory.get(pid)!==history)||missingHandoff||missingUpdate||sourceAdvanced&&transcript.updates===void 0),hasDirty=dirty.size>0,turnEndKey=`${history}|${toSeq}`,prevTurnEnd=lastPushedTurnEnd.get(pid),maybeTurnEnd=!!(turnEnded&&prevTurnEnd?.key!==turnEndKey);return{pid,history,synthetic,sourceRevision,revised,turnEnded,active,toSeq,prevSeq,rewritten,handoff,dirty,turnEndKey,prevTurnEnd,need:!stale&&(rewritten||revised||toSeq>prevSeq||hasDirty||maybeTurnEnd)}}function syncAppendEmit(rawId,s,allItems,getItems){const{pid,history,synthetic,sourceRevision,revised,turnEnded,active,toSeq,prevSeq,rewritten:reset,handoff,dirty,turnEndKey,prevTurnEnd}=s,lazy=allItems===null,items=()=>allItems??(allItems=getItems?getItems():[]),turnEndItem=!reset&&turnEnded?items().findLast(it=>it.kind==="turn_duration"):void 0,needTurnEnd=!!(turnEndItem&&turnEndItem.id!==prevTurnEnd?.id),rewritten=reset||handoff.size>0&&!items().some(it=>it.kind!=="turn_duration"&&handoff.has(it.seq)),tipReset=rewritten,retry=appendRetries.has(pid),tipItems=()=>items().filter(it=>it.seq===toSeq),deltaItems=tipReset?[]:items().filter(it=>it.seq>prevSeq||!!dirty?.has(it.seq)||needTurnEnd&&it.id===turnEndItem.id);if(!rewritten&&!revised&&toSeq<=prevSeq&&deltaItems.length===0)return dirtyLiveSeqs.delete(pid),synthetic||lastPushedRevision.set(pid,sourceRevision),turnEndItem&&lastPushedTurnEnd.set(pid,{id:turnEndItem.id,key:turnEndKey}),!!active||unexportedTurns.has(rawId);const update2=!tipReset&&deltaItems.some(it=>it.seq<=prevSeq||!!dirty?.has(it.seq)||needTurnEnd&&it.id===turnEndItem.id);if(!rt.append(pid,{items:deltaItems,fromSeq:tipReset?toSeq:prevSeq,toSeq,history,...tipReset?{reset:!0}:{},...update2?{update:!0}:{}})){appendRetries.add(pid),markDirtySeq(pid,toSeq);const tip=lazy&&!getItems?[]:tipItems();if(!rewritten&&!revised||!tip.length||!rt.append(pid,{items:tip,fromSeq:prevSeq,toSeq,history,update:!0}))return!!active||unexportedTurns.has(rawId)}else if(retry){const tip=tipItems();if(tip.length&&!rt.append(pid,{items:tip,fromSeq:prevSeq,toSeq,history,update:!0}))return appendRetries.add(pid),markDirtySeq(pid,toSeq),!!active||unexportedTurns.has(rawId)}return dirtyLiveSeqs.delete(pid),appendRetries.delete(pid),synthetic||lastPushedRevision.set(pid,sourceRevision),lastPushedSeq.set(pid,toSeq),lastPushedHistory.set(pid,history),turnEndItem?lastPushedTurnEnd.set(pid,{id:turnEndItem.id,key:turnEndKey}):tipReset&&turnEnded?lastPushedTurnEnd.set(pid,{id:"",key:turnEndKey}):!turnEnded&&(rewritten||toSeq>prevSeq)&&lastPushedTurnEnd.delete(pid),projectionHandoffs.delete(rawId),(rewritten||revised||toSeq>prevSeq||needTurnEnd)&&rt.sessionsChanged(),!0}function syncTranscriptAppendEval(rawId,snapshot){const pid=toPersonaId(rawId),transcript=withModeNotice(rawId,transcriptOf(rawId,undefined,snapshot?.exported,snapshot?.raw)),s=syncAppendNeed(pid,transcript);return s.need?syncAppendEmit(rawId,s,s.rewritten&& !appendRetries . has(pid) ?null: mapTranscriptItems(rawId,transcript,{full:!1,includeMedia:!0}).items,()=> mapTranscriptItems(rawId,transcript,{full:!1,includeMedia:!0}).items):!!s.active||unexportedTurns.has(rawId)}async function syncTranscriptAppendAsync(rawId,options2){const pid=toPersonaId(rawId);if(pollStampSkip(rawId,pid,options2))return!1;let transcript;if(liveTurnOf(pid)?.liveSteps.length)transcript=withModeNotice(rawId,transcriptOf(rawId));else{const rawTranscript=await readTranscriptAsync(brainDirOf(rawId),!0);if(stopped||archived.has(rawId))return!1;transcript=withModeNotice(rawId,transcriptOf(rawId,void 0,exportedTranscriptOf(rawId,rawTranscript),rawTranscript))}const s=syncAppendNeed(pid,transcript);let res;if(!s.need)res=!!s.active||unexportedTurns.has(rawId);else if(s.rewritten&&!appendRetries.has(pid))res=syncAppendEmit(rawId,s,null,()=>mapTranscriptItems(rawId,transcript,{full:!1,includeMedia:!0}).items);else{const{items:allItems}=await mapTranscriptItemsAsync(rawId,transcript,{full:!1,includeMedia:!0});if(stopped||archived.has(rawId)||!transcript.synthetic&&(liveTurnOf(pid)?.liveSteps.length||unexportedTurns.has(rawId)))return!1;const s2=syncAppendNeed(pid,transcript);res=s2.need?syncAppendEmit(rawId,s2,allItems):!!s2.active||unexportedTurns.has(rawId)}return rememberAppendPollStamp(rawId),res}function clearWatchedPoll(pid){const entry=watchedPolls.get(pid);entry&&(entry.stopped=!0,clearWatch(entry.timer),watchedPolls.delete(pid))}function bumpWatchedPoll(pid){const entry=watchedPolls.get(pid);!entry||entry.stopped||(entry.running?entry.bumped=!0:entry.delay<=watchPollMs||(entry.delay=watchPollMs,clearWatch(entry.timer),entry.timer=scheduleWatch(entry.tick,entry.delay)))}function watchChanged(pid,watching,options2){const rawId=ownedId(pid);if(watching?!watchedRawIds.has(rawId)&&(watchedRawIds.add(rawId),protectBrainDir(brainDirOf(rawId),!0)):watchedRawIds.delete(rawId)&&protectBrainDir(brainDirOf(rawId),!1),!watching&&clearPagingBrain(brainDirOf(rawId)),clearWatchedPoll(pid),!watching||options2?.transcript)return;appendPollStamps.delete(rawId);const entry={timer:void 0,delay:watchPollMs,stopped:!1,running:!1,bumped:!1,tick:void 0};entry.tick=async()=>{if(entry.stopped||stopped||watchedPolls.get(pid)!==entry||entry.running)return;entry.running=!0,entry.bumped=!1;let active=!1;try{active=hasLiveWork(pid)?!1:!!await syncTranscriptAppendAsync(rawId,{poll:!0})}finally{entry.running=!1}!entry.stopped&&!stopped&&watchedPolls.get(pid)===entry&&(entry.delay=active||entry.bumped?watchPollMs:Math.min(watchIdleMaxMs,entry.delay*2),entry.timer=scheduleWatch(entry.tick,entry.delay))},entry.timer=scheduleWatch(entry.tick,entry.delay),watchedPolls.set(pid,entry)}function parseValidMs(v) {
+function appendPollStamp(rawId,pid){const native=nativeStateOf(rawId);if(appendOverlayActive(rawId,pid)||nativeWorking(native))return null;let fileVersion;try{fileVersion=transcriptVersion(brainDirOf(rawId),!0)?.key??"missing"}catch{return null}return`${fileVersion}|${nativeHistoryKey(native)}|${turnCompletionKey(rawId)}|f${summaryReadFailure.count}|m${sentMsgVersionOf(rawId)}|r${appendRetries.has(pid)?1:0}d${dirtyLiveSeqs.get(pid)?.size??0}`}function rememberAppendPollStamp(rawId){const stamp=appendPollStamp(rawId,toPersonaId(rawId));stamp?appendPollStamps.set(rawId,stamp):appendPollStamps.delete(rawId)}function pollStampSkip(rawId,pid,o){if(!o?.poll)return!1;appendPollStats.checks++;const s=appendPollStamp(rawId,pid);return!!(s&&appendPollStamps.get(rawId)===s&&(appendPollStats.skips++,1))}function syncTranscriptAppend(rawId,options2,snapshot){if(pollStampSkip(rawId,toPersonaId(rawId),options2))return;const result=syncTranscriptAppendEval(rawId,snapshot);return rememberAppendPollStamp(rawId),result} function renderedSeqMap(steps){const out=new Map;for(let i=0;i<steps.length;i++){const step=steps[i];out.set((step?.native_step_index??step?.step_index??i)+1,(step?.step_index??i)+1)}return out}function syncAppendNeed(pid,transcript){const{steps,history,synthetic,turnEnded,active}=transcript,toSeq=stepsMaxSeq(steps),prevSeq=lastPushedSeq.get(pid)??0,sourceRevision=synthetic?lastPushedRevision.get(pid)??0:transcript.updateVersion||0;const prevVersion=lastPushedRevision.get(pid)??sourceRevision,historyChanged=lastPushedHistory.has(pid)&&lastPushedHistory.get(pid)!==history,stale=!synthetic&&(sourceRevision<prevVersion||!historyChanged&&toSeq<prevSeq),sourceAdvanced=!synthetic&&sourceRevision>prevVersion,handoffNative=projectionHandoffs.get(toAgyId(pid))||new Set,seqByNative=renderedSeqMap(steps),handoff=new Set;let missingHandoff=!1,missingUpdate=!1;for(const seq of handoffNative){const rendered=seqByNative.get(seq);rendered===void 0?missingHandoff=!0:handoff.add(rendered)}const dirty=new Set(handoff);if(synthetic)for(const seq of dirtyLiveSeqs.get(pid)||[]){const rendered=seqByNative.get(seq);rendered===void 0?missingUpdate=!0:dirty.add(rendered)}else if(sourceAdvanced)for(const[seq,version]of Object.entries(transcript.updates||{}))if(version>prevVersion){const rendered=seqByNative.get(Number(seq));rendered===void 0?missingUpdate=!0:dirty.add(rendered)}const revised=sourceAdvanced||handoffNative.size>0,rewritten=!stale&&(historyChanged||missingHandoff||missingUpdate||sourceAdvanced&&transcript.updates===void 0),hasDirty=dirty.size>0,turnEndKey=`${history}|${toSeq}`,prevTurnEnd=lastPushedTurnEnd.get(pid),maybeTurnEnd=!!(turnEnded&&toSeq>=prevSeq&&prevTurnEnd?.key!==turnEndKey);return{pid,history,synthetic,sourceRevision,revised,turnEnded,active,toSeq,prevSeq,rewritten,handoff,dirty,turnEndKey,prevTurnEnd,need:!stale&&(rewritten||revised||toSeq>prevSeq||hasDirty||maybeTurnEnd)}}async function hydrateMatchingItemsAsync(allItems,pred){const idx=[],subset=[];for(let i=0;i<allItems.length;i++){const it=allItems[i];pred(it)&&externalOutputMetaOf(it)&&(idx.push(i),subset.push(it))}if(!subset.length)return allItems;const hydrated=await hydrateExternalSizesAsync(subset);if(hydrated===subset)return allItems;const out=allItems.slice();for(let j=0;j<idx.length;j++)out[idx[j]]=hydrated[j];return out}function syncAppendEmit(rawId,s,allItems,getItems,preHydrated=!1){const{pid,history,synthetic,sourceRevision,revised,turnEnded,active,toSeq,prevSeq,rewritten:reset,handoff,dirty,turnEndKey,prevTurnEnd}=s,lazy=allItems===null,items=()=>allItems??(allItems=getItems?getItems():[]),turnEndItem=!reset&&turnEnded?items().findLast(it=>it.kind==="turn_duration"):void 0,needTurnEnd=!!(turnEndItem&&turnEndItem.id!==prevTurnEnd?.id),rewritten=reset||handoff.size>0&&!items().some(it=>it.kind!=="turn_duration"&&handoff.has(it.seq)),tipReset=rewritten,retry=appendRetries.has(pid),hydrate=list=>preHydrated?list:hydrateExternalSizesSync(list),tipItems=()=>hydrate(items().filter(it=>it.seq===toSeq)),deltaItems=tipReset?[]:hydrate(items().filter(it=>it.seq>prevSeq||!!dirty?.has(it.seq)||needTurnEnd&&it.id===turnEndItem.id));if(!rewritten&&!revised&&toSeq<=prevSeq&&deltaItems.length===0)return dirtyLiveSeqs.delete(pid),synthetic||lastPushedRevision.set(pid,sourceRevision),turnEndItem&&lastPushedTurnEnd.set(pid,{id:turnEndItem.id,key:turnEndKey}),!!active||unexportedTurns.has(rawId);const update2=!tipReset&&deltaItems.some(it=>it.seq<=prevSeq||!!dirty?.has(it.seq)||needTurnEnd&&it.id===turnEndItem.id);if(!rt.append(pid,{items:deltaItems,fromSeq:tipReset?toSeq:prevSeq,toSeq,history,...tipReset?{reset:!0}:{},...update2?{update:!0}:{}})){appendRetries.add(pid),markDirtySeq(pid,toSeq);const tip=lazy&&!getItems?[]:tipItems();if(!rewritten&&!revised||!tip.length||!rt.append(pid,{items:tip,fromSeq:prevSeq,toSeq,history,update:!0}))return!!active||unexportedTurns.has(rawId)}else if(retry){const tip=tipItems();if(tip.length&&!rt.append(pid,{items:tip,fromSeq:prevSeq,toSeq,history,update:!0}))return appendRetries.add(pid),markDirtySeq(pid,toSeq),!!active||unexportedTurns.has(rawId)}return dirtyLiveSeqs.delete(pid),appendRetries.delete(pid),synthetic||lastPushedRevision.set(pid,sourceRevision),lastPushedSeq.set(pid,toSeq),lastPushedHistory.set(pid,history),turnEndItem?lastPushedTurnEnd.set(pid,{id:turnEndItem.id,key:turnEndKey}):tipReset&&turnEnded?lastPushedTurnEnd.set(pid,{id:"",key:turnEndKey}):!turnEnded&&(rewritten||toSeq>prevSeq)&&lastPushedTurnEnd.delete(pid),projectionHandoffs.delete(rawId),(rewritten||revised||toSeq>prevSeq||needTurnEnd)&&rt.sessionsChanged(),!0}function syncTranscriptAppendEval(rawId,snapshot){const pid=toPersonaId(rawId),transcript=withModeNotice(rawId,transcriptOf(rawId,undefined,snapshot?.exported,snapshot?.raw)),s=syncAppendNeed(pid,transcript);return s.need?syncAppendEmit(rawId,s,s.rewritten&& !appendRetries . has(pid) ?null: mapTranscriptItems(rawId,transcript,{full:!1,includeMedia:!0}).items,()=> mapTranscriptItems(rawId,transcript,{full:!1,includeMedia:!0}).items):!!s.active||unexportedTurns.has(rawId)}function rollingAppendNeed(rawId,pid,tailEntry,rtState){const history=projectedHistory(rawId,tailEntry.exportedHistory,[],!1),toSeq=tailEntry.toSeq,prevSeq=lastPushedSeq.get(pid)??0,sourceRevision=tailEntry.sourceRevision||0,prevVersion=lastPushedRevision.get(pid)??sourceRevision,historyChanged=lastPushedHistory.has(pid)&&lastPushedHistory.get(pid)!==history,stale=sourceRevision<prevVersion||!historyChanged&&toSeq<prevSeq,sourceAdvanced=sourceRevision>prevVersion,dirty=new Set;let dirtyInWindow=!0;if(sourceAdvanced)for(const[seq,ver]of Object.entries(tailEntry.updates||{}))if(ver>prevVersion){const n=Number(seq);!tailEntry.complete&&n<=tailEntry.prefixMaxSeq&&(dirtyInWindow=!1),dirty.add(n)}const rewritten=!stale&&(historyChanged||sourceAdvanced&&tailEntry.updates===void 0),canCover=dirtyInWindow&&(rewritten?!appendRetries.has(pid)||tailEntry.complete||toSeq>tailEntry.prefixMaxSeq:tailEntry.complete||prevSeq>=tailEntry.prefixMaxSeq),turnEndKey=`${history}|${toSeq}`,prevTurnEnd=lastPushedTurnEnd.get(pid),maybeTurnEnd=!!(rtState.turnEnded&&toSeq>=prevSeq&&prevTurnEnd?.key!==turnEndKey),need=!stale&&(rewritten||sourceAdvanced||toSeq>prevSeq||dirty.size>0||maybeTurnEnd);return{canCover,s:{pid,history,synthetic:!1,sourceRevision,revised:sourceAdvanced,turnEnded:rtState.turnEnded,active:rtState.running,toSeq,prevSeq,rewritten,handoff:new Set,dirty,turnEndKey,prevTurnEnd,need}}}async function syncTranscriptAppendAsync(rawId,options2){const pid=toPersonaId(rawId);if(pollStampSkip(rawId,pid,options2))return!1;let transcript,rawTranscript,exportedTranscript;if(liveTurnOf(pid)?.liveSteps.length)transcript=withModeNotice(rawId,transcriptOf(rawId));else{if(rollingEligible(rawId,pid)&&rollingTails.has(rawId)&&!(projectionHandoffs.get(rawId)?.size>0)){const tailEntry=await advanceRollingTailAsync(rawId,{priority:"normal"});if(stopped||archived.has(rawId)||liveTurnOf(pid)?.liveSteps.length||unexportedTurns.has(rawId))return!1;if(tailEntry&&rollingEligible(rawId,pid)&&!(projectionHandoffs.get(rawId)?.size>0)){const native=nativeStateOf(rawId);if(rollingTailCanSkipNative(rawId,native,tailEntry)){const rtState=rollingTailTurnEnded(rawId,native,tailEntry);if(rtState){const r1=rollingAppendNeed(rawId,pid,tailEntry,rtState);if(r1.canCover){const s1=r1.s;let res;if(!s1.need)res=!!s1.active||unexportedTurns.has(rawId);else if(s1.rewritten&&!appendRetries.has(pid))res=syncAppendEmit(rawId,s1,null,()=>tailEntry.items);else{const histBefore=lastPushedHistory.get(pid),rollingStillCurrent=()=>!stopped&&!archived.has(rawId)&&rollingEligible(rawId,pid)&&!(projectionHandoffs.get(rawId)?.size>0)&&tailEntry.sentMsgVersion===sentMsgVersionOf(rawId)&&(rollingTails.has(rawId)?rollingTails.get(rawId)===tailEntry:transcriptVersion(brainDirOf(rawId),!0)?.fileMeta===tailEntry.cursor.fileMeta),withTurnEnd=rtState.turnEnded&&(!tailEntry.prefixMaxSeq||!tailEntry.pendingReply||tailEntry.pendingReply.seq>tailEntry.prefixMaxSeq)?finishTurnDuration({items:tailEntry.items,toSeq:s1.toSeq},tailEntry.pendingReply,!0,tailEntry.meta.count).items:tailEntry.items;let hydrated=await hydrateMatchingItemsAsync(withTurnEnd,it=>it.seq>s1.prevSeq||s1.dirty.has(it.seq)||it.seq===s1.toSeq);if(!rollingStillCurrent())return!1;if(lastPushedHistory.get(pid)!==histBefore&&lastPushedHistory.get(pid)!==s1.history)return!1;let r2=rollingAppendNeed(rawId,pid,tailEntry,rtState);if(!r2.canCover)return!1;let s2=r2.s;if(!s2.rewritten&&s2.toSeq<s2.prevSeq)return!1;if(!s2.need)res=!!s2.active||unexportedTurns.has(rawId);else if(s2.rewritten&&!appendRetries.has(pid))res=syncAppendEmit(rawId,s2,null,()=>hydrated);else{const expanded=s2.prevSeq<s1.prevSeq||[...s2.dirty].some(seq=>!s1.dirty.has(seq));if(expanded){const coveredPrevSeq=Math.min(s1.prevSeq,s2.prevSeq),coveredDirty=new Set([...s1.dirty,...s2.dirty]);hydrated=await hydrateMatchingItemsAsync(hydrated,it=>it.seq>s2.prevSeq||s2.dirty.has(it.seq)||it.seq===s2.toSeq);if(!rollingStillCurrent())return!1;if(lastPushedHistory.get(pid)!==histBefore&&lastPushedHistory.get(pid)!==s1.history)return!1;if(r2=rollingAppendNeed(rawId,pid,tailEntry,rtState),!r2.canCover)return!1;if(s2=r2.s,!s2.rewritten&&s2.toSeq<s2.prevSeq)return!1;if(s2.need&&(!s2.rewritten||appendRetries.has(pid))&&(s2.prevSeq<coveredPrevSeq||[...s2.dirty].some(seq=>!coveredDirty.has(seq))))return!1}res=s2.need?s2.rewritten&&!appendRetries.has(pid)?syncAppendEmit(rawId,s2,null,()=>hydrated):syncAppendEmit(rawId,s2,hydrated,void 0,!0):!!s2.active||unexportedTurns.has(rawId)}}return rememberAppendPollStamp(rawId),res}}}}}rawTranscript=await readTranscriptAsync(brainDirOf(rawId),!0);if(stopped||archived.has(rawId))return!1;exportedTranscript=exportedTranscriptOf(rawId,rawTranscript);transcript=withModeNotice(rawId,transcriptOf(rawId,void 0,exportedTranscript,rawTranscript))}const s=syncAppendNeed(pid,transcript);let res;if(!s.need)res=!!s.active||unexportedTurns.has(rawId);else if(s.rewritten&&!appendRetries.has(pid))res=syncAppendEmit(rawId,s,null,()=>mapTranscriptItems(rawId,transcript,{full:!1,includeMedia:!0}).items);else{const canSeed=!!rawTranscript&&!transcript.synthetic&&transcript.steps===rawTranscript.steps&&rollingEligible(rawId,pid),incCursor=canSeed?captureTranscriptCursor(rawTranscript,32,256*1024):null,mapped=await mapTranscriptItemsAsync(rawId,transcript,{full:!1,includeMedia:!0,...incCursor?{captureStateAt:incCursor.windowStartIndex}:{},...canSeed?{captureEndState:!0}:{}});if(stopped||archived.has(rawId)||!transcript.synthetic&&(liveTurnOf(pid)?.liveSteps.length||unexportedTurns.has(rawId)))return!1;canSeed&&rollingEligible(rawId,pid)&&seedRollingTail(rawId,rawTranscript,incCursor,mapped,exportedTranscript,incCursor?touchTranscriptRevision(incCursor.target):void 0);const s2=syncAppendNeed(pid,transcript);if(!s2.rewritten&&s2.toSeq<s2.prevSeq)return!1;if(!s2.need)res=!!s2.active||unexportedTurns.has(rawId);else if(s2.rewritten&&!appendRetries.has(pid))res=syncAppendEmit(rawId,s2,null,()=>mapped.items);else{const histBefore=lastPushedHistory.get(pid);let hydrated=await hydrateMatchingItemsAsync(mapped.items,it=>it.seq>s2.prevSeq||s2.dirty.has(it.seq)||it.seq===s2.toSeq);if(stopped||archived.has(rawId)||!transcript.synthetic&&(liveTurnOf(pid)?.liveSteps.length||unexportedTurns.has(rawId)))return!1;if(lastPushedHistory.get(pid)!==histBefore&&lastPushedHistory.get(pid)!==transcript.history)return!1;let s3=syncAppendNeed(pid,transcript);if(!s3.rewritten&&s3.toSeq<s3.prevSeq)return!1;if(!s3.need)res=!!s3.active||unexportedTurns.has(rawId);else if(s3.rewritten&&!appendRetries.has(pid))res=syncAppendEmit(rawId,s3,null,()=>hydrated);else{const expanded=s3.prevSeq<s2.prevSeq||[...s3.dirty].some(seq=>!s2.dirty.has(seq));if(expanded){const coveredPrevSeq=Math.min(s2.prevSeq,s3.prevSeq),coveredDirty=new Set([...s2.dirty,...s3.dirty]);hydrated=await hydrateMatchingItemsAsync(hydrated,it=>it.seq>s3.prevSeq||s3.dirty.has(it.seq)||it.seq===s3.toSeq);if(stopped||archived.has(rawId)||!transcript.synthetic&&(liveTurnOf(pid)?.liveSteps.length||unexportedTurns.has(rawId)))return!1;if(lastPushedHistory.get(pid)!==histBefore&&lastPushedHistory.get(pid)!==transcript.history)return!1;if(s3=syncAppendNeed(pid,transcript),!s3.rewritten&&s3.toSeq<s3.prevSeq)return!1;if(s3.need&&(!s3.rewritten||appendRetries.has(pid))&&(s3.prevSeq<coveredPrevSeq||[...s3.dirty].some(seq=>!coveredDirty.has(seq))))return!1}res=s3.need?s3.rewritten&&!appendRetries.has(pid)?syncAppendEmit(rawId,s3,null,()=>hydrated):syncAppendEmit(rawId,s3,hydrated,void 0,!0):!!s3.active||unexportedTurns.has(rawId)}}}return rememberAppendPollStamp(rawId),res}function clearWatchedPoll(pid){const entry=watchedPolls.get(pid);entry&&(entry.stopped=!0,clearWatch(entry.timer),watchedPolls.delete(pid))}function bumpWatchedPoll(pid){const entry=watchedPolls.get(pid);!entry||entry.stopped||(entry.running?entry.bumped=!0:entry.delay<=watchPollMs||(entry.delay=watchPollMs,clearWatch(entry.timer),entry.timer=scheduleWatch(entry.tick,entry.delay)))}function watchChanged(pid,watching,options2){const rawId=ownedId(pid);if(watching?!watchedRawIds.has(rawId)&&(watchedRawIds.add(rawId),protectBrainDir(brainDirOf(rawId),!0)):watchedRawIds.delete(rawId)&&protectBrainDir(brainDirOf(rawId),!1),!watching&&clearPagingBrain(brainDirOf(rawId)),clearWatchedPoll(pid),!watching||options2?.transcript)return;appendPollStamps.delete(rawId);const entry={timer:void 0,delay:watchPollMs,stopped:!1,running:!1,bumped:!1,tick:void 0};entry.tick=async()=>{if(entry.stopped||stopped||watchedPolls.get(pid)!==entry||entry.running)return;entry.running=!0,entry.bumped=!1;let active=!1;try{active=hasLiveWork(pid)?!1:!!await syncTranscriptAppendAsync(rawId,{poll:!0})}finally{entry.running=!1}!entry.stopped&&!stopped&&watchedPolls.get(pid)===entry&&(entry.delay=active||entry.bumped?watchPollMs:Math.min(watchIdleMaxMs,entry.delay*2),entry.timer=scheduleWatch(entry.tick,entry.delay))},entry.timer=scheduleWatch(entry.tick,entry.delay),watchedPolls.set(pid,entry)}function parseValidMs(v) {
     if (typeof v != "string") return 0;
     const s = v.trim();
     if (!s || /^000[01]-/.test(s)) return 0;
@@ -1401,7 +2189,7 @@ function resolveSubagentLineage(rawId, native, subParent, states) {
   }
   return { parentRawId, rootRawId: cur };
 }
-async function listSessions(){const{convs,cwdByConv}=readCacheMetadata(),states=readConversationStatesChecked(),statesFailed=summaryReadFailure.count>0,brainRoot=join(agyDir,"brain"),seenIds=new Set([...Object.keys(convs),...states.keys(),...createdAt.keys()]);for(const name of fileVersions.list(brainRoot,names=>names?.filter(name=>CONVERSATION_ID.test(name))||[]))seenIds.add(name);const candidates=[],recentSince=Date.now()-20*6e4;let recentActivity=!1,nativeBusy=!1;for(const rawId of seenIds){if(!CONVERSATION_ID.test(rawId)||(restorePersonaSession(rawId),archived.has(rawId)))continue;const meta=convs[rawId],summary=meta?.summary,native=withoutStaleWorking(rawId,states.get(rawId)),pid=toPersonaId(rawId),nativeRunning=nativeWorking(native),running=hasLiveWork(pid)||nativeRunning;if(meta?.is_internal&&!summary&&!personaSessions.has(rawId)&&!rt.touched(pid)&&!rt.kept(pid)&&!running)continue;const logs=join(brainDirOf(rawId),".system_generated","logs"),fullTranscript=join(logs,"transcript_full.jsonl"),transcriptFile=existsSync(fullTranscript)?fullTranscript:join(logs,"transcript.jsonl"),hasTranscript=existsSync(transcriptFile);let mtimeMs=Math.max(parseValidMs(summary?.UpdatedAt||meta?.last_modified_time),parseValidMs(native?.last_modified_time));if(hasTranscript)try{mtimeMs=Math.max(mtimeMs,statSync(transcriptFile).mtimeMs)}catch{}const cwd=sessionCwds.get(rawId)||workspacePathOf(native,workspacePathOf(summary,cwdByConv[rawId]||home,skipPolicyDir),skipPolicyDir);basename(cwd).startsWith("persona-check-")&&!existsSync(cwd)||(nativeBusy||=nativeRunning,recentActivity||=nativeRunning||mtimeMs>=recentSince,!(!hasTranscript&&!running&&!createdAt.has(rawId)&&!rt.touched(pid))&&!(nativeConversation(rawId,cwd)&&!rt.touched(pid)&&!rt.kept(pid)&&!hasLiveWork(pid)&&!native?.title&&summaryDb().printMode(rawId,native?.last_modified_time))&&(mtimeMs||=createdAt.get(rawId)||Date.now(),cwd&&sessionCwds.set(rawId,cwd),isAssistantDir(cwd,home,baseEnv)&&assistants.add(pid),candidates.push({rawId,pid,meta,summary,native,cwd,mtimeMs,running,hasTranscript})))}recentActivity&&rt.hubConnected&&!usageWindowsFresh()&&refreshUsageWindows({allowSpawn:!nativeBusy&&!turnsBusy(),allowCli:true});const chosen=rt.recent(candidates,{days:listDays,max:maxSessions,pinned:c=>c.running||assistants.has(c.pid)||!c.hasTranscript&&personaSessions.has(c.rawId),id:c=>c.pid,updatedAt:c=>c.mtimeMs}),unknown=new Map,rows=new Array(chosen.length);for(let idx=chosen.length-1;idx>=0;idx--){const{rawId,pid,meta,summary,native,cwd,mtimeMs,running,hasTranscript}=chosen[idx],{history, sourceRevision, inputKey:listedInputKey,hasSteps,subHead,subParent,orcaWorker,parsed, stateEvidence, state,status:resolvedStatus,synthetic:listedSynthetic,bg}=await readListedTranscript(rawId,pid,native,running,chosen.length,statesFailed);personaSessions.get(rawId)?.awaiting_first_message&&(hasSteps||native?.step_count>0)&&(deferredStarts.delete(rawId),persistPersonaSession(rawId,{awaiting_first_message:!1})),lastPushedSeq.has(pid)||lastPushedSeq.set(pid,parsed.toSeq),lastPushedHistory.has(pid)||lastPushedHistory.set(pid,history ),lastPushedRevision.has(pid)||lastPushedRevision.set(pid,sourceRevision );let status=resolvedStatus;!lastPushedTurnEnd.has(pid)&&status==="done"&&!listedSynthetic&&lastPushedTurnEnd.set(pid,{id:"",key:`${history}|${parsed.toSeq}`});const personaIdentity=personaSessions.get(rawId),zeroStepNative=!hasSteps&&!statesFailed&&!native?.step_count&&(!native||isUnspecifiedSummaryStatus(native.status)||native.status==="CASCADE_RUN_STATUS_IDLE");  !running&&(completedTurns.has(pid)?!hasTranscript&&(status="done"):createdAt.has(rawId)&&(personaIdentity?personaIdentity.awaiting_first_message&&zeroStepNative:!hasTranscript||zeroStepNative)&&(status="idle")) ;const held=reconcileSummaryBehind(rawId,pid,native,state,stateEvidence,status,statesFailed,parsed,running||watchedRawIds.has(rawId)||idx<maxSummaryLagEntries);status=held.status;const effectiveContextTokens=held.contextTokens;if( status==="unknown"){const reason=statesFailed?"read_failed":state.reason;unknown.set(reason,(unknown.get(reason)||0)+1),!statesFailed&&reason==="summary_not_idle"&&native?.status&&noteUnrecognizedSummaryStatus(native.status)}const given=sessionTitles.get(rawId)||native?.title||summary?.Title,prompted=!given&&previewTitle(summary?.Preview),title=given||prompted||(cwd?basename(cwd):displayName),modeInfo=sessionModes.get(rawId),failure=promptFailures.get(rawId);failure&&failure.input!==listedInputKey&&promptFailures.delete(rawId);const usage=parsed.usage,activeModel=sessionModels.get(rawId),recordedWindow=!activeModel||!usage?.model||activeModel.toLowerCase()===usage.model.toLowerCase()?usage?.contextWindow:0,acp=assistantAcps.get(rawId)??acpPool.forSession(rawId),contextWindow=recordedWindow||acp.loadedSessions.get(rawId)?.contextWindow||sessionWindows.get(rawId),lineage=resolveSubagentLineage(rawId,native,subParent,states),row={session_id:pid,starting:deferredStarts.has(rawId)||void 0,...nativeConversation(rawId,cwd)?{agy_native:!0,agy_acp_active:hasLiveWork(pid)||acp.loadedSessions.has(rawId)}:{},title,...prompted?{title_source:"prompt"}:{},cwd:cwd||home,status,compaction:activeTurns.get(pid)?.turn?.compaction,updated_at:new Date(mtimeMs).toISOString(),rev:Math.max(1,parsed.toSeq),last_text:hasTranscript||hasSteps?parsed.lastText:snippet(summary?.Preview||""),model:activeModel||usage?.model||void 0,launcher:launcherName,agent_label:displayName,...parsed.plan?{plan:parsed.plan}:{},...sessionBackground(rawId,bg,native,status),... effectiveContextTokens >0?{context_tokens: effectiveContextTokens }:{},...contextWindow>0?{context_window:contextWindow}:{},...usage?.outputTokens>0?{output_tokens:usage.outputTokens}:{},...lineage.parentRawId||native?.parent_conversation_id||Number(native?.nesting_depth)>0||meta?.is_internal||subHead||orcaWorker?{agent_introduced:!0}:{},...lineage.parentRawId||orcaWorker?{is_subagent:!0}:{},...lineage.parentRawId?{parent_session_id:toPersonaId(lineage.parentRawId),...lineage.rootRawId?{root_session_id:toPersonaId(lineage.rootRawId)}:{}}:{} ,...!running&&(parsed.turnError||promptFailures.get(rawId)?.fields)};cwd&&(row.space_id=cwd,row.space_name=basename(cwd));const effMode=effectiveModeOf(rawId);effMode&&effMode!=="default"&&(row.permission_mode=effMode),modeInfo?.effort&&(row.effort=modeInfo.effort);const caps=sessionCapabilitiesOf(rawId,isAssistant(rawId,void 0,cwd));caps&&(row.capabilities=caps);const queued=queuedTurns.get(pid);queued?.length&&(row.queued=queued.map(entry=>entry.queueText)),rows[idx]=row}const kept=new Set(chosen.map(c=>c.rawId));for(const id of[...listSummaryBySession.keys()])kept.has(id)||deleteListSummary(id); for(const id of[...summaryLagCache.keys()])kept.has(id)||clearSummaryLag(id); return reportUnknown(unknown),rows}  async function listHistory(params) {
+async function listSessions(){const{convs,cwdByConv}=readCacheMetadata(),states=readConversationStatesChecked(),statesFailed=summaryReadFailure.count>0,brainRoot=join(agyDir,"brain"),seenIds=new Set([...Object.keys(convs),...states.keys(),...createdAt.keys()]);for(const name of fileVersions.list(brainRoot,names=>names?.filter(name=>CONVERSATION_ID.test(name))||[]))seenIds.add(name);const candidates=[],recentSince=Date.now()-20*6e4;let recentActivity=!1,nativeBusy=!1;for(const rawId of seenIds){if(!CONVERSATION_ID.test(rawId)||(restorePersonaSession(rawId),archived.has(rawId)))continue;const meta=convs[rawId],summary=meta?.summary,native=withoutStaleWorking(rawId,states.get(rawId)),pid=toPersonaId(rawId),nativeRunning=nativeWorking(native),running=hasLiveWork(pid)||nativeRunning;if(meta?.is_internal&&!summary&&!personaSessions.has(rawId)&&!rt.touched(pid)&&!rt.kept(pid)&&!running)continue;const logs=join(brainDirOf(rawId),".system_generated","logs");let hasTranscript=!1,transcriptMtime=0;for(const f of["transcript_full.jsonl","transcript.jsonl"])try{const st=statSync(join(logs,f));hasTranscript=!0,transcriptMtime=st.mtimeMs;break}catch{}let mtimeMs=Math.max(parseValidMs(summary?.UpdatedAt||meta?.last_modified_time),parseValidMs(native?.last_modified_time),transcriptMtime);const cwd=sessionCwds.get(rawId)||workspacePathOf(native,workspacePathOf(summary,cwdByConv[rawId]||home,skipPolicyDir),skipPolicyDir);basename(cwd).startsWith("persona-check-")&&!existsSync(cwd)||(nativeBusy||=nativeRunning,recentActivity||=nativeRunning||mtimeMs>=recentSince,!(!hasTranscript&&!running&&!createdAt.has(rawId)&&!rt.touched(pid))&&!(nativeConversation(rawId,cwd)&&!rt.touched(pid)&&!rt.kept(pid)&&!hasLiveWork(pid)&&!native?.title&&summaryDb().printMode(rawId,native?.last_modified_time))&&(mtimeMs||=createdAt.get(rawId)||Date.now(),cwd&&sessionCwds.set(rawId,cwd),isAssistantDir(cwd,home,baseEnv)&&assistants.add(pid),candidates.push({rawId,pid,meta,summary,native,cwd,mtimeMs,running,hasTranscript})))}recentActivity&&rt.hubConnected&&!usageWindowsFresh()&&refreshUsageWindows({allowSpawn:!nativeBusy&&!turnsBusy(),allowCli:true});const chosen=rt.recent(candidates,{days:listDays,max:maxSessions,pinned:c=>c.running||assistants.has(c.pid)||!c.hasTranscript&&personaSessions.has(c.rawId),id:c=>c.pid,updatedAt:c=>c.mtimeMs}),unknown=new Map,rows=new Array(chosen.length);for(let idx=chosen.length-1;idx>=0;idx--){const{rawId,pid,meta,summary,native,cwd,mtimeMs,running,hasTranscript}=chosen[idx],{history, sourceRevision, inputKey:listedInputKey,hasSteps,subHead,subParent,orcaWorker,parsed, stateEvidence, state,status:resolvedStatus,synthetic:listedSynthetic,bg}=await readListedTranscript(rawId,pid,native,running,chosen.length,statesFailed);personaSessions.get(rawId)?.awaiting_first_message&&(hasSteps||native?.step_count>0)&&(deferredStarts.delete(rawId),persistPersonaSession(rawId,{awaiting_first_message:!1})),lastPushedSeq.has(pid)||lastPushedSeq.set(pid,parsed.toSeq),lastPushedHistory.has(pid)||lastPushedHistory.set(pid,history ),lastPushedRevision.has(pid)||lastPushedRevision.set(pid,sourceRevision );let status=resolvedStatus;!lastPushedTurnEnd.has(pid)&&status==="done"&&!listedSynthetic&&lastPushedTurnEnd.set(pid,{id:"",key:`${history}|${parsed.toSeq}`});const personaIdentity=personaSessions.get(rawId),zeroStepNative=!hasSteps&&!statesFailed&&!native?.step_count&&(!native||isUnspecifiedSummaryStatus(native.status)||native.status==="CASCADE_RUN_STATUS_IDLE");  !running&&(completedTurns.has(pid)?!hasTranscript&&(status="done"):createdAt.has(rawId)&&(personaIdentity?personaIdentity.awaiting_first_message&&zeroStepNative:!hasTranscript||zeroStepNative)&&(status="idle")) ;const held=reconcileSummaryBehind(rawId,pid,native,state,stateEvidence,status,statesFailed,parsed,running||watchedRawIds.has(rawId)||idx<maxSummaryLagEntries);status=held.status;const effectiveContextTokens=held.contextTokens;if( status==="unknown"){const reason=statesFailed?"read_failed":state.reason;unknown.set(reason,(unknown.get(reason)||0)+1),!statesFailed&&reason==="summary_not_idle"&&native?.status&&noteUnrecognizedSummaryStatus(native.status)}const given=sessionTitles.get(rawId)||native?.title||summary?.Title,prompted=!given&&previewTitle(summary?.Preview),title=given||prompted||(cwd?basename(cwd):displayName),modeInfo=sessionModes.get(rawId),failure=promptFailures.get(rawId);failure&&failure.input!==listedInputKey&&promptFailures.delete(rawId);const usage=parsed.usage,activeModel=sessionModels.get(rawId),recordedWindow=!activeModel||!usage?.model||activeModel.toLowerCase()===usage.model.toLowerCase()?usage?.contextWindow:0,acp=assistantAcps.get(rawId)??acpPool.forSession(rawId),contextWindow=recordedWindow||acp.loadedSessions.get(rawId)?.contextWindow||sessionWindows.get(rawId),lineage=resolveSubagentLineage(rawId,native,subParent,states),row={session_id:pid,starting:deferredStarts.has(rawId)||void 0,...nativeConversation(rawId,cwd)?{agy_native:!0,agy_acp_active:hasLiveWork(pid)||acp.loadedSessions.has(rawId)}:{},title,...prompted?{title_source:"prompt"}:{},cwd:cwd||home,status,compaction:activeTurns.get(pid)?.turn?.compaction,updated_at:new Date(mtimeMs).toISOString(),rev:Math.max(1,parsed.toSeq),last_text:hasTranscript||hasSteps?parsed.lastText:snippet(summary?.Preview||""),model:activeModel||usage?.model||void 0,launcher:launcherName,agent_label:displayName,...parsed.plan?{plan:parsed.plan}:{},...sessionBackground(rawId,bg,native,status),... effectiveContextTokens >0?{context_tokens: effectiveContextTokens }:{},...contextWindow>0?{context_window:contextWindow}:{},...usage?.outputTokens>0?{output_tokens:usage.outputTokens}:{},...lineage.parentRawId||native?.parent_conversation_id||Number(native?.nesting_depth)>0||meta?.is_internal||subHead||orcaWorker?{agent_introduced:!0}:{},...lineage.parentRawId||orcaWorker?{is_subagent:!0}:{},...lineage.parentRawId?{parent_session_id:toPersonaId(lineage.parentRawId),...lineage.rootRawId?{root_session_id:toPersonaId(lineage.rootRawId)}:{}}:{} ,...!running&&(parsed.turnError||promptFailures.get(rawId)?.fields)};cwd&&(row.space_id=cwd,row.space_name=basename(cwd));const effMode=effectiveModeOf(rawId);effMode&&effMode!=="default"&&(row.permission_mode=effMode),modeInfo?.effort&&(row.effort=modeInfo.effort);const caps=sessionCapabilitiesOf(rawId,isAssistant(rawId,void 0,cwd));caps&&(row.capabilities=caps);const queued=queuedTurns.get(pid);queued?.length&&(row.queued=queued.map(entry=>entry.queueText)),rows[idx]=row}const kept=new Set(chosen.map(c=>c.rawId));for(const id of[...listSummaryBySession.keys()])kept.has(id)||deleteListSummary(id); for(const id of[...summaryLagCache.keys()])kept.has(id)||clearSummaryLag(id); return reportUnknown(unknown),rows}  async function listHistory(params) {
     const rowsById = /* @__PURE__ */ new Map();
     let complete = true;
     const put = (pid, row) => {
@@ -1438,7 +2226,7 @@ async function listSessions(){const{convs,cwdByConv}=readCacheMetadata(),states=
         if (meta?.is_internal && !summary && !personaSessions.has(rawId) && !rt.touched(pid) && !rt.kept(pid) && !running) continue;
         const logsDir = join(agyDir, "brain", rawId, ".system_generated", "logs");
         const activeMs = Math.max(fileMtimeMs(join(logsDir, "transcript_full.jsonl")), fileMtimeMs(join(logsDir, "transcript.jsonl")));
-        const ms = agyDiskMs(agyDir, rawId, [historyMs(summary?.UpdatedAt || meta?.last_modified_time), historyMs(native?.last_modified_time), createdAt.get(rawId)]);
+        const ms = Math.max(historyMs(summary?.UpdatedAt || meta?.last_modified_time), historyMs(native?.last_modified_time), historyMs(createdAt.get(rawId)), activeMs, fileMtimeMs(join(agyDir, "conversations", `${rawId}.db`)));
         const cwd = sessionCwds.get(rawId) || workspacePathOf(native, workspacePathOf(summary, cwdByConv?.[rawId] || home, skipPolicyDir), skipPolicyDir) || home;
         if (basename(cwd).startsWith("persona-check-") && !existsSync(cwd)) continue;
         if (!statesFailed && native && !native.title && nativeConversation(rawId, cwd) && !rt.touched(pid) && !rt.kept(pid) && !hasLiveWork(pid) && summaryDb().printMode(rawId, native.last_modified_time)) continue;
@@ -1500,18 +2288,81 @@ let unknownReport="";const seenUnknownSummaryStatuses=new Set,SUMMARY_STATUS_TOK
   const closed = archived.has(rawId);
     const lookupCold = coldHistoryContext(rawId, { allowWatched: true, minBytes: 0 });
     const tailCold = lookupCold && lookupCold.version.size >= MIN_COLD_HISTORY_BYTES ? lookupCold : null;
-    const tail = coldTailPage(coldHistoryHit(rawId, rawId, tailCold), params) ?? coldTipPage(coldTipHit(rawId, lookupCold), params);
-    if (tail) return closed ? { ...tail, closed: true } : tail;
-    maybePinPaging(rawId);
-    const cold = watchedRawIds.has(rawId) ? null : lookupCold;
-    const priority = itemsPriority(params, ctx);
+    const tailHit = coldHistoryHit(rawId, rawId, tailCold);
+  const tail = coldTailPage(tailHit, params) ?? coldTipPage(coldTipHit(rawId, lookupCold), params);
+    if (tail) {
+    const out = tailHit?.extFiles && tail.items.length
+      ? { ...tail, items: await hydrateExternalSizesAsync(tail.items, tailHit.extFiles) }
+      : tail;
+    return closed ? { ...out, closed: true } : out;
+  }
+  const priority = itemsPriority(params, ctx);
+  if (rollingEligible(rawId, toPersonaId(rawId)) && rollingTails.has(rawId)) {
+    const tailEntry = await advanceRollingTailAsync(rawId, { signal: ctx?.signal, priority });
+    if (tailEntry && rollingEligible(rawId, toPersonaId(rawId))) {
+      const native = nativeStateOf(rawId);
+      if (rollingTailCanSkipNative(rawId, native, tailEntry)) {
+        const rtState = rollingTailTurnEnded(rawId, native, tailEntry);
+        if (rtState) {
+          const history = projectedHistory(rawId, tailEntry.exportedHistory, [], false);
+          const withTurnEnd = rtState.turnEnded && (!tailEntry.prefixMaxSeq || !tailEntry.pendingReply || tailEntry.pendingReply.seq > tailEntry.prefixMaxSeq)
+            ? finishTurnDuration({ items: tailEntry.items, toSeq: tailEntry.toSeq }, tailEntry.pendingReply, true, tailEntry.meta.count).items
+            : tailEntry.items;
+          const rollingOut = coldTailPage({
+            tail: withTurnEnd,
+            complete: tailEntry.complete,
+            history,
+            toSeq: tailEntry.toSeq,
+            minSeq: tailEntry.minSeq < Infinity ? tailEntry.minSeq : 0,
+            prefixMaxSeq: tailEntry.prefixMaxSeq,
+          }, params);
+          if (rollingOut) {
+            if (!watchedRawIds.has(rawId) && tailEntry.verified) {
+              const tipCold = coldHistoryContext(rawId, { minBytes: 0 });
+              if (tipCold && coldHistory.tip(rawId)?.key !== tipCold.key &&
+                  tailEntry.cursor.target === tipCold.version.target &&
+                  tailEntry.cursor.fileMeta === tipCold.version.fileMeta &&
+                  tailEntry.cursor.receiptVersion === tipCold.version.receiptVersion &&
+                  tailEntry.compact !== tipCold.version.sourceFull &&
+                  nativeHistoryKey(native) === nativeHistoryKey(tipCold.native)) {
+                const count = tipCold.native?.step_count;
+                const missingTail = Number.isInteger(count) ? missingNativeTailFromMeta(tailEntry.meta, count) : [];
+                const evidence = {
+                  key: tipCold.key,
+                  revision: touchTranscriptRevision(tipCold.version.target, tailEntry.revisionRecord),
+                  sourceRevision: tailEntry.sourceRevision || 0,
+                  maxNumericStep: tailEntry.meta.maxNumericStep,
+                  cutKey: incCutKey(tailEntry),
+                  missingTail,
+                  tailKey: missingTail.length ? incTailKey(tailEntry, tipCold.native) : "",
+                };
+                if (coldHistoryCanSkipNative(rawId, tipCold.native, evidence)) {
+                  const tipItems = !tailEntry.complete && Number.isFinite(tailEntry.minSeq)
+                    ? [{ seq: tailEntry.minSeq }, ...withTurnEnd]
+                    : withTurnEnd;
+                  coldHistory.saveTip(rawId, evidence, { items: tipItems, history, toSeq: tailEntry.toSeq });
+                }
+              }
+            }
+            const hydrated = rollingOut.items.length ? await hydrateExternalSizesAsync(rollingOut.items) : rollingOut.items;
+            const out = hydrated !== rollingOut.items ? { ...rollingOut, items: hydrated } : rollingOut;
+            if (closed || archived.has(rawId)) out.closed = true;
+            return out;
+          }
+        }
+      }
+    }
+  }
+  maybePinPaging(rawId);
+  const cold = watchedRawIds.has(rawId) ? null : lookupCold;
     const { items: allItems, toSeq, history, committedToSeq } = await loadItemsSnapshot(rawId, {
       cold,
       signal: ctx?.signal,
       priority
     });
     const out = page(allItems, params, { history, toSeq });
-    if (committedToSeq !== void 0 && committedToSeq < toSeq && params.after_seq == null && !(params.before_seq > 0) && !(params.through_seq > 0)) out.committed_to_seq = committedToSeq;
+    if (out.items.length) out.items = await hydrateExternalSizesAsync(out.items);
+  if (committedToSeq !== void 0 && committedToSeq < toSeq && params.after_seq == null && !(params.before_seq > 0) && !(params.through_seq > 0)) out.committed_to_seq = committedToSeq;
     if (closed || archived.has(rawId)) out.closed = true;
   return out;
   }
@@ -1544,6 +2395,22 @@ async function cursor(sessionId, ctx = {}) {
         lastPushedRevision.set(pid, listed.sourceRevision || 0);
       }
       return { to_seq, history };
+    }
+  }
+  if (rollingEligible(rawId, pid) && rollingTails.has(rawId)) {
+    const tailEntry = await advanceRollingTailAsync(rawId, { signal: ctx?.signal, priority: "high" });
+    if (tailEntry && rollingEligible(rawId, pid)) {
+      const native = nativeStateOf(rawId);
+      if (rollingTailCanSkipNative(rawId, native, tailEntry)) {
+        const to_seq = tailEntry.toSeq;
+        const history = projectedHistory(rawId, tailEntry.exportedHistory, [], !1);
+        if (!lastPushedSeq.has(pid) && !lastPushedHistory.has(pid)) {
+          lastPushedSeq.set(pid, to_seq);
+          lastPushedHistory.set(pid, history);
+          lastPushedRevision.set(pid, tailEntry.sourceRevision || 0);
+        }
+        return { to_seq, history };
+      }
     }
   }
   return joinCoalescedFlight(cursorFlights, rawId, "high", ctx?.signal, async (ctrl) => {
@@ -1652,7 +2519,7 @@ const res=await acp.newSession({cwd,mcpServers:[]},{timeoutMs:newSessionTimeout,
 const onCreate = () => { creationAttempted = true };
 let createdRawId="";const onLateSession=lateRawId=>{void rollbackUndeliveredSession(acp,lateRawId,{isLate:!0}).catch(()=>{})};try{const rawId=await busyCall(acp,()=>retryStaleModels(acp,()=>openSession(acp,params,cwd,ctx,onLateSession ,onCreate ),signal),signal);createdRawId=rawId,checkAborted();const pid=toPersonaId(rawId),hasInput=!!(params.prompt||params.images?.some(img=>img?.data)),deferred=deferredStarts.has(rawId),effMode=effectiveModeOf(rawId),caps=sessionCapabilitiesOf(rawId,isAsst),session={session_id:pid,started_by_persona:!0,title:basename(cwd)||displayName,cwd,status:hasInput?"working":"idle",starting:deferred||void 0,updated_at:new Date().toISOString(),rev:1,model:sessionModels.get(rawId),launcher:launcherName,effort:sessionModes.get(rawId)?.effort,agent_label:displayName,space_id:cwd,space_name:basename(cwd),permission_mode:effMode!=="default"?effMode:void 0,...caps?{capabilities:caps}:{}};if(!isAsst&&acpPool.bindSession(rawId,spec,cwd),hasInput&&!deferred){if(isAsst&&(await awaitWithAbort(rt.pushNow(),signal),checkAborted()),true){const sent=send({session_id:pid,text:params.prompt,images:params.images,client_msg_id:params.client_msg_id||`start-${Date.now()}`,assistant:isAsst,mode:params.permission_mode?effMode:void 0,model:params.model,effort:params.effort,...isInbox?{origin:INBOX_ORIGIN,...params.inbox_policy?{inbox_policy:params.inbox_policy}:{}}:{},...isGuest?{guest_policy:params.guest_policy}:{},...params.orchestrator?{orchestrator:params.orchestrator}:{},...params.channel?{channel:params.channel}:{},...params.supervision_instructions!==void 0&&!isGuest?{supervision_instructions:params.supervision_instructions}:{}});signal&&sent.catch(()=>{}),await awaitWithAbort(sent,signal),checkAborted()}}else!isGuest&&refreshUsageWindows({acp});return checkAborted(),rt.sessionsChanged(),{session}}catch(error){let runner;if(createdRawId){try{runner=await cancelTurn(createdRawId)}catch{}if(runner?.promise){let t;try{await Promise.race([runner.promise.catch(()=>{}),new Promise(r=>{t=setTimeout(r,500),t.unref?.()})])}catch{}finally{clearTimeout(t)}}try{await rollbackUndeliveredSession(acp,createdRawId)}catch{}}if(isAsst)await retireAssistantAcp(acp);else{await cleanupAbortedSharedAcp(acp,{retireIdle:!!signal?.aborted});runner?.promise&&void runner.promise.catch(()=>{}).finally(()=>{void cleanupAbortedSharedAcp(acp,{retireIdle:!!signal?.aborted}).catch(()=>{})})} if (signal?.aborted && !creationAttempted) {
   throw new RpcError("Start cancelled before session creation", signal.reason?.code || "cancelled", { delivered: "none", retryable: true })
-} throw error}}function hasLiveWork(pid){return activeTurns.has(pid)||autonomousTurns.has(pid)}function liveTurnOf(pid){return promptTurns.get(pid)||autonomousTurns.get(pid)}function missedWake(rawId,now){const missed=missedWakes.get(rawId);if(missed?.expiresAt>now&&missed.skip)return missed;missed&&missedWakes.delete(rawId)}function liveTurnForUpdate(acp,rawId,pid,start2=!0,toolCallId){if(stopped||archived.has(rawId)||checkTurns.has(rawId))return;const prompt=promptTurns.get(pid);if(prompt)return prompt;if(activeTurns.has(pid)||rewinding.has(pid)||forking.has(pid)||cancelling.has(rawId)||!sessionCwds.has(rawId))return;const now=Date.now();let turn=autonomousTurns.get(pid);const missed=missedWake(rawId,now);if(toolCallId&&missed?.toolIds.includes(toolCallId)&&(missed.skip--,missed.toolIds=[],delete missed.observed),!turn){if(!start2)return;turn={seq:nextTurnSeq++,streamingText:"",acp},prepareLiveTurn(rawId,turn),turn.historySeq=turn.seq;const{base,steps,...pending}=unexportedTurns.get(rawId)??{};turn.wakeCursor={after:turn.exportedBaseMax,skip:0,pending:turn.priorPending.length?pending:void 0},turn.liveSteps.push({step_index:turn.nextStepIndex++,type:"PERSONA_AUTONOMOUS_WAKE",created_at:turn.startedIso}),settledTurns.delete(rawId),noCutChecks.delete(rawId),deleteListedTranscript(rawId),writePrivate(brainDirOf(rawId),TURN_COMPLETION,""),autonomousTurns.set(pid,turn),lastPushedSeq.has(pid)||lastPushedSeq.set(pid,0),syncTranscriptAppend(rawId),staleWorkingAt.delete(rawId),promptFailures.delete(rawId),rt.sessionsChanged(0),turn.pollTimer=setInterval(()=>pollAutonomousTurn(rawId,turn),exportPollMs),turn.pollTimer.unref?.()}return turn.lastUpdate=now,turn}function pollAutonomousTurn(rawId,turn){if(permissionAsks.get(rawId)?.size)return;const snapshot=readTurnExport(rawId),{exported}=snapshot;const now=Date.now(),missed=missedWake(rawId,now);if(!missed&&turn.observedMissed?.skip&&turn.observedMissed.observed){const{after}=turn.observedMissed.observed;turn.observedMissed={after,skip:0,observed:{after,remaining:0}}}const cursor2=missed??(turn.observedMissed?.observed?turn.observedMissed:turn.wakeCursor),native=readConversationStates().get(rawId),plannerRunning=s=>!s?.killed&&s?.status==="CASCADE_RUN_STATUS_RUNNING";if(native&&!plannerRunning(native)&&native.step_count>turn.exportedBaseMax){const{steps}=exported,first=steps.findIndex((step,index)=>(step.step_index??index)>turn.exportedBaseMax);if(first>=0&&native.step_count>maxStepIndex(steps)){const{after,skip,pending}=cursor2;let remaining=skip,prior=pending;const wake=steps.findIndex((step,index)=>step.type!=="SYSTEM_MESSAGE"||(step.step_index??index)<=after||prior&&!pendingReplaced(prior,steps.slice(0,index))?!1:(prior&&prior.seq===unexportedTurns.get(rawId)?.seq&&unexportedTurns.delete(rawId),prior=void 0,remaining--===0?!0:(cursor2.observed={after:step.step_index??index,remaining},turn.observedMissed=cursor2,!1)));let resumed=wake>=0?Math.max(first,wake+1):-1;if(wake<0&&!skip&&!cursor2.observed){if(!pending)resumed=first;else if(pending.hasReply&&turn.streamingText.trim()){let inputs=0;for(let i=0;i<steps.length-1;i++){const step=steps[i];if(explicitInput(step)&&inputs++,i>=first&&inputs===pending.inputCount&&step.type==="PLANNER_RESPONSE"&&step.status==="DONE"&&!step.tool_calls?.length&&step.content?.trim()===pending.replyText.trim()){resumed=i+1;break}}resumed>=0&&steps.slice(resumed).some(explicitInput)&&(resumed=-1)}}if(resumed>=0&&autonomousExported(turn,steps.slice(resumed))){wake<0&&(rememberObservedWake(brainDirOf(rawId),steps,resumed),pending&&pending.seq===unexportedTurns.get(rawId)?.seq&&unexportedTurns.delete(rawId)),missedWakes.delete(rawId),retireAutonomousTurn(rawId,void 0,!0);return}}}if(syncLiveWake(rawId,toPersonaId(rawId),turn,!1,snapshot),now-turn.lastUpdate>=autonomousIdleMs){if(!plannerRunning(native)){const next=missed??turn.wakeCursor,{observed}=cursor2;missedWakes.set(rawId,{after:observed?.after??next.after,pending:observed?void 0:next.pending,skip:(missed?observed?.remaining??missed.skip:0)+1,expiresAt:now+exportSettleTimeoutMs,toolIds:[...turn.liveToolsById.keys()]})}retireAutonomousTurn(rawId,native)}}function matchesReply(text,step){const want2=typeof text=="string"?text.trim():"",got=typeof step?.content=="string"?step.content.trim():"";if(!want2||!got)return!1;if(got===want2)return!0;if(!step.truncated_fields?.includes("content"))return!1;const parts=step.content.split(/<truncated \d+ bytes>/);return parts.length===2&&want2.startsWith(parts[0].trimEnd())&&want2.endsWith(parts[1].trimStart())}
+} throw error}}function hasLiveWork(pid){return activeTurns.has(pid)||autonomousTurns.has(pid)}function liveTurnOf(pid){return promptTurns.get(pid)||autonomousTurns.get(pid)}function missedWake(rawId,now){const missed=missedWakes.get(rawId);if(missed?.expiresAt>now&&missed.skip)return missed;missed&&missedWakes.delete(rawId)}function liveTurnForUpdate(acp,rawId,pid,start2=!0,toolCallId){if(stopped||archived.has(rawId)||checkTurns.has(rawId))return;const prompt=promptTurns.get(pid);if(prompt)return prompt;if(activeTurns.has(pid)||rewinding.has(pid)||forking.has(pid)||cancelling.has(rawId)||!sessionCwds.has(rawId))return;const now=Date.now();let turn=autonomousTurns.get(pid);const missed=missedWake(rawId,now);if(toolCallId&&missed?.toolIds.includes(toolCallId)&&(missed.skip--,missed.toolIds=[],delete missed.observed),!turn){if(!start2)return;turn={seq:nextTurnSeq++,streamingText:"",acp},prepareLiveTurn(rawId,turn),turn.historySeq=turn.seq;const{base,steps,...pending}=unexportedTurns.get(rawId)??{};turn.wakeCursor={after:turn.exportedBaseMax,skip:0,pending:turn.priorPending.length?pending:void 0},turn.liveSteps.push({step_index:turn.nextStepIndex++,type:"PERSONA_AUTONOMOUS_WAKE",created_at:turn.startedIso}),settledTurns.delete(rawId),noCutChecks.delete(rawId),deleteListedTranscript(rawId),deleteRollingTail(rawId),deleteListedIncState(rawId),writePrivate(brainDirOf(rawId),TURN_COMPLETION,""),autonomousTurns.set(pid,turn),lastPushedSeq.has(pid)||lastPushedSeq.set(pid,0),syncTranscriptAppend(rawId),staleWorkingAt.delete(rawId),promptFailures.delete(rawId),rt.sessionsChanged(0),turn.pollTimer=setInterval(()=>pollAutonomousTurn(rawId,turn),exportPollMs),turn.pollTimer.unref?.()}return turn.lastUpdate=now,turn}function pollAutonomousTurn(rawId,turn){if(permissionAsks.get(rawId)?.size)return;const snapshot=readTurnExport(rawId),{exported}=snapshot;const now=Date.now(),missed=missedWake(rawId,now);if(!missed&&turn.observedMissed?.skip&&turn.observedMissed.observed){const{after}=turn.observedMissed.observed;turn.observedMissed={after,skip:0,observed:{after,remaining:0}}}const cursor2=missed??(turn.observedMissed?.observed?turn.observedMissed:turn.wakeCursor),native=readConversationStates().get(rawId),plannerRunning=s=>!s?.killed&&s?.status==="CASCADE_RUN_STATUS_RUNNING";if(native&&!plannerRunning(native)&&native.step_count>turn.exportedBaseMax){const{steps}=exported,first=steps.findIndex((step,index)=>(step.step_index??index)>turn.exportedBaseMax);if(first>=0&&native.step_count>maxStepIndex(steps)){const{after,skip,pending}=cursor2;let remaining=skip,prior=pending;const wake=steps.findIndex((step,index)=>step.type!=="SYSTEM_MESSAGE"||(step.step_index??index)<=after||prior&&!pendingReplaced(prior,steps.slice(0,index))?!1:(prior&&prior.seq===unexportedTurns.get(rawId)?.seq&&unexportedTurns.delete(rawId),prior=void 0,remaining--===0?!0:(cursor2.observed={after:step.step_index??index,remaining},turn.observedMissed=cursor2,!1)));let resumed=wake>=0?Math.max(first,wake+1):-1;if(wake<0&&!skip&&!cursor2.observed){if(!pending)resumed=first;else if(pending.hasReply&&turn.streamingText.trim()){let inputs=0;for(let i=0;i<steps.length-1;i++){const step=steps[i];if(explicitInput(step)&&inputs++,i>=first&&inputs===pending.inputCount&&step.type==="PLANNER_RESPONSE"&&step.status==="DONE"&&!step.tool_calls?.length&&step.content?.trim()===pending.replyText.trim()){resumed=i+1;break}}resumed>=0&&steps.slice(resumed).some(explicitInput)&&(resumed=-1)}}if(resumed>=0&&autonomousExported(turn,steps.slice(resumed))){wake<0&&(rememberObservedWake(brainDirOf(rawId),steps,resumed),pending&&pending.seq===unexportedTurns.get(rawId)?.seq&&unexportedTurns.delete(rawId)),missedWakes.delete(rawId),retireAutonomousTurn(rawId,void 0,!0);return}}}if(syncLiveWake(rawId,toPersonaId(rawId),turn,!1,snapshot),now-turn.lastUpdate>=autonomousIdleMs){if(!plannerRunning(native)){const next=missed??turn.wakeCursor,{observed}=cursor2;missedWakes.set(rawId,{after:observed?.after??next.after,pending:observed?void 0:next.pending,skip:(missed?observed?.remaining??missed.skip:0)+1,expiresAt:now+exportSettleTimeoutMs,toolIds:[...turn.liveToolsById.keys()]})}retireAutonomousTurn(rawId,native)}}function matchesReply(text,step){const want2=typeof text=="string"?text.trim():"",got=typeof step?.content=="string"?step.content.trim():"";if(!want2||!got)return!1;if(got===want2)return!0;if(!step.truncated_fields?.includes("content"))return!1;const parts=step.content.split(/<truncated \d+ bytes>/);return parts.length===2&&want2.startsWith(parts[0].trimEnd())&&want2.endsWith(parts[1].trimStart())}
   function publishSteeredInput(pid, turn, exportedInput, previousReply) {
     const { input } = turn.deferredSteers[0];
     if (comparableInput(cleanUserText(exportedInput.content || "")) !== comparableInput(input.content)) return false;
@@ -1676,14 +2543,33 @@ let createdRawId="";const onLateSession=lateRawId=>{void rollbackUndeliveredSess
     appendLiveInput(turn, input);
     return true;
   }
-function scanLiveWakes(turn, steps, isPrompt) {
+function pollTurnExportDeltaSync(rawId, turn) {
+  if (!turn?.exportCursor || nativeCuts.has(rawId) || promptRetries.has(rawId) || promptNotices.has(rawId) || forkSeeds.has(rawId)) return null;
+  const bDir = brainDirOf(rawId);
+  const ver = transcriptVersion(bDir, true);
+  if (hasCachedTranscript(ver?.target)) return null;
+  const delta = readTranscriptDeltaSync(bDir, true, turn.exportCursor);
+  if (delta.kind === "fallback") {
+    turn.exportCursor = null;
+    turn.exportDeltaSteps = null;
+    return null;
+  }
+  turn.exportCursor = delta.cursor;
+  const steps = delta.kind === "delta"
+    ? (turn.exportDeltaSteps = delta.allWindowSteps)
+    : (turn.exportDeltaSteps ??= delta.cursor.trailingSteps.length
+      ? [...delta.cursor.windowSteps, ...delta.cursor.trailingSteps]
+      : delta.cursor.windowSteps);
+  return { kind: delta.kind, steps };
+}
+function scanLiveWakes(turn, steps, isPrompt, baseInputs = 0) {
   const cached = turn.wakeScan;
   const deferred = turn.deferredSteers?.length || 0;
   let steerAt = 0;
-  if (cached?.steps.deref() === steps && cached.isPrompt === isPrompt && cached.checked === turn.wakeCheckedMax && cached.deferred === deferred && cached.inputCount === turn.inputCount) return cached.wakes;
+  if (cached?.steps.deref() === steps && cached.isPrompt === isPrompt && cached.checked === turn.wakeCheckedMax && cached.deferred === deferred && cached.inputCount === turn.inputCount && cached.baseInputs === baseInputs) return cached.wakes;
 
   const wakes = [];
-  let inputs = 0;
+  let inputs = baseInputs;
   let delivered = null;
   let lastWake = null;
   for (let i = 0; i < steps.length; i++) {
@@ -1712,7 +2598,7 @@ function scanLiveWakes(turn, steps, isPrompt) {
       delivered = completedReply(step) ? step : null;
     }
   }
-  turn.wakeScan = { steps: new WeakRef(steps), isPrompt, checked: turn.wakeCheckedMax, deferred, inputCount: turn.inputCount, wakes };
+  turn.wakeScan = { steps: new WeakRef(steps), isPrompt, checked: turn.wakeCheckedMax, deferred, inputCount: turn.inputCount, baseInputs, wakes };
   return wakes;
 }
 function readTurnExport(rawId) {
@@ -1720,15 +2606,22 @@ function readTurnExport(rawId) {
   return { raw, exported: exportedTranscriptOf(rawId, raw) };
 }
 
-function syncLiveWake(rawId, pid, turn, resuming = false, snapshot) {
+function syncLiveWake(rawId, pid, turn, resuming = false, snapshot, baseInputs = 0) {
   if (!turn || turn.exportedBaseMax === undefined) return false;
   const isPrompt = promptTurns.get(pid) === turn;
   const ver = transcriptVersion(brainDirOf(rawId), true)?.key;
   const cleanKey = ver ? `${ver}|${isPrompt ? 1 : 0}|${turn.inputCount ?? 0}|${turn.priorPending?.length ?? 0}|${turn.wakeCheckedMax ?? ""}` : "";
   if (resuming && cleanKey && cleanKey === turn.wakeCleanKey) return false;
+  if (!snapshot && turn.liveSteps.length > 0) {
+    const delta = pollTurnExportDeltaSync(rawId, turn);
+    if (delta) {
+      snapshot = { exported: { steps: delta.steps } };
+      baseInputs = turn.exportBaseInputs || 0;
+    }
+  }
   snapshot ??= readTurnExport(rawId);
   const { steps } = snapshot.exported;
-  const wakes = scanLiveWakes(turn, steps, isPrompt);
+  const wakes = scanLiveWakes(turn, steps, isPrompt, baseInputs);
   if (!wakes.length) { turn.wakeCleanKey = cleanKey; return false; }
   turn.wakeCleanKey = "";let changed=!1;const reset=()=>{turn.streamingText="",turn.liveTextCommitted=!1,turn.newMessage=!0,turn.activeThoughtStep=null,turn.pendingThought="",changed=!0};for(let w=0;w<wakes.length;w++){const { reply, sys, idx, hasWork, steer } = wakes[w];
     if (steer) {
@@ -1762,7 +2655,11 @@ function refusalFollowUpParams(rawId,pid,refusals,{isAsst,params,acp}){const env
     return want && setImmediate(() => {
       maybeExit();
     }), true;
-  }function prepareLiveTurn(rawId,turn){turn.releaseTranscript=protectActiveTranscript(brainDirOf(rawId));const base=exportedTranscriptOf(rawId),curMax=maxStepIndex(base.steps),pending=unexportedTurns.get(rawId),priorPending=pending&&!pendingReplaced(pending,base.steps,curMax)?pending.steps:[],baseMax=maxStepIndex([...base.steps,...priorPending]);turn.base=priorPending.length?pending.base:base,turn.inputCount=explicitInputs([...turn.base.steps,...priorPending])+1,turn.priorPending=priorPending,turn.historySeq=priorPending.length>0?pending.seq:turn.seq,turn.exportedBaseMax=curMax,turn.wakeCheckedMax=curMax,turn.baseMaxIndex=baseMax,turn.nextStepIndex=baseMax+1,turn.startedIso=new Date().toISOString(),turn.liveSteps=[],turn.liveTextCommitted=!1,turn.activeThoughtStep=null,turn.pendingThought="",turn.liveToolsById=new Map,turn.nextToolNum=0}
+  }function prepareLiveTurn(rawId,turn){turn.releaseTranscript=protectActiveTranscript(brainDirOf(rawId));const baseRaw=readTranscript(brainDirOf(rawId),!0),base=exportedTranscriptOf(rawId,baseRaw),curMax=maxStepIndex(base.steps),pending=unexportedTurns.get(rawId),priorPending=pending&&!pendingReplaced(pending,base.steps,curMax)?pending.steps:[],baseMax=maxStepIndex([...base.steps,...priorPending]);turn.base=priorPending.length?pending.base:base,turn.inputCount=explicitInputs([...turn.base.steps,...priorPending])+1,turn.priorPending=priorPending,turn.historySeq=priorPending.length>0?pending.seq:turn.seq,turn.exportedBaseMax=curMax,turn.wakeCheckedMax=curMax,turn.baseMaxIndex=baseMax,turn.nextStepIndex=baseMax+1,turn.startedIso=new Date().toISOString(),turn.liveSteps=[],turn.liveTextCommitted=!1,turn.activeThoughtStep=null,turn.pendingThought="",turn.liveToolsById=new Map,turn.nextToolNum=0;
+    const rawCursor = !nativeCuts.has(rawId) && !promptRetries.has(rawId) && !promptNotices.has(rawId) && !forkSeeds.has(rawId) ? captureTranscriptCursor(baseRaw, 0, 0) : null;
+    turn.exportCursor = rawCursor && !rawCursor.trailingSteps.length && (rawCursor.windowBaseStepIndex === curMax || curMax === -1 && rawCursor.windowStartIndex === 0) ? rawCursor : null;
+    turn.exportBaseInputs = explicitInputs(base.steps);
+  }
   function liveUserInput(content, clientMsgId, createdAt, images) {
     return {
       type: "USER_INPUT", source: "USER_EXPLICIT", status: "DONE", created_at: createdAt,
@@ -1782,7 +2679,7 @@ function refusalFollowUpParams(rawId,pid,refusals,{isAsst,params,acp}){const env
     for (const { input } of turn.deferredSteers) appendLiveInput(turn, input);
     return true;
   }
-  function clearSessionReadFlights(rawId){for(const k of itemsFlights.keys())k.startsWith(`${rawId}:`)&&itemsFlights.delete(k);for(const k of prepareFlights.keys())k.startsWith(`${rawId}:`)&&prepareFlights.delete(k);cursorFlights.delete(rawId)}function beginLiveTurn(rawId,pid,turn,images){if(missedWakes.delete(rawId),clearExportPoll(rawId),prepareLiveTurn(rawId,turn),(turn.userText||images.length)&&(appendLiveInput(turn,liveUserInput(turn.userText,turn.clientMsgId,turn.startedIso,images)),turn.clientMsgId)){for(sentMsgIds.set(`${rawId}:${turn.inputCount}`,{text:comparableInput(turn.userText),clientMsgId:turn.clientMsgId});sentMsgIds.size>512;)sentMsgIds.delete(sentMsgIds.keys().next().value);bumpSentMsgVersion(rawId)}promptFailures.delete(rawId),promptTurns.set(pid,turn),clearSessionReadFlights(rawId),rt.streamEnd(pid),syncTranscriptAppend(rawId)}function rememberPromptNotice(rawId, turn, text, error) {
+  function clearSessionReadFlights(rawId){for(const k of itemsFlights.keys())k.startsWith(`${rawId}:`)&&itemsFlights.delete(k);for(const k of prepareFlights.keys())k.startsWith(`${rawId}:`)&&prepareFlights.delete(k);cursorFlights.delete(rawId),deleteRollingTail(rawId),deleteListedIncState(rawId)}function beginLiveTurn(rawId,pid,turn,images){if(missedWakes.delete(rawId),clearExportPoll(rawId),prepareLiveTurn(rawId,turn),(turn.userText||images.length)&&(appendLiveInput(turn,liveUserInput(turn.userText,turn.clientMsgId,turn.startedIso,images)),turn.clientMsgId)){for(sentMsgIds.set(`${rawId}:${turn.inputCount}`,{text:comparableInput(turn.userText),clientMsgId:turn.clientMsgId});sentMsgIds.size>512;)sentMsgIds.delete(sentMsgIds.keys().next().value);bumpSentMsgVersion(rawId)}promptFailures.delete(rawId),promptTurns.set(pid,turn),clearSessionReadFlights(rawId),rt.streamEnd(pid),syncTranscriptAppend(rawId)}function rememberPromptNotice(rawId, turn, text, error) {
     const input = turn.liveSteps[0];
     if (input?.type !== "USER_INPUT") return false;
     const notice = { text, ts: new Date().toISOString(), error };
@@ -1887,7 +2784,7 @@ function send(params){return sendTurn(params,!1)}async function sendTurn(params,
       const isCompact = !!turn.compaction;
       let prepared = false, earlyPrepared = false, compactPrompted = false, compactErr = "";
       const startLive = () => {
-        cancelling.delete(rawId), staleWorkingAt.delete(rawId), completedTurns.delete(pid), settledTurns.delete(rawId), noCutChecks.delete(rawId), deleteListedTranscript(rawId), writePrivate(brainDirOf(rawId), TURN_COMPLETION, ""), beginLiveTurn(rawId, pid, turn, blocks.filter((block) => block.type === "image"));
+        cancelling.delete(rawId), staleWorkingAt.delete(rawId), completedTurns.delete(pid), settledTurns.delete(rawId), noCutChecks.delete(rawId), deleteListedTranscript(rawId), deleteRollingTail(rawId),deleteListedIncState(rawId),writePrivate(brainDirOf(rawId), TURN_COMPLETION, ""), beginLiveTurn(rawId, pid, turn, blocks.filter((block) => block.type === "image"));
       };
       let acp;
       try {
@@ -1983,6 +2880,15 @@ function send(params){return sendTurn(params,!1)}async function sendTurn(params,
               return;
             }
             prepared || (earlyPrepared || startLive(), turn.pollTimer = setInterval(() => {
+              if (turn.liveSteps.length > 0 && !backgroundWaitTurnIdle(turn, { graceMs: bgWaitGraceMs })) {
+                const delta = pollTurnExportDeltaSync(rawId, turn);
+                if (delta) {
+                  syncLiveWake(rawId, pid, turn, false, { exported: { steps: delta.steps } }, turn.exportBaseInputs);
+                  if (observePromptReport(rawId, delta.steps) && !turn.pendingDetach) acp.setPromptPaused(rawId, false);
+                  syncTranscriptAppend(rawId);
+                  return;
+                }
+              }
               const snapshot = readTurnExport(rawId);
               syncLiveWake(rawId, pid, turn, false, snapshot);
               maybePollBackgroundWait(rawId, turn, snapshot, acp);
@@ -2159,7 +3065,7 @@ async function rename(params){const rawId=ownedId(params.session_id);typeof para
     const rawId = ownedId(params.session_id), pid = toPersonaId(rawId), acp = acpOf(rawId);
     if (forking.has(pid)) throw new RpcError("The conversation is being forked", "fork_turn_running");
     if (rewinding.has(pid)) throw new RpcError("The conversation is being rewound", "busy");
-    persistPersonaSession(rawId, { closed: true, deferred: false }), archived.add(rawId), sentMsgVersions.delete(rawId), deferredStarts.delete(rawId), missedWakes.delete(rawId), forkSeeds.delete(rawId), forkOptions.delete(rawId), noCutChecks.delete(rawId), deleteListedTranscript(rawId), deleteListSummary(rawId), clearSummaryLag(rawId), clearWatchedPoll(toPersonaId(rawId)), clearExportPoll(rawId), unexportedTurns.delete(rawId), sessionWindows.delete(rawId), sessionConfigOptions.delete(rawId), sessionAvailableModes.delete(rawId), promptRetries.delete(rawId), promptNotices.delete(rawId), settledTurns.delete(rawId), lastPushedTurnEnd.delete(toPersonaId(rawId)), dirtyLiveSeqs.delete(toPersonaId(rawId)), inboxSessions.delete(rawId), guestSessions.delete(rawId), a2aTokens.delete(toPersonaId(rawId)), removePolicy(policyRoot, rawId), await cancelTurn(rawId), acp?.isAsst ? await retireAssistantAcp(acp) : acp?.proc && await withAcp(acp, () => acp.closeSession(rawId)), rt.sessionsChanged();
+    persistPersonaSession(rawId, { closed: true, deferred: false }), archived.add(rawId), sentMsgVersions.delete(rawId), deferredStarts.delete(rawId), missedWakes.delete(rawId), forkSeeds.delete(rawId), forkOptions.delete(rawId), noCutChecks.delete(rawId), deleteListedTranscript(rawId), deleteRollingTail(rawId),deleteListedIncState(rawId),clearExtOutputSizeCache(brainDirOf(rawId)),deleteListSummary(rawId), clearSummaryLag(rawId), clearWatchedPoll(toPersonaId(rawId)), clearExportPoll(rawId), unexportedTurns.delete(rawId), sessionWindows.delete(rawId), sessionConfigOptions.delete(rawId), sessionAvailableModes.delete(rawId), promptRetries.delete(rawId), promptNotices.delete(rawId), settledTurns.delete(rawId), lastPushedTurnEnd.delete(toPersonaId(rawId)), dirtyLiveSeqs.delete(toPersonaId(rawId)), inboxSessions.delete(rawId), guestSessions.delete(rawId), a2aTokens.delete(toPersonaId(rawId)), removePolicy(policyRoot, rawId), await cancelTurn(rawId), acp?.isAsst ? await retireAssistantAcp(acp) : acp?.proc && await withAcp(acp, () => acp.closeSession(rawId)), rt.sessionsChanged();
   }
 function checkRewindable(params,rawId,pid){if(isInboxSession(rawId)||isGuestSession(rawId))throw new RpcError("Isolated sessions cannot be rewound","rewind_unsupported");if(params.restore!=="conversation")throw new RpcError("This session supports conversation rewind","rewind_unsupported");const tid=typeof params.target_item_id=="string"?params.target_item_id.trim():"";if(!tid&&(typeof params.prompt!="string"||!params.prompt.trim()||!Number.isInteger(params.occurrence)||params.occurrence<1)||params.prompts_after!==void 0&&(!Number.isInteger(params.prompts_after)||params.prompts_after<0))throw new RpcError("A rewind needs the message and its current position","bad_params");if(rewinding.has(pid)||forking.has(pid)||hasLiveWork(pid)||cancelling.has(rawId)||permissionAsks.get(rawId)?.size||nativeWorking(nativeStateOf(rawId)))throw new RpcError("Wait for the current turn to finish before rewinding","rewind_busy");if(archived.has(rawId))throw new RpcError("The session is closed","rewind_unsupported")}async function rewind(params) {
     const rawId = ownedId(params.session_id), pid = toPersonaId(rawId);
@@ -2199,7 +3105,7 @@ async function fork({ session_id, at_item_id = "", assistant, env, channel, perm
             const maxBefore = maxStepIndex(exportedTranscriptOf(rawId, raw).steps);
             deleteOnly ? nativeCuts.delete(rawId) : rememberCut(rawId, raw, actual, nativeNow, nextSkip);
             const exportedAfter = exportedTranscriptOf(rawId, raw).steps, maxAfter = maxStepIndex(exportedAfter), notice = modeNotices.get(rawId);
-            return notice && maxAfter < maxBefore && maxAfter < notice.at && modeNotices.delete(rawId), readSteeredInputs(rawId).length && pruneSteeredInputs(rawId, explicitInputs(exportedAfter)), clearSessionReadFlights(rawId), syncTranscriptAppendAsync(rawId).catch(() => {
+            return notice && maxAfter < maxBefore && maxAfter < notice.at && modeNotices.delete(rawId), readSteeredInputs(rawId).length && pruneSteeredInputs(rawId, explicitInputs(exportedAfter)), clearExtOutputSizeCache(brainDirOf(rawId)),clearSessionReadFlights(rawId), syncTranscriptAppendAsync(rawId).catch(() => {
             }), rt.sessionsChanged(), { changed: true, stale: false };
           }, matched = cutMatches(current, raw), exportMatches = nativeExportMatches(raw, nativeSteps), maxStep = maxNumericStepIndex(raw.steps);
           if (!matched || current.limit !== actual && exportMatches) return exportMatches && maxStep >= actual ? commit(false) : commit(true);
@@ -2388,14 +3294,14 @@ async function rewindConversation(params, acp = acpPool.forSession(ownedId(param
       clearExportPoll(rawId), unexportedTurns.delete(rawId), sessionWindows.delete(rawId), dirtyLiveSeqs.delete(pid);
       let clearedSent = false;
       for (const k of sentMsgIds.keys()) k.startsWith(`${rawId}:`) && (sentMsgIds.delete(k), clearedSent = true);
-      clearedSent && bumpSentMsgVersion(rawId), lastPushedHistory.set(pid, before.history), lastPushedSeq.set(pid, stepsMaxSeq(before.steps)), settledTurns.delete(rawId), noCutChecks.delete(rawId), deleteListedTranscript(rawId), clearSummaryLag(rawId), lastPushedTurnEnd.delete(pid), writePrivate(brainDirOf(rawId), TURN_COMPLETION, "");
+      clearedSent && bumpSentMsgVersion(rawId), lastPushedHistory.set(pid, before.history), lastPushedSeq.set(pid, stepsMaxSeq(before.steps)), settledTurns.delete(rawId), noCutChecks.delete(rawId), deleteListedTranscript(rawId), deleteRollingTail(rawId),deleteListedIncState(rawId),clearExtOutputSizeCache(brainDirOf(rawId)),clearSummaryLag(rawId), lastPushedTurnEnd.delete(pid), writePrivate(brainDirOf(rawId), TURN_COMPLETION, "");
       const wasStale = staleWorkingAt.has(rawId);
       await acp.nativeRequest("RevertToCascadeStep", { cascadeId: rawId, stepIndex: target.index - 1, conversationOnly: true, suppressErrorStep: true }), reverted = true;
       const after = await acp.nativeRequest("GetCascadeTrajectory", { cascadeId: rawId, disableRehydration: true });
       if (after.trajectory?.cascadeId !== rawId || (after.trajectory.steps || []).length !== target.index) throw new RpcError("The native conversation changed during rewind. Reload its history", "rewind_failed");
       rememberCut(rawId, readTranscript(brainDirOf(rawId), true), target.index, readConversationStates().get(rawId), cutFrom(view ? cut.skip : [], from)), missedWakes.delete(rawId);
       const exportedAfter = exportedTranscriptOf(rawId).steps, noticeAfter = modeNotices.get(rawId);
-      noticeAfter && (from <= noticeAfter.at || maxStepIndex(exportedAfter) < noticeAfter.at) && modeNotices.delete(rawId), clearSessionReadFlights(rawId), pruneSteeredInputs(rawId, explicitInputs(exportedAfter));
+      noticeAfter && (from <= noticeAfter.at || maxStepIndex(exportedAfter) < noticeAfter.at) && modeNotices.delete(rawId), clearExtOutputSizeCache(brainDirOf(rawId)),clearSessionReadFlights(rawId), pruneSteeredInputs(rawId, explicitInputs(exportedAfter));
       const deadline = Date.now() + 5e3;
       for (; readConversationStates().get(rawId)?.step_count !== target.index; ) {
         if (Date.now() >= deadline) throw new RpcError("The native rewind completed and its history is still synchronizing", "rewind_failed");
@@ -2404,7 +3310,10 @@ async function rewindConversation(params, acp = acpPool.forSession(ownedId(param
       const syncedCut = nativeCuts.get(rawId);
       return syncedCut && (syncedCut.state = nativeCutState(readConversationStates().get(rawId))), wasStale && staleWorkingAt.set(rawId, target.index), clearSessionReadFlights(rawId), rt.streamEnd(pid), syncTranscriptAppend(rawId), bumpWatchedPoll(pid), rt.sessionsChanged(), { prompt: target.text, restore: "conversation", code_restored: false, input_cleared: true, history: withModeNotice(rawId, transcriptOf(rawId)).history, first_message: target.index === 0 };
     } finally {
-      reverted && clearSessionReadFlights(rawId);
+      if (reverted) {
+        clearExtOutputSizeCache(brainDirOf(rawId));
+        clearSessionReadFlights(rawId);
+      }
     }
   }
 async function modes({session_id,model,permission_mode,effort,orchestrator,assistant,env,channel,origin,origin_token,inbox_policy,guest_policy,guest_token}){const rawId=ownedId(session_id),pid=toPersonaId(rawId);if(archived.has(rawId))throw new Error("Antigravity session is closed");const cwd=sessionCwds.get(rawId)||home,isAsst=isAssistant(rawId,assistant,cwd),wantGuest=wantGuestOf(rawId,guest_policy,origin),wantInbox=!wantGuest&&(origin===INBOX_ORIGIN||isInboxSession(rawId));if(wantGuest&&!isAsst)throw new RpcError("Guest session requires assistant mode",GUEST_POLICY_ERROR_CODE);if(wantGuest&&permission_mode&&permission_mode!=="default")throw new RpcError("Guest sessions only support default permission mode","invalid_permission_mode");if(wantInbox&&!isAsst)throw new RpcError("Inbox session requires assistant mode",INBOX_POLICY_ERROR_CODE);if(wantInbox&&(permission_mode==="auto"||permission_mode==="plan"))throw new RpcError("Inbox sessions do not support plan or auto permission mode","invalid_permission_mode");if(forking.has(pid)||rewinding.has(pid)||(model||isAsst&&!isAssistant(rawId))&&(hasLiveWork(pid)||nativeWorking(nativeStateOf(rawId))))throw new Error("Antigravity session is busy");const acp=acpFor(rawId,isAsst,env,channel,cwd,{origin,inboxPolicy:inbox_policy,guestPolicy:guest_policy});return busyCall(acp,async()=>{const effortOnly=effort&&!model,selected=effortOnly&&(readStoredModel(rawId)||sessionModels.get(rawId)||summarizeTranscript(rawId,exportedTranscriptOf(rawId)).usage?.model),runModes=async()=>{if(acp.guest&&!isAttestedGuestAcp(acp)){if(typeof guest_token!="string"||!SAFE_TOKEN_RE.test(guest_token)){await retireAssistantAcp(acp);throw new RpcError("Guest worker requires valid guest_token attestation",GUEST_POLICY_ERROR_CODE)}const gp=guestPolicyFor(rawId,guest_policy);if(!gp){await retireAssistantAcp(acp);throw new RpcError("Guest session requires a valid guest_policy",GUEST_POLICY_ERROR_CODE)}await acp.ensureStarted();if(!acp.proc||!acp.proc.pid){await retireAssistantAcp(acp);throw new RpcError("Guest worker failed to start",GUEST_POLICY_ERROR_CODE)}const procBefore=acp.proc,pidBefore=procBefore.pid;try{await rt.attestGuest({session_id:pid,kind:gp.kind,tools:gp.tools,guest_token,worker_pid:pidBefore});if(!acp.proc||acp.proc!==procBefore||acp.proc.pid!==pidBefore)throw new RpcError("Guest worker exited or changed during guest attestation",GUEST_POLICY_ERROR_CODE)}catch(err){await retireAssistantAcp(acp);throw err}acp.attestedProc=procBefore,acp.attestedPid=pidBefore,rt.assistantPid(pid,pidBefore)}if(acp.inbox&&!isAttestedInboxAcp(acp)){if(typeof origin_token!="string"||!SAFE_TOKEN_RE.test(origin_token)){await retireAssistantAcp(acp);throw new RpcError("Inbox worker requires valid origin_token attestation",INBOX_POLICY_ERROR_CODE)}await acp.ensureStarted();if(!acp.proc||!acp.proc.pid){await retireAssistantAcp(acp);throw new RpcError("Inbox worker failed to start",INBOX_POLICY_ERROR_CODE)}const procBefore=acp.proc,pidBefore=procBefore.pid,originToken=origin_token;origin_token="";try{await rt.attestOrigin({session_id:pid,origin:INBOX_ORIGIN,origin_token:originToken,worker_pid:pidBefore});if(!acp.proc||acp.proc!==procBefore||acp.proc.pid!==pidBefore)throw new RpcError("Inbox worker exited or changed during origin attestation",INBOX_POLICY_ERROR_CODE)}catch(err){await retireAssistantAcp(acp);throw err}acp.attestedProc=procBefore,acp.attestedPid=pidBefore,rt.assistantPid(pid,pidBefore)}const prevModel=model?void 0:readStoredModel(rawId)||sessionModels.get(rawId),previousEffort=readStoredMode(rawId)?.effort,reloaded=await loadSession(acp,rawId,cwd,await mcpServersFor(pid,isAsst,!!acp.guest),acp.guest?[]:extraDirsFor(rawId)),forkInfo=hasLiveWork(pid)||nativeWorking(nativeStateOf(rawId))?{model,effort,hadFork:!1,implicitModel:!1,implicitEffort:!1}:pendingForkApply(rawId,model,effort),legacyEffortModel=effortOnly?selected||sessionModels.get(rawId)||configuredModel():void 0,effModel=effortOnly?model:forkInfo.model,restoredModel=!effModel&&!legacyEffortModel&&reloaded&&prevModel&&(personaSessions.has(rawId)||prevModel!==sessionModels.get(rawId))?prevModel:void 0;try{await applySessionOptions(acp,rawId,{model:effModel||restoredModel,permission_mode,force_mode:!!permission_mode,effort:forkInfo.effort||(reloaded&&personaSessions.has(rawId)&&!forkInfo.hadFork&&!model?previousEffort:void 0),orchestrator,legacyEffortModel,restored_model:!effModel&&!!restoredModel&&!personaSessions.get(rawId)?.awaiting_first_message})}catch(err){throw err&&typeof err=="object"&&(err._fork=forkInfo),err}forkInfo.hadFork&&forkOptions.delete(rawId)};try{await retryStaleModels(acp,runModes)}catch(err){const stage=recoverForkOption(rawId,err);if(stage==="model")await retryStaleModels(acp,runModes);else if(!stage)throw err}return rt.sessionsChanged(),{permission_mode:effectiveModeOf(rawId)}})}function idle(){return[...clients].every(acp=>!acp.leases&&!acp.waitingLeases&&!acp.recycling&&!acp.permissionRequests)&&activeTurns.size===0&&autonomousTurns.size===0&&rewinding.size===0&&forking.size===0&&checkTurns.size===0&&!rt.busy()}async function updateBinary(params={}){const nextPath=typeof params?.path=="string"?params.path.trim():"";nextPath&&(agyBin=nextPath),currentBinaryGen=acpPool.bumpBinaryGeneration(),compat?.reset?.(),defaultCatalog.at=0,log(`agy runtime: updated binary to ${agyBin} (gen ${currentBinaryGen}); retiring idle workers while active turns finish`),reapAssistants();return{ok:!0,binary_gen:currentBinaryGen}}async function maybeExit(){if(!want||!update?.exit||stopped||exiting)return;const drainExpired=updateDrainMaxMs>0&&wantAt>0&&Date.now()-wantAt>=updateDrainMaxMs;if(!idle()&&!drainExpired)return;drainExpired&&log(`agy runtime: update drain limit (${updateDrainMaxMs}ms) reached while sessions remain active; restarting onto ${want.slice(0,12)}`),exiting=!0;const target=want;clearInterval(idleTimer),await stop(),update.exit(target)}function helloUpdate(res){const offer=res?.update;updateOfferHash=offer?.name===update.name&&typeof offer.hash=="string"&&offer.hash!==update.hash?offer.hash:"",clearUpdateRetry()}function currentUpdate(offer){return!stopped&&!exiting&&rt.ready&&offer?.hash===updateOfferHash}function clearUpdateRetry(){clearTimeout(updateRetry),updateRetry=void 0,updateRetryHash=""}function retryUpdate(offer,pkg){currentUpdate(offer)&&(clearTimeout(updateRetry),updateRetryHash=offer.hash,updateRetry=setTimeout(()=>takeUpdate(offer,pkg),options.retryMs??1e3),updateRetry.unref?.())}async function takeUpdate(offer,pkg){if(offer?.hash!==updateRetryHash&&clearUpdateRetry(),!(!currentUpdate(offer)||offer.name!==update.name||offer.hash===update.hash||offer.hash===want||bad.has(offer.hash))){if(installing){retryUpdate(offer,pkg);return}installing=!0;try{if(!pkg){let fetched;try{if(fetched=await rt.fetchPackage(update.name),!currentUpdate(offer))return}catch(err){currentUpdate(offer)&&(log(`${update.name} package fetch failed: ${err.message}; retrying`),retryUpdate(offer));return}pkg=verifyPackage(fetched,update.name)}const{hash,files}=pkg;if(!currentUpdate(offer)||hash!==offer.hash||hash===update.hash||bad.has(hash)||(installCurrent(update.store,hash,files,{keep:[update.hash]}),log(`installed ${update.name} ${hash.slice(0,12)} from the node (running ${update.hash.slice(0,12)})`),clearUpdateRetry(),!update.exit))return;want=hash,wantAt=Date.now(),clearInterval(idleTimer),idleTimer=setInterval(()=>{maybeExit()},idleCheckMs),idleTimer.unref?.(),await maybeExit()}catch(err){if(!currentUpdate(offer))return;err.code==="ERR_RUNTIME_STORE_BUSY"?(log(`${update.name} update store is busy; retrying ${String(offer?.hash||"").slice(0,12)}`),retryUpdate(offer,pkg)):(bad.add(offer.hash),log(`${update.name} update to ${String(offer?.hash||"").slice(0,12)} failed: ${err.message}`))}finally{installing=!1}}}function scheduleCatalog() {
@@ -2490,4 +3399,4 @@ async function modes({session_id,model,permission_mode,effort,orchestrator,assis
     });
     return usageWindowsFlight = flight;
   }
-function stop(){if(stopping)return stopping;stopped=!0,compat?.stop(),summaryStateStore?.close(),clearInterval(idleTimer),clearTimeout(updateRetry),clearInterval(assistantReaper),clearTimeout(signInGraceTimer),signInGraceTimer=void 0,signInGraceAt=0,retiredStamps.clear(),clearInterval(usageWindowsTimer),clearTimeout(catalogTimer),clearInterval(catalogIdleTimer),catalogAbort.abort();usageCliAbort.abort();for(const pid of autonomousTurns.keys())retireAutonomousTurn(toAgyId(pid));missedWakes.clear();for(const{turn}of activeTurns.values())clearInterval(turn?.pollTimer),clearTimeout(turn?.thoughtTimer),turn?.retry?.abort();for(const pid of[...watchedPolls.keys()])clearWatchedPoll(pid);for(const timer of exportPolls.values())clearInterval(timer);exportPolls.clear(),activeTurns.clear(),queuedTurns.clear(),promptTurns.clear(),unexportedTurns.clear(),forkOptions.clear(),settledTurns.clear(),lastPushedTurnEnd .clear(),lastPushedRevision.clear(),projectionHandoffs.clear(),appendRetries .clear(),promptRetries.clear(),dirtyLiveSeqs .clear(),steeredInputs .clear();for(const rawId of watchedRawIds)protectBrainDir(brainDirOf(rawId),!1);watchedRawIds.clear(),clearPagingBrain(),itemsFlights.clear(),cursorFlights.clear(),prepareFlights.clear(),noCutChecks.clear(),listedTranscriptCache .clear(),listedTranscriptBytes=0,coldHistory .clear (),clearAllSummaryLags (),fileVersions.clear(),clearTimeout(bgExpiryTimer),bgExpiryTimer=void 0,bgExpiryAt=0,seenUnknownSummaryStatuses.clear(),sessionAvailableModes.clear(),listSummaryBySession.clear(),listSummaryBytes=0;const stoppedClients=[...clients],gone=Promise.all(stoppedClients.map(acp=>acp.stop())).then(()=>{for(const acp of stoppedClients)cleanupAcpInboxSettings(acp);for(const f of activeInboxSettings)removeInboxSettings(agyDir,f);activeInboxSettings.clear(),inboxSessions.clear(),guestSessions.clear()});return assistantAcps.clear(),clients.clear(),stopping=gone.finally(()=>{process.off("exit",onProcessExit)}).then(()=>{rt.stop()}),stopping}return{start:()=>{ maybeSweepOrphans(!0), models().catch(()=>{});const started=rt.start();return clearInterval(usageWindowsTimer),usageWindowsEveryMs>0&&(usageWindowsTimer=setInterval(()=>{refreshUsageWindows({allowSpawn:!0})},usageWindowsEveryMs),usageWindowsTimer.unref?.()),started},stop,idle,summaryDb,appendPollStats,pollAppend:rawId=>syncTranscriptAppend(rawId,{poll:!0}),_checkCredentials:force=>checkCredentials(force),_debugStats:()=>({listSummaryBytes,listSummaryCount:listSummaryBySession.size,listSummaryIds:[...listSummaryBySession.keys()], summaryLagCount:summaryLagCache.size,summaryLagTimerCount:summaryLagTimers.size, pendingSharedStarts:pendingSharedStarts.size,sharedResidentCount:sharedResidentCount(),clientCount:clients.size,poolCount:acpPool.pools.size})}}export{createAgyRuntime,isWaitingOnlyOnBackground,settleBackgroundWaitOnce};
+function stop(){if(stopping)return stopping;stopped=!0,compat?.stop(),summaryStateStore?.close(),clearInterval(idleTimer),clearTimeout(updateRetry),clearInterval(assistantReaper),clearTimeout(signInGraceTimer),signInGraceTimer=void 0,signInGraceAt=0,retiredStamps.clear(),clearInterval(usageWindowsTimer),clearTimeout(catalogTimer),clearInterval(catalogIdleTimer),catalogAbort.abort();usageCliAbort.abort();for(const pid of autonomousTurns.keys())retireAutonomousTurn(toAgyId(pid));missedWakes.clear();for(const{turn}of activeTurns.values())clearInterval(turn?.pollTimer),clearTimeout(turn?.thoughtTimer),turn?.retry?.abort();for(const pid of[...watchedPolls.keys()])clearWatchedPoll(pid);for(const timer of exportPolls.values())clearInterval(timer);exportPolls.clear(),activeTurns.clear(),queuedTurns.clear(),promptTurns.clear(),unexportedTurns.clear(),forkOptions.clear(),settledTurns.clear(),lastPushedTurnEnd .clear(),lastPushedRevision.clear(),projectionHandoffs.clear(),appendRetries .clear(),promptRetries.clear(),dirtyLiveSeqs .clear(),steeredInputs .clear();for(const rawId of watchedRawIds)protectBrainDir(brainDirOf(rawId),!1);watchedRawIds.clear(),clearPagingBrain(),itemsFlights.clear(),cursorFlights.clear(),prepareFlights.clear(),noCutChecks.clear(),listedTranscriptCache .clear(),listedTranscriptBytes=0,rollingTails.clear(),rollingTailBytes=0,rollingAdvanceFlights.clear(),listedIncStates.clear(),listedIncBytes=0,listedAdvanceFlights.clear(),clearExtOutputSizeCache(),coldHistory .clear (),clearAllSummaryLags (),fileVersions.clear(),clearTimeout(bgExpiryTimer),bgExpiryTimer=void 0,bgExpiryAt=0,seenUnknownSummaryStatuses.clear(),sessionAvailableModes.clear(),listSummaryBySession.clear(),listSummaryBytes=0;const stoppedClients=[...clients],gone=Promise.all(stoppedClients.map(acp=>acp.stop())).then(()=>{for(const acp of stoppedClients)cleanupAcpInboxSettings(acp);for(const f of activeInboxSettings)removeInboxSettings(agyDir,f);activeInboxSettings.clear(),inboxSessions.clear(),guestSessions.clear()});return assistantAcps.clear(),clients.clear(),stopping=gone.finally(()=>{process.off("exit",onProcessExit)}).then(()=>{rt.stop()}),stopping}return{start:()=>{ maybeSweepOrphans(!0), models().catch(()=>{});const started=rt.start();return clearInterval(usageWindowsTimer),usageWindowsEveryMs>0&&(usageWindowsTimer=setInterval(()=>{refreshUsageWindows({allowSpawn:!0})},usageWindowsEveryMs),usageWindowsTimer.unref?.()),started},stop,idle,summaryDb,appendPollStats,pollAppend:rawId=>syncTranscriptAppend(rawId,{poll:!0}),_checkCredentials:force=>checkCredentials(force),_debugStats:()=>({listSummaryBytes,listSummaryCount:listSummaryBySession.size,listSummaryIds:[...listSummaryBySession.keys()], rollingTailCount:rollingTails.size,rollingTailBytes,rollingTailActualBytes:[...rollingTails.values()].reduce((n,e)=>n+e.bytes,0),listedIncCount:listedIncStates.size,listedIncBytes,listedIncActualBytes:[...listedIncStates.values()].reduce((n,e)=>n+e.bytes,0),coldTipCount:coldHistory.tips,summaryLagCount:summaryLagCache.size,summaryLagTimerCount:summaryLagTimers.size, pendingSharedStarts:pendingSharedStarts.size,sharedResidentCount:sharedResidentCount(),clientCount:clients.size,poolCount:acpPool.pools.size})}}export{createAgyRuntime,isWaitingOnlyOnBackground,settleBackgroundWaitOnce};
