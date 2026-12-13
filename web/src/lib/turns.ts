@@ -798,7 +798,7 @@ export function supervisionTool(rawName?: string): "notify_user" | "ask_user" | 
 }
 
 /** Visibility is round-wide and derived again after every page merge. Arguments alone never prove success. */
-function supervisionVisibility(ordered: Item[], results: ReadonlyMap<string, Item> | undefined, live: boolean, routineMainRelay = false, attentionReply?: string): { visible: boolean; completedSilent: boolean; promoted: boolean } {
+function supervisionVisibility(ordered: Item[], results: ReadonlyMap<string, Item> | undefined, live: boolean, routineMainRelay = false, attentionReply?: string, absorbed = false): { visible: boolean; completedSilent: boolean; promoted: boolean } {
   if (ordered.some((i) => i.supervisionUser || i.fold?.supervision_user || (injectedOf(i)?.state === "supervise" && injectedOf(i)?.level === "user"))) return { visible: true, completedSilent: false, promoted: true };
   let silent = false;
   for (const use of ordered) {
@@ -835,7 +835,7 @@ function supervisionVisibility(ordered: Item[], results: ReadonlyMap<string, Ite
       // A failed or malformed receipt does not decide visibility.
     }
   }
-  const visible = !live && hasBackgroundReply(ordered, routineMainRelay, attentionReply, silent);
+  const visible = !live && hasBackgroundReply(ordered, !absorbed && routineMainRelay, attentionReply, !absorbed && silent);
   return { visible, completedSilent: !live && silent && !visible, promoted: false };
 }
 
@@ -1100,10 +1100,10 @@ export function chatLines(items: Item[], opts: ChatLinesOptions = {}): ChatLine[
   const results = new Map(items.filter((i) => i.kind === "tool_result" && i.tool_use_id).map((i) => [i.tool_use_id!, i]));
   // A recap or compaction can split one round into several blocks. Supervision lasts until the next actual input,
   // not merely until one Turn closes; orphan continuation segments and live prose still belong to that round.
-  let round: { lines: ChatLine[]; ordered: Item[]; live: boolean; source?: MessageSource } | undefined;
+  let round: { lines: ChatLine[]; ordered: Item[]; live: boolean; source?: MessageSource; absorbed: boolean } | undefined;
   const flush = (until?: string) => {
     if (!round) return;
-    const visibility = supervisionVisibility(round.ordered, results, round.live, opts.foldRoutineRelayReplies === true && round.source?.kind === "conversation", attentionReply);
+    const visibility = supervisionVisibility(round.ordered, results, round.live, opts.foldRoutineRelayReplies === true && round.source?.kind === "conversation", attentionReply, round.absorbed);
     if (visibility.visible) {
       if (opts.main === true && visibility.promoted && round.source?.kind === "conversation") {
         for (const line of round.lines) {
@@ -1131,9 +1131,15 @@ export function chatLines(items: Item[], opts: ChatLinesOptions = {}): ChatLine[
   for (const b of blocks) {
     if (b.kind === "turn" && b.turn.users.length) {
       flush(b.turn.users[0]?.ts);
-      const source = background && b.turn.users[0] ? backgroundSource(b.turn.users[0]) : undefined;
-      if (b.turn.users.some((i) => injectedOf(i)?.state === "supervise")) round = { lines: [], ordered: [], live: false };
-      else if (source) round = { lines: [], ordered: [], live: false, source };
+      const supervision = b.turn.users.some((item) => injectedOf(item)?.state === "supervise");
+      const source = !supervision && background ? backgroundSource(b.turn.users[0]) : undefined;
+      if (supervision || source) {
+        const previous = out.at(-1);
+        const owner = b.turn.users[0].queued && previous?.kind === "segment" && previous.seg.user && isOwnMessage(previous.seg.user) &&
+          !previous.seg.answer && !previous.seg.cut ? previous.seg : undefined;
+        if (owner) delete owner.emptyResponse;
+        round = { lines: [], ordered: [], live: false, source, absorbed: Boolean(owner) };
+      }
     }
     if (b.kind === "row") {
       const item = b.item;
