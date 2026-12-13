@@ -2,17 +2,18 @@
 // card like a file card (its thumbnail, name, where it came from); several are a strip that scrolls sideways and fades
 // at its edge. A tap opens the gallery of the turn's pictures. Tiles keep their keys and the strip its height, so a
 // picture arriving while the agent works appends without moving anything above it.
-import { useMemo, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { fileDownloadURL, fileThumbURL } from "../../lib/api";
 import { openPanel, useReadOnlyFile } from "../../lib/panel";
 import type { TurnImage } from "../../lib/turn-images";
 import { copyText } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { SignedImg } from "../../ui/SignedImg";
+import { imageAspectRatio, useIntrinsicImageSize } from "../../ui/use-intrinsic-image-size";
 import { edgeMask, useEdgeFade } from "./edge-fade";
 import type { ViewerAction, ViewerImage } from "./ImageViewer";
 import { ImageViewer } from "./LazyImageViewer";
-import { imageSrc } from "./Steps";
+import { imageSrc } from "./AttachedPhotos";
 import { t } from "../../i18n";
 
 const TILE_H = 60;
@@ -68,19 +69,21 @@ function Strip({ images, mid, sid, cwd, onOpen }: { images: TurnImage[]; mid: st
         style={{ height: (images.length === 1 ? ONE_H : TILE_H) + 2, maskImage: mask, WebkitMaskImage: mask }}
       >
         {images.map((img, i) => (
-          <Tile key={img.key} img={img} mid={mid} sid={sid} cwd={cwd} h={images.length === 1 ? ONE_H : TILE_H} onOpen={() => onOpen(i)} />
+          <Tile key={img.key} img={img} mid={mid} sid={sid} cwd={cwd} h={images.length === 1 ? ONE_H : TILE_H} onResize={measure} onOpen={() => onOpen(i)} />
         ))}
       </div>
     </>
   );
 }
 
-function Tile({ img, mid, sid, cwd, h, onOpen }: { img: TurnImage; mid: string; sid: string; cwd?: string; h: number; onOpen: () => void }) {
+function Tile({ img, mid, sid, cwd, h, onResize, onOpen }: { img: TurnImage; mid: string; sid: string; cwd?: string; h: number; onResize: () => void; onOpen: () => void }) {
   const { thumb } = sources(img, mid, sid, cwd);
-  const [failed, setFailed] = useState(false);
-  // the picture's shape, kept between square and a wide screenshot, so a row of mixed pictures stays even
-  const ratio = img.width && img.height ? img.width / img.height : 1;
+  const [failed, setFailed] = useState<string>();
+  const metadataRatio = imageAspectRatio(img);
+  const { size, imageProps } = useIntrinsicImageSize(metadataRatio === undefined ? thumb : undefined);
+  const ratio = metadataRatio ?? imageAspectRatio(size) ?? 1;
   const w = Math.round(h * Math.max(h === ONE_H ? 0.75 : 1, Math.min(1.78, ratio)));
+  useLayoutEffect(onResize, [w, onResize]);
   return (
     <button
       type="button"
@@ -90,13 +93,13 @@ function Tile({ img, mid, sid, cwd, h, onOpen }: { img: TurnImage; mid: string; 
       className="group relative shrink-0 overflow-hidden rounded-[10px] bg-field shadow-hairline outline-none focus-visible:ring-2 focus-visible:ring-accent"
       style={{ width: w, height: h, animation: "fade-in 220ms ease-out both" }}
     >
-      {failed ? (
+      {failed === thumb ? (
         // no thumbnail (the file is gone, or the machine cannot draw it): a quiet glyph; the gallery still tries the file
         <span className="flex size-full items-center justify-center text-ink-3">
           <Icon name="image" size={18} />
         </span>
       ) : (
-        <SignedImg src={thumb} alt="" loading="lazy" decoding="async" onError={() => setFailed(true)} className="size-full object-cover transition-transform duration-200 group-hover:scale-[1.05]" />
+        <SignedImg key={thumb} src={thumb} alt="" loading="lazy" decoding="async" {...imageProps} onError={() => setFailed(thumb)} className="size-full object-contain" />
       )}
       <span className="pointer-events-none absolute inset-x-0 bottom-0 truncate bg-gradient-to-t from-black/70 to-transparent px-1.5 pt-3 pb-1 text-left text-[10.5px] font-medium text-white opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100">
         {img.label}

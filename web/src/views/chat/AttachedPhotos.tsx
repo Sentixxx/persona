@@ -1,12 +1,43 @@
-import { useCallback, useState } from "react";
-import { fileDownloadURL, fileThumbURL } from "../../lib/api";
+import { useState } from "react";
+import { fileDownloadURL, fileThumbURL, imageURL } from "../../lib/api";
 import { getSession } from "../../lib/store";
+import type { Item } from "../../lib/types";
 import { Icon } from "../../ui/icons";
 import { SignedImg } from "../../ui/SignedImg";
-import { ImageViewer } from "./LazyImageViewer";
+import { imageAspectRatio, useIntrinsicImageSize } from "../../ui/use-intrinsic-image-size";
+import { ChatImageViewer, ImageViewer } from "./LazyImageViewer";
 import { t } from "../../i18n";
 
 const THUMB_SIZE = 512;
+
+export function imageSrc(item: Item, mid: string, sid: string) {
+  if (item.image?.data) return `data:${item.image.mime};base64,${item.image.data}`;
+  return imageURL(mid, sid, item.id);
+}
+
+export function Thumb({ item, mid, sid, size = 132 }: { item: Item; mid: string; sid: string; size?: number }) {
+  const [open, setOpen] = useState(false);
+  const src = imageSrc(item, mid, sid);
+  const metadataRatio = imageAspectRatio(item.image);
+  const { size: naturalSize, imageProps } = useIntrinsicImageSize(metadataRatio === undefined ? src : undefined);
+  const ratio = Math.min(3, Math.max(0.5, metadataRatio ?? imageAspectRatio(naturalSize) ?? 1));
+  const height = ratio < 1 ? size * 1.5 : size;
+  const width = Math.round(Math.min(size * 1.6, height * ratio));
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => setOpen(true)}
+        className="block overflow-hidden rounded-[10px] bg-field shadow-hairline transition-transform duration-150 active:scale-[0.98]"
+        style={{ width, maxWidth: "100%", aspectRatio: ratio }}
+        aria-label={t("chat-steps.view_image")}
+      >
+        <SignedImg key={src} src={src} alt="" loading="lazy" decoding="async" {...imageProps} className="size-full object-contain" />
+      </button>
+      {open && <ChatImageViewer item={item} mid={mid} sid={sid} onClose={() => setOpen(false)} />}
+    </>
+  );
+}
 
 export function lonePicture(ratio?: number) {
   if (!ratio || !Number.isFinite(ratio) || ratio < 0) return { width: 200, height: 200 };
@@ -19,11 +50,8 @@ export function lonePicture(ratio?: number) {
 function Photo({ path, src, single, index, open, fail }: {
   path: string; src?: string; single: boolean; index: number; open: () => void; fail: () => void;
 }) {
-  const [ratio, setRatio] = useState<number>();
-  const measure = useCallback((image: HTMLImageElement | null) => {
-    if (image?.naturalWidth && image.naturalHeight) setRatio(image.naturalWidth / image.naturalHeight);
-  }, []);
-  const { width, height } = single ? lonePicture(ratio) : { width: 96, height: 96 };
+  const { size, imageProps } = useIntrinsicImageSize(single ? src : undefined);
+  const { width, height } = single ? lonePicture(imageAspectRatio(size)) : { width: 96, height: 96 };
   return (
     <button
       type="button"
@@ -39,12 +67,11 @@ function Photo({ path, src, single, index, open, fail }: {
         </span>
       ) : (
         <SignedImg
-          ref={single ? measure : undefined}
+          {...(single ? imageProps : undefined)}
           src={src}
           alt=""
           loading="lazy"
           decoding="async"
-          onLoad={single ? (event) => measure(event.currentTarget) : undefined}
           onError={fail}
           className={single ? "size-full object-contain" : "size-full object-cover"}
         />

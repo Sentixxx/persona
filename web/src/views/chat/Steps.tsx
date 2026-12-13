@@ -1,8 +1,7 @@
 // The pieces of a trace other than tool calls (those are ActionRow.tsx): notices (a background task reporting back,
 // a wake, a plain line), the compaction divider, pictures and their viewer.
-import { useState } from "react";
-import { imageURL } from "../../lib/api";
-import { SignedImg } from "../../ui/SignedImg";
+import { Suspense, useState } from "react";
+import { lazyPage } from "../../lib/lazy-page";
 import { compactionLabel } from "../../lib/compaction";
 import { clock } from "../../lib/format";
 import { openPanel, useReadOnlyFile } from "../../lib/panel";
@@ -16,7 +15,6 @@ import { FoldedReport } from "./FoldedReport";
 import { useFullText } from "./FullText";
 import { withoutCutMark } from "../../lib/tool-detail";
 import { useChatContext } from "./chat-context";
-import { ChatImageViewer } from "./LazyImageViewer";
 import { t } from "../../i18n";
 
 function firstLine(s?: string) {
@@ -241,30 +239,8 @@ export function NoticeRow({ item, mid, sid }: { item: Item; mid: string; sid: st
   );
 }
 
-export function imageSrc(item: Item, mid: string, sid: string) {
-  if (item.image?.data) return `data:${item.image.mime};base64,${item.image.data}`;
-  return imageURL(mid, sid, item.id);
-}
+const ThumbBody = lazyPage(() => import("./AttachedPhotos").then((module) => module.Thumb));
 
-export function Thumb({ item, mid, sid, size = 132 }: { item: Item; mid: string; sid: string; size?: number }) {
-  const [open, setOpen] = useState(false);
-  const src = imageSrc(item, mid, sid);
-  const w = item.image?.width,
-    h = item.image?.height;
-  const ratio = w && h ? w / h : 1;
-  return (
-    <>
-      <button
-        type="button"
-        onClick={() => setOpen(true)}
-        className="block overflow-hidden rounded-[10px] bg-field shadow-hairline transition-transform duration-150 active:scale-[0.98]"
-        // a phone screenshot (tall) gets more height, so it is not a sliver
-        style={ratio < 1 ? { width: Math.round(size * 1.5 * ratio), height: Math.round(size * 1.5) } : { width: Math.round(Math.min(size * 1.6, size * ratio)), height: size }}
-        aria-label={t("chat-steps.view_image")}
-      >
-        <SignedImg src={src} alt="" loading="lazy" decoding="async" className="size-full object-cover" />
-      </button>
-      {open && <ChatImageViewer item={item} mid={mid} sid={sid} onClose={() => setOpen(false)} />}
-    </>
-  );
+export function Thumb(props: { item: Item; mid: string; sid: string; size?: number }) {
+  return <Suspense fallback={null}><ThumbBody {...props} /></Suspense>;
 }

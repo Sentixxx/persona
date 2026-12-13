@@ -10,7 +10,9 @@ const staticViewer = /^import\s+(?!type\b)[^;]*from\s+["'](\.\/|\.\.\/chat\/)Ima
 
 describe("the image viewer boundary", () => {
   it("keeps the viewer out of the thumbnails' static imports and its namespace out of startup", () => {
-    for (const file of ["./TurnImages.tsx", "./AttachedPhotos.tsx", "./Steps.tsx"]) {
+    expect(read("./Steps.tsx")).not.toMatch(staticViewer);
+    expect(read("./Steps.tsx")).toContain('import("./AttachedPhotos")');
+    for (const file of ["./TurnImages.tsx", "./AttachedPhotos.tsx"]) {
       const source = read(file);
       expect(source, file).not.toMatch(staticViewer);
       expect(source, file).toMatch(/from\s+["']\.\/LazyImageViewer["']/);

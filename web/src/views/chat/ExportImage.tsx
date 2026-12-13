@@ -279,12 +279,19 @@ function exportBlocks(messages: ExportMessage[], chat: ForwardChat, heading: boo
 
 function ExportMessageView({ message: m, chat }: { message: ExportMessage; chat: ForwardChat }) {
   if (m.role === "user") {
+    const singleImage = m.images.length === 1;
     return (
       <div data-export-block className="ml-auto flex flex-col items-end gap-1.5" style={{ maxWidth: "80%" }}>
         {m.images.length > 0 && (
           <div className="flex flex-wrap justify-end gap-1">
             {m.images.map((im) => (
-              <SignedImg key={im.id} src={imageURL(chat.mid, chat.sid, im.id)} alt="" className="size-24 rounded-control object-cover" />
+              <SignedImg
+                key={im.id}
+                src={imageURL(chat.mid, chat.sid, im.id)}
+                alt=""
+                className={singleImage ? "rounded-control object-contain" : "size-24 rounded-control object-cover"}
+                style={singleImage ? { maxWidth: "min(100%, 320px)", maxHeight: 240 } : undefined}
+              />
             ))}
           </div>
         )}
