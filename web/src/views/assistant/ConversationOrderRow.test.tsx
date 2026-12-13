@@ -3,6 +3,11 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ConversationOrderRow } from "./ConversationOrderRow";
+import { SidebarConversationArrange } from "./SidebarConversationArrange";
+import { saveConversationOrder } from "../../lib/conversation-order-save";
+import type { Session } from "../../lib/types";
+
+vi.mock("../../lib/conversation-order-save", () => ({ saveConversationOrder: vi.fn() }));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -15,6 +20,32 @@ describe("ConversationOrderRow (#12017)", () => {
     root = createRoot(host);
   });
   afterEach(() => act(() => root.unmount()));
+
+  it("drops on a nested sidebar target once across intervening rows and ignores unrelated drops", () => {
+    const rows = ["first", "middle", "last"].map((id) => ({ session_id: id, title: id } as Session));
+    act(() => root.render(<SidebarConversationArrange rows={rows} row={(row) => <span>{row.title}</span>} onClose={vi.fn()} />));
+    const source = host.querySelector<HTMLElement>('[data-order-row="first"] [draggable]')!;
+    const target = host.querySelector<HTMLElement>('[data-order-row="last"] .conversation-order-content span')!;
+    const data = new Map<string, string>();
+    const transfer = {
+      get types() { return [...data.keys()]; },
+      setData: (key: string, value: string) => data.set(key, value),
+      getData: (key: string) => data.get(key) ?? "",
+    };
+    const fire = (element: HTMLElement, type: string) => {
+      const event = new Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(event, "dataTransfer", { value: transfer });
+      act(() => { element.dispatchEvent(event); });
+      return event.defaultPrevented;
+    };
+    data.set("text/plain", "first");
+    expect(fire(target, "drop")).toBe(false);
+    fire(source, "dragstart");
+    expect(fire(target, "dragover")).toBe(true);
+    expect(fire(target, "drop")).toBe(true);
+    fire(source, "dragend");
+    expect(saveConversationOrder).toHaveBeenCalledExactlyOnceWith(["middle", "last", "first"]);
+  });
 
   it("drags by the grip and offers the same move through accessible buttons", () => {
     const onMove = vi.fn(), onStep = vi.fn();

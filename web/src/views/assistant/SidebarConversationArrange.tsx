@@ -6,7 +6,7 @@ import type { Session } from "../../lib/types";
 import { SubHeading } from "../SidebarRows";
 import { conversationTitle } from "./conversations";
 import { ConversationArrangeBar } from "./ConversationArrangeBar";
-import { ConversationOrderRow } from "./ConversationOrderRow";
+import { ConversationOrderRow, dropConversation } from "./ConversationOrderRow";
 
 export function SidebarConversationArrange({ rows, row, onClose }: { rows: readonly Session[]; row: (s: Session) => ReactNode; onClose: () => void }) {
   const { saved, move, step, reset } = useConversationArrange(rows);
@@ -14,9 +14,9 @@ export function SidebarConversationArrange({ rows, row, onClose }: { rows: reado
     <>
       <ConversationArrangeBar custom={!!saved?.length} onReset={reset} onDone={onClose} />
       <SubHeading label={t("sidebar.recent_chats")} help={t("sidebar.recent_chats_help")} />
-      <div className="sidebar-indent">
+      <div className="sidebar-indent" onDrop={(event) => dropConversation(event, move)}>
         {rows.map((s, index) => (
-          <ConversationOrderRow key={s.session_id} id={s.session_id} title={conversationTitle(s)} index={index} count={rows.length} onMove={move} onStep={step}>
+          <ConversationOrderRow key={s.session_id} id={s.session_id} title={conversationTitle(s)} index={index} count={rows.length} onStep={step}>
             {row(s)}
           </ConversationOrderRow>
         ))}

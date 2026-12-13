@@ -7,9 +7,19 @@ import { t } from "../../i18n";
 
 const DRAG_TYPE = "application/x-persona-conversation-order";
 
+export function dropConversation(event: DragEvent<HTMLElement>, move: (from: string, to: string) => void) {
+  const target = (event.target as Element).closest<HTMLElement>("[data-order-row]");
+  if (!target || !event.currentTarget.contains(target)) return;
+  const from = event.dataTransfer.getData(DRAG_TYPE);
+  const to = target.dataset.orderRow;
+  if (!from || !to) return;
+  event.preventDefault();
+  if (from !== to) move(from, to);
+}
+
 export function ConversationOrderRow({ id, title, index, count, onMove, onStep, children }: {
   id: string; title: string; index: number; count: number;
-  onMove: (from: string, to: string) => void;
+  onMove?: (from: string, to: string) => void;
   onStep: (id: string, by: -1 | 1) => void;
   children: ReactNode;
 }) {
@@ -32,9 +42,7 @@ export function ConversationOrderRow({ id, title, index, count, onMove, onStep, 
       }}
       onDragLeave={() => setOver(false)}
       onDrop={(event) => {
-        event.preventDefault();
-        const from = event.dataTransfer.getData(DRAG_TYPE);
-        if (from && from !== id) onMove(from, id);
+        if (onMove) dropConversation(event, onMove);
         setOver(false);
         setDragging(false);
       }}
