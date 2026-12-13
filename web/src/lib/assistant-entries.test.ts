@@ -9,6 +9,24 @@ import type { FeedItem, TaskPlan } from "./feed";
 import type { Todo } from "./todos";
 import type { Interaction, Session } from "./types";
 
+it("shows a linked running session to its current supervisor without a local feed card", () => {
+  const at = "2026-11-10T08:00:00Z";
+  const session: Session = {
+    machine_id: "box", session_id: "worker", title: "Task Agent", cwd: "/work",
+    state: "working", status: "working", updated_at: at,
+  };
+  const task: Todo = {
+    id: "running", title: "Draft report", origin: "main", created_at: at, updated_at: at,
+    supervision: { supervisor: "leader" },
+    agents: [{ machine_id: session.machine_id, session_id: session.session_id, linked_at: at }],
+  };
+  const running = (conversation: string) => assistantEntries({
+    conversation, main: "main", todos: [task], sessions: [session], interactions: [], plans: {}, feed: [], now: Date.parse(at),
+  }).running.map((item) => item.key);
+  expect(running("leader")).toEqual(["task:running"]);
+  expect(running("other")).toEqual([]);
+});
+
 it("keeps a closed to-do with a stale Needs you view out of the tray", () => {
   const at = "2026-11-10T08:00:00Z";
   const closed: Todo = {
