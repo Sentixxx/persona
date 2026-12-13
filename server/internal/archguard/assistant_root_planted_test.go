@@ -380,6 +380,22 @@ func TestAssistantRootLowersNeverRaises(t *testing.T) {
 	}
 }
 
+func TestAssistantRootSaysWhatRoseOverTheMergeBase(t *testing.T) {
+	roomy := plantedLists(t, strings.Replace(plantedBaseline, "src_lines 15", "src_lines 30", 1), "")
+	files := plantedRoot()
+	files["service.go"] = append(files["service.go"], "// x\n"...)
+	base := &assistantRootBase{tree: plantedTree(t, plantedRoot())}
+	v := judgeAssistantRoot(plantedTree(t, files), roomy, base)
+	failuresWith(t, v, "RULE assistant-root-src-lines internal/assistant gained 1 source lines over the merge base's 15 "+
+		"(16 now; limit 30: baseline 30 + 0 allowances in the tree). WHY ")
+	if strings.Contains(v.failures[0], "above its limit") {
+		t.Errorf("a count within its limit said to be above it: %s", v.failures[0])
+	}
+	failuresWith(t, judgeAssistantRoot(plantedTree(t, files), plantedLists(t, plantedBaseline, ""), base),
+		plantedSrcLines+"16 source lines, above its limit 15: baseline 15 + 0 allowances in the tree; 15 at the merge base. WHY ")
+	failuresWith(t, judgeAssistantRoot(plantedTree(t, files), roomy, nil))
+}
+
 func TestAssistantRootGoodPathsExist(t *testing.T) {
 	for _, k := range assistantRootKeys {
 		good, _, _ := strings.Cut(k.good, " (")

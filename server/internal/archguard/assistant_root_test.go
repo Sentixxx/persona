@@ -503,11 +503,15 @@ func judgeAssistantRoot(now assistantRootTree, lists assistantRootLists, base *a
 				why += fmt.Sprintf("; %d at the merge base", base.tree.counts[k.key])
 			}
 			what := fmt.Sprintf("internal/assistant gained %s (%d %s, %s)", strings.Join(gained, ", "), count, k.what, why)
-			if len(gained) == 0 {
+			if len(gained) == 0 && count > limit {
 				what = fmt.Sprintf("internal/assistant has %d %s, above its %s", count, k.what, why)
 				if baseLimit < 0 {
 					what += " (with CI_BASE_SHA set to the merge base, as check-fast's diff mode sets it, this names the new ones)"
 				}
+			} else if len(gained) == 0 {
+				was := base.tree.counts[k.key]
+				what = fmt.Sprintf("internal/assistant gained %d %s over the merge base's %d (%d now; limit %d: "+
+					"baseline %d + %d allowances in the tree)", count-was, k.what, was, count, limit, baseline, admitted)
 			}
 			v.failures = append(v.failures, assistantRootMessage(k, what))
 		}
@@ -677,8 +681,10 @@ func assistantRootAt(t *testing.T, mergeBase, dir string) *assistantRootBase {
 		name, ok := strings.CutPrefix(path, prefix)
 		return name, ok && !strings.Contains(name, "/") && strings.HasSuffix(name, ".go")
 	}
-	touched := strings.Fields(domainGit(t, "diff", "--name-only", "--no-renames", mergeBase, "--", assistantRootPkg))
-	untracked := strings.Fields(domainGit(t, "ls-files", "--others", "--exclude-standard", "--full-name", "--", assistantRootPkg))
+	touched := strings.Split(domainGit(t, "diff", "--name-only", "--no-renames", "-z", mergeBase, "--",
+		assistantRootPkg), "\x00")
+	untracked := strings.Split(domainGit(t, "ls-files", "--others", "--exclude-standard", "--full-name", "-z", "--",
+		assistantRootPkg), "\x00")
 	var tracked []string
 	for _, path := range touched {
 		if _, ok := inRoot(path); ok {

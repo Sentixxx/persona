@@ -263,6 +263,8 @@ TABLE = (
         (("scripts/ci/web_module_boundary_ratchet.py",), ("scripts/ci/test_web_module_boundary_ratchet.py",)),
         (("scripts/ci/wire_types_ratchet.py", "scripts/ci/merge_wire_types.py", "scripts/ci/wire_types_baseline.json",
           "server/internal/archguard/wirecount/*"), ("scripts/ci/test_wire_types_ratchet.py",)),
+        (("scripts/ci/lower_baselines.py", "server/internal/archguard/assistant_root_test.go",
+          "server/internal/archguard/testdata/assistant_root*.txt"), ("scripts/ci/test_lower_baselines.py",)),
         (("scripts/ci/migration_enum_baseline.json", "server/internal/db/migrations/*"),
          ("scripts/ci/test_migration_enum_check.py",)),
         (("scripts/test/go_trimpath.sh",), ("scripts/ci/test_ci.py", "scripts/test/test_check_fast_inputs.py")),
