@@ -160,7 +160,8 @@ func (h *Hub) notifyDecideKeyed(owner, machineID, machine, sessionID, title, tex
 		// One key a round: the same decision does not ring twice in 12 hours, but a new round of it (asked again) does.
 		key = "todo:" + todo.ID + "@" + todo.AskedAt.UTC().Format(time.RFC3339Nano)
 	}
-	if !h.push.claimTodoPush(key) {
+	todoReservation, ok := h.push.reserveTodoPush(key)
+	if !ok {
 		return interceptReasonDedup // the same to-do's decision rang and still waits on the owner
 	}
 	// To-do withdrawals use their own card ID so older apps keep them through interaction refreshes.
@@ -178,7 +179,9 @@ func (h *Hub) notifyDecideKeyed(owner, machineID, machine, sessionID, title, tex
 	wants := pushWants{Kind: "input"}
 	sum := sha256.Sum256([]byte("todo_decide\x00" + todo.ID))
 	policy := pushPolicy{kind: assistantwire.NotifyDecide, level: assistantwire.LevelP0, relatedKey: key, title: title, body: text}
-	return h.notifyAcrossTransports(owner, "assistant", build, policy, "td_"+hex.EncodeToString(sum[:12]), card, wants).held
+	out := h.notifyAcrossTransports(owner, "assistant", build, policy, "td_"+hex.EncodeToString(sum[:12]), card, wants)
+	h.push.settleTodoPush(todoReservation, out.held == "")
+	return out.held
 }
 
 func (h *Hub) notifyInteraction(owner string, ix proto.Interaction, machine string, linkCovered bool) {
@@ -198,7 +201,8 @@ func (h *Hub) notifyInteractionHinted(owner string, ix proto.Interaction, machin
 	if key = strings.TrimSpace(key); key == "" {
 		key = "ix:" + ix.ID
 	}
-	if !h.push.claimTodoPushCard(key, ix.ID) {
+	todoReservation, ok := h.push.reserveTodoPushCard(key, ix.ID)
+	if !ok {
 		return pushOutcome{held: interceptReasonDedup}
 	}
 	build := func(l i18n.Lang) map[string]any { return interactionPayloadAt(l, ix, machine, level) }
@@ -221,7 +225,9 @@ func (h *Hub) notifyInteractionHinted(owner string, ix proto.Interaction, machin
 	}
 	policy := pushPolicy{kind: assistantwire.NotifyInput, level: level, relatedKey: key, title: summary, depth: depth, track: track}
 	selected, reachable, held := h.push.sendCard(owner, policy, build, ix.ID, fn, quiet, only)
-	return h.finishNotify(owner, "interaction", build, fn, quiet, selected, reachable, held, features...)
+	out := h.finishNotify(owner, "interaction", build, fn, quiet, selected, reachable, held, features...)
+	h.push.settleTodoPush(todoReservation, out.held == "")
+	return out
 }
 
 // notifyWSFrom applies per-device preferences to sockets, offline rings and Web Push.

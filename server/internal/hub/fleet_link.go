@@ -1185,7 +1185,8 @@ func (h *Hub) deliverPushFrom(from string, n assistantwire.Notification) (out *p
 	}
 	switch n.Kind {
 	case assistantwire.NotifyPush: // one with an id shows once, sent again however late (a day recap's push)
-		if !h.push.claimTodoPushCard(n.RelatedKey, n.CardID) {
+		todoReservation, ok := h.push.reserveTodoPushCard(n.RelatedKey, n.CardID)
+		if !ok {
 			// The same to-do's or concern's push about the same reason/state rang and still waits on the owner.
 			return &pushOutcome{held: interceptReasonDedup}, nil
 		}
@@ -1196,6 +1197,7 @@ func (h *Hub) deliverPushFrom(from string, n assistantwire.Notification) (out *p
 		}
 		o := h.notifyDoneUnder(from, "assistant", n.DeviceID, n.Subtitle, n.SessionID, n.Title, n.Body, pushWants{}, managerPushCollapseID(from, n.ID),
 			pushRecordingID(n.RecordingID), policy)
+		h.push.settleTodoPush(todoReservation, o.held == "")
 		out = &o
 	case assistantwire.NotifyDone:
 		o := h.notifyDoneUnder(from, "done", n.DeviceID, n.Subtitle, n.SessionID, n.Title, n.Body,
