@@ -403,7 +403,9 @@ type schedule struct {
 	sending     map[string]bool
 	stateDrafts map[string]taskStateDraft
 	// held: by task, until when its due run waits for the owner (runDue, relay_presence.go runHold); in memory only.
-	held map[string]time.Time
+	held        map[string]time.Time
+	busyHolds   map[string]scheduleBusyHold
+	busyWaiters map[string]scheduleBusyWaiter
 	// inflight: runs runDue started and that have not recorded their result yet.
 	inflight sync.WaitGroup
 	// waitTold: by task, the wait on the user its skip was pushed for (tellWaitingSkip, waitKey): a patrol every 30
@@ -1963,10 +1965,27 @@ func (s *Service) runDue(ctx context.Context, now time.Time) {
 	if err != nil {
 		return // this turn is skipped: a task run now could not be marked as run
 	}
+	working := s.workingScheduleSources(ctx, sc, now)
+	busyHolds := make(map[string]scheduleBusyHold)
 	// A run that goes into a conversation the owner is talking in waits (relay_presence.go runHold): it stays due,
 	// nothing of it is consumed or recorded, and nextDue looks again when the hold ends.
 	held := map[string]time.Time{}
 	waits := func(t *Task, due time.Time) bool {
+		key := [2]string{t.MachineID, t.SessionID}
+		if t.continuesSource() && working[key] {
+			hold := sc.busyHolds[t.ID]
+			if hold.key != key || !hold.due.Equal(due) {
+				hold = scheduleBusyHold{key: key, due: due, since: now}
+			}
+			if t.Repeat != repeatOnce || now.Sub(hold.since) < scheduleBusyWaitBudget(t.Repeat, t.EveryMinutes) {
+				busyHolds[t.ID] = hold
+				held[t.ID] = now.Add(10 * time.Second)
+				return true
+			}
+		}
+		if t.LastRun.IsZero() && (t.Repeat == repeatDaily || t.Repeat == repeatCron) {
+			return false
+		}
 		h := runHold(present, *t, due, now)
 		if h > 0 {
 			held[t.ID] = now.Add(h)
@@ -2004,12 +2023,19 @@ func (s *Service) runDue(ctx context.Context, now time.Time) {
 			changed = true
 			continue
 		}
+		if waiter, ok := sc.busyWaiters[t.ID]; ok && waiter.started.Equal(t.LastRun) {
+			held[t.ID] = now.Add(10 * time.Second)
+			continue
+		}
 		switch t.Repeat {
 		case repeatDaily:
 			last := t.LastRun
 			switch {
 			case last.IsZero():
 				last = now.Add(-2 * time.Minute) // never ran: only the last couple of minutes (#664)
+				if hold, ok := sc.busyHolds[t.ID]; ok {
+					last = hold.due.Add(-time.Second)
+				}
 			case now.Sub(last) > 36*time.Hour:
 				// The hub was down, or the task skips days: Friday's morning briefing is 72 hours before Monday's, a weekly one 168.
 				// Looking back only two minutes lost Monday's run (nothing run, nothing recorded) whenever the hub came
@@ -2024,8 +2050,7 @@ func (s *Service) runDue(ctx context.Context, now time.Time) {
 			if next.IsZero() || next.After(now) {
 				continue
 			}
-			// One that never ran is only looked back for two minutes (above): waiting would lose its first run.
-			if !t.LastRun.IsZero() && waits(t, next) {
+			if waits(t, next) {
 				continue
 			}
 			t.started(now) // saved before it starts: a restart in between loses the run rather than repeating it
@@ -2046,6 +2071,9 @@ func (s *Service) runDue(ctx context.Context, now time.Time) {
 			switch {
 			case last.IsZero():
 				last = now.Add(-2 * time.Minute) // never ran: only the last couple of minutes, as a daily one
+				if hold, ok := sc.busyHolds[t.ID]; ok {
+					last = hold.due.Add(-time.Second)
+				}
 			case now.Sub(last) > 36*time.Hour:
 				last = now.Add(-36 * time.Hour) // a monthly one ran a month ago: what is older than this is past catching up
 			}
@@ -2056,7 +2084,7 @@ func (s *Service) runDue(ctx context.Context, now time.Time) {
 			if next.IsZero() || next.After(now) {
 				continue
 			}
-			if !t.LastRun.IsZero() && waits(t, next) { // as a daily one
+			if waits(t, next) {
 				continue
 			}
 			// The times missed while the hub was down count once, as the latest of them: a run every 30 minutes
@@ -2093,6 +2121,7 @@ func (s *Service) runDue(ctx context.Context, now time.Time) {
 		}
 	}
 	sc.held = held
+	sc.busyHolds = busyHolds
 	// A one-off that ran a day ago is only history now.
 	kept := tasks[:0:0]
 	for _, t := range tasks {
@@ -2127,7 +2156,7 @@ func (s *Service) runDue(ctx context.Context, now time.Time) {
 		sc.inflight.Add(1)
 		go func() {
 			defer sc.inflight.Done()
-			_, _ = s.runTask(d.t, d.due, now, false, false, groups[d.t.ID]...)
+			s.dispatchDueTask(d.t, scheduledDispatch{TaskID: d.t.ID, Due: d.due, StartedAt: now}, "", groups[d.t.ID]...)
 		}()
 	}
 }
@@ -2274,6 +2303,10 @@ func taskMessageSource(t Task) *proto.MessageSource {
 }
 
 func (s *Service) runTask(t Task, due, now time.Time, manual, retried bool, members ...dueTask) (proto.Session, error) {
+	return s.runTaskDispatch(t, due, now, manual, retried, nil, members...)
+}
+
+func (s *Service) runTaskDispatch(t Task, due, now time.Time, manual, retried bool, dispatch *scheduledDispatch, members ...dueTask) (proto.Session, error) {
 	var target string
 	var group []dueTask
 	if len(members) > 0 {
@@ -2283,7 +2316,7 @@ func (s *Service) runTask(t Task, due, now time.Time, manual, retried bool, memb
 				s.sched.end(member.t.ID)
 			}
 			for _, member := range members {
-				_, _ = s.runTask(member.t, member.due, now, false, false)
+				s.dispatchDueTask(member.t, scheduledDispatch{TaskID: member.t.ID, Due: member.due, StartedAt: now}, "")
 			}
 		}()
 	}
@@ -2497,8 +2530,16 @@ func (s *Service) runTask(t Task, due, now time.Time, manual, retried bool, memb
 			if err == nil {
 				s.noteRound(m.ID, t.SessionID, t.ID, t.runGrantBasis, time.Now()) // before it is sent: its turn may plan at once (schedule_grant.go)
 				s.clearConversationOriginDevice(t.SessionID)
+				params["once_id"] = scheduleOnceID(t.ID, due, now)
 				if err = s.call(ctx, m.ID, DeviceAssistantSend, params, nil); err != nil {
 					s.endRound(m.ID, t.SessionID, t.ID)
+					if dispatch != nil && isScheduleBusyRefusal(err) {
+						if !splitGroup() {
+							return proto.Session{}, nil
+						}
+						dispatch.Machine, dispatch.Session = m.ID, t.SessionID
+						return proto.Session{}, err
+					}
 				}
 				// Offline/no-device and capability-gate errors are pre-dispatch; gone is a resume-only preflight refusal.
 				// A lost RPC answer or closed link says nothing about whether the turn already started.
@@ -2573,12 +2614,7 @@ func (s *Service) runTask(t Task, due, now time.Time, manual, retried bool, memb
 				return proto.Session{}, nil
 			}
 			s.logf("task %s: its conversation %s is still on the last run; skipped", t.ID, short(t.RunSessionID))
-			run.MachineID, run.SessionID = t.RunMachineID, t.RunSessionID
-			err := s.skipRun(run, errTaskBusy)
-			if !manual { // Run now is answered busy_wait in the app
-				s.tellWaitingSkip(ctx, t, m)
-			}
-			return proto.Session{}, err
+			return proto.Session{}, s.skipOwnSessionBusy(ctx, t, run, m, manual)
 		case fresh || clean:
 			// Keep the prior session for busy detection, then start a new one below.
 		default:
@@ -2591,8 +2627,16 @@ func (s *Service) runTask(t Task, due, now time.Time, manual, retried bool, memb
 			preparationFailed := err != nil // no task text has been sent while building the model parameters
 			if err == nil {
 				s.noteRound(m.ID, t.RunSessionID, t.ID, t.runGrantBasis, time.Now())
+				params["once_id"] = scheduleOnceID(t.ID, due, now)
 				if err = s.resumeOwn(ctx, m.ID, t.RunSessionID, params, t.PromptSelections); err != nil {
 					s.endRound(m.ID, t.RunSessionID, t.ID)
+					if dispatch != nil && isScheduleBusyRefusal(err) {
+						if !splitGroup() {
+							return proto.Session{}, nil
+						}
+						dispatch.Machine, dispatch.Session = m.ID, t.RunSessionID
+						return proto.Session{}, err
+					}
 				}
 			}
 			if err == nil {
@@ -2799,18 +2843,7 @@ func (s *Service) oneOffNotStarted(ctx context.Context, t Task, run ScheduleRun,
 	if s.runRetry > 0 {
 		delay = s.runRetry
 	}
-	go func() {
-		time.Sleep(delay)
-		cctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		cur, ok := s.retryStillDue(cctx, t.ID, run)
-		cancel()
-		if !ok {
-			return
-		}
-		if _, err := s.runTask(cur, time.Now(), time.Now(), false, true); err != nil {
-			s.logf("task %s retry: %v", t.ID, err)
-		}
-	}()
+	s.scheduleOneOffRetry(t.ID, run, delay)
 }
 
 // sessionBusy: the conversation is on a turn or waiting for the user (an approval, a question).

@@ -4,8 +4,14 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // delayedWaitsKey holds only work that must outlive this manager process. The scheduler and task ledger remain the
@@ -17,19 +23,23 @@ type delayedWaitKind string
 
 const (
 	delayedScheduledRetry delayedWaitKind = "scheduled_usage_limit_retry"
+	delayedDispatch       delayedWaitKind = "scheduled_dispatch"
+	delayedOneOffRetry    delayedWaitKind = "scheduled_one_off_retry"
 	delayedReceiptRecheck delayedWaitKind = "task_receipt_recheck"
 	delayedFanoutWake     delayedWaitKind = "conversation_fanout_wake"
 )
 
 type delayedWait struct {
-	ID      string               `json:"id"`
-	Kind    delayedWaitKind      `json:"kind"`
-	At      time.Time            `json:"at"`
-	Claim   string               `json:"claim,omitempty"`
-	Unknown bool                 `json:"unknown,omitempty"`
-	Retry   *scheduledLimitRetry `json:"retry,omitempty"`
-	Receipt *receiptRecheck      `json:"receipt,omitempty"`
-	Fanout  *fanoutWake          `json:"fanout,omitempty"`
+	ID       string               `json:"id"`
+	Kind     delayedWaitKind      `json:"kind"`
+	At       time.Time            `json:"at"`
+	Claim    string               `json:"claim,omitempty"`
+	Unknown  bool                 `json:"unknown,omitempty"`
+	Retry    *scheduledLimitRetry `json:"retry,omitempty"`
+	Dispatch *scheduledDispatch   `json:"dispatch,omitempty"`
+	OneOff   *ScheduleRun         `json:"one_off,omitempty"`
+	Receipt  *receiptRecheck      `json:"receipt,omitempty"`
+	Fanout   *fanoutWake          `json:"fanout,omitempty"`
 	// replace is local-only: persistence superseded an older binding, so its earlier map entry must not block this timer.
 	replace bool
 }
@@ -435,6 +445,19 @@ func (s *Service) restoreDelayedWaits(ctx context.Context) bool {
 			continue
 		}
 		switch w.Kind {
+		case delayedDispatch, delayedOneOffRetry:
+			if w.Dispatch == nil && w.OneOff == nil {
+				continue
+			}
+			if w.Claim != "" {
+				if !s.recoverClaimedDispatch(ctx, w) {
+					restored = false
+					continue
+				}
+			} else if !w.Unknown {
+				s.armScheduleWait(ctx, w, true)
+			}
+			s.delayedRestored[w.ID] = true
 		case delayedScheduledRetry:
 			if w.Retry == nil {
 				continue
@@ -509,3 +532,362 @@ func receiptRecheckWaitID(machine, sid string, at time.Time) string {
 }
 
 func delayedWaitRetryAt() time.Time { return time.Now().Add(5 * time.Second) }
+
+type scheduledDispatch struct {
+	TaskID    string    `json:"task_id"`
+	Due       time.Time `json:"due"`
+	StartedAt time.Time `json:"started_at"`
+	BusySince time.Time `json:"busy_since"`
+	Attempts  int       `json:"attempts"`
+	Machine   string    `json:"machine"`
+	Session   string    `json:"session"`
+}
+
+type scheduleBusyHold struct {
+	key        [2]string
+	since, due time.Time
+}
+
+type scheduleBusyWaiter struct {
+	key     [2]string
+	started time.Time
+	wake    chan struct{}
+}
+
+func scheduleWaitID(taskID string, due, startedAt time.Time) string {
+	sum := sha256.Sum256([]byte(taskID + "\x00" + due.UTC().Format(time.RFC3339Nano) + "\x00" + startedAt.UTC().Format(time.RFC3339Nano)))
+	return "dispatch_" + hex.EncodeToString(sum[:12])
+}
+
+func scheduleOnceID(taskID string, due, startedAt time.Time) string {
+	return "sched-" + scheduleWaitID(taskID, due, startedAt)
+}
+
+func scheduleBusyRetryDelay(attempt int) time.Duration {
+	return [...]time.Duration{10 * time.Second, 15 * time.Second, 30 * time.Second}[max(0, min(attempt, 2))]
+}
+
+func scheduleBusyWaitBudget(repeat string, everyMinutes int) time.Duration {
+	if repeat == repeatInterval {
+		return time.Duration(max(5, min(everyMinutes, 30))) * time.Minute
+	}
+	return 30 * time.Minute
+}
+
+const (
+	scheduleDispatchErrUnknown = iota
+	scheduleDispatchErrBusyDefer
+	scheduleDispatchErrConfirmedFailed
+)
+
+func classifyScheduleDispatchError(err error) int {
+	if err == nil {
+		return scheduleDispatchErrUnknown
+	}
+	delivered := nodeDelivered(err)
+	if delivered != "" && delivered != "none" {
+		return scheduleDispatchErrUnknown
+	}
+	switch err.Error() {
+	case "runner conversation still running", "assistant.send: runner conversation still running":
+		return scheduleDispatchErrBusyDefer
+	}
+	if delivered != "none" && !errors.Is(err, rpc.ErrNotSent) {
+		return scheduleDispatchErrUnknown
+	}
+	var refusal *rpc.Error
+	if errors.As(err, &refusal) {
+		switch refusal.Code {
+		case assistantwire.CodeConversationBusy, assistantwire.CodeConversationCompacting, "adapter_busy",
+			"runtime_away", "handover", "node_restarting", "agy_pool_full", "agy_upgrading", "agy_cold_start_timeout":
+			return scheduleDispatchErrBusyDefer
+		}
+		var data struct {
+			Retryable bool `json:"retryable"`
+		}
+		if refusal.Code != "" && json.Unmarshal(refusal.Data, &data) == nil && data.Retryable {
+			return scheduleDispatchErrBusyDefer
+		}
+	}
+	return scheduleDispatchErrConfirmedFailed
+}
+
+func isScheduleBusyRefusal(err error) bool {
+	return classifyScheduleDispatchError(err) == scheduleDispatchErrBusyDefer
+}
+
+func scheduleSessionWorking(session proto.Session) bool {
+	return session.Status == proto.StatusWorking || session.State == proto.StateWorking || session.Starting
+}
+
+func (s *Service) workingScheduleSources(ctx context.Context, sc *schedule, now time.Time) map[[2]string]bool {
+	working := make(map[[2]string]bool)
+	for _, task := range sc.tasks {
+		if task.Enabled && task.continuesSource() && !task.At.After(now) {
+			working[[2]string{task.MachineID, task.SessionID}] = false
+		}
+	}
+	if len(working) != 0 {
+		sc.mu.Unlock()
+		for key := range working {
+			session, ok := s.session(ctx, key[0], key[1])
+			working[key] = ok && scheduleSessionWorking(session)
+		}
+		sc.mu.Lock()
+	}
+	return working
+}
+
+func (s *Service) wakeBusySchedules(machine string, sessions []proto.Session) {
+	sc := &s.sched
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+	if len(sc.busyHolds)+len(sc.busyWaiters) == 0 {
+		return
+	}
+	idle := make(map[[2]string]bool)
+	for _, session := range sessions {
+		if session.SessionID != "" && !scheduleSessionWorking(session) {
+			idle[[2]string{machine, session.SessionID}] = true
+		}
+	}
+	for _, waiter := range sc.busyWaiters {
+		if idle[waiter.key] {
+			select {
+			case waiter.wake <- struct{}{}:
+			default:
+			}
+		}
+	}
+	for _, hold := range sc.busyHolds {
+		if idle[hold.key] {
+			select {
+			case sc.wake <- struct{}{}:
+			default:
+			}
+			break
+		}
+	}
+}
+
+func (s *Service) skipOwnSessionBusy(ctx context.Context, task Task, run ScheduleRun, device Device, manual bool) error {
+	run.MachineID, run.SessionID = task.RunMachineID, task.RunSessionID
+	err := s.skipRun(run, errTaskBusy)
+	if !manual {
+		s.tellWaitingSkip(ctx, task, device)
+	}
+	return err
+}
+
+func (s *Service) dispatchDueTask(task Task, dispatch scheduledDispatch, token string, members ...dueTask) {
+	ctx := context.Background()
+	id := scheduleWaitID(task.ID, dispatch.Due, dispatch.StartedAt)
+	dispatch.Session = ""
+	_, err := s.runTaskDispatch(task, dispatch.Due, dispatch.StartedAt, false, false, &dispatch, members...)
+	if dispatch.Session != "" {
+		now := time.Now().UTC()
+		if dispatch.BusySince.IsZero() {
+			dispatch.BusySince = now
+		}
+		until := dispatch.BusySince.Add(scheduleBusyWaitBudget(task.Repeat, task.EveryMinutes))
+		if now.Before(until) {
+			next := now.Add(scheduleBusyRetryDelay(dispatch.Attempts))
+			if next.After(until) {
+				next = until
+			}
+			dispatch.Attempts++
+			wait := delayedWait{ID: id, Kind: delayedDispatch, At: next, Dispatch: &dispatch}
+			if s.persistBusyDispatch(ctx, wait, token) {
+				return
+			}
+		}
+		s.settleBusyDispatch(ctx, task, dispatch, err)
+	}
+	if token != "" {
+		s.finishScheduleWait(id, token)
+	}
+}
+
+func (s *Service) persistBusyDispatch(ctx context.Context, wait delayedWait, token string) bool {
+	saved := false
+	err := s.updateDelayedWaits(ctx, func(doc *delayedWaitDoc) (bool, error) {
+		saved = false
+		for index, current := range doc.Waits {
+			if current.ID != wait.ID {
+				continue
+			}
+			if token == "" || current.Claim != token || current.Unknown {
+				return false, nil
+			}
+			doc.Waits[index], saved = wait, true
+			return true, nil
+		}
+		if token != "" {
+			return false, nil
+		}
+		doc.Waits = append(doc.Waits, wait)
+		saved = true
+		return true, nil
+	})
+	if err != nil {
+		s.logf("persist busy dispatch %s: %v", wait.ID, err)
+		if !errors.Is(err, errDelayedWaitStore) {
+			return false
+		}
+		s.armScheduleWait(s.runCtx(), wait, false)
+	} else if saved {
+		s.armScheduleWait(s.runCtx(), wait, true)
+	}
+	return true
+}
+
+func (s *Service) settleBusyDispatch(ctx context.Context, task Task, dispatch scheduledDispatch, cause error) {
+	run := ScheduleRun{ID: "run_" + scheduleWaitID(task.ID, dispatch.Due, dispatch.StartedAt), RefID: task.ID,
+		Kind: task.kind(), Title: task.label(), Due: dispatch.Due.UTC(), At: time.Now().UTC(), of: dispatch.StartedAt,
+		MachineID: dispatch.Machine, SessionID: dispatch.Session}
+	if task.Repeat == repeatOnce {
+		run.Status, run.Error = runFailed, cause.Error()
+		s.recordRun(run)
+		s.oneOffFailed(ctx, task, run)
+		return
+	}
+	s.skipRun(run, errTaskBusy)
+	if device, ok := s.device(ctx, dispatch.Machine); ok {
+		task.RunSessionID = dispatch.Session
+		s.tellWaitingSkip(ctx, task, device)
+	}
+}
+
+func (s *Service) scheduleOneOffRetry(id string, run ScheduleRun, delay time.Duration) {
+	run.RefID = id
+	wait := delayedWait{ID: "oneoff_" + randomHex(12), Kind: delayedOneOffRetry, At: time.Now().UTC().Add(delay), OneOff: &run}
+	err := s.persistScheduledRetry(context.Background(), wait)
+	if err != nil {
+		s.logf("persist one-off retry %s: %v", id, err)
+	}
+	s.armScheduleWait(s.runCtx(), wait, err == nil)
+}
+
+func (s *Service) armScheduleWait(ctx context.Context, wait delayedWait, persisted bool) {
+	sc := &s.sched
+	var wake chan struct{}
+	if dispatch := wait.Dispatch; dispatch != nil {
+		wake = make(chan struct{}, 1)
+		sc.mu.Lock()
+		if sc.busyWaiters == nil {
+			sc.busyWaiters = make(map[string]scheduleBusyWaiter)
+		}
+		sc.busyWaiters[dispatch.TaskID] = scheduleBusyWaiter{[2]string{dispatch.Machine, dispatch.Session}, dispatch.StartedAt, wake}
+		sc.mu.Unlock()
+	}
+	go func() {
+		if dispatch := wait.Dispatch; dispatch != nil {
+			defer func() {
+				sc.mu.Lock()
+				if sc.busyWaiters[dispatch.TaskID].wake == wake {
+					delete(sc.busyWaiters, dispatch.TaskID)
+				}
+				sc.mu.Unlock()
+			}()
+		}
+		timer := time.NewTimer(time.Until(wait.At))
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		case <-wake:
+		}
+		if ctx.Err() == nil {
+			s.retryScheduleWait(ctx, wait, persisted)
+		}
+	}()
+}
+
+func (s *Service) retryScheduleWait(ctx context.Context, wait delayedWait, persisted bool) {
+	token := ""
+	if persisted {
+		token = randomHex(16)
+		claimed, ok, err := s.claimDelayedWait(ctx, wait.ID, token, wait.At)
+		if err != nil {
+			s.logf("claim delayed dispatch %s: %v", wait.ID, err)
+			return
+		}
+		if !ok {
+			return
+		}
+		wait = claimed
+	}
+	task, due, err := s.pendingScheduleTask(ctx, wait)
+	if err != nil || ctx.Err() != nil {
+		if persisted {
+			wait.At = delayedWaitRetryAt()
+			if released, releaseErr := s.releaseDelayedWait(context.Background(), wait.ID, token, wait.At); released && releaseErr == nil {
+				s.armScheduleWait(ctx, wait, true)
+			}
+		}
+		return
+	}
+	if due {
+		s.sched.inflight.Add(1)
+		defer s.sched.inflight.Done()
+		if wait.Dispatch != nil {
+			s.dispatchDueTask(task, *wait.Dispatch, token)
+			return
+		}
+		if _, err := s.runTask(task, wait.At, wait.At, false, true); err != nil {
+			s.logf("task %s retry: %v", task.ID, err)
+		}
+	}
+	if persisted {
+		s.finishScheduleWait(wait.ID, token)
+	}
+}
+
+func (s *Service) pendingScheduleTask(ctx context.Context, wait delayedWait) (Task, bool, error) {
+	if wait.OneOff != nil {
+		return s.retryStillDueChecked(ctx, wait.OneOff.RefID, *wait.OneOff)
+	}
+	dispatch := wait.Dispatch
+	sc, err := s.lockedSchedule(ctx)
+	if err != nil {
+		return Task{}, false, err
+	}
+	defer sc.mu.Unlock()
+	index := sc.indexLocked(dispatch.TaskID)
+	if index < 0 {
+		return Task{}, false, nil
+	}
+	task := sc.tasks[index]
+	if !task.LastRun.Equal(dispatch.StartedAt) || task.StatusRun.Equal(dispatch.StartedAt) ||
+		task.Enabled == (task.Repeat == repeatOnce) || task.ArmedAt.After(dispatch.StartedAt) {
+		return Task{}, false, nil
+	}
+	source := task.continuesSource() && task.MachineID == dispatch.Machine && task.SessionID == dispatch.Session
+	own := task.RunMachineID == dispatch.Machine && task.RunSessionID == dispatch.Session
+	return task, source || own, nil
+}
+
+func (s *Service) finishScheduleWait(id, token string) {
+	if err := s.completeDelayedWait(context.Background(), id, token); err != nil {
+		s.logf("finish delayed dispatch %s: %v", id, err)
+	}
+}
+
+func (s *Service) recoverClaimedDispatch(ctx context.Context, wait delayedWait) bool {
+	task, due, err := s.pendingScheduleTask(ctx, wait)
+	if err != nil {
+		return false
+	}
+	if due {
+		run := ScheduleRun{ID: "run_" + wait.ID, RefID: task.ID, Title: task.label(), Kind: task.kind(),
+			Status: runFailed, DeliveryUnknown: true, Error: i18n.T(s.lang(ctx), "assistant-schedule.retry_unknown"),
+			At: time.Now().UTC(), Due: wait.At, of: wait.At, Retried: wait.OneOff != nil}
+		if dispatch := wait.Dispatch; dispatch != nil {
+			run.Due, run.of = dispatch.Due, dispatch.StartedAt
+		}
+		s.recordRun(run)
+		s.oneOffFailed(ctx, task, run)
+	}
+	return s.completeDelayedWait(ctx, wait.ID, wait.Claim) == nil
+}
