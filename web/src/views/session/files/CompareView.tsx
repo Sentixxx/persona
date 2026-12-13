@@ -3,6 +3,8 @@
 // sheet. A version comes from git/blob (written into the node's cache) or the working tree.
 import { useEffect, useState } from "react";
 import { api, enc, errorText, fileDownloadURL, isAbort } from "../../../lib/api";
+import { fetchWithAuth } from "../../../lib/url-sign";
+import { SignedImg } from "../../../ui/SignedImg";
 import { diffLines, docxUnits, flatten, hunks, pairRows, pdfUnits, pptxUnits, ROW_SEP, shownText, workbookUnits, type Hunk, type Unit } from "../../../lib/compare";
 import { extOf } from "../../../lib/files";
 import { openPanel } from "../../../lib/panel";
@@ -96,7 +98,7 @@ function ImageCompare({ mid, sides }: { mid: string; sides: [Side, Side] }) {
                 {i === 0 ? t("session-files-compareview.old") : t("session-files-compareview.new")} · {s.label}
               </div>
               <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto p-4" style={checker}>
-                {s.path ? <img src={src(s)} alt="" className="max-h-full max-w-full shadow-hairline" /> : <span className="text-[12.5px] text-ink-3">{t("session-files-compareview.not_in_version")}</span>}
+                {s.path ? <SignedImg src={src(s)} alt="" className="max-h-full max-w-full shadow-hairline" /> : <span className="text-[12.5px] text-ink-3">{t("session-files-compareview.not_in_version")}</span>}
               </div>
             </div>
           ))}
@@ -105,8 +107,8 @@ function ImageCompare({ mid, sides }: { mid: string; sides: [Side, Side] }) {
         <div className="flex min-h-0 flex-1 flex-col">
           <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden p-4" style={checker}>
             <div className="relative max-h-full max-w-full">
-              <img src={src(sides[1])} alt={t("session-files-compareview.new")} className="block max-h-[70vh] max-w-full" />
-              <img src={src(sides[0])} alt={t("session-files-compareview.old")} className="absolute inset-0 block h-full w-full object-contain" style={{ clipPath: `inset(0 ${100 - at}% 0 0)` }} />
+              <SignedImg src={src(sides[1])} alt={t("session-files-compareview.new")} className="block max-h-[70vh] max-w-full" />
+              <SignedImg src={src(sides[0])} alt={t("session-files-compareview.old")} className="absolute inset-0 block h-full w-full object-contain" style={{ clipPath: `inset(0 ${100 - at}% 0 0)` }} />
               <div className="pointer-events-none absolute top-0 bottom-0 w-[2px] bg-accent" style={{ left: `${at}%` }} />
             </div>
           </div>
@@ -125,7 +127,7 @@ function ImageCompare({ mid, sides }: { mid: string; sides: [Side, Side] }) {
 
 async function unitsOf(mid: string, side: Side, ext: string, signal: AbortSignal): Promise<Unit[]> {
   if (!side.path) return [];
-  const res = await fetch(fileDownloadURL(mid, side.path, ""), { signal });
+  const res = await fetchWithAuth(fileDownloadURL(mid, side.path, ""), { signal });
   if (!res.ok) throw new Error(t("session-files-compareview.read_failed", { label: side.label, status: res.status }));
   const data = await res.arrayBuffer();
   if (ext === "pdf") return pdfUnits(data);

@@ -223,10 +223,20 @@ func (h *Hub) auth(next http.Handler) http.Handler {
 		}
 		public := h.sourceOf(r) == sourcePublic
 		tok := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if tok == "" {
+		wsSubTok, r2, hasWSSubTok := extractWSSubprotocolToken(r)
+		if hasWSSubTok {
+			r = r2
+			if tok == "" {
+				tok = wsSubTok
+			}
+		}
+		signedAuth := false
+		if tok == "" && hasQueryParam(r.URL.RawQuery, urlSignParam) {
+			signedAuth = true
+		} else if tok == "" && !hasWSSubTok {
 			tok = r.URL.Query().Get("token")
 		}
-		if tok == "" && isReadOnlySessionsRoute(r.URL.Path) {
+		if tok == "" && !signedAuth && isReadOnlySessionsRoute(r.URL.Path) {
 			if r2, handled, authorized := h.tryAdminReadOnlyAuth(w, r); handled {
 				if !authorized {
 					return
@@ -258,7 +268,14 @@ func (h *Hub) auth(next http.Handler) http.Handler {
 		}
 		var p principal
 		var ok, sure bool
-		if ext {
+		if signedAuth {
+			var err error
+			if p, ok, err = h.verifySignedURL(r); err != nil {
+				retryAfter(w, 5*time.Second)
+				h.securityError(w, r, http.StatusServiceUnavailable, codeTokenStoreUnavailable, 0)
+				return
+			}
+		} else if ext {
 			p, ok, p.extOpens, p.extScope, sure = h.authorizeExtension(r.Context(), tok, r)
 		} else {
 			var err error
@@ -362,7 +379,11 @@ func (h *Hub) auth(next http.Handler) http.Handler {
 		if refuseMessagingWrite(w, r, p) {
 			return
 		}
-		r = r.WithContext(context.WithValue(r.Context(), principalKey{}, p))
+		ctx := context.WithValue(r.Context(), principalKey{}, p)
+		if signedAuth {
+			ctx = context.WithValue(ctx, signedURLKey{}, true)
+		}
+		r = r.WithContext(ctx)
 		if p.PairHash != "" && r.URL.Path == "/api/v1/ws" {
 			ctx, cancel := h.pairContext(r.Context(), p)
 			defer cancel()
@@ -372,8 +393,13 @@ func (h *Hub) auth(next http.Handler) http.Handler {
 			defer cancel()
 			r = r.WithContext(ctx)
 		}
-		// Live responses default to no-store. Media can opt back into caching.
-		w.Header().Set("Cache-Control", "no-store")
+		// Live responses default to no-store. Media can opt back into caching unless authenticated by a short-lived signed URL.
+		if signedAuth {
+			w.Header().Set("Cache-Control", signedNoStoreHeader)
+			w = &signedNoStoreWriter{ResponseWriter: w}
+		} else {
+			w.Header().Set("Cache-Control", "no-store")
+		}
 		h.observeClientRequest(next, w, r, p)
 	})
 }
@@ -832,7 +858,9 @@ func (h *Hub) sessionImage(w http.ResponseWriter, r *http.Request, m *Machine) {
 	if img.Mime != "" {
 		w.Header().Set("Content-Type", img.Mime)
 	}
-	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+	if !signedURLOf(r.Context()) {
+		w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+	}
 	_, _ = w.Write(data)
 }
 
@@ -842,7 +870,9 @@ func (h *Hub) sessionVisualization(w http.ResponseWriter, r *http.Request, m *Ma
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+	if !signedURLOf(r.Context()) {
+		w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+	}
 	_, _ = w.Write([]byte(html))
 }
 
@@ -2241,7 +2271,7 @@ func (h *Hub) serveWS(w http.ResponseWriter, r *http.Request) {
 	}
 	defer h.wsHandlers.Done()
 	upgrade := &wsUpgrade{ResponseWriter: w}
-	conn, err := websocket.Accept(upgrade, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+	conn, err := websocket.Accept(upgrade, r, &websocket.AcceptOptions{InsecureSkipVerify: true, Subprotocols: []string{wsAuthSubprotocol}})
 	if err != nil {
 		return
 	}

@@ -2,6 +2,7 @@
 // ComposerImageStage (#17173). Stays strictly inside lazy editor / overlay chunks (never imported on the first screen).
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEventHandler, type ReactNode, type RefObject } from "react";
 import { t } from "../../i18n";
+import { isHubApiURL, signURL } from "../../lib/url-sign";
 import { imagePayload, MAX_IMAGE } from "../../lib/attachments";
 import type { DraftImage } from "../../lib/drafts";
 import {
@@ -351,22 +352,22 @@ export function useImageEditorCore({
       setLoaded({ src, img: cached });
       return;
     }
-    let live = true;
-    const el = new Image();
-    el.src = src;
-    el.decode().then(
-      () => {
-        decodedCache?.current.set(src, el);
-        if (live) setLoaded({ src, img: el });
-      },
-      () => {
-        if (!live) return;
-        onDecodeErrorRef.current?.();
-      },
-    );
-    return () => {
-      live = false;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const load = async () => {
+      const resolved = isHubApiURL(src) ? await signURL(src, { signal }) : src;
+      if (signal.aborted) return;
+      if (!resolved) throw new Error("Unable to sign image URL");
+      const image = new Image();
+      image.src = resolved;
+      await image.decode();
+      decodedCache?.current.set(src, image);
+      if (!signal.aborted) setLoaded({ src, img: image });
     };
+    void load().catch(() => {
+      if (!signal.aborted) onDecodeErrorRef.current?.();
+    });
+    return () => controller.abort();
   }, [src, decodedCache]);
 
   useLayoutEffect(() => {

@@ -1,5 +1,6 @@
 import { cx, EASE } from "./atoms";
 import { Icon } from "./icons";
+import { SignedImg } from "./SignedImg";
 import { t } from "../i18n";
 
 type AttachmentTrayProps = {
@@ -54,10 +55,10 @@ export function AttachmentTiles({ attachments, onRemove, onOpen, openLabel, acti
               onClick={() => onOpen(a.id)}
               className="block size-full cursor-pointer rounded-card"
             >
-              <img src={a.url} alt={a.name} className="size-full rounded-card object-cover" />
+              <SignedImg src={a.url} alt={a.name} className="size-full rounded-card object-cover" />
             </button>
           ) : (
-            <img src={a.url} alt={a.name} className="size-full rounded-card object-cover" />
+            <SignedImg src={a.url} alt={a.name} className="size-full rounded-card object-cover" />
           )
         ) : <><Icon name="read" size={16} className="shrink-0 text-ink-3" /><span className="min-w-0 truncate text-label text-ink-2">{a.name}</span></>}
         {onRemove && <AttachmentRemoveButton label={t("ui-attachmenttray.remove", { name: a.name })} onRemove={() => onRemove(a.id)} file={!a.url} keepFocus={keepFocus} />}

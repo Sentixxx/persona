@@ -54,6 +54,7 @@ export type Route =
   | { name: "routines" }
   | { name: "kb"; kind?: string; id?: string }
   | { name: "machines" }
+  | { name: "file-open"; mid?: string; path?: string; cwd?: string; inline?: boolean; target?: string; download?: boolean; fileName?: string }
   | ({ name: "machine"; mid: string } & MachineLocation)
   // one space of a machine by its name (lib/space-page.ts): its agents, the todos it hangs on, what can be done to it
   | { name: "space"; mid: string; space: string; workspace?: string }
@@ -152,6 +153,24 @@ export function parse(path: string, search = ""): Route {
     const workspace = new URLSearchParams(search).get("workspace");
     return { name: "space", mid: p[1], space: p[2], ...(workspace && { workspace }) };
   }
+  if (p[0] === "file" && p.length === 1) {
+    const query = new URLSearchParams(search);
+    const mid = query.get("machine")?.trim();
+    const filePath = query.get("path");
+    const cwd = query.get("cwd");
+    const target = query.get("target")?.trim();
+    const fileName = query.get("name")?.trim();
+    return {
+      name: "file-open",
+      ...(mid && { mid }),
+      ...(filePath && { path: filePath }),
+      ...(cwd && { cwd }),
+      ...(query.get("inline") === "1" && { inline: true }),
+      ...(target && { target }),
+      ...(query.get("download") === "1" && { download: true }),
+      ...(fileName && { fileName }),
+    };
+  }
   if (p[0] === "machines") {
     if (!p[1]) return { name: "machines" };
     const view = machineLocation(p, search);
@@ -224,6 +243,17 @@ export function href(r: Route, base = BASE): string {
 /** A route's path in the app, without the sub-path (what parse reads). */
 export function routePath(r: Route): string {
   switch (r.name) {
+    case "file-open": {
+      const query = new URLSearchParams();
+      if (r.mid) query.set("machine", r.mid);
+      if (r.path) query.set("path", r.path);
+      if (r.cwd) query.set("cwd", r.cwd);
+      if (r.inline) query.set("inline", "1");
+      if (r.target) query.set("target", r.target);
+      if (r.download) query.set("download", "1");
+      if (r.fileName) query.set("name", r.fileName);
+      return query.size ? `/file?${query}` : "/file";
+    }
     case "request":
       return `/requests/${encodeURIComponent(r.id)}`;
     case "session":

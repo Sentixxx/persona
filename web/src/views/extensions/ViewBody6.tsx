@@ -5,6 +5,8 @@
 // once, put back when it fails) is settings/ExtensionView.tsx's.
 import { Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { rowIcon } from "../../lib/extension-ui-slots";
+import { useSignedURL } from "../../lib/url-sign";
+import { SignedImg } from "../../ui/SignedImg";
 import type { UIAction, UIItem } from "../../lib/extension-ui";
 import {
   aspectRatio, colorOf, controlText, controlValue, hue, hueTint, imageSrc, isHubImage, multilineRows, multiText, multiValues, sliderStep, snap, sparkColor, sparkPoints,
@@ -264,7 +266,7 @@ export function ImageItem({ item, compact, onImageFailed }: { item: UIItem; comp
   const broken = !src || failed === src;
   const zoom = !item.no_zoom && !broken;
   const img = src && !broken && (
-    <img
+    <SignedImg
       src={src}
       alt={alt}
       loading="lazy"
@@ -308,13 +310,14 @@ export function ImageItem({ item, compact, onImageFailed }: { item: UIItem; comp
 
 /** A small picture (a thumbnail, an avatar, a tile's): the hub's or an https one; null when it cannot be loaded. */
 export function useImage(src: UIImageSource | undefined, onImageFailed?: () => void) {
-  const url = imageSrc(src);
+  const raw = imageSrc(src);
+  const signed = useSignedURL(raw);
   const [failed, setFailed] = useState<string | undefined>(undefined);
-  const ok = !!url && failed !== url;
+  const ok = !!raw && failed !== raw;
   return {
-    url: ok ? url : undefined,
+    url: ok ? signed : undefined,
     onError: () => {
-      setFailed(url);
+      setFailed(raw);
       if (isHubImage(src)) onImageFailed?.();
     },
   };

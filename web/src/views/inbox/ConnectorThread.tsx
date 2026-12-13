@@ -5,6 +5,7 @@
 // about the item instead, with "Open in X". Read-only otherwise: no pages for browsing the source (CLAUDE.md).
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, ApiError, errorText, isAbort } from "../../lib/api";
+import { SignedImg } from "../../ui/SignedImg";
 import {
   chatHeadline, checkLabel, githubStateLabel, isChatThread, isGitHubThread, labelColor, loadThread, mediaLine, mediaURL, mergeNewest, mergeOlder,
   reachMessage, replyInThread, reviewLabel, startsGroup, type ThreadChat, type ThreadMedia, type ThreadMessage, type ThreadPage, type ThreadPerson,
@@ -510,7 +511,7 @@ function Picture({ id, media }: { id: string; media: ThreadMedia }) {
   const w = media.width && media.height ? Math.min(sticker ? 140 : 260, media.width) : sticker ? 140 : 260;
   const ratio = media.width && media.height ? media.height / media.width : 0.75;
   const size = { width: w, height: Math.round(w * ratio) };
-  const img = <img src={src} alt={media.emoji || media.name || ""} loading="lazy" className={cx("size-full", sticker ? "object-contain" : "object-cover")} />;
+  const img = <SignedImg src={src} alt={media.emoji || media.name || ""} loading="lazy" className={cx("size-full", sticker ? "object-contain" : "object-cover")} />;
   // a picture opens full screen (iOS: tap → LarkImageGallery); a sticker or a video stays as it is
   if (media.kind === "image") {
     return (

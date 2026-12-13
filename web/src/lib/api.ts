@@ -641,9 +641,8 @@ export function attachSession(mid: string, sid: string): Promise<unknown> {
   return api(`${sessionPath(mid, sid)}/attach`, { method: "POST" });
 }
 
-// An <img> can't send a header: the hub also takes the token as a query parameter (it never logs queries).
 export function imageURL(mid: string, sid: string, itemID: string) {
-  return `${BASE}/api/v1${sessionPath(mid, sid)}/items/${enc(itemID)}/image?token=${enc(getToken())}`;
+  return `${BASE}/api/v1${sessionPath(mid, sid)}/items/${enc(itemID)}/image`;
 }
 
 /** An item whole, when the page carries it cut (Item.full_size): `GET …/items/{id}/full`. */
@@ -658,10 +657,10 @@ export async function visualizationHTML(mid: string, sid: string, itemID: string
   return blob.text();
 }
 
-/** A machine file's bytes by Range (docs/protocol/protocol.md "File preview"): `<video>` / `<audio>` seek through it, a viewer
- * fetches it whole. `inline` lets the browser show it in place (images, media, PDF only; anything else downloads). */
+/** Tokenless machine file download route (docs/protocol/protocol.md "File preview"): fetch callers send Authorization
+ * headers, while browser links/media use short-lived single-file signed URLs (`lib/url-sign.ts`). */
 export function fileDownloadURL(mid: string, path: string, cwd?: string, opts: { inline?: boolean } = {}) {
-  return `${BASE}/api/v1/machines/${enc(mid)}/file/download?path=${enc(path)}&cwd=${enc(cwd ?? "")}${opts.inline ? "&inline=1" : ""}&token=${enc(getToken())}`;
+  return `${BASE}/api/v1/machines/${enc(mid)}/file/download?path=${enc(path)}&cwd=${enc(cwd ?? "")}${opts.inline ? "&inline=1" : ""}`;
 }
 
 // Fresh legacy URLs must miss the browser cache after this client upgrades. A page-load identity also retries
@@ -670,7 +669,7 @@ const thumbnailCacheEpoch = `v2-${Date.now().toString(36)}-${Math.random().toStr
 
 /** A machine file's thumbnail, at most `size` px on its long side; 404 `no_thumbnail` when the machine can't draw it. */
 export function fileThumbURL(mid: string, path: string, cwd?: string, size = 256) {
-  return `${BASE}/api/v1/machines/${enc(mid)}/file/thumb?path=${enc(path)}&cwd=${enc(cwd ?? "")}&size=${size}&token=${enc(getToken())}&thumb=${thumbnailCacheEpoch}`;
+  return `${BASE}/api/v1/machines/${enc(mid)}/file/thumb?path=${enc(path)}&cwd=${enc(cwd ?? "")}&size=${size}&thumb=${thumbnailCacheEpoch}`;
 }
 
 export function isAbort(e: unknown): e is DOMException {

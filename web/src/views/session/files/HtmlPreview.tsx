@@ -2,6 +2,7 @@
 // off; each can be turned on for this file while it is open. lib/html-preview.ts has the policy.
 import { useEffect, useMemo, useState } from "react";
 import { fileDownloadURL, READ_TIMEOUT_MS } from "../../../lib/api";
+import { fetchWithAuth } from "../../../lib/url-sign";
 import { inlineSiblings } from "../../../lib/html-inline";
 import { previewDocument, relativeRefs, sandboxFor } from "../../../lib/html-preview";
 import { cx, IconButton, Loading } from "../../../ui/atoms";
@@ -35,7 +36,7 @@ export function HtmlPreview({ html, title, mid, path }: { html: string; title: s
       closed.signal.addEventListener("abort", abort, { once: true });
       const timer = setTimeout(abort, READ_TIMEOUT_MS);
       try {
-        const res = await fetch(fileDownloadURL(mid, p, ""), { signal: one.signal });
+        const res = await fetchWithAuth(fileDownloadURL(mid, p, ""), { signal: one.signal });
         return res.ok ? await res.blob() : null;
       } finally {
         clearTimeout(timer);

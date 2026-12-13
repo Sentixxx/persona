@@ -4,13 +4,13 @@ import { fileDownloadURL, fileThumbURL } from "./api";
 describe("machine file URLs", () => {
   afterEach(() => { vi.unstubAllGlobals(); vi.resetModules(); });
 
-  it("carries the token in the query, since media elements send no header", () => {
+  it("builds file download and thumbnail URLs without device tokens", () => {
     vi.stubGlobal("localStorage", { getItem: () => "jd test" });
-    expect(fileDownloadURL("m 1", "a b.mp4", "/w")).toBe("/api/v1/machines/m%201/file/download?path=a%20b.mp4&cwd=%2Fw&token=jd%20test");
+    expect(fileDownloadURL("m 1", "a b.mp4", "/w")).toBe("/api/v1/machines/m%201/file/download?path=a%20b.mp4&cwd=%2Fw");
     expect(fileDownloadURL("m1", "/x.pdf", undefined, { inline: true })).toBe(
-      "/api/v1/machines/m1/file/download?path=%2Fx.pdf&cwd=&inline=1&token=jd%20test",
+      "/api/v1/machines/m1/file/download?path=%2Fx.pdf&cwd=&inline=1",
     );
-    expect(fileThumbURL("m1", "~/p.heic", "", 128)).toMatch(/^\/api\/v1\/machines\/m1\/file\/thumb\?path=~%2Fp.heic&cwd=&size=128&token=jd%20test&thumb=v2-/);
+    expect(fileThumbURL("m1", "~/p.heic", "", 128)).toMatch(/^\/api\/v1\/machines\/m1\/file\/thumb\?path=~%2Fp.heic&cwd=&size=128&thumb=v2-/);
   });
 
   it("bypasses fresh pre-upgrade thumbnails and rechecks after a later node upgrade on page reload", async () => {

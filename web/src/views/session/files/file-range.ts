@@ -1,5 +1,6 @@
 // Reads a bounded byte range for the iWork preview, including older servers that ignore Range.
 import { fileDownloadURL } from "../../../lib/api";
+import { fetchWithAuth } from "../../../lib/url-sign";
 import { base64Bytes, type FileContent } from "../../../lib/files";
 import type { ReadRange } from "../../../lib/zip-range";
 
@@ -16,7 +17,7 @@ export function rangeReader(mid: string, f: FileContent, cwd: string | undefined
       throw new Error("Invalid file range");
     }
     if (s === e) return new Uint8Array();
-    const res = await fetch(fileDownloadURL(mid, f.path, cwd), { headers: { Range: `bytes=${s}-${e - 1}` }, signal });
+    const res = await fetchWithAuth(fileDownloadURL(mid, f.path, cwd), { headers: { Range: `bytes=${s}-${e - 1}` }, signal });
     const declared = res.headers.get("Content-Length");
     const range = res.headers.get("Content-Range");
     const expected = res.status === 206 ? e - s : f.size;

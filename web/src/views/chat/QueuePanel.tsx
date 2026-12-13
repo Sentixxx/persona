@@ -25,6 +25,7 @@ import type { Session } from "../../lib/types";
 import { hasFinePointer } from "../../lib/viewport";
 import { Collapse, cx, Spinner, toast } from "../../ui/atoms";
 import { Icon, type IconName } from "../../ui/icons";
+import { SignedImg } from "../../ui/SignedImg";
 import { t } from "../../i18n";
 import { useQueueEntries, type QueueCandidate, type QueueEntry, type QueueSnapshot } from "./queue-entries";
 import { restoreQueued, type QueuedImage } from "./queue-restore";
@@ -746,7 +747,7 @@ function QueuedPhotoThumbs({ paths, previews, count, mid, cwd, resolveThumbURL, 
             className="relative inline-flex size-7 shrink-0 items-center justify-center overflow-hidden rounded-[6px] border border-line bg-field text-ink-3"
           >
             {src ? (
-              <img
+              <SignedImg
                 src={src}
                 alt=""
                 loading="lazy"

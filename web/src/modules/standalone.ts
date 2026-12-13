@@ -9,6 +9,7 @@
 // App registers the list. The hub's flag (the hub flag rule, core/module-host.ts) is read from one hello on a socket of
 // its own before anything of the module is requested (hubServesHere).
 import type { ReactElement } from "react";
+import { wsAuthProtocols } from "../lib/ws-auth";
 import type { ModuleDescriptor } from "../core/module-host";
 import { moduleSwitchedOff } from "../core/module-switch";
 import { rememberedHubServes, rememberHubModules } from "../core/module-hub-storage";
@@ -39,7 +40,7 @@ export function helloFeatures(token: string, ms = HELLO_WAIT_MS): Promise<string
     };
     const timer = setTimeout(() => finish(null), ms);
     try {
-      sock = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}${BASE}/api/v1/ws?token=${encodeURIComponent(token)}`);
+      sock = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}${BASE}/api/v1/ws`, wsAuthProtocols(token));
     } catch {
       return finish(null);
     }

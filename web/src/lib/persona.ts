@@ -4,9 +4,10 @@ import { legacyBuiltins } from "./compatibility";
 // The choice is the user's, kept on the hub (PUT /looks/current) so
 // every device shows the same one; localStorage keeps the last one for the first paint and for older hubs.
 // The pure parts (checks, which file, which state) are here; the views and the list are views/assistant/Persona.tsx.
-import { BASE } from "./base";
 import { t } from "../i18n";
 import { stateName } from "./state-labels";
+
+export { avatarFile, dotFile, personaFileURL } from "./persona-media";
 
 /** The default, Mochi (nothing saved means it). */
 export const BUILTIN_PERSONA = "persona";
@@ -138,34 +139,6 @@ export function personaFiles(m: PersonaManifest): string[] {
     ...Object.values(a.sizes ?? {}), ...Object.values(a.dark?.sizes ?? {}), ...[a.svg, a.dark?.svg].filter((f): f is string => !!f),
     ...Object.values(m.dot?.states ?? {}).map((s) => s.file),
   ])].sort();
-}
-
-/**
- * The avatar file for a face `px` pixels wide: the SVG when there is one, else the smallest PNG at least that big, else
- * the largest; `dark` takes the dark variant's where it has them.
- */
-export function avatarFile(m: PersonaManifest, px: number, dark = false): string | undefined {
-  const d = dark ? m.avatar?.dark : undefined;
-  const darkSizes = d?.sizes && Object.keys(d.sizes).length ? d.sizes : undefined;
-  if (d?.svg) return d.svg;
-  // Dark PNGs win over the light SVG: the variant is the point.
-  if (!darkSizes && m.avatar?.svg) return m.avatar.svg;
-  const sizes = Object.entries(darkSizes ?? m.avatar?.sizes ?? {})
-    .map(([k, v]) => [Number(k), v] as const)
-    .filter(([n]) => Number.isFinite(n))
-    .sort((a, b) => a[0] - b[0]);
-  return (sizes.find(([n]) => n >= px) ?? sizes[sizes.length - 1])?.[1];
-}
-
-/** The state's frames (an APNG, or a still PNG), idle's for a state the package lacks. */
-export function dotFile(m: PersonaManifest, s: PersonaState): string | undefined {
-  return (m.dot?.states?.[s] ?? m.dot?.states?.idle)?.file;
-}
-
-/** Where an <img> gets a package file: it can't send a header, so the token goes in the query (the hub never logs it). */
-export function personaFileURL(p: Pick<PersonaInfo, "id" | "rev">, file: string, token: string): string {
-  const path = file.split("/").map(encodeURIComponent).join("/");
-  return `${BASE}/api/v1/personas/${encodeURIComponent(p.id)}/${path}?rev=${encodeURIComponent(p.rev)}&token=${encodeURIComponent(token)}`;
 }
 
 /**

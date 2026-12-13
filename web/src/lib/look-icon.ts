@@ -4,12 +4,11 @@
 // in localStorage, so the sign-in page and the first paint show it before the
 // hub answers. The installed app's icon (the PWA's manifest) stays the app icon: it is fixed when the app is installed.
 import { useSyncExternalStore } from "react";
-import { getToken } from "./api";
+import { credentialOwner } from "./api";
 import { setFaviconBase } from "./attention-signals";
-import { avatarFile, BUILTIN_PERSONA, normalizePersonaChoice, personaFileURL, type PersonaInfo } from "./persona";
+import { BUILTIN_PERSONA, normalizePersonaChoice, type PersonaInfo } from "./persona";
 
 const KEY = "persona.look-icon";
-const SIDE = 128;
 
 export interface LookIcon {
   /** What it is made from (the look and its rev), so the same look is not drawn again. */
@@ -48,27 +47,6 @@ function set(next: LookIcon | null) {
   listeners.forEach((l) => l());
 }
 
-/** The picture at src as a SIDE px PNG (an SVG drawn at that size). */
-function rasterize(src: string): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    img.onload = () => {
-      const c = document.createElement("canvas");
-      c.width = c.height = SIDE;
-      const g = c.getContext("2d");
-      if (!g) return reject(new Error("canvas"));
-      g.drawImage(img, 0, 0, SIDE, SIDE);
-      try {
-        resolve(c.toDataURL("image/png"));
-      } catch (e) {
-        reject(e);
-      }
-    };
-    img.onerror = () => reject(new Error("icon"));
-    img.src = src;
-  });
-}
-
 /** The package's avatar supplies the icon; every missing or retired look uses the default app icon. */
 export function setLookIcon(info: PersonaInfo | null): void {
   if (typeof document === "undefined" || typeof Image === "undefined") return;
@@ -80,14 +58,13 @@ export function setLookIcon(info: PersonaInfo | null): void {
   const key = `${info.id}@${info.rev}`;
   if (icon?.key === key) return;
   const mine = ++seq;
-  const made = Promise.all([false, true].map((dark) => {
-    const f = avatarFile(info.manifest, SIDE, dark);
-    return f ? rasterize(personaFileURL(info, f, getToken())) : Promise.reject(new Error("no avatar"));
-  }));
-  made.then(
-    ([light, dark]) => mine === seq && set({ key, light, dark }),
-    () => undefined,
-  );
+  const owner = credentialOwner();
+  const current = () => mine === seq && owner === credentialOwner();
+  void import("./look-icon-image").then(async ({ makeLookIcon }) => {
+    if (!current()) return;
+    const [light, dark] = await makeLookIcon(info);
+    if (current()) set({ key, light, dark });
+  }).catch(() => undefined);
 }
 
 export function useLookIcon(): LookIcon | null {

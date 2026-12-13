@@ -6,6 +6,7 @@ import { useState } from "react";
 import { fileDownloadURL, fileThumbURL } from "../../lib/api";
 import { getSession } from "../../lib/store";
 import { Icon } from "../../ui/icons";
+import { SignedImg } from "../../ui/SignedImg";
 import { ImageViewer } from "./LazyImageViewer";
 import { t } from "../../i18n";
 
@@ -49,7 +50,7 @@ export function AttachedPhotos({ paths, mid, sid, cwd: controlledCWD, resolveThu
               <Icon name="image" size={18} />
             </span>
           ) : (
-            <img
+            <SignedImg
               src={failed[path] ? downloadURL(path) : thumbURL(path)}
               alt=""
               loading="lazy"

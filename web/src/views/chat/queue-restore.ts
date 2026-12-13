@@ -1,6 +1,7 @@
 // Restoring a queued message's draft and photos is needed only by the intent-loaded QueuePanel and ForwardDialog.
 // Keep it out of the eager QueueStrip wrapper so this code and its chat-queuestrip words stay off the first screen.
 import { fileDownloadURL } from "../../lib/api";
+import { fetchWithAuth } from "../../lib/url-sign";
 import { imagePayload, MAX_IMAGE, quotePath } from "../../lib/attachments";
 import { restoreFiles } from "../../lib/composer-files";
 import { sendDraft, type DraftImage } from "../../lib/drafts";
@@ -15,7 +16,7 @@ import { t } from "../../i18n";
 /** A photo of a queued message, read back from the session's machine for the composer's tray; null when it can't be. */
 export async function readPhoto(mid: string, path: string, cwd?: string): Promise<DraftImage | null> {
   try {
-    const r = await fetch(fileDownloadURL(mid, path, cwd, { inline: true }));
+    const r = await fetchWithAuth(fileDownloadURL(mid, path, cwd, { inline: true }));
     const blob = r.ok ? await r.blob() : null;
     if (!blob || !blob.type.startsWith("image/") || blob.size > MAX_IMAGE) return null;
     const name = path.split("/").pop() || "image.png";

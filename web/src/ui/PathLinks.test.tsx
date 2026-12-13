@@ -6,7 +6,6 @@ vi.mock("../lib/api", () => ({
   api: (...a: unknown[]) => api(...a),
   enc: encodeURIComponent, onCredentialChange: () => () => {}, credentialOwner: () => "test-owner",
   getToken: () => "tok", isTemporaryViewSession: () => false,
-  fileDownloadURL: (mid: string, path: string) => `/dl/${mid}?path=${encodeURIComponent(path)}`,
   ApiError: class extends Error {},
 }));
 
@@ -80,7 +79,7 @@ describe("links in messages", () => {
     await settle();
     expect(textPaths(text)).toEqual(["/tmp/report.", "~/notes/result.."]);
     const html = renderToStaticMarkup(<Markdown text={text} mid="mac" cwd="/repo" />);
-    expect(html).toContain('href="/dl/mac?path=%2Ftmp%2Freport."');
+    expect(html).toContain('href="/file?machine=mac&amp;path=%2Ftmp%2Freport.&amp;cwd=%2Frepo&amp;inline=1"');
     expect(html).toContain("<code>/tmp/report.:12</code></a>");
     expect(html).toContain("<code>~/notes/result..</code></a>");
     const plain = renderToStaticMarkup(<PathText text={text} mid="mac" cwd="/repo" />);
@@ -128,7 +127,7 @@ describe("links in messages", () => {
     askPaths("mac", "/repo", ["src/a.ts", "~/notes/"]);
     await settle();
     const html = renderToStaticMarkup(<Markdown text={md} mid="mac" cwd="/repo" />);
-    expect(html).toMatch(/<a href="\/dl\/mac\?path=%2Frepo%2Fsrc%2Fa.ts" title="src\/a.ts · 第 12 行"[^>]*><code>src\/a.ts:12<\/code><\/a>/);
+    expect(html).toMatch(/<a href="\/file\?machine=mac&amp;path=%2Frepo%2Fsrc%2Fa.ts&amp;cwd=%2Frepo&amp;inline=1" title="src\/a.ts · 第 12 行"[^>]*><code>src\/a.ts:12<\/code><\/a>/);
     expect(html).toMatch(/<a [^>]*title="src\/a.ts · 第 40 行"[^>]*>src\/a.ts:40<\/a>/);
     expect(html).toMatch(/<a [^>]*>~\/notes\/<\/a>/);
     expect(html).toContain("<pre><code>cat src/a.ts\n</code></pre>");

@@ -22,10 +22,12 @@ let gate: Promise<void>;
 vi.mock("../../lib/first-screen-gate", () => ({ afterFirstMessages: vi.fn(() => gate) }));
 vi.mock("../../lib/api", async (orig) => {
   const real = await orig<typeof import("../../lib/api")>();
+  const { mockUrlSignResponse } = await import("../../test/url-sign-fixture");
   return {
     ...real,
-    getToken: () => "",
+    getToken: () => "tok",
     api: vi.fn((path: string, init?: { method?: string; json?: { id: string; if_unset?: boolean } }) => {
+      if (path === "/auth/url-sign") return Promise.resolve(mockUrlSignResponse(init));
       if (path === "/looks") {
         hub.reads++;
         if (hub.old) return Promise.reject(new real.ApiError(404, "not found", {}));
@@ -96,7 +98,9 @@ async function draw(p: Awaited<ReturnType<typeof load>>, picker = false) {
       {picker ? <p.PersonaPicker /> : <><p.PersonaAvatar size={40} /><p.PersonaDot size={40} state="needs_you" /></>}
     </>;
   }
-  return render(<Probe />);
+  const node = await render(<Probe />);
+  await act(async () => { await vi.dynamicImportSettled(); });
+  return node;
 }
 
 function closeGate() {

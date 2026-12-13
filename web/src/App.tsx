@@ -88,6 +88,7 @@ connectModuleHub(getState, subscribe);
 // The sign-in page is only for a browser that isn't signed in yet (#4603): every load after that would carry it on the
 // first screen for nothing. Its chunk (and its words, the login namespace) loads when it is drawn.
 const Login = lazyPage(() => import("./views/Login").then((m) => m.Login));
+const FileOpenPage = lazyPage(() => import("./views/FileOpenPage").then((m) => m.FileOpenPage));
 const Home = lazyPage(() => import("./views/Home").then((m) => m.Home), { routes: ["home"] });
 const AgentsView = lazyPage(() => import("./views/agents/AgentsView").then((m) => m.AgentsView), { routes: ["agents"] });
 const AgentArchives = lazyPage(() => import("./views/agents/AgentArchives").then((m) => m.AgentArchives), { routes: ["agent-archives"] });
@@ -189,6 +190,8 @@ function openWorkspaceInTree(target: WorkspaceTarget) {
 export { openMergePRs, supersededFailedStarts, triage } from "./lib/todo-triage";
 
 export function App() {
+  const route = useRoute();
+  const isFileOpen = route.name === "file-open";
   const [authed, setAuthed] = useState(() => !linked?.token && Boolean(getToken()));
   const [joining, setJoining] = useState(() => Boolean(linked?.token));
   const [linkError, setLinkError] = useState("");
@@ -261,17 +264,23 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    if (!authed) return;
+    if (!authed || isFileOpen) return;
     connect();
     // the managers' roster from the start (docs/assistant/managers.md "Clients"): what goes by the default waits for it
     watchRoster();
     return () => disconnect();
-  }, [authed]);
+  }, [authed, isFileOpen]);
 
   return (
     <>
       {joining ? (
         <Joining />
+      ) : authed && isFileOpen ? (
+        <PageBoundary page="file-open">
+          <Suspense fallback={<PageLoading />}>
+            <FileOpenPage route={route} />
+          </Suspense>
+        </PageBoundary>
       ) : authed ? (
         <Shell onSignIn={exitReadOnlyView} />
       ) : (

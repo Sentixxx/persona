@@ -3,21 +3,23 @@
 // so every device shows it — and its face (a still avatar) and dot (the state's APNG, which the browser animates by itself). The default
 // dumpling (MochiFace) is drawn locally and also shows while a chosen package is not there. An older hub without /looks gets the packages
 // from /personas and the choice stays this browser's. The picker UI lives in PersonaPicker.tsx so it stays off the cold first screen.
-import { useEffect, useSyncExternalStore } from "react";
-import { api, ApiError, errorText, getToken } from "../../lib/api";
+import { lazy, Suspense, useEffect, useSyncExternalStore } from "react";
+import { api, ApiError, errorText } from "../../lib/api";
 import { afterFirstMessages } from "../../lib/first-screen-gate";
 import {
-  BUILTIN_PERSONA, isBuiltinPersona, localized, lookPackages, normalizePersonaChoice, personaFileURL,
-  personaFiles, usablePersonas, withChosenReady, type LookCurrent, type LookView, type PersonaInfo, type PersonaState,
+  BUILTIN_PERSONA, isBuiltinPersona, localized, lookPackages, normalizePersonaChoice,
+  usablePersonas, withChosenReady, type LookCurrent, type LookView, type PersonaInfo, type PersonaState,
 } from "../../lib/persona";
 import { isResumed } from "../../lib/reconnect";
 import { onHubEvent } from "../../lib/store";
-import { PackagePersonaAvatar, PackagePersonaDot } from "./PersonaFaces";
+import { MochiFace } from "./MochiFace";
 import { personaAccent, setPersonaAccent } from "../../ui/look";
 import { currentLanguage, t } from "../../i18n";
 import { setLookIcon } from "../../lib/look-icon";
 
 const CHOSEN_KEY = "persona.persona";
+const loadFaces = () => import("./PersonaFaces");
+const PackagePersonaFace = lazy(loadFaces);
 
 export interface PersonaStoreState {
   list: PersonaInfo[];
@@ -121,7 +123,7 @@ export function refreshPersonas(): Promise<void> {
       const chosen = pick();
       const next = list.find((p) => p.id === chosen);
       const shown = ps.list.find((p) => p.id === chosen);
-      const ready = !next || !shown || next.rev === shown.rev || (await preload(next));
+      const ready = !next || !shown || next.rev === shown.rev || (await loadFaces().then(({ preload }) => preload(next)).catch(() => false));
       const now = pick(); // chosen again while the files loaded: that one was not waited for, it shows as it comes
       if (edits !== edited) {
         again = true;
@@ -148,22 +150,6 @@ export function readPersonasAgain() {
   const again = () => void refreshPersonas();
   if (loading) loading.then(again, again);
   else again();
-}
-
-/** Every file of the package in the browser's cache before it is shown; false when one did not come. */
-function preload(p: PersonaInfo): Promise<boolean> {
-  const token = getToken();
-  return Promise.all(
-    personaFiles(p.manifest).map(
-      (f) =>
-        new Promise<boolean>((done) => {
-          const img = new Image();
-          img.onload = () => done(true);
-          img.onerror = () => done(false);
-          img.src = personaFileURL(p, f, token);
-        }),
-    ),
-  ).then((all) => all.every(Boolean));
 }
 
 // The list changed (a tiered look moved, an extension with looks came or went): list again, the new files loaded first.
@@ -274,19 +260,27 @@ export function usePersona(): CurrentPersona {
   return { info, builtin, mochi: builtin === BUILTIN_PERSONA, name, chosen: s.chosen };
 }
 
-/** The look on screen: the chosen package once the hub listed it, else the built-in (named Persona). *//**
- * A still face in a circle: the package's avatar at the size it needs (its SVG, its dark one on a dark page), else the
- * built-in look on screen. With `persona` given (a card in the picker), that package's, or `fallback` when its file
- * does not load.
- */
-function useFacePersona(persona?: PersonaInfo | null) {
-  const current = usePersona();
-  return { persona: persona === undefined ? current.info : persona, current: persona === undefined };
+interface PersonaFaceProps {
+  size: number;
+  persona?: PersonaInfo | null;
+  fallback?: React.ReactNode;
+  className?: string;
 }
 
-export function PersonaAvatar({ size, persona, fallback, className }: { size: number; persona?: PersonaInfo | null; fallback?: React.ReactNode; className?: string }) {
-  const face = useFacePersona(persona);
-  return <PackagePersonaAvatar size={size} persona={face.persona} fallback={fallback} className={className} current={face.current} />;
+function PersonaFace({ size, state, persona, fallback, className }: PersonaFaceProps & { state?: PersonaState }) {
+  const current = usePersona();
+  const info = persona === undefined ? current.info : persona;
+  const placeholder = persona === undefined ? <MochiFace size={size} state={state} className={className} /> : fallback;
+  if (!info) return placeholder;
+  return (
+    <Suspense fallback={placeholder}>
+      <PackagePersonaFace size={size} state={state} persona={info} fallback={placeholder} className={className} />
+    </Suspense>
+  );
+}
+
+export function PersonaAvatar(props: PersonaFaceProps) {
+  return <PersonaFace {...props} />;
 }
 
 /**
@@ -294,7 +288,6 @@ export function PersonaAvatar({ size, persona, fallback, className }: { size: nu
  * which says the state by itself (a canvas draws an animated image's first frame). The built-in look drawn in that
  * state when the look on screen is one; `fallback` for a given package whose frames do not load.
  */
-export function PersonaDot({ size, state, persona, fallback, className }: { size: number; state: PersonaState; persona?: PersonaInfo | null; fallback?: React.ReactNode; className?: string }) {
-  const face = useFacePersona(persona);
-  return <PackagePersonaDot size={size} state={state} persona={face.persona} fallback={fallback} className={className} current={face.current} />;
+export function PersonaDot(props: PersonaFaceProps & { state: PersonaState }) {
+  return <PersonaFace {...props} />;
 }

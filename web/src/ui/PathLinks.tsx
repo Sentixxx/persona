@@ -2,7 +2,7 @@
 // the file panel at their line. Plain text (a user's message) through PathText; Markdown (an answer) through
 // rehypePathLinks, which also links a code span that is a whole path (`src/a.ts:12`).
 import { memo, useMemo, useState, type ReactNode } from "react";
-import { fileDownloadURL } from "../lib/api";
+import { href } from "../lib/router";
 import { isImagePath, resolveRef } from "../lib/files";
 import { openPanel, useReadOnlyFile, type Panel } from "../lib/panel";
 import { codePathRef, findPathRefs, splitAtRefs, uniquePaths, type PathRef } from "../lib/path-refs";
@@ -31,10 +31,11 @@ export function MachinePathLink({ mid, cwd, path, line, readOnly, title, classNa
 }) {
   const [preview, setPreview] = useState<FilePanel | null>(null);
   const resolved = resolveRef(cwd ?? "", path) || path;
+  const kind = pathStat(mid, cwd ?? "", path)?.kind;
   return (
     <>
       <a
-        href={fileDownloadURL(mid, resolved, cwd, { inline: true })}
+        href={kind === "dir" ? href({ name: "machine", mid, subview: "files", path: resolved }) : href({ name: "file-open", mid, path: resolved, cwd, inline: true })}
         title={title}
         target="_blank"
         rel="noreferrer noopener"

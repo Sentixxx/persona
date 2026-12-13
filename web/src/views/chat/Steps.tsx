@@ -2,6 +2,7 @@
 // a wake, a plain line), the compaction divider, pictures and their viewer.
 import { useState } from "react";
 import { imageURL } from "../../lib/api";
+import { SignedImg } from "../../ui/SignedImg";
 import { compactionLabel } from "../../lib/compaction";
 import { clock } from "../../lib/format";
 import { openPanel, useReadOnlyFile } from "../../lib/panel";
@@ -261,7 +262,7 @@ export function Thumb({ item, mid, sid, size = 132 }: { item: Item; mid: string;
         style={ratio < 1 ? { width: Math.round(size * 1.5 * ratio), height: Math.round(size * 1.5) } : { width: Math.round(Math.min(size * 1.6, size * ratio)), height: size }}
         aria-label={t("chat-steps.view_image")}
       >
-        <img src={src} alt="" loading="lazy" decoding="async" className="size-full object-cover" />
+        <SignedImg src={src} alt="" loading="lazy" decoding="async" className="size-full object-cover" />
       </button>
       {open && <ChatImageViewer item={item} mid={mid} sid={sid} onClose={() => setOpen(false)} />}
     </>

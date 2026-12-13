@@ -6,11 +6,13 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -291,6 +293,35 @@ func decodeBusReplyGzip(res *assistantwire.HTTPResponse, h http.Header) error {
 	return nil
 }
 
+func relayQuery(raw string) string {
+	parts := strings.Split(raw, "&")
+	kept := parts[:0]
+	for _, part := range parts {
+		key, _, _ := strings.Cut(part, "=")
+		if decoded, err := url.QueryUnescape(key); err == nil && (decoded == "token" || decoded == urlSignParam) {
+			continue
+		}
+		kept = append(kept, part)
+	}
+	return strings.Join(kept, "&")
+}
+
+func relayRequestQuery(r *http.Request) string {
+	raw := relayQuery(r.URL.RawQuery)
+	if r.Pattern != "DELETE /api/v1/assistant/tasks/{id}/skip-next" {
+		return raw
+	}
+	auth, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	values := r.URL.Query()["token"]
+	if !ok || auth == "" || len(values) != 1 || values[0] == auth || len(values[0]) != 32 {
+		return raw
+	}
+	if _, err := hex.DecodeString(values[0]); err != nil {
+		return raw
+	}
+	return raw + "&token=" + values[0]
+}
+
 func (h *Hub) relayHTTP(w http.ResponseWriter, r *http.Request, id string, send, admin bool) {
 	large := r.Body != nil && r.Body != http.NoBody && r.ContentLength >= bodyStreamMin && r.ContentLength <= relayLimit(r) && r.Method != http.MethodDelete
 	caller, direct := h.httpCaller(r.Context(), id, large)
@@ -357,7 +388,7 @@ func (h *Hub) relayHTTP(w http.ResponseWriter, r *http.Request, id string, send,
 	if p.Role == roleExtension {
 		set(assistantwire.ExtensionHeader, p.Extension)
 	}
-	req := assistantwire.HTTPRequest{Method: r.Method, Path: r.URL.EscapedPath(), Query: r.URL.RawQuery, Header: hdr, Body: body}
+	req := assistantwire.HTTPRequest{Method: r.Method, Path: r.URL.EscapedPath(), Query: relayRequestQuery(r), Header: hdr, Body: body}
 	readReply := readsBusReply(w, r)
 	// Check actual size too: an upload without a declared length may still go through http.request_streamed.
 	// Body readers always get identity bytes, independently of the app's encoding negotiation.
@@ -454,6 +485,9 @@ func (h *Hub) relayHTTP(w http.ResponseWriter, r *http.Request, id string, send,
 		if !hopHeaders[name] {
 			w.Header()[name] = v
 		}
+	}
+	if signedURLOf(r.Context()) {
+		w.Header().Set("Cache-Control", signedNoStoreHeader)
 	}
 	if res.Status >= http.StatusBadRequest && strings.HasPrefix(r.URL.Path, "/api/v1/machines/") && strings.HasSuffix(r.URL.Path, "/deploy") {
 		res.Body = localizedDeploymentError(h.requestLang(r), res.Body)
