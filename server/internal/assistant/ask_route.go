@@ -24,6 +24,7 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/screen"
 	"github.com/nwverse/persona/server/internal/sessiontree"
+	"github.com/nwverse/persona/server/internal/shellread"
 )
 
 // Asks go to the supervisor first (docs/assistant/unified-entry.md "Asks go to the supervisor first"). A card a
@@ -1544,6 +1545,8 @@ func userApproval(ix proto.Interaction) string {
 	}
 	return ""
 }
+
+func readOnlyCommand(ix proto.Interaction) bool { return shellread.PermissionCard(ix) }
 
 // permissionDecisionClass classifies a node- or Codex-originated permission card that userApproval
 // reserves for the owner (by tool action verb or owner-decision risk word) into its trusted six-class

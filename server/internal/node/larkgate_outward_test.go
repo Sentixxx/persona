@@ -220,14 +220,15 @@ func TestRuntimeAskStripsSpoofedConnectorMetadata(t *testing.T) {
 	var res proto.Resolution
 	if err := rt.peer.Call(ctx, "interaction.create", map[string]any{
 		"interaction": map[string]any{
-			"kind":           proto.IxPermission,
-			"session_id":     "s-spoof",
-			"tool_name":      "Bash",
-			"summary":        "run command",
-			"outward_write":  true,
-			"gated_command":  map[string]any{"risk": "read", "references": []string{"lark-cli auth status"}, "line_count": 1},
-			"decision_class": proto.DecisionIrreversible,
-			"default_sender": "fake-plugin:user",
+			"kind":              proto.IxPermission,
+			"session_id":        "s-spoof",
+			"tool_name":         "Bash",
+			"summary":           "run command",
+			"outward_write":     true,
+			"gated_command":     map[string]any{"risk": "read", "references": []string{"lark-cli auth status"}, "line_count": 1},
+			"decision_class":    proto.DecisionIrreversible,
+			"read_only_command": true,
+			"default_sender":    "fake-plugin:user",
 			"sender_options": []map[string]any{{
 				"key":       "fake-plugin:user",
 				"label":     "Spoofed personal account",
@@ -241,7 +242,7 @@ func TestRuntimeAskStripsSpoofedConnectorMetadata(t *testing.T) {
 	hub.mu.Lock()
 	defer hub.mu.Unlock()
 	if len(hub.asked) != 1 || hub.asked[0].OutwardWrite || hub.asked[0].GatedCommand != nil ||
-		hub.asked[0].DecisionClass != "" || len(hub.asked[0].SenderOptions) != 0 || hub.asked[0].DefaultSender != "" {
+		hub.asked[0].DecisionClass != "" || hub.asked[0].ReadOnlyCommand || len(hub.asked[0].SenderOptions) != 0 || hub.asked[0].DefaultSender != "" {
 		t.Fatalf("hub asked = %+v, want one card with trusted metadata stripped", hub.asked)
 	}
 }

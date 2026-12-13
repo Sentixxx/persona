@@ -27,6 +27,7 @@ vi.hoisted(() => {
   };
 });
 
+import * as ops from "../../lib/ops";
 import { PendingCards } from "./Interactions";
 import { cutBelow } from "./card-cut";
 import { getState, reset, upsertSession } from "../../lib/store";
@@ -67,12 +68,42 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   act(() => root.unmount());
   host.remove();
   reset();
 });
 
 describe("a waiting card cut off below the dock's box", () => {
+  it("allows a compound command in one click only after the manager proves it read-only", async () => {
+    const apiOpSpy = vi.spyOn(ops, "apiOp").mockResolvedValue({});
+    // The re-test's inspection with its errors discarded: this page alone cannot read the redirection.
+    const command = `find ~/persona-test-hub -maxdepth 3 -not -path '*/.*' 2>/dev/null | sort | head -100; echo "---"; du -sh ~/persona-test-hub/* 2>/dev/null`;
+    const ix: Interaction = { ...permission, id: "inspection", tool_input: { command, description: "List the files" } };
+    draw([ix]);
+    const el = card(ix.id);
+    const button = (label: string) => [...el.querySelectorAll<HTMLButtonElement>("[data-card-actions] button")].find((b) => b.textContent === label);
+    act(() => button(t("chat-interactions.allow"))!.click());
+    expect(button(t("approval-impact.confirm"))).toBeDefined();
+    expect(apiOpSpy).not.toHaveBeenCalled();
+
+    draw([{ ...ix, read_only_command: true }]);
+    expect(el.textContent).not.toContain(t("approval-impact.unknown"));
+    await act(async () => { button(t("chat-interactions.allow"))!.click(); });
+    expect(button(t("approval-impact.confirm"))).toBeUndefined();
+    expect(apiOpSpy).toHaveBeenCalledTimes(1);
+    expect(apiOpSpy).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ json: { allow: true } }));
+  });
+
+  it("keeps the second confirmation for a destructive command", () => {
+    draw([{ ...permission, id: "destructive", tool_input: { command: "du -sh build; rm -rf build" } }]);
+    const el = card("destructive");
+    const button = (label: string) => [...el.querySelectorAll<HTMLButtonElement>("[data-card-actions] button")].find((b) => b.textContent === label);
+    act(() => button(t("chat-interactions.allow"))!.click());
+    expect(button(t("approval-impact.confirm"))).toBeDefined();
+    expect(el.textContent).toContain(t("approval-impact.unknown"));
+  });
+
   it("is told apart from one in view or above it", () => {
     expect(cutBelow(false, { top: 720 }, 700)).toBe(true);
     expect(cutBelow(true, { top: 680 }, 700)).toBe(false);

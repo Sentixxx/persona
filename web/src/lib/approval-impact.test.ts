@@ -113,3 +113,56 @@ describe("the effect of a tool approval", () => {
     }
   });
 });
+
+describe("commands the manager proved read-only", () => {
+  // An Agent's inspection, exactly as run in a re-test: a pipeline and a sequence of reads.
+  const inspection = `find ~/persona-test-hub -maxdepth 3 -not -path '*/.*' | sort | head -100; echo "---"; du -sh ~/persona-test-hub/*`;
+  const proven = (tool_input: Record<string, unknown>, tool_name = "Bash"): Interaction => ({ ...card("Bash"), tool_name, tool_input, read_only_command: true });
+
+  it.each([
+    ["Claude Code", proven({ command: inspection, description: "List the files" })],
+    ["Codex app-server", proven({ command: inspection })],
+    ["Codex screen", proven({ title: "Would you like to run the following command?", command: inspection, detail: "" })],
+    ["Codex exec_command", proven({ cmd: inspection, workdir: "/home/example" }, "exec_command")],
+    ["a shell argv", proven({ command: ["bash", "-lc", inspection] }, "shell")],
+  ])("allows %s's proven read-only command in one step on the card", (_, ix) => {
+    expect(approvalImpact(ix, true)).toBeNull();
+  });
+
+  it("settles what this page cannot read", () => {
+    const ix = proven({ command: "find . -type f 2>/dev/null | sort | head -20 && wc -l < notes.txt" });
+    const unread = { ...ix, read_only_command: undefined };
+    expect(approvalImpact(ix, true)).toBeNull();
+    expect(approvalImpact(ix)).toBe("unknown");
+    expect(approvalImpact(unread, true)).toBe("unknown");
+  });
+
+  it("keeps every other command on its path: the manager never marks these", () => {
+    for (const [command, confirmation] of [
+      ["find . -delete", "unknown"],
+      ["find . -exec rm {} \\;", "unknown"],
+      ["ls > out.txt", "unknown"],
+      ["cat a | tee b", "unknown"],
+      ["sort -o f x", "unknown"],
+      ["echo $(rm -rf x)", "unknown"],
+      ["du -sh x; rm y", "unknown"],
+      ["PATH=/tmp/x ls", "unknown"],
+      ["bash -c 'ls'", "unknown"],
+      ["ls | xargs rm", "unknown"],
+    ] as const) {
+      const ix: Interaction = { ...card("Bash"), tool_input: { command } };
+      expect(approvalImpact(ix, true), command).toBe(confirmation);
+    }
+  });
+
+  it("ignores the mark where it does not apply or this page reads an effect", () => {
+    const gated: Interaction = { ...proven({ command: "ls" }), gated_command: { risk: "unknown", script: true, references: [], line_count: 1 } };
+    expect(approvalImpact(gated, true)).toBe("unknown");
+    expect(approvalImpact({ ...card("Bash"), tool_name: "Write", tool_input: { file_path: "//server/share/file.txt" }, read_only_command: true }, true)).toBe("unknown");
+    const removes = proven({ command: "du -sh x; rm y" });
+    expect(approvalImpact(removes, true)).toBe("unknown");
+    const pushes = proven({ command: "git push origin main" });
+    expect(approvalImpact(pushes)).toBe("push");
+    expect(approvalImpact(pushes, true)).toBe("push");
+  });
+});

@@ -49,7 +49,7 @@ func StripNodeOwnedFields(ix proto.Interaction) proto.Interaction {
 	if ix.Kind != proto.IxPermission {
 		ix.GatedCommand = nil
 	}
-	ix.DecisionClass = ""
+	ix.DecisionClass, ix.ReadOnlyCommand = "", false
 	ix.SenderOptions, ix.DefaultSender = nil, ""
 	return ix
 }
