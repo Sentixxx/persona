@@ -3,6 +3,7 @@ package node
 import (
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/herdrcore"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -56,5 +57,72 @@ func TestLinkHostChildren(t *testing.T) {
 		if got[id] != parent {
 			t.Errorf("%s parent_agent_id = %q, want %q", id, got[id], parent)
 		}
+	}
+}
+
+// A pane no listed ancestor pane claims falls back to the session its starter declared: a lead with no terminal in the
+// host (one in classic herdr) names its own session. The pane parent wins, a declared parent must be listed and other
+// than the pane's own session, a declared loop links one side only, and an Orca pane's declaration is ignored.
+func TestLinkHostChildrenDeclaredParent(t *testing.T) {
+	pane := func(id string) string { return host.PaneRef{Kind: host.HerdrCore, ID: id}.String() }
+	list := []proto.Session{
+		{SessionID: "lead", PaneID: "wA:p1"}, // a classic herdr pane: no herdr-core terminal to be a parent
+		{SessionID: "worker", PaneID: pane("t2")},
+		{SessionID: "hc-lead", PaneID: pane("t3")},
+		{SessionID: "both", PaneID: pane("t4")},
+		{SessionID: "gone", PaneID: pane("t5")},
+		{SessionID: "self", PaneID: pane("t6")},
+		{SessionID: "loop-a", PaneID: pane("t7")},
+		{SessionID: "loop-b", PaneID: pane("t8")},
+		{SessionID: "orca", PaneID: host.PaneRef{Kind: host.Orca, ID: "t9"}.String()},
+		{SessionID: "grandchild", PaneID: pane("t10")},
+		{SessionID: "lead", PaneID: pane("t11")}, // the same id listed twice: still its own session
+		{SessionID: "tree-child", PaneID: pane("t12"), ParentSessionID: "worker"},
+		{SessionID: "asking", PaneID: pane("t13")},
+	}
+	list[len(list)-1].SetAskingParentSessionID("worker")
+	agents := map[string]host.Agent{
+		"lead":       {PaneID: "wA:p1"},
+		"worker":     {PaneID: pane("t2"), ParentSessionID: "lead"},
+		"hc-lead":    {PaneID: pane("t3")},
+		"both":       {PaneID: pane("t4"), ParentPaneID: pane("t3"), ParentSessionID: "lead"},
+		"gone":       {PaneID: pane("t5"), ParentSessionID: "not-listed"},
+		"self":       {PaneID: pane("t6"), ParentSessionID: "self"},
+		"loop-a":     {PaneID: pane("t7"), ParentSessionID: "loop-b"},
+		"loop-b":     {PaneID: pane("t8"), ParentSessionID: "loop-a"},
+		"orca":       {PaneID: host.PaneRef{Kind: host.Orca, ID: "t9"}.String(), ParentSessionID: "lead"},
+		"grandchild": {PaneID: pane("t10"), ParentSessionID: "worker"},
+		"tree-child": {PaneID: pane("t12"), ParentSessionID: "lead"},
+		"asking":     {PaneID: pane("t13"), ParentSessionID: "lead"},
+	}
+	agents["lead"] = host.Agent{PaneID: pane("t11"), ParentSessionID: "lead"}
+	linkHostChildren(list, agents)
+	got := map[string]string{}
+	for i := range list {
+		got[list[i].SessionID] = list[i].ParentAgentID()
+	}
+	want := map[string]string{"lead": "", "worker": "lead", "hc-lead": "", "both": "hc-lead", "gone": "", "self": "",
+		"loop-a": "loop-b", "loop-b": "", "orca": "", "grandchild": "worker",
+		"tree-child": "", "asking": ""}
+	for id, parent := range want {
+		if got[id] != parent {
+			t.Errorf("%s parent_agent_id = %q, want %q", id, got[id], parent)
+		}
+	}
+	for i := range list {
+		if list[i].ParentAgentID() != "" && !list[i].AgentIntroduced() {
+			t.Errorf("%s linked under %q but not agent-introduced", list[i].SessionID, list[i].ParentAgentID())
+		}
+	}
+}
+
+// fromTerminal reads the declared parent session from the terminal's persona.parent_session label.
+func TestFromTerminalDeclaredParentSession(t *testing.T) {
+	tm := herdrcore.Terminal{Address: "t2", Labels: map[string]string{hcParentSessionLabel: " lead-session "}}
+	if a := fromTerminal(tm); a.ParentSessionID != "lead-session" || a.ParentPaneID != "" {
+		t.Fatalf("fromTerminal = parent session %q, parent pane %q", a.ParentSessionID, a.ParentPaneID)
+	}
+	if a := fromTerminal(herdrcore.Terminal{Address: "t3"}); a.ParentSessionID != "" {
+		t.Fatalf("unlabelled terminal declared parent session %q", a.ParentSessionID)
 	}
 }

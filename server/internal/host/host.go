@@ -403,6 +403,11 @@ type Agent struct {
 	// it dispatched) reports it: the node draws the session under its parent's while both are listed (linkHostChildren
 	// for a side, linkOrcaWorkers for an Orca worker, which is its coordinator's child).
 	ParentPaneID string
+	// ParentSessionID is the session the pane's starter declared as its parent, "" when none: a herdr-core terminal's
+	// persona.parent_session label, which a lead with no terminal of the host's own (one in classic herdr, Orca, or
+	// any other engine) sets when it starts a worker there. linkHostChildren falls back to it when ParentPaneID links
+	// nothing.
+	ParentSessionID string
 	// TabID, WorkspaceID: the host's slot and space ids.
 	TabID       string
 	WorkspaceID string

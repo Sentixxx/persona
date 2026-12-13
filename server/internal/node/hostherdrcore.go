@@ -52,6 +52,9 @@ const (
 	herdrSpaceLabel = "herdr.space"
 	herdrTabLabel   = "herdr.tab"
 	herdrWhereLabel = "where"
+	// hcParentSessionLabel names the session that started a terminal when hc cannot (host.Agent.ParentSessionID): a
+	// lead outside herdr-core has no terminal for hc run to make the parent.
+	hcParentSessionLabel = "persona.parent_session"
 )
 
 // dirSpace prefixes the space of a terminal the Herdr app does not place (started with hc run): its directory.
@@ -407,6 +410,7 @@ func fromTerminal(t herdrcore.Terminal) host.Agent {
 		Name: t.Name, Cwd: t.Cwd, PaneID: host.PaneRef{Kind: host.HerdrCore, ID: t.Address}.String(),
 		WorkspaceID: t.Labels[herdrSpaceLabel], TabID: t.Labels[herdrTabLabel],
 		Title: stripSpinner(t.Title), RawTitle: t.Title,
+		ParentSessionID: strings.TrimSpace(t.Labels[hcParentSessionLabel]),
 	}
 	if t.Parent != "" {
 		a.ParentPaneID = host.PaneRef{Kind: host.HerdrCore, ID: t.Parent}.String()
