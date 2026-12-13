@@ -47,6 +47,7 @@
   "tray_empty_progress": "進行中のものはありません",
   "plan_waiting": "開始を待っています",
   "progress_count": "{value}/{total}",
+  "progress_done": "{value}/{total} 完了",
   "progress_stopped": "止まったまま未完了",
   "progress_stopped_reason": "止まったまま未完了 · {reason}",
   "progress_pr": "PR #{number}",

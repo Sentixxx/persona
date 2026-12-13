@@ -4,11 +4,26 @@ import { reviewState } from "../../lib/supervision";
 import type { Todo } from "../../lib/todos";
 import { workflowCounts } from "../../lib/workflows";
 
-export function TaskActivityDetail({ activity, detail, pr, original, todo }: { activity?: BackgroundWork; detail?: string; pr?: string; original?: React.ReactNode; todo?: Todo }) {
+type StepLine = { count: string; title: string };
+
+export function TaskActivityDetail({ activity, detail, step, pr, original, todo }: { activity?: BackgroundWork; detail?: string; step?: StepLine; pr?: string; original?: React.ReactNode; todo?: Todo }) {
+  const workflow = Boolean(activity?.workflow && activity.workflows);
   return <>
-    {original || <BackgroundWorkDetail activity={activity} detail={detail} pr={pr} />}
+    {original || (step && <StepDetail step={step} detail={workflow ? undefined : detail} pr={workflow ? undefined : pr} />)}
+    {!original && (!step || workflow) && <BackgroundWorkDetail activity={activity} detail={detail} pr={pr} />}
     {todo && <NextCheck todo={todo} />}
   </>;
+}
+
+function StepDetail({ step, detail, pr }: { step: StepLine; detail?: string; pr?: string }) {
+  const rest = [detail?.trim() === step.title ? undefined : detail, pr].filter(Boolean).join(" · ").replace(/\s+/g, " ");
+  return (
+    <div data-step-line className="flex min-w-0 text-xs text-ink-2" title={[step.count, step.title, rest].filter(Boolean).join(" · ")}>
+      <span className="shrink-0 whitespace-pre tabular-nums">{`${step.count} · `}</span>
+      <span data-step-title className="min-w-0 truncate">{step.title}</span>
+      {rest && <span className="max-w-[45%] shrink-0 overflow-hidden text-ellipsis whitespace-pre">{` · ${rest}`}</span>}
+    </div>
+  );
 }
 
 function NextCheck({ todo }: { todo: Todo }) {

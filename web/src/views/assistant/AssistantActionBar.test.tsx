@@ -639,6 +639,28 @@ describe("Assistant Needs you / In progress trays", () => {
     expect(trays()).not.toContain("Demo agent");
   });
 
+  it("names the current checklist item once and keeps a reported step distinct from completed items", () => {
+    const current = "Verify and merge";
+    act(() => {
+      upsertSession({ ...getSession("demo", "worker")!, plan: { done: 1, total: 5, current } });
+      putTodo({ ...todo, supervision: { supervisor: conversation } });
+      entry("running").click();
+    });
+    const row = host.querySelector("[data-task-slot]")!;
+    const count = t("assistant-tasks.progress_done", { value: 1, total: 5 });
+    expect(row.textContent).toContain(`${count} · ${current} · PR #42`);
+    expect(row.textContent?.split(current)).toHaveLength(2);
+    expect(row.querySelector("[role=progressbar]")?.getAttribute("aria-valuetext")).toBe(count);
+    act(() => putTodo({ ...todo, supervision: { supervisor: conversation, progress: { kind: "progress", text: "Run checks", line: "Running a command", at } } }));
+    expect(row.querySelector("[data-step-title]")?.textContent).toBe(current);
+    expect(row.querySelector("[data-step-line]")?.getAttribute("title")).toBe(`${count} · ${current} · Running a command · PR #42`);
+    act(() => putTodo(todo));
+    expect(row.textContent).toContain("Run the checks");
+    expect(row.textContent).not.toContain(current);
+    expect(row.textContent).not.toContain(count);
+    expect(row.querySelector("[role=progressbar]")?.getAttribute("aria-valuenow")).toBe("2");
+  });
+
   it("wraps the Agent's words in In progress details without opening the task (#25011)", () => {
     const text = "Checking packages\nComparing the generated snapshots against the release baseline";
     const update = (words: string) => act(() => putTodo({

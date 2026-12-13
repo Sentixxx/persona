@@ -189,6 +189,8 @@ export function ProgressTaskRow({ card, conversation, activity, countsOpen, supe
   const review = latestReview(todo?.supervision);
   const progress = todo?.supervision?.progress;
   const progressText = progressLine(todo?.supervision);
+  const checklist = meter && !progress?.steps;
+  const count = meter && t(checklist ? "assistant-tasks.progress_done" : "assistant-tasks.progress_count", meter);
   const resultReady = finished || inFinished || reviewing || (!liveWork && todo && task && awaitsReview(todo, task.status));
   const explicitConclusion = resultReady
     ? (review?.verdict === "accepted" && review.note?.trim())
@@ -214,9 +216,12 @@ export function ProgressTaskRow({ card, conversation, activity, countsOpen, supe
     && statusDetail == null && (progressText != null ? !progress?.line?.trim() : ask == null);
   const lineNamesPR = inFinished && pr && prNumber && detail && lineNamesPullRequest(detail, pr, prNumber);
   const prLabel = prNumber && !lineNamesPR ? t("assistant-tasks.progress_pr", { number: prNumber }) : undefined;
-  const original = useRowOriginal(showOriginal && detail ? [detail, prLabel].filter(Boolean).join(" · ") : undefined);
+  const current = inProgress && checklist && active && !blocked && !resultReady && !reporting && !waits && todo?.wait == null
+    ? task?.lead?.plan?.current?.trim() : undefined;
+  const step = current && count ? { count, title: current } : undefined;
+  const original = useRowOriginal(showOriginal && detail ? [step?.count, current && detail.trim() !== current ? current : undefined, detail, prLabel].filter(Boolean).join(" · ") : undefined);
   const sourceTodo = todo && taskSourceId(todo, conversation) ? todo : undefined;
-  const subtitle = !reporting && (todo?.wait == null || liveWork) && <Suspense fallback={null}><TaskActivityDetail activity={liveWork} detail={detail} pr={prLabel} original={original.words} todo={todo?.wait == null && active && todo?.supervision?.parked?.waiting_on === "date" ? todo : undefined} /></Suspense>;
+  const subtitle = !reporting && (todo?.wait == null || liveWork) && <Suspense fallback={null}><TaskActivityDetail activity={liveWork} detail={detail} step={step} pr={prLabel} original={original.words} todo={todo?.wait == null && active && todo?.supervision?.parked?.waiting_on === "date" ? todo : undefined} /></Suspense>;
   const row = (
     <button type="button" data-task-slot={card.id} data-counts-open={countsOpen ? "true" : "false"} disabled={!todo && !card.plan_id} onClick={(event) => {
       if (original.words && (event.target as HTMLElement).closest("[data-row-original-text]") && window.getSelection()?.toString()) return;
@@ -238,7 +243,7 @@ export function ProgressTaskRow({ card, conversation, activity, countsOpen, supe
           <Suspense fallback={null}><TaskSourceLabel todo={sourceTodo} conversation={conversation} className={SOURCE_NARROW} /></Suspense>
           <div className="min-w-0 flex-1">{subtitle}</div>
         </div> : subtitle}
-        {!finished && state !== "cancelled" && meter && <TaskProgressMeter value={meter.value} total={meter.total} blocked={blocked} title={title} />}
+        {!finished && state !== "cancelled" && meter && count && <TaskProgressMeter {...meter} label={count} labelled={!step} blocked={blocked} title={title} />}
       </div>
       {/* the status in its own right-aligned column (the rows' states scan down it), then the row's end: › where it opens
           something, ✓ once finished, ⓘ for a usage limit (#5569) */}
@@ -264,14 +269,13 @@ export function ProgressTaskRow({ card, conversation, activity, countsOpen, supe
 }
 
 /** An honest count meter with a readable value and a larger hover target on its task row. */
-function TaskProgressMeter({ value, total, blocked, title }: { value: number; total: number; blocked: boolean | undefined; title: string }) {
-  const label = t("assistant-tasks.progress_count", { value, total });
+function TaskProgressMeter({ value, total, label, labelled, blocked, title }: { value: number; total: number; label: string; labelled: boolean; blocked: boolean | undefined; title: string }) {
   return (
     <div className="mt-1.5 flex items-center gap-2" title={label}>
       <div role="progressbar" aria-label={title} aria-valuemin={0} aria-valuemax={total} aria-valuenow={value} aria-valuetext={label} className="task-count-meter min-w-0 flex-1 overflow-hidden rounded-full bg-field">
         <span className={cx("block h-full origin-left rounded-full", blocked ? "bg-orange" : "bg-accent")} style={{ width: `${value / total * 100}%` }} />
       </div>
-      <span className="shrink-0 text-xs text-ink-2 tabular-nums">{label}</span>
+      {labelled && <span className="shrink-0 text-xs text-ink-2 tabular-nums">{label}</span>}
     </div>
   );
 }

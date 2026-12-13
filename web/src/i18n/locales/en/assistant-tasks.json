@@ -48,6 +48,7 @@
   "tray_empty_progress": "Nothing in progress",
   "plan_waiting": "Waiting for your Start",
   "progress_count": "{value}/{total}",
+  "progress_done": "{value}/{total} done",
   "progress_stopped": "Stopped, not done yet",
   "progress_stopped_reason": "Stopped, not done yet · {reason}",
   "progress_pr": "PR #{number}",

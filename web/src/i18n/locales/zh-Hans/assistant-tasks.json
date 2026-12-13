@@ -47,6 +47,7 @@
   "tray_empty_progress": "暂无进行中的任务",
   "plan_waiting": "等待你点击开始",
   "progress_count": "{value}/{total}",
+  "progress_done": "已完成 {value}/{total}",
   "progress_stopped": "已停止，尚未完成",
   "progress_stopped_reason": "已停止，尚未完成 · {reason}",
   "progress_pr": "PR #{number}",
