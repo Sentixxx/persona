@@ -176,10 +176,11 @@ type Registry struct {
 	PlanCandidates func(context.Context, *Manifest, string) []*Manifest
 	PlanGuard      func(context.Context, []*Preview) (func(), error)
 	// BoundSecrets names the secrets of p that hold only for its configuration old, so changing it to next deletes
-	// them (the built-in voice extension's key goes with its service's address, docs/extensions/extensions.md "Built-in voice extension").
+	// them (for example a direct usage source's read key).
 	// Both are the configurations with the schema's defaults. SetConfig deletes them before it saves next, in the same
 	// operation SetSecret runs in, so a secret never pairs with a configuration it was not set for. Nil: none.
-	BoundSecrets func(p *Extension, old, next json.RawMessage) []string
+	BoundSecrets  func(p *Extension, old, next json.RawMessage) []string
+	SecretOrigins func(p *Extension, config json.RawMessage) map[string]string
 	// SecretNeeds says why secret name of p may not be set under its configuration config (with the defaults), nil
 	// when it may: SetSecret asks it in the same operation SetConfig runs in. Nil: any may.
 	SecretNeeds func(p *Extension, name string, config json.RawMessage) error

@@ -578,10 +578,8 @@ func (h *Manager) attachExtensions(ctx context.Context) {
 	reg.CanEnable = h.canEnableExtension // the inbox's rules (extension_inbox.go)
 	reg.PlanCandidates = h.extensionPlanCandidates
 	reg.PlanGuard = h.guardExtensionPlan
-	// The voice extension's key goes with its address (voice_extension.go).
-	reg.BoundSecrets = func(p *extension.Extension, old, next json.RawMessage) []string {
-		return append(ps.voiceKeyFollowsURL(p, old, next), directUsageKeysToClear(p, old, next)...)
-	}
+	reg.BoundSecrets = directUsageKeysToClear
+	reg.SecretOrigins = ps.voiceSecretOrigins
 	reg.SecretNeeds = func(p *extension.Extension, name string, config json.RawMessage) error {
 		if err := ps.voiceKeyNeedsURL(p, name, config); err != nil {
 			return err

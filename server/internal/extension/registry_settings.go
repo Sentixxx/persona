@@ -279,6 +279,9 @@ func (r *Registry) saveConfig(ctx context.Context, id string, raw json.RawMessag
 		mutation.changed(Change{ID: id, Kind: "config"})
 		return cleared, nil
 	}
+	if err := r.bindLegacySecrets(ctx, p, prepared.raw); err != nil {
+		return finish(err)
+	}
 	boundCleared, clearErr := r.clearBound(ctx, p, prepared.raw)
 	cleared = slices.Clone(boundCleared)
 	if clearErr != nil {
@@ -310,6 +313,78 @@ func (r *Registry) saveConfig(ctx context.Context, id string, raw json.RawMessag
 	p.Record.UpdatedAt = revision
 	r.mu.Unlock()
 	return finish(nil)
+}
+
+const originSealPrefix = "origin-v1:"
+
+func (r *Registry) secretOrigins(p *Extension, config json.RawMessage) map[string]string {
+	if r.SecretOrigins == nil {
+		return nil
+	}
+	return r.SecretOrigins(p, config)
+}
+
+func (r *Registry) sealForOrigin(origin, value string) (string, error) {
+	sealed, err := r.seal.Seal(origin + "\x00" + value)
+	if err != nil {
+		return "", err
+	}
+	return originSealPrefix + sealed, nil
+}
+
+func (r *Registry) openForOrigin(origin, sealed string) (string, bool, error) {
+	if origin == "" || r.seal == nil {
+		return "", false, nil
+	}
+	plain, err := r.seal.Open(strings.TrimPrefix(sealed, originSealPrefix))
+	if err != nil {
+		return "", false, err
+	}
+	saved, value, ok := strings.Cut(plain, "\x00")
+	if !ok || saved != origin {
+		return "", false, nil
+	}
+	return value, true, nil
+}
+
+func (r *Registry) bindLegacySecrets(ctx context.Context, p *Extension, next json.RawMessage) error {
+	if r.store == nil || r.SecretOrigins == nil {
+		return nil
+	}
+	before := r.secretOrigins(p, r.Config(p))
+	if len(before) == 0 {
+		return nil
+	}
+	after := r.secretOrigins(p, p.Schema.Effective(next))
+	var stored map[string]string
+	for name, origin := range before {
+		if origin == after[name] {
+			continue
+		}
+		if stored == nil {
+			var err error
+			stored, err = r.store.ExtensionSecrets(ctx, p.Record.StorageKey())
+			if err != nil {
+				return ErrSecretNotCleared
+			}
+		}
+		sealed, exists := stored[name]
+		if !exists || strings.HasPrefix(sealed, originSealPrefix) {
+			continue
+		}
+		if origin == "" || r.seal == nil {
+			return ErrSecretNotCleared
+		}
+		value, err := r.seal.Open(sealed)
+		if err != nil {
+			return ErrSecretNotCleared
+		}
+		bound, err := r.sealForOrigin(origin, value)
+		if err != nil || r.store.PutExtensionSecret(ctx, p.Record.StorageKey(), name, bound) != nil {
+			return ErrSecretNotCleared
+		}
+	}
+	return nil
 }
 
 // clearBound deletes the secrets of p that configuration next unbinds (BoundSecrets), whether or not they are
@@ -451,7 +526,15 @@ func (r *Registry) setSecret(ctx context.Context, id, name, value, actor string,
 	if err := r.ensureRow(ctx, p); err != nil {
 		return err
 	}
-	sealed, err := r.seal.Seal(value)
+	var sealed string
+	if origin, bound := r.secretOrigins(p, r.Config(p))[name]; bound {
+		if origin == "" {
+			return ErrSettingsMoved
+		}
+		sealed, err = r.sealForOrigin(origin, value)
+	} else {
+		sealed, err = r.seal.Seal(value)
+	}
 	if err != nil {
 		return err
 	}
@@ -524,6 +607,15 @@ func (r *Registry) Secrets(ctx context.Context, id string) (map[string]string, e
 	if p == nil {
 		return nil, nil
 	}
+	out, err := r.secretsForConfig(ctx, p, r.Config(p))
+	if err == nil && p.Record.Source != SourceDev {
+		r.noteReferences(id, out)
+	}
+	return out, err
+}
+
+func (r *Registry) secretsForConfig(ctx context.Context, p *Extension, config json.RawMessage) (map[string]string, error) {
+	id := p.Record.ID
 	allowed := activeSecretNames(p, p.Record.Config)
 	r.mu.Lock()
 	dev, isDev := r.devSecrets[id]
@@ -545,17 +637,29 @@ func (r *Registry) Secrets(ctx context.Context, id string) (map[string]string, e
 		return nil, err
 	}
 	out := make(map[string]string, len(sealed))
+	origins := r.secretOrigins(p, config)
 	for name, s := range sealed {
 		if !allowed[name] {
 			continue
 		}
-		plain, err := r.seal.Open(s)
+		var plain string
+		if strings.HasPrefix(s, originSealPrefix) {
+			var matched bool
+			plain, matched, err = r.openForOrigin(origins[name], s)
+			if err == nil && !matched {
+				continue
+			}
+		} else {
+			if origin, bound := origins[name]; bound && (origin == "" || origin != r.secretOrigins(p, r.Config(p))[name]) {
+				continue
+			}
+			plain, err = r.seal.Open(s)
+		}
 		if err != nil {
 			return nil, i18n.Err("extension-status.secret_decrypt", i18n.Args{"id": id, "name": name})
 		}
 		out[name] = plain
 	}
-	r.noteReferences(id, out)
 	return out, nil
 }
 
@@ -586,7 +690,12 @@ func (r *Registry) SecretsSet(ctx context.Context, p *Extension) map[string]bool
 		return out
 	}
 	for name := range names {
-		_, out[name] = sealed[name]
+		value, exists := sealed[name]
+		if strings.HasPrefix(value, originSealPrefix) {
+			origin := r.secretOrigins(p, r.Config(p))[name]
+			_, exists, _ = r.openForOrigin(origin, value)
+		}
+		out[name] = exists
 	}
 	return out
 }
@@ -626,7 +735,7 @@ func (r *Registry) checkConfigSettings(ctx context.Context, p *Extension, prepar
 	if !p.Manifest.SettingsCheck || r.SettingsCheck == nil {
 		return checked, nil
 	}
-	secrets, err := r.Secrets(ctx, p.Record.ID)
+	secrets, err := r.secretsForConfig(ctx, p, p.Schema.Effective(prepared.raw))
 	if err != nil {
 		return nil, err
 	}

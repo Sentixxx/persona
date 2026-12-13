@@ -40,7 +40,6 @@ const voiceTTSSecretKey = "tts_key"
 // upstreams are hub.json's only: key_command runs a command on the hub's machine. The form's upstream declares the
 // function tools on its own (the extension's Provider.Tools unset, #1420).
 const voiceBaseProperties = `
-    "url": {"type": "string", "title": "服务地址", "description": "GPT-Live 兼容的会话地址，wss://<主机>/v1/live；ws:// 只用于内网，Key 会明文传输。换了主机，设置的 Key 会被清掉", "pattern": "^wss?://[^/?#\\s]+"},
     "name": {"type": "string", "title": "名字", "description": "有几个服务时显示在模型名后面", "default": "GPT-Live"},
     "dialect": {"type": "string", "title": "协议", "oneOf": [{"const": "live", "title": "GPT-Live"}, {"const": "codex", "title": "Codex（gpt-live-1-codex）"}, {"const": "realtime", "title": "OpenAI Realtime（gpt-realtime）"}], "default": "live"},
     "models": {"type": "array", "title": "模型", "description": "不填时读服务自己的模型列表", "items": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"}, "uniqueItems": true},
@@ -56,6 +55,12 @@ const voiceBaseProperties = `
 func voiceConfigSchema() json.RawMessage {
 	t := func(key string) string { return i18n.T(i18n.En, "hub-voice_extension.manifest_"+key) }
 	type field = map[string]any
+	serviceURL, _ := json.Marshal(field{
+		"type":        "string",
+		"title":       t("url_title"),
+		"description": t("url_description"),
+		"pattern":     `^wss?://[^/?#\s]+`,
+	})
 	ttsURL, _ := json.Marshal(field{
 		"type":        "string",
 		"title":       t("tts_url_title"),
@@ -82,7 +87,7 @@ func voiceConfigSchema() json.RawMessage {
 		"minimum":     8000,
 		"maximum":     48000,
 	})
-	return json.RawMessage(`{"type":"object","properties":{` + voiceBaseProperties +
+	return json.RawMessage(`{"type":"object","properties":{"url":` + string(serviceURL) + `,` + voiceBaseProperties +
 		`,"tts_url":` + string(ttsURL) +
 		`,"tts_model":` + string(ttsModel) +
 		`,"tts_default_voice":` + string(ttsDefaultVoice) +
@@ -97,12 +102,14 @@ func voiceTranslations() extension.Translations {
 		t := func(key string) string { return i18n.T(l, "hub-voice_extension.manifest_"+key) }
 		out[l] = &extension.Translation{
 			Configuration: map[string]*extension.FieldText{
+				"url":               {Title: t("url_title"), Description: t("url_description")},
 				"tts_url":           {Title: t("tts_url_title"), Description: t("tts_url_description")},
 				"tts_model":         {Title: t("tts_model_title"), Description: t("tts_model_description")},
 				"tts_default_voice": {Title: t("tts_default_voice_title"), Description: t("tts_default_voice_description")},
 				"tts_sample_rate":   {Title: t("tts_sample_rate_title"), Description: t("tts_sample_rate_description")},
 			},
 			Secrets: map[string]*extension.SecretText{
+				voiceSecretKey:    {Title: "API Key", Description: t("key_description")},
 				voiceTTSSecretKey: {Title: t("tts_key_title"), Description: t("tts_key_description")},
 			},
 		}
@@ -129,7 +136,7 @@ func voiceManifest(h *Manager, voice builtinext.Voice, id, name string) *extensi
 		Contributes:   map[string]json.RawMessage{"voice": items, transcriptionPoint: transcription},
 		Configuration: voiceConfigSchema(),
 		Secrets: []extension.SecretSpec{
-			{Name: voiceSecretKey, Title: "API Key", Description: "作为 Authorization: Bearer 发给服务；只发给上面的服务地址，换了主机要重新填"},
+			{Name: voiceSecretKey, Title: "API Key", Description: t("key_description")},
 			{Name: voiceTTSSecretKey, Title: t("tts_key_title"), Description: t("tts_key_description")},
 		}}
 }
@@ -215,8 +222,8 @@ func voiceModule() (modapi.ExtensionModule, bool) {
 
 // isVoiceProvider says whether p provides the voice extension the host keeps its guarantees for: the built-in, or the
 // official package of its id (approvedModuleProvider), which the owner may have upgraded the built-in to or installed
-// fresh in a build without it. Its key follows its address (voiceKeyFollowsURL) as the built-in's does. A local upload
-// or a private market's package of the id never is. Called by the registry's BoundSecrets and SecretNeeds outside its
+// fresh in a build without it. Its key follows its address (voiceSecretOrigins) as the built-in's does. A local upload
+// or a private market's package of the id never is. Called by the registry's SecretOrigins and SecretNeeds outside its
 // lock: the markets' lock it may take never waits for the registry's.
 func (ps *extensions) isVoiceProvider(p *extension.Extension) bool {
 	if p == nil {
@@ -380,22 +387,13 @@ func (ps *extensions) voiceView(ctx context.Context, p *extension.Extension, v *
 	}
 }
 
-// voiceKeyFollowsURL keeps each secret bound to the address it was set for (the registry's BoundSecrets,
-// docs/assistant/voice.md "Manifest"): a configuration that moves url or tts_url to another origin (scheme, host, port)
-// deletes its bound key before saving, whoever saves it, in the same registry operation a key is set in, so neither key
-// is ever sent as a Bearer to a host it was not given for.
-func (ps *extensions) voiceKeyFollowsURL(p *extension.Extension, old, next json.RawMessage) []string {
-	if !ps.isVoiceProvider(p) {
+func (ps *extensions) voiceSecretOrigins(p *extension.Extension, config json.RawMessage) map[string]string {
+	if p.Record.ID != voiceExtensionID && !ps.isVoice(p) || !ps.isVoiceProvider(p) {
 		return nil
 	}
-	var cleared []string
-	if !sameOrigin(voiceURL(ps.modules(), old), voiceURL(ps.modules(), next)) {
-		cleared = append(cleared, voiceSecretKey)
-	}
-	if !sameOrigin(voiceTTSURL(ps.modules(), old), voiceTTSURL(ps.modules(), next)) {
-		cleared = append(cleared, voiceTTSSecretKey)
-	}
-	return cleared
+	service, _ := originOf(voiceURL(ps.modules(), config))
+	tts, _ := originOf(voiceTTSURL(ps.modules(), config))
+	return map[string]string{voiceSecretKey: service, voiceTTSSecretKey: tts}
 }
 
 // keyNeedsURLError is the refusal of a key while the settings have no address (the route answers needs_url).
@@ -404,7 +402,7 @@ type keyNeedsURLError struct{ error }
 func (e keyNeedsURLError) Unwrap() error { return e.error }
 
 // voiceKeyNeedsURL refuses a key for the voice extension (isVoiceProvider) while its bound address is empty (the
-// registry's SecretNeeds): each key is set for its own address (voiceKeyFollowsURL).
+// registry's SecretNeeds): each key is set for its own address (voiceSecretOrigins).
 func (ps *extensions) voiceKeyNeedsURL(p *extension.Extension, name string, config json.RawMessage) error {
 	if name != voiceSecretKey && name != voiceTTSSecretKey || !ps.isVoiceProvider(p) {
 		return nil

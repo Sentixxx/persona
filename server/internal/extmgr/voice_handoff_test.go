@@ -19,7 +19,6 @@ import (
 	"github.com/nwverse/persona/server/internal/builtinext"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extwire"
-	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/moduleswitch"
 )
 
@@ -509,10 +508,8 @@ func TestVoiceProviderKeyFollowsTheAddress(t *testing.T) {
 			if code != 200 {
 				t.Fatalf("config %d %v", code, out)
 			}
-			cleared := slices.Equal(toStrings(out["secrets_cleared"]), []string{voiceSecretKey}) &&
-				slices.Contains(toStrings(out["warnings"]), i18n.T(i18n.Default, "hub-voice_extension.key_cleared"))
-			if cleared != tc.follows || keySet() == tc.follows {
-				t.Fatalf("another host: cleared %v, key set %v (%v)", cleared, keySet(), out)
+			if out["secrets_cleared"] != nil || keySet() == tc.follows {
+				t.Fatalf("another host: key set %v (%v)", keySet(), out)
 			}
 			// The TTS key (#17881) follows its own address the same way.
 			if err := reg.SetConfig(ctx, voiceExtensionID, json.RawMessage(`{"url":"wss://b.example.com/v1/live","tts_url":"https://tts-a.example.com/v1"}`), "test"); err != nil {
@@ -526,6 +523,12 @@ func TestVoiceProviderKeyFollowsTheAddress(t *testing.T) {
 			}
 			if ttsSet := reg.SecretsSet(ctx, reg.Get(voiceExtensionID))[voiceTTSSecretKey]; ttsSet == tc.follows {
 				t.Fatalf("another TTS host: the TTS key set %v", ttsSet)
+			}
+			if err := reg.SetConfig(ctx, voiceExtensionID, json.RawMessage(`{"url":"wss://a.example.com/v2","tts_url":"https://tts-a.example.com:443"}`), "test"); err != nil {
+				t.Fatal(err)
+			}
+			if keys, err := reg.Secrets(ctx, voiceExtensionID); err != nil || keys[voiceSecretKey] != "sk-test-voice" || keys[voiceTTSSecretKey] != "sk-test-tts" {
+				t.Fatalf("keys unavailable after restoring both addresses: %v", err)
 			}
 			if err := reg.SetConfig(ctx, voiceExtensionID, json.RawMessage(`{}`), "test"); err != nil {
 				t.Fatal(err)

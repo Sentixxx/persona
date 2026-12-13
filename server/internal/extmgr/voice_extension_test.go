@@ -442,8 +442,7 @@ func TestVoiceWithoutAHubJSONEntry(t *testing.T) {
 }
 
 // Switched on without a service it runs but needs setting up (its /info says what is missing); a key needs an address
-// first; the key is sealed, never sent back, handed to the program only; moving the address to another host clears
-// it in the same request, another path on the same host does not, a refused configuration changes nothing.
+// first and the sealed key is handed to the program only for its original address.
 func TestVoiceSetupAndTheKeyFollowsTheAddress(t *testing.T) {
 	onVoiceStores(t, []string{voiceExtensionID}, func(t *testing.T, store voiceTestStore) {
 		h := voiceHub(t, store)
@@ -512,20 +511,28 @@ func TestVoiceSetupAndTheKeyFollowsTheAddress(t *testing.T) {
 		if code, _ = putTestExtensionConfig(t, mux, base+"config", tok, `{}`); code == 200 || !h.extensions.reg.SecretsSet(context.Background(), h.extensions.reg.Get(voiceExtensionID))[voiceSecretKey] {
 			t.Fatalf("no configuration at all: %d, and the key must stay", code)
 		}
-		// Another host: the key goes, and the answer says so.
 		code, out = putTestExtensionConfig(t, mux, base+"config", tok, `{"config": {"url": "wss://elsewhere.example.com/v1/live"}}`)
-		if code != 200 || secretSet(out, voiceSecretKey) || !slices.Equal(toStrings(out["secrets_cleared"]), []string{voiceSecretKey}) ||
-			!slices.Contains(toStrings(out["warnings"]), i18n.T(l, "hub-voice_extension.key_cleared")) {
+		if code != 200 || secretSet(out, voiceSecretKey) || out["secrets_cleared"] != nil {
 			t.Fatalf("%d %v", code, out)
 		}
-		if sealed, _ := store.ExtensionSecrets(context.Background(), voiceExtensionID); sealed[voiceSecretKey] != "" {
-			t.Fatal("still stored")
+		if saved, _ := store.ExtensionSecrets(context.Background(), voiceExtensionID); saved[voiceSecretKey] != sealed[voiceSecretKey] {
+			t.Fatal("address change replaced the sealed key")
 		}
 		waitVoiceStatus(t, h, voiceExtensionID, extensionNeedsSetup)
-		// Clearing the address is moving it too.
-		call(t, mux, "PUT", base+"secrets/key", tok, `{"value": "sk-test-voice"}`)
+		if keys, err := h.extensions.programSecrets(context.Background(), voiceExtensionID); err != nil || keys[voiceSecretKey] != "" {
+			t.Fatalf("key available to another service: %v", err)
+		}
 		if code, out = putTestExtensionConfig(t, mux, base+"config", tok, `{"config": {}}`); code != 200 || secretSet(out, voiceSecretKey) {
 			t.Fatalf("%d %v", code, out)
+		}
+		if code, out = putTestExtensionConfig(t, mux, base+"config", tok, `{"config": {"url":"wss://live.example.com/v3"}}`); code != 200 || !secretSet(out, voiceSecretKey) {
+			t.Fatalf("returning to the original service: %d %v", code, out)
+		}
+		if err := h.extensions.reg.DeleteSecret(context.Background(), voiceExtensionID, voiceSecretKey, "hub token"); err != nil {
+			t.Fatal(err)
+		}
+		if saved, _ := store.ExtensionSecrets(context.Background(), voiceExtensionID); saved[voiceSecretKey] != "" {
+			t.Fatal("explicit deletion retained the key")
 		}
 		if es, ok := store.(*extensionStore); ok {
 			if audit := strings.Join(es.audit, "\n"); !strings.Contains(audit, "voice secret_delete hub token") {
@@ -556,9 +563,57 @@ func (s *flakyStore) DeleteExtensionSecret(ctx context.Context, id, name string)
 	return s.extensionStore.DeleteExtensionSecret(ctx, id, name)
 }
 
-// The key follows the address fail closed: a failed read of the secrets still deletes it (and says so, unsure);
-// a delete that fails saves nothing; a configuration that cannot be saved after the delete says the key went. Any
-// caller of SetConfig is held to it, not only the route.
+func TestVoiceLegacyKeysKeepOriginalOriginsAcrossRestart(t *testing.T) {
+	store := newExtensionStore()
+	manager := voiceHub(t, store)
+	reg := manager.extensions.reg
+	ctx := context.Background()
+	save := func(config string) {
+		t.Helper()
+		if err := reg.SetConfig(ctx, voiceExtensionID, json.RawMessage(config), "test"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(service, tts string) {
+		t.Helper()
+		keys, err := manager.extensions.programSecrets(ctx, voiceExtensionID)
+		if err != nil || keys[voiceSecretKey] != service || keys[voiceTTSSecretKey] != tts {
+			t.Fatalf("unexpected active credentials: %v", err)
+		}
+	}
+	const original = `{"url":"wss://live.example.com/v1","tts_url":"https://speech.example.com"}`
+	save(original)
+	for name, value := range map[string]string{voiceSecretKey: "service-example", voiceTTSSecretKey: "tts-example"} {
+		sealed, err := manager.sealKey(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.PutExtensionSecret(ctx, voiceExtensionID, name, sealed); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check("service-example", "tts-example")
+	save(`{}`)
+	reg = restartExtensions(manager)
+	check("", "")
+	save(`{"url":"ws://live.example.com/v1","tts_url":"https://speech.example.com:9443"}`)
+	check("", "")
+	save(`{"url":"wss://LIVE.example.com:443/v2","tts_url":"https://elsewhere.example.com"}`)
+	check("service-example", "")
+	if err := reg.SetSecret(ctx, voiceExtensionID, voiceTTSSecretKey, "replacement", "test"); err != nil {
+		t.Fatal(err)
+	}
+	check("service-example", "replacement")
+	save(original)
+	check("service-example", "")
+	save(`{}`)
+	if err := reg.DeleteSecret(ctx, voiceExtensionID, voiceSecretKey, "test"); err != nil {
+		t.Fatal(err)
+	}
+	save(original)
+	check("", "")
+}
+
 func TestVoiceKeyFollowsTheAddressFailClosed(t *testing.T) {
 	store := &flakyStore{extensionStore: newExtensionStore()}
 	h := voiceHub(t, store)
@@ -583,25 +638,26 @@ func TestVoiceKeyFollowsTheAddressFailClosed(t *testing.T) {
 	store.failRead.Store(true)
 	code, out := putTestExtensionConfig(t, mux, base+"config", tok, `{"config": {"url": "wss://b.example.com/v1/live"}}`)
 	store.failRead.Store(false)
-	if code != 200 || keyStored() || !slices.Equal(toStrings(out["secrets_cleared"]), []string{voiceSecretKey}) {
-		t.Fatalf("a failed read keeps no key: %d %v (stored %v)", code, out, keyStored())
+	if code != 500 || out["code"] != "secret_not_cleared" || !keyStored() ||
+		voiceURL(moduleswitch.Set{}, reg.Config(reg.Get(voiceExtensionID))) != "wss://a.example.com/v1/live" {
+		t.Fatalf("a failed read must keep the original key and settings: %d %v", code, out)
 	}
 
 	setKey("wss://a.example.com/v1/live")
 	store.failDelete.Store(true)
 	code, out = putTestExtensionConfig(t, mux, base+"config", tok, `{"config": {"url": "wss://b.example.com/v1/live"}}`)
 	store.failDelete.Store(false)
-	if code != 500 || out["code"] != "secret_not_cleared" || out["secrets_cleared"] != nil || !keyStored() ||
-		voiceURL(moduleswitch.Set{}, reg.Config(reg.Get(voiceExtensionID))) != "wss://a.example.com/v1/live" {
-		t.Fatalf("a key that cannot be deleted saves nothing: %d %v", code, out)
+	if code != 200 || out["secrets_cleared"] != nil || !keyStored() || secretSet(out, voiceSecretKey) {
+		t.Fatalf("the edit should not delete or expose a saved key: %d %v", code, out)
 	}
 
+	setKey("wss://a.example.com/v1/live")
 	store.failPut = true
 	code, out = putTestExtensionConfig(t, mux, base+"config", tok, `{"config": {"url": "wss://b.example.com/v1/live"}}`)
 	store.failPut = false
-	if code != 409 || !slices.Equal(toStrings(out["secrets_cleared"]), []string{voiceSecretKey}) || keyStored() ||
+	if code != 409 || out["secrets_cleared"] != nil || !keyStored() ||
 		voiceURL(moduleswitch.Set{}, reg.Config(reg.Get(voiceExtensionID))) != "wss://a.example.com/v1/live" {
-		t.Fatalf("the key went before the save failed, and the answer says so: %d %v", code, out)
+		t.Fatalf("a failed save must leave the original key and address: %d %v", code, out)
 	}
 
 	// Not only the route: any SetConfig, with the read failing too.
@@ -609,7 +665,7 @@ func TestVoiceKeyFollowsTheAddressFailClosed(t *testing.T) {
 	store.failRead.Store(true)
 	err := reg.SetConfig(ctx, voiceExtensionID, json.RawMessage(`{"url": "wss://b.example.com/v1/live"}`), "assistant")
 	store.failRead.Store(false)
-	if err != nil || keyStored() {
+	if !errors.Is(err, extension.ErrSecretNotCleared) || !keyStored() {
 		t.Fatalf("%v, stored %v", err, keyStored())
 	}
 	// And a key needs an address whoever sets it.
@@ -783,12 +839,11 @@ func TestVoiceLinksQuotaGatewayConfig(t *testing.T) {
 }
 
 // tts_key requires tts_url first, stays sealed and reaches the extension via PERSONA_EXTENSION_SECRETS, follows
-// tts_url's origin independently of url/key, and clears when tts_url moves origin or is cleared.
+// tts_url's origin independently of url/key, and stays sealed when the address is cleared.
 func TestVoiceTTSKeyFollowsTTSURL(t *testing.T) {
 	onVoiceStores(t, []string{voiceExtensionID}, func(t *testing.T, store voiceTestStore) {
 		h := voiceHub(t, store)
 		mux, tok := h.routes(), h.cfg.Token
-		l := i18n.Default
 		base := "/api/v1/extensions/voice/-/"
 
 		if code, out := call(t, mux, "PUT", base+"enabled", tok, `{"enabled": true}`); code != 200 {
@@ -839,38 +894,32 @@ func TestVoiceTTSKeyFollowsTTSURL(t *testing.T) {
 			t.Fatalf("invalid config cleared tts_key: %d %v", code, out)
 		}
 
-		// Moving realtime url origin clears only key, leaving tts_key untouched.
 		code, out = putTestExtensionConfig(t, mux, base+"config", tok, `{"config": {"url": "wss://live2.example.com/v1/live", "tts_url": "https://tts.example.com/v1/audio/speech"}}`)
-		if code != 200 || secretSet(out, voiceSecretKey) || !secretSet(out, voiceTTSSecretKey) || !slices.Equal(toStrings(out["secrets_cleared"]), []string{voiceSecretKey}) {
+		if code != 200 || secretSet(out, voiceSecretKey) || !secretSet(out, voiceTTSSecretKey) || out["secrets_cleared"] != nil {
 			t.Fatalf("url origin change affected tts_key: %d %v", code, out)
 		}
 		if code, out = call(t, mux, "PUT", base+"secrets/key", tok, `{"value": "sk-live-2"}`); code != 200 {
 			t.Fatalf("%d %v", code, out)
 		}
 
-		// Moving tts_url origin clears only tts_key, leaving key untouched.
 		code, out = putTestExtensionConfig(t, mux, base+"config", tok, `{"config": {"url": "wss://live2.example.com/v1/live", "tts_url": "https://tts2.example.com"}}`)
-		if code != 200 || secretSet(out, voiceTTSSecretKey) || !secretSet(out, voiceSecretKey) ||
-			!slices.Equal(toStrings(out["secrets_cleared"]), []string{voiceTTSSecretKey}) ||
-			!slices.Contains(toStrings(out["warnings"]), i18n.T(l, "hub-voice_extension.key_cleared")) {
+		if code != 200 || secretSet(out, voiceTTSSecretKey) || !secretSet(out, voiceSecretKey) || out["secrets_cleared"] != nil {
 			t.Fatalf("tts_url origin change: %d %v", code, out)
 		}
-		if sealed, _ := store.ExtensionSecrets(context.Background(), voiceExtensionID); sealed[voiceTTSSecretKey] != "" {
-			t.Fatal("tts_key still stored after origin change")
+		if saved, _ := store.ExtensionSecrets(context.Background(), voiceExtensionID); saved[voiceTTSSecretKey] != sealed[voiceTTSSecretKey] {
+			t.Fatal("address change replaced the sealed TTS key")
 		}
 
-		// Clearing tts_url also clears tts_key.
 		if code, out = call(t, mux, "PUT", base+"secrets/tts_key", tok, `{"value": "sk-tts-2"}`); code != 200 {
 			t.Fatalf("%d %v", code, out)
 		}
 		code, out = putTestExtensionConfig(t, mux, base+"config", tok, `{"config": {"url": "wss://live2.example.com/v1/live"}}`)
 		if code != 200 || secretSet(out, voiceTTSSecretKey) || !secretSet(out, voiceSecretKey) ||
-			!slices.Equal(toStrings(out["secrets_cleared"]), []string{voiceTTSSecretKey}) {
+			out["secrets_cleared"] != nil {
 			t.Fatalf("clearing tts_url: %d %v", code, out)
 		}
 
-		// Moving both origins at once clears both secrets.
-		if code, out = putTestExtensionConfig(t, mux, base+"config", tok, `{"config": {"url": "wss://live2.example.com/v1/live", "tts_url": "https://tts2.example.com"}}`); code != 200 {
+		if code, out = putTestExtensionConfig(t, mux, base+"config", tok, `{"config": {"url": "wss://live2.example.com/v1/live", "tts_url": "https://tts2.example.com"}}`); code != 200 || !secretSet(out, voiceTTSSecretKey) {
 			t.Fatalf("%d %v", code, out)
 		}
 		if code, out = call(t, mux, "PUT", base+"secrets/tts_key", tok, `{"value": "sk-tts-3"}`); code != 200 {
@@ -878,7 +927,7 @@ func TestVoiceTTSKeyFollowsTTSURL(t *testing.T) {
 		}
 		code, out = putTestExtensionConfig(t, mux, base+"config", tok, `{"config": {"url": "wss://live3.example.com/v1/live", "tts_url": "https://tts3.example.com"}}`)
 		if code != 200 || secretSet(out, voiceSecretKey) || secretSet(out, voiceTTSSecretKey) ||
-			!slices.Equal(toStrings(out["secrets_cleared"]), []string{voiceSecretKey, voiceTTSSecretKey}) {
+			out["secrets_cleared"] != nil {
 			t.Fatalf("moving both origins: %d %v", code, out)
 		}
 	})
@@ -909,21 +958,21 @@ func TestVoiceTTSKeyFollowsTTSURLFailClosed(t *testing.T) {
 	store.failRead.Store(true)
 	code, out := putTestExtensionConfig(t, mux, base+"config", tok, `{"config": {"tts_url": "https://tts-b.example.com"}}`)
 	store.failRead.Store(false)
-	if code != 200 || ttsKeyStored() || !slices.Equal(toStrings(out["secrets_cleared"]), []string{voiceTTSSecretKey}) {
-		t.Fatalf("read failure must still clear tts_key: %d %v (stored %v)", code, out, ttsKeyStored())
+	if code != 500 || out["code"] != "secret_not_cleared" || !ttsKeyStored() ||
+		voiceTTSURL(moduleswitch.Set{}, reg.Config(reg.Get(voiceExtensionID))) != "https://tts-a.example.com" {
+		t.Fatalf("read failure must keep the key and address: %d %v", code, out)
 	}
 
 	setTTSKey("https://tts-a.example.com")
 	store.failDelete.Store(true)
 	code, out = putTestExtensionConfig(t, mux, base+"config", tok, `{"config": {"tts_url": "https://tts-b.example.com"}}`)
 	store.failDelete.Store(false)
-	if code != 500 || out["code"] != "secret_not_cleared" || !ttsKeyStored() ||
-		voiceTTSURL(moduleswitch.Set{}, reg.Config(reg.Get(voiceExtensionID))) != "https://tts-a.example.com" {
-		t.Fatalf("delete failure must save nothing: %d %v", code, out)
+	if code != 200 || !ttsKeyStored() || secretSet(out, voiceTTSSecretKey) || out["secrets_cleared"] != nil {
+		t.Fatalf("editing should never delete the TTS key: %d %v", code, out)
 	}
 
 	// Direct SetConfig / SetSecret follow the same rule.
-	if err := reg.SetConfig(ctx, voiceExtensionID, json.RawMessage(`{}`), "assistant"); err != nil || ttsKeyStored() {
+	if err := reg.SetConfig(ctx, voiceExtensionID, json.RawMessage(`{}`), "assistant"); err != nil || !ttsKeyStored() {
 		t.Fatalf("direct SetConfig: err=%v stored=%v", err, ttsKeyStored())
 	}
 	if err := reg.SetSecret(ctx, voiceExtensionID, voiceTTSSecretKey, "sk-tts-voice", "assistant"); !errors.As(err, new(keyNeedsURLError)) {
