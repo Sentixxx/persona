@@ -59,6 +59,7 @@ func TestUserSpokePausesPendingAgentDecision(t *testing.T) {
 func TestUserPromptSubmitPausesPendingAgentDecision(t *testing.T) {
 	s, f, todo := decisionAgentReplyService(t)
 	a := askOf(s, todo.ID)
+	f.setItems(proto.Item{Seq: 3, Role: "user", Kind: proto.KindText, TS: time.Now(), Text: "Please wait."})
 	params, _ := json.Marshal(map[string]any{"session_id": a.SessionID, "event": "UserPromptSubmit", "prompt_source": "user"})
 	if !s.NodeEvent(a.MachineID, "hook.event", params) {
 		t.Fatal("hook event was not accepted")
@@ -73,11 +74,43 @@ func TestUserPromptSubmitPausesPendingAgentDecision(t *testing.T) {
 	}
 }
 
+// A prompt reaches the transcript after its hook; a long relayed or scripted one reaches the hook as a paste, its source
+// block unseen there (#26600). Read once it lands: a source block (a script's, Persona's) leaves the default alone,
+// the owner's own words still pause it.
+func TestHookPromptReadOnceItLandsDecidesTheDecision(t *testing.T) {
+	for _, tc := range []struct {
+		text  string
+		pause bool
+	}{
+		{prompts.MessageSourceText(strings.Repeat("canary: main is red. ", 40), &proto.MessageSource{Kind: proto.SourceScheduledTask, Title: "canary"}), false},
+		{prompts.MessageSourceText("go on", prompts.SentSource("conv-other", "go on")), false},
+		{"先别动，等我看完", true},
+		{"", false},
+	} {
+		s, f, todo := decisionAgentReplyService(t)
+		a, at := askOf(s, todo.ID), time.Now()
+		f.setItems(proto.Item{Seq: 1, Role: "user", Kind: proto.KindText, TS: at.Add(-time.Minute), Text: "earlier"})
+		params, _ := json.Marshal(map[string]any{"session_id": a.SessionID, "event": "UserPromptSubmit", "prompt_source": "user"})
+		if !s.NodeEvent(a.MachineID, "hook.event", params) {
+			t.Fatal("hook event was not accepted")
+		}
+		time.AfterFunc(600*time.Millisecond, func() { // read after the first look: the retry finds it
+			f.setItems(proto.Item{Seq: 2, Role: "user", Kind: proto.KindText, TS: at.Add(time.Second), Text: tc.text})
+		})
+		time.Sleep(hookPromptSyncWait + 1500*time.Millisecond) // sleep-ok: past the read-again window, then the queue
+		waitFleetOrder(t, s)
+		if got := askOf(s, todo.ID); (got.AgentReply != nil) != tc.pause {
+			t.Fatalf("%.40q: paused %v, want %v", tc.text, got.AgentReply != nil, tc.pause)
+		}
+	}
+}
+
 // An accept holds its todo's action lock across session.send. Its own UserPromptSubmit must not wait for that lock on
 // the manager's read loop: the event returns now and the ordered decision work runs once the send has completed.
 func TestDecisionPromptDoesNotBlockOnAcceptActionLock(t *testing.T) {
-	s, _, todo := decisionAgentReplyService(t)
+	s, f, todo := decisionAgentReplyService(t)
 	a := askOf(s, todo.ID)
+	f.setItems(proto.Item{Seq: 3, Role: "user", Kind: proto.KindText, TS: time.Now(), Text: "Please wait."})
 	params, _ := json.Marshal(map[string]any{"session_id": a.SessionID, "event": "UserPromptSubmit", "prompt_source": "user"})
 	s.reviewDismissals.actions.acquire(todo.ID)
 	locked := true
@@ -406,8 +439,7 @@ func TestInjectedNoticeDoesNotWithdrawDecision(t *testing.T) {
 
 // UserPromptSubmit fires before the prompt lands in the transcript, so turns:1 can still show
 // the previous turn. A side conversation sitting in that older turn must not block the owner's
-// genuine reply: when every visible prompt is older than the hook, the node's prompt_source
-// classification stands and the default is paused (CaC033 review on #12383).
+// genuine reply once it arrives.
 func TestStaleTranscriptSideConversationDoesNotBlockOwnerHook(t *testing.T) {
 	s, f, todo := decisionAgentReplyService(t)
 	a := askOf(s, todo.ID)
@@ -424,6 +456,11 @@ func TestStaleTranscriptSideConversationDoesNotBlockOwnerHook(t *testing.T) {
 	if !s.NodeEvent(a.MachineID, "hook.event", params) {
 		t.Fatal("hook event was not accepted")
 	}
+	waitFleetOrder(t, s)
+	if askOf(s, todo.ID).AgentReply != nil {
+		t.Fatal("an older turn paused the default")
+	}
+	f.setItems(proto.Item{Seq: 3, Role: "user", Kind: proto.KindText, TS: time.Now(), Text: "Please wait."})
 	waitFor(t, "the owner's own reply to pause the default", func() bool {
 		got := askOf(s, todo.ID)
 		return got != nil && got.AgentReply != nil && !got.DueAt.IsZero()
@@ -431,9 +468,9 @@ func TestStaleTranscriptSideConversationDoesNotBlockOwnerHook(t *testing.T) {
 	if got := askOf(s, todo.ID); got.Chosen != "" || !got.AcceptedAt.IsZero() {
 		t.Fatalf("the stale transcript settled the decision: %+v", got)
 	}
-	if !signalled(s, f, todo.ID, sigDecisionReply, "task_decided") {
-		t.Fatal("the owner's hook reply did not hand back to the supervisor")
-	}
+	waitFor(t, "the owner's hook reply to hand back to the supervisor", func() bool {
+		return signalled(s, f, todo.ID, sigDecisionReply, "task_decided")
+	})
 }
 
 // The hook transcript backstop must reject an injected notice with no MessageSource kind the
