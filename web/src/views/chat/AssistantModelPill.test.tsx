@@ -23,13 +23,17 @@ vi.hoisted(() => {
   const g = globalThis as Record<string, unknown>;
   g.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
 });
-const panel = vi.hoisted(() => ({ props: null as ModelPanelProps | null }));
-vi.mock("../../ui/model-panel/ModelPanel", () => ({
-  ModelPanel: (p: ModelPanelProps) => {
-    panel.props = p;
-    return <div data-testid="panel">{p.header}</div>;
-  },
-}));
+const panel = vi.hoisted(() => ({ props: null as ModelPanelProps | null, renderRows: false }));
+vi.mock("../../ui/model-panel/ModelPanel", async (importOriginal) => {
+  const { ModelPanel } = await importOriginal<typeof import("../../ui/model-panel/ModelPanel")>();
+  return {
+    ModelPanel: (p: ModelPanelProps) => {
+      panel.props = p;
+      if (panel.renderRows) return <ModelPanel {...p} />;
+      return <div data-testid="panel">{p.header}</div>;
+    },
+  };
+});
 const toast = vi.hoisted(() => vi.fn());
 vi.mock("../../ui/atoms", async (orig) => ({ ...(await orig<typeof import("../../ui/atoms")>()), toast }));
 
@@ -119,6 +123,7 @@ beforeEach(() => {
 
 afterEach(() => {
   act(() => root.unmount());
+  panel.renderRows = false;
   host.remove();
   vi.unstubAllGlobals();
   pickLauncher(`${mid()}/c1`, undefined);
@@ -142,6 +147,16 @@ const strip = () => document.querySelector<HTMLElement>("[data-pick-strip]");
 const sent = (method: string) => calls.filter((c) => c.method === method && c.url.includes("/assistant/conversations/c1/model")).map((c) => c.body ?? null);
 
 describe("a Persona chat's pill on a hub that keeps picks", () => {
+  it("saves an explicit main-chat pick even when it matches the displayed default", async () => {
+    panel.renderRows = true;
+    await show(chat({ model: "claude-haiku-5-5", requested_model: "haiku" }));
+    await open();
+    const row = document.querySelector<HTMLElement>("[data-panel-row][data-current]");
+    expect(row?.textContent).toContain("Opus 5.5");
+    await act(async () => row!.click());
+    expect(sent("PUT")).toEqual([{ launcher: "claude", model: "opus", effort: "high", machine_id: mid() }]);
+  });
+
   it("shows what the main chat runs, opens the panel with its providers and says it follows the default", async () => {
     await show(chat());
     expect(pill().textContent).toContain("Opus 5.5");

@@ -391,9 +391,10 @@ function AssistantModelPanelView({
   const onPick = async (config: PanelConfig) => {
     const list = listOf(config.provider).list;
     // On a new draft, state.current is the displayed setup rather than a saved pick: picking it still pins every option.
+    const pinMainDefault = chat.isMain && chat.kept && setup.source === "default";
     const pick = config.runtime || config.channel
       ? pickOfSpec({ runtime: config.runtime, channel: config.channel, model: config.model === "default" ? undefined : config.model, effort: config.effort })
-      : assistantPickOf(config, list, chat.session ? state.current : null);
+      : assistantPickOf(config, list, chat.session && !pinMainDefault ? state.current : null);
     if (pick) {
       if (!(await apply(pick))) return false;
     } else if (!chat.session || config.provider !== state.current?.provider || config.model !== state.current.model) {
