@@ -225,8 +225,9 @@ func (s *Service) failConversationAttention(machine, session string, rev int64) 
 func (s *Service) finishConversationAttention(machine, session string, rev int64, entry conversationAttentionEntry) (conversationAttentionEntry, bool) {
 	if s.devs != nil {
 		current, ok := s.nodeSession(machine, session)
-		if !ok || current.Rev != rev || current.Starting || (current.Status != proto.StatusDone && current.Status != proto.StatusIdle) {
-			return s.failConversationAttention(machine, session, rev)
+		if !ok || current.Rev != rev || current.Starting || current.Compaction.Running() ||
+			(current.Status != proto.StatusDone && current.Status != proto.StatusIdle) {
+			return conversationAttentionEntry{}, false
 		}
 	}
 	s.putConversationAttention(context.Background(), machine, session, entry)

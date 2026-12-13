@@ -41,6 +41,44 @@ func attentionReads(f *fakeHub) int {
 	return f.itemReads
 }
 
+func TestFinishConversationAttentionTransientNodeMismatchDoesNotPersistFailed(t *testing.T) {
+	for name, rows := range map[string][]proto.Session{
+		"disconnected": nil,
+		"working":      {{SessionID: "conv1", Status: proto.StatusWorking, Rev: 11}},
+		"superseded":   {{SessionID: "conv1", Status: proto.StatusDone, Rev: 12}},
+		"starting":     {{SessionID: "conv1", Status: proto.StatusDone, Rev: 11, Starting: true}},
+		"compacting":   {{SessionID: "conv1", Status: proto.StatusDone, Rev: 11, Compaction: &proto.Compaction{State: proto.CompactionRunning}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := newFleetMem()
+			devices := newFleetDevs()
+			devices.add("server", "Server")
+			devices.setSessions("server", rows)
+			newService := func() *Service {
+				service := &Service{devs: devices}
+				service.setStore(func() Store { return store })
+				return service
+			}
+			service := newService()
+			entry := conversationAttentionEntry{Rev: 11, Silent: true}
+			if _, ok := service.finishConversationAttention("server", "conv1", 11, entry); ok {
+				t.Fatal("accepted a transient scan")
+			}
+			if _, ok := service.conversationAttentionCached("server", "conv1", 11); ok {
+				t.Fatal("cached a transient scan")
+			}
+			devices.setSessions("server", []proto.Session{{SessionID: "conv1", Status: proto.StatusDone, Rev: 11}})
+			restarted := newService()
+			if _, ok := restarted.conversationAttentionCached("server", "conv1", 11); ok {
+				t.Fatal("persisted a transient scan")
+			}
+			if result, ok := restarted.finishConversationAttention("server", "conv1", 11, entry); !ok || !result.Silent {
+				t.Fatal("rejected the recovered revision")
+			}
+		})
+	}
+}
+
 func TestMainConversationSilentRoundUnreadAndCache(t *testing.T) {
 	ctx := context.Background()
 	st := newFleetMem()
