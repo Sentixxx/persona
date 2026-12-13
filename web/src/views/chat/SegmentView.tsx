@@ -31,7 +31,7 @@ import { EngineSwitchDivider } from "./EngineSwitchDivider";
 import { SourceMessage } from "./SourceMessage";
 import { ContextGroup } from "./ContextGroup";
 import type { InlineBubbleContent } from "./InlineUserBubble";
-import { ForwardBlock, ForwardCards } from "./ForwardCard";
+import { ForwardCards } from "./ForwardCard";
 import { useFullText } from "./FullText";
 import { AttachedPhotos, LazyFileCards, LazyReplyFiles } from "./LazyFileCards";
 import { LazyReplyPorts, LazyTurnChanges, LazyTurnImages } from "./LazyTurnExtras";
@@ -319,7 +319,7 @@ function BubbleText({ text, quotes, forwards, blocks, fromCard, ts, mid, sid, ow
         <SendGutterMark state={gutterState} processing={gutterProcessing} />
         {quotes || forwards.length ? (
           <div className={`flex max-w-full flex-col gap-1.5 rounded-[12px] ${fill} px-4 py-2.5 text-ink ${dimmed ? "opacity-60" : ""}`} title={clock(ts)} data-hit-target>
-            {forwards.length > 1 ? <ForwardCards blocks={blocks} count={forwards.length} /> : forwards.map((c, i) => <ForwardBlock key={i} c={c} />)}
+            {forwards.length > 0 && <ForwardCards blocks={blocks} count={forwards.length} />}
             {quotes && <QuoteStack blocks={quotes} mid={mid} sid={sid} />}
             {words}
           </div>

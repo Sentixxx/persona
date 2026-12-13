@@ -12,7 +12,7 @@ import { itemHeaders } from "./manager-choice";
 import { sourceOf } from "./message-source";
 import { promptsOf, rewindDone, rewindSession, rewindTarget, type RewindReason, type RewindRestore, type RewindResult, type RewindTarget } from "./rewind";
 import { stateName } from "./state-labels";
-import { parseUserText, type UserMessage } from "./turns";
+import { parseUserText, replaceUserContextBlocks, type UserMessage } from "./turns";
 import type { BranchPayload, Item, Session, SessionCapabilities } from "./types";
 
 export type RewindEditActionLabel = "edit" | "edit_as_new" | "none";
@@ -329,7 +329,9 @@ export function prepareEditableMessage(msg: {
         .join("\n");
       return `${ctxPrefix}\n\n${quotePrefix}${nextText}`;
     }
-    const base = rawCombined || msg.editText || msg.text;
+    const raw = rawCombined || msg.editText || msg.text;
+    const filtered = replaceUserContextBlocks(raw);
+    const base = filtered === raw ? raw : filtered.trim();
     if (editableText && base.includes(editableText)) {
       const at = base.lastIndexOf(editableText);
       return `${base.slice(0, at)}${nextText}${base.slice(at + editableText.length)}`;

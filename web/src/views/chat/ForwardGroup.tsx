@@ -12,7 +12,7 @@ import type { Context } from "../../lib/turns";
 import { Icon } from "../../ui/icons";
 import { Markdown } from "../../ui/Markdown";
 import { Bar, ForwardBar } from "./ForwardBar";
-import { ForwardBlock, openForwarded } from "./ForwardCard";
+import { ForwardBlock, openForwarded } from "./ForwardBlock";
 
 /** The messages of a group over a box with a line each; the rest are counted ("2 more"). */
 const GROUP_LINES = 3;

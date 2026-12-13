@@ -28,6 +28,8 @@ describe("a group of forwards in a bubble", () => {
     await act(async () => {});
     expect(host.querySelector("[data-forward-group-pending]")).toBeNull();
     expect(host.querySelector("[data-forward-group]")?.textContent).toContain("3 forwarded messages · Network tests");
+    act(() => root.render(<ForwardCards blocks={[group[0]]} count={1} />));
+    expect(host.querySelector("[data-forward]")?.textContent).toContain("Network tests");
     act(() => root.unmount());
     host.remove();
     await initI18n("zh-Hans");
