@@ -527,13 +527,14 @@ export function InboxList({ selected, routed, picked = null, onPicked, listBesid
             it narrows the list, on a phone too; then Clean up all (hidden in narrow split panes, where it stays first in the
             ⋯ menu) and ⋯. The section bar above owns the sections' All. A list with no source to choose has no Source
             menu, unless one is still chosen, so it can be cleared. */}
-        <div ref={filtersRow} role="group" aria-label={t("inbox-inboxlist.filters")} className="mt-2 flex items-center gap-1.5" data-inbox-filters>
-        <div className="grid min-w-0 flex-1 grid-cols-2 gap-1.5">
+        <div className="mt-2 flex items-center justify-end gap-1.5">
+        <div ref={filtersRow} role="group" aria-label={t("inbox-inboxlist.filters")} className="grid min-w-0 flex-1 grid-cols-2 gap-1.5" data-inbox-filters>
           {(hasSources || source) && (
             <FilterMenu id="source" icon="inbox" header={t("inbox-inboxlist.source_header")} name={sourceName} label={t("inbox-inboxlist.filter_source", { name: sourceName })} on={Boolean(source)} items={sourceItems} />
           )}
           <FilterMenu id="kind" icon="filter" header={t("inbox-inboxlist.kind_header")} name={kindName} label={t("inbox-inboxlist.filter_kind", { name: kindName })} on={Boolean(kind)} items={kindItems} />
         </div>
+        <div className="flex shrink-0 items-center gap-1.5" data-ui-protected="true" data-inbox-protected-actions>
         <button
           type="button"
           disabled={!openInView.length || picking}
@@ -547,6 +548,7 @@ export function InboxList({ selected, routed, picked = null, onPicked, listBesid
           {scope && <span className="text-ink-3">{scope}</span>}
         </button>
         <IconButton icon="more" label={t("inbox-inboxlist.more")} onClick={more.open} active={Boolean(more.anchor)} />
+        </div>
         </div>
         {more.anchor && (
           <Menu anchor={more.anchor} onClose={more.close} align="right" width={240}

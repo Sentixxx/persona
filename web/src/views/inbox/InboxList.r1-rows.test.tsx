@@ -25,6 +25,7 @@ vi.mock("../../lib/api", async (orig) => ({
 }));
 
 import { resetInboxForTests } from "../../lib/inbox";
+import { t } from "../../i18n";
 import { resetMailForTests } from "../../lib/mail";
 import { refresh, reset } from "../../lib/store";
 import { InboxList } from "./InboxList";
@@ -81,6 +82,22 @@ afterEach(() => {
 });
 
 describe("收件箱列表行（R1）", () => {
+  it("keeps cleanup and the settings menu accessible when filters are hidden", async () => {
+    await show();
+    const filters = host.querySelector<HTMLElement>("[data-inbox-filters]")!;
+    filters.hidden = true;
+    const actions = host.querySelector<HTMLElement>('[data-inbox-protected-actions][data-ui-protected="true"]')!;
+    expect(actions.closest("[hidden]")).toBeNull();
+    expect(actions.querySelector<HTMLButtonElement>("[data-clean-all]")?.disabled).toBe(false);
+    const menu = actions.querySelector<HTMLButtonElement>(`button[aria-label="${t("inbox-inboxlist.more")}"]`)!;
+    act(() => menu.click());
+    await flush();
+    const entries = [...document.querySelectorAll('[role="menuitem"]')].map((entry) => entry.textContent);
+    expect(entries.some((entry) => entry?.startsWith(t("inbox-inboxlist.clean_all")))).toBe(true);
+    expect(entries).toContain(t("inbox-inboxlist.rules_list"));
+    expect(entries).toContain(t("inbox-folders.settings_menu"));
+  });
+
   it("line 2 is the AI's summary marked ✦ in the AI's color with the count; line 3 the kind's mark and where · who：what was said", async () => {
     await show();
     const row = rowOf("at");
