@@ -12,6 +12,7 @@ import { providerLabel } from "../../../lib/provider-names";
 import { navigate } from "../../../lib/router";
 import { composing } from "../../../lib/send-history";
 import { useFullAgentSessions } from "../../../lib/sessions";
+import { spaceLabel } from "../../../lib/space-name";
 import { refresh, refreshTodos } from "../../../lib/store";
 import { byTime } from "../../../lib/times";
 import { formatTodoContext } from "../../../lib/todo-details";
@@ -61,6 +62,7 @@ export function HandoverDialog({
 
   // For "new":
   const onlineMachines = useMemo(() => machines.filter((m) => m.online), [machines]);
+  const machineNames = useMemo(() => new Map(onlineMachines.map((machine) => [machine.id, machine.name])), [onlineMachines]);
   const [mid, setMid] = useState(initialMachine);
   const machine = onlineMachines.find((m) => m.id === mid);
   const [cwd, setCwd] = useState("");
@@ -78,13 +80,12 @@ export function HandoverDialog({
   // For "existing":
   const { sessions: allSessions } = useFullAgentSessions(open);
   const eligibleSessions = useMemo(() => {
-    const online = new Set(onlineMachines.map((m) => m.id));
     const linked = new Set((todo.agents ?? []).filter((a) => !a.released_at).map((a) => `${a.machine_id}/${a.session_id}`));
-    return allSessions.filter((s) => !s.assistant && online.has(s.machine_id) && sessionCan(s, "send")).sort((a, b) =>
+    return allSessions.filter((s) => !s.assistant && machineNames.has(s.machine_id) && sessionCan(s, "send")).sort((a, b) =>
       Number(linked.has(`${b.machine_id}/${b.session_id}`)) - Number(linked.has(`${a.machine_id}/${a.session_id}`))
       || byTime(b.updated_at, a.updated_at)
       || a.machine_id.localeCompare(b.machine_id) || a.session_id.localeCompare(b.session_id));
-  }, [allSessions, onlineMachines, todo.agents]);
+  }, [allSessions, machineNames, todo.agents]);
   const [selectedKey, setSelectedKey] = useState("");
 
   // The form starts over when the dialog opens. While it is open the lists change with every push of a session or a
@@ -366,6 +367,7 @@ export function HandoverDialog({
                   const key = `${s.machine_id}/${s.session_id}`;
                   const isSel = key === selectedKey;
                   const st = activityOf(s);
+                  const location = [spaceLabel(s), machineNames.get(s.machine_id) || s.machine_id].filter(Boolean).join(" · ");
                   return (
                     <button
                       type="button"
@@ -387,8 +389,8 @@ export function HandoverDialog({
                         <span className="flex min-w-0 items-center gap-2">
                           <StatusMark state={st} size="sm" />
                           <span className="truncate font-medium">{s.title || s.cwd || t("todos.unnamed")}</span>
-                          <span className={cx("text-[11px]", isSel ? "text-surface" : "text-ink-3")}>
-                            {s.space_name || s.machine_id}
+                          <span className={cx("truncate text-submeta", isSel ? "text-surface" : "text-ink-3")} title={location}>
+                            {location}
                           </span>
                         </span>
                         {st === "offline" && (
