@@ -12,18 +12,30 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// hasPending: a card of the conversation's turn waits for an answer. A question asked without waiting is no such
-// card: its turn ended when it went up, and that turn's closing words are the answer to send (ask_later.go).
-func (s *Service) hasPending(ctx context.Context, machine, session string) bool {
+// heldBy is the card that holds the conversation's turn, if any. Not one asked without waiting (its turn ended when it
+// went up, and its closing words are the answer: ask_later.go), nor a prepared approval whose original tool call was
+// released (kept waiting a day after its initial wait: a detachable command or message_send card, #29260) or ended. In
+// its initial wait, or with no local coordinator state (a restart before journal restoration), a card holds the run.
+func (s *Service) heldBy(ctx context.Context, machine, session string) *proto.Interaction {
 	var res struct {
 		Interactions []proto.Interaction `json:"interactions"`
 	}
 	if err := s.call(ctx, DeviceAll, DeviceInteractionsList, map[string]any{}, &res); err != nil {
-		return false
+		return nil
 	}
-	return slices.ContainsFunc(res.Interactions, func(ix proto.Interaction) bool {
-		return ix.MachineID == machine && ix.SessionID == session && !ix.AskedWithoutWaiting()
-	})
+	for i, ix := range res.Interactions {
+		if ix.MachineID == machine && ix.SessionID == session && !ix.AskedWithoutWaiting() && !s.releasedCard(ix) {
+			return &res.Interactions[i]
+		}
+	}
+	return nil
+}
+
+func (s *Service) releasedCard(ix proto.Interaction) bool {
+	s.fleet.mu.Lock()
+	defer s.fleet.mu.Unlock()
+	p := s.fleet.interactions[ix.ID]
+	return ix.Kind == proto.IxPermission && p != nil && p.prepared != nil && (p.prepared.waiting || p.prepared.terminal)
 }
 
 // pendingIDs maps each waiting card's ID to its occurrence timestamp (nil when the hub could not be asked).
@@ -71,8 +83,13 @@ func (s *Service) checkChannelRun(id string) (unrelated bool) {
 		d, _, _ := s.deviceKnown(ctx, r.MachineID)
 		look.Online = d.Online
 	} else if !look.Working {
-		look.Waiting = sess.Status == proto.StatusBlocked || s.hasPending(ctx, r.MachineID, r.SessionID)
+		held := s.heldBy(ctx, r.MachineID, r.SessionID)
+		look.Waiting = sess.Status == proto.StatusBlocked || held != nil
 		look.Failed = !look.Waiting && func() bool { e, _ := turnError(sess); return e != "" }()
+		if held != nil && prog.heldBy != held.ID { // said once per card, not on every tick
+			prog.heldBy = held.ID
+			s.logf("channels: %s: held by card %s (%s, raised %s ago)", r.ID, held.ID, held.ToolName, c.clock().Sub(held.CreatedAt).Round(time.Second))
+		}
 	}
 	c.mu.Lock()
 	look.Now = c.clock()

@@ -54,7 +54,7 @@ func (s *Service) recoverMissingReply(ctx context.Context, machine string, sess 
 	if !retried && sess.TurnError != "" {
 		return
 	}
-	if s.hasPending(ctx, machine, sid) {
+	if s.heldBy(ctx, machine, sid) != nil {
 		return
 	}
 

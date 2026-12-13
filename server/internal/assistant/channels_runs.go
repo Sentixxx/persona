@@ -64,6 +64,7 @@ type chanLive struct {
 	// checking is held by checkChannelRun: the watch loop and a turn's end may both check at once, and two checks
 	// would send the same answer twice.
 	checking chanMutex
+	heldBy   string    // under checking: the card checkChannelRun last logged as holding the run
 	failing  time.Time // its answer first failed to go out (answerAgain)
 	// unsettled: the turn was first read as over without words at its end (its answer may not be written yet)
 	unsettled time.Time
