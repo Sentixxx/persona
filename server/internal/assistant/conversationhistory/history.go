@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessionhistory"
 )
@@ -49,6 +50,8 @@ type CallFunc func(ctx context.Context, machine, method string, params, out any)
 
 // Options are the request window, the machines to scan and the root-provided evidence callbacks.
 type Options struct {
+	logical         func(machine, session string) (*db.LogicalConversation, error)
+	sameMachine     func(a, b string) bool
 	since           time.Time
 	until           time.Time
 	includeArchived bool
@@ -174,14 +177,116 @@ func historyRowAllowed(ctx context.Context, o Options, machine string, c proto.S
 	return c, true
 }
 
+func (o Options) WithLogical(lookup func(machine, session string) (*db.LogicalConversation, error), sameMachine func(a, b string) bool) Options {
+	o.logical, o.sameMachine = lookup, sameMachine
+	return o
+}
+
+const (
+	logicalOrdinary    = iota // not part of a logical conversation
+	logicalRoot               // the public logical root on an equivalent machine
+	logicalPrivate            // a non-root segment: never an independent conversation
+	logicalUnavailable        // deleted or unresolved index state: fail closed
+)
+
+func (o Options) classifyLogical(machine, session string) (*db.LogicalConversation, int) {
+	if o.logical == nil {
+		return nil, logicalOrdinary
+	}
+	c, err := o.logical(machine, session)
+	if err != nil {
+		return nil, logicalUnavailable
+	}
+	if c == nil {
+		return nil, logicalOrdinary
+	}
+	if c.Deleted {
+		return c, logicalUnavailable
+	}
+	if session != c.SessionID {
+		return c, logicalPrivate
+	}
+	sameRootMachine := machine == c.MachineID
+	if o.sameMachine != nil {
+		sameRootMachine = o.sameMachine(machine, c.MachineID)
+	}
+	if !sameRootMachine {
+		return c, logicalPrivate
+	}
+	return c, logicalRoot
+}
+
+// foldLogicalActivity advances the public root row's timestamp with activity the logical index or any of
+// its physical segments knows about. Live rows keep winning on title, archive and origin.
+func foldLogicalActivity(root *proto.Session, c *db.LogicalConversation, candidate proto.Session) {
+	if c != nil && c.UpdatedAt.After(root.UpdatedAt) {
+		root.UpdatedAt = c.UpdatedAt
+	}
+	if candidate.UpdatedAt.After(root.UpdatedAt) {
+		root.UpdatedAt = candidate.UpdatedAt
+	}
+}
+
 // Run merges the live list with the node history window when needed and returns the paged wire result. The live
 // slice is never modified; live rows already passed ownConversations' deletion/guest/hidden/archive filters.
+// Logical roots keep one public identity, private segments only contribute newer activity to that root, and an
+// unavailable logical index hides history rows instead of degrading to physical-session disclosure.
 func Run(ctx context.Context, o Options, live []proto.Session) assistantwire.AssistantConversationsResult {
 	merged := make([]proto.Session, 0, len(live))
-	merged = append(merged, live...)
-	seen := make(map[string]bool, len(merged))
-	for _, c := range merged {
-		seen[canonicalKey(o.canonical, c.MachineID, c.SessionID)] = true
+	at := make(map[string]int, len(live))
+	var pendingActivity map[string]time.Time
+	recordActivity := func(rootKey string, c *db.LogicalConversation, candidate proto.Session) {
+		if i, exists := at[rootKey]; exists {
+			foldLogicalActivity(&merged[i], c, candidate)
+			return
+		}
+		latest := candidate.UpdatedAt
+		if c != nil && c.UpdatedAt.After(latest) {
+			latest = c.UpdatedAt
+		}
+		if latest.IsZero() {
+			return
+		}
+		if pendingActivity == nil {
+			pendingActivity = map[string]time.Time{}
+		}
+		if latest.After(pendingActivity[rootKey]) {
+			pendingActivity[rootKey] = latest
+		}
+	}
+	applyPending := func(rootKey string, row *proto.Session) {
+		if t, ok := pendingActivity[rootKey]; ok {
+			if t.After(row.UpdatedAt) {
+				row.UpdatedAt = t
+			}
+			delete(pendingActivity, rootKey)
+		}
+	}
+	for _, row := range live {
+		c, kind := o.classifyLogical(row.MachineID, row.SessionID)
+		if kind == logicalUnavailable {
+			continue
+		}
+		if kind == logicalPrivate {
+			recordActivity(canonicalKey(o.canonical, c.MachineID, c.SessionID), c, row)
+			continue
+		}
+		if kind == logicalRoot {
+			row.MachineID, row.SessionID = c.MachineID, c.SessionID
+			foldLogicalActivity(&row, c, row)
+		}
+		key := canonicalKey(o.canonical, row.MachineID, row.SessionID)
+		if kind == logicalRoot {
+			applyPending(key, &row)
+			if existing, found := at[key]; found {
+				foldLogicalActivity(&merged[existing], c, row)
+				continue
+			}
+		}
+		if _, exists := at[key]; !exists {
+			at[key] = len(merged)
+		}
+		merged = append(merged, row)
 	}
 	if o.call != nil && NeedsScan(o.since, o.includeArchived, nowOr(o.now)) {
 		for _, machine := range o.machines {
@@ -195,15 +300,33 @@ func Run(ctx context.Context, o Options, live []proto.Session) assistantwire.Ass
 			for _, r := range rows {
 				c := r.Session
 				c.MachineID = machine
+				logical, kind := o.classifyLogical(machine, c.SessionID)
+				if kind == logicalUnavailable {
+					continue
+				}
 				allowed, ok := historyRowAllowed(ctx, o, machine, c)
 				if !ok {
 					continue
 				}
-				key := canonicalKey(o.canonical, machine, c.SessionID)
-				if seen[key] {
+				if logical != nil {
+					rootKey := canonicalKey(o.canonical, logical.MachineID, logical.SessionID)
+					if kind == logicalPrivate {
+						recordActivity(rootKey, logical, allowed)
+						continue // activity only; never emit the private physical id
+					}
+					if i, exists := at[rootKey]; exists {
+						foldLogicalActivity(&merged[i], logical, allowed)
+					}
+					allowed.MachineID, allowed.SessionID = logical.MachineID, logical.SessionID
+					foldLogicalActivity(&allowed, logical, allowed)
+					applyPending(rootKey, &allowed)
+				}
+				key := canonicalKey(o.canonical, allowed.MachineID, allowed.SessionID)
+				if _, exists := at[key]; exists {
 					continue // the decorated live row wins (titles, archive and origin marks)
 				}
-				seen[key] = true
+
+				at[key] = len(merged)
 				merged = append(merged, allowed)
 			}
 		}

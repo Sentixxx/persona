@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -55,6 +56,7 @@ type ConversationSwitch struct {
 }
 
 type LogicalConversation struct {
+	UpdatedAt         time.Time                 `json:"-"`
 	MachineID         string                    `json:"machine_id"`
 	SessionID         string                    `json:"session_id"`
 	Epoch             int64                     `json:"epoch"`
@@ -178,6 +180,57 @@ func (d *DB) LogicalConversations(ctx context.Context) ([]LogicalConversation, e
 }
 
 // readLogicalConversations is LogicalConversations inside its snapshot.
+// logicalSegmentActivityJoins gathers each segment's latest persisted message item and non-empty history timestamp.
+const logicalSegmentActivityJoins = `
+ LEFT JOIN conversation_histories seg_hist ON seg_hist.machine_id=s.machine_id AND seg_hist.session_id=s.session_id AND seg_hist.tail_seq>0
+ LEFT JOIN LATERAL (
+	SELECT payload FROM conversation_items ci
+	WHERE ci.machine_id=s.machine_id AND ci.session_id=s.session_id
+	ORDER BY ci.seq DESC, ci.position DESC, ci.item_id DESC LIMIT 1
+ ) seg_item ON true`
+
+type logicalActivityTracker struct {
+	itemMax     time.Time
+	fallbackMax time.Time
+}
+
+func (t *logicalActivityTracker) notePayload(payload []byte) {
+	if len(payload) == 0 {
+		return
+	}
+	var item struct {
+		TS string `json:"ts"`
+	}
+	if json.Unmarshal(payload, &item) != nil {
+		return
+	}
+	ts, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(item.TS))
+	if err != nil || ts.Year() < 2000 {
+		return
+	}
+	ts = ts.UTC()
+	if ts.After(t.itemMax) {
+		t.itemMax = ts
+	}
+}
+
+func (t *logicalActivityTracker) noteFallback(at *time.Time) {
+	if at == nil || at.IsZero() || at.Year() < 2000 {
+		return
+	}
+	ts := at.UTC()
+	if ts.After(t.fallbackMax) {
+		t.fallbackMax = ts
+	}
+}
+
+func (t logicalActivityTracker) best() time.Time {
+	if !t.itemMax.IsZero() {
+		return t.itemMax
+	}
+	return t.fallbackMax
+}
+
 func readLogicalConversations(ctx context.Context, q conversationQuerier) ([]LogicalConversation, error) {
 	rows, err := q.Query(ctx, `SELECT machine_id,session_id,epoch,history,projection_version,revision,deleted_at IS NOT NULL
 	 FROM logical_conversations WHERE deleted_at IS NULL ORDER BY machine_id,session_id`)
@@ -185,6 +238,7 @@ func readLogicalConversations(ctx context.Context, q conversationQuerier) ([]Log
 		return nil, err
 	}
 	var out []LogicalConversation
+	var activity []logicalActivityTracker
 	index := map[[2]string]int{}
 	for rows.Next() {
 		var c LogicalConversation
@@ -194,6 +248,7 @@ func readLogicalConversations(ctx context.Context, q conversationQuerier) ([]Log
 		}
 		index[[2]string{c.MachineID, c.SessionID}] = len(out)
 		out = append(out, c)
+		activity = append(activity, logicalActivityTracker{})
 	}
 	err = rows.Err()
 	rows.Close()
@@ -203,8 +258,8 @@ func readLogicalConversations(ctx context.Context, q conversationQuerier) ([]Log
 	if len(out) == 0 {
 		return nil, nil
 	}
-	rows, err = q.Query(ctx, `SELECT s.logical_machine,s.logical_session,s.id,s.ordinal,s.machine_id,s.session_id,s.engine,s.runtime,s.channel,s.launcher,s.model,s.effort,s.permission_mode,s.source_history,s.source_revision,s.seq_offset,s.frozen_end,s.state,s.close_pending
-	 FROM conversation_segments s JOIN logical_conversations c ON c.machine_id=s.logical_machine AND c.session_id=s.logical_session
+	rows, err = q.Query(ctx, `SELECT s.logical_machine,s.logical_session,s.id,s.ordinal,s.machine_id,s.session_id,s.engine,s.runtime,s.channel,s.launcher,s.model,s.effort,s.permission_mode,s.source_history,s.source_revision,s.seq_offset,s.frozen_end,s.state,s.close_pending,seg_item.payload,seg_hist.updated_at
+	 FROM conversation_segments s JOIN logical_conversations c ON c.machine_id=s.logical_machine AND c.session_id=s.logical_session`+logicalSegmentActivityJoins+`
 	 WHERE c.deleted_at IS NULL ORDER BY s.logical_machine,s.logical_session,s.ordinal`)
 	if err != nil {
 		return nil, err
@@ -213,13 +268,20 @@ func readLogicalConversations(ctx context.Context, q conversationQuerier) ([]Log
 		var key [2]string
 		var s conversationlog.Segment
 		var route SegmentRoute
-		if err = rows.Scan(&key[0], &key[1], &s.ID, &s.Ordinal, &s.MachineID, &s.SessionID, &s.Engine, &route.Runtime, &route.Channel, &s.Launcher, &s.Model, &s.Effort, &s.PermissionMode, &s.SourceHistory, &s.SourceRevision, &s.Offset, &s.FrozenEnd, &s.State, &s.ClosePending); err != nil {
+		var payload []byte
+		var updated *time.Time
+		if err = rows.Scan(&key[0], &key[1], &s.ID, &s.Ordinal, &s.MachineID, &s.SessionID, &s.Engine, &route.Runtime, &route.Channel, &s.Launcher, &s.Model, &s.Effort, &s.PermissionMode, &s.SourceHistory, &s.SourceRevision, &s.Offset, &s.FrozenEnd, &s.State, &s.ClosePending, &payload, &updated); err != nil {
 			rows.Close()
 			return nil, err
 		}
 		i, ok := index[key]
 		if !ok {
 			continue
+		}
+		if s.State == "active" || s.State == "retired" {
+			activity[i].notePayload(payload)
+			activity[i].noteFallback(updated)
+			out[i].UpdatedAt = activity[i].best()
 		}
 		c := &out[i]
 		c.Segments = append(c.Segments, s)

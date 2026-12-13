@@ -38,6 +38,39 @@ func prepareLogicalSwitch(t *testing.T, d *DB) ConversationSwitch {
 	return op
 }
 
+func TestLogicalConversationListUsesSegmentActivity(t *testing.T) {
+	database, _ := historyDB(t)
+	ctx := t.Context()
+	operation := prepareLogicalSwitch(t, database)
+	first := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	second := first.Add(time.Hour)
+	store := func(machine, session, source string, at time.Time) {
+		t.Helper()
+		item := historyItem("message", 1, "history")
+		item.TS = at
+		if err := database.PutConversationPage(ctx, ConversationPage{
+			MachineID: machine, SessionID: session, History: source, Revision: 1,
+			ThroughSeq: 1, Tail: true, Items: []proto.Item{item},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertActivity := func(want time.Time) {
+		t.Helper()
+		rows, err := database.LogicalConversations(ctx)
+		if err != nil || len(rows) != 1 || rows[0].SessionID != "root-chat" || !rows[0].UpdatedAt.Equal(want) {
+			t.Fatalf("logical activity = %+v, %v, want one root at %v", rows, err, want)
+		}
+	}
+	store("root-machine", "root-chat", "source-one", first)
+	store("target-machine", "target-chat", "source-two", second)
+	assertActivity(first)
+	if err := database.ActivateConversationSegment(ctx, "root-machine", "root-chat", operation.OperationID, 1); err != nil {
+		t.Fatal(err)
+	}
+	assertActivity(second)
+}
+
 func TestLogicalConversationActivationCASAcrossDatabaseConnections(t *testing.T) {
 	d, url := historyDB(t)
 	op := prepareLogicalSwitch(t, d)

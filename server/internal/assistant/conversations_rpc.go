@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/buswire"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -181,6 +182,15 @@ func (s *Service) extensionConversations(ctx context.Context, p assistantwire.As
 	// requests and owns the wire mapping, sort and offset paging (the assistant root ratchet stays closed).
 	opts := s.conversationHistoryOptions(ctx, p.IncludeArchived)
 	opts = opts.WithWindow(since, until, p.Limit, p.Offset).WithMain(main)
+	_, index, indexErr := s.logicalIndex()
+	if indexErr != nil {
+		return out, indexErr
+	}
+	if len(index) > 0 {
+		opts = opts.WithLogical(func(machine, session string) (*db.LogicalConversation, error) {
+			return s.physicalLogicalIndex(index, machine, session)
+		}, s.sameMachine)
+	}
 	res := conversationhistory.Run(ctx, opts, list)
 	out.Total = res.Total
 	out.NextOffset = res.NextOffset
