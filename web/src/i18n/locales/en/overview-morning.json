@@ -53,13 +53,13 @@
   "extensions_ok_one": "{count} extension running",
   "extensions_ok_other": "{count} extensions running",
   "extension_problem": "{name}: needs a look",
-  "hub_update": "Hub update available",
+  "hub_update": "Persona server update available",
   "by_computer": "By computer",
   "by_model": "By model",
   "kb_total_one": "{count} entry",
   "kb_total_other": "{count} entries",
   "kb_indexed": "indexed {time}",
-  "hub_started": "Hub started {ago}",
+  "hub_started": "Persona server started {ago}",
   "hub_errors_one": "{count} error in {hours} h",
   "hub_errors_other": "{count} errors in {hours} h"
 }

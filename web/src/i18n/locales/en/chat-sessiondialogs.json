@@ -3,7 +3,7 @@
   "folder": "Folder",
   "renamed": "Renamed",
   "change_failed": "Couldn't change: {error}",
-  "change_unconfirmed": "The hub didn't confirm the change within 95 seconds. It may have been applied; check the current settings before trying again.",
+  "change_unconfirmed": "The Persona server didn't confirm the change within 95 seconds. It may have been applied; check the current settings before trying again.",
   "rename": "Rename",
   "tab_name": "{engine} tab name",
   "session_name": "Session name",

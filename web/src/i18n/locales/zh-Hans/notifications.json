@@ -38,7 +38,7 @@
   "loading": "正在加载通知…",
   "load_failed": "加载通知失败：{error}",
   "ack_failed": "更新通知状态失败：{error}",
-  "fallback_notice": "当前连接到较旧版本的 Hub：正在展示定时任务运行记录、活跃请求与待办决策。",
+  "fallback_notice": "当前连接到较旧版本的 Persona 服务器：正在展示定时任务运行记录、活跃请求与待办决策。",
   "empty_unhandled_title": "全部已处理",
   "empty_unhandled_body": "当前没有未处理的通知、审批或待办决策。",
   "empty_replied_title": "暂无已回复记录",

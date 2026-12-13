@@ -38,7 +38,7 @@
   "loading": "通知を読み込んでいます…",
   "load_failed": "通知を読み込めませんでした: {error}",
   "ack_failed": "通知を更新できませんでした: {error}",
-  "fallback_notice": "古いハブに接続しています。定期タスク実行履歴、有効なリクエスト、確認待ち項目を表示しています。",
+  "fallback_notice": "古い Persona サーバーに接続しています。定期タスク実行履歴、有効なリクエスト、確認待ち項目を表示しています。",
   "empty_unhandled_title": "未処理はありません",
   "empty_unhandled_body": "未処理の通知、承認、確認待ち項目はありません。",
   "empty_replied_title": "回答済みの項目はまだありません",
