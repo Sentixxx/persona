@@ -631,13 +631,7 @@ func (s *Service) startOn(ctx context.Context, machine string, p StartParams, ma
 	sess.RequestedModel = &requestedModel
 	sess.Model = requestedModel // what it was started with ("": the launcher's default)
 	if (p.Runtime != "" || p.Channel != "") && p.Purpose == "" && p.GuestTools == nil && !p.TaskExecution {
-		// An explicit route remains this conversation's choice, including a new Space conversation.
-		pick := modelPick{MachineID: machine, Launcher: used, Runtime: p.Runtime, Channel: p.Channel, Model: p.Model, Effort: p.Effort, At: time.Now().UTC()}
-		if err := s.setModelPick(ctx, sess.SessionID, &pick); err != nil {
-			s.logf("[%s] %s: keep the execution route it started on: %v", machine, short(sess.SessionID), err)
-		} else {
-			sess.ModelPick = pick.wire()
-		}
+		s.keepStartPick(ctx, &sess, used, p.Model, p.Effort, p.Runtime, p.Channel, false)
 	}
 	if startup := ctx.Value(supervisionStartup{}); startup != nil && sess.SessionID != "" {
 		if role, ok := startup.(supervisionrole.Role); ok {
@@ -1250,8 +1244,8 @@ func (s *Service) finishAppStart(ctx context.Context, sess proto.Session, params
 			s.logf("project review: record first assistant input: %v", err)
 		}
 	}
-	if params.GuestTools == nil && !params.TaskExecution && sess.ModelPick == nil && params.Runtime == "" && params.Channel == "" {
-		s.reconcileStartPick(ctx, &sess, params.Launcher, params.Model, params.Effort, "", "", params.Purpose != "")
+	if params.GuestTools == nil && !params.TaskExecution && sess.ModelPick == nil {
+		s.reconcileStartPick(ctx, &sess, params.Launcher, params.Model, params.Effort, params.Runtime, params.Channel, params.Purpose != "")
 	}
 	if report && !params.Main {
 		s.markReporter(ctx, sess.MachineID, sess.SessionID)

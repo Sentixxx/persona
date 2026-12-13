@@ -890,8 +890,34 @@ func TestTaskStartedConversationFollowsMainChat(t *testing.T) {
 	}
 }
 
-func TestKeepStartPickAndfillRequestedModel(t *testing.T) {
-	s, _ := pickFixture(t)
+func startPickService(t *testing.T) *Service {
+	t.Helper()
+	store := &memStore{}
+	return New(Options{Hub: newFakeHub().withMachine(), Store: func() Store { return store }, Logf: testLogf(t)})
+}
+
+func TestAppStartKeepsExplicitRouteAcrossPurposes(t *testing.T) {
+	for _, params := range []StartParams{
+		{Purpose: purposeAgent}, {Purpose: purposeLarkAgent}, {Purpose: "assistant"},
+		{Purpose: purposeAgent, GuestTools: []string{"web_search"}}, {Purpose: purposeAgent, TaskExecution: true},
+	} {
+		service := startPickService(t)
+		params.Runtime, params.Channel = "claude", proto.NativeChannel("claude")
+		session := proto.Session{MachineID: "server", SessionID: "chat", Launcher: "claude"}
+		got := service.finishAppStart(t.Context(), session, params, false, false)["session"].(proto.Session)
+		pick, kept := service.modelPickOf(t.Context(), session.MachineID, session.SessionID)
+		if params.GuestTools != nil || params.TaskExecution {
+			if kept || got.ModelPick != nil {
+				t.Fatalf("unexpected pick for %v", params)
+			}
+		} else if !kept || got.ModelPick == nil || pick.Runtime != params.Runtime || pick.Channel != params.Channel || *got.ModelPick != *pick.wire() {
+			t.Fatalf("route for %s = %+v, stored %+v", params.Purpose, got.ModelPick, pick)
+		}
+	}
+}
+
+func TestKeepStartPickAndFillRequestedModel(t *testing.T) {
+	s := startPickService(t)
 	ctx := context.Background()
 
 	t.Run("explicit purpose start persists launcher, model, and effort", func(t *testing.T) {
@@ -964,7 +990,7 @@ func TestKeepStartPickAndfillRequestedModel(t *testing.T) {
 }
 
 func TestKeepSendPickAndApplyAndCheckPickForFixedChannelRefusal(t *testing.T) {
-	s, _ := pickFixture(t)
+	s := startPickService(t)
 	ctx := context.Background()
 
 	// Seed a managed fixed channel offering synth-alpha and synth-beta.
