@@ -10,6 +10,8 @@ func TestCLIErrorKind(t *testing.T) {
 		{"\n⚠ RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 30h.\n", CLIErrorQuota, "Individual quota reached. Resets in 30h."},
 		{"⚠ FAILED_PRECONDITION (code 400): The quota for this project is used up.", CLIErrorQuota, "The quota for this project is used up."},
 		{"⚠ UNAVAILABLE (code 429): Slow down.", CLIErrorQuota, "Slow down."},
+		{"RESOURCE_EXHAUSTED (code 429): Third-party quota reached. Resets in 48h.", CLIErrorQuota, "Third-party quota reached. Resets in 48h."},
+		{"API Error: 429 Too Many Requests", "", ""},
 		{"⚠ UNAUTHENTICATED (code 401): Please sign in.", CLIErrorSignedOut, "Please sign in."},
 		{"⚠ Verification Required", CLIErrorSignedOut, "Verification Required"},
 		{"⚠️ Verification Required.", CLIErrorSignedOut, "Verification Required."},

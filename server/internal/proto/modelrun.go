@@ -83,11 +83,18 @@ var cliVerificationRequiredLine = sync.OnceValue(func() *regexp.Regexp {
 	return regexp.MustCompile(`(?i)^(?:⚠\x{FE0F}?\s+)?(Verification Required(?:\.?|:\s*[^\r\n]+))$`)
 })
 
+var cliQuotaLine = sync.OnceValue(func() *regexp.Regexp {
+	return regexp.MustCompile(`^(?:⚠\x{FE0F}? |RESOURCE_EXHAUSTED(?: \(code 429\))?: )((?:Individual|Third-party) quota reached(?:\.[^\r\n]*)?)$`)
+})
+
 // CLIErrorKind says what a run's whole answer reports when it is the CLI's error line instead of an answer, and the
 // words that follow the status in it; kind is "" for an answer. Only the whole text counts: an answer that quotes
 // such a line, or a JSON object holding one, is an answer.
 func CLIErrorKind(text string) (kind, words string) {
 	trimmed := strings.TrimSpace(text)
+	if match := cliQuotaLine().FindStringSubmatch(trimmed); match != nil {
+		return CLIErrorQuota, match[1]
+	}
 	if match := cliVerificationRequiredLine().FindStringSubmatch(trimmed); match != nil {
 		return CLIErrorSignedOut, strings.TrimSpace(match[1])
 	}
