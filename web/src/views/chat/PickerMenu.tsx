@@ -24,6 +24,7 @@ export function PickerMenu<T>({ items, current, label, itemKey, group, renderRow
   const list = useRef<HTMLDivElement>(null);
   const active = useRef<HTMLButtonElement>(null);
   const glide = useRef<HTMLSpanElement>(null);
+  const hovered = useRef<string | undefined>(undefined);
   const card = useRef<HTMLDivElement>(null);
   const [place, setPlace] = useState<Place>({ side: "inside", top: 0, height: 0, clippedTitle: false });
   const [, measure] = useReducer((n: number) => n + 1, 0);
@@ -65,14 +66,17 @@ export function PickerMenu<T>({ items, current, label, itemKey, group, renderRow
   }, [mode]);
   useLayoutEffect(() => {
     const l = list.current, row = active.current;
-    if (!l || !row) return;
+    const fromPointer = activeKey !== undefined && hovered.current === activeKey;
+    if (!fromPointer) hovered.current = undefined;
+    if (glide.current) glide.current.style.transitionProperty = fromPointer ? "none" : "";
+    if (!l || !row || fromPointer) return;
     if (row.offsetTop < l.scrollTop) l.scrollTop = row.offsetTop;
     else if (row.offsetTop + row.offsetHeight > l.scrollTop + l.clientHeight) l.scrollTop = row.offsetTop + row.offsetHeight - l.clientHeight;
   }, [current, activeKey]);
 
   useLayoutEffect(() => {
     const p = panel.current, row = active.current, g = glide.current;
-    if (g) Object.assign(g.style, { top: `${row?.offsetTop ?? 0}px`, height: `${row?.offsetHeight ?? 0}px`, opacity: row ? 1 : 0 });
+    if (g) Object.assign(g.style, { transform: `translateY(${row?.offsetTop ?? 0}px)`, height: `${row?.offsetHeight ?? 0}px` });
     if (!p || !detail) return;
     const { side, top, height } = placePickerCard(p, list.current, row, card.current, { width, cardWidth: CARD_WIDTH, edge: EDGE });
     const label = row?.querySelector<HTMLElement>("[data-picker-title]");
@@ -91,10 +95,11 @@ export function PickerMenu<T>({ items, current, label, itemKey, group, renderRow
         {header}
         {items.length > 0 && (
           <div ref={list} role="listbox" aria-label={label} onScroll={detail ? measure : undefined} className="relative min-h-0 overflow-y-auto overscroll-contain">
-            <span ref={glide} aria-hidden className="pointer-events-none absolute inset-x-0 rounded-control bg-hover" style={{ transition: `top 160ms ${EASE}, height 160ms ${EASE}` }} />
+            <span ref={glide} aria-hidden className="pointer-events-none absolute inset-x-0 top-0 rounded-control bg-hover transition-transform motion-reduce:transition-none"
+              style={{ transitionDuration: "160ms", transitionTimingFunction: EASE }} />
             {items.map((item, i) => {
               const heading = group?.(item);
-              const hover = () => onHover(i);
+              const hover = () => { hovered.current = itemKey(item); onHover(i); };
               return <Fragment key={itemKey(item)}>
                 {heading && (i === 0 || heading !== group?.(items[i - 1])) && (
                   <div data-picker-group className="flex h-6 items-center px-2.5 text-xs font-medium text-ink-3">{heading}</div>

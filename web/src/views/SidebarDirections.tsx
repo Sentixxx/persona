@@ -14,8 +14,7 @@ import type { ProjectRecord } from "../lib/projects";
 import { useAgentSessions } from "../lib/sessions";
 import type { Session } from "../lib/types";
 import { useFolded } from "../lib/use-folded";
-import { Collapse, cx, sidebarFoldMotion } from "../ui/atoms";
-import { Icon } from "../ui/icons";
+import { Collapse, cx, SidebarFoldChevron } from "../ui/atoms";
 import type { GoFn, RegFn } from "./SidebarParts";
 import { SubHeading } from "./SidebarRows";
 import { TreeTodoRows } from "./SidebarTree";
@@ -241,7 +240,7 @@ const DirectionTasksView = memo(function DirectionTasksView({ id, name, row, nod
       <div className="flex items-center">
         {tasks > 0 ? (
           <button type="button" aria-expanded={!folded} aria-label={foldLabel} title={foldLabel} onClick={toggle} className={chevron}>
-            <Icon name="chevron" size={10} stroke={2.4} className="transition-transform" style={{ ...sidebarFoldMotion(!folded), transform: folded ? "rotate(-90deg)" : "none" }} />
+            <SidebarFoldChevron open={!folded} />
           </button>
         ) : (
           // nothing to open: the name stays in the column of the others

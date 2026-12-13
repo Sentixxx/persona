@@ -91,6 +91,7 @@ export interface OpenAppOptions {
   path?: string;
   features?: string[];
   storage?: Record<string, string>;
+  apiOverride?: (path: string) => unknown;
   onSocketMessage?: (message: Record<string, unknown>, send: (message: Record<string, unknown>) => void) => void;
   inboxItems?: MockInboxItem[];
 }
@@ -163,6 +164,8 @@ export const test = base.extend<{ openApp: OpenAppFn }>({
       await page.route("**/api/v1/**", (route) => {
         const reqUrl = new URL(route.request().url());
         const apiPath = reqUrl.pathname.replace(/^.*\/api\/v1/, "");
+        const override = options.apiOverride?.(apiPath);
+        if (override !== undefined) return route.fulfill({ status: 200, json: override });
         if (/\/file(?:\/|$)/.test(apiPath)) {
           return route.fulfill({ status: 200, contentType: "image/png", body: PNG_1X1 });
         }

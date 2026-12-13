@@ -127,6 +127,33 @@ describe("command-only parity with the skill-aware view", () => {
 });
 
 describe("the card", () => {
+  it("keeps the hovered command highlighted through insertions and reveals keyboard selections", () => {
+    vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) {
+      return this.matches("[role=option]") ? options().indexOf(this as HTMLButtonElement) * 36 : 0;
+    });
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(36);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(70);
+    const rows = [PLAIN, CONTINUE, COMPACT];
+    render(rows);
+    const list = host.querySelector<HTMLElement>("[role=listbox]")!;
+    const glide = list.querySelector<HTMLElement>(":scope > [aria-hidden]")!;
+    list.scrollTop = 20;
+    act(() => options()[2].dispatchEvent(new MouseEvent("mouseover", { bubbles: true })));
+    expect(onHover).toHaveBeenLastCalledWith(2);
+    render(rows, 2);
+    expect(list.scrollTop).toBe(20);
+    expect(glide.style.transform).toBe("translateY(72px)");
+    expect(glide.style.height).toBe("36px");
+    expect(options()[2].getAttribute("aria-selected")).toBe("true");
+    render([PLAIN, CONTINUE, PROMPT, COMPACT], 3);
+    expect(list.scrollTop).toBe(20);
+    expect(glide.style.transform).toBe("translateY(108px)");
+    render(rows, 0);
+    expect(list.scrollTop).toBe(0);
+    expect(glide.style.transform).toBe("translateY(0px)");
+    expect(glide.style.transitionProperty).toBe("");
+  });
+
   it("places the details inside when the enclosing dialog clips both sides on desktop", () => {
     host.setAttribute("role", "dialog");
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(408, 400, 320, 200));

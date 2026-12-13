@@ -36,7 +36,7 @@ import { getState, onHubEvent, rememberSessionRow, useStore } from "../lib/store
 import { timeOrNaN } from "../lib/times";
 import type { AgentState, Machine, Session, StatusMarkState } from "../lib/types";
 import { FoldScope, useFolded } from "../lib/use-folded";
-import { Collapse, cx, Menu, sidebarFoldMotion, toast, useMenu, useNow, type MenuItem } from "../ui/atoms";
+import { Collapse, cx, Menu, SidebarFoldChevron, toast, useMenu, useNow, type MenuItem } from "../ui/atoms";
 import { CodingAgentAvatar } from "../ui/CodingAgentAvatar";
 import { contextMenuProps } from "../ui/context-menu";
 import { FoldAllButton } from "../ui/FoldAllButton";
@@ -626,13 +626,7 @@ const LiveTreeNode = memo(function LiveTreeNode({
               )}
             >
               {!isExpanded && topChildState && <StatusMark state={topChildState} size="sm" label={false} />}
-              <Icon
-                name="chevron"
-                size={9}
-                stroke={2.4}
-                className="shrink-0 opacity-75 transition-transform"
-                style={{ ...sidebarFoldMotion(isExpanded), transform: isExpanded ? "none" : "rotate(-90deg)" }}
-              />
+              <SidebarFoldChevron open={isExpanded} size={9} className="shrink-0 opacity-75 transition-transform" />
               <span>{descendantCount}</span>
             </button>
           )}
@@ -814,7 +808,7 @@ const ProjectFolderSection = memo(function ProjectFolderSection({
             onClick={toggle}
             className="touch-hit relative z-10 -ml-1 flex size-4 shrink-0 items-center justify-center rounded-chip text-ink-3 hover:bg-hover hover:text-ink-2 [@media(pointer:coarse)]:w-7"
           >
-            <Icon name="chevron" size={10} stroke={2.4} className="transition-transform" style={{ ...sidebarFoldMotion(!folded), transform: folded ? "rotate(-90deg)" : "none" }} />
+            <SidebarFoldChevron open={!folded} />
           </button>
           <button
             type="button"
@@ -1263,13 +1257,7 @@ export const SidebarLiveSessions = memo(function SidebarLiveSessions({
                 className="touch-hit relative z-10 flex min-w-0 flex-1 items-center gap-1 whitespace-nowrap text-left text-[11px] font-semibold text-ink-3 hover:text-ink-2"
               >
                 <span className="min-w-0 truncate">{t("sidebar.live_sessions_heading")}</span>
-                <Icon
-                  name="chevron"
-                  size={10}
-                  stroke={2.4}
-                  className="shrink-0 transition-transform"
-                  style={{ ...sidebarFoldMotion(!blockFolded), transform: blockFolded ? "rotate(-90deg)" : "none" }}
-                />
+                <SidebarFoldChevron open={!blockFolded} className="shrink-0 transition-transform" />
               </button>
               {blockFolded && <StateTally counts={blockTally} />}
               <LiveFoldAllButton
