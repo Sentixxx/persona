@@ -25,7 +25,22 @@ func waterClock(s string) (int, bool) {
 }
 
 func waterAt(t time.Time, minutes int) time.Time {
-	return time.Date(t.Year(), t.Month(), t.Day(), minutes/60, minutes%60, 0, 0, t.Location())
+	return waterAtDate(t.Year(), t.Month(), t.Day(), minutes, t.Location())
+}
+
+func waterAtDate(year int, month time.Month, day, minutes int, loc *time.Location) time.Time {
+	wall := time.Date(year, month, day, minutes/60, minutes%60, 0, 0, time.UTC)
+	local := time.Date(year, month, day, minutes/60, minutes%60, 0, 0, loc)
+	_, offset := local.Zone()
+	actual := local.Add(time.Duration(offset) * time.Second)
+	if actual.Equal(wall) {
+		return local
+	}
+	start, end := local.ZoneBounds()
+	if actual.Before(wall) {
+		return end
+	}
+	return start
 }
 
 // scheduleWater ports the water extension's calendar rules. Overdue occurrences collapse to
@@ -41,11 +56,12 @@ func scheduleWater(c healthWaterSettings, s waterReminderState, rows []assistant
 		return waterPlan{Reason: "off"}
 	}
 	nextDay := func(reason string) waterPlan {
-		d := now.AddDate(0, 0, 1)
-		for !c.Weekends && (d.Weekday() == time.Saturday || d.Weekday() == time.Sunday) {
-			d = d.AddDate(0, 0, 1)
+		year, month, day := now.Date()
+		cal := time.Date(year, month, day+1, 0, 0, 0, 0, time.UTC)
+		for !c.Weekends && (cal.Weekday() == time.Saturday || cal.Weekday() == time.Sunday) {
+			cal = cal.AddDate(0, 0, 1)
 		}
-		return waterPlan{waterAt(d, start), reason}
+		return waterPlan{waterAtDate(cal.Year(), cal.Month(), cal.Day(), start, loc), reason}
 	}
 	if !c.Weekends && (now.Weekday() == time.Saturday || now.Weekday() == time.Sunday) {
 		return nextDay("weekend")

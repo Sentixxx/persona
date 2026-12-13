@@ -158,3 +158,57 @@ func fixtureSchedule(c healthWaterSettings, s waterPlanFixture, now time.Time) w
 func waterFixtureTotal(s waterPlanFixture, now time.Time, loc *time.Location) float64 {
 	return sumHealthIntake(s.Records, defaultHealthIntakeSettings(), now, loc, 1).Water.Today
 }
+
+func TestScheduleWaterDSTSpringForward(t *testing.T) {
+	havana := zoneOf("America/Havana")
+	ny := zoneOf("America/New_York")
+
+	t.Run("midnight DST nextDay does not roll back to same day", func(t *testing.T) {
+		settings := waterTestDefaults()
+		now := waterTestTime("2026-03-07T05:30:00Z")
+		rows := []assistantwire.HealthIntakeRow{{At: now, Kind: "water", Amount: 2000}}
+		got := scheduleWater(settings, waterReminderState{}, rows, now, havana)
+		want := waterTestTime("2026-03-08T13:00:00Z")
+		if got.Reason != "done" || !got.Next.Equal(want) {
+			t.Fatalf("got %+v, want Next=%v Reason=done", got, want)
+		}
+	})
+
+	t.Run("midnight DST start 00:00 resolves forward instead of before now", func(t *testing.T) {
+		settings := waterTestDefaults()
+		settings.Start = "00:00"
+		now := waterTestTime("2026-03-08T04:30:00Z")
+		got := scheduleWater(settings, waterReminderState{}, nil, now, havana)
+		want := waterTestTime("2026-03-08T05:00:00Z")
+		if got.Reason != "closed" || !got.Next.Equal(want) || !got.Next.After(now) {
+			t.Fatalf("got %+v, want Next=%v (> now=%v) Reason=closed", got, want, now)
+		}
+	})
+
+	for _, test := range []struct{ zone, start, now, want string }{
+		{"America/New_York", "02:00", "2026-03-08T06:30:00Z", "2026-03-08T07:00:00Z"},
+		{"Europe/Berlin", "02:30", "2026-03-29T00:30:00Z", "2026-03-29T01:00:00Z"},
+	} {
+		t.Run("gap start resolves to transition in "+test.zone, func(t *testing.T) {
+			settings := waterTestDefaults()
+			settings.Start = test.start
+			got := scheduleWater(settings, waterReminderState{}, nil, waterTestTime(test.now), zoneOf(test.zone))
+			if got.Reason != "" || !got.Next.Equal(waterTestTime(test.want)) {
+				t.Fatalf("got %+v, want Next=%s Reason=\"\"", got, test.want)
+			}
+		})
+	}
+
+	t.Run("spring-forward gap end does not close window an hour early", func(t *testing.T) {
+		settings := waterTestDefaults()
+		settings.Start = "01:00"
+		settings.End = "02:30"
+		settings.Interval = 45
+		now := waterTestTime("2026-03-08T06:45:00Z")
+		state := waterReminderState{Last: waterTestTime("2026-03-08T06:00:00Z")}
+		got := scheduleWater(settings, state, nil, now, ny)
+		if got.Reason != "" || !got.Next.Equal(now) {
+			t.Fatalf("got %+v, want Next=%v Reason=\"\"", got, now)
+		}
+	})
+}
