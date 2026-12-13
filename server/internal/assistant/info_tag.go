@@ -12,9 +12,11 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/assistant/infotagcap"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/transcript"
 )
 
 // Tagging information with categories (#13246, docs/assistant/health.md "Information categories"). Collecting is not
@@ -148,7 +150,7 @@ func (s *Service) infoTagTurnSettled(ctx context.Context, machine, sid string) {
 	if sess.Status == proto.StatusWorking {
 		return // a newer turn: tagged when it ends
 	}
-	ask, answer, err := s.lastTurnOf(ctx, machine, sid)
+	ask, answer, items, err := s.lastTurnRead(ctx, machine, sid)
 	if err != nil {
 		return
 	}
@@ -157,7 +159,27 @@ func (s *Service) infoTagTurnSettled(ctx context.Context, machine, sid string) {
 		waiting = false
 		return
 	}
-	cats, err := s.infoTag(ctx, text, s.infoTagFocus(ctx, spaceOf(sess)), infoTagTurnTimeout)
+	focus := s.infoTagFocus(ctx, spaceOf(sess))
+	fingerprint, err := s.modelFingerprint(ctx, purposeInfoTag)
+	var cats []string
+	if err == nil {
+		key := infoTagKey(fingerprint, strings.Join(focus, ","), text)
+		var cached bool
+		cats, cached = s.infoTags.get(key)
+		if !cached {
+			if !s.infoTags.failures.Before(sid, fingerprint, key, time.Now()) {
+				return
+			}
+			cats, err = s.infoTagUncached(ctx, text, focus, key, infoTagTurnTimeout)
+			if err != nil && !modelUnconfigured(err) && ctx.Err() == nil {
+				turn, _ := transcript.LastTurnEnd(items)
+				s.infoTags.failures.RecordFailure(sid, fingerprint, key, turn, time.Now())
+			}
+		}
+		if err == nil {
+			s.infoTags.failures.RecordSuccess(sid)
+		}
+	}
 	if modelUnconfigured(err) {
 		waiting = false
 		return
@@ -237,6 +259,10 @@ func (s *Service) infoTag(ctx context.Context, text string, focus []string, time
 	if cats, ok := s.infoTags.get(key); ok {
 		return cats, nil
 	}
+	return s.infoTagUncached(ctx, text, focus, key, timeout)
+}
+
+func (s *Service) infoTagUncached(ctx context.Context, text string, focus []string, key string, timeout time.Duration) ([]string, error) {
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	cats, err := tagInfoWith(cctx, s.purposeModel(purposeInfoTag), text, focus)
 	cancel()
@@ -262,8 +288,9 @@ func tagInfoWith(ctx context.Context, m jsonModel, text string, focus []string) 
 
 // infoTagCache keeps tagging answers, crudely bounded like translateCache.
 type infoTagCache struct {
-	mu sync.Mutex
-	m  map[string][]string
+	failures infotagcap.Book
+	mu       sync.Mutex
+	m        map[string][]string
 }
 
 func (c *infoTagCache) get(k string) ([]string, bool) {

@@ -34,6 +34,45 @@ func infoUseService(t *testing.T) (*Service, *fakeHub, *infoCategoryMemStore) {
 	return s, f, st
 }
 
+func TestInfoTagFailureCapKeepsUnknownUntilRecovery(t *testing.T) {
+	service, hub, _ := infoUseService(t)
+	const machine, session = "qa-machine", "qa-plain-1"
+	hub.setSessions(machine, proto.Session{SessionID: session, Assistant: true, Status: proto.StatusIdle, Space: "qa-plain"})
+	setModel := func(fails bool) {
+		hub.mu.Lock()
+		defer hub.mu.Unlock()
+		hub.infoTagFails = fails
+		hub.infoTag = `{"categories":["finance"]}`
+	}
+	settle := func(turn, text string) int {
+		hub.setItems(proto.Item{ID: "request", Role: "user", Kind: proto.KindText, Text: text},
+			proto.Item{ID: "reply", Role: "assistant", Kind: proto.KindText, Text: "Reply."},
+			proto.Item{ID: turn, Role: "system", Kind: "turn_duration"})
+		service.infoTagTurnEnded(t.Context(), session)
+		service.infoTagTurnSettled(t.Context(), machine, session)
+		hub.mu.Lock()
+		defer hub.mu.Unlock()
+		return len(hub.infoTagAsked)
+	}
+	setModel(true)
+	first := settle("one", "First")
+	second := settle("one", "First")
+	third := settle("two", "Second")
+	if first == 0 || second <= first || third <= second || settle("two", "Second") != third {
+		t.Fatalf("expected a bound across two native turns, calls: %d, %d, %d", first, second, third)
+	}
+	if service.conversationUse(t.Context(), session).Known {
+		t.Fatal("a suppressed call must not attest categories")
+	}
+	setModel(false)
+	if settle("three", "New content") <= third {
+		t.Fatal("new content did not get a recovery probe")
+	}
+	if got := service.conversationUse(t.Context(), session); !got.Known || !slices.Equal(got.Categories, []string{categoryFinance}) {
+		t.Fatalf("recovered categories = %+v", got)
+	}
+}
+
 // A text on its way out (#13246; scenes 3, 4, 5 and 7) carries its own tags and its track's default categories, never
 // its conversation's accumulated ones: a general text from a conversation once tagged finance goes as general. A
 // track sensitive by default, or one the registry does not know, asks no model; a text that cannot be tagged takes
