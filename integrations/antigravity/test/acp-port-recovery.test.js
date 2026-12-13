@@ -10,6 +10,7 @@ function connectedClient(t, opts = {}) {
   const child = { pid: 4242, stdin: { writable: true } }
   const sent = []
   client.proc = child
+  client.ready = true
   client.ensureStarted = async () => {}
   client._send = (frame) => sent.push(frame)
   t.after(() => client._forget(child, new Error('test cleanup')))
@@ -77,7 +78,7 @@ for (const origin of ['new', 'resume']) {
   test(`session/${origin} leaves exhausted MCP loads unconfirmed so the next turn retries`, async (t) => {
     const config = { warnOnNew: true, warnOnResumeCount: 10 }
     const { client, dir, sent } = preloadClient(t, config, { mcpPreloadRetryLimit: 1 })
-    await load(client, dir)
+    await assert.rejects(load(client, dir), { code: 'agy_mcp_unavailable' })
     assert.equal(sent.length, 2, 'initial load and exactly one recovery retry')
     assert.notEqual(client.loadedSessions.get('created-session')?.mcpKey, JSON.stringify(MCP_SERVERS))
     config.warnOnResumeCount = 0

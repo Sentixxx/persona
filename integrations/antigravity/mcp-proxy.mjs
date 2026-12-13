@@ -12,6 +12,7 @@
 // Keep this entry self-contained: the shipped runtime may move and its generation be pruned before a later relative
 // import loads. Only Node built-ins are imported.
 import { spawn } from "node:child_process";
+import { constants, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 // --- Schema cleaning for the Gemini/Agy function-declaration validator (mirrors toolschema.Portable). ---
@@ -63,9 +64,21 @@ const ASST_HOT = /^(?:agent_read|todo_list|todo_get|kb_search|kb_get|conversatio
 const ASST_HELPER = /^(?:conversation_read|interaction_answer)$/;
 const ASST_BUDGET = 16e3;
 
-const AGENT_MODE = process.argv[2] === "--agent";
-const [command, ...args] = process.argv.slice(AGENT_MODE ? 3 : 2);
+const receipt = process.argv[2] === "--receipt" ? process.argv[3] : undefined;
+const offset = receipt ? 4 : 2;
+const AGENT_MODE = process.argv[offset] === "--agent";
+const [command, ...args] = process.argv.slice(offset + Number(AGENT_MODE));
 const child = spawn(command, args, { stdio: ["pipe", "pipe", "inherit"], windowsHide: true });
+
+let lastStatus;
+function reportDiscovery(status) {
+  if (!receipt || status === lastStatus) return;
+  try {
+    writeFileSync(receipt, status + "\n", { flag: constants.O_WRONLY | constants.O_APPEND | constants.O_NOFOLLOW });
+    lastStatus = status;
+  } catch {}
+}
+process.on("exit", () => reportDiscovery("proxy_exited"));
 
 let closing = false;
 let exitCode = 0;
@@ -201,7 +214,13 @@ createInterface({ input: child.stdout, crlfDelay: 1 / 0 }).on("line", (line) => 
   }
   if (response && pendingLists.delete(msg.id)) {
     const tools = msg.result?.tools;
-    if (Array.isArray(tools)) {
+    if (msg.error || !Array.isArray(tools)) {
+      reportDiscovery("discovery_failed");
+    } else if (!tools.length) {
+      hidden.clear();
+      names = [];
+      reportDiscovery("empty_catalog");
+    } else {
         names = tools.map((t) => t.name);
         const all = tools.map((tool) => ({ ...tool, inputSchema: agyInputSchema(tool.inputSchema) }));
         const kept = new Set();
@@ -250,6 +269,7 @@ createInterface({ input: child.stdout, crlfDelay: 1 / 0 }).on("line", (line) => 
         }
         hidden = new Map(tools.filter((_, i) => !kept.has(i)).map((tool) => [tool.name, tool]));
         line = JSON.stringify({ ...msg, result: { ...msg.result, tools: [...advertised, DISPATCH_TOOL] } });
+        reportDiscovery(process.pid);
     }
   }
   process.stdout.write(line + "\n");
