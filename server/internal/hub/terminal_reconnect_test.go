@@ -68,6 +68,43 @@ func termMachine() (*Hub, *Machine) {
 	return h, m
 }
 
+func TestTerminalControlAcknowledgedOncePerPageDuringWatch(t *testing.T) {
+	for _, nextID := range []string{"m1", "alias"} {
+		t.Run(nextID, func(t *testing.T) {
+			hub, machine := termMachine()
+			driver := enClient()
+			key := [2]string{"m1", "s1"}
+			relay := &termRelay{controller: driver, controllerID: key[0], ctl: termCtl{80, 24}}
+			hub.terms.relays = map[[2]string]*termRelay{key: relay}
+			peer, _ := termConn(t, func() (any, error) {
+				hub.terms.mu.Lock()
+				relay.fit = true
+				relay.controllerID = nextID
+				hub.terms.mu.Unlock()
+				return map[string]any{"control": true}, nil
+			})
+			machine.swapPeerForTest(peer)
+			hub.terminalSync(t.Context(), machine, key, relay)
+			want := []string{key[0]}
+			if nextID != key[0] {
+				want = append(want, nextID)
+			}
+			if len(driver.out) != len(want) {
+				t.Fatalf("got %d control messages, want one each for %v", len(driver.out), want)
+			}
+			for _, machineID := range want {
+				var message struct {
+					MachineID string `json:"machine_id"`
+					State     string `json:"state"`
+				}
+				if err := json.Unmarshal(<-driver.out, &message); err != nil || message.MachineID != machineID || message.State != "active" {
+					t.Fatalf("control = %+v, %v, want active for %s", message, err, machineID)
+				}
+			}
+		})
+	}
+}
+
 func (m *Machine) swapPeerForTest(p *rpc.Peer) {
 	m.mu.Lock()
 	m.peer = p

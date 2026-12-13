@@ -245,6 +245,11 @@ func termPlainMessage(machineID, sessionID string) termPlain {
 		Error: "unsupported: the terminal is read by screen while an app drives it at its size", Unsupported: true}
 }
 
+type termControlTarget struct {
+	client    *client
+	machineID string
+}
+
 // terminalSync makes the node stream the relay as it now wants: driven at the controller's size, or watched at the
 // pane's. The controller hears how that went (terminal_control): active, busy (another program holds the terminal:
 // the app asks its user before it takes over; meanwhile it watches), unsupported (an old node or herdr: it watches).
@@ -252,13 +257,14 @@ func (h *Hub) terminalSync(ctx context.Context, m *Machine, key [2]string, r *te
 	mu := h.terms.callLock(key)
 	mu.Lock()
 	defer mu.Unlock()
-	for h.terminalSyncOnce(ctx, m, key, r) {
+	var notified termControlTarget
+	for h.terminalSyncOnce(ctx, m, key, r, &notified) {
 	}
 }
 
 // terminalSyncOnce is one watch call; true when what is wanted changed meanwhile (sync again). A relay gone by then
 // has nothing to sync.
-func (h *Hub) terminalSyncOnce(ctx context.Context, m *Machine, key [2]string, r *termRelay) bool {
+func (h *Hub) terminalSyncOnce(ctx context.Context, m *Machine, key [2]string, r *termRelay, notified *termControlTarget) bool {
 	t := &h.terms
 	t.mu.Lock()
 	if t.relays[key] != r {
@@ -266,16 +272,18 @@ func (h *Hub) terminalSyncOnce(ctx context.Context, m *Machine, key [2]string, r
 		return false
 	}
 	controller, controllerID, ctl, takeover, fit := r.controller, r.controllerID, r.ctl, r.takeover, r.fit
+	target := termControlTarget{controller, controllerID}
 	fittedFor := r.fitted && r.fitFor == controller && r.fitForID == controllerID
 	if controller == nil && r.observing ||
 		controller != nil && r.synced != nil && !takeover && (fittedFor && fit || !r.fitted && *r.synced == ctl) {
 		// A device that took it over at the size the node drives it at drives it now. A terminal fitted to this device
 		// keeps the size it was fitted to (one fit per drive); another device that takes it is a drive of its own.
-		switch {
-		case controller != nil && r.fitted:
-			controller.sendTerm(termControlMessage(controllerID, key[1], "fitted", &r.fitSize, ""))
-		case controller != nil:
-			controller.sendTerm(termControlMessage(controllerID, key[1], "active", &ctl, ""))
+		if controller != nil && *notified != target {
+			state, size := "active", ctl
+			if r.fitted {
+				state, size = "fitted", r.fitSize
+			}
+			controller.sendTerm(termControlMessage(controllerID, key[1], state, &size, ""))
 		}
 		t.mu.Unlock() // the node already streams it so
 		return false
@@ -338,6 +346,7 @@ func (h *Hub) terminalSyncOnce(ctx context.Context, m *Machine, key [2]string, r
 			r.takeover = false
 		}
 		controller.sendTerm(termControlMessage(controllerID, key[1], "fitted", &r.fitSize, ""))
+		*notified = target
 		for c, ids := range r.subs {
 			for id := range ids {
 				if c != controller || id != controllerID {
@@ -357,6 +366,7 @@ func (h *Hub) terminalSyncOnce(ctx context.Context, m *Machine, key [2]string, r
 			r.takeover = false
 		}
 		controller.sendTerm(termControlMessage(controllerID, key[1], "active", &ctl, ""))
+		*notified = target
 		if r.controller == controller && r.ctl != ctl { // it resized while the node was starting
 			r.synced = &termCtl{r.ctl.Cols, r.ctl.Rows}
 			h.terminalNotify(m, "terminal.resize", map[string]any{"session_id": key[1], "cols": r.ctl.Cols, "rows": r.ctl.Rows})
