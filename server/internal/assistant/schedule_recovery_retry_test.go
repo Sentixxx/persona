@@ -702,6 +702,54 @@ func TestProviderRecoveryEligibleRejectsUnrecoverableAndUserErrors(t *testing.T)
 	}
 }
 
+func TestScheduledTurnPreSendError(t *testing.T) {
+	for _, test := range []struct {
+		name, previous, current string
+		terminal, fast          bool
+	}{
+		{"previous error at prompt", "old error", "old error", false, false},
+		{"prompt before startup", "", "", false, false},
+		{"fast failure", "", "new error", false, true},
+		{"different failure", "old error", "new error", false, true},
+		{"same error with end marker", "old error", "old error", true, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				hub := newFakeHub().withMachine()
+				service := New(Options{Hub: hub, Store: func() Store { return &memStore{} }, Logf: testLogf(t)})
+				service.turnPoll = time.Second
+				session := proto.Session{SessionID: "s1", MachineID: "server", Status: proto.StatusDone, State: proto.StateIdle, TurnError: test.previous}
+				hub.setSessions("server", session)
+				hub.setItems(proto.Item{ID: "old", Role: "assistant", Kind: proto.KindText})
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				baseline := service.scheduledRunBaseline(ctx, "server", "s1")
+				session.TurnError = test.current
+				hub.setSessions("server", session)
+				hub.setItems(proto.Item{ID: "prompt", Role: "user", Kind: proto.KindText})
+				if test.terminal {
+					hub.setItems(proto.Item{ID: "end", Kind: "turn_duration"})
+				}
+				if !test.fast {
+					go func() {
+						time.Sleep(3 * time.Second)
+						session.Status, session.State, session.TurnError = proto.StatusWorking, proto.StateWorking, ""
+						hub.setSessions("server", session)
+						time.Sleep(2 * time.Second)
+						session.Status, session.State = proto.StatusDone, proto.StateIdle
+						hub.setSessions("server", session)
+						hub.setItems(proto.Item{ID: "answer", Role: "assistant", Kind: proto.KindText, Text: "Done"})
+					}()
+				}
+				ended, ran := service.waitTurnFrom(ctx, "server", "s1", nil, baseline)
+				if !ended || ran == test.fast {
+					t.Fatalf("wait = (%v, %v), want (true, %v)", ended, ran, !test.fast)
+				}
+			})
+		})
+	}
+}
+
 func TestWaitTurnEndDoesNotHangOnOfflineTransientSession(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newFakeHub().withMachine()

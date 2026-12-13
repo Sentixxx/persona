@@ -60,6 +60,7 @@ type Task struct {
 	FreshEachRun bool           `json:"fresh_each_run,omitempty"`
 	StateNote    *TaskStateNote `json:"state_note,omitempty"`
 	stateRunKey  string
+	turnBaseline *scheduledTurnBaseline
 	// promptRunID is set only on the dispatched snapshot of a reference-only prompt.
 	promptRunID string
 	// runGrantBasis belongs only to the model/task snapshot consumed by this run, never the stored task.
@@ -2528,6 +2529,7 @@ func (s *Service) runTaskDispatch(t Task, due, now time.Time, manual, retried bo
 			}
 			unsent := err != nil // model preparation has not sent the task's message
 			if err == nil {
+				t.turnBaseline = s.scheduledRunBaseline(ctx, m.ID, t.SessionID)
 				s.noteRound(m.ID, t.SessionID, t.ID, t.runGrantBasis, time.Now()) // before it is sent: its turn may plan at once (schedule_grant.go)
 				s.clearConversationOriginDevice(t.SessionID)
 				params["once_id"] = scheduleOnceID(t.ID, due, now)
@@ -2626,6 +2628,7 @@ func (s *Service) runTaskDispatch(t Task, due, now time.Time, manual, retried bo
 			err := s.finishModel(ctx, "task."+t.ID, params, ModelBinding{Provider: launcherProvider(ex.Launcher), Model: ex.Model, Effort: ex.Effort})
 			preparationFailed := err != nil // no task text has been sent while building the model parameters
 			if err == nil {
+				t.turnBaseline = s.scheduledRunBaseline(ctx, m.ID, t.RunSessionID)
 				s.noteRound(m.ID, t.RunSessionID, t.ID, t.runGrantBasis, time.Now())
 				params["once_id"] = scheduleOnceID(t.ID, due, now)
 				if err = s.resumeOwn(ctx, m.ID, t.RunSessionID, params, t.PromptSelections); err != nil {
@@ -2692,6 +2695,7 @@ func (s *Service) runTaskDispatch(t Task, due, now time.Time, manual, retried bo
 	if d, ok := s.device(ctx, sess.MachineID); ok {
 		m = &d
 	}
+	t.turnBaseline = &scheduledTurnBaseline{itemKnown: true, errorKnown: true}
 	startRun(m)
 	return sess, nil
 }
@@ -2975,7 +2979,7 @@ func (s *Service) watchScheduledRun(run ScheduleRun, t Task, m Device) {
 	s.registerFailureNoticeRun(t, run) // a directly watched run (tests, an older path) is ordered too
 	ctx, cancel := context.WithTimeout(context.Background(), runWatchTimeout)
 	defer cancel()
-	ended, ran := s.waitTurnEnd(ctx, m.ID, run.SessionID)
+	ended, ran := s.waitTurnFrom(ctx, m.ID, run.SessionID, nil, t.turnBaseline)
 	// Its turn ended (or is no longer followed): a later turn there is not its round, and a retry below notes its own.
 	s.endRound(m.ID, run.SessionID, t.ID)
 	if !ended {
@@ -3336,15 +3340,38 @@ func (s *Service) waitTurnEnd(ctx context.Context, machine, sid string) (ended, 
 }
 
 func (s *Service) waitTurnEndOnReady(ctx context.Context, machine, sid string, onReady func()) (ended, ran bool) {
+	return s.waitTurnFrom(ctx, machine, sid, onReady, nil)
+}
+
+type scheduledTurnBaseline struct {
+	itemID, turnError     string
+	itemKnown, errorKnown bool
+}
+
+func (s *Service) scheduledRunBaseline(ctx context.Context, machine, sid string) *scheduledTurnBaseline {
+	itemID, itemKnown := s.lastItemID(ctx, machine, sid)
+	session, errorKnown := s.session(ctx, machine, sid)
+	return &scheduledTurnBaseline{itemID: itemID, itemKnown: itemKnown, turnError: session.TurnError, errorKnown: errorKnown}
+}
+
+func (s *Service) waitTurnFrom(ctx context.Context, machine, sid string, onReady func(), baseline *scheduledTurnBaseline) (ended, ran bool) {
 	poll := turnPollInterval
 	if s.turnPoll > 0 {
 		poll = s.turnPoll
 	}
-	before, beforeOK := s.lastItemID(ctx, machine, sid)
+	var before scheduledTurnBaseline
+	if baseline != nil {
+		before = *baseline
+	}
+	if !before.itemKnown {
+		before.itemID, before.itemKnown = s.lastItemID(ctx, machine, sid)
+	}
+	var unknownUntil time.Time
 	if onReady != nil {
 		onReady()
 	}
 	idle := 0
+	lastIdleText := ""
 	for {
 		select {
 		case <-ctx.Done():
@@ -3353,9 +3380,16 @@ func (s *Service) waitTurnEndOnReady(ctx context.Context, machine, sid string, o
 		}
 		c, ok := s.session(ctx, machine, sid)
 		if !ok {
+			lastIdleText = ""
 			continue // not read: no sight of idle (and the debounce does not count it)
 		}
-		if c.Status != proto.StatusOffline && c.Assistant && turnErrorTransient(c) && s.triageSwitches(ctx).transientOn() {
+		if baseline != nil && !before.errorKnown {
+			before.turnError, before.errorKnown = c.TurnError, true
+			unknownUntil = time.Now().Add(time.Minute)
+		}
+		previousError := !ran && c.TurnError != "" && c.TurnError == before.turnError &&
+			(unknownUntil.IsZero() || time.Now().Before(unknownUntil))
+		if !previousError && c.Status != proto.StatusOffline && c.Assistant && turnErrorTransient(c) && s.triageSwitches(ctx).transientOn() {
 			if e, exists := s.workEntry([2]string{machine, sid}); !exists || e.WakeAt != nil && e.Work.On == proto.WaitTransient && e.Work.RetiredAt == nil {
 				// Recovery continues this conversation. Never let the schedule
 				// watcher replay the task prompt while a model retry is pending.
@@ -3371,9 +3405,20 @@ func (s *Service) waitTurnEndOnReady(ctx context.Context, machine, sid string, o
 			continue
 		}
 		if !ran {
-			if id, ok := s.lastItemID(ctx, machine, sid); ok && beforeOK && id != before {
-				return true, false
+			item, read := s.lastScheduleItem(ctx, machine, sid)
+			if read && before.itemKnown && item.ID != before.itemID {
+				if baseline == nil || (c.TurnError != "" && !previousError) || item.TurnDuration != nil || item.Kind == "turn_duration" {
+					return true, false
+				}
+				if item.ID != "" && item.Role == "assistant" && item.Kind == proto.KindText && item.Text != "" {
+					if item.Text == lastIdleText {
+						return true, false
+					}
+					lastIdleText = item.Text
+					continue
+				}
 			}
+			lastIdleText = ""
 			continue
 		}
 		if idle++; idle >= 2 {
@@ -3384,18 +3429,23 @@ func (s *Service) waitTurnEndOnReady(ctx context.Context, machine, sid string, o
 
 // lastItemID is the newest item's id ("" when there is none); ok is false when the node could not be asked.
 func (s *Service) lastItemID(ctx context.Context, machine, sid string) (string, bool) {
+	item, ok := s.lastScheduleItem(ctx, machine, sid)
+	return item.ID, ok
+}
+
+func (s *Service) lastScheduleItem(ctx context.Context, machine, sid string) (proto.Item, bool) {
 	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	var res struct {
 		Items []proto.Item `json:"items"`
 	}
 	if err := s.call(cctx, machine, DeviceSessionItems, map[string]any{"session_id": sid, "limit": 1, "lazy_images": true}, &res); err != nil {
-		return "", false
+		return proto.Item{}, false
 	}
 	if len(res.Items) == 0 {
-		return "", true
+		return proto.Item{}, true
 	}
-	return res.Items[len(res.Items)-1].ID, true
+	return res.Items[len(res.Items)-1], true
 }
 
 // stillEnded: the turn read as items is still where the conversation stands, idle with the same last item. Asked
