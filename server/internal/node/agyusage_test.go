@@ -46,7 +46,7 @@ func TestAgyMetaCacheSeparatesCompactAndFullTranscripts(t *testing.T) {
 	fullKey := filepath.Join(compactKey, agyFullTranscriptPath)
 	check := func(key, path string, tokens int) os.FileInfo {
 		t.Helper()
-		meta, ok := node.agyTranscriptMetaIn(dir, agyTestID, now)
+		meta, ok := node.agyTranscriptMetaIn(dir, agyTestID, now, agyTranscriptPath)
 		if !ok || meta.outputTokens != tokens {
 			t.Fatalf("%s read = (%d, %t), want (%d, true)", path, meta.outputTokens, ok, tokens)
 		}
@@ -89,7 +89,7 @@ func TestAgyMetaCacheSeparatesCompactAndFullTranscripts(t *testing.T) {
 	if err := os.RemoveAll(filepath.Join(dir, "brain", agyTestID)); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := node.agyTranscriptMetaIn(dir, agyTestID, now); ok || node.agyMetas.len() != 0 {
+	if _, ok := node.agyTranscriptMetaIn(dir, agyTestID, now, agyTranscriptPath); ok || node.agyMetas.len() != 0 {
 		t.Fatal("removed conversation still cached")
 	}
 }

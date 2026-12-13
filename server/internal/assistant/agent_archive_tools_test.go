@@ -90,6 +90,22 @@ func TestAgentArchiveTool(t *testing.T) {
 	}
 }
 
+func TestAgentArchiveToolRefusesBusyUntilExternalAgyExits(t *testing.T) {
+	ft, row := closeTestService(t, func(s *proto.Session) {
+		*s = externalRuntimeAgent()
+		s.Agent, s.Background = "agy", []proto.BackgroundTask{{ID: "task-1", Kind: "shell"}}
+	})
+	args := map[string]any{"machine": "mac", "session_id": row.SessionID}
+	if _, err := archiveTool(t, ft, "agent_archive", args); err == nil || !strings.Contains(err.Error(), "refused") || len(archivedIDs(t, ft.s)) != 0 {
+		t.Fatalf("archiving live work: %v", err)
+	}
+	row.Status, row.State, row.Background = proto.StatusOffline, "", nil
+	ft.d.setSessions("mac", []proto.Session{row})
+	if out, err := archiveTool(t, ft, "agent_archive", args); err != nil || !strings.Contains(out, "Archived") || !archivedIDs(t, ft.s)[row.SessionID] {
+		t.Fatalf("archiving after exit: %s %v", out, err)
+	}
+}
+
 // A busy agent is not archived (nothing changes); one that finished and waits for the user's reply is.
 func TestAgentArchiveToolRefusesBusy(t *testing.T) {
 	ft, row := closeTestService(t, func(s *proto.Session) { s.Status, s.State = proto.StatusWorking, proto.StateWorking })
