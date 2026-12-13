@@ -40,10 +40,10 @@ import { buildTaskIndex, loopCadence, loopNext, stableSubagents, STOP_LOOP_MESSA
 import { runStep, sameStep, turnDone, type RunStep } from "../../lib/run-step";
 import { stabilizeLines, stableValue } from "../../lib/stable-lines";
 import { planProgress, workLineStyle } from "../../lib/work-groups";
-import { echoed, taggedSeen } from "../../lib/echo";
+import { echoed, taggedSeen, type Sent } from "../../lib/echo";
 import { AGENT_MESSAGE_HOLD_FEATURE, assertDelivered, isKept, keptBubble, showKept, shownUndelivered, type KeptReply } from "../../lib/undelivered";
 import { lazyPage } from "../../lib/lazy-page";
-import { acceptOutgoing, discardOutbox, forgetOutgoing, inSendOrder, keepFailed, keepOutgoing, noteWritten, outboxKey, placeFailed, registerOutboxRecheck, relayNotice, restoreOutbox, retryOutbox, SENT_GRACE_MS, settleOutbox, type DeliveryReply } from "../../lib/outbox";
+import { acceptOutgoing, discardOutbox, forgetOutgoing, inSendOrder, keepFailed, keepOutgoing, noteWritten, outboxKey, outboxSent, placeFailed, registerOutboxRecheck, relayNotice, restoreOutbox, retryOutbox, SENT_GRACE_MS, settleOutbox, type DeliveryReply } from "../../lib/outbox";
 import { apiOp } from "../../lib/ops";
 import { beginMessageSend, markMessageQueued, observeMessageItems, resumeMessageHandoff, settleMessageEcho, useMessageFeedback } from "../../lib/message-send";
 import { conversationKey, pickedLauncher, pickedModel, usePickedLauncher } from "../../lib/assistant-chat";
@@ -286,6 +286,48 @@ function visibleHistoryFront(scroller: HTMLElement, live: number, hasStretches: 
   };
 }
 
+type ReadingPlace = { line: string; offset: number };
+type ReadingBlock = { element: HTMLElement; text: string; index: number; offset: number };
+type ReadingAnchor = ReadingPlace & { session: string; contentTop: number; block?: ReadingBlock };
+const REPLY_BLOCK = "[data-answer] :is(p, li, h1, h2, h3, h4, h5, h6, pre, table)";
+
+function chatLineRow(scroller: HTMLElement | null, line: string): HTMLElement | null {
+  const key = typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(line) : line.replace(/["\\]/g, "\\$&");
+  const row = scroller?.querySelector(`[data-line="${key}"]`)?.firstElementChild;
+  return row instanceof HTMLElement ? row : null;
+}
+
+function firstReplyBlock(row: HTMLElement, view: DOMRect): ReadingBlock | undefined {
+  const blocks = row.querySelectorAll<HTMLElement>(REPLY_BLOCK);
+  for (let index = 0; index < blocks.length; index++) {
+    const element = blocks[index];
+    const rect = element.getBoundingClientRect();
+    if (rect.top >= view.bottom) break;
+    if (rect.height && rect.bottom > view.top && element.textContent) {
+      return { element, text: element.textContent, index, offset: rect.top - view.top };
+    }
+  }
+  return undefined;
+}
+
+function currentReplyBlock(row: HTMLElement, block: ReadingBlock): HTMLElement | undefined {
+  if (row.contains(block.element) && block.element.textContent?.startsWith(block.text) && block.element.getBoundingClientRect().height) {
+    return block.element;
+  }
+  // Lazy rendering can replace a block. Match its words, using the previous position to disambiguate repeated text.
+  const blocks = [...row.querySelectorAll<HTMLElement>(REPLY_BLOCK)];
+  const matches = (element: HTMLElement | undefined) =>
+    element?.tagName === block.element.tagName && element.textContent === block.text && element.getBoundingClientRect().height > 0;
+  return matches(blocks[block.index]) ? blocks[block.index] : blocks.find(matches);
+}
+
+function readerScrollDelta(view: HTMLElement, lastTop: number, height: number): number {
+  const top = view.scrollTop;
+  const delta = top - lastTop;
+  // Chromium clamps the position when the scroll range shrinks under it.
+  return delta < 0 && top >= Math.max(0, height - view.clientHeight) ? 0 : delta;
+}
+
 interface Pending extends QueueCandidate {
   msg: UserMessage;
   at: number;
@@ -313,6 +355,7 @@ function queuesWhileWorking(row?: Session): boolean {
     (row.source_kind !== "runtime" && (!row.agent || row.agent === "claude" || row.agent === "agy"))
   ));
 }
+const pendingSent = (p: Pending): Sent => ({ id: p.id, text: p.msg.text, images: p.msg.images, at: p.at });
 
 /** How many times a message held back for an ultracode change goes again before it is taken as not sent. */
 const ULTRACODE_SEND_TRIES = 4;
@@ -551,7 +594,8 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const answered = useStore((s) => Object.values(s.answered).filter((a) => ownCard(a.ix)));
   const delegated = useStore((s) => Object.values(s.delegated).filter((d) => ownCard(d.ix)));
   // the list as pushed: its updated_at and rev are what tell the page it fell behind (useTranscript)
-  const live = useTranscript(mid, sid, { starting: Boolean(launching), updatedAt: session?.updated_at, rev: session?.rev, cache: mainCache, assistant, idle, onFirstItemsRead });
+  const previewInput = useRef<Sent>(undefined);
+  const live = useTranscript(mid, sid, { starting: Boolean(launching), updatedAt: session?.updated_at, rev: session?.rev, cache: mainCache, assistant, idle: idle || state === "needs_you", onFirstItemsRead, pendingInput: () => previewInput.current });
   const { transcript: tr, key: windowKey, open: openWindow, close: closeWindow, hasLater, loadingLater, loadLater } = useTranscriptWindow(mid, sid, live, navTargetFailed);
   const detached = windowKey !== undefined;
   const transcriptOwner = useRef<object>({});
@@ -653,6 +697,10 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   // (not one this page still draws as sending: the row can come before the send's answer)
   const keptUndelivered = shownUndelivered(session, live.items, pending.map((p) => p.id));
   const outgoing = shownPending.length + visibleOutbox.filter((e) => e.state !== "failed").length;
+  const newestPending = shownPending.at(-1);
+  const newestOutbox = visibleOutbox.findLast((entry) => entry.state !== "failed");
+  previewInput.current = useMemo(() => newestOutbox && (!newestPending || newestOutbox.at >= newestPending.at)
+    ? outboxSent(newestOutbox) : newestPending && pendingSent(newestPending), [newestOutbox, newestPending]);
   const persona = usePersona();
   // what the chat slots are told (core/ChatSlots.tsx): this page's own id (the same chat may be open twice, a page and a
   // side panel), and who answers here
@@ -669,8 +717,8 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const endedThrough = live.streamEndedThrough;
   const inputAfterPreview = endedThrough !== undefined && endedThrough > 0 &&
     live.items.some((item) => item.seq > endedThrough && !item.queued && isUserInput(item));
-  const streamEnded = live.streamEnded && !inputAfterPreview;
   const replyPreview = inputAfterPreview ? "" : live.streaming;
+  const streamEnded = !inputAfterPreview && (live.streamEnded || state === "needs_you" && Boolean(replyPreview));
   const [awaitNow, setAwaitNow] = useState(() => Date.now());
   // a message whose wait the hub took a stop for (#2450): it is no longer worked on, so Working… and Interrupt go at
   // once instead of after AWAIT_MS; a turn the hub reports later still shows through `state`
@@ -737,7 +785,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     return () => clearTimeout(timer);
   }, [waitUntil]);
   const stopped = Boolean(stoppedTurn && stoppedTurn === lastSeg?.user?.id);
-  const canShowPreview = state !== "offline" && state !== "needs_you" && !stopped && !turnFailure;
+  const canShowPreview = state !== "offline" && !stopped && !turnFailure;
   const streaming = Boolean(replyPreview) && !streamEnded && (state === "working" || canShowPreview);
   const working = state === "working" || streaming || outgoing > 0 || awaiting;
   // An Agent idle past its prompt cache's lifetime with a large context (#18249): the line over the composer.
@@ -987,19 +1035,29 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     skills: { manager: skillManager, session: sid, launcher: assistant ? skillLauncher : undefined, environment: skillEnvironment, agent: !assistant },
   }), [session?.cwd, skillManager, draftKey, assistant, sid, skillLauncher, skillEnvironment]);
 
-  // a sent message stays as a "sending" bubble until the transcript has it (lib/echo.ts): an item the hub tied to it
-  // (any kind, a notice too), or else a latest user message with its words; one that answered one answers no other
-  const claimed = useRef(new Set<string>());
+  const deliveryEchoes = useCallback(() => [
+    ...segs.slice(-4).flatMap((seg) => seg.user && !seg.user.injected ? [seg.user] : []),
+    ...taggedSeen(live.items),
+  ], [segs, live.items]);
   useEffect(() => {
     // what a reload interrupted, once the hub's first page can tell what went in (a cached page cannot),
     // and not before this chat is known: a restored bubble's Retry posts without passing through deliver
     if (live.firstRead && !refusedNoRow) restoreOutbox(mid, sid, pending.map((p) => p.id));
     observeMessageItems(mid, sid, live.items);
-    const users = [...segs.slice(-4).flatMap((seg) => (seg.user && !seg.user.injected ? [seg.user] : [])), ...taggedSeen(live.items)];
+    const users = deliveryEchoes();
     users.forEach((user) => acknowledgeLaunch(mid, sid, user));
     settleOutbox(mid, sid, users);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- a transcript update supplies the delivery evidence
+  }, [deliveryEchoes, live.firstRead, refusedNoRow]);
+
+  // Reconcile visible sending bubbles before paint so the reply moves to its saved turn with the echo.
+  const claimed = useRef(new Set<string>());
+  useLayoutEffect(() => {
+    if (!pending.length && !outbox.length) return;
+    const users = deliveryEchoes();
+    if (outbox.length) settleOutbox(mid, sid, users);
     if (!pending.length) return;
-    const shown = echoed(pending, users, (p) => ({ id: p.id, text: p.msg.text, images: p.msg.images, at: p.at }), claimed.current);
+    const shown = echoed(pending, users, pendingSent, claimed.current);
     if (!shown.size) return;
     const drop = new Set([...shown].map((p) => p.id));
     const key = outboxKey(mid, sid);
@@ -1009,7 +1067,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     }
     setPending((ps) => ps.filter((p) => !drop.has(p.id)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [segs, live.firstRead, refusedNoRow]);
+  }, [deliveryEchoes, live.firstRead, refusedNoRow]);
 
   // Expire sends even when the transcript is quiet. QueuePanel reconciles authoritative rows in a layout
   // effect before this timer, so a queue projection can claim a send at the deadline.
@@ -1143,15 +1201,49 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const [unreadGone, setUnreadGone] = useState("");
   const readerActed = useRef("");
   const readUnread = useCallback(() => setUnreadGone(sessionKey), [sessionKey]);
-  const readingAnchor = useRef<{ session: string; line: string; offset: number } | null>(null);
+  const readingAnchor = useRef<ReadingAnchor | null>(null);
   const captureReadingAnchor = useCallback((el: HTMLDivElement | null) => {
     if (!el || atEnd.current) {
       readingAnchor.current = null;
       return;
     }
     const v = firstLineInView(el);
-    if (v.line) readingAnchor.current = { session: sessionKey, line: v.line, offset: v.offset };
+    const row = v.line && chatLineRow(el, v.line);
+    const block = row && firstReplyBlock(row, el.getBoundingClientRect()) || undefined;
+    readingAnchor.current = v.line ? { session: sessionKey, line: v.line, offset: v.offset, contentTop: v.offset + el.scrollTop, block } : null;
   }, [sessionKey]);
+  const keepReadingRow = useCallback((el: HTMLDivElement, row: HTMLElement, saved: ReadingAnchor, viewTop: number, changes: readonly SizeChange[] = []) => {
+    // Compare content coordinates so a scroll that precedes its browser event is kept.
+    const rowTop = row.getBoundingClientRect().top;
+    const contentTop = rowTop - viewTop + el.scrollTop;
+    const beforeRow = contentTop - saved.contentTop;
+    const block = saved.block && currentReplyBlock(row, saved.block);
+    let shift: number;
+    let movement = 0;
+    if (saved.block && block) {
+      // The row's top stays put when work folds inside it. Restore the paragraph's screen offset
+      // from where Chromium put the viewport, including when it has already clamped the old position.
+      movement = readerScrollDelta(el, lastTop.current, el.scrollHeight);
+      shift = block.getBoundingClientRect().top - viewTop - saved.block.offset + movement;
+      saved.block.element = block;
+    } else {
+      saved.block = undefined;
+      // Rows without rich reply blocks still use the measured resize of partially visible content.
+      const withinView = changes.length ? shiftAbove(changes.filter((change) => change.top >= rowTop), viewTop + beforeRow) : 0;
+      shift = beforeRow + withinView;
+    }
+    const moved = Math.abs(shift) >= 0.5;
+    if (moved) {
+      el.scrollTop += shift;
+      lastTop.current = el.scrollTop;
+    }
+    else if (!block) return;
+    saved.contentTop = contentTop;
+    saved.offset = contentTop - el.scrollTop;
+    // A reader can move before the scroll event is delivered. If this write absorbed the event's
+    // delta, record the new reading position now.
+    if (moved && movement) captureReadingAnchor(el);
+  }, [captureReadingAnchor]);
   const follow = useCallback((on: boolean) => {
     atEnd.current = on;
     setAway(!on);
@@ -1188,6 +1280,16 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     el: HTMLDivElement; session: string; scope: string; history: string; replaceEpoch: number;
     front: ReturnType<typeof visibleHistoryFront>; height: number;
   } | null>(null);
+  const restoreReadingAnchor = useCallback((el: HTMLDivElement, viewTop: number, changes?: SizeChange[]) => {
+    const settled = settledHistory.current;
+    const saved = readingAnchor.current;
+    const row = !atEnd.current && !landing.current && !jumping.current && !gliding.current && settled?.el === el &&
+      saved?.session === settled.session && saved.block &&
+      chatLineRow(el, saved.line);
+    if (!saved || !row) return false;
+    keepReadingRow(el, row, saved, viewTop, changes);
+    return true;
+  }, [keepReadingRow]);
   const suppressAutoEarlier = useRef(false);
   type EarlierRead = {
     el: HTMLDivElement; scope: string; history: string; readers: number; pages: Set<symbol>;
@@ -1296,8 +1398,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
       lastTop.current = el.scrollTop;
       if (tr.items.length) first.current = false;
     };
-    const findLine = (line: string) =>
-      el.querySelector(`[data-line="${typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(line) : line.replace(/["\\]/g, "\\$&")}"]`)?.firstElementChild;
+    const findLine = (line: string) => chatLineRow(el, line);
     const alignRow = (row: Element, offset: number) => {
       el.scrollTop += row.getBoundingClientRect().top - el.getBoundingClientRect().top - offset;
     };
@@ -1337,7 +1438,8 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
       const savedAnchor = readingAnchor.current?.session === sessionKey ? readingAnchor.current : null;
       const anchorRow = savedAnchor && findLine(savedAnchor.line);
       if (savedAnchor && anchorRow) {
-        alignRow(anchorRow, savedAnchor.offset);
+        if (!historyRewritten && savedAnchor.block) keepReadingRow(el, anchorRow, savedAnchor, el.getBoundingClientRect().top);
+        else alignRow(anchorRow, savedAnchor.offset);
         if (historyRewritten) land(anchorRow, savedAnchor.offset);
       } else if (!historyRewritten && prepended) {
         el.scrollTop += height - prevHistory.height;
@@ -1346,10 +1448,12 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
         pinEnd();
       }
       lastTop.current = el.scrollTop;
+    } else if (readingAnchor.current?.block && !anchor.current) {
+      restoreReadingAnchor(el, el.getBoundingClientRect().top);
     } else if (!readingAnchor.current || readingAnchor.current.session !== sessionKey) {
       captureReadingAnchor(el);
     }
-  }, [scrollEl, tr.items, earlier.stretches, earlier.projectedLivePage, earlier.projectedOtherPage, pending, outbox, tr.streaming, interactions.length, historyScope, historyNow, firstLiveSeq, hasStretches, sessionKey, tr.replaceEpoch, follow, land, captureReadingAnchor]);
+  }, [scrollEl, tr.items, earlier.stretches, earlier.projectedLivePage, earlier.projectedOtherPage, pending, outbox, tr.streaming, streamEnded, streaming, working, interactions.length, historyScope, historyNow, firstLiveSeq, hasStretches, sessionKey, tr.replaceEpoch, follow, land, captureReadingAnchor, restoreReadingAnchor, keepReadingRow]);
 
   // A card that unfolds (#1124): following holds off for UNFOLD_PAUSE while the clicked row stays where it was on
   // screen (anchoredScroll), then picks up again if the end is still near; a long card opened at the end stays put to
@@ -1443,10 +1547,12 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     }
     if (atEnd.current) sc.scrollTop = height;
     else {
+      // A paragraph can move within its own segment. Deferred activity can move whole rows.
+      if (restoreReadingAnchor(sc, viewTop, changes)) return;
       const shift = shiftAbove(changes, viewTop);
       if (shift) sc.scrollTop += shift;
     }
-  }, [holdLanding]);
+  }, [holdLanding, restoreReadingAnchor]);
   const sizes = useCallback(() => (resized.current ??= new ResizeObserver((entries) => {
       if (!scroller.current) return;
       compensate(segmentChanges(entries, heights.current));
@@ -1548,9 +1654,13 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     if (!el) return;
     const height = el.scrollHeight;
     const settled = settledHistory.current;
-    if (settled?.el === el) settled.height = height;
+    const delta = readerScrollDelta(el, lastTop.current, height);
+    if (settled?.el === el && settled.height !== height) {
+      settled.height = height;
+      // Apply layout compensation before this scroll event captures a fresh anchor.
+      restoreReadingAnchor(el, el.getBoundingClientRect().top);
+    }
     const gap = height - el.scrollTop - el.clientHeight;
-    const delta = el.scrollTop - lastTop.current;
     lastTop.current = el.scrollTop;
     const nonScrollable = fitsViewport(el);
     if (delta < 0 && !nonScrollable) suppressAutoEarlier.current = false;
@@ -1558,7 +1668,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     if (atEnd.current) {
       if (leavesOnScrollbarDrag({ dragging: dragging.current, delta, gap })) follow(false);
     } else if (!detached && !anchor.current && !jumping.current && (nonScrollable || followsAgain({ gap, delta }))) follow(true);
-    captureReadingAnchor(el);
+    if (delta || atEnd.current || !readingAnchor.current?.block) captureReadingAnchor(el);
     loadEarlierNearTop();
   };
 
@@ -2643,9 +2753,13 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   // After the end marker the last reply can still be waiting for its item. Its text stays visible
   // without keeping the exchange working, even if the host already reported completion.
   // Before the prompt's echo arrives, its reply follows the local bubble instead of replacing the last saved answer.
-  const pendingReply = !detached && !viewingHistory && !backgroundInput && outgoing > 0 && Boolean(replyPreview) && (streaming || (streamEnded && canShowPreview));
+  const timelinePreview = backgroundInput ? undefined : replyPreview || undefined;
+  const endedPreview = streamEnded && canShowPreview;
+  const previewLine = endedPreview ? lines.findLast((line) => line.kind === "segment" || line.kind === "supervision") : undefined;
+  const pendingReply = !detached && !viewingHistory && timelinePreview &&
+    (outgoing > 0 ? streaming || endedPreview : endedPreview && !previewLine);
   const wordsFor = (line: ChatLine) => !detached && !outgoing && (line.kind === "segment" || line.kind === "supervision") &&
-    ((line.live && streaming) || (line === lastLine && streamEnded && canShowPreview)) ? replyPreview || undefined : undefined;
+    (line.live && streaming || line === previewLine) ? timelinePreview : undefined;
   // "Retry" on the error banner and the failure note: sends "continue" alone, not what is in the box. Whether it went:
   // deliver can refuse without leaving a bubble (the setup gate, a row that cannot send, a refused launcher switch)
   const retry = useCallback(() => deliver({ text: t("chat-chatview.continue_text"), images: [] }, uuid()), [deliver]);

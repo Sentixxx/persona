@@ -478,7 +478,7 @@ export const markdownComponents: Components = {
   ),
 };
 // A run of a reply's pictures (#9475), drawn by its own chunk; Components' type lists HTML's elements only.
-(markdownComponents as Record<string, unknown>)["reply-images"] = ({ node }: { node?: never }) => <Suspense fallback={null}><ReplyImagesRun node={node} /></Suspense>;
+(markdownComponents as Record<string, unknown>)["reply-images"] = ({ node }: { node?: never }) => <ReplyImagesRun node={node} />;
 
 // A table cell's words fit on one line in what a long cell keeps (7em less its padding, about 5.5em of text): the cell
 // doesn't wrap and needs no minimum width, so a column of numbers or names is as narrow as they are (audit item 77).
@@ -780,12 +780,13 @@ export function RichMarkdown({ text, small, compact, mid, cwd, streaming, fade, 
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [key, highlight, katex, images, Boolean(mid)],
   );
-  // Keep the first parser (and its paragraph/selection) mounted when a stream settles. Parse the
-  // finished text as a whole document so cross-block references and footnotes still resolve.
   const streamed = useRef(false);
   useEffect(() => { if (streaming) streamed.current = true; }, [streaming]);
-  const retainParser = streamed.current;
-  const chunks = useMemo(() => streaming ? splitChunks(md) : wordFade || retainParser ? [{ start: 0, content: md }] : null, [md, streaming, wordFade, retainParser]);
+  const keepChunks = Boolean(streaming || streamed.current);
+  const chunks = useMemo(() => {
+    if (keepChunks) return splitChunks(md);
+    return wordFade ? [{ start: 0, content: md }] : null;
+  }, [md, keepChunks, wordFade]);
   // A finished block: its tree from the cache when this text was drawn with the same plugins and links before.
   const tree = useMemo(
     () =>
@@ -814,7 +815,7 @@ export function RichMarkdown({ text, small, compact, mid, cwd, streaming, fade, 
       >
         {chunks ? (
           chunks.map((c) => (
-            <StreamChunk key={c.start} start={c.start} content={c.content} remarkPlugins={remarkPlugins} rehypePlugins={rehypePlugins} components={components} urlTransform={urlTransform} fade={wordFade} plain={!streaming} wholeDocument={chunks.length === 1} />
+            <StreamChunk key={c.start} start={c.start} content={c.content} remarkPlugins={remarkPlugins} rehypePlugins={rehypePlugins} components={components} urlTransform={urlTransform} fade={wordFade} plain={Boolean(wordFade && !streaming)} wholeDocument={chunks.length === 1} />
           ))
         ) : tree ? (
           tree

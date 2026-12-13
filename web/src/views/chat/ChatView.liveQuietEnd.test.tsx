@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // A Persona conversation's live text ends at its empty delta or its reply item, both of which come through the
-// session's subscription. When neither arrives, a preview that stalls after the session becomes idle is released.
+// session's subscription. When neither arrives, an idle preview settles and stays visible until the reply lands.
 // The page checks its newest items when it still needs the saved reply (#28633, #28694).
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -182,7 +182,7 @@ describe("a Persona conversation's live text when its turn's end never arrives (
     expect(shows(PREVIEW)).toBe(true);
   });
 
-  it("ends the preview even when the newest page has no turn-end item or reply", async () => {
+  it("keeps the preview visible after completion when the newest page still has no reply", async () => {
     const reads = await mount();
     await streamPreview();
     await rowSays("done");
@@ -190,6 +190,14 @@ describe("a Persona conversation's live text when its turn's end never arrives (
     const before = reads.count;
     await settle(QUIET_MS * 5);
     expect(reads.count).toBeGreaterThan(before);
+    expect(shows(PREVIEW)).toBe(true);
+    expect(host.querySelector('[data-work-group="live"]')).toBeNull();
+
+    await act(async () => {
+      hub.push({ type: "items", machine_id: MID, session_id: SID, items: [reply, turnEnd], history: "h1", from_seq: 11, to_seq: 12 });
+    });
+    await settle();
+    expect(shows(reply.text!)).toBe(true);
     expect(shows(PREVIEW)).toBe(false);
   });
 
