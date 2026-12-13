@@ -236,7 +236,7 @@ func (g superviseSignal) userLevel() bool {
 		return false
 	}
 	switch g.Kind {
-	case sigReview, sigHandoffResult, sigAgentSendReplies, sigCardlessWait, sigPRMerged, sigParentCloseout,
+	case sigAcceptanceRecheck, sigReview, sigHandoffResult, sigAgentSendReplies, sigCardlessWait, sigPRMerged, sigParentCloseout,
 		sigNeedsYou, sigAsk, sigDecide, sigEscalated, sigDecisionReply, sigRecheck,
 		sigUndecidable, sigDeliveryHold, sigOwnerCannot, sigNeedsUserExternalInfo,
 		sigParkDecided, sigParkedDue, sigFailed, sigInterrupted, sigOrphaned, sigTimedOut, sigAllStopped, sigStuck, sigStuckEscalated:
@@ -347,7 +347,7 @@ func (g superviseSignal) urgent() bool {
 		// that needs the supervisor soon: every stopped task says the same until the model is back, and each used to
 		// wake the main conversation on its own. They go out together, on the ordinary schedule.
 		return !g.JudgeDown
-	case sigNeedsYou, sigIdle, sigAllStopped, sigFailed, sigInterrupted, sigStarted, sigPRConflict, sigDraftPR, sigPREvent, sigEscalated, sigAsk, sigOrphaned, sigRecovered, sigDecide, // started: the user waits to hear it
+	case sigAcceptanceRecheck, sigNeedsYou, sigIdle, sigAllStopped, sigFailed, sigInterrupted, sigStarted, sigPRConflict, sigDraftPR, sigPREvent, sigEscalated, sigAsk, sigOrphaned, sigRecovered, sigDecide, // started: the user waits to hear it
 		sigRecheck, sigUndecidable, sigDeliveryHold, sigOwnerCannot, sigEstimateDue, sigTimedOut, sigStuck, sigStuckEscalated, // the owner, an automatic deadline or a stopped task waits
 		sigParkedDue, sigParkDecided, sigDecisionReply, sigHandoffResult, sigAgentSendReplies, sigCardlessWait, sigTodoReady, sigPRMerged, sigParentCloseout, sigNeedsUserExternalInfo, sigOutageRecovery, sigOwnerPresent, sigTopicFollowup:
 		return true
@@ -1170,7 +1170,7 @@ func (s *Service) queueSignalReplacing(old *superviseSignal, g superviseSignal) 
 	}
 	// Source-backed events need a durable receipt. Their fingerprints deduplicate delivery even
 	// after the digest has dequeued the signal and the source retries its cursor write.
-	sourceBacked := g.Kind == sigInbox && g.Inbox != nil && g.Inbox.ToAgent == "unhandled" || g.PREventID != "" || g.inboxForwardFailed()
+	sourceBacked := g.Kind == sigAcceptanceRecheck || g.Kind == sigInbox && g.Inbox != nil && g.Inbox.ToAgent == "unhandled" || g.PREventID != "" || g.inboxForwardFailed()
 	if (b.sent[g.id()] == g.Key || b.taken[g.id()] == g.Key) && !sourceBacked && g.Key != "" {
 		b.mu.Unlock()
 		return false // told, or being told by the digest that took it (#17838)
@@ -1508,6 +1508,7 @@ func (s *Service) superviseLoop(ctx context.Context) {
 // main conversation's pushes that outlived superviseHoldMax.
 func (s *Service) superviseWatch(ctx context.Context, now time.Time) {
 	s.syncAutoSupervision(ctx) // a switch left off, also across a restart, empties what automatic supervision holds
+	s.sweepAcceptanceRechecks(ctx)
 	s.watchOutboundCommitments(ctx, now)
 	s.checkInboxReplyApprovals(ctx, now)
 	s.autoReviewTick(ctx, now)

@@ -18,6 +18,7 @@ import { navigate } from "../../lib/router";
 import { conversationPage } from "../../lib/conversation-page";
 import { backgroundSupervisorTitle } from "../../lib/background-supervisor";
 import { plainMarkdown } from "../../lib/plain-markdown";
+import { RecheckStatus } from "./acceptance-recheck";
 import { getState, putTodo, refreshTodos, taskSessionLookup, useStore, type State } from "../../lib/store";
 import type { Interaction, Session } from "../../lib/types";
 import { Button, cx, Menu, toast, useNow } from "../../ui/atoms";
@@ -311,10 +312,11 @@ export function OpenEntry({ title, onOpen }: { title: string; onOpen: () => void
 function VerifyPassRow({ todo, rowKey, countsOpenAttr }: { todo: Todo; rowKey?: string; countsOpenAttr: { "data-counts-open"?: string } }) {
   const [busy, setBusy] = useState(false);
   const submitting = useRef(false);
+  const recheck = todo.supervision?.acceptance_recheck;
   const review = latestReview(todo.supervision);
   const mid = review?.verdict === "accepted" ? decisionMachine(todo.agents, review.at) : undefined;
   const pass = () => {
-    if (submitting.current) return;
+    if (submitting.current || recheck) return;
     submitting.current = true;
     setBusy(true);
     updateTodo(todo.id, { done: true }).then(
@@ -333,9 +335,10 @@ function VerifyPassRow({ todo, rowKey, countsOpenAttr }: { todo: Todo; rowKey?: 
   return (
     <div data-needs-row={rowKey} data-verify-pass-row={todo.id} {...countsOpenAttr} className="flex flex-wrap items-center gap-2 rounded-control bg-field px-3 py-2.5 text-sm">
       {review?.note && <div className="w-full whitespace-pre-wrap text-sm leading-relaxed text-ink-2 [overflow-wrap:anywhere]"><DecisionContent text={review.note} mid={mid} /></div>}
+      {recheck && <RecheckStatus supervision={todo.supervision} />}
       <div data-verify-pass-actions className="flex w-full flex-wrap items-center gap-2 py-2">
         <Button onClick={() => openTask(todo.id)}>{t("assistant-brief.open")}</Button>
-        <Button tone="primary" busy={busy} disabled={busy} onClick={pass}>{t("assistant-tasks.verify_pass")}</Button>
+        <Button tone="primary" busy={busy} disabled={busy || !!recheck} onClick={pass}>{t("assistant-tasks.verify_pass")}</Button>
       </div>
     </div>
   );

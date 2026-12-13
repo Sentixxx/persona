@@ -77,7 +77,7 @@ Non-main reviewers of another supervisor's task may only accept/cancel; send gap
     "headline": {
       "type": "string",
       "maxLength": 120,
-      "description": "needs_user (preferred): concise <=120-char core question for first screen; put long rationale/metrics in evidence_detail"
+      "description": "Preferred needs_user question for the first screen. Put details in evidence_detail"
     },
     "reason": {
       "type": "string",
@@ -86,7 +86,7 @@ Non-main reviewers of another supervisor's task may only accept/cancel; send gap
     "evidence_detail": {
       "type": "string",
       "maxLength": 2000,
-      "description": "needs_user (optional): detailed justification, verification metrics, or raw URLs shown inside a collapsed panel"
+      "description": "Optional needs_user rationale, metrics or raw URLs (collapsed)"
     },
     "waiting_on": {
       "type": "string",
@@ -162,9 +162,10 @@ Non-main reviewers of another supervisor's task may only accept/cancel; send gap
       "type": "boolean",
       "description": "accepted only (task in needs_user): supervisor/main withdraws and closes silently (no card/push)"
     },
+    "delivery_review_key": { "type":"string", "description":"Latest recheck key. Owner Pass still required" },
     "user_check": {
       "type": "boolean",
-      "description": "accepted only: owner verifies result or active-work closure (\"Please verify\" until \"Pass\"); default false"
+      "description": "For accepted only. Require owner Pass (default false)"
     },
     "deferred_scope": {
       "type": "string",

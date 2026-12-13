@@ -1,4 +1,6 @@
 {
+  "acceptance_recheck_stale": "Read the latest supervisor review request and include its delivery_review_key before accepting.",
+  "accept_delivery_changed": "The delivery record changed after review. Pass is paused for supervisor re-review; see the card for request status.",
   "manual_terminal_resume": "Open the Agent’s terminal and use Resume there. The decision is still open.",
   "title": "Task progress: {n}",
   "title_needs": "{n} need your call",

@@ -1,4 +1,6 @@
 {
+  "acceptance_recheck_stale": "最新の再確認依頼を読み、その delivery_review_key を指定して承認してください。",
+  "accept_delivery_changed": "レビュー後に成果物の記録が変更されました。監督者の再確認まで承認を停止します。依頼の状況はカードで確認できます。",
   "manual_terminal_resume": "エージェントのターミナルを開いて「再開」を選んでください。決定は保留中です。",
   "title": "タスクの進捗：{n} 件",
   "title_needs": "{n} 件があなたの判断待ち",

@@ -11,6 +11,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/githubwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -88,6 +89,16 @@ func (s *Service) todoAcceptRoute() {
 		}
 		if errors.Is(err, errDecisionOption) {
 			apierr.Write(w, http.StatusBadRequest, err)
+			return
+		}
+		if errors.Is(err, db.ErrTodoDeliveryChanged) || errors.Is(err, db.ErrTodoRepositoryRevision) {
+			if recheckErr := s.requestAcceptanceRecheck(ctx, r.PathValue("id")); recheckErr != nil {
+				s.logf("task %s: request acceptance recheck: %v", r.PathValue("id"), recheckErr)
+				writeTypedNothing(w, http.StatusServiceUnavailable, "todo_accept_store_unavailable", i18n.Err("http-status.unavailable"))
+				return
+			}
+			s.logf("task %s: acceptance delivery guard: %v", r.PathValue("id"), err)
+			writeTypedNothing(w, http.StatusUnprocessableEntity, "todo_accept_delivery_changed", i18n.Err("assistant-reports.accept_delivery_changed"))
 			return
 		}
 		if errors.Is(err, errAcceptStore) { // nothing accepted: the button works again once the store answers

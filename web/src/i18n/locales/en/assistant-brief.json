@@ -1,4 +1,13 @@
 {
+  "recheck_returned": "Returned to supervisor: {reason}",
+  "recheck_reason_repository": "Delivery associations changed",
+  "recheck_reason_links": "Delivery links changed",
+  "recheck_reason_completion": "Completion requirements changed",
+  "recheck_reason_delivery": "Delivery changed",
+  "recheck_loading": "Checking the review request status…",
+  "recheck_queued": "The review request is queued for your supervisor. Pass will be available after a fresh review.",
+  "recheck_retrying": "The request is waiting to send and will retry automatically. Pass will be available after a fresh review.",
+  "recheck_waiting": "Returned to supervisor",
   "title": "Briefing",
   "waiting_head": "Waiting for you ({n})",
   "waiting_unknown": "Cards waiting for you were not read yet (Persona has just started); look at the Agents tab.",

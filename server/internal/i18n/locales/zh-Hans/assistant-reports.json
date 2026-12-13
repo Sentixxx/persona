@@ -1,4 +1,6 @@
 {
+  "acceptance_recheck_stale": "请复核最新交付，并带上最新复核请求的 delivery_review_key 再提交 accepted。",
+  "accept_delivery_changed": "交付记录在评审后发生了变化，已暂停通过并等待主管复核。请查看卡片中的复核请求状态。",
   "manual_terminal_resume": "请打开 Agent 的终端并点「恢复」。这个决定仍待处理。",
   "title": "任务进展：{n} 件",
   "title_needs": "{n} 件事等你拍板",

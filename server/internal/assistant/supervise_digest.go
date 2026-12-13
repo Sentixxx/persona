@@ -1073,6 +1073,8 @@ func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web
 		return e, ok
 	}
 	switch g.Kind {
+	case sigAcceptanceRecheck:
+		return s.acceptanceRecheckDigestEntry(ctx, g, web)
 	case sigAgentSendReplies:
 		if !triedQueued && !s.agentSendReplyWakeCurrent(g) {
 			return prompts.SuperviseEntry{}, false

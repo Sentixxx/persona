@@ -1,4 +1,13 @@
 {
+  "recheck_returned": "監督者の再確認待ち：{reason}",
+  "recheck_reason_repository": "成果物の関連情報が変更されました",
+  "recheck_reason_links": "成果物のリンクが変更されました",
+  "recheck_reason_completion": "完了条件が変更されました",
+  "recheck_reason_delivery": "成果物が変更されました",
+  "recheck_loading": "再確認の依頼状況を確認中…",
+  "recheck_queued": "再確認の依頼は監督者への通知待ちです。再確認後に承認できます。",
+  "recheck_retrying": "依頼の送信待ちです。自動的に再試行し、再確認後に承認できます。",
+  "recheck_waiting": "監督者の再確認待ち",
   "title": "ブリーフィング",
   "waiting_head": "あなた待ち（{n}）",
   "waiting_unknown": "再起動直後のため、あなた待ちのカードをまだ読み込めていません。エージェントのタブで確認してください。",

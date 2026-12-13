@@ -1,4 +1,13 @@
 {
+  "recheck_returned": "已退回主管复核：{reason}",
+  "recheck_reason_repository": "交付关联信息有变化",
+  "recheck_reason_links": "交付链接有变化",
+  "recheck_reason_completion": "完成要求有变化",
+  "recheck_reason_delivery": "交付内容有变化",
+  "recheck_loading": "正在获取主管复核状态…",
+  "recheck_queued": "复核请求已进入主管通知队列。主管复核后可再次通过。",
+  "recheck_retrying": "复核请求正在等待发送，会自动重试。主管复核后可再次通过。",
+  "recheck_waiting": "已退回主管复核",
   "title": "简报",
   "waiting_head": "待你处理（{n}）",
   "waiting_unknown": "服务刚启动，暂未读取待你处理的卡片，请前往「Agent」页查看。",

@@ -3,6 +3,7 @@
 // rows as the Lark card, with an Accept button for each task to verify and a Handled button for each question that can wait
 // (docs/extensions/bots.md "Morning and evening briefings").
 import { VerificationFollowUp } from "./VerificationFollowUp";
+import { RecheckStatus } from "./acceptance-recheck";
 import { EvidenceLink } from "./EvidenceLink";
 import { DecisionContent, decisionMachine } from "./DecisionContent";
 import { useClamped } from "../../ui/use-clamped";
@@ -10,8 +11,8 @@ import { leaveChat, openAgent, openTask } from "../../lib/handoff";
 import { conversationRoute } from "../../lib/conversation-page";
 import { type ReactNode, Suspense, useRef, useState } from "react";
 import { lazyPage } from "../../lib/lazy-page";
-import { errorText } from "../../lib/api";
-import { getState, putTodo, refreshTodos } from "../../lib/store";
+import { ApiError, errorText } from "../../lib/api";
+import { getState, putTodo, refreshTodos, useStore } from "../../lib/store";
 import { updateTodo, type Todo } from "../../lib/todos";
 import { briefBody } from "../../lib/brief-rows";
 import { acceptBrief, failedKey, handledLater, type BriefBody, type BriefRow, type FeedItem } from "../../lib/feed";
@@ -108,6 +109,10 @@ export function AcceptRow({ row, verification, stacked = false, admission, onBus
   const ownAdmission = useRef(false);
   const admitted = admission ?? ownAdmission;
   const button = acceptLabel(row);
+  const stored = useStore((state) => verification ? undefined : state.todos.find((task) => task.id === row.id));
+  const supervision = (verification ?? stored)?.supervision;
+  const [refusal, setRefusal] = useState<{ asked?: string; updated?: string }>();
+  const reviewWaiting = !!supervision?.acceptance_recheck || !!refusal && refusal.asked === row.asked_at && refusal.updated === supervision?.updated_at;
   // the primary button (and the settled word) on its own full-width line while the row is narrow
   const full = stacked ? "w-full" : "@max-md:w-full";
   const deciding = row.outcome === "decide";
@@ -116,7 +121,7 @@ export function AcceptRow({ row, verification, stacked = false, admission, onBus
   // A decision with nothing recommended can still be finished, but has nothing to take.
   const takes = !deciding || !!row.recommend;
   const accept = () => {
-    if (!row.asked_at || admitted.current || state !== "idle") return;
+    if (reviewWaiting || !row.asked_at || admitted.current || state !== "idle") return;
     admitted.current = true;
     onBusyChange?.(true);
     setState("busy");
@@ -126,6 +131,11 @@ export function AcceptRow({ row, verification, stacked = false, admission, onBus
         admitted.current = false;
         onBusyChange?.(false);
         setState("idle");
+        if (e instanceof ApiError && e.code === "todo_accept_delivery_changed") {
+          setRefusal({ asked: row.asked_at, updated: supervision?.updated_at });
+          void refreshTodos({ invalidate: true });
+          return;
+        }
         toast(t("assistant-brief.accept_failed", { error: errorText(e) }), "error");
       },
     );
@@ -171,6 +181,7 @@ export function AcceptRow({ row, verification, stacked = false, admission, onBus
         {row.recommend && <div className="text-label text-ink-2 [overflow-wrap:anywhere]" data-brief-recommend>{t("assistant-brief.recommend", { option: row.recommend })}</div>}
         <div className={cx("text-label", stacked ? "text-ink-3" : "text-ink-2")} data-brief-meta>{meta(row)}</div>
       </div>
+      {reviewWaiting && <RecheckStatus supervision={supervision} />}
       <div data-tray-accept-actions={trayActions || undefined} className={trayActions ? "flex w-full flex-wrap items-center gap-2 py-2" : "contents"}>
       <Button title={t("assistant-brief.open_row", { title: row.title })} onClick={() => openTask(row.id)}>
         {t("assistant-brief.open")}
@@ -188,7 +199,7 @@ export function AcceptRow({ row, verification, stacked = false, admission, onBus
           {t(state === "finished" ? "assistant-brief.finished" : state === "handled" ? "assistant-brief.handled" : state === "recorded" ? "assistant-brief.recorded_not_delivered" : deciding ? "assistant-brief.taken" : row.outcome ? "assistant-brief.noted" : "assistant-brief.accepted")}
         </span>
       ) : takes ? (
-        <Button tone="primary" className={full} busy={state === "busy"} disabled={blocked || !row.asked_at || state === "finishing"} title={button.title} onClick={accept}>
+        <Button tone="primary" className={full} busy={state === "busy"} disabled={blocked || reviewWaiting || !row.asked_at || state === "finishing"} title={button.title} onClick={accept}>
           {button.label}
         </Button>
       ) : null}

@@ -73,12 +73,13 @@ func isStalledReworkKind(kind string) bool {
 
 // Supervision is a supervised task's ledger, as the apps get it on the todo (supervision).
 type Supervision struct {
-	Supervisor       string             `json:"supervisor"`                  // the conversation currently supervising it
-	SupervisorSource string             `json:"supervisor_source,omitempty"` // "plan" for a planned leader assignment; "explicit_transfer" after a move (legacy "explicit" stays readable)
-	DoneWhen         []string           `json:"done_when"`
-	Criteria         []db.TodoCriterion `json:"criteria"`
-	ExpectMinutes    int                `json:"expect_minutes,omitempty"`
-	State            string             `json:"state"` // "" going on, or one of review*
+	AcceptanceRecheck *acceptanceRecheckStatus `json:"acceptance_recheck,omitempty"`
+	Supervisor        string                   `json:"supervisor"`                  // the conversation currently supervising it
+	SupervisorSource  string                   `json:"supervisor_source,omitempty"` // "plan" for a planned leader assignment; "explicit_transfer" after a move (legacy "explicit" stays readable)
+	DoneWhen          []string                 `json:"done_when"`
+	Criteria          []db.TodoCriterion       `json:"criteria"`
+	ExpectMinutes     int                      `json:"expect_minutes,omitempty"`
+	State             string                   `json:"state"` // "" going on, or one of review*
 	// Parked: what a parked task waits for (parked.go); nil unless State is parked. Read off its latest review each time
 	// the ledger is copied, not kept on its own.
 	Parked              *Parked      `json:"parked,omitempty"`
@@ -154,7 +155,8 @@ type TaskReview struct {
 	UserCheck bool   `json:"user_check,omitempty"`
 	Link      string `json:"link,omitempty"` // Deliverable named by the supervisor for owner verification.
 	// VerifiedDelivery keeps the checked delivery when acceptance is deferred to the owner's Pass.
-	VerifiedDelivery *reviewDelivery `json:"verified_delivery,omitempty"`
+	VerifiedDelivery *reviewDelivery  `json:"verified_delivery,omitempty"`
+	DeliveryRecheck  *deliveryRecheck `json:"delivery_recheck,omitempty"`
 	// UnconfirmedOwnerInstructions records the number of linked sessions with an owner instruction outside the last assignment.
 	UnconfirmedOwnerInstructions int `json:"unconfirmed_owner_instructions,omitempty"`
 	// DeferredScope and FollowUpTodoID record what an accepted review handed back or assigned separately.
@@ -246,6 +248,10 @@ func (v *Supervision) clone() *Supervision {
 		return nil
 	}
 	out := *v
+	out.AcceptanceRecheck = nil
+	if p := pendingDeliveryRecheck(v); p != nil {
+		out.AcceptanceRecheck = &acceptanceRecheckStatus{Reason: p.Reason, RequestedAt: p.At, Queued: p.QueuedAt != nil}
+	}
 	out.DoneWhen = slices.Clone(v.DoneWhen)
 	out.Criteria = db.AlignTodoCriteria(v.DoneWhen, v.Criteria)
 	out.Reviews = make([]TaskReview, len(v.Reviews))
