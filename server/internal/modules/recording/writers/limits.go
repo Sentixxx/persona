@@ -22,8 +22,13 @@ const (
 	minutesCallTimeout = 6 * time.Minute  // a call's at the first try, twice a summary's (minutes_timeout.go)
 	minutesJobTimeout  = 45 * time.Minute // all the calls of one recording: the knowledge-base round waits for them
 	minutesMaxItems    = 100
-	minutesTextRunes   = 400                            // an item's text at most, the "…" of a cut included
-	minutesLineRunes   = recordingwire.MinutesLineRunes // a transcript line longer than this is cut (one segment, not the whole meeting)
+	// The longest answer a call may give, in tokens: a part's or a short meeting's, and the merged minutes of a long
+	// one, which carry the whole meeting (#28751).
+	minutesTokens        = 6000
+	minutesMergeTokens   = 8000
+	minutesMaxSplitDepth = 3
+	minutesTextRunes     = 400                            // an item's text at most, the "…" of a cut included
+	minutesLineRunes     = recordingwire.MinutesLineRunes // a transcript line longer than this is cut (one segment, not the whole meeting)
 	// What the merging call reads of all the parts' notes: per section, at most this many items over all parts (an
 	// equal share each, at least 2), each at most minutesNoteRunes.
 	minutesMergeItems = 60

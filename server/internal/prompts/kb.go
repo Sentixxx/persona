@@ -14,6 +14,7 @@ type KBOwner struct {
 	Owner    string
 	Language string
 	Speakers bool
+	Merge    bool
 }
 
 func RenderKBCompress(o KBOwner) string { return render("kb/compress", o) }
@@ -197,7 +198,10 @@ func RenderKBMinutes(o KBOwner) string { return render("kb/minutes", o) }
 
 // RenderKBMinutesMerge is the system prompt merging the parts' notes of a long meeting into its minutes
 // (kb/minutes_merge).
-func RenderKBMinutesMerge(o KBOwner) string { return render("kb/minutes_merge", o) }
+func RenderKBMinutesMerge(o KBOwner) string {
+	o.Merge = true
+	return render("kb/minutes_merge", o)
+}
 
 // KBMinutesInput is a meeting recording to make minutes of (kb/minutes_input, kb/minutes_meeting): times in the user's
 // zone; Title the user's or the calendar's; Meeting the knowledge base's calendar item; Attendees and Location the
