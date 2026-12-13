@@ -86,7 +86,7 @@ import { COMPOSER_INPUT, lostWith } from "../../lib/dock-focus";
 import { showsFailureNote } from "./failure-note-state";
 import { LazyCloseoutCard } from "./closeout-chunks";
 import { shownCloseout } from "../../lib/closeout";
-import { AWAIT_MS, awaitingTurn, COMMAND_DOCK_MAX, DOCK_MAX, isTaskNoticeStep, pickupStateForWait, RETRY_IDLE_GRACE_MS, turnStart } from "./dock";
+import { AWAIT_MS, awaitingTurn, dockMaxHeight, isTaskNoticeStep, pickupStateForWait, RETRY_IDLE_GRACE_MS, turnStart } from "./dock";
 const ChatEmptyState = lazyPage(() => import("./ChatEmptyState").then((m) => m.ChatEmptyState));
 import { HEADER_SLOT, HEADER_SLOT_END, HEADER_SLOT_START } from "./header";
 import { AgentModelPill, AssistantModelPill, useAssistantTurnFix } from "./ModelPill";
@@ -2917,6 +2917,9 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const trayAsks = useMemo(() => (assistant ? splitTurnAsks(interactions, mid, sid).rest : interactions), [assistant, interactions, mid, sid]);
   const actionBarAsks = useMemo(() => (isMain ? docked : trayAsks).filter((ix) => !taskDecisionKeys.has(decisionKey(ix)) && !leavesDock(receded.get(ix.id))), [isMain, docked, trayAsks, taskDecisionKeys, receded]);
   const commandInSlot = stacked.some((request) => request.id === commandReveal?.id);
+  const [pagerOpen, setPagerOpen] = useState(false);
+  const dockHidden = Boolean(picker) || composerLockedByHistory;
+  const waitingCardOpen = !dockHidden && (stacked.length > 0 || pagerOpen || Boolean(decisionTodo && !decisionDeferred));
   // the pending and pinned strip's jump: that card first in the dock, scrolled to and focused
   const [stripFocus, setStripFocus] = useState<string>();
   const jumpToCard = useCallback((ix: Interaction) => {
@@ -3405,7 +3408,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
         // its own box, the chat above shrinks by what the dock takes and is never drawn over. Should the composer alone
         // need more (a keyboard leaving little room), it grows up over the chat (justify-end) instead of down off the screen.
         className="mx-auto flex max-h-(--dock-max) w-full max-w-[880px] flex-col justify-end gap-2 px-4 pb-4 sm:px-7 [@media(max-height:500px)]:pb-2"
-        style={{ "--dock-max": compactDock && commandInSlot ? COMMAND_DOCK_MAX : DOCK_MAX } as React.CSSProperties}
+        style={{ "--dock-max": dockMaxHeight({ compact: compactDock, commandInSlot, waitingCardOpen }) } as React.CSSProperties}
         onInput={pendingRecap ? dismissRecap : undefined}
         onFocus={onDockFocus}
         onBlur={onDockBlur}
@@ -3413,7 +3416,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
         {/* everything over the composer: it shrinks and scrolls before the composer does (the composer grew, and its
             cards, task questions and notes stood taller than the dock, drawn up over the chat or pushing it to nothing);
             the box clips what is in it, so its children keep a little room for their shadows (p-1; -m-1 gives it back) */}
-        <div ref={dockAbove} data-chat-dock-above data-scroll-box hidden={Boolean(picker) || composerLockedByHistory} className="-m-1 flex min-h-0 shrink flex-col gap-2 overflow-y-auto overscroll-contain p-1 empty:hidden">
+        <div ref={dockAbove} data-chat-dock-above data-scroll-box hidden={dockHidden} className="-m-1 flex min-h-0 shrink flex-col gap-2 overflow-y-auto overscroll-contain p-1 empty:hidden">
         {/* a phone on its side: the plan's pill, the run's status and the queue share one line. One wrapper either way
             (no box of its own otherwise), so the pill and a flyout pinned on it stay when the phone turns */}
         {(pills || running || (short && queue)) && (
@@ -3425,7 +3428,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
         )}
         {assistant && (
           <>
-            <AssistantActionBar key={sid} conversation={sid} ownAsks={actionBarAsks} turnAsks={turnSplit.turn} taskDecisions={taskDecisions}
+            <AssistantActionBar key={sid} conversation={sid} ownAsks={actionBarAsks} turnAsks={turnSplit.turn} taskDecisions={taskDecisions} onPagerChange={setPagerOpen}
               focusDecision={commandReveal?.pending ? commandReveal.id : focusedCard()}
               inCall={takeover} turnItems={turnSplit.turn.length ? tr.items : undefined} openDecisionSource={openDecisionSource} sourceOpen={decisionDrill !== null} />
             {!takeover && <RouteChip conversation={sid} />}

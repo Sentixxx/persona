@@ -9,7 +9,8 @@ import { lazyPage } from "../../lib/lazy-page";
 import { ownerApprovalAttempt, replyOwnerApproval } from "../../lib/owner-approval";
 import { cardToolName } from "../../lib/turns";
 import type { GatedCommandSummary, Interaction } from "../../lib/types";
-import { Button, Kbd, toast } from "../../ui/atoms";
+import { Button, cx, Kbd, toast } from "../../ui/atoms";
+import { useClamped } from "../../ui/use-clamped";
 import { Icon } from "../../ui/icons";
 import { Markdown } from "../../ui/Markdown";
 import { isCommandInput, permissionDetail, permissionReason, summaryExtra } from "../../lib/tool-detail";
@@ -263,7 +264,32 @@ function approvalCommand(ix: Interaction): string | undefined {
 }
 
 function CommandPreview({ command }: { command: string }) {
-  return <pre data-approval-command-preview className="line-clamp-4 rounded-control bg-inset px-2.5 py-2 font-mono text-submeta whitespace-pre-wrap text-ink-2 [overflow-wrap:anywhere]">{command.trimEnd()}</pre>;
+  const [expanded, setExpanded] = useState(false);
+  const bodyId = useId();
+  const full = command.trimEnd();
+  const preview = full.match(/^.*\S.*$/m)?.[0] ?? full;
+  const clamp = useClamped<HTMLDivElement>(expanded, "x", preview);
+  const collapsible = full.includes("\n") || clamp.cut;
+  return (
+    <div data-approval-command-row="" data-expanded={expanded}
+      className={cx("flex min-w-0 gap-2 rounded-control bg-inset px-2.5 py-1.5 shadow-hairline", expanded ? "items-start" : "items-center")}>
+      <div id={bodyId} ref={clamp.ref} data-approval-command-preview=""
+        onClick={collapsible && !expanded ? () => {
+          if (!window.getSelection()?.toString()) setExpanded(true);
+        } : undefined}
+        className={cx("min-w-0 flex-1 font-mono text-submeta leading-relaxed",
+          expanded ? "whitespace-pre-wrap text-ink [overflow-wrap:anywhere]" : cx("truncate text-ink-2", collapsible && "cursor-pointer"))}>
+        {expanded ? command : preview}
+      </div>
+      {collapsible && (
+        <button type="button" data-approval-command-toggle="" aria-expanded={expanded} aria-controls={bodyId}
+          onClick={() => setExpanded((value) => !value)}
+          className="touch-hit shrink-0 rounded-sm text-submeta font-medium whitespace-nowrap text-ink-3 hover:text-ink focus-visible:text-ink">
+          {t(expanded ? "chat-report.collapse" : "chat-report.expand")}
+        </button>
+      )}
+    </div>
+  );
 }
 
 function GatedPermissionDetails({ ix, summary }: { ix: Interaction; summary: GatedCommandSummary }) {
@@ -307,7 +333,7 @@ function GatedPermissionDetails({ ix, summary }: { ix: Interaction; summary: Gat
           {summary.local_files && <> · {t("chat-interactions.gated_local_files")}</>}
         </p>
       )}
-      {command && !ix.secret && <CommandPreview command={command} />}
+      {command && !ix.secret && <CommandPreview key={`${ix.id}:${command}`} command={command} />}
       {hasInput && (
         <div ref={disclosure} className="flex min-w-0 scroll-mb-12 flex-col gap-1">
           <button type="button" aria-expanded={open} aria-controls={detailsID} onClick={() => setOpen((value) => !value)}
@@ -363,7 +389,7 @@ function ToolPermissionDetails({ ix }: { ix: Interaction }) {
       {command && (
         <div>
           <div className="mb-1 text-[11px] font-medium text-ink-3">{t("chat-interactions.field_command")}</div>
-          <CommandPreview command={command} />
+          <CommandPreview key={`${ix.id}:${command}`} command={command} />
         </div>
       )}
       {!command && detail?.fields.map((f) => (

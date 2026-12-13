@@ -4,7 +4,7 @@
 // a task, quick results, the action bar above the composer and the route chip. The trays' rows, a row's actions, the
 // dock and the tasks' questions are in TaskRows.tsx, which only lazy parts load: the chat reaches this file from the
 // first screen, so nothing here may import it.
-import { lazy, memo, Suspense, useEffect, useId, useMemo, useRef, useState, Component, type ErrorInfo, type ReactNode } from "react";
+import { lazy, memo, Suspense, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, Component, type ErrorInfo, type ReactNode } from "react";
 import { assistantEntries } from "../../lib/assistant-entries";
 import {  type TaskCardMetadata } from "../../lib/task-cards";
 import { directUserInteraction, directUserWaiting, projectDirectWaiting, takeDirectWaitingRequest } from "../../lib/direct-waiting";
@@ -521,7 +521,8 @@ const LazyDecisionEntry = lazyPage(() => import("./DecisionPager").then((module)
 const LazyAssistantTray = lazyPage(() => import("./AssistantTrayContents").then((module) => module.AssistantTrayContents));
 
 export const AssistantActionBar = memo(function AssistantActionBar({ conversation, ownAsks = NO_ASKS, turnAsks = NO_ASKS,
-  taskDecisions = NO_DECISIONS, turnItems, focusDecision, inCall = false, openDecisionSource = () => {}, sourceOpen = false }: {
+  taskDecisions = NO_DECISIONS, turnItems, focusDecision, inCall = false, openDecisionSource = () => {}, sourceOpen = false, onPagerChange }: {
+  onPagerChange?: (open: boolean) => void;
   conversation: string; ownAsks?: Interaction[]; turnAsks?: readonly Interaction[]; taskDecisions?: readonly DecisionCard[]; focusDecision?: string; inCall?: boolean;
   turnItems?: readonly Item[]; openDecisionSource?: (card: DecisionCard, target?: string) => void; sourceOpen?: boolean;
 }) {
@@ -558,6 +559,11 @@ export const AssistantActionBar = memo(function AssistantActionBar({ conversatio
     }
   }, [focusDecision, pager]);
   const showPager = !sourceOpen && pager.count > 0 && (inCall || !tray && !pager.collapsed);
+  useLayoutEffect(() => {
+    if (!showPager || !onPagerChange) return;
+    onPagerChange(true);
+    return () => onPagerChange(false);
+  }, [showPager, onPagerChange]);
   const decisionPanel = showPager && (
     <Suspense fallback={<div className="flex h-11 shrink-0 items-center justify-center"><Loading /></div>}>
       <LazyDecisionPager pager={pager} id={decisionId} items={turnItems} openSource={(card, target) => {
