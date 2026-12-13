@@ -78,9 +78,10 @@ it("loads message menus and text selection only on intent, preserving the messag
     expect(fork).toHaveBeenCalledExactlyOnceWith("u1#0");
     await open();
     await settle();
-    await act(async () => item(t("chat-messageactions.select_text")).click());
-    await settle();
+    act(() => item(t("chat-messageactions.select_text")).click());
     const dialog = () => document.querySelector('[role="dialog"]')!;
+    expect(dialog()).not.toBeNull();
+    await settle();
     expect(dialog().textContent).toContain(text);
     const selection = dialog().querySelector<HTMLElement>(".select-text")!;
     expect(selection.textContent).toBe(text);
