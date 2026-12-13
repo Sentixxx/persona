@@ -501,6 +501,7 @@ if RESUME_TERMINAL:  # the Mac mini (#5521)
 if os.path.dirname(os.path.abspath(__file__)) not in sys.path:  # python3 -I leaves the script's folder out
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import machine_alerts  # noqa: E402
+import ws_auth  # noqa: E402  the web's WebSocket sign-in subprotocol (#27877)
 import text_lookup_mock  # noqa: E402  the dictionary a tapped word asks (#10977)
 import add_computer_mock  # noqa: E402
 import feishu_chat_mock  # noqa: E402
@@ -30329,6 +30330,7 @@ class H(BaseHTTPRequestHandler):
         key = self.headers.get("Sec-WebSocket-Key", "")
         accept = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
         self.send_response(101, "Switching Protocols")
+        ws_auth.answer(self)  # the web's `persona` subprotocol (#27877)
         self.send_header("Upgrade", "websocket"); self.send_header("Connection", "Upgrade")
         self.send_header("Sec-WebSocket-Accept", accept); self.end_headers(); self.wfile.flush()
         lock = threading.Lock()
@@ -30398,7 +30400,7 @@ class H(BaseHTTPRequestHandler):
         # and stays in asked for the opt-in events a hub sends on either declaration (todo_view_mock.py)
         client = {"send": send, "features": {"managers"} if "managers" in asked else set(), "asked": set(asked),
                   "close": close_going_away}
-        ws_token = self.headers.get("Authorization", "").removeprefix("Bearer ").strip()
+        ws_token = self.headers.get("Authorization", "").removeprefix("Bearer ").strip() or ws_auth.token(self.headers)
         if not ws_token:
             ws_token = (parse_qs(urlparse(self.path).query).get("token") or [""])[0]
         # A legacy fixture socket has no credential and keeps the mock's full-role default.
