@@ -1,0 +1,9 @@
+{
+  "state_off": "已关闭",
+  "state_no_secret": "还没有填写 App Secret",
+  "state_ready": "已连接，已配对",
+  "state_unpaired": "已连接，还没有配对",
+  "state_connecting": "正在连接…",
+  "state_error": "连接失败",
+  "state_error_with": "连接失败：{error}"
+}

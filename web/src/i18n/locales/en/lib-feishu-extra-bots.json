@@ -1,0 +1,9 @@
+{
+  "state_off": "Off",
+  "state_no_secret": "No App Secret yet",
+  "state_ready": "Connected and paired",
+  "state_unpaired": "Connected, not paired yet",
+  "state_connecting": "Connecting…",
+  "state_error": "Could not connect",
+  "state_error_with": "Could not connect: {error}"
+}

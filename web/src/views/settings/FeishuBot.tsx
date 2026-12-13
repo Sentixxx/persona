@@ -24,6 +24,7 @@ import { Icon, type IconName } from "../../ui/icons";
 import { Group, Pill, Row, Switch, settingsInputClass } from "./SettingsParts";
 import { SignInSteps } from "./HubConnector";
 import { LarkSyncSection } from "./LarkSyncSection";
+import { FeishuExtraBots } from "./FeishuExtraBots";
 import { useScopedAssistant } from "./integrations/useScopedAssistant";
 
 export const SOURCE_REPORT_DELAYS = [0, 1, 2, 5, 10, 15, 30, 60];
@@ -514,6 +515,9 @@ function FeishuBotDialog({ bot, manager, client, larkcli, onClose, onOpen }: { m
           ))}
         </Group>
       )}
+
+      {/* more bots, each answering for one project's lead: absent on a hub without them */}
+      {!dialogLarkcli && <FeishuExtraBots client={client} />}
 
       <Disclosure
         title={t(noApp ? "settings-feishubot.advanced_have_app" : "settings-feishubot.advanced_other_app")}

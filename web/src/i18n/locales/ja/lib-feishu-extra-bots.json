@@ -1,0 +1,9 @@
+{
+  "state_off": "オフ",
+  "state_no_secret": "App Secret が未入力です",
+  "state_ready": "接続済み・ペアリング済み",
+  "state_unpaired": "接続済み・未ペアリング",
+  "state_connecting": "接続中…",
+  "state_error": "接続できませんでした",
+  "state_error_with": "接続できませんでした: {error}"
+}
