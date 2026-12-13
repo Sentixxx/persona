@@ -34,7 +34,7 @@ type inboxState struct {
 	epoch uint64
 	// unsettled: the account changed and the hub has not asked since which of its open items are over (Settle).
 	// Until it has, every open item the connector holds no thing of is the account before's. Kept across restarts
-	// (accountRecord). polled: the account in use has tried to read its inbox since (poll): only then does Settle
+	// (accountRecord). polled: the account in use has successfully read its inbox since (poll): only then does Settle
 	// close, so a thread both accounts have is held by the time the hub asks, and its item goes on as the new
 	// account's instead of being closed with the new account's thing left out. left says things were retired
 	// since Watch last looked.
@@ -91,13 +91,15 @@ func (st *inboxState) bind(ctx context.Context) (context.Context, uint64) {
 	return asEpoch(ctx, epoch), epoch
 }
 
-// takeLeft says whether things were retired since it was last asked.
+// takeLeft says whether things were retired since it was last asked and the inbox is ready to settle.
 func (st *inboxState) takeLeft() bool {
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	left := st.left
+	if !st.left || (st.unsettled && !st.polled) {
+		return false
+	}
 	st.left = false
-	return left
+	return true
 }
 
 // readMark is what says whether a thread's thing was read on GitHub (applyNotifications). It lives in memory only,
@@ -185,12 +187,6 @@ func (c *Connector) poll(ctx context.Context) (time.Duration, bool, error) {
 	epoch := st.epoch
 	st.mu.Unlock()
 	ctx = asEpoch(ctx, epoch)
-	defer func() { // however it ends: an account that cannot read its inbox still has the old one's items closed
-		if st.enter(epoch) {
-			st.polled = true
-			st.mu.Unlock()
-		}
-	}()
 
 	var ns []notification
 	code, h, err := c.request(ctx, http.MethodGet, notificationsPath(1), hdr, nil, &ns)
@@ -208,18 +204,23 @@ func (c *Connector) poll(ctx context.Context) (time.Duration, bool, error) {
 		wait = time.Duration(s) * time.Second
 	}
 	if code == http.StatusNotModified {
+		if st.enter(epoch) {
+			st.polled = true
+			st.mu.Unlock()
+		}
 		return wait, false, nil
 	}
+	ns, complete := c.laterNotifications(ctx, ns)
+	moved := c.applyNotifications(ctx, ns, complete, time.Now())
 	if !st.enter(epoch) {
 		return 0, false, nil
 	}
+	st.polled = true
 	st.lastModified = h.Get("Last-Modified")
 	if full {
 		st.fullAt = time.Now()
 	}
 	st.mu.Unlock()
-	ns, complete := c.laterNotifications(ctx, ns)
-	moved := c.applyNotifications(ctx, ns, complete, time.Now())
 	if c.followUpCI(ctx) {
 		moved = true
 	}
