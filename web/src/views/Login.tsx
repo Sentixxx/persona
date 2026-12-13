@@ -17,9 +17,6 @@ const PasswordLogin = lazy(() => import("./PasswordLogin").then((m) => ({ defaul
 // what went wrong, under the button of the form it came from (the link's, or the master key's)
 const formError = "text-center text-[12.5px] leading-snug text-red";
 
-// The platform paths the Help panel and the QR hint share, so the two never drift (UX review D1). Each path uses the
-// menu names of that platform's current Settings (web and Android nest Devices under Advanced; Apple is
-// Advanced › Devices & Pairing › Devices).
 const PLATFORM_PATHS: readonly (readonly [string, string])[] = [
   ["login.platform_web", "login.path_web_devices"],
   ["login.platform_apple", "login.path_apple_devices"],
@@ -27,7 +24,7 @@ const PLATFORM_PATHS: readonly (readonly [string, string])[] = [
 ];
 
 // Sign in without a terminal (docs/assistant/onboarding.md 4.2, 4.5): first a login link from a device that is already
-// signed in (Settings › Advanced › Devices › Connect a new device › Browser makes a `#token=jp_…` link: opened here it
+// signed in (Settings › Devices › Connect a new device › Browser makes a `#token=jp_…` link: opened here it
 // signs in by itself, App.tsx), then a pasted link. The QR panel is the default first screen (the WhatsApp/Telegram
 // pattern, UX review G4): this browser shows a code the Persona phone app scans. The hub's own master key is a folded
 // advanced method and the page never prints its file path or shell commands (G1); the CLI recipes stay in the
