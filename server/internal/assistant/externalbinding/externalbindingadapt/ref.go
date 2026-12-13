@@ -32,6 +32,7 @@ func Path(in assistantwire.ExternalRef) ([]assistantwire.ExternalRef, error) {
 
 func refFromWire(in assistantwire.ExternalRef) (externalbinding.ExternalRef, error) {
 	var zero externalbinding.ExternalRef
+	in = canonicalLegacyLarkx(in)
 	provider, err := unpack(externalbinding.ParseProvider(string(in.Provider)))
 	if err != nil {
 		return zero, err
@@ -127,6 +128,26 @@ func nodeWire(segment externalbinding.Segment) assistantwire.ExternalRefNode {
 func emptyNode() assistantwire.ExternalRefNode { return assistantwire.ExternalRefNode{} }
 
 const publicGitHub = "https://github.com"
+
+func canonicalLegacyLarkx(in assistantwire.ExternalRef) assistantwire.ExternalRef {
+	if !strings.EqualFold(strings.TrimSpace(string(in.Provider)), "larkx") {
+		return in
+	}
+	in.Provider = "lark"
+	if in.Container.Kind != "source" || in.Container.ID != "larkx" || in.Item.Kind != "item" {
+		return in
+	}
+	chat, topic, threaded := strings.Cut(string(in.Item.ID), ":")
+	if chat == "" || threaded && (topic == "" || strings.Contains(topic, ":")) {
+		return in
+	}
+	in.Container = assistantwire.ExternalRefNode{Kind: "chat", ID: assistantwire.ExternalRefID(chat)}
+	in.Item = assistantwire.ExternalRefNode{}
+	if threaded {
+		in.Item = assistantwire.ExternalRefNode{Kind: "thread", ID: assistantwire.ExternalRefID(topic)}
+	}
+	return in
+}
 
 // RepositoryLinkRef converts a saved GitHub link using the same identity as a configured reference.
 func RepositoryLinkRef(identity repositorywire.Identity, link repositorywire.TaskLink) (assistantwire.ExternalRef, error) {
