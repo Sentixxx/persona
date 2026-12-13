@@ -28,6 +28,10 @@ describe("a pinned direction row's title beside long metadata", () => {
     expect(metadata).toContain("shrink-[20]");
     expect(metadata).toContain("truncate");
     expect(metadata).not.toContain("shrink-0");
+    const narrowTouch = "[@media(pointer:coarse)_and_(width&lt;64rem)]:";
+    expect(html).not.toContain("data-conversation-hint");
+    expect(titleOf(html)).not.toContain(narrowTouch);
+    expect(metadata).not.toContain(narrowTouch);
   });
   it("keeps the same named minimum when there is no trailing metadata, so no time or count can ever zero it", () => {
     const html = renderToStaticMarkup(<SessionRow {...props} hintFull showState={false} keepTrailing onMenu={() => {}} />);
