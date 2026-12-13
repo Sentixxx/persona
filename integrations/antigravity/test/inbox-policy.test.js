@@ -9,6 +9,7 @@ import {
   buildGuestSettings,
   buildInboxAgyArgs,
   buildInboxSettings,
+  defaultAgyDenyPatterns,
   INBOX_PERMISSION_MODES,
   INBOX_POLICY_DIR_NAME,
   INBOX_POLICY_ERROR_CODE,
@@ -4316,6 +4317,73 @@ test('4b Pass-1 red-team regressions: P1-1 launchCwd Read/allowTitleRel, P1-2 bu
       }),
       false,
       `P2-2 mcpSchema must reject ${label}`,
+    )
+  }
+})
+
+test('Grep/grep_search content regex pattern is not falsely denied as a filesystem path glob', (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'inbox-grep-pat-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const agyDir = join(home, '.gemini', 'antigravity-cli')
+  const wsDir = join(home, 'workspace', 'repo')
+  mkdirSync(agyDir, { recursive: true })
+  mkdirSync(wsDir, { recursive: true })
+  const deny = [...defaultAgyDenyPatterns(agyDir, home), `${join(home, '.ssh')}/**`]
+
+  // Content regexes containing /, .., character classes, braces, or secret-looking strings inside a safe path must be allowed.
+  for (const regex of [
+    '[^/]+',
+    'https://[a-z0-9.-]+/api',
+    '[0-9.]+\\s*ms',
+    '../utils',
+    '/proc/self/status',
+    '~/.ssh/config',
+    'api/{v1/users,v2/users}',
+  ]) {
+    assert.equal(
+      isInboxToolPermissionDenied({
+        toolName: 'Grep',
+        toolInput: { path: wsDir, pattern: regex },
+        rawToolCall: { name: 'grep_search', rawInput: { Query: regex, SearchPath: wsDir } },
+        baseCwd: wsDir,
+        home,
+        denyPatterns: deny,
+      }),
+      false,
+      `Grep/grep_search content regex ${regex} inside safe repo must not be denied`,
+    )
+    assert.equal(
+      isInboxToolPermissionDenied({
+        toolName: 'grep_search',
+        toolInput: { path: wsDir, pattern: regex },
+        baseCwd: wsDir,
+        home,
+        denyPatterns: deny,
+      }),
+      false,
+      `grep_search content regex ${regex} inside safe repo must not be denied`,
+    )
+  }
+
+  // Hostile glob/include, secret path, omitted path on home, file-finding tools, and mismatched tool names stay denied.
+  for (const [label, opts] of [
+    ['Grep hostile glob', { toolName: 'Grep', toolInput: { path: wsDir, pattern: 'TODO', glob: '../secret.key' }, rawToolCall: { name: 'grep_search' } }],
+    ['Grep hostile include', { toolName: 'Grep', toolInput: { path: wsDir, pattern: 'TODO', include: '~/.ssh/*' }, rawToolCall: { name: 'grep_search' } }],
+    ['Grep secret path', { toolName: 'Grep', toolInput: { path: agyDir, pattern: '[^/]+' }, rawToolCall: { name: 'grep_search' } }],
+    ['Grep omitted path on home', { toolName: 'Grep', toolInput: { pattern: '[^/]+' }, baseCwd: home }],
+    ['Glob hostile pattern', { toolName: 'Glob', toolInput: { path: wsDir, pattern: '../secret.key' } }],
+    ['find_by_name hostile pattern', { toolName: 'find_by_name', toolInput: { SearchDirectory: wsDir, Pattern: '../secret.key' } }],
+    ['mismatched toolName=Grep rawToolCall=find_by_name', { toolName: 'Grep', toolInput: { path: wsDir, pattern: '../secret.key' }, rawToolCall: { name: 'find_by_name', rawInput: { Pattern: '../secret.key', SearchDirectory: wsDir } } }],
+  ]) {
+    assert.equal(
+      isInboxToolPermissionDenied({
+        baseCwd: wsDir,
+        home,
+        denyPatterns: deny,
+        ...opts,
+      }),
+      true,
+      `${label} must remain denied`,
     )
   }
 })
