@@ -217,7 +217,6 @@ internal/node app-named-primitive 15
 internal/node/diskmap app-exported-record 1
 internal/nodeclient app-exported-record 13
 internal/nodecmd app-exported-record 1
-internal/nodesign app-exported-record 1
 internal/nodeupdate app-exported-record 3
 internal/operations/backup app-exported-record 8
 internal/operations/backup app-exported-record Support #12876
