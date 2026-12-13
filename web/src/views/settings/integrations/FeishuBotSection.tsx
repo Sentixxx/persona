@@ -46,6 +46,7 @@ import {
   type IntegrationDetailSlots,
 } from "./DetailShell";
 import { FeishuGroupAccess } from "./FeishuGroupAccess";
+import { FeishuExtraBots } from "../FeishuExtraBots";
 import { resolveBuiltinChannelId, type IntegrationTarget } from "./model";
 import { DangerZone, DisclosureRow, SectionHeading } from "./primitives";
 import { editableSection, projectedSections, type ProjectedDetail } from "./projectedDetail";
@@ -752,6 +753,9 @@ export function FeishuBotDetail({
 
       {/* Card 2: Group access (directly adjacent to Topic groups) */}
       {hasTopics && status && <FeishuGroupAccess status={status} saving={saving} client={client} />}
+
+      {/* Other bots, each answering for one project's lead (hidden on a hub without them) */}
+      {botEditable && <FeishuExtraBots client={client} />}
 
       {/* Card 3: Core notifications & interaction (6 core toggles + folded advanced tuning DisclosureRow) */}
       {canDeliver && status?.has_secret && (

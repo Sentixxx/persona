@@ -36,9 +36,13 @@ export function FeishuExtraBots({ client }: { client?: ScopedAssistantClient }) 
 
   const load = useCallback(async () => {
     try {
-      const [list, projects] = await Promise.all([listExtraBots(client), listProjects().catch(() => [] as ProjectRecord[])]);
+      // The projects of the assistant this page shows, as the bots are: the sidebar's choice may be another one.
+      const projects = client
+        ? client.read<{ projects?: ProjectRecord[] }>("/projects").then((r) => r.projects ?? [], () => [] as ProjectRecord[])
+        : listProjects().catch(() => [] as ProjectRecord[]);
+      const [list, projectList] = await Promise.all([listExtraBots(client), projects]);
       setBots(list);
-      setLeads(leadChoices(projects));
+      setLeads(leadChoices(projectList));
       setError("");
     } catch (e) {
       if (e instanceof ApiError && e.status === 404) {
@@ -189,7 +193,7 @@ function ExtraBotEditor({ bot, leads, client, onClose, onChanged, onCreated }: {
       </Row>
       {bot && bot.app_id !== appID.trim() && bot.owner && <p className="px-4 py-1 text-[11.5px] text-orange">{t("settings-feishuextra.app_change_unpairs")}</p>}
       <div className="flex justify-end gap-2 px-4 py-2.5">
-        {bot && <Button icon="retry" disabled={saving || !bot.has_secret} onClick={() => void act(t("settings-feishuextra.test_failed"), () => testExtraBot(bot.id, client), t("settings-feishuextra.test_ok"))}>{t("settings-feishuextra.test")}</Button>}
+        {bot && <Button icon="retry" disabled={saving || !bot.has_secret || dirty} title={dirty ? t("settings-feishuextra.test_save_first") : undefined} onClick={() => void act(t("settings-feishuextra.test_failed"), () => testExtraBot(bot.id, client), t("settings-feishuextra.test_ok"))}>{t("settings-feishuextra.test")}</Button>}
         <Button tone="accent" disabled={!canSave} onClick={() => void save()}>{bot ? t("settings-feishuextra.save") : t("settings-feishuextra.create")}</Button>
       </div>
 
@@ -230,7 +234,7 @@ function ExtraBotEditor({ bot, leads, client, onClose, onChanged, onCreated }: {
             <>
               <span className="min-w-0 flex-1 text-[12px] leading-snug text-ink-2">{t("settings-feishuextra.delete_confirm")}</span>
               <Button tone="quiet" onClick={() => setConfirmDelete(false)}>{t("common.cancel")}</Button>
-              <Button tone="danger" busy={saving} onClick={() => void act(t("settings-feishuextra.delete_failed"), () => deleteExtraBot(bot.id, client), t("settings-feishuextra.deleted")).then(onClose)}>
+              <Button tone="danger" busy={saving} onClick={() => void act(t("settings-feishuextra.delete_failed"), () => deleteExtraBot(bot.id, client).then(() => true), t("settings-feishuextra.deleted")).then((ok) => ok && onClose())}>
                 {t("settings-feishuextra.delete")}
               </Button>
             </>

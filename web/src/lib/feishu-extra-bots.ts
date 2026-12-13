@@ -25,7 +25,7 @@ export interface ExtraBot {
   has_secret: boolean;
   owner: { name?: string; at?: string } | null;
   pairing: { code: string; expires: string } | null;
-  status: { state: ExtraBotState; error?: string; connected_at?: string; last_event_at?: string };
+  status: { state: ExtraBotState; error?: string; connected_at?: string | null; last_event_at?: string | null };
   bot: { name?: string; open_id?: string } | null;
 }
 

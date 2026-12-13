@@ -41,5 +41,6 @@
   "delete": "删除机器人",
   "delete_confirm": "确定删除这个机器人？删除后它将不再在飞书里回复。",
   "deleted": "已删除机器人",
-  "delete_failed": "删除机器人失败"
+  "delete_failed": "删除机器人失败",
+  "test_save_first": "请先保存修改，测试使用的是已保存的配置。"
 }

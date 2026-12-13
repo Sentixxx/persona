@@ -41,5 +41,6 @@
   "delete": "Delete bot",
   "delete_confirm": "Delete this bot? It stops answering in Lark.",
   "deleted": "Bot deleted",
-  "delete_failed": "Couldn't delete the bot"
+  "delete_failed": "Couldn't delete the bot",
+  "test_save_first": "Save your changes first; the test uses the saved settings."
 }
