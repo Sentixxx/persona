@@ -62,6 +62,37 @@ afterEach(() => {
   clearOnlyTodos();
 });
 
+describe("saved links to another assistant", () => {
+  it("keeps the requested calendar range and opens only that assistant's items", async () => {
+    const { shownManager } = await import("../lib/manager-choice");
+    const original = shownManager();
+    api.mockResolvedValueOnce({ todos: [
+      { ...hub[0], manager: "home" },
+      { ...hub[0], title: "Work report", manager: "work" },
+      { ...hub[1], manager: "work" },
+    ] });
+    await act(async () => root.render(<TodosView manager="work" view="calendar" mode="day" date="2026-11-10" />));
+    expect(api).toHaveBeenCalledWith("/todos", expect.objectContaining({ headers: { "X-Persona-Manager": "work" } }));
+    expect(shown()).toEqual([]);
+    const item = host.querySelector("a")!;
+    expect(item.textContent).toBe("Work report");
+    expect(item.getAttribute("href")).toBe("/todos?view=calendar&mode=day&date=2026-11-10&id=old1&manager=work");
+    expect(shownManager()).toBe(original);
+  });
+
+  it("discards a late list from an abandoned manager and never falls back to the shown list", async () => {
+    let finish!: (value: unknown) => void;
+    api.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    await act(async () => root.render(<TodosView manager="first" />));
+    api.mockRejectedValueOnce(new Error("Offline"));
+    await act(async () => root.render(<TodosView manager="second" />));
+    await act(async () => finish({ todos: hub }));
+    expect(host.textContent).toContain(t("todos.load_failed"));
+    expect(shown()).toEqual([]);
+    expect(api).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe("the To-dos list sent to a set of to-dos", () => {
   it("shows just them under a bar, and the whole list again after Show all", async () => {
     showOnlyTodos(["old1", "old2"]);

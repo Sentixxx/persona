@@ -8,11 +8,11 @@ import { hasOpenOverlayModal, isEditableTarget } from "./keyboard";
 
 /** The calendar's address: its mode, the day it shows, the to-do open beside it. */
 export function calendarRoute(mode: CalendarMode, day: number, id?: string, manager?: string): Route {
-  return { name: "todos", view: "calendar", mode, date: dayKey(day), ...(id ? { id, manager } : {}) };
+  return { name: "todos", view: "calendar", mode, date: dayKey(day), ...(id && { id }), ...(manager && { manager }) };
 }
 
 export function useTodoCalendarNavigation({
-  calendarOn, selectedId, selectedManager, selectedTodo, calendarMode, anchor, todosV2,
+  calendarOn, selectedId, selectedManager, selectedTodo, calendarMode, anchor, repositoryManager,
 }: {
   calendarOn: boolean;
   selectedId?: string;
@@ -20,7 +20,7 @@ export function useTodoCalendarNavigation({
   selectedTodo?: Todo;
   calendarMode: CalendarMode;
   anchor: number;
-  todosV2: boolean;
+  repositoryManager: string;
 }) {
   const calendarPaneRef = useRef<HTMLDivElement>(null);
   const calendarDetailRef = useRef<HTMLDivElement>(null);
@@ -30,18 +30,19 @@ export function useTodoCalendarNavigation({
     (id: string) => {
       pushedCalendarId.current = id;
       calendarReturnId.current = id;
-      navigate(calendarRoute(calendarMode, anchor, id, todosV2 ? selectedManager : undefined));
+      const manager = id === selectedId ? selectedManager : selectedManager ? repositoryManager : undefined;
+      navigate(calendarRoute(calendarMode, anchor, id, manager));
     },
-    [calendarMode, anchor, todosV2, selectedManager],
+    [calendarMode, anchor, selectedId, selectedManager, repositoryManager],
   );
   const backToCalendar = useCallback(() => {
     if (selectedId && pushedCalendarId.current === selectedId) {
       pushedCalendarId.current = undefined;
       history.back();
     } else {
-      navigate(calendarRoute(calendarMode, anchor, undefined, todosV2 ? selectedManager : undefined), true);
+      navigate(calendarRoute(calendarMode, anchor, undefined, selectedManager), true);
     }
-  }, [selectedId, calendarMode, anchor, todosV2, selectedManager]);
+  }, [selectedId, calendarMode, anchor, selectedManager]);
   const backCalendarRef = useRef(backToCalendar);
   backCalendarRef.current = backToCalendar;
   useLayoutEffect(() => {

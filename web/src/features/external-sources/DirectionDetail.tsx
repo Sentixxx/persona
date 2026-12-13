@@ -30,7 +30,7 @@ export function DirectionDetail({ id, manager: named, onToggleSidebar }: {
     if (todosV2) return [];
     const now = Date.now();
     return allTodos.filter((td) => {
-      if (td.manager && !sameManager(td.manager, manager)) return false;
+      if (!sameManager(td.manager, manager)) return false;
       const dirId = td.effective_direction_id?.trim() || td.direction_id?.trim();
       if (dirId !== id) return false;
       if (td.done_at || isCancelled(td)) return false;
@@ -50,7 +50,7 @@ export function DirectionDetail({ id, manager: named, onToggleSidebar }: {
       history.back();
       return;
     }
-    navigate({ name: "todos" });
+    navigate({ name: "todos", manager: named });
   };
 
   return (

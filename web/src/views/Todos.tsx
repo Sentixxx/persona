@@ -6,12 +6,12 @@ import { api, ApiError, credentialOwner, errorText, subscribeCredentialOwner } f
 import { scoped, useScope } from "../lib/current-assistant";
 import { lazyPage } from "../lib/lazy-page";
 import { pinManager, sameManager, stampedHeaders, useShownManager } from "../lib/manager-choice";
-import { navigate, type Route } from "../lib/router";
+import { href, navigate, onLinkClick, type Route } from "../lib/router";
 import { refreshAssistant, refreshTodos, useStore } from "../lib/store";
-import { dayKey, isCalendarMode, parseDayKey, startOfDay, type CalendarMode } from "../lib/todo-calendar";
+import { calendarRange, dayKey, isCalendarMode, parseDayKey, startOfDay, weekStartDay, type CalendarMode } from "../lib/todo-calendar";
 import { useTodoRead, useTodoLookup } from "../lib/todo-owner-needs";
 import { checksAsOpen } from "../lib/todo-triage";
-import type { Todo } from "../lib/todos";
+import { todoDueDay, type Todo } from "../lib/todos";
 import { ONE_PANE, useMedia } from "../lib/viewport";
 import { Button, cx, IconButton, Loading, toast } from "../ui/atoms";
 import { scrollBehavior } from "../ui/stream/motion";
@@ -41,10 +41,6 @@ const MODE_KEY = "persona.todos.calendar.mode";
 const DONE_KEY = "persona.todos.calendar.showDone";
 const CALENDAR_DAY_KEY = "persona.todos.calendar.day";
 
-function boardRoute(id?: string, manager?: string): Route {
-  return { name: "todos", view: "board", ...(id ? { id, manager } : {}) };
-}
-
 type TodosViewProps = {
   selectedId?: string;
   /** The calendar (#2029) or read-only progress board (#12713) rather than the list; calendar mode/day from the address. */
@@ -58,8 +54,12 @@ type TodosViewProps = {
 const DirectionDetail = lazyPage(() => import("../features/external-sources/DirectionDetail").then((m) => m.DirectionDetail), { listed: false });
 
 export function TodosView({ directionId, ...props }: TodosViewProps & { directionId?: string }) {
+  const current = useShownManager();
   if (!directionId && !props.selectedId && props.view === "personal") {
     return <PersonalChecklist onToggleSidebar={props.onToggleSidebar} />;
+  }
+  if (!directionId && !props.selectedId && props.manager && props.manager !== current) {
+    return <TodoLinkList {...props} manager={props.manager} />;
   }
   return directionId
     ? <PageBoundary page="direction-detail">
@@ -68,6 +68,47 @@ export function TodosView({ directionId, ...props }: TodosViewProps & { directio
         </Suspense>
       </PageBoundary>
     : <TodosWorkspace {...props} />;
+}
+
+function TodoLinkList({ manager, view, mode, date, onToggleSidebar }: TodosViewProps & { manager: string }) {
+  const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
+  const read = useCallback(async (signal: AbortSignal) => {
+    const result = await api<{ todos: Todo[] }>("/todos", {
+      signal, headers: stampedHeaders(manager), query: { fields: "list" }, isAuthContextCurrent: () => owner === credentialOwner(),
+    });
+    return result.todos.filter((row) => !row.manager || row.manager === manager);
+  }, [manager, owner]);
+  const list = useExternalRead(read);
+  const rows = list.data ?? [];
+  const [from, to] = calendarRange(mode ?? "week", parseDayKey(date) ?? Date.now(), weekStartDay());
+  const visible = view !== "calendar" ? rows : rows.filter((row) => {
+    const due = row.due_at ? Date.parse(row.due_at) : todoDueDay(row);
+    return due !== undefined && due >= from && due < to;
+  });
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <header className="flex h-14 shrink-0 items-center gap-2 px-3 sm:px-4">
+        {onToggleSidebar && <IconButton icon="sidebar" label={t("agents-agentsview.sidebar")} onClick={onToggleSidebar} />}
+        <h1 className="text-base font-semibold text-ink">{t("sidebar.nav_todos")}</h1>
+      </header>
+      {list.loading ? <Loading /> : list.error ? (
+        <Empty icon="todo" title={t("todos.load_failed")} action={<Button tone="secondary" icon="retry" onClick={list.retry}>{t("todos.retry")}</Button>}>
+          {errorText(list.error)}
+        </Empty>
+      ) : visible.length ? (
+        <ul className="w-full max-w-3xl self-center overflow-y-auto px-4">
+          {visible.map((row) => {
+            const link: Route = { name: "todos", manager, view, mode, date, id: row.id };
+            return <li key={row.id} className="border-b border-line">
+              <a href={href(link)} onClick={(event) => onLinkClick(event, link)} className="touch-hit flex items-center gap-2 rounded-control px-2 text-sm text-ink hover:bg-hover">
+                {row.title}
+              </a>
+            </li>;
+          })}
+        </ul>
+      ) : <Empty icon="todo" title={t("todos.empty_title")} />}
+    </div>
+  );
 }
 
 function TodosWorkspace({
@@ -108,7 +149,8 @@ function TodosWorkspace({
       const { todo } = await api<{ todo?: Todo }>(`/todos/${encodeURIComponent(missingId)}`, {
         signal, headers: stampedHeaders(selectedManager), isAuthContextCurrent: () => owner === credentialOwner(),
       });
-      return todo?.id === missingId ? (selectedManager ? { ...todo, manager: selectedManager } : todo) : null;
+      if (todo?.id !== missingId || (selectedManager && todo.manager && todo.manager !== selectedManager)) return null;
+      return selectedManager ? { ...todo, manager: selectedManager } : todo;
     };
   }, [missingId, selectedManager, owner]);
   const { data: coldTodo, error: detailError, loading: loadingDetail, retry: retryDetail } = useExternalRead(readLinkedTodo);
@@ -139,26 +181,28 @@ function TodosWorkspace({
   const calendarMode: CalendarMode = routeMode ?? (isCalendarMode(storedMode) ? storedMode : "week");
   const preferredDay = (todosV2 ? parseDayKey(pref(CALENDAR_DAY_KEY) ?? undefined) : undefined) ?? startOfDay(Date.now());
   const anchor = parseDayKey(date) ?? preferredDay;
-  const listRoute = useCallback((id?: string, manager?: string): Route => ({
-    name: "todos", ...(todosV2 && { view: "list" }), ...(id && { id, manager }),
-  }), [todosV2]);
+  const boardRoute = useCallback((id?: string, manager = selectedManager): Route => ({
+    name: "todos", view: "board", id, manager,
+  }), [selectedManager]);
+  const listRoute = useCallback((id?: string, manager = selectedManager): Route => ({
+    name: "todos", ...(todosV2 && { view: "list" }), id, manager,
+  }), [todosV2, selectedManager]);
   const [calendarDone, setCalendarDone] = useState(() => pref(DONE_KEY) !== "0");
   // /todos with no view: the one this browser was last on
   useEffect(() => {
     if (view || selectedId) return;
     const saved = pref(VIEW_KEY);
-    if (saved === "calendar") navigate(calendarRoute(calendarMode, preferredDay), true);
+    if (saved === "calendar") navigate(calendarRoute(calendarMode, preferredDay, undefined, selectedManager), true);
     else if (saved === "board" && !todosV2) {
       setBoardOverride(true);
       navigate(boardRoute(), true);
     } else if (todosV2) navigate(listRoute(), true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [view, selectedId, todosV2]);
+  }, [view, selectedId, todosV2, selectedManager]);
   const showView = (next: "list" | "calendar" | "board") => {
     setBoardOverride(next === "board");
     setPref(VIEW_KEY, next);
-    const manager = todosV2 ? selectedManager : undefined;
-    navigate(next === "calendar" ? calendarRoute(calendarMode, preferredDay, selectedId, manager) : next === "board" ? boardRoute(selectedId, manager) : listRoute(selectedId, manager));
+    navigate(next === "calendar" ? calendarRoute(calendarMode, preferredDay, selectedId, selectedManager) : next === "board" ? boardRoute(selectedId) : listRoute(selectedId));
   };
 
   // Follow link changes before paint while keeping in-page selection immediate.
@@ -172,8 +216,8 @@ function TodosWorkspace({
     if (!linkGone) return;
     setActiveId(undefined);
     toast(t("not-found.todo_gone"));
-    navigate(boardOn ? boardRoute() : calendarOn ? calendarRoute(calendarMode, anchor) : listRoute(), true);
-  }, [linkGone, boardOn, calendarOn, calendarMode, anchor, listRoute]);
+    navigate(boardOn ? boardRoute() : calendarOn ? calendarRoute(calendarMode, anchor, undefined, selectedManager) : listRoute(), true);
+  }, [linkGone, boardOn, boardRoute, calendarOn, calendarMode, anchor, selectedManager, listRoute]);
 
   const projection = useTodoProjection({ todos, serverBoard, boardOn, todosV2, assistant, lookup, owner, repositoryManager });
   // a set another page sent the list to (Overview's "N more overdue"): just them, until Show all or the page is left
@@ -200,7 +244,7 @@ function TodosWorkspace({
 
   // The to-do open beside the calendar: the address's, while it is there.
   const { calendarPaneRef, calendarDetailRef, openFromCalendar, backToCalendar } = useTodoCalendarNavigation({
-    calendarOn, selectedId, selectedManager, selectedTodo: linkedTodo, calendarMode, anchor, todosV2,
+    calendarOn, selectedId, selectedManager, selectedTodo: linkedTodo, calendarMode, anchor, repositoryManager,
   });
 
   // Narrow (< md): the list and a todo's detail take turns, as on a phone (iOS pushes TodoDetailView). The URL's ?id=
@@ -225,9 +269,10 @@ function TodosWorkspace({
       if (id === selectedId) return; // already this entry (a deep link stays a deep link)
       pushedId.current = id;
       fromList.current = { id, top: listBox.current?.scrollTop ?? 0 };
-      navigate(boardOn ? boardRoute(id) : listRoute(id));
+      const manager = selectedManager ? repositoryManager : undefined;
+      navigate(boardOn ? boardRoute(id, manager) : listRoute(id, manager));
     },
-    [selectedId, boardOn, listRoute],
+    [selectedId, selectedManager, repositoryManager, boardOn, boardRoute, listRoute],
   );
   const scrollRowIntoView = useCallback((id: string) => {
     const run = () => {
@@ -335,7 +380,7 @@ function TodosWorkspace({
         setActiveId(undefined);
         pushedId.current = undefined;
         // Replace the entry so Back doesn't reopen the deleted to-do.
-        navigate(boardOn ? boardRoute() : calendarOn ? calendarRoute(calendarMode, anchor) : listRoute(), true);
+        navigate(boardOn ? boardRoute() : calendarOn ? calendarRoute(calendarMode, anchor, undefined, selectedManager) : listRoute(), true);
       }
     },
   });
@@ -448,11 +493,11 @@ function TodosWorkspace({
               onMode={(m, day) => {
                 setPref(MODE_KEY, m);
                 if (todosV2) setPref(CALENDAR_DAY_KEY, dayKey(day ?? anchor));
-                navigate(calendarRoute(m, day ?? anchor, selectedId, todosV2 ? selectedManager : undefined));
+                navigate(calendarRoute(m, day ?? anchor, selectedId, selectedManager));
               }}
               onAnchor={(day) => {
                 if (todosV2) setPref(CALENDAR_DAY_KEY, dayKey(day));
-                navigate(calendarRoute(calendarMode, day, selectedId, todosV2 ? selectedManager : undefined), true);
+                navigate(calendarRoute(calendarMode, day, selectedId, selectedManager), true);
               }}
               onShowDone={(on) => {
                 setPref(DONE_KEY, on ? "1" : "0");
@@ -471,7 +516,7 @@ function TodosWorkspace({
                 <Button tone="quiet" icon="chevronLeft" testId="todo-calendar-back" onClick={backToCalendar} className="@min-[60rem]:hidden">
                   {t("todos.calendar_back")}
                 </Button>
-                <IconButton icon="x" label={t("todos.calendar_close")} onClick={() => navigate(calendarRoute(calendarMode, anchor, undefined, todosV2 ? selectedManager : undefined))} className="ml-auto hidden @min-[60rem]:inline-flex" />
+                <IconButton icon="x" label={t("todos.calendar_close")} onClick={() => navigate(calendarRoute(calendarMode, anchor, undefined, selectedManager))} className="ml-auto hidden @min-[60rem]:inline-flex" />
               </div>
               {linkedTodo ? renderDetail(linkedTodo, openFromCalendar) : detailFeedback}
             </div>

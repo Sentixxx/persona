@@ -6,6 +6,20 @@ import { parse, routePath, showsSession } from "./router";
 const HEALTH = MODULES.some((m) => m.id === "health");
 const PROJECTS = MODULES.some((m) => m.id === "projects");
 
+it.each(["", "view=list&", "view=board&", "view=calendar&mode=week&date=2026-12-09&", "direction=work&"])(
+  "retains a saved to-do address without an item for %s", (query) => {
+    const search = `?${query}manager=other%2Bteam`;
+    const route = parse("/todos", search);
+    expect(route).toMatchObject({ name: "todos", manager: "other+team" });
+    expect(routePath(route)).toBe(`/todos${search}`);
+  },
+);
+
+it("keeps the personal checklist separate and gives a linked item priority over a direction", () => {
+  expect(parse("/todos", "?view=personal&manager=work")).toEqual({ name: "todos", view: "personal" });
+  expect(parse("/todos/item", "?direction=dir&id=other&manager=work")).toEqual({ name: "todos", id: "item", manager: "work" });
+});
+
 describe("showsSession", () => {
   it("knows an agent's chat by its own address and by its tab's (#3405)", () => {
     expect(showsSession(parse("/s/mac/s1"), "mac", "s1")).toBe(true);

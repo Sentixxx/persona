@@ -201,7 +201,7 @@ export function parse(path: string, search = ""): Route {
     const manager = q.get("manager");
     const direction = q.get("direction");
     if (!id && direction) return { name: "todos", direction, ...(manager && { manager }) };
-    const r: Route = { name: "todos", id, ...(id && manager && { manager }) };
+    const r: Route = { name: "todos", id, ...(manager && { manager }) };
     const view = q.get("view");
     if (!id && view === "personal") return { name: "todos", view };
     if (view === "board" || view === "list") return { ...r, view };
@@ -328,7 +328,7 @@ export function routePath(r: Route): string {
       }
       if (r.id) q.set("id", r.id);
       else if (r.direction) q.set("direction", r.direction);
-      if ((r.id || r.direction) && r.manager) q.set("manager", r.manager);
+      if (r.manager && (r.view !== "personal" || r.id || r.direction)) q.set("manager", r.manager);
       const s = q.toString();
       return s ? `/todos?${s}` : "/todos";
     }
