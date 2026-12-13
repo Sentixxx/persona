@@ -185,8 +185,8 @@ export function MessageActions({
   className?: string;
 }) {
   const [selecting, setSelecting] = useState(false);
-  const translation = useReplyTranslation(text, translationSource);
   const canTranslate = bar && !isUser && Boolean(text.trim());
+  const translation = useReplyTranslation(text, translationSource, canTranslate && !disabled ? starSource : undefined);
   const completeText = loadFull ?? translationSource?.load;
   const shownText = (): string | Promise<string> => canTranslate && translation.shown && translation.text ? translation.text : completeText ? completeText().catch(() => text) : text;
   const copyShown = () => {

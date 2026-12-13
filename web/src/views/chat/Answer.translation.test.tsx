@@ -15,6 +15,7 @@ vi.mock("../../lib/api", async (original) => ({
 import { initI18n } from "../../i18n";
 import { setToken } from "../../lib/api";
 import { LinkManager } from "../../lib/manager-choice";
+import { translationStore } from "../../lib/reply-translation-memory";
 import { ChatActionsContext, type ChatActions } from "./chat-actions";
 import { Answer } from "./SegmentView";
 
@@ -54,11 +55,11 @@ async function settle(operation: () => void | Promise<void>) {
   });
 }
 
-async function draw({ assistant = true, reply = item, sid = "s" } = {}) {
+async function draw({ assistant = true, reply = item, sid = "s", manager = "chosen-assistant" } = {}) {
   const actions: ChatActions = { assistant, draftKey: "m/s", canCompose: true, speaker: "Persona", title: "Chat", images: () => [] };
   await settle(async () => {
     root.render(
-      <LinkManager.Provider value="chosen-assistant">
+      <LinkManager.Provider value={manager}>
         <ChatActionsContext.Provider value={actions}>
           <Answer item={reply} mid="m" sid={sid} bar />
         </ChatActionsContext.Provider>
@@ -85,6 +86,82 @@ function deferred<T>() {
   const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail; });
   return { promise, resolve, reject };
 }
+
+describe("translations when reopening a chat", () => {
+  const reply = { ...item, full_size: undefined, source_fingerprint: "version-1" };
+  const leave = () => settle(() => root.render(null));
+  const displayed = () => host.querySelector("[data-reply-translation] strong")?.textContent;
+
+  it.each([true, false])("restores a translated reply and remembers Show original (main=%s)", async (assistant) => {
+    await draw({ assistant });
+    await settle(() => translate().click());
+    await leave();
+    await draw({ assistant });
+    expect(displayed()).toBe("whole");
+    expect(translate().getAttribute("aria-pressed")).toBe("true");
+    expect(fullItem).toHaveBeenCalledTimes(1);
+    expect(request).toHaveBeenCalledTimes(1);
+    await settle(() => translate().click());
+    await leave();
+    await draw({ assistant });
+    expect(displayed()).toBeUndefined();
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(localStorage.getItem(translationStore()!)).toBeNull();
+  });
+
+  it("partitions replies by manager, chat, item, fingerprint, words, language and owner", async () => {
+    await draw({ reply });
+    await settle(() => translate().click());
+    await leave();
+    for (const variant of [
+      { reply, manager: "other" }, { reply, sid: "another" }, { reply: { ...reply, id: "another" } },
+      { reply: { ...reply, source_fingerprint: "version-2" } }, { reply: { ...reply, text: "Edited" } },
+    ]) {
+      await draw(variant);
+      expect(displayed()).toBeUndefined();
+    }
+    await leave();
+    await initI18n("ja");
+    await draw({ reply });
+    expect(displayed()).toBeUndefined();
+    await leave();
+    await initI18n("en");
+    await draw({ reply });
+    expect(displayed()).toBe("whole");
+    await leave();
+    setToken("test-translation-replacement-owner");
+    await draw({ reply });
+    expect(displayed()).toBeUndefined();
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it("shares a translation in flight when leaving and returning", async () => {
+    const result = deferred<{ text: string }>();
+    request.mockReturnValue(result.promise);
+    await draw({ reply });
+    await settle(() => translate().click());
+    await leave();
+    await draw({ reply });
+    await settle(() => result.resolve({ text: "The **whole** translation." }));
+    expect(displayed()).toBe("whole");
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it("restores an on-disk choice after the page cache has gone", async () => {
+    await draw({ reply });
+    await settle(() => translate().click());
+    const store = translationStore()!;
+    const preference = localStorage.getItem(store)!;
+    await leave();
+    setToken("");
+    setToken(`test-paged-translation-${owner}`);
+    expect(translationStore()).toBe(store);
+    localStorage.setItem(store, preference);
+    await draw({ reply });
+    expect(displayed()).toBe("whole");
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+});
 
 describe("translation of hub-paged answers", () => {
   it.each([true, false])("loads and sends all 11525 characters, never just the 23-character prefix (main=%s)", async (assistant) => {
