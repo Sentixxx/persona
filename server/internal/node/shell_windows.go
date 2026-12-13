@@ -6,7 +6,15 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+
+	"github.com/nwverse/persona/server/internal/herdr"
+	"github.com/nwverse/persona/server/internal/osproc"
 )
+
+func windowsPowerShell() (string, error) {
+	home, _ := os.UserHomeDir()
+	return osproc.PowerShell(herdr.TerminalDefaultShell(home))
+}
 
 // msysCmdLine sets the command line of a cmd that runs Git Bash the way MSYS splits it. Go quotes for the MSVC runtime,
 // whose \" outside quotes MSYS reads as a literal \ that opens a quote: codexArgs' TOML values merged into one

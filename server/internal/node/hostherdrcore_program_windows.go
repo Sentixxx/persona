@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/herdrcore"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/nodeclient"
+	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/shellcmd"
 )
 
@@ -190,18 +190,16 @@ func herdrCoreNativeExecutable(name string) string {
 }
 
 func herdrCorePowerShell() (string, error) {
-	if path, err := exec.LookPath("pwsh.exe"); err == nil {
-		return path, nil
+	path, err := windowsPowerShell()
+	if !errors.Is(err, osproc.ErrPowerShellMissing) {
+		return path, err
 	}
-	for _, path := range []string{
-		filepath.Join(os.Getenv("ProgramFiles"), "PowerShell", "7", "pwsh.exe"),
-		filepath.Join(os.Getenv("SystemRoot"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
-	} {
-		if st, err := os.Stat(path); err == nil && st.Mode().IsRegular() {
-			return path, nil
-		}
+	root := os.Getenv("SystemRoot")
+	legacy := filepath.Join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+	if st, statErr := os.Stat(legacy); filepath.IsAbs(root) && statErr == nil && st.Mode().IsRegular() {
+		return legacy, nil
 	}
-	return "", fmt.Errorf("Herdr App launcher requires PowerShell; install PowerShell 7 or restore Windows PowerShell")
+	return "", err
 }
 
 func herdrCoreEncodedCommand(line string) string {

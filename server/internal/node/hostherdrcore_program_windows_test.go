@@ -17,6 +17,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/nodeclient"
+	"github.com/nwverse/persona/server/internal/osproc"
 )
 
 func nativeFakeHC(t *testing.T) *fakeHC {
@@ -138,19 +139,20 @@ func TestHerdrCoreNativeManagedAndCodexHelper(t *testing.T) {
 
 func TestHerdrCoreNativePowerShellFallback(t *testing.T) {
 	dir := t.TempDir()
-	for _, name := range []string{"pwsh.exe", "powershell.exe"} {
-		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o600); err != nil {
-			t.Fatal(err)
-		}
+	t.Setenv("HERDR_CONFIG_PATH", filepath.Join(dir, "config.toml"))
+	pwsh, err := osproc.PowerShell("")
+	if err != nil {
+		t.Fatal(err)
 	}
-	t.Setenv("PATH", dir)
+	t.Setenv("PERSONA_PWSH", "")
+	t.Setenv("PATH", filepath.Dir(pwsh))
 	n := &Node{dir: dir, home: dir}
 	ctx, err := n.prepareHerdrCoreProgram(context.Background(), hcHost(nativeFakeHC(t)), "custom-launcher --model "+shellQuote("x' & $()\nnext"), "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	argv := herdrCoreProgramIn(ctx).Argv
-	if argv[0] != filepath.Join(dir, "pwsh.exe") || argv[2] != "-EncodedCommand" {
+	if argv[0] != pwsh || argv[2] != "-EncodedCommand" {
 		t.Fatal(argv)
 	}
 	b, err := base64.StdEncoding.DecodeString(argv[3])
@@ -165,9 +167,9 @@ func TestHerdrCoreNativePowerShellFallback(t *testing.T) {
 	if !strings.Contains(line, "& 'custom-launcher' '--model' 'x'' & $()\nnext'") || strings.Contains(line, "bash") {
 		t.Fatal(line)
 	}
-	if err := os.Remove(filepath.Join(dir, "pwsh.exe")); err != nil {
-		t.Fatal(err)
-	}
+	t.Setenv("PATH", dir)
+	t.Setenv("ProgramW6432", dir)
+	t.Setenv("LOCALAPPDATA", dir)
 	// The system fallback is located by SystemRoot, independent of PATH.
 	root := filepath.Join(dir, "system")
 	ps := filepath.Join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
@@ -181,6 +183,12 @@ func TestHerdrCoreNativePowerShellFallback(t *testing.T) {
 	t.Setenv("ProgramFiles", filepath.Join(dir, "absent"))
 	if got, err := herdrCorePowerShell(); err != nil || got != ps {
 		t.Fatalf("fallback %q: %v", got, err)
+	}
+	for _, configured := range []string{filepath.Join(dir, "pwsh.exe"), "powershell.exe"} {
+		t.Setenv("PERSONA_PWSH", configured)
+		if path, err := herdrCorePowerShell(); err == nil || path != "" {
+			t.Fatalf("bad config %q: %q %v", configured, path, err)
+		}
 	}
 }
 
