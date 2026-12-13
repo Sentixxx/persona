@@ -75,8 +75,11 @@ func (b builtinSources) listed(ctx context.Context, c connector.Connector) (bool
 	if !(m.Has(connector.CapInbox) && inbox) && !m.Has(connector.CapArchive) && c.ID() != "mail" {
 		return false, ""
 	}
-	state := connector.StatusOf(ctx, c).State
-	return state != connector.StateNotConfigured, state
+	status := connector.StatusOf(ctx, c)
+	if status.State == connector.StateNotSignedIn && status.Reason == connector.ReasonNeverConfigured {
+		return false, status.State
+	}
+	return status.State != connector.StateNotConfigured, status.State
 }
 
 func (b builtinSources) List(ctx context.Context) []subscriptionsui.Builtin {

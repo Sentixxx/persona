@@ -281,7 +281,7 @@ export const AgentChatListRow = memo(function AgentChatListRow({
   const finished = justFinished(row, mutes);
   const draft = draftLine(useLeftDraft(`${s.machine_id}/${s.session_id}`));
   const line: { lead?: string; text: string; tone?: "needs" | "reply" } | undefined = draft ?? rowLine(row, ix, awaiting, finished);
-  const previewText = line?.text || plainMarkdown(sessionPreview(s)) || s.activity || "";
+  const previewText = line?.text || plainMarkdown(sessionPreview(s)) || plainMarkdown(s.activity);
   const ultra = ultracodeMarkShown(s);
   const hasErr = sessionHasError(s, ctx.interactions);
 

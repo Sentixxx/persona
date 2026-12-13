@@ -307,6 +307,16 @@ describe("an associated tab name in the complete Agents list (#7595)", () => {
     expect(host.querySelectorAll('[data-testid="agent-chatlist-row"]')).toHaveLength(0);
   });
 
+  it("keeps literal paths in the plain last-message preview", async () => {
+    seed();
+    getState().sessions.gcp = [{ ...sessions[0], last_text: "**Changed** src/__init__.py and `foo__bar__baz`" }];
+    localStorage.setItem("persona.agentChatList", "1");
+    await act(async () => root.render(<AgentsList route={{ name: "agent-list" }} onNewAgent={() => {}} />));
+    const row = host.querySelector<HTMLElement>('[data-session-id="s1"]')!;
+    expect(row.textContent).toContain("Changed src/__init__.py and foo__bar__baz");
+    expect(row.textContent).not.toContain("**");
+  });
+
   it("does not mistake a workspace name without a tab association for a tab", async () => {
     seed();
     getState().sessions.mac = [{ ...sessions[1], slot_name: "Workspace name" }];

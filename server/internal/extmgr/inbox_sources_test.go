@@ -20,6 +20,30 @@ import (
 // hostConnector is feedConnector whose links live on a host, for telling a subscription that may duplicate it.
 type hostConnector struct{ feedConnector }
 
+type diagnosedSource struct {
+	feedConnector
+	status connector.Status
+}
+
+func (source *diagnosedSource) Manifest() connector.Manifest {
+	manifest := source.feedConnector.Manifest()
+	manifest.Capabilities = append(manifest.Capabilities, connector.CapStatus)
+	return manifest
+}
+
+func (source *diagnosedSource) Status(context.Context) connector.Status { return source.status }
+
+func TestInboxSourcesRequireConfirmedSetupAbsence(t *testing.T) {
+	for _, reason := range []string{"", connector.ReasonNeverConfigured, connector.ReasonOffline, connector.ReasonUnauthorized,
+		connector.ReasonSignedOut, connector.ReasonMissingDependency, connector.ReasonRuntimeError} {
+		source := &diagnosedSource{status: connector.Status{State: connector.StateNotSignedIn, Reason: reason}}
+		listed, _ := (builtinSources{}).listed(context.Background(), source)
+		if listed != (reason != connector.ReasonNeverConfigured) {
+			t.Errorf("reason %q, listed = %v", reason, listed)
+		}
+	}
+}
+
 func (h *hostConnector) Manifest() connector.Manifest {
 	m := h.feedConnector.Manifest()
 	m.Hosts = []string{"chat.example.com"}

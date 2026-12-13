@@ -105,7 +105,7 @@ func (h *Manager) IntegrationConnectors(ctx context.Context) ([]assistantwire.In
 	for _, c := range h.connectors.All() {
 		manifest := c.Manifest()
 		v := assistantwire.IntegrationConnectorRead{ID: assistantwire.IntegrationResourceID(c.ID()), Name: connector.DisplayName(ctx, c),
-			Availability: connectorIntegrationState(connector.StatusOf(ctx, c).State), Builtin: !manifest.Proxy,
+			Availability: connectorIntegrationState(connector.StatusOf(ctx, c)), Builtin: !manifest.Proxy,
 			StoresData: len(connector.Capabilities(c)) == 0 ||
 				manifest.Has(connector.CapArchive) || manifest.Has(connector.CapInbox) || manifest.InboxSwitch}
 		if owner := h.extensions.ownerOf(c); owner != nil {
@@ -305,18 +305,28 @@ func extensionIntegrationState(status string) assistantwire.IntegrationAvailabil
 	}
 }
 
-func connectorIntegrationState(status string) assistantwire.IntegrationAvailability {
-	switch status {
+func connectorIntegrationState(st connector.Status) assistantwire.IntegrationAvailability {
+	switch st.State {
 	case connector.StateOK:
 		return integrationAvailable()
 	case connector.StateStarting:
 		return integrationUnavailable(assistantwire.IntegrationReasonNotConnected)
-	case connector.StateNotConfigured, connector.StateNotSignedIn, connector.StateNoPermission:
-		return assistantwire.IntegrationAvailability{State: assistantwire.IntegrationStateNeedsSetup}
 	case connector.StateDisabled:
 		return assistantwire.IntegrationAvailability{State: assistantwire.IntegrationStateDisabled}
 	case connector.StateRateLimited:
 		return integrationUnavailable(assistantwire.IntegrationReasonRateLimited)
+	case connector.StateNoPermission:
+		return assistantwire.IntegrationAvailability{State: assistantwire.IntegrationStateNeedsSetup}
+	case connector.StateNotConfigured, connector.StateNotSignedIn:
+		switch st.Reason {
+		case connector.ReasonRuntimeError:
+			return integrationUnavailable(assistantwire.IntegrationReasonRuntimeError)
+		case connector.ReasonOffline, connector.ReasonUnauthorized, connector.ReasonSignedOut,
+			connector.ReasonMissingDependency, connector.ReasonMissingMachine, connector.ReasonBadConfiguration:
+			return integrationUnavailable(assistantwire.IntegrationReasonNotConnected)
+		default:
+			return assistantwire.IntegrationAvailability{State: assistantwire.IntegrationStateNeedsSetup}
+		}
 	default:
 		return integrationUnavailable(assistantwire.IntegrationReasonRuntimeError)
 	}
