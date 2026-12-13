@@ -230,7 +230,8 @@ describe("plans and questions (G017)", () => {
 });
 
 describe("photos sent with a message (G026)", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
+    await import("../../ui/SignedHubImg");
     resetSignedURLCache();
     setToken("tok-test");
     vi.stubGlobal("fetch", mockUrlSignFetch());
@@ -242,6 +243,7 @@ describe("photos sent with a message (G026)", () => {
 
   it("draws them over the bubble and opens them in the viewer", async () => {
     act(() => root.render(<UserBubble msg={{ id: "u1", text: "看图", images: [], contexts: [], photos: ["/tmp/persona/a.jpg", "/tmp/persona/b.png"] }} mid="m" sid="s" />));
+    await act(async () => { await import("./AttachedPhotos"); });
     await flush();
     const thumbs = host.querySelectorAll<HTMLImageElement>("[data-attached-photos] img");
     expect(thumbs).toHaveLength(2);
@@ -262,6 +264,7 @@ describe("photos sent with a message (G026)", () => {
 
   it("falls back from the thumbnail to the file, then to a glyph", async () => {
     act(() => root.render(<UserBubble msg={{ id: "u1", text: "", images: [], contexts: [], photos: ["/tmp/persona/a.jpg"] }} mid="m" sid="s" />));
+    await act(async () => { await import("./AttachedPhotos"); });
     await flush();
     const img = () => host.querySelector<HTMLImageElement>("[data-attached-photos] img");
     expect(img()!.getAttribute("src")).toContain("/file/thumb?");

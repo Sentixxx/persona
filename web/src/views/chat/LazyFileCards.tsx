@@ -4,9 +4,16 @@
 import { Suspense, useMemo } from "react";
 import { lazyPage } from "../../lib/lazy-page";
 import { replyPaths, type AttachedFile } from "../../lib/turns";
+import type { AttachedPhotosProps } from "./AttachedPhotos";
 
 const FileCardsBody = lazyPage(() => import("./FileCards").then((m) => m.FileCards));
 const ReplyFilesBody = lazyPage(() => import("./FileCards").then((m) => m.ReplyFiles));
+const PhotosBody = lazyPage(() => import("./AttachedPhotos").then((module) => module.AttachedPhotos));
+
+export function AttachedPhotos(props: AttachedPhotosProps) {
+  if (!props.paths.length) return null;
+  return <Suspense fallback={null}><PhotosBody {...props} /></Suspense>;
+}
 
 export function LazyFileCards({ files, mid, align = "end" }: { files: AttachedFile[]; mid: string; align?: "start" | "end" }) {
   if (!files.length) return null;

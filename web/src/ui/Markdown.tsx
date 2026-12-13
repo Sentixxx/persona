@@ -353,7 +353,7 @@ const tableCopy = onDemand(() => import("./tableCopy"));
 function Link({ href, children, mid, cwd, line, title: hover, readOnly }: { href?: string; children?: React.ReactNode; mid?: string; cwd?: string; line?: number; title?: string; readOnly?: boolean }) {
   const openFile = useContext(MarkdownFileLinks);
   const manager = useLinkManager();
-  const links = replyLinks.useModule(!readOnly && !!href && !isMachineRef(href));
+  const links = replyLinks.useModule(!!href);
   if (!mid && openFile && href && isMachineRef(href)) {
     // Machine paths have no browser destination. Keep the link focusable and activate it in the viewer.
     return (
