@@ -148,6 +148,9 @@ func logicalUndeliveredMessages(lang i18n.Lang, rows []db.ConversationUndelivere
 				ahead++
 			}
 			m.Error = logicalUndeliveredLine(lang, m.Reason)
+			if r.Input.State == db.ConversationInputExpired && r.Input.BlockedReason == db.ConversationDeliveryStartupRefused {
+				m.Error = i18n.T(lang, "assistant-undelivered.not_started")
+			}
 			list = append(list, m)
 		}
 		out[key] = list

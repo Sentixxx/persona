@@ -31,7 +31,9 @@ func Delivered(err error) string {
 	var d struct {
 		Delivered string `json:"delivered"`
 	}
-	_ = json.Unmarshal(re.Data, &d)
+	if json.Unmarshal(re.Data, &d) != nil {
+		return ""
+	}
 	return d.Delivered
 }
 

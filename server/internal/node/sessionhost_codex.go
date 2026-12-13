@@ -194,8 +194,10 @@ func (c *codexConn) resumeCodexAsk(l *codexProtocolLedger, a codexPendingAsk) {
 
 // prepareCodexRunner starts the runner an app-server conversation runs in, named by its process key, with a gate
 // forwarder: the app-server reaches the gate proxy through the runner, so its addresses survive this node process.
-func (n *Node) prepareCodexRunner(key, agent string) (*runnerProcess, error) {
-	process, err := n.prepareRunnerProcess(context.Background(), key, runnerproto.Resources{}, true)
+func appServerRunnerSlot(dataDir, session string) string { return dataDir + "\x00" + session }
+
+func (n *Node) prepareCodexRunner(key, slot, agent string) (*runnerProcess, error) {
+	process, err := n.prepareRunnerProcess(context.Background(), key, slot, runnerproto.Resources{}, true)
 	if err != nil {
 		return nil, err
 	}
@@ -315,10 +317,11 @@ func (r codexRunner) restore(ctx context.Context, n *Node, entry sessionhost.Hos
 		return nil, errors.New("adapter state names no conversation")
 	}
 	name, rec, id := string(entry.Conv), h.Proc, h.Proc.Conv
-	if _, taken := ownedRunners.LoadOrStore(name, struct{}{}); taken {
-		return nil, errors.New("runner conversation already owned")
+	runner := &runnerProcess{conv: name, runtime: entry.Runtime}
+	if err := runnerSlots.acquireRunnerSlot(ctx, appServerRunnerSlot(n.dir, id), runner); err != nil {
+		return nil, err
 	}
-	release := func() { ownedRunners.Delete(name) }
+	release := func() { runnerSlots.release(runner) }
 	cleanup := release
 	releaseGates := func() {}
 	if rec.Gate {
@@ -343,7 +346,8 @@ func (r codexRunner) restore(ctx context.Context, n *Node, entry sessionhost.Hos
 	// Inputs go on numbered above what the runner already wrote to the app-server, whichever node wrote them.
 	runnerInputs.Restore(entry.Conv, max(entry.InSeq, client.InSeq()))
 	var proc atomic.Pointer[assistantProc]
-	runner := &runnerProcess{conv: name, runtime: entry.Runtime, cleanup: cleanup, retire: codexRunnerRetire(n.dir, &proc)}
+	runner.cleanup = cleanup
+	runner.retire = codexRunnerRetire(n.dir, &proc)
 	if rec.Gate {
 		runner.ends.GateBase = "adopted" // the forwarder lives in the runner; only "has a gate" matters here
 	}

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/undeliveredbg"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/conversationlog"
 	"github.com/nwverse/persona/server/internal/db"
@@ -1188,6 +1189,10 @@ func (s *Service) drainLogicalInput(ctx context.Context, st logicalSwitchStore, 
 	if c.Switch != nil && !errors.Is(sendErr, errStandalonePermissionStale) {
 		operation = c.Switch.OperationID
 	}
+	startupRefused := outcome == "rejected" && logicalStartupRefused(sendErr)
+	if startupRefused && operation == "" {
+		outcome = db.ConversationDeliveryStartupRefused
+	}
 	if err = delivery.ResolveClaimedConversationDelivery(ctx, c.MachineID, c.SessionID, c.Epoch, *input, operation, outcome); err != nil {
 		return err
 	}
@@ -1199,7 +1204,27 @@ func (s *Service) drainLogicalInput(ctx context.Context, st logicalSwitchStore, 
 		s.logicalRebind(ctx, next)
 	}
 	s.historyWake()
+	if startupRefused {
+		s.logf("assistant: queued input %s of %s/%s refused before startup completed", short(input.ClientMsgID), c.MachineID, short(c.SessionID))
+		return nil
+	}
 	return sendErr
+}
+
+func logicalStartupRefused(err error) bool {
+	if nodeDelivered(err) != "none" {
+		return false
+	}
+	code, _ := relayErrCode(err)
+	switch code {
+	case assistantwire.CodeAssistantStartFailed, assistantwire.CodeCodexWriterBusy, proto.CodeClaudeMissing, proto.CodeLauncherMissing:
+		return true
+	case assistantwire.CodeConversationBusy:
+		reason := undeliveredbg.ErrReason(err)
+		return reason == "runner_still_running" || reason == "runner_retire_timeout"
+	default:
+		return false
+	}
 }
 
 func renderLogicalHandoff(language string, h mainHandoff, text string) string {

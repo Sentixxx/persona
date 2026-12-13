@@ -483,7 +483,6 @@ func (n *Node) assistantStopBackgroundTasks(ctx context.Context, id string) ([]s
 	n.cancelAssistantRecovery(id)
 	n.stopAssistantProcessAndForgetTasks(id)
 	stopAndWait([]*assistantProc{p})
-	waitRunnerRetiredForRestart(p)
 	n.notifySessionsSoon()
 	lang := i18n.From(ctx)
 	out := make([]string, 0, len(stopped))

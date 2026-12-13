@@ -156,6 +156,9 @@ func (n *Node) takeAssistant(id string) *assistantProc {
 
 func (n *Node) takeAssistantLocked(id string) *assistantProc {
 	p := n.procs[id]
+	if slot := p.launchSlot(); slot != nil {
+		slot.beginRetire()
+	}
 	delete(n.procs, id)
 	if p != nil && p.cx != nil && n.akeys[p.cx.key] == p {
 		delete(n.akeys, p.cx.key) // its key must not keep naming the conversation while it stops (localAssistantRoots)
@@ -235,6 +238,9 @@ func (p *assistantProc) inShellInit() bool {
 func (p *assistantProc) stop() {
 	if p.stopped.Swap(true) {
 		return
+	}
+	if p.directSlot != nil {
+		p.directSlot.beginRetire()
 	}
 	if p.runner != nil {
 		// As for a direct child below: an interactive shell still reading its rc files ignores SIGTERM, and its
@@ -532,25 +538,4 @@ func (n *Node) hibernateAssistant(ctx context.Context, id string) (map[string]bo
 	n.cancelAssistantRecovery(id)
 	n.notifySessions()
 	return map[string]bool{"stopped": true}, nil
-}
-
-// waitRunnerRetiredForRestart waits for a runner-hosted process replaced in-process to finish reaping so its
-// ownedRunners slot — released by the runner event loop's cleanup — is free before the replacement spawns for the
-// same conversation id. Direct child processes have no per-id launch guard; runner hosting does (prepareRunnerProcess),
-// and p.stop is asynchronous. The stop path's own SIGKILL fallback bounds how long the old runner can linger.
-func waitRunnerRetiredForRestart(p *assistantProc) {
-	if p == nil || p.runner == nil {
-		return
-	}
-	done := p.exitDone
-	if done == nil {
-		done = p.exited
-	}
-	if done == nil {
-		return
-	}
-	select {
-	case <-done:
-	case <-time.After(15 * time.Second):
-	}
 }

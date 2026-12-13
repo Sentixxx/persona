@@ -1,6 +1,7 @@
 package assistant
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
@@ -29,6 +31,84 @@ func undeliveredByID(list []proto.UndeliveredMessage, id string) (proto.Undelive
 		}
 	}
 	return proto.UndeliveredMessage{}, false
+}
+
+func TestLogicalQueueSettlesOnlyConfirmedStartupRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		sendErr error
+		refused bool
+	}{
+		{"startup failed", &rpc.Error{Code: "assistant_start_failed", Message: "process could not start", Data: json.RawMessage(`{"delivered": "none"}`)}, true},
+		{"writer busy", &rpc.Error{Code: "codex_writer_busy", Message: "thread already has an active writer", Data: json.RawMessage(`{"delivered":"none"}`)}, true},
+		{"transport timeout", context.DeadlineExceeded, false},
+		{"unknown delivery with nested detail", &rpc.Error{Code: "codex_writer_busy", Data: json.RawMessage(`{"delivered":"unknown","detail":{"delivered":"none"}}`)}, false},
+		{"delivery unknown code", &rpc.Error{Code: "delivery_unknown", Data: json.RawMessage(`{"delivered":"none"}`)}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, f, d, _ := historyFixture(t, func(string, ...any) {})
+			ctx := t.Context()
+			const machine, session = "server", "side-chat"
+			f.setSessions(machine, proto.Session{SessionID: session, Assistant: true, Agent: "codex", Rev: 100})
+			if err := d.AdoptConversation(ctx, machine, session, "active", "codex", "history"); err != nil {
+				t.Fatal(err)
+			}
+			for _, id := range []string{"first", "later"} {
+				payload, err := json.Marshal(logicalInput{Method: DeviceAssistantSend, Params: map[string]any{"text": id + " words", "client_msg_id": id}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := d.EnqueueConversationInput(ctx, machine, session, id, 1, payload); err != nil {
+					t.Fatal(err)
+				}
+			}
+			sends := map[string]int{}
+			f.answerNode(DeviceAssistantSend, func(_ string, raw json.RawMessage) (any, error) {
+				var p struct {
+					ID string `json:"client_msg_id"`
+				}
+				if err := json.Unmarshal(raw, &p); err != nil {
+					return nil, err
+				}
+				sends[p.ID]++
+				if p.ID == "first" {
+					return nil, tc.sendErr
+				}
+				return map[string]string{"session_id": session}, nil
+			})
+			receipts := 0
+			f.answerNode("assistant.segment.input", func(string, json.RawMessage) (any, error) {
+				receipts++
+				return map[string]bool{"accepted": false}, nil
+			})
+			for range 2 {
+				c, err := d.LogicalConversation(ctx, machine, session)
+				if err != nil || c == nil {
+					t.Fatalf("load logical conversation: %v", err)
+				}
+				if err := s.drainLogicalInput(ctx, d, c); err != nil && !errors.Is(err, tc.sendErr) {
+					t.Fatal(err)
+				}
+			}
+			first, ok := undeliveredByID(logicalUndeliveredFor(t, s, machine, session), "first")
+			t.Logf("dispatches=%v receipt checks=%d", sends, receipts)
+			if tc.refused {
+				if sends["first"] != 1 || sends["later"] != 1 || receipts != 0 {
+					t.Fatalf("confirmed refusal did not release the queue: sends=%v receipt checks=%d", sends, receipts)
+				}
+				if !ok || first.State != proto.UndeliveredFailed || first.Text != "first words" || !first.Deadline.IsZero() {
+					t.Fatalf("confirmed refusal did not keep a failed message for retry: %+v", first)
+				}
+			} else {
+				if sends["first"] != 1 || sends["later"] != 0 || receipts != 1 {
+					t.Fatalf("uncertain attempt was retried or overtaken: sends=%v receipt checks=%d", sends, receipts)
+				}
+				if !ok || first.Reason != proto.UndeliveredAwaitingReceipt || first.Deadline.Sub(first.Since) != logicalInputDeliveryDeadline {
+					t.Fatalf("uncertain attempt lost its delivery deadline: %+v", first)
+				}
+			}
+		})
+	}
 }
 
 // The reported bug: a message sent behind an unconfirmed one was answered "ok" and then nothing showed. Now the

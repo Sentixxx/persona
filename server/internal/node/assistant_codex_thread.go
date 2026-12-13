@@ -108,13 +108,13 @@ func (c *codexConn) start(ctx context.Context, id, cwd string, resume bool, star
 		params["threadId"] = rawID
 		params["excludeTurns"] = true
 	}
-	if err := c.call(ctx, method, params, &res); err != nil {
+	if err := c.openAssistantThread(ctx, method, params, &res); err != nil {
 		if resume && isCodexArchivedError(err) {
 			n.logger.Printf("assistant codex %s: thread is archived, unarchiving once and retrying resume", short(id))
 			if unarchiveErr := c.call(ctx, "thread/unarchive", map[string]any{"threadId": id}, nil); unarchiveErr != nil {
 				return fmt.Errorf("codex thread %s is archived and could not be unarchived: %w", short(id), unarchiveErr)
 			}
-			if retryErr := c.call(ctx, method, params, &res); retryErr != nil {
+			if retryErr := c.openAssistantThread(ctx, method, params, &res); retryErr != nil {
 				return retryErr
 			}
 		} else {
@@ -152,6 +152,11 @@ func (c *codexConn) start(ctx context.Context, id, cwd string, resume bool, star
 			return errors.New("TRAE CLI did not attest the Inbox approval and sandbox policy")
 		}
 	}
+	if slot := c.p.launchSlot(); slot != nil && sessionID != id {
+		if err := runnerSlots.bindSession(slot, appServerRunnerSlot(n.dir, sessionID)); err != nil {
+			return err
+		}
+	}
 	c.mu.Lock()
 	c.threadID = res.Thread.ID
 	c.speedModel = res.Model
@@ -176,6 +181,33 @@ func (c *codexConn) start(ctx context.Context, id, cwd string, resume bool, star
 		c.nameGates(sessionID)
 	}
 	return nil
+}
+
+// openAssistantThread gives a writer outside this node's runner table a brief chance to exit.
+// A retry here only opens the thread. The assistant has not sent any user input.
+func (c *codexConn) openAssistantThread(ctx context.Context, method string, params map[string]any, out any) error {
+	err := c.call(ctx, method, params, out)
+	if method != "thread/resume" || c.p.agent != "codex" {
+		return err
+	}
+	busy := codexWriterConflict(err)
+	if busy == nil {
+		return err
+	}
+	retry, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	for _, delay := range [...]time.Duration{100 * time.Millisecond, 200 * time.Millisecond} {
+		select {
+		case <-retry.Done():
+			return busy
+		case <-time.After(delay):
+		}
+		err = c.call(retry, method, params, out)
+		if busy = codexWriterConflict(err); busy == nil {
+			return err
+		}
+	}
+	return busy
 }
 
 // isCodexArchivedError reports whether err is a Codex app-server JSON-RPC error indicating that the target thread

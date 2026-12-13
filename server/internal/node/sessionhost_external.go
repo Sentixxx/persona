@@ -65,10 +65,12 @@ func externalRuntime(adapter string) string { return externalRuntimePrefix + ada
 // process the node does not read as a Claude conversation (no gate socket, no prompt cache). The runner keeps it alive
 // across node processes; the returned process reads its output until the child ends or the process is handed off.
 func launchHostedProcess(parent context.Context, dataDir, conv, runtime string, child runnerproto.Child) (*runnerProcess, error) {
-	if _, taken := ownedRunners.LoadOrStore(conv, struct{}{}); taken {
-		return nil, errors.New("runner still running")
+	r := &runnerProcess{conv: conv, runtime: runtime}
+	if err := runnerSlots.acquireRunnerSlot(parent, conv, r); err != nil {
+		return nil, err
 	}
-	release := func() { ownedRunners.Delete(conv) }
+	release := func() { runnerSlots.release(r) }
+	r.cleanup = release
 	if _, err := noderunner.Reclaim(parent, dataDir, conv); err != nil {
 		release()
 		return nil, err
@@ -82,10 +84,10 @@ func launchHostedProcess(parent context.Context, dataDir, conv, runtime string, 
 	defer cancel()
 	prepared, err := noderunner.Prepare(ctx, binary, dataDir, filepath.Join(dataDir, "logs"), conv, runnerproto.Resources{})
 	if err != nil {
-		release()
+		r.cleanup()
 		return nil, err
 	}
-	r := &runnerProcess{conv: conv, runtime: runtime, prepared: prepared, cleanup: release}
+	r.prepared = prepared
 	child.Runtime = runtime
 	if err := r.start(ctx, child); err != nil {
 		r.abort()
@@ -311,10 +313,11 @@ func (n *Node) restoreCompanion(ctx context.Context, host sessionhost.Host, e se
 // entry's cursor. It owns the runner's name until the runner ends here or is handed off again.
 func adoptRunner(e sessionhost.Hosted, s *runnerHostStream) (*runnerProcess, error) {
 	conv := string(e.Conv)
-	if _, taken := ownedRunners.LoadOrStore(conv, struct{}{}); taken {
-		return nil, errors.New("runner already owned")
+	r := &runnerProcess{conv: conv, runtime: e.Runtime}
+	if err := runnerSlots.acquireRunnerSlot(context.Background(), conv, r); err != nil {
+		return nil, err
 	}
-	r := &runnerProcess{conv: conv, runtime: e.Runtime, cleanup: func() { ownedRunners.Delete(conv) }}
+	r.cleanup = func() { runnerSlots.release(r) }
 	r.attach(s.client, s.meta, e.OutSeq)
 	return r, nil
 }

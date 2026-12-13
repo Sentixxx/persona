@@ -288,11 +288,11 @@ func TestAssistantRunnerReclaimsWhatAnEarlierNodeLeft(t *testing.T) {
 				if err := p.control(ctx, map[string]any{"subtype": "set_permission_mode", "mode": "default"}); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := f.n.prepareRunnerProcess(ctx, id, runnerproto.Resources{}, false); err == nil {
+				if _, err := f.n.prepareRunnerProcess(ctx, id, id, runnerproto.Resources{}, false); err == nil {
 					t.Fatal("a second launch reclaimed a runner this process owns")
 				}
 				// The node process that launched it is gone: nothing of this process owns the runner any more.
-				ownedRunners.Delete(id)
+				runnerSlots.release(p.runner)
 			} else {
 				leaveOwnerlessRunnerNames(t, dir, id)
 			}

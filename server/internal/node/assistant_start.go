@@ -15,8 +15,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/extension/sandbox"
+	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/noderunner"
@@ -147,6 +149,15 @@ func (p *assistantProc) startRefusal(err error) error {
 	}
 	data, _ := json.Marshal(map[string]string{"delivered": "none", "launcher": p.launcher})
 	return &rpc.Error{Code: code, Message: err.Error(), Data: data}
+}
+
+// assistantStartupRefusal is for startup failures before assistantSend calls the input writer.
+func assistantStartupRefusal(err error) error {
+	var coded *rpc.Error
+	if errors.As(err, &coded) && coded.Code != "" {
+		return err
+	}
+	return host.Mark(refusal(assistantwire.CodeAssistantStartFailed, err.Error(), nil), err)
 }
 
 // zshNotFound and bashNotFound find the command a shell could not find: zsh's "zsh:1: command not found: x", bash's

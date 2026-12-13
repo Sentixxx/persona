@@ -204,14 +204,29 @@ func (n *Node) spawnAssistantAppServer(agent, id, cwd, launcher string, resume, 
 	// With runner hosting on, the app-server runs in a runner named by its process key (sessionhost_codex.go): it
 	// outlives this node process, and a hot update hands it to the next one instead of stopping it.
 	var runner *runnerProcess
+	var directSlot *runnerProcess
 	var proc atomic.Pointer[assistantProc]
+	slot := key
+	if id != "" {
+		slot = appServerRunnerSlot(n.dir, id)
+	}
 	if runnerHostingEnabled() {
-		if runner, err = n.prepareCodexRunner(key, agent); err != nil {
+		if runner, err = n.prepareCodexRunner(key, slot, agent); err != nil {
 			return nil, err
 		}
 		defer runner.abort()
 		runner.retire = codexRunnerRetire(n.dir, &proc)
 		gateEnv = runnerGateEnv(gateEnv, runner.endpoints().GateBase, n.gateProxyAddr())
+	} else {
+		directSlot = &runnerProcess{conv: key}
+		if err := runnerSlots.acquireRunnerSlot(context.Background(), slot, directSlot); err != nil {
+			return nil, err
+		}
+		defer func() {
+			if !started {
+				runnerSlots.release(directSlot)
+			}
+		}()
 	}
 	cmd.Env = identity.Environment(cmd.Env, gateEnv...)
 	cmd.Env = identity.Environment(cmd.Env, modelSourceEnvironment(sourceSession(assistantModelSource(execution), id), n.bin)...)
@@ -246,7 +261,7 @@ func (n *Node) spawnAssistantAppServer(agent, id, cwd, launcher string, resume, 
 		}
 	}
 	started = true
-	p := &assistantProc{runner: runner, id: id, agent: agent, launcher: launcher, cwd: cwd, cmd: cmd, stdin: stdin, exited: make(chan struct{}), exitDone: make(chan struct{}),
+	p := &assistantProc{runner: runner, directSlot: directSlot, id: id, agent: agent, launcher: launcher, cwd: cwd, cmd: cmd, stdin: stdin, exited: make(chan struct{}), exitDone: make(chan struct{}),
 		stderrDone: make(chan struct{}),
 		born:       time.Now(), lastActive: time.Now(), model: execution, fingerprint: n.executionFingerprint(launcher, execution), procKey: n.processKey(launcher, execution),
 		instructions: instructions, personaMCPOnly: personaMCPOnly, categories: categories, origin: execution.Origin,
@@ -305,11 +320,18 @@ func (n *Node) watchCodexStderr(p *assistantProc, agent, key string, stderr io.R
 func (n *Node) watchCodexExit(p *assistantProc, c *codexConn, key string, wait func() error, releaseGates func()) {
 	defer close(p.exitDone)
 	waitErr := wait()
+	if p.directSlot != nil {
+		p.directSlot.beginRetire()
+	}
 	// Out of the tables before anything slower: the pid is free for the system to reuse from here on.
 	// A replaced process's late exit is not confused with the current one (detachReaped checks the table).
 	owner, wasSpare, recovery := n.detachReaped(p, p.id, key, nil)
 	if p.runner == nil && p.stopped.Load() {
 		osproc.SweepGroup(p.cmd.Process.Pid, assistantGroupSweep)
+	}
+	if p.directSlot != nil {
+		runnerSlots.release(p.directSlot)
+		close(p.directSlot.done)
 	}
 	releaseGates()
 	c.mu.Lock()

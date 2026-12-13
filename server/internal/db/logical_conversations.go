@@ -922,6 +922,13 @@ func (d *DB) ResolveClaimedConversationDelivery(ctx context.Context, machine, se
 		if err := lockConversationDelivery(ctx, tx, machine, session, epoch, input); err != nil {
 			return err
 		}
+		if outcome == ConversationDeliveryStartupRefused {
+			if operation != "" || input.Epoch != epoch || input.DispatchEpoch != epoch {
+				return ErrConversationEpoch
+			}
+			_, err := tx.Exec(ctx, `UPDATE conversation_inputs SET state='expired',expired_at=now(),blocked_reason=$4,last_reconciled_at=now(),delivery_version=delivery_version+1 WHERE logical_machine=$1 AND logical_session=$2 AND client_msg_id=$3`, machine, session, input.ClientMsgID, outcome)
+			return err
+		}
 		return resolveConversationDeliveryTx(ctx, tx, machine, session, input.ClientMsgID, epoch, operation, outcome)
 	})
 }

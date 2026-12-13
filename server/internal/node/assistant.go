@@ -75,6 +75,7 @@ var errAssistantOriginBusy = errors.New("conversation origin changed while the p
 type assistantProc struct {
 	cacheProxy assistantCacheProxy
 	runner     *runnerProcess
+	directSlot *runnerProcess
 	id         string
 	agent      string // "claude" (stream-json) or "codex" (app-server, assistant_codex.go)
 	cx         *codexConn
@@ -1265,7 +1266,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 	}
 	if id == "" { // a new app-server conversation: the server picks the thread ID
 		if p, err = n.spawnAssistantAppServer(agent, "", cwd, launcher, false, false, mode, execution); err != nil {
-			return "", err
+			return "", assistantStartupRefusal(err)
 		}
 		id = p.id
 	}
@@ -1555,7 +1556,6 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 			} else {
 				n.stopAssistantProcessAndForgetTasks(id)
 			}
-			waitRunnerRetiredForRestart(p)
 			p = nil
 			if proto.IsExternalLauncher(launcher) {
 				execution = currentExecution
@@ -1597,7 +1597,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 				n.noteModelRouteUnavailable(id, launcher, execution.Model)
 				n.clearStalePersistedModel(id, launcher, execution.Model)
 			}
-			return "", err
+			return "", assistantStartupRefusal(err)
 		}
 	}
 	if title, preparing := ctx.Value(segmentTitleKey{}).(string); preparing && p.cx != nil {
@@ -1641,7 +1641,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 		}
 		p, err = n.spawnAssistantWith(id, cwd, launcher, p.agent == "codex" || n.transcriptPath(id) != "", false, round, execution)
 		if err != nil {
-			return "", err
+			return "", assistantStartupRefusal(err)
 		}
 		fresh = true
 	}
@@ -1881,7 +1881,6 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 			break
 		}
 		timing.mark("start_attempt_failed", false)
-		failed := p
 		n.stopAssistantProcess(id)
 		if round.rewind {
 			// Fail closed: never silently fall back to plain --resume <id>, which would expose truncated history (#18238).
@@ -1898,7 +1897,6 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 			// must confirm the same request, just like an ordinary retry.
 			n.noteModes(id, retryMode, retryEffort)
 			n.persistModesIn(id, cwd, retryMode, retryEffort)
-			waitRunnerRetiredForRestart(failed)
 			if p, err = n.spawnAssistant(id, cwd, launcher, resume && n.transcriptPath(id) != "", false, execution); err != nil {
 				return "", err
 			}
@@ -1931,9 +1929,6 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 		// Keep the original choices when retrying that transient startup failure.
 		n.noteModes(id, retryMode, retryEffort)
 		n.persistModesIn(id, cwd, retryMode, retryEffort)
-		// The failed attempt's runner holds the conversation's launch slot until it has been reaped (see the restart
-		// block above): wait for it, or the retry is refused as a conversation still running.
-		waitRunnerRetiredForRestart(failed)
 		if p, err = n.spawnAssistantWith(id, cwd, launcher, resume && !forceFreshRewind && n.transcriptPath(id) != "", false, round, execution); err != nil {
 			if rewindBackupPath != "" {
 				n.restorePendingRewindReset(id, rewindOrigPath, rewindBackupPath)

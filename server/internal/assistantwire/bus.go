@@ -247,6 +247,10 @@ const (
 	// until compaction ends. Nothing was sent. The hub keeps an owner's message with an id (MethodKeepUndelivered);
 	// the manager sends it again once compaction settles (whether it succeeded or failed).
 	CodeConversationCompacting = "compacting"
+	// CodeAssistantStartFailed means the assistant could not start before its input was sent.
+	CodeAssistantStartFailed = "assistant_start_failed"
+	// CodeCodexWriterBusy means Codex refused to open a thread that has a writer. No input was delivered.
+	CodeCodexWriterBusy = "codex_writer_busy"
 	// CodeTaskDirectoryMissing distinguishes a missing directory from permission and validation failures.
 	CodeTaskDirectoryMissing = "task_directory_missing"
 	// CodeSupervisionRuntime means the runtime cannot receive separate supervision instructions. Nothing was sent.

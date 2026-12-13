@@ -503,10 +503,15 @@ func fakeCodexHome(t *testing.T, thread string) (addrFile string) {
 // TestFakeCodexAppServer is the program fakeCodexHome puts on PATH, not a test: it answers the app-server's handshake
 // and thread/start, and ends when its input does.
 func TestFakeCodexAppServer(t *testing.T) {
-	thread := os.Getenv("PERSONA_FAKE_CODEX_THREAD")
-	if thread == "" {
+	if os.Getenv("PERSONA_FAKE_CODEX_THREAD") == "" {
 		return
 	}
+	serveFakeCodexAppServer(t, nil)
+	os.Exit(0)
+}
+
+func serveFakeCodexAppServer(t *testing.T, openThread func() *codexError) {
+	thread := os.Getenv("PERSONA_FAKE_CODEX_THREAD")
 	home := firstNonEmpty(os.Getenv("CODEX_HOME"), filepath.Join(os.Getenv("HOME"), ".codex"))
 	trace := os.Getenv("PERSONA_FAKE_CODEX_TRACE")
 	_ = os.WriteFile(os.Getenv("PERSONA_FAKE_CODEX_ADDRESS"), []byte(os.Getenv("EXAMPLE_BASE")), 0o600)
@@ -542,6 +547,13 @@ func TestFakeCodexAppServer(t *testing.T) {
 			result = map[string]any{"codexHome": home}
 		}
 		if m.Method == "thread/start" || m.Method == "thread/resume" {
+			if openThread != nil {
+				if err := openThread(); err != nil {
+					b, _ := json.Marshal(map[string]any{"id": m.ID, "error": err})
+					fmt.Println(string(b))
+					continue
+				}
+			}
 			if record := os.Getenv("PERSONA_FAKE_CODEX_START"); record != "" {
 				_ = os.WriteFile(record, append([]byte(nil), sc.Bytes()...), 0o600)
 			}
@@ -585,7 +597,6 @@ func TestFakeCodexAppServer(t *testing.T) {
 			fmt.Println(string(done))
 		}
 	}
-	os.Exit(0)
 }
 
 // A new Codex conversation, through the real spawnCodex: its process is started before the conversation has an id, so
