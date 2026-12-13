@@ -4,6 +4,7 @@
   "image_target": "Image: {src}",
   "jump_image_gone": "The original reply is no longer on screen",
   "placeholder": "Add optional comment…",
+  "short_placeholder": "Note",
   "note_label": "Comment {n}",
   "save": "Save comment",
   "edit": "Edit comment",

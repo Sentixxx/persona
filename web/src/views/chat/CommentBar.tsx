@@ -45,6 +45,7 @@ export interface CommentBarProps {
   number?: number;
   /** Short context preview (selected words or `file:line` location). Shown on dock and for code lines. */
   context?: string;
+  liveSelection?: boolean;
   /** Always show the context label even on desktop (e.g. code line `src/app.ts:12-14`). */
   showContextOnDesktop?: boolean;
   /** Initial note value (empty for new comment, existing note when editing a pin). */
@@ -198,6 +199,7 @@ export function CommentBar({
   ignoreOutside,
   captureEscape = false,
   shortcutHint,
+  liveSelection,
   portal,
 }: CommentBarProps) {
   const [body, setBody] = useState(initialValue);
@@ -361,7 +363,21 @@ export function CommentBar({
 
   const submit = () => onSave(body.trim());
   const cleanContext = context ? context.replace(/\s+/g, " ").trim() : "";
-  const showContext = (Boolean(cleanContext) && (docked || showContextOnDesktop)) || Boolean(onJumpToSource);
+  const compactSelection = mobileDocked && liveSelection && !focused && !body && !onJumpToSource && !preparing && !previews.length;
+  const showContext = !compactSelection && ((Boolean(cleanContext) && (docked || showContextOnDesktop)) || Boolean(onJumpToSource));
+  const cancelButton = docked && (
+    <button
+      type="button"
+      aria-label={t("chat-comments.cancel")}
+      title={t("chat-comments.cancel")}
+      onPointerDown={(event) => event.preventDefault()}
+      onMouseDown={(event) => event.preventDefault()}
+      onClick={cancel}
+      className={cx("flex shrink-0 items-center justify-center rounded-full text-ink-3 transition-colors hover:bg-hover-2 hover:text-ink", compactSelection ? "size-11" : "size-5")}
+    >
+      <Icon name="x" size={11} stroke={2.4} />
+    </button>
+  );
 
   const node = (
     <div
@@ -431,30 +447,18 @@ export function CommentBar({
               <span>{t("chat-comments.jump_to_source")}</span>
             </button>
           )}
-          {docked && (
-            <button
-              type="button"
-              aria-label={t("chat-comments.cancel")}
-              title={t("chat-comments.cancel")}
-              onPointerDown={(e) => e.preventDefault()}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={cancel}
-              className="flex size-5 shrink-0 items-center justify-center rounded-full text-ink-3 transition-colors hover:bg-hover-2 hover:text-ink"
-            >
-              <Icon name="x" size={11} stroke={2.4} />
-            </button>
-          )}
+          {cancelButton}
         </div>
       )}
-      <div className="flex min-w-0 items-center gap-1.5">
-        {!showContext && number !== undefined && <NumberDot n={number} className="ml-1" />}
+      <div className={cx("flex min-w-0 shrink-0 items-center", !compactSelection && "gap-1.5")}>
+        {!showContext && !compactSelection && number !== undefined && <NumberDot n={number} className="ml-1" />}
         <textarea
           ref={field}
           rows={1}
           value={body}
           maxLength={MAX_COMMENT_CHARS}
           aria-label={ariaLabel ?? t("chat-comments.placeholder")}
-          placeholder={t("chat-comments.placeholder")}
+          placeholder={t(compactSelection ? "chat-comments.short_placeholder" : "chat-comments.placeholder")}
           {...ime.handlers}
           onFocus={() => {
             setFocused(true);
@@ -493,7 +497,8 @@ export function CommentBar({
               cancel();
             }
           }}
-          className="max-h-24 min-h-7 min-w-0 flex-1 resize-none overflow-y-auto bg-transparent px-1.5 py-[5px] text-meta leading-[1.4] text-ink outline-none placeholder:text-ink-3"
+          className={cx("max-h-24 min-w-0 flex-1 resize-none overflow-y-auto bg-transparent px-1.5 text-meta leading-[1.4] text-ink outline-none placeholder:text-ink-3",
+            compactSelection ? "min-h-11 py-3" : "min-h-7 py-[5px]")}
         />
         {!focused && shortcutHint && !docked && (
           <kbd
@@ -506,13 +511,14 @@ export function CommentBar({
         )}
         {onAddImages && (
           <>
-            <IconButton icon="image" label={t("chat-comments.add_images")} className="shrink-0" onClick={() => fileInput.current?.click()} />
+            <IconButton icon="image" label={t("chat-comments.add_images")} size={compactSelection ? 44 : undefined} className="shrink-0" onClick={() => fileInput.current?.click()} />
             <input ref={fileInput} type="file" accept="image/*" multiple hidden onChange={(e) => {
               void addImages(Array.from(e.currentTarget.files ?? []));
               e.currentTarget.value = "";
             }} />
           </>
         )}
+        {compactSelection && cancelButton}
         {onDelete && (
           <button
             type="button"
@@ -538,7 +544,8 @@ export function CommentBar({
           onPointerDown={(e) => e.preventDefault()}
           onMouseDown={(e) => e.preventDefault()}
           onClick={submit}
-          className="flex size-7 shrink-0 items-center justify-center rounded-[8px] bg-accent-ink text-surface transition-[filter,transform] duration-150 hover:brightness-105 active:scale-[0.95]"
+          className={cx("flex shrink-0 items-center justify-center rounded-[8px] bg-accent-ink text-surface transition-[filter,transform] duration-150 hover:brightness-105 active:scale-[0.95]",
+            compactSelection ? "size-11" : "size-7")}
         >
           <Icon name="check" size={14} stroke={2.4} />
         </button>

@@ -554,6 +554,7 @@ export function CommentMarks({ scroller, jump, visitMessage, onAddImages }: {
           bounds={scrollerBounds}
           number={selectionNumber}
           context={draft.text}
+          liveSelection
           inputRef={barInputRef}
           autoFocus={draft.focused}
           shortcutHint="C"

@@ -103,6 +103,28 @@ describe("inline comment floating bar and compact composer chip (#11585)", () =>
     expect(onCancel).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps phone selection actions on one row and restores context while editing", () => {
+    Object.defineProperty(window, "innerWidth", { value: 320, configurable: true });
+    const excerpt = "Retry with exponential backoff";
+    const cancel = vi.fn();
+    act(() => root.render(<CommentBar liveSelection anchor={{ x: 150, top: 200, bottom: 220 }} number={2}
+      context={excerpt} onAddImages={vi.fn()} onSave={vi.fn()} onCancel={cancel} />));
+    const bar = document.querySelector<HTMLElement>("[data-comment-bar]")!;
+    const note = bar.querySelector("textarea")!;
+    expect(bar.dataset.dockMode).toBe("mobile");
+    expect(bar.children).toHaveLength(1);
+    expect(note.placeholder).toBe(t("chat-comments.short_placeholder"));
+    for (const name of ["add_images", "cancel", "save"]) {
+      const label = t(`chat-comments.${name}`);
+      expect(bar.querySelector(`button[aria-label="${label}"]`)?.getAttribute("title")).toBe(label);
+    }
+    act(() => note.focus());
+    expect(bar.querySelector("[data-comment-bar-context]")?.textContent).toContain(excerpt);
+    expect(note.placeholder).toBe(t("chat-comments.placeholder"));
+    act(() => bar.querySelector<HTMLButtonElement>(`button[aria-label="${t("chat-comments.cancel")}"]`)!.click());
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
   it("docks cleanly at narrow widths (~390px) while showing number and context", () => {
     Object.defineProperty(window, "innerWidth", { value: 390, configurable: true });
     window.matchMedia = vi.fn().mockImplementation((query: string) => ({
