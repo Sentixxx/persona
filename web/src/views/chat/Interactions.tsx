@@ -19,7 +19,7 @@ import type { Interaction } from "../../lib/types";
 import type { TurnAsk } from "../../lib/turn-asks";
 import { defaults, elicitationDraft, elicitationResolution, elicitationSource, fields, numberInputMode, saveElicitationDraft, urlHost, urlTarget, validate, type ElicitationAction, type Field, type Values } from "../../lib/elicitation";
 import { answerLines } from "../../lib/answered";
-import { answerBlock, answerSubmitted, interactionCanAnswer, isNativeCodexQuestion, sessionTitle } from "../../lib/format";
+import { answerBlock, answerSubmitted, interactionCanAnswer, isNativeCodexQuestion, sessionCan, sessionTitle } from "../../lib/format";
 import { modeTitle, PERMISSION_MODE_IDS } from "../../lib/session-actions";
 import { interactionAsk } from "../../lib/inbox";
 import { plainMarkdown } from "../../lib/plain-markdown";
@@ -1002,19 +1002,20 @@ export function CloseBlockedAgent({ ix, disabled }: { ix: Interaction; disabled:
   const [confirming, setConfirming] = useState(false);
   const [closing, setClosing] = useState(false);
   if (!session || session.assistant || session.status !== "blocked") return null;
+  const locked = disabled || !sessionCan(session, "close");
   const close = async () => {
-    if (closing) return;
+    if (locked || closing) return;
     setClosing(true);
     await archiveAgent(session, true, { ...appArchiveDeps, archive: s => archiveSession(s, true, true) });
     setClosing(false);
     setConfirming(false);
   };
-  if (!confirming) return <Button className="min-h-11" disabled={disabled} onClick={() => setConfirming(true)}>{t("chat-interactions.close_agent")}</Button>;
+  if (!confirming) return <Button className="min-h-11" disabled={locked} onClick={() => setConfirming(true)}>{t("chat-interactions.close_agent")}</Button>;
   return <div className="flex min-w-0 flex-col gap-2">
     <p className="text-ink-2">{t("chat-interactions.close_agent_hint")}</p>
     <div className="flex flex-wrap gap-2">
       <Button className="min-h-11" disabled={disabled || closing} onClick={() => setConfirming(false)}>{t("chat-interactions.close_agent_cancel")}</Button>
-      <Button className="min-h-11" tone="danger" busy={closing} disabled={disabled || closing} onClick={() => void close()}>{t("chat-interactions.close_agent_confirm")}</Button>
+      <Button className="min-h-11" tone="danger" busy={closing} disabled={locked || closing} onClick={() => void close()}>{t("chat-interactions.close_agent_confirm")}</Button>
     </div>
   </div>;
 }
@@ -1050,13 +1051,13 @@ function SupervisorHeldCard({ ix }: { ix: Interaction }) {
   );
 }
 
-function ScreenCard({ ix }: { ix: Interaction }) {
+function ScreenCard({ ix, closeBelow }: { ix: Interaction; closeBelow: boolean }) {
   // The hub sets `command` only on a shell command's permission prompt (one choice, no free-text field).
-  const plain = <PlainScreenCard ix={ix} />;
-  return isCommandPrompt(ix.dialog) ? <Suspense fallback={<fieldset disabled className="contents">{plain}</fieldset>}><CommandScreenCard ix={ix} /></Suspense> : plain;
+  const plain = <PlainScreenCard ix={ix} closeBelow={closeBelow} />;
+  return isCommandPrompt(ix.dialog) ? <Suspense fallback={<fieldset disabled className="contents">{plain}</fieldset>}><CommandScreenCard ix={ix} onCloseBlockedAgent={closeBelow ? null : undefined} /></Suspense> : plain;
 }
 
-function PlainScreenCard({ ix }: { ix: Interaction }) {
+function PlainScreenCard({ ix, closeBelow }: { ix: Interaction; closeBelow: boolean }) {
   const ime = useComposition();
   const input = useRef<HTMLInputElement>(null);
   useLayoutEffect(() => {
@@ -1124,7 +1125,7 @@ function PlainScreenCard({ ix }: { ix: Interaction }) {
           </>
         )}
         </div>
-        <CloseBlockedAgent ix={ix} disabled={busy !== null} />
+        {!closeBelow && <CloseBlockedAgent ix={ix} disabled={busy !== null} />}
       </div>}
     >
       {/* long words (a command the hub did not read as one, #6638) fold as the chat's long blocks do, so the choices
@@ -1619,8 +1620,11 @@ export function InteractionCard({ ix }: { ix: Interaction }) {
   const { pending, line } = usePendingLine(ix);
   // a card a task's supervisor holds is not the user's yet: what it asks, read-only, never its answers
   const held = supervisorHeld(ix);
+  // Pending answers, manager work and supervisor-held cards have their own status and controls.
+  const blockedReason = pending || managerWork || held ? null : block;
   useOwnerCardSeen(ix, !held);
   const renderer = useCardRenderer(ix.kind);
+  const closeBelow = blockedReason !== null && ix.kind === "screen" && !renderer && !ix.dialog?.multi;
   const decision = useContext(DecisionCardContext);
   const submittedQuestion = isNativeCodexQuestion(ix) && answerSubmitted(ix);
   const card = submittedQuestion ? (
@@ -1635,7 +1639,7 @@ export function InteractionCard({ ix }: { ix: Interaction }) {
     : ix.kind === "permission" ? <PermissionCardFrame key={ix.id} ix={ix} />
     : ix.kind === "elicitation" ? <ElicitationCard ix={ix} />
     // a kind the core has no card for, drawn by the module that names it (core/module-host.ts `cardRenderers`)
-    : renderer ? <ModuleCard key={ix.id} module={renderer} interaction={ix} /> : <ScreenCard ix={ix} />;
+    : renderer ? <ModuleCard key={ix.id} module={renderer} interaction={ix} /> : <ScreenCard ix={ix} closeBelow={closeBelow} />;
   const marks = <InteractionMarks interaction={ix} />;
   // a permission card says it in its body (PermissionBody); a secret run's, hand-off's or command input's card has none,
   // so it says it here
@@ -1659,8 +1663,8 @@ export function InteractionCard({ ix }: { ix: Interaction }) {
             <DecisionCardContext.Provider value={separateNavigation ? { ...decision, navigation: undefined } : decision}>
               <fieldset disabled={disabled} className={canApprove ? "contents" : undefined}>{card}</fieldset>
             </DecisionCardContext.Provider>
-            {/* a manager work card still takes its local defer and dismiss here: no "can't answer here" line */}
-            {block && !pending && !managerWork && !held && <Suspense fallback={null}><CardBlockedLine ix={ix} block={block} /></Suspense>}
+            {blockedReason && <Suspense fallback={null}><CardBlockedLine ix={ix} block={blockedReason} /></Suspense>}
+            {closeBelow && <div className="flex min-w-0 flex-col items-start px-1 empty:hidden"><CloseBlockedAgent ix={ix} disabled={false} /></div>}
             {!held && !submittedQuestion && underCard.line?.(canApprove ? ix : { ...ix, disabled: true })}
             </CardAbout.Provider>
           </AskedFrom.Provider>
