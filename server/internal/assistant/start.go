@@ -1210,7 +1210,7 @@ func (s *Service) reconcileAppStart(ctx context.Context, lang i18n.Lang, params 
 	}
 	return startops.ReconcileNodeStart(ctx, lang, machine, opID, params.Space, params.Origin, params.OriginRef, params.OpenedBy,
 		func(callCtx context.Context, target string, status proto.StartStatusParams, out *proto.StartStatus) error {
-			return s.call(callCtx, target, proto.MethodStartStatus, status, out)
+			return startops.UntilConnected(callCtx, func() error { return s.call(callCtx, target, proto.MethodStartStatus, status, out) })
 		}, s.session, func(finalCtx context.Context, sess proto.Session) {
 			s.originSet(finalCtx, sess.MachineID, sess.SessionID, sess.Origin, sess.OriginRef, sess.OpenedBy)
 			s.noteConversationSpaces(finalCtx, []db.ConversationSpace{{MachineID: sess.MachineID, SessionID: sess.SessionID, Space: params.Space}})
