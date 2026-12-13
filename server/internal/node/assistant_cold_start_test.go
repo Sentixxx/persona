@@ -368,6 +368,27 @@ func TestAssistantColdStartCallerDeadlineKeepsCause(t *testing.T) {
 	}
 }
 
+// A caller deadline during a launcher probe names the failed probe and starts nothing.
+func TestAssistantColdStartDeadlineInPreparationNamesTheStage(t *testing.T) {
+	f := cliTest(t)
+	home := os.Getenv("HOME")
+	writeFile(t, filepath.Join(home, ".zshrc"), "function slow { sleep 0.5; command claude \"$@\"; }\n")
+	settleFile(t, filepath.Join(home, ".zshrc"))
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	_, err := f.n.assistantSend(ctx, "", t.TempDir(), "slow", "hello", nil, "acceptEdits", "high", cliExec())
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "probe did not answer") || !strings.Contains(err.Error(), "slow") {
+		t.Fatalf("deadline error = %#v", err)
+	}
+	if f.file("cli-argv") != "" || strings.Contains(f.file("stdin.jsonl"), `"type":"user"`) {
+		t.Fatal("the failed probe started a process or delivered input")
+	}
+	// The probe's shell goes on without the caller: let it finish before the home goes away.
+	if _, err := f.n.keptProbe(context.Background(), "slow"); err != nil {
+		t.Fatalf("probe: %v", err)
+	}
+}
+
 func TestAssistantColdStartRoundFallbackKeepsRequestedSettings(t *testing.T) {
 	n, argv, _ := roundTestNode(t, roundStarted("2.1.322", 1), false)
 	shortControlWaits(t)

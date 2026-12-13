@@ -191,6 +191,7 @@ func TestHerdrStartInTheProjectsWorkspace(t *testing.T) {
 // No workspace for the directory: one is made (labelled with the directory's name, not focused) and its first tab
 // renamed; a resume (session.start with resume_session_id, answered when ready) types --resume and no first message.
 func TestHerdrStartCreatesTheWorkspaceAndResumes(t *testing.T) {
+	knownProbes(t, "work_claude")
 	n, f, home := herdrNode(t)
 	cwd := mkdir(t, filepath.Join(home, "fresh"))
 	writeTranscript(t, home, cwd, startID, time.Now(),
@@ -512,6 +513,7 @@ func TestHerdrResumeWithoutTranscriptDropsTaskInstructionsAndKeepsSpaceFolder(t 
 	}
 
 	t.Run("fallback channel bare resume succeeds without kept instructions", func(t *testing.T) {
+		knownProbes(t, "fallback_wrapper")
 		const run = "0a1b2c3d-7777-4f60-8a7b-9c0d1e2f3a43"
 		const rules = "Keep the health scope"
 		n, f, home := herdrNode(t)
@@ -1058,6 +1060,7 @@ func TestHerdrSendResumesAnOfflineSession(t *testing.T) {
 // resumed with the launcher the hub sends ("New Agent"'s), not plain claude; the launcher Persona started it with
 // still wins over the hub's.
 func TestHerdrSendResumesWithTheHubsLauncher(t *testing.T) {
+	probedLaunchers(t, map[string]string{"work": "claude", "mine": "claude"})
 	for _, tc := range []struct {
 		name, recorded, want string
 	}{
