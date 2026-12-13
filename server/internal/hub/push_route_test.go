@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apns"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/relayproto"
 )
 
 const refusedRelayURL = "https://relay.example/relay"
@@ -144,8 +146,11 @@ func TestRelayFailureIsShownUntilAPushGoes(t *testing.T) {
 	f.wait(t, 2)
 	waitRoute(t, h.push, func(r pushRoute) bool { return r.Route == "relay" && r.Reason == "" })
 
-	h.push.pushed(Device{DeviceID: "phone"}, errString("503 relay down"))
 	d, _ := h.push.device("phone")
+	h.push.pushed(d, errString("503 relay down"))
+	if r, _ := h.push.routeOfID("phone"); r.Reason != pushFailed {
+		t.Fatalf("expected recorded failure before re-register: %+v", r)
+	}
 	d.APNSToken = "b2c3d4e5f60718a9b2c3d4e5f60718a9"
 	h.push.register(d)
 	if r, _ := h.push.routeOfID("phone"); r.Reason != "" {
@@ -334,4 +339,179 @@ func TestDoctorPushOnAnOlderHub(t *testing.T) {
 	if out := reportText(d); !strings.Contains(out, "版本太旧") {
 		t.Fatalf("doctor: %s", out)
 	}
+}
+
+func TestPushedIgnoresStaleAndRemovedDeviceFailures(t *testing.T) {
+	t.Run("stale failure after target change does not poison new registration", func(t *testing.T) {
+		p := newPusher(t.TempDir(), nil, t.Logf)
+		orig := Device{
+			DeviceID:   "phone",
+			Name:       "iPhone",
+			APNSToken:  "tok-1",
+			APNSEnv:    "production",
+			Topic:      "app.example",
+			PushKey:    "key-1",
+			RelayURL:   refusedRelayURL,
+			RelayGrant: "grant-1",
+		}
+		if err := p.register(orig); err != nil {
+			t.Fatal(err)
+		}
+		cases := []struct {
+			name   string
+			mutate func(*Device)
+		}{
+			{"token", func(d *Device) { d.APNSToken = "tok-2" }},
+			{"relay_url", func(d *Device) { d.RelayURL = "https://relay-2.example/relay" }},
+			{"push_key", func(d *Device) { d.PushKey = "key-2" }},
+			{"topic", func(d *Device) { d.Topic = "app.example.v2" }},
+			{"apns_env", func(d *Device) { d.APNSEnv = "sandbox" }},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				if err := p.register(orig); err != nil {
+					t.Fatal(err)
+				}
+				p.pushed(orig, errString("stale failure"))
+				if r, _ := p.routeOfID(orig.DeviceID); r.Reason != pushFailed {
+					t.Fatalf("expected failure on original target: %+v", r)
+				}
+				updated := orig
+				tc.mutate(&updated)
+				if err := p.register(updated); err != nil {
+					t.Fatal(err)
+				}
+				if r, _ := p.routeOfID(orig.DeviceID); r.Reason != "" {
+					t.Fatalf("changing %s kept prior failure: %+v", tc.name, r)
+				}
+				// A late in-flight failure for orig must not poison updated.
+				p.pushed(orig, errString("late error for old target"))
+				if r, _ := p.routeOfID(orig.DeviceID); r.Reason != "" {
+					t.Fatalf("late failure after %s change poisoned route: %+v", tc.name, r)
+				}
+				p.mu.Lock()
+				_, leaked := p.failed[orig.DeviceID]
+				p.mu.Unlock()
+				if leaked {
+					t.Fatalf("late failure after %s change recorded p.failed entry", tc.name)
+				}
+			})
+		}
+	})
+
+	t.Run("late failure after sign-out does not leak p.failed entry", func(t *testing.T) {
+		p := newPusher(t.TempDir(), nil, t.Logf)
+		d := Device{
+			DeviceID:   "phone",
+			Name:       "iPhone",
+			APNSToken:  "tok-1",
+			Credential: "cred-a",
+			RelayURL:   refusedRelayURL,
+			RelayGrant: "grant-1",
+			PushKey:    "key-1",
+		}
+		if err := p.register(d); err != nil {
+			t.Fatal(err)
+		}
+		p.signedOut("cred-a")
+		p.pushed(d, errString("late 503 after signout"))
+		if left := bookkeepingOf(p, d.DeviceID); len(left) > 0 {
+			t.Fatalf("late failure after sign-out left bookkeeping %v", left)
+		}
+	})
+
+	t.Run("relay retry abort on registration change does not mark new route failed", func(t *testing.T) {
+		p := newPusher(t.TempDir(), nil, t.Logf)
+		orig := Device{
+			DeviceID:   "phone",
+			Name:       "iPhone",
+			APNSToken:  "tok-1",
+			APNSEnv:    "production",
+			Topic:      "app.example",
+			PushKey:    "key-1",
+			RelayURL:   refusedRelayURL,
+			RelayGrant: "grant-1",
+		}
+		if err := p.register(orig); err != nil {
+			t.Fatal(err)
+		}
+		updated := orig
+		updated.APNSToken = "tok-2"
+		p.retryWaits = []time.Duration{0}
+		attempts := 0
+		p.relay.Transport = registrationTransport(func(*http.Request) (*http.Response, error) {
+			attempts++
+			if err := p.register(updated); err != nil {
+				t.Errorf("re-register before retry: %v", err)
+			}
+			response := httptest.NewRecorder()
+			response.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = response.WriteString(`{"error":"temporary outage"}`)
+			return response.Result(), nil
+		})
+		_, err := p.postRelay(orig, relayproto.PushRequest{Type: "alert", Priority: "10"})
+		if attempts != 1 {
+			t.Fatalf("sent %d attempts to the old registration", attempts)
+		}
+		if !errors.Is(err, errRegistrationChanged) {
+			t.Fatalf("got err=%v, want errRegistrationChanged", err)
+		}
+		if r, _ := p.routeOfID(orig.DeviceID); r.Route != pushRelay || r.Reason != "" {
+			t.Fatalf("relay retry abort poisoned new route: %+v", r)
+		}
+		p.mu.Lock()
+		_, hasFailed := p.failed[orig.DeviceID]
+		p.mu.Unlock()
+		if hasFailed {
+			t.Fatal("relay retry abort left p.failed entry for re-registered device")
+		}
+	})
+
+	t.Run("grant renewal rejects topic change without poisoning new route", func(t *testing.T) {
+		p := newPusher(t.TempDir(), nil, t.Logf)
+		orig := Device{
+			DeviceID:   "phone",
+			Name:       "iPhone",
+			APNSToken:  "tok-1",
+			APNSEnv:    "production",
+			Topic:      "app.example",
+			PushKey:    "key-1",
+			RelayURL:   "https://relay.example",
+			RelayGrant: "grant-old",
+		}
+		p.relay.Transport = registrationTransport(func(request *http.Request) (*http.Response, error) {
+			response := httptest.NewRecorder()
+			switch request.URL.Path {
+			case "/v1/push":
+				response.WriteHeader(http.StatusUnauthorized)
+				_, _ = response.WriteString(`{"error":"expired grant"}`)
+			case "/v1/register":
+				updated := orig
+				updated.Topic = "app.example.v2"
+				updated.RelayGrant = "grant-v2"
+				if err := p.register(updated); err != nil {
+					t.Errorf("re-register during grant renewal: %v", err)
+				}
+				_, _ = response.WriteString(`{"grant":"grant-renewed-for-old-topic"}`)
+			default:
+				response.WriteHeader(http.StatusNotFound)
+			}
+			return response.Result(), nil
+		})
+
+		if err := p.register(orig); err != nil {
+			t.Fatal(err)
+		}
+		_, err := p.postRelay(orig, relayproto.PushRequest{Type: "alert", Priority: "10"})
+		if err == nil || !strings.Contains(err.Error(), "push registration changed during grant renewal") {
+			t.Fatalf("got err=%v, want grant renewal registration-changed error", err)
+		}
+		cur, ok := p.device(orig.DeviceID)
+		if !ok || cur.Topic != "app.example.v2" || cur.RelayGrant != "grant-v2" {
+			t.Fatalf("grant renewal clobbered updated registration: %+v", cur)
+		}
+		if r, _ := p.routeOfID(orig.DeviceID); r.Route != pushRelay || r.Reason != "" {
+			t.Fatalf("stale grant renewal error poisoned new route: %+v", r)
+		}
+	})
 }

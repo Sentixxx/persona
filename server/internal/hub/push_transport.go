@@ -36,6 +36,9 @@ func (p *Pusher) sendDirect(d Device, r apns.Request) (apns.Result, error) {
 			break
 		}
 		time.Sleep(wait)
+		if !p.currentPushTarget(d) {
+			return apns.Result{}, errRegistrationChanged
+		}
 		res, err = p.direct.Send(context.Background(), r)
 		tries++
 	}
@@ -90,7 +93,7 @@ func (p *Pusher) postRelay(d Device, req relayproto.PushRequest) (res relayResul
 		return res, errRegistrationChanged
 	}
 	defer func() {
-		if !res.gone {
+		if !res.gone && !errors.Is(err, errRegistrationChanged) {
 			p.pushedAs(d, req.Type, err)
 		}
 	}()
@@ -117,6 +120,9 @@ func (p *Pusher) postRelayRetrying(d Device, req relayproto.PushRequest) (relayR
 			break
 		}
 		time.Sleep(wait)
+		if !p.currentPushTarget(d) {
+			return relayResult{}, -1, errRegistrationChanged
+		}
 		res, status, err = p.postRelayOnce(d, req)
 		tries++
 	}
@@ -205,7 +211,7 @@ func (p *Pusher) renewGrant(d Device) (Device, error) {
 	defer p.saveMu.Unlock()
 	p.mu.Lock()
 	cur, ok := p.devices[d.DeviceID]
-	kept := ok && cur.RelayURL == d.RelayURL && cur.APNSToken == d.APNSToken
+	kept := ok && samePushTarget(cur, d)
 	p.mu.Unlock()
 	if !kept {
 		return d, fmt.Errorf("push registration changed during grant renewal")
