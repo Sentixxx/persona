@@ -3,7 +3,7 @@ import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markd
 import remarkGfm from "./remark-gfm-parse";
 import remarkCjkFriendly from "remark-cjk-friendly/parseOnly";
 import type { PluggableList } from "unified";
-import { clickLink, linkHref, linkRoute, prefetchLink } from "../lib/links";
+import { clickLink, linkHref, linkRoute, prefetchLink, rootChatURL } from "../lib/links";
 import { isMachineRef, isWindowsDrivePath, linkLine, resolveRef, windowsFilePath } from "../lib/files";
 import { useLinkManager } from "../lib/manager-choice";
 import { useReadOnlyFile } from "../lib/panel";
@@ -378,23 +378,25 @@ function Link({ href, children, mid, cwd, line, title: hover, readOnly }: { href
       </a>
     );
   }
-  if (mid && href && resolveRef(cwd ?? "", href)) {
+  const chatURL = href && rootChatURL(href);
+  if (mid && href && !chatURL && resolveRef(cwd ?? "", href)) {
     return <MachinePathLink mid={mid} cwd={cwd} path={href} line={line ?? linkLine(href)} title={hover} readOnly={readOnly}>{children}</MachinePathLink>;
   }
+  const destination = chatURL || href;
   const title = textOf(children).trim();
   const link = (
     <a
-      href={href ? linkHref(href) : undefined}
+      href={chatURL ? href : href ? linkHref(href) : undefined}
       title={hover}
       target="_blank"
       rel="noreferrer noopener"
-      onClick={(e) => clickLink(e, href, title && title !== href ? title : undefined, manager)}
+      onClick={(e) => clickLink(e, destination, title && title !== href ? title : undefined, manager)}
       onPointerEnter={() => prefetchLink(href, manager)}
     >
       {children}
     </a>
   );
-  return links && href && !readOnly ? links.decorate(link, href, manager) : link;
+  return links && destination && !readOnly ? links.decorate(link, destination, manager) : link;
 }
 
 // A ```mermaid block's component (Mermaid.tsx, with lib/mermaid.ts and the words only they read) loads with the first
@@ -755,7 +757,7 @@ export function RichMarkdown({ text, small, compact, mid, cwd, streaming, fade, 
   const motion = useReplyMotion();
   const wordFade = useWordFade(Boolean(streaming) && motion, Boolean(fade && !streaming) && motion, text);
   const settled = streaming ? writtenText(text) : text;
-  const paths = useMemo(() => (mid ? textPaths(settled) : []), [settled, mid]);
+  const paths = useMemo(() => (mid ? textPaths(settled).filter((path) => !rootChatURL(path)) : []), [settled, mid]);
   const { linkable, key } = usePathLinks(mid, cwd, paths);
   // Code is highlighted by its blocks (CodeBlock), or with the switch off by rehype-highlight over the whole reply.
   const fenced = useMemo(() => hasLanguageFence(text), [text]);

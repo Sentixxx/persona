@@ -151,6 +151,16 @@ function hubPage(u: URL, origin: string | string[], base: string): LinkRoute | n
 
 const CTRL = /[\u0000-\u001f\u007f]/;
 
+export function rootChatURL(raw: string): string | undefined {
+  if (!raw.startsWith("/") || typeof location === "undefined" || CTRL.test(raw) || raw.includes("\\")) return;
+  const path = raw.split(/[?#]/, 1)[0];
+  if (path.includes("//") || /%(?:25)*5c/i.test(path) || /(?:^|\/|%2f)(?:\.|%(?:25)*2e){1,2}(?:$|\/|%2f)/i.test(path)) return;
+  const url = parse(raw, location.origin);
+  if (!url || url.origin !== location.origin) return;
+  const route = hubPage(url, location.origin, BASE);
+  if (route?.kind === "conversation" || route?.kind === "agent") return url.href;
+}
+
 function safeSystemHref(raw: string): string | undefined {
   if (!raw || CTRL.test(raw)) return undefined;
   const u = parse(raw);
