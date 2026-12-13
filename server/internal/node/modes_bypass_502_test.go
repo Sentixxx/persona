@@ -73,6 +73,8 @@ func TestBypassDiscoversLiveProcessViaPaneProcessesAndSwitchesDirectly(t *testin
 	if !strings.Contains(strings.Join(f.trace("pane.send_keys"), "\n"), "shift+tab") {
 		t.Errorf("expected shift+tab to switch directly")
 	}
+	waitCalls(t, f, "pane.report_agent_session", 1)
+	waitReports(n, "w1:p1")
 }
 
 // When hooks and sessions/<pid>.json have no entry yet for a running Claude Code process that lacks a bypass flag,

@@ -907,11 +907,25 @@ func (n *Node) drivenClaudePane(id string) (string, bool) {
 		return "", false
 	}
 	var refs []string
+	pids := map[string]int{}
+	otherLive := map[string]bool{}
+	add := func(pid int) {
+		for _, ref := range n.enginePaneRefs(paneEnvOfPID(pid)) {
+			refs = append(refs, ref)
+			pids[ref] = pid
+		}
+	}
 	for _, c := range n.liveClaudes() {
-		if c.SessionID != id || c.Kind == "bg" || c.Spare || c.pid <= 0 {
+		if c.Kind == "bg" || c.Spare || c.pid <= 0 {
 			continue
 		}
-		refs = append(refs, n.enginePaneRefs(paneEnvOfPID(c.pid))...)
+		if c.SessionID == id {
+			add(c.pid)
+		} else if c.SessionID != "" {
+			for _, ref := range n.enginePaneRefs(paneEnvOfPID(c.pid)) {
+				otherLive[ref] = true
+			}
+		}
 	}
 	enabled := make([]string, 0, len(refs))
 	for _, ref := range refs {
@@ -926,14 +940,43 @@ func (n *Node) drivenClaudePane(id string) (string, bool) {
 	n.mu.Lock()
 	last := n.lastPanes[id]
 	current := map[string]bool{}
+	otherSession := map[string]bool{}
 	for _, agents := range n.hostAgents {
 		for _, a := range agents {
-			if a.Agent == "claude" && a.PaneID != "" {
+			if a.PaneID == "" {
+				continue
+			}
+			if sid := a.SessionID(); sid != "" && sid != id {
+				if a.Agent != "claude" {
+					otherLive[a.PaneID] = true
+				}
+				otherSession[a.PaneID] = true
+				continue
+			}
+			if a.Agent == "claude" {
 				current[a.PaneID] = true
 			}
 		}
 	}
 	n.mu.Unlock()
+	filtered := make([]string, 0, len(enabled))
+	for _, ref := range enabled {
+		if otherLive[ref] {
+			continue
+		}
+		if otherSession[ref] {
+			// Only a start-time-verified session file can supersede a lagging pane row.
+			live, ok := n.liveClaudeForPID(pids[ref])
+			if !ok || live.SessionID != id || claudeFileStart(live.ProcStart) == "" {
+				continue
+			}
+		}
+		filtered = append(filtered, ref)
+	}
+	if len(filtered) == 0 {
+		return "", false
+	}
+	enabled = filtered
 	for _, ref := range enabled {
 		if ref == last {
 			return ref, true

@@ -177,9 +177,8 @@ func (n *Node) needsModeRestart(id, mode string) bool {
 
 // canBypassKnown reports whether session id's running claude process was started with a bypass flag (so shift+tab can
 // reach Allow All), and whether Persona identified that live process at all. When hooks have not yet reported the
-// process (for example after a node restart or before the first hook), liveClaudeProcess checks sessions/<pid>.json,
-// the process scan and, when ctx is non-nil, the terminal pane's foreground processes, caching the result on n.hooks
-// so /proc/<pid>/cmdline is read once per process.
+// process, discoverClaudeProcess checks session files, the process scan and, with a context, the terminal pane.
+// Only a verified process start lets us cache the result across calls.
 func (n *Node) canBypassKnown(ctx context.Context, id string) (canBypass, known bool) {
 	return n.canBypassKnownIn(ctx, id, nil)
 }
@@ -191,15 +190,13 @@ func (n *Node) canBypassKnownIn(ctx context.Context, id string, pass *codexListP
 	if hp, hs := n.hooks.process(id); hp > 0 && processAlive(hp, hs) {
 		return false, true
 	}
-	var pid int
-	var start string
-	if ctx != nil {
-		pid, start = n.liveClaudeProcess(ctx, id)
-	} else {
-		pid, start = n.agentProcessIn(id, pass)
-	}
+	pid, start := n.discoverClaudeProcess(ctx, id, pass)
 	if pid <= 0 {
 		return false, false
+	}
+	if start == "" {
+		argv, err := processArgv(pid)
+		return err == nil && isClaudeCmd(argv) && argsCanBypass(argv), true
 	}
 	if n.hooks != nil {
 		n.hooks.agent(id, pid, start, time.Now())
@@ -291,13 +288,18 @@ func (e restartGoneError) Error() string { return e.why }
 // agentProcess is the claude process session id runs in: as its hooks last reported it, else as the sessions/<pid>.json
 // of a running claude with that session open says, else the process scan's record or cached pane pid; 0 when none can tell.
 func (n *Node) agentProcess(id string) (pid int, start string) {
-	return n.agentProcessIn(id, nil)
+	return n.liveClaudeProcess(nil, id)
 }
 
-func (n *Node) agentProcessIn(id string, pass *codexListPass) (pid int, start string) {
+// liveClaudeProcess also checks the terminal host's foreground processes when a context is available.
+func (n *Node) liveClaudeProcess(ctx context.Context, id string) (pid int, start string) {
 	if pid, start := n.hooks.process(id); pid > 0 && processAlive(pid, start) {
 		return pid, start
 	}
+	return n.discoverClaudeProcess(ctx, id, nil)
+}
+
+func (n *Node) discoverClaudeProcess(ctx context.Context, id string, pass *codexListPass) (pid int, start string) {
 	if c, ok := n.liveClaudeByIDIn(id, pass); ok {
 		return c.pid, claudeFileStart(c.ProcStart)
 	}
@@ -311,15 +313,6 @@ func (n *Node) agentProcessIn(id string, pass *codexListPass) (pid int, start st
 		if cached > 0 && n.claudePIDMatchesSession(cached, id) {
 			return cached, procStartMark(cached)
 		}
-	}
-	return 0, ""
-}
-
-// liveClaudeProcess is agentProcess, falling back to the terminal host's live foreground processes when hooks and
-// session files do not identify the running claude process yet.
-func (n *Node) liveClaudeProcess(ctx context.Context, id string) (pid int, start string) {
-	if pid, start := n.agentProcess(id); pid > 0 {
-		return pid, start
 	}
 	if ctx == nil {
 		return 0, ""
