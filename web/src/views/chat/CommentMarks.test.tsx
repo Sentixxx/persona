@@ -235,6 +235,11 @@ describe("highlighting a quote while writing a comment", () => {
       document.dispatchEvent(new Event("selectionchange"));
       await new Promise(requestAnimationFrame);
     });
+    if (mode === "native") {
+      expect(document.getSelection()!.toString()).toBe("this exact");
+      expect(highlightTexts("persona-comment-draft")).toEqual(["this exact"]);
+      expect(highlightsMap.has("persona-comment-flash")).toBe(false);
+    }
     const field = document.querySelector<HTMLTextAreaElement>("[data-comment-bar] textarea")!;
     act(() => field.focus());
     await act(async () => {
@@ -249,13 +254,17 @@ describe("highlighting a quote while writing a comment", () => {
     expect(document.activeElement).toBe(field);
     expect(document.getSelection()!.isCollapsed).toBe(true);
     expect(host.querySelector("[data-comment-pin]")).toBeNull();
-    if (mode === "native") expect(highlightTexts("persona-comment-flash")).toEqual(["this exact"]);
-    else expect(draftRect()?.getAttribute("style")).toContain("border-bottom");
+    if (mode === "native") {
+      expect(highlightTexts("persona-comment-draft")).toEqual(["this exact"]);
+      expect(highlightsMap.has("persona-comment-flash")).toBe(false);
+    } else expect(draftRect()?.getAttribute("style")).toContain("border-bottom");
+
     await act(async () => {
       if (action === "save") document.querySelector<HTMLButtonElement>("[data-comment-save]")!.click();
       else field.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
     });
     expect(document.querySelector("[data-comment-bar]")).toBeNull();
+    expect(highlightTexts("persona-comment-draft")).toEqual([]);
     expect(highlightTexts("persona-comment-flash")).toEqual([]);
     expect(draftRect()).toBeNull();
     if (action === "save") {
@@ -267,6 +276,28 @@ describe("highlighting a quote while writing a comment", () => {
       expect(getQuotes(draftKey).list).toEqual([]);
       expect(host.querySelector("[data-comment-marks]")).toBeNull();
     }
+  });
+
+  it("clears only selections that overlap a flashed passage", () => {
+    const text = "Read this exact passage.";
+    const draftKey = "test-flash-overlap";
+    const { host } = mountPane(<ChatPane draftKey={draftKey} itemId="reply" text={text} />);
+    const id = seedComment(draftKey, "reply", text, "this exact");
+    const node = host.querySelector("p")!.firstChild!;
+    const pick = (from: number, to: number) => {
+      const range = document.createRange();
+      range.setStart(node, from);
+      range.setEnd(node, to);
+      document.getSelection()!.removeAllRanges();
+      document.getSelection()!.addRange(range);
+    };
+    pick(16, 23);
+    act(() => { expect(jumpToComment(id)).toBe(true); });
+    expect(document.getSelection()!.toString()).toBe("passage");
+    pick(10, 23);
+    act(() => { expect(jumpToComment(id)).toBe(true); });
+    expect(document.getSelection()!.isCollapsed).toBe(true);
+    expect(highlightTexts("persona-comment-flash")).toEqual(["this exact"]);
   });
 });
 

@@ -3,6 +3,7 @@
 // stay lit in the transcript with a numbered pin beside them; clicking a pin reopens the same floating bar anchored at
 // that pin to edit or delete in place without jumping focus down to the bottom composer.
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { clearInstanceHighlights, clearSelectionOver, setInstanceHighlights, supportsCustomHighlight } from "../../lib/comment-highlights";
 import { anchorOf, jumpToComment, onJumpToComment, rangeFor, readElementBounds, sameBounds } from "../../lib/comment-marks";
 import { textQuote, type TextAnchor } from "../../lib/comments";
 import { addQuote, cancelNote, getQuotes, removeQuote, setCommentImages, setNote, useQuotes, type CommentImage, type CommentImagePicker } from "../../lib/drafts";
@@ -38,51 +39,9 @@ interface PinEdit {
   originalImages?: readonly CommentImage[];
 }
 
-interface HighlightBucket {
-  base: Range[];
-  pulsed: Range[];
-}
-
 const DOT = 16;
 const FLASH_MS = 1400;
-const HIGHLIGHT_NAME = "persona-comment";
-const HIGHLIGHT_FLASH_NAME = "persona-comment-flash";
 const isCommentPin = (el: Element) => Boolean(el.closest("[data-comment-pin]"));
-
-// CSS.highlights is document-global while CommentMarks mounts per chat scroller (e.g. main chat + SidePanel).
-// Track each mounted instance's ranges separately and publish their union so panes never wipe each other.
-const highlightBuckets = new Map<symbol, HighlightBucket>();
-
-function supportsCustomHighlight(): boolean {
-  return typeof CSS !== "undefined" && Boolean(CSS.highlights) && typeof Highlight !== "undefined";
-}
-
-function publishCustomHighlights(): void {
-  if (!supportsCustomHighlight()) return;
-  const base: Range[] = [];
-  const pulsed: Range[] = [];
-  for (const bucket of highlightBuckets.values()) {
-    for (const r of bucket.base) base.push(r);
-    for (const r of bucket.pulsed) pulsed.push(r);
-  }
-  if (base.length) CSS.highlights.set(HIGHLIGHT_NAME, new Highlight(...base));
-  else CSS.highlights.delete(HIGHLIGHT_NAME);
-  if (pulsed.length) CSS.highlights.set(HIGHLIGHT_FLASH_NAME, new Highlight(...pulsed));
-  else CSS.highlights.delete(HIGHLIGHT_FLASH_NAME);
-}
-
-function setInstanceHighlights(owner: symbol, base: Range[], pulsed: Range[]): void {
-  if (base.length || pulsed.length) {
-    highlightBuckets.set(owner, { base, pulsed });
-    publishCustomHighlights();
-  } else if (highlightBuckets.delete(owner)) {
-    publishCustomHighlights();
-  }
-}
-
-function clearInstanceHighlights(owner: symbol): void {
-  if (highlightBuckets.delete(owner)) publishCustomHighlights();
-}
 
 function sameAnchor(a: CommentBarAnchor | null, b: CommentBarAnchor | null): boolean {
   if (a === b) return true;
@@ -358,13 +317,17 @@ export function CommentMarks({ scroller, jump, visitMessage, onAddImages }: {
     (activeFlash: string | null) => {
       if (!nativeHighlight) return;
       const base: Range[] = [];
+      const draft: Range[] = [];
       const pulsed: Range[] = [];
       for (const [id, range] of rangesNow.current) {
-        if (id === draftMarkId || id === activeFlash) pulsed.push(range);
+        if (id !== null && id === activeFlash) pulsed.push(range);
+        // The open draft (id null, or the quote an attachment numbered) keeps its own highlight: the browser selection
+        // usually still lies on it, and the flash's light text under the selection's pale fill was unreadable.
+        else if (id === draftMarkId) draft.push(range);
         else base.push(range);
       }
       if (activeFlash && recoveredRange.current && getQuotes(key).list.some((q) => q.id === activeFlash)) pulsed.push(recoveredRange.current);
-      setInstanceHighlights(highlightOwner, base, pulsed);
+      setInstanceHighlights(highlightOwner, base, pulsed, draft);
     },
     [highlightOwner, nativeHighlight, key, draftMarkId],
   );
@@ -464,6 +427,7 @@ export function CommentMarks({ scroller, jump, visitMessage, onAddImages }: {
         visitMessage(anchor, (range) => {
           recoveredRange.current = anchor ? undefined : range;
           navigationNow.current.measure();
+          clearSelectionOver(rangesNow.current.get(id) ?? recoveredRange.current);
           window.clearTimeout(flashTimer.current);
           setFlash(id);
           flashTimer.current = window.setTimeout(() => {
