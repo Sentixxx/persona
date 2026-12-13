@@ -151,8 +151,16 @@ func (s *Recordings) finalLook(ctx context.Context, e *kb.Engine, id string, now
 		run := s.hubRunOf(string(rec.ID))
 		open := run != nil && run.socketOpen()
 		waited := complete && now.Sub(t.CompleteAt) >= s.tm().finalGapWait
-		if !stale && !waited && (open || len(t.Gaps) > 0) {
-			return // waits for the socket's end and the gap uploads
+		if !stale && !waited {
+			if open {
+				return
+			}
+			if len(t.Gaps) > 0 {
+				held, err := writersOf(e).AudioHeld(string(rec.ID))
+				if err != nil || len(held) > 0 {
+					return
+				}
+			}
 		}
 	}
 	s.hubTr.mu.Lock()

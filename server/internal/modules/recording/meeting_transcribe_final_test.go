@@ -24,6 +24,30 @@ func (h *hubFixture) finalState(id, want string) {
 	})
 }
 
+func TestFinalPassNoAudioStartsMinutesPromptlyWithoutGapWait(t *testing.T) {
+	fixture := newHubFixture(t)
+	recTimings(fixture.s, map[string]time.Duration{"finalGapWait": 30 * time.Minute}, nil)
+	fixture.hubUpload(meetingRec, 1, map[string]any{
+		"complete": true, "duration": 900.0, "ended_at": time.Now().UTC().Format(time.RFC3339),
+		"segments": phoneSegs(fakeLine{1, 5, "We agreed to ship the fix today."}),
+	})
+	meeting, _, err := writersOf(fixture.engine()).MeetingRead(meetingRec)
+	if err != nil || meeting.Transcription == nil || len(meeting.Transcription.Gaps) == 0 {
+		t.Fatalf("expected an initial gap without audio, got %+v %v", meeting, err)
+	}
+	fixture.finalState(meetingRec, "failed")
+	fixture.minutesFor(meetingRec, `{"title":"No-Audio Sync","decisions":[{"text":"Ship the fix today","line":1}]}`)
+	if rec, ok := fixture.engine().Store.Recording(meetingRec); !ok || rec.MinutesState != recordingwire.MinutesReady {
+		t.Fatalf("expected minutes from device captions, got %+v", rec)
+	}
+
+	fixture.meetingAudio(meetingOther)
+	fixture.s.finalRound(t.Context())
+	if tr := fixture.transcription(meetingOther); tr["state"] != "finishing" || len(tr["gaps"].([]any)) != 1 {
+		t.Fatalf("partial audio did not wait for gap upload: %v", tr)
+	}
+}
+
 // The pass waits for the gap uploads; from its start the hub takes no more audio; its windows replace the live
 // sentences where it did not keep them; the transcript of record and detail.segments are the hub's; the minutes are
 // made from it and the audio goes once they are written.
