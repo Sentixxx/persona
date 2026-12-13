@@ -187,6 +187,73 @@ func TestA2AQueuedResultStillWaitsForOfflineSender(t *testing.T) {
 	}
 }
 
+func TestA2AQueuedResultExpiresOnlyAfterUnlistedGrace(t *testing.T) {
+	for _, old := range []bool{false, true} {
+		name := "fresh"
+		if old {
+			name = "older_than_confirmation_window"
+		}
+		t.Run(name, func(t *testing.T) {
+			s, h, st, cfg, parent, child := a2aFixture(t)
+			ctx := t.Context()
+			task, err := s.a2aStart(ctx, st, cfg, parent, child, "request", "", "Work.", true, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			task = a2aProcessOne(t, s, st, cfg, task.ID)
+			task, err = s.a2aMutate(ctx, st, cfg, a2aSessionCaller(child), task.ID, func(task *a2aTask) (bool, error) {
+				return a2aReport(task, child, "done", a2aComplete, "Result remains in task history.")
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			i := len(task.Events) - 1
+			// Even an old event gets a fresh missing-presence grace; At is not the absence clock.
+			task.Events[i].At = time.Now().Add(-time.Hour)
+			if old {
+				task.Events[i].WaitingSince = time.Now().Add(-a2aConfirmFor - time.Minute)
+			}
+			if err := s.a2aSave(ctx, st, task); err != nil {
+				t.Fatal(err)
+			}
+			h.mu.Lock()
+			rows := h.sessions[parent.Ref.Machine]
+			kept := rows[:0]
+			var parentRow proto.Session
+			for _, row := range rows {
+				if row.SessionID == parent.Ref.Session {
+					parentRow = row
+				} else {
+					kept = append(kept, row)
+				}
+			}
+			h.sessions[parent.Ref.Machine] = kept
+			h.mu.Unlock()
+
+			task = a2aProcessOne(t, s, st, cfg, task.ID)
+			want := a2aQueued
+			if old {
+				want = a2aExpired
+			}
+			if task.Events[i].Delivery != want {
+				t.Fatalf("unlisted result delivery = %q, want %q: %+v", task.Events[i].Delivery, want, task)
+			}
+			if !old && task.Events[i].WaitingSince.IsZero() {
+				t.Fatal("first confirmed absence did not start the grace period")
+			}
+			if !old {
+				h.mu.Lock()
+				h.sessions[parent.Ref.Machine] = append(h.sessions[parent.Ref.Machine], parentRow)
+				h.mu.Unlock()
+				task = a2aProcessOne(t, s, st, cfg, task.ID)
+				if !task.Events[i].WaitingSince.IsZero() {
+					t.Fatalf("reappearing sender did not clear its missing-presence clock: %+v", task.Events[i])
+				}
+			}
+		})
+	}
+}
+
 func TestA2AIdleNotificationBypassesBusyPollLease(t *testing.T) {
 	s, h, st, cfg, parent, child := a2aFixture(t)
 	setStatus(h.fakeHub, child.Machine, child.Session, proto.StatusWorking)
