@@ -126,7 +126,10 @@ func (r *imReader) Chats(ctx context.Context, limit int, before, keep string) (i
 	if err != nil {
 		return imChatsPage{}, err
 	}
-	names := r.names(ctx)
+	names, err := r.names(ctx)
+	if err != nil {
+		return imChatsPage{}, err
+	}
 	handles, err := r.handles(ctx, previewHandles(previews))
 	if err != nil {
 		return imChatsPage{}, err
@@ -232,7 +235,10 @@ func (r *imReader) members(ctx context.Context, convs []*conversation) (map[stri
 	if err != nil {
 		return nil, err
 	}
-	names := r.names(ctx)
+	names, err := r.names(ctx)
+	if err != nil {
+		return nil, err
+	}
 	out := map[string][]imPerson{}
 	seen := map[string]bool{}
 	for _, row := range rows {

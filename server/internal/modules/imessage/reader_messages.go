@@ -173,7 +173,10 @@ WHERE j.chat_id = %d AND m.associated_message_type = 0%s ORDER BY j.message_date
 	if err != nil {
 		return imMessagesPage{}, err
 	}
-	names := r.names(ctx)
+	names, err := r.names(ctx)
+	if err != nil {
+		return imMessagesPage{}, err
+	}
 	people, err := r.members(ctx, []*conversation{cv})
 	if err != nil {
 		return imMessagesPage{}, err
