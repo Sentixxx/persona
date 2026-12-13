@@ -319,11 +319,11 @@ export function FilesPanel({
   );
 
   // A path the viewer links to: a folder already listed opens in the list, anything else in the viewer.
-  const openPath = (p: string) => {
+  const openPath = (p: string, line?: number) => {
     if (listed[scopeKey(sessionScope, p)]?.listing) {
       setOpen([]);
       go(p);
-    } else setOpen((o) => [...o, { path: p }]);
+    } else setOpen((o) => [...o, { path: p, line }]);
   };
   // The viewer's Show in Files: back to the list, at the file's folder, the file marked.
   const showInFolder = (p: string) => {
