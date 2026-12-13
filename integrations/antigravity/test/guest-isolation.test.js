@@ -10,12 +10,13 @@ import {
   GUEST_POLICY_ERROR_CODE,
   INBOX_POLICY_DIR_NAME,
   isGuestToolAllowed,
+  isInboxPersonaMcpAllowed,
   isIsolatedPersonaMcpSchemaReadAllowed,
   normalizeGuestPolicy,
   removeInboxSettings,
   writeGuestSettings,
 } from '../lib/inbox-policy.js'
-import { toAgyId } from '../lib/map.js'
+import { mapPermissionToolCall, toAgyId } from '../lib/map.js'
 import { createAgyRuntime } from '../lib/runtime.js'
 
 const SLOW = 15_000
@@ -251,6 +252,33 @@ async function setupGuestFixture(t) {
   await node.ready
   return { dir, agyDir, guestDir, recordFile, node, rt, fakePersonad, agyBin }
 }
+
+test('lazy shared ACP calls require consistent inputs for both Guest and Inbox after mapping', () => {
+  const rawInput = {
+    ServerName: 'persona_19d68ad7',
+    ToolName: 'persona_tool_call',
+    Arguments: { name: 'meeting_say', arguments: { text: 'hello' } },
+  }
+  const request = (args) => {
+    const rawToolCall = { name: 'default_api:call_mcp_tool', kind: 'execute', rawInput, args }
+    const { toolName } = mapPermissionToolCall(rawToolCall)
+    return { rawToolCall, toolName, allowedTools: ['meeting_say'] }
+  }
+  const matching = request(structuredClone(rawInput))
+  assert.equal(matching.toolName, 'mcp__persona__meeting_say')
+  assert.equal(isGuestToolAllowed(matching), true)
+  assert.equal(isInboxPersonaMcpAllowed(matching), true)
+  assert.equal(isGuestToolAllowed({ ...matching, allowedTools: ['meeting_skip'] }), false)
+  for (const args of [
+    { ...rawInput, ServerName: 'third_party' },
+    { ...rawInput, ToolName: 'persona_call' },
+    { ...rawInput, Arguments: { name: 'meeting_skip', arguments: {} } },
+  ]) {
+    const conflicting = request(args)
+    assert.equal(isGuestToolAllowed(conflicting), false)
+    assert.equal(isInboxPersonaMcpAllowed(conflicting), false)
+  }
+})
 
 test('guest policy helpers enforce fail-closed schema, 0600 isolated settings, and strict Persona MCP allowlist', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'agy-guest-unit-'))
