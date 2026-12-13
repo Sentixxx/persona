@@ -691,7 +691,7 @@ func flagOn(flags []string, names ...string) bool {
 			}
 			continue
 		}
-		if !inline && !larkCLIBoolFlags[key] {
+		if !inline && !larkCLIUnambiguousBoolFlag(key) {
 			if i+1 < len(flags) && strings.HasPrefix(flags[i+1], "-") {
 				return false
 			}
@@ -704,6 +704,12 @@ func flagOn(flags []string, names ...string) bool {
 var larkCLIBoolFlags = map[string]bool{
 	"--help": true, "-h": true, "--version": true, "-v": true, "--dry-run": true,
 	"--reply-in-thread": true,
+}
+
+// larkCLIUnambiguousBoolFlag reports whether key is known to take no value argument
+// across every lark-cli subcommand (never overlapping larkCLIKnownValueFlags).
+func larkCLIUnambiguousBoolFlag(key string) bool {
+	return (larkCLIBoolFlags[key] || larkCLIKnownBoolFlags[key]) && !larkCLIKnownValueFlags[key]
 }
 
 // larkCLIReadBoolFlags are read-side boolean flags that take no separate value argument.
@@ -754,7 +760,7 @@ func larkCLIDynamicFlagsUnsafe(flags []string) bool {
 			}
 			continue
 		}
-		if larkCLIBoolFlags[key] || larkCLIReadBoolFlags[key] {
+		if larkCLIUnambiguousBoolFlag(key) || larkCLIReadBoolFlags[key] || larkCLIBoolFlags[key] {
 			continue
 		}
 		if i+1 < len(flags) && !strings.HasPrefix(flags[i+1], "-") {
@@ -785,13 +791,20 @@ func flagValue(flags []string, name string) string {
 		}
 		key, val, inline := strings.Cut(f, "=")
 		if !inline {
-			if larkCLIBoolFlags[key] {
+			if larkCLIUnambiguousBoolFlag(key) {
 				continue
 			}
-			// An unknown flag may be boolean or consume the next flag as text. Neither
-			// interpretation may retain an earlier bot identity as a bypass exemption.
-			if key != name && (i+1 >= len(flags) || strings.HasPrefix(flags[i+1], "-")) {
-				return ""
+			if key != name {
+				if i+1 >= len(flags) {
+					// A trailing flag of unknown arity cannot change a value already parsed; keep it.
+					break
+				}
+				// An unknown flag followed by another dash token may be a value flag consuming that token as its
+				// value (so a later --as is not an option). Neither interpretation may retain an earlier bot
+				// identity as a bypass exemption.
+				if strings.HasPrefix(flags[i+1], "-") {
+					return ""
+				}
 			}
 			if i+1 >= len(flags) {
 				if key == name {
