@@ -16,6 +16,7 @@ import type { FsListing } from "../../lib/files";
 import { displayTitle } from "../../lib/mentions";
 import { browseTarget, byPrefix, nameMatches, otherSessions, pageSessions, relPath, sessionDetail, sessionQuote } from "../../lib/mentions-panel";
 import type { RepositoryMentionRow } from "../../lib/mentions-repositories";
+import { permissionModeLook } from "../../lib/header-mode";
 import { modeTitle } from "../../lib/session-actions";
 import type { Session } from "../../lib/types";
 import type { Workspace } from "../../lib/workspace-board";
@@ -440,7 +441,7 @@ function ComposerPanelView({
     if (attach) {
       actions.push({ kind: "action", action: "attach", label: t(attach === "files" ? "chat-composerpanel.add_files" : "chat-composerpanel.add_images"), icon: "clip", hint: attach === "files" ? t("chat-composerpanel.add_files_hint") : undefined });
     }
-    if (plan) actions.push({ kind: "action", action: "plan", label: modeTitle("plan"), icon: "list", checked: plan.on });
+    if (plan) actions.push({ kind: "action", action: "plan", label: modeTitle("plan"), icon: permissionModeLook("plan").icon, checked: plan.on });
     const resources: Entry[] = rows.map((row) => ({ kind: "row", row }));
     if (browsing) return resources;
     if (empty) return [...actions, ...resources];
