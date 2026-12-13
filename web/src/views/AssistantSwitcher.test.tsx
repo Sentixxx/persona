@@ -167,6 +167,49 @@ describe("the sidebar's assistant switcher", () => {
     expect(rows().map((r) => r.textContent).filter((x) => x === "新建助手" || x === "管理助手…")).toEqual(["新建助手", "管理助手…"]);
   });
 
+  it("uses the Persona face for the default roster row and keeps the other assistants' initials", async () => {
+    await render();
+    await open();
+    const avatar = (id: string) => document.querySelector(`[role="menu"] [data-assistant-avatar="${id}"]`)!;
+    expect(avatar("assistant").querySelector('svg[viewBox="0 0 1024 1024"]')).not.toBeNull();
+    expect(avatar("assistant").querySelector('[data-avatar-status="green"]')?.className).toContain("ring-surface");
+    expect(avatar("m-1").textContent).toBe("工");
+  });
+
+  it("updates the current computer name and an open menu when paired machines change", async () => {
+    vi.stubGlobal("WebSocket", FakeSocket);
+    try {
+      await render();
+      await open();
+      expectDescribedStatus("在线 · server");
+      expect(radios()[0].textContent).toContain("在线 · server");
+      act(() => connect());
+      const pushMachines = (machines: unknown[]) => act(() => {
+        FakeSocket.last.onmessage?.({ data: JSON.stringify({ type: "machines", machines }) });
+        flushPushes();
+      });
+      const machine = { id: "hub-pairing", hostname: "SERVER", name: "Studio computer", online: true };
+      pushMachines([machine]);
+      expectDescribedStatus("在线 · Studio computer");
+      expect(radios()[0].textContent).toContain("在线 · Studio computer");
+      pushMachines([{ ...machine, name: "Office computer" }]);
+      expectDescribedStatus("在线 · Office computer");
+      expect(radios()[0].textContent).toContain("在线 · Office computer");
+      pushMachines([]);
+      expectDescribedStatus("在线 · server");
+      expect(radios()[0].textContent).toContain("在线 · server");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each([true, false])("offers Settings only when direct navigation is missing (direct: %s)", async (direct) => {
+    act(() => root.render(<AssistantSwitcher phase="online" online={2} total={3} route={{ name: "persona" }} settingsInSidebar={direct} />));
+    await flush();
+    await open();
+    expect(rows().filter((item) => item.textContent === "设置")).toHaveLength(direct ? 0 : 1);
+  });
+
   it("leaves out the built-in assistant while it is hidden, still counting it, and goes back to the default from it (#9055)", async () => {
     const hidden: ManagerList = {
       default: "m-1",
@@ -250,8 +293,7 @@ describe("the sidebar's assistant switcher", () => {
     expect(head().getAttribute("aria-expanded")).toBe("false");
     expect(head().getAttribute("aria-label")).toBe("助手，切换助手");
     // The default assistant's head is the look's face, not the first-letter disc (#6401).
-    expect(head().querySelector("[data-assistant-avatar]")).toBeNull();
-    expect(head().querySelector("svg")).not.toBeNull();
+    expect(head().querySelector('[data-assistant-avatar="assistant"] svg[viewBox="0 0 1024 1024"]')).not.toBeNull();
     expect(head().querySelector("[data-avatar-status=green]")).not.toBeNull();
     expect(head().querySelector("[data-avatar-waiting]")).toBeNull();
     await open();
@@ -273,8 +315,7 @@ describe("the sidebar's assistant switcher", () => {
     expect(head().textContent).not.toContain("Persona");
     expect(head().getAttribute("data-assistant-switcher")).toBe("m-only");
     // It is the roster's default, so its head is the look's face even with a custom name (#6401).
-    expect(head().querySelector("[data-assistant-avatar]")).toBeNull();
-    expect(head().querySelector("svg")).not.toBeNull();
+    expect(head().querySelector('[data-assistant-avatar="m-only"] svg[viewBox="0 0 1024 1024"]')).not.toBeNull();
     expect(head().querySelector("[data-avatar-status=grey]")).not.toBeNull();
     await open();
     expectOneRowRoster("Home helper");
@@ -285,8 +326,7 @@ describe("the sidebar's assistant switcher", () => {
     await render();
     expect(head().textContent).toContain("助手");
     expect(head().getAttribute("data-assistant-switcher")).toBe("assistant");
-    expect(head().querySelector("[data-assistant-avatar]")).toBeNull();
-    expect(head().querySelector("svg")).not.toBeNull();
+    expect(head().querySelector('[data-assistant-avatar="assistant"] svg[viewBox="0 0 1024 1024"]')).not.toBeNull();
     expect(head().querySelector("[data-avatar-waiting]")).toBeNull();
     await open();
     expectOneRowRoster("助手");
@@ -366,8 +406,7 @@ describe("the sidebar's assistant switcher", () => {
     setRoster({ default: "assistant", managers: [ROSTER.managers[0], ROSTER.managers[1]] });
     await render();
     expect(head().textContent).toContain("助手");
-    expect(head().querySelector("[data-assistant-avatar]")).toBeNull();
-    expect(head().querySelector("svg")).not.toBeNull();
+    expect(head().querySelector('[data-assistant-avatar="assistant"] svg[viewBox="0 0 1024 1024"]')).not.toBeNull();
     await open();
     expect(document.body.querySelectorAll("[role=menuitemradio]")).toHaveLength(2);
     await choose("工作");
@@ -378,8 +417,7 @@ describe("the sidebar's assistant switcher", () => {
     expect(shownManager()).toBe("assistant");
     expect(head().textContent).toContain("助手");
     expect(head().textContent).not.toContain("Persona");
-    expect(head().querySelector("[data-assistant-avatar]")).toBeNull();
-    expect(head().querySelector("svg")).not.toBeNull();
+    expect(head().querySelector('[data-assistant-avatar="assistant"] svg[viewBox="0 0 1024 1024"]')).not.toBeNull();
     expect(head().querySelector("[data-avatar-waiting]")).toBeNull();
     expect(head().getAttribute("data-assistant-switcher")).toBe("assistant");
     await open();
@@ -501,7 +539,7 @@ describe("the sidebar's assistant switcher", () => {
     await render();
     const initialHead = head();
     // Default assistant must never flash the green first-letter monogram circle while roster is null.
-    expect(initialHead.querySelector("[data-assistant-avatar]")).toBeNull();
+    expect(initialHead.querySelector('[data-assistant-avatar="assistant"] svg[viewBox="0 0 1024 1024"]')).not.toBeNull();
     expect(initialHead.textContent).toContain("助手");
     expect(initialHead.textContent).toContain("在线");
     expect(initialHead.textContent).not.toContain("2 / 3 台电脑在线");
@@ -512,7 +550,7 @@ describe("the sidebar's assistant switcher", () => {
     await flush();
     expect(head()).toBe(initialHead);
     expect(head().getAttribute("data-assistant-switcher")).toBe("assistant");
-    expect(head().querySelector("[data-assistant-avatar]")).toBeNull();
+    expect(head().querySelector('[data-assistant-avatar="assistant"] svg[viewBox="0 0 1024 1024"]')).not.toBeNull();
     await open();
     expect(radios()).toHaveLength(3);
   });
@@ -523,7 +561,7 @@ describe("the sidebar's assistant switcher", () => {
     noteShownIdentity({ id: "assistant", name: "助手" });
     hub.roster = new Promise(() => {});
     await render();
-    expect(head().querySelector("[data-assistant-avatar]")).toBeNull();
+    expect(head().querySelector('[data-assistant-avatar="assistant"] svg[viewBox="0 0 1024 1024"]')).not.toBeNull();
     expect(head().textContent).toContain("助手");
   });
 });
