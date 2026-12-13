@@ -31,10 +31,11 @@ const agyRootsScanTimeout = 5 * time.Second
 
 // agyRootsState is what the node knows of the other data directories.
 type agyRootsState struct {
-	mu          sync.Mutex
-	extra       []string
-	scanned     time.Time
-	paneScanned map[string]agyPaneScan
+	mu           sync.Mutex
+	extra        []string
+	scanned      time.Time
+	paneScanned  map[string]agyPaneScan
+	paneScanning map[string]chan struct{}
 }
 
 type agyPaneScan struct {
@@ -200,12 +201,41 @@ func (n *Node) agyScanPaneRoots(pane string) []string {
 	if pane == "" {
 		return nil
 	}
-	now := agyRootsNow()
 	n.agyRoots.mu.Lock()
-	if last, ok := n.agyRoots.paneScanned[pane]; ok && now.Sub(last.at) < agyRootsRescan {
+	for n.agyRoots.paneScanning[pane] != nil {
+		done := n.agyRoots.paneScanning[pane]
+		n.agyRoots.mu.Unlock()
+		<-done
+		n.agyRoots.mu.Lock()
+	}
+	if last, ok := n.agyRoots.paneScanned[pane]; ok && agyRootsNow().Sub(last.at) < agyRootsRescan {
 		n.agyRoots.mu.Unlock()
 		return last.roots
 	}
+	if n.agyRoots.paneScanning == nil {
+		n.agyRoots.paneScanning = map[string]chan struct{}{}
+	}
+	done := make(chan struct{})
+	n.agyRoots.paneScanning[pane] = done
+	n.agyRoots.mu.Unlock()
+
+	def := filepath.Clean(n.agyDataRoot())
+	ctx, cancel := context.WithTimeout(context.Background(), agyRootsScanTimeout)
+	defer cancel()
+	var found []string
+	for _, root := range agyPaneRoots(n, ctx, pane) {
+		root = filepath.Clean(root)
+		if !filepath.IsAbs(root) || root == def || slices.Contains(found, root) {
+			continue
+		}
+		if st, err := os.Stat(filepath.Join(root, "brain")); err != nil || !st.IsDir() {
+			continue
+		}
+		found = append(found, root)
+	}
+
+	now := agyRootsNow()
+	n.agyRoots.mu.Lock()
 	if n.agyRoots.paneScanned == nil {
 		n.agyRoots.paneScanned = map[string]agyPaneScan{}
 	} else if len(n.agyRoots.paneScanned) >= 64 {
@@ -223,35 +253,14 @@ func (n *Node) agyScanPaneRoots(pane string) []string {
 			delete(n.agyRoots.paneScanned, oldestKey)
 		}
 	}
-	n.agyRoots.paneScanned[pane] = agyPaneScan{at: now}
-	n.agyRoots.mu.Unlock()
-
-	def := filepath.Clean(n.agyDataRoot())
-	ctx, cancel := context.WithTimeout(context.Background(), agyRootsScanTimeout)
-	defer cancel()
-	var found []string
-	for _, root := range agyPaneRoots(n, ctx, pane) {
-		root = filepath.Clean(root)
-		if !filepath.IsAbs(root) || root == def || slices.Contains(found, root) {
-			continue
-		}
-		if st, err := os.Stat(filepath.Join(root, "brain")); err != nil || !st.IsDir() {
-			continue
-		}
-		found = append(found, root)
-	}
-	if len(found) == 0 {
-		return nil
-	}
-	n.agyRoots.mu.Lock()
-	if n.agyRoots.paneScanned[pane].at == now {
-		n.agyRoots.paneScanned[pane] = agyPaneScan{at: now, roots: found}
-	}
+	n.agyRoots.paneScanned[pane] = agyPaneScan{at: now, roots: found}
 	for _, root := range found {
 		if !slices.Contains(n.agyRoots.extra, root) {
 			n.agyRoots.extra = append(n.agyRoots.extra, root)
 		}
 	}
+	delete(n.agyRoots.paneScanning, pane)
+	close(done)
 	n.agyRoots.mu.Unlock()
 	return found
 }
