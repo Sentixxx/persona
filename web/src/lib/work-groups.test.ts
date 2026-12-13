@@ -72,6 +72,34 @@ const briefThenNotify = (body: string): Item[] => [
 const longPlain = `本轮 7 条有活动，3 条首次亮相。${"逐条核对了改动落在哪些产品面。".repeat(50)}`;
 
 describe("only the final text stays outside execution (#2602)", () => {
+  it.each([
+    ["task_plan", { tasks: [{ tier: "dev", title: "Prepare the calendar" }] }],
+    ["agent_start", { tier: "dev", title: "Prepare the calendar" }],
+  ] as const)("keeps both %s attempts and their results in the same work fold", (toolName, input) => {
+    const failed = tool("failed", toolName, 1000, 2000, input, "No worker was available.");
+    failed[1].is_error = true;
+    const retry = tool("retry", toolName, 3000, 4000, input, "Started.");
+    const nodes = blocks([user("request", 0), ...failed, ...retry, say("reply", "The calendar is underway.", 5000)]);
+    expect(topSteps(nodes)).toEqual(["reply"]);
+    expect(groups(nodes)).toHaveLength(1);
+    const [group] = groups(nodes);
+    expect(group.children.map(idOf)).toEqual(["failed", "retry"]);
+    expect(group.children.map((node) => node.kind === "step" && node.step.kind === "tool" && node.step.result))
+      .toEqual([failed[1], retry[1]]);
+    expect(groupsHolding(nodes, "tu-retry")?.[0]).toBe(group.id);
+  });
+
+  it("keeps a pending or failed spawn inside the work fold", () => {
+    const [call, result] = tool("spawn", "task_spawn", 1000, 2000, { title: "Check the dates" });
+    const input = user("request", 0);
+    const pending = blocks([input, call], true);
+    const failed = blocks([input, call, { ...result, is_error: true }]);
+    for (const nodes of [pending, failed]) {
+      expect(topSteps(nodes)).toEqual([]);
+      expect(folded(nodes, "spawn")).toBe(true);
+    }
+  });
+
   it("folds long intermediate text along with the tools", () => {
     expect(longPlain.length).toBeGreaterThanOrEqual(600);
     const b = blocks(briefThenNotify(longPlain));
