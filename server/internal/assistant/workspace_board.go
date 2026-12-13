@@ -555,7 +555,7 @@ func (s *Service) getWorkspaces(w http.ResponseWriter, r *http.Request) {
 					break
 				}
 				for _, st := range stats.Stats {
-					v.directories[st.Path] = st.Kind == "dir"
+					v.directories[workspaceboard.CwdKey(st.Path)] = st.Kind == "dir"
 				}
 			}
 			results <- v
@@ -610,11 +610,15 @@ func (s *Service) getWorkspaces(w http.ResponseWriter, r *http.Request) {
 		for i := range entries {
 			item := &entries[i]
 			item.Online = online
-			exists, checked := result.directories[item.Cwd]
+			exists, checked := result.directories[workspaceboard.CwdKey(item.Cwd)]
 			if item.Source == "session-directory" {
-				item.Available = online && exists
-				if item.Available {
+				if !online || (checked && !exists) {
+					item.Available = false
+				} else if checked {
+					item.Available = true
 					item.LastSeen = result.at.Format(time.RFC3339Nano)
+				} else if result.err != nil {
+					item.Available = false
 				}
 			} else if result.err != nil || !online || (checked && !exists) {
 				item.Available = false
@@ -631,15 +635,45 @@ func (s *Service) getWorkspaces(w http.ResponseWriter, r *http.Request) {
 			}
 			return false
 		}
+		var previousByCwd map[string]proto.Workspace
+		previousFor := func(cwd string) (proto.Workspace, bool) {
+			if previousByCwd == nil {
+				previousByCwd = map[string]proto.Workspace{}
+				if old, ok := byMachine[m.ID]; ok {
+					var previous []proto.Workspace
+					if json.Unmarshal(old.Data, &previous) == nil {
+						for _, item := range previous {
+							item = qualifyWorkspace(m.ID, item)
+							key := workspaceboard.CwdKey(item.Cwd)
+							if prev, seen := previousByCwd[key]; !seen || (item.Available && !prev.Available) {
+								previousByCwd[key] = item
+							}
+						}
+					}
+				}
+			}
+			item, ok := previousByCwd[workspaceboard.CwdKey(cwd)]
+			return item, ok
+		}
 		for _, session := range result.sessions {
 			cwd := session.cwd
 			if containsDirectory(cwd) {
 				continue
 			}
 			item := session.workspace(m.ID)
-			item.Online, item.Available = online, online && result.directories[cwd]
-			if item.Available {
+			exists, checked := result.directories[workspaceboard.CwdKey(cwd)]
+			item.Online = online
+			if online && exists {
+				item.Available = true
 				item.LastSeen = result.at.Format(time.RFC3339Nano)
+			} else if online && !checked && result.err == nil {
+				if prev, ok := previousFor(cwd); ok {
+					item.Available = prev.Available
+					item.LastSeen = prev.LastSeen
+				} else {
+					item.Available = true
+					item.LastSeen = result.at.Format(time.RFC3339Nano)
+				}
 			}
 			entries = append(entries, item)
 		}
@@ -647,14 +681,28 @@ func (s *Service) getWorkspaces(w http.ResponseWriter, r *http.Request) {
 			if card.MachineID != m.ID || containsDirectory(card.Cwd) {
 				continue
 			}
-			entries = append(entries, proto.Workspace{ID: card.WorkspaceID, MachineID: card.MachineID, Source: card.Source, SourceID: card.SourceID, Title: card.Title, Cwd: card.Cwd, Branch: card.Branch, Online: online})
+			item := proto.Workspace{ID: card.WorkspaceID, MachineID: card.MachineID, Source: card.Source, SourceID: card.SourceID, Title: card.Title, Cwd: card.Cwd, Branch: card.Branch, Online: online}
+			if online && result.err == nil {
+				if _, checked := result.directories[workspaceboard.CwdKey(card.Cwd)]; !checked {
+					if prev, ok := previousFor(card.Cwd); ok {
+						item.Available = prev.Available
+						item.LastSeen = prev.LastSeen
+					}
+				}
+			}
+			entries = append(entries, item)
 		}
 		for i := range entries {
 			for _, card := range state.Cards {
 				if card.MachineID == m.ID && workspaceboard.CwdKey(card.Cwd) == workspaceboard.CwdKey(entries[i].Cwd) {
-					entries[i].Available = online && result.directories[card.Cwd]
-					if entries[i].Available {
-						entries[i].LastSeen = result.at.Format(time.RFC3339Nano)
+					exists, checked := result.directories[workspaceboard.CwdKey(card.Cwd)]
+					if !online {
+						entries[i].Available = false
+					} else if checked {
+						entries[i].Available = exists
+						if exists {
+							entries[i].LastSeen = result.at.Format(time.RFC3339Nano)
+						}
 					}
 					break
 				}
