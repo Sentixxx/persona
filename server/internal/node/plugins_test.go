@@ -19,8 +19,20 @@ import (
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extension/serve"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/streams"
 )
+
+func TestPluginCallRejectsStaleProgramBeforeDispatch(t *testing.T) {
+	host := &pluginHost{running: map[string]*pluginRun{
+		"onepassword": {spec: proto.PluginNodeStart{Version: "0.4.11", Revision: 41}},
+	}}
+	call := proto.PluginNodeCall{ID: "onepassword", Method: "op.authorize", Version: "0.4.11", Revision: 42}
+	_, err := host.call(t.Context(), call)
+	if failure, ok := err.(*rpc.Error); !ok || failure.Code != proto.CodeExtensionUpdateRequired {
+		t.Fatalf("stale program returned %v, want extension update required", err)
+	}
+}
 
 // Identity tests use only a temporary node directory and the test child process.
 func TestPluginIdentitySlotPersistenceAndStaleOperations(t *testing.T) {

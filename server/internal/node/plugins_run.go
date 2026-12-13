@@ -257,9 +257,16 @@ func (ph *pluginHost) call(ctx context.Context, p proto.PluginNodeCall) (json.Ra
 	}
 	ph.mu.Lock()
 	r := ph.running[id]
+	expired := r == nil || r.expired
 	ph.mu.Unlock()
-	if r == nil || r.expired {
+	if expired {
 		return nil, &rpc.Error{Code: pluginNotRunning, Message: "plugin " + id + " is not running on this computer"}
+	}
+	if !p.ProgramMatches(r.spec.Version, r.spec.Revision) {
+		return nil, &rpc.Error{
+			Code:    proto.CodeExtensionUpdateRequired,
+			Message: "extension update required: the extension program on this computer is not the release the Hub requested; wait for its update to finish and try again",
+		}
 	}
 	var out json.RawMessage
 	var params any
