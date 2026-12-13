@@ -158,6 +158,16 @@ describe("a row's title keeps its room beside end metadata", () => {
     expect(html).toMatch(/class="[^"]*@max-\[264px\]:hidden[^"]*">Long tab name<\/span>/);
     expect(html.match(/class="([^"]*)">3<\/span>/)?.[1]).not.toContain("hidden");
   });
+  it("lets a long time beside an origin mark truncate before the in-flow chat menu", () => {
+    const chat = { ...session, assistant: true, origin: "inbox", updated_at: "2026-12-07T11:06:00Z" };
+    const html = render({ s: chat, showState: false, keepTrailing: true, hintFull: true, hint: "50 minutes ago" });
+    expect(html).toContain('data-origin-mark="inbox"');
+    const tail = html.match(/class="([^"]*)">50 minutes ago<\/span>/)?.[1].split(" ") ?? [];
+    expect(tail).toEqual(expect.arrayContaining(["min-w-0", "shrink-[20]", "truncate", "@max-[264px]:hidden"]));
+    expect(tail).not.toContain("shrink-0");
+    expect(html).toMatch(/<\/a><\/span><button [^>]*aria-haspopup="menu"[^>]*class="[^"]*shrink-0/);
+    expect(render({ s: chat, showState: false, keepTrailing: true })).not.toContain("<time");
+  });
   it("lets a source mark give way at the least widths", () => {
     const html = renderToStaticMarkup(<SessionRow {...rowProps} s={{ ...session, space_kind: "codex_app", source_kind: "codex_history" }} active={false} />);
     expect(html).toMatch(/data-source="desktop"[^>]*class="[^"]*@max-\[264px\]:hidden/);
