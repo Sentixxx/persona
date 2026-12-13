@@ -164,18 +164,18 @@ func (h *hookFlights) active(id string) bool {
 // made busy meanwhile stays.
 func (n *Node) stopIdleAssistant(id string, p *assistantProc) bool {
 	n.mu.Lock()
-	if n.procs[id] != p || n.recoveries[id] != nil {
+	if n.procs[id] != p || n.recoveries[id] != nil || n.hookFlights.active(id) {
 		n.mu.Unlock()
 		return false
 	}
 	p.mu.Lock()
-	idle := !p.workingLocked() && len(p.controls) == 0
-	p.mu.Unlock()
-	if !idle || n.hookFlights.active(id) {
+	if p.workingLocked() || len(p.controls) > 0 {
+		p.mu.Unlock()
 		n.mu.Unlock()
 		return false
 	}
 	n.takeAssistantLocked(id)
+	p.mu.Unlock()
 	n.mu.Unlock()
 	p.stop()
 	return true

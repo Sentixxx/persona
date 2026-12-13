@@ -563,12 +563,7 @@ func (n *Node) updateModes(ctx context.Context, id, mode, effort string, pending
 			if effortRestart && !p.needsRestartFor(mode) {
 				n.noteModes(id, mode, effort)
 				n.persistModesWithModelEffort(id, "", mode, effort, true)
-				p.mu.Lock()
-				active := p.busy || len(p.tasks) > 0
-				p.mu.Unlock()
-				if !active {
-					n.stopAssistant(id)
-				}
+				n.stopIdleForModeRestart(id, p)
 				n.notifySessions()
 				markChanged()
 				return nil // an active one restarts with it at the next idle message
@@ -577,21 +572,27 @@ func (n *Node) updateModes(ctx context.Context, id, mode, effort string, pending
 				// bypassPermissions requires a new process, as does any mode for interactive Claude Code. Record the
 				// choice while holding the same lock as ordinary changes, so an older ACK cannot overwrite it.
 				p.mu.Lock()
-				active := p.busy || len(p.tasks) > 0
+				active := p.workingLocked() || len(p.controls) > 0
 				tui := p.tui && p.tuiNote == ""
 				p.mu.Unlock()
 				if !active || tui {
 					n.noteModes(id, mode, effort)
 					n.persistModesWithModelEffort(id, "", mode, effort, true)
-					if !active {
-						n.stopAssistant(id)
-					}
+					n.stopIdleForModeRestart(id, p)
 					n.notifySessions()
 					markChanged()
 					return nil
 				}
 				n.noteModes(id, mode, "")
 				n.persistModes(id, mode, "", true)
+				stopped, replaced := n.stopIdleForModeRestart(id, p)
+				if stopped || replaced {
+					n.noteModes(id, "", effort)
+					n.persistModesWithModelEffort(id, "", "", effort, false)
+					n.notifySessions()
+					markChanged()
+					return nil // an active or replaced process restarts with it at the next idle message
+				}
 				mode = "" // Keep the active turn; the next idle message restarts it in bypass mode.
 			}
 			if err := n.applyAssistantModes(ctx, p, mode, effort); err != nil {
@@ -1569,6 +1570,27 @@ func (n *Node) syncAssistantModes(ctx context.Context, p *assistantProc) error {
 	}
 	p.mu.Unlock()
 	return n.setAssistantModes(ctx, p, mode, effort)
+}
+
+// stopIdleForModeRestart stops p only if no operation holds assistantLife and p is still the registered, idle process
+// for id. It reports whether p was stopped and whether n.procs[id] already moved on from p.
+func (n *Node) stopIdleForModeRestart(id string, p *assistantProc) (stopped, replaced bool) {
+	unlock, ok := n.assistantLife.tryLock(id)
+	if !ok {
+		n.mu.Lock()
+		replaced = n.procs[id] != p
+		n.mu.Unlock()
+		return false, replaced
+	}
+	defer unlock()
+	if n.stopIdleAssistant(id, p) {
+		n.forgetCacheWarm(id)
+		return true, false
+	}
+	n.mu.Lock()
+	replaced = n.procs[id] != p
+	n.mu.Unlock()
+	return false, replaced
 }
 
 // applyAssistantModes is setAssistantModes for a change made in the app: the list goes out with it at once.
