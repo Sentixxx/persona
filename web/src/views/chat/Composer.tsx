@@ -1426,7 +1426,7 @@ export const Composer = memo(function Composer({
 // The toolbar's two looks (#5324, cindy's): bare 30 px round tools that show the model pill's frame on hover or while open,
 // and the one dark 28 px round action (Send, Queue, Stop, a round action), faded when it can't be pressed.
 const TOOL = "touch-hit flex size-[30px] shrink-0 items-center justify-center rounded-full border border-transparent transition-colors duration-150 hover:border-line-strong hover:bg-hover aria-expanded:border-line-strong aria-expanded:bg-hover";
-const ROUND = "touch-hit flex size-7 shrink-0 items-center justify-center rounded-full bg-ink text-surface transition-[opacity,transform] duration-150 enabled:hover:opacity-90 enabled:active:scale-[0.94] disabled:opacity-40";
+const ROUND = "button-press touch-hit flex size-7 shrink-0 items-center justify-center rounded-full bg-ink text-surface enabled:hover:opacity-90 enabled:active:scale-[0.94] disabled:opacity-40";
 
 /** Stop in the round button's shell: a spinning ring with a small square, a spinner while the stop is on its way. */
 function StopButton({ stopping, onStop }: { stopping?: boolean; onStop: () => void }) {

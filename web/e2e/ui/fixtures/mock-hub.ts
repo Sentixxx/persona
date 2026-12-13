@@ -90,6 +90,7 @@ export interface OpenAppOptions {
   reducedMotion?: "reduce" | "no-preference";
   path?: string;
   features?: string[];
+  storage?: Record<string, string>;
   onSocketMessage?: (message: Record<string, unknown>, send: (message: Record<string, unknown>) => void) => void;
   inboxItems?: MockInboxItem[];
 }
@@ -121,10 +122,11 @@ export const test = base.extend<{ openApp: OpenAppFn }>({
       await page.clock.setFixedTime(new Date(AT));
 
       await page.addInitScript(
-        ({ themeArg, surfaceArg, desktopArg }) => {
+        ({ themeArg, surfaceArg, desktopArg, storageArg }) => {
           localStorage.setItem("persona.token", "mock");
           localStorage.setItem("persona.language", "en");
           localStorage.setItem("persona.theme", themeArg);
+          for (const [key, value] of Object.entries(storageArg)) localStorage.setItem(key, value);
           if (surfaceArg === "liquid-glass") {
             localStorage.setItem("persona.surface-style", "liquid-glass");
           } else {
@@ -154,7 +156,7 @@ export const test = base.extend<{ openApp: OpenAppFn }>({
             delete (window as { personaDesktop?: unknown }).personaDesktop;
           }
         },
-        { themeArg: theme, surfaceArg: surfaceStyle, desktopArg: desktopBridge },
+        { themeArg: theme, surfaceArg: surfaceStyle, desktopArg: desktopBridge, storageArg: options.storage ?? {} },
       );
 
       await page.route(/^https?:\/\/(?!127\.0\.0\.1|localhost|\[::1\])/, (route) => route.abort());
