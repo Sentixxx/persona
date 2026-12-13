@@ -7,7 +7,7 @@ import { cx } from "./atoms";
 
 /** The pool picker's look on Pools Studio's usage page and in its panels: a quiet field, not a bordered box. */
 export const poolSelectClass =
-  "h-8 w-full min-w-0 cursor-pointer rounded-control bg-field px-2.5 text-[12.5px] text-ink shadow-inset-field outline-none focus:shadow-[inset_0_0_0_1px_var(--accent)] disabled:cursor-default disabled:opacity-60 sm:w-[200px]";
+  "h-8 w-full min-w-0 cursor-pointer rounded-control bg-field px-2.5 text-[12.5px] text-ink shadow-inset-field outline-none focus:shadow-none ring-inset focus:ring-1 focus:ring-accent disabled:cursor-default disabled:opacity-60 sm:w-[200px]";
 
 export interface PoolPanelRow {
   id: string;

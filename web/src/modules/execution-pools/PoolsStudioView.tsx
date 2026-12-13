@@ -73,10 +73,10 @@ import {
 } from "./helpers";
 
 const inputCls =
-  "h-9 w-full rounded-control bg-field px-3 text-[13px] text-ink shadow-inset-field outline-none placeholder:text-ink-3 focus:shadow-[inset_0_0_0_1px_var(--accent)] disabled:opacity-60";
+  "h-9 w-full rounded-control bg-field px-3 text-[13px] text-ink shadow-inset-field outline-none placeholder:text-ink-3 focus:shadow-none ring-inset focus:ring-1 focus:ring-accent disabled:opacity-60";
 
 const selectCls =
-  "h-8 rounded-control border border-hairline bg-surface px-2.5 text-[12.5px] text-ink outline-none focus:border-[var(--accent)]";
+  "h-8 rounded-control border border-hairline bg-surface px-2.5 text-[12.5px] text-ink outline-none focus:border-accent";
 
 interface Props {
   poolCatalog: ExecutionPoolCatalogView | null;
