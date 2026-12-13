@@ -212,6 +212,8 @@ func TestAgentSuperviseAndReport(t *testing.T) {
 	}
 	if res := s.agentTool(ctx, "box", "s1abcdef", "report_to_supervisor", json.RawMessage(`{"kind":"progress","text":"在跑测试"}`)); !res.IsError {
 		t.Fatal("the limit let one more through")
+	} else if res.ErrorKind != proto.ToolErrorRateLimited || res.RetryAfter <= 0 || res.RetryAfter > int(reportWindow.Seconds()) {
+		t.Fatalf("missing retry metadata: %+v", res)
 	}
 
 	// Another conversation's task stays that conversation's.
@@ -226,6 +228,25 @@ func TestAgentSuperviseAndReport(t *testing.T) {
 	if _, err := runJSON(t, s, "conv1", "agent_supervise", map[string]any{"machine": "box", "session_id": "s2abcdef"}); err == nil ||
 		!strings.Contains(err.Error(), "another conversation") {
 		t.Fatalf("took another conversation's task: %v", err)
+	}
+}
+
+func TestReportRateRoundsUpUntilTheFirstReportExpires(t *testing.T) {
+	var rate reportRate
+	start := time.Unix(100, 0)
+	for index := range reportLimit {
+		if !rate.allow("computer", "session", start.Add(time.Duration(index)*time.Second)) {
+			t.Fatalf("report %d was refused", index)
+		}
+	}
+	expires := start.Add(reportWindow)
+	var limited reportRateLimitError
+	err := rate.record("computer", "session", expires.Add(-time.Millisecond))
+	if !errors.As(err, &limited) || limited.retryAfter != 1 {
+		t.Fatalf("expected a one-second retry, got %v", err)
+	}
+	if !rate.allow("computer", "session", expires) {
+		t.Fatal("a rejected attempt extended the window")
 	}
 }
 

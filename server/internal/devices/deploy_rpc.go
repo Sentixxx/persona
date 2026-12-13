@@ -783,6 +783,14 @@ func confirmNodeUpdate(ctx context.Context, peer *rpc.Peer, version string) erro
 	return err
 }
 
+func nextConfirmError(previous, current error) error {
+	if previous != nil && (errors.Is(current, context.DeadlineExceeded) || errors.Is(current, context.Canceled)) &&
+		!errors.Is(previous, context.DeadlineExceeded) && !errors.Is(previous, context.Canceled) {
+		return previous
+	}
+	return current
+}
+
 func (m *Machine) confirmNodeDeployment(ctx context.Context, record *nodeDeployRecord, watch *nodeDeployWatch, allowDrainFallback bool) error {
 	var preflightFailed <-chan error
 	if watch != nil {
@@ -810,10 +818,15 @@ func (m *Machine) confirmNodeDeployment(ctx context.Context, record *nodeDeployR
 	}
 	deadline, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	var lastConfirmErr error
+	var lastPeer *rpc.Peer
 	for {
 		m.mu.Lock()
 		peer, online, info := m.peer, m.online, m.info
 		m.mu.Unlock()
+		if peer != lastPeer {
+			lastPeer, lastConfirmErr = peer, nil
+		}
 		// Reattachment may finish after the replacement connects. Refresh its evidence
 		// instead of waiting on the initial handshake snapshot until the watchdog fires.
 		if record.HotUpdate && online && peer != nil && info.Version == record.Target && !hotUpdateReady(info, record) {
@@ -837,13 +850,18 @@ func (m *Machine) confirmNodeDeployment(ctx context.Context, record *nodeDeployR
 			}
 			if err := confirmNodeUpdate(deadline, peer, record.Target); err == nil {
 				return nil
+			} else {
+				lastConfirmErr = nextConfirmError(lastConfirmErr, err)
 			}
-		} else if allowDrainFallback && watch != nil && online && peer != nil && matchesDrainingInfo(*record, info) {
-			cancel()
-			if err := m.deploymentPhase(ctx, record, "draining"); err != nil {
-				return err
+		} else {
+			lastConfirmErr = nil
+			if allowDrainFallback && watch != nil && online && peer != nil && matchesDrainingInfo(*record, info) {
+				cancel()
+				if err := m.deploymentPhase(ctx, record, "draining"); err != nil {
+					return err
+				}
+				return m.waitNodeDrain(ctx, record, watch, peer)
 			}
-			return m.waitNodeDrain(ctx, record, watch, peer)
 		}
 		timer := time.NewTimer(poll)
 		select {
@@ -854,6 +872,14 @@ func (m *Machine) confirmNodeDeployment(ctx context.Context, record *nodeDeployR
 			timer.Stop()
 			if ctx.Err() != nil {
 				return ctx.Err()
+			}
+			if lastConfirmErr != nil && !errors.Is(lastConfirmErr, context.DeadlineExceeded) && !errors.Is(lastConfirmErr, context.Canceled) {
+				m.mu.Lock()
+				current := m.online && m.peer == lastPeer && m.info.Version == record.Target && hotUpdateReady(m.info, record)
+				m.mu.Unlock()
+				if current {
+					return i18n.Err("devices-deploy.confirm_failed", i18n.Args{"err": lastConfirmErr.Error()})
+				}
 			}
 			return i18n.Err("devices-deploy.not_confirmed")
 		case <-timer.C:

@@ -958,8 +958,20 @@ type reportRate struct {
 	seen map[[2]string][]time.Time
 }
 
+type reportRateLimitError struct {
+	retryAfter int
+}
+
+func (limited reportRateLimitError) Error() string {
+	return fmt.Sprintf("too many reports: at most %d in %d minutes; put what is left into one report later (retry in %ds)", reportLimit, int(reportWindow.Minutes()), limited.retryAfter)
+}
+
 // allow records a report of mid/sid at now, false when it has reportLimit within reportWindow already.
 func (r *reportRate) allow(mid, sid string, now time.Time) bool {
+	return r.record(mid, sid, now) == nil
+}
+
+func (r *reportRate) record(mid, sid string, now time.Time) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.seen == nil {
@@ -974,7 +986,9 @@ func (r *reportRate) allow(mid, sid string, now time.Time) bool {
 	}
 	if len(kept) >= reportLimit {
 		r.seen[k] = kept
-		return false
+		oldest := slices.MinFunc(kept, time.Time.Compare)
+		wait := reportWindow - now.Sub(oldest)
+		return reportRateLimitError{retryAfter: int((wait + time.Second - 1) / time.Second)}
 	}
 	r.seen[k] = append(kept, now)
 	for other, list := range r.seen { // sessions that reported long ago are forgotten
@@ -982,7 +996,7 @@ func (r *reportRate) allow(mid, sid string, now time.Time) bool {
 			delete(r.seen, other)
 		}
 	}
-	return true
+	return nil
 }
 
 // joinReports is two reports of the same kind waiting together (cur first, then g): what both said and showed, so
@@ -1040,6 +1054,10 @@ func (s *Service) agentTool(ctx context.Context, machine, session, name string, 
 		res, err := s.reportToSupervisor(ctx, machine, session, args, time.Now())
 		if errors.Is(err, errNoSupervisor) {
 			return proto.TextResult(res, false) // not an error: there is nobody to tell, and the agent goes on
+		}
+		var limited reportRateLimitError
+		if errors.As(err, &limited) {
+			return proto.ErrorResult(proto.ToolErrorRateLimited, limited.Error(), limited.retryAfter)
 		}
 		if err != nil {
 			return proto.TextResult(err.Error(), true)
@@ -1188,8 +1206,8 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 	if err != nil {
 		return "", err
 	}
-	if !s.upReports.allow(machine, session, now) {
-		return "", fmt.Errorf("too many reports: at most %d in %d minutes; put what is left into one report later", reportLimit, int(reportWindow.Minutes()))
+	if err := s.upReports.record(machine, session, now); err != nil {
+		return "", err
 	}
 	if a.Findings != nil {
 		findings, err := cleanInvestigationFindings(*a.Findings)
