@@ -668,6 +668,7 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 		if list[i].Assistant {
 			list[i].Archived, list[i].Tags = view.Archived, rowTagsOf(view.Tags)
 			list[i].ModelPick = view.ModelPick
+			fillRequestedModel(&list[i])
 			reconcileFoldedEffort(&list[i])
 			// Messages from other conversations wait in the assistant while it runs: shown like typed-ahead input, after
 			// the user's own (the node's), and counted so the apps leave them alone: the assistant delivers them when the

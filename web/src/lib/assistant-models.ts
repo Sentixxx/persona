@@ -190,9 +190,9 @@ export function assistantSetup(c: AssistantChat, info: AssistantLaunchers | unde
   if (pick) return { provider: pick.launcher || (pick.runtime && pick.channel ? `execution:${encodeURIComponent(pick.channel)}:${encodeURIComponent(pick.runtime)}` : pick.channel || pick.runtime || ""), model: pick.model, effort: pick.effort ?? sessionEffort(pick.model), ...speed, source: "pick" };
   const def = c.def === undefined ? info?.def : c.def;
   const mismatch = mainChatAgentMismatch(c, info);
-  if (s && mismatch) return { provider: mismatch.actualLauncher, model: s.model, effort: s.effort, ...speed, source: "own" };
+  if (s && mismatch) return { provider: mismatch.actualLauncher, model: s.model || s.requested_model || undefined, effort: s.effort, ...speed, source: "own" };
   const keepRunning = runningConnectionProvider(c, info, def);
-  if (s && keepRunning) return { provider: keepRunning, model: s.model, effort: s.effort, ...speed, source: "own" };
+  if (s && keepRunning) return { provider: keepRunning, model: s.model || s.requested_model || undefined, effort: s.effort, ...speed, source: "own" };
   if (!s || (c.followsDefault ?? c.isMain)) {
     const actual = s ? sessionActualLauncher(s) : undefined;
     const provider = def?.provider || c.config || actual || "claude";
@@ -205,7 +205,7 @@ export function assistantSetup(c: AssistantChat, info: AssistantLaunchers | unde
   const actual = sessionActualLauncher(s);
   const candidate = s.launcher || actual;
   const own = candidate && (launcherOffered(info?.launchers ?? null, candidate) || (!info && actual)) ? candidate : undefined;
-  return { provider: own || c.config || "claude", model: own ? s.model : undefined, effort: s.effort, ...speed, source: "own" };
+  return { provider: own || c.config || "claude", model: own ? s.model || s.requested_model : undefined, effort: s.effort, ...speed, source: "own" };
 }
 
 /** What the pill draws: the launcher (its name for people), the model as its list names it (none set: its default entry,
@@ -230,7 +230,7 @@ export function assistantPillView(c: AssistantChat, setup: AssistantSetup, info:
     (matchesSession ? sessionEng : "") ||
     sessionEng,
   );
-  const sessionModel = setup.source !== "pick" && matchesSession ? c.session?.model : undefined;
+  const sessionModel = setup.source !== "pick" && matchesSession ? (c.session?.model || c.session?.requested_model) : undefined;
   const activeModel = setup.model || sessionModel;
   const id = activeModel || explicitLauncherModel(launcher?.model);
   const models = e.list?.models ?? [];

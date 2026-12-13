@@ -630,13 +630,12 @@ func TestStartTakesAModelAndKeepsThePick(t *testing.T) {
 			t.Fatalf("main pick: %+v %v", p, ok)
 		}
 	})
-	t.Run("a side conversation keeps nothing", func(t *testing.T) {
+	t.Run("a side conversation keeps its explicit pick", func(t *testing.T) {
 		s, _ := pickFixture(t)
-		if code, got := start(t, s, `{"prompt":"hi","launcher":"cx"}`); code != 200 || got["pick"] != nil {
+		if code, got := start(t, s, `{"prompt":"hi","launcher":"cx","model":"vendor/typed-1","effort":"high"}`); code != 200 || got["pick"] != (proto.ModelPick{Launcher: "cx", Model: "vendor/typed-1", Effort: "high"}) {
 			t.Fatalf("%d %v", code, got)
-		}
-		if picks, _ := s.modelPicksSet(); len(picks) != 0 {
-			t.Fatalf("kept: %v", picks)
+		} else if p, ok := s.modelPickOf(context.Background(), "server", got["sid"].(string)); !ok || p.Launcher != "cx" || p.Model != "vendor/typed-1" || p.Effort != "high" {
+			t.Fatalf("kept: %+v %v", p, ok)
 		}
 	})
 	t.Run("nothing named", func(t *testing.T) {
@@ -888,5 +887,146 @@ func TestTaskStartedConversationFollowsMainChat(t *testing.T) {
 	}
 	if p, err := send(t, s, "old-task", map[string]any{}); err != nil || p["launcher"] != "claude" || p["model"] != "opus" {
 		t.Fatalf("on its pick: %v %v", p, err)
+	}
+}
+
+func TestKeepStartPickAndfillRequestedModel(t *testing.T) {
+	s, _ := pickFixture(t)
+	ctx := context.Background()
+
+	t.Run("explicit purpose start persists launcher, model, and effort", func(t *testing.T) {
+		req := "synth-beta"
+		sess := proto.Session{
+			MachineID:      "box-a",
+			SessionID:      "conv-explicit",
+			Launcher:       "synth-gw",
+			Model:          "synth-beta",
+			RequestedModel: &req,
+		}
+		s.keepStartPick(ctx, &sess, "synth-gw", "synth-beta", "high", "", "", true)
+		if sess.ModelPick == nil || sess.ModelPick.Launcher != "synth-gw" || sess.ModelPick.Model != "synth-beta" || sess.ModelPick.Effort != "high" {
+			t.Fatalf("sess.ModelPick = %+v", sess.ModelPick)
+		}
+		got, ok := s.modelPickOf(ctx, "box-a", "conv-explicit")
+		if !ok || got.Launcher != "synth-gw" || got.Model != "synth-beta" || got.Effort != "high" {
+			t.Fatalf("stored pick = %+v ok=%v", got, ok)
+		}
+	})
+
+	t.Run("effort-only start persists only when allowed", func(t *testing.T) {
+		req := "synth-alpha"
+		noPurpose := proto.Session{MachineID: "box-a", SessionID: "conv-effort-no-purpose", Launcher: "synth-gw", Model: "synth-alpha", RequestedModel: &req}
+		s.keepStartPick(ctx, &noPurpose, "", "", "high", "", "", false)
+		if noPurpose.ModelPick != nil {
+			t.Fatalf("unexpected pick without purpose: %+v", noPurpose.ModelPick)
+		}
+		withPurpose := proto.Session{MachineID: "box-a", SessionID: "conv-effort-purpose", Launcher: "synth-gw", Model: "synth-alpha", RequestedModel: &req}
+		s.keepStartPick(ctx, &withPurpose, "", "", "high", "", "", true)
+		if withPurpose.ModelPick == nil || withPurpose.ModelPick.Model != "synth-alpha" || withPurpose.ModelPick.Effort != "high" {
+			t.Fatalf("expected effort-only purpose pick, got %+v", withPurpose.ModelPick)
+		}
+	})
+
+	t.Run("nothing named keeps no pick and fallback keeps no pick", func(t *testing.T) {
+		plain := proto.Session{MachineID: "box-a", SessionID: "conv-default", Launcher: "synth-gw"}
+		s.keepStartPick(ctx, &plain, "", "", "", "", "", true)
+		if plain.ModelPick != nil {
+			t.Fatalf("unexpected pick when nothing named: %+v", plain.ModelPick)
+		}
+		fellBack := proto.Session{MachineID: "box-a", SessionID: "conv-fallback", Launcher: "other-gw", Model: "synth-alpha"}
+		s.keepStartPick(ctx, &fellBack, "synth-gw", "synth-beta", "high", "", "", true)
+		if fellBack.ModelPick != nil {
+			t.Fatalf("unexpected pick after fallback: %+v", fellBack.ModelPick)
+		}
+	})
+
+	t.Run("fillRequestedModel populates pre-reply requested_model without overwriting real transcript model", func(t *testing.T) {
+		empty := ""
+		beforeReply := proto.Session{
+			ModelPick:      &proto.ModelPick{Launcher: "synth-gw", Model: "synth-beta"},
+			RequestedModel: &empty,
+		}
+		fillRequestedModel(&beforeReply)
+		if beforeReply.RequestedModel == nil || *beforeReply.RequestedModel != "synth-beta" {
+			t.Fatalf("beforeReply.RequestedModel = %v", beforeReply.RequestedModel)
+		}
+
+		afterReply := proto.Session{
+			Model:          "synth-actual",
+			ModelPick:      &proto.ModelPick{Launcher: "synth-gw", Model: "synth-beta"},
+			RequestedModel: &empty,
+		}
+		fillRequestedModel(&afterReply)
+		if *afterReply.RequestedModel != "" {
+			t.Fatalf("must not overwrite requested_model once transcript reported a model: %q", *afterReply.RequestedModel)
+		}
+	})
+}
+
+func TestKeepSendPickAndApplyAndCheckPickForFixedChannelRefusal(t *testing.T) {
+	s, _ := pickFixture(t)
+	ctx := context.Background()
+
+	// Seed a managed fixed channel offering synth-alpha and synth-beta.
+	ch := storedChannel{
+		Name:        "synth-fixed",
+		DisplayName: "Synth Fixed",
+		BaseURL:     "https://fixed.example.com/v1",
+		Endpoints:   []proto.ChannelEndpoint{{Protocol: proto.ProtocolAnthropicMessages}},
+		Models: []proto.ChannelModel{
+			{Canonical: "synth-alpha", Name: "Synth Alpha", Efforts: []string{"low", "high"}},
+			{Canonical: "synth-beta", Name: "Synth Beta", Efforts: []string{"medium"}},
+		},
+		ModelPolicy: &proto.ModelPolicy{Mode: proto.ModelPolicyFixed},
+	}
+	if err := s.store().PutSetting(ctx, execChannelsKey, []storedChannel{ch}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store().PutSetting(ctx, launchersManagedKey, []storedLauncher{{
+		ManagedLauncher: proto.ManagedLauncher{
+			Name:    "synth-fixed-claude",
+			Agent:   "claude",
+			Kind:    "api",
+			API:     "messages",
+			BaseURL: "https://fixed.example.com/v1",
+			Model:   "synth-alpha",
+			Channel: "synth-fixed",
+			Models:  []proto.ProviderModel{{ID: "synth-alpha"}, {ID: "synth-beta"}},
+		},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	// KeepSendPick saves an explicit follow-up model choice.
+	p := map[string]any{"launcher": "synth-fixed-claude", "model": "synth-beta", "effort": "medium"}
+	s.keepSendPick(ctx, "box-a", "conv-fixed", "synth-fixed-claude", true, true, p)
+	pick, ok := s.modelPickOf(ctx, "box-a", "conv-fixed")
+	if !ok || pick.Launcher != "synth-fixed-claude" || pick.Model != "synth-beta" || pick.Effort != "medium" {
+		t.Fatalf("KeepSendPick stored %+v ok=%v", pick, ok)
+	}
+
+	// While synth-beta is offered, ApplyAndCheckPickFor succeeds.
+	sendParams := map[string]any{}
+	if err := s.applyAndCheckPickFor(ctx, "box-a", purposeLarkAgent, sendParams, pick); err != nil {
+		t.Fatalf("ApplyAndCheckPickFor offered model failed: %v", err)
+	}
+	if sendParams["launcher"] != "synth-fixed-claude" || sendParams["model"] != "synth-beta" || sendParams["effort"] != "medium" {
+		t.Fatalf("sendParams = %v", sendParams)
+	}
+
+	// Remove synth-beta from the fixed channel: ApplyAndCheckPickFor must refuse with model_not_offered.
+	ch.Models = []proto.ChannelModel{{Canonical: "synth-alpha", Name: "Synth Alpha", Efforts: []string{"low", "high"}}}
+	if err := s.store().PutSetting(ctx, execChannelsKey, []storedChannel{ch}); err != nil {
+		t.Fatal(err)
+	}
+	s.execChannels.set([]storedChannel{ch})
+	refusedParams := map[string]any{}
+	err := s.applyAndCheckPickFor(ctx, "box-a", purposeLarkAgent, refusedParams, pick)
+	var re *rpc.Error
+	if !errors.As(err, &re) || re.Code != proto.CodeModelNotOffered {
+		t.Fatalf("expected model_not_offered after removal, got %v", err)
+	}
+	if !slices.Contains(availableChannelModelIDs(ch.Models), "synth-alpha") {
+		t.Fatalf("unexpected channel models")
 	}
 }

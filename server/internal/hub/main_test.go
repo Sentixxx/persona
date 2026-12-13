@@ -11,6 +11,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant"
 	"github.com/nwverse/persona/server/internal/db/dbtest"
 	"github.com/nwverse/persona/server/internal/manager"
+	"github.com/nwverse/persona/server/internal/noderunner"
 	"github.com/nwverse/persona/server/internal/testhome"
 	"github.com/nwverse/persona/server/internal/update"
 )
@@ -18,6 +19,12 @@ import (
 // TestMain runs the tests on a database of their own. The test binary can also act as the hub's Assistant child,
 // an independent Manager, or a helper for the listening-socket tests.
 func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == "runner" {
+		if err := noderunner.Command(context.Background(), os.Args[2:], "fixture"); err != nil {
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 	listenHelpers()
 	if dir := os.Getenv("PERSONA_TEST_MANAGER_DIR"); dir != "" {
 		if err := manager.Run(context.Background(), update.Build{Version: "test"}, dir, os.Stderr); err != nil {

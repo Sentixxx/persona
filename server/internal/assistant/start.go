@@ -627,8 +627,10 @@ func (s *Service) startOn(ctx context.Context, machine string, p StartParams, ma
 			sess.Effort = turn.Spec.Effort
 		}
 	}
-	sess.Model, _ = params["model"].(string) // what it was started with ("": the launcher's default)
-	if (p.Runtime != "" || p.Channel != "") && p.Purpose == "" && p.GuestTools == nil {
+	requestedModel, _ := params["model"].(string)
+	sess.RequestedModel = &requestedModel
+	sess.Model = requestedModel // what it was started with ("": the launcher's default)
+	if (p.Runtime != "" || p.Channel != "") && p.Purpose == "" && p.GuestTools == nil && !p.TaskExecution {
 		// An explicit route remains this conversation's choice, including a new Space conversation.
 		pick := modelPick{MachineID: machine, Launcher: used, Runtime: p.Runtime, Channel: p.Channel, Model: p.Model, Effort: p.Effort, At: time.Now().UTC()}
 		if err := s.setModelPick(ctx, sess.SessionID, &pick); err != nil {
@@ -952,7 +954,7 @@ func (s *Service) startMainLocked(ctx context.Context, p StartParams) (proto.Ses
 		}
 		sess.ModelPick = carried.wire() // persisted before the node was called
 	} else if carried != nil {
-		s.keepStartPick(ctx, &sess, carried.Launcher, carried.Model, carried.Effort, true)
+		s.keepStartPick(ctx, &sess, carried.Launcher, carried.Model, carried.Effort, carried.Runtime, carried.Channel, false)
 	}
 	if _, err := s.updateSettings(ctx, func(v *Settings) error {
 		*v = s.effective(ctx, *v)
@@ -1248,8 +1250,8 @@ func (s *Service) finishAppStart(ctx context.Context, sess proto.Session, params
 			s.logf("project review: record first assistant input: %v", err)
 		}
 	}
-	if params.Purpose == "" && params.GuestTools == nil && params.Main && strings.TrimSpace(params.Runtime) == "" && strings.TrimSpace(params.Channel) == "" {
-		s.keepStartPick(ctx, &sess, params.Launcher, params.Model, params.Effort, params.Main)
+	if params.GuestTools == nil && !params.TaskExecution && sess.ModelPick == nil && params.Runtime == "" && params.Channel == "" {
+		s.reconcileStartPick(ctx, &sess, params.Launcher, params.Model, params.Effort, "", "", params.Purpose != "")
 	}
 	if report && !params.Main {
 		s.markReporter(ctx, sess.MachineID, sess.SessionID)
@@ -1791,12 +1793,12 @@ func (s *Service) sendModel(ctx context.Context, machine, sid string, p map[stri
 			return err // another agent kind can't resume this conversation: refused, not swapped on the node
 		}
 	}
+	pick, hasPick, err := s.readModelPick(ctx, machine, sid)
 	if !asked {
-		pick, ok, err := s.readModelPick(ctx, machine, sid)
 		if err != nil {
 			return err // an unreadable pick book is not permission to fall back to the default
 		}
-		if ok {
+		if hasPick {
 			if proto.IsExternalLauncher(pick.Launcher) {
 				if model, _ := p["model"].(string); picked && model != pick.Model {
 					return i18n.Err("external-adapter.scope_required") // change the persisted pick, not a message's model
@@ -1806,6 +1808,15 @@ func (s *Service) sendModel(ctx context.Context, machine, sid string, p map[stri
 			if !picked {
 				return s.sendOnPick(ctx, machine, sid, p, pick, lang)
 			}
+			if !followsSetting && pick.Launcher != "" {
+				l = pick.Launcher
+				p["launcher"] = l
+			}
+		}
+	}
+	if effort, _ := p["effort"].(string); hasPick && strings.TrimSpace(effort) == "" && pick.Effort != "" && l == pick.Launcher {
+		if model, _ := p["model"].(string); model == pick.Model {
+			p["effort"] = pick.Effort
 		}
 	}
 	if l == "" {
@@ -1890,8 +1901,19 @@ func (s *Service) sendModel(ctx context.Context, machine, sid string, p map[stri
 			return err
 		}
 	}
-	_, err := s.finishMainChatModel(ctx, machine, purpose, p, pickedLauncher)
-	return err
+	if _, err := s.finishMainChatModel(ctx, machine, purpose, p, pickedLauncher); err != nil {
+		return err
+	}
+	if model, _ := p["model"].(string); picked && model != "" {
+		used, _ := p["launcher"].(string)
+		if err := s.pickedModelRefusal(ctx, machine, used, model); err != nil {
+			return err
+		}
+	}
+	if (asked || picked) && (hasPick || s.larkAgentConversation(ctx, machine, sid)) {
+		s.keepSendPick(ctx, machine, sid, l, asked, picked, p)
+	}
+	return nil
 }
 
 // preservePermissionMode runs fn against an existing conversation's send params without letting a purpose's
@@ -1925,7 +1947,9 @@ func (s *Service) sendOnPick(ctx context.Context, machine, sid string, p map[str
 	if err := s.otherKindPick(ctx, machine, sid, pick.Launcher); err != nil {
 		return err
 	}
-	return preservePermissionMode(p, func() error { return s.applyPickFor(ctx, s.conversationModelPurpose(ctx, machine, sid), p, pick) })
+	return preservePermissionMode(p, func() error {
+		return s.applyAndCheckPickFor(ctx, machine, s.conversationModelPurpose(ctx, machine, sid), p, pick)
+	})
 }
 
 func (s *Service) conversationModelPurpose(ctx context.Context, machine, sid string) string {

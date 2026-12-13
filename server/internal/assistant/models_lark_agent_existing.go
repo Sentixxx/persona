@@ -29,6 +29,9 @@ func (s *Service) larkAgentFollowsCurrentModel(ctx context.Context, machine, sid
 	if !s.larkAgentConversation(ctx, machine, sid) {
 		return false, nil
 	}
+	if _, hasPick, err := s.readModelPick(ctx, machine, sid); err != nil || hasPick {
+		return err != nil, err
+	}
 	row, known := s.session(ctx, machine, sid)
 	if !known || !row.Assistant || row.PaneID != "" || row.IsDeleted() {
 		return false, nil

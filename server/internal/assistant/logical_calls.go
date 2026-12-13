@@ -567,7 +567,11 @@ func (s *Service) logicalSendModel(ctx context.Context, machine, session string,
 	if a.Ordinal == 1 {
 		return false, nil
 	}
-	launcher, _ := p["launcher"].(string)
+	inherited, _ := p[larkAgentInheritedModelKey].(bool)
+	askedLauncher, _ := p["launcher"].(string)
+	askedModel, _ := p["model"].(string)
+	askedModel = strings.TrimSpace(askedModel)
+	launcher := askedLauncher
 	if launcher != "" {
 		target, err := s.logicalTarget(ctx, a.MachineID, launcher)
 		if err != nil {
@@ -584,10 +588,10 @@ func (s *Service) logicalSendModel(ctx context.Context, machine, session string,
 	if launcher == "" {
 		return true, logicalRefusal(ctx, "unknown_engine")
 	}
-	if model, _ := p["model"].(string); strings.TrimSpace(model) == "" {
+	if askedModel == "" {
 		if a.Model != "" {
 			p["model"] = a.Model
-		} else if inherited, _ := p[larkAgentInheritedModelKey].(bool); !inherited && !proto.IsExternalLauncher(launcher) {
+		} else if !inherited && !proto.IsExternalLauncher(launcher) {
 			if effort, _ := p["effort"].(string); effort == "" && a.Effort != "" {
 				p["effort"] = a.Effort
 			}
@@ -599,18 +603,26 @@ func (s *Service) logicalSendModel(ctx context.Context, machine, session string,
 			if err := preservePermissionMode(p, func() error { return s.applyModel(ctx, purpose, p) }); err != nil {
 				return true, err
 			}
+			if !inherited && askedLauncher != "" {
+				s.keepSendPick(ctx, machine, session, askedLauncher, true, false, p)
+			}
 			return true, nil
 		} else {
 			p["model"] = a.Model
 		}
-	} else if err := checkModelID(model); err != nil {
+	} else if err := checkModelID(askedModel); err != nil {
 		return true, err
+	} else {
+		p["model"] = askedModel
 	}
-	if effort, _ := p["effort"].(string); effort == "" {
+	if effort, _ := p["effort"].(string); effort == "" && (askedLauncher == "" && askedModel == "" || launcher == a.Launcher && askedModel == a.Model) {
 		p["effort"] = a.Effort
 	}
 	if mode, _ := p["permission_mode"].(string); mode == "" {
 		p["permission_mode"] = a.PermissionMode
+	}
+	if err := s.finishLogicalSendPick(ctx, machine, session, a.MachineID, launcher, askedLauncher, askedModel, inherited, p); err != nil {
+		return true, err
 	}
 	return true, nil
 }
