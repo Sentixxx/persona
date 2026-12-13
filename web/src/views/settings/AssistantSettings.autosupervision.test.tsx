@@ -10,7 +10,7 @@ vi.mock("../../lib/managers", () => ({
 }));
 vi.mock("../assistant/Persona", () => ({ usePersona: () => ({ name: "Persona" }), PersonaAvatar: () => null }));
 vi.mock("./Skills", () => ({ SkillsGroup: () => null }));
-vi.mock("../../lib/store", () => ({ useStore: () => [], refreshAssistant: vi.fn() }));
+vi.mock("../../lib/store", () => ({ useStore: () => [], refreshAssistant: vi.fn(async () => {}) }));
 vi.mock("../../ui/atoms", async (original) => ({ ...await original<typeof import("../../ui/atoms")>(), toast: vi.fn() }));
 import { initI18n, t } from "../../i18n";
 import { resetManagerChoice, setRosterDefault } from "../../lib/manager-choice";
@@ -76,6 +76,32 @@ it("shows the hub's mode as one picker with three choices, with the sentence say
   stored = { ...stored, auto_supervision_mode: "outcomes" };
   await render();
   expect(picker()!.value).toBe("outcomes");
+});
+
+it("explains routine supervision without changing the saved triage choice", async () => {
+  stored = { ...stored, supervision_triage: true, auto_supervision_mode: "outcomes" };
+  await act(async () => root.render(<AssistantSettings requested="runtime" />));
+  await flush();
+  const triage = host.querySelector<HTMLButtonElement>('[data-settings-row="supervision-triage"] [role="switch"]')!;
+  const hint = document.getElementById(triage.getAttribute("aria-describedby")!)!;
+  expect(hint.textContent).toBe(t("settings-assistantsettings.supervision_routine_inactive_hint"));
+  expect(triage.getAttribute("aria-checked")).toBe("true");
+  expect(triage.disabled).toBe(false);
+  expect(writes).toEqual([]);
+});
+
+it("updates the relay prerequisite without changing the relay switch", async () => {
+  stored = { ...stored, main_background_folded: false, fold_routine_relay_replies: true };
+  await render();
+  const relay = host.querySelector<HTMLButtonElement>('[data-settings-row="relay-replies"] [role="switch"]')!;
+  const hint = document.getElementById(relay.getAttribute("aria-describedby")!)!;
+  expect(hint.textContent).toBe(t("settings-assistantsettings.relay_replies_inactive_hint"));
+  expect(relay.disabled).toBe(false);
+  expect(relay.getAttribute("aria-checked")).toBe("true");
+  await act(async () => host.querySelector<HTMLButtonElement>('[data-settings-row="background-folded"] [role="switch"]')!.click());
+  await flush();
+  expect(hint.textContent).toBe(t("settings-assistantsettings.relay_replies_footer"));
+  expect(writes).toEqual([{ main_background_folded: true }]);
 });
 
 it("saves only the mode, every way, and shows what the hub answered", async () => {

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { t } from "../../../i18n";
 import { errorText } from "../../../lib/api";
 import { navigate } from "../../../lib/router";
@@ -36,6 +36,8 @@ export function SupervisionPage({ manager, info, scopedApi, setInfo, agentsBusy,
   const [foldBusy, setFoldBusy] = useState(false);
   const [interjectBusy, setInterjectBusy] = useState(false);
   const [relayBusy, setRelayBusy] = useState(false);
+  const relayHint = useId();
+  const relayNeedsBackground = info?.main_background_folded === false;
   const [recentBusy, setRecentBusy] = useState(false);
   const [suggestBusy, setSuggestBusy] = useState(false);
 
@@ -253,8 +255,11 @@ export function SupervisionPage({ manager, info, scopedApi, setInfo, agentsBusy,
       {hasChatDisplay && (
         <Group>
           {typeof info?.fold_routine_relay_replies === "boolean" && (
-            <Row label={t("settings-assistantsettings.relay_replies")} hint={t("settings-assistantsettings.relay_replies_footer")} wrapHint anchor="relay-replies">
-              <Switch on={info.fold_routine_relay_replies} onChange={(v) => void setRelayReplies(v)} disabled={relayBusy} label={t("settings-assistantsettings.relay_replies")} />
+            <Row label={t("settings-assistantsettings.relay_replies")} wrapHint anchor="relay-replies"
+              hint={t(relayNeedsBackground ? "settings-assistantsettings.relay_replies_inactive_hint" : "settings-assistantsettings.relay_replies_footer")}
+              hintId={relayHint} muted={relayNeedsBackground}>
+              <Switch on={info.fold_routine_relay_replies} onChange={(v) => void setRelayReplies(v)} disabled={relayBusy}
+                describedBy={relayHint} label={t("settings-assistantsettings.relay_replies")} />
             </Row>
           )}
           {typeof info?.recent_task_chats === "boolean" && (

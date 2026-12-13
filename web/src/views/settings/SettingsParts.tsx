@@ -102,7 +102,7 @@ const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]):not([t
 
 /** `wrapHint`: the hint wraps onto more lines instead of being cut at one (a sentence that says what the row does).
  *  `anchor`: the row's `data-settings-row`, where a settings search result (settings/search.ts) scrolls to. */
-export function Row({ label, hint, children, onClick, mono, icon, wrapHint, wrapValue, stackOnNarrow, anchor }: { label: React.ReactNode; hint?: React.ReactNode; children?: React.ReactNode; onClick?: () => void; mono?: boolean; icon?: IconName; wrapHint?: boolean; wrapValue?: boolean; stackOnNarrow?: boolean; anchor?: string }) {
+export function Row({ label, hint, hintId, muted, children, onClick, mono, icon, wrapHint, wrapValue, stackOnNarrow, anchor }: { label: React.ReactNode; hint?: React.ReactNode; hintId?: string; muted?: boolean; children?: React.ReactNode; onClick?: () => void; mono?: boolean; icon?: IconName; wrapHint?: boolean; wrapValue?: boolean; stackOnNarrow?: boolean; anchor?: string }) {
   const body = (
     <>
       {icon && (
@@ -111,8 +111,8 @@ export function Row({ label, hint, children, onClick, mono, icon, wrapHint, wrap
         </span>
       )}
       <div className="min-w-0 flex-1">
-        <div className="truncate text-[13px] text-ink">{label}</div>
-        {hint && <div data-row-hint="" className={cx("mt-0.5 text-[11.5px] text-ink-3", wrapHint ? "whitespace-normal leading-snug" : "truncate")}>{hint}</div>}
+        <div className={cx("truncate text-[13px]", muted ? "text-ink-2" : "text-ink")}>{label}</div>
+        {hint && <div id={hintId} data-row-hint="" className={cx("mt-0.5 text-[11.5px] text-ink-3", wrapHint ? "whitespace-normal break-words leading-snug" : "truncate")}>{hint}</div>}
       </div>
       {children !== undefined && <div className={cx("flex min-w-0 items-center gap-2 text-[12.5px] text-ink-2", wrapValue ? "max-w-1/2 shrink break-all" : "shrink-0", stackOnNarrow && "max-sm:w-full", mono && "font-mono")}>{children}</div>}
       {onClick && <Icon name="chevronRight" size={12} stroke={2} className="shrink-0 text-ink-3" />}

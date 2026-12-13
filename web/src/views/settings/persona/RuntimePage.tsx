@@ -1,4 +1,4 @@
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useEffect, useId, useState } from "react";
 import { t } from "../../../i18n";
 import { errorText } from "../../../lib/api";
 import { lazyPage } from "../../../lib/lazy-page";
@@ -11,7 +11,7 @@ import { AgentAutoNaming, supportsAgentAutoNaming } from "../AgentAutoNaming";
 import { CacheKeepaliveSettings, type CacheKeepaliveState } from "../CacheKeepaliveSettings";
 import { Group, Row, settingsInputClass, Switch } from "../SettingsParts";
 import { TaskTrust } from "../TaskTrust";
-import { MAX_ARCHIVE_DAYS, MAX_IDLE_HOURS, type AgentsPatch, type AssistantState, type ScopedApi } from "./types";
+import { MAX_ARCHIVE_DAYS, MAX_IDLE_HOURS, supervisionModeOf, type AgentsPatch, type AssistantState, type ScopedApi } from "./types";
 
 const WorkspaceNaming = lazyPage(() => import("../../../ui/WorkspaceNaming").then((m) => m.WorkspaceNamingSettingsGroup));
 
@@ -30,6 +30,9 @@ export function RuntimePage({ manager, owner, info, scopedApi, setInfo, agentsBu
   const [execution, setExecution] = useState<MainExecution | null>(null);
   const [workspaceBusy, setWorkspaceBusy] = useState(false);
   const [supervisionTriageBusy, setSupervisionTriageBusy] = useState(false);
+  const triageHint = useId();
+  const mode = supervisionModeOf(info);
+  const routineMessagesOff = mode !== undefined && mode !== "all";
   const [interactiveBusy, setInteractiveBusy] = useState(false);
 
   useEffect(() => {
@@ -125,8 +128,11 @@ export function RuntimePage({ manager, owner, info, scopedApi, setInfo, agentsBu
             />
           )}
           {typeof info.supervision_triage === "boolean" && (
-            <Row label={t("settings-assistantsettings.supervision_triage")} hint={t("settings-assistantsettings.supervision_triage_hint")} wrapHint anchor="supervision-triage">
-              <Switch on={info.supervision_triage} onChange={(v) => void setSupervisionTriage(v)} disabled={info.manager !== manager || supervisionTriageBusy} label={t("settings-assistantsettings.supervision_triage")} />
+            <Row label={t("settings-assistantsettings.supervision_triage")} wrapHint anchor="supervision-triage"
+              hint={t(routineMessagesOff ? "settings-assistantsettings.supervision_routine_inactive_hint" : "settings-assistantsettings.supervision_triage_hint")}
+              hintId={triageHint} muted={routineMessagesOff}>
+              <Switch on={info.supervision_triage} onChange={(v) => void setSupervisionTriage(v)} disabled={info.manager !== manager || supervisionTriageBusy}
+                describedBy={triageHint} label={t("settings-assistantsettings.supervision_triage")} />
             </Row>
           )}
           {typeof info.agent_tasks === "boolean" && (

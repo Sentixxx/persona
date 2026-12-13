@@ -12,7 +12,7 @@ vi.mock("../../lib/managers", () => ({
 vi.mock("../assistant/Persona", () => ({ usePersona: () => ({ name: "Persona" }), PersonaAvatar: () => null }));
 vi.mock("./Skills", () => ({ SkillsGroup: () => null }));
 vi.mock("../../lib/store", () => ({ useStore: () => [], refreshAssistant: vi.fn() }));
-import { initI18n } from "../../i18n";
+import { initI18n, t } from "../../i18n";
 import { resetManagerChoice, setRosterDefault } from "../../lib/manager-choice";
 import { AssistantSettings } from "./AssistantSettings";
 
@@ -68,8 +68,12 @@ describe("Settings › Assistant › Exact approval replies", () => {
     expect(persistent.getAttribute("aria-checked")).toBe("false");
     expect(phrases().value).toBe("发\n同意");
     expect(host.textContent).toContain("never creates an Always rule");
+    const hint = document.getElementById(phrases().getAttribute("aria-describedby")!)!;
+    expect(hint.textContent).toContain(t("settings-assistantsettings.owner_approval_phrases_inactive_hint"));
+    expect(phrases().disabled).toBe(false);
 
     await act(async () => { approval.click(); }); await flush();
+    expect(hint.textContent).toBe(t("settings-assistantsettings.owner_approval_phrases_hint"));
     await act(async () => { persistent.click(); }); await flush();
     await act(async () => { approval.click(); }); await flush();
     expect(puts).toEqual([

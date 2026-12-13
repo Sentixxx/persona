@@ -153,14 +153,14 @@ export function SecurityPage({ manager, info, scopedApi, setInfo }: SecurityPage
           <Row label={t("settings-assistantsettings.owner_approval_persistent")} hint={t("settings-assistantsettings.owner_approval_persistent_hint")} wrapHint>
             <Switch on={info.persistent_owner_action_cards} onChange={(v) => void setOwnerApproval("persistent_owner_action_cards", v)} disabled={ownerApprovalBusy} label={t("settings-assistantsettings.owner_approval_persistent")} />
           </Row>
-          <OwnerApprovalPhrasesField value={info.owner_reply_approval_phrases} disabled={ownerApprovalBusy} onSave={setOwnerApprovalPhrases} />
+          <OwnerApprovalPhrasesField value={info.owner_reply_approval_phrases} disabled={ownerApprovalBusy} muted={!info.owner_reply_approval} onSave={setOwnerApprovalPhrases} />
         </Group>
       )}
     </>
   );
 }
 
-function OwnerApprovalPhrasesField({ value, disabled, onSave }: { value: string[]; disabled: boolean; onSave: (phrases: string[]) => Promise<void> }) {
+function OwnerApprovalPhrasesField({ value, disabled, muted, onSave }: { value: string[]; disabled: boolean; muted: boolean; onSave: (phrases: string[]) => Promise<void> }) {
   const [draft, setDraft] = useState(value.join("\n"));
   const [saving, setSaving] = useState(false);
   useEffect(() => { if (!saving) setDraft(value.join("\n")); }, [value, saving]);
@@ -172,9 +172,10 @@ function OwnerApprovalPhrasesField({ value, disabled, onSave }: { value: string[
   };
   return (
     <div className="px-4 py-3">
-      <label className="mb-2 block text-meta font-medium text-ink" htmlFor="owner-approval-phrases">{t("settings-assistantsettings.owner_approval_phrases")}</label>
+      <label className={cx("mb-2 block text-meta font-medium", muted ? "text-ink-2" : "text-ink")} htmlFor="owner-approval-phrases">{t("settings-assistantsettings.owner_approval_phrases")}</label>
       <textarea
         id="owner-approval-phrases"
+        aria-describedby="owner-approval-phrases-hint"
         aria-label={t("settings-assistantsettings.owner_approval_phrases")}
         className={cx(textareaClass, "min-h-24 font-mono")}
         value={draft}
@@ -182,7 +183,10 @@ function OwnerApprovalPhrasesField({ value, disabled, onSave }: { value: string[
         onChange={(e) => setDraft(e.target.value)}
       />
       <div className="mt-2 flex items-center gap-3">
-        <p className="min-w-0 flex-1 text-label leading-relaxed text-ink-3">{t("settings-assistantsettings.owner_approval_phrases_hint")}</p>
+        <p id="owner-approval-phrases-hint" className="min-w-0 flex-1 text-label leading-relaxed text-ink-3">
+          {muted && <span className="block text-ink-2">{t("settings-assistantsettings.owner_approval_phrases_inactive_hint")}</span>}
+          {t("settings-assistantsettings.owner_approval_phrases_hint")}
+        </p>
         <Button disabled={disabled || saving || !changed || phrases.length === 0} onClick={() => void save()}>{t("settings-assistantsettings.owner_approval_save_phrases")}</Button>
       </div>
     </div>
