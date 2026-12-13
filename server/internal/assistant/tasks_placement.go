@@ -694,9 +694,9 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 		}
 	}
 	params["cwd"], params["prompt"], params["tab_name"] = t.Cwd, prompt, localTabName(t.Title)
-	if t.WaitInputID != "" {
-		params["client_msg_id"] = t.WaitInputID
-	}
+	// The first prompt goes through Persona's route with a source, as an A2A start's: never the owner typing (#26538).
+	startID := "task-start:" + newStartSessionID()
+	params["client_msg_id"], params["message_source"] = cmp.Or(t.WaitInputID, startID), &proto.MessageSource{Kind: proto.SourceConversation}
 	if w := t.WorkspaceResolved; w != nil && w.WorkspaceID != "" {
 		params["workspace_id"] = w.WorkspaceID
 		if w.Created || w.Reused {
@@ -764,9 +764,6 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 	// The real ACP id comes back first; only a Companion that actually answers Starting is activated after the link.
 	if companionTarget && (t.Role == roleLeader || t.Parent != "") && (deferredText != "" || len(deferredImages) > 0) {
 		params["defer_mcp"] = true
-		if id, _ := params["client_msg_id"].(string); id == "" {
-			params["client_msg_id"] = newStartSessionID() // the post-link send has the same once-only identity as an immediate start
-		}
 	}
 	noteDeferredStart := func(session proto.Session) {
 		if params["defer_mcp"] != true || !session.Starting {

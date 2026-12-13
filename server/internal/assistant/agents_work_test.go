@@ -80,7 +80,7 @@ func (f *fakeHub) sentToAgents() []string {
 	defer f.mu.Unlock()
 	var out []string
 	for _, p := range f.agentSent {
-		out = append(out, p["session_id"].(string)+": "+p["text"].(string))
+		out = append(out, p["session_id"].(string)+": "+agentWords(p))
 	}
 	return out
 }

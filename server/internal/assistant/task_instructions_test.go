@@ -1,6 +1,7 @@
 package assistant
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -15,6 +16,9 @@ func TestTaskAssignmentAndFrameworkInstructions(t *testing.T) {
 	instructions, _ := startsOf(f)[0]["task_instructions"].(string)
 	if !strings.HasPrefix(prompt, "Inspect the regression") || strings.Contains(prompt, "<closeout") || instructions == "" || strings.Contains(instructions, "<closeout status=") {
 		t.Fatalf("assignment=%q instructions=%q", prompt, instructions)
+	}
+	if start := startsOf(f)[0]; !strings.HasPrefix(fmt.Sprint(start["client_msg_id"]), "task-start:") || fmt.Sprint(start["message_source"]) != "map[kind:conversation]" {
+		t.Fatalf("the first prompt goes through Persona's route with its source (#26538): %v", start)
 	}
 	t.Logf("assignment_bytes=%d framework_bytes=%d", len(prompt), len(instructions))
 }

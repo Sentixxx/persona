@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"strings"
 	"testing"
@@ -68,8 +69,9 @@ func TestAgentSendUncertainResume(t *testing.T) {
 	}
 }
 
-// startCalls are the session.start params the nodes were asked for.
-func startCalls(f *fakeHub) []map[string]any {
+// startCalls are the session.start params the nodes were asked for. A resume's or a task's own route id and source
+// (#26538) are left out unless routes is set.
+func startCalls(f *fakeHub, routes ...bool) []map[string]any {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	var out []map[string]any
@@ -79,6 +81,12 @@ func startCalls(f *fakeHub) []map[string]any {
 		}
 		var p map[string]any
 		_ = json.Unmarshal(c.Params, &p)
+		if id, _ := p["client_msg_id"].(string); len(routes) == 0 && (strings.HasPrefix(id, "agent-resume:") || strings.HasPrefix(id, "task-start:")) {
+			delete(p, "client_msg_id")
+		}
+		if src, ok := p["message_source"].(map[string]any); len(routes) == 0 && (p["message_source"] == nil || ok && src["title"] == nil) {
+			delete(p, "message_source")
+		}
 		out = append(out, p)
 	}
 	return out
@@ -139,6 +147,9 @@ func TestAssistantResumesAStoppedAgentOnATask(t *testing.T) {
 	starts := startCalls(f)
 	if len(starts) != 1 || !maps.Equal(starts[0], map[string]any{"resume_session_id": "stop0001", "prompt": "根因清楚了，接着修", "resume_automatic": true}) {
 		t.Fatalf("session.start: %v", starts)
+	}
+	if raw := startCalls(f, true)[0]; !strings.HasPrefix(fmt.Sprint(raw["client_msg_id"]), "agent-resume:") || fmt.Sprint(raw["message_source"]) != "map[conversation_id:conv1 kind:conversation]" {
+		t.Fatalf("the resume's text goes through Persona's route with its source (#26538): %v", raw)
 	}
 	if sent := sentToAgent(f); len(sent) != 0 {
 		t.Fatalf("session.send: %q", sent)
