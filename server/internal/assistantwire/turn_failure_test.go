@@ -12,6 +12,15 @@ func TestSealedCompactionIsAFailedTurnNotAnAnswer(t *testing.T) {
 	}
 }
 
+func TestVerificationRequiredIsAuthUserError(t *testing.T) {
+	if !AuthErrorText("Verification Required") || !ErrorOnlyText("⚠ Verification Required") {
+		t.Fatal("Verification Required should classify as auth user error")
+	}
+	if AuthErrorText("ordinary answer") {
+		t.Fatal("ordinary prose classified as auth error")
+	}
+}
+
 func TestAgyQuotaReachedIsAFailedTurnNotAnAnswer(t *testing.T) {
 	for _, tc := range []struct {
 		text string
