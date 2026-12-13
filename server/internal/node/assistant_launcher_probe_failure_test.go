@@ -16,10 +16,12 @@ import (
 
 func TestAssistantLauncherProbeFailureClosesStart(t *testing.T) {
 	t.Setenv("SHELL", "/bin/zsh")
-	for _, tc := range []struct{ name, body, cause string }{
-		{"exit", "return 23", "exit status 23"},
-		{"timeout", "sleep 30", "context deadline exceeded"},
-		{"unseen", "return 0", ""},
+	for _, tc := range []struct{ name, rc, cause string }{
+		{"exit", "function probe_failure { return 23; }", "exit status 23"},
+		{"exit 127", "function probe_failure { return 127; }", "exit status 127"},
+		{"timeout", "function probe_failure { sleep 30; }", "context deadline exceeded"},
+		{"unseen", "function probe_failure { return 0; }", ""},
+		{"undefined", "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := cliTest(t)
@@ -30,7 +32,7 @@ func TestAssistantLauncherProbeFailureClosesStart(t *testing.T) {
 				launcherProbeTimeout = 100 * time.Millisecond
 			}
 			t.Cleanup(func() { launcherProbeTimeout = old })
-			writeFile(t, filepath.Join(n.home, ".zshrc"), "function probe_failure { "+tc.body+"; }\n")
+			writeFile(t, filepath.Join(n.home, ".zshrc"), tc.rc+"\n")
 			settleFile(t, filepath.Join(n.home, ".zshrc"))
 			refused := func(err error) {
 				t.Helper()
