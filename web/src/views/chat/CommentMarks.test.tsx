@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { anchorOf, jumpToComment } from "../../lib/comment-marks";
 import { textQuote } from "../../lib/comments";
-import { addQuote, removeQuote, setQuotes, storedQuotes } from "../../lib/drafts";
+import { addQuote, getQuotes, removeQuote, setQuotes, storedQuotes } from "../../lib/drafts";
 import { ChatActionsContext, type ChatActions } from "./chat-actions";
 import { preloadCommentBar } from "./CommentBarOverlay";
 import { CommentMarks } from "./CommentMarks";
@@ -61,6 +61,7 @@ function ChatPane({
   draftKey,
   itemId,
   text,
+  quoted,
   version,
   hidden,
   jump,
@@ -70,6 +71,7 @@ function ChatPane({
   draftKey: string;
   itemId: string;
   text: string;
+  quoted?: boolean;
   version?: string;
   hidden?: boolean;
   jump?: (words: Range, topOffset: number) => void;
@@ -90,7 +92,7 @@ function ChatPane({
       <div ref={scroller} style={{ position: "relative" }}>
         <div>
           {hidden ? <div data-segment-placeholder /> : <div data-items={itemId} data-reply-translation={version === "original" ? undefined : version}>
-            <p>{text}</p>
+            {quoted ? <blockquote><p>{text}</p></blockquote> : <p>{text}</p>}
           </div>}
         </div>
         <CommentMarks scroller={scroller} jump={jump} visitMessage={visitMessage ?? visit} />
@@ -199,6 +201,73 @@ afterEach(() => {
   Range.prototype.getClientRects = origGetClientRects;
   Element.prototype.scrollTo = origScrollTo;
   document.body.innerHTML = "";
+});
+
+describe("highlighting a quote while writing a comment", () => {
+  afterEach(() => {
+    document.getSelection()?.removeAllRanges();
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    { mode: "native", action: "save" },
+    { mode: "native", action: "cancel" },
+    { mode: "fallback", action: "save" },
+    { mode: "fallback", action: "cancel" },
+  ])("keeps the passage visible until $action with $mode highlighting", async ({ mode, action }) => {
+    await preloadCommentBar();
+    if (mode === "fallback") Reflect.deleteProperty(globalThis, "Highlight");
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query === "(any-pointer: fine)", media: query, addEventListener() {}, removeEventListener() {},
+    }));
+    const draftKey = `test-quote-${mode}-${action}`;
+    usedKeys.push(draftKey);
+    const { host } = mountPane(<ChatPane draftKey={draftKey} itemId="reply#0" text="Read this exact passage." quoted />);
+    host.firstElementChild!.getBoundingClientRect = () => new DOMRect(0, 0, 600, 500);
+    const node = host.querySelector("blockquote p")!.firstChild!;
+    const range = document.createRange();
+    range.setStart(node, 5);
+    range.setEnd(node, 15);
+    await act(async () => {
+      const selection = document.getSelection()!;
+      selection.removeAllRanges();
+      selection.addRange(range);
+      document.dispatchEvent(new Event("selectionchange"));
+      await new Promise(requestAnimationFrame);
+    });
+    const field = document.querySelector<HTMLTextAreaElement>("[data-comment-bar] textarea")!;
+    act(() => field.focus());
+    await act(async () => {
+      document.getSelection()!.removeAllRanges();
+      document.dispatchEvent(new Event("selectionchange"));
+      const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+      setValue.call(field, "Remember this");
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+      await new Promise(requestAnimationFrame);
+    });
+    const draftRect = () => host.querySelector("[data-comment-draft] [data-comment-rect]");
+    expect(document.activeElement).toBe(field);
+    expect(document.getSelection()!.isCollapsed).toBe(true);
+    expect(host.querySelector("[data-comment-pin]")).toBeNull();
+    if (mode === "native") expect(highlightTexts("persona-comment-flash")).toEqual(["this exact"]);
+    else expect(draftRect()?.getAttribute("style")).toContain("border-bottom");
+    await act(async () => {
+      if (action === "save") document.querySelector<HTMLButtonElement>("[data-comment-save]")!.click();
+      else field.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    expect(document.querySelector("[data-comment-bar]")).toBeNull();
+    expect(highlightTexts("persona-comment-flash")).toEqual([]);
+    expect(draftRect()).toBeNull();
+    if (action === "save") {
+      expect(getQuotes(draftKey).list[0]).toMatchObject({ text: "this exact", comment: { body: "Remember this" } });
+      expect(host.querySelector('[data-comment-pin="1"]')).not.toBeNull();
+      if (mode === "native") expect(highlightTexts("persona-comment")).toEqual(["this exact"]);
+      else expect(host.querySelector("[data-comment-mark] [data-comment-rect]")).not.toBeNull();
+    } else {
+      expect(getQuotes(draftKey).list).toEqual([]);
+      expect(host.querySelector("[data-comment-marks]")).toBeNull();
+    }
+  });
 });
 
 describe("CommentMarks multi-instance CSS.highlights coordination", () => {
@@ -424,7 +493,7 @@ describe("CommentMarks multi-instance CSS.highlights coordination", () => {
     const entry = mountPane(<ChatPane draftKey={key} itemId="m1" text="Fallback overlay words." />);
     const mark = entry.host.querySelector('[data-comment-mark="1"]');
     expect(mark).not.toBeNull();
-    expect(mark!.querySelectorAll("span.bg-accent\\/20").length).toBeGreaterThan(0);
+    expect(mark!.querySelector("[data-comment-rect]")).not.toBeNull();
   });
 
   it("survives React StrictMode double-mount and cleans up on unmount", () => {
