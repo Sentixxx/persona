@@ -58,6 +58,9 @@ const (
 	InventoryMost = 2000
 	// WindowsMost caps the windows of one account.
 	WindowsMost = 32
+	// ModelAvailabilityMost caps the per-model answers of one account. A longer list is ignored as unreported: a
+	// truncated roster must not prove that the requested model is absent.
+	ModelAvailabilityMost = 128
 	// Timeout bounds one request; a whole fetch is bounded by the caller's context.
 	Timeout = 15 * time.Second
 )

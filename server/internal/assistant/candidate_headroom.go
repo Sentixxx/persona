@@ -308,6 +308,7 @@ func (s *Service) candidateHeadroomAt(ctx context.Context, accounts []proto.Usag
 
 // candidateHeadroomAtFor is candidateHeadroomAt under policy.
 func (s *Service) candidateHeadroomAtFor(ctx context.Context, accounts []proto.UsageAccount, machine, launcher, model string, now time.Time, policy string) candidateHeadroom {
+	requestedModel := model
 	pool, pooled := s.gatewayPoolFor(ctx, machine, launcher)
 	var provider string
 	customGateway := false
@@ -334,7 +335,7 @@ func (s *Service) candidateHeadroomAtFor(ctx context.Context, accounts []proto.U
 		return h
 	}
 	if pooled {
-		return inventoryHeadroom(s.devs.UsageGatewayAccounts(), pool, now)
+		return inventoryHeadroom(s.devs.UsageGatewayAccounts(), pool, requestedModel, now)
 	}
 	if !customGateway {
 		return h
@@ -615,8 +616,11 @@ var noReadingHeadroom = paceShort.start * (1 - paceShort.reserve)
 // inventoryHeadroom is a gateway pool's headroom from its account list when its accounts carry no window numbers.
 // Pure. Each fresh, enabled account of the pool's provider counts noReadingHeadroom when the gateway can schedule it
 // now, and nothing when it cannot (cooling down, exhausted), recovering at its cooldown end or nearest window reset.
-// Unknown when the pool has no such account or every one is stale.
-func inventoryHeadroom(inv proto.GatewayAccounts, pool GatewayQuotaPool, now time.Time) candidateHeadroom {
+// When model is non-empty and an account reports ModelAvailability, only a matching answer that selects the model can
+// contribute; no matching answer, unknown and unsupported are known unavailable. Accounts without model answers keep
+// the account-level behavior, so an older gateway's inventory is unchanged. Unknown when the pool has no such account
+// or every one is stale.
+func inventoryHeadroom(inv proto.GatewayAccounts, pool GatewayQuotaPool, model string, now time.Time) candidateHeadroom {
 	var out candidateHeadroom
 	matched, stale := 0, 0
 	var recovers *time.Time
@@ -629,9 +633,30 @@ func inventoryHeadroom(inv proto.GatewayAccounts, pool GatewayQuotaPool, now tim
 			stale++
 			continue
 		}
+		cooling := a.CooldownUntil != nil && a.CooldownUntil.After(now)
+		if model != "" && len(a.ModelAvailability) > 0 {
+			answer, found := gatewayModelAnswer(a, model)
+			if found && answer.Stale {
+				stale++
+				continue
+			}
+			out.Known = true
+			out.Accounts++
+			if found && a.Schedulable && !cooling && gatewayModelSelectableNow(answer, now) {
+				out.H += noReadingHeadroom
+				continue
+			}
+			var at *time.Time
+			if found {
+				at = inventoryModelRecovery(a, answer, model, cooling, now)
+			}
+			if at != nil && (recovers == nil || at.Before(*recovers)) {
+				recovers = at
+			}
+			continue
+		}
 		out.Known = true
 		out.Accounts++
-		cooling := a.CooldownUntil != nil && a.CooldownUntil.After(now)
 		if a.Schedulable && !cooling {
 			out.H += noReadingHeadroom
 			continue
@@ -647,6 +672,114 @@ func inventoryHeadroom(inv proto.GatewayAccounts, pool GatewayQuotaPool, now tim
 		out.RecoversAt = recovers
 	}
 	return out
+}
+
+// gatewayModelAnswer is the account's answer for model, matching the id itself or a public alias the gateway reported.
+// No base-name/effort inference is made without such an alias.
+func gatewayModelAnswer(a proto.GatewayAccount, model string) (proto.GatewayModelAvailability, bool) {
+	for _, answer := range a.ModelAvailability {
+		if proto.SameLauncherModel(answer.Model, model) {
+			return answer, true
+		}
+		for _, public := range answer.PublicModels {
+			if proto.SameLauncherModel(public, model) {
+				return answer, true
+			}
+		}
+	}
+	return proto.GatewayModelAvailability{}, false
+}
+
+// gatewayModelSelectableNow is whether a model answer lets work through now. Explicit yes/available answers are
+// authoritative; a support-only entry (no selectable, state or capability answer) leaves readiness to the account's
+// scheduling and cooldown fields. An explicit unknown, no, unsupported or other blocking state never counts.
+func gatewayModelSelectableNow(m proto.GatewayModelAvailability, now time.Time) bool {
+	if m.CooldownUntil.After(now) || m.AvailableAt.After(now) {
+		return false
+	}
+	switch m.Selectable {
+	case "", "yes":
+	default: // no, unknown or an unrecognized value
+		return false
+	}
+	switch m.State {
+	case "", "available":
+	default:
+		return false
+	}
+	switch m.Capability {
+	case "unsupported":
+		return false
+	case "unknown":
+		return m.Selectable == "yes" || m.State == "available"
+	default: // "" (not reported) or supported
+		return true
+	}
+}
+
+// inventoryModelRecovery is when a blocked model answer may take work again: the account or model cooldown and the
+// model's available_at, then an applicable quota-window reset only for a temporary quota hold. An unsupported or
+// unknown model does not inherit another model's reset clock.
+func inventoryModelRecovery(a proto.GatewayAccount, m proto.GatewayModelAvailability, model string, cooling bool, now time.Time) *time.Time {
+	var soonest *time.Time
+	add := func(at time.Time) {
+		if !at.After(now) || soonest != nil && !at.Before(*soonest) {
+			return
+		}
+		t := at
+		soonest = &t
+	}
+	if cooling && modelRecoveryPlausible(m) {
+		add(*a.CooldownUntil)
+	}
+	add(m.CooldownUntil)
+	add(m.AvailableAt)
+	if soonest != nil || !modelQuotaHold(m) || !modelRecoveryPlausible(m) {
+		return soonest
+	}
+	for _, w := range a.Windows {
+		if w.ResetsAt != nil && gatewayWindowAppliesToModel(w, model) {
+			add(*w.ResetsAt)
+		}
+	}
+	return soonest
+}
+
+// modelRecoveryPlausible is false when the answer says the model is unsupported or its selectability is unknown:
+// an account-level cooldown or quota reset does not make that answer true again. An explicit model available_at is
+// still honored by the caller.
+func modelRecoveryPlausible(m proto.GatewayModelAvailability) bool {
+	if m.Capability == "unsupported" || m.State == "unsupported" || m.State == "unknown" || m.Selectable == "unknown" {
+		return false
+	}
+	return true
+}
+
+func modelQuotaHold(m proto.GatewayModelAvailability) bool {
+	switch m.State {
+	case "cooldown", "exhausted", "restricted":
+		return true
+	}
+	switch m.Reason {
+	case "upstream_quota", "five_hour", "weekly", "rate_limited", "account_hold", "quota_gate":
+		return true
+	}
+	return false
+}
+
+// gatewayWindowAppliesToModel is the inventory-window counterpart of accountWindowForModel: account-scoped windows
+// always apply; a model-scoped window applies only when it names the requested model. An unnamed model window cannot
+// be attributed and is left out rather than borrowed from another model.
+func gatewayWindowAppliesToModel(w proto.GatewayWindow, model string) bool {
+	switch strings.ToLower(strings.TrimSpace(w.Scope)) {
+	case "", "account":
+		return true
+	case "model":
+		name := strings.TrimSpace(w.ScopedModel)
+		return name != "" && windowForModel(proto.UsageWindow{Model: name}, model)
+	default:
+		return false
+	}
 }
 
 // inventoryRecovery is when an account the gateway cannot schedule may take work again: its cooldown end, else its
