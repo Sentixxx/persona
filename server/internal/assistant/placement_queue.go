@@ -404,6 +404,32 @@ func placementArg(args i18n.Args, key, fallback string) string {
 	return fallback
 }
 
+func scopedPlacementHit(hit placementHit) placementHit {
+	if hit.Key != "assistant-tasks.admission_procs" {
+		return hit
+	}
+	if limit := placementArg(hit.Args, "limit", ""); limit != "" {
+		return placementHit{"assistant-tasks.admission_procs_scoped", i18n.Args{"limit": limit}}
+	}
+	return placementHit{Key: "assistant-tasks.admission_procs_scoped_no_limit"}
+}
+
+func scopedPlacementError(lang i18n.Lang, err error) error {
+	var refusal *placementHTTPError
+	var denied *admissionDeniedError
+	if !errors.As(err, &refusal) || !errors.As(err, &denied) || denied.reason == nil {
+		return err
+	}
+	hit := scopedPlacementHit(placementHit{denied.reason.Key, denied.reason.Args})
+	if hit.Key == denied.reason.Key {
+		return err
+	}
+	args := denied.msg.Args
+	return &placementHTTPError{status: refusal.status, code: refusal.code, err: admissionMessage(denied.msg.Key, i18n.Args{
+		"machine": args["machine"], "reason": i18n.T(lang, hit.Key, hit.Args), "recommend": args["recommend"],
+	})}
+}
+
 func placementHitText(lang i18n.Lang, h placementHit) string {
 	if strings.HasPrefix(h.Key, "assistant-tasks.") {
 		return strings.TrimRightFunc(i18n.T(lang, h.Key, h.Args), func(r rune) bool {
@@ -460,7 +486,7 @@ func (s *Service) placementLocalizedErr(ctx context.Context, err error) string {
 	return err.Error()
 }
 
-func (s *Service) placementNoMatchReason(ctx context.Context, pl *placement) string {
+func (s *Service) placementNoMatchReason(ctx context.Context, pl *placement, scoped bool) string {
 	lang := s.lang(ctx)
 	if pl == nil || len(pl.Candidates) == 0 {
 		return i18n.T(lang, "assistant-tasks.placement_no_match")
@@ -477,6 +503,9 @@ func (s *Service) placementNoMatchReason(ctx context.Context, pl *placement) str
 		hits := make([]string, 0, len(c.Hits))
 		onlyOffline := true
 		for _, h := range c.Hits {
+			if scoped {
+				h = scopedPlacementHit(h)
+			}
 			if h.Key != "offline" {
 				onlyOffline = false
 			}
@@ -847,7 +876,7 @@ func (s *Service) runPlacementFallback(ctx context.Context, p *TaskPlan, idx int
 			failReason = clip(oneLine(s.placementLocalizedErr(ctx, err)), placementMaxReasonRunes)
 		}
 	} else {
-		failReason = s.placementNoMatchReason(ctx, pl)
+		failReason = s.placementNoMatchReason(ctx, pl, false)
 	}
 
 	retryAt := now.Add(pendingPlacementRetryInterval)
@@ -1483,6 +1512,9 @@ func (s *Service) placementRoutes() {
 					fallbackAt = pw.FallbackAt
 				}
 				lastReason = pw.LastReason
+				if fromExt && lastReason != "" && pw.DeferUntil.IsZero() {
+					lastReason = s.placementNoMatchReason(ctx, item.pt.Placement, true)
+				}
 			}
 			var constraints *assistantwire.PlacementConstraints
 			if item.pt.PlacementConstraints != nil {
@@ -1608,6 +1640,9 @@ func (s *Service) placementRoutes() {
 		}
 		res, err := s.assignPendingPlacement(ctx, p.ID, p.Conversation, idx, pt, in.Machine, in.Version, placementReasonExtension, auditReason, nil)
 		if err != nil {
+			if fromExt {
+				err = scopedPlacementError(s.lang(ctx), err)
+			}
 			writePlacementErr(w, err)
 			return
 		}

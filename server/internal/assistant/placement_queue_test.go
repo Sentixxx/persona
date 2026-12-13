@@ -422,6 +422,22 @@ func TestPlacementPendingEndpointLeasePrivacyAndEvents(t *testing.T) {
 	}
 }
 
+func TestScopedPlacementProcessLimit(t *testing.T) {
+	for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
+		raw := placementHit{"assistant-tasks.admission_procs", i18n.Args{"count": 41786, "limit": 20}}
+		scoped := scopedPlacementHit(raw)
+		if len(scoped.Args) != 1 || scoped.Args["limit"] != "20" || !strings.Contains(placementHitText(lang, scoped), "20") ||
+			strings.Contains(placementHitText(lang, scoped), "41786") || !strings.Contains(placementHitText(lang, raw), "41786") {
+			t.Fatalf("%s: scoped %+v, original %+v", lang, scoped, raw)
+		}
+		delete(raw.Args, "limit")
+		scoped = scopedPlacementHit(raw)
+		if scoped.Args != nil || scoped.Key != "assistant-tasks.admission_procs_scoped_no_limit" || strings.ContainsAny(placementHitText(lang, scoped), "{41786") {
+			t.Fatalf("%s: missing limit: %+v", lang, scoped)
+		}
+	}
+}
+
 func TestPlacementAssignEnforcesHardConstraintsAdmissionAndCAS(t *testing.T) {
 	e := newPlacementTestEnv(t)
 	ctx := context.Background()
@@ -469,6 +485,15 @@ func TestPlacementAssignEnforcesHardConstraintsAdmissionAndCAS(t *testing.T) {
 	rec = e.doReq(http.MethodPost, "/api/v1/assistant/placement/"+todoID+"/assign", roleExtension, "sched-ext", `{"machine":"linux-heavy","reason":"try overloaded","version":1}`)
 	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "admission_refused") {
 		t.Fatalf("overloaded assign = %d %s, want 422 admission_refused", rec.Code, rec.Body.String())
+	}
+
+	e.d.samples["linux-heavy"] = admissionSample(0.5, 32<<30, 8<<30, 41786)
+	for _, role := range []string{roleFull, roleExtension} {
+		rec = e.doReq(http.MethodPost, "/api/v1/assistant/placement/"+todoID+"/assign", role, "sched-ext", `{"machine":"linux-heavy","version":1}`)
+		if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "admission_refused") ||
+			strings.Contains(rec.Body.String(), "41786") != (role == roleFull) {
+			t.Fatalf("%s process cap = %d %s", role, rec.Code, rec.Body.String())
+		}
 	}
 
 	// 4. Failing launcher on target machine returns 422 launcher_unavailable.
@@ -991,6 +1016,19 @@ func TestPlacementDiagnosticReasonAndGiveUpLogNameGateAndNumbers(t *testing.T) {
 		for _, want := range []string{"Linux Idle", "99.0", "8", "Linux Heavy", "40", "Hub", "require_hub=false"} {
 			if !strings.Contains(p.Tasks[0].Queue.Reason, want) {
 				t.Errorf("queue reason missing %q: %s", want, p.Tasks[0].Queue.Reason)
+			}
+		}
+		for _, role := range []string{roleFull, roleExtension} {
+			rec := e.doReq(http.MethodGet, "/api/v1/assistant/placement/pending", role, "sched-ext", "")
+			var pending struct {
+				Tasks []assistantwire.PlacementPendingTask `json:"tasks"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &pending); err != nil || len(pending.Tasks) != 1 {
+				t.Fatalf("%s pending: %s, %v", role, rec.Body.String(), err)
+			}
+			reason := pending.Tasks[0].LastReason
+			if !strings.Contains(reason, "99.0") || !strings.Contains(reason, "Linux Heavy") || strings.Contains(reason, "40") != (role == roleFull) {
+				t.Fatalf("%s pending reason: %s", role, reason)
 			}
 		}
 
