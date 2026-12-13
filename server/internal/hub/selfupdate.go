@@ -883,7 +883,7 @@ func (u *updater) viewIn(l i18n.Lang) updateView {
 	} else {
 		v.Source = u.settings.Source
 		if u.betaLocked() {
-			selected, err := u.releaseSource()
+			selected, err := u.releaseSourceLocked()
 			if err == nil {
 				v.UpdateURL = selected.url
 			} else {
