@@ -17,12 +17,11 @@ import { ExternalImage } from "./ExternalImage";
 import { ReplyPicturesContext } from "./reply-pictures-context";
 import { LocalImageRun, ReplyImagesRun, useReplyImages } from "./reply-images-lazy";
 import { AssistantCard, CARD_LANGUAGES } from "./AssistantCard";
-import { RICH_LANGUAGES, RichBlock } from "./RichBlocks";
 import { MachinePathLink, rehypePathLinks, textPaths, writtenText } from "./PathLinks";
 import { usePathLinks } from "../lib/path-presence";
 import { StreamChunk } from "./stream/Chunk";
 import { splitChunks } from "./stream/chunks";
-import { codeHighlight, hasLanguageFence, HighlightWanted, useAskHighlight, useBlockHighlight, useHighlight } from "./stream/highlight";
+import { canHighlightCode, codeHighlight, hasLanguageFence, HighlightWanted, useAskHighlight, useBlockHighlight, useHighlight } from "./stream/highlight";
 import { useMath } from "./stream/math";
 import { useReplyMotion } from "./stream/motion";
 import { repairStreamingMarkdown } from "./stream/repair";
@@ -398,6 +397,7 @@ function Link({ href, children, mid, cwd, line, title: hover, readOnly }: { href
 // block drawn, not with every first screen that can draw a reply. Until it is in, the block shows its source dimmed, as
 // the component itself does until the diagram is drawn; once in, every block after draws at once.
 export const MermaidDiagram = lazyPage(() => import("./Mermaid").then((m) => m.MermaidBlock));
+export const RichBlock = lazyPage(() => import("./RichBlocks").then((module) => module.RichBlock));
 
 /** A diagram's source while its component loads: MermaidBlock's own look before its drawing. */
 function MermaidPending({ code }: { code: string }) {
@@ -431,12 +431,15 @@ function renderPre(children: React.ReactNode) {
   const code = () => textOf(children).replace(/\n$/, "");
   if (hasClass(codeClass(children), "math-display")) return <div className="whitespace-pre-wrap" data-math-pending="display">{`$$\n${code()}\n$$`}</div>;
   const lang = codeLanguage(children);
-  if (lang === "mermaid") return <MermaidPre>{children}</MermaidPre>;
+  if (lang === "mermaid" && canHighlightCode(textOf(children))) return <MermaidPre>{children}</MermaidPre>;
+  const fallback = <CodeBlock lang={lang}>{children}</CodeBlock>;
   // the assistant's cards (#1850): drawn with the extensions' components; a block that does not read stays code
-  if (CARD_LANGUAGES.includes(lang)) return <AssistantCard lang={lang} code={textOf(children)} fallback={<CodeBlock lang={lang}>{children}</CodeBlock>} />;
+  if (CARD_LANGUAGES.includes(lang)) return <AssistantCard lang={lang} code={textOf(children)} fallback={fallback} />;
   // ```steps and ```metrics (ui/RichBlocks.tsx): a block with no line that reads, as one still being written, stays code
-  if (RICH_LANGUAGES.includes(lang)) return <RichBlock lang={lang} code={code()} fallback={<CodeBlock lang={lang}>{children}</CodeBlock>} />;
-  return <CodeBlock lang={lang}>{children}</CodeBlock>;
+  if ((lang === "steps" || lang === "metrics") && canHighlightCode(textOf(children))) {
+    return <Suspense fallback={fallback}><RichBlock lang={lang} code={code()} fallback={fallback} /></Suspense>;
+  }
+  return fallback;
 }
 
 export const markdownComponents: Components = {
@@ -543,7 +546,7 @@ function textOf(node: React.ReactNode): string {
 
 // A fenced block colors itself once the grammars are in and it is near the viewport (stream/highlight.ts, #2465): its
 // <code> takes rehype-highlight's classes and tokens. Copying takes its text, which highlighting does not change.
-function CodeBlock({ children, lang = "" }: { children: React.ReactNode; lang?: string }) {
+export function CodeBlock({ children, lang = "" }: { children: React.ReactNode; lang?: string }) {
   const pre = useRef<HTMLPreElement>(null);
   const code = Array.isArray(children) ? (children.length === 1 ? children[0] : null) : children;
   const lit = useBlockHighlight(pre, isValidElement(code) ? codeClass(code) : undefined, textOf(children));
@@ -717,6 +720,10 @@ function componentsFor(mid: string, cwd: string | undefined, readOnly = false): 
   return c;
 }
 
+export const MAX_RICH_TEXT_CHARS = 250_000;
+export type MarkdownProps = { text: string; small?: boolean; compact?: boolean; mid?: string; cwd?: string; streaming?: boolean; fade?: boolean; lineBreaks?: boolean; askImages?: boolean; readOnly?: boolean; replyItem?: string };
+export const LongMarkdown = lazyPage<MarkdownProps>(() => import("./LongMarkdown").then((module) => module.LongMarkdown));
+
 // `compact`: a few lines inside a card (a task's receipt): body size in the card's color, headings as bold body text,
 // tight blocks, so a parent's line-clamp shows as much as it can.
 // With `mid` (a conversation's machine) the paths the text names that are there link to the file panel; while
@@ -727,11 +734,18 @@ function componentsFor(mid: string, cwd: string | undefined, readOnly = false): 
 // "Reply animation" off or reduced motion; once streaming ends it is plain Markdown again, without the fade's spans.
 // `lineBreaks`: a reply, read line by line as it was written (#2088, `reply-breaks.ts`): a single line break is one,
 // and steps numbered on from 5 right under a line of text are a list.
-export const Markdown = memo(function Markdown({ text: raw, small, compact, mid, cwd, streaming, fade, lineBreaks, askImages, readOnly, replyItem }: { text: string; small?: boolean; compact?: boolean; mid?: string; cwd?: string; streaming?: boolean; fade?: boolean; lineBreaks?: boolean; askImages?: boolean; readOnly?: boolean; replyItem?: string }) {
+export const Markdown = memo(function Markdown(props: MarkdownProps) {
+  const text = useThrottledText(props.text, Boolean(props.streaming));
+  if (text.length > MAX_RICH_TEXT_CHARS) {
+    return <Suspense fallback={<p role="status">{t("common.loading")}</p>}><LongMarkdown {...props} text={text} /></Suspense>;
+  }
+  return <RichMarkdown {...props} text={text} />;
+});
+
+export function RichMarkdown({ text, small, compact, mid, cwd, streaming, fade, lineBreaks, askImages, readOnly, replyItem }: MarkdownProps) {
   const inheritedReadOnly = useReadOnlyFile();
   const ro = Boolean(readOnly || inheritedReadOnly);
   const components = useMemo<Components>(() => (mid || ro ? componentsFor(mid ?? "", cwd, ro) : markdownComponents), [mid, cwd, ro]);
-  const text = useThrottledText(raw, Boolean(streaming));
   const motion = useReplyMotion();
   const wordFade = useWordFade(Boolean(streaming) && motion, Boolean(fade && !streaming) && motion, text);
   const settled = streaming ? writtenText(text) : text;
@@ -806,7 +820,7 @@ export const Markdown = memo(function Markdown({ text: raw, small, compact, mid,
       </ReplyPicturesContext.Provider>
     </HighlightWanted.Provider>
   );
-});
+}
 
 // remark-cjk-friendly: **bold** right next to full-width CJK punctuation is still emphasis (CommonMark's flanking rules miss it).
 const REMARK: PluggableList = [remarkGfm, remarkMath, remarkCjkFriendly];

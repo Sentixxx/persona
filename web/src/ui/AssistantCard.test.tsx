@@ -7,6 +7,7 @@ import { Markdown } from "./Markdown";
 import { UserBubble } from "../views/chat/SegmentView";
 import type { AssistantView } from "../lib/extension-wire";
 import { loadPages } from "../lib/lazy-page";
+import { t } from "../i18n";
 
 // The cards draw the renderer through a lazy chunk (#3614); these tests draw without waiting for it.
 beforeAll(() => loadPages(), 60_000);
@@ -138,6 +139,63 @@ describe("正文卡片", () => {
   it("a card without the exact fallback stays code", () => {
     const html = draw(fence({ Fallback: "x", sections: [] }));
     expect(html).not.toContain("data-assistant-card");
+  });
+
+  it("gives oversized view and legacy cards readable fallbacks without rendering their payload", () => {
+    const payload = "payload-marker".repeat(5_000);
+    for (const language of ["persona-view", "persona-card"]) {
+      const recovered = draw(`~~~${language}\n{"fallback":"Recovered summary","image":"${payload}\n~~~`);
+      expect(recovered).toContain('data-assistant-card="fallback"');
+      expect(recovered).toContain("Recovered summary");
+      expect(recovered).not.toContain("payload-marker");
+
+      const unavailable = draw(`~~~${language}\n{"image":"${payload}\n~~~`);
+      expect(unavailable).toContain('data-assistant-card="fallback"');
+      expect(unavailable).toContain("无法显示此卡片。");
+      expect(unavailable).not.toContain("payload-marker");
+    }
+  });
+
+  it("keeps rich prose, safe code and Hub card keys in a reply longer than 250,000 characters", () => {
+    const payload = "payload-marker".repeat(5_000);
+    const code = "const exampleValue = 1;\n".repeat(5_000);
+    const text = [
+      "### Summary\n\n**Highlighted prose**\n\n- First detail\n- Second detail",
+      `~~~persona-view\n{"image":"${payload}\n~~~`,
+      "[Read the docs][docs]",
+      `~~~PERSONA-CARD\n{"fallback":"Recovered summary","image":"${payload}"}\n~~~`,
+      `~~~js\n${code}~~~`,
+      fence(decision),
+      fence(decision),
+      "[docs]: https://example.com/guide",
+    ].join("\n\n");
+    expect(text.length).toBeGreaterThan(250_000);
+    applyBlock("c1", "item-1/1");
+    applyBlock("c1", "item-1/2");
+    const html = draw(text);
+    expect(html).toContain("<h3>Summary</h3>");
+    expect(html).toContain("<strong>Highlighted prose</strong>");
+    expect(html).toContain("<li>First detail</li>");
+    expect(html).toContain('href="https://example.com/guide"');
+    expect(html).toContain("无法显示此卡片。");
+    expect(html).toContain("Recovered summary");
+    expect(html).not.toContain("payload-marker");
+    expect(html).toContain("const exampleValue = 1;");
+    expect(html).toContain(`aria-label="${t("ui-markdown.copy_code")}"`);
+    expect(html).toContain(`aria-label="${t("ui-markdown.toggle_wrap")}"`);
+    expect(html).not.toContain("hljs-");
+    expect(html).toContain('data-card-key="item-1/1"');
+    expect(html).toContain('data-card-key="item-1/2"');
+    expect(html).not.toContain('data-card-key="item-1/0"');
+  });
+
+  it("keeps a structurally valid card with an unfinished fence inert in a long reply", () => {
+    const text = `${"x".repeat(250_001)}\n\n~~~persona-view\n${JSON.stringify(decision)}`;
+    applyBlock("c1", "item-1/0");
+    const html = draw(text);
+    expect(html).toContain('data-assistant-card="fallback"');
+    expect(html).toContain(decision.fallback);
+    expect(html).not.toContain("data-card-key");
   });
 });
 

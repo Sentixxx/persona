@@ -6,7 +6,7 @@
 // ExtensionChart stay registered for the idle preload (#3614) and Rollup keeps ExtensionChart out of the admin chunk
 // with zero impact on IDLE_TIER_BUDGET.
 import { createContext, Suspense } from "react";
-import { openTarget, type OpenTarget } from "../lib/assistant-blocks";
+import { openTarget, type AssistantBlock, type OpenTarget } from "../lib/assistant-blocks";
 import type { AssistantView } from "../lib/extension-wire";
 import { openTask } from "../lib/handoff";
 import { lazyPage } from "../lib/lazy-page";
@@ -34,7 +34,14 @@ export const HtmlRuntime = createContext<boolean>(true);
 const AssistantCardBody = lazyPage(() => import("./AssistantCardBody").then((m) => m.AssistantCardBody));
 const LiveCardBody = lazyPage(() => import("./AssistantCardBody").then((m) => m.LiveCardBody));
 
-export function AssistantCard(props: { lang: string; code: string; fallback: React.ReactNode }) {
+export type AssistantCardProps = {
+  lang: string;
+  code: string;
+  fallback: React.ReactNode;
+  block?: AssistantBlock;
+};
+
+export function AssistantCard(props: AssistantCardProps) {
   return (
     <Suspense fallback={null}>
       <AssistantCardBody {...props} />

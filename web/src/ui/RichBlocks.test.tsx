@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { t } from "../i18n";
-import { Markdown } from "./Markdown";
+import { Markdown, RichBlock } from "./Markdown";
 import { metricColumns, parseMetrics, parseSteps, toneOf, trendOf } from "./RichBlocks";
 
 const draw = (text: string, streaming?: boolean) => renderToStaticMarkup(<Markdown text={text} streaming={streaming} />);
@@ -80,6 +80,7 @@ describe("parseMetrics", () => {
 });
 
 describe("Markdown ```steps and ```metrics", () => {
+  beforeAll(async () => { await RichBlock.preload(); });
   it("draws every step state with its accessible label", () => {
     const html = draw("```steps\n- [x] Read `logs` | 2 files\n- [~] Fix\n- [!] Deploy | waiting on CI\n- [ ] Note\n```\n");
     expect(html).toContain('data-rich-block="steps"');

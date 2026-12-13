@@ -15,9 +15,6 @@ import { Fragment, type ReactNode } from "react";
 import { t } from "../i18n";
 import { Icon } from "./icons";
 
-/** The fenced blocks drawn here. */
-export const RICH_LANGUAGES = ["steps", "metrics"];
-
 export type StepStatus = "done" | "active" | "error" | "todo";
 export interface Step {
   status: StepStatus;
