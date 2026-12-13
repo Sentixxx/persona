@@ -641,6 +641,9 @@ func (s *stateFile) personaStart(id string) (sessionState, bool) {
 }
 
 func (s *stateFile) launchOrigin(id string) (owned, known bool) {
+	if s == nil {
+		return false, false
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.olderStarts[id] {
