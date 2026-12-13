@@ -592,8 +592,11 @@ func browserCall(ctx context.Context, params json.RawMessage) (*proto.ComputerRe
 		if cctx.Err() != nil {
 			return nil, fmt.Errorf("超时（%s）", timeout)
 		}
+		if detail := oneLine(text, 4); detail != "" {
+			return nil, fmt.Errorf("ego-browser：%s", clipOutput(detail, 4096))
+		}
 		if runErr != nil {
-			return nil, fmt.Errorf("ego-browser：%s", oneLine(text, 4))
+			return nil, fmt.Errorf("ego-browser：%v", runErr)
 		}
 		return nil, errors.New("ego-browser 没有给出结果")
 	}
