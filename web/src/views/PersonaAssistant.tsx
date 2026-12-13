@@ -15,7 +15,8 @@ import { conversationPage } from "../lib/conversation-page";
 import { navigate } from "../lib/router";
 import { hubHas, refreshAssistant, useStore } from "../lib/store";
 import { effectiveLauncher, NEW_CONVERSATION, pickedExecutionRoute, pickedEffort, pickedLauncher, pickedModel, pickedServiceTier, pickEffort, pickLauncher, pickServiceTier, usePickedLauncher } from "../lib/assistant-chat";
-import { ASSISTANT_START_SERVICE_TIER_FEATURE } from "../lib/assistant-models";
+import { ASSISTANT_START_SERVICE_TIER_FEATURE, canonicalLauncher, findAssistantLauncher } from "../lib/assistant-models";
+import { assistantLaunchers } from "../lib/session-models";
 import { adoptedConversation, noteSent, outboxMessage } from "../lib/outbox";
 import { CLEAR_MAIN_FEATURE, isClearCommand, mainCommands, useMainCleared } from "../lib/main-clear";
 import { Button, cx, EASE, IconButton, Loading } from "../ui/atoms";
@@ -310,8 +311,15 @@ function Starter({ main, cleared, onToggleSidebar }: { main?: boolean; cleared?:
 
   const startOnce = async (out: Outgoing): Promise<boolean> => {
     // what the model pill picked for this new chat (#5033): launcher, model, effort and native speed stay independent
-    const launcher = pickedLauncher(NEW_CONVERSATION);
+    const selected = pickedLauncher(NEW_CONVERSATION);
     const route = pickedExecutionRoute(NEW_CONVERSATION);
+    const { info } = assistantLaunchers(mid);
+    const offered = findAssistantLauncher(info, selected);
+    if (selected && info && !offered && canonicalLauncher(selected) !== "claude") {
+      setFailure({ code: "", error: t("chat-modelpill.draft_launcher_unavailable", { launcher: selected }) });
+      return false;
+    }
+    const launcher = offered?.name ?? (selected && canonicalLauncher(selected));
     // written for the manager shown now: its retries go there even if the switcher moves meanwhile
     const chosen = chosenManager() ?? undefined;
     const body = { ...route, prompt: out.text, images: out.images.length ? out.images : undefined, launcher, model: launcher || route ? pickedModel(NEW_CONVERSATION) : undefined, effort: pickedEffort(NEW_CONVERSATION), service_tier: startServiceTier && !chosen ? pickedServiceTier() : undefined, main: main || undefined };
