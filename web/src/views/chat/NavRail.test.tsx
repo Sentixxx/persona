@@ -105,9 +105,24 @@ describe("NavRail", () => {
     expect(host.querySelector('[aria-live="polite"]')?.textContent).toContain("678");
   });
 
+  it.each([
+    { width: 320, fine: true, scrollbar: 0 },
+    { width: 390, fine: true, scrollbar: 15 },
+    { width: 480, fine: false, scrollbar: 0 },
+  ])("leaves the full transcript width at $width px even in long chats", async ({ width, fine, scrollbar }) => {
+    finePointer.matches = fine;
+    const scroller = scrollerWith(width, 700);
+    Object.defineProperty(scroller, "offsetWidth", { value: width + scrollbar });
+    const ticks = Array.from({ length: 40 }, (_, index) => tick(index + 1));
+    act(() => root.render(<NavRail ticks={ticks} scroller={scroller} onJump={() => {}} reset="example/narrow" marks={new Map()} />));
+    await settle();
+    expect(host.querySelector("[data-nav-rail]")).toBeNull();
+    expect(scroller.attributes.length).toBe(0);
+  });
+
   it("uses the natural left gutter and removes the rail and its tab stop when the pane shrinks", async () => {
-    const sc = scrollerWith(1200, 600, 880);
-    let width = 1200;
+    let width = 880 + 2 * (M.edgeGap + M.width + M.contentGap);
+    const sc = scrollerWith(width, 600, 880);
     Object.defineProperty(sc, "clientWidth", { get: () => width });
     Object.defineProperty(sc, "offsetWidth", { get: () => width + 10 });
     act(() => root.render(<NavRail ticks={[tick(1), tick(2)]} scroller={sc} onJump={() => {}} reset="example/gutter" />));
@@ -116,13 +131,13 @@ describe("NavRail", () => {
     expect(rail.style.left).toBe(`${M.edgeGap}px`);
     act(() => rail.focus());
     expect(host.querySelector("[data-nav-preview]")).not.toBeNull();
-    width = 1000;
+    width -= 1;
     finePointer.fireResize([{ target: sc }]);
     await settle();
     expect(host.querySelector("[data-nav-rail]")).toBeNull();
     expect(document.activeElement).not.toBe(rail);
     expect(sc.style.cssText).toBe("");
-    width = 1200;
+    width += 1;
     finePointer.fireResize([{ target: sc }]);
     await settle();
     expect(host.querySelector("[data-nav-rail]")).not.toBeNull();
@@ -609,7 +624,7 @@ describe("NavRail", () => {
       expect(host.querySelector('[aria-live="polite"]')?.textContent).toContain(t("chat-navrail.state_pending"));
     });
 
-    it("keeps touch navigation with states in wide and compact long chats", async () => {
+    it("keeps touch navigation with states only when the gutter fits", async () => {
       finePointer.matches = false;
       const jumps: string[] = [];
       act(() => root.render(<NavRail ticks={five()} scroller={scrollerWith(390, 700)} onJump={(id) => { jumps.push(id); }} reset="example/touch" />));
@@ -626,15 +641,18 @@ describe("NavRail", () => {
       act(() => host.querySelectorAll<HTMLElement>("button[data-tick]")[1].click());
       expect(jumps).toEqual(["seg:2"]);
 
-      const compact = scrollerWith(390, 700);
       const long = Array.from({ length: 120 }, (_, i) => tick(i + 1));
-      act(() => root.render(<NavRail ticks={long} scroller={compact} onJump={(id) => { jumps.push(id); }} reset="example/touch" marks={marks} />));
+      act(() => root.render(<NavRail ticks={long} scroller={scrollerWith(1200, 700, 880)} onJump={(id) => { jumps.push(id); }} reset="example/touch" marks={marks} />));
       await settle();
-      expect(compact.hasAttribute("data-nav-compact")).toBe(true);
       const strip = host.querySelector<HTMLElement>("[data-nav-track]")!;
       expect(strip.style.touchAction).toBe("none");
       act(() => strip.querySelector<HTMLElement>('[data-tick="119"]')!.click());
       expect(jumps).toEqual(["seg:2", "seg:120"]);
+      const phone = scrollerWith(390, 700);
+      act(() => root.render(<NavRail ticks={long} scroller={phone} onJump={() => {}} reset="example/touch" marks={marks} />));
+      await settle();
+      expect(host.querySelector("[data-nav-rail]")).toBeNull();
+      expect(phone.attributes.length).toBe(0);
     });
   });
 

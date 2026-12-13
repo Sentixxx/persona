@@ -4,7 +4,3 @@
   overflow-anchor: none;
   scrollbar-width: none;
 }
-
-[data-chat-scroll][data-nav-compact] > [data-chat-content] {
-  padding-inline-start: var(--nav-compact-inset);
-}

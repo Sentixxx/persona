@@ -101,7 +101,7 @@ export function NavRail({ ticks, total, scroller, onJump, onPreview, previewAt, 
   const touch = !finePointer && Boolean(marks);
   const enabled = finePointer || touch;
   const markOf = (tick: NavRailTick | undefined) => (tick ? marks?.get(tick.lineId ?? tick.retainedLineId ?? tick.id) : undefined);
-  const [layout, setLayout] = useState<{ height: number; width: number; compact: boolean } | null>(null);
+  const [layout, setLayout] = useState<{ height: number; width: number } | null>(null);
   const [trackTop, setTrackTop] = useState(0);
   const [active, setActive] = useState<string | null>(null);
   const [pending, setPending] = useState<string | null>(null);
@@ -172,9 +172,7 @@ export function NavRail({ ticks, total, scroller, onJump, onPreview, previewAt, 
       // The centered column's outer margin is the available gutter. clientWidth excludes the right scrollbar.
       const width = scroller.clientWidth;
       const gutter = (width - content.clientWidth) / 2;
-      const wide = gutter >= M.edgeGap + M.width + M.contentGap;
-      const compact = !wide && width >= M.compactMinWidth && width <= M.compactMaxWidth && list.current.length >= M.compactMinTicks;
-      if ((!wide && !compact) || availableHeight < NAV_RAIL_MIN_HEIGHT) {
+      if (gutter < M.edgeGap + M.width + M.contentGap || availableHeight < NAV_RAIL_MIN_HEIGHT) {
         offsets.current = [];
         lastTick.current = null;
         trackedIds.current = EMPTY_TRACKED;
@@ -183,7 +181,7 @@ export function NavRail({ ticks, total, scroller, onJump, onPreview, previewAt, 
         resetInteraction();
         return;
       }
-      setLayout((old) => old?.height === availableHeight && old.width === width && old.compact === compact ? old : { height: availableHeight, width, compact });
+      setLayout((old) => old?.height === availableHeight && old.width === width ? old : { height: availableHeight, width });
       const rows = new Map<string, { line: HTMLElement; row: HTMLElement }>();
       for (const el of content.children) {
         const child = el.firstElementChild;
@@ -340,8 +338,7 @@ export function NavRail({ ticks, total, scroller, onJump, onPreview, previewAt, 
   const shown = display.slice(plan.start, plan.start + plan.count);
   const railHeight = height + M.padding * 2;
   const trackY = (railHeight - plan.viewport) / 2;
-  const edge = layout?.compact ? M.compactEdge : M.edgeGap;
-  const previewWidth = Math.min(M.previewWidth + M.previewGap, (layout?.width ?? 0) - edge - M.width - M.previewGap);
+  const previewWidth = Math.min(M.previewWidth + M.previewGap, (layout?.width ?? 0) - M.edgeGap - M.width - M.previewGap);
   const previewIndex = indexOf(preview?.id);
   const previewY = (previewIndex + 0.5) * plan.pitch - trackTop;
   const previewBase = previewIndex >= 0 && previewY >= 0 && previewY <= plan.viewport ? display[previewIndex] : undefined;
@@ -386,17 +383,6 @@ export function NavRail({ ticks, total, scroller, onJump, onPreview, previewAt, 
   useLayoutEffect(() => {
     if (preview?.origin === "keyboard") revealSelection.current(previewIndex);
   }, [preview, previewIndex, plan.viewport, plan.pitch]);
-
-  const compact = layout?.compact;
-  useLayoutEffect(() => {
-    if (!compact || !scroller) return;
-    scroller.setAttribute("data-nav-compact", "");
-    scroller.style.setProperty("--nav-compact-inset", `${M.compactEdge + M.width + M.previewGap}px`);
-    return () => {
-      scroller.removeAttribute("data-nav-compact");
-      scroller.style.removeProperty("--nav-compact-inset");
-    };
-  }, [compact, scroller]);
 
   const requestPreview = useRef(onPreview);
   requestPreview.current = onPreview;
@@ -468,9 +454,8 @@ export function NavRail({ ticks, total, scroller, onJump, onPreview, previewAt, 
       data-nav-source={total === undefined ? "loaded" : "server"}
       tabIndex={0}
       data-nav-touch={touch || undefined}
-      data-nav-compact={compact || undefined}
       className="group/nav pointer-events-none absolute inset-y-0 z-10 flex flex-col justify-center focus-visible:outline-none"
-      style={{ left: edge, width: M.width }}
+      style={{ left: M.edgeGap, width: M.width }}
       onMouseEnter={() => { if (!touch) hovered.current = true; }}
       onMouseLeave={() => {
         hovered.current = false;
