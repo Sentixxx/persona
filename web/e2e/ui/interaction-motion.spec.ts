@@ -56,6 +56,7 @@ for (const theme of ["light", "dark"] as const) {
               { id: "request", seq: 1, role: "user", kind: "text", ts: AT, text: "Can you check the dates in the draft?" },
               { id: "reply", seq: 2, role: "assistant", kind: "text", ts: AT, text: "The exhibition opens on Friday." },
             ], has_more: false };
+            if (path === "/assistant/skills") return { catalog_version: 1, complete: true, skills: [] };
           },
         });
         if (width === 360) await page.getByRole("button", { name: "Sidebar" }).click();
@@ -73,6 +74,7 @@ for (const theme of ["light", "dark"] as const) {
           if (reduced) {
             await expect(grid).toHaveCSS("transition-duration", "0.001s");
             expect.soft(await arrow.evaluate((el) => el.getAnimations().length)).toBe(0);
+            await expect(arrow).toHaveCSS("transition-property", "none");
             if (opening) {
               await grid.locator("a").first().scrollIntoViewIfNeeded();
               await shot("fold");
@@ -167,13 +169,16 @@ for (const theme of ["light", "dark"] as const) {
         const composer = page.locator("[data-composer-input]");
         await page.mouse.move(0, 0);
         await composer.fill("@");
-        const list = page.locator('[data-composer-panel="at"]').getByRole("listbox");
+        const panel = page.locator('[data-composer-panel="at"]');
+        const list = panel.getByRole("listbox");
         const first = list.getByRole("option").first();
         const second = list.getByRole("option").nth(1);
         const highlight = list.locator(":scope > span[aria-hidden=true]");
         await expect(first).toHaveAttribute("data-panel-action", "attach");
         await expect(first).toHaveAttribute("aria-selected", "true");
         await expect(second).toContainText("Plan mode");
+        await expect(panel.getByRole("status")).toHaveCount(0);
+        await expect(panel).toHaveCSS("animation-name", "fade-in");
         const from = await first.evaluate((el: HTMLElement) => ({ y: el.offsetTop, h: el.offsetHeight }));
         const to = await second.evaluate((el: HTMLElement) => ({ y: el.offsetTop, h: el.offsetHeight }));
         expect(from.h).toBeGreaterThan(0);

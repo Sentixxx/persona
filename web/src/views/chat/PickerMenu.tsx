@@ -122,7 +122,7 @@ export function PickerMenu<T>({ items, current, label, itemKey, group, renderRow
   return (
     <div ref={root} data-composer-panel={mode === "slash" ? undefined : mode} data-slash-palette={mode === "slash" || undefined}
       className={`absolute left-0 z-20 max-w-full ${mode === "plus" ? "bottom-0" : "bottom-full mb-2"}`}
-      style={{ width, animation: `pop-in 150ms ${EASE} both`, transformOrigin: "bottom left" }}
+      style={{ width, animation: `fade-in 150ms ${EASE} both` }}
       onBlur={onBlur} onMouseDown={e => { if (!(e.target as Element).closest("input")) e.preventDefault(); }}>
       {/* the card's corner (14 px) less its hairline and padding (7 px) is about the rows' 8 px, so a lit row follows it */}
       <div ref={panel} className="relative flex max-h-[min(400px,calc(var(--kb-h)*0.5),var(--picker-room,400px))] flex-col rounded-card border border-line bg-surface p-1.5 shadow-overlay">

@@ -27,7 +27,7 @@ export function foldMotion(open: boolean) {
 export function SidebarFoldChevron({ open, size = 10, stroke = 2.4, className = "transition-transform" }: {
   open: boolean; size?: number; stroke?: number; className?: string;
 }) {
-  return <Icon name="chevron" size={size} stroke={stroke} className={cx(className, foldMotion(open))}
+  return <Icon name="chevron" size={size} stroke={stroke} className={cx(className, foldMotion(open), "motion-reduce:transition-none")}
     style={{ transform: open ? "none" : "rotate(-90deg)" }} />;
 }
 

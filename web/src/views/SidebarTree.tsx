@@ -438,7 +438,7 @@ function RepoChildToggle({ count, counts, folded, onToggle }: { count: number; c
                 ))}
               </span>
             )}
-            <SidebarFoldChevron open={!folded} className="size-2.5 shrink-0 text-ink-3 transition-transform motion-reduce:transition-none" />
+            <SidebarFoldChevron open={!folded} className="size-2.5 shrink-0 text-ink-3 transition-transform" />
           </span>
         </span>
       </button>
