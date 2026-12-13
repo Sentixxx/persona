@@ -1735,6 +1735,7 @@ func TestAgyParentSubagentExtractionEdgeCases(t *testing.T) {
 		subExternalNotice = "aaaaaaaa-9999-4111-8222-333333333306"
 		subLowerSend      = "aaaaaaaa-9999-4111-8222-333333333307"
 		subLowerManage    = "aaaaaaaa-9999-4111-8222-333333333308"
+		subHeaderNotice   = "aaaaaaaa-9999-4111-8222-333333333309"
 	)
 	root := t.TempDir()
 	extOut := filepath.Join(root, "brain", parentID, ".system_generated", "steps", "12", "output.txt")
@@ -1745,6 +1746,15 @@ func TestAgyParentSubagentExtractionEdgeCases(t *testing.T) {
 	extPreview := fmt.Sprintf(
 		"The tool's output was truncated due to being too long. You can find the full output in a file at file://%s.\n\nPreview without UUID.",
 		filepath.ToSlash(extOut),
+	)
+	headerExtOut := filepath.Join(root, "brain", parentID, ".system_generated", "steps", "14", "output.txt")
+	if err := os.MkdirAll(filepath.Dir(headerExtOut), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	agyTestWrite(t, headerExtOut, "Created At: 2026-12-10T08:01:00Z\nCompleted At: 2026-12-10T08:01:01Z\nOutput:\nconversationId: "+subHeaderNotice+"\n")
+	headerExtPreview := fmt.Sprintf(
+		"Created At: 2026-12-10T08:01:00Z\nCompleted At: 2026-12-10T08:01:01Z\nThe tool's output was truncated due to being too long. You can find the full output in a file at file://%s.\n\nPreview without UUID.",
+		filepath.ToSlash(headerExtOut),
 	)
 
 	parentTranscript := strings.Join([]string{
@@ -1766,6 +1776,9 @@ func TestAgyParentSubagentExtractionEdgeCases(t *testing.T) {
 		// 4. Externalized invoke_subagent output notice without truncated_fields (and must not add parentID from file:// path).
 		`{"step_index":11,"type":"PLANNER_RESPONSE","tool_calls":[{"name":"invoke_subagent","args":{"Prompt":"ext"}}]}`,
 		fmt.Sprintf(`{"step_index":12,"type":"GENERIC","content":%q}`, extPreview),
+		// 5. Header-wrapped (Created At / Completed At) externalized invoke_subagent output notice without truncated_fields.
+		`{"step_index":13,"type":"PLANNER_RESPONSE","tool_calls":[{"name":"invoke_subagent","args":{"Prompt":"ext-hdr"}}]}`,
+		fmt.Sprintf(`{"step_index":14,"type":"GENERIC","content":%q}`, headerExtPreview),
 	}, "\n") + "\n"
 	agyTestFile(t, root, parentID, parentTranscript)
 
@@ -1774,7 +1787,7 @@ func TestAgyParentSubagentExtractionEdgeCases(t *testing.T) {
 	if !info.hasInvoke {
 		t.Fatalf("expected hasInvoke=true")
 	}
-	for _, want := range []string{subAfterSystem, subAfterCkpt, subEncodedSend, subEncodedManage, subExternalNotice, subLowerSend, subLowerManage} {
+	for _, want := range []string{subAfterSystem, subAfterCkpt, subEncodedSend, subEncodedManage, subExternalNotice, subLowerSend, subLowerManage, subHeaderNotice} {
 		if !info.children[want] {
 			t.Errorf("missing expected child subagent %s in extracted children: %v", want, info.children)
 		}
