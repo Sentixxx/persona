@@ -1027,6 +1027,9 @@ func (n *Node) agyPaneSessionInfo(id, pane string) map[string]any {
 	m, ok := n.modes[id]
 	n.mu.Unlock()
 	if ok {
+		if m.Mode != "" {
+			info["permission_mode"] = m.Mode
+		}
 		if e := agyShownEffort(m, shown, fromTranscript); e != "" {
 			info["effort"] = e
 		}

@@ -201,7 +201,7 @@ func (n *Node) agyPaneControls(s *proto.Session, id string) {
 		s.Effort = agyShownEffort(m, activeModel, fromTranscript)
 	}
 	if s.Effort == "" {
-		if e := agyModelEffort(s.Model); e != "" {
+		if e := agyModelEffort(activeModel); e != "" {
 			s.Effort = e
 		}
 	}
@@ -501,13 +501,26 @@ func (n *Node) agyPaneModesCall(ctx context.Context, id string, a host.Agent, pa
 	return n.setAgyPaneModes(ctx, id, a, p.Model, p.PermissionMode, p.Effort)
 }
 
+func (n *Node) agyPanePermissionModeState(id string) string {
+	var stMode string
+	if n.state != nil {
+		if st, ok := n.state.get(id); ok {
+			stMode = st.AppMode
+		}
+	}
+	n.mu.Lock()
+	m := n.modes[id]
+	n.mu.Unlock()
+	return cmp.Or(m.Mode, stMode)
+}
+
 // setAgyPaneModes switches model, effort or permission mode on a live terminal agy session.
 func (n *Node) setAgyPaneModes(ctx context.Context, id string, a host.Agent, model, mode, effort string) error {
 	model = strings.TrimSpace(model)
 	mode = strings.TrimSpace(mode)
 	effort = strings.TrimSpace(effort)
 
-	if mode != "" && mode != proto.ModeDefault && mode != proto.ModePlan {
+	if mode != "" && (mode != proto.ModeDefault && mode != proto.ModePlan || n.agyPanePermissionModeState(id) == proto.ModeBypass) {
 		return refusal(proto.CodeModesUnsupported, i18n.T(i18n.Default, "rpc-errors.modes_unsupported"), nil)
 	}
 	if model == "" && effort == "" && mode == "" {

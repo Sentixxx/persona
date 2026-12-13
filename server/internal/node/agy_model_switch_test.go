@@ -552,3 +552,99 @@ func TestAgyPaneUnsuffixedModelEffortSwitchAndRetention(t *testing.T) {
 		}
 	})
 }
+
+func TestAgyPaneBypassRefusalAndStateAlignment(t *testing.T) {
+	withFastModelLook(t)
+
+	t.Run("bypassPermissions pane refuses default and plan mode switches without touching pane", func(t *testing.T) {
+		n, f, home := herdrNode(t)
+		seedAgents(t, n, f, agyTestAgent(agyTestPane, home, ""))
+		n.noteWorkAgent(context.Background(), n.hosts.Get(host.Herdr).(*herdrHost), agyTestPane, agyTestRow, home, agyAgent, agyAgent, "gemini-4-neon-high", "high", proto.ModeBypass)
+		f.setScreens(agyTestPane, agySwitchIdleScreen, agySwitchIdleScreen)
+
+		for _, req := range []map[string]any{
+			{"session_id": agyTestRow, "permission_mode": proto.ModeDefault},
+			{"session_id": agyTestRow, "permission_mode": proto.ModePlan},
+			{"session_id": agyTestRow, "model": "gemini-4-neon-low", "permission_mode": proto.ModeDefault},
+		} {
+			_, err := request(t, n, "session.modes", req)
+			if refusalCode(err) != proto.CodeModesUnsupported {
+				t.Fatalf("request %v: err = %v, want %s", req, err, proto.CodeModesUnsupported)
+			}
+		}
+		if calls := f.trace("agent.prompt", "pane.send_keys", "pane.send_input"); len(calls) != 0 {
+			t.Fatalf("bypassPermissions refusal still interacted with pane: %v", calls)
+		}
+		row := byID(listSessions(t, n))[agyTestRow]
+		if row.PermissionMode != proto.ModeBypass || row.Capabilities == nil || row.Capabilities.Modes == nil || *row.Capabilities.Modes {
+			t.Fatalf("bypassPermissions row corrupted: mode=%q caps=%+v", row.PermissionMode, row.Capabilities)
+		}
+	})
+
+	t.Run("advertises suffixed launch model effort before transcript populates s.Model", func(t *testing.T) {
+		// No catalog loaded (or catalog entry without DefaultEffort): suffixed st.Model must still yield its effort tier.
+		withAgyCatalog(t, nil)
+		n, f, home := herdrNode(t)
+		seedAgents(t, n, f, agyTestAgent(agyTestPane, home, ""))
+		n.noteWorkAgent(context.Background(), n.hosts.Get(host.Herdr).(*herdrHost), agyTestPane, agyTestRow, home, agyAgent, agyAgent, "gemini-4-neon-high", "high", proto.ModeDefault)
+
+		row := byID(listSessions(t, n))[agyTestRow]
+		if row.Effort != "high" {
+			t.Fatalf("listSessions Effort = %q, want high", row.Effort)
+		}
+		info := n.agyPaneSessionInfo(agyTestRow, agyTestPane)
+		if got, _ := info["effort"].(string); got != "high" {
+			t.Fatalf("agyPaneSessionInfo effort = %q, want high", got)
+		}
+	})
+
+	t.Run("live permission mode switch updates both sessions.list and agyPaneSessionInfo", func(t *testing.T) {
+		n, f, home := herdrNode(t)
+		seedAgents(t, n, f, agyTestAgent(agyTestPane, home, ""))
+		n.noteWorkAgent(context.Background(), n.hosts.Get(host.Herdr).(*herdrHost), agyTestPane, agyTestRow, home, agyAgent, agyAgent, "plain-model", "", proto.ModeDefault)
+
+		planScreen := "" +
+			" Antigravity CLI\n\n" +
+			"────────────────────────────────────────────────────────────\n" +
+			"> Plan mode (shift+tab to cycle)\n" +
+			"────────────────────────────────────────────────────────────\n" +
+			"Plain Model │ Ctx 0.0% 0/1.05M\n"
+
+		screenText := agySwitchIdleScreen
+		f.setScreens(agyTestPane, screenText, screenText)
+		f.after(func(c herdrCall) {
+			if c.Method == "pane.send_keys" {
+				if screenText == agySwitchIdleScreen {
+					screenText = planScreen
+				} else {
+					screenText = agySwitchIdleScreen
+				}
+				f.setScreens(agyTestPane, screenText, screenText)
+			}
+		})
+
+		if _, err := request(t, n, "session.modes", map[string]any{"session_id": agyTestRow, "permission_mode": proto.ModePlan}); err != nil {
+			t.Fatalf("switch to plan mode: %v", err)
+		}
+		row := byID(listSessions(t, n))[agyTestRow]
+		if row.PermissionMode != proto.ModePlan {
+			t.Fatalf("listSessions PermissionMode = %q, want plan", row.PermissionMode)
+		}
+		info := n.agyPaneSessionInfo(agyTestRow, agyTestPane)
+		if got, _ := info["permission_mode"].(string); got != proto.ModePlan {
+			t.Fatalf("agyPaneSessionInfo permission_mode = %q, want plan", got)
+		}
+
+		if _, err := request(t, n, "session.modes", map[string]any{"session_id": agyTestRow, "permission_mode": proto.ModeDefault}); err != nil {
+			t.Fatalf("switch back to default mode: %v", err)
+		}
+		row = byID(listSessions(t, n))[agyTestRow]
+		if row.PermissionMode != proto.ModeDefault {
+			t.Fatalf("listSessions PermissionMode = %q, want default", row.PermissionMode)
+		}
+		info = n.agyPaneSessionInfo(agyTestRow, agyTestPane)
+		if got, _ := info["permission_mode"].(string); got != proto.ModeDefault {
+			t.Fatalf("agyPaneSessionInfo permission_mode = %q, want default", got)
+		}
+	})
+}
