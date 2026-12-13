@@ -82,3 +82,40 @@ func TestCodexQueueEditUnderAppServerRoute(t *testing.T) {
 		})
 	}
 }
+
+func TestCodexQueueEditRefusesAmbiguousEntriesAcrossPages(t *testing.T) {
+	for _, scenario := range []struct {
+		name     string
+		secondID string
+		text     string
+	}{
+		{"same submission ID", "first", "two"},
+		{"same displayed text", "second", "one"},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			owner := remoteTestNode(t)
+			home := t.TempDir()
+			remote, _ := connectRemoteFixture(t, owner, home, "one", remoteRaw)
+			id := owner.registerCodex(home, remoteRaw, "")
+			remote.mu.Lock()
+			remote.response = func(method string, params map[string]any) (any, bool) {
+				if method != "thread/queue/list" {
+					return nil, false
+				}
+				if params["cursor"] == "next" {
+					return map[string]any{"data": []any{queuedEntryFixture(scenario.secondID, scenario.text)}}, true
+				}
+				return map[string]any{"data": []any{queuedEntryFixture("first", "one")}, "nextCursor": "next"}, true
+			}
+			remote.mu.Unlock()
+			ctx := withSessionRoute(t.Context(), proto.SessionRouteRef{Kind: proto.SessionRouteAppServer, ID: "one"})
+			_, err := owner.editCodexQueue(ctx, id, []int{1}, []string{"one", scenario.text})
+			if codeOf(err) != "queue_changed" {
+				t.Fatalf("ambiguous queue edit returned %v, want queue_changed", err)
+			}
+			if remote.count("thread/queue/delete") != 0 || remote.count("turn/steer") != 0 {
+				t.Fatal("an ambiguous withdrawal changed the queue or steered a turn")
+			}
+		})
+	}
+}
