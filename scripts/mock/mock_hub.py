@@ -27063,7 +27063,7 @@ class H(BaseHTTPRequestHandler):
                     self.end_headers()
                 return True
         if MOCK_PAIR_TOKEN and u.path.startswith("/api/") and u.path != "/api/v1/health":
-            got = self.headers.get("Authorization", "").removeprefix("Bearer ").strip() or (parse_qs(u.query).get("token") or [""])[0]
+            got = ws_auth.presented_token(self)
             ok = got in PAIR_DEVICE_TOKENS or (got == MOCK_PAIR_TOKEN and (PAIR_TRADED[0] is None or time.time() < PAIR_TRADED[0] + MOCK_PAIR_GRACE))
             if ok: return False
             print("mock: 401 %s %s (%s)" % (self.command, u.path, "pairing token" if got == MOCK_PAIR_TOKEN else "unknown token"), flush=True)
@@ -27071,7 +27071,7 @@ class H(BaseHTTPRequestHandler):
             return True
         want = os.environ.get("MOCK_DEVICE_TOKEN")
         if not want or not u.path.startswith("/api/"): return False
-        got = self.headers.get("Authorization", "").removeprefix("Bearer ").strip() or (parse_qs(u.query).get("token") or [""])[0]
+        got = ws_auth.presented_token(self)
         if got == want: return False
         self.send_json({"error": "invalid token"}, 401)
         return True
@@ -30400,9 +30400,7 @@ class H(BaseHTTPRequestHandler):
         # and stays in asked for the opt-in events a hub sends on either declaration (todo_view_mock.py)
         client = {"send": send, "features": {"managers"} if "managers" in asked else set(), "asked": set(asked),
                   "close": close_going_away}
-        ws_token = self.headers.get("Authorization", "").removeprefix("Bearer ").strip() or ws_auth.token(self.headers)
-        if not ws_token:
-            ws_token = (parse_qs(urlparse(self.path).query).get("token") or [""])[0]
+        ws_token = ws_auth.presented_token(self)
         # A legacy fixture socket has no credential and keeps the mock's full-role default.
         client["role"] = PAIR_DEVICE_ROLES.get(ws_token, "full")
         domain_socket = DOMAINS.socket(self.connection, send, client, asked)

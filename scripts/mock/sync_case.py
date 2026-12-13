@@ -86,10 +86,8 @@ def moved(v, shift):
 def token_of(h):
     """The token a request came with: its Authorization header, the web's `persona-auth.` WebSocket subprotocol (#27877),
     or `?token=` (a browser's WebSocket cannot set headers)."""
-    from urllib.parse import parse_qs, urlparse
     import ws_auth
-    got = h.headers.get("Authorization", "").removeprefix("Bearer ").strip() or ws_auth.token(h.headers)
-    return got or (parse_qs(urlparse(h.path).query).get("token") or [""])[0]
+    return ws_auth.presented_token(h)
 
 
 def all_cases():
