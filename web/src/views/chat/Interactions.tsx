@@ -20,7 +20,7 @@ import type { TurnAsk } from "../../lib/turn-asks";
 import { defaults, elicitationDraft, elicitationResolution, elicitationSource, fields, numberInputMode, saveElicitationDraft, urlHost, urlTarget, validate, type ElicitationAction, type Field, type Values } from "../../lib/elicitation";
 import { answerLines } from "../../lib/answered";
 import { answerBlock, interactionCanAnswer, sessionTitle } from "../../lib/format";
-import { modeTitle, PERMISSION_MODES } from "../../lib/session-actions";
+import { modeTitle, PERMISSION_MODE_IDS } from "../../lib/session-actions";
 import { interactionAsk } from "../../lib/inbox";
 import { plainMarkdown } from "../../lib/plain-markdown";
 import { cardToolName, mcpServerLabel } from "../../lib/turns";
@@ -596,7 +596,7 @@ function PlanCard({ ix }: { ix: Interaction }) {
   const [rejecting, setRejecting] = useState(false);
   const [busy, setBusy] = useState(false);
   const menu = useMenu();
-  const planThen = ix.plan_then && ix.plan_then !== "plan" && PERMISSION_MODES.some((m) => m.id === ix.plan_then) ? ix.plan_then : undefined;
+  const planThen = ix.plan_then && ix.plan_then !== "plan" && PERMISSION_MODE_IDS.includes(ix.plan_then) ? ix.plan_then : undefined;
   const go = async (body: Record<string, unknown>) => {
     setBusy(true);
     await resolve(ix, body);

@@ -6,7 +6,7 @@ import { MANAGER_HEADER } from "./manager-choice";
 import type { CandidateUpdate } from "./model-candidates";
 import type { LocalCLIDefault, OrchestratorConfig } from "./launcher-models";
 import { modelSummary, providerAgent, providerName, RUNTIMES, runtimeLabel, type ModelBinding, type ModelConfigurationBody, type ModelDraft, type ModelProvider, type ModelPurpose, type ModelPurposeBody, type ResolvedBinding } from "./model-config";
-import { listedModeOption, PERMISSION_MODES, type ModeOption } from "./session-actions";
+import { listedModeOption, permissionModes, type ModeOption } from "./session-actions";
 import type { Machine } from "./types";
 import { formatOrchestratorSummary, isOrchestratorModelId, normalizeOrchestratorConfig } from "./orchestrator-models";
 
@@ -252,18 +252,18 @@ export function permissionModesForLauncher(chosen: ModelProvider | undefined, ag
   if (chosen?.permission_modes?.length) {
     if (chosen.permission_modes.length < 2) return [];
     return agent === "agy"
-      ? PERMISSION_MODES.filter((m) => chosen.permission_modes!.includes(m.id))
+      ? permissionModes().filter((m) => chosen.permission_modes!.includes(m.id))
       : chosen.permission_modes.map(listedModeOption);
   }
   if (NO_PERMISSION_MODE_AGENTS.has(agent)) return [];
-  return PERMISSION_MODES;
+  return permissionModes();
 }
 
 /** Permission options for launcher-backed purposes. Inbox TRAE uses the app-server policies. */
 export function permissionModesForProvider(p: ModelPurpose, chosen: ModelProvider | undefined, agent: string): ModeOption[] {
   if (p.kind !== "launcher" || !supportsField(p, "permission_mode")) return [];
   if (p.id === "inbox.agent" && agent === "traex") {
-    return PERMISSION_MODES.filter((mode) => mode.id !== "plan");
+    return permissionModes().filter((mode) => mode.id !== "plan");
   }
   return permissionModesForLauncher(chosen, agent);
 }

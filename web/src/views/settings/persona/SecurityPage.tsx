@@ -2,7 +2,7 @@ import { Suspense, useCallback, useEffect, useState } from "react";
 import { t } from "../../../i18n";
 import { errorText } from "../../../lib/api";
 import { lazyPage } from "../../../lib/lazy-page";
-import { PERMISSION_MODES } from "../../../lib/session-actions";
+import { permissionModes } from "../../../lib/session-actions";
 import { Button, cx, Loading, toast } from "../../../ui/atoms";
 import { textareaClass } from "../../assistant/parts";
 import { PageBoundary } from "../../PageBoundary";
@@ -111,7 +111,7 @@ export function SecurityPage({ manager, info, scopedApi, setInfo }: SecurityPage
             onChange={(e) => void setPermission(e.target.value)}
           >
             <option value="" disabled>{t("settings-assistantsettings.default_permissions_unset")}</option>
-            {PERMISSION_MODES.map((mode) => <option key={mode.id} value={mode.id}>{mode.title}</option>)}
+            {permissionModes().map((mode) => <option key={mode.id} value={mode.id}>{mode.title}</option>)}
           </select>
         </Row>
         <Row label={t("settings-assistantsettings.readonly_mode")} hint={t("settings-assistantsettings.readonly_mode_hint")} wrapHint stackOnNarrow anchor="readonly-mode">

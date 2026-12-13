@@ -3,7 +3,7 @@
 // so only the lazy-loaded editor chunk carries it.
 import { t } from "../i18n";
 import { EFFORT_LEVELS } from "./providers";
-import { PERMISSION_MODES } from "./session-actions";
+import { PERMISSION_MODE_IDS } from "./session-actions";
 import { validModelId } from "./model-id";
 import type { OrchestratorConfig } from "./launcher-models";
 import type { ModelBinding } from "./model-config";
@@ -171,7 +171,7 @@ function validProfileValue(value: string): boolean {
 }
 
 const VALID_SPEEDS = new Set(["", "standard", "fast", "ultrafast"]);
-const VALID_PERMISSION_MODES = new Set<string>(PERMISSION_MODES.map((m) => m.id));
+const VALID_PERMISSION_MODES = new Set<string>(PERMISSION_MODE_IDS);
 
 /** Client-side checks mirroring server/internal/assistant/model_profiles_edit.go so users see clear inline reasons before saving. */
 export function profileDraftProblems(draft: ProfileDraft, launcherKinds?: Readonly<Record<string, "launcher" | "api" | undefined>>): string[] {

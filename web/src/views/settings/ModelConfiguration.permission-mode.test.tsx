@@ -10,7 +10,7 @@ vi.mock("./ConfigurationManager", () => ({ ConfigurationManager: ({ children }: 
 vi.mock("./ModelProfiles", () => ({ ModelProfiles: () => null }));
 vi.mock("../../ui/atoms", async (original) => ({ ...(await original<typeof import("../../ui/atoms")>()), toast: vi.fn() }));
 import { initI18n, t } from "../../i18n";
-import { BYPASS_WARNING, modeTitle } from "../../lib/session-actions";
+import { bypassWarning, modeTitle } from "../../lib/session-actions";
 import { agyModels, claudeModels, codexModels, neon } from "../../lib/launcher-model-binding.fixture";
 import type { ModelBinding, ModelProvider, ModelPurpose } from "../../lib/model-config";
 import { getState, reset } from "../../lib/store";
@@ -177,7 +177,7 @@ describe("ModelConfiguration unified permission mode", () => {
     expect([...select.options].map((o) => o.value)).toEqual(["", "default", "acceptEdits", "plan", "auto", "bypassPermissions"]);
 
     await selectValue(select, "bypassPermissions");
-    expect(dialog().textContent).toContain(BYPASS_WARNING);
+    expect(dialog().textContent).toContain(bypassWarning());
     await act(async () => button(t("common.save"), dialog()).click());
     await flush();
     expect(writes[0]).toEqual({
@@ -203,7 +203,7 @@ describe("ModelConfiguration unified permission mode", () => {
     expect([...select.options].map((o) => o.value)).toEqual(["", "default", "acceptEdits", "auto", "bypassPermissions"]);
 
     await selectValue(select, "bypassPermissions");
-    expect(dialog().textContent).toContain(BYPASS_WARNING);
+    expect(dialog().textContent).toContain(bypassWarning());
     await act(async () => button(t("common.save"), dialog()).click());
     await flush();
     expect(writes[0]).toEqual({

@@ -11,7 +11,7 @@ import {
   withUsesAfterCategories,
 } from "../../lib/model-config-execution";
 import type { ModelProfile } from "../../lib/model-profiles";
-import { BYPASS_MODE, BYPASS_WARNING, CODEX_EFFORTS, effortTitle, modeTitle } from "../../lib/session-actions";
+import { BYPASS_MODE, bypassWarning, CODEX_EFFORT_IDS, effortTitle, modeTitle } from "../../lib/session-actions";
 import { ASSISTANT_MODEL_PICK_FEATURE, mainChatAgentMismatch } from "../../lib/assistant-models";
 import { SUPERVISE_PURPOSE } from "../../lib/background-supervisor";
 import type { AssistantLaunchers } from "../../lib/session-models";
@@ -498,8 +498,8 @@ function PurposeEditor({ manager, id, sourceName, catalog, onOpen, onProviders, 
       ? sameParentProvider ? parent?.effective?.permission_mode : undefined
       : sameEffectiveProvider && !p?.override?.permission_mode ? p?.effective?.permission_mode : undefined;
   const codexRunLauncher = p?.kind === "api" && isModelRunLauncher(chosen) && chosenAgent === "codex";
-  const allowed = codexRunLauncher ? ["off", ...CODEX_EFFORTS.map((level) => level.id)]
-    : chosenAgent === "traex" ? CODEX_EFFORTS.map((level) => level.id)
+  const allowed = codexRunLauncher ? ["off", ...CODEX_EFFORT_IDS]
+    : chosenAgent === "traex" ? CODEX_EFFORT_IDS
     : p?.kind === "api" ? ["off", ...ALL_EFFORTS] : ALL_EFFORTS;
   const launcherBinding = launcherBindingState(launcherList.list, draft, inherited, { allowed });
   const targetOrchModel = (launcherBinding.model || effortModel || "").trim();
@@ -775,7 +775,7 @@ function PurposeEditor({ manager, id, sourceName, catalog, onOpen, onProviders, 
           </select>
           <span className={`mt-1 block text-submeta ${draft.permission_mode === BYPASS_MODE ? "text-red" : "text-ink-3"}`}>
             {draft.permission_mode === BYPASS_MODE
-              ? BYPASS_WARNING
+              ? bypassWarning()
               : permissionModes.find((m) => m.id === draft.permission_mode)?.detail ?? t(p.id === "inbox.agent" ? "settings-modelconfiguration.permission_mode_hint_inbox" : "settings-modelconfiguration.permission_mode_hint")}
           </span>
         </label>}

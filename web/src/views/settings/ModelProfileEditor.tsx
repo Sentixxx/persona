@@ -37,7 +37,7 @@ import {
 } from "../../lib/model-profiles";
 import { namedLauncher, namesFromProviders, providerIdNote, providerLabel, providerTitle, type Named } from "../../lib/provider-names";
 import { EFFORT_LEVELS, type ProviderView } from "../../lib/providers";
-import { BYPASS_MODE, BYPASS_WARNING, effortTitle, modeTitle } from "../../lib/session-actions";
+import { BYPASS_MODE, bypassWarning, effortTitle, modeTitle } from "../../lib/session-actions";
 import { Button, cx, Switch } from "../../ui/atoms";
 import { useAnyBlocked } from "../../lib/execution";
 import { ExecutionCheck } from "../execution/ExecutionCheck";
@@ -861,7 +861,7 @@ function PurposeBindingCard({
               </select>
               <span className={`mt-1 block text-submeta ${entry.permission_mode === BYPASS_MODE ? "text-red" : "text-ink-3"}`}>
                 {entry.permission_mode === BYPASS_MODE
-                  ? BYPASS_WARNING
+                  ? bypassWarning()
                   : permissionModes.find((m) => m.id === entry.permission_mode)?.detail ?? t("settings-modelconfiguration.permission_mode_hint")}
               </span>
             </label>
@@ -1558,7 +1558,7 @@ function TierCandidateCard({
           </select>
           <span className={`mt-1 block text-submeta ${candidate.permission_mode === BYPASS_MODE ? "text-red" : "text-ink-3"}`}>
             {candidate.permission_mode === BYPASS_MODE
-              ? BYPASS_WARNING
+              ? bypassWarning()
               : permissionModes.find((m) => m.id === candidate.permission_mode)?.detail ?? t("settings-modelconfiguration.permission_mode_hint")}
           </span>
         </label>
