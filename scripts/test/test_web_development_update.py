@@ -393,7 +393,7 @@ pathlib.Path({str(resumed)!r}).touch()
         excluded = (
             "task-workspaces/task/git/repo.git/objects/pack/tmp_pack_fixture", "repos/mirror/data",
             "runtime-packages/bridge/assets", "cache/thumb", "logs/old", "run/pid", "hub.log.1",
-            "node-attach.sock", "shell.lock", "resident.run", "backups/old.tar", "releases/dist",
+            "node-attach.sock", "runtime.pipe", "runtime.pipe.tmp-fixture", "shell.lock", "resident.run", "backups/old.tar", "releases/dist",
             "update/development/old", "future-feature/large-file", "unknown.json", "docker/unrelated/state",
             "controlled-upgrade/attempt.json", "managers/assistant/controlled-upgrade/recovery.json",
             "assistant-m-added-feature/unrelated", "tracks-m-abcdex/unrelated",
