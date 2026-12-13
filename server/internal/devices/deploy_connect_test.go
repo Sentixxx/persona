@@ -150,6 +150,33 @@ func TestMachineBackOnAnotherBuildGetsTheHubsNode(t *testing.T) {
 	}
 }
 
+func TestAutoUpdateGoesPastAgentsInTerminalHosts(t *testing.T) {
+	hubNodeBinary(t, "linux", "amd64", "hub-build")
+	calls := fakeSSH(t)
+	devices := newTestDevices(t)
+	devices.cfg.HubVersion = "hub-build"
+	devices.cfg.AutoUpdateNodes = true
+	node := &buildNode{
+		info: proto.NodeInfo{Hostname: "box", OS: "linux", Arch: "amd64", Version: "old-build"},
+		rows: []proto.Session{
+			{SessionID: "p1", Host: proto.EngineHerdr, PaneID: "w1:p1", State: proto.StateWorking, Status: proto.StatusWorking,
+				Background: []proto.BackgroundTask{{ID: "b1", Kind: proto.BackgroundTaskKindShell}}},
+			{SessionID: "p2", Host: proto.EngineHerdrCore, State: proto.StateNeedsYou, PendingInteractions: 1,
+				Subagents: []proto.Subagent{{ID: "a1", Running: true}}},
+			{SessionID: "p3", Host: proto.EngineOrca, Status: proto.StatusWorking},
+		},
+	}
+	machine := connectMachine(t, devices, MachineConfig{ID: "box", Name: "box", Kind: "ssh", SSHHost: "box.invalid"}, node)
+	eventually(t, 5*time.Second, "the build sent while terminal sessions worked", func() bool {
+		return len(sshCalls(t, calls)) > 0
+	})
+	eventually(t, 5*time.Second, "the outcome kept", func() bool {
+		var record nodeDeployRecord
+		found, err := devices.opts.Store.Setting(context.Background(), machine.deployRecordKey(), &record)
+		return err == nil && found && record.Target == "hub-build"
+	})
+}
+
 // A linked machine (the update protocol, not ssh) is sent the hub's node too, and the record names the build it is for.
 func TestLinkedMachineBackOnAnotherBuildGetsTheHubsNode(t *testing.T) {
 	hubNodeBinary(t, "linux", "amd64", "hub-build")

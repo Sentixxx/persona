@@ -415,6 +415,32 @@ func TestLinkedDeployDoesNotTransferWhileBusy(t *testing.T) {
 	}
 }
 
+func TestLegacyUpdateStillWaitsForTerminalSessions(t *testing.T) {
+	for _, session := range []proto.Session{
+		{SessionID: "working", Host: proto.EngineHerdr, State: proto.StateWorking},
+		{SessionID: "starting", Host: proto.EngineHerdrCore, Starting: true},
+		{SessionID: "background", Host: proto.EngineOrca, Subagents: []proto.Subagent{{ID: "a1", Running: true}}},
+		{SessionID: "headless", PendingInteractions: 1},
+		{SessionID: "unknown", Host: "botmux", Status: proto.StatusWorking},
+	} {
+		t.Run(session.SessionID, func(t *testing.T) {
+			_, machine, node, binary := linkedDeployFixture(t, kindLink)
+			node.sessions = []proto.Session{session}
+			record := nodeDeployRecord{Target: "new-build", State: "queued"}
+			ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+			defer cancel()
+			if err := machine.performRPCDeployment(ctx, binary, &record); !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("legacy deployment: %v", err)
+			}
+			node.mu.Lock()
+			defer node.mu.Unlock()
+			if node.begin != 0 || node.commits != 0 {
+				t.Fatal("transferred an update while the legacy node was busy")
+			}
+		})
+	}
+}
+
 func TestLinkedDeployDoesNotTreatFailedInventoryAsIdle(t *testing.T) {
 	_, m, n, bin := linkedDeployFixture(t, kindLink)
 	n.sessionErr = errors.New("inventory unavailable")
