@@ -32,11 +32,14 @@ func (n *Node) agyDataRoot() string {
 	return filepath.Join(n.home, ".gemini", "antigravity-cli")
 }
 
-func (n *Node) agyDesktopDataRoot() string {
-	if dir := os.Getenv("ANTIGRAVITY_APP_DATA_DIR"); dir != "" {
-		return dir
+func (n *Node) agyDesktopDataRoots() []string {
+	if dir := strings.TrimSpace(os.Getenv("ANTIGRAVITY_APP_DATA_DIR")); dir != "" {
+		return []string{dir}
 	}
-	return filepath.Join(n.home, ".gemini", "antigravity")
+	if n.home == "" {
+		return nil
+	}
+	return []string{filepath.Join(n.home, ".gemini", "antigravity"), filepath.Join(n.home, ".gemini", "antigravity-ide")}
 }
 
 func (n *Node) agyConfigPath() string {
