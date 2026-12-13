@@ -6,12 +6,12 @@ import { initI18n, t } from "../../../i18n";
 import { setPairedToken } from "../../../lib/api";
 import type { ExtensionAuth } from "../../../lib/extension-auth";
 import { readIntegrationDetail, readIntegrationsCatalog } from "../../../lib/integrations-projection";
-import { integrationManagerID, integrationResourceID, type IntegrationCatalogItem } from "../../../lib/integrations-projection-wire";
+import { integrationManagerID, integrationResourceID, type IntegrationCatalogItem, type IntegrationSection } from "../../../lib/integrations-projection-wire";
 import { MANAGER_HEADER, resetManagerChoice } from "../../../lib/manager-choice";
 import { resetRoster, setRoster } from "../../../lib/managers";
 import { bindScopedAssistant, ownedAssistant } from "../../../lib/scoped-assistant-api";
 import { projectedCatalogItem } from "./projectedCatalog";
-import { editableSection, projectedSections } from "./projectedDetail";
+import { editableSection, extensionConfiguration, projectedSections } from "./projectedDetail";
 import { useDetailConnectors } from "./useDetailConnectors";
 import { useExtensionAuthSync } from "./useExtensionAuthSync";
 import { useIntegrationCatalogProjection, useIntegrationDetailProjection, useIntegrationProjectionMode } from "./useIntegrationProjection";
@@ -258,6 +258,34 @@ it("uses the Hub's alert count and severity and keeps file-managed credential fi
   expect(editableSection(fileManaged)).toBe(true);
   expect(legacy.credentials_read_only).toBeUndefined();
   expect(projection.detail.item.subscription_alert).toEqual(withAlert.subscription_alert);
+});
+
+it("keeps extension configuration availability scoped to its own four sections", () => {
+  const failed = { state: "unavailable", reason: "read_failed" } as const;
+  const notOwnConfiguration: IntegrationSection[] = [
+    { kind: "connection", ref: { ...item.ref, kind: "connector" }, availability: failed, edit: "read_only" },
+    { kind: "extension_configuration", ref: { ...item.ref, id: integrationResourceID("another-extension") },
+      availability: failed, edit: "read_only" },
+    { kind: "information_access", ref: item.ref, availability: failed, edit: "read_only" },
+  ];
+  const usable: IntegrationSection[] = [
+    { kind: "connection", ref: item.ref, availability: { state: "available" }, edit: "settings", configuration_groups: ["connection"] },
+    { kind: "conversation_and_push", ref: item.ref, availability: { state: "read_only" }, edit: "read_only", configuration_groups: ["channel"] },
+    { kind: "inbox_and_sync", ref: item.ref, availability: { state: "module_off" }, edit: "settings", configuration_groups: ["inbox"] },
+  ];
+  const model = (sections: IntegrationSection[]) => extensionConfiguration({ item, sections, availability: [] });
+  expect(model(notOwnConfiguration).configurationUnavailable).toBe(false);
+  expect(model(usable).configurationGroups).toEqual(["connection", "channel"]);
+  expect(model(usable).editableConfigurationGroups).toEqual(["connection"]);
+  const lifecycle: IntegrationSection = { ...usable[0], kind: "lifecycle" };
+  expect(model([lifecycle]).canEditCredentials("connection")).toBe(true);
+  expect(model([lifecycle, { ...usable[0], edit: "read_only" }]).canEditCredentials("connection")).toBe(false);
+  expect(model([{ ...usable[0], credentials_read_only: true }]).canEditCredentials("connection")).toBe(false);
+  expect(model([{ ...usable[0], ref: { ...item.ref, manager: integrationManagerID("other") } }]).editableConfigurationGroups).toEqual([]);
+
+  for (const kind of ["connection", "conversation_and_push", "inbox_and_sync", "extension_configuration"] as const) {
+    expect(model([{ kind, ref: item.ref, availability: failed, edit: "read_only" }]).configurationUnavailable).toBe(true);
+  }
 });
 
 it("maps projected needs_setup items to neutral idle tone without an orange alert", () => {

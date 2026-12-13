@@ -1,6 +1,6 @@
 import { t } from "../../../i18n";
 import {
-  INTEGRATION_STATES, type IntegrationDetail, type IntegrationKind, type IntegrationSection, type IntegrationSectionKind,
+  INTEGRATION_CONFIGURATION_GROUPS, INTEGRATION_STATES, type IntegrationDetail, type IntegrationKind, type IntegrationSection, type IntegrationSectionKind,
 } from "../../../lib/integrations-projection-wire";
 import { Button } from "../../../ui/atoms";
 import { Group, SettingsHint } from "../SettingsParts";
@@ -21,6 +21,34 @@ function readable(section: IntegrationSection) {
 export function editableSection(section: IntegrationSection): boolean {
   // credentials_read_only is carried on the section for credential fields. Service controls follow edit.
   return readable(section) && section.edit === "settings" && section.availability.state !== "read_only";
+}
+
+const configurationKinds: readonly IntegrationSectionKind[] = [
+  "connection", "conversation_and_push", "inbox_and_sync", "extension_configuration",
+];
+
+export function extensionConfiguration(detail?: IntegrationDetail) {
+  const owner = detail?.item.ref;
+  const own = detail?.sections.filter(({ ref }) => owner?.kind === "extension" && ref.kind === owner.kind &&
+    ref.id === owner.id && ref.manager === owner.manager) ?? [];
+  const sections = own.filter(({ kind }) => configurationKinds.includes(kind));
+  const credentials = own.filter(({ kind }) => kind === "connection" || kind === "extension_configuration");
+  const groups = (include: (section: IntegrationSection) => boolean) => detail
+    ? [...new Set(sections.filter(include).flatMap((section) => section.configuration_groups ?? []))]
+      .filter((group) => INTEGRATION_CONFIGURATION_GROUPS.includes(group))
+    : INTEGRATION_CONFIGURATION_GROUPS;
+  return {
+    configurationGroups: groups(readable),
+    editableConfigurationGroups: groups(editableSection),
+    configurationUnavailable: sections.some(({ availability }) => availability.reason === "read_failed"),
+    credentialsReadOnly: credentials.some((section) => section.credentials_read_only),
+    canEditCredentials: (kind: "connection" | "extension_configuration") => {
+      if (!detail) return true;
+      const candidates = credentials.some((section) => section.kind === kind) ? kind : "lifecycle";
+      return own.some((section) => section.kind === candidates && !section.credentials_read_only && editableSection(section));
+    },
+    canEdit: (kind: IntegrationSectionKind) => !detail || own.some((section) => section.kind === kind && editableSection(section)),
+  };
 }
 
 export function projectedSections(projection: ProjectedDetail | undefined, kind: IntegrationSectionKind, resource?: IntegrationKind) {
