@@ -760,11 +760,15 @@ func (s *Service) advanceLogicalConversation(ctx context.Context, st logicalSwit
 				method = "assistant.segment.prepare"
 			}
 		}
-		params := map[string]any{"operation_id": logicalNodeOperation(c, op.OperationID), "launcher": p.Launcher, "model": p.Model, "effort": p.Effort, "permission_mode": p.PermissionMode, "is_main": c.SessionID == s.settings(ctx).Main}
+		cfg := s.settings(ctx)
+		params := map[string]any{"operation_id": logicalNodeOperation(c, op.OperationID), "launcher": p.Launcher, "model": p.Model, "effort": p.Effort, "permission_mode": p.PermissionMode, "is_main": c.SessionID == cfg.Main}
 		s.withSwitchExec(ctx, params, p)
 		if method == "assistant.segment.prepare" {
 			row, _ := s.session(ctx, c.MachineID, c.SessionID)
 			params["title"] = row.Title
+			supervisor := s.leaderDirectionID(ctx, cfg, c.SessionID) != "" ||
+				(c.SessionID != "" && c.SessionID != cfg.Main && c.SessionID == cfg.BackgroundSupervisor)
+			putSessionProcessPolicies(cfg, params, supervisor)
 			if p.ConfigDir != "" {
 				params["config_dir"] = p.ConfigDir
 			}

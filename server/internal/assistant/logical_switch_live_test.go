@@ -82,7 +82,11 @@ func TestLogicalPreparationCarriesTheSupervisorPolicy(t *testing.T) {
 	s, f, d, _ := logicalPair(t, "codex")
 	ctx := t.Context()
 	f.setSessions("server", proto.Session{SessionID: "side-chat", Assistant: true, Agent: "claude", Title: "Project notes", Rev: 100})
-	setSettings(t, s, func(cfg *Settings) { cfg.Leaders = append(cfg.Leaders, "side-chat") })
+	setSettings(t, s, func(cfg *Settings) {
+		cfg.Leaders = append(cfg.Leaders, "side-chat")
+		on := true
+		cfg.ClaudeInteractive = &on
+	})
 	if err := d.ResolveConversationSwitch(ctx, "server", "side-chat", "operation", "rejected", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -113,6 +117,7 @@ func TestLogicalPreparationCarriesTheSupervisorPolicy(t *testing.T) {
 	if prepared["supervision_instructions"] != want {
 		t.Fatalf("preparation policy: %v", prepared["supervision_instructions"])
 	}
+	assertSendSessionPolicies(t, prepared, map[string]any{"claude_interactive": true, "follows_setting": true})
 	if prepared["title"] != "Project notes" {
 		t.Fatalf("preparation title: %v", prepared["title"])
 	}

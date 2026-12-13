@@ -1730,28 +1730,36 @@ func (s *Service) sendModel(ctx context.Context, machine, sid string, p map[stri
 		p["idle_compaction"] = s.idleCompactionPolicy(ctx)
 	}
 	s.putCacheKeepalive(ctx, machine, sid, p["is_main"] == true, p)
-	putMainCompactWindow(cfg, p, s.isLeader(ctx, sid)) // a direction's lead is held to it too (#15318)
+	lead := s.leaderDirectionID(ctx, cfg, sid)
+	putMainCompactWindow(cfg, p, lead != "")
+	supervisor := lead != "" || (sid != "" && sid != cfg.Main && sid == cfg.BackgroundSupervisor)
+	if err := s.resolveSendModel(ctx, machine, sid, p, lang, lead, supervisor); err != nil {
+		return err
+	}
+	if _, set := p["interject_background"]; !set && cfg.InterjectBackground != nil && *cfg.InterjectBackground {
+		p["interject_background"] = true
+	}
+	putSessionProcessPolicies(cfg, p, supervisor)
+	return nil
+}
+
+func putSessionProcessPolicies(cfg Settings, p map[string]any, supervisor bool) {
+	if _, set := p["claude_interactive"]; !set && cfg.ClaudeInteractive != nil && *cfg.ClaudeInteractive {
+		p["claude_interactive"] = true // Interactive mode is part of the Claude Code process configuration (#10058).
+	}
+	// Direction leads and the background supervisor keep their configured execution during recovery (#7824).
+	// The main conversation already carries its protection in is_main.
+	p["follows_setting"] = supervisor
+}
+
+func (s *Service) resolveSendModel(ctx context.Context, machine, sid string, p map[string]any, lang i18n.Lang, lead string, supervisor bool) error {
 	if handled, err := s.larkAgentFollowsCurrentModel(ctx, machine, sid, p, lang); handled {
 		return err
 	}
 	if handled, err := s.logicalSendModel(ctx, machine, sid, p); handled {
 		return err
 	}
-	if cfg.InterjectBackground != nil && *cfg.InterjectBackground {
-		p["interject_background"] = true
-	}
-	if cfg.ClaudeInteractive != nil && *cfg.ClaudeInteractive {
-		p["claude_interactive"] = true // what the conversation's Claude runs in (#10058, node/assistant_tui.go)
-	}
-	// A leader conversation and the background supervisor follow it too: the hub's own messages (supervision, digests)
-	// drive them and pick nothing, so a model a failed turn's recovery moved one to (node/assistant_recovery.go: Opus
-	// down to Haiku on a run of 429s) was carried over as what it runs, for good.
-	followsSetting := cfg.Main != "" && cfg.Main == sid && cfg.mainRouteMachine() == machine || s.isTaskConversation(ctx, machine, sid) ||
-		s.startedByTask(sid) || s.isLeader(ctx, sid) || s.isBackground(ctx, sid)
-	// The owner-visible recovery rule (#7824) covers the main conversation and the leader/background supervisors, but
-	// not worker Agent task conversations, whose cheaper-tier behavior stays unchanged. The node marks the protected
-	// ones so it can publish and persist the model-recovery marker only for them.
-	p["follows_setting"] = s.isLeader(ctx, sid) || s.isBackground(ctx, sid)
+	followsSetting := p["is_main"] == true || s.isTaskConversation(ctx, machine, sid) || s.startedByTask(sid) || supervisor
 	inheritedLarkModel, _ := p[larkAgentInheritedModelKey].(bool)
 	delete(p, larkAgentInheritedModelKey)
 	picked := false // a model picked with this message
@@ -1766,7 +1774,7 @@ func (s *Service) sendModel(ctx context.Context, machine, sid string, p map[stri
 	if proto.IsExternalLauncher(l) {
 		return i18n.Err("external-adapter.scope_required") // only the kept pick, never a message's launcher
 	}
-	if lead := s.leaderDirectionID(ctx, cfg, sid); lead != "" && l == "" && !picked {
+	if lead != "" && l == "" && !picked {
 		settings, err := s.leaderSettings(ctx, lead)
 		if err != nil {
 			return err
