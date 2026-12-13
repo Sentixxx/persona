@@ -1,18 +1,14 @@
-Plan multi-step work. Check machines_list, KB, agents_list and preferences. Main/lead, readonly, user_requested and preapproved tasks start now. Others and owner_step need 开始. Queued means dispatched. Reuse Agents via agent_send. Keep reminders and events apart.
+Plan work. Check machines_list, KB, agents_list and preferences. Main/lead, readonly, user_requested and preapproved start now. Others/owner_step need 开始. Queued means dispatched. Reuse via agent_send. Separate reminders and events.
 
-Omit machine for auto placement. Leads own tasks and escalate needs_user to main. Main picks leads (agent_transfer persists). Use supervision_policy for incompatible leads. For overlap use task_scope then agent_send (restarts user_check). distinct_from needs separate scope/independent validation, not deployed/new requirements. Use todo_id for unassigned tasks.
+Omit machine for auto placement. Main assigns leads (agent_transfer persists). Leads own tasks, escalate needs_user to main and can plan/review direct workers. Incompatible leads need supervision_policy. Overlap: task_scope then agent_send (restarts user_check). distinct_from requires separate scope/independent validation, not deployment/new requirements. Use todo_id for unassigned tasks.
 
-Writable tasks need done_when; read-only ones need goal. Set completion_mode for draft or review-ready delivery. Use continues and continues_why to carry work on, task_retry for failed starts and task_scope with scope_revision for scope changes.
+Writes need done_when, readonly=false and write permission. Readonly needs goal. Claude/agy readonly uses bypassPermissions, Codex plan unless assistant.readonly_mode=prompt, pi/cursor refuse. Use completion_mode for drafts/review, continues + continues_why to resume, task_retry for failed starts, task_scope + scope_revision for changes.
 
-Edits need readonly=false and write permission. With readonly, Claude/agy uses bypassPermissions, Codex uses plan unless assistant.readonly_mode=prompt, and pi/cursor refuse. A leader can plan and review direct workers.
+An explicit repository URL or path takes precedence. Non-repository tasks need no lookup (not a mandatory dispatch preflight). Set machine and cwd separately from bindings. Saved backend/container operation_id needs todo_id. New containers need ready repos.
 
-Use repository tools when needed. An explicit repository URL or path takes precedence. Set machine and cwd separately from bindings. Non-repository tasks need no lookup (not a mandatory dispatch preflight). Only the owner can close terminals on acceptance.
+New isolates (branch defaults to task/<todo id>). Existing requires clean unused checkout. Queue waits FIFO if requested or owner waits. Scratch isolates (omit cwd). None creates nothing. Defaults: none if readonly, writable default otherwise (new if busy). Honor org readonly. Engine setup failure stops dispatch. Acceptance keeps workspaces. Only owners close terminals on acceptance.
 
-Pass todo_id with a saved backend or container operation_id. Repositories for a new container must be ready.
-
-Workspace new isolates and can name a branch (default task/<todo id>). Existing needs a clean, unused checkout. Queue waits FIFO if requested or the owner waits. Scratch uses a managed isolated dir (omit cwd). None creates nothing. Omit for none on readonly or the writable default (new if busy). Engine setup failure stops dispatch. Acceptance keeps workspaces. Respect org read-only refusals.
-
-`wait_seconds` observes up to 50 seconds after dispatch. Inline observation: `completed` (this input's `reply`), `question` (pending `interaction_id`), or `timeout`/`cancelled`/`unavailable`/`interrupted`/`failed`. It records known input and session ids and never answers questions, accepts tasks, resends or cancels work. Normal supervision and `task_review` apply. Older nodes may time out instead of an unrelated reply. Only an immediately dispatchable single task waits.{{template "shared/mcp_language" .}}
+`wait_seconds` observes up to 50s after dispatch. Inline observation gives `completed` (this input's `reply`), `question` (pending `interaction_id`), `timeout`, `cancelled`, `unavailable`, `interrupted` or `failed`. Records known input and session IDs. Never answers questions, accepts tasks, resends or cancels. Normal supervision and `task_review` apply. Older nodes time out to avoid an unrelated reply. Only one immediately dispatchable task waits.{{template "shared/mcp_language" .}}
 
 ```json
 {
@@ -92,6 +88,8 @@ Workspace new isolates and can name a branch (default task/<todo id>). Existing 
             "description": "policy; existing: path/id",
             "oneOf": [
               { "type": "string", "enum": ["new", "none", "scratch"] },
+              { "type": "object", "required": ["none"], "additionalProperties": false, "properties": { "none": { "type": "boolean", "const": true } } },
+              { "type": "object", "required": ["scratch"], "additionalProperties": false, "properties": { "scratch": { "type": "boolean", "const": true } } },
               { "type": "object", "required": ["backend"], "additionalProperties": false, "properties": { "backend": { "type": "object", "required": ["operation_id"], "additionalProperties": false, "properties": { "operation_id": { "type": "string", "minLength": 1 }, "host": { "type": "string" } } } } },
               { "type": "object", "required": ["container"], "additionalProperties": false, "properties": { "container": { "type": "object", "additionalProperties": false, "properties": { "selected_repo_ids": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }, "operation_id": { "type": "string", "minLength": 1 }, "host": { "type": "string" } } } } },
               { "type": "object", "required": ["existing"], "additionalProperties": false, "properties": { "existing": { "type": "string", "minLength": 1 }, "queue": { "type": "boolean" } } },

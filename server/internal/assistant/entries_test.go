@@ -13,8 +13,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/sdk/go/wire"
+	"github.com/nwverse/persona/server/internal/assistant/ledgertest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -386,4 +388,47 @@ func TestEntriesCollectOwnerCardAnswersAcrossSourceSpaces(t *testing.T) {
 	if err != nil || len(out.Entries) != 1 || out.Entries[0].OriginSpace != "health" || len(out.Entries[0].Category) != 0 {
 		t.Fatalf("source/category: %+v %v", out, err)
 	}
+}
+
+func TestLedgerCardDecisionsAttachTaskProjectDirectionScopeAndTTL(t *testing.T) {
+	database := todoTestDB(t)
+	e := newTodoEnv(t, database)
+	ctx := context.Background()
+	createdAt := time.Now().UTC().Truncate(time.Microsecond)
+
+	setSettings(t, e.s, func(v *Settings) {
+		v.Main = "conv_main"
+		v.Leaders = []string{"conv_lead_a", "conv_lead_b"}
+	})
+	e.s.directions.mu.Lock()
+	e.s.directions.loaded = true
+	if e.s.directions.m == nil {
+		e.s.directions.m = map[string]*direction{}
+	}
+	e.s.directions.m["conv_lead_a"] = &direction{MachineID: "box", Project: "proj-alpha", By: directionByUser, At: createdAt, Name: "Alpha"}
+	e.s.directions.m["conv_lead_b"] = &direction{MachineID: "box", Project: "proj-beta", By: directionByUser, At: createdAt, Name: "Beta"}
+	e.s.directions.mu.Unlock()
+
+	todo, err := e.s.createTodo(ctx, "Merge PR #99", "", "conv_main", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.s.todos.mu.Lock()
+	row := e.s.todos.todos[todo.ID]
+	row.Project = "proj-alpha"
+	row.Supervision = &Supervision{Supervisor: "conv_lead_a"}
+	e.s.todos.mu.Unlock()
+
+	ledgertest.PersistedCard(t, todo.ID, createdAt, func(ix proto.Interaction, answer proto.Resolution) error {
+		return e.s.ledgerCardDecisions(ctx, ix, answer, "resolved")
+	}, func() (proto.AssistantEntriesResult, error) {
+		return database.ListAssistantEntries(ctx, proto.AssistantEntriesParams{By: "user", Type: "decision"}, true)
+	})
+}
+
+func TestCardDecisionScopeAndMetaUnit(t *testing.T) {
+	service := decisionService(t)
+	ledgertest.CardScope(t, func(ix proto.Interaction) ([]string, []string, *time.Time) {
+		return service.cardDecisionScopeAndMeta(t.Context(), ix)
+	})
 }

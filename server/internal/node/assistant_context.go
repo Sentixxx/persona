@@ -63,6 +63,9 @@ var sectionCount = lazyre.New(` \d+ 个$`)
 // calendar: no more meetings today", "Following (3):" and "Following: nothing", "Lark unread chats 3 (…)" and
 // "Lark unread chats 4 (…)" (all in Chinese).
 func sectionKey(line string) string {
+	if strings.HasPrefix(line, englishLeaderDecisionsSection+" (") {
+		return englishLeaderDecisionsSection
+	}
 	k, _, _ := strings.Cut(line, "：")
 	k, _, _ = strings.Cut(k, "（")
 	k, _, _ = strings.Cut(k, "今天")
@@ -70,7 +73,11 @@ func sectionKey(line string) string {
 }
 
 const (
-	timeSection = "- 现在"
+	timeSection                    = "- 现在"
+	chineseLeaderDecisionsSection  = "- 本方向与全局的用户决定"
+	englishLeaderDecisionsSection  = "- Active user decisions for this direction and global scope"
+	japaneseLeaderDecisionsSection = "- この方向および共通のユーザー決定"
+
 	// listMark starts the snapshot's own sections; the lines before them say what the conversation is.
 	listMark = "- "
 )
@@ -81,10 +88,13 @@ const (
 // no such rows and are compared whole: one line of items joined by "；", which their free text may hold too; the
 // Inbox follow-ups, which show a title and no id; the knowledge digest, whose rows sit under headings of its own.
 var rowIDs = map[string]func(row string) string{
-	"- Agents":       rowLabel,
-	"- 优先显示的开放任务详情":  rowTodo,
-	"- 这个对话派出或督办的任务": rowTodo,
-	"- 飞书未读会话":       rowLabel,
+	chineseLeaderDecisionsSection:  rowDecision,
+	englishLeaderDecisionsSection:  rowDecision,
+	japaneseLeaderDecisionsSection: rowDecision,
+	"- Agents":                     rowLabel,
+	"- 优先显示的开放任务详情":                rowTodo,
+	"- 这个对话派出或督办的任务":               rowTodo,
+	"- 飞书未读会话":                     rowLabel,
 }
 
 // rowTodoID reads the task ID after its title. The source conversation can contain its own full-width parentheses.
@@ -107,6 +117,19 @@ func rowLabel(row string) string {
 	label, _, _ = strings.Cut(label, "：")
 	label, _, _ = strings.Cut(label, "（")
 	return strings.TrimSpace(label)
+}
+
+// rowDecision identifies each rendered user-decision row by its text so single-decision updates emit row-level deltas.
+func rowDecision(row string) string {
+	line, ok := strings.CutPrefix(row, "  - ")
+	if !ok || strings.TrimSpace(line) == "" {
+		return ""
+	}
+	return line
+}
+
+func isLeaderDecisionsSection(key string) bool {
+	return key == chineseLeaderDecisionsSection || key == englishLeaderDecisionsSection || key == japaneseLeaderDecisionsSection
 }
 
 // sectionRows is a section's heading line and its rows: each indented line, with the lines indented deeper under it.
@@ -188,7 +211,7 @@ func rowDelta(key, old, text string) (delta prompts.TurnSection, ok bool) {
 			delta.Removed = append(delta.Removed, k)
 		}
 	}
-	if !slices.Equal(append(kept, added...), ids) {
+	if !isLeaderDecisionsSection(key) && !slices.Equal(append(kept, added...), ids) {
 		delta.Order = ids
 	}
 	return delta, true

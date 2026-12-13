@@ -8,7 +8,9 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/sdk/go/wire"
+	"github.com/nwverse/persona/server/internal/assistant/ledgertest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -115,4 +117,45 @@ func TestLeaderMemoryInjectsProjectExtensionAndUserDecisions(t *testing.T) {
 	if wrong := s.Context(ctx, ContextParams{MachineID: "wrong", SessionID: "conv_lead", RecoveryID: "leader-compact-2"}); strings.Contains(wrong.Text, "Weather release branch") || wrong.Recovery != "" {
 		t.Fatalf("wrong machine received leader memory: %+v", wrong)
 	}
+}
+
+func decisionService(t *testing.T) *Service {
+	t.Helper()
+	hub := newFakeHub().withMachine()
+	hub.ownModels = true
+	hub.setSessions("server", proto.Session{SessionID: "conv1", Title: "Persona", Assistant: true})
+	service := newServiceOn(t, hub, &memStore{})
+	setSettings(t, service, func(settings *Settings) {
+		settings.Main = "conv1"
+		settings.Leaders = []string{"conv_lead", "conv_other"}
+	})
+	service.directions.mu.Lock()
+	service.directions.loaded = true
+	service.directions.m = map[string]*direction{"conv_lead": {MachineID: "server", Project: "天气-app", By: directionByUser, At: time.Now(), Name: "Weather"}, "conv_other": {MachineID: "server", By: directionByUser, At: time.Now(), Name: "Infra"}}
+	service.directions.mu.Unlock()
+	doneAt := time.Now().Add(-time.Hour)
+	service.todos.mu.Lock()
+	service.todos.todos = map[string]*Todo{
+		"todo_weather":      {ID: "todo_weather", Title: "Ship weather", Supervision: &Supervision{Supervisor: "conv_lead"}},
+		"todo_noproj":       {ID: "todo_noproj", Title: "Main chore", Supervision: &Supervision{Supervisor: "conv1"}},
+		"todo_other":        {ID: "todo_other", Title: "Other task", Project: "other-app", Supervision: &Supervision{Supervisor: "conv_other"}},
+		"todo_done":         {ID: "todo_done", Title: "Finished weather task", Project: "天气-app", DoneAt: &doneAt, Supervision: &Supervision{Supervisor: "conv_lead"}},
+		"todo_open_lead":    {ID: "todo_open_lead", Title: "Active weather task", Project: "天气-app", Supervision: &Supervision{Supervisor: "conv_lead"}},
+		"todo_noproj_other": {ID: "todo_noproj_other", Title: "Main one-off task without project", Supervision: &Supervision{Supervisor: "conv1"}},
+	}
+	service.todos.mu.Unlock()
+	return service
+}
+
+func TestScopedLedgerUserDecisionsDirectionScopeStalenessCompletedTodoAndCountCap(t *testing.T) {
+	service := decisionService(t)
+	ctx := t.Context()
+	ledgertest.ScopedDecisions(t, func(entries []proto.AssistantEntry) {
+		service.memoryEntries = &memEntrySource{entries: entries}
+	}, func() string { return service.leaderDecisionsSection(ctx, "server", "conv_lead") }, func(main bool) []prompts.RecoveryEntry {
+		if main {
+			return service.scopedLedgerUserDecisions(ctx, "server", "conv1", true, "", leaderDecisionsMax)
+		}
+		return service.scopedLedgerUserDecisions(ctx, "server", "conv_lead", false, "天气-app", 10_000)
+	})
 }

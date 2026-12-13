@@ -454,10 +454,25 @@ func TestSnapshotRowIDs(t *testing.T) {
 	scoped.Scoped = true
 	wantScoped := map[string][]string{"- Agents": want["- Agents"], "- 这个对话派出或督办的任务": want["- 优先显示的开放任务详情"], "- 飞书未读会话": want["- 飞书未读会话"]}
 	seenKeys := map[string]bool{}
-	for name, c := range map[string]struct {
+	cases := map[string]struct {
 		text string
 		want map[string][]string
-	}{"main": {prompts.RenderSnapshot(s), want}, "scoped": {prompts.RenderSnapshot(scoped), wantScoped}} {
+	}{"main": {prompts.RenderSnapshot(s), want}, "scoped": {prompts.RenderSnapshot(scoped), wantScoped}}
+	for _, tc := range []struct{ name, language, key string }{
+		{"decisions_zh", "", chineseLeaderDecisionsSection},
+		{"decisions_en", "English", englishLeaderDecisionsSection},
+		{"decisions_ja", "日本語", japaneseLeaderDecisionsSection},
+	} {
+		decisions := prompts.RenderLeaderDecisions(prompts.StandingMemory{
+			Language: tc.language,
+			Entries:  []prompts.MemoryEntry{{Text: "Use staged rollout"}, {Text: "Keep beta channel separate"}},
+		})
+		cases[tc.name] = struct {
+			text string
+			want map[string][]string
+		}{decisions, map[string][]string{tc.key: {"Use staged rollout", "Keep beta channel separate"}}}
+	}
+	for name, c := range cases {
 		for _, sec := range snapshotSections(c.text) {
 			_, rows := sectionRows(sec.text)
 			id := rowIDs[sec.key]
@@ -489,6 +504,49 @@ func TestSnapshotRowIDs(t *testing.T) {
 		if !found || rowIDs[key] != nil {
 			t.Errorf("section %q: rendered with rows %v, in rowIDs %v", key, found, rowIDs[key] != nil)
 		}
+	}
+}
+
+func TestSnapshotLeaderDecisionsRowDelta(t *testing.T) {
+	first := "- 现在：10:00\n" + prompts.RenderLeaderDecisions(prompts.StandingMemory{
+		Entries: []prompts.MemoryEntry{
+			{Text: "Use staged rollout for all hub upgrades"},
+			{Text: "Keep beta channel builds separate from stable"},
+			{Text: "Require targeted race tests before merge"},
+			{Text: "Hold migration PR until backup completes"},
+		},
+	})
+	second := "- 现在：10:05\n" + prompts.RenderLeaderDecisions(prompts.StandingMemory{
+		Entries: []prompts.MemoryEntry{
+			{Text: "Ship hotfix directly to canary"},
+			{Text: "Use staged rollout for all hub upgrades"},
+			{Text: "Keep beta channel builds separate from stable"},
+			{Text: "Require targeted race tests before merge"},
+		},
+	})
+	n := assistantNode(t)
+	block1, commit1 := n.turnContext("conv-lead", contextAnswer{Text: first})
+	commit1()
+	view := readBlock(t, nil, block1)
+
+	block2, commit2 := n.turnContext("conv-lead", contextAnswer{Text: second})
+	commit2()
+	for _, kept := range []string{"Use staged rollout", "Keep beta channel", "Require targeted race tests"} {
+		if strings.Contains(block2, kept) {
+			t.Fatalf("unchanged decision row %q should not be resent in delta:\n%s", kept, block2)
+		}
+	}
+	if !strings.Contains(block2, "Ship hotfix directly to canary") || !strings.Contains(block2, "Hold migration PR until backup completes") {
+		t.Fatalf("delta missing added or removed decision row:\n%s", block2)
+	}
+	view = readBlock(t, view, block2)
+	for _, want := range []string{"Use staged rollout", "Keep beta channel", "Require targeted race tests", "Ship hotfix directly to canary"} {
+		if !strings.Contains(view[chineseLeaderDecisionsSection], want) {
+			t.Fatalf("reconstructed decisions view missing %q:\n%s", want, view[chineseLeaderDecisionsSection])
+		}
+	}
+	if strings.Contains(view[chineseLeaderDecisionsSection], "Hold migration PR until backup completes") {
+		t.Fatalf("reconstructed decisions view kept removed row:\n%s", view[chineseLeaderDecisionsSection])
 	}
 }
 
