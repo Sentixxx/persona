@@ -682,3 +682,213 @@ func TestAgyQueueEmptyIDDoesNotMatchOtherPanes(t *testing.T) {
 		t.Fatalf("clearAgyQueue(%q, %q) unexpectedly cleared unrelated pane %q", "", "%p1", "%p2")
 	}
 }
+
+func TestAgyQueueResetsOnConversationSwitch(t *testing.T) {
+	userStep := func(text string) string {
+		return fmt.Sprintf(`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":%q,"content":"<USER_REQUEST>\n%s\n</USER_REQUEST>"}`+"\n",
+			time.Now().UTC().Format(time.RFC3339Nano), text)
+	}
+
+	t.Run("conversation_switch_resets_and_fences_poll", func(t *testing.T) {
+		defer func(d time.Duration) { agyQueuePollEvery = d }(agyQueuePollEvery)
+		agyQueuePollEvery = time.Hour
+
+		n, f, home := herdrNode(t)
+		t.Setenv("ANTIGRAVITY_CLI_CONFIG_DIR", "")
+		const convA = agyTestID
+		const convB = "22222222-2222-4222-8222-222222222222"
+		_ = agyTestFile(t, n.agyDataRoot(), convA, userStep("start conv A"))
+		_ = agyTestFile(t, n.agyDataRoot(), convB, userStep("start conv B"))
+
+		a := agyTestAgent(agyTestPane, home, convA)
+		a["agent_status"] = proto.StatusWorking
+		seedAgents(t, n, f, a)
+		waitFor(t, "seed pollAgyPaneQueue to settle", func() bool {
+			n.agyQueues.mu.Lock()
+			defer n.agyQueues.mu.Unlock()
+			p := n.agyQueues.byPane[agyTestPane]
+			return p == nil || !p.reading
+		})
+		n.clearAgyQueue(agyTestRow, agyTestPane)
+
+		var reads atomic.Int32
+		poll1Entered := make(chan struct{})
+		releasePoll1 := make(chan struct{})
+		release1 := sync.OnceFunc(func() { close(releasePoll1) })
+		defer release1()
+		f.handle("pane.read", func(map[string]any) any {
+			if reads.Add(1) == 1 {
+				close(poll1Entered)
+				<-releasePoll1
+				return map[string]any{"read": map[string]any{"text": "  Working...\nPrompt for conv A... (alt+m to send immediately)\n"}}
+			}
+			return map[string]any{"read": map[string]any{"text": "  Working...\n"}}
+		})
+
+		// Start an in-flight poll for conv A and record a tracked item for conv A.
+		_ = n.agyQueuedFor(agyTestRow, agyTestPane)
+		<-poll1Entered
+		n.recordAgyQueued(agyTestRow, agyTestPane, "Prompt for conv A", &agySendWatch{}, []string{"Prompt for conv A..."})
+		if n.hasAgyQueued("agy-w1-other", agyTestPane) {
+			t.Fatalf("hasAgyQueued(agy-w1-other, %q) = true while queue belongs to %q, want false", agyTestPane, agyTestRow)
+		}
+
+		// Switch the same busy pane to conv B (/new or /resume) while conv A's pane.read poll is still in flight.
+		n.mu.Lock()
+		ag := n.agents[agyTestRow]
+		if ag.AgentSession != nil {
+			sCopy := *ag.AgentSession
+			sCopy.Value = convB
+			ag.AgentSession = &sCopy
+		}
+		n.agents[agyTestRow] = ag
+		for k, list := range n.hostAgents {
+			for i := range list {
+				if list[i].PaneID == agyTestPane && list[i].AgentSession != nil {
+					sCopy := *list[i].AgentSession
+					sCopy.Value = convB
+					list[i].AgentSession = &sCopy
+				}
+			}
+			n.hostAgents[k] = list
+		}
+		n.mu.Unlock()
+
+		if got := n.agyQueuedFor(agyTestRow, agyTestPane); len(got) != 0 {
+			t.Fatalf("agyQueuedFor() after switching to conv B = %q, want empty", got)
+		}
+
+		// Completing conv A's stale in-flight poll must not leak onto conv B.
+		release1()
+		waitFor(t, "conv B poll to finish", func() bool {
+			n.agyQueues.mu.Lock()
+			defer n.agyQueues.mu.Unlock()
+			p := n.agyQueues.byPane[agyTestPane]
+			return p != nil && p.conversation == convB && !p.reading
+		})
+		if got := n.agyQueuedFor(agyTestRow, agyTestPane); len(got) != 0 {
+			t.Fatalf("agyQueuedFor() on conv B after stale conv A poll = %q, want empty", got)
+		}
+	})
+
+	t.Run("hasAgyQueued_and_recordAgyQueued_ignore_previous_conversation", func(t *testing.T) {
+		defer func(d time.Duration) { agyQueuePollEvery = d }(agyQueuePollEvery)
+		agyQueuePollEvery = time.Hour
+
+		n, f, home := herdrNode(t)
+		t.Setenv("ANTIGRAVITY_CLI_CONFIG_DIR", "")
+		const convA = agyTestID
+		const convB = "33333333-3333-4333-8333-333333333333"
+		_ = agyTestFile(t, n.agyDataRoot(), convA, userStep("start conv A"))
+		_ = agyTestFile(t, n.agyDataRoot(), convB, userStep("start conv B"))
+
+		a := agyTestAgent(agyTestPane, home, convA)
+		a["agent_status"] = proto.StatusWorking
+		seedAgents(t, n, f, a)
+		n.recordAgyQueued(agyTestRow, agyTestPane, "Old conv A prompt", &agySendWatch{}, []string{"Old conv A prompt..."})
+
+		// Update the pane's reported conversation to conv B directly (before agyQueuedFor runs).
+		n.mu.Lock()
+		ag := n.agents[agyTestRow]
+		if ag.AgentSession != nil {
+			sCopy := *ag.AgentSession
+			sCopy.Value = convB
+			ag.AgentSession = &sCopy
+		}
+		n.agents[agyTestRow] = ag
+		for k, list := range n.hostAgents {
+			for i := range list {
+				if list[i].PaneID == agyTestPane && list[i].AgentSession != nil {
+					sCopy := *list[i].AgentSession
+					sCopy.Value = convB
+					list[i].AgentSession = &sCopy
+				}
+			}
+			n.hostAgents[k] = list
+		}
+		n.mu.Unlock()
+
+		if n.hasAgyQueued(agyTestRow, agyTestPane) {
+			t.Fatal("hasAgyQueued() = true after pane switched to conv B, want false")
+		}
+		n.recordAgyQueued(agyTestRow, agyTestPane, "New conv B prompt", &agySendWatch{}, []string{"New conv B prompt..."})
+		if got := n.agyQueuedFor(agyTestRow, agyTestPane); !slices.Equal(got, []string{"New conv B prompt"}) {
+			t.Fatalf("agyQueuedFor() after recording on conv B = %q, want [New conv B prompt]", got)
+		}
+	})
+
+	t.Run("first_conversation_bind_preserves_queue", func(t *testing.T) {
+		defer func(d time.Duration) { agyQueuePollEvery = d }(agyQueuePollEvery)
+		agyQueuePollEvery = time.Hour
+
+		n, f, home := herdrNode(t)
+		t.Setenv("ANTIGRAVITY_CLI_CONFIG_DIR", "")
+		_ = agyTestFile(t, n.agyDataRoot(), agyTestID, userStep("first conv"))
+
+		// Pane starts without a reported conversation UUID yet.
+		a := agyTestAgent(agyTestPane, home, "")
+		a["agent_status"] = proto.StatusWorking
+		seedAgents(t, n, f, a)
+		f.handle("pane.read", func(map[string]any) any {
+			return map[string]any{"read": map[string]any{"text": "  Working...\nFirst queued prompt... (alt+m to send immediately)\n"}}
+		})
+		n.recordAgyQueued(agyTestRow, agyTestPane, "First queued prompt", nil, []string{"First queued prompt..."})
+
+		// Once the first conversation UUID binds, the already-queued prompt must be preserved.
+		aWithConv := agyTestAgent(agyTestPane, home, agyTestID)
+		aWithConv["agent_status"] = proto.StatusWorking
+		f.reply("session.snapshot", snapshot(nil, nil, []any{aWithConv}, nil))
+		rows := listSessions(t, n)
+		found := false
+		for _, s := range rows {
+			if s.SessionID == agyTestRow {
+				found = true
+				if !slices.Equal(s.Queued, []string{"First queued prompt"}) {
+					t.Fatalf("Session.Queued after initial conversation bind = %q, want [First queued prompt]", s.Queued)
+				}
+			}
+		}
+		if !found {
+			t.Fatalf("missing session %q", agyTestRow)
+		}
+	})
+}
+
+func TestAgyQueuePrunesLostWatchOnFirstPass(t *testing.T) {
+	defer func(d time.Duration) { agyQueuePollEvery = d }(agyQueuePollEvery)
+	agyQueuePollEvery = time.Hour
+
+	n, f, home := herdrNode(t)
+	t.Setenv("ANTIGRAVITY_CLI_CONFIG_DIR", "")
+	a := agyTestAgent(agyTestPane, home, agyTestID)
+	a["agent_status"] = proto.StatusWorking
+	seedAgents(t, n, f, a)
+	file := agyTestFile(t, n.agyDataRoot(), agyTestID, "")
+	if err := appendAgyTranscriptStep(file, "initial content before rewind"); err != nil {
+		t.Fatal(err)
+	}
+	f.handle("pane.read", func(map[string]any) any {
+		return map[string]any{"read": map[string]any{"text": "  Working...\n"}}
+	})
+
+	const prompt = "Follow up before rewind"
+	watch := n.watchAgySend(agyTestRow, agyTestPane, prompt, time.Now())
+	if watch == nil || watch.off == 0 {
+		t.Fatalf("expected watch with non-zero offset, got %+v", watch)
+	}
+	n.recordAgyQueued(agyTestRow, agyTestPane, prompt, watch, []string{"Follow up before rewind..."})
+
+	// Truncate/rewind the transcript so watch.took() marks watch.lost = true and returns false.
+	if err := os.Truncate(file, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got := n.agyQueuedFor(agyTestRow, agyTestPane); len(got) != 0 {
+		t.Fatalf("first agyQueuedFor() after transcript rewind = %q, want empty", got)
+	}
+	waitFor(t, "repoll after lost watch to finish", func() bool {
+		n.agyQueues.mu.Lock()
+		defer n.agyQueues.mu.Unlock()
+		p := n.agyQueues.byPane[agyTestPane]
+		return p == nil || !p.reading
+	})
+}

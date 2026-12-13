@@ -33,6 +33,7 @@ type agyQueuedItem struct {
 
 type agyPaneQueue struct {
 	session      string
+	conversation string
 	tracked      []*agyQueuedItem
 	screenQueued []string
 	screenAt     time.Time
@@ -41,9 +42,33 @@ type agyPaneQueue struct {
 	repoll       bool
 }
 
+func (p *agyPaneQueue) matchesConversation(conversation string) bool {
+	if p == nil {
+		return false
+	}
+	return conversation == "" || p.conversation == "" || p.conversation == conversation
+}
+
 type agyQueues struct {
 	mu     sync.Mutex
 	byPane map[string]*agyPaneQueue
+}
+
+func (q *agyQueues) paneQueueLocked(pane, id, conversation string) *agyPaneQueue {
+	if q.byPane == nil {
+		q.byPane = map[string]*agyPaneQueue{}
+	}
+	p := q.byPane[pane]
+	if p == nil || !p.matchesConversation(conversation) {
+		p = &agyPaneQueue{session: id, conversation: conversation}
+		q.byPane[pane] = p
+		return p
+	}
+	p.session = id
+	if conversation != "" {
+		p.conversation = conversation
+	}
+	return p
 }
 
 // parseAgyQueuedLines extracts queued message previews from an agy terminal screen in top-to-bottom order.
@@ -121,17 +146,10 @@ func (n *Node) recordAgyQueued(id, pane, text string, watch *agySendWatch, scree
 	if pane == "" {
 		return
 	}
+	conv := n.agyConversation(id, pane)
 	q := &n.agyQueues
 	q.mu.Lock()
-	if q.byPane == nil {
-		q.byPane = map[string]*agyPaneQueue{}
-	}
-	p := q.byPane[pane]
-	if p == nil {
-		p = &agyPaneQueue{session: id}
-		q.byPane[pane] = p
-	}
-	p.session = id
+	p := q.paneQueueLocked(pane, id, conv)
 	p.tracked = append(p.tracked, &agyQueuedItem{
 		text:  text,
 		watch: watch,
@@ -152,17 +170,10 @@ func (n *Node) agyQueuedFor(id, pane string) []string {
 	if pane == "" {
 		return nil
 	}
+	conv := n.agyConversation(id, pane)
 	q := &n.agyQueues
 	q.mu.Lock()
-	if q.byPane == nil {
-		q.byPane = map[string]*agyPaneQueue{}
-	}
-	p := q.byPane[pane]
-	if p == nil {
-		p = &agyPaneQueue{session: id}
-		q.byPane[pane] = p
-	}
-	p.session = id
+	p := q.paneQueueLocked(pane, id, conv)
 	trackedSnap := slices.Clone(p.tracked)
 	q.mu.Unlock()
 
@@ -177,7 +188,7 @@ func (n *Node) agyQueuedFor(id, pane string) []string {
 				item.watch = w
 			}
 		}
-		done := item.watch != nil && (item.watch.lost || item.watch.took())
+		done := item.watch != nil && (item.watch.lost || item.watch.took() || item.watch.lost)
 		item.mu.Unlock()
 		if done {
 			consumed = append(consumed, item)
@@ -186,8 +197,11 @@ func (n *Node) agyQueuedFor(id, pane string) []string {
 
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	p = q.byPane[pane]
-	if p == nil {
+	cur := q.byPane[pane]
+	if cur != p {
+		if cur != nil && cur.matchesConversation(conv) {
+			return combineAgyQueued(cur.tracked, cur.screenQueued)
+		}
 		return nil
 	}
 	needPollNow := false
@@ -304,17 +318,21 @@ func (n *Node) pollAgyPaneQueue(pane string, p *agyPaneQueue, gen uint64) {
 }
 
 func (n *Node) hasAgyQueued(id, pane string) bool {
+	conv := ""
+	if id != "" && pane != "" {
+		conv = n.agyConversation(id, pane)
+	}
 	q := &n.agyQueues
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if pane != "" {
-		if p := q.byPane[pane]; p != nil && (len(p.tracked) > 0 || len(p.screenQueued) > 0) {
+		if p := q.byPane[pane]; p != nil && (id == "" || p.session == "" || p.session == id) && p.matchesConversation(conv) && (len(p.tracked) > 0 || len(p.screenQueued) > 0) {
 			return true
 		}
 	}
 	if id != "" {
 		for _, p := range q.byPane {
-			if p.session == id && (len(p.tracked) > 0 || len(p.screenQueued) > 0) {
+			if p.session == id && p.matchesConversation(conv) && (len(p.tracked) > 0 || len(p.screenQueued) > 0) {
 				return true
 			}
 		}
