@@ -27,7 +27,9 @@ function rule(selector: string) {
 }
 
 const quoted = (pseudo: string) => `.prose-j :is(blockquote, blockquote *)${pseudo}`;
+const TEXT = ["ink", "ink-2", "ink-3", "accent-ink", "attention", "green", "orange", "red", "ai", "source-desktop"];
 const contexts = [
+  { name: "page", words: TEXT, own: (pseudo: string) => pseudo },
   { name: "reply", words: ["ink"], own: (pseudo: string) => pseudo === "::selection" ? `[data-chat-scroll] ${pseudo}` : pseudo },
   { name: "quote", words: ["ink-2"], own: (pseudo: string) => css.includes(`${quoted(pseudo)} {`) ? quoted(pseudo) : pseudo },
 ];
@@ -77,6 +79,10 @@ describe.each(["light", "dark"] as const)("%s comment contrast", (scheme) => {
       const page = { fill: tokens.page, ink: tokens.ink };
       const pending = paint(page, rule("::highlight(persona-comment-draft)")).fill;
       expect(contrast(pending, page.fill), `pending fill against the page (accent ${colors.accent})`).toBeGreaterThanOrEqual(PENDING_APART[scheme]);
+      if (scheme === "light") {
+        const selected = paint(page, rule("::selection")).fill;
+        expect(contrast(selected, page.fill), `page-wide selection against the page (accent ${colors.accent})`).toBeGreaterThanOrEqual(PENDING_APART.light);
+      }
     }
   });
 });
