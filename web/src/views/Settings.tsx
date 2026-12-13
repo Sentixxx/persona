@@ -256,7 +256,7 @@ export function Settings({ onToggleSidebar }: { onToggleSidebar: () => void }) {
     }
   }), []);
   const advancedChild = isAdvancedHubTab(tab);
-  const linkedManager = at.section === "repositories" || at.section === "knowledge-items"
+  const linkedManager = !integration && (ASSISTANT_TABS.has(tab) || at.section === "knowledge-items")
     ? new URLSearchParams(canonical.search).get("manager") ?? undefined : undefined;
   const manager = namedManager ?? linkedManager ?? otherManager(picked ?? undefined);
   const loadingIntegration = mode === "loading" && (tab === "integrations" || Boolean(namedManager));
@@ -335,17 +335,7 @@ export function Settings({ onToggleSidebar }: { onToggleSidebar: () => void }) {
   }, [tab, at.section, rawHashAnchor, listed]);
   const contentId = useId();
   const configurationOwner = useRef<string | null>(new URLSearchParams(location.search).get("manager"));
-  const openIntegration = (
-    next: IntegrationsRoute,
-    action: "push" | "replace" | "root" = "push",
-    legacyHref?: string,
-    anchor?: string,
-  ) => {
-    const owner = integrationManager(next.scope);
-    const nextMode = !owner || owner === targetManager ? integrationsMode : owner === namedManager ? mode : "loading";
-    const useUnified = typeof nextMode === "boolean" ? nextMode : tab === "integrations" || !legacyHref;
-    let to = useUnified || !legacyHref ? integrationHref(next, useUnified) : legacyHref;
-    if (anchor) to += `#${anchor}`;
+  const openIntegrationAddress = (to: string, action: "push" | "replace" | "root") => {
     const state: unknown = history.state;
     if (action !== "root" && to === stripBase(location.pathname) + location.search + location.hash) return;
     if (listed) history.pushState({ [FROM_LIST]: true }, "", BASE + to);
@@ -358,11 +348,24 @@ export function Settings({ onToggleSidebar }: { onToggleSidebar: () => void }) {
     }
     setAddress(readSettingsLocation());
   };
+  const openIntegration = (
+    next: IntegrationsRoute,
+    action: "push" | "replace" | "root" = "push",
+    legacyHref?: string,
+    anchor?: string,
+  ) => {
+    const owner = integrationManager(next.scope);
+    const nextMode = !owner || owner === targetManager ? integrationsMode : owner === namedManager ? mode : "loading";
+    const useUnified = typeof nextMode === "boolean" ? nextMode : tab === "integrations" || !legacyHref;
+    const to = useUnified || !legacyHref ? integrationHref(next, useUnified) : legacyHref;
+    openIntegrationAddress(anchor ? `${to}#${anchor}` : to, action);
+  };
   const pick = (k: Tab, id: string | null = null, section?: SettingsSection, options?: { anchor?: string; manager?: string; view?: ModelsPage | PersonaPage }) => {
     configurationOwner.current = new URLSearchParams(location.search).get("manager") ?? configurationOwner.current;
+    const owner = options?.manager ?? (ASSISTANT_TABS.has(k) ? namedManager ?? linkedManager : undefined);
     if (isIntegrationTab(k)) {
-      if (k === tab && !id && parent?.view.kind === "list" && parent.scope.kind === "current") return popSettingsItem();
-      return openIntegration(decodeIntegrationsRoute(k, id), id ? "push" : "root", settingsHref(k, id, phone), options?.anchor);
+      if (!owner && k === tab && !id && parent?.view.kind === "list" && parent.scope.kind === "current") return popSettingsItem();
+      return openIntegration(decodeIntegrationsRoute(k, id, undefined, owner), id ? "push" : "root", settingsHref(k, id, phone, owner), options?.anchor);
     }
     const state: unknown = history.state;
     // Out of an item's page opened on its category's page: back to that page's entry, as Back does, so neither a copy of
@@ -374,7 +377,7 @@ export function Settings({ onToggleSidebar }: { onToggleSidebar: () => void }) {
       return popSettingsItem();
     }
     // the hub's page keeps its own choice of manager (the download mirrors); the current assistant's pages follow the pick
-    let to = settingsHref(k, id, phone, k === "hub" ? configurationOwner.current : options?.manager, section);
+    let to = settingsHref(k, id, phone, k === "hub" ? configurationOwner.current : owner, section);
     // a section's fragment names its own page, so the page is named only without one
     if (k === "models" && options?.view && !section) to += `&${MODELS_VIEW_PARAM}=${options.view}`;
     if (k === "persona" && options?.view && !section) to += `&${PERSONA_VIEW_PARAM}=${options.view}`;
@@ -445,7 +448,7 @@ export function Settings({ onToggleSidebar }: { onToggleSidebar: () => void }) {
   // Settings search: filters the sidebar categories, and jumps to a group or a setting's row inside a page (scroll +
   // brief highlight).
   const [query, setQuery] = useState("");
-  const hasWebShells = useWebShells().length > 0;
+  const hasWebShells = useWebShells(unavailable).length > 0;
   const search = searchSettings(query, integrationsV2, undefined, hasWebShells);
   // Inbox Sources' relationship view (#5741) takes the wide page while it is shown; the list keeps its width.
   const [sourcesGraph, setSourcesGraph] = useState(false);
@@ -530,18 +533,27 @@ export function Settings({ onToggleSidebar }: { onToggleSidebar: () => void }) {
     pick(g.tab, g.sub ?? null);
     setScrollAnchor(g.anchor);
   };
-  const openSettingsUrl = (url: string, manager?: string) => {
+  const openSettingsUrl = (url: string, actionOwner?: string) => {
+    const owner = actionOwner ?? namedManager;
+    if (!url.startsWith("settings/")) return;
+    const { pathname, searchParams, hash } = new URL(`/${url}`, location.origin);
+    if (hash && !/^#[a-z0-9-]+$/i.test(hash)) return;
+    const link = readIntegrationsAddress(searchParams.toString(), pathname);
+    if (link && pathname.startsWith("/settings/")) {
+      const next = link.route;
+      const explicit = integrationManager(next.scope);
+      if (next.view.kind === "unavailable" || (explicit && owner && explicit !== owner)) {
+        if (owner && !searchParams.getAll("manager").includes(owner)) searchParams.append("manager", owner);
+        const query = searchParams.toString();
+        return openIntegrationAddress(pathname + (query ? `?${query}` : "") + hash, "push");
+      }
+      if (!explicit && owner && (namedManager || owner !== targetManager)) next.scope = integrationScope(owner);
+      if (integration && !searchParams.has("filter")) next.filter = integration.filter;
+      return openIntegration(next, "push", undefined, hash.slice(1));
+    }
     const target = settingsTarget(url);
     if (!target || !(isCoreTab(target.tab) || isModuleTab(target.tab))) return;
-    const owner = manager ?? namedManager;
-    if (owner && isIntegrationTab(target.tab)) {
-      const next = decodeIntegrationsRoute(target.tab, target.sub);
-      if (next.scope.kind === "current" && owner !== targetManager) next.scope = integrationScope(owner);
-      if (integration) next.filter = integration.filter;
-      openIntegration(next, "push", undefined, target.anchor);
-    } else {
-      pick(target.tab as Tab, target.sub, undefined, { anchor: target.anchor, manager: owner });
-    }
+    pick(target.tab as Tab, target.sub, undefined, { anchor: target.anchor, manager: owner });
     if (target.anchor) setScrollAnchor(target.anchor);
   };
   const onExtensionPage = view?.kind === "page";

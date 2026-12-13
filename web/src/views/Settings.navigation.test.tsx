@@ -12,6 +12,7 @@ const profileReads = vi.hoisted(() => vi.fn((manager: string) => ({
   manager: viewport.otherModes[manager] === null ? "assistant" : manager,
   integrations_v2: viewport.otherModes[manager] ?? viewport.integrationsV2,
 })));
+const apiReads = vi.hoisted(() => vi.fn());
 vi.hoisted(() => {
   // a phone matches the narrow queries; a wide screen the wide ones (the list beside an item, from 900 px)
   window.matchMedia = ((query: string) => ({ get matches() { return /min-width/.test(query) ? !viewport.phone : viewport.phone; }, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
@@ -30,7 +31,7 @@ vi.mock("../lib/store", async (original) => ({
     assistant: { manager?: string; integrations_v2: boolean };
   }) => unknown) =>
     select({
-      features: ["channels", "connectors", ...(viewport.extensions ? ["extension_manager"] : []), ...(viewport.inboxSources ? ["inbox_sources", "inbox_sources_graph"] : [])],
+      features: ["channels", "connectors", ...(viewport.extensions ? ["extension_manager", "extensions"] : []), ...(viewport.inboxSources ? ["inbox_sources", "inbox_sources_graph"] : [])],
       machines: [],
       conn: "online",
       link: { networkUp: true, restarting: false },
@@ -74,6 +75,7 @@ vi.mock("../lib/api", async (original) => ({
   ...(await original<typeof import("../lib/api")>()),
   api: (path: string, options?: RequestInit) => {
     const manager = new Headers(options?.headers).get("X-Persona-Manager");
+    apiReads(path, manager);
     return Promise.resolve(path === "/assistant" && manager ? profileReads(manager) : { accounts: [] });
   },
 }));
@@ -106,6 +108,8 @@ vi.mock("./settings/Integrations", () => ({
       <button type="button" data-integrations-repos onClick={() => onSettings?.("settings/persona#repositories", integrationManager(route.scope))} />
       <button type="button" data-integrations-kb onClick={() => onSettings?.("settings/knowledge#knowledge-items", integrationManager(route.scope))} />
       <button type="button" data-integrations-connector onClick={() => onSettings?.("settings/connectors/github", viewport.selected)} />
+      <button type="button" data-settings-conflict onClick={() => onSettings?.("settings/connectors/github@home?manager=home#github", "work")} />
+      <button type="button" data-settings-owned-link onClick={() => onSettings?.("settings/connectors/github@work?filter=data#github", "work")} />
     </div>
   ),
 }));
@@ -138,6 +142,7 @@ beforeEach(() => {
   viewport.selected = undefined;
   viewport.otherModes = {};
   profileReads.mockClear();
+  apiReads.mockClear();
   localStorage.clear();
   resetManagerChoice();
   host = document.createElement("div");
@@ -1213,6 +1218,54 @@ describe("Settings category navigation", () => {
     await act(async () => host.querySelector<HTMLButtonElement>("header button")!.click());
     expect(new URLSearchParams(location.search).get("tab")).toBe(enabled ? "integrations" : "extensions");
     expect(new URLSearchParams(location.search).has("manager")).toBe(false);
+    expect(chosenManager()).toBeNull();
+  });
+
+  it("keeps conflicting owners across navigation, reload, Back and Forward without assistant reads", async () => {
+    viewport.integrationsV2 = true;
+    const origin = "/settings?tab=integrations&manager=work&integration=ext:example&filter=tools";
+    const conflict = "/settings/connectors/github@home?manager=home&manager=work#github";
+    const address = () => location.pathname + location.search + location.hash;
+    await mount(origin);
+    expect(apiReads).toHaveBeenCalledWith(expect.stringContaining("/-/web-shells"), null);
+    apiReads.mockClear();
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-settings-conflict]")!.click());
+    expect(address()).toBe(conflict);
+    expect(host.textContent).toContain(t("settings-integrations.link_conflict"));
+    expect(apiReads).not.toHaveBeenCalled();
+    await act(async () => root.render(null));
+    await act(async () => root.render(<Settings onToggleSidebar={() => {}} />));
+    expect(host.querySelector("[data-integrations-unavailable]")).not.toBeNull();
+    expect(address()).toBe(conflict);
+    expect(apiReads).not.toHaveBeenCalled();
+    await popped(() => history.back());
+    expect(address()).toBe(origin);
+    expect(host.querySelector('[data-page="integrations"][data-manager="work"]')).not.toBeNull();
+    apiReads.mockClear();
+    await popped(() => history.forward());
+    expect(address()).toBe(conflict);
+    expect(host.querySelector("[data-integrations-unavailable]")).not.toBeNull();
+    expect(apiReads).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["data-integrations-connector", "tools", ""],
+    ["data-settings-owned-link", "data", "#github"],
+  ])("keeps the linked owner, filter and anchor for %s", async (action, filter, anchor) => {
+    viewport.integrationsV2 = true;
+    await mount("/settings?tab=integrations&manager=work&integration=ext:example&filter=tools");
+    await act(async () => host.querySelector<HTMLButtonElement>(`[${action}]`)!.click());
+    expect(location.search + location.hash).toBe(`?tab=integrations&manager=work&integration=connector%3Agithub%40work&filter=${filter}${anchor}`);
+    expect(chosenManager()).toBeNull();
+  });
+
+  it("keeps the linked assistant through profile and routing pages", async () => {
+    viewport.integrationsV2 = true;
+    await mount("/settings?tab=integrations&manager=work&integration=ext:example");
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-integrations-repos]")!.click());
+    expect(location.search + location.hash).toBe("?tab=persona&manager=work#repositories");
+    await act(async () => category(t("settings-nav.tab_routing")).click());
+    expect(location.search).toBe("?tab=routing&manager=work");
     expect(chosenManager()).toBeNull();
   });
 

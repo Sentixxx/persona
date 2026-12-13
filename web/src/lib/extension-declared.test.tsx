@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ExtensionThemePicker, ExtensionThemeProvider } from "../ui/ExtensionThemePicker";
 import type { ExtensionTheme } from "../ui/extension-theme";
-import { api } from "./api";
+import { api, ApiError } from "./api";
 import { useDeclaredResult, useQuickPrompts } from "./extension-declared";
 import { EXTENSIONS_CHANGED } from "./extension-prompts";
 
@@ -24,7 +24,7 @@ let host: HTMLDivElement;
 let root: Root;
 
 vi.mock("./first-screen-gate", () => ({ afterFirstMessages: () => gate }));
-vi.mock("./api", () => ({ api: vi.fn() }));
+vi.mock("./api", async (original) => ({ ...(await original<typeof import("./api")>()), api: vi.fn() }));
 vi.mock("./store", () => ({
   getState: () => state,
   hubHas: (features: string[], feature: string) => features.includes(feature),
@@ -211,4 +211,23 @@ it("keeps a saved theme until the catalog answers that it is gone", async () => 
 
   await act(async () => answer({ themes: [] }));
   expect(localStorage.getItem(themeStorageKey)).toBeNull();
+});
+
+it("keeps the saved palette through malformed and transient responses until a confirmed 404", async () => {
+  localStorage.setItem(themeStorageKey, forestKey);
+  vi.mocked(api).mockResolvedValueOnce({ themes: [forest] })
+    .mockResolvedValueOnce({}).mockResolvedValueOnce({ themes: null })
+    .mockRejectedValueOnce(new ApiError(503, "Unavailable", {}))
+    .mockRejectedValueOnce(new Error("Offline"))
+    .mockRejectedValueOnce(new ApiError(404, "Missing", {}));
+  await renderThemes();
+  const refresh = () => act(async () => { window.dispatchEvent(new Event(EXTENSIONS_CHANGED)); });
+  for (let attempt = 0; attempt < 4; attempt++) {
+    await refresh();
+    expect(localStorage.getItem(themeStorageKey)).toBe(forestKey);
+    expect(document.documentElement.style.getPropertyValue("--accent")).toBe(forest.light.accent);
+  }
+  await refresh();
+  expect(localStorage.getItem(themeStorageKey)).toBeNull();
+  expect(document.documentElement.style.getPropertyValue("--accent")).not.toBe(forest.light.accent);
 });

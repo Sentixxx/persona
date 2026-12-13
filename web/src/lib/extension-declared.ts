@@ -28,7 +28,10 @@ export function useDeclaredResult<T>(
       pending.current = null;
       ready.current = true;
       const request = latestRequest<Record<string, T[]>>(
-        (r) => { setItems(Array.isArray(r[key]) ? r[key] : []); setLoaded(true); },
+        (result) => {
+          const list = result?.[key];
+          if (Array.isArray(list)) { setItems(list); setLoaded(true); }
+        },
         (e) => { if (e instanceof ApiError && e.status === 404) { setItems([]); setLoaded(true); } },
       );
       const load = () => { if (document.visibilityState !== "hidden") void request.run(() => api<Record<string, T[]>>(`${extRoot()}/-/${path}`)); };
