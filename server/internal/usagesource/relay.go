@@ -55,35 +55,37 @@ type relayAccount struct {
 }
 
 // relayText accepts a string, boolean or number where a model answer uses one, and turns any other shape into "".
-// A malformed optional model answer must not fail the whole account list.
-type relayText string
+// A malformed optional model answer must not fail the whole account list. The zero relayText is "".
+type relayText struct {
+	text string
+}
 
 func (v *relayText) UnmarshalJSON(raw []byte) error {
 	t := bytes.TrimSpace(raw)
 	if len(t) == 0 || bytes.Equal(t, []byte("null")) {
-		*v = ""
+		*v = relayText{}
 		return nil
 	}
 	var s string
 	if json.Unmarshal(t, &s) == nil {
-		*v = relayText(s)
+		*v = relayText{text: s}
 		return nil
 	}
 	var b bool
 	if json.Unmarshal(t, &b) == nil {
 		if b {
-			*v = "true"
+			*v = relayText{text: "true"}
 		} else {
-			*v = "false"
+			*v = relayText{text: "false"}
 		}
 		return nil
 	}
 	var n json.Number
 	if json.Unmarshal(t, &n) == nil {
-		*v = relayText(n.String())
+		*v = relayText{text: n.String()}
 		return nil
 	}
-	*v = ""
+	*v = relayText{}
 	return nil
 }
 
@@ -427,7 +429,7 @@ func modelAvailabilityOf(in []relayModelAvailability) []proto.GatewayModelAvaila
 	}
 	out := make([]proto.GatewayModelAvailability, 0, len(in))
 	for _, m := range in {
-		model := clip(strings.TrimSpace(string(m.Model)), 128)
+		model := clip(strings.TrimSpace(m.Model.text), 128)
 		if model == "" {
 			continue
 		}
@@ -436,11 +438,11 @@ func modelAvailabilityOf(in []relayModelAvailability) []proto.GatewayModelAvaila
 			Selectable:    proto.GatewayModelSelectable(modelSelectableOf(m.Selectable)),
 			State:         proto.GatewayModelState(modelStateOf(m.State)),
 			Capability:    proto.GatewayModelCapability(modelCapabilityOf(m.Capability)),
-			Reason:        reasonOf(string(m.Reason)),
+			Reason:        reasonOf(m.Reason.text),
 			CooldownUntil: relayModelTime(m.CooldownUntil),
 			AvailableAt:   relayModelTime(m.AvailableAt),
 			CheckedAt:     relayModelTime(m.CheckedAt),
-			Stale:         strings.EqualFold(strings.TrimSpace(string(m.Stale)), "true"),
+			Stale:         strings.EqualFold(strings.TrimSpace(m.Stale.text), "true"),
 			PublicModels:  publicModelNamesOf(m.PublicModels),
 		})
 	}
@@ -451,7 +453,7 @@ func modelAvailabilityOf(in []relayModelAvailability) []proto.GatewayModelAvaila
 }
 
 func modelSelectableOf(v relayText) string {
-	switch strings.ToLower(strings.TrimSpace(string(v))) {
+	switch strings.ToLower(strings.TrimSpace(v.text)) {
 	case "":
 		return ""
 	case "yes", "true":
@@ -466,7 +468,7 @@ func modelSelectableOf(v relayText) string {
 }
 
 func modelStateOf(v relayText) string {
-	switch s := strings.ToLower(strings.TrimSpace(string(v))); s {
+	switch s := strings.ToLower(strings.TrimSpace(v.text)); s {
 	case "":
 		return ""
 	case "available", "cooldown", "exhausted", "restricted", "unsupported", "unavailable", "unknown":
@@ -477,7 +479,7 @@ func modelStateOf(v relayText) string {
 }
 
 func modelCapabilityOf(v relayText) string {
-	switch s := strings.ToLower(strings.TrimSpace(string(v))); s {
+	switch s := strings.ToLower(strings.TrimSpace(v.text)); s {
 	case "":
 		return ""
 	case "supported", "unsupported", "unknown":
@@ -488,7 +490,7 @@ func modelCapabilityOf(v relayText) string {
 }
 
 func relayModelTime(v relayText) time.Time {
-	s := strings.TrimSpace(string(v))
+	s := strings.TrimSpace(v.text)
 	if s == "" {
 		return time.Time{}
 	}
@@ -502,7 +504,7 @@ func relayModelTime(v relayText) time.Time {
 func publicModelNamesOf(in []relayText) []string {
 	var out []string
 	for _, v := range in {
-		model := clip(strings.TrimSpace(string(v)), 128)
+		model := clip(strings.TrimSpace(v.text), 128)
 		if model == "" {
 			continue
 		}
