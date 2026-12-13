@@ -317,6 +317,33 @@ func TestSearchHidesInlineReferenceTrailersInOlderRows(t *testing.T) {
 
 // What a conversation gains is read after its cursor; a rewritten transcript is read again from the start; a read
 // that fails waits; a working conversation is read at most every few seconds.
+func TestSearchCursorPassesSkippedItemsWithinCommit(t *testing.T) {
+	page := []proto.Item{
+		{Seq: 9, Role: "assistant", Kind: proto.KindText, Text: "Later"},
+		{Seq: 1, Role: "user", Kind: proto.KindText, Text: "Question"},
+		{Seq: 7, Role: "assistant", Kind: proto.KindToolUse, ToolName: "booking"},
+	}
+	for _, test := range []struct {
+		items       []proto.Item
+		limit       *int
+		last, count int
+		live        bool
+	}{
+		{nil, nil, 0, 0, false},
+		{page, nil, 9, 2, false},
+		{page, new(0), 0, 0, true},
+		{page, new(4), 1, 1, true},
+		{page, new(8), 7, 1, true},
+		{page, new(9), 9, 2, false},
+		{page[2:], new(100), 7, 0, false},
+	} {
+		rows, last, live := searchRows(test.items, test.limit)
+		if last != test.last || live != test.live || len(rows) != test.count {
+			t.Errorf("cursor %d, live %v, rows %v, want %d, %v, %d", last, live, rows, test.last, test.live, test.count)
+		}
+	}
+}
+
 func TestSearchIndexKeepsUp(t *testing.T) {
 	s, feed, store, list := searchFixture(t)
 	feed.page = 2

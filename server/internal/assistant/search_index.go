@@ -55,9 +55,10 @@ type searchCursor struct {
 
 // searchPage is a session.items answer read after a seq.
 type searchPage struct {
-	Items     []proto.Item `json:"items"`
-	MoreAfter bool         `json:"more_after"`
-	History   string       `json:"history"`
+	Items          []proto.Item `json:"items"`
+	CommittedToSeq *int         `json:"committed_to_seq,omitempty"`
+	MoreAfter      bool         `json:"more_after"`
+	History        string       `json:"history"`
 }
 
 type searchIndex struct {
@@ -365,7 +366,7 @@ func (s *Service) searchRead(ctx context.Context, st searchStore, c proto.Sessio
 			cur, reset = searchCursor{history: page.History}, true
 			continue
 		}
-		rows, last := searchRows(page.Items)
+		rows, last, live := searchRows(page.Items, page.CommittedToSeq)
 		after := max(cur.afterSeq, last)
 		history := page.History
 		if history == "" {
@@ -383,7 +384,7 @@ func (s *Service) searchRead(ctx context.Context, st searchStore, c proto.Sessio
 			return cur, false, err
 		}
 		cur, reset = searchCursor{history: history, afterSeq: after}, false
-		if !page.MoreAfter || len(page.Items) == 0 {
+		if !page.MoreAfter || len(page.Items) == 0 || live {
 			return cur, true, nil
 		}
 		if backfill {
@@ -419,10 +420,15 @@ func searchVersion(c proto.Session) int64 {
 }
 
 // searchRows is what the index keeps of a page (chatsearch.IndexText), and the page's last seq.
-func searchRows(items []proto.Item) ([]db.SearchItemRow, int) {
+func searchRows(items []proto.Item, committed *int) ([]db.SearchItemRow, int, bool) {
 	var rows []db.SearchItemRow
 	last := 0
+	live := false
 	for _, it := range items {
+		if committed != nil && it.Seq > *committed {
+			live = true
+			continue
+		}
 		last = max(last, it.Seq)
 		text, ok := chatsearch.IndexText(it)
 		if !ok {
@@ -430,7 +436,7 @@ func searchRows(items []proto.Item) ([]db.SearchItemRow, int) {
 		}
 		rows = append(rows, db.SearchItemRow{Seq: it.Seq, ItemID: it.ID, Role: it.Role, TS: it.TS, Body: text, Folded: chatsearch.Fold(text)})
 	}
-	return rows, last
+	return rows, last, live
 }
 
 // searchConversations is what the index reads and a search looks in: the conversations "All chats" lists (the archived
