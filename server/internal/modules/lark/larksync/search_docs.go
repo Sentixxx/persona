@@ -28,10 +28,11 @@ var docSearchSlices = []string{"doc:DOCX", "doc:DOC", "doc:SHEET", "doc:BITABLE"
 // docSearchProgress is the docs_search cursor: how far the first complete pass got (Slice, Page) and, once it is
 // Done, the newest edit seen, where the next pass stops.
 type docSearchProgress struct {
-	Done   bool   `json:"done,omitempty"`
-	Slice  int    `json:"slice,omitempty"`
-	Page   string `json:"page,omitempty"`
-	Newest int64  `json:"newest,omitempty"`
+	Done          bool   `json:"done,omitempty"`
+	Slice         int    `json:"slice,omitempty"`
+	Page          string `json:"page,omitempty"`
+	Newest        int64  `json:"newest,omitempty"`
+	PendingNewest int64  `json:"pending_newest,omitempty"`
 }
 
 // searchUnit is one result of search/v2/doc_wiki/search.
@@ -103,28 +104,52 @@ func (r *run) readDocSearch(ctx context.Context) error {
 		return nil
 	}
 	floor := prog.Newest - int64(editOverlap/time.Second)
-	newest, page := prog.Newest, ""
-	for range docSearchIncPages {
-		if r.overBudget() {
-			r.partial = true
-			return nil // the cursor stays: the next pass reads from the newest again
-		}
-		units, more, tok, err := r.searchDocs(ctx, "", page)
+	restarted := false
+	for pages := 0; pages < docSearchIncPages && !r.overBudget(); {
+		units, more, tok, err := r.searchDocs(ctx, "", prog.Page)
 		if err != nil {
+			if prog.Page != "" && !restarted && isStalePageTokenError(err) {
+				prog.Page, prog.PendingNewest = "", 0
+				restarted = true
+				continue
+			}
 			return r.settle(ctx, resource, err)
 		}
+		pages++
 		seen, err := r.searchHits(ctx, units)
 		if err != nil {
 			return r.settle(ctx, resource, err)
 		}
-		newest = max(newest, seen)
-		if !more || tok == "" || oldestOf(units) < floor {
+		if r.overBudget() {
 			break
 		}
-		page = tok
+		prog.PendingNewest = max(prog.PendingNewest, seen)
+		if oldest := oldestOf(units); !more || tok == "" || oldest > 0 && oldest < floor {
+			save(docSearchProgress{Done: true, Newest: max(prog.Newest, prog.PendingNewest)})
+			return nil
+		}
+		prog.Page = tok
 	}
-	save(docSearchProgress{Done: true, Newest: newest})
+	r.partial = true
+	save(prog)
 	return nil
+}
+
+func isStalePageTokenError(err error) bool {
+	failure := asSyncError(err)
+	if failure == nil || failure.Kind != larksyncwire.ErrKindOther {
+		return false
+	}
+	message := strings.ToLower(failure.Msg)
+	if !strings.Contains(message, "page_token") && !strings.Contains(message, "page token") && !strings.Contains(message, "pagetoken") {
+		return false
+	}
+	for _, reason := range []string{"invalid", "expir", "illegal", "outdated", "stale", "not found", "new search"} {
+		if strings.Contains(message, reason) {
+			return true
+		}
+	}
+	return false
 }
 
 // searchDocs asks for one page of documents: of slice ("doc:<TYPE>" or "wiki"), or of every kind ("") newest edits

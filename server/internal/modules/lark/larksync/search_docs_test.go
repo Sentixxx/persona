@@ -320,6 +320,93 @@ func TestDocSearchResumesWhereTheBudgetStopped(t *testing.T) {
 	}
 }
 
+func TestDocSearchIncrementalPageCapMarksPartialAndResumes(t *testing.T) {
+	for _, total := range []int{docSearchIncPages, docSearchIncPages + 2} {
+		t.Run(fmt.Sprintf("pages_%d", total), func(t *testing.T) {
+			clk := &fakeClock{t: testNow}
+			platform := newSearchPlatform(t, clk)
+			docxDoc(platform.fakeOpen, "doxOverflow", 1, "overflow body")
+			syncer := newTestSyncer(t, clk)
+			account := binding(platform.fakeOpen, "primary~a1", larksyncwire.TierDocs)
+			index := newMemIndex()
+			previous := testNow.Add(-10 * time.Hour).Unix()
+			cursors := map[string]string{larksyncwire.ResDocSearch: fmt.Sprintf(`{"done":true,"newest":%d}`, previous)}
+			platform.fail = func(w http.ResponseWriter, slice, page string) bool {
+				number := 1
+				if page != "" {
+					if _, err := fmt.Sscanf(page, "p%d", &number); err != nil {
+						t.Errorf("unexpected page %q", page)
+					}
+				}
+				edited := testNow.Add(-time.Duration(number) * 15 * time.Minute)
+				token := ""
+				if number == total {
+					token = "doxOverflow"
+				}
+				writeData(w, map[string]any{
+					"has_more": number < total, "page_token": fmt.Sprintf("p%d", number+1),
+					"res_units": []any{searchUnitOf("DOC", token, "DOCX", "", edited)},
+				})
+				return true
+			}
+			result, err := syncer.Run(t.Context(), account, staticToken("tok"), cursors, index)
+			if err != nil || len(result.Errors) != 0 || len(platform.seen()) != docSearchIncPages {
+				t.Fatalf("first run: %v errors=%v pages=%d", err, result.Errors, len(platform.seen()))
+			}
+			newest := testNow.Add(-15 * time.Minute).Unix()
+			if total > docSearchIncPages {
+				if _, found := docByKey(result.Docs, larksyncwire.KeyDoc+"doxOverflow"); found {
+					t.Fatal("read beyond the page cap")
+				}
+				progress := searchCursor(t, result.Cursors[larksyncwire.ResDocSearch])
+				next := fmt.Sprintf("p%d", docSearchIncPages+1)
+				if !result.Partial || !progress.Done || progress.Newest != previous || progress.PendingNewest != newest || progress.Page != next {
+					t.Fatalf("partial=%v cursor=%+v, want original boundary and page %s", result.Partial, progress, next)
+				}
+				clk.advance(time.Hour)
+				result, err = syncer.Run(t.Context(), account, staticToken("tok"), result.Cursors, index)
+				if err != nil || len(result.Errors) != 0 {
+					t.Fatalf("resume: %v errors=%v", err, result.Errors)
+				}
+				if seen := platform.seen(); len(seen) != total || seen[docSearchIncPages]["page_token"] != next {
+					t.Fatalf("wrong resume sequence: %v", seen)
+				}
+			}
+			if doc, found := docByKey(result.Docs, larksyncwire.KeyDoc+"doxOverflow"); !found || doc.Body != "overflow body" {
+				t.Fatalf("missing last-page document: %+v", doc)
+			}
+			progress := searchCursor(t, result.Cursors[larksyncwire.ResDocSearch])
+			if result.Partial || !progress.Done || progress.Newest != newest || progress.Page != "" || progress.PendingNewest != 0 {
+				t.Fatalf("completed search: partial=%v cursor=%+v", result.Partial, progress)
+			}
+		})
+	}
+}
+
+func TestDocSearchIncrementalRestartsExpiredPage(t *testing.T) {
+	clk := &fakeClock{t: testNow}
+	platform := newSearchPlatform(t, clk)
+	platform.fail = func(w http.ResponseWriter, slice, page string) bool {
+		if page != "expired" {
+			return false
+		}
+		writeCode(w, http.StatusBadRequest, 400, "page_token expired")
+		return true
+	}
+	account := binding(platform.fakeOpen, "primary~a1", larksyncwire.TierDocs)
+	cursors := map[string]string{larksyncwire.ResDocSearch: fmt.Sprintf(`{"done":true,"newest":%d,"page":"expired"}`, searchEdited.Unix())}
+	result, err := newTestSyncer(t, clk).Run(t.Context(), account, staticToken("tok"), cursors, newMemIndex())
+	if err != nil || len(result.Errors) != 0 || result.Partial {
+		t.Fatalf("restart: %v errors=%v partial=%v", err, result.Errors, result.Partial)
+	}
+	if seen := platform.seen(); len(seen) != 2 || seen[0]["page_token"] != "expired" || seen[1]["page_token"] != nil {
+		t.Fatalf("wrong restart sequence: %v", seen)
+	}
+	if progress := searchCursor(t, result.Cursors[larksyncwire.ResDocSearch]); !progress.Done || progress.Page != "" || progress.Newest != searchEdited.Unix() {
+		t.Fatalf("restarted cursor: %+v", progress)
+	}
+}
+
 // A binding whose first run read only the last 30 days (an older hub) has a Drive cursor but no complete walk: its
 // next run walks the whole Drive and the wiki again, reading what is older and not held yet, and only then moves the
 // cursors. After that a walk reads only recent edits.
