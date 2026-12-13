@@ -49,19 +49,39 @@ export default function PackagePersonaFace({ state, ...props }: FaceProps & { st
   return state === undefined ? <PackagePersonaAvatar {...props} /> : <PackagePersonaDot {...props} state={state} />;
 }
 
+function useFaceSource(url: string): { src: string; failed: boolean; onError: () => void } {
+  const [at, setAt] = useState<{ url: string; retry?: string; trying?: boolean; failed?: boolean }>({ url });
+  const cur = at.url === url ? at : { url };
+  if (cur !== at) setAt(cur);
+  const onError = () => {
+    if (!url || cur.failed || cur.trying) return;
+    if (cur.retry) {
+      setAt({ url, retry: cur.retry, failed: true });
+      return;
+    }
+    const attempt = { url, trying: true };
+    setAt(attempt);
+    const settle = (retry?: string) => setAt((current) => current === attempt ? { url, retry, failed: !retry } : current);
+    void signURL(url, { fresh: true }).then(
+      (signed) => settle(signed || undefined),
+      () => settle(),
+    );
+  };
+  return { src: cur.retry ?? url, failed: Boolean(cur.failed), onError };
+}
+
 export function PackagePersonaAvatar({ size, persona, fallback, className, current = false }: FaceProps) {
   const dark = useDarkPage();
-  const [broken, setBroken] = useState(false);
   const file = persona ? avatarFile(persona.manifest, size * Math.max(2, Math.ceil(typeof devicePixelRatio === "number" ? devicePixelRatio : 2)), dark) : undefined;
-  useEffect(() => setBroken(false), [persona?.id, persona?.rev]);
-  if (!persona || !file || broken) return current ? <MochiFace size={size} className={className} /> : <>{fallback}</>;
+  const face = useFaceSource(persona && file ? personaFileURL(persona, file) : "");
+  if (!persona || !file || face.failed) return current ? <MochiFace size={size} className={className} /> : <>{fallback}</>;
   return (
     <SignedImg
-      src={personaFileURL(persona, file)}
+      src={face.src}
       alt=""
       aria-hidden
       draggable={false}
-      onError={() => setBroken(true)}
+      onError={face.onError}
       width={size}
       height={size}
       className={cx("shrink-0 rounded-full object-cover", className)}
@@ -72,19 +92,17 @@ export function PackagePersonaAvatar({ size, persona, fallback, className, curre
 
 export function PackagePersonaDot({ size, state, persona, fallback, className, current = false }: FaceProps & { state: PersonaState }) {
   const still = useReducedMotion();
-  const [broken, setBroken] = useState(false);
   const file = persona ? dotFile(persona.manifest, state) : undefined;
-  const url = persona && file ? personaFileURL(persona, file) : "";
-  useEffect(() => setBroken(false), [url]);
-  if (!persona || !file || broken) return current ? <MochiFace size={size} state={state} className={className} /> : <>{fallback}</>;
-  if (still) return <StillFrame url={url} size={size} className={className} onError={() => setBroken(true)} />;
+  const face = useFaceSource(persona && file ? personaFileURL(persona, file) : "");
+  if (!persona || !file || face.failed) return current ? <MochiFace size={size} state={state} className={className} /> : <>{fallback}</>;
+  if (still) return <StillFrame url={face.src} size={size} className={className} onError={face.onError} />;
   return (
     <SignedImg
-      src={url}
+      src={face.src}
       alt=""
       aria-hidden
       draggable={false}
-      onError={() => setBroken(true)}
+      onError={face.onError}
       width={size}
       height={size}
       className={cx("shrink-0 object-contain", className)}

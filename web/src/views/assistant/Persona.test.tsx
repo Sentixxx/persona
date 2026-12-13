@@ -357,7 +357,13 @@ describe("the look the hub keeps", () => {
     const p = await load();
     await p.refreshPersonas();
     const node = await draw(p);
-    await act(async () => node.querySelectorAll("img").forEach((img) => img.dispatchEvent(new Event("error"))));
+    const failAll = async () => {
+      await act(async () => node.querySelectorAll("img").forEach((img) => img.dispatchEvent(new Event("error"))));
+      for (let i = 0; i < 6; i++) await act(async () => { await Promise.resolve(); });
+    };
+    await failAll(); // signed again and tried once more first (#29512)
+    expect(node.querySelectorAll("img")).toHaveLength(2);
+    await failAll();
     expect(node.querySelectorAll("svg")).toHaveLength(2);
     expect(node.querySelector("img")).toBeNull();
   });
