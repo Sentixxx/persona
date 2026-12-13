@@ -534,6 +534,14 @@ test('parseCompanionArgs honors --bin, --opencode-bin, --name, --display-name, P
 
   const acpEnv = buildAcpEnv({ OPENCODE_PERMISSION: JSON.stringify({ read: 'allow', bash: 'allow' }) })
   assert.deepEqual(JSON.parse(acpEnv.OPENCODE_PERMISSION), { read: 'allow', bash: 'ask', edit: 'ask', write: 'ask' })
+  assert.deepEqual(JSON.parse(acpEnv.OPENCODE_CONFIG_CONTENT), { permission: { read: 'allow', bash: 'ask', edit: 'ask', write: 'ask' } },
+    'OpenCode 2.x reads permissions only from configuration')
+  const inline = buildAcpEnv({ OPENCODE_CONFIG_CONTENT: '{ // user\n "model": "a/b", "permission": { "*": "allow", "bash": "allow" } }' })
+  assert.deepEqual(JSON.parse(inline.OPENCODE_CONFIG_CONTENT), { model: 'a/b', permission: { '*': 'allow', bash: 'ask', edit: 'ask', write: 'ask' } })
+  assert.deepEqual(JSON.parse(buildAcpEnv({ OPENCODE_CONFIG_CONTENT: '{"permission":"allow"}' }).OPENCODE_CONFIG_CONTENT).permission,
+    { '*': 'allow', bash: 'ask', edit: 'ask', write: 'ask' })
+  assert.deepEqual(JSON.parse(buildAcpEnv({ OPENCODE_CONFIG_CONTENT: 'not json' }).OPENCODE_CONFIG_CONTENT),
+    { permission: { bash: 'ask', edit: 'ask', write: 'ask' } })
 })
 
 test('companion enforces raw unclipped command gates, relative AGENTS.md rejection, start model switch without configOptions, default preservation, plan mode across ACP restart, effort switching, acceptEdits, live thinking, and v2 blob + client_msg_id', async (t) => {

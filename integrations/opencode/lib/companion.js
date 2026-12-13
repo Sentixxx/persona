@@ -19,7 +19,7 @@ import { homedir } from 'node:os'
 import { basename, resolve } from 'node:path'
 import { createRuntime, interactionId, light, page, RpcError, snippet } from '../../runtime-sdk/index.js'
 import { isAssistantDir } from '../../runtime-sdk/lib/identity.js'
-import { OpencodeAcpClient, privateAcpArgs } from './acp.js'
+import { OpencodeAcpClient, opencodeCliMajorOf, privateAcpArgs } from './acp.js'
 import { createAssistantWorkers } from './assistant-workers.js'
 import { isMemoryWritePath } from './memory-write.js'
 import { createSupervisionStore, policyEnvironment, supportsSystemPrompt } from './supervision.js'
@@ -50,6 +50,7 @@ import {
   PERSONA_EFFORTS,
   readConfiguredModel,
   resolveModel,
+  stripJsonc,
 } from './models.js'
 
 export const COMPANION_VERSION = '0.4.0'
@@ -81,7 +82,20 @@ export function buildAcpEnv(baseEnv = process.env) {
   perm.bash = 'ask'
   perm.edit = 'ask'
   perm.write = 'ask'
-  return { ...baseEnv, OPENCODE_PERMISSION: JSON.stringify(perm) }
+  // OpenCode 2.x ignores OPENCODE_PERMISSION: without the same rules in the inline configuration its shell and write
+  // tools run without asking, so mode and command-gate checks never see them. 1.x reads both. Inline configuration that
+  // is not a JSON(C) object would not load anyway; it is replaced rather than left without the rules.
+  let config = {}
+  if (typeof baseEnv?.OPENCODE_CONFIG_CONTENT === 'string' && baseEnv.OPENCODE_CONFIG_CONTENT.trim()) {
+    try {
+      const parsed = JSON.parse(stripJsonc(baseEnv.OPENCODE_CONFIG_CONTENT))
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) config = parsed
+    } catch {}
+  }
+  const prior = config.permission
+  const base = prior && typeof prior === 'object' && !Array.isArray(prior) ? prior : typeof prior === 'string' ? { '*': prior } : {}
+  config = { ...config, permission: { ...base, ...perm } }
+  return { ...baseEnv, OPENCODE_PERMISSION: JSON.stringify(perm), OPENCODE_CONFIG_CONTENT: JSON.stringify(config) }
 }
 
 /**
@@ -163,7 +177,8 @@ export function createOpencodeCompanion(options = {}) {
 
   let assistantWorkers
   let assistantReaper
-  const acpOptions = { bin, args: options.args, cwd: home, env: buildAcpEnv(env), log }
+  const acpEnv = buildAcpEnv(env)
+  const acpOptions = { bin, args: options.args, cwd: home, env: acpEnv, log, cliMajor: options.cliMajor || (() => opencodeCliMajorOf(bin, acpEnv)) }
   const policyStore = options.policyStore || createSupervisionStore({ home, bin, env: acpOptions.env, directory: options.policyDir })
   let supervisionReady = null
   const sharedAcp = options.acp || new OpencodeAcpClient(acpOptions)

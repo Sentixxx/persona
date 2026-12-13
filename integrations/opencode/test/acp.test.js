@@ -2,7 +2,10 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
-import { OpencodeAcpClient, privateAcpArgs } from '../lib/acp.js'
+import { mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { OpencodeAcpClient, acpArgsFor, opencodeCliMajor, opencodeCliMajorOf, privateAcpArgs } from '../lib/acp.js'
 
 function makeFakeChild() {
   const child = new EventEmitter()
@@ -218,4 +221,91 @@ test('OpencodeAcpClient.prompt aborts before sending session/prompt if signal ab
     (err) => err.name === 'AbortError',
   )
   assert.equal(spawnedCount, 0, 'pre-aborted signal must not spawn a child process')
+})
+
+function answeringSpawn(spawned) {
+  return (bin, args) => {
+    const c = makeFakeChild()
+    spawned.push({ bin, args })
+    c.stdin.on('data', (buf) => {
+      for (const line of String(buf).split('\n').filter(Boolean)) {
+        const msg = JSON.parse(line)
+        if (msg.method === 'initialize') {
+          c.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { agentCapabilities: {} } })}\n`)
+        }
+      }
+    })
+    return c
+  }
+}
+
+test('opencodeCliMajor reads 1.x and 2.x version output and nothing else', () => {
+  assert.equal(opencodeCliMajor('opencode v2.5.1\n'), 2)
+  assert.equal(opencodeCliMajor('opencode v10.0.0'), 10)
+  assert.equal(opencodeCliMajor('1.19.6\n'), 1)
+  assert.equal(opencodeCliMajor('v24.18.0\n'), 0, 'another program (node) keeps the 1.x arguments')
+  assert.equal(opencodeCliMajor(''), 0)
+  assert.equal(opencodeCliMajor(undefined), 0)
+})
+
+test('acpArgsFor drops --cwd and listener flags on 2.x and keeps 1.x arguments', () => {
+  const worker = privateAcpArgs(['acp'])
+  assert.deepEqual(acpArgsFor(worker, '/w', 2), ['acp'])
+  assert.deepEqual(acpArgsFor(['acp', '--cwd', '/x', '--cwd=/y', '-p8080', '--model', 'm'], '/w', 2), ['acp', '--model', 'm'])
+  assert.deepEqual(acpArgsFor(worker, '/w', 1), [...worker, '--cwd', '/w'])
+  assert.deepEqual(acpArgsFor(['acp'], '/w', 0), ['acp', '--cwd', '/w'])
+  assert.deepEqual(acpArgsFor(['acp', '--cwd=/y'], '/w', 1), ['acp', '--cwd=/y'])
+})
+
+test('OpencodeAcpClient starts a 2.x worker without --cwd or listener flags', async () => {
+  const spawned = []
+  const client = new OpencodeAcpClient({ cwd: '/w', args: privateAcpArgs(['acp']), cliMajor: async () => 2, spawn: answeringSpawn(spawned) })
+  await client.ensureStarted()
+  assert.deepEqual(spawned[0].args, ['acp'])
+  await client.stop()
+})
+
+test('OpencodeAcpClient keeps 1.x arguments when the version is 1, unknown or unreadable', async () => {
+  for (const cliMajor of [async () => 1, undefined, async () => { throw new Error('ENOENT') }]) {
+    const spawned = []
+    const client = new OpencodeAcpClient({ cwd: '/w', cliMajor, spawn: answeringSpawn(spawned) })
+    await client.ensureStarted()
+    assert.deepEqual(spawned[0].args, ['acp', '--cwd', '/w'])
+    await client.stop()
+  }
+})
+
+test('OpencodeAcpClient spawns nothing when stopped while reading the version', async () => {
+  const spawned = []
+  let release
+  const client = new OpencodeAcpClient({ cliMajor: () => new Promise((r) => { release = r }), spawn: answeringSpawn(spawned) })
+  const starting = client.ensureStarted()
+  await new Promise((r) => setImmediate(r))
+  await client.stopChild()
+  release(2)
+  await assert.rejects(starting, /stopped/)
+  assert.equal(spawned.length, 0)
+  await client.stop()
+})
+
+test('opencodeCliMajorOf reads a binary once and again after it changes', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'oc-cli-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const bin = join(dir, 'opencode')
+  writeFileSync(bin, 'v1')
+  const outputs = ['1.19.6\n', 'opencode v2.5.1\n']
+  let runs = 0
+  const run = async () => outputs[Math.min(runs++, outputs.length - 1)]
+  assert.equal(await opencodeCliMajorOf(bin, {}, run), 1)
+  assert.equal(await opencodeCliMajorOf(bin, {}, run), 1)
+  assert.equal(runs, 1, 'the same binary is read once')
+  writeFileSync(bin, 'v2 binary')
+  utimesSync(bin, new Date(), new Date(Date.now() + 5_000))
+  assert.equal(await opencodeCliMajorOf(bin, {}, run), 2)
+  assert.equal(runs, 2, 'an upgraded binary is read again')
+  assert.equal(await opencodeCliMajorOf('opencode', { PATH: dir }, run), 2, 'a bare name resolves through PATH')
+  assert.equal(runs, 2)
+  assert.equal(await opencodeCliMajorOf(join(dir, 'missing'), {}, async () => { runs++; return '' }), 0)
+  assert.equal(await opencodeCliMajorOf(join(dir, 'missing'), {}, async () => { runs++; return '' }), 0)
+  assert.equal(runs, 4, 'a binary that cannot be found is not cached')
 })

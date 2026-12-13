@@ -3,17 +3,19 @@
 // session/cancel, session/close, streaming `session/update` notifications, and server-initiated
 // `session/request_permission` callbacks.
 
-import { spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { EventEmitter } from 'node:events'
+import { stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
+import { delimiter, isAbsolute, join } from 'node:path'
 
 const DEFAULT_RPC_TIMEOUT_MS = 60_000
 const STOP_GRACE_MS = 3_000
 const childExited = (child) => !child || child.exitCode != null || child.signalCode != null
 
-// Dedicated workers must not inherit a user's fixed/public server listener.
-// Keep ordinary ACP arguments untouched, and never mutate the supplied array.
-export function privateAcpArgs(args = ['acp']) {
+const CLI_VERSION_TIMEOUT_MS = 10_000
+
+function withoutListenerFlags(args) {
   const result = []
   for (let index = 0; index < args.length; index++) {
     const arg = args[index]
@@ -25,7 +27,57 @@ export function privateAcpArgs(args = ['acp']) {
     if (/^(?:-p\d+|--(?:port|hostname|(?:no-)?mdns)=)/.test(arg)) continue
     result.push(arg)
   }
-  return [...result, '--port', '0', '--hostname', '127.0.0.1', '--no-mdns']
+  return result
+}
+
+// Strip fixed/public listener flags for dedicated workers without mutating args.
+export function privateAcpArgs(args = ['acp']) {
+  return [...withoutListenerFlags(args), '--port', '0', '--hostname', '127.0.0.1', '--no-mdns']
+}
+
+// OpenCode 2.x prints `opencode v2.5.1`; 1.x prints a bare `1.19.6`. Anything else (another program, an
+// error) reads as 0 and keeps the 1.x arguments.
+export function opencodeCliMajor(output) {
+  const text = String(output ?? '').trim()
+  const match = /^opencode v(\d+)\.\d+\.\d+/.exec(text) || /^(\d+)\.\d+\.\d+(?:\s|$)/.exec(text)
+  return match ? Number(match[1]) : 0
+}
+
+// The arguments `opencode acp` accepts. 2.x takes no --cwd and no listener flags: it exits with
+// "Unrecognized flag", and each `opencode acp` already runs its own `serve --stdio --port 0` on loopback, so the
+// isolation privateAcpArgs asks 1.x for is 2.x's default. The child still starts in the directory.
+export function acpArgsFor(args, cwd, major) {
+  if (major >= 2) return withoutListenerFlags(args.filter((a, i) => a !== '--cwd' && args[i - 1] !== '--cwd' && !a.startsWith('--cwd=')))
+  return args.some((a) => a === '--cwd' || a.startsWith('--cwd=')) ? [...args] : [...args, '--cwd', cwd]
+}
+
+async function resolvedBinary(bin, env) {
+  const candidates = isAbsolute(bin) || bin.includes('/')
+    ? [bin]
+    : String(env?.PATH ?? '').split(delimiter).filter(Boolean).map((dir) => join(dir, bin))
+  for (const path of candidates) {
+    try {
+      const info = await stat(path)
+      if (info.isFile()) return `${path}\0${info.size}\0${info.mtimeMs}`
+    } catch {}
+  }
+  return ''
+}
+
+const runVersion = (bin, env) => new Promise((resolve) => {
+  execFile(bin, ['--version'], { env, timeout: CLI_VERSION_TIMEOUT_MS, maxBuffer: 4096 }, (err, stdout) => resolve(err ? '' : stdout))
+})
+
+const cliMajors = new Map()
+
+// The CLI's major version, read once per binary file: a replaced or upgraded binary has another size or mtime and
+// is read again. A binary that cannot be found or run reads as 0 (1.x arguments, the behavior before 2.x).
+export async function opencodeCliMajorOf(bin, env = process.env, run = runVersion) {
+  const key = await resolvedBinary(bin, env)
+  if (key && cliMajors.has(key)) return cliMajors.get(key)
+  const major = opencodeCliMajor(await run(bin, env))
+  if (key) cliMajors.set(key, major)
+  return major
 }
 
 export class OpencodeAcpClient extends EventEmitter {
@@ -39,6 +91,9 @@ export class OpencodeAcpClient extends EventEmitter {
     this._spawn = options.spawn || spawn
     this.processGroup = options.processGroup === true && process.platform !== 'win32'
     this.onPermissionRequest = options.onPermissionRequest || (async () => ({ outcome: { outcome: 'cancelled' } }))
+    // Optional `() => Promise<major>`: without it the 1.x arguments are used, as before.
+    this.cliMajor = typeof options.cliMajor === 'function' ? options.cliMajor : null
+    this.stopSeq = 0
     this.proc = null
     this.pending = new Map() // id -> { resolve, reject, timer }
     this.loadedSessions = new Set()
@@ -65,14 +120,21 @@ export class OpencodeAcpClient extends EventEmitter {
       return { capabilities: this.capabilities, agentInfo: this.agentInfo }
     }
     if (this.starting) return this.starting
-    this.starting = this._start(timeoutMs).finally(() => {
-      this.starting = null
+    const starting = this._start(timeoutMs).finally(() => {
+      if (this.starting === starting) this.starting = null
     })
-    return this.starting
+    this.starting = starting
+    return starting
   }
 
   async _start(timeoutMs) {
-    const args = this.args.some((a) => a === '--cwd' || a.startsWith('--cwd=')) ? [...this.args] : [...this.args, '--cwd', this.cwd]
+    let major = 0
+    if (this.cliMajor) {
+      const seq = this.stopSeq
+      try { major = Number(await this.cliMajor()) || 0 } catch { major = 0 }
+      if (this.stopped || seq !== this.stopSeq) throw new Error('opencode acp stopped')
+    }
+    const args = acpArgsFor(this.args, this.cwd, major)
     const child = this._spawn(this.bin, args, {
       cwd: this.cwd,
       env: this.env,
@@ -366,6 +428,8 @@ export class OpencodeAcpClient extends EventEmitter {
 
   async stopChild() {
     const child = this.proc
+    this.starting = null
+    this.stopSeq++
     this._failAll(new Error('opencode acp stopped'))
     if (!child) return
     this._clearProc()
