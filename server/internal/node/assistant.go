@@ -351,7 +351,7 @@ func (n *Node) assistantSessionRoute(id string, pass *codexListPass) (bool, stri
 	}
 	if n.state != nil {
 		if st, ok := n.state.get(id); ok {
-			if (st.RuntimeAssistant && runtimeSessionID(id) && st.Pane == "") || n.roomState(st) {
+			if (st.RuntimeAssistant && runtimeSessionID(id) && st.Pane == "") || n.roomStateIn(st, pass) {
 				return true, ""
 			}
 			if st.AssistantStartID != "" || (identity.IsAssistantDir(st.Cwd) && st.Launcher != "codex") {
@@ -2542,6 +2542,10 @@ func (n *Node) persistAssistantSendMetadata(id, launcher, cwd string, execution 
 
 // assistantSessions lists running headless conversations as live sessions.
 func (n *Node) assistantSessions() []proto.Session {
+	return n.assistantSessionsIn(nil)
+}
+
+func (n *Node) assistantSessionsIn(pass *codexListPass) []proto.Session {
 	n.mu.Lock()
 	procs := make([]*assistantProc, 0, len(n.procs))
 	for _, p := range n.procs {
@@ -2588,8 +2592,8 @@ func (n *Node) assistantSessions() []proto.Session {
 			s.Agent = p.agent
 		}
 		var record turnFailure // the transcript's word on a failed turn
-		if path := n.transcriptPath(p.id); path != "" {
-			if st, err := os.Stat(path); err == nil {
+		if path := n.transcriptPathIn(p.id, pass); path != "" {
+			if st, err := pass.stat(path); err == nil {
 				m := n.meta(path, st)
 				s.Title, s.Model, s.LastText, s.Rev = m.title, m.model, snippet(assistantAnswer(m)), st.Size()
 				s.PermissionMode, s.Effort = n.currentModes(p.id, m)
@@ -2618,7 +2622,7 @@ func (n *Node) assistantSessions() []proto.Session {
 		if p.agent == "codex" && p.cx != nil {
 			p.cx.speedRow(&s)
 		}
-		n.decorate(&s)
+		n.decorateIn(&s, pass)
 		out = append(out, s)
 	}
 	return out

@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"maps"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -36,7 +35,7 @@ func (n *Node) hostNoticesIn(id string, s *proto.Session, a host.Agent, pass *co
 	}
 	var promptAt time.Time
 	if p := n.transcriptPathIn(id, pass); p != "" {
-		if st, err := os.Stat(p); err == nil {
+		if st, err := pass.stat(p); err == nil {
 			promptAt = n.meta(p, st).lastPromptAt
 		}
 	}
@@ -265,7 +264,7 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 			n.traexRefreshHistory(id)
 		}
 		if p := n.transcriptPathIn(id, pass); p != "" {
-			if st, err := os.Stat(p); err == nil {
+			if st, err := pass.stat(p); err == nil {
 				m := n.meta(p, st)
 				if sp := identity.SpaceAt(m.cwd); sp != "" {
 					s.Space = sp
@@ -539,7 +538,7 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 	var rowIDs map[string]bool // the runtimes' rows, where the line of a fork stops (aliasesOf)
 	for i := from; i < len(out); i++ {
 		s := &out[i]
-		if sess := n.paneHerdrSession(n.ownPane(s.PaneID)); n.herdrSessionBlocked(sess) && !n.isAssistantSession(s.SessionID) && !n.keptSessions()[s.SessionID] {
+		if sess := n.paneHerdrSession(n.ownPane(s.PaneID)); n.herdrSessionBlocked(sess) && !n.isAssistantSessionIn(s.SessionID, pass) && !n.keptSessions()[s.SessionID] {
 			n.noteHerdrSessionID(s.SessionID, sess)
 			continue
 		}
@@ -595,7 +594,7 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 				}
 			}
 		}
-		n.runtimeRewindCaps(s, st, isAssistant)
+		n.runtimeRewindCaps(s, st, isAssistant, pass)
 		seen[s.SessionID] = true
 		if j != i {
 			out[j] = *s
@@ -604,13 +603,13 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 	}
 	clear(out[j:])
 	out = out[:j]
-	for _, s := range n.assistantSessions() {
+	for _, s := range n.assistantSessionsIn(pass) {
 		if !seen[s.SessionID] {
 			out = append(out, s)
 			seen[s.SessionID] = true
 		}
 	}
-	for _, s := range n.claudeSessions(n.liveClaudesIn(pass), seen, livePanes) { // claudes outside Persona's panes (claudebg.go)
+	for _, s := range n.claudeSessionsIn(n.liveClaudesIn(pass), seen, livePanes, pass) { // claudes outside Persona's panes (claudebg.go)
 		out = append(out, s)
 		seen[s.SessionID] = true
 	}
@@ -686,11 +685,11 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 		if earlier[s.SessionID] || !n.sessionSourceVisible(s, own) {
 			continue
 		}
-		if sess := n.paneHerdrSession(s.PaneID); n.herdrSessionBlocked(sess) && !n.isAssistantSession(s.SessionID) && !n.keptSessions()[s.SessionID] {
+		if sess := n.paneHerdrSession(s.PaneID); n.herdrSessionBlocked(sess) && !n.isAssistantSessionIn(s.SessionID, pass) && !n.keptSessions()[s.SessionID] {
 			n.noteHerdrSessionID(s.SessionID, sess)
 			continue
 		}
-		if n.listBlocked(s.SessionID, s.Cwd) {
+		if n.listBlockedIn(s.SessionID, s.Cwd, pass) {
 			continue
 		}
 		if s.Status == proto.StatusWorking && (s.Agent == "" || s.Agent == "claude" || s.Agent == "codex") {
@@ -705,8 +704,8 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 		s.Title = transcript.ListTitle(s.Title)
 		if pass == nil || !pass.unavailable[s.SessionID] {
 			s.WorkspaceCwd = n.sessionWorkspaceCwd(s.Cwd)
-			fillGitPlace(s)            // project, worktree and branch for the apps' tree (gitplace.go)
-			s.CanFork = n.forkable(*s) // "Branch to New Chat" (fork.go)
+			fillGitPlace(s)                    // project, worktree and branch for the apps' tree (gitplace.go)
+			s.CanFork = n.forkableIn(*s, pass) // "Branch to New Chat" (fork.go)
 			n.claudeTakeoverRow(s)
 		}
 		if !s.CanFork && s.SourceKind == proto.SourceRuntime {
@@ -1067,11 +1066,13 @@ func (n *Node) pollAgents(ctx context.Context) {
 			}
 		}
 		gen := n.outsideListGen.Load()
-		list := n.sessionList(ctx, false)
+		pass := newCodexListPass()
+		list := n.sessionListIn(ctx, false, pass)
 		listed = time.Now()
 		if n.outsideListGen.Load() != gen {
 			gen = n.outsideListGen.Load()
-			list = n.sessionList(ctx, false)
+			pass = newCodexListPass()
+			list = n.sessionListIn(ctx, false, pass)
 			listed = time.Now()
 		}
 		if revs := n.publishGen(list, gen); len(revs) > 0 {
@@ -1183,10 +1184,14 @@ func (n *Node) revsChanged(list []proto.Session) map[string]int64 {
 // listBlocked: the live list leaves session sid out for its working folder cwd: a blocked Agent folder or Claude config
 // folder, except the assistant's own conversations and the sessions the hub keeps.
 func (n *Node) listBlocked(sid, cwd string) bool {
+	return n.listBlockedIn(sid, cwd, nil)
+}
+
+func (n *Node) listBlockedIn(sid, cwd string, pass *codexListPass) bool {
 	if n.herdrSessionIDBlocked(sid) {
 		return true
 	}
-	return cwd != "" && n.cwdBlocked(cwd) && !n.isAssistantSession(sid) && !n.keptSessions()[sid]
+	return cwd != "" && n.cwdBlocked(cwd) && !n.isAssistantSessionIn(sid, pass) && !n.keptSessions()[sid]
 }
 
 // Keep the start response and later inventory snapshots in step with the owning daemon.

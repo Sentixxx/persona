@@ -28,7 +28,12 @@ import (
 // is not honoured by an interactive claude (tried 2026-11-05), so the node makes the copy itself.
 
 // forkable checks for a native fork or a local Claude transcript that the node can copy.
-func (n *Node) forkable(s proto.Session) bool {
+func (n *Node) forkable(s proto.Session) bool { return n.forkableIn(s, nil) }
+
+// forkableIn is forkable with the session list's guest-directory memo (sessionListIn). The guest checks read the disk,
+// so they run last, only for a session that could otherwise be forked: the conditions are all required, so their
+// order changes no answer (#24466 asked them first, for every row of every list).
+func (n *Node) forkableIn(s proto.Session, pass *codexListPass) bool {
 	if !forkTarget(s) {
 		return false
 	}
@@ -63,11 +68,11 @@ func (n *Node) forkable(s proto.Session) bool {
 		}
 	}
 	// Resolve Guest identity only for a supported fork; every admitted fork still passes both identity fences.
-	if isGuest, _, _, _, _ := n.guestSessionInfoFast(s.SessionID, s.Cwd); isGuest || n.forkOriginForbidden(s.SessionID) {
+	if isGuest, _, _, _, _ := n.guestSessionInfoLookup(s.SessionID, s.Cwd, false, pass); isGuest || n.forkOriginForbidden(s.SessionID) {
 		return false
 	}
 	if transcriptID != "" {
-		if isGuest, _, _, _, _ := n.guestSessionInfoFast(transcriptID, s.Cwd); isGuest || n.forkOriginForbidden(transcriptID) {
+		if isGuest, _, _, _, _ := n.guestSessionInfoLookup(transcriptID, s.Cwd, false, pass); isGuest || n.forkOriginForbidden(transcriptID) {
 			return false
 		}
 	}

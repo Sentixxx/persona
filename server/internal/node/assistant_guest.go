@@ -328,17 +328,22 @@ func (n *Node) guestKindOf(id string) string {
 // roomState: st is a meeting's room: its kind says so, or, a record that lost its kind (kept by a manager that did not
 // store it), its directory is a room's.
 func (n *Node) roomState(st sessionState) bool {
-	return st.GuestKind == guestMeeting || (st.GuestKind == "" || st.GuestKind == "revoked") && n.roomCwd(st.Cwd)
+	return n.roomStateIn(st, nil)
+}
+
+func (n *Node) roomStateIn(st sessionState, pass *codexListPass) bool {
+	return st.GuestKind == guestMeeting ||
+		(st.GuestKind == "" || st.GuestKind == "revoked") && pass.guestDirs().room(n, st.Cwd)
 }
 
 // guestSessionInfo inspects session id (and optional fallback cwd from a runtime row) to decide whether it is a
 // guest/meeting-room session and return its canonicalized policy inputs without panicking when n.state == nil.
 func (n *Node) guestSessionInfo(id, fallbackCwd string) (isGuest, isRoom bool, kind string, tools []string, cwd string) {
-	return n.guestSessionInfoLookup(id, fallbackCwd, true)
+	return n.guestSessionInfoLookup(id, fallbackCwd, true, nil)
 }
 
 func (n *Node) guestSessionInfoFast(id, fallbackCwd string) (isGuest, isRoom bool, kind string, tools []string, cwd string) {
-	return n.guestSessionInfoLookup(id, fallbackCwd, false)
+	return n.guestSessionInfoLookup(id, fallbackCwd, false, nil)
 }
 
 // awaitStateLoaded waits for initial hub state loading to finish before evaluating guest/assistant identity
@@ -378,7 +383,61 @@ func (n *Node) awaitStateLoaded(ctx context.Context) error {
 	return nil
 }
 
-func (n *Node) guestSessionInfoLookup(id, fallbackCwd string, lookDisk bool) (isGuest, isRoom bool, kind string, tools []string, cwd string) {
+// guestDirMemo keeps guest-directory answers by working directory and root spellings by kind for one list pass.
+// A nil memo uses current filesystem results.
+type guestDirMemo struct {
+	pass  *codexListPass
+	seen  map[guestDirKey]bool
+	roots map[string][][]string // by guest directory name: each state root's spelling as given and resolved, split
+}
+
+type guestDirKey struct{ name, cwd string }
+
+func (m *guestDirMemo) room(n *Node, cwd string) bool {
+	return m.of(n, "guest-meeting", cwd, meetingRoomCwdIn)
+}
+
+func (m *guestDirMemo) ext(n *Node, cwd string) bool {
+	return m.of(n, "guest", cwd, extensionGuestDir)
+}
+
+// of runs the full check only when cwd could be under a guest root, with links resolved on either side.
+func (m *guestDirMemo) of(n *Node, name, cwd string, check func(string, []string, *codexListPass) bool) bool {
+	cwd = proto.ExpandHome(strings.TrimSpace(cwd), n.home)
+	if cwd == "" {
+		return false
+	}
+	if m == nil {
+		return check(cwd, n.ownPersonaOf().dirs, nil)
+	}
+	key := guestDirKey{name, cwd}
+	if value, ok := m.seen[key]; ok {
+		return value
+	}
+	pass := m.pass
+	bases := pass.ownPersona(n).dirs
+	roots, ok := m.roots[name]
+	if !ok {
+		for _, root := range guestRootSpellings(bases, name, pass) {
+			if !isASCII(root) {
+				roots = nil
+				break
+			}
+			roots = append(roots, splitGuestPath(root))
+		}
+		m.roots[name] = roots
+	}
+	clean := filepath.Clean(identity.NodePath(cwd))
+	resolved := pass.realPath(clean)
+	candidates := [][]string{splitGuestPath(clean), splitGuestPath(resolved)}
+	possible := len(roots) == 0 || !isASCII(clean) || !isASCII(resolved) || anyFoldPrefix(candidates, roots)
+	value := possible && check(cwd, bases, pass)
+	m.seen[key] = value
+	return value
+}
+
+func (n *Node) guestSessionInfoLookup(id, fallbackCwd string, lookDisk bool, pass *codexListPass) (isGuest, isRoom bool, kind string, tools []string, cwd string) {
+	dirs := pass.guestDirs()
 	origID := id
 	if parent, _, ok := strings.Cut(id, subagentSep); ok {
 		id = parent
@@ -386,8 +445,8 @@ func (n *Node) guestSessionInfoLookup(id, fallbackCwd string, lookDisk bool) (is
 	if n.state != nil {
 		if id != "" {
 			if rk, revoked := n.state.revokedGuestKind(id); revoked {
-				return true, rk == guestMeeting || n.roomCwd(fallbackCwd), cmp.Or(rk, func() string {
-					if n.roomCwd(fallbackCwd) {
+				return true, rk == guestMeeting || dirs.room(n, fallbackCwd), cmp.Or(rk, func() string {
+					if dirs.room(n, fallbackCwd) {
 						return guestMeeting
 					}
 					return ""
@@ -396,8 +455,8 @@ func (n *Node) guestSessionInfoLookup(id, fallbackCwd string, lookDisk bool) (is
 		}
 		if origID != "" && origID != id {
 			if rk, revoked := n.state.revokedGuestKind(origID); revoked {
-				return true, rk == guestMeeting || n.roomCwd(fallbackCwd), cmp.Or(rk, func() string {
-					if n.roomCwd(fallbackCwd) {
+				return true, rk == guestMeeting || dirs.room(n, fallbackCwd), cmp.Or(rk, func() string {
+					if dirs.room(n, fallbackCwd) {
 						return guestMeeting
 					}
 					return ""
@@ -437,11 +496,11 @@ func (n *Node) guestSessionInfoLookup(id, fallbackCwd string, lookDisk bool) (is
 	isRoom = stKind == guestMeeting
 	isGuestDir := false
 	for _, c := range candidates {
-		if n.roomCwd(c) {
+		if dirs.room(n, c) {
 			isRoom = true
 			cwd = c
 		}
-		if n.guestExtensionCwd(c) {
+		if dirs.ext(n, c) {
 			isGuestDir = true
 			if !isRoom {
 				cwd = c
@@ -466,9 +525,9 @@ func (n *Node) guestSessionInfoLookup(id, fallbackCwd string, lookDisk bool) (is
 		if tid == "" || !validID(tid) {
 			return
 		}
-		if src := n.claudeTranscript(tid, lookDisk); src != "" && n.isGuestTranscriptPath(src) {
+		if src := n.claudeTranscript(tid, lookDisk); src != "" && n.isGuestTranscriptPathIn(src, pass) {
 			isGuest = true
-			if n.isMeetingRoomTranscriptPath(src) {
+			if n.isMeetingRoomTranscriptPathIn(src, pass) {
 				isRoom = true
 				if kind == "" {
 					kind = guestMeeting
@@ -560,6 +619,10 @@ func foldGuestPath(p string) string {
 }
 
 func guestPathCandidates(p string) []string {
+	return guestPathCandidatesIn(p, nil)
+}
+
+func guestPathCandidatesIn(p string, pass *codexListPass) []string {
 	clean := filepath.Clean(identity.NodePath(p))
 	out := []string{clean}
 	add := func(s string) {
@@ -568,7 +631,7 @@ func guestPathCandidates(p string) []string {
 		}
 	}
 	add(workspaceDiskCase(clean))
-	if resolved := realPath(clean); resolved != "" {
+	if resolved := pass.realPath(clean); resolved != "" {
 		add(resolved)
 		add(workspaceDiskCase(resolved))
 	}
@@ -671,19 +734,53 @@ func pathEqualOrUnder(candidate, target string) bool {
 	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
 }
 
-// guestExtensionCwd reports whether cwd is (or is nested inside) this node's extension guest directory (.persona/guest
-// in any state root spelling), matching lexical, symlink-resolved, and case-folded paths on macOS/Windows.
-func (n *Node) guestExtensionCwd(cwd string) bool {
-	cwd = proto.ExpandHome(strings.TrimSpace(cwd), n.home)
-	if cwd == "" {
-		return false
-	}
-	candidates := guestPathCandidates(cwd)
-	for _, rawRoot := range n.ownPersonaOf().dirs {
+// guestRootSpellings are the name directory of each state root in dirs, as given and with its links resolved.
+func guestRootSpellings(dirs []string, name string, pass *codexListPass) []string {
+	var out []string
+	for _, rawRoot := range dirs {
 		if rawRoot == "" {
 			continue
 		}
-		for _, target := range guestPathCandidates(filepath.Join(filepath.Clean(rawRoot), "guest")) {
+		root := filepath.Clean(identity.NodePath(filepath.Join(filepath.Clean(rawRoot), name)))
+		out = append(out, root, pass.realPath(root))
+	}
+	return out
+}
+
+func splitGuestPath(p string) []string { return strings.Split(p, string(filepath.Separator)) }
+
+// anyFoldPrefix: some path of cands is one of roots or under it, each component compared with strings.EqualFold.
+func anyFoldPrefix(cands, roots [][]string) bool {
+	for _, r := range roots {
+	cand:
+		for _, c := range cands {
+			if len(c) < len(r) {
+				continue
+			}
+			for i, part := range r {
+				if !strings.EqualFold(c[i], part) {
+					continue cand
+				}
+			}
+			return true
+		}
+	}
+	return false
+}
+
+// guestExtensionCwd reports whether cwd is (or is nested inside) this node's extension guest directory (.persona/guest
+// in any state root spelling), matching lexical, symlink-resolved, and case-folded paths on macOS/Windows.
+func (n *Node) guestExtensionCwd(cwd string) bool {
+	return (*guestDirMemo)(nil).ext(n, cwd)
+}
+
+func extensionGuestDir(cwd string, bases []string, pass *codexListPass) bool {
+	candidates := guestPathCandidatesIn(cwd, pass)
+	for _, rawRoot := range bases {
+		if rawRoot == "" {
+			continue
+		}
+		for _, target := range guestPathCandidatesIn(filepath.Join(filepath.Clean(rawRoot), "guest"), pass) {
 			for _, cand := range candidates {
 				if pathEqualOrUnder(cand, target) {
 					return true
@@ -775,6 +872,10 @@ func (n *Node) guestOrUnloadedAssistantSockCaller(ctx context.Context, c net.Con
 }
 
 func (n *Node) isMeetingRoomTranscriptPath(src string) bool {
+	return n.isMeetingRoomTranscriptPathIn(src, nil)
+}
+
+func (n *Node) isMeetingRoomTranscriptPathIn(src string, pass *codexListPass) bool {
 	if src == "" {
 		return false
 	}
@@ -796,7 +897,7 @@ func (n *Node) isMeetingRoomTranscriptPath(src string) bool {
 		// Nested subdirectories inside guest-meeting/<uuid>/<sub> encode as `<prefix><uuid>-<sub>`.
 		return len(rest) > 36 && rest[36] == '-' && uuidRe.MatchString(rest[:36])
 	}
-	for _, prefix := range n.ownPersonaOf().meetings {
+	for _, prefix := range pass.ownPersona(n).meetings {
 		cmpPrefix := prefix
 		if guestPathCaseFold() {
 			cmpPrefix = strings.ToLower(prefix)
@@ -811,10 +912,14 @@ func (n *Node) isMeetingRoomTranscriptPath(src string) bool {
 // isGuestTranscriptPath reports whether Claude transcript file src lives inside a meeting room or extension guest
 // projects directory (including nested subdirectories, case-folded paths on macOS/Windows, and custom PERSONA_HOME data dirs).
 func (n *Node) isGuestTranscriptPath(src string) bool {
+	return n.isGuestTranscriptPathIn(src, nil)
+}
+
+func (n *Node) isGuestTranscriptPathIn(src string, pass *codexListPass) bool {
 	if src == "" {
 		return false
 	}
-	if n.isMeetingRoomTranscriptPath(src) {
+	if n.isMeetingRoomTranscriptPathIn(src, pass) {
 		return true
 	}
 	base := filepath.Base(filepath.Dir(src))
@@ -830,7 +935,7 @@ func (n *Node) isGuestTranscriptPath(src string) bool {
 			return true
 		}
 	}
-	for _, dir := range n.ownPersonaOf().dirs {
+	for _, dir := range pass.ownPersona(n).dirs {
 		pfx := projectName(filepath.Join(dir, "guest"))
 		if guestPathCaseFold() {
 			pfx = strings.ToLower(pfx)
@@ -845,16 +950,16 @@ func (n *Node) isGuestTranscriptPath(src string) bool {
 // roomCwd: cwd is (or is nested inside) a meeting room's directory on this node, guest-meeting/<recording id> in any
 // state root spelling, matching lexical, symlink-resolved, and case-folded paths on macOS/Windows.
 func (n *Node) roomCwd(cwd string) bool {
-	cwd = proto.ExpandHome(strings.TrimSpace(cwd), n.home)
-	if cwd == "" {
-		return false
-	}
-	candidates := guestPathCandidates(cwd)
-	for _, rawRoot := range n.ownPersonaOf().dirs {
+	return (*guestDirMemo)(nil).room(n, cwd)
+}
+
+func meetingRoomCwdIn(cwd string, bases []string, pass *codexListPass) bool {
+	candidates := guestPathCandidatesIn(cwd, pass)
+	for _, rawRoot := range bases {
 		if rawRoot == "" {
 			continue
 		}
-		for _, mroot := range guestPathCandidates(filepath.Join(filepath.Clean(rawRoot), "guest-meeting")) {
+		for _, mroot := range guestPathCandidatesIn(filepath.Join(filepath.Clean(rawRoot), "guest-meeting"), pass) {
 			foldRoot := foldGuestPath(mroot)
 			for _, cand := range candidates {
 				rel, err := filepath.Rel(foldRoot, foldGuestPath(cand))
