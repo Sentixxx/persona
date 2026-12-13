@@ -184,6 +184,10 @@ func installedRuntimesOn(d Device, list []proto.Launcher) map[string]bool {
 // checkMachine checks machine d's launchers that are due (only: one by that name, at once); the records of launchers
 // it no longer has go. It returns the results and the launchers in scope for this check.
 func (s *Service) checkMachine(ctx context.Context, d Device, cfg healthConfig, cameOnline bool, only string) ([]LauncherHealth, []string) {
+	managed, readable := s.storedLaunchersKnown(ctx)
+	if readable {
+		ctx = context.WithValue(ctx, managedSnapshotKey{}, managed)
+	}
 	list, _, known, err := s.machineLaunchersOn(ctx, d.ID, "")
 	if err != nil {
 		s.logf("launcher health: %s: launchers: %v", d.ID, err)
@@ -207,19 +211,62 @@ func (s *Service) checkMachine(ctx context.Context, d Device, cfg healthConfig, 
 	b.mu.Lock()
 	s.healthLoadLocked(ctx)
 	removed := false
-	for key, r := range b.recs {
-		if r.Machine != d.ID {
-			continue
-		}
-		keep := slices.Contains(listed, r.Launcher)
-		if !keep && len(r.Endpoints) > 0 {
-			keep = slices.ContainsFunc(r.Endpoints, func(ep assistantwire.EndpointHealth) bool { return slices.Contains(listed, ep.Launcher) })
-		}
-		if !keep {
-			delete(b.recs, key)
-			delete(b.recheckAt, key)
-			delete(b.recheckAt, healthKey(d.ID, r.Launcher))
-			removed = true
+	if known && readable {
+		for key, r := range b.recs {
+			if r.Machine != d.ID {
+				continue
+			}
+			if len(r.Endpoints) > 0 {
+				var kept, dropped []assistantwire.EndpointHealth
+				for _, ep := range r.Endpoints {
+					name := ep.Launcher
+					if name == "" && len(r.Endpoints) == 1 {
+						name = r.Launcher
+					}
+					if name != "" && slices.Contains(listed, name) {
+						kept = append(kept, ep)
+					} else {
+						dropped = append(dropped, ep)
+					}
+				}
+				if len(kept) == 0 {
+					delete(b.recs, key)
+					delete(b.recheckAt, key)
+					delete(b.recheckAt, healthKey(d.ID, r.Launcher))
+					for _, ep := range dropped {
+						if ep.Launcher != "" {
+							delete(b.recheckAt, healthKey(d.ID, ep.Launcher))
+						}
+					}
+					removed = true
+					continue
+				}
+				if len(dropped) > 0 {
+					r.Endpoints = kept
+					for _, ep := range dropped {
+						if ep.Launcher != "" {
+							delete(b.recheckAt, healthKey(d.ID, ep.Launcher))
+
+						}
+					}
+					if !slices.ContainsFunc(kept, func(ep assistantwire.EndpointHealth) bool {
+						return ep.Kind == assistantwire.LauncherErrorKind(errKindUsageLimit)
+					}) {
+						r.ResetsAt, r.LimitModels, r.LimitResets = nil, nil, nil
+					}
+					aggregateEndpoints(r, cmp.Or(kept[0].Launcher, r.Launcher))
+					b.rev++
+					r.rev = b.rev
+					removed = true
+				}
+				continue
+			}
+			if !slices.Contains(listed, r.Launcher) {
+				delete(b.recs, key)
+				delete(b.recheckAt, key)
+				delete(b.recheckAt, healthKey(d.ID, r.Launcher))
+				removed = true
+			}
 		}
 	}
 	if removed {

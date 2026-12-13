@@ -181,7 +181,9 @@ func TestHealthLoadLockedMigratesLegacyNativeAuthIdempotently(t *testing.T) {
 func multiProtocolHealthService(t *testing.T, seed ...LauncherHealth) *Service {
 	t.Helper()
 	store := &memStore{}
-	service := New(Options{Hub: newFakeHub().withMachine(), Store: func() Store { return store }, Logf: testLogf(t)})
+	hub := newFakeHub().withMachine()
+	hub.setSessions("box")
+	service := New(Options{Hub: hub, Store: func() Store { return store }, Logf: testLogf(t)})
 	if err := store.PutSetting(t.Context(), launchersManagedKey, []storedLauncher{
 		{ManagedLauncher: proto.ManagedLauncher{Name: "relay-claude", Agent: "claude", Channel: "relay-mp", BaseURL: "https://gw.example"}, Share: "all"},
 		{ManagedLauncher: proto.ManagedLauncher{Name: "relay-codex", Agent: "codex", Channel: "relay-mp", BaseURL: "https://gw.example/v1"}, Share: "all"},
@@ -519,75 +521,53 @@ func TestMachinesListExcludesNotLoggedInFromFailingLaunchers(t *testing.T) {
 	}
 }
 
+func recordRelayCheck(ctx context.Context, service *Service, agent, authError string) LauncherHealth {
+	result := healthResult{agent: agent, source: healthSourceCheck, ok: authError == "", err: authError}
+	if authError != "" {
+		result.kind = errKindAuth
+	}
+	return service.recordHealth(ctx, "box", "relay-"+agent, result)
+}
+
+func recordRelayLimit(ctx context.Context, service *Service, agent, message string, reset time.Time) {
+	service.recordHealth(ctx, "box", "relay-"+agent, healthResult{agent: agent, kind: errKindUsageLimit, err: message, resetsAt: &reset, source: healthSourceSession})
+}
+
 func TestMultiProtocolHealthStateAndRepairIsolation(t *testing.T) {
 	t.Run("subsequent failure preserves blocked and repairing states and isolates BlockedReason", func(t *testing.T) {
 		ctx := t.Context()
 		service := multiProtocolHealthService(t)
 		futureReset := time.Now().UTC().Add(2 * time.Hour).Truncate(time.Second)
 
-		service.recordHealth(ctx, "box", "relay-claude", healthResult{
-			agent:  "claude",
-			kind:   errKindAuth,
-			err:    "401 bad claude key",
-			source: healthSourceCheck,
-		})
+		recordRelayCheck(ctx, service, "claude", "401 bad claude key")
 		service.setHealthState(ctx, "box", "relay-claude", healthBlocked, "manual fix needed", nil)
-		service.recordHealth(ctx, "box", "relay-codex", healthResult{
-			ok:     true,
-			agent:  "codex",
-			source: healthSourceCheck,
-		})
+		recordRelayCheck(ctx, service, "codex", "")
 
 		// Another auth failure on blocked relay-claude must preserve healthBlocked and BlockedReason.
-		service.recordHealth(ctx, "box", "relay-claude", healthResult{
-			agent:  "claude",
-			kind:   errKindAuth,
-			err:    "401 still bad claude key",
-			source: healthSourceCheck,
-		})
+		recordRelayCheck(ctx, service, "claude", "401 still bad claude key")
 		claudeView, ok := service.launcherHealth(ctx, "box", "relay-claude")
 		if !ok || claudeView.State != healthBlocked || claudeView.BlockedReason != "manual fix needed" {
 			t.Fatalf("relay-claude after repeat failure = (%+v, %v), want blocked with preserved BlockedReason", claudeView, ok)
 		}
 
 		// Repairing relay-codex must stay repairing on repeat failure and not inherit relay-claude's BlockedReason.
-		service.recordHealth(ctx, "box", "relay-codex", healthResult{
-			agent:  "codex",
-			kind:   errKindAuth,
-			err:    "401 bad codex key",
-			source: healthSourceCheck,
-		})
+		recordRelayCheck(ctx, service, "codex", "401 bad codex key")
 		service.setHealthState(ctx, "box", "relay-codex", healthRepairing, "", nil)
-		service.recordHealth(ctx, "box", "relay-codex", healthResult{
-			agent:  "codex",
-			kind:   errKindAuth,
-			err:    "401 still bad codex key",
-			source: healthSourceCheck,
-		})
+		recordRelayCheck(ctx, service, "codex", "401 still bad codex key")
 		codexView, ok := service.launcherHealth(ctx, "box", "relay-codex")
 		if !ok || codexView.State != healthRepairing || codexView.BlockedReason != "" {
 			t.Fatalf("relay-codex after repeat failure while repairing = (%+v, %v), want repairing with empty BlockedReason", codexView, ok)
 		}
 
 		// A usage limit on sibling relay-codex must not clear relay-claude's BlockedReason.
-		service.recordHealth(ctx, "box", "relay-codex", healthResult{
-			agent:    "codex",
-			kind:     errKindUsageLimit,
-			err:      "usage limit reached",
-			resetsAt: &futureReset,
-			source:   healthSourceSession,
-		})
+		recordRelayLimit(ctx, service, "codex", "usage limit reached", futureReset)
 		claudeView, ok = service.launcherHealth(ctx, "box", "relay-claude")
 		if !ok || claudeView.State != healthBlocked || claudeView.BlockedReason != "manual fix needed" {
 			t.Fatalf("relay-claude after sibling usage limit = (%+v, %v), want blocked with preserved BlockedReason", claudeView, ok)
 		}
 
 		// Once blocked relay-claude recovers while relay-codex is still failing, aggregate BlockedReason must clear.
-		agg := service.recordHealth(ctx, "box", "relay-claude", healthResult{
-			ok:     true,
-			agent:  "claude",
-			source: healthSourceCheck,
-		})
+		agg := recordRelayCheck(ctx, service, "claude", "")
 		if agg.State != healthFailing || agg.BlockedReason != "" {
 			t.Fatalf("aggregate after blocked endpoint recovered = %+v, want failing with cleared BlockedReason", agg)
 		}
@@ -605,22 +585,14 @@ func TestMultiProtocolHealthStateAndRepairIsolation(t *testing.T) {
 		})
 
 		// Non-start check for sibling relay-codex must be recorded.
-		service.recordHealth(ctx, "box", "relay-codex", healthResult{
-			ok:     true,
-			agent:  "codex",
-			source: healthSourceCheck,
-		})
+		recordRelayCheck(ctx, service, "codex", "")
 		codexView, ok := service.launcherHealth(ctx, "box", "relay-codex")
 		if !ok || codexView.State != healthOK {
 			t.Fatalf("relay-codex after sibling not_in_terminal = (%+v, %v), want ok", codexView, ok)
 		}
 
 		// Non-start check for relay-claude itself must still be ignored.
-		service.recordHealth(ctx, "box", "relay-claude", healthResult{
-			ok:     true,
-			agent:  "claude",
-			source: healthSourceCheck,
-		})
+		recordRelayCheck(ctx, service, "claude", "")
 		claudeView, ok := service.launcherHealth(ctx, "box", "relay-claude")
 		if !ok || claudeView.State != healthBlocked || claudeView.Kind != errKindNotInTerminal {
 			t.Fatalf("relay-claude after non-start check = (%+v, %v), want blocked(not_in_terminal)", claudeView, ok)
@@ -644,12 +616,7 @@ func TestMultiProtocolHealthStateAndRepairIsolation(t *testing.T) {
 		futureReset := time.Now().UTC().Add(2 * time.Hour).Truncate(time.Second)
 
 		// Only relay-claude exists on the channel: SetHealthState for absent relay-codex must be a no-op.
-		service.recordHealth(ctx, "box", "relay-claude", healthResult{
-			agent:  "claude",
-			kind:   errKindAuth,
-			err:    "401 bad claude key",
-			source: healthSourceCheck,
-		})
+		recordRelayCheck(ctx, service, "claude", "401 bad claude key")
 		service.setHealthState(ctx, "box", "relay-codex", healthBlocked, "absent", nil)
 		claudeView, ok := service.launcherHealth(ctx, "box", "relay-claude")
 		if !ok || claudeView.State != healthFailing || claudeView.BlockedReason != "" {
@@ -657,19 +624,8 @@ func TestMultiProtocolHealthStateAndRepairIsolation(t *testing.T) {
 		}
 
 		// Usage-limited relay-claude (aggregate Kind == usage_limit) must not prevent repairing/blocking failing relay-codex.
-		service.recordHealth(ctx, "box", "relay-claude", healthResult{
-			agent:    "claude",
-			kind:     errKindUsageLimit,
-			err:      "usage limit reached",
-			resetsAt: &futureReset,
-			source:   healthSourceSession,
-		})
-		service.recordHealth(ctx, "box", "relay-codex", healthResult{
-			agent:  "codex",
-			kind:   errKindAuth,
-			err:    "401 bad codex key",
-			source: healthSourceCheck,
-		})
+		recordRelayLimit(ctx, service, "claude", "usage limit reached", futureReset)
+		recordRelayCheck(ctx, service, "codex", "401 bad codex key")
 		service.setHealthState(ctx, "box", "relay-codex", healthRepairing, "", nil)
 		codexView, ok := service.launcherHealth(ctx, "box", "relay-codex")
 		if !ok || codexView.State != healthRepairing {
@@ -682,11 +638,7 @@ func TestMultiProtocolHealthStateAndRepairIsolation(t *testing.T) {
 		}
 
 		// Once relay-claude recovers to OK while relay-codex stays blocked, a late SetHealthState for relay-claude must be a no-op.
-		service.recordHealth(ctx, "box", "relay-claude", healthResult{
-			ok:     true,
-			agent:  "claude",
-			source: healthSourceCheck,
-		})
+		recordRelayCheck(ctx, service, "claude", "")
 		service.setHealthState(ctx, "box", "relay-claude", healthBlocked, "stale block", nil)
 		claudeView, ok = service.launcherHealth(ctx, "box", "relay-claude")
 		if !ok || claudeView.State != healthOK {
@@ -708,19 +660,8 @@ func TestMultiProtocolHealthStateAndRepairIsolation(t *testing.T) {
 
 		// relay-claude is usage-limited (aggregate Kind == usage_limit, so aggregate RepairNow() is false);
 		// relay-codex is failing with errKindAuth and must be picked up by RepairMachine.
-		service.recordHealth(ctx, "box", "relay-claude", healthResult{
-			agent:    "claude",
-			kind:     errKindUsageLimit,
-			err:      "usage limit reached",
-			resetsAt: &futureReset,
-			source:   healthSourceSession,
-		})
-		service.recordHealth(ctx, "box", "relay-codex", healthResult{
-			agent:  "codex",
-			kind:   errKindAuth,
-			err:    "401 bad codex key",
-			source: healthSourceCheck,
-		})
+		recordRelayLimit(ctx, service, "claude", "usage limit reached", futureReset)
+		recordRelayCheck(ctx, service, "codex", "401 bad codex key")
 
 		service.repairMachine(ctx, dev, healthConfig{}, []string{"relay-claude", "relay-codex"})
 
@@ -741,30 +682,20 @@ func TestMultiProtocolHealthStateAndRepairIsolation(t *testing.T) {
 		dev := Device{ID: "box", Name: "box", Reachable: true}
 		hub.devices = []Device{dev}
 
-		service.recordHealth(ctx, "box", "relay-claude", healthResult{
-			agent:  "claude",
-			kind:   errKindAuth,
-			err:    "401 bad claude key",
-			source: healthSourceCheck,
-		})
-		service.recordHealth(ctx, "box", "relay-codex", healthResult{
-			agent:  "codex",
-			kind:   errKindAuth,
-			err:    "401 bad codex key",
-			source: healthSourceCheck,
-		})
+		recordRelayCheck(ctx, service, "claude", "401 bad claude key")
+		recordRelayCheck(ctx, service, "codex", "401 bad codex key")
 		service.setHealthState(ctx, "box", "relay-claude", healthRepairing, "", nil)
 		service.setHealthState(ctx, "box", "relay-codex", healthRepairing, "", nil)
 
-		service.health.mu.Lock()
-		service.health.repairs["box"] = &machineRepair{
-			Machine:      "box",
-			Launchers:    []string{"relay-claude", "relay-codex"},
-			AgentMachine: "box",
-			SessionID:    "repair-sess",
-			StartedAt:    time.Now().UTC().Add(-10 * time.Minute),
+		startRepair := func(session string, launchers ...string) {
+			service.health.mu.Lock()
+			defer service.health.mu.Unlock()
+			service.health.repairs["box"] = &machineRepair{
+				Machine: "box", Launchers: launchers, AgentMachine: "box", SessionID: session,
+				StartedAt: time.Now().UTC().Add(-10 * time.Minute),
+			}
 		}
-		service.health.mu.Unlock()
+		startRepair("repair-sess", "relay-claude", "relay-codex")
 
 		hub.checks = map[string]proto.LauncherCheck{
 			"box/relay-claude": {OK: true, Agent: "claude"},
@@ -788,38 +719,158 @@ func TestMultiProtocolHealthStateAndRepairIsolation(t *testing.T) {
 		}
 
 		// When relay-claude is also failing (taking aggregate Error), blocking relay-codex must still record relay-codex's error.
-		service.recordHealth(ctx, "box", "relay-claude", healthResult{
-			agent:  "claude",
-			kind:   errKindAuth,
-			err:    "401 claude broken",
-			source: healthSourceCheck,
-		})
-		service.recordHealth(ctx, "box", "relay-codex", healthResult{
-			ok:     true,
-			agent:  "codex",
-			source: healthSourceCheck,
-		})
-		service.recordHealth(ctx, "box", "relay-codex", healthResult{
-			agent:  "codex",
-			kind:   errKindAuth,
-			err:    "401 codex initial error",
-			source: healthSourceCheck,
-		})
+		recordRelayCheck(ctx, service, "claude", "401 claude broken")
+		recordRelayCheck(ctx, service, "codex", "")
+		recordRelayCheck(ctx, service, "codex", "401 codex initial error")
 		service.setHealthState(ctx, "box", "relay-codex", healthRepairing, "", nil)
-		service.health.mu.Lock()
-		service.health.repairs["box"] = &machineRepair{
-			Machine:      "box",
-			Launchers:    []string{"relay-codex"},
-			AgentMachine: "box",
-			SessionID:    "repair-sess-2",
-			StartedAt:    time.Now().UTC().Add(-10 * time.Minute),
-		}
-		service.health.mu.Unlock()
+		startRepair("repair-sess-2", "relay-codex")
 
 		service.followRepairs(ctx, healthConfig{})
 		codexView, ok = service.launcherHealth(ctx, "box", "relay-codex")
 		if !ok || codexView.State != healthBlocked || codexView.BlockedReason != "still failing after the repair agent: 401 codex still broken" {
 			t.Fatalf("relay-codex blocked alongside failing relay-claude = (%+v, %v), want codex error in BlockedReason", codexView, ok)
+		}
+	})
+}
+
+func TestCheckMachinePrunesRemovedMultiProtocolEndpoints(t *testing.T) {
+
+	setup := func(t *testing.T, listed []proto.Launcher) (*Service, Device) {
+		t.Helper()
+		service := multiProtocolHealthService(t)
+		hub := service.hub.(*fakeHub)
+		dev := Device{ID: "box", Name: "box", Online: true, Reachable: true}
+		hub.devices = []Device{dev}
+		hub.launcherList = listed
+		return service, dev
+	}
+	pruneClaude := func(t *testing.T, service *Service, dev Device) {
+		t.Helper()
+		ctx := t.Context()
+		codex := proto.ManagedLauncher{Name: "relay-codex", Agent: "codex", Channel: "relay-mp", BaseURL: "https://gw.example/v1"}
+		if err := service.store().PutSetting(ctx, launchersManagedKey, []storedLauncher{{ManagedLauncher: codex, Share: "all"}}); err != nil {
+			t.Fatal(err)
+		}
+		service.checkMachine(ctx, dev, healthConfig{on: true, interval: time.Hour}, false, "")
+	}
+	t.Run("unreadable list keeps all endpoints", func(t *testing.T) {
+		service, dev := setup(t, nil)
+		for _, name := range []string{"relay-claude", "relay-codex"} {
+			service.recordHealth(t.Context(), "box", name, healthResult{ok: true, source: healthSourceCheck})
+		}
+		service.checkMachine(t.Context(), dev, healthConfig{on: true, interval: time.Hour}, false, "")
+		for _, name := range []string{"relay-claude", "relay-codex"} {
+			if _, ok := service.launcherHealth(t.Context(), "box", name); !ok {
+				t.Fatalf("lost %s after unreadable list", name)
+			}
+		}
+	})
+	t.Run("prunes removed blocked endpoint and re-aggregates surviving healthy sibling", func(t *testing.T) {
+		ctx := t.Context()
+		service, dev := setup(t, []proto.Launcher{
+			{Name: "codex", Agent: "codex", Source: "path"},
+			{Name: "relay-codex", Agent: "codex", Source: "persona"},
+		})
+
+		recordRelayCheck(ctx, service, "claude", "401 bad claude key")
+		service.setHealthState(ctx, "box", "relay-claude", healthBlocked, "bad claude key", nil)
+		recordRelayCheck(ctx, service, "codex", "")
+
+		pruneClaude(t, service, dev)
+
+		key := channelHealthKey("box", "relay-mp")
+		service.health.mu.Lock()
+		recPtr := service.health.recs[key]
+		var got LauncherHealth
+		if recPtr != nil {
+			got = *recPtr
+		}
+		service.health.mu.Unlock()
+		if recPtr == nil {
+			t.Fatalf("channel record %q unexpectedly deleted", key)
+		}
+		if got.State != healthOK || got.BlockedReason != "" || got.Launcher != "relay-codex" || len(got.Endpoints) != 1 || got.Endpoints[0].Launcher != "relay-codex" {
+			t.Fatalf("channel record after pruning removed blocked endpoint = %+v, want ok with only relay-codex endpoint", got)
+		}
+		if claudeView, ok := service.launcherHealth(ctx, "box", "relay-claude"); ok {
+			t.Fatalf("removed relay-claude still projected: %+v", claudeView)
+		}
+	})
+
+	t.Run("pruning removed usage-limited endpoint clears orphaned limit metadata and RecheckAt", func(t *testing.T) {
+		ctx := t.Context()
+		service, dev := setup(t, []proto.Launcher{
+			{Name: "codex", Agent: "codex", Source: "path"},
+			{Name: "relay-codex", Agent: "codex", Source: "persona"},
+		})
+		futureReset := time.Now().UTC().Add(2 * time.Hour).Truncate(time.Second)
+
+		recordRelayLimit(ctx, service, "claude", "You've hit your Opus limit", futureReset)
+		recordRelayCheck(ctx, service, "codex", "401 bad codex key")
+		key := channelHealthKey("box", "relay-mp")
+		service.health.mu.Lock()
+		beforeRev := service.health.recs[key].rev
+		service.health.recheckAt[healthKey("box", "relay-claude")] = time.Now().UTC()
+		service.health.recheckAt[healthKey("box", "relay-codex")] = time.Now().UTC()
+		service.health.mu.Unlock()
+
+		pruneClaude(t, service, dev)
+
+		service.health.mu.Lock()
+		recPtr := service.health.recs[key]
+		var got LauncherHealth
+		if recPtr != nil {
+			got = *recPtr
+		}
+		_, hasRemovedRecheck := service.health.recheckAt[healthKey("box", "relay-claude")]
+		_, hasKeptRecheck := service.health.recheckAt[healthKey("box", "relay-codex")]
+		service.health.mu.Unlock()
+		if recPtr == nil {
+			t.Fatalf("channel record %q unexpectedly deleted", key)
+		}
+		if got.State != healthFailing || got.Kind != errKindAuth || got.Launcher != "relay-codex" || len(got.Endpoints) != 1 {
+			t.Fatalf("record after pruning usage-limited endpoint = %+v, want failing(auth) with only relay-codex", got)
+		}
+		if got.ResetsAt != nil || len(got.LimitModels) != 0 || len(got.LimitResets) != 0 {
+			t.Fatalf("orphaned usage-limit metadata survived prune: resets=%v models=%v resetsMap=%v", got.ResetsAt, got.LimitModels, got.LimitResets)
+		}
+		if got.rev <= beforeRev {
+			t.Fatalf("Rev did not advance on endpoint prune: got %d, before %d", got.rev, beforeRev)
+		}
+		if hasRemovedRecheck || !hasKeptRecheck {
+			t.Fatalf("RecheckAt mismatch after partial prune: removed=%v kept=%v", hasRemovedRecheck, hasKeptRecheck)
+		}
+	})
+
+	t.Run("removing all endpoints deletes record and every endpoint RecheckAt", func(t *testing.T) {
+		ctx := t.Context()
+		service, dev := setup(t, []proto.Launcher{
+			{Name: "codex", Agent: "codex", Source: "path"},
+		})
+
+		service.recordHealth(ctx, "box", "relay-claude", healthResult{ok: true, agent: "claude", source: healthSourceCheck})
+		service.recordHealth(ctx, "box", "relay-codex", healthResult{ok: true, agent: "codex", source: healthSourceCheck})
+		service.health.mu.Lock()
+		service.health.recheckAt[healthKey("box", "relay-claude")] = time.Now().UTC()
+		service.health.recheckAt[healthKey("box", "relay-codex")] = time.Now().UTC()
+		service.health.mu.Unlock()
+
+		if err := service.store().PutSetting(ctx, launchersManagedKey, []storedLauncher{}); err != nil {
+			t.Fatal(err)
+		}
+
+		service.checkMachine(ctx, dev, healthConfig{on: true, interval: time.Hour}, false, "")
+
+		service.health.mu.Lock()
+		_, hasRec := service.health.recs[channelHealthKey("box", "relay-mp")]
+		_, hasClaude := service.health.recheckAt[healthKey("box", "relay-claude")]
+		_, hasCodex := service.health.recheckAt[healthKey("box", "relay-codex")]
+		service.health.mu.Unlock()
+		if hasRec {
+			t.Fatal("channel record should have been deleted when all endpoints were removed")
+		}
+		if hasClaude || hasCodex {
+			t.Fatalf("RecheckAt leaked after removing all endpoints: claude=%v codex=%v", hasClaude, hasCodex)
 		}
 	})
 }
