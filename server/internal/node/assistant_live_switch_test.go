@@ -304,6 +304,21 @@ func TestLiveSwitchLogsFallbackReasons(t *testing.T) {
 }
 
 func TestLiveSwitchClearsEffortBackToAuto(t *testing.T) {
+	t.Run("auto acknowledgement preserves the default turn and its fingerprint", func(t *testing.T) {
+		owner := &Node{}
+		requested := modelExecution{Model: "m1", UseEffort: true, Fingerprint: "default"}
+		proc := &assistantProc{launcher: "claude", model: requested, effort: "high", fingerprint: "original"}
+		owner.setProcModelEffort(proc, effortAuto, true)
+		if proc.effort != effortAuto || proc.model.Effort != "" || proc.fingerprint != "original" || !sameTurn(proc.model, requested) {
+			t.Fatalf("acknowledged effort %q, requested effort %q, fingerprint %q", proc.effort, proc.model.Effort, proc.fingerprint)
+		}
+		folded := requested
+		folded.Exec = &proto.ExecTurn{Spec: proto.ExecutionSpec{Effort: "high"}}
+		if sameTurn(proc.model, folded) {
+			t.Fatal("a folded effort must not match the default turn")
+		}
+	})
+
 	t.Run("explicit effort to default sends effortLevel null and stays idle on repeat", func(t *testing.T) {
 		f := cliTestBash(t)
 		modelProbeCache.Lock()
