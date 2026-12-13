@@ -2,7 +2,7 @@
   "save_failed": "Couldn't save: {error}",
   "load_failed": "Couldn't read the session triage switches: {error}",
   "retry": "Retry",
-  "unsupported": "This hub doesn't support session triage yet. Update the hub, then come back here.",
+  "unsupported": "Update your Persona server to use automatic Agent check-ins.",
   "title": "Session triage",
   "footer": "Each time an agent stops, the hub reads its last reply with the triage model (once per turn, using the model you chose in {model}). Auto-continue and scheduled wake-ups run another turn on the agent's own model. The hub only asks you about things like pushing code, deploying or messaging other people; it never does them itself.",
   "model_path": "Models › Session triage",

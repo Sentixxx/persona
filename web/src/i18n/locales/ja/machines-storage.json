@@ -52,7 +52,7 @@
   "status_failed": "失敗",
   "status_failed_why": "失敗：{error}",
   "err_node_outdated": "このコンピューターの Persona はストレージ監視に未対応です。先に更新してください。",
-  "err_hub_outdated": "この Hub はストレージ API に未対応です。",
+  "err_hub_outdated": "この Persona サーバーはストレージ API に未対応です。",
   "err_forbidden": "ストレージの確認とクリーンアップにはフル権限デバイスが必要です。",
   "err_offline": "このコンピューターはオフラインです。",
   "err_deadline": "タイムアウトまでにコンピューターから応答がありませんでした。"

@@ -52,7 +52,7 @@
   "status_failed": "失败",
   "status_failed_why": "失败：{error}",
   "err_node_outdated": "这台电脑上的 Persona 版本较旧，暂不支持存储监控，请先更新。",
-  "err_hub_outdated": "当前 hub 版本暂不支持存储 API。",
+  "err_hub_outdated": "当前 Persona 服务器版本暂不支持存储 API。",
   "err_forbidden": "查看和清理存储需要完整设备权限。",
   "err_offline": "这台电脑当前离线。",
   "err_deadline": "这台电脑响应超时。"

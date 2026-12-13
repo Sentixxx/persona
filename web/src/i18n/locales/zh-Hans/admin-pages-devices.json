@@ -1,9 +1,9 @@
 {
-  "subtitle": "此处列出 hub 签发的所有设备凭据，包括手机、手表、浏览器以及电脑上的 Persona Link。如某台设备遗失，可单独撤销其凭据，其余设备不受影响。",
+  "subtitle": "此处列出 Persona 服务器签发的所有设备凭据，包括手机、手表、浏览器以及电脑上的 Persona Link。如某台设备遗失，可单独撤销其凭据，其余设备不受影响。",
   "pair_phone": "配对手机",
-  "managed_by_named": "设备由中心 hub「{name}」管理",
-  "managed_by_primary": "设备由中心 hub 管理",
-  "member_detail": "这台 hub 为组成员。手机、手表和浏览器的凭据均由中心 hub 统一签发与撤销，已在此配对的设备无需重新配对。如需配对新手机或撤销设备，请前往中心 hub 的管理界面。",
+  "managed_by_named": "设备由中心服务器「{name}」管理",
+  "managed_by_primary": "设备由中心服务器管理",
+  "member_detail": "这台 Persona 服务器 为组成员。手机、手表和浏览器的凭据均由中心服务器 统一签发与撤销，已在此配对的设备无需重新配对。如需配对新手机或撤销设备，请前往中心服务器 的管理界面。",
   "credentials_other": "{count} 个凭据",
   "footer": "撤销后，该设备会立即断开连接，需重新配对才能再次使用。主 token（hub.json 中的 token）不在此列表中，如需更换请直接修改 hub.json。",
   "empty_title": "暂无已配对设备",
