@@ -89,6 +89,8 @@ export interface OpenAppOptions {
   viewport?: { width: number; height: number };
   reducedMotion?: "reduce" | "no-preference";
   path?: string;
+  features?: string[];
+  onSocketMessage?: (message: Record<string, unknown>, send: (message: Record<string, unknown>) => void) => void;
   inboxItems?: MockInboxItem[];
 }
 
@@ -226,9 +228,12 @@ export const test = base.extend<{ openApp: OpenAppFn }>({
       });
 
       await page.routeWebSocket("**/api/v1/ws**", (ws) => {
-        ws.send(JSON.stringify({ type: "hello", server_version: "demo", hub_name: "Demo hub", features: [] }));
-        ws.onMessage((msg) => {
-          if (String(msg).includes("app_ping")) ws.send(JSON.stringify({ type: "pong" }));
+        const send = (message: Record<string, unknown>) => ws.send(JSON.stringify(message));
+        send({ type: "hello", server_version: "demo", hub_name: "Demo hub", features: options.features ?? [] });
+        ws.onMessage((data) => {
+          const message = JSON.parse(String(data)) as Record<string, unknown>;
+          if (message.type === "app_ping") send({ type: "pong" });
+          options.onSocketMessage?.(message, send);
         });
       });
 
