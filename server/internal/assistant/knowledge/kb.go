@@ -149,14 +149,18 @@ func (c *Component) kbOpen(ctx context.Context, set assistantwire.KBSettings) (*
 		return o.eng, nil
 	}
 	e, err := c.kbOpenLocked(ctx, set)
-	k.open.Unlock()
 	if err != nil {
-		if time.Since(k.notOpen) > time.Minute { // said once a minute
+		logNotOpen := time.Since(k.notOpen) > time.Minute
+		if logNotOpen { // said once a minute
 			k.notOpen = time.Now()
+		}
+		k.open.Unlock()
+		if logNotOpen {
 			c.host.Logf("kb: not open: %v", err)
 		}
 		return nil, ErrKBNotOpen
 	}
+	k.open.Unlock()
 	c.TakeWaiting(e)
 	c.host.AttendResume(e) // the meetings attended before it opened (a restart) go on from their live logs (meeting_feed.go)
 	return e, nil

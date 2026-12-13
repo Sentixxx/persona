@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -352,5 +353,48 @@ func TestKBKeptAsTheHubSays(t *testing.T) {
 	f.mu.Unlock()
 	if _, err := s.Get(context.Background()); !errors.Is(err, ErrKBOff) {
 		t.Fatalf("off at the hub: %v", err)
+	}
+}
+
+func TestKBOpenNotOpenRateLimitConcurrent(t *testing.T) {
+	st := newKBStore()
+	st.setDown(true)
+	f := newFakeHub()
+	var logged atomic.Int32
+	f.logf = func(format string, _ ...any) {
+		if strings.HasPrefix(format, "kb: not open:") {
+			logged.Add(1)
+		}
+	}
+	s := kbServiceOn(t, f, st, t.TempDir(), nil)
+
+	const callers = 16
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	errs := make([]error, callers)
+	for i := range callers {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			for range 8 {
+				_, err := s.Get(context.Background())
+				if !errors.Is(err, ErrKBNotOpen) {
+					errs[idx] = err
+					return
+				}
+			}
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("caller %d got unexpected error %v, want %v", i, err, ErrKBNotOpen)
+		}
+	}
+	if got := logged.Load(); got != 1 {
+		t.Fatalf("kb: not open log count = %d, want 1", got)
 	}
 }
