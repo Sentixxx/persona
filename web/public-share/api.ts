@@ -23,10 +23,14 @@ function execution(input: unknown): Execution {
   const e = record(input);
   if (e.kind === "text") return { kind: "text", text: text(e.text) };
   if (e.kind === "agent") return { kind: "agent", tool_id: text(e.tool_id, 256), text: text(e.text) };
-  if (e.kind === "tool" && Array.isArray(e.results) && e.results.length <= 100) return {
-    kind: "tool", tool_id: text(e.tool_id, 256), name: text(e.name, 256), arguments: text(e.arguments),
-    results: e.results.map((r) => ({ text: text(record(r).text) })),
-  };
+  if (e.kind === "tool") {
+    const results = e.results ?? [];
+    if (!Array.isArray(results) || results.length > 100) throw new PublicReadError(0, "invalid_response");
+    return {
+      kind: "tool", tool_id: text(e.tool_id, 256), name: text(e.name, 256), arguments: text(e.arguments),
+      results: results.map((result) => ({ text: text(record(result).text) })),
+    };
+  }
   throw new PublicReadError(0, "invalid_response");
 }
 export function publicPage(input: unknown): PublicPage {

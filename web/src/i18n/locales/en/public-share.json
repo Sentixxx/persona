@@ -12,6 +12,7 @@
   "report": "Agent report",
   "arguments": "Arguments",
   "results": "Results",
+  "tool_unfinished": "Not finished",
   "loading": "Checking this link…",
   "unavailable": "This link doesn't exist or is no longer available",
   "unavailable_help": "It may have expired or been revoked. Ask the owner for a new link.",

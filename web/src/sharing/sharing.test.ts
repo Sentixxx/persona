@@ -1,12 +1,14 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setToken } from "../lib/api";
 import type { Session } from "../lib/types";
 import { SharesClient } from "./client";
 import { SharingModel } from "./model";
-import SharingDialog, { displayTime, isoTime, localTime, selectedCount } from "./SharingDialog";
+import SharingDialog, { displayTime, isoTime, localTime, PlainMessage, selectedCount } from "./SharingDialog";
+import { t } from "../i18n";
 import type { Catalog, ShareMetadata } from "./types";
 const response = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
 const now = () => new Date(Date.now() + 600000).toISOString();
@@ -16,6 +18,23 @@ function setup(fetch: typeof globalThis.fetch) { vi.stubGlobal("fetch", fetch); 
 beforeEach(() => setToken("synthetic-credential-a"));
 afterEach(() => { vi.unstubAllGlobals(); setToken(""); });
 describe("sharing uses the frozen HTTP contract", () => {
+  it("previews pending tool calls and hides empty completed output", () => {
+    const preview = (results?: { text: string }[] | null) => renderToStaticMarkup(createElement(PlainMessage, { message: {
+      message_id: "preview-1", role: "assistant", text: "Answer",
+      execution: [{ kind: "tool", tool_id: "tool-1", name: "Read", arguments: "{}", results }],
+    } }));
+    for (const results of [undefined, null, []]) {
+      const markup = preview(results);
+      expect(markup).toContain(t("public-share.tool_unfinished"));
+      expect(markup).toContain("Answer");
+      expect(markup).not.toContain(t("agent-sharing.results"));
+    }
+    const empty = preview([{ text: "" }]);
+    expect(empty).not.toContain(t("public-share.tool_unfinished"));
+    expect(empty).not.toContain(t("agent-sharing.results"));
+    expect(preview([{ text: "Shown" }])).toContain("<pre>Shown</pre>");
+  });
+
   it("pins explicit authority, never retries creation, and fences credential A/B/A", async () => {
     let finish!: (res: Response) => void; let current = true;
     const fetch = vi.fn<typeof globalThis.fetch>(() => new Promise((resolve) => { finish = resolve; })); vi.stubGlobal("fetch", fetch);

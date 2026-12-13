@@ -6,6 +6,22 @@ const page = (patch: Partial<PublicPage> = {}): PublicPage => ({ revision: 1, co
 const deferred = <T>() => { let resolve!: (x: T) => void; let reject!: (e: unknown) => void; const promise = new Promise<T>((a, b) => { resolve = a; reject = b; }); return { resolve, reject, promise }; };
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 describe("public sharing transport", () => {
+  it("normalizes missing tool results and rejects malformed or oversized result lists", () => {
+    const tool = { kind: "tool", name: "Read", tool_id: "work-1", arguments: "{}" };
+    const read = (fields: Record<string, unknown>) => publicPage({
+      ...page(), messages: [{ ...page().messages[0], execution: [{ ...tool, ...fields }] }, { ...page().messages[0], message_id: "public-2" }],
+    });
+    for (const fields of [{}, { results: null }, { results: [] }]) {
+      const response = read(fields);
+      expect(response.messages).toHaveLength(2);
+      expect(response.messages[0].execution).toEqual([{ ...tool, results: [] }]);
+    }
+    for (const results of ["", {}, false, [{ text: 7 }], [null], Array(101).fill({ text: "" })]) {
+      expect(() => read({ results })).toThrow(PublicReadError);
+    }
+    expect(() => read({ name: null })).toThrow(PublicReadError);
+  });
+
   it("uses a credential-free bounded request and projects only allowed content", async () => {
     const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response(JSON.stringify(page()), { headers: { "Content-Type": "application/json" } })); vi.stubGlobal("fetch", fetch);
     const p = await readPublic("A".repeat(64), undefined, new AbortController().signal);

@@ -185,6 +185,13 @@ function MessageChoice({ message, type, name, checked, disabled, onChange }: { m
 }
 export function PlainMessage({ message: m }: { message: PublicMessage }) {
   return <article><div className="share-label">{t(m.role === "user" ? "public-share.user" : "public-share.assistant")}</div><div className="share-text">{m.text}</div>
-    {!!m.execution?.length && <details className="share-work"><summary>{label("execution")}</summary>{m.execution.map((item, index) => <div className="share-box" key={index}>{item.kind === "tool" ? <><strong>{item.name}</strong><p>{label("arguments")}</p><pre>{item.arguments}</pre><p>{label("results")}</p>{item.results.map((r, i) => <pre key={i}>{r.text}</pre>)}</> : <>{item.kind === "agent" && <strong>{label("agent_work")}</strong>}<div className="share-text">{item.text}</div></>}</div>)}</details>}
+    {!!m.execution?.length && <details className="share-work"><summary>{label("execution")}</summary>{m.execution.map((item, index) => {
+      const visible = item.kind === "tool" ? item.results?.filter((result) => result.text.trim()) : undefined;
+      return <div className="share-box" key={index}>{item.kind === "tool" ? <>
+        <strong>{item.name}</strong><p>{label("arguments")}</p><pre>{item.arguments}</pre>
+        {!item.results?.length && <p>{t("public-share.tool_unfinished")}</p>}
+        {!!visible?.length && <><p>{label("results")}</p>{visible.map((result, position) => <pre key={position}>{result.text}</pre>)}</>}
+      </> : <>{item.kind === "agent" && <strong>{label("agent_work")}</strong>}<div className="share-text">{item.text}</div></>}</div>;
+    })}</details>}
   </article>;
 }

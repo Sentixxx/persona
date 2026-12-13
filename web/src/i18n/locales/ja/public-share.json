@@ -12,6 +12,7 @@
   "report": "子タスクの報告",
   "arguments": "引数",
   "results": "結果",
+  "tool_unfinished": "未完了",
   "loading": "リンクを確認中…",
   "unavailable": "このリンクは存在しないか、無効になっています",
   "unavailable_help": "期限切れか失効した可能性があります。所有者に新しいリンクを依頼してください。",

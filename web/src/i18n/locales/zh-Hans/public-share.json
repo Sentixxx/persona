@@ -12,6 +12,7 @@
   "report": "子任务报告",
   "arguments": "参数",
   "results": "结果",
+  "tool_unfinished": "未完成",
   "loading": "正在验证链接…",
   "unavailable": "链接不存在或已失效",
   "unavailable_help": "链接可能已过期或被撤销，请联系分享者获取新链接。",

@@ -1,7 +1,7 @@
 // DOM for one shared message. Every value goes in as textContent: no HTML, links, images or attachments are ever made.
 import type { PublicMessage } from "../src/sharing/types";
 
-export type PublicKey = "public-share.user" | "public-share.assistant" | "public-share.work" | "public-share.arguments" | "public-share.results" | "public-share.report";
+export type PublicKey = "public-share.user" | "public-share.assistant" | "public-share.work" | "public-share.arguments" | "public-share.results" | "public-share.report" | "public-share.tool_unfinished";
 
 export function element<K extends keyof HTMLElementTagNameMap>(tag: K, value?: string, className?: string) {
   const el = document.createElement(tag);
@@ -22,8 +22,13 @@ export function messageView(m: PublicMessage, t: (key: PublicKey) => string, ope
     for (const item of m.execution) {
       const block = element("section", undefined, "share-box");
       if (item.kind === "tool") {
-        block.append(element("h3", item.name), element("h4", t("public-share.arguments")), element("pre", item.arguments), element("h4", t("public-share.results")));
-        for (const result of item.results) block.append(element("pre", result.text));
+        block.append(element("h3", item.name), element("h4", t("public-share.arguments")), element("pre", item.arguments));
+        if (!item.results?.length) block.append(element("p", t("public-share.tool_unfinished")));
+        const visible = item.results?.filter((result) => result.text.trim());
+        if (visible?.length) {
+          block.append(element("h4", t("public-share.results")));
+          for (const result of visible) block.append(element("pre", result.text));
+        }
       } else {
         if (item.kind === "agent") block.append(element("h3", t("public-share.report")));
         block.append(element("div", item.text, "share-text"));

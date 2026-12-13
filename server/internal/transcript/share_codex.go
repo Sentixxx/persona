@@ -217,6 +217,9 @@ func projectCodexShare(ctx context.Context, data []byte, source, incarnation str
 						results = append(results, devicewire.ShareResult{Text: ShareDisplayText(clean)})
 					}
 				}
+				if len(results) == 0 && (item.Result != nil || codexMcpCallEnded(item)) {
+					results = append(results, devicewire.ShareResult{})
+				}
 				current.work = append(current.work, devicewire.ShareExecution{Kind: "tool", ToolID: shareDigest([]byte(item.ID)), Name: ShareDisplayText(name), Arguments: ShareDisplayText(arguments), Results: results})
 			case "Reasoning", "reasoning", "ContextCompaction", "context_compaction":
 				// Never publish thinking or model context.
@@ -238,4 +241,18 @@ func projectCodexShare(ctx context.Context, data []byte, source, incarnation str
 	out.Complete = true
 	out.Frontier = f
 	return out, nil
+}
+
+// codexMcpCallEnded reports whether an MCP tool-call record reached a terminal
+// failure without a result payload. The share projection only reads completed
+// records; a failed Codex call carries status "failed" and/or an error object
+// instead of result, matching the terminal rule in codex.go's McpToolCall map.
+func codexMcpCallEnded(item *codexItem) bool {
+	if item == nil {
+		return false
+	}
+	if item.Status == "failed" {
+		return true
+	}
+	return len(item.Error) > 0 && string(item.Error) != "null"
 }
