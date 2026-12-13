@@ -338,8 +338,7 @@ func (p *assistantProc) idleCompactable() bool {
 	return p.agent == "claude" && !p.round && !p.compacting && !p.compacted && p.context >= threshold
 }
 
-// compactIdle sends /compact to an idle process before releasing it. Main chat
-// compactions report their result using the session's existing status.
+// compactIdle sends /compact to an idle process before releasing it and reports it as session maintenance.
 func (n *Node) compactIdle(p *assistantProc) {
 	if n.reload.Preparing() {
 		return
@@ -378,28 +377,26 @@ func (n *Node) compactIdle(p *assistantProc) {
 	tokens := p.context
 	startedAt := time.Now().UTC()
 	p.compacting, p.compacted = true, true
-	p.releaseCompaction = state.IsMain
+	p.releaseCompaction = true
 	p.compactLang, p.compactCanceled = "", false
 	p.lastActive = startedAt
 	p.mu.Unlock()
 	if state.IsMain {
 		n.beginAutomaticCompact(p.id)
-		n.state.update(p.id, func(st *sessionState) bool {
-			st.Compaction = &proto.Compaction{State: proto.CompactionRunning, StartedAt: startedAt}
-			if st.IdleCompaction != nil && !st.IdleCompaction.Attempted {
-				a := *st.IdleCompaction
-				a.recordAttempt(startedAt)
-				st.IdleCompaction = &a
-			}
-			return true
-		})
-		n.notifySessions()
 	}
+	n.state.update(p.id, func(st *sessionState) bool {
+		st.Compaction = &proto.Compaction{State: proto.CompactionRunning, StartedAt: startedAt}
+		if st.IsMain && st.IdleCompaction != nil && !st.IdleCompaction.Attempted {
+			a := *st.IdleCompaction
+			a.recordAttempt(startedAt)
+			st.IdleCompaction = &a
+		}
+		return true
+	})
+	n.notifySessions()
 	if err := p.write(line); err != nil {
 		n.logger.Printf("assistant %s: compact: %v", p.id[:8], err)
-		if state.IsMain {
-			n.compactionEnded(p.id, "没能开始压缩："+err.Error())
-		}
+		n.compactionEnded(p.id, "没能开始压缩："+err.Error())
 		n.stopAssistant(p.id)
 		return
 	}

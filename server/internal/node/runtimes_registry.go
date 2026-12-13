@@ -2262,7 +2262,7 @@ func (b *runtimeRegistry) setSessionListWithForkDenied(h *runtimeConn, list []pr
 				compact.observe(s)
 			} else if compact.silent && compact.state != nil &&
 				(compact.state.State == proto.CompactionDone || compact.state.State == proto.CompactionFailed) &&
-				(s.Status == proto.StatusWorking || s.Status == proto.StatusBlocked) {
+				!s.Compaction.Running() && (s.Status == proto.StatusWorking || s.Status == proto.StatusBlocked) {
 				compact.postCompactWork = true
 			}
 		}
@@ -2424,7 +2424,11 @@ func (b *runtimeRegistry) appendSessions(dst []proto.Session) []proto.Session {
 			if b.owner[h.sessions[i].SessionID] == h {
 				row := h.sessions[i]
 				if compact := b.compactions[row.SessionID]; compact != nil {
-					row.Compaction = compact.state
+					// The settlement notification can arrive before the list replaces its working row.
+					// Keep the companion's classification of that row until it reports the next one.
+					if compact.state.Running() || !row.Compaction.Running() {
+						row.Compaction = compact.state
+					}
 					if compact.silent && compact.state != nil {
 						switch compact.state.State {
 						case proto.CompactionRunning:
@@ -2435,7 +2439,7 @@ func (b *runtimeRegistry) appendSessions(dst []proto.Session) []proto.Session {
 								row.UpdatedAt = compact.prevUpdatedAt
 							}
 						case proto.CompactionDone, proto.CompactionFailed:
-							if !compact.prevUpdatedAt.IsZero() && !compact.postCompactWork {
+							if !row.Compaction.Running() && !compact.prevUpdatedAt.IsZero() && !compact.postCompactWork {
 								if row.Status == proto.StatusWorking || row.Status == proto.StatusBlocked {
 									compact.postCompactWork = true
 								} else {
