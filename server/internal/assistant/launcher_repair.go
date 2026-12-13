@@ -32,11 +32,29 @@ func (s *Service) repairMachine(ctx context.Context, d Device, cfg healthConfig,
 		return
 	}
 	var due []LauncherHealth
-	for _, r := range b.recs {
-		if r.Machine == d.ID && slices.Contains(eligible, r.Launcher) && r.repairNow() &&
-			!proto.IsExternalLauncher(r.Launcher) && !external[r.Launcher] {
-			due = append(due, *r)
+	seen := map[string]bool{}
+	addDue := func(h LauncherHealth) {
+		if h.Launcher == "" || seen[h.Launcher] || !slices.Contains(eligible, h.Launcher) || !h.repairNow() ||
+			proto.IsExternalLauncher(h.Launcher) || external[h.Launcher] {
+			return
 		}
+		seen[h.Launcher] = true
+		due = append(due, h)
+	}
+	for _, r := range b.recs {
+		if r.Machine != d.ID {
+			continue
+		}
+		if len(r.Endpoints) > 0 {
+			for _, ep := range r.Endpoints {
+				if ep.Launcher == "" && len(r.Endpoints) > 1 {
+					continue
+				}
+				addDue(r.withEndpoint(ep, ""))
+			}
+			continue
+		}
+		addDue(*r)
 	}
 	b.mu.Unlock()
 	var todo []LauncherHealth
@@ -75,7 +93,11 @@ func (s *Service) repairMachine(ctx context.Context, d Device, cfg healthConfig,
 		if fixed.OK {
 			for _, name := range outdated {
 				if res, ok := s.probeLauncherHealth(ctx, d.ID, name); ok {
-					if s.recordHealth(ctx, d.ID, name, res).State == healthOK {
+					rec := s.recordHealth(ctx, d.ID, name, res)
+					if cur, ok := s.launcherHealth(ctx, d.ID, name); ok {
+						rec = cur
+					}
+					if rec.State == healthOK {
 						s.repairWorked(ctx, d.ID, name, fixed)
 					}
 				}
@@ -239,6 +261,9 @@ func (s *Service) followRepairs(ctx context.Context, cfg healthConfig) {
 					continue
 				}
 				rec := s.recordHealth(ctx, rep.Machine, name, res)
+				if cur, ok := s.launcherHealth(ctx, rep.Machine, name); ok {
+					rec = cur
+				}
 				if rec.State == healthOK {
 					s.repairWorked(ctx, rep.Machine, name, LauncherFixed{Action: "agent", At: rep.StartedAt, Machine: rep.AgentMachine,
 						SessionID: rep.SessionID, TodoID: rep.TodoID, Output: strings.TrimPrefix(said, "; the repair agent said: ")})

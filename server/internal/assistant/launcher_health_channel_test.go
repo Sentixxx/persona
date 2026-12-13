@@ -518,3 +518,308 @@ func TestMachinesListExcludesNotLoggedInFromFailingLaunchers(t *testing.T) {
 		t.Fatalf("facts.FailingLaunchers included not_logged_in: %+v", failed)
 	}
 }
+
+func TestMultiProtocolHealthStateAndRepairIsolation(t *testing.T) {
+	t.Run("subsequent failure preserves blocked and repairing states and isolates BlockedReason", func(t *testing.T) {
+		ctx := t.Context()
+		service := multiProtocolHealthService(t)
+		futureReset := time.Now().UTC().Add(2 * time.Hour).Truncate(time.Second)
+
+		service.recordHealth(ctx, "box", "relay-claude", healthResult{
+			agent:  "claude",
+			kind:   errKindAuth,
+			err:    "401 bad claude key",
+			source: healthSourceCheck,
+		})
+		service.setHealthState(ctx, "box", "relay-claude", healthBlocked, "manual fix needed", nil)
+		service.recordHealth(ctx, "box", "relay-codex", healthResult{
+			ok:     true,
+			agent:  "codex",
+			source: healthSourceCheck,
+		})
+
+		// Another auth failure on blocked relay-claude must preserve healthBlocked and BlockedReason.
+		service.recordHealth(ctx, "box", "relay-claude", healthResult{
+			agent:  "claude",
+			kind:   errKindAuth,
+			err:    "401 still bad claude key",
+			source: healthSourceCheck,
+		})
+		claudeView, ok := service.launcherHealth(ctx, "box", "relay-claude")
+		if !ok || claudeView.State != healthBlocked || claudeView.BlockedReason != "manual fix needed" {
+			t.Fatalf("relay-claude after repeat failure = (%+v, %v), want blocked with preserved BlockedReason", claudeView, ok)
+		}
+
+		// Repairing relay-codex must stay repairing on repeat failure and not inherit relay-claude's BlockedReason.
+		service.recordHealth(ctx, "box", "relay-codex", healthResult{
+			agent:  "codex",
+			kind:   errKindAuth,
+			err:    "401 bad codex key",
+			source: healthSourceCheck,
+		})
+		service.setHealthState(ctx, "box", "relay-codex", healthRepairing, "", nil)
+		service.recordHealth(ctx, "box", "relay-codex", healthResult{
+			agent:  "codex",
+			kind:   errKindAuth,
+			err:    "401 still bad codex key",
+			source: healthSourceCheck,
+		})
+		codexView, ok := service.launcherHealth(ctx, "box", "relay-codex")
+		if !ok || codexView.State != healthRepairing || codexView.BlockedReason != "" {
+			t.Fatalf("relay-codex after repeat failure while repairing = (%+v, %v), want repairing with empty BlockedReason", codexView, ok)
+		}
+
+		// A usage limit on sibling relay-codex must not clear relay-claude's BlockedReason.
+		service.recordHealth(ctx, "box", "relay-codex", healthResult{
+			agent:    "codex",
+			kind:     errKindUsageLimit,
+			err:      "usage limit reached",
+			resetsAt: &futureReset,
+			source:   healthSourceSession,
+		})
+		claudeView, ok = service.launcherHealth(ctx, "box", "relay-claude")
+		if !ok || claudeView.State != healthBlocked || claudeView.BlockedReason != "manual fix needed" {
+			t.Fatalf("relay-claude after sibling usage limit = (%+v, %v), want blocked with preserved BlockedReason", claudeView, ok)
+		}
+
+		// Once blocked relay-claude recovers while relay-codex is still failing, aggregate BlockedReason must clear.
+		agg := service.recordHealth(ctx, "box", "relay-claude", healthResult{
+			ok:     true,
+			agent:  "claude",
+			source: healthSourceCheck,
+		})
+		if agg.State != healthFailing || agg.BlockedReason != "" {
+			t.Fatalf("aggregate after blocked endpoint recovered = %+v, want failing with cleared BlockedReason", agg)
+		}
+	})
+
+	t.Run("not_in_terminal on one endpoint does not drop sibling checks", func(t *testing.T) {
+		ctx := t.Context()
+		service := multiProtocolHealthService(t)
+
+		service.recordHealth(ctx, "box", "relay-claude", healthResult{
+			agent:  "claude",
+			kind:   errKindNotInTerminal,
+			err:    "command not found in terminal",
+			source: healthSourceStart,
+		})
+
+		// Non-start check for sibling relay-codex must be recorded.
+		service.recordHealth(ctx, "box", "relay-codex", healthResult{
+			ok:     true,
+			agent:  "codex",
+			source: healthSourceCheck,
+		})
+		codexView, ok := service.launcherHealth(ctx, "box", "relay-codex")
+		if !ok || codexView.State != healthOK {
+			t.Fatalf("relay-codex after sibling not_in_terminal = (%+v, %v), want ok", codexView, ok)
+		}
+
+		// Non-start check for relay-claude itself must still be ignored.
+		service.recordHealth(ctx, "box", "relay-claude", healthResult{
+			ok:     true,
+			agent:  "claude",
+			source: healthSourceCheck,
+		})
+		claudeView, ok := service.launcherHealth(ctx, "box", "relay-claude")
+		if !ok || claudeView.State != healthBlocked || claudeView.Kind != errKindNotInTerminal {
+			t.Fatalf("relay-claude after non-start check = (%+v, %v), want blocked(not_in_terminal)", claudeView, ok)
+		}
+
+		// A successful start for relay-claude clears it.
+		service.recordHealth(ctx, "box", "relay-claude", healthResult{
+			ok:     true,
+			agent:  "claude",
+			source: healthSourceStart,
+		})
+		claudeView, ok = service.launcherHealth(ctx, "box", "relay-claude")
+		if !ok || claudeView.State != healthOK {
+			t.Fatalf("relay-claude after successful start = (%+v, %v), want ok", claudeView, ok)
+		}
+	})
+
+	t.Run("SetHealthState isolates endpoint guards and ignores absent endpoint", func(t *testing.T) {
+		ctx := t.Context()
+		service := multiProtocolHealthService(t)
+		futureReset := time.Now().UTC().Add(2 * time.Hour).Truncate(time.Second)
+
+		// Only relay-claude exists on the channel: SetHealthState for absent relay-codex must be a no-op.
+		service.recordHealth(ctx, "box", "relay-claude", healthResult{
+			agent:  "claude",
+			kind:   errKindAuth,
+			err:    "401 bad claude key",
+			source: healthSourceCheck,
+		})
+		service.setHealthState(ctx, "box", "relay-codex", healthBlocked, "absent", nil)
+		claudeView, ok := service.launcherHealth(ctx, "box", "relay-claude")
+		if !ok || claudeView.State != healthFailing || claudeView.BlockedReason != "" {
+			t.Fatalf("relay-claude mutated by absent sibling SetHealthState = (%+v, %v), want failing with empty BlockedReason", claudeView, ok)
+		}
+
+		// Usage-limited relay-claude (aggregate Kind == usage_limit) must not prevent repairing/blocking failing relay-codex.
+		service.recordHealth(ctx, "box", "relay-claude", healthResult{
+			agent:    "claude",
+			kind:     errKindUsageLimit,
+			err:      "usage limit reached",
+			resetsAt: &futureReset,
+			source:   healthSourceSession,
+		})
+		service.recordHealth(ctx, "box", "relay-codex", healthResult{
+			agent:  "codex",
+			kind:   errKindAuth,
+			err:    "401 bad codex key",
+			source: healthSourceCheck,
+		})
+		service.setHealthState(ctx, "box", "relay-codex", healthRepairing, "", nil)
+		codexView, ok := service.launcherHealth(ctx, "box", "relay-codex")
+		if !ok || codexView.State != healthRepairing {
+			t.Fatalf("relay-codex after setHealthState(repairing) alongside usage-limited sibling = (%+v, %v), want repairing", codexView, ok)
+		}
+		service.setHealthState(ctx, "box", "relay-codex", healthBlocked, "bad codex key", nil)
+		codexView, ok = service.launcherHealth(ctx, "box", "relay-codex")
+		if !ok || codexView.State != healthBlocked || codexView.BlockedReason != "bad codex key" {
+			t.Fatalf("relay-codex after setHealthState(blocked) = (%+v, %v), want blocked(bad codex key)", codexView, ok)
+		}
+
+		// Once relay-claude recovers to OK while relay-codex stays blocked, a late SetHealthState for relay-claude must be a no-op.
+		service.recordHealth(ctx, "box", "relay-claude", healthResult{
+			ok:     true,
+			agent:  "claude",
+			source: healthSourceCheck,
+		})
+		service.setHealthState(ctx, "box", "relay-claude", healthBlocked, "stale block", nil)
+		claudeView, ok = service.launcherHealth(ctx, "box", "relay-claude")
+		if !ok || claudeView.State != healthOK {
+			t.Fatalf("healthy relay-claude overwritten by late SetHealthState = (%+v, %v), want ok", claudeView, ok)
+		}
+		codexView, ok = service.launcherHealth(ctx, "box", "relay-codex")
+		if !ok || codexView.State != healthBlocked || codexView.BlockedReason != "bad codex key" {
+			t.Fatalf("relay-codex BlockedReason clobbered by ignored sibling SetHealthState = (%+v, %v), want bad codex key", codexView, ok)
+		}
+	})
+
+	t.Run("RepairMachine repairs failing sibling masked by usage-limited or blocked endpoint", func(t *testing.T) {
+		ctx := t.Context()
+		service := multiProtocolHealthService(t)
+		hub := service.hub.(*fakeHub)
+		dev := Device{ID: "box", Name: "box", Reachable: true}
+		hub.devices = []Device{dev}
+		futureReset := time.Now().UTC().Add(2 * time.Hour).Truncate(time.Second)
+
+		// relay-claude is usage-limited (aggregate Kind == usage_limit, so aggregate RepairNow() is false);
+		// relay-codex is failing with errKindAuth and must be picked up by RepairMachine.
+		service.recordHealth(ctx, "box", "relay-claude", healthResult{
+			agent:    "claude",
+			kind:     errKindUsageLimit,
+			err:      "usage limit reached",
+			resetsAt: &futureReset,
+			source:   healthSourceSession,
+		})
+		service.recordHealth(ctx, "box", "relay-codex", healthResult{
+			agent:  "codex",
+			kind:   errKindAuth,
+			err:    "401 bad codex key",
+			source: healthSourceCheck,
+		})
+
+		service.repairMachine(ctx, dev, healthConfig{}, []string{"relay-claude", "relay-codex"})
+
+		codexView, ok := service.launcherHealth(ctx, "box", "relay-codex")
+		if !ok || codexView.State != healthBlocked {
+			t.Fatalf("relay-codex after RepairMachine = (%+v, %v), want blocked (selected for repair)", codexView, ok)
+		}
+		claudeView, ok := service.launcherHealth(ctx, "box", "relay-claude")
+		if !ok || claudeView.State != healthFailing || claudeView.Kind != errKindUsageLimit {
+			t.Fatalf("relay-claude after RepairMachine = (%+v, %v), want unchanged failing(usage_limit)", claudeView, ok)
+		}
+	})
+
+	t.Run("FollowRepairs marks recovered endpoint OK and uses target endpoint error when blocking", func(t *testing.T) {
+		ctx := t.Context()
+		service := multiProtocolHealthService(t)
+		hub := service.hub.(*fakeHub)
+		dev := Device{ID: "box", Name: "box", Reachable: true}
+		hub.devices = []Device{dev}
+
+		service.recordHealth(ctx, "box", "relay-claude", healthResult{
+			agent:  "claude",
+			kind:   errKindAuth,
+			err:    "401 bad claude key",
+			source: healthSourceCheck,
+		})
+		service.recordHealth(ctx, "box", "relay-codex", healthResult{
+			agent:  "codex",
+			kind:   errKindAuth,
+			err:    "401 bad codex key",
+			source: healthSourceCheck,
+		})
+		service.setHealthState(ctx, "box", "relay-claude", healthRepairing, "", nil)
+		service.setHealthState(ctx, "box", "relay-codex", healthRepairing, "", nil)
+
+		service.health.mu.Lock()
+		service.health.repairs["box"] = &machineRepair{
+			Machine:      "box",
+			Launchers:    []string{"relay-claude", "relay-codex"},
+			AgentMachine: "box",
+			SessionID:    "repair-sess",
+			StartedAt:    time.Now().UTC().Add(-10 * time.Minute),
+		}
+		service.health.mu.Unlock()
+
+		hub.checks = map[string]proto.LauncherCheck{
+			"box/relay-claude": {OK: true, Agent: "claude"},
+			"box/relay-codex":  {Agent: "codex", Error: "401 codex still broken"},
+		}
+		service.followRepairs(ctx, healthConfig{})
+
+		claudeView, ok := service.launcherHealth(ctx, "box", "relay-claude")
+		if !ok || claudeView.State != healthOK {
+			t.Fatalf("recovered relay-claude after FollowRepairs = (%+v, %v), want ok", claudeView, ok)
+		}
+		if claudeView.Repair == nil || !claudeView.Repair.OK {
+			t.Fatalf("recovered relay-claude Repair = %+v, want OK=true", claudeView.Repair)
+		}
+		codexView, ok := service.launcherHealth(ctx, "box", "relay-codex")
+		if !ok || codexView.State != healthBlocked {
+			t.Fatalf("unrepaired relay-codex after FollowRepairs = (%+v, %v), want blocked", codexView, ok)
+		}
+		if codexView.Error != "401 codex still broken" || codexView.BlockedReason != "still failing after the repair agent: 401 codex still broken" {
+			t.Fatalf("relay-codex blocked view = %+v, want codex error in BlockedReason", codexView)
+		}
+
+		// When relay-claude is also failing (taking aggregate Error), blocking relay-codex must still record relay-codex's error.
+		service.recordHealth(ctx, "box", "relay-claude", healthResult{
+			agent:  "claude",
+			kind:   errKindAuth,
+			err:    "401 claude broken",
+			source: healthSourceCheck,
+		})
+		service.recordHealth(ctx, "box", "relay-codex", healthResult{
+			ok:     true,
+			agent:  "codex",
+			source: healthSourceCheck,
+		})
+		service.recordHealth(ctx, "box", "relay-codex", healthResult{
+			agent:  "codex",
+			kind:   errKindAuth,
+			err:    "401 codex initial error",
+			source: healthSourceCheck,
+		})
+		service.setHealthState(ctx, "box", "relay-codex", healthRepairing, "", nil)
+		service.health.mu.Lock()
+		service.health.repairs["box"] = &machineRepair{
+			Machine:      "box",
+			Launchers:    []string{"relay-codex"},
+			AgentMachine: "box",
+			SessionID:    "repair-sess-2",
+			StartedAt:    time.Now().UTC().Add(-10 * time.Minute),
+		}
+		service.health.mu.Unlock()
+
+		service.followRepairs(ctx, healthConfig{})
+		codexView, ok = service.launcherHealth(ctx, "box", "relay-codex")
+		if !ok || codexView.State != healthBlocked || codexView.BlockedReason != "still failing after the repair agent: 401 codex still broken" {
+			t.Fatalf("relay-codex blocked alongside failing relay-claude = (%+v, %v), want codex error in BlockedReason", codexView, ok)
+		}
+	})
+}

@@ -410,7 +410,10 @@ func (r LauncherHealth) withEndpoint(ep assistantwire.EndpointHealth, fallbackLa
 		out.CheckedAt = ep.CheckedAt
 	}
 	if out.State == healthOK {
-		out.Fails, out.Repairs, out.BlockedReason = 0, 0, ""
+		out.Fails, out.Repairs = 0, 0
+	}
+	if out.State != healthBlocked {
+		out.BlockedReason = ""
 	}
 	if out.Kind != errKindUsageLimit {
 		out.ResetsAt, out.LimitModels, out.LimitResets = nil, nil, nil
