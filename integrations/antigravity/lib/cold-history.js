@@ -12,15 +12,17 @@ function retainedSize(json) {
   return 256 + json.length * 3;
 }
 
+function isUserTurnBoundary(items, index) {
+  const item = items[index];
+  if (item?.role !== "user" || (item.kind !== "text" && item.kind !== "image")) return false;
+  const previous = items[index - 1];
+  return !(previous?.role === "user" && (previous.kind === "text" || previous.kind === "image") && previous.seq === item.seq);
+}
+
 function countPagePrompts(items) {
   let turns = 0;
-  for (let i = items.length - 1; i >= 0; i--) {
-    const it = items[i];
-    if (it.role === "user" && (it.kind === "text" || it.kind === "image") &&
-        !(items[i - 1]?.role === "user" && (items[i - 1]?.kind === "text" || items[i - 1]?.kind === "image") && items[i - 1]?.seq === it.seq) &&
-        isPagePrompt(it)) {
-      turns++;
-    }
+  for (let index = items.length - 1; index >= 0; index--) {
+    if (isUserTurnBoundary(items, index) && isPagePrompt(items[index])) turns++;
   }
   return turns;
 }
@@ -104,10 +106,16 @@ export function createColdHistoryCache() {
       if (tail.length || !first) {
         let minSeq = Infinity;
         let prefixMaxSeq = 0;
+        let prefixPagePrompts = 0;
+        let lastPrefixPrompt = -1;
         for (let i = 0; i < first; i++) {
           const s = items[i].seq;
           if (s < minSeq) minSeq = s;
           if (s > prefixMaxSeq) prefixMaxSeq = s;
+          if (isUserTurnBoundary(items, i) && isPagePrompt(items[i])) {
+            prefixPagePrompts++;
+            lastPrefixPrompt = i;
+          }
         }
         tail.reverse();
         for (let i = 0; i < tail.length; i++) {
@@ -122,6 +130,8 @@ export function createColdHistoryCache() {
           toSeq,
           minSeq: Number.isFinite(minSeq) ? minSeq : 0,
           prefixMaxSeq,
+          prefixPagePrompts,
+          prefixPromptDistance: lastPrefixPrompt >= 0 ? first - lastPrefixPrompt : 0,
         });
       }
     },
@@ -150,19 +160,31 @@ export function coldTailPage(entry, params) {
     if (entry.complete || params.after_seq >= entry.prefixMaxSeq) return page(entry.tail, params, entry);
     return;
   }
-  if (params.before_seq > 0) {
-    if (entry.complete) return page(entry.tail, params, entry);
-    if (params.before_seq === 1 && entry.minSeq >= 1) {
-      return { items: [], has_more: false, history: entry.history, to_seq: 0 };
-    }
-    return;
+  if (entry.complete) return page(entry.tail, params, entry);
+  const beforeSeq = params.before_seq > 0 ? params.before_seq : 0;
+  if (beforeSeq === 1 && entry.minSeq >= 1) {
+    return { items: [], has_more: false, history: entry.history, to_seq: 0 };
   }
+  if (typeof entry.prefixMaxSeq !== "number" || (beforeSeq && beforeSeq <= entry.prefixMaxSeq)) return;
+  const tailBefore = beforeSeq ? entry.tail.filter(item => item.seq < beforeSeq) : entry.tail;
+  if (!tailBefore.length || tailBefore[0].seq <= entry.prefixMaxSeq) return;
   const result = page(entry.tail, params, entry);
-  // A partial tail can answer only when page() finds its start inside the retained suffix.
-  if (entry.complete) return result;
-  if (!(params.turns > 0)) return result.has_more ? result : undefined;
-  const want = Math.min(params.turns, 10);
-  if (result.has_more && countPagePrompts(result.items) >= want) return result;
+  if (!(params.turns > 0)) {
+    const limit = params.limit > 0 ? Math.min(params.limit, 500) : 80;
+    if (result.has_more) return result;
+    return tailBefore.length >= limit ? { ...result, has_more: true } : undefined;
+  }
+  const want = Math.min(Math.max(1, Math.floor(params.turns)), 10);
+  const maxItems = params.limit > 0 ? Math.min(Math.max(1, Math.floor(params.limit)), 2000) : 2000;
+  if (countPagePrompts(result.items) >= want || tailBefore.length >= maxItems) {
+    return result.has_more ? result : { ...result, has_more: true };
+  }
+  const noReachablePrefixPrompt = entry.prefixPagePrompts === 0 ||
+    (entry.prefixPromptDistance > 0 && entry.prefixPromptDistance + tailBefore.length > maxItems);
+  if (noReachablePrefixPrompt && !countPagePrompts(tailBefore) &&
+      tailBefore.some(item => item.role === "user" && (item.kind === "text" || item.kind === "image"))) {
+    return result.has_more ? result : { ...result, has_more: true };
+  }
 }
 
 // Answer only probes that need no retained item from an unchanged transcript.
