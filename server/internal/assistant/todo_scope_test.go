@@ -578,7 +578,7 @@ func TestTodoItemRoutesRejudgeAfterCopy(t *testing.T) {
 				e.s.todoItemCopyHook = func(id string) {
 					if !fired && id == plainUntold {
 						fired = true
-						e.must("PUT", "/api/v1/todos/"+id+"/agents/server/s9", "")
+						e.linkUnlisted(id, "server", "s9")
 					}
 				}
 				w = e.doAs(roleExtension, "GET", "/api/v1/todos/"+plainUntold, "")
@@ -625,7 +625,7 @@ func TestTodoItemRoutesRejudgeAfterCopy(t *testing.T) {
 				e.s.editWriteHook = func(id string) {
 					if !fired && id == plainPatchUntold {
 						fired = true
-						e.must("PUT", "/api/v1/todos/"+id+"/agents/server/s9", "")
+						e.linkUnlisted(id, "server", "s9")
 					}
 				}
 				w = e.doAs(roleExtension, "PATCH", "/api/v1/todos/"+plainPatchUntold, `{"notes":"express"}`)
@@ -655,9 +655,9 @@ func TestLeaderReportEventsRespectHealthSpaceVerdict(t *testing.T) {
 	plainTask := e.leaderTask("Renew the passport", "conv_lead_a")
 	e.must("PUT", "/api/v1/todos/"+plainTask+"/agents/server/s1", "")
 	untoldPlain := e.leaderTask("Sort the invoices", "conv_lead_a")
-	e.must("PUT", "/api/v1/todos/"+untoldPlain+"/agents/server/u1", "")
+	e.linkUnlisted(untoldPlain, "server", "u1")
 	untoldHealth := e.leaderTask("Check blood panel", "conv_lead_a")
-	e.must("PUT", "/api/v1/todos/"+untoldHealth+"/agents/server/h9", "")
+	e.linkUnlisted(untoldHealth, "server", "h9")
 
 	e.review(hiddenTask, reviewNeedsUser, scopeAsk)
 	e.review(plainTask, reviewAccepted, "All paperwork verified")
@@ -716,7 +716,7 @@ func TestTodoPiecesErrorsHideHiddenTodosFromExtensions(t *testing.T) {
 		e.must("PATCH", "/api/v1/todos/"+hiddenPiece, `{"part_of":"`+hiddenRoot+`"}`)
 
 		untoldTarget := e.create("Pending run").ID
-		e.must("PUT", "/api/v1/todos/"+untoldTarget+"/agents/server/s9", "")
+		e.linkUnlisted(untoldTarget, "server", "s9")
 
 		errMsg := func(w *httptest.ResponseRecorder) string {
 			var res struct{ Error string }

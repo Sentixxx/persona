@@ -1704,6 +1704,10 @@ func (s *Service) todoRoutes() {
 				apierr.Write(w, http.StatusNotFound, errors.New("agent not found"))
 				return
 			}
+		} else if !found && s.takeComputer(r.Context(), mid, getErr) == "" && s.physicalSessionMissing(r.Context(), mid, sid) {
+			w.Header().Set("Retry-After", strconv.Itoa(todoTakeRetrySeconds))
+			apierr.WriteCode(w, http.StatusConflict, "agent_not_listed", i18n.Err("assistant-todos.agent_not_listed"))
+			return
 		}
 		if err := s.linkTodoAgent(r.Context(), todoID, mid, sid, title, cwd, agent); err != nil {
 			todoErr(w, err)

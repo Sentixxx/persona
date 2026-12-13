@@ -273,7 +273,9 @@ func TestReportFromAnUnsupervisedTodoReachesTheMainConversation(t *testing.T) {
 // conversation's task gets that conversation as supervisor when its agent reports.
 func TestLinkedTodoGetsASupervisor(t *testing.T) {
 	ctx := context.Background()
+	var f *fakeHub
 	link := func(s *Service, origin string) Todo {
+		f.listSession("box", "s1")
 		t.Helper()
 		todo, err := s.createTodo(ctx, "自己记的", "x", origin, "")
 		if err != nil {
@@ -284,11 +286,11 @@ func TestLinkedTodoGetsASupervisor(t *testing.T) {
 		}
 		return todoNow(s, todo.ID)
 	}
-	s, _ := newQuietService(t)
+	s, f := newQuietService(t)
 	if got := link(s, ""); got.Supervision != nil {
 		t.Fatalf("off: %+v", got.Supervision)
 	}
-	s, _ = newQuietService(t)
+	s, f = newQuietService(t)
 	agentTasksOn(t, s)
 	got := link(s, "")
 	if v := got.Supervision; v == nil || v.Supervisor != "conv1" || len(v.DoneWhen) != 0 || got.Quiet {

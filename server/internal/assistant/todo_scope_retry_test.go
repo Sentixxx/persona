@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // How an extension's token is told what it cannot be told yet (#12216, items 12 and 13): an answer it can try again,
@@ -54,9 +56,9 @@ func TestTodoUntoldToAnExtensionIsRetryable(t *testing.T) {
 		e.must("PUT", "/api/v1/todos/"+hidden+"/agents/server/h1", "")
 		// Two runs the computer does not list (a device may link one): neither link keeps a directory.
 		letters := e.create("Sort the letters").ID
-		e.must("PUT", "/api/v1/todos/"+letters+"/agents/server/s9", "")
+		e.linkUnlisted(letters, "server", "s9")
 		diary := e.create("Write it down").ID
-		e.must("PUT", "/api/v1/todos/"+diary+"/agents/server/h9", "")
+		e.linkUnlisted(diary, "server", "h9")
 		for _, id := range []string{letters, diary} {
 			if v := e.s.todoVerdicts(context.Background(), []string{id}, nil, nil)[id]; v != todoUntold {
 				t.Fatalf("the verdict of a to-do whose run is not listed: %d, want untold", v)
@@ -219,5 +221,86 @@ func TestTodoTakeOfAnExtensionByComputer(t *testing.T) {
 	// A run the computer lists outside the space is taken as before.
 	if w := e.doAs(roleExtension, "PUT", "/api/v1/todos/"+own.Todo.ID+"/agents/server/s1", ""); w.Code != http.StatusOK {
 		t.Errorf("an extension takes a listed run: %d %s", w.Code, w.Body)
+	}
+}
+
+// The owner's link of a run its computer is on and the live node confirms missing answers 409 agent_not_listed with
+// Retry-After and links nothing (#27110): a guessed id, such as a T3 Code thread started over MCP read as "t3code-"
+// and its UUID, would otherwise be a link no state ever reaches, its task "working" for good. A miss the node does not
+// confirm is linked as before (#27139): the hub's cached read lags a session the node has, or the node's probe fails.
+// A run the computer lists is linked with its title, and one on a computer that is off or gone is linked as before,
+// where nothing can tell.
+func TestTodoLinkOfARunItsComputerDoesNotList(t *testing.T) {
+	e := newTodoEnv(t, nil)
+	enableCoreTaskReads(t, e.s)
+	e.sessions("server", scopeListed()...)
+	e.f.mu.Lock()
+	e.f.sessions["laptop"], e.f.sessions["desk"] = nil, nil
+	e.f.down = map[string]bool{"laptop": true}
+	e.f.nodes = map[string]nodeAnswer{DeviceSessionGet: func(machine string, params json.RawMessage) (any, error) {
+		if machine == "desk" {
+			return nil, apierr.ErrOffline
+		}
+		var arg struct {
+			SessionID string `json:"session_id"`
+		}
+		_ = json.Unmarshal(params, &arg)
+		for _, row := range e.f.sessions[machine] {
+			if row.SessionID == arg.SessionID {
+				return map[string]any{"session": row, "ok": true}, nil
+			}
+		}
+		return map[string]any{"ok": false}, nil
+	}, DeviceSessionsList: func(machine string, _ json.RawMessage) (any, error) {
+		return map[string]any{"sessions": append(slices.Clone(e.f.sessions[machine]), proto.Session{SessionID: "lagging"})}, nil
+	}}
+	e.f.mu.Unlock()
+
+	todo := e.create("Hand the demo to a new thread")
+	for _, base := range []string{"/api/v1/todos/", "/api/v1/tasks/"} {
+		w := e.do("PUT", base+todo.ID+"/agents/server/t3code-guessed", "")
+		if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), `"agent_not_listed"`) || w.Header().Get("Retry-After") == "" {
+			t.Errorf("the owner links a run its computer is on and does not list through %s: %d %s %v", base, w.Code, w.Body, w.Header())
+		}
+	}
+	if a := todoNow(e.s, todo.ID).Agents; len(a) != 0 {
+		t.Fatalf("a refused link was stored: %+v", a)
+	}
+
+	e.must("PUT", "/api/v1/todos/"+todo.ID+"/agents/server/s1", "")
+	linked := map[string]string{}
+	for _, a := range todoNow(e.s, todo.ID).Agents {
+		linked[a.MachineID+"/"+a.SessionID] = a.Title
+	}
+	if title, ok := linked["server/s1"]; !ok || title != "Paperwork" {
+		t.Errorf("a run the computer lists: linked %v, want server/s1 titled Paperwork", linked)
+	}
+
+	// A miss the live node does not confirm links as before (#27139): the node has the session the hub's cached read
+	// lags on, or its probe fails.
+	for _, sid := range []string{"lagging", "unprobed"} {
+		if sid == "unprobed" {
+			e.f.answerNode(DeviceSessionsList, func(string, json.RawMessage) (any, error) { return nil, errors.New("session inventory unavailable") })
+		}
+		other := e.create("Link " + sid)
+		if w := e.do("PUT", "/api/v1/todos/"+other.ID+"/agents/server/"+sid, ""); w.Code != http.StatusOK {
+			t.Errorf("the owner links %s, which the node does not confirm missing: %d %s", sid, w.Code, w.Body)
+		}
+		if a := todoNow(e.s, other.ID).Agents; len(a) != 1 || a[0].SessionID != sid {
+			t.Errorf("the owner's link of %s: %+v", sid, a)
+		}
+	}
+
+	e.f.answerNode(DeviceSessionsList, func(string, json.RawMessage) (any, error) { return map[string]any{"sessions": []proto.Session{}}, nil })
+	// A computer that is off (laptop), does not answer (desk) or is not one of the hub's (nowhere) cannot tell: the
+	// owner's link is kept as before.
+	for _, machine := range []string{"laptop", "desk", "nowhere"} {
+		other := e.create("Link on " + machine)
+		if w := e.do("PUT", "/api/v1/todos/"+other.ID+"/agents/"+machine+"/gone", ""); w.Code != http.StatusOK {
+			t.Errorf("the owner links a run on %s, which cannot tell: %d %s", machine, w.Code, w.Body)
+		}
+		if a := todoNow(e.s, other.ID).Agents; len(a) != 1 || a[0].MachineID != machine || a[0].SessionID != "gone" {
+			t.Errorf("the owner's link on %s: %+v", machine, a)
+		}
 	}
 }

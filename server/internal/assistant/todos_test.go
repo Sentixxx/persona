@@ -145,6 +145,16 @@ func (e *todoEnv) sessions(machine string, list ...proto.Session) {
 	waitFor(e.t, "the listed conversations' spaces written", e.s.listedSpacesWritten)
 }
 
+func (e *todoEnv) linkUnlisted(id, machine, session string) {
+	e.t.Helper()
+	e.f.mu.Lock()
+	before := e.f.sessions[machine]
+	e.f.mu.Unlock()
+	e.f.listSession(machine, session)
+	defer e.f.setSessions(machine, before...)
+	e.must("PUT", "/api/v1/todos/"+id+"/agents/"+machine+"/"+session, "")
+}
+
 // todoOf is the todo the agent works for, as the hub is told (the report: what its session list shows); "" for none.
 func (e *todoEnv) todoOf(machine, sid string) string {
 	for _, l := range e.s.todoReport(context.Background()).Links {

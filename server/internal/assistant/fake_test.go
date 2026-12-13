@@ -1097,6 +1097,17 @@ func (f *fakeHub) forget(id string) {
 	f.mu.Unlock()
 }
 
+func (f *fakeHub) listSession(machine string, ids ...string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, id := range ids {
+		if !slices.ContainsFunc(f.sessions[machine], func(s proto.Session) bool { return s.SessionID == id }) {
+			f.sessions[machine] = append(f.sessions[machine], proto.Session{MachineID: machine, SessionID: id,
+				Status: proto.StatusIdle, State: proto.StateIdle})
+		}
+	}
+}
+
 // setSessions replaces the sessions machine has.
 func (f *fakeHub) setSessions(machine string, list ...proto.Session) {
 	f.mu.Lock()
