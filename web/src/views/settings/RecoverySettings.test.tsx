@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { initI18n } from "../../i18n";
 import { ApiError } from "../../lib/api";
 import type { RecoveryCheck, RecoveryOverview } from "../../lib/recovery";
+import { Toasts } from "../../ui/atoms";
 import { settingsAt, settingsHref, itemIsPage } from "./nav";
 
 const api = vi.hoisted(() => ({ overview: vi.fn(), inspect: vi.fn(), verify: vi.fn() }));
@@ -75,6 +76,29 @@ it("opens a Hub secondary page and never implies create, restore, or download", 
   expect(api.inspect).not.toHaveBeenCalled(); expect(api.verify).not.toHaveBeenCalled();
   for (const label of ["Create backup", "Restore", "Download", "Export keys"]) {
     expect([...host.querySelectorAll("button")].some((item) => item.textContent === label)).toBe(false);
+  }
+});
+
+it("does not show a false copied toast when copying a recovery command fails", async () => {
+  await initI18n("en");
+  const previous = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+  const fallback = document.execCommand;
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText: vi.fn(async () => { throw new Error("denied"); }) },
+  });
+  document.execCommand = vi.fn(() => false);
+  try {
+    await act(async () => root.render(<><RecoverySettings onBack={() => {}} /><Toasts /></>));
+    const copy = host.querySelector<HTMLButtonElement>('button[aria-label="Copy command"]');
+    expect(copy).not.toBeNull();
+    await act(async () => copy!.click());
+    const toasts = [...document.querySelectorAll('[aria-live="polite"] > div > span')].map((element) => element.textContent);
+    expect(toasts).toEqual(["Couldn't copy"]);
+  } finally {
+    if (previous) Object.defineProperty(navigator, "clipboard", previous);
+    else Reflect.deleteProperty(navigator, "clipboard");
+    document.execCommand = fallback;
   }
 });
 

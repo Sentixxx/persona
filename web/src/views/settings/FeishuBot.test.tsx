@@ -34,7 +34,13 @@ vi.mock("../../lib/connectors", async (original) => ({
   connectorLogin: (...args: unknown[]) => connectorLogin(...args),
   setConnector: (...args: unknown[]) => setConnector(...args),
 }));
-vi.mock("../../ui/atoms", async (original) => ({ ...(await original<typeof import("../../ui/atoms")>()), toast: () => {} }));
+const toastSpy = vi.hoisted(() => vi.fn());
+const copyTextSpy = vi.hoisted(() => vi.fn());
+vi.mock("../../ui/atoms", async (original) => ({
+  ...(await original<typeof import("../../ui/atoms")>()),
+  toast: toastSpy,
+  copyText: copyTextSpy,
+}));
 import { t } from "../../i18n";
 import { FeishuBot } from "./FeishuBot";
 
@@ -108,6 +114,17 @@ afterEach(() => {
 });
 
 describe("Feishu bot dialog", () => {
+  it.each([false, true])("leaves pairing code feedback to copyText when copying returns %s", async (copied) => {
+    await open(saved({ pairing: { code: "123456", expires_at: Math.floor(Date.now() / 1000) + 300 } }));
+    copyTextSpy.mockReset().mockResolvedValue(copied);
+    toastSpy.mockClear();
+    const copy = [...document.querySelectorAll("button")].find((button) => button.textContent?.includes(t("settings-feishubot.copy_code")));
+    expect(copy).toBeDefined();
+    await act(async () => copy!.click());
+    expect(copyTextSpy).toHaveBeenCalledWith("123456", { done: t("settings-feishubot.code_copied") });
+    expect(toastSpy).not.toHaveBeenCalled();
+  });
+
   it("combines the bot and lark-cli into one Lark row", async () => {
     const onOpen = vi.fn();
     const larkcli: HubConnector = { id: "larkcli", name: "Lark via lark-cli", status: "ok", account: "me" };
