@@ -49,6 +49,7 @@ export function forwardSections(o: {
   all: Session[];
   from: string;
   recents: string[];
+  personaOrder?: readonly string[];
   main?: string;
   machines: { id: string; name: string }[];
   query: string;
@@ -66,7 +67,15 @@ export function forwardSections(o: {
       const hay = [targetTitle(s, o.conversationTitle), targetDetail(s, s.assistant ? undefined : name(s.machine_id))].join(" ").toLowerCase();
       return terms.every((w) => hay.includes(w));
     });
-    return found.length ? [{ id: "results", kind: "results", title: "", sessions: found.sort(latest) }] : [];
+    found.sort(latest);
+    if (o.personaOrder?.length) {
+      const rank = new Map(o.personaOrder.map((key, index) => [key, index]));
+      const position = (row: Session) => rank.get(keyOf(row)) ?? rank.size;
+      const chats = found.filter((row) => row.assistant).sort((left, right) => position(left) - position(right));
+      let next = 0;
+      for (const [index, row] of found.entries()) if (row.assistant) found[index] = chats[next++];
+    }
+    return found.length ? [{ id: "results", kind: "results", title: "", sessions: found }] : [];
   }
   const out: TargetSection[] = [];
   const byKey = new Map(all.map((s) => [keyOf(s), s]));

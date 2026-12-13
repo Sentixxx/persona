@@ -31,6 +31,17 @@ const sections = (recents: string[] = [], query = "") =>
 const ids = (s: ReturnType<typeof sections>) => s.flatMap((x) => x.sessions).map((x) => x.session_id);
 
 describe("Forward to's lists", () => {
+  it("uses sidebar order for matching Persona chats, keeping other matches and Agent positions", () => {
+    const chats = ["pinned", "waiting", "other"].map((id, index) => session("server", id, 100 * (index + 1), { assistant: true }));
+    const results = forwardSections({
+      all: [...all, ...chats, session("studio", "match-agent", 250)],
+      from: "server/notes", recents: [], main: "server/main", machines, query: "match", online: () => true,
+      personaOrder: ["server/main", "server/health", "server/notes", "server/pinned", "server/waiting"],
+      conversationTitle: () => "match",
+    });
+    expect(ids(results)).toEqual(["pinned", "match-agent", "waiting", "other"]);
+  });
+
   it("are each computer's live Agents, latest first", () => {
     const s = sections();
     expect(s.map((x) => x.title)).toEqual(["MacBook Pro", "Mac Studio"]);

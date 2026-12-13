@@ -15,6 +15,8 @@ import { errorText, fullItem, imageURL } from "../../lib/api";
 import { fetchWithAuth } from "../../lib/url-sign";
 import { imagePayload, MAX_IMAGE } from "../../lib/attachments";
 import { imageLimitsFor } from "../../lib/image-limits";
+import { recentConversations } from "../../lib/conversation-origins";
+import { directionExternal } from "../../lib/direction-names";
 import { sendDraft, type DraftImage } from "../../lib/drafts";
 import type { ForwardBatch, ForwardDraft } from "../../lib/forward";
 import { forwardDraftOf } from "../../lib/forward-draft";
@@ -27,19 +29,22 @@ import { addContext, whenComposer, type ContextRef } from "../../lib/links";
 import { agentLabel } from "../../lib/mentions";
 import { machineWithHub } from "../../lib/mesh";
 import { openNewAgent } from "../../lib/new-agent";
+import { currentProjects } from "../../lib/project-managers";
 import { navigate } from "../../lib/router";
+import { recentCount, recentMore } from "../../lib/sidebar-recent";
 import { SESSIONS_LIST_FEATURE } from "../../lib/session-list";
 import { STATE_LABEL } from "../../lib/state-labels";
 import { getState } from "../../lib/store";
 import { foldRows } from "../../lib/folded-rows";
 import { hasFinePointer } from "../../lib/viewport";
-import type { Item, Session } from "../../lib/types";
+import type { AssistantInfo, Item, Session } from "../../lib/types";
 import { SessionMark } from "../../ui/AgentMark";
 import { cx, Dialog, Spinner, toast } from "../../ui/atoms";
 import { Icon, type IconName } from "../../ui/icons";
 import { SearchField } from "../../ui/SearchField";
 import { StatusMark } from "../../ui/StatusMark";
 import { conversationTitle } from "../assistant/conversations";
+import { resolveSidebarDirections } from "../SidebarDirections";
 import { ForwardBar } from "./ForwardBar";
 import { ForwardGroupBar } from "./ForwardGroup";
 import { startPick } from "./Picking";
@@ -56,6 +61,18 @@ export function heldSessions(): Session[] {
   const rows = st.features.includes(SESSIONS_LIST_FEATURE) ? [...st.sessionSummaries, ...Object.values(st.sessions).flat()] : Object.values(st.sessions).flat();
   // a child session is no chat to forward to (#5120): it folds into its parent
   return [...foldRows(rows).filter((s) => !s.assistant), ...(st.assistant?.conversations ?? [])];
+}
+
+function sidebarTargets(assistant?: AssistantInfo | null) {
+  if (!assistant) return [];
+  const { conversations, main, leaders = [], background_supervisor: backgroundSupervisor } = assistant;
+  const directions = resolveSidebarDirections({
+    leaders, main, backgroundSupervisor, conversations, externalOf: directionExternal, projects: currentProjects(),
+  });
+  const pinned = directions.flatMap((entry) => entry.conversation ?? []);
+  const recent = recentConversations(conversations, main, [...leaders, ...pinned.map((row) => row.session_id)],
+    backgroundSupervisor, assistant.recent_task_chats, assistant.conversation_order);
+  return [...pinned, ...recent.slice(0, recentCount() * (1 + recentMore()))].map(keyOf);
 }
 
 /** A picture of the transcript as the composer takes it: inline, or read from the hub. */
@@ -150,7 +167,10 @@ function ForwardPicker({ batch, open, onClose }: { batch: ForwardBatch; open: bo
   const drafts = useMemo(() => batch.drafts ?? batch.from?.picks.map((p) => forwardDraftOf(batch.from!.chat, p)) ?? [], [batch]);
   const draft = drafts[0];
   // what the page holds as it opens (iOS reads the list once): rows don't move under the pointer while it is open
-  const held = useMemo(() => ({ sessions: heldSessions(), machines: getState().machines, assistant: getState().assistant, recents: forwardSessions() }), [batch]);
+  const held = useMemo(() => {
+    const { machines, assistant } = getState();
+    return { sessions: heldSessions(), machines, assistant, recents: forwardSessions(), personaOrder: sidebarTargets(assistant) };
+  }, [batch]);
   const from = `${draft.source.mid}/${draft.source.sid}`;
   const a = held.assistant;
   const main = a?.main ? `${a.machine_id}/${a.main}` : undefined;
@@ -167,6 +187,7 @@ function ForwardPicker({ batch, open, onClose }: { batch: ForwardBatch; open: bo
         all: held.sessions,
         from,
         recents: held.recents,
+        personaOrder: held.personaOrder,
         main,
         machines: held.machines.map((m) => ({ id: m.id, name: machineWithHub(m.id, held.machines) })),
         query,

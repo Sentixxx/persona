@@ -100,6 +100,12 @@ describe("conversation origins (docs/protocol/protocol.md「Origin of assistant 
 });
 
 describe("the sidebar's Recent (#4873, #5195)", () => {
+  it("keeps waiting chats in Recent alongside other conversations in the saved order", () => {
+    const rows = [conv("idle"), conv("pinned"), conv("waiting", { state: "needs_you" })];
+    expect(recentConversations(rows, undefined, ["pinned"], undefined, false, ["waiting"]).map((row) => row.session_id))
+      .toEqual(["waiting", "idle"]);
+  });
+
   const at = (h: number) => new Date(Date.UTC(2026, 10, 12, 12) - h * 3_600_000).toISOString();
   const list = [
     conv("main", { updated_at: at(0) }),

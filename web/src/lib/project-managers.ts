@@ -190,6 +190,10 @@ function subscribe(l: () => void) {
 
 const get = () => snapshot;
 
+export function currentProjects(snap = snapshot) {
+  return snap.manager === (chosenManager() ?? "") ? snap.projects : null;
+}
+
 /** The current project list (null until read), read and kept fresh only while `enabled`: on mount, when leaders or
  *  the tree change on the hub, and when the shown manager changes. */
 export function useProjectList(enabled: boolean): readonly ProjectRecord[] | null {
@@ -203,7 +207,7 @@ export function useProjectList(enabled: boolean): readonly ProjectRecord[] | nul
       for (const off of offs) off();
     };
   }, [enabled]);
-  return enabled && snap.manager === (chosenManager() ?? "") ? snap.projects : null;
+  return enabled ? currentProjects(snap) : null;
 }
 
 /** Tests: forget the list. */
