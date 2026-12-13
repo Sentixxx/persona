@@ -151,4 +151,56 @@ describe("a delivery held for the owner's OK in Needs you", () => {
   });
 });
 
+describe("a stopped unfinished task with no question or decision", () => {
+  const stopped = {
+    id: "todo_stopped",
+    title: "Review the archived path alias",
+    origin: "conv-review",
+    created_at: at,
+    updated_at: at,
+    view: {
+      phase: "needs_you",
+      section: "needs_you",
+      reason: "stopped_unfinished",
+      line: { key: "stopped_unfinished", args: { run: "Archive review", text: "Waiting for the review report" } },
+    },
+    supervision: {
+      supervisor: "conv-review",
+      state: "accepted",
+      reviews: [{ at, verdict: "accepted", reason: "Two blockers remain; the review comment is published." }],
+    },
+  } as unknown as Todo;
+
+  beforeEach(() => {
+    todo = stopped;
+  });
+
+  const renderStopped = () => act(() => {
+    root.render(<WaitingTaskRow todo={todo} status="follow_up" countsOpenAttr={{}} />);
+  });
+
+  it("shows why it waits, the latest conclusion and where it came from instead of only Open", () => {
+    renderStopped();
+    const card = host.querySelector("[data-waiting-task=todo_stopped]")!;
+    expect(card.textContent).toContain("Waiting for the review report");
+    expect(card.textContent).toContain("Two blockers remain; the review comment is published.");
+    expect(card.querySelector("[data-task-source]")?.getAttribute("data-task-source")).toBe("conv-review");
+    expect(card.querySelector("button")?.textContent).toContain("Review the archived path alias");
+  });
+
+  it("uses a newer check without repeating the projected reason", () => {
+    todo = { ...stopped, check: { at: "2026-11-11T08:00:00Z", verdict: "not_done", reason: "Waiting for the review report" } };
+    renderStopped();
+    expect(host.textContent?.match(/Waiting for the review report/g)).toHaveLength(1);
+    expect(host.textContent).not.toContain("Two blockers");
+  });
+
+  it("explains a stop even without a projected line or a conclusion", () => {
+    todo = { ...stopped, view: { ...stopped.view!, line: undefined }, supervision: undefined };
+    renderStopped();
+    expect(host.textContent).toContain(t("assistant-tasks.stopped_unfinished_hint"));
+    expect(host.textContent).toContain(t("assistant-tasks.stopped_unfinished_status"));
+  });
+});
+
 const todo_held = () => "todo_held";
