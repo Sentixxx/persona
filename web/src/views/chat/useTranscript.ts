@@ -5,7 +5,7 @@ import { api, ApiError, errorText, isAbort, READ_TIMEOUT_MS, sessionHistoryNotFo
 import { sessionLoadError } from "../../lib/session-link";
 import { getState, listenSession, markConversationDeleted, send, type ItemsEvent } from "../../lib/store";
 import { afterPull, afterPush, FRESH_TALLY, newestItemAt, notLive as tallyNotLive, RevWatch, shouldPull, type StaleTally } from "../../lib/stale-page";
-import { insideFold, isUserInput, mergeItems, withoutFolded } from "../../lib/turns";
+import { insideFold, isAnswerText, isUserInput, mergeItems, withoutFolded } from "../../lib/turns";
 import { chosenManager } from "../../lib/manager-choice";
 import { discardFeedCache, discardMemoryPage, feedCacheScope, readFeedCache, readMemoryPage, writeFeedCache, writeMemoryPage, type FeedCache } from "../../lib/feed-cache";
 import type { BranchSummary, Item, ItemsPage } from "../../lib/types";
@@ -19,6 +19,8 @@ import { createItemCoalescer, type ItemCoalescer } from "../../lib/item-coalesce
 const PAGE = "turns=2&fold_work=1&lazy_images=1";
 /** How often a page checks whether it is behind (a pure comparison; nothing is asked unless it is, lib/stale-page.ts). */
 const STALE_TICK_MS = 2000;
+// Give the reply item time to follow the idle status when the stream's end event is missing.
+const IDLE_PREVIEW_GRACE_MS = 2000;
 /** When each session was last asked for what its stream may have lost: kept across remounts, so reopening a page does not ask again at once. */
 const lastPulls = new Map<string, number>();
 /** After an older page fails, loadEarlier waits this long before asking again (scrolling at the top calls it on every tick), doubling up to the cap. */
@@ -193,11 +195,11 @@ function cachedPage(mid: string, sid: string, cache?: TranscriptCache): FeedCach
 
 /** `updatedAt` and `rev`: the session's `updated_at` and `rev` from the list (a subagent's `updated_at` from its parent's;
  *  it has no rev), what the stale-page check compares; the hub's `revs` event moves the rev too.
- *  `assistant`: a Persona conversation, whose live text is the headless assistant's whole reply so far (any reply item
- *  ends it); otherwise it is an agent's message as Claude shows it, which the transcript replaces by its start. */
+ *  `assistant`: a Persona conversation hands the preview over to the latest saved reply. An Agent's transcript
+ *  replaces its live words by their start. */
 const NO_TAIL_BRANCHES: BranchSummary[] = [];
 
-export function useTranscript(mid: string, sid: string, opts: { starting?: boolean; updatedAt?: string; rev?: number; cache?: TranscriptCache; assistant?: boolean; readOnly?: boolean; onFirstItemsRead?: () => void } = {}): Transcript {
+export function useTranscript(mid: string, sid: string, opts: { starting?: boolean; updatedAt?: string; rev?: number; cache?: TranscriptCache; assistant?: boolean; idle?: boolean; readOnly?: boolean; onFirstItemsRead?: () => void } = {}): Transcript {
   const [initial] = useState(() => cachedPage(mid, sid, opts.cache));
   const [items, setItems] = useState<Item[]>(initial?.items ?? []);
   const [loading, setLoading] = useState(!initial);
@@ -220,6 +222,7 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
   const [liveUpdatedAfterPage, setLiveUpdatedAfterPage] = useState(false);
   const [streaming, setStreaming] = useState("");
   const [streamEndedThrough, setStreamEndedThrough] = useState<number>();
+  const expireIdlePreview = useRef<((preview: string) => void) | undefined>(undefined);
   const reread = useRef<(silent?: boolean) => Promise<void>>(() => Promise.resolve());
   const replacing = useRef(false);
   const [isReplacing, setIsReplacing] = useState(false);
@@ -522,12 +525,55 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
 
     // The live text against the newest items, after they changed (`batch`) or a delta came: the assistant's ends at
     // its reply's item; an agent's shows what of its message the latest one does not hold (lib/live-text.ts).
+    const isTurnWork = (item: Item) =>
+      item.role === "assistant" || item.kind === "tool_use" || item.kind === "tool_result" || item.kind === "thinking" || item.kind === "fold";
+    const savedReply = (rows: readonly Item[], prior?: Item) => {
+      // Narration before later work belongs in the tool summary. A late tool result by itself can
+      // follow a finished reply. The item cursor can also advance without carrying the reply.
+      const tail = rows.findLast((item) => isAnswerText(item) || item.kind === "tool_use" ||
+        item.kind === "thinking" || item.kind === "fold" || item.wake || (!item.queued && isUserInput(item)));
+      return tail && isAnswerText(tail) && !tail.narration && !tail.codex_heartbeat_quiet &&
+        (tail.id !== prior?.id || tail.text !== prior?.text) ? tail : undefined;
+    };
     const endLive = () => {
       clearTimeout(handoffTimer);
       handoffTimer = undefined;
+      liveInput = undefined;
+      liveInputClientMsgId = undefined;
+      livePriorAnswer = undefined;
       liveRaw.current = liveShown.current = "";
       deltas.current.flush("");
       setStreamEndedThrough(undefined);
+    };
+    expireIdlePreview.current = (preview) => {
+      // The stream throttle may already hold newer text than the value that armed this timer.
+      if (dead || liveShown.current !== preview || handoffTimer !== undefined) return;
+      itemCoalescer.flush();
+      endLive();
+      // A newest-page read can recover a missing reply even at an already covered sequence.
+      if (replacing.current || pageHub.reading.size) return;
+      const reply = assistant ? savedReply(latest) : undefined;
+      if (!reply || partialPage) void reread.current(true);
+    };
+    // Preserve an active or ended live preview across a history rotation (such as tail graduation)
+    // when the replacement page still ends on the same unanswered turn.
+    const reconcileLiveOnReplace = (nextItems: Item[], pageToSeq: number) => {
+      if (!liveRaw.current || !nextItems.length || pendingDelta) return endLive();
+      const lastInputIdx = nextItems.findLastIndex((i) => !i.queued && isUserInput(i));
+      if (lastInputIdx < 0) return endLive();
+      const lastInput = nextItems[lastInputIdx];
+      const inputMessage = lastInput.id.split("#")[0];
+      const tail = nextItems.slice(lastInputIdx + 1);
+      const matchesInput = liveInput === undefined
+        ? (handoffTimer === undefined || tail.some(isTurnWork))
+        : (inputMessage === liveInput || (liveInputClientMsgId !== undefined && lastInput.client_msg_id === liveInputClientMsgId));
+      const answered = assistant ? savedReply(tail, livePriorAnswer) : !unlandedLive(liveRaw.current, nextItems);
+      if (!matchesInput || answered) return endLive();
+      liveInput = inputMessage;
+      liveInputClientMsgId = lastInput.client_msg_id;
+      livePriorAnswer = savedReply(tail);
+      liveThrough = Math.max(pageToSeq, nextItems.at(-1)?.seq ?? lastInput.seq);
+      if (handoffTimer !== undefined) setStreamEndedThrough(liveThrough);
     };
     const showLive = (batch?: Item[]) => {
       // A preview without an input can claim a late echo. Once bound, the next input supersedes it,
@@ -535,13 +581,19 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
       const input = liveRaw.current && batch?.findLast((i) => i.seq > liveThrough && !i.queued && isUserInput(i));
       if (input) {
         const message = input.id.split("#")[0];
-        if (message !== liveInput && (liveInput !== undefined || handoffTimer !== undefined)) return endLive();
+        const sameBatchWork = liveInput === undefined && batch?.some((item) => item.seq >= input.seq && item.id !== input.id && isTurnWork(item));
+        if (message !== liveInput && (liveInput !== undefined || (handoffTimer !== undefined && !sameBatchWork))) return endLive();
         liveInput = message;
+        liveInputClientMsgId = input.client_msg_id;
+        livePriorAnswer = undefined;
         liveThrough = input.seq;
         if (handoffTimer !== undefined) setStreamEndedThrough(liveThrough);
       }
       if (assistant) {
-        if (batch?.some((i) => i.role === "assistant" && i.kind === "text" && i.seq >= liveThrough)) endLive();
+        if (liveRaw.current && batch?.length) {
+          const reply = savedReply(latest, livePriorAnswer);
+          if (reply && batch.some((item) => item.id === reply.id)) endLive();
+        }
         return;
       }
       const want = liveRaw.current && unlandedLive(liveRaw.current, latest);
@@ -554,6 +606,8 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
     };
     let liveThrough = 0;
     let liveInput: string | undefined;
+    let liveInputClientMsgId: string | undefined;
+    let livePriorAnswer: Item | undefined;
     const onDelta = (text: string) => {
       if (dead) return;
       if (replacing.current) {
@@ -577,8 +631,10 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
       if (!liveRaw.current || handoffTimer !== undefined) {
         liveThrough = Math.max(covered.current, latest.at(-1)?.seq ?? 0);
         const boundary = latest.findLast((item) => !item.queued &&
-          (isUserInput(item) || (item.role === "assistant" && item.kind === "text")));
+          (isUserInput(item) || isAnswerText(item)));
         liveInput = boundary && isUserInput(boundary) ? boundary.id.split("#")[0] : undefined;
+        liveInputClientMsgId = boundary && isUserInput(boundary) ? boundary.client_msg_id : undefined;
+        livePriorAnswer = boundary && !isUserInput(boundary) ? boundary : undefined;
       }
       clearTimeout(handoffTimer);
       handoffTimer = undefined;
@@ -901,7 +957,7 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
       latestMore = Boolean(p.has_more);
       if (replace || !active) updateHasMore(latestMore);
       history.current = p.history || pendingHistory || history.current;
-      if (replacing.current || changed) endLive();
+      if (replacing.current || changed) reconcileLiveOnReplace(latest, p.to_seq ?? 0);
       setReplacing(false);
       partialPage = isFallback;
       setPartial(isFallback);
@@ -953,7 +1009,7 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
       if (hadDelta) {
         onDelta(hadDelta);
         if (hadEnd) onDelta("");
-      }
+      } else if (hadEnd && liveRaw.current) onDelta("");
     }
 
     const [pageHub, offPageReads] = listenPageReads(pageReadKey, (p) => {
@@ -1102,6 +1158,7 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
       clearTimeout(refused);
       clearTimeout(handoffTimer);
       itemCoalescer.cancel();
+      expireIdlePreview.current = undefined;
       if (coalescer.current === itemCoalescer) coalescer.current = null;
       deltas.current.cancel();
       clearTimeout(gapTimer.current);
@@ -1114,6 +1171,12 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mid, sid, cacheScope, memoryScope, cacheManager, assistant, readOnly, invalidateHistoryReads, updateHasMore]);
+
+  useLayoutEffect(() => {
+    if (!opts.idle || !streaming || streamEndedThrough !== undefined) return;
+    const timer = window.setTimeout(() => expireIdlePreview.current?.(streaming), IDLE_PREVIEW_GRACE_MS);
+    return () => clearTimeout(timer);
+  }, [mid, sid, opts.idle, streaming, streamEndedThrough]);
 
   // After the effect above, which starts each conversation's watch from the rev it has then.
   useEffect(() => {
