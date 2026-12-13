@@ -169,23 +169,28 @@ function SendGutterMark({ state, processing }: { state?: SendGutterState; proces
  *  act on) and without "Sending…" (the page says it is preparing). */
 /** `onDelete`: a message only on this device (a failed send): its menu ends in Delete, and it has no Rewind (it is not in
  *  the transcript to go back to). */
-export function UserBubble({ msg, mid, sid, pending, sendState, dimmed, gutterState, starting, onDelete }: {
+export function UserBubble({ msg, mid, sid, pending, sendState, dimmed, gutterState, starting, onDelete, turnLive }: {
   msg: UserMessage; mid: string; sid: string; pending?: boolean; sendState?: "sending" | "sent" | "failed";
-  dimmed?: boolean; gutterState?: SendGutterState; starting?: boolean; onDelete?: () => void;
+  dimmed?: boolean; gutterState?: SendGutterState; starting?: boolean; onDelete?: () => void; turnLive?: boolean;
 }) {
   const own = isOwnMessage(msg);
+  const local = pending || starting;
+  const confirmed = !local && !sendState;
   const chat = useChatActions();
   const feedback = useMessageFeedback(mid, sid, msg.client_msg_id ?? msg.id?.replace(/^(pending:|outbox:)/, "") ?? "");
+  // A transcript echo confirms delivery. A short-lived send receipt cannot tell how long this turn is running.
+  const waiting = confirmed && turnLive && msg.queued;
+  const delivery = waiting && <span className="text-label text-right text-ink-2">{t("chat-segmentview.queued")}</span>;
   // the chat's last message keeps its time on screen under the bubble (#5285); a hover shows the others' beside it
-  const pinned = useIsLatestMessage(msg.ts) && !pending && !starting;
-  const editNode = !pending && !starting && !sendState && chat?.inPlaceEdit?.targetId === msg.id ? chat.inPlaceEdit.node : undefined;
-  const switcher = !pending && !starting && !sendState && !editNode ? chat?.branchSwitchers?.[msg.id] : undefined;
+  const pinned = useIsLatestMessage(msg.ts) && !local && !waiting;
+  const editNode = confirmed && chat?.inPlaceEdit?.targetId === msg.id ? chat.inPlaceEdit.node : undefined;
+  const switcher = confirmed && !editNode ? chat?.branchSwitchers?.[msg.id] : undefined;
   // the message an extension opened the conversation with (#3758)
   const { opening } = useChatContext();
   const openedBy = opening && opening.id === msg.id ? opening : undefined;
   const botmuxDecoded = Boolean(msg.botmux) && useBotmuxMode() !== "all";
   const rawTexts = useMemo(() => msg.rawInput?.filter((item) => item.kind === "text") ?? [], [msg.rawInput]);
-  const cutInput = !pending && !starting && !sendState && !botmuxDecoded ? rawTexts.find((item) => item.full_size) : undefined;
+  const cutInput = confirmed && !botmuxDecoded ? rawTexts.find((item) => item.full_size) : undefined;
   const full = useFullText(cutInput, mid, sid);
   const loadedParsed = useMemo(() => {
     if (!full.loaded || !cutInput) return null;
@@ -254,10 +259,8 @@ export function UserBubble({ msg, mid, sid, pending, sendState, dimmed, gutterSt
             {pinned && <span className="text-[11px] text-ink-3 tabular-nums" data-latest-time>{clock(msg.ts)}</span>}
           </div>
         )}
-        {/* a message waiting its turn says so under it; one on its way (Sending, Processing, delivery unknown) is said once,
-            by the chat's status line under the last message (ChatView's data-message-feedback), not here as well */}
-        {msg.queued && !pending && !starting && feedback !== "" && <span className="text-[11px] text-ink-3 whitespace-nowrap">{t("chat-segmentview.queued")}</span>}
-        {!pending && !starting && <ChannelSource clientMsgId={msg.client_msg_id} openedBy={openedBy} />}
+        {delivery}
+        {!local && <ChannelSource clientMsgId={msg.client_msg_id} openedBy={openedBy} />}
       </div>
     );
   };
@@ -478,6 +481,8 @@ export const SegmentView = memo(function SegmentView({
   unreadAfter?: number;
 }) {
   const { subagents, tasks, scope, workflowCalls = NO_WORKFLOW_CALLS, lineStyle, closeoutSegment, children, windowHistory, windowDrawn } = useChatContext();
+  const turnDone = !live && !seg.turnContinues;
+  const showFinishedDetails = turnDone && !trace;
   const own = useMemo(() => exchangeSteps(seg), [seg]);
   // A long chat creates every section and its estimate up front, but not every rich body. Once drawn (including while it
   // was live or among the final two) an exchange stays mounted: scrolling cannot throw away a menu, focus or selection.
@@ -503,9 +508,9 @@ export const SegmentView = memo(function SegmentView({
   const plan = useMemo(() => planCardStep(steps), [steps]);
   const p = useMemo<WorkProps>(() => {
     const agent = (s: ToolStep) =>
-      isNestedSubagentStep(s) ? nestedSubagentStatus(subagentFor(subagents, s.use)) : agentStatus(s.result, subagentFor(subagents, s.use), live, s.use.tool_use_id ? tasks.notes.get(s.use.tool_use_id) : undefined);
+      isNestedSubagentStep(s) ? nestedSubagentStatus(subagentFor(subagents, s.use)) : agentStatus(s.result, subagentFor(subagents, s.use), !turnDone, s.use.tool_use_id ? tasks.notes.get(s.use.tool_use_id) : undefined);
     return { mid, sid, scope, expandFold, agentStatus: agent, segment: seg.id, workflowCalls, trace, lineStyle, turnLive: live, plan, hideClock: dockTurnClock, liveLabel: live ? liveLabel : undefined };
-  }, [mid, sid, scope, expandFold, subagents, tasks, live, seg.id, workflowCalls, trace, lineStyle, plan, dockTurnClock, liveLabel]);
+  }, [mid, sid, scope, expandFold, subagents, tasks, live, turnDone, seg.id, workflowCalls, trace, lineStyle, plan, dockTurnClock, liveLabel]);
   const identity = segmentIdentity(seg);
   const last = steps.at(-1);
   const newWords = streaming !== undefined && (last?.kind !== "text" || last.item.text?.trimEnd() !== streaming.trimEnd());
@@ -563,14 +568,14 @@ export const SegmentView = memo(function SegmentView({
   // starts inside it (no message of the user's): edits before the page would be missing from its counts
   // (and only while Settings › Agents › "Changed files after each reply" is on: off by default, lib/turn-changes-shown.ts)
   const cardOn = useTurnChangesShown();
-  const counted = cardOn && !live && !trace && lineStyle === "agents" && Boolean(seg.user);
+  const counted = cardOn && showFinishedDetails && lineStyle === "agents" && Boolean(seg.user);
   // the session's folder from the store, so the card follows it when it comes in after the transcript
   const cwd = useStore(() => (counted ? getSession(mid, sid)?.cwd : undefined));
   const changes = useMemo(() => (counted ? turnChanges(own, cwd) : null), [counted, own, cwd]);
   // the web pages the finished exchange used, in a Persona conversation and an Agent's alike (#9132)
-  const sourced = !live && !trace && Boolean(seg.user) && own.some(webStep);
+  const sourced = showFinishedDetails && Boolean(seg.user) && own.some(webStep);
   // what the finished exchange used, for its reply bar (#5426): the work summary's time when it has one summary
-  const usage = !live && !trace ? usageKey(seg.usage) : undefined;
+  const usage = showFinishedDetails ? usageKey(seg.usage) : undefined;
   const groups = usage ? nodes.filter((n) => n.kind === "group") : [];
   const usageMs = groups.length === 1 ? groups[0].durationMs : undefined;
   const toolViewCount = useMemo(() => trace ? 0 : estimateTurnToolViews(own), [trace, own]);
@@ -591,7 +596,7 @@ export const SegmentView = memo(function SegmentView({
       {unreadAt === -1 && unreadMark}
       {/* the first message the conversation's new engine got (#5054): the switch divider above it, the user's words below */}
       {seg.engineSwitch && <EngineSwitchDivider sw={seg.engineSwitch} id={seg.id} item={switchItem(seg)} mid={mid} sid={sid} />}
-      {trace && seg.user?.rawInput && !seg.user.promptHidden && !seg.user.sourceInTrace ? <RawInjectedInput items={seg.user.rawInput} mid={mid} sid={sid} /> : seg.user && (seg.user.injected?.kind === "extension_event" ? <InjectedHint msg={seg.user} sid={sid} /> : seg.user.source ? <SourceMessage msg={seg.user} mid={mid} sid={sid} /> : seg.user.injected ? <InjectedHint msg={seg.user} sid={sid} /> : seg.user.botmux ? <Suspense fallback={null}><BotmuxPart msg={seg.user} mid={mid} sid={sid} bubble={(m) => <UserBubble msg={m} mid={mid} sid={sid} />} /></Suspense> : seg.user.parts ? <MergedBubble msg={seg.user} mid={mid} sid={sid} /> : seg.user.from ? <PeerMessage msg={seg.user} mid={mid} sid={sid} /> : isLoopTick(seg.user) ? <LoopTick msg={seg.user} /> : <UserBubble msg={seg.user} mid={mid} sid={sid} />)}
+      {trace && seg.user?.rawInput && !seg.user.promptHidden && !seg.user.sourceInTrace ? <RawInjectedInput items={seg.user.rawInput} mid={mid} sid={sid} /> : seg.user && (seg.user.injected?.kind === "extension_event" ? <InjectedHint msg={seg.user} sid={sid} /> : seg.user.source ? <SourceMessage msg={seg.user} mid={mid} sid={sid} /> : seg.user.injected ? <InjectedHint msg={seg.user} sid={sid} /> : seg.user.botmux ? <Suspense fallback={null}><BotmuxPart msg={seg.user} mid={mid} sid={sid} bubble={(m) => <UserBubble msg={m} mid={mid} sid={sid} turnLive={!turnDone} />} /></Suspense> : seg.user.parts ? <MergedBubble msg={seg.user} mid={mid} sid={sid} /> : seg.user.from ? <PeerMessage msg={seg.user} mid={mid} sid={sid} /> : isLoopTick(seg.user) ? <LoopTick msg={seg.user} /> : <UserBubble msg={seg.user} mid={mid} sid={sid} turnLive={!turnDone} />)}
       {/* the reply below came from another model than the one before it (cindy: after the message that started it) */}
       {seg.modelChange && <ModelChangeDivider from={seg.modelChange.from} to={seg.modelChange.to} />}
       {/* Work stays collapsed above the single latest-text slot. */}
@@ -607,7 +612,7 @@ export const SegmentView = memo(function SegmentView({
       {!live && <Fragment key="before-words">{beforeWords}</Fragment>}
       {unreadAt !== undefined && unreadAt >= cut && unreadMark}
       {!trace && <ReplyExtras key="reply-extras" seg={seg} steps={own} mid={mid} sid={sid} words={Boolean(latestItem || streaming !== undefined)} />}
-      {(latestItem || streaming !== undefined) && <LatestAnswer key="latest-text" item={streaming === undefined ? latestItem : undefined} streaming={streaming} mid={mid} sid={sid} noCloseout={noCloseout || undefined} done={(!live && !busy) || undefined} cut={(!live && seg.cut) || undefined} usage={usage} usageMs={usageMs} ttftMs={!live && !trace ? seg.ttftMs : undefined} />}
+      {(latestItem || streaming !== undefined) && <LatestAnswer key="latest-text" item={streaming === undefined ? latestItem : undefined} streaming={streaming} mid={mid} sid={sid} noCloseout={noCloseout || undefined} done={turnDone && !busy} cut={turnDone && seg.cut} usage={usage} usageMs={usageMs} ttftMs={showFinishedDetails ? seg.ttftMs : undefined} />}
       {own.some(botmuxStep) && <Suspense key="botmux-replies" fallback={null}><BotmuxPart steps={own} mid={mid} /></Suspense>}
       {sourced && <Suspense key="turn-sources" fallback={null}><TurnSources steps={own} /></Suspense>}
       {changes && <LazyTurnChanges key="turn-changes" changes={changes} mid={mid} sid={sid} cwd={cwd} />}

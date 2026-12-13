@@ -1,7 +1,7 @@
 {
   "sending": "Sending…",
   "processing": "Processing…",
-  "queued": "Sent while working",
+  "queued": "Delivered. Waiting for this step to finish.",
   "collapse": "Show less",
   "expand": "Show more",
   "from": "From {name}"
