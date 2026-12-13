@@ -2916,7 +2916,7 @@ let unknownReport="",unknownOtherKey="",unknownBehindCount=0,unknownBehindAt=0;c
     });
     const out = page(allItems, params, { history, toSeq });
     if (out.items.length) out.items = await hydrateExternalSizesAsync(out.items);
-  if (committedToSeq !== void 0 && committedToSeq < toSeq && params.after_seq == null && !(params.before_seq > 0) && !(params.through_seq > 0)) out.committed_to_seq = committedToSeq;
+    if (committedToSeq !== void 0 && committedToSeq < toSeq && !(params.before_seq > 0) && !(params.through_seq > 0)) out.committed_to_seq = committedToSeq;
     if (closed || archived.has(rawId)) out.closed = true;
   return out;
   }

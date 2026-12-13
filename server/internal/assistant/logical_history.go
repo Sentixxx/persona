@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/assistant/histguard"
 	"github.com/nwverse/persona/server/internal/conversationlog"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -379,10 +380,9 @@ func (s *Service) logicalHistoryPage(ctx context.Context, st logicalConversation
 		if err != nil {
 			return page, err
 		}
-		if !forward && (p.Before == nil || *p.Before <= 0) && index == 0 && seg.FrozenEnd == nil &&
-			source.CommittedToSeq != nil && *source.CommittedToSeq >= 0 {
-			projectedCommitted := seg.Offset + *source.CommittedToSeq
-			committedToSeq = &projectedCommitted
+		if c := histguard.TailCommitted(forward, p.Through != nil || p.Before != nil && *p.Before > 0, forward && index+1 == len(segs) || !forward && index == 0,
+			seg.FrozenEnd != nil, 0, seg.Offset, source.CommittedToSeq); c != nil {
+			committedToSeq = c
 		}
 		if seg.FrozenEnd != nil {
 			segEnd := seg.Offset + *seg.FrozenEnd
