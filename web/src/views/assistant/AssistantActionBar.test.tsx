@@ -103,6 +103,20 @@ const opened = () => location.pathname + location.search;
 const trays = () => host.querySelector("[data-assistant-actionbar]")!.textContent;
 
 describe("Assistant Needs you / In progress trays", () => {
+  it("scrolls overflowing entries with the wheel and releases the row on unmount", async () => {
+    await act(async () => {
+      root.render(<StrictMode><AssistantActionBar conversation={conversation} /></StrictMode>);
+    });
+    const row = entries()[0].parentElement!;
+    Object.defineProperties(row, { clientWidth: { value: 120 }, scrollWidth: { value: 240 } });
+    row.scrollTo = vi.fn();
+    const wheel = () => row.dispatchEvent(new WheelEvent("wheel", { deltaY: 10, cancelable: true }));
+    expect(wheel()).toBe(false);
+    expect(row.scrollTo).toHaveBeenCalledExactlyOnceWith({ left: 10, behavior: "auto" });
+    act(() => root.render(null));
+    expect(wheel()).toBe(true);
+  });
+
   it.each([undefined, "in_person"])("keeps interactive computer approval available in main chat (%s)", async (decisionClass) => {
     const card = {
       id: interactionID("ix-computer-run"), machine_id: "demo", session_id: conversation, kind: "permission",

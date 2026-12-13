@@ -38,6 +38,7 @@ import { stateName, waitSummary, type WaitReason } from "../../lib/state-labels"
 import { statusWord, todoLook } from "../../lib/todo-wait-reason";
 import { TaskResultStatus } from "./TaskResultStatus";
 import { DecisionContent, decisionMachine } from "./DecisionContent";
+import { useSidewaysRow } from "../../ui/use-sideways-row";
 import { DOCK_CAPSULE, MessageCard, NeedsYouPart, PlanCard, progressOf, statusOf, TaskMark, taskAsk, taskInteraction, taskPlacementWait, useTaskNow, useTodo, type TaskNow } from "./Tasks";
 
 const TaskActivityDetail = lazyPage(() => import("./TaskActivityDetail").then((m) => m.TaskActivityDetail));
@@ -495,6 +496,7 @@ function dockTasksIn(s: State, conversation: string, plans: Record<string, TaskP
 }
 
 export const TaskDock = memo(function TaskDock({ conversation }: { conversation: string }) {
+  const pillsRow = useSidewaysRow();
   const manager = useShownManager();
   const plans = useFeed((s) => s.plans);
   const [menuFor, setMenuFor] = useState<{ todo: Todo; el: HTMLElement } | null>(null);
@@ -530,7 +532,7 @@ export const TaskDock = memo(function TaskDock({ conversation }: { conversation:
       {(going.length > 0 || agents.length > 0) && (
         // The scroller pads by the focus ring's width and takes it back, so the ring is not clipped and the row
         // stays a pill high.
-        <div className="scrollbar-none -my-1 flex min-w-0 flex-1 items-center gap-2 overflow-x-auto py-1">
+        <div ref={pillsRow} className="scrollbar-none -my-1 flex min-w-0 flex-1 items-center gap-2 overflow-x-auto py-1">
           {going.map(({ t: todo, st, ask, limit, supervisorLabel }) => {
             // a waiting task says what it waits on when hovered or read out (#3463)
             const label = ask ? t("assistant-tasks.dock_task_asks", { title: todo.title, ask }) : limit ? `${todo.title} · ${limit}` : undefined;

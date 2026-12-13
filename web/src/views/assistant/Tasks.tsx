@@ -6,6 +6,7 @@
 // first screen, so nothing here may import it.
 import { lazy, memo, Suspense, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, Component, type ErrorInfo, type ReactNode } from "react";
 import { assistantEntries } from "../../lib/assistant-entries";
+import { useSidewaysRow } from "../../ui/use-sideways-row";
 import {  type TaskCardMetadata } from "../../lib/task-cards";
 import { directUserInteraction, directUserWaiting, projectDirectWaiting, takeDirectWaitingRequest } from "../../lib/direct-waiting";
 import { useRestoredTodos } from "../../lib/todo-restore";
@@ -532,6 +533,7 @@ export const AssistantActionBar = memo(function AssistantActionBar({ conversatio
   // the Needs you rows opened in place (#5569), by key; every row is folded again when the tray changes
   const [openRows, setOpenRows] = useState<ReadonlySet<string>>(new Set());
   const bar = useRef<HTMLDivElement>(null);
+  const entriesRow = useSidewaysRow();
   const lastOwn = useRef<string | null>(null);
   const setTray = (next: AssistantTray | null) => {
     setTrayNow(next);
@@ -709,7 +711,7 @@ export const AssistantActionBar = memo(function AssistantActionBar({ conversatio
       {/* The entries are the dock's old "All" / task capsules (DOCK_CAPSULE), content-wide at the leading edge; the
           open tray is the selected capsule. The scroller pads by the focus ring's width and takes it back, as the
           dock's did, so a large font scrolls sideways instead of clipping the ring. */}
-      <div className="scrollbar-none -my-1 flex min-w-0 shrink-0 items-center gap-2 overflow-x-auto py-1">
+      <div ref={entriesRow} className="scrollbar-none -my-1 flex min-w-0 shrink-0 items-center gap-2 overflow-x-auto py-1">
         {pager.count > 0 && <Suspense fallback={null}>
           <LazyDecisionEntry pager={pager} expanded={showPager} controls={decisionId} capsule={DOCK_CAPSULE} onToggle={() => {
             if (showPager) pager.collapse();

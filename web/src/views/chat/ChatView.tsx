@@ -23,7 +23,6 @@ import { hasModes, isMuted, listedModesOf, toggleMute } from "../../lib/session-
 import { canMarkAgentSeen, flipPin, interruptAgent } from "../../lib/agent-actions";
 import { isPinned, pinnedSessions } from "../../lib/pins";
 import { chatPins } from "../../lib/pending-strip";
-import { PendingPinnedStrip } from "./PendingPinnedStrip";
 import { SuggestionContext, useSuggestionState } from "./suggestion-context";
 import { leavesDock } from "../../lib/suggestion-cards";
 import { messageGroups } from "../../lib/message-groups";
@@ -205,6 +204,7 @@ const LazyNotFoundNotice = lazy(() => import("./NotFoundNotice").then((m) => ({ 
 const ContextRestartNotice = lazyPage(() => import("./ContextRestartNotice").then((m) => m.ContextRestartNotice));
 const PromptCacheNotice = lazyPage(() => import("./PromptCacheNotice").then((m) => m.PromptCacheNotice));
 const CommandWaitingNotice = lazyPage(() => import("./CommandWaitingNotice").then((m) => m.CommandWaitingNotice));
+const PendingPinnedStrip = lazyPage(() => import("./PendingPinnedStrip").then((m) => m.PendingPinnedStrip));
 // a start stopped on its tab's shell question, answered from here (#10365): only then
 const ShellQuestion = lazy(() => import("../ShellQuestionCard"));
 // only in a conversation that moved between Claude Code and Codex (#5054): its earlier sessions, read above the live one
@@ -3436,7 +3436,11 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
             {!takeover && isMain && <Suspense fallback={null}><LazyWrapUpChips conversation={sid} /></Suspense>}
           </>
         )}
-        {!takeover && <PendingPinnedStrip pending={stacked} pinned={pinnedHere} narrow={compactDock} keyboard={keyboard} onJump={jumpToCard} />}
+        {!takeover && (stacked.length > 1 || pinnedHere.length > 0) && (
+          <Suspense fallback={null}>
+            <PendingPinnedStrip pending={stacked} pinned={pinnedHere} narrow={compactDock} keyboard={keyboard} onJump={jumpToCard} />
+          </Suspense>
+        )}
         {pendingCards}
         {decisionTodo && !decisionDeferred && (
           <Suspense fallback={null}>

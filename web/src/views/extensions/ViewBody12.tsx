@@ -20,6 +20,7 @@ import { useEscapeClose, useModalFocus } from "../../ui/overlay";
 import { ROW_ICON } from "./ViewBody";
 import { glyphOf } from "./ViewBody6";
 import "./ViewBody12.css";
+import { useSidewaysRow } from "../../ui/use-sideways-row";
 
 const METERS_PER_DEG_LAT = 111_320;
 const MIN_SPAN_METERS = 450;
@@ -476,6 +477,7 @@ export function MapCanvas({
   // Sync route/marker selections when store key or items change.
   const activeRouteId = selectedRouteId && routes.some((r) => r.id === selectedRouteId) ? selectedRouteId : initialRoute;
   const activeRoute = routes.find((r) => r.id === activeRouteId);
+  const routeRow = useSidewaysRow({ chosen: activeRouteId });
   const activeMarkerId = selectedMarkerId && markers.some((m) => m.id === selectedMarkerId) ? selectedMarkerId : undefined;
   const activeMarker = activeMarkerId ? markers.find((m) => m.id === activeMarkerId) : undefined;
   const [fitSelectedRoute, setFitSelectedRoute] = useState(() =>
@@ -971,6 +973,7 @@ export function MapCanvas({
 
   const routeSelector = routes.length > 1 ? (
     <div
+      ref={routeRow}
       role="tablist"
       aria-label={t("extensions-viewbody.map_routes")}
       className="flex items-center gap-2 overflow-x-auto pb-0.5"

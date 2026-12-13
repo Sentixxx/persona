@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
 import { cx } from "./atoms";
 
 /** Where the chosen segment sits inside the track, in the track's own pixels. */
@@ -14,9 +14,11 @@ export function selectedBox(track: HTMLElement): ThumbBox | null {
 /** The track every segmented control draws (#3559, after Moshi): a ~7% ink bed with one thumb that slides under the
  *  chosen segment (a transform, 200 ms on the design system's ease; none under reduced motion). The segments are the
  *  children, each a button marked `data-selected` and `relative z-[1]`; roles and keyboard stay the callers'. The thumb
- *  starts where it belongs, it does not slide in on the first paint. */
-export function SegmentedTrack({ role, label, className, thumbClassName, children, ...rest }: { role: "radiogroup" | "tablist"; label: string; className?: string; thumbClassName: string; children: React.ReactNode } & Omit<React.HTMLAttributes<HTMLDivElement>, "role" | "className">) {
+ *  starts where it belongs, it does not slide in on the first paint. `ref` reaches the track itself, for a track that is
+ *  also the row that scrolls sideways (useSidewaysRow); a callback ref is called with null when the track goes. */
+export function SegmentedTrack({ role, label, className, thumbClassName, children, ref: outer, ...rest }: { role: "radiogroup" | "tablist"; label: string; className?: string; thumbClassName: string; children: React.ReactNode; ref?: React.Ref<HTMLDivElement> } & Omit<React.HTMLAttributes<HTMLDivElement>, "role" | "className">) {
   const ref = useRef<HTMLDivElement>(null);
+  useImperativeHandle(outer, () => ref.current!, []);
   const [box, setBox] = useState<ThumbBox | null>(null);
   const [ready, setReady] = useState(false);
 
