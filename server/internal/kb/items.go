@@ -273,57 +273,47 @@ type (
 // SearchFiltered is Search with an optional path predicate; files for which skipPath returns true are skipped before
 // being read and never consume limit.
 func (e *Engine) SearchFiltered(query string, messages bool, limit int, skipPath func(rel string) bool, skip ...func(line string) bool) []Hit {
-	s := e.newSearcher(query, limit, true)
-	if s == nil {
-		return nil
+	return e.search(query, messages, limit, false, e.publicSearchSkip(skipPath), skip...)
+}
+
+func (e *Engine) publicSearchSkip(skipPath func(string) bool) func(string) bool {
+	return func(rel string) bool {
+		return !kbSearchAllowed(rel) || skipPath != nil && skipPath(rel)
 	}
-	s.skip = skip
-	s.skipPath = skipPath
-	o := e.searchFiles()
-	s.scanAll(o.files)
-	for _, dir := range e.ExtraDirs {
-		if s.full() {
-			break
-		}
-		_ = filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
-			if err != nil {
-				return nil
-			}
-			if d.IsDir() && p != dir && strings.HasPrefix(d.Name(), ".") {
-				return filepath.SkipDir // .git and the like
-			}
-			if !d.IsDir() && strings.HasSuffix(p, ".md") {
-				s.scan(p)
-			}
-			return nil
-		})
-	}
-	if messages {
-		s.scanAll(o.days)
-	}
-	s.scanAll(o.moments)
-	return s.hits
 }
 
 // Search finds lines containing every word of the query (case-insensitive) in summaries, metadata, timelines, the
 // Markdown of the ExtraDirs and (when messages is set) the message archive; newest message days first. At most limit
 // hits. A line skip says yes to is passed over (not a hit, and not counted against limit).
 func (e *Engine) Search(query string, messages bool, limit int, skip ...func(line string) bool) []Hit {
-	return e.SearchFiltered(query, messages, limit, nil, skip...)
+	return e.search(query, messages, limit, false, nil, skip...)
 }
 
 // SearchRankedFiltered is SearchRanked with an optional path predicate; files for which skipPath returns true are
 // skipped before being read and never consume limit.
 func (e *Engine) SearchRankedFiltered(query string, messages bool, limit int, skipPath func(rel string) bool, skip ...func(line string) bool) []Hit {
+	return e.search(query, messages, limit, true, e.publicSearchSkip(skipPath), skip...)
+}
+
+func (e *Engine) search(query string, messages bool, limit int, ranked bool, skipPath func(string) bool, skip ...func(string) bool) []Hit {
 	s := e.newSearcher(query, limit, true)
 	if s == nil {
 		return nil
 	}
 	s.skip = skip
 	s.skipPath = skipPath
+	s.scanArchive(messages, ranked)
+	return s.hits
+}
+
+func (s *searcher) scanArchive(messages, ranked bool) {
+	e := s.e
 	o := e.searchFiles()
-	ordered := slices.Clone(o.files)
-	sort.SliceStable(ordered, func(i, j int) bool { return searchFileTier(ordered[i].rel) < searchFileTier(ordered[j].rel) })
+	ordered := o.files
+	if ranked {
+		ordered = slices.Clone(ordered)
+		sort.SliceStable(ordered, func(i, j int) bool { return searchFileTier(ordered[i].rel) < searchFileTier(ordered[j].rel) })
+	}
 	s.scanAll(ordered)
 	for _, dir := range e.ExtraDirs {
 		if s.full() {
@@ -333,10 +323,13 @@ func (e *Engine) SearchRankedFiltered(query string, messages bool, limit int, sk
 			if err != nil {
 				return nil
 			}
-			if d.IsDir() && p != dir && strings.HasPrefix(d.Name(), ".") {
+			if p != dir && strings.HasPrefix(d.Name(), ".") {
+				if !d.IsDir() {
+					return nil
+				}
 				return filepath.SkipDir
 			}
-			if !d.IsDir() && strings.HasSuffix(p, ".md") {
+			if !d.IsDir() && d.Type().IsRegular() && strings.HasSuffix(p, ".md") {
 				s.scan(p)
 			}
 			return nil
@@ -346,7 +339,6 @@ func (e *Engine) SearchRankedFiltered(query string, messages bool, limit int, sk
 		s.scanAll(o.days)
 	}
 	s.scanAll(o.moments)
-	return s.hits
 }
 
 // SearchRanked is Search ordered by distilled-knowledge tier (projects, topics, recordings, docs/meetings/events,
@@ -369,7 +361,13 @@ func (e *Engine) SearchKindFiltered(query, kind string, messages bool, limit int
 		return nil
 	}
 	s.skip = skip
-	s.skipPath = skipPath
+	s.skipPath = e.publicSearchSkip(skipPath)
+	s.scanKind(kind, messages)
+	return s.hits
+}
+
+func (s *searcher) scanKind(kind string, messages bool) {
+	e := s.e
 	list := e.List(kind, "")
 	if kind == KindRecording { // kb_list's order for recordings, newest first (List ranks them by the model's importance)
 		start := map[string]time.Time{}
@@ -396,7 +394,7 @@ func (e *Engine) SearchKindFiltered(query, kind string, messages bool, limit int
 		if !strings.HasPrefix(d.rel, kind+"/") {
 			continue
 		}
-		r := 2 * len(list) // a file of no listed entry (a doc without a title yet): last
+		r := 2 * len(list) // a file of no listed entry: last
 		if _, id, ok := entryOf(d.rel); ok {
 			if i, ok := rank[id]; ok {
 				r = i
@@ -414,7 +412,6 @@ func (e *Engine) SearchKindFiltered(query, kind string, messages bool, limit int
 		// Every day is a chat's: o.days are the files under a messages/ directory, which only chats have.
 		s.scanAll(o.days, func(d *dirEnt) bool { return strings.HasPrefix(d.rel, kind+"/") })
 	}
-	return s.hits
 }
 
 // SearchKind is Search within one kind of entry (projects, chats, people, docs, meetings, events, recordings): the
@@ -439,6 +436,8 @@ type searcher struct {
 	skipPath  func(rel string) bool    // archive-relative paths skipped before reading
 	// filter is the search index asked this query (search_index.go); nil without one, and every file is read.
 	filter *searchFilter
+	mode   int
+	ranked []relaxedHit
 }
 
 // newSearcher starts a search; nil when there is nothing to find. Files come through Find's cache (findCache.text): a
@@ -512,7 +511,7 @@ func (s *searcher) scanAll(l []*dirEnt, keep ...func(*dirEnt) bool) {
 	}
 }
 
-func (s *searcher) full() bool { return len(s.hits) >= s.limit }
+func (s *searcher) full() bool { return len(s.hits)+len(s.ranked) >= s.limit }
 
 // scan adds the lines of file p that match, until the limit.
 func (s *searcher) scan(p string) {
@@ -520,30 +519,34 @@ func (s *searcher) scan(p string) {
 		return
 	}
 	t, _, ok := s.e.searchText(p, s.gen, s.recording)
-	if !ok || !hasAll(t.lower, s.ws) {
+	if !ok || (s.mode == fallbackRelaxedOR && !hasAny(t.lower, s.ws)) || (s.mode != fallbackRelaxedOR && !hasAll(t.lower, s.ws)) {
 		return
 	}
 	rel, err := filepath.Rel(s.e.Store.Dir, p)
 	if err != nil || strings.HasPrefix(rel, "..") {
 		rel = p
 	}
+	if s.skipPath != nil && isUntitledDocStubContent(rel, t.raw) {
+		return
+	}
+	switch s.mode {
+	case fallbackProximity:
+		for _, snippet := range proximitySnippets(t, s.ws, s.skip, s.limit-len(s.hits)) {
+			s.hits = append(s.hits, Hit{Path: rel, Line: snippet})
+		}
+		return
+	case fallbackRelaxedOR:
+		s.collectRelaxed(t, rel, p)
+		return
+	}
 	for _, l := range strings.Split(t.raw, "\n") {
 		if s.full() {
 			return
 		}
-		if s.match(l) && !s.skipped(l) {
+		if s.match(l) && !lineSkipped(l, s.skip) {
 			s.hits = append(s.hits, Hit{Path: rel, Line: clip(strings.TrimSpace(l), 300)})
 		}
 	}
-}
-
-func (s *searcher) skipped(l string) bool {
-	for _, f := range s.skip {
-		if f(l) {
-			return true
-		}
-	}
-	return false
 }
 
 // clip cuts s to its first n runes plus an ellipsis (textfmt.Clip).
