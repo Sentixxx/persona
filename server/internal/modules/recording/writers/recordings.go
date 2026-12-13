@@ -115,10 +115,10 @@ func cleanUpload(u *RecordingUpload) error {
 
 // cleanUploadCalendar trims the calendar hint, dropping it when it says nothing.
 func cleanUploadCalendar(u *RecordingUpload) error {
-	c := u.Calendar
-	if c == nil {
+	if u.Calendar == nil {
 		return nil
 	}
+	c := *u.Calendar
 	c.Title, c.Location = strings.Join(strings.Fields(c.Title), " "), strings.Join(strings.Fields(c.Location), " ")
 	if len([]rune(c.Title)) > maxCalendarTitle || len([]rune(c.Location)) > maxCalendarTitle {
 		return badRecording("calendar title and location are at most %d characters", maxCalendarTitle)
@@ -126,7 +126,7 @@ func cleanUploadCalendar(u *RecordingUpload) error {
 	if len(c.Attendees) > maxCalendarAttendees {
 		return badRecording("at most %d calendar attendees", maxCalendarAttendees)
 	}
-	names := c.Attendees[:0]
+	var names []string
 	for _, n := range c.Attendees {
 		n = strings.Join(strings.Fields(n), " ")
 		if len([]rune(n)) > maxCalendarName {
@@ -139,6 +139,8 @@ func cleanUploadCalendar(u *RecordingUpload) error {
 	c.Attendees = names
 	if c.Title == "" && c.Location == "" && len(c.Attendees) == 0 {
 		u.Calendar = nil
+	} else {
+		u.Calendar = &c
 	}
 	return nil
 }
