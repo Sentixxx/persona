@@ -136,6 +136,7 @@ function SupervisionLine({ line, ...props }: LineProps & { line: Extract<ChatLin
   const { scope } = useChatContext();
   const [open, setOpen] = useExpanded(`${scope}supervision:${line.id}`);
   const ids = useMemo(() => lineItemIds(line), [line]);
+  const hasProgress = line.live && line.lines.some((child) => child.kind === "segment" && child.seg.answer?.text?.trim());
   useReveal(scope, ids, () => {
     if (open) return;
     setOpen(true);
@@ -145,7 +146,7 @@ function SupervisionLine({ line, ...props }: LineProps & { line: Extract<ChatLin
     <section className="flex min-w-0 flex-col gap-3" data-supervision={line.live ? "running" : "done"} data-background-round={line.source?.kind}>
       <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} className="touch-hit flex w-full min-w-0 items-center gap-1.5 rounded-control py-1 text-left text-[length:var(--chat-secondary)] whitespace-nowrap text-ink-3 hover:text-ink-2">
         <span className={cx("text-accent-ink", line.source ? "max-w-[60%] min-w-0 shrink-0 truncate" : "shrink-0")}>@{line.source ? sourceLabel(line.source) : t("chat-messages.source_supervision")} · </span>
-        <span className="min-w-0 truncate">{t(line.source ? (line.live ? "chat-lines.background_running" : "chat-lines.background_done") : line.live ? "chat-lines.supervision_running" : "chat-lines.supervision_done")}</span>
+        <span className="min-w-0 truncate">{t(hasProgress ? "chat-lines.background_progress" : line.source ? (line.live ? "chat-lines.background_running" : "chat-lines.background_done") : line.live ? "chat-lines.supervision_running" : "chat-lines.supervision_done")}</span>
         <Icon name="chevronRight" size={14} className="shrink-0" style={{ transform: open ? "rotate(90deg)" : undefined }} />
       </button>
       {open && <div className="flex min-w-0 flex-col gap-3 border-l-2 border-tool-rail pl-3" data-supervision-trace>

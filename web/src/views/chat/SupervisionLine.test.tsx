@@ -51,6 +51,15 @@ function draw(items: Item[], live = false, streaming?: string, expandFold: (f: I
 const toggle = () => host.querySelector<HTMLButtonElement>("[data-supervision] > button")!;
 
 describe("quiet supervision rendering", () => {
+  it("reports saved progress while the next segment is working, keeping the reply folded", () => {
+    draw([u], true);
+    expect(toggle().textContent).toContain("正在后台处理…");
+    draw([u, { ...answer, seq: 2 }, { id: "wake#0", seq: 3, role: "system", kind: "notice", wake: true, text: "Background task updated" }, { ...use, seq: 4 }], true);
+    expect(host.querySelectorAll("[data-supervision]")).toHaveLength(1);
+    expect(toggle().textContent).toContain("已有进展");
+    expect(host.textContent).not.toContain(answer.text);
+  });
+
   it("defaults to one gray line, keeping a later queued user input in the open", () => {
     draw([...initial, next]);
     expect(toggle().textContent).toBe("@督办巡检 · 已在后台处理");
