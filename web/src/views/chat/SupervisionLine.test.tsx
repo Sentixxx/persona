@@ -50,6 +50,14 @@ function draw(items: Item[], live = false, streaming?: string, expandFold: (f: I
 }
 const toggle = () => host.querySelector<HTMLButtonElement>("[data-supervision] > button")!;
 
+function expectInputWords() {
+  const words = host.querySelector("[data-supervision-input] [data-supervision-words]")?.textContent;
+  expect(words).toContain(input.split("\n")[0]);
+  expect(words).toContain("Original fictional input");
+  expect(words).not.toContain("<persona-supervision");
+  expect(words).not.toContain(input.split("\n")[2]);
+}
+
 describe("quiet supervision rendering", () => {
   it("reports saved progress while the next segment is working, keeping the reply folded", () => {
     draw([u], true);
@@ -74,7 +82,7 @@ describe("quiet supervision rendering", () => {
   it("expands the original input, thoughts, tool input/result and reply through the real renderer", async () => {
     draw(initial);
     act(() => toggle().click());
-    expect(host.querySelector("[data-supervision-input] pre")?.textContent).toBe(input);
+    expectInputWords();
     expect(host.querySelector("[data-answer]")?.textContent).toBe(answer.text);
     expect(host.querySelector('[data-action-row="supervision_finish"]')).toBeNull();
     await act(async () => host.querySelector<HTMLButtonElement>("[data-work-group] > button")!.click());
@@ -120,7 +128,7 @@ describe("quiet supervision rendering", () => {
     expect(expandFold).toHaveBeenCalledWith(f);
     expect(toggle().getAttribute("aria-expanded")).toBe("true");
     expect(host.querySelector('[data-action-row="Read"]')).not.toBeNull();
-    expect(host.querySelector("[data-supervision-input] pre")?.textContent).toBe(input);
+    expectInputWords();
   });
 
   it("promotes a user-visible round while its tool trace remains manually expandable", () => {

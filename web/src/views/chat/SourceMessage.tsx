@@ -1,5 +1,6 @@
 import { lazy, Suspense, useState } from "react";
 import { t } from "../../i18n";
+import { supervisionWords } from "../../lib/injected";
 import { isRelayContext, sourceLabel } from "../../lib/message-source";
 import { parseUserText } from "../../lib/turns";
 import type { UserMessage } from "../../lib/turns";
@@ -38,7 +39,8 @@ function RelayedSourceMessage({ msg, mid, sid, continued }: SourceProps & { cont
   const [measuredLong, setMeasuredLong] = useState(false);
   const full = useFullText(msg.injected ? undefined : msg.rawInput?.find((item) => item.kind === "text" && item.full_size), mid, sid);
   // a scheduled task's prompt stays out of the main conversation while background rounds fold (promptHidden)
-  const text = msg.injected ? (msg.promptHidden ? "" : msg.injected.detail) || msg.injected.line : full.text ? parseUserText(full.text).text : msg.text;
+  const words = msg.injected ? (msg.promptHidden ? "" : msg.injected.detail) || msg.injected.line : full.text ? parseUserText(full.text).text : msg.text;
+  const text = msg.injected?.state === "supervise" || msg.source?.kind === "supervision" ? supervisionWords(words) : words;
   const rawSupervision = msg.injected?.state === "supervise"
     ? (full.text ? parseUserText(full.text).text : msg.rawInput?.find((item) => item.kind === "text")?.text ?? msg.text)
     : null;

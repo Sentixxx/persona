@@ -451,7 +451,7 @@ function SupervisionCardView({ card, msg, mid }: { card: SupervisionCardData; ms
         <Icon name="todo" size={13} stroke={2} className="shrink-0" />
         <span className="truncate">{t("chat-messages.source_supervision")}</span>
         <span className="flex-1" />
-        <span className="source-cream-count">{t("chat-messages.sourcecard_supervision_count", { count: card.entries.length })}</span>
+        <span className="source-cream-count">{t("chat-messages.sourcecard_supervision_count", { count: card.count })}</span>
       </span>
       {card.entries.map((entry, idx) => (
         <SupervisionEntryRow key={`${entry.todoId ?? entry.title}-${idx}`} entry={entry} index={idx} msg={msg} mid={mid} />

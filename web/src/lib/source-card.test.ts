@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { supervisionWords } from "./injected";
 import { parseA2AMessage, parseNoticeMessage, parseRoutedCard, parseSourceCard, parseSupervisionMessage } from "./source-card";
 
 describe("parseSourceCard", () => {
@@ -121,6 +122,15 @@ describe("parseSourceCard", () => {
       "2. 任务「排查消息桥接断连」（todo_bridge2，signal=stuck）：卡住了，请现在处置；在 devbox session_id=worker-bridge",
       "   验收标准：未记录",
     ].join("\n");
+    const context = '<persona-context kind="message-source" title="">\n{"kind":"supervision","relay_id":"relay-example"}\n</persona-context>';
+    const wrapped = `${context}\n${raw}\n<persona-supervision-round />\n${context}`;
+    expect(parseSupervisionMessage(wrapped)).toEqual(parseSupervisionMessage(raw));
+    const words = supervisionWords(wrapped);
+    expect(words).toContain(raw.split("\n")[0]);
+    expect(words).toContain(raw.split("\n")[3]);
+    expect(words).not.toMatch(/persona-context|persona-supervision|relay-example/);
+    expect(words).not.toContain(raw.split("\n")[1]);
+    expect(supervisionWords('Words\n<persona-supervision level="info" />\nmore')).toBe("Words\nmore");
     expect(parseSupervisionMessage(raw)).toEqual({
       kind: "supervision",
       count: 2,

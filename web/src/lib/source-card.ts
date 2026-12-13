@@ -1,4 +1,5 @@
 import type { MessageSource } from "./types";
+import { supervisionWords } from "./injected";
 
 export interface RoutedCardData {
   kind: "routed_card";
@@ -401,7 +402,7 @@ function stripSessionSyntax(status: string): { clean: string; machine?: string; 
 }
 
 export function parseSupervisionMessage(raw: string): SupervisionCardData | null {
-  const lines = raw.trim().split(/\r?\n/);
+  const lines = supervisionWords(raw).split("\n");
   const header = SUPERVISE_HEADER.exec(lines[0]?.trim() ?? "");
   if (!header) return null;
 

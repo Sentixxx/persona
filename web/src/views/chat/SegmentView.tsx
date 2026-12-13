@@ -23,6 +23,7 @@ import { cx, EASE } from "../../ui/atoms";
 import { ChannelMark, OriginMark } from "../../ui/ChannelMark";
 import { openerFrom, type ExternalOrigin } from "../../lib/conversation-origins";
 import { Markdown } from "../../ui/Markdown";
+import { injectedOf, supervisionWords } from "../../lib/injected";
 import { CardConversation, CardItem } from "../../ui/AssistantCard";
 import { cardReply } from "../../lib/assistant-blocks";
 import { InjectedHint, LoopTick, MergedBubble, PeerMessage } from "./Messages";
@@ -650,9 +651,11 @@ function RawInjectedInput({ items, mid, sid }: { items: Item[]; mid: string; sid
 
 function RawInjectedText({ item, mid, sid }: { item: Item; mid: string; sid: string }) {
   const full = useFullText(item, mid, sid);
+  const supervision = injectedOf(item)?.state === "supervise";
+  const Tag = supervision ? "div" : "pre";
   return (
     <div data-items={item.id}>
-      <pre className="rounded-card bg-inset p-3 text-[length:var(--chat-secondary)] whitespace-pre-wrap text-ink-2 [overflow-wrap:anywhere]">{full.text}</pre>
+      <Tag data-supervision-words={supervision || undefined} className="rounded-card bg-inset p-3 text-[length:var(--chat-secondary)] whitespace-pre-wrap text-ink-2 [overflow-wrap:anywhere]">{supervision ? supervisionWords(full.text) : full.text}</Tag>
       {full.more}
     </div>
   );
