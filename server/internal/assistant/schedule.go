@@ -1801,6 +1801,11 @@ func weekdayText(ds []int) string {
 // knowledge base.
 func (s *Service) Run(ctx context.Context) {
 	s.running.Store(&ctx)
+	defer func() {
+		s.inbox.mu.Lock()
+		s.inbox.stopDeliveryWake()
+		s.inbox.mu.Unlock()
+	}()
 	// Everything below is the assistant's own work, not a request: it borrows from the background pool, so a stuck
 	// loop cannot take the connections requests need (#18578). s.running stays unmarked for the work requests start.
 	ctx = db.Background(ctx)

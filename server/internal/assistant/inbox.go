@@ -382,6 +382,7 @@ func (it *InboxItem) listed() InboxItem {
 			}
 		}
 		a.Pending, a.Wake, a.SentOf, a.Lost = nil, false, "", nil
+		a.TurnRetries, a.TurnRetryAfter = 0, time.Time{}
 		a.ProcessingTurn = ""
 		a.InterruptedByDisable = false
 		a.DeferredAt, a.WakeSlot = nil, false

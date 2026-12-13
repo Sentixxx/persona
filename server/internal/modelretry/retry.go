@@ -186,3 +186,45 @@ func Ceiling(base time.Duration, attempt int, limited bool) time.Duration {
 	}
 	return min(d, MaxDelay)
 }
+
+var localNetworkFailureWords = []string{
+	"no such host",
+	"enotfound",
+	"eai_noname",
+	"eai_nodata",
+	"eai_fail",
+	"nodename nor servname",
+	"name or service not known",
+	"no such host is known",
+	"could not resolve host",
+	"failed to lookup address information",
+	"dns lookup failed",
+	"dns resolution failed",
+	"dns error",
+	"nxdomain",
+	"dns 解析失败", // i18n-ignore: matches localized gateway DNS error
+	"域名解析失败",   // i18n-ignore: matches localized gateway DNS error
+	"network is unreachable",
+	"network unreachable",
+	"enetunreach",
+	"network is down",
+	"enetdown",
+	"no route to host",
+	"ehostunreach",
+	"host is down",
+	"ehostdown",
+	"failedtoopensocket",
+	"econnrefused",
+	"connection refused",
+	"proxyconnect",
+	"unable to connect to proxy",
+	"failed to connect to proxy",
+	"proxy connection refused",
+}
+
+func LocalNetworkFailure(text string) bool {
+	if Permanent(text) || RateLimited(text) || upstreamFailure(text) {
+		return false
+	}
+	return containsMarker(text, localNetworkFailureWords)
+}

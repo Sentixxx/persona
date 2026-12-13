@@ -270,6 +270,7 @@ const (
 	NoteHandback     = "inbox/handling/handback"
 	NoteRejected     = "inbox/handling/rejected"
 	NoteInstructed   = "inbox/handling/instructed"
+	NoteContinue     = "inbox/handling/continue"
 	NoteClosed       = "inbox/handling/closed"
 	NoteSelfReplied  = "inbox/handling/self_replied"
 	NoteSelfRead     = "inbox/handling/self_read"

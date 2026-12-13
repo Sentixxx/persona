@@ -371,6 +371,7 @@ func (s *Service) actOnSuggestion(ctx context.Context, id string, in suggestionR
 	if it.Agent == nil { // an old draft's item, or a first instruction: its conversation's bookkeeping starts here
 		it.Agent = &InboxAgent{State: AgentSkipped}
 	}
+	clearTurnRetry(it.Agent)
 	now := time.Now()
 	l := b.userLang()
 	edited := g != nil && text != g.Text

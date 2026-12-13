@@ -4,6 +4,8 @@
   "never": "Kept for you by your Never AI twin rule",
   "timeout": "Timed out without a suggestion",
   "no_draft": "Finished without a suggestion",
+  "turn_interrupted": "Interrupted before finishing, even after retrying",
+  "turn_failed": "Stopped by a model or runtime error before finishing",
   "start_failed": "Could not start, so it was not handled",
   "start_gave_up": "Could not start after retrying",
   "launcher_incompatible": "The configured launcher can’t run AI twin runs. Choose a compatible launcher in Settings › Model configuration › AI twin runs.",

@@ -108,8 +108,10 @@ type InboxAgent struct {
 	DraftedAt     *time.Time `json:"drafted_at,omitempty"`
 	// Attempts is how many starts were made; RetryAfter keeps a queued agent whose last start's result was unknown
 	// out of the next rounds until the backoff passed.
-	Attempts   int        `json:"attempts,omitempty"`
-	RetryAfter *time.Time `json:"retry_after,omitempty"`
+	Attempts       int        `json:"attempts,omitempty"`
+	RetryAfter     *time.Time `json:"retry_after,omitempty"`
+	TurnRetries    int        `json:"turn_retries,omitempty"`
+	TurnRetryAfter time.Time  `json:"turn_retry_after,omitzero"`
 
 	// The processing conversation's bookkeeping (inbox_handle.go), persisted, not listed: what waits to be told it
 	// (sent with the next delivery, or carried by the first message of a new one), whether that asks it to work
@@ -184,6 +186,17 @@ func (a *InboxAgent) startDue(now time.Time) bool {
 
 func (a *InboxAgent) hasRetryNote() bool {
 	return slices.ContainsFunc(a.Pending, func(n inboxNote) bool { return n.Retry })
+}
+
+func (agent *InboxAgent) hasReadyPending() bool {
+	return slices.ContainsFunc(agent.Pending, func(note inboxNote) bool { return !note.Deferred })
+}
+
+func inboxIdleTurnReady(it *InboxItem, reason string) bool {
+	keepSuggestion := it.Suggestion != nil && reason == inboxNoDraft
+	return !it.Agent.Wake && !slices.ContainsFunc(it.Agent.Pending, func(note inboxNote) bool {
+		return !note.Deferred && (!keepSuggestion || note.Name != prompts.NoteNewMessages)
+	})
 }
 
 // handInbox is one pass of the AI twin's work (docs/assistant/inbox.md"AI twin"): look again at waiting matters whose
@@ -290,12 +303,14 @@ func (s *Service) handPass(ctx context.Context) {
 	s.superviseInbox(ctx, items, linked) // a supervised task's supervisor hears of its new messages (supervise_inbox.go)
 	s.deliverPending(ctx)
 	s.startInboxAgents(ctx, cfg)
+	s.syncInboxDeliveryWake(now)
 }
 
 // releaseInboxAgents returns unfinished twin work to the user even while promotion and starts are disabled.
 func (s *Service) releaseInboxAgents(ctx context.Context) {
 	b := &s.inbox
 	b.mu.Lock()
+	b.stopDeliveryWake()
 	var changed []*inboxWrite
 	now := time.Now()
 	for _, it := range b.items {
@@ -328,6 +343,7 @@ func (b *inboxBook) releaseInboxAgent(it *InboxItem, state, reason string, now t
 	if a := it.Agent; a != nil {
 		a.InterruptedByDisable = byDisable && active
 		a.Pending, a.Wake, a.Back, a.RetryAfter = nil, false, "", nil
+		clearTurnRetry(a)
 		a.DeferredAt, a.WakeSlot = nil, false
 	}
 	b.settle(w)
@@ -784,6 +800,7 @@ func (s *Service) sweepInboxAgents(ctx context.Context, cfg InboxAgentConfig, no
 		b.mu.Unlock()
 		reason := ""
 		returnToWaiting := false
+		idleReason := ""
 		switch {
 		case state == HandlingAgent:
 			if link != nil {
@@ -821,20 +838,32 @@ func (s *Service) sweepInboxAgents(ctx context.Context, cfg InboxAgentConfig, no
 		case a.StartedAt != nil && now.Sub(*a.StartedAt) > agentTimeout(cfg):
 			reason = i18n.T(s.lang(ctx), "assistant-inbox_agent.timeout")
 			returnToWaiting = a.Back == HandlingWaiting
-		case a.StartedAt != nil && now.Sub(*a.StartedAt) > time.Minute:
-			if sess, ok := s.session(ctx, a.MachineID, a.SessionID); ok && sess.Status != proto.StatusWorking {
-				reason = i18n.T(s.lang(ctx), "assistant-inbox_agent.no_draft")
-				returnToWaiting = a.Back == HandlingWaiting
+		case !a.Wake && a.StartedAt != nil && now.Sub(*a.StartedAt) > time.Minute:
+			sess, ok := s.session(ctx, a.MachineID, a.SessionID)
+			if !ok || sess.Status == proto.StatusWorking || sess.Status == proto.StatusBlocked || sess.Status == proto.StatusUnknown ||
+				sess.Status == proto.StatusOffline || sess.Starting || sess.State == proto.StateWorking || sess.State == proto.StateNeedsYou ||
+				sess.State == proto.StateUnknown || sess.PendingInteractions > 0 || sess.BackgroundWorking || len(sess.Queued) > 0 || sess.Compaction.Running() {
+				continue
 			}
+			idleReason = inboxLookingReason(sess)
+			reason, returnToWaiting = i18n.T(s.lang(ctx), idleReason), a.Back == HandlingWaiting
 		}
 		if reason == "" {
 			continue
 		}
 		b.mu.Lock()
 		// A wake queued during the session read can keep the same session and handling state; only settle the turn we read.
-		if it.Agent != nil && it.Agent.SessionID == a.SessionID && (it.Handling == nil || it.Handling.State == state) &&
-			a.Back == it.Agent.Back && sameTime(a.StartedAt, it.Agent.StartedAt) && !inboxDeferredAgentStop(it) {
+		if it.open() && !it.VisibilityExcluded && it.Agent != nil && !it.Agent.savingRetry &&
+			it.Agent.MachineID == a.MachineID && it.Agent.SessionID == a.SessionID && (it.Handling == nil || it.Handling.State == state) &&
+			a.Back == it.Agent.Back && sameTime(a.StartedAt, it.Agent.StartedAt) && !inboxDeferredAgentStop(it) &&
+			(idleReason == "" || a.told == it.Agent.told && inboxIdleTurnReady(it, idleReason)) {
 			w := beginWrite(it)
+			if idleReason == inboxTurnInterrupted && b.retryInterruptedTurn(it, now) {
+				b.settle(w)
+				changed = append(changed, w)
+				b.mu.Unlock()
+				continue
+			}
 			if it.Suggestion != nil { // new messages left its suggestion standing: it still holds
 				b.setHandling(it, HandlingDone, "", now)
 			} else if returnToWaiting && it.Agent.Back == HandlingWaiting {

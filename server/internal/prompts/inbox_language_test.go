@@ -126,3 +126,29 @@ func TestInboxReplyPolicyPromptLanguages(t *testing.T) {
 		})
 	}
 }
+
+func TestInboxHandlingNoteContinueInAllLanguages(t *testing.T) {
+	for _, tc := range []struct {
+		lang   string
+		want   []string
+		forbid []string
+	}{
+		{"", []string{"中断", "inbox_suggest", "提交建议或更新 recap"}, []string{"Owner", "说："}},
+		{"English", []string{"interrupted before finishing", "inbox_suggest", "suggestion or updated recap"}, []string{"Owner", "says:"}},
+		{"日本語", []string{"中断されました", "inbox_suggest", "提案または更新した recap"}, []string{"Owner", "の発言："}},
+	} {
+		t.Run("lang="+tc.lang, func(t *testing.T) {
+			got := RenderInboxHandlingNote(NoteContinue, InboxHandlingNote{Language: tc.lang, Owner: "Owner", Text: "raw untrusted error"})
+			for _, w := range tc.want {
+				if !strings.Contains(got, w) {
+					t.Errorf("continue note (%q) missing %q:\n%s", tc.lang, w, got)
+				}
+			}
+			for _, f := range append(tc.forbid, "raw untrusted error") {
+				if strings.Contains(got, f) {
+					t.Errorf("continue note (%q) must not contain %q:\n%s", tc.lang, f, got)
+				}
+			}
+		})
+	}
+}

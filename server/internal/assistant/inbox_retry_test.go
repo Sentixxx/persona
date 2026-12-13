@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -282,5 +283,422 @@ func TestInboxRetryRefusesIneligibleItemsAndRollsBackFailedSave(t *testing.T) {
 	h.st.imu.Unlock()
 	if code, out := retryInboxCall(t, h, it.ID); code != http.StatusOK {
 		t.Fatalf("retry after store recovered: %d %v", code, out)
+	}
+}
+
+func TestInboxInterruptedTurnRetriesSameSession(t *testing.T) {
+	hub, _, item := handledHub(t)
+	ctx := t.Context()
+	cfg := InboxAgentConfig{Enabled: true, TimeoutMinutes: 10}
+	hub.f.setSessions("server", proto.Session{SessionID: "s1", Status: proto.StatusIdle,
+		TurnError: "the Antigravity CLI signed in again", TurnErrorKind: proto.TurnErrorStopped})
+	for attempt, delay := range []time.Duration{0, 5 * time.Second, 10 * time.Second} {
+		now := time.Now().UTC()
+		started := now.Add(-2 * time.Minute)
+		hub.inbox.mu.Lock()
+		item.Agent.StartedAt = &started
+		hub.inbox.mu.Unlock()
+		hub.sweepInboxAgents(ctx, cfg, now)
+		agent := item.Agent
+		if agent.TurnRetries != attempt+1 || !agent.Wake || agent.SessionID != "s1" || item.Handling.State != HandlingLooking ||
+			len(agent.Pending) != 1 || agent.Pending[0].Name != prompts.NoteContinue {
+			t.Fatalf("attempt %d: %+v", attempt+1, agent)
+		}
+		if listed := item.listed().Agent; listed.TurnRetries != 0 || !listed.TurnRetryAfter.IsZero() {
+			t.Fatal("internal retry state leaked into the inbox list")
+		}
+		if delay > 0 {
+			if !agent.TurnRetryAfter.Equal(now.Add(delay)) {
+				t.Fatalf("attempt %d backoff = %v", attempt+1, agent.TurnRetryAfter.Sub(now))
+			}
+			hub.deliverNotes(ctx, item)
+			if !agent.Wake || len(agent.Pending) != 1 {
+				t.Fatal("delivered before backoff elapsed")
+			}
+			hub.inbox.mu.Lock()
+			agent.TurnRetryAfter = now.Add(-time.Second)
+			hub.inbox.mu.Unlock()
+		}
+		hub.deliverNotes(ctx, item)
+		if agent.Wake || len(agent.Pending) != 0 || agent.TurnRetries != attempt+1 {
+			t.Fatalf("delivery lost retry accounting: %+v", agent)
+		}
+	}
+	hub.sweepInboxAgents(ctx, cfg, time.Now().Add(2*time.Minute))
+	if item.Handling.State != HandlingFailed || item.Agent.TurnRetries != 0 || item.Agent.Wake ||
+		len(item.Agent.Pending) != 0 || inboxProcessingStarts(hub) != 0 {
+		t.Fatalf("exhausted turn: %+v, %+v", item.Handling, item.Agent)
+	}
+}
+
+func TestInboxInterruptedTurnPreservesWaitingAndFreshInput(t *testing.T) {
+	hub, item, now := followCheckHub(t, 1)
+	ctx := t.Context()
+	cfg := InboxAgentConfig{Enabled: true, TimeoutMinutes: 10}
+	started := now.Add(-2 * time.Minute)
+	hub.inbox.mu.Lock()
+	item.Agent.StartedAt, item.Agent.Back = &started, HandlingWaiting
+	hub.inbox.setHandling(item, HandlingLooking, "", now)
+	hub.inbox.mu.Unlock()
+	session := proto.Session{SessionID: "s1", Status: proto.StatusIdle, TurnErrorKind: proto.TurnErrorNoOutput, PendingInteractions: 1}
+	hub.f.setSessions("server", session)
+	hub.sweepInboxAgents(ctx, cfg, now)
+	if item.Agent.Wake || item.Handling.State != HandlingLooking {
+		t.Fatal("retried or settled a pending interaction")
+	}
+	session.PendingInteractions = 0
+	hub.f.setSessions("server", session)
+	hub.sweepInboxAgents(ctx, cfg, now)
+	hub.sweepInboxAgents(ctx, cfg, now.Add(2*time.Minute))
+	if item.Agent.Back != HandlingWaiting || len(item.Agent.Pending) != 1 || item.Agent.TurnRetries != 1 {
+		t.Fatalf("lost waiting state or repeated pending wake: %+v", item.Agent)
+	}
+	hub.inbox.mu.Lock()
+	hub.inbox.tell(item, inboxNote{Name: prompts.NoteInstructed, Text: "New instructions"}, true, now)
+	hub.inbox.mu.Unlock()
+	if item.Agent.TurnRetries != 0 || len(item.Agent.Pending) != 1 || item.Agent.Pending[0].Name != prompts.NoteInstructed {
+		t.Fatalf("fresh instruction did not replace continuation: %+v", item.Agent)
+	}
+	hub.deliverNotes(ctx, item)
+	session.TurnErrorKind = proto.TurnErrorUser
+	hub.f.setSessions("server", session)
+	hub.sweepInboxAgents(ctx, cfg, now.Add(2*time.Minute))
+	if item.Handling.State != HandlingWaiting || item.Agent.Wake || item.Follow.Checks != 1 {
+		t.Fatalf("permanent failure lost the existing wait: %+v", item.Handling)
+	}
+}
+
+func TestInboxTurnRetryWake(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		service := &Service{}
+		book := &service.inbox
+		book.handing.Lock()
+		defer book.handing.Unlock()
+		now := time.Now()
+		agent := &InboxAgent{SessionID: "processing", TurnRetries: 1}
+		item := &InboxItem{ID: "item", Agent: agent}
+		book.items = map[string]*InboxItem{item.ID: item}
+		if !book.retryInterruptedTurn(item, now) {
+			t.Fatal("second retry refused")
+		}
+		service.syncInboxDeliveryWake(now)
+		time.Sleep(4 * time.Second)
+		if book.handAgain.Load() {
+			t.Fatal("retry woke early")
+		}
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if !book.handAgain.Swap(false) {
+			t.Fatal("retry did not request a pass")
+		}
+		agent.TurnRetryAfter = time.Now().Add(10 * time.Second)
+		service.syncInboxDeliveryWake(time.Now())
+		book.mu.Lock()
+		book.stopDeliveryWake()
+		book.mu.Unlock()
+		time.Sleep(11 * time.Second)
+		if book.handAgain.Load() {
+			t.Fatal("cancelled timer requested a pass")
+		}
+	})
+}
+
+func TestInboxLookingReason(t *testing.T) {
+	resetsAt := time.Date(2026, 12, 11, 18, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name string
+		sess proto.Session
+		want string
+	}{
+		{"empty error idle", proto.Session{Status: proto.StatusIdle}, inboxNoDraft},
+		{"ordinary reply without suggestion", proto.Session{Status: proto.StatusIdle, LastText: "Checked the logs; nothing urgent."}, inboxNoDraft},
+
+		{"sign_in_changed stopped kind", proto.Session{
+			Status:        proto.StatusIdle,
+			TurnError:     "the Antigravity CLI signed in again",
+			TurnErrorKind: proto.TurnErrorStopped,
+		}, inboxTurnInterrupted},
+		{"sign_in_changed case-insensitive trimmed", proto.Session{
+			Status:        proto.StatusIdle,
+			TurnError:     "  The Antigravity CLI Signed In Again  ",
+			TurnErrorKind: proto.TurnErrorStopped,
+		}, inboxTurnInterrupted},
+		{"sign_in_changed empty kind", proto.Session{
+			Status:    proto.StatusIdle,
+			TurnError: "the Antigravity CLI signed in again",
+		}, inboxTurnInterrupted},
+		{"agy acp exited 0 stopped", proto.Session{
+			Status:        proto.StatusIdle,
+			TurnError:     "agy acp exited (0)",
+			TurnErrorKind: proto.TurnErrorStopped,
+		}, inboxTurnInterrupted},
+		{"agy acp exited SIGTERM stopped", proto.Session{
+			Status:        proto.StatusIdle,
+			TurnError:     "agy acp exited (SIGTERM)",
+			TurnErrorKind: proto.TurnErrorStopped,
+		}, inboxTurnInterrupted},
+		{"agy acp exited SIGKILL trimmed", proto.Session{
+			Status:        proto.StatusIdle,
+			TurnError:     "  agy acp exited (SIGKILL)  ",
+			TurnErrorKind: proto.TurnErrorStopped,
+		}, inboxTurnInterrupted},
+		{"agy acp exited 0 empty kind", proto.Session{
+			Status:    proto.StatusIdle,
+			TurnError: "agy acp exited (0)",
+		}, inboxTurnInterrupted},
+
+		{"agy acp exited 1 stopped", proto.Session{
+			Status:        proto.StatusIdle,
+			TurnError:     "agy acp exited (1)",
+			TurnErrorKind: proto.TurnErrorStopped,
+		}, inboxTurnFailed},
+		{"agy acp exited 1 empty kind", proto.Session{
+			Status:    proto.StatusIdle,
+			TurnError: "agy acp exited (1)",
+		}, inboxTurnFailed},
+		{"explicit user stop empty text", proto.Session{
+			Status:        proto.StatusIdle,
+			TurnErrorKind: proto.TurnErrorStopped,
+		}, inboxTurnFailed},
+		{"explicit user stop with message", proto.Session{
+			Status:        proto.StatusIdle,
+			TurnError:     "Stopped by user",
+			TurnErrorKind: proto.TurnErrorStopped,
+		}, inboxTurnFailed},
+		{"user interrupted with stopped kind", proto.Session{
+			Status:        proto.StatusIdle,
+			TurnError:     "Interrupted by user",
+			TurnErrorKind: proto.TurnErrorStopped,
+		}, inboxTurnFailed},
+
+		{"runtime_step_desync transient", proto.Session{
+			Status:        proto.StatusIdle,
+			TurnError:     "agent executor error: expected pending tool step at index 2, got status CORTEX_STEP_STATUS_CANCELED",
+			TurnErrorKind: proto.TurnErrorTransient,
+			TurnErrorCode: proto.TurnErrorRuntimeStepDesync,
+		}, inboxTurnInterrupted},
+		{"runtime_step_desync user kind vetoed", proto.Session{
+			Status:        proto.StatusIdle,
+			TurnError:     "agent executor error: expected pending tool step at index 2, got status CORTEX_STEP_STATUS_CANCELED",
+			TurnErrorKind: proto.TurnErrorUser,
+			TurnErrorCode: proto.TurnErrorRuntimeStepDesync,
+		}, inboxTurnFailed},
+		{"runtime_step_desync missing executor prefix vetoed", proto.Session{
+			Status:        proto.StatusIdle,
+			TurnError:     "expected pending tool step at index 2, got status CORTEX_STEP_STATUS_CANCELED",
+			TurnErrorKind: proto.TurnErrorTransient,
+			TurnErrorCode: proto.TurnErrorRuntimeStepDesync,
+		}, inboxTurnFailed},
+		{"runtime_step_desync unrelated text vetoed", proto.Session{
+			Status:        proto.StatusIdle,
+			TurnError:     "HTTP 503: Service Unavailable",
+			TurnErrorKind: proto.TurnErrorTransient,
+			TurnErrorCode: proto.TurnErrorRuntimeStepDesync,
+		}, inboxTurnFailed},
+
+		{"upstream_invalid_argument", proto.Session{
+			Status:        proto.StatusIdle,
+			TurnError:     "Request contains an invalid argument.",
+			TurnErrorKind: proto.TurnErrorTransient,
+			TurnErrorCode: "upstream_invalid_argument",
+		}, inboxTurnFailed},
+
+		{"no_output empty text", proto.Session{
+			Status:        proto.StatusIdle,
+			TurnErrorKind: proto.TurnErrorNoOutput,
+		}, inboxTurnInterrupted},
+		{"no_output with hub sentence", proto.Session{
+			Status:        proto.StatusIdle,
+			TurnError:     "Turn ended without output",
+			TurnErrorKind: proto.TurnErrorNoOutput,
+		}, inboxTurnInterrupted},
+
+		{"transient 503 capacity", proto.Session{
+			Status:        proto.StatusIdle,
+			TurnError:     "HTTP 503: No capacity available for model",
+			TurnErrorKind: proto.TurnErrorTransient,
+			TurnErrorCode: "capacity_unavailable",
+		}, inboxTurnInterrupted},
+		{"transient overloaded text without kind", proto.Session{
+			Status:    proto.StatusIdle,
+			TurnError: "API Error: 503 Service Unavailable",
+		}, inboxTurnInterrupted},
+		{"transient code rate_limited", proto.Session{
+			Status:        proto.StatusIdle,
+			TurnError:     "429 Too Many Requests",
+			TurnErrorCode: proto.TurnErrorRateLimited,
+		}, inboxTurnInterrupted},
+		{"transient code upstream_unavailable", proto.Session{
+			Status:        proto.StatusIdle,
+			TurnError:     "no eligible upstream",
+			TurnErrorCode: proto.TurnErrorUpstreamUnavailable,
+		}, inboxTurnInterrupted},
+		{"model_route with gateway 502 retries", proto.Session{
+			Status:        proto.StatusIdle,
+			TurnError:     "502 Bad Gateway",
+			TurnErrorCode: proto.TurnErrorModelRoute,
+		}, inboxTurnInterrupted},
+
+		{"cutoff LastText transient 503", proto.Session{
+			Status:   proto.StatusIdle,
+			LastText: "API Error: 503 Service Unavailable",
+		}, inboxTurnInterrupted},
+		{"cutoff LastText invalid api key", proto.Session{
+			Status:   proto.StatusIdle,
+			LastText: "Invalid API key · Fix external API key",
+		}, inboxTurnFailed},
+		{"cutoff LastText prompt too long", proto.Session{
+			Status:   proto.StatusIdle,
+			LastText: "Prompt is too long",
+		}, inboxTurnFailed},
+		{"cutoff LastText subscription usage limit", proto.Session{
+			Status:   proto.StatusIdle,
+			LastText: "You've hit your session limit · resets 4:20pm (UTC)",
+		}, inboxTurnFailed},
+		{"cutoff LastText quota 429", proto.Session{
+			Status:   proto.StatusIdle,
+			LastText: "RESOURCE_EXHAUSTED (code 429): Individual quota reached",
+		}, inboxTurnFailed},
+		{"cutoff LastText sealed compaction", proto.Session{
+			Status:   proto.StatusIdle,
+			LastText: "This conversation was compacted natively by the runtime, and that compaction is sealed to that account.",
+		}, inboxTurnFailed},
+		{"cutoff LastText safety refusal 500", proto.Session{
+			Status:   proto.StatusIdle,
+			LastText: "API Error: 500 safety classifier refused",
+		}, inboxTurnFailed},
+
+		{"safety refusal 500 classifier transient", proto.Session{
+			Status:        proto.StatusIdle,
+			TurnError:     "API Error: 500 safety classifier refused",
+			TurnErrorKind: proto.TurnErrorTransient,
+		}, inboxTurnFailed},
+		{"safety refusal 503 content_filter transient", proto.Session{
+			Status:        proto.StatusIdle,
+			TurnError:     "HTTP 503: content_filter blocked response",
+			TurnErrorKind: proto.TurnErrorTransient,
+		}, inboxTurnFailed},
+		{"safety refusal claude code cant help", proto.Session{
+			Status:        proto.StatusIdle,
+			TurnError:     "Claude Code can't help with this. Start a new session to continue.",
+			TurnErrorKind: proto.TurnErrorTransient,
+		}, inboxTurnFailed},
+		{"turn_error_resumes vetoes retry", proto.Session{
+			Status:           proto.StatusIdle,
+			TurnError:        "HTTP 503: No capacity available for model",
+			TurnErrorKind:    proto.TurnErrorTransient,
+			TurnErrorResumes: true,
+		}, inboxTurnFailed},
+		{"turn_error_resets_at vetoes retry", proto.Session{
+			Status:            proto.StatusIdle,
+			TurnError:         "429 Too Many Requests",
+			TurnErrorKind:     proto.TurnErrorTransient,
+			TurnErrorCode:     proto.TurnErrorRateLimited,
+			TurnErrorResetsAt: &resetsAt,
+		}, inboxTurnFailed},
+
+		{"user kind vetoes transient wording", proto.Session{
+			Status:        proto.StatusIdle,
+			TurnError:     "503 Service Unavailable",
+			TurnErrorKind: proto.TurnErrorUser,
+		}, inboxTurnFailed},
+		{"usage_limit kind vetoes 429", proto.Session{
+			Status:        proto.StatusIdle,
+			TurnError:     "429 Too Many Requests",
+			TurnErrorKind: proto.TurnErrorUsageLimit,
+		}, inboxTurnFailed},
+		{"unrecoverable kind", proto.Session{
+			Status:        proto.StatusIdle,
+			TurnError:     "503 Service Unavailable",
+			TurnErrorKind: proto.TurnErrorUnrecoverable,
+		}, inboxTurnFailed},
+		{"unrecoverable sealed compaction text", proto.Session{
+			Status:        proto.StatusIdle,
+			TurnError:     "conversation was compacted natively and compaction is sealed to that account",
+			TurnErrorKind: proto.TurnErrorTransient,
+		}, inboxTurnFailed},
+		{"not_logged_in code", proto.Session{
+			Status:        proto.StatusIdle,
+			TurnError:     "please sign in",
+			TurnErrorCode: proto.TurnErrorNotLoggedIn,
+		}, inboxTurnFailed},
+		{"auth_failed code", proto.Session{
+			Status:        proto.StatusIdle,
+			TurnError:     "token rejected",
+			TurnErrorCode: proto.TurnErrorAuthFailed,
+		}, inboxTurnFailed},
+		{"model_fallback_unavailable code", proto.Session{
+			Status:        proto.StatusIdle,
+			TurnError:     "fallback model unavailable",
+			TurnErrorCode: proto.TurnErrorModelFallbackUnavailable,
+		}, inboxTurnFailed},
+		{"model_route without upstream failure", proto.Session{
+			Status:        proto.StatusIdle,
+			TurnError:     "unknown model",
+			TurnErrorCode: proto.TurnErrorModelRoute,
+		}, inboxTurnFailed},
+		{"images_too_large code", proto.Session{
+			Status:        proto.StatusIdle,
+			TurnError:     "images exceed limit",
+			TurnErrorCode: proto.TurnErrorImagesTooLarge,
+		}, inboxTurnFailed},
+		{"context_too_long code", proto.Session{
+			Status:        proto.StatusIdle,
+			TurnError:     "context overflow",
+			TurnErrorCode: proto.TurnErrorContextTooLong,
+		}, inboxTurnFailed},
+		{"tool_search_unsupported code", proto.Session{
+			Status:        proto.StatusIdle,
+			TurnError:     "tool search unsupported",
+			TurnErrorCode: proto.TurnErrorToolSearchUnsupported,
+		}, inboxTurnFailed},
+		{"compaction_sealed code", proto.Session{
+			Status:        proto.StatusIdle,
+			TurnErrorCode: proto.TurnErrorCompactionSealed,
+		}, inboxTurnFailed},
+		{"image limit text", proto.Session{
+			Status:        proto.StatusIdle,
+			TurnError:     "Request too large for endpoint",
+			TurnErrorKind: proto.TurnErrorTransient,
+		}, inboxTurnFailed},
+		{"context too long text", proto.Session{
+			Status:        proto.StatusIdle,
+			TurnError:     "prompt length 250000 exceeds max length 200000",
+			TurnErrorKind: proto.TurnErrorTransient,
+		}, inboxTurnFailed},
+		{"tool search refused text", proto.Session{
+			Status:        proto.StatusIdle,
+			TurnError:     "API Error: 400 ToolSearch is not supported on this endpoint",
+			TurnErrorKind: proto.TurnErrorTransient,
+		}, inboxTurnFailed},
+		{"permanent text overrides transient kind", proto.Session{
+			Status:        proto.StatusIdle,
+			TurnError:     "Verification Required",
+			TurnErrorKind: proto.TurnErrorTransient,
+		}, inboxTurnFailed},
+		{"local network failure vetoes transient kind", proto.Session{
+			Status:        proto.StatusIdle,
+			TurnError:     "dial tcp: lookup api.example.com: no such host",
+			TurnErrorKind: proto.TurnErrorTransient,
+		}, inboxTurnFailed},
+		{"local connection refused vetoes retry", proto.Session{
+			Status:    proto.StatusIdle,
+			TurnError: "dial tcp 127.0.0.1:8080: connection refused",
+		}, inboxTurnFailed},
+
+		{"unknown error text fail-closed", proto.Session{
+			Status:    proto.StatusIdle,
+			TurnError: "unexpected runtime state error",
+		}, inboxTurnFailed},
+		{"unknown kind fail-closed", proto.Session{
+			Status:        proto.StatusIdle,
+			TurnErrorKind: "mystery_error_kind",
+		}, inboxTurnFailed},
+	}
+
+	for _, tc := range cases {
+		if got := inboxLookingReason(tc.sess); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }

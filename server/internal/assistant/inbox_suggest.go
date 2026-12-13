@@ -572,6 +572,9 @@ func (s *Service) suggestFrom(ctx context.Context, sessionID string, in suggestI
 		handed = handoffCardOf(it, g, in.Outcome)
 	}
 suggestionKept:
+	if from == nil {
+		clearTurnRetry(it.Agent)
+	}
 	if in.Follow != nil && it.open() {
 		if g := legacySuggestion(it); g != nil {
 			it.SuggestSeq = max(it.SuggestSeq, 1)

@@ -63,6 +63,9 @@ func (b *inboxBook) tell(it *InboxItem, n inboxNote, wake bool, now time.Time) {
 	if a == nil {
 		return
 	}
+	if wake && n.Name != prompts.NoteContinue {
+		clearTurnRetry(a)
+	}
 	a.queueNote(n)
 	if !wake {
 		return
@@ -113,6 +116,7 @@ func (b *inboxBook) admitInboxSourceWake(it *InboxItem, now time.Time) {
 	if a == nil {
 		return
 	}
+	clearTurnRetry(a)
 	for i := range a.Pending {
 		if !a.Pending[i].Deferred {
 			continue
@@ -237,6 +241,9 @@ func (b *inboxBook) setHandling(it *InboxItem, state, errText string, now time.T
 		return
 	}
 	a.InterruptedByDisable = false // a newer handling state supersedes the off-transition interruption
+	if state != HandlingLooking {
+		clearTurnRetry(a)
+	}
 	if state != HandlingAgent {
 		a.WakeSlot = false
 	}
@@ -437,10 +444,12 @@ func (s *Service) deliverNotes(ctx context.Context, it *InboxItem) {
 	}
 	a := it.Agent
 	if a == nil || a.SessionID == "" || len(a.Pending) == 0 || a.savingRetry ||
+		time.Now().Before(a.TurnRetryAfter) ||
 		it.Handling != nil && it.Handling.State == HandlingAgent && a.hasRetryNote() {
 		b.mu.Unlock()
 		return
 	}
+	a.TurnRetryAfter = time.Time{}
 	machine, sid, wake := a.MachineID, a.SessionID, a.Wake
 	pending := append([]inboxNote(nil), a.Pending...)
 	base := a.told - len(pending)
@@ -510,6 +519,7 @@ func (s *Service) deliverNotes(ctx context.Context, it *InboxItem) {
 		case gone:
 			held := a.DeferredAt != nil
 			queueRecovery = wake || held
+			clearTurnRetry(a)
 			a.Lost = append(a.Lost, sid)
 			a.MachineID, a.SessionID = "", ""
 			if queueRecovery {
