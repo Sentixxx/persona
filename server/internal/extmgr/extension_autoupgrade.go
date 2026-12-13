@@ -185,29 +185,37 @@ func (u *extensionUpgrades) check(ctx context.Context) {
 	if h.marketStore() == nil || !h.extensions.reg.HasStore() || h.marketsLoad(ctx) != nil {
 		return
 	}
-	u.load(ctx)
+	if err := u.load(ctx); err != nil {
+		h.logf("plugin upgrades: loading settings: %v", err)
+		return
+	}
 	u.readMarkets(ctx)
 	u.upgrade(ctx)
 }
 
 // load reads the settings once.
-func (u *extensionUpgrades) load(ctx context.Context) {
+func (u *extensionUpgrades) load(ctx context.Context) error {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if u.loaded {
-		return
+		return nil
 	}
 	if u.h.store != nil {
-		if _, err := u.h.store.Setting(ctx, extensionUpgradesKey, &u.settings); err != nil {
-			return // tried again at the next look
+		var s extensionUpgradeSettings
+		if _, err := u.h.store.Setting(ctx, extensionUpgradesKey, &s); err != nil {
+			return err // tried again at the next look
 		}
+		u.settings = s
 	}
 	u.loaded = true
+	return nil
 }
 
 // change changes the settings and keeps them.
 func (u *extensionUpgrades) change(ctx context.Context, f func(s *extensionUpgradeSettings)) error {
-	u.load(ctx)
+	if err := u.load(ctx); err != nil {
+		return err
+	}
 	u.mu.Lock()
 	f(&u.settings)
 	u.mu.Unlock()
@@ -245,16 +253,22 @@ func (u *extensionUpgrades) forget(ctx context.Context, id string) {
 	if u == nil {
 		return
 	}
-	u.load(ctx)
 	u.mu.Lock()
 	delete(u.waiting, id)
 	delete(u.failed, id)
 	delete(u.inflight, id)
+	u.mu.Unlock()
+	if err := u.load(ctx); err != nil {
+		u.h.logf("plugin %s: forgetting its upgrades: %v", id, err)
+		return
+	}
+	u.mu.Lock()
 	_, skipped := u.settings.Skipped[id]
+	_, skippedBy := u.settings.SkippedBy[id]
 	_, notified := u.settings.Notified[id]
 	_, last := u.settings.Last[id]
 	u.mu.Unlock()
-	if !skipped && !notified && !last {
+	if !skipped && !skippedBy && !notified && !last {
 		return
 	}
 	if err := u.change(ctx, func(s *extensionUpgradeSettings) {
@@ -275,7 +289,6 @@ func (u *extensionUpgrades) rolledBackByUser(ctx context.Context, id, version st
 	if u == nil || version == "" {
 		return
 	}
-	u.load(ctx)
 	key := u.storageKey(id)
 	if err := u.change(ctx, func(s *extensionUpgradeSettings) {
 		if s.Skipped == nil {
@@ -680,9 +693,7 @@ func (u *extensionUpgrades) decorate(ctx context.Context, v *ExtensionView, p *e
 	if u == nil || upgradesFrom(p) == "" {
 		return
 	}
-	u.load(ctx)
-	_, own := u.auto(p.Record.ID)
-	v.AutoUpgrade, v.Market = &own, upgradesFrom(p)
+	v.Market = upgradesFrom(p)
 	if !p.Record.Enabled {
 		v.AutoUpgradePaused = autoUpgradePausedDisabled
 	}
@@ -695,6 +706,11 @@ func (u *extensionUpgrades) decorate(ctx context.Context, v *ExtensionView, p *e
 		}
 		ms.mu.Unlock()
 	}
+	if u.load(ctx) != nil {
+		return
+	}
+	_, own := u.auto(p.Record.ID)
+	v.AutoUpgrade = &own
 	if up, _, _, ok := u.candidateIn(p, u.h.contextLang(ctx)); ok {
 		v.Upgrade = &up
 	}
@@ -713,8 +729,10 @@ type upgradesView struct {
 	Last     map[string]ExtensionUpgradeNote `json:"last"`
 }
 
-func (u *extensionUpgrades) view(ctx context.Context) upgradesView {
-	u.load(ctx)
+func (u *extensionUpgrades) view(ctx context.Context) (upgradesView, error) {
+	if err := u.load(ctx); err != nil {
+		return upgradesView{}, err
+	}
 	v := upgradesView{Upgrades: []ExtensionUpgrade{}}
 	for _, p := range u.h.extensions.reg.List() {
 		if up, _, _, ok := u.candidateIn(p, u.h.contextLang(ctx)); ok {
@@ -732,7 +750,7 @@ func (u *extensionUpgrades) view(ctx context.Context) upgradesView {
 	for id, n := range u.settings.Last {
 		v.Last[u.h.extensions.reg.CanonicalID(id)] = n
 	}
-	return v
+	return v, nil
 }
 
 // upgradeRoutes are the auto-upgrade's switches and list (a device with full rights).
@@ -751,7 +769,12 @@ func (h *Manager) upgradeRoutes(api *http.ServeMux) {
 		}
 	}
 	api.HandleFunc("GET /api/v1/extensions/-/upgrades", gate(func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, h.extensionUpgrades().view(r.Context()))
+		v, err := h.extensionUpgrades().view(r.Context())
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, v)
 	}))
 	api.HandleFunc("PUT /api/v1/extensions/-/upgrades", gate(func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
@@ -769,7 +792,12 @@ func (h *Manager) upgradeRoutes(api *http.ServeMux) {
 			writeErr(w, http.StatusInternalServerError, err)
 			return
 		}
-		writeJSON(w, u.view(r.Context()))
+		v, err := u.view(r.Context())
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, v)
 	}))
 	api.HandleFunc("PUT /api/v1/extensions/{id}/-/auto-upgrade", gate(func(w http.ResponseWriter, r *http.Request) {
 		var in struct {

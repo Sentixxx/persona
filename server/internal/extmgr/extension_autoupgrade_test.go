@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -394,7 +395,9 @@ func TestExtensionAutoUpgradeNewHubSecretNeedsConsent(t *testing.T) {
 	}
 	u.upgrade(ctx)
 	reloaded := &extensionUpgrades{h: h, busy: h.extensionBusy}
-	reloaded.load(ctx)
+	if err := reloaded.load(ctx); err != nil {
+		t.Fatal(err)
+	}
 	reloaded.upgrade(ctx)
 	if reloaded.settings.Last["example-ui"] != note || reloaded.settings.Notified["example-ui"] != "1.1.0" {
 		t.Fatalf("consent notice changed after reload: %+v", reloaded.settings)
@@ -992,5 +995,165 @@ func TestInstalledConfigAddressInCatalogAndUpgrade(t *testing.T) {
 		if !strings.Contains(fmt.Sprint(pv[key]), "gateway.example.com:8443") {
 			t.Errorf("preview %s: %v", key, pv[key])
 		}
+	}
+}
+
+type failingUpgradeSettingsStore struct {
+	Store
+	extension.MarketStore
+	mu          sync.Mutex
+	failRead    error
+	partialRead bool
+	readCalls   int
+	putCalls    int
+}
+
+func (s *failingUpgradeSettingsStore) Setting(ctx context.Context, key string, out any) (bool, error) {
+	if key == extensionUpgradesKey {
+		s.mu.Lock()
+		s.readCalls++
+		err := s.failRead
+		partial := s.partialRead
+		s.mu.Unlock()
+		if err != nil {
+			if partial {
+				if dst, ok := out.(*extensionUpgradeSettings); ok {
+					dst.Off = []string{"corrupt-partial"}
+				}
+			}
+			return false, err
+		}
+	}
+	return s.Store.Setting(ctx, key, out)
+}
+
+func (s *failingUpgradeSettingsStore) PutSetting(ctx context.Context, key string, value any) error {
+	if key == extensionUpgradesKey {
+		s.mu.Lock()
+		s.putCalls++
+		s.mu.Unlock()
+	}
+	return s.Store.PutSetting(ctx, key, value)
+}
+
+func TestExtensionUpgradesLoadFailureProtectsSettings(t *testing.T) {
+	h, mux, phone, mk, dir, mid := upgradeHub(t)
+	ctx := context.Background()
+
+	// Publish 1.1.0 so an unchecked upgrade against empty defaults would install it.
+	setUIVersion(t, dir, "1.1.0")
+	mk.publish(dir)
+	if _, err := h.marketRead(ctx, mid); err != nil {
+		t.Fatal(err)
+	}
+
+	autoOff := false
+	persisted := extensionUpgradeSettings{
+		Auto:      &autoOff,
+		Off:       []string{"example-ui"},
+		Skipped:   map[string]string{"example-ui": "1.1.0"},
+		SkippedBy: map[string]string{"example-ui": skippedByUser},
+		Notified:  map[string]string{"example-ui": "1.1.0"},
+		Last:      map[string]ExtensionUpgradeNote{"example-ui": {Kind: upgradeFailed, From: "1.0.0", To: "1.1.0"}},
+	}
+	if err := h.store.PutSetting(ctx, extensionUpgradesKey, persisted); err != nil {
+		t.Fatal(err)
+	}
+
+	fs := &failingUpgradeSettingsStore{
+		Store:       h.store,
+		MarketStore: h.store.(extension.MarketStore),
+		failRead:    errors.New("transient db timeout"),
+		partialRead: true,
+	}
+	h.store = fs
+	// Simulate restart: fresh unloaded extensionUpgrades state.
+	h.extensions.upgrades = extensionUpgrades{
+		h:        h,
+		busy:     h.extensionBusy,
+		waiting:  map[string]string{"example-ui": "busy"},
+		failed:   map[string]string{"example-ui": "1.0.1"},
+		inflight: map[string]string{"example-ui": "1.0.2"},
+	}
+	u := h.extensionUpgrades()
+
+	// 1. check() must attempt load, not install 1.1.0 against empty defaults, and not retain partial decode.
+	u.check(ctx)
+	fs.mu.Lock()
+	readsAfterCheck := fs.readCalls
+	fs.mu.Unlock()
+	if readsAfterCheck == 0 {
+		t.Fatal("check() did not attempt to load plugin_upgrades settings")
+	}
+	if got := installedVersion(h); got != "1.0.0" {
+		t.Fatalf("check() upgraded plugin despite settings load failure: got version %s, want 1.0.0", got)
+	}
+	u.mu.Lock()
+	if u.loaded || len(u.settings.Off) != 0 {
+		u.mu.Unlock()
+		t.Fatalf("failed load mutated state: loaded=%v settings=%+v", u.loaded, u.settings)
+	}
+	u.mu.Unlock()
+
+	// 2. change() and HTTP PUT/GET must fail without mutating memory or calling PutSetting.
+	if err := u.change(ctx, func(s *extensionUpgradeSettings) {
+		on := true
+		s.Auto = &on
+	}); err == nil {
+		t.Fatal("change() succeeded despite settings load failure")
+	}
+	if code, _ := call(t, mux, "PUT", "/api/v1/extensions/-/upgrades", phone, `{"auto": true}`); code != http.StatusInternalServerError {
+		t.Fatalf("PUT upgrades during load failure: got %d, want 500", code)
+	}
+	if code, _ := call(t, mux, "GET", "/api/v1/extensions/-/upgrades", phone, ""); code != http.StatusInternalServerError {
+		t.Fatalf("GET upgrades during load failure: got %d, want 500", code)
+	}
+	vOutage := h.extensions.view(ctx, h.extensions.reg.Get("example-ui"))
+	if vOutage.AutoUpgrade != nil || vOutage.Upgrade != nil || vOutage.UpgradeNote != nil {
+		t.Fatalf("decorate() populated settings-derived fields during load failure: %+v", vOutage)
+	}
+
+	// 3. forget() clears in-memory maps without wiping persisted settings.
+	u.forget(ctx, "example-ui")
+	u.mu.Lock()
+	_, hasWaiting := u.waiting["example-ui"]
+	_, hasFailed := u.failed["example-ui"]
+	_, hasInflight := u.inflight["example-ui"]
+	u.mu.Unlock()
+	if hasWaiting || hasFailed || hasInflight {
+		t.Fatalf("forget() did not clear in-memory state: waiting=%v failed=%v inflight=%v", hasWaiting, hasFailed, hasInflight)
+	}
+
+	fs.mu.Lock()
+	putsDuringOutage := fs.putCalls
+	fs.mu.Unlock()
+	if putsDuringOutage != 0 {
+		t.Fatalf("PutSetting called %d times during settings load failure", putsDuringOutage)
+	}
+
+	// 4. Persisted settings remain intact and load cleanly once the store recovers.
+	fs.mu.Lock()
+	fs.failRead = nil
+	fs.partialRead = false
+	fs.mu.Unlock()
+
+	var stored extensionUpgradeSettings
+	if ok, err := h.store.Setting(ctx, extensionUpgradesKey, &stored); err != nil || !ok {
+		t.Fatalf("reading persisted settings after recovery: ok=%v err=%v", ok, err)
+	}
+	if stored.Auto == nil || *stored.Auto != false || !slices.Equal(stored.Off, []string{"example-ui"}) || stored.Skipped["example-ui"] != "1.1.0" {
+		t.Fatalf("persisted settings were corrupted: %+v", stored)
+	}
+
+	u.check(ctx)
+	if got := installedVersion(h); got != "1.0.0" {
+		t.Fatalf("check() after recovery ignored persisted Auto=false/Off/Skipped: version=%s", got)
+	}
+	if code, out := call(t, mux, "GET", "/api/v1/extensions/-/upgrades", phone, ""); code != http.StatusOK || out["auto"] != false {
+		t.Fatalf("GET upgrades after recovery: code=%d out=%+v", code, out)
+	}
+	vRecovered := h.extensions.view(ctx, h.extensions.reg.Get("example-ui"))
+	if vRecovered.AutoUpgrade == nil || *vRecovered.AutoUpgrade != false {
+		t.Fatalf("decorate() after recovery did not restore persisted AutoUpgrade=false: %+v", vRecovered)
 	}
 }
