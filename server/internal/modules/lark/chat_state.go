@@ -27,6 +27,11 @@ import (
 // botStateKey is the chat's state: where messages go, the threads bound to targets, the messages already taken.
 const botStateKey = "bots.feishu.state"
 
+// botStateReadTimeout bounds the read of the chat's state. The read runs with b.mu held, so an unbounded one (callers
+// pass context.Background()) would freeze every inbound message and card press while the database pool is saturated;
+// a timed-out read leaves the state unloaded and the next look tries again.
+const botStateReadTimeout = 5 * time.Second
+
 // botTarget is where a message goes: the main conversation (whichever it is when the message is sent), another
 // Persona conversation, or a coding agent (assistantwire.ChatTarget, which the core names too).
 type botTarget = assistantwire.ChatTarget
@@ -231,7 +236,9 @@ func (s core) loadBotLocked(ctx context.Context) {
 	if b.loaded {
 		return
 	}
-	if _, err := s.h.Setting(ctx, botStateKey, &b.st); err != nil {
+	rctx, cancel := context.WithTimeout(ctx, botStateReadTimeout)
+	defer cancel()
+	if _, err := s.h.Setting(rctx, botStateKey, &b.st); err != nil {
 		s.logf("bots: load state: %v", err)
 		return // the next look tries again
 	}

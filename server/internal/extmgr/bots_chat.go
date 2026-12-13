@@ -454,6 +454,9 @@ func (h *Manager) handToAssistant(api botport.Client, ev botcard.MessageEvent, r
 	err := h.toAssistantSince(assistantwire.MethodFeishuMessage, assistantwire.FeishuMessage{Event: raw, Action: action, From: from}, since)
 	pass() // handed over (or not): the next one need not wait for the note below
 	if err == nil {
+		// The success path is otherwise silent, so "the bot does not answer" could not be told apart from "the
+		// message never reached the assistant" in the log. Ids only, never the text.
+		h.logf("bots: message %s (%s) handed to the assistant after %s", msg.MessageID, msg.ChatType, time.Since(since).Round(time.Millisecond))
 		return
 	}
 	if !errors.Is(err, errAssistantOffline) {
