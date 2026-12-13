@@ -49,6 +49,9 @@ type turns struct {
 	// double-clicks or Feishu 3s retries do not overwrite the redrawn success card (card_actions.go).
 	batchInFlight map[string]bool
 	batchDone     map[string]time.Time
+	// cardInFlight deduplicates concurrent slow card presses (e.g., accept by todo/message ID,
+	// stop by message ID) while an earlier press is still running in the background (card_actions.go).
+	cardInFlight map[string]bool
 }
 
 // wait waits for the workers, or ctx.
