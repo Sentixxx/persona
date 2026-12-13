@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/kbwire"
@@ -544,28 +545,65 @@ func transcriptionShown(t *MeetingTranscription) any {
 }
 
 // TranscriptOfRecord is a recording's text of record: in device mode the upload's segments; in hub mode the hub's
-// sentences, and each upload segment the hub's sentences, taken together (their union), cover no more than half of,
-// in time order (the hub's first at the same start), with Source set (SourceHub, SourceDevice). The phone's text is
-// made on the device in the recording's language only, so in hub mode it fills only where the hub has none. Persona's
-// echo stays in it, marked (Echo: the hub's by the echo rule, the phone's as uploaded); what is built from the meeting
-// reads it through MeetingLines.
+// sentences, and each upload segment the hub's sentences, taken together (their union), cover no more than half of
+// and, for zero-length arrival-time captions (start == end), do not duplicate a nearby hub line or short consecutive
+// run of hub lines: within [-60 s, +15 s] by ordered token alignment (>= 80% similarity), and beyond +15 s up to
+// +60 s only when the normalized token sequence matches identically (covering median-calibrated captions whose
+// individual lag was shorter than the median without dropping nearby lines that differ by even one word; short
+// captions under 4 normalized runes or 3 tokens require an exact normalized token-sequence match against a single hub
+// line within [-45 s, +45 s]; because text alone cannot distinguish a lagged copy from a real repeat, any zero-length
+// caption repeating a nearby hub line within its window during a hub gap can also be dropped), in time order (the
+// hub's first at the same start), with Source set (SourceHub, SourceDevice). Timed upload segments (end > start) use
+// only the half-coverage rule so hub gaps are never dropped by text matching. The phone's text is made on the device
+// in the recording's language only, so in hub mode it fills only where the hub has none. Persona's echo stays in it,
+// marked (Echo: the hub's by the echo rule, the phone's as uploaded); what is built from the meeting reads it through
+// MeetingLines.
 func TranscriptOfRecord(hubMode bool, device, hub []kbwire.RecordingSegment) []kbwire.RecordingSegment {
 	if !hubMode {
 		return slices.Clone(device)
 	}
 	out := make([]kbwire.RecordingSegment, 0, len(hub)+len(device))
 	spans := make([][2]float64, 0, len(hub))
+	hubNorms := make([]normHubSegment, 0, len(hub))
 	for _, sg := range hub {
 		sg.Source = SourceHub
 		out = append(out, sg)
 		spans = append(spans, [2]float64{sg.Start, sg.End})
+		if tokens, runeCount := transcriptNormTokens(sg.Text); runeCount > 0 {
+			hubNorms = append(hubNorms, normHubSegment{
+				start:  sg.Start,
+				end:    sg.End,
+				tokens: tokens,
+			})
+		}
+	}
+	slices.SortStableFunc(hubNorms, func(a, b normHubSegment) int {
+		switch {
+		case a.start < b.start:
+			return -1
+		case a.start > b.start:
+			return 1
+		}
+		return 0
+	})
+	prefixMaxEnd := make([]float64, len(hubNorms))
+	maxEnd := 0.0
+	for i, h := range hubNorms {
+		if i == 0 || h.end > maxEnd {
+			maxEnd = h.end
+		}
+		prefixMaxEnd[i] = maxEnd
 	}
 	union := UnionSpans(spans)
 	for _, sg := range device {
-		if CoveredByUnion(sg.Start, sg.End, union) <= 0.5 {
-			sg.Source = SourceDevice
-			out = append(out, sg)
+		if CoveredByUnion(sg.Start, sg.End, union) > 0.5 {
+			continue
 		}
+		if deviceSegmentDuplicatesHub(sg, hubNorms, prefixMaxEnd) {
+			continue
+		}
+		sg.Source = SourceDevice
+		out = append(out, sg)
 	}
 	slices.SortStableFunc(out, func(a, b kbwire.RecordingSegment) int {
 		switch {
@@ -577,4 +615,219 @@ func TranscriptOfRecord(hubMode bool, device, hub []kbwire.RecordingSegment) []k
 		return 0
 	})
 	return out
+}
+
+const (
+	// Caption delivery from meeting bots can lag hub ASR by ~20-45 s (capped at 60 s in clock calibration) and
+	// arrive without per-utterance timestamps (start == end). Similarity matching (>= 80% ordered token alignment)
+	// applies only within [-60 s, +15 s]. Beyond +15 s up to +60 s — where median arrival-offset calibration can
+	// place a caption whose own lag was shorter than the median — deduplication requires an identical normalized
+	// token sequence so an earlier distinct line in a hub gap is not dropped for sharing most words. Short
+	// captions always require an exact normalized token-sequence match against a single hub line within ±45 s.
+	captionLagLookbackSec     = 60.0
+	captionLagSimLookaheadSec = 15.0
+	captionLagLookaheadSec    = 60.0
+	captionShortLagBackSec    = 45.0
+	captionShortLagFwdSec     = 45.0
+	zeroLenDupSimilarity      = 0.80
+	maxHubRunLines            = 3
+	maxTinyHubRunLines        = 5
+	maxTinyHubRunSpanSec      = 12.0
+	maxHubRunGapSec           = 10.0
+	maxDedupDeviceTokens      = 250
+)
+
+type normHubSegment struct {
+	start, end float64
+	tokens     []string
+}
+
+func hubWindowBounds(hub []normHubSegment, prefixMaxEnd []float64, winFrom, winTo float64) (lo, hi int) {
+	hi, _ = slices.BinarySearchFunc(hub, winTo, func(h normHubSegment, target float64) int {
+		if h.start <= target {
+			return -1
+		}
+		return 1
+	})
+	lo, _ = slices.BinarySearchFunc(prefixMaxEnd[:hi], winFrom, func(end float64, target float64) int {
+		if end < target {
+			return -1
+		}
+		return 1
+	})
+	return lo, hi
+}
+
+func deviceSegmentDuplicatesHub(sg kbwire.RecordingSegment, hub []normHubSegment, prefixMaxEnd []float64) bool {
+	// Timed segments (end > start) already use CoveredByUnion; only zero-length arrival-time captions need text dedup.
+	if len(hub) == 0 || sg.End > sg.Start {
+		return false
+	}
+	devTokens, devRunes := transcriptNormTokens(sg.Text)
+	if devRunes == 0 || len(devTokens) == 0 || len(devTokens) > maxDedupDeviceTokens {
+		return false
+	}
+	// Short zero-length captions (< 4 normalized runes or < 3 tokens) require an exact normalized token-sequence
+	// match against a single hub line within ±45 s. As with longer captions, any zero-length caption repeating a
+	// nearby hub line within its window during a hub gap can also be dropped.
+	if devRunes < 4 || len(devTokens) < 3 {
+		winFrom, winTo := sg.Start-captionShortLagBackSec, sg.Start+captionShortLagFwdSec
+		lo, hi := hubWindowBounds(hub, prefixMaxEnd, winFrom, winTo)
+		for i := lo; i < hi; i++ {
+			h := hub[i]
+			if h.end >= winFrom && h.start <= winTo && slices.Equal(h.tokens, devTokens) {
+				return true
+			}
+		}
+		return false
+	}
+	winFrom := sg.Start - captionLagLookbackSec
+	winSimTo := sg.Start + captionLagSimLookaheadSec
+	maxDist := len(devTokens) - int(math.Ceil(zeroLenDupSimilarity*float64(len(devTokens))))
+	if maxDist < 0 {
+		maxDist = 0
+	}
+	var run []string
+	if lo, hi := hubWindowBounds(hub, prefixMaxEnd, winFrom, winSimTo); lo < hi {
+		for i := lo; i < hi; i++ {
+			if hub[i].end < winFrom || hub[i].start > winSimTo {
+				continue
+			}
+			run = run[:0]
+			run = append(run, hub[i].tokens...)
+			prevEnd := hub[i].end
+			for j := i + 1; j < hi; j++ {
+				count := j - i + 1
+				if count > maxTinyHubRunLines {
+					break
+				}
+				if hub[j].start > winSimTo || hub[j].start-prevEnd > maxHubRunGapSec {
+					break
+				}
+				if count > maxHubRunLines && hub[j].end-hub[i].start > maxTinyHubRunSpanSec {
+					break
+				}
+				run = append(run, hub[j].tokens...)
+				if hub[j].end > prevEnd {
+					prevEnd = hub[j].end
+				}
+			}
+			if semiGlobalEditDist(devTokens, run) <= maxDist {
+				return true
+			}
+		}
+	}
+	// Extended forward lookahead (+15 s .. +60 s): exact normalized token sequence only.
+	winFwdTo := sg.Start + captionLagLookaheadSec
+	lo, hi := hubWindowBounds(hub, prefixMaxEnd, winFrom, winFwdTo)
+	for i := lo; i < hi; i++ {
+		if hub[i].end < winFrom || hub[i].start > winFwdTo {
+			continue
+		}
+		run = run[:0]
+		run = append(run, hub[i].tokens...)
+		if slices.Equal(devTokens, run) {
+			return true
+		}
+		if len(run) >= len(devTokens) {
+			continue
+		}
+		prevEnd := hub[i].end
+		for j := i + 1; j < hi; j++ {
+			count := j - i + 1
+			if count > maxTinyHubRunLines {
+				break
+			}
+			if hub[j].start > winFwdTo || hub[j].start-prevEnd > maxHubRunGapSec {
+				break
+			}
+			if count > maxHubRunLines && hub[j].end-hub[i].start > maxTinyHubRunSpanSec {
+				break
+			}
+			run = append(run, hub[j].tokens...)
+			if slices.Equal(devTokens, run) {
+				return true
+			}
+			if len(run) >= len(devTokens) {
+				break
+			}
+			if hub[j].end > prevEnd {
+				prevEnd = hub[j].end
+			}
+		}
+	}
+	return false
+}
+
+// semiGlobalEditDist returns the minimum edit distance (substitutions, insertions, deletions) to align all of needle
+// against any contiguous sub-slice of haystack.
+func semiGlobalEditDist(needle, haystack []string) int {
+	m := len(needle)
+	if m == 0 {
+		return 0
+	}
+	if len(haystack) == 0 {
+		return m
+	}
+	prev := make([]int, m+1)
+	curr := make([]int, m+1)
+	for i := 0; i <= m; i++ {
+		prev[i] = i
+	}
+	best := m
+	for _, hTok := range haystack {
+		curr[0] = 0
+		for i := 1; i <= m; i++ {
+			cost := 1
+			if needle[i-1] == hTok {
+				cost = 0
+			}
+			sub := prev[i-1] + cost
+			del := curr[i-1] + 1
+			ins := prev[i] + 1
+			curr[i] = min(sub, min(del, ins))
+		}
+		if curr[m] < best {
+			best = curr[m]
+			if best == 0 {
+				return 0
+			}
+		}
+		prev, curr = curr, prev
+	}
+	return best
+}
+
+func transcriptNormTokens(s string) (tokens []string, runeCount int) {
+	runes := []rune(s)
+	var word []rune
+	flushWord := func() {
+		if len(word) == 0 {
+			return
+		}
+		tokens = append(tokens, string(word))
+		word = word[:0]
+	}
+	for i, r := range runes {
+		if r >= 0xFF01 && r <= 0xFF5E {
+			r -= 0xFEE0
+		}
+		r = unicode.ToLower(r)
+		switch {
+		case unicode.Is(unicode.Han, r) || unicode.Is(unicode.Hiragana, r) || unicode.Is(unicode.Katakana, r) || unicode.Is(unicode.Hangul, r):
+			flushWord()
+			tokens = append(tokens, string(r))
+			runeCount++
+		case unicode.IsLetter(r) || unicode.IsDigit(r):
+			word = append(word, r)
+			runeCount++
+		case (r == '\'' || r == '’') && len(word) > 0 && i+1 < len(runes) && (unicode.IsLetter(runes[i+1]) || unicode.IsDigit(runes[i+1])):
+			// Keep contractions and possessives ("let's", "Monday's") as a single token.
+			continue
+		default:
+			flushWord()
+		}
+	}
+	flushWord()
+	return tokens, runeCount
 }
