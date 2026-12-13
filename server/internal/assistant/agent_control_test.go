@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/nwverse/persona/server/internal/assistant/supervisequeue/supervisetest"
 	"strings"
 	"testing"
 	"time"
@@ -498,4 +499,16 @@ func TestAgentSendMessageAlias(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestReportToSupervisorRejectedCallsDoNotBurnQuotaAndRateLimitIsStructured(t *testing.T) {
+	ctx := t.Context()
+
+	service, _, todo := newSupervisedService(t)
+	holdDigest(service)
+	worker := todo.Agents[0]
+	report := func(raw string) proto.ToolResult {
+		return service.agentTool(ctx, worker.MachineID, worker.SessionID, "report_to_supervisor", json.RawMessage(raw))
+	}
+	supervisetest.ReportQuota(t, report)
 }

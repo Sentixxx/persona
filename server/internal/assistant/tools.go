@@ -1194,7 +1194,11 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		if !startTakesEffort(fit.agent) {
 			delete(params, "effort")
 		}
-		params["prompt"] = params["prompt"].(string) + "\n\n" + s.taskHandoff(sctx, am.ID, fit)
+		entryHost, _ := params["host"].(string)
+		if companion {
+			entryHost = proto.HostAgy
+		}
+		params["prompt"] = params["prompt"].(string) + "\n\n" + s.taskHandoff(sctx, am.ID, fit, entryHost)
 		if note != "" {
 			note = " Note: " + note + "."
 		}

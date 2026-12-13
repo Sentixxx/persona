@@ -173,7 +173,7 @@ func Main(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io
 	case len(args) == 2:
 		toolArgs = json.RawMessage(args[1])
 	}
-	if mistake := argsMistake(toolArgs); mistake != "" {
+	if mistake := argsMistakeFor(args[0], toolArgs); mistake != "" {
 		return out.fail(exitUsage, mistake, 0)
 	}
 	wait, read := deadline(args[0])
@@ -189,7 +189,7 @@ func Main(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io
 	text := firstText(res)
 	if res.IsError {
 		code, retry := classify(res)
-		return out.fail(code, text, retry)
+		return out.fail(code, enrichToolError(args[0], code, text), retry)
 	}
 	fmt.Fprintln(stdout, text)
 	return exitOK

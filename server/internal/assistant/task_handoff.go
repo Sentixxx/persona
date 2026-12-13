@@ -12,8 +12,8 @@ import (
 
 // taskHandoff is rendered after placement and launcher fitting. An optional node.info read must never turn a
 // usable assignment into a failed or indefinitely waiting start merely because its handoff hint is unavailable.
-func (s *Service) taskHandoff(ctx context.Context, machine string, fit startAgent) string {
-	return prompts.RenderTaskHandoff(s.taskEntry(ctx, machine, fit))
+func (s *Service) taskHandoff(ctx context.Context, machine string, fit startAgent, host string) string {
+	return prompts.RenderTaskHandoff(s.taskEntryWithHost(ctx, machine, fit, host))
 }
 
 // isTerminalLauncherSource reports whether a launcher's provenance represents a terminal pane rather than a runtime
@@ -26,14 +26,27 @@ func isTerminalLauncherSource(source, agent string) bool {
 	return source == "" || source == "zshrc" || source == "path" || source == "persona" || source == "builtin" && agent == "claude"
 }
 
+func isAgyMCPSource(source, agent string) bool {
+	return agent == "agy" && (source == proto.HostAgy || source == "antigravity" || source == "agy-remote")
+}
+
 // taskEntry is the verified way the fitted Agent reaches its own Persona tools: the MCP tools, the terminal entry
 // (the node's executable), or none. The handoff note names it, and a task leader's note follows it (#12136).
 func (s *Service) taskEntry(ctx context.Context, machine string, fit startAgent) prompts.TaskHandoff {
+	return s.taskEntryWithHost(ctx, machine, fit, "")
+}
+
+func (s *Service) taskEntryWithHost(ctx context.Context, machine string, fit startAgent, host string) prompts.TaskHandoff {
 	source := compat.Source(fit.source)
 	// A runtime or app's same-family agent does not establish terminal caller identity.
 	// Paseo injects the existing Persona MCP server into its Claude and Codex providers.
-	terminal := isTerminalLauncherSource(source, fit.agent)
-	mcp := terminal && fit.agent == "claude" || source == proto.EnginePaseo && (fit.agent == "claude" || fit.agent == "codex")
+	// Antigravity ACP sessions mount mcp-proxy.mjs --agent with Persona MCP.
+	if host == proto.HostAgy && fit.agent == "agy" {
+		return s.taskEntryFor(ctx, machine, fit.agent, true, false)
+	}
+	forcedTerminal := host != "" && host != proto.HostAgy && !proto.RuntimeEngine(host)
+	terminal := isTerminalLauncherSource(source, fit.agent) || forcedTerminal && fit.agent == "agy"
+	mcp := terminal && fit.agent == "claude" || source == proto.EnginePaseo && (fit.agent == "claude" || fit.agent == "codex") || !forcedTerminal && isAgyMCPSource(source, fit.agent)
 	return s.taskEntryFor(ctx, machine, fit.agent, mcp, terminal)
 }
 
@@ -41,9 +54,10 @@ func (s *Service) taskEntry(ctx context.Context, machine string, fit startAgent)
 // can identify its caller through CODEX_THREAD_ID even when it has no terminal pane.
 func (s *Service) adoptedTaskEntry(ctx context.Context, machine string, c proto.Session) prompts.TaskHandoff {
 	paseo := c.Host == proto.EnginePaseo
+	agyMCP := c.SourceKind == proto.SourceRuntime && isAgyMCPSource(c.SourceInstanceID, c.Agent)
 	terminal := !proto.RuntimeEngine(c.Host) && (c.SourceKind == "" || c.SourceKind == proto.SourceClaudeTerminal ||
 		c.Agent == "codex" && c.SourceThreadID != "" && (c.SourceKind == "codex_app_server" || c.SourceKind == "codex_history"))
-	mcp := terminal && c.Agent == "claude" || paseo && (c.Agent == "claude" || c.Agent == "codex")
+	mcp := terminal && c.Agent == "claude" || paseo && (c.Agent == "claude" || c.Agent == "codex") || agyMCP
 	return s.taskEntryFor(ctx, machine, c.Agent, mcp, terminal)
 }
 

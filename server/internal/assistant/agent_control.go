@@ -11,11 +11,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/kernel/seam"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
+	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -952,11 +952,7 @@ const (
 	reportWindow = 10 * time.Minute
 )
 
-// reportRate counts each session's recent reports.
-type reportRate struct {
-	mu   sync.Mutex
-	seen map[[2]string][]time.Time
-}
+type reportRate struct{ supervisequeue.ReportRate }
 
 type reportRateLimitError struct {
 	retryAfter int
@@ -966,35 +962,14 @@ func (limited reportRateLimitError) Error() string {
 	return fmt.Sprintf("too many reports: at most %d in %d minutes; put what is left into one report later (retry in %ds)", reportLimit, int(reportWindow.Minutes()), limited.retryAfter)
 }
 
-// allow records a report of mid/sid at now, false when it has reportLimit within reportWindow already.
-func (r *reportRate) allow(mid, sid string, now time.Time) bool {
-	return r.record(mid, sid, now) == nil
+func (rate *reportRate) allow(machine, session string, now time.Time) bool {
+	return rate.record(machine, session, now) == nil
 }
 
-func (r *reportRate) record(mid, sid string, now time.Time) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.seen == nil {
-		r.seen = map[[2]string][]time.Time{}
-	}
-	k := [2]string{mid, sid}
-	kept := r.seen[k][:0]
-	for _, at := range r.seen[k] {
-		if now.Sub(at) < reportWindow {
-			kept = append(kept, at)
-		}
-	}
-	if len(kept) >= reportLimit {
-		r.seen[k] = kept
-		oldest := slices.MinFunc(kept, time.Time.Compare)
-		wait := reportWindow - now.Sub(oldest)
-		return reportRateLimitError{retryAfter: int((wait + time.Second - 1) / time.Second)}
-	}
-	r.seen[k] = append(kept, now)
-	for other, list := range r.seen { // sessions that reported long ago are forgotten
-		if other != k && (len(list) == 0 || now.Sub(list[len(list)-1]) >= reportWindow) {
-			delete(r.seen, other)
-		}
+func (rate *reportRate) record(machine, session string, now time.Time) error {
+	allowed, retryAfter := rate.AllowRetry(machine, session, now, reportLimit, reportWindow)
+	if !allowed {
+		return reportRateLimitError{retryAfter: supervisequeue.RetryAfterSeconds(retryAfter)}
 	}
 	return nil
 }
@@ -1100,7 +1075,7 @@ func (s *Service) agentTool(ctx context.Context, machine, session, name string, 
 // reportToSupervisor turns agent machine/session's report into a signal for the supervisor of the task it works
 // for: in the next Supervision message (a question, a block or a finish soon: they are urgent). A question with urgent
 // false is no signal: it goes into the queue of questions that can wait (later.go) when a briefing will list it.
-func (s *Service) reportToSupervisor(ctx context.Context, machine, session string, args json.RawMessage, now time.Time) (string, error) {
+func (s *Service) reportToSupervisor(ctx context.Context, machine, session string, args json.RawMessage, now time.Time) (answer string, reportErr error) {
 	var a struct {
 		Kind     string                       `json:"kind"`
 		Text     string                       `json:"text"`
@@ -1116,7 +1091,7 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 		PR       string                       `json:"delivery_pr"`
 	}
 	if err := json.Unmarshal(args, &a); err != nil {
-		return "", fmt.Errorf("arguments: %v", err)
+		return "", supervisequeue.FormatReportArgsError(err)
 	}
 	switch a.Kind {
 	case upReportProgress, upReportQuestion, upReportBlocked, upReportDone:
@@ -1206,14 +1181,22 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 	if err != nil {
 		return "", err
 	}
-	if err := s.upReports.record(machine, session, now); err != nil {
-		return "", err
-	}
+	var findings []investigationFinding
 	if a.Findings != nil {
-		findings, err := cleanInvestigationFindings(*a.Findings)
+		findings, err = cleanInvestigationFindings(*a.Findings)
 		if err != nil {
 			return "", err
 		}
+	}
+	if err := s.upReports.record(machine, session, now); err != nil {
+		return "", err
+	}
+	defer func() {
+		if reportErr != nil {
+			s.upReports.Release(machine, session, now)
+		}
+	}()
+	if a.Findings != nil {
 		version, err := s.recordInvestigationFindings(ctx, t, SessionRef{MachineID: machine, SessionID: session}, findings, now)
 		if err != nil {
 			return "", err
