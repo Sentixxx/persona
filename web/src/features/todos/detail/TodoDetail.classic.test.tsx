@@ -102,9 +102,14 @@ describe("the classic to-do page", () => {
     expect($("[data-testid=todo-current-agents]")?.textContent).not.toContain(t("todos.ended"));
     await open("t2");
     expect($("[data-testid=todo-agent-card]")).toBeNull();
-    await click($("[data-testid=todo-current-agents] button[aria-expanded]"));
+    expect($("[data-testid=todo-current-agents] button[aria-expanded]")?.getAttribute("aria-expanded")).toBe("true");
     expect($("[data-testid=todo-current-agents]")?.textContent).toContain(agent.title);
     expect($("[data-testid=todo-current-agents]")?.textContent).toContain(t("todos.ended"));
+    await click($("[data-testid=todo-current-agents] button[aria-expanded]"));
+    expect($("[data-testid=todo-current-agents]")?.textContent).not.toContain(agent.title);
+    await open("t1");
+    await open("t2");
+    expect($("[data-testid=todo-current-agents]")?.textContent).toContain(agent.title);
     expect(writes()).toEqual([]);
   });
 

@@ -3,10 +3,9 @@
 // action-driven "work_goal" template and resolves the primary CTA when an active Agent is running.
 // All right-pane sections remain expanded by default under todos_v2 (#14851).
 
-import { foldedState } from "./child-sessions";
 import { safeWebURL } from "./format";
 import { isAgentTask } from "./todo-list-filter";
-import { makeSessionLookup, type SessionLookup, type Todo } from "./todos";
+import { makeSessionLookup, todoAgentState, type SessionLookup, type Todo, type TodoAgent } from "./todos";
 import type { AgentState, Session } from "./types";
 
 export type TodoDetailTemplate = "personal" | "work_goal";
@@ -62,6 +61,14 @@ export function classifyTodoDetailTemplate(todo: Todo): TodoDetailTemplate {
   return isAgentTask(todo) ? "work_goal" : "personal";
 }
 
+export function linkedAgentStatus(agent: TodoAgent, session: Session | undefined, lookup: SessionLookup | undefined, done: boolean) {
+  const current = todoAgentState(agent, session, lookup);
+  const state: AgentState = current !== "offline" ? current : session?.starting ? "working" : session ? "offline" : "unknown";
+  const running = state === "working" || state === "needs_you";
+  const active = !agent.released_at && !agent.dismissed_at && Boolean(agent.start_error || running || (!done && state !== "offline"));
+  return { state, active };
+}
+
 function agentPriorityRank(state: AgentState, session: Session): number {
   if (state === "needs_you") return 0;
   if (state === "working" || session.starting) return 1;
@@ -72,27 +79,25 @@ function agentPriorityRank(state: AgentState, session: Session): number {
 function bestActiveAgent(
   agents: readonly NonNullable<Todo["agents"]>[number][] | undefined,
   lookup: SessionLookup | undefined,
+  done = false,
 ): ActiveAgentTarget | undefined {
-  const unreleased = (agents ?? []).filter((a) => !a.released_at && !a.start_error);
-  let best: { target: ActiveAgentTarget; rank: number; updatedAt: number } | undefined;
+  let best: { target: ActiveAgentTarget; rank: number } | undefined;
 
-  for (const agent of unreleased) {
+  for (const agent of agents ?? []) {
     const session = lookup?.(agent.machine_id, agent.session_id);
-    if (!session) continue;
-    const state = foldedState(session);
-    if (state === "offline" && !session.starting) continue;
+    if (!session || agent.start_error) continue;
+    const { state, active } = linkedAgentStatus(agent, session, lookup, done);
+    if (!active) continue;
 
     const rank = agentPriorityRank(state, session);
-    const updatedAt = Date.parse(session.updated_at || agent.linked_at || "") || 0;
-    if (!best || rank < best.rank || (rank === best.rank && updatedAt > best.updatedAt)) {
+    if (!best || rank < best.rank) {
       best = {
         rank,
-        updatedAt,
         target: {
           machineId: agent.machine_id,
           sessionId: agent.session_id,
           title: session.title || agent.title,
-          state: session.starting && state === "offline" ? "working" : state,
+          state,
         },
       };
     }
@@ -121,7 +126,7 @@ export function resolveWorkGoalActions(
         ? makeSessionLookup([...sessions])
         : undefined;
 
-  const direct = bestActiveAgent(todo.agents, lookup);
+  const direct = bestActiveAgent(todo.agents, lookup, Boolean(todo.done_at));
   const childAgents = !direct && childTodos?.length
     ? childTodos.flatMap((child) => (child.done_at || child.cancelled_at ? [] : child.agents ?? []))
     : undefined;

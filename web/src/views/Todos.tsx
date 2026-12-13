@@ -129,7 +129,6 @@ function TodosWorkspace({
   // window too, and a card answered here stops its agent's "Needs you" at once, not at the hub's next push (#4186)
   const lookup = useTodoLookup();
   const [activeId, setActiveId] = useState<string | undefined>(selectedId);
-  const [showReleased, setShowReleased] = useState(false);
   // The calendar (#2029): the address says which mode and day; a click on its empty axis opens New To-Do due there.
   const calendarOn = view === "calendar";
   // Direct view switches draw immediately; the address then becomes authoritative again (including browser Back).
@@ -203,15 +202,6 @@ function TodosWorkspace({
   const { calendarPaneRef, calendarDetailRef, openFromCalendar, backToCalendar } = useTodoCalendarNavigation({
     calendarOn, selectedId, selectedManager, selectedTodo: linkedTodo, calendarMode, anchor, todosV2,
   });
-
-  // Active agents of current selected todo
-  const activeAgents = useMemo(() => {
-    return (activeTodo?.agents ?? []).filter((a) => !a.released_at);
-  }, [activeTodo]);
-
-  const releasedAgents = useMemo(() => {
-    return (activeTodo?.agents ?? []).filter((a) => a.released_at);
-  }, [activeTodo]);
 
   // Narrow (< md): the list and a todo's detail take turns, as on a phone (iOS pushes TodoDetailView). The URL's ?id=
   // says a todo was opened; back goes to the list.
@@ -379,13 +369,9 @@ function TodosWorkspace({
         key={`${owner}/${todo.manager}/${todo.id}`}
         owner={owner}
         todo={todo}
-        activeAgents={calendarOn ? (todo.agents ?? []).filter((agent) => !agent.released_at) : activeAgents}
-        releasedAgents={calendarOn ? (todo.agents ?? []).filter((agent) => agent.released_at) : releasedAgents}
         lookup={lookup}
         machines={machines}
         interactions={interactions}
-        showReleased={showReleased}
-        onToggleReleased={() => setShowReleased((v) => !v)}
         open={checksAsOpen(todo, sectionOf.get(todo.id))}
         onToggleDone={(open) => toggleDone(todo, open)}
         onToggleSubtaskDone={(child, open) => toggleDone(child, open)}

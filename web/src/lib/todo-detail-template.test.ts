@@ -92,6 +92,20 @@ describe("safeDetailHttpUrl & firstSafePrUrl", () => {
 });
 
 describe("resolveWorkGoalActions", () => {
+  it("opens unread before seen, breaking ties in link order and ignoring dismissed links", () => {
+    const agents = ["dismissed", "seen", "first", "recent"].map((session_id) => ({
+      session_id, machine_id: "m1", linked_at: "2026-11-24T10:00:00Z",
+      dismissed_at: session_id === "dismissed" ? "2026-11-24T10:02:00Z" : undefined,
+    }));
+    const sessions = agents.map((agent, index) => makeSession({
+      ...agent, state: index === 0 ? "needs_you" : index === 1 ? "idle" : "unread",
+      updated_at: `2026-11-24T10:0${index}:00Z`,
+    }));
+    expect(resolveWorkGoalActions(baseTodo({ agents }), sessions).activeAgent?.sessionId).toBe("first");
+    expect(resolveWorkGoalActions(baseTodo({ agents }), sessions.slice(0, 2)).activeAgent?.sessionId).toBe("seen");
+    expect(resolveWorkGoalActions(baseTodo({ agents, done_at: "2026-11-24T11:00:00Z" }), sessions).activeAgent).toBeUndefined();
+  });
+
   it("keeps hand_over as primary when there is no active agent", () => {
     const res = resolveWorkGoalActions(baseTodo(), []);
     expect(res).toEqual({

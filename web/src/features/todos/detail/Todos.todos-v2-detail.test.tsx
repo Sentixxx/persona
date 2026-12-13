@@ -3,14 +3,17 @@ import { todoBlockerID } from "../../../lib/todo-wait-wire";
 import { act } from "react";
 import { describe, expect, it, vi } from "vitest";
 import type { Todo } from "../../../lib/todos";
+import { stateName } from "../../../lib/state-labels";
 import { api, flush, host, HOUR, iso, kbProjects, patchAssistant, render, remountRoot, root, sampleTodos, seed, t, TodosView, view } from "../testdata/render-todos-v2";
 
 describe("TodosView TodoPlanEditor, ARIA/keyboard a11y, and ja localization polish (#17696)", () => {
-  it("keeps running and waiting sessions active and folds finished sessions into history without releasing them", async () => {
+  it("lists live sessions in link order and starts past sessions open without releasing them", async () => {
     const linked = (session_id: string, title: string) => ({ machine_id: "m1", session_id, title, linked_at: iso(HOUR) });
     const agents = [
       linked("running", "Running worker"),
       linked("asking", "Asking worker"),
+      linked("seen", "Seen worker"),
+      linked("unread", "Unread worker"),
       linked("finished", "Finished worker"),
       { ...linked("released", "Released worker"), released_at: iso(HOUR / 2) },
     ];
@@ -21,28 +24,65 @@ describe("TodosView TodoPlanEditor, ARIA/keyboard a11y, and ja localization poli
         { ...agents[0], status: "working", state: "working" },
         { ...agents[1], status: "blocked", state: "needs_you" },
         { ...agents[2], status: "done", state: "idle" },
+        { ...agents[3], status: "done", state: "unread" },
+        { ...agents[4], status: "offline", state: "offline" },
       ] },
       todosV2: true,
       selectedId: todo.id,
     });
     const active = host.querySelector("[data-testid=todo-current-agents]")!;
-    expect([...active.querySelectorAll("[data-testid=todo-agent-title]")].map((row) => row.textContent)).toEqual(["Running worker", "Asking worker"]);
-    expect(active.textContent).toContain(t("todos.agents_section", { count: 2 }));
+    expect([...active.querySelectorAll("[data-testid=todo-agent-title]")].map((row) => row.textContent)).toEqual(["Running worker", "Asking worker", "Seen worker", "Unread worker"]);
+    expect(active.textContent).toContain(t("todos.agents_section", { count: 4 }));
+    const cards = active.querySelectorAll("[data-testid=todo-agent-card]");
+    expect(cards[1].querySelector(".text-attention")?.textContent).toBe(stateName("needs_you"));
+    expect(cards[2].textContent).toContain(stateName("idle"));
+    expect(cards[3].textContent).toContain(stateName("unread"));
     const toggle = host.querySelector<HTMLButtonElement>("[data-testid=todo-released-agents-toggle]")!;
     expect(toggle.textContent).toContain("2");
-    expect(host.querySelector("[data-testid=todo-released-agent-open]")).toBeNull();
-    await act(async () => toggle.click());
-    await flush();
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
     const history = host.querySelector("[data-testid=todo-released-agents]")!;
     const rows = history.querySelectorAll("[data-testid=todo-released-agent-open]");
     expect(rows).toHaveLength(2);
     expect(rows[0].textContent).toContain("Finished worker");
-    expect(rows[0].textContent).toContain(t("todos.ended"));
+    expect(rows[0].textContent).toContain(stateName("offline"));
     expect(rows[1].textContent).toContain("Released worker");
     expect(rows[1].textContent).not.toContain(t("todos.ended"));
     expect(history.querySelector("button button")).toBeNull();
     expect(history.querySelector(`[aria-label="${t("todos.unlink_agent", { name: "Finished worker" })}"]`)).not.toBeNull();
     expect(history.querySelector(`[aria-label="${t("todos.unlink_agent", { name: "Released worker" })}"]`)).toBeNull();
+    await act(async () => toggle.click());
+    await flush();
+    expect(host.querySelector("[data-testid=todo-released-agent-open]")).toBeNull();
+  });
+
+  it("keeps the same linked row and Open action as a turn finishes and is read", async () => {
+    const agent = { machine_id: "m1", session_id: "s1", linked_at: iso(HOUR), title: "Report worker" };
+    const todo: Todo = { id: "report", title: "Report", item_type: "task", agents: [agent], created_at: iso(2 * HOUR), updated_at: iso(HOUR) };
+    let first: Element | null = null;
+    for (const state of ["working", "unread", "idle"] as const) {
+      await render({ todos: [todo], sessions: { m1: [{ ...agent, state, status: state === "working" ? "working" : "done" }] }, todosV2: true, selectedId: todo.id });
+      const card = host.querySelector("[data-testid=todo-agent-card]");
+      expect(card?.textContent).toContain(stateName(state));
+      first ??= card;
+      expect(card).toBe(first);
+      expect(host.querySelector("[data-testid=todo-open-active-agent]")).not.toBeNull();
+      expect(host.querySelector("[data-testid=todo-released-agents-toggle]")).toBeNull();
+    }
+  });
+
+  it("moves nonrunning links into past sessions when the task is done", async () => {
+    const agents = ["working", "needs_you", "unread", "idle", "missing"].map((name) => ({
+      machine_id: "m1", session_id: `s-${name}`, linked_at: iso(HOUR), title: `${name} worker`,
+    }));
+    const todo: Todo = { id: "done", title: "Report", item_type: "task", agents, created_at: iso(2 * HOUR), updated_at: iso(HOUR), done_at: iso(HOUR) };
+    const sessions = ["working", "needs_you", "unread", "idle"].map((state, index) => ({ ...agents[index], state, status: "active" }));
+    await render({ todos: [todo], sessions: { m1: sessions }, todosV2: true, selectedId: todo.id });
+    expect([...host.querySelectorAll("[data-testid=todo-agent-title]")].map((row) => row.textContent)).toEqual(["working worker", "needs_you worker"]);
+    const history = host.querySelectorAll("[data-testid=todo-released-agent-open]");
+    expect(history).toHaveLength(3);
+    expect(history[0].textContent).toContain(stateName("unread"));
+    expect(history[1].textContent).toContain(stateName("idle"));
+    expect(history[2].textContent).toContain(t("todos.ended"));
   });
 
   it("renders a non-empty None project option under todos_v2=true with zero React key warnings", async () => {
@@ -233,8 +273,7 @@ describe("TodoDetail dual template, default-expanded sections & status summary u
     expect(host.querySelector("[data-testid=todo-open-active-agent]")).toBeNull();
     expect(host.querySelector("[data-testid=todo-open-pr]")).toBeNull();
     expect(host.querySelector("[data-testid=todo-add-agent]")).toBeNull();
-    // Released agent history remains collapsed by default in legacy view
-    expect(host.querySelector("[data-testid=todo-detail]")?.textContent).not.toContain("Earlier planner");
+    expect(host.querySelector("[data-testid=todo-detail]")?.textContent).toContain("Earlier planner");
     const legacyDetailHtml = host.querySelector("[data-testid=todo-detail]")?.innerHTML;
 
     await act(async () => root.unmount());
@@ -394,12 +433,16 @@ describe("TodoDetail dual template, default-expanded sections & status summary u
     expect(host.querySelector("[data-testid=todo-decisions]")?.textContent).toContain("Keep sections expanded by default?");
 
     // Participated (released) agents sit in unified DetailAuditDisclosure and open read-only history on click
-    expect(host.querySelector("[data-testid=todo-detail]")?.textContent).not.toContain("Earlier planner");
+    expect(host.querySelector("[data-testid=todo-detail]")?.textContent).toContain("Earlier planner");
     const releasedToggle = host.querySelector<HTMLButtonElement>("[data-testid=todo-released-agents-toggle]")!;
     expect(releasedToggle).toBeTruthy();
-    expect(releasedToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(releasedToggle.getAttribute("aria-expanded")).toBe("true");
     expect(releasedToggle.textContent).toContain(t("todos.released_title"));
     expect(releasedToggle.textContent).toContain("1");
+    await act(async () => releasedToggle.click());
+    await flush();
+    expect(releasedToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(host.querySelector("[data-testid=todo-released-agent-open]")).toBeNull();
     await act(async () => releasedToggle.click());
     await flush();
     expect(releasedToggle.getAttribute("aria-expanded")).toBe("true");

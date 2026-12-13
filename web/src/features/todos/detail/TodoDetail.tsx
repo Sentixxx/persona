@@ -12,11 +12,12 @@ import { plainMarkdown } from "../../../lib/plain-markdown";
 import { composing } from "../../../lib/send-history";
 import { useAgentSessions } from "../../../lib/sessions";
 import { resolveAgentLinkTitle } from "../../../lib/session-tree-labels";
+import { stateName } from "../../../lib/state-labels";
 import { planTaskOf, retryLauncher, retryOnLauncher } from "../../../lib/start-retry";
 import { getState, putTodo, refresh, refreshTodos, useStore } from "../../../lib/store";
 import { reviewState } from "../../../lib/supervision";
 import { timeMs } from "../../../lib/times";
-import { classifyTodoDetailTemplate, resolveWorkGoalActions } from "../../../lib/todo-detail-template";
+import { classifyTodoDetailTemplate, linkedAgentStatus, resolveWorkGoalActions } from "../../../lib/todo-detail-template";
 import { cancellationReason, formatAgentSource } from "../../../lib/todo-details";
 import type { EffectiveDirection } from "../../../lib/todo-effective-direction";
 import { eligibleParentTargets, type ReorganizeDirectionOption, type TodoReorganizeRequest } from "../../../lib/todo-reorganize";
@@ -35,7 +36,6 @@ import {
   responsibleOf,
   shownStatus,
   taskNow,
-  todoAgentState,
   todoStatus,
   TODO_STATUS_INFO,
   todoSupervisorLabel,
@@ -47,7 +47,7 @@ import {
   type Todo,
   type TodoAgent,
 } from "../../../lib/todos";
-import type { Interaction, Machine } from "../../../lib/types";
+import type { AgentState, Interaction, Machine } from "../../../lib/types";
 import { Button, cx, IconButton, Loading, Menu, toast, useMenu } from "../../../ui/atoms";
 import { Icon } from "../../../ui/icons";
 import type { MenuItem } from "../../../ui/menu-model";
@@ -91,13 +91,9 @@ const ShellQuestion = lazy(() => import("../../../views/ShellQuestionCard"));
 export function TodoDetail({
   todo,
   owner,
-  activeAgents: linked,
-  releasedAgents: released,
   lookup,
   machines,
   interactions,
-  showReleased,
-  onToggleReleased,
   open,
   onToggleDone,
   onToggleSubtaskDone,
@@ -118,13 +114,9 @@ export function TodoDetail({
 }: {
   todo: Todo;
   owner: string;
-  activeAgents: TodoAgent[];
-  releasedAgents: TodoAgent[];
   lookup: ReturnType<typeof makeSessionLookup>;
   machines: Machine[];
   interactions: Interaction[];
-  showReleased: boolean;
-  onToggleReleased: () => void;
   /** Whether it reads open, as its row's checkbox does (checksAsOpen): a failed start waiting on the owner is (#3713). */
   open: boolean;
   /** Closes it when `open`, reopens it otherwise: the row's checkbox. */
@@ -189,9 +181,8 @@ export function TodoDetail({
   const menu = useMenu();
   const allSessions = useAgentSessions();
   const spacesSupported = useStore((s) => s.spacesSupported);
-  // Under todos_v2 (#17696), participated history starts collapsed as a secondary audit disclosure row.
-  const [releasedOpenV2, setReleasedOpenV2] = useState(false);
-  const releasedVisible = todosV2 === true ? releasedOpenV2 : showReleased;
+  const [releasedVisible, setReleasedVisible] = useState(true);
+  const toggleReleased = () => setReleasedVisible((visible) => !visible);
   // Single-item direction and parent-goal pickers strictly gated behind todos_v2 (#15653, #16100).
   const [directionPickerOpen, setDirectionPickerOpen] = useState(false);
   const [parentPickerOpen, setParentPickerOpen] = useState(false);
@@ -466,17 +457,15 @@ export function TodoDetail({
     [allTodos],
   );
   const { activeAgents, historyAgents } = useMemo(() => {
-    const activeAgents: TodoAgent[] = [];
-    const historyAgents: TodoAgent[] = [];
-    for (const agent of linked) {
+    const activeAgents: { agent: TodoAgent; state: AgentState }[] = [];
+    const historyAgents: typeof activeAgents = [];
+    for (const agent of todo.agents ?? []) {
       const session = lookup(agent.machine_id, agent.session_id);
-      const state = todoAgentState(agent, session, lookup);
-      const current = agent.start_error || (session ? state === "working" || state === "needs_you" : !todo.done_at);
-      if (!agent.dismissed_at && current) activeAgents.push(agent);
-      else historyAgents.push(agent);
+      const { state, active } = linkedAgentStatus(agent, session, lookup, Boolean(todo.done_at));
+      (active ? activeAgents : historyAgents).push({ agent, state });
     }
-    return { activeAgents, historyAgents: historyAgents.concat(released) };
-  }, [linked, released, lookup, todo.done_at]);
+    return { activeAgents, historyAgents };
+  }, [todo.agents, lookup, todo.done_at]);
   const hasLinkedAgents = activeAgents.length > 0 || historyAgents.length > 0;
   // Agents: on v1 a chip while none was ever linked (D-6): Hand to agent while it is open, else the section that says why not
   const agentsShown = todosV2 === true ? !isPersonalV2 || activeAgents.length > 0 : hasLinkedAgents || agentsOpen;
@@ -767,7 +756,7 @@ export function TodoDetail({
     todosV2 === true &&
     (isWorkGoalV2 || historyAgents.length > 0 || Boolean(responsible) || Boolean(boundThread(todo)));
 
-  const historyRows = releasedVisible && historyAgents.map((agent) => {
+  const historyRows = releasedVisible && historyAgents.map(({ agent, state }) => {
     const left = agent.released_at || agent.dismissed_at;
     const title = resolveAgentLinkTitle(agent, getState());
     const machine = machines.find((item) => item.id === agent.machine_id)?.name || agent.machine_id;
@@ -778,7 +767,7 @@ export function TodoDetail({
         <span className="block truncate font-medium text-ink-2">{title}</span>
         <span className="block truncate text-submeta">{machine} · {shortPath(agent.cwd || session?.cwd)}</span>
       </span>
-      <span className="shrink-0 whitespace-nowrap text-submeta">{left ? t("todos.left_at", { time: ago(left) }) : t("todos.ended")}</span>
+      <span className="shrink-0 whitespace-nowrap text-submeta">{left ? t("todos.left_at", { time: ago(left) }) : session ? stateName(state) : t("todos.ended")}</span>
     </>;
     return (
       <div key={`${agent.machine_id}/${agent.session_id}`} className="flex items-center gap-2 rounded-control border border-line/60 bg-hover/40 text-label text-ink-3">
@@ -1254,9 +1243,8 @@ export function TodoDetail({
             </div>
           ) : (
             <div className="flex flex-col gap-2">
-              {activeAgents.map((agent) => {
+              {activeAgents.map(({ agent, state: st }) => {
                 const session = lookup(agent.machine_id, agent.session_id);
-                const st = todoAgentState(agent, session, lookup);
                 const now = taskNow(session, st === "working");
                 const displayTitle = session?.title || agent.title || t("lib-format.untitled_session");
 
@@ -1298,6 +1286,11 @@ export function TodoDetail({
                         <span data-testid="todo-agent-title" title={displayTitle} className="min-w-0 flex-1 truncate text-[13.5px] font-semibold text-ink">
                           {displayTitle}
                         </span>
+                        {!agent.start_error && (
+                          <span className={cx("shrink-0 text-submeta", st === "needs_you" ? "text-attention" : st === "working" || st === "unread" ? "text-green" : "text-ink-3")}>
+                            {stateName(st)}
+                          </span>
+                        )}
                       </div>
                       <div className="mt-0.5 truncate text-[12px] text-ink-3">{displaySub}</div>
 
@@ -1380,7 +1373,7 @@ export function TodoDetail({
               <button
                 type="button"
                 aria-expanded={releasedVisible}
-                onClick={onToggleReleased}
+                onClick={toggleReleased}
                 className="flex items-center gap-1 text-[12px] whitespace-nowrap text-ink-3 hover:text-ink-2 focus-visible:outline-2 focus-visible:outline-accent"
               >
                 <Icon
@@ -1413,8 +1406,8 @@ export function TodoDetail({
               toggleTestId="todo-released-agents-toggle"
               title={t("todos.released_title")}
               count={historyAgents.length}
-              expanded={releasedOpenV2}
-              onToggle={() => setReleasedOpenV2((v) => !v)}
+              expanded={releasedVisible}
+              onToggle={toggleReleased}
             >
               <div className="flex flex-col gap-1.5">
                 {historyRows}
