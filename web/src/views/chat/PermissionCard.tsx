@@ -7,7 +7,6 @@ import { alwaysScope, offersAlways } from "../../lib/always-scope";
 import { gatedCommandRiskLabel } from "../../lib/inbox";
 import { lazyPage } from "../../lib/lazy-page";
 import { ownerApprovalAttempt, replyOwnerApproval } from "../../lib/owner-approval";
-import { cardToolName } from "../../lib/turns";
 import type { GatedCommandSummary, Interaction } from "../../lib/types";
 import { Button, cx, Kbd, SECRET_INPUT, toast } from "../../ui/atoms";
 import { useClamped } from "../../ui/use-clamped";
@@ -18,7 +17,7 @@ import { DIFF_TOOLS, DiffBlocks, diffStats, editDiffs, lineDiff } from "./Action
 import { useChatCardTapGuard } from "./card-tap-guard";
 import { CommandInputCard } from "./CommandInputCard";
 import { RowConfirm } from "../settings/SettingsParts";
-import { Card, CODE_BOX, permissionFrom, resolve, useCardKeys } from "./Interactions";
+import { Card, CODE_BOX, permissionFrom, permissionTitle, resolve, useCardKeys } from "./Interactions";
 import { usePermissionSender } from "./permission-sender";
 import { usePermissionText } from "./permission-text";
 
@@ -143,7 +142,7 @@ function ToolPermissionCard({ ix, sourceLabel, sourceHref, onOpenSource }: { ix:
   return (
     <Card
       kicker={t("chat-interactions.permission_kicker")}
-      title={ix.gated_command?.script ? t("chat-interactions.gated_script_title") : t("chat-interactions.permission_title", { tool: cardToolName(ix) })}
+      title={permissionTitle(ix)}
       previewWhenTitleHidden={ix.gated_command?.script}
       cardKeys={keys}
       tapGuard={tapGuard}

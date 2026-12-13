@@ -26,7 +26,7 @@
   "avatar_footer": "Persona's name, avatar, the site's logo and tab icon, and the moving state in conversations; synced across your devices when the hub supports it. With the theme color set to follow the avatar, the site's colors follow it too. Extensions can add avatars.",
   "assistant_footer": "Each chat runs in the background on {machine}. Pick models in Model settings; manage connections and credentials in Model providers.",
   "this_browser": "This browser",
-  "this_browser_footer": "Disconnecting revokes this browser's token; next time you'll paste the hub's token again. The hub uses plain HTTP by default, so use it only on your local network or VPN.",
+  "this_browser_footer": "Disconnecting signs you out here even if the hub can’t revoke access. If this browser has its own token, the hub normally revokes it when it confirms the request. Pair again to sign in. Use plain HTTP only on a local network or VPN.",
   "hub_address": "Hub address",
   "hub": "Hub",
   "linked_hubs": "Linked hubs",

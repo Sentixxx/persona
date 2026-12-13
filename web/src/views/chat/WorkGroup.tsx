@@ -1,6 +1,8 @@
 // One folded execution summary while running or completed; manual expansion reveals its complete trace (#2602): with
 // intermediate narration and flat action groups, with one rail and one latest-text slot (#10247).
-import { lazy, memo, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { lazy, memo, type ReactNode, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { assignAwaitingSteps, candidatesFromToolSteps } from "../../lib/approval-wait";
+import { AwaitingMapContext } from "../../lib/awaiting-context";
 import { childMachineOf, childSessionOf, isChildSessionStep } from "../../lib/child-cards";
 import { useSessionLive } from "../../lib/live";
 import { useStore } from "../../lib/store";
@@ -20,7 +22,6 @@ import { nodeItemIds } from "../../lib/chat-search";
 import { Answer } from "./SegmentView";
 import { NoticeRow, Thumb } from "./Steps";
 import { TurnStatusCapsule } from "./TurnStatusCapsule";
-import { WorkflowCallCard } from "./WorkflowCard";
 import { LiveThinking as LiveThinkingLine } from "./ThinkingCard";
 import { t } from "../../i18n";
 
@@ -28,6 +29,7 @@ import { t } from "../../i18n";
 const SubagentCard = lazy(() => import("./SubagentCard").then((m) => ({ default: m.SubagentCard })));
 // the plan's card loads with an opened summary, off the first screen (#5156)
 const PlanCard = lazy(() => import("./PlanCard").then((m) => ({ default: m.PlanCard })));
+const WorkflowCallCard = lazy(() => import("./WorkflowCard").then((module) => ({ default: module.WorkflowCallCard })));
 // Thought rows too (#5155), with their emphasis parser: only an opened summary draws them.
 const ThinkingRow = lazy(() => import("./ThinkingRow").then((m) => ({ default: m.ThinkingRow })));
 // A child session's card (#5120) the same way: drawn only once the work summary it sits in is opened.
@@ -85,7 +87,7 @@ const SEARCH_TOOLS = new Set(["Grep", "Glob", "WebSearch", "WebFetch"]);
 const SUBAGENT_TOOLS = new Set(["Agent", "Task"]);
 
 /** Collect every tool call inside a list of work nodes or steps (including nested groups). */
-function collectToolSteps(items: readonly (WorkNode | Step)[]): ToolStep[] {
+export function collectToolSteps(items: readonly (WorkNode | Step)[]): ToolStep[] {
   const out: ToolStep[] = [];
   for (const item of items) {
     if (item.kind === "group") out.push(...collectToolSteps(item.children));
@@ -387,11 +389,25 @@ export function clusterWorkChildren(children: readonly WorkNode[]): ClusteredWor
   return out;
 }
 
+const noApprovals = new Set<string>();
+
+export function SessionAwaitingProvider({ mid, sid, steps, children }: {
+  mid: string; sid: string; steps: readonly (WorkNode | Step)[]; children: ReactNode;
+}) {
+  const cards = useStore((state) => state.interactions.filter((card) =>
+    card.kind === "permission" && card.machine_id === mid && card.session_id === sid));
+  const awaiting = useMemo(() => cards.length
+    ? assignAwaitingSteps(cards, candidatesFromToolSteps(collectToolSteps(steps)))
+    : noApprovals, [cards, steps]);
+  return <AwaitingMapContext.Provider value={awaiting}>{children}</AwaitingMapContext.Provider>;
+}
+
 /** Nodes in order; tool calls next to each other sit together without a gap, like cindy's tool segments; each subagent
  *  is a card of its own, in the order it was launched (#5030). `fade`: the agent's words among them that just
  *  came in fade in (fresh-words.ts); not inside a group. `limit`: only the first that many steps for now (an open
  *  group's budget, work-budget.ts); absent, all of them. */
 export function WorkNodes({ nodes, p, live, fade, limit }: { nodes: WorkNode[]; p: WorkProps; live?: boolean; fade?: boolean; limit?: number }) {
+  const inherited = useContext(AwaitingMapContext);
   const { shown, limits } = withinBudget(nodes, limit);
   const runs: (WorkNode | ToolStep[])[] = [];
   for (const n of shown) {
@@ -403,7 +419,7 @@ export function WorkNodes({ nodes, p, live, fade, limit }: { nodes: WorkNode[]; 
       runs.push(n);
     }
   }
-  return (
+  const rows = (
     <>
       {runs.map((run) =>
         Array.isArray(run) ? (
@@ -420,6 +436,7 @@ export function WorkNodes({ nodes, p, live, fade, limit }: { nodes: WorkNode[]; 
       )}
     </>
   );
+  return inherited ? rows : <SessionAwaitingProvider mid={p.mid} sid={p.sid} steps={nodes}>{rows}</SessionAwaitingProvider>;
 }
 
 /** Words that fade in if they just came in: each reads its own id in fresh-words.ts, so a new reply renders its own
@@ -438,7 +455,7 @@ export const StepView = memo(function StepView({ step, p, live, fade }: { step: 
       if (isChildSessionStep(step)) return <Suspense fallback={null}><ChildSessionCard mid={childMachineOf(step, p.mid)} sid={childSessionOf(step)} parentMid={p.mid} parentSid={p.sid} scope={p.scope} /></Suspense>;
       if (isAgentStep(step)) return <Suspense fallback={null}><SubagentCard step={step} status={p.agentStatus(step)} mid={p.mid} sid={p.sid} scope={p.scope} /></Suspense>;
       if (isPlanStep(step)) return <Suspense fallback={null}><PlanCard id={step.id} todos={planTodos(step)} live={live} /></Suspense>;
-      if (workflowCard(step, p)) return <WorkflowCallCard step={step} mid={p.mid} sid={p.sid} scope={p.scope} />;
+      if (workflowCard(step, p)) return <Suspense fallback={null}><WorkflowCallCard step={step} mid={p.mid} sid={p.sid} scope={p.scope} /></Suspense>;
       return <ActionRow step={step} running={live && !step.result} mid={p.mid} sid={p.sid} />;
     case "thinking":
       return <Suspense fallback={null}><ThinkingRow item={step.item} scope={p.scope} mid={p.mid} sid={p.sid} /></Suspense>;

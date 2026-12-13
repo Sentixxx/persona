@@ -117,6 +117,7 @@ describe("a waiting card cut off below the dock's box", () => {
       tool_input: { command, description: "Just checking status" },
       gated_command: { risk: "unknown", script: true, references: ["lark-cli auth status"], line_count: 4 },
     }], true);
+    expect(card("p_1").querySelector("[data-pending-card]")?.getAttribute("aria-label")).toBe(t("chat-interactions.gated_script_title"));
     expect(card("p_1").querySelector("[data-card-answers]")).toBeNull();
     say("p_1", true);
     expect(card("p_1").querySelector("[data-card-answers]")).toBeNull();

@@ -137,6 +137,7 @@
   "chat-interactions.first_only",
   "chat-interactions.form_kicker",
   "chat-interactions.form_title",
+  "chat-interactions.gated_script_title",
   "chat-interactions.hand_back",
   "chat-interactions.handed_back",
   "chat-interactions.mode_accept_edits",

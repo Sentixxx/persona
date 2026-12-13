@@ -50,6 +50,13 @@ const titleCases = [
 ] as Interaction[];
 
 describe("a lazy permission card", () => {
+  it("identifies a gated script before loading its controls", async () => {
+    const Lazy = lazyPage(() => new Promise<CardComponent>(() => {}));
+    await render(Lazy, { ...ix, gated_command: { risk: "unknown", script: true, line_count: 2 } });
+    await vi.waitFor(() => expect(host.querySelector("[data-pending-card]")?.getAttribute("aria-label"))
+      .toBe(t("chat-interactions.gated_script_title")));
+  });
+
   it.each(titleCases)("uses the display name while loading: $tool_name", async (toolIx) => {
     const Lazy = lazyPage(() => new Promise<CardComponent>(() => {}));
     await render(Lazy, toolIx);

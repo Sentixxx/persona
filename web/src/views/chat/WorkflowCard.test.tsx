@@ -498,19 +498,21 @@ describe("in the chat's flow", () => {
     );
   };
 
-  it("keeps a running workflow inside the summary until manual expansion", () => {
+  const openSummary = async () => { await act(async () => q("[data-work-group] > button")!.click()); };
+
+  it("keeps a running workflow inside the summary until manual expansion", async () => {
     draw([running()]);
     expect(q("[data-workflow-call]")).toBeNull();
-    act(() => q("[data-work-group] > button")!.click());
+    await openSummary();
     const card = q('[data-workflow-call="running"]')!;
     expect(card.closest("[data-work-group]")).not.toBeNull();
     expect(q("[data-work-group]")).not.toBeNull(); // the Grep before it folded
   });
 
-  it("keeps an ended workflow inspectable inside the folded execution summary", () => {
+  it("keeps an ended workflow inspectable inside the folded execution summary", async () => {
     draw([running({ running: false, status: "completed", ended_at: at(100) })]);
     expect(q("[data-workflow-call]")).toBeNull();
-    act(() => q("[data-work-group] > button")!.click());
+    await openSummary();
     const card = q('[data-workflow-call="completed"]')!;
     expect(card.closest("[data-work-group]")).not.toBeNull();
     expect(card.dataset.workflowOpens).toBe("panel"); // an Agent's chat: its head opens the Background tasks panel
@@ -518,10 +520,10 @@ describe("in the chat's flow", () => {
     expect(q("[data-work-group]")!.textContent).toContain("已工作"); // the Grep before it folded
   });
 
-  it("ends in place: the same card turns its status word, nothing leaves the chat", () => {
+  it("ends in place: the same card turns its status word, nothing leaves the chat", async () => {
     draw([running()]);
     expect(q("[data-workflow-call]")).toBeNull();
-    act(() => q("[data-work-group] > button")!.click());
+    await openSummary();
     const card = q("[data-workflow-call]")!;
     push([running({ running: false, status: "completed", ended_at: at(100), agents_running: 0, agents_done: 5 })]);
     expect(q("[data-workflow-call]")).toBe(card); // not unmounted and drawn again elsewhere
@@ -548,7 +550,6 @@ describe("in the chat's flow", () => {
     return seg;
   };
 
-  const openSummary = async () => { await act(async () => q("[data-work-group] > button")!.click()); };
   it("fetches folded workflow calls only when the reader expands the summary, live or ended", async () => {
     const expand = vi.fn(async (_f: Item) => {});
     const seg = drawFolded([running()], expand);

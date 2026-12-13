@@ -92,6 +92,7 @@ import { AgentModelPill, AssistantModelPill, useAssistantTurnFix } from "./Model
 import { switchRefused } from "../../lib/session-models";
 import { mediaMatches, NARROW, NO_HOVER, PHONE, SHORT, useFinePointer, useMedia } from "../../lib/viewport";
 import { Answer, UserBubble } from "./SegmentView";
+import { SessionAwaitingProvider } from "./WorkGroup";
 import { LatestMessageTime } from "./latest-message-time";
 import { scrollsAFold } from "./fold-scroll";
 import type { CommentMarks as CommentMarksComponent } from "./CommentMarks";
@@ -661,6 +662,8 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   // the message is in, the hub has not said working yet (#3654): the live row covers that wait too
   const segs = useMemo(() => segments(live.items), [live.items]);
   const lastSeg = segs[segs.length - 1];
+  const hasApproval = interactions.some((card) => card.kind === "permission" && card.machine_id === mid && card.session_id === sid);
+  const sessionSteps = useMemo(() => hasApproval ? segs.flatMap((segment) => segment.steps) : [], [segs, hasApproval]);
   const endedThrough = live.streamEndedThrough;
   const inputAfterPreview = endedThrough !== undefined && endedThrough > 0 &&
     live.items.some((item) => item.seq > endedThrough && !item.queued && isUserInput(item));
@@ -3258,6 +3261,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
               <CardConversation.Provider value={assistant ? sid : ""}>
               <CodeTerminal.Provider value={codeTerminal}>
               {earlier.host && <Suspense fallback={null}><EarlierStretches {...earlier.host} offscreen={offscreen} /></Suspense>}
+              <SessionAwaitingProvider mid={mid} sid={sid} steps={sessionSteps}>
               {assistant
                 ? groupedAssistantLines.flatMap((d) => [
                     ...(d.id === unreadRow && !unreadInside(d.kind === "chat" ? d.line : undefined) ? [<UnreadDivider key="unread-divider" />] : []),
@@ -3322,6 +3326,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
                   unreadAfter={!viewingHistory && row.line.id === unreadRow && unreadInside(row.line) ? unreadSeen : undefined}
                 />
               )])}
+              </SessionAwaitingProvider>
               </CodeTerminal.Provider>
               </CardConversation.Provider>
               </HandoffGroupStateContext.Provider>

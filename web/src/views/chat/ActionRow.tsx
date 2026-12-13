@@ -1,13 +1,15 @@
 // One tool call in a work group (cindy's AgentActionRow): [status][verb][what it worked on][+N -N][›]. A command and
 // the like open in place (what went in, what came out, in full); an edit opens the changes side panel; a read opens
 // the file in the side panel.
-import { Fragment, lazy, memo, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, lazy, memo, Suspense, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { commandFromToolInput, interactionAwaitsCall, resultIsApprovalDenied } from "../../lib/approval-wait";
+import { AwaitingMapContext } from "../../lib/awaiting-context";
 import { useExpanded } from "./expanded";
 import { diffLines, type Op } from "../../lib/diff-lines";
 import { fileName, toolFile } from "../../lib/files";
 import { bytes } from "../../lib/format";
 import { openPanel, useReadOnlyFile, type Panel } from "../../lib/panel";
-import { getSession } from "../../lib/store";
+import { getSession, useStore } from "../../lib/store";
 import { taskBadge, type TaskIndex } from "../../lib/tasks";
 import { ownEntry, personaToolVerb, SUBJECT_KEYS, toolChip, toolDisplayName, toolLabel } from "../../lib/turns";
 import type { Item } from "../../lib/types";
@@ -461,7 +463,13 @@ function ActionRowView({
       : call && tasks && (tasks.started.has(call) || tasks.notes.has(call))
         ? taskBadge(tasks.notes.get(call) ?? [])
         : null;
-  const error = Boolean(result?.is_error);
+  const shared = useContext(AwaitingMapContext);
+  const standalone = useStore((state) => !shared && !trace && !result && state.interactions.some((card) =>
+    interactionAwaitsCall(card, { machineId: mid, sessionId: sid, toolUseId: call, command: commandFromToolInput(use.tool_input ?? {}), hasResult: false })));
+  const waiting = !trace && !result && (shared ? shared.has(step.id) : standalone);
+  const denied = resultIsApprovalDenied(result);
+  const error = denied || Boolean(result?.is_error);
+  const stateVerb = waiting ? t("chat-actionrow.status_awaiting_approval") : denied ? t("chat-actionrow.verb_denied") : undefined;
   // the call's own elapsed time (#8163): a quiet suffix on wide rows, the row's hover title on compact layouts
   const duration = toolDurationLabel(step);
   const rawDurationMs = toolDurationMs(step);
@@ -488,7 +496,7 @@ function ActionRowView({
     if (f) openActionPanel({ kind: "file", mid, path: f.path, cwd: resolveCwd(), line: f.line, ...(readOnly ? { readOnly: true } : {}) });
   };
   const ids = useMemo(() => [use.id, ...(result ? [result.id] : [])], [use.id, result]);
-  const label = [p.verb, p.param?.text].filter(Boolean).join(" ");
+  const label = [stateVerb ?? p.verb, p.param?.text].filter(Boolean).join(" ");
   // on a compact layout the duration stays in the hover title, not in the crowded row
   const rowTitle = [p.param?.title, narrow && duration].filter(Boolean).join(" · ") || undefined;
   // A supervision trace is historical: show the original parameters/result, never today's file in the side panel.
@@ -499,10 +507,10 @@ function ActionRowView({
   return (
     <div className="flex min-w-0 flex-col" data-action-row={name} data-tool-use={call} data-items={ids.join(" ")}>
       <button type="button" onClick={activate} onPointerEnter={structured ? preloadStepDetail : undefined} onFocus={structured ? preloadStepDetail : undefined} aria-expanded={inPlace ? open : undefined} aria-label={label || name} title={rowTitle} className={ROW}>
-        <span role="img" aria-label={running ? t("chat-actionrow.status_running") : error ? t("chat-actionrow.status_error") : t("chat-actionrow.status_done")} className={cx(STATUS_SLOT, error && "text-red")}>
-          {running ? <Spinner size={13} /> : <Icon name={error ? "x" : "check"} size={13} />}
+        <span role="img" aria-label={stateVerb ?? (running ? t("chat-actionrow.status_running") : error ? t("chat-actionrow.status_error") : t("chat-actionrow.status_done"))} className={cx(STATUS_SLOT, waiting ? "text-orange" : error && "text-red")}>
+          {waiting ? <Icon name="clock" size={13} /> : running && !result ? <Spinner size={13} /> : <Icon name={error ? "x" : "check"} size={13} />}
         </span>
-        {p.verb && <span className="shrink-0 text-[length:var(--chat-secondary)] whitespace-nowrap text-tool-ink">{p.verb}</span>}
+        {(stateVerb || p.verb) && <span className={cx("shrink-0 text-[length:var(--chat-secondary)] whitespace-nowrap", waiting ? "text-orange" : denied ? "text-red" : "text-tool-ink")}>{stateVerb ?? p.verb}</span>}
         {p.param &&
           (p.file ? (
             <span className="inline-flex max-w-full min-w-0 items-center gap-[3px] rounded-[4px] border border-line bg-field px-[5px] py-[0.5px] font-mono text-meta leading-[1.385] whitespace-nowrap text-ink-2 transition-colors group-hover:bg-hover-2" data-file-chip>

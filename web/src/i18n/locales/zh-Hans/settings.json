@@ -26,7 +26,7 @@
   "avatar_footer": "设置 Persona 的名称、头像、网站标志与标签页图标，以及对话中的动态状态；hub 支持时将在你的所有设备间同步。主题色设为「跟随形象」时，网站配色也会随形象变化。扩展可提供更多形象。",
   "assistant_footer": "每段对话都在 {machine} 上后台运行。模型在「模型配置」中统一选择，连接和凭据在「模型供应商」中管理。",
   "this_browser": "这个浏览器",
-  "this_browser_footer": "断开连接会撤销当前浏览器的 token，下次需要重新粘贴 hub token。hub 默认使用明文 HTTP，请仅在局域网或 VPN 环境中使用。",
+  "this_browser_footer": "断开连接会退出当前浏览器。如果浏览器有独立令牌，服务端确认请求后通常会撤销该令牌。即使无法撤销，也会在本机退出。下次登录需要重新配对。请仅在局域网或 VPN 环境中使用明文 HTTP。",
   "hub_address": "hub 地址",
   "hub": "hub",
   "linked_hubs": "互联的 hub",

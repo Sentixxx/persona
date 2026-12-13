@@ -671,9 +671,13 @@ const PermissionCard = lazyPage(() => import("./PermissionCard").then((m) => m.P
 // the first screen and loads with the first one (the idle tier has no room for it).
 const DelegatedCard = lazyPage(() => import("./Delegated").then((m) => m.DelegatedCard));
 
+export function permissionTitle(ix: Interaction) {
+  return ix.gated_command?.script ? t("chat-interactions.gated_script_title") : t("chat-interactions.permission_title", { tool: cardToolName(ix) });
+}
+
 export function PermissionCardLoading({ ix }: { ix: Interaction }) {
   return (
-    <Card kicker={t("chat-interactions.permission_kicker")} title={t("chat-interactions.permission_title", { tool: cardToolName(ix) })} footer={null}>
+    <Card kicker={t("chat-interactions.permission_kicker")} title={permissionTitle(ix)} footer={null}>
       <Loading />
     </Card>
   );
@@ -699,7 +703,7 @@ export class PermissionCardFrame extends Component<{ ix: Interaction; children?:
     const { ix, children } = this.props;
     if (this.state.error) {
       return (
-        <Card kicker={t("chat-interactions.permission_kicker")} title={t("chat-interactions.permission_title", { tool: cardToolName(ix) })}
+        <Card kicker={t("chat-interactions.permission_kicker")} title={permissionTitle(ix)}
           footer={<Button size="sm" onClick={() => this.setState({ error: null })}>{t("app.retry")}</Button>}>
           <ErrorNotice role="alert" className="border-0 bg-transparent p-0" message={t("chat-interactions.permission_load_failed")}
             description={t("chat-interactions.permission_load_hint")} />
@@ -1030,7 +1034,7 @@ function SupervisorHeldCard({ ix }: { ix: Interaction }) {
   const about = useContext(CardAbout);
   const title = ix.kind === "screen" ? ix.dialog?.question || t("chat-interactions.screen_title")
     : ix.kind === "plan" ? t("chat-interactions.plan_title")
-    : ix.kind === "permission" ? t("chat-interactions.permission_title", { tool: cardToolName(ix) || ix.tool_name || "" })
+    : ix.kind === "permission" ? permissionTitle(ix)
     : ix.kind === "elicitation" ? t("chat-interactions.form_title")
     : about || t("chat-interactions.screen_title");
   const detail = ix.kind === "screen" ? [ix.dialog?.detail, ix.dialog?.command].filter(Boolean).join(" · ") : about;
