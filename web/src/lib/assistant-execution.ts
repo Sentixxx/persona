@@ -9,6 +9,10 @@ export function assistantSwitchNeeded(session: Session, target: Launcher, engine
   if (agentId(session.agent || "claude") !== agentId(engine)) return true;
   if (session.launcher?.startsWith("persona_ext_") || target.name.startsWith("persona_ext_")) return true;
   const runtimeTarget = !managedProvider(target.source) && !["", "zshrc", "path", "builtin"].includes(target.source ?? "");
-  if (session.source_kind === "runtime") return !runtimeTarget || session.source_instance_id !== target.source;
+  if (session.source_kind === "runtime") {
+    if (!runtimeTarget || session.source_instance_id !== target.source) return true;
+    const launcher = session.launcher?.trim() ?? "";
+    return session.source_instance_id === "agy" && launcher !== "" && launcher !== target.name;
+  }
   return runtimeTarget;
 }

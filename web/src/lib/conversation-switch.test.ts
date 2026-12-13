@@ -13,6 +13,18 @@ it("requires staging for another adapter even when its engine kind matches", () 
   expect(assistantSwitchNeeded(runtime, { name: "other", source: "runtime-two" }, "claude")).toBe(true);
   expect(assistantSwitchNeeded(runtime, { name: "other", source: "runtime-one" }, "claude")).toBe(false);
 });
+it("stages switches between AGY launchers even on the same runtime", () => {
+  const agy = { ...session, launcher: "agy", agent: "agy", source_kind: "runtime", source_instance_id: "agy" };
+  const wrapper = { ...agy, launcher: "agy-acct-a" };
+  const builtin = { name: "agy", source: "agy" };
+  const account = { name: "agy-acct-a", source: "path" };
+  expect(assistantSwitchNeeded(wrapper, account, "agy")).toBe(false);
+  expect(assistantSwitchNeeded(wrapper, { name: "agy-acct-b", source: "path" }, "agy")).toBe(true);
+  expect(assistantSwitchNeeded(wrapper, builtin, "agy")).toBe(true);
+  expect(assistantSwitchNeeded(agy, account, "agy")).toBe(true);
+  expect(assistantSwitchNeeded({ ...agy, launcher: undefined }, builtin, "agy")).toBe(false);
+  expect(assistantSwitchNeeded({ ...agy, launcher: " agy " }, builtin, "agy")).toBe(false);
+});
 it("reads the epoch without writing, then retries the exact explicit operation", async () => {
   const calls: { url: string; method?: string; body?: unknown }[] = [];
   let fail = true;
