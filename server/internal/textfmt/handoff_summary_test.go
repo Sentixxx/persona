@@ -225,7 +225,7 @@ func TestClipHandoffSummaryBytesMonotonicAcrossBudgets(t *testing.T) {
 }
 
 func largeMultibyteCoreSummary() string {
-	return "<summary>\n## Decisions\n" + strings.Repeat("€", 3000) +
+	return "<summary>\n## Decisions\n" + strings.Repeat("€", 5000) +
 		"\n## Active Tasks\n- Preserve the complete task list.\n" + strings.Repeat("λ", 1000) +
 		"\n## Next Steps\n- UNIQUE_CORE_TAIL_MARKER\n</summary>"
 }
@@ -242,8 +242,8 @@ func largeUserRequestsPrefix() string {
 
 func TestClipHandoffSummaryBytesPreservesLargeMultibyteCoreWithinSharedCeiling(t *testing.T) {
 	core := largeMultibyteCoreSummary()
-	if len(core) < 10<<10 || len(core) > HandoffSummaryMaxBytes {
-		t.Fatalf("core fixture must fit just below the byte limit, got %d bytes", len(core))
+	if len(core) < 16<<10 || len(core) > 20<<10 {
+		t.Fatalf("core fixture must be 16-20 KiB, got %d bytes", len(core))
 	}
 	full := largeUserRequestsPrefix() + "\n" + core + "\n\n# Conversation Logs\n- log.jsonl\n"
 	if len(full) <= HandoffSummaryMaxBytes {
@@ -281,10 +281,10 @@ func TestClipHandoffSummaryBytesOversizedMultibyteCoreMonotonicBoundaries(t *tes
 		t.Fatalf("oversized core fixture must exceed %d bytes, got %d", HandoffSummaryMaxBytes, len(core))
 	}
 
-	budgets := []int{0, 1, 3, 4, 95, 96,
+	budgets := []int{0, 1, 3, 4, 95, 96, 11998, 11999, 12000, 12001, 12002,
+		16383, 16384, 16385, 20479, 20480, 20481,
 		HandoffSummaryMaxBytes - 2, HandoffSummaryMaxBytes - 1, HandoffSummaryMaxBytes,
-		HandoffSummaryMaxBytes + 1, HandoffSummaryMaxBytes + 2,
-		16383, 16384, 16385, 20479, 20480, 20481, len(core) - 1, len(core), len(core) + 1, len(full)}
+		HandoffSummaryMaxBytes + 1, HandoffSummaryMaxBytes + 2, len(core) - 1, len(core), len(core) + 1, len(full)}
 	prevLen := 0
 	for _, budget := range budgets {
 		got := ClipHandoffSummaryBytes(full, budget)

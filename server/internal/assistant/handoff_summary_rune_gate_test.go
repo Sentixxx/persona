@@ -28,7 +28,7 @@ func TestBoundAndRenderPreserveMixedLanguageSummary(t *testing.T) {
 
 func TestBoundLogicalHandoffPrioritizesStructuredSummary(t *testing.T) {
 	core := "# Previous Session Summary:\nKeep the current task."
-	input := "# User Requests\n1. " + strings.Repeat("context ", 2000) + "\n2. Continue\n\n" + core
+	input := "# User Requests\n1. " + strings.Repeat("context ", 4000) + "\n2. Continue\n\n" + core
 	handoff := boundLogicalHandoffSummary(mainHandoff{Summary: input})
 	if !handoff.Partial || handoff.Summary != core+"\n\n# User Requests\n2. Continue" {
 		t.Fatalf("partial=%v summary=%.200q", handoff.Partial, handoff.Summary)
@@ -43,7 +43,7 @@ func TestHistorySyncBoundsMultibyteHandoffSummary(t *testing.T) {
 	hub.known["main-chat"] = true
 	history := &historyRuntime{history: "h1", items: []proto.Item{{ID: "u1", Seq: 1, Role: "user", Kind: proto.KindText, Text: "question"}}}
 	hub.answerNode(DeviceSessionItems, history.page)
-	summary := strings.Repeat("🌐 decision ", 900)
+	summary := strings.Repeat("🌐 decision ", 1900)
 	hub.answerNode(DeviceAssistantHandoff, func(_ string, _ json.RawMessage) (any, error) {
 		return map[string]any{"summary": summary}, nil
 	})
@@ -57,5 +57,22 @@ func TestHistorySyncBoundsMultibyteHandoffSummary(t *testing.T) {
 	}
 	if len(saved.Summary) > textfmt.HandoffSummaryMaxBytes || !utf8.ValidString(saved.Summary) || !strings.HasSuffix(saved.Summary, "…") {
 		t.Fatalf("invalid checkpoint at %d bytes", len(saved.Summary))
+	}
+}
+
+func TestBoundAndRenderBoundedHandoffPreserveLargeMultibyteCore(t *testing.T) {
+	core := "<summary>\n" + strings.Repeat("€", 5800) + "\nNEXT_STEP\n</summary>"
+	input := "# User Requests\n1. " + strings.Repeat("context ", 2000) + "\n2. Continue\n\n" + core
+	handoff := boundLogicalHandoffSummary(mainHandoff{FromLauncher: "claude", FromModel: "test", Summary: input})
+	if !handoff.Partial || len(handoff.Summary) > textfmt.HandoffSummaryMaxBytes || !strings.HasPrefix(handoff.Summary, core) {
+		t.Fatalf("incomplete core checkpoint at %d bytes", len(handoff.Summary))
+	}
+	rendered := renderLogicalHandoff("en", handoff, "continue")
+	if !strings.Contains(rendered, core) || !strings.HasSuffix(rendered, "\ncontinue") || !utf8.ValidString(rendered) {
+		t.Fatal("rendered handoff lost the checkpoint or user request")
+	}
+	handoff.Summary = strings.Repeat("<", textfmt.HandoffSummaryMaxBytes)
+	if wire, err := json.Marshal(handoff); err != nil || len(wire) > 256<<10 {
+		t.Fatalf("escaped checkpoint uses %d bytes: %v", len(wire), err)
 	}
 }

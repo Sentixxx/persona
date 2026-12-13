@@ -69,7 +69,7 @@ func TestAssistantHandoffPreservesMixedLanguageSummary(t *testing.T) {
 
 func TestAssistantHandoffKeepsSummaryAfterLongRequests(t *testing.T) {
 	core := "<summary>\n```xml\n</summary>\n```\nKeep this decision.\n</summary>"
-	input := "# User Requests\n1. " + strings.Repeat("context ", 2000) + "\n2. Continue\n\n" + core
+	input := "# User Requests\n1. " + strings.Repeat("context ", 4000) + "\n2. Continue\n\n" + core
 	if got := transcriptHandoffSummary(t, input); got != core+"\n\n# User Requests\n2. Continue" {
 		t.Fatalf("unexpected handoff: %.200q", got)
 	}
@@ -77,7 +77,7 @@ func TestAssistantHandoffKeepsSummaryAfterLongRequests(t *testing.T) {
 
 func TestOversizedHandoffSummaryStaysUTF8SafeAndMonotonic(t *testing.T) {
 	oversized := "<summary>\n## Decisions\n" +
-		strings.Repeat("追加结论 appendix ", 700) + // i18n-ignore: multilingual UTF-8 budget fixture.
+		strings.Repeat("追加结论", 2200) + // i18n-ignore: multilingual UTF-8 budget fixture.
 		"\n## Next Steps\n- UNIQUE_OVERSIZED_NODE_TAIL\n</summary>"
 	if len(oversized) <= textfmt.HandoffSummaryMaxBytes || utf8.RuneCountInString(oversized) >= 12000 {
 		t.Fatalf("fixture must exceed the byte limit while fitting the old rune limit, got %d bytes", len(oversized))

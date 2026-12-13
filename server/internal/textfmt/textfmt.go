@@ -15,8 +15,6 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-const HandoffSummaryMaxBytes = 12000
-
 // Clip is s cut to its first n runes plus an ellipsis; a string of at most n runes comes back as it is, without a copy.
 func Clip(s string, n int) string {
 	if head, cut := runePrefix(s, n); cut {
