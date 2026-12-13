@@ -152,6 +152,20 @@ export function compactResendKind(lineCode?: string | null, sessionCode?: string
   return null;
 }
 
+/** Antigravity's quota refusal at the start of an error's text, as the hub reads it (assistantwire.AgyQuotaText): a
+ *  usage limit, not a failed request. Its "Resets in 91h5m36s" counts from when it was said. */
+const AGY_QUOTA_RE = /^\s*(?:API Error:\s*)?(?:⚠\uFE0F?[ \t]*)?(?:RESOURCE_EXHAUSTED(?: \(code 429\))?:[ \t]*)?(?:individual|third-party) quota reached\b/i;
+
+/** An Antigravity quota refusal (#26984): the text is one, after an "API Error:" prefix or none, and how long after it
+ *  was said the quota resets, when the text says. Undefined for any other text. */
+export function agyQuotaLimit(text?: string): { resetsInMs?: number } | undefined {
+  if (!text || !AGY_QUOTA_RE.test(text)) return;
+  const reset = /\bresets in (?=\d)(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?(?!\w)/i.exec(text);
+  if (!reset) return {};
+  const [, hours = 0, minutes = 0, seconds = 0] = reset;
+  return { resetsInMs: +hours * 3600000 + +minutes * 60000 + +seconds * 1000 };
+}
+
 function fixCode(s: string): string | undefined {
   if (s.includes("safeguards flagged this message") || s.includes("[frontier_llm]")) return "safeguards";
   if ((STATUS_400.test(s) || s.includes("not representable")) && TOOL_SEARCH.some((m) => s.includes(m))) return "tool_search_unsupported";
@@ -213,6 +227,7 @@ export function parseRetryAPIError(text?: string): APIErrorInfo | null {
 
 function explain(s: string, status?: number): [string, boolean | undefined] {
   if (unrecoverableError(s)) return [t("lib-api-errors.conversation_invalid"), false];
+  if (AGY_QUOTA_RE.test(s)) return [t("lib-usage-limit.short"), false];
   if (fixCode(s) === "safeguards") return [t("lib-api-errors.safeguards"), false];
   if (imageLimitError(s)) return [t("lib-api-errors.images_too_large"), false];
   if (contextTooLongError(s)) return [t("lib-api-errors.context_too_long"), false];

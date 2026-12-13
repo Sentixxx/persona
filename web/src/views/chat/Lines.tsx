@@ -10,9 +10,10 @@ import type { RecoveryExhaustedView } from "../../lib/model-fallback";
 import { runAction, turnErrorFix, type TurnFix } from "../../lib/readiness";
 import { wakeSummary } from "../../lib/tasks";
 import { isInterruptNotice, type ChatLine, type OpenRecap, type UserMessage } from "../../lib/turns";
+import { quotaLimitLabel } from "../../lib/usage-limit";
 import { sourceLabel } from "../../lib/message-source";
 import type { Item } from "../../lib/types";
-import { Button, cx, Dialog } from "../../ui/atoms";
+import { Button, cx } from "../../ui/atoms";
 import { ErrorDetailsText, ErrorNotice } from "../../ui/ErrorNotice";
 import { Icon } from "../../ui/icons";
 import { Markdown } from "../../ui/Markdown";
@@ -23,7 +24,7 @@ import { t } from "../../i18n";
 import { ScrollFold } from "./fold-scroll";
 import { lazyPage } from "../../lib/lazy-page";
 
-import { OverlayBoundary } from "../LazyOverlay";
+import { lazyDialog, OverlayBoundary } from "../LazyOverlay";
 
 export const APIErrorDetails = lazyPage(() => import("./APIErrorDetails").then((m) => m.APIErrorDetails));
 export const RefusalNotice = lazyPage(() => import("./RefusalNotice").then((m) => m.RefusalNotice));
@@ -109,10 +110,12 @@ function LineBody({ line, mid, sid, streaming, expandFold, assistant, launcher, 
       return <CompactDivider item={line.item} />;
     case "recaps":
       return <RecapChip items={line.items} />;
-    case "apiError":
+    case "apiError": {
       // a record in the chat, as cindy's ErrorMessageCard: Retry and Edit last message belong to the banner over the
-      // composer (ErrorBanner), while this error is the one the chat stopped on
-      if (limit) return <UsageLimitLine text={limit} />;
+      // composer (ErrorBanner), while this error is the one the chat stopped on. An Antigravity quota refusal reads as
+      // the limit wherever it is in the chat, not only on the latest turn (#26984).
+      const limitText = limit || quotaLimitLabel(line.info.raw, line.item.ts);
+      if (limitText) return <UsageLimitLine text={limitText} />;
       // the fix points at Persona's model settings: only for Persona's own conversations
       return (
         <APIErrorCard
@@ -124,6 +127,7 @@ function LineBody({ line, mid, sid, streaming, expandFold, assistant, launcher, 
           exhausted={assistant && (fix ?? turnErrorFix(line.info.code, launcher)) ? null : exhausted}
         />
       );
+    }
   }
 }
 
@@ -216,24 +220,7 @@ function RecapChip({ items }: { items: Item[] }) {
   );
 }
 
-function RecapDrawer({ items, open, onClose }: { items: Item[]; open: boolean; onClose: () => void }) {
-  return (
-    <Dialog open={open} onClose={onClose} title={items.length > 1 ? t("chat-lines.recap_title_many", { count: items.length }) : t("chat-lines.recap")} width={600}>
-      <div className="flex max-h-[65vh] flex-col gap-4 overflow-y-auto pr-1" data-scroll-box>
-        {[...items].reverse().map((it, n) => (
-          <section key={it.id} className={cx("flex flex-col gap-2", n > 0 && "border-t border-line pt-4")}>
-            {it.ts && (
-              <span className="text-[11.5px] text-ink-3">
-                {t(n === 0 && items.length > 1 ? "chat-lines.recap_newest_written" : "chat-lines.recap_written", { ago: ago(it.ts) })}
-              </span>
-            )}
-            <Markdown text={it.text ?? ""} lineBreaks />
-          </section>
-        ))}
-      </div>
-    </Dialog>
-  );
-}
+const RecapDrawer = lazyDialog(() => import("./RecapDrawer").then((module) => module.RecapDrawer));
 
 /** The open recap's line, the chat's last (#1360): the older recaps folded with it as their chip, then the newest in
  *  full. In the flow with the agent's words: it scrolls with them, and the chat's end includes it. */
@@ -336,7 +323,8 @@ export function ErrorBanner({ line, assistant, launcher, limit, fix, turnErrorCo
   compactingToResend?: boolean;
   onDismiss: () => void;
 }) {
-  if (limit) return <UsageLimitLine text={limit} onDismiss={onDismiss} />;
+  const limitText = limit || quotaLimitLabel(line.info.raw, line.item.ts);
+  if (limitText) return <UsageLimitLine text={limitText} onDismiss={onDismiss} />;
   // Image-limit (#13045) and context-too-long (#24951) failures share the Compact-and-send-again recovery: no Fix-it
   // or ordinary Retry, and the card's own localized title/body keyed by the kind.
   const compactKind = compactResendKind(line.info.code, turnErrorCode);
