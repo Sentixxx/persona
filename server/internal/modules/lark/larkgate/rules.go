@@ -72,7 +72,17 @@ var botOutboundPaths = map[string]bool{
 
 var cliBoolFlags = map[string]bool{
 	"--help": true, "-h": true, "--version": true, "-v": true, "--dry-run": true,
-	"--reply-in-thread": true,
+	"--reply-in-thread": true, "--quiet": true, "--raw": true,
+}
+
+// cliValueFlags are unambiguous lark-cli message/reply value flags (present in larkCLIKnownValueFlags
+// and absent from larkCLIKnownBoolFlags) that always consume the next argv token, even when it starts
+// with "-" (e.g., Markdown bullet lists, YAML frontmatter, or negative numbers).
+var cliValueFlags = map[string]bool{
+	"--as": true, "--audio": true, "--chat-id": true, "--content": true,
+	"--file": true, "--format": true, "--idempotency-key": true, "--image": true,
+	"--markdown": true, "--message-id": true, "--msg-type": true, "--receive-id": true,
+	"--receive-id-type": true, "--text": true, "--user-id": true, "--uuid": true, "--video": true,
 }
 
 // CLIRead reports whether a lark-cli call only reads (its own read/missing risk level, or GET/HEAD via lark-cli api).
@@ -186,9 +196,7 @@ func flagValue(flags []string, name string) string {
 			if cliBoolFlags[key] {
 				continue
 			}
-			// An unknown flag may be boolean or consume the next flag as text. Neither
-			// interpretation may retain an earlier bot identity as a bypass exemption.
-			if key != name && (i+1 >= len(flags) || strings.HasPrefix(flags[i+1], "-")) {
+			if key != name && (i+1 >= len(flags) || !cliValueFlags[key] && strings.HasPrefix(flags[i+1], "-")) {
 				return ""
 			}
 			if i+1 >= len(flags) {

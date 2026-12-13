@@ -413,3 +413,74 @@ func TestLarkCLIUnambiguousBoolFlags(t *testing.T) {
 		}
 	}
 }
+
+func TestLarkCLIUnambiguousValueFlagsDashValues(t *testing.T) {
+	needsLarkGate(t)
+	action := func(v larkVerdict) string {
+		switch {
+		case v.deny != "":
+			return "deny"
+		case v.other:
+			return "other"
+		}
+		got := "allow"
+		for _, c := range v.calls {
+			if larkDecision(proto.AssistantLark{}, c) == "confirm" {
+				got = "confirm"
+			}
+		}
+		if got == "allow" && v.unsure {
+			return "other"
+		}
+		return got
+	}
+
+	// 1. flagOn consumes dash-prefixed values of unambiguous value flags without losing --dry-run / --help.
+	for _, tc := range []struct{ cmd, want string }{
+		{`lark-cli im +messages-send --chat-id oc_x --text "- item 1" --dry-run`, "allow"},
+		{`lark-cli im +messages-send --dry-run --chat-id oc_x --text "- item 1"`, "allow"},
+		{`lark-cli docs +update --doc-id d1 --markdown "---" --dry-run`, "allow"},
+		{`lark-cli im +messages-send --chat-id oc_x --text "- item 1" --help`, "allow"},
+		{`lark-cli im +messages-send --chat-id oc_x --text --dry-run`, "confirm"},
+		{`lark-cli im +messages-send --chat-id oc_x --text hi --future-flag --dry-run`, "confirm"},
+		{`lark-cli im +messages-send --chat-id oc_x --text hi --json --dry-run`, "confirm"},
+	} {
+		v := classifyLark(tc.cmd, nil, "", fakeRisk)
+		if got := action(v); got != tc.want {
+			t.Errorf("%s: got %q, want %q (verdict=%+v)", tc.cmd, got, tc.want, v)
+		}
+	}
+
+	// 2. flagValue consumes dash-prefixed values of unambiguous value flags while keeping unknown/ambiguous flags fail-closed.
+	if got := flagValue([]string{"--as", "bot", "--text", "- item 1"}, "--as"); got != "bot" {
+		t.Errorf("dash-prefixed --text after --as: got %q, want bot", got)
+	}
+	if got := flagValue([]string{"--text", "- item 1", "--data", `{"ok":true}`}, "--data"); got != `{"ok":true}` {
+		t.Errorf("dash-prefixed --text before --data: got %q, want {\"ok\":true}", got)
+	}
+	if got := flagValue([]string{"--text", "--data", `{"ok":true}`}, "--data"); got != "" {
+		t.Errorf("--data consumed as --text value: got %q, want empty", got)
+	}
+	if got := flagValue([]string{"--as", "bot", "--future-flag", "--as", "user"}, "--as"); got != "" {
+		t.Errorf("unknown flag before --as: got %q, want empty", got)
+	}
+
+	// 3. --profile denial applies to actual --profile flags, not values of unambiguous value flags or args after "--".
+	for _, tc := range []struct{ cmd, want string }{
+		{`lark-cli im +messages-search --query "--profile"`, "allow"},
+		{`lark-cli im +messages-search --query "--profile=dev"`, "allow"},
+		{`lark-cli im +messages-search -- --profile`, "allow"},
+		{`lark-cli im +messages-send --chat-id oc_x --text "--profile=dev"`, "confirm"},
+		{`lark-cli --profile other im +chat-list`, "deny"},
+		{`lark-cli im +chat-list --profile=other`, "deny"},
+		{`lark-cli im +chat-list --future-flag --profile other`, "deny"},
+		{`lark-cli im +chat-list --json --profile other`, "deny"},
+		{`lark-cli im +chat-list --future-flag -- --profile other`, "deny"},
+		{`lark-cli im +chat-list --future-flag --text --profile other`, "deny"},
+	} {
+		v := classifyLark(tc.cmd, nil, "", fakeRisk)
+		if got := action(v); got != tc.want {
+			t.Errorf("%s: got %q, want %q (verdict=%+v)", tc.cmd, got, tc.want, v)
+		}
+	}
+}

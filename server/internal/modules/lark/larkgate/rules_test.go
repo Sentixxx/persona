@@ -132,3 +132,37 @@ func TestCLISummaryAndTitle(t *testing.T) {
 		t.Errorf("bot summary = %q", bot)
 	}
 }
+
+func TestCLIBotActorDashPrefixedValuesAndBoolFlags(t *testing.T) {
+	g := New()
+	for _, tc := range []struct {
+		name string
+		path string
+		args []string
+		want bool
+	}{
+		{"bot send bullet list", "/im/+messages-send", []string{"im", "+messages-send", "--as", "bot", "--chat-id", "oc_1", "--text", "- item 1\n- item 2"}, true},
+		{"bot reply frontmatter markdown", "/im/+messages-reply", []string{"im", "+messages-reply", "--as", "bot", "--message-id", "om_1", "--markdown", "---\nDone"}, true},
+		{"bot send negative value before --as", "/im/+messages-send", []string{"im", "+messages-send", "--chat-id", "oc_1", "--text", "-5%", "--as", "bot"}, true},
+		{"bot send with --quiet before --as", "/im/+messages-send", []string{"im", "+messages-send", "--quiet", "--as", "bot", "--chat-id", "oc_1", "--text", "hi"}, true},
+		{"bot send with --raw before --as", "/im/+messages-send", []string{"im", "+messages-send", "--raw", "--as", "bot", "--chat-id", "oc_1", "--text", "hi"}, true},
+		{"actor flag consumed as text value", "/im/+messages-send", []string{"im", "+messages-send", "--text", "--as", "bot"}, false},
+		{"unknown flag before dash stays fail-closed", "/im/+messages-reply", []string{"im", "+messages-reply", "--as", "bot", "--future-flag", "--as", "user"}, false},
+		{"ambiguous json before dash stays fail-closed", "/im/+messages-reply", []string{"im", "+messages-reply", "--as", "bot", "--json", "--as", "user"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := g.CLIBotActor(tc.args); got != tc.want {
+				t.Errorf("CLIBotActor = %v, want %v", got, tc.want)
+			}
+			if got := g.CLIBypassSafe(tc.path, "write", tc.args); got != tc.want {
+				t.Errorf("CLIBypassSafe = %v, want %v", got, tc.want)
+			}
+			if got := botOutboundPaths[tc.path] && g.CLIBotActor(tc.args); got != tc.want {
+				t.Errorf("outbound bot action = %v, want %v", got, tc.want)
+			}
+		})
+	}
+	if got := g.ActorLabel([]string{"im", "+messages-send", "--as", "bot", "--chat-id", "oc_1", "--text", "- item 1"}); got != "以机器人身份" {
+		t.Errorf("ActorLabel for dash-prefixed bot send = %q, want 以机器人身份", got)
+	}
+}
