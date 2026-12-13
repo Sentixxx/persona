@@ -51,7 +51,7 @@
   "status_skipped_why": "Skipped: {error}",
   "status_failed": "Failed",
   "status_failed_why": "Failed: {error}",
-  "err_node_outdated": "This computer's Persona node does not support storage monitoring yet. Update the node first.",
+  "err_node_outdated": "Persona on this computer does not support storage monitoring yet. Update it first.",
   "err_hub_outdated": "This hub does not support the storage API yet.",
   "err_forbidden": "Storage inspection and cleanup require full device credentials.",
   "err_offline": "This computer is offline.",

@@ -93,7 +93,7 @@
   "pinned": "ピン留め済み",
   "loop_mark": "ループ",
   "agent_device": "Agent は {device} で実行中",
-  "agent_device_offline": "Agent は {device} で実行中ですが、そのパソコンはオフラインです。接続されると続行します",
+  "agent_device_offline": "Agent は {device} で実行中ですが、そのコンピューターはオフラインです。接続されると続行します",
   "background_running": "バックグラウンドタスク、{count} 件実行中",
   "rename_title": "名前を変更",
   "agent_device_label": "{agent}。{where}",
