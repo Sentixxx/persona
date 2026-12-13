@@ -361,15 +361,15 @@ export function ImageViewer({
       aria-modal="true"
       aria-label={[cur.label || t("chat-imageviewer.image"), many ? `${index + 1} / ${images.length}` : ""].filter(Boolean).join(" ")}
       tabIndex={-1}
-      className="fixed inset-0 z-50 flex flex-col bg-black/90 text-white outline-none backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex flex-col bg-black/90 outline-none backdrop-blur-sm"
       style={{ animation: "fade-in 150ms ease-out both" }}
     >
-      <div inert={Boolean(note)} className="flex h-14 shrink-0 items-center gap-2 px-3">
+      <div inert={Boolean(note)} className="flex h-14 shrink-0 items-center gap-2 px-3 text-white">
         <RoundButton icon="x" label={t("chat-imageviewer.close")} onClick={onClose} />
         <div className="flex-1" />
-        {cur.label && <span className="min-w-0 truncate text-[13px] font-medium">{cur.label}</span>}
+        {cur.label && <span className="selection-inverted min-w-0 truncate text-[13px] font-medium">{cur.label}</span>}
         {many && (
-          <span className="shrink-0 rounded-full bg-white/15 px-3 py-1 text-[12.5px] font-medium tabular-nums whitespace-nowrap" aria-live="polite">
+          <span className="selection-inverted shrink-0 rounded-full bg-white/15 px-3 py-1 text-[12.5px] font-medium tabular-nums whitespace-nowrap" aria-live="polite">
             {index + 1} / {images.length}
           </span>
         )}
@@ -380,7 +380,7 @@ export function ImageViewer({
       <div
         ref={area}
         inert={Boolean(note)}
-        className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden px-4 sm:px-16"
+        className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden px-4 text-white sm:px-16"
         // the viewer takes every touch gesture: a pinch zooms the picture, not the page
         style={{ touchAction: "none" }}
         // beside the picture closes it, unless that ended a drag, the picture is zoomed (a click there is the first
@@ -470,7 +470,7 @@ export function ImageViewer({
         }}
       >
         {failed ? (
-          <span className="text-[13px] text-white/70">{t("chat-imageviewer.unreadable")}</span>
+          <span className="selection-inverted text-[13px] text-white/70">{t("chat-imageviewer.unreadable")}</span>
         ) : (!isHubApiURL(previewSrc) || signedPreviewSrc) ? (
           <img
             key={`${cur.id}:${usingFallback}`}
@@ -506,7 +506,7 @@ export function ImageViewer({
         )}
       </div>
 
-      <div inert={Boolean(note)} data-dialog-footer className={cx("flex shrink-0 items-center justify-center gap-2 px-4 pt-2 pb-[max(12px,env(safe-area-inset-bottom))]", note && "invisible")}>
+      <div inert={Boolean(note)} data-dialog-footer className={cx("flex shrink-0 items-center justify-center gap-2 px-4 pt-2 pb-[max(12px,env(safe-area-inset-bottom))] text-white", note && "invisible")}>
         {bar.map((b) => (
           <BarButton
             key={b.key}
@@ -601,7 +601,7 @@ function BarButton({ ref, icon, label, onClick, disabled, compact }: { ref?: Ref
       disabled={disabled}
       title={compact ? label : undefined}
       className={cx(
-        "touch-hit flex h-9 items-center gap-1.5 rounded-full bg-white/15 px-4 text-[13px] font-medium whitespace-nowrap transition-[background-color,transform] hover:bg-white/25 active:scale-[0.97] disabled:opacity-40",
+        "selection-inverted touch-hit flex h-9 items-center gap-1.5 rounded-full bg-white/15 px-4 text-[13px] font-medium whitespace-nowrap transition-[background-color,transform] hover:bg-white/25 active:scale-[0.97] disabled:opacity-40",
         compact && "max-sm:size-11 max-sm:justify-center max-sm:px-0",
       )}
     >
