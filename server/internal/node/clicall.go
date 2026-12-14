@@ -565,9 +565,16 @@ func assistantPrepareDir(cwd string) string {
 	return realPath(filepath.Clean(cwd))
 }
 
-// mayCall says whether this directory's command lines may call tool: one of a connector signed in as of its last
-// assistant.prepare ("<id>_…", the connector's own tools and its <id>_cli).
+func isScheduleCLI(tool string) bool {
+	return tool == "schedule_routine" || tool == "schedule_followup"
+}
+
+// mayCall admits schedule tools or tools of a connector signed in as of the last assistant.prepare.
+// cliCall verifies the assistant process before consulting it.
 func (n *Node) mayCall(cwd, tool string) bool {
+	if isScheduleCLI(tool) {
+		return true
+	}
 	return slices.ContainsFunc(n.signedInConnectors(cwd), func(id string) bool { return strings.HasPrefix(tool, id+"_") })
 }
 
@@ -697,6 +704,9 @@ func (n *Node) cliCall(ctx context.Context, c net.Conn, req sockRequest) proto.T
 		} else if n.runtimeAssistant(session) {
 			cwd = identity.AssistantDir(n.home)
 		}
+	}
+	if isScheduleCLI(req.Name) && (session == "" || n.assistantOrigin(session) == originInbox || !n.localToolVisible(ctx, session, req.Name)) {
+		return toolVisibilityDenied()
 	}
 	if !n.mayCall(cwd, req.Name) {
 		return proto.ErrorResult(proto.ToolErrorUnavailable, req.Name+" is not available: the command line calls only the tools of the hub's connectors that are signed in", 0)

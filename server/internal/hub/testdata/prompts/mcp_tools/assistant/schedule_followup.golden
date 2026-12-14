@@ -30,6 +30,15 @@
         "type": "string",
         "description": "what to do then, self-contained"
       },
+      "tags": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "maxItems": 16,
+        "description": "Trim and deduplicate in order. Omit to keep, [] to clear."
+      },
       "title": {
         "type": "string",
         "description": "short label shown in the app"

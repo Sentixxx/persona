@@ -203,3 +203,29 @@ func TestMCPLocalizationPreservesAuthoredToolsAndAliases(t *testing.T) {
 		t.Fatal("caller mutated cached schema")
 	}
 }
+
+func TestScheduleTagSchemas(t *testing.T) {
+	for _, lang := range []string{"en", "zh-Hans", "ja"} {
+		for _, tool := range []MCPTool{Tool("schedule_followup", lang), Tool("schedule_routine", lang)} {
+			var schema struct {
+				Properties struct {
+					Tags struct {
+						Type     string
+						MaxItems int
+						Items    struct {
+							Type      string
+							MaxLength int
+						}
+					}
+				}
+			}
+			if err := json.Unmarshal(tool.InputSchema, &schema); err != nil {
+				t.Fatal(err)
+			}
+			tags := schema.Properties.Tags
+			if tags.Type != "array" || tags.MaxItems != 16 || tags.Items.Type != "string" || tags.Items.MaxLength != 64 {
+				t.Errorf("%s/%s: tag constraints changed: %+v", tool.Name, lang, tags)
+			}
+		}
+	}
+}

@@ -19,6 +19,7 @@ Runs inherit Main chat's launcher/model/effort. The user sets permissions. `fres
       "type": "string",
       "description": "existing routine id to edit"
     },
+    "tags": { "type": "array", "items": { "type": "string", "maxLength": 64 }, "maxItems": 16, "description": "Trim and deduplicate in order. Omit to keep, [] to clear." },
     "title": {
       "type": "string",
       "description": "short display name"
