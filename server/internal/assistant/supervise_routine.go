@@ -55,5 +55,11 @@ func routineSupervisionSuppressed(t Todo, g superviseSignal, now time.Time) bool
 
 func (s *Service) routineSignalSuppressed(g superviseSignal, now time.Time) bool {
 	t, ok := s.todoNow(g.Todo)
-	return ok && routineSupervisionSuppressed(t, g, now)
+	return ok && (routineSupervisionSuppressed(t, g, now) || s.ownerCardSuppressesIdle(t, g))
+}
+
+func (s *Service) ownerCardSuppressesIdle(t Todo, g superviseSignal) bool {
+	return g.Kind == sigIdle && !g.Handoff &&
+		t.Supervision != nil && (ownerWaitSignal(t, g) || t.Supervision.state(t) == reviewNeedsUser) &&
+		s.ownerCardAlreadyPending(t)
 }

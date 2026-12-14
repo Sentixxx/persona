@@ -1110,10 +1110,19 @@ func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web
 	if !triedQueued && routineSupervisionSuppressed(t, g, time.Now()) {
 		return prompts.SuperviseEntry{}, false
 	}
+	if s.ownerCardSuppressesIdle(t, g) {
+		return prompts.SuperviseEntry{}, false
+	}
 	if g.Kind == sigReport && strings.HasPrefix(g.Key, "missing-delivery-pr:") && !s.taskMissingDeliveryPR(ctx, t) {
 		return prompts.SuperviseEntry{}, false
 	}
 	st := v.state(t)
+	if st == reviewUserCheck {
+		switch g.Kind {
+		case sigOverdue, sigEstimateDue, sigAllStopped:
+			return prompts.SuperviseEntry{}, false
+		}
+	}
 	var replyAsk acceptAsk
 	var draft *TodoPRStatus
 	if g.Kind == sigReport && strings.HasPrefix(g.Key, "promise:") && !s.outboundSignalHolds(ctx, g) {

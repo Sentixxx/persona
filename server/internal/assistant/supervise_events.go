@@ -129,15 +129,19 @@ func (s *Service) superviseJudged(ctx context.Context, t Todo, work time.Time, c
 		return // the supervisor finished its review; only the owner's Pass or feedback settles this check
 	}
 	key := work.UTC().Format(time.RFC3339Nano)
-	if err == nil && c.Verdict == verdictDone {
+	if err == nil && c.Verdict == verdictDone && st != reviewNeedsUser {
 		if s.autoReviewBegin(ctx, t, work, c.Reason) {
 			return // the independent review first; it ends in rework or the wait for review (supervise_autoreview.go)
 		}
 		detail := c.Reason
-		closed := false
+		closed, reviewHeld := false, false
 		v, _, uerr := s.updateSupervisionGuarded(ctx, t.ID, nil, func(v *Supervision) bool {
 			if closed = s.closedSince(t.ID, work) || reviewClosedSince(v, work); closed {
 				return false // accepted or cancelled meanwhile: with the ledger's lock, so no review is undone
+			}
+			if v.State == reviewUserCheck || v.State == reviewNeedsUser {
+				reviewHeld = true
+				return false
 			}
 			if v.state(t) == reviewPending && v.Waits == nil {
 				return false
@@ -147,6 +151,9 @@ func (s *Service) superviseJudged(ctx context.Context, t Todo, work time.Time, c
 		}, db.TodoSupervisionGuard{Run: c.run})
 		if uerr != nil {
 			s.logf("task %s: pending review: %v", t.ID, uerr)
+			return
+		}
+		if reviewHeld {
 			return
 		}
 		if closed {
@@ -254,9 +261,9 @@ func (s *Service) noteOwnerWait(ctx context.Context, t Todo, work time.Time, rea
 		// task_review writes its terminal ledger before closing the todo. Check both at this single write boundary:
 		// otherwise a late judgment can recreate Waits after acceptance and then be closed with that wait still live.
 		closed = current.DoneAt != nil || reviewClosedSince(current.Supervision, work)
-		return !closed
+		return !closed && (current.Supervision.state(current) != reviewNeedsUser || !s.currentDecisionCardPending(current))
 	}, func(v *Supervision) bool {
-		if v.Waits != nil && v.Waits.Work.Equal(work) {
+		if v.State == reviewUserCheck || v.Waits != nil && v.Waits.Work.Equal(work) {
 			return false
 		}
 		v.Waits = &OwnerWait{Work: work.UTC(), At: time.Now().UTC(), Reason: clip(oneLine(reason), 200)}
@@ -277,7 +284,10 @@ func (s *Service) noteOwnerWait(ctx context.Context, t Todo, work time.Time, rea
 		return false
 	}
 	if changed {
-		s.signal(superviseSignal{Todo: t.ID, Kind: sigIdle, Key: work.UTC().Format(time.RFC3339Nano), Detail: ownerWaitDetail(reason)})
+		g := superviseSignal{Todo: t.ID, Kind: sigIdle, Key: work.UTC().Format(time.RFC3339Nano), Detail: ownerWaitDetail(reason)}
+		if current, ok := s.todoNow(t.ID); ok && !s.ownerCardSuppressesIdle(current, g) {
+			s.signal(g)
+		}
 	}
 	return true
 }

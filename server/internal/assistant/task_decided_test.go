@@ -91,6 +91,41 @@ func TestTaskDecidedSendsTheOptionToTheAgent(t *testing.T) {
 	}
 }
 
+func TestTaskDecidedVerifiedTerminationRetiresQueuedIdle(t *testing.T) {
+	s, f, todo := newSupervisedService(t)
+	holdDigest(s)
+	args := rolloutDecision()
+	args["options"] = []map[string]string{
+		{"label": "先灰度 10%", "leads_to": "Continue rollout"},
+		{"label": "终止", "leads_to": "End this task"},
+	}
+	reviewTask(t, s, todo.ID, args)
+	waitFor(t, "the decision card", func() bool { return listedAsk(t, s, todo.ID) != nil })
+	g := superviseSignal{Todo: todo.ID, Kind: sigIdle, Key: "old-idle"}
+	s.queueSignal(g)
+	before := len(sentToAgent(f))
+	input := map[string]any{"todo_id": todo.ID, "option": "终止", "said": "终止，不再跟进"}
+	if got, failed := tool(t, s, "task_decided", input); !failed || !strings.Contains(got, "verified words") {
+		t.Fatalf("unverified cancellation was not refused: %s", got)
+	}
+	msg := ownerItem("m-terminate", "终止，不再跟进")
+	msg.TS = time.Now().UTC()
+	f.setItems(msg)
+	input["quote"] = msg.ID
+	if got, failed := tool(t, s, "task_decided", input); failed {
+		t.Fatalf("verified termination failed: %s", got)
+	}
+	if cur := todoNow(s, todo.ID); !cur.Cancelled() || cur.DoneAt == nil {
+		t.Fatalf("termination left task open: %+v", cur.Supervision)
+	}
+	if _, ok := s.digestEntryRecheck(t.Context(), g, "", true); ok {
+		t.Fatal("queued idle survived termination")
+	}
+	if got := len(sentToAgent(f)); got != before {
+		t.Fatal("termination tried to continue the worker")
+	}
+}
+
 // On the store, the answer is a decision on the to-do: the option, the owner's words as its reason, and the conversation
 // that heard it as its source.
 func TestTaskDecidedIsADecisionOnTheTodo(t *testing.T) {

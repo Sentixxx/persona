@@ -385,6 +385,9 @@ func (s *Service) stuckWatch(ctx context.Context, now time.Time, lists machineSe
 	unread := map[string]bool{} // its machines could not be asked: its stretch, if any, is kept as it is
 	for _, t := range tasks {
 		open[t.ID] = true
+		if t.Supervision.state(t) == reviewUserCheck {
+			continue
+		}
 		var agents []proto.Session
 		starting := false
 		if t.DoneAt == nil {
@@ -490,6 +493,10 @@ func (s *Service) stuckWatch(ctx context.Context, now time.Time, lists machineSe
 // stuckSignalHolds: stuck signal g still names the to-do's current stretch, and for an escalation, one its supervisor
 // has not taken up since.
 func (s *Service) stuckSignalHolds(ctx context.Context, g superviseSignal) bool {
+	t, ok := s.todoNow(g.Todo)
+	if !ok || t.Supervision == nil || t.Cancelled() || t.Supervision.state(t) == reviewUserCheck {
+		return false
+	}
 	holds := false
 	s.readStuckLedger(ctx, func(doc *stuckLedger) {
 		inc := doc.Incidents[g.Todo]

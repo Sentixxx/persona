@@ -37,6 +37,7 @@ func (s *Service) toolTaskDecided(ctx context.Context, machine, self string, arg
 		TodoID    string `json:"todo_id"`
 		Option    string `json:"option"`
 		Said      string `json:"said"`
+		Quote     string `json:"quote"`
 		ToldAgent bool   `json:"told_agent"`
 	}
 	if err := json.Unmarshal(args, &a); err != nil {
@@ -70,6 +71,10 @@ func (s *Service) toolTaskDecided(ctx context.Context, machine, self string, arg
 	}
 	if t.DoneAt == nil && t.Supervision.state(t) == reviewUserCheck {
 		return s.toolTaskDecidedUserCheck(ctx, machine, self, t.ID, a.Option, a.Said)
+	}
+	if ok && asked.Check == "" && terminationWords(a.Option) && terminationWords(a.Said) &&
+		slices.ContainsFunc(asked.Options, func(option DecisionOption) bool { return option.Label == a.Option }) {
+		return s.cancelFromChatDecision(ctx, t, asked, machine, self, a.Option, a.Said, a.Quote)
 	}
 	var result acceptResult
 	var err error

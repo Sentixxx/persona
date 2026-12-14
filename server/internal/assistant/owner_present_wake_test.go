@@ -169,3 +169,33 @@ func TestOwnerPresentSkipsWhenLiveOwnerCardAlreadyPending(t *testing.T) {
 		t.Fatalf("expected no extra nudges while live owner card is pending, got %d (before=%d)", got, before)
 	}
 }
+
+func TestOwnerPresentAndIdleKeepTheCurrentDecisionCard(t *testing.T) {
+	s, _, todo := newSupervisedService(t)
+	holdDigest(s)
+	args := rolloutDecision()
+	args["why_owner"] = whyOnlyOwnerKnow
+	reviewTask(t, s, todo.ID, args)
+	waitFor(t, "the decision card", func() bool { return listedAsk(t, s, todo.ID) != nil })
+	cur := todoNow(s, todo.ID)
+	key, _, ok := ownerPresentTodoWait(cur)
+	if !ok {
+		t.Fatal("fixture must be eligible for a presence reminder")
+	}
+	s.ownerAppeared(t.Context(), "app_online", "")
+	s.ownerAppeared(t.Context(), "app_online", "")
+	s.ownerWaits.mu.Lock()
+	_, notified := s.ownerWaits.notified[key]
+	s.ownerWaits.mu.Unlock()
+	if notified {
+		t.Fatal("presence claimed another wake for the current decision")
+	}
+	for _, g := range []superviseSignal{
+		{Todo: todo.ID, Kind: sigOwnerPresent, Key: key},
+		{Todo: todo.ID, Kind: sigIdle, Key: "old-stop"},
+	} {
+		if _, ok := s.digestEntryRecheck(t.Context(), g, "", true); ok {
+			t.Fatalf("queued %s can still wake the supervisor", g.Kind)
+		}
+	}
+}

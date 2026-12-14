@@ -227,6 +227,16 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 	s.reviewDismissals.actions.acquire(t.ID)
 	defer s.reviewDismissals.actions.release(t.ID)
 	t, _ = s.todoNow(t.ID)
+	terminationAt, terminating := ctx.Value(chatTerminationRoundKey{}).(time.Time)
+	if terminating {
+		ask, err := s.askRound(ctx, t.ID, terminationAt.Format(timeKeyLayout))
+		if err != nil {
+			return "", err
+		}
+		if ask == nil || !terminationRoundCurrent(t, terminationAt) {
+			return "", errAskStale
+		}
+	}
 	run, err := s.readTodoRun(ctx, t.ID)
 	if err != nil {
 		return "", err
@@ -529,6 +539,10 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 		var guard func(Todo) bool
 		if references.InTree() || a.FollowUpTodoID != "" || verdict == reviewParked || verdict == reviewAccepted || verdict == reviewCancelled {
 			guard = func(cur Todo) bool {
+				if terminating && !terminationRoundCurrent(cur, terminationAt) {
+					criteriaErr = errAskStale
+					return false
+				}
 				if referenceDecision = s.reviewWorkerReference(references, cur); referenceDecision != sessiontree.ReferenceAllowed {
 					return false
 				}
