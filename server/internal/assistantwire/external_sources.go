@@ -239,6 +239,7 @@ type ExternalInboxEvent struct {
 	Cursor   string              `json:"cursor"`
 	Title    string              `json:"title"`
 	Summary  string              `json:"summary"`
+	Body     string              `json:"body,omitempty"`
 	Senders  []string            `json:"senders,omitempty"`
 	Mentions []string            `json:"mentions,omitempty"`
 	URL      string              `json:"url,omitempty"`

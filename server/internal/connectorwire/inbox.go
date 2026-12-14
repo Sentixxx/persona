@@ -32,12 +32,13 @@ type InboxThing struct {
 	Thread string `json:"thread"`
 	// Kind is the connector's kind of thing ("review_requested"): prompts/inbox/kinds/<id>.md tells the models
 	// what it means; Label is the row's tag for people ("review requested").
-	Kind    string `json:"kind"`
-	Label   string `json:"label,omitempty"`
-	Title   string `json:"title,omitempty"`
-	Sender  string `json:"sender,omitempty"`  // who made the newest move
-	Preview string `json:"preview,omitempty"` // the newest move in a line
-	Context string `json:"context,omitempty"` // the thread as text, for triage, drafting and the AI twin
+	Kind     string `json:"kind"`
+	Label    string `json:"label,omitempty"`
+	Title    string `json:"title,omitempty"`
+	Sender   string `json:"sender,omitempty"`  // who made the newest move
+	Preview  string `json:"preview,omitempty"` // the newest move in a line
+	LastText string `json:"last_text,omitempty"`
+	Context  string `json:"context,omitempty"` // the thread as text, for triage, drafting and the AI twin
 	// At is when the newest move happened; Last marks it, and a different Last adds to the open item.
 	At   time.Time `json:"at,omitempty"`
 	Last string    `json:"last,omitempty"`

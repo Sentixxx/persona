@@ -23,6 +23,61 @@ type externalRoutingFixture struct {
 	hub   *fakeHub
 }
 
+func TestExternalWatchKeywordAfterThePreviewMatchesTheFullText(t *testing.T) {
+	message := strings.Repeat("status update, nothing to do yet. ", 8) + "Please review https://git.example.com/group/repo/-/merge_requests/1"
+	if offset := strings.Index(message, "merge_requests"); offset < 200 {
+		t.Fatalf("the keyword must sit past the preview, at %d", offset)
+	}
+	event := w.ExternalInboxEvent{Title: "Ops chat", Summary: message[:200], Body: message}
+	if strings.Contains(event.Summary, "merge_requests") || !externalFilterMatches(&w.ExternalPreFilter{Keywords: []string{"merge_requests"}}, event) {
+		t.Fatal("the keyword must match only through the full text")
+	}
+	if strings.Contains(externalUpdateText(event), "merge_requests") {
+		t.Fatal("the matching body leaked into the delivery preview")
+	}
+}
+
+func TestExternalWatchWithoutFullTextMatchesThePreviewAsBefore(t *testing.T) {
+	filter := &w.ExternalPreFilter{Keywords: []string{"merge_requests"}}
+	event := w.ExternalInboxEvent{Title: "Ops chat", Summary: "Please review https://git.example.com/group/repo/-/merge_requests/1"}
+	for _, body := range []string{"", " \t\n "} {
+		event.Body = body
+		if !externalFilterMatches(filter, event) {
+			t.Fatalf("preview did not match with body %q", body)
+		}
+	}
+	event.Body = ""
+	event.Summary = (strings.Repeat("status update, nothing to do yet. ", 8) + event.Summary)[:200]
+	if externalFilterMatches(filter, event) {
+		t.Fatal("a keyword past the preview matched without the full text")
+	}
+}
+
+func TestExternalWatchNeverMatchesOlderMessagesInThePayload(t *testing.T) {
+	older := "Please review https://git.example.com/group/repo/-/merge_requests/1"
+	newest := strings.Repeat("status update, nothing to do yet. ", 8) + "Thanks, looks good to me."
+	item := &InboxItem{Title: "Ops chat", Preview: newest[:200], Context: older + "\n" + newest, Last: "new", lastText: newest, lastTextOf: "new"}
+	if externalFilterMatches(&w.ExternalPreFilter{Keywords: []string{"merge_requests"}}, inboxExternalUpdate(item)) {
+		t.Fatal("a keyword in the earlier message matched the newest event")
+	}
+}
+
+func TestExternalWatchMentionAfterThePreviewMatchesTheFullText(t *testing.T) {
+	message := strings.Repeat("status update, nothing to do yet. ", 8) + "@reviewer can you take this one?"
+	if offset := strings.Index(message, "@reviewer"); offset < 200 {
+		t.Fatalf("the mention must sit past the preview, at %d", offset)
+	}
+	filter := &w.ExternalPreFilter{Mentions: []string{"@reviewer"}}
+	event := w.ExternalInboxEvent{Title: "Ops chat", Summary: message[:200], Body: message}
+	if !externalFilterMatches(filter, event) {
+		t.Fatal("an @ mention in the newest message's full text did not match")
+	}
+	event.Body = ""
+	if externalFilterMatches(filter, event) {
+		t.Fatal("an @ mention past the preview matched without the full text")
+	}
+}
+
 func newExternalRoutingFixture(t *testing.T) externalRoutingFixture {
 	t.Helper()
 	s, store := externalSourceHTTPFixture(t)
@@ -490,5 +545,49 @@ func TestExternalInboxGroupedEventsWithASharedCursor(t *testing.T) {
 	f.sweep(t, time.Now())
 	if got := f.sent(); !slices.Equal(got, []string{"delivery_agent", "delivery_agent"}) {
 		t.Fatalf("two source events with a shared Inbox cursor went to %v", got)
+	}
+}
+
+// The event of a connector's newest message carries its last_text as Body (none without it, so watch rules match the
+// preview), and the item no longer holds the text once that event is built.
+func TestInboxConnectorEventCarriesTheNewestMessageFullTextOnce(t *testing.T) {
+	long := strings.Repeat("status update, nothing to do yet. ", 8) + "Please review https://git.example.com/group/repo/-/merge_requests/1"
+	for _, lastText := range []string{long, ""} {
+		h := newInboxHub(t)
+		h.Service.inbox.externalCapture = true
+		thing := connector.InboxThing{Thread: "oc_example", Kind: KindGroup, Title: "Ops chat", Preview: clipRunesTo(long, 200),
+			LastText: lastText, Last: "om_1", At: time.Now(), Tags: []connector.Tag{{Key: connector.TagChat, Value: "oc_example"}}}
+		h.Service.inbox.mu.Lock()
+		h.Service.inbox.applyConnector("larkx", "LarkX", []connector.InboxThing{thing}, time.Now())
+		it := h.Service.inbox.items[connectorInboxItemID("larkx", thing.Thread, thing.Last)]
+		h.Service.inbox.mu.Unlock()
+		if it == nil || len(it.externalMoves) != 1 || it.externalMoves[0].Body != lastText || it.externalMoves[0].Summary != thing.Preview {
+			t.Fatalf("item %+v; want one event with body %q and the preview as summary", it, lastText)
+		}
+		if it.lastText != "" || it.lastTextOf != "" {
+			t.Fatal("the item still holds the full text after its message's event was built")
+		}
+	}
+}
+
+// Kept full text never goes with another message's event or outlives a thing without last_text, for connector and
+// migrated things; it is folded to one line before it is cut, so blank lines do not push its words out.
+func TestInboxExternalUpdateSendsFullTextOnlyForItsOwnMessage(t *testing.T) {
+	fills := map[string]func(*InboxItem, connector.InboxThing){"connector": fillConnectorItem, "migrated": fillMigrated}
+	for name, fill := range fills {
+		it, extra := &InboxItem{ID: "larkx:oc_example:om_1", Source: "larkx"}, &connector.ThingExtra{}
+		fill(it, connector.InboxThing{Thread: "oc_example", Kind: KindGroup, Last: "om_2", Extra: extra,
+			LastText: strings.Repeat("\n", inboxLastTextMax) + "Please review it"})
+		if body := inboxExternalUpdate(it).Body; body != "Please review it" {
+			t.Fatalf("%s: event body %q, want the newest message's full text", name, body)
+		}
+		it.Last = "om_1"
+		if body := inboxExternalUpdate(it).Body; body != "" {
+			t.Fatalf("%s: an event of the earlier message carried the newer message's text %q", name, body)
+		}
+		fill(it, connector.InboxThing{Thread: "oc_example", Kind: KindGroup, Last: "om_3", Extra: extra})
+		if body := inboxExternalUpdate(it).Body; it.lastText != "" || body != "" {
+			t.Fatalf("%s: a thing without last_text kept %q and sent %q", name, it.lastText, body)
+		}
 	}
 }

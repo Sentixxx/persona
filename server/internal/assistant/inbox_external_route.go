@@ -152,7 +152,11 @@ func externalFilterMatches(filter *w.ExternalPreFilter, ev w.ExternalInboxEvent)
 	if filter == nil {
 		return true
 	}
-	text := strings.ToLower(ev.Title + "\n" + ev.Summary)
+	newest := ev.Summary
+	if strings.TrimSpace(ev.Body) != "" {
+		newest = ev.Body
+	}
+	text := strings.ToLower(ev.Title + "\n" + newest)
 	if len(filter.Keywords) > 0 && !slices.ContainsFunc(filter.Keywords, func(keyword string) bool {
 		return strings.Contains(text, strings.ToLower(keyword))
 	}) {

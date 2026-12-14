@@ -43,10 +43,20 @@ func (b *inboxBook) captureExternalInbox(it *InboxItem, sourceEvent []string) {
 	if !b.externalCapture || len(it.ExternalPath) == 0 || !it.open() || it.Read || it.Kind == "bot_handoff" {
 		return
 	}
+	if captured := externalInboxEvents(it, inboxExternalUpdate(it), sourceEvent); len(captured) != 0 {
+		it.externalMoves = append(it.externalMoves, captured...)
+		it.externalChecking = true
+	}
+}
+
+func inboxExternalUpdate(it *InboxItem) assistantwire.ExternalInboxEvent {
 	event := assistantwire.ExternalInboxEvent{
 		Path: it.ExternalPath, InboxID: assistantwire.ExternalInboxItemID(it.ID), Cursor: it.Last,
 		Title: cleanExternalText(it.Title, 120), Summary: cleanExternalText(it.Preview, 600),
 		Senders: []string{cleanExternalText(it.Sender, 256)},
+	}
+	if it.lastText != "" && it.lastTextOf == it.Last {
+		event.Body = it.lastText
 	}
 	if it.Connector != nil {
 		event.URL = inboxTaskScopeURL(it.Connector.URL)
@@ -70,10 +80,7 @@ func (b *inboxBook) captureExternalInbox(it *InboxItem, sourceEvent []string) {
 			event.Mentions = append(event.Mentions, "all")
 		}
 	}
-	if captured := externalInboxEvents(it, event, sourceEvent); len(captured) != 0 {
-		it.externalMoves = append(it.externalMoves, captured...)
-		it.externalChecking = true
-	}
+	return event
 }
 
 // Both forwarding paths claim the same provider event, even when it arrived in
@@ -129,6 +136,8 @@ func (s *Service) claimLegacyExternalInbox(ctx context.Context, snap InboxItem, 
 	owner := namedClientID("legacy Inbox forward\n" + snap.ID + "\n" + snap.Last + "\n" + todo)
 	return store.ClaimLegacyExternalInbox(ctx, events, owner, time.Now().UTC())
 }
+
+const inboxLastTextMax = 4000
 
 func cleanExternalText(text string, limit int) string {
 	return clip(oneLine(strings.ReplaceAll(text, "\x00", "")), limit)
