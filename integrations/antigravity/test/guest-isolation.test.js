@@ -569,6 +569,21 @@ test('guest policy helpers enforce fail-closed schema, 0600 isolated settings, a
       { _meta: { toolName: 'call_mcp_tool' }, rawInput: { ServerName: ' persona ', ToolName: 'meeting_say', Arguments: {} } },
     ],
     [
+      'call_mcp_tool short hex alias ServerName denied',
+      'mcp__persona__meeting_say',
+      { _meta: { toolName: 'call_mcp_tool' }, rawInput: { ServerName: 'persona_1234567', ToolName: 'meeting_say', Arguments: {} } },
+    ],
+    [
+      'call_mcp_tool non-hex alias ServerName denied',
+      'mcp__persona__meeting_say',
+      { _meta: { toolName: 'call_mcp_tool' }, rawInput: { ServerName: 'persona_zzzzzzzz', ToolName: 'meeting_say', Arguments: {} } },
+    ],
+    [
+      'call_mcp_tool persona_a2a hashed ServerName denied',
+      'mcp__persona__meeting_say',
+      { _meta: { toolName: 'call_mcp_tool' }, rawInput: { ServerName: 'persona_a2a_19d68ad7', ToolName: 'meeting_say', Arguments: {} } },
+    ],
+    [
       'call_mcp_tool title-only spoofing denied',
       'mcp__persona__meeting_say',
       { kind: 'other', title: 'call_mcp_tool', rawInput: { ServerName: 'persona', ToolName: 'meeting_say', Arguments: {} } },

@@ -159,6 +159,8 @@ describe('antigravity transcript and tool mapping', () => {
     assert.equal(mapToolName('mcp_persona_other_notify_user'), 'mcp__persona__other_notify_user')
     assert.equal(mapToolName('mcp(persona/lark_messages)'), 'mcp__persona__lark_messages')
     assert.equal(mapToolName('Run mcp(persona/todo_get)'), 'mcp__persona__todo_get')
+    assert.equal(mapToolName('mcp(persona_19d68ad7/lark_messages)'), 'mcp__persona__lark_messages')
+    assert.equal(mapToolName('Run mcp(persona_0123456789abcdef/todo_get)'), 'mcp__persona__todo_get')
     assert.deepEqual(
       mapToolCall('mcp(persona/persona_call)', {
         name: 'inbox_suggest',
@@ -169,8 +171,22 @@ describe('antigravity transcript and tool mapping', () => {
         toolInput: { kind: 'reply', text: 'Looks good' },
       },
     )
+    assert.deepEqual(
+      mapToolCall('mcp(persona_19d68ad7/persona_call)', {
+        name: 'inbox_suggest',
+        arguments: { kind: 'reply', text: 'Aliased' },
+      }),
+      {
+        toolName: 'mcp__persona__inbox_suggest',
+        toolInput: { kind: 'reply', text: 'Aliased' },
+      },
+    )
     assert.equal(mapToolName('mcp(persona-evil/exec)'), 'mcp(persona-evil/exec)')
     assert.equal(mapToolName('mcp(persona2/read)'), 'mcp(persona2/read)')
+    assert.equal(mapToolName('mcp(persona_1234567/read)'), 'mcp(persona_1234567/read)')
+    assert.equal(mapToolName('mcp(persona_0123456789abcdef0/read)'), 'mcp(persona_0123456789abcdef0/read)')
+    assert.equal(mapToolName('mcp(persona_zzzzzzzz/read)'), 'mcp(persona_zzzzzzzz/read)')
+    assert.equal(mapToolName('mcp(persona_a2a/read)'), 'mcp(persona_a2a/read)')
     assert.equal(mapToolName('mcp(external_im/send)'), 'mcp(external_im/send)')
     assert.equal(mapToolName('mcp(evil/persona)'), 'mcp(evil/persona)')
 
@@ -1139,6 +1155,23 @@ describe('antigravity transcript and tool mapping', () => {
       mapToolCall('call_mcp_tool', { ServerName: 'persona', ToolName: 'kb_list' }),
       { toolName: 'mcp__persona__kb_list', toolInput: {} },
     )
+    // Shared ACP hex-suffixed server alias (8-16 hex chars) also unwraps.
+    assert.deepEqual(
+      mapToolCall('call_mcp_tool', {
+        ServerName: 'persona_19d68ad7',
+        ToolName: 'kb_get',
+        Arguments: { id: 'doc-alias' },
+      }),
+      { toolName: 'mcp__persona__kb_get', toolInput: { id: 'doc-alias' } },
+    )
+    assert.deepEqual(
+      mapToolCall('default_api:call_mcp_tool', {
+        ServerName: 'persona_0123456789abcdef',
+        ToolName: 'persona_call',
+        Arguments: { name: 'todo_get', arguments: { id: 't-alias' } },
+      }),
+      { toolName: 'mcp__persona__todo_get', toolInput: { id: 't-alias' } },
+    )
 
     // 2. Two-layer folded persona_call and persona_tool_call (single unwrap, never recursive).
     assert.deepEqual(
@@ -1197,8 +1230,23 @@ describe('antigravity transcript and tool mapping', () => {
       },
     )
 
-    // 4. Third-party, lookalike, padded, and non-string ServerName must NEVER unwrap.
-    for (const badServer of ['github', 'jarvis', 'persona_a2a', 'persona-evil', 'persona2', ' persona ', 123, null, ['persona']]) {
+    // 4. Third-party, lookalike, invalid-suffix, padded, and non-string ServerName must NEVER unwrap.
+    for (const badServer of [
+      'github',
+      'jarvis',
+      'persona_a2a',
+      'persona_a2a_19d68ad7',
+      'persona_1234567',
+      'persona_0123456789abcdef0',
+      'persona_zzzzzzzz',
+      'persona-evil',
+      'persona2',
+      ' persona ',
+      ' persona_19d68ad7 ',
+      123,
+      null,
+      ['persona'],
+    ]) {
       const args = { ServerName: badServer, ToolName: 'kb_get', Arguments: { id: '1' } }
       assert.deepEqual(
         mapToolCall('call_mcp_tool', args),
