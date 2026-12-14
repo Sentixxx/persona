@@ -200,7 +200,7 @@ func TestNodeServeStopsEngineBridgesOnEOF(t *testing.T) {
 
 	go func() {
 		defer close(serveDone)
-		serveErr = n.Serve(ctx, nodeSide, nodeSide)
+		serveErr = n.serveStandalone(ctx, nodeSide, nodeSide)
 	}()
 
 	hubPeer := rpc.New("hub", hubSide)
