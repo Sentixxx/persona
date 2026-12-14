@@ -2,6 +2,7 @@ package node
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log"
 	"os"
@@ -280,6 +281,35 @@ func TestProbeReadsTheSettingsEnv(t *testing.T) {
 		if _, ok := got.Env["ANTHROPIC_BASE_URL"]; ok || got.Env["ANTHROPIC_MODEL"] != "from-shell" {
 			t.Errorf("%s %v: changed: %v", p.Agent, p.Args, got.Env)
 		}
+	}
+}
+
+// A launcher's --settings with an apiKeyHelper and the gateway in its env (#29714), the shape of a wrapper that clears
+// the key variables and leaves the key to the helper: the probe notes the helper (for the quota read) and the page
+// says the key comes from it; nothing of the helper shows among the page's fields.
+func TestWithSettingsEnvNotesAPIKeyHelper(t *testing.T) {
+	home := t.TempDir()
+	settings := `{"apiKeyHelper": "/opt/mock/print-key --profile team", "env": {"ANTHROPIC_BASE_URL": "https://gw.example.com"}}`
+	if err := os.WriteFile(home+"/settings.helper.json", []byte(settings), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p := withSettingsEnv(Probe{Agent: "claude", Args: []string{"--settings", "~/settings.helper.json"}, Env: map[string]string{}}, home)
+	if p.keyHelper != "/opt/mock/print-key --profile team" || p.Env["ANTHROPIC_BASE_URL"] != "https://gw.example.com" {
+		t.Fatalf("probe: helper %q, env %v", p.keyHelper, p.Env)
+	}
+	d := LauncherDetail(p)
+	if d.BaseURL != "https://gw.example.com" || d.Auth != "apiKeyHelper" {
+		t.Fatalf("detail: %+v", d)
+	}
+	if shown := fmt.Sprintf("%+v", d); strings.Contains(shown, "print-key") {
+		t.Fatalf("the helper's command shows on the page: %s", shown)
+	}
+	// a helper alone, with no env in the file, is noted too
+	if err := os.WriteFile(home+"/helper-only.json", []byte(`{"apiKeyHelper": "print-key"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if p := withSettingsEnv(Probe{Agent: "claude", Args: []string{"--settings", "~/helper-only.json"}, Env: map[string]string{}}, home); p.keyHelper != "print-key" {
+		t.Fatalf("helper-only settings: %q", p.keyHelper)
 	}
 }
 

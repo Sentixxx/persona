@@ -100,6 +100,9 @@ type Probe struct {
 	Shell map[string]string
 	// Unset are the variables of Shell the agent did not get (`env -u NAME`, `unset NAME` in the launcher), sorted.
 	Unset []string
+	// keyHelper is the apiKeyHelper of the --settings a claude launcher passes (a command that prints the key, which
+	// Claude Code runs itself, #29714): what a quota read runs when the environment has no key. Never shown.
+	keyHelper string
 }
 
 func parseProbe(out string) (Probe, bool) {
@@ -228,7 +231,7 @@ func (n *Node) launcherProbe(ctx context.Context, name string, args ...string) (
 		if err != nil {
 			return Probe{}, err
 		}
-		return withSettingsEnv(p, n.home), nil
+		return withStaticSettingsEnv(p, n.home), nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, launcherProbeTimeout)
 	defer cancel()
@@ -244,19 +247,29 @@ func (n *Node) launcherProbe(ctx context.Context, name string, args ...string) (
 		if err != nil {
 			return p, err
 		}
-		return withSettingsEnv(sp, n.home), nil
+		return withStaticSettingsEnv(sp, n.home), nil
 	}
 	if !ok {
 		return Probe{}, errProbeUnseen
 	}
+	if _, managed := n.managedCatalog(name); managed {
+		return withStaticSettingsEnv(p, n.home), nil
+	}
 	return withSettingsEnv(p, n.home), nil
+}
+
+func withStaticSettingsEnv(p Probe, home string) Probe {
+	p = withSettingsEnv(p, home)
+	p.keyHelper = ""
+	return p
 }
 
 // withSettingsEnv puts the env of the --settings a claude launcher passes on top of what the probe saw. Claude Code
 // reads that file itself once it runs, so a gateway and key set there (`alias work="claude --settings
 // ~/.claude/settings.work.json"`) are not in the environment the stub printed, and the launcher looked like one with
-// no gateway: no quota, no gateway on its page. Settings env wins over the process env, as in Claude Code. A file
-// that cannot be read leaves the probe as it was. home: where ~ and a relative path are from.
+// no gateway: no quota, no gateway on its page. Settings env wins over the process env, as in Claude Code. It also
+// notes the file's apiKeyHelper (keyHelper), the key's source when the environment has none. A file that cannot be
+// read leaves the probe as it was. home: where ~ and a relative path are from.
 func withSettingsEnv(p Probe, home string) Probe {
 	if p.Agent != "claude" {
 		return p
@@ -268,6 +281,9 @@ func withSettingsEnv(p Probe, home string) Probe {
 	s, err := readLauncherSettings(arg, home, home)
 	if err != nil {
 		return p
+	}
+	if helper, _ := s["apiKeyHelper"].(string); strings.TrimSpace(helper) != "" {
+		p.keyHelper = strings.TrimSpace(helper)
 	}
 	env, _ := s["env"].(map[string]any)
 	if len(env) == 0 {
@@ -354,6 +370,8 @@ func LauncherDetail(p Probe) proto.LauncherDetail {
 		d.Auth = "OPENAI_API_KEY"
 	case get("CLAUDE_CODE_OAUTH_TOKEN") != "":
 		d.Auth = "CLAUDE_CODE_OAUTH_TOKEN"
+	case p.keyHelper != "":
+		d.Auth = "apiKeyHelper"
 	}
 	for _, m := range []struct{ label, key string }{
 		{"主模型", "ANTHROPIC_MODEL"}, {"Fable", "ANTHROPIC_DEFAULT_FABLE_MODEL"}, {"Opus", "ANTHROPIC_DEFAULT_OPUS_MODEL"},
