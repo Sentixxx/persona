@@ -9,7 +9,7 @@ import { t } from "../../i18n";
 import { api, ApiError, pastHub } from "../../lib/api";
 import { ago } from "../../lib/format";
 import { gatewayName, type LauncherQuota } from "../../lib/quota";
-import { documentPage, visiblePoll } from "../../lib/visible-poll";
+import { documentPage, latestRequest, visiblePoll } from "../../lib/visible-poll";
 import { Icon } from "../../ui/icons";
 import { QuotaReport } from "../settings/LauncherQuota";
 
@@ -27,24 +27,18 @@ export interface GatewayQuota {
 function useGatewayQuotas(): GatewayQuota[] | null {
   const [list, setList] = useState<GatewayQuota[] | null>(null);
   useEffect(() => {
-    let live = true;
     let gone = false; // a hub without the route: asked no more
-    const read = () => {
-      if (gone) return Promise.resolve();
-      // the hub reads each gateway for up to 45 s (assistant/models/models_quota_list.go)
-      return api<{ gateways?: GatewayQuota[] }>("/launchers/quotas", { timeout: pastHub(45_000) }).then(
-        (r) => live && setList(r?.gateways ?? []),
-        (e) => {
-          if (e instanceof ApiError && e.status === 404) {
-            gone = true;
-            if (live) setList(null);
-          }
-        },
-      );
-    };
+    const request = latestRequest<{ gateways?: GatewayQuota[] }>(
+      (response) => setList(response?.gateways ?? []),
+      (error) => {
+        if (error instanceof ApiError && error.status === 404) gone = true;
+        setList(null);
+      },
+    );
+    const read = () => gone ? Promise.resolve() : request.run(() => api("/launchers/quotas", { timeout: pastHub(45_000) }));
     const stop = visiblePoll(read, 60_000, documentPage);
     return () => {
-      live = false;
+      request.dispose();
       stop();
     };
   }, []);

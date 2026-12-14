@@ -1,6 +1,6 @@
 // The Resources page's token section while it loads (#29410): the finished layout's shapes (the Each day card with its
 // two totals over a year of squares, then By project beside the hours) instead of a spinner, so nothing jumps when the
-// numbers come. The Machines page's Suspense fallback for the section's chunk, and the section's own until its first
+// numbers come. The token section shows it until its first
 // read answers. Its styles are in ResourcesSummary.css.
 import { t } from "../../i18n";
 

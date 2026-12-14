@@ -44,7 +44,6 @@ import { lazyDialog } from "./LazyOverlay";
 import { settingsTarget } from "../lib/channels";
 import { routeSub } from "../lib/extension-market";
 import { otherManager, pinManagerAt, sameManager, useChosenManager, useShownManager } from "../lib/manager-choice";
-import { LauncherQuota } from "./settings/LauncherQuota";
 import { LauncherExtensionSections } from "./settings/ExtensionView";
 import { hubHasExt } from "../lib/extension-api";
 import { type ProviderView } from "../lib/providers";
@@ -135,6 +134,7 @@ const enLauncher = (n: string) => `/launchers/${enc(n)}`;
 // ── page ────────────────────────────────────────────────
 
 const AssistantSettings = lazyPage<AssistantSettingsProps>(() => import("./settings/AssistantSettings").then((m) => m.AssistantSettings));
+const LauncherQuota = lazyPage(() => import("./settings/LauncherQuota").then((m) => m.LauncherQuota));
 const SessionRoutingSettings = lazyPage(() => import("./settings/SessionRoutingSettings").then((m) => m.SessionRoutingSettings));
 const PersonaPicker = lazyPage<{ onExtensions?: () => void }>(() => import("./assistant/PersonaPicker").then((m) => m.PersonaPicker));
 const ShortcutSettings = lazyPage(() => import("./settings/ShortcutSettings").then((m) => m.ShortcutSettings));
@@ -1356,7 +1356,9 @@ export function LauncherDetailDialog({ name, onClose, onChanged, onEdit, onCopyL
           </div>
 
           {/* how much is left comes before trying it, as in the app */}
-          {l.kind !== "api" && (managedProvider(l.source) || l.source === "zshrc" || l.source === "path") && <LauncherQuota name={l.name} />}
+          {l.kind !== "api" && (managedProvider(l.source) || l.source === "zshrc" || l.source === "path") && (
+            <Suspense fallback={<Loading />}><LauncherQuota name={l.name} /></Suspense>
+          )}
 
           {Object.keys(checks).length > 0 && (
             <KV title={t("settings.availability")}>

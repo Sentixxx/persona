@@ -43,19 +43,21 @@ import { MachineAlertSheet } from "./machines/MachineAlertSheet";
 import { MachineCapabilities } from "./machines/MachineCapabilities";
 import { Segmented } from "./assistant/parts";
 export { Spark } from "./machines/MachineMetricsSummary";
-import { useScopedMachines, useScopedTodos } from "../lib/current-assistant";
+import { useScope, useScopedMachines, useScopedTodos } from "../lib/current-assistant";
 import { t } from "../i18n";
-import { ResourcesSummary, type ResourcesSection } from "./machines/ResourcesSummary";
-import { TokenSkeleton } from "./machines/TokenSkeleton";
+import type { ResourcesSection } from "./machines/ResourcesSummary";
+import "./machines/ResourcesSummary.css";
 import { scrollBehavior } from "../ui/stream/motion";
 import { addTokens, formatTokens, hitRate, percentText, totalTokens, type UsageTokens } from "../lib/tokens";
 
 const MachineDetail = lazyPage(() => import("./machines/MachineDetail").then(m => m.MachineDetail));
 const ResourcesPanel = lazyPage(() => import("./machines/ResourcesPanel").then((m) => m.ResourcesPanel));
 // the page's sections under the cards: in chunks of their own, read when the page opens
+const ResourcesSummary = lazy(() => import("./machines/ResourcesSummary").then((m) => ({ default: m.ResourcesSummary })));
 const TokenSection = lazy(() => import("./machines/TokenSection"));
 const UsagePanel = lazy(() => import("./UsagePopover").then((m) => ({ default: m.UsagePanel })));
 const GatewayQuotas = lazy(() => import("./machines/GatewayQuotas").then((m) => ({ default: m.GatewayQuotas })));
+const FleetOverview = lazy(() => import("./machines/FleetOverview").then((m) => ({ default: m.FleetOverview })));
 
 /** Brings a section of the page into view (a card's title, or a link from elsewhere with `resourcesSection`). */
 function showSection(s: ResourcesSection) {
@@ -81,6 +83,7 @@ const MachineDeploy = lazyOverlay<MachineDeployProps & { onClose: () => void }>(
 export function Machines({ onToggleSidebar }: { onToggleSidebar: () => void }) {
   // with several assistants, the current one's computers (docs/assistant/managers.md "Clients"); one: as before
   const machines = useScopedMachines();
+  const managerId = useScope().id;
   const roster = useRoster();
   const loaded = useStore((s) => s.loaded);
   const canAdd = useStore((s) => canAddComputer(s.features));
@@ -236,11 +239,13 @@ export function Machines({ onToggleSidebar }: { onToggleSidebar: () => void }) {
       </header>
       <FleetScroll view={view}>
         <div className="mx-auto max-w-[1560px] px-5 pt-4 pb-10 sm:px-8">
-        <ResourcesSummary machines={machines} metrics={metrics ?? undefined} onSection={showSection} onMachine={openMachine} />
+        <Suspense fallback={<Loading />}>
+          <ResourcesSummary key={managerId} machines={machines} metrics={metrics ?? undefined} onSection={showSection} onMachine={openMachine} />
+        </Suspense>
         <div className="rs-section" id="resources-tokens">
           <h2>{t("tokencalendar.title")}</h2>
         </div>
-        <Suspense fallback={<TokenSkeleton />}><TokenSection /></Suspense>
+        <Suspense fallback={<Loading />}><TokenSection key={managerId} /></Suspense>
         <div className="rs-section" id="resources-computers">
           <h2>{t("machines.res_computers")}</h2>
           {machines.length > 0 && <span className="rs-meta">{t("machines.res_online", { online: machines.filter((m) => m.online).length, total: machines.length })}</span>}
@@ -252,6 +257,10 @@ export function Machines({ onToggleSidebar }: { onToggleSidebar: () => void }) {
             ]} />
           </div>
         </div>
+        {/* the computers side by side, their last hour and where to put new work (#29570): above the cards, with two or more */}
+        {view === "cards" && machines.length > 1 && (
+          <Suspense fallback={null}><FleetOverview key={managerId} machines={machines} metrics={metrics} onMachine={openMachine} /></Suspense>
+        )}
         {/* two columns, three on a wide screen: the cards used to stop at 1000px and leave half a wide window empty; a full-row item takes col-span-full, since md:col-span-2 alone leaves a third of the row to the next card */}
         <div className={cx("grid grid-cols-1 gap-3", machines.length === 1 ? fleetWidth : "md:grid-cols-2 2xl:grid-cols-3")}>
           {fleetView && machines.length > 1 && <TodayTokens machines={machines} metrics={metrics} />}
@@ -319,7 +328,7 @@ export function Machines({ onToggleSidebar }: { onToggleSidebar: () => void }) {
         <div className="rounded-card bg-surface p-3 shadow-card">
           <Suspense fallback={<Loading />}><UsagePanel inPage onClose={NOOP} /></Suspense>
         </div>
-        <Suspense fallback={null}><GatewayQuotas /></Suspense>
+        <Suspense fallback={null}><GatewayQuotas key={managerId} /></Suspense>
         </div>
       </FleetScroll>
       <AlertSheetHost sheet={sheet} machines={machines} metrics={metrics} sessions={full.sessions} known={known} records={records} launcherIssues={launcherIssues} roster={roster} onKind={openAlert} onClose={() => setSheet(null)} onReconnect={reconnect} />

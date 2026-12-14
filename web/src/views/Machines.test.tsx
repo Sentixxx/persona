@@ -66,6 +66,8 @@ beforeEach(() => {
   posts = [];
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   vi.stubGlobal("fetch", vi.fn(hub));
+  // the load overview's chart measures its width (#29570)
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   history.replaceState(null, "", "/machines");
   host = document.createElement("div");
   document.body.append(host);
@@ -86,6 +88,7 @@ describe("Machines", () => {
       machine_id: "a", online: true, points: [], usage: { today: { in: 12 }, per_minute: 2, recent: [] },
     }];
     act(() => root.render(<Machines onToggleSidebar={() => {}} />));
+    await act(async () => { await vi.dynamicImportSettled(); });
     await flush();
     const views = [...host.querySelectorAll<HTMLButtonElement>('#resources-computers [role="radiogroup"] [role="radio"]')];
     const tokens = () => host.querySelector('[data-testid="machines-tokens"]');

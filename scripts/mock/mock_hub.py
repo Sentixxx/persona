@@ -599,6 +599,62 @@ def metric_latest(mid):
     return out
 
 
+def machine_resources():
+    """GET /api/v1/assistant/machine-resources (#29570): each computer's load now, from the samples /metrics draws, and
+    the placement recommendations the hub ranks: the eligible computers first (more free memory, then a lower load per
+    core), then the ones it would not put work on, each with why. Summaries and reasons in the hub's words (Chinese,
+    as the mock's other answers). MOCK_RESOURCES=none: a hub before the route (404)."""
+    def gb(n):
+        return f"{n / GB:.1f} GB"
+    machines, ranked, out = [], [], []
+    for m in MACHINES:
+        mid = m["id"]
+        if not kept(mid):
+            continue
+        lat, sys_ = metric_latest(mid), SYSTEMS.get(mid, {})
+        cores = sys_.get("cores")
+        online = bool(m["online"] and lat)
+        working = sum(1 for x in SESSIONS if x.get("machine_id") == mid and x.get("status") == "working")
+        mem_total = lat["mem_total"] if lat else sys_.get("memory")
+        mem_free = (lat["mem_total"] - lat["mem_used"]) if lat else None
+        summary = {"id": mid, "name": m["name"], "state": "online" if online else "offline", "online": online,
+                   "os": sys_.get("os"), "arch": sys_.get("arch"), "cores": cores,
+                   "cpu_busy_percent": lat["cpu"] if lat else None, "load_1m": lat["load"] if lat else None,
+                   "memory_available_bytes": mem_free, "memory_total_bytes": mem_total,
+                   "disk_free_bytes": (lat["disk_total"] - lat["disk_used"]) if lat else None, "disk_total_bytes": lat["disk_total"] if lat else None,
+                   "rx_bytes_per_sec": lat["net_rx"] if lat else None, "tx_bytes_per_sec": lat["net_tx"] if lat else None,
+                   "sample_age_seconds": 4 if lat else None, "working_agents": working if online else None,
+                   "failing_launchers": [], "is_hub": mid == "server"}
+        machines.append(summary)
+        per_core = (lat["load"] / cores) if lat and cores else None
+        headroom = {"memory_available_bytes": mem_free, "memory_total_bytes": mem_total, "working_agents": working,
+                    "cores": cores, "load_1m": lat["load"] if lat else None,
+                    "load_per_core": round(per_core, 2) if per_core is not None else None}
+        why = []
+        if not online:
+            why.append({"key": "offline", "reason": "电脑离线，连不上"})
+        else:
+            if lat["cpu"] >= 90 or (per_core or 0) >= 1.5:
+                why.append({"key": "load_per_core", "reason": f"负载太高：每核 {per_core:.1f}（上限 1.5），CPU {lat['cpu']:.0f}%",
+                            "args": {"load": f"{per_core:.1f}", "limit": "1.5"}})
+            if mem_free is not None and mem_free < 8 * GB:
+                why.append({"key": "min_memory", "reason": f"可用内存 {gb(mem_free)}，低于 8.0 GB",
+                            "args": {"available": gb(mem_free), "limit": "8.0 GB"}})
+        rec = {"machine_id": mid, "name": m["name"], "eligible": not why, "is_hub": mid == "server",
+               "headroom": headroom if online else None}
+        if why:
+            rec["summary"] = "暂不建议：" + "；".join(w["reason"] for w in why)
+            rec["exclusions"] = why
+        else:
+            rec["summary"] = f"可用内存 {gb(mem_free)}，每核负载 {per_core:.1f}，{working} 个 Agent 在跑"
+        ranked.append((not rec["eligible"], -(mem_free or 0), per_core or 0, rec))
+    for i, (_, _, _, rec) in enumerate(sorted(ranked, key=lambda x: x[:3])):
+        if rec["eligible"]:
+            rec["rank"] = i + 1
+        out.append(rec)
+    return {"machines": machines, "recommendations": out, "complete": True, "excluded_count": 0}
+
+
 def machine_metrics(mid, span, step):
     m = next(x for x in MACHINES if x["id"] == mid)
     return {"machine_id": mid, "online": m["online"], "system": m.get("system"), "latest": metric_latest(mid),
@@ -723,10 +779,20 @@ def usage_history_days(n):
     return {"zone": time.strftime("%Z") or "UTC", "days": days, "stored": True}
 
 
+def usage_history_hour(t):
+    """One hour of token usage shared by the hourly totals and the model breakdown."""
+    import datetime
+    local = time.localtime(t)
+    whole = usage_history_day(datetime.date(local.tm_year, local.tm_mon, local.tm_mday))
+    shape = max(0.0, math.sin(math.pi * (local.tm_hour - 8) / 16)) if local.tm_hour >= 8 else 0.03
+    variation = int(hashlib.md5(f"hr{t}".encode()).hexdigest()[:6], 16) / 0xFFFFFF
+    fraction = shape * (0.6 + 0.8 * variation) / 11
+    return {key: int(value * fraction) for key, value in whole.items()}
+
+
 def usage_history_hours(n):
     """GET /api/v1/usage/hours (#9480): the last n days by the hour, each machine's share, the total."""
     import datetime
-    import math
     now = time.time()
     lt = time.localtime(now)
     midnight = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1)) - (n - 1) * 86400
@@ -735,11 +801,7 @@ def usage_history_hours(n):
     while t <= now:
         l = time.localtime(t)
         day = datetime.date(l.tm_year, l.tm_mon, l.tm_mday)
-        whole = usage_history_day(day)
-        shape = max(0.0, math.sin(math.pi * (l.tm_hour - 8) / 16)) if 8 <= l.tm_hour <= 24 else 0.03
-        h = int(hashlib.md5(f"hr{t}".encode()).hexdigest()[:6], 16) / 0xFFFFFF
-        f = shape * (0.6 + 0.8 * h) / 11
-        row = {k: int(v * f) for k, v in whole.items()}
+        row = usage_history_hour(t)
         hours.append({"t": t, "date": day.isoformat(), "hour": l.tm_hour, **row})
         for k in total:
             total[k] += row[k]
@@ -27407,6 +27469,10 @@ class H(BaseHTTPRequestHandler):
             return self.send_json({"usage": usage_history_days(int(q.get("days", ["140"])[0]))})
         if p == "/api/v1/usage/hours":
             return self.send_json({"usage": usage_history_hours(int(q.get("days", ["7"])[0]))})
+        if p == "/api/v1/assistant/machine-resources":  # each computer's load and where to put work (#29570)
+            if os.environ.get("MOCK_RESOURCES") == "none":
+                return self.send_json({"error": "not found"}, 404)
+            return self.send_json(machine_resources())
         if p == "/api/v1/metrics":
             # MOCK_METRICS_FAIL=1: every /metrics fails; =after: it answers for 5 s after the first ask, then fails (the
             # page's 10 s refreshes)

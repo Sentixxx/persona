@@ -4,7 +4,7 @@
 // curve of today so far, dashed on to the projection, over the usual day's. Computers: CPU (weighted by cores) and
 // memory (used of total) across the online computers this assistant has, with only the exceptions under them (busy or
 // offline; a press opens that computer). Subscription quotas: each account's windows left, in their tones, a reset time
-// only on the ones running low (below the alert level). Each card's title goes to its section below. In the Machines page's chunk; its styles are
+// only on the ones running low (below the alert level). Each card's title goes to its section below. Its styles are
 // in ResourcesSummary.css (utility classes new to the app would land on every first screen).
 import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { formatNumber, t } from "../../i18n";
@@ -34,7 +34,6 @@ import { providerTitle, sortedWindows } from "../../lib/usage-popover";
 import { AgentMark } from "../../ui/AgentMark";
 import { GaugeFace } from "../../ui/GaugeFace";
 import { Icon } from "../../ui/icons";
-import "./ResourcesSummary.css";
 
 /** The sections below the cards, each card's title going to its own. */
 export type ResourcesSection = "tokens" | "computers" | "quotas";
