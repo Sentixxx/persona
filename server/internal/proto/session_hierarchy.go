@@ -738,3 +738,12 @@ func (s *Session) IsAgentIntroduced() bool {
 		s.ParentSessionID != "" || s.AskingParentSessionID() != "" ||
 		s.SubagentOrigin() != "" || (s.RootSessionID != "" && s.RootSessionID != s.SessionID))
 }
+
+// IsAssistantSubagent reports whether s is a subagent/child session or an unowned
+// agent-introduced session (for example an Antigravity built-in subagent spawned inside
+// the assistant directory, which older companions report with agent_introduced=true and
+// started_by_persona=false without setting is_subagent or parent_session_id). Such rows
+// must not be classified as top-level assistant conversations.
+func (s Session) IsAssistantSubagent() bool {
+	return s.IsChild() || (s.AgentIntroduced() && !s.StartedByPersona)
+}

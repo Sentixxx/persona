@@ -1911,7 +1911,7 @@ func (s *Service) conversations(ctx context.Context, withArchived bool, space st
 	here := s.settings(ctx)
 	all, _ := s.conversationSessions(ctx, "")
 	for _, c := range all {
-		if c.Assistant && !c.IsDeleted() && spaceOf(c) == space && (withArchived || !c.Archived) {
+		if c.Assistant && !c.IsAssistantSubagent() && !c.IsDeleted() && spaceOf(c) == space && (withArchived || !c.Archived) {
 			list = append(list, c)
 		}
 	}

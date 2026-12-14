@@ -136,7 +136,7 @@ func (s *Service) ownConversations(ctx context.Context, archived bool) ([]proto.
 	}
 	var out []proto.Session
 	for _, c := range all {
-		if !c.Assistant || c.IsDeleted() || c.Archived && !archived || s.isGuest(ctx, c.MachineID, c.SessionID) ||
+		if !c.Assistant || c.IsAssistantSubagent() || c.IsDeleted() || c.Archived && !archived || s.isGuest(ctx, c.MachineID, c.SessionID) ||
 			s.extensionHidesConversation(ctx, c) {
 			continue
 		}

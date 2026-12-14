@@ -651,6 +651,15 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 		if !list[i].Assistant && bgMatch.matches(&list[i]) {
 			list[i].Assistant = true
 		}
+		view := shown[list[i].SessionID]
+		if view.MachineID != "" && !s.sameMachine(machine, view.MachineID) {
+			view = SessionView{}
+		}
+		list[i].Origin, list[i].OriginRef, list[i].OpenedBy = view.Origin, view.OriginRef, view.OpenedBy
+		if list[i].IsAssistantSubagent() || view.Origin == "subagent" {
+			list[i].Assistant = false
+			fleetinventory.NormalizeAssistantSubagent(&list[i], dir, m.manager, view.Origin == "subagent")
+		}
 		if list[i].Assistant && list[i].Space == "" {
 			if list[i].LogicalPlaceholder {
 				if sp, known := s.logicalRowSpace(context.Background(), list[i]); known {
@@ -660,10 +669,6 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 				list[i].Space = identity.SpaceOf(list[i].Cwd)
 			}
 		}
-		view := shown[list[i].SessionID]
-		if view.MachineID != "" && !s.sameMachine(machine, view.MachineID) {
-			view = SessionView{}
-		}
 		if view.Title != "" && list[i].Assistant {
 			list[i].Title = view.Title
 		}
@@ -671,7 +676,6 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 		if ch := via[[2]string{machine, list[i].SessionID}]; len(ch) > 0 {
 			list[i].Channels = ch // where its messages came from (docs/extensions/channels.md "Source markers")
 		}
-		list[i].Origin, list[i].OriginRef, list[i].OpenedBy = view.Origin, view.OriginRef, view.OpenedBy
 		if list[i].Assistant {
 			list[i].Archived, list[i].Tags = view.Archived, rowTagsOf(view.Tags)
 			list[i].ModelPick = view.ModelPick

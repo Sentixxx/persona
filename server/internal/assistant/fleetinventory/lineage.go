@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -69,5 +70,26 @@ func BackfillSpawnParent(machine string, row *proto.Session, sameMachine func(a,
 func BackfillSpawnParents(machine string, list []proto.Session, sameMachine func(a, b string) bool, canonical func(string) string) {
 	for i := range list {
 		BackfillSpawnParent(machine, &list[i], sameMachine, canonical)
+	}
+}
+
+// NormalizeAssistantSubagent marks internal assistant subagents so they stay out of both assistant
+// conversation lists and top-level Agents lists, Live Activity, auto-naming, and finished-turn pushes.
+// It handles both backfilled OriginSubagent ledger entries (even when IsAssistantSession already cleared
+// row.Assistant) and un-restarted older companions that emit agent_introduced=true without is_subagent
+// inside an assistant directory.
+func NormalizeAssistantSubagent(row *proto.Session, assistantDir, manager string, originSubagent bool) {
+	if row == nil {
+		return
+	}
+	if originSubagent {
+		row.IsSubagent, row.Origin = true, ""
+		row.SetAgentIntroduced(true)
+		return
+	}
+	if !row.Assistant && !row.IsSubagent && row.PaneID == "" &&
+		row.AgentIntroduced() && !row.StartedByPersona &&
+		(row.Cwd == assistantDir || identity.IsAssistantDirOf(row.Cwd, manager)) {
+		row.IsSubagent = true
 	}
 }
