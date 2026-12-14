@@ -40,6 +40,7 @@ type fakeExt struct {
 	// openAll: the manager says every token it knows opens every route (a manager that granted too much), so a test
 	// sees what the hub itself still refuses.
 	openAll bool
+	relay   *relayingExt
 }
 
 var fakeExts sync.Map // *Hub → *fakeExt
@@ -79,8 +80,15 @@ func (f *fakeExt) on(method string, fn func(json.RawMessage) (any, error)) {
 func (f *fakeExt) Hello(json.RawMessage) {}
 func (f *fakeExt) BusUp()                {}
 
-func (f *fakeExt) Request(_ context.Context, method string, params json.RawMessage) (any, bool, error) {
+func (f *fakeExt) Request(ctx context.Context, method string, params json.RawMessage) (any, bool, error) {
 	switch method {
+	case extwire.MethodAccept:
+		f.mu.Lock()
+		relay := f.relay
+		f.mu.Unlock()
+		if relay != nil {
+			return relay.Request(ctx, method, params)
+		}
 	case extwire.MethodAuthorize:
 		var a extwire.Authorize
 		if err := json.Unmarshal(params, &a); err != nil {
