@@ -108,6 +108,10 @@ func promotedSupervisionRound(items []proto.Item, uses map[string]proto.Item) bo
 
 var supervisionTools = []string{"notify_user", "ask_user", "supervision_finish", "task_review"}
 
+func IsSupervisionToolName(name string) bool {
+	return slices.Contains(supervisionTools, supervisionToolName(name))
+}
+
 func supervisionToolName(name string) string {
 	name = compat.CanonicalMCPToolName(name)
 	if !strings.HasPrefix(name, "mcp__") {

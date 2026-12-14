@@ -50,7 +50,7 @@ func (s *Service) ownerResultCompactTail(ctx context.Context, t Todo) bool {
 		var page historyPage
 		if s.call(ctx, agent.MachineID, DeviceSessionItems, map[string]any{
 			"session_id": agent.SessionID, "turns": 1, "lazy_images": true,
-		}, &page) != nil || page.Partial || len(page.Items) == 0 {
+		}, &page) != nil || !ownerResultPageUsable(page, false) || len(page.Items) == 0 {
 			return false
 		}
 		_, last := splitLastTurn(page.Items)

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/conversationlog"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
@@ -234,7 +235,7 @@ func (s *Service) ownerResultAgentEnd(ctx context.Context, todo string, agent pr
 	var page historyPage
 	if agent.Starting || s.call(ctx, agent.MachineID, DeviceSessionItems, map[string]any{
 		"session_id": agent.SessionID, "turns": 1, "lazy_images": true,
-	}, &page) != nil || page.Partial {
+	}, &page) != nil || !ownerResultPageUsable(page, false) {
 		return turnClose{}
 	}
 	_, items := splitLastTurn(page.Items)
@@ -265,7 +266,10 @@ func (s *Service) ownerResultHistory(ctx context.Context, machine, conversation 
 			historyPage
 			MoreBefore bool `json:"more_before"`
 		}
-		if err := s.call(ctx, machine, DeviceSessionItems, params, &page); err != nil || page.Partial || len(page.Items) == 0 {
+		if err := s.call(ctx, machine, DeviceSessionItems, params, &page); err != nil || !ownerResultPageUsable(page.historyPage, true) {
+			return "", false
+		}
+		if len(page.Items) == 0 {
 			break
 		}
 		if before > 0 && page.History != history {
@@ -284,6 +288,50 @@ func (s *Service) ownerResultHistory(ctx context.Context, machine, conversation 
 		before = first
 	}
 	return replyID, supervising
+}
+
+func ownerResultPageUsable(page historyPage, checkSupervisionTools bool) bool {
+	if page.Partial || page.Fallback {
+		return false
+	}
+	var uses map[string]proto.Item
+	if checkSupervisionTools {
+		uses = make(map[string]proto.Item)
+		for _, item := range page.Items {
+			if item.Kind == proto.KindToolUse && item.ToolUseID != "" {
+				uses[item.ToolUseID] = item
+			}
+		}
+	}
+	for _, item := range page.Items {
+		if item.Stored == nil || item.Stored.Complete {
+			continue
+		}
+		if item.Wake || item.SupervisionUser || item.Injected != nil || item.Fold != nil {
+			return false
+		}
+		switch item.Kind {
+		case proto.KindToolResult:
+			if checkSupervisionTools && item.ToolUseID != "" {
+				use, ok := uses[item.ToolUseID]
+				if !ok || transcript.IsSupervisionToolName(use.ToolName) {
+					return false
+				}
+			}
+		case proto.KindToolUse:
+			if checkSupervisionTools && transcript.IsSupervisionToolName(item.ToolName) {
+				return false
+			}
+		case proto.KindThinking:
+		case proto.KindImage, proto.KindVisualization:
+			if item.FullSize != 0 || item.Stored.SourceBytes > conversationlog.MaxItemBytes {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func (d *ownerResultDelivery) messageID() string {
