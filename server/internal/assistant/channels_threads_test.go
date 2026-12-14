@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // threadsChannelService is a connected IM plugin channel that keeps a conversation per thread (capabilities.threads)
@@ -316,13 +317,13 @@ func TestChannelThreadsPruned(t *testing.T) {
 	threads := map[string]*channelThread{"stale": {SessionID: "stale", At: now.Add(-channelThreadsKeepFor - time.Hour)}}
 	threads["stale-alias"] = threads["stale"]
 	for i := range channelThreadsKeep + 2 {
-		threads[fmt.Sprintf("t%d", i)] = &channelThread{SessionID: fmt.Sprintf("s%d", i), At: now.Add(time.Duration(i) * time.Minute)}
+		threads[fmt.Sprintf("t%d", i)] = &channelThread{SessionID: wireids.SessionID(fmt.Sprintf("s%d", i)), At: now.Add(time.Duration(i) * time.Minute)}
 	}
 	topics := restoreThreadTopics(threads)
 	staleID := topics.Aliases["stale"]
 	topics.prune(now, channelThreadsKeepFor, func(channelTopicID) bool { return false })
-	if len(topics.Entities) != channelThreadsKeep || topics.Aliases["stale"].present() || topics.Aliases["stale-alias"].present() ||
-		topics.Entities[staleID].Generation != 0 || topics.Aliases["t0"].present() || topics.Aliases["t1"].present() || !topics.Aliases["t2"].present() {
+	if len(topics.Entities) != channelThreadsKeep || topics.Aliases["stale"] != "" || topics.Aliases["stale-alias"] != "" ||
+		topics.Entities[staleID].Generation != 0 || topics.Aliases["t0"] != "" || topics.Aliases["t1"] != "" || topics.Aliases["t2"] == "" {
 		t.Fatalf("pruning kept %d entities and %d aliases with an unexpected route", len(topics.Entities), len(topics.Aliases))
 	}
 

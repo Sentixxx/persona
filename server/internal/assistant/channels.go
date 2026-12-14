@@ -144,6 +144,7 @@ func (s *Service) saveChannelsLocked(id string, next channelPrefs) error {
 		return errChannelsUnread
 	}
 	previous, existed := c.prefs[id]
+	next.Threads = next.ThreadTopics.legacyBindings()
 	next.legacyTopics = false
 	c.prefs[id] = &next
 	st := s.store()
@@ -176,6 +177,7 @@ func (c *channelsBook) prefsWith(id string, next channelPrefs) map[string]*chann
 	for k, v := range c.prefs {
 		prefs[k] = v
 	}
+	next.Threads = next.ThreadTopics.legacyBindings()
 	next.legacyTopics = false
 	prefs[id] = &next
 	return prefs

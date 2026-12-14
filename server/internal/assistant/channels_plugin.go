@@ -318,21 +318,24 @@ func (s *Service) channelRoute(ctx context.Context, binding threadBindingRef, v 
 		return s.channelTargetFor(ctx, binding.channel, v)
 	}
 	if t := s.lookupThreadBinding(binding); t != nil {
-		if d, ok := s.device(ctx, t.MachineID); ok {
+		sessionID := string(t.SessionID)
+		if d, ok := s.device(ctx, string(t.MachineID)); !ok || !d.Reachable {
+			return resolvedTarget{}, errors.New(i18n.T(s.botLang(ctx), "assistant-channels_plugin.machine_gone"))
+		} else {
 			// Only a conversation its computer says is gone starts the thread over: one that can't be asked now is an
 			// error the owner is told, not a reason to lose the thread's history.
 			var res struct {
 				Session proto.Session `json:"session"`
 				OK      bool          `json:"ok"`
 			}
-			if err := s.call(ctx, d.ID, DeviceSessionGet, map[string]any{"session_id": t.SessionID}, &res); err != nil {
+			if err := s.call(ctx, d.ID, DeviceSessionGet, map[string]any{"session_id": sessionID}, &res); err != nil {
 				return resolvedTarget{}, err
 			}
 			if res.OK {
 				sess := res.Session
-				sess.SessionID, sess.MachineID = t.SessionID, d.ID
+				sess.SessionID, sess.MachineID = sessionID, d.ID
 				main := s.settings(ctx).Main
-				return resolvedTarget{machine: d.ID, machineName: d.Name, session: sess, label: conversationName(sess, main), main: t.SessionID == main}, nil
+				return resolvedTarget{machine: d.ID, machineName: d.Name, session: sess, label: conversationName(sess, main), main: sessionID == main}, nil
 			}
 		}
 	}

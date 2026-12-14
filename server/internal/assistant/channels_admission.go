@@ -101,7 +101,7 @@ func (s *Service) admitChannelMessage(ctx context.Context, id string, m channel.
 	}
 	reservation := c.bindings.reserve(binding)
 	seq, err := st.InsertChannelAdmission(ctx, db.ChannelAdmission{
-		ChannelAdmissionRef: db.ChannelAdmissionRef{Channel: id, Topic: binding.topic.value},
+		ChannelAdmissionRef: db.ChannelAdmissionRef{Channel: id, Topic: string(binding.topic)},
 		MessageID:           m.ID, Generation: binding.generation, IdleTTL: binding.idleTTL, Payload: payload,
 	}, settings)
 	if err != nil && seq != 0 {
@@ -145,7 +145,7 @@ func (s *Service) loadChannelAdmissionsLocked(ctx context.Context, st channelAdm
 		if _, active := c.admissions[row.Seq]; active {
 			continue
 		}
-		ref := threadBindingRef{channel: row.Channel, topic: channelTopicID{value: row.Topic}, channelGeneration: c.bindings.generation(row.Channel)}
+		ref := threadBindingRef{channel: row.Channel, topic: channelTopicID(row.Topic), channelGeneration: c.bindings.generation(row.Channel)}
 		a := channelAdmission{store: st, seq: row.Seq, reservation: c.bindings.reserve(ref)}
 		c.admissions[row.Seq] = struct{}{}
 		go a.run(s)

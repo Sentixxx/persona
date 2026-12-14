@@ -459,7 +459,12 @@ type Message struct {
 	Forward     string   `json:"forward,omitempty"`
 	ReplyTo     string   `json:"reply_to,omitempty"`
 	Thread      string   `json:"thread,omitempty"` // the chat app's thread, an opaque key (Capabilities.Threads)
+	DefaultTags []string `json:"default_tags,omitempty"`
+	Tier        string   `json:"tier,omitempty"`
 	Unsupported []string `json:"unsupported,omitempty"`
+
+	MachineID         string   `json:"machine_id,omitempty"`
+	CandidateMachines []string `json:"candidate_machines,omitempty"`
 }
 
 // Blob is a picture or a file (Data is base64 on the wire).

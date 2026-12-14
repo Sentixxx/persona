@@ -74,7 +74,7 @@ func boundThreadFor(s *Service, channelID, key string) string {
 		return ""
 	}
 	if t := s.lookupThreadBinding(s.storedThreadBindingForTest(channelID, key, v2)); t != nil {
-		return t.SessionID
+		return string(t.SessionID)
 	}
 	return ""
 }
@@ -173,7 +173,7 @@ func TestIntegrationsV2DualTopicRollback(t *testing.T) {
 			now := clock.Now()
 			for _, key := range []string{legacy, topic} {
 				got := stored["examplechat"].Threads[key]
-				if got == nil || got.SessionID != session || !got.At.Equal(now) {
+				if got == nil || string(got.SessionID) != session || !got.At.Equal(now) {
 					t.Fatalf("stored binding %q = %+v, want %q at %v", key, got, session, now)
 				}
 			}

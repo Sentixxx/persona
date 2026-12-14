@@ -22,6 +22,33 @@ func testDualThreadMessage() channel.Message {
 	return channel.Message{Thread: testLegacyThreadKey, ChatID: "chat_example", ChatKind: channel.ChatKindTopic, TopicID: "topic_example"}
 }
 
+func TestChannelLegacyBindingOnMissingMachineStaysBound(t *testing.T) {
+	hub, _ := newThreadAdmissionHub(true)
+	hub.ownModels = true
+	store := &memStore{}
+	ctx := t.Context()
+	if err := store.PutSetting(ctx, channelsKey, map[string]channelPrefs{"examplechat": {
+		Threads: map[string]*channelThread{testLegacyThreadKey: {MachineID: "gone", SessionID: "previous", At: time.Now()}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	service := newServiceOn(t, hub, store)
+	setIntegrationsV2(t, service, true)
+	if got := boundThread(service, testLegacyThreadKey); got != "previous" {
+		t.Fatalf("legacy conversation before delivery = %q", got)
+	}
+	message := testDualThreadMessage()
+	message.ID, message.Text, message.MachineID = "first", "continue", "server"
+	if err := service.channelForward(ctx, "examplechat", message); err == nil || hub.sent() != 0 {
+		t.Fatalf("lost machine started another conversation: %v", err)
+	}
+	for _, key := range []string{testTopicThreadKey, testLegacyThreadKey} {
+		if got := boundThread(service, key); got != "previous" {
+			t.Fatalf("binding %s = %q", key, got)
+		}
+	}
+}
+
 func TestChannelReceiveDualTopicContinuesFromLegacyKeyAfterReload(t *testing.T) {
 	s, f, _ := threadsChannelService(t, true)
 	assertChannelDualTopicContinuesFromLegacyKeyAfterReload(t, s, f)
@@ -187,7 +214,7 @@ func TestThreadBindingLookupPriorityAndExpiry(t *testing.T) {
 			}
 			var got string
 			if binding := s.lookupThreadBinding(ref); binding != nil {
-				got = binding.SessionID
+				got = string(binding.SessionID)
 			}
 			if got != tc.want {
 				t.Fatalf("binding = %q, want %q", got, tc.want)

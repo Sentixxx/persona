@@ -7,45 +7,22 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
-type channelTopicID struct{ value string }
+type channelTopicID = assistantwire.ChannelTopicID
+type channelThread = assistantwire.ChannelThreadBinding
+type channelTopic = assistantwire.ChannelTopic
+type channelThreadTopics assistantwire.ChannelTopics
 
-func newChannelTopicID() channelTopicID { return channelTopicID{value: randomHex(16)} }
+func newChannelTopicID() channelTopicID { return channelTopicID(randomHex(16)) }
 
-func (id channelTopicID) present() bool { return id.value != "" }
-
-func (id channelTopicID) MarshalText() ([]byte, error) { return []byte(id.value), nil }
-
-func (id *channelTopicID) UnmarshalText(text []byte) error {
-	id.value = string(text)
-	return nil
-}
-
-// channelThread is also the binding row understood by managers from before topic identities.
-type channelThread struct {
-	MachineID string    `json:"machine_id"`
-	SessionID string    `json:"session_id"`
-	At        time.Time `json:"at"`
-}
-
-func (b channelThread) active(now time.Time, ttl time.Duration) bool {
+func channelBindingActive(b channelThread, now time.Time, ttl time.Duration) bool {
 	return b.SessionID != "" && now.Sub(b.At) <= ttl
 }
 
-type channelTopic struct {
-	Generation    uint64        `json:"generation"`
-	Binding       channelThread `json:"binding"`
-	StructuredKey string        `json:"structured_key,omitempty"`
-}
-
-func (t channelTopic) reset() bool { return t.Generation > 1 && t.Binding.SessionID == "" }
-
-// channelThreadTopics stores each binding once. Alias values refer to stable IDs that also identify queues.
-type channelThreadTopics struct {
-	Entities map[channelTopicID]channelTopic `json:"entities"`
-	Aliases  map[string]channelTopicID       `json:"aliases"`
-}
+func channelTopicReset(t channelTopic) bool { return t.Generation > 1 && t.Binding.SessionID == "" }
 
 func newChannelThreadTopics() *channelThreadTopics {
 	return &channelThreadTopics{Entities: map[channelTopicID]channelTopic{}, Aliases: map[string]channelTopicID{}}
@@ -70,9 +47,9 @@ func restoreThreadTopics(rows map[string]*channelThread) *channelThreadTopics {
 		if key == "" || binding == nil || binding.SessionID == "" {
 			continue
 		}
-		conversation := [2]string{binding.MachineID, binding.SessionID}
+		conversation := [2]string{string(binding.MachineID), string(binding.SessionID)}
 		id := byConversation[conversation]
-		if !id.present() {
+		if id == "" {
 			id = newChannelTopicID()
 			byConversation[conversation] = id
 			b.Entities[id] = channelTopic{Generation: 1, Binding: *binding}
@@ -112,8 +89,8 @@ func (b *channelThreadTopics) matchingKeys(keys threadRouteKeys) threadRouteKeys
 // same idle fallback used for older split rows. A reset is retained when it is newer than the competing binding.
 func (b *channelThreadTopics) join(primary, alias channelTopicID, now time.Time, ttl time.Duration) {
 	topic, other := b.Entities[primary], b.Entities[alias]
-	if other.reset() && other.Binding.At.After(topic.Binding.At) ||
-		!topic.reset() && !topic.Binding.active(now, ttl) && other.Binding.active(now, ttl) {
+	if channelTopicReset(other) && other.Binding.At.After(topic.Binding.At) ||
+		!channelTopicReset(topic) && !channelBindingActive(topic.Binding, now, ttl) && channelBindingActive(other.Binding, now, ttl) {
 		topic.Binding = other.Binding
 	}
 	topic.Generation = max(topic.Generation, other.Generation) + 1
@@ -128,6 +105,9 @@ func (b *channelThreadTopics) join(primary, alias channelTopicID, now time.Time,
 
 // legacyBindings is the projection for an older manager reading the channels setting after a downgrade.
 func (b *channelThreadTopics) legacyBindings() map[string]*channelThread {
+	if b == nil {
+		return nil
+	}
 	rows := make(map[string]*channelThread)
 	for key, id := range b.Aliases {
 		if binding := b.Entities[id].Binding; binding.SessionID != "" {
@@ -171,7 +151,7 @@ func (b *channelThreadTopics) prune(now time.Time, keepFor time.Duration, keep f
 		if n := b.Entities[a].Binding.At.Compare(b.Entities[c].Binding.At); n != 0 {
 			return n
 		}
-		return cmp.Compare(a.value, c.value)
+		return cmp.Compare(a, c)
 	})
 	remaining := len(b.Aliases)
 	for _, id := range candidates {

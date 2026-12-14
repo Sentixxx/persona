@@ -5806,6 +5806,17 @@ type ChannelMessage struct {
 	// has a conversation of its own: its first message starts a new one (the channel's target stays as it is), later
 	// ones continue it. Without it, or without threads, the message goes to the channel's target.
 	Thread string `json:"thread,omitempty"`
+	// Initial tags for a newly opened non-main conversation. The hub trims whitespace and drops blank and repeated tags.
+	DefaultTags []string `json:"default_tags,omitempty"`
+	// A collaboration tier in the active model profile for a newly opened non-main conversation. If it cannot be used,
+	// the hub keeps the channel's normal model defaults.
+	Tier string `json:"tier,omitempty"`
+	// Preferred online computer for a newly opened non-main conversation. If unavailable, the hub tries
+	// candidate_machines before the normal default computer.
+	MachineID string `json:"machine_id,omitempty"`
+	// Candidate computers for a newly opened non-main conversation. The hub prefers the eligible online computer with
+	// the most headroom, and uses the normal default computer if no candidate can be used.
+	CandidateMachines []string `json:"candidate_machines,omitempty"`
 	// What it had that the channel cannot bring, for people (a voice message, a sticker).
 	Unsupported []string `json:"unsupported,omitempty"`
 }
