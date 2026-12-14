@@ -35,12 +35,7 @@ func (s core) FeishuMessage(ctx context.Context, p FeishuMessage) error {
 	}
 	// It takes its place as it comes, before the bot's status is read (a call to the hub). One that is not handled
 	// (refused, redelivered) still passes the turn on.
-	b := s.fbot()
-	turn := &feishuTurn{done: make(chan struct{}), wait: s.timing("turn_wait"), now: b.clock}
-	b.mu.Lock()
-	turn.since = turn.now()
-	turn.prev, b.line = b.line, turn.done
-	b.mu.Unlock()
+	turn := s.takeFeishuTurn()
 	queued := false
 	defer func() {
 		if !queued {
@@ -62,19 +57,23 @@ func (s core) FeishuMessage(ctx context.Context, p FeishuMessage) error {
 			return &rpc.Error{Code: CodeTryAgain, Message: "could not commit project review input"}
 		}
 	}
-	first, err := s.claimBotMessage(ev.Message.MessageID)
+	private := p.From == "" && ev.Message.ChatType == "p2p"
+	var forward *botcard.MessageEvent
+	if private && ev.Message.MessageType == "merge_forward" {
+		forward = &ev // it waits for its note: kept with the claim, for a restart meanwhile
+	}
+	first, err := s.claimBotMessage(ev.Message.MessageID, forward)
 	if err != nil {
 		return &rpc.Error{Code: CodeTryAgain, Message: err.Error()}
 	}
 	if !first {
 		return nil // redelivered, or handed over again after a call that was cut off
 	}
+	if private {
+		s.trackForwardNote(ev, turn.since)
+	}
 	queued = true
-	s.t.workers.Add(1) // the layer's background work (Layer.Wait)
-	go func() {
-		defer s.t.workers.Done()
-		defer turn.pass()
-		turn.waitTurn()
+	s.handleInTurn(turn, func() {
 		if p.From == FeishuFromElsewhere {
 			s.feishuElsewhere(ev, st) // the owner's "@bot /ai …" from a group that is not opted in (elsewhere.go)
 			return
@@ -84,8 +83,29 @@ func (s core) FeishuMessage(ctx context.Context, p FeishuMessage) error {
 			return
 		}
 		s.feishuMessage(ev, st, p.Action)
-	}()
+	})
 	return nil
+}
+
+func (s core) takeFeishuTurn() *feishuTurn {
+	b := s.fbot()
+	turn := &feishuTurn{done: make(chan struct{}), wait: s.timing("turn_wait"), now: b.clock}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	turn.since = turn.now()
+	turn.prev, b.line = b.line, turn.done
+	return turn
+}
+
+// handleInTurn runs handle in the background once turn comes, then passes the turn on.
+func (s core) handleInTurn(turn *feishuTurn, handle func()) {
+	s.t.workers.Add(1) // the layer's background work (Layer.Wait)
+	go func() {
+		defer s.t.workers.Done()
+		defer turn.pass()
+		turn.waitTurn()
+		handle()
+	}()
 }
 
 func (s core) feishuMessage(ev botcard.MessageEvent, st FeishuStatus, action string) {
@@ -93,6 +113,7 @@ func (s core) feishuMessage(ev botcard.MessageEvent, st FeishuStatus, action str
 	defer cancel()
 	msg := ev.Message
 	if s.botRecalled(msg.MessageID) {
+		s.finishForward(msg.MessageID)
 		s.logf("bots: a message recalled before its turn: not sent")
 		return
 	}
@@ -105,6 +126,9 @@ func (s core) feishuMessage(ev botcard.MessageEvent, st FeishuStatus, action str
 	if msg.ChatType != "p2p" {
 		// Group messages route by topic, independently of private chat commands, cards and the current target.
 		s.threadMessage(ctx, ev, st, content)
+		return
+	}
+	if content.Forward && !s.forwardAlone(msg.MessageID) {
 		return
 	}
 	if !content.Forward && len(content.Media) == 0 && s.h.NoReplyCommand(content.Text) && s.h.ChatNoReply(ctx, ev) {
@@ -199,11 +223,25 @@ func (s core) botSendIn(ctx context.Context, ev *botcard.MessageEvent, content b
 	for _, md := range content.Media {
 		media = append(media, botMedia{of: msg.MessageID, Media: md})
 	}
+	carries := "" // the forward whose history this message goes in with
 	if msg.ParentID != "" && topic == nil {
-		var quoted []botcard.Media
-		in.Quote, quoted = s.botQuote(ctx, msg.ParentID, lang)
-		for _, md := range quoted {
-			media = append(media, botMedia{of: msg.ParentID, quoted: true, Media: md})
+		items, err := s.botMessages(ctx, msg.ParentID)
+		if err != nil && s.forwardCarried(msg.ParentID) {
+			in.Forward = forwardError(lang, err) // as for a forward on its own: the note does not go in as if it were all
+		} else if err == nil && len(items) > 0 && !items[0].Deleted {
+			if msg.ChatType == "p2p" && items[0].MsgType == "merge_forward" {
+				carries = msg.ParentID
+				in.Forward = s.renderBotForward(ctx, msg.ParentID, lang, items)
+				if msg.MessageType == "text" {
+					in.Text = forwardNoteText(in.Text)
+				}
+			} else {
+				var quoted []botcard.Media
+				in.Quote, quoted = s.botQuote(ctx, msg.ParentID, lang, items[0])
+				for _, md := range quoted {
+					media = append(media, botMedia{of: msg.ParentID, quoted: true, Media: md})
+				}
+			}
 		}
 	}
 	if content.Forward && topic == nil {
@@ -271,7 +309,7 @@ func (s core) botSendIn(ctx context.Context, ev *botcard.MessageEvent, content b
 		return nil
 	}
 	text := prompts.RenderBotMessage(in)
-	if strings.TrimSpace(content.Text) == "" && in.Quote == nil && in.Forward == "" && len(images) == 0 && len(in.Files) == 0 {
+	if strings.TrimSpace(in.Text) == "" && in.Quote == nil && in.Forward == "" && len(images) == 0 && len(in.Files) == 0 {
 		if len(tooLarge) > 0 {
 			return errors.New(i18n.T(s.botLang(ctx), "assistant-feishu.file_too_large_only", i18n.Args{"files": strings.Join(tooLarge, listSep(s.botLang(ctx)))}))
 		}
@@ -292,10 +330,13 @@ func (s core) botSendIn(ctx context.Context, ev *botcard.MessageEvent, content b
 			ext[assistantwire.FeishuTopicMayOpenTodo] = topic.Pairing
 		}
 	}
-	if err := s.h.StartRun(ctx, rt, t, msg.MessageID, text, images, botProbe(content.Text, in), reaction, ext); err != nil {
+	if err := s.h.StartRun(ctx, rt, t, msg.MessageID, text, images, botProbe(in.Text, in), reaction, ext); err != nil {
 		return err
 	}
 	started = true
+	if carries != "" {
+		s.markCarried(carries) // should the forward's own event come only now
+	}
 	return nil
 }
 
@@ -313,15 +354,7 @@ func botProbe(text string, in prompts.BotMessage) string {
 }
 
 // botQuote is the message a message replies to, and the pictures and files in it.
-func (s core) botQuote(ctx context.Context, id string, lang i18n.Lang) (*prompts.BotQuote, []botcard.Media) {
-	items, err := s.botMessages(ctx, id)
-	if err != nil || len(items) == 0 {
-		return nil, nil
-	}
-	it := items[0]
-	if it.Deleted {
-		return nil, nil
-	}
+func (s core) botQuote(ctx context.Context, id string, lang i18n.Lang, it botcard.Item) (*prompts.BotQuote, []botcard.Media) {
 	c := botcard.ParseContent(it.MsgType, it.Body.Content, it.MentionList())
 	who := "Persona"
 	if it.Sender.SenderType == "user" {
@@ -333,12 +366,21 @@ func (s core) botQuote(ctx context.Context, id string, lang i18n.Lang) (*prompts
 	return &prompts.BotQuote{ID: id, Who: who, Text: clip(c.Text, 4000)}, c.Media
 }
 
-// botForward reads a merged forward: one line per message, oldest first.
+// botForward reads a merged forward and its messages.
 func (s core) botForward(ctx context.Context, id string, lang i18n.Lang) string {
 	items, err := s.botMessages(ctx, id)
 	if err != nil {
-		return i18n.T(lang, "assistant-feishu.forward_error", i18n.Args{"error": i18n.Verbatim(err.Error())})
+		return forwardError(lang, err)
 	}
+	return s.renderBotForward(ctx, id, lang, items)
+}
+
+func forwardError(lang i18n.Lang, err error) string {
+	return i18n.T(lang, "assistant-feishu.forward_error", i18n.Args{"error": i18n.Verbatim(err.Error())})
+}
+
+// renderBotForward writes one line per forwarded message, oldest first.
+func (s core) renderBotForward(ctx context.Context, id string, lang i18n.Lang, items []botcard.Item) string {
 	loc := s.h.Location(ctx)
 	var lines []string
 	n := 0

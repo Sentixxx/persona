@@ -86,6 +86,13 @@ func (s core) runCtx() context.Context               { return s.h.RunCtx() }
 func (s core) botLang(ctx context.Context) i18n.Lang { return s.h.Lang(ctx) }
 func (s core) chansNow() time.Time                   { return s.h.Now() }
 
+func (s core) runBaseCtx() context.Context {
+	if ctx := s.runCtx(); ctx != nil {
+		return ctx
+	}
+	return context.Background()
+}
+
 func (s core) sendAs(ctx context.Context, kind, machine, session string) context.Context {
 	return s.h.SendAs(ctx, kind, machine, session)
 }

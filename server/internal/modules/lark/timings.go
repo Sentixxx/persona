@@ -22,7 +22,8 @@ var (
 		// cards (#16847).
 		"cot_answer_wait": 25 * time.Second,
 		// turn_wait is how long a message of the chat waits for the one before it (feishuTurnWait).
-		"turn_wait": feishuTurnWait,
+		"turn_wait":         feishuTurnWait,
+		"forward_note_wait": 3 * time.Second,
 		// topic_lookup_wait is how long the topic of a message just sent waits between two reads of it
 		// (topicLookupWait).
 		"topic_lookup_wait": topicLookupWait,
